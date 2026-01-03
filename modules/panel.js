@@ -521,7 +521,8 @@ async function generate(root) {
         if (resultUrls.length > 0) {
             btn.textContent = t("btn_placing");
             // Use the bounds we detected earlier
-            await placeImageToSelection(resultUrls[0], bounds, prompt);
+            const feather = Number(root.querySelector("#feather-value")?.value || 0);
+            await placeImageToSelection(resultUrls[0], bounds, prompt, feather);
         }
 
     } catch (e) {
@@ -558,7 +559,8 @@ function renderResults(root, urls, savedBounds, savedPrompt) {
             thumb.style.borderColor = "#2680eb";
             try {
                 // Use saved bounds from generation time, not current selection
-                await placeImageToSelection(url, snapshotBounds, snapshotPrompt);
+                const feather = Number(root.querySelector("#feather-value")?.value || 0);
+                await placeImageToSelection(url, snapshotBounds, snapshotPrompt, feather);
             } catch (e) {
                 await app.showAlert("上图失败: " + e.message);
             }

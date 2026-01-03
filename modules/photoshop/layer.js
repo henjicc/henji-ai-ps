@@ -11,7 +11,7 @@ const { base64ToArrayBuffer } = require("../utils.js");
  * @param {Object} selectionBounds - {left, top, right, bottom, width, height}
  * @param {string} layerName - Optional name for the new layer (e.g., user's prompt)
  */
-async function placeImageToSelection(imageUrl, selectionBounds, layerName) {
+async function placeImageToSelection(imageUrl, selectionBounds, layerName, featherRadius) {
     if (!imageUrl) {
         throw new Error("placeImageToSelection received undefined imageUrl");
     }
@@ -84,6 +84,48 @@ async function placeImageToSelection(imageUrl, selectionBounds, layerName) {
                 // 3. Scale and position to selection bounds if provided
                 if (selectionBounds) {
                     await resizeLayerToRegion(newLayer, selectionBounds);
+                }
+
+                // 4. Transform Feathering (if enabled)
+                // Default feather is handled by caller, but if provided here > 0
+                if (featherRadius && featherRadius > 0) {
+                    console.log(`[Layer] Applying feather: ${featherRadius}px`);
+                    const contractValue = featherRadius * 2;
+
+                    await action.batchPlay([
+                        // 1. Set selection to layer transparency
+                        {
+                            "_obj": "set",
+                            "_target": [{ "_ref": "channel", "_property": "selection" }],
+                            "to": { "_ref": "channel", "_enum": "channel", "_value": "transparencyEnum" },
+                            "_isCommand": true
+                        },
+                        // 2. Contract selection by 2 * feather
+                        {
+                            "_obj": "contract",
+                            "by": { "_unit": "pixelsUnit", "_value": contractValue },
+                            "selectionModifyEffectAtCanvasBounds": false,
+                            "_isCommand": true
+                        },
+                        // 3. Make mask (Reveal Selection)
+                        {
+                            "_obj": "make",
+                            "new": { "_class": "channel" },
+                            "at": { "_ref": "channel", "_enum": "channel", "_value": "mask" },
+                            "using": { "_enum": "userMaskEnabled", "_value": "revealSelection" },
+                            "_isCommand": true
+                        },
+                        // 4. Set mask feather to feather value
+                        {
+                            "_obj": "set",
+                            "_target": [{ "_ref": "layer", "_enum": "ordinal", "_value": "targetEnum" }],
+                            "to": {
+                                "_obj": "layer",
+                                "userMaskFeather": { "_unit": "pixelsUnit", "_value": featherRadius }
+                            },
+                            "_isCommand": true
+                        }
+                    ], { synchronousExecution: true });
                 }
 
                 // Commit history
