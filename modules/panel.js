@@ -13,17 +13,29 @@ let refImages = []; // { id: string, file: File, url: string(base64) }
 function initPanel(node) {
     const rootNode = node || document;
 
-    // 1. 设置按钮逻辑 (无弹窗，切换 div)
+    // 1. Tab 切换逻辑 (div-based tabs)
+    const tabs = rootNode.querySelectorAll("#main-tabs .sp-tab");
+    tabs.forEach(tab => {
+        tab.addEventListener("click", () => {
+            const tabName = tab.dataset.tab;
+            switchTab(rootNode, tabName);
+            // Update selected state
+            tabs.forEach(t => t.classList.remove("selected"));
+            tab.classList.add("selected");
+        });
+    });
+
+    // 2. 设置按钮逻辑 (无弹窗，切换 div)
     const btnSettings = rootNode.querySelector("#btn-open-settings");
     if (btnSettings) {
         btnSettings.addEventListener("click", () => openSettings(rootNode));
     }
 
-    // 2. 设置界面内部的 保存/取消
+    // 3. 设置界面内部的 保存/取消
     rootNode.querySelector("#btn-save-settings").addEventListener("click", () => saveSettings(rootNode));
     rootNode.querySelector("#btn-cancel-settings").addEventListener("click", () => closeSettings(rootNode));
 
-    // 3. 主界面事件绑定
+    // 4. 编辑 Tab 事件绑定
     rootNode.querySelector("#btn-add-ref").addEventListener("click", addRefImage);
 
     // 选区同步按钮
@@ -50,10 +62,32 @@ function initPanel(node) {
     refreshPresetDropdown(rootNode);
 }
 
+// ---------------- Tab Switching Logic ----------------
+
+function switchTab(root, tabName) {
+    const tabMap = {
+        "edit": root.querySelector("#tab-content-edit"),
+        "generate": root.querySelector("#tab-content-generate"),
+        "tools": root.querySelector("#tab-content-tools")
+    };
+
+    Object.keys(tabMap).forEach(key => {
+        const content = tabMap[key];
+        if (content) {
+            if (key === tabName) {
+                content.classList.remove("hidden");
+            } else {
+                content.classList.add("hidden");
+            }
+        }
+    });
+}
+
 // ---------------- View Switching Logic ----------------
 
 async function openSettings(root) {
-    const viewMain = root.querySelector("#view-main");
+    const tabHeader = root.querySelector(".tab-header");
+    const tabContents = root.querySelectorAll(".tab-content");
     const viewSettings = root.querySelector("#view-settings");
 
     // 加载配置
@@ -62,8 +96,9 @@ async function openSettings(root) {
     if (field) field.value = key || "";
     renderRatioPresetsInSettings(root);
 
-    // 切换：隐藏主视图，显示设置视图
-    if (viewMain) viewMain.style.display = "none";
+    // 切换：隐藏 Tab 区域，显示设置视图
+    if (tabHeader) tabHeader.style.display = "none";
+    tabContents.forEach(tc => tc.classList.add("hidden"));
     if (viewSettings) viewSettings.style.display = "flex";
 }
 
@@ -82,12 +117,20 @@ async function saveSettings(root) {
 }
 
 function closeSettings(root) {
-    const viewMain = root.querySelector("#view-main");
+    const tabHeader = root.querySelector(".tab-header");
     const viewSettings = root.querySelector("#view-settings");
 
-    // 切换：隐藏设置视图，显示主视图
+    // 切换：隐藏设置视图，显示 Tab 区域
     if (viewSettings) viewSettings.style.display = "none";
-    if (viewMain) viewMain.style.display = "flex";
+    if (tabHeader) tabHeader.style.display = "flex";
+
+    // 恢复当前选中的 Tab 内容
+    const selectedTab = root.querySelector("#main-tabs .sp-tab.selected");
+    if (selectedTab && selectedTab.dataset.tab) {
+        switchTab(root, selectedTab.dataset.tab);
+    } else {
+        switchTab(root, "edit");
+    }
 }
 
 // ---------------- Presets Logic ----------------
