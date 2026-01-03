@@ -357,3 +357,26 @@ sp-textfield {
     display: flex;
     flex-wrap: wrap;
 }
+
+/* Better Interaction Cursors */
+sp-button,
+sp-action-button,
+sp-checkbox,
+sp-radio,
+sp-switch,
+sp-menu-item,
+#btn-generate,
+#btn-open-settings,
+#btn-close-settings,
+#btn-add-ratio,
+#btn-reset-ratios,
+.ratio-chip {
+    cursor: pointer !important;
+}
+
+sp-button[disabled],
+sp-action-button[disabled],
+#btn-generate[disabled] {
+    cursor: not-allowed !important;
+    opacity: 0.6;
+}
