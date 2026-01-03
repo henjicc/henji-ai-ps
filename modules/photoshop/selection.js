@@ -80,20 +80,34 @@ async function getSelectionBase64() {
                     bottom: bounds.bottom
                 });
 
+                // 2.5 Resize if exceeds 36MP (PPIO Limit)
+                const maxPixels = 36000000;
+                const currentWidth = doc.width;
+                const currentHeight = doc.height;
+                // Ensure we proceed only if valid numbers (UXP usually returns numbers for pixel docs)
+                if (currentWidth * currentHeight > maxPixels) {
+                    const scale = Math.sqrt(maxPixels / (currentWidth * currentHeight));
+                    const newWidth = Math.floor(currentWidth * scale);
+                    const newHeight = Math.floor(currentHeight * scale);
+                    console.log(`Image too large (${currentWidth}x${currentHeight}), resizing to ${newWidth}x${newHeight}`);
+                    await doc.resizeImage(newWidth, newHeight);
+                }
+
                 // 3. Flatten (handles transparency)
                 await doc.flatten();
 
                 // 4. Save to temp file
                 const tempFolder = await fs.getTemporaryFolder();
-                tempFile = await tempFolder.createFile(`sel_temp_${Date.now()}.png`, { overwrite: true });
+                tempFile = await tempFolder.createFile(`sel_temp_${Date.now()}.jpg`, { overwrite: true });
                 const fileToken = await fs.createSessionToken(tempFile);
 
                 // Save as PNG
                 await action.batchPlay([{
                     _obj: "save",
                     as: {
-                        _obj: "PNGFormat",
-                        method: { _enum: "PNGMethod", _value: "quick" }
+                        _obj: "JPEGFormat",
+                        extendedQuality: 10,
+                        matte: { _enum: "matteColor", _value: "none" }
                     },
                     in: { _path: fileToken, _kind: "local" },
                     copy: true,
@@ -125,7 +139,7 @@ async function getSelectionBase64() {
                 binary += String.fromCharCode(bytes[i]);
             }
             // Return with data URL prefix for API compatibility
-            base64 = "data:image/png;base64," + btoa(binary);
+            base64 = "data:image/jpeg;base64," + btoa(binary);
             console.log("Selection image base64 ready, length:", base64.length);
 
             // Cleanup
