@@ -1,0 +1,94 @@
+{
+    "id": "com.henjicc.ps-ai-gen",
+    "name": "AI Image Generator",
+    "version": "1.0.0",
+    "main": "index.html",
+    "manifestVersion": 5,
+    "host": [
+        {
+            "app": "PS",
+            "minVersion": "23.0.0"
+        }
+    ],
+    "entrypoints": [
+        {
+            "type": "panel",
+            "id": "ai-gen-panel",
+            "label": {
+                "default": "AI 图像生成"
+            },
+            "minimumSize": {
+                "width": 280,
+                "height": 400
+            },
+            "maximumSize": {
+                "width": 500,
+                "height": 1200
+            },
+            "preferredDockedSize": {
+                "width": 320,
+                "height": 600
+            },
+            "preferredFloatingSize": {
+                "width": 320,
+                "height": 600
+            },
+            "icons": [
+                {
+                    "width": 23,
+                    "height": 23,
+                    "path": "icons/dark.png",
+                    "scale": [
+                        1,
+                        2
+                    ],
+                    "theme": [
+                        "darkest",
+                        "dark",
+                        "medium"
+                    ]
+                },
+                {
+                    "width": 23,
+                    "height": 23,
+                    "path": "icons/light.png",
+                    "scale": [
+                        1,
+                        2
+                    ],
+                    "theme": [
+                        "lightest",
+                        "light"
+                    ]
+                }
+            ]
+        }
+    ],
+    "icons": [
+        {
+            "width": 48,
+            "height": 48,
+            "path": "icons/plugin-icon.png",
+            "scale": [
+                1,
+                2
+            ],
+            "theme": [
+                "all"
+            ],
+            "species": [
+                "pluginList"
+            ]
+        }
+    ],
+    "requiredPermissions": {
+        "network": {
+            "domains": [
+                "https://api.ppinfra.com",
+                "https://cos-output-image.ppinfra.com",
+                "https://*.ppinfra.com"
+            ]
+        },
+        "localFileSystem": "fullAccess"
+    }
+}

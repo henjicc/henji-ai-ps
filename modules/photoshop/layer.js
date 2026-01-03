@@ -1,0 +1,187 @@
+// modules/photoshop/layer.js
+const app = require("photoshop").app;
+const core = require("photoshop").core;
+const action = require("photoshop").action;
+const fs = require("uxp").storage.localFileSystem;
+const { base64ToArrayBuffer } = require("../utils.js");
+
+/**
+ * Place generated image to selection region
+ * @param {string} imageUrl - URL or base64 data URL of the image
+ * @param {Object} selectionBounds - {left, top, right, bottom, width, height}
+ */
+async function placeImageToSelection(imageUrl, selectionBounds) {
+    if (!imageUrl) {
+        throw new Error("placeImageToSelection received undefined imageUrl");
+    }
+    console.log("placeImageToSelection called with:", typeof imageUrl, String(imageUrl).substring(0, 50) + "...");
+
+    // 1. Download/decode image to temp file
+    const tempFolder = await fs.getTemporaryFolder();
+    const tempFileName = `gen_${Date.now()}.png`;
+    const tempFile = await tempFolder.createFile(tempFileName, { overwrite: true });
+
+    try {
+        if (imageUrl.startsWith("http")) {
+            const response = await fetch(imageUrl);
+            const buffer = await response.arrayBuffer();
+            await tempFile.write(buffer, { format: require("uxp").storage.formats.binary });
+        } else {
+            let b64 = imageUrl;
+            if (imageUrl.startsWith("data:")) {
+                b64 = imageUrl.split(",")[1];
+            }
+            const buffer = base64ToArrayBuffer(b64);
+            await tempFile.write(buffer, { format: require("uxp").storage.formats.binary });
+        }
+
+        // 2. Import image as new layer
+        await core.executeAsModal(async (executionContext) => {
+            const doc = app.activeDocument;
+            if (!doc) throw new Error("No active document");
+
+            // Suspend history
+            let suspensionID = null;
+            if (executionContext && executionContext.hostControl) {
+                suspensionID = await executionContext.hostControl.suspendHistory({
+                    documentID: doc.id,
+                    name: 'Place Generated Image'
+                });
+            }
+
+            try {
+                // Create session token for file
+                const fileToken = fs.createSessionToken(tempFile);
+
+                // Place image using batchPlay
+                await action.batchPlay([{
+                    _obj: 'placeEvent',
+                    null: {
+                        _path: fileToken,
+                        _kind: 'local'
+                    },
+                    freeTransformCenterState: {
+                        _enum: 'quadCenterState',
+                        _value: 'QCSAverage'
+                    },
+                    _isCommand: true
+                }], { synchronousExecution: true });
+
+                // Get the newly placed layer
+                const newLayer = doc.activeLayers[0];
+                if (!newLayer) {
+                    throw new Error("Failed to get the newly created layer");
+                }
+
+                newLayer.name = `AI_Gen_${Date.now()}`;
+                console.log(`[Layer] Created layer: ${newLayer.name}`);
+
+                // 3. Scale and position to selection bounds if provided
+                if (selectionBounds) {
+                    await resizeLayerToRegion(newLayer, selectionBounds);
+                }
+
+                // Commit history
+                if (suspensionID !== null && executionContext && executionContext.hostControl) {
+                    await executionContext.hostControl.resumeHistory(suspensionID, true);
+                }
+
+            } catch (innerError) {
+                // Rollback on error
+                if (suspensionID !== null && executionContext && executionContext.hostControl) {
+                    await executionContext.hostControl.resumeHistory(suspensionID, false);
+                }
+                throw innerError;
+            }
+
+        }, { commandName: "Place Generated Image" });
+
+    } finally {
+        // Cleanup temp file
+        try {
+            await tempFile.delete();
+        } catch (e) {
+            console.warn("Could not delete temp file:", e);
+        }
+    }
+}
+
+/**
+ * Resize layer to fit and center within a region
+ * Following PSBananaUXP's approach: scale first, then move
+ */
+async function resizeLayerToRegion(layer, region) {
+    // Get layer current bounds
+    const layerBounds = layer.bounds;
+    const layerWidth = layerBounds.right - layerBounds.left;
+    const layerHeight = layerBounds.bottom - layerBounds.top;
+
+    console.log(`[Layer] Region: ${region.width}x${region.height}, Layer: ${layerWidth}x${layerHeight}`);
+
+    // Calculate scale to fit region (cover, not contain)
+    const regionRatio = region.width / region.height;
+    const layerRatio = layerWidth / layerHeight;
+
+    let scale;
+    if (regionRatio > layerRatio) {
+        // Region is wider, scale by width
+        scale = (region.width / layerWidth) * 100;
+    } else {
+        // Region is taller, scale by height
+        scale = (region.height / layerHeight) * 100;
+    }
+
+    console.log(`[Layer] Scaling by: ${scale.toFixed(2)}%`);
+
+    // Apply scale transform
+    await action.batchPlay([{
+        _obj: 'transform',
+        _target: [{ _ref: 'layer', _enum: 'ordinal', _value: 'targetEnum' }],
+        freeTransformCenterState: { _enum: 'quadCenterState', _value: 'QCSAverage' },
+        width: { _unit: 'percentUnit', _value: scale },
+        height: { _unit: 'percentUnit', _value: scale },
+        interfaceIconFrameDimmed: { _enum: 'interpolationType', _value: 'bicubicSmoother' },
+        _isCommand: true
+    }], { synchronousExecution: true });
+
+    // Now center layer to region
+    await centerLayerToRegion(layer, region);
+}
+
+/**
+ * Center layer to a specific region
+ */
+async function centerLayerToRegion(layer, region) {
+    // Get updated layer bounds after scaling
+    const layerBounds = layer.bounds;
+    const layerWidth = layerBounds.right - layerBounds.left;
+    const layerHeight = layerBounds.bottom - layerBounds.top;
+
+    // Calculate region center
+    const regionCenterX = region.left + region.width / 2;
+    const regionCenterY = region.top + region.height / 2;
+
+    // Calculate current layer center
+    const layerCenterX = layerBounds.left + layerWidth / 2;
+    const layerCenterY = layerBounds.top + layerHeight / 2;
+
+    // Calculate offset needed
+    const offsetX = regionCenterX - layerCenterX;
+    const offsetY = regionCenterY - layerCenterY;
+
+    console.log(`[Layer] Centering: offset (${offsetX.toFixed(2)}, ${offsetY.toFixed(2)})`);
+
+    await action.batchPlay([{
+        _obj: 'move',
+        _target: [{ _ref: 'layer', _enum: 'ordinal', _value: 'targetEnum' }],
+        to: {
+            _obj: 'offset',
+            horizontal: { _unit: 'pixelsUnit', _value: offsetX },
+            vertical: { _unit: 'pixelsUnit', _value: offsetY }
+        },
+        _isCommand: true
+    }], { synchronousExecution: true });
+}
+
+module.exports = { placeImageToSelection };
+
