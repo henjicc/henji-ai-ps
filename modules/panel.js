@@ -39,14 +39,7 @@ function initPanel(node) {
     // 4. 编辑 Tab 事件绑定
     rootNode.querySelector("#btn-add-ref").addEventListener("click", addRefImage);
 
-    // 调整选区比例复选框
-    const checkAdjustRatio = rootNode.querySelector("#adjust-ratio");
-    if (checkAdjustRatio) {
-        checkAdjustRatio.checked = isAdjustRatioEnabled(); // Load save state
-        checkAdjustRatio.addEventListener("change", (e) => {
-            setAdjustRatioEnabled(e.target.checked); // Save on change
-        });
-    }
+
 
     // 生成按钮
     rootNode.querySelector("#btn-generate").addEventListener("click", () => generate(rootNode));
@@ -128,6 +121,12 @@ async function openSettings(root) {
         prefixCheckbox.checked = isShowProviderPrefix();
     }
 
+    // 加载调整选区比例设置
+    const adjustRatioCheckbox = root.querySelector("#adjust-ratio");
+    if (adjustRatioCheckbox) {
+        adjustRatioCheckbox.checked = isAdjustRatioEnabled();
+    }
+
     // 切换：隐藏 Tab 区域，显示设置视图
     if (tabHeader) tabHeader.style.display = "none";
     tabContents.forEach(tc => tc.classList.add("hidden"));
@@ -159,6 +158,12 @@ async function saveSettings(root) {
         if (prefixCheckbox) {
             setShowProviderPrefix(prefixCheckbox.checked);
             updateModelDisplay(root);
+        }
+
+        // 保存调整选区比例设置
+        const adjustRatioCheckbox = root.querySelector("#adjust-ratio");
+        if (adjustRatioCheckbox) {
+            setAdjustRatioEnabled(adjustRatioCheckbox.checked);
         }
 
         // Refresh main UI presets in case they changed
@@ -437,8 +442,8 @@ async function generate(root) {
         let height = Math.round(bounds.height);
 
         // 2. Adjust Ratio Logic (New)
-        // 检查是否在高级选项中勾选了 "调整选区比例"
-        const adjustRatioEnabled = root.querySelector("#adjust-ratio")?.checked;
+        // 检查是否在高级选项中勾选了 "调整选区比例" (直接读取配置)
+        const adjustRatioEnabled = isAdjustRatioEnabled();
 
         if (adjustRatioEnabled) {
             const closest = findClosestRatio(width, height);

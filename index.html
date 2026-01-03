@@ -78,9 +78,7 @@
                 <summary class="advanced-summary"><sp-label data-i18n="label_advanced">高级参数</sp-label> <span
                         class="arrow">▼</span></summary>
 
-                <div class="param-row">
-                    <sp-checkbox id="adjust-ratio" checked data-i18n="checkbox_adjust_ratio">调整选区比例</sp-checkbox>
-                </div>
+
                 <div class="param-row" style="margin-top: 8px;">
                     <sp-label data-i18n="label_optimize_prompt">提示词优化</sp-label>
                     <sp-picker id="optimize-prompt" style="width: 100%;">
@@ -163,6 +161,9 @@
                 <!-- 比例预设管理 -->
                 <div class="settings-section">
                     <sp-label size="L" data-i18n="label_ratio_presets">比例预设</sp-label>
+                    <div style="margin-bottom: 8px;">
+                        <sp-checkbox id="adjust-ratio" checked data-i18n="checkbox_adjust_ratio">调整选区比例</sp-checkbox>
+                    </div>
                     <sp-body size="S" style="color: #888; margin-bottom: 8px;"
                         data-i18n="info_ratio_lock">关闭后可自由输入任意尺寸</sp-body>
 
