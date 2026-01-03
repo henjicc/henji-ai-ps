@@ -32,9 +32,37 @@ function initPanel(node) {
         btnSettings.addEventListener("click", () => openSettings(rootNode));
     }
 
-    // 3. 设置界面内部的 保存/取消
-    rootNode.querySelector("#btn-save-settings").addEventListener("click", () => saveSettings(rootNode));
-    rootNode.querySelector("#btn-cancel-settings").addEventListener("click", () => closeSettings(rootNode));
+    // 3. Settings Logic (Real-time save & Close)
+    const btnCloseSettings = rootNode.querySelector("#btn-close-settings");
+    if (btnCloseSettings) btnCloseSettings.addEventListener("click", () => closeSettings(rootNode));
+
+    // Real-time saving
+    const apiKeyField = rootNode.querySelector("#api-key-ppio");
+    if (apiKeyField) apiKeyField.addEventListener("change", (e) => saveApiKey("ppio", e.target.value));
+
+    const langSelector = rootNode.querySelector("#language-selector");
+    if (langSelector) {
+        langSelector.addEventListener("change", (e) => {
+            setSavedLanguage(e.target.value);
+            setLanguage(e.target.value);
+            applyTranslations(rootNode);
+        });
+    }
+
+    const prefixCheckbox = rootNode.querySelector("#show-provider-prefix");
+    if (prefixCheckbox) {
+        prefixCheckbox.addEventListener("change", (e) => {
+            setShowProviderPrefix(e.target.checked);
+            updateModelDisplay(rootNode);
+        });
+    }
+
+    const adjustRatioCheckbox = rootNode.querySelector("#adjust-ratio");
+    if (adjustRatioCheckbox) {
+        adjustRatioCheckbox.addEventListener("change", (e) => {
+            setAdjustRatioEnabled(e.target.checked);
+        });
+    }
 
     // 4. 编辑 Tab 事件绑定
     rootNode.querySelector("#btn-add-ref").addEventListener("click", addRefImage);
@@ -136,43 +164,7 @@ async function openSettings(root) {
     applyTranslations(root);
 }
 
-async function saveSettings(root) {
-    try {
-        // 保存 API Key
-        const field = root.querySelector("#api-key-ppio");
-        if (field) {
-            await saveApiKey("ppio", field.value);
-        }
 
-        // 保存语言设置
-        const langSelector = root.querySelector("#language-selector");
-        if (langSelector) {
-            const newLang = langSelector.value;
-            setSavedLanguage(newLang);
-            setLanguage(newLang);
-            applyTranslations(root);
-        }
-
-        // 保存供应商前缀设置
-        const prefixCheckbox = root.querySelector("#show-provider-prefix");
-        if (prefixCheckbox) {
-            setShowProviderPrefix(prefixCheckbox.checked);
-            updateModelDisplay(root);
-        }
-
-        // 保存调整选区比例设置
-        const adjustRatioCheckbox = root.querySelector("#adjust-ratio");
-        if (adjustRatioCheckbox) {
-            setAdjustRatioEnabled(adjustRatioCheckbox.checked);
-        }
-
-        // Refresh main UI presets in case they changed
-        refreshPresetDropdown(root);
-        closeSettings(root);
-    } catch (e) {
-        await app.showAlert(t("error_save_failed") + ": " + e.message);
-    }
-}
 
 function closeSettings(root) {
     const tabHeader = root.querySelector(".tab-header");

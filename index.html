@@ -122,10 +122,19 @@
 
         <!-- ================= 设置视图 ================= -->
         <div id="view-settings" class="view" style="display: none;">
-            <header class="header">
+            <header class="header" style="display: flex; justify-content: space-between; align-items: center;">
                 <sp-heading size="S" data-i18n="title_settings">设置</sp-heading>
+                <sp-action-button id="btn-close-settings" quiet>
+                    <div slot="icon" class="icon">
+                        <svg viewBox="0 0 18 18">
+                            <path
+                                d="M14.53 4.53l-1.06-1.06L9 7.94 4.53 3.47 3.47 4.53 7.94 9l-4.47 4.47 1.06 1.06L9 10.06l4.47 4.47 1.06-1.06L10.06 9z">
+                            </path>
+                        </svg>
+                    </div>
+                </sp-action-button>
             </header>
-            <sp-divider size="large"></sp-divider>
+
 
             <div class="view-content">
                 <!-- API 密钥管理 -->
@@ -180,10 +189,7 @@
                 </div>
             </div>
 
-            <footer class="view-footer">
-                <sp-button variant="secondary" id="btn-cancel-settings" data-i18n="btn_cancel">取消</sp-button>
-                <sp-button variant="cta" id="btn-save-settings" data-i18n="btn_save">保存</sp-button>
-            </footer>
+
         </div>
 
     </div>
