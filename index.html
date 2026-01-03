@@ -44,7 +44,8 @@
                 <sp-label data-i18n="label_model">模型</sp-label>
                 <sp-picker id="model-selector" value="seedream-4.5" style="width: 100%;">
                     <sp-menu slot="options">
-                        <sp-menu-item value="seedream-4.5" selected>Seedream 4.5</sp-menu-item>
+                        <sp-menu-item value="seedream-4.5" id="model-seedream-4.5" selected>PPIO - Seedream
+                            4.5</sp-menu-item>
                     </sp-menu>
                 </sp-picker>
             </section>
@@ -63,41 +64,7 @@
             </section>
 
             <!-- 尺寸设置 -->
-            <section class="section size-row">
-                <div class="preset-wrapper">
-                    <sp-picker id="ratio-preset-dropdown" placeholder="预设" style="width: 70px;">
-                        <sp-menu slot="options"></sp-menu>
-                    </sp-picker>
-                </div>
 
-                <div class="size-input">
-                    <sp-label data-i18n="label_width">宽度</sp-label>
-                    <sp-textfield type="number" id="width" value="2048"></sp-textfield>
-                </div>
-                <div class="size-input">
-                    <sp-label data-i18n="label_height">高度</sp-label>
-                    <sp-textfield type="number" id="height" value="2048"></sp-textfield>
-                </div>
-                <div class="size-actions">
-                    <sp-action-button id="btn-sync-selection" title="同步选区">
-                        <div slot="icon" class="icon">
-                            <svg viewBox="0 0 18 18">
-                                <path
-                                    d="M16,2V16H2V2H16m0-2H2A2,2,0,0,0,0,2V16a2,2,0,0,0,2,2H16a2,2,0,0,0,2-2V2A2,2,0,0,0,16,0Z" />
-                                <path
-                                    d="M11.5,6H6.5A.5.5,0,0,0,6,6.5v5A.5.5,0,0,0,6.5,12h5a.5.5,0,0,0,.5-.5v-5A.5.5,0,0,0,11.5,6ZM11,11H7V7h4Z" />
-                            </svg>
-                        </div>
-                    </sp-action-button>
-                    <sp-action-button id="btn-swap-size" title="交换宽高">
-                        <div slot="icon" class="icon">
-                            <svg viewBox="0 0 18 18">
-                                <path d="M14,4l3,4H14V14H4v3L0,13H4V4H14Z" />
-                            </svg>
-                        </div>
-                    </sp-action-button>
-                </div>
-            </section>
 
             <!-- 提示词 -->
             <section class="section">
@@ -110,8 +77,9 @@
             <details class="section advanced">
                 <summary class="advanced-summary"><sp-label data-i18n="label_advanced">高级参数</sp-label> <span
                         class="arrow">▼</span></summary>
+
                 <div class="param-row">
-                    <sp-checkbox id="watermark" data-i18n="checkbox_watermark">添加水印</sp-checkbox>
+                    <sp-checkbox id="adjust-ratio" checked data-i18n="checkbox_adjust_ratio">调整选区比例</sp-checkbox>
                 </div>
                 <div class="param-row" style="margin-top: 8px;">
                     <sp-label data-i18n="label_optimize_prompt">提示词优化</sp-label>
@@ -173,6 +141,10 @@
                         </sp-menu>
                     </sp-picker>
                 </div>
+                <div class="settings-section" style="margin-top: 8px;">
+                    <sp-checkbox id="show-provider-prefix" checked
+                        data-i18n="checkbox_show_provider_prefix">显示供应商前缀</sp-checkbox>
+                </div>
 
                 <sp-divider size="medium" style="margin: 16px 0;"></sp-divider>
 
@@ -191,10 +163,8 @@
                 <!-- 比例预设管理 -->
                 <div class="settings-section">
                     <sp-label size="L" data-i18n="label_ratio_presets">比例预设</sp-label>
-                    <div class="ratio-settings">
-                        <sp-checkbox id="ratio-lock" checked data-i18n="checkbox_ratio_lock">启用比例限制</sp-checkbox>
-                        <sp-body size="XS" class="info-text" data-i18n="info_ratio_lock">关闭后可自由输入任意尺寸</sp-body>
-                    </div>
+                    <sp-body size="S" style="color: #888; margin-bottom: 8px;"
+                        data-i18n="info_ratio_lock">关闭后可自由输入任意尺寸</sp-body>
 
                     <div class="ratio-list" id="ratio-list">
                         <!-- JavaScript 动态生成 -->

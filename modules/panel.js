@@ -2,8 +2,8 @@
 const app = require("photoshop").app;
 const fs = require("uxp").storage.localFileSystem;
 const { PpioApi } = require("./api/ppio.js");
-const { saveApiKey, getApiKey, getRatioPresets, saveRatioPresets, isRatioLockEnabled, getSavedLanguage, setSavedLanguage } = require("./storage.js");
-const { getSelectionBounds, getSelectionBase64 } = require("./photoshop/selection.js");
+const { saveApiKey, getApiKey, getRatioPresets, saveRatioPresets, isAdjustRatioEnabled, setAdjustRatioEnabled, getSavedLanguage, setSavedLanguage, isShowProviderPrefix, setShowProviderPrefix } = require("./storage.js");
+const { getSelectionBounds, getSelectionBase64, setSelection } = require("./photoshop/selection.js");
 const { placeImageToSelection } = require("./photoshop/layer.js");
 const { adaptSizeForApi } = require("./utils.js");
 const { setLanguage, applyTranslations, t } = require("./localization.js");
@@ -39,24 +39,19 @@ function initPanel(node) {
     // 4. 编辑 Tab 事件绑定
     rootNode.querySelector("#btn-add-ref").addEventListener("click", addRefImage);
 
-    // 选区同步按钮
-    const btnSync = rootNode.querySelector("#btn-sync-selection");
-    if (btnSync) btnSync.addEventListener("click", () => syncSelection(rootNode));
-
-    // 宽高交换
-    const btnSwap = rootNode.querySelector("#btn-swap-size");
-    if (btnSwap) btnSwap.addEventListener("click", () => swapSize(rootNode));
+    // 调整选区比例复选框
+    const checkAdjustRatio = rootNode.querySelector("#adjust-ratio");
+    if (checkAdjustRatio) {
+        checkAdjustRatio.checked = isAdjustRatioEnabled(); // Load save state
+        checkAdjustRatio.addEventListener("change", (e) => {
+            setAdjustRatioEnabled(e.target.checked); // Save on change
+        });
+    }
 
     // 生成按钮
     rootNode.querySelector("#btn-generate").addEventListener("click", () => generate(rootNode));
 
-    // 预设下拉框 (sp-picker)
-    const presetPicker = rootNode.querySelector("#ratio-preset-dropdown");
-    if (presetPicker) {
-        presetPicker.addEventListener("change", (e) => {
-            applyPreset(rootNode, e.target.value);
-        });
-    }
+    // 初始化加载
 
     // 初始化加载
     loadSettings(rootNode);
@@ -66,6 +61,9 @@ function initPanel(node) {
     const savedLang = getSavedLanguage();
     setLanguage(savedLang);
     applyTranslations(rootNode);
+
+    // 应用模型名称显示设置
+    updateModelDisplay(rootNode);
 }
 
 // ---------------- Tab Switching Logic ----------------
@@ -89,6 +87,22 @@ function switchTab(root, tabName) {
     });
 }
 
+// ---------------- Model Display Logic ----------------
+
+const MODELS = [
+    { id: "seedream-4.5", name: "Seedream 4.5", provider: "PPIO" }
+];
+
+function updateModelDisplay(root) {
+    const showPrefix = isShowProviderPrefix();
+    MODELS.forEach(model => {
+        const menuItem = root.querySelector(`#model-${model.id}`);
+        if (menuItem) {
+            menuItem.textContent = showPrefix ? `${model.provider} - ${model.name}` : model.name;
+        }
+    });
+}
+
 // ---------------- View Switching Logic ----------------
 
 async function openSettings(root) {
@@ -106,6 +120,12 @@ async function openSettings(root) {
     const langSelector = root.querySelector("#language-selector");
     if (langSelector) {
         langSelector.value = getSavedLanguage();
+    }
+
+    // 加载供应商前缀设置
+    const prefixCheckbox = root.querySelector("#show-provider-prefix");
+    if (prefixCheckbox) {
+        prefixCheckbox.checked = isShowProviderPrefix();
     }
 
     // 切换：隐藏 Tab 区域，显示设置视图
@@ -132,6 +152,13 @@ async function saveSettings(root) {
             setSavedLanguage(newLang);
             setLanguage(newLang);
             applyTranslations(root);
+        }
+
+        // 保存供应商前缀设置
+        const prefixCheckbox = root.querySelector("#show-provider-prefix");
+        if (prefixCheckbox) {
+            setShowProviderPrefix(prefixCheckbox.checked);
+            updateModelDisplay(root);
         }
 
         // Refresh main UI presets in case they changed
@@ -240,13 +267,6 @@ function setupRatioLogic(root) {
             renderRatioPresetsInSettings(root);
         };
     }
-
-    if (checkLock) {
-        checkLock.checked = isRatioLockEnabled();
-        checkLock.onclick = () => {
-            require("./storage.js").setRatioLockEnabled(checkLock.checked);
-        };
-    }
 }
 
 // ---------------- Reference Images ----------------
@@ -317,66 +337,159 @@ function renderRefImages() {
 
 // ---------------- Size & Generation ----------------
 
-async function syncSelection(root) {
-    const bounds = await getSelectionBounds();
-    if (bounds) {
-        root.querySelector("#width").value = Math.round(bounds.width);
-        root.querySelector("#height").value = Math.round(bounds.height);
+/**
+ * 解析比例字符串为数值比例
+ * @param {string} ratioStr 如 "16:9", "1:1"
+ * @returns {{ w: number, h: number, ratio: number }} 宽高和比例值
+ */
+function parseRatio(ratioStr) {
+    const parts = ratioStr.split(":");
+    if (parts.length !== 2) return null;
+    const w = parseFloat(parts[0]);
+    const h = parseFloat(parts[1]);
+    if (isNaN(w) || isNaN(h) || h === 0) return null;
+    return { w, h, ratio: w / h };
+}
+
+/**
+ * 根据给定尺寸找到最接近的预设比例
+ * @param {number} width 宽度
+ * @param {number} height 高度
+ * @returns {{ ratioStr: string, w: number, h: number, ratio: number } | null}
+ */
+function findClosestRatio(width, height) {
+    const presets = getRatioPresets();
+    const currentRatio = width / height;
+
+    let closest = null;
+    let minDiff = Infinity;
+
+    presets.forEach(ratioStr => {
+        const parsed = parseRatio(ratioStr);
+        if (!parsed) return;
+
+        const diff = Math.abs(parsed.ratio - currentRatio);
+        if (diff < minDiff) {
+            minDiff = diff;
+            closest = { ratioStr, ...parsed };
+        }
+    });
+
+    return closest;
+}
+
+/**
+ * 根据比例扩展尺寸（以中心点为中心）
+ * 扩展原则：取较大的边，另一边按比例计算
+ * @param {number} width 原始宽度
+ * @param {number} height 原始高度
+ * @param {number} targetRatio 目标比例 (w/h)
+ * @returns {{ width: number, height: number }}
+ */
+function expandToRatio(width, height, targetRatio) {
+    const currentRatio = width / height;
+
+    if (Math.abs(currentRatio - targetRatio) < 0.001) {
+        // 已经是目标比例
+        return { width, height };
+    }
+
+    if (currentRatio > targetRatio) {
+        // 当前比例更宽，需要增加高度
+        const newHeight = width / targetRatio;
+        return { width, height: Math.round(newHeight) };
     } else {
-        await app.showAlert("当前无有效选区");
+        // 当前比例更高，需要增加宽度
+        const newWidth = height * targetRatio;
+        return { width: Math.round(newWidth), height };
     }
 }
 
-function swapSize(root) {
-    const w = root.querySelector("#width");
-    const h = root.querySelector("#height");
-    const temp = w.value;
-    w.value = h.value;
-    h.value = temp;
-}
 
 async function generate(root) {
+    console.log("Generate called");
     const btn = root.querySelector("#btn-generate");
+    if (!btn) {
+        console.error("Generate button not found in DOM");
+        return;
+    }
+
     const originalText = btn.textContent;
     btn.disabled = true;
-    btn.textContent = "生成中...";
+    btn.textContent = t("btn_generating");
 
     try {
+        console.log("Generate process started");
         const prompt = root.querySelector("#prompt").value;
         if (!prompt.trim()) {
-            throw new Error("请输入提示词");
+            throw new Error(t("error_no_prompt"));
         }
 
-        // 1. Check selection for size and content
-        let width = Number(root.querySelector("#width").value);
-        let height = Number(root.querySelector("#height").value);
-        let bounds = await getSelectionBounds(); // Get current bounds
-        let selectionImage = null;
+        // 1. Get selection bounds directly
+        let bounds = await getSelectionBounds();
 
-        if (bounds) {
-            console.log("Detected selection, syncing size...", bounds);
-            width = Math.round(bounds.width);
-            height = Math.round(bounds.height);
-            // Sync UI inputs logic
-            root.querySelector("#width").value = width;
-            root.querySelector("#height").value = height;
+        // 如果没有选区，报错 (因为编辑模式必须依赖选区)
+        if (!bounds) {
+            throw new Error(t("error_no_selection"));
+        }
 
-            // Capture selection content
-            try {
-                console.log("Attempting to capture selection image...");
-                selectionImage = await getSelectionBase64();
-                if (selectionImage) console.log("Selection image captured successfully.");
-            } catch (selErr) {
-                console.warn("Selection capture warning:", selErr);
+        let width = Math.round(bounds.width);
+        let height = Math.round(bounds.height);
+
+        // 2. Adjust Ratio Logic (New)
+        // 检查是否在高级选项中勾选了 "调整选区比例"
+        const adjustRatioEnabled = root.querySelector("#adjust-ratio")?.checked;
+
+        if (adjustRatioEnabled) {
+            const closest = findClosestRatio(width, height);
+            if (closest) {
+                console.log(`Auto Adjust Ratio to ${closest.ratioStr}`);
+                const expanded = expandToRatio(width, height, closest.ratio);
+
+                // 计算新的扩张后的选区坐标 (中心对齐)
+                const centerX = bounds.left + bounds.width / 2;
+                const centerY = bounds.top + bounds.height / 2;
+
+                const newLeft = Math.round(centerX - expanded.width / 2);
+                const newTop = Math.round(centerY - expanded.height / 2);
+                const newRight = newLeft + expanded.width;
+                const newBottom = newTop + expanded.height;
+
+                // 应用新选区到 Photoshop
+                try {
+                    await setSelection(newTop, newLeft, newBottom, newRight);
+
+                    // 更新 bounds 和 width/height 为新值
+                    // 重新获取 bounds 虽然最保险，但直接使用计算值也行。
+                    // 为了防止精度误差，重新获取一次 bounds 是好的，但会有性能开销。
+                    // 鉴于 setSelection 是 async 的，我们可以信任我们的计算值。
+                    // 但为了后续流程的稳健性 (如截图)，如果不重新获取，截图可能截不到新选区 (有时 Photoshop UI 更新滞后)。
+                    // 最稳妥的方法：重新获取 bounds。
+                    bounds = await getSelectionBounds();
+                    if (bounds) {
+                        width = Math.round(bounds.width);
+                        height = Math.round(bounds.height);
+                    }
+                } catch (e) {
+                    console.warn("Auto adjust selection failed:", e);
+                }
             }
         }
+        let selectionImage = null;
 
-        const watermark = root.querySelector("#watermark").checked;
+        try {
+            selectionImage = await getSelectionBase64();
+            if (selectionImage) console.log("Selection image captured successfully.");
+        } catch (selErr) {
+            console.warn("Selection capture warning:", selErr);
+        }
+
+        const watermark = false;
         const optimizePrompt = root.querySelector("#optimize-prompt").value;
 
         const apiKey = await getApiKey("ppio");
         if (!apiKey) {
-            throw new Error("请先在设置中配置 API Key");
+            throw new Error(t("error_no_api_key"));
         }
 
         // Utils adapt logic
@@ -402,21 +515,21 @@ async function generate(root) {
         });
 
         if (!resultUrls || resultUrls.length === 0) {
-            throw new Error("API 未返回任何图片");
+            throw new Error(t("error_no_images"));
         }
 
         renderResults(root, resultUrls, bounds, prompt);
 
         // Auto place first one
         if (resultUrls.length > 0) {
-            btn.textContent = "正在回填...";
+            btn.textContent = t("btn_placing");
             // Use the bounds we detected earlier
             await placeImageToSelection(resultUrls[0], bounds, prompt);
         }
 
     } catch (e) {
         console.error("Generate error:", e);
-        await app.showAlert(`生成失败: ${e.message}`);
+        await app.showAlert(t("error_generate_failed") + `: ${e.message}`);
     } finally {
         btn.disabled = false;
         btn.textContent = originalText;

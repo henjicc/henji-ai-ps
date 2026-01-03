@@ -120,21 +120,34 @@ body {
     flex-shrink: 0;
 }
 
+/* 改用 Flex 布局替代 Grid，以提高 UXP 兼容性 */
 .size-row {
-    display: grid;
-    grid-template-columns: auto 1fr 1fr auto;
-    gap: 8px;
+    display: flex !important;
+    flex-direction: row !important;
     align-items: flex-end;
+    gap: 8px;
+    width: 100%;
+    /* debug background removed */
 }
 
 .preset-wrapper {
+    flex: 0 0 auto;
+    width: 80px;
+}
+
+.size-input {
+    flex: 1;
     display: flex;
-    align-items: flex-end;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+    /* 防止溢出 */
 }
 
 .size-actions {
     display: flex;
     gap: 4px;
+    align-items: flex-end;
 }
 
 .ref-images-container {

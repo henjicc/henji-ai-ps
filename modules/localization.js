@@ -16,13 +16,13 @@ const translations = {
         label_prompt: "提示词",
         placeholder_prompt: "描述你想生成的图像...",
         label_advanced: "高级参数",
-        checkbox_watermark: "添加水印",
         label_optimize_prompt: "提示词优化",
         option_disabled: "禁用",
         option_standard: "标准",
         btn_generate: "生成图像",
         btn_generating: "生成中...",
         btn_placing: "正在回填...",
+        btn_sync_selection: "同步选区",
         label_results: "生成结果",
 
         // Settings
@@ -31,7 +31,7 @@ const translations = {
         label_ppio: "派欧云 (PPIO)",
         placeholder_api_key: "请输入 API Key",
         label_ratio_presets: "比例预设",
-        checkbox_ratio_lock: "启用比例限制",
+        checkbox_adjust_ratio: "调整选区比例",
         info_ratio_lock: "关闭后可自由输入任意尺寸",
         placeholder_new_ratio: "如 16:9",
         btn_add: "添加",
@@ -39,6 +39,7 @@ const translations = {
         btn_cancel: "取消",
         btn_save: "保存",
         label_language: "语言/Language",
+        checkbox_show_provider_prefix: "显示供应商前缀",
 
         // Generate Tab (placeholder)
         msg_generate_wip: "🚧 文生图功能开发中...",
@@ -50,6 +51,7 @@ const translations = {
         error_no_prompt: "请输入提示词",
         error_no_api_key: "请先在设置中配置 API Key",
         error_no_images: "API 未返回任何图片",
+        error_no_selection: "当前无有效选区",
         error_generate_failed: "生成失败",
         error_place_failed: "上图失败",
         error_save_failed: "保存设置失败"
@@ -69,13 +71,13 @@ const translations = {
         label_prompt: "Prompt",
         placeholder_prompt: "Describe the image you want to generate...",
         label_advanced: "Advanced",
-        checkbox_watermark: "Add watermark",
         label_optimize_prompt: "Prompt Optimization",
         option_disabled: "Disabled",
         option_standard: "Standard",
         btn_generate: "Generate",
         btn_generating: "Generating...",
         btn_placing: "Placing...",
+        btn_sync_selection: "Sync Selection",
         label_results: "Results",
 
         // Settings
@@ -84,7 +86,7 @@ const translations = {
         label_ppio: "PPIO Cloud",
         placeholder_api_key: "Enter API Key",
         label_ratio_presets: "Ratio Presets",
-        checkbox_ratio_lock: "Enable ratio lock",
+        checkbox_adjust_ratio: "Adjust Selection Ratio",
         info_ratio_lock: "Disable for custom dimensions",
         placeholder_new_ratio: "e.g. 16:9",
         btn_add: "Add",
@@ -92,6 +94,7 @@ const translations = {
         btn_cancel: "Cancel",
         btn_save: "Save",
         label_language: "语言/Language",
+        checkbox_show_provider_prefix: "Show provider prefix",
 
         // Generate Tab (placeholder)
         msg_generate_wip: "🚧 Text-to-image coming soon...",
@@ -103,6 +106,7 @@ const translations = {
         error_no_prompt: "Please enter a prompt",
         error_no_api_key: "Please configure API Key in settings",
         error_no_images: "API returned no images",
+        error_no_selection: "No active selection",
         error_generate_failed: "Generation failed",
         error_place_failed: "Failed to place image",
         error_save_failed: "Failed to save settings"

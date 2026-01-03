@@ -57,13 +57,13 @@ function getDefaultPresets() {
     return DEFAULT_RATIOS;
 }
 
-function isRatioLockEnabled() {
-    const saved = localStorage.getItem("ratio_lock");
-    return saved !== "false";
+function isAdjustRatioEnabled() {
+    const saved = localStorage.getItem("adjust_ratio");
+    return saved !== "false"; // default true
 }
 
-function setRatioLockEnabled(enabled) {
-    localStorage.setItem("ratio_lock", String(enabled));
+function setAdjustRatioEnabled(enabled) {
+    localStorage.setItem("adjust_ratio", String(enabled));
 }
 
 // Language preference
@@ -75,6 +75,16 @@ function setSavedLanguage(lang) {
     localStorage.setItem("ui_language", lang);
 }
 
+// Provider prefix preference
+function isShowProviderPrefix() {
+    const saved = localStorage.getItem("show_provider_prefix");
+    return saved !== "false"; // default true
+}
+
+function setShowProviderPrefix(enabled) {
+    localStorage.setItem("show_provider_prefix", String(enabled));
+}
+
 module.exports = {
     getProviders,
     saveApiKey,
@@ -82,8 +92,10 @@ module.exports = {
     getRatioPresets,
     saveRatioPresets,
     getDefaultPresets,
-    isRatioLockEnabled,
-    setRatioLockEnabled,
+    isAdjustRatioEnabled,
+    setAdjustRatioEnabled,
     getSavedLanguage,
-    setSavedLanguage
+    setSavedLanguage,
+    isShowProviderPrefix,
+    setShowProviderPrefix
 };

@@ -140,4 +140,44 @@ async function getSelectionBase64() {
     return base64;
 }
 
-module.exports = { getSelectionBounds, getSelectionBase64 };
+/**
+ * 设置矩形选区
+ * @param {number} top 
+ * @param {number} left 
+ * @param {number} bottom 
+ * @param {number} right 
+ */
+async function setSelection(top, left, bottom, right) {
+    const { batchPlay } = require("photoshop").action;
+    const { executeAsModal } = require("photoshop").core;
+
+    await executeAsModal(async () => {
+        await batchPlay(
+            [
+                {
+                    _obj: "set",
+                    _target: [
+                        {
+                            _ref: "channel",
+                            _property: "selection"
+                        }
+                    ],
+                    to: {
+                        _obj: "rectangle",
+                        top: { _unit: "pixelsUnit", _value: top },
+                        left: { _unit: "pixelsUnit", _value: left },
+                        bottom: { _unit: "pixelsUnit", _value: bottom },
+                        right: { _unit: "pixelsUnit", _value: right }
+                    }
+                }
+            ],
+            {}
+        );
+    }, { commandName: "Set Selection" });
+}
+
+module.exports = {
+    getSelectionBounds,
+    getSelectionBase64,
+    setSelection
+};
