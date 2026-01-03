@@ -227,9 +227,50 @@ body {
     opacity: 0.8;
 }
 
+/* Fix for details tag not collapsing when display: flex is applied */
+details.section.advanced {
+    display: block;
+}
+
+details.section.advanced[open] .param-row {
+    margin-bottom: 8px;
+    /* Restore spacing typically handled by gap */
+}
+
 .spacer {
     flex: 1;
 }
+
+/* Collapsible Section (Manual Implementation) */
+.collapsible-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    cursor: pointer;
+    opacity: 0.8;
+    user-select: none;
+    padding: 4px 0;
+}
+
+.collapsible-header:hover {
+    opacity: 1;
+}
+
+.collapsible-content {
+    display: none;
+}
+
+.collapsible-section.open .collapsible-content {
+    display: block;
+}
+
+.arrow {
+    display: inline-block;
+    font-size: 10px;
+    transition: transform 0.2s ease;
+}
+
+
 
 /* Settings Styles Refined */
 .settings-section {

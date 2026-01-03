@@ -72,6 +72,22 @@ function initPanel(node) {
     // 生成按钮
     rootNode.querySelector("#btn-generate").addEventListener("click", () => generate(rootNode));
 
+    // 高级参数折叠逻辑
+    const toggleAdvanced = rootNode.querySelector("#btn-toggle-advanced");
+    if (toggleAdvanced) {
+        toggleAdvanced.addEventListener("click", () => {
+            const section = rootNode.querySelector("#advanced-section");
+            section.classList.toggle("open");
+
+            // 手动切换箭头字符 (Fix for CSS transform issues)
+            const arrow = toggleAdvanced.querySelector(".arrow");
+            if (arrow) {
+                const isOpen = section.classList.contains("open");
+                arrow.textContent = isOpen ? "▼" : "◀";
+            }
+        });
+    }
+
     // 初始化加载
 
     // 初始化加载

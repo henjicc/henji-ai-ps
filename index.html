@@ -74,30 +74,34 @@
             </section>
 
             <!-- 高级参数（可折叠） -->
-            <details class="section advanced">
-                <summary class="advanced-summary"><sp-label data-i18n="label_advanced">高级参数</sp-label> <span
-                        class="arrow">▼</span></summary>
-
-
-                <div class="param-row" style="margin-top: 8px;">
-                    <sp-label data-i18n="label_optimize_prompt">提示词优化</sp-label>
-                    <sp-picker id="optimize-prompt" style="width: 100%;">
-                        <sp-menu slot="options">
-                            <sp-menu-item value="disabled" data-i18n="option_disabled">禁用</sp-menu-item>
-                            <sp-menu-item value="standard" selected data-i18n="option_standard">标准</sp-menu-item>
-                        </sp-menu>
-                    </sp-picker>
+            <div class="section advanced collapsible-section" id="advanced-section">
+                <div class="collapsible-header" id="btn-toggle-advanced">
+                    <span data-i18n="label_advanced"
+                        style="font-size: 11px; font-weight: 700; color: var(--uxp-host-text-color);">高级参数</span>
+                    <span class="arrow">◀</span>
                 </div>
 
-                <div class="param-row" style="margin-top: 8px;">
-                    <sp-label data-i18n="label_feather">羽化</sp-label>
-                    <div style="display: flex; align-items: center;">
-                        <sp-textfield type="number" id="feather-value" value="25" min="0"
-                            style="width: 70px;"></sp-textfield>
-                        <span style="margin-left: 6px;">px</span>
+                <div class="collapsible-content" id="advanced-content">
+                    <div class="param-row" style="margin-top: 8px;">
+                        <sp-label data-i18n="label_optimize_prompt">提示词优化</sp-label>
+                        <sp-picker id="optimize-prompt" style="width: 100%;">
+                            <sp-menu slot="options">
+                                <sp-menu-item value="disabled" data-i18n="option_disabled">禁用</sp-menu-item>
+                                <sp-menu-item value="standard" selected data-i18n="option_standard">标准</sp-menu-item>
+                            </sp-menu>
+                        </sp-picker>
+                    </div>
+
+                    <div class="param-row" style="margin-top: 8px;">
+                        <sp-label data-i18n="label_feather">羽化</sp-label>
+                        <div style="display: flex; align-items: center;">
+                            <sp-textfield type="number" id="feather-value" value="25" min="0"
+                                style="width: 70px;"></sp-textfield>
+                            <span style="margin-left: 6px;">px</span>
+                        </div>
                     </div>
                 </div>
-            </details>
+            </div>
 
             <div class="spacer"></div>
 
