@@ -188,12 +188,28 @@ async function addRefImage() {
         return;
     }
 
-    const file = await fs.getFileForOpening({ types: ["png", "jpg", "jpeg", "webp"] });
+    // Let user pick any file - UXP types filter may not work correctly on all platforms
+    const file = await fs.getFileForOpening();
     if (!file) return;
 
-    const data = await file.read({ format: fs.formats.binary });
-    const base64 = arrayBufferToBase64(data);
-    const prefix = "data:image/png;base64," + base64;
+    const data = await file.read({ format: require("uxp").storage.formats.binary });
+    const rawData = data.binary_data || data;
+    const base64 = arrayBufferToBase64(rawData);
+
+    // Detect MIME type from file extension
+    const ext = file.name.split('.').pop().toLowerCase();
+    const mimeTypes = {
+        'png': 'image/png',
+        'jpg': 'image/jpeg',
+        'jpeg': 'image/jpeg',
+        'webp': 'image/webp',
+        'bmp': 'image/bmp',
+        'tiff': 'image/tiff',
+        'tif': 'image/tiff',
+        'gif': 'image/gif'
+    };
+    const mimeType = mimeTypes[ext] || 'image/png';
+    const prefix = `data:${mimeType};base64,` + base64;
 
     refImages.push({
         id: Date.now().toString(),
