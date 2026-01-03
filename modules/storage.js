@@ -66,6 +66,15 @@ function setRatioLockEnabled(enabled) {
     localStorage.setItem("ratio_lock", String(enabled));
 }
 
+// Language preference
+function getSavedLanguage() {
+    return localStorage.getItem("ui_language") || "zh";
+}
+
+function setSavedLanguage(lang) {
+    localStorage.setItem("ui_language", lang);
+}
+
 module.exports = {
     getProviders,
     saveApiKey,
@@ -74,5 +83,7 @@ module.exports = {
     saveRatioPresets,
     getDefaultPresets,
     isRatioLockEnabled,
-    setRatioLockEnabled
+    setRatioLockEnabled,
+    getSavedLanguage,
+    setSavedLanguage
 };

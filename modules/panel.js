@@ -2,10 +2,11 @@
 const app = require("photoshop").app;
 const fs = require("uxp").storage.localFileSystem;
 const { PpioApi } = require("./api/ppio.js");
-const { saveApiKey, getApiKey, getRatioPresets, saveRatioPresets, isRatioLockEnabled } = require("./storage.js");
+const { saveApiKey, getApiKey, getRatioPresets, saveRatioPresets, isRatioLockEnabled, getSavedLanguage, setSavedLanguage } = require("./storage.js");
 const { getSelectionBounds, getSelectionBase64 } = require("./photoshop/selection.js");
 const { placeImageToSelection } = require("./photoshop/layer.js");
 const { adaptSizeForApi } = require("./utils.js");
+const { setLanguage, applyTranslations, t } = require("./localization.js");
 
 let currentApi = new PpioApi(); // 默认 PPIO
 let refImages = []; // { id: string, file: File, url: string(base64) }
@@ -60,6 +61,11 @@ function initPanel(node) {
     // 初始化加载
     loadSettings(rootNode);
     refreshPresetDropdown(rootNode);
+
+    // 加载语言并应用翻译
+    const savedLang = getSavedLanguage();
+    setLanguage(savedLang);
+    applyTranslations(rootNode);
 }
 
 // ---------------- Tab Switching Logic ----------------
@@ -96,23 +102,43 @@ async function openSettings(root) {
     if (field) field.value = key || "";
     renderRatioPresetsInSettings(root);
 
+    // 加载当前语言到选择器
+    const langSelector = root.querySelector("#language-selector");
+    if (langSelector) {
+        langSelector.value = getSavedLanguage();
+    }
+
     // 切换：隐藏 Tab 区域，显示设置视图
     if (tabHeader) tabHeader.style.display = "none";
     tabContents.forEach(tc => tc.classList.add("hidden"));
     if (viewSettings) viewSettings.style.display = "flex";
+
+    // 应用翻译到设置视图
+    applyTranslations(root);
 }
 
 async function saveSettings(root) {
     try {
+        // 保存 API Key
         const field = root.querySelector("#api-key-ppio");
         if (field) {
             await saveApiKey("ppio", field.value);
         }
+
+        // 保存语言设置
+        const langSelector = root.querySelector("#language-selector");
+        if (langSelector) {
+            const newLang = langSelector.value;
+            setSavedLanguage(newLang);
+            setLanguage(newLang);
+            applyTranslations(root);
+        }
+
         // Refresh main UI presets in case they changed
         refreshPresetDropdown(root);
         closeSettings(root);
     } catch (e) {
-        await app.showAlert("保存设置失败: " + e.message + "\n" + e.stack);
+        await app.showAlert(t("error_save_failed") + ": " + e.message);
     }
 }
 

@@ -1,0 +1,184 @@
+// modules/localization.js
+// 多语言翻译配置
+
+const translations = {
+    zh: {
+        // Tabs
+        tab_edit: "编辑",
+        tab_generate: "生成",
+        tab_tools: "工具",
+
+        // Edit Tab
+        label_model: "模型",
+        label_ref_images: "参考图（可选，最多14张）",
+        label_width: "宽度",
+        label_height: "高度",
+        label_prompt: "提示词",
+        placeholder_prompt: "描述你想生成的图像...",
+        label_advanced: "高级参数",
+        checkbox_watermark: "添加水印",
+        label_optimize_prompt: "提示词优化",
+        option_disabled: "禁用",
+        option_standard: "标准",
+        btn_generate: "生成图像",
+        btn_generating: "生成中...",
+        btn_placing: "正在回填...",
+        label_results: "生成结果",
+
+        // Settings
+        title_settings: "设置",
+        label_api_keys: "API 密钥",
+        label_ppio: "派欧云 (PPIO)",
+        placeholder_api_key: "请输入 API Key",
+        label_ratio_presets: "比例预设",
+        checkbox_ratio_lock: "启用比例限制",
+        info_ratio_lock: "关闭后可自由输入任意尺寸",
+        placeholder_new_ratio: "如 16:9",
+        btn_add: "添加",
+        btn_reset: "重置",
+        btn_cancel: "取消",
+        btn_save: "保存",
+        label_language: "语言/Language",
+
+        // Generate Tab (placeholder)
+        msg_generate_wip: "🚧 文生图功能开发中...",
+
+        // Tools Tab (placeholder)
+        msg_tools_wip: "🛠️ 工具功能开发中...",
+
+        // Error messages
+        error_no_prompt: "请输入提示词",
+        error_no_api_key: "请先在设置中配置 API Key",
+        error_no_images: "API 未返回任何图片",
+        error_generate_failed: "生成失败",
+        error_place_failed: "上图失败",
+        error_save_failed: "保存设置失败"
+    },
+
+    en: {
+        // Tabs
+        tab_edit: "Edit",
+        tab_generate: "Generate",
+        tab_tools: "Tools",
+
+        // Edit Tab
+        label_model: "Model",
+        label_ref_images: "Reference Images (optional, max 14)",
+        label_width: "Width",
+        label_height: "Height",
+        label_prompt: "Prompt",
+        placeholder_prompt: "Describe the image you want to generate...",
+        label_advanced: "Advanced",
+        checkbox_watermark: "Add watermark",
+        label_optimize_prompt: "Prompt Optimization",
+        option_disabled: "Disabled",
+        option_standard: "Standard",
+        btn_generate: "Generate",
+        btn_generating: "Generating...",
+        btn_placing: "Placing...",
+        label_results: "Results",
+
+        // Settings
+        title_settings: "Settings",
+        label_api_keys: "API Keys",
+        label_ppio: "PPIO Cloud",
+        placeholder_api_key: "Enter API Key",
+        label_ratio_presets: "Ratio Presets",
+        checkbox_ratio_lock: "Enable ratio lock",
+        info_ratio_lock: "Disable for custom dimensions",
+        placeholder_new_ratio: "e.g. 16:9",
+        btn_add: "Add",
+        btn_reset: "Reset",
+        btn_cancel: "Cancel",
+        btn_save: "Save",
+        label_language: "语言/Language",
+
+        // Generate Tab (placeholder)
+        msg_generate_wip: "🚧 Text-to-image coming soon...",
+
+        // Tools Tab (placeholder)
+        msg_tools_wip: "🛠️ Tools coming soon...",
+
+        // Error messages
+        error_no_prompt: "Please enter a prompt",
+        error_no_api_key: "Please configure API Key in settings",
+        error_no_images: "API returned no images",
+        error_generate_failed: "Generation failed",
+        error_place_failed: "Failed to place image",
+        error_save_failed: "Failed to save settings"
+    }
+};
+
+let currentLang = "zh";
+
+/**
+ * 设置当前语言
+ */
+function setLanguage(lang) {
+    if (translations[lang]) {
+        currentLang = lang;
+    }
+}
+
+/**
+ * 获取当前语言
+ */
+function getLanguage() {
+    return currentLang;
+}
+
+/**
+ * 获取翻译文本
+ * @param {string} key 翻译键
+ * @param {object} params 替换参数，如 {count: 5}
+ */
+function t(key, params = {}) {
+    const lang = translations[currentLang] || translations.zh;
+    let text = lang[key] || translations.zh[key] || key;
+
+    // 替换占位符 {param}
+    Object.keys(params).forEach(param => {
+        text = text.replace(new RegExp(`\\{${param}\\}`, 'g'), params[param]);
+    });
+
+    return text;
+}
+
+/**
+ * 应用翻译到 DOM
+ * @param {Element} root 根元素
+ */
+function applyTranslations(root) {
+    // 翻译带有 data-i18n 属性的元素
+    const elements = root.querySelectorAll("[data-i18n]");
+    elements.forEach(el => {
+        const key = el.getAttribute("data-i18n");
+        el.textContent = t(key);
+    });
+
+    // 翻译 placeholder
+    const placeholders = root.querySelectorAll("[data-i18n-placeholder]");
+    placeholders.forEach(el => {
+        const key = el.getAttribute("data-i18n-placeholder");
+        el.placeholder = t(key);
+    });
+}
+
+/**
+ * 获取可用语言列表
+ */
+function getAvailableLanguages() {
+    return [
+        { code: "zh", name: "中文" },
+        { code: "en", name: "English" }
+    ];
+}
+
+module.exports = {
+    translations,
+    setLanguage,
+    getLanguage,
+    t,
+    applyTranslations,
+    getAvailableLanguages
+};

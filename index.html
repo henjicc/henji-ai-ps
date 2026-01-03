@@ -14,13 +14,13 @@
         <header class="tab-header">
             <div class="sp-tabs" id="main-tabs">
                 <div class="sp-tab selected" data-tab="edit">
-                    <sp-label>编辑</sp-label>
+                    <sp-label data-i18n="tab_edit">编辑</sp-label>
                 </div>
                 <div class="sp-tab" data-tab="generate">
-                    <sp-label>生成</sp-label>
+                    <sp-label data-i18n="tab_generate">生成</sp-label>
                 </div>
                 <div class="sp-tab" data-tab="tools">
-                    <sp-label>工具</sp-label>
+                    <sp-label data-i18n="tab_tools">工具</sp-label>
                 </div>
             </div>
             <sp-action-button id="btn-open-settings" quiet title="设置">
@@ -41,7 +41,7 @@
         <div id="tab-content-edit" class="tab-content">
             <!-- 模型选择 -->
             <section class="section">
-                <sp-label>模型</sp-label>
+                <sp-label data-i18n="label_model">模型</sp-label>
                 <sp-picker id="model-selector" value="seedream-4.5" style="width: 100%;">
                     <sp-menu slot="options">
                         <sp-menu-item value="seedream-4.5" selected>Seedream 4.5</sp-menu-item>
@@ -51,7 +51,7 @@
 
             <!-- 参考图上传 -->
             <section class="section">
-                <sp-label>参考图（可选，最多14张）</sp-label>
+                <sp-label data-i18n="label_ref_images">参考图（可选，最多14张）</sp-label>
                 <div class="ref-images-container" id="ref-images">
                     <div class="add-image-btn" id="btn-add-ref">
                         <svg viewBox="0 0 18 18" width="12" height="12">
@@ -71,11 +71,11 @@
                 </div>
 
                 <div class="size-input">
-                    <sp-label>宽度</sp-label>
+                    <sp-label data-i18n="label_width">宽度</sp-label>
                     <sp-textfield type="number" id="width" value="2048"></sp-textfield>
                 </div>
                 <div class="size-input">
-                    <sp-label>高度</sp-label>
+                    <sp-label data-i18n="label_height">高度</sp-label>
                     <sp-textfield type="number" id="height" value="2048"></sp-textfield>
                 </div>
                 <div class="size-actions">
@@ -101,23 +101,24 @@
 
             <!-- 提示词 -->
             <section class="section">
-                <sp-label>提示词</sp-label>
-                <sp-textarea id="prompt" placeholder="描述你想生成的图像..." multiline
+                <sp-label data-i18n="label_prompt">提示词</sp-label>
+                <sp-textarea id="prompt" data-i18n-placeholder="placeholder_prompt" placeholder="描述你想生成的图像..." multiline
                     style="width: 100%; height: 80px;"></sp-textarea>
             </section>
 
             <!-- 高级参数（可折叠） -->
             <details class="section advanced">
-                <summary class="advanced-summary"><sp-label>高级参数</sp-label> <span class="arrow">▼</span></summary>
+                <summary class="advanced-summary"><sp-label data-i18n="label_advanced">高级参数</sp-label> <span
+                        class="arrow">▼</span></summary>
                 <div class="param-row">
-                    <sp-checkbox id="watermark">添加水印</sp-checkbox>
+                    <sp-checkbox id="watermark" data-i18n="checkbox_watermark">添加水印</sp-checkbox>
                 </div>
                 <div class="param-row" style="margin-top: 8px;">
-                    <sp-label>提示词优化</sp-label>
+                    <sp-label data-i18n="label_optimize_prompt">提示词优化</sp-label>
                     <sp-picker id="optimize-prompt" style="width: 100%;">
                         <sp-menu slot="options">
-                            <sp-menu-item value="disabled">禁用</sp-menu-item>
-                            <sp-menu-item value="standard" selected>标准</sp-menu-item>
+                            <sp-menu-item value="disabled" data-i18n="option_disabled">禁用</sp-menu-item>
+                            <sp-menu-item value="standard" selected data-i18n="option_standard">标准</sp-menu-item>
                         </sp-menu>
                     </sp-picker>
                 </div>
@@ -127,14 +128,14 @@
 
             <!-- 生成按钮 -->
             <section class="section">
-                <sp-button variant="cta" id="btn-generate" style="width: 100%;">
+                <sp-button variant="cta" id="btn-generate" style="width: 100%;" data-i18n="btn_generate">
                     生成图像
                 </sp-button>
             </section>
 
             <!-- 结果展示 -->
             <section class="section results" id="results-section" style="display: none;">
-                <sp-label>生成结果</sp-label>
+                <sp-label data-i18n="label_results">生成结果</sp-label>
                 <div class="result-gallery" id="result-gallery"></div>
             </section>
         </div>
@@ -142,32 +143,46 @@
         <!-- ================= 生成 Tab 内容 ================= -->
         <div id="tab-content-generate" class="tab-content hidden">
             <section class="section" style="text-align: center; padding: 40px 0;">
-                <sp-body>🚧 文生图功能开发中...</sp-body>
+                <sp-body data-i18n="msg_generate_wip">🚧 文生图功能开发中...</sp-body>
             </section>
         </div>
 
         <!-- ================= 工具 Tab 内容 ================= -->
         <div id="tab-content-tools" class="tab-content hidden">
             <section class="section" style="text-align: center; padding: 40px 0;">
-                <sp-body>🛠️ 工具功能开发中...</sp-body>
+                <sp-body data-i18n="msg_tools_wip">🛠️ 工具功能开发中...</sp-body>
             </section>
         </div>
 
         <!-- ================= 设置视图 ================= -->
         <div id="view-settings" class="view" style="display: none;">
             <header class="header">
-                <sp-heading size="S">设置</sp-heading>
+                <sp-heading size="S" data-i18n="title_settings">设置</sp-heading>
             </header>
             <sp-divider size="large"></sp-divider>
 
             <div class="view-content">
                 <!-- API 密钥管理 -->
+                <!-- 语言设置 -->
                 <div class="settings-section">
-                    <sp-label size="L">API 密钥</sp-label>
+                    <sp-label size="L" data-i18n="label_language">语言/Language</sp-label>
+                    <sp-picker id="language-selector" style="width: 100%;">
+                        <sp-menu slot="options">
+                            <sp-menu-item value="zh" selected>中文</sp-menu-item>
+                            <sp-menu-item value="en">English</sp-menu-item>
+                        </sp-menu>
+                    </sp-picker>
+                </div>
+
+                <sp-divider size="medium" style="margin: 16px 0;"></sp-divider>
+
+                <!-- API 密钥管理 -->
+                <div class="settings-section">
+                    <sp-label size="L" data-i18n="label_api_keys">API 密钥</sp-label>
                     <div class="api-key-row">
-                        <sp-body>派欧云 (PPIO)</sp-body>
-                        <sp-textfield type="password" id="api-key-ppio" placeholder="请输入 API Key"
-                            style="width: 100%;"></sp-textfield>
+                        <sp-body data-i18n="label_ppio">派欧云 (PPIO)</sp-body>
+                        <sp-textfield type="password" id="api-key-ppio" data-i18n-placeholder="placeholder_api_key"
+                            placeholder="请输入 API Key" style="width: 100%;"></sp-textfield>
                     </div>
                 </div>
 
@@ -175,10 +190,10 @@
 
                 <!-- 比例预设管理 -->
                 <div class="settings-section">
-                    <sp-label size="L">比例预设</sp-label>
+                    <sp-label size="L" data-i18n="label_ratio_presets">比例预设</sp-label>
                     <div class="ratio-settings">
-                        <sp-checkbox id="ratio-lock" checked>启用比例限制</sp-checkbox>
-                        <sp-body size="XS" class="info-text">关闭后可自由输入任意尺寸</sp-body>
+                        <sp-checkbox id="ratio-lock" checked data-i18n="checkbox_ratio_lock">启用比例限制</sp-checkbox>
+                        <sp-body size="XS" class="info-text" data-i18n="info_ratio_lock">关闭后可自由输入任意尺寸</sp-body>
                     </div>
 
                     <div class="ratio-list" id="ratio-list">
@@ -186,16 +201,17 @@
                     </div>
 
                     <div class="add-ratio-row">
-                        <sp-textfield id="new-ratio" placeholder="如 16:9" style="width: 80px;"></sp-textfield>
-                        <sp-button variant="secondary" id="btn-add-ratio">添加</sp-button>
-                        <sp-button variant="secondary" id="btn-reset-ratios" title="重置">重置</sp-button>
+                        <sp-textfield id="new-ratio" data-i18n-placeholder="placeholder_new_ratio" placeholder="如 16:9"
+                            style="width: 80px;"></sp-textfield>
+                        <sp-button variant="secondary" id="btn-add-ratio" data-i18n="btn_add">添加</sp-button>
+                        <sp-button variant="secondary" id="btn-reset-ratios" data-i18n="btn_reset">重置</sp-button>
                     </div>
                 </div>
             </div>
 
             <footer class="view-footer">
-                <sp-button variant="secondary" id="btn-cancel-settings">取消</sp-button>
-                <sp-button variant="cta" id="btn-save-settings">保存</sp-button>
+                <sp-button variant="secondary" id="btn-cancel-settings" data-i18n="btn_cancel">取消</sp-button>
+                <sp-button variant="cta" id="btn-save-settings" data-i18n="btn_save">保存</sp-button>
             </footer>
         </div>
 
