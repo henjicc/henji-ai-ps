@@ -9,8 +9,9 @@ const { base64ToArrayBuffer } = require("../utils.js");
  * Place generated image to selection region
  * @param {string} imageUrl - URL or base64 data URL of the image
  * @param {Object} selectionBounds - {left, top, right, bottom, width, height}
+ * @param {string} layerName - Optional name for the new layer (e.g., user's prompt)
  */
-async function placeImageToSelection(imageUrl, selectionBounds) {
+async function placeImageToSelection(imageUrl, selectionBounds, layerName) {
     if (!imageUrl) {
         throw new Error("placeImageToSelection received undefined imageUrl");
     }
@@ -73,7 +74,11 @@ async function placeImageToSelection(imageUrl, selectionBounds) {
                     throw new Error("Failed to get the newly created layer");
                 }
 
-                newLayer.name = `AI_Gen_${Date.now()}`;
+                // Set layer name (truncate to 50 chars if too long)
+                const finalName = layerName
+                    ? layerName.substring(0, 600).trim()
+                    : `AI_Gen_${Date.now()}`;
+                newLayer.name = finalName;
                 console.log(`[Layer] Created layer: ${newLayer.name}`);
 
                 // 3. Scale and position to selection bounds if provided

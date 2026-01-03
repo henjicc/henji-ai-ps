@@ -320,13 +320,13 @@ async function generate(root) {
             throw new Error("API 未返回任何图片");
         }
 
-        renderResults(root, resultUrls);
+        renderResults(root, resultUrls, bounds, prompt);
 
         // Auto place first one
         if (resultUrls.length > 0) {
             btn.textContent = "正在回填...";
             // Use the bounds we detected earlier
-            await placeImageToSelection(resultUrls[0], bounds);
+            await placeImageToSelection(resultUrls[0], bounds, prompt);
         }
 
     } catch (e) {
@@ -338,7 +338,7 @@ async function generate(root) {
     }
 }
 
-function renderResults(root, urls) {
+function renderResults(root, urls, savedBounds, savedPrompt) {
     const section = root.querySelector("#results-section");
     const container = root.querySelector("#result-gallery");
     section.style.display = "flex";
@@ -354,12 +354,16 @@ function renderResults(root, urls) {
         thumb.style.margin = "4px";
         thumb.style.border = "2px solid transparent";
 
+        // Store snapshot of bounds and prompt at generation time
+        const snapshotBounds = savedBounds ? { ...savedBounds } : null;
+        const snapshotPrompt = savedPrompt || "";
+
         thumb.addEventListener("click", async () => {
             container.querySelectorAll("img").forEach(i => i.style.borderColor = "transparent");
             thumb.style.borderColor = "#2680eb";
             try {
-                const bounds = await getSelectionBounds();
-                await placeImageToSelection(url, bounds);
+                // Use saved bounds from generation time, not current selection
+                await placeImageToSelection(url, snapshotBounds, snapshotPrompt);
             } catch (e) {
                 await app.showAlert("上图失败: " + e.message);
             }
