@@ -71,6 +71,15 @@
                 <sp-label data-i18n="label_prompt">提示词</sp-label>
                 <sp-textarea id="prompt" data-i18n-placeholder="placeholder_prompt" placeholder="描述你想生成的图像..." multiline
                     style="width: 100%; height: 80px;"></sp-textarea>
+
+                <!-- 数量滑块 -->
+                <div class="param-row" style="margin-top: 12px;">
+                    <sp-label data-i18n="label_quantity">数量</sp-label>
+                    <div style="display: flex; align-items: center; gap: 8px; flex: 1;">
+                        <sp-slider id="quantity-slider" min="1" max="6" value="1" step="1" style="flex: 1;"></sp-slider>
+                        <sp-label id="quantity-value" style="min-width: 20px; text-align: right;">1</sp-label>
+                    </div>
+                </div>
             </section>
 
             <!-- 高级参数（可折叠） -->

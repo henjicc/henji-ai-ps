@@ -109,6 +109,16 @@ function initPanel(node) {
         btn4K.addEventListener("click", () => toggleQuality(btn4K));
     }
 
+    // Quantity Slider Logic
+    const quantitySlider = rootNode.querySelector("#quantity-slider");
+    const quantityLabel = rootNode.querySelector("#quantity-value");
+    if (quantitySlider && quantityLabel) {
+        // sp-slider uses 'input' event, value is accessed directly
+        quantitySlider.addEventListener("input", () => {
+            quantityLabel.textContent = quantitySlider.value;
+        });
+    }
+
     // 初始化加载
 
     // 初始化加载
@@ -590,6 +600,13 @@ async function generate(root) {
             apiImages.unshift(selectionImage);
         }
 
+        // Quantity (multi-image generation)
+        const quantity = Number(root.querySelector("#quantity-slider")?.value || 1);
+        let quantityPrefix = "";
+        if (quantity > 1) {
+            quantityPrefix = t("prompt_generate_x_images").replace("{0}", quantity);
+        }
+
         // Call API
         const resultUrls = await currentApi.generate({
             apiKey,
@@ -598,7 +615,9 @@ async function generate(root) {
             height: adapted.height,
             images: apiImages,
             watermark,
-            optimizePrompt
+            optimizePrompt,
+            quantity,
+            quantityPrefix
         });
 
         if (!resultUrls || resultUrls.length === 0) {

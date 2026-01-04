@@ -12,18 +12,34 @@ class PpioApi extends ApiProvider {
     }
 
     async generate(options) {
-        const { apiKey, prompt, width, height, images, watermark, optimizePrompt } = options;
+        const { apiKey, prompt, width, height, images, watermark, optimizePrompt, quantity, quantityPrefix } = options;
 
         if (!apiKey) {
             throw new Error("API Key is missing for PPIO provider");
         }
 
+        // 处理多图生成的提示词前缀
+        let finalPrompt = prompt;
+        if (quantity && quantity > 1 && quantityPrefix) {
+            finalPrompt = quantityPrefix + prompt;
+        }
+
         // 构建请求体
         const payload = {
-            prompt: prompt,
+            prompt: finalPrompt,
             size: `${width}x${height}`,
             watermark: watermark ?? false
         };
+
+        // 多图生成 (sequential_image_generation)
+        if (quantity && quantity > 1) {
+            payload.sequential_image_generation = "auto";
+            payload.sequential_image_generation_options = {
+                max_images: quantity
+            };
+        } else {
+            payload.sequential_image_generation = "disabled";
+        }
 
         // 提示词优化
         if (optimizePrompt && optimizePrompt !== 'disabled') {
