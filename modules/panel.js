@@ -88,6 +88,27 @@ function initPanel(node) {
         });
     }
 
+    // Quality Buttons Logic
+    const btn2K = rootNode.querySelector("#btn-size-2k");
+    const btn4K = rootNode.querySelector("#btn-size-4k");
+
+    function toggleQuality(btn) {
+        if (btn.classList.contains("selected")) {
+            btn.classList.remove("selected");
+        } else {
+            // Deselect others
+            btn2K.classList.remove("selected");
+            btn4K.classList.remove("selected");
+            // Select this one
+            btn.classList.add("selected");
+        }
+    }
+
+    if (btn2K && btn4K) {
+        btn2K.addEventListener("click", () => toggleQuality(btn2K));
+        btn4K.addEventListener("click", () => toggleQuality(btn4K));
+    }
+
     // 初始化加载
 
     // 初始化加载
@@ -418,6 +439,38 @@ function expandToRatio(width, height, targetRatio) {
     }
 }
 
+function calculateAutoSizeDimensions(width, height, mode) {
+    const currentPixels = width * height;
+    let targetPixels;
+    let scale;
+
+    if (mode === '4K') {
+        // Target: 16,777,216 pixels (~4096x4096). Always scale to this target.
+        // Use floor to ensure strictly not exceeding API max limit.
+        targetPixels = 16777216;
+
+        scale = Math.sqrt(targetPixels / currentPixels);
+        console.log(`[AutoSize] 4K Mode: Scaling from ${width}x${height} (${currentPixels}px) to target ~${targetPixels}px`);
+        return {
+            width: Math.floor(width * scale),
+            height: Math.floor(height * scale)
+        };
+    } else if (mode === '2K') {
+        // Target: Min 4,194,304. Logic: User wants "restricted to approx 4M... don't be smaller".
+        // Interpreted as: Always scale to ~4MP using Ceil.
+        targetPixels = 4194304;
+
+        scale = Math.sqrt(targetPixels / currentPixels);
+        console.log(`[Quality] 2K Mode: Scaling from ${width}x${height} (${currentPixels}px) to target ~${targetPixels}px`);
+        return {
+            width: Math.ceil(width * scale),
+            height: Math.ceil(height * scale)
+        };
+    }
+
+    return { width, height };
+}
+
 
 async function generate(root) {
     console.log("Generate called");
@@ -448,6 +501,10 @@ async function generate(root) {
 
         let width = Math.round(bounds.width);
         let height = Math.round(bounds.height);
+
+        // 首先确保是8的倍数，这样后续所有操作都基于干净的起点
+        width = Math.round(width / 8) * 8;
+        height = Math.round(height / 8) * 8;
 
         // 2. Adjust Ratio Logic (New)
         // 检查是否在高级选项中勾选了 "调整选区比例" (直接读取配置)
@@ -503,6 +560,23 @@ async function generate(root) {
         const apiKey = await getApiKey("ppio");
         if (!apiKey) {
             throw new Error(t("error_no_api_key"));
+        }
+
+        // AutoSize Scaling Logic
+        const is2K = root.querySelector("#btn-size-2k")?.classList.contains("selected");
+        const is4K = root.querySelector("#btn-size-4k")?.classList.contains("selected");
+        console.log(`[AutoSize] Button States - 2K: ${is2K}, 4K: ${is4K}, Original: ${width}x${height}`);
+
+        if (is2K) {
+            const dims = calculateAutoSizeDimensions(width, height, '2K');
+            console.log(`[AutoSize] 2K Result: ${width}x${height} -> ${dims.width}x${dims.height}`);
+            width = dims.width;
+            height = dims.height;
+        } else if (is4K) {
+            const dims = calculateAutoSizeDimensions(width, height, '4K');
+            console.log(`[AutoSize] 4K Result: ${width}x${height} -> ${dims.width}x${dims.height}`);
+            width = dims.width;
+            height = dims.height;
         }
 
         // Utils adapt logic

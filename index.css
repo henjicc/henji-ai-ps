@@ -380,3 +380,11 @@ sp-action-button[disabled],
     cursor: not-allowed !important;
     opacity: 0.6;
 }
+
+#btn-size-2k.selected,
+#btn-size-4k.selected {
+    background-color: #2680eb !important;
+    /* Blue CTA color */
+    border-color: #2680eb !important;
+    color: #ffffff !important;
+}

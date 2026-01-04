@@ -82,6 +82,17 @@
                 </div>
 
                 <div class="collapsible-content" id="advanced-content">
+                    <!-- Quality Setting -->
+                    <div class="param-row" style="margin-top: 8px;">
+                        <sp-label data-i18n="label_auto_size">自动调整尺寸</sp-label>
+                        <div style="display: flex; gap: 8px;">
+                            <sp-action-button id="btn-size-2k" size="s"
+                                style="width: 64px; height: 32px;">2K</sp-action-button>
+                            <sp-action-button id="btn-size-4k" size="s"
+                                style="width: 64px; height: 32px;">4K</sp-action-button>
+                        </div>
+                    </div>
+
                     <div class="param-row" style="margin-top: 8px;">
                         <sp-label data-i18n="label_optimize_prompt">提示词优化</sp-label>
                         <sp-picker id="optimize-prompt" style="width: 100%;">
