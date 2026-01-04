@@ -54,7 +54,12 @@ class PpioApi extends ApiProvider {
         // Log payload structure
         const logPayload = JSON.parse(JSON.stringify(payload));
         if (logPayload.image) {
-            logPayload.image = logPayload.image.map(img => img.binary_data ? { binary_data: "Base64 data..." } : img);
+            logPayload.image = logPayload.image.map(img => {
+                if (typeof img === 'string' && img.length > 100) {
+                    return img.substring(0, 50) + "...[Base64 Truncated]...";
+                }
+                return img.binary_data ? { ...img, binary_data: "Base64 data..." } : img;
+            });
         }
         console.log("PPIO Request Payload:", JSON.stringify(logPayload));
         const response = await fetch(API_ENDPOINT, {
