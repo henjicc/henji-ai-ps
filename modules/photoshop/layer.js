@@ -4,6 +4,7 @@ const core = require("photoshop").core;
 const action = require("photoshop").action;
 const fs = require("uxp").storage.localFileSystem;
 const { base64ToArrayBuffer } = require("../utils.js");
+const { getLayerColor } = require("../storage.js");
 
 /**
  * Place generated image to selection region
@@ -83,6 +84,21 @@ async function placeImageToSelection(imageUrl, selectionBounds, layerName, feath
                 newLayer.name = finalName;
                 console.log(`[Layer] Created layer: ${newLayer.name}`);
                 createdLayerId = newLayer.id;  // Store layer ID for return
+
+                // Set layer color if configured
+                const layerColor = getLayerColor();
+                if (layerColor && layerColor !== "none") {
+                    await action.batchPlay([{
+                        _obj: "set",
+                        _target: [{ _ref: "layer", _enum: "ordinal", _value: "targetEnum" }],
+                        to: {
+                            _obj: "layer",
+                            color: { _enum: "color", _value: layerColor }
+                        },
+                        _isCommand: true
+                    }], { synchronousExecution: true });
+                    console.log(`[Layer] Set color: ${layerColor}`);
+                }
 
                 // 3. Scale and position to selection bounds if provided
                 if (selectionBounds) {

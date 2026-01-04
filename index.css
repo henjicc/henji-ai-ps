@@ -428,3 +428,27 @@ sp-action-button[disabled],
     background: linear-gradient(to right, #2680eb 0%, #2680eb var(--slider-progress, 0%), #3a3a3a var(--slider-progress, 0%), #3a3a3a 100%);
     border-radius: 3px;
 }
+
+/* Color Swatch Selection */
+.color-swatch {
+    box-sizing: border-box;
+    transition: transform 0.15s;
+    position: relative;
+    overflow: visible;
+}
+
+.color-swatch:hover {
+    transform: scale(1.1);
+}
+
+.color-swatch.selected::after {
+    content: '';
+    position: absolute;
+    top: -4px;
+    left: -4px;
+    right: -4px;
+    bottom: -4px;
+    border: 2px solid var(--uxp-host-text-color);
+    border-radius: 6px;
+    pointer-events: none;
+}

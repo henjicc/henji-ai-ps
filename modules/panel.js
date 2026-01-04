@@ -2,7 +2,7 @@
 const app = require("photoshop").app;
 const fs = require("uxp").storage.localFileSystem;
 const { PpioApi } = require("./api/ppio.js");
-const { saveApiKey, getApiKey, getRatioPresets, saveRatioPresets, isAdjustRatioEnabled, setAdjustRatioEnabled, getSavedLanguage, setSavedLanguage, isShowProviderPrefix, setShowProviderPrefix } = require("./storage.js");
+const { saveApiKey, getApiKey, getRatioPresets, saveRatioPresets, isAdjustRatioEnabled, setAdjustRatioEnabled, getSavedLanguage, setSavedLanguage, isShowProviderPrefix, setShowProviderPrefix, getLayerColor, setLayerColor } = require("./storage.js");
 const { getSelectionBounds, getSelectionBase64, setSelection } = require("./photoshop/selection.js");
 const { placeImageToSelection, replaceLayerContent } = require("./photoshop/layer.js");
 const { adaptSizeForApi } = require("./utils.js");
@@ -61,6 +61,27 @@ function initPanel(node) {
     if (adjustRatioCheckbox) {
         adjustRatioCheckbox.addEventListener("change", (e) => {
             setAdjustRatioEnabled(e.target.checked);
+        });
+    }
+
+    // Layer Color Swatches
+    const colorSwatches = rootNode.querySelectorAll("#layer-color-swatches .color-swatch");
+    if (colorSwatches.length > 0) {
+        // Load saved color and mark selected
+        const savedColor = getLayerColor();
+        colorSwatches.forEach(swatch => {
+            if (swatch.dataset.color === savedColor) {
+                swatch.classList.add("selected");
+            } else {
+                swatch.classList.remove("selected");
+            }
+
+            swatch.addEventListener("click", () => {
+                colorSwatches.forEach(s => s.classList.remove("selected"));
+                swatch.classList.add("selected");
+                setLayerColor(swatch.dataset.color);
+                console.log(`[Settings] Layer color set to: ${swatch.dataset.color}`);
+            });
         });
     }
 

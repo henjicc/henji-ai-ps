@@ -82,7 +82,16 @@ function isShowProviderPrefix() {
 }
 
 function setShowProviderPrefix(enabled) {
-    localStorage.setItem("show_provider_prefix", String(enabled));
+    localStorage.setItem("show_provider_prefix", enabled ? "true" : "false");
+}
+
+// Layer Color
+function getLayerColor() {
+    return localStorage.getItem("layer_color") || "none";
+}
+
+function setLayerColor(color) {
+    localStorage.setItem("layer_color", color);
 }
 
 module.exports = {
@@ -97,5 +106,7 @@ module.exports = {
     getSavedLanguage,
     setSavedLanguage,
     isShowProviderPrefix,
-    setShowProviderPrefix
+    setShowProviderPrefix,
+    getLayerColor,
+    setLayerColor
 };

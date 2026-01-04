@@ -186,6 +186,53 @@
                         data-i18n="checkbox_show_provider_prefix">显示供应商前缀</sp-checkbox>
                 </div>
 
+                <!-- 图层颜色设置 -->
+                <div class="settings-section" style="margin-top: 12px;">
+                    <sp-label size="L" data-i18n="label_layer_color">图层颜色</sp-label>
+                    <div id="layer-color-swatches" style="display: flex; margin-top: 8px; flex-wrap: wrap;">
+                        <div class="color-swatch selected" data-color="none" title="无"
+                            style="width: 22px; height: 22px; border-radius: 4px; background: linear-gradient(135deg, #555 45%, #888 55%); position: relative; cursor: pointer; margin-right: 6px; margin-bottom: 6px;">
+                            <svg viewBox="0 0 22 22"
+                                style="position: absolute; top: 0; left: 0; width: 100%; height: 100%;">
+                                <line x1="4" y1="4" x2="18" y2="18" stroke="#ff4444" stroke-width="2" />
+                            </svg>
+                        </div>
+                        <div class="color-swatch" data-color="red" title="红色"
+                            style="width: 22px; height: 22px; border-radius: 4px; background: #FF756E; cursor: pointer; margin-right: 6px; margin-bottom: 6px;">
+                        </div>
+                        <div class="color-swatch" data-color="orange" title="橙色"
+                            style="width: 22px; height: 22px; border-radius: 4px; background: #FAA855; cursor: pointer; margin-right: 6px; margin-bottom: 6px;">
+                        </div>
+                        <div class="color-swatch" data-color="yellowColor" title="黄色"
+                            style="width: 22px; height: 22px; border-radius: 4px; background: #E3DB5D; cursor: pointer; margin-right: 6px; margin-bottom: 6px;">
+                        </div>
+                        <div class="color-swatch" data-color="grain" title="绿色"
+                            style="width: 22px; height: 22px; border-radius: 4px; background: #94DF7D; cursor: pointer; margin-right: 6px; margin-bottom: 6px;">
+                        </div>
+                        <div class="color-swatch" data-color="seafoam" title="海蓝色"
+                            style="width: 22px; height: 22px; border-radius: 4px; background: #1B959A; cursor: pointer; margin-right: 6px; margin-bottom: 6px;">
+                        </div>
+                        <div class="color-swatch" data-color="blue" title="蓝色"
+                            style="width: 22px; height: 22px; border-radius: 4px; background: #89BDF8; cursor: pointer; margin-right: 6px; margin-bottom: 6px;">
+                        </div>
+                        <div class="color-swatch" data-color="indigo" title="靛蓝色"
+                            style="width: 22px; height: 22px; border-radius: 4px; background: #6767EC; cursor: pointer; margin-right: 6px; margin-bottom: 6px;">
+                        </div>
+                        <div class="color-swatch" data-color="magenta" title="洋红"
+                            style="width: 22px; height: 22px; border-radius: 4px; background: #D83790; cursor: pointer; margin-right: 6px; margin-bottom: 6px;">
+                        </div>
+                        <div class="color-swatch" data-color="fuchsia" title="紫红色"
+                            style="width: 22px; height: 22px; border-radius: 4px; background: #C038CC; cursor: pointer; margin-right: 6px; margin-bottom: 6px;">
+                        </div>
+                        <div class="color-swatch" data-color="violet" title="紫罗兰色"
+                            style="width: 22px; height: 22px; border-radius: 4px; background: #A38DDD; cursor: pointer; margin-right: 6px; margin-bottom: 6px;">
+                        </div>
+                        <div class="color-swatch" data-color="gray" title="灰色"
+                            style="width: 22px; height: 22px; border-radius: 4px; background: #ACACAC; cursor: pointer; margin-right: 6px; margin-bottom: 6px;">
+                        </div>
+                    </div>
+                </div>
+
                 <sp-divider size="medium" style="margin: 16px 0;"></sp-divider>
 
                 <!-- API 密钥管理 -->
