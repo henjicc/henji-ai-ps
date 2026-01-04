@@ -1,14 +1,16 @@
 // modules/panel.js
 const app = require("photoshop").app;
 const fs = require("uxp").storage.localFileSystem;
-const { PpioApi } = require("./api/ppio.js");
+// Change 1: Import ModelManager instead of specific API
+const { ModelManager } = require("./model_manager.js");
 const { saveApiKey, getApiKey, getRatioPresets, saveRatioPresets, isAdjustRatioEnabled, setAdjustRatioEnabled, getSavedLanguage, setSavedLanguage, isShowProviderPrefix, setShowProviderPrefix, getLayerColor, setLayerColor } = require("./storage.js");
 const { getSelectionBounds, getSelectionBase64, setSelection } = require("./photoshop/selection.js");
 const { placeImageToSelection, replaceLayerContent } = require("./photoshop/layer.js");
 const { adaptSizeForApi } = require("./utils.js");
 const { setLanguage, applyTranslations, t } = require("./localization.js");
 
-let currentApi = new PpioApi(); // 默认 PPIO
+// Change 2: Track currently selected model ID
+let currentModelId = "seedream-4.5"; // Default
 let refImages = []; // { id: string, file: File, url: string(base64) }
 
 function initPanel(node) {
@@ -88,8 +90,6 @@ function initPanel(node) {
     // 4. 编辑 Tab 事件绑定
     rootNode.querySelector("#btn-add-ref").addEventListener("click", addRefImage);
 
-
-
     // 生成按钮
     rootNode.querySelector("#btn-generate").addEventListener("click", () => generate(rootNode));
 
@@ -140,7 +140,11 @@ function initPanel(node) {
         });
     }
 
-    // 初始化加载
+    // Change 3: Model Selection Logic (Dynamic Menu)
+    // NOTE: In a full implementation, we would generate the model dropdown items dynamically from ModelManager.getAllModels().
+    // For now, we update the existing static items or bind them.
+    // If you have a dropdown/menu for models, bind it here.
+    // updateModelDisplay does text update. 
 
     // 初始化加载
     loadSettings(rootNode);
@@ -153,6 +157,9 @@ function initPanel(node) {
 
     // 应用模型名称显示设置
     updateModelDisplay(rootNode);
+
+    // Initial UI update based on default model
+    updateUIForModel(rootNode, currentModelId);
 }
 
 // ---------------- Tab Switching Logic ----------------
@@ -177,20 +184,57 @@ function switchTab(root, tabName) {
 }
 
 // ---------------- Model Display Logic ----------------
-
-const MODELS = [
-    { id: "seedream-4.5", name: "Seedream 4.5", provider: "PPIO" }
-];
+// Change 4: Use ModelManager for model list
+// Remove static MODELS array
 
 function updateModelDisplay(root) {
     const showPrefix = isShowProviderPrefix();
-    MODELS.forEach(model => {
+    const models = ModelManager.getAllModels();
+
+    models.forEach(model => {
         const menuItem = root.querySelector(`#model-${model.id}`);
         if (menuItem) {
             menuItem.textContent = showPrefix ? `${model.provider} - ${model.name}` : model.name;
         }
     });
 }
+
+// Change 5: Dynamic UI update based on Capabilities
+function updateUIForModel(root, modelId) {
+    const model = ModelManager.getModel(modelId);
+    if (!model) return;
+
+    const caps = model.capabilities || {};
+
+    // Auto Size
+    const autoSizeRow = root.querySelector("#btn-size-2k")?.closest('.param-row'); // Heuristic selector
+    // Or select by parent of known elements if needed, or control display directly.
+    // Assuming UI elements exist, we just show/hide/disable them.
+
+    if (root.querySelector("#btn-size-2k")) {
+        const container = root.querySelector("#btn-size-2k").parentElement.parentElement; // param-row
+        container.style.display = caps.auto_size ? "flex" : "none";
+    }
+
+    // Multi Image (Quantity)
+    const quantityRow = root.querySelector("#quantity-slider")?.closest('.setting-row'); // Assuming class
+    // If no class, find parent. In index.html line 75: <div class="setting-row"> ... slider ... </div>
+    if (root.querySelector("#quantity-slider")) {
+        const container = root.querySelector("#quantity-slider").parentElement;
+        container.style.display = caps.multi_image ? "block" : "none"; // Using block/flex as appropriate
+    }
+
+    // Feather
+    const featherRow = root.querySelector("#feather-value")?.closest('.param-row');
+    if (featherRow) {
+        // If feather not supported, maybe hide or disable? 
+        // Seedream 4.5 config says feather: false, but client side we handle it in placeImageToSelection?
+        // If we want to hide it:
+        // featherRow.style.display = caps.feather ? "flex" : "none";
+        // For now keeping it visible as client-side fallback is usually available.
+    }
+}
+
 
 // ---------------- View Switching Logic ----------------
 
@@ -200,6 +244,8 @@ async function openSettings(root) {
     const viewSettings = root.querySelector("#view-settings");
 
     // 加载配置
+    // Change 6: Load key for Current Provider (or PPIO as default for now)
+    // Ideally iterate providers or show all keys.
     const key = await getApiKey("ppio");
     const field = root.querySelector("#api-key-ppio");
     if (field) field.value = key || "";
@@ -502,7 +548,7 @@ function calculateAutoSizeDimensions(width, height, mode) {
     return { width, height };
 }
 
-
+// Change 7: Refactor generate() to use Model Definition
 async function generate(root) {
     console.log("Generate called");
     const btn = root.querySelector("#btn-generate");
@@ -511,12 +557,19 @@ async function generate(root) {
         return;
     }
 
+    // Get Current Model
+    const model = ModelManager.getModel(currentModelId);
+    if (!model) {
+        await app.showAlert("Selected model not found");
+        return;
+    }
+
     const originalText = btn.textContent;
     btn.disabled = true;
     btn.textContent = t("btn_generating");
 
     try {
-        console.log("Generate process started");
+        console.log(`[Generate] Started with model: ${model.id} (${model.provider})`);
         const prompt = root.querySelector("#prompt").value;
         if (!prompt.trim()) {
             throw new Error(t("error_no_prompt"));
@@ -537,8 +590,7 @@ async function generate(root) {
         width = Math.round(width / 8) * 8;
         height = Math.round(height / 8) * 8;
 
-        // 2. Adjust Ratio Logic (New)
-        // 检查是否在高级选项中勾选了 "调整选区比例" (直接读取配置)
+        // 2. Adjust Ratio Logic
         const adjustRatioEnabled = isAdjustRatioEnabled();
 
         if (adjustRatioEnabled) {
@@ -547,7 +599,6 @@ async function generate(root) {
                 console.log(`Auto Adjust Ratio to ${closest.ratioStr}`);
                 const expanded = expandToRatio(width, height, closest.ratio);
 
-                // 计算新的扩张后的选区坐标 (中心对齐)
                 const centerX = bounds.left + bounds.width / 2;
                 const centerY = bounds.top + bounds.height / 2;
 
@@ -556,16 +607,9 @@ async function generate(root) {
                 const newRight = newLeft + expanded.width;
                 const newBottom = newTop + expanded.height;
 
-                // 应用新选区到 Photoshop
                 try {
                     await setSelection(newTop, newLeft, newBottom, newRight);
-
-                    // 更新 bounds 和 width/height 为新值
-                    // 重新获取 bounds 虽然最保险，但直接使用计算值也行。
-                    // 为了防止精度误差，重新获取一次 bounds 是好的，但会有性能开销。
-                    // 鉴于 setSelection 是 async 的，我们可以信任我们的计算值。
-                    // 但为了后续流程的稳健性 (如截图)，如果不重新获取，截图可能截不到新选区 (有时 Photoshop UI 更新滞后)。
-                    // 最稳妥的方法：重新获取 bounds。
+                    // Update bounds after selection change
                     bounds = await getSelectionBounds();
                     if (bounds) {
                         width = Math.round(bounds.width);
@@ -576,8 +620,8 @@ async function generate(root) {
                 }
             }
         }
-        let selectionImage = null;
 
+        let selectionImage = null;
         try {
             selectionImage = await getSelectionBase64();
             if (selectionImage) console.log("Selection image captured successfully.");
@@ -588,26 +632,26 @@ async function generate(root) {
         const watermark = false;
         const optimizePrompt = root.querySelector("#optimize-prompt").value;
 
-        const apiKey = await getApiKey("ppio");
+        // Change 8: Dynamic API Key Retrieval
+        const apiKey = await getApiKey(model.provider);
         if (!apiKey) {
-            throw new Error(t("error_no_api_key"));
+            throw new Error(t("error_no_api_key") + ` (${model.provider})`);
         }
 
-        // AutoSize Scaling Logic
-        const is2K = root.querySelector("#btn-size-2k")?.classList.contains("selected");
-        const is4K = root.querySelector("#btn-size-4k")?.classList.contains("selected");
-        console.log(`[AutoSize] Button States - 2K: ${is2K}, 4K: ${is4K}, Original: ${width}x${height}`);
+        // AutoSize Scaling - Check Capabilities first
+        if (model.capabilities.auto_size) {
+            const is2K = root.querySelector("#btn-size-2k")?.classList.contains("selected");
+            const is4K = root.querySelector("#btn-size-4k")?.classList.contains("selected");
 
-        if (is2K) {
-            const dims = calculateAutoSizeDimensions(width, height, '2K');
-            console.log(`[AutoSize] 2K Result: ${width}x${height} -> ${dims.width}x${dims.height}`);
-            width = dims.width;
-            height = dims.height;
-        } else if (is4K) {
-            const dims = calculateAutoSizeDimensions(width, height, '4K');
-            console.log(`[AutoSize] 4K Result: ${width}x${height} -> ${dims.width}x${dims.height}`);
-            width = dims.width;
-            height = dims.height;
+            if (is2K) {
+                const dims = calculateAutoSizeDimensions(width, height, '2K');
+                width = dims.width;
+                height = dims.height;
+            } else if (is4K) {
+                const dims = calculateAutoSizeDimensions(width, height, '4K');
+                width = dims.width;
+                height = dims.height;
+            }
         }
 
         // Utils adapt logic
@@ -617,20 +661,22 @@ async function generate(root) {
         const apiImages = refImages.map(img => img.base64);
 
         if (selectionImage) {
-            // Add selection image to the front as primary input
             apiImages.unshift(selectionImage);
         }
 
-        // Quantity (multi-image generation)
-        const quantity = Number(root.querySelector("#quantity-slider")?.value || 1);
+        // Quantity (multi-image generation) - Check Capabilities
+        let quantity = 1;
         let quantityPrefix = "";
-        if (quantity > 1) {
-            quantityPrefix = t("prompt_generate_x_images").replace("{0}", quantity);
+
+        if (model.capabilities.multi_image) {
+            quantity = Number(root.querySelector("#quantity-slider")?.value || 1);
+            if (quantity > 1) {
+                quantityPrefix = t("prompt_generate_x_images").replace("{0}", quantity);
+            }
         }
 
-        // Call API
-        const resultUrls = await currentApi.generate({
-            apiKey,
+        // Change 9: Use Model Adapter to Construct Payload
+        const payload = model.createPayload({
             prompt,
             width: adapted.width,
             height: adapted.height,
@@ -641,15 +687,17 @@ async function generate(root) {
             quantityPrefix
         });
 
+        // Change 10: Use Model Adapter to Execute Request
+        const resultUrls = await model.generate(payload, apiKey);
+
         if (!resultUrls || resultUrls.length === 0) {
             throw new Error(t("error_no_images"));
         }
 
-        // Auto place first one
+        // Auto place (First one)
         let firstLayerId = null;
         if (resultUrls.length > 0) {
             btn.textContent = t("btn_placing");
-            // Use the bounds we detected earlier
             const feather = Number(root.querySelector("#feather-value")?.value || 0);
             firstLayerId = await placeImageToSelection(resultUrls[0], bounds, prompt, feather);
         }
@@ -680,7 +728,7 @@ function renderResults(root, urls, savedBounds, savedPrompt, initialLayerId) {
         thumb.src = url;
         thumb.style.width = "60px";
         thumb.style.height = "60px";
-        thumb.style.objectFit = "cover";
+        thumb.style.objectFit = "contain";
         thumb.style.cursor = "pointer";
         thumb.style.margin = "4px";
         thumb.style.border = "2px solid transparent";

@@ -62,7 +62,7 @@ await core.executeAsModal(async (ctx) => {
 
 ## 5. 存储
 
-- **敏感数据** (API Key): 使用 `secureStorage`
+- **敏感数据** (API Key): 使用 `secureStorage`，Key 格式为 `${provider_id}_apiKey`。
 - **普通设置**: 使用 `localStorage`
 - 函数位于 `modules/storage.js`
 
@@ -72,3 +72,27 @@ await core.executeAsModal(async (ctx) => {
 - 字符串使用双引号 `""`
 - 异步函数必须 `await`
 - 错误处理使用 `try/catch` 并显示 `app.showAlert()`
+
+## 7. 模型与供应商架构 (Model Architecture)
+
+项目采用基于文件的模块化架构，严禁在 UI 层 (`panel.js`) 硬编码模型逻辑。
+
+### 核心原则
+1.  **Model Manager**: 一切模型获取均通过 `ModelManager` (`modules/model_manager.js`)。
+2.  **单一模型文件**: 每个模型必须由于一个独立的 JS 文件定义（位于 `modules/models/<provider>/<model_id>.js`）。
+3.  **UI 驱动**: UI 控件（如多图滑块、尺寸按钮）必须根据模型的 `capabilities` 配置动态显示/隐藏。
+
+### 添加新模型流程
+1.  **创建文件**: 在 `modules/models/<provider>/` 下复制现有模型文件。
+2.  **配置 Metadata**:
+    *   `id`: `provider-model-name` (e.g. `ppio-seedream-4.5`)
+    *   `provider`: 供应商 ID (e.g. `ppio`)
+    *   `capabilities`: 配置功能开关 (`multi_image`, `auto_size`, `feather`, `ratios`)
+3.  **实现适配器**:
+    *   `createPayload(options)`: 将通用 UI 参数转换为供应商特定的 JSON Payload。
+    *   `generate(payload, apiKey)`: 调用底层的纯 HTTP Client (`modules/api/xxx.js`)。
+4.  **注册**: 在 `modules/models/index.js` 中引入并导出。
+
+### 命名规范
+*   **Provider ID**: 小写，如 `ppio`, `stability`。
+*   **Logs**: 使用 `[Provider:Model]` 前缀，如 `console.log("[PPIO:Seedream] Generating...")`。

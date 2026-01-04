@@ -1,0 +1,77 @@
+// modules/models/ppio/seedream_4_5.js
+const { PpioApi } = require("../../api/ppio.js");
+
+module.exports = {
+    id: "seedream-4.5",
+    name: "Seedream 4.5",
+    provider: "ppio",
+    // Capabilities define what UI controls to show/enable
+    capabilities: {
+        auto_size: true,   // Supports auto size adjustment (2K/4K)
+        multi_image: true, // Supports generating multiple images
+        feather: false     // Does not implement feathering (or handled by client-side fallback)
+    },
+    // Default values for parameters
+    defaultParams: {
+        quantity: 1
+    },
+
+    /**
+     * constructPayload: Adapt standard panel options to provider-specific payload
+     * @param {Object} options - Standard options from panel (width, height, prompt, etc.)
+     * @returns {Object} - Payload ready for API connection
+     */
+    createPayload: (options) => {
+        const { prompt, width, height, watermark, optimizePrompt, quantity, quantityPrefix, images } = options;
+
+        // 1. Handle prompt prefix for multi-image
+        let finalPrompt = prompt;
+        if (quantity && quantity > 1 && quantityPrefix) {
+            finalPrompt = quantityPrefix + prompt;
+        }
+
+        // 2. Base payload
+        const payload = {
+            prompt: finalPrompt,
+            size: `${width}x${height}`,
+            watermark: watermark ?? false
+        };
+
+        // 3. Multi-image generation options
+        if (quantity && quantity > 1) {
+            payload.sequential_image_generation = "auto";
+            payload.sequential_image_generation_options = {
+                max_images: quantity
+            };
+        } else {
+            payload.sequential_image_generation = "disabled";
+        }
+
+        // 4. Prompt optimization
+        if (optimizePrompt && optimizePrompt !== 'disabled') {
+            payload.optimize_prompt_options = {
+                mode: optimizePrompt
+            };
+        }
+
+        // 5. Reference images adapter (Standard array -> Provider format)
+        if (images && images.length > 0) {
+            payload.image = images.map(imgData => {
+                // PPIO expects base64 string or URL directly in array
+                return imgData;
+            });
+        }
+
+        return payload;
+    },
+
+    /**
+     * Execute the generation request
+     * @param {Object} payload - The request payload created above
+     * @param {string} apiKey - The provider API key
+     * @returns {Promise<Array<string>>} - Array of image URLs/Base64
+     */
+    generate: async (payload, apiKey) => {
+        return await PpioApi.sendRequest(payload, apiKey);
+    }
+};
