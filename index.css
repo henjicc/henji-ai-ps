@@ -286,7 +286,6 @@ details.section.advanced[open] .param-row {
 .ratio-list {
     display: flex;
     flex-wrap: wrap;
-    gap: 6px;
     margin: 8px 0;
 }
 
@@ -300,6 +299,8 @@ details.section.advanced[open] .param-row {
     align-items: center;
     gap: 4px;
     border: 1px solid transparent;
+    margin-right: 6px;
+    margin-bottom: 6px;
 }
 
 .ratio-chip.selected {
