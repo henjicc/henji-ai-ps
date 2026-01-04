@@ -4,7 +4,7 @@ const fs = require("uxp").storage.localFileSystem;
 const { PpioApi } = require("./api/ppio.js");
 const { saveApiKey, getApiKey, getRatioPresets, saveRatioPresets, isAdjustRatioEnabled, setAdjustRatioEnabled, getSavedLanguage, setSavedLanguage, isShowProviderPrefix, setShowProviderPrefix } = require("./storage.js");
 const { getSelectionBounds, getSelectionBase64, setSelection } = require("./photoshop/selection.js");
-const { placeImageToSelection } = require("./photoshop/layer.js");
+const { placeImageToSelection, replaceLayerContent } = require("./photoshop/layer.js");
 const { adaptSizeForApi } = require("./utils.js");
 const { setLanguage, applyTranslations, t } = require("./localization.js");
 
@@ -624,15 +624,16 @@ async function generate(root) {
             throw new Error(t("error_no_images"));
         }
 
-        renderResults(root, resultUrls, bounds, prompt);
-
         // Auto place first one
+        let firstLayerId = null;
         if (resultUrls.length > 0) {
             btn.textContent = t("btn_placing");
             // Use the bounds we detected earlier
             const feather = Number(root.querySelector("#feather-value")?.value || 0);
-            await placeImageToSelection(resultUrls[0], bounds, prompt, feather);
+            firstLayerId = await placeImageToSelection(resultUrls[0], bounds, prompt, feather);
         }
+
+        renderResults(root, resultUrls, bounds, prompt, firstLayerId);
 
     } catch (e) {
         console.error("Generate error:", e);
@@ -643,13 +644,17 @@ async function generate(root) {
     }
 }
 
-function renderResults(root, urls, savedBounds, savedPrompt) {
+function renderResults(root, urls, savedBounds, savedPrompt, initialLayerId) {
     const section = root.querySelector("#results-section");
     const container = root.querySelector("#result-gallery");
     section.style.display = "flex";
     container.innerHTML = "";
 
-    urls.forEach(url => {
+    // Track the current layer ID and which url is currently displayed
+    let currentLayerId = initialLayerId;
+    let currentUrl = urls[0];
+
+    urls.forEach((url, index) => {
         const thumb = document.createElement("img");
         thumb.src = url;
         thumb.style.width = "60px";
@@ -664,12 +669,32 @@ function renderResults(root, urls, savedBounds, savedPrompt) {
         const snapshotPrompt = savedPrompt || "";
 
         thumb.addEventListener("click", async () => {
+            // Single result: do nothing on repeated clicks (same image)
+            if (urls.length === 1) {
+                console.log("[renderResults] Single result, ignoring click");
+                return;
+            }
+
+            // Multi-result: check if clicking the same image that's already displayed
+            if (url === currentUrl) {
+                console.log("[renderResults] Same image already displayed, ignoring");
+                return;
+            }
+
             container.querySelectorAll("img").forEach(i => i.style.borderColor = "transparent");
             thumb.style.borderColor = "#2680eb";
+
             try {
-                // Use saved bounds from generation time, not current selection
                 const feather = Number(root.querySelector("#feather-value")?.value || 0);
-                await placeImageToSelection(url, snapshotBounds, snapshotPrompt, feather);
+
+                // Replace the existing layer
+                if (currentLayerId) {
+                    currentLayerId = await replaceLayerContent(currentLayerId, url, snapshotBounds, snapshotPrompt, feather);
+                } else {
+                    // Fallback: create new layer if no ID tracked
+                    currentLayerId = await placeImageToSelection(url, snapshotBounds, snapshotPrompt, feather);
+                }
+                currentUrl = url;
             } catch (e) {
                 await app.showAlert("上图失败: " + e.message);
             }

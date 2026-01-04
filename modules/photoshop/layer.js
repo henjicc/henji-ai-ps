@@ -10,6 +10,7 @@ const { base64ToArrayBuffer } = require("../utils.js");
  * @param {string} imageUrl - URL or base64 data URL of the image
  * @param {Object} selectionBounds - {left, top, right, bottom, width, height}
  * @param {string} layerName - Optional name for the new layer (e.g., user's prompt)
+ * @returns {Promise<number|null>} - Returns the layer ID of the created layer
  */
 async function placeImageToSelection(imageUrl, selectionBounds, layerName, featherRadius) {
     if (!imageUrl) {
@@ -21,6 +22,7 @@ async function placeImageToSelection(imageUrl, selectionBounds, layerName, feath
     const tempFolder = await fs.getTemporaryFolder();
     const tempFileName = `gen_${Date.now()}.png`;
     const tempFile = await tempFolder.createFile(tempFileName, { overwrite: true });
+    let createdLayerId = null;
 
     try {
         if (imageUrl.startsWith("http")) {
@@ -80,6 +82,7 @@ async function placeImageToSelection(imageUrl, selectionBounds, layerName, feath
                     : `AI_Gen_${Date.now()}`;
                 newLayer.name = finalName;
                 console.log(`[Layer] Created layer: ${newLayer.name}`);
+                createdLayerId = newLayer.id;  // Store layer ID for return
 
                 // 3. Scale and position to selection bounds if provided
                 if (selectionBounds) {
@@ -150,6 +153,7 @@ async function placeImageToSelection(imageUrl, selectionBounds, layerName, feath
         } catch (e) {
             console.warn("Could not delete temp file:", e);
         }
+        return createdLayerId;
     }
 }
 
@@ -230,5 +234,51 @@ async function centerLayerToRegion(layer, region) {
     }], { synchronousExecution: true });
 }
 
-module.exports = { placeImageToSelection };
+module.exports = { placeImageToSelection, replaceLayerContent };
+
+/**
+ * Replace the content of an existing layer with a new image
+ * @param {number} layerId - The ID of the layer to replace
+ * @param {string} imageUrl - URL or base64 data URL of the new image
+ * @param {Object} selectionBounds - {left, top, right, bottom, width, height}
+ * @param {string} layerName - Optional name for the layer
+ * @param {number} featherRadius - Optional feather radius
+ * @returns {Promise<number|null>} - Returns the layer ID of the new layer (old layer is deleted)
+ */
+async function replaceLayerContent(layerId, imageUrl, selectionBounds, layerName, featherRadius) {
+    const doc = app.activeDocument;
+    if (!doc) {
+        console.warn("[replaceLayerContent] No active document");
+        return null;
+    }
+
+    // Find the layer by ID
+    const oldLayer = doc.layers.find(l => l.id === layerId);
+    if (!oldLayer) {
+        console.warn(`[replaceLayerContent] Layer with ID ${layerId} not found, creating new layer`);
+        return await placeImageToSelection(imageUrl, selectionBounds, layerName, featherRadius);
+    }
+
+    console.log(`[replaceLayerContent] Replacing layer: ${oldLayer.name} (ID: ${layerId})`);
+
+    // Delete old layer and create new one
+    // We create new first, then delete old to avoid issues
+    const newLayerId = await placeImageToSelection(imageUrl, selectionBounds, layerName, featherRadius);
+
+    // Now delete the old layer
+    try {
+        await core.executeAsModal(async () => {
+            // Find layer again in case doc changed
+            const layerToDelete = doc.layers.find(l => l.id === layerId);
+            if (layerToDelete) {
+                await layerToDelete.delete();
+                console.log(`[replaceLayerContent] Deleted old layer ID: ${layerId}`);
+            }
+        }, { commandName: "Delete Old Layer" });
+    } catch (e) {
+        console.warn("[replaceLayerContent] Could not delete old layer:", e);
+    }
+
+    return newLayerId;
+}
 
