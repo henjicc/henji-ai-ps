@@ -34,6 +34,7 @@ const translations = {
         title_settings: "设置",
         label_api_keys: "API 密钥",
         label_ppio: "派欧云 (PPIO)",
+        label_modelscope: "魔搭 (ModelScope)",
         placeholder_api_key: "请输入 API Key",
         label_ratio_presets: "选区比例限制",
         checkbox_adjust_ratio: "调整选区比例",
@@ -45,6 +46,13 @@ const translations = {
         btn_save: "保存",
         label_language: "语言/Language",
         checkbox_show_provider_prefix: "显示供应商前缀",
+
+        // ModelScope specific
+        label_negative_prompt: "负面提示词",
+        placeholder_negative_prompt: "不想出现的内容...",
+        label_steps: "采样步数",
+        label_guidance: "引导系数",
+        label_max_size: "尺寸最大值",
 
         // Generate Tab (placeholder)
         msg_generate_wip: "🚧 文生图功能开发中...",
@@ -94,6 +102,7 @@ const translations = {
         title_settings: "Settings",
         label_api_keys: "API Keys",
         label_ppio: "PPIO Cloud",
+        label_modelscope: "ModelScope",
         placeholder_api_key: "Enter API Key",
         label_ratio_presets: "Selection Ratio Limit",
         checkbox_adjust_ratio: "Adjust Selection Ratio",
@@ -105,6 +114,13 @@ const translations = {
         btn_save: "Save",
         label_language: "语言/Language",
         checkbox_show_provider_prefix: "Show provider prefix",
+
+        // ModelScope specific
+        label_negative_prompt: "Negative Prompt",
+        placeholder_negative_prompt: "Unwanted content...",
+        label_steps: "Steps",
+        label_guidance: "Guidance",
+        label_max_size: "Max Size",
 
         // Generate Tab (placeholder)
         msg_generate_wip: "🚧 Text-to-image coming soon...",

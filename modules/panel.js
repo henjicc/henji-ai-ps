@@ -46,6 +46,10 @@ function initPanel(node) {
     const apiKeyField = rootNode.querySelector("#api-key-ppio");
     if (apiKeyField) apiKeyField.addEventListener("change", (e) => saveApiKey("ppio", e.target.value));
 
+    // ModelScope API Key saving
+    const modelscopeKeyField = rootNode.querySelector("#api-key-modelscope");
+    if (modelscopeKeyField) modelscopeKeyField.addEventListener("change", (e) => saveApiKey("modelscope", e.target.value));
+
     const langSelector = rootNode.querySelector("#language-selector");
     if (langSelector) {
         langSelector.addEventListener("change", (e) => {
@@ -253,12 +257,10 @@ function updateUIForModel(root, modelId) {
         container.style.display = caps.auto_size ? "flex" : "none";
     }
 
-    // Multi Image (Quantity)
-    const quantityRow = root.querySelector("#quantity-slider")?.closest('.setting-row'); // Assuming class
-    // If no class, find parent. In index.html line 75: <div class="setting-row"> ... slider ... </div>
-    if (root.querySelector("#quantity-slider")) {
-        const container = root.querySelector("#quantity-slider").parentElement;
-        container.style.display = caps.multi_image ? "block" : "none"; // Using block/flex as appropriate
+    // Multi Image (Quantity) - 使用新的ID选择器
+    const quantityRow = root.querySelector("#quantity-row");
+    if (quantityRow) {
+        quantityRow.style.display = caps.multi_image ? "flex" : "none";
     }
 
     // Feather
@@ -277,6 +279,37 @@ function updateUIForModel(root, modelId) {
         // 如果模型不支持提示词优化，则隐藏该选项
         optimizePromptRow.style.display = caps.optimize_prompt ? "flex" : "none";
     }
+
+    // ===== 魔搭专有控件 =====
+    // 负面提示词
+    const negativePromptRow = root.querySelector("#negative-prompt-row");
+    if (negativePromptRow) {
+        negativePromptRow.style.display = caps.negative_prompt ? "flex" : "none";
+    }
+
+    // 采样步数
+    const stepsRow = root.querySelector("#steps-row");
+    if (stepsRow) {
+        stepsRow.style.display = caps.steps ? "flex" : "none";
+    }
+
+    // 引导系数
+    const guidanceRow = root.querySelector("#guidance-row");
+    if (guidanceRow) {
+        guidanceRow.style.display = caps.guidance ? "flex" : "none";
+    }
+
+    // 尺寸最大值
+    const maxSizeRow = root.querySelector("#max-size-row");
+    if (maxSizeRow) {
+        maxSizeRow.style.display = caps.max_size_input ? "flex" : "none";
+    }
+
+    // 参考图区域（魔搭暂不支持）
+    const refImagesSection = root.querySelector("#ref-images")?.closest('.section');
+    if (refImagesSection) {
+        refImagesSection.style.display = caps.ref_images ? "block" : "none";
+    }
 }
 
 
@@ -288,11 +321,15 @@ async function openSettings(root) {
     const viewSettings = root.querySelector("#view-settings");
 
     // 加载配置
-    // Change 6: Load key for Current Provider (or PPIO as default for now)
-    // Ideally iterate providers or show all keys.
-    const key = await getApiKey("ppio");
-    const field = root.querySelector("#api-key-ppio");
-    if (field) field.value = key || "";
+    // Load API keys for all providers
+    const ppioKey = await getApiKey("ppio");
+    const ppioField = root.querySelector("#api-key-ppio");
+    if (ppioField) ppioField.value = ppioKey || "";
+
+    const modelscopeKey = await getApiKey("modelscope");
+    const modelscopeField = root.querySelector("#api-key-modelscope");
+    if (modelscopeField) modelscopeField.value = modelscopeKey || "";
+
     renderRatioPresetsInSettings(root);
 
     // 加载当前语言到选择器
@@ -792,8 +829,9 @@ async function generate(root) {
         const watermark = false;
         const optimizePrompt = root.querySelector("#optimize-prompt").value;
 
-        // Change 8: Dynamic API Key Retrieval
-        const apiKey = await getApiKey(model.provider);
+        // Change 8: Dynamic API Key Retrieval - 优先使用providerId
+        const providerKey = model.providerId || model.provider;
+        const apiKey = await getApiKey(providerKey);
         if (!apiKey) {
             throw new Error(t("error_no_api_key") + ` (${model.provider})`);
         }
@@ -836,6 +874,25 @@ async function generate(root) {
         }
 
         // Change 9: Use Model Adapter to Construct Payload
+        // Read ModelScope specific parameters if model supports them
+        let negativePrompt = "";
+        let steps = 30;
+        let guidance = 3.5;
+        let maxSize = 2048;
+
+        if (model.capabilities.negative_prompt) {
+            negativePrompt = root.querySelector("#negative-prompt")?.value || "";
+        }
+        if (model.capabilities.steps) {
+            steps = Number(root.querySelector("#steps-value")?.value || 30);
+        }
+        if (model.capabilities.guidance) {
+            guidance = Number(root.querySelector("#guidance-value")?.value || 3.5);
+        }
+        if (model.capabilities.max_size_input) {
+            maxSize = Number(root.querySelector("#max-size-value")?.value || 2048);
+        }
+
         const payload = model.createPayload({
             prompt,
             width: adapted.width,
@@ -844,7 +901,12 @@ async function generate(root) {
             watermark,
             optimizePrompt,
             quantity,
-            quantityPrefix
+            quantityPrefix,
+            // ModelScope specific
+            negativePrompt,
+            steps,
+            guidance,
+            maxSize
         });
 
         // Change 10: Use Model Adapter to Execute Request
@@ -1057,10 +1119,10 @@ function updateGenUIForModel(root, modelId) {
         autoSizeContainer.style.display = caps.auto_size ? "flex" : "none";
     }
 
-    // 数量
-    const quantityRow = root.querySelector("#gen-quantity-slider")?.parentElement;
+    // 数量 - 使用新的ID选择器
+    const quantityRow = root.querySelector("#gen-quantity-row");
     if (quantityRow) {
-        quantityRow.style.display = caps.multi_image ? "block" : "none";
+        quantityRow.style.display = caps.multi_image ? "flex" : "none";
     }
 
     // 提示词优化
@@ -1073,6 +1135,31 @@ function updateGenUIForModel(root, modelId) {
     const refSection = root.querySelector("#gen-ref-section");
     if (refSection) {
         refSection.style.display = caps.ref_images !== false ? "block" : "none";
+    }
+
+    // ===== 魔搭专有控件 =====
+    // 负面提示词
+    const negativePromptRow = root.querySelector("#gen-negative-prompt-row");
+    if (negativePromptRow) {
+        negativePromptRow.style.display = caps.negative_prompt ? "flex" : "none";
+    }
+
+    // 采样步数
+    const stepsRow = root.querySelector("#gen-steps-row");
+    if (stepsRow) {
+        stepsRow.style.display = caps.steps ? "flex" : "none";
+    }
+
+    // 引导系数
+    const guidanceRow = root.querySelector("#gen-guidance-row");
+    if (guidanceRow) {
+        guidanceRow.style.display = caps.guidance ? "flex" : "none";
+    }
+
+    // 尺寸最大值
+    const maxSizeRow = root.querySelector("#gen-max-size-row");
+    if (maxSizeRow) {
+        maxSizeRow.style.display = caps.max_size_input ? "flex" : "none";
     }
 }
 
@@ -1227,7 +1314,9 @@ async function generateFromTab(root) {
         const watermark = false;
         const optimizePrompt = root.querySelector("#gen-optimize-prompt")?.value || "disabled";
 
-        const apiKey = await getApiKey(model.provider);
+        // 优先使用providerId获取API Key
+        const providerKey = model.providerId || model.provider;
+        const apiKey = await getApiKey(providerKey);
         if (!apiKey) {
             throw new Error(t("error_no_api_key") + ` (${model.provider})`);
         }

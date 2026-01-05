@@ -84,11 +84,7 @@
     ],
     "requiredPermissions": {
         "network": {
-            "domains": [
-                "https://api.ppinfra.com",
-                "https://cos-output-image.ppinfra.com",
-                "https://*.ppinfra.com"
-            ]
+            "domains": "all"
         },
         "localFileSystem": "fullAccess"
     }
