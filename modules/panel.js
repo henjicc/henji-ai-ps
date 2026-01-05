@@ -5,13 +5,17 @@ const fs = require("uxp").storage.localFileSystem;
 const { ModelManager } = require("./model_manager.js");
 const { saveApiKey, getApiKey, getRatioPresets, saveRatioPresets, isAdjustRatioEnabled, setAdjustRatioEnabled, getSavedLanguage, setSavedLanguage, isShowProviderPrefix, setShowProviderPrefix, getLayerColor, setLayerColor } = require("./storage.js");
 const { getSelectionBounds, getSelectionBase64, setSelection, selectAll } = require("./photoshop/selection.js");
-const { placeImageToSelection, replaceLayerContent } = require("./photoshop/layer.js");
+const { placeImageToSelection, replaceLayerContent, layerExists } = require("./photoshop/layer.js");
 const { adaptSizeForApi } = require("./utils.js");
 const { setLanguage, applyTranslations, t } = require("./localization.js");
 
 // Change 2: Track currently selected model ID
-let currentModelId = "seedream-4.5"; // Default
+let currentModelId = "seedream-4.5"; // Default for Edit Tab
 let refImages = []; // { id: string, file: File, url: string(base64) }
+
+// Generate Tab state
+let genModelId = "seedream-4.0"; // Default for Generate Tab
+let genRefImages = []; // 生成 Tab 的参考图
 
 function initPanel(node) {
     const rootNode = node || document;
@@ -166,6 +170,9 @@ function initPanel(node) {
 
     // Initial UI update based on default model
     updateUIForModel(rootNode, currentModelId);
+
+    // ================= 生成 Tab 事件绑定 =================
+    initGenerateTab(rootNode);
 }
 
 function refreshModelDropdown(root) {
@@ -869,8 +876,12 @@ async function generate(root) {
     }
 }
 
-function renderResults(root, urls, savedBounds, savedPrompt, initialLayerId) {
-    const section = root.querySelector("#results-section");
+function renderResults(root, urls, savedBounds, savedPrompt, initialLayerId, options = {}) {
+    const sectionId = options.resultSectionId || "#results-section";
+    const galleryId = options.resultGalleryId || "#result-gallery";
+    const featherElementId = options.featherElementId || "#feather-value";
+
+    const section = root.querySelector(sectionId);
     const container = root.querySelector("#result-gallery");
     section.style.display = "flex";
     container.innerHTML = "";
@@ -894,15 +905,12 @@ function renderResults(root, urls, savedBounds, savedPrompt, initialLayerId) {
         const snapshotPrompt = savedPrompt || "";
 
         thumb.addEventListener("click", async () => {
-            // Single result: do nothing on repeated clicks (same image)
-            if (urls.length === 1) {
-                console.log("[renderResults] Single result, ignoring click");
-                return;
-            }
+            // 检查图层是否存在
+            const layerStillExists = layerExists(currentLayerId);
 
-            // Multi-result: check if clicking the same image that's already displayed
-            if (url === currentUrl) {
-                console.log("[renderResults] Same image already displayed, ignoring");
+            // 如果图层存在且是同一张图片，不做操作
+            if (layerStillExists && url === currentUrl) {
+                console.log("[renderResults] Same image already displayed and layer exists, ignoring");
                 return;
             }
 
@@ -912,11 +920,11 @@ function renderResults(root, urls, savedBounds, savedPrompt, initialLayerId) {
             try {
                 const feather = Number(root.querySelector("#feather-value")?.value || 0);
 
-                // Replace the existing layer
-                if (currentLayerId) {
+                // 如果图层存在，替换内容；如果不存在，创建新图层
+                if (layerStillExists && currentLayerId) {
                     currentLayerId = await replaceLayerContent(currentLayerId, url, snapshotBounds, snapshotPrompt, feather);
                 } else {
-                    // Fallback: create new layer if no ID tracked
+                    // 图层不存在或没有 ID，创建新图层
                     currentLayerId = await placeImageToSelection(url, snapshotBounds, snapshotPrompt, feather);
                 }
                 currentUrl = url;
@@ -940,6 +948,410 @@ function arrayBufferToBase64(buffer) {
         binary += String.fromCharCode(bytes[i]);
     }
     return btoa(binary);
+}
+
+// ================= Generate Tab Functions =================
+
+function initGenerateTab(root) {
+    // 模型选择下拉框
+    refreshGenModelDropdown(root);
+
+    const genModelSelector = root.querySelector("#gen-model-selector");
+    if (genModelSelector) {
+        genModelSelector.addEventListener("change", (e) => {
+            genModelId = e.target.value;
+            console.log(`[GenTab] Model switched to: ${genModelId}`);
+            updateGenUIForModel(root, genModelId);
+        });
+    }
+
+    // 参考图上传按钮
+    const genBtnAddRef = root.querySelector("#gen-btn-add-ref");
+    if (genBtnAddRef) {
+        genBtnAddRef.addEventListener("click", () => addGenRefImage(root));
+    }
+
+    // 生成按钮
+    const genBtnGenerate = root.querySelector("#gen-btn-generate");
+    if (genBtnGenerate) {
+        genBtnGenerate.addEventListener("click", () => generateFromTab(root));
+    }
+
+    // 高级参数折叠
+    const genToggleAdvanced = root.querySelector("#gen-btn-toggle-advanced");
+    if (genToggleAdvanced) {
+        genToggleAdvanced.addEventListener("click", () => {
+            const section = root.querySelector("#gen-advanced-section");
+            section.classList.toggle("open");
+            const arrow = genToggleAdvanced.querySelector(".arrow");
+            if (arrow) {
+                const isOpen = section.classList.contains("open");
+                arrow.textContent = isOpen ? "▼" : "◀";
+            }
+        });
+    }
+
+    // 自动尺寸按钮
+    const genBtn2K = root.querySelector("#gen-btn-size-2k");
+    const genBtn4K = root.querySelector("#gen-btn-size-4k");
+
+    function toggleGenQuality(btn) {
+        if (btn.classList.contains("selected")) {
+            btn.classList.remove("selected");
+        } else {
+            genBtn2K?.classList.remove("selected");
+            genBtn4K?.classList.remove("selected");
+            btn.classList.add("selected");
+        }
+    }
+
+    if (genBtn2K && genBtn4K) {
+        genBtn2K.addEventListener("click", () => toggleGenQuality(genBtn2K));
+        genBtn4K.addEventListener("click", () => toggleGenQuality(genBtn4K));
+    }
+
+    // 数量滑块
+    const genQuantitySlider = root.querySelector("#gen-quantity-slider");
+    const genQuantityLabel = root.querySelector("#gen-quantity-value");
+    if (genQuantitySlider && genQuantityLabel) {
+        genQuantitySlider.addEventListener("input", () => {
+            genQuantityLabel.textContent = genQuantitySlider.value;
+        });
+    }
+
+    // 初始化 UI
+    updateGenUIForModel(root, genModelId);
+}
+
+function refreshGenModelDropdown(root) {
+    const picker = root.querySelector("#gen-model-selector");
+    if (!picker) return;
+
+    picker.innerHTML = '<sp-menu slot="options"></sp-menu>';
+    const menu = picker.querySelector("sp-menu");
+
+    const models = ModelManager.getAllModels();
+    const showPrefix = isShowProviderPrefix();
+
+    models.forEach(model => {
+        const item = document.createElement("sp-menu-item");
+        item.value = model.id;
+        item.id = `gen-model-${model.id}`;
+        item.textContent = showPrefix ? `${model.provider} - ${model.name}` : model.name;
+
+        if (model.id === genModelId) {
+            item.selected = true;
+            picker.value = model.id;
+        }
+
+        menu.appendChild(item);
+    });
+}
+
+function updateGenUIForModel(root, modelId) {
+    const model = ModelManager.getModel(modelId);
+    if (!model) return;
+
+    const caps = model.capabilities || {};
+
+    // 自动尺寸
+    const autoSizeContainer = root.querySelector("#gen-btn-size-2k")?.parentElement?.parentElement;
+    if (autoSizeContainer) {
+        autoSizeContainer.style.display = caps.auto_size ? "flex" : "none";
+    }
+
+    // 数量
+    const quantityRow = root.querySelector("#gen-quantity-slider")?.parentElement;
+    if (quantityRow) {
+        quantityRow.style.display = caps.multi_image ? "block" : "none";
+    }
+
+    // 提示词优化
+    const optimizePromptRow = root.querySelector("#gen-optimize-prompt")?.closest('.param-row');
+    if (optimizePromptRow) {
+        optimizePromptRow.style.display = caps.optimize_prompt ? "flex" : "none";
+    }
+
+    // 参考图区域（根据模型能力显示/隐藏）
+    const refSection = root.querySelector("#gen-ref-section");
+    if (refSection) {
+        refSection.style.display = caps.ref_images !== false ? "block" : "none";
+    }
+}
+
+// 生成 Tab 的参考图管理
+async function addGenRefImage(root) {
+    const model = ModelManager.getModel(genModelId);
+    const maxRefImages = model?.capabilities?.maxRefImages || 8;
+
+    if (genRefImages.length >= maxRefImages) {
+        await app.showAlert(`最多只能上传 ${maxRefImages} 张参考图`);
+        return;
+    }
+
+    const remainingSlots = maxRefImages - genRefImages.length;
+    const files = await fs.getFileForOpening({ allowMultiple: true });
+    if (!files) return;
+
+    const fileArray = Array.isArray(files) ? files : [files];
+    const filesToProcess = fileArray.slice(0, remainingSlots);
+
+    for (const file of filesToProcess) {
+        try {
+            const data = await file.read({ format: require("uxp").storage.formats.binary });
+            const rawData = data.binary_data || data;
+            const base64 = arrayBufferToBase64(rawData);
+
+            const ext = file.name.split('.').pop().toLowerCase();
+            const mimeTypes = {
+                'png': 'image/png', 'jpg': 'image/jpeg', 'jpeg': 'image/jpeg',
+                'webp': 'image/webp', 'bmp': 'image/bmp', 'gif': 'image/gif'
+            };
+            const mimeType = mimeTypes[ext] || 'image/png';
+            const prefix = `data:${mimeType};base64,` + base64;
+
+            genRefImages.push({
+                id: Date.now().toString() + Math.random().toString(36).substr(2, 9),
+                base64: prefix
+            });
+        } catch (e) {
+            console.error(`[GenRefImage] 读取文件失败: ${file.name}`, e);
+        }
+    }
+
+    renderGenRefImages(root);
+}
+
+function removeGenRefImage(root, id) {
+    genRefImages = genRefImages.filter(img => img.id !== id);
+    renderGenRefImages(root);
+}
+
+function renderGenRefImages(root) {
+    const container = root.querySelector("#gen-ref-images");
+    if (!container) return;
+
+    const btn = container.querySelector("#gen-btn-add-ref");
+    container.querySelectorAll(".ref-image-item").forEach(el => el.remove());
+
+    genRefImages.forEach((img, index) => {
+        const div = document.createElement("div");
+        div.className = "ref-image-item";
+        div.dataset.index = index;
+        div.innerHTML = `
+            <img src="${img.base64}" />
+            <div class="remove-btn">✕</div>
+        `;
+        div.querySelector(".remove-btn").addEventListener("click", (e) => {
+            e.stopPropagation();
+            removeGenRefImage(root, img.id);
+        });
+        container.insertBefore(div, btn);
+    });
+
+    const model = ModelManager.getModel(genModelId);
+    const maxRefImages = model?.capabilities?.maxRefImages || 8;
+    if (btn) {
+        btn.style.display = genRefImages.length >= maxRefImages ? "none" : "flex";
+    }
+}
+
+// 生成 Tab 的核心生成函数
+async function generateFromTab(root) {
+    console.log("[GenTab] Generate called");
+    const btn = root.querySelector("#gen-btn-generate");
+    if (!btn) return;
+
+    const model = ModelManager.getModel(genModelId);
+    if (!model) {
+        await app.showAlert("Selected model not found");
+        return;
+    }
+
+    const originalText = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = t("btn_generating");
+
+    try {
+        console.log(`[GenTab] Started with model: ${model.id} (${model.provider})`);
+        const prompt = root.querySelector("#gen-prompt").value;
+        if (!prompt.trim()) {
+            throw new Error(t("error_no_prompt"));
+        }
+
+        // 1. 获取选区尺寸（不上传选区内容）
+        let bounds = await getSelectionBounds();
+
+        if (!bounds) {
+            console.log("[GenTab] No selection found, selecting entire document...");
+            await selectAll();
+            bounds = await getSelectionBounds();
+
+            if (!bounds) {
+                throw new Error(t("error_no_selection"));
+            }
+        }
+
+        let width = Math.round(bounds.width);
+        let height = Math.round(bounds.height);
+        width = Math.round(width / 8) * 8;
+        height = Math.round(height / 8) * 8;
+
+        // 2. 比例调整
+        const adjustRatioEnabled = isAdjustRatioEnabled();
+        if (adjustRatioEnabled) {
+            const closest = findClosestRatio(width, height);
+            if (closest) {
+                console.log(`[GenTab] Auto Adjust Ratio to ${closest.ratioStr}`);
+                const expanded = expandToRatio(width, height, closest.ratio);
+
+                const centerX = bounds.left + bounds.width / 2;
+                const centerY = bounds.top + bounds.height / 2;
+
+                const newLeft = Math.round(centerX - expanded.width / 2);
+                const newTop = Math.round(centerY - expanded.height / 2);
+                const newRight = newLeft + expanded.width;
+                const newBottom = newTop + expanded.height;
+
+                try {
+                    await setSelection(newTop, newLeft, newBottom, newRight);
+                    bounds = await getSelectionBounds();
+                    if (bounds) {
+                        width = Math.round(bounds.width);
+                        height = Math.round(bounds.height);
+                    }
+                } catch (e) {
+                    console.warn("[GenTab] Auto adjust selection failed:", e);
+                }
+            }
+        }
+
+        // 注意：生成 Tab 不上传选区内容
+        const watermark = false;
+        const optimizePrompt = root.querySelector("#gen-optimize-prompt")?.value || "disabled";
+
+        const apiKey = await getApiKey(model.provider);
+        if (!apiKey) {
+            throw new Error(t("error_no_api_key") + ` (${model.provider})`);
+        }
+
+        // 自动尺寸
+        if (model.capabilities.auto_size) {
+            const is2K = root.querySelector("#gen-btn-size-2k")?.classList.contains("selected");
+            const is4K = root.querySelector("#gen-btn-size-4k")?.classList.contains("selected");
+
+            if (is2K) {
+                const dims = calculateAutoSizeDimensions(width, height, '2K');
+                width = dims.width;
+                height = dims.height;
+            } else if (is4K) {
+                const dims = calculateAutoSizeDimensions(width, height, '4K');
+                width = dims.width;
+                height = dims.height;
+            }
+        }
+
+        const adapted = adaptSizeForApi(width, height);
+
+        // 只使用手动上传的参考图（不包含选区内容）
+        const apiImages = genRefImages.map(img => img.base64);
+
+        // 数量
+        let quantity = 1;
+        let quantityPrefix = "";
+
+        if (model.capabilities.multi_image) {
+            quantity = Number(root.querySelector("#gen-quantity-slider")?.value || 1);
+            if (quantity > 1) {
+                quantityPrefix = t("prompt_generate_x_images").replace("{0}", quantity);
+            }
+        }
+
+        const payload = model.createPayload({
+            prompt,
+            width: adapted.width,
+            height: adapted.height,
+            images: apiImages,
+            watermark,
+            optimizePrompt,
+            quantity,
+            quantityPrefix
+        });
+
+        const resultUrls = await model.generate(payload, apiKey);
+
+        if (!resultUrls || resultUrls.length === 0) {
+            throw new Error(t("error_no_images"));
+        }
+
+        // 放置到选区（生成 Tab 不应用羽化）
+        let firstLayerId = null;
+        if (resultUrls.length > 0) {
+            btn.textContent = t("btn_placing");
+            firstLayerId = await placeImageToSelection(resultUrls[0], bounds, prompt, 0);
+        }
+
+        renderGenResults(root, resultUrls, bounds, prompt, firstLayerId);
+
+    } catch (e) {
+        console.error("[GenTab] Generate error:", e);
+        await app.showAlert(t("error_generate_failed") + `: ${e.message}`);
+    } finally {
+        btn.disabled = false;
+        btn.textContent = originalText;
+    }
+}
+
+function renderGenResults(root, urls, savedBounds, savedPrompt, initialLayerId) {
+    const section = root.querySelector("#gen-results-section");
+    const container = root.querySelector("#gen-result-gallery");
+    section.style.display = "flex";
+    container.innerHTML = "";
+
+    let currentLayerId = initialLayerId;
+    let currentUrl = urls[0];
+
+    urls.forEach((url, index) => {
+        const thumb = document.createElement("img");
+        thumb.src = url;
+        thumb.style.width = "60px";
+        thumb.style.height = "60px";
+        thumb.style.objectFit = "contain";
+        thumb.style.cursor = "pointer";
+        thumb.style.margin = "4px";
+        thumb.style.border = "2px solid transparent";
+
+        const snapshotBounds = savedBounds ? { ...savedBounds } : null;
+        const snapshotPrompt = savedPrompt || "";
+
+        thumb.addEventListener("click", async () => {
+            // 检查图层是否存在
+            const layerStillExists = layerExists(currentLayerId);
+
+            // 如果图层存在且是同一张图片，不做操作
+            if (layerStillExists && url === currentUrl) {
+                console.log("[renderGenResults] Same image already displayed and layer exists, ignoring");
+                return;
+            }
+
+            container.querySelectorAll("img").forEach(i => i.style.borderColor = "transparent");
+            thumb.style.borderColor = "#2680eb";
+
+            try {
+                // 生成 Tab 不应用羽化
+                if (layerStillExists && currentLayerId) {
+                    currentLayerId = await replaceLayerContent(currentLayerId, url, snapshotBounds, snapshotPrompt, 0);
+                } else {
+                    // 图层不存在或没有 ID，创建新图层
+                    currentLayerId = await placeImageToSelection(url, snapshotBounds, snapshotPrompt, 0);
+                }
+                currentUrl = url;
+            } catch (e) {
+                await app.showAlert("上图失败: " + e.message);
+            }
+        });
+        container.appendChild(thumb);
+    });
 }
 
 module.exports = { initPanel };

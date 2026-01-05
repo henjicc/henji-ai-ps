@@ -140,8 +140,93 @@
 
         <!-- ================= 生成 Tab 内容 ================= -->
         <div id="tab-content-generate" class="tab-content hidden">
-            <section class="section" style="text-align: center; padding: 40px 0;">
-                <sp-body data-i18n="msg_generate_wip">🚧 文生图功能开发中...</sp-body>
+            <!-- 模型选择 -->
+            <section class="section">
+                <sp-label data-i18n="label_model">模型</sp-label>
+                <sp-picker id="gen-model-selector" value="seedream-4.0" style="width: 100%;">
+                    <sp-menu slot="options">
+                        <!-- Options will be populated by JS -->
+                    </sp-menu>
+                </sp-picker>
+            </section>
+
+            <!-- 参考图上传 -->
+            <section class="section" id="gen-ref-section">
+                <sp-label data-i18n="label_ref_images">参考图</sp-label>
+                <div class="ref-images-container" id="gen-ref-images">
+                    <div class="add-image-btn" id="gen-btn-add-ref">
+                        <svg viewBox="0 0 18 18" width="12" height="12">
+                            <path fill="currentColor"
+                                d="M15,8H10V3a1,1,0,0,0-2,0V8H3a1,1,0,0,0,0,2H8v5a1,1,0,0,0,2,0V10h5a1,1,0,0,0,0-2Z" />
+                        </svg>
+                    </div>
+                </div>
+            </section>
+
+            <!-- 提示词 -->
+            <section class="section">
+                <sp-label data-i18n="label_prompt">提示词</sp-label>
+                <sp-textarea id="gen-prompt" data-i18n-placeholder="placeholder_prompt" placeholder="描述你想生成的图像..."
+                    multiline style="width: 100%; height: 80px;"></sp-textarea>
+
+                <!-- 数量滑块 -->
+                <div class="param-row" style="margin-top: 12px;">
+                    <sp-label data-i18n="label_quantity">数量</sp-label>
+                    <div style="display: flex; align-items: center; gap: 8px; flex: 1;">
+                        <sp-slider id="gen-quantity-slider" min="1" max="6" value="1" step="1"
+                            style="flex: 1;"></sp-slider>
+                        <sp-label id="gen-quantity-value" style="min-width: 20px; text-align: right;">1</sp-label>
+                    </div>
+                </div>
+            </section>
+
+            <!-- 高级参数（可折叠） -->
+            <div class="section advanced collapsible-section" id="gen-advanced-section">
+                <div class="collapsible-header" id="gen-btn-toggle-advanced">
+                    <span data-i18n="label_advanced"
+                        style="font-size: 11px; font-weight: 700; color: var(--uxp-host-text-color);">高级参数</span>
+                    <span class="arrow">◀</span>
+                </div>
+
+                <div class="collapsible-content" id="gen-advanced-content">
+                    <!-- 自动调整尺寸 -->
+                    <div class="param-row" style="margin-top: 8px; display: flex; flex-direction: column;">
+                        <sp-label data-i18n="label_auto_size" style="margin-bottom: 4px;">自动调整尺寸</sp-label>
+                        <div style="display: flex;">
+                            <sp-action-button id="gen-btn-size-2k" size="s"
+                                style="width: 64px; height: 32px; margin-right: 8px;">2K</sp-action-button>
+                            <sp-action-button id="gen-btn-size-4k" size="s"
+                                style="width: 64px; height: 32px;">4K</sp-action-button>
+                        </div>
+                    </div>
+
+                    <!-- 提示词优化 -->
+                    <div class="param-row" style="margin-top: 8px; display: flex; flex-direction: column;">
+                        <sp-label data-i18n="label_optimize_prompt" style="margin-bottom: 4px;">提示词优化</sp-label>
+                        <sp-picker id="gen-optimize-prompt" style="width: 100%;">
+                            <sp-menu slot="options">
+                                <sp-menu-item value="disabled" selected data-i18n="option_disabled">禁用</sp-menu-item>
+                                <sp-menu-item value="standard" data-i18n="option_standard">标准</sp-menu-item>
+                            </sp-menu>
+                        </sp-picker>
+                    </div>
+                    <!-- 注意：生成 Tab 不包含羽化选项 -->
+                </div>
+            </div>
+
+            <div class="spacer"></div>
+
+            <!-- 生成按钮 -->
+            <section class="section">
+                <sp-button variant="cta" id="gen-btn-generate" style="width: 100%;" data-i18n="btn_generate">
+                    生成图像
+                </sp-button>
+            </section>
+
+            <!-- 结果展示 -->
+            <section class="section results" id="gen-results-section" style="display: none;">
+                <sp-label data-i18n="label_results">生成结果</sp-label>
+                <div class="result-gallery" id="gen-result-gallery"></div>
             </section>
         </div>
 

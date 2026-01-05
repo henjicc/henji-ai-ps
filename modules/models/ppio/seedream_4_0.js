@@ -11,7 +11,8 @@ module.exports = {
         multi_image: true, // Supports generating multiple images
         feather: false,    // Does not implement feathering
         optimize_prompt: false, // Does not support prompt optimization
-        maxRefImages: 8    // Maximum reference images (excluding selection)
+        maxRefImages: 8,   // Maximum reference images (excluding selection)
+        ref_images: true   // Supports reference images
     },
     // Default values for parameters
     defaultParams: {

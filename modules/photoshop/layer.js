@@ -250,7 +250,18 @@ async function centerLayerToRegion(layer, region) {
     }], { synchronousExecution: true });
 }
 
-module.exports = { placeImageToSelection, replaceLayerContent };
+/**
+ * Check if a layer with the given ID exists in the active document
+ * @param {number} layerId - The layer ID to check
+ * @returns {boolean} - True if layer exists
+ */
+function layerExists(layerId) {
+    const doc = app.activeDocument;
+    if (!doc || !layerId) return false;
+    return doc.layers.some(l => l.id === layerId);
+}
+
+module.exports = { placeImageToSelection, replaceLayerContent, layerExists };
 
 /**
  * Replace the content of an existing layer with a new image
