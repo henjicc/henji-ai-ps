@@ -431,33 +431,56 @@ async function addRefImage() {
         return;
     }
 
-    // Let user pick any file - UXP types filter may not work correctly on all platforms
-    const file = await fs.getFileForOpening();
-    if (!file) return;
+    // 计算还能上传多少张
+    const remainingSlots = maxRefImages - refImages.length;
 
-    const data = await file.read({ format: require("uxp").storage.formats.binary });
-    const rawData = data.binary_data || data;
-    const base64 = arrayBufferToBase64(rawData);
+    // 使用多选模式 - UXP 文件选择器不支持在选择器层面限制数量
+    // allowMultiple: true 允许多选
+    const files = await fs.getFileForOpening({ allowMultiple: true });
+    if (!files) return;
 
-    // Detect MIME type from file extension
-    const ext = file.name.split('.').pop().toLowerCase();
-    const mimeTypes = {
-        'png': 'image/png',
-        'jpg': 'image/jpeg',
-        'jpeg': 'image/jpeg',
-        'webp': 'image/webp',
-        'bmp': 'image/bmp',
-        'tiff': 'image/tiff',
-        'tif': 'image/tiff',
-        'gif': 'image/gif'
-    };
-    const mimeType = mimeTypes[ext] || 'image/png';
-    const prefix = `data:${mimeType};base64,` + base64;
+    // 确保是数组（单选时可能返回单个文件）
+    const fileArray = Array.isArray(files) ? files : [files];
 
-    refImages.push({
-        id: Date.now().toString(),
-        base64: prefix
-    });
+    // 如果用户选择的文件超过剩余槽位，截断只取前几张
+    const filesToProcess = fileArray.slice(0, remainingSlots);
+
+    // 如果有被截断，提示用户
+    if (fileArray.length > remainingSlots) {
+        console.log(`[RefImage] 用户选择了 ${fileArray.length} 张，但只能再上传 ${remainingSlots} 张，已截断`);
+    }
+
+    // 处理每个文件
+    for (const file of filesToProcess) {
+        try {
+            const data = await file.read({ format: require("uxp").storage.formats.binary });
+            const rawData = data.binary_data || data;
+            const base64 = arrayBufferToBase64(rawData);
+
+            // Detect MIME type from file extension
+            const ext = file.name.split('.').pop().toLowerCase();
+            const mimeTypes = {
+                'png': 'image/png',
+                'jpg': 'image/jpeg',
+                'jpeg': 'image/jpeg',
+                'webp': 'image/webp',
+                'bmp': 'image/bmp',
+                'tiff': 'image/tiff',
+                'tif': 'image/tiff',
+                'gif': 'image/gif'
+            };
+            const mimeType = mimeTypes[ext] || 'image/png';
+            const prefix = `data:${mimeType};base64,` + base64;
+
+            refImages.push({
+                id: Date.now().toString() + Math.random().toString(36).substr(2, 9),
+                base64: prefix
+            });
+        } catch (e) {
+            console.error(`[RefImage] 读取文件失败: ${file.name}`, e);
+        }
+    }
+
     renderRefImages();
 }
 
@@ -465,6 +488,14 @@ function removeRefImage(id) {
     refImages = refImages.filter(img => img.id !== id);
     renderRefImages();
 }
+
+// 拖拽状态变量
+let dragState = {
+    isDragging: false,
+    draggedIndex: -1,
+    draggedElement: null,
+    targetIndex: -1  // 记录目标位置，松手时才交换
+};
 
 function renderRefImages() {
     // 这里因为是全重写，重新获取容器引用
@@ -474,9 +505,10 @@ function renderRefImages() {
     const btn = container.querySelector("#btn-add-ref");
     container.querySelectorAll(".ref-image-item").forEach(el => el.remove());
 
-    refImages.forEach(img => {
+    refImages.forEach((img, index) => {
         const div = document.createElement("div");
         div.className = "ref-image-item";
+        div.dataset.index = index;
         div.innerHTML = `
             <img src="${img.base64}" />
             <div class="remove-btn">✕</div>
@@ -485,8 +517,79 @@ function renderRefImages() {
             e.stopPropagation();
             removeRefImage(img.id);
         });
+
+        // 使用 pointer events 实现拖拽
+        div.addEventListener("pointerdown", (e) => {
+            // 忽略删除按钮的点击
+            if (e.target.classList.contains("remove-btn")) return;
+
+            dragState.isDragging = true;
+            dragState.draggedIndex = index;
+            dragState.draggedElement = div;
+            dragState.targetIndex = -1;
+            div.classList.add("dragging");
+            div.setPointerCapture(e.pointerId);
+        });
+
+        div.addEventListener("pointerup", (e) => {
+            if (dragState.isDragging && dragState.draggedElement === div) {
+                div.classList.remove("dragging");
+                div.releasePointerCapture(e.pointerId);
+
+                // 清除所有 drag-over 状态
+                container.querySelectorAll(".drag-over").forEach(el => el.classList.remove("drag-over"));
+
+                // 松手时执行交换
+                if (dragState.targetIndex !== -1 && dragState.targetIndex !== dragState.draggedIndex) {
+                    const [moved] = refImages.splice(dragState.draggedIndex, 1);
+                    refImages.splice(dragState.targetIndex, 0, moved);
+
+                    // 重置状态并重新渲染
+                    dragState.isDragging = false;
+                    dragState.draggedElement = null;
+                    dragState.draggedIndex = -1;
+                    dragState.targetIndex = -1;
+                    renderRefImages();
+                    return;
+                }
+
+                dragState.isDragging = false;
+                dragState.draggedElement = null;
+                dragState.draggedIndex = -1;
+                dragState.targetIndex = -1;
+            }
+        });
+
+        div.addEventListener("pointermove", (e) => {
+            if (!dragState.isDragging) return;
+
+            // 找到鼠标下方的目标元素，只高亮不交换
+            const items = container.querySelectorAll(".ref-image-item");
+            items.forEach(item => {
+                if (item === dragState.draggedElement) return;
+
+                const rect = item.getBoundingClientRect();
+                const isOver = e.clientX >= rect.left && e.clientX <= rect.right &&
+                    e.clientY >= rect.top && e.clientY <= rect.bottom;
+
+                if (isOver) {
+                    item.classList.add("drag-over");
+                    dragState.targetIndex = parseInt(item.dataset.index);
+                } else {
+                    item.classList.remove("drag-over");
+                }
+            });
+        });
+
         container.insertBefore(div, btn);
     });
+
+    // 根据当前模型的上限控制按钮显示/隐藏
+    const model = ModelManager.getModel(currentModelId);
+    const maxRefImages = model?.capabilities?.maxRefImages || 8;
+    if (btn) {
+        btn.style.display = refImages.length >= maxRefImages ? "none" : "flex";
+    }
 }
 
 // ---------------- Size & Generation ----------------
