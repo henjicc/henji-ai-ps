@@ -190,8 +190,39 @@ async function setSelection(top, left, bottom, right) {
     }, { commandName: "Set Selection" });
 }
 
+/**
+ * 选择整个文档（相当于 Ctrl+A）
+ */
+async function selectAll() {
+    const { batchPlay } = require("photoshop").action;
+    const { executeAsModal } = require("photoshop").core;
+
+    await executeAsModal(async () => {
+        await batchPlay(
+            [
+                {
+                    _obj: "set",
+                    _target: [
+                        {
+                            _ref: "channel",
+                            _property: "selection"
+                        }
+                    ],
+                    to: {
+                        _enum: "ordinal",
+                        _value: "allEnum"
+                    },
+                    _isCommand: false
+                }
+            ],
+            {}
+        );
+    }, { commandName: "Select All" });
+}
+
 module.exports = {
     getSelectionBounds,
     getSelectionBase64,
-    setSelection
+    setSelection,
+    selectAll
 };

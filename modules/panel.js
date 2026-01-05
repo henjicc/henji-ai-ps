@@ -4,7 +4,7 @@ const fs = require("uxp").storage.localFileSystem;
 // Change 1: Import ModelManager instead of specific API
 const { ModelManager } = require("./model_manager.js");
 const { saveApiKey, getApiKey, getRatioPresets, saveRatioPresets, isAdjustRatioEnabled, setAdjustRatioEnabled, getSavedLanguage, setSavedLanguage, isShowProviderPrefix, setShowProviderPrefix, getLayerColor, setLayerColor } = require("./storage.js");
-const { getSelectionBounds, getSelectionBase64, setSelection } = require("./photoshop/selection.js");
+const { getSelectionBounds, getSelectionBase64, setSelection, selectAll } = require("./photoshop/selection.js");
 const { placeImageToSelection, replaceLayerContent } = require("./photoshop/layer.js");
 const { adaptSizeForApi } = require("./utils.js");
 const { setLanguage, applyTranslations, t } = require("./localization.js");
@@ -723,10 +723,19 @@ async function generate(root) {
 
         // 1. Get selection bounds directly
         let bounds = await getSelectionBounds();
+        let isAutoSelectAll = false; // 追踪是否自动全选
 
-        // 如果没有选区，报错 (因为编辑模式必须依赖选区)
+        // 如果没有选区，自动选择整个文档
         if (!bounds) {
-            throw new Error(t("error_no_selection"));
+            console.log("[Generate] No selection found, selecting entire document...");
+            await selectAll();
+            bounds = await getSelectionBounds();
+            isAutoSelectAll = true; // 标记为自动全选
+
+            // 如果仍然没有选区（可能没有打开文档），报错
+            if (!bounds) {
+                throw new Error(t("error_no_selection"));
+            }
         }
 
         let width = Math.round(bounds.width);
@@ -844,7 +853,8 @@ async function generate(root) {
         let firstLayerId = null;
         if (resultUrls.length > 0) {
             btn.textContent = t("btn_placing");
-            const feather = Number(root.querySelector("#feather-value")?.value || 0);
+            // 如果是自动全选整个文档，则不应用羽化
+            const feather = isAutoSelectAll ? 0 : Number(root.querySelector("#feather-value")?.value || 0);
             firstLayerId = await placeImageToSelection(resultUrls[0], bounds, prompt, feather);
         }
 
