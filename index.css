@@ -78,25 +78,34 @@ body {
 .sp-tab {
     margin-right: 16px;
     cursor: pointer;
-    padding-bottom: 8px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
 }
 
 .sp-tab sp-label {
     color: rgba(255, 255, 255, 0.6);
     cursor: pointer;
+    margin: 0;
+    padding-bottom: 8px;
+    border-bottom: 2px solid transparent;
+    margin-bottom: -2px;
+    /* Force label to shrink to text width */
+    display: inline-block;
+    width: auto;
+    text-align: center;
 }
 
 .sp-tab:hover sp-label {
     color: rgba(255, 255, 255, 0.9);
 }
 
-.sp-tab.selected {
-    border-bottom: 2px solid #2680eb;
-    margin-bottom: -2px;
-}
+
 
 .sp-tab.selected sp-label {
     color: white;
+    border-bottom: 2px solid #2680eb;
 }
 
 /* Tab 内容区域 */
