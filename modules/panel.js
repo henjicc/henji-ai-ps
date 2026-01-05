@@ -141,10 +141,16 @@ function initPanel(node) {
     }
 
     // Change 3: Model Selection Logic (Dynamic Menu)
-    // NOTE: In a full implementation, we would generate the model dropdown items dynamically from ModelManager.getAllModels().
-    // For now, we update the existing static items or bind them.
-    // If you have a dropdown/menu for models, bind it here.
-    // updateModelDisplay does text update. 
+    refreshModelDropdown(rootNode);
+
+    const modelSelector = rootNode.querySelector("#model-selector");
+    if (modelSelector) {
+        modelSelector.addEventListener("change", (e) => {
+            currentModelId = e.target.value;
+            console.log(`[Panel] Model switched to: ${currentModelId}`);
+            updateUIForModel(rootNode, currentModelId);
+        });
+    }
 
     // 初始化加载
     loadSettings(rootNode);
@@ -160,6 +166,32 @@ function initPanel(node) {
 
     // Initial UI update based on default model
     updateUIForModel(rootNode, currentModelId);
+}
+
+function refreshModelDropdown(root) {
+    const picker = root.querySelector("#model-selector");
+    if (!picker) return;
+
+    // Remove existing options
+    picker.innerHTML = '<sp-menu slot="options"></sp-menu>';
+    const menu = picker.querySelector("sp-menu");
+
+    const models = ModelManager.getAllModels();
+    const showPrefix = isShowProviderPrefix();
+
+    models.forEach(model => {
+        const item = document.createElement("sp-menu-item");
+        item.value = model.id;
+        item.id = `model-${model.id}`; // For updateModelDisplay to find it later
+        item.textContent = showPrefix ? `${model.provider} - ${model.name}` : model.name;
+
+        if (model.id === currentModelId) {
+            item.selected = true;
+            picker.value = model.id; // Also set picker value
+        }
+
+        menu.appendChild(item);
+    });
 }
 
 // ---------------- Tab Switching Logic ----------------
@@ -232,6 +264,13 @@ function updateUIForModel(root, modelId) {
         // If we want to hide it:
         // featherRow.style.display = caps.feather ? "flex" : "none";
         // For now keeping it visible as client-side fallback is usually available.
+    }
+
+    // Optimize Prompt
+    const optimizePromptRow = root.querySelector("#optimize-prompt")?.closest('.param-row');
+    if (optimizePromptRow) {
+        // 如果模型不支持提示词优化，则隐藏该选项
+        optimizePromptRow.style.display = caps.optimize_prompt ? "flex" : "none";
     }
 }
 
@@ -383,8 +422,12 @@ function setupRatioLogic(root) {
 // ---------------- Reference Images ----------------
 
 async function addRefImage() {
-    if (refImages.length >= 14) {
-        await app.showAlert("最多只能上传 14 张参考图");
+    // 获取当前模型的参考图上限
+    const model = ModelManager.getModel(currentModelId);
+    const maxRefImages = model?.capabilities?.maxRefImages || 8;
+
+    if (refImages.length >= maxRefImages) {
+        await app.showAlert(`最多只能上传 ${maxRefImages} 张参考图`);
         return;
     }
 

@@ -44,15 +44,14 @@
                 <sp-label data-i18n="label_model">模型</sp-label>
                 <sp-picker id="model-selector" value="seedream-4.5" style="width: 100%;">
                     <sp-menu slot="options">
-                        <sp-menu-item value="seedream-4.5" id="model-seedream-4.5" selected>PPIO - Seedream
-                            4.5</sp-menu-item>
+                        <!-- Options will be populated by JS -->
                     </sp-menu>
                 </sp-picker>
             </section>
 
             <!-- 参考图上传 -->
             <section class="section">
-                <sp-label data-i18n="label_ref_images">参考图（可选，最多14张）</sp-label>
+                <sp-label data-i18n="label_ref_images">参考图</sp-label>
                 <div class="ref-images-container" id="ref-images">
                     <div class="add-image-btn" id="btn-add-ref">
                         <svg viewBox="0 0 18 18" width="12" height="12">
@@ -102,8 +101,8 @@
                         </div>
                     </div>
 
-                    <div class="param-row" style="margin-top: 8px;">
-                        <sp-label data-i18n="label_optimize_prompt">提示词优化</sp-label>
+                    <div class="param-row" style="margin-top: 8px; display: flex; flex-direction: column;">
+                        <sp-label data-i18n="label_optimize_prompt" style="margin-bottom: 4px;">提示词优化</sp-label>
                         <sp-picker id="optimize-prompt" style="width: 100%;">
                             <sp-menu slot="options">
                                 <sp-menu-item value="disabled" selected data-i18n="option_disabled">禁用</sp-menu-item>

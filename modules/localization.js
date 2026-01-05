@@ -10,7 +10,7 @@ const translations = {
 
         // Edit Tab
         label_model: "模型",
-        label_ref_images: "参考图（可选，最多14张）",
+        label_ref_images: "参考图",
         label_width: "宽度",
         label_height: "高度",
         label_prompt: "提示词",
@@ -70,7 +70,7 @@ const translations = {
 
         // Edit Tab
         label_model: "Model",
-        label_ref_images: "Reference Images (optional, max 14)",
+        label_ref_images: "Reference Images",
         label_width: "Width",
         label_height: "Height",
         label_prompt: "Prompt",

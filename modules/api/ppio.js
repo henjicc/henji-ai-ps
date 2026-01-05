@@ -1,19 +1,22 @@
 // modules/api/ppio.js
-const API_ENDPOINT = "https://api.ppinfra.com/v3/seedream-4.5";
 
 class PpioApi {
     /**
      * Send a prepared payload to PPIO API
      * @param {Object} payload - Full request body
      * @param {string} apiKey - API Key
+     * @param {string} endpoint - API Endpoint URL
      * @returns {Promise<Array<string>>} - Array of image URLs
      */
-    static async sendRequest(payload, apiKey) {
+    static async sendRequest(payload, apiKey, endpoint) {
         if (!apiKey) {
             throw new Error("API Key is missing for PPIO provider");
         }
+        if (!endpoint) {
+            throw new Error("API Endpoint is missing for PPIO provider");
+        }
 
-        console.log("Sending request to PPIO...");
+        console.log(`Sending request to PPIO (${endpoint})...`);
         // Log payload structure safely
         const logPayload = JSON.parse(JSON.stringify(payload));
         if (logPayload.image) {
@@ -26,7 +29,7 @@ class PpioApi {
         }
         console.log("[PPIO] Request Payload:", JSON.stringify(logPayload));
 
-        const response = await fetch(API_ENDPOINT, {
+        const response = await fetch(endpoint, {
             method: "POST",
             headers: {
                 "Content-Type": "application/json",

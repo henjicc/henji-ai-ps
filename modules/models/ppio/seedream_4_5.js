@@ -9,7 +9,9 @@ module.exports = {
     capabilities: {
         auto_size: true,   // Supports auto size adjustment (2K/4K)
         multi_image: true, // Supports generating multiple images
-        feather: false     // Does not implement feathering (or handled by client-side fallback)
+        feather: false,    // Does not implement feathering (or handled by client-side fallback)
+        optimize_prompt: true, // Supports prompt optimization
+        maxRefImages: 8    // Maximum reference images (excluding selection)
     },
     // Default values for parameters
     defaultParams: {
@@ -72,6 +74,6 @@ module.exports = {
      * @returns {Promise<Array<string>>} - Array of image URLs/Base64
      */
     generate: async (payload, apiKey) => {
-        return await PpioApi.sendRequest(payload, apiKey);
+        return await PpioApi.sendRequest(payload, apiKey, "https://api.ppinfra.com/v3/seedream-4.5");
     }
 };
