@@ -215,6 +215,11 @@ function refreshModelDropdown(root) {
     const models = ModelManager.getAllModels();
 
     models.forEach(model => {
+        // 过滤不支持编辑的模型
+        if (model.capabilities && model.capabilities.edit === false) {
+            return;
+        }
+
         const item = document.createElement("sp-menu-item");
         item.value = model.id;
         item.id = `model-${model.id}`;

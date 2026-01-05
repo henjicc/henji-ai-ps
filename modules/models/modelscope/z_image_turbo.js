@@ -61,7 +61,10 @@ module.exports = {
         negative_prompt: true,  // 支持负面提示词
         steps: true,            // 支持采样步数
         guidance: true,         // 支持引导系数
-        max_size_input: true    // 需要用户输入尺寸最大值
+        max_size_input: true,   // 需要用户输入尺寸最大值
+
+        // 功能限制
+        edit: false             // 不支持编辑模式（文生图专用）
     },
 
     // 默认参数
