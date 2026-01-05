@@ -25,7 +25,9 @@ module.exports = {
      * @returns {Object} - Payload ready for API connection
      */
     createPayload: (options) => {
-        const { prompt, width, height, watermark, quantity, images, quantityPrefix } = options;
+        // 支持新旧参数名（referenceImages 是新名称，images 是旧名称）
+        const { prompt, width, height, watermark, quantity, referenceImages, images, quantityPrefix } = options;
+        const refImages = referenceImages || images || [];
 
         // Handle prompt prefix for multi-image
         let finalPrompt = prompt;
@@ -52,16 +54,14 @@ module.exports = {
         }
 
         // Reference images adapter
-        // Seedream 4.0 uses 'images' (plural) array
-        if (images && images.length > 0) {
-            payload.images = images.map(imgData => {
-                // PPIO expects base64 string or URL directly in array
-                return imgData;
-            });
+        // Seedream 4.0 API uses 'images' (plural) array
+        if (refImages.length > 0) {
+            payload.images = refImages;
         }
 
         return payload;
     },
+
 
     /**
      * Execute the generation request

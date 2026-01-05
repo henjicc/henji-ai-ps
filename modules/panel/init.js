@@ -1,0 +1,320 @@
+// modules/panel/init.js
+// 初始化逻辑
+
+const app = require("photoshop").app;
+const { ModelManager } = require("../model_manager.js");
+const { saveApiKey, getSavedLanguage, setSavedLanguage, setAdjustRatioEnabled, getLayerColor, setLayerColor } = require("../storage.js");
+const { setLanguage, applyTranslations } = require("../localization.js");
+const { openSettings, closeSettings, refreshPresetDropdown, setupRatioLogic } = require("./settings.js");
+const { generate } = require("./generate.js");
+const { initGenerateTab } = require("./generate_tab.js");
+const { createRefImageManager } = require("./ref_image_manager.js");
+
+// 模块内部状态
+let currentModelId = "seedream-4.5";
+let editRefManager = null;
+
+/**
+ * 初始化面板
+ * @param {HTMLElement} node - DOM 根节点（可选）
+ */
+function initPanel(node) {
+    const rootNode = node || document;
+
+    // 创建 Edit Tab 参考图管理器
+    editRefManager = createRefImageManager({
+        containerId: "#ref-images",
+        buttonId: "#btn-add-ref",
+        modelIdGetter: () => currentModelId
+    });
+
+    // 1. Tab 切换逻辑
+    const tabs = rootNode.querySelectorAll("#main-tabs .sp-tab");
+    tabs.forEach(tab => {
+        tab.addEventListener("click", () => {
+            const tabName = tab.dataset.tab;
+            switchTab(rootNode, tabName);
+            tabs.forEach(t => t.classList.remove("selected"));
+            tab.classList.add("selected");
+        });
+    });
+
+    // 2. 设置按钮
+    const btnSettings = rootNode.querySelector("#btn-open-settings");
+    if (btnSettings) {
+        btnSettings.addEventListener("click", () => openSettings(rootNode));
+    }
+
+    // 3. 设置保存和关闭
+    const btnCloseSettings = rootNode.querySelector("#btn-close-settings");
+    if (btnCloseSettings) {
+        btnCloseSettings.addEventListener("click", () => closeSettings(rootNode, switchTab));
+    }
+
+    // API Key 保存
+    const apiKeyField = rootNode.querySelector("#api-key-ppio");
+    if (apiKeyField) {
+        apiKeyField.addEventListener("change", (e) => saveApiKey("ppio", e.target.value));
+    }
+
+    const modelscopeKeyField = rootNode.querySelector("#api-key-modelscope");
+    if (modelscopeKeyField) {
+        modelscopeKeyField.addEventListener("change", (e) => saveApiKey("modelscope", e.target.value));
+    }
+
+    // 语言选择
+    const langSelector = rootNode.querySelector("#language-selector");
+    if (langSelector) {
+        langSelector.addEventListener("change", (e) => {
+            setSavedLanguage(e.target.value);
+            setLanguage(e.target.value);
+            applyTranslations(rootNode);
+        });
+    }
+
+    // 调整选区比例
+    const adjustRatioCheckbox = rootNode.querySelector("#adjust-ratio");
+    if (adjustRatioCheckbox) {
+        adjustRatioCheckbox.addEventListener("change", (e) => {
+            setAdjustRatioEnabled(e.target.checked);
+        });
+    }
+
+    // 图层颜色
+    const colorSwatches = rootNode.querySelectorAll("#layer-color-swatches .color-swatch");
+    if (colorSwatches.length > 0) {
+        const savedColor = getLayerColor();
+        colorSwatches.forEach(swatch => {
+            if (swatch.dataset.color === savedColor) {
+                swatch.classList.add("selected");
+            } else {
+                swatch.classList.remove("selected");
+            }
+
+            swatch.addEventListener("click", () => {
+                colorSwatches.forEach(s => s.classList.remove("selected"));
+                swatch.classList.add("selected");
+                setLayerColor(swatch.dataset.color);
+                console.log(`[Settings] Layer color set to: ${swatch.dataset.color}`);
+            });
+        });
+    }
+
+    // 4. Edit Tab 事件绑定
+    rootNode.querySelector("#btn-add-ref")?.addEventListener("click", () => editRefManager.add());
+
+    rootNode.querySelector("#btn-generate")?.addEventListener("click", () => {
+        generate(rootNode, currentModelId, () => editRefManager.getImages());
+    });
+
+    // 高级参数折叠
+    const toggleAdvanced = rootNode.querySelector("#btn-toggle-advanced");
+    if (toggleAdvanced) {
+        toggleAdvanced.addEventListener("click", () => {
+            const section = rootNode.querySelector("#advanced-section");
+            section.classList.toggle("open");
+            const arrow = toggleAdvanced.querySelector(".arrow");
+            if (arrow) {
+                const isOpen = section.classList.contains("open");
+                arrow.textContent = isOpen ? "▼" : "◀";
+            }
+        });
+    }
+
+    // 质量按钮
+    const btn2K = rootNode.querySelector("#btn-size-2k");
+    const btn4K = rootNode.querySelector("#btn-size-4k");
+
+    function toggleQuality(btn) {
+        if (btn.classList.contains("selected")) {
+            btn.classList.remove("selected");
+        } else {
+            btn2K?.classList.remove("selected");
+            btn4K?.classList.remove("selected");
+            btn.classList.add("selected");
+        }
+    }
+
+    if (btn2K && btn4K) {
+        btn2K.addEventListener("click", () => toggleQuality(btn2K));
+        btn4K.addEventListener("click", () => toggleQuality(btn4K));
+    }
+
+    // 数量滑块
+    const quantitySlider = rootNode.querySelector("#quantity-slider");
+    const quantityLabel = rootNode.querySelector("#quantity-value");
+    if (quantitySlider && quantityLabel) {
+        quantitySlider.addEventListener("input", () => {
+            quantityLabel.textContent = quantitySlider.value;
+        });
+    }
+
+    // 模型选择
+    refreshModelDropdown(rootNode);
+
+    const modelSelector = rootNode.querySelector("#model-selector");
+    if (modelSelector) {
+        modelSelector.addEventListener("change", (e) => {
+            currentModelId = e.target.value;
+            console.log(`[Panel] Model switched to: ${currentModelId}`);
+            updateUIForModel(rootNode, currentModelId);
+        });
+    }
+
+    // 初始化加载
+    setupRatioLogic(rootNode);
+    refreshPresetDropdown(rootNode);
+
+    // 加载语言并应用翻译
+    const savedLang = getSavedLanguage();
+    setLanguage(savedLang);
+    applyTranslations(rootNode);
+
+    // 应用模型名称显示设置
+    updateModelDisplay(rootNode);
+
+    // Initial UI update based on default model
+    updateUIForModel(rootNode, currentModelId);
+
+    // 初始化 Generate Tab
+    initGenerateTab(rootNode);
+}
+
+/**
+ * Tab 切换
+ */
+function switchTab(root, tabName) {
+    const tabMap = {
+        "edit": root.querySelector("#tab-content-edit"),
+        "generate": root.querySelector("#tab-content-generate"),
+        "tools": root.querySelector("#tab-content-tools")
+    };
+
+    Object.keys(tabMap).forEach(key => {
+        const content = tabMap[key];
+        if (content) {
+            if (key === tabName) {
+                content.classList.remove("hidden");
+            } else {
+                content.classList.add("hidden");
+            }
+        }
+    });
+}
+
+/**
+ * 刷新模型下拉框
+ */
+function refreshModelDropdown(root) {
+    const picker = root.querySelector("#model-selector");
+    if (!picker) return;
+
+    picker.innerHTML = '<sp-menu slot="options"></sp-menu>';
+    const menu = picker.querySelector("sp-menu");
+
+    const models = ModelManager.getAllModels();
+
+    models.forEach(model => {
+        const item = document.createElement("sp-menu-item");
+        item.value = model.id;
+        item.id = `model-${model.id}`;
+        item.textContent = `${model.provider} - ${model.name}`;
+
+        if (model.id === currentModelId) {
+            item.selected = true;
+            picker.value = model.id;
+        }
+
+        menu.appendChild(item);
+    });
+}
+
+/**
+ * 更新模型显示
+ */
+function updateModelDisplay(root) {
+    const models = ModelManager.getAllModels();
+
+    models.forEach(model => {
+        const menuItem = root.querySelector(`#model-${model.id}`);
+        if (menuItem) {
+            menuItem.textContent = `${model.provider} - ${model.name}`;
+        }
+
+        const genMenuItem = root.querySelector(`#gen-model-${model.id}`);
+        if (genMenuItem) {
+            genMenuItem.textContent = `${model.provider} - ${model.name}`;
+        }
+    });
+}
+
+/**
+ * 根据模型能力更新 UI
+ */
+function updateUIForModel(root, modelId) {
+    const model = ModelManager.getModel(modelId);
+    if (!model) return;
+
+    const caps = model.capabilities || {};
+
+    // 自动尺寸
+    if (root.querySelector("#btn-size-2k")) {
+        const container = root.querySelector("#btn-size-2k").parentElement.parentElement;
+        container.style.display = caps.auto_size ? "flex" : "none";
+    }
+
+    // 数量
+    const quantityRow = root.querySelector("#quantity-row");
+    if (quantityRow) {
+        quantityRow.style.display = caps.multi_image ? "flex" : "none";
+    }
+
+    // 提示词优化
+    const optimizePromptRow = root.querySelector("#optimize-prompt")?.closest('.param-row');
+    if (optimizePromptRow) {
+        optimizePromptRow.style.display = caps.optimize_prompt ? "flex" : "none";
+    }
+
+    // 魔搭专有控件
+    const negativePromptRow = root.querySelector("#negative-prompt-row");
+    if (negativePromptRow) {
+        negativePromptRow.style.display = caps.negative_prompt ? "flex" : "none";
+    }
+
+    const stepsRow = root.querySelector("#steps-row");
+    if (stepsRow) {
+        stepsRow.style.display = caps.steps ? "flex" : "none";
+    }
+
+    const guidanceRow = root.querySelector("#guidance-row");
+    if (guidanceRow) {
+        guidanceRow.style.display = caps.guidance ? "flex" : "none";
+    }
+
+    const maxSizeRow = root.querySelector("#max-size-row");
+    if (maxSizeRow) {
+        maxSizeRow.style.display = caps.max_size_input ? "flex" : "none";
+    }
+
+    // 参考图区域
+    const refImagesSection = root.querySelector("#ref-images")?.closest('.section');
+    if (refImagesSection) {
+        refImagesSection.style.display = caps.ref_images ? "block" : "none";
+    }
+}
+
+/**
+ * 获取当前 Edit Tab 模型 ID
+ */
+function getCurrentModelId() {
+    return currentModelId;
+}
+
+module.exports = {
+    initPanel,
+    switchTab,
+    refreshModelDropdown,
+    updateModelDisplay,
+    updateUIForModel,
+    getCurrentModelId
+};

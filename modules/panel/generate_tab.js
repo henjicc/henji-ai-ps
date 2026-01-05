@@ -1,0 +1,410 @@
+// modules/panel/generate_tab.js
+// Generate Tab 逻辑
+
+const app = require("photoshop").app;
+const { ModelManager } = require("../model_manager.js");
+const { getApiKey, isAdjustRatioEnabled } = require("../storage.js");
+const { getSelectionBounds, setSelection, selectAll } = require("../photoshop/selection.js");
+const { placeImageToSelection, replaceLayerContent, layerExists } = require("../photoshop/layer.js");
+const { adaptSizeForApi } = require("../utils.js");
+const { t } = require("../localization.js");
+const { findClosestRatio, expandToRatio, calculateAutoSizeDimensions } = require("./size_utils.js");
+const { createRefImageManager } = require("./ref_image_manager.js");
+
+// 模块内部状态
+let genModelId = "seedream-4.0";
+let genRefManager = null;
+
+/**
+ * 初始化 Generate Tab
+ * @param {HTMLElement} root - DOM 根节点
+ */
+function initGenerateTab(root) {
+    // 创建参考图管理器
+    genRefManager = createRefImageManager({
+        containerId: "#gen-ref-images",
+        buttonId: "#gen-btn-add-ref",
+        modelIdGetter: () => genModelId
+    });
+
+    // 模型选择下拉框
+    refreshGenModelDropdown(root);
+
+    const genModelSelector = root.querySelector("#gen-model-selector");
+    if (genModelSelector) {
+        genModelSelector.addEventListener("change", (e) => {
+            genModelId = e.target.value;
+            console.log(`[GenTab] Model switched to: ${genModelId}`);
+            updateGenUIForModel(root, genModelId);
+        });
+    }
+
+    // 参考图上传按钮
+    const genBtnAddRef = root.querySelector("#gen-btn-add-ref");
+    if (genBtnAddRef) {
+        genBtnAddRef.addEventListener("click", () => genRefManager.add());
+    }
+
+    // 生成按钮
+    const genBtnGenerate = root.querySelector("#gen-btn-generate");
+    if (genBtnGenerate) {
+        genBtnGenerate.addEventListener("click", () => generateFromTab(root));
+    }
+
+    // 高级参数折叠
+    const genToggleAdvanced = root.querySelector("#gen-btn-toggle-advanced");
+    if (genToggleAdvanced) {
+        genToggleAdvanced.addEventListener("click", () => {
+            const section = root.querySelector("#gen-advanced-section");
+            section.classList.toggle("open");
+            const arrow = genToggleAdvanced.querySelector(".arrow");
+            if (arrow) {
+                const isOpen = section.classList.contains("open");
+                arrow.textContent = isOpen ? "▼" : "◀";
+            }
+        });
+    }
+
+    // 自动尺寸按钮
+    const genBtn2K = root.querySelector("#gen-btn-size-2k");
+    const genBtn4K = root.querySelector("#gen-btn-size-4k");
+
+    function toggleGenQuality(btn) {
+        if (btn.classList.contains("selected")) {
+            btn.classList.remove("selected");
+        } else {
+            genBtn2K?.classList.remove("selected");
+            genBtn4K?.classList.remove("selected");
+            btn.classList.add("selected");
+        }
+    }
+
+    if (genBtn2K && genBtn4K) {
+        genBtn2K.addEventListener("click", () => toggleGenQuality(genBtn2K));
+        genBtn4K.addEventListener("click", () => toggleGenQuality(genBtn4K));
+    }
+
+    // 数量滑块
+    const genQuantitySlider = root.querySelector("#gen-quantity-slider");
+    const genQuantityLabel = root.querySelector("#gen-quantity-value");
+    if (genQuantitySlider && genQuantityLabel) {
+        genQuantitySlider.addEventListener("input", () => {
+            genQuantityLabel.textContent = genQuantitySlider.value;
+        });
+    }
+
+    // 初始化 UI
+    updateGenUIForModel(root, genModelId);
+}
+
+/**
+ * 刷新 Generate Tab 模型下拉框
+ */
+function refreshGenModelDropdown(root) {
+    const picker = root.querySelector("#gen-model-selector");
+    if (!picker) return;
+
+    picker.innerHTML = '<sp-menu slot="options"></sp-menu>';
+    const menu = picker.querySelector("sp-menu");
+
+    const models = ModelManager.getAllModels();
+
+    models.forEach(model => {
+        const item = document.createElement("sp-menu-item");
+        item.value = model.id;
+        item.id = `gen-model-${model.id}`;
+        item.textContent = `${model.provider} - ${model.name}`;
+
+        if (model.id === genModelId) {
+            item.selected = true;
+            picker.value = model.id;
+        }
+
+        menu.appendChild(item);
+    });
+}
+
+/**
+ * 根据模型能力更新 Generate Tab UI
+ */
+function updateGenUIForModel(root, modelId) {
+    const model = ModelManager.getModel(modelId);
+    if (!model) return;
+
+    const caps = model.capabilities || {};
+
+    // 自动尺寸
+    const autoSizeContainer = root.querySelector("#gen-btn-size-2k")?.parentElement?.parentElement;
+    if (autoSizeContainer) {
+        autoSizeContainer.style.display = caps.auto_size ? "flex" : "none";
+    }
+
+    // 数量
+    const quantityRow = root.querySelector("#gen-quantity-row");
+    if (quantityRow) {
+        quantityRow.style.display = caps.multi_image ? "flex" : "none";
+    }
+
+    // 提示词优化
+    const optimizePromptRow = root.querySelector("#gen-optimize-prompt")?.closest('.param-row');
+    if (optimizePromptRow) {
+        optimizePromptRow.style.display = caps.optimize_prompt ? "flex" : "none";
+    }
+
+    // 参考图区域
+    const refSection = root.querySelector("#gen-ref-section");
+    if (refSection) {
+        refSection.style.display = caps.ref_images !== false ? "block" : "none";
+    }
+
+    // 魔搭专有控件
+    const negativePromptRow = root.querySelector("#gen-negative-prompt-row");
+    if (negativePromptRow) {
+        negativePromptRow.style.display = caps.negative_prompt ? "flex" : "none";
+    }
+
+    const stepsRow = root.querySelector("#gen-steps-row");
+    if (stepsRow) {
+        stepsRow.style.display = caps.steps ? "flex" : "none";
+    }
+
+    const guidanceRow = root.querySelector("#gen-guidance-row");
+    if (guidanceRow) {
+        guidanceRow.style.display = caps.guidance ? "flex" : "none";
+    }
+
+    const maxSizeRow = root.querySelector("#gen-max-size-row");
+    if (maxSizeRow) {
+        maxSizeRow.style.display = caps.max_size_input ? "flex" : "none";
+    }
+}
+
+/**
+ * Generate Tab 核心生成函数
+ */
+async function generateFromTab(root) {
+    console.log("[GenTab] Generate called");
+    const btn = root.querySelector("#gen-btn-generate");
+    if (!btn) return;
+
+    const model = ModelManager.getModel(genModelId);
+    if (!model) {
+        await app.showAlert("Selected model not found");
+        return;
+    }
+
+    const originalText = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = t("btn_generating");
+
+    try {
+        console.log(`[GenTab] Started with model: ${model.id} (${model.provider})`);
+        const prompt = root.querySelector("#gen-prompt").value;
+        if (!prompt.trim()) {
+            throw new Error(t("error_no_prompt"));
+        }
+
+        // 1. 获取选区尺寸
+        let bounds = await getSelectionBounds();
+
+        if (!bounds) {
+            console.log("[GenTab] No selection found, selecting entire document...");
+            await selectAll();
+            bounds = await getSelectionBounds();
+
+            if (!bounds) {
+                throw new Error(t("error_no_selection"));
+            }
+        }
+
+        let width = Math.round(bounds.width);
+        let height = Math.round(bounds.height);
+        width = Math.round(width / 8) * 8;
+        height = Math.round(height / 8) * 8;
+
+        // 2. 比例调整
+        const adjustRatioEnabled = isAdjustRatioEnabled();
+        if (adjustRatioEnabled) {
+            const closest = findClosestRatio(width, height);
+            if (closest) {
+                console.log(`[GenTab] Auto Adjust Ratio to ${closest.ratioStr}`);
+                const expanded = expandToRatio(width, height, closest.ratio);
+
+                const centerX = bounds.left + bounds.width / 2;
+                const centerY = bounds.top + bounds.height / 2;
+
+                const newLeft = Math.round(centerX - expanded.width / 2);
+                const newTop = Math.round(centerY - expanded.height / 2);
+                const newRight = newLeft + expanded.width;
+                const newBottom = newTop + expanded.height;
+
+                try {
+                    await setSelection(newTop, newLeft, newBottom, newRight);
+                    bounds = await getSelectionBounds();
+                    if (bounds) {
+                        width = Math.round(bounds.width);
+                        height = Math.round(bounds.height);
+                    }
+                } catch (e) {
+                    console.warn("[GenTab] Auto adjust selection failed:", e);
+                }
+            }
+        }
+
+        const watermark = false;
+        const optimizePrompt = root.querySelector("#gen-optimize-prompt")?.value || "disabled";
+
+        const providerKey = model.providerId || model.provider;
+        const apiKey = await getApiKey(providerKey);
+        if (!apiKey) {
+            throw new Error(t("error_no_api_key") + ` (${model.provider})`);
+        }
+
+        // 自动尺寸
+        if (model.capabilities.auto_size) {
+            const is2K = root.querySelector("#gen-btn-size-2k")?.classList.contains("selected");
+            const is4K = root.querySelector("#gen-btn-size-4k")?.classList.contains("selected");
+
+            if (is2K) {
+                const dims = calculateAutoSizeDimensions(width, height, '2K');
+                width = dims.width;
+                height = dims.height;
+            } else if (is4K) {
+                const dims = calculateAutoSizeDimensions(width, height, '4K');
+                width = dims.width;
+                height = dims.height;
+            }
+        }
+
+        const adapted = adaptSizeForApi(width, height);
+
+        // 只使用手动上传的参考图（不包含选区内容）
+        const referenceImages = genRefManager ? genRefManager.getImages() : [];
+
+        // 收集标准参数
+        const standardOptions = {
+            prompt,
+            width: adapted.width,
+            height: adapted.height,
+            referenceImages,  // 使用语义化参数名
+            watermark
+        };
+
+        // 收集模型特有参数
+        const modelSpecificOptions = {};
+
+        if (model.capabilities.multi_image) {
+            const quantity = Number(root.querySelector("#gen-quantity-slider")?.value || 1);
+            standardOptions.quantity = quantity;
+            if (quantity > 1) {
+                standardOptions.quantityPrefix = t("prompt_generate_x_images").replace("{0}", quantity);
+            }
+        }
+
+        if (model.capabilities.optimize_prompt) {
+            modelSpecificOptions.optimizePrompt = optimizePrompt;
+        }
+        if (model.capabilities.negative_prompt) {
+            modelSpecificOptions.negativePrompt = root.querySelector("#gen-negative-prompt")?.value || "";
+        }
+        if (model.capabilities.steps) {
+            modelSpecificOptions.steps = Number(root.querySelector("#gen-steps-value")?.value || 30);
+        }
+        if (model.capabilities.guidance) {
+            modelSpecificOptions.guidance = Number(root.querySelector("#gen-guidance-value")?.value || 3.5);
+        }
+        if (model.capabilities.max_size_input) {
+            modelSpecificOptions.maxSize = Number(root.querySelector("#gen-max-size-value")?.value || 2048);
+        }
+
+        const payload = model.createPayload({ ...standardOptions, ...modelSpecificOptions });
+
+        const resultUrls = await model.generate(payload, apiKey);
+
+        if (!resultUrls || resultUrls.length === 0) {
+            throw new Error(t("error_no_images"));
+        }
+
+        // 放置到选区（生成 Tab 不应用羽化）
+        let firstLayerId = null;
+        if (resultUrls.length > 0) {
+            btn.textContent = t("btn_placing");
+            firstLayerId = await placeImageToSelection(resultUrls[0], bounds, prompt, 0);
+        }
+
+        renderGenResults(root, resultUrls, bounds, prompt, firstLayerId);
+
+    } catch (e) {
+        console.error("[GenTab] Generate error:", e);
+        await app.showAlert(t("error_generate_failed") + `: ${e.message}`);
+    } finally {
+        btn.disabled = false;
+        btn.textContent = originalText;
+    }
+}
+
+/**
+ * 渲染 Generate Tab 结果
+ */
+function renderGenResults(root, urls, savedBounds, savedPrompt, initialLayerId) {
+    const section = root.querySelector("#gen-results-section");
+    const container = root.querySelector("#gen-result-gallery");
+    section.style.display = "flex";
+    container.innerHTML = "";
+
+    let currentLayerId = initialLayerId;
+    let currentUrl = urls[0];
+
+    urls.forEach((url, index) => {
+        const thumb = document.createElement("img");
+        thumb.src = url;
+        thumb.style.width = "60px";
+        thumb.style.height = "60px";
+        thumb.style.objectFit = "contain";
+        thumb.style.cursor = "pointer";
+        thumb.style.margin = "4px";
+        thumb.style.border = "2px solid transparent";
+
+        const snapshotBounds = savedBounds ? { ...savedBounds } : null;
+        const snapshotPrompt = savedPrompt || "";
+
+        thumb.addEventListener("click", async () => {
+            const layerStillExists = layerExists(currentLayerId);
+
+            if (layerStillExists && url === currentUrl) {
+                console.log("[renderGenResults] Same image already displayed and layer exists, ignoring");
+                return;
+            }
+
+            container.querySelectorAll("img").forEach(i => i.style.borderColor = "transparent");
+            thumb.style.borderColor = "#2680eb";
+
+            try {
+                if (layerStillExists && currentLayerId) {
+                    currentLayerId = await replaceLayerContent(currentLayerId, url, snapshotBounds, snapshotPrompt, 0);
+                } else {
+                    currentLayerId = await placeImageToSelection(url, snapshotBounds, snapshotPrompt, 0);
+                }
+                currentUrl = url;
+            } catch (e) {
+                await app.showAlert("上图失败: " + e.message);
+            }
+        });
+        container.appendChild(thumb);
+    });
+}
+
+/**
+ * 获取当前 Generate Tab 模型 ID
+ */
+function getGenModelId() {
+    return genModelId;
+}
+
+module.exports = {
+    initGenerateTab,
+    refreshGenModelDropdown,
+    updateGenUIForModel,
+    generateFromTab,
+    getGenModelId
+};

@@ -1,8 +1,8 @@
 const { entrypoints } = require("uxp");
 
-// Modules
-// 我们将在稍后创建这些模块
-// import { initPanel } from "./modules/panel.js";
+// 使用新的模块化 panel
+// 如需回退到旧版本，将下一行改为 require("./modules/panel.js")
+const { initPanel } = require("./modules/panel/index.js");
 
 // Entry point structure
 entrypoints.setup({
@@ -10,9 +10,7 @@ entrypoints.setup({
         "ai-gen-panel": {
             show(event) {
                 const { node } = event;
-                // initPanel(node); 
-                // 此时我们先手动加载，稍后改为模块化
-                require("./modules/panel.js").initPanel(node);
+                initPanel(node);
             }
         }
     }
