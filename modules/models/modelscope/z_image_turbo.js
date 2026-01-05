@@ -2,7 +2,7 @@
 const { ModelScopeApi } = require("../../api/modelscope.js");
 
 // 预设负面提示词
-const DEFAULT_NEGATIVE_PROMPT = "lowres, bad anatomy, bad hands, text, error, missing fingers, extra digit, fewer digits, cropped, worst quality, low quality, normal quality, jpeg artifacts, signature, watermark, username, blurry";
+const DEFAULT_NEGATIVE_PROMPT = "lowres, bad anatomy, bad hands, error, missing fingers, extra digit, fewer digits, cropped, worst quality, low quality, normal quality, jpeg artifacts, signature, watermark, username, blurry";
 
 // 参数范围限制
 const PARAM_LIMITS = {
