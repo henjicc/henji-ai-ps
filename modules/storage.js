@@ -11,6 +11,7 @@ function getProviders() {
 }
 
 async function saveApiKey(providerId, key) {
+    const pid = providerId.toLowerCase();
     const k = key.trim();
     if (k.length > 0) {
         // Simple string to Uint8Array (assuming ASCII for API Key)
@@ -18,15 +19,16 @@ async function saveApiKey(providerId, key) {
         for (let i = 0; i < k.length; i++) {
             data[i] = k.charCodeAt(i);
         }
-        await secureStorage.setItem(`api_key_${providerId}`, data);
+        await secureStorage.setItem(`api_key_${pid}`, data);
     } else {
-        await secureStorage.removeItem(`api_key_${providerId}`);
+        await secureStorage.removeItem(`api_key_${pid}`);
     }
 }
 
 async function getApiKey(providerId) {
     try {
-        const uintArray = await secureStorage.getItem(`api_key_${providerId}`);
+        const pid = providerId.toLowerCase();
+        const uintArray = await secureStorage.getItem(`api_key_${pid}`);
         if (!uintArray) return null;
         // Uint8Array to String
         let str = "";
@@ -76,14 +78,7 @@ function setSavedLanguage(lang) {
 }
 
 // Provider prefix preference
-function isShowProviderPrefix() {
-    const saved = localStorage.getItem("show_provider_prefix");
-    return saved !== "false"; // default true
-}
 
-function setShowProviderPrefix(enabled) {
-    localStorage.setItem("show_provider_prefix", enabled ? "true" : "false");
-}
 
 // Layer Color
 function getLayerColor() {
@@ -105,8 +100,6 @@ module.exports = {
     setAdjustRatioEnabled,
     getSavedLanguage,
     setSavedLanguage,
-    isShowProviderPrefix,
-    setShowProviderPrefix,
     getLayerColor,
     setLayerColor
 };

@@ -3,7 +3,7 @@ const app = require("photoshop").app;
 const fs = require("uxp").storage.localFileSystem;
 // Change 1: Import ModelManager instead of specific API
 const { ModelManager } = require("./model_manager.js");
-const { saveApiKey, getApiKey, getRatioPresets, saveRatioPresets, isAdjustRatioEnabled, setAdjustRatioEnabled, getSavedLanguage, setSavedLanguage, isShowProviderPrefix, setShowProviderPrefix, getLayerColor, setLayerColor } = require("./storage.js");
+const { saveApiKey, getApiKey, getRatioPresets, saveRatioPresets, isAdjustRatioEnabled, setAdjustRatioEnabled, getSavedLanguage, setSavedLanguage, getLayerColor, setLayerColor } = require("./storage.js");
 const { getSelectionBounds, getSelectionBase64, setSelection, selectAll } = require("./photoshop/selection.js");
 const { placeImageToSelection, replaceLayerContent, layerExists } = require("./photoshop/layer.js");
 const { adaptSizeForApi } = require("./utils.js");
@@ -55,13 +55,7 @@ function initPanel(node) {
         });
     }
 
-    const prefixCheckbox = rootNode.querySelector("#show-provider-prefix");
-    if (prefixCheckbox) {
-        prefixCheckbox.addEventListener("change", (e) => {
-            setShowProviderPrefix(e.target.checked);
-            updateModelDisplay(rootNode);
-        });
-    }
+
 
     const adjustRatioCheckbox = rootNode.querySelector("#adjust-ratio");
     if (adjustRatioCheckbox) {
@@ -184,13 +178,12 @@ function refreshModelDropdown(root) {
     const menu = picker.querySelector("sp-menu");
 
     const models = ModelManager.getAllModels();
-    const showPrefix = isShowProviderPrefix();
 
     models.forEach(model => {
         const item = document.createElement("sp-menu-item");
         item.value = model.id;
         item.id = `model-${model.id}`; // For updateModelDisplay to find it later
-        item.textContent = showPrefix ? `${model.provider} - ${model.name}` : model.name;
+        item.textContent = `${model.provider} - ${model.name}`;
 
         if (model.id === currentModelId) {
             item.selected = true;
@@ -227,13 +220,18 @@ function switchTab(root, tabName) {
 // Remove static MODELS array
 
 function updateModelDisplay(root) {
-    const showPrefix = isShowProviderPrefix();
     const models = ModelManager.getAllModels();
 
     models.forEach(model => {
         const menuItem = root.querySelector(`#model-${model.id}`);
         if (menuItem) {
-            menuItem.textContent = showPrefix ? `${model.provider} - ${model.name}` : model.name;
+            menuItem.textContent = `${model.provider} - ${model.name}`;
+        }
+
+        // Also update generation tab items if they exist
+        const genMenuItem = root.querySelector(`#gen-model-${model.id}`);
+        if (genMenuItem) {
+            genMenuItem.textContent = `${model.provider} - ${model.name}`;
         }
     });
 }
@@ -1031,13 +1029,12 @@ function refreshGenModelDropdown(root) {
     const menu = picker.querySelector("sp-menu");
 
     const models = ModelManager.getAllModels();
-    const showPrefix = isShowProviderPrefix();
 
     models.forEach(model => {
         const item = document.createElement("sp-menu-item");
         item.value = model.id;
         item.id = `gen-model-${model.id}`;
-        item.textContent = showPrefix ? `${model.provider} - ${model.name}` : model.name;
+        item.textContent = `${model.provider} - ${model.name}`;
 
         if (model.id === genModelId) {
             item.selected = true;

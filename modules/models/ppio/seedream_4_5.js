@@ -4,7 +4,7 @@ const { PpioApi } = require("../../api/ppio.js");
 module.exports = {
     id: "seedream-4.5",
     name: "Seedream 4.5",
-    provider: "ppio",
+    provider: "PPIO",
     // Capabilities define what UI controls to show/enable
     capabilities: {
         auto_size: true,   // Supports auto size adjustment (2K/4K)
