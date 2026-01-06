@@ -294,6 +294,8 @@ function updateUIForModel(root, modelId) {
     if (!model) return;
 
     const caps = model.capabilities || {};
+    const defaults = model.defaultParams || {};
+    const limits = model.paramLimits || {};
 
     // 自动尺寸
     if (root.querySelector("#btn-size-2k")) {
@@ -323,15 +325,30 @@ function updateUIForModel(root, modelId) {
     if (stepsRow) {
         stepsRow.style.display = caps.steps ? "flex" : "none";
     }
+    // 更新 steps 默认值
+    const stepsInput = root.querySelector("#steps-value");
+    if (stepsInput && limits.steps && limits.steps.default !== undefined) {
+        stepsInput.value = String(limits.steps.default);
+    }
 
     const guidanceRow = root.querySelector("#guidance-row");
     if (guidanceRow) {
         guidanceRow.style.display = caps.guidance ? "flex" : "none";
     }
+    // 更新 guidance 默认值
+    const guidanceInput = root.querySelector("#guidance-value");
+    if (guidanceInput && limits.guidance && limits.guidance.default !== undefined) {
+        guidanceInput.value = String(limits.guidance.default);
+    }
 
     const maxSizeRow = root.querySelector("#max-size-row");
     if (maxSizeRow) {
         maxSizeRow.style.display = caps.max_size_input ? "flex" : "none";
+    }
+    // 更新 maxSize 默认值
+    const maxSizeInput = root.querySelector("#max-size-value");
+    if (maxSizeInput && limits.maxSize && limits.maxSize.default !== undefined) {
+        maxSizeInput.value = String(limits.maxSize.default);
     }
 
     // 参考图区域

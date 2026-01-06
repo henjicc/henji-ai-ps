@@ -166,6 +166,7 @@ function updateGenUIForModel(root, modelId) {
     if (!model) return;
 
     const caps = model.capabilities || {};
+    const limits = model.paramLimits || {};
 
     // 自动尺寸
     const autoSizeContainer = root.querySelector("#gen-btn-size-2k")?.parentElement?.parentElement;
@@ -201,15 +202,30 @@ function updateGenUIForModel(root, modelId) {
     if (stepsRow) {
         stepsRow.style.display = caps.steps ? "flex" : "none";
     }
+    // 更新 steps 默认值
+    const stepsInput = root.querySelector("#gen-steps-value");
+    if (stepsInput && limits.steps && limits.steps.default !== undefined) {
+        stepsInput.value = String(limits.steps.default);
+    }
 
     const guidanceRow = root.querySelector("#gen-guidance-row");
     if (guidanceRow) {
         guidanceRow.style.display = caps.guidance ? "flex" : "none";
     }
+    // 更新 guidance 默认值
+    const guidanceInput = root.querySelector("#gen-guidance-value");
+    if (guidanceInput && limits.guidance && limits.guidance.default !== undefined) {
+        guidanceInput.value = String(limits.guidance.default);
+    }
 
     const maxSizeRow = root.querySelector("#gen-max-size-row");
     if (maxSizeRow) {
         maxSizeRow.style.display = caps.max_size_input ? "flex" : "none";
+    }
+    // 更新 maxSize 默认值
+    const maxSizeInput = root.querySelector("#gen-max-size-value");
+    if (maxSizeInput && limits.maxSize && limits.maxSize.default !== undefined) {
+        maxSizeInput.value = String(limits.maxSize.default);
     }
 }
 
