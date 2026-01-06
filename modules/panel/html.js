@@ -373,12 +373,30 @@ module.exports = `
             <div class="settings-section">
                 <sp-label size="L" data-i18n="label_api_keys">API 密钥</sp-label>
                 <div class="api-key-row">
-                    <sp-body data-i18n="label_ppio">派欧云 (PPIO)</sp-body>
+                    <div style="display: flex; align-items: center; gap: 6px; margin-bottom: 4px;">
+                        <sp-body data-i18n="label_ppio">派欧云 (PPIO)</sp-body>
+                        <sp-action-button id="link-ppio" quiet size="xs" title="打开 PPIO 网站">
+                            <div slot="icon" style="width: 14px; height: 14px;">
+                                <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor">
+                                    <path d="M19 19H5V5h7V3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14c1.1 0 2-.9 2-2v-7h-2v7zM14 3v2h3.59l-9.83 9.83 1.41 1.41L19 6.41V10h2V3h-7z"/>
+                                </svg>
+                            </div>
+                        </sp-action-button>
+                    </div>
                     <sp-textfield type="password" id="api-key-ppio" data-i18n-placeholder="placeholder_api_key"
                         placeholder="请输入 API Key" style="width: 100%;"></sp-textfield>
                 </div>
-                <div class="api-key-row" style="margin-top: 8px;">
-                    <sp-body data-i18n="label_modelscope">魔搭 (ModelScope)</sp-body>
+                <div class="api-key-row" style="margin-top: 12px;">
+                    <div style="display: flex; align-items: center; gap: 6px; margin-bottom: 4px;">
+                        <sp-body data-i18n="label_modelscope">魔搭 (ModelScope)</sp-body>
+                        <sp-action-button id="link-modelscope" quiet size="xs" title="打开 ModelScope 网站">
+                            <div slot="icon" style="width: 14px; height: 14px;">
+                                <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor">
+                                    <path d="M19 19H5V5h7V3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14c1.1 0 2-.9 2-2v-7h-2v7zM14 3v2h3.59l-9.83 9.83 1.41 1.41L19 6.41V10h2V3h-7z"/>
+                                </svg>
+                            </div>
+                        </sp-action-button>
+                    </div>
                     <sp-textfield type="password" id="api-key-modelscope"
                         data-i18n-placeholder="placeholder_api_key" placeholder="请输入 SDK Token"
                         style="width: 100%;"></sp-textfield>

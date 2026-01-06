@@ -138,6 +138,12 @@
         "network": {
             "domains": "all"
         },
-        "localFileSystem": "fullAccess"
+        "localFileSystem": "fullAccess",
+        "launchProcess": {
+            "schemes": [
+                "https"
+            ],
+            "extensions": []
+        }
     }
 }

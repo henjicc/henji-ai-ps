@@ -1,6 +1,9 @@
 // modules/panel/settings.js
 // 设置页面逻辑
 
+const uxp = require("uxp");
+const shell = uxp.shell;
+
 const {
     getApiKey,
     getRatioPresets,
@@ -10,6 +13,12 @@ const {
     isAdjustRatioEnabled
 } = require("../storage.js");
 const { applyTranslations } = require("../localization.js");
+
+// 供应商网站链接
+const PROVIDER_URLS = {
+    ppio: "https://ppio.com/user/register?invited_by=MLBDS6",
+    modelscope: "https://modelscope.cn/my/myaccesstoken"
+};
 
 /**
  * 打开设置页面
@@ -29,6 +38,19 @@ async function openSettings(root) {
     const modelscopeField = root.querySelector("#api-key-modelscope");
     if (modelscopeField) modelscopeField.value = modelscopeKey || "";
 
+    // 绑定供应商链接点击事件
+    const linkPpio = root.querySelector("#link-ppio");
+    if (linkPpio && !linkPpio.dataset.hasListener) {
+        linkPpio.addEventListener("click", () => shell.openExternal(PROVIDER_URLS.ppio));
+        linkPpio.dataset.hasListener = "true";
+    }
+
+    const linkModelscope = root.querySelector("#link-modelscope");
+    if (linkModelscope && !linkModelscope.dataset.hasListener) {
+        linkModelscope.addEventListener("click", () => shell.openExternal(PROVIDER_URLS.modelscope));
+        linkModelscope.dataset.hasListener = "true";
+    }
+
     renderRatioPresetsInSettings(root);
 
     // 加载当前语言到选择器
@@ -47,6 +69,7 @@ async function openSettings(root) {
     if (tabHeader) tabHeader.style.display = "none";
     tabContents.forEach(tc => tc.classList.add("hidden"));
     if (viewSettings) viewSettings.style.display = "flex";
+
 
     // 应用翻译到设置视图
     applyTranslations(root);
