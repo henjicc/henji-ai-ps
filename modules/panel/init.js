@@ -10,6 +10,7 @@ const { generate, handleCancelClick } = require("./generate.js");
 const { initGenerateTab, refreshGenModelDropdown, handleGenCancelClick } = require("./generate_tab.js");
 const { createRefImageManager } = require("./ref_image_manager.js");
 const panelHtml = require("./html.js");
+const TaskState = require("./task_state.js");
 
 // 模块内部状态
 let currentModelId = null;
@@ -32,6 +33,7 @@ ModelManager.addListener(() => {
 function initPanel(node) {
     const rootNode = node || document.body;
     savedRootNode = rootNode; // 保存引用供回调使用
+    TaskState.setRootNode(rootNode);
 
     // 动态注入 HTML 内容
     rootNode.innerHTML = panelHtml;

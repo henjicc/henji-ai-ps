@@ -10,71 +10,12 @@ const { adaptSizeForApi } = require("../utils.js");
 const { t } = require("../localization.js");
 const { findClosestRatio, expandToRatio, calculateAutoSizeDimensions } = require("./size_utils.js");
 const { createRefImageManager } = require("./ref_image_manager.js");
+const TaskState = require("./task_state.js");
 
 // 模块内部状态
 let genModelId = null; // 由 refreshGenModelDropdown 从用户设置中初始化
 let genRefManager = null;
-let genCurrentTaskId = null; // 当前任务 ID
 
-/**
- * 移除 sp-button 的焦点边框（注入样式到 Shadow DOM）
- * @param {HTMLElement} btn - sp-button 元素
- */
-function removeFocusRing(btn) {
-    if (!btn || !btn.shadowRoot) return;
-
-    // 检查是否已经注入过样式
-    if (btn.shadowRoot.querySelector('#no-focus-ring-style')) return;
-
-    const style = document.createElement('style');
-    style.id = 'no-focus-ring-style';
-    style.textContent = `
-        :host(:focus), :host(:focus-visible), :host(:focus-within) {
-            outline: none !important;
-            box-shadow: none !important;
-        }
-        :host::after, :host::before {
-            display: none !important;
-        }
-        button:focus, button:focus-visible {
-            outline: none !important;
-            box-shadow: none !important;
-        }
-        .focus-ring {
-            display: none !important;
-        }
-    `;
-    btn.shadowRoot.appendChild(style);
-}
-
-/**
- * 显示生成按钮，隐藏生成中/取消按钮容器
- */
-function showGenGenerateButton(root) {
-    const btnGenerate = root.querySelector("#gen-btn-generate");
-    const wrapper = root.querySelector("#gen-generating-btn-wrapper");
-    if (btnGenerate) {
-        btnGenerate.style.display = "";
-        btnGenerate.disabled = false;
-    }
-    if (wrapper) {
-        wrapper.style.display = "none";
-    }
-}
-
-/**
- * 隐藏生成按钮，显示生成中/取消按钮容器
- */
-function showGenCancelButton(root) {
-    const btnGenerate = root.querySelector("#gen-btn-generate");
-    const wrapper = root.querySelector("#gen-generating-btn-wrapper");
-    if (btnGenerate) {
-        btnGenerate.style.display = "none";
-    }
-    if (wrapper) {
-        wrapper.style.display = "";
-    }
-}
 
 /**
  * 显示取消确认对话框
@@ -364,8 +305,8 @@ function updateGenUIForModel(root, modelId) {
 async function generateFromTab(root) {
     console.log("[GenTab] Generate called");
 
-    // 检测是否正在生成中 → 由取消按钮处理，生成按钮不应该触发
-    if (genCurrentTaskId !== null) {
+    // 1. 检查是否正在生成
+    if (TaskState.isGenerating()) {
         console.log("[GenTab] Already generating, ignoring");
         return;
     }
@@ -376,12 +317,8 @@ async function generateFromTab(root) {
         return;
     }
 
-    // 开始新的生成任务
-    const taskId = Date.now();
-    genCurrentTaskId = taskId;
-
-    // 切换到取消按钮
-    showGenCancelButton(root);
+    // 2. 开始任务
+    const taskId = TaskState.startTask();
 
     try {
         console.log(`[GenTab] Started with model: ${model.id} (${model.provider}), taskId: ${taskId}`);
@@ -438,7 +375,7 @@ async function generateFromTab(root) {
         }
 
         // 检查任务是否已取消
-        if (genCurrentTaskId !== taskId) {
+        if (TaskState.getTaskId() !== taskId) {
             console.log("[GenTab] Task was cancelled, aborting");
             return;
         }
@@ -516,7 +453,8 @@ async function generateFromTab(root) {
         const resultUrls = await model.generate(payload, apiKey);
 
         // 检查任务是否仍有效（可能在 API 调用期间被取消）
-        if (genCurrentTaskId !== taskId) {
+        // 检查任务是否仍有效（可能在 API 调用期间被取消）
+        if (TaskState.getTaskId() !== taskId) {
             console.log("[GenTab] Task was cancelled during API call, ignoring result");
             return;
         }
@@ -536,18 +474,14 @@ async function generateFromTab(root) {
 
     } catch (e) {
         // 如果是因为取消导致的，不显示错误
-        if (genCurrentTaskId !== taskId) {
+        if (TaskState.getTaskId() !== taskId) {
             console.log("[GenTab] Error after cancellation, ignoring");
             return;
         }
         console.error("[GenTab] Generate error:", e);
         await app.showAlert(t("error_generate_failed") + `: ${e.message}`);
     } finally {
-        // 只有当前任务才重置状态
-        if (genCurrentTaskId === taskId) {
-            genCurrentTaskId = null;
-            showGenGenerateButton(root);
-        }
+        TaskState.endTask(taskId);
     }
 }
 
@@ -614,14 +548,13 @@ function getGenModelId() {
  * @param {HTMLElement} root - DOM 根节点
  */
 async function handleGenCancelClick(root) {
-    if (genCurrentTaskId === null) return;
+    if (!TaskState.isGenerating()) return;
 
     console.log("[GenTab] Cancel requested");
     const confirmed = await showCancelConfirmation();
     if (confirmed) {
         console.log("[GenTab] Task cancelled by user");
-        genCurrentTaskId = null;  // 使当前任务失效
-        showGenGenerateButton(root);
+        TaskState.cancelTask();
     }
 }
 
