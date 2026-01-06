@@ -7,19 +7,38 @@ const { saveApiKey, getSavedLanguage, setSavedLanguage, setAdjustRatioEnabled, g
 const { setLanguage, applyTranslations } = require("../localization.js");
 const { openSettings, closeSettings, refreshPresetDropdown, setupRatioLogic } = require("./settings.js");
 const { generate } = require("./generate.js");
-const { initGenerateTab } = require("./generate_tab.js");
+const { initGenerateTab, refreshGenModelDropdown } = require("./generate_tab.js");
 const { createRefImageManager } = require("./ref_image_manager.js");
+const panelHtml = require("./html.js");
 
 // 模块内部状态
-let currentModelId = "seedream-4.5";
+let currentModelId = null;
 let editRefManager = null;
+let savedRootNode = null; // 保存 rootNode 引用
+
+// 注册模型更新监听器
+ModelManager.addListener(() => {
+    console.log("[init.js] Model list updated, refreshing UI...");
+    if (savedRootNode) {
+        refreshModelDropdown(savedRootNode);
+        refreshGenModelDropdown(savedRootNode);
+    }
+});
 
 /**
  * 初始化面板
- * @param {HTMLElement} node - DOM 根节点（可选）
+ * @param {HTMLElement} node - DOM 根节点（必须由 UXP show 事件提供）
  */
 function initPanel(node) {
-    const rootNode = node || document;
+    const rootNode = node || document.body;
+    savedRootNode = rootNode; // 保存引用供回调使用
+
+    // 动态注入 HTML 内容
+    rootNode.innerHTML = panelHtml;
+
+    // 获取默认模型
+    const defaultModel = ModelManager.getDefaultModelForTab("edit");
+    currentModelId = defaultModel ? defaultModel.id : "seedream-4.5";
 
     // 创建 Edit Tab 参考图管理器
     editRefManager = createRefImageManager({
@@ -209,29 +228,43 @@ function refreshModelDropdown(root) {
     const picker = root.querySelector("#model-selector");
     if (!picker) return;
 
-    picker.innerHTML = '<sp-menu slot="options"></sp-menu>';
-    const menu = picker.querySelector("sp-menu");
+    let menu = picker.querySelector("sp-menu");
+    if (!menu) {
+        menu = document.createElement("sp-menu");
+        menu.slot = "options";
+        picker.appendChild(menu);
+    }
+    menu.innerHTML = "";
 
-    const models = ModelManager.getAllModels();
+    const validModels = ModelManager.getVisibleModels().filter(model => {
+        return !model.capabilities || model.capabilities.edit !== false;
+    });
 
-    models.forEach(model => {
-        // 过滤不支持编辑的模型
-        if (model.capabilities && model.capabilities.edit === false) {
-            return;
-        }
+    if (validModels.length === 0) return;
 
+    const isCurrentValid = validModels.some(m => m.id === currentModelId);
+
+    let modelToSelect = currentModelId;
+    if (!isCurrentValid || !currentModelId) {
+        modelToSelect = validModels[0].id;
+        currentModelId = modelToSelect;
+        updateUIForModel(root, modelToSelect);
+    }
+
+    validModels.forEach(model => {
         const item = document.createElement("sp-menu-item");
         item.value = model.id;
         item.id = `model-${model.id}`;
         item.textContent = `${model.provider} - ${model.name}`;
 
-        if (model.id === currentModelId) {
+        if (model.id === modelToSelect) {
             item.selected = true;
-            picker.value = model.id;
         }
 
         menu.appendChild(item);
     });
+
+    picker.value = modelToSelect;
 }
 
 /**

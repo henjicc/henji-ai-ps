@@ -1,10 +1,40 @@
 // modules/model_manager.js
 const { MODELS } = require("./models/index.js");
 const { STANDARD_PARAMS, MODEL_SPECIFIC_PARAMS } = require("./param_schema.js");
+const {
+    getHiddenModels,
+    setHiddenModels,
+    getDefaultEditModel,
+    getDefaultGenModel
+} = require("./storage.js");
 
 class ModelManager {
     constructor() {
         this.models = MODELS;
+        this.listeners = [];
+    }
+
+    /**
+     * 添加状态变更监听器
+     * @param {Function} callback 
+     */
+    addListener(callback) {
+        this.listeners.push(callback);
+    }
+
+    /**
+     * 移除监听器
+     * @param {Function} callback 
+     */
+    removeListener(callback) {
+        this.listeners = this.listeners.filter(cb => cb !== callback);
+    }
+
+    /**
+     * 通知所有监听器
+     */
+    notifyListeners() {
+        this.listeners.forEach(cb => cb());
     }
 
     getAllModels() {
@@ -20,6 +50,52 @@ class ModelManager {
      */
     getDefaultModel() {
         return this.models[0];
+    }
+
+    /**
+     * 获取可见模型列表（排除隐藏的模型）
+     */
+    getVisibleModels() {
+        const hidden = getHiddenModels();
+        return this.models.filter(m => !hidden.includes(m.id));
+    }
+
+    /**
+     * 检查模型是否被隐藏
+     */
+    isModelHidden(id) {
+        return getHiddenModels().includes(id);
+    }
+
+    /**
+     * 切换模型可见性
+     * @returns {boolean} 是否成功切换（至少保留一个可见模型）
+     */
+    toggleModelVisibility(id) {
+        const hidden = getHiddenModels();
+        const newHidden = hidden.includes(id)
+            ? hidden.filter(h => h !== id)
+            : [...hidden, id];
+
+        // 确保至少保留一个可见模型
+        if (newHidden.length >= this.models.length) {
+            return false;
+        }
+
+        setHiddenModels(newHidden);
+        this.notifyListeners();
+        return true;
+    }
+
+    /**
+     * 获取指定 Tab 的默认模型
+     * @param {string} tabName - "edit" 或 "generate"
+     */
+    getDefaultModelForTab(tabName) {
+        const id = tabName === "edit" ? getDefaultEditModel() : getDefaultGenModel();
+        const visible = this.getVisibleModels();
+        const model = visible.find(m => m.id === id);
+        return model || visible[0];
     }
 
     /**

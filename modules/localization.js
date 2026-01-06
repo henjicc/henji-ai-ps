@@ -67,7 +67,17 @@ const translations = {
         error_no_selection: "当前无有效选区",
         error_generate_failed: "生成失败",
         error_place_failed: "上图失败",
-        error_save_failed: "保存设置失败"
+        error_save_failed: "保存设置失败",
+
+        // Model Manager Panel
+        title_model_manager: "模型管理",
+        label_model_visibility: "模型可见性",
+        info_model_visibility: "关闭的模型将不会在主面板的模型选择器中显示",
+        label_default_models: "默认模型",
+        label_default_edit_model: "编辑 Tab",
+        label_default_gen_model: "生成 Tab",
+        info_model_manager_tip: "设置更改后，主面板将在下次打开时生效",
+        btn_close: "关闭"
     },
 
     en: {
@@ -135,7 +145,17 @@ const translations = {
         error_no_selection: "No active selection",
         error_generate_failed: "Generation failed",
         error_place_failed: "Failed to place image",
-        error_save_failed: "Failed to save settings"
+        error_save_failed: "Failed to save settings",
+
+        // Model Manager Panel
+        title_model_manager: "Model Manager",
+        label_model_visibility: "Model Visibility",
+        info_model_visibility: "Hidden models won't appear in the main panel's model selector",
+        label_default_models: "Default Models",
+        label_default_edit_model: "Edit Tab",
+        label_default_gen_model: "Generate Tab",
+        info_model_manager_tip: "Changes will take effect when the main panel is reopened",
+        btn_close: "Close"
     }
 };
 

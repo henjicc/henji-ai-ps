@@ -90,6 +90,41 @@ function setLayerColor(color) {
     localStorage.setItem("layer_color", color);
 }
 
+// 模型可见性管理
+function getHiddenModels() {
+    const saved = localStorage.getItem("hidden_models");
+    return saved ? JSON.parse(saved) : [];
+}
+
+function setHiddenModels(ids) {
+    localStorage.setItem("hidden_models", JSON.stringify(ids));
+}
+
+// 默认模型管理
+function getDefaultEditModel() {
+    return localStorage.getItem("default_edit_model") || null;
+}
+
+function setDefaultEditModel(id) {
+    if (id) {
+        localStorage.setItem("default_edit_model", id);
+    } else {
+        localStorage.removeItem("default_edit_model");
+    }
+}
+
+function getDefaultGenModel() {
+    return localStorage.getItem("default_gen_model") || null;
+}
+
+function setDefaultGenModel(id) {
+    if (id) {
+        localStorage.setItem("default_gen_model", id);
+    } else {
+        localStorage.removeItem("default_gen_model");
+    }
+}
+
 module.exports = {
     getProviders,
     saveApiKey,
@@ -102,5 +137,11 @@ module.exports = {
     getSavedLanguage,
     setSavedLanguage,
     getLayerColor,
-    setLayerColor
+    setLayerColor,
+    getHiddenModels,
+    setHiddenModels,
+    getDefaultEditModel,
+    setDefaultEditModel,
+    getDefaultGenModel,
+    setDefaultGenModel
 };

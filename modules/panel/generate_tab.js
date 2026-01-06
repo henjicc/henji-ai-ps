@@ -12,7 +12,7 @@ const { findClosestRatio, expandToRatio, calculateAutoSizeDimensions } = require
 const { createRefImageManager } = require("./ref_image_manager.js");
 
 // 模块内部状态
-let genModelId = "seedream-4.0";
+let genModelId = null; // 由 refreshGenModelDropdown 从用户设置中初始化
 let genRefManager = null;
 
 /**
@@ -104,24 +104,58 @@ function refreshGenModelDropdown(root) {
     const picker = root.querySelector("#gen-model-selector");
     if (!picker) return;
 
-    picker.innerHTML = '<sp-menu slot="options"></sp-menu>';
-    const menu = picker.querySelector("sp-menu");
+    let menu = picker.querySelector("sp-menu");
+    if (!menu) {
+        menu = document.createElement("sp-menu");
+        menu.slot = "options";
+        picker.appendChild(menu);
+    }
+    menu.innerHTML = ""; // 只清空菜单项，不销毁菜单本身
 
-    const models = ModelManager.getAllModels();
+    // 1. 获取可见模型列表
+    const validModels = ModelManager.getVisibleModels();
 
-    models.forEach(model => {
+    if (validModels.length === 0) {
+        console.warn("[GenTab] No valid models available!");
+        return;
+    }
+
+    // 2. 获取默认模型
+    const defaultModel = ModelManager.getDefaultModelForTab("generate");
+    if (defaultModel && !genModelId) {
+        genModelId = defaultModel.id;
+    }
+
+    // 3. 检查当前模型是否有效（可能被隐藏了）
+    const isCurrentValid = validModels.some(m => m.id === genModelId);
+
+    // 4. 如果当前模型无效，切换到第一个可用模型
+    let modelToSelect = genModelId;
+    if (!isCurrentValid || !genModelId) {
+        modelToSelect = validModels[0].id;
+        genModelId = modelToSelect;
+        console.log(`[GenTab] Auto-switched to valid model: ${modelToSelect}`);
+
+        // 关键：触发 UI 更新以反映新模型的参数
+        updateGenUIForModel(root, modelToSelect);
+    }
+
+    // 5. 构建菜单
+    validModels.forEach(model => {
         const item = document.createElement("sp-menu-item");
         item.value = model.id;
         item.id = `gen-model-${model.id}`;
         item.textContent = `${model.provider} - ${model.name}`;
 
-        if (model.id === genModelId) {
+        if (model.id === modelToSelect) {
             item.selected = true;
-            picker.value = model.id;
         }
 
         menu.appendChild(item);
     });
+
+    // 6. 显式更新 Picker 的值
+    picker.value = modelToSelect;
 }
 
 /**
