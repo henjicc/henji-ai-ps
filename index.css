@@ -413,6 +413,136 @@ sp-action-button[disabled],
     opacity: 0.6;
 }
 
+/* 悬停切换容器：默认显示"生成中"，悬停显示"取消生成" */
+.generating-btn-wrapper {
+    position: relative;
+    width: 100%;
+}
+
+/* 生成中按钮（灰色） */
+.generating-btn {
+    background-color: #8a8a8a !important;
+    border-color: #555555 !important;
+    color: #ffffff !important;
+    height: 32px;
+    border-radius: 16px;
+    width: 100%;
+    font-weight: bold;
+}
+
+/* 取消按钮默认隐藏 */
+.generating-btn-wrapper .cancel-btn {
+    display: none;
+}
+
+/* 悬停时隐藏生成中按钮，显示取消按钮 */
+.generating-btn-wrapper:hover .generating-btn {
+    display: none;
+}
+
+.generating-btn-wrapper:hover .cancel-btn {
+    display: inline-flex;
+}
+
+/* 取消按钮样式（红色） - 使用独立按钮 */
+.cancel-btn {
+    background-color: #d32f2f !important;
+    border-color: #d32f2f !important;
+    color: #ffffff !important;
+    height: 32px;
+    border-radius: 16px;
+    font-weight: bold;
+}
+
+.cancel-btn:hover {
+    background-color: #b71c1c !important;
+    border-color: #b71c1c !important;
+}
+
+/* 确认对话框样式 */
+.confirm-dialog {
+    background: var(--uxp-host-background-color);
+    border: 1px solid var(--uxp-host-border-color);
+    border-radius: 8px;
+    padding: 0;
+    min-width: 280px;
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.3);
+}
+
+.confirm-dialog::backdrop {
+    background: rgba(0, 0, 0, 0.5);
+}
+
+.confirm-dialog-container {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    padding: 16px;
+}
+
+.confirm-dialog-title {
+    font-weight: bold;
+    font-size: 14px;
+    color: var(--uxp-host-text-color);
+}
+
+.confirm-dialog-message {
+    font-size: 12px;
+    color: var(--uxp-host-text-color);
+    opacity: 0.9;
+}
+
+.confirm-dialog-buttons {
+    display: flex;
+    justify-content: flex-end;
+    margin-top: 8px;
+}
+
+.confirm-dialog-btn {
+    min-width: 70px;
+    margin-left: 12px;
+}
+
+.confirm-dialog-btn:first-child {
+    margin-left: 0;
+}
+
+/* 
+ * 强制移除 Spectrum 组件的聚焦边框 
+ * 使用全局变量覆盖，穿透 Shadow DOM
+ */
+sp-button,
+sp-action-button,
+.confirm-dialog-btn {
+    --mod-focus-indicator-color: transparent !important;
+    --spectrum-focus-indicator-color: transparent !important;
+    --spectrum-alias-focus-color: transparent !important;
+    --spectrum-global-color-static-blue-600: transparent !important;
+    /* 针对某些硬编码的情况 */
+    outline: none !important;
+    box-shadow: none !important;
+}
+
+/* 红色按钮的特例：我们希望保留它的焦点状态，但要用红色 */
+#btn-generate.cancellable,
+#gen-btn-generate.cancellable {
+    --mod-focus-indicator-color: #d32f2f !important;
+    --spectrum-focus-indicator-color: #d32f2f !important;
+    --spectrum-alias-focus-color: #d32f2f !important;
+    border-color: #d32f2f !important;
+}
+
+.confirm-dialog-btn-cancel {
+    background: transparent;
+    border: 1px solid var(--uxp-host-border-color);
+}
+
+.confirm-dialog-btn-confirm {
+    background: #d32f2f;
+    border-color: #d32f2f;
+    color: white;
+}
+
 #btn-size-2k.selected,
 #btn-size-4k.selected {
     background-color: #2680eb !important;

@@ -6,8 +6,8 @@ const { ModelManager } = require("../model_manager.js");
 const { saveApiKey, getSavedLanguage, setSavedLanguage, setAdjustRatioEnabled, getLayerColor, setLayerColor } = require("../storage.js");
 const { setLanguage, applyTranslations } = require("../localization.js");
 const { openSettings, closeSettings, refreshPresetDropdown, setupRatioLogic } = require("./settings.js");
-const { generate } = require("./generate.js");
-const { initGenerateTab, refreshGenModelDropdown } = require("./generate_tab.js");
+const { generate, handleCancelClick } = require("./generate.js");
+const { initGenerateTab, refreshGenModelDropdown, handleGenCancelClick } = require("./generate_tab.js");
 const { createRefImageManager } = require("./ref_image_manager.js");
 const panelHtml = require("./html.js");
 
@@ -124,6 +124,10 @@ function initPanel(node) {
 
     rootNode.querySelector("#btn-generate")?.addEventListener("click", () => {
         generate(rootNode, currentModelId, () => editRefManager.getImages());
+    });
+
+    rootNode.querySelector("#btn-cancel-generate")?.addEventListener("click", () => {
+        handleCancelClick(rootNode);
     });
 
     // 高级参数折叠

@@ -146,11 +146,21 @@ module.exports = `
 
         <div class="spacer"></div>
 
-        <!-- 生成按钮 -->
+        <!-- 生成/取消按钮 -->
         <section class="section">
+            <!-- 普通状态：生成图像按钮 -->
             <sp-button variant="cta" id="btn-generate" style="width: 100%;" data-i18n="btn_generate">
                 生成图像
             </sp-button>
+            <!-- 生成中状态：悬停切换容器 -->
+            <div id="generating-btn-wrapper" class="generating-btn-wrapper" style="display: none;">
+                <sp-action-button id="btn-generating" class="generating-btn" style="width: 100%;" data-i18n="btn_generating">
+                    生成中...
+                </sp-action-button>
+                <sp-action-button id="btn-cancel-generate" class="cancel-btn" style="width: 100%;" data-i18n="btn_cancel_generate">
+                    取消生成
+                </sp-action-button>
+            </div>
         </section>
 
         <!-- 结果展示 -->
@@ -269,11 +279,21 @@ module.exports = `
 
         <div class="spacer"></div>
 
-        <!-- 生成按钮 -->
+        <!-- 生成/取消按钮 -->
         <section class="section">
+            <!-- 普通状态：生成图像按钮 -->
             <sp-button variant="cta" id="gen-btn-generate" style="width: 100%;" data-i18n="btn_generate">
                 生成图像
             </sp-button>
+            <!-- 生成中状态：悬停切换容器 -->
+            <div id="gen-generating-btn-wrapper" class="generating-btn-wrapper" style="display: none;">
+                <sp-action-button id="gen-btn-generating" class="generating-btn" style="width: 100%;" data-i18n="btn_generating">
+                    生成中...
+                </sp-action-button>
+                <sp-action-button id="gen-btn-cancel-generate" class="cancel-btn" style="width: 100%;" data-i18n="btn_cancel_generate">
+                    取消生成
+                </sp-action-button>
+            </div>
         </section>
 
         <!-- 结果展示 -->

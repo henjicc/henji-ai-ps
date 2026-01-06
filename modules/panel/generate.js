@@ -11,6 +11,131 @@ const { t } = require("../localization.js");
 const { findClosestRatio, expandToRatio, calculateAutoSizeDimensions } = require("./size_utils.js");
 const { renderResults } = require("./results.js");
 
+// 模块级状态：当前任务 ID
+let currentTaskId = null;
+
+/**
+ * 移除 sp-button 的焦点边框（注入样式到 Shadow DOM）
+ * @param {HTMLElement} btn - sp-button 元素
+ */
+function removeFocusRing(btn) {
+    if (!btn || !btn.shadowRoot) return;
+
+    // 检查是否已经注入过样式
+    if (btn.shadowRoot.querySelector('#no-focus-ring-style')) return;
+
+    const style = document.createElement('style');
+    style.id = 'no-focus-ring-style';
+    style.textContent = `
+        :host(:focus), :host(:focus-visible), :host(:focus-within) {
+            outline: none !important;
+            box-shadow: none !important;
+        }
+        :host::after, :host::before {
+            display: none !important;
+        }
+        button:focus, button:focus-visible {
+            outline: none !important;
+            box-shadow: none !important;
+        }
+        .focus-ring {
+            display: none !important;
+        }
+    `;
+    btn.shadowRoot.appendChild(style);
+}
+
+/**
+ * 显示生成按钮，隐藏生成中/取消按钮容器
+ */
+function showGenerateButton(root) {
+    const btnGenerate = root.querySelector("#btn-generate");
+    const wrapper = root.querySelector("#generating-btn-wrapper");
+    if (btnGenerate) {
+        btnGenerate.style.display = "";
+        btnGenerate.disabled = false;
+    }
+    if (wrapper) {
+        wrapper.style.display = "none";
+    }
+}
+
+/**
+ * 隐藏生成按钮，显示生成中/取消按钮容器
+ */
+function showCancelButton(root) {
+    const btnGenerate = root.querySelector("#btn-generate");
+    const wrapper = root.querySelector("#generating-btn-wrapper");
+    if (btnGenerate) {
+        btnGenerate.style.display = "none";
+    }
+    if (wrapper) {
+        wrapper.style.display = "";
+    }
+}
+
+/**
+ * 显示取消确认对话框
+ * @returns {Promise<boolean>} 用户是否确认取消
+ */
+function showCancelConfirmation() {
+    return new Promise((resolve) => {
+        const dialog = document.createElement('dialog');
+        dialog.className = 'confirm-dialog';
+
+        const container = document.createElement('div');
+        container.className = 'confirm-dialog-container';
+
+        // 标题
+        const title = document.createElement('sp-label');
+        title.textContent = t("confirm_cancel_title");
+        title.className = 'confirm-dialog-title';
+        container.appendChild(title);
+
+        // 消息
+        const message = document.createElement('sp-label');
+        message.textContent = t("confirm_cancel_message");
+        message.className = 'confirm-dialog-message';
+        container.appendChild(message);
+
+        // 按钮容器
+        const buttonContainer = document.createElement('div');
+        buttonContainer.className = 'confirm-dialog-buttons';
+
+        // 取消按钮（继续生成）
+        const cancelBtn = document.createElement('sp-button');
+        cancelBtn.textContent = t("btn_back");
+        cancelBtn.variant = "secondary";
+        cancelBtn.className = 'confirm-dialog-btn';
+        cancelBtn.addEventListener('click', () => {
+            cancelBtn.blur(); // 关闭前失焦
+            dialog.close();
+            document.body.removeChild(dialog);
+            resolve(false);  // 用户选择继续生成
+        });
+        buttonContainer.appendChild(cancelBtn);
+
+        // 确认按钮（确认取消生成）
+        const confirmBtn = document.createElement('sp-button');
+        confirmBtn.textContent = t("btn_confirm");
+        confirmBtn.variant = "cta";
+        confirmBtn.className = 'confirm-dialog-btn';
+        confirmBtn.addEventListener('click', () => {
+            confirmBtn.blur(); // 关闭前失焦
+            dialog.close();
+            document.body.removeChild(dialog);
+            resolve(true);  // 用户确认取消
+        });
+        buttonContainer.appendChild(confirmBtn);
+
+        container.appendChild(buttonContainer);
+        dialog.appendChild(container);
+
+        document.body.appendChild(dialog);
+        dialog.showModal();
+    });
+}
+
 /**
  * Edit Tab 生成函数
  * @param {HTMLElement} root - DOM 根节点
@@ -19,9 +144,10 @@ const { renderResults } = require("./results.js");
  */
 async function generate(root, currentModelId, getRefImages) {
     console.log("Generate called");
-    const btn = root.querySelector("#btn-generate");
-    if (!btn) {
-        console.error("Generate button not found in DOM");
+
+    // 检测是否正在生成中 → 由取消按钮处理，生成按钮不应该触发
+    if (currentTaskId !== null) {
+        console.log("[Generate] Already generating, ignoring");
         return;
     }
 
@@ -32,12 +158,15 @@ async function generate(root, currentModelId, getRefImages) {
         return;
     }
 
-    const originalText = btn.textContent;
-    btn.disabled = true;
-    btn.textContent = t("btn_generating");
+    // 开始新的生成任务
+    const taskId = Date.now();
+    currentTaskId = taskId;
+
+    // 切换到取消按钮
+    showCancelButton(root);
 
     try {
-        console.log(`[Generate] Started with model: ${model.id} (${model.provider})`);
+        console.log(`[Generate] Started with model: ${model.id} (${model.provider}), taskId: ${taskId}`);
         const prompt = root.querySelector("#prompt").value;
         if (!prompt.trim()) {
             throw new Error(t("error_no_prompt"));
@@ -93,6 +222,12 @@ async function generate(root, currentModelId, getRefImages) {
                     console.warn("Auto adjust selection failed:", e);
                 }
             }
+        }
+
+        // 检查任务是否已取消
+        if (currentTaskId !== taskId) {
+            console.log("[Generate] Task was cancelled, aborting");
+            return;
         }
 
         let selectionImage = null;
@@ -182,8 +317,16 @@ async function generate(root, currentModelId, getRefImages) {
 
         const payload = model.createPayload({ ...standardOptions, ...modelSpecificOptions });
 
+        // 按钮已在前面设置为"取消生成"状态，不再覆盖
+
         // Execute Request
         const resultUrls = await model.generate(payload, apiKey);
+
+        // 检查任务是否仍有效（可能在 API 调用期间被取消）
+        if (currentTaskId !== taskId) {
+            console.log("[Generate] Task was cancelled during API call, ignoring result");
+            return;
+        }
 
         if (!resultUrls || resultUrls.length === 0) {
             throw new Error(t("error_no_images"));
@@ -192,7 +335,7 @@ async function generate(root, currentModelId, getRefImages) {
         // Auto place first result
         let firstLayerId = null;
         if (resultUrls.length > 0) {
-            btn.textContent = t("btn_placing");
+            // 此时取消按钮仍然显示，不需要修改文字
             const feather = isAutoSelectAll ? 0 : Number(root.querySelector("#feather-value")?.value || 0);
             firstLayerId = await placeImageToSelection(resultUrls[0], bounds, prompt, feather);
         }
@@ -200,12 +343,36 @@ async function generate(root, currentModelId, getRefImages) {
         renderResults(root, resultUrls, bounds, prompt, firstLayerId);
 
     } catch (e) {
+        // 如果是因为取消导致的，不显示错误
+        if (currentTaskId !== taskId) {
+            console.log("[Generate] Error after cancellation, ignoring");
+            return;
+        }
         console.error("Generate error:", e);
         await app.showAlert(t("error_generate_failed") + `: ${e.message}`);
     } finally {
-        btn.disabled = false;
-        btn.textContent = originalText;
+        // 只有当前任务才重置状态
+        if (currentTaskId === taskId) {
+            currentTaskId = null;
+            showGenerateButton(root);
+        }
     }
 }
 
-module.exports = { generate };
+/**
+ * 处理取消按钮点击
+ * @param {HTMLElement} root - DOM 根节点
+ */
+async function handleCancelClick(root) {
+    if (currentTaskId === null) return;
+
+    console.log("[Generate] Cancel requested");
+    const confirmed = await showCancelConfirmation();
+    if (confirmed) {
+        console.log("[Generate] Task cancelled by user");
+        currentTaskId = null;  // 使当前任务失效
+        showGenerateButton(root);
+    }
+}
+
+module.exports = { generate, handleCancelClick };
