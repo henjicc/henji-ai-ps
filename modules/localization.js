@@ -184,6 +184,33 @@ const translations = {
 let currentLang = "zh";
 
 /**
+ * 根据 Photoshop 的 UI 语言自动初始化插件语言
+ * 支持中文和英语，其他语言回退到英语
+ * @returns {string} 检测到的语言代码
+ */
+function initLanguageFromHost() {
+    try {
+        const { host } = require('uxp');
+        const locale = host.uiLocale;  // 例如 "zh_CN", "en_US", "ja_JP"
+
+        // 检测是否为中文（zh_CN, zh_TW, zh_HK 等）
+        if (locale && locale.startsWith('zh')) {
+            currentLang = 'zh';
+        } else {
+            // 其他所有语言都回退到英语
+            currentLang = 'en';
+        }
+
+        console.log(`[Localization] PS语言: ${locale}, 插件语言: ${currentLang}`);
+        return currentLang;
+    } catch (e) {
+        console.warn('[Localization] 无法获取宿主语言，使用默认中文', e);
+        currentLang = 'zh';
+        return currentLang;
+    }
+}
+
+/**
  * 设置当前语言
  */
 function setLanguage(lang) {
@@ -248,6 +275,7 @@ function getAvailableLanguages() {
 
 module.exports = {
     translations,
+    initLanguageFromHost,
     setLanguage,
     getLanguage,
     t,

@@ -9,7 +9,7 @@ const {
     getDefaultGenModel,
     getSavedLanguage
 } = require("../storage.js");
-const { setLanguage, applyTranslations } = require("../localization.js");
+const { initLanguageFromHost, setLanguage, applyTranslations } = require("../localization.js");
 const panelHtml = require("./html.js");
 
 /**
@@ -26,8 +26,13 @@ function initModelManager(node) {
         renderModelList(rootNode);
         renderDefaultModelPickers(rootNode);
 
+        // 优先使用用户保存的偏好，否则从 Photoshop 自动检测
         const savedLang = getSavedLanguage();
-        setLanguage(savedLang);
+        if (savedLang) {
+            setLanguage(savedLang);
+        } else {
+            initLanguageFromHost();
+        }
         applyTranslations(rootNode);
     }, 0);
 }

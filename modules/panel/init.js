@@ -4,7 +4,7 @@
 const app = require("photoshop").app;
 const { ModelManager } = require("../model_manager.js");
 const { saveApiKey, getSavedLanguage, setSavedLanguage, setAdjustRatioEnabled, getLayerColor, setLayerColor } = require("../storage.js");
-const { setLanguage, applyTranslations, t } = require("../localization.js");
+const { initLanguageFromHost, setLanguage, applyTranslations, t } = require("../localization.js");
 const { openSettings, closeSettings, refreshPresetDropdown, setupRatioLogic } = require("./settings.js");
 const { generate, handleCancelClick } = require("./generate.js");
 const { initGenerateTab, refreshGenModelDropdown, handleGenCancelClick } = require("./generate_tab.js");
@@ -254,8 +254,13 @@ function initPanel(node) {
     refreshPresetDropdown(rootNode);
 
     // 加载语言并应用翻译
+    // 优先使用用户保存的偏好，否则从 Photoshop 自动检测
     const savedLang = getSavedLanguage();
-    setLanguage(savedLang);
+    if (savedLang) {
+        setLanguage(savedLang);
+    } else {
+        initLanguageFromHost();
+    }
     applyTranslations(rootNode);
 
     // 应用模型名称显示设置

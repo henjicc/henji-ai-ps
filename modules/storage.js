@@ -73,7 +73,7 @@ function setAdjustRatioEnabled(enabled) {
 
 // Language preference
 function getSavedLanguage() {
-    return localStorage.getItem("ui_language") || "zh";
+    return localStorage.getItem("ui_language") || null;
 }
 
 function setSavedLanguage(lang) {
