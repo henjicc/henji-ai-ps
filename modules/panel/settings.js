@@ -18,7 +18,8 @@ const { applyTranslations } = require("../localization.js");
 const PROVIDER_URLS = {
     ppio: "https://ppio.com/user/register?invited_by=MLBDS6",
     modelscope: "https://modelscope.cn/my/myaccesstoken",
-    kie: "https://kie.ai/api-key"
+    kie: "https://kie.ai/api-key",
+    grsai: "https://grsai.com/zh/dashboard/api-keys"
 };
 
 /**
@@ -60,6 +61,16 @@ async function openSettings(root) {
     if (linkKie && !linkKie.dataset.hasListener) {
         linkKie.addEventListener("click", () => shell.openExternal(PROVIDER_URLS.kie));
         linkKie.dataset.hasListener = "true";
+    }
+
+    const grsaiKey = await getApiKey("grsai");
+    const grsaiField = root.querySelector("#api-key-grsai");
+    if (grsaiField) grsaiField.value = grsaiKey || "";
+
+    const linkGrsai = root.querySelector("#link-grsai");
+    if (linkGrsai && !linkGrsai.dataset.hasListener) {
+        linkGrsai.addEventListener("click", () => shell.openExternal(PROVIDER_URLS.grsai));
+        linkGrsai.dataset.hasListener = "true";
     }
 
     renderRatioPresetsInSettings(root);

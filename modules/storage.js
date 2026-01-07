@@ -5,7 +5,8 @@ const localStorage = require("uxp").storage.localStorage;
 const PROVIDERS = {
     ppio: { name: "派欧云 (PPIO)", endpoint: "https://api.ppinfra.com" },
     modelscope: { name: "魔搭 (ModelScope)", endpoint: "https://api-inference.modelscope.cn" },
-    kie: { name: "KIE", endpoint: "https://api.kie.ai" }
+    kie: { name: "KIE", endpoint: "https://api.kie.ai" },
+    grsai: { name: "Grsai", endpoint: "https://grsai.dakka.com.cn" }
 };
 
 function getProviders() {

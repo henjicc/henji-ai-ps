@@ -550,7 +550,13 @@ sp-action-button,
 #btn-res-2k.selected,
 #btn-res-4k.selected,
 #gen-btn-res-2k.selected,
-#gen-btn-res-4k.selected {
+#gen-btn-res-4k.selected,
+#btn-grsai-res-1k.selected,
+#btn-grsai-res-2k.selected,
+#btn-grsai-res-4k.selected,
+#gen-btn-grsai-res-1k.selected,
+#gen-btn-grsai-res-2k.selected,
+#gen-btn-grsai-res-4k.selected {
     background-color: #2680eb !important;
     /* Blue CTA color */
     border-color: #2680eb !important;

@@ -88,6 +88,11 @@ function initPanel(node) {
         kieKeyField.addEventListener("change", (e) => saveApiKey("kie", e.target.value));
     }
 
+    const grsaiKeyField = rootNode.querySelector("#api-key-grsai");
+    if (grsaiKeyField) {
+        grsaiKeyField.addEventListener("change", (e) => saveApiKey("grsai", e.target.value));
+    }
+
     // 语言选择
     const langSelector = rootNode.querySelector("#language-selector");
     if (langSelector) {
@@ -195,6 +200,33 @@ function initPanel(node) {
     if (btnRes4K) {
         btnRes4K.addEventListener("click", () => toggleResolution(btnRes4K));
     }
+
+    // Grsai Model 选择器和分辨率按钮
+    const grsaiModelSelector = rootNode.querySelector("#grsai-model-selector");
+    if (grsaiModelSelector) {
+        grsaiModelSelector.addEventListener("change", (e) => {
+            const selectedGrsaiModel = e.target.value;
+            console.log(`[Panel] Grsai model switched to: ${selectedGrsaiModel}`);
+            updateGrsaiResolutionUI(rootNode, selectedGrsaiModel);
+        });
+    }
+
+    // Grsai 分辨率按钮
+    const btnGrsaiRes1K = rootNode.querySelector("#btn-grsai-res-1k");
+    const btnGrsaiRes2K = rootNode.querySelector("#btn-grsai-res-2k");
+    const btnGrsaiRes4K = rootNode.querySelector("#btn-grsai-res-4k");
+
+    function toggleGrsaiResolution(clickedBtn) {
+        if (clickedBtn.classList.contains("selected")) return;
+        [btnGrsaiRes1K, btnGrsaiRes2K, btnGrsaiRes4K].forEach(btn => {
+            if (btn) btn.classList.remove("selected");
+        });
+        clickedBtn.classList.add("selected");
+    }
+
+    if (btnGrsaiRes1K) btnGrsaiRes1K.addEventListener("click", () => toggleGrsaiResolution(btnGrsaiRes1K));
+    if (btnGrsaiRes2K) btnGrsaiRes2K.addEventListener("click", () => toggleGrsaiResolution(btnGrsaiRes2K));
+    if (btnGrsaiRes4K) btnGrsaiRes4K.addEventListener("click", () => toggleGrsaiResolution(btnGrsaiRes4K));
 
     // 数量滑块
     const quantitySlider = rootNode.querySelector("#quantity-slider");
@@ -419,6 +451,81 @@ function updateUIForModel(root, modelId) {
             }
         }
     }
+
+    // Grsai 专有控件
+    const grsaiModelRow = root.querySelector("#grsai-model-row");
+    const grsaiResolutionRow = root.querySelector("#grsai-resolution-row");
+    if (grsaiModelRow) {
+        grsaiModelRow.style.display = caps.grsai_model_selector ? "flex" : "none";
+    }
+    if (grsaiResolutionRow) {
+        // 初始根据默认 model 更新分辨率按钮
+        if (caps.grsai_resolution) {
+            const grsaiModelSelector = root.querySelector("#grsai-model-selector");
+            const currentGrsaiModel = grsaiModelSelector?.value || 'nano-banana-pro';
+            updateGrsaiResolutionUI(root, currentGrsaiModel);
+        } else {
+            grsaiResolutionRow.style.display = "none";
+        }
+    }
+}
+
+/**
+ * Grsai Model 变体配置（与模型定义保持同步）
+ */
+const GRSAI_MODEL_VARIANTS = {
+    'nano-banana-fast': { resolutions: null },
+    'nano-banana': { resolutions: null },
+    'nano-banana-pro': { resolutions: ['1K', '2K', '4K'], default: '2K' },
+    'nano-banana-pro-vt': { resolutions: ['1K', '2K', '4K'], default: '2K' },
+    'nano-banana-pro-cl': { resolutions: ['1K', '2K', '4K'], default: '2K' },
+    'nano-banana-pro-vip': { resolutions: ['1K', '2K'], default: '2K' },
+    'nano-banana-pro-4k-vip': { resolutions: ['4K'], default: '4K' }
+};
+
+/**
+ * 根据选择的 Grsai model 更新分辨率按钮的可见性和选中状态
+ * @param {HTMLElement} root - DOM 根节点
+ * @param {string} modelName - Grsai model 名称
+ * @param {string} prefix - 元素 ID 前缀（Edit Tab 为空，Generate Tab 为 "gen-"）
+ */
+function updateGrsaiResolutionUI(root, modelName, prefix = '') {
+    const variant = GRSAI_MODEL_VARIANTS[modelName];
+    const resolutionRow = root.querySelector(`#${prefix}grsai-resolution-row`);
+    const btn1K = root.querySelector(`#${prefix}btn-grsai-res-1k`);
+    const btn2K = root.querySelector(`#${prefix}btn-grsai-res-2k`);
+    const btn4K = root.querySelector(`#${prefix}btn-grsai-res-4k`);
+
+    if (!resolutionRow) return;
+
+    // 如果模型不支持分辨率选择，隐藏整行
+    if (!variant || !variant.resolutions) {
+        resolutionRow.style.display = 'none';
+        console.log(`[Grsai] Model ${modelName} does not support resolution, hiding row`);
+        return;
+    }
+
+    resolutionRow.style.display = 'flex';
+    const supported = variant.resolutions;
+    const defaultRes = variant.default;
+
+    // 更新每个按钮的可见性
+    if (btn1K) btn1K.style.display = supported.includes('1K') ? 'inline-flex' : 'none';
+    if (btn2K) btn2K.style.display = supported.includes('2K') ? 'inline-flex' : 'none';
+    if (btn4K) btn4K.style.display = supported.includes('4K') ? 'inline-flex' : 'none';
+
+    // 清除所有选中状态
+    [btn1K, btn2K, btn4K].forEach(btn => {
+        if (btn) btn.classList.remove('selected');
+    });
+
+    // 选中默认分辨率
+    const defaultBtn = root.querySelector(`#${prefix}btn-grsai-res-${defaultRes.toLowerCase()}`);
+    if (defaultBtn) {
+        defaultBtn.classList.add('selected');
+    }
+
+    console.log(`[Grsai] Model ${modelName}: supported=${supported.join(',')}, default=${defaultRes}`);
 }
 
 /**
@@ -434,5 +541,6 @@ module.exports = {
     refreshModelDropdown,
     updateModelDisplay,
     updateUIForModel,
+    updateGrsaiResolutionUI,
     getCurrentModelId
 };

@@ -82,10 +82,41 @@ module.exports = `
                         style="width: 80px; height: 32px;">4K</sp-action-button>
                 </div>
             </div>
+
+            <!-- Grsai Model 选择器 (默认隐藏) -->
+            <div class="param-row grsai-only" id="grsai-model-row"
+                style="margin-top: 12px; display: none; flex-direction: column;">
+                <sp-label data-i18n="label_grsai_version" style="margin-bottom: 4px;">版本</sp-label>
+                <sp-picker id="grsai-model-selector" style="width: 100%;">
+                    <sp-menu slot="options">
+                        <sp-menu-item value="nano-banana-pro" selected>Nano Banana Pro</sp-menu-item>
+                        <sp-menu-item value="nano-banana-pro-vt">Nano Banana Pro VT</sp-menu-item>
+                        <sp-menu-item value="nano-banana-pro-cl">Nano Banana Pro CL</sp-menu-item>
+                        <sp-menu-item value="nano-banana-pro-vip">Nano Banana Pro VIP</sp-menu-item>
+                        <sp-menu-item value="nano-banana-pro-4k-vip">Nano Banana Pro 4K VIP</sp-menu-item>
+                        <sp-menu-item value="nano-banana-fast">Nano Banana Fast</sp-menu-item>
+                        <sp-menu-item value="nano-banana">Nano Banana</sp-menu-item>
+                    </sp-menu>
+                </sp-picker>
+            </div>
+
+            <!-- Grsai 分辨率选择 (默认隐藏) -->
+            <div class="param-row grsai-only" id="grsai-resolution-row"
+                style="margin-top: 8px; display: none; flex-direction: column;">
+                <sp-label data-i18n="label_resolution" style="margin-bottom: 4px;">分辨率</sp-label>
+                <div style="display: flex;">
+                    <sp-action-button id="btn-grsai-res-1k" size="s"
+                        style="width: 60px; height: 32px; margin-right: 8px;">1K</sp-action-button>
+                    <sp-action-button id="btn-grsai-res-2k" size="s" class="selected"
+                        style="width: 60px; height: 32px; margin-right: 8px;">2K</sp-action-button>
+                    <sp-action-button id="btn-grsai-res-4k" size="s"
+                        style="width: 60px; height: 32px;">4K</sp-action-button>
+                </div>
+            </div>
         </section>
 
         <!-- 高级参数（可折叠） -->
-        <div class="section advanced collapsible-section" id="advanced-section">
+        <div class="section advanced collapsible-section open" id="advanced-section">
             <div class="collapsible-header" id="btn-toggle-advanced">
                 <span data-i18n="label_advanced"
                     style="font-size: 11px; font-weight: 700; color: var(--uxp-host-text-color);">高级参数</span>
@@ -234,10 +265,41 @@ module.exports = `
                         style="width: 80px; height: 32px;">4K</sp-action-button>
                 </div>
             </div>
+
+            <!-- Grsai Model 选择器 (默认隐藏) -->
+            <div class="param-row grsai-only" id="gen-grsai-model-row"
+                style="margin-top: 12px; display: none; flex-direction: column;">
+                <sp-label data-i18n="label_grsai_version" style="margin-bottom: 4px;">版本</sp-label>
+                <sp-picker id="gen-grsai-model-selector" style="width: 100%;">
+                    <sp-menu slot="options">
+                        <sp-menu-item value="nano-banana-pro" selected>Nano Banana Pro</sp-menu-item>
+                        <sp-menu-item value="nano-banana-pro-vt">Nano Banana Pro VT</sp-menu-item>
+                        <sp-menu-item value="nano-banana-pro-cl">Nano Banana Pro CL</sp-menu-item>
+                        <sp-menu-item value="nano-banana-pro-vip">Nano Banana Pro VIP</sp-menu-item>
+                        <sp-menu-item value="nano-banana-pro-4k-vip">Nano Banana Pro 4K VIP</sp-menu-item>
+                        <sp-menu-item value="nano-banana-fast">Nano Banana Fast</sp-menu-item>
+                        <sp-menu-item value="nano-banana">Nano Banana</sp-menu-item>
+                    </sp-menu>
+                </sp-picker>
+            </div>
+
+            <!-- Grsai 分辨率选择 (默认隐藏) -->
+            <div class="param-row grsai-only" id="gen-grsai-resolution-row"
+                style="margin-top: 8px; display: none; flex-direction: column;">
+                <sp-label data-i18n="label_resolution" style="margin-bottom: 4px;">分辨率</sp-label>
+                <div style="display: flex;">
+                    <sp-action-button id="gen-btn-grsai-res-1k" size="s"
+                        style="width: 60px; height: 32px; margin-right: 8px;">1K</sp-action-button>
+                    <sp-action-button id="gen-btn-grsai-res-2k" size="s" class="selected"
+                        style="width: 60px; height: 32px; margin-right: 8px;">2K</sp-action-button>
+                    <sp-action-button id="gen-btn-grsai-res-4k" size="s"
+                        style="width: 60px; height: 32px;">4K</sp-action-button>
+                </div>
+            </div>
         </section>
 
         <!-- 高级参数（可折叠） -->
-        <div class="section advanced collapsible-section" id="gen-advanced-section">
+        <div class="section advanced collapsible-section open" id="gen-advanced-section">
             <div class="collapsible-header" id="gen-btn-toggle-advanced">
                 <span data-i18n="label_advanced"
                     style="font-size: 11px; font-weight: 700; color: var(--uxp-host-text-color);">高级参数</span>
@@ -457,6 +519,21 @@ module.exports = `
                         </sp-action-button>
                     </div>
                     <sp-textfield type="password" id="api-key-kie"
+                        data-i18n-placeholder="placeholder_api_key" placeholder="请输入 API Key"
+                        style="width: 100%;"></sp-textfield>
+                </div>
+                <div class="api-key-row" style="margin-top: 12px;">
+                    <div style="display: flex; align-items: center; gap: 6px; margin-bottom: 4px;">
+                        <sp-body data-i18n="label_grsai">Grsai</sp-body>
+                        <sp-action-button id="link-grsai" quiet size="xs" title="打开 Grsai 网站">
+                            <div slot="icon" style="width: 14px; height: 14px;">
+                                <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor">
+                                    <path d="M19 19H5V5h7V3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14c1.1 0 2-.9 2-2v-7h-2v7zM14 3v2h3.59l-9.83 9.83 1.41 1.41L19 6.41V10h2V3h-7z"/>
+                                </svg>
+                            </div>
+                        </sp-action-button>
+                    </div>
+                    <sp-textfield type="password" id="api-key-grsai"
                         data-i18n-placeholder="placeholder_api_key" placeholder="请输入 API Key"
                         style="width: 100%;"></sp-textfield>
                 </div>

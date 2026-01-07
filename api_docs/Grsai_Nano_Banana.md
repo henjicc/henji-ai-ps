@@ -1,5 +1,3 @@
-## 🤖 Assistant
-
 # API文档
 
 ## 节点信息
@@ -9,14 +7,6 @@
 **Host(国内直连)**: `https://grsai.dakka.com.cn`
 
 **使用方式**: `Host` + 接口，例如: `https://grsai.dakka.com.cn/v1/draw/nano-banana`
-
----
-
-## 支持Gemini官方接口格式
-
-支持Gemini官方的接口格式，基础地址替换为Grsai的地址，模型名称`gemini-2.5-flash-image`改为`nano-banana-fast`。
-
-**URL示例**: `https://grsai.dakka.com.cn/v1beta/models/nano-banana-fast:streamGenerateContent`
 
 ---
 

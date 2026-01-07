@@ -292,6 +292,23 @@ async function generate(root, currentModelId, getRefImages) {
             modelSpecificOptions.quality = isHigh ? 'high' : 'basic';
         }
 
+        // Grsai 特有参数
+        if (model.capabilities.grsai_model_selector) {
+            modelSpecificOptions.grsaiModel = root.querySelector("#grsai-model-selector")?.value || 'nano-banana-pro';
+        }
+        if (model.capabilities.grsai_resolution) {
+            const btn1K = root.querySelector("#btn-grsai-res-1k");
+            const btn2K = root.querySelector("#btn-grsai-res-2k");
+            const btn4K = root.querySelector("#btn-grsai-res-4k");
+            if (btn4K?.classList.contains("selected")) {
+                modelSpecificOptions.grsaiResolution = '4K';
+            } else if (btn1K?.classList.contains("selected")) {
+                modelSpecificOptions.grsaiResolution = '1K';
+            } else {
+                modelSpecificOptions.grsaiResolution = '2K';
+            }
+        }
+
         const payload = model.createPayload({ ...standardOptions, ...modelSpecificOptions });
 
         // 按钮已在前面设置为"取消生成"状态，不再覆盖

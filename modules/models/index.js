@@ -7,6 +7,7 @@ const nanoBananaPro = require("./kie/nano_banana_pro.js");
 const kieSeedream40 = require("./kie/seedream_4_0.js");
 const kieSeedream45 = require("./kie/seedream_4_5.js");
 const kieGptImage15 = require("./kie/gpt_image_1_5.js");
+const grsaiNanoBananaPro = require("./grsai/nano_banana_pro.js");
 
 const MODELS = [
     seedream40,
@@ -16,7 +17,9 @@ const MODELS = [
     nanoBananaPro,
     kieSeedream40,
     kieSeedream45,
-    kieGptImage15
+    kieGptImage15,
+    grsaiNanoBananaPro
 ];
 
 module.exports = { MODELS };
+

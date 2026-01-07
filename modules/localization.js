@@ -62,6 +62,8 @@ const translations = {
         option_quality_medium: "标准",
         option_quality_high: "高质量",
         label_kie: "KIE",
+        label_grsai: "Grsai",
+        label_grsai_version: "版本",
 
         // Generate Tab (placeholder)
         msg_generate_wip: "🚧 文生图功能开发中...",
@@ -149,6 +151,8 @@ const translations = {
         option_quality_medium: "Medium",
         option_quality_high: "High",
         label_kie: "KIE",
+        label_grsai: "Grsai",
+        label_grsai_version: "Version",
 
         // Generate Tab (placeholder)
         msg_generate_wip: "🚧 Text-to-image coming soon...",

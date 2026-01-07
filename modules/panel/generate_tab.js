@@ -181,6 +181,33 @@ function initGenerateTab(root) {
         genBtnRes4K.addEventListener("click", () => toggleGenResolution(genBtnRes4K));
     }
 
+    // Grsai Model 选择器和分辨率按钮
+    const genGrsaiModelSelector = root.querySelector("#gen-grsai-model-selector");
+    if (genGrsaiModelSelector) {
+        genGrsaiModelSelector.addEventListener("change", (e) => {
+            const selectedGrsaiModel = e.target.value;
+            console.log(`[GenTab] Grsai model switched to: ${selectedGrsaiModel}`);
+            updateGrsaiResolutionUIForGenTab(root, selectedGrsaiModel);
+        });
+    }
+
+    // Grsai 分辨率按钮
+    const genBtnGrsaiRes1K = root.querySelector("#gen-btn-grsai-res-1k");
+    const genBtnGrsaiRes2K = root.querySelector("#gen-btn-grsai-res-2k");
+    const genBtnGrsaiRes4K = root.querySelector("#gen-btn-grsai-res-4k");
+
+    function toggleGenGrsaiResolution(clickedBtn) {
+        if (clickedBtn.classList.contains("selected")) return;
+        [genBtnGrsaiRes1K, genBtnGrsaiRes2K, genBtnGrsaiRes4K].forEach(btn => {
+            if (btn) btn.classList.remove("selected");
+        });
+        clickedBtn.classList.add("selected");
+    }
+
+    if (genBtnGrsaiRes1K) genBtnGrsaiRes1K.addEventListener("click", () => toggleGenGrsaiResolution(genBtnGrsaiRes1K));
+    if (genBtnGrsaiRes2K) genBtnGrsaiRes2K.addEventListener("click", () => toggleGenGrsaiResolution(genBtnGrsaiRes2K));
+    if (genBtnGrsaiRes4K) genBtnGrsaiRes4K.addEventListener("click", () => toggleGenGrsaiResolution(genBtnGrsaiRes4K));
+
     // 数量滑块
     const genQuantitySlider = root.querySelector("#gen-quantity-slider");
     const genQuantityLabel = root.querySelector("#gen-quantity-value");
@@ -352,6 +379,22 @@ function updateGenUIForModel(root, modelId) {
             }
         }
     }
+
+    // Grsai 专有控件
+    const grsaiModelRow = root.querySelector("#gen-grsai-model-row");
+    const grsaiResolutionRow = root.querySelector("#gen-grsai-resolution-row");
+    if (grsaiModelRow) {
+        grsaiModelRow.style.display = caps.grsai_model_selector ? "flex" : "none";
+    }
+    if (grsaiResolutionRow) {
+        if (caps.grsai_resolution) {
+            const grsaiModelSelector = root.querySelector("#gen-grsai-model-selector");
+            const currentGrsaiModel = grsaiModelSelector?.value || 'nano-banana-pro';
+            updateGrsaiResolutionUIForGenTab(root, currentGrsaiModel);
+        } else {
+            grsaiResolutionRow.style.display = "none";
+        }
+    }
 }
 
 /**
@@ -514,6 +557,23 @@ async function generateFromTab(root) {
             modelSpecificOptions.quality = isHigh ? 'high' : 'basic';
         }
 
+        // Grsai 特有参数
+        if (model.capabilities.grsai_model_selector) {
+            modelSpecificOptions.grsaiModel = root.querySelector("#gen-grsai-model-selector")?.value || 'nano-banana-pro';
+        }
+        if (model.capabilities.grsai_resolution) {
+            const btn1K = root.querySelector("#gen-btn-grsai-res-1k");
+            const btn2K = root.querySelector("#gen-btn-grsai-res-2k");
+            const btn4K = root.querySelector("#gen-btn-grsai-res-4k");
+            if (btn4K?.classList.contains("selected")) {
+                modelSpecificOptions.grsaiResolution = '4K';
+            } else if (btn1K?.classList.contains("selected")) {
+                modelSpecificOptions.grsaiResolution = '1K';
+            } else {
+                modelSpecificOptions.grsaiResolution = '2K';
+            }
+        }
+
         const payload = model.createPayload({ ...standardOptions, ...modelSpecificOptions });
 
         // 按钮已在前面设置为"取消生成"状态，不再覆盖
@@ -624,6 +684,63 @@ async function handleGenCancelClick(root) {
         console.log("[GenTab] Task cancelled by user");
         TaskState.cancelTask();
     }
+}
+
+/**
+ * Grsai Model 变体配置
+ */
+const GRSAI_MODEL_VARIANTS = {
+    'nano-banana-fast': { resolutions: null },
+    'nano-banana': { resolutions: null },
+    'nano-banana-pro': { resolutions: ['1K', '2K', '4K'], default: '2K' },
+    'nano-banana-pro-vt': { resolutions: ['1K', '2K', '4K'], default: '2K' },
+    'nano-banana-pro-cl': { resolutions: ['1K', '2K', '4K'], default: '2K' },
+    'nano-banana-pro-vip': { resolutions: ['1K', '2K'], default: '2K' },
+    'nano-banana-pro-4k-vip': { resolutions: ['4K'], default: '4K' }
+};
+
+/**
+ * 根据选择的 Grsai model 更新 Generate Tab 分辨率按钮
+ * @param {HTMLElement} root - DOM 根节点
+ * @param {string} modelName - Grsai model 名称
+ */
+function updateGrsaiResolutionUIForGenTab(root, modelName) {
+    const variant = GRSAI_MODEL_VARIANTS[modelName];
+    const resolutionRow = root.querySelector('#gen-grsai-resolution-row');
+    const btn1K = root.querySelector('#gen-btn-grsai-res-1k');
+    const btn2K = root.querySelector('#gen-btn-grsai-res-2k');
+    const btn4K = root.querySelector('#gen-btn-grsai-res-4k');
+
+    if (!resolutionRow) return;
+
+    // 如果模型不支持分辨率选择，隐藏整行
+    if (!variant || !variant.resolutions) {
+        resolutionRow.style.display = 'none';
+        console.log(`[GenTab] Model ${modelName} does not support resolution, hiding row`);
+        return;
+    }
+
+    resolutionRow.style.display = 'flex';
+    const supported = variant.resolutions;
+    const defaultRes = variant.default;
+
+    // 更新每个按钮的可见性
+    if (btn1K) btn1K.style.display = supported.includes('1K') ? 'inline-flex' : 'none';
+    if (btn2K) btn2K.style.display = supported.includes('2K') ? 'inline-flex' : 'none';
+    if (btn4K) btn4K.style.display = supported.includes('4K') ? 'inline-flex' : 'none';
+
+    // 清除所有选中状态
+    [btn1K, btn2K, btn4K].forEach(btn => {
+        if (btn) btn.classList.remove('selected');
+    });
+
+    // 选中默认分辨率
+    const defaultBtn = root.querySelector(`#gen-btn-grsai-res-${defaultRes.toLowerCase()}`);
+    if (defaultBtn) {
+        defaultBtn.classList.add('selected');
+    }
+
+    console.log(`[GenTab] Model ${modelName}: supported=${supported.join(',')}, default=${defaultRes}`);
 }
 
 module.exports = {
