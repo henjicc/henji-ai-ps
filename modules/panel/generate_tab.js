@@ -88,7 +88,8 @@ function initGenerateTab(root) {
     genRefManager = createRefImageManager({
         containerId: "#gen-ref-images",
         buttonId: "#gen-btn-add-ref",
-        modelIdGetter: () => genModelId
+        modelIdGetter: () => genModelId,
+        maxReferenceImagesProperty: "maxRefImagesGenerate" // 优先使用 Generate Tab 专属限制
     });
 
     // 模型选择下拉框
@@ -172,9 +173,7 @@ function initGenerateTab(root) {
     }
 
     // 分别绑定事件（不要求全部存在）
-    if (genBtnRes1K) {
-        genBtnRes1K.addEventListener("click", () => toggleGenResolution(genBtnRes1K));
-    }
+    // 分别绑定事件（不要求全部存在）
     if (genBtnRes2K) {
         genBtnRes2K.addEventListener("click", () => toggleGenResolution(genBtnRes2K));
     }
@@ -329,7 +328,7 @@ function updateGenUIForModel(root, modelId) {
     // KIE 分辨率选择
     const resolutionRow = root.querySelector("#gen-resolution-row");
     if (resolutionRow) {
-        resolutionRow.style.display = caps.resolution ? "flex" : "none";
+        resolutionRow.style.display = (caps.resolution || caps.quality) ? "flex" : "none";
     }
 }
 
@@ -450,7 +449,8 @@ async function generateFromTab(root) {
             width: adapted.width,
             height: adapted.height,
             referenceImages,  // 使用语义化参数名
-            watermark
+            watermark,
+            generatingMode: 'generate'
         };
 
         // 收集模型特有参数
@@ -480,9 +480,15 @@ async function generateFromTab(root) {
             modelSpecificOptions.maxSize = Number(root.querySelector("#gen-max-size-value")?.value || 2048);
         }
         if (model.capabilities.resolution) {
-            const is1K = root.querySelector("#gen-btn-res-1k")?.classList.contains("selected");
+            // 现在只保留 2K 和 4K 按钮
             const is4K = root.querySelector("#gen-btn-res-4k")?.classList.contains("selected");
-            modelSpecificOptions.resolution = is1K ? '1K' : (is4K ? '4K' : '2K');
+            // 默认 2K，如果选中 4K 则为 4K
+            modelSpecificOptions.resolution = is4K ? '4K' : '2K';
+        }
+        if (model.capabilities.quality) {
+            // 复用 resolution 控件 (2K=basic, 4K=high)
+            const isHigh = root.querySelector("#gen-btn-res-4k")?.classList.contains("selected");
+            modelSpecificOptions.quality = isHigh ? 'high' : 'basic';
         }
 
         const payload = model.createPayload({ ...standardOptions, ...modelSpecificOptions });

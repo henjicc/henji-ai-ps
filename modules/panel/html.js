@@ -71,17 +71,15 @@ module.exports = `
                 </div>
             </div>
 
-            <!-- KIE 分辨率选择 (默认隐藏) -->
+            <!-- KIE 分辨率选择 (默认隐藏，用于 Nano Banana Pro, Seedream 4.0/4.5) -->
             <div class="param-row kie-only" id="resolution-row"
                 style="margin-top: 12px; display: none; flex-direction: column;">
                 <sp-label data-i18n="label_resolution" style="margin-bottom: 4px;">分辨率</sp-label>
                 <div style="display: flex;">
-                    <sp-action-button id="btn-res-1k" size="s"
-                        style="width: 56px; height: 32px; margin-right: 8px;">1K</sp-action-button>
                     <sp-action-button id="btn-res-2k" size="s" class="selected"
-                        style="width: 56px; height: 32px; margin-right: 8px;">2K</sp-action-button>
+                        style="width: 80px; height: 32px; margin-right: 8px;">2K</sp-action-button>
                     <sp-action-button id="btn-res-4k" size="s"
-                        style="width: 56px; height: 32px;">4K</sp-action-button>
+                        style="width: 80px; height: 32px;">4K</sp-action-button>
                 </div>
             </div>
         </section>
@@ -225,17 +223,15 @@ module.exports = `
                 </div>
             </div>
 
-            <!-- KIE 分辨率选择 (默认隐藏) -->
+            <!-- KIE 分辨率选择 (默认隐藏，用于 Nano Banana Pro, Seedream 4.0/4.5) -->
             <div class="param-row kie-only" id="gen-resolution-row"
                 style="margin-top: 12px; display: none; flex-direction: column;">
                 <sp-label data-i18n="label_resolution" style="margin-bottom: 4px;">分辨率</sp-label>
                 <div style="display: flex;">
-                    <sp-action-button id="gen-btn-res-1k" size="s"
-                        style="width: 56px; height: 32px; margin-right: 8px;">1K</sp-action-button>
                     <sp-action-button id="gen-btn-res-2k" size="s" class="selected"
-                        style="width: 56px; height: 32px; margin-right: 8px;">2K</sp-action-button>
+                        style="width: 80px; height: 32px; margin-right: 8px;">2K</sp-action-button>
                     <sp-action-button id="gen-btn-res-4k" size="s"
-                        style="width: 56px; height: 32px;">4K</sp-action-button>
+                        style="width: 80px; height: 32px;">4K</sp-action-button>
                 </div>
             </div>
         </section>

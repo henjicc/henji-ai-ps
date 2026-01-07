@@ -45,7 +45,10 @@ function createRefImageManager(config) {
      */
     async function add() {
         const model = ModelManager.getModel(modelIdGetter());
-        const maxRefImages = model?.capabilities?.maxRefImages || 8;
+        const prop = config.maxReferenceImagesProperty;
+        const maxRefImages = (prop && model?.capabilities?.[prop])
+            ? model.capabilities[prop]
+            : (model?.capabilities?.maxRefImages || 8);
 
         if (images.length >= maxRefImages) {
             await app.showAlert(`最多只能上传 ${maxRefImages} 张参考图`);
@@ -167,7 +170,11 @@ function createRefImageManager(config) {
 
         // 控制按钮显示
         const model = ModelManager.getModel(modelIdGetter());
-        const maxRefImages = model?.capabilities?.maxRefImages || 8;
+        const prop = config.maxReferenceImagesProperty;
+        // 如果指定了属性名且模型有该属性，则使用该属性，否则回退到 maxRefImages 或默认值 8
+        const maxRefImages = (prop && model?.capabilities?.[prop])
+            ? model.capabilities[prop]
+            : (model?.capabilities?.maxRefImages || 8);
         if (btn) {
             btn.style.display = images.length >= maxRefImages ? "none" : "flex";
         }

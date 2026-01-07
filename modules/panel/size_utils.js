@@ -21,10 +21,12 @@ function parseRatio(ratioStr) {
  * 根据给定尺寸找到最接近的预设比例
  * @param {number} width 宽度
  * @param {number} height 高度
+ * @param {string[] | null} customRatios 自定义比例列表（模型驱动），为 null 则使用用户设置
  * @returns {{ ratioStr: string, w: number, h: number, ratio: number } | null}
  */
-function findClosestRatio(width, height) {
-    const presets = getRatioPresets();
+function findClosestRatio(width, height, customRatios = null) {
+    // 如果传入了自定义比例列表，使用它；否则使用用户配置的预设
+    const presets = customRatios || getRatioPresets();
     const currentRatio = width / height;
 
     let closest = null;

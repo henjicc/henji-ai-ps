@@ -188,9 +188,7 @@ function initPanel(node) {
     }
 
     // 分别绑定事件（不要求全部存在）
-    if (btnRes1K) {
-        btnRes1K.addEventListener("click", () => toggleResolution(btnRes1K));
-    }
+    // 分别绑定事件（不要求全部存在）
     if (btnRes2K) {
         btnRes2K.addEventListener("click", () => toggleResolution(btnRes2K));
     }
@@ -399,7 +397,8 @@ function updateUIForModel(root, modelId) {
     // KIE 分辨率选择
     const resolutionRow = root.querySelector("#resolution-row");
     if (resolutionRow) {
-        resolutionRow.style.display = caps.resolution ? "flex" : "none";
+        // Nano/Seedream4.0 (resolution) 或 Seedream4.5 (quality) 都使用这个 UI
+        resolutionRow.style.display = (caps.resolution || caps.quality) ? "flex" : "none";
     }
 }
 

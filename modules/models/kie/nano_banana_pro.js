@@ -55,9 +55,13 @@ module.exports = {
         maxRefImages: 7,           // 编辑模式下预留1张给选区，所以最多7张
         maxRefImagesGenerate: 8,   // 生成模式可以用满8张
         resolution: true,          // 支持分辨率选择（KIE 特有）
+        forceRatioLimit: true,     // 强制使用比例限制
         edit: true,                // 支持编辑模式
         generate: true             // 支持生成模式
     },
+
+    // 该模型支持的比例列表
+    supportedRatios: ['1:1', '2:3', '3:2', '3:4', '4:3', '4:5', '5:4', '9:16', '16:9', '21:9'],
 
     // 默认参数
     defaultParams: {
@@ -97,9 +101,16 @@ module.exports = {
         };
 
         // 3. 处理参考图（需要先上传，在 KieApi.sendRequest 中处理）
-        if (refImages.length > 0) {
+        const imagesToUpload = [...refImages];
+        // 如果有选区图片（Edit Tab），且处于编辑模式（或简单地如果有 selectionImage）
+        if (options.selectionImage) {
+            // 将选区图片作为第一张输入图片
+            imagesToUpload.unshift(options.selectionImage);
+        }
+
+        if (imagesToUpload.length > 0) {
             // 标记需要上传的图片，实际上传在 API 调用时处理
-            payload._imagesToUpload = refImages;
+            payload._imagesToUpload = imagesToUpload;
             payload.input.image_input = []; // 占位，上传后会被替换
         }
 

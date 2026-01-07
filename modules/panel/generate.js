@@ -160,12 +160,16 @@ async function generate(root, currentModelId, getRefImages) {
         height = Math.round(height / 8) * 8;
 
         // 2. Adjust Ratio Logic
-        const adjustRatioEnabled = isAdjustRatioEnabled();
+        // 如果模型强制要求比例限制，则忽略用户设置
+        const forceRatio = model.capabilities?.forceRatioLimit === true;
+        const adjustRatioEnabled = forceRatio || isAdjustRatioEnabled();
 
         if (adjustRatioEnabled) {
-            const closest = findClosestRatio(width, height);
+            // 使用模型定义的比例列表，或用户配置的通用列表
+            const ratioList = model.supportedRatios || null;
+            const closest = findClosestRatio(width, height, ratioList);
             if (closest) {
-                console.log(`Auto Adjust Ratio to ${closest.ratioStr}`);
+                console.log(`[Generate] Auto Adjust Ratio to ${closest.ratioStr}${forceRatio ? ' (forced by model)' : ''}`);
                 const expanded = expandToRatio(width, height, closest.ratio);
 
                 const centerX = bounds.left + bounds.width / 2;
@@ -250,15 +254,15 @@ async function generate(root, currentModelId, getRefImages) {
             }
         }
 
-        // 收集标准参数
+        // 3. 构建参数
         const standardOptions = {
             prompt,
-            width: adapted.width,
-            height: adapted.height,
-            referenceImages,  // 使用语义化参数名
-            watermark,
-            quantity,
-            quantityPrefix
+            width,
+            height,
+            referenceImages: refImages, // uploaded reference images from manager
+            images: refImages, // compatibility
+            selectionImage: selectionImage, // base64 of current selection
+            generatingMode: 'edit' // 标识为编辑模式
         };
 
         // 收集模型特有参数
@@ -280,9 +284,15 @@ async function generate(root, currentModelId, getRefImages) {
             modelSpecificOptions.maxSize = Number(root.querySelector("#max-size-value")?.value || 2048);
         }
         if (model.capabilities.resolution) {
-            const is1K = root.querySelector("#btn-res-1k")?.classList.contains("selected");
+            // 现在只保留 2K 和 4K 按钮
             const is4K = root.querySelector("#btn-res-4k")?.classList.contains("selected");
-            modelSpecificOptions.resolution = is1K ? '1K' : (is4K ? '4K' : '2K');
+            // 默认 2K，如果选中 4K 则为 4K
+            modelSpecificOptions.resolution = is4K ? '4K' : '2K';
+        }
+        if (model.capabilities.quality) {
+            // 复用 resolution 控件 (2K=basic, 4K=high)
+            const isHigh = root.querySelector("#btn-res-4k")?.classList.contains("selected");
+            modelSpecificOptions.quality = isHigh ? 'high' : 'basic';
         }
 
         const payload = model.createPayload({ ...standardOptions, ...modelSpecificOptions });

@@ -11,7 +11,8 @@ module.exports = {
         multi_image: true, // Supports generating multiple images
         feather: false,    // Does not implement feathering
         optimize_prompt: false, // Does not support prompt optimization
-        maxRefImages: 8,   // Maximum reference images (excluding selection)
+        maxRefImages: 7,   // Maximum reference images (excluding selection, so 7+1=8)
+        maxRefImagesGenerate: 8,   // Generate Tab allows full 8
         ref_images: true   // Supports reference images
     },
     // Default values for parameters

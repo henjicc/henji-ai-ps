@@ -202,8 +202,13 @@ class KieApi {
         if (payload._imagesToUpload && payload._imagesToUpload.length > 0) {
             console.log(`[KIE] Uploading ${payload._imagesToUpload.length} reference image(s)...`);
             const uploadedUrls = await this.uploadImages(payload._imagesToUpload, apiKey);
-            payload.input.image_input = uploadedUrls;
+
+            // 确定目标字段名，默认为 image_input (Nano Banana Pro)，Seedream 为 image_urls
+            const targetField = payload._uploadTargetField || 'image_input';
+            payload.input[targetField] = uploadedUrls;
+
             delete payload._imagesToUpload;
+            delete payload._uploadTargetField;
         }
 
         // 2. 创建任务
