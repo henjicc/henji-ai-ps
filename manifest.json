@@ -1,6 +1,6 @@
 {
-    "id": "com.henjicc.ps-ai-gen",
-    "name": "AI Image Generator",
+    "id": "com.henjicc.henji-ai-ps",
+    "name": "痕迹AI",
     "version": "1.0.0",
     "main": "index.html",
     "manifestVersion": 5,
@@ -16,7 +16,7 @@
             "type": "panel",
             "id": "ai-gen-panel",
             "label": {
-                "default": "AI 图像生成"
+                "default": "痕迹AI"
             },
             "minimumSize": {
                 "width": 280,
@@ -68,7 +68,7 @@
             "type": "panel",
             "id": "model-manager-panel",
             "label": {
-                "default": "模型管理"
+                "default": "痕迹AI - 模型管理"
             },
             "minimumSize": {
                 "width": 280,
