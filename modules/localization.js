@@ -52,12 +52,13 @@ const translations = {
         label_language: "语言/Language",
         checkbox_show_provider_prefix: "显示供应商前缀",
 
-        // ModelScope specific
         label_negative_prompt: "负面提示词",
         placeholder_negative_prompt: "不想出现的内容...",
         label_steps: "采样步数",
         label_guidance: "引导系数",
         label_max_size: "尺寸最大值",
+        label_resolution: "分辨率",
+        label_kie: "KIE",
 
         // Generate Tab (placeholder)
         msg_generate_wip: "🚧 文生图功能开发中...",
@@ -135,12 +136,13 @@ const translations = {
         label_language: "语言/Language",
         checkbox_show_provider_prefix: "Show provider prefix",
 
-        // ModelScope specific
         label_negative_prompt: "Negative Prompt",
         placeholder_negative_prompt: "Unwanted content...",
         label_steps: "Steps",
         label_guidance: "Guidance",
         label_max_size: "Max Size",
+        label_resolution: "Resolution",
+        label_kie: "KIE",
 
         // Generate Tab (placeholder)
         msg_generate_wip: "🚧 Text-to-image coming soon...",

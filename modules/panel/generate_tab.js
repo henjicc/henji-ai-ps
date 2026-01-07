@@ -154,6 +154,34 @@ function initGenerateTab(root) {
         genBtn4K.addEventListener("click", () => toggleGenQuality(genBtn4K));
     }
 
+    // KIE 分辨率按钮
+    const genBtnRes1K = root.querySelector("#gen-btn-res-1k");
+    const genBtnRes2K = root.querySelector("#gen-btn-res-2k");
+    const genBtnRes4K = root.querySelector("#gen-btn-res-4k");
+
+    function toggleGenResolution(clickedBtn) {
+        // 分辨率必须选中一个，不能取消
+        if (clickedBtn.classList.contains("selected")) return;
+
+        // 移除所有按钮的选中状态
+        [genBtnRes1K, genBtnRes2K, genBtnRes4K].forEach(btn => {
+            if (btn) btn.classList.remove("selected");
+        });
+        // 添加点击按钮的选中状态
+        clickedBtn.classList.add("selected");
+    }
+
+    // 分别绑定事件（不要求全部存在）
+    if (genBtnRes1K) {
+        genBtnRes1K.addEventListener("click", () => toggleGenResolution(genBtnRes1K));
+    }
+    if (genBtnRes2K) {
+        genBtnRes2K.addEventListener("click", () => toggleGenResolution(genBtnRes2K));
+    }
+    if (genBtnRes4K) {
+        genBtnRes4K.addEventListener("click", () => toggleGenResolution(genBtnRes4K));
+    }
+
     // 数量滑块
     const genQuantitySlider = root.querySelector("#gen-quantity-slider");
     const genQuantityLabel = root.querySelector("#gen-quantity-value");
@@ -296,6 +324,12 @@ function updateGenUIForModel(root, modelId) {
     const maxSizeInput = root.querySelector("#gen-max-size-value");
     if (maxSizeInput && limits.maxSize && limits.maxSize.default !== undefined) {
         maxSizeInput.value = String(limits.maxSize.default);
+    }
+
+    // KIE 分辨率选择
+    const resolutionRow = root.querySelector("#gen-resolution-row");
+    if (resolutionRow) {
+        resolutionRow.style.display = caps.resolution ? "flex" : "none";
     }
 }
 
@@ -444,6 +478,11 @@ async function generateFromTab(root) {
         }
         if (model.capabilities.max_size_input) {
             modelSpecificOptions.maxSize = Number(root.querySelector("#gen-max-size-value")?.value || 2048);
+        }
+        if (model.capabilities.resolution) {
+            const is1K = root.querySelector("#gen-btn-res-1k")?.classList.contains("selected");
+            const is4K = root.querySelector("#gen-btn-res-4k")?.classList.contains("selected");
+            modelSpecificOptions.resolution = is1K ? '1K' : (is4K ? '4K' : '2K');
         }
 
         const payload = model.createPayload({ ...standardOptions, ...modelSpecificOptions });

@@ -97,6 +97,14 @@ const MODEL_SPECIFIC_PARAMS = {
         max: 4096,
         default: 2048,
         description: '尺寸最大值'
+    },
+
+    // KIE 特有 - 分辨率选择
+    resolution: {
+        type: ParamType.ENUM,
+        options: ['1K', '2K', '4K'],
+        default: '2K',
+        description: '生成图像的分辨率'
     }
 };
 

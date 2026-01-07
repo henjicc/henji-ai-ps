@@ -544,7 +544,15 @@ sp-action-button,
 }
 
 #btn-size-2k.selected,
-#btn-size-4k.selected {
+#btn-size-4k.selected,
+#gen-btn-size-2k.selected,
+#gen-btn-size-4k.selected,
+#btn-res-1k.selected,
+#btn-res-2k.selected,
+#btn-res-4k.selected,
+#gen-btn-res-1k.selected,
+#gen-btn-res-2k.selected,
+#gen-btn-res-4k.selected {
     background-color: #2680eb !important;
     /* Blue CTA color */
     border-color: #2680eb !important;

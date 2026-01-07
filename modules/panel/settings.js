@@ -17,7 +17,8 @@ const { applyTranslations } = require("../localization.js");
 // 供应商网站链接
 const PROVIDER_URLS = {
     ppio: "https://ppio.com/user/register?invited_by=MLBDS6",
-    modelscope: "https://modelscope.cn/my/myaccesstoken"
+    modelscope: "https://modelscope.cn/my/myaccesstoken",
+    kie: "https://kie.ai/api-key"
 };
 
 /**
@@ -38,6 +39,10 @@ async function openSettings(root) {
     const modelscopeField = root.querySelector("#api-key-modelscope");
     if (modelscopeField) modelscopeField.value = modelscopeKey || "";
 
+    const kieKey = await getApiKey("kie");
+    const kieField = root.querySelector("#api-key-kie");
+    if (kieField) kieField.value = kieKey || "";
+
     // 绑定供应商链接点击事件
     const linkPpio = root.querySelector("#link-ppio");
     if (linkPpio && !linkPpio.dataset.hasListener) {
@@ -49,6 +54,12 @@ async function openSettings(root) {
     if (linkModelscope && !linkModelscope.dataset.hasListener) {
         linkModelscope.addEventListener("click", () => shell.openExternal(PROVIDER_URLS.modelscope));
         linkModelscope.dataset.hasListener = "true";
+    }
+
+    const linkKie = root.querySelector("#link-kie");
+    if (linkKie && !linkKie.dataset.hasListener) {
+        linkKie.addEventListener("click", () => shell.openExternal(PROVIDER_URLS.kie));
+        linkKie.dataset.hasListener = "true";
     }
 
     renderRatioPresetsInSettings(root);

@@ -70,6 +70,20 @@ module.exports = `
                     <sp-label id="quantity-value" style="min-width: 20px; text-align: right;">1</sp-label>
                 </div>
             </div>
+
+            <!-- KIE 分辨率选择 (默认隐藏) -->
+            <div class="param-row kie-only" id="resolution-row"
+                style="margin-top: 12px; display: none; flex-direction: column;">
+                <sp-label data-i18n="label_resolution" style="margin-bottom: 4px;">分辨率</sp-label>
+                <div style="display: flex;">
+                    <sp-action-button id="btn-res-1k" size="s"
+                        style="width: 56px; height: 32px; margin-right: 8px;">1K</sp-action-button>
+                    <sp-action-button id="btn-res-2k" size="s" class="selected"
+                        style="width: 56px; height: 32px; margin-right: 8px;">2K</sp-action-button>
+                    <sp-action-button id="btn-res-4k" size="s"
+                        style="width: 56px; height: 32px;">4K</sp-action-button>
+                </div>
+            </div>
         </section>
 
         <!-- 高级参数（可折叠） -->
@@ -208,6 +222,20 @@ module.exports = `
                     <sp-slider id="gen-quantity-slider" min="1" max="6" value="1" step="1"
                         style="flex: 1;"></sp-slider>
                     <sp-label id="gen-quantity-value" style="min-width: 20px; text-align: right;">1</sp-label>
+                </div>
+            </div>
+
+            <!-- KIE 分辨率选择 (默认隐藏) -->
+            <div class="param-row kie-only" id="gen-resolution-row"
+                style="margin-top: 12px; display: none; flex-direction: column;">
+                <sp-label data-i18n="label_resolution" style="margin-bottom: 4px;">分辨率</sp-label>
+                <div style="display: flex;">
+                    <sp-action-button id="gen-btn-res-1k" size="s"
+                        style="width: 56px; height: 32px; margin-right: 8px;">1K</sp-action-button>
+                    <sp-action-button id="gen-btn-res-2k" size="s" class="selected"
+                        style="width: 56px; height: 32px; margin-right: 8px;">2K</sp-action-button>
+                    <sp-action-button id="gen-btn-res-4k" size="s"
+                        style="width: 56px; height: 32px;">4K</sp-action-button>
                 </div>
             </div>
         </section>
@@ -419,6 +447,21 @@ module.exports = `
                     </div>
                     <sp-textfield type="password" id="api-key-modelscope"
                         data-i18n-placeholder="placeholder_api_key" placeholder="请输入 SDK Token"
+                        style="width: 100%;"></sp-textfield>
+                </div>
+                <div class="api-key-row" style="margin-top: 12px;">
+                    <div style="display: flex; align-items: center; gap: 6px; margin-bottom: 4px;">
+                        <sp-body data-i18n="label_kie">KIE</sp-body>
+                        <sp-action-button id="link-kie" quiet size="xs" title="打开 KIE 网站">
+                            <div slot="icon" style="width: 14px; height: 14px;">
+                                <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor">
+                                    <path d="M19 19H5V5h7V3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14c1.1 0 2-.9 2-2v-7h-2v7zM14 3v2h3.59l-9.83 9.83 1.41 1.41L19 6.41V10h2V3h-7z"/>
+                                </svg>
+                            </div>
+                        </sp-action-button>
+                    </div>
+                    <sp-textfield type="password" id="api-key-kie"
+                        data-i18n-placeholder="placeholder_api_key" placeholder="请输入 API Key"
                         style="width: 100%;"></sp-textfield>
                 </div>
             </div>

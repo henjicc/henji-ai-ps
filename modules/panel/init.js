@@ -83,6 +83,11 @@ function initPanel(node) {
         modelscopeKeyField.addEventListener("change", (e) => saveApiKey("modelscope", e.target.value));
     }
 
+    const kieKeyField = rootNode.querySelector("#api-key-kie");
+    if (kieKeyField) {
+        kieKeyField.addEventListener("change", (e) => saveApiKey("kie", e.target.value));
+    }
+
     // 语言选择
     const langSelector = rootNode.querySelector("#language-selector");
     if (langSelector) {
@@ -163,6 +168,34 @@ function initPanel(node) {
     if (btn2K && btn4K) {
         btn2K.addEventListener("click", () => toggleQuality(btn2K));
         btn4K.addEventListener("click", () => toggleQuality(btn4K));
+    }
+
+    // KIE 分辨率按钮
+    const btnRes1K = rootNode.querySelector("#btn-res-1k");
+    const btnRes2K = rootNode.querySelector("#btn-res-2k");
+    const btnRes4K = rootNode.querySelector("#btn-res-4k");
+
+    function toggleResolution(clickedBtn) {
+        // 分辨率必须选中一个，不能取消
+        if (clickedBtn.classList.contains("selected")) return;
+
+        // 移除所有按钮的选中状态
+        [btnRes1K, btnRes2K, btnRes4K].forEach(btn => {
+            if (btn) btn.classList.remove("selected");
+        });
+        // 添加点击按钮的选中状态
+        clickedBtn.classList.add("selected");
+    }
+
+    // 分别绑定事件（不要求全部存在）
+    if (btnRes1K) {
+        btnRes1K.addEventListener("click", () => toggleResolution(btnRes1K));
+    }
+    if (btnRes2K) {
+        btnRes2K.addEventListener("click", () => toggleResolution(btnRes2K));
+    }
+    if (btnRes4K) {
+        btnRes4K.addEventListener("click", () => toggleResolution(btnRes4K));
     }
 
     // 数量滑块
@@ -361,6 +394,12 @@ function updateUIForModel(root, modelId) {
     const refImagesSection = root.querySelector("#ref-images")?.closest('.section');
     if (refImagesSection) {
         refImagesSection.style.display = caps.ref_images ? "block" : "none";
+    }
+
+    // KIE 分辨率选择
+    const resolutionRow = root.querySelector("#resolution-row");
+    if (resolutionRow) {
+        resolutionRow.style.display = caps.resolution ? "flex" : "none";
     }
 }
 

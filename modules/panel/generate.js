@@ -279,6 +279,11 @@ async function generate(root, currentModelId, getRefImages) {
         if (model.capabilities.max_size_input) {
             modelSpecificOptions.maxSize = Number(root.querySelector("#max-size-value")?.value || 2048);
         }
+        if (model.capabilities.resolution) {
+            const is1K = root.querySelector("#btn-res-1k")?.classList.contains("selected");
+            const is4K = root.querySelector("#btn-res-4k")?.classList.contains("selected");
+            modelSpecificOptions.resolution = is1K ? '1K' : (is4K ? '4K' : '2K');
+        }
 
         const payload = model.createPayload({ ...standardOptions, ...modelSpecificOptions });
 
