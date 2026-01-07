@@ -56,8 +56,13 @@ module.exports = {
 
         // Reference images adapter
         // Seedream 4.0 API uses 'images' (plural) array
-        if (refImages.length > 0) {
-            payload.images = refImages;
+        // 将 selectionImage 和 refImages 合并 (Edit Tab 场景)
+        const allImages = [...refImages];
+        if (options.selectionImage) {
+            allImages.unshift(options.selectionImage);
+        }
+        if (allImages.length > 0) {
+            payload.images = allImages;
         }
 
         return payload;

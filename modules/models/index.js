@@ -6,6 +6,7 @@ const qwenImage2512 = require("./modelscope/qwen_image_2512.js");
 const nanoBananaPro = require("./kie/nano_banana_pro.js");
 const kieSeedream40 = require("./kie/seedream_4_0.js");
 const kieSeedream45 = require("./kie/seedream_4_5.js");
+const kieGptImage15 = require("./kie/gpt_image_1_5.js");
 
 const MODELS = [
     seedream40,
@@ -14,7 +15,8 @@ const MODELS = [
     qwenImage2512,
     nanoBananaPro,
     kieSeedream40,
-    kieSeedream45
+    kieSeedream45,
+    kieGptImage15
 ];
 
 module.exports = { MODELS };

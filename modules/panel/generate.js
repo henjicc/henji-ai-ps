@@ -237,11 +237,6 @@ async function generate(root, currentModelId, getRefImages) {
 
         // Prepare reference images list
         const refImages = getRefImages();
-        const referenceImages = [...refImages];
-
-        if (selectionImage) {
-            referenceImages.unshift(selectionImage);
-        }
 
         // Quantity
         let quantity = 1;
@@ -257,12 +252,15 @@ async function generate(root, currentModelId, getRefImages) {
         // 3. 构建参数
         const standardOptions = {
             prompt,
-            width,
-            height,
-            referenceImages: refImages, // uploaded reference images from manager
+            width: adapted.width,
+            height: adapted.height,
+            referenceImages: refImages, // 来自 RefImageManager 的参考图 (不含选区)
             images: refImages, // compatibility
-            selectionImage: selectionImage, // base64 of current selection
-            generatingMode: 'edit' // 标识为编辑模式
+            selectionImage: selectionImage, // base64 of current selection (for models to handle)
+            generatingMode: 'edit', // 标识为编辑模式
+            quantity,
+            quantityPrefix,
+            watermark
         };
 
         // 收集模型特有参数

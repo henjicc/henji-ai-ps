@@ -4,7 +4,7 @@
 const app = require("photoshop").app;
 const { ModelManager } = require("../model_manager.js");
 const { saveApiKey, getSavedLanguage, setSavedLanguage, setAdjustRatioEnabled, getLayerColor, setLayerColor } = require("../storage.js");
-const { setLanguage, applyTranslations } = require("../localization.js");
+const { setLanguage, applyTranslations, t } = require("../localization.js");
 const { openSettings, closeSettings, refreshPresetDropdown, setupRatioLogic } = require("./settings.js");
 const { generate, handleCancelClick } = require("./generate.js");
 const { initGenerateTab, refreshGenModelDropdown, handleGenCancelClick } = require("./generate_tab.js");
@@ -397,8 +397,27 @@ function updateUIForModel(root, modelId) {
     // KIE 分辨率选择
     const resolutionRow = root.querySelector("#resolution-row");
     if (resolutionRow) {
-        // Nano/Seedream4.0 (resolution) 或 Seedream4.5 (quality) 都使用这个 UI
-        resolutionRow.style.display = (caps.resolution || caps.quality) ? "flex" : "none";
+        // Nano/Seedream4.0 (resolution) 或 Seedream4.5 (quality) 或 GPT 1.5 (quality_ui)
+        const show = caps.resolution || caps.quality || caps.quality_ui;
+        resolutionRow.style.display = show ? "flex" : "none";
+
+        if (show) {
+            const label = resolutionRow.querySelector("sp-label");
+            const btn2K = resolutionRow.querySelector("#btn-res-2k");
+            const btn4K = resolutionRow.querySelector("#btn-res-4k");
+
+            if (caps.quality_ui) {
+                // GPT 1.5: 显示 Quality, Medium, High
+                label.textContent = t("label_quality");
+                btn2K.textContent = t("option_quality_medium");
+                btn4K.textContent = t("option_quality_high");
+            } else {
+                // 其他: 显示 Resolution, 2K, 4K
+                label.textContent = t("label_resolution");
+                btn2K.textContent = "2K";
+                btn4K.textContent = "4K";
+            }
+        }
     }
 }
 

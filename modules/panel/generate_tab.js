@@ -286,7 +286,9 @@ function updateGenUIForModel(root, modelId) {
     // 参考图区域
     const refSection = root.querySelector("#gen-ref-section");
     if (refSection) {
-        refSection.style.display = caps.ref_images !== false ? "block" : "none";
+        // 优先检查 ref_images_generate, 如果未定义则回退到 ref_images (Generate Tab 独有逻辑)
+        const enabled = (caps.ref_images_generate !== undefined) ? caps.ref_images_generate : caps.ref_images;
+        refSection.style.display = (enabled !== false) ? "block" : "none";
     }
 
     // 魔搭专有控件
@@ -328,7 +330,27 @@ function updateGenUIForModel(root, modelId) {
     // KIE 分辨率选择
     const resolutionRow = root.querySelector("#gen-resolution-row");
     if (resolutionRow) {
-        resolutionRow.style.display = (caps.resolution || caps.quality) ? "flex" : "none";
+        // Nano/Seedream4.0 (resolution) 或 Seedream4.5 (quality) 或 GPT 1.5 (quality_ui)
+        const show = caps.resolution || caps.quality || caps.quality_ui;
+        resolutionRow.style.display = show ? "flex" : "none";
+
+        if (show) {
+            const label = resolutionRow.querySelector("sp-label");
+            const btn2K = resolutionRow.querySelector("#gen-btn-res-2k");
+            const btn4K = resolutionRow.querySelector("#gen-btn-res-4k");
+
+            if (caps.quality_ui) {
+                // GPT 1.5: 显示 Quality, Medium, High
+                label.textContent = t("label_quality");
+                btn2K.textContent = t("option_quality_medium");
+                btn4K.textContent = t("option_quality_high");
+            } else {
+                // 其他: 显示 Resolution, 2K, 4K
+                label.textContent = t("label_resolution");
+                btn2K.textContent = "2K";
+                btn4K.textContent = "4K";
+            }
+        }
     }
 }
 

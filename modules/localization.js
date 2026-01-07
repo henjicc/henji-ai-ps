@@ -59,6 +59,8 @@ const translations = {
         label_max_size: "尺寸最大值",
         label_resolution: "分辨率",
         label_quality: "质量",
+        option_quality_medium: "标准",
+        option_quality_high: "高质量",
         label_kie: "KIE",
 
         // Generate Tab (placeholder)
@@ -144,6 +146,8 @@ const translations = {
         label_max_size: "Max Size",
         label_resolution: "Resolution",
         label_quality: "Quality",
+        option_quality_medium: "Medium",
+        option_quality_high: "High",
         label_kie: "KIE",
 
         // Generate Tab (placeholder)
