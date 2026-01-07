@@ -57,11 +57,32 @@ module.exports = {
 
 ### 参数系统
 
+#### Panel → Model 参数契约 (`standardOptions`)
+
+Panel 层 (`generate.js`/`generate_tab.js`) 传递给 Model 的 `createPayload(options)`:
+
+| 参数 | 类型 | 说明 |
+|------|------|------|
+| `prompt` | string | 用户提示词 |
+| `width` | number | 调整后的宽度 |
+| `height` | number | 调整后的高度 |
+| `selectionImage` | string \| null | Edit Tab: 选区截图 (base64)；Generate Tab: null |
+| `referenceImages` | string[] | 用户手动上传的参考图 (不含选区) |
+| `isEditMode` | boolean | true = Edit Tab, false = Generate Tab |
+| `quantity` | number | 生成数量 (默认 1) |
+| `quantityPrefix` | string | 批量生成时的提示词前缀 |
+| `watermark` | boolean | 是否添加水印 |
+
+> **职责边界**：
+> - Panel 层只负责收集原始数据并标记模式。
+> - Model 层负责按需合并 `selectionImage` 和 `referenceImages`。
+
+#### 标准参数定义
+
 - **标准参数**（`param_schema.js` → `STANDARD_PARAMS`）: 所有模型共用
-  - `prompt`, `width`, `height`, `referenceImages`, `quantity`, `watermark`
+  - `prompt`, `width`, `height`, `selectionImage`, `referenceImages`, `isEditMode`, `quantity`, `watermark`
 - **特定参数**（`MODEL_SPECIFIC_PARAMS`）: 按模型 `capabilities` 启用
-  - `optimizePrompt`, `negativePrompt`, `steps`, `guidance`, `maxSize`
-- **兼容性**: 新代码用 `referenceImages`，旧 `images` 参数仍支持
+  - `optimizePrompt`, `negativePrompt`, `steps`, `guidance`, `maxSize`, `resolution`, `quality`
 
 ### Panel 模块职责
 

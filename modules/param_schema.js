@@ -35,11 +35,25 @@ const STANDARD_PARAMS = {
         max: 4096,
         description: '图像高度'
     },
+
+    // === 图片输入 ===
+    selectionImage: {
+        type: ParamType.STRING,
+        description: '选区截图 (base64)。Edit Tab: 始终有值 (无选区则自动全选)；Generate Tab: null'
+    },
     referenceImages: {
         type: ParamType.ARRAY,
         itemType: ParamType.STRING,  // base64 encoded
-        description: '参考图像列表'
+        description: '用户手动上传的参考图 (不含选区图片)'
     },
+
+    // === 模式标识 ===
+    isEditMode: {
+        type: ParamType.BOOLEAN,
+        description: 'true = Edit Tab (编辑模式，有选区图片)；false = Generate Tab (生成模式)'
+    },
+
+    // === 可选参数 ===
     quantity: {
         type: ParamType.INTEGER,
         min: 1,

@@ -26,9 +26,8 @@ module.exports = {
      * @returns {Object} - Payload ready for API connection
      */
     createPayload: (options) => {
-        // 支持新旧参数名（referenceImages 是新名称，images 是旧名称）
-        const { prompt, width, height, watermark, optimizePrompt, quantity, quantityPrefix, referenceImages, images } = options;
-        const refImages = referenceImages || images || [];
+        const { prompt, width, height, watermark, optimizePrompt, quantity, quantityPrefix, referenceImages, selectionImage, isEditMode } = options;
+        const refImages = referenceImages || [];
 
         // 1. Handle prompt prefix for multi-image
         let finalPrompt = prompt;
@@ -61,11 +60,10 @@ module.exports = {
         }
 
         // 5. Reference images adapter
-        // Seedream 4.5 API uses 'image' (singular) but accepts array
-        // 将 selectionImage 和 refImages 合并 (Edit Tab 场景)
+        // 将 selectionImage 和 refImages 合并 (Edit Tab)
         const allImages = [...refImages];
-        if (options.selectionImage) {
-            allImages.unshift(options.selectionImage);
+        if (isEditMode && selectionImage) {
+            allImages.unshift(selectionImage);
         }
         if (allImages.length > 0) {
             payload.image = allImages;

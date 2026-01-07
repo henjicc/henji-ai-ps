@@ -61,21 +61,18 @@ module.exports = {
             width,
             height,
             referenceImages,
-            images,
-            quality,
             selectionImage,
-            generatingMode
+            isEditMode,
+            quality
         } = options;
 
-        const refImages = referenceImages || images || [];
+        const refImages = referenceImages || [];
         const ratioStr = findClosestRatio(width, height);
 
-        const isEdit = generatingMode === 'edit';
-
-        console.log(`[Seedream4.5] Mode: ${generatingMode}, Ratio: ${ratioStr}, quality: ${quality || 'basic'}`);
+        console.log(`[Seedream4.5] Mode: ${isEditMode ? 'edit' : 'generate'}, Ratio: ${ratioStr}, quality: ${quality || 'basic'}`);
 
         const payload = {
-            model: isEdit ? "seedream/4.5-edit" : "seedream/4.5-text-to-image",
+            model: isEditMode ? "seedream/4.5-edit" : "seedream/4.5-text-to-image",
             input: {
                 prompt: prompt,
                 aspect_ratio: ratioStr,
@@ -85,7 +82,7 @@ module.exports = {
         };
 
         const imagesToUpload = [...refImages];
-        if (isEdit && selectionImage) {
+        if (isEditMode && selectionImage) {
             // 编辑模式下，选区图片作为第一张输入图片
             imagesToUpload.unshift(selectionImage);
         }

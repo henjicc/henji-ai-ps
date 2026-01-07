@@ -1,6 +1,8 @@
 // modules/api/kie.js
 // KIE API 适配器
 
+const { truncateBase64ForLog } = require("../utils.js");
+
 const UPLOAD_BASE_URL = 'https://kieai.redpandaai.co';
 const API_BASE_URL = 'https://api.kie.ai';
 const POLL_INTERVAL_INITIAL = 2000; // 前30秒每2秒
@@ -80,15 +82,7 @@ class KieApi {
      */
     static async createTask(payload, apiKey) {
         console.log(`[KIE] Creating task...`);
-
-        // 安全日志（截断 image_input）
-        const logPayload = JSON.parse(JSON.stringify(payload));
-        if (logPayload.input?.image_input) {
-            logPayload.input.image_input = logPayload.input.image_input.map(url =>
-                url.length > 100 ? url.substring(0, 50) + '...[truncated]' : url
-            );
-        }
-        console.log('[KIE] Request Payload:', JSON.stringify(logPayload));
+        console.log('[KIE] Request Payload:', JSON.stringify(truncateBase64ForLog(payload)));
 
         const response = await fetch(`${API_BASE_URL}/api/v1/jobs/createTask`, {
             method: 'POST',

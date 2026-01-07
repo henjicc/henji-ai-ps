@@ -470,9 +470,10 @@ async function generateFromTab(root) {
             prompt,
             width: adapted.width,
             height: adapted.height,
-            referenceImages,  // 使用语义化参数名
-            watermark,
-            generatingMode: 'generate'
+            selectionImage: null,      // Generate Tab 不捕获选区图片
+            referenceImages,           // 用户手动上传的参考图
+            isEditMode: false,         // Generate Tab 标识
+            watermark
         };
 
         // 收集模型特有参数

@@ -254,10 +254,9 @@ async function generate(root, currentModelId, getRefImages) {
             prompt,
             width: adapted.width,
             height: adapted.height,
-            referenceImages: refImages, // 来自 RefImageManager 的参考图 (不含选区)
-            images: refImages, // compatibility
-            selectionImage: selectionImage, // base64 of current selection (for models to handle)
-            generatingMode: 'edit', // 标识为编辑模式
+            selectionImage,            // 选区截图 (Edit Tab 始终有值)
+            referenceImages: refImages, // 用户手动上传的参考图
+            isEditMode: true,          // Edit Tab 标识
             quantity,
             quantityPrefix,
             watermark

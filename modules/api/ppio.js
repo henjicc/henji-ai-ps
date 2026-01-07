@@ -1,4 +1,5 @@
 // modules/api/ppio.js
+const { truncateBase64ForLog } = require("../utils.js");
 
 class PpioApi {
     /**
@@ -17,17 +18,7 @@ class PpioApi {
         }
 
         console.log(`Sending request to PPIO (${endpoint})...`);
-        // Log payload structure safely
-        const logPayload = JSON.parse(JSON.stringify(payload));
-        if (logPayload.image) {
-            logPayload.image = logPayload.image.map(img => {
-                if (typeof img === 'string' && img.length > 100) {
-                    return img.substring(0, 50) + "...[Base64 Truncated]...";
-                }
-                return img;
-            });
-        }
-        console.log("[PPIO] Request Payload:", JSON.stringify(logPayload));
+        console.log("[PPIO] Request Payload:", JSON.stringify(truncateBase64ForLog(payload)));
 
         const response = await fetch(endpoint, {
             method: "POST",

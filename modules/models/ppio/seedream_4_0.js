@@ -26,9 +26,8 @@ module.exports = {
      * @returns {Object} - Payload ready for API connection
      */
     createPayload: (options) => {
-        // 支持新旧参数名（referenceImages 是新名称，images 是旧名称）
-        const { prompt, width, height, watermark, quantity, referenceImages, images, quantityPrefix } = options;
-        const refImages = referenceImages || images || [];
+        const { prompt, width, height, watermark, quantity, referenceImages, selectionImage, isEditMode, quantityPrefix } = options;
+        const refImages = referenceImages || [];
 
         // Handle prompt prefix for multi-image
         let finalPrompt = prompt;
@@ -44,9 +43,6 @@ module.exports = {
         };
 
         // Multi-image generation options
-        // Seedream 4.0 differences:
-        // 1. max_images is top-level
-        // 2. sequential_image_generation can be 'auto' or 'disabled'
         if (quantity && quantity > 1) {
             payload.sequential_image_generation = "auto";
             payload.max_images = quantity;
@@ -55,11 +51,10 @@ module.exports = {
         }
 
         // Reference images adapter
-        // Seedream 4.0 API uses 'images' (plural) array
-        // 将 selectionImage 和 refImages 合并 (Edit Tab 场景)
+        // 将 selectionImage 和 refImages 合并 (Edit Tab)
         const allImages = [...refImages];
-        if (options.selectionImage) {
-            allImages.unshift(options.selectionImage);
+        if (isEditMode && selectionImage) {
+            allImages.unshift(selectionImage);
         }
         if (allImages.length > 0) {
             payload.images = allImages;

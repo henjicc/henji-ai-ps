@@ -79,12 +79,12 @@ module.exports = {
             width,
             height,
             referenceImages,
-            images,  // 兼容旧参数名
+            selectionImage,
+            isEditMode,
             resolution
         } = options;
 
-        // 支持新旧参数名
-        const refImages = referenceImages || images || [];
+        const refImages = referenceImages || [];
 
         // 1. 计算比例
         const aspectRatio = findClosestAspectRatio(width, height);
@@ -100,21 +100,19 @@ module.exports = {
             }
         };
 
-        // 3. 处理参考图（需要先上传，在 KieApi.sendRequest 中处理）
+        // 3. 处理输入图片
         const imagesToUpload = [...refImages];
-        // 如果有选区图片（Edit Tab），且处于编辑模式（或简单地如果有 selectionImage）
-        if (options.selectionImage) {
-            // 将选区图片作为第一张输入图片
-            imagesToUpload.unshift(options.selectionImage);
+        if (isEditMode && selectionImage) {
+            // 编辑模式下，选区图片作为第一张输入图片
+            imagesToUpload.unshift(selectionImage);
         }
 
         if (imagesToUpload.length > 0) {
-            // 标记需要上传的图片，实际上传在 API 调用时处理
             payload._imagesToUpload = imagesToUpload;
             payload.input.image_input = []; // 占位，上传后会被替换
         }
 
-        console.log(`[NanaBananaPro] Payload created: ratio=${aspectRatio}, resolution=${resolution || '2K'}, refImages=${refImages.length}`);
+        console.log(`[NanaBananaPro] Payload created: ratio=${aspectRatio}, resolution=${resolution || '2K'}, images=${imagesToUpload.length}`);
         return payload;
     },
 

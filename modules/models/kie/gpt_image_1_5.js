@@ -71,25 +71,22 @@ module.exports = {
             width,
             height,
             referenceImages,
-            images,
-            quality,
             selectionImage,
-            generatingMode
+            isEditMode,
+            quality
         } = options;
 
-        const isEdit = generatingMode === 'edit';
-        const refImages = referenceImages || images || [];
+        const refImages = referenceImages || [];
         const aspectRatio = findClosestAspectRatio(width, height);
 
         // Map UI quality ('basic'/'high') to API quality ('medium'/'high')
-        // generate.js sends 'basic' for first option (2K/Medium), 'high' for second (4K/High)
         let apiQuality = 'medium';
         if (quality === 'high') {
             apiQuality = 'high';
         }
 
         const payload = {
-            model: isEdit ? "gpt-image/1.5-image-to-image" : "gpt-image/1.5-text-to-image",
+            model: isEditMode ? "gpt-image/1.5-image-to-image" : "gpt-image/1.5-text-to-image",
             input: {
                 prompt: prompt,
                 aspect_ratio: aspectRatio,
@@ -97,7 +94,7 @@ module.exports = {
             }
         };
 
-        if (isEdit) {
+        if (isEditMode) {
             // Edit Mode: Upload images (Selection + Refs)
             const imagesToUpload = [];
             if (selectionImage) {
@@ -109,12 +106,12 @@ module.exports = {
 
             if (imagesToUpload.length > 0) {
                 payload._imagesToUpload = imagesToUpload;
-                payload._uploadTargetField = 'input_urls'; // Upload to input_urls array
-                payload.input.input_urls = []; // Placeholder
+                payload._uploadTargetField = 'input_urls';
+                payload.input.input_urls = [];
             }
         }
 
-        console.log(`[GPT1.5] Payload: mode=${generatingMode}, quality=${apiQuality}, ratio=${aspectRatio}`);
+        console.log(`[GPT1.5] Payload: mode=${isEditMode ? 'edit' : 'generate'}, quality=${apiQuality}, ratio=${aspectRatio}`);
         return payload;
     },
 

@@ -74,21 +74,18 @@ module.exports = {
             width,
             height,
             referenceImages,
-            images,
+            selectionImage,
+            isEditMode,
             resolution,
             quantity,
-            selectionImage,
-            generatingMode,
             quantityPrefix
         } = options;
 
-        const refImages = referenceImages || images || [];
+        const refImages = referenceImages || [];
         const ratioStr = findClosestRatio(width, height);
         const imageSize = RATIO_TO_IMAGE_SIZE[ratioStr] || 'square_hd';
 
-        const isEdit = generatingMode === 'edit';
-
-        console.log(`[Seedream4.0] Mode: ${generatingMode}, Ratio: ${ratioStr} -> ${imageSize}`);
+        console.log(`[Seedream4.0] Mode: ${isEditMode ? 'edit' : 'generate'}, Ratio: ${ratioStr} -> ${imageSize}`);
 
         // Handle prompt prefix for multi-image (like PPIO)
         let finalPrompt = prompt;
@@ -97,7 +94,7 @@ module.exports = {
         }
 
         const payload = {
-            model: isEdit ? "bytedance/seedream-v4-edit" : "bytedance/seedream-v4-text-to-image",
+            model: isEditMode ? "bytedance/seedream-v4-edit" : "bytedance/seedream-v4-text-to-image",
             input: {
                 prompt: finalPrompt,
                 image_size: imageSize,
@@ -108,7 +105,7 @@ module.exports = {
         };
 
         const imagesToUpload = [...refImages];
-        if (isEdit && selectionImage) {
+        if (isEditMode && selectionImage) {
             // 编辑模式下，选区图片作为第一张输入图片
             imagesToUpload.unshift(selectionImage);
         }
