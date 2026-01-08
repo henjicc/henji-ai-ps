@@ -113,6 +113,18 @@ module.exports = `
                         style="width: 60px; height: 32px;">4K</sp-action-button>
                 </div>
             </div>
+
+            <!-- Grsai GPT 版本选择器 (默认隐藏) -->
+            <div class="param-row grsai-gpt-only" id="grsai-gpt-version-row"
+                style="margin-top: 12px; display: none; flex-direction: column;">
+                <sp-label data-i18n="label_grsai_version" style="margin-bottom: 4px;">版本</sp-label>
+                <sp-picker id="grsai-gpt-version-selector" style="width: 100%;">
+                    <sp-menu slot="options">
+                        <sp-menu-item value="gpt-image-1.5" selected>GPT Image 1.5</sp-menu-item>
+                        <sp-menu-item value="sora-image">Sora Image</sp-menu-item>
+                    </sp-menu>
+                </sp-picker>
+            </div>
         </section>
 
         <!-- 高级参数（可折叠） -->
@@ -295,6 +307,18 @@ module.exports = `
                     <sp-action-button id="gen-btn-grsai-res-4k" size="s"
                         style="width: 60px; height: 32px;">4K</sp-action-button>
                 </div>
+            </div>
+
+            <!-- Grsai GPT 版本选择器 (默认隐藏) -->
+            <div class="param-row grsai-gpt-only" id="gen-grsai-gpt-version-row"
+                style="margin-top: 12px; display: none; flex-direction: column;">
+                <sp-label data-i18n="label_grsai_version" style="margin-bottom: 4px;">版本</sp-label>
+                <sp-picker id="gen-grsai-gpt-version-selector" style="width: 100%;">
+                    <sp-menu slot="options">
+                        <sp-menu-item value="gpt-image-1.5" selected>GPT Image 1.5</sp-menu-item>
+                        <sp-menu-item value="sora-image">Sora Image</sp-menu-item>
+                    </sp-menu>
+                </sp-picker>
             </div>
         </section>
 

@@ -308,6 +308,9 @@ async function generate(root, currentModelId, getRefImages) {
                 modelSpecificOptions.grsaiResolution = '2K';
             }
         }
+        if (model.capabilities.grsai_gpt_version) {
+            modelSpecificOptions.grsaiGptVersion = root.querySelector("#grsai-gpt-version-selector")?.value || 'gpt-image-1.5';
+        }
 
         const payload = model.createPayload({ ...standardOptions, ...modelSpecificOptions });
 

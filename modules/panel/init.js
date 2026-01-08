@@ -381,6 +381,20 @@ function updateUIForModel(root, modelId) {
     const quantityRow = root.querySelector("#quantity-row");
     if (quantityRow) {
         quantityRow.style.display = caps.multi_image ? "flex" : "none";
+        // 动态设置滑块最大值
+        if (caps.multi_image) {
+            const quantitySlider = root.querySelector("#quantity-slider");
+            const maxValue = caps.maxMultiImage || 6;
+            if (quantitySlider) {
+                quantitySlider.max = maxValue;
+                // 如果当前值超过新的最大值，调整当前值
+                if (Number(quantitySlider.value) > maxValue) {
+                    quantitySlider.value = maxValue;
+                    const quantityLabel = root.querySelector("#quantity-value");
+                    if (quantityLabel) quantityLabel.textContent = maxValue;
+                }
+            }
+        }
     }
 
     // 提示词优化
@@ -472,6 +486,12 @@ function updateUIForModel(root, modelId) {
         } else {
             grsaiResolutionRow.style.display = "none";
         }
+    }
+
+    // Grsai GPT 版本选择器
+    const grsaiGptVersionRow = root.querySelector("#grsai-gpt-version-row");
+    if (grsaiGptVersionRow) {
+        grsaiGptVersionRow.style.display = caps.grsai_gpt_version ? "flex" : "none";
     }
 }
 

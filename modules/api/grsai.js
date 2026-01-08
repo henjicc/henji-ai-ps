@@ -135,6 +135,57 @@ class GrsaiApi {
     }
 
     /**
+     * 发送 Completions 请求（GPT Image 1.5 等模型使用）
+     * @param {Object} payload - 请求载荷
+     * @param {string} apiKey - API Key
+     * @returns {Promise<string[]>} - 结果图片 URL 数组
+     */
+    static async sendCompletionsRequest(payload, apiKey) {
+        if (!apiKey) {
+            throw new Error("API Key is missing for Grsai provider");
+        }
+
+        console.log('[Grsai] Sending completions request...');
+        console.log('[Grsai] Request Payload:', JSON.stringify(truncateBase64ForLog(payload)));
+
+        // 1. 提交任务，使用 webHook: "-1" 立即返回 taskId
+        const response = await fetch(`${API_BASE_URL}/v1/draw/completions`, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'Authorization': `Bearer ${apiKey}`
+            },
+            body: JSON.stringify({
+                ...payload,
+                webHook: "-1",
+                shutProgress: true
+            })
+        });
+
+        if (!response.ok) {
+            let errorMsg = `API Error ${response.status}`;
+            try {
+                const errText = await response.text();
+                errorMsg += `: ${errText}`;
+            } catch (e) { }
+            throw new Error(errorMsg);
+        }
+
+        const data = await response.json();
+        console.log('[Grsai] Completions submit response:', JSON.stringify(data));
+
+        if (data.code !== 0 || !data.data?.id) {
+            throw new Error(`Submit task failed: ${data.msg || 'Unknown error'}`);
+        }
+
+        const taskId = data.data.id;
+        console.log(`[Grsai] Completions task submitted, id: ${taskId}`);
+
+        // 2. 轮询获取结果
+        return await this.pollTaskResult(taskId, apiKey);
+    }
+
+    /**
      * 延迟函数
      * @param {number} ms - 毫秒数
      */
