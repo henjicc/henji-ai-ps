@@ -70,8 +70,9 @@ const translations = {
         // Generate Tab (placeholder)
         msg_generate_wip: "🚧 文生图功能开发中...",
 
-        // Tools Tab (placeholder)
+        // Tools Tab
         msg_tools_wip: "🛠️ 工具功能开发中...",
+        label_tool_select: "选择工具",
 
         // Error messages
         error_no_prompt: "请输入提示词",
@@ -90,6 +91,25 @@ const translations = {
         label_default_edit_model: "编辑 Tab",
         label_default_gen_model: "生成 Tab",
         info_model_manager_tip: "设置更改后，主面板将在下次打开时生效",
+        // Quick Save Tool
+        tool_quick_save_name: "快速保存",
+        tool_quick_save_desc: "一键将当前文档保存到指定目录。",
+        label_format: "图片格式",
+        label_file_naming: "命名规则",
+        label_save_targets: "保存目录",
+        btn_add_target: "添加保存目录",
+        btn_run_tool: "运行工具",
+        btn_running: "运行中...",
+        option_doc_name: "文档名",
+        option_timestamp: "时间戳",
+        option_doc_time: "文档名_时间戳",
+        btn_save_to: "保存到此目录",
+        btn_delete: "删除",
+        msg_saved: "已保存到 {path}",
+        error_no_doc: "无活动文档",
+        error_no_target: "请先添加保存目录",
+        error_invalid_target: "目录无效",
+
         btn_close: "关闭"
     },
 
@@ -161,8 +181,9 @@ const translations = {
         // Generate Tab (placeholder)
         msg_generate_wip: "🚧 Text-to-image coming soon...",
 
-        // Tools Tab (placeholder)
+        // Tools Tab
         msg_tools_wip: "🛠️ Tools coming soon...",
+        label_tool_select: "Select Tool",
 
         // Error messages
         error_no_prompt: "Please enter a prompt",
@@ -181,6 +202,25 @@ const translations = {
         label_default_edit_model: "Edit Tab",
         label_default_gen_model: "Generate Tab",
         info_model_manager_tip: "Changes will take effect when the main panel is reopened",
+        // Quick Save Tool
+        tool_quick_save_name: "Quick Save",
+        tool_quick_save_desc: "Quickly save current document to configured folders.",
+        label_format: "Format",
+        label_file_naming: "File Naming",
+        label_save_targets: "Save Targets",
+        btn_add_target: "Add Save Target",
+        btn_run_tool: "Run Tool",
+        btn_running: "Running...",
+        option_doc_name: "Doc Name",
+        option_timestamp: "Timestamp",
+        option_doc_time: "Doc Name_Timestamp",
+        btn_save_to: "Save to this folder",
+        btn_delete: "Delete",
+        msg_saved: "Saved to {path}",
+        error_no_doc: "No active document",
+        error_no_target: "Please add a save target first",
+        error_invalid_target: "Invalid target folder",
+
         btn_close: "Close"
     }
 };

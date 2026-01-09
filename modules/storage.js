@@ -127,6 +127,16 @@ function setDefaultGenModel(id) {
     }
 }
 
+// 工具参数管理
+function getToolParams(toolId) {
+    const saved = localStorage.getItem(`tool_params_${toolId}`);
+    return saved ? JSON.parse(saved) : {};
+}
+
+function saveToolParams(toolId, params) {
+    localStorage.setItem(`tool_params_${toolId}`, JSON.stringify(params));
+}
+
 module.exports = {
     getProviders,
     saveApiKey,
@@ -145,5 +155,7 @@ module.exports = {
     getDefaultEditModel,
     setDefaultEditModel,
     getDefaultGenModel,
-    setDefaultGenModel
+    setDefaultGenModel,
+    getToolParams,
+    saveToolParams
 };

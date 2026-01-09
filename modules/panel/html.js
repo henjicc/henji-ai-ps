@@ -444,8 +444,31 @@ module.exports = `
 
     <!-- ================= 工具 Tab 内容 ================= -->
     <div id="tab-content-tools" class="tab-content hidden">
-        <section class="section" style="text-align: center; padding: 40px 0;">
-            <sp-body data-i18n="msg_tools_wip">🛠️ 工具功能开发中...</sp-body>
+        <!-- 工具选择 -->
+        <section class="section">
+            <sp-label data-i18n="label_tool_select">选择工具</sp-label>
+            <sp-picker id="tool-selector" style="width: 100%;">
+                <sp-menu slot="options">
+                    <!-- Options populated by JS -->
+                </sp-menu>
+            </sp-picker>
+            <sp-body size="S" id="tool-description" style="margin-top: 8px; color: var(--uxp-host-text-color-secondary);">
+                <!-- 工具描述 -->
+            </sp-body>
+        </section>
+
+        <!-- 动态参数区域 -->
+        <section class="section" id="tool-params-container" style="display: none;">
+            <div id="tool-params-dynamic"></div>
+        </section>
+
+        <div class="spacer"></div>
+
+        <!-- 运行按钮 -->
+        <section class="section">
+            <sp-button variant="cta" id="btn-run-tool" style="width: 100%;">
+                运行工具
+            </sp-button>
         </section>
     </div>
 

@@ -8,6 +8,7 @@ const { initLanguageFromHost, setLanguage, applyTranslations, t } = require("../
 const { openSettings, closeSettings, refreshPresetDropdown, setupRatioLogic } = require("./settings.js");
 const { generate, handleCancelClick } = require("./generate.js");
 const { initGenerateTab, refreshGenModelDropdown, handleGenCancelClick } = require("./generate_tab.js");
+const { initToolsTab } = require("./tools_tab.js");
 const { createRefImageManager } = require("./ref_image_manager.js");
 const panelHtml = require("./html.js");
 const TaskState = require("./task_state.js");
@@ -274,6 +275,9 @@ function initPanel(node) {
 
     // 初始化 Generate Tab
     initGenerateTab(rootNode);
+
+    // 初始化 Tools Tab
+    initToolsTab(rootNode);
 }
 
 /**

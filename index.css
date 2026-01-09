@@ -683,3 +683,21 @@ sp-action-button,
     border-color: #2680eb !important;
     color: #ffffff !important;
 }
+
+/* Tool Save Target List */
+.save-target-list {
+    margin-top: 8px;
+}
+
+.target-item {
+    transition: background-color 0.2s;
+}
+
+.target-item:hover {
+    background-color: var(--uxp-host-background-color-hover) !important;
+}
+
+.target-item sp-action-button {
+    margin: 0;
+    padding: 0;
+}
