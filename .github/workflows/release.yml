@@ -1,0 +1,35 @@
+name: Build and Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+      
+      - name: Create package
+        run: |
+          # 创建临时目录
+          mkdir -p dist
+          
+          # 打包当前目录，排除指定目录
+          zip -r dist/henji-ai-ps.ccx . \
+            -x ".git/*" \
+            -x ".agent/*" \
+            -x "api_docs/*" \
+            -x ".github/*" \
+            -x "dist/*"
+      
+      - name: Create Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/henji-ai-ps.ccx
+          generate_release_notes: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -59,8 +59,13 @@ module.exports = `
         <!-- 提示词 -->
         <section class="section">
             <sp-label data-i18n="label_prompt">提示词</sp-label>
-            <sp-textarea id="prompt" data-i18n-placeholder="placeholder_prompt" placeholder="描述你想生成的图像..." multiline
-                style="width: 100%; height: 80px;"></sp-textarea>
+            <div class="textarea-container">
+                <div class="textarea-wrapper">
+                    <sp-textarea id="prompt" data-i18n-placeholder="placeholder_prompt" placeholder="描述你想生成的图像..." multiline
+                        style="width: 100%; height: 80px;"></sp-textarea>
+                </div>
+                <div class="resize-handler" data-target="prompt"></div>
+            </div>
 
             <!-- 数量滑块 -->
             <div class="param-row" id="quantity-row" style="margin-top: 12px;">
@@ -170,10 +175,15 @@ module.exports = `
                 <div class="param-row modelscope-only" id="negative-prompt-row"
                     style="margin-top: 12px; display: none; flex-direction: column;">
                     <sp-label data-i18n="label_negative_prompt" style="margin-bottom: 4px;">负面提示词</sp-label>
-                    <sp-textarea id="negative-prompt" style="width: 100%; height: 50px;">lowres, bad anatomy, bad
-                        hands, text, error, missing fingers, extra digit, fewer digits, cropped, worst quality, low
-                        quality, normal quality, jpeg artifacts, signature, watermark, username,
-                        blurry</sp-textarea>
+                    <div class="textarea-container">
+                        <div class="textarea-wrapper">
+                            <sp-textarea id="negative-prompt" style="width: 100%; height: 50px;">lowres, bad anatomy, bad
+                                hands, text, error, missing fingers, extra digit, fewer digits, cropped, worst quality, low
+                                quality, normal quality, jpeg artifacts, signature, watermark, username,
+                                blurry</sp-textarea>
+                        </div>
+                        <div class="resize-handler" data-target="negative-prompt"></div>
+                    </div>
                 </div>
 
                 <div class="param-row modelscope-only" id="steps-row"
@@ -253,8 +263,13 @@ module.exports = `
         <!-- 提示词 -->
         <section class="section">
             <sp-label data-i18n="label_prompt">提示词</sp-label>
-            <sp-textarea id="gen-prompt" data-i18n-placeholder="placeholder_prompt" placeholder="描述你想生成的图像..."
-                multiline style="width: 100%; height: 80px;"></sp-textarea>
+            <div class="textarea-container">
+                <div class="textarea-wrapper">
+                    <sp-textarea id="gen-prompt" data-i18n-placeholder="placeholder_prompt" placeholder="描述你想生成的图像..."
+                        multiline style="width: 100%; height: 80px;"></sp-textarea>
+                </div>
+                <div class="resize-handler" data-target="gen-prompt"></div>
+            </div>
 
             <!-- 数量滑块 -->
             <div class="param-row" id="gen-quantity-row" style="margin-top: 12px;">
@@ -358,10 +373,15 @@ module.exports = `
                 <div class="param-row modelscope-only" id="gen-negative-prompt-row"
                     style="margin-top: 12px; display: none; flex-direction: column;">
                     <sp-label data-i18n="label_negative_prompt" style="margin-bottom: 4px;">负面提示词</sp-label>
-                    <sp-textarea id="gen-negative-prompt" style="width: 100%; height: 50px;">lowres, bad anatomy,
-                        bad hands, text, error, missing fingers, extra digit, fewer digits, cropped, worst quality,
-                        low quality, normal quality, jpeg artifacts, signature, watermark, username,
-                        blurry</sp-textarea>
+                    <div class="textarea-container">
+                        <div class="textarea-wrapper">
+                            <sp-textarea id="gen-negative-prompt" style="width: 100%; height: 50px;">lowres, bad anatomy,
+                                bad hands, text, error, missing fingers, extra digit, fewer digits, cropped, worst quality,
+                                low quality, normal quality, jpeg artifacts, signature, watermark, username,
+                                blurry</sp-textarea>
+                        </div>
+                        <div class="resize-handler" data-target="gen-negative-prompt"></div>
+                    </div>
                 </div>
 
                 <div class="param-row modelscope-only" id="gen-steps-row"

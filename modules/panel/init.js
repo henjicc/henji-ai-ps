@@ -237,6 +237,9 @@ function initPanel(node) {
         });
     }
 
+    // 初始化可拖拽调整大小的文本框
+    setupResizableTextareas(rootNode);
+
     // 模型选择
     refreshModelDropdown(rootNode);
 
@@ -558,6 +561,61 @@ function updateGrsaiResolutionUI(root, modelName, prefix = '') {
  */
 function getCurrentModelId() {
     return currentModelId;
+}
+
+/**
+ * 初始化可拖拽调整大小的文本框
+ * @param {HTMLElement} root - DOM 根节点
+ */
+function setupResizableTextareas(root) {
+    const resizeHandlers = root.querySelectorAll(".resize-handler[data-target]");
+
+    resizeHandlers.forEach(handler => {
+        const targetId = handler.dataset.target;
+        const textarea = root.querySelector(`#${targetId}`);
+
+        if (!textarea) {
+            console.error(`[Resizable Textarea] Cannot find textarea with id: ${targetId}`);
+            return;
+        }
+
+        const MIN_HEIGHT = 50; // 最小高度 50px
+        let isResizing = false;
+        let startY = 0;
+        let startHeight = 0;
+
+        // 开始拖拽
+        handler.addEventListener("mousedown", (e) => {
+            isResizing = true;
+            startY = e.clientY;
+            startHeight = textarea.offsetHeight;
+            handler.classList.add("resizing");
+            e.preventDefault(); // 阻止默认行为，避免文本选择
+        });
+
+        // 拖拽中 - 使用 document 监听以支持拖出范围
+        document.addEventListener("mousemove", (e) => {
+            if (!isResizing) return;
+
+            const deltaY = e.clientY - startY;
+            const newHeight = startHeight + deltaY;
+
+            // 限制最小高度
+            if (newHeight >= MIN_HEIGHT) {
+                textarea.style.height = newHeight + "px";
+            }
+        });
+
+        // 结束拖拽
+        document.addEventListener("mouseup", () => {
+            if (isResizing) {
+                isResizing = false;
+                handler.classList.remove("resizing");
+            }
+        });
+
+        console.log(`[Resizable Textarea] Initialized for: ${targetId}`);
+    });
 }
 
 module.exports = {
