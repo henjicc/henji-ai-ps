@@ -1,5 +1,9 @@
 // modules/models/ppio/seedream_4_0.js
 const { PpioApi } = require("../../api/ppio.js");
+const { clampToMaxPixels } = require("../../panel/size_utils.js");
+
+// 最大像素限制：16777216 (4096x4096)
+const MAX_PIXELS = 16777216;
 
 module.exports = {
     id: "seedream-4.0",
@@ -35,10 +39,13 @@ module.exports = {
             finalPrompt = quantityPrefix + prompt;
         }
 
+        // 确保尺寸不超过最大像素限制
+        const clamped = clampToMaxPixels(width, height, MAX_PIXELS);
+
         // Base payload
         const payload = {
             prompt: finalPrompt,
-            size: `${width}x${height}`,
+            size: `${clamped.width}x${clamped.height}`,
             watermark: watermark ?? true
         };
 

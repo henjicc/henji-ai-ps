@@ -12,9 +12,10 @@ class GrsaiApi {
      * 发送绘画请求（使用轮询模式）
      * @param {Object} payload - 请求载荷
      * @param {string} apiKey - API Key
+     * @param {Function} [isCancelled] - 可选的取消检查回调，返回 true 表示已取消
      * @returns {Promise<string[]>} - 结果图片 URL 数组
      */
-    static async sendRequest(payload, apiKey) {
+    static async sendRequest(payload, apiKey, isCancelled) {
         if (!apiKey) {
             throw new Error("API Key is missing for Grsai provider");
         }
@@ -56,20 +57,33 @@ class GrsaiApi {
         console.log(`[Grsai] Task submitted, id: ${taskId}`);
 
         // 2. 轮询获取结果
-        return await this.pollTaskResult(taskId, apiKey);
+        return await this.pollTaskResult(taskId, apiKey, isCancelled);
     }
 
     /**
      * 轮询任务结果
      * @param {string} taskId - 任务 ID
      * @param {string} apiKey - API Key
+     * @param {Function} [isCancelled] - 可选的取消检查回调，返回 true 表示已取消
      * @returns {Promise<string[]>} - 结果图片 URL 数组
      */
-    static async pollTaskResult(taskId, apiKey) {
+    static async pollTaskResult(taskId, apiKey, isCancelled) {
         console.log(`[Grsai] Polling task: ${taskId}`);
 
         for (let attempt = 0; attempt < MAX_POLL_ATTEMPTS; attempt++) {
+            // 检查是否已取消
+            if (isCancelled && isCancelled()) {
+                console.log(`[Grsai] Task cancelled, stopping poll`);
+                throw new Error('Task cancelled by user');
+            }
+
             await this.sleep(POLL_INTERVAL);
+
+            // 再次检查是否已取消（等待后可能已取消）
+            if (isCancelled && isCancelled()) {
+                console.log(`[Grsai] Task cancelled after sleep, stopping poll`);
+                throw new Error('Task cancelled by user');
+            }
 
             const response = await fetch(`${API_BASE_URL}/v1/draw/result`, {
                 method: 'POST',
@@ -138,9 +152,10 @@ class GrsaiApi {
      * 发送 Completions 请求（GPT Image 1.5 等模型使用）
      * @param {Object} payload - 请求载荷
      * @param {string} apiKey - API Key
+     * @param {Function} [isCancelled] - 可选的取消检查回调，返回 true 表示已取消
      * @returns {Promise<string[]>} - 结果图片 URL 数组
      */
-    static async sendCompletionsRequest(payload, apiKey) {
+    static async sendCompletionsRequest(payload, apiKey, isCancelled) {
         if (!apiKey) {
             throw new Error("API Key is missing for Grsai provider");
         }
@@ -182,7 +197,7 @@ class GrsaiApi {
         console.log(`[Grsai] Completions task submitted, id: ${taskId}`);
 
         // 2. 轮询获取结果
-        return await this.pollTaskResult(taskId, apiKey);
+        return await this.pollTaskResult(taskId, apiKey, isCancelled);
     }
 
     /**

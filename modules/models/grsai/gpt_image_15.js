@@ -131,9 +131,10 @@ module.exports = {
      * 执行生成请求
      * @param {Object} payload - createPayload 构建的请求体
      * @param {string} apiKey - Grsai API Key
+     * @param {Function} [isCancelled] - 可选的取消检查回调
      * @returns {Promise<Array<string>>} - 图片 URL 数组
      */
-    generate: async (payload, apiKey) => {
-        return await GrsaiApi.sendCompletionsRequest(payload, apiKey);
+    generate: async (payload, apiKey, isCancelled) => {
+        return await GrsaiApi.sendCompletionsRequest(payload, apiKey, isCancelled);
     }
 };

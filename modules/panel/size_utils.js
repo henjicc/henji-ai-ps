@@ -108,9 +108,32 @@ function calculateAutoSizeDimensions(width, height, mode) {
     return { width, height };
 }
 
+/**
+ * 确保尺寸不超过最大像素限制（保持比例缩小）
+ * @param {number} width 宽度
+ * @param {number} height 高度
+ * @param {number} maxPixels 最大像素数（默认 16777216）
+ * @returns {{ width: number, height: number }}
+ */
+function clampToMaxPixels(width, height, maxPixels = 16777216) {
+    const currentPixels = width * height;
+    if (currentPixels <= maxPixels) {
+        return { width, height };
+    }
+
+    // 按比例缩小到最大像素限制
+    const scale = Math.sqrt(maxPixels / currentPixels);
+    const newWidth = Math.floor(width * scale);
+    const newHeight = Math.floor(height * scale);
+
+    console.log(`[SizeUtils] Clamped from ${width}x${height} (${currentPixels}px) to ${newWidth}x${newHeight} (${newWidth * newHeight}px)`);
+    return { width: newWidth, height: newHeight };
+}
+
 module.exports = {
     parseRatio,
     findClosestRatio,
     expandToRatio,
-    calculateAutoSizeDimensions
+    calculateAutoSizeDimensions,
+    clampToMaxPixels
 };

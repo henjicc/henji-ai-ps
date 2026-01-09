@@ -316,8 +316,11 @@ async function generate(root, currentModelId, getRefImages) {
 
         // 按钮已在前面设置为"取消生成"状态，不再覆盖
 
-        // Execute Request
-        const resultUrls = await model.generate(payload, apiKey);
+        // 创建取消检查函数，用于支持轮询模式的模型（如 Grsai）在用户取消时立即停止
+        const isCancelled = () => TaskState.getTaskId() !== taskId;
+
+        // Execute Request（传入取消检查回调）
+        const resultUrls = await model.generate(payload, apiKey, isCancelled);
 
         // 检查任务是否仍有效（可能在 API 调用期间被取消）
         if (TaskState.getTaskId() !== taskId) {
