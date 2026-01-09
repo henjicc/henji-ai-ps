@@ -3,7 +3,7 @@
 
 const app = require("photoshop").app;
 const { ModelManager } = require("../model_manager.js");
-const { getApiKey, isAdjustRatioEnabled } = require("../storage.js");
+const { getApiKey, isAdjustRatioEnabled, getRatioPresets } = require("../storage.js");
 const { getSelectionBounds, setSelection, selectAll } = require("../photoshop/selection.js");
 const { placeImageToSelection, replaceLayerContent, layerExists } = require("../photoshop/layer.js");
 const { adaptSizeForApi } = require("../utils.js");
@@ -219,6 +219,9 @@ function initGenerateTab(root) {
 
     // 初始化 UI
     updateGenUIForModel(root, genModelId);
+
+    // 初始化比例选择器
+    initRatioSelector(root);
 }
 
 /**
@@ -415,6 +418,9 @@ function updateGenUIForModel(root, modelId) {
     if (grsaiGptVersionRow) {
         grsaiGptVersionRow.style.display = caps.grsai_gpt_version ? "flex" : "none";
     }
+
+    // 刷新比例按钮列表
+    refreshRatioButtons(root, modelId);
 }
 
 /**
@@ -764,6 +770,145 @@ function updateGrsaiResolutionUIForGenTab(root, modelName) {
     }
 
     console.log(`[GenTab] Model ${modelName}: supported=${supported.join(',')}, default=${defaultRes}`);
+}
+
+/**
+ * 初始化比例选择器
+ * @param {HTMLElement} root - DOM 根节点
+ */
+function initRatioSelector(root) {
+    const container = root.querySelector("#gen-ratio-buttons");
+    const followBtn = root.querySelector("#gen-ratio-follow");
+
+    if (!container || !followBtn) {
+        console.error("[GenTab] Ratio selector elements not found");
+        return;
+    }
+
+    // 绑定「跟随选区」按钮事件
+    followBtn.addEventListener("click", () => {
+        // 清除所有选中状态
+        container.querySelectorAll(".ratio-btn").forEach(btn => btn.classList.remove("selected"));
+        followBtn.classList.add("selected");
+        console.log("[GenTab] Ratio mode: Follow Selection");
+    });
+
+    // 初始加载比例按钮
+    refreshRatioButtons(root, genModelId);
+}
+
+/**
+ * 刷新比例按钮列表
+ * @param {HTMLElement} root - DOM 根节点
+ * @param {string} modelId - 当前模型 ID
+ */
+function refreshRatioButtons(root, modelId) {
+    const container = root.querySelector("#gen-ratio-buttons");
+    const followBtn = root.querySelector("#gen-ratio-follow");
+
+    if (!container) return;
+
+    // 移除旧的动态生成的按钮（保留「跟随选区」按钮）
+    container.querySelectorAll(".ratio-btn:not(#gen-ratio-follow)").forEach(btn => btn.remove());
+
+    // 获取比例列表
+    const model = ModelManager.getModel(modelId);
+    let ratios = [];
+
+    if (model && model.supportedRatios && model.supportedRatios.length > 0) {
+        // 使用模型的比例限制
+        ratios = model.supportedRatios;
+        console.log(`[GenTab] Using model ratios for ${modelId}:`, ratios);
+    } else {
+        // 使用全局预设
+        ratios = getRatioPresets();
+        console.log("[GenTab] Using global ratio presets:", ratios);
+    }
+
+    // 创建比例按钮
+    ratios.forEach(ratioStr => {
+        const btn = document.createElement("sp-action-button");
+        btn.size = "s";
+        btn.className = "ratio-btn";
+        btn.textContent = ratioStr;
+        btn.dataset.ratio = ratioStr;
+
+        btn.addEventListener("click", async () => {
+            // 清除所有选中状态
+            container.querySelectorAll(".ratio-btn").forEach(b => b.classList.remove("selected"));
+            btn.classList.add("selected");
+
+            // 创建对应比例的选区
+            await createRatioSelection(ratioStr);
+        });
+
+        container.appendChild(btn);
+    });
+
+    // 确保「跟随选区」处于选中状态
+    if (followBtn) {
+        container.querySelectorAll(".ratio-btn").forEach(btn => btn.classList.remove("selected"));
+        followBtn.classList.add("selected");
+    }
+}
+
+/**
+ * 创建指定比例的居中选区
+ * @param {string} ratioStr - 比例字符串，如 "16:9"
+ */
+async function createRatioSelection(ratioStr) {
+    const doc = app.activeDocument;
+    if (!doc) {
+        console.warn("[GenTab] No active document for ratio selection");
+        return;
+    }
+
+    // 解析比例
+    const parts = ratioStr.split(":");
+    if (parts.length !== 2) {
+        console.error(`[GenTab] Invalid ratio format: ${ratioStr}`);
+        return;
+    }
+
+    const ratioW = parseInt(parts[0], 10);
+    const ratioH = parseInt(parts[1], 10);
+    if (isNaN(ratioW) || isNaN(ratioH) || ratioW <= 0 || ratioH <= 0) {
+        console.error(`[GenTab] Invalid ratio values: ${ratioStr}`);
+        return;
+    }
+
+    const docWidth = doc.width;
+    const docHeight = doc.height;
+    const targetRatio = ratioW / ratioH;
+    const docRatio = docWidth / docHeight;
+
+    let selWidth, selHeight;
+
+    // 计算选区尺寸（使选区尽可能填满文档）
+    if (targetRatio > docRatio) {
+        // 目标比例更宽，以宽度为基准
+        selWidth = docWidth;
+        selHeight = docWidth / targetRatio;
+    } else {
+        // 目标比例更高或相等，以高度为基准
+        selHeight = docHeight;
+        selWidth = docHeight * targetRatio;
+    }
+
+    // 居中选区
+    const left = Math.round((docWidth - selWidth) / 2);
+    const top = Math.round((docHeight - selHeight) / 2);
+    const right = Math.round(left + selWidth);
+    const bottom = Math.round(top + selHeight);
+
+    console.log(`[GenTab] Creating ${ratioStr} selection: ${left}, ${top}, ${right}, ${bottom}`);
+
+    try {
+        await setSelection(top, left, bottom, right);
+        console.log(`[GenTab] Selection created for ${ratioStr}`);
+    } catch (e) {
+        console.error(`[GenTab] Failed to create selection: ${e.message}`);
+    }
 }
 
 module.exports = {

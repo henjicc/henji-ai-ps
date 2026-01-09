@@ -664,3 +664,22 @@ sp-action-button,
     border-color: #cfcfcf;
     cursor: ns-resize;
 }
+
+/* 比例按钮组样式 */
+.ratio-buttons {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.ratio-btn {
+    min-width: 50px;
+    height: 28px;
+    font-size: 11px;
+}
+
+.ratio-btn.selected {
+    background-color: #2680eb !important;
+    border-color: #2680eb !important;
+    color: #ffffff !important;
+}

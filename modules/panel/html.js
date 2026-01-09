@@ -260,6 +260,15 @@ module.exports = `
             </div>
         </section>
 
+        <!-- 比例选择 -->
+        <section class="section" id="gen-ratio-section">
+            <sp-label data-i18n="label_ratio">比例</sp-label>
+            <div class="ratio-buttons" id="gen-ratio-buttons">
+                <sp-action-button id="gen-ratio-follow" size="s" class="ratio-btn selected" data-i18n="btn_follow_selection">跟随选区</sp-action-button>
+                <!-- 其他比例按钮由 JS 动态生成 -->
+            </div>
+        </section>
+
         <!-- 提示词 -->
         <section class="section">
             <sp-label data-i18n="label_prompt">提示词</sp-label>
