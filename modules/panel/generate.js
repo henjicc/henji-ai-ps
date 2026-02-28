@@ -166,7 +166,11 @@ async function generate(root, currentModelId, getRefImages) {
 
         if (adjustRatioEnabled) {
             // 使用模型定义的比例列表，或用户配置的通用列表
-            const ratioList = model.supportedRatios || null;
+            const ratioList = (model.capabilities?.useModelRatios === true
+                && Array.isArray(model.supportedRatios)
+                && model.supportedRatios.length > 0)
+                ? model.supportedRatios
+                : null;
             const closest = findClosestRatio(width, height, ratioList);
             if (closest) {
                 console.log(`[Generate] Auto Adjust Ratio to ${closest.ratioStr}${forceRatio ? ' (forced by model)' : ''}`);

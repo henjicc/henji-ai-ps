@@ -69,6 +69,11 @@ class PpioApi {
             return data.images;
         }
 
+        // Check for direct "image_urls" array (e.g. Gemini 3.1 Flash)
+        if (data.image_urls) {
+            return Array.isArray(data.image_urls) ? data.image_urls : [data.image_urls];
+        }
+
         throw new Error("Unknown response format from PPIO");
     }
 

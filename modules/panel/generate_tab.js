@@ -3,7 +3,7 @@
 
 const app = require("photoshop").app;
 const { ModelManager } = require("../model_manager.js");
-const { getApiKey, isAdjustRatioEnabled, getRatioPresets } = require("../storage.js");
+const { getApiKey, getRatioPresets } = require("../storage.js");
 const { getSelectionBounds, setSelection, selectAll } = require("../photoshop/selection.js");
 const { placeImageToSelection, replaceLayerContent, layerExists } = require("../photoshop/layer.js");
 const { adaptSizeForApi } = require("../utils.js");
@@ -478,12 +478,18 @@ async function generateFromTab(root) {
         width = Math.round(width / 8) * 8;
         height = Math.round(height / 8) * 8;
 
-        // 2. 比例调整
-        const adjustRatioEnabled = isAdjustRatioEnabled();
-        if (adjustRatioEnabled) {
-            const closest = findClosestRatio(width, height);
+        // 2. 「跟随选区」时自动规范到比例（优先模型比例，其次通用预设）
+        const followBtn = root.querySelector("#gen-ratio-follow");
+        const isFollowSelection = followBtn?.classList.contains("selected");
+
+        if (isFollowSelection) {
+            const ratioList = (Array.isArray(model.supportedRatios) && model.supportedRatios.length > 0)
+                ? model.supportedRatios
+                : getRatioPresets();
+            const closest = findClosestRatio(width, height, ratioList);
+
             if (closest) {
-                console.log(`[GenTab] Auto Adjust Ratio to ${closest.ratioStr}`);
+                console.log(`[GenTab] Auto Adjust Ratio (follow selection) to ${closest.ratioStr}`);
                 const expanded = expandToRatio(width, height, closest.ratio);
 
                 const centerX = bounds.left + bounds.width / 2;

@@ -104,7 +104,7 @@ function setHiddenModels(ids) {
 
 // 默认模型管理
 function getDefaultEditModel() {
-    return localStorage.getItem("default_edit_model") || null;
+    return localStorage.getItem("default_edit_model") || "ppio-nano-banana-2";
 }
 
 function setDefaultEditModel(id) {
@@ -116,7 +116,7 @@ function setDefaultEditModel(id) {
 }
 
 function getDefaultGenModel() {
-    return localStorage.getItem("default_gen_model") || null;
+    return localStorage.getItem("default_gen_model") || "ppio-nano-banana-2";
 }
 
 function setDefaultGenModel(id) {

@@ -1,4 +1,6 @@
 // modules/models/index.js
+const ppioNanoBanana2 = require("./ppio/nano_banana_2.js");
+const seedream50Lite = require("./ppio/seedream_5_0_lite.js");
 const seedream45 = require("./ppio/seedream_4_5.js");
 const seedream40 = require("./ppio/seedream_4_0.js");
 const ppioZImageTurbo = require("./ppio/z_image_turbo.js");
@@ -14,8 +16,10 @@ const grsaiNanoBananaPro = require("./grsai/nano_banana_pro.js");
 const grsaiGptImage15 = require("./grsai/gpt_image_15.js");
 
 const MODELS = [
-    seedream40,
+    ppioNanoBanana2,
+    seedream50Lite,
     seedream45,
+    seedream40,
     ppioZImageTurbo,
     zImageTurbo,
     qwenImage2512,
