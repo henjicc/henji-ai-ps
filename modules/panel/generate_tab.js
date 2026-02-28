@@ -451,7 +451,10 @@ async function generateFromTab(root) {
     }
 
     // 2. 开始任务
-    const taskId = TaskState.startTask();
+    const taskId = TaskState.startTask({
+        estimatedSeconds: model.estimatedSeconds
+    });
+    let isSuccess = false;
 
     try {
         console.log(`[GenTab] Started with model: ${model.id} (${model.provider}), taskId: ${taskId}`);
@@ -646,6 +649,7 @@ async function generateFromTab(root) {
         }
 
         renderGenResults(root, resultUrls, bounds, prompt, firstLayerId);
+        isSuccess = true;
 
     } catch (e) {
         // 如果是因为取消导致的，不显示错误
@@ -656,7 +660,11 @@ async function generateFromTab(root) {
         console.error("[GenTab] Generate error:", e);
         await app.showAlert(t("error_generate_failed") + `: ${e.message}`);
     } finally {
-        TaskState.endTask(taskId);
+        if (isSuccess) {
+            TaskState.finishTask(taskId);
+        } else {
+            TaskState.endTask(taskId);
+        }
     }
 }
 

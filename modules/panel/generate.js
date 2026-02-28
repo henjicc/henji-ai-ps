@@ -128,7 +128,10 @@ async function generate(root, currentModelId, getRefImages) {
     }
 
     // 开始新的生成任务（会同步更新所有 Tab 的按钮）
-    const taskId = TaskState.startTask();
+    const taskId = TaskState.startTask({
+        estimatedSeconds: model.estimatedSeconds
+    });
+    let isSuccess = false;
 
     try {
         console.log(`[Generate] Started with model: ${model.id} (${model.provider}), taskId: ${taskId}`);
@@ -345,6 +348,7 @@ async function generate(root, currentModelId, getRefImages) {
         }
 
         renderResults(root, resultUrls, bounds, prompt, firstLayerId);
+        isSuccess = true;
 
     } catch (e) {
         // 如果是因为取消导致的，不显示错误
@@ -356,7 +360,11 @@ async function generate(root, currentModelId, getRefImages) {
         await app.showAlert(t("error_generate_failed") + `: ${e.message}`);
     } finally {
         // 结束任务，这会自动更新 UI
-        TaskState.endTask(taskId);
+        if (isSuccess) {
+            TaskState.finishTask(taskId);
+        } else {
+            TaskState.endTask(taskId);
+        }
     }
 }
 
