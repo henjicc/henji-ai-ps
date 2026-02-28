@@ -108,6 +108,10 @@ function initGenerateTab(root) {
     const genBtnAddRef = root.querySelector("#gen-btn-add-ref");
     if (genBtnAddRef) {
         genBtnAddRef.addEventListener("click", () => genRefManager.add());
+        genBtnAddRef.addEventListener("contextmenu", (e) => {
+            e.preventDefault();
+            genRefManager.addFromActiveLayers();
+        });
     }
 
     // 生成按钮

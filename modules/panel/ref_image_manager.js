@@ -4,7 +4,9 @@
 const app = require("photoshop").app;
 const fs = require("uxp").storage.localFileSystem;
 const { ModelManager } = require("../model_manager.js");
+const { t } = require("../localization.js");
 const { arrayBufferToBase64 } = require("./utils.js");
+const { getActiveLayersInStackOrder, quickExportLayersToPngBase64 } = require("../photoshop/layer_export.js");
 
 /**
  * MIME 类型映射
@@ -43,12 +45,16 @@ function createRefImageManager(config) {
     /**
      * 添加参考图
      */
-    async function add() {
+    function getMaxRefImages() {
         const model = ModelManager.getModel(modelIdGetter());
         const prop = config.maxReferenceImagesProperty;
-        const maxRefImages = (prop && model?.capabilities?.[prop])
+        return (prop && model?.capabilities?.[prop])
             ? model.capabilities[prop]
             : (model?.capabilities?.maxRefImages || 8);
+    }
+
+    async function add() {
+        const maxRefImages = getMaxRefImages();
 
         if (images.length >= maxRefImages) {
             await app.showAlert(`最多只能上传 ${maxRefImages} 张参考图`);
@@ -83,6 +89,69 @@ function createRefImageManager(config) {
             } catch (e) {
                 console.error(`[RefImage] 读取文件失败: ${file.name}`, e);
             }
+        }
+
+        render();
+    }
+
+    /**
+     * 从当前选中图层导入参考图 (Quick Export PNG)
+     */
+    async function addFromActiveLayers() {
+        const maxRefImages = getMaxRefImages();
+
+        if (images.length >= maxRefImages) {
+            await app.showAlert(`最多只能上传 ${maxRefImages} 张参考图`);
+            return;
+        }
+
+        if (!app.activeDocument) {
+            await app.showAlert(t("error_no_doc"));
+            return;
+        }
+
+        const remainingSlots = maxRefImages - images.length;
+        let layerInfos = await getActiveLayersInStackOrder();
+        console.log(`[RefImage] Active layers count: ${layerInfos.length}`);
+        console.log(`[RefImage] Active layers order:`, layerInfos.map(l => `${l.itemIndex}:${l.name || l.id}`));
+
+        if (!layerInfos || layerInfos.length === 0) {
+            await app.showAlert(t("error_no_layers_selected"));
+            return;
+        }
+
+        if (layerInfos.length > 1) {
+            console.log(`[RefImage] 选中了 ${layerInfos.length} 个图层，已简化为仅使用第一个图层`);
+            layerInfos = layerInfos.slice(0, 1);
+        }
+
+        if (layerInfos.length > remainingSlots) {
+            console.log(`[RefImage] 选中了 ${layerInfos.length} 个图层，但只能再添加 ${remainingSlots} 张参考图，已截断`);
+            layerInfos = layerInfos.slice(0, remainingSlots);
+        }
+
+        let exported = [];
+        try {
+            console.log("[RefImage] Quick exporting layer ids:", layerInfos.map(l => l.id));
+            exported = await quickExportLayersToPngBase64(layerInfos.map(l => l.id));
+            console.log(`[RefImage] Exported base64 count: ${exported.filter(Boolean).length}/${exported.length}`);
+        } catch (e) {
+            console.error("[RefImage] 图层快速导出失败:", e);
+        }
+
+        let added = 0;
+        for (const base64 of exported) {
+            if (!base64) continue;
+            images.push({
+                id: Date.now().toString() + Math.random().toString(36).substr(2, 9),
+                base64
+            });
+            added++;
+        }
+
+        if (added === 0) {
+            await app.showAlert(t("error_export_layer_failed"));
+            return;
         }
 
         render();
@@ -213,6 +282,7 @@ function createRefImageManager(config) {
 
     return {
         add,
+        addFromActiveLayers,
         remove,
         render,
         getImages,

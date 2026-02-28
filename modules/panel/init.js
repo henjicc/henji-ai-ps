@@ -133,7 +133,14 @@ function initPanel(node) {
     }
 
     // 4. Edit Tab 事件绑定
-    rootNode.querySelector("#btn-add-ref")?.addEventListener("click", () => editRefManager.add());
+    const addRefBtn = rootNode.querySelector("#btn-add-ref");
+    if (addRefBtn) {
+        addRefBtn.addEventListener("click", () => editRefManager.add());
+        addRefBtn.addEventListener("contextmenu", (e) => {
+            e.preventDefault();
+            editRefManager.addFromActiveLayers();
+        });
+    }
 
     rootNode.querySelector("#btn-generate")?.addEventListener("click", () => {
         generate(rootNode, currentModelId, () => editRefManager.getImages());

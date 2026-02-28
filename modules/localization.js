@@ -79,9 +79,11 @@ const translations = {
         error_no_api_key: "请先在设置中配置 API Key",
         error_no_images: "API 未返回任何图片",
         error_no_selection: "当前无有效选区",
+        error_no_layers_selected: "未选中任何图层",
         error_generate_failed: "生成失败",
         error_place_failed: "上图失败",
         error_save_failed: "保存设置失败",
+        error_export_layer_failed: "图层导出失败",
 
         // Model Manager Panel
         title_model_manager: "模型管理",
@@ -190,9 +192,11 @@ const translations = {
         error_no_api_key: "Please configure API Key in settings",
         error_no_images: "API returned no images",
         error_no_selection: "No active selection",
+        error_no_layers_selected: "No layers selected",
         error_generate_failed: "Generation failed",
         error_place_failed: "Failed to place image",
         error_save_failed: "Failed to save settings",
+        error_export_layer_failed: "Layer export failed",
 
         // Model Manager Panel
         title_model_manager: "Model Manager",
