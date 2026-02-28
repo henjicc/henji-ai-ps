@@ -9,6 +9,7 @@ const kieSeedream40 = require("./kie/seedream_4_0.js");
 const kieSeedream45 = require("./kie/seedream_4_5.js");
 const kieGptImage15 = require("./kie/gpt_image_1_5.js");
 const kieZImageTurbo = require("./kie/z_image_turbo.js");
+const grsaiNanoBanana2 = require("./grsai/nano_banana_2.js");
 const grsaiNanoBananaPro = require("./grsai/nano_banana_pro.js");
 const grsaiGptImage15 = require("./grsai/gpt_image_15.js");
 
@@ -23,6 +24,7 @@ const MODELS = [
     kieSeedream45,
     kieGptImage15,
     kieZImageTurbo,
+    grsaiNanoBanana2,
     grsaiNanoBananaPro,
     grsaiGptImage15
 ];

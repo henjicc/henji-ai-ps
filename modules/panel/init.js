@@ -488,7 +488,15 @@ function updateUIForModel(root, modelId) {
         // 初始根据默认 model 更新分辨率按钮
         if (caps.grsai_resolution) {
             const grsaiModelSelector = root.querySelector("#grsai-model-selector");
-            const currentGrsaiModel = grsaiModelSelector?.value || 'nano-banana-pro';
+            let currentGrsaiModel = 'nano-banana-pro';
+
+            if (caps.grsai_model_selector) {
+                currentGrsaiModel = grsaiModelSelector?.value || defaults.grsaiModel || 'nano-banana-pro';
+            } else {
+                currentGrsaiModel = defaults.grsaiModel || 'nano-banana-pro';
+                if (grsaiModelSelector) grsaiModelSelector.value = currentGrsaiModel;
+            }
+
             updateGrsaiResolutionUI(root, currentGrsaiModel);
         } else {
             grsaiResolutionRow.style.display = "none";
@@ -508,6 +516,7 @@ function updateUIForModel(root, modelId) {
 const GRSAI_MODEL_VARIANTS = {
     'nano-banana-fast': { resolutions: null },
     'nano-banana': { resolutions: null },
+    'nano-banana-2': { resolutions: ['1K', '2K', '4K'], default: '2K' },
     'nano-banana-pro': { resolutions: ['1K', '2K', '4K'], default: '2K' },
     'nano-banana-pro-vt': { resolutions: ['1K', '2K', '4K'], default: '2K' },
     'nano-banana-pro-cl': { resolutions: ['1K', '2K', '4K'], default: '2K' },

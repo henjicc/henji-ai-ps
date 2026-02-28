@@ -294,6 +294,7 @@ function updateGenUIForModel(root, modelId) {
 
     const caps = model.capabilities || {};
     const limits = model.paramLimits || {};
+    const defaults = model.defaultParams || {};
 
     // 自动尺寸
     const autoSizeContainer = root.querySelector("#gen-btn-size-2k")?.parentElement?.parentElement;
@@ -406,7 +407,15 @@ function updateGenUIForModel(root, modelId) {
     if (grsaiResolutionRow) {
         if (caps.grsai_resolution) {
             const grsaiModelSelector = root.querySelector("#gen-grsai-model-selector");
-            const currentGrsaiModel = grsaiModelSelector?.value || 'nano-banana-pro';
+            let currentGrsaiModel = 'nano-banana-pro';
+
+            if (caps.grsai_model_selector) {
+                currentGrsaiModel = grsaiModelSelector?.value || defaults.grsaiModel || 'nano-banana-pro';
+            } else {
+                currentGrsaiModel = defaults.grsaiModel || 'nano-banana-pro';
+                if (grsaiModelSelector) grsaiModelSelector.value = currentGrsaiModel;
+            }
+
             updateGrsaiResolutionUIForGenTab(root, currentGrsaiModel);
         } else {
             grsaiResolutionRow.style.display = "none";
@@ -724,6 +733,7 @@ async function handleGenCancelClick(root) {
 const GRSAI_MODEL_VARIANTS = {
     'nano-banana-fast': { resolutions: null },
     'nano-banana': { resolutions: null },
+    'nano-banana-2': { resolutions: ['1K', '2K', '4K'], default: '2K' },
     'nano-banana-pro': { resolutions: ['1K', '2K', '4K'], default: '2K' },
     'nano-banana-pro-vt': { resolutions: ['1K', '2K', '4K'], default: '2K' },
     'nano-banana-pro-cl': { resolutions: ['1K', '2K', '4K'], default: '2K' },
