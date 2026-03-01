@@ -288,15 +288,18 @@ async function generate(root, currentModelId, getRefImages) {
             modelSpecificOptions.maxSize = Number(root.querySelector("#max-size-value")?.value || 2048);
         }
         if (model.capabilities.resolution) {
-            // 现在只保留 2K 和 4K 按钮
+            const is1K = root.querySelector("#btn-res-1k")?.classList.contains("selected");
             const is4K = root.querySelector("#btn-res-4k")?.classList.contains("selected");
-            // 默认 2K，如果选中 4K 则为 4K
-            modelSpecificOptions.resolution = is4K ? '4K' : '2K';
+            modelSpecificOptions.resolution = is1K ? '1K' : (is4K ? '4K' : '2K');
         }
         if (model.capabilities.quality) {
             // 复用 resolution 控件 (2K=basic, 4K=high)
             const isHigh = root.querySelector("#btn-res-4k")?.classList.contains("selected");
             modelSpecificOptions.quality = isHigh ? 'high' : 'basic';
+        }
+        if (model.capabilities.google_search) {
+            const googleSearchEnabled = root.querySelector("#btn-google-search-toggle")?.classList.contains("selected");
+            modelSpecificOptions.googleSearch = Boolean(googleSearchEnabled);
         }
 
         // Grsai 特有参数

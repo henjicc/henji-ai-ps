@@ -25,6 +25,7 @@ const translations = {
         label_ratio: "比例",
         btn_follow_selection: "跟随选区",
         option_disabled: "禁用",
+        option_enabled: "启用",
         option_standard: "标准",
         btn_generate: "生成图像",
         btn_generating: "生成中...",
@@ -66,6 +67,7 @@ const translations = {
         label_kie: "KIE",
         label_grsai: "Grsai",
         label_grsai_version: "版本",
+        label_google_search: "Google 搜索",
 
         // Generate Tab (placeholder)
         msg_generate_wip: "🚧 文生图功能开发中...",
@@ -138,6 +140,7 @@ const translations = {
         label_ratio: "Ratio",
         btn_follow_selection: "Follow Selection",
         option_disabled: "Disabled",
+        option_enabled: "Enabled",
         option_standard: "Standard",
         btn_generate: "Generate",
         btn_generating: "Generating...",
@@ -179,6 +182,7 @@ const translations = {
         label_kie: "KIE",
         label_grsai: "Grsai",
         label_grsai_version: "Version",
+        label_google_search: "Google Search",
 
         // Generate Tab (placeholder)
         msg_generate_wip: "🚧 Text-to-image coming soon...",

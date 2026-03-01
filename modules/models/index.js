@@ -6,6 +6,7 @@ const seedream40 = require("./ppio/seedream_4_0.js");
 const ppioZImageTurbo = require("./ppio/z_image_turbo.js");
 const zImageTurbo = require("./modelscope/z_image_turbo.js");
 const qwenImage2512 = require("./modelscope/qwen_image_2512.js");
+const kieNanoBanana2 = require("./kie/nano_banana_2.js");
 const nanoBananaPro = require("./kie/nano_banana_pro.js");
 const kieSeedream40 = require("./kie/seedream_4_0.js");
 const kieSeedream45 = require("./kie/seedream_4_5.js");
@@ -23,6 +24,7 @@ const MODELS = [
     ppioZImageTurbo,
     zImageTurbo,
     qwenImage2512,
+    kieNanoBanana2,
     nanoBananaPro,
     kieSeedream40,
     kieSeedream45,
@@ -34,4 +36,3 @@ const MODELS = [
 ];
 
 module.exports = { MODELS };
-

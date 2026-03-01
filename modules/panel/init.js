@@ -205,8 +205,21 @@ function initPanel(node) {
     if (btnRes2K) {
         btnRes2K.addEventListener("click", () => toggleResolution(btnRes2K));
     }
+    if (btnRes1K) {
+        btnRes1K.addEventListener("click", () => toggleResolution(btnRes1K));
+    }
     if (btnRes4K) {
         btnRes4K.addEventListener("click", () => toggleResolution(btnRes4K));
+    }
+
+    // Google 搜索开关按钮
+    const googleSearchToggleBtn = rootNode.querySelector("#btn-google-search-toggle");
+    if (googleSearchToggleBtn) {
+        googleSearchToggleBtn.addEventListener("click", () => {
+            const enabled = !googleSearchToggleBtn.classList.contains("selected");
+            googleSearchToggleBtn.classList.toggle("selected", enabled);
+            googleSearchToggleBtn.textContent = enabled ? t("option_enabled") : t("option_disabled");
+        });
     }
 
     // Grsai Model 选择器和分辨率按钮
@@ -417,6 +430,18 @@ function updateUIForModel(root, modelId) {
         optimizePromptRow.style.display = caps.optimize_prompt ? "flex" : "none";
     }
 
+    // Google 搜索
+    const googleSearchRow = root.querySelector("#google-search-row");
+    const googleSearchToggleBtnInUpdate = root.querySelector("#btn-google-search-toggle");
+    if (googleSearchRow) {
+        googleSearchRow.style.display = caps.google_search ? "flex" : "none";
+        if (googleSearchToggleBtnInUpdate) {
+            const enabled = Boolean(defaults.googleSearch);
+            googleSearchToggleBtnInUpdate.classList.toggle("selected", enabled);
+            googleSearchToggleBtnInUpdate.textContent = enabled ? t("option_enabled") : t("option_disabled");
+        }
+    }
+
     // 魔搭专有控件
     const negativePromptRow = root.querySelector("#negative-prompt-row");
     if (negativePromptRow) {
@@ -468,19 +493,40 @@ function updateUIForModel(root, modelId) {
 
         if (show) {
             const label = resolutionRow.querySelector("sp-label");
+            const btn1K = resolutionRow.querySelector("#btn-res-1k");
             const btn2K = resolutionRow.querySelector("#btn-res-2k");
             const btn4K = resolutionRow.querySelector("#btn-res-4k");
+            const resolutionButtons = [btn1K, btn2K, btn4K];
+
+            resolutionButtons.forEach(btn => {
+                if (btn) btn.classList.remove("selected");
+            });
 
             if (caps.quality_ui) {
                 // GPT 1.5: 显示 Quality, Medium, High
                 label.textContent = t("label_quality");
+                if (btn1K) btn1K.style.display = "none";
                 btn2K.textContent = t("option_quality_medium");
                 btn4K.textContent = t("option_quality_high");
+                btn2K.classList.add("selected");
             } else {
-                // 其他: 显示 Resolution, 2K, 4K
+                // 其他: 显示 Resolution，按模型能力决定 1K/2K/4K
                 label.textContent = t("label_resolution");
+                const supports1K = Array.isArray(model.resolutionOptions) && model.resolutionOptions.includes("1K");
+                if (btn1K) {
+                    btn1K.style.display = supports1K ? "inline-flex" : "none";
+                    btn1K.textContent = "1K";
+                }
                 btn2K.textContent = "2K";
                 btn4K.textContent = "4K";
+
+                const defaultResolution = defaults.resolution || "2K";
+                const defaultBtn = resolutionRow.querySelector(`#btn-res-${defaultResolution.toLowerCase()}`);
+                if (defaultBtn && defaultBtn.style.display !== "none") {
+                    defaultBtn.classList.add("selected");
+                } else {
+                    btn2K.classList.add("selected");
+                }
             }
         }
     }

@@ -1,6 +1,7 @@
 # AGENTS.md
 使用中文回复，每次回复开头都添加"💡"
 除非用户要求，否则禁止创建文档，禁止在处理完问题后创建总结文档
+实际测试验证交给用户执行
 
 **项目概览**
 - Adobe Photoshop UXP 插件，包含两个面板：主面板 `ai-gen-panel` 与模型管理面板 `model-manager-panel`。

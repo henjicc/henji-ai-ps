@@ -81,6 +81,8 @@ module.exports = `
                 style="margin-top: 12px; display: none; flex-direction: column;">
                 <sp-label data-i18n="label_resolution" style="margin-bottom: 4px;">分辨率</sp-label>
                 <div style="display: flex;">
+                    <sp-action-button id="btn-res-1k" size="s"
+                        style="width: 80px; height: 32px; margin-right: 8px;">1K</sp-action-button>
                     <sp-action-button id="btn-res-2k" size="s" class="selected"
                         style="width: 80px; height: 32px; margin-right: 8px;">2K</sp-action-button>
                     <sp-action-button id="btn-res-4k" size="s"
@@ -160,6 +162,14 @@ module.exports = `
                             <sp-menu-item value="standard" data-i18n="option_standard">标准</sp-menu-item>
                         </sp-menu>
                     </sp-picker>
+                </div>
+
+                <div class="param-row" id="google-search-row" style="margin-top: 8px; display: none; flex-direction: column;">
+                    <sp-label data-i18n="label_google_search" style="margin-bottom: 4px;">Google 搜索</sp-label>
+                    <div style="display: flex;">
+                        <sp-action-button id="btn-google-search-toggle" size="s"
+                            style="width: 80px; height: 32px;" data-i18n="option_disabled">禁用</sp-action-button>
+                    </div>
                 </div>
 
                 <div class="param-row" style="margin-top: 8px;">
@@ -295,6 +305,8 @@ module.exports = `
                 style="margin-top: 12px; display: none; flex-direction: column;">
                 <sp-label data-i18n="label_resolution" style="margin-bottom: 4px;">分辨率</sp-label>
                 <div style="display: flex;">
+                    <sp-action-button id="gen-btn-res-1k" size="s"
+                        style="width: 80px; height: 32px; margin-right: 8px;">1K</sp-action-button>
                     <sp-action-button id="gen-btn-res-2k" size="s" class="selected"
                         style="width: 80px; height: 32px; margin-right: 8px;">2K</sp-action-button>
                     <sp-action-button id="gen-btn-res-4k" size="s"
@@ -375,6 +387,14 @@ module.exports = `
                             <sp-menu-item value="standard" data-i18n="option_standard">标准</sp-menu-item>
                         </sp-menu>
                     </sp-picker>
+                </div>
+
+                <div class="param-row" id="gen-google-search-row" style="margin-top: 8px; display: none; flex-direction: column;">
+                    <sp-label data-i18n="label_google_search" style="margin-bottom: 4px;">Google 搜索</sp-label>
+                    <div style="display: flex;">
+                        <sp-action-button id="gen-btn-google-search-toggle" size="s"
+                            style="width: 80px; height: 32px;" data-i18n="option_disabled">禁用</sp-action-button>
+                    </div>
                 </div>
                 <!-- 注意：生成 Tab 不包含羽化选项 -->
 
