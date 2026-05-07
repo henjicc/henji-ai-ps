@@ -127,7 +127,7 @@ module.exports = {
      * @param {string} apiKey
      * @returns {Promise<Array<string>>}
      */
-    generate: async (payload, apiKey) => {
-        return await KieApi.sendRequest(payload, apiKey);
+    generate: async (payload, apiKey, isCancelled) => {
+        return await KieApi.sendRequest(payload, apiKey, isCancelled);
     }
 };

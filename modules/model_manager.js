@@ -11,7 +11,89 @@ const {
 class ModelManager {
     constructor() {
         this.models = MODELS;
+        this.originalOrder = new Map();
+        this.providerOrder = new Map();
         this.listeners = [];
+
+        this.models.forEach((model, index) => {
+            this.originalOrder.set(model.id, index);
+            if (!this.providerOrder.has(model.provider)) {
+                this.providerOrder.set(model.provider, index);
+            }
+        });
+    }
+
+    getOriginalIndex(model) {
+        return this.originalOrder.get(model.id) ?? Number.MAX_SAFE_INTEGER;
+    }
+
+    getProviderIndex(model) {
+        return this.providerOrder.get(model.provider) ?? Number.MAX_SAFE_INTEGER;
+    }
+
+    tokenizeVersion(version) {
+        const value = String(version || "").toLowerCase();
+        return value.match(/[0-9]+|[a-z]+/g) || [];
+    }
+
+    compareVersionDesc(versionA, versionB) {
+        const tokensA = this.tokenizeVersion(versionA);
+        const tokensB = this.tokenizeVersion(versionB);
+        const maxLen = Math.max(tokensA.length, tokensB.length);
+
+        for (let i = 0; i < maxLen; i++) {
+            const tokenA = tokensA[i];
+            const tokenB = tokensB[i];
+
+            if (tokenA === undefined && tokenB === undefined) {
+                return 0;
+            }
+            if (tokenA === undefined) {
+                return 1;
+            }
+            if (tokenB === undefined) {
+                return -1;
+            }
+
+            const numA = Number(tokenA);
+            const numB = Number(tokenB);
+            const isNumA = !Number.isNaN(numA);
+            const isNumB = !Number.isNaN(numB);
+
+            if (isNumA && isNumB && numA !== numB) {
+                return numB - numA;
+            }
+
+            if (isNumA !== isNumB) {
+                return isNumA ? -1 : 1;
+            }
+
+            if (!isNumA && tokenA !== tokenB) {
+                return tokenA < tokenB ? 1 : -1;
+            }
+        }
+
+        return 0;
+    }
+
+    sortModels(models) {
+        return [...models].sort((a, b) => {
+            const providerDiff = this.getProviderIndex(a) - this.getProviderIndex(b);
+            if (providerDiff !== 0) {
+                return providerDiff;
+            }
+
+            const familyA = a.sortFamily || null;
+            const familyB = b.sortFamily || null;
+            if (familyA && familyA === familyB) {
+                const versionDiff = this.compareVersionDesc(a.sortVersion, b.sortVersion);
+                if (versionDiff !== 0) {
+                    return versionDiff;
+                }
+            }
+
+            return this.getOriginalIndex(a) - this.getOriginalIndex(b);
+        });
     }
 
     /**
@@ -38,7 +120,7 @@ class ModelManager {
     }
 
     getAllModels() {
-        return this.models;
+        return this.sortModels(this.models);
     }
 
     getModel(id) {
@@ -57,7 +139,7 @@ class ModelManager {
      */
     getVisibleModels() {
         const hidden = getHiddenModels();
-        return this.models.filter(m => !hidden.includes(m.id));
+        return this.sortModels(this.models.filter(m => !hidden.includes(m.id)));
     }
 
     /**

@@ -34,6 +34,8 @@ module.exports = {
     name: "Seedream 4.5",
     provider: "KIE",
     providerId: "kie",
+    sortFamily: "seedream",
+    sortVersion: "4.5",
 
     capabilities: {
         auto_size: false,
@@ -95,7 +97,7 @@ module.exports = {
         return payload;
     },
 
-    generate: async (payload, apiKey) => {
-        return await KieApi.sendRequest(payload, apiKey);
+    generate: async (payload, apiKey, isCancelled) => {
+        return await KieApi.sendRequest(payload, apiKey, isCancelled);
     }
 };

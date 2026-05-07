@@ -15,6 +15,13 @@ trigger: always_on
 - **内部参数命名**: 统一使用 `camelCase`（如 `referenceImages`、`optimizePrompt`）
 - **API 参数命名**: 在 `createPayload` 中转换为 `snake_case`（如 `negative_prompt`）
 
+### 验证约定
+
+- **代码自查由 Codex 负责**：在提交修改前，优先做静态检查、代码路径检查、最小化脚本验证和逻辑一致性检查。
+- **实际运行验证由用户负责**：不要主动执行需要 Photoshop/UXP 实际环境、真实联网生成、真实界面交互的联调测试，除非用户明确要求。
+- **避免不必要测试**：如果问题已经可以通过代码阅读、局部脚本验证或静态推导确认，就不要重复补做运行测试。
+- **汇报方式**：回复中说明“已完成代码层自查，实际测试由用户执行”即可，不要把未做的联调测试包装成已验证。
+
 ### 新增模型
 
 1. 在 `modules/models/<provider>/` 创建模型定义文件
@@ -26,6 +33,8 @@ module.exports = {
     name: "Display Name",     // UI 显示名称
     provider: "Provider",     // 提供商名称
     providerId: "provider",   // API Key 存储 ID（可选，默认用 provider 小写）
+    sortFamily: "family",     // 可选：同系列模型分组排序
+    sortVersion: "5.0-lite",  // 可选：系列内按新到旧排序
     
     capabilities: {           // 能力配置 → 决定 UI 显示哪些控件
         auto_size: true,      // 2K/4K 尺寸选项
@@ -48,6 +57,7 @@ module.exports = {
 ```
 
 3. 在 `modules/models/index.js` 注册模型
+4. 如果是同一供应商下的版本迭代模型（如 Seedream 4.0 / 4.5 / 5.0 Lite），补充 `sortFamily` 和 `sortVersion`，让新版本稳定排在旧版本前面
 
 ### 新增 API 提供商
 

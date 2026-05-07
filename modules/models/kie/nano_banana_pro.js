@@ -122,7 +122,7 @@ module.exports = {
      * @param {string} apiKey - KIE API Key
      * @returns {Promise<Array<string>>} - 图片 URL 数组
      */
-    generate: async (payload, apiKey) => {
-        return await KieApi.sendRequest(payload, apiKey);
+    generate: async (payload, apiKey, isCancelled) => {
+        return await KieApi.sendRequest(payload, apiKey, isCancelled);
     }
 };

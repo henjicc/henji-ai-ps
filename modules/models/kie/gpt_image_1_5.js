@@ -118,7 +118,7 @@ module.exports = {
     /**
      * 执行生成请求
      */
-    generate: async (payload, apiKey) => {
-        return await KieApi.sendRequest(payload, apiKey);
+    generate: async (payload, apiKey, isCancelled) => {
+        return await KieApi.sendRequest(payload, apiKey, isCancelled);
     }
 };

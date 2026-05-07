@@ -9,6 +9,8 @@ module.exports = {
     id: "seedream-4.5",
     name: "Seedream 4.5",
     provider: "PPIO",
+    sortFamily: "seedream",
+    sortVersion: "4.5",
     // Capabilities define what UI controls to show/enable
     capabilities: {
         auto_size: true,   // Supports auto size adjustment (2K/4K)

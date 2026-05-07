@@ -11,6 +11,13 @@ const INITIAL_POLL_DURATION = 30000; // 30秒
 const MAX_POLL_ATTEMPTS = 120;       // 最多轮询120次（约10分钟）
 
 class KieApi {
+    static throwIfCancelled(isCancelled, stage) {
+        if (isCancelled && isCancelled()) {
+            console.log(`[KIE] Task cancelled${stage ? ` during ${stage}` : ''}`);
+            throw new Error('Task cancelled by user');
+        }
+    }
+
     /**
      * 将 base64 图片上传到 KIE 服务器
      * @param {string} base64Data - 带前缀的 base64 数据 (data:image/xxx;base64,...)
@@ -60,14 +67,17 @@ class KieApi {
      * 批量上传图片
      * @param {string[]} base64Images - base64 图片数组
      * @param {string} apiKey - API Key
+     * @param {Function} [isCancelled] - 可选的取消检查回调
      * @returns {Promise<string[]>} - 上传后的 URL 数组
      */
-    static async uploadImages(base64Images, apiKey) {
+    static async uploadImages(base64Images, apiKey, isCancelled) {
         const uploadedUrls = [];
 
         for (let i = 0; i < base64Images.length; i++) {
+            this.throwIfCancelled(isCancelled, 'image upload');
             console.log(`[KIE] Uploading image ${i + 1}/${base64Images.length}...`);
             const url = await this.uploadBase64(base64Images[i], apiKey);
+            this.throwIfCancelled(isCancelled, 'image upload');
             uploadedUrls.push(url);
         }
 
@@ -116,13 +126,16 @@ class KieApi {
      * 轮询任务结果
      * @param {string} taskId - 任务 ID
      * @param {string} apiKey - API Key
+     * @param {Function} [isCancelled] - 可选的取消检查回调
      * @returns {Promise<string[]>} - 结果图片 URL 数组
      */
-    static async pollTaskResult(taskId, apiKey) {
+    static async pollTaskResult(taskId, apiKey, isCancelled) {
         console.log(`[KIE] Polling task: ${taskId}`);
         const startTime = Date.now();
 
         for (let attempt = 0; attempt < MAX_POLL_ATTEMPTS; attempt++) {
+            this.throwIfCancelled(isCancelled, 'task polling');
+
             // 根据已轮询时间决定间隔
             const elapsed = Date.now() - startTime;
             const interval = elapsed < INITIAL_POLL_DURATION
@@ -130,6 +143,7 @@ class KieApi {
                 : POLL_INTERVAL_LATER;
 
             await this.sleep(interval);
+            this.throwIfCancelled(isCancelled, 'task polling');
 
             const response = await fetch(
                 `${API_BASE_URL}/api/v1/jobs/recordInfo?taskId=${encodeURIComponent(taskId)}`,
@@ -185,31 +199,34 @@ class KieApi {
      * 发送请求并获取结果（完整流程）
      * @param {Object} payload - 包含 payload 和需要上传的图片信息
      * @param {string} apiKey - API Key
+     * @param {Function} [isCancelled] - 可选的取消检查回调
      * @returns {Promise<string[]>} - 结果图片 URL 数组
      */
-    static async sendRequest(payload, apiKey) {
+    static async sendRequest(payload, apiKey, isCancelled) {
         if (!apiKey) {
             throw new Error("API Key is missing for KIE provider");
         }
 
+        const imagesToUpload = Array.isArray(payload._imagesToUpload) ? payload._imagesToUpload : [];
+        const targetField = payload._uploadTargetField || 'image_input';
+        delete payload._imagesToUpload;
+        delete payload._uploadTargetField;
+
         // 1. 上传参考图片（如果有）
-        if (payload._imagesToUpload && payload._imagesToUpload.length > 0) {
-            console.log(`[KIE] Uploading ${payload._imagesToUpload.length} reference image(s)...`);
-            const uploadedUrls = await this.uploadImages(payload._imagesToUpload, apiKey);
+        if (imagesToUpload.length > 0) {
+            this.throwIfCancelled(isCancelled, 'image upload');
+            console.log(`[KIE] Uploading ${imagesToUpload.length} reference image(s)...`);
+            const uploadedUrls = await this.uploadImages(imagesToUpload, apiKey, isCancelled);
 
-            // 确定目标字段名，默认为 image_input (Nano Banana Pro)，Seedream 为 image_urls
-            const targetField = payload._uploadTargetField || 'image_input';
             payload.input[targetField] = uploadedUrls;
-
-            delete payload._imagesToUpload;
-            delete payload._uploadTargetField;
         }
 
         // 2. 创建任务
+        this.throwIfCancelled(isCancelled, 'task submission');
         const taskId = await this.createTask(payload, apiKey);
 
         // 3. 轮询结果
-        return await this.pollTaskResult(taskId, apiKey);
+        return await this.pollTaskResult(taskId, apiKey, isCancelled);
     }
 
     /**

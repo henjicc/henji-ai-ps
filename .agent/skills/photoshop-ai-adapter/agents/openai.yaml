@@ -1,0 +1,4 @@
+interface:
+  display_name: "Photoshop Model Adapter"
+  short_description: "Add or audit provider and model adapters for this plugin"
+  default_prompt: "Use $photoshop-ai-adapter to add or audit a provider or model adapter in this Photoshop UXP plugin."
