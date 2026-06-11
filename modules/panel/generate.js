@@ -297,6 +297,9 @@ async function generate(root, currentModelId, getRefImages) {
             const isHigh = root.querySelector("#btn-res-4k")?.classList.contains("selected");
             modelSpecificOptions.quality = isHigh ? 'high' : 'basic';
         }
+        if (model.capabilities.quality_select) {
+            modelSpecificOptions.quality = root.querySelector("#quality-select")?.value || "auto";
+        }
         if (model.capabilities.google_search) {
             const googleSearchEnabled = root.querySelector("#btn-google-search-toggle")?.classList.contains("selected");
             modelSpecificOptions.googleSearch = Boolean(googleSearchEnabled);

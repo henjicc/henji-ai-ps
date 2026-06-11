@@ -53,6 +53,8 @@ Important patterns:
 - Edit-only references:
   - `ref_images: true`
   - `ref_images_generate: false`
+- New provider model version on the same API family:
+  - register a new model file and keep the old model available unless the user explicitly asks to replace it
 - Shared reference support but different limits:
   - define both `maxRefImages` and `maxRefImagesGenerate`
 - Forced ratio lists:

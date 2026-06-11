@@ -345,6 +345,15 @@ function updateGenUIForModel(root, modelId) {
         optimizePromptRow.style.display = caps.optimize_prompt ? "flex" : "none";
     }
 
+    const qualitySelectRow = root.querySelector("#gen-quality-select-row");
+    const qualitySelect = root.querySelector("#gen-quality-select");
+    if (qualitySelectRow) {
+        qualitySelectRow.style.display = caps.quality_select ? "flex" : "none";
+        if (qualitySelect) {
+            qualitySelect.value = defaults.quality || "auto";
+        }
+    }
+
     // Google 搜索
     const googleSearchRow = root.querySelector("#gen-google-search-row");
     const googleSearchToggleBtn = root.querySelector("#gen-btn-google-search-toggle");
@@ -648,6 +657,9 @@ async function generateFromTab(root) {
             // 复用 resolution 控件 (2K=basic, 4K=high)
             const isHigh = root.querySelector("#gen-btn-res-4k")?.classList.contains("selected");
             modelSpecificOptions.quality = isHigh ? 'high' : 'basic';
+        }
+        if (model.capabilities.quality_select) {
+            modelSpecificOptions.quality = root.querySelector("#gen-quality-select")?.value || "auto";
         }
         if (model.capabilities.google_search) {
             const googleSearchEnabled = root.querySelector("#gen-btn-google-search-toggle")?.classList.contains("selected");

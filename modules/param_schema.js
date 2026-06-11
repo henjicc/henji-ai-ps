@@ -119,6 +119,12 @@ const MODEL_SPECIFIC_PARAMS = {
         options: ['1K', '2K', '4K'],
         default: '2K',
         description: '生成图像的分辨率'
+    },
+    quality: {
+        type: ParamType.ENUM,
+        options: ['auto', 'low', 'medium', 'high'],
+        default: 'auto',
+        description: '生成图像的质量'
     }
 };
 

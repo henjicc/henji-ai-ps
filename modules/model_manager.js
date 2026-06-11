@@ -210,6 +210,9 @@ class ModelManager {
         if (caps.max_size_input) {
             supported.maxSize = MODEL_SPECIFIC_PARAMS.maxSize;
         }
+        if (caps.quality_select) {
+            supported.quality = MODEL_SPECIFIC_PARAMS.quality;
+        }
 
         return supported;
     }

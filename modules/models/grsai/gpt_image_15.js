@@ -47,6 +47,8 @@ module.exports = {
     name: "GPT Image 1.5",
     provider: "Grsai",
     providerId: "grsai",
+    sortFamily: "GPT Image",
+    sortVersion: "1.5",
 
     // 能力配置
     capabilities: {

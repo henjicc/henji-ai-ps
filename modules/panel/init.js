@@ -430,6 +430,15 @@ function updateUIForModel(root, modelId) {
         optimizePromptRow.style.display = caps.optimize_prompt ? "flex" : "none";
     }
 
+    const qualitySelectRow = root.querySelector("#quality-select-row");
+    const qualitySelect = root.querySelector("#quality-select");
+    if (qualitySelectRow) {
+        qualitySelectRow.style.display = caps.quality_select ? "flex" : "none";
+        if (qualitySelect) {
+            qualitySelect.value = defaults.quality || "auto";
+        }
+    }
+
     // Google 搜索
     const googleSearchRow = root.querySelector("#google-search-row");
     const googleSearchToggleBtnInUpdate = root.querySelector("#btn-google-search-toggle");

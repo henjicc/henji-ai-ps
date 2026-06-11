@@ -164,6 +164,18 @@ module.exports = `
                     </sp-picker>
                 </div>
 
+                <div class="param-row" id="quality-select-row" style="margin-top: 8px; display: none; flex-direction: column;">
+                    <sp-label data-i18n="label_quality" style="margin-bottom: 4px;">质量</sp-label>
+                    <sp-picker id="quality-select" style="width: 100%;">
+                        <sp-menu slot="options">
+                            <sp-menu-item value="auto" selected data-i18n="option_quality_auto">自动</sp-menu-item>
+                            <sp-menu-item value="low" data-i18n="option_quality_low">低</sp-menu-item>
+                            <sp-menu-item value="medium" data-i18n="option_quality_medium">标准</sp-menu-item>
+                            <sp-menu-item value="high" data-i18n="option_quality_high">高质量</sp-menu-item>
+                        </sp-menu>
+                    </sp-picker>
+                </div>
+
                 <div class="param-row" id="google-search-row" style="margin-top: 8px; display: none; flex-direction: column;">
                     <sp-label data-i18n="label_google_search" style="margin-bottom: 4px;">Google 搜索</sp-label>
                     <div style="display: flex;">
@@ -385,6 +397,18 @@ module.exports = `
                         <sp-menu slot="options">
                             <sp-menu-item value="disabled" selected data-i18n="option_disabled">禁用</sp-menu-item>
                             <sp-menu-item value="standard" data-i18n="option_standard">标准</sp-menu-item>
+                        </sp-menu>
+                    </sp-picker>
+                </div>
+
+                <div class="param-row" id="gen-quality-select-row" style="margin-top: 8px; display: none; flex-direction: column;">
+                    <sp-label data-i18n="label_quality" style="margin-bottom: 4px;">质量</sp-label>
+                    <sp-picker id="gen-quality-select" style="width: 100%;">
+                        <sp-menu slot="options">
+                            <sp-menu-item value="auto" selected data-i18n="option_quality_auto">自动</sp-menu-item>
+                            <sp-menu-item value="low" data-i18n="option_quality_low">低</sp-menu-item>
+                            <sp-menu-item value="medium" data-i18n="option_quality_medium">标准</sp-menu-item>
+                            <sp-menu-item value="high" data-i18n="option_quality_high">高质量</sp-menu-item>
                         </sp-menu>
                     </sp-picker>
                 </div>

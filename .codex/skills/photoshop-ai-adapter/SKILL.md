@@ -33,6 +33,7 @@ Read only the references you need:
    - Keep panel-facing option names in `camelCase`.
    - Convert to provider-specific API field names inside `createPayload()`.
    - Keep model modules exporting the standard structure: identity fields, `capabilities`, `defaultParams`, optional `paramLimits` or provider-specific option lists, `createPayload()`, and `generate()`.
+   - When adding a new provider-backed model version, prefer registering it as a new model and keeping the older model unless the user explicitly asks to replace it.
 
 4. Treat Edit and Generate as separate products sharing one model file.
    - Edit mode receives `selectionImage` and may also receive `referenceImages`.
@@ -55,6 +56,7 @@ Read only the references you need:
 ## Guardrails
 
 - Prefer the nearest existing implementation style over cross-provider copy-paste.
+- Default to preserving existing model entries when adding a new version on the same provider. Replace an old model only when the user explicitly requests that migration.
 - Reuse `modules/panel/size_utils.js` and `modules/utils.js` helpers when the API constraints fit them.
 - Put ratio coercion decisions in the model file, not in panel code.
 - When provider docs restrict a field to one mode, reflect that in both capabilities and payload construction.
