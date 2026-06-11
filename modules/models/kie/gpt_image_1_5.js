@@ -32,6 +32,8 @@ module.exports = {
     name: "GPT Image 1.5",
     provider: "KIE",
     providerId: "kie",
+    sortFamily: "GPT Image",
+    sortVersion: "1.5",
 
     // 能力配置
     capabilities: {
