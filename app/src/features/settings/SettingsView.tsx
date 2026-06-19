@@ -16,6 +16,7 @@ import { useAppStore } from "../../store/app-store";
 import { SpTextfield } from "../../shared/components/SpTextfield";
 import { SpPicker } from "../../shared/components/SpPicker";
 import { SpCheckbox } from "../../shared/components/SpCheckbox";
+import { UXPIcon } from "../../shared/components/UXPIcon";
 
 const PROVIDERS = [
   { id: "ppio", labelKey: "label_ppio", url: "https://ppio.com/user/register?invited_by=MLBDS6" },
@@ -174,7 +175,7 @@ export const SettingsView = ({ onClose }: Props) => {
               style={{ cursor: "pointer", display: "inline-flex" }}
               onClick={() => deleteRatio(r)}
             >
-              <X size={12} />
+              <UXPIcon icon={X} size={12} />
             </span>
           </div>
         ))}

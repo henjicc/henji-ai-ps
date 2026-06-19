@@ -1,0 +1,18 @@
+/*
+ * UXP does not reliably inherit `stroke` from an <svg> root down to its child
+ * shapes, nor resolve `currentColor` on inline SVG. lucide draws with strokes,
+ * so we set the stroke directly on the shape elements using the host theme
+ * color (a CSS custom property, which UXP does resolve), with a safe fallback.
+ */
+.lucide {
+  display: block;
+}
+
+.lucide path,
+.lucide line,
+.lucide polyline,
+.lucide polygon,
+.lucide circle,
+.lucide rect {
+  stroke: var(--uxp-host-text-color, #d6d6d6);
+}

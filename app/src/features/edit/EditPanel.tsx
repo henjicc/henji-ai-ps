@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
 import { Settings } from "lucide-react";
+import { UXPIcon } from "../../shared/components/UXPIcon";
 import { app } from "../../photoshop/host";
 import { ModelManager } from "../../core/models/model-manager";
 import { t } from "../../i18n";
@@ -134,7 +135,7 @@ export const EditPanel = ({ onOpenSettings }: Props) => {
       >
         <sp-heading>{t("tab_edit")}</sp-heading>
         <sp-action-button quiet onClick={onOpenSettings} title={t("title_settings")}>
-          <Settings size={16} />
+          <UXPIcon icon={Settings} size={16} />
         </sp-action-button>
       </div>
 
