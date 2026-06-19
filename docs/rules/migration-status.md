@@ -79,4 +79,11 @@ UI 基础层，按"避免过早抽象"做精简落地：
 
 ### 增量 4c：Edit 参考图（待运行时验证）
 - `features/edit/ReferenceImages.tsx`：文件多选上传（`fs.getFileForOpening`）、从活动图层导入（`quickExportLayersToPngBase64`）、缩略图删除；按 `ref_images` 显示、`maxRefImages` 限制。拖拽排序暂缓（按插入顺序）。
-- 验证：`pnpm typecheck` ✅、`pnpm lint` ✅（0 error）、`pnpm build` ✅。**待用户 PS 验证**。
+- 验证：`pnpm typecheck` ✅、`pnpm lint` ✅（0 error）、`pnpm build` ✅。**已用户验证通过**（修复下拉格式/排序/间距/参考图按钮/自动尺寸后）。
+
+### 增量 4d：蒙版/羽化 + 任务中心（待运行时验证）
+- **蒙版/羽化**：Edit 放置选项——创建结果蒙版(默认开)/创建隐藏蒙版/羽化滑块；映射 maskMode(selection/hidden/none)+featherRadius 传入 `placeImageToSelection`。
+- **任务中心**：`store/task-store.ts`（Zustand 端口 `document_task_store.js`，含每文档 session、指数进度动画、activeDocument 跟踪）；`features/task-center/TaskCenter.tsx`（汇总 + 任务列表：状态/进度条/结果缩略图点击放置/切换文档/清除/取消）；`place-result.ts` 复用放置（`targetDocumentId` 直达任务文档）。
+- EditPanel 生成生命周期改由 task store 驱动；结果与进度移至任务中心展示（内联结果区移除）。`index.tsx` 注册文档变更通知监听 + `syncOpenDocuments`。
+- 验证：`pnpm typecheck` ✅、`pnpm lint` ✅（0 error）、`pnpm test` ✅（26）、`pnpm build` ✅。**待用户 PS 验证**。
+- 后续增量：Generate Tab、工具 Tab、模型管理面板；任务中心进度由原"生成按钮渐变背景"改为独立进度条（视觉差异，已记录）。
