@@ -138,14 +138,7 @@ export const EditPanel = ({ onOpenSettings }: Props) => {
   };
 
   return (
-    <main
-      style={{
-        padding: "12px",
-        display: "flex",
-        flexDirection: "column",
-        gap: "10px",
-      }}
-    >
+    <main className="panel">
       <div
         style={{
           display: "flex",
@@ -165,7 +158,7 @@ export const EditPanel = ({ onOpenSettings }: Props) => {
           value={modelId}
           options={models.map((m) => ({
             value: m.id,
-            label: `${m.name} (${m.provider})`,
+            label: `${m.provider} - ${m.name}`,
           }))}
           onChange={setModelId}
           style={{ width: "100%" }}

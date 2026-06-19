@@ -36,6 +36,29 @@ class ModelManagerClass {
     return this.providerOrder.get(model.provider) ?? Number.MAX_SAFE_INTEGER;
   }
 
+  // Provider display order (KIE first, then the rest).
+  private static PROVIDER_PRIORITY: Record<string, number> = {
+    KIE: 0,
+    PPIO: 1,
+    魔搭: 2,
+    Grsai: 3,
+  };
+
+  private providerPriority(model: Model): number {
+    const p = ModelManagerClass.PROVIDER_PRIORITY[model.provider];
+    return p ?? 50 + this.getProviderIndex(model);
+  }
+
+  // Family display order within a provider: GPT Image → Nano Banana → Seedream → others.
+  private familyPriority(model: Model): number {
+    const name = model.name.toLowerCase();
+    const fam = (model.sortFamily || "").toLowerCase();
+    if (fam.includes("gpt") || name.includes("gpt image")) return 0;
+    if (name.includes("nano banana")) return 1;
+    if (fam.includes("seedream") || name.includes("seedream")) return 2;
+    return 3;
+  }
+
   tokenizeVersion(version: string | undefined): string[] {
     const value = String(version || "").toLowerCase();
     return value.match(/[0-9]+|[a-z]+/g) || [];
@@ -86,9 +109,14 @@ class ModelManagerClass {
 
   sortModels(models: Model[]): Model[] {
     return [...models].sort((a, b) => {
-      const providerDiff = this.getProviderIndex(a) - this.getProviderIndex(b);
+      const providerDiff = this.providerPriority(a) - this.providerPriority(b);
       if (providerDiff !== 0) {
         return providerDiff;
+      }
+
+      const familyDiff = this.familyPriority(a) - this.familyPriority(b);
+      if (familyDiff !== 0) {
+        return familyDiff;
       }
 
       const familyA = a.sortFamily || null;

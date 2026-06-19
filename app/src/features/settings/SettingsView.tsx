@@ -19,9 +19,9 @@ import { SpCheckbox } from "../../shared/components/SpCheckbox";
 import { UXPIcon } from "../../shared/components/UXPIcon";
 
 const PROVIDERS = [
+  { id: "kie", labelKey: "label_kie", url: "https://kie.ai/api-key" },
   { id: "ppio", labelKey: "label_ppio", url: "https://ppio.com/user/register?invited_by=MLBDS6" },
   { id: "modelscope", labelKey: "label_modelscope", url: "https://modelscope.cn/my/myaccesstoken" },
-  { id: "kie", labelKey: "label_kie", url: "https://kie.ai/api-key" },
   { id: "grsai", labelKey: "label_grsai", url: "https://grsai.com/zh/dashboard/api-keys" },
 ] as const;
 
@@ -94,14 +94,7 @@ export const SettingsView = ({ onClose }: Props) => {
   };
 
   return (
-    <main
-      style={{
-        padding: "12px",
-        display: "flex",
-        flexDirection: "column",
-        gap: "10px",
-      }}
-    >
+    <main className="panel">
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
         <sp-heading>{t("title_settings")}</sp-heading>
         <sp-button variant="secondary" onClick={onClose}>

@@ -77,19 +77,28 @@ export const AdvancedControls = ({ model, controls, onChange }: Props) => {
       {caps.auto_size && (
         <div>
           <sp-label>{t("label_auto_size")}</sp-label>
-          <ToggleGroup
-            value={controls.autoSizeMode ?? "none"}
-            options={[
-              { value: "none", label: t("option_standard") },
-              { value: "2K", label: "2K" },
-              { value: "4K", label: "4K" },
-            ]}
-            onChange={(v) =>
-              onChange({
-                autoSizeMode: v === "none" ? null : (v as "2K" | "4K"),
-              })
-            }
-          />
+          <div style={{ display: "flex", gap: "4px" }}>
+            <ToggleButton
+              selected={controls.autoSizeMode === "2K"}
+              onChange={() =>
+                onChange({
+                  autoSizeMode: controls.autoSizeMode === "2K" ? null : "2K",
+                })
+              }
+            >
+              2K
+            </ToggleButton>
+            <ToggleButton
+              selected={controls.autoSizeMode === "4K"}
+              onChange={() =>
+                onChange({
+                  autoSizeMode: controls.autoSizeMode === "4K" ? null : "4K",
+                })
+              }
+            >
+              4K
+            </ToggleButton>
+          </div>
         </div>
       )}
 

@@ -134,14 +134,19 @@ export const ReferenceImages = ({ images, maxImages, onChange }: Props) => {
         ))}
         {canAdd && (
           <>
-            <sp-action-button onClick={addFromFiles} title={t("label_ref_images")}>
-              <UXPIcon icon={Plus} size={16} />
+            <sp-action-button
+              className="ref-add-btn"
+              onClick={addFromFiles}
+              title={t("label_ref_images")}
+            >
+              <UXPIcon icon={Plus} size={20} />
             </sp-action-button>
             <sp-action-button
+              className="ref-add-btn"
               onClick={addFromLayer}
               title={t("label_ref_images")}
             >
-              <UXPIcon icon={Layers} size={16} />
+              <UXPIcon icon={Layers} size={20} />
             </sp-action-button>
           </>
         )}

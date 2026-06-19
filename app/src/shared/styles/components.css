@@ -9,3 +9,24 @@ sp-action-button.selected {
   border-color: #2680eb !important;
   color: #ffffff !important;
 }
+
+/* Vertical spacing for panel sections. UXP flex `gap` is unreliable for column
+ * layouts, so space stacked blocks with margins instead. */
+.panel {
+  display: flex;
+  flex-direction: column;
+  padding: 12px;
+}
+.panel > * {
+  margin-bottom: 12px;
+}
+.panel > *:last-child {
+  margin-bottom: 0;
+}
+
+/* Reference-image add buttons match the thumbnail footprint. */
+.ref-add-btn {
+  width: 56px !important;
+  height: 56px !important;
+}
+
