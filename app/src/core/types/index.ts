@@ -1,0 +1,121 @@
+// Core domain types shared across models, providers, and use-cases.
+
+/** Cancellation probe threaded panel → model → provider during long polls. */
+export type CancelCheck = () => boolean;
+
+/**
+ * Provider request body. Shapes are heterogeneous across providers and may
+ * carry internal helper fields (prefixed `_`) that must be stripped before the
+ * outbound HTTP request. Kept permissive on purpose.
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export type GenPayload = Record<string, any>;
+
+/** Standard options passed from the panel layer into `model.createPayload`. */
+export interface GenerateOptions {
+  prompt: string;
+  width: number;
+  height: number;
+  isEditMode: boolean;
+
+  // Image inputs
+  selectionImage?: string | null;
+  referenceImages?: string[];
+
+  // Common optional params
+  watermark?: boolean;
+  optimizePrompt?: string;
+  quantity?: number;
+  quantityPrefix?: string;
+
+  // ModelScope-style advanced params
+  negativePrompt?: string;
+  steps?: number;
+  guidance?: number;
+  maxSize?: number;
+
+  // KIE / resolution + quality
+  resolution?: string;
+  quality?: string;
+  googleSearch?: boolean;
+
+  // Grsai-specific
+  grsaiModel?: string;
+  grsaiResolution?: string;
+  grsaiGptVersion?: string;
+
+  [key: string]: unknown;
+}
+
+/**
+ * Capability flags drive which UI controls are shown/enabled in both tabs.
+ * See docs/rules/architecture.md for the meaning of each flag.
+ */
+export interface ModelCapabilities {
+  auto_size?: boolean;
+  multi_image?: boolean;
+  feather?: boolean;
+  optimize_prompt?: boolean;
+  ref_images?: boolean;
+  ref_images_generate?: boolean;
+  maxRefImages?: number;
+  maxRefImagesGenerate?: number;
+  maxImages?: number;
+  maxMultiImage?: number;
+  quality?: boolean;
+  quality_ui?: boolean;
+  quality_select?: boolean;
+  resolution?: boolean;
+  negative_prompt?: boolean;
+  steps?: boolean;
+  guidance?: boolean;
+  max_size_input?: boolean;
+  forceRatioLimit?: boolean;
+  useModelRatios?: boolean;
+  google_search?: boolean;
+  grsai_model_selector?: boolean;
+  grsai_resolution?: boolean;
+  grsai_gpt_version?: boolean;
+  edit?: boolean;
+  generate?: boolean;
+  [key: string]: boolean | number | undefined;
+}
+
+/** Numeric parameter bounds exposed for UI (ModelScope-style controls). */
+export interface ParamLimit {
+  min: number;
+  max: number;
+  default: number;
+}
+
+/** Grsai model-variant descriptor (UI selector). */
+export interface ModelVariant {
+  resolutions?: string[] | null;
+  default?: string;
+  label: string;
+}
+
+/** A registered model. Identity + capabilities + payload/request behavior. */
+export interface Model {
+  id: string;
+  name: string;
+  provider: string;
+  providerId?: string;
+  apiModelId?: string;
+  sortFamily?: string;
+  sortVersion?: string;
+
+  capabilities: ModelCapabilities;
+  defaultParams?: Record<string, unknown>;
+  paramLimits?: Record<string, ParamLimit>;
+  supportedRatios?: string[];
+  resolutionOptions?: string[];
+  modelVariants?: Record<string, ModelVariant>;
+
+  createPayload: (options: GenerateOptions) => GenPayload;
+  generate: (
+    payload: GenPayload,
+    apiKey: string,
+    isCancelled?: CancelCheck,
+  ) => Promise<string[]>;
+}

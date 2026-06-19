@@ -1,0 +1,168 @@
+import { uxp } from "../../globals";
+
+// Runtime shapes for uxp.storage.{secureStorage,localStorage}. The bundled UXP
+// types model these on separate modules/globals, so we narrow via a cast while
+// keeping the exact runtime access path the original plugin used.
+interface SecureStorageRuntime {
+  setItem(key: string, value: Uint8Array): Promise<void>;
+  getItem(key: string): Promise<Uint8Array | null>;
+  removeItem(key: string): Promise<void>;
+}
+interface LocalStorageRuntime {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+  removeItem(key: string): void;
+}
+interface UxpStorageRuntime {
+  secureStorage: SecureStorageRuntime;
+  localStorage: LocalStorageRuntime;
+}
+
+// Host storage accessors (resolved lazily so this module is import-safe).
+const storageRuntime = () => uxp.storage as unknown as UxpStorageRuntime;
+const secure = () => storageRuntime().secureStorage;
+const local = () => storageRuntime().localStorage;
+
+export interface ProviderConfig {
+  name: string;
+  endpoint: string;
+}
+
+const PROVIDERS: Record<string, ProviderConfig> = {
+  ppio: { name: "派欧云 (PPIO)", endpoint: "https://api.ppinfra.com" },
+  modelscope: {
+    name: "魔搭 (ModelScope)",
+    endpoint: "https://api-inference.modelscope.cn",
+  },
+  kie: { name: "KIE", endpoint: "https://api.kie.ai" },
+  grsai: { name: "Grsai", endpoint: "https://grsai.dakka.com.cn" },
+};
+
+export function getProviders(): Record<string, ProviderConfig> {
+  return PROVIDERS;
+}
+
+export async function saveApiKey(providerId: string, key: string): Promise<void> {
+  const pid = providerId.toLowerCase();
+  const k = key.trim();
+  if (k.length > 0) {
+    const data = new Uint8Array(k.length);
+    for (let i = 0; i < k.length; i++) {
+      data[i] = k.charCodeAt(i);
+    }
+    await secure().setItem(`api_key_${pid}`, data);
+  } else {
+    await secure().removeItem(`api_key_${pid}`);
+  }
+}
+
+export async function getApiKey(providerId: string): Promise<string | null> {
+  try {
+    const pid = providerId.toLowerCase();
+    const uintArray = await secure().getItem(`api_key_${pid}`);
+    if (!uintArray) return null;
+    let str = "";
+    for (let i = 0; i < uintArray.length; i++) {
+      str += String.fromCharCode(uintArray[i]);
+    }
+    return str;
+  } catch (e) {
+    console.error("Failed to get API key:", e);
+    return null;
+  }
+}
+
+const DEFAULT_RATIOS = [
+  "21:9",
+  "16:9",
+  "3:2",
+  "4:3",
+  "1:1",
+  "3:4",
+  "2:3",
+  "9:16",
+  "9:21",
+];
+
+export function getRatioPresets(): string[] {
+  const saved = local().getItem("ratio_presets");
+  return saved ? JSON.parse(saved) : DEFAULT_RATIOS;
+}
+
+export function saveRatioPresets(ratios: string[]): void {
+  local().setItem("ratio_presets", JSON.stringify(ratios));
+}
+
+export function getDefaultPresets(): string[] {
+  return DEFAULT_RATIOS;
+}
+
+export function isAdjustRatioEnabled(): boolean {
+  const saved = local().getItem("adjust_ratio");
+  return saved !== "false"; // default true
+}
+
+export function setAdjustRatioEnabled(enabled: boolean): void {
+  local().setItem("adjust_ratio", String(enabled));
+}
+
+export function getSavedLanguage(): string | null {
+  return local().getItem("ui_language") || null;
+}
+
+export function setSavedLanguage(lang: string): void {
+  local().setItem("ui_language", lang);
+}
+
+export function getLayerColor(): string {
+  return local().getItem("layer_color") || "none";
+}
+
+export function setLayerColor(color: string): void {
+  local().setItem("layer_color", color);
+}
+
+export function getHiddenModels(): string[] {
+  const saved = local().getItem("hidden_models");
+  return saved ? JSON.parse(saved) : [];
+}
+
+export function setHiddenModels(ids: string[]): void {
+  local().setItem("hidden_models", JSON.stringify(ids));
+}
+
+export function getDefaultEditModel(): string {
+  return local().getItem("default_edit_model") || "ppio-nano-banana-2";
+}
+
+export function setDefaultEditModel(id: string | null): void {
+  if (id) {
+    local().setItem("default_edit_model", id);
+  } else {
+    local().removeItem("default_edit_model");
+  }
+}
+
+export function getDefaultGenModel(): string {
+  return local().getItem("default_gen_model") || "ppio-nano-banana-2";
+}
+
+export function setDefaultGenModel(id: string | null): void {
+  if (id) {
+    local().setItem("default_gen_model", id);
+  } else {
+    local().removeItem("default_gen_model");
+  }
+}
+
+export function getToolParams(toolId: string): Record<string, unknown> {
+  const saved = local().getItem(`tool_params_${toolId}`);
+  return saved ? JSON.parse(saved) : {};
+}
+
+export function saveToolParams(
+  toolId: string,
+  params: Record<string, unknown>,
+): void {
+  local().setItem(`tool_params_${toolId}`, JSON.stringify(params));
+}

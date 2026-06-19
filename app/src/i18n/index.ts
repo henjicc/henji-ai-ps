@@ -1,0 +1,326 @@
+import { uxp } from "../globals";
+
+export type LangCode = "zh" | "en";
+
+export const translations: Record<LangCode, Record<string, string>> = {
+  zh: {
+    // Tabs
+    tab_edit: "编辑",
+    tab_generate: "生成",
+    tab_tools: "工具",
+
+    // Edit Tab
+    label_model: "模型",
+    label_ref_images: "参考图",
+    label_width: "宽度",
+    label_height: "高度",
+    label_prompt: "提示词",
+    placeholder_prompt: "描述你想生成的图像...",
+    label_advanced: "高级参数",
+    label_optimize_prompt: "提示词优化",
+    label_auto_size: "自动调整尺寸",
+    label_feather: "蒙版羽化",
+    label_create_result_mask: "创建结果蒙版",
+    label_create_hidden_mask: "创建隐藏蒙版",
+    label_quantity: "数量",
+    prompt_generate_x_images: "生成{0}张图片。",
+    label_layer_color: "图层颜色",
+    label_ratio: "比例",
+    btn_follow_selection: "跟随选区",
+    option_disabled: "禁用",
+    option_enabled: "启用",
+    option_standard: "标准",
+    btn_generate: "生成图像",
+    btn_generating: "生成中...",
+    btn_cancel_generate: "取消生成",
+    btn_placing: "正在回填...",
+    btn_sync_selection: "同步选区",
+    label_results: "生成结果",
+    label_results_pending: "生成结果（有新结果）",
+    task_summary_running: "{running} 个任务进行中",
+    task_summary_pending: "{running} 个任务进行中，{pending} 个新结果待处理",
+    task_summary_idle: "已记录 {total} 个任务",
+    task_status_running: "生成中",
+    task_status_completed: "已完成",
+    task_status_failed: "失败",
+    task_status_cancelled: "已取消",
+    task_status_doc_closed: "文档已关闭",
+    task_result_count: "{count} 个结果",
+    btn_switch_document: "切换到文档",
+    btn_clear_task: "清除",
+
+    // Settings
+    title_settings: "设置",
+    label_api_keys: "API 密钥",
+    label_ppio: "派欧云 (PPIO)",
+    label_modelscope: "魔搭 (ModelScope)",
+    placeholder_api_key: "请输入 API Key",
+    label_ratio_presets: "选区比例限制",
+    checkbox_adjust_ratio: "调整选区比例",
+    info_ratio_lock: "关闭后可自由输入任意尺寸",
+    placeholder_new_ratio: "如 16:9",
+    btn_add: "添加",
+    btn_reset: "重置",
+    btn_cancel: "取消",
+    btn_back: "返回",
+    btn_confirm: "确定",
+    confirm_cancel_title: "取消生成",
+    confirm_cancel_message: "确定要取消当前生成任务吗？",
+    btn_save: "保存",
+    label_language: "语言/Language",
+    checkbox_show_provider_prefix: "显示供应商前缀",
+
+    label_negative_prompt: "负面提示词",
+    placeholder_negative_prompt: "不想出现的内容...",
+    label_steps: "采样步数",
+    label_guidance: "引导系数",
+    label_max_size: "尺寸最大值",
+    label_resolution: "分辨率",
+    label_quality: "质量",
+    option_quality_auto: "自动",
+    option_quality_low: "低",
+    option_quality_medium: "标准",
+    option_quality_high: "高质量",
+    label_kie: "KIE",
+    label_grsai: "Grsai",
+    label_grsai_version: "版本",
+    label_google_search: "Google 搜索",
+
+    // Generate Tab (placeholder)
+    msg_generate_wip: "🚧 文生图功能开发中...",
+
+    // Tools Tab
+    msg_tools_wip: "🛠️ 工具功能开发中...",
+    label_tool_select: "选择工具",
+
+    // Error messages
+    error_no_prompt: "请输入提示词",
+    error_no_api_key: "请先在设置中配置 API Key",
+    error_no_images: "API 未返回任何图片",
+    error_no_selection: "当前无有效选区",
+    error_no_layers_selected: "未选中任何图层",
+    error_generate_failed: "生成失败",
+    error_place_failed: "上图失败",
+    error_switch_document_failed: "切换文档失败",
+    error_save_failed: "保存设置失败",
+    error_export_layer_failed: "图层导出失败",
+
+    // Model Manager Panel
+    title_model_manager: "模型管理",
+    label_model_visibility: "模型可见性",
+    info_model_visibility: "关闭的模型将不会在主面板的模型选择器中显示",
+    label_default_models: "默认模型",
+    label_default_edit_model: "编辑 Tab",
+    label_default_gen_model: "生成 Tab",
+    info_model_manager_tip: "设置更改后，主面板将在下次打开时生效",
+    // Quick Save Tool
+    tool_quick_save_name: "快速保存",
+    tool_quick_save_desc: "一键将当前文档保存到指定目录。",
+    label_format: "图片格式",
+    label_file_naming: "命名规则",
+    label_save_targets: "保存目录",
+    btn_add_target: "添加保存目录",
+    btn_run_tool: "运行工具",
+    btn_running: "运行中...",
+    option_doc_name: "文档名",
+    option_timestamp: "时间戳",
+    option_doc_time: "文档名_时间戳",
+    btn_save_to: "保存到此目录",
+    btn_delete: "删除",
+    msg_saved: "已保存到 {path}",
+    error_no_doc: "无活动文档",
+    error_no_target: "请先添加保存目录",
+    error_invalid_target: "目录无效",
+
+    btn_close: "关闭",
+  },
+
+  en: {
+    // Tabs
+    tab_edit: "Edit",
+    tab_generate: "Generate",
+    tab_tools: "Tools",
+
+    // Edit Tab
+    label_model: "Model",
+    label_ref_images: "Reference Images",
+    label_width: "Width",
+    label_height: "Height",
+    label_prompt: "Prompt",
+    placeholder_prompt: "Describe the image you want to generate...",
+    label_advanced: "Advanced",
+    label_optimize_prompt: "Prompt Optimization",
+    label_auto_size: "Auto Size Adjust",
+    label_feather: "Mask Feather",
+    label_create_result_mask: "Create Result Mask",
+    label_create_hidden_mask: "Create Hidden Mask",
+    label_quantity: "Quantity",
+    prompt_generate_x_images: "Generate {0} images.",
+    label_layer_color: "Layer Color",
+    label_ratio: "Ratio",
+    btn_follow_selection: "Follow Selection",
+    option_disabled: "Disabled",
+    option_enabled: "Enabled",
+    option_standard: "Standard",
+    btn_generate: "Generate",
+    btn_generating: "Generating...",
+    btn_cancel_generate: "Cancel",
+    btn_placing: "Placing...",
+    btn_sync_selection: "Sync Selection",
+    label_results: "Results",
+    label_results_pending: "Results (New)",
+    task_summary_running: "{running} running",
+    task_summary_pending: "{running} running, {pending} new results",
+    task_summary_idle: "{total} tasks recorded",
+    task_status_running: "Running",
+    task_status_completed: "Completed",
+    task_status_failed: "Failed",
+    task_status_cancelled: "Cancelled",
+    task_status_doc_closed: "Document Closed",
+    task_result_count: "{count} results",
+    btn_switch_document: "Switch",
+    btn_clear_task: "Clear",
+
+    // Settings
+    title_settings: "Settings",
+    label_api_keys: "API Keys",
+    label_ppio: "PPIO Cloud",
+    label_modelscope: "ModelScope",
+    placeholder_api_key: "Enter API Key",
+    label_ratio_presets: "Selection Ratio Limit",
+    checkbox_adjust_ratio: "Adjust Selection Ratio",
+    info_ratio_lock: "Disable for custom dimensions",
+    placeholder_new_ratio: "e.g. 16:9",
+    btn_add: "Add",
+    btn_reset: "Reset",
+    btn_cancel: "Cancel",
+    btn_back: "Back",
+    btn_confirm: "OK",
+    confirm_cancel_title: "Cancel Generation",
+    confirm_cancel_message:
+      "Are you sure you want to cancel the current generation?",
+    btn_save: "Save",
+    label_language: "语言/Language",
+    checkbox_show_provider_prefix: "Show provider prefix",
+
+    label_negative_prompt: "Negative Prompt",
+    placeholder_negative_prompt: "Unwanted content...",
+    label_steps: "Steps",
+    label_guidance: "Guidance",
+    label_max_size: "Max Size",
+    label_resolution: "Resolution",
+    label_quality: "Quality",
+    option_quality_auto: "Auto",
+    option_quality_low: "Low",
+    option_quality_medium: "Medium",
+    option_quality_high: "High",
+    label_kie: "KIE",
+    label_grsai: "Grsai",
+    label_grsai_version: "Version",
+    label_google_search: "Google Search",
+
+    // Generate Tab (placeholder)
+    msg_generate_wip: "🚧 Text-to-image coming soon...",
+
+    // Tools Tab
+    msg_tools_wip: "🛠️ Tools coming soon...",
+    label_tool_select: "Select Tool",
+
+    // Error messages
+    error_no_prompt: "Please enter a prompt",
+    error_no_api_key: "Please configure API Key in settings",
+    error_no_images: "API returned no images",
+    error_no_selection: "No active selection",
+    error_no_layers_selected: "No layers selected",
+    error_generate_failed: "Generation failed",
+    error_place_failed: "Failed to place image",
+    error_switch_document_failed: "Failed to switch document",
+    error_save_failed: "Failed to save settings",
+    error_export_layer_failed: "Layer export failed",
+
+    // Model Manager Panel
+    title_model_manager: "Model Manager",
+    label_model_visibility: "Model Visibility",
+    info_model_visibility:
+      "Hidden models won't appear in the main panel's model selector",
+    label_default_models: "Default Models",
+    label_default_edit_model: "Edit Tab",
+    label_default_gen_model: "Generate Tab",
+    info_model_manager_tip:
+      "Changes will take effect when the main panel is reopened",
+    // Quick Save Tool
+    tool_quick_save_name: "Quick Save",
+    tool_quick_save_desc: "Quickly save current document to configured folders.",
+    label_format: "Format",
+    label_file_naming: "File Naming",
+    label_save_targets: "Save Targets",
+    btn_add_target: "Add Save Target",
+    btn_run_tool: "Run Tool",
+    btn_running: "Running...",
+    option_doc_name: "Doc Name",
+    option_timestamp: "Timestamp",
+    option_doc_time: "Doc Name_Timestamp",
+    btn_save_to: "Save to this folder",
+    btn_delete: "Delete",
+    msg_saved: "Saved to {path}",
+    error_no_doc: "No active document",
+    error_no_target: "Please add a save target first",
+    error_invalid_target: "Invalid target folder",
+
+    btn_close: "Close",
+  },
+};
+
+let currentLang: LangCode = "zh";
+
+/** Initialize plugin language from the Photoshop UI locale (zh → zh else en). */
+export function initLanguageFromHost(): LangCode {
+  try {
+    const locale = uxp.host.uiLocale; // e.g. "zh_CN", "en_US"
+
+    if (locale && locale.startsWith("zh")) {
+      currentLang = "zh";
+    } else {
+      currentLang = "en";
+    }
+
+    console.log(`[Localization] PS语言: ${locale}, 插件语言: ${currentLang}`);
+    return currentLang;
+  } catch (e) {
+    console.warn("[Localization] 无法获取宿主语言，使用默认中文", e);
+    currentLang = "zh";
+    return currentLang;
+  }
+}
+
+export function setLanguage(lang: string): void {
+  if (lang === "zh" || lang === "en") {
+    currentLang = lang;
+  }
+}
+
+export function getLanguage(): LangCode {
+  return currentLang;
+}
+
+/** Translate a key, replacing `{param}` placeholders. */
+export function t(
+  key: string,
+  params: Record<string, string | number> = {},
+): string {
+  const lang = translations[currentLang] || translations.zh;
+  let text = lang[key] || translations.zh[key] || key;
+
+  Object.keys(params).forEach((param) => {
+    text = text.replace(new RegExp(`\\{${param}\\}`, "g"), String(params[param]));
+  });
+
+  return text;
+}
+
+export function getAvailableLanguages(): { code: LangCode; name: string }[] {
+  return [
+    { code: "zh", name: "中文" },
+    { code: "en", name: "English" },
+  ];
+}
