@@ -71,4 +71,12 @@ UI 基础层，按"避免过早抽象"做精简落地：
 - **Settings**（`features/settings/SettingsView.tsx`，迁移 `settings.js`）：4 个 Provider（ppio/modelscope/kie/grsai）API Key（secureStorage）+ 注册链接（`shell.openExternal`）、语言切换（即时生效，`App` 订阅 store.language 触发全树重渲染）、调整选区比例开关、比例预设增删/重置。
 - **Edit 通用化**：模型选择器列出全部可见模型（`ModelManager.getVisibleModels()`，标签 `名称 (Provider)` 去重），API Key 改由 Settings 管理；齿轮按钮进入 Settings。
 - **本增量仍未做**（后续增量）：Edit 高级控件（auto-size 2K/4K、数量、负面/步数/引导、分辨率/质量按钮、google_search、grsai 选择器）、参考图、蒙版/羽化、Generate Tab、任务中心、跨文档任务、工具 Tab、模型管理面板。未暴露的高级参数走 use-case 默认值（resolution 2K、quality basic/auto 等）。
-- 验证：`pnpm typecheck` ✅、`pnpm lint` ✅（0 error）、`pnpm build` ✅。**待用户 PS 验证**：齿轮进设置→填各 Provider Key/切换语言/改比例预设→返回→切换模型→生成→回填。
+- 验证：`pnpm typecheck` ✅、`pnpm lint` ✅（0 error）、`pnpm build` ✅。**已用户验证通过**（下拉/图标/语言修复后）。
+
+### 增量 4b：Edit 高级控件（能力驱动，待运行时验证）
+- 新增 `SpSlider`、`ToggleGroup`/`ToggleButton` 包装；`features/edit/AdvancedControls.tsx` 按 capabilities 渲染：optimize_prompt、auto_size(2K/4K)、multi_image 数量、resolution、quality(basic/high 或 quality_ui medium/high)、quality_select、google_search、grsai_model_selector/grsai_resolution/grsai_gpt_version、negative_prompt、steps、guidance、max_size_input。
+- `initControls(model)` 按 defaultParams/paramLimits 初始化；切换模型重置。
+
+### 增量 4c：Edit 参考图（待运行时验证）
+- `features/edit/ReferenceImages.tsx`：文件多选上传（`fs.getFileForOpening`）、从活动图层导入（`quickExportLayersToPngBase64`）、缩略图删除；按 `ref_images` 显示、`maxRefImages` 限制。拖拽排序暂缓（按插入顺序）。
+- 验证：`pnpm typecheck` ✅、`pnpm lint` ✅（0 error）、`pnpm build` ✅。**待用户 PS 验证**。
