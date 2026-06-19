@@ -1,0 +1,74 @@
+# 迁移进度
+
+新工程位于 `app/`；旧插件在仓库根（`index.js` + `modules/` + `index.css`）作为行为参考与回归基线，迁移完成后归档。
+
+详细方案见计划文件（Bolt UXP + Vite + React + TS 重构方案）。
+
+| 阶段 | 内容 | 状态 |
+| --- | --- | --- |
+| Phase 0 | Bolt UXP 工程骨架（React+TS、manifest v5 两面板、tooling、CLAUDE/docs） | ✅ 已完成 |
+| Phase 1 | 迁移无 UI 核心层为 TS（core/models/providers/photoshop/infrastructure/i18n/utils） | ✅ 已完成 |
+| Phase 2 | UI 基础层（Spectrum JSX intrinsics、移植 index.css、Zustand store） | ✅ 已完成 |
+| Phase 3 | 首个端到端纵切片（Edit Tab + 一个 PPIO 模型打通管线） | ✅ 已完成（用户运行时验证通过） |
+| Phase 4 | 迁移其余功能（Generate / 参考图 / 任务中心 / 设置 / 工具 / 模型管理） | 🔄 进行中（分增量） |
+| Phase 5 | 生产构建与发布（CCX、release.yml、更新 adapter skill 路径） | ⏳ 待开始 |
+| Phase 6 | 提升 `app/` 到根、归档旧代码 | ⏳ 待开始 |
+
+## Phase 0 完成记录
+
+- 用 `bolt-uxp@1.3.8` 模板（React 变体）落地 `app/`：`uxp.config.ts`、`vite.config.ts`、`tsconfig.json`、`package.json`、`globals.d.ts`、`src/{index.tsx,main.tsx,globals.ts,api/uxp.ts,api/errors.ts}`。
+- 生成的 `app/dist/manifest.json` 与旧 `manifest.json` 1:1 一致（id/name/version、manifestVersion 5、host PS 23.0.0 apiVersion 2、两个面板、权限）。
+- 验证：`pnpm typecheck` ✅、`pnpm build` ✅、`pnpm lint` ✅（0 error）、`pnpm test` ✅（暂无用例）。
+- 待用户验证：UXP Developer Tool 加载 `app/dist`，两个面板（痕迹AI / 模型管理）正常显示。
+
+> 注：create-bolt-uxp@1.3.10 存在版本错配 bug（请求未发布的 `bolt-uxp@^1.3.10`），故采用 1.3.8 模板手工落地 React 变体。
+
+## Phase 1 完成记录
+
+机械式 CommonJS→TS/ESM 迁移，**行为不变**，落地于 `app/src/`：
+
+- `core/types`（Model/Capabilities/GenerateOptions/GenPayload 等）、`core/models`（`param-schema.ts` + `model-manager.ts` 单例）。
+- `models/**`：19 个模型全部迁移，统一 `Model` 接口，`models/index.ts` 保持注册顺序。
+- `providers/**`：`base/ppio/kie/modelscope/grsai`（上传/提交/轮询/取消 `isCancelled` 行为保留）。
+- `photoshop/`：`host.ts`（集中 app/core/action/fs/formats）、`queries/{selection,layer_export}.ts`、`commands/{selection,layer}.ts`。
+- `infrastructure/storage`、`i18n`、`shared/utils/{index,size}.ts`。
+
+关键设计：`globals.ts` 改为 import-safe（非 UXP 环境返回 `{}` 桩），使纯逻辑可在 Vitest(node) 下直接测试。`findClosestRatio` 调用方传入比例列表，保持纯函数可测。Photoshop `suspendHistory/resumeHistory/crop/itemIndex` 因 `@types/photoshop` 与运行时签名不一致，在调用点做 `any` 强转以保留真实运行时行为。
+
+验证：`pnpm typecheck` ✅、`pnpm lint` ✅（0 error；模板 `errors.ts` 3 处 any warning）、`pnpm test` ✅（26 个用例：size/utils/model-manager/payload）、`pnpm build` ✅。
+
+> 注：新 TS 模块尚未被入口 `index.tsx` 引用，故暂不进入打包产物（Phase 3 起接线）；当前通过 typecheck/test 保证正确性。`applyTranslations`（DOM 注入）未迁移，React 直接用 `t()` 渲染。
+
+## Phase 2 完成记录
+
+UI 基础层，按"避免过早抽象"做精简落地：
+
+- **Spectrum 组件方案修正**：UXP 的 `sp-*` 是宿主原生 widget（旧插件未引入任何 Spectrum 包），并非 npm Spectrum Web Components；npm 的 `@swc-react` 面向 Web SWC，与 UXP 不兼容。按 Bolt 官方指引，正确做法是把 `sp-*` 声明为 React **JSX intrinsic elements**——这才是 UXP 下"用 React 包装 Spectrum、1:1 沿用视觉"的实现。已在 `app/globals.d.ts` 声明全部 16 个用到的 `sp-*`（action-button/body/button/checkbox/detail/divider/heading/label/menu/menu-item/picker/slider/switch/tab/tabs/textarea/textfield）+ `uxp-panel`，属性用宽松开放袋类型。
+- **样式**：`index.css`（792 行）原样移植为 `app/src/shared/styles/global.css`，由 `index.tsx` 全局引入（无 url() 资源依赖）。采用全局样式而非 CSS Modules，以 1:1 保真现有选择器；后续如需再按组件模块化。
+- **Store**：`app/src/store/app-store.ts`（Zustand）仅含 `language` 与 `editModelId/genModelId`（明确跨组件共享的最小集）。任务状态 / 跨文档任务 store 推迟到 Phase 4 task-center，按其真实形态再建，避免臆测。
+- **shared/components**：未预先搭建通用组件库，改为 Phase 3/4 按功能就地构建（避免投机抽象）。
+
+验证：`pnpm typecheck` ✅、`pnpm lint` ✅（0 error）、`pnpm build` ✅（CSS 已并入 UXP 单 bundle）。
+
+## Phase 3 完成记录（待运行时验证）
+
+打通 Edit Tab 端到端纵切片（PPIO 模型），管线接入打包产物（build 模块数 35 → 72）。
+
+- **use-case**：`features/edit/use-cases/run-edit-generation.ts`——UI 无关的生成编排（选区→8px 取整→比例强制/用户调整→`getSelectionBase64`→auto_size 缩放→`adaptSizeForApi`→`createPayload`→`generate`），并把 generate.js 的"能力→参数"映射上移到 use-case（`collectModelOptions`，覆盖 optimize/negative/steps/guidance/maxSize/resolution/quality/quality_select/google_search/grsai* 全集）。返回 `resultUrls + bounds`，**放置与原版一致地放到点击缩略图时执行**。
+- **UI**：`features/edit/EditPanel.tsx`——PPIO 模型选择器、提示词、（按能力显示）提示词优化、生成/取消、结果缩略图（点击放置：存在则 `replaceLayerContent`，否则 `placeImageToSelection`，复刻 results.js）。值通过 ref 在动作时读取（规避 UXP 自定义元素事件差异）；sp-picker 用原生 `change` 监听同步选择。含一个最小 PPIO API Key 行。
+- **接线**：`app/AiGenPanel.tsx`（渲染 EditPanel）、`app/ModelManagerPanel.tsx`（占位）、`main.tsx`（两个 `<uxp-panel>`）、`index.tsx`（首屏前 `initLanguageFromHost()`）。
+- **本切片的简化（Phase 4 补全）**：仅 PPIO 模型；auto-size 2K/4K、quantity、负面/步数/引导、分辨率/质量、参考图、蒙版/羽化、任务中心、跨文档任务、取消确认弹窗均未在 UI 暴露（use-case 已支持参数）；取消为简单标志位（轮询型模型即时生效）。视觉为主题化基础版，非逐像素还原。
+
+验证：`pnpm typecheck` ✅、`pnpm lint` ✅（0 error）、`pnpm build` ✅。**运行时需用户在 PS 验证**：填 PPIO Key→建选区→输入提示词→生成→点击结果回填。
+
+### 运行时修复：sp-* getter-only 属性导致面板空白
+首次 PS 加载报 `Cannot set property value ... which has only a getter`（React 19 给自定义元素 `sp-picker`/`sp-menu-item` 的 getter-only `value` 做属性赋值）→ 整树挂载失败、面板空白。已改为通过属性设置（ref `setAttribute("value", …)`）+ ref 读取 + 原生 `change` 监听。规则见 `docs/rules/architecture.md` 的"UXP 原生 widget 在 React 中的绑定"。重新 `pnpm build` 待验证。
+
+## Phase 4 进度（分增量）
+
+### 增量 4a：Settings + 全 Provider Edit（待运行时验证）
+- **可复用 Spectrum 包装组件**（`shared/components/`）：`SpTextfield`（含 textarea/password）、`SpPicker`、`SpCheckbox`——统一封装"属性设置 value/checked + 原生事件读取"的绑定模式，复用 Phase 3 的 getter-only 经验。
+- **Settings**（`features/settings/SettingsView.tsx`，迁移 `settings.js`）：4 个 Provider（ppio/modelscope/kie/grsai）API Key（secureStorage）+ 注册链接（`shell.openExternal`）、语言切换（即时生效，`App` 订阅 store.language 触发全树重渲染）、调整选区比例开关、比例预设增删/重置。
+- **Edit 通用化**：模型选择器列出全部可见模型（`ModelManager.getVisibleModels()`，标签 `名称 (Provider)` 去重），API Key 改由 Settings 管理；齿轮按钮进入 Settings。
+- **本增量仍未做**（后续增量）：Edit 高级控件（auto-size 2K/4K、数量、负面/步数/引导、分辨率/质量按钮、google_search、grsai 选择器）、参考图、蒙版/羽化、Generate Tab、任务中心、跨文档任务、工具 Tab、模型管理面板。未暴露的高级参数走 use-case 默认值（resolution 2K、quality basic/auto 等）。
+- 验证：`pnpm typecheck` ✅、`pnpm lint` ✅（0 error）、`pnpm build` ✅。**待用户 PS 验证**：齿轮进设置→填各 Provider Key/切换语言/改比例预设→返回→切换模型→生成→回填。
