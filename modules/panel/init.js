@@ -12,11 +12,20 @@ const { initToolsTab } = require("./tools_tab.js");
 const { createRefImageManager } = require("./ref_image_manager.js");
 const panelHtml = require("./html.js");
 const TaskState = require("./task_state.js");
+const TaskStore = require("./document_task_store.js");
+const { renderResults } = require("./results.js");
+const { createTaskCenter } = require("./task_center.js");
+const action = require("photoshop").action;
 
 // 模块内部状态
 let currentModelId = null;
 let editRefManager = null;
 let savedRootNode = null; // 保存 rootNode 引用
+let taskCenter = null;
+let listenerRegistered = false;
+let syncTimer = null;
+let storeListenerRegistered = false;
+let isSyncingUI = false;
 
 // 注册模型更新监听器
 ModelManager.addListener(() => {
@@ -35,9 +44,11 @@ function initPanel(node) {
     const rootNode = node || document.body;
     savedRootNode = rootNode; // 保存引用供回调使用
     TaskState.setRootNode(rootNode);
+    TaskStore.syncOpenDocuments({ silent: true });
 
     // 动态注入 HTML 内容
     rootNode.innerHTML = panelHtml;
+    taskCenter = createTaskCenter(rootNode);
 
     // 获取默认模型
     const defaultModel = ModelManager.getDefaultModelForTab("edit");
@@ -149,6 +160,39 @@ function initPanel(node) {
     rootNode.querySelector("#btn-cancel-generate")?.addEventListener("click", () => {
         handleCancelClick(rootNode);
     });
+
+    const createResultMaskCheckbox = rootNode.querySelector("#create-result-mask");
+    const createHiddenMaskCheckbox = rootNode.querySelector("#create-hidden-mask");
+    const maskFeatherRow = rootNode.querySelector("#mask-feather-row");
+    const featherInput = rootNode.querySelector("#feather-value");
+
+    function syncMaskControls(changedBy) {
+        const resultMaskEnabled = Boolean(createResultMaskCheckbox?.checked);
+        const hiddenMaskEnabled = Boolean(createHiddenMaskCheckbox?.checked);
+
+        if (changedBy === "result" && resultMaskEnabled && createHiddenMaskCheckbox) {
+            createHiddenMaskCheckbox.checked = false;
+        }
+        if (changedBy === "hidden" && hiddenMaskEnabled && createResultMaskCheckbox) {
+            createResultMaskCheckbox.checked = false;
+        }
+
+        const finalResultMaskEnabled = Boolean(createResultMaskCheckbox?.checked);
+        if (maskFeatherRow) {
+            maskFeatherRow.style.opacity = finalResultMaskEnabled ? "1" : "0.5";
+        }
+        if (featherInput) {
+            featherInput.disabled = !finalResultMaskEnabled;
+        }
+    }
+
+    if (createResultMaskCheckbox) {
+        createResultMaskCheckbox.addEventListener("change", () => syncMaskControls("result"));
+    }
+    if (createHiddenMaskCheckbox) {
+        createHiddenMaskCheckbox.addEventListener("change", () => syncMaskControls("hidden"));
+    }
+    syncMaskControls();
 
     // 高级参数折叠
     const toggleAdvanced = rootNode.querySelector("#btn-toggle-advanced");
@@ -298,6 +342,11 @@ function initPanel(node) {
 
     // 初始化 Tools Tab
     initToolsTab(rootNode);
+
+    bindTaskCenter(rootNode);
+    registerDocumentListeners();
+    registerStoreListener();
+    syncActiveDocumentUI();
 }
 
 /**
@@ -318,6 +367,127 @@ function switchTab(root, tabName) {
             } else {
                 content.classList.add("hidden");
             }
+        }
+    });
+}
+
+function getResultConfig(tabType) {
+    if (tabType === TaskStore.TAB_GENERATE) {
+        return {
+            sectionId: "#gen-results-section",
+            galleryId: "#gen-result-gallery",
+            titleId: "#gen-results-title",
+            featherElementId: null
+        };
+    }
+
+    return {
+        sectionId: "#results-section",
+        galleryId: "#result-gallery",
+        titleId: "#results-title",
+        featherElementId: "#feather-value"
+    };
+}
+
+function renderCurrentDocumentResults(root, tabType) {
+    const docContext = TaskStore.getCurrentDocumentContext();
+    const config = getResultConfig(tabType);
+    const section = root.querySelector(config.sectionId);
+    const title = root.querySelector(config.titleId);
+
+    if (!section || !title) return;
+
+    if (!docContext) {
+        section.style.display = "none";
+        title.textContent = t("label_results");
+        return;
+    }
+
+    const resultState = TaskStore.getResultState(docContext.documentId, tabType);
+    if (!resultState || !Array.isArray(resultState.resultUrls) || resultState.resultUrls.length === 0) {
+        section.style.display = "none";
+        title.textContent = t("label_results");
+        return;
+    }
+
+    title.textContent = resultState.hasPendingPlacement ? t("label_results_pending") : t("label_results");
+    renderResults(root, resultState.resultUrls, resultState.selectionBounds, resultState.prompt, {
+        resultSectionId: config.sectionId,
+        resultGalleryId: config.galleryId,
+        featherElementId: config.featherElementId || undefined,
+        taskId: resultState.taskId,
+        documentId: resultState.documentId
+    });
+}
+
+function syncActiveDocumentUI() {
+    if (!savedRootNode || isSyncingUI) return;
+
+    isSyncingUI = true;
+    try {
+        TaskStore.syncOpenDocuments({ silent: true });
+        TaskState.updateAllButtonsUI();
+        renderCurrentDocumentResults(savedRootNode, TaskStore.TAB_EDIT);
+        renderCurrentDocumentResults(savedRootNode, TaskStore.TAB_GENERATE);
+        if (taskCenter) {
+            taskCenter.render();
+        }
+    } finally {
+        isSyncingUI = false;
+    }
+}
+
+function handleTaskStoreChange() {
+    syncActiveDocumentUI();
+}
+
+function scheduleSync() {
+    if (syncTimer) {
+        clearTimeout(syncTimer);
+    }
+
+    syncTimer = setTimeout(() => {
+        syncTimer = null;
+        syncActiveDocumentUI();
+    }, 80);
+}
+
+function registerDocumentListeners() {
+    if (listenerRegistered) return;
+
+    action.addNotificationListener(["select", "open", "close"], () => {
+        scheduleSync();
+    });
+    listenerRegistered = true;
+}
+
+function registerStoreListener() {
+    if (storeListenerRegistered) return;
+    TaskStore.addListener(handleTaskStoreChange);
+    storeListenerRegistered = true;
+}
+
+function bindTaskCenter(root) {
+    if (!taskCenter) return;
+
+    taskCenter.bindActions({
+        onCancel: async (taskId) => {
+            TaskStore.cancelTask(taskId);
+            TaskState.endTask(taskId);
+            TaskState.updateAllButtonsUI();
+        },
+        onSwitch: async (taskId) => {
+            const task = TaskStore.getTask(taskId);
+            if (!task) return;
+
+            try {
+                await TaskStore.activateDocument(task.documentId);
+            } catch (error) {
+                await app.showAlert(`${t("error_switch_document_failed")}: ${error.message}`);
+            }
+        },
+        onClear: async (taskId) => {
+            TaskStore.clearTask(taskId);
         }
     });
 }

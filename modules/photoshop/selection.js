@@ -220,9 +220,40 @@ async function selectAll() {
     }, { commandName: "Select All" });
 }
 
+/**
+ * 取消当前选区（相当于 Ctrl+D）
+ */
+async function clearSelection() {
+    const { batchPlay } = require("photoshop").action;
+    const { executeAsModal } = require("photoshop").core;
+
+    await executeAsModal(async () => {
+        await batchPlay(
+            [
+                {
+                    _obj: "set",
+                    _target: [
+                        {
+                            _ref: "channel",
+                            _property: "selection"
+                        }
+                    ],
+                    to: {
+                        _enum: "ordinal",
+                        _value: "none"
+                    },
+                    _isCommand: false
+                }
+            ],
+            {}
+        );
+    }, { commandName: "Clear Selection" });
+}
+
 module.exports = {
     getSelectionBounds,
     getSelectionBase64,
     setSelection,
-    selectAll
+    selectAll,
+    clearSelection
 };

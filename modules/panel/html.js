@@ -31,6 +31,13 @@ module.exports = `
         </sp-action-button>
     </header>
 
+    <section class="task-center" id="task-center" style="display: none;">
+        <div class="task-center-summary" id="task-center-summary"></div>
+        <div class="task-center-panel" id="task-center-panel">
+            <div class="task-center-list" id="task-center-list"></div>
+        </div>
+    </section>
+
     <!-- ================= 编辑 Tab 内容 ================= -->
     <div id="tab-content-edit" class="tab-content">
         <!-- 模型选择 -->
@@ -185,7 +192,17 @@ module.exports = `
                 </div>
 
                 <div class="param-row" style="margin-top: 8px;">
-                    <sp-label data-i18n="label_feather">羽化</sp-label>
+                    <sp-label data-i18n="label_create_result_mask">创建结果蒙版</sp-label>
+                    <sp-checkbox id="create-result-mask" checked></sp-checkbox>
+                </div>
+
+                <div class="param-row" style="margin-top: 8px;">
+                    <sp-label data-i18n="label_create_hidden_mask">创建隐藏蒙版</sp-label>
+                    <sp-checkbox id="create-hidden-mask"></sp-checkbox>
+                </div>
+
+                <div class="param-row" id="mask-feather-row" style="margin-top: 8px;">
+                    <sp-label data-i18n="label_feather">蒙版羽化</sp-label>
                     <div style="display: flex; align-items: center;">
                         <sp-textfield type="number" id="feather-value" value="25" min="0"
                             style="width: 70px;"></sp-textfield>
@@ -252,7 +269,7 @@ module.exports = `
 
         <!-- 结果展示 -->
         <section class="section results" id="results-section" style="display: none;">
-            <sp-label data-i18n="label_results">生成结果</sp-label>
+            <sp-label id="results-title" data-i18n="label_results">生成结果</sp-label>
             <div class="result-gallery" id="result-gallery"></div>
         </section>
     </div>
@@ -481,7 +498,7 @@ module.exports = `
 
         <!-- 结果展示 -->
         <section class="section results" id="gen-results-section" style="display: none;">
-            <sp-label data-i18n="label_results">生成结果</sp-label>
+            <sp-label id="gen-results-title" data-i18n="label_results">生成结果</sp-label>
             <div class="result-gallery" id="gen-result-gallery"></div>
         </section>
     </div>

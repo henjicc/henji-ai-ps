@@ -1,42 +1,15 @@
-// modules/panel/task_state.js
-// 共享任务状态管理，用于 Edit Tab 和 Generate Tab 状态联动
+const TaskStore = require("./document_task_store.js");
 
 const DEFAULT_ESTIMATED_SECONDS = 60;
 const PROGRESS_TICK_MS = 100;
 const PROGRESS_TARGET_AT_DURATION = 90;
 const PROGRESS_MAX_BEFORE_COMPLETE = 99.99;
-const FAST_FINISH_MS = 300;
-const FAST_FINISH_TICK_MS = 50;
 
-// 全局任务状态
-let currentTaskId = null;
 let savedRootNode = null;
-let progressTimer = null;
-let finishTimer = null;
-let progressStartMs = 0;
-let progressDurationMs = DEFAULT_ESTIMATED_SECONDS * 1000;
-let progressTauMs = 0;
-let currentProgress = 0;
+const progressTimers = new Map();
 
-/**
- * 设置根节点引用（初始化时调用）
- */
 function setRootNode(root) {
     savedRootNode = root;
-}
-
-/**
- * 获取当前任务 ID
- */
-function getTaskId() {
-    return currentTaskId;
-}
-
-/**
- * 检查是否有任务正在进行
- */
-function isGenerating() {
-    return currentTaskId !== null;
 }
 
 function resolveEstimatedDurationMs(options = {}) {
@@ -60,8 +33,8 @@ function calcTauMs(durationMs) {
     return Math.max(1, -durationMs / Math.log(ratio));
 }
 
-function computeProgress(elapsedMs) {
-    const expPart = 100 * (1 - Math.exp(-elapsedMs / progressTauMs));
+function computeProgress(elapsedMs, tauMs) {
+    const expPart = 100 * (1 - Math.exp(-elapsedMs / tauMs));
     return Math.min(PROGRESS_MAX_BEFORE_COMPLETE, expPart);
 }
 
@@ -79,171 +52,125 @@ function buildProgressBackground(progress) {
     return `linear-gradient(90deg, #23db53 0%, #23db53 ${value}, #8a8a8a ${value}, #8a8a8a 100%)`;
 }
 
+function clearButtonProgress(button) {
+    if (!button) return;
+    const surface = getButtonSurface(button);
+    button.style.background = "";
+    if (surface) surface.style.background = "";
+    button.setAttribute("aria-valuenow", "0");
+}
+
 function updateProgressUI(progress) {
     if (!savedRootNode) return;
+
     const background = buildProgressBackground(progress);
     const editBtn = savedRootNode.querySelector("#btn-generating");
     const genBtn = savedRootNode.querySelector("#gen-btn-generating");
 
-    if (editBtn) {
-        const surface = getButtonSurface(editBtn);
-        editBtn.style.background = background;
+    [editBtn, genBtn].forEach(button => {
+        if (!button) return;
+        const surface = getButtonSurface(button);
+        button.style.background = background;
         if (surface) surface.style.background = background;
-        editBtn.setAttribute("aria-valuenow", String(Math.round(progress)));
-    }
-    if (genBtn) {
-        const surface = getButtonSurface(genBtn);
-        genBtn.style.background = background;
-        if (surface) surface.style.background = background;
-        genBtn.setAttribute("aria-valuenow", String(Math.round(progress)));
-    }
+        button.setAttribute("aria-valuenow", String(Math.round(progress)));
+    });
 }
 
-function setProgress(progress) {
-    const next = Math.max(0, Math.min(100, Number(progress)));
-    currentProgress = next;
-    updateProgressUI(currentProgress);
-}
+function startTask(documentId, options = {}) {
+    const durationMs = resolveEstimatedDurationMs(options);
+    const tauMs = calcTauMs(durationMs);
+    const timerState = {
+        startedAt: Date.now(),
+        tauMs
+    };
 
-function startProgress(durationMs) {
-    if (progressTimer) clearInterval(progressTimer);
-    if (finishTimer) {
-        clearInterval(finishTimer);
-        finishTimer = null;
-    }
+    stopProgress(documentId);
+    progressTimers.set(documentId, timerState);
 
-    progressDurationMs = Math.max(1, durationMs);
-    progressStartMs = Date.now();
-    progressTauMs = calcTauMs(progressDurationMs);
-    setProgress(0);
-
-    progressTimer = setInterval(() => {
-        if (!currentTaskId) {
-            clearInterval(progressTimer);
-            progressTimer = null;
+    timerState.intervalId = setInterval(() => {
+        const task = TaskStore.getRunningTaskForDocument(documentId);
+        if (!task) {
+            stopProgress(documentId);
             return;
         }
-        const elapsed = Date.now() - progressStartMs;
-        setProgress(computeProgress(elapsed));
+
+        const elapsed = Date.now() - timerState.startedAt;
+        const progress = computeProgress(elapsed, timerState.tauMs);
+        TaskStore.updateTaskProgress(task.taskId, progress);
+
+        if (TaskStore.getActiveDocumentId() === documentId) {
+            updateProgressUI(progress);
+        }
     }, PROGRESS_TICK_MS);
 }
 
-function stopProgress(resetProgress = true) {
-    if (progressTimer) {
-        clearInterval(progressTimer);
-        progressTimer = null;
+function stopProgress(documentId) {
+    const timerState = progressTimers.get(documentId);
+    if (timerState?.intervalId) {
+        clearInterval(timerState.intervalId);
     }
-    if (finishTimer) {
-        clearInterval(finishTimer);
-        finishTimer = null;
-    }
-    if (resetProgress) setProgress(0);
-}
-
-/**
- * 开始新任务，返回任务 ID
- */
-function startTask(options = {}) {
-    const taskId = Date.now();
-    currentTaskId = taskId;
-    updateAllButtonsUI();
-    const durationMs = resolveEstimatedDurationMs(options);
-    startProgress(durationMs);
-    return taskId;
+    progressTimers.delete(documentId);
 }
 
 function finishTask(taskId) {
-    if (currentTaskId !== taskId) return;
-    if (progressTimer) {
-        clearInterval(progressTimer);
-        progressTimer = null;
-    }
-    if (finishTimer) {
-        clearInterval(finishTimer);
-        finishTimer = null;
-    }
-
-    const startValue = currentProgress;
-    const startMs = Date.now();
-
-    finishTimer = setInterval(() => {
-        const elapsed = Date.now() - startMs;
-        const t = Math.min(1, elapsed / FAST_FINISH_MS);
-        const value = startValue + (100 - startValue) * t;
-        setProgress(value);
-        if (t >= 1) {
-            clearInterval(finishTimer);
-            finishTimer = null;
-            currentTaskId = null;
-            updateAllButtonsUI();
-            setProgress(0);
-        }
-    }, FAST_FINISH_TICK_MS);
+    const task = TaskStore.getTask(taskId);
+    if (!task) return;
+    stopProgress(task.documentId);
 }
 
-/**
- * 结束任务（仅当任务 ID 匹配时）
- */
 function endTask(taskId) {
-    if (currentTaskId === taskId) {
-        currentTaskId = null;
-        updateAllButtonsUI();
-        stopProgress();
-    }
+    const task = TaskStore.getTask(taskId);
+    if (!task) return;
+    stopProgress(task.documentId);
 }
 
-/**
- * 取消当前任务
- */
-function cancelTask() {
-    currentTaskId = null;
-    updateAllButtonsUI();
-    stopProgress();
+function isGenerating(documentId) {
+    const targetId = documentId || TaskStore.getActiveDocumentId();
+    if (!targetId) return false;
+    return TaskStore.hasRunningTaskForDocument(targetId);
 }
 
-/**
- * 更新所有 Tab 的按钮 UI
- */
+function getTaskId(documentId) {
+    const task = TaskStore.getRunningTaskForDocument(documentId || TaskStore.getActiveDocumentId());
+    return task?.taskId || null;
+}
+
+function cancelTask(documentId) {
+    const task = TaskStore.getRunningTaskForDocument(documentId || TaskStore.getActiveDocumentId());
+    if (!task) return null;
+    stopProgress(task.documentId);
+    return TaskStore.cancelTask(task.taskId);
+}
+
 function updateAllButtonsUI() {
-    if (!savedRootNode) {
-        console.error("[TaskState] savedRootNode is null!");
-        return;
-    }
+    if (!savedRootNode) return;
 
-    const isActive = currentTaskId !== null;
-    console.log(`[TaskState] updateAllButtonsUI: isActive=${isActive}, taskId=${currentTaskId}`);
+    const activeDocumentId = TaskStore.getActiveDocumentId();
+    const activeTask = activeDocumentId ? TaskStore.getRunningTaskForDocument(activeDocumentId) : null;
+    const isActive = Boolean(activeTask);
 
-    // Edit Tab 按钮
     const editGenBtn = savedRootNode.querySelector("#btn-generate");
     const editWrapper = savedRootNode.querySelector("#generating-btn-wrapper");
+    const genGenBtn = savedRootNode.querySelector("#gen-btn-generate");
+    const genWrapper = savedRootNode.querySelector("#gen-generating-btn-wrapper");
 
     if (editGenBtn && editWrapper) {
         editGenBtn.style.display = isActive ? "none" : "";
         editWrapper.style.display = isActive ? "" : "none";
-        // 强制重绘，有时候 UXP 需要
         editGenBtn.offsetHeight;
-        console.log(`[TaskState] Updated Edit Tab: btn=${editGenBtn.style.display}, wrapper=${editWrapper.style.display}`);
-    } else {
-        console.warn("[TaskState] Edit Tab buttons not found!", {
-            foundBtn: !!editGenBtn,
-            foundWrapper: !!editWrapper
-        });
     }
-
-    // Generate Tab 按钮
-    const genGenBtn = savedRootNode.querySelector("#gen-btn-generate");
-    const genWrapper = savedRootNode.querySelector("#gen-generating-btn-wrapper");
 
     if (genGenBtn && genWrapper) {
         genGenBtn.style.display = isActive ? "none" : "";
         genWrapper.style.display = isActive ? "" : "none";
         genGenBtn.offsetHeight;
-        console.log(`[TaskState] Updated Gen Tab: btn=${genGenBtn.style.display}, wrapper=${genWrapper.style.display}`);
+    }
+
+    if (activeTask) {
+        updateProgressUI(activeTask.progress || 0);
     } else {
-        console.warn("[TaskState] Generate Tab buttons not found!", {
-            foundBtn: !!genGenBtn,
-            foundWrapper: !!genWrapper
-        });
+        clearButtonProgress(savedRootNode.querySelector("#btn-generating"));
+        clearButtonProgress(savedRootNode.querySelector("#gen-btn-generating"));
     }
 }
 

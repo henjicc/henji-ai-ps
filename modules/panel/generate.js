@@ -4,13 +4,13 @@
 const app = require("photoshop").app;
 const { ModelManager } = require("../model_manager.js");
 const { getApiKey, isAdjustRatioEnabled } = require("../storage.js");
-const { getSelectionBounds, getSelectionBase64, setSelection, selectAll } = require("../photoshop/selection.js");
-const { placeImageToSelection } = require("../photoshop/layer.js");
+const { getSelectionBounds, getSelectionBase64, setSelection, selectAll, clearSelection } = require("../photoshop/selection.js");
 const { adaptSizeForApi } = require("../utils.js");
 const { t } = require("../localization.js");
 const { findClosestRatio, expandToRatio, calculateAutoSizeDimensions } = require("./size_utils.js");
 const { renderResults } = require("./results.js");
 const TaskState = require("./task_state.js");
+const TaskStore = require("./document_task_store.js");
 
 /**
  * 移除 sp-button 的焦点边框（注入样式到 Shadow DOM）
@@ -114,8 +114,14 @@ function showCancelConfirmation() {
 async function generate(root, currentModelId, getRefImages) {
     console.log("Generate called");
 
+    const docContext = TaskStore.getCurrentDocumentContext();
+    if (!docContext) {
+        await app.showAlert(t("error_no_doc"));
+        return;
+    }
+
     // 检测是否正在生成中 → 由取消按钮处理，生成按钮不应该触发
-    if (TaskState.isGenerating()) {
+    if (TaskState.isGenerating(docContext.documentId)) {
         console.log("[Generate] Already generating, ignoring");
         return;
     }
@@ -128,13 +134,10 @@ async function generate(root, currentModelId, getRefImages) {
     }
 
     // 开始新的生成任务（会同步更新所有 Tab 的按钮）
-    const taskId = TaskState.startTask({
-        estimatedSeconds: model.estimatedSeconds
-    });
+    let taskId = null;
     let isSuccess = false;
 
     try {
-        console.log(`[Generate] Started with model: ${model.id} (${model.provider}), taskId: ${taskId}`);
         const prompt = root.querySelector("#prompt").value;
         if (!prompt.trim()) {
             throw new Error(t("error_no_prompt"));
@@ -200,12 +203,6 @@ async function generate(root, currentModelId, getRefImages) {
             }
         }
 
-        // 检查任务是否已取消
-        if (TaskState.getTaskId() !== taskId) {
-            console.log("[Generate] Task was cancelled, aborting");
-            return;
-        }
-
         let selectionImage = null;
         try {
             selectionImage = await getSelectionBase64();
@@ -255,6 +252,42 @@ async function generate(root, currentModelId, getRefImages) {
                 quantityPrefix = t("prompt_generate_x_images").replace("{0}", quantity);
             }
         }
+
+        if (isAutoSelectAll) {
+            try {
+                await clearSelection();
+            } catch (selectionClearError) {
+                console.warn("[Generate] Failed to clear auto-created selection:", selectionClearError);
+            }
+        }
+
+        const createResultMaskEnabled = Boolean(root.querySelector("#create-result-mask")?.checked);
+        const createHiddenMaskEnabled = Boolean(root.querySelector("#create-hidden-mask")?.checked);
+        const maskMode = createHiddenMaskEnabled ? "hidden" : (createResultMaskEnabled ? "selection" : "none");
+        const feather = isAutoSelectAll ? 0 : Number(root.querySelector("#feather-value")?.value || 0);
+        const task = TaskStore.createTask({
+            documentId: docContext.documentId,
+            documentName: docContext.documentName,
+            tabType: TaskStore.TAB_EDIT,
+            modelId: model.id,
+            prompt,
+            selectionBounds: bounds,
+            feather,
+            maskMode,
+            estimatedSeconds: model.estimatedSeconds
+        });
+
+        if (!task) {
+            console.log("[Generate] Document already has a running task");
+            return;
+        }
+
+        taskId = task.taskId;
+        TaskState.startTask(docContext.documentId, {
+            estimatedSeconds: model.estimatedSeconds
+        });
+        TaskState.updateAllButtonsUI();
+        console.log(`[Generate] Started with model: ${model.id} (${model.provider}), taskId: ${taskId}`);
 
         // 3. 构建参数
         const standardOptions = {
@@ -330,13 +363,14 @@ async function generate(root, currentModelId, getRefImages) {
         // 按钮已在前面设置为"取消生成"状态，不再覆盖
 
         // 创建取消检查函数，用于支持轮询模式的模型（如 Grsai）在用户取消时立即停止
-        const isCancelled = () => TaskState.getTaskId() !== taskId;
+        const isCancelled = () => !TaskStore.getTask(taskId) || TaskStore.getTask(taskId)?.status === TaskStore.TASK_STATUS_CANCELLED;
 
         // Execute Request（传入取消检查回调）
         const resultUrls = await model.generate(payload, apiKey, isCancelled);
 
         // 检查任务是否仍有效（可能在 API 调用期间被取消）
-        if (TaskState.getTaskId() !== taskId) {
+        const currentTask = TaskStore.getTask(taskId);
+        if (!currentTask || currentTask.status === TaskStore.TASK_STATUS_CANCELLED) {
             console.log("[Generate] Task was cancelled during API call, ignoring result");
             return;
         }
@@ -345,32 +379,28 @@ async function generate(root, currentModelId, getRefImages) {
             throw new Error(t("error_no_images"));
         }
 
-        // Auto place first result
-        let firstLayerId = null;
-        if (resultUrls.length > 0) {
-            // 此时取消按钮仍然显示，不需要修改文字
-            const feather = isAutoSelectAll ? 0 : Number(root.querySelector("#feather-value")?.value || 0);
-            firstLayerId = await placeImageToSelection(resultUrls[0], bounds, prompt, feather);
-        }
-
-        renderResults(root, resultUrls, bounds, prompt, firstLayerId);
+        TaskStore.completeTask(taskId, resultUrls);
         isSuccess = true;
 
     } catch (e) {
         // 如果是因为取消导致的，不显示错误
-        if (TaskState.getTaskId() !== taskId) {
+        if (taskId && TaskStore.getTask(taskId)?.status === TaskStore.TASK_STATUS_CANCELLED) {
             console.log("[Generate] Error after cancellation, ignoring");
             return;
         }
         console.error("Generate error:", e);
+        if (taskId) {
+            TaskStore.failTask(taskId, e.message);
+        }
         await app.showAlert(t("error_generate_failed") + `: ${e.message}`);
     } finally {
         // 结束任务，这会自动更新 UI
-        if (isSuccess) {
+        if (taskId && isSuccess) {
             TaskState.finishTask(taskId);
-        } else {
+        } else if (taskId) {
             TaskState.endTask(taskId);
         }
+        TaskState.updateAllButtonsUI();
     }
 }
 
@@ -379,13 +409,15 @@ async function generate(root, currentModelId, getRefImages) {
  * @param {HTMLElement} root - DOM 根节点
  */
 async function handleCancelClick(root) {
-    if (!TaskState.isGenerating()) return;
+    const docContext = TaskStore.getCurrentDocumentContext();
+    if (!docContext || !TaskState.isGenerating(docContext.documentId)) return;
 
     console.log("[Generate] Cancel requested");
     const confirmed = await showCancelConfirmation();
     if (confirmed) {
         console.log("[Generate] Task cancelled by user");
-        TaskState.cancelTask();
+        TaskState.cancelTask(docContext.documentId);
+        TaskState.updateAllButtonsUI();
     }
 }
 
