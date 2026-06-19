@@ -9,6 +9,8 @@ import { initUXP } from "./api/uxp";
 import { initLanguageFromHost } from "./i18n";
 import { getSavedLanguage } from "./infrastructure/storage";
 import { useAppStore } from "./store/app-store";
+import { useTaskStore } from "./store/task-store";
+import { photoshop } from "./globals";
 
 console.clear(); // Clear logs on each reload
 
@@ -25,3 +27,14 @@ ReactDOM.createRoot(document.getElementById("app") as HTMLElement).render(
   </React.StrictMode>,
 );
 initUXP();
+
+// Track open documents + active document for the cross-document Task Center.
+useTaskStore.getState().syncOpenDocuments();
+try {
+  photoshop.action.addNotificationListener(
+    ["open", "close", "select", "make", "newDocument"],
+    () => useTaskStore.getState().syncOpenDocuments(),
+  );
+} catch (e) {
+  console.warn("[TaskCenter] document notification listener failed", e);
+}

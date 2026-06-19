@@ -1,14 +1,14 @@
 import { useState } from "react";
 import { EditPanel } from "../features/edit/EditPanel";
 import { SettingsView } from "../features/settings/SettingsView";
+import { TaskCenter } from "../features/task-center/TaskCenter";
 
 /**
- * Main panel root. Phase 4 increment: Edit feature + Settings (multi-provider
- * keys, language, ratio presets). Generate / Tools tabs and the task center are
- * added in later increments.
+ * Main panel root. Phase 4: Edit feature + Settings + cross-document Task
+ * Center. Generate / Tools tabs are added in later increments.
  *
- * EditPanel stays mounted while Settings is open (hidden via display) so its
- * state — selected model, prompt, results — survives the round trip.
+ * EditPanel + TaskCenter stay mounted while Settings is open (hidden via
+ * display) so their state survives the round trip.
  */
 export const AiGenPanel = () => {
   const [showSettings, setShowSettings] = useState(false);
@@ -17,6 +17,7 @@ export const AiGenPanel = () => {
     <>
       <div style={{ display: showSettings ? "none" : "block" }}>
         <EditPanel onOpenSettings={() => setShowSettings(true)} />
+        <TaskCenter />
       </div>
       {showSettings && <SettingsView onClose={() => setShowSettings(false)} />}
     </>

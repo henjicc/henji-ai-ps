@@ -4,22 +4,18 @@ import { UXPIcon } from "../../shared/components/UXPIcon";
 import { app } from "../../photoshop/host";
 import { ModelManager } from "../../core/models/model-manager";
 import { t } from "../../i18n";
-import {
-  placeImageToSelection,
-  replaceLayerContent,
-  layerExists,
-} from "../../photoshop/commands/layer";
-import type { SelectionBounds } from "../../photoshop/queries/selection";
+import type { MaskMode } from "../../photoshop/commands/layer";
 import { SpPicker } from "../../shared/components/SpPicker";
 import { SpTextfield } from "../../shared/components/SpTextfield";
 import { SpCheckbox } from "../../shared/components/SpCheckbox";
 import { SpSlider } from "../../shared/components/SpSlider";
-import type { MaskMode } from "../../photoshop/commands/layer";
-import { ReferenceImages } from "./ReferenceImages";
 import {
-  AdvancedControls,
-  initControls,
-} from "./AdvancedControls";
+  useTaskStore,
+  getCurrentDocumentContext,
+  TASK_STATUS_CANCELLED,
+} from "../../store/task-store";
+import { ReferenceImages } from "./ReferenceImages";
+import { AdvancedControls, initControls } from "./AdvancedControls";
 import {
   runEditGeneration,
   type EditControls,
@@ -30,12 +26,10 @@ interface Props {
 }
 
 /**
- * Edit Tab. All providers are selectable; API keys are managed in Settings.
- * Capability-driven advanced controls come from AdvancedControls.
- * Reference images, masks/feather and the task center are later increments.
+ * Edit Tab. Generation lifecycle (running/progress/results) is tracked in the
+ * task store and surfaced by the Task Center; this panel owns the input form.
  */
 export const EditPanel = ({ onOpenSettings }: Props) => {
-  // Edit tab only lists edit-capable models (matches the original filter).
   const models = ModelManager.getVisibleModels().filter(
     (m) => m.capabilities.edit !== false,
   );
@@ -55,18 +49,19 @@ export const EditPanel = ({ onOpenSettings }: Props) => {
     const m = ModelManager.getModel(defaultId);
     return m ? initControls(m) : {};
   });
-  const [isGenerating, setIsGenerating] = useState(false);
-  const [status, setStatus] = useState("");
-  const [results, setResults] = useState<string[]>([]);
 
+  const [taskId, setTaskId] = useState<string | null>(null);
   const cancelRef = useRef(false);
-  const boundsRef = useRef<SelectionBounds | null>(null);
-  const placedLayerRef = useRef<number | null>(null);
-  const placedUrlRef = useRef<string | null>(null);
+
+  const createTask = useTaskStore((s) => s.createTask);
+  const completeTask = useTaskStore((s) => s.completeTask);
+  const failTask = useTaskStore((s) => s.failTask);
+  const cancelTask = useTaskStore((s) => s.cancelTask);
+  const task = useTaskStore((s) => (taskId ? s.tasks[taskId] : undefined));
+  const isGenerating = task?.status === "running";
 
   const model = ModelManager.getModel(modelId);
 
-  // Reset controls to the model's defaults whenever the model changes.
   useEffect(() => {
     if (model) setControls(initControls(model));
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -78,12 +73,31 @@ export const EditPanel = ({ onOpenSettings }: Props) => {
   const handleGenerate = async () => {
     if (isGenerating || !model) return;
 
+    const ctx = getCurrentDocumentContext();
+    if (!ctx) {
+      await app.showAlert(t("error_no_doc"));
+      return;
+    }
+
+    const maskMode: MaskMode = createHiddenMask
+      ? "hidden"
+      : createResultMask
+        ? "selection"
+        : "none";
+
+    const created = createTask({
+      documentId: ctx.documentId,
+      documentName: ctx.documentName,
+      tabType: "edit",
+      modelId: model.id,
+      prompt,
+      feather,
+      maskMode,
+    });
+    if (!created) return; // a task is already running for this document
+
     cancelRef.current = false;
-    setIsGenerating(true);
-    setStatus(t("btn_generating"));
-    setResults([]);
-    placedLayerRef.current = null;
-    placedUrlRef.current = null;
+    setTaskId(created.taskId);
 
     try {
       const { resultUrls, bounds } = await runEditGeneration({
@@ -91,63 +105,27 @@ export const EditPanel = ({ onOpenSettings }: Props) => {
         prompt,
         referenceImages: model.capabilities.ref_images ? refImages : [],
         controls,
-        isCancelled: () => cancelRef.current,
+        isCancelled: () =>
+          cancelRef.current ||
+          useTaskStore.getState().tasks[created.taskId]?.status ===
+            TASK_STATUS_CANCELLED,
       });
-      boundsRef.current = bounds;
-      setResults(resultUrls);
-      setStatus(t("task_result_count", { count: resultUrls.length }));
+      completeTask(created.taskId, resultUrls, bounds);
     } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
-      if (!cancelRef.current) {
-        setStatus("");
+      const cancelled =
+        useTaskStore.getState().tasks[created.taskId]?.status ===
+        TASK_STATUS_CANCELLED;
+      if (!cancelled) {
+        const msg = e instanceof Error ? e.message : String(e);
+        failTask(created.taskId, msg);
         await app.showAlert(t("error_generate_failed") + `: ${msg}`);
       }
-    } finally {
-      setIsGenerating(false);
     }
   };
 
-  const handlePlace = async (url: string) => {
-    const layerId = placedLayerRef.current;
-    const stillExists = layerExists(layerId ?? 0);
-    if (stillExists && url === placedUrlRef.current) return;
-
-    const maskMode: MaskMode = createHiddenMask
-      ? "hidden"
-      : createResultMask
-        ? "selection"
-        : "none";
-    const featherRadius = maskMode === "selection" ? feather : 0;
-
-    try {
-      const bounds = boundsRef.current;
-      let newId: number | null;
-      if (stillExists && layerId) {
-        newId = await replaceLayerContent(
-          layerId,
-          url,
-          bounds,
-          prompt,
-          featherRadius,
-          undefined,
-          maskMode,
-        );
-      } else {
-        newId = await placeImageToSelection(
-          url,
-          bounds,
-          prompt,
-          featherRadius,
-          undefined,
-          maskMode,
-        );
-      }
-      placedLayerRef.current = newId;
-      placedUrlRef.current = url;
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
-      await app.showAlert(t("error_place_failed") + `: ${msg}`);
-    }
+  const handleCancel = () => {
+    cancelRef.current = true;
+    if (taskId) cancelTask(taskId);
   };
 
   return (
@@ -214,10 +192,7 @@ export const EditPanel = ({ onOpenSettings }: Props) => {
           }}
         >
           <sp-label>{t("label_create_result_mask")}</sp-label>
-          <SpCheckbox
-            checked={createResultMask}
-            onChange={setCreateResultMask}
-          />
+          <SpCheckbox checked={createResultMask} onChange={setCreateResultMask} />
         </div>
         <div
           style={{
@@ -227,10 +202,7 @@ export const EditPanel = ({ onOpenSettings }: Props) => {
           }}
         >
           <sp-label>{t("label_create_hidden_mask")}</sp-label>
-          <SpCheckbox
-            checked={createHiddenMask}
-            onChange={setCreateHiddenMask}
-          />
+          <SpCheckbox checked={createHiddenMask} onChange={setCreateHiddenMask} />
         </div>
         {createResultMask && !createHiddenMask && (
           <div>
@@ -247,40 +219,9 @@ export const EditPanel = ({ onOpenSettings }: Props) => {
           {t("btn_generate")}
         </sp-button>
       ) : (
-        <sp-button
-          variant="secondary"
-          onClick={() => {
-            cancelRef.current = true;
-            setStatus(t("task_status_cancelled"));
-          }}
-        >
+        <sp-button variant="secondary" onClick={handleCancel}>
           {t("btn_cancel_generate")}
         </sp-button>
-      )}
-
-      {status && <sp-body style={{ opacity: 0.7 }}>{status}</sp-body>}
-
-      {results.length > 0 && (
-        <div>
-          <sp-label>{t("label_results")}</sp-label>
-          <div style={{ display: "flex", flexWrap: "wrap" }}>
-            {results.map((url, i) => (
-              <img
-                key={i}
-                src={url}
-                onClick={() => handlePlace(url)}
-                style={{
-                  width: "60px",
-                  height: "60px",
-                  objectFit: "contain",
-                  cursor: "pointer",
-                  margin: "4px",
-                  border: "2px solid transparent",
-                }}
-              />
-            ))}
-          </div>
-        </div>
       )}
     </main>
   );
