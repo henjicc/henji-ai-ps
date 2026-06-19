@@ -32,9 +32,15 @@ interface Props {
  * Reference images, masks/feather and the task center are later increments.
  */
 export const EditPanel = ({ onOpenSettings }: Props) => {
-  const models = ModelManager.getVisibleModels();
+  // Edit tab only lists edit-capable models (matches the original filter).
+  const models = ModelManager.getVisibleModels().filter(
+    (m) => m.capabilities.edit !== false,
+  );
+  const preferred = ModelManager.getDefaultModelForTab("edit");
   const defaultId =
-    ModelManager.getDefaultModelForTab("edit")?.id ?? models[0]?.id ?? "";
+    preferred && models.some((m) => m.id === preferred.id)
+      ? preferred.id
+      : (models[0]?.id ?? "");
 
   const [modelId, setModelId] = useState<string>(defaultId);
   const [prompt, setPrompt] = useState("");
@@ -166,6 +172,14 @@ export const EditPanel = ({ onOpenSettings }: Props) => {
         />
       </div>
 
+      {model?.capabilities.ref_images && (
+        <ReferenceImages
+          images={refImages}
+          maxImages={model.capabilities.maxRefImages || 8}
+          onChange={setRefImages}
+        />
+      )}
+
       <div>
         <sp-label>{t("label_prompt")}</sp-label>
         <SpTextfield
@@ -176,14 +190,6 @@ export const EditPanel = ({ onOpenSettings }: Props) => {
           style={{ width: "100%" }}
         />
       </div>
-
-      {model?.capabilities.ref_images && (
-        <ReferenceImages
-          images={refImages}
-          maxImages={model.capabilities.maxRefImages || 8}
-          onChange={setRefImages}
-        />
-      )}
 
       {model && (
         <AdvancedControls

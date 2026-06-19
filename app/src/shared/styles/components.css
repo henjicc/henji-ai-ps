@@ -1,0 +1,11 @@
+/*
+ * Selected state for segmented toggle buttons. The original plugin highlighted
+ * resolution/size/etc. buttons via a `.selected` class (UXP's built-in
+ * sp-action-button selected attribute does not render a highlight here), so we
+ * reproduce that with the same blue CTA treatment.
+ */
+sp-action-button.selected {
+  background-color: #2680eb !important;
+  border-color: #2680eb !important;
+  color: #ffffff !important;
+}

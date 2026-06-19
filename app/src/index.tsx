@@ -1,5 +1,6 @@
 import "./shared/styles/global.css";
 import "./shared/styles/icons.css";
+import "./shared/styles/components.css";
 import React from "react";
 import ReactDOM from "react-dom/client";
 

@@ -9,17 +9,17 @@ interface GroupProps {
   onChange: (value: string) => void;
 }
 
-/** Mutually-exclusive segmented control built from `sp-action-button`s. */
+/**
+ * Mutually-exclusive segmented control built from `sp-action-button`s.
+ * Selection is shown via the `.selected` class (see shared/styles/components.css)
+ * because UXP does not render the widget's built-in selected attribute here.
+ */
 export const ToggleGroup = ({ options, value, onChange }: GroupProps) => (
   <div style={{ display: "flex", gap: "4px", flexWrap: "wrap" }}>
     {options.map((o) => (
       <sp-action-button
         key={o.value}
-        ref={(el: HTMLElement | null) => {
-          if (!el) return;
-          if (o.value === value) el.setAttribute("selected", "");
-          else el.removeAttribute("selected");
-        }}
+        className={o.value === value ? "selected" : undefined}
         onClick={() => onChange(o.value)}
       >
         {o.label}
@@ -41,11 +41,7 @@ export const ToggleButton = ({
   children,
 }: ToggleButtonProps) => (
   <sp-action-button
-    ref={(el: HTMLElement | null) => {
-      if (!el) return;
-      if (selected) el.setAttribute("selected", "");
-      else el.removeAttribute("selected");
-    }}
+    className={selected ? "selected" : undefined}
     onClick={() => onChange(!selected)}
   >
     {children}
