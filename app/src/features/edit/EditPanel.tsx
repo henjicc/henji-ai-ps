@@ -12,6 +12,7 @@ import {
 import type { SelectionBounds } from "../../photoshop/queries/selection";
 import { SpPicker } from "../../shared/components/SpPicker";
 import { SpTextfield } from "../../shared/components/SpTextfield";
+import { ReferenceImages } from "./ReferenceImages";
 import {
   AdvancedControls,
   initControls,
@@ -37,6 +38,7 @@ export const EditPanel = ({ onOpenSettings }: Props) => {
 
   const [modelId, setModelId] = useState<string>(defaultId);
   const [prompt, setPrompt] = useState("");
+  const [refImages, setRefImages] = useState<string[]>([]);
   const [controls, setControls] = useState<EditControls>(() => {
     const m = ModelManager.getModel(defaultId);
     return m ? initControls(m) : {};
@@ -75,6 +77,7 @@ export const EditPanel = ({ onOpenSettings }: Props) => {
       const { resultUrls, bounds } = await runEditGeneration({
         model,
         prompt,
+        referenceImages: model.capabilities.ref_images ? refImages : [],
         controls,
         isCancelled: () => cancelRef.current,
       });
@@ -173,6 +176,14 @@ export const EditPanel = ({ onOpenSettings }: Props) => {
           style={{ width: "100%" }}
         />
       </div>
+
+      {model?.capabilities.ref_images && (
+        <ReferenceImages
+          images={refImages}
+          maxImages={model.capabilities.maxRefImages || 8}
+          onChange={setRefImages}
+        />
+      )}
 
       {model && (
         <AdvancedControls
