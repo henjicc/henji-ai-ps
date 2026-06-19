@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Settings } from "lucide-react";
 import { UXPIcon } from "../../shared/components/UXPIcon";
 import { app } from "../../photoshop/host";
@@ -13,6 +13,10 @@ import type { SelectionBounds } from "../../photoshop/queries/selection";
 import { SpPicker } from "../../shared/components/SpPicker";
 import { SpTextfield } from "../../shared/components/SpTextfield";
 import {
+  AdvancedControls,
+  initControls,
+} from "./AdvancedControls";
+import {
   runEditGeneration,
   type EditControls,
 } from "./use-cases/run-edit-generation";
@@ -23,8 +27,8 @@ interface Props {
 
 /**
  * Edit Tab. All providers are selectable; API keys are managed in Settings.
- * Advanced capability controls, reference images, masks/feather and the task
- * center are added in later Phase 4 increments.
+ * Capability-driven advanced controls come from AdvancedControls.
+ * Reference images, masks/feather and the task center are later increments.
  */
 export const EditPanel = ({ onOpenSettings }: Props) => {
   const models = ModelManager.getVisibleModels();
@@ -33,7 +37,10 @@ export const EditPanel = ({ onOpenSettings }: Props) => {
 
   const [modelId, setModelId] = useState<string>(defaultId);
   const [prompt, setPrompt] = useState("");
-  const [optimizePrompt, setOptimizePrompt] = useState("disabled");
+  const [controls, setControls] = useState<EditControls>(() => {
+    const m = ModelManager.getModel(defaultId);
+    return m ? initControls(m) : {};
+  });
   const [isGenerating, setIsGenerating] = useState(false);
   const [status, setStatus] = useState("");
   const [results, setResults] = useState<string[]>([]);
@@ -45,6 +52,15 @@ export const EditPanel = ({ onOpenSettings }: Props) => {
 
   const model = ModelManager.getModel(modelId);
 
+  // Reset controls to the model's defaults whenever the model changes.
+  useEffect(() => {
+    if (model) setControls(initControls(model));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [modelId]);
+
+  const patchControls = (patch: Partial<EditControls>) =>
+    setControls((c) => ({ ...c, ...patch }));
+
   const handleGenerate = async () => {
     if (isGenerating || !model) return;
 
@@ -54,11 +70,6 @@ export const EditPanel = ({ onOpenSettings }: Props) => {
     setResults([]);
     placedLayerRef.current = null;
     placedUrlRef.current = null;
-
-    const controls: EditControls = {};
-    if (model.capabilities.optimize_prompt) {
-      controls.optimizePrompt = optimizePrompt;
-    }
 
     try {
       const { resultUrls, bounds } = await runEditGeneration({
@@ -163,19 +174,12 @@ export const EditPanel = ({ onOpenSettings }: Props) => {
         />
       </div>
 
-      {model?.capabilities.optimize_prompt && (
-        <div>
-          <sp-label>{t("label_optimize_prompt")}</sp-label>
-          <SpPicker
-            value={optimizePrompt}
-            options={[
-              { value: "disabled", label: t("option_disabled") },
-              { value: "auto", label: t("option_enabled") },
-            ]}
-            onChange={setOptimizePrompt}
-            style={{ width: "100%" }}
-          />
-        </div>
+      {model && (
+        <AdvancedControls
+          model={model}
+          controls={controls}
+          onChange={patchControls}
+        />
       )}
 
       {!isGenerating ? (
