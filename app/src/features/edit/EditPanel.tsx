@@ -12,6 +12,9 @@ import {
 import type { SelectionBounds } from "../../photoshop/queries/selection";
 import { SpPicker } from "../../shared/components/SpPicker";
 import { SpTextfield } from "../../shared/components/SpTextfield";
+import { SpCheckbox } from "../../shared/components/SpCheckbox";
+import { SpSlider } from "../../shared/components/SpSlider";
+import type { MaskMode } from "../../photoshop/commands/layer";
 import { ReferenceImages } from "./ReferenceImages";
 import {
   AdvancedControls,
@@ -45,6 +48,9 @@ export const EditPanel = ({ onOpenSettings }: Props) => {
   const [modelId, setModelId] = useState<string>(defaultId);
   const [prompt, setPrompt] = useState("");
   const [refImages, setRefImages] = useState<string[]>([]);
+  const [createResultMask, setCreateResultMask] = useState(true);
+  const [createHiddenMask, setCreateHiddenMask] = useState(false);
+  const [feather, setFeather] = useState(25);
   const [controls, setControls] = useState<EditControls>(() => {
     const m = ModelManager.getModel(defaultId);
     return m ? initControls(m) : {};
@@ -106,6 +112,13 @@ export const EditPanel = ({ onOpenSettings }: Props) => {
     const stillExists = layerExists(layerId ?? 0);
     if (stillExists && url === placedUrlRef.current) return;
 
+    const maskMode: MaskMode = createHiddenMask
+      ? "hidden"
+      : createResultMask
+        ? "selection"
+        : "none";
+    const featherRadius = maskMode === "selection" ? feather : 0;
+
     try {
       const bounds = boundsRef.current;
       let newId: number | null;
@@ -115,18 +128,18 @@ export const EditPanel = ({ onOpenSettings }: Props) => {
           url,
           bounds,
           prompt,
-          0,
+          featherRadius,
           undefined,
-          "selection",
+          maskMode,
         );
       } else {
         newId = await placeImageToSelection(
           url,
           bounds,
           prompt,
-          0,
+          featherRadius,
           undefined,
-          "selection",
+          maskMode,
         );
       }
       placedLayerRef.current = newId;
@@ -191,6 +204,43 @@ export const EditPanel = ({ onOpenSettings }: Props) => {
           onChange={patchControls}
         />
       )}
+
+      <div>
+        <div
+          style={{
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+          }}
+        >
+          <sp-label>{t("label_create_result_mask")}</sp-label>
+          <SpCheckbox
+            checked={createResultMask}
+            onChange={setCreateResultMask}
+          />
+        </div>
+        <div
+          style={{
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+          }}
+        >
+          <sp-label>{t("label_create_hidden_mask")}</sp-label>
+          <SpCheckbox
+            checked={createHiddenMask}
+            onChange={setCreateHiddenMask}
+          />
+        </div>
+        {createResultMask && !createHiddenMask && (
+          <div>
+            <sp-label>
+              {t("label_feather")}: {feather}
+            </sp-label>
+            <SpSlider min={0} max={100} value={feather} onChange={setFeather} />
+          </div>
+        )}
+      </div>
 
       {!isGenerating ? (
         <sp-button variant="cta" onClick={handleGenerate}>
