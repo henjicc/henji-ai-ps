@@ -174,14 +174,17 @@ export const SettingsView = ({ onClose }: Props) => {
           </div>
         ))}
       </div>
-      <div style={{ display: "flex", gap: "8px", alignItems: "center", marginTop: "6px" }}>
-        <SpTextfield
-          value={newRatio}
-          placeholder={t("placeholder_new_ratio")}
-          onChange={setNewRatio}
-          style={{ flex: 1, minWidth: 0 }}
-        />
-        <sp-button style={{ flexShrink: 0 }} onClick={addRatio}>{t("btn_add")}</sp-button>
+      <div style={{ display: "flex", alignItems: "center", marginTop: "6px" }}>
+        {/* gap doesn't work with Spectrum Web Components in UXP — use marginRight on wrappers instead */}
+        <div style={{ flex: 1, minWidth: 0, marginRight: "8px" }}>
+          <SpTextfield
+            value={newRatio}
+            placeholder={t("placeholder_new_ratio")}
+            onChange={setNewRatio}
+            style={{ width: "100%" }}
+          />
+        </div>
+        <sp-button style={{ flexShrink: 0, marginRight: "8px" }} onClick={addRatio}>{t("btn_add")}</sp-button>
         <sp-button style={{ flexShrink: 0 }} variant="secondary" onClick={resetRatios}>
           {t("btn_reset")}
         </sp-button>
