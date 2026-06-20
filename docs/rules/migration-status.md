@@ -99,3 +99,14 @@ UI 基础层，按"避免过早抽象"做精简落地：
 - `GeneratePanel`：模型下面、提示词上面新增"比例"行——`跟随选区` + 按模型 `supportedRatios`（为空则用全局预设）生成的比例按钮，`.ratio-buttons`/`.ratio-btn`（已在 `global.css` 中，1:1 复用原样式）；点击比例按钮立即调用 `createRatioSelection` 创建选区，点击"跟随选区"仅切换模式（生成时按 `runGeneration` 的 snapRatio 吸附）；切换模型自动重置为"跟随选区"。
 - `core/use-cases/run-generation.ts`：修正 Edit/Generate 共用的 ratio 吸附逻辑差异——Edit 仍按 `useModelRatios` 能力门控是否使用模型自带比例列表，Generate（非编辑模式）始终优先使用模型自带 `supportedRatios`（无则全局预设），与旧 `generate_tab.js`/`generate.js` 行为分别一致。
 - 验证：`pnpm typecheck` ✅、`pnpm lint` ✅（0 error）、`pnpm test` ✅（26）、`pnpm build` ✅。**待用户 PS 验证**。
+
+### 增量 4f：工具 Tab + 模型管理面板（待运行时验证）
+- **Tool 类型与注册表**：`core/types/tool.ts`（`ToolParamDef`/`SaveTarget`/`ToolExecuteParams`/`ToolResult`/`Tool` 接口，`name`/`description`/`parameters` 用 getter 以实时反映当前语言）；`tools/index.ts`（`ToolManager` 单例，复刻 `model_manager.js` 单例模式）。
+- **quick-save 工具**：`photoshop/commands/save.ts`（`quickSaveDocument`，端口旧 `quick_save.js` 的 `executeAsModal`/`createFile`/`createSessionToken`/`batchPlay` 存为 JPEG/PNG/WebP 流程）；`tools/quick-save.ts`（`quickSaveTool`：格式/质量/命名/保存目标参数 + `execute` 通过 persistent token 解析目标文件夹）。
+- **工具 Tab UI**：`features/tools/ToolsPanel.tsx`——工具选择器（当前仅 quick-save）+ 按 `ToolParamDef.type` 动态渲染 checkbox/slider/select/textfield/number/save_target_list；参数变更即时持久化（`getToolParams`/`saveToolParams`）；save_target_list 子组件支持新增文件夹（`fs.getFolder` + `createPersistentToken`）、行内保存（lucide `Save`）、删除（lucide `Trash2`）；quick-save 的 `hideRunButton: true` 隐藏通用运行按钮（仅用行内保存触发，与旧版一致）。
+- **模型管理面板**：`app/ModelManagerPanel.tsx` 替换占位实现——全部模型可见性开关列表（`SpSwitch`）+ Edit/Generate 默认模型选择器；端口旧 `model_settings/index.js` 的 `updatePicker` 自动回退逻辑（当前默认值不在可见模型集中时，回退为第一个可见模型并持久化）。
+- **新增组件**：`shared/components/SpSwitch.tsx`（同 `SpCheckbox` 绑定模式）。
+- **接线**：`app/AiGenPanel.tsx` 新增第三个"工具"标签（与 Edit/Generate 同样的常驻挂载 + `display` 切换模式）。
+- 按设计，模型管理面板的可见性/默认模型变更在主面板下次打开时生效（无需跨面板实时响应，对应旧版 `info_model_manager_tip` 文案）。
+- 验证：`pnpm typecheck` ✅、`pnpm lint` ✅（0 error）、`pnpm test` ✅（26）、`pnpm build` ✅。**待用户 PS 验证**：工具 Tab 下拉/参数渲染/新增-保存-删除目标/quick-save 执行；模型管理面板可见性开关与默认模型选择器（含下次打开生效）。
+- 仍遗留：参考图拖拽排序（沿用插入顺序，Phase 4 早期已记录推迟）。

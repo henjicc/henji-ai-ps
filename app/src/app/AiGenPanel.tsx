@@ -4,10 +4,11 @@ import { UXPIcon } from "../shared/components/UXPIcon";
 import { t } from "../i18n";
 import { EditPanel } from "../features/edit/EditPanel";
 import { GeneratePanel } from "../features/generate/GeneratePanel";
+import { ToolsPanel } from "../features/tools/ToolsPanel";
 import { SettingsView } from "../features/settings/SettingsView";
 import { TaskCenter } from "../features/task-center/TaskCenter";
 
-type Tab = "edit" | "generate";
+type Tab = "edit" | "generate" | "tools";
 
 /**
  * Main panel root: Edit / Generate tabs + cross-document Task Center, with
@@ -37,6 +38,12 @@ export const AiGenPanel = () => {
           >
             <sp-label>{t("tab_generate")}</sp-label>
           </div>
+          <div
+            className={"sp-tab" + (tab === "tools" ? " selected" : "")}
+            onClick={() => setTab("tools")}
+          >
+            <sp-label>{t("tab_tools")}</sp-label>
+          </div>
           <div style={{ flex: 1 }} />
           <sp-action-button
             quiet
@@ -52,6 +59,9 @@ export const AiGenPanel = () => {
         </div>
         <div style={{ display: tab === "generate" ? "block" : "none" }}>
           <GeneratePanel />
+        </div>
+        <div style={{ display: tab === "tools" ? "block" : "none" }}>
+          <ToolsPanel />
         </div>
 
         <TaskCenter />
