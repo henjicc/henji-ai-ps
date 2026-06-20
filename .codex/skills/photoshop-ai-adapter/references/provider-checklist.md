@@ -1,10 +1,10 @@
 # Provider Checklist
 
-Use this when the provider itself is new, not just a model.
+Use this when the provider itself is new, not just a model. All paths below are relative to `app/src/` unless noted otherwise.
 
 ## 1. Add The Provider Adapter
 
-Create `modules/api/<provider>.js`.
+Create `providers/<provider>.ts`.
 
 Put provider-specific behavior here:
 
@@ -20,9 +20,9 @@ Keep model files focused on payload construction, not transport details.
 
 ## 2. Register Provider Metadata
 
-Update `modules/storage.js`:
+Update `infrastructure/storage/index.ts`:
 
-- add the provider to `PROVIDERS`
+- add the provider to `PROVIDERS` (`getProviders()`)
 - use a stable lowercase key
 - ensure the endpoint matches the provider base URL
 
@@ -30,29 +30,24 @@ This key usually becomes `providerId`.
 
 ## 3. Wire Settings UI
 
-Update these files together:
+Update these together:
 
-- `modules/panel/html.js`
-  - provider label, link button, API key field
-- `modules/panel/init.js`
-  - save handler for the provider API key
-- `modules/panel/settings.js`
-  - load saved key
-  - open provider portal link
-- `modules/localization.js`
+- `features/settings/SettingsView.tsx`
+  - provider label, link button (`shell.openExternal`), API key field (loads/saves via `infrastructure/storage`'s `getApiKey`/`saveApiKey`)
+- `i18n/index.ts`
   - provider labels and any provider-specific UI strings
 
 If one of these is missing, the provider will feel half-integrated.
 
 ## 4. Add At Least One Model
 
-Create one or more model files under `modules/models/<provider>/` and register them in `modules/models/index.js`.
+Create one or more model files under `models/<provider>/` and register them in `models/index.ts`.
 
 If the provider exposes multiple APIs with different behavior, prefer separate model files instead of condition-heavy branching in one giant file.
 
 ## 5. Match Existing Panel Contracts
 
-The panels already know how to collect these kinds of options:
+The Edit/Generate panels and `core/use-cases/run-generation.ts` already know how to collect these kinds of options:
 
 - prompt
 - width and height
@@ -72,22 +67,22 @@ The panels already know how to collect these kinds of options:
 
 If the new provider needs truly new UI controls, add them end-to-end:
 
-1. `modules/panel/html.js`
+1. JSX in `features/edit/AdvancedControls.tsx` and/or `features/generate/GeneratePanel.tsx`
 2. capability-driven show or hide logic in both tabs
-3. event binding if needed
-4. collection into `modelSpecificOptions`
-5. `defaultParams` or `paramLimits`
-6. localization strings
+3. event/state wiring in the relevant component
+4. collection into `collectModelOptions` (`core/use-cases/run-generation.ts`)
+5. `defaultParams` or `paramLimits` on the model
+6. localization strings (`i18n/index.ts`)
 
 ## 6. Review Hidden Cross-File Dependencies
 
-Do not stop at “API call works”.
+Do not stop at "API call works".
 
 Check:
 
-- settings page
-- default model selection
-- hidden model manager
+- settings page (`SettingsView.tsx`)
+- default model selection (`ModelManager.getDefaultModelForTab`)
+- hidden model manager (`app/ModelManagerPanel.tsx`)
 - reference image limits
 - Generate vs Edit availability
 - ratio coercion behavior
@@ -96,7 +91,7 @@ Check:
 
 ## 7. Prefer Existing Patterns
 
-- Upload then poll: imitate `modules/api/kie.js`
-- Submit and poll with cancellation: imitate `modules/api/grsai.js`
-- Async task endpoint with custom headers: imitate `modules/api/modelscope.js`
-- Simple direct POST or split endpoints: imitate `modules/api/ppio.js`
+- Upload then poll: imitate `providers/kie.ts`
+- Submit and poll with cancellation: imitate `providers/grsai.ts`
+- Async task endpoint with custom headers: imitate `providers/modelscope.ts`
+- Simple direct POST or split endpoints: imitate `providers/ppio.ts`

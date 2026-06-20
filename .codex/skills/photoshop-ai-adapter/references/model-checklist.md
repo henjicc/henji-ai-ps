@@ -1,5 +1,7 @@
 # Model Checklist
 
+All paths below are relative to `app/src/` unless noted otherwise.
+
 ## 1. Pick The Nearest Existing Example
 
 Choose the closest sibling before coding:
@@ -12,26 +14,30 @@ Use `references/examples.md` to find a starting point.
 
 ## 2. Create The Model File
 
-Place the file under `modules/models/<provider>/`.
+Place the file under `models/<provider>/`, as a `.ts` file implementing the shared `Model` interface (`core/types/index.ts`).
 
 Export this shape:
 
-```js
-module.exports = {
-    id: "...",
-    name: "...",
-    provider: "...",
-    providerId: "...", // if needed for storage lookup
-    sortFamily: "...", // optional, for versioned model series
-    sortVersion: "...", // optional, newer sorts first within a series
-    capabilities: { ... },
-    supportedRatios: [...],      // when relevant
-    resolutionOptions: [...],    // when relevant
-    defaultParams: { ... },
-    paramLimits: { ... },        // only if UI needs ranges/defaults
-    createPayload: (options) => { ... },
-    generate: async (payload, apiKey, isCancelled) => { ... }
+```ts
+import type { Model } from "../../core/types";
+
+const model: Model = {
+  id: "...",
+  name: "...",
+  provider: "...",
+  providerId: "...", // if needed for storage lookup
+  sortFamily: "...", // optional, for versioned model series
+  sortVersion: "...", // optional, newer sorts first within a series
+  capabilities: { /* ... */ },
+  supportedRatios: [/* ... */],      // when relevant
+  resolutionOptions: [/* ... */],    // when relevant
+  defaultParams: { /* ... */ },
+  paramLimits: { /* ... */ },        // only if UI needs ranges/defaults
+  createPayload: (options) => { /* ... */ },
+  generate: async (payload, apiKey, isCancelled) => { /* ... */ },
 };
+
+export default model;
 ```
 
 ## 3. Decide Capabilities Deliberately
@@ -69,7 +75,7 @@ Important patterns:
 
 ## 4. Build Payloads Correctly
 
-`createPayload(options)` receives standard panel options in `camelCase`.
+`createPayload(options)` receives standard panel options in `camelCase` (assembled by `core/use-cases/run-generation.ts#collectModelOptions`).
 
 Core rules:
 
@@ -93,18 +99,18 @@ Keep `generate()` thin. It should delegate to the provider adapter and pass thro
 Examples:
 
 - Simple direct request:
-  - `return await PpioApi.sendRequest(payload, apiKey, endpoint);`
+  - `return PpioProvider.sendRequest(payload, apiKey, endpoint);`
 - Provider polling:
-  - `return await KieApi.sendRequest(payload, apiKey, isCancelled);`
+  - `return KieProvider.sendRequest(payload, apiKey, isCancelled);`
 - Provider-specific async family:
-  - `return await GrsaiApi.sendCompletionsRequest(payload, apiKey, isCancelled);`
+  - `return GrsaiProvider.sendCompletionsRequest(payload, apiKey, isCancelled);`
 
 ## 6. Register The Model
 
-Update `modules/models/index.js`:
+Update `models/index.ts`:
 
-1. `require()` the new file.
-2. Append it to `MODELS`.
+1. `import` the new file.
+2. Append it to the `MODELS` array.
 
 Without this step, nothing else will see the model.
 
@@ -112,9 +118,10 @@ Without this step, nothing else will see the model.
 
 After editing a model, inspect:
 
-- `modules/panel/init.js`
-- `modules/panel/generate_tab.js`
-- `modules/panel/ref_image_manager.js`
+- `features/edit/EditPanel.tsx` and `features/edit/AdvancedControls.tsx`
+- `features/generate/GeneratePanel.tsx`
+- `features/edit/ReferenceImages.tsx`
+- `core/use-cases/run-generation.ts` (shared capability -> option mapping)
 
 Confirm that the chosen capabilities produce the intended UI and limits in both tabs.
 
@@ -126,3 +133,4 @@ Confirm that the chosen capabilities produce the intended UI and limits in both 
 - Any `paramLimits` defaults match the panel initialization code.
 - Cancellation is threaded if the provider can run for a long time.
 - Logs do not print full base64 payloads.
+- `pnpm typecheck && pnpm lint && pnpm test` pass (run from `app/`).

@@ -11,7 +11,7 @@
 | Phase 2 | UI 基础层（Spectrum JSX intrinsics、移植 index.css、Zustand store） | ✅ 已完成 |
 | Phase 3 | 首个端到端纵切片（Edit Tab + 一个 PPIO 模型打通管线） | ✅ 已完成（用户运行时验证通过） |
 | Phase 4 | 迁移其余功能（Generate / 参考图 / 任务中心 / 设置 / 工具 / 模型管理） | 🔄 进行中（分增量） |
-| Phase 5 | 生产构建与发布（CCX、release.yml、更新 adapter skill 路径） | ⏳ 待开始 |
+| Phase 5 | 生产构建与发布（CCX、release.yml、更新 adapter skill 路径） | 🔄 进行中（待用户实机安装验证） |
 | Phase 6 | 提升 `app/` 到根、归档旧代码 | ⏳ 待开始 |
 
 ## Phase 0 完成记录
@@ -110,3 +110,11 @@ UI 基础层，按"避免过早抽象"做精简落地：
 - 按设计，模型管理面板的可见性/默认模型变更在主面板下次打开时生效（无需跨面板实时响应，对应旧版 `info_model_manager_tip` 文案）。
 - 验证：`pnpm typecheck` ✅、`pnpm lint` ✅（0 error）、`pnpm test` ✅（26）、`pnpm build` ✅。**待用户 PS 验证**：工具 Tab 下拉/参数渲染/新增-保存-删除目标/quick-save 执行；模型管理面板可见性开关与默认模型选择器（含下次打开生效）。
 - 仍遗留：参考图拖拽排序（沿用插入顺序，Phase 4 早期已记录推迟）。
+
+## Phase 5 完成记录（待用户实机安装验证）
+
+- **生产构建配置**：核查 `app/vite.config.ts`，Phase 0 落地时已满足要求——`MODE=package`（`pnpm ccx`）/`MODE=zip`（`pnpm zip`）下 `sourcemap: false` + `minify: "terser"`，无需改动。
+- **CCX 打包验证**：本地执行 `pnpm ccx`，产物 `app/dist/assets/index-*.js` 经 terser 压缩（约 315KB / gzip 93KB，远小于 dev 构建的 ~2.3MB），`dist/assets/` 下无 `.map` 文件；`vite-uxp-plugin` 的 `generateCCX()` 在 `closeBundle` 生成 `app/ccx/com.henjicc.henji-ai-ps_PS.ccx`；解压检查内容（`assets/`、`debug.json`、`icons/*`、`index.html`、`manifest.json`）与 `uxp.config.ts` 1:1 一致，两个面板与权限完整。
+- **release.yml 适配**：`.github/workflows/release.yml` 由"打包整仓库 zip"改为基于 `app/` 构建——`working-directory: app`，`pnpm install --frozen-lockfile` → `pnpm ccx` → 用 `softprops/action-gh-release` 上传 `app/ccx/*.ccx`。
+- **adapter skill 路径更新**：`.codex/skills/photoshop-ai-adapter/`（`SKILL.md` + `references/{architecture,model-checklist,provider-checklist,examples}.md`）从旧 CommonJS `modules/...` 路径全部更新为新 TS 路径（`app/src/{providers,models,core,features,photoshop,infrastructure,i18n,shared}/...`），并新增"Tools（非生成类工具）"小节说明 `core/types/tool.ts`/`tools/`/`features/tools/ToolsPanel.tsx` 的通用工具扩展模式。同步镜像一份到 `.claude/skills/photoshop-ai-adapter/`（不含 Codex 专属的 `agents/openai.yaml`），后续每次修改该 skill 都需同步镜像。
+- **验证边界**：CCX 构建产物与内容已在本地核实；**CCX 在 Photoshop 中通过 UXP Developer Tool 实际安装加载**、以及 **GitHub Actions 在打 tag 后的真实运行**，本环境无法执行，留给用户验证。
