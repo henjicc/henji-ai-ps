@@ -16,7 +16,7 @@ interface Props {
  * inheritance on inline SVG. The actual stroke color is also enforced via CSS
  * on the child shapes (see shared/styles/icons.css).
  */
-export function UXPIcon({ icon: Icon, size = 16, color, strokeWidth = 2 }: Props) {
+export function UXPIcon({ icon: Icon, size = 16, color, strokeWidth = 2.5 }: Props) {
   return (
     <Icon
       width={size}

@@ -15,4 +15,5 @@
 .lucide circle,
 .lucide rect {
   stroke: var(--uxp-host-text-color, #d6d6d6);
+  fill: none;
 }

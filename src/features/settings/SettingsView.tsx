@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { X } from "lucide-react";
+import { ArrowLeft, ExternalLink, X } from "lucide-react";
 import { uxp } from "../../globals";
 import {
   getApiKey,
@@ -37,7 +37,6 @@ export const SettingsView = ({ onClose }: Props) => {
   const [adjustRatio, setAdjustRatio] = useState(true);
   const [presets, setPresets] = useState<string[]>([]);
   const [newRatio, setNewRatio] = useState("");
-  const [status, setStatus] = useState("");
 
   useEffect(() => {
     (async () => {
@@ -51,16 +50,14 @@ export const SettingsView = ({ onClose }: Props) => {
     })();
   }, []);
 
-  const handleSave = async () => {
-    try {
-      for (const p of PROVIDERS) {
-        await saveApiKey(p.id, keys[p.id] || "");
-      }
-      setAdjustRatioEnabled(adjustRatio);
-      setStatus(t("btn_save"));
-    } catch {
-      setStatus(t("error_save_failed"));
-    }
+  const handleKeyChange = async (id: string, value: string) => {
+    setKeys((prev) => ({ ...prev, [id]: value }));
+    await saveApiKey(id, value);
+  };
+
+  const handleAdjustRatio = (val: boolean) => {
+    setAdjustRatio(val);
+    setAdjustRatioEnabled(val);
   };
 
   const handleLanguage = (lang: string) => {
@@ -97,9 +94,12 @@ export const SettingsView = ({ onClose }: Props) => {
     <main className="panel">
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
         <sp-heading>{t("title_settings")}</sp-heading>
-        <sp-button variant="secondary" onClick={onClose}>
-          {t("btn_back")}
-        </sp-button>
+        <span
+          style={{ cursor: "pointer", display: "inline-flex", padding: "4px" }}
+          onClick={onClose}
+        >
+          <UXPIcon icon={ArrowLeft} size={16} />
+        </span>
       </div>
 
       <sp-divider />
@@ -107,20 +107,21 @@ export const SettingsView = ({ onClose }: Props) => {
       <sp-label>{t("label_api_keys")}</sp-label>
       {PROVIDERS.map((p) => (
         <div key={p.id}>
-          <div style={{ display: "flex", justifyContent: "space-between" }}>
-            <sp-label>{t(p.labelKey)}</sp-label>
-            <a
-              style={{ cursor: "pointer", fontSize: "11px" }}
+          <div style={{ display: "flex", alignItems: "center", gap: "4px", marginBottom: "4px" }}>
+            <sp-label style={{ margin: 0 }}>{t(p.labelKey)} 密钥</sp-label>
+            <span
+              style={{ cursor: "pointer", display: "inline-flex", opacity: 0.7 }}
               onClick={() => uxp.shell.openExternal(p.url, "")}
             >
-              {t("btn_add")}
-            </a>
+              <UXPIcon icon={ExternalLink} size={11} />
+            </span>
           </div>
           <SpTextfield
             value={keys[p.id] ?? ""}
             password
+            showToggle
             placeholder={t("placeholder_api_key")}
-            onChange={(v) => setKeys((prev) => ({ ...prev, [p.id]: v }))}
+            onChange={(v) => handleKeyChange(p.id, v)}
             style={{ width: "100%" }}
           />
         </div>
@@ -139,7 +140,7 @@ export const SettingsView = ({ onClose }: Props) => {
         style={{ width: "100%" }}
       />
 
-      <SpCheckbox checked={adjustRatio} onChange={setAdjustRatio}>
+      <SpCheckbox checked={adjustRatio} onChange={handleAdjustRatio}>
         {t("checkbox_adjust_ratio")}
       </SpCheckbox>
       <sp-body style={{ opacity: 0.6, fontSize: "11px" }}>
@@ -173,25 +174,18 @@ export const SettingsView = ({ onClose }: Props) => {
           </div>
         ))}
       </div>
-      <div style={{ display: "flex", gap: "6px", alignItems: "center" }}>
+      <div style={{ display: "flex", gap: "8px", alignItems: "center", marginTop: "6px" }}>
         <SpTextfield
           value={newRatio}
           placeholder={t("placeholder_new_ratio")}
           onChange={setNewRatio}
-          style={{ flex: 1 }}
+          style={{ flex: 1, minWidth: 0 }}
         />
-        <sp-button onClick={addRatio}>{t("btn_add")}</sp-button>
-        <sp-button variant="secondary" onClick={resetRatios}>
+        <sp-button style={{ flexShrink: 0 }} onClick={addRatio}>{t("btn_add")}</sp-button>
+        <sp-button style={{ flexShrink: 0 }} variant="secondary" onClick={resetRatios}>
           {t("btn_reset")}
         </sp-button>
       </div>
-
-      <sp-divider />
-
-      <sp-button variant="cta" onClick={handleSave}>
-        {t("btn_save")}
-      </sp-button>
-      {status && <sp-body style={{ opacity: 0.7 }}>{status}</sp-body>}
     </main>
   );
 };
