@@ -11,8 +11,8 @@
 | Phase 2 | UI 基础层（Spectrum JSX intrinsics、移植 index.css、Zustand store） | ✅ 已完成 |
 | Phase 3 | 首个端到端纵切片（Edit Tab + 一个 PPIO 模型打通管线） | ✅ 已完成（用户运行时验证通过） |
 | Phase 4 | 迁移其余功能（Generate / 参考图 / 任务中心 / 设置 / 工具 / 模型管理） | 🔄 进行中（分增量） |
-| Phase 5 | 生产构建与发布（CCX、release.yml、更新 adapter skill 路径） | 🔄 进行中（待用户实机安装验证） |
-| Phase 6 | 提升 `app/` 到根、归档旧代码 | ⏳ 待开始 |
+| Phase 5 | 生产构建与发布（CCX、release.yml、更新 adapter skill 路径） | ✅ 已完成（用户实机安装验证通过） |
+| Phase 6 | 提升 `app/` 到根、归档旧代码 | 🔄 进行中 |
 
 ## Phase 0 完成记录
 
@@ -118,3 +118,4 @@ UI 基础层，按"避免过早抽象"做精简落地：
 - **release.yml 适配**：`.github/workflows/release.yml` 由"打包整仓库 zip"改为基于 `app/` 构建——`working-directory: app`，`pnpm install --frozen-lockfile` → `pnpm ccx` → 用 `softprops/action-gh-release` 上传 `app/ccx/*.ccx`。
 - **adapter skill 路径更新**：`.codex/skills/photoshop-ai-adapter/`（`SKILL.md` + `references/{architecture,model-checklist,provider-checklist,examples}.md`）从旧 CommonJS `modules/...` 路径全部更新为新 TS 路径（`app/src/{providers,models,core,features,photoshop,infrastructure,i18n,shared}/...`），并新增"Tools（非生成类工具）"小节说明 `core/types/tool.ts`/`tools/`/`features/tools/ToolsPanel.tsx` 的通用工具扩展模式。同步镜像一份到 `.claude/skills/photoshop-ai-adapter/`（不含 Codex 专属的 `agents/openai.yaml`），后续每次修改该 skill 都需同步镜像。
 - **验证边界**：CCX 构建产物与内容已在本地核实；**CCX 在 Photoshop 中通过 UXP Developer Tool 实际安装加载**、以及 **GitHub Actions 在打 tag 后的真实运行**，本环境无法执行，留给用户验证。
+- **空白面板根因修复**：用户实机验证发现 CCX（及解压后用 UDT 加载）首次 Load 面板空白、Reload 后恢复正常、控制台无报错。排查过程中一度误判为 terser 压缩问题（临时关闭 minify），最终定位真实根因：`<uxp-panel>` 由 `main.tsx` 的 React 组件以 JSX 动态创建,UXP 主机发现该节点存在一个很短的时间窗口（同类已知问题：`entrypoints.setup()` 延迟超过约 20ms 可能静默失败），业务 Bundle 越大越容易超时。修复：`<uxp-panel>` 改为 `index.html` 静态标签，`main.tsx` 用 `createPortal` 渲染内容（不再创建节点本身），`index.tsx` 增加节点存在性 + `DOMContentLoaded` 守卫。修复后已恢复 `minify: "terser"` 并通过用户实机验证（解压 UDT 首次 Load + Creative Cloud 正式安装均正常）。详见 `CLAUDE.md` 已知陷阱条目。

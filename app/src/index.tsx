@@ -14,27 +14,45 @@ import { photoshop } from "./globals";
 
 console.clear(); // Clear logs on each reload
 
-// Resolve UI language: saved preference wins, else fall back to the PS locale.
-// Sync the store so the whole tree renders in the right language from frame 1.
-const savedLang = getSavedLanguage();
-const initialLang =
-  savedLang === "zh" || savedLang === "en" ? savedLang : initLanguageFromHost();
-useAppStore.getState().setLanguage(initialLang);
-
-ReactDOM.createRoot(document.getElementById("app") as HTMLElement).render(
-  <React.StrictMode>
-    <App />
-  </React.StrictMode>,
-);
-initUXP();
-
-// Track open documents + active document for the cross-document Task Center.
-useTaskStore.getState().syncOpenDocuments();
-try {
-  photoshop.action.addNotificationListener(
-    ["open", "close", "select", "make", "newDocument"],
-    () => useTaskStore.getState().syncOpenDocuments(),
+function mount() {
+  const container = document.getElementById("app");
+  const aiGenPanelNode = document.querySelector('uxp-panel[panelid="ai-gen-panel"]');
+  const modelManagerPanelNode = document.querySelector(
+    'uxp-panel[panelid="model-manager-panel"]',
   );
-} catch (e) {
-  console.warn("[TaskCenter] document notification listener failed", e);
+  if (!container || !aiGenPanelNode || !modelManagerPanelNode) {
+    // vite-uxp-plugin strips `type="module"` from the bundle's <script> tag
+    // (UXP doesn't support native ESM), so it runs as a normal blocking
+    // script placed in <head> — i.e. *before* <body> is parsed on a true
+    // first load. Defer to DOMContentLoaded in that case.
+    document.addEventListener("DOMContentLoaded", mount, { once: true });
+    return;
+  }
+
+  // Resolve UI language: saved preference wins, else fall back to the PS locale.
+  // Sync the store so the whole tree renders in the right language from frame 1.
+  const savedLang = getSavedLanguage();
+  const initialLang =
+    savedLang === "zh" || savedLang === "en" ? savedLang : initLanguageFromHost();
+  useAppStore.getState().setLanguage(initialLang);
+
+  ReactDOM.createRoot(container).render(
+    <React.StrictMode>
+      <App aiGenPanelNode={aiGenPanelNode} modelManagerPanelNode={modelManagerPanelNode} />
+    </React.StrictMode>,
+  );
+  initUXP();
+
+  // Track open documents + active document for the cross-document Task Center.
+  useTaskStore.getState().syncOpenDocuments();
+  try {
+    photoshop.action.addNotificationListener(
+      ["open", "close", "select", "make", "newDocument"],
+      () => useTaskStore.getState().syncOpenDocuments(),
+    );
+  } catch (e) {
+    console.warn("[TaskCenter] document notification listener failed", e);
+  }
 }
+
+mount();
