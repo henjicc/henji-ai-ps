@@ -86,4 +86,11 @@ UI 基础层，按"避免过早抽象"做精简落地：
 - **任务中心**：`store/task-store.ts`（Zustand 端口 `document_task_store.js`，含每文档 session、指数进度动画、activeDocument 跟踪）；`features/task-center/TaskCenter.tsx`（汇总 + 任务列表：状态/进度条/结果缩略图点击放置/切换文档/清除/取消）；`place-result.ts` 复用放置（`targetDocumentId` 直达任务文档）。
 - EditPanel 生成生命周期改由 task store 驱动；结果与进度移至任务中心展示（内联结果区移除）。`index.tsx` 注册文档变更通知监听 + `syncOpenDocuments`。
 - 验证：`pnpm typecheck` ✅、`pnpm lint` ✅（0 error）、`pnpm test` ✅（26）、`pnpm build` ✅。**待用户 PS 验证**。
-- 后续增量：Generate Tab、工具 Tab、模型管理面板；任务中心进度由原"生成按钮渐变背景"改为独立进度条（视觉差异，已记录）。
+- 后续增量：工具 Tab、模型管理面板；任务中心进度由原"生成按钮渐变背景"改为独立进度条（视觉差异，已记录）。
+
+### 增量 4e：Generate 标签 + 标签切换（待运行时验证）
+- 抽出 `core/use-cases/run-generation.ts` 通用编排（Edit/Generate 共用，`isEditMode`/`snapRatio` 参数化）；`run-edit-generation` 与 `run-generate-generation` 改为薄封装。
+- `features/generate/GeneratePanel.tsx`：仅列 `generate !== false` 模型、跟随选区开关（控制比例吸附）、参考图（`ref_images_generate` 回退 `ref_images`、`maxRefImagesGenerate`）、不捕获选区图（文生图）。
+- `AiGenPanel` 顶部 Edit/Generate 标签（复用 `.sp-tab` 样式）+ 设置齿轮移至共享标签栏；各视图保持挂载，任务中心共享。
+- **未迁移**：Generate 的比例按钮（点击生成对应比例的选区，`createRatioSelection`）暂缓——当前用"跟随选区"吸附 + 手动选区定尺寸。
+- 验证：`pnpm typecheck` ✅、`pnpm lint` ✅（0 error）、`pnpm build` ✅。**待用户 PS 验证**（ModelScope 等纯生成模型在此被真正调用）。
