@@ -2,8 +2,9 @@
 
 ## 当前范围（本次重构）
 
-- 生产构建（`pnpm ccx` / `pnpm zip`，MODE=package/zip）：`sourcemap: false` + `minify: "terser"`（见 `app/vite.config.ts`）。
-- dev/build 模式保留 inline sourcemap 便于调试；生产产物不得包含 sourcemap。
+- 生产构建（`pnpm ccx` / `pnpm zip`，MODE=package/zip）：`sourcemap: false`（见 `app/vite.config.ts`）。
+- **`minify` 当前对所有模式都关闭**：实测 `minify: "terser"` 在真机 Photoshop/UXP 中会导致面板加载后完全空白（开发态未压缩构建正常，仅压缩后的 CCX 复现），具体是 terser 哪一步（mangle/compress）与 UXP 的 JS 引擎不兼容尚未定位到根因；在查清前不要重新开启 terser（或其他整包 minify），避免再次回归此问题。代价：CCX 体积更大（未压缩 JS 约 800KB～2MB 级别，本地安装对加载速度无实际影响），且不再有压缩带来的轻度反混淆门槛。
+- dev/build 模式保留 inline sourcemap 便于调试；生产产物（ccx/zip）不得包含 sourcemap。
 - 仅分发 `app/dist` / 打包后的 `.ccx`，不分发 TS 源码。
 
 ## 后续可选层（当前不实现，按需演进）

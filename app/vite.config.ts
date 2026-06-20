@@ -10,14 +10,14 @@ process.env.VITE_BOLT_MODE = mode;
 
 if (action) runAction(config, action);
 
-// Production-bound modes (CCX package / zip) strip sourcemaps and minify.
-const isProd = mode === "package" || mode === "zip";
-
 export default defineConfig({
   plugins: [uxp(config, mode), react()],
   build: {
     sourcemap: mode && ["dev", "build"].includes(mode) ? "inline" : false,
-    minify: isProd ? "terser" : false,
+    // terser minify causes a blank panel at runtime in UXP (root cause not
+    // pinned down; suspected name-mangling or terser compress edge case
+    // interacting with the UXP/CEF JS engine) — keep disabled for all modes.
+    minify: false,
     rollupOptions: {
       external: ["photoshop", "uxp", "fs", "os", "path", "process", "shell"],
       output: {
