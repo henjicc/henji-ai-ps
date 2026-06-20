@@ -1,13 +1,13 @@
 ---
 name: photoshop-ai-adapter
-description: Adapt providers and models for the Photoshop UXP plugin in this repository. Use when Codex needs to add a new provider under `app/src/providers`, add or revise a model under `app/src/models`, wire provider API keys/settings/localization, audit capability flags, or fix payload, ratio, resolution, reference-image, polling, or cancellation behavior across the Edit and Generate tabs.
+description: Adapt providers and models for the Photoshop UXP plugin in this repository. Use when Codex needs to add a new provider under `src/providers`, add or revise a model under `src/models`, wire provider API keys/settings/localization, audit capability flags, or fix payload, ratio, resolution, reference-image, polling, or cancellation behavior across the Edit and Generate tabs.
 ---
 
 # Photoshop AI Adapter
 
 Implement adapter work in this repository by following the real project wiring instead of inventing a new pattern.
 
-The active codebase is the TypeScript/React rewrite under `app/src/` (Bolt UXP + Vite + React + TS). The legacy CommonJS plugin at the repo root (`index.js` + `modules/`) is kept only as a behavior reference during migration; do not add new work there.
+The active codebase is the TypeScript/React rewrite under `src/` (Bolt UXP + Vite + React + TS). The legacy CommonJS plugin is archived under `old_version/` (`index.js` + `modules/`) and kept only as a behavior reference; do not add new work there.
 
 ## Start Here
 
@@ -26,15 +26,15 @@ Read only the references you need:
    - Bug fix on an existing model: inspect the nearest sibling model from the same provider before changing code.
 
 2. Build context from the live code, not assumptions.
-   - Inspect the target provider adapter in `app/src/providers/`.
-   - Inspect the target model file and at least one sibling model from the same provider in `app/src/models/<provider>/`.
-   - Inspect `app/src/core/use-cases/run-generation.ts` (shared Edit/Generate orchestration, including `collectModelOptions`) and the UI consumers `app/src/features/edit/EditPanel.tsx` / `app/src/features/generate/GeneratePanel.tsx` before changing capabilities.
+   - Inspect the target provider adapter in `src/providers/`.
+   - Inspect the target model file and at least one sibling model from the same provider in `src/models/<provider>/`.
+   - Inspect `src/core/use-cases/run-generation.ts` (shared Edit/Generate orchestration, including `collectModelOptions`) and the UI consumers `src/features/edit/EditPanel.tsx` / `src/features/generate/GeneratePanel.tsx` before changing capabilities.
 
 3. Preserve the project contracts.
    - Use TypeScript (strict) + ESM, matching the existing file's style; do not reintroduce CommonJS.
    - Keep panel-facing option names in `camelCase`.
    - Convert to provider-specific API field names inside `createPayload()`.
-   - Keep model modules implementing the shared `Model` interface (`app/src/core/types/index.ts`): identity fields, `capabilities`, `defaultParams`, optional `paramLimits` or provider-specific option lists, `createPayload()`, and `generate()`.
+   - Keep model modules implementing the shared `Model` interface (`src/core/types/index.ts`): identity fields, `capabilities`, `defaultParams`, optional `paramLimits` or provider-specific option lists, `createPayload()`, and `generate()`.
    - When adding a new provider-backed model version, prefer registering it as a new model and keeping the older model unless the user explicitly asks to replace it.
 
 4. Treat Edit and Generate as separate products sharing one model file.
@@ -52,14 +52,14 @@ Read only the references you need:
    - If you add a new provider, update settings, API key storage, provider links, and localization together.
 
 7. Stop at code-level validation unless the user explicitly asks for runtime testing.
-   - Prefer static inspection plus the project's own checks: `pnpm typecheck`, `pnpm lint`, `pnpm test`, `pnpm build` (run from `app/`).
+   - Prefer static inspection plus the project's own checks: `pnpm typecheck`, `pnpm lint`, `pnpm test`, `pnpm build` (run from the repo root).
    - Leave Photoshop/UXP runtime verification, real API generation, and manual UI walkthroughs to the user by default.
 
 ## Guardrails
 
 - Prefer the nearest existing implementation style over cross-provider copy-paste.
 - Default to preserving existing model entries when adding a new version on the same provider. Replace an old model only when the user explicitly requests that migration.
-- Reuse `app/src/shared/utils/size.ts` and `app/src/shared/utils/index.ts` helpers when the API constraints fit them.
+- Reuse `src/shared/utils/size.ts` and `src/shared/utils/index.ts` helpers when the API constraints fit them.
 - Put ratio coercion decisions in the model file, not in feature/UI code.
 - When provider docs restrict a field to one mode, reflect that in both capabilities and payload construction.
 - Keep logs safe by using `truncateBase64ForLog()` in provider adapters.

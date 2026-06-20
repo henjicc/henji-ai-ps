@@ -2,10 +2,10 @@
 
 ## 当前范围（本次重构）
 
-- 生产构建（`pnpm ccx` / `pnpm zip`，MODE=package/zip）：`sourcemap: false`（见 `app/vite.config.ts`）。
+- 生产构建（`pnpm ccx` / `pnpm zip`，MODE=package/zip）：`sourcemap: false`（见 `vite.config.ts`）。
 - 生产构建（MODE=package/zip）启用 `minify: "terser"`。此前一度怀疑压缩导致真机空白面板而临时关闭，已排查确认压缩不是根因——真正原因是 `<uxp-panel>` 由 React 动态创建，UXP 主机发现该节点的时间窗口被大 Bundle 拖慢导致静默失败（已修复，见 `CLAUDE.md` 已知陷阱：`<uxp-panel>` 必须是 `index.html` 静态标签，React 用 `createPortal` 渲染内容）。修复后已恢复 terser 压缩。
 - dev/build 模式保留 inline sourcemap 便于调试；生产产物（ccx/zip）不得包含 sourcemap。
-- 仅分发 `app/dist` / 打包后的 `.ccx`，不分发 TS 源码。
+- 仅分发 `dist` / 打包后的 `.ccx`，不分发 TS 源码。
 
 ## 后续可选层（当前不实现，按需演进）
 

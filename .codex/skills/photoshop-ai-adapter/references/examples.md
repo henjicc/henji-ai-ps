@@ -1,6 +1,6 @@
 # Example Map
 
-Use the closest example rather than mixing unrelated styles. All paths below are relative to `app/src/` unless noted otherwise.
+Use the closest example rather than mixing unrelated styles. All paths below are relative to `src/` unless noted otherwise.
 
 ## Provider Transport Patterns
 

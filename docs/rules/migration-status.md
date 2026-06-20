@@ -1,6 +1,6 @@
 # 迁移进度
 
-新工程位于 `app/`；旧插件在仓库根（`index.js` + `modules/` + `index.css`）作为行为参考与回归基线，迁移完成后归档。
+新工程已提升至仓库根（Phase 0～5 期间位于 `app/`，下方各 Phase 记录中的 `app/...` 路径均为当时的相对路径，是准确的历史记录，不因提升而改写）。旧插件（原仓库根 `index.js` + `modules/` + `index.css` + `manifest.json`）已归档至 `old_version/`，作为行为参考与回归基线。
 
 详细方案见计划文件（Bolt UXP + Vite + React + TS 重构方案）。
 
@@ -12,7 +12,7 @@
 | Phase 3 | 首个端到端纵切片（Edit Tab + 一个 PPIO 模型打通管线） | ✅ 已完成（用户运行时验证通过） |
 | Phase 4 | 迁移其余功能（Generate / 参考图 / 任务中心 / 设置 / 工具 / 模型管理） | 🔄 进行中（分增量） |
 | Phase 5 | 生产构建与发布（CCX、release.yml、更新 adapter skill 路径） | ✅ 已完成（用户实机安装验证通过） |
-| Phase 6 | 提升 `app/` 到根、归档旧代码 | 🔄 进行中 |
+| Phase 6 | 提升 `app/` 到根、归档旧代码 | ✅ 已完成 |
 
 ## Phase 0 完成记录
 
@@ -119,3 +119,15 @@ UI 基础层，按"避免过早抽象"做精简落地：
 - **adapter skill 路径更新**：`.codex/skills/photoshop-ai-adapter/`（`SKILL.md` + `references/{architecture,model-checklist,provider-checklist,examples}.md`）从旧 CommonJS `modules/...` 路径全部更新为新 TS 路径（`app/src/{providers,models,core,features,photoshop,infrastructure,i18n,shared}/...`），并新增"Tools（非生成类工具）"小节说明 `core/types/tool.ts`/`tools/`/`features/tools/ToolsPanel.tsx` 的通用工具扩展模式。同步镜像一份到 `.claude/skills/photoshop-ai-adapter/`（不含 Codex 专属的 `agents/openai.yaml`），后续每次修改该 skill 都需同步镜像。
 - **验证边界**：CCX 构建产物与内容已在本地核实；**CCX 在 Photoshop 中通过 UXP Developer Tool 实际安装加载**、以及 **GitHub Actions 在打 tag 后的真实运行**，本环境无法执行，留给用户验证。
 - **空白面板根因修复**：用户实机验证发现 CCX（及解压后用 UDT 加载）首次 Load 面板空白、Reload 后恢复正常、控制台无报错。排查过程中一度误判为 terser 压缩问题（临时关闭 minify），最终定位真实根因：`<uxp-panel>` 由 `main.tsx` 的 React 组件以 JSX 动态创建,UXP 主机发现该节点存在一个很短的时间窗口（同类已知问题：`entrypoints.setup()` 延迟超过约 20ms 可能静默失败），业务 Bundle 越大越容易超时。修复：`<uxp-panel>` 改为 `index.html` 静态标签，`main.tsx` 用 `createPortal` 渲染内容（不再创建节点本身），`index.tsx` 增加节点存在性 + `DOMContentLoaded` 守卫。修复后已恢复 `minify: "terser"` 并通过用户实机验证（解压 UDT 首次 Load + Creative Cloud 正式安装均正常）。详见 `CLAUDE.md` 已知陷阱条目。
+
+## Phase 6 完成记录
+
+- **文件移动**（用户手动操作）：`app/` 下全部内容（`src/`、`public/`、配置文件、`package.json`/`pnpm-lock.yaml` 等）提升为仓库根；旧原生 JS 插件（`index.js`、`modules/`、`index.css`、根 `manifest.json`、`icons/`）整体移动归档至 `old_version/`（未删除，保留完整可读历史，含 `icons/icon.psd` 源文件）；根 `index.html` 替换为新工程版本；根 `.gitignore` 替换为新工程版本（原 `PSBananaUXP/`/`uxp-photoshop-plugin-samples/` 忽略项已不存在，未带入）。
+- **AGENTS.md 同步**（用户手动操作）：内容与更新后的 `CLAUDE.md` 对齐（沟通执行/核心原则/工作流程/代码约束/安全约定/项目专属信息），不再保留旧版 CommonJS 专属规范。
+- **README.md / CLAUDE.md 更新**：补充仓库根"开发"小节（技术栈 + pnpm 命令）；`CLAUDE.md` 项目专属信息改为描述提升后的状态（路径去掉 `app/` 前缀、旧代码位置改为 `old_version/`），新增 `<uxp-panel>` 静态标签陷阱记录。
+- **遗留路径修复**（本次复查发现并修复）：
+  - `eslint.config.js` 新增 `old_version/**` 忽略——否则 `pnpm lint` 会把已归档的旧 CommonJS 代码当成当前源码检查，报 700+ 个不相关错误。
+  - `.github/workflows/release.yml` 的 `working-directory: app`、`cache-dependency-path: app/pnpm-lock.yaml`、`files: app/ccx/*.ccx` 全部改为仓库根路径——否则提升后 CI 会因找不到 `app/` 目录而失败。
+  - `docs/rules/architecture.md`、`docs/rules/release-security.md` 中残留的 `app/` 路径前缀（`app/src/`、`app/vite.config.ts`、`app/globals.d.ts`、`app/dist`）去掉前缀；"旧实现映射"小节的 `modules/...` 路径加上 `old_version/` 前缀，与实际归档位置一致。
+  - `.codex/skills/photoshop-ai-adapter/`（含 `.claude/skills/` 镜像）的 `SKILL.md` 与 `references/*.md` 中的 `app/src/...` 路径去掉 `app/` 前缀。
+- **验证**：在新根目录下 `rm -rf node_modules && pnpm install --frozen-lockfile` 重新安装、`pnpm typecheck`/`pnpm lint`/`pnpm test`/`pnpm build` 全部通过，生成的 `dist/manifest.json` 内容与提升前一致。

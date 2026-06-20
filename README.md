@@ -19,6 +19,22 @@ Photoshop 扩展，集成了 AI 图片生成能力，支持直接在 Photoshop �
 2.  在 **PPIO API Key** 输入框中填入您的密钥。
 3.  点击 **保存**。
 
+## 🛠️ 开发 (Development)
+
+技术栈：Bolt UXP（vite-uxp-plugin）+ Vite 6 + React 19 + TypeScript 5（strict）+ Zustand。宿主 Photoshop ≥ 23.0.0，manifestVersion 5。包管理器 pnpm，Node 22.x。
+
+```bash
+pnpm install        # 安装依赖
+pnpm dev            # 开发热更新（MODE=dev，配合 UXP Developer Tool 加载 dist/）
+pnpm build           # 生产构建（不压缩，保留 sourcemap，便于调试）
+pnpm ccx             # 打包 CCX（压缩，供 Creative Cloud 安装/发布）
+pnpm typecheck       # 类型检查
+pnpm lint            # 静态检查
+pnpm test            # 单元测试
+```
+
+更多架构、扩展点（新增 Provider/Model）与发布规则见 `CLAUDE.md` 与 `docs/rules/`。
+
 ## 🔗 参考项目 (References)
 
 *   [PSBananaUXP](https://github.com/LiuYangArt/PSBananaUXP)

@@ -15,7 +15,7 @@ React 组件 (app/, features/*/components)
 - React 组件**禁止**直接出现：`require("photoshop")`、`action.batchPlay(...)`、`core.executeAsModal(...)`、直接读写 `uxp.storage`。这些必须经由对应层封装。
 - 底层模块（core / photoshop / providers / infrastructure）不得反向依赖 UI 或业务编排。
 
-## 目标目录（`app/src/`）
+## 目标目录（`src/`）
 
 - `app/`：面板根组件与 bootstrap、错误边界。
 - `features/<feature>/`：按功能纵切（edit / generate / tools / reference-images / task-center / settings / model-manager），每个含组件 + use-case。
@@ -38,18 +38,18 @@ React 组件 (app/, features/*/components)
 
 ## UXP 原生 widget 在 React 中的绑定（重要）
 
-`sp-*` 是 UXP 宿主原生 widget，已声明为 JSX intrinsic elements（`app/globals.d.ts`）。React 19 对自定义元素的 prop 采用"属性优先"策略（`propKey in element` 为真时执行 `element[prop] = value`）。部分 widget 的属性是 **getter-only**（如 `sp-picker` / `sp-menu-item` 的 `value`），用 JSX 受控 prop 传入会抛 `Cannot set property ... which has only a getter`，导致整棵 React 树挂载失败、面板空白。
+`sp-*` 是 UXP 宿主原生 widget，已声明为 JSX intrinsic elements（`globals.d.ts`）。React 19 对自定义元素的 prop 采用"属性优先"策略（`propKey in element` 为真时执行 `element[prop] = value`）。部分 widget 的属性是 **getter-only**（如 `sp-picker` / `sp-menu-item` 的 `value`），用 JSX 受控 prop 传入会抛 `Cannot set property ... which has only a getter`，导致整棵 React 树挂载失败、面板空白。
 
 规则：
 - 不要给 `sp-*` 传 `value`/`selected` 等可能 getter-only 的受控 prop；改为通过 **属性**设置：`ref` 回调里 `el.setAttribute("value", ...)`，或挂载后用 ref `setAttribute`。
 - 选择/输入值通过 **ref 读取**（`el.value` getter 可读），或监听 UXP 原生事件（`el.addEventListener("change", ...)`）。
 - `placeholder`、`variant`、`style`、`onClick` 等可正常用 JSX（原插件即以属性/属性赋值方式使用，可设）。
 
-## 旧实现映射（行为参考，勿直接复制 UI 代码）
+## 旧实现映射（行为参考，勿直接复制 UI 代码；已归档于 `old_version/`）
 
-- 模型注册：`modules/models/index.js`；模型管理/排序/可见性/默认/过滤：`modules/model_manager.js`；参数：`modules/param_schema.js`。
-- Provider 适配：`modules/api/{ppio,kie,modelscope,grsai}.js`。
-- PS 操作：`modules/photoshop/{selection,layer,layer_export}.js`。
-- 尺寸/比例：`modules/panel/size_utils.js`、`modules/utils.js`(`adaptSizeForApi`)。
-- i18n：`modules/localization.js`；存储：`modules/storage.js`。
+- 模型注册：`old_version/modules/models/index.js`；模型管理/排序/可见性/默认/过滤：`old_version/modules/model_manager.js`；参数：`old_version/modules/param_schema.js`。
+- Provider 适配：`old_version/modules/api/{ppio,kie,modelscope,grsai}.js`。
+- PS 操作：`old_version/modules/photoshop/{selection,layer,layer_export}.js`。
+- 尺寸/比例：`old_version/modules/panel/size_utils.js`、`old_version/modules/utils.js`(`adaptSizeForApi`)。
+- i18n：`old_version/modules/localization.js`；存储：`old_version/modules/storage.js`。
 - 新增 Provider/Model 的完整步骤见 `.codex/skills/photoshop-ai-adapter/`。

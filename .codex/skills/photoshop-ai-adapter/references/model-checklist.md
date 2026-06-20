@@ -1,6 +1,6 @@
 # Model Checklist
 
-All paths below are relative to `app/src/` unless noted otherwise.
+All paths below are relative to `src/` unless noted otherwise.
 
 ## 1. Pick The Nearest Existing Example
 
@@ -133,4 +133,4 @@ Confirm that the chosen capabilities produce the intended UI and limits in both 
 - Any `paramLimits` defaults match the panel initialization code.
 - Cancellation is threaded if the provider can run for a long time.
 - Logs do not print full base64 payloads.
-- `pnpm typecheck && pnpm lint && pnpm test` pass (run from `app/`).
+- `pnpm typecheck && pnpm lint && pnpm test` pass (run from the repo root).

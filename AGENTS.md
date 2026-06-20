@@ -1,109 +1,109 @@
 # AGENTS.md
-使用中文回复，每次回复开头都添加"💡"
-除非用户要求，否则禁止创建文档，禁止在处理完问题后创建总结文档
-实际测试验证交给用户执行
 
-**项目概览**
-- Adobe Photoshop UXP 插件，包含两个面板：主面板 `ai-gen-panel` 与模型管理面板 `model-manager-panel`。
-- 入口：`index.js` 通过 `entrypoints.setup` 挂载两个面板。
-- 技术栈：原生 HTML/CSS/JS，无构建工具；Spectrum Web Components；CommonJS 模块规范。
+## 沟通与执行
 
-**目录速览**
-- `index.js`：UXP 入口，注册面板。
-- `modules/panel/`：主面板 UI 与业务逻辑（Edit/Generate/Tools）。
-- `modules/model_settings/`：模型管理面板。
-- `modules/models/`：模型定义（各 Provider + 统一结构）。
-- `modules/api/`：API 适配器（PPIO、ModelScope、KIE、Grsai）。
-- `modules/photoshop/`：PS 选区/图层操作封装。
-- `modules/storage.js`：本地存储与 API Key 管理（secureStorage）。
-- `modules/localization.js`：中英文国际化。
-- `index.html` / `index.css`：面板主 HTML 与样式。
+- 默认使用中文回复；用户明确要求其他语言时例外。
+- 回复聚焦于结论、关键决策、风险和验证结果，避免无关展开。
+- 除非用户明确要求，否则不要额外创建说明文档、总结文档或示例项目。
+- 对会显著影响架构、数据、安全或兼容性的歧义，先确认；其余情况做合理假设并明确说明后继续。
+- 不把本可自行通过代码、日志、测试或文档确认的问题反复抛给用户。
 
-**核心流程（简要）**
-- Edit Tab：`modules/panel/generate.js`
-  - 读取选区 → 尺寸调整/比例约束 → 选区截图 → 组装参数 → `model.createPayload` → `model.generate` → `placeImageToSelection`
-- Generate Tab：`modules/panel/generate_tab.js`
-  - 读取选区（仅尺寸）→ 比例/尺寸调整 → 组装参数 → `model.createPayload` → `model.generate`
-- 任务状态统一由 `modules/panel/task_state.js` 管理（生成/取消按钮联动）。
+## 核心原则
 
----
+1. **先理解，后修改**
+   - 修改前阅读相关代码、测试、配置、项目说明和必要的 Git 历史。
+   - 优先理解现有设计意图，不根据文件名或局部代码猜测整体行为。
 
-## 开发规范（与 `base.md` 保持一致）
-- 模块语法：**仅 CommonJS** (`require`/`module.exports`)。
-- 命名规范：
-  - 变量/函数：`camelCase`
-  - 类：`PascalCase`
-  - 常量：`UPPER_SNAKE_CASE`
-  - 文件名：`snake_case.js`
-- 内部参数命名：`camelCase`。
-- API 参数命名：在 `createPayload` 内转换为 `snake_case`。
+2. **最小影响**
+   - 只修改完成当前任务所必需的内容。
+   - 不顺手重构无关模块，不改变无关格式，不扩大任务范围。
+   - 尊重现有架构、命名、风格和抽象；引入新模式前先确认现有模式不能满足需求。
 
----
+3. **解决根因**
+   - 修复根本原因，而不是隐藏错误、吞掉异常、关闭检查或堆叠临时补丁。
+   - 不为了让测试通过而削弱测试；只有需求确实改变时才同步调整测试预期。
 
-## 参数与能力系统
-- 标准参数：定义于 `modules/param_schema.js`，面板层统一传递给 `model.createPayload(options)`。
-- 标准参数（面板 → Model）：
-  - `prompt`, `width`, `height`, `selectionImage`, `referenceImages`, `isEditMode`, `quantity`, `quantityPrefix`, `watermark`
-- Model 能力（`capabilities`）决定 UI 控件显示：
-  - `auto_size`, `multi_image`, `ref_images`, `maxRefImages`, `maxRefImagesGenerate`, `optimize_prompt`,
-    `negative_prompt`, `steps`, `guidance`, `max_size_input`, `resolution`, `quality`, `quality_ui`,
-    `grsai_model_selector`, `grsai_resolution`, `grsai_gpt_version`, `forceRatioLimit`
-- 面板逻辑会根据 `capabilities` 与 `paramLimits/defaultParams` 动态显示/初始化控件。
+4. **简单且可维护**
+   - 优先选择直接、清晰、容易验证的实现。
+   - 避免过度设计、过早抽象和不必要的兼容层。
+   - 优先复用现有组件、工具函数、服务和约定，避免同一能力出现多份实现。
+   - 当多种行为仅由参数或类型差异决定时，优先使用配置、数据或策略驱动，避免散落硬编码分支。
 
----
+## 工作流程
 
-## 新增模型（最常见的扩展点）
-1. 在 `modules/models/<provider>/` 新建模型文件（参考现有结构）。
-2. 必须导出标准结构：
-   - `id`, `name`, `provider`, `providerId`(可选)
-   - `capabilities`, `defaultParams`, `paramLimits`
-   - `createPayload(options)`：将 `options` 转为 API 需要的字段（含 snake_case 转换）
-   - `generate(payload, apiKey, isCancelled?)`：调用 API 并返回图片 URL 数组
-3. 在 `modules/models/index.js` 注册模型。
-4. 注意：
-   - Edit Tab 时把 `selectionImage` 与 `referenceImages` 合并（选区图一般在首位）。
-   - 尺寸建议经 `adaptSizeForApi`/`clampToMaxPixels` 处理，保证 8 的倍数与像素限制。
-   - 如果模型需要比例强制限制，设置 `capabilities.forceRatioLimit = true` 并配置 `supportedRatios`。
+### 1. 开始前检查
 
----
+- 查看仓库状态和已有未提交改动，确认哪些改动属于用户。
+- 找到项目实际使用的安装、开发、测试、检查和构建命令，不自行臆造。
+- 确认生成文件、迁移文件、锁文件和外部依赖的修改规则。
 
-## 新增 API Provider
-1. 在 `modules/api/` 增加适配器（参考 `ppio.js`/`modelscope.js`/`kie.js`/`grsai.js`）。
-2. 在 `modules/storage.js` 的 `PROVIDERS` 添加配置（名称/endpoint）。
-3. 在 `modules/panel/init.js` 中添加 API Key 输入逻辑，并补充 `localization` 文案。
-4. Model 中设置 `providerId` 以匹配存储 key（默认使用 `provider` 小写）。
+### 2. 非简单任务先规划
 
----
+以下任务先给出或形成可执行计划：涉及三个以上步骤；跨多个模块或层级；涉及架构、数据结构、公共 API、依赖或迁移；问题原因尚不明确；修改失败的代价较高。计划应包含：目标、影响范围、关键步骤、风险和验证方式。
 
-## UI 与本地化
-- 面板 HTML 由 `modules/panel/html.js` 拼装并注入，样式在 `index.css`。
-- 文案统一通过 `modules/localization.js` 的 `t()`，HTML 使用 `data-i18n` / `data-i18n-placeholder`。
-- 改动 UI 时同步更新：HTML → JS 事件绑定 → CSS → i18n 文案。
+### 3. 小步实现
 
----
+- 将任务拆成可独立验证的小步骤，一次只处理一个明确目标。
+- 每完成一个阶段就检查差异和当前行为，避免累积大量未经验证的修改。
+- 若事实与计划不符、实现开始偏离目标，或同一路径连续失败两次，立即停止并重新分析，不要继续堆补丁。
 
-## Photoshop/UXP 约束与最佳实践
-- 所有会改变文档的操作必须包在 `core.executeAsModal` 中。
-- 选区/图层操作统一走 `modules/photoshop/`，不要直接散落在业务代码。
-- API Key 使用 `uxp.storage.secureStorage`，不要明文存储。
-- 记录 payload 时使用 `truncateBase64ForLog`，避免输出完整 base64。
-- UXP 缺少部分 Web API（如 `window.matchMedia`），新增依赖请确认可用性。
+### 4. 完成前验证
+
+- 使用与改动最相关、成本最低的检查开始，再按风险扩大验证范围。
+- 常见顺序：目标测试 → 静态检查/类型检查 → 相关测试集 → 构建 → 端到端或运行时验证。
+- 修复 Bug 时，在可行情况下补充能复现问题的回归测试。
+- UI 或交互修改不能只依赖编译通过；UXP/Photoshop 运行时验证默认交给用户执行。
+- 未获得验证证据前，不得声称“已完成”“已修复”或“没有问题”。
+- 若受环境限制无法执行某项验证，明确说明未验证的内容、原因和剩余风险。
+
+### 5. 最终复查
+
+提交结果前检查：`git diff` 是否只包含预期改动；是否误改/覆盖/删除用户已有工作；是否引入重复实现、无用代码、调试输出或临时文件；是否新增不必要依赖、硬编码、全局状态或跨层耦合；行为、测试、类型、文档和配置是否一致。
+
+## 代码与架构约束
+
+- 每个模块、类和函数应有清晰职责；职责难以一句话说明或难以独立测试时优先拆分。
+- 依赖方向必须清晰，底层模块不得反向依赖上层界面或业务编排。
+- 业务逻辑不得散落在展示层；外部服务、存储和平台能力应通过明确边界封装。
+- 不复制已有逻辑；先搜索现有实现，再决定扩展还是新增。
+- 不引入裸类型逃逸、全局禁用检查或无说明的忽略标记；确有必要时写明原因和移除条件。
+- 错误必须被正确传播、转换或记录；禁止无声失败。
+- 注释解释“为什么”和非显而易见的约束，不复述代码本身。
+- 新增依赖前确认现有依赖或标准库无法合理解决，并考虑体积、维护、安全和许可成本。
+
+## 安全与破坏性操作
+
+未经用户明确授权，不得：删除或覆盖用户未提交的修改；强制推送、重写历史、硬重置或大范围清理；删除数据或执行不可逆操作；提交/输出/记录密钥等敏感信息；擅自提交、推送、发布或部署。执行破坏性或不可逆操作前，先说明影响范围和恢复方式。
+
+## Git 约定
+
+- 开始和结束任务时检查 `git status`；修改后审查 `git diff`。
+- 只有用户已授权提交时才执行 `git commit`；以独立、可回退的逻辑单元小步提交。
+- 未经明确授权，不执行 `git push`、强制推送、变基共享分支或修改远端历史。
+
+## 经验沉淀
+
+- 只有稳定、明确、能防止同类错误再次发生的经验，才写入项目规则或专门的经验文件。
+- `AGENTS.md` 只保留每次任务都可能适用的高价值约束；长流程与领域知识拆到 `docs/rules/` 中按需加载。
 
 ---
 
-## 工具系统（Tools Tab）
-- 工具定义在 `modules/tools/*.js`，由 `modules/tools/index.js` 汇总。
-- Tool 结构参考 `quick_save.js`：
-  - `id`, `name`, `description`, `parameters[]`, `execute(params)`
-- 参数 UI 由 `modules/panel/tools_tab.js` 动态渲染。
-- 参数持久化使用 `getToolParams`/`saveToolParams`。
+## 项目专属信息
 
----
-
-## 手动验证建议（无自动化测试）
-- 启动插件后检查：
-  - Edit Tab：选区生成、参考图上传、尺寸调整、取消生成
-  - Generate Tab：比例选择器、参考图、模型切换
-  - Settings：API Key、语言切换、比例预设、图层颜色
-  - Model Manager：模型显示开关与默认模型
-- 若新增 Provider/Model，至少验证一次完整请求 + 结果回填。
+- **项目目标**：Photoshop UXP AI 图片生成插件（“痕迹AI”）。已从原生 HTML/CSS/JS 重构为 Bolt UXP + Vite + React + TypeScript，保持原有 UX 与行为 1:1 不变。
+- **当前形态**：工程位于仓库根（原 `app/` 已提升）。旧版原生 JS 实现（`index.js`/`modules/`/`index.css`/根 `manifest.json`）已归档/移除，需要查行为基线时看迁移前的 git 历史。迁移过程见 `docs/rules/migration-status.md`。
+- **技术栈/运行环境**：Bolt UXP（vite-uxp-plugin）、Vite 6、React 19、TypeScript 5（strict）、Spectrum Web Components（经 swc-react 包装）、Zustand、Vitest。宿主 Photoshop ≥ 23.0.0，manifestVersion 5，apiVersion 2。
+- **包管理器**：pnpm（锁定版本，勿擅自升级 React/Vite/Bolt/TS）。Node 22.x。
+- **常用命令（在仓库根下执行）**：
+  - 安装 `pnpm install`
+  - 开发热更新 `pnpm dev`（MODE=dev，配合 UXP Developer Tool 加载 `dist`）
+  - 构建 `pnpm build`
+  - 打包 CCX `pnpm ccx`
+  - 类型检查 `pnpm typecheck`，静态检查 `pnpm lint`，格式化 `pnpm format`，测试 `pnpm test`
+- **自动生成文件**：`dist/manifest.json` 由 `uxp.config.ts` 经 vite-uxp-plugin 生成，**不要手改 dist**；改清单请改 `uxp.config.ts`。
+- **核心目录与依赖方向**：`React 组件 → feature use-case → photoshop command/query 或 providers 适配器 → UXP/PS API`。React 组件中禁止直接出现 `require("photoshop")`、`action.batchPlay(...)`、`core.executeAsModal(...)`。详见 `docs/rules/architecture.md` 与 `docs/rules/photoshop-api-rules.md`。
+- **扩展点**：新增 Provider/Model 的流程见 `docs/rules/architecture.md` 与 `.codex/skills/photoshop-ai-adapter/`（同步镜像于 `.claude/skills/photoshop-ai-adapter/`）。
+- **安全/发布**：生产构建关闭 sourcemap，启用 terser 压缩；混淆/C++/服务器为后续可选层，当前不实现，见 `docs/rules/release-security.md`。
+- **已知陷阱**：UXP 缺少部分 Web API；网络权限为 `domains: "all"`；API Key 用 `uxp.storage.secureStorage`，不得明文存储；日志中 base64 须截断。
+- **`<uxp-panel>` 必须是 `index.html` 里的静态标签，不能由 React 动态创建**：UXP 主机需要在插件启动后很短的时间窗口内发现 `<uxp-panel panelid="...">` 节点（同类已知问题：`entrypoints.setup()` 调用延迟超过约 20ms 可能静默失败，见 Adobe UXP known-issues）。若 `<uxp-panel>` 写在某个 React 组件的 JSX 里（如 `<uxp-panel><AiGenPanel /></uxp-panel>`），该节点要等整个业务 Bundle 加载、解析、执行完、React 完成首次渲染后才会出现在 DOM 中——Bundle 越大越慢，越容易超出这个时间窗口。复现特征：UXP Developer Tool **首次 Load 时面板空白、点 Reload 后立刻恢复正常**（Reload 复用已解析的 DOM/已缓存的脚本执行更快，刚好踩进窗口内），且控制台无任何报错（不是没报错，是没走到能报错的那一步）。正确做法：`<uxp-panel panelid="...">` 写成 `index.html` 里的静态空标签，HTML 解析阶段就存在；React 用 `createPortal` 把内容渲染进这些已存在的节点，而不是用 JSX 创建它们本身。
+- **`dist` 是单一共享产物目录**：`pnpm dev`/`pnpm build`/`pnpm ccx`/`pnpm zip` 都会写入同一个 `dist`，且互不知晓彼此。验证打包逻辑（`pnpm ccx`/`pnpm zip`）会用压缩后的生产版本覆盖掉用户正在用 UXP Developer Tool 加载调试的 `dist`，导致面板表现异常（曾出现“面板空白且控制台无报错”，根因是加载了过期/压缩产物而非真实代码问题）。规则：不要为验证打包随意运行 `pnpm ccx`/`pnpm zip`；如确需运行，结束后立即执行 `pnpm build`（或让用户重新 `pnpm dev`）把 `dist` 还原为可调试构建，并明确告知用户 `dist` 已被临时覆盖过。

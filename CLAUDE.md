@@ -90,20 +90,20 @@
 
 ## 项目专属信息
 
-- **项目目标**：Photoshop UXP AI 图片生成插件（“痕迹AI”）。正在从原生 HTML/CSS/JS（仓库根 `index.js` + `modules/`）重构为 Bolt UXP + Vite + React + TypeScript，保持现有 UX 与行为 1:1 不变。
-- **当前形态**：新工程位于 `app/`，逐功能迁移；旧插件在仓库根作为行为参考与回归基线。迁移进度见 `docs/rules/migration-status.md`。
-- **技术栈/运行环境**：Bolt UXP（vite-uxp-plugin）、Vite 6、React 19、TypeScript 5（strict）、Spectrum Web Components（经 swc-react 包装，Phase 2 引入）、Zustand、Vitest。宿主 Photoshop ≥ 23.0.0，manifestVersion 5，apiVersion 2。
+- **项目目标**：Photoshop UXP AI 图片生成插件（“痕迹AI”）。已从原生 HTML/CSS/JS 重构为 Bolt UXP + Vite + React + TypeScript，保持原有 UX 与行为 1:1 不变。
+- **当前形态**：工程位于仓库根（原 `app/` 已提升）。旧版原生 JS 实现（`index.js`/`modules/`/`index.css`/根 `manifest.json`）已归档/移除，需要查行为基线时看迁移前的 git 历史。迁移过程见 `docs/rules/migration-status.md`。
+- **技术栈/运行环境**：Bolt UXP（vite-uxp-plugin）、Vite 6、React 19、TypeScript 5（strict）、Spectrum Web Components（经 swc-react 包装）、Zustand、Vitest。宿主 Photoshop ≥ 23.0.0，manifestVersion 5，apiVersion 2。
 - **包管理器**：pnpm（锁定版本，勿擅自升级 React/Vite/Bolt/TS）。Node 22.x。
-- **常用命令（在 `app/` 下执行）**：
+- **常用命令（在仓库根下执行）**：
   - 安装 `pnpm install`
-  - 开发热更新 `pnpm dev`（MODE=dev，配合 UXP Developer Tool 加载 `app/dist`）
+  - 开发热更新 `pnpm dev`（MODE=dev，配合 UXP Developer Tool 加载 `dist`）
   - 构建 `pnpm build`
   - 打包 CCX `pnpm ccx`
   - 类型检查 `pnpm typecheck`，静态检查 `pnpm lint`，格式化 `pnpm format`，测试 `pnpm test`
-- **自动生成文件**：`app/dist/manifest.json` 由 `app/uxp.config.ts` 经 vite-uxp-plugin 生成，**不要手改 dist**；改清单请改 `uxp.config.ts`。
+- **自动生成文件**：`dist/manifest.json` 由 `uxp.config.ts` 经 vite-uxp-plugin 生成，**不要手改 dist**；改清单请改 `uxp.config.ts`。
 - **核心目录与依赖方向**：`React 组件 → feature use-case → photoshop command/query 或 providers 适配器 → UXP/PS API`。React 组件中禁止直接出现 `require("photoshop")`、`action.batchPlay(...)`、`core.executeAsModal(...)`。详见 `docs/rules/architecture.md` 与 `docs/rules/photoshop-api-rules.md`。
-- **扩展点**：新增 Provider/Model 的流程见 `docs/rules/architecture.md` 与 `.codex/skills/photoshop-ai-adapter/`。
-- **安全/发布**：生产构建关闭 sourcemap + terser 压缩；混淆/C++/服务器为后续可选层，当前不实现，见 `docs/rules/release-security.md`。
+- **扩展点**：新增 Provider/Model 的流程见 `docs/rules/architecture.md` 与 `.codex/skills/photoshop-ai-adapter/`（同步镜像于 `.claude/skills/photoshop-ai-adapter/`）。
+- **安全/发布**：生产构建关闭 sourcemap，启用 terser 压缩；混淆/C++/服务器为后续可选层，当前不实现，见 `docs/rules/release-security.md`。
 - **已知陷阱**：UXP 缺少部分 Web API；网络权限为 `domains: "all"`；API Key 用 `uxp.storage.secureStorage`，不得明文存储；日志中 base64 须截断。
 - **`<uxp-panel>` 必须是 `index.html` 里的静态标签，不能由 React 动态创建**：UXP 主机需要在插件启动后很短的时间窗口内发现 `<uxp-panel panelid="...">` 节点（同类已知问题：`entrypoints.setup()` 调用延迟超过约 20ms 可能静默失败，见 Adobe UXP known-issues）。若 `<uxp-panel>` 写在某个 React 组件的 JSX 里（如 `<uxp-panel><AiGenPanel /></uxp-panel>`），该节点要等整个业务 Bundle 加载、解析、执行完、React 完成首次渲染后才会出现在 DOM 中——Bundle 越大越慢，越容易超出这个时间窗口。复现特征：UXP Developer Tool **首次 Load 时面板空白、点 Reload 后立刻恢复正常**（Reload 复用已解析的 DOM/已缓存的脚本执行更快，刚好踩进窗口内），且控制台无任何报错（不是没报错，是没走到能报错的那一步）。正确做法：`<uxp-panel panelid="...">` 写成 `index.html` 里的静态空标签，HTML 解析阶段就存在；React 用 `createPortal` 把内容渲染进这些已存在的节点，而不是用 JSX 创建它们本身。
-- **`app/dist` 是单一共享产物目录**：`pnpm dev`/`pnpm build`/`pnpm ccx`/`pnpm zip` 都会写入同一个 `app/dist`，且互不知晓彼此。验证打包逻辑（`pnpm ccx`/`pnpm zip`）会用压缩后的生产版本覆盖掉用户正在用 UXP Developer Tool 加载调试的 `app/dist`，导致面板表现异常（曾出现“面板空白且控制台无报错”，根因是加载了过期/压缩产物而非真实代码问题）。规则：不要为验证打包随意运行 `pnpm ccx`/`pnpm zip`；如确需运行，结束后立即执行 `pnpm build`（或让用户重新 `pnpm dev`）把 `app/dist` 还原为可调试构建，并明确告知用户 `app/dist` 已被临时覆盖过。
+- **`dist` 是单一共享产物目录**：`pnpm dev`/`pnpm build`/`pnpm ccx`/`pnpm zip` 都会写入同一个 `dist`，且互不知晓彼此。验证打包逻辑（`pnpm ccx`/`pnpm zip`）会用压缩后的生产版本覆盖掉用户正在用 UXP Developer Tool 加载调试的 `dist`，导致面板表现异常（曾出现“面板空白且控制台无报错”，根因是加载了过期/压缩产物而非真实代码问题）。规则：不要为验证打包随意运行 `pnpm ccx`/`pnpm zip`；如确需运行，结束后立即执行 `pnpm build`（或让用户重新 `pnpm dev`）把 `dist` 还原为可调试构建，并明确告知用户 `dist` 已被临时覆盖过。

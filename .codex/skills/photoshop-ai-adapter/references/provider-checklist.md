@@ -1,6 +1,6 @@
 # Provider Checklist
 
-Use this when the provider itself is new, not just a model. All paths below are relative to `app/src/` unless noted otherwise.
+Use this when the provider itself is new, not just a model. All paths below are relative to `src/` unless noted otherwise.
 
 ## 1. Add The Provider Adapter
 
@@ -82,7 +82,7 @@ Check:
 
 - settings page (`SettingsView.tsx`)
 - default model selection (`ModelManager.getDefaultModelForTab`)
-- hidden model manager (`app/ModelManagerPanel.tsx`)
+- hidden model manager (`src/app/ModelManagerPanel.tsx`)
 - reference image limits
 - Generate vs Edit availability
 - ratio coercion behavior

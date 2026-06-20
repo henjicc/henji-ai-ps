@@ -23,20 +23,18 @@ jobs:
         with:
           node-version: 22
           cache: 'pnpm'
-          cache-dependency-path: app/pnpm-lock.yaml
+          cache-dependency-path: pnpm-lock.yaml
 
       - name: Install dependencies
-        working-directory: app
         run: pnpm install --frozen-lockfile
 
       - name: Build CCX package
-        working-directory: app
         run: pnpm ccx
 
       - name: Create Release
         uses: softprops/action-gh-release@v2
         with:
-          files: app/ccx/*.ccx
+          files: ccx/*.ccx
           generate_release_notes: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

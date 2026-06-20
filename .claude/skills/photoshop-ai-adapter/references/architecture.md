@@ -1,6 +1,6 @@
 # Adapter Architecture
 
-All paths below are relative to `app/src/` unless noted otherwise. The legacy `modules/` CommonJS plugin at the repo root is the pre-migration reference only.
+All paths below are relative to `src/` unless noted otherwise. The legacy `modules/` CommonJS plugin at the repo root is the pre-migration reference only.
 
 ## File Map
 
@@ -23,7 +23,7 @@ All paths below are relative to `app/src/` unless noted otherwise. The legacy `m
   - Generate Tab UI: model list filtered to `generate !== false`, ratio-button row (follow-selection + model `supportedRatios`/global presets), Generate-only reference image behavior controlled by `ref_images_generate`.
 - `features/settings/SettingsView.tsx`
   - Settings view: provider API key fields (secureStorage), provider portal links, language switch, ratio presets, layer color.
-- `app/globals.d.ts`
+- `globals.d.ts`
   - JSX intrinsic declarations for the native UXP `sp-*` Spectrum widgets. New provider-specific settings rows are plain JSX in `SettingsView.tsx`, no separate markup file is needed.
 - `infrastructure/storage/index.ts`
   - Provider registry (`getProviders`) and API key persistence (`saveApiKey`/`getApiKey` via `uxp.storage.secureStorage`), plus other persisted preferences.
@@ -54,7 +54,7 @@ All paths below are relative to `app/src/` unless noted otherwise. The legacy `m
 
 ## Validation Boundary
 
-- Default to code-level validation only, run from `app/`:
+- Default to code-level validation only, run from the repo root:
   - `pnpm typecheck` (TypeScript strict)
   - `pnpm lint` (ESLint)
   - `pnpm test` (Vitest — payload/model-manager/utils unit tests)
