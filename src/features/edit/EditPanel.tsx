@@ -18,6 +18,7 @@ import {
   runEditGeneration,
   type EditControls,
 } from "./use-cases/run-edit-generation";
+import { autoPlaceIfActive } from "../task-center/place-result";
 
 /**
  * Edit Tab. Generation lifecycle (running/progress/results) is tracked in the
@@ -105,6 +106,7 @@ export const EditPanel = () => {
             TASK_STATUS_CANCELLED,
       });
       completeTask(created.taskId, resultUrls, bounds);
+      await autoPlaceIfActive(created.taskId);
     } catch (e) {
       const cancelled =
         useTaskStore.getState().tasks[created.taskId]?.status ===

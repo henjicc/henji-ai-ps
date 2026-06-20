@@ -3,6 +3,11 @@ import {
   replaceLayerContent,
   layerExists,
 } from "../../photoshop/commands/layer";
+import {
+  useTaskStore,
+  getActiveDocumentId,
+  TASK_STATUS_COMPLETED,
+} from "../../store/task-store";
 import type { Task } from "../../store/task-store";
 
 interface PlacementPatch {
@@ -56,4 +61,19 @@ export async function placeResultForTask(
     selectedUrl: url,
     clearPendingPlacement: true,
   });
+}
+
+/**
+ * 任务完成后，若当前激活文档仍是该任务所属文档，自动放置第一张结果。
+ * 不满足条件时静默跳过，不抛错。
+ */
+export async function autoPlaceIfActive(taskId: string): Promise<void> {
+  const store = useTaskStore.getState();
+  const task = store.tasks[taskId];
+  if (!task) return;
+  if (task.status !== TASK_STATUS_COMPLETED) return;
+  if (!task.resultUrls.length) return;
+  if (getActiveDocumentId() !== task.documentId) return;
+
+  await placeResultForTask(task, task.resultUrls[0], store.updatePlacement);
 }

@@ -15,6 +15,7 @@ import { ReferenceImages } from "../edit/ReferenceImages";
 import { AdvancedControls, initControls } from "../edit/AdvancedControls";
 import type { EditControls } from "../edit/use-cases/run-edit-generation";
 import { runGenerateGeneration } from "./use-cases/run-generate-generation";
+import { autoPlaceIfActive } from "../task-center/place-result";
 
 const FOLLOW_SELECTION = "__follow__";
 
@@ -120,6 +121,7 @@ export const GeneratePanel = () => {
             TASK_STATUS_CANCELLED,
       });
       completeTask(created.taskId, resultUrls, bounds);
+      await autoPlaceIfActive(created.taskId);
     } catch (e) {
       const cancelled =
         useTaskStore.getState().tasks[created.taskId]?.status ===
