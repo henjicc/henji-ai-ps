@@ -92,5 +92,10 @@ UI 基础层，按"避免过早抽象"做精简落地：
 - 抽出 `core/use-cases/run-generation.ts` 通用编排（Edit/Generate 共用，`isEditMode`/`snapRatio` 参数化）；`run-edit-generation` 与 `run-generate-generation` 改为薄封装。
 - `features/generate/GeneratePanel.tsx`：仅列 `generate !== false` 模型、跟随选区开关（控制比例吸附）、参考图（`ref_images_generate` 回退 `ref_images`、`maxRefImagesGenerate`）、不捕获选区图（文生图）。
 - `AiGenPanel` 顶部 Edit/Generate 标签（复用 `.sp-tab` 样式）+ 设置齿轮移至共享标签栏；各视图保持挂载，任务中心共享。
-- **未迁移**：Generate 的比例按钮（点击生成对应比例的选区，`createRatioSelection`）暂缓——当前用"跟随选区"吸附 + 手动选区定尺寸。
 - 验证：`pnpm typecheck` ✅、`pnpm lint` ✅（0 error）、`pnpm build` ✅。**待用户 PS 验证**（ModelScope 等纯生成模型在此被真正调用）。
+
+### 增量 4e 补充：Generate 比例选择按钮（待运行时验证）
+- 补回 4e 中暂缓的比例按钮：`photoshop/commands/selection.ts` 新增 `createRatioSelection(ratioStr)`（按文档尺寸居中生成指定比例选区，逻辑同旧 `generate_tab.js`）。
+- `GeneratePanel`：模型下面、提示词上面新增"比例"行——`跟随选区` + 按模型 `supportedRatios`（为空则用全局预设）生成的比例按钮，`.ratio-buttons`/`.ratio-btn`（已在 `global.css` 中，1:1 复用原样式）；点击比例按钮立即调用 `createRatioSelection` 创建选区，点击"跟随选区"仅切换模式（生成时按 `runGeneration` 的 snapRatio 吸附）；切换模型自动重置为"跟随选区"。
+- `core/use-cases/run-generation.ts`：修正 Edit/Generate 共用的 ratio 吸附逻辑差异——Edit 仍按 `useModelRatios` 能力门控是否使用模型自带比例列表，Generate（非编辑模式）始终优先使用模型自带 `supportedRatios`（无则全局预设），与旧 `generate_tab.js`/`generate.js` 行为分别一致。
+- 验证：`pnpm typecheck` ✅、`pnpm lint` ✅（0 error）、`pnpm test` ✅（26）、`pnpm build` ✅。**待用户 PS 验证**。

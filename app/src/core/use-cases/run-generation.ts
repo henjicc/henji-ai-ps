@@ -109,8 +109,13 @@ export async function runGeneration(
   let height = Math.round(bounds.height / 8) * 8;
 
   if (snapRatio) {
+    // Edit gates model-specific ratios behind `useModelRatios`; Generate (text-to-image)
+    // always prefers the model's own ratio list when present (matches original generate_tab.js).
+    const useSupportedRatios = isEditMode
+      ? model.capabilities?.useModelRatios === true
+      : true;
     const ratioList =
-      model.capabilities?.useModelRatios === true &&
+      useSupportedRatios &&
       Array.isArray(model.supportedRatios) &&
       model.supportedRatios.length > 0
         ? model.supportedRatios

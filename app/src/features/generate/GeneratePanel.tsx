@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { app } from "../../photoshop/host";
+import { createRatioSelection } from "../../photoshop/commands/selection";
 import { ModelManager } from "../../core/models/model-manager";
+import { getRatioPresets } from "../../infrastructure/storage";
 import { t } from "../../i18n";
 import { SpPicker } from "../../shared/components/SpPicker";
 import { SpTextfield } from "../../shared/components/SpTextfield";
-import { SpCheckbox } from "../../shared/components/SpCheckbox";
 import {
   useTaskStore,
   getCurrentDocumentContext,
@@ -14,6 +15,8 @@ import { ReferenceImages } from "../edit/ReferenceImages";
 import { AdvancedControls, initControls } from "../edit/AdvancedControls";
 import type { EditControls } from "../edit/use-cases/run-edit-generation";
 import { runGenerateGeneration } from "./use-cases/run-generate-generation";
+
+const FOLLOW_SELECTION = "__follow__";
 
 /** Generate (text-to-image) Tab. Selection only provides target size. */
 export const GeneratePanel = () => {
@@ -29,7 +32,7 @@ export const GeneratePanel = () => {
   const [modelId, setModelId] = useState<string>(defaultId);
   const [prompt, setPrompt] = useState("");
   const [refImages, setRefImages] = useState<string[]>([]);
-  const [followSelection, setFollowSelection] = useState(true);
+  const [ratioMode, setRatioMode] = useState<string>(FOLLOW_SELECTION);
   const [controls, setControls] = useState<EditControls>(() => {
     const m = ModelManager.getModel(defaultId);
     return m ? initControls(m) : {};
@@ -49,11 +52,27 @@ export const GeneratePanel = () => {
 
   useEffect(() => {
     if (model) setControls(initControls(model));
+    setRatioMode(FOLLOW_SELECTION);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [modelId]);
 
   const patchControls = (patch: Partial<EditControls>) =>
     setControls((c) => ({ ...c, ...patch }));
+
+  // Ratio preset buttons: model's own ratios if it has any, else global presets.
+  const ratioOptions =
+    model?.supportedRatios && model.supportedRatios.length > 0
+      ? model.supportedRatios
+      : getRatioPresets();
+
+  const handleRatioClick = async (ratioStr: string) => {
+    setRatioMode(ratioStr);
+    try {
+      await createRatioSelection(ratioStr);
+    } catch (e) {
+      console.warn("[GenTab] Failed to create ratio selection:", e);
+    }
+  };
 
   // Generate-tab reference image support (falls back to ref_images).
   const caps = model?.capabilities;
@@ -94,7 +113,7 @@ export const GeneratePanel = () => {
         prompt,
         referenceImages: genRefEnabled ? refImages : [],
         controls,
-        followSelection,
+        followSelection: ratioMode === FOLLOW_SELECTION,
         isCancelled: () =>
           cancelRef.current ||
           useTaskStore.getState().tasks[created.taskId]?.status ===
@@ -142,6 +161,33 @@ export const GeneratePanel = () => {
       )}
 
       <div>
+        <sp-label>{t("label_ratio")}</sp-label>
+        <div className="ratio-buttons">
+          <sp-action-button
+            size="s"
+            className={
+              "ratio-btn" + (ratioMode === FOLLOW_SELECTION ? " selected" : "")
+            }
+            onClick={() => setRatioMode(FOLLOW_SELECTION)}
+          >
+            {t("btn_follow_selection")}
+          </sp-action-button>
+          {ratioOptions.map((ratioStr) => (
+            <sp-action-button
+              key={ratioStr}
+              size="s"
+              className={
+                "ratio-btn" + (ratioMode === ratioStr ? " selected" : "")
+              }
+              onClick={() => handleRatioClick(ratioStr)}
+            >
+              {ratioStr}
+            </sp-action-button>
+          ))}
+        </div>
+      </div>
+
+      <div>
         <sp-label>{t("label_prompt")}</sp-label>
         <SpTextfield
           multiline
@@ -150,17 +196,6 @@ export const GeneratePanel = () => {
           onChange={setPrompt}
           style={{ width: "100%" }}
         />
-      </div>
-
-      <div
-        style={{
-          display: "flex",
-          justifyContent: "space-between",
-          alignItems: "center",
-        }}
-      >
-        <sp-label>{t("btn_follow_selection")}</sp-label>
-        <SpCheckbox checked={followSelection} onChange={setFollowSelection} />
       </div>
 
       {model && (

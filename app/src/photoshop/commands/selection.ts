@@ -1,4 +1,4 @@
-import { action, core } from "../host";
+import { action, app, core } from "../host";
 
 /** Set a rectangular selection (pixels). */
 export async function setSelection(
@@ -68,4 +68,38 @@ export async function clearSelection(): Promise<void> {
     },
     { commandName: "Clear Selection" },
   );
+}
+
+/** Create a centered selection of the given ratio (e.g. "16:9"), sized to fill the document. */
+export async function createRatioSelection(ratioStr: string): Promise<void> {
+  const doc = app.activeDocument;
+  if (!doc) return;
+
+  const parts = ratioStr.split(":");
+  if (parts.length !== 2) return;
+  const ratioW = parseInt(parts[0], 10);
+  const ratioH = parseInt(parts[1], 10);
+  if (isNaN(ratioW) || isNaN(ratioH) || ratioW <= 0 || ratioH <= 0) return;
+
+  const docWidth = doc.width as number;
+  const docHeight = doc.height as number;
+  const targetRatio = ratioW / ratioH;
+  const docRatio = docWidth / docHeight;
+
+  let selWidth: number;
+  let selHeight: number;
+  if (targetRatio > docRatio) {
+    selWidth = docWidth;
+    selHeight = docWidth / targetRatio;
+  } else {
+    selHeight = docHeight;
+    selWidth = docHeight * targetRatio;
+  }
+
+  const left = Math.round((docWidth - selWidth) / 2);
+  const top = Math.round((docHeight - selHeight) / 2);
+  const right = Math.round(left + selWidth);
+  const bottom = Math.round(top + selHeight);
+
+  await setSelection(top, left, bottom, right);
 }
