@@ -105,3 +105,4 @@
 - **扩展点**：新增 Provider/Model 的流程见 `docs/rules/architecture.md` 与 `.codex/skills/photoshop-ai-adapter/`。
 - **安全/发布**：生产构建关闭 sourcemap + terser 压缩；混淆/C++/服务器为后续可选层，当前不实现，见 `docs/rules/release-security.md`。
 - **已知陷阱**：UXP 缺少部分 Web API；网络权限为 `domains: "all"`；API Key 用 `uxp.storage.secureStorage`，不得明文存储；日志中 base64 须截断。
+- **`app/dist` 是单一共享产物目录**：`pnpm dev`/`pnpm build`/`pnpm ccx`/`pnpm zip` 都会写入同一个 `app/dist`，且互不知晓彼此。验证打包逻辑（`pnpm ccx`/`pnpm zip`）会用压缩后的生产版本覆盖掉用户正在用 UXP Developer Tool 加载调试的 `app/dist`，导致面板表现异常（曾出现“面板空白且控制台无报错”，根因是加载了过期/压缩产物而非真实代码问题）。规则：不要为验证打包随意运行 `pnpm ccx`/`pnpm zip`；如确需运行，结束后立即执行 `pnpm build`（或让用户重新 `pnpm dev`）把 `app/dist` 还原为可调试构建，并明确告知用户 `app/dist` 已被临时覆盖过。
