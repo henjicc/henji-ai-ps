@@ -1,24 +1,62 @@
 import { useState } from "react";
+import { Settings } from "lucide-react";
+import { UXPIcon } from "../shared/components/UXPIcon";
+import { t } from "../i18n";
 import { EditPanel } from "../features/edit/EditPanel";
+import { GeneratePanel } from "../features/generate/GeneratePanel";
 import { SettingsView } from "../features/settings/SettingsView";
 import { TaskCenter } from "../features/task-center/TaskCenter";
 
+type Tab = "edit" | "generate";
+
 /**
- * Main panel root. Phase 4: Edit feature + Settings + cross-document Task
- * Center. Generate / Tools tabs are added in later increments.
- *
- * EditPanel + TaskCenter stay mounted while Settings is open (hidden via
- * display) so their state survives the round trip.
+ * Main panel root: Edit / Generate tabs + cross-document Task Center, with
+ * Settings as an overlay. All views stay mounted (hidden via display) so their
+ * state survives tab/settings switches.
  */
 export const AiGenPanel = () => {
+  const [tab, setTab] = useState<Tab>("edit");
   const [showSettings, setShowSettings] = useState(false);
 
   return (
     <>
       <div style={{ display: showSettings ? "none" : "block" }}>
-        <EditPanel onOpenSettings={() => setShowSettings(true)} />
+        <div
+          className="tab-header"
+          style={{ display: "flex", alignItems: "center" }}
+        >
+          <div
+            className={"sp-tab" + (tab === "edit" ? " selected" : "")}
+            onClick={() => setTab("edit")}
+          >
+            <sp-label>{t("tab_edit")}</sp-label>
+          </div>
+          <div
+            className={"sp-tab" + (tab === "generate" ? " selected" : "")}
+            onClick={() => setTab("generate")}
+          >
+            <sp-label>{t("tab_generate")}</sp-label>
+          </div>
+          <div style={{ flex: 1 }} />
+          <sp-action-button
+            quiet
+            onClick={() => setShowSettings(true)}
+            title={t("title_settings")}
+          >
+            <UXPIcon icon={Settings} size={16} />
+          </sp-action-button>
+        </div>
+
+        <div style={{ display: tab === "edit" ? "block" : "none" }}>
+          <EditPanel />
+        </div>
+        <div style={{ display: tab === "generate" ? "block" : "none" }}>
+          <GeneratePanel />
+        </div>
+
         <TaskCenter />
       </div>
+
       {showSettings && <SettingsView onClose={() => setShowSettings(false)} />}
     </>
   );

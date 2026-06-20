@@ -1,6 +1,4 @@
 import { useEffect, useRef, useState } from "react";
-import { Settings } from "lucide-react";
-import { UXPIcon } from "../../shared/components/UXPIcon";
 import { app } from "../../photoshop/host";
 import { ModelManager } from "../../core/models/model-manager";
 import { t } from "../../i18n";
@@ -21,15 +19,11 @@ import {
   type EditControls,
 } from "./use-cases/run-edit-generation";
 
-interface Props {
-  onOpenSettings: () => void;
-}
-
 /**
  * Edit Tab. Generation lifecycle (running/progress/results) is tracked in the
  * task store and surfaced by the Task Center; this panel owns the input form.
  */
-export const EditPanel = ({ onOpenSettings }: Props) => {
+export const EditPanel = () => {
   const models = ModelManager.getVisibleModels().filter(
     (m) => m.capabilities.edit !== false,
   );
@@ -130,19 +124,6 @@ export const EditPanel = ({ onOpenSettings }: Props) => {
 
   return (
     <main className="panel">
-      <div
-        style={{
-          display: "flex",
-          justifyContent: "space-between",
-          alignItems: "center",
-        }}
-      >
-        <sp-heading>{t("tab_edit")}</sp-heading>
-        <sp-action-button quiet onClick={onOpenSettings} title={t("title_settings")}>
-          <UXPIcon icon={Settings} size={16} />
-        </sp-action-button>
-      </div>
-
       <div>
         <sp-label>{t("label_model")}</sp-label>
         <SpPicker

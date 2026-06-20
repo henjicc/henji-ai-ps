@@ -1,0 +1,210 @@
+import type { CancelCheck, GenerateOptions, Model } from "../types";
+import {
+  getSelectionBounds,
+  getSelectionBase64,
+  type SelectionBounds,
+} from "../../photoshop/queries/selection";
+import {
+  setSelection,
+  selectAll,
+  clearSelection,
+} from "../../photoshop/commands/selection";
+import { adaptSizeForApi } from "../../shared/utils";
+import {
+  findClosestRatio,
+  expandToRatio,
+  calculateAutoSizeDimensions,
+} from "../../shared/utils/size";
+import { getApiKey } from "../../infrastructure/storage";
+import { t } from "../../i18n";
+
+/** Capability-driven control values collected from the panel UI. */
+export interface GenControls {
+  optimizePrompt?: string;
+  autoSizeMode?: "2K" | "4K" | null;
+  resolution?: "1K" | "2K" | "4K";
+  qualityHigh?: boolean;
+  qualitySelect?: string;
+  negativePrompt?: string;
+  steps?: number;
+  guidance?: number;
+  maxSize?: number;
+  googleSearch?: boolean;
+  grsaiModel?: string;
+  grsaiResolution?: "1K" | "2K" | "4K";
+  grsaiGptVersion?: string;
+  quantity?: number;
+}
+
+export interface RunGenerationInput {
+  model: Model;
+  prompt: string;
+  referenceImages?: string[];
+  controls?: GenControls;
+  isCancelled?: CancelCheck;
+  /** Edit captures the selection as input image; Generate does not. */
+  isEditMode: boolean;
+  /** Whether to coerce the selection to the nearest ratio before capture. */
+  snapRatio: boolean;
+}
+
+export interface GenerationResult {
+  resultUrls: string[];
+  bounds: SelectionBounds;
+  prompt: string;
+}
+
+/** Build model-specific options from capabilities + UI control values. */
+export function collectModelOptions(
+  model: Model,
+  controls: GenControls,
+): Partial<GenerateOptions> {
+  const caps = model.capabilities;
+  const out: Partial<GenerateOptions> = {};
+
+  if (caps.optimize_prompt) out.optimizePrompt = controls.optimizePrompt || "disabled";
+  if (caps.negative_prompt) out.negativePrompt = controls.negativePrompt || "";
+  if (caps.steps) out.steps = Number(controls.steps ?? 30);
+  if (caps.guidance) out.guidance = Number(controls.guidance ?? 3.5);
+  if (caps.max_size_input) out.maxSize = Number(controls.maxSize ?? 2048);
+  if (caps.resolution) out.resolution = controls.resolution || "2K";
+  if (caps.quality) out.quality = controls.qualityHigh ? "high" : "basic";
+  if (caps.quality_select) out.quality = controls.qualitySelect || "auto";
+  if (caps.google_search) out.googleSearch = Boolean(controls.googleSearch);
+  if (caps.grsai_model_selector) out.grsaiModel = controls.grsaiModel || "nano-banana-pro";
+  if (caps.grsai_resolution) out.grsaiResolution = controls.grsaiResolution || "2K";
+  if (caps.grsai_gpt_version) out.grsaiGptVersion = controls.grsaiGptVersion || "gpt-image-1.5";
+
+  return out;
+}
+
+/**
+ * Shared generation orchestration for Edit and Generate (no DOM / React).
+ * selection → 8px round → optional ratio coercion → (Edit) capture → size
+ * adapt → payload → generate. Returns result URLs + bounds for placement.
+ */
+export async function runGeneration(
+  input: RunGenerationInput,
+): Promise<GenerationResult> {
+  const { model, isCancelled, isEditMode, snapRatio } = input;
+  const controls = input.controls || {};
+
+  const prompt = input.prompt;
+  if (!prompt.trim()) {
+    throw new Error(t("error_no_prompt"));
+  }
+
+  let bounds = await getSelectionBounds();
+  let isAutoSelectAll = false;
+  if (!bounds) {
+    await selectAll();
+    bounds = await getSelectionBounds();
+    isAutoSelectAll = true;
+    if (!bounds) {
+      throw new Error(t("error_no_selection"));
+    }
+  }
+
+  let width = Math.round(bounds.width / 8) * 8;
+  let height = Math.round(bounds.height / 8) * 8;
+
+  if (snapRatio) {
+    const ratioList =
+      model.capabilities?.useModelRatios === true &&
+      Array.isArray(model.supportedRatios) &&
+      model.supportedRatios.length > 0
+        ? model.supportedRatios
+        : null;
+    const closest = findClosestRatio(width, height, ratioList);
+    if (closest) {
+      const expanded = expandToRatio(width, height, closest.ratio);
+      const centerX = bounds.left + bounds.width / 2;
+      const centerY = bounds.top + bounds.height / 2;
+      const newLeft = Math.round(centerX - expanded.width / 2);
+      const newTop = Math.round(centerY - expanded.height / 2);
+      try {
+        await setSelection(
+          newTop,
+          newLeft,
+          newTop + expanded.height,
+          newLeft + expanded.width,
+        );
+        const reread = await getSelectionBounds();
+        if (reread) {
+          bounds = reread;
+          width = Math.round(bounds.width);
+          height = Math.round(bounds.height);
+        }
+      } catch (e) {
+        console.warn("Auto adjust selection failed:", e);
+      }
+    }
+  }
+
+  let selectionImage: string | null = null;
+  if (isEditMode) {
+    try {
+      selectionImage = await getSelectionBase64();
+    } catch (selErr) {
+      console.warn("Selection capture warning:", selErr);
+    }
+  }
+
+  const providerKey = model.providerId || model.provider;
+  const apiKey = await getApiKey(providerKey);
+  if (!apiKey) {
+    throw new Error(t("error_no_api_key") + ` (${model.provider})`);
+  }
+
+  if (model.capabilities.auto_size && controls.autoSizeMode) {
+    const dims = calculateAutoSizeDimensions(width, height, controls.autoSizeMode);
+    width = dims.width;
+    height = dims.height;
+  }
+
+  const adapted = adaptSizeForApi(width, height);
+
+  let quantity = 1;
+  let quantityPrefix = "";
+  if (model.capabilities.multi_image) {
+    quantity = Number(controls.quantity ?? 1);
+    if (quantity > 1) {
+      quantityPrefix = t("prompt_generate_x_images").replace(
+        "{0}",
+        String(quantity),
+      );
+    }
+  }
+
+  if (isAutoSelectAll) {
+    try {
+      await clearSelection();
+    } catch (e) {
+      console.warn("[Generate] Failed to clear auto-created selection:", e);
+    }
+  }
+
+  const standardOptions: GenerateOptions = {
+    prompt,
+    width: adapted.width,
+    height: adapted.height,
+    selectionImage,
+    referenceImages: input.referenceImages || [],
+    isEditMode,
+    quantity,
+    quantityPrefix,
+    watermark: false,
+  };
+
+  const payload = model.createPayload({
+    ...standardOptions,
+    ...collectModelOptions(model, controls),
+  });
+
+  const resultUrls = await model.generate(payload, apiKey, isCancelled);
+  if (!resultUrls || resultUrls.length === 0) {
+    throw new Error(t("error_no_images"));
+  }
+
+  return { resultUrls, bounds, prompt };
+}

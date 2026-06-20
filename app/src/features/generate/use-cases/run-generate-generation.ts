@@ -1,0 +1,36 @@
+import {
+  runGeneration,
+  type GenControls,
+  type GenerationResult,
+} from "../../../core/use-cases/run-generation";
+import type { CancelCheck, Model } from "../../../core/types";
+
+export type GenerateControls = GenControls;
+
+export interface GenerateGenerationInput {
+  model: Model;
+  prompt: string;
+  referenceImages?: string[];
+  controls?: GenerateControls;
+  isCancelled?: CancelCheck;
+  /** "Follow selection": coerce the selection to the nearest ratio. */
+  followSelection: boolean;
+}
+
+/**
+ * Generate Tab generation: no selection capture (text-to-image); the selection
+ * only provides target size, optionally snapped to a ratio when following it.
+ */
+export async function runGenerateGeneration(
+  input: GenerateGenerationInput,
+): Promise<GenerationResult> {
+  return runGeneration({
+    model: input.model,
+    prompt: input.prompt,
+    referenceImages: input.referenceImages,
+    controls: input.controls,
+    isCancelled: input.isCancelled,
+    isEditMode: false,
+    snapRatio: input.followSelection,
+  });
+}
