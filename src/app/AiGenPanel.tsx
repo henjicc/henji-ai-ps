@@ -20,8 +20,15 @@ export const AiGenPanel = () => {
   const [showSettings, setShowSettings] = useState(false);
 
   return (
-    <>
-      <div style={{ display: showSettings ? "none" : "block" }}>
+    <div style={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}>
+      <div
+        style={{
+          display: showSettings ? "none" : "flex",
+          flexDirection: "column",
+          flex: 1,
+          overflow: "hidden",
+        }}
+      >
         <div
           className="tab-header"
           style={{ display: "flex", alignItems: "center" }}
@@ -54,20 +61,26 @@ export const AiGenPanel = () => {
           </sp-action-button>
         </div>
 
-        <div style={{ display: tab === "edit" ? "block" : "none" }}>
-          <EditPanel />
-        </div>
-        <div style={{ display: tab === "generate" ? "block" : "none" }}>
-          <GeneratePanel />
-        </div>
-        <div style={{ display: tab === "tools" ? "block" : "none" }}>
-          <ToolsPanel />
+        <div className="panel-scroll-area">
+          <div style={{ display: tab === "edit" ? "block" : "none" }}>
+            <EditPanel />
+          </div>
+          <div style={{ display: tab === "generate" ? "block" : "none" }}>
+            <GeneratePanel />
+          </div>
+          <div style={{ display: tab === "tools" ? "block" : "none" }}>
+            <ToolsPanel />
+          </div>
         </div>
 
         <TaskCenter />
       </div>
 
-      {showSettings && <SettingsView onClose={() => setShowSettings(false)} />}
-    </>
+      {showSettings && (
+        <div className="panel-scroll-area" style={{ flex: 1, minHeight: 0 }}>
+          <SettingsView onClose={() => setShowSettings(false)} />
+        </div>
+      )}
+    </div>
   );
 };

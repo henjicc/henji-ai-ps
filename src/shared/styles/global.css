@@ -9,6 +9,14 @@ body {
     height: 100vh;
 }
 
+uxp-panel {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    width: 100%;
+    overflow: hidden;
+}
+
 .panel-container {
     height: 100%;
     width: 100%;
@@ -789,4 +797,30 @@ sp-action-button,
 .target-item sp-action-button {
     margin: 0;
     padding: 0;
+}
+
+/* 面板主内容滚动区域 */
+.panel-scroll-area {
+    flex: 1;
+    overflow-y: auto;
+    overflow-x: hidden;
+    min-height: 0;
+}
+
+/* 细滚动条 — 仅在内容溢出时出现，不占主体空间 */
+.panel-scroll-area::-webkit-scrollbar {
+    width: 4px;
+}
+
+.panel-scroll-area::-webkit-scrollbar-track {
+    background: transparent;
+}
+
+.panel-scroll-area::-webkit-scrollbar-thumb {
+    background: rgba(255, 255, 255, 0.2);
+    border-radius: 2px;
+}
+
+.panel-scroll-area::-webkit-scrollbar-thumb:hover {
+    background: rgba(255, 255, 255, 0.4);
 }
