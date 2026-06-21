@@ -1,9 +1,12 @@
 import { truncateBase64ForLog } from "../shared/utils";
+import { constrainBase64ImageDimension } from "../shared/utils/image";
 import type { GenPayload } from "../core/types";
 
 const BASE_URL = "https://api-inference.modelscope.cn";
 const POLL_INTERVAL = 3000; // 3秒轮询间隔
 const MAX_POLL_ATTEMPTS = 60; // 最多轮询60次（3分钟）
+// 魔搭编辑类模型对输入图片单边有硬限制（实测报错 "input size exceed limit 2048x2048"）。
+const MAX_INPUT_IMAGE_DIMENSION = 2048;
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 export class ModelScopeApi {
@@ -16,10 +19,12 @@ export class ModelScopeApi {
       throw new Error("API Key is missing for ModelScope provider");
     }
 
+    const preparedPayload = await this.constrainInputImages(payload);
+
     console.log(`[ModelScope] Sending request...`);
     console.log(
       "[ModelScope] Request Payload:",
-      JSON.stringify(truncateBase64ForLog(payload)),
+      JSON.stringify(truncateBase64ForLog(preparedPayload)),
     );
 
     const response = await fetch(`${BASE_URL}/v1/images/generations`, {
@@ -29,7 +34,7 @@ export class ModelScopeApi {
         "Content-Type": "application/json",
         "X-ModelScope-Async-Mode": "true",
       },
-      body: JSON.stringify(payload),
+      body: JSON.stringify(preparedPayload),
     });
 
     if (!response.ok) {
@@ -107,5 +112,23 @@ export class ModelScopeApi {
 
   static sleep(ms: number): Promise<void> {
     return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
+  /** Downscale any `image_url` entries that exceed the provider's input size limit. */
+  private static async constrainInputImages(
+    payload: GenPayload,
+  ): Promise<GenPayload> {
+    const imageUrl = payload.image_url;
+    if (!Array.isArray(imageUrl) || imageUrl.length === 0) {
+      return payload;
+    }
+
+    const resized = await Promise.all(
+      imageUrl.map((img: string) =>
+        constrainBase64ImageDimension(img, MAX_INPUT_IMAGE_DIMENSION),
+      ),
+    );
+
+    return { ...payload, image_url: resized };
   }
 }
