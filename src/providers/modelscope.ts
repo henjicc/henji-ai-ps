@@ -26,12 +26,10 @@ export class ModelScopeApi {
 
     this.throwIfCancelled(isCancelled, "request submission");
 
-    const preparedPayload = this.stripDataUrlPrefixes(payload);
-
     console.log(`[ModelScope] Sending request...`);
     console.log(
       "[ModelScope] Request Payload:",
-      JSON.stringify(truncateBase64ForLog(preparedPayload)),
+      JSON.stringify(truncateBase64ForLog(payload)),
     );
 
     const response = await fetch(`${BASE_URL}/v1/images/generations`, {
@@ -41,7 +39,7 @@ export class ModelScopeApi {
         "Content-Type": "application/json",
         "X-ModelScope-Async-Mode": "true",
       },
-      body: JSON.stringify(preparedPayload),
+      body: JSON.stringify(payload),
     });
 
     if (!response.ok) {
@@ -122,20 +120,5 @@ export class ModelScopeApi {
 
   static sleep(ms: number): Promise<void> {
     return new Promise((resolve) => setTimeout(resolve, ms));
-  }
-
-  /**
-   * Strip `data:image/...;base64,` prefixes from all image_url entries.
-   * ModelScope API expects raw base64 strings, not data URLs.
-   */
-  private static stripDataUrlPrefixes(payload: GenPayload): GenPayload {
-    const imageUrl = payload.image_url;
-    if (!Array.isArray(imageUrl) || imageUrl.length === 0) {
-      return payload;
-    }
-    const stripped = imageUrl.map((img: string) =>
-      img.replace(/^data:image\/\w+;base64,/, ""),
-    );
-    return { ...payload, image_url: stripped };
   }
 }
