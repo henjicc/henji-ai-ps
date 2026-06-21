@@ -3,7 +3,6 @@ import type { CancelCheck, GenPayload } from "../core/types";
 
 const BASE_URL = "https://api-inference.modelscope.cn";
 const POLL_INTERVAL = 3000; // 3秒轮询间隔
-const MAX_POLL_ATTEMPTS = 60; // 最多轮询60次（3分钟）
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 export class ModelScopeApi {
@@ -74,10 +73,12 @@ export class ModelScopeApi {
   ): Promise<string[]> {
     console.log(`[ModelScope] Polling task: ${taskId}`);
 
-    for (let attempt = 0; attempt < MAX_POLL_ATTEMPTS; attempt++) {
+    let attempt = 0;
+    while (true) {
       this.throwIfCancelled(isCancelled, "task polling");
       await this.sleep(POLL_INTERVAL);
       this.throwIfCancelled(isCancelled, "task polling");
+      attempt++;
 
       const response = await fetch(`${BASE_URL}/v1/tasks/${taskId}`, {
         method: "GET",
@@ -114,8 +115,6 @@ export class ModelScopeApi {
         throw new Error(`Image generation failed: ${errorInfo}`);
       }
     }
-
-    throw new Error("Task timeout: exceeded maximum poll attempts");
   }
 
   static sleep(ms: number): Promise<void> {
