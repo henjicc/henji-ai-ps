@@ -1,6 +1,6 @@
 import { truncateBase64ForLog } from "../shared/utils";
 import { constrainBase64ImageDimension } from "../shared/utils/image";
-import type { GenPayload } from "../core/types";
+import type { CancelCheck, GenPayload } from "../core/types";
 
 const BASE_URL = "https://api-inference.modelscope.cn";
 const POLL_INTERVAL = 3000; // 3秒轮询间隔
@@ -10,16 +10,28 @@ const MAX_INPUT_IMAGE_DIMENSION = 2048;
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 export class ModelScopeApi {
+  static throwIfCancelled(isCancelled?: CancelCheck, stage?: string): void {
+    if (isCancelled && isCancelled()) {
+      console.log(`[ModelScope] Task cancelled${stage ? ` during ${stage}` : ""}`);
+      throw new Error("Task cancelled by user");
+    }
+  }
+
   /** Submit a generation task and poll until image URLs are ready. */
   static async sendRequest(
     payload: GenPayload,
     apiKey: string,
+    isCancelled?: CancelCheck,
   ): Promise<string[]> {
     if (!apiKey) {
       throw new Error("API Key is missing for ModelScope provider");
     }
 
-    const preparedPayload = await this.constrainInputImages(payload);
+    this.throwIfCancelled(isCancelled, "request submission");
+
+    const preparedPayload = await this.constrainInputImages(
+      this.stripDataUrlPrefixes(payload),
+    );
 
     console.log(`[ModelScope] Sending request...`);
     console.log(
@@ -59,17 +71,20 @@ export class ModelScopeApi {
       throw new Error("No task_id in response");
     }
 
-    return await this.pollTaskResult(taskId, apiKey);
+    return await this.pollTaskResult(taskId, apiKey, isCancelled);
   }
 
   static async pollTaskResult(
     taskId: string,
     apiKey: string,
+    isCancelled?: CancelCheck,
   ): Promise<string[]> {
     console.log(`[ModelScope] Polling task: ${taskId}`);
 
     for (let attempt = 0; attempt < MAX_POLL_ATTEMPTS; attempt++) {
+      this.throwIfCancelled(isCancelled, "task polling");
       await this.sleep(POLL_INTERVAL);
+      this.throwIfCancelled(isCancelled, "task polling");
 
       const response = await fetch(`${BASE_URL}/v1/tasks/${taskId}`, {
         method: "GET",
@@ -114,7 +129,25 @@ export class ModelScopeApi {
     return new Promise((resolve) => setTimeout(resolve, ms));
   }
 
-  /** Downscale any `image_url` entries that exceed the provider's input size limit. */
+  /**
+   * Strip `data:image/...;base64,` prefixes from all image_url entries.
+   * ModelScope API expects raw base64 strings, not data URLs.
+   */
+  private static stripDataUrlPrefixes(payload: GenPayload): GenPayload {
+    const imageUrl = payload.image_url;
+    if (!Array.isArray(imageUrl) || imageUrl.length === 0) {
+      return payload;
+    }
+    const stripped = imageUrl.map((img: string) =>
+      img.replace(/^data:image\/\w+;base64,/, ""),
+    );
+    return { ...payload, image_url: stripped };
+  }
+
+  /**
+   * Downscale any `image_url` entries that exceed the provider's input size limit.
+   * Operates on raw base64 strings (after stripDataUrlPrefixes).
+   */
   private static async constrainInputImages(
     payload: GenPayload,
   ): Promise<GenPayload> {
@@ -123,10 +156,16 @@ export class ModelScopeApi {
       return payload;
     }
 
+    // constrainBase64ImageDimension expects a data URL; wrap/unwrap around it
     const resized = await Promise.all(
-      imageUrl.map((img: string) =>
-        constrainBase64ImageDimension(img, MAX_INPUT_IMAGE_DIMENSION),
-      ),
+      imageUrl.map(async (img: string) => {
+        const dataUrl = `data:image/jpeg;base64,${img}`;
+        const constrained = await constrainBase64ImageDimension(
+          dataUrl,
+          MAX_INPUT_IMAGE_DIMENSION,
+        );
+        return constrained.replace(/^data:image\/\w+;base64,/, "");
+      }),
     );
 
     return { ...payload, image_url: resized };

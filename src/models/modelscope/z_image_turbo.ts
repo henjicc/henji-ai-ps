@@ -105,8 +105,8 @@ const model: Model = {
     return payload;
   },
 
-  generate: async (payload, apiKey) => {
-    return await ModelScopeApi.sendRequest(payload, apiKey);
+  generate: async (payload, apiKey, isCancelled) => {
+    return await ModelScopeApi.sendRequest(payload, apiKey, isCancelled);
   },
 };
 
