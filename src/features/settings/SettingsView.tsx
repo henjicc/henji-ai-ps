@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ArrowLeft, ExternalLink, X } from "lucide-react";
+import { ExternalLink, X } from "lucide-react";
 import { uxp } from "../../globals";
 import {
   getApiKey,
@@ -155,8 +155,8 @@ export const SettingsView = ({ onClose }: Props) => {
           <sp-label>{t("tab_settings_models")}</sp-label>
         </div>
         <div style={{ flex: 1 }} />
-        <sp-action-button quiet onClick={onClose} title={t("btn_back")}>
-          <UXPIcon icon={ArrowLeft} size={16} />
+        <sp-action-button quiet onClick={onClose} title={t("btn_close")}>
+          <UXPIcon icon={X} size={16} />
         </sp-action-button>
       </div>
 
@@ -259,6 +259,41 @@ export const SettingsView = ({ onClose }: Props) => {
             <section style={{ marginBottom: "16px" }}>
               <sp-label
                 size="M"
+                style={{ marginBottom: "12px", display: "block" }}
+              >
+                {t("label_default_models")}
+              </sp-label>
+
+              <div style={{ marginBottom: "12px" }}>
+                <sp-label style={{ marginBottom: "4px", display: "block" }}>
+                  {t("label_default_edit_model")}
+                </sp-label>
+                <SpPicker
+                  value={editValue}
+                  options={pickerOptions}
+                  onChange={handleEditChange}
+                  style={{ width: "100%" }}
+                />
+              </div>
+
+              <div>
+                <sp-label style={{ marginBottom: "4px", display: "block" }}>
+                  {t("label_default_gen_model")}
+                </sp-label>
+                <SpPicker
+                  value={genValue}
+                  options={pickerOptions}
+                  onChange={handleGenChange}
+                  style={{ width: "100%" }}
+                />
+              </div>
+            </section>
+
+            <sp-divider size="medium" style={{ margin: "12px 0" }} />
+
+            <section style={{ marginBottom: "16px" }}>
+              <sp-label
+                size="M"
                 style={{ marginBottom: "8px", display: "block" }}
               >
                 {t("label_model_visibility")}
@@ -296,41 +331,6 @@ export const SettingsView = ({ onClose }: Props) => {
                     />
                   </div>
                 ))}
-              </div>
-            </section>
-
-            <sp-divider size="medium" style={{ margin: "12px 0" }} />
-
-            <section>
-              <sp-label
-                size="M"
-                style={{ marginBottom: "12px", display: "block" }}
-              >
-                {t("label_default_models")}
-              </sp-label>
-
-              <div style={{ marginBottom: "12px" }}>
-                <sp-label style={{ marginBottom: "4px", display: "block" }}>
-                  {t("label_default_edit_model")}
-                </sp-label>
-                <SpPicker
-                  value={editValue}
-                  options={pickerOptions}
-                  onChange={handleEditChange}
-                  style={{ width: "100%" }}
-                />
-              </div>
-
-              <div>
-                <sp-label style={{ marginBottom: "4px", display: "block" }}>
-                  {t("label_default_gen_model")}
-                </sp-label>
-                <SpPicker
-                  value={genValue}
-                  options={pickerOptions}
-                  onChange={handleGenChange}
-                  style={{ width: "100%" }}
-                />
               </div>
             </section>
           </main>
