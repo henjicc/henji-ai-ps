@@ -5,8 +5,8 @@ import { t } from "../../i18n";
 import type { MaskMode } from "../../photoshop/commands/layer";
 import { SpPicker } from "../../shared/components/SpPicker";
 import { SpTextfield } from "../../shared/components/SpTextfield";
-import { SpCheckbox } from "../../shared/components/SpCheckbox";
 import { SpSlider } from "../../shared/components/SpSlider";
+import { ToggleGroup } from "../../shared/components/ToggleGroup";
 import {
   useTaskStore,
   getCurrentDocumentContext,
@@ -19,6 +19,10 @@ import {
   type EditControls,
 } from "./use-cases/run-edit-generation";
 import { autoPlaceIfActive } from "../task-center/place-result";
+import {
+  getEditMaskMode,
+  setEditMaskMode,
+} from "../../infrastructure/storage";
 
 /**
  * Edit Tab. Generation lifecycle (running/progress/results) is tracked in the
@@ -37,8 +41,9 @@ export const EditPanel = () => {
   const [modelId, setModelId] = useState<string>(defaultId);
   const [prompt, setPrompt] = useState("");
   const [refImages, setRefImages] = useState<string[]>([]);
-  const [createResultMask, setCreateResultMask] = useState(true);
-  const [createHiddenMask, setCreateHiddenMask] = useState(false);
+  const [maskMode, setMaskMode] = useState<MaskMode>(
+    () => getEditMaskMode() as MaskMode,
+  );
   const [feather, setFeather] = useState(25);
   const [controls, setControls] = useState<EditControls>(() => {
     const m = ModelManager.getModel(defaultId);
@@ -73,12 +78,6 @@ export const EditPanel = () => {
       await app.showAlert(t("error_no_doc"));
       return;
     }
-
-    const maskMode: MaskMode = createHiddenMask
-      ? "hidden"
-      : createResultMask
-        ? "selection"
-        : "none";
 
     const created = createTask({
       documentId: ctx.documentId,
@@ -167,27 +166,20 @@ export const EditPanel = () => {
       )}
 
       <div>
-        <div
-          style={{
-            display: "flex",
-            justifyContent: "space-between",
-            alignItems: "center",
+        <sp-label>{t("label_mask_mode")}</sp-label>
+        <ToggleGroup
+          options={[
+            { value: "selection", label: t("label_create_result_mask") },
+            { value: "hidden", label: t("label_create_hidden_mask") },
+            { value: "none", label: t("label_no_mask") },
+          ]}
+          value={maskMode}
+          onChange={(v) => {
+            setMaskMode(v as MaskMode);
+            setEditMaskMode(v);
           }}
-        >
-          <sp-label>{t("label_create_result_mask")}</sp-label>
-          <SpCheckbox checked={createResultMask} onChange={setCreateResultMask} />
-        </div>
-        <div
-          style={{
-            display: "flex",
-            justifyContent: "space-between",
-            alignItems: "center",
-          }}
-        >
-          <sp-label>{t("label_create_hidden_mask")}</sp-label>
-          <SpCheckbox checked={createHiddenMask} onChange={setCreateHiddenMask} />
-        </div>
-        {createResultMask && !createHiddenMask && (
+        />
+        {maskMode === "selection" && (
           <div>
             <sp-label>
               {t("label_feather")}: {feather}

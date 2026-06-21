@@ -166,3 +166,11 @@ export function saveToolParams(
 ): void {
   local().setItem(`tool_params_${toolId}`, JSON.stringify(params));
 }
+
+export function getEditMaskMode(): string {
+  return local().getItem("edit_mask_mode") || "selection";
+}
+
+export function setEditMaskMode(mode: string): void {
+  local().setItem("edit_mask_mode", mode);
+}
