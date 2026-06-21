@@ -7,6 +7,7 @@ import {
   useTaskStore,
   getActiveDocumentId,
   TASK_STATUS_COMPLETED,
+  TASK_STATUS_RUNNING,
 } from "../../store/task-store";
 import type { Task } from "../../store/task-store";
 
@@ -74,6 +75,12 @@ export async function autoPlaceIfActive(taskId: string): Promise<void> {
   if (task.status !== TASK_STATUS_COMPLETED) return;
   if (!task.resultUrls.length) return;
   if (getActiveDocumentId() !== task.documentId) return;
+
+  // 同一文档还有其他任务在运行时，不自动放置，让用户从任务面板手动选择
+  const otherRunning = Object.values(store.tasks).some(
+    (t) => t.taskId !== taskId && t.documentId === task.documentId && t.status === TASK_STATUS_RUNNING,
+  );
+  if (otherRunning) return;
 
   await placeResultForTask(task, task.resultUrls[0], store.updatePlacement);
 }

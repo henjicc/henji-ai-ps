@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { app } from "../../photoshop/host";
 import { ModelManager } from "../../core/models/model-manager";
 import { t } from "../../i18n";
@@ -50,15 +50,9 @@ export const EditPanel = () => {
     return m ? initControls(m) : {};
   });
 
-  const [taskId, setTaskId] = useState<string | null>(null);
-  const cancelRef = useRef(false);
-
   const createTask = useTaskStore((s) => s.createTask);
   const completeTask = useTaskStore((s) => s.completeTask);
   const failTask = useTaskStore((s) => s.failTask);
-  const cancelTask = useTaskStore((s) => s.cancelTask);
-  const task = useTaskStore((s) => (taskId ? s.tasks[taskId] : undefined));
-  const isGenerating = task?.status === "running";
 
   const model = ModelManager.getModel(modelId);
 
@@ -71,7 +65,7 @@ export const EditPanel = () => {
     setControls((c) => ({ ...c, ...patch }));
 
   const handleGenerate = async () => {
-    if (isGenerating || !model) return;
+    if (!model) return;
 
     const ctx = getCurrentDocumentContext();
     if (!ctx) {
@@ -88,10 +82,9 @@ export const EditPanel = () => {
       feather,
       maskMode,
     });
-    if (!created) return; // a task is already running for this document
+    if (!created) return;
 
-    cancelRef.current = false;
-    setTaskId(created.taskId);
+    let cancelled = false;
 
     try {
       const { resultUrls, bounds } = await runEditGeneration({
@@ -100,14 +93,14 @@ export const EditPanel = () => {
         referenceImages: model.capabilities.ref_images ? refImages : [],
         controls,
         isCancelled: () =>
-          cancelRef.current ||
+          cancelled ||
           useTaskStore.getState().tasks[created.taskId]?.status ===
             TASK_STATUS_CANCELLED,
       });
       completeTask(created.taskId, resultUrls, bounds);
       await autoPlaceIfActive(created.taskId);
     } catch (e) {
-      const cancelled =
+      cancelled =
         useTaskStore.getState().tasks[created.taskId]?.status ===
         TASK_STATUS_CANCELLED;
       if (!cancelled) {
@@ -116,11 +109,6 @@ export const EditPanel = () => {
         await app.showAlert(t("error_generate_failed") + `: ${msg}`);
       }
     }
-  };
-
-  const handleCancel = () => {
-    cancelRef.current = true;
-    if (taskId) cancelTask(taskId);
   };
 
   return (
@@ -204,23 +192,13 @@ export const EditPanel = () => {
       </div>
 
       <div style={{ padding: "12px", flexShrink: 0 }}>
-        {!isGenerating ? (
-          <sp-button
-            variant="cta"
-            style={{ width: "100%" }}
-            onClick={handleGenerate}
-          >
-            {t("btn_generate")}
-          </sp-button>
-        ) : (
-          <sp-button
-            variant="secondary"
-            style={{ width: "100%" }}
-            onClick={handleCancel}
-          >
-            {t("btn_cancel_generate")}
-          </sp-button>
-        )}
+        <sp-button
+          variant="cta"
+          style={{ width: "100%" }}
+          onClick={handleGenerate}
+        >
+          {t("btn_generate")}
+        </sp-button>
       </div>
     </main>
   );

@@ -46,7 +46,7 @@ interface Session {
   documentId: number;
   documentName: string;
   isOpen: boolean;
-  runningTaskId: string | null;
+  runningTaskIds: string[];
 }
 
 interface CreateTaskInput {
@@ -124,9 +124,8 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
       documentId,
       documentName: input.documentName,
       isOpen: true,
-      runningTaskId: null,
+      runningTaskIds: [],
     };
-    if (session.runningTaskId) return null; // one running task per document
 
     const taskId = `${documentId}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     const task: Task = {
@@ -152,7 +151,7 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
       isOpen: true,
     };
 
-    session.runningTaskId = taskId;
+    session.runningTaskIds = [...(session.runningTaskIds ?? []), taskId];
     session.documentName = task.documentName;
     sessions[documentId] = session;
     set({ tasks: { ...get().tasks, [taskId]: task }, sessions });
@@ -184,8 +183,8 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
     if (!task) return;
     const sessions = { ...get().sessions };
     const session = sessions[task.documentId];
-    if (session && session.runningTaskId === taskId) {
-      session.runningTaskId = null;
+    if (session) {
+      session.runningTaskIds = (session.runningTaskIds ?? []).filter((id) => id !== taskId);
       sessions[task.documentId] = { ...session };
     }
     const updated: Task = {
@@ -207,8 +206,8 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
     if (!task) return;
     const sessions = { ...get().sessions };
     const session = sessions[task.documentId];
-    if (session && session.runningTaskId === taskId) {
-      session.runningTaskId = null;
+    if (session) {
+      session.runningTaskIds = (session.runningTaskIds ?? []).filter((id) => id !== taskId);
       sessions[task.documentId] = { ...session };
     }
     set({
@@ -231,8 +230,8 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
     if (!task) return;
     const sessions = { ...get().sessions };
     const session = sessions[task.documentId];
-    if (session && session.runningTaskId === taskId) {
-      session.runningTaskId = null;
+    if (session) {
+      session.runningTaskIds = (session.runningTaskIds ?? []).filter((id) => id !== taskId);
       sessions[task.documentId] = { ...session };
     }
     set({
@@ -255,8 +254,8 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
     if (!task) return;
     const sessions = { ...get().sessions };
     const session = sessions[task.documentId];
-    if (session && session.runningTaskId === taskId) {
-      session.runningTaskId = null;
+    if (session) {
+      session.runningTaskIds = (session.runningTaskIds ?? []).filter((id) => id !== taskId);
       sessions[task.documentId] = { ...session };
     }
     delete tasks[taskId];
@@ -305,7 +304,7 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
         documentId: doc.id,
         documentName: docName(doc),
         isOpen: true,
-        runningTaskId: existing?.runningTaskId ?? null,
+        runningTaskIds: existing?.runningTaskIds ?? [],
       };
     });
     Object.values(sessions).forEach((s) => {
