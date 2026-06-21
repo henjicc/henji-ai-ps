@@ -32,24 +32,11 @@ export const TaskCenter = () => {
   const list = getTasksSorted(tasks);
   if (list.length === 0) return null;
 
-  const running = list.filter((x) => x.status === TASK_STATUS_RUNNING).length;
-  const pending = list.filter(
-    (x) => x.status === TASK_STATUS_COMPLETED && x.hasPendingPlacement,
-  ).length;
-  const summary =
-    running > 0
-      ? pending > 0
-        ? t("task_summary_pending", { running, pending })
-        : t("task_summary_running", { running })
-      : t("task_summary_idle", { total: list.length });
-
   return (
     <div
       className="panel"
       style={{ borderTop: "1px solid var(--uxp-host-border-color)" }}
     >
-      <sp-label>{summary}</sp-label>
-
       {list.map((task) => (
         <div
           key={task.taskId}

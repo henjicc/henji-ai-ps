@@ -2,10 +2,10 @@ import { UXP_Manifest, UXP_Config, UXP_Config_Extra } from "vite-uxp-plugin";
 import { version } from "./package.json";
 
 const extraPrefs: UXP_Config_Extra = {
-  hotReloadPort: 8080,
+  hotReloadPort: 8032,
   // WebView UI is not used (native UXP React only).
   webviewUi: false,
-  webviewReloadPort: 8082,
+  webviewReloadPort: 8033,
   copyZipAssets: ["public-zip/*"],
   // Keep a stable plugin id across host apps (single host: Photoshop).
   uniqueIds: false,

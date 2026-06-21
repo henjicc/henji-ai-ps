@@ -124,80 +124,104 @@ export const EditPanel = () => {
   };
 
   return (
-    <main className="panel">
-      <div>
-        <sp-label>{t("label_model")}</sp-label>
-        <SpPicker
-          value={modelId}
-          options={models.map((m) => ({
-            value: m.id,
-            label: `${m.provider} - ${m.name}`,
-          }))}
-          onChange={setModelId}
-          style={{ width: "100%" }}
-        />
+    <main
+      style={{
+        display: "flex",
+        flexDirection: "column",
+        height: "100%",
+        overflow: "hidden",
+      }}
+    >
+      <div className="panel panel-scroll-area">
+        <div>
+          <sp-label>{t("label_model")}</sp-label>
+          <SpPicker
+            value={modelId}
+            options={models.map((m) => ({
+              value: m.id,
+              label: `${m.provider} - ${m.name}`,
+            }))}
+            onChange={setModelId}
+            style={{ width: "100%" }}
+          />
+        </div>
+
+        {model?.capabilities.ref_images && (
+          <ReferenceImages
+            images={refImages}
+            maxImages={model.capabilities.maxRefImages || 8}
+            onChange={setRefImages}
+          />
+        )}
+
+        <div>
+          <sp-label>{t("label_prompt")}</sp-label>
+          <SpTextfield
+            multiline
+            value={prompt}
+            placeholder={t("placeholder_prompt")}
+            onChange={setPrompt}
+            style={{ width: "100%" }}
+          />
+        </div>
+
+        {model && (
+          <AdvancedControls
+            model={model}
+            controls={controls}
+            onChange={patchControls}
+          />
+        )}
+
+        <div>
+          <sp-label>{t("label_mask_mode")}</sp-label>
+          <ToggleGroup
+            options={[
+              { value: "selection", label: t("label_create_result_mask") },
+              { value: "hidden", label: t("label_create_hidden_mask") },
+              { value: "none", label: t("label_no_mask") },
+            ]}
+            value={maskMode}
+            onChange={(v) => {
+              setMaskMode(v as MaskMode);
+              setEditMaskMode(v);
+            }}
+          />
+          {maskMode === "selection" && (
+            <div>
+              <sp-label>
+                {t("label_feather")}: {feather}
+              </sp-label>
+              <SpSlider
+                min={0}
+                max={100}
+                value={feather}
+                onChange={setFeather}
+              />
+            </div>
+          )}
+        </div>
       </div>
 
-      {model?.capabilities.ref_images && (
-        <ReferenceImages
-          images={refImages}
-          maxImages={model.capabilities.maxRefImages || 8}
-          onChange={setRefImages}
-        />
-      )}
-
-      <div>
-        <sp-label>{t("label_prompt")}</sp-label>
-        <SpTextfield
-          multiline
-          value={prompt}
-          placeholder={t("placeholder_prompt")}
-          onChange={setPrompt}
-          style={{ width: "100%" }}
-        />
-      </div>
-
-      {model && (
-        <AdvancedControls
-          model={model}
-          controls={controls}
-          onChange={patchControls}
-        />
-      )}
-
-      <div>
-        <sp-label>{t("label_mask_mode")}</sp-label>
-        <ToggleGroup
-          options={[
-            { value: "selection", label: t("label_create_result_mask") },
-            { value: "hidden", label: t("label_create_hidden_mask") },
-            { value: "none", label: t("label_no_mask") },
-          ]}
-          value={maskMode}
-          onChange={(v) => {
-            setMaskMode(v as MaskMode);
-            setEditMaskMode(v);
-          }}
-        />
-        {maskMode === "selection" && (
-          <div>
-            <sp-label>
-              {t("label_feather")}: {feather}
-            </sp-label>
-            <SpSlider min={0} max={100} value={feather} onChange={setFeather} />
-          </div>
+      <div style={{ padding: "12px", flexShrink: 0 }}>
+        {!isGenerating ? (
+          <sp-button
+            variant="cta"
+            style={{ width: "100%" }}
+            onClick={handleGenerate}
+          >
+            {t("btn_generate")}
+          </sp-button>
+        ) : (
+          <sp-button
+            variant="secondary"
+            style={{ width: "100%" }}
+            onClick={handleCancel}
+          >
+            {t("btn_cancel_generate")}
+          </sp-button>
         )}
       </div>
-
-      {!isGenerating ? (
-        <sp-button variant="cta" onClick={handleGenerate}>
-          {t("btn_generate")}
-        </sp-button>
-      ) : (
-        <sp-button variant="secondary" onClick={handleCancel}>
-          {t("btn_cancel_generate")}
-        </sp-button>
-      )}
     </main>
   );
 };

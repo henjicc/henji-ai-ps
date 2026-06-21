@@ -140,83 +140,103 @@ export const GeneratePanel = () => {
   };
 
   return (
-    <main className="panel">
-      <div>
-        <sp-label>{t("label_model")}</sp-label>
-        <SpPicker
-          value={modelId}
-          options={models.map((m) => ({
-            value: m.id,
-            label: `${m.provider} - ${m.name}`,
-          }))}
-          onChange={setModelId}
-          style={{ width: "100%" }}
-        />
-      </div>
+    <main
+      style={{
+        display: "flex",
+        flexDirection: "column",
+        height: "100%",
+        overflow: "hidden",
+      }}
+    >
+      <div className="panel panel-scroll-area">
+        <div>
+          <sp-label>{t("label_model")}</sp-label>
+          <SpPicker
+            value={modelId}
+            options={models.map((m) => ({
+              value: m.id,
+              label: `${m.provider} - ${m.name}`,
+            }))}
+            onChange={setModelId}
+            style={{ width: "100%" }}
+          />
+        </div>
 
-      {genRefEnabled && (
-        <ReferenceImages
-          images={refImages}
-          maxImages={genRefMax}
-          onChange={setRefImages}
-        />
-      )}
+        {genRefEnabled && (
+          <ReferenceImages
+            images={refImages}
+            maxImages={genRefMax}
+            onChange={setRefImages}
+          />
+        )}
 
-      <div>
-        <sp-label>{t("label_ratio")}</sp-label>
-        <div className="ratio-buttons">
-          <sp-action-button
-            size="s"
-            className={
-              "ratio-btn" + (ratioMode === FOLLOW_SELECTION ? " selected" : "")
-            }
-            onClick={() => setRatioMode(FOLLOW_SELECTION)}
-          >
-            {t("btn_follow_selection")}
-          </sp-action-button>
-          {ratioOptions.map((ratioStr) => (
+        <div>
+          <sp-label>{t("label_ratio")}</sp-label>
+          <div className="ratio-buttons">
             <sp-action-button
-              key={ratioStr}
               size="s"
               className={
-                "ratio-btn" + (ratioMode === ratioStr ? " selected" : "")
+                "ratio-btn" +
+                (ratioMode === FOLLOW_SELECTION ? " selected" : "")
               }
-              onClick={() => handleRatioClick(ratioStr)}
+              onClick={() => setRatioMode(FOLLOW_SELECTION)}
             >
-              {ratioStr}
+              {t("btn_follow_selection")}
             </sp-action-button>
-          ))}
+            {ratioOptions.map((ratioStr) => (
+              <sp-action-button
+                key={ratioStr}
+                size="s"
+                className={
+                  "ratio-btn" + (ratioMode === ratioStr ? " selected" : "")
+                }
+                onClick={() => handleRatioClick(ratioStr)}
+              >
+                {ratioStr}
+              </sp-action-button>
+            ))}
+          </div>
         </div>
+
+        <div>
+          <sp-label>{t("label_prompt")}</sp-label>
+          <SpTextfield
+            multiline
+            value={prompt}
+            placeholder={t("placeholder_prompt")}
+            onChange={setPrompt}
+            style={{ width: "100%" }}
+          />
+        </div>
+
+        {model && (
+          <AdvancedControls
+            model={model}
+            controls={controls}
+            onChange={patchControls}
+          />
+        )}
       </div>
 
-      <div>
-        <sp-label>{t("label_prompt")}</sp-label>
-        <SpTextfield
-          multiline
-          value={prompt}
-          placeholder={t("placeholder_prompt")}
-          onChange={setPrompt}
-          style={{ width: "100%" }}
-        />
+      <div style={{ padding: "12px", flexShrink: 0 }}>
+        {!isGenerating ? (
+          <sp-button
+            variant="cta"
+            style={{ width: "100%" }}
+            onClick={handleGenerate}
+          >
+            {t("btn_generate")}
+          </sp-button>
+        ) : (
+          <sp-button
+            variant="secondary"
+            style={{ width: "100%" }}
+            onClick={handleCancel}
+          >
+            {t("btn_cancel_generate")}
+          </sp-button>
+        )}
       </div>
-
-      {model && (
-        <AdvancedControls
-          model={model}
-          controls={controls}
-          onChange={patchControls}
-        />
-      )}
-
-      {!isGenerating ? (
-        <sp-button variant="cta" onClick={handleGenerate}>
-          {t("btn_generate")}
-        </sp-button>
-      ) : (
-        <sp-button variant="secondary" onClick={handleCancel}>
-          {t("btn_cancel_generate")}
-        </sp-button>
-      )}
     </main>
   );
 };

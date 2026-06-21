@@ -62,10 +62,17 @@ export const AiGenPanel = () => {
         </div>
 
         <div className="panel-scroll-area">
-          <div style={{ display: tab === "edit" ? "block" : "none" }}>
+          <div
+            style={{ display: tab === "edit" ? "block" : "none", height: "100%" }}
+          >
             <EditPanel />
           </div>
-          <div style={{ display: tab === "generate" ? "block" : "none" }}>
+          <div
+            style={{
+              display: tab === "generate" ? "block" : "none",
+              height: "100%",
+            }}
+          >
             <GeneratePanel />
           </div>
           <div style={{ display: tab === "tools" ? "block" : "none" }}>

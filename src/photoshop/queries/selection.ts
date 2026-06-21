@@ -9,6 +9,12 @@ export interface SelectionBounds {
   height: number;
 }
 
+/** Return active document pixel dimensions, or null when no document is open. */
+export function getDocumentSize(): { width: number; height: number } | null {
+  if (!app.activeDocument) return null;
+  return { width: app.activeDocument.width, height: app.activeDocument.height };
+}
+
 /** Read the current selection bounds, or null when there is no selection. */
 export async function getSelectionBounds(): Promise<SelectionBounds | null> {
   if (!app.activeDocument) return null;

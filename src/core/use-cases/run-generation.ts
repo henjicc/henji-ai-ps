@@ -2,6 +2,7 @@ import type { CancelCheck, GenerateOptions, Model } from "../types";
 import {
   getSelectionBounds,
   getSelectionBase64,
+  getDocumentSize,
   type SelectionBounds,
 } from "../../photoshop/queries/selection";
 import {
@@ -125,8 +126,27 @@ export async function runGeneration(
       const expanded = expandToRatio(width, height, closest.ratio);
       const centerX = bounds.left + bounds.width / 2;
       const centerY = bounds.top + bounds.height / 2;
-      const newLeft = Math.round(centerX - expanded.width / 2);
-      const newTop = Math.round(centerY - expanded.height / 2);
+      let newLeft = Math.round(centerX - expanded.width / 2);
+      let newTop = Math.round(centerY - expanded.height / 2);
+
+      // Clamp to document bounds by shifting (not cropping) the expanded
+      // selection. Only skip clamping when the expanded size itself exceeds
+      // the document dimension — that means it's effectively a full-canvas
+      // selection and centering is intentional.
+      const docSize = getDocumentSize();
+      if (docSize) {
+        if (expanded.width <= docSize.width) {
+          if (newLeft < 0) newLeft = 0;
+          else if (newLeft + expanded.width > docSize.width)
+            newLeft = docSize.width - expanded.width;
+        }
+        if (expanded.height <= docSize.height) {
+          if (newTop < 0) newTop = 0;
+          else if (newTop + expanded.height > docSize.height)
+            newTop = docSize.height - expanded.height;
+        }
+      }
+
       try {
         await setSelection(
           newTop,
