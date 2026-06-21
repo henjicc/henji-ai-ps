@@ -11,23 +11,24 @@ const PARAM_LIMITS = {
   guidance: { min: 1.5, max: 20, default: 4 },
 };
 
-// 魔搭编辑模型按总像素数限速（非单边限制），固定上限 2048x2048。
-const MAX_TOTAL_PIXELS = 2048 * 2048;
+// 魔搭编辑模型限制：宽高单边须在 [64, 2048] 之间；该范围内总像素数自动满足 <= 2048x2048。
+const MIN_DIMENSION = 64;
+const MAX_DIMENSION = 2048;
 
 function clamp(value: number, min: number, max: number): number {
   return Math.min(Math.max(value, min), max);
 }
 
-function constrainToPixelBudget(
+/** Scale down (preserving aspect ratio) so the longest edge fits MAX_DIMENSION. */
+function constrainSize(
   width: number,
   height: number,
-  maxPixels: number,
 ): { width: number; height: number } {
-  const totalPixels = width * height;
-  if (totalPixels <= maxPixels) {
+  const maxDim = Math.max(width, height);
+  if (maxDim <= MAX_DIMENSION) {
     return { width, height };
   }
-  const scale = Math.sqrt(maxPixels / totalPixels);
+  const scale = MAX_DIMENSION / maxDim;
   return {
     width: Math.round(width * scale),
     height: Math.round(height * scale),
@@ -78,10 +79,10 @@ const model: Model = {
       referenceImages,
     } = options;
 
-    const constrained = constrainToPixelBudget(width, height, MAX_TOTAL_PIXELS);
+    const constrained = constrainSize(width, height);
 
-    const finalWidth = Math.max(constrained.width, 64);
-    const finalHeight = Math.max(constrained.height, 64);
+    const finalWidth = clamp(constrained.width, MIN_DIMENSION, MAX_DIMENSION);
+    const finalHeight = clamp(constrained.height, MIN_DIMENSION, MAX_DIMENSION);
 
     const finalSteps = clamp(
       steps || PARAM_LIMITS.steps.default,
