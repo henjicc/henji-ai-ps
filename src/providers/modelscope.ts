@@ -1,12 +1,9 @@
 import { truncateBase64ForLog } from "../shared/utils";
-import { constrainBase64ImageDimension } from "../shared/utils/image";
 import type { CancelCheck, GenPayload } from "../core/types";
 
 const BASE_URL = "https://api-inference.modelscope.cn";
 const POLL_INTERVAL = 3000; // 3秒轮询间隔
 const MAX_POLL_ATTEMPTS = 60; // 最多轮询60次（3分钟）
-// 魔搭编辑类模型对输入图片单边有硬限制（实测报错 "input size exceed limit 2048x2048"）。
-const MAX_INPUT_IMAGE_DIMENSION = 2048;
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 export class ModelScopeApi {
@@ -29,9 +26,7 @@ export class ModelScopeApi {
 
     this.throwIfCancelled(isCancelled, "request submission");
 
-    const preparedPayload = await this.constrainInputImages(
-      this.stripDataUrlPrefixes(payload),
-    );
+    const preparedPayload = this.stripDataUrlPrefixes(payload);
 
     console.log(`[ModelScope] Sending request...`);
     console.log(
@@ -142,32 +137,5 @@ export class ModelScopeApi {
       img.replace(/^data:image\/\w+;base64,/, ""),
     );
     return { ...payload, image_url: stripped };
-  }
-
-  /**
-   * Downscale any `image_url` entries that exceed the provider's input size limit.
-   * Operates on raw base64 strings (after stripDataUrlPrefixes).
-   */
-  private static async constrainInputImages(
-    payload: GenPayload,
-  ): Promise<GenPayload> {
-    const imageUrl = payload.image_url;
-    if (!Array.isArray(imageUrl) || imageUrl.length === 0) {
-      return payload;
-    }
-
-    // constrainBase64ImageDimension expects a data URL; wrap/unwrap around it
-    const resized = await Promise.all(
-      imageUrl.map(async (img: string) => {
-        const dataUrl = `data:image/jpeg;base64,${img}`;
-        const constrained = await constrainBase64ImageDimension(
-          dataUrl,
-          MAX_INPUT_IMAGE_DIMENSION,
-        );
-        return constrained.replace(/^data:image\/\w+;base64,/, "");
-      }),
-    );
-
-    return { ...payload, image_url: resized };
   }
 }

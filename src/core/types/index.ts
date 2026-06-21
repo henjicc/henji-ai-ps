@@ -112,6 +112,9 @@ export interface Model {
   resolutionOptions?: string[];
   modelVariants?: Record<string, ModelVariant>;
 
+  /** Max pixel edge for the selection capture image sent to the provider. */
+  maxInputImageDimension?: number;
+
   createPayload: (options: GenerateOptions) => GenPayload;
   generate: (
     payload: GenPayload,

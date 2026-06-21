@@ -55,8 +55,9 @@ export async function getSelectionBounds(): Promise<SelectionBounds | null> {
   }
 }
 
-/** Capture the current selection as a JPEG base64 data URL (history-suspended). */
-export async function getSelectionBase64(): Promise<string | null> {
+/** Capture the current selection as a JPEG base64 data URL (history-suspended).
+ *  @param maxEdge  If provided, downscale so neither edge exceeds this value (PS resizeImage). */
+export async function getSelectionBase64(maxEdge?: number): Promise<string | null> {
   console.log("getSelectionBase64 called");
   const bounds = await getSelectionBounds();
   if (!bounds) {
@@ -100,11 +101,20 @@ export async function getSelectionBase64(): Promise<string | null> {
             bottom: bounds.bottom,
           } as any);
 
-          // 2.5 Resize if exceeds 36MP (PPIO Limit)
-          const maxPixels = 36000000;
+          // 2.5 Resize if exceeds maxEdge or 36MP (PPIO Limit)
           const currentWidth = doc.width;
           const currentHeight = doc.height;
-          if (currentWidth * currentHeight > maxPixels) {
+          const maxPixels = 36000000;
+
+          if (maxEdge && Math.max(currentWidth, currentHeight) > maxEdge) {
+            const scale = maxEdge / Math.max(currentWidth, currentHeight);
+            const newWidth = Math.floor(currentWidth * scale);
+            const newHeight = Math.floor(currentHeight * scale);
+            console.log(
+              `[selection] maxEdge resize ${currentWidth}x${currentHeight} -> ${newWidth}x${newHeight}`,
+            );
+            await doc.resizeImage(newWidth, newHeight);
+          } else if (currentWidth * currentHeight > maxPixels) {
             const scale = Math.sqrt(
               maxPixels / (currentWidth * currentHeight),
             );

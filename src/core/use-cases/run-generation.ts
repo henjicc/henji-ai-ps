@@ -169,7 +169,9 @@ export async function runGeneration(
   let selectionImage: string | null = null;
   if (isEditMode) {
     try {
-      selectionImage = await getSelectionBase64();
+      selectionImage = await getSelectionBase64(
+        model.maxInputImageDimension,
+      );
     } catch (selErr) {
       console.warn("Selection capture warning:", selErr);
     }

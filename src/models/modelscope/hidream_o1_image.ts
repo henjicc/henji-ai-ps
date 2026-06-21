@@ -65,6 +65,7 @@ const model: Model = {
   },
 
   paramLimits: PARAM_LIMITS,
+  maxInputImageDimension: MAX_DIMENSION,
 
   createPayload: (options) => {
     const {
