@@ -1,4 +1,4 @@
-import { Trash2, ArrowLeftRight } from "lucide-react";
+import { X, ArrowLeftRight } from "lucide-react";
 import { app } from "../../photoshop/host";
 import { ModelManager } from "../../core/models/model-manager";
 import { t } from "../../i18n";
@@ -56,78 +56,102 @@ export const TaskCenter = () => {
           style={{
             border: "1px solid var(--uxp-host-border-color)",
             borderRadius: "4px",
-            padding: "8px",
+            padding: "3px 6px",
+            display: "flex",
+            alignItems: "center",
+            gap: "6px",
           }}
         >
-          <div
-            style={{ display: "flex", justifyContent: "space-between", gap: "6px" }}
+          {/* status dot */}
+          <span
+            style={{
+              width: 6,
+              height: 6,
+              borderRadius: "50%",
+              flexShrink: 0,
+              background:
+                task.status === TASK_STATUS_RUNNING
+                  ? "#23db53"
+                  : task.status === TASK_STATUS_COMPLETED
+                    ? "#2680eb"
+                    : task.status === TASK_STATUS_FAILED
+                      ? "#e34850"
+                      : "#888",
+            }}
+          />
+
+          {/* status · model */}
+          <span
+            style={{
+              fontSize: "11px",
+              flexShrink: 0,
+              whiteSpace: "nowrap",
+              color: "var(--uxp-host-text-color)",
+            }}
           >
-            <sp-body>
-              {t(STATUS_KEY[task.status])} ·{" "}
-              {ModelManager.getModel(task.modelId)?.name || task.modelId}
-            </sp-body>
-            <span style={{ display: "inline-flex", gap: "10px" }}>
-              {task.isOpen && task.documentId !== activeDocumentId && (
-                <span
-                  style={{ cursor: "pointer", display: "inline-flex" }}
-                  title={t("btn_switch_document")}
-                  onClick={() => activateDocument(task.documentId).catch(() => {})}
-                >
-                  <UXPIcon icon={ArrowLeftRight} size={14} />
-                </span>
-              )}
-              <span
-                style={{ cursor: "pointer", display: "inline-flex" }}
-                title={t("btn_clear_task")}
-                onClick={() => clearTask(task.taskId)}
-              >
-                <UXPIcon icon={Trash2} size={14} />
-              </span>
-            </span>
-          </div>
+            {t(STATUS_KEY[task.status])} ·{" "}
+            {ModelManager.getModel(task.modelId)?.name || task.modelId}
+          </span>
 
-          <sp-body style={{ opacity: 0.6, fontSize: "11px" }}>
+          {/* doc · prompt — truncates */}
+          <span
+            style={{
+              fontSize: "11px",
+              opacity: 0.6,
+              flex: 1,
+              overflow: "hidden",
+              textOverflow: "ellipsis",
+              whiteSpace: "nowrap",
+              minWidth: 0,
+              color: "var(--uxp-host-text-color)",
+            }}
+          >
             {task.documentName}
-            {task.prompt ? ` · ${task.prompt.slice(0, 40)}` : ""}
-          </sp-body>
+            {task.prompt ? ` · ${task.prompt}` : ""}
+          </span>
 
+          {/* inline progress bar (running) */}
           {task.status === TASK_STATUS_RUNNING && (
             <div
-              style={{ display: "flex", alignItems: "center", gap: "8px", marginTop: "4px" }}
+              style={{
+                width: 48,
+                height: 3,
+                background: "#3a3a3a",
+                borderRadius: 2,
+                flexShrink: 0,
+              }}
             >
               <div
                 style={{
-                  flex: 1,
-                  height: "4px",
-                  background: "#3a3a3a",
-                  borderRadius: "2px",
+                  width: `${task.progress}%`,
+                  height: "100%",
+                  background: "#23db53",
+                  borderRadius: 2,
                 }}
-              >
-                <div
-                  style={{
-                    width: `${task.progress}%`,
-                    height: "100%",
-                    background: "#23db53",
-                    borderRadius: "2px",
-                  }}
-                />
-              </div>
-              <sp-action-button onClick={() => cancelTask(task.taskId)}>
-                {t("btn_cancel_generate")}
-              </sp-action-button>
+              />
             </div>
           )}
 
+          {/* error message (failed) */}
           {task.status === TASK_STATUS_FAILED && task.errorMessage && (
-            <sp-body style={{ color: "#e34850", fontSize: "11px" }}>
+            <span
+              style={{
+                fontSize: "11px",
+                color: "#e34850",
+                flexShrink: 0,
+                maxWidth: 120,
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+                whiteSpace: "nowrap",
+              }}
+            >
               {task.errorMessage}
-            </sp-body>
+            </span>
           )}
 
+          {/* thumbnails (completed) */}
           {task.status === TASK_STATUS_COMPLETED && task.resultUrls.length > 0 && (
-            <div
-              style={{ display: "flex", flexWrap: "wrap", gap: "4px", marginTop: "4px" }}
-            >
+            <div style={{ display: "flex", gap: "3px", flexShrink: 0 }}>
               {task.resultUrls.map((url, i) => (
                 <img
                   key={i}
@@ -142,19 +166,52 @@ export const TaskCenter = () => {
                     )
                   }
                   style={{
-                    width: "54px",
-                    height: "54px",
+                    width: 28,
+                    height: 28,
                     objectFit: "contain",
                     cursor: "pointer",
                     border:
                       url === task.currentSelectedUrl
-                        ? "2px solid #2680eb"
-                        : "2px solid transparent",
+                        ? "1px solid #2680eb"
+                        : "1px solid transparent",
                   }}
                 />
               ))}
             </div>
           )}
+
+          {/* switch document */}
+          {task.isOpen && task.documentId !== activeDocumentId && (
+            <span
+              style={{ cursor: "pointer", display: "inline-flex", flexShrink: 0 }}
+              title={t("btn_switch_document")}
+              onClick={() => activateDocument(task.documentId).catch(() => {})}
+            >
+              <UXPIcon icon={ArrowLeftRight} size={12} />
+            </span>
+          )}
+
+          {/* dismiss: cancel+clear when running, clear otherwise */}
+          <span
+            style={{ cursor: "pointer", display: "inline-flex", flexShrink: 0 }}
+            title={
+              task.status === TASK_STATUS_RUNNING
+                ? t("btn_cancel_generate")
+                : t("btn_clear_task")
+            }
+            onClick={() => {
+              if (task.status === TASK_STATUS_RUNNING) {
+                cancelTask(task.taskId);
+              }
+              clearTask(task.taskId);
+            }}
+          >
+            <UXPIcon
+              icon={X}
+              size={12}
+              color={task.status === TASK_STATUS_RUNNING ? "#e34850" : undefined}
+            />
+          </span>
         </div>
       ))}
     </div>
