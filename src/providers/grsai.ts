@@ -3,7 +3,6 @@ import type { CancelCheck, GenPayload } from "../core/types";
 
 const API_BASE_URL = "https://grsai.dakka.com.cn";
 const POLL_INTERVAL = 2000; // 2秒轮询间隔
-const MAX_POLL_ATTEMPTS = 180; // 最多轮询180次（约6分钟）
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 export class GrsaiApi {
@@ -83,7 +82,8 @@ export class GrsaiApi {
   ): Promise<string[]> {
     console.log(`[Grsai] Polling task: ${taskId}`);
 
-    for (let attempt = 0; attempt < MAX_POLL_ATTEMPTS; attempt++) {
+    let attempt = 0;
+    while (true) {
       if (isCancelled && isCancelled()) {
         console.log(`[Grsai] Task cancelled, stopping poll`);
         throw new Error("Task cancelled by user");
@@ -95,6 +95,8 @@ export class GrsaiApi {
         console.log(`[Grsai] Task cancelled after sleep, stopping poll`);
         throw new Error("Task cancelled by user");
       }
+
+      attempt++;
 
       const response = await fetch(`${API_BASE_URL}/v1/draw/result`, {
         method: "POST",
@@ -144,8 +146,6 @@ export class GrsaiApi {
         );
       }
     }
-
-    throw new Error("Task timeout: exceeded maximum poll attempts");
   }
 
   /** Completions endpoint (GPT Image 1.5 etc.). */
@@ -285,7 +285,8 @@ export class GrsaiApi {
   ): Promise<string[]> {
     console.log(`[Grsai] Polling generate task: ${taskId}`);
 
-    for (let attempt = 0; attempt < MAX_POLL_ATTEMPTS; attempt++) {
+    let attempt = 0;
+    while (true) {
       if (isCancelled && isCancelled()) {
         console.log("[Grsai] Generate task cancelled, stopping poll");
         throw new Error("Task cancelled by user");
@@ -297,6 +298,8 @@ export class GrsaiApi {
         console.log("[Grsai] Generate task cancelled after sleep, stopping poll");
         throw new Error("Task cancelled by user");
       }
+
+      attempt++;
 
       const response = await fetch(
         `${API_BASE_URL}/v1/api/result?id=${encodeURIComponent(taskId)}`,
@@ -339,8 +342,6 @@ export class GrsaiApi {
         throw new Error(data?.error || `Generation failed: ${status}`);
       }
     }
-
-    throw new Error("Task timeout: exceeded maximum poll attempts");
   }
 
   static sleep(ms: number): Promise<void> {

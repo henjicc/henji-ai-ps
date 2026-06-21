@@ -5,7 +5,6 @@ const ASYNC_TASK_ENDPOINT = "https://api.ppinfra.com/v3/async/task-result";
 const POLL_INTERVAL_INITIAL = 2000; // 前30秒每2秒
 const POLL_INTERVAL_LATER = 5000; // 之后每5秒
 const INITIAL_POLL_DURATION = 30000; // 30秒
-const MAX_POLL_ATTEMPTS = 120; // 最多轮询120次（约10分钟）
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 export class PpioApi {
@@ -86,7 +85,8 @@ export class PpioApi {
     console.log(`[PPIO] Polling task: ${taskId}`);
     const startTime = Date.now();
 
-    for (let attempt = 0; attempt < MAX_POLL_ATTEMPTS; attempt++) {
+    let attempt = 0;
+    while (true) {
       const elapsed = Date.now() - startTime;
       const interval =
         elapsed < INITIAL_POLL_DURATION
@@ -94,6 +94,7 @@ export class PpioApi {
           : POLL_INTERVAL_LATER;
 
       await this.sleep(interval);
+      attempt++;
 
       const response = await fetch(
         `${ASYNC_TASK_ENDPOINT}?task_id=${encodeURIComponent(taskId)}`,
@@ -135,8 +136,6 @@ export class PpioApi {
         throw new Error(`Generation failed: ${reason}`);
       }
     }
-
-    throw new Error("Task timeout: exceeded maximum poll attempts");
   }
 
   /** Submit an async request and wait for the polled result. */

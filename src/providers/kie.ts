@@ -6,7 +6,6 @@ const API_BASE_URL = "https://api.kie.ai";
 const POLL_INTERVAL_INITIAL = 2000; // 前30秒每2秒
 const POLL_INTERVAL_LATER = 5000; // 之后每5秒
 const INITIAL_POLL_DURATION = 30000; // 30秒
-const MAX_POLL_ATTEMPTS = 120; // 最多轮询120次（约10分钟）
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 export class KieApi {
@@ -123,7 +122,8 @@ export class KieApi {
     console.log(`[KIE] Polling task: ${taskId}`);
     const startTime = Date.now();
 
-    for (let attempt = 0; attempt < MAX_POLL_ATTEMPTS; attempt++) {
+    let attempt = 0;
+    while (true) {
       this.throwIfCancelled(isCancelled, "task polling");
 
       const elapsed = Date.now() - startTime;
@@ -134,6 +134,7 @@ export class KieApi {
 
       await this.sleep(interval);
       this.throwIfCancelled(isCancelled, "task polling");
+      attempt++;
 
       const response = await fetch(
         `${API_BASE_URL}/api/v1/jobs/recordInfo?taskId=${encodeURIComponent(taskId)}`,
@@ -182,8 +183,6 @@ export class KieApi {
         throw new Error(`Generation failed: ${failMsg}`);
       }
     }
-
-    throw new Error("Task timeout: exceeded maximum poll attempts");
   }
 
   /** Full flow: upload referenced images, create task, poll result. */
