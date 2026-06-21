@@ -1,3 +1,4 @@
+import { truncateBase64ForLog } from "../shared/utils";
 import type { GenPayload } from "../core/types";
 
 const BASE_URL = "https://api-inference.modelscope.cn";
@@ -16,8 +17,10 @@ export class ModelScopeApi {
     }
 
     console.log(`[ModelScope] Sending request...`);
-    const logPayload = JSON.parse(JSON.stringify(payload));
-    console.log("[ModelScope] Request Payload:", JSON.stringify(logPayload));
+    console.log(
+      "[ModelScope] Request Payload:",
+      JSON.stringify(truncateBase64ForLog(payload)),
+    );
 
     const response = await fetch(`${BASE_URL}/v1/images/generations`, {
       method: "POST",
