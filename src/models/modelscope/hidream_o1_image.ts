@@ -9,23 +9,25 @@ const DEFAULT_NEGATIVE_PROMPT =
 const PARAM_LIMITS = {
   steps: { min: 1, max: 100, default: 30 },
   guidance: { min: 1.5, max: 20, default: 4 },
-  maxSize: { min: 64, max: 4096, default: 2048 },
 };
+
+// 魔搭编辑模型按总像素数限速（非单边限制），固定上限 2048x2048。
+const MAX_TOTAL_PIXELS = 2048 * 2048;
 
 function clamp(value: number, min: number, max: number): number {
   return Math.min(Math.max(value, min), max);
 }
 
-function constrainSize(
+function constrainToPixelBudget(
   width: number,
   height: number,
-  maxSize: number,
+  maxPixels: number,
 ): { width: number; height: number } {
-  const maxDim = Math.max(width, height);
-  if (maxDim <= maxSize) {
+  const totalPixels = width * height;
+  if (totalPixels <= maxPixels) {
     return { width, height };
   }
-  const scale = maxSize / maxDim;
+  const scale = Math.sqrt(maxPixels / totalPixels);
   return {
     width: Math.round(width * scale),
     height: Math.round(height * scale),
@@ -50,7 +52,7 @@ const model: Model = {
     negative_prompt: true,
     steps: true,
     guidance: true,
-    max_size_input: true,
+    max_size_input: false,
     edit: true,
     generate: true,
   },
@@ -58,7 +60,6 @@ const model: Model = {
   defaultParams: {
     steps: PARAM_LIMITS.steps.default,
     guidance: PARAM_LIMITS.guidance.default,
-    maxSize: PARAM_LIMITS.maxSize.default,
     negativePrompt: DEFAULT_NEGATIVE_PROMPT,
   },
 
@@ -72,18 +73,12 @@ const model: Model = {
       negativePrompt,
       steps,
       guidance,
-      maxSize,
       isEditMode,
       selectionImage,
       referenceImages,
     } = options;
 
-    const effectiveMaxSize = clamp(
-      maxSize || PARAM_LIMITS.maxSize.default,
-      PARAM_LIMITS.maxSize.min,
-      PARAM_LIMITS.maxSize.max,
-    );
-    const constrained = constrainSize(width, height, effectiveMaxSize);
+    const constrained = constrainToPixelBudget(width, height, MAX_TOTAL_PIXELS);
 
     const finalWidth = Math.max(constrained.width, 64);
     const finalHeight = Math.max(constrained.height, 64);
