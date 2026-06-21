@@ -10,12 +10,19 @@ import {
   isAdjustRatioEnabled,
   setAdjustRatioEnabled,
   setSavedLanguage,
+  getDefaultEditModel,
+  getDefaultGenModel,
+  setDefaultEditModel,
+  setDefaultGenModel,
 } from "../../infrastructure/storage";
 import { t, getAvailableLanguages, getLanguage, type LangCode } from "../../i18n";
 import { useAppStore } from "../../store/app-store";
+import { ModelManager } from "../../core/models/model-manager";
+import type { Model } from "../../core/types";
 import { SpTextfield } from "../../shared/components/SpTextfield";
 import { SpPicker } from "../../shared/components/SpPicker";
 import { SpCheckbox } from "../../shared/components/SpCheckbox";
+import { SpSwitch } from "../../shared/components/SpSwitch";
 import { UXPIcon } from "../../shared/components/UXPIcon";
 
 const PROVIDERS = [
@@ -25,6 +32,12 @@ const PROVIDERS = [
   { id: "grsai", labelKey: "label_grsai", url: "https://grsai.com/zh/dashboard/api-keys" },
 ] as const;
 
+function resolveDefault(saved: string, visible: Model[]): string {
+  return saved && visible.some((m) => m.id === saved) ? saved : visible[0]?.id ?? "";
+}
+
+type SettingsTab = "general" | "models";
+
 interface Props {
   onClose: () => void;
 }
@@ -32,11 +45,20 @@ interface Props {
 export const SettingsView = ({ onClose }: Props) => {
   const setStoreLanguage = useAppStore((s) => s.setLanguage);
   const language = useAppStore((s) => s.language);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>("general");
 
+  // General tab state
   const [keys, setKeys] = useState<Record<string, string>>({});
   const [adjustRatio, setAdjustRatio] = useState(true);
   const [presets, setPresets] = useState<string[]>([]);
   const [newRatio, setNewRatio] = useState("");
+
+  // Models tab state
+  const [modelRefreshKey, setModelRefreshKey] = useState(0);
+  const allModels = ModelManager.getAllModels();
+  const visibleModels = ModelManager.getVisibleModels();
+  const editValue = resolveDefault(getDefaultEditModel(), visibleModels);
+  const genValue = resolveDefault(getDefaultGenModel(), visibleModels);
 
   useEffect(() => {
     (async () => {
@@ -49,6 +71,11 @@ export const SettingsView = ({ onClose }: Props) => {
       setPresets(getRatioPresets());
     })();
   }, []);
+
+  useEffect(() => {
+    if (editValue && editValue !== getDefaultEditModel()) setDefaultEditModel(editValue);
+    if (genValue && genValue !== getDefaultGenModel()) setDefaultGenModel(genValue);
+  }, [editValue, genValue, modelRefreshKey]);
 
   const handleKeyChange = async (id: string, value: string) => {
     setKeys((prev) => ({ ...prev, [id]: value }));
@@ -90,105 +117,225 @@ export const SettingsView = ({ onClose }: Props) => {
     setPresets(def);
   };
 
+  const handleToggleVisibility = (id: string) => {
+    const success = ModelManager.toggleModelVisibility(id);
+    if (!success) console.warn("[ModelManager] Cannot hide all models");
+    setModelRefreshKey((k) => k + 1);
+  };
+
+  const handleEditChange = (value: string) => {
+    setDefaultEditModel(value);
+    setModelRefreshKey((k) => k + 1);
+  };
+
+  const handleGenChange = (value: string) => {
+    setDefaultGenModel(value);
+    setModelRefreshKey((k) => k + 1);
+  };
+
+  const pickerOptions = visibleModels.map((m) => ({
+    value: m.id,
+    label: `${m.provider} - ${m.name}`,
+  }));
+
   return (
-    <main className="panel">
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-        <sp-heading>{t("title_settings")}</sp-heading>
-        <span
-          style={{ cursor: "pointer", display: "inline-flex", padding: "4px" }}
-          onClick={onClose}
+    <div style={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}>
+      {/* Tab bar — mirrors main panel structure */}
+      <div className="tab-header" style={{ display: "flex", alignItems: "center" }}>
+        <div
+          className={"sp-tab" + (settingsTab === "general" ? " selected" : "")}
+          onClick={() => setSettingsTab("general")}
         >
+          <sp-label>{t("tab_settings_general")}</sp-label>
+        </div>
+        <div
+          className={"sp-tab" + (settingsTab === "models" ? " selected" : "")}
+          onClick={() => setSettingsTab("models")}
+        >
+          <sp-label>{t("tab_settings_models")}</sp-label>
+        </div>
+        <div style={{ flex: 1 }} />
+        <sp-action-button quiet onClick={onClose} title={t("btn_back")}>
           <UXPIcon icon={ArrowLeft} size={16} />
-        </span>
+        </sp-action-button>
       </div>
 
-      <sp-divider />
+      {/* Tab content */}
+      <div className="panel-scroll-area" style={{ flex: 1, minHeight: 0 }}>
+        {/* General */}
+        <div style={{ display: settingsTab === "general" ? "block" : "none" }}>
+          <main className="panel">
+            <sp-label>{t("label_api_keys")}</sp-label>
+            {PROVIDERS.map((p) => (
+              <div key={p.id}>
+                <div style={{ display: "flex", alignItems: "center", gap: "4px", marginBottom: "4px" }}>
+                  <sp-label style={{ margin: 0 }}>{t(p.labelKey)} 密钥</sp-label>
+                  <span
+                    style={{ cursor: "pointer", display: "inline-flex", opacity: 0.7 }}
+                    onClick={() => uxp.shell.openExternal(p.url, "")}
+                  >
+                    <UXPIcon icon={ExternalLink} size={11} />
+                  </span>
+                </div>
+                <SpTextfield
+                  value={keys[p.id] ?? ""}
+                  password
+                  showToggle
+                  placeholder={t("placeholder_api_key")}
+                  onChange={(v) => handleKeyChange(p.id, v)}
+                  style={{ width: "100%" }}
+                />
+              </div>
+            ))}
 
-      <sp-label>{t("label_api_keys")}</sp-label>
-      {PROVIDERS.map((p) => (
-        <div key={p.id}>
-          <div style={{ display: "flex", alignItems: "center", gap: "4px", marginBottom: "4px" }}>
-            <sp-label style={{ margin: 0 }}>{t(p.labelKey)} 密钥</sp-label>
-            <span
-              style={{ cursor: "pointer", display: "inline-flex", opacity: 0.7 }}
-              onClick={() => uxp.shell.openExternal(p.url, "")}
-            >
-              <UXPIcon icon={ExternalLink} size={11} />
-            </span>
-          </div>
-          <SpTextfield
-            value={keys[p.id] ?? ""}
-            password
-            showToggle
-            placeholder={t("placeholder_api_key")}
-            onChange={(v) => handleKeyChange(p.id, v)}
-            style={{ width: "100%" }}
-          />
+            <sp-divider />
+
+            <sp-label>{t("label_language")}</sp-label>
+            <SpPicker
+              value={language || getLanguage()}
+              options={getAvailableLanguages().map((l) => ({
+                value: l.code,
+                label: l.name,
+              }))}
+              onChange={handleLanguage}
+              style={{ width: "100%" }}
+            />
+
+            <SpCheckbox checked={adjustRatio} onChange={handleAdjustRatio}>
+              {t("checkbox_adjust_ratio")}
+            </SpCheckbox>
+            <sp-body style={{ opacity: 0.6, fontSize: "11px" }}>
+              {t("info_ratio_lock")}
+            </sp-body>
+
+            <sp-divider />
+
+            <sp-label>{t("label_ratio_presets")}</sp-label>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: "6px" }}>
+              {presets.map((r) => (
+                <div
+                  key={r}
+                  className="ratio-chip"
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    gap: "4px",
+                    padding: "2px 6px",
+                    border: "1px solid var(--uxp-host-border-color)",
+                    borderRadius: "4px",
+                  }}
+                >
+                  <span>{r}</span>
+                  <span
+                    style={{ cursor: "pointer", display: "inline-flex" }}
+                    onClick={() => deleteRatio(r)}
+                  >
+                    <UXPIcon icon={X} size={12} />
+                  </span>
+                </div>
+              ))}
+            </div>
+            <div style={{ display: "flex", alignItems: "center", marginTop: "6px" }}>
+              {/* gap doesn't work with Spectrum Web Components in UXP — use marginRight on wrappers instead */}
+              <div style={{ flex: 1, minWidth: 0, marginRight: "8px" }}>
+                <SpTextfield
+                  value={newRatio}
+                  placeholder={t("placeholder_new_ratio")}
+                  onChange={setNewRatio}
+                  style={{ width: "100%" }}
+                />
+              </div>
+              <sp-button style={{ flexShrink: 0, marginRight: "8px" }} onClick={addRatio}>{t("btn_add")}</sp-button>
+              <sp-button style={{ flexShrink: 0 }} variant="secondary" onClick={resetRatios}>
+                {t("btn_reset")}
+              </sp-button>
+            </div>
+          </main>
         </div>
-      ))}
 
-      <sp-divider />
+        {/* Models */}
+        <div style={{ display: settingsTab === "models" ? "block" : "none" }}>
+          <main style={{ padding: "12px", display: "flex", flexDirection: "column" }}>
+            <section style={{ marginBottom: "16px" }}>
+              <sp-label
+                size="M"
+                style={{ marginBottom: "8px", display: "block" }}
+              >
+                {t("label_model_visibility")}
+              </sp-label>
+              <sp-body
+                size="XS"
+                style={{ color: "#888", marginBottom: "12px", display: "block" }}
+              >
+                {t("info_model_visibility")}
+              </sp-body>
+              <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+                {allModels.map((model) => (
+                  <div
+                    key={model.id}
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      padding: "8px 12px",
+                      background: "var(--uxp-host-widget-background-color)",
+                      borderRadius: "4px",
+                    }}
+                  >
+                    <div style={{ display: "flex", flexDirection: "column" }}>
+                      <span style={{ fontSize: "12px", fontWeight: 500 }}>
+                        {model.name}
+                      </span>
+                      <span style={{ fontSize: "10px", color: "#888" }}>
+                        {model.provider}
+                      </span>
+                    </div>
+                    <SpSwitch
+                      checked={!ModelManager.isModelHidden(model.id)}
+                      onChange={() => handleToggleVisibility(model.id)}
+                    />
+                  </div>
+                ))}
+              </div>
+            </section>
 
-      <sp-label>{t("label_language")}</sp-label>
-      <SpPicker
-        value={language || getLanguage()}
-        options={getAvailableLanguages().map((l) => ({
-          value: l.code,
-          label: l.name,
-        }))}
-        onChange={handleLanguage}
-        style={{ width: "100%" }}
-      />
+            <sp-divider size="medium" style={{ margin: "12px 0" }} />
 
-      <SpCheckbox checked={adjustRatio} onChange={handleAdjustRatio}>
-        {t("checkbox_adjust_ratio")}
-      </SpCheckbox>
-      <sp-body style={{ opacity: 0.6, fontSize: "11px" }}>
-        {t("info_ratio_lock")}
-      </sp-body>
+            <section>
+              <sp-label
+                size="M"
+                style={{ marginBottom: "12px", display: "block" }}
+              >
+                {t("label_default_models")}
+              </sp-label>
 
-      <sp-divider />
+              <div style={{ marginBottom: "12px" }}>
+                <sp-label style={{ marginBottom: "4px", display: "block" }}>
+                  {t("label_default_edit_model")}
+                </sp-label>
+                <SpPicker
+                  value={editValue}
+                  options={pickerOptions}
+                  onChange={handleEditChange}
+                  style={{ width: "100%" }}
+                />
+              </div>
 
-      <sp-label>{t("label_ratio_presets")}</sp-label>
-      <div style={{ display: "flex", flexWrap: "wrap", gap: "6px" }}>
-        {presets.map((r) => (
-          <div
-            key={r}
-            className="ratio-chip"
-            style={{
-              display: "flex",
-              alignItems: "center",
-              gap: "4px",
-              padding: "2px 6px",
-              border: "1px solid var(--uxp-host-border-color)",
-              borderRadius: "4px",
-            }}
-          >
-            <span>{r}</span>
-            <span
-              style={{ cursor: "pointer", display: "inline-flex" }}
-              onClick={() => deleteRatio(r)}
-            >
-              <UXPIcon icon={X} size={12} />
-            </span>
-          </div>
-        ))}
-      </div>
-      <div style={{ display: "flex", alignItems: "center", marginTop: "6px" }}>
-        {/* gap doesn't work with Spectrum Web Components in UXP — use marginRight on wrappers instead */}
-        <div style={{ flex: 1, minWidth: 0, marginRight: "8px" }}>
-          <SpTextfield
-            value={newRatio}
-            placeholder={t("placeholder_new_ratio")}
-            onChange={setNewRatio}
-            style={{ width: "100%" }}
-          />
+              <div>
+                <sp-label style={{ marginBottom: "4px", display: "block" }}>
+                  {t("label_default_gen_model")}
+                </sp-label>
+                <SpPicker
+                  value={genValue}
+                  options={pickerOptions}
+                  onChange={handleGenChange}
+                  style={{ width: "100%" }}
+                />
+              </div>
+            </section>
+          </main>
         </div>
-        <sp-button style={{ flexShrink: 0, marginRight: "8px" }} onClick={addRatio}>{t("btn_add")}</sp-button>
-        <sp-button style={{ flexShrink: 0 }} variant="secondary" onClick={resetRatios}>
-          {t("btn_reset")}
-        </sp-button>
       </div>
-    </main>
+    </div>
   );
 };

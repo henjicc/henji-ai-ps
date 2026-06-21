@@ -132,7 +132,7 @@ export function setHiddenModels(ids: string[]): void {
 }
 
 export function getDefaultEditModel(): string {
-  return local().getItem("default_edit_model") || "ppio-nano-banana-2";
+  return local().getItem("default_edit_model") || "kie-nano-banana-2";
 }
 
 export function setDefaultEditModel(id: string | null): void {
@@ -144,7 +144,7 @@ export function setDefaultEditModel(id: string | null): void {
 }
 
 export function getDefaultGenModel(): string {
-  return local().getItem("default_gen_model") || "ppio-nano-banana-2";
+  return local().getItem("default_gen_model") || "kie-nano-banana-2";
 }
 
 export function setDefaultGenModel(id: string | null): void {

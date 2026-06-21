@@ -49,6 +49,10 @@ export const translations: Record<LangCode, Record<string, string>> = {
     btn_switch_document: "切换到文档",
     btn_clear_task: "清除",
 
+    // Settings tabs
+    tab_settings_general: "通用",
+    tab_settings_models: "模型管理",
+
     // Settings
     title_settings: "设置",
     label_api_keys: "API 密钥",
@@ -180,6 +184,10 @@ export const translations: Record<LangCode, Record<string, string>> = {
     task_result_count: "{count} results",
     btn_switch_document: "Switch",
     btn_clear_task: "Clear",
+
+    // Settings tabs
+    tab_settings_general: "General",
+    tab_settings_models: "Models",
 
     // Settings
     title_settings: "Settings",

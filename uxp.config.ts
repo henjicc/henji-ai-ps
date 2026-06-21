@@ -57,33 +57,6 @@ const manifest: UXP_Manifest = {
         },
       ],
     },
-    {
-      type: "panel",
-      id: "model-manager-panel",
-      label: {
-        default: "痕迹AI - 模型管理",
-      },
-      minimumSize: { width: 280, height: 350 },
-      maximumSize: { width: 400, height: 600 },
-      preferredDockedSize: { width: 300, height: 450 },
-      preferredFloatingSize: { width: 300, height: 450 },
-      icons: [
-        {
-          width: 23,
-          height: 23,
-          path: "icons/dark.png",
-          scale: [1, 2],
-          theme: ["darkest", "dark", "medium"],
-        },
-        {
-          width: 23,
-          height: 23,
-          path: "icons/light.png",
-          scale: [1, 2],
-          theme: ["lightest", "light"],
-        },
-      ],
-    },
   ],
   icons: [
     {
