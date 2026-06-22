@@ -90,7 +90,7 @@ export const translations: Record<LangCode, Record<string, string>> = {
     label_grsai: "Grsai",
     label_grsai_version: "版本",
     label_google_search: "Google 搜索",
-    label_fal: "FAL",
+    label_fal: "fal",
 
     // Generate Tab (placeholder)
     msg_generate_wip: "🚧 文生图功能开发中...",
@@ -153,6 +153,10 @@ export const translations: Record<LangCode, Record<string, string>> = {
       "拖动「大小」滑块调整选区（右扩、左缩），完成后点击「确定」提交。",
     label_selection_size: "大小",
     label_selection_smooth: "平滑",
+    label_finegrain_mode: "模式",
+    option_finegrain_mode_express: "快速",
+    option_finegrain_mode_standard: "标准",
+    option_finegrain_mode_premium: "高级",
     btn_erase_cancel: "取消",
     btn_erase_confirm: "确定",
     btn_erase_confirming: "提交中...",
@@ -253,7 +257,7 @@ export const translations: Record<LangCode, Record<string, string>> = {
     label_grsai: "Grsai",
     label_grsai_version: "Version",
     label_google_search: "Google Search",
-    label_fal: "FAL",
+    label_fal: "fal",
 
     // Generate Tab (placeholder)
     msg_generate_wip: "🚧 Text-to-image coming soon...",
@@ -319,6 +323,10 @@ export const translations: Record<LangCode, Record<string, string>> = {
       "Drag \"Size\" to adjust the selection (right to expand, left to contract), then click \"OK\" to submit.",
     label_selection_size: "Size",
     label_selection_smooth: "Smooth",
+    label_finegrain_mode: "Mode",
+    option_finegrain_mode_express: "Express",
+    option_finegrain_mode_standard: "Standard",
+    option_finegrain_mode_premium: "Premium",
     btn_erase_cancel: "Cancel",
     btn_erase_confirm: "OK",
     btn_erase_confirming: "Submitting...",

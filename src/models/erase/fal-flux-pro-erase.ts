@@ -7,7 +7,7 @@ const MODEL_ID = "fal-ai/flux-pro/v1/erase";
 const model: EraseModel = {
   id: "fal-flux-pro-erase",
   name: "Flux Pro Erase",
-  provider: "FAL",
+  provider: "fal",
   providerId: "fal",
   outputFormats: ["jpeg", "png"],
   defaultOutputFormat: "jpeg",

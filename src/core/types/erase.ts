@@ -14,6 +14,27 @@ export interface EraseSubmitInput {
   mask: string;
   prompt?: string;
   outputFormat?: EraseOutputFormat;
+  /** Values for this model's `options` (see `EraseModel.options`), keyed by option id. */
+  options?: Record<string, string>;
+}
+
+export interface EraseModelOptionChoice {
+  value: string;
+  labelKey: string;
+}
+
+/**
+ * A model-specific extra control shown in the idle erase panel once this
+ * model is selected (e.g. Finegrain Eraser's quality "mode") — chosen before
+ * entering drawing/adjust mode, carried through to `createPayload` via
+ * `EraseSubmitInput.options`. Most erase models need none of these.
+ */
+export interface EraseModelOption {
+  id: string;
+  labelKey: string;
+  type: "select";
+  choices: EraseModelOptionChoice[];
+  default: string;
 }
 
 /** A registered image-erase model. */
@@ -25,6 +46,7 @@ export interface EraseModel {
   providerId?: string;
   outputFormats?: EraseOutputFormat[];
   defaultOutputFormat?: EraseOutputFormat;
+  options?: EraseModelOption[];
 
   createPayload: (input: EraseSubmitInput) => GenPayload;
   submit: (

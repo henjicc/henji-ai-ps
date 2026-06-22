@@ -25,7 +25,10 @@ import { t } from "../../../../i18n";
 const ERASE_DEFAULT_FEATHER = 25;
 
 /** Create the red paint layer and enter full-page drawing mode. */
-export async function enterEraseDrawing(modelId: string): Promise<void> {
+export async function enterEraseDrawing(
+  modelId: string,
+  modelOptions: Record<string, string> = {},
+): Promise<void> {
   const ctx = getCurrentDocumentContext();
   if (!ctx) throw new Error(t("error_no_doc"));
 
@@ -40,6 +43,7 @@ export async function enterEraseDrawing(modelId: string): Promise<void> {
   );
   useEraseStore.getState().startDrawing({
     modelId,
+    modelOptions,
     documentId: ctx.documentId,
     documentName: ctx.documentName,
     redLayerId: layerId,
@@ -69,8 +73,15 @@ export async function cancelErase(): Promise<void> {
  * mode. The caller (EraseDrawingView) is expected to surface thrown errors.
  */
 export async function confirmErase(): Promise<void> {
-  const { modelId, documentId, documentName, redLayerId, prevForegroundColor, prevToolId } =
-    useEraseStore.getState();
+  const {
+    modelId,
+    modelOptions,
+    documentId,
+    documentName,
+    redLayerId,
+    prevForegroundColor,
+    prevToolId,
+  } = useEraseStore.getState();
   if (!modelId || documentId == null || redLayerId == null) return;
 
   const exitAndRestore = async () => {
@@ -126,6 +137,7 @@ export async function confirmErase(): Promise<void> {
       image,
       mask,
       outputFormat: model.defaultOutputFormat,
+      options: modelOptions,
     });
 
     const isCancelled = () =>
@@ -169,7 +181,10 @@ export async function confirmErase(): Promise<void> {
  * there's no active selection — the user can either draw a mask or make one
  * themselves and click this again.
  */
-export async function eraseFromExistingSelection(modelId: string): Promise<void> {
+export async function eraseFromExistingSelection(
+  modelId: string,
+  modelOptions: Record<string, string> = {},
+): Promise<void> {
   const ctx = getCurrentDocumentContext();
   if (!ctx) throw new Error(t("error_no_doc"));
 
@@ -214,6 +229,7 @@ export async function eraseFromExistingSelection(modelId: string): Promise<void>
       image,
       mask,
       outputFormat: model.defaultOutputFormat,
+      options: modelOptions,
     });
 
     const isCancelled = () =>
@@ -253,7 +269,10 @@ export async function eraseFromExistingSelection(modelId: string): Promise<void>
  * smooth previews), instead of submitting immediately. Shows an alert and
  * does nothing if there's no active selection.
  */
-export async function startSelectionAdjustment(modelId: string): Promise<void> {
+export async function startSelectionAdjustment(
+  modelId: string,
+  modelOptions: Record<string, string> = {},
+): Promise<void> {
   const ctx = getCurrentDocumentContext();
   if (!ctx) throw new Error(t("error_no_doc"));
 
@@ -272,6 +291,7 @@ export async function startSelectionAdjustment(modelId: string): Promise<void> {
   const baseStencilLayerId = await createStencilFromSelection(`erase_base_${Date.now()}`);
   useEraseStore.getState().startAdjustingSelection({
     modelId,
+    modelOptions,
     documentId: ctx.documentId,
     documentName: ctx.documentName,
     baseStencilLayerId,
@@ -299,7 +319,7 @@ export async function cancelSelectionAdjustment(): Promise<void> {
  * expand/contract/smooth adjustments already baked in).
  */
 export async function confirmSelectionAdjustment(): Promise<void> {
-  const { modelId, baseStencilLayerId, documentId } = useEraseStore.getState();
+  const { modelId, modelOptions, baseStencilLayerId, documentId } = useEraseStore.getState();
   if (!modelId) {
     useEraseStore.getState().exit();
     return;
@@ -311,5 +331,5 @@ export async function confirmSelectionAdjustment(): Promise<void> {
   }
   useEraseStore.getState().exit();
 
-  await eraseFromExistingSelection(modelId);
+  await eraseFromExistingSelection(modelId, modelOptions);
 }

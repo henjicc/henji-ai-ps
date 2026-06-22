@@ -1,6 +1,6 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { app } from "../../../photoshop/host";
-import { getEraseModels } from "../../../models/erase";
+import { getEraseModels, getEraseModel } from "../../../models/erase";
 import { getEraseModelId, setEraseModelId } from "../../../infrastructure/storage";
 import { t } from "../../../i18n";
 import { SpPicker } from "../../../shared/components/SpPicker";
@@ -13,18 +13,31 @@ function getSavedEraseModelId(models: { id: string }[]): string {
 }
 
 /** Idle (non-drawing) view for the "图像擦除" tool: independent model picker
- *  + entry point into the full-page drawing mode. */
+ *  + any model-specific options it declares + entry points into drawing mode
+ *  or the selection-adjustment view. */
 export const ImageErasePanel = () => {
   const models = getEraseModels();
   const [modelId, setModelId] = useState<string>(() => getSavedEraseModelId(models));
+  const [optionValues, setOptionValues] = useState<Record<string, string>>({});
   const [starting, setStarting] = useState(false);
   const [openingSelection, setOpeningSelection] = useState(false);
+
+  const model = getEraseModel(modelId);
+
+  useEffect(() => {
+    const initial: Record<string, string> = {};
+    model?.options?.forEach((opt) => {
+      initial[opt.id] = opt.default;
+    });
+    setOptionValues(initial);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [modelId]);
 
   const handleStart = async () => {
     if (!modelId || starting) return;
     setStarting(true);
     try {
-      await enterEraseDrawing(modelId);
+      await enterEraseDrawing(modelId, optionValues);
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       await app.showAlert(msg);
@@ -37,7 +50,7 @@ export const ImageErasePanel = () => {
     if (!modelId || openingSelection) return;
     setOpeningSelection(true);
     try {
-      await startSelectionAdjustment(modelId);
+      await startSelectionAdjustment(modelId, optionValues);
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       await app.showAlert(msg);
@@ -60,6 +73,18 @@ export const ImageErasePanel = () => {
           style={{ width: "100%" }}
         />
       </div>
+
+      {model?.options?.map((opt) => (
+        <div key={opt.id} style={{ marginBottom: "12px" }}>
+          <sp-label>{t(opt.labelKey)}</sp-label>
+          <SpPicker
+            value={optionValues[opt.id] ?? opt.default}
+            options={opt.choices.map((c) => ({ value: c.value, label: t(c.labelKey) }))}
+            onChange={(v) => setOptionValues((prev) => ({ ...prev, [opt.id]: v }))}
+            style={{ width: "100%" }}
+          />
+        </div>
+      ))}
 
       <div style={{ display: "flex" }}>
         <sp-button

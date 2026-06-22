@@ -25,6 +25,9 @@ interface EraseStoreState {
 
   // Shared by both modes.
   modelId: string | null;
+  /** Selected values for the chosen model's `options` (see `EraseModel.options`),
+   *  picked in the idle panel before entering either mode. */
+  modelOptions: Record<string, string>;
   documentId: number | null;
   documentName: string;
   /** True while confirm/cancel is in flight (export, layer cleanup). */
@@ -32,6 +35,7 @@ interface EraseStoreState {
 
   startDrawing: (input: {
     modelId: string;
+    modelOptions: Record<string, string>;
     documentId: number;
     documentName: string;
     redLayerId: number;
@@ -40,6 +44,7 @@ interface EraseStoreState {
   }) => void;
   startAdjustingSelection: (input: {
     modelId: string;
+    modelOptions: Record<string, string>;
     documentId: number;
     documentName: string;
     baseStencilLayerId: number;
@@ -56,6 +61,7 @@ const IDLE_STATE = {
   adjustingSelection: false,
   baseStencilLayerId: null,
   modelId: null,
+  modelOptions: {},
   documentId: null,
   documentName: "",
   busy: false,
@@ -66,6 +72,7 @@ export const useEraseStore = create<EraseStoreState>((set) => ({
 
   startDrawing: ({
     modelId,
+    modelOptions,
     documentId,
     documentName,
     redLayerId,
@@ -76,6 +83,7 @@ export const useEraseStore = create<EraseStoreState>((set) => ({
       ...IDLE_STATE,
       active: true,
       modelId,
+      modelOptions,
       documentId,
       documentName,
       redLayerId,
@@ -83,11 +91,18 @@ export const useEraseStore = create<EraseStoreState>((set) => ({
       prevToolId,
     }),
 
-  startAdjustingSelection: ({ modelId, documentId, documentName, baseStencilLayerId }) =>
+  startAdjustingSelection: ({
+    modelId,
+    modelOptions,
+    documentId,
+    documentName,
+    baseStencilLayerId,
+  }) =>
     set({
       ...IDLE_STATE,
       adjustingSelection: true,
       modelId,
+      modelOptions,
       documentId,
       documentName,
       baseStencilLayerId,
