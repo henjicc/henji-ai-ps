@@ -272,10 +272,18 @@ async function captureFromStencilLayer(stencilLayerId: number): Promise<CaptureE
             await doc.resizeImage(clamped.width, clamped.height);
           }
 
-          // Snapshot the real content layers *before* creating the mask
-          // helper layer, so hiding/restoring them never touches it.
+          // Snapshot the real content layers (and their *actual* visibility,
+          // since Photoshop doesn't track `layer.visible` toggles in the
+          // history system — suspendHistory's rollback below won't undo
+          // them, so we must restore each layer's own state ourselves
+          // instead of assuming "show everything" is correct) *before*
+          // creating the mask helper layer, so hiding/restoring them never
+          // touches it.
           const originalLayers: PsLayer[] = doc.layers.filter(
             (l) => l.id !== stencilLayerId,
+          );
+          const originalVisibility = new Map(
+            originalLayers.map((l) => [l.id, l.visible] as const),
           );
           const stencilLayer = doc.layers.find((l) => l.id === stencilLayerId);
           if (!stencilLayer) throw new Error("Stencil layer missing");
@@ -299,8 +307,11 @@ async function captureFromStencilLayer(stencilLayerId: number): Promise<CaptureE
           const maskMerged = doc.activeLayers[0] || null;
           await saveCompositeToFile(maskFile, "png");
 
-          // ---- image: original content, all erase-only layers hidden ----
-          for (const l of originalLayers) l.visible = true;
+          // ---- image: exactly what was visible before we started (WYSIWYG)
+          // — restore each layer's own prior visibility, not "show all". ----
+          for (const l of originalLayers) {
+            l.visible = originalVisibility.get(l.id) ?? l.visible;
+          }
           maskLayer.visible = false;
           if (maskMerged) maskMerged.visible = false;
           stencilLayer.visible = false;
