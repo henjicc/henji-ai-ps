@@ -15,41 +15,46 @@ const MAX_ADJUST = 500;
 // drag doesn't flood it with calls.
 const ADJUST_DEBOUNCE_MS = 100;
 
+function formatSigned(n: number): string {
+  return n > 0 ? `+${n}` : `${n}`;
+}
+
 /**
- * Full-page takeover for "使用现有选区": lets the user expand/contract/smooth
- * the selection with a live preview before submitting. All three sliders
- * always recompute from the immutable base snapshot (not from each other),
- * so touching them in any order — or dragging one back to 0 — behaves
- * predictably (see `applySelectionAdjustment`).
+ * Full-page takeover for "使用现有选区": lets the user adjust the selection
+ * with a live preview before submitting.
+ *
+ * "大小" is a single signed slider (drag right to expand, left to contract —
+ * merging what would otherwise be two competing sliders into one). "平滑" is
+ * applied on top of whatever the size slider currently is. Both always
+ * recompute from the immutable base snapshot rather than from each other
+ * (see `applySelectionAdjustment`), so touching them in any order — or
+ * dragging one back to 0 — behaves predictably.
  */
 export const EraseSelectionAdjustView = () => {
   const baseStencilLayerId = useEraseStore((s) => s.baseStencilLayerId);
   const busy = useEraseStore((s) => s.busy);
-  const [expand, setExpand] = useState(0);
-  const [contract, setContract] = useState(0);
+  const [size, setSize] = useState(0);
   const [smooth, setSmooth] = useState(0);
 
   const applyDebounced = useMemo(
     () =>
-      debounce((e: number, c: number, s: number) => {
+      debounce((sz: number, sm: number) => {
         if (baseStencilLayerId == null) return;
-        applySelectionAdjustment(baseStencilLayerId, e, c, s).catch((err) =>
+        applySelectionAdjustment(baseStencilLayerId, sz, sm).catch((err) =>
           console.warn("[Erase] Failed to adjust selection", err),
         );
       }, ADJUST_DEBOUNCE_MS),
     [baseStencilLayerId],
   );
 
-  const update = (patch: Partial<{ expand: number; contract: number; smooth: number }>) => {
+  const update = (patch: Partial<{ size: number; smooth: number }>) => {
     const next = {
-      expand: patch.expand ?? expand,
-      contract: patch.contract ?? contract,
+      size: patch.size ?? size,
       smooth: patch.smooth ?? smooth,
     };
-    setExpand(next.expand);
-    setContract(next.contract);
+    setSize(next.size);
     setSmooth(next.smooth);
-    applyDebounced(next.expand, next.contract, next.smooth);
+    applyDebounced(next.size, next.smooth);
   };
 
   const handleCancel = async () => {
@@ -77,25 +82,13 @@ export const EraseSelectionAdjustView = () => {
 
       <div>
         <sp-label>
-          {t("label_selection_expand")}: {expand}
+          {t("label_selection_size")}: {formatSigned(size)}
         </sp-label>
         <SpSlider
-          min={0}
+          min={-MAX_ADJUST}
           max={MAX_ADJUST}
-          value={expand}
-          onChange={(v) => update({ expand: v })}
-        />
-      </div>
-
-      <div>
-        <sp-label>
-          {t("label_selection_contract")}: {contract}
-        </sp-label>
-        <SpSlider
-          min={0}
-          max={MAX_ADJUST}
-          value={contract}
-          onChange={(v) => update({ contract: v })}
+          value={size}
+          onChange={(v) => update({ size: v })}
         />
       </div>
 

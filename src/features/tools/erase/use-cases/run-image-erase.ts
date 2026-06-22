@@ -284,8 +284,8 @@ export async function cancelSelectionAdjustment(): Promise<void> {
   useEraseStore.getState().setBusy(true);
   try {
     if (baseStencilLayerId != null) {
-      // net=0/smooth=0 just reloads the base snapshot, i.e. the original selection.
-      await applySelectionAdjustment(baseStencilLayerId, 0, 0, 0);
+      // size=0/smooth=0 just reloads the base snapshot, i.e. the original selection.
+      await applySelectionAdjustment(baseStencilLayerId, 0, 0);
       await deleteLayerIfExists(baseStencilLayerId, documentId ?? undefined);
     }
   } finally {

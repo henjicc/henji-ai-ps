@@ -19,6 +19,27 @@ function getDocumentById(documentId?: number): PsDoc | null {
   return app.documents.find((doc) => doc.id === documentId) || null;
 }
 
+/** Snapshot each layer's current visibility, to be restored later via
+ *  `restoreVisibility` — layer creation/fill has been observed to perturb
+ *  sibling layers' visibility in some documents, so every entry point that
+ *  creates a helper layer guards against it explicitly rather than trusting
+ *  it to be side-effect-free. */
+function snapshotVisibility(layers: PsLayer[]): Map<number, boolean> {
+  return new Map(layers.map((l) => [l.id, l.visible] as const));
+}
+
+function restoreVisibility(layers: PsLayer[], snapshot: Map<number, boolean>): void {
+  for (const l of layers) {
+    const want = snapshot.get(l.id);
+    if (want !== undefined && l.visible !== want) {
+      console.warn(
+        `[Erase] Layer "${l.name}" (${l.id}) visibility drifted to ${l.visible}, restoring to ${want}`,
+      );
+      l.visible = want;
+    }
+  }
+}
+
 export type PsSolidColor = InstanceType<typeof app.SolidColor>;
 
 export interface EraseModeEntry {
@@ -47,12 +68,17 @@ export async function enterEraseMode(layerName: string): Promise<EraseModeEntry>
       prevForegroundColor = app.foregroundColor;
       prevToolId = app.currentTool?.id || null;
 
+      const otherLayers: PsLayer[] = [...doc.layers];
+      const originalVisibility = snapshotVisibility(otherLayers);
+
       const layer = await doc.createPixelLayer({
         name: layerName,
         opacity: 50,
       });
       if (!layer) throw new Error("Failed to create erase mask layer");
       layerId = layer.id;
+
+      restoreVisibility(otherLayers, originalVisibility);
 
       const red = new app.SolidColor();
       red.rgb.red = 255;
@@ -192,6 +218,9 @@ export async function createStencilFromSelection(eraseId: string): Promise<numbe
       if (!doc) throw new Error("No active document");
       if (!doc.selection.bounds) throw new Error("erase_no_selection");
 
+      const otherLayers: PsLayer[] = [...doc.layers];
+      const originalVisibility = snapshotVisibility(otherLayers);
+
       const layer = await doc.createPixelLayer({
         name: `__erase_stencil_${eraseId}__`,
       });
@@ -200,6 +229,8 @@ export async function createStencilFromSelection(eraseId: string): Promise<numbe
 
       await fillActiveLayer("white");
       layer.visible = false;
+
+      restoreVisibility(otherLayers, originalVisibility);
     },
     { commandName: "Create Erase Stencil From Selection" },
   );
@@ -210,17 +241,17 @@ export async function createStencilFromSelection(eraseId: string): Promise<numbe
 
 /**
  * Recompute the live selection from an immutable base snapshot (from
- * `createStencilFromSelection`) using a fixed pipeline: net expand/contract
- * — so dragging both sliders never fights, only their *difference* matters —
- * then smooth. Always reloads from the base rather than the current live
- * selection, so the order the user touches the sliders never matters and
- * dragging one back to 0 cleanly drops that step instead of compounding
- * drift from repeated expand/contract/smooth passes.
+ * `createStencilFromSelection`) using a fixed pipeline: signed size (positive
+ * = expand, negative = contract, 0 = no-op), then smooth. Always reloads from
+ * the base rather than the current live selection, so the order the user
+ * touches the sliders never matters and dragging one back to 0 cleanly drops
+ * that step instead of compounding drift from repeated passes — and moving
+ * the size slider always re-applies smooth on top of the *new* size, never
+ * the other way around.
  */
 export async function applySelectionAdjustment(
   baseLayerId: number,
-  expand: number,
-  contract: number,
+  size: number,
   smooth: number,
 ): Promise<void> {
   await core.executeAsModal(
@@ -232,11 +263,11 @@ export async function applySelectionAdjustment(
 
       await doc.selection.load(baseLayer);
 
-      const net = Math.round(expand) - Math.round(contract);
-      if (net > 0) {
-        await doc.selection.expand(net, false);
-      } else if (net < 0) {
-        await doc.selection.contract(-net, false);
+      const rounded = Math.round(size);
+      if (rounded > 0) {
+        await doc.selection.expand(rounded, false);
+      } else if (rounded < 0) {
+        await doc.selection.contract(-rounded, false);
       }
 
       if (smooth > 0) {
@@ -321,9 +352,7 @@ async function captureFromStencilLayer(stencilLayerId: number): Promise<CaptureE
           const originalLayers: PsLayer[] = doc.layers.filter(
             (l) => l.id !== stencilLayerId,
           );
-          const originalVisibility = new Map(
-            originalLayers.map((l) => [l.id, l.visible] as const),
-          );
+          const originalVisibility = snapshotVisibility(originalLayers);
           const stencilLayer = doc.layers.find((l) => l.id === stencilLayerId);
           if (!stencilLayer) throw new Error("Stencil layer missing");
 
@@ -348,9 +377,7 @@ async function captureFromStencilLayer(stencilLayerId: number): Promise<CaptureE
 
           // ---- image: exactly what was visible before we started (WYSIWYG)
           // — restore each layer's own prior visibility, not "show all". ----
-          for (const l of originalLayers) {
-            l.visible = originalVisibility.get(l.id) ?? l.visible;
-          }
+          restoreVisibility(originalLayers, originalVisibility);
           maskLayer.visible = false;
           if (maskMerged) maskMerged.visible = false;
           stencilLayer.visible = false;
