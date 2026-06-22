@@ -14,27 +14,21 @@ type Tab = "edit" | "generate" | "tools";
 
 /**
  * Main panel root: Edit / Generate tabs + cross-document Task Center, with
- * Settings as an overlay. All views stay mounted (hidden via display) so their
- * state survives tab/settings switches.
+ * Settings and the erase full-page drawing mode as overlays. The main tree
+ * stays mounted (hidden via display, never unmounted) so its state — e.g.
+ * the Tools tab's selected tool — survives switching in and out of those
+ * overlays.
  */
 export const AiGenPanel = () => {
   const [tab, setTab] = useState<Tab>("edit");
   const [showSettings, setShowSettings] = useState(false);
   const eraseDrawingActive = useEraseStore((s) => s.active);
 
-  if (eraseDrawingActive) {
-    return (
-      <div style={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}>
-        <EraseDrawingView />
-      </div>
-    );
-  }
-
   return (
     <div style={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}>
       <div
         style={{
-          display: showSettings ? "none" : "flex",
+          display: showSettings || eraseDrawingActive ? "none" : "flex",
           flexDirection: "column",
           flex: 1,
           overflow: "hidden",
@@ -114,6 +108,12 @@ export const AiGenPanel = () => {
       {showSettings && (
         <div className="panel-scroll-area" style={{ flex: 1, minHeight: 0 }}>
           <SettingsView onClose={() => setShowSettings(false)} />
+        </div>
+      )}
+
+      {eraseDrawingActive && (
+        <div style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}>
+          <EraseDrawingView />
         </div>
       )}
     </div>

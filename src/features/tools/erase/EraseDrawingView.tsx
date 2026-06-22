@@ -26,22 +26,17 @@ export const EraseDrawingView = () => {
   };
 
   return (
-    <main
-      style={{
-        display: "flex",
-        flexDirection: "column",
-        height: "100%",
-        padding: "12px",
-        gap: "12px",
-      }}
-    >
+    // UXP flex `gap` is unreliable here (see shared/styles/components.css),
+    // so vertical spacing uses the `.panel` class's margin-bottom convention
+    // and the button row uses an explicit margin instead of `gap`.
+    <main className="panel" style={{ height: "100%" }}>
       <sp-label style={{ fontWeight: "bold" }}>{t("title_erase_drawing")}</sp-label>
       <sp-body style={{ flex: 1, opacity: 0.8 }}>{t("erase_drawing_hint")}</sp-body>
 
-      <div style={{ display: "flex", gap: "8px" }}>
+      <div style={{ display: "flex" }}>
         <sp-button
           variant="secondary"
-          style={{ flex: 1 }}
+          style={{ flex: 1, marginRight: "12px" }}
           disabled={busy}
           onClick={handleCancel}
         >

@@ -1,4 +1,5 @@
 import { PpioApi } from "../../providers/ppio";
+import { t } from "../../i18n";
 import type { EraseModel } from "../../core/types/erase";
 
 // PPIO async image-erase endpoint. Same backend/host as the existing PPIO
@@ -8,7 +9,9 @@ const ERASE_ENDPOINT = "https://api.ppinfra.com/v3/async/image-eraser";
 
 const model: EraseModel = {
   id: "ppio-image-eraser",
-  name: "图像擦除 (Image Eraser)",
+  get name() {
+    return t("model_ppio_image_eraser_name");
+  },
   provider: "PPIO",
   outputFormats: ["jpeg", "png", "webp"],
   defaultOutputFormat: "png",

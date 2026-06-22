@@ -140,6 +140,7 @@ export const translations: Record<LangCode, Record<string, string>> = {
     // Image Erase Tool
     tool_image_erase_name: "图像擦除",
     tool_image_erase_desc: "涂抹要移除的区域，AI 自动擦除并填补。",
+    model_ppio_image_eraser_name: "图像擦除",
     label_erase_model: "擦除模型",
     label_erase_mask_layer: "图像擦除遮罩",
     btn_start_draw_mask: "开始绘制遮罩",
@@ -295,6 +296,7 @@ export const translations: Record<LangCode, Record<string, string>> = {
     // Image Erase Tool
     tool_image_erase_name: "Image Erase",
     tool_image_erase_desc: "Paint over the area to remove; AI erases and fills it in.",
+    model_ppio_image_eraser_name: "Image Eraser",
     label_erase_model: "Erase Model",
     label_erase_mask_layer: "Erase Mask",
     btn_start_draw_mask: "Start Drawing Mask",

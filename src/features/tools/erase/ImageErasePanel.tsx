@@ -34,7 +34,7 @@ export const ImageErasePanel = () => {
 
   return (
     <div>
-      <div>
+      <div style={{ marginBottom: "12px" }}>
         <sp-label>{t("label_erase_model")}</sp-label>
         <SpPicker
           value={modelId}
