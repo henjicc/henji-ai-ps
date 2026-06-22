@@ -90,6 +90,7 @@ export const translations: Record<LangCode, Record<string, string>> = {
     label_grsai: "Grsai",
     label_grsai_version: "版本",
     label_google_search: "Google 搜索",
+    label_fal: "FAL",
 
     // Generate Tab (placeholder)
     msg_generate_wip: "🚧 文生图功能开发中...",
@@ -244,6 +245,7 @@ export const translations: Record<LangCode, Record<string, string>> = {
     label_grsai: "Grsai",
     label_grsai_version: "Version",
     label_google_search: "Google Search",
+    label_fal: "FAL",
 
     // Generate Tab (placeholder)
     msg_generate_wip: "🚧 Text-to-image coming soon...",

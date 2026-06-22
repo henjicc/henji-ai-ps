@@ -30,6 +30,7 @@ const PROVIDERS = [
   { id: "ppio", labelKey: "label_ppio", url: "https://ppio.com/user/register?invited_by=MLBDS6" },
   { id: "modelscope", labelKey: "label_modelscope", url: "https://modelscope.cn/my/myaccesstoken" },
   { id: "grsai", labelKey: "label_grsai", url: "https://grsai.com/zh/dashboard/api-keys" },
+  { id: "fal", labelKey: "label_fal", url: "https://fal.ai/dashboard/keys" },
 ] as const;
 
 function resolveDefault(saved: string, visible: Model[]): string {
