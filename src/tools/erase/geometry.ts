@@ -2,7 +2,7 @@
 // into a larger crop region that gives the erase model enough surrounding
 // context, clamped to the document and snapped to 8px.
 
-import { expandToRatio } from "../../shared/utils/size";
+import { expandToRatio, findClosestRatio } from "../../shared/utils/size";
 
 export interface Rect {
   left: number;
@@ -21,6 +21,14 @@ export interface ExpandOptions {
   marginRatio?: number;
   /** Minimum margin in pixels, regardless of bbox size. */
   minMargin?: number;
+  /**
+   * Same "选区比例限制" presets Edit/Generate snap selections to (resolved by
+   * the caller from settings — this module stays storage-free). When given a
+   * non-empty list, the margin-expanded box is stretched to the closest
+   * preset ratio. Pass null/undefined/[] to skip ratio snapping and keep the
+   * box's natural aspect ratio (mirrors the "调整选区比例" toggle being off).
+   */
+  ratioPresets?: string[] | null;
 }
 
 const DEFAULT_MARGIN_RATIO = 0.5;
@@ -31,10 +39,11 @@ function snap8(n: number): number {
 }
 
 /**
- * Expand the painted bounding box outward (uniformly on all sides), then
- * stretch the smaller dimension to match the document's aspect ratio so the
- * crop isn't a sliver, and finally clamp into the document bounds (shifting
- * before shrinking) and snap to multiples of 8.
+ * Expand the painted bounding box outward (uniformly on all sides), then —
+ * when ratio presets are supplied — stretch the smaller dimension to the
+ * closest preset ratio (same rule Edit/Generate apply to selections), and
+ * finally clamp into the document bounds (shifting before shrinking) and
+ * snap to multiples of 8.
  */
 export function computeExpandedRegion(
   bbox: Rect,
@@ -54,17 +63,17 @@ export function computeExpandedRegion(
   let width = bbox.width + margin * 2;
   let height = bbox.height + margin * 2;
 
-  // Stretch to the document's aspect ratio (grows the smaller side only),
-  // keeping the region centered on the original expanded box.
-  const docRatio = docSize.width / docSize.height;
-  if (Number.isFinite(docRatio) && docRatio > 0 && width > 0 && height > 0) {
-    const centerX = left + width / 2;
-    const centerY = top + height / 2;
-    const expanded = expandToRatio(width, height, docRatio);
-    left = centerX - expanded.width / 2;
-    top = centerY - expanded.height / 2;
-    width = expanded.width;
-    height = expanded.height;
+  if (options.ratioPresets && options.ratioPresets.length > 0 && width > 0 && height > 0) {
+    const closest = findClosestRatio(width, height, options.ratioPresets);
+    if (closest) {
+      const centerX = left + width / 2;
+      const centerY = top + height / 2;
+      const expanded = expandToRatio(width, height, closest.ratio);
+      left = centerX - expanded.width / 2;
+      top = centerY - expanded.height / 2;
+      width = expanded.width;
+      height = expanded.height;
+    }
   }
 
   // Clamp into the document: shift first, then shrink only if the region is

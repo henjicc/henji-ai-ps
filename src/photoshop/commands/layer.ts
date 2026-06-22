@@ -17,29 +17,27 @@ function getDocumentById(documentId?: number): PsDoc | null {
 
 type BatchPlayCommand = { _obj: string; [k: string]: unknown };
 
-/** Commands that turn the *current selection* into a reveal-selection layer
- *  mask (with optional feather). Shared by `applySelectionMask` (selection
- *  loaded from the active layer's own transparency) and the erase flow
- *  (selection loaded from a separate stencil layer via `doc.selection.load`). */
-function buildRevealMaskCommands(featherRadius?: number): BatchPlayCommand[] {
-  const commands: BatchPlayCommand[] = [];
+// Erase masks come from a freehand painted shape (not a placed image's own
+// rectangular bounds), so the mask source is expanded outward by a small
+// fraction of its own size before feathering — see `applyRevealMaskFromLayer`.
+const ERASE_MASK_EXPAND_RATIO = 0.08;
+const ERASE_MASK_EXPAND_MIN = 4;
+const ERASE_MASK_EXPAND_MAX = 50;
 
-  if (featherRadius && featherRadius > 0) {
-    commands.push({
-      _obj: "contract",
-      by: { _unit: "pixelsUnit", _value: featherRadius * 2 },
-      selectionModifyEffectAtCanvasBounds: false,
+/** "Make reveal-selection mask" + optional feather, assuming the desired
+ *  selection is already active. Shared tail for `applySelectionMask`
+ *  (selection contracted first, softening a clean rectangle) and the erase
+ *  reveal mask (selection expanded first instead, see below). */
+function buildMaskAndFeatherCommands(featherRadius?: number): BatchPlayCommand[] {
+  const commands: BatchPlayCommand[] = [
+    {
+      _obj: "make",
+      new: { _class: "channel" },
+      at: { _ref: "channel", _enum: "channel", _value: "mask" },
+      using: { _enum: "userMaskEnabled", _value: "revealSelection" },
       _isCommand: true,
-    });
-  }
-
-  commands.push({
-    _obj: "make",
-    new: { _class: "channel" },
-    at: { _ref: "channel", _enum: "channel", _value: "mask" },
-    using: { _enum: "userMaskEnabled", _value: "revealSelection" },
-    _isCommand: true,
-  });
+    },
+  ];
 
   if (featherRadius && featherRadius > 0) {
     commands.push({
@@ -64,15 +62,29 @@ async function applySelectionMask(featherRadius?: number): Promise<void> {
       to: { _ref: "channel", _enum: "channel", _value: "transparencyEnum" },
       _isCommand: true,
     },
-    ...buildRevealMaskCommands(featherRadius),
   ];
+
+  if (featherRadius && featherRadius > 0) {
+    commands.push({
+      _obj: "contract",
+      by: { _unit: "pixelsUnit", _value: featherRadius * 2 },
+      selectionModifyEffectAtCanvasBounds: false,
+      _isCommand: true,
+    });
+  }
+
+  commands.push(...buildMaskAndFeatherCommands(featherRadius));
 
   await action.batchPlay(commands, { synchronousExecution: true });
 }
 
 /** Reveal-selection mask sourced from a *different* layer's painted shape
  *  (the erase stencil), instead of the placed layer's own transparency.
- *  Deletes the source layer afterward — its only purpose is supplying this mask. */
+ *  Expands the selection outward a little before feathering — unlike
+ *  `applySelectionMask`'s contract — so the erase result fully covers what
+ *  the user painted instead of leaving a sliver of unprocessed pixels right
+ *  at the brush edge; the feather then softens the outer boundary. Deletes
+ *  the source layer afterward — its only purpose is supplying this mask. */
 async function applyRevealMaskFromLayer(
   doc: PsDoc,
   sourceLayerId: number,
@@ -85,8 +97,18 @@ async function applyRevealMaskFromLayer(
     );
     return;
   }
+
   await doc.selection.load(sourceLayer);
-  await action.batchPlay(buildRevealMaskCommands(featherRadius), {
+
+  const bounds = sourceLayer.bounds;
+  const strokeSize = Math.max(bounds.width, bounds.height);
+  const expandPixels = Math.min(
+    ERASE_MASK_EXPAND_MAX,
+    Math.max(ERASE_MASK_EXPAND_MIN, Math.round(strokeSize * ERASE_MASK_EXPAND_RATIO)),
+  );
+  await doc.selection.expand(expandPixels, false);
+
+  await action.batchPlay(buildMaskAndFeatherCommands(featherRadius), {
     synchronousExecution: true,
   });
   sourceLayer.delete();

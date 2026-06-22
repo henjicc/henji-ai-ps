@@ -38,12 +38,22 @@ describe("computeExpandedRegion", () => {
     );
   });
 
-  it("matches the document aspect ratio", () => {
+  it("keeps the margin-expanded box's natural ratio when no presets are given", () => {
     const bbox = { left: 900, top: 950, width: 100, height: 50 };
     const region = computeExpandedRegion(bbox, docSize);
+    // Margin is uniform on all sides, so the natural (wider-than-tall) shape
+    // of the bbox should be preserved, not forced to match anything else.
+    expect(region.width).toBeGreaterThan(region.height);
+  });
+
+  it("snaps to the closest ratio preset when presets are supplied", () => {
+    const bbox = { left: 900, top: 950, width: 300, height: 40 };
+    const region = computeExpandedRegion(bbox, docSize, {
+      ratioPresets: ["1:1", "16:9"],
+    });
     const regionRatio = region.width / region.height;
-    const docRatio = docSize.width / docSize.height;
-    expect(Math.abs(regionRatio - docRatio)).toBeLessThan(0.05);
+    // bbox (+margin) lands much closer to 16:9 than to 1:1 — should snap there.
+    expect(Math.abs(regionRatio - 16 / 9)).toBeLessThan(0.05);
   });
 
   it("clamps to document bounds near an edge instead of going negative", () => {

@@ -38,7 +38,7 @@ export async function placeResultForTask(
       url,
       task.selectionBounds,
       task.prompt,
-      0,
+      task.feather,
       task.documentId,
       "none",
       task.eraseStencilLayerId,

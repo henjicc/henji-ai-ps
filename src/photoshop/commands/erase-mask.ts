@@ -2,6 +2,7 @@ import { app, core, action, fs, formats } from "../host";
 import { arrayBufferToBase64 } from "../../shared/utils";
 import { clampToMaxPixels } from "../../shared/utils/size";
 import { computeExpandedRegion, type Rect } from "../../tools/erase/geometry";
+import { isAdjustRatioEnabled, getRatioPresets } from "../../infrastructure/storage";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -162,10 +163,11 @@ export async function captureEraseInputs(
     throw new Error("erase_no_paint");
   }
 
-  const region = computeExpandedRegion(bbox, {
-    width: doc.width,
-    height: doc.height,
-  });
+  const region = computeExpandedRegion(
+    bbox,
+    { width: doc.width, height: doc.height },
+    { ratioPresets: isAdjustRatioEnabled() ? getRatioPresets() : null },
+  );
 
   let stencilLayerId = -1;
   await core.executeAsModal(

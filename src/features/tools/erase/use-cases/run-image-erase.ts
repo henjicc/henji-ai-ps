@@ -15,6 +15,10 @@ import { useEraseStore } from "../../../../store/erase-store";
 import { autoPlaceIfActive } from "../../../task-center/place-result";
 import { t } from "../../../../i18n";
 
+// Matches the Edit tab's own default feather value; applied to the erase
+// result's reveal-mask (expand-then-feather, see applyRevealMaskFromLayer).
+const ERASE_DEFAULT_FEATHER = 25;
+
 /** Create the red paint layer and enter full-page drawing mode. */
 export async function enterEraseDrawing(modelId: string): Promise<void> {
   const ctx = getCurrentDocumentContext();
@@ -72,7 +76,7 @@ export async function confirmErase(): Promise<void> {
     tabType: "erase",
     modelId,
     prompt: model.name,
-    feather: 0,
+    feather: ERASE_DEFAULT_FEATHER,
     maskMode: "none",
   });
   if (!created) {
