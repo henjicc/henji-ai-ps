@@ -7,6 +7,8 @@ import { GeneratePanel } from "../features/generate/GeneratePanel";
 import { ToolsPanel } from "../features/tools/ToolsPanel";
 import { SettingsView } from "../features/settings/SettingsView";
 import { TaskCenter } from "../features/task-center/TaskCenter";
+import { EraseDrawingView } from "../features/tools/erase/EraseDrawingView";
+import { useEraseStore } from "../store/erase-store";
 
 type Tab = "edit" | "generate" | "tools";
 
@@ -18,6 +20,15 @@ type Tab = "edit" | "generate" | "tools";
 export const AiGenPanel = () => {
   const [tab, setTab] = useState<Tab>("edit");
   const [showSettings, setShowSettings] = useState(false);
+  const eraseDrawingActive = useEraseStore((s) => s.active);
+
+  if (eraseDrawingActive) {
+    return (
+      <div style={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}>
+        <EraseDrawingView />
+      </div>
+    );
+  }
 
   return (
     <div style={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}>

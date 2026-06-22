@@ -7,7 +7,8 @@ import type { MaskMode } from "../photoshop/commands/layer";
 
 export const TAB_EDIT = "edit";
 export const TAB_GENERATE = "generate";
-export type TabType = "edit" | "generate";
+export const TAB_ERASE = "erase";
+export type TabType = "edit" | "generate" | "erase";
 
 export const TASK_STATUS_RUNNING = "running";
 export const TASK_STATUS_COMPLETED = "completed";
@@ -40,6 +41,9 @@ export interface Task {
   currentSelectedUrl: string | null;
   hasPendingPlacement: boolean;
   isOpen: boolean;
+  /** Erase tasks only: hidden layer holding the painted shape, used to build
+   *  the backfill reveal-mask and deleted once consumed. */
+  eraseStencilLayerId: number | null;
 }
 
 interface Session {
@@ -58,6 +62,7 @@ interface CreateTaskInput {
   feather: number;
   maskMode: MaskMode;
   estimatedSeconds?: number;
+  eraseStencilLayerId?: number | null;
 }
 
 interface TaskStoreState {
@@ -75,6 +80,7 @@ interface TaskStoreState {
   cancelTask: (taskId: string) => void;
   clearTask: (taskId: string) => void;
   setProgress: (taskId: string, progress: number) => void;
+  setEraseStencilLayerId: (taskId: string, layerId: number) => void;
   updatePlacement: (
     taskId: string,
     patch: {
@@ -149,6 +155,7 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
       currentSelectedUrl: null,
       hasPendingPlacement: false,
       isOpen: true,
+      eraseStencilLayerId: input.eraseStencilLayerId ?? null,
     };
 
     session.runningTaskIds = [...(session.runningTaskIds ?? []), taskId];
@@ -269,6 +276,17 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
       tasks: {
         ...get().tasks,
         [taskId]: { ...task, progress: Math.max(0, Math.min(99.99, progress)) },
+      },
+    });
+  },
+
+  setEraseStencilLayerId: (taskId, layerId) => {
+    const task = get().tasks[taskId];
+    if (!task) return;
+    set({
+      tasks: {
+        ...get().tasks,
+        [taskId]: { ...task, eraseStencilLayerId: layerId },
       },
     });
   },

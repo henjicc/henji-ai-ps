@@ -174,3 +174,11 @@ export function getEditMaskMode(): string {
 export function setEditMaskMode(mode: string): void {
   local().setItem("edit_mask_mode", mode);
 }
+
+export function getEraseModelId(): string | null {
+  return local().getItem("erase_model_id") || null;
+}
+
+export function setEraseModelId(id: string): void {
+  local().setItem("erase_model_id", id);
+}

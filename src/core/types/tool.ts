@@ -50,6 +50,9 @@ export interface Tool {
   readonly name: string;
   readonly description: string;
   hideRunButton?: boolean;
+  /** When true, the Tools tab renders a dedicated component for this tool
+   *  (looked up by id) instead of the generic `parameters`-driven form. */
+  custom?: boolean;
   readonly parameters: ToolParamDef[];
   execute(params: ToolExecuteParams): Promise<ToolResult>;
 }

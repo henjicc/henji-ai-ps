@@ -137,6 +137,21 @@ export const translations: Record<LangCode, Record<string, string>> = {
     error_no_target: "请先添加保存目录",
     error_invalid_target: "目录无效",
 
+    // Image Erase Tool
+    tool_image_erase_name: "图像擦除",
+    tool_image_erase_desc: "涂抹要移除的区域，AI 自动擦除并填补。",
+    label_erase_model: "擦除模型",
+    label_erase_mask_layer: "图像擦除遮罩",
+    btn_start_draw_mask: "开始绘制遮罩",
+    title_erase_drawing: "正在绘制擦除遮罩",
+    erase_drawing_hint: "用画笔涂抹要移除的区域，完成后点击「确定」提交。",
+    btn_erase_cancel: "取消",
+    btn_erase_confirm: "确定",
+    btn_erase_confirming: "提交中...",
+    error_no_erase_model: "请先选择擦除模型",
+    error_no_erase_paint: "请先涂抹要移除的区域",
+    error_erase_failed: "擦除失败",
+
     btn_close: "关闭",
   },
 
@@ -276,6 +291,22 @@ export const translations: Record<LangCode, Record<string, string>> = {
     error_no_doc: "No active document",
     error_no_target: "Please add a save target first",
     error_invalid_target: "Invalid target folder",
+
+    // Image Erase Tool
+    tool_image_erase_name: "Image Erase",
+    tool_image_erase_desc: "Paint over the area to remove; AI erases and fills it in.",
+    label_erase_model: "Erase Model",
+    label_erase_mask_layer: "Erase Mask",
+    btn_start_draw_mask: "Start Drawing Mask",
+    title_erase_drawing: "Drawing Erase Mask",
+    erase_drawing_hint:
+      "Paint over the area you want removed, then click \"OK\" to submit.",
+    btn_erase_cancel: "Cancel",
+    btn_erase_confirm: "OK",
+    btn_erase_confirming: "Submitting...",
+    error_no_erase_model: "Please select an erase model first",
+    error_no_erase_paint: "Please paint the area to remove first",
+    error_erase_failed: "Erase failed",
 
     btn_close: "Close",
   },

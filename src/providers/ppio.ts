@@ -1,5 +1,5 @@
 import { truncateBase64ForLog } from "../shared/utils";
-import type { GenPayload } from "../core/types";
+import type { CancelCheck, GenPayload } from "../core/types";
 
 const ASYNC_TASK_ENDPOINT = "https://api.ppinfra.com/v3/async/task-result";
 const POLL_INTERVAL_INITIAL = 2000; // 前30秒每2秒
@@ -81,12 +81,17 @@ export class PpioApi {
   static async pollTaskResult(
     taskId: string,
     apiKey: string,
+    isCancelled?: CancelCheck,
   ): Promise<string[]> {
     console.log(`[PPIO] Polling task: ${taskId}`);
     const startTime = Date.now();
 
     let attempt = 0;
     while (true) {
+      if (isCancelled?.()) {
+        throw new Error("Generation cancelled");
+      }
+
       const elapsed = Date.now() - startTime;
       const interval =
         elapsed < INITIAL_POLL_DURATION
@@ -95,6 +100,10 @@ export class PpioApi {
 
       await this.sleep(interval);
       attempt++;
+
+      if (isCancelled?.()) {
+        throw new Error("Generation cancelled");
+      }
 
       const response = await fetch(
         `${ASYNC_TASK_ENDPOINT}?task_id=${encodeURIComponent(taskId)}`,
@@ -143,6 +152,7 @@ export class PpioApi {
     payload: GenPayload,
     apiKey: string,
     endpoint: string,
+    isCancelled?: CancelCheck,
   ): Promise<string[]> {
     if (!apiKey) {
       throw new Error("API Key is missing for PPIO provider");
@@ -184,7 +194,7 @@ export class PpioApi {
       throw new Error("No task_id in response");
     }
 
-    return await this.pollTaskResult(data.task_id, apiKey);
+    return await this.pollTaskResult(data.task_id, apiKey, isCancelled);
   }
 
   static sleep(ms: number): Promise<void> {

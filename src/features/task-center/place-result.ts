@@ -33,6 +33,24 @@ export async function placeResultForTask(
     : false;
   if (stillExists && url === task.currentSelectedUrl) return;
 
+  if (task.tabType === "erase") {
+    const newId = await placeImageToSelection(
+      url,
+      task.selectionBounds,
+      task.prompt,
+      0,
+      task.documentId,
+      "none",
+      task.eraseStencilLayerId,
+    );
+    updatePlacement(task.taskId, {
+      layerId: newId,
+      selectedUrl: url,
+      clearPendingPlacement: true,
+    });
+    return;
+  }
+
   const feather = task.maskMode === "selection" ? task.feather : 0;
 
   let newId: number | null;

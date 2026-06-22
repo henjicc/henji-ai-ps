@@ -10,8 +10,15 @@ import { SpTextfield } from "../../shared/components/SpTextfield";
 import { SpCheckbox } from "../../shared/components/SpCheckbox";
 import { SpSlider } from "../../shared/components/SpSlider";
 import type { SaveTarget, ToolParamDef } from "../../core/types/tool";
+import { ImageErasePanel } from "./erase/ImageErasePanel";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
+
+// Tools flagged `custom: true` render a dedicated component instead of the
+// generic parameters form below, keyed by tool id.
+const CUSTOM_TOOL_COMPONENTS: Record<string, React.ComponentType> = {
+  "image-erase": ImageErasePanel,
+};
 
 const normalizeOptions = (def: ToolParamDef) =>
   (def.options || []).map((o) =>
@@ -26,9 +33,10 @@ export const ToolsPanel = () => {
   const [running, setRunning] = useState(false);
 
   const tool = ToolManager.getTool(toolId);
+  const CustomComponent = tool?.custom ? CUSTOM_TOOL_COMPONENTS[tool.id] : undefined;
 
   useEffect(() => {
-    if (!tool) return;
+    if (!tool || tool.custom) return;
     const saved = getToolParams(tool.id);
     const initial: Record<string, unknown> = {};
     tool.parameters.forEach((p) => {
@@ -211,9 +219,13 @@ export const ToolsPanel = () => {
         />
       </div>
 
-      {tool?.parameters.map((def) => renderParam(def))}
+      {CustomComponent ? (
+        <CustomComponent />
+      ) : (
+        tool?.parameters.map((def) => renderParam(def))
+      )}
 
-      {!tool?.hideRunButton && (
+      {!CustomComponent && !tool?.hideRunButton && (
         <sp-button
           variant="cta"
           style={{ width: "100%" }}

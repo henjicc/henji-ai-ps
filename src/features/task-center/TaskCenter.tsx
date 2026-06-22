@@ -1,6 +1,8 @@
 import { X, ArrowLeftRight } from "lucide-react";
 import { app } from "../../photoshop/host";
 import { ModelManager } from "../../core/models/model-manager";
+import { getEraseModel } from "../../models/erase";
+import { deleteLayerIfExists } from "../../photoshop/commands/erase-mask";
 import { t } from "../../i18n";
 import { UXPIcon } from "../../shared/components/UXPIcon";
 import {
@@ -10,9 +12,17 @@ import {
   TASK_STATUS_RUNNING,
   TASK_STATUS_COMPLETED,
   TASK_STATUS_FAILED,
+  type Task,
   type TaskStatus,
 } from "../../store/task-store";
 import { placeResultForTask } from "./place-result";
+
+function resolveModelName(task: Task): string {
+  if (task.tabType === "erase") {
+    return getEraseModel(task.modelId)?.name || task.modelId;
+  }
+  return ModelManager.getModel(task.modelId)?.name || task.modelId;
+}
 
 const STATUS_KEY: Record<TaskStatus, string> = {
   running: "task_status_running",
@@ -76,8 +86,7 @@ export const TaskCenter = () => {
               color: "var(--uxp-host-text-color)",
             }}
           >
-            {t(STATUS_KEY[task.status])} ·{" "}
-            {ModelManager.getModel(task.modelId)?.name || task.modelId}
+            {t(STATUS_KEY[task.status])} · {resolveModelName(task)}
           </span>
 
           {/* doc · prompt — truncates */}
@@ -189,6 +198,11 @@ export const TaskCenter = () => {
             onClick={() => {
               if (task.status === TASK_STATUS_RUNNING) {
                 cancelTask(task.taskId);
+              }
+              if (task.tabType === "erase" && task.eraseStencilLayerId != null) {
+                deleteLayerIfExists(task.eraseStencilLayerId, task.documentId).catch(
+                  () => {},
+                );
               }
               clearTask(task.taskId);
             }}

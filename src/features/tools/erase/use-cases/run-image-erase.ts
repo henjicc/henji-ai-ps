@@ -1,0 +1,144 @@
+import { app } from "../../../../photoshop/host";
+import {
+  enterEraseMode,
+  captureEraseInputs,
+  deleteLayerIfExists,
+} from "../../../../photoshop/commands/erase-mask";
+import { getEraseModel } from "../../../../models/erase";
+import { getApiKey } from "../../../../infrastructure/storage";
+import {
+  useTaskStore,
+  getCurrentDocumentContext,
+  TASK_STATUS_CANCELLED,
+} from "../../../../store/task-store";
+import { useEraseStore } from "../../../../store/erase-store";
+import { autoPlaceIfActive } from "../../../task-center/place-result";
+import { t } from "../../../../i18n";
+
+/** Create the red paint layer and enter full-page drawing mode. */
+export async function enterEraseDrawing(modelId: string): Promise<void> {
+  const ctx = getCurrentDocumentContext();
+  if (!ctx) throw new Error(t("error_no_doc"));
+
+  const model = getEraseModel(modelId);
+  if (!model) throw new Error(t("error_no_erase_model"));
+
+  const apiKey = await getApiKey(model.providerId || model.provider);
+  if (!apiKey) throw new Error(t("error_no_api_key") + ` (${model.provider})`);
+
+  const redLayerId = await enterEraseMode(t("label_erase_mask_layer"));
+  useEraseStore.getState().startDrawing({
+    modelId,
+    documentId: ctx.documentId,
+    documentName: ctx.documentName,
+    redLayerId,
+  });
+}
+
+/** Discard the red paint layer and leave drawing mode without submitting. */
+export async function cancelErase(): Promise<void> {
+  const { redLayerId, documentId } = useEraseStore.getState();
+  useEraseStore.getState().setBusy(true);
+  try {
+    if (redLayerId != null) {
+      await deleteLayerIfExists(redLayerId, documentId ?? undefined);
+    }
+  } finally {
+    useEraseStore.getState().exitDrawing();
+  }
+}
+
+/**
+ * Confirm: export the painted region as image+mask, hand off to the task
+ * center (same async lifecycle as Edit-tab generation), and leave drawing
+ * mode. The caller (EraseDrawingView) is expected to surface thrown errors.
+ */
+export async function confirmErase(): Promise<void> {
+  const { modelId, documentId, documentName, redLayerId } =
+    useEraseStore.getState();
+  if (!modelId || documentId == null || redLayerId == null) return;
+
+  const model = getEraseModel(modelId);
+  if (!model) {
+    useEraseStore.getState().exitDrawing();
+    throw new Error(t("error_no_erase_model"));
+  }
+
+  useEraseStore.getState().setBusy(true);
+
+  const created = useTaskStore.getState().createTask({
+    documentId,
+    documentName,
+    tabType: "erase",
+    modelId,
+    prompt: model.name,
+    feather: 0,
+    maskMode: "none",
+  });
+  if (!created) {
+    useEraseStore.getState().exitDrawing();
+    return;
+  }
+
+  const discardStencil = () => {
+    const stencilId = useTaskStore.getState().tasks[created.taskId]?.eraseStencilLayerId;
+    if (stencilId != null) {
+      deleteLayerIfExists(stencilId, documentId).catch(() => {});
+    }
+  };
+
+  let cancelled = false;
+  try {
+    const { image, mask, region, stencilLayerId } = await captureEraseInputs(
+      redLayerId,
+      created.taskId,
+    );
+    useTaskStore.getState().setEraseStencilLayerId(created.taskId, stencilLayerId);
+
+    // Drawing mode's job is done once inputs are captured; submission +
+    // progress now live in the task center, same as Edit-tab generation.
+    useEraseStore.getState().exitDrawing();
+
+    const apiKey = await getApiKey(model.providerId || model.provider);
+    if (!apiKey) throw new Error(t("error_no_api_key") + ` (${model.provider})`);
+
+    const payload = model.createPayload({
+      image,
+      mask,
+      outputFormat: model.defaultOutputFormat,
+    });
+
+    const isCancelled = () =>
+      cancelled ||
+      useTaskStore.getState().tasks[created.taskId]?.status === TASK_STATUS_CANCELLED;
+
+    const resultUrls = await model.submit(payload, apiKey, isCancelled);
+    if (!resultUrls || resultUrls.length === 0) {
+      throw new Error(t("error_no_images"));
+    }
+
+    useTaskStore.getState().completeTask(created.taskId, resultUrls, {
+      left: region.left,
+      top: region.top,
+      right: region.left + region.width,
+      bottom: region.top + region.height,
+      width: region.width,
+      height: region.height,
+    });
+    await autoPlaceIfActive(created.taskId);
+  } catch (e) {
+    cancelled =
+      useTaskStore.getState().tasks[created.taskId]?.status === TASK_STATUS_CANCELLED;
+    useEraseStore.getState().exitDrawing();
+    discardStencil();
+    // capture may fail before the red layer is swapped for the stencil
+    // (e.g. nothing painted) — best-effort no-op if it's already gone.
+    deleteLayerIfExists(redLayerId, documentId).catch(() => {});
+    if (!cancelled) {
+      const rawMsg = e instanceof Error ? e.message : String(e);
+      const msg = rawMsg === "erase_no_paint" ? t("error_no_erase_paint") : rawMsg;
+      useTaskStore.getState().failTask(created.taskId, msg);
+      await app.showAlert(t("error_erase_failed") + `: ${msg}`);
+    }
+  }
+}

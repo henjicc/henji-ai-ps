@@ -5,6 +5,7 @@ import { photoshop, uxp } from "../globals";
 export const app = photoshop.app;
 export const core = photoshop.core;
 export const action = photoshop.action;
+export const constants = photoshop.constants;
 
 export const fs = uxp.storage.localFileSystem;
 export const formats = uxp.storage.formats;

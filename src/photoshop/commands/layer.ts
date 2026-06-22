@@ -15,15 +15,14 @@ function getDocumentById(documentId?: number): PsDoc | null {
   return app.documents.find((doc) => doc.id === documentId) || null;
 }
 
-async function applySelectionMask(featherRadius?: number): Promise<void> {
-  const commands: { _obj: string; [k: string]: unknown }[] = [
-    {
-      _obj: "set",
-      _target: [{ _ref: "channel", _property: "selection" }],
-      to: { _ref: "channel", _enum: "channel", _value: "transparencyEnum" },
-      _isCommand: true,
-    },
-  ];
+type BatchPlayCommand = { _obj: string; [k: string]: unknown };
+
+/** Commands that turn the *current selection* into a reveal-selection layer
+ *  mask (with optional feather). Shared by `applySelectionMask` (selection
+ *  loaded from the active layer's own transparency) and the erase flow
+ *  (selection loaded from a separate stencil layer via `doc.selection.load`). */
+function buildRevealMaskCommands(featherRadius?: number): BatchPlayCommand[] {
+  const commands: BatchPlayCommand[] = [];
 
   if (featherRadius && featherRadius > 0) {
     commands.push({
@@ -54,7 +53,43 @@ async function applySelectionMask(featherRadius?: number): Promise<void> {
     });
   }
 
+  return commands;
+}
+
+async function applySelectionMask(featherRadius?: number): Promise<void> {
+  const commands: BatchPlayCommand[] = [
+    {
+      _obj: "set",
+      _target: [{ _ref: "channel", _property: "selection" }],
+      to: { _ref: "channel", _enum: "channel", _value: "transparencyEnum" },
+      _isCommand: true,
+    },
+    ...buildRevealMaskCommands(featherRadius),
+  ];
+
   await action.batchPlay(commands, { synchronousExecution: true });
+}
+
+/** Reveal-selection mask sourced from a *different* layer's painted shape
+ *  (the erase stencil), instead of the placed layer's own transparency.
+ *  Deletes the source layer afterward — its only purpose is supplying this mask. */
+async function applyRevealMaskFromLayer(
+  doc: PsDoc,
+  sourceLayerId: number,
+  featherRadius?: number,
+): Promise<void> {
+  const sourceLayer = doc.layers.find((l) => l.id === sourceLayerId);
+  if (!sourceLayer) {
+    console.warn(
+      `[Layer] Reveal-source layer ${sourceLayerId} not found, skipping mask`,
+    );
+    return;
+  }
+  await doc.selection.load(sourceLayer);
+  await action.batchPlay(buildRevealMaskCommands(featherRadius), {
+    synchronousExecution: true,
+  });
+  sourceLayer.delete();
 }
 
 async function activateBrushWithWhiteForeground(): Promise<void> {
@@ -192,6 +227,9 @@ export async function placeImageToSelection(
   featherRadius?: number,
   targetDocumentId?: number,
   maskMode: MaskMode = "selection",
+  /** When set, overrides `maskMode`: reveal-mask sourced from this layer's
+   *  painted shape (the erase stencil) instead of the placed layer itself. */
+  revealFromLayerId?: number | null,
 ): Promise<number | null> {
   if (!imageUrl) {
     throw new Error("placeImageToSelection received undefined imageUrl");
@@ -299,7 +337,9 @@ export async function placeImageToSelection(
             await resizeLayerToRegion(newLayer, selectionBounds);
           }
 
-          if (maskMode === "selection") {
+          if (revealFromLayerId != null) {
+            await applyRevealMaskFromLayer(doc, revealFromLayerId, featherRadius);
+          } else if (maskMode === "selection") {
             await applySelectionMask(featherRadius);
           } else if (maskMode === "hidden") {
             await applyHiddenMask();

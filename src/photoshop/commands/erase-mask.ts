@@ -1,0 +1,287 @@
+import { app, core, action, fs, formats } from "../host";
+import { arrayBufferToBase64 } from "../../shared/utils";
+import { clampToMaxPixels } from "../../shared/utils/size";
+import { computeExpandedRegion, type Rect } from "../../tools/erase/geometry";
+
+/* eslint-disable @typescript-eslint/no-explicit-any */
+
+type PsDoc = NonNullable<typeof app.activeDocument>;
+type PsLayer = PsDoc["layers"][number];
+
+// Mirrors the PPIO-safe pixel cap already used for selection capture
+// (`getSelectionBase64`), applied once after cropping so the image and mask
+// exports always share identical dimensions.
+const MAX_ERASE_PIXELS = 36000000;
+
+function getDocumentById(documentId?: number): PsDoc | null {
+  if (!documentId) return app.activeDocument || null;
+  return app.documents.find((doc) => doc.id === documentId) || null;
+}
+
+/** Create the red, 50%-opacity paint layer the user draws the erase mask on. */
+export async function enterEraseMode(layerName: string): Promise<number> {
+  let layerId: number | null = null;
+
+  await core.executeAsModal(
+    async () => {
+      const doc = app.activeDocument;
+      if (!doc) throw new Error("No active document");
+
+      const layer = await doc.createPixelLayer({
+        name: layerName,
+        opacity: 50,
+      });
+      if (!layer) throw new Error("Failed to create erase mask layer");
+      layerId = layer.id;
+
+      await action.batchPlay(
+        [
+          {
+            _obj: "set",
+            _target: [{ _ref: "application", _property: "foregroundColor" }],
+            to: { _obj: "RGBColor", red: 255, grain: 0, blue: 0 },
+            _isCommand: true,
+          },
+          {
+            _obj: "select",
+            _target: [{ _ref: "paintbrushTool" }],
+            _isCommand: true,
+          },
+        ],
+        { synchronousExecution: true },
+      );
+    },
+    { commandName: "Enter Erase Mode" },
+  );
+
+  if (layerId === null) throw new Error("Failed to create erase mask layer");
+  return layerId;
+}
+
+/** Delete a layer if it still exists (best-effort; used to discard the red
+ *  paint layer on cancel, and the stencil layer on fail/cancel/discard). */
+export async function deleteLayerIfExists(
+  layerId: number,
+  targetDocumentId?: number,
+): Promise<void> {
+  await core.executeAsModal(
+    async () => {
+      const doc = getDocumentById(targetDocumentId);
+      if (!doc) return;
+      const layer = doc.layers.find((l) => l.id === layerId);
+      if (layer) layer.delete();
+    },
+    { commandName: "Discard Erase Layer" },
+  );
+}
+
+async function fillActiveLayer(color: "black" | "white"): Promise<void> {
+  await action.batchPlay(
+    [
+      {
+        _obj: "fill",
+        using: { _enum: "fillContents", _value: color },
+        opacity: { _unit: "percentUnit", _value: 100 },
+        mode: { _enum: "blendMode", _value: "normal" },
+        _isCommand: true,
+      },
+    ],
+    { synchronousExecution: true },
+  );
+}
+
+async function saveCompositeToFile(
+  file: any,
+  format: "jpg" | "png",
+): Promise<void> {
+  const fileToken = await fs.createSessionToken(file);
+  const asDescriptor =
+    format === "jpg"
+      ? {
+          _obj: "JPEGFormat",
+          extendedQuality: 10,
+          matte: { _enum: "matteColor", _value: "none" },
+        }
+      : { _obj: "PNGFormat" };
+
+  await action.batchPlay(
+    [
+      {
+        _obj: "save",
+        as: asDescriptor,
+        in: { _path: fileToken, _kind: "local" },
+        copy: true,
+        _options: { dialogOptions: "dontDisplay" },
+      },
+    ],
+    { synchronousExecution: true },
+  );
+}
+
+async function readFileAsBase64(file: any, mime: string): Promise<string> {
+  const rawData = await file.read({ format: formats.binary });
+  const data = rawData.binary_data || rawData;
+  return `data:${mime};base64,${arrayBufferToBase64(data)}`;
+}
+
+export interface CaptureEraseResult {
+  image: string;
+  mask: string;
+  region: Rect;
+  /** Hidden layer holding the painted shape; kept until backfill builds the
+   *  result's reveal-mask from it, then deleted. */
+  stencilLayerId: number;
+}
+
+/**
+ * Confirm step: snapshot the red layer's painted shape into a hidden stencil
+ * layer (kept around for the backfill mask, since the red layer must be
+ * deleted immediately), then export an outward-expanded crop of the canvas
+ * (`image`) and a same-sized black/white rendition of the painted shape
+ * (`mask`). All destructive steps (crop/resize/fills/flatten) happen inside a
+ * single suspended-history scope and are rolled back before returning, so
+ * only the stencil-layer swap + red-layer deletion remain in the document.
+ */
+export async function captureEraseInputs(
+  redLayerId: number,
+  eraseId: string,
+): Promise<CaptureEraseResult> {
+  const doc = app.activeDocument;
+  if (!doc) throw new Error("No active document");
+
+  const redLayer = doc.layers.find((l) => l.id === redLayerId);
+  if (!redLayer) throw new Error("Erase mask layer not found");
+
+  const bbox: Rect = {
+    left: redLayer.bounds.left,
+    top: redLayer.bounds.top,
+    width: redLayer.bounds.width,
+    height: redLayer.bounds.height,
+  };
+  if (bbox.width <= 0 || bbox.height <= 0) {
+    throw new Error("erase_no_paint");
+  }
+
+  const region = computeExpandedRegion(bbox, {
+    width: doc.width,
+    height: doc.height,
+  });
+
+  let stencilLayerId = -1;
+  await core.executeAsModal(
+    async () => {
+      const stencil = await redLayer.duplicate();
+      if (!stencil) throw new Error("Failed to snapshot erase mask");
+      stencil.name = `__erase_stencil_${eraseId}__`;
+      stencil.visible = false;
+      stencilLayerId = stencil.id;
+      redLayer.delete();
+    },
+    { commandName: "Confirm Erase Mask" },
+  );
+
+  const tempFolder = await fs.getTemporaryFolder();
+  const imageFile = await tempFolder.createFile(`erase_img_${Date.now()}.jpg`, {
+    overwrite: true,
+  });
+  const maskFile = await tempFolder.createFile(`erase_mask_${Date.now()}.png`, {
+    overwrite: true,
+  });
+
+  try {
+    await core.executeAsModal(
+      async (executionContext) => {
+        const hostControl = executionContext?.hostControl as any;
+        let suspensionID: any = null;
+        if (hostControl) {
+          suspensionID = await hostControl.suspendHistory({
+            documentID: doc.id,
+            name: "Capture Erase Inputs",
+          });
+        }
+
+        try {
+          await doc.crop({
+            left: region.left,
+            top: region.top,
+            right: region.left + region.width,
+            bottom: region.top + region.height,
+          } as any);
+
+          const clamped = clampToMaxPixels(doc.width, doc.height, MAX_ERASE_PIXELS);
+          if (clamped.width !== doc.width || clamped.height !== doc.height) {
+            await doc.resizeImage(clamped.width, clamped.height);
+          }
+
+          // Snapshot the real content layers *before* creating the mask
+          // helper layer, so hiding/restoring them never touches it.
+          const originalLayers: PsLayer[] = doc.layers.filter(
+            (l) => l.id !== stencilLayerId,
+          );
+          const stencilLayer = doc.layers.find((l) => l.id === stencilLayerId);
+          if (!stencilLayer) throw new Error("Stencil layer missing");
+
+          // ---- mask: black canvas, white where the user painted ----
+          await doc.selection.load(stencilLayer);
+          const maskLayer = await doc.createPixelLayer({ name: "erase_mask_bw" });
+          if (!maskLayer) throw new Error("Failed to create mask layer");
+          await doc.selection.selectAll();
+          await fillActiveLayer("black");
+          await doc.selection.load(stencilLayer);
+          await fillActiveLayer("white");
+          await doc.selection.deselect();
+
+          for (const l of originalLayers) l.visible = false;
+          maskLayer.visible = true;
+          await action.batchPlay(
+            [{ _obj: "mergeVisible", duplicate: true, _isCommand: true }],
+            { synchronousExecution: true },
+          );
+          const maskMerged = doc.activeLayers[0] || null;
+          await saveCompositeToFile(maskFile, "png");
+
+          // ---- image: original content, all erase-only layers hidden ----
+          for (const l of originalLayers) l.visible = true;
+          maskLayer.visible = false;
+          if (maskMerged) maskMerged.visible = false;
+          stencilLayer.visible = false;
+
+          await action.batchPlay(
+            [{ _obj: "mergeVisible", duplicate: true, _isCommand: true }],
+            { synchronousExecution: true },
+          );
+          await doc.flatten();
+          await saveCompositeToFile(imageFile, "jpg");
+
+          if (suspensionID !== null && hostControl) {
+            await hostControl.resumeHistory(suspensionID, false);
+          }
+        } catch (innerError) {
+          if (suspensionID !== null && hostControl) {
+            await hostControl.resumeHistory(suspensionID, false);
+          }
+          throw innerError;
+        }
+      },
+      { commandName: "Capture Erase Inputs" },
+    );
+
+    const [image, mask] = await Promise.all([
+      readFileAsBase64(imageFile, "image/jpeg"),
+      readFileAsBase64(maskFile, "image/png"),
+    ]);
+
+    return { image, mask, region, stencilLayerId };
+  } finally {
+    try {
+      await imageFile.delete();
+    } catch (e) {
+      console.warn("[Erase] Could not delete temp image file:", e);
+    }
+    try {
+      await maskFile.delete();
+    } catch (e) {
+      console.warn("[Erase] Could not delete temp mask file:", e);
+    }
+  }
+}
