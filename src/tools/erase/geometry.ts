@@ -31,8 +31,8 @@ export interface ExpandOptions {
   ratioPresets?: string[] | null;
 }
 
-const DEFAULT_MARGIN_RATIO = 0.5;
-const DEFAULT_MIN_MARGIN = 64;
+const DEFAULT_MARGIN_RATIO = 0.25;
+const DEFAULT_MIN_MARGIN = 32;
 
 function snap8(n: number): number {
   return Math.round(n / 8) * 8;
