@@ -11,6 +11,12 @@ import {
 } from "./use-cases/run-image-erase";
 
 const MAX_ADJUST = 500;
+// The underlying native slider widget has no proven support for a negative
+// `min` (every other slider in this app uses a 0-based range) — rather than
+// rely on that, the "大小" slider is driven 0..(2*MAX_ADJUST) internally and
+// remapped to/from the signed -MAX_ADJUST..MAX_ADJUST value at the boundary,
+// so 0 (its UI midpoint) reliably renders in the middle.
+const SIZE_SLIDER_MAX = MAX_ADJUST * 2;
 // PS round-trips a full document-modal call per slider tick; debounce so a
 // drag doesn't flood it with calls.
 const ADJUST_DEBOUNCE_MS = 100;
@@ -85,10 +91,10 @@ export const EraseSelectionAdjustView = () => {
           {t("label_selection_size")}: {formatSigned(size)}
         </sp-label>
         <SpSlider
-          min={-MAX_ADJUST}
-          max={MAX_ADJUST}
-          value={size}
-          onChange={(v) => update({ size: v })}
+          min={0}
+          max={SIZE_SLIDER_MAX}
+          value={size + MAX_ADJUST}
+          onChange={(v) => update({ size: v - MAX_ADJUST })}
         />
       </div>
 
