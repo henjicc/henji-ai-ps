@@ -4,7 +4,7 @@ import { getEraseModels } from "../../../models/erase";
 import { getEraseModelId, setEraseModelId } from "../../../infrastructure/storage";
 import { t } from "../../../i18n";
 import { SpPicker } from "../../../shared/components/SpPicker";
-import { enterEraseDrawing } from "./use-cases/run-image-erase";
+import { enterEraseDrawing, eraseFromExistingSelection } from "./use-cases/run-image-erase";
 
 function getSavedEraseModelId(models: { id: string }[]): string {
   const saved = getEraseModelId();
@@ -32,6 +32,16 @@ export const ImageErasePanel = () => {
     }
   };
 
+  const handleUseSelection = async () => {
+    if (!modelId) return;
+    try {
+      await eraseFromExistingSelection(modelId);
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      await app.showAlert(msg);
+    }
+  };
+
   return (
     <div>
       <div style={{ marginBottom: "12px" }}>
@@ -47,14 +57,24 @@ export const ImageErasePanel = () => {
         />
       </div>
 
-      <sp-button
-        variant="cta"
-        style={{ width: "100%" }}
-        disabled={starting || !modelId}
-        onClick={handleStart}
-      >
-        {t("btn_start_draw_mask")}
-      </sp-button>
+      <div style={{ display: "flex" }}>
+        <sp-button
+          variant="cta"
+          style={{ flex: 1, marginRight: "12px" }}
+          disabled={starting || !modelId}
+          onClick={handleStart}
+        >
+          {t("btn_start_draw_mask")}
+        </sp-button>
+        <sp-button
+          variant="secondary"
+          style={{ flex: 1 }}
+          disabled={!modelId}
+          onClick={handleUseSelection}
+        >
+          {t("btn_use_existing_selection")}
+        </sp-button>
+      </div>
     </div>
   );
 };

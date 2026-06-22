@@ -2,9 +2,11 @@ import { app } from "../../../../photoshop/host";
 import {
   enterEraseMode,
   captureEraseInputs,
+  captureEraseInputsFromSelection,
   deleteLayerIfExists,
   restorePreviousToolState,
 } from "../../../../photoshop/commands/erase-mask";
+import { getSelectionBounds } from "../../../../photoshop/queries/selection";
 import { getEraseModel } from "../../../../models/erase";
 import { getApiKey } from "../../../../infrastructure/storage";
 import {
@@ -150,6 +152,90 @@ export async function confirmErase(): Promise<void> {
     // capture may fail before the red layer is swapped for the stencil
     // (e.g. nothing painted) — best-effort no-op if it's already gone.
     deleteLayerIfExists(redLayerId, documentId).catch(() => {});
+    if (!cancelled) {
+      const rawMsg = e instanceof Error ? e.message : String(e);
+      const msg = rawMsg === "erase_no_paint" ? t("error_no_erase_paint") : rawMsg;
+      useTaskStore.getState().failTask(created.taskId, msg);
+      await app.showAlert(t("error_erase_failed") + `: ${msg}`);
+    }
+  }
+}
+
+/**
+ * "使用现有选区": skip drawing mode entirely and build the erase mask straight
+ * from the document's current selection. Shows an alert and does nothing if
+ * there's no active selection — the user can either draw a mask or make one
+ * themselves and click this again.
+ */
+export async function eraseFromExistingSelection(modelId: string): Promise<void> {
+  const ctx = getCurrentDocumentContext();
+  if (!ctx) throw new Error(t("error_no_doc"));
+
+  const bounds = await getSelectionBounds();
+  if (!bounds) {
+    await app.showAlert(t("error_no_selection_for_erase"));
+    return;
+  }
+
+  const model = getEraseModel(modelId);
+  if (!model) throw new Error(t("error_no_erase_model"));
+
+  const apiKey = await getApiKey(model.providerId || model.provider);
+  if (!apiKey) throw new Error(t("error_no_api_key") + ` (${model.provider})`);
+
+  const created = useTaskStore.getState().createTask({
+    documentId: ctx.documentId,
+    documentName: ctx.documentName,
+    tabType: "erase",
+    modelId,
+    prompt: model.name,
+    feather: ERASE_DEFAULT_FEATHER,
+    maskMode: "none",
+  });
+  if (!created) return;
+
+  const discardStencil = () => {
+    const stencilId = useTaskStore.getState().tasks[created.taskId]?.eraseStencilLayerId;
+    if (stencilId != null) {
+      deleteLayerIfExists(stencilId, ctx.documentId).catch(() => {});
+    }
+  };
+
+  let cancelled = false;
+  try {
+    const { image, mask, region, stencilLayerId } = await captureEraseInputsFromSelection(
+      created.taskId,
+    );
+    useTaskStore.getState().setEraseStencilLayerId(created.taskId, stencilLayerId);
+
+    const payload = model.createPayload({
+      image,
+      mask,
+      outputFormat: model.defaultOutputFormat,
+    });
+
+    const isCancelled = () =>
+      cancelled ||
+      useTaskStore.getState().tasks[created.taskId]?.status === TASK_STATUS_CANCELLED;
+
+    const resultUrls = await model.submit(payload, apiKey, isCancelled);
+    if (!resultUrls || resultUrls.length === 0) {
+      throw new Error(t("error_no_images"));
+    }
+
+    useTaskStore.getState().completeTask(created.taskId, resultUrls, {
+      left: region.left,
+      top: region.top,
+      right: region.left + region.width,
+      bottom: region.top + region.height,
+      width: region.width,
+      height: region.height,
+    });
+    await autoPlaceIfActive(created.taskId);
+  } catch (e) {
+    cancelled =
+      useTaskStore.getState().tasks[created.taskId]?.status === TASK_STATUS_CANCELLED;
+    discardStencil();
     if (!cancelled) {
       const rawMsg = e instanceof Error ? e.message : String(e);
       const msg = rawMsg === "erase_no_paint" ? t("error_no_erase_paint") : rawMsg;

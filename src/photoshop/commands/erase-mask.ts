@@ -179,29 +179,55 @@ export interface CaptureEraseResult {
 }
 
 /**
- * Confirm step: snapshot the red layer's painted shape into a hidden stencil
- * layer (kept around for the backfill mask, since the red layer must be
- * deleted immediately), then export an outward-expanded crop of the canvas
- * (`image`) and a same-sized black/white rendition of the painted shape
- * (`mask`). All destructive steps (crop/resize/fills/flatten) happen inside a
- * single suspended-history scope and are rolled back before returning, so
- * only the stencil-layer swap + red-layer deletion remain in the document.
+ * Create a hidden stencil layer whose alpha matches the document's current
+ * selection (used by the "使用现有选区" entry point, which skips drawing mode
+ * entirely). Throws "erase_no_selection" when there's no active selection.
  */
-export async function captureEraseInputs(
-  redLayerId: number,
-  eraseId: string,
-): Promise<CaptureEraseResult> {
+export async function createStencilFromSelection(eraseId: string): Promise<number> {
+  let layerId: number | null = null;
+
+  await core.executeAsModal(
+    async () => {
+      const doc = app.activeDocument;
+      if (!doc) throw new Error("No active document");
+      if (!doc.selection.bounds) throw new Error("erase_no_selection");
+
+      const layer = await doc.createPixelLayer({
+        name: `__erase_stencil_${eraseId}__`,
+      });
+      if (!layer) throw new Error("Failed to create stencil layer");
+      layerId = layer.id;
+
+      await fillActiveLayer("white");
+      layer.visible = false;
+    },
+    { commandName: "Create Erase Stencil From Selection" },
+  );
+
+  if (layerId === null) throw new Error("Failed to create stencil layer");
+  return layerId;
+}
+
+/**
+ * Shared tail for both erase entry points: given a stencil layer whose alpha
+ * is the desired mask shape, export an outward-expanded crop of the canvas
+ * (`image`) and a same-sized black/white rendition of that shape (`mask`).
+ * All destructive steps (crop/resize/fills/flatten) happen inside a single
+ * suspended-history scope and are rolled back before returning, so only the
+ * stencil layer itself remains in the document afterward.
+ */
+async function captureFromStencilLayer(stencilLayerId: number): Promise<CaptureEraseResult> {
   const doc = app.activeDocument;
   if (!doc) throw new Error("No active document");
 
-  const redLayer = doc.layers.find((l) => l.id === redLayerId);
-  if (!redLayer) throw new Error("Erase mask layer not found");
+  const stencilLayerRef = doc.layers.find((l) => l.id === stencilLayerId);
+  if (!stencilLayerRef) throw new Error("Stencil layer not found");
 
   const bbox: Rect = {
-    left: redLayer.bounds.left,
-    top: redLayer.bounds.top,
-    width: redLayer.bounds.width,
-    height: redLayer.bounds.height,
+    left: stencilLayerRef.bounds.left,
+    top: stencilLayerRef.bounds.top,
+    width: stencilLayerRef.bounds.width,
+    height: stencilLayerRef.bounds.height,
   };
   if (bbox.width <= 0 || bbox.height <= 0) {
     throw new Error("erase_no_paint");
@@ -211,19 +237,6 @@ export async function captureEraseInputs(
     bbox,
     { width: doc.width, height: doc.height },
     { ratioPresets: isAdjustRatioEnabled() ? getRatioPresets() : null },
-  );
-
-  let stencilLayerId = -1;
-  await core.executeAsModal(
-    async () => {
-      const stencil = await redLayer.duplicate();
-      if (!stencil) throw new Error("Failed to snapshot erase mask");
-      stencil.name = `__erase_stencil_${eraseId}__`;
-      stencil.visible = false;
-      stencilLayerId = stencil.id;
-      redLayer.delete();
-    },
-    { commandName: "Confirm Erase Mask" },
   );
 
   const tempFolder = await fs.getTemporaryFolder();
@@ -330,4 +343,50 @@ export async function captureEraseInputs(
       console.warn("[Erase] Could not delete temp mask file:", e);
     }
   }
+}
+
+/**
+ * Confirm step (drawing-mode path): snapshot the red layer's painted shape
+ * into a hidden stencil layer (kept around for the backfill mask, since the
+ * red layer must be deleted immediately), then delegate to
+ * `captureFromStencilLayer` for the actual image/mask export.
+ */
+export async function captureEraseInputs(
+  redLayerId: number,
+  eraseId: string,
+): Promise<CaptureEraseResult> {
+  const doc = app.activeDocument;
+  if (!doc) throw new Error("No active document");
+
+  const redLayer = doc.layers.find((l) => l.id === redLayerId);
+  if (!redLayer) throw new Error("Erase mask layer not found");
+  if (redLayer.bounds.width <= 0 || redLayer.bounds.height <= 0) {
+    throw new Error("erase_no_paint");
+  }
+
+  let stencilLayerId = -1;
+  await core.executeAsModal(
+    async () => {
+      const stencil = await redLayer.duplicate();
+      if (!stencil) throw new Error("Failed to snapshot erase mask");
+      stencil.name = `__erase_stencil_${eraseId}__`;
+      stencil.visible = false;
+      stencilLayerId = stencil.id;
+      redLayer.delete();
+    },
+    { commandName: "Confirm Erase Mask" },
+  );
+
+  return await captureFromStencilLayer(stencilLayerId);
+}
+
+/**
+ * Confirm step (existing-selection path): builds the stencil straight from
+ * the document's current selection — no red layer, no drawing mode at all.
+ */
+export async function captureEraseInputsFromSelection(
+  eraseId: string,
+): Promise<CaptureEraseResult> {
+  const stencilLayerId = await createStencilFromSelection(eraseId);
+  return await captureFromStencilLayer(stencilLayerId);
 }

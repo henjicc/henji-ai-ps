@@ -145,6 +145,7 @@ export const translations: Record<LangCode, Record<string, string>> = {
     label_erase_model: "擦除模型",
     label_erase_mask_layer: "图像擦除遮罩",
     btn_start_draw_mask: "开始绘制遮罩",
+    btn_use_existing_selection: "使用现有选区",
     title_erase_drawing: "正在绘制擦除遮罩",
     erase_drawing_hint: "用画笔涂抹要移除的区域，完成后点击「确定」提交。",
     btn_erase_cancel: "取消",
@@ -152,6 +153,8 @@ export const translations: Record<LangCode, Record<string, string>> = {
     btn_erase_confirming: "提交中...",
     error_no_erase_model: "请先选择擦除模型",
     error_no_erase_paint: "请先涂抹要移除的区域",
+    error_no_selection_for_erase:
+      "当前没有选区。你可以使用「开始绘制遮罩」，也可以自行创建一个选区后再点击此按钮。",
     error_erase_failed: "擦除失败",
 
     btn_close: "关闭",
@@ -302,6 +305,7 @@ export const translations: Record<LangCode, Record<string, string>> = {
     label_erase_model: "Erase Model",
     label_erase_mask_layer: "Erase Mask",
     btn_start_draw_mask: "Start Drawing Mask",
+    btn_use_existing_selection: "Use Existing Selection",
     title_erase_drawing: "Drawing Erase Mask",
     erase_drawing_hint:
       "Paint over the area you want removed, then click \"OK\" to submit.",
@@ -310,6 +314,8 @@ export const translations: Record<LangCode, Record<string, string>> = {
     btn_erase_confirming: "Submitting...",
     error_no_erase_model: "Please select an erase model first",
     error_no_erase_paint: "Please paint the area to remove first",
+    error_no_selection_for_erase:
+      "There's no active selection. You can use \"Start Drawing Mask\", or make a selection yourself and click this again.",
     error_erase_failed: "Erase failed",
 
     btn_close: "Close",
