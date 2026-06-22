@@ -61,21 +61,38 @@ export const AiGenPanel = () => {
           </sp-action-button>
         </div>
 
-        <div className="panel-scroll-area">
+        {/* position:relative + absolute children gives each tab panel a
+            definite bounded height, which is required for the inner
+            panel-scroll-area + pinned-button layout to work correctly. */}
+        <div style={{ flex: 1, minHeight: 0, overflow: "hidden", position: "relative" }}>
           <div
-            style={{ display: tab === "edit" ? "block" : "none", height: "100%" }}
+            style={{
+              position: "absolute",
+              top: 0, left: 0, right: 0, bottom: 0,
+              display: tab === "edit" ? "flex" : "none",
+              flexDirection: "column",
+            }}
           >
             <EditPanel />
           </div>
           <div
             style={{
-              display: tab === "generate" ? "block" : "none",
-              height: "100%",
+              position: "absolute",
+              top: 0, left: 0, right: 0, bottom: 0,
+              display: tab === "generate" ? "flex" : "none",
+              flexDirection: "column",
             }}
           >
             <GeneratePanel />
           </div>
-          <div style={{ display: tab === "tools" ? "block" : "none" }}>
+          <div
+            style={{
+              position: "absolute",
+              top: 0, left: 0, right: 0, bottom: 0,
+              display: tab === "tools" ? "block" : "none",
+              overflowY: "auto",
+            }}
+          >
             <ToolsPanel />
           </div>
         </div>

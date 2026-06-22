@@ -36,7 +36,7 @@ const manifest: UXP_Manifest = {
       label: {
         default: "痕迹AI",
       },
-      minimumSize: { width: 280, height: 400 },
+      minimumSize: { width: 280, height: 500 },
       maximumSize: { width: 500, height: 1200 },
       preferredDockedSize: { width: 320, height: 600 },
       preferredFloatingSize: { width: 320, height: 600 },
