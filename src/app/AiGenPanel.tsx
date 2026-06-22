@@ -8,6 +8,7 @@ import { ToolsPanel } from "../features/tools/ToolsPanel";
 import { SettingsView } from "../features/settings/SettingsView";
 import { TaskCenter } from "../features/task-center/TaskCenter";
 import { EraseDrawingView } from "../features/tools/erase/EraseDrawingView";
+import { EraseSelectionAdjustView } from "../features/tools/erase/EraseSelectionAdjustView";
 import { useEraseStore } from "../store/erase-store";
 
 type Tab = "edit" | "generate" | "tools";
@@ -23,12 +24,14 @@ export const AiGenPanel = () => {
   const [tab, setTab] = useState<Tab>("edit");
   const [showSettings, setShowSettings] = useState(false);
   const eraseDrawingActive = useEraseStore((s) => s.active);
+  const eraseAdjustingSelection = useEraseStore((s) => s.adjustingSelection);
 
   return (
     <div style={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}>
       <div
         style={{
-          display: showSettings || eraseDrawingActive ? "none" : "flex",
+          display:
+            showSettings || eraseDrawingActive || eraseAdjustingSelection ? "none" : "flex",
           flexDirection: "column",
           flex: 1,
           overflow: "hidden",
@@ -114,6 +117,12 @@ export const AiGenPanel = () => {
       {eraseDrawingActive && (
         <div style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}>
           <EraseDrawingView />
+        </div>
+      )}
+
+      {eraseAdjustingSelection && (
+        <div style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}>
+          <EraseSelectionAdjustView />
         </div>
       )}
     </div>

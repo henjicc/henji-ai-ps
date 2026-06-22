@@ -4,7 +4,7 @@ import { getEraseModels } from "../../../models/erase";
 import { getEraseModelId, setEraseModelId } from "../../../infrastructure/storage";
 import { t } from "../../../i18n";
 import { SpPicker } from "../../../shared/components/SpPicker";
-import { enterEraseDrawing, eraseFromExistingSelection } from "./use-cases/run-image-erase";
+import { enterEraseDrawing, startSelectionAdjustment } from "./use-cases/run-image-erase";
 
 function getSavedEraseModelId(models: { id: string }[]): string {
   const saved = getEraseModelId();
@@ -18,6 +18,7 @@ export const ImageErasePanel = () => {
   const models = getEraseModels();
   const [modelId, setModelId] = useState<string>(() => getSavedEraseModelId(models));
   const [starting, setStarting] = useState(false);
+  const [openingSelection, setOpeningSelection] = useState(false);
 
   const handleStart = async () => {
     if (!modelId || starting) return;
@@ -33,12 +34,15 @@ export const ImageErasePanel = () => {
   };
 
   const handleUseSelection = async () => {
-    if (!modelId) return;
+    if (!modelId || openingSelection) return;
+    setOpeningSelection(true);
     try {
-      await eraseFromExistingSelection(modelId);
+      await startSelectionAdjustment(modelId);
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       await app.showAlert(msg);
+    } finally {
+      setOpeningSelection(false);
     }
   };
 
@@ -67,9 +71,9 @@ export const ImageErasePanel = () => {
           {t("btn_start_draw_mask")}
         </sp-button>
         <sp-button
-          variant="secondary"
+          variant="cta"
           style={{ flex: 1 }}
-          disabled={!modelId}
+          disabled={openingSelection || !modelId}
           onClick={handleUseSelection}
         >
           {t("btn_use_existing_selection")}

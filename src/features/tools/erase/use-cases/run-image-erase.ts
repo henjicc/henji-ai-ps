@@ -3,6 +3,8 @@ import {
   enterEraseMode,
   captureEraseInputs,
   captureEraseInputsFromSelection,
+  createStencilFromSelection,
+  applySelectionAdjustment,
   deleteLayerIfExists,
   restorePreviousToolState,
 } from "../../../../photoshop/commands/erase-mask";
@@ -57,7 +59,7 @@ export async function cancelErase(): Promise<void> {
     }
     await restorePreviousToolState(prevForegroundColor, prevToolId);
   } finally {
-    useEraseStore.getState().exitDrawing();
+    useEraseStore.getState().exit();
   }
 }
 
@@ -73,7 +75,7 @@ export async function confirmErase(): Promise<void> {
 
   const exitAndRestore = async () => {
     await restorePreviousToolState(prevForegroundColor, prevToolId);
-    useEraseStore.getState().exitDrawing();
+    useEraseStore.getState().exit();
   };
 
   const model = getEraseModel(modelId);
@@ -243,4 +245,71 @@ export async function eraseFromExistingSelection(modelId: string): Promise<void>
       await app.showAlert(t("error_erase_failed") + `: ${msg}`);
     }
   }
+}
+
+/**
+ * "使用现有选区" entry point: snapshot the current selection into a base
+ * layer and enter the full-page selection-adjustment view (expand/contract/
+ * smooth previews), instead of submitting immediately. Shows an alert and
+ * does nothing if there's no active selection.
+ */
+export async function startSelectionAdjustment(modelId: string): Promise<void> {
+  const ctx = getCurrentDocumentContext();
+  if (!ctx) throw new Error(t("error_no_doc"));
+
+  const bounds = await getSelectionBounds();
+  if (!bounds) {
+    await app.showAlert(t("error_no_selection_for_erase"));
+    return;
+  }
+
+  const model = getEraseModel(modelId);
+  if (!model) throw new Error(t("error_no_erase_model"));
+
+  const apiKey = await getApiKey(model.providerId || model.provider);
+  if (!apiKey) throw new Error(t("error_no_api_key") + ` (${model.provider})`);
+
+  const baseStencilLayerId = await createStencilFromSelection(`erase_base_${Date.now()}`);
+  useEraseStore.getState().startAdjustingSelection({
+    modelId,
+    documentId: ctx.documentId,
+    documentName: ctx.documentName,
+    baseStencilLayerId,
+  });
+}
+
+/** Restore the original (pre-adjustment) selection, discard the base snapshot, and exit. */
+export async function cancelSelectionAdjustment(): Promise<void> {
+  const { baseStencilLayerId, documentId } = useEraseStore.getState();
+  useEraseStore.getState().setBusy(true);
+  try {
+    if (baseStencilLayerId != null) {
+      // net=0/smooth=0 just reloads the base snapshot, i.e. the original selection.
+      await applySelectionAdjustment(baseStencilLayerId, 0, 0, 0);
+      await deleteLayerIfExists(baseStencilLayerId, documentId ?? undefined);
+    }
+  } finally {
+    useEraseStore.getState().exit();
+  }
+}
+
+/**
+ * Discard the base snapshot, leave the adjustment view, and run the erase
+ * pipeline on whatever the live selection currently is (i.e. the user's
+ * expand/contract/smooth adjustments already baked in).
+ */
+export async function confirmSelectionAdjustment(): Promise<void> {
+  const { modelId, baseStencilLayerId, documentId } = useEraseStore.getState();
+  if (!modelId) {
+    useEraseStore.getState().exit();
+    return;
+  }
+
+  useEraseStore.getState().setBusy(true);
+  if (baseStencilLayerId != null) {
+    await deleteLayerIfExists(baseStencilLayerId, documentId ?? undefined);
+  }
+  useEraseStore.getState().exit();
+
+  await eraseFromExistingSelection(modelId);
 }

@@ -209,6 +209,45 @@ export async function createStencilFromSelection(eraseId: string): Promise<numbe
 }
 
 /**
+ * Recompute the live selection from an immutable base snapshot (from
+ * `createStencilFromSelection`) using a fixed pipeline: net expand/contract
+ * — so dragging both sliders never fights, only their *difference* matters —
+ * then smooth. Always reloads from the base rather than the current live
+ * selection, so the order the user touches the sliders never matters and
+ * dragging one back to 0 cleanly drops that step instead of compounding
+ * drift from repeated expand/contract/smooth passes.
+ */
+export async function applySelectionAdjustment(
+  baseLayerId: number,
+  expand: number,
+  contract: number,
+  smooth: number,
+): Promise<void> {
+  await core.executeAsModal(
+    async () => {
+      const doc = app.activeDocument;
+      if (!doc) throw new Error("No active document");
+      const baseLayer = doc.layers.find((l) => l.id === baseLayerId);
+      if (!baseLayer) throw new Error("Base selection layer not found");
+
+      await doc.selection.load(baseLayer);
+
+      const net = Math.round(expand) - Math.round(contract);
+      if (net > 0) {
+        await doc.selection.expand(net, false);
+      } else if (net < 0) {
+        await doc.selection.contract(-net, false);
+      }
+
+      if (smooth > 0) {
+        await doc.selection.smooth(Math.round(smooth), false);
+      }
+    },
+    { commandName: "Adjust Erase Selection" },
+  );
+}
+
+/**
  * Shared tail for both erase entry points: given a stencil layer whose alpha
  * is the desired mask shape, export an outward-expanded crop of the canvas
  * (`image`) and a same-sized black/white rendition of that shape (`mask`).
