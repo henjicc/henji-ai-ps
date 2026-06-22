@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import type { PsSolidColor } from "../photoshop/commands/erase-mask";
 
 /**
  * Drives the image-erase drawing mode: while `active`, `AiGenPanel` swaps its
@@ -11,6 +12,10 @@ interface EraseStoreState {
   documentId: number | null;
   documentName: string;
   redLayerId: number | null;
+  /** Tool/color the user had active before drawing mode took over; restored
+   *  on confirm or cancel (see `restorePreviousToolState`). */
+  prevForegroundColor: PsSolidColor | null;
+  prevToolId: string | null;
   /** True while confirm/cancel is in flight (export, layer cleanup). */
   busy: boolean;
   startDrawing: (input: {
@@ -18,6 +23,8 @@ interface EraseStoreState {
     documentId: number;
     documentName: string;
     redLayerId: number;
+    prevForegroundColor: PsSolidColor | null;
+    prevToolId: string | null;
   }) => void;
   setBusy: (busy: boolean) => void;
   exitDrawing: () => void;
@@ -29,10 +36,28 @@ export const useEraseStore = create<EraseStoreState>((set) => ({
   documentId: null,
   documentName: "",
   redLayerId: null,
+  prevForegroundColor: null,
+  prevToolId: null,
   busy: false,
 
-  startDrawing: ({ modelId, documentId, documentName, redLayerId }) =>
-    set({ active: true, modelId, documentId, documentName, redLayerId, busy: false }),
+  startDrawing: ({
+    modelId,
+    documentId,
+    documentName,
+    redLayerId,
+    prevForegroundColor,
+    prevToolId,
+  }) =>
+    set({
+      active: true,
+      modelId,
+      documentId,
+      documentName,
+      redLayerId,
+      prevForegroundColor,
+      prevToolId,
+      busy: false,
+    }),
 
   setBusy: (busy) => set({ busy }),
 
@@ -43,6 +68,8 @@ export const useEraseStore = create<EraseStoreState>((set) => ({
       documentId: null,
       documentName: "",
       redLayerId: null,
+      prevForegroundColor: null,
+      prevToolId: null,
       busy: false,
     }),
 }));

@@ -19,14 +19,33 @@ function getDocumentById(documentId?: number): PsDoc | null {
   return app.documents.find((doc) => doc.id === documentId) || null;
 }
 
-/** Create the red, 50%-opacity paint layer the user draws the erase mask on. */
-export async function enterEraseMode(layerName: string): Promise<number> {
+export type PsSolidColor = InstanceType<typeof app.SolidColor>;
+
+export interface EraseModeEntry {
+  layerId: number;
+  /** Snapshot of whatever the user had active, restored by `restorePreviousToolState`. */
+  prevForegroundColor: PsSolidColor | null;
+  prevToolId: string | null;
+}
+
+/**
+ * Create the red, 50%-opacity paint layer the user draws the erase mask on,
+ * switching to the paintbrush + red foreground regardless of what the user
+ * had selected — and snapshotting that prior tool/color so it can be
+ * restored on confirm or cancel (see `restorePreviousToolState`).
+ */
+export async function enterEraseMode(layerName: string): Promise<EraseModeEntry> {
   let layerId: number | null = null;
+  let prevForegroundColor: PsSolidColor | null = null;
+  let prevToolId: string | null = null;
 
   await core.executeAsModal(
     async () => {
       const doc = app.activeDocument;
       if (!doc) throw new Error("No active document");
+
+      prevForegroundColor = app.foregroundColor;
+      prevToolId = app.currentTool?.id || null;
 
       const layer = await doc.createPixelLayer({
         name: layerName,
@@ -35,14 +54,14 @@ export async function enterEraseMode(layerName: string): Promise<number> {
       if (!layer) throw new Error("Failed to create erase mask layer");
       layerId = layer.id;
 
+      const red = new app.SolidColor();
+      red.rgb.red = 255;
+      red.rgb.green = 0;
+      red.rgb.blue = 0;
+      app.foregroundColor = red;
+
       await action.batchPlay(
         [
-          {
-            _obj: "set",
-            _target: [{ _ref: "application", _property: "foregroundColor" }],
-            to: { _obj: "RGBColor", red: 255, grain: 0, blue: 0 },
-            _isCommand: true,
-          },
           {
             _obj: "select",
             _target: [{ _ref: "paintbrushTool" }],
@@ -56,7 +75,32 @@ export async function enterEraseMode(layerName: string): Promise<number> {
   );
 
   if (layerId === null) throw new Error("Failed to create erase mask layer");
-  return layerId;
+  return { layerId, prevForegroundColor, prevToolId };
+}
+
+/** Restore the foreground color + tool captured by `enterEraseMode`, on confirm or cancel. */
+export async function restorePreviousToolState(
+  prevForegroundColor: PsSolidColor | null,
+  prevToolId: string | null,
+): Promise<void> {
+  await core.executeAsModal(
+    async () => {
+      if (prevForegroundColor) {
+        app.foregroundColor = prevForegroundColor;
+      }
+      if (prevToolId) {
+        try {
+          await action.batchPlay(
+            [{ _obj: "select", _target: [{ _ref: prevToolId }], _isCommand: true }],
+            { synchronousExecution: true },
+          );
+        } catch (e) {
+          console.warn(`[Erase] Failed to restore previous tool '${prevToolId}'`, e);
+        }
+      }
+    },
+    { commandName: "Restore Previous Tool" },
+  );
 }
 
 /** Delete a layer if it still exists (best-effort; used to discard the red

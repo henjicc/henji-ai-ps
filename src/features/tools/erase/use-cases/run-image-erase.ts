@@ -3,6 +3,7 @@ import {
   enterEraseMode,
   captureEraseInputs,
   deleteLayerIfExists,
+  restorePreviousToolState,
 } from "../../../../photoshop/commands/erase-mask";
 import { getEraseModel } from "../../../../models/erase";
 import { getApiKey } from "../../../../infrastructure/storage";
@@ -30,23 +31,29 @@ export async function enterEraseDrawing(modelId: string): Promise<void> {
   const apiKey = await getApiKey(model.providerId || model.provider);
   if (!apiKey) throw new Error(t("error_no_api_key") + ` (${model.provider})`);
 
-  const redLayerId = await enterEraseMode(t("label_erase_mask_layer"));
+  const { layerId, prevForegroundColor, prevToolId } = await enterEraseMode(
+    t("label_erase_mask_layer"),
+  );
   useEraseStore.getState().startDrawing({
     modelId,
     documentId: ctx.documentId,
     documentName: ctx.documentName,
-    redLayerId,
+    redLayerId: layerId,
+    prevForegroundColor,
+    prevToolId,
   });
 }
 
-/** Discard the red paint layer and leave drawing mode without submitting. */
+/** Discard the red paint layer, restore the user's prior tool/color, and leave drawing mode. */
 export async function cancelErase(): Promise<void> {
-  const { redLayerId, documentId } = useEraseStore.getState();
+  const { redLayerId, documentId, prevForegroundColor, prevToolId } =
+    useEraseStore.getState();
   useEraseStore.getState().setBusy(true);
   try {
     if (redLayerId != null) {
       await deleteLayerIfExists(redLayerId, documentId ?? undefined);
     }
+    await restorePreviousToolState(prevForegroundColor, prevToolId);
   } finally {
     useEraseStore.getState().exitDrawing();
   }
@@ -58,13 +65,18 @@ export async function cancelErase(): Promise<void> {
  * mode. The caller (EraseDrawingView) is expected to surface thrown errors.
  */
 export async function confirmErase(): Promise<void> {
-  const { modelId, documentId, documentName, redLayerId } =
+  const { modelId, documentId, documentName, redLayerId, prevForegroundColor, prevToolId } =
     useEraseStore.getState();
   if (!modelId || documentId == null || redLayerId == null) return;
 
+  const exitAndRestore = async () => {
+    await restorePreviousToolState(prevForegroundColor, prevToolId);
+    useEraseStore.getState().exitDrawing();
+  };
+
   const model = getEraseModel(modelId);
   if (!model) {
-    useEraseStore.getState().exitDrawing();
+    await exitAndRestore();
     throw new Error(t("error_no_erase_model"));
   }
 
@@ -80,7 +92,7 @@ export async function confirmErase(): Promise<void> {
     maskMode: "none",
   });
   if (!created) {
-    useEraseStore.getState().exitDrawing();
+    await exitAndRestore();
     return;
   }
 
@@ -101,7 +113,7 @@ export async function confirmErase(): Promise<void> {
 
     // Drawing mode's job is done once inputs are captured; submission +
     // progress now live in the task center, same as Edit-tab generation.
-    useEraseStore.getState().exitDrawing();
+    await exitAndRestore();
 
     const apiKey = await getApiKey(model.providerId || model.provider);
     if (!apiKey) throw new Error(t("error_no_api_key") + ` (${model.provider})`);
@@ -133,7 +145,7 @@ export async function confirmErase(): Promise<void> {
   } catch (e) {
     cancelled =
       useTaskStore.getState().tasks[created.taskId]?.status === TASK_STATUS_CANCELLED;
-    useEraseStore.getState().exitDrawing();
+    await exitAndRestore();
     discardStencil();
     // capture may fail before the red layer is swapped for the stencil
     // (e.g. nothing painted) — best-effort no-op if it's already gone.
