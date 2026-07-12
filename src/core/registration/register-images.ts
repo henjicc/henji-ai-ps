@@ -1,10 +1,10 @@
 import {
-  REGISTRATION_FEATURE_MAX_EDGE,
   type RegistrationFrame,
   type RegistrationOptions,
   type RegistrationResult,
   type SimilarityTransform,
 } from "./types";
+import { REGISTRATION_QUALITY_PROFILES } from "./quality-profiles";
 import { refineTransformCandidates } from "./refine-similarity";
 import { fitPhotometricModel } from "./photometric";
 import { normalizedLuminance } from "./normalized-luminance";
@@ -44,18 +44,21 @@ const DESCRIPTOR_BITS = DESCRIPTOR_WORDS * 32;
 const PATCH_RADIUS = 11;
 
 export const DEFAULT_REGISTRATION_OPTIONS: RegistrationOptions = {
-  maxKeypoints: 540,
+  maxKeypoints: REGISTRATION_QUALITY_PROFILES.precise.maxKeypoints,
   gridColumns: 8,
   gridRows: 8,
   ratioThreshold: 0.88,
-  ransacIterations: 900,
+  ransacIterations: REGISTRATION_QUALITY_PROFILES.precise.ransacIterations,
   inlierThreshold: 3.5,
   minInliers: 14,
   minCoverage: 0.1,
   maxScaleChange: 0.4,
   maxAnisotropy: 0.08,
-  enableAnisotropicRefinement: true,
+  enableAnisotropicRefinement:
+    REGISTRATION_QUALITY_PROFILES.precise.enableAnisotropicRefinement,
   forceApplyResult: false,
+  featureMaxEdge: REGISTRATION_QUALITY_PROFILES.precise.featureMaxEdge,
+  refinementSchedule: REGISTRATION_QUALITY_PROFILES.precise.refinementSchedule,
   maxRotationDegrees: 25,
   minLocalAnchorInliers: 6,
 };
@@ -886,7 +889,7 @@ export function registerImages(
   }
   const featureScale = Math.min(
     1,
-    REGISTRATION_FEATURE_MAX_EDGE /
+    options.featureMaxEdge /
       Math.max(refinementReference.width, refinementReference.height),
   );
   const reference = resizeGray(refinementReference, featureScale);
@@ -962,6 +965,7 @@ export function registerImages(
     estimateRefinementTransform,
     useFeatureAnisotropicSeed ? anisotropicRefinementSeed : null,
     options.enableAnisotropicRefinement,
+    options.refinementSchedule,
   );
   let similarityTransform = refinements.similarity.transform;
   let similarityFeatureTransform = scaleTransformCoordinates(

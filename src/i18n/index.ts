@@ -77,6 +77,15 @@ export const translations: Record<LangCode, Record<string, string>> = {
     checkbox_adjust_ratio: "调整选区比例",
     info_ratio_lock: "关闭后可自由输入任意尺寸",
     label_alignment_behavior: "自动对齐",
+    option_alignment_fast: "快速",
+    option_alignment_precise: "精准（推荐）",
+    option_alignment_extreme: "极致",
+    info_alignment_fast:
+      "640px 采样与轻量精修，速度最快。仅影响之后创建的编辑任务。",
+    info_alignment_precise:
+      "1024px 多分辨率精修，在速度和精度之间取得平衡。仅影响之后创建的编辑任务。",
+    info_alignment_extreme:
+      "1536px 高精度采样与更细亚像素终精修，可能需要数秒。仅影响之后创建的编辑任务。",
     checkbox_force_registration: "强制应用低置信度对齐结果（实验）",
     info_force_registration:
       "仅影响之后创建的编辑任务。开启后，质量门槛未通过但算法已估计出有效变换时仍会应用；完全无法匹配时不会强制。",
@@ -300,6 +309,15 @@ export const translations: Record<LangCode, Record<string, string>> = {
     checkbox_adjust_ratio: "Adjust Selection Ratio",
     info_ratio_lock: "Disable for custom dimensions",
     label_alignment_behavior: "Automatic Alignment",
+    option_alignment_fast: "Fast",
+    option_alignment_precise: "Precise (Recommended)",
+    option_alignment_extreme: "Extreme",
+    info_alignment_fast:
+      "640px sampling with lightweight refinement for maximum speed. Affects newly created edit tasks only.",
+    info_alignment_precise:
+      "1024px multi-resolution refinement balancing speed and accuracy. Affects newly created edit tasks only.",
+    info_alignment_extreme:
+      "1536px sampling with finer subpixel finishing; may take several seconds. Affects newly created edit tasks only.",
     checkbox_force_registration:
       "Force low-confidence alignment results (experimental)",
     info_force_registration:

@@ -19,7 +19,11 @@ import {
 import { getApiKey } from "../../infrastructure/storage";
 import { t } from "../../i18n";
 import { captureActiveRegistrationReference } from "../../photoshop/queries/registration";
-import type { RegistrationFrame } from "../registration";
+import {
+  resolveRegistrationQuality,
+  type RegistrationFrame,
+  type RegistrationQuality,
+} from "../registration";
 
 /** Capability-driven control values collected from the panel UI. */
 export interface GenControls {
@@ -49,6 +53,7 @@ export interface RunGenerationInput {
   isEditMode: boolean;
   /** Whether to coerce the selection to the nearest ratio before capture. */
   snapRatio: boolean;
+  registrationQuality?: RegistrationQuality;
 }
 
 export interface GenerationResult {
@@ -176,15 +181,24 @@ export async function runGeneration(
   let selectionImage: string | null = null;
   let registrationReference: RegistrationFrame | null = null;
   if (isEditMode) {
+    const registrationProfile = resolveRegistrationQuality(
+      input.registrationQuality,
+    );
     try {
-      const capture = await getSelectionCapture(model.maxInputImageDimension);
+      const capture = await getSelectionCapture(
+        model.maxInputImageDimension,
+        registrationProfile.frameMaxEdge,
+      );
       selectionImage = capture.base64;
       registrationReference = capture.registrationReference;
     } catch (selErr) {
       console.warn("Selection capture warning:", selErr);
     }
     if (!registrationReference) {
-      registrationReference = await captureActiveRegistrationReference(bounds);
+      registrationReference = await captureActiveRegistrationReference(
+        bounds,
+        registrationProfile.frameMaxEdge,
+      );
     }
   }
 

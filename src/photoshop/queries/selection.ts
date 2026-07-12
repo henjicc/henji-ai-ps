@@ -19,14 +19,13 @@ export interface SelectionCapture {
   registrationReference: RegistrationFrame | null;
 }
 
-async function captureCroppedRegistrationFrame(): Promise<RegistrationFrame | null> {
+async function captureCroppedRegistrationFrame(
+  maxEdge = REGISTRATION_FRAME_MAX_EDGE,
+): Promise<RegistrationFrame | null> {
   if (typeof imaging?.getPixels !== "function") return null;
   const doc = app.activeDocument;
   if (!doc) return null;
-  const scale = Math.min(
-    1,
-    REGISTRATION_FRAME_MAX_EDGE / Math.max(doc.width, doc.height),
-  );
+  const scale = Math.min(1, maxEdge / Math.max(doc.width, doc.height));
   const targetSize = {
     width: Math.max(32, Math.round(doc.width * scale)),
     height: Math.max(32, Math.round(doc.height * scale)),
@@ -106,9 +105,11 @@ export async function getSelectionBounds(): Promise<SelectionBounds | null> {
 }
 
 /** Capture the current selection as a JPEG base64 data URL (history-suspended).
- *  @param maxEdge  If provided, downscale so neither edge exceeds this value (PS resizeImage). */
+ *  @param maxEdge If provided, downscale the API input to this edge.
+ *  @param registrationMaxEdge Independently controls the saved alignment frame. */
 export async function getSelectionCapture(
   maxEdge?: number,
+  registrationMaxEdge = REGISTRATION_FRAME_MAX_EDGE,
 ): Promise<SelectionCapture> {
   console.log("getSelectionBase64 called");
   const bounds = await getSelectionBounds();
@@ -185,7 +186,8 @@ export async function getSelectionCapture(
           // This avoids a second sample from large-document coordinates after
           // history restoration, which can differ from the actual API input.
           try {
-            registrationReference = await captureCroppedRegistrationFrame();
+            registrationReference =
+              await captureCroppedRegistrationFrame(registrationMaxEdge);
           } catch (error) {
             console.warn(
               "[Registration] Exact input capture unavailable:",

@@ -16,6 +16,9 @@ import {
   setDefaultGenModel,
   getForceRegistrationResult,
   setForceRegistrationResult,
+  getRegistrationQuality,
+  setRegistrationQuality,
+  type StoredRegistrationQuality,
 } from "../../infrastructure/storage";
 import { t, getAvailableLanguages, getLanguage, type LangCode } from "../../i18n";
 import { useAppStore } from "../../store/app-store";
@@ -53,7 +56,11 @@ export const SettingsView = ({ onClose }: Props) => {
   // General tab state
   const [keys, setKeys] = useState<Record<string, string>>({});
   const [adjustRatio, setAdjustRatio] = useState(true);
-  const [forceRegistration, setForceRegistration] = useState(false);
+  const [forceRegistration, setForceRegistration] = useState(() =>
+    getForceRegistrationResult(),
+  );
+  const [registrationQuality, setRegistrationQualityState] =
+    useState<StoredRegistrationQuality>(() => getRegistrationQuality());
   const [presets, setPresets] = useState<string[]>([]);
   const [newRatio, setNewRatio] = useState("");
 
@@ -73,6 +80,7 @@ export const SettingsView = ({ onClose }: Props) => {
       setKeys(loaded);
       setAdjustRatio(isAdjustRatioEnabled());
       setForceRegistration(getForceRegistrationResult());
+      setRegistrationQualityState(getRegistrationQuality());
       setPresets(getRatioPresets());
     })();
   }, []);
@@ -95,6 +103,12 @@ export const SettingsView = ({ onClose }: Props) => {
   const handleForceRegistration = (enabled: boolean) => {
     setForceRegistration(enabled);
     setForceRegistrationResult(enabled);
+  };
+
+  const handleRegistrationQuality = (value: string) => {
+    const quality = value as StoredRegistrationQuality;
+    setRegistrationQualityState(quality);
+    setRegistrationQuality(quality);
   };
 
   const handleLanguage = (lang: string) => {
@@ -221,6 +235,19 @@ export const SettingsView = ({ onClose }: Props) => {
             <sp-divider />
 
             <sp-label>{t("label_alignment_behavior")}</sp-label>
+            <SpPicker
+              value={registrationQuality}
+              options={[
+                { value: "fast", label: t("option_alignment_fast") },
+                { value: "precise", label: t("option_alignment_precise") },
+                { value: "extreme", label: t("option_alignment_extreme") },
+              ]}
+              onChange={handleRegistrationQuality}
+              style={{ width: "100%" }}
+            />
+            <sp-body style={{ opacity: 0.6, fontSize: "11px" }}>
+              {t(`info_alignment_${registrationQuality}`)}
+            </sp-body>
             <SpCheckbox
               checked={forceRegistration}
               onChange={handleForceRegistration}

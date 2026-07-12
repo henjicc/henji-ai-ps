@@ -5,6 +5,7 @@ import {
   type GenerationResult,
 } from "../../../core/use-cases/run-generation";
 import type { CancelCheck, Model } from "../../../core/types";
+import type { RegistrationQuality } from "../../../core/registration";
 
 /** Edit Tab control values (alias of the shared control set). */
 export type EditControls = GenControls;
@@ -15,6 +16,7 @@ export interface EditGenerationInput {
   referenceImages?: string[];
   controls?: EditControls;
   isCancelled?: CancelCheck;
+  registrationQuality?: RegistrationQuality;
 }
 
 /**

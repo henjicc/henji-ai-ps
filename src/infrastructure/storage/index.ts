@@ -183,6 +183,17 @@ export function setForceRegistrationResult(enabled: boolean): void {
   local().setItem("force_registration_result", String(enabled));
 }
 
+export type StoredRegistrationQuality = "fast" | "precise" | "extreme";
+
+export function getRegistrationQuality(): StoredRegistrationQuality {
+  const saved = local().getItem("registration_quality");
+  return saved === "fast" || saved === "extreme" ? saved : "precise";
+}
+
+export function setRegistrationQuality(quality: StoredRegistrationQuality): void {
+  local().setItem("registration_quality", quality);
+}
+
 export function getEraseModelId(): string | null {
   return local().getItem("erase_model_id") || null;
 }

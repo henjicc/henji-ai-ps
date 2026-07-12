@@ -22,6 +22,7 @@ import { autoPlaceIfActive } from "../task-center/place-result";
 import {
   getEditMaskMode,
   getForceRegistrationResult,
+  getRegistrationQuality,
   setEditMaskMode,
 } from "../../infrastructure/storage";
 
@@ -71,6 +72,8 @@ export const EditPanel = () => {
   const handleGenerate = async () => {
     if (!model) return;
 
+    const registrationQuality = getRegistrationQuality();
+
     const ctx = getCurrentDocumentContext();
     if (!ctx) {
       await app.showAlert(t("error_no_doc"));
@@ -86,6 +89,7 @@ export const EditPanel = () => {
       feather,
       maskMode,
       forceRegistrationResult: getForceRegistrationResult(),
+      registrationQuality,
     });
     if (!created) return;
 
@@ -98,6 +102,7 @@ export const EditPanel = () => {
           prompt,
           referenceImages: model.capabilities.ref_images ? refImages : [],
           controls,
+          registrationQuality,
           isCancelled: () =>
             cancelled ||
             useTaskStore.getState().tasks[created.taskId]?.status ===

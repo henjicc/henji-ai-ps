@@ -4,6 +4,7 @@ import type { SelectionBounds } from "../photoshop/queries/selection";
 import type { MaskMode } from "../photoshop/commands/layer";
 import type {
   RegistrationFrame,
+  RegistrationQuality,
   RegistrationResult,
 } from "../core/registration";
 import { pruneTaskHistory } from "./task-history";
@@ -57,10 +58,11 @@ export interface Task {
   /** Erase tasks only: hidden layer holding the painted shape, used to build
    *  the backfill reveal-mask and deleted once consumed. */
   eraseStencilLayerId: number | null;
-  /** In-memory, low-resolution pre-generation pixels for robust alignment. */
+  /** In-memory, downsampled pre-generation pixels for robust alignment. */
   registrationReference: RegistrationFrame | null;
   /** Snapshot taken when the task starts; later settings changes do not affect it. */
   forceRegistrationResult: boolean;
+  registrationQuality: RegistrationQuality;
   registrationStatus: RegistrationPlacementStatus | null;
   registrationResult: RegistrationResult | null;
 }
@@ -83,6 +85,7 @@ interface CreateTaskInput {
   estimatedSeconds?: number;
   eraseStencilLayerId?: number | null;
   forceRegistrationResult?: boolean;
+  registrationQuality?: RegistrationQuality;
 }
 
 interface TaskStoreState {
@@ -181,6 +184,7 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
       eraseStencilLayerId: input.eraseStencilLayerId ?? null,
       registrationReference: null,
       forceRegistrationResult: input.forceRegistrationResult ?? false,
+      registrationQuality: input.registrationQuality ?? "precise",
       registrationStatus: null,
       registrationResult: null,
     };

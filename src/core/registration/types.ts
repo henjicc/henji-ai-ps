@@ -4,6 +4,15 @@ export const REGISTRATION_FRAME_MAX_EDGE = 1024;
 /** Feature matching stays bounded while the denser frame is used for refinement. */
 export const REGISTRATION_FEATURE_MAX_EDGE = 640;
 
+export interface RegistrationRefinementSchedule {
+  translationSteps: readonly number[];
+  angleStepsDegrees: readonly number[];
+  scaleSteps: readonly number[];
+  scoreStrides: readonly number[];
+  maxPassesPerLevel: number;
+  translationOnlyFromLevel?: number;
+}
+
 export interface RegistrationFrame {
   width: number;
   height: number;
@@ -43,6 +52,8 @@ export interface RegistrationOptions {
   enableAnisotropicRefinement: boolean;
   /** Apply an estimated transform even when normal quality acceptance rejects it. */
   forceApplyResult: boolean;
+  featureMaxEdge: number;
+  refinementSchedule: RegistrationRefinementSchedule;
   maxRotationDegrees: number;
   /** Minimum geometrically consistent features for the local-anchor fallback. */
   minLocalAnchorInliers: number;

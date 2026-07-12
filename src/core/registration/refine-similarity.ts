@@ -1,4 +1,9 @@
-import type { RegistrationFrame, SimilarityTransform } from "./types";
+import type {
+  RegistrationFrame,
+  RegistrationRefinementSchedule,
+  SimilarityTransform,
+} from "./types";
+import { PRECISE_REFINEMENT } from "./quality-profiles";
 import { normalizedLuminance } from "./normalized-luminance";
 import {
   inverseTransformPoint,
@@ -173,6 +178,7 @@ function refineStructuralTransform(
   moving: StructuralImage,
   initial: SimilarityTransform,
   allowAnisotropic = false,
+  schedule: RegistrationRefinementSchedule = PRECISE_REFINEMENT,
 ): SimilarityRefinementResult {
   const width = reference.width;
   const height = reference.height;
@@ -183,15 +189,13 @@ function refineStructuralTransform(
   let bestScore = scoreBefore;
   let iterations = 0;
   let converged = false;
-  const translationSteps = [1, 0.5, 0.25, 0.125, 0.0625, 0.03125];
-  const angleSteps = [0.08, 0.04, 0.02, 0.01, 0.005, 0.0025].map(
+  const translationSteps = schedule.translationSteps;
+  const angleSteps = schedule.angleStepsDegrees.map(
     (degrees) => (degrees * Math.PI) / 180,
   );
-  const scaleSteps = [
-    0.0015, 0.00075, 0.000375, 0.0001875, 0.00009375, 0.000046875,
-  ];
-  const scoreStrides = [4, 4, 3, 3, 2, 2];
-  const maxPassesPerLevel = 4;
+  const scaleSteps = schedule.scaleSteps;
+  const scoreStrides = schedule.scoreStrides;
+  const maxPassesPerLevel = schedule.maxPassesPerLevel;
 
   for (let level = 0; level < translationSteps.length; level++) {
     let levelBestScore = structuralScore(
@@ -200,12 +204,19 @@ function refineStructuralTransform(
       transform,
       scoreStrides[level],
     );
+    const translationOnly =
+      schedule.translationOnlyFromLevel !== undefined &&
+      level >= schedule.translationOnlyFromLevel;
     const axes: Array<[keyof CenteredParameters, number]> = [
       ["dx", translationSteps[level]],
       ["dy", translationSteps[level]],
-      ["angle", angleSteps[level]],
-      ["logScaleX", scaleSteps[level]],
-      ...(allowAnisotropic
+      ...(!translationOnly
+        ? ([
+            ["angle", angleSteps[level]],
+            ["logScaleX", scaleSteps[level]],
+          ] as Array<[keyof CenteredParameters, number]>)
+        : []),
+      ...(allowAnisotropic && !translationOnly
         ? ([["logScaleY", scaleSteps[level]]] as Array<
             [keyof CenteredParameters, number]
           >)
@@ -270,12 +281,14 @@ export function refineSimilarityTransform(
   movingFrame: RegistrationFrame,
   initial: SimilarityTransform,
   allowAnisotropic = false,
+  schedule: RegistrationRefinementSchedule = PRECISE_REFINEMENT,
 ): SimilarityRefinementResult {
   return refineStructuralTransform(
     toStructuralImage(referenceFrame),
     toStructuralImage(movingFrame),
     initial,
     allowAnisotropic,
+    schedule,
   );
 }
 
@@ -288,6 +301,7 @@ export function refineTransformCandidates(
   initial: SimilarityTransform,
   anisotropicInitial: SimilarityTransform | null,
   enableAnisotropic: boolean,
+  schedule: RegistrationRefinementSchedule = PRECISE_REFINEMENT,
 ): TransformRefinementCandidates {
   const reference = toStructuralImage(referenceFrame);
   const moving = toStructuralImage(movingFrame);
@@ -296,6 +310,7 @@ export function refineTransformCandidates(
     moving,
     initial,
     false,
+    schedule,
   );
   if (!enableAnisotropic) return { similarity };
   return {
@@ -305,6 +320,7 @@ export function refineTransformCandidates(
       moving,
       anisotropicInitial ?? similarity.transform,
       true,
+      schedule,
     ),
   };
 }

@@ -11,7 +11,10 @@ import {
   TASK_STATUS_RUNNING,
 } from "../../store/task-store";
 import type { RegistrationPlacementStatus, Task } from "../../store/task-store";
-import type { RegistrationResult } from "../../core/registration";
+import {
+  resolveRegistrationQuality,
+  type RegistrationResult,
+} from "../../core/registration";
 import { autoAlignPlacedResult } from "./auto-align-result";
 
 interface PlacementPatch {
@@ -60,6 +63,9 @@ export async function placeResultForTask(
     task.registrationReference &&
     task.selectionBounds,
   );
+  const registrationProfile = resolveRegistrationQuality(
+    task.registrationQuality,
+  );
 
   let registrationStatus: RegistrationPlacementStatus | null = shouldAutoAlign
     ? "unavailable"
@@ -69,12 +75,25 @@ export async function placeResultForTask(
     shouldAutoAlign && task.registrationReference && task.selectionBounds
       ? async (placedLayerId: number) => {
           try {
+            console.log("[Registration] Quality profile", {
+              quality: registrationProfile.quality,
+              frameMaxEdge: registrationProfile.frameMaxEdge,
+              featureMaxEdge: registrationProfile.featureMaxEdge,
+            });
             registrationResult = await autoAlignPlacedResult(
               task.documentId,
               placedLayerId,
               task.selectionBounds!,
               task.registrationReference!,
-              { forceApplyResult: task.forceRegistrationResult },
+              {
+                forceApplyResult: task.forceRegistrationResult,
+                featureMaxEdge: registrationProfile.featureMaxEdge,
+                maxKeypoints: registrationProfile.maxKeypoints,
+                ransacIterations: registrationProfile.ransacIterations,
+                enableAnisotropicRefinement:
+                  registrationProfile.enableAnisotropicRefinement,
+                refinementSchedule: registrationProfile.refinementSchedule,
+              },
             );
             registrationStatus = registrationResult
               ? registrationResult.success

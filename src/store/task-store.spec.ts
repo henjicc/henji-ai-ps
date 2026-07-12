@@ -27,6 +27,7 @@ function makeTask(taskId: string, patch: Partial<Task> = {}): Task {
     eraseStencilLayerId: null,
     registrationReference: null,
     forceRegistrationResult: false,
+    registrationQuality: "precise",
     registrationStatus: null,
     registrationResult: null,
     ...patch,
