@@ -1,6 +1,7 @@
 import { createPortal } from "react-dom";
 
 import { AiGenPanel } from "./app/AiGenPanel";
+import { TaskCenter } from "./features/task-center/TaskCenter";
 import { useAppStore } from "./store/app-store";
 
 /**
@@ -11,11 +12,18 @@ import { useAppStore } from "./store/app-store";
  */
 export const App = ({
   aiGenPanelNode,
+  taskCenterPanelNode,
 }: {
   aiGenPanelNode: Element;
+  taskCenterPanelNode: Element;
 }) => {
   // Subscribe to language so a switch re-renders the whole tree (re-runs t()).
   useAppStore((s) => s.language);
 
-  return <>{createPortal(<AiGenPanel />, aiGenPanelNode)}</>;
+  return (
+    <>
+      {createPortal(<AiGenPanel />, aiGenPanelNode)}
+      {createPortal(<TaskCenter />, taskCenterPanelNode)}
+    </>
+  );
 };

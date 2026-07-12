@@ -6,7 +6,8 @@ import { EditPanel } from "../features/edit/EditPanel";
 import { GeneratePanel } from "../features/generate/GeneratePanel";
 import { ToolsPanel } from "../features/tools/ToolsPanel";
 import { SettingsView } from "../features/settings/SettingsView";
-import { TaskCenter } from "../features/task-center/TaskCenter";
+import { TaskStatusBar } from "../features/task-center/TaskCenter";
+import { showTaskCenterPanel } from "../features/task-center/open-task-center";
 import { EraseDrawingView } from "../features/tools/erase/EraseDrawingView";
 import { EraseSelectionAdjustView } from "../features/tools/erase/EraseSelectionAdjustView";
 import { useEraseStore } from "../store/erase-store";
@@ -27,11 +28,21 @@ export const AiGenPanel = () => {
   const eraseAdjustingSelection = useEraseStore((s) => s.adjustingSelection);
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}>
+    <div
+      style={{
+        display: "flex",
+        flexDirection: "column",
+        height: "100%",
+        overflow: "hidden",
+        position: "relative",
+      }}
+    >
       <div
         style={{
           display:
-            showSettings || eraseDrawingActive || eraseAdjustingSelection ? "none" : "flex",
+            showSettings || eraseDrawingActive || eraseAdjustingSelection
+              ? "none"
+              : "flex",
           flexDirection: "column",
           flex: 1,
           overflow: "hidden",
@@ -72,11 +83,21 @@ export const AiGenPanel = () => {
         {/* position:relative + absolute children gives each tab panel a
             definite bounded height, which is required for the inner
             panel-scroll-area + pinned-button layout to work correctly. */}
-        <div style={{ flex: 1, minHeight: 0, overflow: "hidden", position: "relative" }}>
+        <div
+          style={{
+            flex: 1,
+            minHeight: 0,
+            overflow: "hidden",
+            position: "relative",
+          }}
+        >
           <div
             style={{
               position: "absolute",
-              top: 0, left: 0, right: 0, bottom: 0,
+              top: 0,
+              left: 0,
+              right: 0,
+              bottom: 0,
               display: tab === "edit" ? "flex" : "none",
               flexDirection: "column",
             }}
@@ -86,7 +107,10 @@ export const AiGenPanel = () => {
           <div
             style={{
               position: "absolute",
-              top: 0, left: 0, right: 0, bottom: 0,
+              top: 0,
+              left: 0,
+              right: 0,
+              bottom: 0,
               display: tab === "generate" ? "flex" : "none",
               flexDirection: "column",
             }}
@@ -96,7 +120,10 @@ export const AiGenPanel = () => {
           <div
             style={{
               position: "absolute",
-              top: 0, left: 0, right: 0, bottom: 0,
+              top: 0,
+              left: 0,
+              right: 0,
+              bottom: 0,
               display: tab === "tools" ? "block" : "none",
               overflowY: "auto",
             }}
@@ -105,7 +132,7 @@ export const AiGenPanel = () => {
           </div>
         </div>
 
-        <TaskCenter />
+        <TaskStatusBar onOpen={() => void showTaskCenterPanel()} />
       </div>
 
       {showSettings && (
@@ -115,13 +142,27 @@ export const AiGenPanel = () => {
       )}
 
       {eraseDrawingActive && (
-        <div style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}>
+        <div
+          style={{
+            flex: 1,
+            minHeight: 0,
+            display: "flex",
+            flexDirection: "column",
+          }}
+        >
           <EraseDrawingView />
         </div>
       )}
 
       {eraseAdjustingSelection && (
-        <div style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}>
+        <div
+          style={{
+            flex: 1,
+            minHeight: 0,
+            display: "flex",
+            flexDirection: "column",
+          }}
+        >
           <EraseSelectionAdjustView />
         </div>
       )}

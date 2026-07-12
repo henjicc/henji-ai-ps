@@ -1,13 +1,13 @@
-import { X, ArrowLeftRight } from "lucide-react";
+import { useState, type KeyboardEvent } from "react";
+import { ArrowLeftRight, ChevronRight, ListChecks, X } from "lucide-react";
 import { app } from "../../photoshop/host";
-import { ModelManager } from "../../core/models/model-manager";
-import { getEraseModel } from "../../models/erase";
 import { deleteLayerIfExists } from "../../photoshop/commands/erase-mask";
 import { t } from "../../i18n";
 import { UXPIcon } from "../../shared/components/UXPIcon";
 import {
   useTaskStore,
   getTasksSorted,
+  getTaskSummary,
   activateDocument,
   TASK_STATUS_RUNNING,
   TASK_STATUS_COMPLETED,
@@ -17,12 +17,7 @@ import {
 } from "../../store/task-store";
 import { placeResultForTask } from "./place-result";
 
-function resolveModelName(task: Task): string {
-  if (task.tabType === "erase") {
-    return getEraseModel(task.modelId)?.name || task.modelId;
-  }
-  return ModelManager.getModel(task.modelId)?.name || task.modelId;
-}
+type TaskFilter = "all" | "current";
 
 const STATUS_KEY: Record<TaskStatus, string> = {
   running: "task_status_running",
@@ -31,224 +26,262 @@ const STATUS_KEY: Record<TaskStatus, string> = {
   cancelled: "task_status_cancelled",
 };
 
-/** Cross-document task list: progress, results (place on click), switch, clear. */
-export const TaskCenter = () => {
-  const tasks = useTaskStore((s) => s.tasks);
+function resolveStatusLabel(task: Task): string {
+  return t(STATUS_KEY[task.status]);
+}
+
+function taskSummaryText(tasks: Record<string, Task>): string {
+  const summary = getTaskSummary(tasks);
+  if (summary.running > 0) {
+    return t("task_summary_running", { count: summary.running });
+  }
+  return t("task_summary_completed", { count: summary.completed });
+}
+
+function TaskRow({ task }: { task: Task }) {
   const activeDocumentId = useTaskStore((s) => s.activeDocumentId);
   const clearTask = useTaskStore((s) => s.clearTask);
   const cancelTask = useTaskStore((s) => s.cancelTask);
   const updatePlacement = useTaskStore((s) => s.updatePlacement);
 
-  const list = getTasksSorted(tasks);
-  if (list.length === 0) return null;
+  const dismiss = () => {
+    if (task.status === TASK_STATUS_RUNNING) cancelTask(task.taskId);
+    if (task.tabType === "erase" && task.eraseStencilLayerId != null) {
+      deleteLayerIfExists(task.eraseStencilLayerId, task.documentId).catch(
+        () => {},
+      );
+    }
+    clearTask(task.taskId);
+  };
+
+  const runActionWithKeyboard = (
+    event: KeyboardEvent<HTMLSpanElement>,
+    action: () => void,
+  ) => {
+    if (event.key !== "Enter" && event.key !== " ") return;
+    event.preventDefault();
+    action();
+  };
 
   return (
-    <div
-      className="panel"
-      style={{ borderTop: "1px solid var(--uxp-host-border-color)" }}
-    >
-      {list.map((task) => (
-        <div
-          key={task.taskId}
-          style={{
-            border: "1px solid var(--uxp-host-border-color)",
-            borderRadius: "4px",
-            padding: "3px 6px",
-            display: "flex",
-            alignItems: "center",
-            gap: "6px",
-          }}
-        >
-          {/* status dot */}
-          <span
-            style={{
-              width: 6,
-              height: 6,
-              borderRadius: "50%",
-              flexShrink: 0,
-              background:
-                task.status === TASK_STATUS_RUNNING
-                  ? "#23db53"
-                  : task.status === TASK_STATUS_COMPLETED
-                    ? "#2680eb"
-                    : task.status === TASK_STATUS_FAILED
-                      ? "#e34850"
-                      : "#888",
-            }}
-          />
-
-          {/* status · model */}
-          <span
-            style={{
-              fontSize: "11px",
-              flexShrink: 0,
-              whiteSpace: "nowrap",
-              color: "var(--uxp-host-text-color)",
-            }}
-          >
-            {t(STATUS_KEY[task.status])} · {resolveModelName(task)}
-          </span>
-
-          {/* doc · prompt — truncates */}
-          <span
-            style={{
-              fontSize: "11px",
-              opacity: 0.6,
-              flex: 1,
-              overflow: "hidden",
-              textOverflow: "ellipsis",
-              whiteSpace: "nowrap",
-              minWidth: 0,
-              color: "var(--uxp-host-text-color)",
-            }}
-          >
-            {task.documentName}
-            {task.prompt ? ` · ${task.prompt}` : ""}
-          </span>
-
-          {/* inline progress bar (running) */}
-          {task.status === TASK_STATUS_RUNNING && (
-            <div
-              style={{
-                width: 48,
-                height: 3,
-                background: "#3a3a3a",
-                borderRadius: 2,
-                flexShrink: 0,
-              }}
-            >
-              <div
-                style={{
-                  width: `${task.progress}%`,
-                  height: "100%",
-                  background: "#23db53",
-                  borderRadius: 2,
-                }}
-              />
-            </div>
-          )}
-
-          {/* error message (failed) */}
-          {task.status === TASK_STATUS_FAILED && task.errorMessage && (
-            <span
-              style={{
-                fontSize: "11px",
-                color: "#e34850",
-                flexShrink: 0,
-                maxWidth: 120,
-                overflow: "hidden",
-                textOverflow: "ellipsis",
-                whiteSpace: "nowrap",
-              }}
-            >
-              {task.errorMessage}
+    <article className="task-item">
+      <div className="task-item-heading">
+        <div className="task-item-title-wrap">
+          <div className="task-item-title">
+            <span className={`task-status-label task-status-${task.status}`}>
+              {resolveStatusLabel(task)}
             </span>
-          )}
-
-          {task.registrationStatus && task.registrationStatus !== "pending" && (
-            <span
-              title={
-                task.registrationResult
-                  ? JSON.stringify(task.registrationResult.diagnostics)
-                  : task.registrationStatus
-              }
-              style={{
-                fontSize: "10px",
-                color:
-                  task.registrationStatus === "applied" ? "#23db53" : "#e6a23c",
-                flexShrink: 0,
-                whiteSpace: "nowrap",
-              }}
-            >
-              align {task.registrationStatus}
-              {task.registrationResult?.success
-                ? ` · ${task.registrationResult.diagnostics.acceptanceMode ?? "global"} ${task.registrationResult.confidence.toFixed(2)}`
-                : ""}
-            </span>
-          )}
-
-          {/* thumbnails (completed) */}
-          {task.status === TASK_STATUS_COMPLETED &&
-            task.resultUrls.length > 0 && (
-              <div style={{ display: "flex", gap: "3px", flexShrink: 0 }}>
-                {task.resultUrls.map((url, i) => (
-                  <img
-                    key={i}
-                    src={url}
-                    onClick={() =>
-                      placeResultForTask(task, url, updatePlacement).catch(
-                        (e) =>
-                          app.showAlert(
-                            t("error_place_failed") +
-                              ": " +
-                              (e instanceof Error ? e.message : String(e)),
-                          ),
-                      )
-                    }
-                    style={{
-                      width: 28,
-                      height: 28,
-                      objectFit: "contain",
-                      cursor: "pointer",
-                      border:
-                        url === task.currentSelectedUrl
-                          ? "1px solid #2680eb"
-                          : "1px solid transparent",
-                    }}
-                  />
-                ))}
-              </div>
+            {task.prompt && (
+              <span className="task-inline-prompt"> · {task.prompt}</span>
             )}
-
-          {/* switch document */}
+          </div>
+        </div>
+        <div className="task-item-actions">
           {task.isOpen && task.documentId !== activeDocumentId && (
             <span
-              style={{
-                cursor: "pointer",
-                display: "inline-flex",
-                flexShrink: 0,
-              }}
+              className="task-icon-button"
+              role="button"
+              tabIndex={0}
               title={t("btn_switch_document")}
-              onClick={() => activateDocument(task.documentId).catch(() => {})}
+              onClick={() =>
+                activateDocument(task.documentId).catch((error) =>
+                  app.showAlert(
+                    `${t("error_switch_document_failed")}: ${error instanceof Error ? error.message : String(error)}`,
+                  ),
+                )
+              }
+              onKeyDown={(event) =>
+                runActionWithKeyboard(event, () => {
+                  void activateDocument(task.documentId).catch((error) =>
+                    app.showAlert(
+                      `${t("error_switch_document_failed")}: ${error instanceof Error ? error.message : String(error)}`,
+                    ),
+                  );
+                })
+              }
             >
-              <UXPIcon icon={ArrowLeftRight} size={12} />
+              <UXPIcon icon={ArrowLeftRight} size={13} />
             </span>
           )}
-
-          {/* dismiss: cancel+clear when running, clear otherwise */}
           <span
-            style={{ cursor: "pointer", display: "inline-flex", flexShrink: 0 }}
+            className={`task-icon-button${task.status === TASK_STATUS_RUNNING ? " task-icon-danger" : ""}`}
+            role="button"
+            tabIndex={0}
             title={
               task.status === TASK_STATUS_RUNNING
                 ? t("btn_cancel_generate")
                 : t("btn_clear_task")
             }
-            onClick={() => {
-              if (task.status === TASK_STATUS_RUNNING) {
-                cancelTask(task.taskId);
-              }
-              if (
-                task.tabType === "erase" &&
-                task.eraseStencilLayerId != null
-              ) {
-                deleteLayerIfExists(
-                  task.eraseStencilLayerId,
-                  task.documentId,
-                ).catch(() => {});
-              }
-              clearTask(task.taskId);
-            }}
+            onClick={dismiss}
+            onKeyDown={(event) => runActionWithKeyboard(event, dismiss)}
           >
-            <UXPIcon
-              icon={X}
-              size={12}
-              color={
-                task.status === TASK_STATUS_RUNNING ? "#e34850" : undefined
-              }
-            />
+            <UXPIcon icon={X} size={13} />
           </span>
         </div>
-      ))}
-    </div>
+      </div>
+
+      {task.status === TASK_STATUS_RUNNING && (
+        <div className="task-progress-row">
+          <div className="task-progress-track">
+            <div
+              className="task-progress-value"
+              style={{
+                width: `${Math.min(100, Math.max(0, task.progress))}%`,
+              }}
+            />
+          </div>
+          <span>{Math.round(task.progress)}%</span>
+        </div>
+      )}
+
+      {task.status === TASK_STATUS_FAILED && task.errorMessage && (
+        <div className="task-error">{task.errorMessage}</div>
+      )}
+
+      {task.status === TASK_STATUS_COMPLETED && task.resultUrls.length > 0 && (
+        <div className="task-results">
+          {task.resultUrls.map((url, index) => (
+            <img
+              key={url + index}
+              src={url}
+              alt={t("task_result_alt", { index: index + 1 })}
+              className={
+                "task-result-thumbnail" +
+                (url === task.currentSelectedUrl ? " selected" : "")
+              }
+              onClick={() =>
+                placeResultForTask(task, url, updatePlacement).catch((error) =>
+                  app.showAlert(
+                    `${t("error_place_failed")}: ${error instanceof Error ? error.message : String(error)}`,
+                  ),
+                )
+              }
+            />
+          ))}
+        </div>
+      )}
+    </article>
   );
-};
+}
+
+function groupTasks(tasks: Task[], activeDocumentId: number | null): Task[][] {
+  const groups = new Map<number, Task[]>();
+  tasks.forEach((task) => {
+    groups.set(task.documentId, [...(groups.get(task.documentId) ?? []), task]);
+  });
+  return [...groups.values()].sort((a, b) => {
+    if (a[0]?.documentId === activeDocumentId) return -1;
+    if (b[0]?.documentId === activeDocumentId) return 1;
+    return (b[0]?.createdAt ?? 0) - (a[0]?.createdAt ?? 0);
+  });
+}
+
+/** Full cross-document task manager, rendered in its own UXP panel. */
+export function TaskCenter() {
+  const [filter, setFilter] = useState<TaskFilter>("all");
+  const tasks = useTaskStore((s) => s.tasks);
+  const activeDocumentId = useTaskStore((s) => s.activeDocumentId);
+  const list = getTasksSorted(tasks);
+  const visible =
+    filter === "current"
+      ? list.filter((task) => task.documentId === activeDocumentId)
+      : list;
+  const groups = groupTasks(visible, activeDocumentId);
+  const selectFilterWithKeyboard = (
+    event: KeyboardEvent<HTMLDivElement>,
+    nextFilter: TaskFilter,
+  ) => {
+    if (event.key !== "Enter" && event.key !== " ") return;
+    event.preventDefault();
+    setFilter(nextFilter);
+  };
+
+  return (
+    <section className="task-center-panel-root">
+      <nav
+        className="tab-header task-filter"
+        role="tablist"
+        aria-label={t("task_filter_label")}
+      >
+        <div
+          className={`sp-tab task-filter-tab${filter === "all" ? " selected" : ""}`}
+          role="tab"
+          tabIndex={0}
+          aria-selected={filter === "all"}
+          onClick={() => setFilter("all")}
+          onKeyDown={(event) => selectFilterWithKeyboard(event, "all")}
+        >
+          <sp-label>{t("task_filter_all")}</sp-label>
+        </div>
+        <div
+          className={`sp-tab task-filter-tab${filter === "current" ? " selected" : ""}`}
+          role="tab"
+          tabIndex={activeDocumentId == null ? -1 : 0}
+          aria-selected={filter === "current"}
+          aria-disabled={activeDocumentId == null}
+          onClick={() => {
+            if (activeDocumentId != null) setFilter("current");
+          }}
+          onKeyDown={(event) => {
+            if (activeDocumentId != null) {
+              selectFilterWithKeyboard(event, "current");
+            }
+          }}
+        >
+          <sp-label>{t("task_filter_current")}</sp-label>
+        </div>
+      </nav>
+
+      <div className="task-center-scroll">
+        {groups.length === 0 ? (
+          <div className="task-empty-state">
+            <UXPIcon icon={ListChecks} size={24} color="#8d8d8d" />
+            <strong>{t("task_empty_title")}</strong>
+            <span>{t("task_empty_description")}</span>
+          </div>
+        ) : (
+          groups.map((group) => (
+            <section className="task-document-group" key={group[0].documentId}>
+              <div
+                className={`task-document-heading${group[0].documentId === activeDocumentId ? " current" : ""}`}
+              >
+                <span>{group[0].documentName}</span>
+                {group[0].documentId !== activeDocumentId && (
+                  <span>
+                    {group[0].isOpen
+                      ? t("task_document_open")
+                      : t("task_status_doc_closed")}
+                  </span>
+                )}
+              </div>
+              <div className="task-document-list">
+                {group.map((task) => (
+                  <TaskRow key={task.taskId} task={task} />
+                ))}
+              </div>
+            </section>
+          ))
+        )}
+      </div>
+    </section>
+  );
+}
+
+/** Fixed-height summary in the creation panel. */
+export function TaskStatusBar({ onOpen }: { onOpen: () => void }) {
+  const tasks = useTaskStore((s) => s.tasks);
+  if (Object.keys(tasks).length === 0) return null;
+
+  return (
+    <button
+      className="task-status-bar"
+      title={t("task_quick_view_hint")}
+      onClick={onOpen}
+    >
+      <UXPIcon icon={ListChecks} size={14} />
+      <span className="task-status-summary">{taskSummaryText(tasks)}</span>
+      <span className="task-status-action">{t("task_open_hint")}</span>
+      <UXPIcon icon={ChevronRight} size={13} />
+    </button>
+  );
+}

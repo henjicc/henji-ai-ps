@@ -57,6 +57,33 @@ const manifest: UXP_Manifest = {
         },
       ],
     },
+    {
+      type: "panel",
+      id: "task-center-panel",
+      label: {
+        default: "痕迹AI - 任务中心",
+      },
+      minimumSize: { width: 280, height: 300 },
+      maximumSize: { width: 600, height: 1200 },
+      preferredDockedSize: { width: 340, height: 520 },
+      preferredFloatingSize: { width: 380, height: 600 },
+      icons: [
+        {
+          width: 23,
+          height: 23,
+          path: "icons/dark.png",
+          scale: [1, 2],
+          theme: ["darkest", "dark", "medium"],
+        },
+        {
+          width: 23,
+          height: 23,
+          path: "icons/light.png",
+          scale: [1, 2],
+          theme: ["lightest", "light"],
+        },
+      ],
+    },
   ],
   icons: [
     {
@@ -78,6 +105,10 @@ const manifest: UXP_Manifest = {
     launchProcess: {
       schemes: ["https"],
       extensions: [],
+    },
+    ipc: {
+      // Required by UXP's Plugin Manager API, including opening our own panel.
+      enablePluginCommunication: true,
     },
   },
 };

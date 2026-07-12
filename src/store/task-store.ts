@@ -6,6 +6,13 @@ import type {
   RegistrationFrame,
   RegistrationResult,
 } from "../core/registration";
+import { pruneTaskHistory } from "./task-history";
+
+export {
+  getTaskSummary,
+  TASK_HISTORY_LIMIT,
+  type TaskSummary,
+} from "./task-history";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -177,7 +184,10 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
     session.runningTaskIds = [...(session.runningTaskIds ?? []), taskId];
     session.documentName = task.documentName;
     sessions[documentId] = session;
-    set({ tasks: { ...get().tasks, [taskId]: task }, sessions });
+    set({
+      tasks: pruneTaskHistory({ ...get().tasks, [taskId]: task }),
+      sessions,
+    });
 
     // Start the exponential progress animation.
     const startedAt = Date.now();
@@ -325,7 +335,7 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
     const task = get().tasks[taskId];
     if (!task) return;
     set({
-      tasks: {
+      tasks: pruneTaskHistory({
         ...get().tasks,
         [taskId]: {
           ...task,
@@ -349,7 +359,7 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
               ? patch.registrationResult
               : task.registrationResult,
         },
-      },
+      }),
     });
   },
 

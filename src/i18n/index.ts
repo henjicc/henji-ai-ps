@@ -49,6 +49,19 @@ export const translations: Record<LangCode, Record<string, string>> = {
     task_result_count: "{count} 个结果",
     btn_switch_document: "切换到文档",
     btn_clear_task: "清除",
+    task_type_erase: "擦除",
+    task_summary_running: "{count} 个任务处理中",
+    task_summary_completed: "{count} 个任务已完成",
+    task_open_hint: "点击打开任务中心",
+    task_filter_label: "任务筛选",
+    task_filter_all: "全部",
+    task_filter_current: "当前文档",
+    task_document_current: "当前文档",
+    task_document_open: "已打开",
+    task_empty_title: "这里还没有任务",
+    task_empty_description: "开始生成后，进度和结果会出现在这里。",
+    task_result_alt: "生成结果 {index}",
+    task_quick_view_hint: "打开任务中心",
 
     // Settings tabs
     tab_settings_general: "通用",
@@ -106,7 +119,8 @@ export const translations: Record<LangCode, Record<string, string>> = {
     error_no_selection: "当前无有效选区",
     tool_registration_lab_name: "配准实验室（开发）",
     tool_registration_lab_desc: "用原图和修改图层测试自动对齐",
-    registration_lab_hint: "选择两个图层：上层为修改后图片，下层为固定不动的原图。无需铺满画布，可尺寸不同、带透明边缘或位置有偏移，但需与原图范围保留部分重叠。",
+    registration_lab_hint:
+      "选择两个图层：上层为修改后图片，下层为固定不动的原图。无需铺满画布，可尺寸不同、带透明边缘或位置有偏移，但需与原图范围保留部分重叠。",
     registration_max_keypoints: "最大特征点",
     registration_ratio_threshold: "匹配比率阈值",
     registration_inlier_threshold: "内点误差阈值",
@@ -114,8 +128,10 @@ export const translations: Record<LangCode, Record<string, string>> = {
     registration_apply_transform: "分析成功后变换上层",
     registration_run: "分析对齐",
     registration_requires_ps_244: "高级对齐需要 Photoshop 24.4 或更高版本。",
-    registration_select_two_layers: "请只选择两个图层（上层修改后、下层原图）。",
-    registration_full_canvas_required: "无法读取图层像素，请确认两个图层仍与当前文档相交。",
+    registration_select_two_layers:
+      "请只选择两个图层（上层修改后、下层原图）。",
+    registration_full_canvas_required:
+      "无法读取图层像素，请确认两个图层仍与当前文档相交。",
     registration_reference_too_small: "原图图层的有效边界太小，无法进行配准。",
     registration_applied: "分析通过，已变换上层。",
     registration_analysis_success: "分析通过，未修改图层。",
@@ -124,6 +140,9 @@ export const translations: Record<LangCode, Record<string, string>> = {
     error_generate_failed: "生成失败",
     error_place_failed: "上图失败",
     error_switch_document_failed: "切换文档失败",
+    error_open_task_center_failed: "打开任务中心失败",
+    error_open_task_center_unavailable:
+      "任务中心面板权限尚未生效。请在 UXP Developer Tool 中先 Unload，再 Load 插件；如果仍然失败，请确认 Photoshop 版本不低于 23.3。",
     error_save_failed: "保存设置失败",
     error_export_layer_failed: "图层导出失败",
 
@@ -231,6 +250,19 @@ export const translations: Record<LangCode, Record<string, string>> = {
     task_result_count: "{count} results",
     btn_switch_document: "Switch",
     btn_clear_task: "Clear",
+    task_type_erase: "Erase",
+    task_summary_running: "{count} tasks processing",
+    task_summary_completed: "{count} tasks completed",
+    task_open_hint: "Open Task Center",
+    task_filter_label: "Task filter",
+    task_filter_all: "All",
+    task_filter_current: "Current document",
+    task_document_current: "Current document",
+    task_document_open: "Open",
+    task_empty_title: "No tasks yet",
+    task_empty_description: "Generation progress and results will appear here.",
+    task_result_alt: "Generated result {index}",
+    task_quick_view_hint: "Open Task Center",
 
     // Settings tabs
     tab_settings_general: "General",
@@ -288,25 +320,35 @@ export const translations: Record<LangCode, Record<string, string>> = {
     error_no_images: "API returned no images",
     error_no_selection: "No active selection",
     tool_registration_lab_name: "Registration Lab (Dev)",
-    tool_registration_lab_desc: "Test auto alignment with original and processed layers",
-    registration_lab_hint: "Select two layers: processed on top and the fixed original below. They need not fill the canvas and may differ in size, transparency, or position, but must retain some overlap with the original bounds.",
+    tool_registration_lab_desc:
+      "Test auto alignment with original and processed layers",
+    registration_lab_hint:
+      "Select two layers: processed on top and the fixed original below. They need not fill the canvas and may differ in size, transparency, or position, but must retain some overlap with the original bounds.",
     registration_max_keypoints: "Maximum keypoints",
     registration_ratio_threshold: "Match ratio threshold",
     registration_inlier_threshold: "Inlier error threshold",
     registration_min_coverage: "Minimum coverage",
     registration_apply_transform: "Transform top layer after success",
     registration_run: "Analyze alignment",
-    registration_requires_ps_244: "Advanced alignment requires Photoshop 24.4 or later.",
-    registration_select_two_layers: "Select exactly two layers (processed on top, original below).",
-    registration_full_canvas_required: "Could not read layer pixels. Ensure both layers still intersect the current document.",
-    registration_reference_too_small: "The original layer bounds are too small for registration.",
+    registration_requires_ps_244:
+      "Advanced alignment requires Photoshop 24.4 or later.",
+    registration_select_two_layers:
+      "Select exactly two layers (processed on top, original below).",
+    registration_full_canvas_required:
+      "Could not read layer pixels. Ensure both layers still intersect the current document.",
+    registration_reference_too_small:
+      "The original layer bounds are too small for registration.",
     registration_applied: "Analysis passed and the top layer was transformed.",
     registration_analysis_success: "Analysis passed; no layer was changed.",
-    registration_analysis_failed: "Confidence too low; transform was not applied",
+    registration_analysis_failed:
+      "Confidence too low; transform was not applied",
     error_no_layers_selected: "No layers selected",
     error_generate_failed: "Generation failed",
     error_place_failed: "Failed to place image",
     error_switch_document_failed: "Failed to switch document",
+    error_open_task_center_failed: "Failed to open Task Center",
+    error_open_task_center_unavailable:
+      "The Task Center panel permission is not active. Unload and then Load the plugin in UXP Developer Tool. If it still fails, make sure Photoshop is version 23.3 or later.",
     error_save_failed: "Failed to save settings",
     error_export_layer_failed: "Layer export failed",
 
@@ -322,7 +364,8 @@ export const translations: Record<LangCode, Record<string, string>> = {
       "Changes will take effect when the main panel is reopened",
     // Quick Save Tool
     tool_quick_save_name: "Quick Save",
-    tool_quick_save_desc: "Quickly save current document to configured folders.",
+    tool_quick_save_desc:
+      "Quickly save current document to configured folders.",
     label_format: "Format",
     label_file_naming: "File Naming",
     label_save_targets: "Save Targets",
@@ -341,7 +384,8 @@ export const translations: Record<LangCode, Record<string, string>> = {
 
     // Image Erase Tool
     tool_image_erase_name: "Image Erase",
-    tool_image_erase_desc: "Paint over the area to remove; AI erases and fills it in.",
+    tool_image_erase_desc:
+      "Paint over the area to remove; AI erases and fills it in.",
     model_ppio_image_eraser_name: "Image Eraser",
     label_erase_model: "Erase Model",
     label_erase_mask_layer: "Erase Mask",
@@ -349,10 +393,10 @@ export const translations: Record<LangCode, Record<string, string>> = {
     btn_use_existing_selection: "Use Existing Selection",
     title_erase_drawing: "Drawing Erase Mask",
     erase_drawing_hint:
-      "Paint over the area you want removed, then click \"OK\" to submit.",
+      'Paint over the area you want removed, then click "OK" to submit.',
     title_erase_adjust_selection: "Adjust Selection",
     erase_adjust_selection_hint:
-      "Drag \"Size\" to adjust the selection (right to expand, left to contract), then click \"OK\" to submit.",
+      'Drag "Size" to adjust the selection (right to expand, left to contract), then click "OK" to submit.',
     label_selection_size: "Size",
     label_selection_smooth: "Smooth",
     label_finegrain_mode: "Mode",
@@ -365,7 +409,7 @@ export const translations: Record<LangCode, Record<string, string>> = {
     error_no_erase_model: "Please select an erase model first",
     error_no_erase_paint: "Please paint the area to remove first",
     error_no_selection_for_erase:
-      "There's no active selection. You can use \"Start Drawing Mask\", or make a selection yourself and click this again.",
+      'There\'s no active selection. You can use "Start Drawing Mask", or make a selection yourself and click this again.',
     error_erase_failed: "Erase failed",
 
     btn_close: "Close",
@@ -413,7 +457,10 @@ export function t(
   let text = lang[key] || translations.zh[key] || key;
 
   Object.keys(params).forEach((param) => {
-    text = text.replace(new RegExp(`\\{${param}\\}`, "g"), String(params[param]));
+    text = text.replace(
+      new RegExp(`\\{${param}\\}`, "g"),
+      String(params[param]),
+    );
   });
 
   return text;

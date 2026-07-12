@@ -9,4 +9,4 @@
 - 记录 payload/日志时对 base64 截断（参考旧 `truncateBase64ForLog`），不得输出完整 base64。
 - UXP 缺少部分 Web API（如 `window.matchMedia`）；新增依赖前确认在 UXP 运行时可用。
 - 长耗时上传/轮询循环中必须检查 `isCancelled`，从面板 → 模型 → Provider 适配器透传。
-- manifest（`uxp.config.ts`）：manifestVersion 5、host PS minVersion 23.0.0 / apiVersion 2、面板 id 固定为 `ai-gen-panel` 与 `model-manager-panel`，不得擅自更改。
+- manifest（`uxp.config.ts`）：manifestVersion 5、host PS minVersion 23.0.0 / apiVersion 2、面板 id 固定为 `ai-gen-panel` 与 `task-center-panel`，不得擅自更改；对应 `<uxp-panel>` 必须静态声明在 `index.html` 中。

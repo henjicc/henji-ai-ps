@@ -17,7 +17,10 @@ console.clear(); // Clear logs on each reload
 function mount() {
   const container = document.getElementById("app");
   const aiGenPanelNode = document.querySelector('uxp-panel[panelid="ai-gen-panel"]');
-  if (!container || !aiGenPanelNode) {
+  const taskCenterPanelNode = document.querySelector(
+    'uxp-panel[panelid="task-center-panel"]',
+  );
+  if (!container || !aiGenPanelNode || !taskCenterPanelNode) {
     // vite-uxp-plugin strips `type="module"` from the bundle's <script> tag
     // (UXP doesn't support native ESM), so it runs as a normal blocking
     // script placed in <head> — i.e. *before* <body> is parsed on a true
@@ -35,7 +38,10 @@ function mount() {
 
   ReactDOM.createRoot(container).render(
     <React.StrictMode>
-      <App aiGenPanelNode={aiGenPanelNode} />
+      <App
+        aiGenPanelNode={aiGenPanelNode}
+        taskCenterPanelNode={taskCenterPanelNode}
+      />
     </React.StrictMode>,
   );
   initUXP();
