@@ -1,3 +1,6 @@
+/** Shared sampling resolution for API input, lab layers, and placed results. */
+export const REGISTRATION_FRAME_MAX_EDGE = 640;
+
 export interface RegistrationFrame {
   width: number;
   height: number;
@@ -33,6 +36,8 @@ export interface RegistrationOptions {
   maxScaleChange: number;
   /** Maximum relative difference between the independently fitted X/Y scales. */
   maxAnisotropy: number;
+  /** Explore a separately refined X/Y scale candidate, including near-identity corrections. */
+  enableAnisotropicRefinement: boolean;
   maxRotationDegrees: number;
   /** Minimum geometrically consistent features for the local-anchor fallback. */
   minLocalAnchorInliers: number;
@@ -53,6 +58,10 @@ export interface RegistrationDiagnostics {
   scaleY?: number;
   anisotropy?: number;
   anisotropicAccepted?: boolean;
+  anisotropicScoreGain?: number;
+  anisotropicCandidateMedianError?: number;
+  anisotropicCandidateInliers?: number;
+  anisotropicRejectionReason?: string;
   rotationDegrees: number;
   translationX: number;
   translationY: number;

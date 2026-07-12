@@ -8,6 +8,7 @@ interface Props {
   step?: number;
   value: number;
   label?: string;
+  disabled?: boolean;
   onChange: (value: number) => void;
   style?: React.CSSProperties;
 }
@@ -22,6 +23,7 @@ export const SpSlider = ({
   step = 1,
   value,
   label,
+  disabled = false,
   onChange,
   style,
 }: Props) => {
@@ -57,6 +59,13 @@ export const SpSlider = ({
   useEffect(() => {
     const el = ref.current as any;
     if (!el) return;
+    if (disabled) el.setAttribute("disabled", "");
+    else el.removeAttribute("disabled");
+  }, [disabled]);
+
+  useEffect(() => {
+    const el = ref.current as any;
+    if (!el) return;
     const handler = () => onChange(Number(el.value));
     el.addEventListener("input", handler);
     el.addEventListener("change", handler);
@@ -66,5 +75,7 @@ export const SpSlider = ({
     };
   }, [onChange]);
 
-  return <sp-slider ref={ref} label={label} style={{ width: "100%", ...style }} />;
+  return (
+    <sp-slider ref={ref} label={label} style={{ width: "100%", ...style }} />
+  );
 };

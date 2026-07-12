@@ -83,5 +83,6 @@ describe("automatic result alignment", () => {
     expect(mocks.registerImages.mock.invocationCallOrder[0]).toBeLessThan(
       mocks.transformLayerByRegistration.mock.invocationCallOrder[0],
     );
+    expect(mocks.registerImages).toHaveBeenCalledWith(reference, reference, {});
   });
 });

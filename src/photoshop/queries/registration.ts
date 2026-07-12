@@ -1,5 +1,6 @@
 import { app, imaging } from "../host";
 import {
+  REGISTRATION_FRAME_MAX_EDGE,
   restoreTrimmedFrame,
   type RegistrationFrame,
   type TrimmedPixelFrame,
@@ -7,7 +8,6 @@ import {
 import type { SelectionBounds } from "./selection";
 import { runInModal } from "../modal";
 
-const DEFAULT_MAX_EDGE = 640;
 const PLACED_FRAME_SETTLE_MS = 120;
 const PLACED_FRAME_MAX_ATTEMPTS = 4;
 
@@ -122,7 +122,7 @@ async function readPixels(
 export async function captureRegistrationReference(
   documentId: number,
   bounds: SelectionBounds,
-  maxEdge = DEFAULT_MAX_EDGE,
+  maxEdge = REGISTRATION_FRAME_MAX_EDGE,
 ): Promise<RegistrationFrame | null> {
   try {
     const size = targetSize(bounds, maxEdge);
@@ -149,7 +149,7 @@ export async function captureRegistrationReference(
 
 export async function captureActiveRegistrationReference(
   bounds: SelectionBounds,
-  maxEdge = DEFAULT_MAX_EDGE,
+  maxEdge = REGISTRATION_FRAME_MAX_EDGE,
 ): Promise<RegistrationFrame | null> {
   const documentId = app.activeDocument?.id;
   if (!documentId) return null;
@@ -251,7 +251,7 @@ export async function captureLayerFrameAtMaxEdge(
   documentId: number,
   layerId: number,
   bounds: SelectionBounds,
-  maxEdge = DEFAULT_MAX_EDGE,
+  maxEdge = REGISTRATION_FRAME_MAX_EDGE,
 ): Promise<RegistrationFrame | null> {
   const size = targetSize(bounds, maxEdge);
   return captureLayerFrameInBounds(

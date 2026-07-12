@@ -29,6 +29,11 @@ export const RegistrationLabPanel = () => {
   const [coveragePercent, setCoveragePercent] = useState(
     DEFAULT_REGISTRATION_OPTIONS.minCoverage * 100,
   );
+  const [enableAnisotropicRefinement, setEnableAnisotropicRefinement] =
+    useState(DEFAULT_REGISTRATION_OPTIONS.enableAnisotropicRefinement);
+  const [maxAnisotropyPercent, setMaxAnisotropyPercent] = useState(
+    DEFAULT_REGISTRATION_OPTIONS.maxAnisotropy * 100,
+  );
   const [applyTransform, setApplyTransform] = useState(false);
   const [running, setRunning] = useState(false);
   const [result, setResult] = useState<RegistrationResult | null>(null);
@@ -44,6 +49,8 @@ export const RegistrationLabPanel = () => {
         ratioThreshold: ratioPercent / 100,
         inlierThreshold,
         minCoverage: coveragePercent / 100,
+        enableAnisotropicRefinement,
+        maxAnisotropy: maxAnisotropyPercent / 100,
         applyTransform,
       });
       const next = output.result;
@@ -119,6 +126,25 @@ export const RegistrationLabPanel = () => {
           onChange={setCoveragePercent}
         />
       </div>
+      <SpCheckbox
+        checked={enableAnisotropicRefinement}
+        onChange={setEnableAnisotropicRefinement}
+      >
+        {t("registration_anisotropic_refinement")}
+      </SpCheckbox>
+      <div>
+        <sp-label>
+          {t("registration_max_anisotropy")}: {metric(maxAnisotropyPercent, 1)}%
+        </sp-label>
+        <SpSlider
+          min={0.5}
+          max={12}
+          step={0.5}
+          value={maxAnisotropyPercent}
+          onChange={setMaxAnisotropyPercent}
+          disabled={!enableAnisotropicRefinement}
+        />
+      </div>
       <SpCheckbox checked={applyTransform} onChange={setApplyTransform}>
         {t("registration_apply_transform")}
       </SpCheckbox>
@@ -173,6 +199,21 @@ export const RegistrationLabPanel = () => {
             {metric(diagnostics.scaleY ?? diagnostics.scale)}
           </div>
           <div>anisotropy: {metric((diagnostics.anisotropy ?? 0) * 100)}%</div>
+          {diagnostics.anisotropicScoreGain !== undefined && (
+            <div>
+              anisotropic candidate:{" "}
+              {diagnostics.anisotropicAccepted ? "accepted" : "rejected"}
+              {" / score gain "}
+              {metric(diagnostics.anisotropicScoreGain, 5)} / inliers{" "}
+              {diagnostics.anisotropicCandidateInliers ?? 0} / median{" "}
+              {metric(diagnostics.anisotropicCandidateMedianError ?? Infinity)}
+            </div>
+          )}
+          {diagnostics.anisotropicRejectionReason && (
+            <div>
+              anisotropic reason: {diagnostics.anisotropicRejectionReason}
+            </div>
+          )}
           <div>
             translation: {metric(diagnostics.translationX)},{" "}
             {metric(diagnostics.translationY)}

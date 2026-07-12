@@ -11,6 +11,8 @@ export interface RegistrationLabInput {
   ratioThreshold: number;
   inlierThreshold: number;
   minCoverage: number;
+  enableAnisotropicRefinement: boolean;
+  maxAnisotropy: number;
   applyTransform: boolean;
 }
 
@@ -31,6 +33,8 @@ export async function runRegistrationLab(
     ratioThreshold: input.ratioThreshold,
     inlierThreshold: input.inlierThreshold,
     minCoverage: input.minCoverage,
+    enableAnisotropicRefinement: input.enableAnisotropicRefinement,
+    maxAnisotropy: input.maxAnisotropy,
   });
   console.log("[RegistrationLab]", JSON.stringify(result, null, 2));
   let applied = false;

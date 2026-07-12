@@ -125,6 +125,8 @@ export const translations: Record<LangCode, Record<string, string>> = {
     registration_ratio_threshold: "匹配比率阈值",
     registration_inlier_threshold: "内点误差阈值",
     registration_min_coverage: "最小覆盖率",
+    registration_anisotropic_refinement: "启用非等比微调（主链路默认开启）",
+    registration_max_anisotropy: "最大 X/Y 比例差",
     registration_apply_transform: "分析成功后变换上层",
     registration_run: "分析对齐",
     registration_requires_ps_244: "高级对齐需要 Photoshop 24.4 或更高版本。",
@@ -343,6 +345,9 @@ export const translations: Record<LangCode, Record<string, string>> = {
     registration_ratio_threshold: "Match ratio threshold",
     registration_inlier_threshold: "Inlier error threshold",
     registration_min_coverage: "Minimum coverage",
+    registration_anisotropic_refinement:
+      "Enable non-uniform scale refinement (enabled in production)",
+    registration_max_anisotropy: "Maximum X/Y scale difference",
     registration_apply_transform: "Transform top layer after success",
     registration_run: "Analyze alignment",
     registration_requires_ps_244:

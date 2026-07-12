@@ -4,7 +4,7 @@ import type {
   RegistrationResult,
   SimilarityTransform,
 } from "./types";
-import { refineSimilarityTransform } from "./refine-similarity";
+import { refineTransformCandidates } from "./refine-similarity";
 import { fitPhotometricModel } from "./photometric";
 import { normalizedLuminance } from "./normalized-luminance";
 import {
@@ -52,6 +52,7 @@ export const DEFAULT_REGISTRATION_OPTIONS: RegistrationOptions = {
   minCoverage: 0.1,
   maxScaleChange: 0.4,
   maxAnisotropy: 0.08,
+  enableAnisotropicRefinement: true,
   maxRotationDegrees: 25,
   minLocalAnchorInliers: 6,
 };
@@ -926,45 +927,138 @@ export function registerImages(
   const anisotropicStructure = anisotropic
     ? robustStructuralScore(reference, moving, anisotropic)
     : null;
-  const useAnisotropicSeed =
+  const useFeatureAnisotropicSeed =
     !!anisotropic &&
     anisotropicInliers.length >= estimate.inliers.length * 0.8 &&
     anisotropicMedian <=
       estimate.medianError - Math.max(0.03, estimate.medianError * 0.08) &&
     !!anisotropicStructure &&
     anisotropicStructure.score >= similarityStructure.score - 0.005;
-  const refinement = refineSimilarityTransform(
+  const refinements = refineTransformCandidates(
     referenceFrame,
     movingFrame,
-    useAnisotropicSeed ? anisotropic! : estimate.transform,
-    useAnisotropicSeed,
+    estimate.transform,
+    useFeatureAnisotropicSeed ? anisotropic! : null,
+    options.enableAnisotropicRefinement,
   );
-  let transform = refinement.transform;
-  let inliers = matches.filter(
-    (match) => errorFor(transform, match) <= options.inlierThreshold,
+  let similarityTransform = refinements.similarity.transform;
+  let similarityInliers = matches.filter(
+    (match) => errorFor(similarityTransform, match) <= options.inlierThreshold,
   );
-  let medianError = median(inliers.map((match) => errorFor(transform, match)));
-  let coverage =
-    convexHullArea(inliers) / Math.max(1, reference.width * reference.height);
+  let similarityMedian = median(
+    similarityInliers.map((match) => errorFor(similarityTransform, match)),
+  );
+  let similarityCoverage =
+    convexHullArea(similarityInliers) /
+    Math.max(1, reference.width * reference.height);
   let refinementAccepted = true;
   // Direct refinement is deliberately subordinate to geometric evidence.
   // Reject it if it materially weakens the feature consensus.
   if (
-    inliers.length < estimate.inliers.length * 0.75 ||
-    medianError > estimate.medianError + 0.5
+    similarityInliers.length < estimate.inliers.length * 0.75 ||
+    similarityMedian > estimate.medianError + 0.5
   ) {
-    transform = estimate.transform;
+    similarityTransform = estimate.transform;
     refinementAccepted = false;
-    inliers = estimate.inliers;
-    medianError = estimate.medianError;
-    coverage = estimate.coverage;
+    similarityInliers = estimate.inliers;
+    similarityMedian = estimate.medianError;
+    similarityCoverage = estimate.coverage;
+  }
+  const similarityFinalStructure = robustStructuralScore(
+    reference,
+    moving,
+    similarityTransform,
+  );
+  const similarityFineScore = refinementAccepted
+    ? refinements.similarity.scoreAfter
+    : refinements.similarity.scoreBefore;
+
+  let transform = similarityTransform;
+  let inliers = similarityInliers;
+  let medianError = similarityMedian;
+  let coverage = similarityCoverage;
+  let structural = similarityFinalStructure;
+  let anisotropicAccepted = false;
+  let anisotropicScoreGain: number | undefined;
+  let anisotropicCandidateMedianError: number | undefined;
+  let anisotropicCandidateInliers: number | undefined;
+  let anisotropicRejectionReason: string | undefined =
+    options.enableAnisotropicRefinement
+      ? "insufficient anisotropic evidence"
+      : "anisotropic refinement disabled";
+
+  const anisotropicRefinement = refinements.anisotropic;
+  if (anisotropicRefinement) {
+    const candidate = anisotropicRefinement.transform;
+    const candidateInliers = matches.filter(
+      (match) => errorFor(candidate, match) <= options.inlierThreshold,
+    );
+    const candidateMedian = median(
+      candidateInliers.map((match) => errorFor(candidate, match)),
+    );
+    const candidateCoverage =
+      convexHullArea(candidateInliers) /
+      Math.max(1, reference.width * reference.height);
+    const candidateStructural = robustStructuralScore(
+      reference,
+      moving,
+      candidate,
+    );
+    const candidateScales = transformScales(candidate);
+    const candidateAnisotropy = Math.abs(
+      candidateScales.scaleX / candidateScales.scaleY - 1,
+    );
+    anisotropicScoreGain =
+      anisotropicRefinement.scoreAfter - similarityFineScore;
+    anisotropicCandidateMedianError = candidateMedian;
+    anisotropicCandidateInliers = candidateInliers.length;
+
+    const withinTransformLimits =
+      Math.abs(candidateScales.scaleX - 1) <= options.maxScaleChange &&
+      Math.abs(candidateScales.scaleY - 1) <= options.maxScaleChange &&
+      candidateAnisotropy <= options.maxAnisotropy;
+    const preservesFeatureConsensus =
+      candidateInliers.length >=
+        Math.max(
+          options.minLocalAnchorInliers,
+          similarityInliers.length * 0.8,
+        ) &&
+      candidateMedian <=
+        similarityMedian + Math.max(0.15, similarityMedian * 0.12) &&
+      candidateCoverage >= similarityCoverage * 0.75;
+    const preservesGlobalStructure =
+      candidateStructural.score >= similarityFinalStructure.score - 0.005;
+    // A strongly supported feature fit may be fractionally flatter in the
+    // pixel objective; otherwise the extra scale degree of freedom must earn
+    // a measurable subpixel structural improvement.
+    const earnsExtraDegreeOfFreedom = useFeatureAnisotropicSeed
+      ? anisotropicScoreGain >= -0.0005
+      : anisotropicScoreGain >= 0.0001;
+
+    if (!withinTransformLimits) {
+      anisotropicRejectionReason = "anisotropic transform exceeds limits";
+    } else if (!preservesFeatureConsensus) {
+      anisotropicRejectionReason = "anisotropic feature consensus weakened";
+    } else if (!preservesGlobalStructure) {
+      anisotropicRejectionReason = "anisotropic global structure weakened";
+    } else if (!earnsExtraDegreeOfFreedom) {
+      anisotropicRejectionReason = "anisotropic score gain too small";
+    } else {
+      transform = candidate;
+      inliers = candidateInliers;
+      medianError = candidateMedian;
+      coverage = candidateCoverage;
+      structural = candidateStructural;
+      anisotropicAccepted = true;
+      refinementAccepted = true;
+      anisotropicRejectionReason = undefined;
+    }
   }
   const { scaleX, scaleY } = transformScales(transform);
   const scale = Math.sqrt(scaleX * scaleY);
   const anisotropy = Math.abs(scaleX / scaleY - 1);
   const rotationDegrees =
     (Math.atan2(transform.b, transform.a) * 180) / Math.PI;
-  const structural = robustStructuralScore(reference, moving, transform);
   const localAnchors = evaluateLocalAnchors(
     reference,
     moving,
@@ -1026,7 +1120,7 @@ export function registerImages(
   return {
     success,
     model: success
-      ? anisotropy > 0.001
+      ? anisotropicAccepted
         ? "anisotropic"
         : nearIdentity
           ? "translation"
@@ -1048,14 +1142,24 @@ export function registerImages(
       scaleX,
       scaleY,
       anisotropy,
-      anisotropicAccepted: useAnisotropicSeed,
+      anisotropicAccepted,
+      anisotropicScoreGain,
+      anisotropicCandidateMedianError,
+      anisotropicCandidateInliers,
+      anisotropicRejectionReason,
       rotationDegrees,
       translationX: transform.tx,
       translationY: transform.ty,
       elapsedMs: Date.now() - startedAt,
-      refinementScoreBefore: refinement.scoreBefore,
-      refinementScoreAfter: refinement.scoreAfter,
-      refinementIterations: refinement.iterations,
+      refinementScoreBefore: anisotropicAccepted
+        ? anisotropicRefinement?.scoreBefore
+        : refinements.similarity.scoreBefore,
+      refinementScoreAfter: anisotropicAccepted
+        ? anisotropicRefinement?.scoreAfter
+        : similarityFineScore,
+      refinementIterations: anisotropicAccepted
+        ? anisotropicRefinement?.iterations
+        : refinements.similarity.iterations,
       refinementAccepted,
       colorGains: photometric?.gains,
       colorBiases: photometric?.biases,

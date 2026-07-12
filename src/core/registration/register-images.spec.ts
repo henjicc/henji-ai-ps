@@ -241,6 +241,70 @@ describe("robust image registration", () => {
     expect(result.diagnostics.scaleY).toBeCloseTo(0.985, 1);
   });
 
+  it("lets subpixel refinement recover a small X/Y scale difference", () => {
+    const width = 480;
+    const height = 320;
+    const angle = (0.7 * Math.PI) / 180;
+    const expected: SimilarityTransform = {
+      a: 1.006 * Math.cos(angle),
+      b: 1.006 * Math.sin(angle),
+      c: -0.996 * Math.sin(angle),
+      d: 0.996 * Math.cos(angle),
+      tx: 3.5,
+      ty: -2.5,
+    };
+    const reference = makeReference(width, height);
+    const moving = warpMoving(reference, expected);
+    const sharedOptions = {
+      minInliers: 10,
+      minCoverage: 0.06,
+      maxKeypoints: 760,
+    };
+
+    const refined = registerImages(reference, moving, sharedOptions);
+    const similarityOnly = registerImages(reference, moving, {
+      ...sharedOptions,
+      enableAnisotropicRefinement: false,
+    });
+
+    expect(refined.success, JSON.stringify(refined.diagnostics)).toBe(true);
+    expect(refined.model).toBe("anisotropic");
+    expect(refined.diagnostics.anisotropicAccepted).toBe(true);
+    expect(refined.diagnostics.anisotropicScoreGain).toBeGreaterThan(0);
+    expect(refined.diagnostics.scaleX).toBeCloseTo(1.006, 2);
+    expect(refined.diagnostics.scaleY).toBeCloseTo(0.996, 2);
+    expect(similarityOnly.diagnostics.anisotropicAccepted).toBe(false);
+    expect(similarityOnly.model).not.toBe("anisotropic");
+  });
+
+  it("keeps a refined anisotropic candidate inside the configured limit", () => {
+    const width = 480;
+    const height = 320;
+    const expected: SimilarityTransform = {
+      a: 1.01,
+      b: 0,
+      c: 0,
+      d: 0.99,
+      tx: 2,
+      ty: -2,
+    };
+    const reference = makeReference(width, height);
+    const moving = warpMoving(reference, expected);
+    const result = registerImages(reference, moving, {
+      minInliers: 10,
+      minCoverage: 0.06,
+      maxKeypoints: 760,
+      maxAnisotropy: 0.005,
+    });
+
+    expect(result.success, JSON.stringify(result.diagnostics)).toBe(true);
+    expect(result.diagnostics.anisotropicAccepted).toBe(false);
+    expect(result.diagnostics.anisotropy).toBeLessThanOrEqual(0.005);
+    expect(result.diagnostics.anisotropicRejectionReason).toBe(
+      "anisotropic transform exceeds limits",
+    );
+  });
+
   it("uses distributed local anchors when a large central subject changed", () => {
     const width = 480;
     const height = 320;

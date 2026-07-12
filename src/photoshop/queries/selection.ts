@@ -1,5 +1,8 @@
 import { app, core, action, fs, formats, imaging } from "../host";
-import type { RegistrationFrame } from "../../core/registration";
+import {
+  REGISTRATION_FRAME_MAX_EDGE,
+  type RegistrationFrame,
+} from "../../core/registration";
 
 export interface SelectionBounds {
   left: number;
@@ -16,15 +19,13 @@ export interface SelectionCapture {
   registrationReference: RegistrationFrame | null;
 }
 
-const REGISTRATION_MAX_EDGE = 640;
-
 async function captureCroppedRegistrationFrame(): Promise<RegistrationFrame | null> {
   if (typeof imaging?.getPixels !== "function") return null;
   const doc = app.activeDocument;
   if (!doc) return null;
   const scale = Math.min(
     1,
-    REGISTRATION_MAX_EDGE / Math.max(doc.width, doc.height),
+    REGISTRATION_FRAME_MAX_EDGE / Math.max(doc.width, doc.height),
   );
   const targetSize = {
     width: Math.max(32, Math.round(doc.width * scale)),

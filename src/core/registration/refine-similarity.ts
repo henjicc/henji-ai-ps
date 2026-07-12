@@ -20,6 +20,11 @@ export interface SimilarityRefinementResult {
   iterations: number;
 }
 
+export interface TransformRefinementCandidates {
+  similarity: SimilarityRefinementResult;
+  anisotropic?: SimilarityRefinementResult;
+}
+
 interface CenteredParameters {
   logScaleX: number;
   logScaleY: number;
@@ -161,14 +166,12 @@ function structuralScore(
 /** Refine a reliable feature transform within a deliberately small basin.
  * This improves subpixel placement without allowing direct alignment to
  * reinterpret a real generative edit as geometry. */
-export function refineSimilarityTransform(
-  referenceFrame: RegistrationFrame,
-  movingFrame: RegistrationFrame,
+function refineStructuralTransform(
+  reference: StructuralImage,
+  moving: StructuralImage,
   initial: SimilarityTransform,
   allowAnisotropic = false,
 ): SimilarityRefinementResult {
-  const reference = toStructuralImage(referenceFrame);
-  const moving = toStructuralImage(movingFrame);
   const width = reference.width;
   const height = reference.height;
   const initialParameters = toCentered(initial, width, height);
@@ -236,5 +239,49 @@ export function refineSimilarityTransform(
     scoreBefore,
     scoreAfter: Math.max(scoreBefore, bestScore),
     iterations,
+  };
+}
+
+export function refineSimilarityTransform(
+  referenceFrame: RegistrationFrame,
+  movingFrame: RegistrationFrame,
+  initial: SimilarityTransform,
+  allowAnisotropic = false,
+): SimilarityRefinementResult {
+  return refineStructuralTransform(
+    toStructuralImage(referenceFrame),
+    toStructuralImage(movingFrame),
+    initial,
+    allowAnisotropic,
+  );
+}
+
+/** Evaluate the constrained similarity and anisotropic refinements against the
+ * exact same structural images. This keeps the production path and lab path on
+ * one candidate-selection implementation without doubling image preparation. */
+export function refineTransformCandidates(
+  referenceFrame: RegistrationFrame,
+  movingFrame: RegistrationFrame,
+  initial: SimilarityTransform,
+  anisotropicInitial: SimilarityTransform | null,
+  enableAnisotropic: boolean,
+): TransformRefinementCandidates {
+  const reference = toStructuralImage(referenceFrame);
+  const moving = toStructuralImage(movingFrame);
+  const similarity = refineStructuralTransform(
+    reference,
+    moving,
+    initial,
+    false,
+  );
+  if (!enableAnisotropic) return { similarity };
+  return {
+    similarity,
+    anisotropic: refineStructuralTransform(
+      reference,
+      moving,
+      anisotropicInitial ?? similarity.transform,
+      true,
+    ),
   };
 }
