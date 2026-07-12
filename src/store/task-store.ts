@@ -59,6 +59,8 @@ export interface Task {
   eraseStencilLayerId: number | null;
   /** In-memory, low-resolution pre-generation pixels for robust alignment. */
   registrationReference: RegistrationFrame | null;
+  /** Snapshot taken when the task starts; later settings changes do not affect it. */
+  forceRegistrationResult: boolean;
   registrationStatus: RegistrationPlacementStatus | null;
   registrationResult: RegistrationResult | null;
 }
@@ -80,6 +82,7 @@ interface CreateTaskInput {
   maskMode: MaskMode;
   estimatedSeconds?: number;
   eraseStencilLayerId?: number | null;
+  forceRegistrationResult?: boolean;
 }
 
 interface TaskStoreState {
@@ -177,6 +180,7 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
       isOpen: true,
       eraseStencilLayerId: input.eraseStencilLayerId ?? null,
       registrationReference: null,
+      forceRegistrationResult: input.forceRegistrationResult ?? false,
       registrationStatus: null,
       registrationResult: null,
     };

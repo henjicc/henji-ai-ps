@@ -23,6 +23,7 @@ vi.mock("../../../../core/registration", () => ({
     maxScaleChange: 0.4,
     maxAnisotropy: 0.08,
     enableAnisotropicRefinement: true,
+    forceApplyResult: false,
     maxRotationDegrees: 25,
     minLocalAnchorInliers: 6,
   },

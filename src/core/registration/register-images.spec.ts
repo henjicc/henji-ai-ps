@@ -215,6 +215,38 @@ describe("robust image registration", () => {
     expect(result.diagnostics.translationY).toBeCloseTo(12, -1);
   });
 
+  it("can force an estimated transform through failed quality acceptance", () => {
+    const width = 480;
+    const height = 320;
+    const expected: SimilarityTransform = {
+      a: 0.99,
+      b: 0,
+      tx: 7,
+      ty: -5,
+    };
+    const reference = makeReference(width, height);
+    const moving = warpMoving(reference, expected);
+    const rejectionOptions = {
+      minInliers: 10,
+      minCoverage: 0.99,
+      minLocalAnchorInliers: 1000,
+      maxKeypoints: 720,
+    };
+
+    const rejected = registerImages(reference, moving, rejectionOptions);
+    const forced = registerImages(reference, moving, {
+      ...rejectionOptions,
+      forceApplyResult: true,
+    });
+
+    expect(rejected.success).toBe(false);
+    expect(forced.success, JSON.stringify(forced.diagnostics)).toBe(true);
+    expect(forced.diagnostics.acceptanceMode).toBe("forced");
+    expect(forced.diagnostics.forced).toBe(true);
+    expect(forced.transform.tx).toBeCloseTo(expected.tx, 0);
+    expect(forced.transform.ty).toBeCloseTo(expected.ty, 0);
+  });
+
   it("uses non-uniform scaling only when distributed image evidence supports it", () => {
     const width = 480;
     const height = 320;
@@ -367,6 +399,20 @@ describe("robust image registration", () => {
     const result = registerImages(reference, unrelated);
     expect(result.success).toBe(false);
     expect(result.model).toBe("identity");
+    expect(result.diagnostics.acceptanceMode).toBeUndefined();
+  });
+
+  it("cannot force alignment when no transform can be estimated", () => {
+    const blank: RegistrationFrame = {
+      width: 180,
+      height: 140,
+      components: 3,
+      data: new Uint8Array(180 * 140 * 3),
+    };
+    const result = registerImages(blank, blank, { forceApplyResult: true });
+    expect(result.success).toBe(false);
+    expect(result.model).toBe("identity");
+    expect(result.diagnostics.acceptanceMode).toBeUndefined();
   });
 
   it("refuses a concentrated unchanged patch as a global alignment anchor", () => {

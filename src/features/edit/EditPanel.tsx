@@ -19,7 +19,11 @@ import {
   type EditControls,
 } from "./use-cases/run-edit-generation";
 import { autoPlaceIfActive } from "../task-center/place-result";
-import { getEditMaskMode, setEditMaskMode } from "../../infrastructure/storage";
+import {
+  getEditMaskMode,
+  getForceRegistrationResult,
+  setEditMaskMode,
+} from "../../infrastructure/storage";
 
 /**
  * Edit Tab. Generation lifecycle (running/progress/results) is tracked in the
@@ -81,6 +85,7 @@ export const EditPanel = () => {
       prompt,
       feather,
       maskMode,
+      forceRegistrationResult: getForceRegistrationResult(),
     });
     if (!created) return;
 

@@ -14,6 +14,8 @@ import {
   getDefaultGenModel,
   setDefaultEditModel,
   setDefaultGenModel,
+  getForceRegistrationResult,
+  setForceRegistrationResult,
 } from "../../infrastructure/storage";
 import { t, getAvailableLanguages, getLanguage, type LangCode } from "../../i18n";
 import { useAppStore } from "../../store/app-store";
@@ -51,6 +53,7 @@ export const SettingsView = ({ onClose }: Props) => {
   // General tab state
   const [keys, setKeys] = useState<Record<string, string>>({});
   const [adjustRatio, setAdjustRatio] = useState(true);
+  const [forceRegistration, setForceRegistration] = useState(false);
   const [presets, setPresets] = useState<string[]>([]);
   const [newRatio, setNewRatio] = useState("");
 
@@ -69,6 +72,7 @@ export const SettingsView = ({ onClose }: Props) => {
       }
       setKeys(loaded);
       setAdjustRatio(isAdjustRatioEnabled());
+      setForceRegistration(getForceRegistrationResult());
       setPresets(getRatioPresets());
     })();
   }, []);
@@ -86,6 +90,11 @@ export const SettingsView = ({ onClose }: Props) => {
   const handleAdjustRatio = (val: boolean) => {
     setAdjustRatio(val);
     setAdjustRatioEnabled(val);
+  };
+
+  const handleForceRegistration = (enabled: boolean) => {
+    setForceRegistration(enabled);
+    setForceRegistrationResult(enabled);
   };
 
   const handleLanguage = (lang: string) => {
@@ -207,6 +216,19 @@ export const SettingsView = ({ onClose }: Props) => {
             </SpCheckbox>
             <sp-body style={{ opacity: 0.6, fontSize: "11px" }}>
               {t("info_ratio_lock")}
+            </sp-body>
+
+            <sp-divider />
+
+            <sp-label>{t("label_alignment_behavior")}</sp-label>
+            <SpCheckbox
+              checked={forceRegistration}
+              onChange={handleForceRegistration}
+            >
+              {t("checkbox_force_registration")}
+            </SpCheckbox>
+            <sp-body style={{ opacity: 0.6, fontSize: "11px" }}>
+              {t("info_force_registration")}
             </sp-body>
 
             <sp-divider />

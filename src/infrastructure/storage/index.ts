@@ -175,6 +175,14 @@ export function setEditMaskMode(mode: string): void {
   local().setItem("edit_mask_mode", mode);
 }
 
+export function getForceRegistrationResult(): boolean {
+  return local().getItem("force_registration_result") === "true";
+}
+
+export function setForceRegistrationResult(enabled: boolean): void {
+  local().setItem("force_registration_result", String(enabled));
+}
+
 export function getEraseModelId(): string | null {
   return local().getItem("erase_model_id") || null;
 }

@@ -74,6 +74,7 @@ export async function placeResultForTask(
               placedLayerId,
               task.selectionBounds!,
               task.registrationReference!,
+              { forceApplyResult: task.forceRegistrationResult },
             );
             registrationStatus = registrationResult
               ? registrationResult.success

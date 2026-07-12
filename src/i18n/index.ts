@@ -76,6 +76,10 @@ export const translations: Record<LangCode, Record<string, string>> = {
     label_ratio_presets: "选区比例限制",
     checkbox_adjust_ratio: "调整选区比例",
     info_ratio_lock: "关闭后可自由输入任意尺寸",
+    label_alignment_behavior: "自动对齐",
+    checkbox_force_registration: "强制应用低置信度对齐结果（实验）",
+    info_force_registration:
+      "仅影响之后创建的编辑任务。开启后，质量门槛未通过但算法已估计出有效变换时仍会应用；完全无法匹配时不会强制。",
     placeholder_new_ratio: "如 16:9",
     btn_add: "添加",
     btn_reset: "重置",
@@ -295,6 +299,11 @@ export const translations: Record<LangCode, Record<string, string>> = {
     label_ratio_presets: "Selection Ratio Limit",
     checkbox_adjust_ratio: "Adjust Selection Ratio",
     info_ratio_lock: "Disable for custom dimensions",
+    label_alignment_behavior: "Automatic Alignment",
+    checkbox_force_registration:
+      "Force low-confidence alignment results (experimental)",
+    info_force_registration:
+      "Affects newly created edit tasks only. Applies an estimated transform even when quality checks reject it; no transform is forced when matching fails completely.",
     placeholder_new_ratio: "e.g. 16:9",
     btn_add: "Add",
     btn_reset: "Reset",

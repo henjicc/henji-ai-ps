@@ -41,6 +41,8 @@ export interface RegistrationOptions {
   maxAnisotropy: number;
   /** Explore a separately refined X/Y scale candidate, including near-identity corrections. */
   enableAnisotropicRefinement: boolean;
+  /** Apply an estimated transform even when normal quality acceptance rejects it. */
+  forceApplyResult: boolean;
   maxRotationDegrees: number;
   /** Minimum geometrically consistent features for the local-anchor fallback. */
   minLocalAnchorInliers: number;
@@ -85,7 +87,8 @@ export interface RegistrationDiagnostics {
   saturationScale?: number;
   colorRmse?: number;
   photometricOutlierFraction?: number;
-  acceptanceMode?: "global" | "local-anchors";
+  acceptanceMode?: "global" | "local-anchors" | "forced";
+  forced?: boolean;
   anchorCells?: number;
   anchorSpread?: number;
   anchorStructuralScore?: number;

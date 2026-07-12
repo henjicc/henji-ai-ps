@@ -77,6 +77,7 @@ function makeEditTask(): Task {
     isOpen: true,
     eraseStencilLayerId: null,
     registrationReference: reference,
+    forceRegistrationResult: true,
     registrationStatus: "pending",
     registrationResult: null,
   };
@@ -120,6 +121,7 @@ describe("aligned result placement", () => {
       42,
       expect.any(Object),
       reference,
+      { forceApplyResult: true },
     );
     expect(
       mocks.autoAlignPlacedResult.mock.invocationCallOrder[0],

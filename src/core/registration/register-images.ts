@@ -55,6 +55,7 @@ export const DEFAULT_REGISTRATION_OPTIONS: RegistrationOptions = {
   maxScaleChange: 0.4,
   maxAnisotropy: 0.08,
   enableAnisotropicRefinement: true,
+  forceApplyResult: false,
   maxRotationDegrees: 25,
   minLocalAnchorInliers: 6,
 };
@@ -1149,8 +1150,14 @@ export function registerImages(
     medianError <= Math.min(2.5, options.inlierThreshold) &&
     localAnchors.structuralScore >= 0.7 &&
     localAnchorConfidence >= 0.55;
-  const success = globalSuccess || localAnchorSuccess;
-  const finalConfidence = globalSuccess ? confidence : localAnchorConfidence;
+  const qualityAccepted = globalSuccess || localAnchorSuccess;
+  const forcedSuccess = options.forceApplyResult && !qualityAccepted;
+  const success = qualityAccepted || forcedSuccess;
+  const finalConfidence = globalSuccess
+    ? confidence
+    : localAnchorSuccess
+      ? localAnchorConfidence
+      : Math.max(confidence, localAnchorConfidence);
   const nearIdentity =
     Math.abs(scale - 1) < 0.008 && Math.abs(rotationDegrees) < 0.35;
   return {
@@ -1215,11 +1222,18 @@ export function registerImages(
         ? "global"
         : localAnchorSuccess
           ? "local-anchors"
-          : undefined,
+          : forcedSuccess
+            ? "forced"
+            : undefined,
+      forced: forcedSuccess,
       anchorCells: localAnchors.cells,
       anchorSpread: localAnchors.spread,
       anchorStructuralScore: localAnchors.structuralScore,
-      reason: success ? undefined : "quality thresholds not met",
+      reason: forcedSuccess
+        ? "forced despite quality thresholds"
+        : success
+          ? undefined
+          : "quality thresholds not met",
     },
   };
 }
