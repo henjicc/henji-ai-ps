@@ -1,3 +1,9 @@
+import type {
+  PhotometricCorrectionScope,
+  PhotometricModel,
+  PhotometricModelKind,
+} from "./photometric";
+
 /** Shared sampling resolution for API input, lab layers, and placed results. */
 export const REGISTRATION_FRAME_MAX_EDGE = 1024;
 
@@ -52,6 +58,8 @@ export interface RegistrationOptions {
   enableAnisotropicRefinement: boolean;
   /** Apply an estimated transform even when normal quality acceptance rejects it. */
   forceApplyResult: boolean;
+  /** Select how much of the validated photometric mapping may be exposed. */
+  photometricScope: PhotometricCorrectionScope;
   featureMaxEdge: number;
   refinementSchedule: RegistrationRefinementSchedule;
   maxRotationDegrees: number;
@@ -98,6 +106,13 @@ export interface RegistrationDiagnostics {
   saturationScale?: number;
   colorRmse?: number;
   photometricOutlierFraction?: number;
+  photometricKind?: PhotometricModelKind;
+  photometricAccepted?: boolean;
+  photometricRejectionReason?: string;
+  photometricBaselineRmse?: number;
+  photometricImprovement?: number;
+  photometricExcludedFraction?: number;
+  photometricValidationSamples?: number;
   acceptanceMode?: "global" | "local-anchors" | "forced";
   forced?: boolean;
   anchorCells?: number;
@@ -115,4 +130,6 @@ export interface RegistrationResult {
   transform: SimilarityTransform;
   confidence: number;
   diagnostics: RegistrationDiagnostics;
+  /** Validated color mapping estimated from geometrically aligned pixels. */
+  photometric?: PhotometricModel | null;
 }

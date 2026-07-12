@@ -30,6 +30,9 @@ function makeTask(taskId: string, patch: Partial<Task> = {}): Task {
     registrationQuality: "precise",
     registrationStatus: null,
     registrationResult: null,
+    photometricCorrectionEnabled: false,
+    photometricCorrectionScope: "auto",
+    photometricAdjustmentLayerIds: [],
     ...patch,
   };
 }

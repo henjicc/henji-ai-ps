@@ -19,6 +19,11 @@ import {
   getRegistrationQuality,
   setRegistrationQuality,
   type StoredRegistrationQuality,
+  getPhotometricCorrectionEnabled,
+  setPhotometricCorrectionEnabled,
+  getPhotometricCorrectionScope,
+  setPhotometricCorrectionScope,
+  type StoredPhotometricCorrectionScope,
 } from "../../infrastructure/storage";
 import { t, getAvailableLanguages, getLanguage, type LangCode } from "../../i18n";
 import { useAppStore } from "../../store/app-store";
@@ -61,6 +66,13 @@ export const SettingsView = ({ onClose }: Props) => {
   );
   const [registrationQuality, setRegistrationQualityState] =
     useState<StoredRegistrationQuality>(() => getRegistrationQuality());
+  const [photometricCorrection, setPhotometricCorrection] = useState(() =>
+    getPhotometricCorrectionEnabled(),
+  );
+  const [photometricScope, setPhotometricScopeState] =
+    useState<StoredPhotometricCorrectionScope>(() =>
+      getPhotometricCorrectionScope(),
+    );
   const [presets, setPresets] = useState<string[]>([]);
   const [newRatio, setNewRatio] = useState("");
 
@@ -81,6 +93,8 @@ export const SettingsView = ({ onClose }: Props) => {
       setAdjustRatio(isAdjustRatioEnabled());
       setForceRegistration(getForceRegistrationResult());
       setRegistrationQualityState(getRegistrationQuality());
+      setPhotometricCorrection(getPhotometricCorrectionEnabled());
+      setPhotometricScopeState(getPhotometricCorrectionScope());
       setPresets(getRatioPresets());
     })();
   }, []);
@@ -109,6 +123,17 @@ export const SettingsView = ({ onClose }: Props) => {
     const quality = value as StoredRegistrationQuality;
     setRegistrationQualityState(quality);
     setRegistrationQuality(quality);
+  };
+
+  const handlePhotometricCorrection = (enabled: boolean) => {
+    setPhotometricCorrection(enabled);
+    setPhotometricCorrectionEnabled(enabled);
+  };
+
+  const handlePhotometricScope = (value: string) => {
+    const scope = value as StoredPhotometricCorrectionScope;
+    setPhotometricScopeState(scope);
+    setPhotometricCorrectionScope(scope);
   };
 
   const handleLanguage = (lang: string) => {
@@ -257,6 +282,40 @@ export const SettingsView = ({ onClose }: Props) => {
             <sp-body style={{ opacity: 0.6, fontSize: "11px" }}>
               {t("info_force_registration")}
             </sp-body>
+
+            <SpCheckbox
+              checked={photometricCorrection}
+              onChange={handlePhotometricCorrection}
+            >
+              {t("checkbox_photometric_correction")}
+            </SpCheckbox>
+            <sp-body style={{ opacity: 0.6, fontSize: "11px" }}>
+              {t("info_photometric_correction")}
+            </sp-body>
+            {photometricCorrection && (
+              <>
+                <sp-label>{t("label_photometric_scope")}</sp-label>
+                <SpPicker
+                  value={photometricScope}
+                  options={[
+                    { value: "auto", label: t("option_photometric_auto") },
+                    {
+                      value: "luminance",
+                      label: t("option_photometric_luminance"),
+                    },
+                    {
+                      value: "color",
+                      label: t("option_photometric_color"),
+                    },
+                  ]}
+                  onChange={handlePhotometricScope}
+                  style={{ width: "100%" }}
+                />
+                <sp-body style={{ opacity: 0.6, fontSize: "11px" }}>
+                  {t(`info_photometric_${photometricScope}`)}
+                </sp-body>
+              </>
+            )}
 
             <sp-divider />
 

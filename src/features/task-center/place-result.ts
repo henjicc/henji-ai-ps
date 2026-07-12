@@ -16,6 +16,10 @@ import {
   type RegistrationResult,
 } from "../../core/registration";
 import { autoAlignPlacedResult } from "./auto-align-result";
+import {
+  applyPhotometricAdjustment,
+  deletePhotometricAdjustments,
+} from "../../photoshop/commands/photometric";
 
 interface PlacementPatch {
   layerId?: number | null;
@@ -23,6 +27,7 @@ interface PlacementPatch {
   clearPendingPlacement?: boolean;
   registrationStatus?: RegistrationPlacementStatus | null;
   registrationResult?: RegistrationResult | null;
+  photometricAdjustmentLayerIds?: number[];
 }
 
 /**
@@ -71,6 +76,7 @@ export async function placeResultForTask(
     ? "unavailable"
     : null;
   let registrationResult: RegistrationResult | null = null;
+  let photometricAdjustmentLayerIds: number[] = [];
   const finalizeAlignedPlacement =
     shouldAutoAlign && task.registrationReference && task.selectionBounds
       ? async (placedLayerId: number) => {
@@ -87,6 +93,7 @@ export async function placeResultForTask(
               task.registrationReference!,
               {
                 forceApplyResult: task.forceRegistrationResult,
+                photometricScope: task.photometricCorrectionScope,
                 featureMaxEdge: registrationProfile.featureMaxEdge,
                 maxKeypoints: registrationProfile.maxKeypoints,
                 ransacIterations: registrationProfile.ransacIterations,
@@ -114,6 +121,37 @@ export async function placeResultForTask(
             task.maskMode,
             task.documentId,
           );
+          if (
+            task.photometricCorrectionEnabled &&
+            registrationResult?.success &&
+            !registrationResult.diagnostics.forced &&
+            registrationResult.diagnostics.captureStable !== false &&
+            registrationResult.photometric?.accepted
+          ) {
+            try {
+              const adjustmentLayerId = await applyPhotometricAdjustment(
+                placedLayerId,
+                registrationResult.photometric,
+                task.documentId,
+              );
+              if (adjustmentLayerId != null) {
+                photometricAdjustmentLayerIds = [adjustmentLayerId];
+              }
+              console.log("[Registration] Photometric correction", {
+                applied: adjustmentLayerId != null,
+                kind: registrationResult.photometric.kind,
+                excludedFraction:
+                  registrationResult.photometric.excludedFraction,
+                validationImprovement:
+                  registrationResult.photometric.validationImprovement,
+              });
+            } catch (error) {
+              console.warn(
+                "[Registration] Photometric adjustment unavailable:",
+                error,
+              );
+            }
+          }
         }
       : undefined;
 
@@ -144,10 +182,25 @@ export async function placeResultForTask(
     );
   }
 
+  if (newId && task.photometricAdjustmentLayerIds.length) {
+    try {
+      await deletePhotometricAdjustments(
+        task.photometricAdjustmentLayerIds,
+        task.documentId,
+      );
+    } catch (error) {
+      console.warn(
+        "[Registration] Could not remove previous photometric adjustment:",
+        error,
+      );
+    }
+  }
+
   if (shouldAutoAlign && newId) {
     updatePlacement(task.taskId, {
       registrationStatus,
       registrationResult,
+      photometricAdjustmentLayerIds,
     });
   }
 

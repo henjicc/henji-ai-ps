@@ -57,6 +57,7 @@ export const DEFAULT_REGISTRATION_OPTIONS: RegistrationOptions = {
   enableAnisotropicRefinement:
     REGISTRATION_QUALITY_PROFILES.precise.enableAnisotropicRefinement,
   forceApplyResult: false,
+  photometricScope: "auto",
   featureMaxEdge: REGISTRATION_QUALITY_PROFILES.precise.featureMaxEdge,
   refinementSchedule: REGISTRATION_QUALITY_PROFILES.precise.refinementSchedule,
   maxRotationDegrees: 25,
@@ -1111,6 +1112,7 @@ export function registerImages(
     referenceFrame,
     movingFrame,
     transform,
+    options.photometricScope,
   );
   const inlierRatio = inliers.length / matches.length;
   const confidence = Math.max(
@@ -1175,6 +1177,7 @@ export function registerImages(
       : "identity",
     transform: success ? transform : { ...IDENTITY },
     confidence: success ? finalConfidence : 0,
+    photometric,
     diagnostics: {
       referenceKeypoints: referencePoints.length,
       movingKeypoints: movingPoints.length,
@@ -1222,6 +1225,13 @@ export function registerImages(
       saturationScale: photometric?.saturationScale,
       colorRmse: photometric?.rmse,
       photometricOutlierFraction: photometric?.outlierFraction,
+      photometricKind: photometric?.kind,
+      photometricAccepted: photometric?.accepted,
+      photometricRejectionReason: photometric?.rejectionReason,
+      photometricBaselineRmse: photometric?.baselineRmse,
+      photometricImprovement: photometric?.validationImprovement,
+      photometricExcludedFraction: photometric?.excludedFraction,
+      photometricValidationSamples: photometric?.validationSamples,
       acceptanceMode: globalSuccess
         ? "global"
         : localAnchorSuccess

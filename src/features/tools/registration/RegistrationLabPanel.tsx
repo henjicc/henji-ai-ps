@@ -259,6 +259,25 @@ export const RegistrationLabPanel = () => {
                 color RMSE / outliers: {metric(diagnostics.colorRmse ?? 0)} /{" "}
                 {metric(diagnostics.photometricOutlierFraction ?? 0)}
               </div>
+              <div>
+                photometric: {diagnostics.photometricKind ?? "unavailable"} /{" "}
+                {diagnostics.photometricAccepted ? "accepted" : "rejected"}
+              </div>
+              <div>
+                baseline / improvement:{" "}
+                {metric(diagnostics.photometricBaselineRmse ?? 0)} /{" "}
+                {metric(diagnostics.photometricImprovement ?? 0)}
+              </div>
+              <div>
+                excluded / validation:{" "}
+                {metric(diagnostics.photometricExcludedFraction ?? 0)} /{" "}
+                {diagnostics.photometricValidationSamples ?? 0}
+              </div>
+              {diagnostics.photometricRejectionReason && (
+                <div>
+                  photometric reason: {diagnostics.photometricRejectionReason}
+                </div>
+              )}
             </>
           )}
           <div>elapsed: {diagnostics.elapsedMs} ms</div>

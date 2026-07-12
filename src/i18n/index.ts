@@ -89,6 +89,19 @@ export const translations: Record<LangCode, Record<string, string>> = {
     checkbox_force_registration: "强制应用低置信度对齐结果（实验）",
     info_force_registration:
       "仅影响之后创建的编辑任务。开启后，质量门槛未通过但算法已估计出有效变换时仍会应用；完全无法匹配时不会强制。",
+    checkbox_photometric_correction: "自动匹配亮度与颜色（实验）",
+    info_photometric_correction:
+      "只用未改变区域估计，并以可编辑的剪贴曲线层应用。仅影响之后创建的编辑任务。",
+    label_photometric_scope: "校正范围",
+    option_photometric_auto: "自动（推荐）",
+    option_photometric_luminance: "仅明暗与对比度",
+    option_photometric_color: "明暗与完整颜色",
+    info_photometric_auto:
+      "自动选择能通过独立验证的最简单模型，避免不必要的颜色变化。",
+    info_photometric_luminance:
+      "统一校正三个通道，只调整亮度、黑位和全局对比度。",
+    info_photometric_color:
+      "允许分别校正 RGB 通道，可处理白平衡、色温、色偏和部分饱和度变化。",
     placeholder_new_ratio: "如 16:9",
     btn_add: "添加",
     btn_reset: "重置",
@@ -322,6 +335,20 @@ export const translations: Record<LangCode, Record<string, string>> = {
       "Force low-confidence alignment results (experimental)",
     info_force_registration:
       "Affects newly created edit tasks only. Applies an estimated transform even when quality checks reject it; no transform is forced when matching fails completely.",
+    checkbox_photometric_correction:
+      "Match brightness and color automatically (experimental)",
+    info_photometric_correction:
+      "Estimates only from unchanged regions and applies an editable clipped Curves layer. Affects newly created edit tasks only.",
+    label_photometric_scope: "Correction range",
+    option_photometric_auto: "Auto (Recommended)",
+    option_photometric_luminance: "Light and contrast only",
+    option_photometric_color: "Light and full color",
+    info_photometric_auto:
+      "Selects the simplest model that passes independent validation to avoid unnecessary color shifts.",
+    info_photometric_luminance:
+      "Uses one mapping for all channels, changing only brightness, black point, and global contrast.",
+    info_photometric_color:
+      "Allows separate RGB mappings for white balance, temperature, color cast, and part of saturation differences.",
     placeholder_new_ratio: "e.g. 16:9",
     btn_add: "Add",
     btn_reset: "Reset",

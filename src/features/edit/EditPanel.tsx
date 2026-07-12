@@ -23,6 +23,8 @@ import {
   getEditMaskMode,
   getForceRegistrationResult,
   getRegistrationQuality,
+  getPhotometricCorrectionEnabled,
+  getPhotometricCorrectionScope,
   setEditMaskMode,
 } from "../../infrastructure/storage";
 
@@ -90,6 +92,8 @@ export const EditPanel = () => {
       maskMode,
       forceRegistrationResult: getForceRegistrationResult(),
       registrationQuality,
+      photometricCorrectionEnabled: getPhotometricCorrectionEnabled(),
+      photometricCorrectionScope: getPhotometricCorrectionScope(),
     });
     if (!created) return;
 

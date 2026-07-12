@@ -181,6 +181,40 @@ describe("advanced registration refinement", () => {
       expect(bias).toBeCloseTo(biases[channel], 0);
     });
     expect(model!.rmse).toBeLessThan(6);
+    expect(model!.accepted).toBe(true);
+    expect(model!.excludedFraction).toBeGreaterThan(0.05);
+    expect(model!.rmse).toBeLessThan(model!.baselineRmse);
+  });
+
+  it("does not invent a global correction from a local black-to-white edit", () => {
+    const width = 140;
+    const height = 100;
+    const reference = texture(width, height);
+    const movingData = new Uint8Array(reference.data);
+    for (let y = 24; y < 68; y++) {
+      for (let x = 84; x < 126; x++) {
+        const offset = (y * width + x) * 3;
+        reference.data[offset] = 20;
+        reference.data[offset + 1] = 18;
+        reference.data[offset + 2] = 16;
+        movingData[offset] = 235;
+        movingData[offset + 1] = 232;
+        movingData[offset + 2] = 228;
+      }
+    }
+    const moving = { ...reference, data: movingData };
+    const model = fitPhotometricModel(reference, moving, {
+      a: 1,
+      b: 0,
+      tx: 0,
+      ty: 0,
+    });
+    expect(model).not.toBeNull();
+    expect(model!.excludedFraction).toBeGreaterThan(0.08);
+    expect(model!.accepted).toBe(false);
+    expect(model!.rejectionReason).toBe("validation improvement is too small");
+    model!.gains.forEach((gain) => expect(gain).toBeCloseTo(1, 2));
+    model!.biases.forEach((bias) => expect(bias).toBeCloseTo(0, 1));
   });
 
   it("keeps transform geometry exact across feature and refinement resolutions", () => {

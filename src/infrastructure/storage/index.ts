@@ -194,6 +194,27 @@ export function setRegistrationQuality(quality: StoredRegistrationQuality): void
   local().setItem("registration_quality", quality);
 }
 
+export type StoredPhotometricCorrectionScope = "auto" | "luminance" | "color";
+
+export function getPhotometricCorrectionEnabled(): boolean {
+  return local().getItem("photometric_correction_enabled") === "true";
+}
+
+export function setPhotometricCorrectionEnabled(enabled: boolean): void {
+  local().setItem("photometric_correction_enabled", String(enabled));
+}
+
+export function getPhotometricCorrectionScope(): StoredPhotometricCorrectionScope {
+  const saved = local().getItem("photometric_correction_scope");
+  return saved === "luminance" || saved === "color" ? saved : "auto";
+}
+
+export function setPhotometricCorrectionScope(
+  scope: StoredPhotometricCorrectionScope,
+): void {
+  local().setItem("photometric_correction_scope", scope);
+}
+
 export function getEraseModelId(): string | null {
   return local().getItem("erase_model_id") || null;
 }

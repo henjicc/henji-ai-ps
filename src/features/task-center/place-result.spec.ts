@@ -10,6 +10,8 @@ const mocks = vi.hoisted(() => ({
   replaceLayerContent: vi.fn(),
   layerExists: vi.fn(),
   applyPlacementMask: vi.fn(),
+  applyPhotometricAdjustment: vi.fn(),
+  deletePhotometricAdjustments: vi.fn(),
   autoAlignPlacedResult: vi.fn(),
 }));
 
@@ -22,6 +24,11 @@ vi.mock("../../photoshop/commands/layer", () => ({
 
 vi.mock("./auto-align-result", () => ({
   autoAlignPlacedResult: mocks.autoAlignPlacedResult,
+}));
+
+vi.mock("../../photoshop/commands/photometric", () => ({
+  applyPhotometricAdjustment: mocks.applyPhotometricAdjustment,
+  deletePhotometricAdjustments: mocks.deletePhotometricAdjustments,
 }));
 
 vi.mock("../../store/task-store", () => ({
@@ -44,6 +51,14 @@ const registrationResult = {
   success: true,
   transform: { a: 1, b: 0, tx: 0, ty: 0 },
   diagnostics: {},
+  photometric: {
+    accepted: true,
+    kind: "rgb",
+    gains: [1.02, 1, 0.98],
+    biases: [1, 0, -1],
+    excludedFraction: 0.12,
+    validationImprovement: 0.4,
+  },
 } as RegistrationResult;
 
 function makeEditTask(): Task {
@@ -81,6 +96,9 @@ function makeEditTask(): Task {
     registrationQuality: "extreme",
     registrationStatus: "pending",
     registrationResult: null,
+    photometricCorrectionEnabled: true,
+    photometricCorrectionScope: "auto",
+    photometricAdjustmentLayerIds: [],
   };
 }
 
@@ -90,9 +108,20 @@ describe("aligned result placement", () => {
     mocks.layerExists.mockReturnValue(false);
     mocks.autoAlignPlacedResult.mockResolvedValue(registrationResult);
     mocks.applyPlacementMask.mockResolvedValue(undefined);
+    mocks.applyPhotometricAdjustment.mockResolvedValue(84);
+    mocks.deletePhotometricAdjustments.mockResolvedValue(undefined);
     mocks.placeImageToSelection.mockImplementation(
       async (...args: unknown[]) => {
         const finalizeBeforeCommit = args[8] as
+          | ((layerId: number) => Promise<void>)
+          | undefined;
+        await finalizeBeforeCommit?.(42);
+        return 42;
+      },
+    );
+    mocks.replaceLayerContent.mockImplementation(
+      async (...args: unknown[]) => {
+        const finalizeBeforeCommit = args[9] as
           | ((layerId: number) => Promise<void>)
           | undefined;
         await finalizeBeforeCommit?.(42);
@@ -124,6 +153,7 @@ describe("aligned result placement", () => {
       reference,
       expect.objectContaining({
         forceApplyResult: true,
+        photometricScope: "auto",
         featureMaxEdge: 768,
         maxKeypoints: 700,
         ransacIterations: 1200,
@@ -132,14 +162,38 @@ describe("aligned result placement", () => {
     expect(
       mocks.autoAlignPlacedResult.mock.invocationCallOrder[0],
     ).toBeLessThan(mocks.applyPlacementMask.mock.invocationCallOrder[0]);
+    expect(mocks.applyPlacementMask.mock.invocationCallOrder[0]).toBeLessThan(
+      mocks.applyPhotometricAdjustment.mock.invocationCallOrder[0],
+    );
+    expect(mocks.applyPhotometricAdjustment).toHaveBeenCalledWith(
+      42,
+      registrationResult.photometric,
+      7,
+    );
     expect(updatePlacement).toHaveBeenNthCalledWith(1, "task-1", {
       registrationStatus: "applied",
       registrationResult,
+      photometricAdjustmentLayerIds: [84],
     });
     expect(updatePlacement).toHaveBeenLastCalledWith("task-1", {
       layerId: 42,
       selectedUrl: "result-url",
       clearPendingPlacement: true,
     });
+  });
+
+  it("removes the previous clipped correction after a replacement succeeds", async () => {
+    mocks.layerExists.mockReturnValue(true);
+    const task = makeEditTask();
+    task.lastPlacedLayerId = 21;
+    task.currentSelectedUrl = "old-url";
+    task.photometricAdjustmentLayerIds = [84];
+
+    await placeResultForTask(task, "new-url", vi.fn());
+
+    expect(mocks.deletePhotometricAdjustments).toHaveBeenCalledWith([84], 7);
+    expect(
+      mocks.replaceLayerContent.mock.invocationCallOrder[0],
+    ).toBeLessThan(mocks.deletePhotometricAdjustments.mock.invocationCallOrder[0]);
   });
 });
