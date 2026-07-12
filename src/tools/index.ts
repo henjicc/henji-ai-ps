@@ -1,9 +1,17 @@
 import type { Tool } from "../core/types/tool";
 import { quickSaveTool } from "./quick-save";
 import { imageEraseTool } from "./image-erase";
+import { registrationLabTool } from "./registration-lab";
 
 // Registry of available tools. Order determines dropdown display order.
-const TOOLS: Tool[] = [quickSaveTool, imageEraseTool];
+const isDevelopmentBuild = ["dev", "build"].includes(
+  String(import.meta.env.VITE_BOLT_MODE || ""),
+);
+const TOOLS: Tool[] = [
+  quickSaveTool,
+  imageEraseTool,
+  ...(isDevelopmentBuild ? [registrationLabTool] : []),
+];
 
 class ToolManagerClass {
   getTools(): Tool[] {

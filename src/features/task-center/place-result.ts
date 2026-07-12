@@ -2,6 +2,7 @@ import {
   placeImageToSelection,
   replaceLayerContent,
   layerExists,
+  applyPlacementMask,
 } from "../../photoshop/commands/layer";
 import {
   useTaskStore,
@@ -9,12 +10,16 @@ import {
   TASK_STATUS_COMPLETED,
   TASK_STATUS_RUNNING,
 } from "../../store/task-store";
-import type { Task } from "../../store/task-store";
+import type { RegistrationPlacementStatus, Task } from "../../store/task-store";
+import type { RegistrationResult } from "../../core/registration";
+import { autoAlignPlacedResult } from "./auto-align-result";
 
 interface PlacementPatch {
   layerId?: number | null;
   selectedUrl?: string | null;
   clearPendingPlacement?: boolean;
+  registrationStatus?: RegistrationPlacementStatus | null;
+  registrationResult?: RegistrationResult | null;
 }
 
 /**
@@ -28,9 +33,7 @@ export async function placeResultForTask(
   updatePlacement: (taskId: string, patch: PlacementPatch) => void,
 ): Promise<void> {
   const layerId = task.lastPlacedLayerId;
-  const stillExists = layerId
-    ? layerExists(layerId, task.documentId)
-    : false;
+  const stillExists = layerId ? layerExists(layerId, task.documentId) : false;
   if (stillExists && url === task.currentSelectedUrl) return;
 
   if (task.tabType === "erase") {
@@ -52,6 +55,11 @@ export async function placeResultForTask(
   }
 
   const feather = task.maskMode === "selection" ? task.feather : 0;
+  const shouldAutoAlign = Boolean(
+    task.tabType === "edit" &&
+    task.registrationReference &&
+    task.selectionBounds,
+  );
 
   let newId: number | null;
   if (stillExists && layerId) {
@@ -62,7 +70,8 @@ export async function placeResultForTask(
       task.prompt,
       feather,
       task.documentId,
-      task.maskMode,
+      shouldAutoAlign ? "none" : task.maskMode,
+      shouldAutoAlign,
     );
   } else {
     newId = await placeImageToSelection(
@@ -71,8 +80,50 @@ export async function placeResultForTask(
       task.prompt,
       feather,
       task.documentId,
-      task.maskMode,
+      shouldAutoAlign ? "none" : task.maskMode,
+      undefined,
+      shouldAutoAlign,
     );
+  }
+
+  if (
+    shouldAutoAlign &&
+    newId &&
+    task.registrationReference &&
+    task.selectionBounds
+  ) {
+    let registrationStatus: RegistrationPlacementStatus = "unavailable";
+    let registrationResult: RegistrationResult | null = null;
+    try {
+      registrationResult = await autoAlignPlacedResult(
+        task.documentId,
+        newId,
+        task.selectionBounds,
+        task.registrationReference,
+      );
+      registrationStatus = registrationResult
+        ? registrationResult.success
+          ? "applied"
+          : "rejected"
+        : "unavailable";
+    } catch (error) {
+      registrationStatus = "error";
+      console.warn(
+        "[Registration] Auto alignment failed; using legacy placement:",
+        error,
+      );
+    }
+    await applyPlacementMask(
+      newId,
+      task.selectionBounds,
+      feather,
+      task.maskMode,
+      task.documentId,
+    );
+    updatePlacement(task.taskId, {
+      registrationStatus,
+      registrationResult,
+    });
   }
 
   updatePlacement(task.taskId, {
@@ -96,7 +147,10 @@ export async function autoPlaceIfActive(taskId: string): Promise<void> {
 
   // 同一文档还有其他任务在运行时，不自动放置，让用户从任务面板手动选择
   const otherRunning = Object.values(store.tasks).some(
-    (t) => t.taskId !== taskId && t.documentId === task.documentId && t.status === TASK_STATUS_RUNNING,
+    (t) =>
+      t.taskId !== taskId &&
+      t.documentId === task.documentId &&
+      t.status === TASK_STATUS_RUNNING,
   );
   if (otherRunning) return;
 

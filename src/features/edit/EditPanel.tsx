@@ -87,7 +87,7 @@ export const EditPanel = () => {
     let cancelled = false;
 
     try {
-      const { resultUrls, bounds } = await runEditGeneration({
+      const { resultUrls, bounds, registrationReference } = await runEditGeneration({
         model,
         prompt,
         referenceImages: model.capabilities.ref_images ? refImages : [],
@@ -97,7 +97,7 @@ export const EditPanel = () => {
           useTaskStore.getState().tasks[created.taskId]?.status ===
             TASK_STATUS_CANCELLED,
       });
-      completeTask(created.taskId, resultUrls, bounds);
+      completeTask(created.taskId, resultUrls, bounds, registrationReference);
       await autoPlaceIfActive(created.taskId);
     } catch (e) {
       cancelled =

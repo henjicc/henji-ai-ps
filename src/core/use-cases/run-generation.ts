@@ -1,7 +1,7 @@
 import type { CancelCheck, GenerateOptions, Model } from "../types";
 import {
   getSelectionBounds,
-  getSelectionBase64,
+  getSelectionCapture,
   getDocumentSize,
   type SelectionBounds,
 } from "../../photoshop/queries/selection";
@@ -18,6 +18,8 @@ import {
 } from "../../shared/utils/size";
 import { getApiKey } from "../../infrastructure/storage";
 import { t } from "../../i18n";
+import { captureActiveRegistrationReference } from "../../photoshop/queries/registration";
+import type { RegistrationFrame } from "../registration";
 
 /** Capability-driven control values collected from the panel UI. */
 export interface GenControls {
@@ -53,6 +55,7 @@ export interface GenerationResult {
   resultUrls: string[];
   bounds: SelectionBounds;
   prompt: string;
+  registrationReference: RegistrationFrame | null;
 }
 
 /** Build model-specific options from capabilities + UI control values. */
@@ -63,7 +66,8 @@ export function collectModelOptions(
   const caps = model.capabilities;
   const out: Partial<GenerateOptions> = {};
 
-  if (caps.optimize_prompt) out.optimizePrompt = controls.optimizePrompt || "disabled";
+  if (caps.optimize_prompt)
+    out.optimizePrompt = controls.optimizePrompt || "disabled";
   if (caps.negative_prompt) out.negativePrompt = controls.negativePrompt || "";
   if (caps.steps) out.steps = Number(controls.steps ?? 30);
   if (caps.guidance) out.guidance = Number(controls.guidance ?? 3.5);
@@ -72,9 +76,12 @@ export function collectModelOptions(
   if (caps.quality) out.quality = controls.qualityHigh ? "high" : "basic";
   if (caps.quality_select) out.quality = controls.qualitySelect || "auto";
   if (caps.google_search) out.googleSearch = Boolean(controls.googleSearch);
-  if (caps.grsai_model_selector) out.grsaiModel = controls.grsaiModel || "nano-banana-pro";
-  if (caps.grsai_resolution) out.grsaiResolution = controls.grsaiResolution || "2K";
-  if (caps.grsai_gpt_version) out.grsaiGptVersion = controls.grsaiGptVersion || "gpt-image-1.5";
+  if (caps.grsai_model_selector)
+    out.grsaiModel = controls.grsaiModel || "nano-banana-pro";
+  if (caps.grsai_resolution)
+    out.grsaiResolution = controls.grsaiResolution || "2K";
+  if (caps.grsai_gpt_version)
+    out.grsaiGptVersion = controls.grsaiGptVersion || "gpt-image-1.5";
 
   return out;
 }
@@ -167,13 +174,17 @@ export async function runGeneration(
   }
 
   let selectionImage: string | null = null;
+  let registrationReference: RegistrationFrame | null = null;
   if (isEditMode) {
     try {
-      selectionImage = await getSelectionBase64(
-        model.maxInputImageDimension,
-      );
+      const capture = await getSelectionCapture(model.maxInputImageDimension);
+      selectionImage = capture.base64;
+      registrationReference = capture.registrationReference;
     } catch (selErr) {
       console.warn("Selection capture warning:", selErr);
+    }
+    if (!registrationReference) {
+      registrationReference = await captureActiveRegistrationReference(bounds);
     }
   }
 
@@ -184,7 +195,11 @@ export async function runGeneration(
   }
 
   if (model.capabilities.auto_size && controls.autoSizeMode) {
-    const dims = calculateAutoSizeDimensions(width, height, controls.autoSizeMode);
+    const dims = calculateAutoSizeDimensions(
+      width,
+      height,
+      controls.autoSizeMode,
+    );
     width = dims.width;
     height = dims.height;
   }
@@ -233,5 +248,5 @@ export async function runGeneration(
     throw new Error(t("error_no_images"));
   }
 
-  return { resultUrls, bounds, prompt };
+  return { resultUrls, bounds, prompt, registrationReference };
 }

@@ -2,6 +2,10 @@ import { create } from "zustand";
 import { app, core } from "../photoshop/host";
 import type { SelectionBounds } from "../photoshop/queries/selection";
 import type { MaskMode } from "../photoshop/commands/layer";
+import type {
+  RegistrationFrame,
+  RegistrationResult,
+} from "../core/registration";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -14,11 +18,13 @@ export const TASK_STATUS_RUNNING = "running";
 export const TASK_STATUS_COMPLETED = "completed";
 export const TASK_STATUS_FAILED = "failed";
 export const TASK_STATUS_CANCELLED = "cancelled";
-export type TaskStatus =
-  | "running"
-  | "completed"
-  | "failed"
-  | "cancelled";
+export type TaskStatus = "running" | "completed" | "failed" | "cancelled";
+export type RegistrationPlacementStatus =
+  | "pending"
+  | "applied"
+  | "rejected"
+  | "unavailable"
+  | "error";
 
 export interface Task {
   taskId: string;
@@ -44,6 +50,10 @@ export interface Task {
   /** Erase tasks only: hidden layer holding the painted shape, used to build
    *  the backfill reveal-mask and deleted once consumed. */
   eraseStencilLayerId: number | null;
+  /** In-memory, low-resolution pre-generation pixels for robust alignment. */
+  registrationReference: RegistrationFrame | null;
+  registrationStatus: RegistrationPlacementStatus | null;
+  registrationResult: RegistrationResult | null;
 }
 
 interface Session {
@@ -75,6 +85,7 @@ interface TaskStoreState {
     taskId: string,
     resultUrls: string[],
     bounds: SelectionBounds | null,
+    registrationReference?: RegistrationFrame | null,
   ) => void;
   failTask: (taskId: string, errorMessage: string) => void;
   cancelTask: (taskId: string) => void;
@@ -87,6 +98,8 @@ interface TaskStoreState {
       layerId?: number | null;
       selectedUrl?: string | null;
       clearPendingPlacement?: boolean;
+      registrationStatus?: RegistrationPlacementStatus | null;
+      registrationResult?: RegistrationResult | null;
     },
   ) => void;
   syncOpenDocuments: () => void;
@@ -156,6 +169,9 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
       hasPendingPlacement: false,
       isOpen: true,
       eraseStencilLayerId: input.eraseStencilLayerId ?? null,
+      registrationReference: null,
+      registrationStatus: null,
+      registrationResult: null,
     };
 
     session.runningTaskIds = [...(session.runningTaskIds ?? []), taskId];
@@ -176,7 +192,10 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
           return;
         }
         const elapsed = Date.now() - startedAt;
-        const progress = Math.min(99.99, 100 * (1 - Math.exp(-elapsed / tauMs)));
+        const progress = Math.min(
+          99.99,
+          100 * (1 - Math.exp(-elapsed / tauMs)),
+        );
         get().setProgress(taskId, progress);
       }, 100),
     );
@@ -184,14 +203,16 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
     return task;
   },
 
-  completeTask: (taskId, resultUrls, bounds) => {
+  completeTask: (taskId, resultUrls, bounds, registrationReference = null) => {
     stopProgress(taskId);
     const task = get().tasks[taskId];
     if (!task) return;
     const sessions = { ...get().sessions };
     const session = sessions[task.documentId];
     if (session) {
-      session.runningTaskIds = (session.runningTaskIds ?? []).filter((id) => id !== taskId);
+      session.runningTaskIds = (session.runningTaskIds ?? []).filter(
+        (id) => id !== taskId,
+      );
       sessions[task.documentId] = { ...session };
     }
     const updated: Task = {
@@ -203,6 +224,9 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
       selectionBounds: bounds,
       hasPendingPlacement: true,
       currentSelectedUrl: resultUrls[0] || null,
+      registrationReference,
+      registrationStatus: registrationReference ? "pending" : null,
+      registrationResult: null,
     };
     set({ tasks: { ...get().tasks, [taskId]: updated }, sessions });
   },
@@ -214,7 +238,9 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
     const sessions = { ...get().sessions };
     const session = sessions[task.documentId];
     if (session) {
-      session.runningTaskIds = (session.runningTaskIds ?? []).filter((id) => id !== taskId);
+      session.runningTaskIds = (session.runningTaskIds ?? []).filter(
+        (id) => id !== taskId,
+      );
       sessions[task.documentId] = { ...session };
     }
     set({
@@ -238,7 +264,9 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
     const sessions = { ...get().sessions };
     const session = sessions[task.documentId];
     if (session) {
-      session.runningTaskIds = (session.runningTaskIds ?? []).filter((id) => id !== taskId);
+      session.runningTaskIds = (session.runningTaskIds ?? []).filter(
+        (id) => id !== taskId,
+      );
       sessions[task.documentId] = { ...session };
     }
     set({
@@ -262,7 +290,9 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
     const sessions = { ...get().sessions };
     const session = sessions[task.documentId];
     if (session) {
-      session.runningTaskIds = (session.runningTaskIds ?? []).filter((id) => id !== taskId);
+      session.runningTaskIds = (session.runningTaskIds ?? []).filter(
+        (id) => id !== taskId,
+      );
       sessions[task.documentId] = { ...session };
     }
     delete tasks[taskId];
@@ -300,7 +330,9 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
         [taskId]: {
           ...task,
           lastPlacedLayerId:
-            patch.layerId !== undefined ? patch.layerId : task.lastPlacedLayerId,
+            patch.layerId !== undefined
+              ? patch.layerId
+              : task.lastPlacedLayerId,
           currentSelectedUrl:
             patch.selectedUrl !== undefined
               ? patch.selectedUrl
@@ -308,6 +340,14 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
           hasPendingPlacement: patch.clearPendingPlacement
             ? false
             : task.hasPendingPlacement,
+          registrationStatus:
+            patch.registrationStatus !== undefined
+              ? patch.registrationStatus
+              : task.registrationStatus,
+          registrationResult:
+            patch.registrationResult !== undefined
+              ? patch.registrationResult
+              : task.registrationResult,
         },
       },
     });

@@ -1,0 +1,215 @@
+import type { RegistrationFrame, SimilarityTransform } from "./types";
+import { normalizedLuminance } from "./normalized-luminance";
+
+interface StructuralImage {
+  width: number;
+  height: number;
+  gradient: Float32Array;
+  validMask?: Uint8Array;
+}
+
+export interface SimilarityRefinementResult {
+  transform: SimilarityTransform;
+  scoreBefore: number;
+  scoreAfter: number;
+  iterations: number;
+}
+
+interface CenteredParameters {
+  logScale: number;
+  angle: number;
+  dx: number;
+  dy: number;
+}
+
+function toStructuralImage(frame: RegistrationFrame): StructuralImage {
+  const count = frame.width * frame.height;
+  const gray = normalizedLuminance(frame);
+  const gradient = new Float32Array(count);
+  let maxGradient = 0;
+  for (let y = 1; y < frame.height - 1; y++) {
+    for (let x = 1; x < frame.width - 1; x++) {
+      const index = y * frame.width + x;
+      if (frame.validMask && !frame.validMask[index]) continue;
+      const gx = gray[index + 1] - gray[index - 1];
+      const gy = gray[index + frame.width] - gray[index - frame.width];
+      const value = Math.hypot(gx, gy);
+      gradient[index] = value;
+      if (value > maxGradient) maxGradient = value;
+    }
+  }
+  if (maxGradient > 0) {
+    for (let i = 0; i < count; i++) gradient[i] /= maxGradient;
+  }
+  return {
+    width: frame.width,
+    height: frame.height,
+    gradient,
+    validMask: frame.validMask,
+  };
+}
+
+function toCentered(
+  transform: SimilarityTransform,
+  width: number,
+  height: number,
+): CenteredParameters {
+  const centerX = width / 2;
+  const centerY = height / 2;
+  return {
+    logScale: Math.log(Math.max(1e-6, Math.hypot(transform.a, transform.b))),
+    angle: Math.atan2(transform.b, transform.a),
+    dx: transform.a * centerX - transform.b * centerY + transform.tx - centerX,
+    dy: transform.b * centerX + transform.a * centerY + transform.ty - centerY,
+  };
+}
+
+function fromCentered(
+  parameters: CenteredParameters,
+  width: number,
+  height: number,
+): SimilarityTransform {
+  const scale = Math.exp(parameters.logScale);
+  const a = scale * Math.cos(parameters.angle);
+  const b = scale * Math.sin(parameters.angle);
+  const centerX = width / 2;
+  const centerY = height / 2;
+  return {
+    a,
+    b,
+    tx: centerX + parameters.dx - a * centerX + b * centerY,
+    ty: centerY + parameters.dy - b * centerX - a * centerY,
+  };
+}
+
+function bilinear(image: StructuralImage, x: number, y: number): number | null {
+  const x0 = Math.floor(x);
+  const y0 = Math.floor(y);
+  if (x0 < 0 || y0 < 0 || x0 + 1 >= image.width || y0 + 1 >= image.height) {
+    return null;
+  }
+  const i00 = y0 * image.width + x0;
+  const i10 = i00 + 1;
+  const i01 = i00 + image.width;
+  const i11 = i01 + 1;
+  if (
+    image.validMask &&
+    (!image.validMask[i00] ||
+      !image.validMask[i10] ||
+      !image.validMask[i01] ||
+      !image.validMask[i11])
+  ) {
+    return null;
+  }
+  const fx = x - x0;
+  const fy = y - y0;
+  const top = image.gradient[i00] * (1 - fx) + image.gradient[i10] * fx;
+  const bottom = image.gradient[i01] * (1 - fx) + image.gradient[i11] * fx;
+  return top * (1 - fy) + bottom * fy;
+}
+
+function structuralScore(
+  reference: StructuralImage,
+  moving: StructuralImage,
+  transform: SimilarityTransform,
+): number {
+  const determinant = transform.a * transform.a + transform.b * transform.b;
+  if (determinant < 1e-8) return -Infinity;
+  let weightedError = 0;
+  let weightSum = 0;
+  let samples = 0;
+  for (let y = 3; y < reference.height - 3; y += 2) {
+    for (let x = 3; x < reference.width - 3; x += 2) {
+      const referenceIndex = y * reference.width + x;
+      if (reference.validMask && !reference.validMask[referenceIndex]) continue;
+      const dx = x - transform.tx;
+      const dy = y - transform.ty;
+      const movingX = (transform.a * dx + transform.b * dy) / determinant;
+      const movingY = (-transform.b * dx + transform.a * dy) / determinant;
+      const movingValue = bilinear(moving, movingX, movingY);
+      if (movingValue == null) continue;
+      const referenceValue = reference.gradient[referenceIndex];
+      const residual = Math.abs(referenceValue - movingValue);
+      // Huber-like weighting suppresses generated/occluded regions while
+      // emphasizing pixels that contain actual structure.
+      const robustWeight = residual <= 0.12 ? 1 : 0.12 / residual;
+      const structureWeight = 0.05 + Math.max(referenceValue, movingValue);
+      const weight = robustWeight * structureWeight;
+      weightedError += weight * residual * residual;
+      weightSum += weight;
+      samples++;
+    }
+  }
+  if (samples < 100 || weightSum <= 0) return -Infinity;
+  return 1 - Math.sqrt(weightedError / weightSum);
+}
+
+/** Refine a reliable feature transform within a deliberately small basin.
+ * This improves subpixel placement without allowing direct alignment to
+ * reinterpret a real generative edit as geometry. */
+export function refineSimilarityTransform(
+  referenceFrame: RegistrationFrame,
+  movingFrame: RegistrationFrame,
+  initial: SimilarityTransform,
+): SimilarityRefinementResult {
+  const reference = toStructuralImage(referenceFrame);
+  const moving = toStructuralImage(movingFrame);
+  const width = reference.width;
+  const height = reference.height;
+  const initialParameters = toCentered(initial, width, height);
+  let parameters = { ...initialParameters };
+  let transform = initial;
+  const scoreBefore = structuralScore(reference, moving, initial);
+  let bestScore = scoreBefore;
+  let iterations = 0;
+  const translationSteps = [1, 0.5, 0.25, 0.125];
+  const angleSteps = [0.08, 0.04, 0.02, 0.01].map(
+    (degrees) => (degrees * Math.PI) / 180,
+  );
+  const scaleSteps = [0.0015, 0.00075, 0.000375, 0.0001875];
+
+  for (let level = 0; level < translationSteps.length; level++) {
+    const axes: Array<[keyof CenteredParameters, number]> = [
+      ["dx", translationSteps[level]],
+      ["dy", translationSteps[level]],
+      ["angle", angleSteps[level]],
+      ["logScale", scaleSteps[level]],
+    ];
+    for (let pass = 0; pass < 2; pass++) {
+      let improved = false;
+      for (const [key, step] of axes) {
+        for (const direction of [-1, 1]) {
+          const candidate = {
+            ...parameters,
+            [key]: parameters[key] + step * direction,
+          };
+          if (
+            Math.abs(candidate.dx - initialParameters.dx) > 3 ||
+            Math.abs(candidate.dy - initialParameters.dy) > 3 ||
+            Math.abs(candidate.angle - initialParameters.angle) >
+              (0.5 * Math.PI) / 180 ||
+            Math.abs(candidate.logScale - initialParameters.logScale) > 0.01
+          ) {
+            continue;
+          }
+          const candidateTransform = fromCentered(candidate, width, height);
+          const score = structuralScore(reference, moving, candidateTransform);
+          iterations++;
+          if (score > bestScore + 1e-6) {
+            bestScore = score;
+            parameters = candidate;
+            transform = candidateTransform;
+            improved = true;
+          }
+        }
+      }
+      if (!improved) break;
+    }
+  }
+  return {
+    transform: bestScore > scoreBefore ? transform : initial,
+    scoreBefore,
+    scoreAfter: Math.max(scoreBefore, bestScore),
+    iterations,
+  };
+}

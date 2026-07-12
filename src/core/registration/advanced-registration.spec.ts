@@ -1,0 +1,180 @@
+import { describe, expect, it } from "vitest";
+import { fitPhotometricModel } from "./photometric";
+import { refineSimilarityTransform } from "./refine-similarity";
+import type { RegistrationFrame, SimilarityTransform } from "./types";
+
+function centeredTransform(
+  width: number,
+  height: number,
+  scale: number,
+  angleDegrees: number,
+  dx: number,
+  dy: number,
+): SimilarityTransform {
+  const angle = (angleDegrees * Math.PI) / 180;
+  const a = scale * Math.cos(angle);
+  const b = scale * Math.sin(angle);
+  const cx = width / 2;
+  const cy = height / 2;
+  return {
+    a,
+    b,
+    tx: cx + dx - a * cx + b * cy,
+    ty: cy + dy - b * cx - a * cy,
+  };
+}
+
+function texture(width: number, height: number): RegistrationFrame {
+  const data = new Uint8Array(width * height * 3);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const base =
+        110 +
+        45 * Math.sin(x * 0.17) +
+        35 * Math.cos(y * 0.21) +
+        28 * Math.sin((x + y) * 0.11) +
+        (Math.abs(y - x * 0.43 - 17) < 2 ? 65 : 0);
+      const offset = (y * width + x) * 3;
+      data[offset] = Math.max(0, Math.min(255, base));
+      data[offset + 1] = Math.max(0, Math.min(255, base * 0.82 + x * 0.2));
+      data[offset + 2] = Math.max(0, Math.min(255, base * 0.68 + y * 0.28));
+    }
+  }
+  return { width, height, components: 3, data };
+}
+
+function bilinearChannel(
+  frame: RegistrationFrame,
+  x: number,
+  y: number,
+  channel: number,
+): number {
+  const x0 = Math.floor(x);
+  const y0 = Math.floor(y);
+  if (x0 < 0 || y0 < 0 || x0 + 1 >= frame.width || y0 + 1 >= frame.height) {
+    return 0;
+  }
+  const fx = x - x0;
+  const fy = y - y0;
+  const at = (px: number, py: number) =>
+    frame.data[(py * frame.width + px) * frame.components + channel];
+  const top = at(x0, y0) * (1 - fx) + at(x0 + 1, y0) * fx;
+  const bottom = at(x0, y0 + 1) * (1 - fx) + at(x0 + 1, y0 + 1) * fx;
+  return top * (1 - fy) + bottom * fy;
+}
+
+function warpedMoving(
+  reference: RegistrationFrame,
+  transform: SimilarityTransform,
+): RegistrationFrame {
+  const data = new Uint8Array(reference.data.length);
+  for (let y = 0; y < reference.height; y++) {
+    for (let x = 0; x < reference.width; x++) {
+      const referenceX = transform.a * x - transform.b * y + transform.tx;
+      const referenceY = transform.b * x + transform.a * y + transform.ty;
+      const offset = (y * reference.width + x) * 3;
+      for (let channel = 0; channel < 3; channel++) {
+        const value = bilinearChannel(
+          reference,
+          referenceX,
+          referenceY,
+          channel,
+        );
+        data[offset + channel] = Math.max(0, Math.min(255, value * 0.78 + 24));
+      }
+    }
+  }
+  // Local edit: direct refinement must downweight this block.
+  for (let y = 55; y < 105; y++) {
+    for (let x = 125; x < 195; x++) {
+      const offset = (y * reference.width + x) * 3;
+      data[offset] = 240;
+      data[offset + 1] = (x * 3 + y * 5) & 255;
+      data[offset + 2] = 35;
+    }
+  }
+  return { ...reference, data };
+}
+
+function transformError(
+  actual: SimilarityTransform,
+  expected: SimilarityTransform,
+  width: number,
+  height: number,
+): number {
+  const points = [
+    [width * 0.2, height * 0.2],
+    [width * 0.8, height * 0.2],
+    [width * 0.2, height * 0.8],
+    [width * 0.8, height * 0.8],
+    [width * 0.5, height * 0.5],
+  ];
+  return (
+    points.reduce((sum, [x, y]) => {
+      const ax = actual.a * x - actual.b * y + actual.tx;
+      const ay = actual.b * x + actual.a * y + actual.ty;
+      const ex = expected.a * x - expected.b * y + expected.tx;
+      const ey = expected.b * x + expected.a * y + expected.ty;
+      return sum + Math.hypot(ax - ex, ay - ey);
+    }, 0) / points.length
+  );
+}
+
+describe("advanced registration refinement", () => {
+  it("improves a near-correct transform under color change and local editing", () => {
+    const width = 260;
+    const height = 180;
+    const reference = texture(width, height);
+    const expected = centeredTransform(width, height, 0.996, 0.24, 0.65, -0.45);
+    const moving = warpedMoving(reference, expected);
+    const initial = centeredTransform(width, height, 0.998, 0.3, 1.35, -0.95);
+    const result = refineSimilarityTransform(reference, moving, initial);
+    expect(result.scoreAfter).toBeGreaterThan(result.scoreBefore);
+    expect(
+      transformError(result.transform, expected, width, height),
+    ).toBeLessThan(transformError(initial, expected, width, height));
+  });
+
+  it("recovers robust per-channel gain and bias while ignoring a changed block", () => {
+    const width = 120;
+    const height = 90;
+    const moving = texture(width, height);
+    const gains = [1.08, 0.91, 1.04];
+    const biases = [7, 11, -3];
+    const referenceData = new Uint8Array(moving.data.length);
+    for (let i = 0; i < moving.data.length; i += 3) {
+      for (let channel = 0; channel < 3; channel++) {
+        referenceData[i + channel] = Math.max(
+          0,
+          Math.min(
+            255,
+            moving.data[i + channel] * gains[channel] + biases[channel],
+          ),
+        );
+      }
+    }
+    for (let y = 25; y < 58; y++) {
+      for (let x = 72; x < 108; x++) {
+        const offset = (y * width + x) * 3;
+        referenceData[offset] = 10;
+        referenceData[offset + 1] = 245;
+        referenceData[offset + 2] = 80;
+      }
+    }
+    const reference = { ...moving, data: referenceData };
+    const model = fitPhotometricModel(reference, moving, {
+      a: 1,
+      b: 0,
+      tx: 0,
+      ty: 0,
+    });
+    expect(model).not.toBeNull();
+    model!.gains.forEach((gain, channel) => {
+      expect(gain).toBeCloseTo(gains[channel], 1);
+    });
+    model!.biases.forEach((bias, channel) => {
+      expect(bias).toBeCloseTo(biases[channel], 0);
+    });
+    expect(model!.rmse).toBeLessThan(6);
+  });
+});

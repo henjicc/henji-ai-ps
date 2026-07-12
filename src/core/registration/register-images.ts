@@ -1,0 +1,948 @@
+import type {
+  RegistrationFrame,
+  RegistrationOptions,
+  RegistrationResult,
+  SimilarityTransform,
+} from "./types";
+import { refineSimilarityTransform } from "./refine-similarity";
+import { fitPhotometricModel } from "./photometric";
+import { normalizedLuminance } from "./normalized-luminance";
+
+interface GrayImage {
+  width: number;
+  height: number;
+  data: Float32Array;
+  validMask?: Uint8Array;
+}
+
+interface Keypoint {
+  x: number;
+  y: number;
+  score: number;
+  descriptor: Uint32Array;
+}
+
+export interface PointMatch {
+  movingX: number;
+  movingY: number;
+  referenceX: number;
+  referenceY: number;
+  distance?: number;
+}
+
+const IDENTITY: SimilarityTransform = { a: 1, b: 0, tx: 0, ty: 0 };
+const PYRAMID_SCALES = [1, 0.82, 0.67];
+const DESCRIPTOR_WORDS = 4;
+const DESCRIPTOR_BITS = DESCRIPTOR_WORDS * 32;
+const PATCH_RADIUS = 11;
+
+export const DEFAULT_REGISTRATION_OPTIONS: RegistrationOptions = {
+  maxKeypoints: 540,
+  gridColumns: 8,
+  gridRows: 8,
+  ratioThreshold: 0.88,
+  ransacIterations: 900,
+  inlierThreshold: 3.5,
+  minInliers: 14,
+  minCoverage: 0.1,
+  maxScaleChange: 0.4,
+  maxRotationDegrees: 25,
+  minLocalAnchorInliers: 6,
+};
+
+function emptyResult(startedAt: number, reason: string): RegistrationResult {
+  return {
+    success: false,
+    model: "identity",
+    transform: { ...IDENTITY },
+    confidence: 0,
+    diagnostics: {
+      referenceKeypoints: 0,
+      movingKeypoints: 0,
+      matches: 0,
+      inliers: 0,
+      inlierRatio: 0,
+      coverage: 0,
+      medianError: Infinity,
+      structuralScore: 0,
+      changedFraction: 1,
+      scale: 1,
+      rotationDegrees: 0,
+      translationX: 0,
+      translationY: 0,
+      elapsedMs: Date.now() - startedAt,
+      reason,
+    },
+  };
+}
+
+function frameToGray(frame: RegistrationFrame): GrayImage {
+  const count = frame.width * frame.height;
+  if (frame.width < 8 || frame.height < 8 || frame.data.length < count) {
+    throw new Error("Invalid registration frame");
+  }
+  const gray = normalizedLuminance(frame);
+  return {
+    width: frame.width,
+    height: frame.height,
+    data: gray,
+    validMask: frame.validMask,
+  };
+}
+
+function resizeGray(source: GrayImage, scale: number): GrayImage {
+  if (scale === 1) return source;
+  const width = Math.max(16, Math.round(source.width * scale));
+  const height = Math.max(16, Math.round(source.height * scale));
+  const data = new Float32Array(width * height);
+  const validMask = source.validMask
+    ? new Uint8Array(width * height)
+    : undefined;
+  for (let y = 0; y < height; y++) {
+    const sy = Math.min(source.height - 1, (y + 0.5) / scale - 0.5);
+    const y0 = Math.max(0, Math.floor(sy));
+    const y1 = Math.min(source.height - 1, y0 + 1);
+    const fy = sy - y0;
+    for (let x = 0; x < width; x++) {
+      const sx = Math.min(source.width - 1, (x + 0.5) / scale - 0.5);
+      const x0 = Math.max(0, Math.floor(sx));
+      const x1 = Math.min(source.width - 1, x0 + 1);
+      const fx = sx - x0;
+      const top =
+        source.data[y0 * source.width + x0] * (1 - fx) +
+        source.data[y0 * source.width + x1] * fx;
+      const bottom =
+        source.data[y1 * source.width + x0] * (1 - fx) +
+        source.data[y1 * source.width + x1] * fx;
+      data[y * width + x] = top * (1 - fy) + bottom * fy;
+      if (validMask && source.validMask) {
+        const maskX = Math.min(source.width - 1, Math.max(0, Math.round(sx)));
+        const maskY = Math.min(source.height - 1, Math.max(0, Math.round(sy)));
+        validMask[y * width + x] =
+          source.validMask[maskY * source.width + maskX];
+      }
+    }
+  }
+  return { width, height, data, validMask };
+}
+
+function isPatchValid(image: GrayImage, x: number, y: number): boolean {
+  if (!image.validMask) return true;
+  const radius = PATCH_RADIUS + 1;
+  const points = [
+    [x, y],
+    [x - radius, y - radius],
+    [x + radius, y - radius],
+    [x - radius, y + radius],
+    [x + radius, y + radius],
+  ];
+  return points.every(([px, py]) => {
+    const ix = Math.round(px);
+    const iy = Math.round(py);
+    return (
+      ix >= 0 &&
+      iy >= 0 &&
+      ix < image.width &&
+      iy < image.height &&
+      image.validMask![iy * image.width + ix] !== 0
+    );
+  });
+}
+
+function sample(image: GrayImage, x: number, y: number): number {
+  const ix = Math.max(0, Math.min(image.width - 1, Math.round(x)));
+  const iy = Math.max(0, Math.min(image.height - 1, Math.round(y)));
+  return image.data[iy * image.width + ix];
+}
+
+function bilinearSample(image: GrayImage, x: number, y: number): number {
+  const x0 = Math.floor(x);
+  const y0 = Math.floor(y);
+  const x1 = Math.min(image.width - 1, x0 + 1);
+  const y1 = Math.min(image.height - 1, y0 + 1);
+  const fx = x - x0;
+  const fy = y - y0;
+  const top =
+    image.data[y0 * image.width + x0] * (1 - fx) +
+    image.data[y0 * image.width + x1] * fx;
+  const bottom =
+    image.data[y1 * image.width + x0] * (1 - fx) +
+    image.data[y1 * image.width + x1] * fx;
+  return top * (1 - fy) + bottom * fy;
+}
+
+function descriptorPairs(): Int8Array {
+  const pairs = new Int8Array(DESCRIPTOR_BITS * 4);
+  let state = 0x6d2b79f5;
+  const random = () => {
+    state = (Math.imul(state ^ (state >>> 15), state | 1) + 0x9e3779b9) | 0;
+    state ^= state + Math.imul(state ^ (state >>> 7), state | 61);
+    return ((state ^ (state >>> 14)) >>> 0) / 4294967296;
+  };
+  for (let i = 0; i < DESCRIPTOR_BITS; i++) {
+    for (let p = 0; p < 2; p++) {
+      const angle = random() * Math.PI * 2;
+      const radius = Math.sqrt(random()) * PATCH_RADIUS;
+      pairs[i * 4 + p * 2] = Math.round(Math.cos(angle) * radius);
+      pairs[i * 4 + p * 2 + 1] = Math.round(Math.sin(angle) * radius);
+    }
+  }
+  return pairs;
+}
+
+const BRIEF_PAIRS = descriptorPairs();
+
+function describe(image: GrayImage, x: number, y: number): Uint32Array {
+  let mx = 0;
+  let my = 0;
+  for (let oy = -6; oy <= 6; oy += 2) {
+    for (let ox = -6; ox <= 6; ox += 2) {
+      const value = sample(image, x + ox, y + oy) + 3;
+      mx += ox * value;
+      my += oy * value;
+    }
+  }
+  const angle = Math.atan2(my, mx);
+  const cos = Math.cos(angle);
+  const sin = Math.sin(angle);
+  const out = new Uint32Array(DESCRIPTOR_WORDS);
+  for (let bit = 0; bit < DESCRIPTOR_BITS; bit++) {
+    const offset = bit * 4;
+    const x1 = BRIEF_PAIRS[offset];
+    const y1 = BRIEF_PAIRS[offset + 1];
+    const x2 = BRIEF_PAIRS[offset + 2];
+    const y2 = BRIEF_PAIRS[offset + 3];
+    const p1 = sample(image, x + x1 * cos - y1 * sin, y + x1 * sin + y1 * cos);
+    const p2 = sample(image, x + x2 * cos - y2 * sin, y + x2 * sin + y2 * cos);
+    if (p1 < p2) out[bit >>> 5] |= 1 << (bit & 31);
+  }
+  return out;
+}
+
+function detectLevel(
+  image: GrayImage,
+  originalScale: number,
+  options: RegistrationOptions,
+  limit: number,
+): Keypoint[] {
+  const margin = PATCH_RADIUS + 3;
+  const candidates: Array<{ x: number; y: number; score: number }> = [];
+  const response = new Float32Array(image.width * image.height);
+  let maxResponse = 0;
+  for (let y = margin; y < image.height - margin; y++) {
+    for (let x = margin; x < image.width - margin; x++) {
+      if (!isPatchValid(image, x, y)) continue;
+      let sxx = 0;
+      let syy = 0;
+      let sxy = 0;
+      for (let oy = -1; oy <= 1; oy++) {
+        const row = (y + oy) * image.width;
+        for (let ox = -1; ox <= 1; ox++) {
+          const index = row + x + ox;
+          const gx = image.data[index + 1] - image.data[index - 1];
+          const gy =
+            image.data[index + image.width] - image.data[index - image.width];
+          sxx += gx * gx;
+          syy += gy * gy;
+          sxy += gx * gy;
+        }
+      }
+      const determinant = sxx * syy - sxy * sxy;
+      const trace = sxx + syy;
+      const score = determinant - 0.045 * trace * trace;
+      response[y * image.width + x] = score;
+      if (score > maxResponse) maxResponse = score;
+    }
+  }
+  const threshold = maxResponse * 0.012;
+  for (let y = margin; y < image.height - margin; y += 2) {
+    for (let x = margin; x < image.width - margin; x += 2) {
+      const score = response[y * image.width + x];
+      if (score <= threshold) continue;
+      let localMax = true;
+      for (let oy = -2; oy <= 2 && localMax; oy++) {
+        for (let ox = -2; ox <= 2; ox++) {
+          if (response[(y + oy) * image.width + x + ox] > score) {
+            localMax = false;
+            break;
+          }
+        }
+      }
+      if (localMax) candidates.push({ x, y, score });
+    }
+  }
+  candidates.sort((a, b) => b.score - a.score);
+  const perCell = Math.max(
+    1,
+    Math.ceil(limit / (options.gridColumns * options.gridRows)),
+  );
+  const counts = new Uint16Array(options.gridColumns * options.gridRows);
+  const selected: Keypoint[] = [];
+  for (const candidate of candidates) {
+    const column = Math.min(
+      options.gridColumns - 1,
+      Math.floor((candidate.x / image.width) * options.gridColumns),
+    );
+    const row = Math.min(
+      options.gridRows - 1,
+      Math.floor((candidate.y / image.height) * options.gridRows),
+    );
+    const cell = row * options.gridColumns + column;
+    if (counts[cell] >= perCell) continue;
+    counts[cell]++;
+    selected.push({
+      x: candidate.x / originalScale,
+      y: candidate.y / originalScale,
+      score: candidate.score,
+      descriptor: describe(image, candidate.x, candidate.y),
+    });
+    if (selected.length >= limit) break;
+  }
+  return selected;
+}
+
+function detectKeypoints(
+  image: GrayImage,
+  options: RegistrationOptions,
+): Keypoint[] {
+  const perLevel = Math.ceil(options.maxKeypoints / PYRAMID_SCALES.length);
+  const points: Keypoint[] = [];
+  for (const scale of PYRAMID_SCALES) {
+    points.push(
+      ...detectLevel(resizeGray(image, scale), scale, options, perLevel),
+    );
+  }
+  return points;
+}
+
+function popcount(value: number): number {
+  value -= (value >>> 1) & 0x55555555;
+  value = (value & 0x33333333) + ((value >>> 2) & 0x33333333);
+  return (((value + (value >>> 4)) & 0x0f0f0f0f) * 0x01010101) >>> 24;
+}
+
+function hamming(a: Uint32Array, b: Uint32Array): number {
+  let distance = 0;
+  for (let i = 0; i < DESCRIPTOR_WORDS; i++) {
+    distance += popcount((a[i] ^ b[i]) >>> 0);
+  }
+  return distance;
+}
+
+function nearest(
+  source: Keypoint[],
+  target: Keypoint[],
+  ratio: number,
+): Array<{ index: number; distance: number } | null> {
+  return source.map((point) => {
+    let best = -1;
+    let bestDistance = Infinity;
+    let secondDistance = Infinity;
+    for (let i = 0; i < target.length; i++) {
+      const distance = hamming(point.descriptor, target[i].descriptor);
+      if (distance < bestDistance) {
+        secondDistance = bestDistance;
+        bestDistance = distance;
+        best = i;
+      } else if (distance < secondDistance) {
+        secondDistance = distance;
+      }
+    }
+    if (
+      best < 0 ||
+      bestDistance > 58 ||
+      bestDistance >= secondDistance * ratio
+    ) {
+      return null;
+    }
+    return { index: best, distance: bestDistance };
+  });
+}
+
+function matchKeypoints(
+  reference: Keypoint[],
+  moving: Keypoint[],
+  ratio: number,
+): PointMatch[] {
+  const forward = nearest(moving, reference, ratio);
+  const candidates: Array<{
+    movingIndex: number;
+    referenceIndex: number;
+    distance: number;
+  }> = [];
+  forward.forEach((candidate, movingIndex) => {
+    if (candidate) {
+      candidates.push({
+        movingIndex,
+        referenceIndex: candidate.index,
+        distance: candidate.distance,
+      });
+    }
+  });
+  candidates.sort((a, b) => a.distance - b.distance);
+  const usedReference = new Set<number>();
+  const matches: PointMatch[] = [];
+  for (const candidate of candidates) {
+    if (usedReference.has(candidate.referenceIndex)) continue;
+    usedReference.add(candidate.referenceIndex);
+    const from = moving[candidate.movingIndex];
+    const to = reference[candidate.referenceIndex];
+    matches.push({
+      movingX: from.x,
+      movingY: from.y,
+      referenceX: to.x,
+      referenceY: to.y,
+      distance: candidate.distance,
+    });
+  }
+  return matches;
+}
+
+function transformPoint(transform: SimilarityTransform, x: number, y: number) {
+  return {
+    x: transform.a * x - transform.b * y + transform.tx,
+    y: transform.b * x + transform.a * y + transform.ty,
+  };
+}
+
+function errorFor(transform: SimilarityTransform, match: PointMatch): number {
+  const point = transformPoint(transform, match.movingX, match.movingY);
+  return Math.hypot(point.x - match.referenceX, point.y - match.referenceY);
+}
+
+function fromPair(
+  first: PointMatch,
+  second: PointMatch,
+): SimilarityTransform | null {
+  const px = second.movingX - first.movingX;
+  const py = second.movingY - first.movingY;
+  const qx = second.referenceX - first.referenceX;
+  const qy = second.referenceY - first.referenceY;
+  const denominator = px * px + py * py;
+  if (denominator < 16) return null;
+  const a = (qx * px + qy * py) / denominator;
+  const b = (qy * px - qx * py) / denominator;
+  return {
+    a,
+    b,
+    tx: first.referenceX - a * first.movingX + b * first.movingY,
+    ty: first.referenceY - b * first.movingX - a * first.movingY,
+  };
+}
+
+function refit(matches: PointMatch[]): SimilarityTransform | null {
+  if (matches.length < 2) return null;
+  let pmx = 0;
+  let pmy = 0;
+  let qmx = 0;
+  let qmy = 0;
+  for (const match of matches) {
+    pmx += match.movingX;
+    pmy += match.movingY;
+    qmx += match.referenceX;
+    qmy += match.referenceY;
+  }
+  pmx /= matches.length;
+  pmy /= matches.length;
+  qmx /= matches.length;
+  qmy /= matches.length;
+  let denominator = 0;
+  let numeratorA = 0;
+  let numeratorB = 0;
+  for (const match of matches) {
+    const px = match.movingX - pmx;
+    const py = match.movingY - pmy;
+    const qx = match.referenceX - qmx;
+    const qy = match.referenceY - qmy;
+    denominator += px * px + py * py;
+    numeratorA += qx * px + qy * py;
+    numeratorB += qy * px - qx * py;
+  }
+  if (denominator < 1) return null;
+  const a = numeratorA / denominator;
+  const b = numeratorB / denominator;
+  return {
+    a,
+    b,
+    tx: qmx - a * pmx + b * pmy,
+    ty: qmy - b * pmx - a * pmy,
+  };
+}
+
+function isPlausible(
+  transform: SimilarityTransform,
+  options: RegistrationOptions,
+) {
+  const scale = Math.hypot(transform.a, transform.b);
+  const rotation = Math.abs(
+    (Math.atan2(transform.b, transform.a) * 180) / Math.PI,
+  );
+  return (
+    Number.isFinite(scale) &&
+    Math.abs(scale - 1) <= options.maxScaleChange &&
+    rotation <= options.maxRotationDegrees
+  );
+}
+
+function median(values: number[]): number {
+  if (!values.length) return Infinity;
+  const sorted = [...values].sort((a, b) => a - b);
+  const middle = Math.floor(sorted.length / 2);
+  return sorted.length % 2
+    ? sorted[middle]
+    : (sorted[middle - 1] + sorted[middle]) / 2;
+}
+
+function convexHullArea(matches: PointMatch[]): number {
+  const points = matches
+    .map((m) => ({ x: m.referenceX, y: m.referenceY }))
+    .sort((a, b) => a.x - b.x || a.y - b.y);
+  if (points.length < 3) return 0;
+  const cross = (
+    o: (typeof points)[number],
+    a: (typeof points)[number],
+    b: (typeof points)[number],
+  ) => (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
+  const lower: typeof points = [];
+  for (const point of points) {
+    while (
+      lower.length >= 2 &&
+      cross(lower[lower.length - 2], lower[lower.length - 1], point) <= 0
+    ) {
+      lower.pop();
+    }
+    lower.push(point);
+  }
+  const upper: typeof points = [];
+  for (let i = points.length - 1; i >= 0; i--) {
+    const point = points[i];
+    while (
+      upper.length >= 2 &&
+      cross(upper[upper.length - 2], upper[upper.length - 1], point) <= 0
+    ) {
+      upper.pop();
+    }
+    upper.push(point);
+  }
+  const hull = lower.slice(0, -1).concat(upper.slice(0, -1));
+  let area = 0;
+  for (let i = 0; i < hull.length; i++) {
+    const next = hull[(i + 1) % hull.length];
+    area += hull[i].x * next.y - next.x * hull[i].y;
+  }
+  return Math.abs(area) / 2;
+}
+
+export function estimateSimilarityRansac(
+  matches: PointMatch[],
+  width: number,
+  height: number,
+  inputOptions: Partial<RegistrationOptions> = {},
+): {
+  transform: SimilarityTransform;
+  inliers: PointMatch[];
+  medianError: number;
+  coverage: number;
+} | null {
+  const options = { ...DEFAULT_REGISTRATION_OPTIONS, ...inputOptions };
+  if (matches.length < 2) return null;
+  let state = (matches.length * 2654435761) >>> 0;
+  const randomIndex = () => {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    return state % matches.length;
+  };
+  let bestTransform: SimilarityTransform | null = null;
+  let bestInliers: PointMatch[] = [];
+  let bestMedian = Infinity;
+  for (let iteration = 0; iteration < options.ransacIterations; iteration++) {
+    const firstIndex = randomIndex();
+    let secondIndex = randomIndex();
+    if (secondIndex === firstIndex)
+      secondIndex = (secondIndex + 1) % matches.length;
+    const candidate = fromPair(matches[firstIndex], matches[secondIndex]);
+    if (!candidate || !isPlausible(candidate, options)) continue;
+    const inliers = matches.filter(
+      (match) => errorFor(candidate, match) <= options.inlierThreshold,
+    );
+    if (inliers.length < bestInliers.length) continue;
+    const candidateMedian = median(
+      inliers.map((match) => errorFor(candidate, match)),
+    );
+    if (inliers.length > bestInliers.length || candidateMedian < bestMedian) {
+      bestTransform = candidate;
+      bestInliers = inliers;
+      bestMedian = candidateMedian;
+    }
+  }
+  if (!bestTransform || bestInliers.length < 2) return null;
+  const fitted = refit(bestInliers);
+  if (!fitted || !isPlausible(fitted, options)) return null;
+  const inliers = matches.filter(
+    (match) => errorFor(fitted, match) <= options.inlierThreshold,
+  );
+  return {
+    transform: fitted,
+    inliers,
+    medianError: median(inliers.map((match) => errorFor(fitted, match))),
+    coverage: convexHullArea(inliers) / Math.max(1, width * height),
+  };
+}
+
+function gradientMagnitude(image: GrayImage): Float32Array {
+  const output = new Float32Array(image.width * image.height);
+  let max = 0;
+  for (let y = 1; y < image.height - 1; y++) {
+    for (let x = 1; x < image.width - 1; x++) {
+      const index = y * image.width + x;
+      const gx = image.data[index + 1] - image.data[index - 1];
+      const gy =
+        image.data[index + image.width] - image.data[index - image.width];
+      const value = Math.hypot(gx, gy);
+      output[index] = value;
+      if (value > max) max = value;
+    }
+  }
+  if (max > 0) {
+    for (let i = 0; i < output.length; i++) output[i] /= max;
+  }
+  return output;
+}
+
+function robustStructuralScore(
+  reference: GrayImage,
+  moving: GrayImage,
+  transform: SimilarityTransform,
+): { score: number; changedFraction: number } {
+  const refGradient = gradientMagnitude(reference);
+  const movingGradient = gradientMagnitude(moving);
+  const determinant = transform.a * transform.a + transform.b * transform.b;
+  const residuals: number[] = [];
+  for (let y = 4; y < reference.height - 4; y += 3) {
+    for (let x = 4; x < reference.width - 4; x += 3) {
+      const dx = x - transform.tx;
+      const dy = y - transform.ty;
+      const sx = (transform.a * dx + transform.b * dy) / determinant;
+      const sy = (-transform.b * dx + transform.a * dy) / determinant;
+      if (sx < 1 || sy < 1 || sx >= moving.width - 1 || sy >= moving.height - 1)
+        continue;
+      const movingX = Math.round(sx);
+      const movingY = Math.round(sy);
+      if (
+        (reference.validMask &&
+          !reference.validMask[y * reference.width + x]) ||
+        (moving.validMask &&
+          !moving.validMask[movingY * moving.width + movingX])
+      ) {
+        continue;
+      }
+      const movingValue = movingGradient[movingY * moving.width + movingX];
+      const referenceValue = refGradient[y * reference.width + x];
+      residuals.push(Math.abs(referenceValue - movingValue));
+    }
+  }
+  if (residuals.length < 50) return { score: 0, changedFraction: 1 };
+  residuals.sort((a, b) => a - b);
+  const reliableCount = Math.max(1, Math.floor(residuals.length * 0.7));
+  let sum = 0;
+  for (let i = 0; i < reliableCount; i++) sum += residuals[i];
+  const robustResidual = sum / reliableCount;
+  const changed =
+    residuals.filter((value) => value > 0.22).length / residuals.length;
+  return {
+    score: Math.max(0, Math.min(1, 1 - robustResidual / 0.24)),
+    changedFraction: changed,
+  };
+}
+
+interface LocalAnchorEvidence {
+  cells: number;
+  spread: number;
+  structuralScore: number;
+}
+
+/** Verify feature consensus only around unchanged anchor neighborhoods. This
+ * lets a small but well-distributed part of the image support one global
+ * transform without allowing the edited area itself to drive alignment. */
+function evaluateLocalAnchors(
+  reference: GrayImage,
+  moving: GrayImage,
+  transform: SimilarityTransform,
+  inliers: PointMatch[],
+  options: RegistrationOptions,
+): LocalAnchorEvidence {
+  const cells = new Set<number>();
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  const patchScores: number[] = [];
+  const determinant = transform.a * transform.a + transform.b * transform.b;
+
+  for (const match of inliers) {
+    const column = Math.min(
+      options.gridColumns - 1,
+      Math.max(
+        0,
+        Math.floor((match.referenceX / reference.width) * options.gridColumns),
+      ),
+    );
+    const row = Math.min(
+      options.gridRows - 1,
+      Math.max(
+        0,
+        Math.floor((match.referenceY / reference.height) * options.gridRows),
+      ),
+    );
+    cells.add(row * options.gridColumns + column);
+    minX = Math.min(minX, match.referenceX);
+    minY = Math.min(minY, match.referenceY);
+    maxX = Math.max(maxX, match.referenceX);
+    maxY = Math.max(maxY, match.referenceY);
+
+    let count = 0;
+    let refSum = 0;
+    let movingSum = 0;
+    let refSquared = 0;
+    let movingSquared = 0;
+    let product = 0;
+    for (let oy = -8; oy <= 8; oy += 2) {
+      for (let ox = -8; ox <= 8; ox += 2) {
+        const rx = match.referenceX + ox;
+        const ry = match.referenceY + oy;
+        const dx = rx - transform.tx;
+        const dy = ry - transform.ty;
+        const mx = (transform.a * dx + transform.b * dy) / determinant;
+        const my = (-transform.b * dx + transform.a * dy) / determinant;
+        if (
+          rx < 0 ||
+          ry < 0 ||
+          rx >= reference.width ||
+          ry >= reference.height ||
+          mx < 0 ||
+          my < 0 ||
+          mx >= moving.width - 1 ||
+          my >= moving.height - 1
+        ) {
+          continue;
+        }
+        const refX = Math.round(rx);
+        const refY = Math.round(ry);
+        const movingX = Math.round(mx);
+        const movingY = Math.round(my);
+        if (
+          (reference.validMask &&
+            !reference.validMask[refY * reference.width + refX]) ||
+          (moving.validMask &&
+            !moving.validMask[movingY * moving.width + movingX])
+        ) {
+          continue;
+        }
+        const refValue = bilinearSample(reference, rx, ry);
+        const movingValue = bilinearSample(moving, mx, my);
+        count++;
+        refSum += refValue;
+        movingSum += movingValue;
+        refSquared += refValue * refValue;
+        movingSquared += movingValue * movingValue;
+        product += refValue * movingValue;
+      }
+    }
+    if (count < 30) continue;
+    const covariance = product - (refSum * movingSum) / count;
+    const refVariance = refSquared - (refSum * refSum) / count;
+    const movingVariance = movingSquared - (movingSum * movingSum) / count;
+    const denominatorNcc = Math.sqrt(
+      Math.max(0, refVariance) * Math.max(0, movingVariance),
+    );
+    if (denominatorNcc > 1e-6) {
+      patchScores.push(
+        Math.max(-1, Math.min(1, covariance / denominatorNcc)),
+      );
+    }
+  }
+
+  patchScores.sort((a, b) => a - b);
+  const structuralScore = patchScores.length
+    ? patchScores[Math.floor(patchScores.length / 2)]
+    : 0;
+  const spread = Number.isFinite(minX)
+    ? Math.hypot(maxX - minX, maxY - minY) /
+      Math.max(1, Math.hypot(reference.width, reference.height))
+    : 0;
+  return { cells: cells.size, spread, structuralScore };
+}
+
+export function registerImages(
+  referenceFrame: RegistrationFrame,
+  movingFrame: RegistrationFrame,
+  inputOptions: Partial<RegistrationOptions> = {},
+): RegistrationResult {
+  const startedAt = Date.now();
+  if (
+    referenceFrame.width !== movingFrame.width ||
+    referenceFrame.height !== movingFrame.height
+  ) {
+    return emptyResult(
+      startedAt,
+      "registration frames must have the same dimensions",
+    );
+  }
+  const options = { ...DEFAULT_REGISTRATION_OPTIONS, ...inputOptions };
+  let reference: GrayImage;
+  let moving: GrayImage;
+  try {
+    reference = frameToGray(referenceFrame);
+    moving = frameToGray(movingFrame);
+  } catch (error) {
+    return emptyResult(
+      startedAt,
+      error instanceof Error ? error.message : String(error),
+    );
+  }
+  const referencePoints = detectKeypoints(reference, options);
+  const movingPoints = detectKeypoints(moving, options);
+  const matches = matchKeypoints(
+    referencePoints,
+    movingPoints,
+    options.ratioThreshold,
+  );
+  const base = emptyResult(startedAt, "insufficient reliable structure");
+  base.diagnostics.referenceKeypoints = referencePoints.length;
+  base.diagnostics.movingKeypoints = movingPoints.length;
+  base.diagnostics.matches = matches.length;
+  if (matches.length < Math.min(options.minInliers, options.minLocalAnchorInliers))
+    return base;
+
+  const estimate = estimateSimilarityRansac(
+    matches,
+    reference.width,
+    reference.height,
+    options,
+  );
+  if (!estimate) return base;
+  const refinement = refineSimilarityTransform(
+    referenceFrame,
+    movingFrame,
+    estimate.transform,
+  );
+  let transform = refinement.transform;
+  let inliers = matches.filter(
+    (match) => errorFor(transform, match) <= options.inlierThreshold,
+  );
+  let medianError = median(inliers.map((match) => errorFor(transform, match)));
+  let coverage =
+    convexHullArea(inliers) / Math.max(1, reference.width * reference.height);
+  let refinementAccepted = true;
+  // Direct refinement is deliberately subordinate to geometric evidence.
+  // Reject it if it materially weakens the feature consensus.
+  if (
+    inliers.length < estimate.inliers.length * 0.75 ||
+    medianError > estimate.medianError + 0.5
+  ) {
+    transform = estimate.transform;
+    refinementAccepted = false;
+    inliers = estimate.inliers;
+    medianError = estimate.medianError;
+    coverage = estimate.coverage;
+  }
+  const scale = Math.hypot(transform.a, transform.b);
+  const rotationDegrees =
+    (Math.atan2(transform.b, transform.a) * 180) / Math.PI;
+  const structural = robustStructuralScore(reference, moving, transform);
+  const localAnchors = evaluateLocalAnchors(
+    reference,
+    moving,
+    transform,
+    inliers,
+    options,
+  );
+  const photometric = fitPhotometricModel(
+    referenceFrame,
+    movingFrame,
+    transform,
+  );
+  const inlierRatio = inliers.length / matches.length;
+  const confidence = Math.max(
+    0,
+    Math.min(
+      1,
+      0.28 * Math.min(1, inliers.length / 35) +
+        0.22 * Math.min(1, inlierRatio / 0.55) +
+        0.22 * Math.min(1, coverage / 0.3) +
+        0.14 * Math.max(0, 1 - medianError / options.inlierThreshold) +
+        0.14 * structural.score,
+    ),
+  );
+  const globalSuccess =
+    inliers.length >= options.minInliers &&
+    coverage >= options.minCoverage &&
+    medianError <= options.inlierThreshold &&
+    structural.score >= 0.28 &&
+    confidence >= 0.48;
+  const localAnchorConfidence = Math.max(
+    0,
+    Math.min(
+      1,
+      0.28 * Math.min(1, inliers.length / Math.max(10, options.minLocalAnchorInliers)) +
+        0.12 * Math.min(1, inlierRatio / 0.45) +
+        0.2 * Math.min(1, localAnchors.cells / 5) +
+        0.2 * Math.min(1, localAnchors.spread / 0.35) +
+        0.2 * Math.max(0, localAnchors.structuralScore),
+    ),
+  );
+  const localAnchorSuccess =
+    !globalSuccess &&
+    inliers.length >= options.minLocalAnchorInliers &&
+    inlierRatio >= 0.1 &&
+    localAnchors.cells >= 3 &&
+    localAnchors.spread >= 0.18 &&
+    medianError <= Math.min(2.5, options.inlierThreshold) &&
+    localAnchors.structuralScore >= 0.7 &&
+    localAnchorConfidence >= 0.55;
+  const success = globalSuccess || localAnchorSuccess;
+  const finalConfidence = globalSuccess ? confidence : localAnchorConfidence;
+  const nearIdentity =
+    Math.abs(scale - 1) < 0.008 && Math.abs(rotationDegrees) < 0.35;
+  return {
+    success,
+    model: success ? (nearIdentity ? "translation" : "similarity") : "identity",
+    transform: success ? transform : { ...IDENTITY },
+    confidence: success ? finalConfidence : 0,
+    diagnostics: {
+      referenceKeypoints: referencePoints.length,
+      movingKeypoints: movingPoints.length,
+      matches: matches.length,
+      inliers: inliers.length,
+      inlierRatio,
+      coverage,
+      medianError,
+      structuralScore: structural.score,
+      changedFraction: structural.changedFraction,
+      scale,
+      rotationDegrees,
+      translationX: transform.tx,
+      translationY: transform.ty,
+      elapsedMs: Date.now() - startedAt,
+      refinementScoreBefore: refinement.scoreBefore,
+      refinementScoreAfter: refinement.scoreAfter,
+      refinementIterations: refinement.iterations,
+      refinementAccepted,
+      colorGains: photometric?.gains,
+      colorBiases: photometric?.biases,
+      brightnessGain: photometric?.brightnessGain,
+      brightnessBias: photometric?.brightnessBias,
+      saturationScale: photometric?.saturationScale,
+      colorRmse: photometric?.rmse,
+      photometricOutlierFraction: photometric?.outlierFraction,
+      acceptanceMode: globalSuccess
+        ? "global"
+        : localAnchorSuccess
+          ? "local-anchors"
+          : undefined,
+      anchorCells: localAnchors.cells,
+      anchorSpread: localAnchors.spread,
+      anchorStructuralScore: localAnchors.structuralScore,
+      reason: success ? undefined : "quality thresholds not met",
+    },
+  };
+}

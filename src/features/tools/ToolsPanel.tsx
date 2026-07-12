@@ -11,6 +11,7 @@ import { SpCheckbox } from "../../shared/components/SpCheckbox";
 import { SpSlider } from "../../shared/components/SpSlider";
 import type { SaveTarget, ToolParamDef } from "../../core/types/tool";
 import { ImageErasePanel } from "./erase/ImageErasePanel";
+import { RegistrationLabPanel } from "./registration/RegistrationLabPanel";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -18,6 +19,7 @@ import { ImageErasePanel } from "./erase/ImageErasePanel";
 // generic parameters form below, keyed by tool id.
 const CUSTOM_TOOL_COMPONENTS: Record<string, React.ComponentType> = {
   "image-erase": ImageErasePanel,
+  "registration-lab": RegistrationLabPanel,
 };
 
 const normalizeOptions = (def: ToolParamDef) =>

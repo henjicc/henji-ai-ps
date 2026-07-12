@@ -28,7 +28,9 @@ const ERASE_MASK_EXPAND_MAX = 50;
  *  selection is already active. Shared tail for `applySelectionMask`
  *  (selection contracted first, softening a clean rectangle) and the erase
  *  reveal mask (selection expanded first instead, see below). */
-function buildMaskAndFeatherCommands(featherRadius?: number): BatchPlayCommand[] {
+function buildMaskAndFeatherCommands(
+  featherRadius?: number,
+): BatchPlayCommand[] {
   const commands: BatchPlayCommand[] = [
     {
       _obj: "make",
@@ -104,7 +106,10 @@ async function applyRevealMaskFromLayer(
   const strokeSize = Math.max(bounds.width, bounds.height);
   const expandPixels = Math.min(
     ERASE_MASK_EXPAND_MAX,
-    Math.max(ERASE_MASK_EXPAND_MIN, Math.round(strokeSize * ERASE_MASK_EXPAND_RATIO)),
+    Math.max(
+      ERASE_MASK_EXPAND_MIN,
+      Math.round(strokeSize * ERASE_MASK_EXPAND_RATIO),
+    ),
   );
   await doc.selection.expand(expandPixels, false);
 
@@ -252,6 +257,9 @@ export async function placeImageToSelection(
   /** When set, overrides `maskMode`: reveal-mask sourced from this layer's
    *  painted shape (the erase stencil) instead of the placed layer itself. */
   revealFromLayerId?: number | null,
+  /** Leave the placed smart object at its native size so registration can
+   * sample it before the legacy cover/center transform is applied. */
+  deferRegionPlacement = false,
 ): Promise<number | null> {
   if (!imageUrl) {
     throw new Error("placeImageToSelection received undefined imageUrl");
@@ -355,12 +363,16 @@ export async function placeImageToSelection(
             console.log(`[Layer] Set color: ${layerColor}`);
           }
 
-          if (selectionBounds) {
+          if (selectionBounds && !deferRegionPlacement) {
             await resizeLayerToRegion(newLayer, selectionBounds);
           }
 
           if (revealFromLayerId != null) {
-            await applyRevealMaskFromLayer(doc, revealFromLayerId, featherRadius);
+            await applyRevealMaskFromLayer(
+              doc,
+              revealFromLayerId,
+              featherRadius,
+            );
           } else if (maskMode === "selection") {
             await applySelectionMask(featherRadius);
           } else if (maskMode === "hidden") {
@@ -402,6 +414,7 @@ export async function replaceLayerContent(
   featherRadius?: number,
   targetDocumentId?: number,
   maskMode: MaskMode = "selection",
+  deferRegionPlacement = false,
 ): Promise<number | null> {
   const doc = getDocumentById(targetDocumentId);
   if (!doc) {
@@ -425,6 +438,8 @@ export async function replaceLayerContent(
       featherRadius,
       targetDocumentId,
       maskMode,
+      undefined,
+      deferRegionPlacement,
     );
   }
 
@@ -439,6 +454,8 @@ export async function replaceLayerContent(
     featherRadius,
     targetDocumentId,
     maskMode,
+    undefined,
+    deferRegionPlacement,
   );
 
   try {
@@ -460,8 +477,176 @@ export async function replaceLayerContent(
 }
 
 /** Whether a layer with the given id exists in the (target) document. */
-export function layerExists(layerId: number, targetDocumentId?: number): boolean {
+export function layerExists(
+  layerId: number,
+  targetDocumentId?: number,
+): boolean {
   const doc = getDocumentById(targetDocumentId);
   if (!doc || !layerId) return false;
   return doc.layers.some((l) => l.id === layerId);
+}
+
+/** Apply the legacy cover + center placement after native-size registration
+ * pixels have been captured. */
+export async function fitLayerToRegion(
+  layerId: number,
+  region: Region,
+  targetDocumentId?: number,
+): Promise<void> {
+  const doc = getDocumentById(targetDocumentId);
+  if (!doc) throw new Error("Target document is not open");
+  await core.executeAsModal(
+    async () => {
+      if (app.activeDocument?.id !== doc.id) app.activeDocument = doc;
+      await selectLayerById(layerId);
+      const layer = doc.layers.find((candidate) => candidate.id === layerId);
+      if (!layer) throw new Error("Placed layer is not available");
+      await resizeLayerToRegion(layer, region);
+    },
+    { commandName: "Fit Generated Image To Selection" },
+  );
+}
+
+async function selectLayerById(layerId: number): Promise<void> {
+  await action.batchPlay(
+    [
+      {
+        _obj: "select",
+        _target: [{ _ref: "layer", _id: layerId }],
+        makeVisible: false,
+        _isCommand: true,
+      },
+    ],
+    { synchronousExecution: true },
+  );
+}
+
+/** Apply a registration correction to an already placed layer. The transform
+ * maps pixels sampled from the placed layer into the reference frame. */
+export async function transformLayerByRegistration(
+  layerId: number,
+  transform: { a: number; b: number; tx: number; ty: number },
+  frame: { width: number; height: number },
+  region: Region,
+  targetDocumentId?: number,
+): Promise<void> {
+  const doc = getDocumentById(targetDocumentId);
+  if (!doc) throw new Error("Target document is not open");
+  const scale = Math.hypot(transform.a, transform.b);
+  const angle = (Math.atan2(transform.b, transform.a) * 180) / Math.PI;
+  const centerX = frame.width / 2;
+  const centerY = frame.height / 2;
+  const mappedCenterX =
+    transform.a * centerX - transform.b * centerY + transform.tx;
+  const mappedCenterY =
+    transform.b * centerX + transform.a * centerY + transform.ty;
+  const offsetX = ((mappedCenterX - centerX) * region.width) / frame.width;
+  const offsetY = ((mappedCenterY - centerY) * region.height) / frame.height;
+
+  await core.executeAsModal(
+    async () => {
+      if (app.activeDocument?.id !== doc.id) app.activeDocument = doc;
+      await selectLayerById(layerId);
+      await action.batchPlay(
+        [
+          {
+            _obj: "transform",
+            _target: [{ _ref: "layer", _id: layerId }],
+            freeTransformCenterState: {
+              _enum: "quadCenterState",
+              _value: "QCSAverage",
+            },
+            width: { _unit: "percentUnit", _value: scale * 100 },
+            height: { _unit: "percentUnit", _value: scale * 100 },
+            angle: { _unit: "angleUnit", _value: angle },
+            interfaceIconFrameDimmed: {
+              _enum: "interpolationType",
+              _value: "bicubicSmoother",
+            },
+            _isCommand: true,
+          },
+          {
+            _obj: "move",
+            _target: [{ _ref: "layer", _id: layerId }],
+            to: {
+              _obj: "offset",
+              horizontal: { _unit: "pixelsUnit", _value: offsetX },
+              vertical: { _unit: "pixelsUnit", _value: offsetY },
+            },
+            _isCommand: true,
+          },
+        ],
+        { synchronousExecution: true },
+      );
+    },
+    { commandName: "Auto Align Generated Image" },
+  );
+}
+
+/** Add the requested result mask after registration. A reveal mask is built
+ * from the original target rectangle so it stays fixed in document space. */
+export async function applyPlacementMask(
+  layerId: number,
+  region: Region,
+  featherRadius: number,
+  maskMode: MaskMode,
+  targetDocumentId?: number,
+): Promise<void> {
+  if (maskMode === "none") return;
+  const doc = getDocumentById(targetDocumentId);
+  if (!doc) throw new Error("Target document is not open");
+  await core.executeAsModal(
+    async () => {
+      if (app.activeDocument?.id !== doc.id) app.activeDocument = doc;
+      await selectLayerById(layerId);
+      if (maskMode === "hidden") {
+        await applyHiddenMask();
+        return;
+      }
+      await action.batchPlay(
+        [
+          {
+            _obj: "set",
+            _target: [{ _ref: "channel", _property: "selection" }],
+            to: {
+              _obj: "rectangle",
+              top: { _unit: "pixelsUnit", _value: region.top },
+              left: { _unit: "pixelsUnit", _value: region.left },
+              bottom: {
+                _unit: "pixelsUnit",
+                _value: region.top + region.height,
+              },
+              right: {
+                _unit: "pixelsUnit",
+                _value: region.left + region.width,
+              },
+            },
+            _isCommand: true,
+          },
+          ...(featherRadius > 0
+            ? [
+                {
+                  _obj: "contract",
+                  by: {
+                    _unit: "pixelsUnit",
+                    _value: featherRadius * 2,
+                  },
+                  selectionModifyEffectAtCanvasBounds: false,
+                  _isCommand: true,
+                },
+              ]
+            : []),
+          ...buildMaskAndFeatherCommands(featherRadius),
+          {
+            _obj: "set",
+            _target: [{ _ref: "channel", _property: "selection" }],
+            to: { _enum: "ordinal", _value: "none" },
+            _isCommand: true,
+          },
+        ],
+        { synchronousExecution: true },
+      );
+    },
+    { commandName: "Apply Generated Image Mask" },
+  );
 }

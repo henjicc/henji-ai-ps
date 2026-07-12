@@ -145,41 +145,69 @@ export const TaskCenter = () => {
             </span>
           )}
 
-          {/* thumbnails (completed) */}
-          {task.status === TASK_STATUS_COMPLETED && task.resultUrls.length > 0 && (
-            <div style={{ display: "flex", gap: "3px", flexShrink: 0 }}>
-              {task.resultUrls.map((url, i) => (
-                <img
-                  key={i}
-                  src={url}
-                  onClick={() =>
-                    placeResultForTask(task, url, updatePlacement).catch((e) =>
-                      app.showAlert(
-                        t("error_place_failed") +
-                          ": " +
-                          (e instanceof Error ? e.message : String(e)),
-                      ),
-                    )
-                  }
-                  style={{
-                    width: 28,
-                    height: 28,
-                    objectFit: "contain",
-                    cursor: "pointer",
-                    border:
-                      url === task.currentSelectedUrl
-                        ? "1px solid #2680eb"
-                        : "1px solid transparent",
-                  }}
-                />
-              ))}
-            </div>
+          {task.registrationStatus && task.registrationStatus !== "pending" && (
+            <span
+              title={
+                task.registrationResult
+                  ? JSON.stringify(task.registrationResult.diagnostics)
+                  : task.registrationStatus
+              }
+              style={{
+                fontSize: "10px",
+                color:
+                  task.registrationStatus === "applied" ? "#23db53" : "#e6a23c",
+                flexShrink: 0,
+                whiteSpace: "nowrap",
+              }}
+            >
+              align {task.registrationStatus}
+              {task.registrationResult?.success
+                ? ` · ${task.registrationResult.diagnostics.acceptanceMode ?? "global"} ${task.registrationResult.confidence.toFixed(2)}`
+                : ""}
+            </span>
           )}
+
+          {/* thumbnails (completed) */}
+          {task.status === TASK_STATUS_COMPLETED &&
+            task.resultUrls.length > 0 && (
+              <div style={{ display: "flex", gap: "3px", flexShrink: 0 }}>
+                {task.resultUrls.map((url, i) => (
+                  <img
+                    key={i}
+                    src={url}
+                    onClick={() =>
+                      placeResultForTask(task, url, updatePlacement).catch(
+                        (e) =>
+                          app.showAlert(
+                            t("error_place_failed") +
+                              ": " +
+                              (e instanceof Error ? e.message : String(e)),
+                          ),
+                      )
+                    }
+                    style={{
+                      width: 28,
+                      height: 28,
+                      objectFit: "contain",
+                      cursor: "pointer",
+                      border:
+                        url === task.currentSelectedUrl
+                          ? "1px solid #2680eb"
+                          : "1px solid transparent",
+                    }}
+                  />
+                ))}
+              </div>
+            )}
 
           {/* switch document */}
           {task.isOpen && task.documentId !== activeDocumentId && (
             <span
-              style={{ cursor: "pointer", display: "inline-flex", flexShrink: 0 }}
+              style={{
+                cursor: "pointer",
+                display: "inline-flex",
+                flexShrink: 0,
+              }}
               title={t("btn_switch_document")}
               onClick={() => activateDocument(task.documentId).catch(() => {})}
             >
@@ -199,10 +227,14 @@ export const TaskCenter = () => {
               if (task.status === TASK_STATUS_RUNNING) {
                 cancelTask(task.taskId);
               }
-              if (task.tabType === "erase" && task.eraseStencilLayerId != null) {
-                deleteLayerIfExists(task.eraseStencilLayerId, task.documentId).catch(
-                  () => {},
-                );
+              if (
+                task.tabType === "erase" &&
+                task.eraseStencilLayerId != null
+              ) {
+                deleteLayerIfExists(
+                  task.eraseStencilLayerId,
+                  task.documentId,
+                ).catch(() => {});
               }
               clearTask(task.taskId);
             }}
@@ -210,7 +242,9 @@ export const TaskCenter = () => {
             <UXPIcon
               icon={X}
               size={12}
-              color={task.status === TASK_STATUS_RUNNING ? "#e34850" : undefined}
+              color={
+                task.status === TASK_STATUS_RUNNING ? "#e34850" : undefined
+              }
             />
           </span>
         </div>

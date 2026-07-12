@@ -1,4 +1,5 @@
-import { app, core, action, fs, formats } from "../host";
+import { app, core, action, fs, formats, imaging } from "../host";
+import type { RegistrationFrame } from "../../core/registration";
 
 export interface SelectionBounds {
   left: number;
@@ -7,6 +8,54 @@ export interface SelectionBounds {
   bottom: number;
   width: number;
   height: number;
+}
+
+export interface SelectionCapture {
+  base64: string | null;
+  /** Pixels from the same cropped/resized composite that is sent to the API. */
+  registrationReference: RegistrationFrame | null;
+}
+
+const REGISTRATION_MAX_EDGE = 640;
+
+async function captureCroppedRegistrationFrame(): Promise<RegistrationFrame | null> {
+  if (typeof imaging?.getPixels !== "function") return null;
+  const doc = app.activeDocument;
+  if (!doc) return null;
+  const scale = Math.min(
+    1,
+    REGISTRATION_MAX_EDGE / Math.max(doc.width, doc.height),
+  );
+  const targetSize = {
+    width: Math.max(32, Math.round(doc.width * scale)),
+    height: Math.max(32, Math.round(doc.height * scale)),
+  };
+  const result = await imaging.getPixels({
+    documentID: doc.id,
+    sourceBounds: {
+      left: 0,
+      top: 0,
+      right: doc.width,
+      bottom: doc.height,
+    },
+    targetSize,
+    colorSpace: "RGB",
+    colorProfile: "sRGB IEC61966-2.1",
+    componentSize: 8,
+    applyAlpha: true,
+  });
+  try {
+    const raw = await result.imageData.getData({ chunky: true });
+    if (!(raw instanceof Uint8Array)) return null;
+    return {
+      width: result.imageData.width,
+      height: result.imageData.height,
+      data: new Uint8Array(raw),
+      components: result.imageData.components,
+    };
+  } finally {
+    await result.imageData.dispose();
+  }
 }
 
 /** Return active document pixel dimensions, or null when no document is open. */
@@ -57,16 +106,19 @@ export async function getSelectionBounds(): Promise<SelectionBounds | null> {
 
 /** Capture the current selection as a JPEG base64 data URL (history-suspended).
  *  @param maxEdge  If provided, downscale so neither edge exceeds this value (PS resizeImage). */
-export async function getSelectionBase64(maxEdge?: number): Promise<string | null> {
+export async function getSelectionCapture(
+  maxEdge?: number,
+): Promise<SelectionCapture> {
   console.log("getSelectionBase64 called");
   const bounds = await getSelectionBounds();
   if (!bounds) {
     console.log("No selection bounds found.");
-    return null;
+    return { base64: null, registrationReference: null };
   }
   console.log("Selection bounds:", bounds);
 
   let base64: string | null = null;
+  let registrationReference: RegistrationFrame | null = null;
   /* eslint-disable @typescript-eslint/no-explicit-any */
   let tempFile: any = null;
   let suspensionID: any = null;
@@ -115,9 +167,7 @@ export async function getSelectionBase64(maxEdge?: number): Promise<string | nul
             );
             await doc.resizeImage(newWidth, newHeight);
           } else if (currentWidth * currentHeight > maxPixels) {
-            const scale = Math.sqrt(
-              maxPixels / (currentWidth * currentHeight),
-            );
+            const scale = Math.sqrt(maxPixels / (currentWidth * currentHeight));
             const newWidth = Math.floor(currentWidth * scale);
             const newHeight = Math.floor(currentHeight * scale);
             console.log(
@@ -128,6 +178,19 @@ export async function getSelectionBase64(maxEdge?: number): Promise<string | nul
 
           // 3. Flatten (handles transparency)
           await doc.flatten();
+
+          // Capture registration pixels while the document is still the exact
+          // cropped/resized composite that will be encoded and sent to the API.
+          // This avoids a second sample from large-document coordinates after
+          // history restoration, which can differ from the actual API input.
+          try {
+            registrationReference = await captureCroppedRegistrationFrame();
+          } catch (error) {
+            console.warn(
+              "[Registration] Exact input capture unavailable:",
+              error,
+            );
+          }
 
           // 4. Save to temp file
           const tempFolder = await fs.getTemporaryFolder();
@@ -179,8 +242,15 @@ export async function getSelectionBase64(maxEdge?: number): Promise<string | nul
     }
   } catch (e) {
     console.error("Failed to capture selection:", e);
-    return null;
+    return { base64: null, registrationReference: null };
   }
 
-  return base64;
+  return { base64, registrationReference };
+}
+
+/** Capture only the encoded selection for callers that do not need alignment. */
+export async function getSelectionBase64(
+  maxEdge?: number,
+): Promise<string | null> {
+  return (await getSelectionCapture(maxEdge)).base64;
 }
