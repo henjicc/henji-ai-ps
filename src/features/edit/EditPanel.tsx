@@ -21,10 +21,7 @@ import {
 import { autoPlaceIfActive } from "../task-center/place-result";
 import {
   getEditMaskMode,
-  getForceRegistrationResult,
   getRegistrationQuality,
-  getPhotometricCorrectionEnabled,
-  getPhotometricCorrectionScope,
   setEditMaskMode,
 } from "../../infrastructure/storage";
 
@@ -90,10 +87,7 @@ export const EditPanel = () => {
       prompt,
       feather,
       maskMode,
-      forceRegistrationResult: getForceRegistrationResult(),
       registrationQuality,
-      photometricCorrectionEnabled: getPhotometricCorrectionEnabled(),
-      photometricCorrectionScope: getPhotometricCorrectionScope(),
     });
     if (!created) return;
 

@@ -26,13 +26,11 @@ function makeTask(taskId: string, patch: Partial<Task> = {}): Task {
     isOpen: true,
     eraseStencilLayerId: null,
     registrationReference: null,
-    forceRegistrationResult: false,
     registrationQuality: "precise",
     registrationStatus: null,
     registrationResult: null,
-    photometricCorrectionEnabled: false,
-    photometricCorrectionScope: "auto",
     photometricAdjustmentLayerIds: [],
+    lastPlacementSettingsKey: null,
     ...patch,
   };
 }

@@ -359,11 +359,18 @@ export function fitPhotometricModel(
   const absoluteImprovement = identityEvaluation.rmse - selectedEvaluation.rmse;
   const relativeImprovement =
     absoluteImprovement / Math.max(1, identityEvaluation.rmse);
+  const reachedSafetyLimit =
+    selected.gains.some((gain) => gain <= 0.6501 || gain >= 1.4999) ||
+    selected.biases.some((bias) => Math.abs(bias) >= 47.99);
   let rejectionReason: string | undefined;
   if (excludedFraction > MAX_EXCLUDED_FRACTION) {
     rejectionReason = "changed area is too large";
   } else if (selectedEvaluation.count < MIN_VALIDATION_SAMPLES) {
     rejectionReason = "insufficient unchanged validation samples";
+  } else if (reachedSafetyLimit) {
+    rejectionReason = "correction reached safety limits";
+  } else if (selectedEvaluation.rmse > 24) {
+    rejectionReason = "residual color error is too large";
   } else if (selectedEvaluation.clipping > 0.03) {
     rejectionReason = "correction would clip too many colors";
   } else if (absoluteImprovement < 0.75 || relativeImprovement < 0.08) {

@@ -217,6 +217,25 @@ describe("advanced registration refinement", () => {
     model!.biases.forEach((bias) => expect(bias).toBeCloseTo(0, 1));
   });
 
+  it("rejects a mapping that saturates the correction safety limits", () => {
+    const moving = texture(120, 90);
+    const referenceData = new Uint8Array(moving.data.length);
+    for (let index = 0; index < moving.data.length; index++) {
+      referenceData[index] = Math.max(
+        2,
+        Math.min(253, moving.data[index] * 0.4 + 80),
+      );
+    }
+    const model = fitPhotometricModel(
+      { ...moving, data: referenceData },
+      moving,
+      { a: 1, b: 0, tx: 0, ty: 0 },
+    );
+    expect(model).not.toBeNull();
+    expect(model!.accepted).toBe(false);
+    expect(model!.rejectionReason).toBe("correction reached safety limits");
+  });
+
   it("keeps transform geometry exact across feature and refinement resolutions", () => {
     const transform: SimilarityTransform = {
       a: 1.01,

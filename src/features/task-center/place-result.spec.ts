@@ -13,6 +13,8 @@ const mocks = vi.hoisted(() => ({
   applyPhotometricAdjustment: vi.fn(),
   deletePhotometricAdjustments: vi.fn(),
   autoAlignPlacedResult: vi.fn(),
+  getCurrentPlacementSettings: vi.fn(),
+  placementSettingsKey: vi.fn(),
 }));
 
 vi.mock("../../photoshop/commands/layer", () => ({
@@ -29,6 +31,11 @@ vi.mock("./auto-align-result", () => ({
 vi.mock("../../photoshop/commands/photometric", () => ({
   applyPhotometricAdjustment: mocks.applyPhotometricAdjustment,
   deletePhotometricAdjustments: mocks.deletePhotometricAdjustments,
+}));
+
+vi.mock("./placement-settings", () => ({
+  getCurrentPlacementSettings: mocks.getCurrentPlacementSettings,
+  placementSettingsKey: mocks.placementSettingsKey,
 }));
 
 vi.mock("../../store/task-store", () => ({
@@ -92,13 +99,11 @@ function makeEditTask(): Task {
     isOpen: true,
     eraseStencilLayerId: null,
     registrationReference: reference,
-    forceRegistrationResult: true,
     registrationQuality: "extreme",
     registrationStatus: "pending",
     registrationResult: null,
-    photometricCorrectionEnabled: true,
-    photometricCorrectionScope: "auto",
     photometricAdjustmentLayerIds: [],
+    lastPlacementSettingsKey: null,
   };
 }
 
@@ -110,6 +115,13 @@ describe("aligned result placement", () => {
     mocks.applyPlacementMask.mockResolvedValue(undefined);
     mocks.applyPhotometricAdjustment.mockResolvedValue(84);
     mocks.deletePhotometricAdjustments.mockResolvedValue(undefined);
+    mocks.getCurrentPlacementSettings.mockReturnValue({
+      registrationQuality: "fast",
+      forceRegistrationResult: false,
+      photometricCorrectionEnabled: true,
+      photometricCorrectionScope: "color",
+    });
+    mocks.placementSettingsKey.mockReturnValue("fast:safe:photo:color");
     mocks.placeImageToSelection.mockImplementation(
       async (...args: unknown[]) => {
         const finalizeBeforeCommit = args[8] as
@@ -152,11 +164,11 @@ describe("aligned result placement", () => {
       expect.any(Object),
       reference,
       expect.objectContaining({
-        forceApplyResult: true,
-        photometricScope: "auto",
-        featureMaxEdge: 768,
-        maxKeypoints: 700,
-        ransacIterations: 1200,
+        forceApplyResult: false,
+        photometricScope: "color",
+        featureMaxEdge: 480,
+        maxKeypoints: 360,
+        ransacIterations: 600,
       }),
     );
     expect(
@@ -179,6 +191,7 @@ describe("aligned result placement", () => {
       layerId: 42,
       selectedUrl: "result-url",
       clearPendingPlacement: true,
+      lastPlacementSettingsKey: "fast:safe:photo:color",
     });
   });
 
@@ -195,5 +208,40 @@ describe("aligned result placement", () => {
     expect(
       mocks.replaceLayerContent.mock.invocationCallOrder[0],
     ).toBeLessThan(mocks.deletePhotometricAdjustments.mock.invocationCallOrder[0]);
+  });
+
+  it("reprocesses the same result when current placement settings changed", async () => {
+    mocks.layerExists.mockReturnValue(true);
+    const task = makeEditTask();
+    task.lastPlacedLayerId = 21;
+    task.currentSelectedUrl = "result-url";
+    task.lastPlacementSettingsKey = "extreme:force:no-photo:auto";
+
+    await placeResultForTask(task, "result-url", vi.fn());
+
+    expect(mocks.replaceLayerContent).toHaveBeenCalled();
+  });
+
+  it("keeps an identical existing placement when settings did not change", async () => {
+    mocks.layerExists.mockReturnValue(true);
+    const task = makeEditTask();
+    task.lastPlacedLayerId = 21;
+    task.currentSelectedUrl = "result-url";
+    task.lastPlacementSettingsKey = "fast:safe:photo:color";
+
+    await placeResultForTask(task, "result-url", vi.fn());
+
+    expect(mocks.replaceLayerContent).not.toHaveBeenCalled();
+  });
+
+  it("does not apply color correction to a forced geometry result", async () => {
+    mocks.autoAlignPlacedResult.mockResolvedValue({
+      ...registrationResult,
+      diagnostics: { forced: true },
+    });
+
+    await placeResultForTask(makeEditTask(), "result-url", vi.fn());
+
+    expect(mocks.applyPhotometricAdjustment).not.toHaveBeenCalled();
   });
 });

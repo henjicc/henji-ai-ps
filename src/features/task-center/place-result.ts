@@ -13,6 +13,7 @@ import {
 import type { RegistrationPlacementStatus, Task } from "../../store/task-store";
 import {
   resolveRegistrationQuality,
+  resizeRegistrationFrameToMaxEdge,
   type RegistrationResult,
 } from "../../core/registration";
 import { autoAlignPlacedResult } from "./auto-align-result";
@@ -20,6 +21,10 @@ import {
   applyPhotometricAdjustment,
   deletePhotometricAdjustments,
 } from "../../photoshop/commands/photometric";
+import {
+  getCurrentPlacementSettings,
+  placementSettingsKey,
+} from "./placement-settings";
 
 interface PlacementPatch {
   layerId?: number | null;
@@ -28,6 +33,7 @@ interface PlacementPatch {
   registrationStatus?: RegistrationPlacementStatus | null;
   registrationResult?: RegistrationResult | null;
   photometricAdjustmentLayerIds?: number[];
+  lastPlacementSettingsKey?: string | null;
 }
 
 /**
@@ -42,7 +48,18 @@ export async function placeResultForTask(
 ): Promise<void> {
   const layerId = task.lastPlacedLayerId;
   const stillExists = layerId ? layerExists(layerId, task.documentId) : false;
-  if (stillExists && url === task.currentSelectedUrl) return;
+  const currentSettings =
+    task.tabType === "edit" ? getCurrentPlacementSettings() : null;
+  const currentSettingsKey = currentSettings
+    ? placementSettingsKey(currentSettings)
+    : null;
+  if (
+    stillExists &&
+    url === task.currentSelectedUrl &&
+    (!currentSettingsKey || task.lastPlacementSettingsKey === currentSettingsKey)
+  ) {
+    return;
+  }
 
   if (task.tabType === "erase") {
     const newId = await placeImageToSelection(
@@ -69,8 +86,14 @@ export async function placeResultForTask(
     task.selectionBounds,
   );
   const registrationProfile = resolveRegistrationQuality(
-    task.registrationQuality,
+    currentSettings?.registrationQuality,
   );
+  const registrationReference = task.registrationReference
+    ? resizeRegistrationFrameToMaxEdge(
+        task.registrationReference,
+        registrationProfile.frameMaxEdge,
+      )
+    : null;
 
   let registrationStatus: RegistrationPlacementStatus | null = shouldAutoAlign
     ? "unavailable"
@@ -78,22 +101,44 @@ export async function placeResultForTask(
   let registrationResult: RegistrationResult | null = null;
   let photometricAdjustmentLayerIds: number[] = [];
   const finalizeAlignedPlacement =
-    shouldAutoAlign && task.registrationReference && task.selectionBounds
+    shouldAutoAlign && registrationReference && task.selectionBounds
       ? async (placedLayerId: number) => {
           try {
-            console.log("[Registration] Quality profile", {
-              quality: registrationProfile.quality,
-              frameMaxEdge: registrationProfile.frameMaxEdge,
+            console.log("[Registration] Placement settings", {
+              source: "current-settings",
+              quality: currentSettings!.registrationQuality,
+              capturedQuality: task.registrationQuality,
+              requestedFrameMaxEdge: registrationProfile.frameMaxEdge,
+              storedReference: {
+                width: task.registrationReference!.width,
+                height: task.registrationReference!.height,
+              },
+              effectiveReference: {
+                width: registrationReference.width,
+                height: registrationReference.height,
+              },
+              referenceCapped:
+                Math.max(
+                  task.registrationReference!.width,
+                  task.registrationReference!.height,
+                ) < registrationProfile.frameMaxEdge,
               featureMaxEdge: registrationProfile.featureMaxEdge,
+              forceRegistrationResult:
+                currentSettings!.forceRegistrationResult,
+              photometricCorrectionEnabled:
+                currentSettings!.photometricCorrectionEnabled,
+              photometricCorrectionScope:
+                currentSettings!.photometricCorrectionScope,
             });
             registrationResult = await autoAlignPlacedResult(
               task.documentId,
               placedLayerId,
               task.selectionBounds!,
-              task.registrationReference!,
+              registrationReference,
               {
-                forceApplyResult: task.forceRegistrationResult,
-                photometricScope: task.photometricCorrectionScope,
+                forceApplyResult: currentSettings!.forceRegistrationResult,
+                photometricScope:
+                  currentSettings!.photometricCorrectionScope,
                 featureMaxEdge: registrationProfile.featureMaxEdge,
                 maxKeypoints: registrationProfile.maxKeypoints,
                 ransacIterations: registrationProfile.ransacIterations,
@@ -121,35 +166,49 @@ export async function placeResultForTask(
             task.maskMode,
             task.documentId,
           );
-          if (
-            task.photometricCorrectionEnabled &&
-            registrationResult?.success &&
-            !registrationResult.diagnostics.forced &&
-            registrationResult.diagnostics.captureStable !== false &&
-            registrationResult.photometric?.accepted
-          ) {
-            try {
-              const adjustmentLayerId = await applyPhotometricAdjustment(
-                placedLayerId,
-                registrationResult.photometric,
-                task.documentId,
-              );
-              if (adjustmentLayerId != null) {
-                photometricAdjustmentLayerIds = [adjustmentLayerId];
-              }
+          if (currentSettings!.photometricCorrectionEnabled) {
+            const photometric = registrationResult?.photometric;
+            const skipReason = !registrationResult
+              ? "registration-unavailable"
+              : !registrationResult.success
+                ? "geometry-rejected"
+                : registrationResult.diagnostics.forced
+                  ? "forced-geometry-is-not-safe-for-color-fitting"
+                  : registrationResult.diagnostics.captureStable === false
+                    ? "capture-unstable"
+                    : !photometric
+                      ? "photometric-model-unavailable"
+                      : !photometric.accepted
+                        ? (photometric.rejectionReason ??
+                          "photometric-validation-rejected")
+                        : null;
+            if (skipReason) {
               console.log("[Registration] Photometric correction", {
-                applied: adjustmentLayerId != null,
-                kind: registrationResult.photometric.kind,
-                excludedFraction:
-                  registrationResult.photometric.excludedFraction,
-                validationImprovement:
-                  registrationResult.photometric.validationImprovement,
+                applied: false,
+                reason: skipReason,
               });
-            } catch (error) {
-              console.warn(
-                "[Registration] Photometric adjustment unavailable:",
-                error,
-              );
+            } else if (photometric) {
+              try {
+                const adjustmentLayerId = await applyPhotometricAdjustment(
+                  placedLayerId,
+                  photometric,
+                  task.documentId,
+                );
+                if (adjustmentLayerId != null) {
+                  photometricAdjustmentLayerIds = [adjustmentLayerId];
+                }
+                console.log("[Registration] Photometric correction", {
+                  applied: adjustmentLayerId != null,
+                  kind: photometric.kind,
+                  excludedFraction: photometric.excludedFraction,
+                  validationImprovement: photometric.validationImprovement,
+                });
+              } catch (error) {
+                console.warn(
+                  "[Registration] Photometric adjustment unavailable:",
+                  error,
+                );
+              }
             }
           }
         }
@@ -208,6 +267,7 @@ export async function placeResultForTask(
     layerId: newId,
     selectedUrl: url,
     clearPendingPlacement: true,
+    lastPlacementSettingsKey: newId ? currentSettingsKey : undefined,
   });
 }
 

@@ -6,7 +6,6 @@ import type {
   RegistrationFrame,
   RegistrationQuality,
   RegistrationResult,
-  PhotometricCorrectionScope,
 } from "../core/registration";
 import { pruneTaskHistory } from "./task-history";
 
@@ -61,15 +60,15 @@ export interface Task {
   eraseStencilLayerId: number | null;
   /** In-memory, downsampled pre-generation pixels for robust alignment. */
   registrationReference: RegistrationFrame | null;
-  /** Snapshot taken when the task starts; later settings changes do not affect it. */
-  forceRegistrationResult: boolean;
+  /** Quality used only to capture the immutable task reference. Placement
+   * always reads the current setting and may downsample this reference. */
   registrationQuality: RegistrationQuality;
   registrationStatus: RegistrationPlacementStatus | null;
   registrationResult: RegistrationResult | null;
-  /** Photometric settings are snapshotted with the task like geometry settings. */
-  photometricCorrectionEnabled: boolean;
-  photometricCorrectionScope: PhotometricCorrectionScope;
   photometricAdjustmentLayerIds: number[];
+  /** Avoid redundant clicks while still allowing the same result to be
+   * reprocessed immediately after any placement setting changes. */
+  lastPlacementSettingsKey: string | null;
 }
 
 interface Session {
@@ -89,10 +88,7 @@ interface CreateTaskInput {
   maskMode: MaskMode;
   estimatedSeconds?: number;
   eraseStencilLayerId?: number | null;
-  forceRegistrationResult?: boolean;
   registrationQuality?: RegistrationQuality;
-  photometricCorrectionEnabled?: boolean;
-  photometricCorrectionScope?: PhotometricCorrectionScope;
 }
 
 interface TaskStoreState {
@@ -121,6 +117,7 @@ interface TaskStoreState {
       registrationStatus?: RegistrationPlacementStatus | null;
       registrationResult?: RegistrationResult | null;
       photometricAdjustmentLayerIds?: number[];
+      lastPlacementSettingsKey?: string | null;
     },
   ) => void;
   syncOpenDocuments: () => void;
@@ -191,13 +188,11 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
       isOpen: true,
       eraseStencilLayerId: input.eraseStencilLayerId ?? null,
       registrationReference: null,
-      forceRegistrationResult: input.forceRegistrationResult ?? false,
       registrationQuality: input.registrationQuality ?? "precise",
       registrationStatus: null,
       registrationResult: null,
-      photometricCorrectionEnabled: input.photometricCorrectionEnabled ?? false,
-      photometricCorrectionScope: input.photometricCorrectionScope ?? "auto",
       photometricAdjustmentLayerIds: [],
+      lastPlacementSettingsKey: null,
     };
 
     session.runningTaskIds = [...(session.runningTaskIds ?? []), taskId];
@@ -257,6 +252,7 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
       registrationStatus: registrationReference ? "pending" : null,
       registrationResult: null,
       photometricAdjustmentLayerIds: [],
+      lastPlacementSettingsKey: null,
     };
     set({ tasks: { ...get().tasks, [taskId]: updated }, sessions });
   },
@@ -382,6 +378,10 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
             patch.photometricAdjustmentLayerIds !== undefined
               ? patch.photometricAdjustmentLayerIds
               : task.photometricAdjustmentLayerIds,
+          lastPlacementSettingsKey:
+            patch.lastPlacementSettingsKey !== undefined
+              ? patch.lastPlacementSettingsKey
+              : task.lastPlacementSettingsKey,
         },
       }),
     });

@@ -81,17 +81,17 @@ export const translations: Record<LangCode, Record<string, string>> = {
     option_alignment_precise: "精准（推荐）",
     option_alignment_extreme: "极致",
     info_alignment_fast:
-      "640px 采样与轻量精修，速度最快。仅影响之后创建的编辑任务。",
+      "每次放置使用 640px 采样与轻量精修，速度最快。旧任务不会超过其已保存的参考分辨率。",
     info_alignment_precise:
-      "1024px 多分辨率精修，在速度和精度之间取得平衡。仅影响之后创建的编辑任务。",
+      "每次放置使用最高 1024px 多分辨率精修，在速度和精度之间取得平衡。",
     info_alignment_extreme:
-      "1536px 高精度采样与更细亚像素终精修，可能需要数秒。仅影响之后创建的编辑任务。",
+      "每次放置使用任务已保存的最高分辨率与最细精修；旧任务参考不足 1536px 时不会伪造清晰度。",
     checkbox_force_registration: "强制应用低置信度对齐结果（实验）",
     info_force_registration:
-      "仅影响之后创建的编辑任务。开启后，质量门槛未通过但算法已估计出有效变换时仍会应用；完全无法匹配时不会强制。",
+      "任务中心每次放置都读取当前开关。开启后，质量门槛未通过但算法已估计出有效变换时仍会应用；完全无法匹配时不会强制。",
     checkbox_photometric_correction: "自动匹配亮度与颜色（实验）",
     info_photometric_correction:
-      "只用未改变区域估计，并以可编辑的剪贴曲线层应用。仅影响之后创建的编辑任务。",
+      "只用未改变区域估计，并以可编辑的剪贴曲线层应用。任务中心每次放置都读取当前开关。",
     label_photometric_scope: "校正范围",
     option_photometric_auto: "自动（推荐）",
     option_photometric_luminance: "仅明暗与对比度",
@@ -326,19 +326,19 @@ export const translations: Record<LangCode, Record<string, string>> = {
     option_alignment_precise: "Precise (Recommended)",
     option_alignment_extreme: "Extreme",
     info_alignment_fast:
-      "640px sampling with lightweight refinement for maximum speed. Affects newly created edit tasks only.",
+      "Uses 640px sampling and lightweight refinement on every placement. Existing tasks cannot exceed their saved reference resolution.",
     info_alignment_precise:
-      "1024px multi-resolution refinement balancing speed and accuracy. Affects newly created edit tasks only.",
+      "Uses up to 1024px multi-resolution refinement on every placement, balancing speed and accuracy.",
     info_alignment_extreme:
-      "1536px sampling with finer subpixel finishing; may take several seconds. Affects newly created edit tasks only.",
+      "Uses the task's highest saved resolution and finest refinement; existing references below 1536px are never artificially upscaled.",
     checkbox_force_registration:
       "Force low-confidence alignment results (experimental)",
     info_force_registration:
-      "Affects newly created edit tasks only. Applies an estimated transform even when quality checks reject it; no transform is forced when matching fails completely.",
+      "Every Task Center placement reads the current switch. Applies an estimated transform even when quality checks reject it; no transform is forced when matching fails completely.",
     checkbox_photometric_correction:
       "Match brightness and color automatically (experimental)",
     info_photometric_correction:
-      "Estimates only from unchanged regions and applies an editable clipped Curves layer. Affects newly created edit tasks only.",
+      "Estimates only from unchanged regions and applies an editable clipped Curves layer. Every Task Center placement reads the current switch.",
     label_photometric_scope: "Correction range",
     option_photometric_auto: "Auto (Recommended)",
     option_photometric_luminance: "Light and contrast only",
