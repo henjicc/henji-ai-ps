@@ -1,6 +1,7 @@
 import { useState } from "react";
 import {
   DEFAULT_REGISTRATION_OPTIONS,
+  REGISTRATION_FRAME_MAX_EDGE,
   type RegistrationResult,
 } from "../../../core/registration";
 import { SpCheckbox } from "../../../shared/components/SpCheckbox";
@@ -17,6 +18,9 @@ function triplet(values?: [number, number, number]): string {
 }
 
 export const RegistrationLabPanel = () => {
+  const [samplingMaxEdge, setSamplingMaxEdge] = useState(
+    REGISTRATION_FRAME_MAX_EDGE,
+  );
   const [maxKeypoints, setMaxKeypoints] = useState(
     DEFAULT_REGISTRATION_OPTIONS.maxKeypoints,
   );
@@ -45,6 +49,7 @@ export const RegistrationLabPanel = () => {
     setMessage("");
     try {
       const output = await runRegistrationLab({
+        samplingMaxEdge: Math.round(samplingMaxEdge),
         maxKeypoints: Math.round(maxKeypoints),
         ratioThreshold: ratioPercent / 100,
         inlierThreshold,
@@ -77,6 +82,20 @@ export const RegistrationLabPanel = () => {
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
       <sp-body size="S">{t("registration_lab_hint")}</sp-body>
+
+      <div>
+        <sp-label>
+          {t("registration_sampling_max_edge")}: {Math.round(samplingMaxEdge)}{" "}
+          px
+        </sp-label>
+        <SpSlider
+          min={512}
+          max={1280}
+          step={128}
+          value={samplingMaxEdge}
+          onChange={setSamplingMaxEdge}
+        />
+      </div>
 
       <div>
         <sp-label>
@@ -189,9 +208,16 @@ export const RegistrationLabPanel = () => {
               refine: {metric(diagnostics.refinementScoreBefore)} →{" "}
               {metric(diagnostics.refinementScoreAfter ?? 0)} (
               {diagnostics.refinementIterations} eval,
-              {diagnostics.refinementAccepted ? " accepted" : " rejected"})
+              {diagnostics.refinementAccepted ? " accepted" : " rejected"},
+              {diagnostics.refinementConverged ? " converged" : " capped"})
             </div>
           )}
+          <div>
+            frames: {diagnostics.featureFrameWidth ?? 0}×
+            {diagnostics.featureFrameHeight ?? 0} feature /{" "}
+            {diagnostics.refinementFrameWidth ?? 0}×
+            {diagnostics.refinementFrameHeight ?? 0} refine
+          </div>
           <div>scale: {metric(diagnostics.scale, 4)}</div>
           <div>rotation: {metric(diagnostics.rotationDegrees)}°</div>
           <div>

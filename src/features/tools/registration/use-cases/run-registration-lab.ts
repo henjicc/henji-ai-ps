@@ -7,6 +7,7 @@ import { transformLayerByRegistration } from "../../../../photoshop/commands/lay
 import { captureSelectedLayerPair } from "./capture-selected-layer-pair";
 
 export interface RegistrationLabInput {
+  samplingMaxEdge: number;
   maxKeypoints: number;
   ratioThreshold: number;
   inlierThreshold: number;
@@ -26,7 +27,10 @@ export interface RegistrationLabOutput {
 export async function runRegistrationLab(
   input: RegistrationLabInput,
 ): Promise<RegistrationLabOutput> {
-  const pair = await captureSelectedLayerPair("[RegistrationLab]");
+  const pair = await captureSelectedLayerPair(
+    "[RegistrationLab]",
+    Math.round(input.samplingMaxEdge),
+  );
   const result = registerImages(pair.reference, pair.moving, {
     ...DEFAULT_REGISTRATION_OPTIONS,
     maxKeypoints: Math.round(input.maxKeypoints),

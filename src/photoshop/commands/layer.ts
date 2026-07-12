@@ -1,6 +1,7 @@
 import { app, core, action, fs, formats } from "../host";
 import { base64ToArrayBuffer } from "../../shared/utils";
 import { getLayerColor } from "../../infrastructure/storage";
+import { registrationPlacement } from "../../core/registration";
 import type { SelectionBounds } from "../queries/selection";
 
 type PsDoc = NonNullable<typeof app.activeDocument>;
@@ -550,17 +551,11 @@ export async function transformLayerByRegistration(
 ): Promise<void> {
   const doc = getDocumentById(targetDocumentId);
   if (!doc) throw new Error("Target document is not open");
-  const c = transform.c ?? -transform.b;
-  const d = transform.d ?? transform.a;
-  const scaleX = Math.hypot(transform.a, transform.b);
-  const scaleY = Math.hypot(c, d);
-  const angle = (Math.atan2(transform.b, transform.a) * 180) / Math.PI;
-  const centerX = frame.width / 2;
-  const centerY = frame.height / 2;
-  const mappedCenterX = transform.a * centerX + c * centerY + transform.tx;
-  const mappedCenterY = transform.b * centerX + d * centerY + transform.ty;
-  const offsetX = ((mappedCenterX - centerX) * region.width) / frame.width;
-  const offsetY = ((mappedCenterY - centerY) * region.height) / frame.height;
+  const { scaleX, scaleY, angle, offsetX, offsetY } = registrationPlacement(
+    transform,
+    frame,
+    region,
+  );
 
   await core.executeAsModal(
     async () => {

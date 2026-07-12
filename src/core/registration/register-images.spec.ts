@@ -305,6 +305,35 @@ describe("robust image registration", () => {
     );
   });
 
+  it("matches features at 640 while refining a larger captured frame", () => {
+    const width = 720;
+    const height = 480;
+    const angle = (0.8 * Math.PI) / 180;
+    const expected: SimilarityTransform = {
+      a: 1.004 * Math.cos(angle),
+      b: 1.004 * Math.sin(angle),
+      c: -0.997 * Math.sin(angle),
+      d: 0.997 * Math.cos(angle),
+      tx: 5.5,
+      ty: -4.25,
+    };
+    const reference = makeReference(width, height);
+    const moving = warpMoving(reference, expected);
+    const result = registerImages(reference, moving, {
+      minInliers: 10,
+      minCoverage: 0.06,
+      maxKeypoints: 760,
+    });
+
+    expect(result.success, JSON.stringify(result.diagnostics)).toBe(true);
+    expect(result.diagnostics.featureFrameWidth).toBe(640);
+    expect(result.diagnostics.featureFrameHeight).toBe(427);
+    expect(result.diagnostics.refinementFrameWidth).toBe(width);
+    expect(result.diagnostics.refinementFrameHeight).toBe(height);
+    expect(result.diagnostics.translationX).toBeCloseTo(expected.tx, 0);
+    expect(result.diagnostics.translationY).toBeCloseTo(expected.ty, 0);
+  });
+
   it("uses distributed local anchors when a large central subject changed", () => {
     const width = 480;
     const height = 320;

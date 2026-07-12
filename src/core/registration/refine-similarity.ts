@@ -18,6 +18,7 @@ export interface SimilarityRefinementResult {
   scoreBefore: number;
   scoreAfter: number;
   iterations: number;
+  converged: boolean;
 }
 
 export interface TransformRefinementCandidates {
@@ -133,12 +134,13 @@ function structuralScore(
   reference: StructuralImage,
   moving: StructuralImage,
   transform: SimilarityTransform,
+  stride = 2,
 ): number {
   let weightedError = 0;
   let weightSum = 0;
   let samples = 0;
-  for (let y = 3; y < reference.height - 3; y += 2) {
-    for (let x = 3; x < reference.width - 3; x += 2) {
+  for (let y = 3; y < reference.height - 3; y += stride) {
+    for (let x = 3; x < reference.width - 3; x += stride) {
       const referenceIndex = y * reference.width + x;
       if (reference.validMask && !reference.validMask[referenceIndex]) continue;
       const source = inverseTransformPoint(transform, x, y);
@@ -180,13 +182,24 @@ function refineStructuralTransform(
   const scoreBefore = structuralScore(reference, moving, initial);
   let bestScore = scoreBefore;
   let iterations = 0;
-  const translationSteps = [1, 0.5, 0.25, 0.125];
-  const angleSteps = [0.08, 0.04, 0.02, 0.01].map(
+  let converged = false;
+  const translationSteps = [1, 0.5, 0.25, 0.125, 0.0625, 0.03125];
+  const angleSteps = [0.08, 0.04, 0.02, 0.01, 0.005, 0.0025].map(
     (degrees) => (degrees * Math.PI) / 180,
   );
-  const scaleSteps = [0.0015, 0.00075, 0.000375, 0.0001875];
+  const scaleSteps = [
+    0.0015, 0.00075, 0.000375, 0.0001875, 0.00009375, 0.000046875,
+  ];
+  const scoreStrides = [4, 4, 3, 3, 2, 2];
+  const maxPassesPerLevel = 4;
 
   for (let level = 0; level < translationSteps.length; level++) {
+    let levelBestScore = structuralScore(
+      reference,
+      moving,
+      transform,
+      scoreStrides[level],
+    );
     const axes: Array<[keyof CenteredParameters, number]> = [
       ["dx", translationSteps[level]],
       ["dy", translationSteps[level]],
@@ -198,7 +211,7 @@ function refineStructuralTransform(
           >)
         : []),
     ];
-    for (let pass = 0; pass < 2; pass++) {
+    for (let pass = 0; pass < maxPassesPerLevel; pass++) {
       let improved = false;
       for (const [key, step] of axes) {
         for (const direction of [-1, 1]) {
@@ -221,24 +234,34 @@ function refineStructuralTransform(
             continue;
           }
           const candidateTransform = fromCentered(candidate, width, height);
-          const score = structuralScore(reference, moving, candidateTransform);
+          const score = structuralScore(
+            reference,
+            moving,
+            candidateTransform,
+            scoreStrides[level],
+          );
           iterations++;
-          if (score > bestScore + 1e-6) {
-            bestScore = score;
+          if (score > levelBestScore + 1e-6) {
+            levelBestScore = score;
             parameters = candidate;
             transform = candidateTransform;
             improved = true;
           }
         }
       }
-      if (!improved) break;
+      if (!improved) {
+        if (level === translationSteps.length - 1) converged = true;
+        break;
+      }
     }
   }
+  bestScore = structuralScore(reference, moving, transform);
   return {
     transform: bestScore > scoreBefore ? transform : initial,
     scoreBefore,
     scoreAfter: Math.max(scoreBefore, bestScore),
     iterations,
+    converged,
   };
 }
 

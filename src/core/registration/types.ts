@@ -1,5 +1,8 @@
 /** Shared sampling resolution for API input, lab layers, and placed results. */
-export const REGISTRATION_FRAME_MAX_EDGE = 640;
+export const REGISTRATION_FRAME_MAX_EDGE = 1024;
+
+/** Feature matching stays bounded while the denser frame is used for refinement. */
+export const REGISTRATION_FEATURE_MAX_EDGE = 640;
 
 export interface RegistrationFrame {
   width: number;
@@ -70,6 +73,11 @@ export interface RegistrationDiagnostics {
   refinementScoreAfter?: number;
   refinementIterations?: number;
   refinementAccepted?: boolean;
+  refinementConverged?: boolean;
+  featureFrameWidth?: number;
+  featureFrameHeight?: number;
+  refinementFrameWidth?: number;
+  refinementFrameHeight?: number;
   colorGains?: [number, number, number];
   colorBiases?: [number, number, number];
   brightnessGain?: number;

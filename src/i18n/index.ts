@@ -121,6 +121,7 @@ export const translations: Record<LangCode, Record<string, string>> = {
     tool_registration_lab_desc: "测试高级图像对齐及其诊断参数",
     registration_lab_hint:
       "选择两个图层：上层为修改后图片，下层为固定不动的原图。无需铺满画布，可尺寸不同、带透明边缘或位置有偏移，但需与原图范围保留部分重叠。",
+    registration_sampling_max_edge: "精修采样最大边（主链路默认 1024）",
     registration_max_keypoints: "最大特征点",
     registration_ratio_threshold: "匹配比率阈值",
     registration_inlier_threshold: "内点误差阈值",
@@ -341,6 +342,8 @@ export const translations: Record<LangCode, Record<string, string>> = {
       "Test advanced image alignment and its diagnostics",
     registration_lab_hint:
       "Select two layers: processed on top and the fixed original below. They need not fill the canvas and may differ in size, transparency, or position, but must retain some overlap with the original bounds.",
+    registration_sampling_max_edge:
+      "Refinement sample max edge (production default: 1024)",
     registration_max_keypoints: "Maximum keypoints",
     registration_ratio_threshold: "Match ratio threshold",
     registration_inlier_threshold: "Inlier error threshold",

@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { fitPhotometricModel } from "./photometric";
 import { refineSimilarityTransform } from "./refine-similarity";
+import {
+  registrationPlacement,
+  scaleTransformCoordinates,
+  transformPoint,
+} from "./transform";
 import type { RegistrationFrame, SimilarityTransform } from "./types";
 
 function centeredTransform(
@@ -176,5 +181,75 @@ describe("advanced registration refinement", () => {
       expect(bias).toBeCloseTo(biases[channel], 0);
     });
     expect(model!.rmse).toBeLessThan(6);
+  });
+
+  it("keeps transform geometry exact across feature and refinement resolutions", () => {
+    const transform: SimilarityTransform = {
+      a: 1.01,
+      b: 0.02,
+      c: -0.019,
+      d: 0.99,
+      tx: 3.25,
+      ty: -2.5,
+    };
+    const featureScale = 0.625;
+    const featureTransform = scaleTransformCoordinates(transform, featureScale);
+    const roundTrip = scaleTransformCoordinates(
+      featureTransform,
+      1 / featureScale,
+    );
+    const movingPoint = { x: 143.2, y: 87.6 };
+    const referencePoint = transformPoint(
+      transform,
+      movingPoint.x,
+      movingPoint.y,
+    );
+    const toFeature = (value: number) => featureScale * (value + 0.5) - 0.5;
+    const featurePoint = transformPoint(
+      featureTransform,
+      toFeature(movingPoint.x),
+      toFeature(movingPoint.y),
+    );
+    expect(featurePoint.x).toBeCloseTo(toFeature(referencePoint.x), 10);
+    expect(featurePoint.y).toBeCloseTo(toFeature(referencePoint.y), 10);
+    expect(roundTrip.tx).toBeCloseTo(transform.tx, 10);
+    expect(roundTrip.ty).toBeCloseTo(transform.ty, 10);
+  });
+
+  it("converts a non-uniform transform around the pixel-center midpoint", () => {
+    const angle = 0.02;
+    const scaleX = 1.01;
+    const scaleY = 0.99;
+    const transform: SimilarityTransform = {
+      a: Math.cos(angle) * scaleX,
+      b: Math.sin(angle) * scaleX,
+      c: -Math.sin(angle) * scaleY,
+      d: Math.cos(angle) * scaleY,
+      tx: 0.3,
+      ty: -0.6,
+    };
+    const placement = registrationPlacement(
+      transform,
+      { width: 640, height: 480 },
+      { width: 1840, height: 1380 },
+    );
+    const centerX = 319.5;
+    const centerY = 239.5;
+    const expectedX =
+      (transform.a * centerX +
+        transform.c! * centerY +
+        transform.tx -
+        centerX) *
+      (1840 / 640);
+    const expectedY =
+      (transform.b * centerX +
+        transform.d! * centerY +
+        transform.ty -
+        centerY) *
+      (1380 / 480);
+    expect(placement.offsetX).toBeCloseTo(expectedX, 10);
+    expect(placement.offsetY).toBeCloseTo(expectedY, 10);
+    expect(placement.scaleX).toBeCloseTo(scaleX, 10);
+    expect(placement.scaleY).toBeCloseTo(scaleY, 10);
   });
 });

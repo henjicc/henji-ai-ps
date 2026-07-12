@@ -1,14 +1,16 @@
-import type {
-  RegistrationFrame,
-  RegistrationOptions,
-  RegistrationResult,
-  SimilarityTransform,
+import {
+  REGISTRATION_FEATURE_MAX_EDGE,
+  type RegistrationFrame,
+  type RegistrationOptions,
+  type RegistrationResult,
+  type SimilarityTransform,
 } from "./types";
 import { refineTransformCandidates } from "./refine-similarity";
 import { fitPhotometricModel } from "./photometric";
 import { normalizedLuminance } from "./normalized-luminance";
 import {
   inverseTransformPoint,
+  scaleTransformCoordinates,
   transformPoint,
   transformScales,
 } from "./transform";
@@ -870,17 +872,24 @@ export function registerImages(
     );
   }
   const options = { ...DEFAULT_REGISTRATION_OPTIONS, ...inputOptions };
-  let reference: GrayImage;
-  let moving: GrayImage;
+  let refinementReference: GrayImage;
+  let refinementMoving: GrayImage;
   try {
-    reference = frameToGray(referenceFrame);
-    moving = frameToGray(movingFrame);
+    refinementReference = frameToGray(referenceFrame);
+    refinementMoving = frameToGray(movingFrame);
   } catch (error) {
     return emptyResult(
       startedAt,
       error instanceof Error ? error.message : String(error),
     );
   }
+  const featureScale = Math.min(
+    1,
+    REGISTRATION_FEATURE_MAX_EDGE /
+      Math.max(refinementReference.width, refinementReference.height),
+  );
+  const reference = resizeGray(refinementReference, featureScale);
+  const moving = resizeGray(refinementMoving, featureScale);
   const referencePoints = detectKeypoints(reference, options);
   const movingPoints = detectKeypoints(moving, options);
   const matches = matchKeypoints(
@@ -892,6 +901,10 @@ export function registerImages(
   base.diagnostics.referenceKeypoints = referencePoints.length;
   base.diagnostics.movingKeypoints = movingPoints.length;
   base.diagnostics.matches = matches.length;
+  base.diagnostics.featureFrameWidth = reference.width;
+  base.diagnostics.featureFrameHeight = reference.height;
+  base.diagnostics.refinementFrameWidth = referenceFrame.width;
+  base.diagnostics.refinementFrameHeight = referenceFrame.height;
   if (
     matches.length < Math.min(options.minInliers, options.minLocalAnchorInliers)
   )
@@ -934,19 +947,34 @@ export function registerImages(
       estimate.medianError - Math.max(0.03, estimate.medianError * 0.08) &&
     !!anisotropicStructure &&
     anisotropicStructure.score >= similarityStructure.score - 0.005;
+  const refinementCoordinateScale = 1 / featureScale;
+  const estimateRefinementTransform = scaleTransformCoordinates(
+    estimate.transform,
+    refinementCoordinateScale,
+  );
+  const anisotropicRefinementSeed = anisotropic
+    ? scaleTransformCoordinates(anisotropic, refinementCoordinateScale)
+    : null;
   const refinements = refineTransformCandidates(
     referenceFrame,
     movingFrame,
-    estimate.transform,
-    useFeatureAnisotropicSeed ? anisotropic! : null,
+    estimateRefinementTransform,
+    useFeatureAnisotropicSeed ? anisotropicRefinementSeed : null,
     options.enableAnisotropicRefinement,
   );
   let similarityTransform = refinements.similarity.transform;
+  let similarityFeatureTransform = scaleTransformCoordinates(
+    similarityTransform,
+    featureScale,
+  );
   let similarityInliers = matches.filter(
-    (match) => errorFor(similarityTransform, match) <= options.inlierThreshold,
+    (match) =>
+      errorFor(similarityFeatureTransform, match) <= options.inlierThreshold,
   );
   let similarityMedian = median(
-    similarityInliers.map((match) => errorFor(similarityTransform, match)),
+    similarityInliers.map((match) =>
+      errorFor(similarityFeatureTransform, match),
+    ),
   );
   let similarityCoverage =
     convexHullArea(similarityInliers) /
@@ -958,7 +986,8 @@ export function registerImages(
     similarityInliers.length < estimate.inliers.length * 0.75 ||
     similarityMedian > estimate.medianError + 0.5
   ) {
-    similarityTransform = estimate.transform;
+    similarityTransform = estimateRefinementTransform;
+    similarityFeatureTransform = estimate.transform;
     refinementAccepted = false;
     similarityInliers = estimate.inliers;
     similarityMedian = estimate.medianError;
@@ -967,7 +996,7 @@ export function registerImages(
   const similarityFinalStructure = robustStructuralScore(
     reference,
     moving,
-    similarityTransform,
+    similarityFeatureTransform,
   );
   const similarityFineScore = refinementAccepted
     ? refinements.similarity.scoreAfter
@@ -990,11 +1019,18 @@ export function registerImages(
   const anisotropicRefinement = refinements.anisotropic;
   if (anisotropicRefinement) {
     const candidate = anisotropicRefinement.transform;
+    const candidateFeatureTransform = scaleTransformCoordinates(
+      candidate,
+      featureScale,
+    );
     const candidateInliers = matches.filter(
-      (match) => errorFor(candidate, match) <= options.inlierThreshold,
+      (match) =>
+        errorFor(candidateFeatureTransform, match) <= options.inlierThreshold,
     );
     const candidateMedian = median(
-      candidateInliers.map((match) => errorFor(candidate, match)),
+      candidateInliers.map((match) =>
+        errorFor(candidateFeatureTransform, match),
+      ),
     );
     const candidateCoverage =
       convexHullArea(candidateInliers) /
@@ -1002,7 +1038,7 @@ export function registerImages(
     const candidateStructural = robustStructuralScore(
       reference,
       moving,
-      candidate,
+      candidateFeatureTransform,
     );
     const candidateScales = transformScales(candidate);
     const candidateAnisotropy = Math.abs(
@@ -1062,7 +1098,7 @@ export function registerImages(
   const localAnchors = evaluateLocalAnchors(
     reference,
     moving,
-    transform,
+    scaleTransformCoordinates(transform, featureScale),
     inliers,
     options,
   );
@@ -1161,6 +1197,13 @@ export function registerImages(
         ? anisotropicRefinement?.iterations
         : refinements.similarity.iterations,
       refinementAccepted,
+      refinementConverged: anisotropicAccepted
+        ? anisotropicRefinement?.converged
+        : refinements.similarity.converged,
+      featureFrameWidth: reference.width,
+      featureFrameHeight: reference.height,
+      refinementFrameWidth: referenceFrame.width,
+      refinementFrameHeight: referenceFrame.height,
       colorGains: photometric?.gains,
       colorBiases: photometric?.biases,
       brightnessGain: photometric?.brightnessGain,

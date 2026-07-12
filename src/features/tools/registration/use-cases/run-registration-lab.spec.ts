@@ -78,6 +78,7 @@ describe("registration lab pipeline", () => {
 
   it("forwards the lab anisotropic controls into the shared registration core", async () => {
     await runRegistrationLab({
+      samplingMaxEdge: 1024,
       maxKeypoints: 720,
       ratioThreshold: 0.84,
       inlierThreshold: 3,
@@ -95,6 +96,10 @@ describe("registration lab pipeline", () => {
         enableAnisotropicRefinement: true,
         maxAnisotropy: 0.045,
       }),
+    );
+    expect(mocks.captureSelectedLayerPair).toHaveBeenCalledWith(
+      "[RegistrationLab]",
+      1024,
     );
     expect(mocks.transformLayerByRegistration).not.toHaveBeenCalled();
   });
