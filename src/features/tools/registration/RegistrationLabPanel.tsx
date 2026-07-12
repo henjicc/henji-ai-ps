@@ -154,8 +154,8 @@ export const RegistrationLabPanel = () => {
           <div>structure: {metric(diagnostics.structuralScore)}</div>
           <div>changed: {metric(diagnostics.changedFraction)}</div>
           <div>
-            anchors: {diagnostics.anchorCells ?? 0} cells / spread {" "}
-            {metric(diagnostics.anchorSpread ?? 0)} / structure {" "}
+            anchors: {diagnostics.anchorCells ?? 0} cells / spread{" "}
+            {metric(diagnostics.anchorSpread ?? 0)} / structure{" "}
             {metric(diagnostics.anchorStructuralScore ?? 0)}
           </div>
           {diagnostics.refinementScoreBefore !== undefined && (
@@ -168,6 +168,11 @@ export const RegistrationLabPanel = () => {
           )}
           <div>scale: {metric(diagnostics.scale, 4)}</div>
           <div>rotation: {metric(diagnostics.rotationDegrees)}°</div>
+          <div>
+            scale X/Y: {metric(diagnostics.scaleX ?? diagnostics.scale)} /{" "}
+            {metric(diagnostics.scaleY ?? diagnostics.scale)}
+          </div>
+          <div>anisotropy: {metric((diagnostics.anisotropy ?? 0) * 100)}%</div>
           <div>
             translation: {metric(diagnostics.translationX)},{" "}
             {metric(diagnostics.translationY)}

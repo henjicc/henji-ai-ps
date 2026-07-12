@@ -525,21 +525,29 @@ async function selectLayerById(layerId: number): Promise<void> {
  * maps pixels sampled from the placed layer into the reference frame. */
 export async function transformLayerByRegistration(
   layerId: number,
-  transform: { a: number; b: number; tx: number; ty: number },
+  transform: {
+    a: number;
+    b: number;
+    c?: number;
+    d?: number;
+    tx: number;
+    ty: number;
+  },
   frame: { width: number; height: number },
   region: Region,
   targetDocumentId?: number,
 ): Promise<void> {
   const doc = getDocumentById(targetDocumentId);
   if (!doc) throw new Error("Target document is not open");
-  const scale = Math.hypot(transform.a, transform.b);
+  const c = transform.c ?? -transform.b;
+  const d = transform.d ?? transform.a;
+  const scaleX = Math.hypot(transform.a, transform.b);
+  const scaleY = Math.hypot(c, d);
   const angle = (Math.atan2(transform.b, transform.a) * 180) / Math.PI;
   const centerX = frame.width / 2;
   const centerY = frame.height / 2;
-  const mappedCenterX =
-    transform.a * centerX - transform.b * centerY + transform.tx;
-  const mappedCenterY =
-    transform.b * centerX + transform.a * centerY + transform.ty;
+  const mappedCenterX = transform.a * centerX + c * centerY + transform.tx;
+  const mappedCenterY = transform.b * centerX + d * centerY + transform.ty;
   const offsetX = ((mappedCenterX - centerX) * region.width) / frame.width;
   const offsetY = ((mappedCenterY - centerY) * region.height) / frame.height;
 
@@ -556,8 +564,8 @@ export async function transformLayerByRegistration(
               _enum: "quadCenterState",
               _value: "QCSAverage",
             },
-            width: { _unit: "percentUnit", _value: scale * 100 },
-            height: { _unit: "percentUnit", _value: scale * 100 },
+            width: { _unit: "percentUnit", _value: scaleX * 100 },
+            height: { _unit: "percentUnit", _value: scaleY * 100 },
             angle: { _unit: "angleUnit", _value: angle },
             interfaceIconFrameDimmed: {
               _enum: "interpolationType",

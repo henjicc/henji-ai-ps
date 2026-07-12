@@ -7,6 +7,11 @@ import type {
 import { refineSimilarityTransform } from "./refine-similarity";
 import { fitPhotometricModel } from "./photometric";
 import { normalizedLuminance } from "./normalized-luminance";
+import {
+  inverseTransformPoint,
+  transformPoint,
+  transformScales,
+} from "./transform";
 
 interface GrayImage {
   width: number;
@@ -46,6 +51,7 @@ export const DEFAULT_REGISTRATION_OPTIONS: RegistrationOptions = {
   minInliers: 14,
   minCoverage: 0.1,
   maxScaleChange: 0.4,
+  maxAnisotropy: 0.08,
   maxRotationDegrees: 25,
   minLocalAnchorInliers: 6,
 };
@@ -67,6 +73,9 @@ function emptyResult(startedAt: number, reason: string): RegistrationResult {
       structuralScore: 0,
       changedFraction: 1,
       scale: 1,
+      scaleX: 1,
+      scaleY: 1,
+      anisotropy: 0,
       rotationDegrees: 0,
       translationX: 0,
       translationY: 0,
@@ -398,16 +407,93 @@ function matchKeypoints(
   return matches;
 }
 
-function transformPoint(transform: SimilarityTransform, x: number, y: number) {
-  return {
-    x: transform.a * x - transform.b * y + transform.tx,
-    y: transform.b * x + transform.a * y + transform.ty,
-  };
-}
-
 function errorFor(transform: SimilarityTransform, match: PointMatch): number {
   const point = transformPoint(transform, match.movingX, match.movingY);
   return Math.hypot(point.x - match.referenceX, point.y - match.referenceY);
+}
+
+function linearFit(
+  inputs: number[],
+  outputs: number[],
+): { slope: number; intercept: number; standardDeviation: number } | null {
+  if (inputs.length < 3 || inputs.length !== outputs.length) return null;
+  const inputMean =
+    inputs.reduce((sum, value) => sum + value, 0) / inputs.length;
+  const outputMean =
+    outputs.reduce((sum, value) => sum + value, 0) / outputs.length;
+  let variance = 0;
+  let covariance = 0;
+  for (let index = 0; index < inputs.length; index++) {
+    const centered = inputs[index] - inputMean;
+    variance += centered * centered;
+    covariance += centered * (outputs[index] - outputMean);
+  }
+  if (variance < 1) return null;
+  const slope = covariance / variance;
+  return {
+    slope,
+    intercept: outputMean - slope * inputMean,
+    standardDeviation: Math.sqrt(variance / inputs.length),
+  };
+}
+
+/** Fit rotation + independent X/Y scales from an already robust similarity
+ * consensus. Keeping rotation fixed prevents the extra degree of freedom from
+ * turning into shear. */
+export function refitAnisotropic(
+  matches: PointMatch[],
+  initial: SimilarityTransform,
+  width: number,
+  height: number,
+  inputOptions: Partial<RegistrationOptions> = {},
+): SimilarityTransform | null {
+  if (matches.length < 6) return null;
+  const options = { ...DEFAULT_REGISTRATION_OPTIONS, ...inputOptions };
+  const angle = Math.atan2(initial.b, initial.a);
+  const cos = Math.cos(angle);
+  const sin = Math.sin(angle);
+  const xInputs: number[] = [];
+  const yInputs: number[] = [];
+  const rotatedReferenceX: number[] = [];
+  const rotatedReferenceY: number[] = [];
+  for (const match of matches) {
+    xInputs.push(match.movingX);
+    yInputs.push(match.movingY);
+    rotatedReferenceX.push(cos * match.referenceX + sin * match.referenceY);
+    rotatedReferenceY.push(-sin * match.referenceX + cos * match.referenceY);
+  }
+  const xFit = linearFit(xInputs, rotatedReferenceX);
+  const yFit = linearFit(yInputs, rotatedReferenceY);
+  if (
+    !xFit ||
+    !yFit ||
+    xFit.standardDeviation < width * 0.12 ||
+    yFit.standardDeviation < height * 0.12
+  ) {
+    return null;
+  }
+  const scaleX = xFit.slope;
+  const scaleY = yFit.slope;
+  const anisotropy = Math.abs(scaleX / scaleY - 1);
+  if (
+    !Number.isFinite(scaleX) ||
+    !Number.isFinite(scaleY) ||
+    scaleX <= 0 ||
+    scaleY <= 0 ||
+    Math.abs(scaleX - 1) > options.maxScaleChange ||
+    Math.abs(scaleY - 1) > options.maxScaleChange ||
+    anisotropy > options.maxAnisotropy
+  ) {
+    return null;
+  }
+  return {
+    a: cos * scaleX,
+    b: sin * scaleX,
+    c: -sin * scaleY,
+    d: cos * scaleY,
+    tx: cos * xFit.intercept - sin * yFit.intercept,
+    ty: sin * xFit.intercept + cos * yFit.intercept,
+  };
 }
 
 function fromPair(
@@ -615,14 +701,13 @@ function robustStructuralScore(
 ): { score: number; changedFraction: number } {
   const refGradient = gradientMagnitude(reference);
   const movingGradient = gradientMagnitude(moving);
-  const determinant = transform.a * transform.a + transform.b * transform.b;
   const residuals: number[] = [];
   for (let y = 4; y < reference.height - 4; y += 3) {
     for (let x = 4; x < reference.width - 4; x += 3) {
-      const dx = x - transform.tx;
-      const dy = y - transform.ty;
-      const sx = (transform.a * dx + transform.b * dy) / determinant;
-      const sy = (-transform.b * dx + transform.a * dy) / determinant;
+      const source = inverseTransformPoint(transform, x, y);
+      if (!source) return { score: 0, changedFraction: 1 };
+      const sx = source.x;
+      const sy = source.y;
       if (sx < 1 || sy < 1 || sx >= moving.width - 1 || sy >= moving.height - 1)
         continue;
       const movingX = Math.round(sx);
@@ -676,8 +761,6 @@ function evaluateLocalAnchors(
   let maxX = -Infinity;
   let maxY = -Infinity;
   const patchScores: number[] = [];
-  const determinant = transform.a * transform.a + transform.b * transform.b;
-
   for (const match of inliers) {
     const column = Math.min(
       options.gridColumns - 1,
@@ -709,10 +792,10 @@ function evaluateLocalAnchors(
       for (let ox = -8; ox <= 8; ox += 2) {
         const rx = match.referenceX + ox;
         const ry = match.referenceY + oy;
-        const dx = rx - transform.tx;
-        const dy = ry - transform.ty;
-        const mx = (transform.a * dx + transform.b * dy) / determinant;
-        const my = (-transform.b * dx + transform.a * dy) / determinant;
+        const source = inverseTransformPoint(transform, rx, ry);
+        if (!source) continue;
+        const mx = source.x;
+        const my = source.y;
         if (
           rx < 0 ||
           ry < 0 ||
@@ -755,9 +838,7 @@ function evaluateLocalAnchors(
       Math.max(0, refVariance) * Math.max(0, movingVariance),
     );
     if (denominatorNcc > 1e-6) {
-      patchScores.push(
-        Math.max(-1, Math.min(1, covariance / denominatorNcc)),
-      );
+      patchScores.push(Math.max(-1, Math.min(1, covariance / denominatorNcc)));
     }
   }
 
@@ -810,7 +891,9 @@ export function registerImages(
   base.diagnostics.referenceKeypoints = referencePoints.length;
   base.diagnostics.movingKeypoints = movingPoints.length;
   base.diagnostics.matches = matches.length;
-  if (matches.length < Math.min(options.minInliers, options.minLocalAnchorInliers))
+  if (
+    matches.length < Math.min(options.minInliers, options.minLocalAnchorInliers)
+  )
     return base;
 
   const estimate = estimateSimilarityRansac(
@@ -820,10 +903,41 @@ export function registerImages(
     options,
   );
   if (!estimate) return base;
+  const anisotropic = refitAnisotropic(
+    estimate.inliers,
+    estimate.transform,
+    reference.width,
+    reference.height,
+    options,
+  );
+  const anisotropicInliers = anisotropic
+    ? matches.filter(
+        (match) => errorFor(anisotropic, match) <= options.inlierThreshold,
+      )
+    : [];
+  const anisotropicMedian = median(
+    anisotropicInliers.map((match) => errorFor(anisotropic!, match)),
+  );
+  const similarityStructure = robustStructuralScore(
+    reference,
+    moving,
+    estimate.transform,
+  );
+  const anisotropicStructure = anisotropic
+    ? robustStructuralScore(reference, moving, anisotropic)
+    : null;
+  const useAnisotropicSeed =
+    !!anisotropic &&
+    anisotropicInliers.length >= estimate.inliers.length * 0.8 &&
+    anisotropicMedian <=
+      estimate.medianError - Math.max(0.03, estimate.medianError * 0.08) &&
+    !!anisotropicStructure &&
+    anisotropicStructure.score >= similarityStructure.score - 0.005;
   const refinement = refineSimilarityTransform(
     referenceFrame,
     movingFrame,
-    estimate.transform,
+    useAnisotropicSeed ? anisotropic! : estimate.transform,
+    useAnisotropicSeed,
   );
   let transform = refinement.transform;
   let inliers = matches.filter(
@@ -845,7 +959,9 @@ export function registerImages(
     medianError = estimate.medianError;
     coverage = estimate.coverage;
   }
-  const scale = Math.hypot(transform.a, transform.b);
+  const { scaleX, scaleY } = transformScales(transform);
+  const scale = Math.sqrt(scaleX * scaleY);
+  const anisotropy = Math.abs(scaleX / scaleY - 1);
   const rotationDegrees =
     (Math.atan2(transform.b, transform.a) * 180) / Math.PI;
   const structural = robustStructuralScore(reference, moving, transform);
@@ -883,7 +999,11 @@ export function registerImages(
     0,
     Math.min(
       1,
-      0.28 * Math.min(1, inliers.length / Math.max(10, options.minLocalAnchorInliers)) +
+      0.28 *
+        Math.min(
+          1,
+          inliers.length / Math.max(10, options.minLocalAnchorInliers),
+        ) +
         0.12 * Math.min(1, inlierRatio / 0.45) +
         0.2 * Math.min(1, localAnchors.cells / 5) +
         0.2 * Math.min(1, localAnchors.spread / 0.35) +
@@ -905,7 +1025,13 @@ export function registerImages(
     Math.abs(scale - 1) < 0.008 && Math.abs(rotationDegrees) < 0.35;
   return {
     success,
-    model: success ? (nearIdentity ? "translation" : "similarity") : "identity",
+    model: success
+      ? anisotropy > 0.001
+        ? "anisotropic"
+        : nearIdentity
+          ? "translation"
+          : "similarity"
+      : "identity",
     transform: success ? transform : { ...IDENTITY },
     confidence: success ? finalConfidence : 0,
     diagnostics: {
@@ -919,6 +1045,10 @@ export function registerImages(
       structuralScore: structural.score,
       changedFraction: structural.changedFraction,
       scale,
+      scaleX,
+      scaleY,
+      anisotropy,
+      anisotropicAccepted: useAnisotropicSeed,
       rotationDegrees,
       translationX: transform.tx,
       translationY: transform.ty,

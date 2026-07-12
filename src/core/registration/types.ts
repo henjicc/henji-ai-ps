@@ -9,9 +9,14 @@ export interface RegistrationFrame {
 }
 
 export interface SimilarityTransform {
-  /** x' = a*x - b*y + tx; y' = b*x + a*y + ty */
+  /**
+   * x' = a*x + c*y + tx; y' = b*x + d*y + ty.
+   * c/d are omitted by legacy similarity transforms, where c=-b and d=a.
+   */
   a: number;
   b: number;
+  c?: number;
+  d?: number;
   tx: number;
   ty: number;
 }
@@ -26,6 +31,8 @@ export interface RegistrationOptions {
   minInliers: number;
   minCoverage: number;
   maxScaleChange: number;
+  /** Maximum relative difference between the independently fitted X/Y scales. */
+  maxAnisotropy: number;
   maxRotationDegrees: number;
   /** Minimum geometrically consistent features for the local-anchor fallback. */
   minLocalAnchorInliers: number;
@@ -42,6 +49,10 @@ export interface RegistrationDiagnostics {
   structuralScore: number;
   changedFraction: number;
   scale: number;
+  scaleX?: number;
+  scaleY?: number;
+  anisotropy?: number;
+  anisotropicAccepted?: boolean;
   rotationDegrees: number;
   translationX: number;
   translationY: number;
@@ -69,7 +80,7 @@ export interface RegistrationDiagnostics {
 
 export interface RegistrationResult {
   success: boolean;
-  model: "identity" | "translation" | "similarity";
+  model: "identity" | "translation" | "similarity" | "anisotropic";
   transform: SimilarityTransform;
   confidence: number;
   diagnostics: RegistrationDiagnostics;

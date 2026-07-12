@@ -1,0 +1,40 @@
+import type { SimilarityTransform } from "./types";
+
+export function transformComponents(transform: SimilarityTransform) {
+  return {
+    a: transform.a,
+    b: transform.b,
+    c: transform.c ?? -transform.b,
+    d: transform.d ?? transform.a,
+  };
+}
+
+export function transformPoint(
+  transform: SimilarityTransform,
+  x: number,
+  y: number,
+) {
+  const { a, b, c, d } = transformComponents(transform);
+  return { x: a * x + c * y + transform.tx, y: b * x + d * y + transform.ty };
+}
+
+export function inverseTransformPoint(
+  transform: SimilarityTransform,
+  x: number,
+  y: number,
+): { x: number; y: number } | null {
+  const { a, b, c, d } = transformComponents(transform);
+  const determinant = a * d - b * c;
+  if (Math.abs(determinant) < 1e-8) return null;
+  const dx = x - transform.tx;
+  const dy = y - transform.ty;
+  return {
+    x: (d * dx - c * dy) / determinant,
+    y: (-b * dx + a * dy) / determinant,
+  };
+}
+
+export function transformScales(transform: SimilarityTransform) {
+  const { a, b, c, d } = transformComponents(transform);
+  return { scaleX: Math.hypot(a, b), scaleY: Math.hypot(c, d) };
+}

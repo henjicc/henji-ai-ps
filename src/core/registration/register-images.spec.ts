@@ -1,15 +1,18 @@
 import { describe, expect, it } from "vitest";
 import {
   estimateSimilarityRansac,
+  refitAnisotropic,
   registerImages,
   type PointMatch,
 } from "./register-images";
 import type { RegistrationFrame, SimilarityTransform } from "./types";
 
 function apply(transform: SimilarityTransform, x: number, y: number) {
+  const c = transform.c ?? -transform.b;
+  const d = transform.d ?? transform.a;
   return {
-    x: transform.a * x - transform.b * y + transform.tx,
-    y: transform.b * x + transform.a * y + transform.ty,
+    x: transform.a * x + c * y + transform.tx,
+    y: transform.b * x + d * y + transform.ty,
   };
 }
 
@@ -77,7 +80,9 @@ function warpMoving(
   return { ...reference, data };
 }
 
-function replaceLargeCentralSubject(frame: RegistrationFrame): RegistrationFrame {
+function replaceLargeCentralSubject(
+  frame: RegistrationFrame,
+): RegistrationFrame {
   const data = new Uint8Array(frame.data);
   for (let y = 0; y < Math.floor(frame.height * 0.76); y++) {
     for (
@@ -95,6 +100,57 @@ function replaceLargeCentralSubject(frame: RegistrationFrame): RegistrationFrame
 }
 
 describe("robust image registration", () => {
+  it("refits independent X/Y scales without introducing shear", () => {
+    const angle = (3 * Math.PI) / 180;
+    const scaleX = 1.045;
+    const scaleY = 0.985;
+    const expected: SimilarityTransform = {
+      a: Math.cos(angle) * scaleX,
+      b: Math.sin(angle) * scaleX,
+      c: -Math.sin(angle) * scaleY,
+      d: Math.cos(angle) * scaleY,
+      tx: 7,
+      ty: -5,
+    };
+    const matches: PointMatch[] = [];
+    for (let y = 20; y <= 140; y += 24) {
+      for (let x = 20; x <= 200; x += 30) {
+        const point = apply(expected, x, y);
+        matches.push({
+          movingX: x,
+          movingY: y,
+          referenceX: point.x + Math.sin(x) * 0.02,
+          referenceY: point.y + Math.cos(y) * 0.02,
+        });
+      }
+    }
+    const averageScale = Math.sqrt(scaleX * scaleY);
+    const initial: SimilarityTransform = {
+      a: Math.cos(angle) * averageScale,
+      b: Math.sin(angle) * averageScale,
+      tx: 7,
+      ty: -5,
+    };
+    const result = refitAnisotropic(matches, initial, 220, 160);
+    expect(result).not.toBeNull();
+    expect(Math.hypot(result!.a, result!.b)).toBeCloseTo(scaleX, 3);
+    expect(Math.hypot(result!.c!, result!.d!)).toBeCloseTo(scaleY, 3);
+    expect(result!.tx).toBeCloseTo(expected.tx, 1);
+    expect(result!.ty).toBeCloseTo(expected.ty, 1);
+  });
+
+  it("rejects anisotropic fitting when anchors do not span both axes", () => {
+    const matches: PointMatch[] = Array.from({ length: 12 }, (_, index) => ({
+      movingX: 20 + index * 14,
+      movingY: 60 + (index % 2),
+      referenceX: 24 + index * 14,
+      referenceY: 57 + (index % 2),
+    }));
+    expect(
+      refitAnisotropic(matches, { a: 1, b: 0, tx: 4, ty: -3 }, 220, 160),
+    ).toBeNull();
+  });
+
   it("fits a similarity transform while rejecting many outliers", () => {
     const angle = (5 * Math.PI) / 180;
     const expected: SimilarityTransform = {
@@ -159,6 +215,32 @@ describe("robust image registration", () => {
     expect(result.diagnostics.translationY).toBeCloseTo(12, -1);
   });
 
+  it("uses non-uniform scaling only when distributed image evidence supports it", () => {
+    const width = 480;
+    const height = 320;
+    const angle = (1.8 * Math.PI) / 180;
+    const expected: SimilarityTransform = {
+      a: 1.035 * Math.cos(angle),
+      b: 1.035 * Math.sin(angle),
+      c: -0.985 * Math.sin(angle),
+      d: 0.985 * Math.cos(angle),
+      tx: 8,
+      ty: -6,
+    };
+    const reference = makeReference(width, height);
+    const moving = warpMoving(reference, expected);
+    const result = registerImages(reference, moving, {
+      minInliers: 10,
+      minCoverage: 0.06,
+      maxKeypoints: 760,
+    });
+    expect(result.success, JSON.stringify(result.diagnostics)).toBe(true);
+    expect(result.model).toBe("anisotropic");
+    expect(result.diagnostics.anisotropicAccepted).toBe(true);
+    expect(result.diagnostics.scaleX).toBeCloseTo(1.035, 1);
+    expect(result.diagnostics.scaleY).toBeCloseTo(0.985, 1);
+  });
+
   it("uses distributed local anchors when a large central subject changed", () => {
     const width = 480;
     const height = 320;
@@ -170,9 +252,7 @@ describe("robust image registration", () => {
       ty: 8,
     };
     const reference = makeReference(width, height);
-    const moving = replaceLargeCentralSubject(
-      warpMoving(reference, expected),
-    );
+    const moving = replaceLargeCentralSubject(warpMoving(reference, expected));
     const result = registerImages(reference, moving, {
       minInliers: 24,
       minCoverage: 0.35,

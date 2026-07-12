@@ -1,4 +1,5 @@
 import type { RegistrationFrame, SimilarityTransform } from "./types";
+import { inverseTransformPoint } from "./transform";
 
 interface ColorSample {
   reference: [number, number, number];
@@ -101,17 +102,15 @@ export function fitPhotometricModel(
   moving: RegistrationFrame,
   transform: SimilarityTransform,
 ): PhotometricModel | null {
-  const determinant = transform.a * transform.a + transform.b * transform.b;
-  if (determinant < 1e-8) return null;
   const samples: ColorSample[] = [];
   for (let y = 2; y < reference.height - 2; y += 4) {
     for (let x = 2; x < reference.width - 2; x += 4) {
       const referenceColor = pixelRgb(reference, x, y);
       if (!referenceColor) continue;
-      const dx = x - transform.tx;
-      const dy = y - transform.ty;
-      const movingX = (transform.a * dx + transform.b * dy) / determinant;
-      const movingY = (-transform.b * dx + transform.a * dy) / determinant;
+      const source = inverseTransformPoint(transform, x, y);
+      if (!source) return null;
+      const movingX = source.x;
+      const movingY = source.y;
       const movingColor = bilinearRgb(moving, movingX, movingY);
       if (!movingColor) continue;
       samples.push({

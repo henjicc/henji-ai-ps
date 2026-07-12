@@ -1,5 +1,10 @@
 import type { RegistrationFrame, SimilarityTransform } from "./types";
 import { normalizedLuminance } from "./normalized-luminance";
+import {
+  inverseTransformPoint,
+  transformComponents,
+  transformScales,
+} from "./transform";
 
 interface StructuralImage {
   width: number;
@@ -16,7 +21,8 @@ export interface SimilarityRefinementResult {
 }
 
 interface CenteredParameters {
-  logScale: number;
+  logScaleX: number;
+  logScaleY: number;
   angle: number;
   dx: number;
   dy: number;
@@ -56,11 +62,14 @@ function toCentered(
 ): CenteredParameters {
   const centerX = width / 2;
   const centerY = height / 2;
+  const { scaleX, scaleY } = transformScales(transform);
+  const { a, b, c, d } = transformComponents(transform);
   return {
-    logScale: Math.log(Math.max(1e-6, Math.hypot(transform.a, transform.b))),
+    logScaleX: Math.log(Math.max(1e-6, scaleX)),
+    logScaleY: Math.log(Math.max(1e-6, scaleY)),
     angle: Math.atan2(transform.b, transform.a),
-    dx: transform.a * centerX - transform.b * centerY + transform.tx - centerX,
-    dy: transform.b * centerX + transform.a * centerY + transform.ty - centerY,
+    dx: a * centerX + c * centerY + transform.tx - centerX,
+    dy: b * centerX + d * centerY + transform.ty - centerY,
   };
 }
 
@@ -69,16 +78,23 @@ function fromCentered(
   width: number,
   height: number,
 ): SimilarityTransform {
-  const scale = Math.exp(parameters.logScale);
-  const a = scale * Math.cos(parameters.angle);
-  const b = scale * Math.sin(parameters.angle);
+  const scaleX = Math.exp(parameters.logScaleX);
+  const scaleY = Math.exp(parameters.logScaleY);
+  const cos = Math.cos(parameters.angle);
+  const sin = Math.sin(parameters.angle);
+  const a = scaleX * cos;
+  const b = scaleX * sin;
+  const c = -scaleY * sin;
+  const d = scaleY * cos;
   const centerX = width / 2;
   const centerY = height / 2;
   return {
     a,
     b,
-    tx: centerX + parameters.dx - a * centerX + b * centerY,
-    ty: centerY + parameters.dy - b * centerX - a * centerY,
+    c,
+    d,
+    tx: centerX + parameters.dx - a * centerX - c * centerY,
+    ty: centerY + parameters.dy - b * centerX - d * centerY,
   };
 }
 
@@ -113,8 +129,6 @@ function structuralScore(
   moving: StructuralImage,
   transform: SimilarityTransform,
 ): number {
-  const determinant = transform.a * transform.a + transform.b * transform.b;
-  if (determinant < 1e-8) return -Infinity;
   let weightedError = 0;
   let weightSum = 0;
   let samples = 0;
@@ -122,10 +136,10 @@ function structuralScore(
     for (let x = 3; x < reference.width - 3; x += 2) {
       const referenceIndex = y * reference.width + x;
       if (reference.validMask && !reference.validMask[referenceIndex]) continue;
-      const dx = x - transform.tx;
-      const dy = y - transform.ty;
-      const movingX = (transform.a * dx + transform.b * dy) / determinant;
-      const movingY = (-transform.b * dx + transform.a * dy) / determinant;
+      const source = inverseTransformPoint(transform, x, y);
+      if (!source) return -Infinity;
+      const movingX = source.x;
+      const movingY = source.y;
       const movingValue = bilinear(moving, movingX, movingY);
       if (movingValue == null) continue;
       const referenceValue = reference.gradient[referenceIndex];
@@ -151,6 +165,7 @@ export function refineSimilarityTransform(
   referenceFrame: RegistrationFrame,
   movingFrame: RegistrationFrame,
   initial: SimilarityTransform,
+  allowAnisotropic = false,
 ): SimilarityRefinementResult {
   const reference = toStructuralImage(referenceFrame);
   const moving = toStructuralImage(movingFrame);
@@ -173,22 +188,32 @@ export function refineSimilarityTransform(
       ["dx", translationSteps[level]],
       ["dy", translationSteps[level]],
       ["angle", angleSteps[level]],
-      ["logScale", scaleSteps[level]],
+      ["logScaleX", scaleSteps[level]],
+      ...(allowAnisotropic
+        ? ([["logScaleY", scaleSteps[level]]] as Array<
+            [keyof CenteredParameters, number]
+          >)
+        : []),
     ];
     for (let pass = 0; pass < 2; pass++) {
       let improved = false;
       for (const [key, step] of axes) {
         for (const direction of [-1, 1]) {
-          const candidate = {
+          const candidate: CenteredParameters = {
             ...parameters,
             [key]: parameters[key] + step * direction,
           };
+          if (!allowAnisotropic && key === "logScaleX") {
+            candidate.logScaleY += step * direction;
+          }
           if (
             Math.abs(candidate.dx - initialParameters.dx) > 3 ||
             Math.abs(candidate.dy - initialParameters.dy) > 3 ||
             Math.abs(candidate.angle - initialParameters.angle) >
               (0.5 * Math.PI) / 180 ||
-            Math.abs(candidate.logScale - initialParameters.logScale) > 0.01
+            Math.abs(candidate.logScaleX - initialParameters.logScaleX) >
+              0.01 ||
+            Math.abs(candidate.logScaleY - initialParameters.logScaleY) > 0.01
           ) {
             continue;
           }
