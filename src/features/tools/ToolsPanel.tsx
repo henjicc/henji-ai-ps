@@ -12,6 +12,7 @@ import { SpSlider } from "../../shared/components/SpSlider";
 import type { SaveTarget, ToolParamDef } from "../../core/types/tool";
 import { ImageErasePanel } from "./erase/ImageErasePanel";
 import { RegistrationLabPanel } from "./registration/RegistrationLabPanel";
+import { AutoMaskLabPanel } from "./auto-mask/AutoMaskLabPanel";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -20,6 +21,7 @@ import { RegistrationLabPanel } from "./registration/RegistrationLabPanel";
 const CUSTOM_TOOL_COMPONENTS: Record<string, React.ComponentType> = {
   "image-erase": ImageErasePanel,
   "registration-lab": RegistrationLabPanel,
+  "auto-mask-lab": AutoMaskLabPanel,
 };
 
 const normalizeOptions = (def: ToolParamDef) =>
@@ -35,7 +37,9 @@ export const ToolsPanel = () => {
   const [running, setRunning] = useState(false);
 
   const tool = ToolManager.getTool(toolId);
-  const CustomComponent = tool?.custom ? CUSTOM_TOOL_COMPONENTS[tool.id] : undefined;
+  const CustomComponent = tool?.custom
+    ? CUSTOM_TOOL_COMPONENTS[tool.id]
+    : undefined;
 
   useEffect(() => {
     if (!tool || tool.custom) return;
@@ -121,7 +125,9 @@ export const ToolsPanel = () => {
               value={Number(value ?? def.min ?? 0)}
               onChange={(v) => patchParam(def.id, v)}
             />
-            <span style={{ minWidth: "24px", textAlign: "right", fontSize: "12px" }}>
+            <span
+              style={{ minWidth: "24px", textAlign: "right", fontSize: "12px" }}
+            >
               {Math.round(Number(value ?? 0))}
             </span>
           </div>

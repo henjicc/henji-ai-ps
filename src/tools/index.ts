@@ -2,6 +2,7 @@ import type { Tool } from "../core/types/tool";
 import { quickSaveTool } from "./quick-save";
 import { imageEraseTool } from "./image-erase";
 import { registrationLabTool } from "./registration-lab";
+import { autoMaskLabTool } from "./auto-mask-lab";
 
 // Registry of available tools. Order determines dropdown display order.
 const isDevelopmentBuild = ["dev", "build"].includes(
@@ -10,7 +11,7 @@ const isDevelopmentBuild = ["dev", "build"].includes(
 const TOOLS: Tool[] = [
   quickSaveTool,
   imageEraseTool,
-  ...(isDevelopmentBuild ? [registrationLabTool] : []),
+  ...(isDevelopmentBuild ? [registrationLabTool, autoMaskLabTool] : []),
 ];
 
 class ToolManagerClass {

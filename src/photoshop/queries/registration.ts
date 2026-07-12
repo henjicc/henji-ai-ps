@@ -216,46 +216,6 @@ export async function captureStablePlacedLayerFrame(
   };
 }
 
-/** Read a newly placed layer in its native document bounds. Unlike the main
- * selection bounds, this avoids sampling a 1024px result after it has first
- * been enlarged to a multi-thousand-pixel selection. */
-export async function captureStablePlacedLayerAtNativeSize(
-  documentId: number,
-  layerId: number,
-  width: number,
-  height: number,
-): Promise<StableRegistrationFrame | null> {
-  const doc = app.documents.find((candidate) => candidate.id === documentId);
-  const layer = doc?.layers.find((candidate) => candidate.id === layerId);
-  if (!layer) return null;
-  const nativeBounds = layer.boundsNoEffects;
-  const left = Number(nativeBounds.left);
-  const top = Number(nativeBounds.top);
-  const right = Number(nativeBounds.right);
-  const bottom = Number(nativeBounds.bottom);
-  if (
-    ![left, top, right, bottom].every(Number.isFinite) ||
-    right - left < 16 ||
-    bottom - top < 16
-  ) {
-    return null;
-  }
-  return captureStablePlacedLayerFrame(
-    documentId,
-    layerId,
-    {
-      left,
-      top,
-      right,
-      bottom,
-      width: right - left,
-      height: bottom - top,
-    },
-    width,
-    height,
-  );
-}
-
 /** Read any layer into a fixed document-space frame. Photoshop trims empty
  * pixels from Imaging API results; this restores their position with padding. */
 export async function captureLayerFrameInBounds(

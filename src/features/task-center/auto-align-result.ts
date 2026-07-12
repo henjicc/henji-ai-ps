@@ -8,7 +8,7 @@ import {
   fitLayerToRegion,
   transformLayerByRegistration,
 } from "../../photoshop/commands/layer";
-import { captureStablePlacedLayerAtNativeSize } from "../../photoshop/queries/registration";
+import { captureStablePlacedLayerFrame } from "../../photoshop/queries/registration";
 import type { SelectionBounds } from "../../photoshop/queries/selection";
 
 export async function autoAlignPlacedResult(
@@ -18,37 +18,42 @@ export async function autoAlignPlacedResult(
   reference: RegistrationFrame,
   options: Partial<RegistrationOptions> = {},
 ): Promise<RegistrationResult | null> {
-  let capture: Awaited<
-    ReturnType<typeof captureStablePlacedLayerAtNativeSize>
-  > = null;
+  let capture: Awaited<ReturnType<typeof captureStablePlacedLayerFrame>> = null;
   let result: RegistrationResult | null = null;
-  try {
-    capture = await captureStablePlacedLayerAtNativeSize(
-      documentId,
-      layerId,
-      reference.width,
-      reference.height,
-    );
-    if (capture) {
-      result = registerImages(reference, capture.frame, options);
-    }
-  } finally {
-    // Always preserve the legacy cover/center placement, including capture or
-    // registration failures. Advanced correction is layered on top below.
-    await fitLayerToRegion(layerId, bounds, documentId);
+  // Establish the same document-space baseline used by Registration Lab.
+  // Sampling the oversized native smart object can observe pixels outside the
+  // target canvas and produces a different frame from the actual placement.
+  await fitLayerToRegion(layerId, bounds, documentId);
+  capture = await captureStablePlacedLayerFrame(
+    documentId,
+    layerId,
+    bounds,
+    reference.width,
+    reference.height,
+  );
+  if (capture) {
+    result = registerImages(reference, capture.frame, options);
   }
-  if (!capture || !result) return null;
+  if (!capture || !result) {
+    return null;
+  }
   result.diagnostics.captureAttempts = capture.attempts;
   result.diagnostics.captureStable = capture.stable;
   result.diagnostics.captureDifference = capture.sampledDifference;
-  console.log("[Registration]", JSON.stringify(result.diagnostics));
-  if (!result.success) return result;
-  await transformLayerByRegistration(
-    layerId,
-    result.transform,
-    reference,
+  console.log("[Registration] Capture baseline", {
+    mode: "fitted-selection",
     bounds,
-    documentId,
-  );
+    frame: { width: reference.width, height: reference.height },
+  });
+  console.log("[Registration]", JSON.stringify(result.diagnostics));
+  if (result.success) {
+    await transformLayerByRegistration(
+      layerId,
+      result.transform,
+      reference,
+      bounds,
+      documentId,
+    );
+  }
   return result;
 }

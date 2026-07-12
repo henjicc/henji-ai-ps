@@ -117,8 +117,8 @@ export const translations: Record<LangCode, Record<string, string>> = {
     error_no_api_key: "请先在设置中配置 API Key",
     error_no_images: "API 未返回任何图片",
     error_no_selection: "当前无有效选区",
-    tool_registration_lab_name: "配准实验室（开发）",
-    tool_registration_lab_desc: "用原图和修改图层测试自动对齐",
+    tool_registration_lab_name: "对齐测试（开发）",
+    tool_registration_lab_desc: "测试高级图像对齐及其诊断参数",
     registration_lab_hint:
       "选择两个图层：上层为修改后图片，下层为固定不动的原图。无需铺满画布，可尺寸不同、带透明边缘或位置有偏移，但需与原图范围保留部分重叠。",
     registration_max_keypoints: "最大特征点",
@@ -136,6 +136,21 @@ export const translations: Record<LangCode, Record<string, string>> = {
     registration_applied: "分析通过，已变换上层。",
     registration_analysis_success: "分析通过，未修改图层。",
     registration_analysis_failed: "置信度不足，未应用变换",
+    tool_auto_mask_lab_name: "自动蒙版测试（开发）",
+    tool_auto_mask_lab_desc: "对齐原图与修改图并检测变化区域",
+    auto_mask_lab_hint:
+      "选择两个图层：上层为修改后图片，下层为原图。先分析变化区域；勾选应用后，会对齐上层并用变化区域替换其现有图层蒙版。分析不可靠时不会修改文档。",
+    auto_mask_sensitivity: "变化检测灵敏度",
+    auto_mask_expand: "区域扩张（分析像素）",
+    auto_mask_feather: "区域羽化（分析像素）",
+    auto_mask_min_component: "最小连续区域",
+    auto_mask_group_radius: "碎片聚合半径（分析像素）",
+    auto_mask_apply_result: "分析通过后对齐上层并应用自动蒙版",
+    auto_mask_run: "分析自动蒙版",
+    auto_mask_applied: "分析通过，已对齐上层并应用自动蒙版。",
+    auto_mask_analysis_success: "分析通过，未修改图层。可勾选应用后再次运行。",
+    auto_mask_registration_failed: "对齐置信度不足，未生成或应用蒙版。",
+    auto_mask_safe_fallback: "自动蒙版不可靠，已安全回退且未修改文档",
     error_no_layers_selected: "未选中任何图层",
     error_generate_failed: "生成失败",
     error_place_failed: "上图失败",
@@ -319,9 +334,9 @@ export const translations: Record<LangCode, Record<string, string>> = {
     error_no_api_key: "Please configure API Key in settings",
     error_no_images: "API returned no images",
     error_no_selection: "No active selection",
-    tool_registration_lab_name: "Registration Lab (Dev)",
+    tool_registration_lab_name: "Alignment Test (Dev)",
     tool_registration_lab_desc:
-      "Test auto alignment with original and processed layers",
+      "Test advanced image alignment and its diagnostics",
     registration_lab_hint:
       "Select two layers: processed on top and the fixed original below. They need not fill the canvas and may differ in size, transparency, or position, but must retain some overlap with the original bounds.",
     registration_max_keypoints: "Maximum keypoints",
@@ -342,6 +357,25 @@ export const translations: Record<LangCode, Record<string, string>> = {
     registration_analysis_success: "Analysis passed; no layer was changed.",
     registration_analysis_failed:
       "Confidence too low; transform was not applied",
+    tool_auto_mask_lab_name: "Automatic Mask Test (Dev)",
+    tool_auto_mask_lab_desc:
+      "Align original and edited layers, then detect changed regions",
+    auto_mask_lab_hint:
+      "Select two layers: edited on top and original below. Analyze first; when Apply is enabled, the tool aligns the top layer and replaces its existing layer mask with the detected changes. Unreliable analysis leaves the document unchanged.",
+    auto_mask_sensitivity: "Change sensitivity",
+    auto_mask_expand: "Region expansion (analysis px)",
+    auto_mask_feather: "Region feather (analysis px)",
+    auto_mask_min_component: "Minimum connected region",
+    auto_mask_group_radius: "Fragment grouping radius (analysis px)",
+    auto_mask_apply_result: "Align top layer and apply mask after acceptance",
+    auto_mask_run: "Analyze automatic mask",
+    auto_mask_applied: "Analysis passed; alignment and automatic mask applied.",
+    auto_mask_analysis_success:
+      "Analysis passed without changing layers. Enable Apply and run again to test it.",
+    auto_mask_registration_failed:
+      "Alignment confidence was insufficient; no mask was generated or applied.",
+    auto_mask_safe_fallback:
+      "Automatic mask was unreliable; safely fell back without changing the document",
     error_no_layers_selected: "No layers selected",
     error_generate_failed: "Generation failed",
     error_place_failed: "Failed to place image",

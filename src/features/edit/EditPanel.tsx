@@ -19,10 +19,7 @@ import {
   type EditControls,
 } from "./use-cases/run-edit-generation";
 import { autoPlaceIfActive } from "../task-center/place-result";
-import {
-  getEditMaskMode,
-  setEditMaskMode,
-} from "../../infrastructure/storage";
+import { getEditMaskMode, setEditMaskMode } from "../../infrastructure/storage";
 
 /**
  * Edit Tab. Generation lifecycle (running/progress/results) is tracked in the
@@ -41,9 +38,12 @@ export const EditPanel = () => {
   const [modelId, setModelId] = useState<string>(defaultId);
   const [prompt, setPrompt] = useState("");
   const [refImages, setRefImages] = useState<string[]>([]);
-  const [maskMode, setMaskMode] = useState<MaskMode>(
-    () => getEditMaskMode() as MaskMode,
-  );
+  const [maskMode, setMaskMode] = useState<MaskMode>(() => {
+    const saved = getEditMaskMode();
+    return ["selection", "hidden", "none"].includes(saved)
+      ? (saved as MaskMode)
+      : "selection";
+  });
   const [feather, setFeather] = useState(25);
   const [controls, setControls] = useState<EditControls>(() => {
     const m = ModelManager.getModel(defaultId);
@@ -87,16 +87,17 @@ export const EditPanel = () => {
     let cancelled = false;
 
     try {
-      const { resultUrls, bounds, registrationReference } = await runEditGeneration({
-        model,
-        prompt,
-        referenceImages: model.capabilities.ref_images ? refImages : [],
-        controls,
-        isCancelled: () =>
-          cancelled ||
-          useTaskStore.getState().tasks[created.taskId]?.status ===
-            TASK_STATUS_CANCELLED,
-      });
+      const { resultUrls, bounds, registrationReference } =
+        await runEditGeneration({
+          model,
+          prompt,
+          referenceImages: model.capabilities.ref_images ? refImages : [],
+          controls,
+          isCancelled: () =>
+            cancelled ||
+            useTaskStore.getState().tasks[created.taskId]?.status ===
+              TASK_STATUS_CANCELLED,
+        });
       completeTask(created.taskId, resultUrls, bounds, registrationReference);
       await autoPlaceIfActive(created.taskId);
     } catch (e) {

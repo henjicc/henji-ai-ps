@@ -61,6 +61,42 @@ export async function placeResultForTask(
     task.selectionBounds,
   );
 
+  let registrationStatus: RegistrationPlacementStatus | null = shouldAutoAlign
+    ? "unavailable"
+    : null;
+  let registrationResult: RegistrationResult | null = null;
+  const finalizeAlignedPlacement =
+    shouldAutoAlign && task.registrationReference && task.selectionBounds
+      ? async (placedLayerId: number) => {
+          try {
+            registrationResult = await autoAlignPlacedResult(
+              task.documentId,
+              placedLayerId,
+              task.selectionBounds!,
+              task.registrationReference!,
+            );
+            registrationStatus = registrationResult
+              ? registrationResult.success
+                ? "applied"
+                : "rejected"
+              : "unavailable";
+          } catch (error) {
+            registrationStatus = "error";
+            console.warn(
+              "[Registration] Auto alignment failed; using legacy placement:",
+              error,
+            );
+          }
+          await applyPlacementMask(
+            placedLayerId,
+            task.selectionBounds!,
+            feather,
+            task.maskMode,
+            task.documentId,
+          );
+        }
+      : undefined;
+
   let newId: number | null;
   if (stillExists && layerId) {
     newId = await replaceLayerContent(
@@ -72,6 +108,7 @@ export async function placeResultForTask(
       task.documentId,
       shouldAutoAlign ? "none" : task.maskMode,
       shouldAutoAlign,
+      finalizeAlignedPlacement,
     );
   } else {
     newId = await placeImageToSelection(
@@ -83,43 +120,11 @@ export async function placeResultForTask(
       shouldAutoAlign ? "none" : task.maskMode,
       undefined,
       shouldAutoAlign,
+      finalizeAlignedPlacement,
     );
   }
 
-  if (
-    shouldAutoAlign &&
-    newId &&
-    task.registrationReference &&
-    task.selectionBounds
-  ) {
-    let registrationStatus: RegistrationPlacementStatus = "unavailable";
-    let registrationResult: RegistrationResult | null = null;
-    try {
-      registrationResult = await autoAlignPlacedResult(
-        task.documentId,
-        newId,
-        task.selectionBounds,
-        task.registrationReference,
-      );
-      registrationStatus = registrationResult
-        ? registrationResult.success
-          ? "applied"
-          : "rejected"
-        : "unavailable";
-    } catch (error) {
-      registrationStatus = "error";
-      console.warn(
-        "[Registration] Auto alignment failed; using legacy placement:",
-        error,
-      );
-    }
-    await applyPlacementMask(
-      newId,
-      task.selectionBounds,
-      feather,
-      task.maskMode,
-      task.documentId,
-    );
+  if (shouldAutoAlign && newId) {
     updatePlacement(task.taskId, {
       registrationStatus,
       registrationResult,

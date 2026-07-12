@@ -9,6 +9,7 @@ type LayerBoundsLike = {
 };
 type Region = Pick<SelectionBounds, "left" | "top" | "width" | "height">;
 export type MaskMode = "selection" | "hidden" | "none";
+export type PlacedLayerFinalizer = (layerId: number) => Promise<void>;
 
 function getDocumentById(documentId?: number): PsDoc | null {
   if (!documentId) return app.activeDocument || null;
@@ -260,6 +261,9 @@ export async function placeImageToSelection(
   /** Leave the placed smart object at its native size so registration can
    * sample it before the legacy cover/center transform is applied. */
   deferRegionPlacement = false,
+  /** Finish native-size post-processing before the outer placement modal and
+   * history state are committed. The layer remains visible throughout. */
+  finalizeBeforeCommit?: PlacedLayerFinalizer,
 ): Promise<number | null> {
   if (!imageUrl) {
     throw new Error("placeImageToSelection received undefined imageUrl");
@@ -379,6 +383,10 @@ export async function placeImageToSelection(
             await applyHiddenMask();
           }
 
+          if (createdLayerId != null && finalizeBeforeCommit) {
+            await finalizeBeforeCommit(createdLayerId);
+          }
+
           if (suspensionID !== null && hostControl) {
             await hostControl.resumeHistory(suspensionID, true);
           }
@@ -415,6 +423,7 @@ export async function replaceLayerContent(
   targetDocumentId?: number,
   maskMode: MaskMode = "selection",
   deferRegionPlacement = false,
+  finalizeBeforeCommit?: PlacedLayerFinalizer,
 ): Promise<number | null> {
   const doc = getDocumentById(targetDocumentId);
   if (!doc) {
@@ -440,6 +449,7 @@ export async function replaceLayerContent(
       maskMode,
       undefined,
       deferRegionPlacement,
+      finalizeBeforeCommit,
     );
   }
 
@@ -456,6 +466,7 @@ export async function replaceLayerContent(
     maskMode,
     undefined,
     deferRegionPlacement,
+    finalizeBeforeCommit,
   );
 
   try {
