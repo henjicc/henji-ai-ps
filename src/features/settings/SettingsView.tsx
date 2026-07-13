@@ -32,9 +32,14 @@ import {
   getPhotometricCorrectionScope,
   setPhotometricCorrectionScope,
   type StoredPhotometricCorrectionScope,
+  getTaskHistoryPersistenceEnabled,
+  setTaskHistoryPersistenceEnabled,
+  getTaskHistoryRetentionHours,
+  setTaskHistoryRetentionHours,
 } from "../../infrastructure/storage";
 import { t, getAvailableLanguages, getLanguage, type LangCode } from "../../i18n";
 import { useAppStore } from "../../store/app-store";
+import { useTaskStore } from "../../store/task-store";
 import { ModelManager } from "../../core/models/model-manager";
 import type { Model } from "../../core/types";
 import { SpTextfield } from "../../shared/components/SpTextfield";
@@ -92,6 +97,11 @@ export const SettingsView = ({ onClose }: Props) => {
     useState<StoredPhotometricCorrectionScope>(() =>
       getPhotometricCorrectionScope(),
     );
+  const [persistTaskHistory, setPersistTaskHistory] = useState(() =>
+    getTaskHistoryPersistenceEnabled(),
+  );
+  const [taskHistoryRetentionHours, setTaskHistoryRetentionHoursState] =
+    useState(() => getTaskHistoryRetentionHours());
   const [presets, setPresets] = useState<string[]>([]);
   const [newRatio, setNewRatio] = useState("");
 
@@ -118,6 +128,8 @@ export const SettingsView = ({ onClose }: Props) => {
       setPhotometricCorrection(getPhotometricCorrectionEnabled());
       setForcePhotometricCorrectionState(getForcePhotometricCorrection());
       setPhotometricScopeState(getPhotometricCorrectionScope());
+      setPersistTaskHistory(getTaskHistoryPersistenceEnabled());
+      setTaskHistoryRetentionHoursState(getTaskHistoryRetentionHours());
       setPresets(getRatioPresets());
     })();
   }, []);
@@ -177,6 +189,19 @@ export const SettingsView = ({ onClose }: Props) => {
     const scope = value as StoredPhotometricCorrectionScope;
     setPhotometricScopeState(scope);
     setPhotometricCorrectionScope(scope);
+  };
+
+  const handleTaskHistoryPersistence = (enabled: boolean) => {
+    setPersistTaskHistory(enabled);
+    setTaskHistoryPersistenceEnabled(enabled);
+    useTaskStore.getState().applyTaskHistoryPersistenceSettings();
+  };
+
+  const handleTaskHistoryRetention = (value: string) => {
+    const hours = Number(value);
+    setTaskHistoryRetentionHoursState(hours);
+    setTaskHistoryRetentionHours(hours);
+    useTaskStore.getState().applyTaskHistoryPersistenceSettings(true);
   };
 
   const handleLanguage = (lang: string) => {
@@ -299,6 +324,41 @@ export const SettingsView = ({ onClose }: Props) => {
             <sp-body style={{ opacity: 0.6, fontSize: "11px" }}>
               {t("info_ratio_lock")}
             </sp-body>
+
+            <sp-divider />
+
+            <sp-label>{t("label_task_history")}</sp-label>
+            <SpCheckbox
+              checked={persistTaskHistory}
+              onChange={handleTaskHistoryPersistence}
+            >
+              {t("checkbox_persist_task_history")}
+            </SpCheckbox>
+            <sp-body style={{ opacity: 0.6, fontSize: "11px" }}>
+              {t("info_persist_task_history")}
+            </sp-body>
+            {persistTaskHistory && (
+              <>
+                <sp-label>{t("label_task_history_retention")}</sp-label>
+                <SpPicker
+                  value={String(taskHistoryRetentionHours)}
+                  options={[
+                    { value: "1", label: t("option_retention_1h") },
+                    { value: "6", label: t("option_retention_6h") },
+                    { value: "12", label: t("option_retention_12h") },
+                    { value: "24", label: t("option_retention_24h") },
+                    { value: "72", label: t("option_retention_3d") },
+                    { value: "168", label: t("option_retention_7d") },
+                    { value: "720", label: t("option_retention_30d") },
+                  ]}
+                  onChange={handleTaskHistoryRetention}
+                  style={{ width: "100%" }}
+                />
+                <sp-body style={{ opacity: 0.6, fontSize: "11px" }}>
+                  {t("info_task_history_retention")}
+                </sp-body>
+              </>
+            )}
 
             <sp-divider />
 

@@ -1,0 +1,491 @@
+import type { RegistrationFrame } from "../core/registration";
+import type { Task } from "./task-store";
+import { base64ToArrayBuffer } from "../shared/utils";
+import { uxp } from "../globals";
+import {
+  getTaskHistoryPersistenceEnabled,
+  getTaskHistoryRetentionHours,
+} from "../infrastructure/storage";
+
+const HISTORY_FOLDER_NAME = "task-history-v1";
+const HISTORY_INDEX_NAME = "history.json";
+const HISTORY_SCHEMA_VERSION = 1;
+const PERSIST_DEBOUNCE_MS = 300;
+
+interface RuntimeEntry {
+  name: string;
+  isFile: boolean;
+  isFolder: boolean;
+  delete(): Promise<number>;
+}
+
+interface RuntimeFile extends RuntimeEntry {
+  read(options?: { format?: symbol }): Promise<string | ArrayBuffer>;
+  write(
+    data: string | ArrayBuffer,
+    options?: { format?: symbol; append?: boolean },
+  ): Promise<number>;
+}
+
+interface RuntimeFolder extends RuntimeEntry {
+  getEntries(): Promise<RuntimeEntry[]>;
+  getEntry(path: string): Promise<RuntimeEntry>;
+  createFile(
+    name: string,
+    options?: { overwrite?: boolean },
+  ): Promise<RuntimeFile>;
+  createFolder(name: string): Promise<RuntimeFolder>;
+}
+
+interface RuntimeFileSystem {
+  getDataFolder(): Promise<RuntimeFolder>;
+}
+
+interface PersistedResult {
+  originalUrl: string;
+  fileName?: string;
+  mimeType?: string;
+}
+
+interface PersistedFrame {
+  width: number;
+  height: number;
+  components: number;
+  dataFileName: string;
+  validMaskFileName?: string;
+}
+
+type PersistedTaskData = Omit<
+  Task,
+  "resultUrls" | "currentSelectedUrl" | "registrationReference"
+>;
+
+interface PersistedTask {
+  task: PersistedTaskData;
+  results: PersistedResult[];
+  selectedResultIndex: number;
+  registrationReference?: PersistedFrame;
+}
+
+interface PersistedHistory {
+  version: number;
+  savedAt: number;
+  tasks: PersistedTask[];
+}
+
+const fileSystem = () =>
+  uxp.storage.localFileSystem as unknown as RuntimeFileSystem;
+const storageFormats = () =>
+  uxp.storage.formats as unknown as { binary: symbol; utf8: symbol };
+
+function taskTimestamp(task: Task): number {
+  return task.completedAt ?? task.createdAt;
+}
+
+export function selectPersistableTaskHistory(
+  tasks: Record<string, Task>,
+  retentionHours: number,
+  now = Date.now(),
+): Record<string, Task> {
+  const cutoff = now - retentionHours * 60 * 60 * 1000;
+  return Object.fromEntries(
+    Object.entries(tasks).filter(
+      ([, task]) => task.status !== "running" && taskTimestamp(task) >= cutoff,
+    ),
+  );
+}
+
+function safeAssetPrefix(taskId: string): string {
+  return taskId.replace(/[^a-zA-Z0-9_-]/g, "_");
+}
+
+function copyArrayBuffer(data: Uint8Array): ArrayBuffer {
+  const copy = new Uint8Array(data.length);
+  copy.set(data);
+  return copy.buffer;
+}
+
+async function getHistoryFolder(
+  create: boolean,
+): Promise<RuntimeFolder | null> {
+  const dataFolder = await fileSystem().getDataFolder();
+  try {
+    const entry = await dataFolder.getEntry(HISTORY_FOLDER_NAME);
+    return entry.isFolder ? (entry as RuntimeFolder) : null;
+  } catch {
+    return create ? dataFolder.createFolder(HISTORY_FOLDER_NAME) : null;
+  }
+}
+
+async function getFile(
+  folder: RuntimeFolder,
+  name: string,
+): Promise<RuntimeFile | null> {
+  try {
+    const entry = await folder.getEntry(name);
+    return entry.isFile ? (entry as RuntimeFile) : null;
+  } catch {
+    return null;
+  }
+}
+
+function parseDataUrl(
+  url: string,
+): { mimeType: string; data: ArrayBuffer } | null {
+  const match = /^data:([^;,]+)?;base64,(.+)$/s.exec(url);
+  if (!match) return null;
+  return {
+    mimeType: match[1] || "image/png",
+    data: base64ToArrayBuffer(match[2]),
+  };
+}
+
+function detectImageMime(data: Uint8Array): string {
+  if (
+    data.length >= 8 &&
+    data[0] === 0x89 &&
+    data[1] === 0x50 &&
+    data[2] === 0x4e &&
+    data[3] === 0x47
+  ) {
+    return "image/png";
+  }
+  if (data.length >= 3 && data[0] === 0xff && data[1] === 0xd8) {
+    return "image/jpeg";
+  }
+  if (
+    data.length >= 12 &&
+    String.fromCharCode(...data.slice(0, 4)) === "RIFF" &&
+    String.fromCharCode(...data.slice(8, 12)) === "WEBP"
+  ) {
+    return "image/webp";
+  }
+  return "image/png";
+}
+
+async function readImageSource(
+  url: string,
+): Promise<{ data: ArrayBuffer; mimeType: string }> {
+  const inline = parseDataUrl(url);
+  if (inline) return inline;
+  if (!/^[a-z][a-z\d+.-]*:/i.test(url)) {
+    return { data: base64ToArrayBuffer(url), mimeType: "image/png" };
+  }
+
+  const response = await fetch(url);
+  if (!response.ok) {
+    throw new Error(`result image download failed (${response.status})`);
+  }
+  const data = await response.arrayBuffer();
+  const headerMime = response.headers.get("content-type")?.split(";")[0];
+  return {
+    data,
+    mimeType:
+      headerMime && headerMime.startsWith("image/")
+        ? headerMime
+        : detectImageMime(new Uint8Array(data)),
+  };
+}
+
+async function persistResult(
+  folder: RuntimeFolder,
+  existingNames: Set<string>,
+  task: Task,
+  url: string,
+  index: number,
+): Promise<PersistedResult> {
+  const fileName = `${safeAssetPrefix(task.taskId)}_result_${index}.bin`;
+  let mimeType: string | undefined;
+
+  if (!existingNames.has(fileName)) {
+    const image = await readImageSource(url);
+    const file = await folder.createFile(fileName, { overwrite: true });
+    await file.write(image.data, { format: storageFormats().binary });
+    mimeType = image.mimeType;
+    existingNames.add(fileName);
+  }
+
+  return {
+    originalUrl: url.startsWith("http") ? url : "",
+    fileName,
+    mimeType,
+  };
+}
+
+async function persistFrame(
+  folder: RuntimeFolder,
+  existingNames: Set<string>,
+  task: Task,
+  frame: RegistrationFrame,
+): Promise<PersistedFrame> {
+  const prefix = safeAssetPrefix(task.taskId);
+  const dataFileName = `${prefix}_reference.bin`;
+  if (!existingNames.has(dataFileName)) {
+    const file = await folder.createFile(dataFileName, { overwrite: true });
+    await file.write(copyArrayBuffer(frame.data), {
+      format: storageFormats().binary,
+    });
+    existingNames.add(dataFileName);
+  }
+
+  let validMaskFileName: string | undefined;
+  if (frame.validMask) {
+    validMaskFileName = `${prefix}_reference_mask.bin`;
+    if (!existingNames.has(validMaskFileName)) {
+      const file = await folder.createFile(validMaskFileName, {
+        overwrite: true,
+      });
+      await file.write(copyArrayBuffer(frame.validMask), {
+        format: storageFormats().binary,
+      });
+      existingNames.add(validMaskFileName);
+    }
+  }
+
+  return {
+    width: frame.width,
+    height: frame.height,
+    components: frame.components,
+    dataFileName,
+    validMaskFileName,
+  };
+}
+
+async function persistNow(tasks: Record<string, Task>): Promise<void> {
+  if (!getTaskHistoryPersistenceEnabled()) return;
+  const retained = selectPersistableTaskHistory(
+    tasks,
+    getTaskHistoryRetentionHours(),
+  );
+  const folder = await getHistoryFolder(true);
+  if (!folder) return;
+
+  const entries = await folder.getEntries();
+  const existingNames = new Set(entries.map((entry) => entry.name));
+  const keepNames = new Set<string>([HISTORY_INDEX_NAME]);
+  const persistedTasks: PersistedTask[] = [];
+
+  for (const task of Object.values(retained)) {
+    const results: PersistedResult[] = [];
+    for (let index = 0; index < task.resultUrls.length; index++) {
+      try {
+        const result = await persistResult(
+          folder,
+          existingNames,
+          task,
+          task.resultUrls[index],
+          index,
+        );
+        results.push(result);
+        if (result.fileName) keepNames.add(result.fileName);
+      } catch (error) {
+        console.warn("[TaskHistory] result cache failed", {
+          taskId: task.taskId,
+          index,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        results.push({ originalUrl: task.resultUrls[index] });
+      }
+    }
+
+    let registrationReference: PersistedFrame | undefined;
+    if (task.registrationReference) {
+      registrationReference = await persistFrame(
+        folder,
+        existingNames,
+        task,
+        task.registrationReference,
+      );
+      keepNames.add(registrationReference.dataFileName);
+      if (registrationReference.validMaskFileName) {
+        keepNames.add(registrationReference.validMaskFileName);
+      }
+    }
+
+    const selectedResultIndex = task.currentSelectedUrl
+      ? task.resultUrls.indexOf(task.currentSelectedUrl)
+      : -1;
+    const {
+      resultUrls: _results,
+      currentSelectedUrl: _selected,
+      registrationReference: _reference,
+      ...taskData
+    } = task;
+    persistedTasks.push({
+      task: taskData,
+      results,
+      selectedResultIndex,
+      registrationReference,
+    });
+  }
+
+  const history: PersistedHistory = {
+    version: HISTORY_SCHEMA_VERSION,
+    savedAt: Date.now(),
+    tasks: persistedTasks,
+  };
+  const indexFile = await folder.createFile(HISTORY_INDEX_NAME, {
+    overwrite: true,
+  });
+  await indexFile.write(JSON.stringify(history), {
+    format: storageFormats().utf8,
+  });
+
+  await Promise.all(
+    entries
+      .filter((entry) => entry.isFile && !keepNames.has(entry.name))
+      .map((entry) => entry.delete().catch(() => 0)),
+  );
+  console.log("[TaskHistory] persisted", {
+    tasks: persistedTasks.length,
+    retentionHours: getTaskHistoryRetentionHours(),
+  });
+}
+
+/** Flush immediately for startup/settings flows and deterministic tests. */
+export async function persistTaskHistoryImmediately(
+  tasks: Record<string, Task>,
+): Promise<void> {
+  await persistNow(tasks);
+}
+
+function isPersistedHistory(value: unknown): value is PersistedHistory {
+  if (!value || typeof value !== "object") return false;
+  const candidate = value as Partial<PersistedHistory>;
+  return (
+    candidate.version === HISTORY_SCHEMA_VERSION &&
+    Array.isArray(candidate.tasks)
+  );
+}
+
+async function restoreFrame(
+  folder: RuntimeFolder,
+  persisted: PersistedFrame,
+): Promise<RegistrationFrame | null> {
+  const dataFile = await getFile(folder, persisted.dataFileName);
+  if (!dataFile) return null;
+  const data = await dataFile.read({ format: storageFormats().binary });
+  if (!(data instanceof ArrayBuffer)) return null;
+
+  let validMask: Uint8Array | undefined;
+  if (persisted.validMaskFileName) {
+    const maskFile = await getFile(folder, persisted.validMaskFileName);
+    const maskData = await maskFile?.read({ format: storageFormats().binary });
+    if (maskData instanceof ArrayBuffer) validMask = new Uint8Array(maskData);
+  }
+
+  return {
+    width: persisted.width,
+    height: persisted.height,
+    components: persisted.components,
+    data: new Uint8Array(data),
+    validMask,
+  };
+}
+
+async function restoreResultUrl(
+  folder: RuntimeFolder,
+  result: PersistedResult,
+): Promise<string> {
+  if (!result.fileName) return result.originalUrl;
+  const file = await getFile(folder, result.fileName);
+  if (!file) return result.originalUrl;
+  const raw = await file.read({ format: storageFormats().binary });
+  if (!(raw instanceof ArrayBuffer)) return result.originalUrl;
+  const mimeType = result.mimeType || detectImageMime(new Uint8Array(raw));
+  return URL.createObjectURL(new Blob([raw], { type: mimeType }));
+}
+
+export async function loadPersistedTaskHistory(): Promise<
+  Record<string, Task>
+> {
+  if (!getTaskHistoryPersistenceEnabled()) return {};
+  const folder = await getHistoryFolder(false);
+  if (!folder) return {};
+  const indexFile = await getFile(folder, HISTORY_INDEX_NAME);
+  if (!indexFile) return {};
+
+  try {
+    const raw = await indexFile.read({ format: storageFormats().utf8 });
+    if (typeof raw !== "string") return {};
+    const history: unknown = JSON.parse(raw);
+    if (!isPersistedHistory(history)) return {};
+
+    const cutoff = Date.now() - getTaskHistoryRetentionHours() * 60 * 60 * 1000;
+    const restored: Record<string, Task> = {};
+    for (const persisted of history.tasks) {
+      if (
+        !persisted?.task?.taskId ||
+        persisted.task.status === "running" ||
+        (persisted.task.completedAt ?? persisted.task.createdAt) < cutoff
+      ) {
+        continue;
+      }
+      const resultUrls = await Promise.all(
+        persisted.results.map((result) => restoreResultUrl(folder, result)),
+      );
+      const registrationReference = persisted.registrationReference
+        ? await restoreFrame(folder, persisted.registrationReference)
+        : null;
+      restored[persisted.task.taskId] = {
+        ...persisted.task,
+        resultUrls,
+        currentSelectedUrl:
+          resultUrls[persisted.selectedResultIndex] ?? resultUrls[0] ?? null,
+        registrationReference,
+        lastPlacedLayerId: null,
+        eraseStencilLayerId: null,
+        photometricAdjustmentLayerIds: [],
+        lastPlacementSettingsKey: null,
+        isOpen: false,
+      };
+    }
+    console.log("[TaskHistory] restored", {
+      tasks: Object.keys(restored).length,
+      retentionHours: getTaskHistoryRetentionHours(),
+    });
+    return restored;
+  } catch (error) {
+    console.warn(
+      "[TaskHistory] restore failed",
+      error instanceof Error ? error.message : String(error),
+    );
+    return {};
+  }
+}
+
+let persistTimer: ReturnType<typeof setTimeout> | null = null;
+let persistQueue = Promise.resolve();
+
+export function scheduleTaskHistoryPersistence(
+  tasks: Record<string, Task>,
+): void {
+  if (persistTimer) clearTimeout(persistTimer);
+  if (!getTaskHistoryPersistenceEnabled()) return;
+  const snapshot = { ...tasks };
+  persistTimer = setTimeout(() => {
+    persistTimer = null;
+    persistQueue = persistQueue
+      .then(() => persistNow(snapshot))
+      .catch((error) =>
+        console.warn(
+          "[TaskHistory] persist failed",
+          error instanceof Error ? error.message : String(error),
+        ),
+      );
+  }, PERSIST_DEBOUNCE_MS);
+}
+
+export async function clearPersistedTaskHistory(): Promise<void> {
+  if (persistTimer) {
+    clearTimeout(persistTimer);
+    persistTimer = null;
+  }
+  await persistQueue.catch(() => undefined);
+  const folder = await getHistoryFolder(false);
+  if (!folder) return;
+  const entries = await folder.getEntries();
+  await Promise.all(entries.map((entry) => entry.delete().catch(() => 0)));
+  await folder.delete().catch(() => 0);
+  console.log("[TaskHistory] cleared");
+}

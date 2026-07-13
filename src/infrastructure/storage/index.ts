@@ -247,6 +247,28 @@ export function setPhotometricCorrectionScope(
   local().setItem("photometric_correction_scope", scope);
 }
 
+export const DEFAULT_TASK_HISTORY_RETENTION_HOURS = 24;
+
+export function getTaskHistoryPersistenceEnabled(): boolean {
+  return local().getItem("task_history_persistence_enabled") !== "false";
+}
+
+export function setTaskHistoryPersistenceEnabled(enabled: boolean): void {
+  local().setItem("task_history_persistence_enabled", String(enabled));
+}
+
+export function getTaskHistoryRetentionHours(): number {
+  const value = Number(local().getItem("task_history_retention_hours"));
+  return Number.isFinite(value) && value >= 1 && value <= 24 * 30
+    ? Math.round(value)
+    : DEFAULT_TASK_HISTORY_RETENTION_HOURS;
+}
+
+export function setTaskHistoryRetentionHours(hours: number): void {
+  const normalized = Math.max(1, Math.min(24 * 30, Math.round(hours)));
+  local().setItem("task_history_retention_hours", String(normalized));
+}
+
 export function getEraseModelId(): string | null {
   return local().getItem("erase_model_id") || null;
 }

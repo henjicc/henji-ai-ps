@@ -8,6 +8,16 @@ import type {
   RegistrationResult,
 } from "../core/registration";
 import { pruneTaskHistory } from "./task-history";
+import {
+  clearPersistedTaskHistory,
+  loadPersistedTaskHistory,
+  scheduleTaskHistoryPersistence,
+  selectPersistableTaskHistory,
+} from "./task-persistence";
+import {
+  getTaskHistoryPersistenceEnabled,
+  getTaskHistoryRetentionHours,
+} from "../infrastructure/storage";
 
 export {
   getTaskSummary,
@@ -121,11 +131,15 @@ interface TaskStoreState {
     },
   ) => void;
   syncOpenDocuments: () => void;
+  restoreTaskHistory: (tasks: Record<string, Task>) => void;
+  applyTaskHistoryPersistenceSettings: (pruneExpired?: boolean) => void;
 }
 
 // Progress animation timers (outside the reactive store).
 const progressTimers = new Map<string, ReturnType<typeof setInterval>>();
+let taskHistoryExpirationTimer: ReturnType<typeof setTimeout> | null = null;
 const DEFAULT_ESTIMATED_SECONDS = 60;
+const MAX_TIMEOUT_MS = 2_147_000_000;
 
 function calcTauMs(durationMs: number): number {
   const ratio = 1 - 90 / 100;
@@ -141,6 +155,133 @@ function stopProgress(taskId: string) {
 function docName(doc: any): string {
   if (!doc) return "";
   return doc.name || doc.title || `Document ${doc.id}`;
+}
+
+function revokeTaskResultUrls(task: Task): void {
+  task.resultUrls.forEach((url) => {
+    if (url.startsWith("blob:")) URL.revokeObjectURL(url);
+  });
+}
+
+function revokeRemovedTaskUrls(
+  previous: Record<string, Task>,
+  next: Record<string, Task>,
+): void {
+  Object.values(previous).forEach((task) => {
+    if (!next[task.taskId]) revokeTaskResultUrls(task);
+  });
+}
+
+function offlineDocumentId(documentId: number, documentName: string): number {
+  let hash = 2166136261;
+  const key = `${documentId}:${documentName}`;
+  for (let index = 0; index < key.length; index++) {
+    hash ^= key.charCodeAt(index);
+    hash = Math.imul(hash, 16777619);
+  }
+  return -(Math.abs(hash) || 1);
+}
+
+function scheduleTaskHistoryExpiration(tasks: Record<string, Task>): void {
+  if (taskHistoryExpirationTimer) {
+    clearTimeout(taskHistoryExpirationTimer);
+    taskHistoryExpirationTimer = null;
+  }
+  if (!getTaskHistoryPersistenceEnabled()) return;
+
+  const retentionMs = getTaskHistoryRetentionHours() * 60 * 60 * 1000;
+  const expirations = Object.values(tasks)
+    .filter((task) => task.status !== TASK_STATUS_RUNNING)
+    .map((task) => (task.completedAt ?? task.createdAt) + retentionMs);
+  if (expirations.length === 0) return;
+
+  const delay = Math.max(0, Math.min(...expirations) - Date.now() + 100);
+  taskHistoryExpirationTimer = setTimeout(
+    () => {
+      taskHistoryExpirationTimer = null;
+      useTaskStore.getState().applyTaskHistoryPersistenceSettings(true);
+    },
+    Math.min(delay, MAX_TIMEOUT_MS),
+  );
+}
+
+function scheduleTaskHistoryMaintenance(tasks: Record<string, Task>): void {
+  scheduleTaskHistoryPersistence(tasks);
+  scheduleTaskHistoryExpiration(tasks);
+}
+
+function bindTasksToOpenDocuments(
+  tasks: Record<string, Task>,
+): Record<string, Task> {
+  const documents = app.documents as any[];
+  const byName = new Map<string, any[]>();
+  documents.forEach((document) => {
+    const name = docName(document);
+    byName.set(name, [...(byName.get(name) ?? []), document]);
+  });
+
+  return Object.fromEntries(
+    Object.entries(tasks).map(([taskId, task]) => {
+      const exact = documents.find(
+        (document) =>
+          document.id === task.documentId &&
+          docName(document) === task.documentName,
+      );
+      const sameName = byName.get(task.documentName) ?? [];
+      const matched = exact ?? (sameName.length === 1 ? sameName[0] : null);
+      const idWasReused = documents.some(
+        (document) => document.id === task.documentId,
+      );
+      return [
+        taskId,
+        {
+          ...task,
+          documentId:
+            matched?.id ??
+            (idWasReused
+              ? offlineDocumentId(task.documentId, task.documentName)
+              : task.documentId),
+          isOpen: Boolean(matched),
+        },
+      ];
+    }),
+  );
+}
+
+function buildSessions(
+  tasks: Record<string, Task>,
+  existing: Record<number, Session> = {},
+): Record<number, Session> {
+  const sessions: Record<number, Session> = {};
+  Object.values(tasks).forEach((task) => {
+    const session = sessions[task.documentId] ??
+      existing[task.documentId] ?? {
+        documentId: task.documentId,
+        documentName: task.documentName,
+        isOpen: task.isOpen,
+        runningTaskIds: [],
+      };
+    sessions[task.documentId] = {
+      ...session,
+      documentName: task.documentName,
+      isOpen: task.isOpen,
+      runningTaskIds:
+        task.status === TASK_STATUS_RUNNING &&
+        !session.runningTaskIds.includes(task.taskId)
+          ? [...session.runningTaskIds, task.taskId]
+          : session.runningTaskIds,
+    };
+  });
+  (app.documents as any[]).forEach((document) => {
+    const current = sessions[document.id];
+    sessions[document.id] = {
+      documentId: document.id,
+      documentName: docName(document),
+      isOpen: true,
+      runningTaskIds: current?.runningTaskIds ?? [],
+    };
+  });
+  return sessions;
 }
 
 export const useTaskStore = create<TaskStoreState>((set, get) => ({
@@ -198,10 +339,11 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
     session.runningTaskIds = [...(session.runningTaskIds ?? []), taskId];
     session.documentName = task.documentName;
     sessions[documentId] = session;
-    set({
-      tasks: pruneTaskHistory({ ...get().tasks, [taskId]: task }),
-      sessions,
-    });
+    const previousTasks = get().tasks;
+    const tasks = pruneTaskHistory({ ...previousTasks, [taskId]: task });
+    set({ tasks, sessions });
+    revokeRemovedTaskUrls(previousTasks, tasks);
+    scheduleTaskHistoryMaintenance(tasks);
 
     // Start the exponential progress animation.
     const startedAt = Date.now();
@@ -255,6 +397,7 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
       lastPlacementSettingsKey: null,
     };
     set({ tasks: { ...get().tasks, [taskId]: updated }, sessions });
+    scheduleTaskHistoryMaintenance(get().tasks);
   },
 
   failTask: (taskId, errorMessage) => {
@@ -281,6 +424,7 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
       },
       sessions,
     });
+    scheduleTaskHistoryMaintenance(get().tasks);
   },
 
   cancelTask: (taskId) => {
@@ -306,6 +450,7 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
       },
       sessions,
     });
+    scheduleTaskHistoryMaintenance(get().tasks);
   },
 
   clearTask: (taskId) => {
@@ -323,6 +468,8 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
     }
     delete tasks[taskId];
     set({ tasks, sessions });
+    revokeTaskResultUrls(task);
+    scheduleTaskHistoryMaintenance(tasks);
   },
 
   setProgress: (taskId, progress) => {
@@ -350,66 +497,96 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
   updatePlacement: (taskId, patch) => {
     const task = get().tasks[taskId];
     if (!task) return;
-    set({
-      tasks: pruneTaskHistory({
-        ...get().tasks,
-        [taskId]: {
-          ...task,
-          lastPlacedLayerId:
-            patch.layerId !== undefined
-              ? patch.layerId
-              : task.lastPlacedLayerId,
-          currentSelectedUrl:
-            patch.selectedUrl !== undefined
-              ? patch.selectedUrl
-              : task.currentSelectedUrl,
-          hasPendingPlacement: patch.clearPendingPlacement
-            ? false
-            : task.hasPendingPlacement,
-          registrationStatus:
-            patch.registrationStatus !== undefined
-              ? patch.registrationStatus
-              : task.registrationStatus,
-          registrationResult:
-            patch.registrationResult !== undefined
-              ? patch.registrationResult
-              : task.registrationResult,
-          photometricAdjustmentLayerIds:
-            patch.photometricAdjustmentLayerIds !== undefined
-              ? patch.photometricAdjustmentLayerIds
-              : task.photometricAdjustmentLayerIds,
-          lastPlacementSettingsKey:
-            patch.lastPlacementSettingsKey !== undefined
-              ? patch.lastPlacementSettingsKey
-              : task.lastPlacementSettingsKey,
-        },
-      }),
+    const previousTasks = get().tasks;
+    const tasks = pruneTaskHistory({
+      ...previousTasks,
+      [taskId]: {
+        ...task,
+        lastPlacedLayerId:
+          patch.layerId !== undefined ? patch.layerId : task.lastPlacedLayerId,
+        currentSelectedUrl:
+          patch.selectedUrl !== undefined
+            ? patch.selectedUrl
+            : task.currentSelectedUrl,
+        hasPendingPlacement: patch.clearPendingPlacement
+          ? false
+          : task.hasPendingPlacement,
+        registrationStatus:
+          patch.registrationStatus !== undefined
+            ? patch.registrationStatus
+            : task.registrationStatus,
+        registrationResult:
+          patch.registrationResult !== undefined
+            ? patch.registrationResult
+            : task.registrationResult,
+        photometricAdjustmentLayerIds:
+          patch.photometricAdjustmentLayerIds !== undefined
+            ? patch.photometricAdjustmentLayerIds
+            : task.photometricAdjustmentLayerIds,
+        lastPlacementSettingsKey:
+          patch.lastPlacementSettingsKey !== undefined
+            ? patch.lastPlacementSettingsKey
+            : task.lastPlacementSettingsKey,
+      },
     });
+    set({
+      tasks,
+    });
+    revokeRemovedTaskUrls(previousTasks, tasks);
+    scheduleTaskHistoryMaintenance(tasks);
   },
 
   syncOpenDocuments: () => {
-    const openIds = new Set<number>(app.documents.map((d: any) => d.id));
-    const sessions = { ...get().sessions };
-    app.documents.forEach((doc: any) => {
-      const existing = sessions[doc.id];
-      sessions[doc.id] = {
-        documentId: doc.id,
-        documentName: docName(doc),
-        isOpen: true,
-        runningTaskIds: existing?.runningTaskIds ?? [],
-      };
-    });
-    Object.values(sessions).forEach((s) => {
-      if (!openIds.has(s.documentId)) s.isOpen = false;
-    });
-    const tasks = { ...get().tasks };
-    Object.values(tasks).forEach((t) => {
-      const open = openIds.has(t.documentId);
-      if (t.isOpen !== open) tasks[t.taskId] = { ...t, isOpen: open };
-    });
+    const tasks = bindTasksToOpenDocuments(get().tasks);
+    const sessions = buildSessions(tasks, get().sessions);
     set({ sessions, tasks, activeDocumentId: app.activeDocument?.id ?? null });
+    scheduleTaskHistoryMaintenance(tasks);
+  },
+
+  restoreTaskHistory: (persisted) => {
+    const previousTasks = get().tasks;
+    const merged = bindTasksToOpenDocuments({ ...persisted, ...previousTasks });
+    const tasks = pruneTaskHistory(merged);
+    set({
+      tasks,
+      sessions: buildSessions(tasks, get().sessions),
+      activeDocumentId: app.activeDocument?.id ?? null,
+    });
+    revokeRemovedTaskUrls(merged, tasks);
+    scheduleTaskHistoryExpiration(tasks);
+  },
+
+  applyTaskHistoryPersistenceSettings: (pruneExpired = false) => {
+    const current = get().tasks;
+    const retainedTerminal = pruneExpired
+      ? selectPersistableTaskHistory(current, getTaskHistoryRetentionHours())
+      : current;
+    const tasks = pruneExpired
+      ? Object.fromEntries(
+          Object.entries(current).filter(
+            ([taskId, task]) =>
+              task.status === TASK_STATUS_RUNNING ||
+              Boolean(retainedTerminal[taskId]),
+          ),
+        )
+      : current;
+    revokeRemovedTaskUrls(current, tasks);
+    set({ tasks, sessions: buildSessions(tasks, get().sessions) });
+    if (getTaskHistoryPersistenceEnabled()) {
+      scheduleTaskHistoryMaintenance(tasks);
+    } else {
+      scheduleTaskHistoryExpiration(tasks);
+      void clearPersistedTaskHistory();
+    }
   },
 }));
+
+export async function initializeTaskHistoryPersistence(): Promise<void> {
+  const tasks = await loadPersistedTaskHistory();
+  useTaskStore.getState().restoreTaskHistory(tasks);
+  useTaskStore.getState().syncOpenDocuments();
+  scheduleTaskHistoryMaintenance(useTaskStore.getState().tasks);
+}
 
 /** Current active-document context, ensuring a session exists. */
 export function getCurrentDocumentContext(): {

@@ -9,7 +9,10 @@ import { initUXP } from "./api/uxp";
 import { initLanguageFromHost } from "./i18n";
 import { getSavedLanguage } from "./infrastructure/storage";
 import { useAppStore } from "./store/app-store";
-import { useTaskStore } from "./store/task-store";
+import {
+  initializeTaskHistoryPersistence,
+  useTaskStore,
+} from "./store/task-store";
 import { photoshop } from "./globals";
 
 console.clear(); // Clear logs on each reload
@@ -47,7 +50,13 @@ function mount() {
   initUXP();
 
   // Track open documents + active document for the cross-document Task Center.
-  useTaskStore.getState().syncOpenDocuments();
+  void initializeTaskHistoryPersistence().catch((error) => {
+    console.warn(
+      "[TaskHistory] initialization failed",
+      error instanceof Error ? error.message : String(error),
+    );
+    useTaskStore.getState().syncOpenDocuments();
+  });
   try {
     photoshop.action.addNotificationListener(
       ["open", "close", "select", "make", "newDocument"],

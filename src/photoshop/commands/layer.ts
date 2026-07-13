@@ -283,8 +283,11 @@ export async function placeImageToSelection(
   let createdLayerId: number | null = null;
 
   try {
-    if (imageUrl.startsWith("http")) {
+    if (imageUrl.startsWith("http") || imageUrl.startsWith("blob:")) {
       const response = await fetch(imageUrl);
+      if (!response.ok) {
+        throw new Error(`Failed to read image source (${response.status})`);
+      }
       const buffer = await response.arrayBuffer();
       await tempFile.write(buffer, { format: formats.binary });
     } else {
