@@ -198,6 +198,7 @@ export async function placeResultForTask(
                   placedLayerId,
                   photometric,
                   task.documentId,
+                  currentSettings!.forcePhotometricCorrection,
                 );
                 if (adjustmentLayerId != null) {
                   photometricAdjustmentLayerIds = [adjustmentLayerId];

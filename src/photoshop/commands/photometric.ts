@@ -43,8 +43,9 @@ export async function applyPhotometricAdjustment(
   layerId: number,
   model: PhotometricModel,
   documentId: number,
+  force = false,
 ): Promise<number | null> {
-  if (!model.accepted || model.kind === "identity") return null;
+  if ((!model.accepted && !force) || model.kind === "identity") return null;
   const document = documentById(documentId);
   if (!document) throw new Error("Target document is not open");
   return runInModal("Apply AI Color Alignment", async () => {

@@ -184,6 +184,7 @@ describe("aligned result placement", () => {
       42,
       registrationResult.photometric,
       7,
+      false,
     );
     expect(updatePlacement).toHaveBeenNthCalledWith(1, "task-1", {
       registrationStatus: "applied",
@@ -272,6 +273,7 @@ describe("aligned result placement", () => {
       42,
       rejectedPhotometric,
       7,
+      true,
     );
   });
 });
