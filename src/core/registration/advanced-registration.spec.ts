@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { fitPhotometricModel } from "./photometric";
-import { refineSimilarityTransform } from "./refine-similarity";
+import {
+  refineResidualTranslation,
+  refineSimilarityTransform,
+} from "./refine-similarity";
 import {
   registrationPlacement,
   scaleTransformCoordinates,
@@ -71,6 +74,8 @@ function bilinearChannel(
 function warpedMoving(
   reference: RegistrationFrame,
   transform: SimilarityTransform,
+  applyPhotometricChange = true,
+  applyLocalEdit = true,
 ): RegistrationFrame {
   const data = new Uint8Array(reference.data.length);
   for (let y = 0; y < reference.height; y++) {
@@ -85,17 +90,22 @@ function warpedMoving(
           referenceY,
           channel,
         );
-        data[offset + channel] = Math.max(0, Math.min(255, value * 0.78 + 24));
+        data[offset + channel] = Math.max(
+          0,
+          Math.min(255, applyPhotometricChange ? value * 0.78 + 24 : value),
+        );
       }
     }
   }
   // Local edit: direct refinement must downweight this block.
-  for (let y = 55; y < 105; y++) {
-    for (let x = 125; x < 195; x++) {
-      const offset = (y * reference.width + x) * 3;
-      data[offset] = 240;
-      data[offset + 1] = (x * 3 + y * 5) & 255;
-      data[offset + 2] = 35;
+  if (applyLocalEdit) {
+    for (let y = 55; y < 105; y++) {
+      for (let x = 125; x < 195; x++) {
+        const offset = (y * reference.width + x) * 3;
+        data[offset] = 240;
+        data[offset + 1] = (x * 3 + y * 5) & 255;
+        data[offset + 2] = 35;
+      }
     }
   }
   return { ...reference, data };
@@ -140,6 +150,26 @@ describe("advanced registration refinement", () => {
     expect(
       transformError(result.transform, expected, width, height),
     ).toBeLessThan(transformError(initial, expected, width, height));
+  });
+
+  it("recovers only residual translation after the main transform", () => {
+    const width = 260;
+    const height = 180;
+    const reference = texture(width, height);
+    const expected = centeredTransform(width, height, 1, 0, 0.4, -0.3);
+    const moving = warpedMoving(reference, expected, false, false);
+
+    const result = refineResidualTranslation(reference, moving);
+
+    expect(result.scoreAfter).toBeGreaterThan(result.scoreBefore);
+    expect(result.transform.a).toBe(1);
+    expect(result.transform.b).toBe(0);
+    expect(Math.hypot(result.transform.tx, result.transform.ty)).toBeGreaterThan(
+      0.05,
+    );
+    expect(Math.hypot(result.transform.tx, result.transform.ty)).toBeLessThanOrEqual(
+      3,
+    );
   });
 
   it("recovers robust per-channel gain and bias while ignoring a changed block", () => {

@@ -89,6 +89,9 @@ export const translations: Record<LangCode, Record<string, string>> = {
     checkbox_force_registration: "强制应用低置信度对齐结果（实验）",
     info_force_registration:
       "任务中心每次放置都读取当前开关。开启后，质量门槛未通过但算法已估计出有效变换时仍会应用；完全无法匹配时不会强制。",
+    checkbox_post_placement_verification: "应用后复检并微调（实验）",
+    info_post_placement_verification:
+      "对齐应用后重新采样，只补偿有明确改善的残余 X/Y 亚像素平移，再记录最终残差。速度较慢。",
     checkbox_photometric_correction: "自动匹配亮度与颜色（实验）",
     info_photometric_correction:
       "只用未改变区域估计，并以可编辑的剪贴曲线层应用。任务中心每次放置都读取当前开关。",
@@ -338,6 +341,10 @@ export const translations: Record<LangCode, Record<string, string>> = {
       "Force low-confidence alignment results (experimental)",
     info_force_registration:
       "Every Task Center placement reads the current switch. Applies an estimated transform even when quality checks reject it; no transform is forced when matching fails completely.",
+    checkbox_post_placement_verification:
+      "Verify and refine after applying (experimental)",
+    info_post_placement_verification:
+      "Resamples the applied result, corrects only residual X/Y subpixel translation with clear evidence, then logs the final residual. Slower.",
     checkbox_photometric_correction:
       "Match brightness and color automatically (experimental)",
     info_photometric_correction:

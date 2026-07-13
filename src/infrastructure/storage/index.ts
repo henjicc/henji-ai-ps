@@ -183,6 +183,14 @@ export function setForceRegistrationResult(enabled: boolean): void {
   local().setItem("force_registration_result", String(enabled));
 }
 
+export function getPostPlacementVerificationEnabled(): boolean {
+  return local().getItem("post_placement_verification_enabled") === "true";
+}
+
+export function setPostPlacementVerificationEnabled(enabled: boolean): void {
+  local().setItem("post_placement_verification_enabled", String(enabled));
+}
+
 export type StoredRegistrationQuality = "fast" | "precise" | "extreme";
 
 export function getRegistrationQuality(): StoredRegistrationQuality {

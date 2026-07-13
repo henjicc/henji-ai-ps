@@ -124,6 +124,14 @@ export interface RegistrationDiagnostics {
   captureAttempts?: number;
   captureStable?: boolean;
   captureDifference?: number;
+  postVerificationApplied?: boolean;
+  postVerificationTranslationX?: number;
+  postVerificationTranslationY?: number;
+  postVerificationScoreBefore?: number;
+  postVerificationScoreAfter?: number;
+  postVerificationFinalTranslationX?: number;
+  postVerificationFinalTranslationY?: number;
+  postVerificationReason?: string;
   reason?: string;
 }
 

@@ -16,6 +16,8 @@ import {
   setDefaultGenModel,
   getForceRegistrationResult,
   setForceRegistrationResult,
+  getPostPlacementVerificationEnabled,
+  setPostPlacementVerificationEnabled,
   getRegistrationQuality,
   setRegistrationQuality,
   type StoredRegistrationQuality,
@@ -68,6 +70,9 @@ export const SettingsView = ({ onClose }: Props) => {
   );
   const [registrationQuality, setRegistrationQualityState] =
     useState<StoredRegistrationQuality>(() => getRegistrationQuality());
+  const [postPlacementVerification, setPostPlacementVerification] = useState(
+    () => getPostPlacementVerificationEnabled(),
+  );
   const [photometricCorrection, setPhotometricCorrection] = useState(() =>
     getPhotometricCorrectionEnabled(),
   );
@@ -97,6 +102,7 @@ export const SettingsView = ({ onClose }: Props) => {
       setAdjustRatio(isAdjustRatioEnabled());
       setForceRegistration(getForceRegistrationResult());
       setRegistrationQualityState(getRegistrationQuality());
+      setPostPlacementVerification(getPostPlacementVerificationEnabled());
       setPhotometricCorrection(getPhotometricCorrectionEnabled());
       setForcePhotometricCorrectionState(getForcePhotometricCorrection());
       setPhotometricScopeState(getPhotometricCorrectionScope());
@@ -128,6 +134,11 @@ export const SettingsView = ({ onClose }: Props) => {
     const quality = value as StoredRegistrationQuality;
     setRegistrationQualityState(quality);
     setRegistrationQuality(quality);
+  };
+
+  const handlePostPlacementVerification = (enabled: boolean) => {
+    setPostPlacementVerification(enabled);
+    setPostPlacementVerificationEnabled(enabled);
   };
 
   const handlePhotometricCorrection = (enabled: boolean) => {
@@ -291,6 +302,15 @@ export const SettingsView = ({ onClose }: Props) => {
             </SpCheckbox>
             <sp-body style={{ opacity: 0.6, fontSize: "11px" }}>
               {t("info_force_registration")}
+            </sp-body>
+            <SpCheckbox
+              checked={postPlacementVerification}
+              onChange={handlePostPlacementVerification}
+            >
+              {t("checkbox_post_placement_verification")}
+            </SpCheckbox>
+            <sp-body style={{ opacity: 0.6, fontSize: "11px" }}>
+              {t("info_post_placement_verification")}
             </sp-body>
 
             <SpCheckbox

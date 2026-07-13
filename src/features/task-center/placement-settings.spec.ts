@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const storage = vi.hoisted(() => ({
   getRegistrationQuality: vi.fn(),
   getForceRegistrationResult: vi.fn(),
+  getPostPlacementVerificationEnabled: vi.fn(),
   getPhotometricCorrectionEnabled: vi.fn(),
   getForcePhotometricCorrection: vi.fn(),
   getPhotometricCorrectionScope: vi.fn(),
@@ -19,6 +20,7 @@ describe("current placement settings", () => {
   beforeEach(() => {
     storage.getRegistrationQuality.mockReturnValue("extreme");
     storage.getForceRegistrationResult.mockReturnValue(false);
+    storage.getPostPlacementVerificationEnabled.mockReturnValue(true);
     storage.getPhotometricCorrectionEnabled.mockReturnValue(true);
     storage.getForcePhotometricCorrection.mockReturnValue(true);
     storage.getPhotometricCorrectionScope.mockReturnValue("color");
@@ -29,7 +31,7 @@ describe("current placement settings", () => {
 
     expect(settings.forcePhotometricCorrection).toBe(true);
     expect(placementSettingsKey(settings)).toBe(
-      "extreme:safe:photo:photo-force:color",
+      "extreme:safe:post-verify:photo:photo-force:color",
     );
   });
 
@@ -38,7 +40,7 @@ describe("current placement settings", () => {
     const settings = getCurrentPlacementSettings();
 
     expect(placementSettingsKey(settings)).toBe(
-      "extreme:safe:no-photo:photo-safe:color",
+      "extreme:safe:post-verify:no-photo:photo-safe:color",
     );
   });
 });

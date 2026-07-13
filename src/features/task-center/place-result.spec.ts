@@ -118,12 +118,13 @@ describe("aligned result placement", () => {
     mocks.getCurrentPlacementSettings.mockReturnValue({
       registrationQuality: "fast",
       forceRegistrationResult: false,
+      postPlacementVerificationEnabled: false,
       photometricCorrectionEnabled: true,
       forcePhotometricCorrection: false,
       photometricCorrectionScope: "color",
     });
     mocks.placementSettingsKey.mockReturnValue(
-      "fast:safe:photo:photo-safe:color",
+      "fast:safe:no-post-verify:photo:photo-safe:color",
     );
     mocks.placeImageToSelection.mockImplementation(
       async (...args: unknown[]) => {
@@ -168,6 +169,7 @@ describe("aligned result placement", () => {
       reference,
       expect.objectContaining({
         forceApplyResult: false,
+        verifyAfterApply: false,
         photometricScope: "color",
         featureMaxEdge: 480,
         maxKeypoints: 360,
@@ -195,7 +197,8 @@ describe("aligned result placement", () => {
       layerId: 42,
       selectedUrl: "result-url",
       clearPendingPlacement: true,
-      lastPlacementSettingsKey: "fast:safe:photo:photo-safe:color",
+      lastPlacementSettingsKey:
+        "fast:safe:no-post-verify:photo:photo-safe:color",
     });
   });
 
@@ -219,7 +222,8 @@ describe("aligned result placement", () => {
     const task = makeEditTask();
     task.lastPlacedLayerId = 21;
     task.currentSelectedUrl = "result-url";
-    task.lastPlacementSettingsKey = "extreme:force:no-photo:photo-safe:auto";
+    task.lastPlacementSettingsKey =
+      "extreme:force:no-post-verify:no-photo:photo-safe:auto";
 
     await placeResultForTask(task, "result-url", vi.fn());
 
@@ -231,7 +235,8 @@ describe("aligned result placement", () => {
     const task = makeEditTask();
     task.lastPlacedLayerId = 21;
     task.currentSelectedUrl = "result-url";
-    task.lastPlacementSettingsKey = "fast:safe:photo:photo-safe:color";
+    task.lastPlacementSettingsKey =
+      "fast:safe:no-post-verify:photo:photo-safe:color";
 
     await placeResultForTask(task, "result-url", vi.fn());
 
@@ -262,6 +267,7 @@ describe("aligned result placement", () => {
     mocks.getCurrentPlacementSettings.mockReturnValue({
       registrationQuality: "fast",
       forceRegistrationResult: false,
+      postPlacementVerificationEnabled: false,
       photometricCorrectionEnabled: true,
       forcePhotometricCorrection: true,
       photometricCorrectionScope: "color",

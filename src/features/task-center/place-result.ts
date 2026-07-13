@@ -125,6 +125,8 @@ export async function placeResultForTask(
                 ) < registrationProfile.frameMaxEdge,
               featureMaxEdge: registrationProfile.featureMaxEdge,
               rotationEnabled: REGISTRATION_ROTATION_ENABLED,
+              postPlacementVerificationEnabled:
+                currentSettings!.postPlacementVerificationEnabled,
               forceRegistrationResult:
                 currentSettings!.forceRegistrationResult,
               photometricCorrectionEnabled:
@@ -141,6 +143,8 @@ export async function placeResultForTask(
               registrationReference,
               {
                 forceApplyResult: currentSettings!.forceRegistrationResult,
+                verifyAfterApply:
+                  currentSettings!.postPlacementVerificationEnabled,
                 photometricScope:
                   currentSettings!.photometricCorrectionScope,
                 featureMaxEdge: registrationProfile.featureMaxEdge,
