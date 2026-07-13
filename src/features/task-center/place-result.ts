@@ -108,38 +108,29 @@ export async function placeResultForTask(
       ? async (placedLayerId: number) => {
           try {
             console.log("[Registration] Placement settings", {
-              source: "current-settings",
               quality: currentSettings!.registrationQuality,
-              capturedQuality: task.registrationQuality,
-              requestedFrameMaxEdge: registrationProfile.frameMaxEdge,
-              storedReference: {
-                width: task.registrationReference!.width,
-                height: task.registrationReference!.height,
-              },
-              effectiveReference: {
-                width: registrationReference.width,
-                height: registrationReference.height,
-              },
-              referenceCapped:
-                Math.max(
-                  task.registrationReference!.width,
-                  task.registrationReference!.height,
-                ) < registrationProfile.frameMaxEdge,
-              featureMaxEdge: registrationProfile.featureMaxEdge,
+              reference: `${registrationReference.width}x${registrationReference.height}`,
+              enabled: [
+                currentSettings!.localDeformationAlignmentEnabled
+                  ? "local-warp"
+                  : null,
+                currentSettings!.postPlacementVerificationEnabled
+                  ? "post-verify"
+                  : null,
+                currentSettings!.selectiveCompositeEnabled
+                  ? "selective-mask"
+                  : null,
+                currentSettings!.photometricCorrectionEnabled
+                  ? `photometric:${currentSettings!.photometricCorrectionScope}`
+                  : null,
+                currentSettings!.forceRegistrationResult
+                  ? "force-geometry"
+                  : null,
+                currentSettings!.forcePhotometricCorrection
+                  ? "force-photometric"
+                  : null,
+              ].filter(Boolean),
               rotationEnabled: REGISTRATION_ROTATION_ENABLED,
-              postPlacementVerificationEnabled:
-                currentSettings!.postPlacementVerificationEnabled,
-              localDeformationAlignmentEnabled:
-                currentSettings!.localDeformationAlignmentEnabled,
-              selectiveCompositeEnabled:
-                currentSettings!.selectiveCompositeEnabled,
-              forceRegistrationResult: currentSettings!.forceRegistrationResult,
-              photometricCorrectionEnabled:
-                currentSettings!.photometricCorrectionEnabled,
-              forcePhotometricCorrection:
-                currentSettings!.forcePhotometricCorrection,
-              photometricCorrectionScope:
-                currentSettings!.photometricCorrectionScope,
             });
             registrationResult = await autoAlignPlacedResult(
               task.documentId,

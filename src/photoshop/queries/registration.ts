@@ -76,12 +76,6 @@ async function readPixels(
   options: Parameters<typeof imaging.getPixels>[0],
 ): Promise<TrimmedPixelFrame | null> {
   if (!supportsRegistrationPixels()) return null;
-  console.log("[Registration] Pixel read request", {
-    documentId: options.documentID,
-    layerId: options.layerID ?? "composite",
-    sourceBounds: options.sourceBounds,
-    targetSize: options.targetSize,
-  });
   const result = await imaging.getPixels({
     ...options,
     colorSpace: "RGB",
@@ -92,17 +86,6 @@ async function readPixels(
   try {
     const raw = await result.imageData.getData({ chunky: true });
     if (!(raw instanceof Uint8Array)) return null;
-    console.log("[Registration] Pixel read complete", {
-      documentId: options.documentID,
-      layerId: options.layerID ?? "composite",
-      returnedSize: {
-        width: result.imageData.width,
-        height: result.imageData.height,
-        components: result.imageData.components,
-      },
-      sourceBounds: result.sourceBounds,
-      pyramidLevel: result.level,
-    });
     return {
       frame: {
         width: result.imageData.width,

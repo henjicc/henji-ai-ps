@@ -31,6 +31,11 @@ interface WarpTrial {
   reason?: string;
 }
 
+function rounded(value: number | undefined, digits = 4): number | undefined {
+  if (!Number.isFinite(value)) return undefined;
+  return Number(value!.toFixed(digits));
+}
+
 function combineEvaluationMask(
   frame: RegistrationFrame,
   reference: RegistrationFrame,
@@ -147,14 +152,14 @@ export async function applyVerifiedLocalDeformation(
   if (!deformation.success) {
     result.diagnostics.localDeformationApplied = false;
     result.diagnostics.localDeformationReason = deformation.reason;
-    logLocalDeformation(result, { points: deformation.points });
+    logLocalDeformation(result);
     return;
   }
   if (maxDocumentDisplacement > MAX_DOCUMENT_DISPLACEMENT) {
     result.diagnostics.localDeformationApplied = false;
     result.diagnostics.localDeformationReason =
       "local deformation exceeds document-space safety limit";
-    logLocalDeformation(result, { points: deformation.points });
+    logLocalDeformation(result);
     return;
   }
 
@@ -236,7 +241,6 @@ export async function applyVerifiedLocalDeformation(
         : "no tested local warp amplitude improved the actual render";
     }
     logLocalDeformation(result, {
-      points: deformation.points,
       trials,
       rolledBack: !result.diagnostics.localDeformationApplied,
     });
@@ -253,7 +257,6 @@ export async function applyVerifiedLocalDeformation(
     result.diagnostics.localDeformationReason =
       error instanceof Error ? error.message : String(error);
     logLocalDeformation(result, {
-      points: deformation.points,
       trials,
       rolledBack: true,
     });
@@ -280,35 +283,43 @@ async function restoreGlobalRegistrationPlacement(
 
 function logLocalDeformation(
   result: RegistrationResult,
-  details: Record<string, unknown> = {},
+  details: {
+    trials?: WarpTrial[];
+    rolledBack?: boolean;
+    captureStable?: boolean;
+    captureAttempts?: number;
+    captureDifference?: number;
+  } = {},
 ): void {
+  const diagnostics = result.diagnostics;
   console.log(
     "[Registration] Local deformation",
     JSON.stringify({
-      applied: result.diagnostics.localDeformationApplied ?? false,
-      acceptedPoints: result.diagnostics.localDeformationAcceptedPoints,
-      coverage: result.diagnostics.localDeformationCoverage,
-      scoreBefore: result.diagnostics.localDeformationScoreBefore,
-      predictedScoreAfter: result.diagnostics.localDeformationScoreAfter,
-      predictedScoreGain: result.diagnostics.localDeformationScoreGain,
-      actualScoreGain: result.diagnostics.localDeformationActualScoreGain,
-      maxFrameDisplacement: result.diagnostics.localDeformationMaxDisplacement,
-      maxDocumentDisplacement:
-        result.diagnostics.localDeformationMaxDocumentDisplacement,
-      roughness: result.diagnostics.localDeformationRoughness,
-      maskFraction: result.diagnostics.localDeformationMaskFraction,
-      maskReliable: result.diagnostics.localDeformationMaskReliable,
-      maskReason: result.diagnostics.localDeformationMaskReason,
-      retainedFraction: result.diagnostics.localDeformationRetainedFraction,
-      removedGlobal: {
-        translationX: result.diagnostics.localDeformationRemovedTranslationX,
-        translationY: result.diagnostics.localDeformationRemovedTranslationY,
-        scaleX: result.diagnostics.localDeformationRemovedScaleX,
-        scaleY: result.diagnostics.localDeformationRemovedScaleY,
+      applied: diagnostics.localDeformationApplied ?? false,
+      anchors: diagnostics.localDeformationAcceptedPoints,
+      coverage: rounded(diagnostics.localDeformationCoverage, 3),
+      predictedGain: rounded(diagnostics.localDeformationScoreGain, 5),
+      actualGain: rounded(diagnostics.localDeformationActualScoreGain, 5),
+      maxDocumentDisplacement: rounded(
+        diagnostics.localDeformationMaxDocumentDisplacement,
+        3,
+      ),
+      roughness: rounded(diagnostics.localDeformationRoughness, 3),
+      mask: {
+        reliable: diagnostics.localDeformationMaskReliable,
+        fraction: rounded(diagnostics.localDeformationMaskFraction, 3),
+        retained: rounded(diagnostics.localDeformationRetainedFraction, 3),
       },
-      appliedScale: result.diagnostics.localDeformationAppliedScale,
-      reason: result.diagnostics.localDeformationReason,
-      ...details,
+      appliedScale: diagnostics.localDeformationAppliedScale,
+      trials: details.trials?.map((trial) => ({
+        scale: trial.scale,
+        gain: rounded(trial.scoreGain, 5),
+        stable: trial.captureStable,
+        reason: trial.reason,
+      })),
+      rolledBack: details.rolledBack,
+      captureStable: details.captureStable,
+      reason: diagnostics.localDeformationReason,
     }),
   );
 }

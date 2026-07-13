@@ -205,14 +205,13 @@ export async function applyVerifiedSelectiveComposite(
       applied,
       reason,
       captureStable,
-      maskFraction: mask?.diagnostics.maskFraction,
-      rawChangedFraction: mask?.diagnostics.rawChangedFraction,
-      confidence: mask?.diagnostics.confidence,
+      maskFraction: mask
+        ? Number(mask.diagnostics.maskFraction.toFixed(3))
+        : undefined,
+      confidence: mask
+        ? Number(mask.diagnostics.confidence.toFixed(3))
+        : undefined,
       selectedRegions: mask?.diagnostics.selectedRegions,
-      regionAreas: mask?.diagnostics.regionAreas,
-      borderFraction: mask?.diagnostics.borderFraction,
-      threshold: mask?.diagnostics.threshold,
-      photometricRmse: mask?.diagnostics.photometric?.rmse,
     }),
   );
   return { applied, mask, reason, captureStable };

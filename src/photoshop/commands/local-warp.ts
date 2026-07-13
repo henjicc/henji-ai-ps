@@ -132,16 +132,17 @@ export async function applySmartObjectLocalWarp(
         "[Registration] Smart object warp mapping",
         JSON.stringify({
           layerId,
-          frame: { width: frame.width, height: frame.height },
-          bounds,
+          frame: `${frame.width}x${frame.height}`,
+          mesh: `${Number((bounds.right - bounds.left).toFixed(2))}x${Number((bounds.bottom - bounds.top).toFixed(2))}`,
           meshFromExistingDescriptor:
             warp.customEnvelopeWarp?.meshPoints?.length === 16,
-          frameToMeshScaleX: scaleX,
-          frameToMeshScaleY: scaleY,
-          maxFrameDisplacement: deformation.maxDisplacement,
-          maxMeshDisplacement: Math.max(
-            deformation.maxDisplacement * Math.abs(scaleX),
-            deformation.maxDisplacement * Math.abs(scaleY),
+          scaleX: Number(scaleX.toFixed(4)),
+          scaleY: Number(scaleY.toFixed(4)),
+          maxMeshDisplacement: Number(
+            Math.max(
+              deformation.maxDisplacement * Math.abs(scaleX),
+              deformation.maxDisplacement * Math.abs(scaleY),
+            ).toFixed(3),
           ),
         }),
       );

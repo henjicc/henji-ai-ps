@@ -24,6 +24,61 @@ const POST_VERIFICATION_MIN_TRANSLATION = 0.05;
 const POST_VERIFICATION_MAX_TRANSLATION = 3;
 const POST_VERIFICATION_MIN_SCORE_GAIN = 0.0001;
 
+function rounded(value: number | undefined, digits = 4): number | undefined {
+  if (!Number.isFinite(value)) return undefined;
+  return Number(value!.toFixed(digits));
+}
+
+function logGlobalRegistration(result: RegistrationResult): void {
+  const diagnostics = result.diagnostics;
+  console.log(
+    "[Registration] Global alignment",
+    JSON.stringify({
+      applied: result.success,
+      model: result.model,
+      confidence: rounded(result.confidence, 3),
+      matches:
+        Number.isFinite(diagnostics.inliers) &&
+        Number.isFinite(diagnostics.matches)
+          ? `${diagnostics.inliers}/${diagnostics.matches}`
+          : undefined,
+      inlierRatio: rounded(diagnostics.inlierRatio, 3),
+      coverage: rounded(diagnostics.coverage, 3),
+      medianError: rounded(diagnostics.medianError, 3),
+      structuralScore: rounded(diagnostics.structuralScore, 4),
+      changedFraction: rounded(diagnostics.changedFraction, 3),
+      transform: {
+        translationX: rounded(diagnostics.translationX, 3),
+        translationY: rounded(diagnostics.translationY, 3),
+        scaleX: rounded(diagnostics.scaleX ?? diagnostics.scale, 6),
+        scaleY: rounded(diagnostics.scaleY ?? diagnostics.scale, 6),
+        rotationDegrees: rounded(diagnostics.rotationDegrees, 3),
+      },
+      refinement: {
+        applied: diagnostics.refinementAccepted ?? false,
+        scoreGain: rounded(
+          diagnostics.refinementScoreAfter !== undefined &&
+            diagnostics.refinementScoreBefore !== undefined
+            ? diagnostics.refinementScoreAfter -
+                diagnostics.refinementScoreBefore
+            : undefined,
+          5,
+        ),
+      },
+      frame:
+        diagnostics.refinementFrameWidth !== undefined &&
+        diagnostics.refinementFrameHeight !== undefined
+          ? `${diagnostics.refinementFrameWidth}x${diagnostics.refinementFrameHeight}`
+          : undefined,
+      captureStable: diagnostics.captureStable,
+      acceptance: diagnostics.acceptanceMode,
+      forced: diagnostics.forced ?? false,
+      elapsedMs: diagnostics.elapsedMs,
+      reason: diagnostics.reason,
+    }),
+  );
+}
+
 export async function autoAlignPlacedResult(
   documentId: number,
   layerId: number,
@@ -83,15 +138,19 @@ export async function autoAlignPlacedResult(
     });
     console.log(
       "[Registration] Change-aware refinement",
-      JSON.stringify(refinement.diagnostics),
+      JSON.stringify({
+        applied: refinement.diagnostics.applied,
+        maskFraction: rounded(
+          refinement.diagnostics.preliminaryMaskFraction,
+          3,
+        ),
+        retainedFraction: rounded(refinement.diagnostics.retainedFraction, 3),
+        scoreGain: rounded(refinement.diagnostics.scoreGain, 5),
+        reason: refinement.diagnostics.reason,
+      }),
     );
   }
-  console.log("[Registration] Capture baseline", {
-    mode: "fitted-selection",
-    bounds,
-    frame: { width: reference.width, height: reference.height },
-  });
-  console.log("[Registration]", JSON.stringify(result.diagnostics));
+  logGlobalRegistration(result);
   if (result.success) {
     await transformLayerByRegistration(
       layerId,
@@ -299,20 +358,31 @@ function logPostVerification(
   result: RegistrationResult,
   details: Record<string, unknown> = {},
 ): void {
+  const numberDetail = (key: string, digits = 4) =>
+    typeof details[key] === "number"
+      ? rounded(details[key] as number, digits)
+      : undefined;
   console.log(
     "[Registration] Post-apply verification",
     JSON.stringify({
       applied: result.diagnostics.postVerificationApplied ?? false,
-      residualTranslationX: result.diagnostics.postVerificationTranslationX,
-      residualTranslationY: result.diagnostics.postVerificationTranslationY,
-      scoreBefore: result.diagnostics.postVerificationScoreBefore,
-      scoreAfter: result.diagnostics.postVerificationScoreAfter,
-      finalResidualTranslationX:
-        result.diagnostics.postVerificationFinalTranslationX,
-      finalResidualTranslationY:
-        result.diagnostics.postVerificationFinalTranslationY,
+      residualTranslationX: rounded(
+        result.diagnostics.postVerificationTranslationX,
+        3,
+      ),
+      residualTranslationY: rounded(
+        result.diagnostics.postVerificationTranslationY,
+        3,
+      ),
+      predictedGain: numberDetail("scoreGain", 5),
+      actualGain: numberDetail("actualScoreGain", 5),
+      residualDocumentX: numberDetail("residualDocumentX", 3),
+      residualDocumentY: numberDetail("residualDocumentY", 3),
+      finalResidualDocumentX: numberDetail("finalResidualDocumentX", 3),
+      finalResidualDocumentY: numberDetail("finalResidualDocumentY", 3),
+      captureStable: details.captureStable,
+      rolledBack: details.rolledBack,
       reason: result.diagnostics.postVerificationReason,
-      ...details,
     }),
   );
 }

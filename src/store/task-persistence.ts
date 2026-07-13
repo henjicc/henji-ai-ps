@@ -336,10 +336,6 @@ async function persistNow(tasks: Record<string, Task>): Promise<void> {
       .filter((entry) => entry.isFile && !keepNames.has(entry.name))
       .map((entry) => entry.delete().catch(() => 0)),
   );
-  console.log("[TaskHistory] persisted", {
-    tasks: persistedTasks.length,
-    retentionHours: getTaskHistoryRetentionHours(),
-  });
 }
 
 /** Flush immediately for startup/settings flows and deterministic tests. */
