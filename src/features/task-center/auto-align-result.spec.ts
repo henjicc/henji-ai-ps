@@ -10,7 +10,10 @@ const mocks = vi.hoisted(() => ({
   captureStablePlacedLayerFrame: vi.fn(),
   registerImages: vi.fn(),
   refineResidualTranslation: vi.fn(),
-  detectChangeMask: vi.fn(),
+  estimateLocalDeformation: vi.fn(),
+  localDeformationStructuralScore: vi.fn(),
+  applySmartObjectLocalWarp: vi.fn(),
+  resetSmartObjectTransform: vi.fn(),
 }));
 
 vi.mock("../../photoshop/commands/layer", () => ({
@@ -22,10 +25,16 @@ vi.mock("../../photoshop/queries/registration", () => ({
   captureStablePlacedLayerFrame: mocks.captureStablePlacedLayerFrame,
 }));
 
+vi.mock("../../photoshop/commands/local-warp", () => ({
+  applySmartObjectLocalWarp: mocks.applySmartObjectLocalWarp,
+  resetSmartObjectTransform: mocks.resetSmartObjectTransform,
+}));
+
 vi.mock("../../core/registration", () => ({
   registerImages: mocks.registerImages,
   refineResidualTranslation: mocks.refineResidualTranslation,
-  detectChangeMask: mocks.detectChangeMask,
+  estimateLocalDeformation: mocks.estimateLocalDeformation,
+  localDeformationStructuralScore: mocks.localDeformationStructuralScore,
 }));
 
 import { autoAlignPlacedResult } from "./auto-align-result";
@@ -62,6 +71,31 @@ describe("automatic result alignment", () => {
       converged: true,
     });
     mocks.transformLayerByRegistration.mockResolvedValue(undefined);
+    mocks.applySmartObjectLocalWarp.mockResolvedValue(undefined);
+    mocks.resetSmartObjectTransform.mockResolvedValue(undefined);
+    mocks.localDeformationStructuralScore.mockReturnValue(0.92);
+    mocks.estimateLocalDeformation.mockReturnValue({
+      success: true,
+      columns: 4,
+      rows: 4,
+      points: Array.from({ length: 16 }, (_, index) => ({
+        u: (index % 4) / 3,
+        v: Math.floor(index / 4) / 3,
+        dx: 0.25,
+        dy: -0.125,
+        score: 0.9,
+        zeroScore: 0.89,
+        texture: 0.1,
+        accepted: true,
+      })),
+      acceptedPoints: 16,
+      coverage: 1,
+      scoreBefore: 0.9,
+      scoreAfter: 0.91,
+      scoreGain: 0.01,
+      maxDisplacement: 0.28,
+      roughness: 0,
+    });
   });
 
   it("fits the placed layer before sampling the same document-space frame as the lab", async () => {
@@ -182,6 +216,54 @@ describe("automatic result alignment", () => {
     expect(result?.diagnostics.postVerificationApplied).toBe(false);
     expect(result?.diagnostics.postVerificationReason).toBe(
       "applied micro-adjustment did not improve actual result",
+    );
+  });
+
+  it("applies and verifies a reliable local deformation field", async () => {
+    const bounds = {
+      left: 10,
+      top: 20,
+      right: 1410,
+      bottom: 2120,
+      width: 1400,
+      height: 2100,
+    };
+
+    const result = await autoAlignPlacedResult(7, 42, bounds, reference, {
+      localDeformationEnabled: true,
+    });
+
+    expect(mocks.applySmartObjectLocalWarp).toHaveBeenCalledWith(
+      42,
+      expect.objectContaining({ success: true }),
+      reference,
+      7,
+    );
+    expect(mocks.resetSmartObjectTransform).not.toHaveBeenCalled();
+    expect(result?.diagnostics.localDeformationApplied).toBe(true);
+  });
+
+  it("resets the smart object and restores global alignment when actual warp is worse", async () => {
+    const bounds = {
+      left: 10,
+      top: 20,
+      right: 1410,
+      bottom: 2120,
+      width: 1400,
+      height: 2100,
+    };
+    mocks.localDeformationStructuralScore.mockReturnValue(0.899);
+
+    const result = await autoAlignPlacedResult(7, 42, bounds, reference, {
+      localDeformationEnabled: true,
+    });
+
+    expect(mocks.resetSmartObjectTransform).toHaveBeenCalledWith(42, 7);
+    expect(mocks.fitLayerToRegion).toHaveBeenCalledTimes(2);
+    expect(mocks.transformLayerByRegistration).toHaveBeenCalledTimes(2);
+    expect(result?.diagnostics.localDeformationApplied).toBe(false);
+    expect(result?.diagnostics.localDeformationReason).toContain(
+      "did not improve",
     );
   });
 });

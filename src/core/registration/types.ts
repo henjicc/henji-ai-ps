@@ -132,6 +132,17 @@ export interface RegistrationDiagnostics {
   postVerificationFinalTranslationX?: number;
   postVerificationFinalTranslationY?: number;
   postVerificationReason?: string;
+  localDeformationApplied?: boolean;
+  localDeformationAcceptedPoints?: number;
+  localDeformationCoverage?: number;
+  localDeformationScoreBefore?: number;
+  localDeformationScoreAfter?: number;
+  localDeformationScoreGain?: number;
+  localDeformationActualScoreGain?: number;
+  localDeformationMaxDisplacement?: number;
+  localDeformationMaxDocumentDisplacement?: number;
+  localDeformationRoughness?: number;
+  localDeformationReason?: string;
   reason?: string;
 }
 

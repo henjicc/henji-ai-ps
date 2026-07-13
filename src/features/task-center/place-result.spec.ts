@@ -119,12 +119,13 @@ describe("aligned result placement", () => {
       registrationQuality: "fast",
       forceRegistrationResult: false,
       postPlacementVerificationEnabled: false,
+      localDeformationAlignmentEnabled: false,
       photometricCorrectionEnabled: true,
       forcePhotometricCorrection: false,
       photometricCorrectionScope: "color",
     });
     mocks.placementSettingsKey.mockReturnValue(
-      "fast:safe:no-post-verify:photo:photo-safe:color",
+      "fast:safe:no-post-verify:no-local-warp:photo:photo-safe:color",
     );
     mocks.placeImageToSelection.mockImplementation(
       async (...args: unknown[]) => {
@@ -170,6 +171,7 @@ describe("aligned result placement", () => {
       expect.objectContaining({
         forceApplyResult: false,
         verifyAfterApply: false,
+        localDeformationEnabled: false,
         photometricScope: "color",
         featureMaxEdge: 480,
         maxKeypoints: 360,
@@ -198,7 +200,7 @@ describe("aligned result placement", () => {
       selectedUrl: "result-url",
       clearPendingPlacement: true,
       lastPlacementSettingsKey:
-        "fast:safe:no-post-verify:photo:photo-safe:color",
+        "fast:safe:no-post-verify:no-local-warp:photo:photo-safe:color",
     });
   });
 
@@ -223,7 +225,7 @@ describe("aligned result placement", () => {
     task.lastPlacedLayerId = 21;
     task.currentSelectedUrl = "result-url";
     task.lastPlacementSettingsKey =
-      "extreme:force:no-post-verify:no-photo:photo-safe:auto";
+      "extreme:force:no-post-verify:no-local-warp:no-photo:photo-safe:auto";
 
     await placeResultForTask(task, "result-url", vi.fn());
 
@@ -236,7 +238,7 @@ describe("aligned result placement", () => {
     task.lastPlacedLayerId = 21;
     task.currentSelectedUrl = "result-url";
     task.lastPlacementSettingsKey =
-      "fast:safe:no-post-verify:photo:photo-safe:color";
+      "fast:safe:no-post-verify:no-local-warp:photo:photo-safe:color";
 
     await placeResultForTask(task, "result-url", vi.fn());
 
@@ -268,6 +270,7 @@ describe("aligned result placement", () => {
       registrationQuality: "fast",
       forceRegistrationResult: false,
       postPlacementVerificationEnabled: false,
+      localDeformationAlignmentEnabled: false,
       photometricCorrectionEnabled: true,
       forcePhotometricCorrection: true,
       photometricCorrectionScope: "color",

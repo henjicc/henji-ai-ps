@@ -92,6 +92,9 @@ export const translations: Record<LangCode, Record<string, string>> = {
     checkbox_post_placement_verification: "应用后复检并微调（实验）",
     info_post_placement_verification:
       "对齐应用后重新采样，只补偿有明确改善的残余 X/Y 亚像素平移，再记录最终残差。速度较慢。",
+    checkbox_local_deformation_alignment: "启用局部非刚性对齐（实验）",
+    info_local_deformation_alignment:
+      "全局对齐后，从未改变的结构区域估计平滑局部形变，并以可重置的智能对象 Warp 应用。仅在整图复检确有改善时保留，速度很慢。",
     checkbox_photometric_correction: "自动匹配亮度与颜色（实验）",
     info_photometric_correction:
       "只用未改变区域估计，并以可编辑的剪贴曲线层应用。任务中心每次放置都读取当前开关。",
@@ -345,6 +348,10 @@ export const translations: Record<LangCode, Record<string, string>> = {
       "Verify and refine after applying (experimental)",
     info_post_placement_verification:
       "Resamples the applied result, corrects only residual X/Y subpixel translation with clear evidence, then logs the final residual. Slower.",
+    checkbox_local_deformation_alignment:
+      "Enable local non-rigid alignment (experimental)",
+    info_local_deformation_alignment:
+      "After global alignment, estimates a smooth local deformation from unchanged structure and applies it as a resettable Smart Object Warp. Keeps it only when full-frame verification improves. Very slow.",
     checkbox_photometric_correction:
       "Match brightness and color automatically (experimental)",
     info_photometric_correction:

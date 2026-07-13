@@ -11,10 +11,12 @@ import {
 } from "../../photoshop/commands/layer";
 import { captureStablePlacedLayerFrame } from "../../photoshop/queries/registration";
 import type { SelectionBounds } from "../../photoshop/queries/selection";
+import { applyVerifiedLocalDeformation } from "./local-deformation-alignment";
 
 export interface AutoAlignPlacedResultOptions
   extends Partial<RegistrationOptions> {
   verifyAfterApply?: boolean;
+  localDeformationEnabled?: boolean;
 }
 
 const POST_VERIFICATION_MIN_TRANSLATION = 0.05;
@@ -28,7 +30,11 @@ export async function autoAlignPlacedResult(
   reference: RegistrationFrame,
   options: AutoAlignPlacedResultOptions = {},
 ): Promise<RegistrationResult | null> {
-  const { verifyAfterApply = false, ...registrationOptions } = options;
+  const {
+    verifyAfterApply = false,
+    localDeformationEnabled = false,
+    ...registrationOptions
+  } = options;
   let capture: Awaited<ReturnType<typeof captureStablePlacedLayerFrame>> = null;
   let result: RegistrationResult | null = null;
   // Establish the same document-space baseline used by Registration Lab.
@@ -65,6 +71,15 @@ export async function autoAlignPlacedResult(
       bounds,
       documentId,
     );
+    if (localDeformationEnabled) {
+      await applyVerifiedLocalDeformation(
+        documentId,
+        layerId,
+        bounds,
+        reference,
+        result,
+      );
+    }
     if (verifyAfterApply) {
       await verifyAndRefineAppliedTranslation(
         documentId,

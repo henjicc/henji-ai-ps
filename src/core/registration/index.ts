@@ -9,3 +9,4 @@ export * from "./normalized-luminance";
 export * from "./transform";
 export * from "./change-mask";
 export * from "./quality-profiles";
+export * from "./local-deformation";

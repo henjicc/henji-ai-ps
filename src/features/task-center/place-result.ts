@@ -127,6 +127,8 @@ export async function placeResultForTask(
               rotationEnabled: REGISTRATION_ROTATION_ENABLED,
               postPlacementVerificationEnabled:
                 currentSettings!.postPlacementVerificationEnabled,
+              localDeformationAlignmentEnabled:
+                currentSettings!.localDeformationAlignmentEnabled,
               forceRegistrationResult:
                 currentSettings!.forceRegistrationResult,
               photometricCorrectionEnabled:
@@ -145,6 +147,8 @@ export async function placeResultForTask(
                 forceApplyResult: currentSettings!.forceRegistrationResult,
                 verifyAfterApply:
                   currentSettings!.postPlacementVerificationEnabled,
+                localDeformationEnabled:
+                  currentSettings!.localDeformationAlignmentEnabled,
                 photometricScope:
                   currentSettings!.photometricCorrectionScope,
                 featureMaxEdge: registrationProfile.featureMaxEdge,

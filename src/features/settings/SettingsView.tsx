@@ -18,6 +18,8 @@ import {
   setForceRegistrationResult,
   getPostPlacementVerificationEnabled,
   setPostPlacementVerificationEnabled,
+  getLocalDeformationAlignmentEnabled,
+  setLocalDeformationAlignmentEnabled,
   getRegistrationQuality,
   setRegistrationQuality,
   type StoredRegistrationQuality,
@@ -73,6 +75,9 @@ export const SettingsView = ({ onClose }: Props) => {
   const [postPlacementVerification, setPostPlacementVerification] = useState(
     () => getPostPlacementVerificationEnabled(),
   );
+  const [localDeformationAlignment, setLocalDeformationAlignment] = useState(
+    () => getLocalDeformationAlignmentEnabled(),
+  );
   const [photometricCorrection, setPhotometricCorrection] = useState(() =>
     getPhotometricCorrectionEnabled(),
   );
@@ -103,6 +108,7 @@ export const SettingsView = ({ onClose }: Props) => {
       setForceRegistration(getForceRegistrationResult());
       setRegistrationQualityState(getRegistrationQuality());
       setPostPlacementVerification(getPostPlacementVerificationEnabled());
+      setLocalDeformationAlignment(getLocalDeformationAlignmentEnabled());
       setPhotometricCorrection(getPhotometricCorrectionEnabled());
       setForcePhotometricCorrectionState(getForcePhotometricCorrection());
       setPhotometricScopeState(getPhotometricCorrectionScope());
@@ -139,6 +145,11 @@ export const SettingsView = ({ onClose }: Props) => {
   const handlePostPlacementVerification = (enabled: boolean) => {
     setPostPlacementVerification(enabled);
     setPostPlacementVerificationEnabled(enabled);
+  };
+
+  const handleLocalDeformationAlignment = (enabled: boolean) => {
+    setLocalDeformationAlignment(enabled);
+    setLocalDeformationAlignmentEnabled(enabled);
   };
 
   const handlePhotometricCorrection = (enabled: boolean) => {
@@ -311,6 +322,15 @@ export const SettingsView = ({ onClose }: Props) => {
             </SpCheckbox>
             <sp-body style={{ opacity: 0.6, fontSize: "11px" }}>
               {t("info_post_placement_verification")}
+            </sp-body>
+            <SpCheckbox
+              checked={localDeformationAlignment}
+              onChange={handleLocalDeformationAlignment}
+            >
+              {t("checkbox_local_deformation_alignment")}
+            </SpCheckbox>
+            <sp-body style={{ opacity: 0.6, fontSize: "11px" }}>
+              {t("info_local_deformation_alignment")}
             </sp-body>
 
             <SpCheckbox

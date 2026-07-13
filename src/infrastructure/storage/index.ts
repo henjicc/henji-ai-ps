@@ -191,6 +191,14 @@ export function setPostPlacementVerificationEnabled(enabled: boolean): void {
   local().setItem("post_placement_verification_enabled", String(enabled));
 }
 
+export function getLocalDeformationAlignmentEnabled(): boolean {
+  return local().getItem("local_deformation_alignment_enabled") === "true";
+}
+
+export function setLocalDeformationAlignmentEnabled(enabled: boolean): void {
+  local().setItem("local_deformation_alignment_enabled", String(enabled));
+}
+
 export type StoredRegistrationQuality = "fast" | "precise" | "extreme";
 
 export function getRegistrationQuality(): StoredRegistrationQuality {
