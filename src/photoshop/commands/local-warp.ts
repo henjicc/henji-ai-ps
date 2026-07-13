@@ -128,6 +128,23 @@ export async function applySmartObjectLocalWarp(
       const basePoints = baseMeshPoints(warp, bounds);
       const scaleX = (bounds.right - bounds.left) / frame.width;
       const scaleY = (bounds.bottom - bounds.top) / frame.height;
+      console.log(
+        "[Registration] Smart object warp mapping",
+        JSON.stringify({
+          layerId,
+          frame,
+          bounds,
+          meshFromExistingDescriptor:
+            warp.customEnvelopeWarp?.meshPoints?.length === 16,
+          frameToMeshScaleX: scaleX,
+          frameToMeshScaleY: scaleY,
+          maxFrameDisplacement: deformation.maxDisplacement,
+          maxMeshDisplacement: Math.max(
+            deformation.maxDisplacement * Math.abs(scaleX),
+            deformation.maxDisplacement * Math.abs(scaleY),
+          ),
+        }),
+      );
       const meshPoints = basePoints.map((point, index) => {
         const column = index % 4;
         const row = Math.floor(index / 4);

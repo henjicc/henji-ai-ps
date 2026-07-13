@@ -12,6 +12,9 @@ const mocks = vi.hoisted(() => ({
   refineResidualTranslation: vi.fn(),
   estimateLocalDeformation: vi.fn(),
   localDeformationStructuralScore: vi.fn(),
+  detectChangeMask: vi.fn(),
+  createUnchangedRegistrationFrames: vi.fn(),
+  scaleLocalDeformation: vi.fn(),
   applySmartObjectLocalWarp: vi.fn(),
   resetSmartObjectTransform: vi.fn(),
   refineRegistrationUsingUnchangedRegions: vi.fn(),
@@ -36,6 +39,9 @@ vi.mock("../../core/registration", () => ({
   refineResidualTranslation: mocks.refineResidualTranslation,
   estimateLocalDeformation: mocks.estimateLocalDeformation,
   localDeformationStructuralScore: mocks.localDeformationStructuralScore,
+  detectChangeMask: mocks.detectChangeMask,
+  createUnchangedRegistrationFrames: mocks.createUnchangedRegistrationFrames,
+  scaleLocalDeformation: mocks.scaleLocalDeformation,
 }));
 
 vi.mock("./selective-composite", () => ({
@@ -93,6 +99,19 @@ describe("automatic result alignment", () => {
     mocks.applySmartObjectLocalWarp.mockResolvedValue(undefined);
     mocks.resetSmartObjectTransform.mockResolvedValue(undefined);
     mocks.localDeformationStructuralScore.mockReturnValue(0.92);
+    mocks.detectChangeMask.mockReturnValue({
+      width: reference.width,
+      height: reference.height,
+      data: new Uint8Array(reference.width * reference.height),
+      diagnostics: {
+        reliable: false,
+        maskFraction: 0,
+        fallbackReason: "no-coherent-change-region",
+      },
+    });
+    mocks.scaleLocalDeformation.mockImplementation(
+      (deformation) => deformation,
+    );
     mocks.estimateLocalDeformation.mockReturnValue({
       success: true,
       columns: 4,
@@ -105,6 +124,7 @@ describe("automatic result alignment", () => {
         score: 0.9,
         zeroScore: 0.89,
         texture: 0.1,
+        validFraction: 1,
         accepted: true,
       })),
       acceptedPoints: 16,
@@ -114,6 +134,10 @@ describe("automatic result alignment", () => {
       scoreGain: 0.01,
       maxDisplacement: 0.28,
       roughness: 0,
+      removedTranslationX: 0,
+      removedTranslationY: 0,
+      removedScaleX: 0,
+      removedScaleY: 0,
     });
   });
 
@@ -305,6 +329,67 @@ describe("automatic result alignment", () => {
     expect(result?.diagnostics.changeAwareScoreGain).toBeCloseTo(0.01);
   });
 
+  it("estimates local deformation only from pixels outside a reliable change mask", async () => {
+    const bounds = {
+      left: 10,
+      top: 20,
+      right: 1410,
+      bottom: 2120,
+      width: 1400,
+      height: 2100,
+    };
+    const validMask = new Uint8Array(reference.width * reference.height).fill(
+      255,
+    );
+    const maskedReference = { ...reference, validMask };
+    const maskedMoving = { ...reference, validMask };
+    mocks.detectChangeMask.mockReturnValue({
+      width: reference.width,
+      height: reference.height,
+      data: new Uint8Array(reference.width * reference.height),
+      diagnostics: { reliable: true, maskFraction: 0.2 },
+    });
+    mocks.createUnchangedRegistrationFrames.mockReturnValue({
+      reference: maskedReference,
+      moving: maskedMoving,
+      retainedFraction: 0.8,
+    });
+
+    const result = await autoAlignPlacedResult(7, 42, bounds, reference, {
+      localDeformationEnabled: true,
+    });
+
+    expect(mocks.estimateLocalDeformation).toHaveBeenCalledWith(
+      maskedReference,
+      maskedMoving,
+    );
+    expect(result?.diagnostics.localDeformationMaskFraction).toBe(0.2);
+    expect(result?.diagnostics.localDeformationRetainedFraction).toBe(0.8);
+  });
+
+  it("retries a conservative half-strength warp when the full field overshoots", async () => {
+    const bounds = {
+      left: 10,
+      top: 20,
+      right: 1410,
+      bottom: 2120,
+      width: 1400,
+      height: 2100,
+    };
+    mocks.localDeformationStructuralScore
+      .mockReturnValueOnce(0.899)
+      .mockReturnValueOnce(0.905);
+
+    const result = await autoAlignPlacedResult(7, 42, bounds, reference, {
+      localDeformationEnabled: true,
+    });
+
+    expect(mocks.applySmartObjectLocalWarp).toHaveBeenCalledTimes(2);
+    expect(mocks.resetSmartObjectTransform).toHaveBeenCalledTimes(1);
+    expect(result?.diagnostics.localDeformationApplied).toBe(true);
+    expect(result?.diagnostics.localDeformationAppliedScale).toBe(0.5);
+  });
+
   it("resets the smart object and restores global alignment when actual warp is worse", async () => {
     const bounds = {
       left: 10,
@@ -321,11 +406,11 @@ describe("automatic result alignment", () => {
     });
 
     expect(mocks.resetSmartObjectTransform).toHaveBeenCalledWith(42, 7);
-    expect(mocks.fitLayerToRegion).toHaveBeenCalledTimes(2);
-    expect(mocks.transformLayerByRegistration).toHaveBeenCalledTimes(2);
+    expect(mocks.fitLayerToRegion).toHaveBeenCalledTimes(4);
+    expect(mocks.transformLayerByRegistration).toHaveBeenCalledTimes(4);
     expect(result?.diagnostics.localDeformationApplied).toBe(false);
     expect(result?.diagnostics.localDeformationReason).toContain(
-      "did not improve",
+      "no tested local warp amplitude improved",
     );
   });
 });

@@ -142,6 +142,15 @@ export interface RegistrationDiagnostics {
   localDeformationMaxDisplacement?: number;
   localDeformationMaxDocumentDisplacement?: number;
   localDeformationRoughness?: number;
+  localDeformationMaskFraction?: number;
+  localDeformationMaskReliable?: boolean;
+  localDeformationMaskReason?: string;
+  localDeformationRetainedFraction?: number;
+  localDeformationRemovedTranslationX?: number;
+  localDeformationRemovedTranslationY?: number;
+  localDeformationRemovedScaleX?: number;
+  localDeformationRemovedScaleY?: number;
+  localDeformationAppliedScale?: number;
   localDeformationReason?: string;
   changeAwareRefinementApplied?: boolean;
   changeAwareMaskFraction?: number;

@@ -9,6 +9,7 @@ export interface LocalDeformationPoint {
   score: number;
   zeroScore: number;
   texture: number;
+  validFraction: number;
   accepted: boolean;
 }
 
@@ -24,6 +25,10 @@ export interface LocalDeformationResult {
   scoreGain: number;
   maxDisplacement: number;
   roughness: number;
+  removedTranslationX: number;
+  removedTranslationY: number;
+  removedScaleX: number;
+  removedScaleY: number;
   reason?: string;
 }
 
@@ -41,6 +46,7 @@ const MIN_LOCAL_SCORE = 0.82;
 const MIN_LOCAL_GAIN = 0.0005;
 const MIN_TEXTURE = 0.018;
 const MIN_GLOBAL_GAIN = 0.00075;
+const MIN_VALID_PATCH_FRACTION = 0.5;
 
 function toStructuralImage(frame: RegistrationFrame): StructuralImage {
   const gray = normalizedLuminance(frame);
@@ -104,11 +110,12 @@ function patchScore(
   dx: number,
   dy: number,
   stride: number,
-): { score: number; texture: number; samples: number } {
+): { score: number; texture: number; samples: number; validFraction: number } {
   let weightedError = 0;
   let weightSum = 0;
   let textureSum = 0;
   let samples = 0;
+  let possibleSamples = 0;
   for (let y = centerY - radius; y <= centerY + radius; y += stride) {
     for (let x = centerX - radius; x <= centerX + radius; x += stride) {
       const ix = Math.round(x);
@@ -121,6 +128,7 @@ function patchScore(
       ) {
         continue;
       }
+      possibleSamples++;
       const index = iy * reference.width + ix;
       if (reference.validMask && !reference.validMask[index]) continue;
       const movingValue = bilinear(moving, x - dx, y - dy);
@@ -140,12 +148,18 @@ function patchScore(
     }
   }
   if (samples < 64 || weightSum <= 0) {
-    return { score: -Infinity, texture: 0, samples };
+    return {
+      score: -Infinity,
+      texture: 0,
+      samples,
+      validFraction: samples / Math.max(1, possibleSamples),
+    };
   }
   return {
     score: 1 - Math.sqrt(weightedError / weightSum),
     texture: textureSum / samples,
     samples,
+    validFraction: samples / Math.max(1, possibleSamples),
   };
 }
 
@@ -199,11 +213,13 @@ function searchLocalTranslation(
     ...best,
     zeroScore: zero.score,
     texture: zero.texture,
+    validFraction: zero.validFraction,
     accepted:
       Number.isFinite(best.score) &&
       best.score >= MIN_LOCAL_SCORE &&
       gain >= MIN_LOCAL_GAIN &&
-      zero.texture >= MIN_TEXTURE,
+      zero.texture >= MIN_TEXTURE &&
+      zero.validFraction >= MIN_VALID_PATCH_FRACTION,
   };
 }
 
@@ -214,6 +230,77 @@ function median(values: number[]): number {
   return sorted.length % 2
     ? sorted[middle]
     : (sorted[middle - 1] + sorted[middle]) / 2;
+}
+
+interface RemovedGlobalComponent {
+  translationX: number;
+  translationY: number;
+  scaleX: number;
+  scaleY: number;
+}
+
+function weightedLine(
+  points: LocalDeformationPoint[],
+  coordinate: (point: LocalDeformationPoint) => number,
+  value: (point: LocalDeformationPoint) => number,
+): { intercept: number; slope: number } {
+  let weightSum = 0;
+  let xSum = 0;
+  let ySum = 0;
+  let xxSum = 0;
+  let xySum = 0;
+  for (const point of points) {
+    const x = coordinate(point);
+    const y = value(point);
+    const weight = Math.max(
+      0.01,
+      (point.score - point.zeroScore) * Math.max(point.texture, 0.01),
+    );
+    weightSum += weight;
+    xSum += weight * x;
+    ySum += weight * y;
+    xxSum += weight * x * x;
+    xySum += weight * x * y;
+  }
+  if (weightSum <= 0) return { intercept: 0, slope: 0 };
+  const denominator = weightSum * xxSum - xSum * xSum;
+  const slope =
+    Math.abs(denominator) > 1e-9
+      ? (weightSum * xySum - xSum * ySum) / denominator
+      : 0;
+  return { intercept: (ySum - slope * xSum) / weightSum, slope };
+}
+
+/** Global registration already owns translation and independent X/Y scale.
+ * Remove those components before constructing a Smart Object mesh so local
+ * Warp only receives the non-linear residual it can uniquely explain. */
+function removeGlobalComponent(
+  points: LocalDeformationPoint[],
+): RemovedGlobalComponent {
+  const accepted = points.filter((point) => point.accepted);
+  if (accepted.length < 4) {
+    return { translationX: 0, translationY: 0, scaleX: 0, scaleY: 0 };
+  }
+  const horizontal = weightedLine(
+    accepted,
+    (point) => point.u - 0.5,
+    (point) => point.dx,
+  );
+  const vertical = weightedLine(
+    accepted,
+    (point) => point.v - 0.5,
+    (point) => point.dy,
+  );
+  for (const point of points) {
+    point.dx -= horizontal.intercept + horizontal.slope * (point.u - 0.5);
+    point.dy -= vertical.intercept + vertical.slope * (point.v - 0.5);
+  }
+  return {
+    translationX: horizontal.intercept,
+    translationY: vertical.intercept,
+    scaleX: horizontal.slope,
+    scaleY: vertical.slope,
+  };
 }
 
 function smoothAndFill(
@@ -351,6 +438,25 @@ export function localDeformationStructuralScore(
   return globalScore(toStructuralImage(reference), toStructuralImage(moving));
 }
 
+export function scaleLocalDeformation(
+  deformation: LocalDeformationResult,
+  scale: number,
+): LocalDeformationResult {
+  const points = deformation.points.map((point) => ({
+    ...point,
+    dx: point.dx * scale,
+    dy: point.dy * scale,
+  }));
+  return {
+    ...deformation,
+    points,
+    maxDisplacement: Math.max(
+      0,
+      ...points.map((point) => Math.hypot(point.dx, point.dy)),
+    ),
+  };
+}
+
 export function estimateLocalDeformation(
   reference: RegistrationFrame,
   moving: RegistrationFrame,
@@ -415,6 +521,8 @@ export function estimateLocalDeformation(
       point.accepted = false;
     }
   }
+
+  const removedGlobal = removeGlobalComponent(points);
 
   const acceptedPoints = points.filter((point) => point.accepted).length;
   const acceptedRows = new Set<number>();
@@ -481,6 +589,10 @@ export function estimateLocalDeformation(
     scoreGain,
     maxDisplacement,
     roughness,
+    removedTranslationX: removedGlobal.translationX,
+    removedTranslationY: removedGlobal.translationY,
+    removedScaleX: removedGlobal.scaleX,
+    removedScaleY: removedGlobal.scaleY,
     reason,
   };
 }

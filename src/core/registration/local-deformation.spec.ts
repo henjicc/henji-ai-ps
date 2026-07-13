@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { estimateLocalDeformation } from "./local-deformation";
+import {
+  estimateLocalDeformation,
+  scaleLocalDeformation,
+} from "./local-deformation";
 import type { RegistrationFrame } from "./types";
 
 function pattern(width: number, height: number): RegistrationFrame {
@@ -65,6 +68,23 @@ function locallyWarped(reference: RegistrationFrame): RegistrationFrame {
   return { ...reference, data };
 }
 
+function globallyShifted(
+  reference: RegistrationFrame,
+  dx: number,
+  dy: number,
+): RegistrationFrame {
+  const data = new Uint8Array(reference.data.length);
+  for (let y = 0; y < reference.height; y++) {
+    for (let x = 0; x < reference.width; x++) {
+      const offset = (y * reference.width + x) * reference.components;
+      for (let channel = 0; channel < reference.components; channel++) {
+        data[offset + channel] = sample(reference, x + dx, y + dy, channel);
+      }
+    }
+  }
+  return { ...reference, data };
+}
+
 describe("local deformation alignment", () => {
   it("finds a smooth residual field while suppressing a changed region", () => {
     const reference = pattern(240, 180);
@@ -86,5 +106,31 @@ describe("local deformation alignment", () => {
 
     expect(result.success).toBe(false);
     expect(result.reason).toMatch(/insufficient|negligible|improvement/);
+  });
+
+  it("removes residual global translation before building the local mesh", () => {
+    const reference = pattern(240, 180);
+    const result = estimateLocalDeformation(
+      reference,
+      globallyShifted(reference, 2, -1),
+    );
+
+    expect(result.removedTranslationX).toBeGreaterThan(1.2);
+    expect(result.removedTranslationY).toBeLessThan(-0.5);
+    expect(result.maxDisplacement).toBeLessThan(0.8);
+    expect(result.success).toBe(false);
+  });
+
+  it("scales a candidate field without mutating its diagnostics", () => {
+    const reference = pattern(240, 180);
+    const result = estimateLocalDeformation(
+      reference,
+      locallyWarped(reference),
+    );
+    const half = scaleLocalDeformation(result, 0.5);
+
+    expect(half.maxDisplacement).toBeCloseTo(result.maxDisplacement * 0.5);
+    expect(half.points[0].dx).toBeCloseTo(result.points[0].dx * 0.5);
+    expect(result.points[0].dx).not.toBe(half.points[0].dx);
   });
 });

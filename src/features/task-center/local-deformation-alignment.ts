@@ -1,6 +1,9 @@
 import {
+  createUnchangedRegistrationFrames,
+  detectChangeMask,
   estimateLocalDeformation,
   localDeformationStructuralScore,
+  scaleLocalDeformation,
   type RegistrationFrame,
   type RegistrationResult,
 } from "../../core/registration";
@@ -17,6 +20,33 @@ import type { SelectionBounds } from "../../photoshop/queries/selection";
 
 const MAX_DOCUMENT_DISPLACEMENT = 14;
 const MIN_ACTUAL_SCORE_GAIN = 0.0005;
+const MIN_UNCHANGED_FRACTION = 0.3;
+const WARP_TRIAL_SCALES = [1, 0.5, -0.5] as const;
+
+interface WarpTrial {
+  scale: number;
+  scoreAfter?: number;
+  scoreGain?: number;
+  captureStable?: boolean;
+  reason?: string;
+}
+
+function combineEvaluationMask(
+  frame: RegistrationFrame,
+  reference: RegistrationFrame,
+): RegistrationFrame {
+  if (!reference.validMask) return frame;
+  const validMask = new Uint8Array(reference.validMask.length);
+  for (let index = 0; index < validMask.length; index++) {
+    if (
+      reference.validMask[index] &&
+      (!frame.validMask || frame.validMask[index])
+    ) {
+      validMask[index] = 255;
+    }
+  }
+  return { ...frame, validMask };
+}
 
 export async function applyVerifiedLocalDeformation(
   documentId: number,
@@ -58,7 +88,38 @@ export async function applyVerifiedLocalDeformation(
     return;
   }
 
-  const deformation = estimateLocalDeformation(reference, verification.frame);
+  let evaluationReference = reference;
+  let evaluationMoving = verification.frame;
+  let retainedFraction: number | undefined;
+  const localMask = detectChangeMask(reference, verification.frame, {
+    a: 1,
+    b: 0,
+    tx: 0,
+    ty: 0,
+  });
+  const localMaskFraction = localMask.diagnostics.maskFraction;
+  result.diagnostics.localDeformationMaskReliable =
+    localMask.diagnostics.reliable;
+  result.diagnostics.localDeformationMaskReason =
+    localMask.diagnostics.fallbackReason;
+  if (localMask.diagnostics.reliable) {
+    const unchanged = createUnchangedRegistrationFrames(
+      reference,
+      verification.frame,
+      { a: 1, b: 0, tx: 0, ty: 0 },
+      localMask,
+    );
+    retainedFraction = unchanged.retainedFraction;
+    if (unchanged.retainedFraction >= MIN_UNCHANGED_FRACTION) {
+      evaluationReference = unchanged.reference;
+      evaluationMoving = unchanged.moving;
+    }
+  }
+
+  const deformation = estimateLocalDeformation(
+    evaluationReference,
+    evaluationMoving,
+  );
   const maxDocumentDisplacement = Math.max(
     (deformation.maxDisplacement * bounds.width) / reference.width,
     (deformation.maxDisplacement * bounds.height) / reference.height,
@@ -74,6 +135,14 @@ export async function applyVerifiedLocalDeformation(
   result.diagnostics.localDeformationMaxDocumentDisplacement =
     maxDocumentDisplacement;
   result.diagnostics.localDeformationRoughness = deformation.roughness;
+  result.diagnostics.localDeformationMaskFraction = localMaskFraction;
+  result.diagnostics.localDeformationRetainedFraction = retainedFraction;
+  result.diagnostics.localDeformationRemovedTranslationX =
+    deformation.removedTranslationX;
+  result.diagnostics.localDeformationRemovedTranslationY =
+    deformation.removedTranslationY;
+  result.diagnostics.localDeformationRemovedScaleX = deformation.removedScaleX;
+  result.diagnostics.localDeformationRemovedScaleY = deformation.removedScaleY;
 
   if (!deformation.success) {
     result.diagnostics.localDeformationApplied = false;
@@ -89,46 +158,61 @@ export async function applyVerifiedLocalDeformation(
     return;
   }
 
+  const trials: WarpTrial[] = [];
   try {
-    await applySmartObjectLocalWarp(
-      layerId,
-      deformation,
-      reference,
-      documentId,
-    );
-    const finalCapture = await captureStablePlacedLayerFrame(
-      documentId,
-      layerId,
-      bounds,
-      reference.width,
-      reference.height,
-    );
-    if (!finalCapture || !finalCapture.stable) {
-      await restoreGlobalRegistrationPlacement(
+    for (let index = 0; index < WARP_TRIAL_SCALES.length; index++) {
+      const scale = WARP_TRIAL_SCALES[index];
+      if (index > 0) {
+        await restoreGlobalRegistrationPlacement(
+          documentId,
+          layerId,
+          bounds,
+          reference,
+          result,
+        );
+      }
+      await applySmartObjectLocalWarp(
+        layerId,
+        scaleLocalDeformation(deformation, scale),
+        reference,
+        documentId,
+      );
+      const finalCapture = await captureStablePlacedLayerFrame(
         documentId,
         layerId,
         bounds,
-        reference,
-        result,
+        reference.width,
+        reference.height,
       );
-      result.diagnostics.localDeformationApplied = false;
-      result.diagnostics.localDeformationReason = finalCapture
-        ? "post-warp capture was unstable"
-        : "post-warp capture was unavailable";
-      logLocalDeformation(result, {
-        points: deformation.points,
-        rolledBack: true,
-        finalCaptureStable: finalCapture?.stable ?? false,
+      if (!finalCapture || !finalCapture.stable) {
+        trials.push({
+          scale,
+          captureStable: finalCapture?.stable ?? false,
+          reason: finalCapture
+            ? "post-warp capture was unstable"
+            : "post-warp capture was unavailable",
+        });
+        break;
+      }
+      const finalScore = localDeformationStructuralScore(
+        evaluationReference,
+        combineEvaluationMask(finalCapture.frame, evaluationReference),
+      );
+      const actualScoreGain = finalScore - deformation.scoreBefore;
+      trials.push({
+        scale,
+        scoreAfter: finalScore,
+        scoreGain: actualScoreGain,
+        captureStable: true,
       });
-      return;
+      if (actualScoreGain >= MIN_ACTUAL_SCORE_GAIN) {
+        result.diagnostics.localDeformationApplied = true;
+        result.diagnostics.localDeformationAppliedScale = scale;
+        result.diagnostics.localDeformationActualScoreGain = actualScoreGain;
+        break;
+      }
     }
-    const finalScore = localDeformationStructuralScore(
-      reference,
-      finalCapture.frame,
-    );
-    const actualScoreGain = finalScore - deformation.scoreBefore;
-    result.diagnostics.localDeformationActualScoreGain = actualScoreGain;
-    if (actualScoreGain < MIN_ACTUAL_SCORE_GAIN) {
+    if (!result.diagnostics.localDeformationApplied) {
       await restoreGlobalRegistrationPlacement(
         documentId,
         layerId,
@@ -137,15 +221,23 @@ export async function applyVerifiedLocalDeformation(
         result,
       );
       result.diagnostics.localDeformationApplied = false;
-      result.diagnostics.localDeformationReason =
-        "applied local warp did not improve the actual render";
-    } else {
-      result.diagnostics.localDeformationApplied = true;
+      const measuredGains = trials
+        .map((trial) => trial.scoreGain)
+        .filter((gain): gain is number => Number.isFinite(gain));
+      if (measuredGains.length) {
+        result.diagnostics.localDeformationActualScoreGain = Math.max(
+          ...measuredGains,
+        );
+      }
+      result.diagnostics.localDeformationReason = trials.some(
+        (trial) => trial.captureStable === false,
+      )
+        ? "post-warp capture was unavailable or unstable"
+        : "no tested local warp amplitude improved the actual render";
     }
     logLocalDeformation(result, {
       points: deformation.points,
-      actualScoreAfter: finalScore,
-      actualScoreGain,
+      trials,
       rolledBack: !result.diagnostics.localDeformationApplied,
     });
   } catch (error) {
@@ -162,6 +254,7 @@ export async function applyVerifiedLocalDeformation(
       error instanceof Error ? error.message : String(error);
     logLocalDeformation(result, {
       points: deformation.points,
+      trials,
       rolledBack: true,
     });
   }
@@ -203,6 +296,17 @@ function logLocalDeformation(
       maxDocumentDisplacement:
         result.diagnostics.localDeformationMaxDocumentDisplacement,
       roughness: result.diagnostics.localDeformationRoughness,
+      maskFraction: result.diagnostics.localDeformationMaskFraction,
+      maskReliable: result.diagnostics.localDeformationMaskReliable,
+      maskReason: result.diagnostics.localDeformationMaskReason,
+      retainedFraction: result.diagnostics.localDeformationRetainedFraction,
+      removedGlobal: {
+        translationX: result.diagnostics.localDeformationRemovedTranslationX,
+        translationY: result.diagnostics.localDeformationRemovedTranslationY,
+        scaleX: result.diagnostics.localDeformationRemovedScaleX,
+        scaleY: result.diagnostics.localDeformationRemovedScaleY,
+      },
+      appliedScale: result.diagnostics.localDeformationAppliedScale,
       reason: result.diagnostics.localDeformationReason,
       ...details,
     }),
