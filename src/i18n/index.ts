@@ -95,6 +95,9 @@ export const translations: Record<LangCode, Record<string, string>> = {
     checkbox_local_deformation_alignment: "启用局部非刚性对齐（实验）",
     info_local_deformation_alignment:
       "全局对齐后，从未改变的结构区域估计平滑局部形变，并以可重置的智能对象 Warp 应用。仅在整图复检确有改善时保留，速度很慢。",
+    checkbox_selective_composite: "智能保留未修改区域（实验）",
+    info_selective_composite:
+      "先排除疑似修改区域重新对齐，再用可编辑图层蒙版只显示生成图中可靠的变化。分析不可靠时自动退回普通选区蒙版，速度较慢。",
     checkbox_photometric_correction: "自动匹配亮度与颜色（实验）",
     info_photometric_correction:
       "只用未改变区域估计，并以可编辑的剪贴曲线层应用。任务中心每次放置都读取当前开关。",
@@ -352,6 +355,10 @@ export const translations: Record<LangCode, Record<string, string>> = {
       "Enable local non-rigid alignment (experimental)",
     info_local_deformation_alignment:
       "After global alignment, estimates a smooth local deformation from unchanged structure and applies it as a resettable Smart Object Warp. Keeps it only when full-frame verification improves. Very slow.",
+    checkbox_selective_composite:
+      "Preserve unchanged regions intelligently (experimental)",
+    info_selective_composite:
+      "Re-aligns after excluding likely edits, then uses an editable layer mask to reveal only reliable generated changes. Falls back to the ordinary selection mask when uncertain. Slower.",
     checkbox_photometric_correction:
       "Match brightness and color automatically (experimental)",
     info_photometric_correction:

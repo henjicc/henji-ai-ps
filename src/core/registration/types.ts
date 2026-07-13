@@ -143,6 +143,13 @@ export interface RegistrationDiagnostics {
   localDeformationMaxDocumentDisplacement?: number;
   localDeformationRoughness?: number;
   localDeformationReason?: string;
+  changeAwareRefinementApplied?: boolean;
+  changeAwareMaskFraction?: number;
+  changeAwareRetainedFraction?: number;
+  changeAwareScoreBefore?: number;
+  changeAwareScoreAfter?: number;
+  changeAwareScoreGain?: number;
+  changeAwareRefinementReason?: string;
   reason?: string;
 }
 

@@ -62,6 +62,12 @@ export interface ChangeMaskResult {
   diagnostics: ChangeMaskDiagnostics;
 }
 
+export interface UnchangedRegistrationFrames {
+  reference: RegistrationFrame;
+  moving: RegistrationFrame;
+  retainedFraction: number;
+}
+
 export const DEFAULT_CHANGE_MASK_OPTIONS: ChangeMaskOptions = {
   sensitivity: 55,
   expandRadius: 2,
@@ -73,6 +79,68 @@ export const DEFAULT_CHANGE_MASK_OPTIONS: ChangeMaskOptions = {
   minChangedFraction: 0.0002,
   maxChangedFraction: 0.65,
 };
+
+/** Convert a reference-space change mask into validity masks for both image
+ * frames. The registration transform maps moving coordinates into reference
+ * coordinates, so the same edited content is excluded on both sides. */
+export function createUnchangedRegistrationFrames(
+  reference: RegistrationFrame,
+  moving: RegistrationFrame,
+  transform: SimilarityTransform,
+  changeMask: ChangeMaskResult,
+  revealThreshold = 32,
+): UnchangedRegistrationFrames {
+  if (
+    reference.width !== moving.width ||
+    reference.height !== moving.height ||
+    changeMask.width !== reference.width ||
+    changeMask.height !== reference.height
+  ) {
+    throw new Error(
+      "change mask and registration frames must have the same dimensions",
+    );
+  }
+  const referenceMask = new Uint8Array(reference.width * reference.height);
+  let retained = 0;
+  for (let index = 0; index < referenceMask.length; index++) {
+    const originallyValid =
+      !reference.validMask || reference.validMask[index] !== 0;
+    if (originallyValid && changeMask.data[index] <= revealThreshold) {
+      referenceMask[index] = 255;
+      retained++;
+    }
+  }
+  const movingMask = new Uint8Array(moving.width * moving.height);
+  const c = transform.c ?? -transform.b;
+  const d = transform.d ?? transform.a;
+  for (let y = 0; y < moving.height; y++) {
+    for (let x = 0; x < moving.width; x++) {
+      const index = y * moving.width + x;
+      if (moving.validMask && !moving.validMask[index]) continue;
+      const referenceX = Math.round(transform.a * x + c * y + transform.tx);
+      const referenceY = Math.round(transform.b * x + d * y + transform.ty);
+      if (
+        referenceX < 0 ||
+        referenceY < 0 ||
+        referenceX >= reference.width ||
+        referenceY >= reference.height
+      ) {
+        continue;
+      }
+      if (
+        changeMask.data[referenceY * reference.width + referenceX] <=
+        revealThreshold
+      ) {
+        movingMask[index] = 255;
+      }
+    }
+  }
+  return {
+    reference: { ...reference, validMask: referenceMask },
+    moving: { ...moving, validMask: movingMask },
+    retainedFraction: retained / Math.max(1, referenceMask.length),
+  };
+}
 
 function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));

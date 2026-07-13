@@ -12,11 +12,12 @@ import {
 import { captureStablePlacedLayerFrame } from "../../photoshop/queries/registration";
 import type { SelectionBounds } from "../../photoshop/queries/selection";
 import { applyVerifiedLocalDeformation } from "./local-deformation-alignment";
+import { refineRegistrationUsingUnchangedRegions } from "./selective-composite";
 
-export interface AutoAlignPlacedResultOptions
-  extends Partial<RegistrationOptions> {
+export interface AutoAlignPlacedResultOptions extends Partial<RegistrationOptions> {
   verifyAfterApply?: boolean;
   localDeformationEnabled?: boolean;
+  selectiveCompositeEnabled?: boolean;
 }
 
 const POST_VERIFICATION_MIN_TRANSLATION = 0.05;
@@ -33,6 +34,7 @@ export async function autoAlignPlacedResult(
   const {
     verifyAfterApply = false,
     localDeformationEnabled = false,
+    selectiveCompositeEnabled = false,
     ...registrationOptions
   } = options;
   let capture: Awaited<ReturnType<typeof captureStablePlacedLayerFrame>> = null;
@@ -57,6 +59,33 @@ export async function autoAlignPlacedResult(
   result.diagnostics.captureAttempts = capture.attempts;
   result.diagnostics.captureStable = capture.stable;
   result.diagnostics.captureDifference = capture.sampledDifference;
+  if (selectiveCompositeEnabled && result.success) {
+    const refinement = refineRegistrationUsingUnchangedRegions(
+      reference,
+      capture.frame,
+      result,
+      registrationOptions,
+    );
+    const captureDiagnostics = {
+      captureAttempts: capture.attempts,
+      captureStable: capture.stable,
+      captureDifference: capture.sampledDifference,
+    };
+    result = refinement.result;
+    Object.assign(result.diagnostics, captureDiagnostics, {
+      changeAwareRefinementApplied: refinement.diagnostics.applied,
+      changeAwareMaskFraction: refinement.diagnostics.preliminaryMaskFraction,
+      changeAwareRetainedFraction: refinement.diagnostics.retainedFraction,
+      changeAwareScoreBefore: refinement.diagnostics.scoreBefore,
+      changeAwareScoreAfter: refinement.diagnostics.scoreAfter,
+      changeAwareScoreGain: refinement.diagnostics.scoreGain,
+      changeAwareRefinementReason: refinement.diagnostics.reason,
+    });
+    console.log(
+      "[Registration] Change-aware refinement",
+      JSON.stringify(refinement.diagnostics),
+    );
+  }
   console.log("[Registration] Capture baseline", {
     mode: "fitted-selection",
     bounds,
@@ -109,8 +138,7 @@ async function verifyAndRefineAppliedTranslation(
   }
   if (result.diagnostics.captureStable === false) {
     result.diagnostics.postVerificationApplied = false;
-    result.diagnostics.postVerificationReason =
-      "baseline capture was unstable";
+    result.diagnostics.postVerificationReason = "baseline capture was unstable";
     logPostVerification(result);
     return;
   }
@@ -123,7 +151,8 @@ async function verifyAndRefineAppliedTranslation(
   );
   if (!verification) {
     result.diagnostics.postVerificationApplied = false;
-    result.diagnostics.postVerificationReason = "post-apply capture unavailable";
+    result.diagnostics.postVerificationReason =
+      "post-apply capture unavailable";
     logPostVerification(result);
     return;
   }
@@ -143,10 +172,7 @@ async function verifyAndRefineAppliedTranslation(
   const translationY = residual.transform.ty;
   const residualDocumentX = (translationX * bounds.width) / reference.width;
   const residualDocumentY = (translationY * bounds.height) / reference.height;
-  const documentMagnitude = Math.hypot(
-    residualDocumentX,
-    residualDocumentY,
-  );
+  const documentMagnitude = Math.hypot(residualDocumentX, residualDocumentY);
   const scoreGain = residual.scoreAfter - residual.scoreBefore;
   result.diagnostics.postVerificationTranslationX = translationX;
   result.diagnostics.postVerificationTranslationY = translationY;
@@ -213,7 +239,10 @@ async function verifyAndRefineAppliedTranslation(
     return;
   }
 
-  const finalResidual = refineResidualTranslation(reference, finalCapture.frame);
+  const finalResidual = refineResidualTranslation(
+    reference,
+    finalCapture.frame,
+  );
   result.diagnostics.postVerificationFinalTranslationX =
     finalResidual.transform.tx;
   result.diagnostics.postVerificationFinalTranslationY =

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   DEFAULT_CHANGE_MASK_OPTIONS,
+  createUnchangedRegistrationFrames,
   detectChangeMask,
   resolveChangeMaskGroupRadius,
 } from "./change-mask";
@@ -150,5 +151,30 @@ describe("automatic change mask", () => {
 
     expect(result.diagnostics.reliable).toBe(false);
     expect(result.diagnostics.maskFraction).toBeLessThan(0.01);
+  });
+
+  it("excludes the same edited region from reference and moving coordinates", () => {
+    const reference = makeFrame(12, 8);
+    const moving = cloneFrame(reference);
+    const data = new Uint8Array(12 * 8);
+    data[3 * 12 + 5] = 255;
+    const mask = detectChangeMask(reference, moving, {
+      a: 1,
+      b: 0,
+      tx: 0,
+      ty: 0,
+    });
+    mask.data = data;
+    const unchanged = createUnchangedRegistrationFrames(
+      reference,
+      moving,
+      { a: 1, b: 0, tx: 2, ty: 1 },
+      mask,
+    );
+
+    expect(unchanged.reference.validMask?.[3 * 12 + 5]).toBe(0);
+    // Moving (3, 2) maps to reference (5, 3).
+    expect(unchanged.moving.validMask?.[2 * 12 + 3]).toBe(0);
+    expect(unchanged.moving.validMask?.[2 * 12 + 4]).toBe(255);
   });
 });

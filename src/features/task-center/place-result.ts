@@ -26,6 +26,7 @@ import {
   getCurrentPlacementSettings,
   placementSettingsKey,
 } from "./placement-settings";
+import { applyVerifiedSelectiveComposite } from "./selective-composite";
 
 interface PlacementPatch {
   layerId?: number | null;
@@ -57,7 +58,8 @@ export async function placeResultForTask(
   if (
     stillExists &&
     url === task.currentSelectedUrl &&
-    (!currentSettingsKey || task.lastPlacementSettingsKey === currentSettingsKey)
+    (!currentSettingsKey ||
+      task.lastPlacementSettingsKey === currentSettingsKey)
   ) {
     return;
   }
@@ -129,8 +131,9 @@ export async function placeResultForTask(
                 currentSettings!.postPlacementVerificationEnabled,
               localDeformationAlignmentEnabled:
                 currentSettings!.localDeformationAlignmentEnabled,
-              forceRegistrationResult:
-                currentSettings!.forceRegistrationResult,
+              selectiveCompositeEnabled:
+                currentSettings!.selectiveCompositeEnabled,
+              forceRegistrationResult: currentSettings!.forceRegistrationResult,
               photometricCorrectionEnabled:
                 currentSettings!.photometricCorrectionEnabled,
               forcePhotometricCorrection:
@@ -149,8 +152,9 @@ export async function placeResultForTask(
                   currentSettings!.postPlacementVerificationEnabled,
                 localDeformationEnabled:
                   currentSettings!.localDeformationAlignmentEnabled,
-                photometricScope:
-                  currentSettings!.photometricCorrectionScope,
+                selectiveCompositeEnabled:
+                  currentSettings!.selectiveCompositeEnabled,
+                photometricScope: currentSettings!.photometricCorrectionScope,
                 featureMaxEdge: registrationProfile.featureMaxEdge,
                 maxKeypoints: registrationProfile.maxKeypoints,
                 ransacIterations: registrationProfile.ransacIterations,
@@ -171,13 +175,36 @@ export async function placeResultForTask(
               error,
             );
           }
-          await applyPlacementMask(
-            placedLayerId,
-            task.selectionBounds!,
-            feather,
-            task.maskMode,
-            task.documentId,
-          );
+          let selectiveCompositeApplied = false;
+          if (
+            currentSettings!.selectiveCompositeEnabled &&
+            registrationResult
+          ) {
+            try {
+              const selective = await applyVerifiedSelectiveComposite(
+                task.documentId,
+                placedLayerId,
+                task.selectionBounds!,
+                registrationReference,
+                registrationResult,
+              );
+              selectiveCompositeApplied = selective.applied;
+            } catch (error) {
+              console.warn(
+                "[Registration] Selective composite unavailable:",
+                error,
+              );
+            }
+          }
+          if (!selectiveCompositeApplied) {
+            await applyPlacementMask(
+              placedLayerId,
+              task.selectionBounds!,
+              feather,
+              task.maskMode,
+              task.documentId,
+            );
+          }
           if (currentSettings!.photometricCorrectionEnabled) {
             const photometric = registrationResult?.photometric;
             const skipReason = !registrationResult

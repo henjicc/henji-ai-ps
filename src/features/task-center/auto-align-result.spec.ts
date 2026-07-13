@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   localDeformationStructuralScore: vi.fn(),
   applySmartObjectLocalWarp: vi.fn(),
   resetSmartObjectTransform: vi.fn(),
+  refineRegistrationUsingUnchangedRegions: vi.fn(),
 }));
 
 vi.mock("../../photoshop/commands/layer", () => ({
@@ -35,6 +36,11 @@ vi.mock("../../core/registration", () => ({
   refineResidualTranslation: mocks.refineResidualTranslation,
   estimateLocalDeformation: mocks.estimateLocalDeformation,
   localDeformationStructuralScore: mocks.localDeformationStructuralScore,
+}));
+
+vi.mock("./selective-composite", () => ({
+  refineRegistrationUsingUnchangedRegions:
+    mocks.refineRegistrationUsingUnchangedRegions,
 }));
 
 import { autoAlignPlacedResult } from "./auto-align-result";
@@ -63,6 +69,19 @@ describe("automatic result alignment", () => {
       sampledDifference: 0,
     });
     mocks.registerImages.mockReturnValue({ ...registration, diagnostics: {} });
+    mocks.refineRegistrationUsingUnchangedRegions.mockImplementation(
+      (_reference, _moving, initial) => ({
+        result: initial,
+        preliminaryMask: null,
+        diagnostics: {
+          attempted: false,
+          applied: false,
+          preliminaryReliable: false,
+          preliminaryMaskFraction: 0,
+          reason: "test",
+        },
+      }),
+    );
     mocks.refineResidualTranslation.mockReturnValue({
       transform: { a: 1, b: 0, tx: 0, ty: 0 },
       scoreBefore: 0.9,
@@ -169,9 +188,7 @@ describe("automatic result alignment", () => {
       7,
     );
     expect(result?.diagnostics.postVerificationApplied).toBe(true);
-    expect(result?.diagnostics.postVerificationFinalTranslationX).toBe(
-      0.03125,
-    );
+    expect(result?.diagnostics.postVerificationFinalTranslationX).toBe(0.03125);
     expect(mocks.registerImages).toHaveBeenCalledWith(reference, reference, {});
   });
 
@@ -241,6 +258,51 @@ describe("automatic result alignment", () => {
     );
     expect(mocks.resetSmartObjectTransform).not.toHaveBeenCalled();
     expect(result?.diagnostics.localDeformationApplied).toBe(true);
+  });
+
+  it("applies a safer registration candidate estimated only from unchanged regions", async () => {
+    const bounds = {
+      left: 10,
+      top: 20,
+      right: 1410,
+      bottom: 2120,
+      width: 1400,
+      height: 2100,
+    };
+    const refined = {
+      ...registration,
+      transform: { a: 1.001, b: 0, tx: -0.25, ty: 0.125 },
+      diagnostics: {},
+    } as RegistrationResult;
+    mocks.refineRegistrationUsingUnchangedRegions.mockReturnValue({
+      result: refined,
+      preliminaryMask: {},
+      diagnostics: {
+        attempted: true,
+        applied: true,
+        preliminaryReliable: true,
+        preliminaryMaskFraction: 0.2,
+        retainedFraction: 0.8,
+        scoreBefore: 0.9,
+        scoreAfter: 0.91,
+        scoreGain: 0.01,
+      },
+    });
+
+    const result = await autoAlignPlacedResult(7, 42, bounds, reference, {
+      selectiveCompositeEnabled: true,
+    });
+
+    expect(mocks.refineRegistrationUsingUnchangedRegions).toHaveBeenCalled();
+    expect(mocks.transformLayerByRegistration).toHaveBeenCalledWith(
+      42,
+      refined.transform,
+      reference,
+      bounds,
+      7,
+    );
+    expect(result?.diagnostics.changeAwareRefinementApplied).toBe(true);
+    expect(result?.diagnostics.changeAwareScoreGain).toBeCloseTo(0.01);
   });
 
   it("resets the smart object and restores global alignment when actual warp is worse", async () => {

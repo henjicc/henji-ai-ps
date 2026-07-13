@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   autoAlignPlacedResult: vi.fn(),
   getCurrentPlacementSettings: vi.fn(),
   placementSettingsKey: vi.fn(),
+  applyVerifiedSelectiveComposite: vi.fn(),
 }));
 
 vi.mock("../../photoshop/commands/layer", () => ({
@@ -36,6 +37,10 @@ vi.mock("../../photoshop/commands/photometric", () => ({
 vi.mock("./placement-settings", () => ({
   getCurrentPlacementSettings: mocks.getCurrentPlacementSettings,
   placementSettingsKey: mocks.placementSettingsKey,
+}));
+
+vi.mock("./selective-composite", () => ({
+  applyVerifiedSelectiveComposite: mocks.applyVerifiedSelectiveComposite,
 }));
 
 vi.mock("../../store/task-store", () => ({
@@ -113,6 +118,11 @@ describe("aligned result placement", () => {
     mocks.layerExists.mockReturnValue(false);
     mocks.autoAlignPlacedResult.mockResolvedValue(registrationResult);
     mocks.applyPlacementMask.mockResolvedValue(undefined);
+    mocks.applyVerifiedSelectiveComposite.mockResolvedValue({
+      applied: false,
+      mask: null,
+      reason: "test fallback",
+    });
     mocks.applyPhotometricAdjustment.mockResolvedValue(84);
     mocks.deletePhotometricAdjustments.mockResolvedValue(undefined);
     mocks.getCurrentPlacementSettings.mockReturnValue({
@@ -120,6 +130,7 @@ describe("aligned result placement", () => {
       forceRegistrationResult: false,
       postPlacementVerificationEnabled: false,
       localDeformationAlignmentEnabled: false,
+      selectiveCompositeEnabled: false,
       photometricCorrectionEnabled: true,
       forcePhotometricCorrection: false,
       photometricCorrectionScope: "color",
@@ -136,15 +147,13 @@ describe("aligned result placement", () => {
         return 42;
       },
     );
-    mocks.replaceLayerContent.mockImplementation(
-      async (...args: unknown[]) => {
-        const finalizeBeforeCommit = args[9] as
-          | ((layerId: number) => Promise<void>)
-          | undefined;
-        await finalizeBeforeCommit?.(42);
-        return 42;
-      },
-    );
+    mocks.replaceLayerContent.mockImplementation(async (...args: unknown[]) => {
+      const finalizeBeforeCommit = args[9] as
+        | ((layerId: number) => Promise<void>)
+        | undefined;
+      await finalizeBeforeCommit?.(42);
+      return 42;
+    });
   });
 
   it("finishes alignment and masking before placement is committed", async () => {
@@ -214,9 +223,62 @@ describe("aligned result placement", () => {
     await placeResultForTask(task, "new-url", vi.fn());
 
     expect(mocks.deletePhotometricAdjustments).toHaveBeenCalledWith([84], 7);
-    expect(
-      mocks.replaceLayerContent.mock.invocationCallOrder[0],
-    ).toBeLessThan(mocks.deletePhotometricAdjustments.mock.invocationCallOrder[0]);
+    expect(mocks.replaceLayerContent.mock.invocationCallOrder[0]).toBeLessThan(
+      mocks.deletePhotometricAdjustments.mock.invocationCallOrder[0],
+    );
+  });
+
+  it("keeps the selective change mask instead of replacing it with the ordinary selection mask", async () => {
+    mocks.getCurrentPlacementSettings.mockReturnValue({
+      registrationQuality: "fast",
+      forceRegistrationResult: false,
+      postPlacementVerificationEnabled: false,
+      localDeformationAlignmentEnabled: false,
+      selectiveCompositeEnabled: true,
+      photometricCorrectionEnabled: false,
+      forcePhotometricCorrection: false,
+      photometricCorrectionScope: "auto",
+    });
+    mocks.applyVerifiedSelectiveComposite.mockResolvedValue({
+      applied: true,
+      mask: {},
+    });
+
+    await placeResultForTask(makeEditTask(), "result-url", vi.fn());
+
+    expect(mocks.applyVerifiedSelectiveComposite).toHaveBeenCalledWith(
+      7,
+      42,
+      expect.any(Object),
+      reference,
+      registrationResult,
+    );
+    expect(mocks.applyPlacementMask).not.toHaveBeenCalled();
+    expect(mocks.autoAlignPlacedResult).toHaveBeenCalledWith(
+      7,
+      42,
+      expect.any(Object),
+      reference,
+      expect.objectContaining({ selectiveCompositeEnabled: true }),
+    );
+  });
+
+  it("falls back to the ordinary selection mask when selective compositing is rejected", async () => {
+    mocks.getCurrentPlacementSettings.mockReturnValue({
+      registrationQuality: "fast",
+      forceRegistrationResult: false,
+      postPlacementVerificationEnabled: false,
+      localDeformationAlignmentEnabled: false,
+      selectiveCompositeEnabled: true,
+      photometricCorrectionEnabled: false,
+      forcePhotometricCorrection: false,
+      photometricCorrectionScope: "auto",
+    });
+
+    await placeResultForTask(makeEditTask(), "result-url", vi.fn());
+
+    expect(mocks.applyVerifiedSelectiveComposite).toHaveBeenCalled();
+    expect(mocks.applyPlacementMask).toHaveBeenCalled();
   });
 
   it("reprocesses the same result when current placement settings changed", async () => {
@@ -271,6 +333,7 @@ describe("aligned result placement", () => {
       forceRegistrationResult: false,
       postPlacementVerificationEnabled: false,
       localDeformationAlignmentEnabled: false,
+      selectiveCompositeEnabled: false,
       photometricCorrectionEnabled: true,
       forcePhotometricCorrection: true,
       photometricCorrectionScope: "color",
