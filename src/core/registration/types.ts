@@ -10,6 +10,9 @@ export const REGISTRATION_FRAME_MAX_EDGE = 1024;
 /** Feature matching stays bounded while the denser frame is used for refinement. */
 export const REGISTRATION_FEATURE_MAX_EDGE = 640;
 
+/** Temporary production policy: generated edit results are never rotated. */
+export const REGISTRATION_ROTATION_ENABLED = false;
+
 export interface RegistrationRefinementSchedule {
   translationSteps: readonly number[];
   angleStepsDegrees: readonly number[];

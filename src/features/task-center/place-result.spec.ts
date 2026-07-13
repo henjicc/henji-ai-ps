@@ -119,9 +119,12 @@ describe("aligned result placement", () => {
       registrationQuality: "fast",
       forceRegistrationResult: false,
       photometricCorrectionEnabled: true,
+      forcePhotometricCorrection: false,
       photometricCorrectionScope: "color",
     });
-    mocks.placementSettingsKey.mockReturnValue("fast:safe:photo:color");
+    mocks.placementSettingsKey.mockReturnValue(
+      "fast:safe:photo:photo-safe:color",
+    );
     mocks.placeImageToSelection.mockImplementation(
       async (...args: unknown[]) => {
         const finalizeBeforeCommit = args[8] as
@@ -191,7 +194,7 @@ describe("aligned result placement", () => {
       layerId: 42,
       selectedUrl: "result-url",
       clearPendingPlacement: true,
-      lastPlacementSettingsKey: "fast:safe:photo:color",
+      lastPlacementSettingsKey: "fast:safe:photo:photo-safe:color",
     });
   });
 
@@ -215,7 +218,7 @@ describe("aligned result placement", () => {
     const task = makeEditTask();
     task.lastPlacedLayerId = 21;
     task.currentSelectedUrl = "result-url";
-    task.lastPlacementSettingsKey = "extreme:force:no-photo:auto";
+    task.lastPlacementSettingsKey = "extreme:force:no-photo:photo-safe:auto";
 
     await placeResultForTask(task, "result-url", vi.fn());
 
@@ -227,7 +230,7 @@ describe("aligned result placement", () => {
     const task = makeEditTask();
     task.lastPlacedLayerId = 21;
     task.currentSelectedUrl = "result-url";
-    task.lastPlacementSettingsKey = "fast:safe:photo:color";
+    task.lastPlacementSettingsKey = "fast:safe:photo:photo-safe:color";
 
     await placeResultForTask(task, "result-url", vi.fn());
 
@@ -243,5 +246,32 @@ describe("aligned result placement", () => {
     await placeResultForTask(makeEditTask(), "result-url", vi.fn());
 
     expect(mocks.applyPhotometricAdjustment).not.toHaveBeenCalled();
+  });
+
+  it("can force a rejected photometric model after safe geometry", async () => {
+    const rejectedPhotometric = {
+      ...registrationResult.photometric!,
+      accepted: false,
+      rejectionReason: "validation improvement is too small",
+    };
+    mocks.autoAlignPlacedResult.mockResolvedValue({
+      ...registrationResult,
+      photometric: rejectedPhotometric,
+    });
+    mocks.getCurrentPlacementSettings.mockReturnValue({
+      registrationQuality: "fast",
+      forceRegistrationResult: false,
+      photometricCorrectionEnabled: true,
+      forcePhotometricCorrection: true,
+      photometricCorrectionScope: "color",
+    });
+
+    await placeResultForTask(makeEditTask(), "result-url", vi.fn());
+
+    expect(mocks.applyPhotometricAdjustment).toHaveBeenCalledWith(
+      42,
+      rejectedPhotometric,
+      7,
+    );
   });
 });

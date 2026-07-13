@@ -101,7 +101,7 @@ function replaceLargeCentralSubject(
 
 describe("robust image registration", () => {
   it("refits independent X/Y scales without introducing shear", () => {
-    const angle = (3 * Math.PI) / 180;
+    const angle = 0;
     const scaleX = 1.045;
     const scaleY = 0.985;
     const expected: SimilarityTransform = {
@@ -125,9 +125,10 @@ describe("robust image registration", () => {
       }
     }
     const averageScale = Math.sqrt(scaleX * scaleY);
+    const initialAngle = (3 * Math.PI) / 180;
     const initial: SimilarityTransform = {
-      a: Math.cos(angle) * averageScale,
-      b: Math.sin(angle) * averageScale,
+      a: Math.cos(initialAngle) * averageScale,
+      b: Math.sin(initialAngle) * averageScale,
       tx: 7,
       ty: -5,
     };
@@ -137,6 +138,8 @@ describe("robust image registration", () => {
     expect(Math.hypot(result!.c!, result!.d!)).toBeCloseTo(scaleY, 3);
     expect(result!.tx).toBeCloseTo(expected.tx, 1);
     expect(result!.ty).toBeCloseTo(expected.ty, 1);
+    expect(result!.b).toBe(0);
+    expect(result!.c).toBe(0);
   });
 
   it("rejects anisotropic fitting when anchors do not span both axes", () => {
@@ -151,8 +154,8 @@ describe("robust image registration", () => {
     ).toBeNull();
   });
 
-  it("fits a similarity transform while rejecting many outliers", () => {
-    const angle = (5 * Math.PI) / 180;
+  it("fits scale and translation while rejecting many outliers", () => {
+    const angle = 0;
     const expected: SimilarityTransform = {
       a: 1.08 * Math.cos(angle),
       b: 1.08 * Math.sin(angle),
@@ -189,10 +192,37 @@ describe("robust image registration", () => {
     expect(result!.coverage).toBeGreaterThan(0.45);
   });
 
+  it("locks rotation to zero even when feature matches suggest rotation", () => {
+    const angle = (5 * Math.PI) / 180;
+    const rotated: SimilarityTransform = {
+      a: Math.cos(angle),
+      b: Math.sin(angle),
+      tx: 8,
+      ty: -6,
+    };
+    const matches: PointMatch[] = [];
+    for (let y = 20; y <= 140; y += 20) {
+      for (let x = 20; x <= 200; x += 30) {
+        const point = apply(rotated, x, y);
+        matches.push({
+          movingX: x,
+          movingY: y,
+          referenceX: point.x,
+          referenceY: point.y,
+        });
+      }
+    }
+
+    const result = estimateSimilarityRansac(matches, 220, 160);
+
+    expect(result).not.toBeNull();
+    expect(result!.transform.b).toBe(0);
+  });
+
   it("aligns structure despite a large locally modified region", () => {
     const width = 480;
     const height = 320;
-    const angle = (-3.5 * Math.PI) / 180;
+    const angle = 0;
     const expected: SimilarityTransform = {
       a: 0.94 * Math.cos(angle),
       b: 0.94 * Math.sin(angle),
@@ -210,7 +240,7 @@ describe("robust image registration", () => {
     expect(result.diagnostics.inliers).toBeGreaterThanOrEqual(10);
     expect(result.diagnostics.coverage).toBeGreaterThan(0.06);
     expect(result.diagnostics.scale).toBeCloseTo(0.94, 1);
-    expect(result.diagnostics.rotationDegrees).toBeCloseTo(-3.5, 0);
+    expect(result.diagnostics.rotationDegrees).toBe(0);
     expect(result.diagnostics.translationX).toBeCloseTo(18, -1);
     expect(result.diagnostics.translationY).toBeCloseTo(12, -1);
   });
@@ -250,7 +280,7 @@ describe("robust image registration", () => {
   it("uses non-uniform scaling only when distributed image evidence supports it", () => {
     const width = 480;
     const height = 320;
-    const angle = (1.8 * Math.PI) / 180;
+    const angle = 0;
     const expected: SimilarityTransform = {
       a: 1.035 * Math.cos(angle),
       b: 1.035 * Math.sin(angle),
@@ -276,7 +306,7 @@ describe("robust image registration", () => {
   it("lets subpixel refinement recover a small X/Y scale difference", () => {
     const width = 480;
     const height = 320;
-    const angle = (0.7 * Math.PI) / 180;
+    const angle = 0;
     const expected: SimilarityTransform = {
       a: 1.006 * Math.cos(angle),
       b: 1.006 * Math.sin(angle),
@@ -340,7 +370,7 @@ describe("robust image registration", () => {
   it("matches features at 640 while refining a larger captured frame", () => {
     const width = 720;
     const height = 480;
-    const angle = (0.8 * Math.PI) / 180;
+    const angle = 0;
     const expected: SimilarityTransform = {
       a: 1.004 * Math.cos(angle),
       b: 1.004 * Math.sin(angle),
@@ -369,7 +399,7 @@ describe("robust image registration", () => {
   it("uses distributed local anchors when a large central subject changed", () => {
     const width = 480;
     const height = 320;
-    const angle = (2.4 * Math.PI) / 180;
+    const angle = 0;
     const expected: SimilarityTransform = {
       a: 1.035 * Math.cos(angle),
       b: 1.035 * Math.sin(angle),
@@ -389,7 +419,7 @@ describe("robust image registration", () => {
     expect(result.diagnostics.anchorCells).toBeGreaterThanOrEqual(3);
     expect(result.diagnostics.anchorSpread).toBeGreaterThanOrEqual(0.18);
     expect(result.diagnostics.scale).toBeCloseTo(1.035, 1);
-    expect(result.diagnostics.rotationDegrees).toBeCloseTo(2.4, 0);
+    expect(result.diagnostics.rotationDegrees).toBe(0);
   });
 
   it("refuses unrelated images instead of inventing a transform", () => {

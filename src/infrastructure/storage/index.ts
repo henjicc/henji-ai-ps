@@ -204,6 +204,14 @@ export function setPhotometricCorrectionEnabled(enabled: boolean): void {
   local().setItem("photometric_correction_enabled", String(enabled));
 }
 
+export function getForcePhotometricCorrection(): boolean {
+  return local().getItem("force_photometric_correction") === "true";
+}
+
+export function setForcePhotometricCorrection(enabled: boolean): void {
+  local().setItem("force_photometric_correction", String(enabled));
+}
+
 export function getPhotometricCorrectionScope(): StoredPhotometricCorrectionScope {
   const saved = local().getItem("photometric_correction_scope");
   return saved === "luminance" || saved === "color" ? saved : "auto";

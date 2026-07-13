@@ -12,6 +12,7 @@ import {
 } from "../../store/task-store";
 import type { RegistrationPlacementStatus, Task } from "../../store/task-store";
 import {
+  REGISTRATION_ROTATION_ENABLED,
   resolveRegistrationQuality,
   resizeRegistrationFrameToMaxEdge,
   type RegistrationResult,
@@ -123,10 +124,13 @@ export async function placeResultForTask(
                   task.registrationReference!.height,
                 ) < registrationProfile.frameMaxEdge,
               featureMaxEdge: registrationProfile.featureMaxEdge,
+              rotationEnabled: REGISTRATION_ROTATION_ENABLED,
               forceRegistrationResult:
                 currentSettings!.forceRegistrationResult,
               photometricCorrectionEnabled:
                 currentSettings!.photometricCorrectionEnabled,
+              forcePhotometricCorrection:
+                currentSettings!.forcePhotometricCorrection,
               photometricCorrectionScope:
                 currentSettings!.photometricCorrectionScope,
             });
@@ -178,7 +182,8 @@ export async function placeResultForTask(
                     ? "capture-unstable"
                     : !photometric
                       ? "photometric-model-unavailable"
-                      : !photometric.accepted
+                      : !photometric.accepted &&
+                          !currentSettings!.forcePhotometricCorrection
                         ? (photometric.rejectionReason ??
                           "photometric-validation-rejected")
                         : null;
@@ -199,6 +204,9 @@ export async function placeResultForTask(
                 }
                 console.log("[Registration] Photometric correction", {
                   applied: adjustmentLayerId != null,
+                  forced:
+                    !photometric.accepted &&
+                    currentSettings!.forcePhotometricCorrection,
                   kind: photometric.kind,
                   excludedFraction: photometric.excludedFraction,
                   validationImprovement: photometric.validationImprovement,

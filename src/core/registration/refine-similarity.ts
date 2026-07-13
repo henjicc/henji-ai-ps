@@ -1,4 +1,5 @@
-import type {
+import {
+  REGISTRATION_ROTATION_ENABLED,
   RegistrationFrame,
   RegistrationRefinementSchedule,
   SimilarityTransform,
@@ -78,7 +79,9 @@ function toCentered(
   return {
     logScaleX: Math.log(Math.max(1e-6, scaleX)),
     logScaleY: Math.log(Math.max(1e-6, scaleY)),
-    angle: Math.atan2(transform.b, transform.a),
+    angle: REGISTRATION_ROTATION_ENABLED
+      ? Math.atan2(transform.b, transform.a)
+      : 0,
     dx: a * centerX + c * centerY + transform.tx - centerX,
     dy: b * centerX + d * centerY + transform.ty - centerY,
   };
@@ -91,11 +94,12 @@ function fromCentered(
 ): SimilarityTransform {
   const scaleX = Math.exp(parameters.logScaleX);
   const scaleY = Math.exp(parameters.logScaleY);
-  const cos = Math.cos(parameters.angle);
-  const sin = Math.sin(parameters.angle);
+  const angle = REGISTRATION_ROTATION_ENABLED ? parameters.angle : 0;
+  const cos = Math.cos(angle);
+  const sin = Math.sin(angle);
   const a = scaleX * cos;
-  const b = scaleX * sin;
-  const c = -scaleY * sin;
+  const b = REGISTRATION_ROTATION_ENABLED ? scaleX * sin : 0;
+  const c = REGISTRATION_ROTATION_ENABLED ? -scaleY * sin : 0;
   const d = scaleY * cos;
   const centerX = width / 2;
   const centerY = height / 2;
@@ -210,11 +214,15 @@ function refineStructuralTransform(
     const axes: Array<[keyof CenteredParameters, number]> = [
       ["dx", translationSteps[level]],
       ["dy", translationSteps[level]],
+      ...(!translationOnly && REGISTRATION_ROTATION_ENABLED
+        ? ([["angle", angleSteps[level]]] as Array<
+            [keyof CenteredParameters, number]
+          >)
+        : []),
       ...(!translationOnly
-        ? ([
-            ["angle", angleSteps[level]],
-            ["logScaleX", scaleSteps[level]],
-          ] as Array<[keyof CenteredParameters, number]>)
+        ? ([["logScaleX", scaleSteps[level]]] as Array<
+            [keyof CenteredParameters, number]
+          >)
         : []),
       ...(allowAnisotropic && !translationOnly
         ? ([["logScaleY", scaleSteps[level]]] as Array<

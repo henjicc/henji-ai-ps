@@ -130,11 +130,13 @@ describe("advanced registration refinement", () => {
     const width = 260;
     const height = 180;
     const reference = texture(width, height);
-    const expected = centeredTransform(width, height, 0.996, 0.24, 0.65, -0.45);
+    const expected = centeredTransform(width, height, 0.996, 0, 0.65, -0.45);
     const moving = warpedMoving(reference, expected);
     const initial = centeredTransform(width, height, 0.998, 0.3, 1.35, -0.95);
     const result = refineSimilarityTransform(reference, moving, initial);
     expect(result.scoreAfter).toBeGreaterThan(result.scoreBefore);
+    expect(result.transform.b).toBe(0);
+    expect(result.transform.c).toBe(0);
     expect(
       transformError(result.transform, expected, width, height),
     ).toBeLessThan(transformError(initial, expected, width, height));

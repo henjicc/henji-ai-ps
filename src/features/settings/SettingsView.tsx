@@ -21,6 +21,8 @@ import {
   type StoredRegistrationQuality,
   getPhotometricCorrectionEnabled,
   setPhotometricCorrectionEnabled,
+  getForcePhotometricCorrection,
+  setForcePhotometricCorrection,
   getPhotometricCorrectionScope,
   setPhotometricCorrectionScope,
   type StoredPhotometricCorrectionScope,
@@ -69,6 +71,8 @@ export const SettingsView = ({ onClose }: Props) => {
   const [photometricCorrection, setPhotometricCorrection] = useState(() =>
     getPhotometricCorrectionEnabled(),
   );
+  const [forcePhotometricCorrection, setForcePhotometricCorrectionState] =
+    useState(() => getForcePhotometricCorrection());
   const [photometricScope, setPhotometricScopeState] =
     useState<StoredPhotometricCorrectionScope>(() =>
       getPhotometricCorrectionScope(),
@@ -94,6 +98,7 @@ export const SettingsView = ({ onClose }: Props) => {
       setForceRegistration(getForceRegistrationResult());
       setRegistrationQualityState(getRegistrationQuality());
       setPhotometricCorrection(getPhotometricCorrectionEnabled());
+      setForcePhotometricCorrectionState(getForcePhotometricCorrection());
       setPhotometricScopeState(getPhotometricCorrectionScope());
       setPresets(getRatioPresets());
     })();
@@ -128,6 +133,11 @@ export const SettingsView = ({ onClose }: Props) => {
   const handlePhotometricCorrection = (enabled: boolean) => {
     setPhotometricCorrection(enabled);
     setPhotometricCorrectionEnabled(enabled);
+  };
+
+  const handleForcePhotometricCorrection = (enabled: boolean) => {
+    setForcePhotometricCorrectionState(enabled);
+    setForcePhotometricCorrection(enabled);
   };
 
   const handlePhotometricScope = (value: string) => {
@@ -294,6 +304,15 @@ export const SettingsView = ({ onClose }: Props) => {
             </sp-body>
             {photometricCorrection && (
               <>
+                <SpCheckbox
+                  checked={forcePhotometricCorrection}
+                  onChange={handleForcePhotometricCorrection}
+                >
+                  {t("checkbox_force_photometric_correction")}
+                </SpCheckbox>
+                <sp-body style={{ opacity: 0.6, fontSize: "11px" }}>
+                  {t("info_force_photometric_correction")}
+                </sp-body>
                 <sp-label>{t("label_photometric_scope")}</sp-label>
                 <SpPicker
                   value={photometricScope}

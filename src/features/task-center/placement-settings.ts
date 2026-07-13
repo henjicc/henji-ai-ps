@@ -1,5 +1,6 @@
 import {
   getForceRegistrationResult,
+  getForcePhotometricCorrection,
   getPhotometricCorrectionEnabled,
   getPhotometricCorrectionScope,
   getRegistrationQuality,
@@ -13,6 +14,7 @@ export interface CurrentPlacementSettings {
   registrationQuality: RegistrationQuality;
   forceRegistrationResult: boolean;
   photometricCorrectionEnabled: boolean;
+  forcePhotometricCorrection: boolean;
   photometricCorrectionScope: PhotometricCorrectionScope;
 }
 
@@ -21,6 +23,7 @@ export function getCurrentPlacementSettings(): CurrentPlacementSettings {
     registrationQuality: getRegistrationQuality(),
     forceRegistrationResult: getForceRegistrationResult(),
     photometricCorrectionEnabled: getPhotometricCorrectionEnabled(),
+    forcePhotometricCorrection: getForcePhotometricCorrection(),
     photometricCorrectionScope: getPhotometricCorrectionScope(),
   };
 }
@@ -32,6 +35,9 @@ export function placementSettingsKey(
     settings.registrationQuality,
     settings.forceRegistrationResult ? "force" : "safe",
     settings.photometricCorrectionEnabled ? "photo" : "no-photo",
+    settings.photometricCorrectionEnabled && settings.forcePhotometricCorrection
+      ? "photo-force"
+      : "photo-safe",
     settings.photometricCorrectionScope,
   ].join(":");
 }

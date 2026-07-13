@@ -92,6 +92,9 @@ export const translations: Record<LangCode, Record<string, string>> = {
     checkbox_photometric_correction: "自动匹配亮度与颜色（实验）",
     info_photometric_correction:
       "只用未改变区域估计，并以可编辑的剪贴曲线层应用。任务中心每次放置都读取当前开关。",
+    checkbox_force_photometric_correction: "强制应用亮度与颜色结果（实验）",
+    info_force_photometric_correction:
+      "越过光度模型的质量验收，用于对比测试；几何失败、强制几何、采样不稳定或无有效模型时仍不会应用。",
     label_photometric_scope: "校正范围",
     option_photometric_auto: "自动（推荐）",
     option_photometric_luminance: "仅明暗与对比度",
@@ -339,6 +342,10 @@ export const translations: Record<LangCode, Record<string, string>> = {
       "Match brightness and color automatically (experimental)",
     info_photometric_correction:
       "Estimates only from unchanged regions and applies an editable clipped Curves layer. Every Task Center placement reads the current switch.",
+    checkbox_force_photometric_correction:
+      "Force brightness and color result (experimental)",
+    info_force_photometric_correction:
+      "Bypasses photometric quality acceptance for comparison testing. It still will not apply after failed or forced geometry, unstable capture, or when no model exists.",
     label_photometric_scope: "Correction range",
     option_photometric_auto: "Auto (Recommended)",
     option_photometric_luminance: "Light and contrast only",

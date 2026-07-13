@@ -3,6 +3,7 @@ import {
   type RegistrationOptions,
   type RegistrationResult,
   type SimilarityTransform,
+  REGISTRATION_ROTATION_ENABLED,
 } from "./types";
 import { REGISTRATION_QUALITY_PROFILES } from "./quality-profiles";
 import { refineTransformCandidates } from "./refine-similarity";
@@ -445,9 +446,7 @@ function linearFit(
   };
 }
 
-/** Fit rotation + independent X/Y scales from an already robust similarity
- * consensus. Keeping rotation fixed prevents the extra degree of freedom from
- * turning into shear. */
+/** Fit independent X/Y scales from an already robust consensus. */
 export function refitAnisotropic(
   matches: PointMatch[],
   initial: SimilarityTransform,
@@ -457,7 +456,9 @@ export function refitAnisotropic(
 ): SimilarityTransform | null {
   if (matches.length < 6) return null;
   const options = { ...DEFAULT_REGISTRATION_OPTIONS, ...inputOptions };
-  const angle = Math.atan2(initial.b, initial.a);
+  const angle = REGISTRATION_ROTATION_ENABLED
+    ? Math.atan2(initial.b, initial.a)
+    : 0;
   const cos = Math.cos(angle);
   const sin = Math.sin(angle);
   const xInputs: number[] = [];
@@ -496,8 +497,8 @@ export function refitAnisotropic(
   }
   return {
     a: cos * scaleX,
-    b: sin * scaleX,
-    c: -sin * scaleY,
+    b: REGISTRATION_ROTATION_ENABLED ? sin * scaleX : 0,
+    c: REGISTRATION_ROTATION_ENABLED ? -sin * scaleY : 0,
     d: cos * scaleY,
     tx: cos * xFit.intercept - sin * yFit.intercept,
     ty: sin * xFit.intercept + cos * yFit.intercept,
@@ -515,12 +516,28 @@ function fromPair(
   const denominator = px * px + py * py;
   if (denominator < 16) return null;
   const a = (qx * px + qy * py) / denominator;
-  const b = (qy * px - qx * py) / denominator;
+  const b = REGISTRATION_ROTATION_ENABLED
+    ? (qy * px - qx * py) / denominator
+    : 0;
   return {
     a,
     b,
-    tx: first.referenceX - a * first.movingX + b * first.movingY,
-    ty: first.referenceY - b * first.movingX - a * first.movingY,
+    tx:
+      (first.referenceX -
+        a * first.movingX +
+        b * first.movingY +
+        second.referenceX -
+        a * second.movingX +
+        b * second.movingY) /
+      2,
+    ty:
+      (first.referenceY -
+        b * first.movingX -
+        a * first.movingY +
+        second.referenceY -
+        b * second.movingX -
+        a * second.movingY) /
+      2,
   };
 }
 
@@ -554,7 +571,7 @@ function refit(matches: PointMatch[]): SimilarityTransform | null {
   }
   if (denominator < 1) return null;
   const a = numeratorA / denominator;
-  const b = numeratorB / denominator;
+  const b = REGISTRATION_ROTATION_ENABLED ? numeratorB / denominator : 0;
   return {
     a,
     b,
@@ -574,7 +591,8 @@ function isPlausible(
   return (
     Number.isFinite(scale) &&
     Math.abs(scale - 1) <= options.maxScaleChange &&
-    rotation <= options.maxRotationDegrees
+    rotation <=
+      (REGISTRATION_ROTATION_ENABLED ? options.maxRotationDegrees : 1e-9)
   );
 }
 
