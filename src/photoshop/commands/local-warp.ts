@@ -132,7 +132,7 @@ export async function applySmartObjectLocalWarp(
         "[Registration] Smart object warp mapping",
         JSON.stringify({
           layerId,
-          frame,
+          frame: { width: frame.width, height: frame.height },
           bounds,
           meshFromExistingDescriptor:
             warp.customEnvelopeWarp?.meshPoints?.length === 16,
