@@ -22,59 +22,6 @@ export class GrsaiApi {
     return imageUrls;
   }
 
-  /** Submit a draw task (webHook -1) then poll for results. */
-  static async sendRequest(
-    payload: GenPayload,
-    apiKey: string,
-    isCancelled?: CancelCheck,
-  ): Promise<string[]> {
-    if (!apiKey) {
-      throw new Error("API Key is missing for Grsai provider");
-    }
-
-    console.log("[Grsai] Sending request...");
-    console.log(
-      "[Grsai] Request Payload:",
-      JSON.stringify(truncateBase64ForLog(payload)),
-    );
-
-    const response = await fetch(`${API_BASE_URL}/v1/draw/nano-banana`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${apiKey}`,
-      },
-      body: JSON.stringify({
-        ...payload,
-        webHook: "-1",
-        shutProgress: true,
-      }),
-    });
-
-    if (!response.ok) {
-      let errorMsg = `API Error ${response.status}`;
-      try {
-        const errText = await response.text();
-        errorMsg += `: ${errText}`;
-      } catch {
-        /* ignore */
-      }
-      throw new Error(errorMsg);
-    }
-
-    const data: any = await response.json();
-    console.log("[Grsai] Submit response:", JSON.stringify(data));
-
-    if (data.code !== 0 || !data.data?.id) {
-      throw new Error(`Submit task failed: ${data.msg || "Unknown error"}`);
-    }
-
-    const taskId = data.data.id;
-    console.log(`[Grsai] Task submitted, id: ${taskId}`);
-
-    return await this.pollTaskResult(taskId, apiKey, isCancelled);
-  }
-
   static async pollTaskResult(
     taskId: string,
     apiKey: string,
@@ -295,7 +242,9 @@ export class GrsaiApi {
       await this.sleep(POLL_INTERVAL);
 
       if (isCancelled && isCancelled()) {
-        console.log("[Grsai] Generate task cancelled after sleep, stopping poll");
+        console.log(
+          "[Grsai] Generate task cancelled after sleep, stopping poll",
+        );
         throw new Error("Task cancelled by user");
       }
 

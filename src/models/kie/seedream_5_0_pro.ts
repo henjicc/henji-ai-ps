@@ -78,7 +78,6 @@ const model: Model = {
         prompt,
         aspect_ratio: aspectRatio,
         quality: resolution === "2K" ? "high" : "basic",
-        output_format: "png",
       },
     };
 

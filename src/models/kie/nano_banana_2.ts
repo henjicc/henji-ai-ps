@@ -55,7 +55,6 @@ const model: Model = {
     maxRefImages: 13,
     maxRefImagesGenerate: 14,
     resolution: true,
-    google_search: true,
     forceRatioLimit: true,
     edit: true,
     generate: true,
@@ -65,8 +64,7 @@ const model: Model = {
   resolutionOptions: ["1K", "2K", "4K"],
 
   defaultParams: {
-    resolution: "2K",
-    googleSearch: false,
+    resolution: "1K",
   },
 
   createPayload: (options) => {
@@ -78,7 +76,6 @@ const model: Model = {
       selectionImage,
       isEditMode,
       resolution,
-      googleSearch,
     } = options;
 
     const aspectRatio = findClosestRatio(width, height);
@@ -89,9 +86,7 @@ const model: Model = {
       input: {
         prompt,
         aspect_ratio: aspectRatio,
-        resolution: resolution || "2K",
-        output_format: "jpg",
-        google_search: Boolean(googleSearch),
+        resolution: resolution || "1K",
       },
     };
 
@@ -106,7 +101,7 @@ const model: Model = {
     }
 
     console.log(
-      `[KIE-NanoBanana2] Payload created: mode=${isEditMode ? "edit" : "generate"}, ratio=${aspectRatio}, resolution=${resolution || "2K"}, google_search=${Boolean(googleSearch)}, images=${imagesToUpload.length}`,
+      `[KIE-NanoBanana2] Payload created: mode=${isEditMode ? "edit" : "generate"}, ratio=${aspectRatio}, resolution=${resolution || "1K"}, images=${imagesToUpload.length}`,
     );
     return payload;
   },

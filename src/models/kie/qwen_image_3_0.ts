@@ -28,7 +28,6 @@ const model: Model = defineModel({
         prompt: options.prompt,
         image_size: closestRatio(options.width, options.height, RATIOS),
         resolution: options.resolution || "1K",
-        output_format: "png",
         prompt_extend: true,
       },
     };

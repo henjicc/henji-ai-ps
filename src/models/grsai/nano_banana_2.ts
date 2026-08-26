@@ -12,14 +12,21 @@ const ASPECT_RATIOS = [
   { str: "9:16", ratio: 9 / 16 },
   { str: "16:9", ratio: 16 / 9 },
   { str: "21:9", ratio: 21 / 9 },
+  { str: "1:4", ratio: 1 / 4 },
+  { str: "4:1", ratio: 4 },
+  { str: "1:8", ratio: 1 / 8 },
+  { str: "8:1", ratio: 8 },
 ];
 
 const MODEL_VARIANTS: Record<string, ModelVariant> = {
   "nano-banana-2": {
     resolutions: ["1K", "2K", "4K"],
     default: "2K",
-    label: "Nano Banana 2",
+    label: "标准",
   },
+  "nano-banana-2-cl": { resolutions: null, label: "CL · 1K" },
+  "nano-banana-2-2k-cl": { resolutions: null, label: "CL · 2K" },
+  "nano-banana-2-4k-cl": { resolutions: null, label: "CL · 4K" },
 };
 
 function findClosestAspectRatio(width: number, height: number): string {
@@ -56,7 +63,7 @@ const model: Model = {
     ref_images: true,
     maxRefImages: 7,
     maxRefImagesGenerate: 8,
-    grsai_model_selector: false,
+    grsai_model_selector: true,
     grsai_resolution: true,
     forceRatioLimit: true,
     edit: true,
@@ -74,6 +81,10 @@ const model: Model = {
     "9:16",
     "16:9",
     "21:9",
+    "1:4",
+    "4:1",
+    "1:8",
+    "8:1",
   ],
 
   modelVariants: MODEL_VARIANTS,
@@ -91,11 +102,13 @@ const model: Model = {
       referenceImages,
       selectionImage,
       isEditMode,
+      grsaiModel,
       grsaiResolution,
     } = options;
 
     const refImages = referenceImages || [];
-    const modelName = "nano-banana-2";
+    const modelName =
+      grsaiModel && MODEL_VARIANTS[grsaiModel] ? grsaiModel : "nano-banana-2";
     const variant = MODEL_VARIANTS[modelName];
 
     const aspectRatio = findClosestAspectRatio(width, height);
@@ -107,7 +120,10 @@ const model: Model = {
     };
 
     if (variant && variant.resolutions) {
-      payload.imageSize = grsaiResolution || variant.default || "2K";
+      const requestedResolution = grsaiResolution || variant.default || "2K";
+      payload.imageSize = variant.resolutions.includes(requestedResolution)
+        ? requestedResolution
+        : variant.default || variant.resolutions[0];
       console.log(`[Grsai] Using resolution: ${payload.imageSize}`);
     } else {
       console.log(
@@ -121,7 +137,7 @@ const model: Model = {
     }
 
     if (imagesToUpload.length > 0) {
-      payload.urls = imagesToUpload;
+      payload.images = imagesToUpload;
     }
 
     console.log(
@@ -131,7 +147,7 @@ const model: Model = {
   },
 
   generate: async (payload, apiKey, isCancelled) => {
-    return await GrsaiApi.sendRequest(payload, apiKey, isCancelled);
+    return await GrsaiApi.sendGenerateRequest(payload, apiKey, isCancelled);
   },
 };
 

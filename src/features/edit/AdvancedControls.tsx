@@ -154,7 +154,17 @@ export const AdvancedControls = ({ model, controls, onChange }: Props) => {
           <SpPicker
             value={controls.grsaiModel ?? variantOptions[0].value}
             options={variantOptions}
-            onChange={(v) => onChange({ grsaiModel: v })}
+            onChange={(v) => {
+              const nextResolutions = model.modelVariants?.[v]?.resolutions;
+              const nextResolution = model.modelVariants?.[v]?.default;
+              onChange({
+                grsaiModel: v,
+                ...(nextResolutions &&
+                !nextResolutions.includes(controls.grsaiResolution || "")
+                  ? { grsaiResolution: nextResolution || nextResolutions[0] }
+                  : {}),
+              });
+            }}
             style={{ width: "100%" }}
           />
         </div>

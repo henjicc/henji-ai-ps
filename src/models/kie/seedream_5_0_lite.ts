@@ -51,7 +51,7 @@ const model: Model = {
     ref_images_generate: false,
     maxRefImages: 13,
     maxRefImagesGenerate: 14,
-    quality: true,
+    resolution: true,
     forceRatioLimit: true,
     edit: true,
     generate: true,
@@ -59,9 +59,9 @@ const model: Model = {
 
   supportedRatios: SUPPORTED_RATIOS,
 
-  defaultParams: {
-    quality: "basic",
-  },
+  resolutionOptions: ["2K", "3K", "4K"],
+
+  defaultParams: { resolution: "2K" },
 
   createPayload: (options) => {
     const {
@@ -71,7 +71,7 @@ const model: Model = {
       referenceImages,
       selectionImage,
       isEditMode,
-      quality,
+      resolution,
     } = options;
 
     const aspectRatio = findClosestRatio(width, height);
@@ -84,7 +84,12 @@ const model: Model = {
       input: {
         prompt,
         aspect_ratio: aspectRatio,
-        quality: quality || "basic",
+        quality:
+          resolution === "4K"
+            ? "ultra"
+            : resolution === "3K"
+              ? "high"
+              : "basic",
       },
     };
 
@@ -109,7 +114,7 @@ const model: Model = {
       ? payload._imagesToUpload.length
       : 0;
     console.log(
-      `[KIE-Seedream5Lite] Payload created: mode=${isEditMode ? "edit" : "generate"}, ratio=${aspectRatio}, quality=${quality || "basic"}, images=${imageCount}`,
+      `[KIE-Seedream5Lite] Payload created: mode=${isEditMode ? "edit" : "generate"}, ratio=${aspectRatio}, resolution=${resolution || "2K"}, images=${imageCount}`,
     );
     return payload;
   },

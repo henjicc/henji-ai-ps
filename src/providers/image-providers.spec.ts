@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiMartApi } from "./apimart";
 import { BailianApi } from "./bailian";
 import { FalApi } from "./fal";
+import { GrsaiApi } from "./grsai";
 import { VolcengineApi } from "./volcengine";
 
 function jsonResponse(body: unknown): Response {
@@ -99,7 +100,7 @@ describe("image provider protocols", () => {
 
     const resultPromise = FalApi.runQueueModel(
       "fal-ai/example",
-      { prompt: "test" },
+      { prompt: "test", _imagePreprocessor: "opaque-jpeg-384-2048" },
       "key",
     );
     await vi.runAllTimersAsync();
@@ -108,5 +109,66 @@ describe("image provider protocols", () => {
       "https://example.com/fal.png",
     ]);
     expect(fetchMock).toHaveBeenCalledTimes(3);
+    const submitted = JSON.parse(
+      String((fetchMock.mock.calls[0][1] as RequestInit).body),
+    );
+    expect(submitted._imagePreprocessor).toBeUndefined();
+  });
+
+  it("uses the official Fal CDN v3 initiate contract", async () => {
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        jsonResponse({
+          upload_url: "https://uploads.example.com/signed",
+          file_url: "https://v3b.fal.media/files/test.jpg",
+        }),
+      )
+      .mockResolvedValueOnce(new Response(null, { status: 200 }));
+
+    await expect(
+      FalApi.uploadBase64("data:image/jpeg;base64,AA==", "key"),
+    ).resolves.toBe("https://v3b.fal.media/files/test.jpg");
+
+    expect(String(fetchMock.mock.calls[0][0])).toContain(
+      "/storage/upload/initiate?storage_type=fal-cdn-v3",
+    );
+    expect(fetchMock.mock.calls[0][1]?.headers).toMatchObject({
+      Authorization: "Key key",
+    });
+  });
+
+  it("submits Grsai unified generation and polls the unified result API", async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        jsonResponse({ id: "task-grsai", status: "running" }),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({
+          id: "task-grsai",
+          status: "succeeded",
+          results: [{ url: "https://example.com/grsai.png" }],
+        }),
+      );
+
+    const resultPromise = GrsaiApi.sendGenerateRequest(
+      { model: "nano-banana-2", prompt: "test", images: ["image"] },
+      "key",
+    );
+    await vi.runAllTimersAsync();
+
+    await expect(resultPromise).resolves.toEqual([
+      "https://example.com/grsai.png",
+    ]);
+    expect(String(fetchMock.mock.calls[0][0])).toContain("/v1/api/generate");
+    expect(String(fetchMock.mock.calls[1][0])).toContain(
+      "/v1/api/result?id=task-grsai",
+    );
+    const submitted = JSON.parse(
+      String((fetchMock.mock.calls[0][1] as RequestInit).body),
+    );
+    expect(submitted).toMatchObject({ replyType: "async", images: ["image"] });
   });
 });

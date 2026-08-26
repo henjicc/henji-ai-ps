@@ -15,32 +15,28 @@ const ASPECT_RATIOS = [
 ];
 
 const MODEL_VARIANTS: Record<string, ModelVariant> = {
-  "nano-banana-fast": { resolutions: null, label: "Nano Banana Fast" },
-  "nano-banana": { resolutions: null, label: "Nano Banana" },
   "nano-banana-pro": {
     resolutions: ["1K", "2K", "4K"],
     default: "2K",
-    label: "Nano Banana Pro",
+    label: "标准",
   },
   "nano-banana-pro-vt": {
     resolutions: ["1K", "2K", "4K"],
     default: "2K",
-    label: "Nano Banana Pro VT",
+    label: "VT（备用线路）",
   },
   "nano-banana-pro-cl": {
-    resolutions: ["1K", "2K", "4K"],
-    default: "2K",
-    label: "Nano Banana Pro CL",
+    resolutions: null,
+    label: "CL · 1K",
   },
   "nano-banana-pro-vip": {
     resolutions: ["1K", "2K"],
     default: "2K",
-    label: "Nano Banana Pro VIP",
+    label: "VIP",
   },
   "nano-banana-pro-4k-vip": {
-    resolutions: ["4K"],
-    default: "4K",
-    label: "Nano Banana Pro 4K VIP",
+    resolutions: null,
+    label: "VIP · 4K",
   },
 };
 
@@ -118,7 +114,8 @@ const model: Model = {
     } = options;
 
     const refImages = referenceImages || [];
-    const modelName = grsaiModel || "nano-banana-pro";
+    const modelName =
+      grsaiModel && MODEL_VARIANTS[grsaiModel] ? grsaiModel : "nano-banana-pro";
     const variant = MODEL_VARIANTS[modelName];
 
     const aspectRatio = findClosestAspectRatio(width, height);
@@ -130,7 +127,10 @@ const model: Model = {
     };
 
     if (variant && variant.resolutions) {
-      payload.imageSize = grsaiResolution || variant.default || "2K";
+      const requestedResolution = grsaiResolution || variant.default || "2K";
+      payload.imageSize = variant.resolutions.includes(requestedResolution)
+        ? requestedResolution
+        : variant.default || variant.resolutions[0];
       console.log(`[Grsai] Using resolution: ${payload.imageSize}`);
     } else {
       console.log(
@@ -144,7 +144,7 @@ const model: Model = {
     }
 
     if (imagesToUpload.length > 0) {
-      payload.urls = imagesToUpload;
+      payload.images = imagesToUpload;
     }
 
     console.log(
@@ -154,7 +154,7 @@ const model: Model = {
   },
 
   generate: async (payload, apiKey, isCancelled) => {
-    return await GrsaiApi.sendRequest(payload, apiKey, isCancelled);
+    return await GrsaiApi.sendGenerateRequest(payload, apiKey, isCancelled);
   },
 };
 

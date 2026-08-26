@@ -1,4 +1,5 @@
 import { truncateBase64ForLog, base64ToArrayBuffer } from "../shared/utils";
+import { prepareOpaqueJpegBase64Image } from "../shared/utils/image";
 import type { CancelCheck, GenPayload } from "../core/types";
 
 // fal.ai queue API (recommended over the blocking `fal.run` sync endpoint —
@@ -7,14 +8,9 @@ import type { CancelCheck, GenPayload } from "../core/types";
 // fal-backed edit/generate model, not just the erase one.
 const QUEUE_BASE_URL = "https://queue.fal.run";
 
-// fal's two-step storage upload (initiate -> presigned PUT), used whenever a
-// model field expects a URL but we only have base64 image data. This exact
-// endpoint/shape is NOT covered by the erase-model docs we were given — it's
-// based on fal's published client-SDK behavior, so verify with a real key.
-// If it 404s or the response shape differs, that's the first thing to recheck
-// against fal's current docs.
+// fal CDN two-step upload: initiate a signed URL, then PUT the file bytes.
 const STORAGE_INITIATE_URL =
-  "https://rest.alpha.fal.ai/storage/upload/initiate";
+  "https://rest.alpha.fal.ai/storage/upload/initiate?storage_type=fal-cdn-v3";
 
 const POLL_INTERVAL_INITIAL = 2000; // 前30秒每2秒
 const POLL_INTERVAL_LATER = 5000; // 之后每5秒
@@ -214,17 +210,24 @@ export class FalApi {
       ? input._imagesToUpload
       : [];
     const targetField: string = input._uploadTargetField || "image_urls";
+    const imagePreprocessor = input._imagePreprocessor;
     delete input._imagesToUpload;
     delete input._uploadTargetField;
+    delete input._imagePreprocessor;
 
     if (imagesToUpload.length > 0) {
       const uploadedUrls: string[] = [];
       for (const image of imagesToUpload) {
         this.throwIfCancelled(isCancelled, "image upload");
+        const preparedImage =
+          imagePreprocessor === "opaque-jpeg-384-2048" &&
+          !/^https?:\/\//.test(image)
+            ? await prepareOpaqueJpegBase64Image(image)
+            : image;
         uploadedUrls.push(
-          /^https?:\/\//.test(image)
-            ? image
-            : await this.uploadBase64(image, apiKey),
+          /^https?:\/\//.test(preparedImage)
+            ? preparedImage
+            : await this.uploadBase64(preparedImage, apiKey),
         );
       }
       input[targetField] =

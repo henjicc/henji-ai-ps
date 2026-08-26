@@ -68,7 +68,7 @@ const model: Model = {
   ],
 
   defaultParams: {
-    resolution: "2K",
+    resolution: "1K",
   },
 
   createPayload: (options) => {
@@ -91,8 +91,7 @@ const model: Model = {
       input: {
         prompt,
         aspect_ratio: aspectRatio,
-        resolution: resolution || "2K",
-        output_format: "png",
+        resolution: resolution || "1K",
       },
     };
 
@@ -107,7 +106,7 @@ const model: Model = {
     }
 
     console.log(
-      `[NanaBananaPro] Payload created: ratio=${aspectRatio}, resolution=${resolution || "2K"}, images=${imagesToUpload.length}`,
+      `[NanaBananaPro] Payload created: ratio=${aspectRatio}, resolution=${resolution || "1K"}, images=${imagesToUpload.length}`,
     );
     return payload;
   },

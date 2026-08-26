@@ -1,5 +1,5 @@
 import { GrsaiApi } from "../../providers/grsai";
-import type { Model } from "../../core/types";
+import type { Model, ModelVariant } from "../../core/types";
 
 const ASPECT_RATIOS = [
   { str: "1:1", ratio: 1 },
@@ -15,7 +15,22 @@ const ASPECT_RATIOS = [
   { str: "9:21", ratio: 9 / 21 },
   { str: "2:1", ratio: 2 / 1 },
   { str: "1:2", ratio: 1 / 2 },
+  { str: "3:1", ratio: 3 },
+  { str: "1:3", ratio: 1 / 3 },
 ];
+
+const MODEL_VARIANTS: Record<string, ModelVariant> = {
+  "gpt-image-2": {
+    resolutions: ["1K"],
+    default: "1K",
+    label: "标准",
+  },
+  "gpt-image-2-vip": {
+    resolutions: ["1K", "2K", "4K"],
+    default: "2K",
+    label: "VIP",
+  },
+};
 
 const GPT_IMAGE_2_PIXEL_RATIOS: Record<string, string> = {
   "1:1": "1024x1024",
@@ -34,6 +49,23 @@ const GPT_IMAGE_2_PIXEL_RATIOS: Record<string, string> = {
 };
 
 const GPT_IMAGE_2_VIP_PIXEL_RATIOS: Record<string, Record<string, string>> = {
+  "1K": {
+    "1:1": "1024x1024",
+    "16:9": "1280x720",
+    "9:16": "720x1280",
+    "4:3": "1152x864",
+    "3:4": "864x1152",
+    "3:2": "1536x1024",
+    "2:3": "1024x1536",
+    "5:4": "1120x896",
+    "4:5": "896x1120",
+    "21:9": "1456x624",
+    "9:21": "624x1456",
+    "3:1": "2048x688",
+    "1:3": "688x2048",
+    "2:1": "1536x768",
+    "1:2": "768x1536",
+  },
   "2K": {
     "1:1": "2048x2048",
     "16:9": "2048x1152",
@@ -44,10 +76,12 @@ const GPT_IMAGE_2_VIP_PIXEL_RATIOS: Record<string, Record<string, string>> = {
     "2:3": "1360x2048",
     "5:4": "2240x1792",
     "4:5": "1792x2240",
-    "21:9": "2048x880",
-    "9:21": "880x2048",
-    "2:1": "2048x1024",
-    "1:2": "1024x2048",
+    "21:9": "2912x1248",
+    "9:21": "1248x2912",
+    "3:1": "2048x688",
+    "1:3": "688x2048",
+    "2:1": "3072x1536",
+    "1:2": "1536x3072",
   },
   "4K": {
     "1:1": "2880x2880",
@@ -61,6 +95,8 @@ const GPT_IMAGE_2_VIP_PIXEL_RATIOS: Record<string, Record<string, string>> = {
     "4:5": "2560x3200",
     "21:9": "3840x1648",
     "9:21": "1648x3840",
+    "3:1": "3840x1280",
+    "1:3": "1280x3840",
     "2:1": "3840x1920",
     "1:2": "1920x3840",
   },
@@ -68,10 +104,11 @@ const GPT_IMAGE_2_VIP_PIXEL_RATIOS: Record<string, Record<string, string>> = {
 
 function findClosestAspectRatio(width: number, height: number): string {
   const currentRatio = width / height;
-  let closest = ASPECT_RATIOS[0];
+  const candidates = ASPECT_RATIOS;
+  let closest = candidates[0];
   let minDiff = Math.abs(closest.ratio - currentRatio);
 
-  for (const aspectRatio of ASPECT_RATIOS) {
+  for (const aspectRatio of candidates) {
     const diff = Math.abs(aspectRatio.ratio - currentRatio);
     if (diff < minDiff) {
       minDiff = diff;
@@ -85,17 +122,6 @@ function findClosestAspectRatio(width: number, height: number): string {
   return closest.str;
 }
 
-function normalizeResolution(resolution: string | undefined): string {
-  if (resolution === "1K" || resolution === "4K") {
-    return resolution;
-  }
-  return "2K";
-}
-
-function getModelForResolution(resolution: string): string {
-  return resolution === "1K" ? "gpt-image-2" : "gpt-image-2-vip";
-}
-
 function getAspectRatioValue(
   width: number,
   height: number,
@@ -105,8 +131,18 @@ function getAspectRatioValue(
   const aspectRatio = findClosestAspectRatio(width, height);
 
   if (modelName === "gpt-image-2") {
-    const pixelValue = GPT_IMAGE_2_PIXEL_RATIOS[aspectRatio];
-    return pixelValue || aspectRatio;
+    const supportedAspectRatio = GPT_IMAGE_2_PIXEL_RATIOS[aspectRatio]
+      ? aspectRatio
+      : ASPECT_RATIOS.filter(
+          (candidate) => GPT_IMAGE_2_PIXEL_RATIOS[candidate.str],
+        ).reduce((closest, candidate) => {
+          const currentRatio = width / height;
+          return Math.abs(candidate.ratio - currentRatio) <
+            Math.abs(closest.ratio - currentRatio)
+            ? candidate
+            : closest;
+        }).str;
+    return GPT_IMAGE_2_PIXEL_RATIOS[supportedAspectRatio];
   }
 
   const pixelValue = GPT_IMAGE_2_VIP_PIXEL_RATIOS[resolution]?.[aspectRatio];
@@ -136,8 +172,8 @@ const model: Model = {
     ref_images: true,
     maxRefImages: 7,
     maxRefImagesGenerate: 8,
-    resolution: true,
-    quality_select: true,
+    grsai_model_selector: true,
+    grsai_resolution: true,
     forceRatioLimit: true,
     useModelRatios: true,
     edit: true,
@@ -145,11 +181,11 @@ const model: Model = {
   },
 
   supportedRatios: ASPECT_RATIOS.map((aspectRatio) => aspectRatio.str),
-  resolutionOptions: ["1K", "2K", "4K"],
+  modelVariants: MODEL_VARIANTS,
 
   defaultParams: {
-    resolution: "2K",
-    quality: "auto",
+    grsaiModel: "gpt-image-2",
+    grsaiResolution: "1K",
   },
 
   createPayload: (options) => {
@@ -160,12 +196,19 @@ const model: Model = {
       referenceImages,
       selectionImage,
       isEditMode,
-      resolution,
-      quality,
+      grsaiModel,
+      grsaiResolution,
     } = options;
 
-    const normalizedResolution = normalizeResolution(resolution);
-    const modelName = getModelForResolution(normalizedResolution);
+    const modelName =
+      grsaiModel && MODEL_VARIANTS[grsaiModel] ? grsaiModel : "gpt-image-2";
+    const variant = MODEL_VARIANTS[modelName];
+    const requestedResolution = grsaiResolution || variant.default || "1K";
+    const normalizedResolution = variant.resolutions?.includes(
+      requestedResolution,
+    )
+      ? requestedResolution
+      : variant.default || variant.resolutions?.[0] || "1K";
     const aspectRatio = getAspectRatioValue(
       width,
       height,
@@ -182,7 +225,6 @@ const model: Model = {
       model: modelName,
       prompt,
       aspectRatio,
-      quality: quality || "auto",
     };
 
     if (imagesToUpload.length > 0) {

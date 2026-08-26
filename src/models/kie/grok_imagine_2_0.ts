@@ -29,7 +29,6 @@ const model: Model = defineModel({
       input: {
         prompt: options.prompt,
         aspect_ratio: closestRatio(options.width, options.height, RATIOS),
-        output_format: "png",
       },
     };
     if (images.length > 0) {

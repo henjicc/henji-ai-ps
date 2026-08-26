@@ -134,6 +134,7 @@ export const apimartZImageTurbo = createApiMartModel({
   defaultResolution: "1K",
   maxImages: 0,
   edit: false,
+  includeN: false,
 });
 
 export const apimartGptImage2 = createApiMartModel({

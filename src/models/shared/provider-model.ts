@@ -76,8 +76,9 @@ export function falImageSize(ratio: string): { width: number; height: number } {
   const [ratioWidth, ratioHeight] = ratio.split(":").map(Number);
   const targetArea = 1024 * 1024;
   const width =
-    Math.round(Math.sqrt(targetArea * (ratioWidth / ratioHeight)) / 16) * 16;
-  const height = Math.round(targetArea / width / 16) * 16;
+    Math.ceil(Math.sqrt(targetArea * (ratioWidth / ratioHeight)) / 16) * 16;
+  const height =
+    Math.ceil(Math.sqrt(targetArea * (ratioHeight / ratioWidth)) / 16) * 16;
   return { width, height };
 }
 

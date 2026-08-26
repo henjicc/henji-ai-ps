@@ -3,7 +3,16 @@ import ppioSeedream45 from "./ppio/seedream_4_5";
 import kieNanoBanana2 from "./kie/nano_banana_2";
 import kieNanoBanana2Lite from "./kie/nano_banana_2_lite";
 import kieSeedream50Pro from "./kie/seedream_5_0_pro";
+import kieSeedream50Lite from "./kie/seedream_5_0_lite";
+import kieGrokImagine20 from "./kie/grok_imagine_2_0";
+import kieNanoBananaPro from "./kie/nano_banana_pro";
+import kieQwenImage30 from "./kie/qwen_image_3_0";
 import grsaiGptImage2 from "./grsai/gpt_image_2";
+import grsaiNanoBanana2 from "./grsai/nano_banana_2";
+import grsaiNanoBananaPro from "./grsai/nano_banana_pro";
+import { apimartZImageTurbo } from "./apimart/catalog";
+import { falQwenImage30 } from "./fal/catalog";
+import { falImageSize } from "./shared/provider-model";
 import type { GenerateOptions } from "../core/types";
 
 const base = (over: Partial<GenerateOptions>): GenerateOptions => ({
@@ -48,12 +57,12 @@ describe("KIE Nano Banana 2 createPayload", () => {
         selectionImage: "SEL",
         referenceImages: ["R1"],
         resolution: "4K",
-        googleSearch: true,
       }),
     );
     expect(p.input.aspect_ratio).toBe("16:9");
     expect(p.input.resolution).toBe("4K");
-    expect(p.input.google_search).toBe(true);
+    expect(p.input.google_search).toBeUndefined();
+    expect(p.input.output_format).toBeUndefined();
     expect(p._imagesToUpload).toEqual(["SEL", "R1"]);
     expect(p.input.image_input).toEqual([]);
   });
@@ -69,8 +78,8 @@ describe("KIE Seedream 5.0 Pro createPayload", () => {
     expect(generatePayload.input).toMatchObject({
       aspect_ratio: "16:9",
       quality: "high",
-      output_format: "png",
     });
+    expect(generatePayload.input.output_format).toBeUndefined();
     expect(generatePayload._imagesToUpload).toBeUndefined();
 
     const editPayload = kieSeedream50Pro.createPayload(
@@ -117,18 +126,124 @@ describe("KIE Nano Banana 2 Lite createPayload", () => {
 describe("Grsai GPT Image 2 createPayload", () => {
   it("uses the VIP model + pixel size at 2K", () => {
     const p = grsaiGptImage2.createPayload(
-      base({ width: 1024, height: 1024, resolution: "2K" }),
+      base({
+        width: 1024,
+        height: 1024,
+        grsaiModel: "gpt-image-2-vip",
+        grsaiResolution: "2K",
+      }),
     );
     expect(p.model).toBe("gpt-image-2-vip");
     expect(p.aspectRatio).toBe("2048x2048");
-    expect(p.quality).toBe("auto");
+    expect(p.quality).toBeUndefined();
   });
 
   it("uses the base model + pixel size at 1K", () => {
     const p = grsaiGptImage2.createPayload(
-      base({ width: 1024, height: 1024, resolution: "1K" }),
+      base({
+        width: 1024,
+        height: 1024,
+        grsaiModel: "gpt-image-2",
+        grsaiResolution: "1K",
+      }),
     );
     expect(p.model).toBe("gpt-image-2");
     expect(p.aspectRatio).toBe("1024x1024");
+  });
+
+  it("uses documented VIP pixel values for wide 2K output", () => {
+    const p = grsaiGptImage2.createPayload(
+      base({
+        width: 2100,
+        height: 900,
+        grsaiModel: "gpt-image-2-vip",
+        grsaiResolution: "2K",
+      }),
+    );
+    expect(p.aspectRatio).toBe("2912x1248");
+  });
+});
+
+describe("documented image model contracts", () => {
+  it("uses Grsai unified image fields and current channel lists", () => {
+    const nano2 = grsaiNanoBanana2.createPayload(
+      base({
+        grsaiModel: "nano-banana-2-2k-cl",
+        selectionImage: "SEL",
+        isEditMode: true,
+      }),
+    );
+    expect(nano2).toMatchObject({
+      model: "nano-banana-2-2k-cl",
+      images: ["SEL"],
+    });
+    expect(nano2.urls).toBeUndefined();
+    expect(nano2.imageSize).toBeUndefined();
+
+    expect(Object.keys(grsaiNanoBananaPro.modelVariants || {})).toEqual([
+      "nano-banana-pro",
+      "nano-banana-pro-vt",
+      "nano-banana-pro-cl",
+      "nano-banana-pro-vip",
+      "nano-banana-pro-4k-vip",
+    ]);
+  });
+
+  it("maps KIE Seedream Lite 2K/3K/4K to basic/high/ultra", () => {
+    expect(kieSeedream50Lite.resolutionOptions).toEqual(["2K", "3K", "4K"]);
+    expect(
+      kieSeedream50Lite.createPayload(base({ resolution: "2K" })).input.quality,
+    ).toBe("basic");
+    expect(
+      kieSeedream50Lite.createPayload(base({ resolution: "3K" })).input.quality,
+    ).toBe("high");
+    expect(
+      kieSeedream50Lite.createPayload(base({ resolution: "4K" })).input.quality,
+    ).toBe("ultra");
+  });
+
+  it("omits optional output format fields that project rules keep implicit", () => {
+    const payloads = [
+      kieNanoBananaPro.createPayload(base({})),
+      kieSeedream50Pro.createPayload(base({})),
+      kieQwenImage30.createPayload(base({})),
+      kieGrokImagine20.createPayload(base({})),
+    ];
+    for (const payload of payloads) {
+      expect(payload.input.output_format).toBeUndefined();
+    }
+  });
+
+  it("does not send APIMart n for Z-Image Turbo", () => {
+    const payload = apimartZImageTurbo.createPayload(base({}));
+    expect(payload.n).toBeUndefined();
+  });
+
+  it("uses valid Fal minimum-area sizes for every common ratio", () => {
+    for (const ratio of [
+      "1:1",
+      "2:3",
+      "3:2",
+      "3:4",
+      "4:3",
+      "4:5",
+      "5:4",
+      "9:16",
+      "16:9",
+      "21:9",
+    ]) {
+      const size = falImageSize(ratio);
+      expect(size.width % 16).toBe(0);
+      expect(size.height % 16).toBe(0);
+      expect(size.width * size.height).toBeGreaterThanOrEqual(1024 * 1024);
+    }
+  });
+
+  it("lets Fal Qwen edit choose size automatically and marks input conversion", () => {
+    const payload = falQwenImage30.createPayload(
+      base({ isEditMode: true, selectionImage: "data:image/png;base64,AA==" }),
+    );
+    expect(payload.image_size).toBeUndefined();
+    expect(payload._imagePreprocessor).toBe("opaque-jpeg-384-2048");
   });
 });

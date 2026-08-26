@@ -21,6 +21,8 @@ interface FalModelConfig {
   defaultResolution?: string;
   quality?: boolean;
   imageField?: "image_urls" | "image_url";
+  omitSizeWithImages?: boolean;
+  imagePreprocessor?: "opaque-jpeg-384-2048";
   extra?: (
     options: GenerateOptions,
     hasImages: boolean,
@@ -52,8 +54,12 @@ function createFalModel(config: FalModelConfig): Model {
       const images = collectInputImages(options, config.maxImages);
       const payload: Record<string, unknown> = {
         prompt: options.prompt,
-        [config.sizeField]:
-          config.sizeField === "image_size" ? falImageSize(ratio) : ratio,
+        ...(!config.omitSizeWithImages || images.length === 0
+          ? {
+              [config.sizeField]:
+                config.sizeField === "image_size" ? falImageSize(ratio) : ratio,
+            }
+          : {}),
         ...config.extra?.(options, images.length > 0),
         _endpoint:
           images.length > 0 ? config.editEndpoint : config.generateEndpoint,
@@ -68,6 +74,9 @@ function createFalModel(config: FalModelConfig): Model {
       if (images.length > 0) {
         payload._imagesToUpload = images;
         payload._uploadTargetField = config.imageField || "image_urls";
+        if (config.imagePreprocessor) {
+          payload._imagePreprocessor = config.imagePreprocessor;
+        }
       }
       return payload;
     },
@@ -109,6 +118,8 @@ export const falQwenImage30 = createFalModel({
   ratios: COMMON_RATIOS,
   maxImages: 3,
   sizeField: "image_size",
+  omitSizeWithImages: true,
+  imagePreprocessor: "opaque-jpeg-384-2048",
 });
 
 export const falZImageTurbo = createFalModel({

@@ -16,10 +16,7 @@ import {
   expandToRatio,
   calculateAutoSizeDimensions,
 } from "../../shared/utils/size";
-import {
-  getApiKey,
-  isProviderEnabled,
-} from "../../infrastructure/storage";
+import { getApiKey, isProviderEnabled } from "../../infrastructure/storage";
 import { t } from "../../i18n";
 import { captureActiveRegistrationReference } from "../../photoshop/queries/registration";
 import {
@@ -32,7 +29,7 @@ import {
 export interface GenControls {
   optimizePrompt?: string;
   autoSizeMode?: "2K" | "4K" | null;
-  resolution?: "1K" | "2K" | "4K";
+  resolution?: string;
   qualityHigh?: boolean;
   qualitySelect?: string;
   negativePrompt?: string;
@@ -41,7 +38,7 @@ export interface GenControls {
   maxSize?: number;
   googleSearch?: boolean;
   grsaiModel?: string;
-  grsaiResolution?: "1K" | "2K" | "4K";
+  grsaiResolution?: string;
   grsaiGptVersion?: string;
   quantity?: number;
 }
@@ -72,6 +69,7 @@ export function collectModelOptions(
   controls: GenControls,
 ): Partial<GenerateOptions> {
   const caps = model.capabilities;
+  const defaults = model.defaultParams || {};
   const out: Partial<GenerateOptions> = {};
 
   if (caps.optimize_prompt)
@@ -80,14 +78,20 @@ export function collectModelOptions(
   if (caps.steps) out.steps = Number(controls.steps ?? 30);
   if (caps.guidance) out.guidance = Number(controls.guidance ?? 3.5);
   if (caps.max_size_input) out.maxSize = Number(controls.maxSize ?? 2048);
-  if (caps.resolution) out.resolution = controls.resolution || "2K";
+  if (caps.resolution)
+    out.resolution =
+      controls.resolution || (defaults.resolution as string) || "2K";
   if (caps.quality) out.quality = controls.qualityHigh ? "high" : "basic";
   if (caps.quality_select) out.quality = controls.qualitySelect || "auto";
   if (caps.google_search) out.googleSearch = Boolean(controls.googleSearch);
   if (caps.grsai_model_selector)
-    out.grsaiModel = controls.grsaiModel || "nano-banana-pro";
+    out.grsaiModel =
+      controls.grsaiModel ||
+      (defaults.grsaiModel as string) ||
+      "nano-banana-pro";
   if (caps.grsai_resolution)
-    out.grsaiResolution = controls.grsaiResolution || "2K";
+    out.grsaiResolution =
+      controls.grsaiResolution || (defaults.grsaiResolution as string) || "2K";
   if (caps.grsai_gpt_version)
     out.grsaiGptVersion = controls.grsaiGptVersion || "gpt-image-1.5";
 

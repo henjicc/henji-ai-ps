@@ -68,7 +68,7 @@ describe("provider model catalog", () => {
 
     expect(payload).toMatchObject({
       _endpoint: "fal-ai/z-image/turbo/image-to-image",
-      image_size: { width: 1360, height: 768 },
+      image_size: { width: 1376, height: 768 },
       strength: 0.75,
       _uploadTargetField: "image_url",
     });
