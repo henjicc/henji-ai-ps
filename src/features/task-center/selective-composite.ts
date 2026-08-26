@@ -146,14 +146,16 @@ export interface SelectiveCompositeResult {
   captureStable?: boolean;
 }
 
-/** Build the final mask from Photoshop's actual rendered result. The generated
- * layer is only revealed where a coherent edit remains after alignment. */
-export async function applyVerifiedSelectiveComposite(
+/** Analyze the final rendered result before any photometric correction or
+ * user-mask write. Keeping analysis separate lets the visible operation order
+ * remain Smart Filter first, user mask last. */
+export async function detectVerifiedSelectiveComposite(
   documentId: number,
   layerId: number,
   bounds: SelectionBounds,
   reference: RegistrationFrame,
   registration: RegistrationResult,
+  featherRadius = 0,
 ): Promise<SelectiveCompositeResult> {
   let reason: string | undefined;
   let mask: ChangeMaskResult | null = null;
@@ -176,14 +178,25 @@ export async function applyVerifiedSelectiveComposite(
     } else if (!capture.stable) {
       reason = "final render capture unstable";
     } else {
-      const minimumEdge = Math.min(reference.width, reference.height);
+      // The detected region must cover slight under-detection before the
+      // user-facing Photoshop mask feather softens its edge. Convert document
+      // pixels to the downsampled analysis frame so the UI value remains true
+      // to the document regardless of registration quality.
+      const documentToAnalysisScale = Math.min(
+        reference.width / Math.max(1, bounds.width),
+        reference.height / Math.max(1, bounds.height),
+      );
+      const analysisFeather = Math.max(
+        0,
+        Math.round(featherRadius * documentToAnalysisScale),
+      );
       mask = detectChangeMask(
         reference,
         capture.frame,
         { a: 1, b: 0, tx: 0, ty: 0 },
         {
-          expandRadius: Math.max(2, Math.round(minimumEdge * 0.008)),
-          featherRadius: Math.max(2, Math.round(minimumEdge * 0.005)),
+          expandRadius: Math.max(2, analysisFeather * 2),
+          featherRadius: 0,
           groupRadiusRatio: 4 / 480,
           maxRegions: 6,
           minRelativeRegionEnergy: 0.08,
@@ -193,8 +206,6 @@ export async function applyVerifiedSelectiveComposite(
         reason = mask.diagnostics.fallbackReason ?? "final mask is unreliable";
       } else if (mask.diagnostics.confidence < 0.5) {
         reason = "final mask confidence is too low";
-      } else {
-        await applyAutomaticChangeMask(layerId, bounds, mask, documentId);
       }
     }
   }
@@ -202,7 +213,7 @@ export async function applyVerifiedSelectiveComposite(
   console.log(
     "[Registration] Selective composite",
     JSON.stringify({
-      applied,
+      ready: applied,
       reason,
       captureStable,
       maskFraction: mask
@@ -215,4 +226,52 @@ export async function applyVerifiedSelectiveComposite(
     }),
   );
   return { applied, mask, reason, captureStable };
+}
+
+/** Write a previously verified change map as the generated Smart Object's
+ * user mask. Call after any Smart Filters have been applied. */
+export async function applyVerifiedSelectiveCompositeMask(
+  layerId: number,
+  bounds: SelectionBounds,
+  result: SelectiveCompositeResult,
+  documentId: number,
+  featherRadius = 0,
+): Promise<boolean> {
+  if (!result.applied || !result.mask) return false;
+  await applyAutomaticChangeMask(
+    layerId,
+    bounds,
+    result.mask,
+    documentId,
+    featherRadius,
+  );
+  return true;
+}
+
+/** Build and immediately write the final mask. Kept for callers that do not
+ * need to interleave another Smart Object operation before the mask write. */
+export async function applyVerifiedSelectiveComposite(
+  documentId: number,
+  layerId: number,
+  bounds: SelectionBounds,
+  reference: RegistrationFrame,
+  registration: RegistrationResult,
+  featherRadius = 0,
+): Promise<SelectiveCompositeResult> {
+  const result = await detectVerifiedSelectiveComposite(
+    documentId,
+    layerId,
+    bounds,
+    reference,
+    registration,
+    featherRadius,
+  );
+  await applyVerifiedSelectiveCompositeMask(
+    layerId,
+    bounds,
+    result,
+    documentId,
+    featherRadius,
+  );
+  return result;
 }

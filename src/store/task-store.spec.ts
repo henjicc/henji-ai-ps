@@ -29,7 +29,6 @@ function makeTask(taskId: string, patch: Partial<Task> = {}): Task {
     registrationQuality: "precise",
     registrationStatus: null,
     registrationResult: null,
-    photometricAdjustmentLayerIds: [],
     lastPlacementSettingsKey: null,
     ...patch,
   };

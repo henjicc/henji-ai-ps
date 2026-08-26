@@ -2,6 +2,7 @@ import { app, core, action, fs, formats } from "../host";
 import { base64ToArrayBuffer } from "../../shared/utils";
 import { getLayerColor } from "../../infrastructure/storage";
 import { registrationPlacement } from "../../core/registration";
+import { t } from "../../i18n";
 import type { SelectionBounds } from "../queries/selection";
 
 type PsDoc = NonNullable<typeof app.activeDocument>;
@@ -9,7 +10,7 @@ type LayerBoundsLike = {
   bounds: { left: number; right: number; top: number; bottom: number };
 };
 type Region = Pick<SelectionBounds, "left" | "top" | "width" | "height">;
-export type MaskMode = "selection" | "hidden" | "none";
+export type MaskMode = "auto" | "selection" | "hidden" | "none";
 export type PlacedLayerFinalizer = (layerId: number) => Promise<void>;
 
 function getDocumentById(documentId?: number): PsDoc | null {
@@ -316,7 +317,7 @@ export async function placeImageToSelection(
         if (hostControl) {
           suspensionID = await hostControl.suspendHistory({
             documentID: doc.id,
-            name: "Place Generated Image",
+            name: t("history_place_generated_image"),
           });
         }
 
@@ -401,7 +402,7 @@ export async function placeImageToSelection(
           throw innerError;
         }
       },
-      { commandName: "Place Generated Image" },
+      { commandName: t("progress_placing_generated_image") },
     );
   } finally {
     try {
@@ -609,7 +610,7 @@ export async function applyPlacementMask(
   maskMode: MaskMode,
   targetDocumentId?: number,
 ): Promise<void> {
-  if (maskMode === "none") return;
+  if (maskMode === "none" || maskMode === "auto") return;
   const doc = getDocumentById(targetDocumentId);
   if (!doc) throw new Error("Target document is not open");
   await core.executeAsModal(

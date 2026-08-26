@@ -314,7 +314,7 @@ describe("automatic result alignment", () => {
     });
 
     const result = await autoAlignPlacedResult(7, 42, bounds, reference, {
-      selectiveCompositeEnabled: true,
+      automaticMaskEnabled: true,
     });
 
     expect(mocks.refineRegistrationUsingUnchangedRegions).toHaveBeenCalled();

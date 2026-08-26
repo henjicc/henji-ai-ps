@@ -75,7 +75,6 @@ export interface Task {
   registrationQuality: RegistrationQuality;
   registrationStatus: RegistrationPlacementStatus | null;
   registrationResult: RegistrationResult | null;
-  photometricAdjustmentLayerIds: number[];
   /** Avoid redundant clicks while still allowing the same result to be
    * reprocessed immediately after any placement setting changes. */
   lastPlacementSettingsKey: string | null;
@@ -126,7 +125,6 @@ interface TaskStoreState {
       clearPendingPlacement?: boolean;
       registrationStatus?: RegistrationPlacementStatus | null;
       registrationResult?: RegistrationResult | null;
-      photometricAdjustmentLayerIds?: number[];
       lastPlacementSettingsKey?: string | null;
     },
   ) => void;
@@ -332,7 +330,6 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
       registrationQuality: input.registrationQuality ?? "precise",
       registrationStatus: null,
       registrationResult: null,
-      photometricAdjustmentLayerIds: [],
       lastPlacementSettingsKey: null,
     };
 
@@ -393,7 +390,6 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
       registrationReference,
       registrationStatus: registrationReference ? "pending" : null,
       registrationResult: null,
-      photometricAdjustmentLayerIds: [],
       lastPlacementSettingsKey: null,
     };
     set({ tasks: { ...get().tasks, [taskId]: updated }, sessions });
@@ -519,10 +515,6 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
           patch.registrationResult !== undefined
             ? patch.registrationResult
             : task.registrationResult,
-        photometricAdjustmentLayerIds:
-          patch.photometricAdjustmentLayerIds !== undefined
-            ? patch.photometricAdjustmentLayerIds
-            : task.photometricAdjustmentLayerIds,
         lastPlacementSettingsKey:
           patch.lastPlacementSettingsKey !== undefined
             ? patch.lastPlacementSettingsKey

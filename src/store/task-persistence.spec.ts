@@ -131,7 +131,6 @@ function makeTask(taskId: string, patch: Partial<Task> = {}): Task {
     registrationQuality: "extreme",
     registrationStatus: "applied",
     registrationResult: null,
-    photometricAdjustmentLayerIds: [100],
     lastPlacementSettingsKey: "settings",
     ...patch,
   };
@@ -187,7 +186,6 @@ describe("task history persistence", () => {
       task.registrationReference?.validMask,
     );
     expect(restored[task.taskId].lastPlacedLayerId).toBeNull();
-    expect(restored[task.taskId].photometricAdjustmentLayerIds).toEqual([]);
 
     await clearPersistedTaskHistory();
     expect(dataFolder.entries.size).toBe(0);

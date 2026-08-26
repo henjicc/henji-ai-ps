@@ -18,15 +18,15 @@ import {
   type RegistrationResult,
 } from "../../core/registration";
 import { autoAlignPlacedResult } from "./auto-align-result";
-import {
-  applyPhotometricAdjustment,
-  deletePhotometricAdjustments,
-} from "../../photoshop/commands/photometric";
+import { applyPhotometricAdjustment } from "../../photoshop/commands/photometric";
 import {
   getCurrentPlacementSettings,
   placementSettingsKey,
 } from "./placement-settings";
-import { applyVerifiedSelectiveComposite } from "./selective-composite";
+import {
+  applyVerifiedSelectiveCompositeMask,
+  detectVerifiedSelectiveComposite,
+} from "./selective-composite";
 
 interface PlacementPatch {
   layerId?: number | null;
@@ -34,7 +34,6 @@ interface PlacementPatch {
   clearPendingPlacement?: boolean;
   registrationStatus?: RegistrationPlacementStatus | null;
   registrationResult?: RegistrationResult | null;
-  photometricAdjustmentLayerIds?: number[];
   lastPlacementSettingsKey?: string | null;
 }
 
@@ -82,7 +81,13 @@ export async function placeResultForTask(
     return;
   }
 
-  const feather = task.maskMode === "selection" ? task.feather : 0;
+  const feather =
+    task.maskMode === "selection" || task.maskMode === "auto"
+      ? task.feather
+      : 0;
+  const fallbackMaskMode =
+    task.maskMode === "auto" ? "selection" : task.maskMode;
+  const automaticMaskEnabled = task.maskMode === "auto";
   const shouldAutoAlign = Boolean(
     task.tabType === "edit" &&
     task.registrationReference &&
@@ -102,7 +107,6 @@ export async function placeResultForTask(
     ? "unavailable"
     : null;
   let registrationResult: RegistrationResult | null = null;
-  let photometricAdjustmentLayerIds: number[] = [];
   const finalizeAlignedPlacement =
     shouldAutoAlign && registrationReference && task.selectionBounds
       ? async (placedLayerId: number) => {
@@ -117,9 +121,7 @@ export async function placeResultForTask(
                 currentSettings!.postPlacementVerificationEnabled
                   ? "post-verify"
                   : null,
-                currentSettings!.selectiveCompositeEnabled
-                  ? "selective-mask"
-                  : null,
+                automaticMaskEnabled ? "automatic-mask" : null,
                 currentSettings!.photometricCorrectionEnabled
                   ? `photometric:${currentSettings!.photometricCorrectionScope}`
                   : null,
@@ -143,8 +145,7 @@ export async function placeResultForTask(
                   currentSettings!.postPlacementVerificationEnabled,
                 localDeformationEnabled:
                   currentSettings!.localDeformationAlignmentEnabled,
-                selectiveCompositeEnabled:
-                  currentSettings!.selectiveCompositeEnabled,
+                automaticMaskEnabled,
                 photometricScope: currentSettings!.photometricCorrectionScope,
                 featureMaxEdge: registrationProfile.featureMaxEdge,
                 maxKeypoints: registrationProfile.maxKeypoints,
@@ -166,35 +167,23 @@ export async function placeResultForTask(
               error,
             );
           }
-          let selectiveCompositeApplied = false;
-          if (
-            currentSettings!.selectiveCompositeEnabled &&
-            registrationResult
-          ) {
+          let automaticMask = null;
+          if (automaticMaskEnabled && registrationResult) {
             try {
-              const selective = await applyVerifiedSelectiveComposite(
+              automaticMask = await detectVerifiedSelectiveComposite(
                 task.documentId,
                 placedLayerId,
                 task.selectionBounds!,
                 registrationReference,
                 registrationResult,
+                feather,
               );
-              selectiveCompositeApplied = selective.applied;
             } catch (error) {
               console.warn(
                 "[Registration] Selective composite unavailable:",
                 error,
               );
             }
-          }
-          if (!selectiveCompositeApplied) {
-            await applyPlacementMask(
-              placedLayerId,
-              task.selectionBounds!,
-              feather,
-              task.maskMode,
-              task.documentId,
-            );
           }
           if (currentSettings!.photometricCorrectionEnabled) {
             const photometric = registrationResult?.photometric;
@@ -220,17 +209,14 @@ export async function placeResultForTask(
               });
             } else if (photometric) {
               try {
-                const adjustmentLayerId = await applyPhotometricAdjustment(
+                const applied = await applyPhotometricAdjustment(
                   placedLayerId,
                   photometric,
                   task.documentId,
                   currentSettings!.forcePhotometricCorrection,
                 );
-                if (adjustmentLayerId != null) {
-                  photometricAdjustmentLayerIds = [adjustmentLayerId];
-                }
                 console.log("[Registration] Photometric correction", {
-                  applied: adjustmentLayerId != null,
+                  applied,
                   forced:
                     !photometric.accepted &&
                     currentSettings!.forcePhotometricCorrection,
@@ -246,6 +232,32 @@ export async function placeResultForTask(
               }
             }
           }
+          let automaticMaskApplied = false;
+          if (automaticMask) {
+            try {
+              automaticMaskApplied = await applyVerifiedSelectiveCompositeMask(
+                placedLayerId,
+                task.selectionBounds!,
+                automaticMask,
+                task.documentId,
+                feather,
+              );
+            } catch (error) {
+              console.warn(
+                "[Registration] Automatic mask write failed; using selection mask:",
+                error,
+              );
+            }
+          }
+          if (!automaticMaskApplied) {
+            await applyPlacementMask(
+              placedLayerId,
+              task.selectionBounds!,
+              feather,
+              fallbackMaskMode,
+              task.documentId,
+            );
+          }
         }
       : undefined;
 
@@ -258,7 +270,7 @@ export async function placeResultForTask(
       task.prompt,
       feather,
       task.documentId,
-      shouldAutoAlign ? "none" : task.maskMode,
+      shouldAutoAlign ? "none" : fallbackMaskMode,
       shouldAutoAlign,
       finalizeAlignedPlacement,
     );
@@ -269,32 +281,17 @@ export async function placeResultForTask(
       task.prompt,
       feather,
       task.documentId,
-      shouldAutoAlign ? "none" : task.maskMode,
+      shouldAutoAlign ? "none" : fallbackMaskMode,
       undefined,
       shouldAutoAlign,
       finalizeAlignedPlacement,
     );
   }
 
-  if (newId && task.photometricAdjustmentLayerIds.length) {
-    try {
-      await deletePhotometricAdjustments(
-        task.photometricAdjustmentLayerIds,
-        task.documentId,
-      );
-    } catch (error) {
-      console.warn(
-        "[Registration] Could not remove previous photometric adjustment:",
-        error,
-      );
-    }
-  }
-
   if (shouldAutoAlign && newId) {
     updatePlacement(task.taskId, {
       registrationStatus,
       registrationResult,
-      photometricAdjustmentLayerIds,
     });
   }
 

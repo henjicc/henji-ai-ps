@@ -431,7 +431,6 @@ export async function loadPersistedTaskHistory(): Promise<
         registrationReference,
         lastPlacedLayerId: null,
         eraseStencilLayerId: null,
-        photometricAdjustmentLayerIds: [],
         lastPlacementSettingsKey: null,
         isOpen: false,
       };

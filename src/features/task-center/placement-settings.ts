@@ -6,7 +6,6 @@ import {
   getRegistrationQuality,
   getPostPlacementVerificationEnabled,
   getLocalDeformationAlignmentEnabled,
-  getSelectiveCompositeEnabled,
 } from "../../infrastructure/storage";
 import type {
   PhotometricCorrectionScope,
@@ -18,7 +17,6 @@ export interface CurrentPlacementSettings {
   forceRegistrationResult: boolean;
   postPlacementVerificationEnabled: boolean;
   localDeformationAlignmentEnabled: boolean;
-  selectiveCompositeEnabled: boolean;
   photometricCorrectionEnabled: boolean;
   forcePhotometricCorrection: boolean;
   photometricCorrectionScope: PhotometricCorrectionScope;
@@ -30,7 +28,6 @@ export function getCurrentPlacementSettings(): CurrentPlacementSettings {
     forceRegistrationResult: getForceRegistrationResult(),
     postPlacementVerificationEnabled: getPostPlacementVerificationEnabled(),
     localDeformationAlignmentEnabled: getLocalDeformationAlignmentEnabled(),
-    selectiveCompositeEnabled: getSelectiveCompositeEnabled(),
     photometricCorrectionEnabled: getPhotometricCorrectionEnabled(),
     forcePhotometricCorrection: getForcePhotometricCorrection(),
     photometricCorrectionScope: getPhotometricCorrectionScope(),
@@ -47,7 +44,6 @@ export function placementSettingsKey(
       ? "post-verify"
       : "no-post-verify",
     settings.localDeformationAlignmentEnabled ? "local-warp" : "no-local-warp",
-    settings.selectiveCompositeEnabled ? "selective" : "no-selective",
     settings.photometricCorrectionEnabled ? "photo" : "no-photo",
     settings.photometricCorrectionEnabled && settings.forcePhotometricCorrection
       ? "photo-force"

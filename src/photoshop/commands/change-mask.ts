@@ -52,6 +52,7 @@ export async function applyAutomaticChangeMask(
   region: SelectionBounds,
   mask: ChangeMaskResult,
   targetDocumentId: number,
+  featherRadius = 0,
 ): Promise<void> {
   const doc = app.documents.find(
     (candidate) => candidate.id === targetDocumentId,
@@ -129,6 +130,27 @@ export async function applyAutomaticChangeMask(
           },
           commandName: "Apply Automatic Change Mask",
         });
+        if (featherRadius > 0) {
+          await action.batchPlay(
+            [
+              {
+                _obj: "set",
+                _target: [
+                  { _ref: "layer", _enum: "ordinal", _value: "targetEnum" },
+                ],
+                to: {
+                  _obj: "layer",
+                  userMaskFeather: {
+                    _unit: "pixelsUnit",
+                    _value: featherRadius,
+                  },
+                },
+                _isCommand: true,
+              },
+            ],
+            { synchronousExecution: true },
+          );
+        }
       },
       { commandName: "Apply Automatic Change Mask" },
     );

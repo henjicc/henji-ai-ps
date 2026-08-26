@@ -32,6 +32,7 @@ vi.mock("../../photoshop/queries/registration", () => ({
 
 import {
   applyVerifiedSelectiveComposite,
+  detectVerifiedSelectiveComposite,
   refineRegistrationUsingUnchangedRegions,
 } from "./selective-composite";
 
@@ -124,6 +125,7 @@ describe("selective compositing", () => {
       bounds,
       frame,
       initial,
+      20,
     );
 
     expect(result.applied).toBe(true);
@@ -132,6 +134,13 @@ describe("selective compositing", () => {
       bounds,
       mask,
       7,
+      20,
+    );
+    expect(mocks.detectChangeMask).toHaveBeenLastCalledWith(
+      frame,
+      frame,
+      { a: 1, b: 0, tx: 0, ty: 0 },
+      expect.objectContaining({ expandRadius: 20, featherRadius: 0 }),
     );
   });
 
@@ -161,6 +170,19 @@ describe("selective compositing", () => {
 
     expect(result.applied).toBe(false);
     expect(result.reason).toBe("changed-area-too-large");
+    expect(mocks.applyAutomaticChangeMask).not.toHaveBeenCalled();
+  });
+
+  it("can analyze the change map before writing the user mask", async () => {
+    const result = await detectVerifiedSelectiveComposite(
+      7,
+      42,
+      { left: 0, top: 0, right: 100, bottom: 80, width: 100, height: 80 },
+      frame,
+      initial,
+    );
+
+    expect(result.applied).toBe(true);
     expect(mocks.applyAutomaticChangeMask).not.toHaveBeenCalled();
   });
 });

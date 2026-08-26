@@ -17,7 +17,7 @@ import { refineRegistrationUsingUnchangedRegions } from "./selective-composite";
 export interface AutoAlignPlacedResultOptions extends Partial<RegistrationOptions> {
   verifyAfterApply?: boolean;
   localDeformationEnabled?: boolean;
-  selectiveCompositeEnabled?: boolean;
+  automaticMaskEnabled?: boolean;
 }
 
 const POST_VERIFICATION_MIN_TRANSLATION = 0.05;
@@ -89,7 +89,7 @@ export async function autoAlignPlacedResult(
   const {
     verifyAfterApply = false,
     localDeformationEnabled = false,
-    selectiveCompositeEnabled = false,
+    automaticMaskEnabled = false,
     ...registrationOptions
   } = options;
   let capture: Awaited<ReturnType<typeof captureStablePlacedLayerFrame>> = null;
@@ -114,7 +114,7 @@ export async function autoAlignPlacedResult(
   result.diagnostics.captureAttempts = capture.attempts;
   result.diagnostics.captureStable = capture.stable;
   result.diagnostics.captureDifference = capture.sampledDifference;
-  if (selectiveCompositeEnabled && result.success) {
+  if (automaticMaskEnabled && result.success) {
     const refinement = refineRegistrationUsingUnchangedRegions(
       reference,
       capture.frame,

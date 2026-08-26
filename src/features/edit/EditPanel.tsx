@@ -44,7 +44,7 @@ export const EditPanel = () => {
   const [refImages, setRefImages] = useState<string[]>([]);
   const [maskMode, setMaskMode] = useState<MaskMode>(() => {
     const saved = getEditMaskMode();
-    return ["selection", "hidden", "none"].includes(saved)
+    return ["auto", "selection", "hidden", "none"].includes(saved)
       ? (saved as MaskMode)
       : "selection";
   });
@@ -186,6 +186,7 @@ export const EditPanel = () => {
           <sp-label>{t("label_mask_mode")}</sp-label>
           <ToggleGroup
             options={[
+              { value: "auto", label: t("label_create_auto_mask") },
               { value: "selection", label: t("label_create_result_mask") },
               { value: "hidden", label: t("label_create_hidden_mask") },
               { value: "none", label: t("label_no_mask") },
@@ -196,7 +197,7 @@ export const EditPanel = () => {
               setEditMaskMode(v);
             }}
           />
-          {maskMode === "selection" && (
+          {(maskMode === "selection" || maskMode === "auto") && (
             <div>
               <sp-label>
                 {t("label_feather")}: {feather}

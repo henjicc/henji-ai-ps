@@ -5,7 +5,6 @@ const storage = vi.hoisted(() => ({
   getForceRegistrationResult: vi.fn(),
   getPostPlacementVerificationEnabled: vi.fn(),
   getLocalDeformationAlignmentEnabled: vi.fn(),
-  getSelectiveCompositeEnabled: vi.fn(),
   getPhotometricCorrectionEnabled: vi.fn(),
   getForcePhotometricCorrection: vi.fn(),
   getPhotometricCorrectionScope: vi.fn(),
@@ -24,7 +23,6 @@ describe("current placement settings", () => {
     storage.getForceRegistrationResult.mockReturnValue(false);
     storage.getPostPlacementVerificationEnabled.mockReturnValue(true);
     storage.getLocalDeformationAlignmentEnabled.mockReturnValue(true);
-    storage.getSelectiveCompositeEnabled.mockReturnValue(true);
     storage.getPhotometricCorrectionEnabled.mockReturnValue(true);
     storage.getForcePhotometricCorrection.mockReturnValue(true);
     storage.getPhotometricCorrectionScope.mockReturnValue("color");
@@ -35,7 +33,7 @@ describe("current placement settings", () => {
 
     expect(settings.forcePhotometricCorrection).toBe(true);
     expect(placementSettingsKey(settings)).toBe(
-      "extreme:safe:post-verify:local-warp:selective:photo:photo-force:color",
+      "extreme:safe:post-verify:local-warp:photo:photo-force:color",
     );
   });
 
@@ -44,7 +42,7 @@ describe("current placement settings", () => {
     const settings = getCurrentPlacementSettings();
 
     expect(placementSettingsKey(settings)).toBe(
-      "extreme:safe:post-verify:local-warp:selective:no-photo:photo-safe:color",
+      "extreme:safe:post-verify:local-warp:no-photo:photo-safe:color",
     );
   });
 });

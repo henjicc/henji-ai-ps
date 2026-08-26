@@ -20,8 +20,6 @@ import {
   setPostPlacementVerificationEnabled,
   getLocalDeformationAlignmentEnabled,
   setLocalDeformationAlignmentEnabled,
-  getSelectiveCompositeEnabled,
-  setSelectiveCompositeEnabled,
   getRegistrationQuality,
   setRegistrationQuality,
   type StoredRegistrationQuality,
@@ -82,9 +80,6 @@ export const SettingsView = ({ onClose }: Props) => {
   const [localDeformationAlignment, setLocalDeformationAlignment] = useState(
     () => getLocalDeformationAlignmentEnabled(),
   );
-  const [selectiveComposite, setSelectiveComposite] = useState(() =>
-    getSelectiveCompositeEnabled(),
-  );
   const [photometricCorrection, setPhotometricCorrection] = useState(() =>
     getPhotometricCorrectionEnabled(),
   );
@@ -130,7 +125,6 @@ export const SettingsView = ({ onClose }: Props) => {
       setRegistrationQualityState(getRegistrationQuality());
       setPostPlacementVerification(getPostPlacementVerificationEnabled());
       setLocalDeformationAlignment(getLocalDeformationAlignmentEnabled());
-      setSelectiveComposite(getSelectiveCompositeEnabled());
       setPhotometricCorrection(getPhotometricCorrectionEnabled());
       setForcePhotometricCorrectionState(getForcePhotometricCorrection());
       setPhotometricScopeState(getPhotometricCorrectionScope());
@@ -174,11 +168,6 @@ export const SettingsView = ({ onClose }: Props) => {
   const handleLocalDeformationAlignment = (enabled: boolean) => {
     setLocalDeformationAlignment(enabled);
     setLocalDeformationAlignmentEnabled(enabled);
-  };
-
-  const handleSelectiveComposite = (enabled: boolean) => {
-    setSelectiveComposite(enabled);
-    setSelectiveCompositeEnabled(enabled);
   };
 
   const handlePhotometricCorrection = (enabled: boolean) => {
@@ -421,16 +410,6 @@ export const SettingsView = ({ onClose }: Props) => {
             <sp-body style={{ opacity: 0.6, fontSize: "11px" }}>
               {t("info_local_deformation_alignment")}
             </sp-body>
-            <SpCheckbox
-              checked={selectiveComposite}
-              onChange={handleSelectiveComposite}
-            >
-              {t("checkbox_selective_composite")}
-            </SpCheckbox>
-            <sp-body style={{ opacity: 0.6, fontSize: "11px" }}>
-              {t("info_selective_composite")}
-            </sp-body>
-
             <SpCheckbox
               checked={photometricCorrection}
               onChange={handlePhotometricCorrection}

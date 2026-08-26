@@ -291,14 +291,6 @@ export function setLocalDeformationAlignmentEnabled(enabled: boolean): void {
   local().setItem("local_deformation_alignment_enabled", String(enabled));
 }
 
-export function getSelectiveCompositeEnabled(): boolean {
-  return local().getItem("selective_composite_enabled") === "true";
-}
-
-export function setSelectiveCompositeEnabled(enabled: boolean): void {
-  local().setItem("selective_composite_enabled", String(enabled));
-}
-
 export type StoredRegistrationQuality = "fast" | "precise" | "extreme";
 
 export function getRegistrationQuality(): StoredRegistrationQuality {
