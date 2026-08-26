@@ -78,7 +78,12 @@
 ## Git 约定
 
 - 开始和结束任务时检查 `git status`；修改后审查 `git diff`。
-- 可自主执行 `git commit`；以独立、可回退的逻辑单元小步提交，用中文。
+- 应在形成独立、可回退的逻辑单元时主动执行 `git commit`，无需用户确认；提交前只暂存当前任务相关改动，不混入用户已有工作。
+- 提交标题格式为 `<type>(可选范围): 中文描述`，例如 `feat(canvas): 新增视频首尾帧节点`、`fix(camera-stage): 修复视口迁移后的重复视角`。
+- `type` 使用：`feat` 新功能或明显增强、`fix` 缺陷修复、`perf` 性能优化、`refactor` 重构、`docs` 文档、`test` 测试、`chore`/`build`/`ci` 工程维护。
+- 更新日志默认关注 `feat`、`fix`、`perf`；其他类型通常不作为用户可见变化。
+- 标题直接说明改了什么，保持简洁、可检索；不要写成复盘、评价、过程记录或“完成某阶段”式描述，必要背景放正文。
+- 一个提交聚焦一个主要目的；存在破坏性变更时使用 `feat!:` / `fix!:` 并在正文说明迁移方式。
 - 未经明确授权，不执行 `git push`、强制推送、变基共享分支或修改远端历史。
 
 ## 经验沉淀
@@ -103,6 +108,7 @@
 - **自动生成文件**：`dist/manifest.json` 由 `uxp.config.ts` 经 vite-uxp-plugin 生成，**不要手改 dist**；改清单请改 `uxp.config.ts`。
 - **核心目录与依赖方向**：`React 组件 → feature use-case → photoshop command/query 或 providers 适配器 → UXP/PS API`。React 组件中禁止直接出现 `require("photoshop")`、`action.batchPlay(...)`、`core.executeAsModal(...)`。详见 `docs/rules/architecture.md` 与 `docs/rules/photoshop-api-rules.md`。
 - **扩展点**：新增 Provider/Model 的流程见 `docs/rules/architecture.md` 与 `.codex/skills/photoshop-ai-adapter/`（同步镜像于 `.claude/skills/photoshop-ai-adapter/`）。
+- **模型适配资料**：统一存放在 `docs/model-adaptation/`，该目录只维护图片模型及其供应商资料；不保留派欧云（PPIO）、视频模型或旧 `api_docs/` 资料，也不要重新创建根目录 `api_docs/`。
 - **安全/发布**：生产构建关闭 sourcemap，启用 terser 压缩；混淆/C++/服务器为后续可选层，当前不实现，见 `docs/rules/release-security.md`。
 - **已知陷阱**：UXP 缺少部分 Web API；网络权限为 `domains: "all"`；API Key 用 `uxp.storage.secureStorage`，不得明文存储；日志中 base64 须截断。
 - **`<uxp-panel>` 必须是 `index.html` 里的静态标签，不能由 React 动态创建**：UXP 主机需要在插件启动后很短的时间窗口内发现 `<uxp-panel panelid="...">` 节点（同类已知问题：`entrypoints.setup()` 调用延迟超过约 20ms 可能静默失败，见 Adobe UXP known-issues）。若 `<uxp-panel>` 写在某个 React 组件的 JSX 里（如 `<uxp-panel><AiGenPanel /></uxp-panel>`），该节点要等整个业务 Bundle 加载、解析、执行完、React 完成首次渲染后才会出现在 DOM 中——Bundle 越大越慢，越容易超出这个时间窗口。复现特征：UXP Developer Tool **首次 Load 时面板空白、点 Reload 后立刻恢复正常**（Reload 复用已解析的 DOM/已缓存的脚本执行更快，刚好踩进窗口内），且控制台无任何报错（不是没报错，是没走到能报错的那一步）。正确做法：`<uxp-panel panelid="...">` 写成 `index.html` 里的静态空标签，HTML 解析阶段就存在；React 用 `createPortal` 把内容渲染进这些已存在的节点，而不是用 JSX 创建它们本身。
