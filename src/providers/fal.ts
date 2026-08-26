@@ -2,7 +2,7 @@ import { truncateBase64ForLog, base64ToArrayBuffer } from "../shared/utils";
 import type { CancelCheck, GenPayload } from "../core/types";
 
 // fal.ai queue API (recommended over the blocking `fal.run` sync endpoint —
-// see api_docs/FAL/base/queue.md): submit -> poll status_url -> fetch
+// see docs/model-adaptation/供应商/Fal.md): submit -> poll status_url -> fetch
 // response_url once COMPLETED. Generic helpers here are shared by any future
 // fal-backed edit/generate model, not just the erase one.
 const QUEUE_BASE_URL = "https://queue.fal.run";
@@ -13,7 +13,8 @@ const QUEUE_BASE_URL = "https://queue.fal.run";
 // based on fal's published client-SDK behavior, so verify with a real key.
 // If it 404s or the response shape differs, that's the first thing to recheck
 // against fal's current docs.
-const STORAGE_INITIATE_URL = "https://rest.alpha.fal.ai/storage/upload/initiate";
+const STORAGE_INITIATE_URL =
+  "https://rest.alpha.fal.ai/storage/upload/initiate";
 
 const POLL_INTERVAL_INITIAL = 2000; // 前30秒每2秒
 const POLL_INTERVAL_LATER = 5000; // 之后每5秒
@@ -29,7 +30,7 @@ export class FalApi {
   }
 
   private static authHeaders(apiKey: string): Record<string, string> {
-    // fal uses "Key", not "Bearer" (see api_docs/FAL erase example).
+    // fal uses "Key", not "Bearer" (see the local Fal adaptation docs).
     return { Authorization: `Key ${apiKey}` };
   }
 
@@ -49,7 +50,10 @@ export class FalApi {
   }
 
   /** Upload one base64 (data URL) image to fal's storage, returning its public URL. */
-  static async uploadBase64(base64Data: string, apiKey: string): Promise<string> {
+  static async uploadBase64(
+    base64Data: string,
+    apiKey: string,
+  ): Promise<string> {
     const match = /^data:([^;]+);base64,(.*)$/.exec(base64Data);
     const contentType = match?.[1] || "image/png";
     const pureBase64 = match ? match[2] : base64Data;
@@ -59,21 +63,28 @@ export class FalApi {
 
     const initiateRes = await fetch(STORAGE_INITIATE_URL, {
       method: "POST",
-      headers: { ...this.authHeaders(apiKey), "Content-Type": "application/json" },
+      headers: {
+        ...this.authHeaders(apiKey),
+        "Content-Type": "application/json",
+      },
       body: JSON.stringify({
         content_type: contentType,
         file_name: `image_${Date.now()}.${ext}`,
       }),
     });
     if (!initiateRes.ok) {
-      throw new Error(await this.describeError(initiateRes, "fal upload initiate failed"));
+      throw new Error(
+        await this.describeError(initiateRes, "fal upload initiate failed"),
+      );
     }
 
     const initiateData: any = await initiateRes.json();
     const uploadUrl = initiateData.upload_url;
     const fileUrl = initiateData.file_url;
     if (!uploadUrl || !fileUrl) {
-      throw new Error("fal storage initiate response missing upload_url/file_url");
+      throw new Error(
+        "fal storage initiate response missing upload_url/file_url",
+      );
     }
 
     const putRes = await fetch(uploadUrl, {
@@ -100,7 +111,10 @@ export class FalApi {
 
     const res = await fetch(`${QUEUE_BASE_URL}/${modelId}`, {
       method: "POST",
-      headers: { ...this.authHeaders(apiKey), "Content-Type": "application/json" },
+      headers: {
+        ...this.authHeaders(apiKey),
+        "Content-Type": "application/json",
+      },
       body: JSON.stringify(input),
     });
     if (!res.ok) {
@@ -109,7 +123,9 @@ export class FalApi {
 
     const data: any = await res.json();
     if (!data.status_url || !data.response_url) {
-      throw new Error("fal queue submit response missing status_url/response_url");
+      throw new Error(
+        "fal queue submit response missing status_url/response_url",
+      );
     }
     return data;
   }
@@ -130,12 +146,16 @@ export class FalApi {
 
       const elapsed = Date.now() - startTime;
       const interval =
-        elapsed < INITIAL_POLL_DURATION ? POLL_INTERVAL_INITIAL : POLL_INTERVAL_LATER;
+        elapsed < INITIAL_POLL_DURATION
+          ? POLL_INTERVAL_INITIAL
+          : POLL_INTERVAL_LATER;
       await this.sleep(interval);
       this.throwIfCancelled(isCancelled, "queue polling");
       attempt++;
 
-      const statusRes = await fetch(statusUrl, { headers: this.authHeaders(apiKey) });
+      const statusRes = await fetch(statusUrl, {
+        headers: this.authHeaders(apiKey),
+      });
       if (!statusRes.ok) {
         throw new Error(await this.describeError(statusRes, "fal poll error"));
       }
@@ -144,14 +164,26 @@ export class FalApi {
       console.log(`[fal] Poll attempt ${attempt}: status = ${status}`);
 
       if (status === "COMPLETED") {
-        const resultRes = await fetch(responseUrl, { headers: this.authHeaders(apiKey) });
+        const resultRes = await fetch(responseUrl, {
+          headers: this.authHeaders(apiKey),
+        });
         const resultData: any = await resultRes.json().catch(() => null);
         if (!resultRes.ok) {
           throw new Error(
-            await this.describeError(resultRes, "fal generation failed", resultData),
+            await this.describeError(
+              resultRes,
+              "fal generation failed",
+              resultData,
+            ),
           );
         }
         return resultData?.response ?? resultData;
+      }
+
+      if (status === "FAILED" || status === "CANCELLED") {
+        throw new Error(
+          `fal generation failed: ${statusData.error || statusData.detail || status}`,
+        );
       }
     }
   }
@@ -178,10 +210,40 @@ export class FalApi {
       throw new Error("API Key is missing for fal provider");
     }
 
-    this.throwIfCancelled(isCancelled, "task submission");
-    const { status_url, response_url } = await this.submitQueue(modelId, input, apiKey);
+    const imagesToUpload: string[] = Array.isArray(input._imagesToUpload)
+      ? input._imagesToUpload
+      : [];
+    const targetField: string = input._uploadTargetField || "image_urls";
+    delete input._imagesToUpload;
+    delete input._uploadTargetField;
 
-    const response = await this.pollQueue(status_url, response_url, apiKey, isCancelled);
+    if (imagesToUpload.length > 0) {
+      const uploadedUrls: string[] = [];
+      for (const image of imagesToUpload) {
+        this.throwIfCancelled(isCancelled, "image upload");
+        uploadedUrls.push(
+          /^https?:\/\//.test(image)
+            ? image
+            : await this.uploadBase64(image, apiKey),
+        );
+      }
+      input[targetField] =
+        targetField === "image_url" ? uploadedUrls[0] : uploadedUrls;
+    }
+
+    this.throwIfCancelled(isCancelled, "task submission");
+    const { status_url, response_url } = await this.submitQueue(
+      modelId,
+      input,
+      apiKey,
+    );
+
+    const response = await this.pollQueue(
+      status_url,
+      response_url,
+      apiKey,
+      isCancelled,
+    );
     return this.extractImageUrls(response);
   }
 

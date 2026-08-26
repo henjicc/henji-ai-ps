@@ -36,6 +36,9 @@ import {
   setTaskHistoryPersistenceEnabled,
   getTaskHistoryRetentionHours,
   setTaskHistoryRetentionHours,
+  getProviders,
+  isProviderEnabled,
+  setProviderEnabled,
 } from "../../infrastructure/storage";
 import { t, getAvailableLanguages, getLanguage, type LangCode } from "../../i18n";
 import { useAppStore } from "../../store/app-store";
@@ -48,13 +51,7 @@ import { SpCheckbox } from "../../shared/components/SpCheckbox";
 import { SpSwitch } from "../../shared/components/SpSwitch";
 import { UXPIcon } from "../../shared/components/UXPIcon";
 
-const PROVIDERS = [
-  { id: "kie", labelKey: "label_kie", url: "https://kie.ai/api-key" },
-  { id: "ppio", labelKey: "label_ppio", url: "https://ppio.com/user/register?invited_by=MLBDS6" },
-  { id: "modelscope", labelKey: "label_modelscope", url: "https://modelscope.cn/my/myaccesstoken" },
-  { id: "grsai", labelKey: "label_grsai", url: "https://grsai.com/zh/dashboard/api-keys" },
-  { id: "fal", labelKey: "label_fal", url: "https://fal.ai/dashboard/keys" },
-] as const;
+const PROVIDERS = getProviders();
 
 function resolveDefault(saved: string, visible: Model[]): string {
   return saved && visible.some((m) => m.id === saved) ? saved : visible[0]?.id ?? "";
@@ -107,10 +104,19 @@ export const SettingsView = ({ onClose }: Props) => {
 
   // Models tab state
   const [modelRefreshKey, setModelRefreshKey] = useState(0);
-  const allModels = ModelManager.getAllModels();
+  const allModels = ModelManager.getModelsForEnabledProviders();
   const visibleModels = ModelManager.getVisibleModels();
-  const editValue = resolveDefault(getDefaultEditModel(), visibleModels);
-  const genValue = resolveDefault(getDefaultGenModel(), visibleModels);
+  const editModels = visibleModels.filter(
+    (model) => model.capabilities.edit !== false,
+  );
+  const genModels = visibleModels.filter(
+    (model) => model.capabilities.generate !== false,
+  );
+  const enabledProviders = PROVIDERS.filter((provider) =>
+    isProviderEnabled(provider.id),
+  );
+  const editValue = resolveDefault(getDefaultEditModel(), editModels);
+  const genValue = resolveDefault(getDefaultGenModel(), genModels);
 
   useEffect(() => {
     (async () => {
@@ -240,6 +246,12 @@ export const SettingsView = ({ onClose }: Props) => {
     setModelRefreshKey((k) => k + 1);
   };
 
+  const handleProviderToggle = (id: string, enabled: boolean) => {
+    setProviderEnabled(id, enabled);
+    ModelManager.handleProviderAvailabilityChange();
+    setModelRefreshKey((key) => key + 1);
+  };
+
   const handleEditChange = (value: string) => {
     setDefaultEditModel(value);
     setModelRefreshKey((k) => k + 1);
@@ -250,7 +262,11 @@ export const SettingsView = ({ onClose }: Props) => {
     setModelRefreshKey((k) => k + 1);
   };
 
-  const pickerOptions = visibleModels.map((m) => ({
+  const editPickerOptions = editModels.map((m) => ({
+    value: m.id,
+    label: `${m.provider} - ${m.name}`,
+  }));
+  const genPickerOptions = genModels.map((m) => ({
     value: m.id,
     label: `${m.provider} - ${m.name}`,
   }));
@@ -283,13 +299,15 @@ export const SettingsView = ({ onClose }: Props) => {
         <div style={{ display: settingsTab === "general" ? "block" : "none" }}>
           <main className="panel">
             <sp-label>{t("label_api_keys")}</sp-label>
-            {PROVIDERS.map((p) => (
+            {enabledProviders.map((p) => (
               <div key={p.id}>
                 <div style={{ display: "flex", alignItems: "center", gap: "4px", marginBottom: "4px" }}>
-                  <sp-label style={{ margin: 0 }}>{t(p.labelKey)} 密钥</sp-label>
+                  <sp-label style={{ margin: 0 }}>
+                    {t("label_provider_api_key", { provider: t(p.labelKey) })}
+                  </sp-label>
                   <span
                     style={{ cursor: "pointer", display: "inline-flex", opacity: 0.7 }}
-                    onClick={() => uxp.shell.openExternal(p.url, "")}
+                    onClick={() => uxp.shell.openExternal(p.apiKeyUrl, "")}
                   >
                     <UXPIcon icon={ExternalLink} size={11} />
                   </span>
@@ -507,6 +525,48 @@ export const SettingsView = ({ onClose }: Props) => {
             <section style={{ marginBottom: "16px" }}>
               <sp-label
                 size="M"
+                style={{ marginBottom: "8px", display: "block" }}
+              >
+                {t("label_provider_management")}
+              </sp-label>
+              <sp-body
+                size="XS"
+                style={{ color: "#888", marginBottom: "12px", display: "block" }}
+              >
+                {t("info_provider_management")}
+              </sp-body>
+              <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+                {PROVIDERS.map((provider) => (
+                  <div
+                    key={provider.id}
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      padding: "8px 12px",
+                      background: "var(--uxp-host-widget-background-color)",
+                      borderRadius: "4px",
+                    }}
+                  >
+                    <span style={{ fontSize: "12px", fontWeight: 500 }}>
+                      {t(provider.labelKey)}
+                    </span>
+                    <SpSwitch
+                      checked={isProviderEnabled(provider.id)}
+                      onChange={(enabled) =>
+                        handleProviderToggle(provider.id, enabled)
+                      }
+                    />
+                  </div>
+                ))}
+              </div>
+            </section>
+
+            <sp-divider size="medium" style={{ margin: "12px 0" }} />
+
+            <section style={{ marginBottom: "16px" }}>
+              <sp-label
+                size="M"
                 style={{ marginBottom: "12px", display: "block" }}
               >
                 {t("label_default_models")}
@@ -518,7 +578,7 @@ export const SettingsView = ({ onClose }: Props) => {
                 </sp-label>
                 <SpPicker
                   value={editValue}
-                  options={pickerOptions}
+                  options={editPickerOptions}
                   onChange={handleEditChange}
                   style={{ width: "100%" }}
                 />
@@ -530,11 +590,19 @@ export const SettingsView = ({ onClose }: Props) => {
                 </sp-label>
                 <SpPicker
                   value={genValue}
-                  options={pickerOptions}
+                  options={genPickerOptions}
                   onChange={handleGenChange}
                   style={{ width: "100%" }}
                 />
               </div>
+              {visibleModels.length === 0 && (
+                <sp-body
+                  size="XS"
+                  style={{ color: "#888", marginTop: "8px", display: "block" }}
+                >
+                  {t("info_no_available_models")}
+                </sp-body>
+              )}
             </section>
 
             <sp-divider size="medium" style={{ margin: "12px 0" }} />
@@ -579,6 +647,11 @@ export const SettingsView = ({ onClose }: Props) => {
                     />
                   </div>
                 ))}
+                {allModels.length === 0 && (
+                  <sp-body size="XS" style={{ color: "#888", display: "block" }}>
+                    {t("info_no_available_models")}
+                  </sp-body>
+                )}
               </div>
             </section>
           </main>

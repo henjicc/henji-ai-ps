@@ -17,12 +17,21 @@ function getSavedEraseModelId(models: { id: string }[]): string {
  *  or the selection-adjustment view. */
 export const ImageErasePanel = () => {
   const models = getEraseModels();
-  const [modelId, setModelId] = useState<string>(() => getSavedEraseModelId(models));
+  const fallbackModelId = getSavedEraseModelId(models);
+  const [modelId, setModelId] = useState<string>(() => fallbackModelId);
   const [optionValues, setOptionValues] = useState<Record<string, string>>({});
   const [starting, setStarting] = useState(false);
   const [openingSelection, setOpeningSelection] = useState(false);
 
   const model = getEraseModel(modelId);
+  const isSelectedModelAvailable = models.some((item) => item.id === modelId);
+
+  useEffect(() => {
+    if (!isSelectedModelAvailable && modelId !== fallbackModelId) {
+      setModelId(fallbackModelId);
+      if (fallbackModelId) setEraseModelId(fallbackModelId);
+    }
+  }, [fallbackModelId, isSelectedModelAvailable, modelId]);
 
   useEffect(() => {
     const initial: Record<string, string> = {};
@@ -72,6 +81,11 @@ export const ImageErasePanel = () => {
           }}
           style={{ width: "100%" }}
         />
+        {models.length === 0 && (
+          <sp-body size="XS" style={{ color: "#888", display: "block" }}>
+            {t("info_no_available_erase_models")}
+          </sp-body>
+        )}
       </div>
 
       {model?.options?.map((opt) => (

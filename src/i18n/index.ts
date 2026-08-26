@@ -70,6 +70,7 @@ export const translations: Record<LangCode, Record<string, string>> = {
     // Settings
     title_settings: "设置",
     label_api_keys: "API 密钥",
+    label_provider_api_key: "{provider} 密钥",
     label_ppio: "派欧云 (PPIO)",
     label_modelscope: "魔搭 (ModelScope)",
     placeholder_api_key: "请输入 API Key",
@@ -152,6 +153,9 @@ export const translations: Record<LangCode, Record<string, string>> = {
     option_quality_high: "高质量",
     label_kie: "KIE",
     label_grsai: "Grsai",
+    label_apimart: "APIMart",
+    label_bailian: "阿里云百炼",
+    label_volcengine: "火山引擎",
     label_grsai_version: "版本",
     label_google_search: "Google 搜索",
     label_fal: "fal",
@@ -217,8 +221,12 @@ export const translations: Record<LangCode, Record<string, string>> = {
 
     // Model Manager Panel
     title_model_manager: "模型管理",
+    label_provider_management: "供应商管理",
+    info_provider_management:
+      "关闭供应商会隐藏其所有模型和 API 密钥设置；重新开启后恢复原有的单模型状态。",
     label_model_visibility: "模型可见性",
     info_model_visibility: "关闭的模型将不会在主面板的模型选择器中显示",
+    info_no_available_models: "暂无可用模型，请在模型管理中开启供应商。",
     label_default_models: "默认模型",
     label_default_edit_model: "编辑 Tab",
     label_default_gen_model: "生成 Tab",
@@ -265,6 +273,9 @@ export const translations: Record<LangCode, Record<string, string>> = {
     btn_erase_confirm: "确定",
     btn_erase_confirming: "提交中...",
     error_no_erase_model: "请先选择擦除模型",
+    info_no_available_erase_models:
+      "暂无可用擦除模型，请在模型管理中开启对应供应商。",
+    error_provider_disabled: "供应商已关闭",
     error_no_erase_paint: "请先涂抹要移除的区域",
     error_no_selection_for_erase:
       "当前没有选区。你可以使用「开始绘制遮罩」，也可以自行创建一个选区后再点击此按钮。",
@@ -340,6 +351,7 @@ export const translations: Record<LangCode, Record<string, string>> = {
     // Settings
     title_settings: "Settings",
     label_api_keys: "API Keys",
+    label_provider_api_key: "{provider} API Key",
     label_ppio: "PPIO Cloud",
     label_modelscope: "ModelScope",
     placeholder_api_key: "Enter API Key",
@@ -430,6 +442,9 @@ export const translations: Record<LangCode, Record<string, string>> = {
     option_quality_high: "High",
     label_kie: "KIE",
     label_grsai: "Grsai",
+    label_apimart: "APIMart",
+    label_bailian: "Alibaba Cloud Model Studio",
+    label_volcengine: "Volcengine Ark",
     label_grsai_version: "Version",
     label_google_search: "Google Search",
     label_fal: "fal",
@@ -505,9 +520,14 @@ export const translations: Record<LangCode, Record<string, string>> = {
 
     // Model Manager Panel
     title_model_manager: "Model Manager",
+    label_provider_management: "Provider Management",
+    info_provider_management:
+      "Disabling a provider hides all of its models and API key settings. Per-model visibility is restored when it is re-enabled.",
     label_model_visibility: "Model Visibility",
     info_model_visibility:
       "Hidden models won't appear in the main panel's model selector",
+    info_no_available_models:
+      "No models are available. Enable a provider in Model Management.",
     label_default_models: "Default Models",
     label_default_edit_model: "Edit Tab",
     label_default_gen_model: "Generate Tab",
@@ -558,6 +578,9 @@ export const translations: Record<LangCode, Record<string, string>> = {
     btn_erase_confirm: "OK",
     btn_erase_confirming: "Submitting...",
     error_no_erase_model: "Please select an erase model first",
+    info_no_available_erase_models:
+      "No erase models are available. Enable the provider in Model Management.",
+    error_provider_disabled: "Provider is disabled",
     error_no_erase_paint: "Please paint the area to remove first",
     error_no_selection_for_erase:
       'There\'s no active selection. You can use "Start Drawing Mask", or make a selection yourself and click this again.',

@@ -6,6 +6,9 @@ import {
   setHiddenModels,
   getDefaultEditModel,
   getDefaultGenModel,
+  setDefaultEditModel,
+  setDefaultGenModel,
+  isProviderEnabled,
 } from "../../infrastructure/storage";
 import type { Model } from "../types";
 
@@ -39,9 +42,17 @@ class ModelManagerClass {
   // Provider display order (KIE first, then the rest).
   private static PROVIDER_PRIORITY: Record<string, number> = {
     KIE: 0,
-    PPIO: 1,
-    魔搭: 2,
-    Grsai: 3,
+    APIMart: 1,
+    Fal: 2,
+    百炼: 3,
+    火山引擎: 4,
+    魔搭: 5,
+    Grsai: 6,
+  };
+
+  private static DEFAULT_HIDDEN_VERSIONS: Record<string, readonly string[]> = {
+    "gpt image": ["1.5"],
+    seedream: ["4.5"],
   };
 
   private providerPriority(model: Model): number {
@@ -149,26 +160,39 @@ class ModelManagerClass {
   }
 
   getModel(id: string): Model | undefined {
-    return this.models.find((m) => m.id === id);
+    const model = this.getRegisteredModel(id);
+    return model &&
+      this.isModelProviderEnabled(model) &&
+      !this.isModelHidden(model.id)
+      ? model
+      : undefined;
   }
 
-  /** First registered model, used as a hard fallback default. */
-  getDefaultModel(): Model {
-    return this.models[0];
+  /** First visible model, or undefined when every provider/model is hidden. */
+  getDefaultModel(): Model | undefined {
+    return this.getVisibleModels()[0];
+  }
+
+  getModelsForEnabledProviders(): Model[] {
+    return this.sortModels(
+      this.models.filter((model) => this.isModelProviderEnabled(model)),
+    );
   }
 
   getVisibleModels(): Model[] {
-    const hidden = getHiddenModels();
-    return this.sortModels(this.models.filter((m) => !hidden.includes(m.id)));
+    const hidden = this.getHiddenModelIds();
+    return this.getModelsForEnabledProviders().filter(
+      (model) => !hidden.includes(model.id),
+    );
   }
 
   isModelHidden(id: string): boolean {
-    return getHiddenModels().includes(id);
+    return this.getHiddenModelIds().includes(id);
   }
 
   /** Toggle visibility; returns false if it would hide every model. */
   toggleModelVisibility(id: string): boolean {
-    const hidden = getHiddenModels();
+    const hidden = this.getHiddenModelIds();
     const newHidden = hidden.includes(id)
       ? hidden.filter((h) => h !== id)
       : [...hidden, id];
@@ -178,20 +202,37 @@ class ModelManagerClass {
     }
 
     setHiddenModels(newHidden);
+    this.reconcileDefaultModels();
     this.notifyListeners();
     return true;
   }
 
   getDefaultModelForTab(tabName: "edit" | "generate"): Model | undefined {
     const id = tabName === "edit" ? getDefaultEditModel() : getDefaultGenModel();
-    const visible = this.getVisibleModels();
+    const visible = this.getVisibleModels().filter((model) =>
+      tabName === "edit"
+        ? model.capabilities.edit !== false
+        : model.capabilities.generate !== false,
+    );
     const model = visible.find((m) => m.id === id);
     return model || visible[0];
   }
 
+  reconcileDefaultModels(): void {
+    const editModel = this.getDefaultModelForTab("edit");
+    const genModel = this.getDefaultModelForTab("generate");
+    setDefaultEditModel(editModel?.id ?? null);
+    setDefaultGenModel(genModel?.id ?? null);
+  }
+
+  handleProviderAvailabilityChange(): void {
+    this.reconcileDefaultModels();
+    this.notifyListeners();
+  }
+
   /** Resolve the schema of every param a model supports. */
   getSupportedParams(modelId: string): Record<string, ParamSchema> {
-    const model = this.getModel(modelId);
+    const model = this.getRegisteredModel(modelId);
     if (!model) return { ...STANDARD_PARAMS };
 
     const supported: Record<string, ParamSchema> = { ...STANDARD_PARAMS };
@@ -234,6 +275,26 @@ class ModelManagerClass {
     });
 
     return filtered;
+  }
+
+  private getRegisteredModel(id: string): Model | undefined {
+    return this.models.find((model) => model.id === id);
+  }
+
+  private getHiddenModelIds(): string[] {
+    const defaultIds = this.models
+      .filter((model) => {
+        const family = (model.sortFamily || "").toLowerCase();
+        return ModelManagerClass.DEFAULT_HIDDEN_VERSIONS[family]?.includes(
+          model.sortVersion || "",
+        );
+      })
+      .map((model) => model.id);
+    return getHiddenModels(defaultIds);
+  }
+
+  private isModelProviderEnabled(model: Model): boolean {
+    return isProviderEnabled(model.providerId || model.provider);
   }
 }
 

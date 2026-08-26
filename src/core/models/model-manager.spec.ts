@@ -1,5 +1,37 @@
-import { describe, it, expect } from "vitest";
+import { beforeEach, describe, it, expect, vi } from "vitest";
+
+const { localItems } = vi.hoisted(() => ({
+  localItems: new Map<string, string>(),
+}));
+
+vi.mock("../../globals", () => ({
+  uxp: {
+    storage: {
+      localStorage: {
+        getItem: (key: string) => localItems.get(key) ?? null,
+        setItem: (key: string, value: string) => localItems.set(key, value),
+        removeItem: (key: string) => localItems.delete(key),
+      },
+      secureStorage: {
+        getItem: vi.fn(),
+        setItem: vi.fn(),
+        removeItem: vi.fn(),
+      },
+    },
+  },
+}));
+
 import { ModelManager } from "./model-manager";
+import {
+  getDefaultEditModel,
+  setDefaultEditModel,
+  setHiddenModels,
+  setProviderEnabled,
+} from "../../infrastructure/storage";
+
+beforeEach(() => {
+  localItems.clear();
+});
 
 describe("ModelManager.compareVersionDesc", () => {
   it("orders newer versions first", () => {
@@ -10,15 +42,16 @@ describe("ModelManager.compareVersionDesc", () => {
 });
 
 describe("ModelManager.sortModels", () => {
-  it("keeps the seedream family newest-first within PPIO", () => {
+  it("keeps the KIE seedream family newest-first", () => {
     const all = ModelManager.getAllModels();
-    const ppioSeedream = all
-      .filter((m) => m.provider === "PPIO" && m.sortFamily === "seedream")
+    const kieSeedream = all
+      .filter((m) => m.provider === "KIE" && m.sortFamily === "seedream")
       .map((m) => m.id);
-    expect(ppioSeedream).toEqual([
-      "seedream-5.0-lite",
-      "seedream-4.5",
-      "seedream-4.0",
+    expect(kieSeedream).toEqual([
+      "kie-seedream-5-0-pro",
+      "kie-seedream-5-0-lite",
+      "kie-seedream-4-5",
+      "kie-seedream-4-0",
     ]);
   });
 
@@ -30,6 +63,83 @@ describe("ModelManager.sortModels", () => {
     for (let i = firstKie; i <= lastKie; i++) {
       expect(providers[i]).toBe("KIE");
     }
+  });
+});
+
+describe("ModelManager provider availability", () => {
+  it("keeps PPIO out of public models and defaults ModelScope off", () => {
+    expect(
+      ModelManager.getAllModels().some(
+        (model) => (model.providerId || model.provider).toLowerCase() === "ppio",
+      ),
+    ).toBe(false);
+    expect(
+      ModelManager.getVisibleModels().some(
+        (model) => model.providerId === "modelscope",
+      ),
+    ).toBe(false);
+  });
+
+  it("hides every GPT Image 1.5 and Seedream 4.5 model by default", () => {
+    const defaultHidden = ModelManager.getAllModels()
+      .filter((model) => {
+        const family = (model.sortFamily || "").toLowerCase();
+        return (
+          (family === "gpt image" && model.sortVersion === "1.5") ||
+          (family === "seedream" && model.sortVersion === "4.5")
+        );
+      })
+      .map((model) => model.id);
+
+    expect(defaultHidden).toEqual([
+      "kie-gpt-image-1.5",
+      "kie-seedream-4-5",
+      "grsai-gpt-image-15",
+    ]);
+    expect(defaultHidden.every((id) => ModelManager.isModelHidden(id))).toBe(
+      true,
+    );
+  });
+
+  it("allows a default-hidden model to be enabled explicitly", () => {
+    expect(ModelManager.isModelHidden("kie-gpt-image-1.5")).toBe(true);
+
+    expect(ModelManager.toggleModelVisibility("kie-gpt-image-1.5")).toBe(true);
+
+    expect(ModelManager.isModelHidden("kie-gpt-image-1.5")).toBe(false);
+    expect(ModelManager.getModel("kie-gpt-image-1.5")).toBeDefined();
+  });
+
+  it("restores per-model visibility after a provider is re-enabled", () => {
+    setProviderEnabled("modelscope", true);
+    setHiddenModels([]);
+    expect(ModelManager.toggleModelVisibility("modelscope-z-image-turbo")).toBe(
+      true,
+    );
+
+    setProviderEnabled("modelscope", false);
+    ModelManager.handleProviderAvailabilityChange();
+    setProviderEnabled("modelscope", true);
+    ModelManager.handleProviderAvailabilityChange();
+
+    expect(ModelManager.isModelHidden("modelscope-z-image-turbo")).toBe(true);
+    expect(ModelManager.getModel("modelscope-z-image-turbo")).toBeUndefined();
+    expect(
+      ModelManager.getVisibleModels().some(
+        (model) => model.id === "modelscope-z-image-turbo",
+      ),
+    ).toBe(false);
+  });
+
+  it("falls back from a disabled provider and blocks stale model ids", () => {
+    setProviderEnabled("modelscope", true);
+    setDefaultEditModel("modelscope-qwen-image-edit-2511");
+
+    setProviderEnabled("modelscope", false);
+    ModelManager.handleProviderAvailabilityChange();
+
+    expect(getDefaultEditModel()).not.toContain("modelscope");
+    expect(ModelManager.getModel("modelscope-qwen-image-edit-2511")).toBeUndefined();
   });
 });
 

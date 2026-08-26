@@ -16,7 +16,10 @@ import {
   expandToRatio,
   calculateAutoSizeDimensions,
 } from "../../shared/utils/size";
-import { getApiKey } from "../../infrastructure/storage";
+import {
+  getApiKey,
+  isProviderEnabled,
+} from "../../infrastructure/storage";
 import { t } from "../../i18n";
 import { captureActiveRegistrationReference } from "../../photoshop/queries/registration";
 import {
@@ -101,6 +104,11 @@ export async function runGeneration(
 ): Promise<GenerationResult> {
   const { model, isCancelled, isEditMode, snapRatio } = input;
   const controls = input.controls || {};
+  const providerKey = model.providerId || model.provider;
+
+  if (!isProviderEnabled(providerKey)) {
+    throw new Error(t("error_provider_disabled") + ` (${model.provider})`);
+  }
 
   const prompt = input.prompt;
   if (!prompt.trim()) {
@@ -202,7 +210,6 @@ export async function runGeneration(
     }
   }
 
-  const providerKey = model.providerId || model.provider;
   const apiKey = await getApiKey(providerKey);
   if (!apiKey) {
     throw new Error(t("error_no_api_key") + ` (${model.provider})`);

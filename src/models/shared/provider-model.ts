@@ -1,0 +1,86 @@
+import type {
+  GenerateOptions,
+  Model,
+  ModelCapabilities,
+} from "../../core/types";
+
+export const COMMON_RATIOS = [
+  "1:1",
+  "2:3",
+  "3:2",
+  "3:4",
+  "4:3",
+  "4:5",
+  "5:4",
+  "9:16",
+  "16:9",
+  "21:9",
+];
+
+export function closestRatio(
+  width: number,
+  height: number,
+  ratios: string[],
+): string {
+  const current = width / height;
+  return ratios.reduce((closest, candidate) => {
+    const [candidateWidth, candidateHeight] = candidate.split(":").map(Number);
+    const [closestWidth, closestHeight] = closest.split(":").map(Number);
+    return Math.abs(candidateWidth / candidateHeight - current) <
+      Math.abs(closestWidth / closestHeight - current)
+      ? candidate
+      : closest;
+  }, ratios[0]);
+}
+
+export function collectInputImages(
+  options: GenerateOptions,
+  limit: number,
+): string[] {
+  const images = [...(options.referenceImages || [])];
+  if (options.isEditMode && options.selectionImage)
+    images.unshift(options.selectionImage);
+  return images.slice(0, limit);
+}
+
+export function imageCapabilities(
+  maxImages: number,
+  options: {
+    edit?: boolean;
+    resolution?: boolean;
+    quality?: boolean;
+    googleSearch?: boolean;
+  } = {},
+): ModelCapabilities {
+  const edit = options.edit !== false;
+  return {
+    auto_size: false,
+    multi_image: false,
+    feather: false,
+    optimize_prompt: false,
+    ref_images: edit,
+    ref_images_generate: edit,
+    maxRefImages: edit ? Math.max(0, maxImages - 1) : 0,
+    maxRefImagesGenerate: edit ? maxImages : 0,
+    resolution: options.resolution,
+    quality_select: options.quality,
+    google_search: options.googleSearch,
+    forceRatioLimit: true,
+    useModelRatios: true,
+    edit,
+    generate: true,
+  };
+}
+
+export function falImageSize(ratio: string): { width: number; height: number } {
+  const [ratioWidth, ratioHeight] = ratio.split(":").map(Number);
+  const targetArea = 1024 * 1024;
+  const width =
+    Math.round(Math.sqrt(targetArea * (ratioWidth / ratioHeight)) / 16) * 16;
+  const height = Math.round(targetArea / width / 16) * 16;
+  return { width, height };
+}
+
+export function defineModel(model: Model): Model {
+  return model;
+}

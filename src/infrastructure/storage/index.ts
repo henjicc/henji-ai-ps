@@ -24,22 +24,114 @@ const secure = () => storageRuntime().secureStorage;
 const local = () => storageRuntime().localStorage;
 
 export interface ProviderConfig {
+  id: string;
   name: string;
+  labelKey: string;
   endpoint: string;
+  apiKeyUrl: string;
+  defaultEnabled: boolean;
+  userVisible: boolean;
 }
 
 const PROVIDERS: Record<string, ProviderConfig> = {
-  ppio: { name: "派欧云 (PPIO)", endpoint: "https://api.ppinfra.com" },
-  modelscope: {
-    name: "魔搭 (ModelScope)",
-    endpoint: "https://api-inference.modelscope.cn",
+  ppio: {
+    id: "ppio",
+    name: "派欧云 (PPIO)",
+    labelKey: "label_ppio",
+    endpoint: "https://api.ppinfra.com",
+    apiKeyUrl: "https://ppio.com/user/register?invited_by=MLBDS6",
+    defaultEnabled: false,
+    userVisible: false,
   },
-  kie: { name: "KIE", endpoint: "https://api.kie.ai" },
-  grsai: { name: "Grsai", endpoint: "https://grsai.dakka.com.cn" },
+  modelscope: {
+    id: "modelscope",
+    name: "魔搭 (ModelScope)",
+    labelKey: "label_modelscope",
+    endpoint: "https://api-inference.modelscope.cn",
+    apiKeyUrl: "https://modelscope.cn/my/myaccesstoken",
+    defaultEnabled: false,
+    userVisible: true,
+  },
+  kie: {
+    id: "kie",
+    name: "KIE",
+    labelKey: "label_kie",
+    endpoint: "https://api.kie.ai",
+    apiKeyUrl: "https://kie.ai/api-key",
+    defaultEnabled: true,
+    userVisible: true,
+  },
+  grsai: {
+    id: "grsai",
+    name: "Grsai",
+    labelKey: "label_grsai",
+    endpoint: "https://grsai.dakka.com.cn",
+    apiKeyUrl: "https://grsai.com/zh/dashboard/api-keys",
+    defaultEnabled: true,
+    userVisible: true,
+  },
+  fal: {
+    id: "fal",
+    name: "fal",
+    labelKey: "label_fal",
+    endpoint: "https://fal.run",
+    apiKeyUrl: "https://fal.ai/dashboard/keys",
+    defaultEnabled: true,
+    userVisible: true,
+  },
+  apimart: {
+    id: "apimart",
+    name: "APIMart",
+    labelKey: "label_apimart",
+    endpoint: "https://api.apimart.ai",
+    apiKeyUrl: "https://apimart.ai/keys",
+    defaultEnabled: true,
+    userVisible: true,
+  },
+  bailian: {
+    id: "bailian",
+    name: "阿里云百炼",
+    labelKey: "label_bailian",
+    endpoint: "https://dashscope.aliyuncs.com",
+    apiKeyUrl: "https://bailian.console.aliyun.com/?apiKey=1#/api-key",
+    defaultEnabled: true,
+    userVisible: true,
+  },
+  volcengine: {
+    id: "volcengine",
+    name: "火山引擎",
+    labelKey: "label_volcengine",
+    endpoint: "https://ark.cn-beijing.volces.com",
+    apiKeyUrl: "https://console.volcengine.com/ark/region:cn-beijing/apiKey",
+    defaultEnabled: true,
+    userVisible: true,
+  },
 };
 
-export function getProviders(): Record<string, ProviderConfig> {
-  return PROVIDERS;
+export function getProviders(): ProviderConfig[] {
+  return ["kie", "apimart", "fal", "bailian", "volcengine", "modelscope", "grsai"].map(
+    (providerId) => PROVIDERS[providerId],
+  );
+}
+
+export function getProviderConfig(
+  providerId: string,
+): ProviderConfig | undefined {
+  return PROVIDERS[providerId.toLowerCase()];
+}
+
+export function isProviderEnabled(providerId: string): boolean {
+  const provider = getProviderConfig(providerId);
+  if (!provider?.userVisible) return false;
+
+  const saved = local().getItem(`provider_enabled_${provider.id}`);
+  return saved === null ? provider.defaultEnabled : saved === "true";
+}
+
+export function setProviderEnabled(providerId: string, enabled: boolean): void {
+  const provider = getProviderConfig(providerId);
+  if (!provider?.userVisible) return;
+  local().setItem(`provider_enabled_${provider.id}`, String(enabled));
 }
 
 export async function saveApiKey(providerId: string, key: string): Promise<void> {
@@ -122,9 +214,9 @@ export function setLayerColor(color: string): void {
   local().setItem("layer_color", color);
 }
 
-export function getHiddenModels(): string[] {
+export function getHiddenModels(defaultIds: string[] = []): string[] {
   const saved = local().getItem("hidden_models");
-  return saved ? JSON.parse(saved) : [];
+  return saved ? JSON.parse(saved) : defaultIds;
 }
 
 export function setHiddenModels(ids: string[]): void {

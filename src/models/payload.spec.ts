@@ -1,6 +1,8 @@
 import { describe, it, expect } from "vitest";
 import ppioSeedream45 from "./ppio/seedream_4_5";
 import kieNanoBanana2 from "./kie/nano_banana_2";
+import kieNanoBanana2Lite from "./kie/nano_banana_2_lite";
+import kieSeedream50Pro from "./kie/seedream_5_0_pro";
 import grsaiGptImage2 from "./grsai/gpt_image_2";
 import type { GenerateOptions } from "../core/types";
 
@@ -54,6 +56,61 @@ describe("KIE Nano Banana 2 createPayload", () => {
     expect(p.input.google_search).toBe(true);
     expect(p._imagesToUpload).toEqual(["SEL", "R1"]);
     expect(p.input.image_input).toEqual([]);
+  });
+});
+
+describe("KIE Seedream 5.0 Pro createPayload", () => {
+  it("separates text-to-image from image-to-image and limits edit inputs", () => {
+    expect(kieSeedream50Pro.resolutionOptions).toEqual(["1K", "2K"]);
+    const generatePayload = kieSeedream50Pro.createPayload(
+      base({ width: 1920, height: 1080, resolution: "2K" }),
+    );
+    expect(generatePayload.model).toBe("seedream/5-pro-text-to-image");
+    expect(generatePayload.input).toMatchObject({
+      aspect_ratio: "16:9",
+      quality: "high",
+      output_format: "png",
+    });
+    expect(generatePayload._imagesToUpload).toBeUndefined();
+
+    const editPayload = kieSeedream50Pro.createPayload(
+      base({
+        isEditMode: true,
+        selectionImage: "SEL",
+        referenceImages: Array.from({ length: 10 }, (_, i) => `R${i}`),
+      }),
+    );
+    expect(editPayload.model).toBe("seedream/5-pro-image-to-image");
+    expect(editPayload._imagesToUpload).toEqual([
+      "SEL",
+      "R0",
+      "R1",
+      "R2",
+      "R3",
+      "R4",
+      "R5",
+      "R6",
+      "R7",
+      "R8",
+    ]);
+    expect(editPayload._uploadTargetField).toBe("image_urls");
+  });
+});
+
+describe("KIE Nano Banana 2 Lite createPayload", () => {
+  it("supports reference images in both modes through image_urls", () => {
+    const p = kieNanoBanana2Lite.createPayload(
+      base({
+        width: 4096,
+        height: 1024,
+        referenceImages: ["R1"],
+      }),
+    );
+    expect(p.model).toBe("nano-banana-2-lite");
+    expect(p.input.aspect_ratio).toBe("4:1");
+    expect(p.input.image_urls).toEqual([]);
+    expect(p._imagesToUpload).toEqual(["R1"]);
+    expect(p._uploadTargetField).toBe("image_urls");
   });
 });
 

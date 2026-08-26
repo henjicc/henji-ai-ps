@@ -44,6 +44,13 @@ export const GeneratePanel = () => {
   const failTask = useTaskStore((s) => s.failTask);
 
   const model = ModelManager.getModel(modelId);
+  const isSelectedModelAvailable = models.some((item) => item.id === modelId);
+
+  useEffect(() => {
+    if (!isSelectedModelAvailable && modelId !== defaultId) {
+      setModelId(defaultId);
+    }
+  }, [defaultId, isSelectedModelAvailable, modelId]);
 
   useEffect(() => {
     if (model) setControls(initControls(model));
@@ -148,6 +155,11 @@ export const GeneratePanel = () => {
             onChange={setModelId}
             style={{ width: "100%" }}
           />
+          {models.length === 0 && (
+            <sp-body size="XS" style={{ color: "#888", display: "block" }}>
+              {t("info_no_available_models")}
+            </sp-body>
+          )}
         </div>
 
         {genRefEnabled && (
@@ -210,6 +222,7 @@ export const GeneratePanel = () => {
         <sp-button
           variant="cta"
           style={{ width: "100%" }}
+          disabled={!model}
           onClick={handleGenerate}
         >
           {t("btn_generate")}
