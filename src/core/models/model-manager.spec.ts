@@ -42,6 +42,26 @@ describe("ModelManager.compareVersionDesc", () => {
 });
 
 describe("ModelManager.sortModels", () => {
+  it("uses the settings provider order in every model list", () => {
+    const providerIds = [
+      ...new Set(
+        ModelManager.getAllModels().map(
+          (model) => model.providerId || model.provider.toLowerCase(),
+        ),
+      ),
+    ];
+
+    expect(providerIds).toEqual([
+      "apimart",
+      "kie",
+      "volcengine",
+      "bailian",
+      "fal",
+      "grsai",
+      "modelscope",
+    ]);
+  });
+
   it("keeps the KIE seedream family newest-first", () => {
     const all = ModelManager.getAllModels();
     const kieSeedream = all
@@ -67,6 +87,15 @@ describe("ModelManager.sortModels", () => {
 });
 
 describe("ModelManager provider availability", () => {
+  it("defaults both tabs to the APIMart GPT Image 2 model", () => {
+    expect(ModelManager.getDefaultModelForTab("edit")?.id).toBe(
+      "apimart-gpt-image-2",
+    );
+    expect(ModelManager.getDefaultModelForTab("generate")?.id).toBe(
+      "apimart-gpt-image-2",
+    );
+  });
+
   it("keeps PPIO out of public models and defaults ModelScope off", () => {
     expect(
       ModelManager.getAllModels().some(
@@ -80,25 +109,34 @@ describe("ModelManager provider availability", () => {
     ).toBe(false);
   });
 
-  it("hides every GPT Image 1.5 and Seedream 4.5 model by default", () => {
-    const defaultHidden = ModelManager.getAllModels()
-      .filter((model) => {
-        const family = (model.sortFamily || "").toLowerCase();
-        return (
-          (family === "gpt image" && model.sortVersion === "1.5") ||
-          (family === "seedream" && model.sortVersion === "4.5")
-        );
-      })
+  it("hides every GPT Image 1.5 model by default", () => {
+    const gptImage15Ids = ModelManager.getAllModels()
+      .filter(
+        (model) =>
+          (model.sortFamily || "").toLowerCase() === "gpt image" &&
+          model.sortVersion === "1.5",
+      )
       .map((model) => model.id);
 
-    expect(defaultHidden).toEqual([
+    expect(gptImage15Ids).toEqual([
       "kie-gpt-image-1.5",
-      "kie-seedream-4-5",
       "grsai-gpt-image-15",
     ]);
-    expect(defaultHidden.every((id) => ModelManager.isModelHidden(id))).toBe(
+    expect(gptImage15Ids.every((id) => ModelManager.isModelHidden(id))).toBe(
       true,
     );
+  });
+
+  it("keeps only the Fal Z Image Turbo variant available in Edit", () => {
+    const editableZImageIds = ModelManager.getAllModels()
+      .filter(
+        (model) =>
+          model.name.toLowerCase().replaceAll("-", " ") === "z image turbo" &&
+          model.capabilities.edit !== false,
+      )
+      .map((model) => model.id);
+
+    expect(editableZImageIds).toEqual(["fal-z-image-turbo"]);
   });
 
   it("allows a default-hidden model to be enabled explicitly", () => {

@@ -8,6 +8,7 @@ import {
   getDefaultGenModel,
   setDefaultEditModel,
   setDefaultGenModel,
+  getProviders,
   isProviderEnabled,
 } from "../../infrastructure/storage";
 import type { Model } from "../types";
@@ -39,16 +40,9 @@ class ModelManagerClass {
     return this.providerOrder.get(model.provider) ?? Number.MAX_SAFE_INTEGER;
   }
 
-  // Provider display order (KIE first, then the rest).
-  private static PROVIDER_PRIORITY: Record<string, number> = {
-    KIE: 0,
-    APIMart: 1,
-    Fal: 2,
-    百炼: 3,
-    火山引擎: 4,
-    魔搭: 5,
-    Grsai: 6,
-  };
+  private static PROVIDER_PRIORITY = new Map(
+    getProviders().map((provider, index) => [provider.id, index]),
+  );
 
   private static DEFAULT_HIDDEN_VERSIONS: Record<string, readonly string[]> = {
     "gpt image": ["1.5"],
@@ -56,7 +50,8 @@ class ModelManagerClass {
   };
 
   private providerPriority(model: Model): number {
-    const p = ModelManagerClass.PROVIDER_PRIORITY[model.provider];
+    const providerId = (model.providerId || model.provider).toLowerCase();
+    const p = ModelManagerClass.PROVIDER_PRIORITY.get(providerId);
     return p ?? 50 + this.getProviderIndex(model);
   }
 

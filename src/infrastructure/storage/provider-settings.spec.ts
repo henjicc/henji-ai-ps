@@ -22,6 +22,8 @@ vi.mock("../../globals", () => ({
 }));
 
 import {
+  getDefaultEditModel,
+  getDefaultGenModel,
   getProviderConfig,
   getProviders,
   isProviderEnabled,
@@ -52,6 +54,11 @@ describe("provider settings", () => {
     expect(getProviderConfig("kie")?.apiKeyUrl).toBe(
       "https://kie.ai?ref=eef20ef0b0595cad227d45b29c635f6c",
     );
+  });
+
+  it("defaults both tabs to APIMart GPT Image 2", () => {
+    expect(getDefaultEditModel()).toBe("apimart-gpt-image-2");
+    expect(getDefaultGenModel()).toBe("apimart-gpt-image-2");
   });
 
   it("defaults ModelScope off and the other public providers on", () => {
