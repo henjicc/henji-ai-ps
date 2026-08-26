@@ -1,12 +1,10 @@
 import type { CancelCheck, GenPayload } from "../core/types";
+import {
+  getProviderNodeCandidates,
+  resolveProviderBaseUrl,
+} from "../infrastructure/network/provider-node-selector";
 import { base64ToArrayBuffer, truncateBase64ForLog } from "../shared/utils";
 
-const API_BASE_URLS = [
-  "https://api.apimart.ai",
-  "https://api.apib.ai",
-  "https://api.aiuxu.com",
-  "https://api.aishuch.com",
-];
 const POLL_INTERVAL_INITIAL = 2000;
 const POLL_INTERVAL_LATER = 5000;
 const INITIAL_POLL_DURATION = 30000;
@@ -27,11 +25,13 @@ export class ApiMartApi {
     }
   }
 
-  private static orderedBaseUrls(): string[] {
-    if (!this.preferredBaseUrl) return API_BASE_URLS;
+  private static async orderedBaseUrls(): Promise<readonly string[]> {
+    const candidates = getProviderNodeCandidates("apimart");
+    const preferredBaseUrl =
+      this.preferredBaseUrl || (await resolveProviderBaseUrl("apimart"));
     return [
-      this.preferredBaseUrl,
-      ...API_BASE_URLS.filter((url) => url !== this.preferredBaseUrl),
+      preferredBaseUrl,
+      ...candidates.filter((url) => url !== preferredBaseUrl),
     ];
   }
 
@@ -41,7 +41,7 @@ export class ApiMartApi {
   ): Promise<{ response: Response; baseUrl: string }> {
     let lastNetworkError: unknown;
 
-    for (const baseUrl of this.orderedBaseUrls()) {
+    for (const baseUrl of await this.orderedBaseUrls()) {
       try {
         const response = await fetch(`${baseUrl}${path}`, init);
         this.preferredBaseUrl = baseUrl;

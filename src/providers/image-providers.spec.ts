@@ -1,4 +1,15 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("../infrastructure/network/provider-node-selector", () => ({
+  getProviderNodeCandidates: () => ["https://api.apimart.ai"],
+  resolveProviderBaseUrl: (providerId: string) =>
+    Promise.resolve(
+      providerId === "grsai"
+        ? "https://grsai.dakka.com.cn"
+        : "https://api.apimart.ai",
+    ),
+}));
+
 import { ApiMartApi } from "./apimart";
 import { BailianApi } from "./bailian";
 import { FalApi } from "./fal";

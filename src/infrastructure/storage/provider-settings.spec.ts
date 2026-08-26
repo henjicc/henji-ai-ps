@@ -22,6 +22,7 @@ vi.mock("../../globals", () => ({
 }));
 
 import {
+  getProviderConfig,
   getProviders,
   isProviderEnabled,
   setProviderEnabled,
@@ -34,14 +35,23 @@ describe("provider settings", () => {
 
   it("only exposes user-manageable providers", () => {
     expect(getProviders().map((provider) => provider.id)).toEqual([
-      "kie",
       "apimart",
-      "fal",
-      "bailian",
+      "kie",
       "volcengine",
-      "modelscope",
+      "bailian",
+      "fal",
       "grsai",
+      "modelscope",
     ]);
+  });
+
+  it("uses the configured APIMart and KIE registration links", () => {
+    expect(getProviderConfig("apimart")?.apiKeyUrl).toBe(
+      "https://apimart.ai/register?aff=cGPOZd",
+    );
+    expect(getProviderConfig("kie")?.apiKeyUrl).toBe(
+      "https://kie.ai?ref=eef20ef0b0595cad227d45b29c635f6c",
+    );
   });
 
   it("defaults ModelScope off and the other public providers on", () => {

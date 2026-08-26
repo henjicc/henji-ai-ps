@@ -57,7 +57,7 @@ const PROVIDERS: Record<string, ProviderConfig> = {
     name: "KIE",
     labelKey: "label_kie",
     endpoint: "https://api.kie.ai",
-    apiKeyUrl: "https://kie.ai/api-key",
+    apiKeyUrl: "https://kie.ai?ref=eef20ef0b0595cad227d45b29c635f6c",
     defaultEnabled: true,
     userVisible: true,
   },
@@ -84,7 +84,7 @@ const PROVIDERS: Record<string, ProviderConfig> = {
     name: "APIMart",
     labelKey: "label_apimart",
     endpoint: "https://api.apimart.ai",
-    apiKeyUrl: "https://apimart.ai/keys",
+    apiKeyUrl: "https://apimart.ai/register?aff=cGPOZd",
     defaultEnabled: true,
     userVisible: true,
   },
@@ -109,9 +109,15 @@ const PROVIDERS: Record<string, ProviderConfig> = {
 };
 
 export function getProviders(): ProviderConfig[] {
-  return ["kie", "apimart", "fal", "bailian", "volcengine", "modelscope", "grsai"].map(
-    (providerId) => PROVIDERS[providerId],
-  );
+  return [
+    "apimart",
+    "kie",
+    "volcengine",
+    "bailian",
+    "fal",
+    "grsai",
+    "modelscope",
+  ].map((providerId) => PROVIDERS[providerId]);
 }
 
 export function getProviderConfig(

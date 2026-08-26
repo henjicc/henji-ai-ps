@@ -1,7 +1,7 @@
 import { truncateBase64ForLog } from "../shared/utils";
 import type { CancelCheck, GenPayload } from "../core/types";
+import { resolveProviderBaseUrl } from "../infrastructure/network/provider-node-selector";
 
-const API_BASE_URL = "https://grsai.dakka.com.cn";
 const POLL_INTERVAL = 2000; // 2秒轮询间隔
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -28,6 +28,7 @@ export class GrsaiApi {
     isCancelled?: CancelCheck,
   ): Promise<string[]> {
     console.log(`[Grsai] Polling task: ${taskId}`);
+    const baseUrl = await resolveProviderBaseUrl("grsai");
 
     let attempt = 0;
     while (true) {
@@ -45,7 +46,7 @@ export class GrsaiApi {
 
       attempt++;
 
-      const response = await fetch(`${API_BASE_URL}/v1/draw/result`, {
+      const response = await fetch(`${baseUrl}/v1/draw/result`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -110,8 +111,9 @@ export class GrsaiApi {
       "[Grsai] Request Payload:",
       JSON.stringify(truncateBase64ForLog(payload)),
     );
+    const baseUrl = await resolveProviderBaseUrl("grsai");
 
-    const response = await fetch(`${API_BASE_URL}/v1/draw/completions`, {
+    const response = await fetch(`${baseUrl}/v1/draw/completions`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -167,8 +169,9 @@ export class GrsaiApi {
       "[Grsai] Request Payload:",
       JSON.stringify(truncateBase64ForLog(payload)),
     );
+    const baseUrl = await resolveProviderBaseUrl("grsai");
 
-    const response = await fetch(`${API_BASE_URL}/v1/api/generate`, {
+    const response = await fetch(`${baseUrl}/v1/api/generate`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -231,6 +234,7 @@ export class GrsaiApi {
     isCancelled?: CancelCheck,
   ): Promise<string[]> {
     console.log(`[Grsai] Polling generate task: ${taskId}`);
+    const baseUrl = await resolveProviderBaseUrl("grsai");
 
     let attempt = 0;
     while (true) {
@@ -251,7 +255,7 @@ export class GrsaiApi {
       attempt++;
 
       const response = await fetch(
-        `${API_BASE_URL}/v1/api/result?id=${encodeURIComponent(taskId)}`,
+        `${baseUrl}/v1/api/result?id=${encodeURIComponent(taskId)}`,
         {
           method: "GET",
           headers: {
