@@ -24,9 +24,11 @@ import {
   type RegistrationFrame,
   type RegistrationQuality,
 } from "../registration";
+import { getEffectiveModelSettings } from "../models/model-channel";
 
 /** Capability-driven control values collected from the panel UI. */
 export interface GenControls {
+  channel?: string;
   optimizePrompt?: string;
   autoSizeMode?: "2K" | "4K" | null;
   resolution?: string;
@@ -67,10 +69,18 @@ export interface GenerationResult {
 export function collectModelOptions(
   model: Model,
   controls: GenControls,
+  isEditMode = false,
 ): Partial<GenerateOptions> {
-  const caps = model.capabilities;
-  const defaults = model.defaultParams || {};
+  const settings = getEffectiveModelSettings(
+    model,
+    controls.channel,
+    isEditMode,
+  );
+  const caps = settings.capabilities;
+  const defaults = settings.defaultParams;
   const out: Partial<GenerateOptions> = {};
+
+  if (settings.channel) out.channel = settings.channel.id;
 
   if (caps.optimize_prompt)
     out.optimizePrompt = controls.optimizePrompt || "disabled";
@@ -108,6 +118,12 @@ export async function runGeneration(
 ): Promise<GenerationResult> {
   const { model, isCancelled, isEditMode, snapRatio } = input;
   const controls = input.controls || {};
+  const settings = getEffectiveModelSettings(
+    model,
+    controls.channel,
+    isEditMode,
+  );
+  const caps = settings.capabilities;
   const providerKey = model.providerId || model.provider;
 
   if (!isProviderEnabled(providerKey)) {
@@ -137,13 +153,13 @@ export async function runGeneration(
     // Edit gates model-specific ratios behind `useModelRatios`; Generate (text-to-image)
     // always prefers the model's own ratio list when present (matches original generate_tab.js).
     const useSupportedRatios = isEditMode
-      ? model.capabilities?.useModelRatios === true
+      ? caps.useModelRatios === true
       : true;
     const ratioList =
       useSupportedRatios &&
-      Array.isArray(model.supportedRatios) &&
-      model.supportedRatios.length > 0
-        ? model.supportedRatios
+      Array.isArray(settings.supportedRatios) &&
+      settings.supportedRatios.length > 0
+        ? settings.supportedRatios
         : null;
     const closest = findClosestRatio(width, height, ratioList);
     if (closest) {
@@ -219,7 +235,7 @@ export async function runGeneration(
     throw new Error(t("error_no_api_key") + ` (${model.provider})`);
   }
 
-  if (model.capabilities.auto_size && controls.autoSizeMode) {
+  if (caps.auto_size && controls.autoSizeMode) {
     const dims = calculateAutoSizeDimensions(
       width,
       height,
@@ -233,8 +249,12 @@ export async function runGeneration(
 
   let quantity = 1;
   let quantityPrefix = "";
-  if (model.capabilities.multi_image) {
-    quantity = Number(controls.quantity ?? 1);
+  if (caps.multi_image) {
+    const maxQuantity = Number(caps.maxImages || caps.maxMultiImage || 4);
+    quantity = Math.min(
+      maxQuantity,
+      Math.max(1, Number(controls.quantity ?? 1)),
+    );
     if (quantity > 1) {
       quantityPrefix = t("prompt_generate_x_images").replace(
         "{0}",
@@ -265,7 +285,7 @@ export async function runGeneration(
 
   const payload = model.createPayload({
     ...standardOptions,
-    ...collectModelOptions(model, controls),
+    ...collectModelOptions(model, controls, isEditMode),
   });
 
   const resultUrls = await model.generate(payload, apiKey, isCancelled);

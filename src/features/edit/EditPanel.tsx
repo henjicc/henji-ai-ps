@@ -13,7 +13,11 @@ import {
   TASK_STATUS_CANCELLED,
 } from "../../store/task-store";
 import { ReferenceImages } from "./ReferenceImages";
-import { AdvancedControls, initControls } from "./AdvancedControls";
+import {
+  AdvancedControls,
+  ChannelControl,
+  initControls,
+} from "./AdvancedControls";
 import {
   runEditGeneration,
   type EditControls,
@@ -24,6 +28,7 @@ import {
   getRegistrationQuality,
   setEditMaskMode,
 } from "../../infrastructure/storage";
+import { getEffectiveModelSettings } from "../../core/models/model-channel";
 
 /**
  * Edit Tab. Generation lifecycle (running/progress/results) is tracked in the
@@ -51,7 +56,7 @@ export const EditPanel = () => {
   const [feather, setFeather] = useState(25);
   const [controls, setControls] = useState<EditControls>(() => {
     const m = ModelManager.getModel(defaultId);
-    return m ? initControls(m) : {};
+    return m ? initControls(m, true) : {};
   });
 
   const createTask = useTaskStore((s) => s.createTask);
@@ -59,6 +64,10 @@ export const EditPanel = () => {
   const failTask = useTaskStore((s) => s.failTask);
 
   const model = ModelManager.getModel(modelId);
+  const effectiveSettings = model
+    ? getEffectiveModelSettings(model, controls.channel, true)
+    : undefined;
+  const effectiveCaps = effectiveSettings?.capabilities;
   const isSelectedModelAvailable = models.some((item) => item.id === modelId);
 
   useEffect(() => {
@@ -68,7 +77,7 @@ export const EditPanel = () => {
   }, [defaultId, isSelectedModelAvailable, modelId]);
 
   useEffect(() => {
-    if (model) setControls(initControls(model));
+    if (model) setControls(initControls(model, true));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [modelId]);
 
@@ -105,7 +114,7 @@ export const EditPanel = () => {
         await runEditGeneration({
           model,
           prompt,
-          referenceImages: model.capabilities.ref_images ? refImages : [],
+          referenceImages: effectiveCaps?.ref_images ? refImages : [],
           controls,
           registrationQuality,
           isCancelled: () =>
@@ -155,10 +164,19 @@ export const EditPanel = () => {
           )}
         </div>
 
-        {model?.capabilities.ref_images && (
+        {model && (
+          <ChannelControl
+            model={model}
+            controls={controls}
+            onChange={patchControls}
+            isEditMode
+          />
+        )}
+
+        {effectiveCaps?.ref_images && (
           <ReferenceImages
             images={refImages}
-            maxImages={model.capabilities.maxRefImages || 8}
+            maxImages={effectiveCaps.maxRefImages || 8}
             onChange={setRefImages}
           />
         )}
@@ -179,6 +197,8 @@ export const EditPanel = () => {
             model={model}
             controls={controls}
             onChange={patchControls}
+            isEditMode
+            hasImageInputs
           />
         )}
 

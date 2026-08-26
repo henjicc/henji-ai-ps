@@ -12,10 +12,15 @@ import {
   TASK_STATUS_CANCELLED,
 } from "../../store/task-store";
 import { ReferenceImages } from "../edit/ReferenceImages";
-import { AdvancedControls, initControls } from "../edit/AdvancedControls";
+import {
+  AdvancedControls,
+  ChannelControl,
+  initControls,
+} from "../edit/AdvancedControls";
 import type { EditControls } from "../edit/use-cases/run-edit-generation";
 import { runGenerateGeneration } from "./use-cases/run-generate-generation";
 import { autoPlaceIfActive } from "../task-center/place-result";
+import { getEffectiveModelSettings } from "../../core/models/model-channel";
 
 const FOLLOW_SELECTION = "__follow__";
 
@@ -44,6 +49,9 @@ export const GeneratePanel = () => {
   const failTask = useTaskStore((s) => s.failTask);
 
   const model = ModelManager.getModel(modelId);
+  const effectiveSettings = model
+    ? getEffectiveModelSettings(model, controls.channel, false)
+    : undefined;
   const isSelectedModelAvailable = models.some((item) => item.id === modelId);
 
   useEffect(() => {
@@ -58,13 +66,16 @@ export const GeneratePanel = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [modelId]);
 
-  const patchControls = (patch: Partial<EditControls>) =>
+  const patchControls = (patch: Partial<EditControls>) => {
+    if (patch.channel) setRatioMode(FOLLOW_SELECTION);
     setControls((c) => ({ ...c, ...patch }));
+  };
 
   // Ratio preset buttons: model's own ratios if it has any, else global presets.
   const ratioOptions =
-    model?.supportedRatios && model.supportedRatios.length > 0
-      ? model.supportedRatios
+    effectiveSettings?.supportedRatios &&
+    effectiveSettings.supportedRatios.length > 0
+      ? effectiveSettings.supportedRatios
       : getRatioPresets();
 
   const handleRatioClick = async (ratioStr: string) => {
@@ -77,7 +88,7 @@ export const GeneratePanel = () => {
   };
 
   // Generate-tab reference image support (falls back to ref_images).
-  const caps = model?.capabilities;
+  const caps = effectiveSettings?.capabilities;
   const genRefEnabled = caps
     ? caps.ref_images_generate !== undefined
       ? caps.ref_images_generate
@@ -162,6 +173,14 @@ export const GeneratePanel = () => {
           )}
         </div>
 
+        {model && (
+          <ChannelControl
+            model={model}
+            controls={controls}
+            onChange={patchControls}
+          />
+        )}
+
         {genRefEnabled && (
           <ReferenceImages
             images={refImages}
@@ -214,6 +233,7 @@ export const GeneratePanel = () => {
             model={model}
             controls={controls}
             onChange={patchControls}
+            hasImageInputs={refImages.length > 0}
           />
         )}
       </div>

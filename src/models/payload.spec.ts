@@ -10,7 +10,15 @@ import kieQwenImage30 from "./kie/qwen_image_3_0";
 import grsaiGptImage2 from "./grsai/gpt_image_2";
 import grsaiNanoBanana2 from "./grsai/nano_banana_2";
 import grsaiNanoBananaPro from "./grsai/nano_banana_pro";
-import { apimartZImageTurbo } from "./apimart/catalog";
+import {
+  apimartGptImage2,
+  apimartGrokImagine20,
+  apimartNanoBanana2,
+  apimartNanoBanana2Lite,
+  apimartNanoBananaPro,
+  apimartZImageTurbo,
+} from "./apimart/catalog";
+import { getEffectiveModelSettings } from "../core/models/model-channel";
 import { falQwenImage30 } from "./fal/catalog";
 import { falImageSize } from "./shared/provider-model";
 import type { GenerateOptions } from "../core/types";
@@ -245,5 +253,121 @@ describe("documented image model contracts", () => {
     );
     expect(payload.image_size).toBeUndefined();
     expect(payload._imagePreprocessor).toBe("opaque-jpeg-384-2048");
+  });
+});
+
+describe("APIMart channel contracts", () => {
+  it("switches GPT Image 2 model, quality, and output count by channel", () => {
+    const standard = apimartGptImage2.createPayload(
+      base({ channel: "standard", quantity: 4, quality: "high" }),
+    );
+    expect(standard).toMatchObject({ model: "gpt-image-2", n: 1 });
+    expect(standard.quality).toBeUndefined();
+
+    const official = apimartGptImage2.createPayload(
+      base({
+        channel: "official",
+        quantity: 4,
+        resolution: "4K",
+        quality: "high",
+      }),
+    );
+    expect(official).toMatchObject({
+      model: "gpt-image-2-official",
+      n: 4,
+      resolution: "4k",
+      quality: "high",
+    });
+  });
+
+  it("uses distinct Grok channel fields, limits, and image capabilities", () => {
+    const standard = apimartGrokImagine20.createPayload(
+      base({
+        channel: "standard",
+        quantity: 20,
+        width: 1600,
+        height: 900,
+        resolution: "2K",
+        quality: "medium",
+        referenceImages: ["R1"],
+      }),
+    );
+    expect(standard).toMatchObject({
+      model: "grok-imagine-2.0-ext",
+      n: 12,
+      size: "16:9",
+    });
+    expect(standard.aspect_ratio).toBeUndefined();
+    expect(standard.resolution).toBeUndefined();
+    expect(standard.quality).toBeUndefined();
+    expect(standard._imagesToUpload).toBeUndefined();
+
+    const official = apimartGrokImagine20.createPayload(
+      base({
+        channel: "official",
+        quantity: 20,
+        width: 1600,
+        height: 900,
+        resolution: "2K",
+        quality: "low",
+      }),
+    );
+    expect(official).toMatchObject({
+      model: "grok-imagine-image-2.0",
+      n: 10,
+      aspect_ratio: "16:9",
+      resolution: "2k",
+      quality: "low",
+    });
+
+    const officialEdit = apimartGrokImagine20.createPayload(
+      base({
+        channel: "official",
+        isEditMode: true,
+        selectionImage: "SEL",
+        quality: "low",
+      }),
+    );
+    expect(officialEdit._imagesToUpload).toEqual(["SEL"]);
+    expect(officialEdit.quality).toBeUndefined();
+  });
+
+  it("switches Nano Banana model IDs and keeps documented shared options", () => {
+    expect(
+      apimartNanoBanana2.createPayload(
+        base({ channel: "official", googleSearch: true }),
+      ),
+    ).toMatchObject({
+      model: "gemini-3.1-flash-image-preview-official",
+      google_search: true,
+    });
+    expect(
+      apimartNanoBanana2Lite.createPayload(
+        base({ channel: "official", quantity: 4 }),
+      ),
+    ).toMatchObject({ model: "gemini-3.1-flash-lite-image", n: 4 });
+    expect(
+      apimartNanoBananaPro.createPayload(base({ channel: "official" })),
+    ).toMatchObject({ model: "gemini-3-pro-image-preview-official" });
+  });
+
+  it("selects only Grok official channel in Edit mode", () => {
+    const generate = getEffectiveModelSettings(
+      apimartGrokImagine20,
+      undefined,
+      false,
+    );
+    expect(generate.channel?.id).toBe("standard");
+    expect(generate.capabilities.edit).toBe(false);
+    expect(generate.capabilities.maxImages).toBe(12);
+
+    const edit = getEffectiveModelSettings(
+      apimartGrokImagine20,
+      undefined,
+      true,
+    );
+    expect(edit.channel?.id).toBe("official");
+    expect(edit.capabilities.ref_images).toBe(true);
+    expect(edit.capabilities.maxRefImages).toBe(2);
   });
 });

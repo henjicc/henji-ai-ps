@@ -6,18 +6,26 @@ import { SpSlider } from "../../shared/components/SpSlider";
 import { SpTextfield } from "../../shared/components/SpTextfield";
 import { ToggleGroup, ToggleButton } from "../../shared/components/ToggleGroup";
 import type { EditControls } from "./use-cases/run-edit-generation";
+import {
+  getAvailableModelChannels,
+  getEffectiveModelSettings,
+} from "../../core/models/model-channel";
 
 interface Props {
   model: Model;
   controls: EditControls;
   onChange: (patch: Partial<EditControls>) => void;
+  isEditMode?: boolean;
+  hasImageInputs?: boolean;
 }
 
 /** Build initial control values for a model from its defaults + paramLimits. */
-export function initControls(model: Model): EditControls {
-  const dp = (model.defaultParams || {}) as Record<string, unknown>;
+export function initControls(model: Model, isEditMode = false): EditControls {
+  const settings = getEffectiveModelSettings(model, undefined, isEditMode);
+  const dp = settings.defaultParams;
   const pl = model.paramLimits || {};
   return {
+    channel: settings.channel?.id,
     optimizePrompt: "disabled",
     autoSizeMode: null,
     resolution: (dp.resolution as EditControls["resolution"]) || "2K",
@@ -36,15 +44,70 @@ export function initControls(model: Model): EditControls {
   };
 }
 
+/** Provider route selector. Rendered directly below the model picker. */
+export const ChannelControl = ({
+  model,
+  controls,
+  onChange,
+  isEditMode = false,
+}: Props) => {
+  const channels = getAvailableModelChannels(model, isEditMode);
+  const settings = getEffectiveModelSettings(
+    model,
+    controls.channel,
+    isEditMode,
+  );
+  if (channels.length === 0 || !settings.channel) return null;
+
+  return (
+    <div>
+      <sp-label>{t("label_channel")}</sp-label>
+      <SpPicker
+        value={settings.channel.id}
+        options={channels.map((channel) => ({
+          value: channel.id,
+          label: t(channel.labelKey),
+        }))}
+        onChange={(channel) => {
+          const next = getEffectiveModelSettings(model, channel, isEditMode);
+          onChange({
+            channel: next.channel?.id,
+            resolution: (next.defaultParams.resolution ||
+              next.resolutionOptions?.[0] ||
+              controls.resolution) as EditControls["resolution"],
+            qualitySelect:
+              (next.defaultParams.quality as string) ||
+              next.qualityOptions?.[0] ||
+              "auto",
+            quantity: Number(next.defaultParams.quantity || 1),
+          });
+        }}
+        style={{ width: "100%" }}
+      />
+    </div>
+  );
+};
+
 /** Capability-driven model controls shared by Edit (and later Generate). */
-export const AdvancedControls = ({ model, controls, onChange }: Props) => {
+export const AdvancedControls = ({
+  model,
+  controls,
+  onChange,
+  isEditMode = false,
+  hasImageInputs = false,
+}: Props) => {
   const [open, setOpen] = useState(false);
-  const caps = model.capabilities;
+  const settings = getEffectiveModelSettings(
+    model,
+    controls.channel,
+    isEditMode,
+  );
+  const caps = settings.capabilities;
   const pl = model.paramLimits || {};
 
-  const resolutionOptions = (model.resolutionOptions || ["1K", "2K", "4K"]).map(
-    (r) => ({ value: r, label: r }),
-  );
+  const resolutionOptions = (
+    settings.resolutionOptions || ["1K", "2K", "4K"]
+  ).map((r) => ({ value: r, label: r }));
 
   const grsaiVariantResolutions =
     caps.grsai_resolution && controls.grsaiModel
@@ -59,10 +122,14 @@ export const AdvancedControls = ({ model, controls, onChange }: Props) => {
     : [];
 
   const quantityMax = caps.maxImages || caps.maxMultiImage || 4;
+  const showQualitySelect = Boolean(
+    caps.quality_select &&
+      !(settings.channel?.qualityTextOnly && hasImageInputs),
+  );
 
   const hasAdvanced = Boolean(
     caps.optimize_prompt ||
-    caps.quality_select ||
+    showQualitySelect ||
     caps.google_search ||
     caps.negative_prompt ||
     caps.steps ||
@@ -246,17 +313,20 @@ export const AdvancedControls = ({ model, controls, onChange }: Props) => {
               </div>
             )}
 
-            {caps.quality_select && (
+            {showQualitySelect && (
               <div>
                 <sp-label>{t("label_quality")}</sp-label>
                 <SpPicker
                   value={controls.qualitySelect ?? "auto"}
-                  options={[
-                    { value: "auto", label: t("option_quality_auto") },
-                    { value: "low", label: t("option_quality_low") },
-                    { value: "medium", label: t("option_quality_medium") },
-                    { value: "high", label: t("option_quality_high") },
-                  ]}
+                  options={(settings.qualityOptions || [
+                    "auto",
+                    "low",
+                    "medium",
+                    "high",
+                  ]).map((quality) => ({
+                    value: quality,
+                    label: t(`option_quality_${quality}`),
+                  }))}
                   onChange={(v) => onChange({ qualitySelect: v })}
                   style={{ width: "100%" }}
                 />

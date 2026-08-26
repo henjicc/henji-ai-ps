@@ -38,6 +38,7 @@ export interface GenerateOptions {
   resolution?: string;
   quality?: string;
   googleSearch?: boolean;
+  channel?: string;
 
   // Grsai-specific
   grsaiModel?: string;
@@ -95,6 +96,19 @@ export interface ModelVariant {
   label: string;
 }
 
+/** A provider route whose capabilities and request model differ at runtime. */
+export interface ModelChannel {
+  id: string;
+  labelKey: string;
+  apiModelId?: string;
+  capabilities?: ModelCapabilities;
+  defaultParams?: Record<string, unknown>;
+  supportedRatios?: string[];
+  resolutionOptions?: string[];
+  qualityOptions?: string[];
+  qualityTextOnly?: boolean;
+}
+
 /** A registered model. Identity + capabilities + payload/request behavior. */
 export interface Model {
   id: string;
@@ -110,7 +124,10 @@ export interface Model {
   paramLimits?: Record<string, ParamLimit>;
   supportedRatios?: string[];
   resolutionOptions?: string[];
+  qualityOptions?: string[];
   modelVariants?: Record<string, ModelVariant>;
+  channels?: ModelChannel[];
+  defaultChannel?: string;
 
   /** Max pixel edge for the selection capture image sent to the provider. */
   maxInputImageDimension?: number;
