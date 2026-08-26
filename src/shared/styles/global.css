@@ -182,6 +182,13 @@ uxp-panel {
     white-space: nowrap;
 }
 
+.task-status-separator {
+    flex-shrink: 0;
+    margin: 0 2px;
+    color: var(--uxp-host-text-color-secondary);
+    opacity: 0.65;
+}
+
 .task-center-scroll {
     min-height: 0;
     overflow-y: auto;

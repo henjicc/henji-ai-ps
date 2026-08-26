@@ -280,6 +280,9 @@ export function TaskStatusBar({ onOpen }: { onOpen: () => void }) {
     >
       <UXPIcon icon={ListChecks} size={14} />
       <span className="task-status-summary">{taskSummaryText(tasks)}</span>
+      <span className="task-status-separator" aria-hidden="true">
+        ·
+      </span>
       <span className="task-status-action">{t("task_open_hint")}</span>
       <UXPIcon icon={ChevronRight} size={13} />
     </button>
