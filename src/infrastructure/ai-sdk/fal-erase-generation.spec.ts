@@ -159,9 +159,8 @@ describe("Fal SDK erase tools", () => {
       const model = ERASE_MODELS.find(
         (candidate) => candidate.id === fixture.legacyModelId,
       );
-      if (!model) throw new Error(`missing erase model ${fixture.legacyModelId}`);
-      const legacySubmit = vi.spyOn(model, "submit");
-
+      if (!model)
+        throw new Error(`missing erase model ${fixture.legacyModelId}`);
       const result = runtime.bridge.generate({
         legacyModelId: fixture.legacyModelId,
         payload: fixture.payload,
@@ -188,7 +187,7 @@ describe("Fal SDK erase tools", () => {
       expect(runtime.readCredential).toHaveBeenCalledWith("fal");
       expect(runtime.readCredential).toHaveBeenCalledTimes(1);
       expect(runtime.readEncodedMedia).not.toHaveBeenCalled();
-      expect(legacySubmit).not.toHaveBeenCalled();
+      expect("submit" in model).toBe(false);
       runtime.bridge.dispose();
     },
   );
@@ -256,5 +255,4 @@ describe("Fal SDK erase tools", () => {
     expect(observedSignal?.aborted).toBe(true);
     bridge.dispose();
   });
-
 });

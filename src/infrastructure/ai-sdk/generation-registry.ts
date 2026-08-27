@@ -1,7 +1,11 @@
 import { APIMART_GENERATION_BINDINGS } from "./generation-bindings/apimart";
 import { ERASE_GENERATION_BINDINGS } from "./generation-bindings/erase";
 import { FAL_GENERATION_BINDINGS } from "./generation-bindings/fal";
+import { GRSAI_GENERATION_BINDINGS } from "./generation-bindings/grsai";
 import { KIE_GENERATION_BINDINGS } from "./generation-bindings/kie";
+import { MODELSCOPE_GENERATION_BINDINGS } from "./generation-bindings/modelscope";
+import { BAILIAN_GENERATION_BINDINGS } from "./generation-bindings/bailian";
+import { VOLCENGINE_GENERATION_BINDINGS } from "./generation-bindings/volcengine";
 import type { SdkGenerationBinding } from "./generation-bindings/shared";
 
 export type {
@@ -14,6 +18,10 @@ const SDK_GENERATION_BINDINGS: readonly SdkGenerationBinding[] = [
   ...KIE_GENERATION_BINDINGS,
   ...APIMART_GENERATION_BINDINGS,
   ...FAL_GENERATION_BINDINGS,
+  ...GRSAI_GENERATION_BINDINGS,
+  ...MODELSCOPE_GENERATION_BINDINGS,
+  ...BAILIAN_GENERATION_BINDINGS,
+  ...VOLCENGINE_GENERATION_BINDINGS,
   ...ERASE_GENERATION_BINDINGS,
 ];
 

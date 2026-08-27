@@ -6,7 +6,6 @@ import {
   defineModel,
   falImageSize,
   imageCapabilities,
-  sdkManagedGenerate,
 } from "../shared/provider-model";
 
 interface FalModelConfig {
@@ -77,7 +76,6 @@ function createFalModel(config: FalModelConfig): Model {
       }
       return payload;
     },
-    generate: sdkManagedGenerate,
   });
 }
 

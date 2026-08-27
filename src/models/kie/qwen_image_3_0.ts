@@ -4,7 +4,6 @@ import {
   collectInputImages,
   defineModel,
   imageCapabilities,
-  sdkManagedGenerate,
 } from "../shared/provider-model";
 
 const RATIOS = ["1:1", "3:2", "2:3", "4:3", "3:4", "16:9", "9:16", "21:9"];
@@ -37,7 +36,6 @@ const model: Model = defineModel({
     }
     return payload;
   },
-  generate: sdkManagedGenerate,
 });
 
 export default model;

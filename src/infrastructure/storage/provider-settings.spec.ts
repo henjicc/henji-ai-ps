@@ -66,6 +66,11 @@ describe("provider settings", () => {
     ["kie-gpt-image-1.5", "kie-gpt-image-2"],
     ["kie-seedream-4-0", "kie-seedream-5-0-lite"],
     ["kie-seedream-4-5", "kie-seedream-5-0-lite"],
+    ["grsai-gpt-image-15", "grsai-gpt-image-2"],
+    ["modelscope-qwen-image-2512", "modelscope-z-image-turbo"],
+    ["modelscope-qwen-image-edit-2511", "modelscope-z-image-turbo"],
+    ["modelscope-firered-image-edit-1-1", "modelscope-z-image-turbo"],
+    ["modelscope-hidream-o1-image", "modelscope-z-image-turbo"],
   ])("migrates retired default model %s to %s", (retiredId, replacementId) => {
     localItems.set("default_edit_model", retiredId);
     localItems.set("default_gen_model", retiredId);
@@ -76,7 +81,7 @@ describe("provider settings", () => {
     expect(localItems.get("default_gen_model")).toBe(replacementId);
   });
 
-  it("removes retired KIE ids from persisted hidden models", () => {
+  it("removes every retired id from persisted hidden models", () => {
     localItems.set(
       "hidden_models",
       JSON.stringify([
@@ -84,12 +89,17 @@ describe("provider settings", () => {
         "kie-seedream-4-0",
         "kie-seedream-4-5",
         "grsai-gpt-image-15",
+        "modelscope-qwen-image-2512",
+        "modelscope-qwen-image-edit-2511",
+        "modelscope-firered-image-edit-1-1",
+        "modelscope-hidream-o1-image",
+        "apimart-gpt-image-2",
       ]),
     );
 
-    expect(getHiddenModels()).toEqual(["grsai-gpt-image-15"]);
+    expect(getHiddenModels()).toEqual(["apimart-gpt-image-2"]);
     expect(localItems.get("hidden_models")).toBe(
-      JSON.stringify(["grsai-gpt-image-15"]),
+      JSON.stringify(["apimart-gpt-image-2"]),
     );
   });
 
@@ -100,14 +110,14 @@ describe("provider settings", () => {
     expect(isProviderEnabled("fal")).toBe(true);
   });
 
-  it("persists public provider state but never enables internal PPIO", () => {
+  it("persists public provider state and ignores unknown providers", () => {
     setProviderEnabled("modelscope", true);
     setProviderEnabled("kie", false);
-    setProviderEnabled("ppio", true);
+    setProviderEnabled("unknown-provider", true);
 
     expect(isProviderEnabled("modelscope")).toBe(true);
     expect(isProviderEnabled("kie")).toBe(false);
-    expect(isProviderEnabled("ppio")).toBe(false);
-    expect(localItems.has("provider_enabled_ppio")).toBe(false);
+    expect(isProviderEnabled("unknown-provider")).toBe(false);
+    expect(localItems.has("provider_enabled_unknown-provider")).toBe(false);
   });
 });

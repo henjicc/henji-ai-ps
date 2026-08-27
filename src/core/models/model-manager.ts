@@ -242,9 +242,6 @@ class ModelManagerClass {
     if (caps.steps) {
       supported.steps = MODEL_SPECIFIC_PARAMS.steps;
     }
-    if (caps.guidance) {
-      supported.guidance = MODEL_SPECIFIC_PARAMS.guidance;
-    }
     if (caps.max_size_input) {
       supported.maxSize = MODEL_SPECIFIC_PARAMS.maxSize;
     }

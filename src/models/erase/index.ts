@@ -5,7 +5,7 @@ import falBriaEraser from "./fal-bria-eraser";
 import falFinegrainEraser from "./fal-finegrain-eraser";
 
 // Registry of available image-erase models. Order determines dropdown order.
-const ERASE_MODELS: EraseModel[] = [
+export const ERASE_MODELS: readonly EraseModel[] = [
   falFluxProErase,
   falBriaEraser,
   falFinegrainEraser,

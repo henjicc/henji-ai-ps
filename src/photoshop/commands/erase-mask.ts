@@ -9,7 +9,7 @@ import { isAdjustRatioEnabled, getRatioPresets } from "../../infrastructure/stor
 type PsDoc = NonNullable<typeof app.activeDocument>;
 type PsLayer = PsDoc["layers"][number];
 
-// Mirrors the PPIO-safe pixel cap already used for selection capture
+// Mirrors the safe pixel cap already used for selection capture
 // (`getSelectionBase64`), applied once after cropping so the image and mask
 // exports always share identical dimensions.
 const MAX_ERASE_PIXELS = 36000000;

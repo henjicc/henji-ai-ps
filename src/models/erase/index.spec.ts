@@ -29,13 +29,14 @@ describe("erase model provider filtering", () => {
     localItems.clear();
   });
 
-  it("never exposes the PPIO erase model", () => {
+  it("exposes exactly the three SDK-backed Fal erase models", () => {
     expect(getEraseModels()).toHaveLength(3);
-    expect(
-      getEraseModels().some(
-        (model) => (model.providerId || model.provider).toLowerCase() === "ppio",
-      ),
-    ).toBe(false);
+    expect(getEraseModels().map((model) => model.id)).toEqual([
+      "fal-flux-pro-erase",
+      "fal-bria-eraser",
+      "fal-finegrain-eraser",
+    ]);
+    expect(getEraseModels().every((model) => !("submit" in model))).toBe(true);
   });
 
   it("hides every FAL erase model when FAL is disabled", () => {

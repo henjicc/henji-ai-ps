@@ -16,7 +16,8 @@ import {
   expandToRatio,
   calculateAutoSizeDimensions,
 } from "../../shared/utils/size";
-import { getApiKey, isProviderEnabled } from "../../infrastructure/storage";
+import { isProviderEnabled } from "../../infrastructure/storage";
+import { AiRuntimeError } from "@henjicc/ai-sdk/runtime";
 import { t } from "../../i18n";
 import { captureActiveRegistrationReference } from "../../photoshop/queries/registration";
 import {
@@ -41,7 +42,6 @@ export interface GenControls {
   qualitySelect?: string;
   negativePrompt?: string;
   steps?: number;
-  guidance?: number;
   maxSize?: number;
   googleSearch?: boolean;
   grsaiModel?: string;
@@ -95,7 +95,6 @@ export function collectModelOptions(
     out.optimizePrompt = controls.optimizePrompt || "disabled";
   if (caps.negative_prompt) out.negativePrompt = controls.negativePrompt || "";
   if (caps.steps) out.steps = Number(controls.steps ?? 30);
-  if (caps.guidance) out.guidance = Number(controls.guidance ?? 3.5);
   if (caps.max_size_input) out.maxSize = Number(controls.maxSize ?? 2048);
   if (caps.resolution)
     out.resolution =
@@ -293,26 +292,20 @@ export async function runGeneration(
   });
 
   const sdkBridge =
-    input.sdkGenerationBridge ??
-    (getSdkGenerationBinding(model.id)
-      ? getDefaultSdkGenerationBridge()
-      : undefined);
-  let resultUrls: string[];
-  if (sdkBridge?.supports(model.id)) {
-    resultUrls = await sdkBridge.generate({
-      legacyModelId: model.id,
-      payload,
-      requestId:
-        input.requestId?.trim() || `${model.id}-${Date.now().toString(36)}`,
-      isCancelled,
-    });
-  } else {
-    const apiKey = await getApiKey(providerKey);
-    if (!apiKey) {
-      throw new Error(t("error_no_api_key") + ` (${model.provider})`);
-    }
-    resultUrls = await model.generate(payload, apiKey, isCancelled);
+    input.sdkGenerationBridge ?? getDefaultSdkGenerationBridge();
+  if (!getSdkGenerationBinding(model.id) || !sdkBridge.supports(model.id)) {
+    throw new AiRuntimeError(
+      "sdk_binding_missing",
+      `Registered Photoshop model has no SDK binding: ${model.id}`,
+    );
   }
+  const resultUrls = await sdkBridge.generate({
+    legacyModelId: model.id,
+    payload,
+    requestId:
+      input.requestId?.trim() || `${model.id}-${Date.now().toString(36)}`,
+    isCancelled,
+  });
   if (!resultUrls || resultUrls.length === 0) {
     throw new Error(t("error_no_images"));
   }

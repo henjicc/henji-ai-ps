@@ -331,7 +331,6 @@ describe("APIMart SDK request builders", () => {
           data: { images: [{ url: "https://result.fixture/out.png" }] },
         });
       });
-      const legacyGenerate = vi.spyOn(fixture.model, "generate");
       await runtime.bridge.generate({
         legacyModelId: fixture.legacyModelId,
         payload: fixture.model.createPayload(BASE_OPTIONS),
@@ -341,7 +340,7 @@ describe("APIMart SDK request builders", () => {
       expect(calls).toHaveLength(1);
       expect(calls[0].url).toBe(`https://api.apimart.ai${fixture.textRoute}`);
       expect(JSON.parse(String(calls[0].init?.body))).toEqual(fixture.textBody);
-      expect(legacyGenerate).not.toHaveBeenCalled();
+      expect("generate" in fixture.model).toBe(false);
       expect(runtime.readCredential).toHaveBeenCalledTimes(1);
       runtime.bridge.dispose();
     },
@@ -390,7 +389,6 @@ describe("Fal SDK request builders", () => {
     "$legacyModelId builds text and uploaded-media queue branches",
     async (fixture) => {
       vi.useFakeTimers();
-      const legacyGenerate = vi.spyOn(fixture.model, "generate");
       const calls: TransportCall[] = [];
       let uploadCount = 0;
       const statusUrl = "https://queue.fixture/requests/task/status";
@@ -464,7 +462,7 @@ describe("Fal SDK request builders", () => {
         },
       );
       expect(runtime.readCredential).toHaveBeenCalledTimes(2);
-      expect(legacyGenerate).not.toHaveBeenCalled();
+      expect("generate" in fixture.model).toBe(false);
       runtime.bridge.dispose();
     },
   );

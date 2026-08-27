@@ -2,7 +2,7 @@
 // prompt -> single async result) kept separate from the generation `Model`
 // system on purpose; its inputs/outputs do not match `GenerateOptions`.
 
-import type { CancelCheck, GenPayload } from "./index";
+import type { GenPayload } from "./index";
 
 export type EraseOutputFormat = "jpeg" | "png" | "webp";
 
@@ -49,9 +49,4 @@ export interface EraseModel {
   options?: EraseModelOption[];
 
   createPayload: (input: EraseSubmitInput) => GenPayload;
-  submit: (
-    payload: GenPayload,
-    apiKey: string,
-    isCancelled?: CancelCheck,
-  ) => Promise<string[]>;
 }

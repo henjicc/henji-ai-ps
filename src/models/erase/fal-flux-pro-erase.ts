@@ -1,5 +1,4 @@
 import type { EraseModel } from "../../core/types/erase";
-import { sdkManagedEraseSubmit } from "./sdk-managed-submit";
 
 const model: EraseModel = {
   id: "fal-flux-pro-erase",
@@ -13,7 +12,6 @@ const model: EraseModel = {
     _image: image,
     _mask: mask,
   }),
-  submit: sdkManagedEraseSubmit,
 };
 
 export default model;

@@ -1,4 +1,3 @@
-import { GrsaiApi } from "../../providers/grsai";
 import type { Model, ModelVariant } from "../../core/types";
 
 const ASPECT_RATIOS = [
@@ -225,6 +224,7 @@ const model: Model = {
       model: modelName,
       prompt,
       aspectRatio,
+      _resolution: normalizedResolution,
     };
 
     if (imagesToUpload.length > 0) {
@@ -236,10 +236,6 @@ const model: Model = {
     );
 
     return payload;
-  },
-
-  generate: async (payload, apiKey, isCancelled) => {
-    return await GrsaiApi.sendGenerateRequest(payload, apiKey, isCancelled);
   },
 };
 

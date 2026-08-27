@@ -1,5 +1,4 @@
 import type { EraseModel } from "../../core/types/erase";
-import { sdkManagedEraseSubmit } from "./sdk-managed-submit";
 
 const model: EraseModel = {
   id: "fal-finegrain-eraser",
@@ -28,8 +27,6 @@ const model: EraseModel = {
     _mask: mask,
     mode: options?.mode || "standard",
   }),
-
-  submit: sdkManagedEraseSubmit,
 };
 
 export default model;

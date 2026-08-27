@@ -1,4 +1,3 @@
-import { GrsaiApi } from "../../providers/grsai";
 import type { Model, ModelVariant } from "../../core/types";
 
 const ASPECT_RATIOS = [
@@ -144,10 +143,6 @@ const model: Model = {
       `[Grsai] Payload created: model=${modelName}, ratio=${aspectRatio}, images=${imagesToUpload.length}`,
     );
     return payload;
-  },
-
-  generate: async (payload, apiKey, isCancelled) => {
-    return await GrsaiApi.sendGenerateRequest(payload, apiKey, isCancelled);
   },
 };
 

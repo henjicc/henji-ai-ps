@@ -22,6 +22,15 @@ import { pack as falQwenImage30Pack } from "@henjicc/ai-sdk/models/fal/qwen-imag
 import { pack as falSeedream50LitePack } from "@henjicc/ai-sdk/models/fal/seedream-5.0-lite";
 import { pack as falSeedream50ProPack } from "@henjicc/ai-sdk/models/fal/seedream-5.0-pro";
 import { pack as falZImageTurboPack } from "@henjicc/ai-sdk/models/fal/z-image-turbo";
+import { pack as grsaiGptImage2Pack } from "@henjicc/ai-sdk/models/grsai/gpt-image-2";
+import { pack as grsaiNanoBanana2Pack } from "@henjicc/ai-sdk/models/grsai/nano-banana-2";
+import { pack as grsaiNanoBanana2LitePack } from "@henjicc/ai-sdk/models/grsai/nano-banana-2-lite";
+import { pack as grsaiNanoBananaProPack } from "@henjicc/ai-sdk/models/grsai/nano-banana-pro";
+import { pack as modelscopeZImageTurboPack } from "@henjicc/ai-sdk/models/modelscope/z-image-turbo";
+import { pack as bailianQwenImage30Pack } from "@henjicc/ai-sdk/models/bailian/qwen-image-3.0";
+import { pack as bailianZImageTurboPack } from "@henjicc/ai-sdk/models/bailian/z-image-turbo";
+import { pack as volcengineSeedream50LitePack } from "@henjicc/ai-sdk/models/volcengine/seedream-5.0-lite";
+import { pack as volcengineSeedream50ProPack } from "@henjicc/ai-sdk/models/volcengine/seedream-5.0-pro";
 import { pack as kieGptImage2Pack } from "@henjicc/ai-sdk/models/kie/gpt-image-2";
 import { pack as kieGrokImagine20Pack } from "@henjicc/ai-sdk/models/kie/grok-imagine-2.0";
 import { pack as kieNanoBanana2Pack } from "@henjicc/ai-sdk/models/kie/nano-banana-2";
@@ -64,6 +73,15 @@ export const PHOTOSHOP_GENERATION_PACKS = [
   falNanoBanana2Pack,
   falNanoBananaProPack,
   falGrokImagine20Pack,
+  grsaiNanoBanana2Pack,
+  grsaiNanoBanana2LitePack,
+  grsaiNanoBananaProPack,
+  grsaiGptImage2Pack,
+  modelscopeZImageTurboPack,
+  bailianQwenImage30Pack,
+  bailianZImageTurboPack,
+  volcengineSeedream50ProPack,
+  volcengineSeedream50LitePack,
 ] as const satisfies readonly GenerationPack[];
 
 export const PHOTOSHOP_ERASE_PACKS = [
@@ -86,7 +104,17 @@ const eraseDiscovery = createModelCapabilityDiscovery({
 });
 
 export const PHOTOSHOP_GENERATION_CAPABILITIES = generationDiscovery.search({
-  providerIds: { anyOf: ["kie", "apimart", "fal"] },
+  providerIds: {
+    anyOf: [
+      "kie",
+      "apimart",
+      "fal",
+      "grsai",
+      "modelscope",
+      "bailian",
+      "volcengine",
+    ],
+  },
   outputModalities: "image",
   operations: { anyOf: ["image-generation", "image-edit"] },
 });
@@ -103,7 +131,10 @@ function assertExactSelection(
   actualIds: readonly string[],
   expectedCount: number,
 ): void {
-  if (actualIds.length !== expectedCount || new Set(actualIds).size !== expectedCount) {
+  if (
+    actualIds.length !== expectedCount ||
+    new Set(actualIds).size !== expectedCount
+  ) {
     throw new Error(
       `${label} SDK selection must contain exactly ${expectedCount} unique models`,
     );
@@ -113,7 +144,7 @@ function assertExactSelection(
 assertExactSelection(
   "Photoshop generation",
   PHOTOSHOP_GENERATION_CAPABILITIES.map((item) => item.id),
-  27,
+  36,
 );
 assertExactSelection(
   "Photoshop erase",

@@ -10,7 +10,6 @@ import {
   collectInputImages,
   defineModel,
   imageCapabilities,
-  sdkManagedGenerate,
 } from "../shared/provider-model";
 
 interface ApiMartChannelConfig {
@@ -251,7 +250,6 @@ function createApiMartModel(config: ApiMartModelConfig): Model {
         options.isEditMode && config.editPath ? config.editPath : config.path;
       return payload;
     },
-    generate: sdkManagedGenerate,
   });
 }
 

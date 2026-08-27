@@ -1,4 +1,3 @@
-import { ModelScopeApi } from "../../providers/modelscope";
 import type { Model } from "../../core/types";
 
 const DEFAULT_NEGATIVE_PROMPT =
@@ -6,7 +5,6 @@ const DEFAULT_NEGATIVE_PROMPT =
 
 const PARAM_LIMITS = {
   steps: { min: 1, max: 100, default: 9 },
-  guidance: { min: 1.5, max: 20, default: 1.5 },
   maxSize: { min: 64, max: 4096, default: 2048 },
 };
 
@@ -46,14 +44,12 @@ const model: Model = {
     maxRefImages: 0,
     negative_prompt: true,
     steps: true,
-    guidance: true,
     max_size_input: true,
     edit: false,
   },
 
   defaultParams: {
     steps: PARAM_LIMITS.steps.default,
-    guidance: PARAM_LIMITS.guidance.default,
     maxSize: PARAM_LIMITS.maxSize.default,
     negativePrompt: DEFAULT_NEGATIVE_PROMPT,
   },
@@ -61,8 +57,7 @@ const model: Model = {
   paramLimits: PARAM_LIMITS,
 
   createPayload: (options) => {
-    const { prompt, width, height, negativePrompt, steps, guidance, maxSize } =
-      options;
+    const { prompt, width, height, negativePrompt, steps, maxSize } = options;
 
     const effectiveMaxSize = clamp(
       maxSize || PARAM_LIMITS.maxSize.default,
@@ -79,12 +74,6 @@ const model: Model = {
       PARAM_LIMITS.steps.min,
       PARAM_LIMITS.steps.max,
     );
-    const finalGuidance = clamp(
-      guidance || PARAM_LIMITS.guidance.default,
-      PARAM_LIMITS.guidance.min,
-      PARAM_LIMITS.guidance.max,
-    );
-
     const finalNegativePrompt =
       negativePrompt && negativePrompt.trim()
         ? negativePrompt.trim()
@@ -95,18 +84,13 @@ const model: Model = {
       prompt,
       size: `${finalWidth}x${finalHeight}`,
       steps: finalSteps,
-      guidance: finalGuidance,
       negative_prompt: finalNegativePrompt,
     };
 
     console.log(
-      `[Z-Image-Turbo] Payload created: ${finalWidth}x${finalHeight}, steps=${finalSteps}, guidance=${finalGuidance}`,
+      `[Z-Image-Turbo] Payload created: ${finalWidth}x${finalHeight}, steps=${finalSteps}`,
     );
     return payload;
-  },
-
-  generate: async (payload, apiKey, isCancelled) => {
-    return await ModelScopeApi.sendRequest(payload, apiKey, isCancelled);
   },
 };
 

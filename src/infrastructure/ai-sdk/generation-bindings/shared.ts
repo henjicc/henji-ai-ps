@@ -60,6 +60,17 @@ export function uploadedFilePaths(payload: GenPayload): string[] {
   return [...payload._imagesToUpload];
 }
 
+export function stringArray(value: unknown, field: string): string[] {
+  if (value === undefined) return [];
+  if (
+    !Array.isArray(value) ||
+    value.some((item) => typeof item !== "string" || !item.trim())
+  ) {
+    throw new Error(`SDK generation payload has invalid ${field} media`);
+  }
+  return [...value];
+}
+
 export function inputFor(payload: GenPayload): Record<string, unknown> {
   return requireObject(payload.input, "input");
 }

@@ -94,33 +94,12 @@ describe("ModelManager provider availability", () => {
     );
   });
 
-  it("keeps PPIO out of public models and defaults ModelScope off", () => {
-    expect(
-      ModelManager.getAllModels().some(
-        (model) =>
-          (model.providerId || model.provider).toLowerCase() === "ppio",
-      ),
-    ).toBe(false);
+  it("defaults ModelScope off", () => {
     expect(
       ModelManager.getVisibleModels().some(
         (model) => model.providerId === "modelscope",
       ),
     ).toBe(false);
-  });
-
-  it("hides every GPT Image 1.5 model by default", () => {
-    const gptImage15Ids = ModelManager.getAllModels()
-      .filter(
-        (model) =>
-          (model.sortFamily || "").toLowerCase() === "gpt image" &&
-          model.sortVersion === "1.5",
-      )
-      .map((model) => model.id);
-
-    expect(gptImage15Ids).toEqual(["grsai-gpt-image-15"]);
-    expect(gptImage15Ids.every((id) => ModelManager.isModelHidden(id))).toBe(
-      true,
-    );
   });
 
   it("keeps only the Fal Z Image Turbo variant available in Edit", () => {
@@ -135,20 +114,16 @@ describe("ModelManager provider availability", () => {
     expect(editableZImageIds).toEqual(["fal-z-image-turbo"]);
   });
 
-  it("allows a default-hidden model to be enabled explicitly", () => {
-    expect(ModelManager.isModelHidden("grsai-gpt-image-15")).toBe(true);
-
-    expect(ModelManager.toggleModelVisibility("grsai-gpt-image-15")).toBe(true);
-
-    expect(ModelManager.isModelHidden("grsai-gpt-image-15")).toBe(false);
-    expect(ModelManager.getModel("grsai-gpt-image-15")).toBeDefined();
-  });
-
-  it("does not expose the three retired KIE models", () => {
+  it("does not expose any retired model", () => {
     for (const retiredId of [
       "kie-gpt-image-1.5",
       "kie-seedream-4-0",
       "kie-seedream-4-5",
+      "grsai-gpt-image-15",
+      "modelscope-qwen-image-2512",
+      "modelscope-qwen-image-edit-2511",
+      "modelscope-firered-image-edit-1-1",
+      "modelscope-hidream-o1-image",
     ]) {
       expect(
         ModelManager.getAllModels().some((model) => model.id === retiredId),
@@ -181,6 +156,7 @@ describe("ModelManager provider availability", () => {
   it("falls back from a disabled provider and blocks stale model ids", () => {
     setProviderEnabled("modelscope", true);
     setDefaultEditModel("modelscope-qwen-image-edit-2511");
+    expect(getDefaultEditModel()).toBe("modelscope-z-image-turbo");
 
     setProviderEnabled("modelscope", false);
     ModelManager.handleProviderAvailabilityChange();
@@ -197,7 +173,7 @@ describe("ModelManager.getSupportedParams / filterParams", () => {
     const params = ModelManager.getSupportedParams("modelscope-z-image-turbo");
     expect(params.negativePrompt).toBeDefined();
     expect(params.steps).toBeDefined();
-    expect(params.guidance).toBeDefined();
+    expect(params.guidance).toBeUndefined();
     expect(params.maxSize).toBeDefined();
     expect(params.quality).toBeUndefined();
   });

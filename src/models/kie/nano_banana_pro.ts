@@ -1,5 +1,4 @@
 import type { Model } from "../../core/types";
-import { sdkManagedGenerate } from "../shared/provider-model";
 
 const ASPECT_RATIOS = [
   { str: "1:1", ratio: 1 },
@@ -110,8 +109,6 @@ const model: Model = {
     );
     return payload;
   },
-
-  generate: sdkManagedGenerate,
 };
 
 export default model;

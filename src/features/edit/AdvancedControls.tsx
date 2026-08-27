@@ -33,7 +33,6 @@ export function initControls(model: Model, isEditMode = false): EditControls {
     qualitySelect: (dp.quality as string) || "auto",
     negativePrompt: (dp.negativePrompt as string) || "",
     steps: (dp.steps as number) ?? pl.steps?.default ?? 30,
-    guidance: (dp.guidance as number) ?? pl.guidance?.default ?? 3.5,
     maxSize: (dp.maxSize as number) ?? pl.maxSize?.default ?? 2048,
     googleSearch: Boolean(dp.googleSearch),
     grsaiModel: dp.grsaiModel as string,
@@ -133,7 +132,6 @@ export const AdvancedControls = ({
     caps.google_search ||
     caps.negative_prompt ||
     caps.steps ||
-    caps.guidance ||
     caps.max_size_input,
   );
 
@@ -370,21 +368,6 @@ export const AdvancedControls = ({
                   max={pl.steps?.max ?? 100}
                   value={controls.steps ?? pl.steps?.default ?? 30}
                   onChange={(n) => onChange({ steps: n })}
-                />
-              </div>
-            )}
-
-            {caps.guidance && (
-              <div>
-                <sp-label>
-                  {t("label_guidance")}: {controls.guidance}
-                </sp-label>
-                <SpSlider
-                  min={pl.guidance?.min ?? 1.5}
-                  max={pl.guidance?.max ?? 20}
-                  step={0.5}
-                  value={controls.guidance ?? pl.guidance?.default ?? 3.5}
-                  onChange={(n) => onChange({ guidance: n })}
                 />
               </div>
             )}

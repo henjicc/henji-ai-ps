@@ -1,5 +1,4 @@
 import type { Model } from "../../core/types";
-import { GrsaiApi } from "../../providers/grsai";
 import {
   COMMON_RATIOS,
   closestRatio,
@@ -27,8 +26,6 @@ const model: Model = defineModel({
       ...(images.length > 0 ? { images } : {}),
     };
   },
-  generate: (payload, apiKey, isCancelled) =>
-    GrsaiApi.sendGenerateRequest(payload, apiKey, isCancelled),
 });
 
 export default model;

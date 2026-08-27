@@ -1,5 +1,4 @@
 import type { Model } from "../../core/types";
-import { sdkManagedGenerate } from "../shared/provider-model";
 
 const SUPPORTED_RATIOS = [
   "1:1",
@@ -118,8 +117,6 @@ const model: Model = {
     );
     return payload;
   },
-
-  generate: sdkManagedGenerate,
 };
 
 export default model;

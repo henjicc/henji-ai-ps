@@ -47,10 +47,10 @@ describe("provider model catalog", () => {
       expectedIds.every((id) => MODELS.some((model) => model.id === id)),
     ).toBe(true);
     expect(new Set(MODELS.map((model) => model.id)).size).toBe(MODELS.length);
-    expect(MODELS).toHaveLength(41);
+    expect(MODELS).toHaveLength(36);
   });
 
-  it("keeps SDK bindings limited to active generation models", () => {
+  it("binds every active generation model to exactly one SDK model", () => {
     const activeIds = new Set(MODELS.map((model) => model.id));
     const migratedIds = new Set(
       listSdkGenerationBindings()
@@ -74,15 +74,9 @@ describe("provider model catalog", () => {
     expect([...migratedIds].filter((id) => id.startsWith("fal-"))).toHaveLength(
       8,
     );
-    expect(migratedIds.size).toBe(27);
-    expect(MODELS.filter((model) => !migratedIds.has(model.id))).toHaveLength(
-      14,
-    );
-    expect(
-      MODELS.filter((model) => !migratedIds.has(model.id)).every(
-        (model) => typeof model.generate === "function",
-      ),
-    ).toBe(true);
+    expect(migratedIds.size).toBe(36);
+    expect(MODELS.every((model) => migratedIds.has(model.id))).toBe(true);
+    expect(MODELS.every((model) => !("generate" in model))).toBe(true);
     expect(MODELS.filter((model) => model.providerId === "kie")).toHaveLength(
       9,
     );
@@ -91,6 +85,17 @@ describe("provider model catalog", () => {
         ["kie-gpt-image-1.5", "kie-seedream-4-0", "kie-seedream-4-5"].includes(
           model.id,
         ),
+      ),
+    ).toBe(false);
+    expect(
+      MODELS.some((model) =>
+        [
+          "grsai-gpt-image-15",
+          "modelscope-qwen-image-2512",
+          "modelscope-qwen-image-edit-2511",
+          "modelscope-firered-image-edit-1-1",
+          "modelscope-hidream-o1-image",
+        ].includes(model.id),
       ),
     ).toBe(false);
   });
@@ -121,32 +126,30 @@ describe("provider model catalog", () => {
     });
   });
 
-  it("builds Bailian multimodal messages with images before text", () => {
+  it("stages Bailian media and official size parameters for the SDK", () => {
     const model = MODELS.find((item) => item.id === "bailian-qwen-image-3-0");
     const payload = model?.createPayload(options);
-    const content = payload?.input.messages[0].content;
-
-    expect(content).toEqual([
-      { image: options.selectionImage },
-      { image: options.referenceImages[0] },
-      { text: options.prompt },
-    ]);
-    expect(payload?.parameters.size).toMatch(/^\d+\*\d+$/);
+    expect(payload).toMatchObject({
+      prompt: options.prompt,
+      _aspectRatio: "16:9",
+      _count: 1,
+      _imagesToUpload: [options.selectionImage, options.referenceImages[0]],
+    });
   });
 
-  it("uses exact Volcengine ratio/resolution mapping and disables watermark", () => {
+  it("stages Volcengine media and official ratio parameters for the SDK", () => {
     const model = MODELS.find(
       (item) => item.id === "volcengine-seedream-5-0-pro",
     );
     const payload = model?.createPayload(options);
 
     expect(payload).toMatchObject({
-      model: "doubao-seedream-5-0-pro-260628",
-      size: "2816x1584",
-      watermark: false,
-      response_format: "url",
+      prompt: options.prompt,
+      _aspectRatio: "16:9",
+      _resolution: "2K",
+      _count: 1,
+      _imagesToUpload: [options.selectionImage, options.referenceImages[0]],
     });
-    expect(payload?.image).toHaveLength(2);
   });
 
   it("keeps Grsai Nano Banana 2 Lite free of guessed resolution fields", () => {

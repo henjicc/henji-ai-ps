@@ -155,7 +155,7 @@ export async function getSelectionCapture(
             bottom: bounds.bottom,
           } as any);
 
-          // 2.5 Resize if exceeds maxEdge or 36MP (PPIO Limit)
+          // 2.5 Resize if exceeds maxEdge or the shared 36MP limit
           const currentWidth = doc.width;
           const currentHeight = doc.height;
           const maxPixels = 36000000;

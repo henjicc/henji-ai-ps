@@ -98,13 +98,6 @@ export const MODEL_SPECIFIC_PARAMS: Record<string, ParamSchema> = {
     default: 9,
     description: "采样步数",
   },
-  guidance: {
-    type: ParamType.NUMBER,
-    min: 1.5,
-    max: 20,
-    default: 1.5,
-    description: "引导系数",
-  },
   maxSize: {
     type: ParamType.INTEGER,
     min: 64,

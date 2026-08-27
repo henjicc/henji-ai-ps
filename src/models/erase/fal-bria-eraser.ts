@@ -1,5 +1,4 @@
 import type { EraseModel } from "../../core/types/erase";
-import { sdkManagedEraseSubmit } from "./sdk-managed-submit";
 
 const model: EraseModel = {
   id: "fal-bria-eraser",
@@ -16,8 +15,6 @@ const model: EraseModel = {
     // an algorithmic one like SAM.
     mask_type: "manual",
   }),
-
-  submit: sdkManagedEraseSubmit,
 };
 
 export default model;

@@ -1,5 +1,4 @@
 import { describe, it, expect } from "vitest";
-import ppioSeedream45 from "./ppio/seedream_4_5";
 import kieNanoBanana2 from "./kie/nano_banana_2";
 import kieNanoBanana2Lite from "./kie/nano_banana_2_lite";
 import kieSeedream50Pro from "./kie/seedream_5_0_pro";
@@ -32,30 +31,6 @@ const base = (over: Partial<GenerateOptions>): GenerateOptions => ({
   height: 1024,
   isEditMode: false,
   ...over,
-});
-
-describe("PPIO Seedream 4.5 createPayload", () => {
-  it("applies quantity prefix and sequential options", () => {
-    const p = ppioSeedream45.createPayload(
-      base({ quantity: 2, quantityPrefix: "P " }),
-    );
-    expect(p.prompt).toBe("P a cat");
-    expect(p.sequential_image_generation).toBe("auto");
-    expect(p.sequential_image_generation_options).toEqual({ max_images: 2 });
-    expect(p.watermark).toBe(false);
-  });
-
-  it("merges selection image ahead of references in edit mode", () => {
-    const p = ppioSeedream45.createPayload(
-      base({
-        isEditMode: true,
-        selectionImage: "SEL",
-        referenceImages: ["R1", "R2"],
-      }),
-    );
-    expect(p.image).toEqual(["SEL", "R1", "R2"]);
-    expect(p.sequential_image_generation).toBe("disabled");
-  });
 });
 
 describe("KIE Nano Banana 2 createPayload", () => {

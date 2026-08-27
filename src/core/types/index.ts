@@ -31,7 +31,6 @@ export interface GenerateOptions {
   // ModelScope-style advanced params
   negativePrompt?: string;
   steps?: number;
-  guidance?: number;
   maxSize?: number;
 
   // KIE / resolution + quality
@@ -69,7 +68,6 @@ export interface ModelCapabilities {
   resolution?: boolean;
   negative_prompt?: boolean;
   steps?: boolean;
-  guidance?: boolean;
   max_size_input?: boolean;
   forceRatioLimit?: boolean;
   useModelRatios?: boolean;
@@ -133,9 +131,4 @@ export interface Model {
   maxInputImageDimension?: number;
 
   createPayload: (options: GenerateOptions) => GenPayload;
-  generate: (
-    payload: GenPayload,
-    apiKey: string,
-    isCancelled?: CancelCheck,
-  ) => Promise<string[]>;
 }

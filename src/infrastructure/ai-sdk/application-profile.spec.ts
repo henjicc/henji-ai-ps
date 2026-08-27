@@ -36,6 +36,15 @@ const GENERATION_IDS = [
   "fal-ai-nano-banana-2",
   "fal-ai-nano-banana-pro",
   "fal-ai-grok-imagine-2.0",
+  "grsai-nano-banana-2",
+  "grsai-nano-banana-2-lite",
+  "grsai-nano-banana-pro",
+  "grsai-gpt-image-2",
+  "Tongyi-MAI/Z-Image-Turbo",
+  "bailian-qwen-image-3.0",
+  "bailian-z-image-turbo",
+  "volcengine-seedream-5.0-pro",
+  "volcengine-seedream-5.0-lite",
 ] as const;
 
 const ERASE_IDS = [
@@ -45,7 +54,7 @@ const ERASE_IDS = [
 ] as const;
 
 describe("Photoshop SDK application profile", () => {
-  it("discovers only the 27 selected image generation capabilities", () => {
+  it("discovers only the 36 selected image generation capabilities", () => {
     expect(PHOTOSHOP_GENERATION_CAPABILITIES.map((item) => item.id)).toEqual(
       GENERATION_IDS,
     );
@@ -55,9 +64,15 @@ describe("Photoshop SDK application profile", () => {
       expect(item.profile.operations).toEqual(
         expect.arrayContaining(["image-generation"]),
       );
-      expect(["kie", "apimart", "fal"]).toContain(
-        item.profile.providerIds[0],
-      );
+      expect([
+        "kie",
+        "apimart",
+        "fal",
+        "grsai",
+        "modelscope",
+        "bailian",
+        "volcengine",
+      ]).toContain(item.profile.providerIds[0]);
     }
   });
 
@@ -72,7 +87,7 @@ describe("Photoshop SDK application profile", () => {
     }
   });
 
-  it("builds a modular client with only the 30 explicitly imported models", () => {
+  it("builds a modular client with only the 39 explicitly imported models", () => {
     const client = createPhotoshopGenerationClient(
       createUxpRuntimeContext({
         fetcher: async () => {
@@ -85,12 +100,20 @@ describe("Photoshop SDK application profile", () => {
       }),
     );
 
-    expect(PHOTOSHOP_SDK_PACKS).toHaveLength(30);
+    expect(PHOTOSHOP_SDK_PACKS).toHaveLength(39);
     expect(client.catalog.list().map((model) => model.meta.id)).toEqual([
       ...GENERATION_IDS,
       ...ERASE_IDS,
     ]);
-    expect(client.providers.list().sort()).toEqual(["apimart", "fal", "kie"]);
+    expect(client.providers.list().sort()).toEqual([
+      "apimart",
+      "bailian",
+      "fal",
+      "grsai",
+      "kie",
+      "modelscope",
+      "volcengine",
+    ]);
     client.dispose();
   });
 });

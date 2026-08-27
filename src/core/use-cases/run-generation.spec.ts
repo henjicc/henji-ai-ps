@@ -61,15 +61,13 @@ beforeEach(() => {
 
 describe("runGeneration provider gate", () => {
   it("rejects an internal or disabled provider before creating a request", async () => {
-    const generate = vi.fn();
     const model: Model = {
-      id: "ppio-test",
-      name: "PPIO Test",
-      provider: "PPIO",
-      providerId: "ppio",
+      id: "modelscope-disabled-test",
+      name: "ModelScope Disabled Test",
+      provider: "ModelScope",
+      providerId: "modelscope",
       capabilities: {},
       createPayload: vi.fn(() => ({})),
-      generate,
     };
 
     await expect(
@@ -81,7 +79,6 @@ describe("runGeneration provider gate", () => {
       }),
     ).rejects.toThrow("供应商已关闭");
     expect(model.createPayload).not.toHaveBeenCalled();
-    expect(generate).not.toHaveBeenCalled();
   });
 
   it("routes all nine active KIE models through SDK with zero legacy calls", async () => {
@@ -111,7 +108,6 @@ describe("runGeneration provider gate", () => {
     const bridge = new SdkGenerationBridge({
       client: createPhotoshopGenerationClient(runtime),
     });
-    const legacyCalls = new Map<string, ReturnType<typeof vi.fn>>();
     const kieBindings = listSdkGenerationBindings().filter((binding) =>
       binding.legacyModelId.startsWith("kie-"),
     );
@@ -120,12 +116,9 @@ describe("runGeneration provider gate", () => {
         (candidate) => candidate.id === binding.legacyModelId,
       );
       expect(registered).toBeDefined();
-      const legacyGenerate = vi.fn(registered!.generate);
-      legacyCalls.set(binding.legacyModelId, legacyGenerate);
-      const model: Model = { ...registered!, generate: legacyGenerate };
 
       const result = await runGeneration({
-        model,
+        model: registered!,
         prompt: "fixture prompt",
         controls: { resolution: "2K", qualityHigh: true },
         isEditMode: false,
@@ -143,7 +136,10 @@ describe("runGeneration provider gate", () => {
     }
 
     expect(
-      [...legacyCalls.values()].every((spy) => spy.mock.calls.length === 0),
+      kieBindings.every((binding) => {
+        const model = MODELS.find((item) => item.id === binding.legacyModelId);
+        return model !== undefined && !("generate" in model);
+      }),
     ).toBe(true);
     expect(secureGetItem).not.toHaveBeenCalled();
     expect(transportCalls).toHaveLength(9);
@@ -155,33 +151,36 @@ describe("runGeneration provider gate", () => {
     bridge.dispose();
   });
 
-  it("keeps the remaining fourteen generation models on one legacy execution", async () => {
-    secureGetItem.mockResolvedValue(new Uint8Array([107, 101, 121]));
-    const legacyModels = MODELS.filter(
-      (model) =>
-        !listSdkGenerationBindings().some(
-          (binding) => binding.legacyModelId === model.id,
-        ),
+  it("fails closed when an active product model loses its SDK binding", async () => {
+    const registered = MODELS.find(
+      (model) => model.id === "apimart-gpt-image-2",
     );
-    expect(legacyModels).toHaveLength(14);
+    expect(registered).toBeDefined();
+    const model: Model = { ...registered!, id: "unbound-fixture" };
+    const runtime = createUxpRuntimeContext({
+      fetcher: async () => {
+        throw new Error("missing binding must not reach transport");
+      },
+      readGenerationCredential: async () => "fixture-key",
+      readEncodedMedia: async () => {
+        throw new Error("missing binding must not read media");
+      },
+    });
+    const bridge = new SdkGenerationBridge({
+      client: createPhotoshopGenerationClient(runtime),
+    });
 
-    for (const registered of legacyModels) {
-      localItems.set(`provider_enabled_${registered.providerId}`, "true");
-      const generate = vi.fn(async () => ["https://result.example/legacy.png"]);
-      const model: Model = { ...registered, generate };
-
-      await expect(
-        runGeneration({
-          model,
-          prompt: "fixture prompt",
-          controls: { resolution: "2K" },
-          isEditMode: false,
-          snapRatio: false,
-        }),
-      ).resolves.toMatchObject({
-        resultUrls: ["https://result.example/legacy.png"],
-      });
-      expect(generate).toHaveBeenCalledTimes(1);
-    }
+    await expect(
+      runGeneration({
+        model,
+        prompt: "fixture prompt",
+        controls: { resolution: "2K" },
+        isEditMode: false,
+        snapRatio: false,
+        sdkGenerationBridge: bridge,
+      }),
+    ).rejects.toMatchObject({ code: "sdk_binding_missing" });
+    expect(secureGetItem).not.toHaveBeenCalled();
+    bridge.dispose();
   });
 });

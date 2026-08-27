@@ -251,20 +251,23 @@ async function main() {
       );
     }
 
-    assert.equal(report.generation.runtime.catalogSize, 30);
-    assert.equal(report.generation.runtime.packCount, 30);
-    assert.deepEqual([...report.generation.runtime.providerIds], [
-      "apimart",
-      "fal",
-      "kie",
-    ]);
-    assert.equal(new Set(report.generation.runtime.modelIds).size, 30);
+    assert.equal(report.generation.runtime.catalogSize, 39);
+    assert.equal(report.generation.runtime.packCount, 39);
+    assert.deepEqual(
+      [...report.generation.runtime.providerIds],
+      ["apimart", "bailian", "fal", "grsai", "kie", "modelscope", "volcengine"],
+    );
+    assert.equal(new Set(report.generation.runtime.modelIds).size, 39);
     assert.ok(
       report.generation.runtime.modelIds.every(
         (modelId) =>
           modelId.startsWith("apimart-") ||
+          modelId.startsWith("bailian-") ||
           modelId.startsWith("fal-") ||
-          modelId.startsWith("kie-"),
+          modelId.startsWith("grsai-") ||
+          modelId.startsWith("kie-") ||
+          modelId.startsWith("Tongyi-MAI/") ||
+          modelId.startsWith("volcengine-"),
       ),
       "Photoshop generation profile contains an unselected provider",
     );
@@ -293,7 +296,7 @@ async function main() {
       safeForNextStep: [
         "catalog full export",
         "runtime named adapter subset",
-        "Photoshop 30-model modular generation client",
+        "Photoshop 39-model modular generation client",
       ],
       auditOnly: ["runtime full namespace"],
       expectedBlocked: ["root client", "LLM"],
