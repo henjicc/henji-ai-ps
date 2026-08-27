@@ -60,8 +60,8 @@ async function runNormal(): Promise<unknown> {
     | { include_usage?: boolean }
     | undefined;
   if (
-    output?.text !== "hello" ||
-    output.reasoning !== "think" ||
+    output?.text !== "你好🌏" ||
+    output.reasoning !== "思考🧠" ||
     streamOptions?.include_usage !== true
   ) {
     throw new Error("LLM SSE fixture mismatch");

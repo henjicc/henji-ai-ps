@@ -1,10 +1,11 @@
 import { randomBytes } from "node:crypto";
 import { Buffer } from "node:buffer";
+import { spawn } from "node:child_process";
 import { mkdir, writeFile } from "node:fs/promises";
 import http from "node:http";
 import { resolve } from "node:path";
 import process from "node:process";
-import { clearTimeout, setTimeout } from "node:timers";
+import { clearTimeout, setImmediate, setTimeout } from "node:timers";
 import { fileURLToPath, URL } from "node:url";
 
 const projectRoot = resolve(fileURLToPath(new URL("..", import.meta.url)));
@@ -56,6 +57,19 @@ function writeSse(response, payload) {
   response.write(`data: ${JSON.stringify(payload)}\n\n`);
 }
 
+async function writeSseAcrossUtf8CodePoint(response, payload, codePoint) {
+  const frame = Buffer.from(`data: ${JSON.stringify(payload)}\n\n`, "utf8");
+  const encodedCodePoint = Buffer.from(codePoint, "utf8");
+  const codePointOffset = frame.indexOf(encodedCodePoint);
+  if (codePointOffset < 0 || encodedCodePoint.length < 2) {
+    throw new Error("UTF-8 split fixture code point is missing");
+  }
+  const splitOffset = codePointOffset + 1;
+  response.write(frame.subarray(0, splitOffset));
+  await new Promise((resolvePromise) => setImmediate(resolvePromise));
+  response.write(frame.subarray(splitOffset));
+}
+
 export async function createUxpSmokeFixtureServer(options = {}) {
   const nonce = options.nonce ?? randomBytes(18).toString("hex");
   const calls = [];
@@ -65,6 +79,7 @@ export async function createUxpSmokeFixtureServer(options = {}) {
   const pollsByKieTask = new Map();
   let uploads = 0;
   let abortedRequests = 0;
+  let llmUtf8SplitFrames = 0;
   let evidence;
 
   const server = http.createServer(async (request, response) => {
@@ -123,9 +138,12 @@ export async function createUxpSmokeFixtureServer(options = {}) {
           Connection: "keep-alive",
           "Content-Type": "text/event-stream",
         });
-        writeSse(response, {
-          choices: [{ delta: { reasoning_content: "think" } }],
-        });
+        await writeSseAcrossUtf8CodePoint(
+          response,
+          { choices: [{ delta: { reasoning_content: "思考🧠" } }] },
+          "思",
+        );
+        llmUtf8SplitFrames += 1;
         if (body.model === "smoke-abort") {
           const timer = setTimeout(() => response.end(), 10_000);
           response.on("close", () => {
@@ -134,7 +152,12 @@ export async function createUxpSmokeFixtureServer(options = {}) {
           });
           return;
         }
-        writeSse(response, { choices: [{ delta: { content: "hello" } }] });
+        await writeSseAcrossUtf8CodePoint(
+          response,
+          { choices: [{ delta: { content: "你好🌏" } }] },
+          "🌏",
+        );
+        llmUtf8SplitFrames += 1;
         writeSse(response, {
           choices: [],
           usage: { prompt_tokens: 2, completion_tokens: 3, total_tokens: 5 },
@@ -261,6 +284,7 @@ export async function createUxpSmokeFixtureServer(options = {}) {
       kiePolls,
       uploads,
       abortedRequests,
+      llmUtf8SplitFrames,
       unexpectedRequests,
     };
   }
@@ -308,6 +332,19 @@ async function main() {
     `${JSON.stringify(session, null, 2)}\n`,
     "utf8",
   );
+  const buildStatus = await new Promise((resolvePromise, reject) => {
+    const child = spawn(
+      process.execPath,
+      [resolve(projectRoot, "scripts/build-uxp-smoke.mjs")],
+      { cwd: projectRoot, stdio: "inherit" },
+    );
+    child.once("error", reject);
+    child.once("exit", (code) => resolvePromise(code));
+  });
+  if (buildStatus !== 0) {
+    await fixture.close();
+    throw new Error(`UXP smoke build failed with exit code ${buildStatus}`);
+  }
   process.stdout.write(`UXP smoke server ready at ${fixture.baseUrl}\n`);
   process.stdout.write("Session metadata: .uxp-smoke/session.json\n");
   const shutdown = async () => {

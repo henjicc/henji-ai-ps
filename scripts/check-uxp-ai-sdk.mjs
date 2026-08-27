@@ -299,7 +299,7 @@ async function main() {
         "Photoshop 39-model modular generation client",
       ],
       auditOnly: ["runtime full namespace"],
-      expectedBlocked: ["root client", "LLM"],
+      expectedBlocked: ["root client", "LLM barrel"],
       rootBlockers,
       bundles: report,
     };

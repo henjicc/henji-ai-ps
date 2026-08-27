@@ -9,8 +9,8 @@ importers:
   .:
     dependencies:
       '@henjicc/ai-sdk':
-        specifier: 0.1.7
-        version: 0.1.7
+        specifier: 0.1.8
+        version: 0.1.8
       lucide-react:
         specifier: ^1.21.0
         version: 1.21.0(react@19.2.7)
@@ -553,8 +553,8 @@ packages:
     resolution: {integrity: sha512-43/qtrDUokr7LJqoF2c3+RInu/t4zfrpYdoSDfYyhg52rwLV6TnOvdG4fXm7IkSB3wErkcmJS9iEhjVtOSEjjA==}
     engines: {node: ^18.18.0 || ^20.9.0 || >=21.1.0}
 
-  '@henjicc/ai-sdk@0.1.7':
-    resolution: {integrity: sha512-VGFbXa7swy0W6Xx6HWz5yk0mD7cGSy4ZBCNdZHyBkJy6mh0JMQaknca5NBwjagzcKYcVmoCLgqszoGOgQWaXUg==, tarball: https://npm.pkg.github.com/download/@henjicc/ai-sdk/0.1.7/66e3d13abc5e3a36b80eb2bd9149f18e5e552f01}
+  '@henjicc/ai-sdk@0.1.8':
+    resolution: {integrity: sha512-1EfNPtALkf9z++NeqTPjpOZd/9+2eLI+F+q0A5TaeQL1stoiIR0y3w4Gr8hiPXkB2SzyfUpLwllb0t87lDfV3g==, tarball: https://npm.pkg.github.com/download/@henjicc/ai-sdk/0.1.8/5670817e1de667add917458d5563e5191aeaae70}
 
   '@humanfs/core@0.19.2':
     resolution: {integrity: sha512-UhXNm+CFMWcbChXywFwkmhqjs3PRCmcSa/hfBgLIb7oQ5HNb1wS0icWsGtSAUNgefHeI+eBrA8I1fxmbHsGdvA==}
@@ -2694,7 +2694,7 @@ snapshots:
       '@eslint/core': 0.17.0
       levn: 0.4.1
 
-  '@henjicc/ai-sdk@0.1.7':
+  '@henjicc/ai-sdk@0.1.8':
     dependencies:
       '@ai-sdk/openai-compatible': 2.0.62(zod@4.4.3)
       '@ai-sdk/provider-utils': 4.0.40(zod@4.4.3)

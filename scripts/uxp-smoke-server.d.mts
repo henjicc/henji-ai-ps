@@ -7,6 +7,7 @@ export interface UxpSmokeFixtureServer {
     kiePolls: number;
     uploads: number;
     abortedRequests: number;
+    llmUtf8SplitFrames: number;
     unexpectedRequests: number;
   };
   getEvidence(): unknown;

@@ -121,8 +121,8 @@ function readEnvironment(): unknown {
     hostName: String(uxp.host.name),
     hostVersion: String(uxp.host.version),
     globals: {
-      TextEncoder: typeof TextEncoder === "function",
-      TextDecoder: typeof TextDecoder === "function",
+      TextEncoder: typeof globalThis.TextEncoder === "function",
+      TextDecoder: typeof globalThis.TextDecoder === "function",
       AbortController: typeof AbortController === "function",
       Blob: typeof Blob === "function",
       FormData: typeof FormData === "function",
@@ -131,6 +131,8 @@ function readEnvironment(): unknown {
       atob: typeof globalThis.atob === "function",
       ReadableStream: typeof ReadableStream === "function",
     },
+    missingTextCodecsExpected: true,
+    textCodecDependency: "none",
     activeDocument: document
       ? {
           id: document.id,
@@ -156,7 +158,10 @@ async function checkSecureStorage(): Promise<unknown> {
     };
   }>("uxp");
   const key = `henji-sdk-smoke-${__UXP_SMOKE_NONCE__}`;
-  const expected = new TextEncoder().encode(`smoke:${__UXP_SMOKE_NONCE__}`);
+  const expected = Uint8Array.from([
+    117, 120, 112, 45, 115, 101, 99, 117, 114, 101, 45, 115, 116, 111, 114, 97,
+    103, 101, 45, 115, 109, 111, 107, 101,
+  ]);
   try {
     await storage.secureStorage.setItem(key, expected);
     const read = await storage.secureStorage.getItem(key);

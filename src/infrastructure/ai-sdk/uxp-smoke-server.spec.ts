@@ -50,6 +50,15 @@ describe("UXP loopback smoke fixture server", () => {
     expect(fixture.snapshot().unexpectedRequests).toBe(2);
   });
 
+  it("exposes an exact loopback origin with a dynamic port", async () => {
+    fixture = await createUxpSmokeFixtureServer({ nonce: "fixture-nonce" });
+    const origin = new URL(fixture.baseUrl);
+    expect(origin.protocol).toBe("http:");
+    expect(origin.hostname).toBe("127.0.0.1");
+    expect(origin.port).toMatch(/^\d+$/);
+    expect(origin.pathname).toBe("/");
+  });
+
   it("serves deterministic KIE waiting/success and persists evidence", async () => {
     let persisted: unknown;
     fixture = await createUxpSmokeFixtureServer({
@@ -95,7 +104,7 @@ describe("UXP loopback smoke fixture server", () => {
     });
   });
 
-  it("emits reasoning, text, usage, stop and DONE SSE frames", async () => {
+  it("emits cross-chunk UTF-8 reasoning, text, usage, stop and DONE SSE frames", async () => {
     fixture = await createUxpSmokeFixtureServer({ nonce: "fixture-nonce" });
     const response = await fetch(
       `${fixture.baseUrl}/${fixture.nonce}/v1/chat/completions`,
@@ -103,10 +112,12 @@ describe("UXP loopback smoke fixture server", () => {
     );
     const body = await response.text();
     expect(body).toContain("reasoning_content");
-    expect(body).toContain('"content":"hello"');
+    expect(body).toContain('"reasoning_content":"思考🧠"');
+    expect(body).toContain('"content":"你好🌏"');
     expect(body).toContain('"usage"');
     expect(body).toContain('"finish_reason":"stop"');
     expect(body).toContain("data: [DONE]");
+    expect(fixture.snapshot().llmUtf8SplitFrames).toBe(2);
   });
 
   it("runs the SDK narrow streaming entry through reasoning/text/usage/stop", async () => {
@@ -146,12 +157,16 @@ describe("UXP loopback smoke fixture server", () => {
         },
       ),
     ).resolves.toMatchObject({ providerId: "openai", modelId: "smoke-llm" });
-    expect(completed).toEqual({ output: "hello", reasoningOutput: "think" });
+    expect(completed).toEqual({
+      output: "你好🌏",
+      reasoningOutput: "思考🧠",
+    });
     expect(events.map((event) => event.type)).toEqual([
       "ReasoningToken",
       "Token",
     ]);
     expect(includeUsage).toBe(true);
+    expect(fixture.snapshot().llmUtf8SplitFrames).toBe(2);
   });
 
   it("cancels the SDK narrow streaming entry with Abort", async () => {
