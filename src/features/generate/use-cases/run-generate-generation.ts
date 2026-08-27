@@ -13,6 +13,7 @@ export interface GenerateGenerationInput {
   referenceImages?: string[];
   controls?: GenerateControls;
   isCancelled?: CancelCheck;
+  requestId?: string;
   /** "Follow selection": coerce the selection to the nearest ratio. */
   followSelection: boolean;
 }
@@ -30,6 +31,7 @@ export async function runGenerateGeneration(
     referenceImages: input.referenceImages,
     controls: input.controls,
     isCancelled: input.isCancelled,
+    requestId: input.requestId,
     isEditMode: false,
     snapRatio: input.followSelection,
   });

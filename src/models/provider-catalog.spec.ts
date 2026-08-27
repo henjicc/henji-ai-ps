@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { MODELS } from "./index";
+import { listSdkGenerationBindings } from "../infrastructure/ai-sdk";
 
 const options = {
   prompt: "replace the subject",
@@ -46,6 +47,22 @@ describe("provider model catalog", () => {
       expectedIds.every((id) => MODELS.some((model) => model.id === id)),
     ).toBe(true);
     expect(new Set(MODELS.map((model) => model.id)).size).toBe(MODELS.length);
+    expect(MODELS).toHaveLength(44);
+  });
+
+  it("keeps the other 43 models on the legacy generation path", () => {
+    const migratedIds = new Set(
+      listSdkGenerationBindings().map((binding) => binding.legacyModelId),
+    );
+    expect([...migratedIds]).toEqual(["kie-z-image-turbo"]);
+    expect(MODELS.filter((model) => !migratedIds.has(model.id))).toHaveLength(
+      43,
+    );
+    expect(
+      MODELS.filter((model) => !migratedIds.has(model.id)).every(
+        (model) => typeof model.generate === "function",
+      ),
+    ).toBe(true);
   });
 
   it("stages APIMart edit images for provider upload", () => {

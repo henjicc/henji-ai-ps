@@ -1,0 +1,211 @@
+import {
+  createGenerationClient,
+  type GenerationClient,
+  type GenerationClientResult,
+} from "@henjicc/ai-sdk/generation";
+import { AiRuntimeError, cancelledError } from "@henjicc/ai-sdk/runtime";
+
+import type { CancelCheck, GenPayload } from "../../core/types";
+import { getApiKey } from "../storage";
+import { createUxpRuntimeContext, type UxpFetch } from "./runtime";
+import { getSdkGenerationBinding } from "./generation-registry";
+
+const DEFAULT_OPERATION_TIMEOUT_MS = 15 * 60 * 1_000;
+const DEFAULT_CANCEL_CHECK_INTERVAL_MS = 50;
+
+export interface SdkGenerationRequest {
+  legacyModelId: string;
+  payload: GenPayload;
+  requestId: string;
+  isCancelled?: CancelCheck;
+}
+
+export interface SdkGenerationBridgeOptions {
+  client: GenerationClient;
+  operationTimeoutMs?: number;
+  cancelCheckIntervalMs?: number;
+}
+
+function resultUrls(result: GenerationClientResult): string[] {
+  if (result.status === "failed") {
+    throw new AiRuntimeError(
+      "provider_task_failed",
+      "SDK generation returned a failed task",
+    );
+  }
+  const urls = result.url
+    .split("|||")
+    .map((url) => url.trim())
+    .filter(Boolean);
+  if (result.status === "completed" && urls.length === 0) {
+    throw new AiRuntimeError(
+      "empty_result",
+      "SDK generation completed without a result URL",
+    );
+  }
+  return urls;
+}
+
+export class SdkGenerationBridge {
+  private readonly client: GenerationClient;
+  private readonly operationTimeoutMs: number;
+  private readonly cancelCheckIntervalMs: number;
+  private readonly activeRuns = new Map<string, Promise<string[]>>();
+  private readonly activeTaskIds = new Map<string, string>();
+  private disposed = false;
+
+  constructor(options: SdkGenerationBridgeOptions) {
+    this.client = options.client;
+    this.operationTimeoutMs =
+      options.operationTimeoutMs ?? DEFAULT_OPERATION_TIMEOUT_MS;
+    this.cancelCheckIntervalMs =
+      options.cancelCheckIntervalMs ?? DEFAULT_CANCEL_CHECK_INTERVAL_MS;
+  }
+
+  supports(legacyModelId: string): boolean {
+    return getSdkGenerationBinding(legacyModelId) !== undefined;
+  }
+
+  generate(request: SdkGenerationRequest): Promise<string[]> {
+    if (this.disposed) {
+      throw new AiRuntimeError(
+        "client_disposed",
+        "SDK generation bridge has been disposed",
+      );
+    }
+
+    const active = this.activeRuns.get(request.requestId);
+    if (active) return active;
+
+    const run = this.execute(request).finally(() => {
+      if (this.activeRuns.get(request.requestId) === run) {
+        this.activeRuns.delete(request.requestId);
+      }
+    });
+    this.activeRuns.set(request.requestId, run);
+    return run;
+  }
+
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    for (const taskId of this.activeTaskIds.values()) {
+      this.client.cancel({ namespace: "generation", taskId });
+    }
+    this.activeRuns.clear();
+    this.activeTaskIds.clear();
+    this.client.dispose();
+  }
+
+  private async execute(request: SdkGenerationRequest): Promise<string[]> {
+    const binding = getSdkGenerationBinding(request.legacyModelId);
+    if (!binding) {
+      throw new AiRuntimeError(
+        "provider_not_found",
+        `No SDK generation binding for model: ${request.legacyModelId}`,
+      );
+    }
+
+    const params = binding.toSdkParams(request.payload);
+    let activeSdkTaskId = request.requestId;
+    let cancelTimer: ReturnType<typeof setInterval> | undefined;
+    let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
+
+    const cancelActive = () => {
+      this.client.cancel({
+        namespace: "generation",
+        taskId: activeSdkTaskId,
+      });
+    };
+    if (request.isCancelled?.()) {
+      throw cancelledError(request.requestId);
+    }
+    this.activeTaskIds.set(request.requestId, activeSdkTaskId);
+    if (request.isCancelled) {
+      cancelTimer = setInterval(() => {
+        if (request.isCancelled?.()) cancelActive();
+      }, this.cancelCheckIntervalMs);
+    }
+
+    const operation = async (): Promise<string[]> => {
+      const created = await this.client.generate({
+        modelId: binding.sdkModelId,
+        params,
+        requestId: request.requestId,
+      });
+      if (created.status === "completed") return resultUrls(created);
+      if (!created.taskId?.trim()) {
+        throw new AiRuntimeError(
+          "provider_task_failed",
+          "SDK generation returned pending without a task ID",
+        );
+      }
+
+      activeSdkTaskId = created.taskId;
+      this.activeTaskIds.set(request.requestId, activeSdkTaskId);
+      const completed = await this.client.continuePolling({
+        modelId: binding.sdkModelId,
+        taskId: created.taskId,
+        params,
+        requestId: request.requestId,
+      });
+      return resultUrls(completed);
+    };
+
+    const timeout = new Promise<never>((_resolve, reject) => {
+      timeoutTimer = setTimeout(() => {
+        cancelActive();
+        reject(
+          new AiRuntimeError(
+            "sdk_generation_timeout",
+            `SDK generation timed out after ${this.operationTimeoutMs}ms`,
+          ),
+        );
+      }, this.operationTimeoutMs);
+    });
+
+    try {
+      return await Promise.race([operation(), timeout]);
+    } catch (error) {
+      if (
+        request.isCancelled?.() ||
+        (error instanceof Error && error.name === "AbortError")
+      ) {
+        throw cancelledError(request.requestId);
+      }
+      throw error;
+    } finally {
+      if (cancelTimer) clearInterval(cancelTimer);
+      if (timeoutTimer) clearTimeout(timeoutTimer);
+      this.activeTaskIds.delete(request.requestId);
+    }
+  }
+}
+
+function createDefaultBridge(): SdkGenerationBridge {
+  const fetcher: UxpFetch = (url, init) => globalThis.fetch(url, init);
+  const runtime = createUxpRuntimeContext({
+    fetcher,
+    readGenerationCredential: getApiKey,
+    readEncodedMedia: async () => {
+      throw new Error(
+        "SDK media upload is not enabled for this generation path",
+      );
+    },
+  });
+  return new SdkGenerationBridge({
+    client: createGenerationClient({ runtime }),
+  });
+}
+
+let defaultBridge: SdkGenerationBridge | undefined;
+
+export function getDefaultSdkGenerationBridge(): SdkGenerationBridge {
+  defaultBridge ??= createDefaultBridge();
+  return defaultBridge;
+}
+
+export function disposeDefaultSdkGenerationBridge(): void {
+  defaultBridge?.dispose();
+  defaultBridge = undefined;
+}

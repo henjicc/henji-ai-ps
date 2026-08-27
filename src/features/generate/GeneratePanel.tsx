@@ -125,6 +125,7 @@ export const GeneratePanel = () => {
         prompt,
         referenceImages: genRefEnabled ? refImages : [],
         controls,
+        requestId: created.taskId,
         followSelection: ratioMode === FOLLOW_SELECTION,
         isCancelled: () =>
           cancelled ||

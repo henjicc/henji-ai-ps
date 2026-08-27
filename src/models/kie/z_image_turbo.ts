@@ -1,4 +1,3 @@
-import { KieApi } from "../../providers/kie";
 import type { Model } from "../../core/types";
 
 const ASPECT_RATIOS = [
@@ -68,8 +67,8 @@ const model: Model = {
     return payload;
   },
 
-  generate: async (payload, apiKey, isCancelled) => {
-    return await KieApi.sendRequest(payload, apiKey, isCancelled);
+  generate: async () => {
+    throw new Error("KIE Z-Image generation must use the SDK runtime");
   },
 };
 

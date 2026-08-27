@@ -40,6 +40,25 @@ const entrySources = {
       exportCount: Object.keys(runtimeExports).length,
     };
   `,
+  generation: `
+    import { createGenerationClient } from "@henjicc/ai-sdk/generation";
+    let networkCalls = 0;
+    const client = createGenerationClient({
+      runtime: {
+        transport: { fetch: async () => { networkCalls += 1; throw new Error("network disabled"); } },
+        credentials: { get: () => undefined },
+        media: { read: async () => { throw new Error("media disabled"); } },
+      },
+    });
+    const catalogSize = client.catalog.list().length;
+    client.dispose();
+    globalThis.__HENJI_UXP_SDK_GATE__ = {
+      entry: "generation",
+      networkCalls,
+      catalogSize,
+      disposed: true,
+    };
+  `,
   root: `
     import { createAIClient } from "@henjicc/ai-sdk";
     let networkCalls = 0;
@@ -144,6 +163,9 @@ async function buildEntry(tempRoot, name, source) {
       outDir,
       sourcemap: false,
       target: "es2020",
+      rollupOptions: {
+        treeshake: name === "generation" ? false : undefined,
+      },
     },
   });
 
@@ -209,7 +231,7 @@ async function main() {
       };
     }
 
-    for (const name of ["catalog", "runtime"]) {
+    for (const name of ["catalog", "runtime", "generation"]) {
       const unsafe = safeSubsetRisks.filter(
         (risk) => report[name].risks[risk] > 0,
       );
@@ -219,6 +241,12 @@ async function main() {
         `${name} contains UXP risk globals: ${unsafe}`,
       );
     }
+
+    assert.equal(
+      report.generation.runtime.catalogSize,
+      99,
+      "Generation-only catalog size changed",
+    );
 
     const rootBlockers = rootBlockerRisks.filter(
       (risk) => report.root.risks[risk] > 0,
@@ -234,10 +262,14 @@ async function main() {
 
     const result = {
       node: process.versions.node,
-      sdk: "@henjicc/ai-sdk@0.1.3",
-      safeForNextStep: ["catalog full export", "runtime named adapter subset"],
+      sdk: "@henjicc/ai-sdk@0.1.4",
+      safeForNextStep: [
+        "catalog full export",
+        "runtime named adapter subset",
+        "generation-only client",
+      ],
       auditOnly: ["runtime full namespace"],
-      expectedBlocked: ["root generation client", "LLM", "Fal upload"],
+      expectedBlocked: ["root client", "LLM"],
       rootBlockers,
       bundles: report,
     };

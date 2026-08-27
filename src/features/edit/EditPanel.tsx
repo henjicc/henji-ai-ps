@@ -116,6 +116,7 @@ export const EditPanel = () => {
           prompt,
           referenceImages: effectiveCaps?.ref_images ? refImages : [],
           controls,
+          requestId: created.taskId,
           registrationQuality,
           isCancelled: () =>
             cancelled ||

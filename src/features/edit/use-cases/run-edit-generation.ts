@@ -17,6 +17,7 @@ export interface EditGenerationInput {
   controls?: EditControls;
   isCancelled?: CancelCheck;
   registrationQuality?: RegistrationQuality;
+  requestId?: string;
 }
 
 /**

@@ -30,6 +30,7 @@ describe("erase model provider filtering", () => {
   });
 
   it("never exposes the PPIO erase model", () => {
+    expect(getEraseModels()).toHaveLength(3);
     expect(
       getEraseModels().some(
         (model) => (model.providerId || model.provider).toLowerCase() === "ppio",

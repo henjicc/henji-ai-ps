@@ -25,6 +25,11 @@ import {
   type RegistrationQuality,
 } from "../registration";
 import { getEffectiveModelSettings } from "../models/model-channel";
+import {
+  getDefaultSdkGenerationBridge,
+  getSdkGenerationBinding,
+  type SdkGenerationBridge,
+} from "../../infrastructure/ai-sdk";
 
 /** Capability-driven control values collected from the panel UI. */
 export interface GenControls {
@@ -56,6 +61,10 @@ export interface RunGenerationInput {
   /** Whether to coerce the selection to the nearest ratio before capture. */
   snapRatio: boolean;
   registrationQuality?: RegistrationQuality;
+  /** Stable task identity used by the SDK for deduplication and cancellation. */
+  requestId?: string;
+  /** Test/host lifecycle seam; production uses the module-level SDK bridge. */
+  sdkGenerationBridge?: SdkGenerationBridge;
 }
 
 export interface GenerationResult {
@@ -230,11 +239,6 @@ export async function runGeneration(
     }
   }
 
-  const apiKey = await getApiKey(providerKey);
-  if (!apiKey) {
-    throw new Error(t("error_no_api_key") + ` (${model.provider})`);
-  }
-
   if (caps.auto_size && controls.autoSizeMode) {
     const dims = calculateAutoSizeDimensions(
       width,
@@ -288,7 +292,27 @@ export async function runGeneration(
     ...collectModelOptions(model, controls, isEditMode),
   });
 
-  const resultUrls = await model.generate(payload, apiKey, isCancelled);
+  const sdkBridge =
+    input.sdkGenerationBridge ??
+    (getSdkGenerationBinding(model.id)
+      ? getDefaultSdkGenerationBridge()
+      : undefined);
+  let resultUrls: string[];
+  if (sdkBridge?.supports(model.id)) {
+    resultUrls = await sdkBridge.generate({
+      legacyModelId: model.id,
+      payload,
+      requestId:
+        input.requestId?.trim() || `${model.id}-${Date.now().toString(36)}`,
+      isCancelled,
+    });
+  } else {
+    const apiKey = await getApiKey(providerKey);
+    if (!apiKey) {
+      throw new Error(t("error_no_api_key") + ` (${model.provider})`);
+    }
+    resultUrls = await model.generate(payload, apiKey, isCancelled);
+  }
   if (!resultUrls || resultUrls.length === 0) {
     throw new Error(t("error_no_images"));
   }
