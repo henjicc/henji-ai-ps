@@ -16,6 +16,9 @@ import {
   apimartNanoBanana2,
   apimartNanoBanana2Lite,
   apimartNanoBananaPro,
+  apimartMidjourney,
+  apimartSeedream50Lite,
+  apimartSeedream50Pro,
   apimartZImageTurbo,
 } from "./apimart/catalog";
 import { getEffectiveModelSettings } from "../core/models/model-channel";
@@ -227,6 +230,31 @@ describe("documented image model contracts", () => {
     expect(payload.n).toBeUndefined();
   });
 
+  it("enforces APIMart Z-Image's documented 800-character prompt limit", () => {
+    const payload = apimartZImageTurbo.createPayload(
+      base({ prompt: "z".repeat(801) }),
+    );
+    expect(payload.prompt).toBe("z".repeat(800));
+  });
+
+  it("limits APIMart Midjourney edits to six uploaded images", () => {
+    const payload = apimartMidjourney.createPayload(
+      base({
+        isEditMode: true,
+        selectionImage: "SEL",
+        referenceImages: ["R1", "R2", "R3", "R4", "R5", "R6"],
+      }),
+    );
+    expect(payload._imagesToUpload).toEqual([
+      "SEL",
+      "R1",
+      "R2",
+      "R3",
+      "R4",
+      "R5",
+    ]);
+  });
+
   it("uses valid Fal minimum-area sizes for every common ratio", () => {
     for (const ratio of [
       "1:1",
@@ -252,11 +280,35 @@ describe("documented image model contracts", () => {
       base({ isEditMode: true, selectionImage: "data:image/png;base64,AA==" }),
     );
     expect(payload.image_size).toBeUndefined();
-    expect(payload._imagePreprocessor).toBe("opaque-jpeg-384-2048");
   });
 });
 
 describe("APIMart channel contracts", () => {
+  it("keeps Seedream 5 ratios within the provider's documented set", () => {
+    const documented = [
+      "1:1",
+      "4:3",
+      "3:4",
+      "16:9",
+      "9:16",
+      "3:2",
+      "2:3",
+      "2:1",
+      "1:2",
+      "21:9",
+    ];
+    expect(apimartSeedream50Pro.supportedRatios).toEqual(documented);
+    expect(apimartSeedream50Lite.supportedRatios).toEqual(documented);
+
+    const historicalFourByFive = base({ width: 800, height: 1000 });
+    expect(apimartSeedream50Pro.createPayload(historicalFourByFive).size).toBe(
+      "3:4",
+    );
+    expect(apimartSeedream50Lite.createPayload(historicalFourByFive).size).toBe(
+      "3:4",
+    );
+  });
+
   it("switches GPT Image 2 model, quality, and output count by channel", () => {
     const standard = apimartGptImage2.createPayload(
       base({ channel: "standard", quantity: 4, quality: "high" }),

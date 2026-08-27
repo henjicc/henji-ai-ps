@@ -1,8 +1,8 @@
-import { createGenerationClient } from "@henjicc/ai-sdk/generation";
 import { describe, expect, it, vi } from "vitest";
 
 import type { GenerateOptions, GenPayload } from "../../core/types";
 import { MODELS } from "../../models";
+import { createPhotoshopGenerationClient } from "./application-profile";
 import { SdkGenerationBridge } from "./generation-client";
 import { listSdkGenerationBindings } from "./generation-registry";
 import { createUxpRuntimeContext, type UxpFetch } from "./runtime";
@@ -201,7 +201,7 @@ function createFixture() {
     readEncodedMedia,
   });
   const bridge = new SdkGenerationBridge({
-    client: createGenerationClient({ runtime }),
+    client: createPhotoshopGenerationClient(runtime),
   });
   return { bridge, calls, readCredential, readEncodedMedia };
 }
@@ -224,10 +224,12 @@ function requestFor(
 describe("KIE SDK catalog request builders", () => {
   it("keeps the exact nine-model registry after retiring three old models", () => {
     expect(
-      listSdkGenerationBindings().map(({ legacyModelId, sdkModelId }) => ({
-        legacyModelId,
-        sdkModelId,
-      })),
+      listSdkGenerationBindings()
+        .filter((binding) => binding.legacyModelId.startsWith("kie-"))
+        .map(({ legacyModelId, sdkModelId }) => ({
+          legacyModelId,
+          sdkModelId,
+        })),
     ).toEqual(
       FIXTURES.map(({ legacyModelId, sdkModelId }) => ({
         legacyModelId,

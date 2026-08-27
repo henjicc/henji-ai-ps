@@ -4,13 +4,13 @@ import type {
   ModelCapabilities,
   ModelChannel,
 } from "../../core/types";
-import { ApiMartApi } from "../../providers/apimart";
 import {
   COMMON_RATIOS,
   closestRatio,
   collectInputImages,
   defineModel,
   imageCapabilities,
+  sdkManagedGenerate,
 } from "../shared/provider-model";
 
 interface ApiMartChannelConfig {
@@ -50,6 +50,7 @@ interface ApiMartModelConfig {
   path?: string;
   editPath?: string;
   includeN?: boolean;
+  promptMaxLength?: number;
   defaultChannel?: string;
   channels?: ApiMartChannelConfig[];
   extra?: (
@@ -86,11 +87,9 @@ function resolveChannelConfig(
     apiModelId: channel?.apiModelId ?? config.apiModelId,
     ratios: channel?.ratios ?? config.ratios,
     resolutions: channel?.resolutions ?? config.resolutions,
-    defaultResolution:
-      channel?.defaultResolution ?? config.defaultResolution,
+    defaultResolution: channel?.defaultResolution ?? config.defaultResolution,
     maxImages: channel?.maxImages ?? config.maxImages,
-    maxOutputImages:
-      channel?.maxOutputImages ?? config.maxOutputImages ?? 1,
+    maxOutputImages: channel?.maxOutputImages ?? config.maxOutputImages ?? 1,
     edit: channel?.edit ?? config.edit ?? true,
     qualityOptions: channel?.qualityOptions ?? config.qualityOptions,
     defaultQuality: channel?.defaultQuality ?? config.defaultQuality,
@@ -141,9 +140,7 @@ function aggregateCapabilities(
     ...first,
     edit: all.some((caps) => caps.edit !== false),
     ref_images: all.some((caps) => caps.ref_images === true),
-    ref_images_generate: all.some(
-      (caps) => caps.ref_images_generate === true,
-    ),
+    ref_images_generate: all.some((caps) => caps.ref_images_generate === true),
     maxRefImages: Math.max(...all.map((caps) => caps.maxRefImages || 0)),
     maxRefImagesGenerate: Math.max(
       ...all.map((caps) => caps.maxRefImagesGenerate || 0),
@@ -214,7 +211,10 @@ function createApiMartModel(config: ApiMartModelConfig): Model {
         ...(selectedChannel.apiModelId
           ? { model: selectedChannel.apiModelId }
           : {}),
-        prompt: options.prompt,
+        prompt:
+          config.promptMaxLength === undefined
+            ? options.prompt
+            : options.prompt.slice(0, config.promptMaxLength),
         [selectedChannel.ratioField]: ratio,
         ...(config.includeN === false ? {} : { n: quantity }),
         ...config.extra?.(options, images.length > 0),
@@ -227,8 +227,7 @@ function createApiMartModel(config: ApiMartModelConfig): Model {
           selectedChannel.resolutions[0];
         const resolution = selectedChannel.resolutions.includes(requested)
           ? requested
-          : selectedChannel.defaultResolution ||
-            selectedChannel.resolutions[0];
+          : selectedChannel.defaultResolution || selectedChannel.resolutions[0];
         payload.resolution =
           selectedChannel.resolutionCase === "lower"
             ? resolution.toLowerCase()
@@ -252,18 +251,23 @@ function createApiMartModel(config: ApiMartModelConfig): Model {
         options.isEditMode && config.editPath ? config.editPath : config.path;
       return payload;
     },
-    generate: async (payload, apiKey, isCancelled) => {
-      const path =
-        typeof payload._requestPath === "string"
-          ? payload._requestPath
-          : "/v1/images/generations";
-      delete payload._requestPath;
-      return ApiMartApi.sendRequest(payload, apiKey, isCancelled, path);
-    },
+    generate: sdkManagedGenerate,
   });
 }
 
 const EXTREME_RATIOS = [...COMMON_RATIOS, "1:4", "4:1", "1:8", "8:1"];
+const SEEDREAM_5_RATIOS = [
+  "1:1",
+  "4:3",
+  "3:4",
+  "16:9",
+  "9:16",
+  "3:2",
+  "2:3",
+  "2:1",
+  "1:2",
+  "21:9",
+];
 const GPT_RATIOS = [...COMMON_RATIOS, "2:1", "1:2", "3:1", "1:3", "9:21"];
 const GROK_EXT_RATIOS = ["1:1", "2:3", "3:2", "3:4", "4:3", "9:16", "16:9"];
 const GROK_OFFICIAL_RATIOS = [
@@ -295,7 +299,7 @@ export const apimartSeedream50Pro = createApiMartModel({
   id: "seedream-5-0-pro",
   name: "Seedream 5.0 Pro",
   apiModelId: "seedream-5-0-pro",
-  ratios: [...COMMON_RATIOS, "2:1", "1:2"],
+  ratios: SEEDREAM_5_RATIOS,
   resolutions: ["1K", "1.5K", "2K"],
   defaultResolution: "1.5K",
   maxImages: 10,
@@ -305,7 +309,7 @@ export const apimartSeedream50Lite = createApiMartModel({
   id: "seedream-5-0-lite",
   name: "Seedream 5.0 Lite",
   apiModelId: "seedream-5-0-lite",
-  ratios: [...COMMON_RATIOS, "2:1", "1:2"],
+  ratios: SEEDREAM_5_RATIOS,
   resolutions: ["2K", "3K", "4K"],
   defaultResolution: "2K",
   maxImages: 14,
@@ -331,6 +335,7 @@ export const apimartZImageTurbo = createApiMartModel({
   maxImages: 0,
   edit: false,
   includeN: false,
+  promptMaxLength: 800,
 });
 
 export const apimartGptImage2 = createApiMartModel({
@@ -422,7 +427,7 @@ export const apimartMidjourney = createApiMartModel({
   id: "midjourney",
   name: "Midjourney",
   ratios: COMMON_RATIOS,
-  maxImages: 8,
+  maxImages: 6,
   path: "/v1/midjourney/generations",
   editPath: "/v1/midjourney/generations/edits",
   includeN: false,

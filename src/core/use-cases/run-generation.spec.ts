@@ -1,4 +1,3 @@
-import { createGenerationClient } from "@henjicc/ai-sdk/generation";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Model } from "../types";
 
@@ -53,6 +52,7 @@ import { MODELS } from "../../models";
 import { SdkGenerationBridge } from "../../infrastructure/ai-sdk/generation-client";
 import { listSdkGenerationBindings } from "../../infrastructure/ai-sdk/generation-registry";
 import { createUxpRuntimeContext } from "../../infrastructure/ai-sdk/runtime";
+import { createPhotoshopGenerationClient } from "../../infrastructure/ai-sdk/application-profile";
 
 beforeEach(() => {
   localItems.clear();
@@ -109,10 +109,13 @@ describe("runGeneration provider gate", () => {
       },
     });
     const bridge = new SdkGenerationBridge({
-      client: createGenerationClient({ runtime }),
+      client: createPhotoshopGenerationClient(runtime),
     });
     const legacyCalls = new Map<string, ReturnType<typeof vi.fn>>();
-    for (const binding of listSdkGenerationBindings()) {
+    const kieBindings = listSdkGenerationBindings().filter((binding) =>
+      binding.legacyModelId.startsWith("kie-"),
+    );
+    for (const binding of kieBindings) {
       const registered = MODELS.find(
         (candidate) => candidate.id === binding.legacyModelId,
       );
@@ -150,5 +153,35 @@ describe("runGeneration provider gate", () => {
       ),
     ).toBe(true);
     bridge.dispose();
+  });
+
+  it("keeps the remaining fourteen generation models on one legacy execution", async () => {
+    secureGetItem.mockResolvedValue(new Uint8Array([107, 101, 121]));
+    const legacyModels = MODELS.filter(
+      (model) =>
+        !listSdkGenerationBindings().some(
+          (binding) => binding.legacyModelId === model.id,
+        ),
+    );
+    expect(legacyModels).toHaveLength(14);
+
+    for (const registered of legacyModels) {
+      localItems.set(`provider_enabled_${registered.providerId}`, "true");
+      const generate = vi.fn(async () => ["https://result.example/legacy.png"]);
+      const model: Model = { ...registered, generate };
+
+      await expect(
+        runGeneration({
+          model,
+          prompt: "fixture prompt",
+          controls: { resolution: "2K" },
+          isEditMode: false,
+          snapRatio: false,
+        }),
+      ).resolves.toMatchObject({
+        resultUrls: ["https://result.example/legacy.png"],
+      });
+      expect(generate).toHaveBeenCalledTimes(1);
+    }
   });
 });

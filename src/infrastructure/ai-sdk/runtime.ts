@@ -24,6 +24,29 @@ export interface UxpRuntimeDependencies {
   logSink?: UxpLogSink;
 }
 
+export interface ScopedCredentialReader {
+  read: GenerationCredentialReader;
+  clear(): void;
+}
+
+export function createScopedCredentialReader(
+  readCredential: GenerationCredentialReader,
+): ScopedCredentialReader {
+  const cache = new Map<string, Promise<string | null | undefined>>();
+  return {
+    read(providerId) {
+      const cached = cache.get(providerId);
+      if (cached) return cached;
+      const pending = Promise.resolve(readCredential(providerId));
+      cache.set(providerId, pending);
+      return pending;
+    },
+    clear() {
+      cache.clear();
+    },
+  };
+}
+
 export function createUxpTransport(fetcher: UxpFetch): Transport {
   return {
     fetch(url, init) {

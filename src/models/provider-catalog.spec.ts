@@ -50,11 +50,14 @@ describe("provider model catalog", () => {
     expect(MODELS).toHaveLength(41);
   });
 
-  it("keeps nine KIE models on SDK and the other 32 on legacy generation", () => {
+  it("keeps SDK bindings limited to active generation models", () => {
+    const activeIds = new Set(MODELS.map((model) => model.id));
     const migratedIds = new Set(
-      listSdkGenerationBindings().map((binding) => binding.legacyModelId),
+      listSdkGenerationBindings()
+        .map((binding) => binding.legacyModelId)
+        .filter((modelId) => activeIds.has(modelId)),
     );
-    expect([...migratedIds]).toEqual([
+    expect([...migratedIds].filter((id) => id.startsWith("kie-"))).toEqual([
       "kie-z-image-turbo",
       "kie-gpt-image-2",
       "kie-grok-imagine-2-0",
@@ -65,8 +68,15 @@ describe("provider model catalog", () => {
       "kie-seedream-5-0-lite",
       "kie-seedream-5-0-pro",
     ]);
+    expect(
+      [...migratedIds].filter((id) => id.startsWith("apimart-")),
+    ).toHaveLength(10);
+    expect([...migratedIds].filter((id) => id.startsWith("fal-"))).toHaveLength(
+      8,
+    );
+    expect(migratedIds.size).toBe(27);
     expect(MODELS.filter((model) => !migratedIds.has(model.id))).toHaveLength(
-      32,
+      14,
     );
     expect(
       MODELS.filter((model) => !migratedIds.has(model.id)).every(

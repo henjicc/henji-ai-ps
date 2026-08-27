@@ -1,5 +1,4 @@
 import type { GenerateOptions, Model } from "../../core/types";
-import { FalApi } from "../../providers/fal";
 import {
   COMMON_RATIOS,
   closestRatio,
@@ -7,6 +6,7 @@ import {
   defineModel,
   falImageSize,
   imageCapabilities,
+  sdkManagedGenerate,
 } from "../shared/provider-model";
 
 interface FalModelConfig {
@@ -22,7 +22,6 @@ interface FalModelConfig {
   quality?: boolean;
   imageField?: "image_urls" | "image_url";
   omitSizeWithImages?: boolean;
-  imagePreprocessor?: "opaque-jpeg-384-2048";
   extra?: (
     options: GenerateOptions,
     hasImages: boolean,
@@ -61,6 +60,7 @@ function createFalModel(config: FalModelConfig): Model {
             }
           : {}),
         ...config.extra?.(options, images.length > 0),
+        _aspectRatio: ratio,
         _endpoint:
           images.length > 0 ? config.editEndpoint : config.generateEndpoint,
       };
@@ -74,17 +74,10 @@ function createFalModel(config: FalModelConfig): Model {
       if (images.length > 0) {
         payload._imagesToUpload = images;
         payload._uploadTargetField = config.imageField || "image_urls";
-        if (config.imagePreprocessor) {
-          payload._imagePreprocessor = config.imagePreprocessor;
-        }
       }
       return payload;
     },
-    generate: async (payload, apiKey, isCancelled) => {
-      const endpoint = String(payload._endpoint);
-      delete payload._endpoint;
-      return FalApi.runQueueModel(endpoint, payload, apiKey, isCancelled);
-    },
+    generate: sdkManagedGenerate,
   });
 }
 
@@ -119,7 +112,6 @@ export const falQwenImage30 = createFalModel({
   maxImages: 3,
   sizeField: "image_size",
   omitSizeWithImages: true,
-  imagePreprocessor: "opaque-jpeg-384-2048",
 });
 
 export const falZImageTurbo = createFalModel({

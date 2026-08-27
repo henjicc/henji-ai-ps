@@ -6,11 +6,13 @@ export {
 export {
   createEncodedMediaReader,
   createGenerationCredentialStore,
+  createScopedCredentialReader,
   createUxpRuntimeContext,
   createUxpTransport,
   validateEncodedMedia,
   type EncodedMediaReader,
   type GenerationCredentialReader,
+  type ScopedCredentialReader,
   type UxpFetch,
   type UxpRuntimeDependencies,
 } from "./runtime";

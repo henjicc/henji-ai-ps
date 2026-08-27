@@ -10,7 +10,11 @@ import {
 } from "../../../../photoshop/commands/erase-mask";
 import { getSelectionBounds } from "../../../../photoshop/queries/selection";
 import { getEraseModel } from "../../../../models/erase";
-import { getApiKey } from "../../../../infrastructure/storage";
+import {
+  getDefaultSdkGenerationBridge,
+  type SdkGenerationBridge,
+} from "../../../../infrastructure/ai-sdk";
+import type { CancelCheck, GenPayload } from "../../../../core/types";
 import {
   useTaskStore,
   getCurrentDocumentContext,
@@ -24,6 +28,27 @@ import { t } from "../../../../i18n";
 // result's reveal-mask (expand-then-feather, see applyRevealMaskFromLayer).
 const ERASE_DEFAULT_FEATHER = 25;
 
+export interface RunSdkEraseInput {
+  modelId: string;
+  payload: GenPayload;
+  requestId: string;
+  isCancelled?: CancelCheck;
+  sdkGenerationBridge?: SdkGenerationBridge;
+}
+
+export async function runSdkErase(input: RunSdkEraseInput): Promise<string[]> {
+  const bridge = input.sdkGenerationBridge ?? getDefaultSdkGenerationBridge();
+  if (!bridge.supports(input.modelId)) {
+    throw new Error(`No SDK erase binding for model: ${input.modelId}`);
+  }
+  return bridge.generate({
+    legacyModelId: input.modelId,
+    payload: input.payload,
+    requestId: input.requestId,
+    isCancelled: input.isCancelled,
+  });
+}
+
 /** Create the red paint layer and enter full-page drawing mode. */
 export async function enterEraseDrawing(
   modelId: string,
@@ -34,9 +59,6 @@ export async function enterEraseDrawing(
 
   const model = getEraseModel(modelId);
   if (!model) throw new Error(t("error_no_erase_model"));
-
-  const apiKey = await getApiKey(model.providerId || model.provider);
-  if (!apiKey) throw new Error(t("error_no_api_key") + ` (${model.provider})`);
 
   const { layerId, prevForegroundColor, prevToolId } = await enterEraseMode(
     t("label_erase_mask_layer"),
@@ -130,9 +152,6 @@ export async function confirmErase(): Promise<void> {
     // progress now live in the task center, same as Edit-tab generation.
     await exitAndRestore();
 
-    const apiKey = await getApiKey(model.providerId || model.provider);
-    if (!apiKey) throw new Error(t("error_no_api_key") + ` (${model.provider})`);
-
     const payload = model.createPayload({
       image,
       mask,
@@ -144,7 +163,12 @@ export async function confirmErase(): Promise<void> {
       cancelled ||
       useTaskStore.getState().tasks[created.taskId]?.status === TASK_STATUS_CANCELLED;
 
-    const resultUrls = await model.submit(payload, apiKey, isCancelled);
+    const resultUrls = await runSdkErase({
+      modelId: model.id,
+      payload,
+      requestId: created.taskId,
+      isCancelled,
+    });
     if (!resultUrls || resultUrls.length === 0) {
       throw new Error(t("error_no_images"));
     }
@@ -197,9 +221,6 @@ export async function eraseFromExistingSelection(
   const model = getEraseModel(modelId);
   if (!model) throw new Error(t("error_no_erase_model"));
 
-  const apiKey = await getApiKey(model.providerId || model.provider);
-  if (!apiKey) throw new Error(t("error_no_api_key") + ` (${model.provider})`);
-
   const created = useTaskStore.getState().createTask({
     documentId: ctx.documentId,
     documentName: ctx.documentName,
@@ -236,7 +257,12 @@ export async function eraseFromExistingSelection(
       cancelled ||
       useTaskStore.getState().tasks[created.taskId]?.status === TASK_STATUS_CANCELLED;
 
-    const resultUrls = await model.submit(payload, apiKey, isCancelled);
+    const resultUrls = await runSdkErase({
+      modelId: model.id,
+      payload,
+      requestId: created.taskId,
+      isCancelled,
+    });
     if (!resultUrls || resultUrls.length === 0) {
       throw new Error(t("error_no_images"));
     }
@@ -284,9 +310,6 @@ export async function startSelectionAdjustment(
 
   const model = getEraseModel(modelId);
   if (!model) throw new Error(t("error_no_erase_model"));
-
-  const apiKey = await getApiKey(model.providerId || model.provider);
-  if (!apiKey) throw new Error(t("error_no_api_key") + ` (${model.provider})`);
 
   const baseStencilLayerId = await createStencilFromSelection(`erase_base_${Date.now()}`);
   useEraseStore.getState().startAdjustingSelection({

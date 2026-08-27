@@ -1,6 +1,6 @@
-import { createGenerationClient } from "@henjicc/ai-sdk/generation";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { createPhotoshopGenerationClient } from "./application-profile";
 import { SdkGenerationBridge } from "./generation-client";
 import {
   getSdkGenerationBinding,
@@ -60,7 +60,7 @@ function createFixture(
     },
   });
   const bridge = new SdkGenerationBridge({
-    client: createGenerationClient({ runtime }),
+    client: createPhotoshopGenerationClient(runtime),
     operationTimeoutMs: options.operationTimeoutMs,
     cancelCheckIntervalMs: options.cancelCheckIntervalMs,
   });
@@ -91,7 +91,11 @@ afterEach(() => {
 
 describe("SDK generation registry", () => {
   it("maps all eleven SDK-covered KIE generation models", () => {
-    expect(listSdkGenerationBindings()).toHaveLength(9);
+    expect(
+      listSdkGenerationBindings().filter((binding) =>
+        binding.legacyModelId.startsWith("kie-"),
+      ),
+    ).toHaveLength(9);
     const binding = getSdkGenerationBinding("kie-z-image-turbo");
     expect(binding?.sdkModelId).toBe("kie-z-image");
     expect(

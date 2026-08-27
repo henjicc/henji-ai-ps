@@ -1,13 +1,17 @@
-import {
-  createGenerationClient,
-  type GenerationClient,
-  type GenerationClientResult,
-} from "@henjicc/ai-sdk/generation";
+import type {
+  GenerationClient,
+  GenerationClientResult,
+} from "@henjicc/ai-sdk/generation/core";
 import { AiRuntimeError, cancelledError } from "@henjicc/ai-sdk/runtime";
 
 import type { CancelCheck, GenPayload } from "../../core/types";
 import { getApiKey } from "../storage";
-import { createUxpRuntimeContext, type UxpFetch } from "./runtime";
+import { createPhotoshopGenerationClient } from "./application-profile";
+import {
+  createScopedCredentialReader,
+  createUxpRuntimeContext,
+  type UxpFetch,
+} from "./runtime";
 import { getSdkGenerationBinding } from "./generation-registry";
 
 const DEFAULT_OPERATION_TIMEOUT_MS = 15 * 60 * 1_000;
@@ -24,6 +28,7 @@ export interface SdkGenerationBridgeOptions {
   client: GenerationClient;
   operationTimeoutMs?: number;
   cancelCheckIntervalMs?: number;
+  onIdle?: () => void;
 }
 
 function resultUrls(result: GenerationClientResult): string[] {
@@ -50,6 +55,7 @@ export class SdkGenerationBridge {
   private readonly client: GenerationClient;
   private readonly operationTimeoutMs: number;
   private readonly cancelCheckIntervalMs: number;
+  private readonly onIdle?: () => void;
   private readonly activeRuns = new Map<string, Promise<string[]>>();
   private readonly activeTaskIds = new Map<string, string>();
   private disposed = false;
@@ -60,6 +66,7 @@ export class SdkGenerationBridge {
       options.operationTimeoutMs ?? DEFAULT_OPERATION_TIMEOUT_MS;
     this.cancelCheckIntervalMs =
       options.cancelCheckIntervalMs ?? DEFAULT_CANCEL_CHECK_INTERVAL_MS;
+    this.onIdle = options.onIdle;
   }
 
   supports(legacyModelId: string): boolean {
@@ -80,6 +87,7 @@ export class SdkGenerationBridge {
     const run = this.execute(request).finally(() => {
       if (this.activeRuns.get(request.requestId) === run) {
         this.activeRuns.delete(request.requestId);
+        if (this.activeRuns.size === 0) this.onIdle?.();
       }
     });
     this.activeRuns.set(request.requestId, run);
@@ -95,6 +103,7 @@ export class SdkGenerationBridge {
     this.activeRuns.clear();
     this.activeTaskIds.clear();
     this.client.dispose();
+    this.onIdle?.();
   }
 
   private async execute(request: SdkGenerationRequest): Promise<string[]> {
@@ -106,7 +115,7 @@ export class SdkGenerationBridge {
       );
     }
 
-    const params = binding.toSdkParams(request.payload);
+    const params = await binding.toSdkParams(request.payload);
     let activeSdkTaskId = request.requestId;
     let cancelTimer: ReturnType<typeof setInterval> | undefined;
     let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
@@ -184,9 +193,10 @@ export class SdkGenerationBridge {
 
 function createDefaultBridge(): SdkGenerationBridge {
   const fetcher: UxpFetch = (url, init) => globalThis.fetch(url, init);
+  const credentials = createScopedCredentialReader(getApiKey);
   const runtime = createUxpRuntimeContext({
     fetcher,
-    readGenerationCredential: getApiKey,
+    readGenerationCredential: credentials.read,
     readEncodedMedia: async () => {
       throw new Error(
         "SDK media upload is not enabled for this generation path",
@@ -194,7 +204,8 @@ function createDefaultBridge(): SdkGenerationBridge {
     },
   });
   return new SdkGenerationBridge({
-    client: createGenerationClient({ runtime }),
+    client: createPhotoshopGenerationClient(runtime),
+    onIdle: credentials.clear,
   });
 }
 

@@ -1,0 +1,471 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("../../shared/utils/image", () => ({
+  prepareOpaqueJpegBase64Image: vi.fn(
+    async () => "data:image/jpeg;base64,/9j/",
+  ),
+}));
+
+import type { GenerateOptions } from "../../core/types";
+import {
+  apimartGptImage2,
+  apimartGrokImagine20,
+  apimartMidjourney,
+  apimartNanoBanana2,
+  apimartNanoBanana2Lite,
+  apimartNanoBananaPro,
+  apimartQwenImage30,
+  apimartSeedream50Lite,
+  apimartSeedream50Pro,
+  apimartZImageTurbo,
+} from "../../models/apimart/catalog";
+import { createPhotoshopGenerationClient } from "./application-profile";
+import {
+  FAL_FIXTURES,
+  type GenerationFixture,
+} from "./fal-generation-fixtures";
+import { SdkGenerationBridge } from "./generation-client";
+import {
+  createScopedCredentialReader,
+  createUxpRuntimeContext,
+  type UxpFetch,
+} from "./runtime";
+
+const PNG_DATA_URI = "data:image/png;base64,iVBORw0KGgo=";
+const AP_UPLOAD_URL = "https://api.apimart.ai/v1/uploads/images";
+const FAL_INITIATE_URL =
+  "https://rest.fal.ai/storage/upload/initiate?storage_type=fal-cdn-v3";
+
+const BASE_OPTIONS: GenerateOptions = {
+  prompt: "fixture prompt",
+  width: 1600,
+  height: 900,
+  isEditMode: false,
+  referenceImages: [],
+  selectionImage: null,
+  resolution: "2K",
+  quality: "medium",
+  quantity: 1,
+  quantityPrefix: "",
+  watermark: false,
+};
+
+interface TransportCall {
+  url: string;
+  init?: RequestInit;
+}
+
+const APIMART_FIXTURES: readonly GenerationFixture[] = [
+  {
+    legacyModelId: "apimart-seedream-5-0-pro",
+    model: apimartSeedream50Pro,
+    textRoute: "/v1/images/generations",
+    mediaOptions: { isEditMode: true },
+    textBody: {
+      model: "seedream-5-0-pro",
+      prompt: "fixture prompt",
+      size: "16:9",
+      resolution: "2K",
+      background: "opaque",
+      nsfw_check: false,
+    },
+    mediaBody: {
+      model: "seedream-5-0-pro",
+      prompt: "fixture prompt",
+      size: "16:9",
+      resolution: "2K",
+      background: "opaque",
+      nsfw_check: false,
+      image_urls: ["https://upload.fixture/input.png"],
+    },
+  },
+  {
+    legacyModelId: "apimart-seedream-5-0-lite",
+    model: apimartSeedream50Lite,
+    textRoute: "/v1/images/generations",
+    mediaOptions: { isEditMode: true },
+    textBody: {
+      model: "seedream-5-0-lite",
+      prompt: "fixture prompt",
+      size: "16:9",
+      resolution: "2K",
+      n: 1,
+      sequential_image_generation: "disabled",
+      nsfw_check: false,
+    },
+    mediaBody: {
+      model: "seedream-5-0-lite",
+      prompt: "fixture prompt",
+      size: "16:9",
+      resolution: "2K",
+      n: 1,
+      sequential_image_generation: "disabled",
+      nsfw_check: false,
+      image_urls: ["https://upload.fixture/input.png"],
+    },
+  },
+  {
+    legacyModelId: "apimart-qwen-image-3-0",
+    model: apimartQwenImage30,
+    textRoute: "/v1/images/generations",
+    mediaOptions: { isEditMode: true },
+    textBody: {
+      model: "qwen-image-3.0",
+      prompt: "fixture prompt",
+      size: "16:9",
+      resolution: "2K",
+      n: 1,
+      prompt_extend: false,
+      nsfw_check: false,
+    },
+    mediaBody: {
+      model: "qwen-image-3.0",
+      prompt: "fixture prompt",
+      size: "16:9",
+      resolution: "2K",
+      n: 1,
+      prompt_extend: false,
+      nsfw_check: false,
+      image_urls: ["https://upload.fixture/input.png"],
+    },
+  },
+  {
+    legacyModelId: "apimart-z-image-turbo",
+    model: apimartZImageTurbo,
+    textRoute: "/v1/images/generations",
+    textBody: {
+      model: "z-image-turbo",
+      prompt: "fixture prompt",
+      size: "16:9",
+      resolution: "2K",
+      prompt_extend: false,
+      nsfw_check: false,
+    },
+  },
+  {
+    legacyModelId: "apimart-gpt-image-2",
+    model: apimartGptImage2,
+    textRoute: "/v1/images/generations",
+    textBody: {
+      model: "gpt-image-2",
+      prompt: "fixture prompt",
+      n: 1,
+      size: "16:9",
+      resolution: "2k",
+      nsfw_check: false,
+    },
+    mediaOptions: { channel: "official", isEditMode: true },
+    mediaBody: {
+      model: "gpt-image-2-official",
+      prompt: "fixture prompt",
+      n: 1,
+      size: "16:9",
+      resolution: "2k",
+      quality: "auto",
+      background: "auto",
+      nsfw_check: false,
+      image_urls: ["https://upload.fixture/input.png"],
+    },
+  },
+  {
+    legacyModelId: "apimart-nano-banana-2",
+    model: apimartNanoBanana2,
+    textRoute: "/v1/images/generations",
+    textBody: {
+      model: "gemini-3.1-flash-image-preview",
+      prompt: "fixture prompt",
+      size: "16:9",
+      resolution: "2K",
+      google_search: false,
+      google_image_search: false,
+      nsfw_check: false,
+    },
+    mediaOptions: { channel: "official", isEditMode: true },
+    mediaBody: {
+      model: "gemini-3.1-flash-image-preview-official",
+      prompt: "fixture prompt",
+      size: "16:9",
+      resolution: "2K",
+      google_search: false,
+      google_image_search: false,
+      nsfw_check: false,
+      image_urls: ["https://upload.fixture/input.png"],
+    },
+  },
+  {
+    legacyModelId: "apimart-nano-banana-2-lite",
+    model: apimartNanoBanana2Lite,
+    textRoute: "/v1/images/generations",
+    textBody: {
+      model: "gemini-3.1-flash-lite-image-ext",
+      prompt: "fixture prompt",
+      size: "16:9",
+      n: 1,
+      nsfw_check: false,
+    },
+    mediaOptions: { channel: "official", isEditMode: true },
+    mediaBody: {
+      model: "gemini-3.1-flash-lite-image",
+      prompt: "fixture prompt",
+      size: "16:9",
+      n: 1,
+      nsfw_check: false,
+      image_urls: ["https://upload.fixture/input.png"],
+    },
+  },
+  {
+    legacyModelId: "apimart-nano-banana-pro",
+    model: apimartNanoBananaPro,
+    textRoute: "/v1/images/generations",
+    textBody: {
+      model: "gemini-3-pro-image-preview",
+      prompt: "fixture prompt",
+      size: "16:9",
+      resolution: "2K",
+      nsfw_check: false,
+    },
+    mediaOptions: { channel: "official", isEditMode: true },
+    mediaBody: {
+      model: "gemini-3-pro-image-preview-official",
+      prompt: "fixture prompt",
+      size: "16:9",
+      resolution: "2K",
+      nsfw_check: false,
+      image_urls: ["https://upload.fixture/input.png"],
+    },
+  },
+  {
+    legacyModelId: "apimart-midjourney",
+    model: apimartMidjourney,
+    textRoute: "/v1/midjourney/generations",
+    mediaRoute: "/v1/midjourney/generations/edits",
+    mediaOptions: { isEditMode: true },
+    textBody: {
+      prompt: "fixture prompt",
+      speed: "relax",
+      quality: "1",
+      stylize: 100,
+      chaos: 0,
+      weird: 0,
+      nsfw_check: false,
+      size: "16:9",
+    },
+    mediaBody: {
+      prompt: "fixture prompt",
+      speed: "relax",
+      quality: "1",
+      stylize: 100,
+      chaos: 0,
+      weird: 0,
+      nsfw_check: false,
+      size: "16:9",
+      image_urls: ["https://upload.fixture/input.png"],
+      iw: 1,
+    },
+  },
+  {
+    legacyModelId: "apimart-grok-imagine-2-0",
+    model: apimartGrokImagine20,
+    textRoute: "/v1/images/generations",
+    textBody: {
+      model: "grok-imagine-2.0-ext",
+      prompt: "fixture prompt",
+      n: 1,
+      size: "16:9",
+      nsfw_check: false,
+    },
+    mediaOptions: { channel: "official", isEditMode: true },
+    mediaBody: {
+      model: "grok-imagine-image-2.0",
+      prompt: "fixture prompt",
+      n: 1,
+      aspect_ratio: "16:9",
+      resolution: "2k",
+      nsfw_check: false,
+      image_urls: ["https://upload.fixture/input.png"],
+    },
+  },
+];
+
+function jsonResponse(body: unknown): Response {
+  return new Response(JSON.stringify(body), {
+    status: 200,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+function createBridge(fetcher: UxpFetch) {
+  const readCredential = vi.fn(async () => "fixture-key");
+  const credentials = createScopedCredentialReader(readCredential);
+  const readEncodedMedia = vi.fn(async () => {
+    throw new Error("data URI must be decoded inside the SDK");
+  });
+  const runtime = createUxpRuntimeContext({
+    fetcher,
+    readGenerationCredential: credentials.read,
+    readEncodedMedia,
+  });
+  return {
+    bridge: new SdkGenerationBridge({
+      client: createPhotoshopGenerationClient(runtime),
+      onIdle: credentials.clear,
+    }),
+    readCredential,
+    readEncodedMedia,
+  };
+}
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+describe("APIMart SDK request builders", () => {
+  it.each(APIMART_FIXTURES)(
+    "$legacyModelId builds its text endpoint and body without legacy execution",
+    async (fixture) => {
+      const calls: TransportCall[] = [];
+      const runtime = createBridge(async (url, init) => {
+        calls.push({ url, init });
+        return jsonResponse({
+          data: { images: [{ url: "https://result.fixture/out.png" }] },
+        });
+      });
+      const legacyGenerate = vi.spyOn(fixture.model, "generate");
+      await runtime.bridge.generate({
+        legacyModelId: fixture.legacyModelId,
+        payload: fixture.model.createPayload(BASE_OPTIONS),
+        requestId: `${fixture.legacyModelId}-text`,
+      });
+
+      expect(calls).toHaveLength(1);
+      expect(calls[0].url).toBe(`https://api.apimart.ai${fixture.textRoute}`);
+      expect(JSON.parse(String(calls[0].init?.body))).toEqual(fixture.textBody);
+      expect(legacyGenerate).not.toHaveBeenCalled();
+      expect(runtime.readCredential).toHaveBeenCalledTimes(1);
+      runtime.bridge.dispose();
+    },
+  );
+
+  it.each(APIMART_FIXTURES.filter((fixture) => fixture.mediaBody))(
+    "$legacyModelId uploads media and uses its image branch",
+    async (fixture) => {
+      const calls: TransportCall[] = [];
+      const runtime = createBridge(async (url, init) => {
+        calls.push({ url, init });
+        if (url === AP_UPLOAD_URL) {
+          return jsonResponse({ url: "https://upload.fixture/input.png" });
+        }
+        return jsonResponse({
+          data: { images: [{ url: "https://result.fixture/out.png" }] },
+        });
+      });
+      await runtime.bridge.generate({
+        legacyModelId: fixture.legacyModelId,
+        payload: fixture.model.createPayload({
+          ...BASE_OPTIONS,
+          ...fixture.mediaOptions,
+          selectionImage: PNG_DATA_URI,
+        }),
+        requestId: `${fixture.legacyModelId}-media`,
+      });
+
+      expect(calls.map((call) => call.url)).toEqual([
+        AP_UPLOAD_URL,
+        `https://api.apimart.ai${fixture.mediaRoute ?? fixture.textRoute}`,
+      ]);
+      expect(calls[0].init?.body).toBeInstanceOf(FormData);
+      expect(JSON.parse(String(calls[1].init?.body))).toEqual(
+        fixture.mediaBody,
+      );
+      expect(runtime.readEncodedMedia).not.toHaveBeenCalled();
+      expect(runtime.readCredential).toHaveBeenCalledTimes(1);
+      runtime.bridge.dispose();
+    },
+  );
+});
+
+describe("Fal SDK request builders", () => {
+  it.each(FAL_FIXTURES)(
+    "$legacyModelId builds text and uploaded-media queue branches",
+    async (fixture) => {
+      vi.useFakeTimers();
+      const legacyGenerate = vi.spyOn(fixture.model, "generate");
+      const calls: TransportCall[] = [];
+      let uploadCount = 0;
+      const statusUrl = "https://queue.fixture/requests/task/status";
+      const responseUrl = "https://queue.fixture/requests/task";
+      const runtime = createBridge(async (url, init) => {
+        calls.push({ url, init });
+        if (url === FAL_INITIATE_URL) {
+          uploadCount += 1;
+          return jsonResponse({
+            upload_url: `https://put.fixture/${uploadCount}`,
+            file_url: `https://files.fixture/${uploadCount}.png`,
+          });
+        }
+        if (url.startsWith("https://put.fixture/")) return new Response(null);
+        if (url.startsWith("https://queue.fal.run/")) {
+          return jsonResponse({
+            request_id: "task",
+            status_url: statusUrl,
+            response_url: responseUrl,
+          });
+        }
+        if (url === statusUrl) {
+          return jsonResponse({
+            status: "COMPLETED",
+            response_url: responseUrl,
+          });
+        }
+        if (url === responseUrl) {
+          return jsonResponse({
+            image: { url: "https://result.fixture/out.png" },
+          });
+        }
+        throw new Error(`Unexpected fixture URL: ${url}`);
+      });
+
+      const text = runtime.bridge.generate({
+        legacyModelId: fixture.legacyModelId,
+        payload: fixture.model.createPayload(BASE_OPTIONS),
+        requestId: `${fixture.legacyModelId}-text`,
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(3_000);
+      await text;
+      expect(calls[0].url).toBe(`https://queue.fal.run/${fixture.textRoute}`);
+      expect(JSON.parse(String(calls[0].init?.body))).toEqual(fixture.textBody);
+
+      calls.length = 0;
+      const media = runtime.bridge.generate({
+        legacyModelId: fixture.legacyModelId,
+        payload: fixture.model.createPayload({
+          ...BASE_OPTIONS,
+          isEditMode: true,
+          selectionImage: PNG_DATA_URI,
+        }),
+        requestId: `${fixture.legacyModelId}-media`,
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(3_000);
+      await media;
+      expect(calls.map((call) => call.url)).toEqual([
+        FAL_INITIATE_URL,
+        "https://put.fixture/1",
+        `https://queue.fal.run/${fixture.mediaRoute}`,
+        statusUrl,
+        responseUrl,
+      ]);
+      expect(JSON.parse(String(calls[2].init?.body))).toEqual(
+        fixture.mediaBody ?? {
+          ...fixture.textBody,
+          image_urls: ["https://files.fixture/1.png"],
+        },
+      );
+      expect(runtime.readCredential).toHaveBeenCalledTimes(2);
+      expect(legacyGenerate).not.toHaveBeenCalled();
+      runtime.bridge.dispose();
+    },
+  );
+});

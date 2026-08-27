@@ -9,6 +9,10 @@ import { build } from "vite";
 
 const EXPECTED_NODE_MAJOR = 22;
 const projectRoot = resolve(import.meta.dirname, "..");
+const photoshopProfilePath = resolve(
+  projectRoot,
+  "src/infrastructure/ai-sdk/application-profile.ts",
+);
 
 const entrySources = {
   catalog: `
@@ -41,21 +45,26 @@ const entrySources = {
     };
   `,
   generation: `
-    import { createGenerationClient } from "@henjicc/ai-sdk/generation";
+    import {
+      PHOTOSHOP_SDK_PACKS,
+      createPhotoshopGenerationClient,
+    } from ${JSON.stringify(photoshopProfilePath)};
     let networkCalls = 0;
-    const client = createGenerationClient({
-      runtime: {
-        transport: { fetch: async () => { networkCalls += 1; throw new Error("network disabled"); } },
-        credentials: { get: () => undefined },
-        media: { read: async () => { throw new Error("media disabled"); } },
-      },
+    const client = createPhotoshopGenerationClient({
+      transport: { fetch: async () => { networkCalls += 1; throw new Error("network disabled"); } },
+      credentials: { get: () => undefined },
+      media: { read: async () => { throw new Error("media disabled"); } },
     });
-    const catalogSize = client.catalog.list().length;
+    const modelIds = client.catalog.list().map((model) => model.meta.id);
+    const providerIds = client.providers.list().sort();
     client.dispose();
     globalThis.__HENJI_UXP_SDK_GATE__ = {
       entry: "generation",
       networkCalls,
-      catalogSize,
+      catalogSize: modelIds.length,
+      modelIds,
+      packCount: PHOTOSHOP_SDK_PACKS.length,
+      providerIds,
       disposed: true,
     };
   `,
@@ -242,10 +251,22 @@ async function main() {
       );
     }
 
-    assert.equal(
-      report.generation.runtime.catalogSize,
-      99,
-      "Generation-only catalog size changed",
+    assert.equal(report.generation.runtime.catalogSize, 30);
+    assert.equal(report.generation.runtime.packCount, 30);
+    assert.deepEqual([...report.generation.runtime.providerIds], [
+      "apimart",
+      "fal",
+      "kie",
+    ]);
+    assert.equal(new Set(report.generation.runtime.modelIds).size, 30);
+    assert.ok(
+      report.generation.runtime.modelIds.every(
+        (modelId) =>
+          modelId.startsWith("apimart-") ||
+          modelId.startsWith("fal-") ||
+          modelId.startsWith("kie-"),
+      ),
+      "Photoshop generation profile contains an unselected provider",
     );
 
     const rootBlockers = rootBlockerRisks.filter(
@@ -260,13 +281,19 @@ async function main() {
       "Full runtime export risk signature changed; review its UXP status",
     );
 
+    const sdkPackage = JSON.parse(
+      await readFile(
+        resolve(projectRoot, "node_modules/@henjicc/ai-sdk/package.json"),
+        "utf8",
+      ),
+    );
     const result = {
       node: process.versions.node,
-      sdk: "@henjicc/ai-sdk@0.1.4",
+      sdk: `@henjicc/ai-sdk@${sdkPackage.version}`,
       safeForNextStep: [
         "catalog full export",
         "runtime named adapter subset",
-        "generation-only client",
+        "Photoshop 30-model modular generation client",
       ],
       auditOnly: ["runtime full namespace"],
       expectedBlocked: ["root client", "LLM"],
