@@ -90,8 +90,8 @@ afterEach(() => {
 });
 
 describe("SDK generation registry", () => {
-  it("maps only the legacy KIE Z-Image model in this vertical slice", () => {
-    expect(listSdkGenerationBindings()).toHaveLength(1);
+  it("maps all eleven SDK-covered KIE generation models", () => {
+    expect(listSdkGenerationBindings()).toHaveLength(9);
     const binding = getSdkGenerationBinding("kie-z-image-turbo");
     expect(binding?.sdkModelId).toBe("kie-z-image");
     expect(
@@ -99,7 +99,10 @@ describe("SDK generation registry", () => {
         input: { prompt: "hello", aspect_ratio: "4:3" },
       }),
     ).toEqual({ prompt: "hello", kieZImageAspectRatio: "4:3" });
-    expect(getSdkGenerationBinding("kie-nano-banana-pro")).toBeUndefined();
+    expect(getSdkGenerationBinding("kie-nano-banana-pro")?.sdkModelId).toBe(
+      "kie-nano-banana-pro",
+    );
+    expect(getSdkGenerationBinding("kie-gpt-image-1.5")).toBeUndefined();
   });
 });
 

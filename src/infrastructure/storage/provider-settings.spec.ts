@@ -24,6 +24,7 @@ vi.mock("../../globals", () => ({
 import {
   getDefaultEditModel,
   getDefaultGenModel,
+  getHiddenModels,
   getProviderConfig,
   getProviders,
   isProviderEnabled,
@@ -59,6 +60,37 @@ describe("provider settings", () => {
   it("defaults both tabs to APIMart GPT Image 2", () => {
     expect(getDefaultEditModel()).toBe("apimart-gpt-image-2");
     expect(getDefaultGenModel()).toBe("apimart-gpt-image-2");
+  });
+
+  it.each([
+    ["kie-gpt-image-1.5", "kie-gpt-image-2"],
+    ["kie-seedream-4-0", "kie-seedream-5-0-lite"],
+    ["kie-seedream-4-5", "kie-seedream-5-0-lite"],
+  ])("migrates retired default model %s to %s", (retiredId, replacementId) => {
+    localItems.set("default_edit_model", retiredId);
+    localItems.set("default_gen_model", retiredId);
+
+    expect(getDefaultEditModel()).toBe(replacementId);
+    expect(getDefaultGenModel()).toBe(replacementId);
+    expect(localItems.get("default_edit_model")).toBe(replacementId);
+    expect(localItems.get("default_gen_model")).toBe(replacementId);
+  });
+
+  it("removes retired KIE ids from persisted hidden models", () => {
+    localItems.set(
+      "hidden_models",
+      JSON.stringify([
+        "kie-gpt-image-1.5",
+        "kie-seedream-4-0",
+        "kie-seedream-4-5",
+        "grsai-gpt-image-15",
+      ]),
+    );
+
+    expect(getHiddenModels()).toEqual(["grsai-gpt-image-15"]);
+    expect(localItems.get("hidden_models")).toBe(
+      JSON.stringify(["grsai-gpt-image-15"]),
+    );
   });
 
   it("defaults ModelScope off and the other public providers on", () => {

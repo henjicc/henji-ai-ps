@@ -8,12 +8,9 @@ import hidreamO1Image from "./modelscope/hidream_o1_image";
 import kieNanoBanana2 from "./kie/nano_banana_2";
 import kieNanoBanana2Lite from "./kie/nano_banana_2_lite";
 import nanoBananaPro from "./kie/nano_banana_pro";
-import kieSeedream40 from "./kie/seedream_4_0";
-import kieSeedream45 from "./kie/seedream_4_5";
 import kieSeedream50Lite from "./kie/seedream_5_0_lite";
 import kieSeedream50Pro from "./kie/seedream_5_0_pro";
 import kieGptImage2 from "./kie/gpt_image_2";
-import kieGptImage15 from "./kie/gpt_image_1_5";
 import kieZImageTurbo from "./kie/z_image_turbo";
 import grsaiNanoBanana2 from "./grsai/nano_banana_2";
 import grsaiNanoBananaPro from "./grsai/nano_banana_pro";
@@ -36,12 +33,9 @@ export const MODELS: Model[] = [
   kieNanoBanana2,
   kieNanoBanana2Lite,
   nanoBananaPro,
-  kieSeedream40,
-  kieSeedream45,
   kieSeedream50Lite,
   kieSeedream50Pro,
   kieGptImage2,
-  kieGptImage15,
   kieZImageTurbo,
   grsaiNanoBanana2,
   grsaiNanoBananaPro,

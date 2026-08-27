@@ -47,22 +47,42 @@ describe("provider model catalog", () => {
       expectedIds.every((id) => MODELS.some((model) => model.id === id)),
     ).toBe(true);
     expect(new Set(MODELS.map((model) => model.id)).size).toBe(MODELS.length);
-    expect(MODELS).toHaveLength(44);
+    expect(MODELS).toHaveLength(41);
   });
 
-  it("keeps the other 43 models on the legacy generation path", () => {
+  it("keeps nine KIE models on SDK and the other 32 on legacy generation", () => {
     const migratedIds = new Set(
       listSdkGenerationBindings().map((binding) => binding.legacyModelId),
     );
-    expect([...migratedIds]).toEqual(["kie-z-image-turbo"]);
+    expect([...migratedIds]).toEqual([
+      "kie-z-image-turbo",
+      "kie-gpt-image-2",
+      "kie-grok-imagine-2-0",
+      "kie-nano-banana-2-lite",
+      "kie-nano-banana-2",
+      "kie-nano-banana-pro",
+      "kie-qwen-image-3-0",
+      "kie-seedream-5-0-lite",
+      "kie-seedream-5-0-pro",
+    ]);
     expect(MODELS.filter((model) => !migratedIds.has(model.id))).toHaveLength(
-      43,
+      32,
     );
     expect(
       MODELS.filter((model) => !migratedIds.has(model.id)).every(
         (model) => typeof model.generate === "function",
       ),
     ).toBe(true);
+    expect(MODELS.filter((model) => model.providerId === "kie")).toHaveLength(
+      9,
+    );
+    expect(
+      MODELS.some((model) =>
+        ["kie-gpt-image-1.5", "kie-seedream-4-0", "kie-seedream-4-5"].includes(
+          model.id,
+        ),
+      ),
+    ).toBe(false);
   });
 
   it("stages APIMart edit images for provider upload", () => {

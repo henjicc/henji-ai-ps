@@ -85,3 +85,7 @@ export function falImageSize(ratio: string): { width: number; height: number } {
 export function defineModel(model: Model): Model {
   return model;
 }
+
+export const sdkManagedGenerate: Model["generate"] = async () => {
+  throw new Error("SDK-managed generation must use the SDK runtime");
+};

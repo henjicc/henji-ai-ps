@@ -140,7 +140,10 @@ export function setProviderEnabled(providerId: string, enabled: boolean): void {
   local().setItem(`provider_enabled_${provider.id}`, String(enabled));
 }
 
-export async function saveApiKey(providerId: string, key: string): Promise<void> {
+export async function saveApiKey(
+  providerId: string,
+  key: string,
+): Promise<void> {
   const pid = providerId.toLowerCase();
   const k = key.trim();
   if (k.length > 0) {
@@ -220,17 +223,41 @@ export function setLayerColor(color: string): void {
   local().setItem("layer_color", color);
 }
 
+const RETIRED_MODEL_REPLACEMENTS: Readonly<Record<string, string>> = {
+  "kie-gpt-image-1.5": "kie-gpt-image-2",
+  "kie-seedream-4-0": "kie-seedream-5-0-lite",
+  "kie-seedream-4-5": "kie-seedream-5-0-lite",
+};
+
 export function getHiddenModels(defaultIds: string[] = []): string[] {
   const saved = local().getItem("hidden_models");
-  return saved ? JSON.parse(saved) : defaultIds;
+  if (!saved) return defaultIds;
+  const parsed = JSON.parse(saved) as unknown[];
+  const hidden = parsed.filter(
+    (id): id is string =>
+      typeof id === "string" && RETIRED_MODEL_REPLACEMENTS[id] === undefined,
+  );
+  if (hidden.length !== parsed.length) {
+    local().setItem("hidden_models", JSON.stringify(hidden));
+  }
+  return hidden;
 }
 
 export function setHiddenModels(ids: string[]): void {
   local().setItem("hidden_models", JSON.stringify(ids));
 }
 
+function getMigratedDefaultModel(storageKey: string): string {
+  const saved = local().getItem(storageKey);
+  if (!saved) return "apimart-gpt-image-2";
+  const replacement = RETIRED_MODEL_REPLACEMENTS[saved];
+  if (!replacement) return saved;
+  local().setItem(storageKey, replacement);
+  return replacement;
+}
+
 export function getDefaultEditModel(): string {
-  return local().getItem("default_edit_model") || "apimart-gpt-image-2";
+  return getMigratedDefaultModel("default_edit_model");
 }
 
 export function setDefaultEditModel(id: string | null): void {
@@ -242,7 +269,7 @@ export function setDefaultEditModel(id: string | null): void {
 }
 
 export function getDefaultGenModel(): string {
-  return local().getItem("default_gen_model") || "apimart-gpt-image-2";
+  return getMigratedDefaultModel("default_gen_model");
 }
 
 export function setDefaultGenModel(id: string | null): void {
@@ -304,7 +331,9 @@ export function getRegistrationQuality(): StoredRegistrationQuality {
   return saved === "fast" || saved === "extreme" ? saved : "precise";
 }
 
-export function setRegistrationQuality(quality: StoredRegistrationQuality): void {
+export function setRegistrationQuality(
+  quality: StoredRegistrationQuality,
+): void {
   local().setItem("registration_quality", quality);
 }
 

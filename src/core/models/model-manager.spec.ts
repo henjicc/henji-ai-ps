@@ -70,8 +70,6 @@ describe("ModelManager.sortModels", () => {
     expect(kieSeedream).toEqual([
       "kie-seedream-5-0-pro",
       "kie-seedream-5-0-lite",
-      "kie-seedream-4-5",
-      "kie-seedream-4-0",
     ]);
   });
 
@@ -99,7 +97,8 @@ describe("ModelManager provider availability", () => {
   it("keeps PPIO out of public models and defaults ModelScope off", () => {
     expect(
       ModelManager.getAllModels().some(
-        (model) => (model.providerId || model.provider).toLowerCase() === "ppio",
+        (model) =>
+          (model.providerId || model.provider).toLowerCase() === "ppio",
       ),
     ).toBe(false);
     expect(
@@ -118,10 +117,7 @@ describe("ModelManager provider availability", () => {
       )
       .map((model) => model.id);
 
-    expect(gptImage15Ids).toEqual([
-      "kie-gpt-image-1.5",
-      "grsai-gpt-image-15",
-    ]);
+    expect(gptImage15Ids).toEqual(["grsai-gpt-image-15"]);
     expect(gptImage15Ids.every((id) => ModelManager.isModelHidden(id))).toBe(
       true,
     );
@@ -140,12 +136,25 @@ describe("ModelManager provider availability", () => {
   });
 
   it("allows a default-hidden model to be enabled explicitly", () => {
-    expect(ModelManager.isModelHidden("kie-gpt-image-1.5")).toBe(true);
+    expect(ModelManager.isModelHidden("grsai-gpt-image-15")).toBe(true);
 
-    expect(ModelManager.toggleModelVisibility("kie-gpt-image-1.5")).toBe(true);
+    expect(ModelManager.toggleModelVisibility("grsai-gpt-image-15")).toBe(true);
 
-    expect(ModelManager.isModelHidden("kie-gpt-image-1.5")).toBe(false);
-    expect(ModelManager.getModel("kie-gpt-image-1.5")).toBeDefined();
+    expect(ModelManager.isModelHidden("grsai-gpt-image-15")).toBe(false);
+    expect(ModelManager.getModel("grsai-gpt-image-15")).toBeDefined();
+  });
+
+  it("does not expose the three retired KIE models", () => {
+    for (const retiredId of [
+      "kie-gpt-image-1.5",
+      "kie-seedream-4-0",
+      "kie-seedream-4-5",
+    ]) {
+      expect(
+        ModelManager.getAllModels().some((model) => model.id === retiredId),
+      ).toBe(false);
+      expect(ModelManager.getModel(retiredId)).toBeUndefined();
+    }
   });
 
   it("restores per-model visibility after a provider is re-enabled", () => {
@@ -177,7 +186,9 @@ describe("ModelManager provider availability", () => {
     ModelManager.handleProviderAvailabilityChange();
 
     expect(getDefaultEditModel()).not.toContain("modelscope");
-    expect(ModelManager.getModel("modelscope-qwen-image-edit-2511")).toBeUndefined();
+    expect(
+      ModelManager.getModel("modelscope-qwen-image-edit-2511"),
+    ).toBeUndefined();
   });
 });
 

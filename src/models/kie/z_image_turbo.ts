@@ -1,4 +1,5 @@
 import type { Model } from "../../core/types";
+import { sdkManagedGenerate } from "../shared/provider-model";
 
 const ASPECT_RATIOS = [
   { str: "1:1", ratio: 1 },
@@ -67,9 +68,7 @@ const model: Model = {
     return payload;
   },
 
-  generate: async () => {
-    throw new Error("KIE Z-Image generation must use the SDK runtime");
-  },
+  generate: sdkManagedGenerate,
 };
 
 export default model;

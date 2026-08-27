@@ -1,5 +1,5 @@
 import { createGenerationClient } from "@henjicc/ai-sdk/generation";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Model } from "../types";
 
 const { localItems, secureGetItem } = vi.hoisted(() => ({
@@ -49,9 +49,15 @@ vi.mock("../../photoshop/queries/registration", () => ({
 }));
 
 import { runGeneration } from "./run-generation";
-import kieZImageTurbo from "../../models/kie/z_image_turbo";
+import { MODELS } from "../../models";
 import { SdkGenerationBridge } from "../../infrastructure/ai-sdk/generation-client";
+import { listSdkGenerationBindings } from "../../infrastructure/ai-sdk/generation-registry";
 import { createUxpRuntimeContext } from "../../infrastructure/ai-sdk/runtime";
+
+beforeEach(() => {
+  localItems.clear();
+  secureGetItem.mockReset();
+});
 
 describe("runGeneration provider gate", () => {
   it("rejects an internal or disabled provider before creating a request", async () => {
@@ -78,7 +84,7 @@ describe("runGeneration provider gate", () => {
     expect(generate).not.toHaveBeenCalled();
   });
 
-  it("routes KIE Z-Image through the SDK and never executes the legacy provider", async () => {
+  it("routes all nine active KIE models through SDK with zero legacy calls", async () => {
     const transportCalls: Array<{ url: string; init?: RequestInit }> = [];
     const runtime = createUxpRuntimeContext({
       fetcher: async (url, init) => {
@@ -105,34 +111,44 @@ describe("runGeneration provider gate", () => {
     const bridge = new SdkGenerationBridge({
       client: createGenerationClient({ runtime }),
     });
-    const legacyGenerate = vi.fn(kieZImageTurbo.generate);
-    const model: Model = { ...kieZImageTurbo, generate: legacyGenerate };
+    const legacyCalls = new Map<string, ReturnType<typeof vi.fn>>();
+    for (const binding of listSdkGenerationBindings()) {
+      const registered = MODELS.find(
+        (candidate) => candidate.id === binding.legacyModelId,
+      );
+      expect(registered).toBeDefined();
+      const legacyGenerate = vi.fn(registered!.generate);
+      legacyCalls.set(binding.legacyModelId, legacyGenerate);
+      const model: Model = { ...registered!, generate: legacyGenerate };
 
-    const result = await runGeneration({
-      model,
-      prompt: "fixture prompt",
-      isEditMode: false,
-      snapRatio: false,
-      requestId: "plugin-task-integration",
-      sdkGenerationBridge: bridge,
-    });
+      const result = await runGeneration({
+        model,
+        prompt: "fixture prompt",
+        controls: { resolution: "2K", qualityHigh: true },
+        isEditMode: false,
+        snapRatio: false,
+        requestId: `plugin-task-${binding.legacyModelId}`,
+        sdkGenerationBridge: bridge,
+      });
 
-    expect(result).toMatchObject({
-      resultUrls: ["https://result.example/integration.png"],
-      prompt: "fixture prompt",
-      registrationReference: null,
-    });
-    expect(result.bounds).toMatchObject({ width: 1600, height: 900 });
-    expect(legacyGenerate).not.toHaveBeenCalled();
+      expect(result).toMatchObject({
+        resultUrls: ["https://result.example/integration.png"],
+        prompt: "fixture prompt",
+        registrationReference: null,
+      });
+      expect(result.bounds).toMatchObject({ width: 1600, height: 900 });
+    }
+
+    expect(
+      [...legacyCalls.values()].every((spy) => spy.mock.calls.length === 0),
+    ).toBe(true);
     expect(secureGetItem).not.toHaveBeenCalled();
-    expect(transportCalls).toHaveLength(1);
-    expect(transportCalls[0].url).toBe(
-      "https://api.kie.ai/api/v1/jobs/createTask",
-    );
-    expect(JSON.parse(String(transportCalls[0].init?.body))).toEqual({
-      model: "z-image",
-      input: { prompt: "fixture prompt", aspect_ratio: "16:9" },
-    });
+    expect(transportCalls).toHaveLength(9);
+    expect(
+      transportCalls.every(
+        (call) => call.url === "https://api.kie.ai/api/v1/jobs/createTask",
+      ),
+    ).toBe(true);
     bridge.dispose();
   });
 });

@@ -1,5 +1,5 @@
-import { KieApi } from "../../providers/kie";
 import type { Model } from "../../core/types";
+import { sdkManagedGenerate } from "../shared/provider-model";
 
 const SUPPORTED_RATIOS = [
   "1:1",
@@ -97,9 +97,7 @@ const model: Model = {
     return payload;
   },
 
-  generate: async (payload, apiKey, isCancelled) => {
-    return await KieApi.sendRequest(payload, apiKey, isCancelled);
-  },
+  generate: sdkManagedGenerate,
 };
 
 export default model;
