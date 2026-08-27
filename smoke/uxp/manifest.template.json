@@ -17,6 +17,7 @@
     }
   ],
   "requiredPermissions": {
+    "clipboard": "readAndWrite",
     "network": { "domains": ["http://127.0.0.1"] }
   }
 }

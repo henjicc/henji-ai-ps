@@ -52,6 +52,10 @@ assert.ok(
   "safe LLM probe must be loaded before the main smoke bundle",
 );
 assert.ok(
+  html.includes('id="copy-result"'),
+  "smoke panel must expose the copy-result action",
+);
+assert.ok(
   !production.includes(marker),
   "smoke code leaked into production bundle",
 );
@@ -70,6 +74,10 @@ assert.ok(
 assert.ok(
   manifest.includes('"http://127.0.0.1"'),
   "smoke manifest must only permit the loopback host",
+);
+assert.ok(
+  manifest.includes('"clipboard": "readAndWrite"'),
+  "smoke manifest must declare clipboard write permission",
 );
 
 const forbiddenRisks = [

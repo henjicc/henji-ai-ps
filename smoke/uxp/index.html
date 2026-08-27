@@ -10,7 +10,19 @@
         background: #292929;
       }
       button {
-        margin-bottom: 12px;
+        margin: 0 8px 8px 0;
+      }
+      #copy-feedback {
+        min-height: 18px;
+        margin: 0 0 12px;
+        color: #ccc;
+      }
+      #copy-feedback[data-status="copied"] {
+        color: #7dde8b;
+      }
+      #copy-feedback[data-status="failed"],
+      #copy-feedback[data-status="empty"] {
+        color: #ffbd6a;
       }
       pre {
         white-space: pre-wrap;
@@ -20,6 +32,8 @@
   </head>
   <body>
     <button id="run-smoke">重新运行 SDK Smoke</button>
+    <button id="copy-result">复制验收 JSON</button>
+    <p id="copy-feedback" role="status">等待验收结果…</p>
     <pre id="smoke-result">等待运行…</pre>
     <script src="llm-smoke.js"></script>
     <script src="smoke.js"></script>

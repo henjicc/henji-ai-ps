@@ -7,6 +7,7 @@ import {
   PHOTOSHOP_SDK_PACKS,
 } from "../../src/infrastructure/ai-sdk/application-profile";
 import { createUxpRuntimeContext } from "../../src/infrastructure/ai-sdk/runtime";
+import { copySmokeResult, type UxpClipboard } from "./copy-result";
 
 const SMOKE_MARKER = "__HENJI_UXP_SDK_SMOKE_ONLY__";
 const fixtureRoot = `${__UXP_SMOKE_BASE_URL__}/${__UXP_SMOKE_NONCE__}`;
@@ -368,9 +369,30 @@ async function runSmoke(): Promise<SmokeResult> {
   return result;
 }
 
-function render(result: unknown): void {
+let copyableResultJson: string | undefined;
+
+function render(result: unknown, copyable = false): void {
+  const resultJson = JSON.stringify(result, null, 2);
   const element = document.getElementById("smoke-result");
-  if (element) element.textContent = JSON.stringify(result, null, 2);
+  if (element) element.textContent = resultJson;
+  copyableResultJson = copyable ? resultJson : undefined;
+}
+
+function resolveClipboard(): UxpClipboard | undefined {
+  const hostNavigator = (
+    globalThis as typeof globalThis & {
+      navigator?: { clipboard?: UxpClipboard };
+    }
+  ).navigator;
+  if (hostNavigator?.clipboard) return hostNavigator.clipboard;
+  return (document as typeof document & { clipboard?: UxpClipboard }).clipboard;
+}
+
+function renderCopyFeedback(message: string, status: string): void {
+  const element = document.getElementById("copy-feedback");
+  if (!element) return;
+  element.textContent = message;
+  element.setAttribute("data-status", status);
 }
 
 let activeRun: Promise<void> | undefined;
@@ -379,10 +401,13 @@ function runAndRender(): Promise<void> {
   if (activeRun) return activeRun;
   activeRun = (async () => {
     render({ status: "running", fixtureRoot });
+    renderCopyFeedback("验收运行中，完成后可一键复制。", "running");
     try {
-      render(await runSmoke());
+      render(await runSmoke(), true);
+      renderCopyFeedback("验收已完成，可以复制结果。", "ready");
     } catch (error) {
-      render({ passed: false, fatal: jsonSafeError(error) });
+      render({ passed: false, fatal: jsonSafeError(error) }, true);
+      renderCopyFeedback("验收已结束，可以复制失败详情。", "ready");
     }
   })().finally(() => {
     activeRun = undefined;
@@ -402,5 +427,10 @@ uxp.entrypoints.setup({
 });
 document.getElementById("run-smoke")?.addEventListener("click", () => {
   void runAndRender();
+});
+document.getElementById("copy-result")?.addEventListener("click", () => {
+  void copySmokeResult(copyableResultJson, resolveClipboard()).then(
+    (feedback) => renderCopyFeedback(feedback.message, feedback.status),
+  );
 });
 void runAndRender();
