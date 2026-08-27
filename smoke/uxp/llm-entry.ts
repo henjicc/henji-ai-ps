@@ -4,18 +4,15 @@ import {
   type LlmStreamEventDto,
 } from "@henjicc/ai-sdk/llm/streaming";
 import type { RuntimeContext } from "@henjicc/ai-sdk/runtime";
+import {
+  createScriptedSmokeTransport,
+  LLM_FIXTURE_BASE_URL,
+} from "./in-memory-transport";
 
-const fixtureRoot = `${__UXP_SMOKE_BASE_URL__}/${__UXP_SMOKE_NONCE__}`;
-
-function loopbackOnlyFetch(url: string, init?: RequestInit): Promise<Response> {
-  if (!url.startsWith(`${fixtureRoot}/`)) {
-    throw new Error(`LLM smoke blocked non-loopback URL: ${url}`);
-  }
-  return globalThis.fetch(url, init);
-}
+const transport = createScriptedSmokeTransport();
 
 const runtime: RuntimeContext = {
-  transport: { fetch: loopbackOnlyFetch },
+  transport: { fetch: transport.fetch },
   credentials: {
     get: async (scope, providerId) =>
       scope === "llm" && providerId === "openai"
@@ -37,7 +34,7 @@ async function runNormal(): Promise<unknown> {
     requestId: "uxp-smoke-llm",
     providerId: "openai",
     modelId: "smoke-llm",
-    baseUrl: fixtureRoot,
+    baseUrl: LLM_FIXTURE_BASE_URL,
     capabilities: { reasoning: true },
     reasoning: { enabled: true as const, effort: "medium" as const },
     messages: [{ role: "user" as const, content: "fixture only" }],
@@ -82,26 +79,34 @@ async function runAbort(): Promise<unknown> {
       requestId,
       providerId: "openai",
       modelId: "smoke-abort",
-      baseUrl: fixtureRoot,
+      baseUrl: LLM_FIXTURE_BASE_URL,
       messages: [{ role: "user", content: "abort fixture" }],
     },
     requestId,
     () => undefined,
     runtime,
   );
-  setTimeout(() => cancelLlmChatTask(requestId), 80);
+  const cancelTimer = setTimeout(() => cancelLlmChatTask(requestId), 80);
   try {
     await pending;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     if (!message.includes("task_cancelled")) throw error;
     return { aborted: true };
+  } finally {
+    clearTimeout(cancelTimer);
   }
   throw new Error("LLM abort fixture unexpectedly completed");
 }
 
 async function run(): Promise<unknown> {
-  return { normal: await runNormal(), abort: await runAbort() };
+  const normal = await runNormal();
+  const abort = await runAbort();
+  return {
+    normal,
+    abort,
+    transport: transport.assertLlmComplete(),
+  };
 }
 
 (

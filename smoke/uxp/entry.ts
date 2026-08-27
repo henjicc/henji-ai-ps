@@ -8,9 +8,13 @@ import {
 } from "../../src/infrastructure/ai-sdk/application-profile";
 import { createUxpRuntimeContext } from "../../src/infrastructure/ai-sdk/runtime";
 import { copySmokeResult, type UxpClipboard } from "./copy-result";
+import {
+  createScriptedSmokeTransport,
+  type ScriptedSmokeTransport,
+} from "./in-memory-transport";
 
 const SMOKE_MARKER = "__HENJI_UXP_SDK_SMOKE_ONLY__";
-const fixtureRoot = `${__UXP_SMOKE_BASE_URL__}/${__UXP_SMOKE_NONCE__}`;
+const STORAGE_KEY_PREFIX = "henji-sdk-smoke";
 const SYNTHETIC_PNG = Uint8Array.from([
   137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0,
   0, 0, 1, 8, 4, 0, 0, 0, 181, 28, 12, 2, 0, 0, 0, 11, 73, 68, 65, 84, 120, 218,
@@ -58,28 +62,13 @@ async function check(
   }
 }
 
-function proxyTransportFetch(
-  url: string,
-  init?: RequestInit,
-): Promise<Response> {
-  const allowed = [
-    "https://api.kie.ai/api/v1/jobs/createTask",
-    "https://api.kie.ai/api/v1/jobs/recordInfo?",
-    "https://rest.fal.ai/storage/upload/initiate?storage_type=fal-cdn-v3",
-    "https://upload.fixture/",
-    "https://queue.fal.run/fal-ai/bria/eraser",
-    "https://queue.fixture/",
-  ];
-  if (!allowed.some((prefix) => url.startsWith(prefix))) {
-    throw new Error(`Smoke transport blocked non-allowlisted URL: ${url}`);
-  }
-  const proxyUrl = `${fixtureRoot}/proxy?target=${encodeURIComponent(url)}`;
-  return globalThis.fetch(proxyUrl, init);
-}
-
-function createRuntime(logs: unknown[], mediaReads: string[]): RuntimeContext {
+function createRuntime(
+  transport: ScriptedSmokeTransport,
+  logs: unknown[],
+  mediaReads: string[],
+): RuntimeContext {
   return createUxpRuntimeContext({
-    fetcher: proxyTransportFetch,
+    fetcher: transport.fetch,
     readGenerationCredential: async (providerId) =>
       providerId === "kie" || providerId === "fal"
         ? `fixture-${providerId}-key`
@@ -89,7 +78,9 @@ function createRuntime(logs: unknown[], mediaReads: string[]): RuntimeContext {
       return {
         bytes: SYNTHETIC_PNG.slice(),
         mimeType: "image/png",
-        filename: ref.includes("mask") ? "synthetic-mask.png" : "synthetic.png",
+        filename: ref.includes("mask")
+          ? "synthetic-mask.png"
+          : "synthetic-image.png",
       };
     },
     logSink: {
@@ -157,7 +148,7 @@ async function checkSecureStorage(): Promise<unknown> {
       };
     };
   }>("uxp");
-  const key = `henji-sdk-smoke-${__UXP_SMOKE_NONCE__}`;
+  const key = `${STORAGE_KEY_PREFIX}-round-trip`;
   const expected = Uint8Array.from([
     117, 120, 112, 45, 115, 101, 99, 117, 114, 101, 45, 115, 116, 111, 114, 97,
     103, 101, 45, 115, 109, 111, 107, 101,
@@ -268,7 +259,7 @@ async function checkGenerationAbort(
     params: { prompt: "abort-me", kieZImageAspectRatio: "1:1" },
     requestId,
   });
-  setTimeout(
+  const cancelTimer = setTimeout(
     () => client.cancel({ namespace: "generation", taskId: requestId }),
     80,
   );
@@ -278,6 +269,8 @@ async function checkGenerationAbort(
     const message = error instanceof Error ? error.message : String(error);
     if (!/cancel|abort/i.test(message)) throw error;
     return { aborted: true, error: message };
+  } finally {
+    clearTimeout(cancelTimer);
   }
   throw new Error("KIE abort fixture unexpectedly completed");
 }
@@ -318,14 +311,45 @@ async function checkFalMedia(
   return { mediaReads, requests: 7, result: completed.url };
 }
 
-async function postEvidence(result: SmokeResult): Promise<unknown> {
-  const response = await globalThis.fetch(`${fixtureRoot}/evidence`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(result),
-  });
-  if (!response.ok) throw new Error(`Evidence POST HTTP ${response.status}`);
-  return response.json();
+async function checkEvidencePersistence(result: SmokeResult): Promise<unknown> {
+  const { storage } = hostRequire<{
+    storage: {
+      secureStorage: {
+        setItem(key: string, value: Uint8Array): Promise<void>;
+        getItem(key: string): Promise<Uint8Array>;
+        removeItem(key: string): Promise<void>;
+      };
+    };
+  }>("uxp");
+  const key = `${STORAGE_KEY_PREFIX}-evidence`;
+  const evidence = Uint8Array.from([
+    result.passed ? 1 : 0,
+    Object.keys(result.checks).length,
+    0x48,
+    0x4a,
+    0x53,
+  ]);
+  try {
+    await storage.secureStorage.setItem(key, evidence);
+    const restored = await storage.secureStorage.getItem(key);
+    if (
+      restored.length !== evidence.length ||
+      restored.some((value, index) => value !== evidence[index])
+    ) {
+      throw new Error("evidence secureStorage round trip mismatch");
+    }
+  } finally {
+    await storage.secureStorage.removeItem(key).catch(() => undefined);
+  }
+  let removed = false;
+  try {
+    const after = await storage.secureStorage.getItem(key);
+    removed = !after || after.length === 0;
+  } catch {
+    removed = true;
+  }
+  if (!removed) throw new Error("evidence temporary key was not removed");
+  return { medium: "secureStorage", roundTrip: true, removed: true };
 }
 
 async function checkLlmCompatibility(): Promise<unknown> {
@@ -349,7 +373,8 @@ async function runSmoke(): Promise<SmokeResult> {
   };
   const logs: unknown[] = [];
   const mediaReads: string[] = [];
-  const runtime = createRuntime(logs, mediaReads);
+  const transport = createScriptedSmokeTransport();
+  const runtime = createRuntime(transport, logs, mediaReads);
   const client = createPhotoshopGenerationClient(runtime);
   await check(result, "uxpEnvironment", readEnvironment);
   await check(result, "secureStorage", checkSecureStorage);
@@ -360,6 +385,9 @@ async function runSmoke(): Promise<SmokeResult> {
   await check(result, "falMediaUploadQueueResult", () =>
     checkFalMedia(client, mediaReads),
   );
+  await check(result, "generationTransportProtocol", () =>
+    transport.assertGenerationComplete(),
+  );
   await check(result, "llmCompatibility", checkLlmCompatibility);
   client.dispose();
   result.checks.dispose = { status: "passed", detail: { disposed: true } };
@@ -367,7 +395,9 @@ async function runSmoke(): Promise<SmokeResult> {
   result.passed = Object.values(result.checks).every(
     (item) => item.status === "passed",
   );
-  await check(result, "evidencePersistence", () => postEvidence(result));
+  await check(result, "evidencePersistence", () =>
+    checkEvidencePersistence(result),
+  );
   result.passed = Object.values(result.checks).every(
     (item) => item.status === "passed",
   );
@@ -405,7 +435,7 @@ let activeRun: Promise<void> | undefined;
 function runAndRender(): Promise<void> {
   if (activeRun) return activeRun;
   activeRun = (async () => {
-    render({ status: "running", fixtureRoot });
+    render({ status: "running", transport: "scripted-in-memory" });
     renderCopyFeedback("验收运行中，完成后可一键复制。", "running");
     try {
       render(await runSmoke(), true);

@@ -4,7 +4,6 @@ import { readFile, readdir, stat } from "node:fs/promises";
 import { resolve } from "node:path";
 import process from "node:process";
 import { spawnSync } from "node:child_process";
-import { URL } from "node:url";
 import vm from "node:vm";
 
 const projectRoot = resolve(import.meta.dirname, "..");
@@ -25,77 +24,17 @@ async function readTree(root) {
   );
 }
 
-function splitUtf8Frame(frame, codePoint) {
-  const bytes = Buffer.from(frame, "utf8");
-  const encodedCodePoint = Buffer.from(codePoint, "utf8");
-  const offset = bytes.indexOf(encodedCodePoint);
-  assert.ok(offset >= 0, `UTF-8 VM fixture is missing ${codePoint}`);
-  return [bytes.subarray(0, offset + 1), bytes.subarray(offset + 1)];
-}
-
-function createVmSseResponse(init) {
-  const body = JSON.parse(String(init?.body ?? "{}"));
-  if (body.model === "smoke-abort") {
-    return {
-      ok: true,
-      status: 200,
-      headers: new globalThis.Headers({ "Content-Type": "text/event-stream" }),
-      body: new globalThis.ReadableStream({
-        start(controller) {
-          init?.signal?.addEventListener(
-            "abort",
-            () =>
-              controller.error(
-                new globalThis.DOMException("Aborted", "AbortError"),
-              ),
-            { once: true },
-          );
-        },
-      }),
-    };
-  }
-  const reasoning = splitUtf8Frame(
-    'data: {"choices":[{"delta":{"reasoning_content":"思考🧠"}}]}\n\n',
-    "思",
-  );
-  const text = splitUtf8Frame(
-    'data: {"choices":[{"delta":{"content":"你好🌏"}}]}\n\n',
-    "🌏",
-  );
-  const tail = Buffer.from(
-    'data: {"choices":[],"usage":{"prompt_tokens":2,"completion_tokens":3,"total_tokens":5}}\n\n' +
-      'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n' +
-      "data: [DONE]\n\n",
-    "utf8",
-  );
-  return {
-    ok: true,
-    status: 200,
-    headers: new globalThis.Headers({ "Content-Type": "text/event-stream" }),
-    body: new globalThis.ReadableStream({
-      start(controller) {
-        for (const chunk of [...reasoning, ...text, tail]) {
-          controller.enqueue(Uint8Array.from(chunk));
-        }
-        controller.close();
-      },
-    }),
-  };
-}
-
 async function executeLlmBundleWithoutTextCodecs(source) {
   let networkCalls = 0;
   const sandbox = {
     AbortController: globalThis.AbortController,
-    DOMException: globalThis.DOMException,
-    Headers: globalThis.Headers,
-    ReadableStream: globalThis.ReadableStream,
-    URL,
+    ArrayBuffer: globalThis.ArrayBuffer,
+    Uint8Array: globalThis.Uint8Array,
     clearTimeout: globalThis.clearTimeout,
     console: { error() {}, info() {}, log() {}, warn() {} },
-    fetch: async (_url, init) => {
+    fetch: async () => {
       networkCalls += 1;
-      return createVmSseResponse(init);
+      throw new Error("global network disabled");
     },
     setTimeout: globalThis.setTimeout,
   };
@@ -116,13 +55,35 @@ async function executeLlmBundleWithoutTextCodecs(source) {
         fixtureSentFinishReason: "stop",
       },
       abort: { aborted: true },
+      transport: {
+        totalCalls: 2,
+        calls: [
+          {
+            kind: "llm",
+            method: "POST",
+            url: "https://uxp-smoke.invalid/v1/chat/completions",
+            aborted: false,
+          },
+          {
+            kind: "llm",
+            method: "POST",
+            url: "https://uxp-smoke.invalid/v1/chat/completions",
+            aborted: true,
+          },
+        ],
+        kiePolls: 0,
+        uploads: 0,
+        abortedRequests: 1,
+        llmUtf8SplitFrames: 3,
+        unexpectedRequests: 0,
+      },
     },
     "LLM bundle failed in a VM without TextEncoder/TextDecoder",
   );
   assert.equal(
     networkCalls,
-    2,
-    "LLM VM must perform exactly two fixture calls",
+    0,
+    "LLM in-memory fixture must never call global fetch",
   );
 }
 
@@ -143,31 +104,26 @@ const [
   llmSmoke,
   manifestSource,
   html,
-  sessionSource,
   harnessSource,
+  llmHarnessSource,
+  fixtureSource,
 ] = await Promise.all([
   readTree(resolve(projectRoot, "dist")),
   readFile(resolve(projectRoot, ".uxp-smoke/dist/smoke.js"), "utf8"),
   readFile(resolve(projectRoot, ".uxp-smoke/dist/llm-smoke.js"), "utf8"),
   readFile(resolve(projectRoot, ".uxp-smoke/dist/manifest.json"), "utf8"),
   readFile(resolve(projectRoot, ".uxp-smoke/dist/index.html"), "utf8"),
-  readFile(resolve(projectRoot, ".uxp-smoke/session.json"), "utf8").catch(() =>
-    JSON.stringify({
-      baseUrl: "http://127.0.0.1:43110",
-      nonce: "build-gate",
-    }),
-  ),
   readFile(resolve(projectRoot, "smoke/uxp/entry.ts"), "utf8"),
+  readFile(resolve(projectRoot, "smoke/uxp/llm-entry.ts"), "utf8"),
+  readFile(resolve(projectRoot, "smoke/uxp/in-memory-transport.ts"), "utf8"),
 ]);
 const manifest = JSON.parse(manifestSource);
-const session = JSON.parse(sessionSource);
-const fixtureOrigin = new URL(session.baseUrl).origin;
 assert.ok(
   smoke.includes(marker),
   "smoke marker missing from independent bundle",
 );
-assert.ok(smoke.includes("Smoke transport blocked non-allowlisted URL"));
-assert.ok(llmSmoke.includes("LLM smoke blocked non-loopback URL"));
+assert.ok(smoke.includes("UXP in-memory fixture"));
+assert.ok(llmSmoke.includes("UXP in-memory fixture"));
 assert.ok(
   html.includes('<script src="llm-smoke.js"></script>'),
   "safe LLM probe must be loaded before the main smoke bundle",
@@ -188,24 +144,45 @@ assert.ok(
   !production.includes("smoke-abort"),
   "LLM smoke fixture leaked into production bundle",
 );
-assert.ok(
-  !manifestSource.includes('"all"'),
-  "smoke manifest must not allow all network domains",
+assert.equal(
+  manifest.requiredPermissions?.network,
+  undefined,
+  "in-memory smoke manifest must not request network access",
 );
-assert.ok(
-  manifest.requiredPermissions?.network?.domains?.length === 1 &&
-    manifest.requiredPermissions.network.domains[0] === fixtureOrigin &&
-    /^http:\/\/127\.0\.0\.1:\d+$/.test(fixtureOrigin),
-  "smoke manifest must only permit the exact active loopback origin",
+assert.doesNotMatch(
+  manifestSource,
+  /https?:|localhost|127\.0\.0\.1|"domains"/i,
+  "in-memory smoke manifest contains a network origin/domain",
 );
 assert.ok(
   manifestSource.includes('"clipboard": "readAndWrite"'),
   "smoke manifest must declare clipboard write permission",
 );
+for (const [name, source] of [
+  ["generation harness", harnessSource],
+  ["LLM harness", llmHarnessSource],
+  ["in-memory transport", fixtureSource],
+]) {
+  assert.doesNotMatch(
+    source,
+    /globalThis\.fetch|(?:=>|return|=)\s*fetch\s*\(/,
+    `${name} contains a global fetch fallback`,
+  );
+}
 assert.ok(
   !harnessSource.includes("new TextEncoder") &&
     !harnessSource.includes("new TextDecoder"),
   "smoke harness must not instantiate unavailable UXP text codecs",
+);
+assert.match(
+  harnessSource,
+  /finally\s*{\s*clearTimeout\(cancelTimer\)/,
+  "generation Abort timer must be cleared before client disposal",
+);
+assert.match(
+  llmHarnessSource,
+  /finally\s*{\s*clearTimeout\(cancelTimer\)/,
+  "LLM Abort timer must be cleared after completion",
 );
 
 const forbiddenRisks = [
@@ -215,6 +192,7 @@ const forbiddenRisks = [
   ["new Function", /\bnew\s+Function\s*\(/],
   ["Buffer", /\bBuffer\b/],
   ["process", /\bprocess\b/],
+  ["global fetch", /globalThis\.fetch/],
 ];
 const risks = forbiddenRisks
   .filter(([, pattern]) => pattern.test(smoke))
@@ -240,8 +218,8 @@ process.stdout.write(
     smokeBytes: Buffer.byteLength(smoke),
     llmSmokeBytes: Buffer.byteLength(llmSmoke),
     productionIsolation: true,
-    loopbackOnlyManifest: true,
-    fixtureOrigin,
+    noNetworkManifest: true,
+    scriptedInMemoryTransport: true,
     llmNoTextCodecsVm: true,
     forbiddenRisks: 0,
     llmForbiddenRisks: llmRisks.length,
