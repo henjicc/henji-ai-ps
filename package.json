@@ -18,11 +18,17 @@
     "format": "prettier --write .",
     "test": "vitest run",
     "test:watch": "vitest",
+    "smoke:uxp:server": "node scripts/uxp-smoke-server.mjs",
+    "smoke:uxp:build": "node scripts/build-uxp-smoke.mjs",
+    "smoke:uxp:load": "node scripts/uxp-smoke-udt.mjs load",
+    "smoke:uxp:reload": "node scripts/uxp-smoke-udt.mjs reload",
+    "typecheck:uxp-smoke": "tsc --noEmit -p tsconfig.smoke.json",
+    "check:uxp-smoke": "node scripts/check-uxp-smoke.mjs",
     "check:uxp-sdk": "node scripts/check-uxp-ai-sdk.mjs",
-    "check": "pnpm typecheck && pnpm lint && pnpm test && pnpm build && pnpm check:uxp-sdk"
+    "check": "pnpm typecheck && pnpm typecheck:uxp-smoke && pnpm lint && pnpm test && pnpm build && pnpm check:uxp-sdk && pnpm check:uxp-smoke"
   },
   "dependencies": {
-    "@henjicc/ai-sdk": "0.1.6",
+    "@henjicc/ai-sdk": "0.1.7",
     "lucide-react": "^1.21.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",

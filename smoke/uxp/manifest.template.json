@@ -1,0 +1,22 @@
+{
+  "id": "com.henjicc.haips.smoke",
+  "name": "痕迹AI SDK Smoke",
+  "version": "1.0.0",
+  "main": "index.html",
+  "manifestVersion": 5,
+  "host": [{ "app": "PS", "minVersion": "23.0.0", "apiVersion": 2 }],
+  "entrypoints": [
+    {
+      "type": "panel",
+      "id": "henji-sdk-smoke",
+      "label": { "default": "痕迹AI SDK Smoke" },
+      "minimumSize": { "width": 320, "height": 420 },
+      "maximumSize": { "width": 800, "height": 1200 },
+      "preferredDockedSize": { "width": 400, "height": 650 },
+      "preferredFloatingSize": { "width": 520, "height": 720 }
+    }
+  ],
+  "requiredPermissions": {
+    "network": { "domains": ["http://127.0.0.1"] }
+  }
+}

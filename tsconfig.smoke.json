@@ -1,0 +1,9 @@
+{
+  "extends": "./tsconfig.json",
+  "include": [
+    "./smoke/uxp/**/*.ts",
+    "./src/**/*.ts",
+    "./uxp.config.ts",
+    "./globals.d.ts"
+  ]
+}

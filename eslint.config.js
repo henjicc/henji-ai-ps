@@ -5,7 +5,14 @@ import globals from "globals";
 
 export default tseslint.config(
   {
-    ignores: ["dist/**", "ccx/**", "zip/**", "node_modules/**", "old_version/**"],
+    ignores: [
+      "dist/**",
+      ".uxp-smoke/**",
+      "ccx/**",
+      "zip/**",
+      "node_modules/**",
+      "old_version/**",
+    ],
   },
   js.configs.recommended,
   ...tseslint.configs.recommended,
