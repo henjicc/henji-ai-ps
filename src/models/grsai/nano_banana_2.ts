@@ -1,4 +1,4 @@
-import type { Model, ModelVariant } from "../../core/types";
+import type { Model, ModelChannel } from "../../core/types";
 
 const ASPECT_RATIOS = [
   { str: "1:1", ratio: 1 },
@@ -17,16 +17,34 @@ const ASPECT_RATIOS = [
   { str: "8:1", ratio: 8 },
 ];
 
-const MODEL_VARIANTS: Record<string, ModelVariant> = {
-  "nano-banana-2": {
-    resolutions: ["1K", "2K", "4K"],
-    default: "2K",
-    label: "标准",
+const CHANNELS: ModelChannel[] = [
+  {
+    id: "standard",
+    labelKey: "option_channel_standard",
+    apiModelId: "nano-banana-2",
+    capabilities: { resolution: true },
+    defaultParams: { resolution: "1K" },
+    resolutionOptions: ["1K", "2K", "4K"],
   },
-  "nano-banana-2-cl": { resolutions: null, label: "CL · 1K" },
-  "nano-banana-2-2k-cl": { resolutions: null, label: "CL · 2K" },
-  "nano-banana-2-4k-cl": { resolutions: null, label: "CL · 4K" },
-};
+  {
+    id: "cl-1k",
+    labelKey: "option_channel_cl_1k",
+    apiModelId: "nano-banana-2-cl",
+    capabilities: { resolution: false },
+  },
+  {
+    id: "cl-2k",
+    labelKey: "option_channel_cl_2k",
+    apiModelId: "nano-banana-2-2k-cl",
+    capabilities: { resolution: false },
+  },
+  {
+    id: "cl-4k",
+    labelKey: "option_channel_cl_4k",
+    apiModelId: "nano-banana-2-4k-cl",
+    capabilities: { resolution: false },
+  },
+];
 
 function findClosestAspectRatio(width: number, height: number): string {
   const currentRatio = width / height;
@@ -62,8 +80,7 @@ const model: Model = {
     ref_images: true,
     maxRefImages: 7,
     maxRefImagesGenerate: 8,
-    grsai_model_selector: true,
-    grsai_resolution: true,
+    resolution: true,
     forceRatioLimit: true,
     edit: true,
     generate: true,
@@ -86,11 +103,13 @@ const model: Model = {
     "8:1",
   ],
 
-  modelVariants: MODEL_VARIANTS,
+  resolutionOptions: ["1K", "2K", "4K"],
+  channels: CHANNELS,
+  defaultChannel: "standard",
 
   defaultParams: {
-    grsaiModel: "nano-banana-2",
-    grsaiResolution: "2K",
+    channel: "standard",
+    resolution: "1K",
   },
 
   createPayload: (options) => {
@@ -101,14 +120,14 @@ const model: Model = {
       referenceImages,
       selectionImage,
       isEditMode,
-      grsaiModel,
-      grsaiResolution,
+      channel,
+      resolution,
     } = options;
 
     const refImages = referenceImages || [];
-    const modelName =
-      grsaiModel && MODEL_VARIANTS[grsaiModel] ? grsaiModel : "nano-banana-2";
-    const variant = MODEL_VARIANTS[modelName];
+    const selectedChannel =
+      CHANNELS.find((item) => item.id === channel) || CHANNELS[0];
+    const modelName = selectedChannel.apiModelId || "nano-banana-2";
 
     const aspectRatio = findClosestAspectRatio(width, height);
 
@@ -118,11 +137,13 @@ const model: Model = {
       aspectRatio,
     };
 
-    if (variant && variant.resolutions) {
-      const requestedResolution = grsaiResolution || variant.default || "2K";
-      payload.imageSize = variant.resolutions.includes(requestedResolution)
+    if (selectedChannel.resolutionOptions) {
+      const requestedResolution = resolution || "1K";
+      payload.imageSize = selectedChannel.resolutionOptions.includes(
+        requestedResolution,
+      )
         ? requestedResolution
-        : variant.default || variant.resolutions[0];
+        : "1K";
       console.log(`[Grsai] Using resolution: ${payload.imageSize}`);
     } else {
       console.log(

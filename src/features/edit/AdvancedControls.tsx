@@ -35,16 +35,12 @@ export function initControls(model: Model, isEditMode = false): EditControls {
     steps: (dp.steps as number) ?? pl.steps?.default ?? 30,
     maxSize: (dp.maxSize as number) ?? pl.maxSize?.default ?? 2048,
     googleSearch: Boolean(dp.googleSearch),
-    grsaiModel: dp.grsaiModel as string,
-    grsaiResolution:
-      (dp.grsaiResolution as EditControls["grsaiResolution"]) || "2K",
-    grsaiGptVersion: dp.grsaiGptVersion as string,
     quantity: (dp.quantity as number) || 1,
   };
 }
 
-/** Provider route selector. Rendered directly below the model picker. */
-export const ChannelControl = ({
+/** Provider route selector shared by every channel-based model. */
+const ChannelControl = ({
   model,
   controls,
   onChange,
@@ -56,7 +52,7 @@ export const ChannelControl = ({
     controls.channel,
     isEditMode,
   );
-  if (channels.length === 0 || !settings.channel) return null;
+  if (channels.length <= 1 || !settings.channel) return null;
 
   return (
     <div>
@@ -107,26 +103,20 @@ export const AdvancedControls = ({
   const resolutionOptions = (
     settings.resolutionOptions || ["1K", "2K", "4K"]
   ).map((r) => ({ value: r, label: r }));
-
-  const grsaiVariantResolutions =
-    caps.grsai_resolution && controls.grsaiModel
-      ? model.modelVariants?.[controls.grsaiModel]?.resolutions
-      : undefined;
-
-  const variantOptions = model.modelVariants
-    ? Object.entries(model.modelVariants).map(([value, v]) => ({
-        value,
-        label: v.label,
-      }))
-    : [];
+  const showChannel = getAvailableModelChannels(model, isEditMode).length > 1;
 
   const quantityMax = caps.maxImages || caps.maxMultiImage || 4;
   const showQualitySelect = Boolean(
     caps.quality_select &&
-      !(settings.channel?.qualityTextOnly && hasImageInputs),
+    !(settings.channel?.qualityTextOnly && hasImageInputs),
   );
 
   const hasAdvanced = Boolean(
+    showChannel ||
+    caps.auto_size ||
+    caps.multi_image ||
+    caps.resolution ||
+    caps.quality ||
     caps.optimize_prompt ||
     showQualitySelect ||
     caps.google_search ||
@@ -137,134 +127,6 @@ export const AdvancedControls = ({
 
   return (
     <>
-      {/* Always-visible model controls (resolution/quality/size tier, quantity, grsai variant) */}
-      {caps.auto_size && (
-        <div>
-          <sp-label>{t("label_auto_size")}</sp-label>
-          <div style={{ display: "flex", gap: "4px" }}>
-            <ToggleButton
-              selected={controls.autoSizeMode === "2K"}
-              onChange={() =>
-                onChange({
-                  autoSizeMode: controls.autoSizeMode === "2K" ? null : "2K",
-                })
-              }
-            >
-              2K
-            </ToggleButton>
-            <ToggleButton
-              selected={controls.autoSizeMode === "4K"}
-              onChange={() =>
-                onChange({
-                  autoSizeMode: controls.autoSizeMode === "4K" ? null : "4K",
-                })
-              }
-            >
-              4K
-            </ToggleButton>
-          </div>
-        </div>
-      )}
-
-      {caps.multi_image && (
-        <div>
-          <sp-label>
-            {t("label_quantity")}: {controls.quantity ?? 1}
-          </sp-label>
-          <SpSlider
-            min={1}
-            max={quantityMax}
-            value={controls.quantity ?? 1}
-            onChange={(n) => onChange({ quantity: n })}
-          />
-        </div>
-      )}
-
-      {caps.resolution && (
-        <div>
-          <sp-label>{t("label_resolution")}</sp-label>
-          <ToggleGroup
-            value={controls.resolution ?? "2K"}
-            options={resolutionOptions}
-            onChange={(v) =>
-              onChange({ resolution: v as EditControls["resolution"] })
-            }
-          />
-        </div>
-      )}
-
-      {caps.quality && (
-        <div>
-          <sp-label>{t("label_quality")}</sp-label>
-          <ToggleGroup
-            value={controls.qualityHigh ? "high" : "basic"}
-            options={[
-              {
-                value: "basic",
-                label: caps.quality_ui ? t("option_quality_medium") : "2K",
-              },
-              {
-                value: "high",
-                label: caps.quality_ui ? t("option_quality_high") : "4K",
-              },
-            ]}
-            onChange={(v) => onChange({ qualityHigh: v === "high" })}
-          />
-        </div>
-      )}
-
-      {caps.grsai_model_selector && variantOptions.length > 0 && (
-        <div>
-          <sp-label>{t("label_grsai_version")}</sp-label>
-          <SpPicker
-            value={controls.grsaiModel ?? variantOptions[0].value}
-            options={variantOptions}
-            onChange={(v) => {
-              const nextResolutions = model.modelVariants?.[v]?.resolutions;
-              const nextResolution = model.modelVariants?.[v]?.default;
-              onChange({
-                grsaiModel: v,
-                ...(nextResolutions &&
-                !nextResolutions.includes(controls.grsaiResolution || "")
-                  ? { grsaiResolution: nextResolution || nextResolutions[0] }
-                  : {}),
-              });
-            }}
-            style={{ width: "100%" }}
-          />
-        </div>
-      )}
-
-      {caps.grsai_resolution && grsaiVariantResolutions && (
-        <div>
-          <sp-label>{t("label_resolution")}</sp-label>
-          <ToggleGroup
-            value={controls.grsaiResolution ?? "2K"}
-            options={grsaiVariantResolutions.map((r) => ({
-              value: r,
-              label: r,
-            }))}
-            onChange={(v) =>
-              onChange({
-                grsaiResolution: v as EditControls["grsaiResolution"],
-              })
-            }
-          />
-        </div>
-      )}
-
-      {caps.grsai_gpt_version && variantOptions.length > 0 && (
-        <div>
-          <sp-label>{t("label_grsai_version")}</sp-label>
-          <SpPicker
-            value={controls.grsaiGptVersion ?? variantOptions[0].value}
-            options={variantOptions}
-            onChange={(v) => onChange({ grsaiGptVersion: v })}
-            style={{ width: "100%" }}
-          />
-        </div>
-      )}
-
       {/* Collapsible "Advanced" section — secondary, less-used controls */}
       {hasAdvanced && (
         <div className={"collapsible-section" + (open ? " open" : "")}>
@@ -293,6 +155,113 @@ export const AdvancedControls = ({
               paddingTop: "8px",
             }}
           >
+            {showChannel && (
+              <ChannelControl
+                model={model}
+                controls={controls}
+                onChange={onChange}
+                isEditMode={isEditMode}
+              />
+            )}
+
+            {caps.resolution && (
+              <div>
+                <sp-label>{t("label_resolution")}</sp-label>
+                <ToggleGroup
+                  value={controls.resolution ?? "1K"}
+                  options={resolutionOptions}
+                  onChange={(v) =>
+                    onChange({
+                      resolution: v as EditControls["resolution"],
+                    })
+                  }
+                />
+              </div>
+            )}
+
+            {caps.quality && (
+              <div>
+                <sp-label>{t("label_quality")}</sp-label>
+                <ToggleGroup
+                  value={controls.qualityHigh ? "high" : "basic"}
+                  options={[
+                    {
+                      value: "basic",
+                      label: caps.quality_ui
+                        ? t("option_quality_medium")
+                        : "2K",
+                    },
+                    {
+                      value: "high",
+                      label: caps.quality_ui ? t("option_quality_high") : "4K",
+                    },
+                  ]}
+                  onChange={(v) => onChange({ qualityHigh: v === "high" })}
+                />
+              </div>
+            )}
+
+            {showQualitySelect && (
+              <div>
+                <sp-label>{t("label_quality")}</sp-label>
+                <SpPicker
+                  value={controls.qualitySelect ?? "auto"}
+                  options={(
+                    settings.qualityOptions || ["auto", "low", "medium", "high"]
+                  ).map((quality) => ({
+                    value: quality,
+                    label: t(`option_quality_${quality}`),
+                  }))}
+                  onChange={(v) => onChange({ qualitySelect: v })}
+                  style={{ width: "100%" }}
+                />
+              </div>
+            )}
+
+            {caps.multi_image && (
+              <div>
+                <sp-label>
+                  {t("label_quantity")}: {controls.quantity ?? 1}
+                </sp-label>
+                <SpSlider
+                  min={1}
+                  max={quantityMax}
+                  value={controls.quantity ?? 1}
+                  onChange={(n) => onChange({ quantity: n })}
+                />
+              </div>
+            )}
+
+            {caps.auto_size && (
+              <div>
+                <sp-label>{t("label_auto_size")}</sp-label>
+                <div style={{ display: "flex", gap: "4px" }}>
+                  <ToggleButton
+                    selected={controls.autoSizeMode === "2K"}
+                    onChange={() =>
+                      onChange({
+                        autoSizeMode:
+                          controls.autoSizeMode === "2K" ? null : "2K",
+                      })
+                    }
+                  >
+                    2K
+                  </ToggleButton>
+                  <ToggleButton
+                    selected={controls.autoSizeMode === "4K"}
+                    onChange={() =>
+                      onChange({
+                        autoSizeMode:
+                          controls.autoSizeMode === "4K" ? null : "4K",
+                      })
+                    }
+                  >
+                    4K
+                  </ToggleButton>
+                </div>
+              </div>
+            )}
+
             {caps.optimize_prompt && (
               <div>
                 <sp-label>{t("label_optimize_prompt")}</sp-label>
@@ -308,26 +277,6 @@ export const AdvancedControls = ({
                       : t("option_off")}
                   </ToggleButton>
                 </div>
-              </div>
-            )}
-
-            {showQualitySelect && (
-              <div>
-                <sp-label>{t("label_quality")}</sp-label>
-                <SpPicker
-                  value={controls.qualitySelect ?? "auto"}
-                  options={(settings.qualityOptions || [
-                    "auto",
-                    "low",
-                    "medium",
-                    "high",
-                  ]).map((quality) => ({
-                    value: quality,
-                    label: t(`option_quality_${quality}`),
-                  }))}
-                  onChange={(v) => onChange({ qualitySelect: v })}
-                  style={{ width: "100%" }}
-                />
               </div>
             )}
 

@@ -286,7 +286,7 @@ const GROK_OFFICIAL_RATIOS = [
 
 const STANDARD_CHANNEL = {
   id: "standard",
-  labelKey: "option_channel_standard",
+  labelKey: "option_channel_ext",
 };
 const OFFICIAL_CHANNEL = {
   id: "official",

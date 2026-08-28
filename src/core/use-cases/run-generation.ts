@@ -44,9 +44,6 @@ export interface GenControls {
   steps?: number;
   maxSize?: number;
   googleSearch?: boolean;
-  grsaiModel?: string;
-  grsaiResolution?: string;
-  grsaiGptVersion?: string;
   quantity?: number;
 }
 
@@ -102,16 +99,6 @@ export function collectModelOptions(
   if (caps.quality) out.quality = controls.qualityHigh ? "high" : "basic";
   if (caps.quality_select) out.quality = controls.qualitySelect || "auto";
   if (caps.google_search) out.googleSearch = Boolean(controls.googleSearch);
-  if (caps.grsai_model_selector)
-    out.grsaiModel =
-      controls.grsaiModel ||
-      (defaults.grsaiModel as string) ||
-      "nano-banana-pro";
-  if (caps.grsai_resolution)
-    out.grsaiResolution =
-      controls.grsaiResolution || (defaults.grsaiResolution as string) || "2K";
-  if (caps.grsai_gpt_version)
-    out.grsaiGptVersion = controls.grsaiGptVersion || "gpt-image-1.5";
 
   return out;
 }

@@ -115,8 +115,8 @@ describe("Grsai GPT Image 2 createPayload", () => {
       base({
         width: 1024,
         height: 1024,
-        grsaiModel: "gpt-image-2-vip",
-        grsaiResolution: "2K",
+        channel: "vip",
+        resolution: "2K",
       }),
     );
     expect(p.model).toBe("gpt-image-2-vip");
@@ -129,8 +129,8 @@ describe("Grsai GPT Image 2 createPayload", () => {
       base({
         width: 1024,
         height: 1024,
-        grsaiModel: "gpt-image-2",
-        grsaiResolution: "1K",
+        channel: "standard",
+        resolution: "1K",
       }),
     );
     expect(p.model).toBe("gpt-image-2");
@@ -142,8 +142,8 @@ describe("Grsai GPT Image 2 createPayload", () => {
       base({
         width: 2100,
         height: 900,
-        grsaiModel: "gpt-image-2-vip",
-        grsaiResolution: "2K",
+        channel: "vip",
+        resolution: "2K",
       }),
     );
     expect(p.aspectRatio).toBe("2912x1248");
@@ -154,7 +154,7 @@ describe("documented image model contracts", () => {
   it("uses Grsai unified image fields and current channel lists", () => {
     const nano2 = grsaiNanoBanana2.createPayload(
       base({
-        grsaiModel: "nano-banana-2-2k-cl",
+        channel: "cl-2k",
         selectionImage: "SEL",
         isEditMode: true,
       }),
@@ -166,13 +166,41 @@ describe("documented image model contracts", () => {
     expect(nano2.urls).toBeUndefined();
     expect(nano2.imageSize).toBeUndefined();
 
-    expect(Object.keys(grsaiNanoBananaPro.modelVariants || {})).toEqual([
-      "nano-banana-pro",
-      "nano-banana-pro-vt",
-      "nano-banana-pro-cl",
-      "nano-banana-pro-vip",
-      "nano-banana-pro-4k-vip",
+    expect(grsaiNanoBananaPro.channels?.map((channel) => channel.id)).toEqual([
+      "standard",
+      "vt",
+      "cl",
+      "vip",
+      "4k-vip",
     ]);
+  });
+
+  it("defaults every selectable Grsai resolution channel to 1K", () => {
+    for (const model of [
+      grsaiGptImage2,
+      grsaiNanoBanana2,
+      grsaiNanoBananaPro,
+    ]) {
+      expect(model.defaultParams).toMatchObject({
+        channel: "standard",
+        resolution: "1K",
+      });
+      for (const channel of model.channels || []) {
+        if (channel.capabilities?.resolution) {
+          expect(channel.defaultParams?.resolution).toBe("1K");
+        }
+      }
+    }
+
+    expect(
+      grsaiGptImage2.createPayload(base({ channel: "standard" }))._resolution,
+    ).toBe("1K");
+    expect(
+      grsaiNanoBanana2.createPayload(base({ channel: "standard" })).imageSize,
+    ).toBe("1K");
+    expect(
+      grsaiNanoBananaPro.createPayload(base({ channel: "standard" })).imageSize,
+    ).toBe("1K");
   });
 
   it("maps KIE Seedream Lite 2K/3K/4K to basic/high/ultra", () => {

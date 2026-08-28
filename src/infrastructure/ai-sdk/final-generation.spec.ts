@@ -69,7 +69,7 @@ const FIXTURES: readonly BuilderFixture[] = [
     legacyModelId: "grsai-gpt-image-2",
     sdkModelId: "grsai-gpt-image-2",
     route: "/v1/api/generate",
-    options: { grsaiModel: "gpt-image-2-vip", grsaiResolution: "2K" },
+    options: { channel: "vip", resolution: "2K" },
     expectedBody: {
       model: "gpt-image-2-vip",
       prompt: "fixture prompt",
@@ -222,5 +222,44 @@ describe("final provider SDK request builders", () => {
     expect(model?.capabilities).not.toHaveProperty("guidance");
     expect(payload).not.toHaveProperty("guidance");
     expect(body).not.toHaveProperty("guidance");
+  });
+
+  it("uses the channel-fixed resolution for Grsai routes without a selector", async () => {
+    const cases = [
+      {
+        legacyModelId: "grsai-nano-banana-2",
+        channel: "cl-2k",
+        expectedModel: "nano-banana-2-2k-cl",
+        expectedResolution: "2K",
+      },
+      {
+        legacyModelId: "grsai-nano-banana-pro",
+        channel: "4k-vip",
+        expectedModel: "nano-banana-pro-4k-vip",
+        expectedResolution: "4K",
+      },
+    ];
+
+    for (const fixture of cases) {
+      const model = MODELS.find(
+        (candidate) => candidate.id === fixture.legacyModelId,
+      );
+      const binding = getSdkGenerationBinding(fixture.legacyModelId);
+      const payload = model!.createPayload({
+        ...BASE_OPTIONS,
+        channel: fixture.channel,
+        resolution: "1K",
+      });
+      const sdkModel = findSdkModel(binding!.sdkModelId);
+      const builder = sdkModel.request?.builder;
+      if (!builder)
+        throw new Error(`Missing SDK builder: ${binding!.sdkModelId}`);
+      const body = builder(await binding!.toSdkParams(payload));
+
+      expect(body).toMatchObject({
+        model: fixture.expectedModel,
+        imageSize: fixture.expectedResolution,
+      });
+    }
   });
 });

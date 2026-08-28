@@ -39,11 +39,6 @@ export interface GenerateOptions {
   googleSearch?: boolean;
   channel?: string;
 
-  // Grsai-specific
-  grsaiModel?: string;
-  grsaiResolution?: string;
-  grsaiGptVersion?: string;
-
   [key: string]: unknown;
 }
 
@@ -72,9 +67,6 @@ export interface ModelCapabilities {
   forceRatioLimit?: boolean;
   useModelRatios?: boolean;
   google_search?: boolean;
-  grsai_model_selector?: boolean;
-  grsai_resolution?: boolean;
-  grsai_gpt_version?: boolean;
   edit?: boolean;
   generate?: boolean;
   [key: string]: boolean | number | undefined;
@@ -85,13 +77,6 @@ export interface ParamLimit {
   min: number;
   max: number;
   default: number;
-}
-
-/** Grsai model-variant descriptor (UI selector). */
-export interface ModelVariant {
-  resolutions?: string[] | null;
-  default?: string;
-  label: string;
 }
 
 /** A provider route whose capabilities and request model differ at runtime. */
@@ -123,7 +108,6 @@ export interface Model {
   supportedRatios?: string[];
   resolutionOptions?: string[];
   qualityOptions?: string[];
-  modelVariants?: Record<string, ModelVariant>;
   channels?: ModelChannel[];
   defaultChannel?: string;
 

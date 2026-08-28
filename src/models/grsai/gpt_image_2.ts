@@ -1,4 +1,4 @@
-import type { Model, ModelVariant } from "../../core/types";
+import type { Model, ModelChannel } from "../../core/types";
 
 const ASPECT_RATIOS = [
   { str: "1:1", ratio: 1 },
@@ -18,18 +18,23 @@ const ASPECT_RATIOS = [
   { str: "1:3", ratio: 1 / 3 },
 ];
 
-const MODEL_VARIANTS: Record<string, ModelVariant> = {
-  "gpt-image-2": {
-    resolutions: ["1K"],
-    default: "1K",
-    label: "标准",
+const CHANNELS: ModelChannel[] = [
+  {
+    id: "standard",
+    labelKey: "option_channel_standard",
+    apiModelId: "gpt-image-2",
+    capabilities: { resolution: false },
+    defaultParams: { resolution: "1K" },
   },
-  "gpt-image-2-vip": {
-    resolutions: ["1K", "2K", "4K"],
-    default: "2K",
-    label: "VIP",
+  {
+    id: "vip",
+    labelKey: "option_channel_vip",
+    apiModelId: "gpt-image-2-vip",
+    capabilities: { resolution: true },
+    defaultParams: { resolution: "1K" },
+    resolutionOptions: ["1K", "2K", "4K"],
   },
-};
+];
 
 const GPT_IMAGE_2_PIXEL_RATIOS: Record<string, string> = {
   "1:1": "1024x1024",
@@ -171,8 +176,7 @@ const model: Model = {
     ref_images: true,
     maxRefImages: 7,
     maxRefImagesGenerate: 8,
-    grsai_model_selector: true,
-    grsai_resolution: true,
+    resolution: true,
     forceRatioLimit: true,
     useModelRatios: true,
     edit: true,
@@ -180,11 +184,13 @@ const model: Model = {
   },
 
   supportedRatios: ASPECT_RATIOS.map((aspectRatio) => aspectRatio.str),
-  modelVariants: MODEL_VARIANTS,
+  resolutionOptions: ["1K", "2K", "4K"],
+  channels: CHANNELS,
+  defaultChannel: "standard",
 
   defaultParams: {
-    grsaiModel: "gpt-image-2",
-    grsaiResolution: "1K",
+    channel: "standard",
+    resolution: "1K",
   },
 
   createPayload: (options) => {
@@ -195,19 +201,20 @@ const model: Model = {
       referenceImages,
       selectionImage,
       isEditMode,
-      grsaiModel,
-      grsaiResolution,
+      channel,
+      resolution,
     } = options;
 
-    const modelName =
-      grsaiModel && MODEL_VARIANTS[grsaiModel] ? grsaiModel : "gpt-image-2";
-    const variant = MODEL_VARIANTS[modelName];
-    const requestedResolution = grsaiResolution || variant.default || "1K";
-    const normalizedResolution = variant.resolutions?.includes(
+    const selectedChannel =
+      CHANNELS.find((item) => item.id === channel) || CHANNELS[0];
+    const modelName = selectedChannel.apiModelId || "gpt-image-2";
+    const resolutionOptions = selectedChannel.resolutionOptions;
+    const requestedResolution = resolution || "1K";
+    const normalizedResolution = resolutionOptions?.includes(
       requestedResolution,
     )
       ? requestedResolution
-      : variant.default || variant.resolutions?.[0] || "1K";
+      : "1K";
     const aspectRatio = getAspectRatioValue(
       width,
       height,

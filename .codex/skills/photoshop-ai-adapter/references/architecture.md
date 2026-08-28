@@ -101,8 +101,10 @@ Use the real UI behavior, not just the names:
   - Toggle ModelScope-style advanced controls.
 - `google_search`
   - Shows the Nano Banana 2 provider-specific toggle.
-- `grsai_model_selector`, `grsai_resolution`, `grsai_gpt_version`
-  - Show Grsai-specific controls.
+- `channels` / `defaultChannel` are model-level route metadata rather than
+  capabilities. They render the shared channel control; each channel may
+  override capabilities, defaults, ratios, resolution options, and quality
+  options without introducing provider-specific UI fields.
 
 ## Model Ordering
 

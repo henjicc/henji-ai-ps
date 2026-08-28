@@ -13,11 +13,7 @@ import {
   TASK_STATUS_CANCELLED,
 } from "../../store/task-store";
 import { ReferenceImages } from "./ReferenceImages";
-import {
-  AdvancedControls,
-  ChannelControl,
-  initControls,
-} from "./AdvancedControls";
+import { AdvancedControls, initControls } from "./AdvancedControls";
 import {
   runEditGeneration,
   type EditControls,
@@ -164,15 +160,6 @@ export const EditPanel = () => {
             </sp-body>
           )}
         </div>
-
-        {model && (
-          <ChannelControl
-            model={model}
-            controls={controls}
-            onChange={patchControls}
-            isEditMode
-          />
-        )}
 
         {effectiveCaps?.ref_images && (
           <ReferenceImages

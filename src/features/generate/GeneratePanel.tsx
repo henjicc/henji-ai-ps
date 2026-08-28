@@ -12,11 +12,7 @@ import {
   TASK_STATUS_CANCELLED,
 } from "../../store/task-store";
 import { ReferenceImages } from "../edit/ReferenceImages";
-import {
-  AdvancedControls,
-  ChannelControl,
-  initControls,
-} from "../edit/AdvancedControls";
+import { AdvancedControls, initControls } from "../edit/AdvancedControls";
 import type { EditControls } from "../edit/use-cases/run-edit-generation";
 import { runGenerateGeneration } from "./use-cases/run-generate-generation";
 import { autoPlaceIfActive } from "../task-center/place-result";
@@ -173,14 +169,6 @@ export const GeneratePanel = () => {
             </sp-body>
           )}
         </div>
-
-        {model && (
-          <ChannelControl
-            model={model}
-            controls={controls}
-            onChange={patchControls}
-          />
-        )}
 
         {genRefEnabled && (
           <ReferenceImages

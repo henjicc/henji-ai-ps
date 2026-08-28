@@ -74,7 +74,7 @@ UI 基础层，按"避免过早抽象"做精简落地：
 - 验证：`pnpm typecheck` ✅、`pnpm lint` ✅（0 error）、`pnpm build` ✅。**已用户验证通过**（下拉/图标/语言修复后）。
 
 ### 增量 4b：Edit 高级控件（能力驱动，待运行时验证）
-- 新增 `SpSlider`、`ToggleGroup`/`ToggleButton` 包装；`features/edit/AdvancedControls.tsx` 按 capabilities 渲染：optimize_prompt、auto_size(2K/4K)、multi_image 数量、resolution、quality(basic/high 或 quality_ui medium/high)、quality_select、google_search、grsai_model_selector/grsai_resolution/grsai_gpt_version、negative_prompt、steps、guidance、max_size_input。
+- 新增 `SpSlider`、`ToggleGroup`/`ToggleButton` 包装；`features/edit/AdvancedControls.tsx` 按 capabilities 渲染：optimize_prompt、auto_size(2K/4K)、multi_image 数量、resolution、quality(basic/high 或 quality_ui medium/high)、quality_select、google_search、negative_prompt、steps、guidance、max_size_input。供应商渠道统一由模型级 `channels`/`defaultChannel` 驱动，并复用通用 resolution 等参数。
 - `initControls(model)` 按 defaultParams/paramLimits 初始化；切换模型重置。
 
 ### 增量 4c：Edit 参考图（待运行时验证）
