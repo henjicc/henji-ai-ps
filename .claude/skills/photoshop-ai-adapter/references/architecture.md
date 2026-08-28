@@ -12,6 +12,8 @@ All paths below are relative to `src/` unless noted otherwise. The legacy `modul
   - Model list ordering is also centralized here (`sortModels`, `sortFamily`/`sortVersion`). Do not rely on `models/index.ts` registration order alone.
 - `core/models/param-schema.ts`
   - Defines panel-standard options (`STANDARD_PARAMS`) and model-specific parameters (`MODEL_SPECIFIC_PARAMS`).
+- `core/models/model-ui-controls.ts`
+  - Initializes, normalizes, filters, and updates data-driven model-specific controls shared by Edit and Generate.
 - `core/use-cases/run-generation.ts`
   - Shared Edit/Generate orchestration: selection bounds -> ratio adjustment/snap -> selection screenshot (Edit only) -> capability-to-option mapping (`collectModelOptions`) -> payload -> request. Parameterized by `isEditMode`/`snapRatio` so Edit and Generate branch only where their behavior actually differs (e.g. Edit gates `useModelRatios` behind the capability flag; Generate always prefers the model's own `supportedRatios` when present).
   - `features/edit/use-cases/run-edit-generation.ts` and `features/generate/use-cases/run-generate-generation.ts` are thin mode-specific wrappers around it.
@@ -109,6 +111,9 @@ Use the real UI behavior, not just the names:
   capabilities. They render the shared channel control; each channel may
   override capabilities, defaults, ratios, resolution options, and quality
   options without introducing provider-specific UI fields.
+- `uiControls` is model-level presentation metadata for provider/model-specific
+  parameters. Declare control type, primary/advanced placement, defaults,
+  limits, and visibility there; keep React free of model-ID branches.
 
 ## Model Ordering
 

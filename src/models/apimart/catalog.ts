@@ -11,6 +11,11 @@ import {
   defineModel,
   imageCapabilities,
 } from "../shared/provider-model";
+import {
+  createMidjourneyPayloadOptions,
+  MIDJOURNEY_UI_CONTROLS,
+  normalizeMidjourneyUiControlValues,
+} from "./midjourney-controls";
 
 interface ApiMartChannelConfig {
   id: string;
@@ -56,6 +61,8 @@ interface ApiMartModelConfig {
     options: GenerateOptions,
     hasImages: boolean,
   ) => Record<string, unknown>;
+  uiControls?: Model["uiControls"];
+  normalizeUiControlValues?: Model["normalizeUiControlValues"];
 }
 
 interface ResolvedApiMartChannel {
@@ -188,6 +195,8 @@ function createApiMartModel(config: ApiMartModelConfig): Model {
     resolutionOptions: defaultResolved.resolutions,
     qualityOptions: defaultResolved.qualityOptions,
     defaultParams: channelDefaults(defaultResolved),
+    uiControls: config.uiControls,
+    normalizeUiControlValues: config.normalizeUiControlValues,
     channels: publicChannels,
     defaultChannel: config.defaultChannel,
     createPayload: (options) => {
@@ -429,6 +438,9 @@ export const apimartMidjourney = createApiMartModel({
   path: "/v1/midjourney/generations",
   editPath: "/v1/midjourney/generations/edits",
   includeN: false,
+  uiControls: MIDJOURNEY_UI_CONTROLS,
+  normalizeUiControlValues: normalizeMidjourneyUiControlValues,
+  extra: createMidjourneyPayloadOptions,
 });
 
 export const apimartGrokImagine20 = createApiMartModel({

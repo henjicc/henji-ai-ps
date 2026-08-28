@@ -29,12 +29,13 @@ React 组件 (app/, features/*/components)
 
 ## 模型契约（与旧实现保持一致）
 
-每个模型导出统一结构：`id`、`name`、`provider`、`providerId?`、`sortFamily?`、`sortVersion?`、`capabilities`、`defaultParams`、`paramLimits?`、`supportedRatios?`、`createPayload(options)`、`generate(payload, apiKey, isCancelled?)`。
+每个模型导出统一结构：`id`、`name`、`provider`、`providerId?`、`sortFamily?`、`sortVersion?`、`capabilities`、`defaultParams`、`paramLimits?`、`supportedRatios?`、`uiControls?`、`createPayload(options)`、`generate(payload, apiKey, isCancelled?)`。
 
 - 面板层参数命名 `camelCase`；在 `createPayload()` 内转换为 Provider 的 `snake_case` 字段。
 - 内部 helper 字段（如 `_imagesToUpload`、`_uploadTargetField`）不得泄漏到最终 HTTP 请求体。
 - Edit 模式有 `selectionImage`（+ 可选 `referenceImages`）；Generate 模式无 `selectionImage`。仅 Edit 支持参考图时设 `ref_images: true` 且 `ref_images_generate: false`。
 - 能力（`capabilities`）驱动 Edit/Generate 两个 Tab 的 UI 控件显示，含义以真实行为为准（`quality` / `quality_ui` / `resolution` 不可互换）。
+- 供应商或模型专属参数通过模型的 `uiControls` 数据声明控件类型、一级/高级位置、默认值、范围和条件；两个 Tab 共享通用渲染与收集链路，禁止在 React 组件中按模型 ID 散落硬编码分支。
 - `resolution` 直接决定输出尺寸，属于一级参数：当前有效渠道支持时必须常驻显示，不得收进“更多选项”或其他折叠区域。渠道不支持独立分辨率时才隐藏，并由渠道自身提供固定规格。
 
 ## UXP 原生 widget 在 React 中的绑定（重要）

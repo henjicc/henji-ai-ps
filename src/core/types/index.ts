@@ -79,6 +79,46 @@ export interface ParamLimit {
   default: number;
 }
 
+export type ModelUiControlValue = string | number | boolean;
+
+export interface ModelUiControlContext {
+  isEditMode: boolean;
+  hasImageInputs: boolean;
+}
+
+export interface ModelUiControlOption {
+  value: string;
+  label?: string;
+  labelKey?: string;
+}
+
+/** Data-driven model-specific control rendered by both generation panels. */
+export interface ModelUiControl {
+  id: string;
+  labelKey: string;
+  type: "picker" | "segments" | "slider" | "toggle";
+  placement: "primary" | "advanced";
+  defaultValue: ModelUiControlValue;
+  options?:
+    | readonly ModelUiControlOption[]
+    | ((
+        values: Record<string, ModelUiControlValue>,
+        context: ModelUiControlContext,
+      ) => readonly ModelUiControlOption[]);
+  min?: number;
+  max?: number;
+  step?: number;
+  visibleWhen?: (
+    values: Record<string, ModelUiControlValue>,
+    context: ModelUiControlContext,
+  ) => boolean;
+  disabledWhen?: (
+    values: Record<string, ModelUiControlValue>,
+    context: ModelUiControlContext,
+  ) => boolean;
+  disabledHintKey?: string;
+}
+
 /** A provider route whose capabilities and request model differ at runtime. */
 export interface ModelChannel {
   id: string;
@@ -110,6 +150,11 @@ export interface Model {
   qualityOptions?: string[];
   channels?: ModelChannel[];
   defaultChannel?: string;
+  uiControls?: readonly ModelUiControl[];
+  normalizeUiControlValues?: (
+    values: Record<string, ModelUiControlValue>,
+    context: ModelUiControlContext,
+  ) => Record<string, ModelUiControlValue>;
 
   /** Max pixel edge for the selection capture image sent to the provider. */
   maxInputImageDimension?: number;

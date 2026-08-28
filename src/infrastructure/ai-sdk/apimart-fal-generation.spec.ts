@@ -249,6 +249,8 @@ const APIMART_FIXTURES: readonly GenerationFixture[] = [
       weird: 0,
       nsfw_check: false,
       size: "16:9",
+      version: "8.2",
+      hd: true,
     },
     mediaBody: {
       prompt: "fixture prompt",
@@ -259,8 +261,10 @@ const APIMART_FIXTURES: readonly GenerationFixture[] = [
       weird: 0,
       nsfw_check: false,
       size: "16:9",
+      version: "8.2",
       image_urls: ["https://upload.fixture/input.png"],
       iw: 1,
+      hd: true,
     },
   },
   {
@@ -382,6 +386,61 @@ describe("APIMart SDK request builders", () => {
       runtime.bridge.dispose();
     },
   );
+
+  it("forwards Midjourney controls and keeps Generate references on Imagine", async () => {
+    const calls: TransportCall[] = [];
+    const runtime = createBridge(async (url, init) => {
+      calls.push({ url, init });
+      if (url === AP_UPLOAD_URL) {
+        return jsonResponse({ url: "https://upload.fixture/input.png" });
+      }
+      return jsonResponse({
+        data: { images: [{ url: "https://result.fixture/out.png" }] },
+      });
+    });
+
+    await runtime.bridge.generate({
+      legacyModelId: "apimart-midjourney",
+      payload: apimartMidjourney.createPayload({
+        ...BASE_OPTIONS,
+        referenceImages: [PNG_DATA_URI],
+        midjourneyVersion: "niji7",
+        midjourneySpeed: "fast",
+        midjourneyQuality: "2",
+        midjourneyStylize: 350,
+        midjourneyChaos: 12,
+        midjourneyWeird: 500,
+        midjourneyImageWeight: 1.8,
+        midjourneyRaw: true,
+        midjourneyTile: true,
+        midjourneyRepeat: 3,
+      }),
+      requestId: "apimart-midjourney-controls",
+    });
+
+    expect(calls.map((call) => call.url)).toEqual([
+      AP_UPLOAD_URL,
+      "https://api.apimart.ai/v1/midjourney/generations",
+    ]);
+    expect(JSON.parse(String(calls[1].init?.body))).toEqual({
+      prompt: "fixture prompt",
+      speed: "fast",
+      quality: "2",
+      stylize: 350,
+      chaos: 12,
+      weird: 500,
+      nsfw_check: false,
+      size: "16:9",
+      version: "7",
+      niji: true,
+      image_urls: ["https://upload.fixture/input.png"],
+      iw: 1.8,
+      tile: true,
+      raw: true,
+      repeat: 3,
+    });
+    runtime.bridge.dispose();
+  });
 });
 
 describe("Fal SDK request builders", () => {

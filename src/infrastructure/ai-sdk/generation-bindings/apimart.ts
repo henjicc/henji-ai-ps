@@ -1,5 +1,6 @@
 import type { SdkGenerationBinding } from "./shared";
 import {
+  boundedNumber,
   optionalString,
   positiveInteger,
   requireString,
@@ -132,21 +133,24 @@ export const APIMART_GENERATION_BINDINGS: readonly SdkGenerationBinding[] = [
       const images = uploadedFilePaths(p);
       return {
         prompt: requireString(p.prompt, "prompt"),
-        apimartMidjourneyMode: images.length > 0 ? "edit" : "imagine",
+        apimartMidjourneyMode:
+          p._requestPath === "/v1/midjourney/generations/edits"
+            ? "edit"
+            : "imagine",
         apimartMidjourneyAspectRatio: requireString(p.size, "size"),
-        apimartMidjourneySpeed: "relax",
-        apimartMidjourneyQuality: "1",
-        apimartMidjourneyRepeat: 1,
-        apimartMidjourneyVersion: "auto",
-        apimartMidjourneyNiji: false,
-        apimartMidjourneyStylize: 100,
-        apimartMidjourneyChaos: 0,
-        apimartMidjourneyWeird: 0,
-        apimartMidjourneyImageWeight: 1,
-        apimartMidjourneyTile: false,
-        apimartMidjourneyRaw: false,
+        apimartMidjourneySpeed: optionalString(p.speed, "relax"),
+        apimartMidjourneyQuality: optionalString(p.quality, "1"),
+        apimartMidjourneyRepeat: Math.min(4, positiveInteger(p.repeat)),
+        apimartMidjourneyVersion: optionalString(p.version, "8.2"),
+        apimartMidjourneyNiji: p.niji === true,
+        apimartMidjourneyStylize: boundedNumber(p.stylize, 100, 0, 1000),
+        apimartMidjourneyChaos: boundedNumber(p.chaos, 0, 0, 100),
+        apimartMidjourneyWeird: boundedNumber(p.weird, 0, 0, 3000),
+        apimartMidjourneyImageWeight: boundedNumber(p.iw, 1, 0, 3),
+        apimartMidjourneyTile: p.tile === true,
+        apimartMidjourneyRaw: p.raw === true,
         apimartMidjourneyDraft: false,
-        apimartMidjourneyHd: false,
+        apimartMidjourneyHd: p.hd === true,
         apimartMidjourneyStop: 100,
         apimartMidjourneyExtra: "",
         uploadedFilePaths: images,

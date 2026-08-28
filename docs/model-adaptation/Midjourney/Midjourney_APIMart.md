@@ -312,13 +312,13 @@ v8 操作面板**移除了 U1–U4 / zoom / outpaint / inpaint**。对应替代�
 - `speed` 直接决定价格档位（relax / fast / turbo 三档差 2 倍以上），必须让用户可见或固定为一档。
 ## 19. 当前代码覆盖与架构边界
 
-本轮适配后的生成模型定义如下：
+当前插件只注册一个 `apimart-midjourney` 模型，由产品模式决定请求路径：
 
 | 项目模型 ID | 平台入口 | 当前覆盖 |
 |---|---|---|
-| `midjourney` | `/v1/midjourney/generations` | Imagine、垫图、版本 / Niji、速度、比例、质量、风格化、参考图权重、重复生成等结构化参数 |
-| `midjourney-blend` | `/v1/midjourney/generations/blend` | 2–4 图融合、比例、速度 |
-| `midjourney-edit` | `/v1/midjourney/generations/edits` | 图片编辑及与 Imagine 一致的结构化参数 |
+| `apimart-midjourney` | Generate：`/v1/midjourney/generations`；Edit：`/v1/midjourney/generations/edits` | 一级：比例、版本、1K/2K 分辨率、风格化、速度、条件参考图权重；高级：Raw、条件质量、Chaos、Weird、Tile、批次数 |
+
+Generate 中上传参考图属于 Imagine 垫图，仍走 `/generations`；只有 Edit Tab 的选区编辑走 `/edits`。版本或速度不兼容时，UI 和 payload 都会把 2K、重复批次收敛回有效默认值。
 
 以下能力不是遗漏的请求字段，而是当前通用生成模型抽象无法安全表达的不同产品流程，因此没有伪装成普通模型：
 

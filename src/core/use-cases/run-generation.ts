@@ -31,6 +31,11 @@ import {
   getSdkGenerationBinding,
   type SdkGenerationBridge,
 } from "../../infrastructure/ai-sdk";
+import {
+  initModelUiControlValues,
+  normalizeModelUiControlValues,
+  type ModelUiControlValues,
+} from "../models/model-ui-controls";
 
 /** Capability-driven control values collected from the panel UI. */
 export interface GenControls {
@@ -45,6 +50,7 @@ export interface GenControls {
   maxSize?: number;
   googleSearch?: boolean;
   quantity?: number;
+  modelParams?: ModelUiControlValues;
 }
 
 export interface RunGenerationInput {
@@ -76,6 +82,7 @@ export function collectModelOptions(
   model: Model,
   controls: GenControls,
   isEditMode = false,
+  hasImageInputs = isEditMode,
 ): Partial<GenerateOptions> {
   const settings = getEffectiveModelSettings(
     model,
@@ -99,6 +106,18 @@ export function collectModelOptions(
   if (caps.quality) out.quality = controls.qualityHigh ? "high" : "basic";
   if (caps.quality_select) out.quality = controls.qualitySelect || "auto";
   if (caps.google_search) out.googleSearch = Boolean(controls.googleSearch);
+
+  if (model.uiControls?.length) {
+    const context = { isEditMode, hasImageInputs };
+    Object.assign(
+      out,
+      normalizeModelUiControlValues(
+        model,
+        controls.modelParams || initModelUiControlValues(model, context),
+        context,
+      ),
+    );
+  }
 
   return out;
 }
@@ -275,7 +294,12 @@ export async function runGeneration(
 
   const payload = model.createPayload({
     ...standardOptions,
-    ...collectModelOptions(model, controls, isEditMode),
+    ...collectModelOptions(
+      model,
+      controls,
+      isEditMode,
+      Boolean(selectionImage || input.referenceImages?.length),
+    ),
   });
 
   const sdkBridge =

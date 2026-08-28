@@ -47,7 +47,7 @@ vi.mock("../../photoshop/queries/registration", () => ({
   captureActiveRegistrationReference: vi.fn(async () => null),
 }));
 
-import { runGeneration } from "./run-generation";
+import { collectModelOptions, runGeneration } from "./run-generation";
 import { MODELS } from "../../models";
 import { SdkGenerationBridge } from "../../infrastructure/ai-sdk/generation-client";
 import { listSdkGenerationBindings } from "../../infrastructure/ai-sdk/generation-registry";
@@ -60,6 +60,33 @@ beforeEach(() => {
 });
 
 describe("runGeneration provider gate", () => {
+  it("collects configured Midjourney UI values for payload creation", () => {
+    const model = MODELS.find((item) => item.id === "apimart-midjourney");
+    expect(model).toBeDefined();
+    expect(
+      collectModelOptions(
+        model!,
+        {
+          modelParams: {
+            midjourneyVersion: "8.1",
+            resolution: "2K",
+            midjourneyStylize: 360,
+            midjourneySpeed: "fast",
+            midjourneyRepeat: 3,
+          },
+        },
+        false,
+        false,
+      ),
+    ).toMatchObject({
+      midjourneyVersion: "8.1",
+      resolution: "2K",
+      midjourneyStylize: 360,
+      midjourneySpeed: "fast",
+      midjourneyRepeat: 3,
+    });
+  });
+
   it("rejects an internal or disabled provider before creating a request", async () => {
     const model: Model = {
       id: "modelscope-disabled-test",

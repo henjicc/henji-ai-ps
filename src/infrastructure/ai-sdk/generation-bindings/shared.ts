@@ -47,6 +47,19 @@ export function positiveInteger(value: unknown, fallback = 1): number {
   return Number.isFinite(number) && number > 0 ? Math.round(number) : fallback;
 }
 
+export function boundedNumber(
+  value: unknown,
+  fallback: number,
+  min: number,
+  max: number,
+): number {
+  const number = Number(value);
+  return Math.min(
+    max,
+    Math.max(min, Number.isFinite(number) ? number : fallback),
+  );
+}
+
 export function uploadedFilePaths(payload: GenPayload): string[] {
   if (payload._imagesToUpload === undefined) return [];
   if (

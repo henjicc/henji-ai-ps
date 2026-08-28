@@ -256,6 +256,59 @@ describe("documented image model contracts", () => {
       "R4",
       "R5",
     ]);
+    expect(payload._requestPath).toBe("/v1/midjourney/generations/edits");
+  });
+
+  it("maps exposed Midjourney controls into the legacy SDK payload", () => {
+    const payload = apimartMidjourney.createPayload(
+      base({
+        resolution: "2K",
+        midjourneyVersion: "8.1",
+        midjourneySpeed: "turbo",
+        midjourneyQuality: "2",
+        midjourneyStylize: 420,
+        midjourneyChaos: 18,
+        midjourneyWeird: 650,
+        midjourneyRaw: true,
+        midjourneyTile: true,
+        midjourneyRepeat: 4,
+      }),
+    );
+    expect(payload).toMatchObject({
+      version: "8.1",
+      niji: false,
+      speed: "turbo",
+      quality: "1",
+      stylize: 420,
+      chaos: 18,
+      weird: 650,
+      raw: true,
+      tile: true,
+      repeat: 4,
+      hd: true,
+    });
+  });
+
+  it("enforces Midjourney version and speed constraints in payload creation", () => {
+    const payload = apimartMidjourney.createPayload(
+      base({
+        resolution: "2K",
+        midjourneyVersion: "niji7",
+        midjourneySpeed: "relax",
+        midjourneyRepeat: 4,
+        referenceImages: ["R1"],
+        midjourneyImageWeight: 2.4,
+      }),
+    );
+    expect(payload).toMatchObject({
+      version: "7",
+      niji: true,
+      speed: "relax",
+      repeat: 1,
+      hd: false,
+      iw: 2.4,
+      _requestPath: "/v1/midjourney/generations",
+    });
   });
 
   it("uses valid Fal minimum-area sizes for every common ratio", () => {

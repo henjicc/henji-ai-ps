@@ -10,6 +10,8 @@ import {
   getAvailableModelChannels,
   getEffectiveModelSettings,
 } from "../../core/models/model-channel";
+import { initModelUiControlValues } from "../../core/models/model-ui-controls";
+import { getRenderedModelUiControls, ModelUiControls } from "./ModelUiControls";
 
 interface Props {
   model: Model;
@@ -36,6 +38,10 @@ export function initControls(model: Model, isEditMode = false): EditControls {
     maxSize: (dp.maxSize as number) ?? pl.maxSize?.default ?? 2048,
     googleSearch: Boolean(dp.googleSearch),
     quantity: (dp.quantity as number) || 1,
+    modelParams: initModelUiControlValues(model, {
+      isEditMode,
+      hasImageInputs: isEditMode,
+    }),
   };
 }
 
@@ -110,6 +116,16 @@ export const AdvancedControls = ({
     caps.quality_select &&
     !(settings.channel?.qualityTextOnly && hasImageInputs),
   );
+  const modelUiProps = {
+    model,
+    controls,
+    isEditMode,
+    hasImageInputs,
+  };
+  const advancedModelControls = getRenderedModelUiControls({
+    ...modelUiProps,
+    placement: "advanced",
+  });
 
   const hasAdvanced = Boolean(
     showChannel ||
@@ -121,11 +137,18 @@ export const AdvancedControls = ({
     caps.google_search ||
     caps.negative_prompt ||
     caps.steps ||
-    caps.max_size_input,
+    caps.max_size_input ||
+    advancedModelControls.length > 0,
   );
 
   return (
     <>
+      <ModelUiControls
+        {...modelUiProps}
+        placement="primary"
+        onChange={onChange}
+      />
+
       {/* Resolution directly controls output size and must stay visible. */}
       {caps.resolution && (
         <div>
@@ -181,6 +204,12 @@ export const AdvancedControls = ({
                 isEditMode={isEditMode}
               />
             )}
+
+            <ModelUiControls
+              {...modelUiProps}
+              placement="advanced"
+              onChange={onChange}
+            />
 
             {caps.quality && (
               <div>
