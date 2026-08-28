@@ -8,7 +8,7 @@ import vm from "node:vm";
 import { build } from "vite";
 
 const EXPECTED_NODE_MAJOR = 22;
-const EXPECTED_SDK_VERSION = "0.2.5";
+const EXPECTED_SDK_VERSION = "0.2.6";
 const projectRoot = resolve(import.meta.dirname, "..");
 const photoshopProfilePath = resolve(
   projectRoot,
