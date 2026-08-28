@@ -88,7 +88,11 @@ Use the real UI behavior, not just the names:
 - `maxRefImagesGenerate`
   - Generate-side limit.
 - `resolution`
-  - Reuses the shared 1K/2K/4K button row and passes `resolution` as model-specific input.
+  - Reuses the shared resolution button row and passes `resolution` as
+    model-specific input.
+  - Resolution directly controls output size. Whenever the effective channel
+    supports it, keep it visible in the primary form; never collapse it into
+    the advanced/more-options section.
 - `quality`
   - Reuses the same button row, but option-collection code maps 2K -> `basic` and 4K -> `high`.
 - `quality_ui`

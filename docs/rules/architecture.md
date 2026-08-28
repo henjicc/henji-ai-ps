@@ -35,6 +35,7 @@ React 组件 (app/, features/*/components)
 - 内部 helper 字段（如 `_imagesToUpload`、`_uploadTargetField`）不得泄漏到最终 HTTP 请求体。
 - Edit 模式有 `selectionImage`（+ 可选 `referenceImages`）；Generate 模式无 `selectionImage`。仅 Edit 支持参考图时设 `ref_images: true` 且 `ref_images_generate: false`。
 - 能力（`capabilities`）驱动 Edit/Generate 两个 Tab 的 UI 控件显示，含义以真实行为为准（`quality` / `quality_ui` / `resolution` 不可互换）。
+- `resolution` 直接决定输出尺寸，属于一级参数：当前有效渠道支持时必须常驻显示，不得收进“更多选项”或其他折叠区域。渠道不支持独立分辨率时才隐藏，并由渠道自身提供固定规格。
 
 ## UXP 原生 widget 在 React 中的绑定（重要）
 

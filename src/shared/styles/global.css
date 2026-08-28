@@ -1054,6 +1054,12 @@ sp-action-button,
     min-height: 0;
 }
 
+/* Scrollable flex columns must grow their scroll height instead of shrinking
+ * parameter sections and letting native UXP controls overlap later content. */
+.panel-scroll-area > * {
+    flex-shrink: 0;
+}
+
 /* 细滚动条 — 仅在内容溢出时出现，不占主体空间 */
 .panel-scroll-area::-webkit-scrollbar {
     width: 4px;

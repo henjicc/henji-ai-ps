@@ -115,7 +115,6 @@ export const AdvancedControls = ({
     showChannel ||
     caps.auto_size ||
     caps.multi_image ||
-    caps.resolution ||
     caps.quality ||
     caps.optimize_prompt ||
     showQualitySelect ||
@@ -127,6 +126,25 @@ export const AdvancedControls = ({
 
   return (
     <>
+      {/* Resolution directly controls output size and must stay visible. */}
+      {caps.resolution && (
+        <div>
+          <sp-label>{t("label_resolution")}</sp-label>
+          <ToggleGroup
+            value={
+              controls.resolution ||
+              (settings.defaultParams.resolution as string) ||
+              resolutionOptions[0]?.value ||
+              "1K"
+            }
+            options={resolutionOptions}
+            onChange={(v) =>
+              onChange({ resolution: v as EditControls["resolution"] })
+            }
+          />
+        </div>
+      )}
+
       {/* Collapsible "Advanced" section — secondary, less-used controls */}
       {hasAdvanced && (
         <div className={"collapsible-section" + (open ? " open" : "")}>
@@ -162,21 +180,6 @@ export const AdvancedControls = ({
                 onChange={onChange}
                 isEditMode={isEditMode}
               />
-            )}
-
-            {caps.resolution && (
-              <div>
-                <sp-label>{t("label_resolution")}</sp-label>
-                <ToggleGroup
-                  value={controls.resolution ?? "1K"}
-                  options={resolutionOptions}
-                  onChange={(v) =>
-                    onChange({
-                      resolution: v as EditControls["resolution"],
-                    })
-                  }
-                />
-              </div>
             )}
 
             {caps.quality && (
