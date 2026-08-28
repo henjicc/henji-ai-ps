@@ -8,6 +8,7 @@ import vm from "node:vm";
 import { build } from "vite";
 
 const EXPECTED_NODE_MAJOR = 22;
+const EXPECTED_SDK_VERSION = "0.2.4";
 const projectRoot = resolve(import.meta.dirname, "..");
 const photoshopProfilePath = resolve(
   projectRoot,
@@ -289,6 +290,11 @@ async function main() {
         resolve(projectRoot, "node_modules/@henjicc/ai-sdk/package.json"),
         "utf8",
       ),
+    );
+    assert.equal(
+      sdkPackage.version,
+      EXPECTED_SDK_VERSION,
+      "installed @henjicc/ai-sdk version does not match the UXP gate",
     );
     const result = {
       node: process.versions.node,

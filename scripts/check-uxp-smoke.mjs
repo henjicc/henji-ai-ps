@@ -144,6 +144,18 @@ assert.ok(
   !production.includes("smoke-abort"),
   "LLM smoke fixture leaked into production bundle",
 );
+const unselectedBigModelSignature =
+  /glm-5\.3-flash|bigmodel-global|open\.bigmodel\.cn|api\.z\.ai/i;
+assert.doesNotMatch(
+  production,
+  unselectedBigModelSignature,
+  "unselected BigModel support leaked into the production bundle",
+);
+assert.doesNotMatch(
+  smoke,
+  unselectedBigModelSignature,
+  "unselected BigModel support leaked into the generation smoke bundle",
+);
 assert.equal(
   manifest.requiredPermissions?.network,
   undefined,
