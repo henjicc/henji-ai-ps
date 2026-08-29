@@ -8,7 +8,6 @@ import { App } from "./main";
 import { initUXP } from "./api/uxp";
 import { initLanguageFromHost } from "./i18n";
 import { getSavedLanguage } from "./infrastructure/storage";
-import { initializeProviderNodes } from "./infrastructure/network/provider-node-selector";
 import { useAppStore } from "./store/app-store";
 import {
   initializeTaskHistoryPersistence,
@@ -49,7 +48,6 @@ function mount() {
     </React.StrictMode>,
   );
   initUXP();
-  void initializeProviderNodes();
 
   // Track open documents + active document for the cross-document Task Center.
   void initializeTaskHistoryPersistence().catch((error) => {
