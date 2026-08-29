@@ -196,6 +196,8 @@ export const translations: Record<LangCode, Record<string, string>> = {
     error_no_api_key: "请先在设置中配置 API Key",
     error_no_images: "API 未返回任何图片",
     error_no_selection: "当前无有效选区",
+    error_capture_selection_failed:
+      "无法读取当前选区，已取消生成以避免提交错误的图片",
     tool_registration_lab_name: "对齐测试（开发）",
     tool_registration_lab_desc: "测试高级图像对齐及其诊断参数",
     registration_lab_hint:
@@ -508,6 +510,8 @@ export const translations: Record<LangCode, Record<string, string>> = {
     error_no_api_key: "Please configure API Key in settings",
     error_no_images: "API returned no images",
     error_no_selection: "No active selection",
+    error_capture_selection_failed:
+      "Could not read the current selection. Generation was cancelled to avoid submitting the wrong image.",
     tool_registration_lab_name: "Alignment Test (Dev)",
     tool_registration_lab_desc:
       "Test advanced image alignment and its diagnostics",

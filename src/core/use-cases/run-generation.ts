@@ -66,6 +66,8 @@ export interface RunGenerationInput {
   registrationQuality?: RegistrationQuality;
   /** Stable task identity used by the SDK for deduplication and cancellation. */
   requestId?: string;
+  /** Document captured when the task starts; generation must not follow a later tab switch. */
+  targetDocumentId?: number;
   /** Test/host lifecycle seam; production uses the module-level SDK bridge. */
   sdkGenerationBridge?: SdkGenerationBridge;
 }
@@ -149,14 +151,29 @@ export async function runGeneration(
     throw new Error(t("error_no_prompt"));
   }
 
-  let bounds = await getSelectionBounds();
+  const targetDocumentId = input.targetDocumentId;
+  let bounds = await getSelectionBounds(targetDocumentId);
   let isAutoSelectAll = false;
+  const clearAutoSelection = async () => {
+    if (!isAutoSelectAll) return;
+    isAutoSelectAll = false;
+    try {
+      await clearSelection(targetDocumentId);
+    } catch (error) {
+      console.warn("[Generate] Failed to clear auto-created selection:", error);
+    }
+  };
   if (!bounds) {
-    await selectAll();
-    bounds = await getSelectionBounds();
     isAutoSelectAll = true;
-    if (!bounds) {
-      throw new Error(t("error_no_selection"));
+    try {
+      await selectAll(targetDocumentId);
+      bounds = await getSelectionBounds(targetDocumentId);
+      if (!bounds) {
+        throw new Error(t("error_no_selection"));
+      }
+    } catch (error) {
+      await clearAutoSelection();
+      throw error;
     }
   }
 
@@ -187,7 +204,7 @@ export async function runGeneration(
       // selection. Only skip clamping when the expanded size itself exceeds
       // the document dimension — that means it's effectively a full-canvas
       // selection and centering is intentional.
-      const docSize = getDocumentSize();
+      const docSize = getDocumentSize(targetDocumentId);
       if (docSize) {
         if (expanded.width <= docSize.width) {
           if (newLeft < 0) newLeft = 0;
@@ -207,8 +224,9 @@ export async function runGeneration(
           newLeft,
           newTop + expanded.height,
           newLeft + expanded.width,
+          targetDocumentId,
         );
-        const reread = await getSelectionBounds();
+        const reread = await getSelectionBounds(targetDocumentId);
         if (reread) {
           bounds = reread;
           width = Math.round(bounds.width);
@@ -230,19 +248,28 @@ export async function runGeneration(
       const capture = await getSelectionCapture(
         model.maxInputImageDimension,
         registrationProfile.frameMaxEdge,
+        targetDocumentId,
       );
       selectionImage = capture.base64;
       registrationReference = capture.registrationReference;
+      if (!selectionImage) {
+        throw new Error(t("error_capture_selection_failed"));
+      }
     } catch (selErr) {
-      console.warn("Selection capture warning:", selErr);
+      console.error("Selection capture failed:", selErr);
+      await clearAutoSelection();
+      throw new Error(t("error_capture_selection_failed"));
     }
     if (!registrationReference) {
       registrationReference = await captureActiveRegistrationReference(
         bounds,
         registrationProfile.frameMaxEdge,
+        targetDocumentId,
       );
     }
   }
+
+  await clearAutoSelection();
 
   if (caps.auto_size && controls.autoSizeMode) {
     const dims = calculateAutoSizeDimensions(
@@ -269,14 +296,6 @@ export async function runGeneration(
         "{0}",
         String(quantity),
       );
-    }
-  }
-
-  if (isAutoSelectAll) {
-    try {
-      await clearSelection();
-    } catch (e) {
-      console.warn("[Generate] Failed to clear auto-created selection:", e);
     }
   }
 

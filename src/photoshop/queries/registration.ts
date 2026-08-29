@@ -133,8 +133,9 @@ export async function captureRegistrationReference(
 export async function captureActiveRegistrationReference(
   bounds: SelectionBounds,
   maxEdge = REGISTRATION_FRAME_MAX_EDGE,
+  targetDocumentId?: number,
 ): Promise<RegistrationFrame | null> {
-  const documentId = app.activeDocument?.id;
+  const documentId = targetDocumentId ?? app.activeDocument?.id;
   if (!documentId) return null;
   return captureRegistrationReference(documentId, bounds, maxEdge);
 }

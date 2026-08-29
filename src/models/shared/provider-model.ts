@@ -53,14 +53,15 @@ export function imageCapabilities(
   } = {},
 ): ModelCapabilities {
   const edit = options.edit !== false;
+  const supportsEditReferences = edit && maxImages > 1;
   return {
     auto_size: false,
     multi_image: false,
     feather: false,
     optimize_prompt: false,
-    ref_images: edit,
+    ref_images: supportsEditReferences,
     ref_images_generate: edit,
-    maxRefImages: edit ? Math.max(0, maxImages - 1) : 0,
+    maxRefImages: supportsEditReferences ? maxImages - 1 : 0,
     maxRefImagesGenerate: edit ? maxImages : 0,
     resolution: options.resolution,
     quality_select: options.quality,

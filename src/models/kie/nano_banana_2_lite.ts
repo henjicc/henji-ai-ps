@@ -50,6 +50,7 @@ const model: Model = {
     maxRefImages: 9,
     maxRefImagesGenerate: 10,
     forceRatioLimit: true,
+    useModelRatios: true,
     edit: true,
     generate: true,
   },

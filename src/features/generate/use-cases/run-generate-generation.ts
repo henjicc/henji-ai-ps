@@ -14,6 +14,7 @@ export interface GenerateGenerationInput {
   controls?: GenerateControls;
   isCancelled?: CancelCheck;
   requestId?: string;
+  targetDocumentId?: number;
   /** "Follow selection": coerce the selection to the nearest ratio. */
   followSelection: boolean;
 }
@@ -32,6 +33,7 @@ export async function runGenerateGeneration(
     controls: input.controls,
     isCancelled: input.isCancelled,
     requestId: input.requestId,
+    targetDocumentId: input.targetDocumentId,
     isEditMode: false,
     snapRatio: input.followSelection,
   });

@@ -241,7 +241,10 @@ function createApiMartModel(config: ApiMartModelConfig): Model {
             ? resolution.toLowerCase()
             : resolution;
       }
-      if (selectedChannel.qualityOptions?.length && images.length === 0) {
+      if (
+        selectedChannel.qualityOptions?.length &&
+        !(selectedChannel.qualityTextOnly && images.length > 0)
+      ) {
         const requested = options.quality || selectedChannel.defaultQuality;
         payload.quality =
           requested && selectedChannel.qualityOptions.includes(requested)

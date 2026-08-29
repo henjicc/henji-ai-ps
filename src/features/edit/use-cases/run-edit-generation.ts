@@ -18,6 +18,7 @@ export interface EditGenerationInput {
   isCancelled?: CancelCheck;
   registrationQuality?: RegistrationQuality;
   requestId?: string;
+  targetDocumentId?: number;
 }
 
 /**

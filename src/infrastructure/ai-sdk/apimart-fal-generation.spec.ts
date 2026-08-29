@@ -161,7 +161,7 @@ const APIMART_FIXTURES: readonly GenerationFixture[] = [
       n: 1,
       size: "16:9",
       resolution: "2k",
-      quality: "auto",
+      quality: "medium",
       background: "auto",
       nsfw_check: false,
       image_urls: ["https://upload.fixture/input.png"],

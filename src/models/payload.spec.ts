@@ -386,6 +386,16 @@ describe("APIMart channel contracts", () => {
       resolution: "4k",
       quality: "high",
     });
+
+    const officialEdit = apimartGptImage2.createPayload(
+      base({
+        channel: "official",
+        isEditMode: true,
+        selectionImage: "SEL",
+        quality: "medium",
+      }),
+    );
+    expect(officialEdit.quality).toBe("medium");
   });
 
   it("uses distinct Grok channel fields, limits, and image capabilities", () => {

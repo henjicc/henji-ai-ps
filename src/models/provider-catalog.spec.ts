@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { MODELS } from "./index";
 import { listSdkGenerationBindings } from "../infrastructure/ai-sdk";
+import { findClosestRatio } from "../shared/utils/size";
 
 const options = {
   prompt: "replace the subject",
@@ -100,6 +101,38 @@ describe("provider model catalog", () => {
     ).toBe(false);
   });
 
+  it("uses model ratios for every forced-ratio Edit model", () => {
+    const affectedModels = MODELS.filter(
+      (model) =>
+        model.capabilities?.forceRatioLimit === true &&
+        model.capabilities.edit !== false &&
+        Boolean(model.supportedRatios?.length),
+    );
+
+    expect(
+      affectedModels
+        .filter((model) => model.capabilities?.useModelRatios !== true)
+        .map((model) => model.id),
+    ).toEqual([]);
+
+    const seedream = MODELS.find(
+      (model) => model.id === "kie-seedream-5-0-pro",
+    );
+    const snapped = findClosestRatio(
+      1,
+      8,
+      seedream?.supportedRatios || [],
+    );
+    expect(snapped?.ratioStr).toBe("9:16");
+
+    const payload = seedream?.createPayload({
+      ...options,
+      width: snapped?.w || 9,
+      height: snapped?.h || 16,
+    });
+    expect(payload?.input).toMatchObject({ aspect_ratio: snapped?.ratioStr });
+  });
+
   it("stages APIMart edit images for provider upload", () => {
     const model = MODELS.find((item) => item.id === "apimart-gpt-image-2");
     const payload = model?.createPayload(options);
@@ -123,6 +156,18 @@ describe("provider model catalog", () => {
       image_size: { width: 1376, height: 768 },
       strength: 0.75,
       _uploadTargetField: "image_url",
+    });
+  });
+
+  it("keeps Fal Z-Image Edit references within its one-image total limit", () => {
+    const model = MODELS.find((item) => item.id === "fal-z-image-turbo");
+
+    expect(model?.capabilities).toMatchObject({
+      edit: true,
+      ref_images: false,
+      maxRefImages: 0,
+      ref_images_generate: true,
+      maxRefImagesGenerate: 1,
     });
   });
 

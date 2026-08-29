@@ -21,9 +21,12 @@ export interface SelectionCapture {
 
 async function captureCroppedRegistrationFrame(
   maxEdge = REGISTRATION_FRAME_MAX_EDGE,
+  documentId?: number,
 ): Promise<RegistrationFrame | null> {
   if (typeof imaging?.getPixels !== "function") return null;
-  const doc = app.activeDocument;
+  const doc = documentId
+    ? app.documents.find((candidate) => candidate.id === documentId)
+    : app.activeDocument;
   if (!doc) return null;
   const scale = Math.min(1, maxEdge / Math.max(doc.width, doc.height));
   const targetSize = {
@@ -59,14 +62,24 @@ async function captureCroppedRegistrationFrame(
 }
 
 /** Return active document pixel dimensions, or null when no document is open. */
-export function getDocumentSize(): { width: number; height: number } | null {
-  if (!app.activeDocument) return null;
-  return { width: app.activeDocument.width, height: app.activeDocument.height };
+export function getDocumentSize(
+  documentId?: number,
+): { width: number; height: number } | null {
+  const doc = documentId
+    ? app.documents.find((candidate) => candidate.id === documentId)
+    : app.activeDocument;
+  if (!doc) return null;
+  return { width: doc.width, height: doc.height };
 }
 
 /** Read the current selection bounds, or null when there is no selection. */
-export async function getSelectionBounds(): Promise<SelectionBounds | null> {
-  if (!app.activeDocument) return null;
+export async function getSelectionBounds(
+  documentId?: number,
+): Promise<SelectionBounds | null> {
+  const doc = documentId
+    ? app.documents.find((candidate) => candidate.id === documentId)
+    : app.activeDocument;
+  if (!doc) return null;
 
   try {
     const result = await action.batchPlay(
@@ -75,7 +88,13 @@ export async function getSelectionBounds(): Promise<SelectionBounds | null> {
           _obj: "get",
           _target: [
             { _property: "selection" },
-            { _ref: "document", _enum: "ordinal", _value: "targetEnum" },
+            documentId
+              ? { _ref: "document", _id: documentId }
+              : {
+                  _ref: "document",
+                  _enum: "ordinal",
+                  _value: "targetEnum",
+                },
           ],
           _options: { dialogOptions: "dontDisplay" },
         },
@@ -110,9 +129,10 @@ export async function getSelectionBounds(): Promise<SelectionBounds | null> {
 export async function getSelectionCapture(
   maxEdge?: number,
   registrationMaxEdge = REGISTRATION_FRAME_MAX_EDGE,
+  documentId?: number,
 ): Promise<SelectionCapture> {
   console.log("getSelectionBase64 called");
-  const bounds = await getSelectionBounds();
+  const bounds = await getSelectionBounds(documentId);
   if (!bounds) {
     console.log("No selection bounds found.");
     return { base64: null, registrationReference: null };
@@ -128,7 +148,11 @@ export async function getSelectionCapture(
   try {
     await core.executeAsModal(
       async (executionContext) => {
-        const doc = app.activeDocument!;
+        const doc = documentId
+          ? app.documents.find((candidate) => candidate.id === documentId)
+          : app.activeDocument;
+        if (!doc) throw new Error("Target document is not open");
+        if (app.activeDocument?.id !== doc.id) app.activeDocument = doc;
         // The runtime suspendHistory/resumeHistory API takes a numeric id and a
         // commit flag; the bundled types model it differently, so use a cast.
         const hostControl = executionContext?.hostControl as any;
@@ -187,7 +211,10 @@ export async function getSelectionCapture(
           // history restoration, which can differ from the actual API input.
           try {
             registrationReference =
-              await captureCroppedRegistrationFrame(registrationMaxEdge);
+              await captureCroppedRegistrationFrame(
+                registrationMaxEdge,
+                doc.id,
+              );
           } catch (error) {
             console.warn(
               "[Registration] Exact input capture unavailable:",
@@ -241,11 +268,18 @@ export async function getSelectionCapture(
       base64 = "data:image/jpeg;base64," + btoa(binary);
       console.log("Selection image base64 ready, length:", base64.length);
 
-      await tempFile.delete();
     }
   } catch (e) {
     console.error("Failed to capture selection:", e);
-    return { base64: null, registrationReference: null };
+    throw e;
+  } finally {
+    if (tempFile) {
+      try {
+        await tempFile.delete();
+      } catch (error) {
+        console.warn("Failed to delete selection temp file:", error);
+      }
+    }
   }
 
   return { base64, registrationReference };

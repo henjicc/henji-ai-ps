@@ -1,9 +1,26 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Model } from "../types";
 
-const { localItems, secureGetItem } = vi.hoisted(() => ({
+const {
+  localItems,
+  secureGetItem,
+  getSelectionBounds,
+  getSelectionCapture,
+  getDocumentSize,
+  setSelection,
+  selectAll,
+  clearSelection,
+  captureRegistrationReference,
+} = vi.hoisted(() => ({
   localItems: new Map<string, string>(),
   secureGetItem: vi.fn(),
+  getSelectionBounds: vi.fn(),
+  getSelectionCapture: vi.fn(),
+  getDocumentSize: vi.fn(),
+  setSelection: vi.fn(),
+  selectAll: vi.fn(),
+  clearSelection: vi.fn(),
+  captureRegistrationReference: vi.fn(),
 }));
 
 vi.mock("../../globals", () => ({
@@ -25,26 +42,19 @@ vi.mock("../../globals", () => ({
 }));
 
 vi.mock("../../photoshop/queries/selection", () => ({
-  getSelectionBounds: vi.fn(async () => ({
-    top: 0,
-    left: 0,
-    right: 1600,
-    bottom: 900,
-    width: 1600,
-    height: 900,
-  })),
-  getSelectionCapture: vi.fn(),
-  getDocumentSize: vi.fn(() => ({ width: 1600, height: 900 })),
+  getSelectionBounds,
+  getSelectionCapture,
+  getDocumentSize,
 }));
 
 vi.mock("../../photoshop/commands/selection", () => ({
-  setSelection: vi.fn(),
-  selectAll: vi.fn(),
-  clearSelection: vi.fn(),
+  setSelection,
+  selectAll,
+  clearSelection,
 }));
 
 vi.mock("../../photoshop/queries/registration", () => ({
-  captureActiveRegistrationReference: vi.fn(async () => null),
+  captureActiveRegistrationReference: captureRegistrationReference,
 }));
 
 import { collectModelOptions, runGeneration } from "./run-generation";
@@ -57,6 +67,20 @@ import { createPhotoshopGenerationClient } from "../../infrastructure/ai-sdk/app
 beforeEach(() => {
   localItems.clear();
   secureGetItem.mockReset();
+  getSelectionBounds.mockReset().mockResolvedValue({
+    top: 0,
+    left: 0,
+    right: 1600,
+    bottom: 900,
+    width: 1600,
+    height: 900,
+  });
+  getSelectionCapture.mockReset();
+  getDocumentSize.mockReset().mockReturnValue({ width: 1600, height: 900 });
+  setSelection.mockReset();
+  selectAll.mockReset();
+  clearSelection.mockReset();
+  captureRegistrationReference.mockReset().mockResolvedValue(null);
 });
 
 describe("runGeneration provider gate", () => {
@@ -209,5 +233,98 @@ describe("runGeneration provider gate", () => {
     ).rejects.toMatchObject({ code: "sdk_binding_missing" });
     expect(secureGetItem).not.toHaveBeenCalled();
     bridge.dispose();
+  });
+
+  it("does not submit an Edit request when the selection capture is empty", async () => {
+    const model = MODELS.find((item) => item.id === "apimart-gpt-image-2");
+    expect(model).toBeDefined();
+    getSelectionBounds
+      .mockReset()
+      .mockResolvedValueOnce(null)
+      .mockResolvedValue({
+        top: 0,
+        left: 0,
+        right: 1600,
+        bottom: 900,
+        width: 1600,
+        height: 900,
+      });
+    getSelectionCapture.mockResolvedValue({
+      base64: null,
+      registrationReference: null,
+    });
+    const generate = vi.fn();
+    const bridge = {
+      supports: vi.fn(() => true),
+      generate,
+    } as unknown as SdkGenerationBridge;
+
+    await expect(
+      runGeneration({
+        model: model!,
+        prompt: "fixture prompt",
+        isEditMode: true,
+        snapRatio: false,
+        targetDocumentId: 42,
+        sdkGenerationBridge: bridge,
+      }),
+    ).rejects.toThrow("无法读取当前选区");
+
+    expect(getSelectionCapture).toHaveBeenCalledWith(
+      model!.maxInputImageDimension,
+      expect.any(Number),
+      42,
+    );
+    expect(generate).not.toHaveBeenCalled();
+    expect(clearSelection).toHaveBeenCalledWith(42);
+  });
+
+  it("keeps every Edit selection operation bound to the task document", async () => {
+    const model = MODELS.find((item) => item.id === "apimart-gpt-image-2");
+    expect(model).toBeDefined();
+    getSelectionCapture.mockResolvedValue({
+      base64: "data:image/jpeg;base64,fixture",
+      registrationReference: null,
+    });
+    const generate = vi.fn(async () => ["https://result.example/edit.png"]);
+    const bridge = {
+      supports: vi.fn(() => true),
+      generate,
+    } as unknown as SdkGenerationBridge;
+
+    await expect(
+      runGeneration({
+        model: model!,
+        prompt: "fixture prompt",
+        isEditMode: true,
+        snapRatio: true,
+        targetDocumentId: 42,
+        sdkGenerationBridge: bridge,
+      }),
+    ).resolves.toMatchObject({
+      resultUrls: ["https://result.example/edit.png"],
+    });
+
+    expect(getSelectionBounds).toHaveBeenCalledWith(42);
+    expect(getDocumentSize).toHaveBeenCalledWith(42);
+    expect(setSelection).toHaveBeenCalledWith(
+      expect.any(Number),
+      expect.any(Number),
+      expect.any(Number),
+      expect.any(Number),
+      42,
+    );
+    expect(getSelectionCapture).toHaveBeenCalledWith(
+      model!.maxInputImageDimension,
+      expect.any(Number),
+      42,
+    );
+    expect(captureRegistrationReference).toHaveBeenCalledWith(
+      expect.any(Object),
+      expect.any(Number),
+      42,
+    );
+    expect(selectAll).not.toHaveBeenCalled();
+    expect(generate).toHaveBeenCalledOnce();
   });
 });

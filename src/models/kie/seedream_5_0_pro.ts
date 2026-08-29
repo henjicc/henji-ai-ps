@@ -46,6 +46,7 @@ const model: Model = {
     maxRefImages: 9,
     resolution: true,
     forceRatioLimit: true,
+    useModelRatios: true,
     edit: true,
     generate: true,
   },

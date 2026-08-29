@@ -1,14 +1,23 @@
 import { action, app, core } from "../host";
 
+function activateTargetDocument(documentId?: number): void {
+  if (!documentId) return;
+  const document = app.documents.find((candidate) => candidate.id === documentId);
+  if (!document) throw new Error("Target document is not open");
+  if (app.activeDocument?.id !== document.id) app.activeDocument = document;
+}
+
 /** Set a rectangular selection (pixels). */
 export async function setSelection(
   top: number,
   left: number,
   bottom: number,
   right: number,
+  documentId?: number,
 ): Promise<void> {
   await core.executeAsModal(
     async () => {
+      activateTargetDocument(documentId);
       await action.batchPlay(
         [
           {
@@ -31,9 +40,10 @@ export async function setSelection(
 }
 
 /** Select the entire document (Ctrl+A). */
-export async function selectAll(): Promise<void> {
+export async function selectAll(documentId?: number): Promise<void> {
   await core.executeAsModal(
     async () => {
+      activateTargetDocument(documentId);
       await action.batchPlay(
         [
           {
@@ -51,9 +61,10 @@ export async function selectAll(): Promise<void> {
 }
 
 /** Clear the current selection (Ctrl+D). */
-export async function clearSelection(): Promise<void> {
+export async function clearSelection(documentId?: number): Promise<void> {
   await core.executeAsModal(
     async () => {
+      activateTargetDocument(documentId);
       await action.batchPlay(
         [
           {
