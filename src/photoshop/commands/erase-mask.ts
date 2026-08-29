@@ -140,7 +140,7 @@ export async function deleteLayerIfExists(
       const doc = getDocumentById(targetDocumentId);
       if (!doc) return;
       const layer = doc.layers.find((l) => l.id === layerId);
-      if (layer) layer.delete();
+      if (layer) await layer.delete();
     },
     { commandName: "Discard Erase Layer" },
   );
@@ -449,12 +449,17 @@ export async function captureEraseInputs(
       stencil.name = `__erase_stencil_${eraseId}__`;
       stencil.visible = false;
       stencilLayerId = stencil.id;
-      redLayer.delete();
+      await redLayer.delete();
     },
     { commandName: "Confirm Erase Mask" },
   );
 
-  return await captureFromStencilLayer(stencilLayerId);
+  try {
+    return await captureFromStencilLayer(stencilLayerId);
+  } catch (error) {
+    await deleteLayerIfExists(stencilLayerId, doc.id).catch(() => undefined);
+    throw error;
+  }
 }
 
 /**
@@ -464,6 +469,12 @@ export async function captureEraseInputs(
 export async function captureEraseInputsFromSelection(
   eraseId: string,
 ): Promise<CaptureEraseResult> {
+  const documentId = app.activeDocument?.id;
   const stencilLayerId = await createStencilFromSelection(eraseId);
-  return await captureFromStencilLayer(stencilLayerId);
+  try {
+    return await captureFromStencilLayer(stencilLayerId);
+  } catch (error) {
+    await deleteLayerIfExists(stencilLayerId, documentId).catch(() => undefined);
+    throw error;
+  }
 }

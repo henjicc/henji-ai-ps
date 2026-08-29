@@ -37,12 +37,14 @@ interface PlacementPatch {
   lastPlacementSettingsKey?: string | null;
 }
 
+const placementQueues = new Map<string, Promise<void>>();
+
 /**
  * Place a result URL into the task's document/selection, replacing the existing
  * placed layer when re-selecting. Mirrors the original results.js behavior, but
  * targets the task's own document (no need to switch first).
  */
-export async function placeResultForTask(
+async function executeResultPlacement(
   task: Task,
   url: string,
   updatePlacement: (taskId: string, patch: PlacementPatch) => void,
@@ -301,6 +303,29 @@ export async function placeResultForTask(
     clearPendingPlacement: true,
     lastPlacementSettingsKey: newId ? currentSettingsKey : undefined,
   });
+}
+
+/** Serialize placement per task so auto-place and rapid result clicks cannot
+ * create competing layers from the same stale task snapshot. */
+export function placeResultForTask(
+  task: Task,
+  url: string,
+  updatePlacement: (taskId: string, patch: PlacementPatch) => void,
+): Promise<void> {
+  const previous = placementQueues.get(task.taskId) ?? Promise.resolve();
+  const queued = previous.catch(() => undefined).then(() => {
+    const state = useTaskStore.getState?.();
+    if (state && !state.tasks[task.taskId]) return;
+    const current = state?.tasks[task.taskId] ?? task;
+    return executeResultPlacement(current, url, updatePlacement);
+  });
+  const tracked = queued.finally(() => {
+    if (placementQueues.get(task.taskId) === tracked) {
+      placementQueues.delete(task.taskId);
+    }
+  });
+  placementQueues.set(task.taskId, tracked);
+  return tracked;
 }
 
 /**

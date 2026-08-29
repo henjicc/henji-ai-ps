@@ -45,12 +45,19 @@ function TaskRow({ task }: { task: Task }) {
   const updatePlacement = useTaskStore((s) => s.updatePlacement);
 
   const dismiss = () => {
-    if (task.status === TASK_STATUS_RUNNING) cancelTask(task.taskId);
-    if (task.tabType === "erase" && task.eraseStencilLayerId != null) {
-      deleteLayerIfExists(task.eraseStencilLayerId, task.documentId).catch(
-        () => {},
-      );
+    const discardEraseStencil = () => {
+      if (task.tabType === "erase" && task.eraseStencilLayerId != null) {
+        deleteLayerIfExists(task.eraseStencilLayerId, task.documentId).catch(
+          () => {},
+        );
+      }
+    };
+    if (task.status === TASK_STATUS_RUNNING) {
+      cancelTask(task.taskId);
+      discardEraseStencil();
+      return;
     }
+    discardEraseStencil();
     clearTask(task.taskId);
   };
 

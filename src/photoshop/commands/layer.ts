@@ -410,10 +410,9 @@ export async function placeImageToSelection(
     } catch (e) {
       console.warn("Could not delete temp file:", e);
     }
-    // Preserves original behavior: returns the layer id from finally.
-    // eslint-disable-next-line no-unsafe-finally
-    return createdLayerId;
   }
+
+  return createdLayerId;
 }
 
 /**
@@ -473,6 +472,10 @@ export async function replaceLayerContent(
     deferRegionPlacement,
     finalizeBeforeCommit,
   );
+
+  if (newLayerId == null) {
+    throw new Error("Failed to create replacement layer");
+  }
 
   try {
     await core.executeAsModal(

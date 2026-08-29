@@ -12,6 +12,8 @@ const HISTORY_INDEX_NAME = "history.json";
 const HISTORY_SCHEMA_VERSION = 1;
 const PERSIST_DEBOUNCE_MS = 300;
 
+type RestoreState = "loading" | "ready" | "failed";
+
 interface RuntimeEntry {
   name: string;
   isFile: boolean;
@@ -342,7 +344,10 @@ async function persistNow(tasks: Record<string, Task>): Promise<void> {
 export async function persistTaskHistoryImmediately(
   tasks: Record<string, Task>,
 ): Promise<void> {
-  await persistNow(tasks);
+  if (restoreState !== "ready") return;
+  await enqueueHistoryIo(async () => {
+    if (restoreState === "ready") await persistNow(tasks);
+  });
 }
 
 function isPersistedHistory(value: unknown): value is PersistedHistory {
@@ -395,74 +400,116 @@ async function restoreResultUrl(
 export async function loadPersistedTaskHistory(): Promise<
   Record<string, Task>
 > {
-  if (!getTaskHistoryPersistenceEnabled()) return {};
-  const folder = await getHistoryFolder(false);
-  if (!folder) return {};
-  const indexFile = await getFile(folder, HISTORY_INDEX_NAME);
-  if (!indexFile) return {};
-
-  try {
-    const raw = await indexFile.read({ format: storageFormats().utf8 });
-    if (typeof raw !== "string") return {};
-    const history: unknown = JSON.parse(raw);
-    if (!isPersistedHistory(history)) return {};
-
-    const cutoff = Date.now() - getTaskHistoryRetentionHours() * 60 * 60 * 1000;
-    const restored: Record<string, Task> = {};
-    for (const persisted of history.tasks) {
-      if (
-        !persisted?.task?.taskId ||
-        persisted.task.status === "running" ||
-        (persisted.task.completedAt ?? persisted.task.createdAt) < cutoff
-      ) {
-        continue;
-      }
-      const resultUrls = await Promise.all(
-        persisted.results.map((result) => restoreResultUrl(folder, result)),
-      );
-      const registrationReference = persisted.registrationReference
-        ? await restoreFrame(folder, persisted.registrationReference)
-        : null;
-      restored[persisted.task.taskId] = {
-        ...persisted.task,
-        resultUrls,
-        currentSelectedUrl:
-          resultUrls[persisted.selectedResultIndex] ?? resultUrls[0] ?? null,
-        registrationReference,
-        lastPlacedLayerId: null,
-        eraseStencilLayerId: null,
-        lastPlacementSettingsKey: null,
-        isOpen: false,
-      };
-    }
-    console.log("[TaskHistory] restored", {
-      tasks: Object.keys(restored).length,
-      retentionHours: getTaskHistoryRetentionHours(),
-    });
-    return restored;
-  } catch (error) {
-    console.warn(
-      "[TaskHistory] restore failed",
-      error instanceof Error ? error.message : String(error),
-    );
-    return {};
+  if (persistTimer) {
+    clearTimeout(persistTimer);
+    persistTimer = null;
   }
+  const operationVersion = ++historyOperationVersion;
+  restoreState = "loading";
+  const markReady = () => {
+    if (historyOperationVersion === operationVersion) restoreState = "ready";
+  };
+
+  return enqueueHistoryIo(async () => {
+    try {
+      if (!getTaskHistoryPersistenceEnabled()) {
+        markReady();
+        return {};
+      }
+      const folder = await getHistoryFolder(false);
+      if (!folder) {
+        markReady();
+        return {};
+      }
+      const indexFile = await getFile(folder, HISTORY_INDEX_NAME);
+      if (!indexFile) {
+        markReady();
+        return {};
+      }
+
+      const raw = await indexFile.read({ format: storageFormats().utf8 });
+      if (typeof raw !== "string") {
+        throw new Error("Task history index is not text");
+      }
+      const history: unknown = JSON.parse(raw);
+      if (!isPersistedHistory(history)) {
+        throw new Error("Task history schema is unsupported or invalid");
+      }
+
+      const cutoff =
+        Date.now() - getTaskHistoryRetentionHours() * 60 * 60 * 1000;
+      const restored: Record<string, Task> = {};
+      for (const persisted of history.tasks) {
+        if (
+          !persisted?.task?.taskId ||
+          persisted.task.status === "running" ||
+          (persisted.task.completedAt ?? persisted.task.createdAt) < cutoff
+        ) {
+          continue;
+        }
+        const resultUrls = await Promise.all(
+          persisted.results.map((result) => restoreResultUrl(folder, result)),
+        );
+        const registrationReference = persisted.registrationReference
+          ? await restoreFrame(folder, persisted.registrationReference)
+          : null;
+        restored[persisted.task.taskId] = {
+          ...persisted.task,
+          resultUrls,
+          currentSelectedUrl:
+            resultUrls[persisted.selectedResultIndex] ?? resultUrls[0] ?? null,
+          registrationReference,
+          lastPlacedLayerId: null,
+          eraseStencilLayerId: null,
+          lastPlacementSettingsKey: null,
+          isOpen: false,
+        };
+      }
+      markReady();
+      console.log("[TaskHistory] restored", {
+        tasks: Object.keys(restored).length,
+        retentionHours: getTaskHistoryRetentionHours(),
+      });
+      return restored;
+    } catch (error) {
+      if (historyOperationVersion === operationVersion) {
+        restoreState = "failed";
+      }
+      console.warn(
+        "[TaskHistory] restore failed",
+        error instanceof Error ? error.message : String(error),
+      );
+      throw error;
+    }
+  });
 }
 
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
-let persistQueue = Promise.resolve();
+let restoreState: RestoreState = "ready";
+let historyOperationVersion = 0;
+let historyIoQueue: Promise<void> = Promise.resolve();
+
+function enqueueHistoryIo<T>(operation: () => Promise<T>): Promise<T> {
+  const result = historyIoQueue.then(operation, operation);
+  historyIoQueue = result.then(
+    () => undefined,
+    () => undefined,
+  );
+  return result;
+}
 
 export function scheduleTaskHistoryPersistence(
   tasks: Record<string, Task>,
 ): void {
   if (persistTimer) clearTimeout(persistTimer);
-  if (!getTaskHistoryPersistenceEnabled()) return;
+  if (!getTaskHistoryPersistenceEnabled() || restoreState !== "ready") return;
   const snapshot = { ...tasks };
   persistTimer = setTimeout(() => {
     persistTimer = null;
-    persistQueue = persistQueue
-      .then(() => persistNow(snapshot))
-      .catch((error) =>
+    if (restoreState !== "ready") return;
+    void enqueueHistoryIo(async () => {
+      if (restoreState === "ready") await persistNow(snapshot);
+    }).catch((error) =>
         console.warn(
           "[TaskHistory] persist failed",
           error instanceof Error ? error.message : String(error),
@@ -476,11 +523,25 @@ export async function clearPersistedTaskHistory(): Promise<void> {
     clearTimeout(persistTimer);
     persistTimer = null;
   }
-  await persistQueue.catch(() => undefined);
-  const folder = await getHistoryFolder(false);
-  if (!folder) return;
-  const entries = await folder.getEntries();
-  await Promise.all(entries.map((entry) => entry.delete().catch(() => 0)));
-  await folder.delete().catch(() => 0);
-  console.log("[TaskHistory] cleared");
+  const operationVersion = ++historyOperationVersion;
+  restoreState = "loading";
+  await enqueueHistoryIo(async () => {
+    try {
+      const folder = await getHistoryFolder(false);
+      if (folder) {
+        const entries = await folder.getEntries();
+        await Promise.all(entries.map((entry) => entry.delete()));
+        await folder.delete();
+      }
+      if (historyOperationVersion === operationVersion) {
+        restoreState = "ready";
+      }
+      console.log("[TaskHistory] cleared");
+    } catch (error) {
+      if (historyOperationVersion === operationVersion) {
+        restoreState = "failed";
+      }
+      throw error;
+    }
+  });
 }

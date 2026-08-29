@@ -9,7 +9,9 @@ import { SpTextfield } from "../../shared/components/SpTextfield";
 import {
   useTaskStore,
   getCurrentDocumentContext,
-  TASK_STATUS_CANCELLED,
+  isTaskCancellationRequested,
+  releaseTaskCancellationRequest,
+  TASK_STATUS_COMPLETED,
 } from "../../store/task-store";
 import { ReferenceImages } from "../edit/ReferenceImages";
 import { AdvancedControls, initControls } from "../edit/AdvancedControls";
@@ -113,7 +115,7 @@ export const GeneratePanel = () => {
     });
     if (!created) return;
 
-    let cancelled = false;
+    let generationCompleted = false;
 
     try {
       const { resultUrls, bounds } = await runGenerateGeneration({
@@ -122,23 +124,30 @@ export const GeneratePanel = () => {
         referenceImages: genRefEnabled ? refImages : [],
         controls,
         requestId: created.taskId,
+        targetDocumentId: ctx.documentId,
         followSelection: ratioMode === FOLLOW_SELECTION,
-        isCancelled: () =>
-          cancelled ||
-          useTaskStore.getState().tasks[created.taskId]?.status ===
-            TASK_STATUS_CANCELLED,
+        isCancelled: () => isTaskCancellationRequested(created.taskId),
       });
       completeTask(created.taskId, resultUrls, bounds);
-      await autoPlaceIfActive(created.taskId);
-    } catch (e) {
-      cancelled =
+      generationCompleted =
         useTaskStore.getState().tasks[created.taskId]?.status ===
-        TASK_STATUS_CANCELLED;
-      if (!cancelled) {
+        TASK_STATUS_COMPLETED;
+    } catch (e) {
+      if (!isTaskCancellationRequested(created.taskId)) {
         const msg = e instanceof Error ? e.message : String(e);
         failTask(created.taskId, msg);
         await app.showAlert(t("error_generate_failed") + `: ${msg}`);
       }
+    } finally {
+      releaseTaskCancellationRequest(created.taskId);
+    }
+
+    if (!generationCompleted) return;
+    try {
+      await autoPlaceIfActive(created.taskId);
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      await app.showAlert(t("error_place_failed") + `: ${msg}`);
     }
   };
 

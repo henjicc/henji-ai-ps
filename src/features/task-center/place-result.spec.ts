@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
   placementSettingsKey: vi.fn(),
   detectVerifiedSelectiveComposite: vi.fn(),
   applyVerifiedSelectiveCompositeMask: vi.fn(),
+  getTaskStoreState: vi.fn(),
 }));
 
 vi.mock("../../photoshop/commands/layer", () => ({
@@ -45,7 +46,7 @@ vi.mock("./selective-composite", () => ({
 }));
 
 vi.mock("../../store/task-store", () => ({
-  useTaskStore: { getState: vi.fn() },
+  useTaskStore: { getState: mocks.getTaskStoreState },
   getActiveDocumentId: vi.fn(),
   TASK_STATUS_COMPLETED: "completed",
   TASK_STATUS_RUNNING: "running",
@@ -115,6 +116,7 @@ function makeEditTask(): Task {
 describe("aligned result placement", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.getTaskStoreState.mockReturnValue(undefined);
     mocks.layerExists.mockReturnValue(false);
     mocks.autoAlignPlacedResult.mockResolvedValue(registrationResult);
     mocks.applyPlacementMask.mockResolvedValue(undefined);
@@ -317,6 +319,55 @@ describe("aligned result placement", () => {
 
     await placeResultForTask(task, "result-url", vi.fn());
 
+    expect(mocks.replaceLayerContent).not.toHaveBeenCalled();
+  });
+
+  it("serializes concurrent placement attempts for the same task", async () => {
+    const task = makeEditTask();
+    task.tabType = "generate";
+    task.registrationReference = null;
+    let finishPlacement: ((layerId: number) => void) | undefined;
+    let markPlacementStarted: (() => void) | undefined;
+    const placementStarted = new Promise<void>((resolve) => {
+      markPlacementStarted = resolve;
+    });
+    mocks.placeImageToSelection.mockReset().mockImplementationOnce(
+      () =>
+        new Promise<number>((resolve) => {
+          finishPlacement = resolve;
+          markPlacementStarted?.();
+        }),
+    );
+    mocks.layerExists.mockImplementation((layerId: number) => layerId === 42);
+    const updatePlacement = vi.fn(
+      (
+        _taskId: string,
+        patch: {
+          layerId?: number | null;
+          selectedUrl?: string | null;
+        },
+      ) => {
+        if (patch.layerId !== undefined) {
+          task.lastPlacedLayerId = patch.layerId;
+        }
+        if (patch.selectedUrl !== undefined) {
+          task.currentSelectedUrl = patch.selectedUrl;
+        }
+      },
+    );
+    mocks.getTaskStoreState.mockImplementation(() => ({
+      tasks: { [task.taskId]: task },
+    }));
+
+    const first = placeResultForTask(task, "result-url", updatePlacement);
+    const second = placeResultForTask(task, "result-url", updatePlacement);
+    await placementStarted;
+    expect(mocks.placeImageToSelection).toHaveBeenCalledOnce();
+
+    finishPlacement?.(42);
+    await Promise.all([first, second]);
+
+    expect(mocks.placeImageToSelection).toHaveBeenCalledOnce();
     expect(mocks.replaceLayerContent).not.toHaveBeenCalled();
   });
 

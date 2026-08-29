@@ -135,9 +135,20 @@ interface TaskStoreState {
 
 // Progress animation timers (outside the reactive store).
 const progressTimers = new Map<string, ReturnType<typeof setInterval>>();
+const cancelledTaskIds = new Set<string>();
 let taskHistoryExpirationTimer: ReturnType<typeof setTimeout> | null = null;
 const DEFAULT_ESTIMATED_SECONDS = 60;
 const MAX_TIMEOUT_MS = 2_147_000_000;
+
+/** Keep cancellation observable even if the task row is cleared while its request settles. */
+export function isTaskCancellationRequested(taskId: string): boolean {
+  return cancelledTaskIds.has(taskId);
+}
+
+/** Release the short-lived cancellation marker once the request has settled. */
+export function releaseTaskCancellationRequest(taskId: string): void {
+  cancelledTaskIds.delete(taskId);
+}
 
 function calcTauMs(durationMs: number): number {
   const ratio = 1 - 90 / 100;
@@ -208,10 +219,10 @@ function scheduleTaskHistoryMaintenance(tasks: Record<string, Task>): void {
   scheduleTaskHistoryExpiration(tasks);
 }
 
-function bindTasksToOpenDocuments(
+export function bindTasksToOpenDocuments(
   tasks: Record<string, Task>,
+  documents: readonly any[] = app.documents as any[],
 ): Record<string, Task> {
-  const documents = app.documents as any[];
   const byName = new Map<string, any[]>();
   documents.forEach((document) => {
     const name = docName(document);
@@ -220,16 +231,20 @@ function bindTasksToOpenDocuments(
 
   return Object.fromEntries(
     Object.entries(tasks).map(([taskId, task]) => {
-      const exact = documents.find(
-        (document) =>
-          document.id === task.documentId &&
-          docName(document) === task.documentName,
-      );
-      const sameName = byName.get(task.documentName) ?? [];
-      const matched = exact ?? (sameName.length === 1 ? sameName[0] : null);
-      const idWasReused = documents.some(
+      const sameId = documents.find(
         (document) => document.id === task.documentId,
       );
+      const exact =
+        sameId && docName(sameId) === task.documentName ? sameId : null;
+      const sameName = byName.get(task.documentName) ?? [];
+      // Tasks created in this session can safely follow a Save As / rename by
+      // document ID. Restored tasks are marked isOpen=false and still require
+      // an exact ID+name or an unambiguous name match to guard against ID reuse.
+      const matched =
+        (task.isOpen ? sameId : null) ??
+        exact ??
+        (sameName.length === 1 ? sameName[0] : null);
+      const idWasReused = Boolean(sameId);
       return [
         taskId,
         {
@@ -239,6 +254,7 @@ function bindTasksToOpenDocuments(
             (idWasReused
               ? offlineDocumentId(task.documentId, task.documentName)
               : task.documentId),
+          documentName: matched ? docName(matched) : task.documentName,
           isOpen: Boolean(matched),
         },
       ];
@@ -367,9 +383,9 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
   },
 
   completeTask: (taskId, resultUrls, bounds, registrationReference = null) => {
-    stopProgress(taskId);
     const task = get().tasks[taskId];
-    if (!task) return;
+    if (!task || task.status !== TASK_STATUS_RUNNING) return;
+    stopProgress(taskId);
     const sessions = { ...get().sessions };
     const session = sessions[task.documentId];
     if (session) {
@@ -397,9 +413,9 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
   },
 
   failTask: (taskId, errorMessage) => {
-    stopProgress(taskId);
     const task = get().tasks[taskId];
-    if (!task) return;
+    if (!task || task.status !== TASK_STATUS_RUNNING) return;
+    stopProgress(taskId);
     const sessions = { ...get().sessions };
     const session = sessions[task.documentId];
     if (session) {
@@ -424,9 +440,10 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
   },
 
   cancelTask: (taskId) => {
-    stopProgress(taskId);
     const task = get().tasks[taskId];
-    if (!task) return;
+    if (!task || task.status !== TASK_STATUS_RUNNING) return;
+    cancelledTaskIds.add(taskId);
+    stopProgress(taskId);
     const sessions = { ...get().sessions };
     const session = sessions[task.documentId];
     if (session) {
@@ -568,7 +585,18 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
       scheduleTaskHistoryMaintenance(tasks);
     } else {
       scheduleTaskHistoryExpiration(tasks);
-      void clearPersistedTaskHistory();
+      void clearPersistedTaskHistory()
+        .then(() => {
+          if (getTaskHistoryPersistenceEnabled()) {
+            scheduleTaskHistoryMaintenance(useTaskStore.getState().tasks);
+          }
+        })
+        .catch((error) =>
+          console.warn(
+            "[TaskHistory] clear failed",
+            error instanceof Error ? error.message : String(error),
+          ),
+        );
     }
   },
 }));

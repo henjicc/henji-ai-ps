@@ -88,6 +88,7 @@ import {
   clearPersistedTaskHistory,
   loadPersistedTaskHistory,
   persistTaskHistoryImmediately,
+  scheduleTaskHistoryPersistence,
   selectPersistableTaskHistory,
 } from "./task-persistence";
 
@@ -189,5 +190,73 @@ describe("task history persistence", () => {
 
     await clearPersistedTaskHistory();
     expect(dataFolder.entries.size).toBe(0);
+  });
+
+  it("drops writes scheduled while history restoration is still loading", async () => {
+    const task = makeTask("task-race");
+    await persistTaskHistoryImmediately({ [task.taskId]: task });
+    const folder = (await dataFolder.getEntry(
+      "task-history-v1",
+    )) as MemoryFolder;
+    const indexFile = (await folder.getEntry("history.json")) as MemoryFile;
+    const originalIndex = indexFile.content as string;
+    let releaseRead: ((value: string) => void) | undefined;
+    vi.spyOn(indexFile, "read").mockReturnValueOnce(
+      new Promise<string>((resolve) => {
+        releaseRead = resolve;
+      }),
+    );
+    vi.useFakeTimers();
+
+    const loading = loadPersistedTaskHistory();
+    scheduleTaskHistoryPersistence({});
+    releaseRead?.(originalIndex);
+    await loading;
+    await vi.advanceTimersByTimeAsync(301);
+
+    const history = JSON.parse(indexFile.content as string) as {
+      tasks: Array<{ task: { taskId: string } }>;
+    };
+    expect(history.tasks.map((entry) => entry.task.taskId)).toEqual([
+      "task-race",
+    ]);
+    vi.useRealTimers();
+    await clearPersistedTaskHistory();
+  });
+
+  it("fails closed on a corrupt index and preserves its files", async () => {
+    const task = makeTask("task-corrupt");
+    await persistTaskHistoryImmediately({ [task.taskId]: task });
+    const folder = (await dataFolder.getEntry(
+      "task-history-v1",
+    )) as MemoryFolder;
+    const indexFile = (await folder.getEntry("history.json")) as MemoryFile;
+    indexFile.content = "{not valid json";
+    const namesBefore = [...folder.entries.keys()].sort();
+
+    await expect(loadPersistedTaskHistory()).rejects.toThrow();
+    await persistTaskHistoryImmediately({});
+
+    expect(indexFile.content).toBe("{not valid json");
+    expect([...folder.entries.keys()].sort()).toEqual(namesBefore);
+    await clearPersistedTaskHistory();
+  });
+
+  it("reports deletion failures instead of claiming that history was cleared", async () => {
+    const task = makeTask("task-delete-failure");
+    await persistTaskHistoryImmediately({ [task.taskId]: task });
+    const folder = (await dataFolder.getEntry(
+      "task-history-v1",
+    )) as MemoryFolder;
+    const indexFile = (await folder.getEntry("history.json")) as MemoryFile;
+    vi.spyOn(indexFile, "delete").mockRejectedValueOnce(
+      new Error("delete denied"),
+    );
+
+    await expect(clearPersistedTaskHistory()).rejects.toThrow("delete denied");
+    expect(dataFolder.entries.get("task-history-v1")).toBe(folder);
+    expect(folder.entries.get("history.json")).toBe(indexFile);
+
+    await clearPersistedTaskHistory();
   });
 });
