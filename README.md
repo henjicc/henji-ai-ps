@@ -35,6 +35,21 @@ pnpm test            # 单元测试
 
 更多架构、扩展点（新增 Provider/Model）与发布规则见 `CLAUDE.md` 与 `docs/rules/`。
 
+## 📄 许可证 (License)
+
+本项目由 **henjicc** 开发，以 [GNU General Public License v3.0](./LICENSE)（`GPL-3.0-only`）发布。
+
+*   任何个人或组织均可免费使用本插件，包括用于商业设计、客户项目及其他内容生产。
+*   允许查看、修改和分发源码；分发原版或修改版时，必须继续遵守 GPLv3、提供对应源码并保留版权与许可声明。
+*   GPLv3 允许收费分发，但接收者仍享有复制、修改和继续分发源码的权利。
+*   使用本插件生成或编辑的内容不会仅因使用本插件而受到 GPLv3 约束；内容的实际使用权仍取决于所用模型、API 服务及输入素材各自的条款。
+
+原项目：**痕迹AI（Henji AI）**
+
+原作者：**henjicc**
+
+项目地址：<https://github.com/henjicc/henji-ai-ps>
+
 ## 🔗 参考项目 (References)
 
 *   [PSBananaUXP](https://github.com/LiuYangArt/PSBananaUXP)
