@@ -23,6 +23,35 @@ const storageRuntime = () => uxp.storage as unknown as UxpStorageRuntime;
 const secure = () => storageRuntime().secureStorage;
 const local = () => storageRuntime().localStorage;
 
+function readValidatedJson<T>(
+  key: string,
+  isValid: (value: unknown) => value is T,
+  fallback: () => T,
+): T {
+  const saved = local().getItem(key);
+  if (saved === null) return fallback();
+
+  try {
+    const parsed: unknown = JSON.parse(saved);
+    if (isValid(parsed)) return parsed;
+  } catch {
+    // Invalid persisted data is handled by clearing it and using defaults.
+  }
+
+  local().removeItem(key);
+  return fallback();
+}
+
+function isStringArray(value: unknown): value is string[] {
+  return (
+    Array.isArray(value) && value.every((item) => typeof item === "string")
+  );
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
 export interface ProviderConfig {
   id: string;
   name: string;
@@ -177,8 +206,9 @@ const DEFAULT_RATIOS = [
 ];
 
 export function getRatioPresets(): string[] {
-  const saved = local().getItem("ratio_presets");
-  return saved ? JSON.parse(saved) : DEFAULT_RATIOS;
+  return readValidatedJson("ratio_presets", isStringArray, () => [
+    ...DEFAULT_RATIOS,
+  ]);
 }
 
 export function saveRatioPresets(ratios: string[]): void {
@@ -227,11 +257,13 @@ const RETIRED_MODEL_REPLACEMENTS: Readonly<Record<string, string>> = {
 
 export function getHiddenModels(defaultIds: string[] = []): string[] {
   const saved = local().getItem("hidden_models");
-  if (!saved) return defaultIds;
-  const parsed = JSON.parse(saved) as unknown[];
+  if (saved === null) return [...defaultIds];
+  const parsed = readValidatedJson("hidden_models", isStringArray, () => [
+    ...defaultIds,
+  ]);
+  if (local().getItem("hidden_models") === null) return parsed;
   const hidden = parsed.filter(
-    (id): id is string =>
-      typeof id === "string" && RETIRED_MODEL_REPLACEMENTS[id] === undefined,
+    (id) => RETIRED_MODEL_REPLACEMENTS[id] === undefined,
   );
   if (hidden.length !== parsed.length) {
     local().setItem("hidden_models", JSON.stringify(hidden));
@@ -277,8 +309,7 @@ export function setDefaultGenModel(id: string | null): void {
 }
 
 export function getToolParams(toolId: string): Record<string, unknown> {
-  const saved = local().getItem(`tool_params_${toolId}`);
-  return saved ? JSON.parse(saved) : {};
+  return readValidatedJson(`tool_params_${toolId}`, isRecord, () => ({}));
 }
 
 export function saveToolParams(

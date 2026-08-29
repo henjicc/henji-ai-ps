@@ -52,7 +52,7 @@ export const SpTextfield = ({
     const handler = () => onChange(el.value);
     el.addEventListener("input", handler);
     return () => el.removeEventListener("input", handler);
-  }, [onChange]);
+  }, [onChange, visible]);
 
   if (multiline) {
     return <sp-textarea ref={ref} placeholder={placeholder} style={style} />;
