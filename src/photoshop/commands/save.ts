@@ -1,18 +1,27 @@
-import { action, core, fs } from "../host";
+import { action, app, core, fs } from "../host";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
 export type SaveFormat = "jpg" | "png" | "webp";
 
-/** Save the active document as a copy into `targetEntry` (a folder Entry). */
+/** Save a specific open document as a copy into `targetEntry` (a folder Entry). */
 export async function quickSaveDocument(
   targetEntry: any,
   filename: string,
   format: SaveFormat,
   quality: number,
+  targetDocumentId: number,
 ): Promise<void> {
   await core.executeAsModal(
     async () => {
+      const targetDocument = app.documents.find(
+        (document) => document.id === targetDocumentId,
+      );
+      if (!targetDocument) throw new Error("Target document is not open");
+      if (app.activeDocument?.id !== targetDocument.id) {
+        app.activeDocument = targetDocument;
+      }
+
       const saveFile = await targetEntry.createFile(`${filename}.${format}`, {
         overwrite: true,
       });

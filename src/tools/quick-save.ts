@@ -79,6 +79,8 @@ export const quickSaveTool: Tool = {
     if (!doc) {
       throw new Error(t("error_no_doc"));
     }
+    const targetDocumentId = doc.id;
+    const docName = (doc.name as string).replace(/\.[^/.]+$/, "");
 
     let targetEntry: any;
     if (params._actionTarget) {
@@ -105,16 +107,26 @@ export const quickSaveTool: Tool = {
       throw new Error(t("error_invalid_target"));
     }
 
-    const docName = (doc.name as string).replace(/\.[^/.]+$/, "");
-    const filename = buildFilename(docName, (params.naming as string) || "doc_time");
+    const filename = buildFilename(
+      docName,
+      (params.naming as string) || "doc_time",
+    );
     const format = (params.format as SaveFormat) || "jpg";
     const quality = Number(params.quality ?? 10);
 
-    await quickSaveDocument(targetEntry, filename, format, quality);
+    await quickSaveDocument(
+      targetEntry,
+      filename,
+      format,
+      quality,
+      targetDocumentId,
+    );
 
     return {
       success: true,
-      message: t("msg_saved", { path: `${targetEntry.name}/${filename}.${format}` }),
+      message: t("msg_saved", {
+        path: `${targetEntry.name}/${filename}.${format}`,
+      }),
     };
   },
 };
