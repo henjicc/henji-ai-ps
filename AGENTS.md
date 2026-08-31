@@ -108,6 +108,7 @@
 - **自动生成文件**：`dist/manifest.json` 由 `uxp.config.ts` 经 vite-uxp-plugin 生成，**不要手改 dist**；改清单请改 `uxp.config.ts`。
 - **核心目录与依赖方向**：`React 组件 → feature use-case → photoshop command/query 或 providers 适配器 → UXP/PS API`。React 组件中禁止直接出现 `require("photoshop")`、`action.batchPlay(...)`、`core.executeAsModal(...)`。详见 `docs/rules/architecture.md` 与 `docs/rules/photoshop-api-rules.md`。
 - **扩展点**：新增 Provider/Model 的流程见 `docs/rules/architecture.md` 与 `.codex/skills/photoshop-ai-adapter/`（同步镜像于 `.claude/skills/photoshop-ai-adapter/`）。
+- **SDK 故障归属**：使用 `@henjicc/ai-sdk` 升级或排障时，先对照当前精确版本的公共类型并冻结 UXP 实际送入 SDK 的 DTO，再做同版本 SDK 最小直调。合法输入在 SDK 内失败或供应商请求偏离官方契约才回 Henji-AI 主仓修 SDK；UXP 序列化、受限 `fetch`、secureStorage 凭据、媒体编码、取消和宿主兼容问题在本项目修。`field?: T` 只允许省略或 `T`，不自动允许 `null`；不得放宽 SDK 校验掩盖宿主错误，也不得在本仓复制 SDK provider/parser。
 - **模型适配资料**：统一存放在 `docs/model-adaptation/`，该目录只维护图片模型及其供应商资料；不保留派欧云（PPIO）、视频模型或旧 `api_docs/` 资料，也不要重新创建根目录 `api_docs/`。
 - **安全/发布**：生产构建关闭 sourcemap，启用 terser 压缩；混淆/C++/服务器为后续可选层，当前不实现，见 `docs/rules/release-security.md`。
 - **已知陷阱**：UXP 缺少部分 Web API；网络权限为 `domains: "all"`；API Key 用 `uxp.storage.secureStorage`，不得明文存储；日志中 base64 须截断。
