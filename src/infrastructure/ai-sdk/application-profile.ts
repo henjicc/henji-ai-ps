@@ -1,3 +1,7 @@
+import { pack as grsaiGptImage25Pack } from "@henjicc/ai-sdk/models/grsai/gpt-image-2.5";
+import { pack as falGptImage25Pack } from "@henjicc/ai-sdk/models/fal/gpt-image-2.5";
+import { pack as apimartGptImage25Pack } from "@henjicc/ai-sdk/models/apimart/gpt-image-2.5";
+import { pack as kieGptImage25Pack } from "@henjicc/ai-sdk/models/kie/gpt-image-2.5";
 import { createModelCapabilityDiscovery } from "@henjicc/ai-sdk/discovery";
 import {
   createModularGenerationClient,
@@ -46,6 +50,10 @@ import { pack as falFluxProErasePack } from "@henjicc/ai-sdk/tool-models/fal/flu
 import type { RuntimeContext } from "@henjicc/ai-sdk/runtime";
 
 export const PHOTOSHOP_GENERATION_PACKS = [
+  grsaiGptImage25Pack,
+  falGptImage25Pack,
+  apimartGptImage25Pack,
+  kieGptImage25Pack,
   kieZImagePack,
   kieGptImage2Pack,
   kieGrokImagine20Pack,
@@ -144,7 +152,7 @@ function assertExactSelection(
 assertExactSelection(
   "Photoshop generation",
   PHOTOSHOP_GENERATION_CAPABILITIES.map((item) => item.id),
-  36,
+  40,
 );
 assertExactSelection(
   "Photoshop erase",

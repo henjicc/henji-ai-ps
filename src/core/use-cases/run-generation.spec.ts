@@ -132,7 +132,7 @@ describe("runGeneration provider gate", () => {
     expect(model.createPayload).not.toHaveBeenCalled();
   });
 
-  it("routes all nine active KIE models through SDK with zero legacy calls", async () => {
+  it("routes all ten active KIE models through SDK with zero legacy calls", async () => {
     const transportCalls: Array<{ url: string; init?: RequestInit }> = [];
     const runtime = createUxpRuntimeContext({
       fetcher: async (url, init) => {
@@ -193,7 +193,7 @@ describe("runGeneration provider gate", () => {
       }),
     ).toBe(true);
     expect(secureGetItem).not.toHaveBeenCalled();
-    expect(transportCalls).toHaveLength(9);
+    expect(transportCalls).toHaveLength(10);
     expect(
       transportCalls.every(
         (call) => call.url === "https://api.kie.ai/api/v1/jobs/createTask",

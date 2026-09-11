@@ -1,3 +1,4 @@
+import { GPT_IMAGE_25_BINDINGS } from "./generation-bindings/gpt-image-25";
 import { APIMART_GENERATION_BINDINGS } from "./generation-bindings/apimart";
 import { ERASE_GENERATION_BINDINGS } from "./generation-bindings/erase";
 import { FAL_GENERATION_BINDINGS } from "./generation-bindings/fal";
@@ -15,6 +16,7 @@ export type {
 } from "./generation-bindings/shared";
 
 const SDK_GENERATION_BINDINGS: readonly SdkGenerationBinding[] = [
+  ...GPT_IMAGE_25_BINDINGS,
   ...KIE_GENERATION_BINDINGS,
   ...APIMART_GENERATION_BINDINGS,
   ...FAL_GENERATION_BINDINGS,

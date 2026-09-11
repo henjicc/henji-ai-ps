@@ -85,12 +85,12 @@ describe("ModelManager.sortModels", () => {
 });
 
 describe("ModelManager provider availability", () => {
-  it("defaults both tabs to the APIMart GPT Image 2 model", () => {
+  it("defaults both tabs to the KIE GPT Image 2.5 model", () => {
     expect(ModelManager.getDefaultModelForTab("edit")?.id).toBe(
-      "apimart-gpt-image-2",
+      "kie-gpt-image-2-5",
     );
     expect(ModelManager.getDefaultModelForTab("generate")?.id).toBe(
-      "apimart-gpt-image-2",
+      "kie-gpt-image-2-5",
     );
   });
 

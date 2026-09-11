@@ -57,9 +57,16 @@ describe("provider settings", () => {
     );
   });
 
-  it("defaults both tabs to APIMart GPT Image 2", () => {
+  it("defaults both tabs to KIE GPT Image 2.5", () => {
+    expect(getDefaultEditModel()).toBe("kie-gpt-image-2-5");
+    expect(getDefaultGenModel()).toBe("kie-gpt-image-2-5");
+  });
+
+  it("preserves saved model choices when the initial default changes", () => {
+    localItems.set("default_edit_model", "apimart-gpt-image-2");
+    localItems.set("default_gen_model", "kie-gpt-image-2");
     expect(getDefaultEditModel()).toBe("apimart-gpt-image-2");
-    expect(getDefaultGenModel()).toBe("apimart-gpt-image-2");
+    expect(getDefaultGenModel()).toBe("kie-gpt-image-2");
   });
 
   it.each([

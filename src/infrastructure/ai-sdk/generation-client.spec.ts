@@ -90,12 +90,12 @@ afterEach(() => {
 });
 
 describe("SDK generation registry", () => {
-  it("maps all eleven SDK-covered KIE generation models", () => {
+  it("maps all ten SDK-covered KIE generation models", () => {
     expect(
       listSdkGenerationBindings().filter((binding) =>
         binding.legacyModelId.startsWith("kie-"),
       ),
-    ).toHaveLength(9);
+    ).toHaveLength(10);
     const binding = getSdkGenerationBinding("kie-z-image-turbo");
     expect(binding?.sdkModelId).toBe("kie-z-image");
     expect(

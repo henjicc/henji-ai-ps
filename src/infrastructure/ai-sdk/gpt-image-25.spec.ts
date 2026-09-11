@@ -1,0 +1,203 @@
+import { describe, expect, it } from "vitest";
+import { MODELS } from "../../models";
+import {
+  initModelUiControlValues,
+  updateModelUiControlValue,
+  getVisibleModelUiControls,
+} from "../../core/models/model-ui-controls";
+import { PHOTOSHOP_GENERATION_PACKS } from "./application-profile";
+import { getSdkGenerationBinding } from "./generation-registry";
+import type { GenerateOptions } from "../../core/types";
+
+const BASE: GenerateOptions = {
+  prompt: "a red cube",
+  width: 1024,
+  height: 1024,
+  isEditMode: false,
+};
+const IMAGE = "https://images.fixture/input.png";
+const CONTEXT = { isEditMode: false, hasImageInputs: false };
+const PROVIDERS = ["kie", "apimart", "fal", "grsai"] as const;
+function product(provider: string) {
+  const model = MODELS.find((item) => item.id === `${provider}-gpt-image-2-5`);
+  if (!model) throw new Error(`Missing ${provider} GPT Image 2.5`);
+  return model;
+}
+async function request(
+  provider: string,
+  options: Partial<GenerateOptions> = {},
+) {
+  const model = product(provider);
+  const binding = getSdkGenerationBinding(model.id)!;
+  const sdk = PHOTOSHOP_GENERATION_PACKS.flatMap((pack) => pack.models).find(
+    (item) => item.meta.id === binding.sdkModelId,
+  )!;
+  const params = await binding.toSdkParams(
+    model.createPayload({ ...BASE, ...options }),
+  );
+  const body = await sdk.request!.builder!(params);
+  const route =
+    typeof sdk.endpoints === "string"
+      ? sdk.endpoints
+      : sdk.endpoints.selector?.(params);
+  return { params, body, route };
+}
+
+describe("GPT Image 2.5 host integration", () => {
+  it("maps the KIE default and Sunburst edit to their exact contracts", async () => {
+    expect((await request("kie")).body).toEqual({
+      model: "gpt-image-2-5-flare-text-to-image",
+      input: {
+        prompt: BASE.prompt,
+        aspect_ratio: "1:1",
+        resolution: "1K",
+        background: "auto",
+      },
+    });
+    expect(
+      (
+        await request("kie", {
+          isEditMode: true,
+          selectionImage: IMAGE,
+          gptVariant: "sunburst",
+          resolution: "4K",
+          gptBackground: "transparent",
+        })
+      ).body,
+    ).toEqual({
+      model: "gpt-image-2-5-sunburst-image-to-image",
+      input: {
+        prompt: BASE.prompt,
+        aspect_ratio: "1:1",
+        resolution: "4K",
+        background: "transparent",
+        input_urls: [IMAGE],
+      },
+    });
+  });
+  it("separates APIMart Ext and official fields", async () => {
+    expect((await request("apimart", { gptCount: 4 })).body).toEqual({
+      model: "gpt-image-2.5-ext",
+      prompt: BASE.prompt,
+      n: 4,
+      size: "1:1",
+      resolution: "1K",
+      version: "flare",
+    });
+    expect(
+      (
+        await request("apimart", {
+          gptChannel: "official",
+          gptVariant: "sunburst",
+          resolution: "4K",
+          gptQuality: "max",
+          gptBackground: "transparent",
+        })
+      ).body,
+    ).toEqual({
+      model: "gpt-image-2.5-sunburst",
+      prompt: BASE.prompt,
+      n: 1,
+      size: "1:1",
+      resolution: "4k",
+      quality: "max",
+      background: "transparent",
+    });
+  });
+  it("routes Fal reference generation to edit and preserves output count", async () => {
+    const result = await request("fal", {
+      referenceImages: [IMAGE],
+      gptVariant: "sunburst",
+      gptCount: 3,
+    });
+    expect(result.route).toBe("openai/gpt-image-2.5/sunburst/edit");
+    expect(result.body).toMatchObject({
+      image_urls: [IMAGE],
+      num_images: 3,
+      quality: "high",
+      background: "auto",
+    });
+    expect((await request("fal")).route).toBe(
+      "openai/gpt-image-2.5/flare/text-to-image",
+    );
+  });
+  it("maps Grsai quality and transparency without leaking host helper fields", async () => {
+    const result = await request("grsai", {
+      gptVariant: "sunburst",
+      gptQuality: "max",
+      gptBackground: "transparent",
+      referenceImages: [IMAGE],
+    });
+    expect(result.body).toMatchObject({
+      model: "gpt-image-2.5-sunburst",
+      quality: "max",
+      background: "transparent",
+      images: [IMAGE],
+    });
+    expect(
+      Object.keys(result.body as object).some((key) => key.startsWith("_")),
+    ).toBe(false);
+  });
+  it.each(PROVIDERS)(
+    "%s accepts every exposed ratio/resolution/variant combination",
+    async (provider) => {
+      for (const ratio of product(provider).supportedRatios!) {
+        const [width, height] = ratio.split(":").map(Number);
+        for (const resolution of ["1K", "2K", "4K"]) {
+          for (const gptVariant of ["flare", "sunburst"]) {
+            await expect(
+              request(provider, {
+                width: width * 100,
+                height: height * 100,
+                resolution,
+                gptVariant,
+              }),
+            ).resolves.toHaveProperty("body");
+          }
+        }
+      }
+    },
+  );
+  it.each(PROVIDERS)(
+    "%s keeps the selection first and respects the 16-image limit",
+    async (provider) => {
+      const result = await request(provider, {
+        isEditMode: true,
+        selectionImage: IMAGE,
+        referenceImages: Array.from(
+          { length: 20 },
+          (_, index) => `https://images.fixture/${index}.png`,
+        ),
+      });
+      expect(result.params.uploadedFilePaths).toHaveLength(16);
+      expect((result.params.uploadedFilePaths as string[])[0]).toBe(IMAGE);
+      expect(product(provider).capabilities.maxRefImages).toBe(15);
+      expect(product(provider).capabilities.maxRefImagesGenerate).toBe(16);
+    },
+  );
+  it("normalizes quality when switching Grsai variants through the shared UI", () => {
+    const model = product("grsai");
+    const values = updateModelUiControlValue(
+      model,
+      {
+        ...initModelUiControlValues(model, CONTEXT),
+        gptVariant: "sunburst",
+        gptQuality: "max",
+      },
+      "gptVariant",
+      "flare",
+      CONTEXT,
+    );
+    expect(["low", "medium", "high"]).toContain(values.gptQuality);
+  });
+  it("hides unsupported APIMart Ext quality and background controls", () => {
+    const model = product("apimart");
+    const values = initModelUiControlValues(model, CONTEXT);
+    expect(
+      getVisibleModelUiControls(model, "advanced", values, CONTEXT).map(
+        (item) => item.id,
+      ),
+    ).toEqual(["gptCount"]);
+    expect(model.defaultParams?.resolution).toBe("1K");
+  });
+});

@@ -277,7 +277,7 @@ export function setHiddenModels(ids: string[]): void {
 
 function getMigratedDefaultModel(storageKey: string): string {
   const saved = local().getItem(storageKey);
-  if (!saved) return "apimart-gpt-image-2";
+  if (!saved) return "kie-gpt-image-2-5";
   const replacement = RETIRED_MODEL_REPLACEMENTS[saved];
   if (!replacement) return saved;
   local().setItem(storageKey, replacement);

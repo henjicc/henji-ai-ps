@@ -9,6 +9,10 @@ import {
 import { createUxpRuntimeContext } from "./runtime";
 
 const GENERATION_IDS = [
+  "grsai-gpt-image-2.5",
+  "fal-ai-gpt-image-2.5",
+  "apimart-gpt-image-2.5",
+  "kie-gpt-image-2.5",
   "kie-z-image",
   "kie-gpt-image-2",
   "kie-grok-imagine-2.0",
@@ -54,7 +58,7 @@ const ERASE_IDS = [
 ] as const;
 
 describe("Photoshop SDK application profile", () => {
-  it("discovers only the 36 selected image generation capabilities", () => {
+  it("discovers only the 40 selected image generation capabilities", () => {
     expect(PHOTOSHOP_GENERATION_CAPABILITIES.map((item) => item.id)).toEqual(
       GENERATION_IDS,
     );
@@ -87,7 +91,7 @@ describe("Photoshop SDK application profile", () => {
     }
   });
 
-  it("builds a modular client with only the 39 explicitly imported models", () => {
+  it("builds a modular client with only the 43 explicitly imported models", () => {
     const client = createPhotoshopGenerationClient(
       createUxpRuntimeContext({
         fetcher: async () => {
@@ -100,7 +104,7 @@ describe("Photoshop SDK application profile", () => {
       }),
     );
 
-    expect(PHOTOSHOP_SDK_PACKS).toHaveLength(39);
+    expect(PHOTOSHOP_SDK_PACKS).toHaveLength(43);
     expect(client.catalog.list().map((model) => model.meta.id)).toEqual([
       ...GENERATION_IDS,
       ...ERASE_IDS,

@@ -27,6 +27,21 @@ interface ModelFixture {
 
 const FIXTURES: readonly ModelFixture[] = [
   {
+    legacyModelId: "kie-gpt-image-2-5",
+    sdkModelId: "kie-gpt-image-2.5",
+    textBody: {
+      model: "gpt-image-2-5-flare-text-to-image",
+      input: {
+        prompt: "fixture prompt",
+        aspect_ratio: "16:9",
+        resolution: "2K",
+        background: "auto",
+      },
+    },
+    imageModel: "gpt-image-2-5-flare-image-to-image",
+    imageField: "input_urls",
+  },
+  {
     legacyModelId: "kie-z-image-turbo",
     sdkModelId: "kie-z-image",
     textBody: {
@@ -222,7 +237,7 @@ function requestFor(
 }
 
 describe("KIE SDK catalog request builders", () => {
-  it("keeps the exact nine-model registry after retiring three old models", () => {
+  it("keeps the exact ten-model KIE registry including GPT Image 2.5", () => {
     expect(
       listSdkGenerationBindings()
         .filter((binding) => binding.legacyModelId.startsWith("kie-"))
