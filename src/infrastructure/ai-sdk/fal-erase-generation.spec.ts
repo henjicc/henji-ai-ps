@@ -91,8 +91,8 @@ function createFixture(
 ) {
   const calls: TransportCall[] = [];
   let uploadIndex = 0;
-  const statusUrl = `https://queue.fixture/${fixture.endpoint}/requests/task/status`;
-  const responseUrl = `https://queue.fixture/${fixture.endpoint}/requests/task`;
+  const statusUrl = `https://queue.fal.run/${fixture.endpoint}/requests/task/status`;
+  const responseUrl = `https://queue.fal.run/${fixture.endpoint}/requests/task`;
   const fetcher: UxpFetch = async (url, init) => {
     calls.push({ url, init });
     if (url === INITIATE_URL) {
@@ -176,8 +176,8 @@ describe("Fal SDK erase tools", () => {
         INITIATE_URL,
         "https://upload.fixture/mask",
         `https://queue.fal.run/${fixture.endpoint}`,
-        `https://queue.fixture/${fixture.endpoint}/requests/task/status`,
-        `https://queue.fixture/${fixture.endpoint}/requests/task`,
+        `https://queue.fal.run/${fixture.endpoint}/requests/task/status`,
+        `https://queue.fal.run/${fixture.endpoint}/requests/task`,
       ]);
       expect(JSON.parse(String(runtime.calls[4].init?.body))).toEqual(
         fixture.expectedBody,

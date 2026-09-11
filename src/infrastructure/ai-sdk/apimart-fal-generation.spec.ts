@@ -450,8 +450,8 @@ describe("Fal SDK request builders", () => {
       vi.useFakeTimers();
       const calls: TransportCall[] = [];
       let uploadCount = 0;
-      const statusUrl = "https://queue.fixture/requests/task/status";
-      const responseUrl = "https://queue.fixture/requests/task";
+      const statusUrl = "https://queue.fal.run/requests/task/status";
+      const responseUrl = "https://queue.fal.run/requests/task";
       const runtime = createBridge(async (url, init) => {
         calls.push({ url, init });
         if (url === FAL_INITIATE_URL) {
@@ -462,7 +462,7 @@ describe("Fal SDK request builders", () => {
           });
         }
         if (url.startsWith("https://put.fixture/")) return new Response(null);
-        if (url.startsWith("https://queue.fal.run/")) {
+        if (url.startsWith("https://queue.fal.run/") && init?.method === "POST") {
           return jsonResponse({
             request_id: "task",
             status_url: statusUrl,

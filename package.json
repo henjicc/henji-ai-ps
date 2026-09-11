@@ -29,7 +29,7 @@
     "check": "pnpm typecheck && pnpm typecheck:uxp-smoke && pnpm lint && pnpm test && pnpm build && pnpm check:uxp-sdk && pnpm check:uxp-smoke"
   },
   "dependencies": {
-    "@henjicc/ai-sdk": "0.2.8",
+    "@henjicc/ai-sdk": "0.4.1",
     "lucide-react": "^1.21.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",

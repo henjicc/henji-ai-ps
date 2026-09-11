@@ -41,9 +41,9 @@ const FAL_INITIATE_URL =
   "https://rest.fal.ai/storage/upload/initiate?storage_type=fal-cdn-v3";
 const FAL_QUEUE_URL = "https://queue.fal.run/fal-ai/bria/eraser";
 const FAL_STATUS_URL =
-  "https://queue.fixture/fal-ai/bria/eraser/requests/fal-smoke/status";
+  "https://queue.fal.run/fal-ai/bria/eraser/requests/fal-smoke/status";
 const FAL_RESULT_URL =
-  "https://queue.fixture/fal-ai/bria/eraser/requests/fal-smoke";
+  "https://queue.fal.run/fal-ai/bria/eraser/requests/fal-smoke";
 export const LLM_FIXTURE_BASE_URL = "https://uxp-smoke.invalid";
 const LLM_URL = `${LLM_FIXTURE_BASE_URL}/v1/chat/completions`;
 

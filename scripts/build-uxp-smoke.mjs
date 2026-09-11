@@ -7,18 +7,23 @@ const projectRoot = resolve(import.meta.dirname, "..");
 const outputRoot = resolve(projectRoot, ".uxp-smoke");
 const distRoot = resolve(outputRoot, "dist");
 
-const vite = resolve(projectRoot, "node_modules/.bin/vite");
+const vite = resolve(projectRoot, "node_modules/vite/bin/vite.js");
 function runBuild(entry) {
-  const build = spawnSync(vite, ["build", "--config", "vite.smoke.config.ts"], {
-    cwd: projectRoot,
-    env: {
-      ...process.env,
-      UXP_SMOKE_ENTRY: entry,
+  const build = spawnSync(
+    process.execPath,
+    [vite, "build", "--config", "vite.smoke.config.ts"],
+    {
+      cwd: projectRoot,
+      env: {
+        ...process.env,
+        UXP_SMOKE_ENTRY: entry,
+      },
+      encoding: "utf8",
     },
-    encoding: "utf8",
-  });
+  );
   process.stdout.write(build.stdout ?? "");
   process.stderr.write(build.stderr ?? "");
+  if (build.error) throw build.error;
   if (build.status !== 0) process.exit(build.status ?? 1);
 }
 
