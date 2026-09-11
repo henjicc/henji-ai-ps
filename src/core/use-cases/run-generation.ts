@@ -151,6 +151,20 @@ export async function runGeneration(
     throw new Error(t("error_no_prompt"));
   }
 
+  const preflightRatios = await model.resolveSupportedRatios?.({
+    prompt,
+    width: 1,
+    height: 1,
+    isEditMode,
+    referenceImages: input.referenceImages || [],
+    ...collectModelOptions(
+      model,
+      controls,
+      isEditMode,
+      isEditMode || Boolean(input.referenceImages?.length),
+    ),
+  });
+
   const targetDocumentId = input.targetDocumentId;
   let bounds = await getSelectionBounds(targetDocumentId);
   let isAutoSelectAll = false;
@@ -179,19 +193,21 @@ export async function runGeneration(
 
   let width = Math.round(bounds.width / 8) * 8;
   let height = Math.round(bounds.height / 8) * 8;
+  const resolvedAspectRatio = preflightRatios
+    ? findClosestRatio(width, height, preflightRatios)?.ratioStr
+    : undefined;
 
   if (snapRatio) {
     // Edit gates model-specific ratios behind `useModelRatios`; Generate (text-to-image)
     // always prefers the model's own ratio list when present (matches original generate_tab.js).
-    const useSupportedRatios = isEditMode
-      ? caps.useModelRatios === true
-      : true;
+    const useSupportedRatios = isEditMode ? caps.useModelRatios === true : true;
     const ratioList =
-      useSupportedRatios &&
+      preflightRatios ||
+      (useSupportedRatios &&
       Array.isArray(settings.supportedRatios) &&
       settings.supportedRatios.length > 0
         ? settings.supportedRatios
-        : null;
+        : null);
     const closest = findClosestRatio(width, height, ratioList);
     if (closest) {
       const expanded = expandToRatio(width, height, closest.ratio);
@@ -319,6 +335,7 @@ export async function runGeneration(
       isEditMode,
       Boolean(selectionImage || input.referenceImages?.length),
     ),
+    ...(resolvedAspectRatio ? { resolvedAspectRatio } : {}),
   });
 
   const sdkBridge =

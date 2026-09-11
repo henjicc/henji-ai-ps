@@ -1,4 +1,5 @@
 import type { Model, ModelUiControl } from "../../core/types";
+import { resolveGptImage25Ratios } from "../../infrastructure/ai-sdk/gpt-image-25-ratios";
 import {
   closestRatio,
   collectInputImages,
@@ -118,7 +119,7 @@ export function createGptImage25Model(provider: Provider): Model {
       step: 1,
     });
 
-  return {
+  const model: Model = {
     id: `${provider}-gpt-image-2-5`,
     name: "GPT Image 2.5",
     provider: PROVIDERS[provider],
@@ -133,7 +134,9 @@ export function createGptImage25Model(provider: Provider): Model {
     createPayload(options) {
       return {
         prompt: options.prompt,
-        aspectRatio: closestRatio(options.width, options.height, ratios),
+        aspectRatio:
+          options.resolvedAspectRatio ||
+          closestRatio(options.width, options.height, ratios),
         resolution: options.resolution || "1K",
         variant: options.gptVariant ?? "flare",
         channel: options.gptChannel ?? "ext",
@@ -144,4 +147,7 @@ export function createGptImage25Model(provider: Provider): Model {
       };
     },
   };
+  model.resolveSupportedRatios = (options) =>
+    resolveGptImage25Ratios(provider, model.createPayload(options));
+  return model;
 }

@@ -44,6 +44,59 @@ async function request(
 }
 
 describe("GPT Image 2.5 host integration", () => {
+  it("resolves conditional ratios from the SDK rather than the static picker", async () => {
+    const kie = product("kie");
+    expect(
+      await kie.resolveSupportedRatios!({ ...BASE, resolution: "1K" }),
+    ).toContain("27:16");
+    expect(
+      await kie.resolveSupportedRatios!({ ...BASE, resolution: "4K" }),
+    ).not.toContain("27:16");
+    const apimart = product("apimart");
+    expect(
+      await apimart.resolveSupportedRatios!({ ...BASE, gptChannel: "ext" }),
+    ).not.toContain("9:21");
+    expect(
+      await apimart.resolveSupportedRatios!({
+        ...BASE,
+        gptChannel: "official",
+      }),
+    ).toContain("9:21");
+    expect(
+      await product("grsai").resolveSupportedRatios!({
+        ...BASE,
+        resolution: "2K",
+      }),
+    ).not.toContain("3:1");
+  });
+  it("does not disguise non-ratio validation failures as ratio fallback", async () => {
+    await expect(
+      product("kie").resolveSupportedRatios!({ ...BASE, resolution: "8K" }),
+    ).rejects.toThrow("8K");
+    await expect(
+      product("kie").resolveSupportedRatios!({
+        ...BASE,
+        prompt: "x".repeat(20001),
+      }),
+    ).rejects.toThrow("20000");
+  });
+  it.each(PROVIDERS)(
+    "%s preflight candidates all build with the same configuration",
+    async (provider) => {
+      const model = product(provider);
+      for (const resolution of ["1K", "2K", "4K"]) {
+        const ratios = await model.resolveSupportedRatios!({
+          ...BASE,
+          resolution,
+        });
+        for (const resolvedAspectRatio of ratios) {
+          await expect(
+            request(provider, { resolution, resolvedAspectRatio }),
+          ).resolves.toHaveProperty("body");
+        }
+      }
+    },
+  );
   it("maps the KIE default and Sunburst edit to their exact contracts", async () => {
     expect((await request("kie")).body).toEqual({
       model: "gpt-image-2-5-flare-text-to-image",

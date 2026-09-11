@@ -84,6 +84,77 @@ beforeEach(() => {
 });
 
 describe("runGeneration provider gate", () => {
+  it.each([
+    [false, false],
+    [false, true],
+    [true, false],
+    [true, true],
+  ])(
+    "uses SDK-valid ratios despite stale picker values (edit=%s, snap=%s)",
+    async (isEditMode, snapRatio) => {
+      const registered = MODELS.find(
+        (item) => item.id === "kie-gpt-image-2-5",
+      )!;
+      const model: Model = { ...registered, supportedRatios: ["5:4"] };
+      getSelectionBounds.mockResolvedValue({
+        top: 0,
+        left: 0,
+        right: 1000,
+        bottom: 800,
+        width: 1000,
+        height: 800,
+      });
+      const bodies: Record<string, unknown>[] = [];
+      getSelectionCapture.mockResolvedValue({
+        base64: "https://images.fixture/input.png",
+        registrationReference: null,
+      });
+      const bridge = new SdkGenerationBridge({
+        client: createPhotoshopGenerationClient(
+          createUxpRuntimeContext({
+            fetcher: async (_url, init) => {
+              bodies.push(JSON.parse(String(init?.body)));
+              return new Response(
+                JSON.stringify({
+                  code: 200,
+                  data: {
+                    state: "success",
+                    resultJson: JSON.stringify({
+                      resultUrls: ["https://result.fixture/out.png"],
+                    }),
+                  },
+                }),
+              );
+            },
+            readGenerationCredential: () => "fixture-key",
+            readEncodedMedia: async () => {
+              throw new Error("unexpected media read");
+            },
+          }),
+        ),
+      });
+      try {
+        await runGeneration({
+          model,
+          prompt: "fixture",
+          isEditMode,
+          snapRatio,
+          controls: { resolution: "4K" },
+          sdkGenerationBridge: bridge,
+        });
+        expect(bodies).toHaveLength(1);
+        expect(bodies[0]).toMatchObject({
+          input: { aspect_ratio: "4:3", resolution: "4K" },
+        });
+        if (snapRatio) {
+          const [top, left, bottom, right] = setSelection.mock.calls[0];
+          expect((right - left) / (bottom - top)).toBeCloseTo(4 / 3, 2);
+        } else expect(setSelection).not.toHaveBeenCalled();
+      } finally {
+        bridge.dispose();
+      }
+    },
+  );
   it("collects configured Midjourney UI values for payload creation", () => {
     const model = MODELS.find((item) => item.id === "apimart-midjourney");
     expect(model).toBeDefined();

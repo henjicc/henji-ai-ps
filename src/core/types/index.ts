@@ -38,6 +38,8 @@ export interface GenerateOptions {
   quality?: string;
   googleSearch?: boolean;
   channel?: string;
+  /** Preflight-selected ratio shared by selection fitting and payload creation. */
+  resolvedAspectRatio?: string;
 
   [key: string]: unknown;
 }
@@ -160,4 +162,5 @@ export interface Model {
   maxInputImageDimension?: number;
 
   createPayload: (options: GenerateOptions) => GenPayload;
+  resolveSupportedRatios?: (options: GenerateOptions) => Promise<string[]>;
 }
