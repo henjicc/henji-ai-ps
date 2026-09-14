@@ -1,4 +1,4 @@
-import type { SdkGenerationBinding } from "./shared";
+import type { SdkGenerationBinding, SdkGenerationParams } from "./shared";
 import {
   inputFor,
   promptFor,
@@ -156,8 +156,26 @@ export const KIE_GENERATION_BINDINGS: readonly SdkGenerationBinding[] = [
   {
     legacyModelId: "kie-seedream-5-0-pro",
     sdkModelId: "kie-seedream-5.0-pro",
-    toSdkParams(payload) {
+    toSdkParams(payload): SdkGenerationParams {
       const input = inputFor(payload);
+      if (payload.model === "seedream/5-pro-layer-decomposition") {
+        const images = uploadedFilePaths(payload);
+        if (images.length !== 1)
+          throw new Error(
+            "Layer decomposition requires exactly one document image",
+          );
+        const size = requireString(input.size, "input.size");
+        if (!["auto", "1K", "1.5K", "2K"].includes(size))
+          throw new Error("Invalid layer output size");
+        if (typeof input.prompt !== "string" || input.prompt.length > 5000)
+          throw new Error("Invalid layer decomposition prompt");
+        return {
+          prompt: input.prompt,
+          kieSeedream50ProMode: "layer-decomposition",
+          kieSeedream50ProLayerSize: size,
+          uploadedFilePaths: images,
+        };
+      }
       return {
         prompt: promptFor(input),
         kieSeedream50ProMode: "generate",

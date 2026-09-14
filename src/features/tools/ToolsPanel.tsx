@@ -13,6 +13,7 @@ import type { SaveTarget, ToolParamDef } from "../../core/types/tool";
 import { ImageErasePanel } from "./erase/ImageErasePanel";
 import { RegistrationLabPanel } from "./registration/RegistrationLabPanel";
 import { AutoMaskLabPanel } from "./auto-mask/AutoMaskLabPanel";
+import { LayerDecompositionPanel } from "./layer-decomposition/LayerDecompositionPanel";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -22,6 +23,7 @@ const CUSTOM_TOOL_COMPONENTS: Record<string, React.ComponentType> = {
   "image-erase": ImageErasePanel,
   "registration-lab": RegistrationLabPanel,
   "auto-mask-lab": AutoMaskLabPanel,
+  "layer-decomposition": LayerDecompositionPanel,
 };
 
 const normalizeOptions = (def: ToolParamDef) =>

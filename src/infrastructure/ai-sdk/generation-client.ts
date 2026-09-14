@@ -57,6 +57,10 @@ export class SdkGenerationBridge {
   private readonly cancelCheckIntervalMs: number;
   private readonly onIdle?: () => void;
   private readonly activeRuns = new Map<string, Promise<string[]>>();
+  private readonly detailedRuns = new Map<
+    string,
+    Promise<GenerationClientResult>
+  >();
   private readonly activeTaskIds = new Map<string, string>();
   private disposed = false;
 
@@ -84,13 +88,34 @@ export class SdkGenerationBridge {
     const active = this.activeRuns.get(request.requestId);
     if (active) return active;
 
+    const run = this.generateDetailed(request)
+      .then(resultUrls)
+      .finally(() => {
+        if (this.activeRuns.get(request.requestId) === run) {
+          this.activeRuns.delete(request.requestId);
+        }
+      });
+    this.activeRuns.set(request.requestId, run);
+    return run;
+  }
+
+  generateDetailed(
+    request: SdkGenerationRequest,
+  ): Promise<GenerationClientResult> {
+    if (this.disposed)
+      throw new AiRuntimeError(
+        "client_disposed",
+        "SDK generation bridge has been disposed",
+      );
+    const active = this.detailedRuns.get(request.requestId);
+    if (active) return active;
     const run = this.execute(request).finally(() => {
-      if (this.activeRuns.get(request.requestId) === run) {
-        this.activeRuns.delete(request.requestId);
-        if (this.activeRuns.size === 0) this.onIdle?.();
+      if (this.detailedRuns.get(request.requestId) === run) {
+        this.detailedRuns.delete(request.requestId);
+        if (this.detailedRuns.size === 0) this.onIdle?.();
       }
     });
-    this.activeRuns.set(request.requestId, run);
+    this.detailedRuns.set(request.requestId, run);
     return run;
   }
 
@@ -101,12 +126,15 @@ export class SdkGenerationBridge {
       this.client.cancel({ namespace: "generation", taskId });
     }
     this.activeRuns.clear();
+    this.detailedRuns.clear();
     this.activeTaskIds.clear();
     this.client.dispose();
     this.onIdle?.();
   }
 
-  private async execute(request: SdkGenerationRequest): Promise<string[]> {
+  private async execute(
+    request: SdkGenerationRequest,
+  ): Promise<GenerationClientResult> {
     const binding = getSdkGenerationBinding(request.legacyModelId);
     if (!binding) {
       throw new AiRuntimeError(
@@ -136,13 +164,16 @@ export class SdkGenerationBridge {
       }, this.cancelCheckIntervalMs);
     }
 
-    const operation = async (): Promise<string[]> => {
+    const operation = async (): Promise<GenerationClientResult> => {
       const created = await this.client.generate({
         modelId: binding.sdkModelId,
         params,
         requestId: request.requestId,
       });
-      if (created.status === "completed") return resultUrls(created);
+      if (created.status === "completed" || created.status === "failed") {
+        resultUrls(created);
+        return created;
+      }
       if (!created.taskId?.trim()) {
         throw new AiRuntimeError(
           "provider_task_failed",
@@ -158,7 +189,13 @@ export class SdkGenerationBridge {
         params,
         requestId: request.requestId,
       });
-      return resultUrls(completed);
+      resultUrls(completed);
+      if (completed.status !== "completed")
+        throw new AiRuntimeError(
+          "provider_task_failed",
+          "SDK polling did not complete",
+        );
+      return completed;
     };
 
     const timeout = new Promise<never>((_resolve, reject) => {

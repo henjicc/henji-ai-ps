@@ -4,6 +4,14 @@ export type LangCode = "zh" | "en";
 
 export const translations: Record<LangCode, Record<string, string>> = {
   zh: {
+    tool_layer_decomposition: "图层分离",
+    layer_decomposition_prompt: "分离要求（可选）",
+    layer_decomposition_capture: "正在读取文档…",
+    layer_decomposition_generate: "正在分离图层…",
+    layer_decomposition_import: "正在导入图层…",
+    layer_decomposition_done: "已导入 {count} 个图层",
+    layer_decomposition_cancelled: "已取消",
+    layer_decomposition_retry: "重新导入已有结果",
     label_gpt_variant: "模型版本",
     label_gpt_background: "背景",
     label_gpt_count: "输出数量",
@@ -316,6 +324,14 @@ export const translations: Record<LangCode, Record<string, string>> = {
   },
 
   en: {
+    tool_layer_decomposition: "Layer Decomposition",
+    layer_decomposition_prompt: "Decomposition prompt (optional)",
+    layer_decomposition_capture: "Reading document...",
+    layer_decomposition_generate: "Separating layers...",
+    layer_decomposition_import: "Importing layers...",
+    layer_decomposition_done: "Imported {count} layers",
+    layer_decomposition_cancelled: "Cancelled",
+    layer_decomposition_retry: "Retry importing result",
     label_gpt_variant: "Model variant",
     label_gpt_background: "Background",
     label_gpt_count: "Output count",

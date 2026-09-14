@@ -1,0 +1,109 @@
+import { describe, expect, it, vi } from "vitest";
+import { createPhotoshopGenerationClient } from "./application-profile";
+import { SdkGenerationBridge } from "./generation-client";
+import { createUxpRuntimeContext } from "./runtime";
+import { getSdkGenerationBinding } from "./generation-registry";
+
+const payload = {
+  model: "seedream/5-pro-layer-decomposition",
+  input: { size: "2K", prompt: "" },
+  _imagesToUpload: ["data:image/jpeg;base64,/9j/"],
+};
+const layers = [
+  {
+    z_index: 1,
+    size: "1179x245",
+    output_format: "png",
+    name: "Title",
+    bounding_box: {
+      absolute: [202, 63, 872, 202],
+      normalized: [187, 58, 806, 186],
+    },
+    url: "https://result.test/title.png",
+  },
+  {
+    z_index: 0,
+    size: "1080x1080",
+    output_format: "jpeg",
+    url: "https://result.test/base.jpg",
+  },
+];
+
+describe("Seedream layer decomposition SDK contract", () => {
+  it("uploads exactly one image, polls, and retains ordered layers and coordinates", async () => {
+    vi.useFakeTimers();
+    const calls: { url: string; init?: RequestInit }[] = [];
+    const runtime = createUxpRuntimeContext({
+      fetcher: async (url, init) => {
+        calls.push({ url, init });
+        let body: unknown;
+        if (url.includes("file-stream-upload"))
+          body = { data: { fileUrl: "https://upload.test/composite.jpg" } };
+        else if (url.includes("createTask"))
+          body = { code: 200, data: { taskId: "layer-job" } };
+        else
+          body = {
+            code: 200,
+            data: {
+              state: "success",
+              resultJson: JSON.stringify({
+                resultUrls: layers.map((layer) => layer.url),
+                resultObject: { layers_data: layers },
+              }),
+            },
+          };
+        return new Response(JSON.stringify(body), {
+          headers: { "Content-Type": "application/json" },
+        });
+      },
+      readGenerationCredential: async () => "fixture-key",
+      readEncodedMedia: async () => {
+        throw new Error("SDK must decode data URLs");
+      },
+    });
+    const bridge = new SdkGenerationBridge({
+      client: createPhotoshopGenerationClient(runtime),
+    });
+    try {
+      const pending = bridge.generateDetailed({
+        legacyModelId: "kie-seedream-5-0-pro",
+        requestId: "layers",
+        payload,
+      });
+      await vi.advanceTimersByTimeAsync(6000);
+      const result = await pending;
+      expect(calls).toHaveLength(3);
+      expect(JSON.parse(String(calls[1].init?.body))).toEqual({
+        model: payload.model,
+        input: {
+          prompt: "",
+          image_url: "https://upload.test/composite.jpg",
+          size: "2K",
+        },
+      });
+      expect(
+        result.structuredOutput?.outputs.map((layer) => layer.zIndex),
+      ).toEqual([0, 1]);
+      expect(result.structuredOutput?.outputs[1]).toMatchObject({
+        name: "Title",
+        width: 1179,
+        height: 245,
+        format: "png",
+        sourceOutputIndex: 0,
+        boundingBox: { normalized: [187, 58, 806, 186] },
+      });
+    } finally {
+      bridge.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it("rejects multiple source images before uploading", () => {
+    expect(() =>
+      getSdkGenerationBinding("kie-seedream-5-0-pro")!.toSdkParams({
+        ...payload,
+        _imagesToUpload: ["one", "two"],
+      }),
+    ).toThrow("exactly one");
+  });
+});

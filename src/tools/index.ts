@@ -3,6 +3,7 @@ import { quickSaveTool } from "./quick-save";
 import { imageEraseTool } from "./image-erase";
 import { registrationLabTool } from "./registration-lab";
 import { autoMaskLabTool } from "./auto-mask-lab";
+import { layerDecompositionTool } from "./layer-decomposition";
 
 // Registry of available tools. Order determines dropdown display order.
 const isDevelopmentBuild = ["dev", "build"].includes(
@@ -11,6 +12,7 @@ const isDevelopmentBuild = ["dev", "build"].includes(
 const TOOLS: Tool[] = [
   quickSaveTool,
   imageEraseTool,
+  layerDecompositionTool,
   ...(isDevelopmentBuild ? [registrationLabTool, autoMaskLabTool] : []),
 ];
 
