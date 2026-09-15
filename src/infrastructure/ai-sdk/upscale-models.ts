@@ -1,0 +1,94 @@
+import { pack as seedvr2 } from "@henjicc/ai-sdk/models/fal/seedvr2-image-upscale";
+import { pack as topaz } from "@henjicc/ai-sdk/models/fal/topaz-image-upscale";
+import { pack as transparent } from "@henjicc/ai-sdk/models/fal/topaz-transparent-upscale";
+import { pack as bria } from "@henjicc/ai-sdk/models/fal/bria-creative-upscale";
+import { pack as ideogram } from "@henjicc/ai-sdk/models/fal/ideogram-upscale";
+import type { SdkGenerationParams } from "./generation-bindings/shared";
+
+export const PHOTOSHOP_UPSCALE_PACKS = [
+  seedvr2,
+  topaz,
+  transparent,
+  bria,
+  ideogram,
+];
+const names = [
+  "SeedVR2",
+  "Topaz",
+  "Topaz Transparent",
+  "Bria Creative",
+  "Ideogram",
+];
+
+export const UPSCALE_MODELS = PHOTOSHOP_UPSCALE_PACKS.map((pack, index) => {
+  const model = pack.models[0];
+  return {
+    id: model.meta.id,
+    name: names[index],
+    hintKey: `upscale_hint_${index}`,
+    params: model.params,
+  };
+});
+
+export function getUpscaleModel(id: string) {
+  const model = UPSCALE_MODELS.find((item) => item.id === id);
+  if (!model) throw new Error("Unknown upscale model");
+  return model;
+}
+
+export function upscaleDefaults(id: string): SdkGenerationParams {
+  return Object.fromEntries(
+    getUpscaleModel(id).params.map((p) => [p.id, p.default]),
+  );
+}
+
+export function visibleUpscaleParams(id: string, values: SdkGenerationParams) {
+  return getUpscaleModel(id)
+    .params.filter((param) => {
+      if (!param.visible) return true;
+      // All conditions in the pinned upscale packs are functions. Fail on SDK contract drift.
+      if (typeof param.visible.condition !== "function")
+        throw new Error(
+          `Unsupported upscale visibility condition: ${param.id}`,
+        );
+      return param.visible.condition(values);
+    })
+    .sort((a, b) => a.order - b.order);
+}
+
+export function normalizeUpscaleParams(
+  id: string,
+  input: Record<string, unknown>,
+): SdkGenerationParams {
+  const result: SdkGenerationParams = {};
+  for (const param of getUpscaleModel(id).params) {
+    const value = input[param.id] ?? param.default;
+    if (param.type === "dropdown") {
+      if (
+        !param.options.some(
+          (option) => !option.disabled && option.value === value,
+        )
+      )
+        throw new Error(`Invalid upscale option: ${param.id}`);
+    } else if (param.type === "switch") {
+      if (typeof value !== "boolean")
+        throw new Error(`Invalid upscale switch: ${param.id}`);
+    } else if (param.type === "number") {
+      if (
+        typeof value !== "number" ||
+        !Number.isFinite(value) ||
+        value < (param.min ?? -Infinity) ||
+        value > (param.max ?? Infinity)
+      )
+        throw new Error(`Invalid upscale number: ${param.id}`);
+    } else throw new Error(`Unsupported upscale parameter: ${param.id}`);
+    if (
+      typeof value !== "string" &&
+      typeof value !== "number" &&
+      typeof value !== "boolean"
+    )
+      throw new Error(`Invalid upscale value: ${param.id}`);
+    result[param.id] = value;
+  }
+  return result;
+}

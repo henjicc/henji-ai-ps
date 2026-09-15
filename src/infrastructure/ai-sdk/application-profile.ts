@@ -48,6 +48,7 @@ import { pack as falBriaEraserPack } from "@henjicc/ai-sdk/tool-models/fal/bria-
 import { pack as falFinegrainEraserPack } from "@henjicc/ai-sdk/tool-models/fal/finegrain-eraser";
 import { pack as falFluxProErasePack } from "@henjicc/ai-sdk/tool-models/fal/flux-pro-erase";
 import type { RuntimeContext } from "@henjicc/ai-sdk/runtime";
+import { PHOTOSHOP_UPSCALE_PACKS } from "./upscale-models";
 
 export const PHOTOSHOP_GENERATION_PACKS = [
   grsaiGptImage25Pack,
@@ -101,6 +102,7 @@ export const PHOTOSHOP_ERASE_PACKS = [
 export const PHOTOSHOP_SDK_PACKS = [
   ...PHOTOSHOP_GENERATION_PACKS,
   ...PHOTOSHOP_ERASE_PACKS,
+  ...PHOTOSHOP_UPSCALE_PACKS,
 ] as const satisfies readonly GenerationPack[];
 
 const generationDiscovery = createModelCapabilityDiscovery({

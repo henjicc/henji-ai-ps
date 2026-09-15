@@ -14,6 +14,7 @@ import { ImageErasePanel } from "./erase/ImageErasePanel";
 import { RegistrationLabPanel } from "./registration/RegistrationLabPanel";
 import { AutoMaskLabPanel } from "./auto-mask/AutoMaskLabPanel";
 import { LayerDecompositionPanel } from "./layer-decomposition/LayerDecompositionPanel";
+import { ImageUpscalePanel } from "./upscale/ImageUpscalePanel";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -24,6 +25,7 @@ const CUSTOM_TOOL_COMPONENTS: Record<string, React.ComponentType> = {
   "registration-lab": RegistrationLabPanel,
   "auto-mask-lab": AutoMaskLabPanel,
   "layer-decomposition": LayerDecompositionPanel,
+  "image-upscale": ImageUpscalePanel,
 };
 
 const normalizeOptions = (def: ToolParamDef) =>

@@ -8,6 +8,7 @@ import { MODELSCOPE_GENERATION_BINDINGS } from "./generation-bindings/modelscope
 import { BAILIAN_GENERATION_BINDINGS } from "./generation-bindings/bailian";
 import { VOLCENGINE_GENERATION_BINDINGS } from "./generation-bindings/volcengine";
 import type { SdkGenerationBinding } from "./generation-bindings/shared";
+import { UPSCALE_GENERATION_BINDINGS } from "./generation-bindings/upscale";
 
 export type {
   SdkGenerationBinding,
@@ -25,6 +26,7 @@ const SDK_GENERATION_BINDINGS: readonly SdkGenerationBinding[] = [
   ...BAILIAN_GENERATION_BINDINGS,
   ...VOLCENGINE_GENERATION_BINDINGS,
   ...ERASE_GENERATION_BINDINGS,
+  ...UPSCALE_GENERATION_BINDINGS,
 ];
 
 const bindingByLegacyId = new Map(

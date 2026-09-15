@@ -11,6 +11,7 @@ export async function createImageTempFile(extension: string) {
 
 export async function readImageDataUrl(
   file: Awaited<ReturnType<typeof createImageTempFile>>,
+  mimeType: "image/jpeg" | "image/png" = "image/jpeg",
 ) {
   const raw = await file.read({ format: uxp.storage.formats.binary });
   const buffer =
@@ -23,7 +24,7 @@ export async function readImageDataUrl(
   let binary = "";
   for (let i = 0; i < bytes.length; i += 8192)
     binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
-  return `data:image/jpeg;base64,${btoa(binary)}`;
+  return `data:${mimeType};base64,${btoa(binary)}`;
 }
 
 export async function downloadLayerFile(

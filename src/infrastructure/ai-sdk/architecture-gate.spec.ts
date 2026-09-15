@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 
 import { MODELS } from "../../models";
 import { ERASE_MODELS } from "../../models/erase";
+import { UPSCALE_MODELS } from "./upscale-models";
 import { listSdkGenerationBindings } from "./generation-registry";
 
 const SRC_ROOT = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
@@ -38,7 +39,7 @@ function assertExactCoverage(
 }
 
 describe("SDK-only product architecture gate", () => {
-  it("covers all 40 generation models and all three erase tools exactly once", () => {
+  it("covers all 40 generation models and three erase tools and five upscale models exactly once", () => {
     const bindings = listSdkGenerationBindings();
     const generationIds = MODELS.map((model) => model.id);
     const eraseIds = ERASE_MODELS.map((model) => model.id);
@@ -49,9 +50,17 @@ describe("SDK-only product architecture gate", () => {
       .map((binding) => binding.legacyModelId)
       .filter((id) => eraseIds.includes(id));
 
+    const upscaleIds = UPSCALE_MODELS.map((model) => model.id);
+    expect(upscaleIds).toHaveLength(5);
+    expect(() =>
+      assertExactCoverage(
+        [...generationIds, ...eraseIds, ...upscaleIds],
+        bindings.map((binding) => binding.legacyModelId),
+      ),
+    ).not.toThrow();
     expect(generationIds).toHaveLength(40);
     expect(eraseIds).toHaveLength(3);
-    expect(bindings).toHaveLength(43);
+    expect(bindings).toHaveLength(48);
     expect(() =>
       assertExactCoverage(generationIds, generationBindings),
     ).not.toThrow();

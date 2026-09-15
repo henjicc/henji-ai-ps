@@ -1,0 +1,38 @@
+import { getApiKey } from "../../../../infrastructure/storage";
+import { getDefaultSdkGenerationBridge } from "../../../../infrastructure/ai-sdk/generation-client";
+import {
+  getUpscaleModel,
+  normalizeUpscaleParams,
+} from "../../../../infrastructure/ai-sdk/upscale-models";
+import { captureUpscaleSource } from "../../../../photoshop/queries/upscale-source";
+import { t } from "../../../../i18n";
+import type { UpscaleResult } from "../../../../store/upscale-store";
+export { placeUpscaleResult } from "../../../../photoshop/commands/upscale-result";
+
+export async function runUpscale(options: {
+  modelId: string;
+  params: Record<string, unknown>;
+  isCancelled: () => boolean;
+  onStage: (stage: "capture" | "generate") => void;
+}): Promise<UpscaleResult> {
+  const model = getUpscaleModel(options.modelId);
+  const params = normalizeUpscaleParams(model.id, options.params);
+  if (!(await getApiKey("fal"))) throw new Error(t("upscale_missing_key"));
+  const check = () => {
+    if (options.isCancelled()) throw new Error("Cancelled");
+  };
+  check();
+  options.onStage("capture");
+  const { source, image } = await captureUpscaleSource(options.isCancelled);
+  check();
+  options.onStage("generate");
+  const urls = await getDefaultSdkGenerationBridge().generate({
+    legacyModelId: model.id,
+    requestId: `upscale-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+    payload: { upscaleParams: params, _imagesToUpload: [image] },
+    isCancelled: options.isCancelled,
+  });
+  check();
+  if (!urls[0]) throw new Error(t("upscale_empty_result"));
+  return { url: urls[0], source, name: `${model.name} - ${t("tool_upscale")}` };
+}

@@ -91,7 +91,7 @@ describe("Photoshop SDK application profile", () => {
     }
   });
 
-  it("builds a modular client with only the 43 explicitly imported models", () => {
+  it("builds a modular client with only the 48 explicitly imported models", () => {
     const client = createPhotoshopGenerationClient(
       createUxpRuntimeContext({
         fetcher: async () => {
@@ -104,10 +104,15 @@ describe("Photoshop SDK application profile", () => {
       }),
     );
 
-    expect(PHOTOSHOP_SDK_PACKS).toHaveLength(43);
+    expect(PHOTOSHOP_SDK_PACKS).toHaveLength(48);
     expect(client.catalog.list().map((model) => model.meta.id)).toEqual([
       ...GENERATION_IDS,
       ...ERASE_IDS,
+      "fal-ai-seedvr2-image-upscale",
+      "fal-ai-topaz-image-upscale",
+      "fal-ai-topaz-transparent-upscale",
+      "fal-ai-bria-creative-upscale",
+      "fal-ai-ideogram-upscale",
     ]);
     expect(client.providers.list().sort()).toEqual([
       "apimart",
