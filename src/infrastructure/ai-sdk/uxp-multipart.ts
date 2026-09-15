@@ -6,24 +6,46 @@ const adaptedPrototypes = new WeakSet<object>();
  * standard API, and serialize these forms in our transport before native fetch.
  * SDK 0.4.1 has no injectable FormData factory; this stays inside the plugin JS realm. */
 export function installUxpMultipartCompatibility(): void {
-  const prototype = FormData.prototype;
+  const NativeFormData = FormData;
+  const prototype = NativeFormData.prototype;
   if (adaptedPrototypes.has(prototype)) return;
+  const probe = new NativeFormData();
+  const blob = new Blob([new Uint8Array([0])]);
   try {
-    new FormData().append(
-      "probe",
-      new Blob([new Uint8Array([0])]),
-      "probe.bin",
-    );
+    probe.append("probe", blob, "probe.bin");
     return;
   } catch (error) {
-    if (
-      !(error instanceof Error) ||
-      !/file.*type|blob|support/i.test(error.message)
-    )
-      throw error;
+    const message = error instanceof Error ? error.message : String(error);
+    if (!/file.*type|blob|support/i.test(message)) throw error;
   }
-  const append = prototype.append;
-  prototype.append = function (
+  const originalAppend = prototype.append;
+  // Native host methods may be own properties, shadowing any prototype patch.
+  if (Object.prototype.hasOwnProperty.call(probe, "append")) {
+    globalThis.FormData = class extends NativeFormData {
+      constructor(...args: ConstructorParameters<typeof FormData>) {
+        super(...args);
+        this.append = compatibleAppend(this.append);
+      }
+    };
+  } else {
+    prototype.append = compatibleAppend(originalAppend);
+  }
+  try {
+    const adapted = new FormData();
+    adapted.append("probe", blob, "probe.bin");
+    if (!pendingForms.get(adapted)?.some((part) => part.value === blob))
+      throw new Error("UXP multipart compatibility did not intercept the file");
+    adaptedPrototypes.add(FormData.prototype);
+  } catch (error) {
+    globalThis.FormData = NativeFormData;
+    prototype.append = originalAppend;
+    throw error;
+  }
+}
+
+function compatibleAppend(append: FormData["append"]): FormData["append"] {
+  return function (
+    this: FormData,
     name: string,
     value: string | Blob,
     filename?: string,
@@ -40,7 +62,6 @@ export function installUxpMultipartCompatibility(): void {
     if (typeof value === "string") Reflect.apply(append, this, [name, value]);
     parts.push({ name, value, filename });
   };
-  adaptedPrototypes.add(prototype);
 }
 
 function utf8(value: string): Uint8Array {

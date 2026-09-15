@@ -9,10 +9,16 @@ import { SdkGenerationBridge } from "./generation-client";
 
 vi.mock("../../globals", () => ({ uxp: { host: { name: "Photoshop" } } }));
 
-function useRestrictedFormData() {
+function useRestrictedFormData(ownAppend = false) {
+  const nativeAppend = (_name: string, value: unknown) => {
+    if (value instanceof Blob) throw new Error("File type not supported");
+  };
   class RestrictedFormData {
+    constructor() {
+      if (ownAppend) this.append = nativeAppend;
+    }
     append(_name: string, value: unknown) {
-      if (value instanceof Blob) throw new Error("File type not supported");
+      nativeAppend(_name, value);
     }
   }
   vi.stubGlobal("FormData", RestrictedFormData);
@@ -71,10 +77,42 @@ describe("UXP multipart compatibility", () => {
     ).rejects.toThrow("cancelled");
   });
 
-  it.each(["kie", "apimart"])(
-    "executes the actual %s SDK uploader on the restricted host without changing provider logic",
-    async (provider) => {
-      useRestrictedFormData();
+  it("adapts native methods bound directly to each FormData instance", async () => {
+    useRestrictedFormData(true);
+    installUxpMultipartCompatibility();
+    const constructor = FormData;
+    installUxpMultipartCompatibility();
+    expect(FormData).toBe(constructor);
+    const form = new FormData();
+    form.append("uploadPath", "henji-uploads");
+    form.append(
+      "file",
+      new Blob([new Uint8Array([255, 216, 255])], { type: "image/jpeg" }),
+      "image.jpg",
+    );
+    const prepared = await prepareUxpMultipart({ body: form });
+    expect(prepared?.body).toBeInstanceOf(ArrayBuffer);
+    const decoded = await new Response(prepared?.body, {
+      headers: prepared?.headers,
+    }).formData();
+    expect(decoded.get("uploadPath")).toBe("henji-uploads");
+    const file = decoded.get("file") as File;
+    expect(file.name).toBe("image.jpg");
+    expect(file.type).toBe("image/jpeg");
+    expect(new Uint8Array(await file.arrayBuffer())).toEqual(
+      new Uint8Array([255, 216, 255]),
+    );
+  });
+
+  it.each([
+    { provider: "kie", ownAppend: false },
+    { provider: "apimart", ownAppend: false },
+    { provider: "kie", ownAppend: true },
+    { provider: "apimart", ownAppend: true },
+  ])(
+    "executes the actual $provider SDK uploader (ownAppend=$ownAppend)",
+    async ({ provider, ownAppend }) => {
+      useRestrictedFormData(ownAppend);
       const uploads: RequestInit[] = [];
       const runtime = createUxpRuntimeContext({
         fetcher: async (url, init) => {

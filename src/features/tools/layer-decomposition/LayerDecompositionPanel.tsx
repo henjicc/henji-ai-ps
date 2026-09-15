@@ -5,6 +5,7 @@ import { SpPicker } from "../../../shared/components/SpPicker";
 import { SpTextfield } from "../../../shared/components/SpTextfield";
 import { UXPIcon } from "../../../shared/components/UXPIcon";
 import { LAYER_DECOMPOSITION_MODELS } from "./models";
+import { sanitizeLogValue } from "../../../infrastructure/ai-sdk/logger";
 import {
   runLayerDecomposition,
   placeDecompositionResult,
@@ -63,6 +64,17 @@ export function LayerDecompositionPanel() {
         }),
       );
     } catch (error) {
+      if (!cancelled.current) {
+        console.error(
+          "[LayerDecomposition]",
+          sanitizeLogValue({
+            modelId,
+            stage: activeStage,
+            error,
+            stack: error instanceof Error ? error.stack : undefined,
+          }),
+        );
+      }
       setMessage(
         cancelled.current
           ? t("layer_decomposition_cancelled")
