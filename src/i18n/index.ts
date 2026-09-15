@@ -4,6 +4,12 @@ export type LangCode = "zh" | "en";
 
 export const translations: Record<LangCode, Record<string, string>> = {
   zh: {
+    task_import_layers: "导入整组图层",
+    task_interrupted_query:
+      "上次运行已中断，可继续查询已有任务，不会重新生成。",
+    task_interrupted_unknown:
+      "上次运行已中断，远端状态未知。请先到供应商平台核对，避免重复生成。",
+    task_resume_query: "继续查询结果",
     task_bind_current: "关联到当前文档",
     history_issue_save: "历史记录尚未保存成功。请保留面板，稍后重试。",
     history_issue_restore: "历史记录暂时无法读取，原缓存已保留。请重试恢复。",
@@ -387,6 +393,12 @@ export const translations: Record<LangCode, Record<string, string>> = {
   },
 
   en: {
+    task_import_layers: "Import layer group",
+    task_interrupted_query:
+      "The previous session ended. Resume querying the existing task without submitting again.",
+    task_interrupted_unknown:
+      "The previous session ended before a task ID was saved. Check the provider before generating again.",
+    task_resume_query: "Resume result query",
     task_bind_current: "Associate with current document",
     history_issue_save:
       "History could not be saved. Keep the panel open and retry.",

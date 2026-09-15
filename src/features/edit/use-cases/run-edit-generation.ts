@@ -3,6 +3,7 @@ import {
   runGeneration,
   type GenControls,
   type GenerationResult,
+  type RunGenerationInput,
 } from "../../../core/use-cases/run-generation";
 import type { CancelCheck, Model } from "../../../core/types";
 import type { RegistrationQuality } from "../../../core/registration";
@@ -11,6 +12,8 @@ import type { RegistrationQuality } from "../../../core/registration";
 export type EditControls = GenControls;
 
 export interface EditGenerationInput {
+  onPrepared?: RunGenerationInput["onPrepared"];
+  onPending?: RunGenerationInput["onPending"];
   model: Model;
   prompt: string;
   referenceImages?: string[];

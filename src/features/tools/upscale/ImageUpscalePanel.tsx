@@ -1,4 +1,8 @@
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
+import {
+  runToolTask,
+  markToolResultPlaced,
+} from "../../task-center/run-tool-task";
 import { t } from "../../../i18n";
 import {
   UPSCALE_MODELS,
@@ -28,12 +32,6 @@ export function ImageUpscalePanel() {
   const running = useRef(false);
   const cancelled = useRef(false);
   const model = UPSCALE_MODELS.find((item) => item.id === modelId)!;
-  useEffect(
-    () => () => {
-      cancelled.current = true;
-    },
-    [],
-  );
 
   const patch = (id: string, value: string | number | boolean) => {
     if (!running.current) setParams((current) => ({ ...current, [id]: value }));
@@ -53,11 +51,36 @@ export function ImageUpscalePanel() {
       const output =
         reuse && result
           ? result
-          : await runUpscale({
+          : await runToolTask({
+              kind: "upscale",
               modelId,
-              params,
+              prompt: model.name,
               isCancelled: () => cancelled.current,
-              onStage: changeStage,
+              generate: (context) =>
+                runUpscale({
+                  modelId,
+                  params,
+                  requestId: context.requestId,
+                  isCancelled: context.isCancelled,
+                  onPending: context.onPending,
+                  onStage: changeStage,
+                  onCaptured: (source) =>
+                    context.onCaptured({
+                      kind: "upscale",
+                      source,
+                      destination,
+                      name: model.name,
+                    }),
+                }),
+              result: (output) => ({
+                urls: [output.url],
+                metadata: {
+                  kind: "upscale",
+                  source: output.source,
+                  name: output.name,
+                  destination,
+                },
+              }),
             });
       setResult(output);
       changeStage("import");
@@ -68,6 +91,7 @@ export function ImageUpscalePanel() {
         output.name,
         () => cancelled.current,
       );
+      markToolResultPlaced(output.taskId);
       setMessage(
         t(
           destination === "new-document"

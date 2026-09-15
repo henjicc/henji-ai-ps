@@ -2,12 +2,15 @@ import {
   runGeneration,
   type GenControls,
   type GenerationResult,
+  type RunGenerationInput,
 } from "../../../core/use-cases/run-generation";
 import type { CancelCheck, Model } from "../../../core/types";
 
 export type GenerateControls = GenControls;
 
 export interface GenerateGenerationInput {
+  onPrepared?: RunGenerationInput["onPrepared"];
+  onPending?: RunGenerationInput["onPending"];
   model: Model;
   prompt: string;
   referenceImages?: string[];
@@ -34,6 +37,8 @@ export async function runGenerateGeneration(
     isCancelled: input.isCancelled,
     requestId: input.requestId,
     targetDocumentId: input.targetDocumentId,
+    onPrepared: input.onPrepared,
+    onPending: input.onPending,
     isEditMode: false,
     snapRatio: input.followSelection,
   });

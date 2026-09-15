@@ -7,9 +7,13 @@ import {
 import { captureUpscaleSource } from "../../../../photoshop/queries/upscale-source";
 import { t } from "../../../../i18n";
 import type { UpscaleResult } from "../../../../store/upscale-store";
+import type { GenerationCheckpoint } from "../../../../core/types/generation-checkpoint";
 export { placeUpscaleResult } from "../../../../photoshop/commands/upscale-result";
 
 export async function runUpscale(options: {
+  requestId?: string;
+  onPending?: (checkpoint: GenerationCheckpoint) => Promise<void>;
+  onCaptured?: (source: UpscaleResult["source"]) => void;
   modelId: string;
   params: Record<string, unknown>;
   isCancelled: () => boolean;
@@ -24,11 +28,15 @@ export async function runUpscale(options: {
   check();
   options.onStage("capture");
   const { source, image } = await captureUpscaleSource(options.isCancelled);
+  options.onCaptured?.(source);
   check();
   options.onStage("generate");
   const urls = await getDefaultSdkGenerationBridge().generate({
     legacyModelId: model.id,
-    requestId: `upscale-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+    requestId:
+      options.requestId ??
+      `upscale-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+    onPending: options.onPending,
     payload: { upscaleParams: params, _imagesToUpload: [image] },
     isCancelled: options.isCancelled,
   });

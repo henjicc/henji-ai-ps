@@ -1,4 +1,5 @@
 import type { CancelCheck, GenerateOptions, Model } from "../types";
+import type { GenerationCheckpoint } from "../types/generation-checkpoint";
 import {
   getSelectionBounds,
   getSelectionCapture,
@@ -54,6 +55,11 @@ export interface GenControls {
 }
 
 export interface RunGenerationInput {
+  onPrepared?: (
+    bounds: SelectionBounds,
+    reference: RegistrationFrame | null,
+  ) => void;
+  onPending?: (checkpoint: GenerationCheckpoint) => Promise<void>;
   model: Model;
   prompt: string;
   referenceImages?: string[];
@@ -346,12 +352,14 @@ export async function runGeneration(
       `Registered Photoshop model has no SDK binding: ${model.id}`,
     );
   }
+  input.onPrepared?.(bounds, registrationReference);
   const resultUrls = await sdkBridge.generate({
     legacyModelId: model.id,
     payload,
     requestId:
       input.requestId?.trim() || `${model.id}-${Date.now().toString(36)}`,
     isCancelled,
+    onPending: input.onPending,
   });
   if (!resultUrls || resultUrls.length === 0) {
     throw new Error(t("error_no_images"));

@@ -2,6 +2,7 @@ import { create } from "zustand";
 import type { UpscaleSource } from "../photoshop/queries/upscale-source";
 
 export interface UpscaleResult {
+  taskId?: string;
   url: string;
   source: UpscaleSource;
   name: string;

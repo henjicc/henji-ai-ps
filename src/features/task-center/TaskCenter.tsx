@@ -17,6 +17,8 @@ import {
 } from "../../store/task-store";
 import { placeResultForTask } from "./place-result";
 import { HistoryStatus } from "./HistoryStatus";
+import { resumeGenerationTask } from "./generation-lifecycle";
+import { placeToolTaskResult } from "./place-tool-result";
 
 type TaskFilter = "all" | "current";
 
@@ -145,6 +147,20 @@ function TaskRow({ task }: { task: Task }) {
       {task.status === TASK_STATUS_FAILED && task.errorMessage && (
         <div className="task-error">{task.errorMessage}</div>
       )}
+      {task.interrupted && (
+        <p>
+          {t(
+            task.checkpoint
+              ? "task_interrupted_query"
+              : "task_interrupted_unknown",
+          )}
+        </p>
+      )}
+      {task.checkpoint && task.status !== TASK_STATUS_RUNNING && (
+        <sp-button onClick={() => void resumeGenerationTask(task.taskId)}>
+          {t("task_resume_query")}
+        </sp-button>
+      )}
       {!task.isOpen && task.status !== TASK_STATUS_RUNNING && (
         <sp-button
           disabled={activeDocumentId == null}
@@ -167,6 +183,38 @@ function TaskRow({ task }: { task: Task }) {
 
       {task.status === TASK_STATUS_COMPLETED && task.resultUrls.length > 0 && (
         <div className="task-results">
+          {task.toolResult && (
+            <div>
+              <sp-button
+                onClick={() =>
+                  void placeToolTaskResult(
+                    task.taskId,
+                    task.toolResult?.kind === "upscale"
+                      ? "new-document"
+                      : undefined,
+                  ).catch((error) => app.showAlert(String(error)))
+                }
+              >
+                {t(
+                  task.toolResult.kind === "upscale"
+                    ? "upscale_new_document"
+                    : "task_import_layers",
+                )}
+              </sp-button>
+              {task.toolResult.kind === "upscale" && (
+                <sp-button
+                  disabled={!task.isOpen}
+                  onClick={() =>
+                    void placeToolTaskResult(task.taskId, "fit-original").catch(
+                      (error) => app.showAlert(String(error)),
+                    )
+                  }
+                >
+                  {t("upscale_fit_original")}
+                </sp-button>
+              )}
+            </div>
+          )}
           {task.resultUrls.map((url, index) => (
             <img
               key={url + index}
@@ -177,7 +225,10 @@ function TaskRow({ task }: { task: Task }) {
                 (url === task.currentSelectedUrl ? " selected" : "")
               }
               onClick={() =>
-                placeResultForTask(task, url, updatePlacement).catch((error) =>
+                (task.toolResult
+                  ? placeToolTaskResult(task.taskId)
+                  : placeResultForTask(task, url, updatePlacement)
+                ).catch((error) =>
                   app.showAlert(
                     `${t("error_place_failed")}: ${error instanceof Error ? error.message : String(error)}`,
                   ),

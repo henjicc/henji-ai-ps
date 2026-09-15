@@ -38,7 +38,8 @@ export async function downloadLayerFile(
   if (url.startsWith("data:image/")) {
     buffer = base64ToArrayBuffer(url.slice(url.indexOf(",") + 1));
   } else {
-    if (!/^https:\/\//i.test(url)) throw new Error("Invalid layer image URL");
+    if (!/^https:\/\//i.test(url) && !url.startsWith("blob:"))
+      throw new Error("Invalid layer image URL");
     buffer = (await readImageBytes(url, { isCancelled })).data;
   }
   if (isCancelled()) throw new Error("Cancelled");

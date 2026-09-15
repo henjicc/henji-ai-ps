@@ -5,6 +5,7 @@ import type {
 import { AiRuntimeError, cancelledError } from "@henjicc/ai-sdk/runtime";
 
 import type { CancelCheck, GenPayload } from "../../core/types";
+import type { GenerationCheckpoint } from "../../core/types/generation-checkpoint";
 import { getApiKey } from "../storage";
 import { createPhotoshopGenerationClient } from "./application-profile";
 import {
@@ -22,6 +23,8 @@ export interface SdkGenerationRequest {
   payload: GenPayload;
   requestId: string;
   isCancelled?: CancelCheck;
+  onPending?: (checkpoint: GenerationCheckpoint) => Promise<void>;
+  resume?: GenerationCheckpoint;
 }
 
 export interface SdkGenerationBridgeOptions {
@@ -143,8 +146,12 @@ export class SdkGenerationBridge {
       );
     }
 
-    const params = await binding.toSdkParams(request.payload);
-    let activeSdkTaskId = request.requestId;
+    if (request.resume && request.resume.sdkModelId !== binding.sdkModelId) {
+      throw new Error("Saved task model no longer matches the SDK binding");
+    }
+    const params =
+      request.resume?.params ?? (await binding.toSdkParams(request.payload));
+    let activeSdkTaskId = request.resume?.taskId ?? request.requestId;
     let cancelTimer: ReturnType<typeof setInterval> | undefined;
     let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -165,11 +172,18 @@ export class SdkGenerationBridge {
     }
 
     const operation = async (): Promise<GenerationClientResult> => {
-      const created = await this.client.generate({
-        modelId: binding.sdkModelId,
-        params,
-        requestId: request.requestId,
-      });
+      const created: GenerationClientResult = request.resume
+        ? {
+            status: "pending",
+            url: "",
+            taskId: request.resume.taskId,
+            metadata: null,
+          }
+        : await this.client.generate({
+            modelId: binding.sdkModelId,
+            params,
+            requestId: request.requestId,
+          });
       if (created.status === "completed" || created.status === "failed") {
         resultUrls(created);
         return created;
@@ -183,6 +197,12 @@ export class SdkGenerationBridge {
 
       activeSdkTaskId = created.taskId;
       this.activeTaskIds.set(request.requestId, activeSdkTaskId);
+      await request.onPending?.({
+        sdkModelId: binding.sdkModelId,
+        taskId: created.taskId,
+        params,
+      });
+      if (request.isCancelled?.()) throw cancelledError(request.requestId);
       const completed = await this.client.continuePolling({
         modelId: binding.sdkModelId,
         taskId: created.taskId,

@@ -1,4 +1,8 @@
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
+import {
+  runToolTask,
+  markToolResultPlaced,
+} from "../../task-center/run-tool-task";
 import { Layers } from "lucide-react";
 import { t } from "../../../i18n";
 import { SpPicker } from "../../../shared/components/SpPicker";
@@ -21,15 +25,11 @@ export function LayerDecompositionPanel() {
   const [prompt, setPrompt] = useState("");
   const [stage, setStage] = useState("");
   const [message, setMessage] = useState("");
-  const [result, setResult] = useState<DecompositionResult | null>(null);
+  const [result, setResult] = useState<
+    (DecompositionResult & { taskId: string }) | null
+  >(null);
   const cancelled = useRef(false);
   const running = useRef(false);
-  useEffect(
-    () => () => {
-      cancelled.current = true;
-    },
-    [],
-  );
 
   const run = async (retry = false) => {
     if (running.current) return;
@@ -47,16 +47,32 @@ export function LayerDecompositionPanel() {
       const output =
         retry && result
           ? result
-          : await runLayerDecomposition({
+          : await runToolTask({
+              kind: "layer-decomposition",
               modelId,
-              size,
-              prompt,
+              prompt: prompt || t("tool_layer_decomposition"),
               isCancelled: () => cancelled.current,
-              onStage: changeStage,
+              generate: (context) =>
+                runLayerDecomposition({
+                  modelId,
+                  size,
+                  prompt,
+                  requestId: context.requestId,
+                  isCancelled: context.isCancelled,
+                  onPending: context.onPending,
+                  onStage: changeStage,
+                  onCaptured: (source) =>
+                    context.onCaptured({ kind: "layer-decomposition", source }),
+                }),
+              result: (output) => ({
+                urls: output.stack.outputs.map((layer) => layer.url),
+                metadata: { kind: "layer-decomposition", ...output },
+              }),
             });
       setResult(output);
       changeStage("import");
       await placeDecompositionResult(output, () => cancelled.current);
+      markToolResultPlaced(output.taskId);
       setResult(null);
       setMessage(
         t("layer_decomposition_done", {

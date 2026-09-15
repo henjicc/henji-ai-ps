@@ -62,10 +62,11 @@ interface PersistedFrame {
 
 type PersistedTaskData = Omit<
   Task,
-  "resultUrls" | "currentSelectedUrl" | "registrationReference"
+  "resultUrls" | "currentSelectedUrl" | "registrationReference" | "checkpoint"
 >;
 
 interface PersistedTask {
+  checkpointFileName?: string;
   task: PersistedTaskData;
   results: PersistedResult[];
   selectedResultIndex: number;
@@ -95,7 +96,7 @@ export function selectPersistableTaskHistory(
   const cutoff = now - retentionHours * 60 * 60 * 1000;
   return Object.fromEntries(
     Object.entries(tasks).filter(
-      ([, task]) => task.status !== "running" && taskTimestamp(task) >= cutoff,
+      ([, task]) => task.status === "running" || taskTimestamp(task) >= cutoff,
     ),
   );
 }
@@ -316,9 +317,24 @@ async function persistNow(tasks: Record<string, Task>): Promise<void> {
       resultUrls: _results,
       currentSelectedUrl: _selected,
       registrationReference: _reference,
+      checkpoint: _checkpoint,
       ...taskData
     } = task;
+    let checkpointFileName: string | undefined;
+    if (task.checkpoint) {
+      checkpointFileName = `${safeAssetPrefix(task.taskId)}_checkpoint.json`;
+      if (!existingNames.has(checkpointFileName)) {
+        const checkpointFile = await folder.createFile(checkpointFileName, {
+          overwrite: true,
+        });
+        await checkpointFile.write(JSON.stringify(task.checkpoint), {
+          format: storageFormats().utf8,
+        });
+      }
+      keepNames.add(checkpointFileName);
+    }
     persistedTasks.push({
+      checkpointFileName,
       task: taskData,
       results,
       selectedResultIndex,
@@ -345,6 +361,7 @@ async function persistNow(tasks: Record<string, Task>): Promise<void> {
     });
   }
   for (const entry of backup?.tasks ?? []) {
+    if (entry.checkpointFileName) keepNames.add(entry.checkpointFileName);
     for (const result of entry.results ?? []) {
       if (result.fileName) keepNames.add(result.fileName);
     }
@@ -496,10 +513,30 @@ export async function loadPersistedTaskHistory(): Promise<
       for (const persisted of history.tasks) {
         if (
           !persisted?.task?.taskId ||
-          persisted.task.status === "running" ||
           (persisted.task.completedAt ?? persisted.task.createdAt) < cutoff
         ) {
           continue;
+        }
+        let checkpoint: Task["checkpoint"];
+        if (persisted.checkpointFileName) {
+          try {
+            const file = await getFile(folder, persisted.checkpointFileName);
+            const raw = await file?.read({ format: storageFormats().utf8 });
+            const value = typeof raw === "string" ? JSON.parse(raw) : null;
+            if (
+              !value ||
+              typeof value.sdkModelId !== "string" ||
+              typeof value.taskId !== "string" ||
+              !value.params ||
+              typeof value.params !== "object" ||
+              Array.isArray(value.params)
+            )
+              throw new Error("Invalid task checkpoint");
+            checkpoint = value;
+          } catch (error) {
+            partial = true;
+            console.warn("[TaskHistory] checkpoint restore failed", error);
+          }
         }
         if (!Array.isArray(persisted.results)) {
           partial = true;
@@ -527,6 +564,15 @@ export async function loadPersistedTaskHistory(): Promise<
           : null;
         restored[persisted.task.taskId] = {
           ...persisted.task,
+          checkpoint,
+          ...(persisted.task.status === "running"
+            ? {
+                status: "failed" as const,
+                interrupted: true,
+                progress: 0,
+                completedAt: Date.now(),
+              }
+            : {}),
           resultUrls,
           currentSelectedUrl:
             resultUrls[persisted.selectedResultIndex] ?? resultUrls[0] ?? null,

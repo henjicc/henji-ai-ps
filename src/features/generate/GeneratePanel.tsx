@@ -92,8 +92,9 @@ export const GeneratePanel = () => {
       ? caps.ref_images_generate
       : caps.ref_images
     : false;
-  const genRefMax =
-    (caps?.maxRefImagesGenerate || caps?.maxRefImages || 8) as number;
+  const genRefMax = (caps?.maxRefImagesGenerate ||
+    caps?.maxRefImages ||
+    8) as number;
 
   const handleGenerate = async () => {
     if (!model) return;
@@ -124,6 +125,7 @@ export const GeneratePanel = () => {
         referenceImages: genRefEnabled ? refImages : [],
         controls,
         requestId: created.taskId,
+        ...taskGenerationCallbacks(created.taskId),
         targetDocumentId: ctx.documentId,
         followSelection: ratioMode === FOLLOW_SELECTION,
         isCancelled: () => isTaskCancellationRequested(created.taskId),
@@ -249,3 +251,4 @@ export const GeneratePanel = () => {
     </main>
   );
 };
+import { taskGenerationCallbacks } from "../task-center/generation-lifecycle";

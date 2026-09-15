@@ -7,6 +7,7 @@ import type {
   LayerStack,
 } from "../../../../core/types/layer-stack";
 import { LAYER_DECOMPOSITION_MODELS } from "../models";
+import type { GenerationCheckpoint } from "../../../../core/types/generation-checkpoint";
 
 export interface DecompositionResult {
   stack: LayerStack;
@@ -14,6 +15,9 @@ export interface DecompositionResult {
 }
 
 export async function runLayerDecomposition(options: {
+  requestId?: string;
+  onPending?: (checkpoint: GenerationCheckpoint) => Promise<void>;
+  onCaptured?: (source: DecompositionResult["source"]) => void;
   modelId: string;
   size: string;
   prompt: string;
@@ -34,11 +38,21 @@ export async function runLayerDecomposition(options: {
   check();
   options.onStage("capture");
   const snapshot = await captureDocumentComposite();
+  options.onCaptured?.({
+    documentId: snapshot.documentId,
+    width: snapshot.width,
+    height: snapshot.height,
+    inputWidth: snapshot.inputWidth,
+    inputHeight: snapshot.inputHeight,
+  });
   check();
   options.onStage("generate");
   const result = await getDefaultSdkGenerationBridge().generateDetailed({
     legacyModelId: model.id,
-    requestId: `layer-decomposition-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+    requestId:
+      options.requestId ??
+      `layer-decomposition-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+    onPending: options.onPending,
     payload: {
       _layerDecomposition: true,
       size: options.size,

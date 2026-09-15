@@ -1,4 +1,6 @@
 import { create } from "zustand";
+import type { GenerationCheckpoint } from "../core/types/generation-checkpoint";
+import type { ToolTaskResult } from "../core/types/tool-task-result";
 import { app, core } from "../photoshop/host";
 import {
   readDocumentIdentity,
@@ -34,7 +36,12 @@ export {
 export const TAB_EDIT = "edit";
 export const TAB_GENERATE = "generate";
 export const TAB_ERASE = "erase";
-export type TabType = "edit" | "generate" | "erase";
+export type TabType =
+  | "edit"
+  | "generate"
+  | "erase"
+  | "upscale"
+  | "layer-decomposition";
 
 export const TASK_STATUS_RUNNING = "running";
 export const TASK_STATUS_COMPLETED = "completed";
@@ -49,6 +56,9 @@ export type RegistrationPlacementStatus =
   | "error";
 
 export interface Task extends DocumentIdentity {
+  toolResult?: ToolTaskResult;
+  checkpoint?: GenerationCheckpoint;
+  interrupted?: boolean;
   taskId: string;
   documentId: number;
   documentName: string;
@@ -105,6 +115,14 @@ interface CreateTaskInput {
 }
 
 interface TaskStoreState {
+  setToolResult: (taskId: string, result: ToolTaskResult) => void;
+  prepareTask: (
+    taskId: string,
+    bounds: SelectionBounds | null,
+    reference: RegistrationFrame | null,
+  ) => void;
+  checkpointTask: (taskId: string, checkpoint: GenerationCheckpoint) => void;
+  resumeTask: (taskId: string) => void;
   tasks: Record<string, Task>;
   sessions: Record<number, Session>;
   activeDocumentId: number | null;
@@ -307,6 +325,51 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
   sessions: {},
   activeDocumentId: null,
 
+  setToolResult: (taskId, toolResult) => {
+    const task = get().tasks[taskId];
+    if (!task) return;
+    set({ tasks: { ...get().tasks, [taskId]: { ...task, toolResult } } });
+    scheduleTaskHistoryMaintenance(get().tasks);
+  },
+
+  prepareTask: (taskId, bounds, reference) => {
+    const task = get().tasks[taskId];
+    if (!task || task.status !== TASK_STATUS_RUNNING) return;
+    set({
+      tasks: {
+        ...get().tasks,
+        [taskId]: {
+          ...task,
+          selectionBounds: bounds,
+          registrationReference: reference,
+        },
+      },
+    });
+  },
+  checkpointTask: (taskId, checkpoint) => {
+    const task = get().tasks[taskId];
+    if (!task) return;
+    set({ tasks: { ...get().tasks, [taskId]: { ...task, checkpoint } } });
+    scheduleTaskHistoryMaintenance(get().tasks);
+  },
+  resumeTask: (taskId) => {
+    const task = get().tasks[taskId];
+    if (!task?.checkpoint || task.status === TASK_STATUS_RUNNING) return;
+    cancelledTaskIds.delete(taskId);
+    const tasks: Record<string, Task> = {
+      ...get().tasks,
+      [taskId]: {
+        ...task,
+        status: TASK_STATUS_RUNNING,
+        interrupted: false,
+        errorMessage: "",
+        completedAt: null,
+      },
+    };
+    set({ tasks, sessions: buildSessions(tasks, get().sessions) });
+    scheduleTaskHistoryMaintenance(tasks);
+  },
+
   refreshActiveDocument: () => {
     set({ activeDocumentId: app.activeDocument?.id ?? null });
   },
@@ -404,6 +467,8 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
     const updated: Task = {
       ...task,
       status: TASK_STATUS_COMPLETED,
+      checkpoint: undefined,
+      interrupted: false,
       progress: 100,
       completedAt: Date.now(),
       resultUrls: [...resultUrls],

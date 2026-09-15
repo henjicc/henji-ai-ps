@@ -111,6 +111,63 @@ describe("SDK generation registry", () => {
 });
 
 describe("KIE Z-Image SDK generation bridge", () => {
+  it("resumes an existing task with a fresh client without submitting or uploading", async () => {
+    const fixture = createFixture([
+      () =>
+        jsonResponse({
+          code: 200,
+          data: {
+            state: "success",
+            resultJson: JSON.stringify({
+              resultUrls: ["https://result.example/recovered.png"],
+            }),
+          },
+        }),
+    ]);
+    const urls = await fixture.bridge.generate({
+      ...request(),
+      payload: {},
+      resume: {
+        sdkModelId: "kie-z-image",
+        taskId: "remote-saved-task",
+        params: { prompt: "fixture prompt" },
+      },
+    });
+    expect(urls).toEqual(["https://result.example/recovered.png"]);
+    expect(fixture.transport.calls).toHaveLength(1);
+    expect(fixture.transport.calls[0].init?.method ?? "GET").toBe("GET");
+    expect(fixture.transport.calls[0].url).toContain("remote-saved-task");
+    fixture.bridge.dispose();
+  });
+
+  it("waits for the accepted task checkpoint before polling", async () => {
+    let saved = false;
+    const fixture = createFixture([
+      () => jsonResponse({ code: 200, data: { taskId: "remote-task" } }),
+      () => {
+        expect(saved).toBe(true);
+        return jsonResponse({
+          code: 200,
+          data: {
+            state: "success",
+            resultJson: JSON.stringify({
+              resultUrls: ["https://result.example/image.png"],
+            }),
+          },
+        });
+      },
+    ]);
+    const onPending = vi.fn(async (checkpoint) => {
+      expect(checkpoint.taskId).toBe("remote-task");
+      expect(checkpoint.sdkModelId).toBe("kie-z-image");
+      expect(checkpoint.params.prompt).toBe("fixture prompt");
+      saved = true;
+    });
+    await fixture.bridge.generate({ ...request(), onPending });
+    expect(onPending).toHaveBeenCalledOnce();
+    fixture.bridge.dispose();
+  });
+
   it("deduplicates a request and completes create -> waiting -> success", async () => {
     vi.useFakeTimers();
     const globalFetch = vi

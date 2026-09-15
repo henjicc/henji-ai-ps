@@ -115,6 +115,7 @@ export const EditPanel = () => {
           referenceImages: effectiveCaps?.ref_images ? refImages : [],
           controls,
           requestId: created.taskId,
+          ...taskGenerationCallbacks(created.taskId),
           targetDocumentId: ctx.documentId,
           registrationQuality,
           isCancelled: () => isTaskCancellationRequested(created.taskId),
@@ -243,3 +244,4 @@ export const EditPanel = () => {
     </main>
   );
 };
+import { taskGenerationCallbacks } from "../task-center/generation-lifecycle";

@@ -161,7 +161,7 @@ describe("task history persistence", () => {
     vi.unstubAllGlobals();
   });
 
-  it("keeps only terminal tasks within the configured retention window", () => {
+  it("retains running tasks as well as terminal tasks within the retention window", () => {
     const now = Date.now();
     const tasks = {
       recent: makeTask("recent", { completedAt: now - 30 * 60 * 1000 }),
@@ -171,6 +171,7 @@ describe("task history persistence", () => {
 
     expect(Object.keys(selectPersistableTaskHistory(tasks, 1, now))).toEqual([
       "recent",
+      "running",
     ]);
   });
 
@@ -190,6 +191,34 @@ describe("task history persistence", () => {
 
     await clearPersistedTaskHistory();
     expect(dataFolder.entries.size).toBe(0);
+  });
+
+  it("restores interrupted work with a polling checkpoint stored outside the index", async () => {
+    const checkpoint = {
+      sdkModelId: "kie-z-image",
+      taskId: "remote-1",
+      params: {
+        prompt: "hello",
+        uploadedFilePaths: ["data:image/png;base64,AQID"],
+      },
+    };
+    await persistTaskHistoryImmediately({
+      running: makeTask("running", {
+        status: "running",
+        completedAt: null,
+        checkpoint,
+      }),
+    });
+    const folder = (await dataFolder.getEntry(
+      "task-history-v1",
+    )) as MemoryFolder;
+    const index = (await folder.getEntry("history.json")) as MemoryFile;
+    expect(index.content).not.toContain("uploadedFilePaths");
+    const restored = await loadPersistedTaskHistory();
+    expect(restored.running.checkpoint).toEqual(checkpoint);
+    expect(restored.running.interrupted).toBe(true);
+    expect(restored.running.status).toBe("failed");
+    await clearPersistedTaskHistory();
   });
 
   it("drops writes scheduled while history restoration is still loading", async () => {
