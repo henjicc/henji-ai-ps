@@ -8,12 +8,12 @@
 React 组件 (app/, features/*/components)
   → feature use-case (features/*/use-cases, core/use-cases)
     → photoshop command/query (photoshop/commands, photoshop/queries)
-       或 providers 适配器 (providers/*)
+       或 SDK 宿主桥接 (infrastructure/ai-sdk)
       → UXP / Photoshop API
 ```
 
 - React 组件**禁止**直接出现：`require("photoshop")`、`action.batchPlay(...)`、`core.executeAsModal(...)`、直接读写 `uxp.storage`。这些必须经由对应层封装。
-- 底层模块（core / photoshop / providers / infrastructure）不得反向依赖 UI 或业务编排。
+- 底层模块（core / photoshop / infrastructure）不得反向依赖 UI 或业务编排。
 
 ## 目标目录（`src/`）
 
@@ -21,15 +21,22 @@ React 组件 (app/, features/*/components)
 - `features/<feature>/`：按功能纵切（edit / generate / tools / reference-images / task-center / settings / model-manager），每个含组件 + use-case。
 - `core/types`、`core/models`（参数 schema + 模型注册表/排序/可见性/默认/过滤）、`core/use-cases`（无 DOM、无 React 的生成编排）。
 - `models/<provider>/<model>.ts` + `models/index.ts`：模型定义与注册（扩展点）。
-- `providers/`：Provider API 适配器（上传/提交/轮询/取消）。
+- `infrastructure/ai-sdk/`：模型绑定、UXP 网络/媒体兼容、SDK 生命周期；供应商协议、上传、轮询与解析由 `@henjicc/ai-sdk` 负责，本仓不复制供应商实现。
 - `photoshop/queries|commands|batch-play|modal`：PS 读/写操作、descriptor 集中、executeAsModal 封装。
 - `infrastructure/storage|filesystem|network|logging`。
 - `store/`：Zustand（当前模型、任务状态、跨文档任务）。
 - `i18n/`、`shared/components|styles|utils`。
 
-## 模型契约（与旧实现保持一致）
+## 模型契约
 
-每个模型导出统一结构：`id`、`name`、`provider`、`providerId?`、`sortFamily?`、`sortVersion?`、`capabilities`、`defaultParams`、`paramLimits?`、`supportedRatios?`、`uiControls?`、`createPayload(options)`、`generate(payload, apiKey, isCancelled?)`。
+每个模型导出统一结构：`id`、`name`、`provider`、`providerId?`、`sortFamily?`、`sortVersion?`、`capabilities`、`defaultParams`、`paramLimits?`、`supportedRatios?`、`uiControls?`、`createPayload(options)`。模型不包含 `generate()`；由 SDK binding 将面板 payload 转成 SDK 参数，经统一客户端执行。
+
+## 任务与结果
+
+- 编辑、生成、擦除、放大、图层分离统一进入任务中心。生成成功与结果导入是不同阶段；导入失败保留生成结果，重试导入不得重新调用生成接口。
+- 支持异步任务的 SDK 请求保存查询检查点，恢复仅调用 `continuePolling`。未拿到检查点的中断请求显示状态未知，不自动重新提交。
+- 历史索引保存上一份有效备份；图片与查询参数放在独立文件中。启动仅加载任务信息，历史图片和配准数据按需读取。结果缓存上限控制新增图片写入，不自动删除待处理结果。
+- 跨会话按文档路径与尺寸关联，未保存或旧版无路径的任务由用户选择当前文档。不得仅凭文件名或 Photoshop 会话内 ID 自动恢复关联。
 
 - 面板层参数命名 `camelCase`；在 `createPayload()` 内转换为 Provider 的 `snake_case` 字段。
 - 内部 helper 字段（如 `_imagesToUpload`、`_uploadTargetField`）不得泄漏到最终 HTTP 请求体。
