@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { AiGenPanel } from "./app/AiGenPanel";
 import { TaskCenter } from "./features/task-center/TaskCenter";
 import { useAppStore } from "./store/app-store";
+import { PanelErrorBoundary } from "./app/PanelErrorBoundary";
 
 /**
  * Root component. The <uxp-panel> elements are static markup in index.html
@@ -22,8 +23,18 @@ export const App = ({
 
   return (
     <>
-      {createPortal(<AiGenPanel />, aiGenPanelNode)}
-      {createPortal(<TaskCenter />, taskCenterPanelNode)}
+      {createPortal(
+        <PanelErrorBoundary panel="ai-gen-panel">
+          <AiGenPanel />
+        </PanelErrorBoundary>,
+        aiGenPanelNode,
+      )}
+      {createPortal(
+        <PanelErrorBoundary panel="task-center-panel">
+          <TaskCenter />
+        </PanelErrorBoundary>,
+        taskCenterPanelNode,
+      )}
     </>
   );
 };

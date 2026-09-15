@@ -4,6 +4,10 @@ export type LangCode = "zh" | "en";
 
 export const translations: Record<LangCode, Record<string, string>> = {
   zh: {
+    panel_error_title: "面板遇到错误",
+    panel_error_hint:
+      "可以尝试恢复此面板。若再次出错，请复制下方诊断信息反馈。",
+    panel_error_retry: "恢复面板",
     tool_upscale: "AI 放大",
     upscale_input_hint:
       "放大整张文档的可见内容，忽略选区。按原像素尺寸上传 PNG；超出上传限制会提示，不自动缩小。",
@@ -378,6 +382,10 @@ export const translations: Record<LangCode, Record<string, string>> = {
   },
 
   en: {
+    panel_error_title: "This panel encountered an error",
+    panel_error_hint:
+      "Try restoring this panel. If it fails again, copy the diagnostics below for support.",
+    panel_error_retry: "Restore panel",
     tool_upscale: "AI Upscale",
     upscale_input_hint:
       "Upscale all visible document content, ignoring the selection. Uploads PNG at original pixel dimensions; oversized inputs are rejected, never silently reduced.",
