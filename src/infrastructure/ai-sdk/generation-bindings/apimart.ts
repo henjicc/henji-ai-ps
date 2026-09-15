@@ -1,4 +1,5 @@
 import type { SdkGenerationBinding } from "./shared";
+import { layerDecompositionParams } from "../layer-decomposition-models";
 import {
   boundedNumber,
   optionalString,
@@ -18,14 +19,18 @@ export const APIMART_GENERATION_BINDINGS: readonly SdkGenerationBinding[] = [
   {
     legacyModelId: "apimart-seedream-5-0-pro",
     sdkModelId: "apimart-seedream-5.0-pro",
-    toSdkParams: (p) => ({
-      prompt: requireString(p.prompt, "prompt"),
-      apimartSeedream50ProMode: "generate",
-      apimartSeedream50ProAspectRatio: requireString(p.size, "size"),
-      apimartSeedream50ProResolution: requireString(p.resolution, "resolution"),
-      apimartSeedream50ProBackground: "opaque",
-      uploadedFilePaths: uploadedFilePaths(p),
-    }),
+    toSdkParams: (p) =>
+      layerDecompositionParams("apimart-seedream-5.0-pro", p) ?? {
+        prompt: requireString(p.prompt, "prompt"),
+        apimartSeedream50ProMode: "generate",
+        apimartSeedream50ProAspectRatio: requireString(p.size, "size"),
+        apimartSeedream50ProResolution: requireString(
+          p.resolution,
+          "resolution",
+        ),
+        apimartSeedream50ProBackground: "opaque",
+        uploadedFilePaths: uploadedFilePaths(p),
+      },
   },
   {
     legacyModelId: "apimart-seedream-5-0-lite",

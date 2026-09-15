@@ -6,6 +6,7 @@ import type {
   DocumentSnapshot,
   LayerStack,
 } from "../../../../core/types/layer-stack";
+import { LAYER_DECOMPOSITION_MODELS } from "../models";
 
 export interface DecompositionResult {
   stack: LayerStack;
@@ -13,18 +14,20 @@ export interface DecompositionResult {
 }
 
 export async function runLayerDecomposition(options: {
+  modelId: string;
   size: string;
   prompt: string;
   isCancelled: () => boolean;
   onStage: (stage: "capture" | "generate") => void;
 }): Promise<DecompositionResult> {
-  if (
-    !["auto", "1K", "1.5K", "2K"].includes(options.size) ||
-    options.prompt.length > 5000
-  )
+  const model = LAYER_DECOMPOSITION_MODELS.find(
+    (item) => item.id === options.modelId,
+  );
+  if (!model) throw new Error("该模型不支持图层分离");
+  if (!model.sizes.includes(options.size) || options.prompt.length > 5000)
     throw new Error("图层分离参数无效");
-  if (!(await getApiKey("kie")))
-    throw new Error("请先在设置中填写 KIE API Key");
+  if (!(await getApiKey(model.providerId)))
+    throw new Error(`请先在设置中填写 ${model.providerName} API Key`);
   const check = () => {
     if (options.isCancelled()) throw new Error("Cancelled");
   };
@@ -34,11 +37,12 @@ export async function runLayerDecomposition(options: {
   check();
   options.onStage("generate");
   const result = await getDefaultSdkGenerationBridge().generateDetailed({
-    legacyModelId: "kie-seedream-5-0-pro",
+    legacyModelId: model.id,
     requestId: `layer-decomposition-${Date.now()}-${Math.random().toString(36).slice(2)}`,
     payload: {
-      model: "seedream/5-pro-layer-decomposition",
-      input: { size: options.size, prompt: options.prompt },
+      _layerDecomposition: true,
+      size: options.size,
+      prompt: options.prompt,
       _imagesToUpload: [snapshot.image],
     },
     isCancelled: options.isCancelled,

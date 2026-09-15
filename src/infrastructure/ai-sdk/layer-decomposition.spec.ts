@@ -5,8 +5,9 @@ import { createUxpRuntimeContext } from "./runtime";
 import { getSdkGenerationBinding } from "./generation-registry";
 
 const payload = {
-  model: "seedream/5-pro-layer-decomposition",
-  input: { size: "2K", prompt: "" },
+  _layerDecomposition: true,
+  size: "2K",
+  prompt: "",
   _imagesToUpload: ["data:image/jpeg;base64,/9j/"],
 };
 const layers = [
@@ -30,6 +31,79 @@ const layers = [
 ];
 
 describe("Seedream layer decomposition SDK contract", () => {
+  it.each(["apimart", "volcengine"])(
+    "retains structured layers through %s",
+    async (provider) => {
+      const requests: RequestInit[] = [];
+      const runtime = createUxpRuntimeContext({
+        fetcher: async (_url, init) => {
+          requests.push(init!);
+          const body =
+            init?.body instanceof FormData
+              ? { url: "https://upload.test/composite.jpg" }
+              : provider === "volcengine"
+                ? { data: layers }
+                : {
+                    data: {
+                      result: {
+                        images: [
+                          {
+                            url: layers.map((layer) => layer.url),
+                            sizes: layers.map((layer) => layer.size),
+                            output_formats: layers.map(
+                              (layer) => layer.output_format,
+                            ),
+                            layers,
+                          },
+                        ],
+                      },
+                    },
+                  };
+          return new Response(JSON.stringify(body), {
+            headers: { "Content-Type": "application/json" },
+          });
+        },
+        readGenerationCredential: async () => "fixture-key",
+        readEncodedMedia: async () => {
+          throw new Error("SDK must decode data URLs");
+        },
+      });
+      const bridge = new SdkGenerationBridge({
+        client: createPhotoshopGenerationClient(runtime),
+      });
+      try {
+        const result = await bridge.generateDetailed({
+          legacyModelId: `${provider}-seedream-5-0-pro`,
+          requestId: `layers-${provider}`,
+          payload,
+        });
+        expect(requests).toHaveLength(provider === "apimart" ? 2 : 1);
+        const sent = JSON.parse(String(requests.at(-1)!.body));
+        expect(sent).toMatchObject({
+          layer_decomposition: true,
+          size: "2K",
+          prompt: "",
+        });
+        if (provider === "volcengine")
+          expect(sent.image).toBe(payload._imagesToUpload[0]);
+        else
+          expect(sent.image_urls).toEqual([
+            "https://upload.test/composite.jpg",
+          ]);
+        expect(
+          result.structuredOutput?.outputs.map((layer) => layer.zIndex),
+        ).toEqual([0, 1]);
+        expect(result.structuredOutput?.outputs[1]).toMatchObject({
+          name: "Title",
+          format: "png",
+          boundingBox: { absolute: [202, 63, 872, 202] },
+        });
+      } finally {
+        bridge.dispose();
+      }
+    },
+  );
+
   it("uploads exactly one image, polls, and retains ordered layers and coordinates", async () => {
     vi.useFakeTimers();
     const calls: { url: string; init?: RequestInit }[] = [];
@@ -74,7 +148,7 @@ describe("Seedream layer decomposition SDK contract", () => {
       const result = await pending;
       expect(calls).toHaveLength(3);
       expect(JSON.parse(String(calls[1].init?.body))).toEqual({
-        model: payload.model,
+        model: "seedream/5-pro-layer-decomposition",
         input: {
           prompt: "",
           image_url: "https://upload.test/composite.jpg",

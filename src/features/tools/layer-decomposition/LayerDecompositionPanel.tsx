@@ -4,6 +4,7 @@ import { t } from "../../../i18n";
 import { SpPicker } from "../../../shared/components/SpPicker";
 import { SpTextfield } from "../../../shared/components/SpTextfield";
 import { UXPIcon } from "../../../shared/components/UXPIcon";
+import { LAYER_DECOMPOSITION_MODELS } from "./models";
 import {
   runLayerDecomposition,
   placeDecompositionResult,
@@ -11,6 +12,10 @@ import {
 } from "./use-cases/run-layer-decomposition";
 
 export function LayerDecompositionPanel() {
+  const [modelId, setModelId] = useState(
+    LAYER_DECOMPOSITION_MODELS[0]?.id ?? "",
+  );
+  const model = LAYER_DECOMPOSITION_MODELS.find((item) => item.id === modelId);
   const [size, setSize] = useState("auto");
   const [prompt, setPrompt] = useState("");
   const [stage, setStage] = useState("");
@@ -30,19 +35,26 @@ export function LayerDecompositionPanel() {
     running.current = true;
     cancelled.current = false;
     setMessage("");
+    let activeStage = "capture";
+    const changeStage = (next: string) => {
+      activeStage = next;
+      setStage(next);
+    };
+    changeStage(retry ? "import" : "capture");
     try {
       if (!retry) setResult(null);
       const output =
         retry && result
           ? result
           : await runLayerDecomposition({
+              modelId,
               size,
               prompt,
               isCancelled: () => cancelled.current,
-              onStage: setStage,
+              onStage: changeStage,
             });
       setResult(output);
-      setStage("import");
+      changeStage("import");
       await placeDecompositionResult(output, () => cancelled.current);
       setResult(null);
       setMessage(
@@ -55,7 +67,7 @@ export function LayerDecompositionPanel() {
         cancelled.current
           ? t("layer_decomposition_cancelled")
           : error instanceof Error
-            ? error.message
+            ? `${t(`layer_decomposition_failed_${activeStage}`)} ${error.message}`
             : String(error),
       );
     } finally {
@@ -75,7 +87,19 @@ export function LayerDecompositionPanel() {
     >
       <div>
         <sp-label>{t("label_model")}</sp-label>
-        <div style={{ fontSize: "12px" }}>Seedream 5.0 Pro · KIE</div>
+        <SpPicker
+          value={modelId}
+          options={LAYER_DECOMPOSITION_MODELS.map((item) => ({
+            value: item.id,
+            label: item.name,
+          }))}
+          onChange={(id) => {
+            if (running.current) return;
+            setModelId(id);
+            setSize("auto");
+          }}
+          style={{ width: "100%" }}
+        />
       </div>
       <div>
         <sp-label>{t("label_resolution")}</sp-label>
@@ -83,7 +107,9 @@ export function LayerDecompositionPanel() {
           value={size}
           options={[
             { value: "auto", label: t("option_background_auto") },
-            ...["1K", "1.5K", "2K"].map((value) => ({ value, label: value })),
+            ...(model?.sizes.filter((value) => value !== "auto") ?? []).map(
+              (value) => ({ value, label: value }),
+            ),
           ]}
           onChange={setSize}
           style={{ width: "100%" }}

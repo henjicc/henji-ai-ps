@@ -8,6 +8,11 @@ import type {
 } from "@henjicc/ai-sdk/runtime";
 
 import { createRedactingLogger, type UxpLogSink } from "./logger";
+import {
+  installUxpMultipartCompatibility,
+  prepareUxpMultipart,
+} from "./uxp-multipart";
+import { uxp } from "../../globals";
 
 export type UxpFetch = (url: string, init?: RequestInit) => Promise<Response>;
 
@@ -48,9 +53,11 @@ export function createScopedCredentialReader(
 }
 
 export function createUxpTransport(fetcher: UxpFetch): Transport {
+  if (uxp?.host?.name?.toLowerCase() === "photoshop")
+    installUxpMultipartCompatibility();
   return {
-    fetch(url, init) {
-      return fetcher(url, init);
+    async fetch(url, init) {
+      return fetcher(url, await prepareUxpMultipart(init));
     },
   };
 }
