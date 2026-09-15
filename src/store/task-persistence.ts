@@ -3,10 +3,11 @@ import type { Task } from "./task-store";
 import { base64ToArrayBuffer } from "../shared/utils";
 import { uxp } from "../globals";
 import { readImageBytes } from "../infrastructure/network/read-image";
-import { reportHistoryIssue } from "./history-health";
+import { reportHistoryIssue, useHistoryHealth } from "./history-health";
 import {
   getTaskHistoryPersistenceEnabled,
   getTaskHistoryRetentionHours,
+  getTaskHistoryCacheLimitMb,
 } from "../infrastructure/storage";
 
 const HISTORY_FOLDER_NAME = "task-history-v1";
@@ -18,6 +19,7 @@ const PERSIST_DEBOUNCE_MS = 300;
 type RestoreState = "loading" | "ready" | "failed";
 
 interface RuntimeEntry {
+  getMetadata(): Promise<{ size: number }>;
   name: string;
   isFile: boolean;
   isFolder: boolean;
@@ -62,7 +64,11 @@ interface PersistedFrame {
 
 type PersistedTaskData = Omit<
   Task,
-  "resultUrls" | "currentSelectedUrl" | "registrationReference" | "checkpoint"
+  | "resultUrls"
+  | "currentSelectedUrl"
+  | "registrationReference"
+  | "checkpoint"
+  | "deferredHistory"
 >;
 
 interface PersistedTask {
@@ -77,6 +83,21 @@ interface PersistedHistory {
   version: number;
   savedAt: number;
   tasks: PersistedTask[];
+}
+
+const deferredHistories = new Map<string, PersistedTask>();
+const invalidAssets = new Set<string>();
+
+function historyAssetNames(history: PersistedHistory | null): string[] {
+  return (history?.tasks ?? []).flatMap((entry) => {
+    if (!entry || !Array.isArray(entry.results)) return [];
+    return [
+      entry.checkpointFileName,
+      entry.registrationReference?.dataFileName,
+      entry.registrationReference?.validMaskFileName,
+      ...entry.results.map((result) => result?.fileName),
+    ].filter((name): name is string => typeof name === "string");
+  });
 }
 
 const fileSystem = () =>
@@ -127,6 +148,8 @@ async function getFile(
   folder: RuntimeFolder,
   name: string,
 ): Promise<RuntimeFile | null> {
+  if (!name || !/^[a-zA-Z0-9_.-]+$/.test(name) || name === "." || name === "..")
+    return null;
   try {
     const entry = await folder.getEntry(name);
     return entry.isFile ? (entry as RuntimeFile) : null;
@@ -194,20 +217,27 @@ async function persistResult(
   task: Task,
   url: string,
   index: number,
+  budget: { remaining: number },
+  originalUrl = "",
 ): Promise<PersistedResult> {
   const fileName = `${safeAssetPrefix(task.taskId)}_result_${index}.bin`;
   let mimeType: string | undefined;
 
   if (!existingNames.has(fileName)) {
+    if (budget.remaining <= 0) throw new Error("Result cache limit reached");
     const image = await readImageSource(url);
+    if (image.data.byteLength > budget.remaining)
+      throw new Error("Result cache limit reached");
     const file = await folder.createFile(fileName, { overwrite: true });
     await file.write(image.data, { format: storageFormats().binary });
     mimeType = image.mimeType;
     existingNames.add(fileName);
+    invalidAssets.delete(fileName);
+    budget.remaining -= image.data.byteLength;
   }
 
   return {
-    originalUrl: url.startsWith("http") ? url : "",
+    originalUrl: url.startsWith("http") ? url : originalUrl,
     fileName,
     mimeType,
   };
@@ -218,21 +248,27 @@ async function persistFrame(
   existingNames: Set<string>,
   task: Task,
   frame: RegistrationFrame,
+  budget: { remaining: number },
 ): Promise<PersistedFrame> {
   const prefix = safeAssetPrefix(task.taskId);
   const dataFileName = `${prefix}_reference.bin`;
   if (!existingNames.has(dataFileName)) {
+    if (frame.data.byteLength > budget.remaining)
+      throw new Error("Result cache limit reached");
     const file = await folder.createFile(dataFileName, { overwrite: true });
     await file.write(copyArrayBuffer(frame.data), {
       format: storageFormats().binary,
     });
     existingNames.add(dataFileName);
+    budget.remaining -= frame.data.byteLength;
   }
 
   let validMaskFileName: string | undefined;
   if (frame.validMask) {
     validMaskFileName = `${prefix}_reference_mask.bin`;
     if (!existingNames.has(validMaskFileName)) {
+      if (frame.validMask.byteLength > budget.remaining)
+        throw new Error("Result cache limit reached");
       const file = await folder.createFile(validMaskFileName, {
         overwrite: true,
       });
@@ -240,6 +276,7 @@ async function persistFrame(
         format: storageFormats().binary,
       });
       existingNames.add(validMaskFileName);
+      budget.remaining -= frame.validMask.byteLength;
     }
   }
 
@@ -262,12 +299,34 @@ async function persistNow(tasks: Record<string, Task>): Promise<void> {
   if (!folder) return;
 
   const entries = await folder.getEntries();
-  const existingNames = new Set(entries.map((entry) => entry.name));
+  const previous = await readHistoryIndex(folder, HISTORY_INDEX_NAME);
+  const backup =
+    previous ?? (await readHistoryIndex(folder, HISTORY_BACKUP_NAME));
+  const committedAssets = new Set(historyAssetNames(backup));
+  const sizes = await Promise.all(
+    entries
+      .filter((entry) => entry.isFile)
+      .map(async (entry) => (await entry.getMetadata()).size),
+  );
+  const usedBytes = sizes.reduce((total, size) => total + size, 0);
+  useHistoryHealth.setState({ cacheBytes: usedBytes });
+  const budget = {
+    remaining: getTaskHistoryCacheLimitMb() * 1024 * 1024 - usedBytes,
+  };
+  // An asset left by an interrupted write is not reusable until a valid index references it.
+  const existingNames = new Set(
+    entries
+      .map((entry) => entry.name)
+      .filter((name) => committedAssets.has(name) && !invalidAssets.has(name)),
+  );
   const keepNames = new Set<string>([HISTORY_INDEX_NAME, HISTORY_BACKUP_NAME]);
   let partial = false;
   const persistedTasks: PersistedTask[] = [];
 
   for (const task of Object.values(retained)) {
+    const previousTask = backup?.tasks.find(
+      (entry) => entry?.task?.taskId === task.taskId,
+    );
     const results: PersistedResult[] = [];
     for (let index = 0; index < task.resultUrls.length; index++) {
       try {
@@ -277,6 +336,8 @@ async function persistNow(tasks: Record<string, Task>): Promise<void> {
           task,
           task.resultUrls[index],
           index,
+          budget,
+          previousTask?.results?.[index]?.originalUrl ?? "",
         );
         results.push(result);
         if (result.fileName) keepNames.add(result.fileName);
@@ -287,11 +348,22 @@ async function persistNow(tasks: Record<string, Task>): Promise<void> {
           index,
           error: error instanceof Error ? error.message : String(error),
         });
-        results.push({ originalUrl: task.resultUrls[index] });
+        results.push({
+          originalUrl: /^https?:/.test(task.resultUrls[index])
+            ? task.resultUrls[index]
+            : "",
+        });
       }
     }
 
-    let registrationReference: PersistedFrame | undefined;
+    let registrationReference: PersistedFrame | undefined = task.deferredHistory
+      ? deferredHistories.get(task.taskId)?.registrationReference
+      : undefined;
+    if (registrationReference) {
+      keepNames.add(registrationReference.dataFileName);
+      if (registrationReference.validMaskFileName)
+        keepNames.add(registrationReference.validMaskFileName);
+    }
     if (task.registrationReference) {
       try {
         registrationReference = await persistFrame(
@@ -299,6 +371,7 @@ async function persistNow(tasks: Record<string, Task>): Promise<void> {
           existingNames,
           task,
           task.registrationReference,
+          budget,
         );
         keepNames.add(registrationReference.dataFileName);
         if (registrationReference.validMaskFileName) {
@@ -310,14 +383,17 @@ async function persistNow(tasks: Record<string, Task>): Promise<void> {
       }
     }
 
-    const selectedResultIndex = task.currentSelectedUrl
-      ? task.resultUrls.indexOf(task.currentSelectedUrl)
-      : -1;
+    const selectedResultIndex = task.deferredHistory
+      ? (deferredHistories.get(task.taskId)?.selectedResultIndex ?? -1)
+      : task.currentSelectedUrl
+        ? task.resultUrls.indexOf(task.currentSelectedUrl)
+        : -1;
     const {
       resultUrls: _results,
       currentSelectedUrl: _selected,
       registrationReference: _reference,
       checkpoint: _checkpoint,
+      deferredHistory: _deferred,
       ...taskData
     } = task;
     let checkpointFileName: string | undefined;
@@ -349,9 +425,6 @@ async function persistNow(tasks: Record<string, Task>): Promise<void> {
   };
   // Keep the previous valid snapshot and all of its assets until the next commit.
   // A crash while overwriting either index always leaves the other valid index intact.
-  const previous = await readHistoryIndex(folder, HISTORY_INDEX_NAME);
-  const backup =
-    previous ?? (await readHistoryIndex(folder, HISTORY_BACKUP_NAME));
   if (previous) {
     const backupFile = await folder.createFile(HISTORY_BACKUP_NAME, {
       overwrite: true,
@@ -361,9 +434,10 @@ async function persistNow(tasks: Record<string, Task>): Promise<void> {
     });
   }
   for (const entry of backup?.tasks ?? []) {
+    if (!entry || !Array.isArray(entry.results)) continue;
     if (entry.checkpointFileName) keepNames.add(entry.checkpointFileName);
     for (const result of entry.results ?? []) {
-      if (result.fileName) keepNames.add(result.fileName);
+      if (result?.fileName) keepNames.add(result.fileName);
     }
     if (entry.registrationReference) {
       keepNames.add(entry.registrationReference.dataFileName);
@@ -389,6 +463,15 @@ async function persistNow(tasks: Record<string, Task>): Promise<void> {
       ),
   );
   reportHistoryIssue(partial ? "partial" : null);
+  const finalEntries = await folder.getEntries();
+  const finalSizes = await Promise.all(
+    finalEntries
+      .filter((entry) => entry.isFile)
+      .map(async (entry) => (await entry.getMetadata()).size),
+  );
+  useHistoryHealth.setState({
+    cacheBytes: finalSizes.reduce((total, size) => total + size, 0),
+  });
 }
 
 /** Flush immediately for startup/settings flows and deterministic tests. */
@@ -438,12 +521,25 @@ async function restoreFrame(
   if (!dataFile) return null;
   const data = await dataFile.read({ format: storageFormats().binary });
   if (!(data instanceof ArrayBuffer)) return null;
+  if (
+    !Number.isInteger(persisted.width) ||
+    !Number.isInteger(persisted.height) ||
+    !Number.isInteger(persisted.components) ||
+    persisted.width <= 0 ||
+    persisted.height <= 0 ||
+    persisted.components <= 0 ||
+    data.byteLength !==
+      persisted.width * persisted.height * persisted.components
+  )
+    throw new Error("Invalid cached reference dimensions");
 
   let validMask: Uint8Array | undefined;
   if (persisted.validMaskFileName) {
     const maskFile = await getFile(folder, persisted.validMaskFileName);
     const maskData = await maskFile?.read({ format: storageFormats().binary });
     if (maskData instanceof ArrayBuffer) validMask = new Uint8Array(maskData);
+    if (validMask && validMask.length !== persisted.width * persisted.height)
+      throw new Error("Invalid cached reference mask");
   }
 
   return {
@@ -462,15 +558,23 @@ async function restoreResultUrl(
   if (!result.fileName) return result.originalUrl;
   const file = await getFile(folder, result.fileName);
   if (!file) return result.originalUrl;
-  const raw = await file.read({ format: storageFormats().binary });
-  if (!(raw instanceof ArrayBuffer)) return result.originalUrl;
+  const raw = await file
+    .read({ format: storageFormats().binary })
+    .catch((error) => {
+      invalidAssets.add(result.fileName!);
+      throw error;
+    });
+  if (!(raw instanceof ArrayBuffer) || raw.byteLength === 0) {
+    invalidAssets.add(result.fileName);
+    throw new Error("Cached image is empty or unreadable");
+  }
   const mimeType = result.mimeType || detectImageMime(new Uint8Array(raw));
   return URL.createObjectURL(new Blob([raw], { type: mimeType }));
 }
 
-export async function loadPersistedTaskHistory(): Promise<
-  Record<string, Task>
-> {
+export async function loadPersistedTaskHistory(
+  options: { lazyAssets?: boolean } = {},
+): Promise<Record<string, Task>> {
   if (persistTimer) {
     clearTimeout(persistTimer);
     persistTimer = null;
@@ -538,33 +642,46 @@ export async function loadPersistedTaskHistory(): Promise<
             console.warn("[TaskHistory] checkpoint restore failed", error);
           }
         }
-        if (!Array.isArray(persisted.results)) {
+        if (
+          !Array.isArray(persisted.results) ||
+          !persisted.results.every(
+            (result) => result && typeof result.originalUrl === "string",
+          ) ||
+          !["running", "completed", "failed", "cancelled"].includes(
+            persisted.task.status,
+          ) ||
+          !Number.isFinite(persisted.task.createdAt)
+        ) {
           partial = true;
           continue;
         }
-        const resultUrls = await Promise.all(
-          persisted.results.map(async (result) => {
-            try {
-              return await restoreResultUrl(folder, result);
-            } catch (error) {
-              partial = true;
-              console.warn("[TaskHistory] result restore failed", error);
-              return result?.originalUrl || "";
-            }
-          }),
-        );
-        const registrationReference = persisted.registrationReference
-          ? await restoreFrame(folder, persisted.registrationReference).catch(
-              (error) => {
-                partial = true;
-                console.warn("[TaskHistory] reference restore failed", error);
-                return null;
-              },
-            )
-          : null;
+        const resultUrls = options.lazyAssets
+          ? persisted.results.map((result) => result.originalUrl || "")
+          : await Promise.all(
+              persisted.results.map(async (result) => {
+                try {
+                  return await restoreResultUrl(folder, result);
+                } catch (error) {
+                  partial = true;
+                  console.warn("[TaskHistory] result restore failed", error);
+                  return result?.originalUrl || "";
+                }
+              }),
+            );
+        const registrationReference =
+          !options.lazyAssets && persisted.registrationReference
+            ? await restoreFrame(folder, persisted.registrationReference).catch(
+                (error) => {
+                  partial = true;
+                  console.warn("[TaskHistory] reference restore failed", error);
+                  return null;
+                },
+              )
+            : null;
         restored[persisted.task.taskId] = {
           ...persisted.task,
           checkpoint,
+          deferredHistory: options.lazyAssets === true,
           ...(persisted.task.status === "running"
             ? {
                 status: "failed" as const,
@@ -582,6 +699,8 @@ export async function loadPersistedTaskHistory(): Promise<
           lastPlacementSettingsKey: null,
           isOpen: false,
         };
+        if (options.lazyAssets)
+          deferredHistories.set(persisted.task.taskId, persisted);
       }
       markReady();
       reportHistoryIssue(partial ? "partial" : null);
@@ -605,6 +724,43 @@ export async function loadPersistedTaskHistory(): Promise<
 }
 
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
+export async function loadDeferredHistoryAssets(
+  taskId: string,
+): Promise<
+  Pick<Task, "resultUrls" | "currentSelectedUrl" | "registrationReference">
+> {
+  return enqueueHistoryIo(async () => {
+    const persisted = deferredHistories.get(taskId);
+    const folder = await getHistoryFolder(false);
+    if (!persisted || !folder) throw new Error("Cached task is unavailable");
+    const resultUrls: string[] = [];
+    for (const result of persisted.results) {
+      try {
+        resultUrls.push(await restoreResultUrl(folder, result));
+      } catch (error) {
+        reportHistoryIssue("partial");
+        console.warn("[TaskHistory] cached image unavailable", error);
+        resultUrls.push(result.originalUrl || "");
+      }
+    }
+    const registrationReference = persisted.registrationReference
+      ? await restoreFrame(folder, persisted.registrationReference).catch(
+          (error) => {
+            reportHistoryIssue("partial");
+            console.warn("[TaskHistory] reference unavailable", error);
+            return null;
+          },
+        )
+      : null;
+    return {
+      resultUrls,
+      currentSelectedUrl:
+        resultUrls[persisted.selectedResultIndex] ?? resultUrls[0] ?? null,
+      registrationReference,
+    };
+  });
+}
+
 let restoreState: RestoreState = "ready";
 let historyOperationVersion = 0;
 let historyIoQueue: Promise<void> = Promise.resolve();
@@ -658,6 +814,9 @@ export async function clearPersistedTaskHistory(): Promise<void> {
         restoreState = "ready";
       }
       console.log("[TaskHistory] cleared");
+      useHistoryHealth.setState({ cacheBytes: 0 });
+      deferredHistories.clear();
+      invalidAssets.clear();
     } catch (error) {
       if (historyOperationVersion === operationVersion) {
         restoreState = "failed";

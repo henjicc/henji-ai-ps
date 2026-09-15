@@ -14,6 +14,16 @@ class MemoryEntry {
     this.parent?.entries.delete(this.name);
     return 0;
   }
+  async getMetadata() {
+    return {
+      size:
+        this instanceof MemoryFile
+          ? typeof this.content === "string"
+            ? this.content.length
+            : this.content.byteLength
+          : 0,
+    };
+  }
 }
 
 class MemoryFile extends MemoryEntry {
@@ -82,11 +92,13 @@ vi.mock("../globals", () => ({
 vi.mock("../infrastructure/storage", () => ({
   getTaskHistoryPersistenceEnabled: () => runtime.enabled,
   getTaskHistoryRetentionHours: () => runtime.retentionHours,
+  getTaskHistoryCacheLimitMb: () => 1024,
 }));
 
 import {
   clearPersistedTaskHistory,
   loadPersistedTaskHistory,
+  loadDeferredHistoryAssets,
   persistTaskHistoryImmediately,
   scheduleTaskHistoryPersistence,
   selectPersistableTaskHistory,
@@ -322,6 +334,69 @@ describe("task history persistence", () => {
     expect(restored.a.resultUrls).toEqual(["https://example.com/result.png"]);
     expect(restored.a.registrationReference).toBeNull();
     expect(restored.b.resultUrls).toEqual(["blob:restored-result"]);
+    await clearPersistedTaskHistory();
+  });
+
+  it("defers binary reads at startup and preserves assets through another save", async () => {
+    await persistTaskHistoryImmediately({ lazy: makeTask("lazy") });
+    const folder = (await dataFolder.getEntry(
+      "task-history-v1",
+    )) as MemoryFolder;
+    const image = (await folder.getEntry("lazy_result_0.bin")) as MemoryFile;
+    const frame = (await folder.getEntry("lazy_reference.bin")) as MemoryFile;
+    const imageRead = vi.spyOn(image, "read");
+    const frameRead = vi.spyOn(frame, "read");
+    const restored = await loadPersistedTaskHistory({ lazyAssets: true });
+    expect(restored.lazy.deferredHistory).toBe(true);
+    expect(imageRead).not.toHaveBeenCalled();
+    expect(frameRead).not.toHaveBeenCalled();
+    await persistTaskHistoryImmediately(restored);
+    const loaded = await loadDeferredHistoryAssets("lazy");
+    expect(loaded.resultUrls).toEqual(["blob:restored-result"]);
+    expect(loaded.registrationReference?.width).toBe(2);
+    expect(imageRead).toHaveBeenCalledOnce();
+    expect(frameRead).toHaveBeenCalledOnce();
+    await clearPersistedTaskHistory();
+  });
+
+  it("keeps tool placement metadata after lazy restoration", async () => {
+    const toolResult = {
+      kind: "upscale" as const,
+      source: { documentId: 1, name: "Source", width: 100, height: 100 },
+      name: "Upscale",
+      destination: "new-document" as const,
+    };
+    await persistTaskHistoryImmediately({
+      tool: makeTask("tool", { tabType: "upscale", toolResult }),
+    });
+    const restored = await loadPersistedTaskHistory({ lazyAssets: true });
+    expect(restored.tool.toolResult).toEqual(toolResult);
+    expect((await loadDeferredHistoryAssets("tool")).resultUrls).toEqual([
+      "blob:restored-result",
+    ]);
+    await clearPersistedTaskHistory();
+  });
+
+  it("retains existing results when the result cache is full", async () => {
+    await persistTaskHistoryImmediately({ old: makeTask("old") });
+    const folder = (await dataFolder.getEntry(
+      "task-history-v1",
+    )) as MemoryFolder;
+    const oldImage = (await folder.getEntry("old_result_0.bin")) as MemoryFile;
+    vi.spyOn(oldImage, "getMetadata").mockResolvedValue({
+      size: 1024 * 1024 * 1024,
+    });
+    vi.mocked(fetch).mockClear();
+    await persistTaskHistoryImmediately({
+      old: makeTask("old"),
+      next: makeTask("next", { registrationReference: null }),
+    });
+    expect(fetch).not.toHaveBeenCalled();
+    const restored = await loadPersistedTaskHistory();
+    expect(restored.old.resultUrls).toEqual(["blob:restored-result"]);
+    expect(restored.next.resultUrls).toEqual([
+      "https://example.com/result.png",
+    ]);
     await clearPersistedTaskHistory();
   });
 });

@@ -109,6 +109,7 @@ export const GeneratePanel = () => {
       documentId: ctx.documentId,
       documentName: ctx.documentName,
       tabType: "generate",
+      generationOptions: { ...controls },
       modelId: model.id,
       prompt,
       feather: 0,

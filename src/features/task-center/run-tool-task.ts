@@ -19,6 +19,7 @@ export interface ToolTaskContext {
 export async function runToolTask<T>(options: {
   kind: ToolTaskResult["kind"];
   modelId: string;
+  parameters?: Record<string, unknown>;
   prompt: string;
   isCancelled: () => boolean;
   generate: (context: ToolTaskContext) => Promise<T>;
@@ -26,16 +27,15 @@ export async function runToolTask<T>(options: {
 }): Promise<T & { taskId: string }> {
   const context = getCurrentDocumentContext();
   if (!context) throw new Error(t("error_no_doc"));
-  const task = useTaskStore
-    .getState()
-    .createTask({
-      ...context,
-      tabType: options.kind,
-      modelId: options.modelId,
-      prompt: options.prompt,
-      feather: 0,
-      maskMode: "none",
-    });
+  const task = useTaskStore.getState().createTask({
+    ...context,
+    tabType: options.kind,
+    modelId: options.modelId,
+    generationOptions: options.parameters,
+    prompt: options.prompt,
+    feather: 0,
+    maskMode: "none",
+  });
   if (!task) throw new Error("Unable to create task");
   const isCancelled = () =>
     options.isCancelled() || isTaskCancellationRequested(task.taskId);

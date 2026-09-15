@@ -49,6 +49,7 @@ export function LayerDecompositionPanel() {
           ? result
           : await runToolTask({
               kind: "layer-decomposition",
+              parameters: { size },
               modelId,
               prompt: prompt || t("tool_layer_decomposition"),
               isCancelled: () => cancelled.current,

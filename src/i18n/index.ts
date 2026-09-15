@@ -4,6 +4,20 @@ export type LangCode = "zh" | "en";
 
 export const translations: Record<LangCode, Record<string, string>> = {
   zh: {
+    task_hint_credentials: "请检查该渠道的 API Key 和访问权限。",
+    task_hint_rate_limit: "渠道暂时限流，请稍后再试；已有任务可继续查询。",
+    task_hint_network: "请检查网络连接；已有任务优先继续查询，避免重复生成。",
+    task_hint_provider: "请根据上方错误检查参数或供应商任务状态。",
+    task_stage_capture: "准备输入",
+    task_stage_generate: "上传 / 生成中",
+    task_stage_poll: "查询远端结果",
+    task_elapsed: "已用时 {seconds} 秒",
+    task_copy_parameters: "复制生成参数",
+    task_save_result: "另存图片",
+    history_cache_usage: "结果缓存上限 · 当前约 {size} MB",
+    history_cache_limit_hint:
+      "达到上限后暂停新增图片缓存，已有结果不会被自动删除。可提高上限或清理任务；重要结果请另存。",
+    task_load_results: "加载历史结果",
     task_import_layers: "导入整组图层",
     task_interrupted_query:
       "上次运行已中断，可继续查询已有任务，不会重新生成。",
@@ -393,6 +407,24 @@ export const translations: Record<LangCode, Record<string, string>> = {
   },
 
   en: {
+    task_hint_credentials:
+      "Check this provider's API key and access permissions.",
+    task_hint_rate_limit:
+      "The provider is rate limiting requests. Retry later; existing tasks can be queried again.",
+    task_hint_network:
+      "Check the network. Query existing tasks before submitting another generation.",
+    task_hint_provider:
+      "Review the error above, request parameters, and provider task status.",
+    task_stage_capture: "Preparing input",
+    task_stage_generate: "Uploading / generating",
+    task_stage_poll: "Querying remote result",
+    task_elapsed: "{seconds}s elapsed",
+    task_copy_parameters: "Copy parameters",
+    task_save_result: "Save image",
+    history_cache_usage: "Result cache limit · approximately {size} MB used",
+    history_cache_limit_hint:
+      "New image caching pauses at the limit. Existing results are retained. Increase the limit or remove tasks; save important results separately.",
+    task_load_results: "Load saved results",
     task_import_layers: "Import layer group",
     task_interrupted_query:
       "The previous session ended. Resume querying the existing task without submitting again.",

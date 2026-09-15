@@ -17,6 +17,7 @@ import { pruneTaskHistory } from "./task-history";
 import {
   clearPersistedTaskHistory,
   loadPersistedTaskHistory,
+  loadDeferredHistoryAssets,
   scheduleTaskHistoryPersistence,
   selectPersistableTaskHistory,
 } from "./task-persistence";
@@ -56,6 +57,9 @@ export type RegistrationPlacementStatus =
   | "error";
 
 export interface Task extends DocumentIdentity {
+  stage?: "capture" | "generate";
+  generationOptions?: Record<string, unknown>;
+  deferredHistory?: boolean;
   toolResult?: ToolTaskResult;
   checkpoint?: GenerationCheckpoint;
   interrupted?: boolean;
@@ -102,6 +106,7 @@ interface Session {
 }
 
 interface CreateTaskInput {
+  generationOptions?: Record<string, unknown>;
   documentId: number;
   documentName: string;
   tabType: TabType;
@@ -115,6 +120,13 @@ interface CreateTaskInput {
 }
 
 interface TaskStoreState {
+  setHistoryAssets: (
+    taskId: string,
+    assets: Pick<
+      Task,
+      "resultUrls" | "currentSelectedUrl" | "registrationReference"
+    >,
+  ) => void;
   setToolResult: (taskId: string, result: ToolTaskResult) => void;
   prepareTask: (
     taskId: string,
@@ -156,8 +168,8 @@ interface TaskStoreState {
   applyTaskHistoryPersistenceSettings: (pruneExpired?: boolean) => void;
 }
 
-// Progress animation timers (outside the reactive store).
-const progressTimers = new Map<string, ReturnType<typeof setInterval>>();
+// Cancellation remains observable while an asynchronous SDK operation is settling.
+
 const cancelledTaskIds = new Set<string>();
 let taskHistoryExpirationTimer: ReturnType<typeof setTimeout> | null = null;
 const DEFAULT_ESTIMATED_SECONDS = 60;
@@ -171,17 +183,6 @@ export function isTaskCancellationRequested(taskId: string): boolean {
 /** Release the short-lived cancellation marker once the request has settled. */
 export function releaseTaskCancellationRequest(taskId: string): void {
   cancelledTaskIds.delete(taskId);
-}
-
-function calcTauMs(durationMs: number): number {
-  const ratio = 1 - 90 / 100;
-  return Math.max(1, -durationMs / Math.log(ratio));
-}
-
-function stopProgress(taskId: string) {
-  const id = progressTimers.get(taskId);
-  if (id) clearInterval(id);
-  progressTimers.delete(taskId);
 }
 
 function docName(doc: any): string {
@@ -270,7 +271,13 @@ export function bindTasksToOpenDocuments(
         taskId,
         {
           ...task,
-          ...(matched ? readDocumentIdentity(matched) : {}),
+          ...(matched
+            ? {
+                documentPath: readDocumentIdentity(matched).documentPath,
+                documentWidth: task.documentWidth ?? matched.width,
+                documentHeight: task.documentHeight ?? matched.height,
+              }
+            : {}),
           documentId:
             matched?.id ??
             (idWasReused
@@ -324,11 +331,26 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
   tasks: {},
   sessions: {},
   activeDocumentId: null,
+  setHistoryAssets: (taskId, assets) => {
+    const task = get().tasks[taskId];
+    if (!task) return;
+    set({
+      tasks: {
+        ...get().tasks,
+        [taskId]: { ...task, ...assets, deferredHistory: false },
+      },
+    });
+  },
 
   setToolResult: (taskId, toolResult) => {
     const task = get().tasks[taskId];
     if (!task) return;
-    set({ tasks: { ...get().tasks, [taskId]: { ...task, toolResult } } });
+    set({
+      tasks: {
+        ...get().tasks,
+        [taskId]: { ...task, toolResult, stage: "generate" },
+      },
+    });
     scheduleTaskHistoryMaintenance(get().tasks);
   },
 
@@ -342,6 +364,7 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
           ...task,
           selectionBounds: bounds,
           registrationReference: reference,
+          stage: "generate",
         },
       },
     });
@@ -396,6 +419,7 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
       ),
       tabType: input.tabType,
       modelId: input.modelId,
+      generationOptions: input.generationOptions,
       prompt: input.prompt,
       status: TASK_STATUS_RUNNING,
       progress: 0,
@@ -428,34 +452,13 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
     revokeRemovedTaskUrls(previousTasks, tasks);
     scheduleTaskHistoryMaintenance(tasks);
 
-    // Start the exponential progress animation.
-    const startedAt = Date.now();
-    const tauMs = calcTauMs(task.estimatedSeconds * 1000);
-    stopProgress(taskId);
-    progressTimers.set(
-      taskId,
-      setInterval(() => {
-        const t = get().tasks[taskId];
-        if (!t || t.status !== TASK_STATUS_RUNNING) {
-          stopProgress(taskId);
-          return;
-        }
-        const elapsed = Date.now() - startedAt;
-        const progress = Math.min(
-          99.99,
-          100 * (1 - Math.exp(-elapsed / tauMs)),
-        );
-        get().setProgress(taskId, progress);
-      }, 100),
-    );
-
     return task;
   },
 
   completeTask: (taskId, resultUrls, bounds, registrationReference = null) => {
     const task = get().tasks[taskId];
     if (!task || task.status !== TASK_STATUS_RUNNING) return;
-    stopProgress(taskId);
+
     const sessions = { ...get().sessions };
     const session = sessions[task.documentId];
     if (session) {
@@ -487,7 +490,7 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
   failTask: (taskId, errorMessage) => {
     const task = get().tasks[taskId];
     if (!task || task.status !== TASK_STATUS_RUNNING) return;
-    stopProgress(taskId);
+
     const sessions = { ...get().sessions };
     const session = sessions[task.documentId];
     if (session) {
@@ -515,7 +518,7 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
     const task = get().tasks[taskId];
     if (!task || task.status !== TASK_STATUS_RUNNING) return;
     cancelledTaskIds.add(taskId);
-    stopProgress(taskId);
+
     const sessions = { ...get().sessions };
     const session = sessions[task.documentId];
     if (session) {
@@ -539,7 +542,6 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
   },
 
   clearTask: (taskId) => {
-    stopProgress(taskId);
     const tasks = { ...get().tasks };
     const task = tasks[taskId];
     if (!task) return;
@@ -688,7 +690,22 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
       scheduleTaskHistoryMaintenance(tasks);
     } else {
       scheduleTaskHistoryExpiration(tasks);
-      void clearPersistedTaskHistory()
+      const deferred = Object.values(tasks).filter(
+        (task) => task.deferredHistory,
+      );
+      const clearHistory =
+        deferred.length === 0
+          ? clearPersistedTaskHistory()
+          : (async () => {
+              // Disabling disk history must not invalidate results still available in this session.
+              for (const task of deferred) {
+                const assets = await loadDeferredHistoryAssets(task.taskId);
+                get().setHistoryAssets(task.taskId, assets);
+              }
+              if (!getTaskHistoryPersistenceEnabled())
+                await clearPersistedTaskHistory();
+            })();
+      void clearHistory
         .then(() => {
           if (getTaskHistoryPersistenceEnabled()) {
             scheduleTaskHistoryMaintenance(useTaskStore.getState().tasks);
@@ -705,7 +722,7 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
 }));
 
 export async function initializeTaskHistoryPersistence(): Promise<void> {
-  const tasks = await loadPersistedTaskHistory();
+  const tasks = await loadPersistedTaskHistory({ lazyAssets: true });
   useTaskStore.getState().restoreTaskHistory(tasks);
   useTaskStore.getState().syncOpenDocuments();
   scheduleTaskHistoryMaintenance(useTaskStore.getState().tasks);

@@ -4,6 +4,7 @@ import {
   type UpscaleDestination,
 } from "../../photoshop/commands/upscale-result";
 import { useTaskStore } from "../../store/task-store";
+import { ensureTaskAssets } from "./task-assets";
 
 const activePlacements = new Set<string>();
 
@@ -12,7 +13,8 @@ export async function placeToolTaskResult(
   destination?: UpscaleDestination,
 ) {
   if (activePlacements.has(taskId)) return;
-  const task = useTaskStore.getState().tasks[taskId];
+  const task = await ensureTaskAssets(taskId);
+  if (activePlacements.has(taskId)) return;
   if (!task?.toolResult || task.status !== "completed") return;
   const result = task.toolResult;
   if (

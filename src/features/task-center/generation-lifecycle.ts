@@ -1,4 +1,5 @@
 import type { GenerationCheckpoint } from "../../core/types/generation-checkpoint";
+import { ensureTaskAssets } from "./task-assets";
 import type { RegistrationFrame } from "../../core/registration";
 import type { SelectionBounds } from "../../photoshop/queries/selection";
 import { getDefaultSdkGenerationBridge } from "../../infrastructure/ai-sdk/generation-client";
@@ -28,7 +29,7 @@ export function taskGenerationCallbacks(taskId: string) {
 
 /** Queries an existing remote task only. This path never submits a new generation. */
 export async function resumeGenerationTask(taskId: string): Promise<void> {
-  const task = useTaskStore.getState().tasks[taskId];
+  const task = await ensureTaskAssets(taskId);
   if (!task?.checkpoint || task.status === "running") return;
   useTaskStore.getState().resumeTask(taskId);
   try {
@@ -42,12 +43,10 @@ export async function resumeGenerationTask(taskId: string): Promise<void> {
     if (task.toolResult?.kind === "layer-decomposition") {
       if (result.structuredOutput?.kind !== "layer-stack")
         throw new Error("Missing layer stack result");
-      useTaskStore
-        .getState()
-        .setToolResult(taskId, {
-          ...task.toolResult,
-          stack: result.structuredOutput,
-        });
+      useTaskStore.getState().setToolResult(taskId, {
+        ...task.toolResult,
+        stack: result.structuredOutput,
+      });
     }
     const urls =
       result.structuredOutput?.kind === "layer-stack"

@@ -33,6 +33,8 @@ import {
   getTaskHistoryPersistenceEnabled,
   setTaskHistoryPersistenceEnabled,
   getTaskHistoryRetentionHours,
+  getTaskHistoryCacheLimitMb,
+  setTaskHistoryCacheLimitMb,
   setTaskHistoryRetentionHours,
   getProviders,
   isProviderEnabled,
@@ -41,6 +43,7 @@ import {
 import { t, getAvailableLanguages, getLanguage, type LangCode } from "../../i18n";
 import { useAppStore } from "../../store/app-store";
 import { useTaskStore } from "../../store/task-store";
+import { useHistoryHealth } from "../../store/history-health";
 import { ModelManager } from "../../core/models/model-manager";
 import type { Model } from "../../core/types";
 import { SpTextfield } from "../../shared/components/SpTextfield";
@@ -62,6 +65,8 @@ interface Props {
 }
 
 export const SettingsView = ({ onClose }: Props) => {
+  const cacheBytes = useHistoryHealth((state) => state.cacheBytes);
+  const [cacheLimitMb, setCacheLimitMb] = useState(getTaskHistoryCacheLimitMb);
   const setStoreLanguage = useAppStore((s) => s.setLanguage);
   const language = useAppStore((s) => s.language);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("general");
@@ -335,6 +340,24 @@ export const SettingsView = ({ onClose }: Props) => {
             <sp-divider />
 
             <sp-label>{t("label_task_history")}</sp-label>
+            <sp-label>
+              {t("history_cache_usage", {
+                size: String(Math.ceil(cacheBytes / 1024 / 1024)),
+              })}
+            </sp-label>
+            <SpPicker
+              value={String(cacheLimitMb)}
+              options={[256, 512, 1024, 2048, 4096].map((value) => ({
+                value: String(value),
+                label: `${value} MB`,
+              }))}
+              onChange={(value) => {
+                setTaskHistoryCacheLimitMb(Number(value));
+                setCacheLimitMb(Number(value));
+                useTaskStore.getState().applyTaskHistoryPersistenceSettings();
+              }}
+            />
+            <sp-body>{t("history_cache_limit_hint")}</sp-body>
             <SpCheckbox
               checked={persistTaskHistory}
               onChange={handleTaskHistoryPersistence}

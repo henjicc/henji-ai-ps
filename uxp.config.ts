@@ -96,6 +96,7 @@ const manifest: UXP_Manifest = {
     },
   ],
   requiredPermissions: {
+    clipboard: "readAndWrite",
     network: {
       // AI providers + arbitrary result image CDNs require open network access.
       // UXP accepts the literal "all"; the plugin types only model string[].

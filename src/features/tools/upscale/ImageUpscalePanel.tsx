@@ -53,6 +53,7 @@ export function ImageUpscalePanel() {
           ? result
           : await runToolTask({
               kind: "upscale",
+              parameters: { ...params, destination },
               modelId,
               prompt: model.name,
               isCancelled: () => cancelled.current,

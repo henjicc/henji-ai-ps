@@ -2,7 +2,8 @@ import { create } from "zustand";
 
 export const useHistoryHealth = create<{
   issue: "save" | "restore" | "partial" | null;
-}>()(() => ({ issue: null }));
+  cacheBytes: number;
+}>()(() => ({ issue: null, cacheBytes: 0 }));
 
 export function reportHistoryIssue(
   issue: "save" | "restore" | "partial" | null,

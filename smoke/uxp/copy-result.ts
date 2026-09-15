@@ -1,32 +1,12 @@
-export interface UxpClipboard {
-  writeText?: (data: { "text/plain": string }) => Promise<unknown>;
-  setContent?: (data: { "text/plain": string }) => Promise<unknown>;
-}
-
+import {
+  writeClipboard,
+  type UxpClipboard,
+} from "../../src/infrastructure/clipboard";
+export type { UxpClipboard } from "../../src/infrastructure/clipboard";
 export type CopyResultFeedback =
   | { status: "copied"; message: string }
   | { status: "empty"; message: string }
   | { status: "failed"; message: string };
-
-async function writeClipboard(
-  clipboard: UxpClipboard,
-  text: string,
-): Promise<void> {
-  const content = { "text/plain": text };
-  if (clipboard.writeText) {
-    try {
-      await clipboard.writeText(content);
-      return;
-    } catch (error) {
-      if (!clipboard.setContent) throw error;
-    }
-  }
-  if (clipboard.setContent) {
-    await clipboard.setContent(content);
-    return;
-  }
-  throw new Error("UXP clipboard write API is unavailable");
-}
 
 export async function copySmokeResult(
   resultJson: string | undefined,

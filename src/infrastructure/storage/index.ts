@@ -395,6 +395,16 @@ export function setPhotometricCorrectionScope(
 
 export const DEFAULT_TASK_HISTORY_RETENTION_HOURS = 24;
 
+export function getTaskHistoryCacheLimitMb(): number {
+  const value = Number(local().getItem("task_history_cache_limit_mb"));
+  return [256, 512, 1024, 2048, 4096].includes(value) ? value : 1024;
+}
+
+export function setTaskHistoryCacheLimitMb(value: number): void {
+  if (![256, 512, 1024, 2048, 4096].includes(value)) throw new Error("Invalid history cache limit");
+  local().setItem("task_history_cache_limit_mb", String(value));
+}
+
 export function getTaskHistoryPersistenceEnabled(): boolean {
   return local().getItem("task_history_persistence_enabled") !== "false";
 }

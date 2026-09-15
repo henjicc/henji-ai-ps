@@ -97,6 +97,7 @@ export const EditPanel = () => {
       documentId: ctx.documentId,
       documentName: ctx.documentName,
       tabType: "edit",
+      generationOptions: { ...controls },
       modelId: model.id,
       prompt,
       feather,
