@@ -127,9 +127,6 @@ export function ImageUpscalePanel() {
         minWidth: 0,
       }}
     >
-      <div style={{ fontSize: "12px", whiteSpace: "normal" }}>
-        {t("upscale_input_hint")}
-      </div>
       <div>
         <sp-label>{t("label_model")} · Fal</sp-label>
         <SpPicker
@@ -145,9 +142,6 @@ export function ImageUpscalePanel() {
           }}
           style={{ width: "100%" }}
         />
-      </div>
-      <div style={{ fontSize: "12px", whiteSpace: "normal" }}>
-        {t(model.hintKey)}
       </div>
       {visibleUpscaleParams(modelId, params).map((param) => {
         const label = t(`upscale_param_${param.transferKey}`);
@@ -223,13 +217,6 @@ export function ImageUpscalePanel() {
           }}
           style={{ width: "100%" }}
         />
-      </div>
-      <div style={{ fontSize: "12px", whiteSpace: "normal" }}>
-        {t(
-          destination === "new-document"
-            ? "upscale_new_hint"
-            : "upscale_fit_hint",
-        )}
       </div>
       <sp-button
         variant="cta"

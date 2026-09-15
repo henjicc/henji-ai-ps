@@ -25,7 +25,6 @@ export const UPSCALE_MODELS = PHOTOSHOP_UPSCALE_PACKS.map((pack, index) => {
   return {
     id: model.meta.id,
     name: names[index],
-    hintKey: `upscale_hint_${index}`,
     params: model.params,
   };
 });

@@ -6,9 +6,7 @@ export const imageUpscaleTool: Tool = {
   get name() {
     return t("tool_upscale");
   },
-  get description() {
-    return t("upscale_input_hint");
-  },
+  description: "",
   custom: true,
   hideRunButton: true,
   parameters: [],

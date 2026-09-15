@@ -34,21 +34,9 @@ export const translations: Record<LangCode, Record<string, string>> = {
       "可以尝试恢复此面板。若再次出错，请复制下方诊断信息反馈。",
     panel_error_retry: "恢复面板",
     tool_upscale: "AI 放大",
-    upscale_input_hint:
-      "放大整张文档的可见内容，忽略选区。按原像素尺寸上传 PNG；超出上传限制会提示，不自动缩小。",
     upscale_destination: "结果放置方式",
     upscale_new_document: "新文档（保留放大尺寸）",
     upscale_fit_original: "贴合原图大小",
-    upscale_new_hint: "按返回图片的实际像素尺寸打开新文档。",
-    upscale_fit_hint:
-      "在来源文档顶部新增智能对象，贴合整张原图；内部保留放大像素，文档尺寸不变。",
-    upscale_hint_0:
-      "支持 2× / 4×。噪声强度可调；需要透明背景时请选择透明图模型。",
-    upscale_hint_1:
-      "支持 2× / 4×，可选精确、创意或生成模式。透明素材请使用 Topaz Transparent。",
-    upscale_hint_2: "固定 4×，保留透明通道，适合透明素材。",
-    upscale_hint_3: "约 2×，输出最高 10MP；可保留透明通道。",
-    upscale_hint_4: "最高约 2×，可调相似度与细节。实际输出以返回图片为准。",
     upscale_param_upscaleFactor: "放大倍率",
     upscale_param_noiseScale: "噪声强度",
     upscale_param_upscaleMode: "放大模式",
@@ -444,24 +432,9 @@ export const translations: Record<LangCode, Record<string, string>> = {
       "Try restoring this panel. If it fails again, copy the diagnostics below for support.",
     panel_error_retry: "Restore panel",
     tool_upscale: "AI Upscale",
-    upscale_input_hint:
-      "Upscale all visible document content, ignoring the selection. Uploads PNG at original pixel dimensions; oversized inputs are rejected, never silently reduced.",
     upscale_destination: "Output destination",
     upscale_new_document: "New document (full resolution)",
     upscale_fit_original: "Fit original image size",
-    upscale_new_hint:
-      "Open a new document at the returned image's actual pixel dimensions.",
-    upscale_fit_hint:
-      "Add a smart object at the top of the source document, fitted to its canvas. Keeps full resolution inside; document size stays unchanged.",
-    upscale_hint_0:
-      "2× / 4× with noise control. For transparent backgrounds, choose a transparency-preserving model.",
-    upscale_hint_1:
-      "2× / 4× with precision, creative or generative modes. Use Topaz Transparent for transparent assets.",
-    upscale_hint_2: "Fixed 4× with alpha preservation for transparent assets.",
-    upscale_hint_3:
-      "Approximately 2×, up to 10MP output; optional alpha preservation.",
-    upscale_hint_4:
-      "Up to approximately 2× with resemblance and detail controls. Actual output dimensions may vary.",
     upscale_param_upscaleFactor: "Scale",
     upscale_param_noiseScale: "Noise strength",
     upscale_param_upscaleMode: "Mode",
