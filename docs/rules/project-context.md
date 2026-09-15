@@ -1,0 +1,46 @@
+---
+template_state: ready
+---
+
+# 项目上下文
+
+> 读取时机：进入项目、恢复上下文，或查找项目事实与权威入口时。
+> 状态只表示规则已适配，不表示功能、实机验证或远端同步已完成。依赖精确版本以配置与锁文件为准。
+
+## 目标与边界
+
+- “痕迹AI”是 Photoshop UXP 图片生成插件，提供编辑、生成、图片工具与任务中心；React 是面板实现技术，不将插件设计成网站。
+- 工程已从原生实现迁移到仓库根。迁移基线保持原有 UX 与行为；后续仅按用户需求变更，不自行增加界面说明或兼容承诺。
+- 宿主兼容、面板 ID 和权限以 [uxp.config.ts](../../uxp.config.ts) 为准：Photoshop ≥ 23.0.0、manifestVersion 5、apiVersion 2。
+- 使用 Bolt UXP、Vite、React、TypeScript strict、Zustand、Vitest。原生 `sp-*` 控件经本地 React 包装组件使用，不依赖 swc-react 包装。
+- Node 22.x 与 CI 保持一致；使用 [package.json](../../package.json) 锁定的 pnpm，精确依赖见 [pnpm-lock.yaml](../../pnpm-lock.yaml)。未经需求支持不升级 React、Vite、Bolt、TypeScript 或 SDK。
+- 当前不引入代码混淆、Hybrid C++ 或自建后端；这些只是可能的未来方案，并非已批准实施计划。
+
+## 权威入口
+
+| 事实或能力                 | 入口                                                                                                 |
+| -------------------------- | ---------------------------------------------------------------------------------------------------- |
+| 安装、开发、检查与构建命令 | [package.json](../../package.json)                                                                   |
+| 插件清单、宿主与权限       | [uxp.config.ts](../../uxp.config.ts)                                                                 |
+| 构建模式、压缩与 sourcemap | [vite.config.ts](../../vite.config.ts)                                                               |
+| 静态面板节点与 React 挂载  | [index.html](../../index.html)、[src/main.tsx](../../src/main.tsx)                                   |
+| 分层、模型、SDK 和任务约束 | [architecture.md](architecture.md)                                                                   |
+| 控件和共享样式             | [src/shared/components](../../src/shared/components/)、[src/shared/styles](../../src/shared/styles/) |
+| 密钥与偏好存储             | [src/infrastructure/storage/index.ts](../../src/infrastructure/storage/index.ts)                     |
+| SDK 宿主桥接               | [src/infrastructure/ai-sdk](../../src/infrastructure/ai-sdk/)                                        |
+| 自动检查与发布             | [check.yml](../../.github/workflows/check.yml)、[release.yml](../../.github/workflows/release.yml)   |
+| 图片模型资料               | [docs/model-adaptation/README.md](../model-adaptation/README.md)                                     |
+| 迁移历史与旧行为基线       | [migration-status.md](migration-status.md)、[old_version](../../old_version/) 及 Git 历史            |
+
+图片模型资料仅存放在 `docs/model-adaptation/`；不在该目录保留 PPIO、视频模型资料，不重新创建根目录 `api_docs/`。旧归档中的 PPIO 是历史内容，不是当前适配入口。
+
+## 运行与验证边界
+
+- 在仓库根安装依赖；CI 使用 `pnpm install --frozen-lockfile`。
+- `pnpm dev` 是 Vite 构建监听，配合 UXP Developer Tool 加载 `dist`；不是普通浏览器页面服务。热更新配置见 `uxp.config.ts`。
+- `pnpm build` 生成可调试产物；`pnpm ccx` / `pnpm zip` 生成压缩发布产物。它们共用 `dist`，执行前遵循 [验证规则](testing.md) 的产物协调约定。
+- `dist/manifest.json` 从 `uxp.config.ts` 生成，禁止手改 `dist`。静态面板节点必须保留在 `index.html`，详见 [宿主规则](photoshop-api-rules.md)。
+- 自动检查入口是 `pnpm check`，包含类型、lint、测试、构建及 SDK / smoke 门禁；按改动风险选择子检查，不每次运行全套。
+- SDK 冒烟脚本位于 [scripts](../../scripts/)，专用面板位于 [smoke/uxp](../../smoke/uxp/)；脚本检查不等于 Photoshop 实机验证。
+- UXP / Photoshop 运行时验证默认由用户执行；需要宿主冒烟时先阅读对应脚本并核对目标、凭据、费用与授权。
+- 不自动启动、停止或重载用户的 Photoshop / UXP Developer Tool。开发监听进程先确认归属，处理方式见 [testing.md](testing.md)。
