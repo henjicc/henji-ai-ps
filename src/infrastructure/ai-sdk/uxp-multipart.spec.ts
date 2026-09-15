@@ -24,11 +24,52 @@ function useRestrictedFormData(ownAppend = false) {
   vi.stubGlobal("FormData", RestrictedFormData);
 }
 
+function useFilenameDroppingFormData() {
+  class FilenameDroppingFormData {
+    private values = new Map<string, string | Blob>();
+
+    append(name: string, value: string | Blob) {
+      this.values.set(name, value);
+    }
+
+    get(name: string) {
+      return this.values.get(name) ?? null;
+    }
+  }
+  vi.stubGlobal("FormData", FilenameDroppingFormData);
+}
+
 afterEach(() => {
   vi.unstubAllGlobals();
 });
 
 describe("UXP multipart compatibility", () => {
+  it("preserves filenames when native append accepts Blob but silently drops the filename (UXP 9.3)", async () => {
+    useFilenameDroppingFormData();
+    const blob = new Blob([new Uint8Array([255, 216, 255])], {
+      type: "image/jpeg",
+    });
+    const native = new FormData();
+    native.append("file", blob, "composite.jpg");
+    expect(native.get("file")).toBe(blob);
+    expect(native.get("file")).not.toHaveProperty("name");
+
+    installUxpMultipartCompatibility();
+    const form = new FormData();
+    form.append("file", blob, "composite.jpg");
+    const prepared = await prepareUxpMultipart({ body: form });
+    expect(prepared?.body).toBeInstanceOf(ArrayBuffer);
+    const decoded = await new Response(prepared?.body, {
+      headers: prepared?.headers,
+    }).formData();
+    const file = decoded.get("file") as File;
+    expect(file.name).toBe("composite.jpg");
+    expect(file.type).toBe("image/jpeg");
+    expect(new Uint8Array(await file.arrayBuffer())).toEqual(
+      new Uint8Array([255, 216, 255]),
+    );
+  });
+
   it("reproduces the native Blob rejection and preserves multipart bytes, MIME and filename", async () => {
     useRestrictedFormData();
     const bytes = new Uint8Array([0xff, 0xd8, 0xff, 0, 128, 255]);
@@ -104,15 +145,15 @@ describe("UXP multipart compatibility", () => {
     );
   });
 
-  it.each([
-    { provider: "kie", ownAppend: false },
-    { provider: "apimart", ownAppend: false },
-    { provider: "kie", ownAppend: true },
-    { provider: "apimart", ownAppend: true },
-  ])(
-    "executes the actual $provider SDK uploader (ownAppend=$ownAppend)",
-    async ({ provider, ownAppend }) => {
-      useRestrictedFormData(ownAppend);
+  it.each(
+    ["kie", "apimart"].flatMap((provider) =>
+      ["prototype", "own", "filename-drop"].map((host) => ({ provider, host })),
+    ),
+  )(
+    "executes the actual $provider SDK uploader (host=$host)",
+    async ({ provider, host }) => {
+      if (host === "filename-drop") useFilenameDroppingFormData();
+      else useRestrictedFormData(host === "own");
       const uploads: RequestInit[] = [];
       const runtime = createUxpRuntimeContext({
         fetcher: async (url, init) => {

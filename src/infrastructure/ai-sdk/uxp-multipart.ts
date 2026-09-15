@@ -2,8 +2,8 @@ type Part = { name: string; value: string | Blob; filename?: string };
 const pendingForms = new WeakMap<FormData, Part[]>();
 const adaptedPrototypes = new WeakSet<object>();
 
-/** SDK uploaders use browser Blob parts. Patch only hosts which reject that
- * standard API, and serialize these forms in our transport before native fetch.
+/** SDK uploaders use browser Blob parts. Patch hosts which reject them or lose
+ * their filenames, and serialize these forms before native fetch.
  * SDK 0.4.1 has no injectable FormData factory; this stays inside the plugin JS realm. */
 export function installUxpMultipartCompatibility(): void {
   const NativeFormData = FormData;
@@ -13,7 +13,11 @@ export function installUxpMultipartCompatibility(): void {
   const blob = new Blob([new Uint8Array([0])]);
   try {
     probe.append("probe", blob, "probe.bin");
-    return;
+    // UXP 9.3 accepts Blob but discards append's filename, sending "blob" on
+    // the wire. Standard FormData retains it in a File; acceptance is not enough.
+    const stored = typeof probe.get === "function" ? probe.get("probe") : null;
+    if (stored && typeof stored !== "string" && stored.name === "probe.bin")
+      return;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     if (!/file.*type|blob|support/i.test(message)) throw error;
