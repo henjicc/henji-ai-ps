@@ -3,11 +3,9 @@ import {
   runToolTask,
   markToolResultPlaced,
 } from "../../task-center/run-tool-task";
-import { Layers } from "lucide-react";
 import { t } from "../../../i18n";
 import { SpPicker } from "../../../shared/components/SpPicker";
 import { SpTextfield } from "../../../shared/components/SpTextfield";
-import { UXPIcon } from "../../../shared/components/UXPIcon";
 import { LAYER_DECOMPOSITION_MODELS } from "./models";
 import { sanitizeLogValue } from "../../../infrastructure/ai-sdk/logger";
 import {
@@ -147,6 +145,7 @@ export function LayerDecompositionPanel() {
       <div>
         <sp-label>{t("layer_decomposition_prompt")}</sp-label>
         <SpTextfield
+          multiline
           value={prompt}
           onChange={setPrompt}
           style={{ width: "100%" }}
@@ -158,7 +157,6 @@ export function LayerDecompositionPanel() {
         onClick={() => void run()}
         style={{ width: "100%" }}
       >
-        <UXPIcon icon={Layers} size={16} />
         {stage
           ? t(`layer_decomposition_${stage}`)
           : t("tool_layer_decomposition")}
