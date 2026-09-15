@@ -16,6 +16,7 @@ import {
   type TaskStatus,
 } from "../../store/task-store";
 import { placeResultForTask } from "./place-result";
+import { HistoryStatus } from "./HistoryStatus";
 
 type TaskFilter = "all" | "current";
 
@@ -205,6 +206,7 @@ export function TaskCenter() {
 
   return (
     <section className="task-center-panel-root">
+      <HistoryStatus />
       <nav
         className="tab-header task-filter"
         role="tablist"

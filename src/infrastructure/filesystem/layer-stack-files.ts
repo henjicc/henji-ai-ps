@@ -1,5 +1,6 @@
 import { uxp } from "../../globals";
 import { base64ToArrayBuffer } from "../../shared/utils";
+import { readImageBytes } from "../network/read-image";
 
 export async function createImageTempFile(extension: string) {
   const folder = await uxp.storage.localFileSystem.getTemporaryFolder();
@@ -38,7 +39,7 @@ export async function downloadLayerFile(
     buffer = base64ToArrayBuffer(url.slice(url.indexOf(",") + 1));
   } else {
     if (!/^https:\/\//i.test(url)) throw new Error("Invalid layer image URL");
-    buffer = await fetchLayerBytes(url, isCancelled);
+    buffer = (await readImageBytes(url, { isCancelled })).data;
   }
   if (isCancelled()) throw new Error("Cancelled");
   if (!buffer.byteLength) throw new Error("Empty layer image");
@@ -49,40 +50,6 @@ export async function downloadLayerFile(
   } catch (error) {
     await removeImageTempFile(file);
     throw error;
-  }
-}
-
-async function fetchLayerBytes(
-  url: string,
-  isCancelled: () => boolean,
-): Promise<ArrayBuffer> {
-  const controller =
-    typeof AbortController === "function" ? new AbortController() : undefined;
-  let timer: ReturnType<typeof setInterval> | undefined;
-  const started = Date.now();
-  const interrupted = new Promise<never>((_resolve, reject) => {
-    timer = setInterval(() => {
-      if (isCancelled() || Date.now() - started >= 120000) {
-        controller?.abort();
-        reject(
-          new Error(isCancelled() ? "Cancelled" : "Layer download timed out"),
-        );
-      }
-    }, 100);
-  });
-  try {
-    const download = async () => {
-      const response = await fetch(
-        url,
-        controller ? { signal: controller.signal } : undefined,
-      );
-      if (!response.ok)
-        throw new Error(`Layer download failed (${response.status})`);
-      return response.arrayBuffer();
-    };
-    return await Promise.race([download(), interrupted]);
-  } finally {
-    if (timer) clearInterval(timer);
   }
 }
 

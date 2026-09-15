@@ -285,11 +285,7 @@ export async function placeImageToSelection(
 
   try {
     if (imageUrl.startsWith("http") || imageUrl.startsWith("blob:")) {
-      const response = await fetch(imageUrl);
-      if (!response.ok) {
-        throw new Error(`Failed to read image source (${response.status})`);
-      }
-      const buffer = await response.arrayBuffer();
+      const { data: buffer } = await readImageBytes(imageUrl);
       await tempFile.write(buffer, { format: formats.binary });
     } else {
       let b64 = imageUrl;
@@ -671,3 +667,4 @@ export async function applyPlacementMask(
     { commandName: "Apply Generated Image Mask" },
   );
 }
+import { readImageBytes } from "../../infrastructure/network/read-image";

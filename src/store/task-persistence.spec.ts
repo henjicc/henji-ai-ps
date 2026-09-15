@@ -259,4 +259,40 @@ describe("task history persistence", () => {
 
     await clearPersistedTaskHistory();
   });
+
+  it("recovers the last valid index and its assets after a torn write", async () => {
+    const old = makeTask("previous");
+    await persistTaskHistoryImmediately({ previous: old });
+    const folder = (await dataFolder.getEntry(
+      "task-history-v1",
+    )) as MemoryFolder;
+    const index = (await folder.getEntry("history.json")) as MemoryFile;
+    vi.spyOn(index, "write").mockImplementationOnce(async () => {
+      index.content = "{torn";
+      throw new Error("disk interrupted");
+    });
+    await expect(
+      persistTaskHistoryImmediately({ latest: makeTask("latest") }),
+    ).rejects.toThrow("disk interrupted");
+    const restored = await loadPersistedTaskHistory();
+    expect(restored.previous.resultUrls).toEqual(["blob:restored-result"]);
+    expect(restored.latest).toBeUndefined();
+    await clearPersistedTaskHistory();
+  });
+
+  it("isolates unreadable result and reference files from other tasks", async () => {
+    await persistTaskHistoryImmediately({ a: makeTask("a"), b: makeTask("b") });
+    const folder = (await dataFolder.getEntry(
+      "task-history-v1",
+    )) as MemoryFolder;
+    const image = (await folder.getEntry("a_result_0.bin")) as MemoryFile;
+    const frame = (await folder.getEntry("a_reference.bin")) as MemoryFile;
+    vi.spyOn(image, "read").mockRejectedValue(new Error("unreadable"));
+    vi.spyOn(frame, "read").mockRejectedValue(new Error("unreadable"));
+    const restored = await loadPersistedTaskHistory();
+    expect(restored.a.resultUrls).toEqual(["https://example.com/result.png"]);
+    expect(restored.a.registrationReference).toBeNull();
+    expect(restored.b.resultUrls).toEqual(["blob:restored-result"]);
+    await clearPersistedTaskHistory();
+  });
 });

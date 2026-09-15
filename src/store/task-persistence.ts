@@ -2,6 +2,8 @@ import type { RegistrationFrame } from "../core/registration";
 import type { Task } from "./task-store";
 import { base64ToArrayBuffer } from "../shared/utils";
 import { uxp } from "../globals";
+import { readImageBytes } from "../infrastructure/network/read-image";
+import { reportHistoryIssue } from "./history-health";
 import {
   getTaskHistoryPersistenceEnabled,
   getTaskHistoryRetentionHours,
@@ -9,6 +11,7 @@ import {
 
 const HISTORY_FOLDER_NAME = "task-history-v1";
 const HISTORY_INDEX_NAME = "history.json";
+const HISTORY_BACKUP_NAME = "history.backup.json";
 const HISTORY_SCHEMA_VERSION = 1;
 const PERSIST_DEBOUNCE_MS = 300;
 
@@ -174,12 +177,7 @@ async function readImageSource(
     return { data: base64ToArrayBuffer(url), mimeType: "image/png" };
   }
 
-  const response = await fetch(url);
-  if (!response.ok) {
-    throw new Error(`result image download failed (${response.status})`);
-  }
-  const data = await response.arrayBuffer();
-  const headerMime = response.headers.get("content-type")?.split(";")[0];
+  const { data, mimeType: headerMime } = await readImageBytes(url);
   return {
     data,
     mimeType:
@@ -264,7 +262,8 @@ async function persistNow(tasks: Record<string, Task>): Promise<void> {
 
   const entries = await folder.getEntries();
   const existingNames = new Set(entries.map((entry) => entry.name));
-  const keepNames = new Set<string>([HISTORY_INDEX_NAME]);
+  const keepNames = new Set<string>([HISTORY_INDEX_NAME, HISTORY_BACKUP_NAME]);
+  let partial = false;
   const persistedTasks: PersistedTask[] = [];
 
   for (const task of Object.values(retained)) {
@@ -281,6 +280,7 @@ async function persistNow(tasks: Record<string, Task>): Promise<void> {
         results.push(result);
         if (result.fileName) keepNames.add(result.fileName);
       } catch (error) {
+        partial = true;
         console.warn("[TaskHistory] result cache failed", {
           taskId: task.taskId,
           index,
@@ -292,15 +292,20 @@ async function persistNow(tasks: Record<string, Task>): Promise<void> {
 
     let registrationReference: PersistedFrame | undefined;
     if (task.registrationReference) {
-      registrationReference = await persistFrame(
-        folder,
-        existingNames,
-        task,
-        task.registrationReference,
-      );
-      keepNames.add(registrationReference.dataFileName);
-      if (registrationReference.validMaskFileName) {
-        keepNames.add(registrationReference.validMaskFileName);
+      try {
+        registrationReference = await persistFrame(
+          folder,
+          existingNames,
+          task,
+          task.registrationReference,
+        );
+        keepNames.add(registrationReference.dataFileName);
+        if (registrationReference.validMaskFileName) {
+          keepNames.add(registrationReference.validMaskFileName);
+        }
+      } catch (error) {
+        partial = true;
+        console.warn("[TaskHistory] reference cache failed", error);
       }
     }
 
@@ -326,6 +331,29 @@ async function persistNow(tasks: Record<string, Task>): Promise<void> {
     savedAt: Date.now(),
     tasks: persistedTasks,
   };
+  // Keep the previous valid snapshot and all of its assets until the next commit.
+  // A crash while overwriting either index always leaves the other valid index intact.
+  const previous = await readHistoryIndex(folder, HISTORY_INDEX_NAME);
+  const backup =
+    previous ?? (await readHistoryIndex(folder, HISTORY_BACKUP_NAME));
+  if (previous) {
+    const backupFile = await folder.createFile(HISTORY_BACKUP_NAME, {
+      overwrite: true,
+    });
+    await backupFile.write(JSON.stringify(previous), {
+      format: storageFormats().utf8,
+    });
+  }
+  for (const entry of backup?.tasks ?? []) {
+    for (const result of entry.results ?? []) {
+      if (result.fileName) keepNames.add(result.fileName);
+    }
+    if (entry.registrationReference) {
+      keepNames.add(entry.registrationReference.dataFileName);
+      if (entry.registrationReference.validMaskFileName)
+        keepNames.add(entry.registrationReference.validMaskFileName);
+    }
+  }
   const indexFile = await folder.createFile(HISTORY_INDEX_NAME, {
     overwrite: true,
   });
@@ -336,8 +364,14 @@ async function persistNow(tasks: Record<string, Task>): Promise<void> {
   await Promise.all(
     entries
       .filter((entry) => entry.isFile && !keepNames.has(entry.name))
-      .map((entry) => entry.delete().catch(() => 0)),
+      .map((entry) =>
+        entry.delete().catch((error) => {
+          partial = true;
+          console.warn("[TaskHistory] cache cleanup failed", error);
+        }),
+      ),
   );
+  reportHistoryIssue(partial ? "partial" : null);
 }
 
 /** Flush immediately for startup/settings flows and deterministic tests. */
@@ -347,6 +381,9 @@ export async function persistTaskHistoryImmediately(
   if (restoreState !== "ready") return;
   await enqueueHistoryIo(async () => {
     if (restoreState === "ready") await persistNow(tasks);
+  }).catch((error) => {
+    reportHistoryIssue("save");
+    throw error;
   });
 }
 
@@ -357,6 +394,23 @@ function isPersistedHistory(value: unknown): value is PersistedHistory {
     candidate.version === HISTORY_SCHEMA_VERSION &&
     Array.isArray(candidate.tasks)
   );
+}
+
+async function readHistoryIndex(
+  folder: RuntimeFolder,
+  name: string,
+): Promise<PersistedHistory | null> {
+  const file = await getFile(folder, name);
+  if (!file) return null;
+  try {
+    const raw = await file.read({ format: storageFormats().utf8 });
+    if (typeof raw !== "string") return null;
+    const value: unknown = JSON.parse(raw);
+    return isPersistedHistory(value) ? value : null;
+  } catch (error) {
+    console.warn("[TaskHistory] index unavailable", name, error);
+    return null;
+  }
 }
 
 async function restoreFrame(
@@ -422,19 +476,19 @@ export async function loadPersistedTaskHistory(): Promise<
         return {};
       }
       const indexFile = await getFile(folder, HISTORY_INDEX_NAME);
-      if (!indexFile) {
+      const backupFile = await getFile(folder, HISTORY_BACKUP_NAME);
+      if (!indexFile && !backupFile) {
         markReady();
         return {};
       }
 
-      const raw = await indexFile.read({ format: storageFormats().utf8 });
-      if (typeof raw !== "string") {
-        throw new Error("Task history index is not text");
-      }
-      const history: unknown = JSON.parse(raw);
-      if (!isPersistedHistory(history)) {
+      const primary = await readHistoryIndex(folder, HISTORY_INDEX_NAME);
+      const history =
+        primary ?? (await readHistoryIndex(folder, HISTORY_BACKUP_NAME));
+      if (!history) {
         throw new Error("Task history schema is unsupported or invalid");
       }
+      let partial = !primary;
 
       const cutoff =
         Date.now() - getTaskHistoryRetentionHours() * 60 * 60 * 1000;
@@ -447,11 +501,29 @@ export async function loadPersistedTaskHistory(): Promise<
         ) {
           continue;
         }
+        if (!Array.isArray(persisted.results)) {
+          partial = true;
+          continue;
+        }
         const resultUrls = await Promise.all(
-          persisted.results.map((result) => restoreResultUrl(folder, result)),
+          persisted.results.map(async (result) => {
+            try {
+              return await restoreResultUrl(folder, result);
+            } catch (error) {
+              partial = true;
+              console.warn("[TaskHistory] result restore failed", error);
+              return result?.originalUrl || "";
+            }
+          }),
         );
         const registrationReference = persisted.registrationReference
-          ? await restoreFrame(folder, persisted.registrationReference)
+          ? await restoreFrame(folder, persisted.registrationReference).catch(
+              (error) => {
+                partial = true;
+                console.warn("[TaskHistory] reference restore failed", error);
+                return null;
+              },
+            )
           : null;
         restored[persisted.task.taskId] = {
           ...persisted.task,
@@ -466,6 +538,7 @@ export async function loadPersistedTaskHistory(): Promise<
         };
       }
       markReady();
+      reportHistoryIssue(partial ? "partial" : null);
       console.log("[TaskHistory] restored", {
         tasks: Object.keys(restored).length,
         retentionHours: getTaskHistoryRetentionHours(),
@@ -474,6 +547,7 @@ export async function loadPersistedTaskHistory(): Promise<
     } catch (error) {
       if (historyOperationVersion === operationVersion) {
         restoreState = "failed";
+        reportHistoryIssue("restore");
       }
       console.warn(
         "[TaskHistory] restore failed",
@@ -509,12 +583,13 @@ export function scheduleTaskHistoryPersistence(
     if (restoreState !== "ready") return;
     void enqueueHistoryIo(async () => {
       if (restoreState === "ready") await persistNow(snapshot);
-    }).catch((error) =>
-        console.warn(
-          "[TaskHistory] persist failed",
-          error instanceof Error ? error.message : String(error),
-        ),
+    }).catch((error) => {
+      reportHistoryIssue("save");
+      console.warn(
+        "[TaskHistory] persist failed",
+        error instanceof Error ? error.message : String(error),
       );
+    });
   }, PERSIST_DEBOUNCE_MS);
 }
 

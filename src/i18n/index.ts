@@ -4,6 +4,10 @@ export type LangCode = "zh" | "en";
 
 export const translations: Record<LangCode, Record<string, string>> = {
   zh: {
+    history_issue_save: "历史记录尚未保存成功。请保留面板，稍后重试。",
+    history_issue_restore: "历史记录暂时无法读取，原缓存已保留。请重试恢复。",
+    history_issue_partial: "部分历史记录或图片缓存不可用，已保留可恢复的结果。",
+    history_retry: "重试历史记录",
     panel_error_title: "面板遇到错误",
     panel_error_hint:
       "可以尝试恢复此面板。若再次出错，请复制下方诊断信息反馈。",
@@ -382,6 +386,13 @@ export const translations: Record<LangCode, Record<string, string>> = {
   },
 
   en: {
+    history_issue_save:
+      "History could not be saved. Keep the panel open and retry.",
+    history_issue_restore:
+      "History could not be restored. Original cache files have been preserved.",
+    history_issue_partial:
+      "Some history or cached images are unavailable. Recoverable results have been retained.",
+    history_retry: "Retry history",
     panel_error_title: "This panel encountered an error",
     panel_error_hint:
       "Try restoring this panel. If it fails again, copy the diagnostics below for support.",
