@@ -145,6 +145,25 @@ function TaskRow({ task }: { task: Task }) {
       {task.status === TASK_STATUS_FAILED && task.errorMessage && (
         <div className="task-error">{task.errorMessage}</div>
       )}
+      {!task.isOpen && task.status !== TASK_STATUS_RUNNING && (
+        <sp-button
+          disabled={activeDocumentId == null}
+          onClick={() => {
+            if (activeDocumentId == null) return;
+            try {
+              useTaskStore
+                .getState()
+                .bindTaskToDocument(task.taskId, activeDocumentId);
+            } catch (error) {
+              void app.showAlert(
+                error instanceof Error ? error.message : String(error),
+              );
+            }
+          }}
+        >
+          {t("task_bind_current")}
+        </sp-button>
+      )}
 
       {task.status === TASK_STATUS_COMPLETED && task.resultUrls.length > 0 && (
         <div className="task-results">

@@ -49,6 +49,7 @@ async function executeResultPlacement(
   url: string,
   updatePlacement: (taskId: string, patch: PlacementPatch) => void,
 ): Promise<void> {
+  if (!task.isOpen) throw new Error("Please associate this task with an open document first");
   const layerId = task.lastPlacedLayerId;
   const stillExists = layerId ? layerExists(layerId, task.documentId) : false;
   const currentSettings =

@@ -4,6 +4,7 @@ export type LangCode = "zh" | "en";
 
 export const translations: Record<LangCode, Record<string, string>> = {
   zh: {
+    task_bind_current: "关联到当前文档",
     history_issue_save: "历史记录尚未保存成功。请保留面板，稍后重试。",
     history_issue_restore: "历史记录暂时无法读取，原缓存已保留。请重试恢复。",
     history_issue_partial: "部分历史记录或图片缓存不可用，已保留可恢复的结果。",
@@ -386,6 +387,7 @@ export const translations: Record<LangCode, Record<string, string>> = {
   },
 
   en: {
+    task_bind_current: "Associate with current document",
     history_issue_save:
       "History could not be saved. Keep the panel open and retry.",
     history_issue_restore:

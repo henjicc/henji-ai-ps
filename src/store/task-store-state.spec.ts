@@ -184,19 +184,48 @@ describe("task document binding", () => {
     expect(bound.task.isOpen).toBe(false);
   });
 
-  it("rebinds restored history by an unambiguous document name", () => {
+  it("does not trust a unique document name after a restart", () => {
     const task = makeTask("task", { isOpen: false });
 
-    const bound = bindTasksToOpenDocuments(
-      { task },
-      [
-        { id: 1, name: "Different.psd" },
-        { id: 2, name: "Before.psd" },
-      ],
-    );
+    const bound = bindTasksToOpenDocuments({ task }, [
+      { id: 1, name: "Different.psd" },
+      { id: 2, name: "Before.psd" },
+    ]);
 
-    expect(bound.task.documentId).toBe(2);
+    expect(bound.task.documentId).toBeLessThan(0);
     expect(bound.task.documentName).toBe("Before.psd");
+    expect(bound.task.isOpen).toBe(false);
+  });
+
+  it("rebinds only a matching saved path and dimensions", () => {
+    const task = makeTask("task", {
+      isOpen: false,
+      documentPath: "/a/Before.psd",
+      documentWidth: 100,
+      documentHeight: 100,
+    });
+    const bound = bindTasksToOpenDocuments({ task }, [
+      {
+        id: 1,
+        name: "Before.psd",
+        path: "/b/Before.psd",
+        width: 100,
+        height: 100,
+      },
+      {
+        id: 2,
+        name: "Before.psd",
+        path: "/a/Before.psd",
+        width: 100,
+        height: 100,
+      },
+    ]);
+    expect(bound.task.documentId).toBe(2);
     expect(bound.task.isOpen).toBe(true);
+    expect(
+      bindTasksToOpenDocuments({ task }, [
+        { id: 2, path: "/a/Before.psd", width: 200, height: 100 },
+      ]).task.isOpen,
+    ).toBe(false);
   });
 });

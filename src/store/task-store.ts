@@ -1,5 +1,9 @@
 import { create } from "zustand";
 import { app, core } from "../photoshop/host";
+import {
+  readDocumentIdentity,
+  type DocumentIdentity,
+} from "../photoshop/queries/document-identity";
 import type { SelectionBounds } from "../photoshop/queries/selection";
 import type { MaskMode } from "../photoshop/commands/layer";
 import type {
@@ -44,7 +48,7 @@ export type RegistrationPlacementStatus =
   | "unavailable"
   | "error";
 
-export interface Task {
+export interface Task extends DocumentIdentity {
   taskId: string;
   documentId: number;
   documentName: string;
@@ -130,6 +134,7 @@ interface TaskStoreState {
   ) => void;
   syncOpenDocuments: () => void;
   restoreTaskHistory: (tasks: Record<string, Task>) => void;
+  bindTaskToDocument: (taskId: string, documentId: number) => void;
   applyTaskHistoryPersistenceSettings: (pruneExpired?: boolean) => void;
 }
 
@@ -223,32 +228,31 @@ export function bindTasksToOpenDocuments(
   tasks: Record<string, Task>,
   documents: readonly any[] = app.documents as any[],
 ): Record<string, Task> {
-  const byName = new Map<string, any[]>();
-  documents.forEach((document) => {
-    const name = docName(document);
-    byName.set(name, [...(byName.get(name) ?? []), document]);
-  });
-
   return Object.fromEntries(
     Object.entries(tasks).map(([taskId, task]) => {
       const sameId = documents.find(
         (document) => document.id === task.documentId,
       );
-      const exact =
-        sameId && docName(sameId) === task.documentName ? sameId : null;
-      const sameName = byName.get(task.documentName) ?? [];
-      // Tasks created in this session can safely follow a Save As / rename by
-      // document ID. Restored tasks are marked isOpen=false and still require
-      // an exact ID+name or an unambiguous name match to guard against ID reuse.
+      const samePath = task.documentPath
+        ? documents.filter(
+            (document) =>
+              readDocumentIdentity(document).documentPath ===
+                task.documentPath &&
+              (task.documentWidth === undefined ||
+                task.documentWidth === document.width) &&
+              (task.documentHeight === undefined ||
+                task.documentHeight === document.height),
+          )
+        : [];
       const matched =
         (task.isOpen ? sameId : null) ??
-        exact ??
-        (sameName.length === 1 ? sameName[0] : null);
+        (samePath.length === 1 ? samePath[0] : null);
       const idWasReused = Boolean(sameId);
       return [
         taskId,
         {
           ...task,
+          ...(matched ? readDocumentIdentity(matched) : {}),
           documentId:
             matched?.id ??
             (idWasReused
@@ -324,6 +328,9 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
       taskId,
       documentId,
       documentName: input.documentName || session.documentName,
+      ...readDocumentIdentity(
+        app.documents.find((doc) => doc.id === documentId),
+      ),
       tabType: input.tabType,
       modelId: input.modelId,
       prompt: input.prompt,
@@ -563,6 +570,37 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
     });
     revokeRemovedTaskUrls(merged, tasks);
     scheduleTaskHistoryExpiration(tasks);
+  },
+
+  bindTaskToDocument: (taskId, documentId) => {
+    const task = get().tasks[taskId];
+    const document = app.documents.find((doc) => doc.id === documentId);
+    if (!task || !document) throw new Error("No open target document");
+    if (task.status === TASK_STATUS_RUNNING)
+      throw new Error("Cannot move a running task");
+    if (
+      (task.documentWidth !== undefined &&
+        task.documentWidth !== document.width) ||
+      (task.documentHeight !== undefined &&
+        task.documentHeight !== document.height)
+    ) {
+      throw new Error("Target document dimensions do not match the source");
+    }
+    const tasks = {
+      ...get().tasks,
+      [taskId]: {
+        ...task,
+        ...readDocumentIdentity(document),
+        documentId,
+        documentName: docName(document),
+        isOpen: true,
+        lastPlacedLayerId: null,
+        lastPlacementSettingsKey: null,
+        eraseStencilLayerId: null,
+      },
+    };
+    set({ tasks, sessions: buildSessions(tasks, get().sessions) });
+    scheduleTaskHistoryMaintenance(tasks);
   },
 
   applyTaskHistoryPersistenceSettings: (pruneExpired = false) => {
