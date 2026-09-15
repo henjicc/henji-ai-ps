@@ -17,10 +17,12 @@ sp-action-button.selected {
   flex-direction: column;
   padding: 12px;
 }
-.panel > * {
+.panel > *,
+.panel-stack > * {
   margin-bottom: 12px;
 }
-.panel > *:last-child {
+.panel > *:last-child,
+.panel-stack > *:last-child {
   margin-bottom: 0;
 }
 
@@ -29,4 +31,3 @@ sp-action-button.selected {
   width: 56px !important;
   height: 56px !important;
 }
-

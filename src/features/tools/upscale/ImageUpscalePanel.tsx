@@ -120,10 +120,10 @@ export function ImageUpscalePanel() {
 
   return (
     <div
+      className="panel-stack"
       style={{
         display: "flex",
         flexDirection: "column",
-        gap: "12px",
         minWidth: 0,
       }}
     >
