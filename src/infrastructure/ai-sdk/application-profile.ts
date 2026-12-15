@@ -33,7 +33,6 @@ import { pack as grsaiNanoBananaProPack } from "@henjicc/ai-sdk/models/grsai/nan
 import { pack as modelscopeZImageTurboPack } from "@henjicc/ai-sdk/models/modelscope/z-image-turbo";
 import { pack as bailianQwenImage30Pack } from "@henjicc/ai-sdk/models/bailian/qwen-image-3.0";
 import { pack as bailianZImageTurboPack } from "@henjicc/ai-sdk/models/bailian/z-image-turbo";
-import { pack as volcengineSeedream50LitePack } from "@henjicc/ai-sdk/models/volcengine/seedream-5.0-lite";
 import { pack as volcengineSeedream50ProPack } from "@henjicc/ai-sdk/models/volcengine/seedream-5.0-pro";
 import { pack as kieGptImage2Pack } from "@henjicc/ai-sdk/models/kie/gpt-image-2";
 import { pack as kieGrokImagine20Pack } from "@henjicc/ai-sdk/models/kie/grok-imagine-2.0";
@@ -90,7 +89,6 @@ export const PHOTOSHOP_GENERATION_PACKS = [
   bailianQwenImage30Pack,
   bailianZImageTurboPack,
   volcengineSeedream50ProPack,
-  volcengineSeedream50LitePack,
 ] as const satisfies readonly GenerationPack[];
 
 export const PHOTOSHOP_ERASE_PACKS = [
@@ -154,7 +152,7 @@ function assertExactSelection(
 assertExactSelection(
   "Photoshop generation",
   PHOTOSHOP_GENERATION_CAPABILITIES.map((item) => item.id),
-  40,
+  39,
 );
 assertExactSelection(
   "Photoshop erase",

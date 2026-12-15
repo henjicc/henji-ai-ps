@@ -42,7 +42,7 @@ function assertExactCoverage(
 }
 
 describe("SDK-only product architecture gate", () => {
-  it("covers all 40 generation models and three erase tools and five upscale models exactly once", () => {
+  it("covers all 39 generation models and three erase tools and five upscale models exactly once", () => {
     const bindings = listSdkGenerationBindings();
     const generationIds = MODELS.map((model) => model.id);
     const eraseIds = ERASE_MODELS.map((model) => model.id);
@@ -61,9 +61,9 @@ describe("SDK-only product architecture gate", () => {
         bindings.map((binding) => binding.legacyModelId),
       ),
     ).not.toThrow();
-    expect(generationIds).toHaveLength(40);
+    expect(generationIds).toHaveLength(39);
     expect(eraseIds).toHaveLength(3);
-    expect(bindings).toHaveLength(48);
+    expect(bindings).toHaveLength(47);
     expect(() =>
       assertExactCoverage(generationIds, generationBindings),
     ).not.toThrow();

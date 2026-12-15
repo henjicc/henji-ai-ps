@@ -820,13 +820,13 @@ describe("Cross-provider continuePolling baseline (2.1)", () => {
         taskId: "fal-bare-2",
         params: { uploadedFilePaths: ["sentinel"] },
         expectedGets: 2,
-        expectedUrlPart: "fal-ai/z-image/turbo/image-to-image/requests/fal-bare-2/status",
+        expectedUrlPart: "fal-ai/z-image/requests/fal-bare-2/status",
         responses: [
           () =>
             jsonResponse({
               status: "COMPLETED",
               response_url:
-                "https://queue.fal.run/fal-ai/z-image/turbo/image-to-image/requests/fal-bare-2",
+                "https://queue.fal.run/fal-ai/z-image/requests/fal-bare-2",
             }),
           () =>
             jsonResponse({

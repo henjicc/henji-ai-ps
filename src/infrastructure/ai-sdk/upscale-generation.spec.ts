@@ -161,21 +161,29 @@ describe("upscale through the pinned SDK and UXP transport", () => {
     const endpoint = "topaz/upscale/image/creative";
     const statusUrl = `https://queue.fal.run/${endpoint}/requests/up-1/status`;
     const responseUrl = `https://queue.fal.run/${endpoint}/requests/up-1`;
+    const bareStatusUrl = "https://queue.fal.run/topaz/upscale/requests/up-1/status";
+    const bareResponseUrl = "https://queue.fal.run/topaz/upscale/requests/up-1";
 
     const variants: Array<{
       label: string;
       taskId: string;
       params: Record<string, string>;
+      expectedStatusUrl: string;
+      expectedResponseUrl: string;
     }> = [
       {
         label: "status-url",
         taskId: statusUrl,
         params: {},
+        expectedStatusUrl: statusUrl,
+        expectedResponseUrl: responseUrl,
       },
       {
         label: "bare-id",
         taskId: "up-1",
         params: { falTopazUpscaleMode: "creative" },
+        expectedStatusUrl: bareStatusUrl,
+        expectedResponseUrl: bareResponseUrl,
       },
     ];
 
@@ -186,10 +194,13 @@ describe("upscale through the pinned SDK and UXP transport", () => {
           createUxpRuntimeContext({
             fetcher: async (url, init) => {
               calls.push({ url, init });
-              if (url === statusUrl) {
-                return json({ status: "COMPLETED", response_url: responseUrl });
+              if (url === variant.expectedStatusUrl) {
+                return json({
+                  status: "COMPLETED",
+                  response_url: variant.expectedResponseUrl,
+                });
               }
-              if (url === responseUrl) {
+              if (url === variant.expectedResponseUrl) {
                 return json({
                   image: { url: "https://result.fixture/upscaled-resume.png" },
                 });

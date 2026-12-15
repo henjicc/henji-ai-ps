@@ -15,6 +15,14 @@ export const GPT_IMAGE_25_BINDINGS: readonly SdkGenerationBinding[] = [
   legacyModelId: `${provider}-gpt-image-2-5`,
   sdkModelId: `${provider === "fal" ? "fal-ai" : provider}-gpt-image-2.5`,
   toSdkParams(payload) {
+    if (provider === "grsai") {
+      return {
+        prompt: requireString(payload.prompt, "prompt"),
+        gpt25Variant: "standard",
+        gpt25AspectRatio: requireString(payload.aspectRatio, "aspectRatio"),
+        uploadedFilePaths: uploadedFilePaths(payload),
+      };
+    }
     const params: SdkGenerationParams = {
       prompt: requireString(payload.prompt, "prompt"),
       gpt25Variant: requireString(payload.variant, "variant"),
@@ -26,10 +34,7 @@ export const GPT_IMAGE_25_BINDINGS: readonly SdkGenerationBinding[] = [
       params.gpt25Channel = requireString(payload.channel, "channel");
     if (provider !== "kie")
       params.gpt25Quality = requireString(payload.quality, "quality");
-    if (provider === "grsai")
-      params.gpt25Transparent = payload.background === "transparent";
-    else
-      params.gpt25Background = requireString(payload.background, "background");
+    params.gpt25Background = requireString(payload.background, "background");
     if (provider === "apimart" || provider === "fal")
       params.gpt25Count = positiveInteger(payload.count);
     return params;

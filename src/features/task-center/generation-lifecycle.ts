@@ -63,10 +63,7 @@ export async function resumeGenerationTask(taskId: string): Promise<void> {
     const urls =
       result.structuredOutput?.kind === "layer-stack"
         ? result.structuredOutput.outputs.map((layer) => layer.url)
-        : result.url
-            .split("|||")
-            .map((url) => url.trim())
-            .filter(Boolean);
+        : result.urls.map((url) => url.trim()).filter(Boolean);
     useTaskStore
       .getState()
       .completeTask(

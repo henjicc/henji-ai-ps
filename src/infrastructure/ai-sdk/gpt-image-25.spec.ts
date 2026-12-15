@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import { MODELS } from "../../models";
 import {
   initModelUiControlValues,
-  updateModelUiControlValue,
   getVisibleModelUiControls,
 } from "../../core/models/model-ui-controls";
 import { PHOTOSHOP_GENERATION_PACKS } from "./application-profile";
@@ -174,17 +173,18 @@ describe("GPT Image 2.5 host integration", () => {
       "openai/gpt-image-2.5/flare/text-to-image",
     );
   });
-  it("maps Grsai quality and transparency without leaking host helper fields", async () => {
+  it("maps Grsai standard route without unsupported variant/quality/background controls or helper fields", async () => {
+    const model = product("grsai");
+    expect(model.uiControls).toEqual([]);
+    expect(model.resolutionOptions).toBeUndefined();
+    expect(model.capabilities.resolution).toBeFalsy();
     const result = await request("grsai", {
-      gptVariant: "sunburst",
-      gptQuality: "max",
-      gptBackground: "transparent",
       referenceImages: [IMAGE],
     });
-    expect(result.body).toMatchObject({
-      model: "gpt-image-2.5-sunburst",
-      quality: "max",
-      background: "transparent",
+    expect(result.body).toEqual({
+      model: "gpt-image-2.5",
+      prompt: BASE.prompt,
+      aspectRatio: "1:1",
       images: [IMAGE],
     });
     expect(
@@ -194,10 +194,13 @@ describe("GPT Image 2.5 host integration", () => {
   it.each(PROVIDERS)(
     "%s accepts every exposed ratio/resolution/variant combination",
     async (provider) => {
+      const variants =
+        provider === "grsai" ? ["standard"] : ["flare", "sunburst"];
+      const resolutions = provider === "grsai" ? [undefined] : ["1K", "2K", "4K"];
       for (const ratio of product(provider).supportedRatios!) {
         const [width, height] = ratio.split(":").map(Number);
-        for (const resolution of ["1K", "2K", "4K"]) {
-          for (const gptVariant of ["flare", "sunburst"]) {
+        for (const resolution of resolutions) {
+          for (const gptVariant of variants) {
             await expect(
               request(provider, {
                 width: width * 100,
@@ -228,20 +231,15 @@ describe("GPT Image 2.5 host integration", () => {
       expect(product(provider).capabilities.maxRefImagesGenerate).toBe(16);
     },
   );
-  it("normalizes quality when switching Grsai variants through the shared UI", () => {
+  it("exposes no extra UI controls for Grsai standard GPT Image 2.5", () => {
     const model = product("grsai");
-    const values = updateModelUiControlValue(
-      model,
-      {
-        ...initModelUiControlValues(model, CONTEXT),
-        gptVariant: "sunburst",
-        gptQuality: "max",
-      },
-      "gptVariant",
-      "flare",
-      CONTEXT,
+    const values = initModelUiControlValues(model, CONTEXT);
+    expect(getVisibleModelUiControls(model, "primary", values, CONTEXT)).toEqual(
+      [],
     );
-    expect(["low", "medium", "high"]).toContain(values.gptQuality);
+    expect(
+      getVisibleModelUiControls(model, "advanced", values, CONTEXT),
+    ).toEqual([]);
   });
   it("hides unsupported APIMart Ext quality and background controls", () => {
     const model = product("apimart");

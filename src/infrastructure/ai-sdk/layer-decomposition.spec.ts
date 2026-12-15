@@ -90,10 +90,13 @@ describe("Seedream layer decomposition SDK contract", () => {
           expect(sent.image_urls).toEqual([
             "https://upload.test/composite.jpg",
           ]);
-        expect(
-          result.structuredOutput?.outputs.map((layer) => layer.zIndex),
-        ).toEqual([0, 1]);
-        expect(result.structuredOutput?.outputs[1]).toMatchObject({
+        expect(result.structuredOutput?.kind).toBe("layer-stack");
+        const stack =
+          result.structuredOutput?.kind === "layer-stack"
+            ? result.structuredOutput
+            : undefined;
+        expect(stack?.outputs.map((layer) => layer.zIndex)).toEqual([0, 1]);
+        expect(stack?.outputs[1]).toMatchObject({
           name: "Title",
           format: "png",
           boundingBox: { absolute: [202, 63, 872, 202] },
@@ -155,10 +158,13 @@ describe("Seedream layer decomposition SDK contract", () => {
           size: "2K",
         },
       });
-      expect(
-        result.structuredOutput?.outputs.map((layer) => layer.zIndex),
-      ).toEqual([0, 1]);
-      expect(result.structuredOutput?.outputs[1]).toMatchObject({
+      expect(result.structuredOutput?.kind).toBe("layer-stack");
+      const stack =
+        result.structuredOutput?.kind === "layer-stack"
+          ? result.structuredOutput
+          : undefined;
+      expect(stack?.outputs.map((layer) => layer.zIndex)).toEqual([0, 1]);
+      expect(stack?.outputs[1]).toMatchObject({
         name: "Title",
         width: 1179,
         height: 245,
@@ -264,9 +270,11 @@ describe("Seedream layer decomposition SDK contract", () => {
           expect(calls).toHaveLength(1);
           expect(calls[0].init?.method ?? "GET").toBe("GET");
           expect(result.structuredOutput?.kind).toBe("layer-stack");
-          expect(result.structuredOutput?.outputs.map((l) => l.zIndex)).toEqual([
-            0, 1,
-          ]);
+          const stack =
+            result.structuredOutput?.kind === "layer-stack"
+              ? result.structuredOutput
+              : undefined;
+          expect(stack?.outputs.map((l) => l.zIndex)).toEqual([0, 1]);
         } finally {
           bridge.dispose();
         }

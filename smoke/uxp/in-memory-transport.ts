@@ -218,11 +218,23 @@ function streamBody(
   signal: AbortSignal | null | undefined,
   waitForAbort: boolean,
   onAbort: () => void,
-): { getReader(): { read(): Promise<IteratorResult<Uint8Array>> } } {
+): {
+  getReader(): {
+    read(): Promise<IteratorResult<Uint8Array>>;
+    cancel(): Promise<void>;
+    releaseLock(): void;
+  };
+} {
   let index = 0;
   return {
     getReader() {
       return {
+        async cancel() {
+          index = chunks.length;
+        },
+        releaseLock() {
+          return undefined;
+        },
         async read() {
           if (waitForAbort) {
             return await new Promise<IteratorResult<Uint8Array>>(

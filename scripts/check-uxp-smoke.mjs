@@ -29,6 +29,7 @@ async function executeLlmBundleWithoutTextCodecs(source) {
   const sandbox = {
     AbortController: globalThis.AbortController,
     ArrayBuffer: globalThis.ArrayBuffer,
+    Headers: globalThis.Headers,
     Uint8Array: globalThis.Uint8Array,
     clearTimeout: globalThis.clearTimeout,
     console: { error() {}, info() {}, log() {}, warn() {} },

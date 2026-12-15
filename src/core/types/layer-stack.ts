@@ -1,7 +1,8 @@
 import type { GenerationClientResult } from "@henjicc/ai-sdk/generation/core";
 
-export type LayerStack = NonNullable<
-  GenerationClientResult["structuredOutput"]
+export type LayerStack = Extract<
+  NonNullable<GenerationClientResult["structuredOutput"]>,
+  { kind: "layer-stack" }
 >;
 export type StackLayer = LayerStack["outputs"][number];
 

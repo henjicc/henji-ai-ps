@@ -38,7 +38,6 @@ describe("provider model catalog", () => {
       "bailian-qwen-image-3-0",
       "bailian-z-image-turbo",
       "volcengine-seedream-5-0-pro",
-      "volcengine-seedream-5-0-lite",
       "kie-qwen-image-3-0",
       "kie-grok-imagine-2-0",
       "grsai-nano-banana-2-lite",
@@ -48,7 +47,7 @@ describe("provider model catalog", () => {
       expectedIds.every((id) => MODELS.some((model) => model.id === id)),
     ).toBe(true);
     expect(new Set(MODELS.map((model) => model.id)).size).toBe(MODELS.length);
-    expect(MODELS).toHaveLength(40);
+    expect(MODELS).toHaveLength(39);
   });
 
   it("binds every active generation model to exactly one SDK model", () => {
@@ -76,7 +75,7 @@ describe("provider model catalog", () => {
     expect([...migratedIds].filter((id) => id.startsWith("fal-"))).toHaveLength(
       9,
     );
-    expect(migratedIds.size).toBe(40);
+    expect(migratedIds.size).toBe(39);
     expect(MODELS.every((model) => migratedIds.has(model.id))).toBe(true);
     expect(MODELS.every((model) => !("generate" in model))).toBe(true);
     expect(MODELS.filter((model) => model.providerId === "kie")).toHaveLength(

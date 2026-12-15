@@ -46,6 +46,7 @@ const options = (values: string[]) =>
   values.map((value) => ({ value, label: value }));
 
 export function createGptImage25Model(provider: Provider): Model {
+  const isGrsai = provider === "grsai";
   const ratios =
     provider === "kie"
       ? KIE_RATIOS
@@ -65,48 +66,44 @@ export function createGptImage25Model(provider: Provider): Model {
         { value: "official", labelKey: "option_channel_official" },
       ],
     });
-  controls.push({
-    id: "gptVariant",
-    labelKey: "label_gpt_variant",
-    type: "segments",
-    placement: "primary",
-    defaultValue: "flare",
-    options: [
-      { value: "flare", label: "Flare" },
-      { value: "sunburst", label: "Sunburst" },
-    ],
-  });
-  if (provider !== "kie")
+  if (!isGrsai) {
     controls.push({
-      id: "gptQuality",
-      labelKey: "label_quality",
+      id: "gptVariant",
+      labelKey: "label_gpt_variant",
+      type: "segments",
+      placement: "primary",
+      defaultValue: "flare",
+      options: [
+        { value: "flare", label: "Flare" },
+        { value: "sunburst", label: "Sunburst" },
+      ],
+    });
+    if (provider !== "kie")
+      controls.push({
+        id: "gptQuality",
+        labelKey: "label_quality",
+        type: "picker",
+        placement: "advanced",
+        defaultValue: provider === "fal" ? "high" : "medium",
+        options: () =>
+          options(["auto", "low", "medium", "high", "xhigh", "max"]),
+        visibleWhen: (values) =>
+          provider !== "apimart" || values.gptChannel === "official",
+      });
+    controls.push({
+      id: "gptBackground",
+      labelKey: "label_gpt_background",
       type: "picker",
       placement: "advanced",
-      defaultValue: provider === "fal" ? "high" : "medium",
-      options: (values) =>
-        options(
-          provider === "grsai"
-            ? values.gptVariant === "sunburst"
-              ? ["low", "medium", "high", "xhigh", "max"]
-              : ["low", "medium", "high"]
-            : ["auto", "low", "medium", "high", "xhigh", "max"],
-        ),
+      defaultValue: "auto",
+      options: ["auto", "opaque", "transparent"].map((value) => ({
+        value,
+        labelKey: `option_background_${value}`,
+      })),
       visibleWhen: (values) =>
         provider !== "apimart" || values.gptChannel === "official",
     });
-  controls.push({
-    id: "gptBackground",
-    labelKey: "label_gpt_background",
-    type: "picker",
-    placement: "advanced",
-    defaultValue: "auto",
-    options: (provider === "grsai"
-      ? ["auto", "transparent"]
-      : ["auto", "opaque", "transparent"]
-    ).map((value) => ({ value, labelKey: `option_background_${value}` })),
-    visibleWhen: (values) =>
-      provider !== "apimart" || values.gptChannel === "official",
-  });
+  }
   if (provider === "apimart" || provider === "fal")
     controls.push({
       id: "gptCount",
@@ -126,12 +123,26 @@ export function createGptImage25Model(provider: Provider): Model {
     providerId: provider,
     sortFamily: "GPT Image",
     sortVersion: "2.5",
-    capabilities: imageCapabilities(16, { resolution: true }),
+    capabilities: imageCapabilities(16, isGrsai ? {} : { resolution: true }),
     supportedRatios: ratios,
-    resolutionOptions: ["1K", "2K", "4K"],
-    defaultParams: { resolution: "1K" },
+    ...(isGrsai
+      ? {}
+      : {
+          resolutionOptions: ["1K", "2K", "4K"],
+          defaultParams: { resolution: "1K" },
+        }),
     uiControls: controls,
     createPayload(options) {
+      if (isGrsai) {
+        return {
+          prompt: options.prompt,
+          aspectRatio:
+            options.resolvedAspectRatio ||
+            closestRatio(options.width, options.height, ratios),
+          variant: "standard",
+          _imagesToUpload: collectInputImages(options, 16),
+        };
+      }
       return {
         prompt: options.prompt,
         aspectRatio:

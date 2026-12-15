@@ -52,16 +52,4 @@ export const volcengineSeedream50Pro = createSeedreamModel({
   maxImages: 10,
 });
 
-export const volcengineSeedream50Lite = createSeedreamModel({
-  id: "seedream-5-0-lite",
-  name: "Seedream 5.0 Lite",
-  apiModelId: "doubao-seedream-5-0-260128",
-  resolutions: ["2K", "3K", "4K"],
-  defaultResolution: "2K",
-  maxImages: 14,
-});
-
-export const VOLCENGINE_MODELS: Model[] = [
-  volcengineSeedream50Pro,
-  volcengineSeedream50Lite,
-];
+export const VOLCENGINE_MODELS: Model[] = [volcengineSeedream50Pro];

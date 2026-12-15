@@ -124,12 +124,18 @@ describe("ModelManager provider availability", () => {
       "modelscope-qwen-image-edit-2511",
       "modelscope-firered-image-edit-1-1",
       "modelscope-hidream-o1-image",
+      "volcengine-seedream-5-0-lite",
     ]) {
       expect(
         ModelManager.getAllModels().some((model) => model.id === retiredId),
       ).toBe(false);
       expect(ModelManager.getModel(retiredId)).toBeUndefined();
     }
+    setDefaultEditModel("volcengine-seedream-5-0-lite");
+    const fallback = ModelManager.getDefaultModelForTab("edit");
+    expect(fallback).toBeDefined();
+    expect(fallback?.id).toBe(ModelManager.getVisibleModels()[0]?.id);
+    expect(fallback?.id).not.toBe("volcengine-seedream-5-0-lite");
   });
 
   it("restores per-model visibility after a provider is re-enabled", () => {

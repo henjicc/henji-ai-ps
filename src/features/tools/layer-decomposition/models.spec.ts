@@ -42,7 +42,7 @@ describe("layer tool catalog", () => {
     ).toEqual(["apimart", "kie", "volcengine"]);
     expect(SDK_LAYER_MODELS.map((model) => model.sdkModelId).sort()).toEqual(
       PHOTOSHOP_GENERATION_CAPABILITIES.filter((item) =>
-        item.profile.features.includes("supports-layer-decomposition"),
+        item.profile.features.includes("layer-decomposition"),
       )
         .map((item) => item.id)
         .sort(),

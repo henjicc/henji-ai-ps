@@ -450,8 +450,8 @@ describe("Fal SDK request builders", () => {
       vi.useFakeTimers();
       const calls: TransportCall[] = [];
       let uploadCount = 0;
-      const statusUrl = "https://queue.fal.run/requests/task/status";
-      const responseUrl = "https://queue.fal.run/requests/task";
+      const statusUrl = `https://queue.fal.run/${fixture.textRoute}/requests/task/status`;
+      const responseUrl = `https://queue.fal.run/${fixture.textRoute}/requests/task`;
       const runtime = createBridge(async (url, init) => {
         calls.push({ url, init });
         if (url === FAL_INITIATE_URL) {
@@ -677,5 +677,34 @@ describe("Fal SDK request builders", () => {
     ]);
     expect(String(queuePost?.init?.body)).not.toContain("_imagesToUpload");
     runtime.bridge.dispose();
+  });
+
+  it("rejects Fal queue status_url without an app prefix or outside queue.fal.run", async () => {
+    const fixture = FAL_FIXTURES[0]!;
+    for (const badStatusUrl of [
+      "https://queue.fal.run/requests/task/status",
+      "https://evil.example/fal-ai/app/requests/task/status",
+    ]) {
+      const runtime = createBridge(async (_url, init) => {
+        if ((init?.method ?? "GET") === "POST") {
+          return jsonResponse({
+            request_id: "task",
+            status_url: badStatusUrl,
+          });
+        }
+        throw new Error("poll must not be called for invalid status_url");
+      });
+      try {
+        await expect(
+          runtime.bridge.generate({
+            legacyModelId: fixture.legacyModelId,
+            payload: fixture.model.createPayload(BASE_OPTIONS),
+            requestId: "fal-invalid-status-url",
+          }),
+        ).rejects.toMatchObject({ code: "invalid_endpoint" });
+      } finally {
+        runtime.bridge.dispose();
+      }
+    }
   });
 });

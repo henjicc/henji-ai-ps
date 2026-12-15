@@ -65,10 +65,7 @@ function resultUrls(result: GenerationClientResult): string[] {
       "SDK generation returned a failed task",
     );
   }
-  const urls = result.url
-    .split("|||")
-    .map((url) => url.trim())
-    .filter(Boolean);
+  const urls = result.urls.map((url) => url.trim()).filter(Boolean);
   if (result.status === "completed" && urls.length === 0) {
     throw new AiRuntimeError(
       "empty_result",
@@ -311,18 +308,30 @@ export class SdkGenerationBridge {
       }
 
       const operation = async (): Promise<GenerationClientResult> => {
-        const created: GenerationClientResult = request.resume
-          ? {
-              status: "pending",
-              url: "",
-              taskId: request.resume.taskId,
-              metadata: null,
-            }
-          : await client.generate({
-              modelId: binding.sdkModelId,
-              params,
-              requestId: request.requestId,
-            });
+        if (request.resume) {
+          activeSdkTaskId = request.resume.taskId;
+          handle.taskId = activeSdkTaskId;
+          if (request.isCancelled?.()) throw cancelledError(request.requestId);
+          const completed = await client.continuePolling({
+            modelId: binding.sdkModelId,
+            taskId: request.resume.taskId,
+            params,
+            requestId: request.requestId,
+          });
+          resultUrls(completed);
+          if (completed.status !== "completed")
+            throw new AiRuntimeError(
+              "provider_task_failed",
+              "SDK polling did not complete",
+            );
+          return completed;
+        }
+
+        const created = await client.generate({
+          modelId: binding.sdkModelId,
+          params,
+          requestId: request.requestId,
+        });
         if (created.status === "completed" || created.status === "failed") {
           resultUrls(created);
           return created;
@@ -337,8 +346,8 @@ export class SdkGenerationBridge {
         activeSdkTaskId = created.taskId;
         handle.taskId = activeSdkTaskId;
 
-        let credentialFingerprint = request.resume?.credentialFingerprint;
-        if (!credentialFingerprint && providerId && taskCredentialReader) {
+        let credentialFingerprint: string | undefined;
+        if (providerId && taskCredentialReader) {
           const usedKey = (await taskCredentialReader(providerId))?.trim();
           if (usedKey) {
             credentialFingerprint = computeCredentialFingerprint(
@@ -359,7 +368,7 @@ export class SdkGenerationBridge {
 
         // If the user disabled the provider while the task was being accepted,
         // stop automatic polling while preserving the saved checkpoint for manual resume.
-        if (!request.resume && providerId && this.checkProviderEnabled) {
+        if (providerId && this.checkProviderEnabled) {
           assertProviderEnabledForSubmission(providerId, {
             isEnabled: this.checkProviderEnabled,
           });

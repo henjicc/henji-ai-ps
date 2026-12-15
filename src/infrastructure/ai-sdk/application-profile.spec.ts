@@ -48,7 +48,6 @@ const GENERATION_IDS = [
   "bailian-qwen-image-3.0",
   "bailian-z-image-turbo",
   "volcengine-seedream-5.0-pro",
-  "volcengine-seedream-5.0-lite",
 ] as const;
 
 const ERASE_IDS = [
@@ -58,7 +57,7 @@ const ERASE_IDS = [
 ] as const;
 
 describe("Photoshop SDK application profile", () => {
-  it("discovers only the 40 selected image generation capabilities", () => {
+  it("discovers only the 39 selected image generation capabilities", () => {
     expect(PHOTOSHOP_GENERATION_CAPABILITIES.map((item) => item.id)).toEqual(
       GENERATION_IDS,
     );
@@ -91,7 +90,7 @@ describe("Photoshop SDK application profile", () => {
     }
   });
 
-  it("builds a modular client with only the 48 explicitly imported models", () => {
+  it("builds a modular client with only the 47 explicitly imported models", () => {
     const client = createPhotoshopGenerationClient(
       createUxpRuntimeContext({
         fetcher: async () => {
@@ -104,7 +103,7 @@ describe("Photoshop SDK application profile", () => {
       }),
     );
 
-    expect(PHOTOSHOP_SDK_PACKS).toHaveLength(48);
+    expect(PHOTOSHOP_SDK_PACKS).toHaveLength(47);
     expect(client.catalog.list().map((model) => model.meta.id)).toEqual([
       ...GENERATION_IDS,
       ...ERASE_IDS,
