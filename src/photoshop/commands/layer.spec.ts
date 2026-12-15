@@ -8,37 +8,60 @@ const mocks = vi.hoisted(() => {
   const oldLayer = {
     id: 7,
     name: "Existing result",
+    bounds: { left: 0, top: 0, right: 100, bottom: 100, width: 100, height: 100 },
+    delete: vi.fn(),
+  };
+  const otherLayer = {
+    id: 5,
+    name: "User background",
+    bounds: { left: 0, top: 0, right: 100, bottom: 100, width: 100, height: 100 },
     delete: vi.fn(),
   };
   const newLayer = {
     id: 8,
     name: "",
+    bounds: { left: 0, top: 0, right: 100, bottom: 100, width: 100, height: 100 },
+    delete: vi.fn(),
+  };
+  const foreignLayer = {
+    id: 99,
+    name: "Other doc layer",
+    bounds: { left: 0, top: 0, right: 100, bottom: 100, width: 100, height: 100 },
+    delete: vi.fn(),
   };
   const document = {
     id: 42,
-    layers: [oldLayer] as Array<typeof oldLayer | typeof newLayer>,
-    activeLayers: [newLayer],
+    layers: [oldLayer] as Array<
+      typeof oldLayer | typeof otherLayer | typeof newLayer
+    >,
+    activeLayers: [oldLayer] as Array<
+      typeof oldLayer | typeof otherLayer | typeof newLayer | typeof foreignLayer
+    >,
   };
   const hostControl = {
     suspendHistory: vi.fn(),
     resumeHistory: vi.fn(),
   };
+  const appMock = {
+    documents: [document] as Array<typeof document>,
+    activeDocument: document as typeof document | null,
+  };
   return {
     tempFile,
     oldLayer,
+    otherLayer,
     newLayer,
+    foreignLayer,
     document,
     hostControl,
+    appMock,
     batchPlay: vi.fn(),
     executeAsModal: vi.fn(),
   };
 });
 
 vi.mock("../host", () => ({
-  app: {
-    documents: [mocks.document],
-    activeDocument: mocks.document,
-  },
+  app: mocks.appMock,
   core: { executeAsModal: mocks.executeAsModal },
   action: { batchPlay: mocks.batchPlay },
   fs: {
@@ -67,11 +90,31 @@ describe("generated layer placement failure safety", () => {
     vi.restoreAllMocks();
     mocks.tempFile.write.mockReset();
     mocks.tempFile.delete.mockReset().mockResolvedValue(0);
-    mocks.oldLayer.delete.mockReset();
+    mocks.oldLayer.name = "Existing result";
+    mocks.oldLayer.delete.mockReset().mockImplementation(async () => {
+      mocks.document.layers = mocks.document.layers.filter(
+        (l) => l.id !== mocks.oldLayer.id,
+      );
+    });
+    mocks.otherLayer.name = "User background";
+    mocks.otherLayer.delete.mockReset();
     mocks.newLayer.name = "";
-    mocks.document.layers = [mocks.oldLayer];
-    mocks.document.activeLayers = [mocks.newLayer];
-    mocks.batchPlay.mockReset().mockResolvedValue([]);
+    mocks.newLayer.delete.mockReset();
+    mocks.document.layers = [mocks.otherLayer, mocks.oldLayer];
+    mocks.document.activeLayers = [mocks.oldLayer];
+    mocks.appMock.documents = [mocks.document];
+    mocks.appMock.activeDocument = mocks.document;
+    mocks.batchPlay.mockReset().mockImplementation(
+      async (commands: Array<{ _obj: string }>) => {
+        if (commands.some((cmd) => cmd._obj === "placeEvent")) {
+          if (!mocks.document.layers.includes(mocks.newLayer)) {
+            mocks.document.layers = [...mocks.document.layers, mocks.newLayer];
+          }
+          mocks.document.activeLayers = [mocks.newLayer];
+        }
+        return commands.map(() => ({}));
+      },
+    );
     mocks.hostControl.suspendHistory.mockReset().mockResolvedValue(99);
     mocks.hostControl.resumeHistory.mockReset().mockResolvedValue(undefined);
     mocks.executeAsModal.mockReset().mockImplementation(async (callback) =>
@@ -150,5 +193,318 @@ describe("generated layer placement failure safety", () => {
     expect(finalizer).toHaveBeenCalledWith(8);
     expect(mocks.hostControl.resumeHistory).toHaveBeenCalledWith(99, false);
     expect(mocks.tempFile.delete).toHaveBeenCalledOnce();
+  });
+
+  it("rejects when placeEvent returns an error descriptor without renaming or deleting the old layer", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        new Response(new Uint8Array([1, 2, 3]), { status: 200 }),
+      ),
+    );
+    mocks.batchPlay.mockResolvedValue([
+      { _obj: "error", message: "Place rejected by host" },
+    ]);
+
+    await expect(
+      replaceLayerContent(
+        7,
+        "https://example.invalid/result.png",
+        null,
+        "New Result",
+        undefined,
+        42,
+        "none",
+      ),
+    ).rejects.toThrow("Place rejected by host");
+
+    expect(mocks.oldLayer.name).toBe("Existing result");
+    expect(mocks.oldLayer.delete).not.toHaveBeenCalled();
+    expect(mocks.hostControl.resumeHistory).toHaveBeenCalledOnce();
+    expect(mocks.hostControl.resumeHistory).toHaveBeenCalledWith(99, false);
+    expect(mocks.tempFile.delete).toHaveBeenCalledOnce();
+  });
+
+  it("rejects when placeEvent returns an empty descriptor array", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        new Response(new Uint8Array([1, 2, 3]), { status: 200 }),
+      ),
+    );
+    mocks.batchPlay.mockResolvedValue([]);
+
+    await expect(
+      placeImageToSelection(
+        "https://example.invalid/result.png",
+        null,
+        "New Result",
+        undefined,
+        42,
+        "none",
+      ),
+    ).rejects.toThrow();
+
+    expect(mocks.oldLayer.name).toBe("Existing result");
+    expect(mocks.hostControl.resumeHistory).toHaveBeenCalledOnce();
+    expect(mocks.hostControl.resumeHistory).toHaveBeenCalledWith(99, false);
+    expect(mocks.tempFile.delete).toHaveBeenCalledOnce();
+  });
+
+  it("rejects when activeLayers still points to the old layer after placeEvent", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        new Response(new Uint8Array([1, 2, 3]), { status: 200 }),
+      ),
+    );
+    mocks.batchPlay.mockResolvedValue([{}]);
+
+    await expect(
+      replaceLayerContent(
+        7,
+        "https://example.invalid/result.png",
+        null,
+        "New Result",
+        undefined,
+        42,
+        "none",
+      ),
+    ).rejects.toThrow(/verify newly placed layer/i);
+
+    expect(mocks.oldLayer.name).toBe("Existing result");
+    expect(mocks.oldLayer.delete).not.toHaveBeenCalled();
+    expect(mocks.hostControl.resumeHistory).toHaveBeenCalledOnce();
+    expect(mocks.hostControl.resumeHistory).toHaveBeenCalledWith(99, false);
+  });
+
+  it("rejects when activeLayers switches to another pre-existing layer instead of a new layer", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        new Response(new Uint8Array([1, 2, 3]), { status: 200 }),
+      ),
+    );
+    mocks.batchPlay.mockImplementation(async () => {
+      mocks.document.activeLayers = [mocks.otherLayer];
+      return [{}];
+    });
+
+    await expect(
+      replaceLayerContent(
+        7,
+        "https://example.invalid/result.png",
+        null,
+        "New Result",
+        undefined,
+        42,
+        "none",
+      ),
+    ).rejects.toThrow(/verify newly placed layer/i);
+
+    expect(mocks.otherLayer.name).toBe("User background");
+    expect(mocks.oldLayer.name).toBe("Existing result");
+    expect(mocks.oldLayer.delete).not.toHaveBeenCalled();
+    expect(mocks.hostControl.resumeHistory).toHaveBeenCalledOnce();
+    expect(mocks.hostControl.resumeHistory).toHaveBeenCalledWith(99, false);
+  });
+
+  it("rejects when activeLayers points to a layer that does not belong to the target document", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        new Response(new Uint8Array([1, 2, 3]), { status: 200 }),
+      ),
+    );
+    mocks.batchPlay.mockImplementation(async () => {
+      mocks.document.activeLayers = [mocks.foreignLayer];
+      return [{}];
+    });
+
+    await expect(
+      placeImageToSelection(
+        "https://example.invalid/result.png",
+        null,
+        "New Result",
+        undefined,
+        42,
+        "none",
+      ),
+    ).rejects.toThrow(/verify newly placed layer/i);
+
+    expect(mocks.foreignLayer.name).toBe("Other doc layer");
+    expect(mocks.hostControl.resumeHistory).toHaveBeenCalledOnce();
+    expect(mocks.hostControl.resumeHistory).toHaveBeenCalledWith(99, false);
+  });
+
+  it("rejects before mutating Photoshop when history control is unavailable", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        new Response(new Uint8Array([1, 2, 3]), { status: 200 }),
+      ),
+    );
+    mocks.executeAsModal.mockImplementation(async (callback) => callback({}));
+
+    await expect(
+      replaceLayerContent(
+        7,
+        "https://example.invalid/result.png",
+        null,
+        "New Result",
+        undefined,
+        42,
+        "none",
+      ),
+    ).rejects.toThrow(/history control/i);
+
+    expect(mocks.batchPlay).not.toHaveBeenCalled();
+    expect(mocks.oldLayer.delete).not.toHaveBeenCalled();
+    expect(mocks.tempFile.delete).toHaveBeenCalledOnce();
+  });
+
+  it("replaces the old layer inside a single modal and history commit on success", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        new Response(new Uint8Array([1, 2, 3]), { status: 200 }),
+      ),
+    );
+
+    const createdId = await replaceLayerContent(
+      7,
+      "https://example.invalid/result.png",
+      null,
+      "New Result",
+      undefined,
+      42,
+      "none",
+    );
+
+    expect(createdId).toBe(8);
+    expect(mocks.newLayer.name).toBe("New Result");
+    expect(mocks.oldLayer.delete).toHaveBeenCalledOnce();
+    expect(mocks.executeAsModal).toHaveBeenCalledOnce();
+    expect(mocks.hostControl.suspendHistory).toHaveBeenCalledOnce();
+    expect(mocks.hostControl.resumeHistory).toHaveBeenCalledOnce();
+    expect(mocks.hostControl.resumeHistory).toHaveBeenCalledWith(99, true);
+    expect(mocks.tempFile.delete).toHaveBeenCalledOnce();
+  });
+
+  it("rolls back the entire replacement history when deleting the old layer fails", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        new Response(new Uint8Array([1, 2, 3]), { status: 200 }),
+      ),
+    );
+    mocks.oldLayer.delete.mockRejectedValue(new Error("Layer is locked"));
+
+    await expect(
+      replaceLayerContent(
+        7,
+        "https://example.invalid/result.png",
+        null,
+        "New Result",
+        undefined,
+        42,
+        "none",
+      ),
+    ).rejects.toThrow("Layer is locked");
+
+    expect(mocks.executeAsModal).toHaveBeenCalledOnce();
+    expect(mocks.hostControl.resumeHistory).toHaveBeenCalledOnce();
+    expect(mocks.hostControl.resumeHistory).toHaveBeenCalledWith(99, false);
+    expect(mocks.tempFile.delete).toHaveBeenCalledOnce();
+  });
+
+  it("creates a new layer cleanly when the old layer to replace no longer exists", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        new Response(new Uint8Array([1, 2, 3]), { status: 200 }),
+      ),
+    );
+    mocks.document.layers = [mocks.otherLayer];
+    mocks.document.activeLayers = [mocks.otherLayer];
+
+    const createdId = await replaceLayerContent(
+      7,
+      "https://example.invalid/result.png",
+      null,
+      "Fresh Result",
+      undefined,
+      42,
+      "none",
+    );
+
+    expect(createdId).toBe(8);
+    expect(mocks.newLayer.name).toBe("Fresh Result");
+    expect(mocks.oldLayer.delete).not.toHaveBeenCalled();
+    expect(mocks.executeAsModal).toHaveBeenCalledOnce();
+    expect(mocks.hostControl.resumeHistory).toHaveBeenCalledWith(99, true);
+  });
+
+  it("rejects when the target document is missing during replacement", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        new Response(new Uint8Array([1, 2, 3]), { status: 200 }),
+      ),
+    );
+    mocks.appMock.documents = [];
+    mocks.appMock.activeDocument = null;
+
+    await expect(
+      replaceLayerContent(
+        7,
+        "https://example.invalid/result.png",
+        null,
+        "New Result",
+        undefined,
+        42,
+        "none",
+      ),
+    ).rejects.toThrow(/No active document/i);
+    expect(mocks.tempFile.delete).toHaveBeenCalledOnce();
+  });
+
+  it("rolls back placement history when mask batchPlay returns an error descriptor", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        new Response(new Uint8Array([1, 2, 3]), { status: 200 }),
+      ),
+    );
+    mocks.batchPlay.mockImplementation(
+      async (commands: Array<{ _obj: string }>) => {
+        if (commands.some((cmd) => cmd._obj === "placeEvent")) {
+          mocks.document.layers = [...mocks.document.layers, mocks.newLayer];
+          mocks.document.activeLayers = [mocks.newLayer];
+          return [{}];
+        }
+        return commands.map((cmd) =>
+          cmd._obj === "make"
+            ? { _obj: "error", message: "Mask creation failed" }
+            : {},
+        );
+      },
+    );
+
+    await expect(
+      replaceLayerContent(
+        7,
+        "https://example.invalid/result.png",
+        null,
+        "New Result",
+        8,
+        42,
+        "selection",
+      ),
+    ).rejects.toThrow("Mask creation failed");
+
+    expect(mocks.oldLayer.delete).not.toHaveBeenCalled();
+    expect(mocks.hostControl.resumeHistory).toHaveBeenCalledOnce();
+    expect(mocks.hostControl.resumeHistory).toHaveBeenCalledWith(99, false);
   });
 });

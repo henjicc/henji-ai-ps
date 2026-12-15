@@ -411,4 +411,103 @@ describe("aligned result placement", () => {
       true,
     );
   });
+
+  it("does not update selected result or clear pending placement when placement returns null", async () => {
+    mocks.placeImageToSelection.mockReset().mockResolvedValue(null);
+    const updatePlacement = vi.fn();
+
+    await expect(
+      placeResultForTask(makeEditTask(), "result-url", updatePlacement),
+    ).rejects.toThrow(/place generated image/i);
+
+    expect(updatePlacement).not.toHaveBeenCalled();
+  });
+
+  it("keeps previous selection on replacement failure and allows retrying without regenerating", async () => {
+    const task = makeEditTask();
+    task.tabType = "generate";
+    task.registrationReference = null;
+    task.resultUrls = ["url-1", "url-2"];
+    task.lastPlacedLayerId = 21;
+    task.currentSelectedUrl = "url-1";
+    task.hasPendingPlacement = false;
+    mocks.layerExists.mockReturnValue(true);
+    mocks.replaceLayerContent
+      .mockReset()
+      .mockRejectedValueOnce(new Error("Place rejected"))
+      .mockResolvedValueOnce(55);
+    const updatePlacement = vi.fn(
+      (
+        _taskId: string,
+        patch: {
+          layerId?: number | null;
+          selectedUrl?: string | null;
+          clearPendingPlacement?: boolean;
+        },
+      ) => {
+        if (patch.layerId !== undefined) task.lastPlacedLayerId = patch.layerId;
+        if (patch.selectedUrl !== undefined) {
+          task.currentSelectedUrl = patch.selectedUrl;
+        }
+        if (patch.clearPendingPlacement) task.hasPendingPlacement = false;
+      },
+    );
+    mocks.getTaskStoreState.mockImplementation(() => ({
+      tasks: { [task.taskId]: task },
+    }));
+
+    await expect(
+      placeResultForTask(task, "url-2", updatePlacement),
+    ).rejects.toThrow("Place rejected");
+
+    expect(updatePlacement).not.toHaveBeenCalled();
+    expect(task.lastPlacedLayerId).toBe(21);
+    expect(task.currentSelectedUrl).toBe("url-1");
+
+    await placeResultForTask(task, "url-2", updatePlacement);
+    expect(task.lastPlacedLayerId).toBe(55);
+    expect(task.currentSelectedUrl).toBe("url-2");
+  });
+
+  it("keeps erase placement pending when placeImageToSelection returns null", async () => {
+    const task = makeEditTask();
+    task.tabType = "erase";
+    task.eraseStencilLayerId = 15;
+    mocks.placeImageToSelection.mockReset().mockResolvedValue(null);
+    const updatePlacement = vi.fn();
+
+    await expect(
+      placeResultForTask(task, "result-url", updatePlacement),
+    ).rejects.toThrow(/place generated image/i);
+
+    expect(updatePlacement).not.toHaveBeenCalled();
+  });
+
+  it("preserves edit registration fallback when autoAlignPlacedResult throws", async () => {
+    mocks.autoAlignPlacedResult.mockRejectedValue(
+      new Error("insufficient keypoints"),
+    );
+    const updatePlacement = vi.fn();
+
+    await placeResultForTask(makeEditTask(), "result-url", updatePlacement);
+
+    expect(mocks.applyPlacementMask).toHaveBeenCalledWith(
+      42,
+      expect.any(Object),
+      8,
+      "selection",
+      7,
+    );
+    expect(updatePlacement).toHaveBeenNthCalledWith(1, "task-1", {
+      registrationStatus: "error",
+      registrationResult: null,
+    });
+    expect(updatePlacement).toHaveBeenLastCalledWith("task-1", {
+      layerId: 42,
+      selectedUrl: "result-url",
+      clearPendingPlacement: true,
+      lastPlacementSettingsKey:
+        "fast:safe:no-post-verify:no-local-warp:photo:photo-safe:color",
+    });
+  });
 });

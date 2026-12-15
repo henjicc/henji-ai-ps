@@ -1,4 +1,7 @@
-import { app, core, action, fs, formats } from "../host";
+import { app, action, fs, formats } from "../host";
+import { runInModal } from "../modal";
+import { assertBatchPlaySucceeded } from "../batch-play/result";
+import { readImageBytes } from "../../infrastructure/network/read-image";
 import { base64ToArrayBuffer } from "../../shared/utils";
 import { getLayerColor } from "../../infrastructure/storage";
 import { registrationPlacement } from "../../core/registration";
@@ -9,6 +12,24 @@ type PsDoc = NonNullable<typeof app.activeDocument>;
 type LayerBoundsLike = {
   bounds: { left: number; right: number; top: number; bottom: number };
 };
+type LayerNodeLike = {
+  id: number;
+  name: string;
+  bounds?: {
+    left: number;
+    right: number;
+    top: number;
+    bottom: number;
+    width?: number;
+    height?: number;
+  };
+  layers?: readonly LayerNodeLike[];
+  delete?: () => Promise<void> | void;
+};
+interface HistoryControl {
+  suspendHistory(options: { documentID: number; name: string }): Promise<number>;
+  resumeHistory(suspensionID: number, commit: boolean): Promise<void>;
+}
 type Region = Pick<SelectionBounds, "left" | "top" | "width" | "height">;
 export type MaskMode = "auto" | "selection" | "hidden" | "none";
 export type PlacedLayerFinalizer = (layerId: number) => Promise<void>;
@@ -16,6 +37,51 @@ export type PlacedLayerFinalizer = (layerId: number) => Promise<void>;
 function getDocumentById(documentId?: number): PsDoc | null {
   if (!documentId) return app.activeDocument || null;
   return app.documents.find((doc) => doc.id === documentId) || null;
+}
+
+function collectLayerIds(
+  layers: readonly LayerNodeLike[] | undefined,
+  ids = new Set<number>(),
+): Set<number> {
+  if (!layers) return ids;
+  for (const layer of layers) {
+    if (typeof layer?.id === "number") {
+      ids.add(layer.id);
+    }
+    if (Array.isArray(layer?.layers) && layer.layers.length > 0) {
+      collectLayerIds(layer.layers, ids);
+    }
+  }
+  return ids;
+}
+
+function findLayerById(
+  layers: readonly LayerNodeLike[] | undefined,
+  layerId: number,
+): LayerNodeLike | null {
+  if (!layers) return null;
+  for (const layer of layers) {
+    if (layer?.id === layerId) return layer;
+    if (Array.isArray(layer?.layers) && layer.layers.length > 0) {
+      const nested = findLayerById(layer.layers, layerId);
+      if (nested) return nested;
+    }
+  }
+  return null;
+}
+
+function getHistoryControl(executionContext: unknown): HistoryControl {
+  const hostControl = (
+    executionContext as { hostControl?: Partial<HistoryControl> } | undefined
+  )?.hostControl;
+  if (
+    !hostControl ||
+    typeof hostControl.suspendHistory !== "function" ||
+    typeof hostControl.resumeHistory !== "function"
+  ) {
+    throw new Error("Photoshop history control is unavailable");
+  }
+  return hostControl as HistoryControl;
 }
 
 type BatchPlayCommand = { _obj: string; [k: string]: unknown };
@@ -80,11 +146,17 @@ async function applySelectionMask(featherRadius?: number): Promise<void> {
 
   commands.push(...buildMaskAndFeatherCommands(featherRadius));
 
-  await action.batchPlay(commands, { synchronousExecution: true });
+  const results = await action.batchPlay(commands, {
+    synchronousExecution: true,
+  });
+  assertBatchPlaySucceeded(results, {
+    expectedCount: commands.length,
+    fallbackMessage: "Failed to apply selection mask",
+  });
 }
 
 /** Reveal-selection mask sourced from a *different* layer's painted shape
- *  (the erase stencil), instead of the placed layer's own transparency.
+ *  (the erase stencil), instead of the placed layer itself.
  *  Expands the selection outward a little before feathering — unlike
  *  `applySelectionMask`'s contract — so the erase result fully covers what
  *  the user painted instead of leaving a sliver of unprocessed pixels right
@@ -95,7 +167,10 @@ async function applyRevealMaskFromLayer(
   sourceLayerId: number,
   featherRadius?: number,
 ): Promise<void> {
-  const sourceLayer = doc.layers.find((l) => l.id === sourceLayerId);
+  const sourceLayer = findLayerById(
+    doc.layers as unknown as readonly LayerNodeLike[],
+    sourceLayerId,
+  );
   if (!sourceLayer) {
     console.warn(
       `[Layer] Reveal-source layer ${sourceLayerId} not found, skipping mask`,
@@ -103,10 +178,18 @@ async function applyRevealMaskFromLayer(
     return;
   }
 
-  await doc.selection.load(sourceLayer);
+  await doc.selection.load(
+    sourceLayer as unknown as Parameters<typeof doc.selection.load>[0],
+  );
 
   const bounds = sourceLayer.bounds;
-  const strokeSize = Math.max(bounds.width, bounds.height);
+  const boundsWidth = bounds
+    ? (bounds.width ?? bounds.right - bounds.left)
+    : 0;
+  const boundsHeight = bounds
+    ? (bounds.height ?? bounds.bottom - bounds.top)
+    : 0;
+  const strokeSize = Math.max(boundsWidth, boundsHeight);
   const expandPixels = Math.min(
     ERASE_MASK_EXPAND_MAX,
     Math.max(
@@ -116,33 +199,44 @@ async function applyRevealMaskFromLayer(
   );
   await doc.selection.expand(expandPixels, false);
 
-  await action.batchPlay(buildMaskAndFeatherCommands(featherRadius), {
+  const maskCommands = buildMaskAndFeatherCommands(featherRadius);
+  const results = await action.batchPlay(maskCommands, {
     synchronousExecution: true,
   });
-  sourceLayer.delete();
+  assertBatchPlaySucceeded(results, {
+    expectedCount: maskCommands.length,
+    fallbackMessage: "Failed to apply erase reveal mask",
+  });
+  if (typeof sourceLayer.delete === "function") {
+    await sourceLayer.delete();
+  }
 }
 
 async function activateBrushWithWhiteForeground(): Promise<void> {
-  await action.batchPlay(
-    [
-      {
-        _obj: "set",
-        _target: [{ _ref: "application", _property: "foregroundColor" }],
-        to: { _obj: "RGBColor", red: 255, grain: 255, blue: 255 },
-        _isCommand: true,
-      },
-      {
-        _obj: "select",
-        _target: [{ _ref: "paintbrushTool" }],
-        _isCommand: true,
-      },
-    ],
-    { synchronousExecution: true },
-  );
+  try {
+    await action.batchPlay(
+      [
+        {
+          _obj: "set",
+          _target: [{ _ref: "application", _property: "foregroundColor" }],
+          to: { _obj: "RGBColor", red: 255, grain: 255, blue: 255 },
+          _isCommand: true,
+        },
+        {
+          _obj: "select",
+          _target: [{ _ref: "paintbrushTool" }],
+          _isCommand: true,
+        },
+      ],
+      { synchronousExecution: true },
+    );
+  } catch (e) {
+    console.warn("[Layer] Failed to activate brush tool after hidden mask:", e);
+  }
 }
 
 async function applyHiddenMask(): Promise<void> {
-  await action.batchPlay(
+  const results = await action.batchPlay(
     [
       {
         _obj: "make",
@@ -154,6 +248,10 @@ async function applyHiddenMask(): Promise<void> {
     ],
     { synchronousExecution: true },
   );
+  assertBatchPlaySucceeded(results, {
+    expectedCount: 1,
+    fallbackMessage: "Failed to apply hidden mask",
+  });
 
   await activateBrushWithWhiteForeground();
 }
@@ -180,7 +278,7 @@ async function centerLayerToRegion(
     `[Layer] Centering: offset (${offsetX.toFixed(2)}, ${offsetY.toFixed(2)})`,
   );
 
-  await action.batchPlay(
+  const results = await action.batchPlay(
     [
       {
         _obj: "move",
@@ -195,6 +293,10 @@ async function centerLayerToRegion(
     ],
     { synchronousExecution: true },
   );
+  assertBatchPlaySucceeded(results, {
+    expectedCount: 1,
+    fallbackMessage: "Failed to center placed layer",
+  });
 }
 
 /** Scale a layer to cover a region, then center it. */
@@ -222,7 +324,7 @@ async function resizeLayerToRegion(
 
   console.log(`[Layer] Scaling by: ${scale.toFixed(2)}%`);
 
-  await action.batchPlay(
+  const results = await action.batchPlay(
     [
       {
         _obj: "transform",
@@ -242,31 +344,43 @@ async function resizeLayerToRegion(
     ],
     { synchronousExecution: true },
   );
+  assertBatchPlaySucceeded(results, {
+    expectedCount: 1,
+    fallbackMessage: "Failed to resize placed layer",
+  });
 
   await centerLayerToRegion(layer, region);
 }
 
-/**
- * Place a generated image as a new layer, scaled/centered into the selection.
- * Returns the created layer id (or null).
- */
-export async function placeImageToSelection(
-  imageUrl: string,
-  selectionBounds: Region | null,
-  layerName?: string,
-  featherRadius?: number,
-  targetDocumentId?: number,
-  maskMode: MaskMode = "selection",
-  /** When set, overrides `maskMode`: reveal-mask sourced from this layer's
-   *  painted shape (the erase stencil) instead of the placed layer itself. */
-  revealFromLayerId?: number | null,
-  /** Leave the placed smart object at its native size so registration can
-   * sample it before the legacy cover/center transform is applied. */
-  deferRegionPlacement = false,
-  /** Finish native-size post-processing before the outer placement modal and
-   * history state are committed. The layer remains visible throughout. */
-  finalizeBeforeCommit?: PlacedLayerFinalizer,
-): Promise<number | null> {
+interface PlacementTransactionOptions {
+  imageUrl: string;
+  selectionBounds: Region | null;
+  layerName?: string;
+  featherRadius?: number;
+  targetDocumentId?: number;
+  maskMode: MaskMode;
+  revealFromLayerId?: number | null;
+  deferRegionPlacement: boolean;
+  finalizeBeforeCommit?: PlacedLayerFinalizer;
+  replaceLayerId?: number;
+}
+
+async function executeImagePlacement(
+  options: PlacementTransactionOptions,
+): Promise<number> {
+  const {
+    imageUrl,
+    selectionBounds,
+    layerName,
+    featherRadius,
+    targetDocumentId,
+    maskMode,
+    revealFromLayerId,
+    deferRegionPlacement,
+    finalizeBeforeCommit,
+    replaceLayerId,
+  } = options;
+
   if (!imageUrl) {
     throw new Error("placeImageToSelection received undefined imageUrl");
   }
@@ -296,31 +410,51 @@ export async function placeImageToSelection(
       await tempFile.write(buffer, { format: formats.binary });
     }
 
-    await core.executeAsModal(
+    await runInModal(
+      t("progress_placing_generated_image"),
       async (executionContext) => {
         const doc = getDocumentById(targetDocumentId);
         if (!doc) throw new Error("No active document");
         if (app.activeDocument?.id !== doc.id) {
           app.activeDocument = doc;
         }
-
-        // The runtime suspendHistory/resumeHistory API takes a numeric id and a
-        // commit flag; the bundled types model it differently, so use a cast.
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const hostControl = executionContext?.hostControl as any;
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        let suspensionID: any = null;
-        if (hostControl) {
-          suspensionID = await hostControl.suspendHistory({
-            documentID: doc.id,
-            name: t("history_place_generated_image"),
-          });
+        if (app.activeDocument?.id !== doc.id) {
+          throw new Error("Failed to activate target document");
         }
+
+        const history = getHistoryControl(executionContext);
+        const docLayers = doc.layers as unknown as readonly LayerNodeLike[];
+        const oldLayerToReplace =
+          replaceLayerId != null
+            ? findLayerById(docLayers, replaceLayerId)
+            : null;
+        if (replaceLayerId != null && !oldLayerToReplace) {
+          console.warn(
+            `[replaceLayerContent] Layer with ID ${replaceLayerId} not found, creating new layer`,
+          );
+        } else if (oldLayerToReplace) {
+          console.log(
+            `[replaceLayerContent] Replacing layer: ${oldLayerToReplace.name} (ID: ${replaceLayerId})`,
+          );
+        }
+
+        const existingLayerIds = collectLayerIds(docLayers);
+        const previousActiveLayerIds = new Set(
+          (doc.activeLayers ?? [])
+            .map((layer) => layer?.id)
+            .filter((id): id is number => typeof id === "number"),
+        );
+
+        const suspensionID = await history.suspendHistory({
+          documentID: doc.id,
+          name: t("history_place_generated_image"),
+        });
+        let historyClosed = false;
 
         try {
           const fileToken = fs.createSessionToken(tempFile);
 
-          await action.batchPlay(
+          const placeResults = await action.batchPlay(
             [
               {
                 _obj: "placeEvent",
@@ -334,10 +468,31 @@ export async function placeImageToSelection(
             ],
             { synchronousExecution: true },
           );
+          assertBatchPlaySucceeded(placeResults, {
+            expectedCount: 1,
+            fallbackMessage: "Photoshop failed to place generated image",
+          });
 
-          const newLayer = doc.activeLayers[0];
-          if (!newLayer) {
-            throw new Error("Failed to get the newly created layer");
+          const currentDoc = getDocumentById(doc.id);
+          if (!currentDoc || app.activeDocument?.id !== doc.id) {
+            throw new Error("Target document changed during image placement");
+          }
+
+          const newLayer = currentDoc.activeLayers?.[0] as
+            | LayerNodeLike
+            | undefined;
+          const postPlacementLayers =
+            currentDoc.layers as unknown as readonly LayerNodeLike[];
+          if (
+            !newLayer ||
+            typeof newLayer.id !== "number" ||
+            existingLayerIds.has(newLayer.id) ||
+            previousActiveLayerIds.has(newLayer.id) ||
+            !findLayerById(postPlacementLayers, newLayer.id)
+          ) {
+            throw new Error(
+              "Failed to verify newly placed layer in target document",
+            );
           }
 
           const finalName = layerName
@@ -349,7 +504,7 @@ export async function placeImageToSelection(
 
           const layerColor = getLayerColor();
           if (layerColor && layerColor !== "none") {
-            await action.batchPlay(
+            const colorResults = await action.batchPlay(
               [
                 {
                   _obj: "set",
@@ -365,16 +520,23 @@ export async function placeImageToSelection(
               ],
               { synchronousExecution: true },
             );
+            assertBatchPlaySucceeded(colorResults, {
+              expectedCount: 1,
+              fallbackMessage: "Failed to set placed layer color",
+            });
             console.log(`[Layer] Set color: ${layerColor}`);
           }
 
           if (selectionBounds && !deferRegionPlacement) {
-            await resizeLayerToRegion(newLayer, selectionBounds);
+            await resizeLayerToRegion(
+              newLayer as LayerBoundsLike,
+              selectionBounds,
+            );
           }
 
           if (revealFromLayerId != null) {
             await applyRevealMaskFromLayer(
-              doc,
+              currentDoc,
               revealFromLayerId,
               featherRadius,
             );
@@ -384,21 +546,55 @@ export async function placeImageToSelection(
             await applyHiddenMask();
           }
 
-          if (createdLayerId != null && finalizeBeforeCommit) {
+          if (finalizeBeforeCommit) {
             await finalizeBeforeCommit(createdLayerId);
           }
 
-          if (suspensionID !== null && hostControl) {
-            await hostControl.resumeHistory(suspensionID, true);
+          const layersBeforeDelete =
+            currentDoc.layers as unknown as readonly LayerNodeLike[];
+          if (!findLayerById(layersBeforeDelete, createdLayerId)) {
+            throw new Error("Newly placed layer disappeared before commit");
           }
+
+          if (oldLayerToReplace && replaceLayerId != null) {
+            const layerToDelete = findLayerById(
+              layersBeforeDelete,
+              replaceLayerId,
+            );
+            if (!layerToDelete || layerToDelete.id === createdLayerId) {
+              throw new Error(
+                `Failed to verify previous layer ${replaceLayerId} before deletion`,
+              );
+            }
+            if (typeof layerToDelete.delete !== "function") {
+              throw new Error(
+                `Previous layer ${replaceLayerId} cannot be deleted`,
+              );
+            }
+            await layerToDelete.delete();
+            console.log(
+              `[replaceLayerContent] Deleted old layer ID: ${replaceLayerId}`,
+            );
+          }
+
+          await history.resumeHistory(suspensionID, true);
+          historyClosed = true;
         } catch (innerError) {
-          if (suspensionID !== null && hostControl) {
-            await hostControl.resumeHistory(suspensionID, false);
+          createdLayerId = null;
+          if (!historyClosed) {
+            try {
+              await history.resumeHistory(suspensionID, false);
+              historyClosed = true;
+            } catch (rollbackError) {
+              console.warn(
+                "[Layer] Failed to roll back placement history:",
+                rollbackError,
+              );
+            }
           }
           throw innerError;
         }
       },
-      { commandName: t("progress_placing_generated_image") },
     );
   } finally {
     try {
@@ -408,11 +604,50 @@ export async function placeImageToSelection(
     }
   }
 
+  if (createdLayerId == null) {
+    throw new Error("Failed to verify newly placed layer in target document");
+  }
+
   return createdLayerId;
 }
 
 /**
- * Replace an existing layer's content with a new image (creates new, deletes old).
+ * Place a generated image as a new layer, scaled/centered into the selection.
+ * Returns the created layer id.
+ */
+export async function placeImageToSelection(
+  imageUrl: string,
+  selectionBounds: Region | null,
+  layerName?: string,
+  featherRadius?: number,
+  targetDocumentId?: number,
+  maskMode: MaskMode = "selection",
+  /** When set, overrides `maskMode`: reveal-mask sourced from this layer's
+   *  painted shape (the erase stencil) instead of the placed layer itself. */
+  revealFromLayerId?: number | null,
+  /** Leave the placed smart object at its native size so registration can
+   * sample it before the legacy cover/center transform is applied. */
+  deferRegionPlacement = false,
+  /** Finish native-size post-processing before the outer placement modal and
+   * history state are committed. The layer remains visible throughout. */
+  finalizeBeforeCommit?: PlacedLayerFinalizer,
+): Promise<number | null> {
+  return executeImagePlacement({
+    imageUrl,
+    selectionBounds,
+    layerName,
+    featherRadius,
+    targetDocumentId,
+    maskMode,
+    revealFromLayerId,
+    deferRegionPlacement,
+    finalizeBeforeCommit,
+  });
+}
+
+/**
+ * Replace an existing layer's content with a new image in a single history
+ * transaction (creates new layer, verifies it, then deletes old layer).
  */
 export async function replaceLayerContent(
   layerId: number,
@@ -425,70 +660,17 @@ export async function replaceLayerContent(
   deferRegionPlacement = false,
   finalizeBeforeCommit?: PlacedLayerFinalizer,
 ): Promise<number | null> {
-  const doc = getDocumentById(targetDocumentId);
-  if (!doc) {
-    console.warn("[replaceLayerContent] No active document");
-    return null;
-  }
-
-  if (app.activeDocument?.id !== doc.id) {
-    app.activeDocument = doc;
-  }
-
-  const oldLayer = doc.layers.find((l) => l.id === layerId);
-  if (!oldLayer) {
-    console.warn(
-      `[replaceLayerContent] Layer with ID ${layerId} not found, creating new layer`,
-    );
-    return await placeImageToSelection(
-      imageUrl,
-      selectionBounds,
-      layerName,
-      featherRadius,
-      targetDocumentId,
-      maskMode,
-      undefined,
-      deferRegionPlacement,
-      finalizeBeforeCommit,
-    );
-  }
-
-  console.log(
-    `[replaceLayerContent] Replacing layer: ${oldLayer.name} (ID: ${layerId})`,
-  );
-
-  const newLayerId = await placeImageToSelection(
+  return executeImagePlacement({
     imageUrl,
     selectionBounds,
     layerName,
     featherRadius,
     targetDocumentId,
     maskMode,
-    undefined,
     deferRegionPlacement,
     finalizeBeforeCommit,
-  );
-
-  if (newLayerId == null) {
-    throw new Error("Failed to create replacement layer");
-  }
-
-  try {
-    await core.executeAsModal(
-      async () => {
-        const layerToDelete = doc.layers.find((l) => l.id === layerId);
-        if (layerToDelete) {
-          await layerToDelete.delete();
-          console.log(`[replaceLayerContent] Deleted old layer ID: ${layerId}`);
-        }
-      },
-      { commandName: "Delete Old Layer" },
-    );
-  } catch (e) {
-    console.warn("[replaceLayerContent] Could not delete old layer:", e);
-  }
-
-  return newLayerId;
+    replaceLayerId: layerId,
+  });
 }
 
 /** Whether a layer with the given id exists in the (target) document. */
@@ -498,7 +680,10 @@ export function layerExists(
 ): boolean {
   const doc = getDocumentById(targetDocumentId);
   if (!doc || !layerId) return false;
-  return doc.layers.some((l) => l.id === layerId);
+  return (
+    findLayerById(doc.layers as unknown as readonly LayerNodeLike[], layerId) !=
+    null
+  );
 }
 
 /** Apply the legacy cover + center placement after native-size registration
@@ -510,20 +695,20 @@ export async function fitLayerToRegion(
 ): Promise<void> {
   const doc = getDocumentById(targetDocumentId);
   if (!doc) throw new Error("Target document is not open");
-  await core.executeAsModal(
-    async () => {
-      if (app.activeDocument?.id !== doc.id) app.activeDocument = doc;
-      await selectLayerById(layerId);
-      const layer = doc.layers.find((candidate) => candidate.id === layerId);
-      if (!layer) throw new Error("Placed layer is not available");
-      await resizeLayerToRegion(layer, region);
-    },
-    { commandName: "Fit Generated Image To Selection" },
-  );
+  await runInModal("Fit Generated Image To Selection", async () => {
+    if (app.activeDocument?.id !== doc.id) app.activeDocument = doc;
+    await selectLayerById(layerId);
+    const layer = findLayerById(
+      doc.layers as unknown as readonly LayerNodeLike[],
+      layerId,
+    );
+    if (!layer) throw new Error("Placed layer is not available");
+    await resizeLayerToRegion(layer as LayerBoundsLike, region);
+  });
 }
 
 async function selectLayerById(layerId: number): Promise<void> {
-  await action.batchPlay(
+  const results = await action.batchPlay(
     [
       {
         _obj: "select",
@@ -534,6 +719,10 @@ async function selectLayerById(layerId: number): Promise<void> {
     ],
     { synchronousExecution: true },
   );
+  assertBatchPlaySucceeded(results, {
+    expectedCount: 1,
+    fallbackMessage: `Failed to select layer ${layerId}`,
+  });
 }
 
 /** Apply a registration correction to an already placed layer. The transform
@@ -560,44 +749,45 @@ export async function transformLayerByRegistration(
     region,
   );
 
-  await core.executeAsModal(
-    async () => {
-      if (app.activeDocument?.id !== doc.id) app.activeDocument = doc;
-      await selectLayerById(layerId);
-      await action.batchPlay(
-        [
-          {
-            _obj: "transform",
-            _target: [{ _ref: "layer", _id: layerId }],
-            freeTransformCenterState: {
-              _enum: "quadCenterState",
-              _value: "QCSAverage",
-            },
-            width: { _unit: "percentUnit", _value: scaleX * 100 },
-            height: { _unit: "percentUnit", _value: scaleY * 100 },
-            angle: { _unit: "angleUnit", _value: angle },
-            interfaceIconFrameDimmed: {
-              _enum: "interpolationType",
-              _value: "bicubicSmoother",
-            },
-            _isCommand: true,
+  await runInModal("Auto Align Generated Image", async () => {
+    if (app.activeDocument?.id !== doc.id) app.activeDocument = doc;
+    await selectLayerById(layerId);
+    const results = await action.batchPlay(
+      [
+        {
+          _obj: "transform",
+          _target: [{ _ref: "layer", _id: layerId }],
+          freeTransformCenterState: {
+            _enum: "quadCenterState",
+            _value: "QCSAverage",
           },
-          {
-            _obj: "move",
-            _target: [{ _ref: "layer", _id: layerId }],
-            to: {
-              _obj: "offset",
-              horizontal: { _unit: "pixelsUnit", _value: offsetX },
-              vertical: { _unit: "pixelsUnit", _value: offsetY },
-            },
-            _isCommand: true,
+          width: { _unit: "percentUnit", _value: scaleX * 100 },
+          height: { _unit: "percentUnit", _value: scaleY * 100 },
+          angle: { _unit: "angleUnit", _value: angle },
+          interfaceIconFrameDimmed: {
+            _enum: "interpolationType",
+            _value: "bicubicSmoother",
           },
-        ],
-        { synchronousExecution: true },
-      );
-    },
-    { commandName: "Auto Align Generated Image" },
-  );
+          _isCommand: true,
+        },
+        {
+          _obj: "move",
+          _target: [{ _ref: "layer", _id: layerId }],
+          to: {
+            _obj: "offset",
+            horizontal: { _unit: "pixelsUnit", _value: offsetX },
+            vertical: { _unit: "pixelsUnit", _value: offsetY },
+          },
+          _isCommand: true,
+        },
+      ],
+      { synchronousExecution: true },
+    );
+    assertBatchPlaySucceeded(results, {
+      expectedCount: 2,
+      fallbackMessage: "Failed to apply registration transform",
+    });
+  });
 }
 
 /** Add the requested result mask after registration. A reveal mask is built
@@ -612,59 +802,59 @@ export async function applyPlacementMask(
   if (maskMode === "none" || maskMode === "auto") return;
   const doc = getDocumentById(targetDocumentId);
   if (!doc) throw new Error("Target document is not open");
-  await core.executeAsModal(
-    async () => {
-      if (app.activeDocument?.id !== doc.id) app.activeDocument = doc;
-      await selectLayerById(layerId);
-      if (maskMode === "hidden") {
-        await applyHiddenMask();
-        return;
-      }
-      await action.batchPlay(
-        [
-          {
-            _obj: "set",
-            _target: [{ _ref: "channel", _property: "selection" }],
-            to: {
-              _obj: "rectangle",
-              top: { _unit: "pixelsUnit", _value: region.top },
-              left: { _unit: "pixelsUnit", _value: region.left },
-              bottom: {
+  await runInModal("Apply Generated Image Mask", async () => {
+    if (app.activeDocument?.id !== doc.id) app.activeDocument = doc;
+    await selectLayerById(layerId);
+    if (maskMode === "hidden") {
+      await applyHiddenMask();
+      return;
+    }
+    const commands: BatchPlayCommand[] = [
+      {
+        _obj: "set",
+        _target: [{ _ref: "channel", _property: "selection" }],
+        to: {
+          _obj: "rectangle",
+          top: { _unit: "pixelsUnit", _value: region.top },
+          left: { _unit: "pixelsUnit", _value: region.left },
+          bottom: {
+            _unit: "pixelsUnit",
+            _value: region.top + region.height,
+          },
+          right: {
+            _unit: "pixelsUnit",
+            _value: region.left + region.width,
+          },
+        },
+        _isCommand: true,
+      },
+      ...(featherRadius > 0
+        ? [
+            {
+              _obj: "contract",
+              by: {
                 _unit: "pixelsUnit",
-                _value: region.top + region.height,
+                _value: featherRadius * 2,
               },
-              right: {
-                _unit: "pixelsUnit",
-                _value: region.left + region.width,
-              },
+              selectionModifyEffectAtCanvasBounds: false,
+              _isCommand: true,
             },
-            _isCommand: true,
-          },
-          ...(featherRadius > 0
-            ? [
-                {
-                  _obj: "contract",
-                  by: {
-                    _unit: "pixelsUnit",
-                    _value: featherRadius * 2,
-                  },
-                  selectionModifyEffectAtCanvasBounds: false,
-                  _isCommand: true,
-                },
-              ]
-            : []),
-          ...buildMaskAndFeatherCommands(featherRadius),
-          {
-            _obj: "set",
-            _target: [{ _ref: "channel", _property: "selection" }],
-            to: { _enum: "ordinal", _value: "none" },
-            _isCommand: true,
-          },
-        ],
-        { synchronousExecution: true },
-      );
-    },
-    { commandName: "Apply Generated Image Mask" },
-  );
+          ]
+        : []),
+      ...buildMaskAndFeatherCommands(featherRadius),
+      {
+        _obj: "set",
+        _target: [{ _ref: "channel", _property: "selection" }],
+        to: { _enum: "ordinal", _value: "none" },
+        _isCommand: true,
+      },
+    ];
+    const results = await action.batchPlay(commands, {
+      synchronousExecution: true,
+    });
+    assertBatchPlaySucceeded(results, {
+      expectedCount: commands.length,
+      fallbackMessage: "Failed to apply generated image mask",
+    });
+  });
 }
-import { readImageBytes } from "../../infrastructure/network/read-image";

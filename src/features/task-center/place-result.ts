@@ -76,6 +76,9 @@ async function executeResultPlacement(
       "none",
       task.eraseStencilLayerId,
     );
+    if (newId == null) {
+      throw new Error("Failed to place generated image");
+    }
     updatePlacement(task.taskId, {
       layerId: newId,
       selectedUrl: url,
@@ -290,8 +293,11 @@ async function executeResultPlacement(
       finalizeAlignedPlacement,
     );
   }
+  if (newId == null) {
+    throw new Error("Failed to place generated image");
+  }
 
-  if (shouldAutoAlign && newId) {
+  if (shouldAutoAlign) {
     updatePlacement(task.taskId, {
       registrationStatus,
       registrationResult,
@@ -302,7 +308,7 @@ async function executeResultPlacement(
     layerId: newId,
     selectedUrl: url,
     clearPendingPlacement: true,
-    lastPlacementSettingsKey: newId ? currentSettingsKey : undefined,
+    lastPlacementSettingsKey: currentSettingsKey,
   });
 }
 
