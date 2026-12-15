@@ -10,10 +10,11 @@ import {
   getTaskHistoryCacheLimitMb,
 } from "../infrastructure/storage";
 
-const HISTORY_FOLDER_NAME = "task-history-v1";
+export const HISTORY_FOLDER_NAME = "task-history-v2";
+const LEGACY_HISTORY_FOLDER_NAME = "task-history-v1";
 const HISTORY_INDEX_NAME = "history.json";
 const HISTORY_BACKUP_NAME = "history.backup.json";
-const HISTORY_SCHEMA_VERSION = 1;
+const HISTORY_SCHEMA_VERSION = 2;
 const PERSIST_DEBOUNCE_MS = 300;
 
 type RestoreState = "loading" | "ready" | "failed";
@@ -85,8 +86,34 @@ interface PersistedHistory {
   tasks: PersistedTask[];
 }
 
+interface PendingRemoteAsset {
+  taskId: string;
+  index: number;
+  url: string;
+}
+
+type IndexReadResult =
+  | { status: "missing" }
+  | { status: "ok"; history: PersistedHistory }
+  | { status: "corrupt"; error: unknown }
+  | { status: "io_error"; error: unknown };
+
 const deferredHistories = new Map<string, PersistedTask>();
 const invalidAssets = new Set<string>();
+const inFlightAssetDownloads = new Map<string, Promise<void>>();
+
+function isNotFoundError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const code = "code" in error ? String(error.code) : "";
+  const name = "name" in error ? String(error.name) : "";
+  const message =
+    error instanceof Error ? error.message : String(error);
+  return (
+    code === "ENOENT" ||
+    name === "NotFoundError" ||
+    /not found|missing entry|no such file|does not exist/i.test(message)
+  );
+}
 
 function historyAssetNames(history: PersistedHistory | null): string[] {
   return (history?.tasks ?? []).flatMap((entry) => {
@@ -132,6 +159,34 @@ function copyArrayBuffer(data: Uint8Array): ArrayBuffer {
   return copy.buffer;
 }
 
+async function deleteFolderRecursively(folder: RuntimeFolder): Promise<void> {
+  const entries = await folder.getEntries();
+  for (const entry of entries) {
+    if (entry.isFolder) {
+      await deleteFolderRecursively(entry as RuntimeFolder);
+    } else {
+      await entry.delete();
+    }
+  }
+  await folder.delete();
+}
+
+async function cleanupLegacyDevHistoryFolder(): Promise<void> {
+  try {
+    const dataFolder = await fileSystem().getDataFolder();
+    const entry = await dataFolder.getEntry(LEGACY_HISTORY_FOLDER_NAME);
+    if (entry.isFolder) {
+      await deleteFolderRecursively(entry as RuntimeFolder);
+    } else {
+      await entry.delete();
+    }
+  } catch (error) {
+    if (!isNotFoundError(error)) {
+      console.warn("[TaskHistory] legacy folder cleanup skipped", error);
+    }
+  }
+}
+
 async function getHistoryFolder(
   create: boolean,
 ): Promise<RuntimeFolder | null> {
@@ -139,7 +194,8 @@ async function getHistoryFolder(
   try {
     const entry = await dataFolder.getEntry(HISTORY_FOLDER_NAME);
     return entry.isFolder ? (entry as RuntimeFolder) : null;
-  } catch {
+  } catch (error) {
+    if (!isNotFoundError(error)) throw error;
     return create ? dataFolder.createFolder(HISTORY_FOLDER_NAME) : null;
   }
 }
@@ -153,8 +209,9 @@ async function getFile(
   try {
     const entry = await folder.getEntry(name);
     return entry.isFile ? (entry as RuntimeFile) : null;
-  } catch {
-    return null;
+  } catch (error) {
+    if (isNotFoundError(error)) return null;
+    throw error;
   }
 }
 
@@ -192,15 +249,17 @@ function detectImageMime(data: Uint8Array): string {
   return "image/png";
 }
 
-async function readImageSource(
+function decodeInlineImageSource(
   url: string,
-): Promise<{ data: ArrayBuffer; mimeType: string }> {
+): { data: ArrayBuffer; mimeType: string } {
   const inline = parseDataUrl(url);
   if (inline) return inline;
-  if (!/^[a-z][a-z\d+.-]*:/i.test(url)) {
-    return { data: base64ToArrayBuffer(url), mimeType: "image/png" };
-  }
+  return { data: base64ToArrayBuffer(url), mimeType: "image/png" };
+}
 
+async function downloadRemoteImage(
+  url: string,
+): Promise<{ data: ArrayBuffer; mimeType: string }> {
   const { data, mimeType: headerMime } = await readImageBytes(url);
   return {
     data,
@@ -211,35 +270,46 @@ async function readImageSource(
   };
 }
 
-async function persistResult(
+async function computeFolderBytes(folder: RuntimeFolder): Promise<number> {
+  const entries = await folder.getEntries();
+  const sizes = await Promise.all(
+    entries
+      .filter((entry) => entry.isFile)
+      .map(async (entry) => (await entry.getMetadata()).size),
+  );
+  return sizes.reduce((total, size) => total + size, 0);
+}
+
+async function persistInlineResult(
   folder: RuntimeFolder,
   existingNames: Set<string>,
   task: Task,
   url: string,
   index: number,
   budget: { remaining: number },
-  originalUrl = "",
+  previousResult?: PersistedResult,
 ): Promise<PersistedResult> {
   const fileName = `${safeAssetPrefix(task.taskId)}_result_${index}.bin`;
-  let mimeType: string | undefined;
-
-  if (!existingNames.has(fileName)) {
-    if (budget.remaining <= 0) throw new Error("Result cache limit reached");
-    const image = await readImageSource(url);
-    if (image.data.byteLength > budget.remaining)
-      throw new Error("Result cache limit reached");
-    const file = await folder.createFile(fileName, { overwrite: true });
-    await file.write(image.data, { format: storageFormats().binary });
-    mimeType = image.mimeType;
-    existingNames.add(fileName);
-    invalidAssets.delete(fileName);
-    budget.remaining -= image.data.byteLength;
+  if (existingNames.has(fileName) && previousResult?.fileName === fileName) {
+    return {
+      originalUrl: "",
+      fileName,
+      mimeType: previousResult.mimeType,
+    };
   }
-
+  if (budget.remaining <= 0) throw new Error("Result cache limit reached");
+  const image = decodeInlineImageSource(url);
+  if (image.data.byteLength > budget.remaining)
+    throw new Error("Result cache limit reached");
+  const file = await folder.createFile(fileName, { overwrite: true });
+  await file.write(image.data, { format: storageFormats().binary });
+  existingNames.add(fileName);
+  invalidAssets.delete(fileName);
+  budget.remaining -= image.data.byteLength;
   return {
-    originalUrl: url.startsWith("http") ? url : originalUrl,
+    originalUrl: "",
     fileName,
-    mimeType,
+    mimeType: image.mimeType,
   };
 }
 
@@ -289,26 +359,35 @@ async function persistFrame(
   };
 }
 
-async function persistNow(tasks: Record<string, Task>): Promise<void> {
-  if (!getTaskHistoryPersistenceEnabled()) return;
+/**
+ * Phase 1 (fast path): commit checkpoints, task metadata, local frames, and
+ * inline data URLs without awaiting any remote network image downloads.
+ */
+async function commitIndexNow(
+  tasks: Record<string, Task>,
+): Promise<{ pendingRemoteAssets: PendingRemoteAsset[]; epoch: number }> {
+  if (!getTaskHistoryPersistenceEnabled()) {
+    return { pendingRemoteAssets: [], epoch: historyOperationVersion };
+  }
   const retained = selectPersistableTaskHistory(
     tasks,
     getTaskHistoryRetentionHours(),
   );
   const folder = await getHistoryFolder(true);
-  if (!folder) return;
+  if (!folder) {
+    return { pendingRemoteAssets: [], epoch: historyOperationVersion };
+  }
 
   const entries = await folder.getEntries();
-  const previous = await readHistoryIndex(folder, HISTORY_INDEX_NAME);
+  const primaryRead = await readHistoryIndex(folder, HISTORY_INDEX_NAME);
+  const previous = primaryRead.status === "ok" ? primaryRead.history : null;
+  const backupRead = previous
+    ? null
+    : await readHistoryIndex(folder, HISTORY_BACKUP_NAME);
   const backup =
-    previous ?? (await readHistoryIndex(folder, HISTORY_BACKUP_NAME));
+    previous ?? (backupRead?.status === "ok" ? backupRead.history : null);
   const committedAssets = new Set(historyAssetNames(backup));
-  const sizes = await Promise.all(
-    entries
-      .filter((entry) => entry.isFile)
-      .map(async (entry) => (await entry.getMetadata()).size),
-  );
-  const usedBytes = sizes.reduce((total, size) => total + size, 0);
+  const usedBytes = await computeFolderBytes(folder);
   useHistoryHealth.setState({ cacheBytes: usedBytes });
   const budget = {
     remaining: getTaskHistoryCacheLimitMb() * 1024 * 1024 - usedBytes,
@@ -322,43 +401,115 @@ async function persistNow(tasks: Record<string, Task>): Promise<void> {
   const keepNames = new Set<string>([HISTORY_INDEX_NAME, HISTORY_BACKUP_NAME]);
   let partial = false;
   const persistedTasks: PersistedTask[] = [];
+  const pendingRemoteAssets: PendingRemoteAsset[] = [];
 
   for (const task of Object.values(retained)) {
     const previousTask = backup?.tasks.find(
       (entry) => entry?.task?.taskId === task.taskId,
     );
+    const deferred = task.deferredHistory
+      ? deferredHistories.get(task.taskId)
+      : undefined;
+
+    // 1. Always commit polling checkpoint immediately (tiny local JSON, zero network).
+    let checkpointFileName: string | undefined;
+    if (task.checkpoint) {
+      checkpointFileName = `${safeAssetPrefix(task.taskId)}_checkpoint.json`;
+      const checkpointFile = await folder.createFile(checkpointFileName, {
+        overwrite: true,
+      });
+      await checkpointFile.write(JSON.stringify(task.checkpoint), {
+        format: storageFormats().utf8,
+      });
+      keepNames.add(checkpointFileName);
+    }
+
+    // 2. Record result metadata immediately; defer remote HTTP downloads to Phase 2.
     const results: PersistedResult[] = [];
-    for (let index = 0; index < task.resultUrls.length; index++) {
-      try {
-        const result = await persistResult(
-          folder,
-          existingNames,
-          task,
-          task.resultUrls[index],
-          index,
-          budget,
-          previousTask?.results?.[index]?.originalUrl ?? "",
-        );
-        results.push(result);
-        if (result.fileName) keepNames.add(result.fileName);
-      } catch (error) {
-        partial = true;
-        console.warn("[TaskHistory] result cache failed", {
-          taskId: task.taskId,
-          index,
-          error: error instanceof Error ? error.message : String(error),
-        });
-        results.push({
-          originalUrl: /^https?:/.test(task.resultUrls[index])
-            ? task.resultUrls[index]
-            : "",
-        });
+    if (deferred) {
+      for (const prev of deferred.results) {
+        results.push({ ...prev });
+        if (prev.fileName) keepNames.add(prev.fileName);
+      }
+    } else {
+      for (let index = 0; index < task.resultUrls.length; index++) {
+        const url = task.resultUrls[index];
+        const prevResult = previousTask?.results?.[index];
+        const expectedFileName = `${safeAssetPrefix(task.taskId)}_result_${index}.bin`;
+
+        if (url.startsWith("blob:")) {
+          if (
+            prevResult?.fileName &&
+            existingNames.has(prevResult.fileName)
+          ) {
+            results.push({ ...prevResult });
+            keepNames.add(prevResult.fileName);
+          } else {
+            results.push({ originalUrl: prevResult?.originalUrl ?? "" });
+          }
+          continue;
+        }
+
+        if (/^https?:/i.test(url)) {
+          if (
+            prevResult?.fileName === expectedFileName &&
+            prevResult.originalUrl === url &&
+            existingNames.has(expectedFileName)
+          ) {
+            results.push({
+              originalUrl: url,
+              fileName: expectedFileName,
+              mimeType: prevResult.mimeType,
+            });
+            keepNames.add(expectedFileName);
+          } else {
+            results.push({ originalUrl: url });
+            if (budget.remaining <= 0) {
+              partial = true;
+              console.warn("[TaskHistory] result cache failed", {
+                taskId: task.taskId,
+                index,
+                error: "Result cache limit reached",
+              });
+            } else {
+              pendingRemoteAssets.push({ taskId: task.taskId, index, url });
+            }
+          }
+          continue;
+        }
+
+        // Inline data URL / base64 without a remote URL fallback: persist locally (zero network).
+        if (url) {
+          try {
+            const persisted = await persistInlineResult(
+              folder,
+              existingNames,
+              task,
+              url,
+              index,
+              budget,
+              prevResult,
+            );
+            results.push(persisted);
+            if (persisted.fileName) keepNames.add(persisted.fileName);
+          } catch (error) {
+            partial = true;
+            console.warn("[TaskHistory] result cache failed", {
+              taskId: task.taskId,
+              index,
+              error: error instanceof Error ? error.message : String(error),
+            });
+            results.push({ originalUrl: "" });
+          }
+        } else {
+          results.push({ originalUrl: "" });
+        }
       }
     }
 
-    let registrationReference: PersistedFrame | undefined = task.deferredHistory
-      ? deferredHistories.get(task.taskId)?.registrationReference
-      : undefined;
+    // 3. Local registration reference frame (pure memory bytes, zero network).
+    let registrationReference: PersistedFrame | undefined =
+      deferred?.registrationReference;
     if (registrationReference) {
       keepNames.add(registrationReference.dataFileName);
       if (registrationReference.validMaskFileName)
@@ -383,8 +534,8 @@ async function persistNow(tasks: Record<string, Task>): Promise<void> {
       }
     }
 
-    const selectedResultIndex = task.deferredHistory
-      ? (deferredHistories.get(task.taskId)?.selectedResultIndex ?? -1)
+    const selectedResultIndex = deferred
+      ? deferred.selectedResultIndex
       : task.currentSelectedUrl
         ? task.resultUrls.indexOf(task.currentSelectedUrl)
         : -1;
@@ -396,19 +547,7 @@ async function persistNow(tasks: Record<string, Task>): Promise<void> {
       deferredHistory: _deferred,
       ...taskData
     } = task;
-    let checkpointFileName: string | undefined;
-    if (task.checkpoint) {
-      checkpointFileName = `${safeAssetPrefix(task.taskId)}_checkpoint.json`;
-      if (!existingNames.has(checkpointFileName)) {
-        const checkpointFile = await folder.createFile(checkpointFileName, {
-          overwrite: true,
-        });
-        await checkpointFile.write(JSON.stringify(task.checkpoint), {
-          format: storageFormats().utf8,
-        });
-      }
-      keepNames.add(checkpointFileName);
-    }
+
     persistedTasks.push({
       checkpointFileName,
       task: taskData,
@@ -424,7 +563,6 @@ async function persistNow(tasks: Record<string, Task>): Promise<void> {
     tasks: persistedTasks,
   };
   // Keep the previous valid snapshot and all of its assets until the next commit.
-  // A crash while overwriting either index always leaves the other valid index intact.
   if (previous) {
     const backupFile = await folder.createFile(HISTORY_BACKUP_NAME, {
       overwrite: true,
@@ -463,28 +601,197 @@ async function persistNow(tasks: Record<string, Task>): Promise<void> {
       ),
   );
   reportHistoryIssue(partial ? "partial" : null);
-  const finalEntries = await folder.getEntries();
-  const finalSizes = await Promise.all(
-    finalEntries
-      .filter((entry) => entry.isFile)
-      .map(async (entry) => (await entry.getMetadata()).size),
-  );
-  useHistoryHealth.setState({
-    cacheBytes: finalSizes.reduce((total, size) => total + size, 0),
+  useHistoryHealth.setState({ cacheBytes: await computeFolderBytes(folder) });
+  return { pendingRemoteAssets, epoch: historyOperationVersion };
+}
+
+/**
+ * Phase 2 (background): download remote result assets outside `historyIoQueue`,
+ * then verify task identity, result slot URL, epoch, and cache budget before
+ * patching the committed index.
+ */
+function scheduleRemoteAssetCaching(
+  assets: readonly PendingRemoteAsset[],
+  epoch: number,
+): Promise<void> {
+  if (assets.length === 0) return Promise.resolve();
+  const jobs = assets.map((asset) => {
+    const key = `${epoch}:${asset.taskId}:${asset.index}:${asset.url}`;
+    const existing = inFlightAssetDownloads.get(key);
+    if (existing) return existing;
+
+    const job = (async () => {
+      if (
+        restoreState !== "ready" ||
+        historyOperationVersion !== epoch ||
+        !getTaskHistoryPersistenceEnabled()
+      ) {
+        return;
+      }
+
+      let image: { data: ArrayBuffer; mimeType: string };
+      try {
+        image = await downloadRemoteImage(asset.url);
+      } catch (error) {
+        if (
+          restoreState === "ready" &&
+          historyOperationVersion === epoch
+        ) {
+          reportHistoryIssue("partial");
+          console.warn("[TaskHistory] result cache failed", {
+            taskId: asset.taskId,
+            index: asset.index,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
+        return;
+      }
+
+      if (
+        restoreState !== "ready" ||
+        historyOperationVersion !== epoch ||
+        !getTaskHistoryPersistenceEnabled()
+      ) {
+        return;
+      }
+
+      await enqueueHistoryIo(async () => {
+        if (
+          restoreState !== "ready" ||
+          historyOperationVersion !== epoch ||
+          !getTaskHistoryPersistenceEnabled()
+        ) {
+          return;
+        }
+        const folder = await getHistoryFolder(false);
+        if (!folder) return;
+        const currentRead = await readHistoryIndex(folder, HISTORY_INDEX_NAME);
+        if (currentRead.status !== "ok") return;
+        const current = currentRead.history;
+        const taskEntry = current.tasks.find(
+          (entry) => entry?.task?.taskId === asset.taskId,
+        );
+        // Never resurrect cleared/expired tasks or overwrite a newer result URL.
+        if (!taskEntry) return;
+        const slot = taskEntry.results[asset.index];
+        if (!slot || slot.originalUrl !== asset.url) return;
+        if (slot.fileName) return;
+
+        const usedBytes = await computeFolderBytes(folder);
+        const remaining =
+          getTaskHistoryCacheLimitMb() * 1024 * 1024 - usedBytes;
+        if (image.data.byteLength > remaining) {
+          reportHistoryIssue("partial");
+          console.warn("[TaskHistory] result cache failed", {
+            taskId: asset.taskId,
+            index: asset.index,
+            error: "Result cache limit reached",
+          });
+          return;
+        }
+
+        const fileName = `${safeAssetPrefix(asset.taskId)}_result_${asset.index}.bin`;
+        const file = await folder.createFile(fileName, { overwrite: true });
+        await file.write(image.data, { format: storageFormats().binary });
+        invalidAssets.delete(fileName);
+
+        const backupFile = await folder.createFile(HISTORY_BACKUP_NAME, {
+          overwrite: true,
+        });
+        await backupFile.write(JSON.stringify(current), {
+          format: storageFormats().utf8,
+        });
+
+        const updated: PersistedHistory = {
+          ...current,
+          savedAt: Date.now(),
+          tasks: current.tasks.map((entry) => {
+            if (entry.task.taskId !== asset.taskId) return entry;
+            const nextResults = entry.results.map((item, idx) =>
+              idx === asset.index
+                ? {
+                    originalUrl: asset.url,
+                    fileName,
+                    mimeType: image.mimeType,
+                  }
+                : item,
+            );
+            const nextEntry = { ...entry, results: nextResults };
+            if (deferredHistories.has(asset.taskId)) {
+              deferredHistories.set(asset.taskId, nextEntry);
+            }
+            return nextEntry;
+          }),
+        };
+
+        const indexFile = await folder.createFile(HISTORY_INDEX_NAME, {
+          overwrite: true,
+        });
+        await indexFile.write(JSON.stringify(updated), {
+          format: storageFormats().utf8,
+        });
+        useHistoryHealth.setState({
+          cacheBytes: await computeFolderBytes(folder),
+        });
+      });
+    })().finally(() => {
+      if (inFlightAssetDownloads.get(key) === job) {
+        inFlightAssetDownloads.delete(key);
+      }
+    });
+
+    inFlightAssetDownloads.set(key, job);
+    return job;
   });
+
+  return Promise.all(jobs).then(() => undefined);
+}
+
+/**
+ * Fast-commit path for accepted remote checkpoints (`onPending`): commits the
+ * checkpoint and index immediately without waiting on remote result downloads.
+ */
+export async function persistTaskCheckpointImmediately(
+  tasks: Record<string, Task>,
+): Promise<void> {
+  if (restoreState !== "ready") return;
+  const committed = await enqueueHistoryIo(async () => {
+    if (restoreState !== "ready") {
+      return { pendingRemoteAssets: [], epoch: historyOperationVersion };
+    }
+    return await commitIndexNow(tasks);
+  }).catch((error) => {
+    reportHistoryIssue("save");
+    throw error;
+  });
+  void scheduleRemoteAssetCaching(
+    committed.pendingRemoteAssets,
+    committed.epoch,
+  );
 }
 
 /** Flush immediately for startup/settings flows and deterministic tests. */
 export async function persistTaskHistoryImmediately(
   tasks: Record<string, Task>,
+  options: { waitForAssets?: boolean } = {},
 ): Promise<void> {
   if (restoreState !== "ready") return;
-  await enqueueHistoryIo(async () => {
-    if (restoreState === "ready") await persistNow(tasks);
+  const committed = await enqueueHistoryIo(async () => {
+    if (restoreState !== "ready") {
+      return { pendingRemoteAssets: [], epoch: historyOperationVersion };
+    }
+    return await commitIndexNow(tasks);
   }).catch((error) => {
     reportHistoryIssue("save");
     throw error;
   });
+  const caching = scheduleRemoteAssetCaching(
+    committed.pendingRemoteAssets,
+    committed.epoch,
+  );
+  if (options.waitForAssets !== false) {
+    await caching;
+  }
 }
 
 function isPersistedHistory(value: unknown): value is PersistedHistory {
@@ -499,17 +806,36 @@ function isPersistedHistory(value: unknown): value is PersistedHistory {
 async function readHistoryIndex(
   folder: RuntimeFolder,
   name: string,
-): Promise<PersistedHistory | null> {
-  const file = await getFile(folder, name);
-  if (!file) return null;
+): Promise<IndexReadResult> {
+  let file: RuntimeFile | null;
   try {
-    const raw = await file.read({ format: storageFormats().utf8 });
-    if (typeof raw !== "string") return null;
+    file = await getFile(folder, name);
+  } catch (error) {
+    console.warn("[TaskHistory] index access failed", name, error);
+    return { status: "io_error", error };
+  }
+  if (!file) return { status: "missing" };
+  let raw: string | ArrayBuffer;
+  try {
+    raw = await file.read({ format: storageFormats().utf8 });
+  } catch (error) {
+    console.warn("[TaskHistory] index read failed", name, error);
+    return { status: "io_error", error };
+  }
+  if (typeof raw !== "string") {
+    return { status: "corrupt", error: new Error("Index is not UTF-8 text") };
+  }
+  try {
     const value: unknown = JSON.parse(raw);
-    return isPersistedHistory(value) ? value : null;
+    return isPersistedHistory(value)
+      ? { status: "ok", history: value }
+      : {
+          status: "corrupt",
+          error: new Error("Task history schema is unsupported or invalid"),
+        };
   } catch (error) {
     console.warn("[TaskHistory] index unavailable", name, error);
-    return null;
+    return { status: "corrupt", error };
   }
 }
 
@@ -591,29 +917,41 @@ export async function loadPersistedTaskHistory(
         markReady();
         return {};
       }
+      // Clean up legacy unreleased dev history folder safely without crashing.
+      await cleanupLegacyDevHistoryFolder();
+
       const folder = await getHistoryFolder(false);
       if (!folder) {
         markReady();
         return {};
       }
-      const indexFile = await getFile(folder, HISTORY_INDEX_NAME);
-      const backupFile = await getFile(folder, HISTORY_BACKUP_NAME);
-      if (!indexFile && !backupFile) {
+
+      const primaryRead = await readHistoryIndex(folder, HISTORY_INDEX_NAME);
+      const backupRead =
+        primaryRead.status === "ok"
+          ? ({ status: "missing" } as const)
+          : await readHistoryIndex(folder, HISTORY_BACKUP_NAME);
+
+      if (primaryRead.status === "missing" && backupRead.status === "missing") {
         markReady();
         return {};
       }
 
-      const primary = await readHistoryIndex(folder, HISTORY_INDEX_NAME);
       const history =
-        primary ?? (await readHistoryIndex(folder, HISTORY_BACKUP_NAME));
+        primaryRead.status === "ok"
+          ? primaryRead.history
+          : backupRead.status === "ok"
+            ? backupRead.history
+            : null;
       if (!history) {
         throw new Error("Task history schema is unsupported or invalid");
       }
-      let partial = !primary;
+      let partial = primaryRead.status !== "ok";
 
       const cutoff =
         Date.now() - getTaskHistoryRetentionHours() * 60 * 60 * 1000;
       const restored: Record<string, Task> = {};
+      deferredHistories.clear();
       for (const persisted of history.tasks) {
         if (
           !persisted?.task?.taskId ||
@@ -796,14 +1134,21 @@ export function scheduleTaskHistoryPersistence(
     persistTimer = null;
     if (restoreState !== "ready") return;
     void enqueueHistoryIo(async () => {
-      if (restoreState === "ready") await persistNow(snapshot);
-    }).catch((error) => {
-      reportHistoryIssue("save");
-      console.warn(
-        "[TaskHistory] persist failed",
-        error instanceof Error ? error.message : String(error),
-      );
-    });
+      if (restoreState !== "ready") {
+        return { pendingRemoteAssets: [], epoch: historyOperationVersion };
+      }
+      return await commitIndexNow(snapshot);
+    })
+      .then(({ pendingRemoteAssets, epoch }) => {
+        void scheduleRemoteAssetCaching(pendingRemoteAssets, epoch);
+      })
+      .catch((error) => {
+        reportHistoryIssue("save");
+        console.warn(
+          "[TaskHistory] persist failed",
+          error instanceof Error ? error.message : String(error),
+        );
+      });
   }, PERSIST_DEBOUNCE_MS);
 }
 
@@ -816,6 +1161,7 @@ export async function clearPersistedTaskHistory(): Promise<void> {
   restoreState = "loading";
   await enqueueHistoryIo(async () => {
     try {
+      await cleanupLegacyDevHistoryFolder();
       const folder = await getHistoryFolder(false);
       if (folder) {
         const entries = await folder.getEntries();

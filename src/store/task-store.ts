@@ -344,7 +344,7 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
 
   setToolResult: (taskId, toolResult) => {
     const task = get().tasks[taskId];
-    if (!task) return;
+    if (!task || task.status !== TASK_STATUS_RUNNING) return;
     set({
       tasks: {
         ...get().tasks,
@@ -371,7 +371,7 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
   },
   checkpointTask: (taskId, checkpoint) => {
     const task = get().tasks[taskId];
-    if (!task) return;
+    if (!task || task.status === TASK_STATUS_COMPLETED) return;
     set({ tasks: { ...get().tasks, [taskId]: { ...task, checkpoint } } });
     scheduleTaskHistoryMaintenance(get().tasks);
   },

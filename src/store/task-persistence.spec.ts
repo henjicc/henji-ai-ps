@@ -97,12 +97,15 @@ vi.mock("../infrastructure/storage", () => ({
 
 import {
   clearPersistedTaskHistory,
+  HISTORY_FOLDER_NAME,
   loadPersistedTaskHistory,
   loadDeferredHistoryAssets,
+  persistTaskCheckpointImmediately,
   persistTaskHistoryImmediately,
   scheduleTaskHistoryPersistence,
   selectPersistableTaskHistory,
 } from "./task-persistence";
+import { useHistoryHealth } from "./history-health";
 
 function makeTask(taskId: string, patch: Partial<Task> = {}): Task {
   return {
@@ -222,7 +225,7 @@ describe("task history persistence", () => {
       }),
     });
     const folder = (await dataFolder.getEntry(
-      "task-history-v1",
+      HISTORY_FOLDER_NAME,
     )) as MemoryFolder;
     const index = (await folder.getEntry("history.json")) as MemoryFile;
     expect(index.content).not.toContain("uploadedFilePaths");
@@ -237,7 +240,7 @@ describe("task history persistence", () => {
     const task = makeTask("task-race");
     await persistTaskHistoryImmediately({ [task.taskId]: task });
     const folder = (await dataFolder.getEntry(
-      "task-history-v1",
+      HISTORY_FOLDER_NAME,
     )) as MemoryFolder;
     const indexFile = (await folder.getEntry("history.json")) as MemoryFile;
     const originalIndex = indexFile.content as string;
@@ -269,10 +272,12 @@ describe("task history persistence", () => {
     const task = makeTask("task-corrupt");
     await persistTaskHistoryImmediately({ [task.taskId]: task });
     const folder = (await dataFolder.getEntry(
-      "task-history-v1",
+      HISTORY_FOLDER_NAME,
     )) as MemoryFolder;
     const indexFile = (await folder.getEntry("history.json")) as MemoryFile;
     indexFile.content = "{not valid json";
+    const backupFile = folder.entries.get("history.backup.json");
+    if (backupFile instanceof MemoryFile) backupFile.content = "{corrupt backup";
     const namesBefore = [...folder.entries.keys()].sort();
 
     await expect(loadPersistedTaskHistory()).rejects.toThrow();
@@ -287,7 +292,7 @@ describe("task history persistence", () => {
     const task = makeTask("task-delete-failure");
     await persistTaskHistoryImmediately({ [task.taskId]: task });
     const folder = (await dataFolder.getEntry(
-      "task-history-v1",
+      HISTORY_FOLDER_NAME,
     )) as MemoryFolder;
     const indexFile = (await folder.getEntry("history.json")) as MemoryFile;
     vi.spyOn(indexFile, "delete").mockRejectedValueOnce(
@@ -295,7 +300,7 @@ describe("task history persistence", () => {
     );
 
     await expect(clearPersistedTaskHistory()).rejects.toThrow("delete denied");
-    expect(dataFolder.entries.get("task-history-v1")).toBe(folder);
+    expect(dataFolder.entries.get(HISTORY_FOLDER_NAME)).toBe(folder);
     expect(folder.entries.get("history.json")).toBe(indexFile);
 
     await clearPersistedTaskHistory();
@@ -305,7 +310,7 @@ describe("task history persistence", () => {
     const old = makeTask("previous");
     await persistTaskHistoryImmediately({ previous: old });
     const folder = (await dataFolder.getEntry(
-      "task-history-v1",
+      HISTORY_FOLDER_NAME,
     )) as MemoryFolder;
     const index = (await folder.getEntry("history.json")) as MemoryFile;
     vi.spyOn(index, "write").mockImplementationOnce(async () => {
@@ -324,7 +329,7 @@ describe("task history persistence", () => {
   it("isolates unreadable result and reference files from other tasks", async () => {
     await persistTaskHistoryImmediately({ a: makeTask("a"), b: makeTask("b") });
     const folder = (await dataFolder.getEntry(
-      "task-history-v1",
+      HISTORY_FOLDER_NAME,
     )) as MemoryFolder;
     const image = (await folder.getEntry("a_result_0.bin")) as MemoryFile;
     const frame = (await folder.getEntry("a_reference.bin")) as MemoryFile;
@@ -340,7 +345,7 @@ describe("task history persistence", () => {
   it("defers binary reads at startup and preserves assets through another save", async () => {
     await persistTaskHistoryImmediately({ lazy: makeTask("lazy") });
     const folder = (await dataFolder.getEntry(
-      "task-history-v1",
+      HISTORY_FOLDER_NAME,
     )) as MemoryFolder;
     const image = (await folder.getEntry("lazy_result_0.bin")) as MemoryFile;
     const frame = (await folder.getEntry("lazy_reference.bin")) as MemoryFile;
@@ -380,7 +385,7 @@ describe("task history persistence", () => {
   it("retains existing results when the result cache is full", async () => {
     await persistTaskHistoryImmediately({ old: makeTask("old") });
     const folder = (await dataFolder.getEntry(
-      "task-history-v1",
+      HISTORY_FOLDER_NAME,
     )) as MemoryFolder;
     const oldImage = (await folder.getEntry("old_result_0.bin")) as MemoryFile;
     vi.spyOn(oldImage, "getMetadata").mockResolvedValue({
@@ -438,7 +443,7 @@ describe("task history persistence", () => {
     });
 
     const folder = (await dataFolder.getEntry(
-      "task-history-v1",
+      HISTORY_FOLDER_NAME,
     )) as MemoryFolder;
     const rawIndex = String(
       await ((await folder.getEntry("history.json")) as MemoryFile).read(),
@@ -463,6 +468,221 @@ describe("task history persistence", () => {
     const recovered = await loadPersistedTaskHistory();
     expect(recovered.withFp.checkpoint).toBeUndefined();
     expect(recovered.pendingImport.status).toBe("completed");
+    await clearPersistedTaskHistory();
+  });
+
+  it("commits new task checkpoint immediately while an old result download is blocked, and drops stale download after restart or clear (3.1)", async () => {
+    let releaseOldDownload: ((response: Response) => void) | undefined;
+    const blockedFetch = vi.fn((url: string) => {
+      if (url === "https://example.com/slow-old.png") {
+        return new Promise<Response>((resolve) => {
+          releaseOldDownload = resolve;
+        });
+      }
+      return Promise.resolve(
+        new Response(new Uint8Array([0x89, 0x50, 0x4e, 0x47]), {
+          status: 200,
+          headers: { "content-type": "image/png" },
+        }),
+      );
+    });
+    vi.stubGlobal("fetch", blockedFetch);
+
+    const oldTask = makeTask("old-slow", {
+      resultUrls: ["https://example.com/slow-old.png"],
+      currentSelectedUrl: "https://example.com/slow-old.png",
+      registrationReference: null,
+    });
+    // Start non-blocking persist for oldTask; its remote image fetch is now hung.
+    await persistTaskHistoryImmediately(
+      { [oldTask.taskId]: oldTask },
+      { waitForAssets: false },
+    );
+    expect(releaseOldDownload).toBeTypeOf("function");
+
+    // While oldTask's download is STILL blocked, commit a newly accepted running task checkpoint.
+    const newTask = makeTask("new-pending", {
+      status: "running",
+      completedAt: null,
+      resultUrls: [],
+      currentSelectedUrl: null,
+      registrationReference: null,
+      checkpoint: {
+        sdkModelId: "kie-z-image",
+        taskId: "kie-accepted-99",
+        params: {},
+        providerId: "kie",
+      },
+    });
+    await persistTaskCheckpointImmediately({
+      [oldTask.taskId]: oldTask,
+      [newTask.taskId]: newTask,
+    });
+
+    // Simulate restart BEFORE releasing the blocked old download!
+    const restored = await loadPersistedTaskHistory({ lazyAssets: true });
+    expect(restored["new-pending"]).toBeDefined();
+    expect(restored["new-pending"].checkpoint).toEqual({
+      sdkModelId: "kie-z-image",
+      taskId: "kie-accepted-99",
+      params: {},
+      providerId: "kie",
+    });
+    expect(restored["old-slow"].resultUrls).toEqual([
+      "https://example.com/slow-old.png",
+    ]);
+
+    // Now clear history and release the stale old download: it must NOT resurrect old-slow.
+    await clearPersistedTaskHistory();
+    releaseOldDownload?.(
+      new Response(new Uint8Array([0x89, 0x50, 0x4e, 0x47]), {
+        status: 200,
+        headers: { "content-type": "image/png" },
+      }),
+    );
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(dataFolder.entries.size).toBe(0);
+  });
+
+  it("prevents a late background download from overwriting a newer result URL for the same task slot (3.1)", async () => {
+    let releaseV1: ((response: Response) => void) | undefined;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) => {
+        if (url === "https://example.com/v1.png") {
+          return new Promise<Response>((resolve) => {
+            releaseV1 = resolve;
+          });
+        }
+        return Promise.resolve(
+          new Response(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x02]), {
+            status: 200,
+            headers: { "content-type": "image/png" },
+          }),
+        );
+      }),
+    );
+
+    const v1Task = makeTask("slot-task", {
+      resultUrls: ["https://example.com/v1.png"],
+      currentSelectedUrl: "https://example.com/v1.png",
+      registrationReference: null,
+    });
+    await persistTaskHistoryImmediately(
+      { [v1Task.taskId]: v1Task },
+      { waitForAssets: false },
+    );
+
+    // Replace result URL with v2 and commit before v1 finishes downloading.
+    const v2Task = makeTask("slot-task", {
+      resultUrls: ["https://example.com/v2.png"],
+      currentSelectedUrl: "https://example.com/v2.png",
+      registrationReference: null,
+    });
+    await persistTaskHistoryImmediately({ [v2Task.taskId]: v2Task });
+
+    // Now release stale v1 download.
+    releaseV1?.(
+      new Response(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x01]), {
+        status: 200,
+        headers: { "content-type": "image/png" },
+      }),
+    );
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const folder = (await dataFolder.getEntry(
+      HISTORY_FOLDER_NAME,
+    )) as MemoryFolder;
+    const rawIndex = JSON.parse(
+      String(
+        await ((await folder.getEntry("history.json")) as MemoryFile).read(),
+      ),
+    ) as { tasks: Array<{ results: Array<{ originalUrl: string }> }> };
+    expect(rawIndex.tasks[0].results[0].originalUrl).toBe(
+      "https://example.com/v2.png",
+    );
+    await clearPersistedTaskHistory();
+  });
+
+  it("handles inline data URLs without remote fetch and never claims unwritten assets are cached when full (3.1)", async () => {
+    vi.mocked(fetch).mockClear();
+    const inlineTask = makeTask("inline-1", {
+      resultUrls: ["data:image/png;base64,iVBORw0KGgo="],
+      currentSelectedUrl: "data:image/png;base64,iVBORw0KGgo=",
+      registrationReference: null,
+    });
+    await persistTaskHistoryImmediately({ [inlineTask.taskId]: inlineTask });
+    expect(fetch).not.toHaveBeenCalled();
+
+    const folder = (await dataFolder.getEntry(
+      HISTORY_FOLDER_NAME,
+    )) as MemoryFolder;
+    const savedFile = (await folder.getEntry("inline-1_result_0.bin")) as MemoryFile;
+    vi.spyOn(savedFile, "getMetadata").mockResolvedValue({
+      size: 1024 * 1024 * 1024,
+    });
+
+    const overflowInline = makeTask("inline-2", {
+      resultUrls: ["data:image/png;base64,iVBORw0KGgo="],
+      currentSelectedUrl: "data:image/png;base64,iVBORw0KGgo=",
+      registrationReference: null,
+    });
+    await persistTaskHistoryImmediately({
+      [inlineTask.taskId]: inlineTask,
+      [overflowInline.taskId]: overflowInline,
+    });
+
+    expect(useHistoryHealth.getState().issue).toBe("partial");
+    const indexJson = JSON.parse(
+      String(
+        await ((await folder.getEntry("history.json")) as MemoryFile).read(),
+      ),
+    ) as {
+      tasks: Array<{
+        task: { taskId: string };
+        results: Array<{ fileName?: string }>;
+      }>;
+    };
+    const overflowEntry = indexJson.tasks.find(
+      (entry) => entry.task.taskId === "inline-2",
+    );
+    expect(overflowEntry?.results[0]?.fileName).toBeUndefined();
+    await clearPersistedTaskHistory();
+  });
+
+  it("safely cleans up unrecognized legacy v1 dev history folder without crashing (3.1)", async () => {
+    const legacy = await dataFolder.createFolder("task-history-v1");
+    const oldFile = await legacy.createFile("history.json");
+    await oldFile.write(JSON.stringify({ version: 1, tasks: [] }));
+
+    const restored = await loadPersistedTaskHistory();
+    expect(restored).toEqual({});
+    expect(dataFolder.entries.has("task-history-v1")).toBe(false);
+    await clearPersistedTaskHistory();
+  });
+
+  it("distinguishes transient read errors from missing files and refuses to overwrite with empty history (3.1)", async () => {
+    const task = makeTask("io-guard");
+    await persistTaskHistoryImmediately({ [task.taskId]: task });
+    const folder = (await dataFolder.getEntry(
+      HISTORY_FOLDER_NAME,
+    )) as MemoryFolder;
+    const indexFile = (await folder.getEntry("history.json")) as MemoryFile;
+    const original = indexFile.content as string;
+    vi.spyOn(indexFile, "read").mockRejectedValueOnce(new Error("EACCES busy"));
+    const backupFile = folder.entries.get("history.backup.json");
+    if (backupFile instanceof MemoryFile) {
+      vi.spyOn(backupFile, "read").mockRejectedValueOnce(
+        new Error("EACCES busy"),
+      );
+    }
+
+    await expect(loadPersistedTaskHistory()).rejects.toThrow();
+    expect(useHistoryHealth.getState().issue).toBe("restore");
+    await persistTaskHistoryImmediately({});
+    expect(indexFile.content).toBe(original);
     await clearPersistedTaskHistory();
   });
 });

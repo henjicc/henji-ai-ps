@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { GenerationCheckpoint } from "../../core/types/generation-checkpoint";
 
 import { createPhotoshopGenerationClient } from "./application-profile";
 import { SdkGenerationBridge } from "./generation-client";
@@ -160,7 +161,8 @@ describe("KIE Z-Image SDK generation bridge", () => {
     const onPending = vi.fn(async (checkpoint) => {
       expect(checkpoint.taskId).toBe("remote-task");
       expect(checkpoint.sdkModelId).toBe("kie-z-image");
-      expect(checkpoint.params.prompt).toBe("fixture prompt");
+      expect(checkpoint.params.prompt).toBeUndefined();
+      expect(checkpoint.params.kieZImageAspectRatio).toBe("16:9");
       saved = true;
     });
     await fixture.bridge.generate({ ...request(), onPending });
@@ -956,6 +958,213 @@ describe("Cross-provider continuePolling baseline (2.1)", () => {
           (error: unknown) => errorCode(error) === "unsupported_provider",
         );
         expect(transport.calls).toHaveLength(0);
+      } finally {
+        bridge.dispose();
+      }
+    },
+  );
+});
+
+describe("Checkpoint trimming and terminal execution guard (3.1)", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it("strips prompts and inline image bytes from checkpoints while keeping layer-decomposition mode and Fal bare-ID media sentinel", async () => {
+    vi.useFakeTimers();
+    const capturedCheckpoints: GenerationCheckpoint[] = [];
+
+    // 1. KIE layer decomposition: strips base64 image & prompt, keeps kieSeedream50ProMode
+    {
+      const transport = new ScriptedTransport([
+        () => jsonResponse({ data: { fileUrl: "https://upload.test/img.jpg" } }),
+        () => jsonResponse({ code: 200, data: { taskId: "kie-ld-1" } }),
+        () =>
+          jsonResponse({
+            code: 200,
+            data: {
+              state: "success",
+              resultJson: JSON.stringify({
+                resultUrls: ["https://result.example/layer.png"],
+                resultObject: {
+                  layers_data: [
+                    {
+                      z_index: 0,
+                      size: "512x512",
+                      output_format: "png",
+                      url: "https://result.example/layer.png",
+                    },
+                  ],
+                },
+              }),
+            },
+          }),
+      ]);
+      const bridge = new SdkGenerationBridge({
+        client: createPhotoshopGenerationClient(
+          createUxpRuntimeContext({
+            fetcher: transport.fetch,
+            readGenerationCredential: async () => "kie-key",
+            readEncodedMedia: async () => {
+              throw new Error("unexpected media read");
+            },
+          }),
+        ),
+      });
+      try {
+        const pending = bridge.generateDetailed({
+          legacyModelId: "kie-seedream-5-0-pro",
+          payload: {
+            _layerDecomposition: true,
+            size: "2K",
+            prompt: "secret user prompt",
+            _imagesToUpload: ["data:image/png;base64,iVBORw0KGgoAAAANSUhEUg=="],
+          },
+          requestId: "cp-kie-ld",
+          onPending: async (cp) => {
+            capturedCheckpoints.push(cp);
+          },
+        });
+        await vi.advanceTimersByTimeAsync(0);
+        await vi.advanceTimersByTimeAsync(6_000);
+        await pending;
+      } finally {
+        bridge.dispose();
+      }
+      const cp = capturedCheckpoints[0];
+      expect(JSON.stringify(cp)).not.toContain("data:image");
+      expect(JSON.stringify(cp)).not.toContain("secret user prompt");
+      expect(cp.params).toMatchObject({
+        kieSeedream50ProMode: "layer-decomposition",
+      });
+    }
+
+    // 2. Fal bare request_id fallback: strips raw base64, retains tiny media-present sentinel for route selector
+    {
+      const transport = new ScriptedTransport([
+        () =>
+          jsonResponse({
+            upload_url: "https://put.fixture/1",
+            file_url: "https://files.fixture/1.png",
+          }),
+        () => new Response(null, { status: 204 }),
+        () => jsonResponse({ request_id: "fal-bare-9" }),
+        () =>
+          jsonResponse({
+            status: "COMPLETED",
+            response_url:
+              "https://queue.fal.run/fal-ai/z-image/requests/fal-bare-9",
+          }),
+        () =>
+          jsonResponse({
+            images: [{ url: "https://result.example/fal-bare.png" }],
+          }),
+      ]);
+      const bridge = new SdkGenerationBridge({
+        client: createPhotoshopGenerationClient(
+          createUxpRuntimeContext({
+            fetcher: transport.fetch,
+            readGenerationCredential: async () => "fal-key",
+            readEncodedMedia: async () => {
+              throw new Error("unexpected media read");
+            },
+          }),
+        ),
+      });
+      try {
+        const pending = bridge.generate({
+          legacyModelId: "fal-z-image-turbo",
+          payload: {
+            prompt: "another prompt",
+            _aspectRatio: "1:1",
+            image_size: { width: 1024, height: 1024 },
+            strength: 0.75,
+            _endpoint: "fal-ai/z-image/turbo/image-to-image",
+            _imagesToUpload: ["data:image/png;base64,iVBORw0KGgoAAAANSUhEUg=="],
+          },
+          requestId: "cp-fal-bare",
+          onPending: async (cp) => {
+            capturedCheckpoints.push(cp);
+          },
+        });
+        await vi.advanceTimersByTimeAsync(0);
+        await vi.advanceTimersByTimeAsync(6_000);
+        await pending;
+      } finally {
+        bridge.dispose();
+      }
+      const cp = capturedCheckpoints[1];
+      expect(JSON.stringify(cp)).not.toContain("data:image");
+      expect(JSON.stringify(cp)).not.toContain("another prompt");
+      expect(cp.params.uploadedFilePaths).toEqual(["__media_present__"]);
+    }
+  });
+
+  it.each(["timeout", "cancel", "dispose"] as const)(
+    "never starts continuePolling when %s fires while onPending is blocked",
+    async (mode) => {
+      vi.useFakeTimers();
+      let releaseOnPending: (() => void) | undefined;
+      const transport = new ScriptedTransport([
+        () => jsonResponse({ code: 200, data: { taskId: "kie-blocked-1" } }),
+        () => {
+          throw new Error("continuePolling must NOT be called after termination");
+        },
+      ]);
+      let cancelled = false;
+      const bridge = new SdkGenerationBridge({
+        client: createPhotoshopGenerationClient(
+          createUxpRuntimeContext({
+            fetcher: transport.fetch,
+            readGenerationCredential: async () => "kie-key",
+            readEncodedMedia: async () => {
+              throw new Error("no media");
+            },
+          }),
+        ),
+        operationTimeoutMs: mode === "timeout" ? 200 : 10_000,
+        cancelCheckIntervalMs: 25,
+      });
+
+      try {
+        const pending = bridge.generate({
+          legacyModelId: "kie-z-image-turbo",
+          payload: { input: { prompt: "block test", aspect_ratio: "1:1" } },
+          requestId: `guard-${mode}`,
+          isCancelled: () => cancelled,
+          onPending: async () => {
+            await new Promise<void>((resolve) => {
+              releaseOnPending = resolve;
+            });
+          },
+        });
+        const expectedCode =
+          mode === "timeout" ? "sdk_generation_timeout" : "cancelled";
+        const assertion = expect(pending).rejects.toSatisfy(
+          (err: unknown) => errorCode(err) === expectedCode,
+        );
+
+        await vi.advanceTimersByTimeAsync(0);
+        expect(releaseOnPending).toBeTypeOf("function");
+
+        if (mode === "timeout") {
+          await vi.advanceTimersByTimeAsync(250);
+        } else if (mode === "cancel") {
+          cancelled = true;
+          await vi.advanceTimersByTimeAsync(50);
+        } else {
+          bridge.dispose();
+        }
+
+        await assertion;
+
+        // Release blocked onPending AFTER terminal state: must NOT start polling!
+        releaseOnPending?.();
+        await vi.advanceTimersByTimeAsync(5_000);
+
+        expect(transport.calls).toHaveLength(1);
+        expect(transport.calls[0].init?.method).toBe("POST");
       } finally {
         bridge.dispose();
       }

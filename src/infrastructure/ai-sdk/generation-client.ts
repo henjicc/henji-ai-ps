@@ -24,6 +24,7 @@ import {
   type UxpRuntimeDependencies,
 } from "./runtime";
 import { getSdkGenerationBinding } from "./generation-registry";
+import { buildMinimalCheckpointParams } from "./checkpoint-params";
 
 const DEFAULT_OPERATION_TIMEOUT_MS = 15 * 60 * 1_000;
 const DEFAULT_CANCEL_CHECK_INTERVAL_MS = 50;
@@ -51,11 +52,14 @@ export interface SdkGenerationBridgeOptions {
   onIdle?: () => void;
 }
 
+type InvalidationReason = "cancelled" | "timeout" | "disposed";
+
 interface ActiveTaskHandle {
   client: GenerationClient;
   taskId: string;
   credentials?: ScopedCredentialReader;
   ownedClient: boolean;
+  invalidate: (reason: InvalidationReason) => void;
 }
 
 function resultUrls(result: GenerationClientResult): string[] {
@@ -187,16 +191,17 @@ export class SdkGenerationBridge {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
-    for (const handle of this.activeTaskHandles.values()) {
-      handle.client.cancel({ namespace: "generation", taskId: handle.taskId });
+    const handles = [...this.activeTaskHandles.values()];
+    this.activeRuns.clear();
+    this.detailedRuns.clear();
+    this.activeTaskHandles.clear();
+    for (const handle of handles) {
+      handle.invalidate("disposed");
       handle.credentials?.clear();
       if (handle.ownedClient) {
         handle.client.dispose();
       }
     }
-    this.activeRuns.clear();
-    this.detailedRuns.clear();
-    this.activeTaskHandles.clear();
     this.sharedClient?.dispose();
     this.onIdle?.();
   }
@@ -247,14 +252,29 @@ export class SdkGenerationBridge {
       credentials?.read;
 
     let activeSdkTaskId = request.resume?.taskId ?? request.requestId;
-    const handle: ActiveTaskHandle = {
-      client,
-      taskId: activeSdkTaskId,
-      credentials,
-      ownedClient,
-    };
     let cancelTimer: ReturnType<typeof setInterval> | undefined;
     let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
+    let invalidatedReason: InvalidationReason | null = null;
+    let rejectInvalidated: ((error: Error) => void) | undefined;
+
+    const clearTimers = () => {
+      if (cancelTimer) {
+        clearInterval(cancelTimer);
+        cancelTimer = undefined;
+      }
+      if (timeoutTimer) {
+        clearTimeout(timeoutTimer);
+        timeoutTimer = undefined;
+      }
+    };
+
+    const invalidationError = (reason: InvalidationReason): Error =>
+      reason === "timeout"
+        ? new AiRuntimeError(
+            "sdk_generation_timeout",
+            `SDK generation timed out after ${this.operationTimeoutMs}ms`,
+          )
+        : cancelledError(request.requestId);
 
     const cancelActive = () => {
       client.cancel({
@@ -263,10 +283,38 @@ export class SdkGenerationBridge {
       });
     };
 
-    try {
-      if (request.isCancelled?.()) {
-        throw cancelledError(request.requestId);
+    const invalidate = (reason: InvalidationReason) => {
+      if (invalidatedReason) return;
+      invalidatedReason = reason;
+      clearTimers();
+      cancelActive();
+      rejectInvalidated?.(invalidationError(reason));
+    };
+
+    const assertExecutionActive = () => {
+      if (invalidatedReason) {
+        throw invalidationError(invalidatedReason);
       }
+      if (this.disposed) {
+        invalidate("disposed");
+        throw invalidationError("disposed");
+      }
+      if (request.isCancelled?.()) {
+        invalidate("cancelled");
+        throw invalidationError("cancelled");
+      }
+    };
+
+    const handle: ActiveTaskHandle = {
+      client,
+      taskId: activeSdkTaskId,
+      credentials,
+      ownedClient,
+      invalidate,
+    };
+
+    try {
+      assertExecutionActive();
 
       if (providerId) {
         if (request.resume) {
@@ -296,28 +344,34 @@ export class SdkGenerationBridge {
       const params =
         request.resume?.params ?? (await binding.toSdkParams(request.payload));
 
-      if (request.isCancelled?.()) {
-        throw cancelledError(request.requestId);
-      }
+      assertExecutionActive();
 
       this.activeTaskHandles.set(request.requestId, handle);
       if (request.isCancelled) {
         cancelTimer = setInterval(() => {
-          if (request.isCancelled?.()) cancelActive();
+          if (request.isCancelled?.()) invalidate("cancelled");
         }, this.cancelCheckIntervalMs);
       }
+
+      const invalidationPromise = new Promise<never>((_resolve, reject) => {
+        rejectInvalidated = reject;
+        timeoutTimer = setTimeout(() => {
+          invalidate("timeout");
+        }, this.operationTimeoutMs);
+      });
 
       const operation = async (): Promise<GenerationClientResult> => {
         if (request.resume) {
           activeSdkTaskId = request.resume.taskId;
           handle.taskId = activeSdkTaskId;
-          if (request.isCancelled?.()) throw cancelledError(request.requestId);
+          assertExecutionActive();
           const completed = await client.continuePolling({
             modelId: binding.sdkModelId,
             taskId: request.resume.taskId,
             params,
             requestId: request.requestId,
           });
+          assertExecutionActive();
           resultUrls(completed);
           if (completed.status !== "completed")
             throw new AiRuntimeError(
@@ -327,12 +381,14 @@ export class SdkGenerationBridge {
           return completed;
         }
 
+        assertExecutionActive();
         const created = await client.generate({
           modelId: binding.sdkModelId,
           params,
           requestId: request.requestId,
         });
         if (created.status === "completed" || created.status === "failed") {
+          assertExecutionActive();
           resultUrls(created);
           return created;
         }
@@ -357,14 +413,19 @@ export class SdkGenerationBridge {
           }
         }
 
+        const checkpointParams = buildMinimalCheckpointParams(params, {
+          providerId,
+          taskId: created.taskId,
+        });
+
         await request.onPending?.({
           sdkModelId: binding.sdkModelId,
           taskId: created.taskId,
-          params,
+          params: checkpointParams,
           ...(providerId ? { providerId } : {}),
           ...(credentialFingerprint ? { credentialFingerprint } : {}),
         });
-        if (request.isCancelled?.()) throw cancelledError(request.requestId);
+        assertExecutionActive();
 
         // If the user disabled the provider while the task was being accepted,
         // stop automatic polling while preserving the saved checkpoint for manual resume.
@@ -374,12 +435,14 @@ export class SdkGenerationBridge {
           });
         }
 
+        assertExecutionActive();
         const completed = await client.continuePolling({
           modelId: binding.sdkModelId,
           taskId: created.taskId,
           params,
           requestId: request.requestId,
         });
+        assertExecutionActive();
         resultUrls(completed);
         if (completed.status !== "completed")
           throw new AiRuntimeError(
@@ -389,21 +452,17 @@ export class SdkGenerationBridge {
         return completed;
       };
 
-      const timeout = new Promise<never>((_resolve, reject) => {
-        timeoutTimer = setTimeout(() => {
-          cancelActive();
-          reject(
-            new AiRuntimeError(
-              "sdk_generation_timeout",
-              `SDK generation timed out after ${this.operationTimeoutMs}ms`,
-            ),
-          );
-        }, this.operationTimeoutMs);
-      });
-
-      return await Promise.race([operation(), timeout]);
+      const operationPromise = operation();
+      // Prevent unhandled rejection if timeout/cancel/dispose settles the race first.
+      void operationPromise.catch(() => undefined);
+      return await Promise.race([operationPromise, invalidationPromise]);
     } catch (error) {
+      if (invalidatedReason === "timeout") {
+        throw error;
+      }
       if (
+        invalidatedReason === "cancelled" ||
+        invalidatedReason === "disposed" ||
         request.isCancelled?.() ||
         (error instanceof Error && error.name === "AbortError")
       ) {
@@ -411,8 +470,7 @@ export class SdkGenerationBridge {
       }
       throw error;
     } finally {
-      if (cancelTimer) clearInterval(cancelTimer);
-      if (timeoutTimer) clearTimeout(timeoutTimer);
+      clearTimers();
       this.activeTaskHandles.delete(request.requestId);
       credentials?.clear();
       if (ownedClient) {

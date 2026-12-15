@@ -18,6 +18,7 @@ vi.mock("../../photoshop/host", () => ({
 }));
 vi.mock("../../store/task-persistence", () => ({
   scheduleTaskHistoryPersistence: vi.fn(),
+  persistTaskCheckpointImmediately: vi.fn(),
   persistTaskHistoryImmediately: vi.fn(),
   clearPersistedTaskHistory: vi.fn(),
   loadPersistedTaskHistory: vi.fn(),
