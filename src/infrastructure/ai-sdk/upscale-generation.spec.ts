@@ -155,4 +155,77 @@ describe("upscale through the pinned SDK and UXP transport", () => {
       }
     },
   );
+
+  it("resumes Topaz upscale via continuePolling with full status_url and bare request_id without uploading or resubmitting", async () => {
+    vi.useFakeTimers();
+    const endpoint = "topaz/upscale/image/creative";
+    const statusUrl = `https://queue.fal.run/${endpoint}/requests/up-1/status`;
+    const responseUrl = `https://queue.fal.run/${endpoint}/requests/up-1`;
+
+    const variants: Array<{
+      label: string;
+      taskId: string;
+      params: Record<string, string>;
+    }> = [
+      {
+        label: "status-url",
+        taskId: statusUrl,
+        params: {},
+      },
+      {
+        label: "bare-id",
+        taskId: "up-1",
+        params: { falTopazUpscaleMode: "creative" },
+      },
+    ];
+
+    for (const variant of variants) {
+      const calls: { url: string; init?: RequestInit }[] = [];
+      const bridge = new SdkGenerationBridge({
+        client: createPhotoshopGenerationClient(
+          createUxpRuntimeContext({
+            fetcher: async (url, init) => {
+              calls.push({ url, init });
+              if (url === statusUrl) {
+                return json({ status: "COMPLETED", response_url: responseUrl });
+              }
+              if (url === responseUrl) {
+                return json({
+                  image: { url: "https://result.fixture/upscaled-resume.png" },
+                });
+              }
+              throw new Error(`Unexpected URL ${url}`);
+            },
+            readGenerationCredential: async () => "fixture-key",
+            readEncodedMedia: async () => {
+              throw new Error("resume must not read media");
+            },
+          }),
+        ),
+      });
+      try {
+        const pending = bridge.generate({
+          legacyModelId: "fal-ai-topaz-image-upscale",
+          payload: {},
+          requestId: `upscale-resume-${variant.label}`,
+          resume: {
+            sdkModelId: "fal-ai-topaz-image-upscale",
+            taskId: variant.taskId,
+            params: variant.params,
+          },
+        });
+        await vi.advanceTimersByTimeAsync(0);
+        await vi.advanceTimersByTimeAsync(3_500);
+        await expect(pending).resolves.toEqual([
+          "https://result.fixture/upscaled-resume.png",
+        ]);
+        expect(calls).toHaveLength(2);
+        expect(
+          calls.every((call) => (call.init?.method ?? "GET") === "GET"),
+        ).toBe(true);
+      } finally {
+        bridge.dispose();
+      }
+    }
+  });
 });

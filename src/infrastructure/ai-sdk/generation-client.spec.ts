@@ -701,3 +701,264 @@ describe("Task-scoped credential isolation and disabled-provider resume policy (
     }
   });
 });
+
+describe("Cross-provider continuePolling baseline (2.1)", () => {
+  it("resumes all five async providers with minimal params and zero POST/upload calls", async () => {
+    vi.useFakeTimers();
+    const globalFetch = vi
+      .spyOn(globalThis, "fetch")
+      .mockRejectedValue(new Error("global network must stay disabled"));
+
+    const cases: Array<{
+      label: string;
+      legacyModelId: string;
+      sdkModelId: string;
+      providerId: string;
+      taskId: string;
+      params: Record<string, string | string[]>;
+      expectedGets: number;
+      expectedUrlPart: string;
+      responses: Array<() => Response>;
+      expectedUrls: string[];
+    }> = [
+      {
+        label: "kie",
+        legacyModelId: "kie-z-image-turbo",
+        sdkModelId: "kie-z-image",
+        providerId: "kie",
+        taskId: "kie-saved-1",
+        params: {},
+        expectedGets: 1,
+        expectedUrlPart: "recordInfo?taskId=kie-saved-1",
+        responses: [
+          () =>
+            jsonResponse({
+              code: 200,
+              data: {
+                state: "success",
+                resultJson: JSON.stringify({
+                  resultUrls: [
+                    "https://result.example/kie-1.png",
+                    "https://result.example/kie-2.png",
+                  ],
+                }),
+              },
+            }),
+        ],
+        expectedUrls: [
+          "https://result.example/kie-1.png",
+          "https://result.example/kie-2.png",
+        ],
+      },
+      {
+        label: "apimart",
+        legacyModelId: "apimart-z-image-turbo",
+        sdkModelId: "apimart-z-image-turbo",
+        providerId: "apimart",
+        taskId: "ap-saved-1",
+        params: {},
+        expectedGets: 1,
+        expectedUrlPart: "/v1/tasks/ap-saved-1",
+        responses: [
+          () =>
+            jsonResponse({
+              data: {
+                status: "completed",
+                result: {
+                  images: [
+                    {
+                      url: [
+                        "https://result.example/ap-1.png",
+                        "https://result.example/ap-2.png",
+                      ],
+                    },
+                  ],
+                },
+              },
+            }),
+        ],
+        expectedUrls: [
+          "https://result.example/ap-1.png",
+          "https://result.example/ap-2.png",
+        ],
+      },
+      {
+        label: "fal-status-url",
+        legacyModelId: "fal-z-image-turbo",
+        sdkModelId: "fal-ai-z-image-turbo",
+        providerId: "fal",
+        taskId:
+          "https://queue.fal.run/fal-ai/z-image/turbo/requests/fal-saved-1/status",
+        params: {},
+        expectedGets: 2,
+        expectedUrlPart: "fal-ai/z-image/turbo/requests/fal-saved-1/status",
+        responses: [
+          () =>
+            jsonResponse({
+              status: "COMPLETED",
+              response_url:
+                "https://queue.fal.run/fal-ai/z-image/turbo/requests/fal-saved-1",
+            }),
+          () =>
+            jsonResponse({
+              images: [
+                { url: "https://result.example/fal-1.png" },
+                { url: "https://result.example/fal-2.png" },
+              ],
+            }),
+        ],
+        expectedUrls: [
+          "https://result.example/fal-1.png",
+          "https://result.example/fal-2.png",
+        ],
+      },
+      {
+        label: "fal-bare-request-id",
+        legacyModelId: "fal-z-image-turbo",
+        sdkModelId: "fal-ai-z-image-turbo",
+        providerId: "fal",
+        taskId: "fal-bare-2",
+        params: { uploadedFilePaths: ["sentinel"] },
+        expectedGets: 2,
+        expectedUrlPart: "fal-ai/z-image/turbo/image-to-image/requests/fal-bare-2/status",
+        responses: [
+          () =>
+            jsonResponse({
+              status: "COMPLETED",
+              response_url:
+                "https://queue.fal.run/fal-ai/z-image/turbo/image-to-image/requests/fal-bare-2",
+            }),
+          () =>
+            jsonResponse({
+              images: [{ url: "https://result.example/fal-edit.png" }],
+            }),
+        ],
+        expectedUrls: ["https://result.example/fal-edit.png"],
+      },
+      {
+        label: "grsai",
+        legacyModelId: "grsai-nano-banana-2",
+        sdkModelId: "grsai-nano-banana-2",
+        providerId: "grsai",
+        taskId: "grsai-saved-1",
+        params: {},
+        expectedGets: 1,
+        expectedUrlPart: "/v1/api/result?id=grsai-saved-1",
+        responses: [
+          () =>
+            jsonResponse({
+              id: "grsai-saved-1",
+              status: "succeeded",
+              results: [
+                { url: "https://result.example/grsai-1.png" },
+                { url: "https://result.example/grsai-2.png" },
+              ],
+            }),
+        ],
+        expectedUrls: [
+          "https://result.example/grsai-1.png",
+          "https://result.example/grsai-2.png",
+        ],
+      },
+      {
+        label: "modelscope",
+        legacyModelId: "modelscope-z-image-turbo",
+        sdkModelId: "Tongyi-MAI/Z-Image-Turbo",
+        providerId: "modelscope",
+        taskId: "ms-saved-1",
+        params: {},
+        expectedGets: 1,
+        expectedUrlPart: "/v1/tasks/ms-saved-1",
+        responses: [
+          () =>
+            jsonResponse({
+              task_status: "SUCCEED",
+              output_images: [
+                "https://result.example/ms-1.png",
+                "https://result.example/ms-2.png",
+              ],
+            }),
+        ],
+        expectedUrls: [
+          "https://result.example/ms-1.png",
+          "https://result.example/ms-2.png",
+        ],
+      },
+    ];
+
+    for (const c of cases) {
+      const transport = new ScriptedTransport(c.responses);
+      const runtime = createUxpRuntimeContext({
+        fetcher: transport.fetch,
+        readGenerationCredential: async (pid) =>
+          pid === c.providerId ? `key-${c.providerId}` : null,
+        readEncodedMedia: async () => {
+          throw new Error("resume must never read media");
+        },
+      });
+      const bridge = new SdkGenerationBridge({
+        client: createPhotoshopGenerationClient(runtime),
+      });
+      try {
+        const pending = bridge.generate({
+          legacyModelId: c.legacyModelId,
+          payload: {},
+          requestId: `resume-${c.label}`,
+          resume: {
+            sdkModelId: c.sdkModelId,
+            taskId: c.taskId,
+            params: c.params,
+          },
+        });
+        await vi.advanceTimersByTimeAsync(0);
+        await vi.advanceTimersByTimeAsync(3_500);
+        await expect(pending).resolves.toEqual(c.expectedUrls);
+        expect(transport.calls).toHaveLength(c.expectedGets);
+        expect(
+          transport.calls.every((call) => (call.init?.method ?? "GET") === "GET"),
+        ).toBe(true);
+        expect(transport.calls[0].url).toContain(c.expectedUrlPart);
+      } finally {
+        bridge.dispose();
+      }
+    }
+
+    expect(globalFetch).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["bailian-z-image-turbo", "bailian-z-image-turbo", "bailian"],
+    ["volcengine-seedream-5-0-pro", "volcengine-seedream-5.0-pro", "volcengine"],
+  ])(
+    "rejects continuePolling for synchronous provider %s with zero network calls",
+    async (legacyModelId, sdkModelId, providerId) => {
+      const transport = new ScriptedTransport([]);
+      const runtime = createUxpRuntimeContext({
+        fetcher: transport.fetch,
+        readGenerationCredential: async (pid) =>
+          pid === providerId ? `key-${providerId}` : null,
+        readEncodedMedia: async () => {
+          throw new Error("should not read media");
+        },
+      });
+      const bridge = new SdkGenerationBridge({
+        client: createPhotoshopGenerationClient(runtime),
+      });
+      try {
+        await expect(
+          bridge.generate({
+            legacyModelId,
+            payload: {},
+            requestId: `sync-resume-${providerId}`,
+            resume: { sdkModelId, taskId: "sync-id", params: {} },
+          }),
+        ).rejects.toSatisfy(
+          (error: unknown) => errorCode(error) === "unsupported_provider",
+        );
+        expect(transport.calls).toHaveLength(0);
+      } finally {
+        bridge.dispose();
+      }
+    },
+  );
+});

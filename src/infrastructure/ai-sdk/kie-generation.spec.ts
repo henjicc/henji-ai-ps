@@ -326,4 +326,59 @@ describe("KIE SDK catalog request builders", () => {
       runtime.bridge.dispose();
     },
   );
+
+  it("preserves multi-image result order, classifies createTask errors, and never leaks helper fields", async () => {
+    const calls: TransportCall[] = [];
+    const makeJson = (body: unknown) =>
+      new Response(JSON.stringify(body), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    const bridge = new SdkGenerationBridge({
+      client: createPhotoshopGenerationClient(
+        createUxpRuntimeContext({
+          fetcher: async (url, init) => {
+            calls.push({ url, init });
+            const body = JSON.parse(String(init?.body));
+            if (body.input?.prompt === "trigger-fail") {
+              return makeJson({ code: 400, msg: "invalid request" });
+            }
+            return makeJson({
+              code: 200,
+              data: {
+                state: "success",
+                resultJson: JSON.stringify({
+                  resultUrls: [
+                    "https://result.fixture/order-1.png",
+                    "https://result.fixture/order-2.png",
+                  ],
+                }),
+              },
+            });
+          },
+          readGenerationCredential: async () => "fixture-kie-key",
+          readEncodedMedia: async () => {
+            throw new Error("media reader not expected");
+          },
+        }),
+      ),
+    });
+    try {
+      const urls = await bridge.generate(requestFor(FIXTURES[0], BASE_OPTIONS, "multi"));
+      expect(urls).toEqual([
+        "https://result.fixture/order-1.png",
+        "https://result.fixture/order-2.png",
+      ]);
+      expect(String(calls[0].init?.body)).not.toContain("_imagesToUpload");
+      expect(String(calls[0].init?.body)).not.toContain("_uploadTargetField");
+
+      await expect(
+        bridge.generate(
+          requestFor(FIXTURES[0], { ...BASE_OPTIONS, prompt: "trigger-fail" }, "fail"),
+        ),
+      ).rejects.toMatchObject({ code: "provider_task_failed" });
+    } finally {
+      bridge.dispose();
+    }
+  });
 });

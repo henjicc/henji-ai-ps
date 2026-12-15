@@ -5,6 +5,7 @@ import falFinegrainEraser from "../../models/erase/fal-finegrain-eraser";
 import falFluxProErase from "../../models/erase/fal-flux-pro-erase";
 import { createPhotoshopGenerationClient } from "./application-profile";
 import { SdkGenerationBridge } from "./generation-client";
+import { getSdkGenerationBinding } from "./generation-registry";
 import {
   createScopedCredentialReader,
   createUxpRuntimeContext,
@@ -254,5 +255,30 @@ describe("Fal SDK erase tools", () => {
     expect(calls.map((call) => call.url)).toEqual([INITIATE_URL]);
     expect(observedSignal?.aborted).toBe(true);
     bridge.dispose();
+  });
+
+  it("resumes an accepted Fal erase task via continuePolling with 0 uploads, 0 POSTs, and 2 GETs", async () => {
+    vi.useFakeTimers();
+    const fixture = FIXTURES[1];
+    const runtime = createFixture(fixture);
+    const statusUrl = `https://queue.fal.run/${fixture.endpoint}/requests/task/status`;
+    const result = runtime.bridge.generate({
+      legacyModelId: fixture.legacyModelId,
+      payload: {},
+      requestId: "fal-erase-resume",
+      resume: {
+        sdkModelId: getSdkGenerationBinding(fixture.legacyModelId)!.sdkModelId,
+        taskId: statusUrl,
+        params: {},
+      },
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(2_500);
+    await expect(result).resolves.toEqual([fixture.resultUrl]);
+    expect(runtime.calls).toHaveLength(2);
+    expect(
+      runtime.calls.every((call) => (call.init?.method ?? "GET") === "GET"),
+    ).toBe(true);
+    runtime.bridge.dispose();
   });
 });

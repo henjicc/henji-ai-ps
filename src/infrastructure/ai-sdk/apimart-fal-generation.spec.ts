@@ -525,4 +525,157 @@ describe("Fal SDK request builders", () => {
       runtime.bridge.dispose();
     },
   );
+
+  it("covers APIMart async submit -> poll, multi-image order, selection+reference order, and failure classification", async () => {
+    vi.useFakeTimers();
+    let uploadIndex = 0;
+    const calls: TransportCall[] = [];
+    const runtime = createBridge(async (url, init) => {
+      calls.push({ url, init });
+      if (url === AP_UPLOAD_URL) {
+        uploadIndex += 1;
+        return jsonResponse({
+          url: `https://upload.fixture/ap-${uploadIndex}.png`,
+        });
+      }
+      if ((init?.method ?? "GET") === "POST") {
+        const body = JSON.parse(String(init?.body));
+        if (body.prompt === "fail-me") {
+          return jsonResponse({ data: [{ task_id: "ap-fail-1" }] });
+        }
+        return jsonResponse({ data: [{ task_id: "ap-async-1" }] });
+      }
+      if (url.includes("ap-fail-1")) {
+        return jsonResponse({
+          data: { status: "failed", error: { message: "provider rejected" } },
+        });
+      }
+      return jsonResponse({
+        data: {
+          status: "completed",
+          result: {
+            images: [
+              {
+                url: [
+                  "https://result.fixture/ap-first.png",
+                  "https://result.fixture/ap-second.png",
+                ],
+              },
+            ],
+          },
+        },
+      });
+    });
+
+    const pending = runtime.bridge.generate({
+      legacyModelId: "apimart-seedream-5-0-pro",
+      payload: apimartSeedream50Pro.createPayload({
+        ...BASE_OPTIONS,
+        isEditMode: true,
+        selectionImage: PNG_DATA_URI,
+        referenceImages: [PNG_DATA_URI],
+      }),
+      requestId: "ap-async-edit",
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(3_500);
+    await expect(pending).resolves.toEqual([
+      "https://result.fixture/ap-first.png",
+      "https://result.fixture/ap-second.png",
+    ]);
+
+    const postBody = JSON.parse(String(calls[2].init?.body));
+    expect(postBody.image_urls).toEqual([
+      "https://upload.fixture/ap-1.png",
+      "https://upload.fixture/ap-2.png",
+    ]);
+    expect(String(calls[2].init?.body)).not.toContain("_imagesToUpload");
+    expect(calls[3].url).toContain("/v1/tasks/ap-async-1");
+
+    const failed = runtime.bridge.generate({
+      legacyModelId: "apimart-seedream-5-0-pro",
+      payload: apimartSeedream50Pro.createPayload({
+        ...BASE_OPTIONS,
+        prompt: "fail-me",
+      }),
+      requestId: "ap-async-fail",
+    });
+    const assertion = expect(failed).rejects.toMatchObject({
+      code: "provider_task_failed",
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(3_500);
+    await assertion;
+    runtime.bridge.dispose();
+  });
+
+  it("covers Fal selection+reference order, multi-image order, and helper non-leakage", async () => {
+    vi.useFakeTimers();
+    let uploadIndex = 0;
+    const calls: TransportCall[] = [];
+    const statusUrl =
+      "https://queue.fal.run/fal-ai/bytedance/seedream/v5/pro/edit/requests/fal-1/status";
+    const responseUrl =
+      "https://queue.fal.run/fal-ai/bytedance/seedream/v5/pro/edit/requests/fal-1";
+    const runtime = createBridge(async (url, init) => {
+      calls.push({ url, init });
+      if (url === FAL_INITIATE_URL) {
+        uploadIndex += 1;
+        return jsonResponse({
+          upload_url: `https://put.fixture/${uploadIndex}`,
+          file_url: `https://files.fixture/${uploadIndex}.png`,
+        });
+      }
+      if (url.startsWith("https://put.fixture/")) return new Response(null);
+      if ((init?.method ?? "GET") === "POST") {
+        return jsonResponse({
+          request_id: "fal-1",
+          status_url: statusUrl,
+          response_url: responseUrl,
+        });
+      }
+      if (url === statusUrl) {
+        return jsonResponse({ status: "COMPLETED", response_url: responseUrl });
+      }
+      if (url === responseUrl) {
+        return jsonResponse({
+          images: [
+            { url: "https://result.fixture/fal-1.png" },
+            { url: "https://result.fixture/fal-2.png" },
+          ],
+        });
+      }
+      throw new Error(`Unexpected URL ${url}`);
+    });
+
+    const fixture = FAL_FIXTURES.find(
+      (f) => f.legacyModelId === "fal-seedream-5-0-pro",
+    )!;
+    const pending = runtime.bridge.generate({
+      legacyModelId: fixture.legacyModelId,
+      payload: fixture.model.createPayload({
+        ...BASE_OPTIONS,
+        isEditMode: true,
+        selectionImage: PNG_DATA_URI,
+        referenceImages: [PNG_DATA_URI],
+      }),
+      requestId: "fal-edit-order",
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(3_500);
+    await expect(pending).resolves.toEqual([
+      "https://result.fixture/fal-1.png",
+      "https://result.fixture/fal-2.png",
+    ]);
+    const queuePost = calls.find(
+      (c) => c.url.includes("queue.fal.run") && c.init?.method === "POST",
+    );
+    const sentBody = JSON.parse(String(queuePost?.init?.body));
+    expect(sentBody.image_urls).toEqual([
+      "https://files.fixture/1.png",
+      "https://files.fixture/2.png",
+    ]);
+    expect(String(queuePost?.init?.body)).not.toContain("_imagesToUpload");
+    runtime.bridge.dispose();
+  });
 });

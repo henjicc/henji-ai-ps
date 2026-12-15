@@ -180,4 +180,99 @@ describe("Seedream layer decomposition SDK contract", () => {
       }),
     ).toThrow("exactly one");
   });
+
+  it("resumes KIE and APIMart layer decomposition via continuePolling and preserves structuredOutput", async () => {
+    vi.useFakeTimers();
+    try {
+      const variants: Array<{
+        legacyModelId: string;
+        sdkModelId: string;
+        taskId: string;
+        params: Record<string, string>;
+        response: unknown;
+      }> = [
+        {
+          legacyModelId: "kie-seedream-5-0-pro",
+          sdkModelId: "kie-seedream-5.0-pro",
+          taskId: "kie-layer-saved",
+          params: { kieSeedream50ProMode: "layer-decomposition" },
+          response: {
+            code: 200,
+            data: {
+              state: "success",
+              resultJson: JSON.stringify({
+                resultUrls: layers.map((l) => l.url),
+                resultObject: { layers_data: layers },
+              }),
+            },
+          },
+        },
+        {
+          legacyModelId: "apimart-seedream-5-0-pro",
+          sdkModelId: "apimart-seedream-5.0-pro",
+          taskId: "ap-layer-saved",
+          params: { apimartSeedream50ProMode: "layer-decomposition" },
+          response: {
+            data: {
+              status: "completed",
+              result: {
+                images: [
+                  {
+                    url: layers.map((l) => l.url),
+                    sizes: layers.map((l) => l.size),
+                    output_formats: layers.map((l) => l.output_format),
+                    layers,
+                  },
+                ],
+              },
+            },
+          },
+        },
+      ];
+      for (const variant of variants) {
+        const calls: Array<{ url: string; init?: RequestInit }> = [];
+        const bridge = new SdkGenerationBridge({
+          client: createPhotoshopGenerationClient(
+            createUxpRuntimeContext({
+              fetcher: async (url, init) => {
+                calls.push({ url, init });
+                return new Response(JSON.stringify(variant.response), {
+                  headers: { "Content-Type": "application/json" },
+                });
+              },
+              readGenerationCredential: async () => "fixture-key",
+              readEncodedMedia: async () => {
+                throw new Error("resume must not read media");
+              },
+            }),
+          ),
+        });
+        try {
+          const pending = bridge.generateDetailed({
+            legacyModelId: variant.legacyModelId,
+            payload: {},
+            requestId: `layer-resume-${variant.taskId}`,
+            resume: {
+              sdkModelId: variant.sdkModelId,
+              taskId: variant.taskId,
+              params: variant.params,
+            },
+          });
+          await vi.advanceTimersByTimeAsync(0);
+          await vi.advanceTimersByTimeAsync(3_500);
+          const result = await pending;
+          expect(calls).toHaveLength(1);
+          expect(calls[0].init?.method ?? "GET").toBe("GET");
+          expect(result.structuredOutput?.kind).toBe("layer-stack");
+          expect(result.structuredOutput?.outputs.map((l) => l.zIndex)).toEqual([
+            0, 1,
+          ]);
+        } finally {
+          bridge.dispose();
+        }
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

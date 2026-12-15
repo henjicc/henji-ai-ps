@@ -399,4 +399,70 @@ describe("task history persistence", () => {
     ]);
     await clearPersistedTaskHistory();
   });
+
+  it("restores interrupted tasks without checkpoints as failed/interrupted without auto-resubmitting", async () => {
+    await persistTaskHistoryImmediately({
+      noCp: makeTask("noCp", {
+        status: "running",
+        completedAt: null,
+        resultUrls: [],
+        checkpoint: undefined,
+      }),
+    });
+    const restored = await loadPersistedTaskHistory();
+    expect(restored.noCp.status).toBe("failed");
+    expect(restored.noCp.interrupted).toBe(true);
+    expect(restored.noCp.checkpoint).toBeUndefined();
+    await clearPersistedTaskHistory();
+  });
+
+  it("persists checkpoint providerId and credentialFingerprint outside history.json and isolates corrupt checkpoints", async () => {
+    await persistTaskHistoryImmediately({
+      withFp: makeTask("withFp", {
+        status: "running",
+        completedAt: null,
+        resultUrls: [],
+        checkpoint: {
+          sdkModelId: "kie-z-image",
+          taskId: "remote-fp-1",
+          params: { prompt: "p" },
+          providerId: "kie",
+          credentialFingerprint: "sha256:0123456789abcdef0123456789abcdef",
+        },
+      }),
+      pendingImport: makeTask("pendingImport", {
+        status: "completed",
+        hasPendingPlacement: true,
+        lastPlacedLayerId: null,
+      }),
+    });
+
+    const folder = (await dataFolder.getEntry(
+      "task-history-v1",
+    )) as MemoryFolder;
+    const rawIndex = String(
+      await ((await folder.getEntry("history.json")) as MemoryFile).read(),
+    );
+    expect(rawIndex).not.toContain("remote-fp-1");
+    expect(rawIndex).not.toContain("sha256:0123456789abcdef");
+
+    const restored = await loadPersistedTaskHistory();
+    expect(restored.withFp.checkpoint).toEqual({
+      sdkModelId: "kie-z-image",
+      taskId: "remote-fp-1",
+      params: { prompt: "p" },
+      providerId: "kie",
+      credentialFingerprint: "sha256:0123456789abcdef0123456789abcdef",
+    });
+    expect(restored.pendingImport.hasPendingPlacement).toBe(true);
+    expect(restored.pendingImport.resultUrls).toEqual(["blob:restored-result"]);
+
+    // Corrupt checkpoint file must be isolated without dropping the task or sibling tasks
+    const cpFile = (await folder.getEntry("withFp_checkpoint.json")) as MemoryFile;
+    await cpFile.write("{corrupt");
+    const recovered = await loadPersistedTaskHistory();
+    expect(recovered.withFp.checkpoint).toBeUndefined();
+    expect(recovered.pendingImport.status).toBe("completed");
+    await clearPersistedTaskHistory();
+  });
 });

@@ -5,10 +5,13 @@ import { describe, expect, it } from "vitest";
 
 import { MODELS } from "../../models";
 import { ERASE_MODELS } from "../../models/erase";
+import { PHOTOSHOP_SDK_PACKS } from "./application-profile";
+import { SDK_LAYER_MODELS } from "./layer-decomposition-models";
 import { UPSCALE_MODELS } from "./upscale-models";
 import { listSdkGenerationBindings } from "./generation-registry";
 
 const SRC_ROOT = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
+const REPO_ROOT = dirname(SRC_ROOT);
 
 function sourceFiles(root: string): string[] {
   if (!existsSync(root)) return [];
@@ -67,6 +70,38 @@ describe("SDK-only product architecture gate", () => {
     expect(() => assertExactCoverage(eraseIds, eraseBindings)).not.toThrow();
     expect(MODELS.every((model) => !("generate" in model))).toBe(true);
     expect(ERASE_MODELS.every((model) => !("submit" in model))).toBe(true);
+
+    const sdkModelIds = PHOTOSHOP_SDK_PACKS.flatMap((pack) =>
+      pack.models.map((model) => model.meta.id),
+    );
+    expect(() =>
+      assertExactCoverage(
+        sdkModelIds,
+        bindings.map((binding) => binding.sdkModelId),
+      ),
+    ).not.toThrow();
+    expect(SDK_LAYER_MODELS.map((item) => item.sdkModelId).sort()).toEqual([
+      "apimart-seedream-5.0-pro",
+      "kie-seedream-5.0-pro",
+      "volcengine-seedream-5.0-pro",
+    ]);
+  });
+
+  it("keeps installed @henjicc/ai-sdk version aligned with package.json and pnpm-lock.yaml", () => {
+    const pkg = JSON.parse(
+      readFileSync(join(REPO_ROOT, "package.json"), "utf8"),
+    ) as { dependencies: Record<string, string> };
+    const installed = JSON.parse(
+      readFileSync(
+        join(REPO_ROOT, "node_modules/@henjicc/ai-sdk/package.json"),
+        "utf8",
+      ),
+    ) as { version: string };
+    const lockfile = readFileSync(join(REPO_ROOT, "pnpm-lock.yaml"), "utf8");
+    const declared = pkg.dependencies["@henjicc/ai-sdk"];
+    expect(installed.version).toBe(declared);
+    expect(lockfile).toContain(`'@henjicc/ai-sdk':`);
+    expect(lockfile).toContain(`version: ${declared}`);
   });
 
   it("turns red when one product binding is removed", () => {
