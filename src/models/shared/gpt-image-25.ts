@@ -149,11 +149,21 @@ export function createGptImage25Model(provider: Provider): Model {
           options.resolvedAspectRatio ||
           closestRatio(options.width, options.height, ratios),
         resolution: options.resolution || "1K",
-        variant: options.gptVariant ?? "flare",
-        channel: options.gptChannel ?? "ext",
-        quality: options.gptQuality ?? (provider === "fal" ? "high" : "medium"),
-        background: options.gptBackground ?? "auto",
-        count: options.gptCount ?? 1,
+        variant:
+          typeof options.gptVariant === "string" ? options.gptVariant : "flare",
+        channel:
+          typeof options.gptChannel === "string" ? options.gptChannel : "ext",
+        quality:
+          typeof options.gptQuality === "string"
+            ? options.gptQuality
+            : provider === "fal"
+              ? "high"
+              : "medium",
+        background:
+          typeof options.gptBackground === "string"
+            ? options.gptBackground
+            : "auto",
+        count: typeof options.gptCount === "number" ? options.gptCount : 1,
         _imagesToUpload: collectInputImages(options, 16),
       };
     },

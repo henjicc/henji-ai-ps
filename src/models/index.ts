@@ -1,8 +1,5 @@
-import grsaiGptImage25 from "./grsai/gpt_image_2_5";
-import falGptImage25 from "./fal/gpt_image_2_5";
-import apimartGptImage25 from "./apimart/gpt_image_2_5";
-import kieGptImage25 from "./kie/gpt_image_2_5";
 import type { Model } from "../core/types";
+import { createGptImage25Model } from "./shared/gpt-image-25";
 
 import zImageTurbo from "./modelscope/z_image_turbo";
 import kieNanoBanana2 from "./kie/nano_banana_2";
@@ -24,10 +21,10 @@ import { BAILIAN_MODELS } from "./bailian/catalog";
 import { VOLCENGINE_MODELS } from "./volcengine/catalog";
 
 export const MODELS: Model[] = [
-  grsaiGptImage25,
-  falGptImage25,
-  apimartGptImage25,
-  kieGptImage25,
+  createGptImage25Model("grsai"),
+  createGptImage25Model("fal"),
+  createGptImage25Model("apimart"),
+  createGptImage25Model("kie"),
   zImageTurbo,
   kieNanoBanana2,
   kieNanoBanana2Lite,

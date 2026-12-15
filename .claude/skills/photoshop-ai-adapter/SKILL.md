@@ -1,67 +1,40 @@
 ---
 name: photoshop-ai-adapter
-description: Adapt providers and models for the Photoshop UXP plugin in this repository. Use when Codex needs to add a new provider under `src/providers`, add or revise a model under `src/models`, wire provider API keys/settings/localization, audit capability flags, or fix payload, ratio, resolution, reference-image, polling, or cancellation behavior across the Edit and Generate tabs.
+description: Adapt providers and models for the Photoshop UXP plugin in this repository. Use when adding or revising models backed by `@henjicc/ai-sdk` under `src/models` and `src/infrastructure/ai-sdk`, wiring provider API keys/settings/localization, auditing capability flags, or fixing payload, ratio, resolution, reference-image, polling, or cancellation behavior across Edit, Generate, Erase, Upscale, and Layer Decomposition.
 ---
 
 # Photoshop AI Adapter
 
-Implement adapter work in this repository by following the real project wiring instead of inventing a new pattern.
+Implement adapter work in this repository by following the real `@henjicc/ai-sdk` modular architecture instead of inventing a new pattern.
 
-The active codebase is the TypeScript/React rewrite under `src/` (Bolt UXP + Vite + React + TS). The legacy CommonJS plugin is archived under `old_version/` (`index.js` + `modules/`) and kept only as a behavior reference; do not add new work there.
+The active codebase is the TypeScript/React rewrite under `src/` (Bolt UXP + Vite + React + TS). Provider networking, multipart/CDN upload, polling, and response parsing live exclusively in `@henjicc/ai-sdk` — **never** recreate `src/providers/` or attach `generate()` methods onto model definitions. The legacy CommonJS plugin is archived under `old_version/` only as a behavior reference.
 
 ## Start Here
 
-Read only the references you need:
-
-- Read `references/architecture.md` first for the end-to-end request flow, capability-driven UI behavior, and the files that participate in adapter work.
-- Read `references/model-checklist.md` when adding or repairing a model on an existing provider.
-- Read `references/provider-checklist.md` when introducing a brand-new provider.
-- Read `references/examples.md` when you need the closest existing example for a specific integration style.
+- Read `docs/rules/architecture.md` for layer boundaries, SDK fault attribution, and model contracts.
+- Inspect `src/infrastructure/ai-sdk/model-packs.ts` and `src/infrastructure/ai-sdk/model-manifest.ts` for the single authoritative on-demand SDK pack & binding registration.
+- Inspect `src/models/shared/sdk-image-model.ts` for the declarative SDK-driven image model factory (`createSdkImageModel`) and `createDirectSdkBinding`.
+- Inspect `src/infrastructure/ai-sdk/architecture-gate.spec.ts` and `scripts/check-uxp-ai-sdk.mjs` for exact model count and UXP bundle safety gates.
 
 ## Workflow
 
 1. Classify the task before editing.
-   - Existing provider + new model: follow `references/model-checklist.md`.
-   - New provider + one or more models: follow `references/provider-checklist.md`, then the model checklist.
-   - Bug fix on an existing model: inspect the nearest sibling model from the same provider before changing code.
+   - New model on an existing provider: import its individual `@henjicc/ai-sdk/models/<provider>/<model>` pack in `model-packs.ts`, bind it once in `model-manifest.ts` (prefer `createDirectSdkBinding`), and declare its UI/product model via `createSdkImageModel` in `src/models/`.
+   - Bug fix on an existing model: inspect the exact installed SDK model definition under `node_modules/@henjicc/ai-sdk/dist/catalog/` first to verify whether the fix belongs in host mapping or upstream SDK.
+   - Layer decomposition / upscale / erase: layer decomposition is derived automatically from `PHOTOSHOP_GENERATION_PACKS` models carrying the `layer-decomposition` tag (never double-registered); erase and upscale use `PHOTOSHOP_ERASE_PACKS` / `PHOTOSHOP_UPSCALE_PACKS`.
 
-2. Build context from the live code, not assumptions.
-   - Inspect the target provider adapter in `src/providers/`.
-   - Inspect the target model file and at least one sibling model from the same provider in `src/models/<provider>/`.
-   - Inspect `src/core/use-cases/run-generation.ts` (shared Edit/Generate orchestration, including `collectModelOptions`) and the UI consumers `src/features/edit/EditPanel.tsx` / `src/features/generate/GeneratePanel.tsx` before changing capabilities.
+2. Preserve the project contracts.
+   - Use TypeScript (strict) + ESM; never import `@henjicc/ai-sdk` root or `@henjicc/ai-sdk/catalog` in production code (tree-shaking and UXP safety require individual pack imports).
+   - Keep panel-facing option names in `camelCase`; emit flat semantic payloads or `_sdkParams` directly — avoid fabricating fake provider HTTP request shells only to re-parse them in bindings.
+   - Keep model modules implementing `Model` (`src/core/types/index.ts`) WITHOUT `generate()`.
+   - Never leak internal helper fields (`_imagesToUpload`, `_sdkParams`, `_layerDecomposition`) into outbound provider bodies.
 
-3. Preserve the project contracts.
-   - Use TypeScript (strict) + ESM, matching the existing file's style; do not reintroduce CommonJS.
-   - Keep panel-facing option names in `camelCase`.
-   - Convert to provider-specific API field names inside `createPayload()`.
-   - Keep model modules implementing the shared `Model` interface (`src/core/types/index.ts`): identity fields, `capabilities`, `defaultParams`, optional `paramLimits` or provider-specific option lists, `createPayload()`, and `generate()`.
-   - When adding a new provider-backed model version, prefer registering it as a new model and keeping the older model unless the user explicitly asks to replace it.
+3. Treat Edit and Generate as separate products sharing one model definition.
+   - Edit mode receives `selectionImage` (first) plus optional `referenceImages`; Generate mode never has `selectionImage`.
+   - Respect SDK `inputLimits.images.max` (Edit `maxRefImages = maxTotal - 1`, Generate `maxRefImagesGenerate = maxTotal`). Never expose Edit on text-to-image-only models (`images.max === 0`), and never expose Generate on edit-only models (`images.min > 0`).
+   - Keep `resolution` as a primary always-visible control whenever the active model/channel supports independent resolution selection.
 
-4. Treat Edit and Generate as separate products sharing one model file.
-   - Edit mode receives `selectionImage` and may also receive `referenceImages`.
-   - Generate mode never has `selectionImage`.
-   - Do not expose Generate reference images unless the provider really supports them. If only Edit supports references, set `ref_images: true` and `ref_images_generate: false`.
-
-5. Audit helper metadata and cancellation explicitly.
-   - Any internal fields like `_imagesToUpload`, `_uploadTargetField`, or `_endpoint` must not leak into the outbound request body.
-   - If the provider polls for results, thread `isCancelled` from panel -> model -> provider adapter and check it during long-running upload or poll loops.
-
-6. Re-check all capability-driven UI paths after editing.
-   - Capabilities affect both Edit and Generate tabs.
-   - Some toggles share the same UI row but mean different API values. `quality`, `quality_ui`, and `resolution` are not interchangeable.
-   - If you add a new provider, update settings, API key storage, provider links, and localization together.
-
-7. Stop at code-level validation unless the user explicitly asks for runtime testing.
-   - Prefer static inspection plus the project's own checks: `pnpm typecheck`, `pnpm lint`, `pnpm test`, `pnpm build` (run from the repo root).
-   - Leave Photoshop/UXP runtime verification, real API generation, and manual UI walkthroughs to the user by default.
-
-## Guardrails
-
-- Prefer the nearest existing implementation style over cross-provider copy-paste.
-- Default to preserving existing model entries when adding a new version on the same provider. Replace an old model only when the user explicitly requests that migration.
-- Reuse `src/shared/utils/size.ts` and `src/shared/utils/index.ts` helpers when the API constraints fit them.
-- Put ratio coercion decisions in the model file, not in feature/UI code.
-- When provider docs restrict a field to one mode, reflect that in both capabilities and payload construction.
-- Keep logs safe by using `truncateBase64ForLog()` in provider adapters.
-- Do code-level self-checks, but do not proactively run end-to-end plugin testing unless the user asks.
-- Do not add summary documents or extra README files for this skill.
+4. Re-check UI, gates, and tests after editing.
+   - Update independent expected ID lists and counts in `src/infrastructure/ai-sdk/architecture-gate.spec.ts`, `application-profile.spec.ts`, `src/models/provider-catalog.spec.ts`, `scripts/check-uxp-ai-sdk.mjs`, and `smoke/uxp/entry.ts`.
+   - Run `pnpm check` under Node 22.x (`typecheck`, `typecheck:uxp-smoke`, `lint`, `test`, `build`, `check:uxp-sdk`, `check:uxp-smoke`).
+   - Leave Photoshop/UXP runtime verification and real API calls to the user by default.

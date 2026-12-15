@@ -4,12 +4,31 @@
 export type CancelCheck = () => boolean;
 
 /**
- * Provider request body. Shapes are heterogeneous across providers and may
- * carry internal helper fields (prefixed `_`) that must be stripped before the
- * outbound HTTP request. Kept permissive on purpose.
+ * Normalized model generation payload passed from `model.createPayload` into
+ * the SDK generation binding layer. Internal helper fields (prefixed `_`) are
+ * consumed by the host/binding layer and never leaked into outbound provider
+ * request bodies.
  */
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-export type GenPayload = Record<string, any>;
+export interface GenPayload {
+  prompt?: string;
+  aspectRatio?: string;
+  resolution?: string;
+  size?: string;
+  quality?: string;
+  channel?: string;
+  variant?: string;
+  background?: string;
+  count?: number;
+  googleSearch?: boolean;
+  negativePrompt?: string;
+  steps?: number;
+  _imagesToUpload?: string[];
+  _layerDecomposition?: boolean;
+  _sdkParams?: Record<string, unknown>;
+  // Legacy / model-specific extension fields preserved for heterogeneous models.
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  [key: string]: any;
+}
 
 /** Standard options passed from the panel layer into `model.createPayload`. */
 export interface GenerateOptions {

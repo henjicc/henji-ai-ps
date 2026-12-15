@@ -1,4 +1,5 @@
 import type { Model } from "../../core/types";
+import { closestRatio, collectInputImages } from "../shared/provider-model";
 
 const SUPPORTED_RATIOS = [
   "1:1",
@@ -17,31 +18,6 @@ const SUPPORTED_RATIOS = [
   "21:9",
   "9:21",
 ];
-
-function findClosestRatio(width: number, height: number): string {
-  const currentRatio = width / height;
-
-  const ratioValues = SUPPORTED_RATIOS.map((ratioStr) => {
-    const [ratioWidth, ratioHeight] = ratioStr.split(":").map(Number);
-    return { ratioStr, ratio: ratioWidth / ratioHeight };
-  });
-
-  let closest = ratioValues[0];
-  let minDiff = Math.abs(closest.ratio - currentRatio);
-
-  for (const item of ratioValues) {
-    const diff = Math.abs(item.ratio - currentRatio);
-    if (diff < minDiff) {
-      minDiff = diff;
-      closest = item;
-    }
-  }
-
-  console.log(
-    `[KIE-GPT2] Calculated aspect ratio: ${width}x${height} -> ${closest.ratioStr}`,
-  );
-  return closest.ratioStr;
-}
 
 function normalizeResolution(
   resolution: string | undefined,
@@ -89,52 +65,29 @@ const model: Model = {
   },
 
   createPayload: (options) => {
-    const {
-      prompt,
-      width,
-      height,
-      referenceImages,
-      selectionImage,
-      isEditMode,
-      resolution,
-    } = options;
-
-    const aspectRatio = findClosestRatio(width, height);
-    const normalizedResolution = normalizeResolution(resolution, aspectRatio);
-    const payload: Record<string, unknown> = {
-      model: isEditMode
-        ? "gpt-image-2-image-to-image"
-        : "gpt-image-2-text-to-image",
-      input: {
-        prompt,
-        aspect_ratio: aspectRatio,
-        resolution: normalizedResolution,
-      },
-    };
-
-    if (isEditMode) {
-      const imagesToUpload: string[] = [];
-
-      if (selectionImage) {
-        imagesToUpload.push(selectionImage);
-      }
-
-      if (Array.isArray(referenceImages) && referenceImages.length > 0) {
-        imagesToUpload.push(...referenceImages.slice(0, 15));
-      }
-
-      if (imagesToUpload.length > 0) {
-        payload._imagesToUpload = imagesToUpload;
-        payload._uploadTargetField = "input_urls";
-        (payload.input as Record<string, unknown>).input_urls = [];
-      }
-    }
+    const aspectRatio =
+      options.resolvedAspectRatio ||
+      closestRatio(options.width, options.height, SUPPORTED_RATIOS);
+    const normalizedResolution = normalizeResolution(
+      options.resolution,
+      aspectRatio,
+    );
+    const imagesToUpload = options.isEditMode
+      ? collectInputImages(options, 16)
+      : [];
 
     console.log(
-      `[KIE-GPT2] Payload created: mode=${isEditMode ? "edit" : "generate"}, ratio=${aspectRatio}, resolution=${normalizedResolution}, images=${(payload._imagesToUpload as unknown[] | undefined)?.length || 0}`,
+      `[KIE-GPT2] Payload created: mode=${options.isEditMode ? "edit" : "generate"}, ratio=${aspectRatio}, resolution=${normalizedResolution}, images=${imagesToUpload.length}`,
     );
 
-    return payload;
+    return {
+      prompt: options.prompt,
+      aspectRatio,
+      resolution: normalizedResolution,
+      ...(imagesToUpload.length > 0
+        ? { _imagesToUpload: imagesToUpload }
+        : {}),
+    };
   },
 };
 

@@ -28,16 +28,15 @@ export const KIE_GENERATION_BINDINGS: readonly SdkGenerationBinding[] = [
     legacyModelId: "kie-gpt-image-2",
     sdkModelId: "kie-gpt-image-2",
     toSdkParams(payload) {
-      const input = inputFor(payload);
       return {
-        prompt: promptFor(input),
+        prompt: requireString(payload.prompt, "prompt"),
         kieGptImage2AspectRatio: requireString(
-          input.aspect_ratio,
-          "input.aspect_ratio",
+          payload.aspectRatio,
+          "aspectRatio",
         ),
         kieGptImage2Resolution: requireString(
-          input.resolution,
-          "input.resolution",
+          payload.resolution,
+          "resolution",
         ),
         uploadedFilePaths: uploadedFilePaths(payload),
       };

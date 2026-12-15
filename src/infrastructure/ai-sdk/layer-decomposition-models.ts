@@ -1,5 +1,5 @@
 import type { GenPayload } from "../../core/types";
-import { PHOTOSHOP_GENERATION_PACKS } from "./application-profile";
+import { PHOTOSHOP_GENERATION_PACKS } from "./model-packs";
 import type { SdkGenerationParams } from "./generation-bindings/shared";
 import { uploadedFilePaths } from "./generation-bindings/shared";
 

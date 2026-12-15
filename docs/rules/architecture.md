@@ -32,7 +32,7 @@ React 组件 (app/, features/*/components)
 - `features/<feature>/`：按功能纵切（edit / generate / tools / reference-images / task-center / settings / model-manager），每个含组件 + use-case。
 - `core/types`、`core/models`（参数 schema + 模型注册表/排序/可见性/默认/过滤）、`core/use-cases`（无 DOM、无 React 的生成编排）。
 - `models/<provider>/<model>.ts` + `models/index.ts`：模型定义与注册（扩展点）。
-- `infrastructure/ai-sdk/`：模型绑定、UXP 网络/媒体兼容、SDK 生命周期；供应商协议、上传、轮询与解析由 `@henjicc/ai-sdk` 负责，本仓不复制供应商实现。
+- `infrastructure/ai-sdk/`：单一显式模型清单（`model-packs.ts`、`model-manifest.ts`）、UXP 网络/媒体兼容、SDK 生命周期与按需能力发现；供应商协议、上传、轮询与解析由 `@henjicc/ai-sdk` 负责，本仓不复制供应商实现，也不导入 SDK 整包目录。
 - `photoshop/queries|commands|batch-play|modal`：PS 读/写操作、descriptor 集中、executeAsModal 封装。
 - 存储、文件系统和网络适配放 `infrastructure/` 对应模块；SDK 日志入口为 `infrastructure/ai-sdk/logger.ts`，不为目录对称新增 logging 层。
 - `store/`：Zustand（当前模型、任务状态、跨文档任务）。
@@ -40,9 +40,9 @@ React 组件 (app/, features/*/components)
 
 ## 模型契约
 
-每个模型导出统一结构：`id`、`name`、`provider`、`providerId?`、`sortFamily?`、`sortVersion?`、`capabilities`、`defaultParams`、`paramLimits?`、`supportedRatios?`、`uiControls?`、`createPayload(options)`。模型不包含 `generate()`；由 SDK binding 将面板 payload 转成 SDK 参数，经统一客户端执行。
+每个模型导出统一结构：`id`、`name`、`provider`、`providerId?`、`sortFamily?`、`sortVersion?`、`capabilities`、`defaultParams`、`paramLimits?`、`supportedRatios?`、`uiControls?`、`createPayload(options)`。模型不包含 `generate()`；新模型优先通过 `src/models/shared/sdk-image-model.ts` 直接基于 SDK pack 声明并产出 `_sdkParams`，在 `src/infrastructure/ai-sdk/model-packs.ts` 与 `model-manifest.ts` 建立稳定 ID、用途与按需 SDK 包的唯一映射，经统一客户端执行。
 
-- 面板层参数命名 `camelCase`；在 `createPayload()` 内转换为 Provider 的 `snake_case` 字段。
+- 面板层参数命名 `camelCase`；`createPayload()` 输出扁平语义载荷或直接产出 `_sdkParams`，不再伪造供应商 HTTP 协议壳再做二次逆向转换。
 - 内部 helper 字段（如 `_imagesToUpload`、`_uploadTargetField`）不得泄漏到最终 HTTP 请求体。
 - Edit 模式有 `selectionImage`（+ 可选 `referenceImages`）；Generate 模式无 `selectionImage`。仅 Edit 支持参考图时设 `ref_images: true` 且 `ref_images_generate: false`。
 - 能力（`capabilities`）驱动 Edit/Generate 两个 Tab 的 UI 控件显示，含义以真实行为为准（`quality` / `quality_ui` / `resolution` 不可互换）。
