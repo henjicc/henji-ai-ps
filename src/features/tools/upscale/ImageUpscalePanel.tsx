@@ -99,6 +99,7 @@ export function ImageUpscalePanel() {
                   modelId: model!.id,
                   params,
                   requestId: context.requestId,
+                  targetDocument: context.targetDocument,
                   isCancelled: context.isCancelled,
                   onPending: context.onPending,
                   onStage: changeStage,

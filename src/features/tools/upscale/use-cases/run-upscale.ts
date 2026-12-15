@@ -8,6 +8,7 @@ import {
   normalizeUpscaleParams,
 } from "../../../../infrastructure/ai-sdk/upscale-models";
 import { captureUpscaleSource } from "../../../../photoshop/queries/upscale-source";
+import type { DocumentTargetSnapshot } from "../../../../photoshop/queries/document-identity";
 import { t } from "../../../../i18n";
 import type { UpscaleResult } from "../../../../store/upscale-store";
 import type { GenerationCheckpoint } from "../../../../core/types/generation-checkpoint";
@@ -15,6 +16,7 @@ export { placeUpscaleResult } from "../../../../photoshop/commands/upscale-resul
 
 export async function runUpscale(options: {
   requestId?: string;
+  targetDocument?: DocumentTargetSnapshot;
   onPending?: (checkpoint: GenerationCheckpoint) => Promise<void>;
   onCaptured?: (source: UpscaleResult["source"]) => void;
   modelId: string;
@@ -32,7 +34,10 @@ export async function runUpscale(options: {
   };
   check();
   options.onStage("capture");
-  const { source, image } = await captureUpscaleSource(options.isCancelled);
+  const { source, image } = await captureUpscaleSource(
+    options.isCancelled,
+    options.targetDocument,
+  );
   options.onCaptured?.(source);
   check();
   assertProviderEnabledForSubmission(model.providerId);

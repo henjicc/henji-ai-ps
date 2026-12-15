@@ -16,16 +16,30 @@ const mocks = vi.hoisted(() => {
     activeLayers: [{ id: 9 }],
     selection: { bounds: { left: 10, top: 10, right: 30, bottom: 30 } },
   };
+  const other = {
+    id: 99,
+    width: 2000,
+    height: 1000,
+    duplicate: vi.fn(async () => copy),
+    activeLayers: [{ id: 9 }],
+    selection: { bounds: null },
+  };
+  const appMock = {
+    activeDocument: source as typeof source | typeof other | null,
+    documents: [source, other] as Array<typeof source | typeof other>,
+  };
   return {
     copy,
     source,
+    other,
+    appMock,
     batchPlay: vi.fn(),
     cleanup: vi.fn(),
     read: vi.fn(async () => "data:image/jpeg;base64,/9j/"),
   };
 });
 vi.mock("../host", () => ({
-  app: { activeDocument: mocks.source, documents: [mocks.source] },
+  app: mocks.appMock,
   core: { executeAsModal: async (fn: () => Promise<unknown>) => fn() },
   constants: {
     ChangeMode: { RGB: "RGB" },
@@ -45,9 +59,11 @@ import { captureDocumentComposite } from "./document-composite";
 describe("document composite capture", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mocks.batchPlay.mockResolvedValue([]);
+    mocks.batchPlay.mockResolvedValue([{}]);
     mocks.source.width = 2000;
     mocks.source.height = 1000;
+    mocks.appMock.documents = [mocks.source, mocks.other];
+    mocks.appMock.activeDocument = mocks.source;
   });
   it("captures a merged duplicate of the complete document regardless of selected layer or selection", async () => {
     expect(await captureDocumentComposite()).toMatchObject({
@@ -84,5 +100,36 @@ describe("document composite capture", () => {
       result.inputWidth,
       result.inputHeight,
     );
+  });
+
+  it("captures the fixed target document when activeDocument switches to a same-size document", async () => {
+    mocks.appMock.activeDocument = mocks.other;
+
+    const result = await captureDocumentComposite({
+      documentId: 42,
+      width: 2000,
+      height: 1000,
+    });
+
+    expect(result.documentId).toBe(42);
+    expect(mocks.source.duplicate).toHaveBeenCalledOnce();
+    expect(mocks.other.duplicate).not.toHaveBeenCalled();
+  });
+
+  it("aborts safely when target document closed or resized", async () => {
+    mocks.appMock.documents = [mocks.other];
+    mocks.appMock.activeDocument = mocks.other;
+
+    await expect(
+      captureDocumentComposite({ documentId: 42, width: 2000, height: 1000 }),
+    ).rejects.toThrow("原文档已关闭");
+    expect(mocks.other.duplicate).not.toHaveBeenCalled();
+
+    mocks.appMock.documents = [mocks.source, mocks.other];
+    mocks.source.width = 1000;
+    await expect(
+      captureDocumentComposite({ documentId: 42, width: 2000, height: 1000 }),
+    ).rejects.toThrow("文档尺寸已改变");
+    expect(mocks.source.duplicate).not.toHaveBeenCalled();
   });
 });

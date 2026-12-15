@@ -737,10 +737,17 @@ export async function initializeTaskHistoryPersistence(): Promise<void> {
 export function getCurrentDocumentContext(): {
   documentId: number;
   documentName: string;
+  documentWidth?: number;
+  documentHeight?: number;
 } | null {
   const doc = app.activeDocument;
   if (!doc) return null;
-  return { documentId: doc.id, documentName: docName(doc) };
+  return {
+    documentId: doc.id,
+    documentName: docName(doc),
+    documentWidth: typeof doc.width === "number" ? doc.width : undefined,
+    documentHeight: typeof doc.height === "number" ? doc.height : undefined,
+  };
 }
 
 export function getActiveDocumentId(): number | null {

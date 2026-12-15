@@ -63,11 +63,17 @@ export const ReferenceImages = ({ images, maxImages, onChange }: Props) => {
 
   const addFromLayer = async () => {
     if (!canAdd) return;
-    if (!app.activeDocument) {
+    const sourceDoc = app.activeDocument;
+    if (!sourceDoc) {
       await app.showAlert(t("error_no_doc"));
       return;
     }
-    let layerInfos = await getActiveLayersInStackOrder();
+    const targetDoc = {
+      documentId: sourceDoc.id,
+      width: sourceDoc.width,
+      height: sourceDoc.height,
+    };
+    let layerInfos = await getActiveLayersInStackOrder(targetDoc.documentId);
     if (!layerInfos || layerInfos.length === 0) {
       await app.showAlert(t("error_no_layers_selected"));
       return;
@@ -77,7 +83,10 @@ export const ReferenceImages = ({ images, maxImages, onChange }: Props) => {
 
     let exported: (string | null)[] = [];
     try {
-      exported = await quickExportLayersToPngBase64(layerInfos.map((l) => l.id));
+      exported = await quickExportLayersToPngBase64(
+        layerInfos.map((l) => l.id),
+        targetDoc,
+      );
     } catch (e) {
       console.error("[RefImage] layer export failed:", e);
     }

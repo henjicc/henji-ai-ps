@@ -1,0 +1,116 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const mocks = vi.hoisted(() => {
+  const docA = {
+    id: 1,
+    width: 1000,
+    height: 1000,
+    layers: [{ id: 5, name: "RefLayerA" }],
+    activeLayers: [{ id: 5, name: "RefLayerA", itemIndex: 1 }],
+  };
+  const docB = {
+    id: 2,
+    width: 1000,
+    height: 1000,
+    layers: [{ id: 5, name: "RefLayerB" }, { id: 9, name: "OtherB" }],
+    activeLayers: [{ id: 5, name: "RefLayerB", itemIndex: 1 }],
+  };
+  const appMock = {
+    activeDocument: docA as typeof docA | typeof docB | null,
+    documents: [docA, docB] as Array<typeof docA | typeof docB>,
+  };
+  const pngFile = {
+    isFile: true,
+    name: "layer.png",
+    size: 4,
+    read: vi.fn(async () => new Uint8Array([1, 2, 3, 4]).buffer),
+    delete: vi.fn(async () => undefined),
+  };
+  const folder = {
+    nativePath: "/tmp/export",
+    getEntries: vi.fn(async () => [pngFile]),
+    delete: vi.fn(async () => undefined),
+  };
+  return {
+    docA,
+    docB,
+    appMock,
+    pngFile,
+    folder,
+    batchPlay: vi.fn(),
+    executeAsModal: vi.fn(async (cb: () => Promise<void>) => cb()),
+  };
+});
+
+vi.mock("../host", () => ({
+  app: mocks.appMock,
+  core: { executeAsModal: mocks.executeAsModal },
+  action: { batchPlay: mocks.batchPlay },
+  fs: {
+    getTemporaryFolder: vi.fn(async () => ({
+      createFolder: vi.fn(async () => mocks.folder),
+    })),
+  },
+  formats: { binary: Symbol("binary") },
+}));
+
+import { quickExportLayersToPngBase64 } from "./layer_export";
+
+describe("reference layer export document isolation (1.2)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.appMock.documents = [mocks.docA, mocks.docB];
+    mocks.appMock.activeDocument = mocks.docB;
+    mocks.batchPlay.mockResolvedValue([{}]);
+  });
+
+  it("switches to and exports only from the pinned target document and restores activeDocument", async () => {
+    const exportedDocs: number[] = [];
+    mocks.batchPlay.mockImplementation(async (cmds: Array<{ _obj: string }>) => {
+      if (cmds.some((c) => c._obj === "exportSelectionAsFileTypePressed")) {
+        exportedDocs.push(mocks.appMock.activeDocument?.id ?? -1);
+      }
+      return [{}];
+    });
+
+    const result = await quickExportLayersToPngBase64([5], {
+      documentId: 1,
+      width: 1000,
+      height: 1000,
+    });
+
+    expect(exportedDocs).toEqual([1]);
+    expect(result[0]).toMatch(/^data:image\/png;base64,/);
+    expect(mocks.appMock.activeDocument).toBe(mocks.docB);
+  });
+
+  it("skips layer IDs that do not belong to the target document instead of exporting doc B's layer", async () => {
+    const exported: unknown[] = [];
+    mocks.batchPlay.mockImplementation(async (cmds: Array<{ _obj: string }>) => {
+      if (cmds.some((c) => c._obj === "exportSelectionAsFileTypePressed")) {
+        exported.push(cmds);
+      }
+      return [{}];
+    });
+
+    const result = await quickExportLayersToPngBase64([9], {
+      documentId: 1,
+      width: 1000,
+      height: 1000,
+    });
+
+    expect(exported).toHaveLength(0);
+    expect(result).toEqual([null]);
+  });
+
+  it("rejects when the target document closed before export", async () => {
+    mocks.appMock.documents = [mocks.docB];
+    await expect(
+      quickExportLayersToPngBase64([5], {
+        documentId: 1,
+        width: 1000,
+        height: 1000,
+      }),
+    ).rejects.toThrow(/Target document is not open/i);
+  });
+});

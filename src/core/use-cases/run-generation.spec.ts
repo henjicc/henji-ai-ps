@@ -464,4 +464,124 @@ describe("runGeneration provider gate", () => {
 
     expect(generate).not.toHaveBeenCalled();
   });
+
+  it("stops without calling selectAll when reading selection bounds fails", async () => {
+    const model = MODELS.find((item) => item.id === "apimart-gpt-image-2")!;
+    getSelectionBounds.mockRejectedValueOnce(new Error("Selection unavailable"));
+    const generate = vi.fn();
+    const bridge = {
+      supports: vi.fn(() => true),
+      assertCanSubmit: vi.fn(async () => undefined),
+      generate,
+    } as unknown as SdkGenerationBridge;
+
+    await expect(
+      runGeneration({
+        model,
+        prompt: "fixture prompt",
+        isEditMode: true,
+        snapRatio: true,
+        targetDocumentId: 42,
+        sdkGenerationBridge: bridge,
+      }),
+    ).rejects.toThrow("Selection unavailable");
+
+    expect(selectAll).not.toHaveBeenCalled();
+    expect(clearSelection).not.toHaveBeenCalled();
+    expect(getSelectionCapture).not.toHaveBeenCalled();
+    expect(generate).not.toHaveBeenCalled();
+  });
+
+  it("stops submission on snapRatio reread failure and only clears auto-created selection", async () => {
+    const model = MODELS.find((item) => item.id === "apimart-gpt-image-2")!;
+    const generate = vi.fn();
+    const bridge = {
+      supports: vi.fn(() => true),
+      assertCanSubmit: vi.fn(async () => undefined),
+      generate,
+    } as unknown as SdkGenerationBridge;
+
+    // Case 1: User already had a selection -> reread fails -> must NOT call clearSelection
+    getSelectionBounds
+      .mockReset()
+      .mockResolvedValueOnce({
+        top: 0,
+        left: 0,
+        right: 1000,
+        bottom: 800,
+        width: 1000,
+        height: 800,
+      })
+      .mockResolvedValueOnce(null);
+
+    await expect(
+      runGeneration({
+        model,
+        prompt: "fixture prompt",
+        isEditMode: true,
+        snapRatio: true,
+        targetDocumentId: 42,
+        sdkGenerationBridge: bridge,
+      }),
+    ).rejects.toThrow("无法读取当前选区");
+    expect(clearSelection).not.toHaveBeenCalled();
+    expect(generate).not.toHaveBeenCalled();
+
+    // Case 2: Confirmed no selection -> auto selectAll -> reread after snap fails -> clears ONLY auto selection
+    getSelectionBounds
+      .mockReset()
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({
+        top: 0,
+        left: 0,
+        right: 1000,
+        bottom: 800,
+        width: 1000,
+        height: 800,
+      })
+      .mockResolvedValueOnce(null);
+
+    await expect(
+      runGeneration({
+        model,
+        prompt: "fixture prompt",
+        isEditMode: true,
+        snapRatio: true,
+        targetDocumentId: 42,
+        sdkGenerationBridge: bridge,
+      }),
+    ).rejects.toThrow("无法读取当前选区");
+    expect(clearSelection).toHaveBeenCalledOnce();
+    expect(clearSelection).toHaveBeenCalledWith(42);
+    expect(generate).not.toHaveBeenCalled();
+  });
+
+  it("never captures or attaches selectionImage in Generate mode", async () => {
+    const registered = MODELS.find((item) => item.id === "apimart-gpt-image-2")!;
+    const createPayloadSpy = vi.spyOn(registered, "createPayload");
+    const generate = vi.fn(async () => ["https://result.example/gen.png"]);
+    const bridge = {
+      supports: vi.fn(() => true),
+      assertCanSubmit: vi.fn(async () => undefined),
+      generate,
+    } as unknown as SdkGenerationBridge;
+
+    await runGeneration({
+      model: registered,
+      prompt: "text to image",
+      isEditMode: false,
+      snapRatio: false,
+      targetDocumentId: 42,
+      sdkGenerationBridge: bridge,
+    });
+
+    expect(getSelectionCapture).not.toHaveBeenCalled();
+    expect(createPayloadSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        isEditMode: false,
+        selectionImage: null,
+      }),
+    );
+    createPayloadSpy.mockRestore();
+  });
 });

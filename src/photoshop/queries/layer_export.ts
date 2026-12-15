@@ -1,4 +1,10 @@
 import { app, action, core, fs, formats } from "../host";
+import { getBatchPlayDescriptorError } from "../batch-play/result";
+import {
+  assertDocumentMatchesSnapshot,
+  normalizeDocumentTarget,
+  type DocumentTargetSnapshot,
+} from "./document-identity";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -17,6 +23,17 @@ interface LayerBounds {
   height: number;
 }
 
+function hasLayerId(layers: readonly any[] | undefined, layerId: number): boolean {
+  if (!layers) return false;
+  for (const layer of layers) {
+    if (layer?.id === layerId) return true;
+    if (Array.isArray(layer?.layers) && hasLayerId(layer.layers, layerId)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function arrayBufferToBase64(buffer: ArrayBuffer): string {
   let binary = "";
   const bytes = new Uint8Array(buffer);
@@ -27,14 +44,19 @@ function arrayBufferToBase64(buffer: ArrayBuffer): string {
   return btoa(binary);
 }
 
-async function getLayerItemIndex(layerId: number): Promise<number | undefined> {
+async function getLayerItemIndex(
+  layerId: number,
+  documentId?: number,
+): Promise<number | undefined> {
   try {
     console.log(`[LayerExport] Fetching itemIndex for layerId=${layerId}`);
+    const target: any[] = [{ _ref: "layer", _id: layerId }];
+    if (documentId) target.push({ _ref: "document", _id: documentId });
     const result = await action.batchPlay(
       [
         {
           _obj: "get",
-          _target: [{ _ref: "layer", _id: layerId }],
+          _target: target,
           _options: { dialogOptions: "dontDisplay" },
         },
       ],
@@ -50,13 +72,18 @@ async function getLayerItemIndex(layerId: number): Promise<number | undefined> {
   }
 }
 
-async function getLayerBounds(layerId: number): Promise<LayerBounds | null> {
+async function getLayerBounds(
+  layerId: number,
+  documentId?: number,
+): Promise<LayerBounds | null> {
   try {
+    const target: any[] = [{ _ref: "layer", _id: layerId }];
+    if (documentId) target.push({ _ref: "document", _id: documentId });
     const result = await action.batchPlay(
       [
         {
           _obj: "get",
-          _target: [{ _ref: "layer", _id: layerId }],
+          _target: target,
           _options: { dialogOptions: "dontDisplay" },
         },
       ],
@@ -147,8 +174,8 @@ async function waitForStableFile(
   return { data: lastData, size: lastSize, stable: false };
 }
 
-async function selectLayerById(layerId: number): Promise<void> {
-  await action.batchPlay(
+async function selectLayerById(layerId: number): Promise<boolean> {
+  const result = await action.batchPlay(
     [
       {
         _obj: "select",
@@ -163,11 +190,19 @@ async function selectLayerById(layerId: number): Promise<void> {
     ],
     { synchronousExecution: true },
   );
+  if (Array.isArray(result) && result.some((d) => getBatchPlayDescriptorError(d))) {
+    return false;
+  }
+  return true;
 }
 
 /** Active layers ordered topmost-first (by itemIndex descending). */
-export async function getActiveLayersInStackOrder(): Promise<LayerStackInfo[]> {
-  const doc = app.activeDocument;
+export async function getActiveLayersInStackOrder(
+  documentId?: number,
+): Promise<LayerStackInfo[]> {
+  const doc = documentId
+    ? app.documents.find((candidate) => candidate.id === documentId)
+    : app.activeDocument;
   if (!doc) return [];
 
   const layers = doc.activeLayers || [];
@@ -180,7 +215,7 @@ export async function getActiveLayersInStackOrder(): Promise<LayerStackInfo[]> {
       `[LayerExport] Active layer: id=${layer.id}, name=${layer.name}, itemIndex=${itemIndex}`,
     );
     if (typeof itemIndex !== "number") {
-      itemIndex = await getLayerItemIndex(layer.id);
+      itemIndex = await getLayerItemIndex(layer.id, doc.id);
     }
 
     infos.push({
@@ -201,93 +236,119 @@ export async function getActiveLayersInStackOrder(): Promise<LayerStackInfo[]> {
 /** Quick-export each layer id to a PNG base64 data URL (null on failure). */
 export async function quickExportLayersToPngBase64(
   layerIds: number[],
+  target?: number | DocumentTargetSnapshot,
 ): Promise<(string | null)[]> {
   if (!layerIds || layerIds.length === 0) return [];
 
+  const normalizedTarget = normalizeDocumentTarget(target);
+  const initialDoc = normalizedTarget
+    ? assertDocumentMatchesSnapshot(
+        app.documents.find((doc) => doc.id === normalizedTarget.documentId),
+        normalizedTarget,
+      )
+    : app.activeDocument;
+  if (!initialDoc) throw new Error("No active document");
+
+  const pinnedTarget: DocumentTargetSnapshot = {
+    documentId: initialDoc.id,
+    width: normalizedTarget?.width ?? initialDoc.width,
+    height: normalizedTarget?.height ?? initialDoc.height,
+  };
+
   const tempRoot = await fs.getTemporaryFolder();
-  const exportItems: { layerId: number; folder: any; waitMs: number }[] = [];
+  const exportItems: {
+    layerId: number;
+    folder: any;
+    waitMs: number;
+    exported: boolean;
+  }[] = [];
 
   for (let i = 0; i < layerIds.length; i++) {
     const folderName = `ref_layer_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 8)}`;
     const folder = await tempRoot.createFolder(folderName);
-    const bounds = await getLayerBounds(layerIds[i]);
+    const bounds = await getLayerBounds(layerIds[i], pinnedTarget.documentId);
     const waitMs = estimateWaitMsForBounds(bounds);
-    if (bounds) {
-      console.log(
-        `[LayerExport] Bounds for layerId=${layerIds[i]}: ${bounds.width}x${bounds.height}, waitMs=${waitMs}`,
-      );
-    } else {
-      console.log(
-        `[LayerExport] Bounds missing for layerId=${layerIds[i]}, waitMs=${waitMs}`,
-      );
-    }
-    console.log(
-      `[LayerExport] Created temp export folder: ${folder.nativePath} for layerId=${layerIds[i]}`,
-    );
-    exportItems.push({ layerId: layerIds[i], folder, waitMs });
+    exportItems.push({
+      layerId: layerIds[i],
+      folder,
+      waitMs,
+      exported: false,
+    });
   }
-
-  const doc = app.activeDocument;
-  const originalActiveLayerId = doc?.activeLayers?.[0]?.id || null;
 
   await core.executeAsModal(
     async () => {
-      for (const item of exportItems) {
-        try {
-          console.log(
-            `[LayerExport] Selecting layerId=${item.layerId} before export`,
-          );
-          await selectLayerById(item.layerId);
-          await new Promise((resolve) => setTimeout(resolve, 50));
-        } catch (e) {
-          console.warn(
-            `[LayerExport] Failed to select layerId=${item.layerId}`,
-            e,
-          );
-        }
-
-        const command = {
-          _obj: "exportSelectionAsFileTypePressed",
-          _target: { _ref: "layer", _id: item.layerId },
-          fileType: "png",
-          quality: 32,
-          metadata: 0,
-          destFolder: item.folder.nativePath,
-          sRGB: true,
-          openWindow: false,
-          _options: { dialogOptions: "dontDisplay" },
-        };
-
-        console.log(
-          `[LayerExport] Quick export layerId=${item.layerId} -> ${item.folder.nativePath}`,
-        );
-        const result = await action.batchPlay([command], {
-          synchronousExecution: true,
-        });
-        console.log(
-          `[LayerExport] Export result for layerId=${item.layerId}:`,
-          result,
-        );
-        try {
-          console.log(
-            `[LayerExport] Export result (json) for layerId=${item.layerId}: ${JSON.stringify(result)}`,
-          );
-        } catch {
-          // ignore stringify errors
-        }
+      const doc = assertDocumentMatchesSnapshot(
+        app.documents.find((candidate) => candidate.id === pinnedTarget.documentId),
+        pinnedTarget,
+      );
+      const previous = app.activeDocument;
+      if (app.activeDocument?.id !== doc.id) {
+        app.activeDocument = doc;
       }
+      const originalActiveLayerId = doc.activeLayers?.[0]?.id || null;
 
-      if (originalActiveLayerId) {
-        try {
-          console.log(
-            `[LayerExport] Restoring active layerId=${originalActiveLayerId}`,
-          );
-          await selectLayerById(originalActiveLayerId);
-        } catch (e) {
-          console.warn(
-            `[LayerExport] Failed to restore active layerId=${originalActiveLayerId}`,
-            e,
-          );
+      try {
+        for (const item of exportItems) {
+          if (!hasLayerId(doc.layers, item.layerId)) {
+            console.warn(
+              `[LayerExport] Layer ${item.layerId} does not belong to target document ${doc.id}, skipping`,
+            );
+            continue;
+          }
+
+          let selected = false;
+          try {
+            selected = await selectLayerById(item.layerId);
+            await new Promise((resolve) => setTimeout(resolve, 50));
+          } catch (e) {
+            console.warn(
+              `[LayerExport] Failed to select layerId=${item.layerId}`,
+              e,
+            );
+          }
+          if (!selected) continue;
+
+          const command = {
+            _obj: "exportSelectionAsFileTypePressed",
+            _target: { _ref: "layer", _id: item.layerId },
+            fileType: "png",
+            quality: 32,
+            metadata: 0,
+            destFolder: item.folder.nativePath,
+            sRGB: true,
+            openWindow: false,
+            _options: { dialogOptions: "dontDisplay" },
+          };
+
+          const result = await action.batchPlay([command], {
+            synchronousExecution: true,
+          });
+          const hasError =
+            Array.isArray(result) &&
+            result.some((d) => getBatchPlayDescriptorError(d));
+          if (!hasError) {
+            item.exported = true;
+          }
+        }
+
+        if (originalActiveLayerId && hasLayerId(doc.layers, originalActiveLayerId)) {
+          try {
+            await selectLayerById(originalActiveLayerId);
+          } catch (e) {
+            console.warn(
+              `[LayerExport] Failed to restore active layerId=${originalActiveLayerId}`,
+              e,
+            );
+          }
+        }
+      } finally {
+        if (
+          previous &&
+          previous.id !== doc.id &&
+          app.documents.find((candidate) => candidate.id === previous.id)
+        ) {
+          app.activeDocument = previous;
         }
       }
     },
@@ -299,21 +360,16 @@ export async function quickExportLayersToPngBase64(
   for (const item of exportItems) {
     let base64: string | null = null;
     try {
+      if (!item.exported) {
+        results.push(null);
+        continue;
+      }
       let entries = await item.folder.getEntries();
-      console.log(
-        `[LayerExport] Folder entries for layerId=${item.layerId}:`,
-        entries.map((e: any) => e.name),
-      );
-
       const intervalMs = 100;
       let attempts = Math.ceil((item.waitMs || 1000) / intervalMs);
       while (entries.length === 0 && attempts > 0) {
         await new Promise((resolve) => setTimeout(resolve, intervalMs));
         entries = await item.folder.getEntries();
-        console.log(
-          `[LayerExport] Retry entries (layerId=${item.layerId}):`,
-          entries.map((e: any) => e.name),
-        );
         attempts--;
       }
 
@@ -328,16 +384,8 @@ export async function quickExportLayersToPngBase64(
       if (pngFile) {
         const stableWaitMs = Math.max(1000, item.waitMs || 1000);
         const stableResult = await waitForStableFile(pngFile, stableWaitMs, 150);
-        console.log(
-          `[LayerExport] File stable=${stableResult.stable} for layerId=${item.layerId}, size=${stableResult.size} bytes`,
-        );
-
         const encoded = arrayBufferToBase64(stableResult.data);
         base64 = `data:image/png;base64,${encoded}`;
-        console.log(
-          `[LayerExport] PNG read ok for layerId=${item.layerId}, size=${encoded.length} chars`,
-        );
-
         try {
           await pngFile.delete();
         } catch {
@@ -363,8 +411,5 @@ export async function quickExportLayersToPngBase64(
     results.push(base64);
   }
 
-  console.log(
-    `[LayerExport] Export completed. Success=${results.filter(Boolean).length}/${results.length}`,
-  );
   return results;
 }

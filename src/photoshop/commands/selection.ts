@@ -1,10 +1,26 @@
 import { action, app, core } from "../host";
+import { assertBatchPlaySucceeded } from "../batch-play/result";
+import { assertDocumentMatchesSnapshot } from "../queries/document-identity";
 
-function activateTargetDocument(documentId?: number): void {
-  if (!documentId) return;
-  const document = app.documents.find((candidate) => candidate.id === documentId);
-  if (!document) throw new Error("Target document is not open");
-  if (app.activeDocument?.id !== document.id) app.activeDocument = document;
+function activateTargetDocument(
+  documentId?: number,
+  expectedSize?: { width: number; height: number },
+): void {
+  const doc = documentId
+    ? app.documents.find((candidate) => candidate.id === documentId)
+    : app.activeDocument;
+  const verified = assertDocumentMatchesSnapshot(
+    doc,
+    documentId ? { documentId, ...expectedSize } : undefined,
+    {
+      closedMessage: documentId
+        ? "Target document is not open"
+        : "No active document",
+    },
+  );
+  if (app.activeDocument?.id !== verified.id) {
+    app.activeDocument = verified;
+  }
 }
 
 /** Set a rectangular selection (pixels). */
@@ -14,11 +30,12 @@ export async function setSelection(
   bottom: number,
   right: number,
   documentId?: number,
+  expectedSize?: { width: number; height: number },
 ): Promise<void> {
   await core.executeAsModal(
     async () => {
-      activateTargetDocument(documentId);
-      await action.batchPlay(
+      activateTargetDocument(documentId, expectedSize);
+      const results = await action.batchPlay(
         [
           {
             _obj: "set",
@@ -34,17 +51,24 @@ export async function setSelection(
         ],
         {},
       );
+      assertBatchPlaySucceeded(results, {
+        expectedCount: 1,
+        fallbackMessage: "Failed to set selection",
+      });
     },
     { commandName: "Set Selection" },
   );
 }
 
 /** Select the entire document (Ctrl+A). */
-export async function selectAll(documentId?: number): Promise<void> {
+export async function selectAll(
+  documentId?: number,
+  expectedSize?: { width: number; height: number },
+): Promise<void> {
   await core.executeAsModal(
     async () => {
-      activateTargetDocument(documentId);
-      await action.batchPlay(
+      activateTargetDocument(documentId, expectedSize);
+      const results = await action.batchPlay(
         [
           {
             _obj: "set",
@@ -55,6 +79,10 @@ export async function selectAll(documentId?: number): Promise<void> {
         ],
         {},
       );
+      assertBatchPlaySucceeded(results, {
+        expectedCount: 1,
+        fallbackMessage: "Failed to select entire document",
+      });
     },
     { commandName: "Select All" },
   );
@@ -65,7 +93,7 @@ export async function clearSelection(documentId?: number): Promise<void> {
   await core.executeAsModal(
     async () => {
       activateTargetDocument(documentId);
-      await action.batchPlay(
+      const results = await action.batchPlay(
         [
           {
             _obj: "set",
@@ -76,14 +104,23 @@ export async function clearSelection(documentId?: number): Promise<void> {
         ],
         {},
       );
+      assertBatchPlaySucceeded(results, {
+        expectedCount: 1,
+        fallbackMessage: "Failed to clear selection",
+      });
     },
     { commandName: "Clear Selection" },
   );
 }
 
 /** Create a centered selection of the given ratio (e.g. "16:9"), sized to fill the document. */
-export async function createRatioSelection(ratioStr: string): Promise<void> {
-  const doc = app.activeDocument;
+export async function createRatioSelection(
+  ratioStr: string,
+  documentId?: number,
+): Promise<void> {
+  const doc = documentId
+    ? app.documents.find((candidate) => candidate.id === documentId)
+    : app.activeDocument;
   if (!doc) return;
 
   const parts = ratioStr.split(":");
@@ -112,5 +149,5 @@ export async function createRatioSelection(ratioStr: string): Promise<void> {
   const right = Math.round(left + selWidth);
   const bottom = Math.round(top + selHeight);
 
-  await setSelection(top, left, bottom, right);
+  await setSelection(top, left, bottom, right, doc.id);
 }

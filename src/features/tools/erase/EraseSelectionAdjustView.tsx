@@ -38,6 +38,9 @@ function formatSigned(n: number): string {
  */
 export const EraseSelectionAdjustView = () => {
   const baseStencilLayerId = useEraseStore((s) => s.baseStencilLayerId);
+  const documentId = useEraseStore((s) => s.documentId);
+  const documentWidth = useEraseStore((s) => s.documentWidth);
+  const documentHeight = useEraseStore((s) => s.documentHeight);
   const busy = useEraseStore((s) => s.busy);
   const [size, setSize] = useState(0);
   const [smooth, setSmooth] = useState(0);
@@ -45,12 +48,16 @@ export const EraseSelectionAdjustView = () => {
   const applyDebounced = useMemo(
     () =>
       debounce((sz: number, sm: number) => {
-        if (baseStencilLayerId == null) return;
-        applySelectionAdjustment(baseStencilLayerId, sz, sm).catch((err) =>
-          console.warn("[Erase] Failed to adjust selection", err),
+        if (baseStencilLayerId == null || documentId == null) return;
+        const target =
+          documentWidth != null && documentHeight != null
+            ? { documentId, width: documentWidth, height: documentHeight }
+            : documentId;
+        applySelectionAdjustment(baseStencilLayerId, sz, sm, target).catch(
+          (err) => console.warn("[Erase] Failed to adjust selection", err),
         );
       }, ADJUST_DEBOUNCE_MS),
-    [baseStencilLayerId],
+    [baseStencilLayerId, documentId, documentWidth, documentHeight],
   );
 
   const update = (patch: Partial<{ size: number; smooth: number }>) => {

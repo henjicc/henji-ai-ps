@@ -9,6 +9,7 @@ import {
   restorePreviousToolState,
 } from "../../../../photoshop/commands/erase-mask";
 import { getSelectionBounds } from "../../../../photoshop/queries/selection";
+import type { DocumentTargetSnapshot } from "../../../../photoshop/queries/document-identity";
 import { findEraseModelById } from "../../../../models/erase";
 import {
   assertProviderEnabledForSubmission,
@@ -63,6 +64,19 @@ async function resolveReadyEraseModel(modelId: string): Promise<EraseModel> {
   return model;
 }
 
+function buildDocumentTarget(
+  documentId: number,
+  width?: number | null,
+  height?: number | null,
+): DocumentTargetSnapshot {
+  return {
+    documentId,
+    ...(typeof width === "number" && typeof height === "number"
+      ? { width, height }
+      : {}),
+  };
+}
+
 /** Create the red paint layer and enter full-page drawing mode. */
 export async function enterEraseDrawing(
   modelId: string,
@@ -73,14 +87,22 @@ export async function enterEraseDrawing(
 
   await resolveReadyEraseModel(modelId);
 
+  const target = buildDocumentTarget(
+    ctx.documentId,
+    ctx.documentWidth,
+    ctx.documentHeight,
+  );
   const { layerId, prevForegroundColor, prevToolId } = await enterEraseMode(
     t("label_erase_mask_layer"),
+    target,
   );
   useEraseStore.getState().startDrawing({
     modelId,
     modelOptions,
     documentId: ctx.documentId,
     documentName: ctx.documentName,
+    documentWidth: ctx.documentWidth ?? null,
+    documentHeight: ctx.documentHeight ?? null,
     redLayerId: layerId,
     prevForegroundColor,
     prevToolId,
@@ -93,8 +115,8 @@ export async function cancelErase(): Promise<void> {
     useEraseStore.getState();
   useEraseStore.getState().setBusy(true);
   try {
-    if (redLayerId != null) {
-      await deleteLayerIfExists(redLayerId, documentId ?? undefined);
+    if (redLayerId != null && documentId != null) {
+      await deleteLayerIfExists(redLayerId, documentId);
     }
     await restorePreviousToolState(prevForegroundColor, prevToolId);
   } finally {
@@ -113,11 +135,15 @@ export async function confirmErase(): Promise<void> {
     modelOptions,
     documentId,
     documentName,
+    documentWidth,
+    documentHeight,
     redLayerId,
     prevForegroundColor,
     prevToolId,
   } = useEraseStore.getState();
   if (!modelId || documentId == null || redLayerId == null) return;
+
+  const target = buildDocumentTarget(documentId, documentWidth, documentHeight);
 
   const exitAndRestore = async () => {
     await restorePreviousToolState(prevForegroundColor, prevToolId);
@@ -163,6 +189,7 @@ export async function confirmErase(): Promise<void> {
     const { image, mask, region, stencilLayerId } = await captureEraseInputs(
       redLayerId,
       created.taskId,
+      target,
     );
     capturedStencilLayerId = stencilLayerId;
     useTaskStore.getState().setEraseStencilLayerId(created.taskId, stencilLayerId);
@@ -238,16 +265,33 @@ export async function confirmErase(): Promise<void> {
  * there's no active selection — the user can either draw a mask or make one
  * themselves and click this again.
  */
+export interface PinnedEraseDocumentContext {
+  documentId: number;
+  documentName: string;
+  documentWidth?: number | null;
+  documentHeight?: number | null;
+}
+
 export async function eraseFromExistingSelection(
   modelId: string,
   modelOptions: Record<string, string> = {},
+  pinnedContext?: PinnedEraseDocumentContext,
 ): Promise<void> {
-  const ctx = getCurrentDocumentContext();
+  const ctx = pinnedContext ?? getCurrentDocumentContext();
   if (!ctx) throw new Error(t("error_no_doc"));
 
   const model = await resolveReadyEraseModel(modelId);
+  const target = buildDocumentTarget(
+    ctx.documentId,
+    ctx.documentWidth,
+    ctx.documentHeight,
+  );
+  const expectedSize =
+    target.width !== undefined && target.height !== undefined
+      ? { width: target.width, height: target.height }
+      : undefined;
 
-  const bounds = await getSelectionBounds();
+  const bounds = await getSelectionBounds(ctx.documentId, expectedSize);
   if (!bounds) {
     await app.showAlert(t("error_no_selection_for_erase"));
     return;
@@ -276,9 +320,8 @@ export async function eraseFromExistingSelection(
 
   let generationCompleted = false;
   try {
-    const { image, mask, region, stencilLayerId } = await captureEraseInputsFromSelection(
-      created.taskId,
-    );
+    const { image, mask, region, stencilLayerId } =
+      await captureEraseInputsFromSelection(created.taskId, target);
     capturedStencilLayerId = stencilLayerId;
     useTaskStore.getState().setEraseStencilLayerId(created.taskId, stencilLayerId);
 
@@ -353,32 +396,63 @@ export async function startSelectionAdjustment(
   if (!ctx) throw new Error(t("error_no_doc"));
 
   await resolveReadyEraseModel(modelId);
+  const target = buildDocumentTarget(
+    ctx.documentId,
+    ctx.documentWidth,
+    ctx.documentHeight,
+  );
+  const expectedSize =
+    target.width !== undefined && target.height !== undefined
+      ? { width: target.width, height: target.height }
+      : undefined;
 
-  const bounds = await getSelectionBounds();
+  const bounds = await getSelectionBounds(ctx.documentId, expectedSize);
   if (!bounds) {
     await app.showAlert(t("error_no_selection_for_erase"));
     return;
   }
 
-  const baseStencilLayerId = await createStencilFromSelection(`erase_base_${Date.now()}`);
+  const baseStencilLayerId = await createStencilFromSelection(
+    `erase_base_${Date.now()}`,
+    target,
+  );
   useEraseStore.getState().startAdjustingSelection({
     modelId,
     modelOptions,
     documentId: ctx.documentId,
     documentName: ctx.documentName,
+    documentWidth: ctx.documentWidth ?? null,
+    documentHeight: ctx.documentHeight ?? null,
     baseStencilLayerId,
   });
 }
 
 /** Restore the original (pre-adjustment) selection, discard the base snapshot, and exit. */
 export async function cancelSelectionAdjustment(): Promise<void> {
-  const { baseStencilLayerId, documentId } = useEraseStore.getState();
+  const {
+    baseStencilLayerId,
+    documentId,
+    documentWidth,
+    documentHeight,
+  } = useEraseStore.getState();
   useEraseStore.getState().setBusy(true);
   try {
-    if (baseStencilLayerId != null) {
+    if (baseStencilLayerId != null && documentId != null) {
+      const target = buildDocumentTarget(
+        documentId,
+        documentWidth,
+        documentHeight,
+      );
       // size=0/smooth=0 just reloads the base snapshot, i.e. the original selection.
-      await applySelectionAdjustment(baseStencilLayerId, 0, 0);
-      await deleteLayerIfExists(baseStencilLayerId, documentId ?? undefined);
+      try {
+        await applySelectionAdjustment(baseStencilLayerId, 0, 0, target);
+      } catch (error) {
+        console.warn(
+          "[Erase] Could not restore selection on target document:",
+          error,
+        );
+      }
+      await deleteLayerIfExists(baseStencilLayerId, documentId);
     }
   } finally {
     useEraseStore.getState().exit();
@@ -387,12 +461,19 @@ export async function cancelSelectionAdjustment(): Promise<void> {
 
 /**
  * Discard the base snapshot, leave the adjustment view, and run the erase
- * pipeline on whatever the live selection currently is (i.e. the user's
- * expand/contract/smooth adjustments already baked in).
+ * pipeline strictly on the original target document.
  */
 export async function confirmSelectionAdjustment(): Promise<void> {
-  const { modelId, modelOptions, baseStencilLayerId, documentId } = useEraseStore.getState();
-  if (!modelId) {
+  const {
+    modelId,
+    modelOptions,
+    baseStencilLayerId,
+    documentId,
+    documentName,
+    documentWidth,
+    documentHeight,
+  } = useEraseStore.getState();
+  if (!modelId || documentId == null) {
     useEraseStore.getState().exit();
     return;
   }
@@ -401,9 +482,14 @@ export async function confirmSelectionAdjustment(): Promise<void> {
 
   useEraseStore.getState().setBusy(true);
   if (baseStencilLayerId != null) {
-    await deleteLayerIfExists(baseStencilLayerId, documentId ?? undefined);
+    await deleteLayerIfExists(baseStencilLayerId, documentId);
   }
   useEraseStore.getState().exit();
 
-  await eraseFromExistingSelection(modelId, modelOptions);
+  await eraseFromExistingSelection(modelId, modelOptions, {
+    documentId,
+    documentName,
+    documentWidth,
+    documentHeight,
+  });
 }

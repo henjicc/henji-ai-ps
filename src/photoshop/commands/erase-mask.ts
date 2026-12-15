@@ -1,4 +1,10 @@
 import { app, core, action, fs, formats } from "../host";
+import { assertBatchPlaySucceeded } from "../batch-play/result";
+import {
+  assertDocumentMatchesSnapshot,
+  normalizeDocumentTarget,
+  type DocumentTargetSnapshot,
+} from "../queries/document-identity";
 import { arrayBufferToBase64 } from "../../shared/utils";
 import { clampToMaxPixels } from "../../shared/utils/size";
 import { computeExpandedRegion, type Rect } from "../../tools/erase/geometry";
@@ -14,16 +20,32 @@ type PsLayer = PsDoc["layers"][number];
 // exports always share identical dimensions.
 const MAX_ERASE_PIXELS = 36000000;
 
-function getDocumentById(documentId?: number): PsDoc | null {
-  if (!documentId) return app.activeDocument || null;
-  return app.documents.find((doc) => doc.id === documentId) || null;
+function resolveTargetDocument(
+  target?: number | DocumentTargetSnapshot,
+): PsDoc {
+  const normalized = normalizeDocumentTarget(target);
+  const doc = normalized
+    ? app.documents.find((candidate) => candidate.id === normalized.documentId)
+    : app.activeDocument;
+  return assertDocumentMatchesSnapshot(doc, normalized, {
+    closedMessage: normalized
+      ? "Target document is not open"
+      : "No active document",
+  });
+}
+
+function restoreActiveDocument(previous: PsDoc | null | undefined, currentId: number): void {
+  if (
+    previous &&
+    previous.id !== currentId &&
+    app.documents.find((candidate) => candidate.id === previous.id)
+  ) {
+    app.activeDocument = previous;
+  }
 }
 
 /** Snapshot each layer's current visibility, to be restored later via
- *  `restoreVisibility` — layer creation/fill has been observed to perturb
- *  sibling layers' visibility in some documents, so every entry point that
- *  creates a helper layer guards against it explicitly rather than trusting
- *  it to be side-effect-free. */
+ *  `restoreVisibility`. */
 function snapshotVisibility(layers: PsLayer[]): Map<number, boolean> {
   return new Map(layers.map((l) => [l.id, l.visible] as const));
 }
@@ -51,19 +73,22 @@ export interface EraseModeEntry {
 
 /**
  * Create the red, 50%-opacity paint layer the user draws the erase mask on,
- * switching to the paintbrush + red foreground regardless of what the user
- * had selected — and snapshotting that prior tool/color so it can be
- * restored on confirm or cancel (see `restorePreviousToolState`).
+ * bound strictly to the requested target document.
  */
-export async function enterEraseMode(layerName: string): Promise<EraseModeEntry> {
+export async function enterEraseMode(
+  layerName: string,
+  target?: number | DocumentTargetSnapshot,
+): Promise<EraseModeEntry> {
   let layerId: number | null = null;
   let prevForegroundColor: PsSolidColor | null = null;
   let prevToolId: string | null = null;
 
   await core.executeAsModal(
     async () => {
-      const doc = app.activeDocument;
-      if (!doc) throw new Error("No active document");
+      const doc = resolveTargetDocument(target);
+      if (app.activeDocument?.id !== doc.id) {
+        app.activeDocument = doc;
+      }
 
       prevForegroundColor = app.foregroundColor;
       prevToolId = app.currentTool?.id || null;
@@ -129,25 +154,34 @@ export async function restorePreviousToolState(
   );
 }
 
-/** Delete a layer if it still exists (best-effort; used to discard the red
- *  paint layer on cancel, and the stencil layer on fail/cancel/discard). */
+/** Delete a layer ONLY inside the explicitly specified document (never falls back to activeDocument). */
 export async function deleteLayerIfExists(
   layerId: number,
   targetDocumentId?: number,
 ): Promise<void> {
+  if (targetDocumentId == null) return;
   await core.executeAsModal(
     async () => {
-      const doc = getDocumentById(targetDocumentId);
+      const doc = app.documents.find((candidate) => candidate.id === targetDocumentId);
       if (!doc) return;
       const layer = doc.layers.find((l) => l.id === layerId);
-      if (layer) await layer.delete();
+      if (!layer) return;
+      const previous = app.activeDocument;
+      if (app.activeDocument?.id !== doc.id) {
+        app.activeDocument = doc;
+      }
+      try {
+        await layer.delete();
+      } finally {
+        restoreActiveDocument(previous, doc.id);
+      }
     },
     { commandName: "Discard Erase Layer" },
   );
 }
 
 async function fillActiveLayer(color: "black" | "white"): Promise<void> {
-  await action.batchPlay(
+  const results = await action.batchPlay(
     [
       {
         _obj: "fill",
@@ -159,6 +193,11 @@ async function fillActiveLayer(color: "black" | "white"): Promise<void> {
     ],
     { synchronousExecution: true },
   );
+  if (Array.isArray(results) && results.length > 0) {
+    assertBatchPlaySucceeded(results, {
+      fallbackMessage: `Failed to fill erase layer with ${color}`,
+    });
+  }
 }
 
 async function saveCompositeToFile(
@@ -175,7 +214,7 @@ async function saveCompositeToFile(
         }
       : { _obj: "PNGFormat" };
 
-  await action.batchPlay(
+  const results = await action.batchPlay(
     [
       {
         _obj: "save",
@@ -187,6 +226,11 @@ async function saveCompositeToFile(
     ],
     { synchronousExecution: true },
   );
+  if (Array.isArray(results) && results.length > 0) {
+    assertBatchPlaySucceeded(results, {
+      fallbackMessage: "Failed to save erase composite",
+    });
+  }
 }
 
 async function readFileAsBase64(file: any, mime: string): Promise<string> {
@@ -205,32 +249,41 @@ export interface CaptureEraseResult {
 }
 
 /**
- * Create a hidden stencil layer whose alpha matches the document's current
- * selection (used by the "使用现有选区" entry point, which skips drawing mode
- * entirely). Throws "erase_no_selection" when there's no active selection.
+ * Create a hidden stencil layer whose alpha matches the target document's current
+ * selection. Throws "erase_no_selection" when there's no active selection.
  */
-export async function createStencilFromSelection(eraseId: string): Promise<number> {
+export async function createStencilFromSelection(
+  eraseId: string,
+  target?: number | DocumentTargetSnapshot,
+): Promise<number> {
   let layerId: number | null = null;
 
   await core.executeAsModal(
     async () => {
-      const doc = app.activeDocument;
-      if (!doc) throw new Error("No active document");
-      if (!doc.selection.bounds) throw new Error("erase_no_selection");
+      const doc = resolveTargetDocument(target);
+      const previous = app.activeDocument;
+      if (app.activeDocument?.id !== doc.id) {
+        app.activeDocument = doc;
+      }
+      try {
+        if (!doc.selection.bounds) throw new Error("erase_no_selection");
 
-      const otherLayers: PsLayer[] = [...doc.layers];
-      const originalVisibility = snapshotVisibility(otherLayers);
+        const otherLayers: PsLayer[] = [...doc.layers];
+        const originalVisibility = snapshotVisibility(otherLayers);
 
-      const layer = await doc.createPixelLayer({
-        name: `__erase_stencil_${eraseId}__`,
-      });
-      if (!layer) throw new Error("Failed to create stencil layer");
-      layerId = layer.id;
+        const layer = await doc.createPixelLayer({
+          name: `__erase_stencil_${eraseId}__`,
+        });
+        if (!layer) throw new Error("Failed to create stencil layer");
+        layerId = layer.id;
 
-      await fillActiveLayer("white");
-      layer.visible = false;
+        await fillActiveLayer("white");
+        layer.visible = false;
 
-      restoreVisibility(otherLayers, originalVisibility);
+        restoreVisibility(otherLayers, originalVisibility);
+      } finally {
+        restoreActiveDocument(previous, doc.id);
+      }
     },
     { commandName: "Create Erase Stencil From Selection" },
   );
@@ -240,38 +293,39 @@ export async function createStencilFromSelection(eraseId: string): Promise<numbe
 }
 
 /**
- * Recompute the live selection from an immutable base snapshot (from
- * `createStencilFromSelection`) using a fixed pipeline: signed size (positive
- * = expand, negative = contract, 0 = no-op), then smooth. Always reloads from
- * the base rather than the current live selection, so the order the user
- * touches the sliders never matters and dragging one back to 0 cleanly drops
- * that step instead of compounding drift from repeated passes — and moving
- * the size slider always re-applies smooth on top of the *new* size, never
- * the other way around.
+ * Recompute the live selection from an immutable base snapshot strictly on the target document.
  */
 export async function applySelectionAdjustment(
   baseLayerId: number,
   size: number,
   smooth: number,
+  target?: number | DocumentTargetSnapshot,
 ): Promise<void> {
   await core.executeAsModal(
     async () => {
-      const doc = app.activeDocument;
-      if (!doc) throw new Error("No active document");
-      const baseLayer = doc.layers.find((l) => l.id === baseLayerId);
-      if (!baseLayer) throw new Error("Base selection layer not found");
-
-      await doc.selection.load(baseLayer);
-
-      const rounded = Math.round(size);
-      if (rounded > 0) {
-        await doc.selection.expand(rounded, false);
-      } else if (rounded < 0) {
-        await doc.selection.contract(-rounded, false);
+      const doc = resolveTargetDocument(target);
+      const previous = app.activeDocument;
+      if (app.activeDocument?.id !== doc.id) {
+        app.activeDocument = doc;
       }
+      try {
+        const baseLayer = doc.layers.find((l) => l.id === baseLayerId);
+        if (!baseLayer) throw new Error("Base selection layer not found");
 
-      if (smooth > 0) {
-        await doc.selection.smooth(Math.round(smooth), false);
+        await doc.selection.load(baseLayer);
+
+        const rounded = Math.round(size);
+        if (rounded > 0) {
+          await doc.selection.expand(rounded, false);
+        } else if (rounded < 0) {
+          await doc.selection.contract(-rounded, false);
+        }
+
+        if (smooth > 0) {
+          await doc.selection.smooth(Math.round(smooth), false);
+        }
+      } finally {
+        restoreActiveDocument(previous, doc.id);
       }
     },
     { commandName: "Adjust Erase Selection" },
@@ -279,18 +333,15 @@ export async function applySelectionAdjustment(
 }
 
 /**
- * Shared tail for both erase entry points: given a stencil layer whose alpha
- * is the desired mask shape, export an outward-expanded crop of the canvas
- * (`image`) and a same-sized black/white rendition of that shape (`mask`).
- * All destructive steps (crop/resize/fills/flatten) happen inside a single
- * suspended-history scope and are rolled back before returning, so only the
- * stencil layer itself remains in the document afterward.
+ * Shared tail for both erase entry points: export an outward-expanded crop of
+ * the target document (`image`) and a black/white mask from `stencilLayerId`.
  */
-async function captureFromStencilLayer(stencilLayerId: number): Promise<CaptureEraseResult> {
-  const doc = app.activeDocument;
-  if (!doc) throw new Error("No active document");
-
-  const stencilLayerRef = doc.layers.find((l) => l.id === stencilLayerId);
+async function captureFromStencilLayer(
+  stencilLayerId: number,
+  target: DocumentTargetSnapshot,
+): Promise<CaptureEraseResult> {
+  const initialDoc = resolveTargetDocument(target);
+  const stencilLayerRef = initialDoc.layers.find((l) => l.id === stencilLayerId);
   if (!stencilLayerRef) throw new Error("Stencil layer not found");
 
   const bbox: Rect = {
@@ -303,9 +354,15 @@ async function captureFromStencilLayer(stencilLayerId: number): Promise<CaptureE
     throw new Error("erase_no_paint");
   }
 
+  const pinnedSnapshot: DocumentTargetSnapshot = {
+    documentId: initialDoc.id,
+    width: target.width ?? initialDoc.width,
+    height: target.height ?? initialDoc.height,
+  };
+
   const region = computeExpandedRegion(
     bbox,
-    { width: doc.width, height: doc.height },
+    { width: pinnedSnapshot.width!, height: pinnedSnapshot.height! },
     { ratioPresets: isAdjustRatioEnabled() ? getRatioPresets() : null },
   );
 
@@ -320,6 +377,11 @@ async function captureFromStencilLayer(stencilLayerId: number): Promise<CaptureE
   try {
     await core.executeAsModal(
       async (executionContext) => {
+        const doc = resolveTargetDocument(pinnedSnapshot);
+        const previous = app.activeDocument;
+        if (app.activeDocument?.id !== doc.id) {
+          app.activeDocument = doc;
+        }
         const hostControl = executionContext?.hostControl as any;
         let suspensionID: any = null;
         if (hostControl) {
@@ -342,13 +404,6 @@ async function captureFromStencilLayer(stencilLayerId: number): Promise<CaptureE
             await doc.resizeImage(clamped.width, clamped.height);
           }
 
-          // Snapshot the real content layers (and their *actual* visibility,
-          // since Photoshop doesn't track `layer.visible` toggles in the
-          // history system — suspendHistory's rollback below won't undo
-          // them, so we must restore each layer's own state ourselves
-          // instead of assuming "show everything" is correct) *before*
-          // creating the mask helper layer, so hiding/restoring them never
-          // touches it.
           const originalLayers: PsLayer[] = doc.layers.filter(
             (l) => l.id !== stencilLayerId,
           );
@@ -368,24 +423,33 @@ async function captureFromStencilLayer(stencilLayerId: number): Promise<CaptureE
 
           for (const l of originalLayers) l.visible = false;
           maskLayer.visible = true;
-          await action.batchPlay(
+          const mergeMaskRes = await action.batchPlay(
             [{ _obj: "mergeVisible", duplicate: true, _isCommand: true }],
             { synchronousExecution: true },
           );
+          if (Array.isArray(mergeMaskRes) && mergeMaskRes.length > 0) {
+            assertBatchPlaySucceeded(mergeMaskRes, {
+              fallbackMessage: "Failed to merge erase mask layer",
+            });
+          }
           const maskMerged = doc.activeLayers[0] || null;
           await saveCompositeToFile(maskFile, "png");
 
-          // ---- image: exactly what was visible before we started (WYSIWYG)
-          // — restore each layer's own prior visibility, not "show all". ----
+          // ---- image: WYSIWYG visible layers ----
           restoreVisibility(originalLayers, originalVisibility);
           maskLayer.visible = false;
           if (maskMerged) maskMerged.visible = false;
           stencilLayer.visible = false;
 
-          await action.batchPlay(
+          const mergeImgRes = await action.batchPlay(
             [{ _obj: "mergeVisible", duplicate: true, _isCommand: true }],
             { synchronousExecution: true },
           );
+          if (Array.isArray(mergeImgRes) && mergeImgRes.length > 0) {
+            assertBatchPlaySucceeded(mergeImgRes, {
+              fallbackMessage: "Failed to merge erase image layers",
+            });
+          }
           await doc.flatten();
           await saveCompositeToFile(imageFile, "jpg");
 
@@ -397,6 +461,8 @@ async function captureFromStencilLayer(stencilLayerId: number): Promise<CaptureE
             await hostControl.resumeHistory(suspensionID, false);
           }
           throw innerError;
+        } finally {
+          restoreActiveDocument(previous, doc.id);
         }
       },
       { commandName: "Capture Erase Inputs" },
@@ -424,57 +490,80 @@ async function captureFromStencilLayer(stencilLayerId: number): Promise<CaptureE
 
 /**
  * Confirm step (drawing-mode path): snapshot the red layer's painted shape
- * into a hidden stencil layer (kept around for the backfill mask, since the
- * red layer must be deleted immediately), then delegate to
- * `captureFromStencilLayer` for the actual image/mask export.
+ * into a hidden stencil layer strictly on the target document.
  */
 export async function captureEraseInputs(
   redLayerId: number,
   eraseId: string,
+  target?: number | DocumentTargetSnapshot,
 ): Promise<CaptureEraseResult> {
-  const doc = app.activeDocument;
-  if (!doc) throw new Error("No active document");
-
-  const redLayer = doc.layers.find((l) => l.id === redLayerId);
-  if (!redLayer) throw new Error("Erase mask layer not found");
-  if (redLayer.bounds.width <= 0 || redLayer.bounds.height <= 0) {
-    throw new Error("erase_no_paint");
-  }
+  const initialDoc = resolveTargetDocument(target);
+  const normalized = normalizeDocumentTarget(target);
+  const pinnedTarget: DocumentTargetSnapshot = {
+    documentId: initialDoc.id,
+    width: normalized?.width ?? initialDoc.width,
+    height: normalized?.height ?? initialDoc.height,
+  };
 
   let stencilLayerId = -1;
   await core.executeAsModal(
     async () => {
-      const stencil = await redLayer.duplicate();
-      if (!stencil) throw new Error("Failed to snapshot erase mask");
-      stencil.name = `__erase_stencil_${eraseId}__`;
-      stencil.visible = false;
-      stencilLayerId = stencil.id;
-      await redLayer.delete();
+      const doc = resolveTargetDocument(pinnedTarget);
+      const previous = app.activeDocument;
+      if (app.activeDocument?.id !== doc.id) {
+        app.activeDocument = doc;
+      }
+      try {
+        const redLayer = doc.layers.find((l) => l.id === redLayerId);
+        if (!redLayer) throw new Error("Erase mask layer not found");
+        if (redLayer.bounds.width <= 0 || redLayer.bounds.height <= 0) {
+          throw new Error("erase_no_paint");
+        }
+        const stencil = await redLayer.duplicate();
+        if (!stencil) throw new Error("Failed to snapshot erase mask");
+        stencil.name = `__erase_stencil_${eraseId}__`;
+        stencil.visible = false;
+        stencilLayerId = stencil.id;
+        await redLayer.delete();
+      } finally {
+        restoreActiveDocument(previous, doc.id);
+      }
     },
     { commandName: "Confirm Erase Mask" },
   );
 
   try {
-    return await captureFromStencilLayer(stencilLayerId);
+    return await captureFromStencilLayer(stencilLayerId, pinnedTarget);
   } catch (error) {
-    await deleteLayerIfExists(stencilLayerId, doc.id).catch(() => undefined);
+    await deleteLayerIfExists(stencilLayerId, pinnedTarget.documentId).catch(
+      () => undefined,
+    );
     throw error;
   }
 }
 
 /**
  * Confirm step (existing-selection path): builds the stencil straight from
- * the document's current selection — no red layer, no drawing mode at all.
+ * the target document's current selection.
  */
 export async function captureEraseInputsFromSelection(
   eraseId: string,
+  target?: number | DocumentTargetSnapshot,
 ): Promise<CaptureEraseResult> {
-  const documentId = app.activeDocument?.id;
-  const stencilLayerId = await createStencilFromSelection(eraseId);
+  const initialDoc = resolveTargetDocument(target);
+  const normalized = normalizeDocumentTarget(target);
+  const pinnedTarget: DocumentTargetSnapshot = {
+    documentId: initialDoc.id,
+    width: normalized?.width ?? initialDoc.width,
+    height: normalized?.height ?? initialDoc.height,
+  };
+  const stencilLayerId = await createStencilFromSelection(eraseId, pinnedTarget);
   try {
-    return await captureFromStencilLayer(stencilLayerId);
+    return await captureFromStencilLayer(stencilLayerId, pinnedTarget);
   } catch (error) {
-    await deleteLayerIfExists(stencilLayerId, documentId).catch(() => undefined);
+    await deleteLayerIfExists(stencilLayerId, pinnedTarget.documentId).catch(
+      () => undefined,
+    );
     throw error;
   }
 }

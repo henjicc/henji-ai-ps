@@ -4,6 +4,7 @@ import {
   assertProviderReadyForSubmission,
 } from "../../../../infrastructure/ai-sdk/provider-policy";
 import { captureDocumentComposite } from "../../../../photoshop/queries/document-composite";
+import type { DocumentTargetSnapshot } from "../../../../photoshop/queries/document-identity";
 import { importLayerStack } from "../../../../photoshop/commands/layer-stack";
 import type {
   DocumentSnapshot,
@@ -19,6 +20,7 @@ export interface DecompositionResult {
 
 export async function runLayerDecomposition(options: {
   requestId?: string;
+  targetDocument?: DocumentTargetSnapshot;
   onPending?: (checkpoint: GenerationCheckpoint) => Promise<void>;
   onCaptured?: (source: DecompositionResult["source"]) => void;
   modelId: string;
@@ -42,7 +44,10 @@ export async function runLayerDecomposition(options: {
   };
   check();
   options.onStage("capture");
-  const snapshot = await captureDocumentComposite();
+  const snapshot = await captureDocumentComposite(
+    options.targetDocument,
+    options.isCancelled,
+  );
   options.onCaptured?.({
     documentId: snapshot.documentId,
     width: snapshot.width,

@@ -91,6 +91,7 @@ export function LayerDecompositionPanel() {
                   size,
                   prompt,
                   requestId: context.requestId,
+                  targetDocument: context.targetDocument,
                   isCancelled: context.isCancelled,
                   onPending: context.onPending,
                   onStage: changeStage,

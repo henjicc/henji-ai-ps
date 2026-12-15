@@ -58,7 +58,9 @@ vi.mock("../../../../store/task-store", () => ({
   },
   getCurrentDocumentContext: () => ({
     documentId: 10,
-    documentName: "Doc.psd",
+    documentName: "DocA.psd",
+    documentWidth: 1000,
+    documentHeight: 1000,
   }),
   isTaskCancellationRequested: () => false,
   releaseTaskCancellationRequest: vi.fn(),
@@ -71,7 +73,9 @@ vi.mock("../../../../store/erase-store", () => ({
       modelId: "fal-bria-eraser",
       modelOptions: {},
       documentId: 10,
-      documentName: "Doc.psd",
+      documentName: "DocA.psd",
+      documentWidth: 1000,
+      documentHeight: 1000,
       redLayerId: 5,
       baseStencilLayerId: 6,
       prevForegroundColor: null,
@@ -89,6 +93,8 @@ vi.mock("../../../task-center/place-result", () => ({
 }));
 
 import {
+  confirmErase,
+  confirmSelectionAdjustment,
   enterEraseDrawing,
   eraseFromExistingSelection,
   startSelectionAdjustment,
@@ -158,6 +164,44 @@ describe("erase provider & credential precheck (1.3)", () => {
     expect(mocks.generate).not.toHaveBeenCalled();
     expect(mocks.showAlert).toHaveBeenCalledWith(
       expect.stringContaining("供应商已关闭"),
+    );
+  });
+
+  it("pins document A target across async key read in drawing and selection-adjustment erase flows", async () => {
+    mocks.enterEraseMode.mockResolvedValue({
+      layerId: 5,
+      prevForegroundColor: null,
+      prevToolId: null,
+    });
+    mocks.captureEraseInputs.mockResolvedValue({
+      image: "data:image/png;base64,AAAA",
+      mask: "data:image/png;base64,BBBB",
+      region: { left: 0, top: 0, width: 100, height: 100 },
+      stencilLayerId: 9,
+    });
+
+    await enterEraseDrawing("fal-bria-eraser");
+    expect(mocks.enterEraseMode).toHaveBeenCalledWith(
+      expect.any(String),
+      { documentId: 10, width: 1000, height: 1000 },
+    );
+
+    await confirmErase();
+    expect(mocks.captureEraseInputs).toHaveBeenCalledWith(
+      5,
+      "erase-task-1",
+      { documentId: 10, width: 1000, height: 1000 },
+    );
+
+    await confirmSelectionAdjustment();
+    expect(mocks.deleteLayerIfExists).toHaveBeenCalledWith(6, 10);
+    expect(mocks.getSelectionBounds).toHaveBeenCalledWith(10, {
+      width: 1000,
+      height: 1000,
+    });
+    expect(mocks.captureEraseInputsFromSelection).toHaveBeenCalledWith(
+      "erase-task-1",
+      { documentId: 10, width: 1000, height: 1000 },
     );
   });
 });

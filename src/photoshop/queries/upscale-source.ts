@@ -1,6 +1,10 @@
 import { app, constants } from "../host";
 import { runInModal } from "../modal";
 import {
+  assertDocumentMatchesSnapshot,
+  type DocumentTargetSnapshot,
+} from "./document-identity";
+import {
   createImageTempFile,
   readImageDataUrl,
   removeImageTempFile,
@@ -14,28 +18,46 @@ export interface UpscaleSource {
   height: number;
 }
 
-export async function captureUpscaleSource(isCancelled: () => boolean) {
-  const source = app.activeDocument;
+export async function captureUpscaleSource(
+  isCancelled: () => boolean,
+  target?: DocumentTargetSnapshot,
+) {
+  const source = target
+    ? assertDocumentMatchesSnapshot(
+        app.documents.find((doc) => doc.id === target.documentId),
+        target,
+        {
+          closedMessage: t("upscale_source_changed"),
+          resizedMessage: t("upscale_source_changed"),
+        },
+      )
+    : app.activeDocument;
   if (!source) throw new Error(t("upscale_no_document"));
   const snapshot: UpscaleSource = {
     documentId: source.id,
     name: source.title,
-    width: source.width,
-    height: source.height,
+    width: target?.width ?? source.width,
+    height: target?.height ?? source.height,
   };
   const file = await createImageTempFile("png");
   try {
     await runInModal("Capture AI Upscale", async () => {
       if (isCancelled()) throw new Error("Cancelled");
-      if (
-        !app.documents.find((doc) => doc.id === source.id) ||
-        source.width !== snapshot.width ||
-        source.height !== snapshot.height
-      )
-        throw new Error(t("upscale_source_changed"));
+      const currentDoc = assertDocumentMatchesSnapshot(
+        app.documents.find((doc) => doc.id === snapshot.documentId),
+        {
+          documentId: snapshot.documentId,
+          width: snapshot.width,
+          height: snapshot.height,
+        },
+        {
+          closedMessage: t("upscale_source_changed"),
+          resizedMessage: t("upscale_source_changed"),
+        },
+      );
       const previous = app.activeDocument;
       // Merged duplicate ignores the selection. Do not flatten: it would discard alpha.
-      const copy = await source.duplicate("AI Upscale input", true);
+      const copy = await currentDoc.duplicate("AI Upscale input", true);
       try {
         app.activeDocument = copy;
         await copy.changeMode(constants.ChangeMode.RGB);

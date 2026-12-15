@@ -26,6 +26,18 @@ export async function placeToolTaskResult(
   ) {
     throw new Error("Please associate this task with an open document first");
   }
+  if (
+    !(
+      result.kind === "upscale" &&
+      (destination ?? result.destination) === "new-document"
+    ) &&
+    task.documentWidth !== undefined &&
+    task.documentHeight !== undefined &&
+    (result.source.width !== task.documentWidth ||
+      result.source.height !== task.documentHeight)
+  ) {
+    throw new Error("Target document dimensions no longer match task source");
+  }
   activePlacements.add(taskId);
   try {
     if (result.kind === "upscale") {

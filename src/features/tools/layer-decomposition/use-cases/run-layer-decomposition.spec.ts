@@ -113,4 +113,28 @@ describe("layer decomposition provider routing", () => {
     ).rejects.toThrow("供应商已关闭");
     expect(mocks.generate).not.toHaveBeenCalled();
   });
+
+  it("forwards the pinned target document across an async credential pause", async () => {
+    let releaseKey!: (value: string) => void;
+    mocks.key.mockImplementationOnce(
+      () =>
+        new Promise<string>((resolve) => {
+          releaseKey = resolve;
+        }),
+    );
+    const targetDocument = { documentId: 42, width: 2048, height: 1024 };
+    const pending = runLayerDecomposition({
+      ...options,
+      modelId: "apimart-seedream-5-0-pro",
+      targetDocument,
+    });
+    await Promise.resolve();
+    releaseKey("apimart-key");
+    await pending;
+
+    expect(mocks.capture).toHaveBeenCalledWith(
+      targetDocument,
+      options.isCancelled,
+    );
+  });
 });

@@ -74,6 +74,8 @@ export interface RunGenerationInput {
   requestId?: string;
   /** Document captured when the task starts; generation must not follow a later tab switch. */
   targetDocumentId?: number;
+  /** Optional document size snapshot captured at task start to detect mid-flight resizes. */
+  targetDocumentSize?: { width: number; height: number };
   /** Test/host lifecycle seam; production uses the module-level SDK bridge. */
   sdkGenerationBridge?: SdkGenerationBridge;
 }
@@ -182,7 +184,12 @@ export async function runGeneration(
   });
 
   const targetDocumentId = input.targetDocumentId;
-  let bounds = await getSelectionBounds(targetDocumentId);
+  const targetDocumentSize = input.targetDocumentSize;
+  const readBounds = () =>
+    targetDocumentSize
+      ? getSelectionBounds(targetDocumentId, targetDocumentSize)
+      : getSelectionBounds(targetDocumentId);
+  let bounds = await readBounds();
   let isAutoSelectAll = false;
   const clearAutoSelection = async () => {
     if (!isAutoSelectAll) return;
@@ -196,8 +203,12 @@ export async function runGeneration(
   if (!bounds) {
     isAutoSelectAll = true;
     try {
-      await selectAll(targetDocumentId);
-      bounds = await getSelectionBounds(targetDocumentId);
+      if (targetDocumentSize) {
+        await selectAll(targetDocumentId, targetDocumentSize);
+      } else {
+        await selectAll(targetDocumentId);
+      }
+      bounds = await readBounds();
       if (!bounds) {
         throw new Error(t("error_no_selection"));
       }
@@ -213,31 +224,44 @@ export async function runGeneration(
     ? findClosestRatio(width, height, preflightRatios)?.ratioStr
     : undefined;
 
-  if (snapRatio) {
-    // Edit gates model-specific ratios behind `useModelRatios`; Generate (text-to-image)
-    // always prefers the model's own ratio list when present (matches original generate_tab.js).
-    const useSupportedRatios = isEditMode ? caps.useModelRatios === true : true;
-    const ratioList =
-      preflightRatios ||
-      (useSupportedRatios &&
-      Array.isArray(settings.supportedRatios) &&
-      settings.supportedRatios.length > 0
-        ? settings.supportedRatios
-        : null);
-    const closest = findClosestRatio(width, height, ratioList);
-    if (closest) {
-      const expanded = expandToRatio(width, height, closest.ratio);
-      const centerX = bounds.left + bounds.width / 2;
-      const centerY = bounds.top + bounds.height / 2;
-      let newLeft = Math.round(centerX - expanded.width / 2);
-      let newTop = Math.round(centerY - expanded.height / 2);
+  let selectionImage: string | null = null;
+  let registrationReference: RegistrationFrame | null = null;
 
-      // Clamp to document bounds by shifting (not cropping) the expanded
-      // selection. Only skip clamping when the expanded size itself exceeds
-      // the document dimension — that means it's effectively a full-canvas
-      // selection and centering is intentional.
-      const docSize = getDocumentSize(targetDocumentId);
-      if (docSize) {
+  try {
+    if (snapRatio) {
+      // Edit gates model-specific ratios behind `useModelRatios`; Generate (text-to-image)
+      // always prefers the model's own ratio list when present (matches original generate_tab.js).
+      const useSupportedRatios = isEditMode
+        ? caps.useModelRatios === true
+        : true;
+      const ratioList =
+        preflightRatios ||
+        (useSupportedRatios &&
+        Array.isArray(settings.supportedRatios) &&
+        settings.supportedRatios.length > 0
+          ? settings.supportedRatios
+          : null);
+      const closest = findClosestRatio(width, height, ratioList);
+      if (closest) {
+        const expanded = expandToRatio(width, height, closest.ratio);
+        const centerX = bounds.left + bounds.width / 2;
+        const centerY = bounds.top + bounds.height / 2;
+        let newLeft = Math.round(centerX - expanded.width / 2);
+        let newTop = Math.round(centerY - expanded.height / 2);
+
+        const docSize = getDocumentSize(targetDocumentId);
+        if (!docSize) {
+          throw new Error(
+            targetDocumentId ? "Target document is not open" : t("error_no_doc"),
+          );
+        }
+        if (
+          targetDocumentSize &&
+          (docSize.width !== targetDocumentSize.width ||
+            docSize.height !== targetDocumentSize.height)
+        ) {
+          throw new Error("Target document dimensions changed");
+        }
         if (expanded.width <= docSize.width) {
           if (newLeft < 0) newLeft = 0;
           else if (newLeft + expanded.width > docSize.width)
@@ -248,57 +272,72 @@ export async function runGeneration(
           else if (newTop + expanded.height > docSize.height)
             newTop = docSize.height - expanded.height;
         }
-      }
 
-      try {
-        await setSelection(
-          newTop,
-          newLeft,
-          newTop + expanded.height,
-          newLeft + expanded.width,
-          targetDocumentId,
-        );
-        const reread = await getSelectionBounds(targetDocumentId);
-        if (reread) {
-          bounds = reread;
-          width = Math.round(bounds.width);
-          height = Math.round(bounds.height);
+        if (targetDocumentSize) {
+          await setSelection(
+            newTop,
+            newLeft,
+            newTop + expanded.height,
+            newLeft + expanded.width,
+            targetDocumentId,
+            targetDocumentSize,
+          );
+        } else {
+          await setSelection(
+            newTop,
+            newLeft,
+            newTop + expanded.height,
+            newLeft + expanded.width,
+            targetDocumentId,
+          );
         }
-      } catch (e) {
-        console.warn("Auto adjust selection failed:", e);
+        const reread = await readBounds();
+        if (!reread) {
+          throw new Error(t("error_capture_selection_failed"));
+        }
+        bounds = reread;
+        width = Math.round(bounds.width);
+        height = Math.round(bounds.height);
       }
     }
-  }
 
-  let selectionImage: string | null = null;
-  let registrationReference: RegistrationFrame | null = null;
-  if (isEditMode) {
-    const registrationProfile = resolveRegistrationQuality(
-      input.registrationQuality,
-    );
-    try {
-      const capture = await getSelectionCapture(
-        model.maxInputImageDimension,
-        registrationProfile.frameMaxEdge,
-        targetDocumentId,
+    if (isEditMode) {
+      const registrationProfile = resolveRegistrationQuality(
+        input.registrationQuality,
       );
-      selectionImage = capture.base64;
-      registrationReference = capture.registrationReference;
-      if (!selectionImage) {
+      try {
+        const capture = targetDocumentSize
+          ? await getSelectionCapture(
+              model.maxInputImageDimension,
+              registrationProfile.frameMaxEdge,
+              targetDocumentId,
+              targetDocumentSize,
+            )
+          : await getSelectionCapture(
+              model.maxInputImageDimension,
+              registrationProfile.frameMaxEdge,
+              targetDocumentId,
+            );
+        selectionImage = capture.base64;
+        registrationReference = capture.registrationReference;
+        if (!selectionImage) {
+          throw new Error(t("error_capture_selection_failed"));
+        }
+      } catch (selErr) {
+        console.error("Selection capture failed:", selErr);
         throw new Error(t("error_capture_selection_failed"));
       }
-    } catch (selErr) {
-      console.error("Selection capture failed:", selErr);
-      await clearAutoSelection();
-      throw new Error(t("error_capture_selection_failed"));
+      if (!registrationReference) {
+        registrationReference = await captureActiveRegistrationReference(
+          bounds,
+          registrationProfile.frameMaxEdge,
+          targetDocumentId,
+        );
+      }
     }
-    if (!registrationReference) {
-      registrationReference = await captureActiveRegistrationReference(
-        bounds,
-        registrationProfile.frameMaxEdge,
-        targetDocumentId,
-      );
-    }
+  } catch (error) {
+    await clearAutoSelection();
+    throw error;
   }
 
   await clearAutoSelection();

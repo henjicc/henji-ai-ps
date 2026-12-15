@@ -1,5 +1,13 @@
 import { app, core, action, fs, formats, imaging } from "../host";
 import {
+  assertBatchPlaySucceeded,
+  getBatchPlayDescriptorError,
+} from "../batch-play/result";
+import {
+  assertDocumentMatchesSnapshot,
+  type DocumentTargetSnapshot,
+} from "./document-identity";
+import {
   REGISTRATION_FRAME_MAX_EDGE,
   type RegistrationFrame,
 } from "../../core/registration";
@@ -13,10 +21,35 @@ export interface SelectionBounds {
   height: number;
 }
 
+export type SelectionReadResult =
+  | { status: "bounds"; bounds: SelectionBounds }
+  | { status: "none" }
+  | { status: "error"; message: string };
+
 export interface SelectionCapture {
   base64: string | null;
   /** Pixels from the same cropped/resized composite that is sent to the API. */
   registrationReference: RegistrationFrame | null;
+}
+
+function findDocument(documentId?: number) {
+  return documentId
+    ? app.documents.find((candidate) => candidate.id === documentId) ?? null
+    : app.activeDocument ?? null;
+}
+
+function readNumericField(value: unknown): number | null {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (
+    value &&
+    typeof value === "object" &&
+    "_value" in value &&
+    typeof (value as { _value?: unknown })._value === "number" &&
+    Number.isFinite((value as { _value: number })._value)
+  ) {
+    return (value as { _value: number })._value;
+  }
+  return null;
 }
 
 async function captureCroppedRegistrationFrame(
@@ -24,9 +57,7 @@ async function captureCroppedRegistrationFrame(
   documentId?: number,
 ): Promise<RegistrationFrame | null> {
   if (typeof imaging?.getPixels !== "function") return null;
-  const doc = documentId
-    ? app.documents.find((candidate) => candidate.id === documentId)
-    : app.activeDocument;
+  const doc = findDocument(documentId);
   if (!doc) return null;
   const scale = Math.min(1, maxEdge / Math.max(doc.width, doc.height));
   const targetSize = {
@@ -65,21 +96,37 @@ async function captureCroppedRegistrationFrame(
 export function getDocumentSize(
   documentId?: number,
 ): { width: number; height: number } | null {
-  const doc = documentId
-    ? app.documents.find((candidate) => candidate.id === documentId)
-    : app.activeDocument;
+  const doc = findDocument(documentId);
   if (!doc) return null;
   return { width: doc.width, height: doc.height };
 }
 
-/** Read the current selection bounds, or null when there is no selection. */
-export async function getSelectionBounds(
+/**
+ * Read selection bounds with explicit tri-state semantics:
+ * - `{ status: "bounds", bounds }`: valid non-empty selection
+ * - `{ status: "none" }`: confirmed no active selection on an open target document (PS 25.0+ returns `[{}]`)
+ * - `{ status: "error", message }`: closed/resized doc, error descriptor, host exception, empty/unrecognized response, or invalid bounds
+ */
+export async function readSelectionBounds(
   documentId?: number,
-): Promise<SelectionBounds | null> {
-  const doc = documentId
-    ? app.documents.find((candidate) => candidate.id === documentId)
-    : app.activeDocument;
-  if (!doc) return null;
+  expectedSize?: { width: number; height: number },
+): Promise<SelectionReadResult> {
+  const doc = findDocument(documentId);
+  if (!doc) {
+    return {
+      status: "error",
+      message: documentId ? "Target document is not open" : "No active document",
+    };
+  }
+  if (
+    expectedSize &&
+    (doc.width !== expectedSize.width || doc.height !== expectedSize.height)
+  ) {
+    return {
+      status: "error",
+      message: "Target document dimensions changed",
+    };
+  }
 
   try {
     const result = await action.batchPlay(
@@ -102,25 +149,107 @@ export async function getSelectionBounds(
       { synchronousExecution: true },
     );
 
-    const selection = result[0].selection;
-    if (!selection) return null;
+    if (!Array.isArray(result) || result.length === 0) {
+      return {
+        status: "error",
+        message: "Empty selection descriptor response",
+      };
+    }
 
-    const left = selection.left._value;
-    const top = selection.top._value;
-    const right = selection.right._value;
-    const bottom = selection.bottom._value;
+    const descriptor = result[0] as Record<string, unknown> | null | undefined;
+    if (!descriptor || typeof descriptor !== "object" || Array.isArray(descriptor)) {
+      return {
+        status: "error",
+        message: "Unrecognized selection descriptor response",
+      };
+    }
+
+    const descriptorError = getBatchPlayDescriptorError(
+      descriptor,
+      "Failed to read selection bounds",
+    );
+    if (descriptorError) {
+      return { status: "error", message: descriptorError };
+    }
+
+    if ("_obj" in descriptor && descriptor._obj !== undefined) {
+      return {
+        status: "error",
+        message: `Unrecognized selection descriptor: ${String(descriptor._obj)}`,
+      };
+    }
+
+    const selection = descriptor.selection as
+      | Record<string, unknown>
+      | null
+      | undefined;
+    if (selection === undefined || selection === null) {
+      const unknownKeys = Object.keys(descriptor).filter(
+        (key) => key !== "selection",
+      );
+      if (unknownKeys.length > 0) {
+        return {
+          status: "error",
+          message: `Unrecognized selection descriptor keys: ${unknownKeys.join(", ")}`,
+        };
+      }
+      return { status: "none" };
+    }
+
+    if (typeof selection !== "object" || Array.isArray(selection)) {
+      return { status: "error", message: "Invalid selection bounds" };
+    }
+
+    const left = readNumericField(selection.left);
+    const top = readNumericField(selection.top);
+    const right = readNumericField(selection.right);
+    const bottom = readNumericField(selection.bottom);
+
+    if (
+      left === null ||
+      top === null ||
+      right === null ||
+      bottom === null ||
+      right <= left ||
+      bottom <= top
+    ) {
+      return { status: "error", message: "Invalid selection bounds" };
+    }
 
     return {
-      left,
-      top,
-      right,
-      bottom,
-      width: right - left,
-      height: bottom - top,
+      status: "bounds",
+      bounds: {
+        left,
+        top,
+        right,
+        bottom,
+        width: right - left,
+        height: bottom - top,
+      },
     };
-  } catch {
-    return null;
+  } catch (error) {
+    return {
+      status: "error",
+      message: error instanceof Error ? error.message : String(error),
+    };
   }
+}
+
+/**
+ * Read the current selection bounds:
+ * - returns `SelectionBounds` when a valid selection exists
+ * - returns `null` ONLY when the document is confirmed to have no selection
+ * - throws on read failures, error descriptors, invalid bounds, or closed document
+ */
+export async function getSelectionBounds(
+  documentId?: number,
+  expectedSize?: { width: number; height: number },
+): Promise<SelectionBounds | null> {
+  const read = await readSelectionBounds(documentId, expectedSize);
+  if (read.status === "error") {
+    throw new Error(read.message);
+  }
+  return read.status === "bounds" ? read.bounds : null;
 }
 
 /** Capture the current selection as a JPEG base64 data URL (history-suspended).
@@ -130,9 +259,10 @@ export async function getSelectionCapture(
   maxEdge?: number,
   registrationMaxEdge = REGISTRATION_FRAME_MAX_EDGE,
   documentId?: number,
+  expectedSize?: { width: number; height: number },
 ): Promise<SelectionCapture> {
   console.log("getSelectionBase64 called");
-  const bounds = await getSelectionBounds(documentId);
+  const bounds = await getSelectionBounds(documentId, expectedSize);
   if (!bounds) {
     console.log("No selection bounds found.");
     return { base64: null, registrationReference: null };
@@ -148,10 +278,16 @@ export async function getSelectionCapture(
   try {
     await core.executeAsModal(
       async (executionContext) => {
-        const doc = documentId
-          ? app.documents.find((candidate) => candidate.id === documentId)
-          : app.activeDocument;
-        if (!doc) throw new Error("Target document is not open");
+        const target: DocumentTargetSnapshot | undefined = documentId
+          ? { documentId, ...expectedSize }
+          : expectedSize && app.activeDocument
+            ? { documentId: app.activeDocument.id, ...expectedSize }
+            : undefined;
+        const doc = assertDocumentMatchesSnapshot(
+          findDocument(target?.documentId),
+          target,
+        );
+        const previous = app.activeDocument;
         if (app.activeDocument?.id !== doc.id) app.activeDocument = doc;
         // The runtime suspendHistory/resumeHistory API takes a numeric id and a
         // commit flag; the bundled types model it differently, so use a cast.
@@ -166,10 +302,15 @@ export async function getSelectionCapture(
 
         try {
           // 1. Merge Visible (duplicate, leaving original layers intact)
-          await action.batchPlay(
+          const mergeRes = await action.batchPlay(
             [{ _obj: "mergeVisible", duplicate: true, _isCommand: true }],
             { synchronousExecution: true },
           );
+          if (Array.isArray(mergeRes) && mergeRes.length > 0) {
+            assertBatchPlaySucceeded(mergeRes, {
+              fallbackMessage: "Failed to merge visible layers for selection capture",
+            });
+          }
 
           // 2. Crop to selection (runtime accepts a plain bounds object)
           await doc.crop({
@@ -207,14 +348,11 @@ export async function getSelectionCapture(
 
           // Capture registration pixels while the document is still the exact
           // cropped/resized composite that will be encoded and sent to the API.
-          // This avoids a second sample from large-document coordinates after
-          // history restoration, which can differ from the actual API input.
           try {
-            registrationReference =
-              await captureCroppedRegistrationFrame(
-                registrationMaxEdge,
-                doc.id,
-              );
+            registrationReference = await captureCroppedRegistrationFrame(
+              registrationMaxEdge,
+              doc.id,
+            );
           } catch (error) {
             console.warn(
               "[Registration] Exact input capture unavailable:",
@@ -229,7 +367,7 @@ export async function getSelectionCapture(
           });
           const fileToken = await fs.createSessionToken(tempFile);
 
-          await action.batchPlay(
+          const saveRes = await action.batchPlay(
             [
               {
                 _obj: "save",
@@ -245,9 +383,21 @@ export async function getSelectionCapture(
             ],
             { synchronousExecution: true },
           );
+          if (Array.isArray(saveRes) && saveRes.length > 0) {
+            assertBatchPlaySucceeded(saveRes, {
+              fallbackMessage: "Failed to save selection capture",
+            });
+          }
         } finally {
           if (suspensionID !== null && hostControl) {
             await hostControl.resumeHistory(suspensionID, false);
+          }
+          if (
+            previous &&
+            previous.id !== doc.id &&
+            app.documents.find((candidate) => candidate.id === previous.id)
+          ) {
+            app.activeDocument = previous;
           }
         }
       },
@@ -267,7 +417,6 @@ export async function getSelectionCapture(
       }
       base64 = "data:image/jpeg;base64," + btoa(binary);
       console.log("Selection image base64 ready, length:", base64.length);
-
     }
   } catch (e) {
     console.error("Failed to capture selection:", e);

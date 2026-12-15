@@ -96,4 +96,24 @@ describe("upscale orchestration", () => {
     await expect(runUpscale(options())).rejects.toThrow("error_provider_disabled");
     expect(mocks.generate).not.toHaveBeenCalled();
   });
+
+  it("forwards the pinned target document across an async credential pause", async () => {
+    let releaseKey!: (value: string) => void;
+    mocks.key.mockImplementationOnce(
+      () =>
+        new Promise<string>((resolve) => {
+          releaseKey = resolve;
+        }),
+    );
+    const targetDocument = { documentId: 12, width: 1000, height: 1000 };
+    const pending = runUpscale({ ...options(), targetDocument });
+    await Promise.resolve();
+    releaseKey("fal-key");
+    await pending;
+
+    expect(mocks.capture).toHaveBeenCalledWith(
+      expect.any(Function),
+      targetDocument,
+    );
+  });
 });

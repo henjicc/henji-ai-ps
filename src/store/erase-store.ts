@@ -30,6 +30,8 @@ interface EraseStoreState {
   modelOptions: Record<string, string>;
   documentId: number | null;
   documentName: string;
+  documentWidth: number | null;
+  documentHeight: number | null;
   /** True while confirm/cancel is in flight (export, layer cleanup). */
   busy: boolean;
 
@@ -38,6 +40,8 @@ interface EraseStoreState {
     modelOptions: Record<string, string>;
     documentId: number;
     documentName: string;
+    documentWidth?: number | null;
+    documentHeight?: number | null;
     redLayerId: number;
     prevForegroundColor: PsSolidColor | null;
     prevToolId: string | null;
@@ -47,6 +51,8 @@ interface EraseStoreState {
     modelOptions: Record<string, string>;
     documentId: number;
     documentName: string;
+    documentWidth?: number | null;
+    documentHeight?: number | null;
     baseStencilLayerId: number;
   }) => void;
   setBusy: (busy: boolean) => void;
@@ -64,6 +70,8 @@ const IDLE_STATE = {
   modelOptions: {},
   documentId: null,
   documentName: "",
+  documentWidth: null,
+  documentHeight: null,
   busy: false,
 } as const;
 
@@ -75,6 +83,8 @@ export const useEraseStore = create<EraseStoreState>((set) => ({
     modelOptions,
     documentId,
     documentName,
+    documentWidth = null,
+    documentHeight = null,
     redLayerId,
     prevForegroundColor,
     prevToolId,
@@ -86,6 +96,8 @@ export const useEraseStore = create<EraseStoreState>((set) => ({
       modelOptions,
       documentId,
       documentName,
+      documentWidth,
+      documentHeight,
       redLayerId,
       prevForegroundColor,
       prevToolId,
@@ -96,6 +108,8 @@ export const useEraseStore = create<EraseStoreState>((set) => ({
     modelOptions,
     documentId,
     documentName,
+    documentWidth = null,
+    documentHeight = null,
     baseStencilLayerId,
   }) =>
     set({
@@ -105,6 +119,8 @@ export const useEraseStore = create<EraseStoreState>((set) => ({
       modelOptions,
       documentId,
       documentName,
+      documentWidth,
+      documentHeight,
       baseStencilLayerId,
     }),
 
