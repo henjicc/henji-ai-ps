@@ -1,8 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import {
-  runToolTask,
-  markToolResultPlaced,
-} from "../../task-center/run-tool-task";
+import { runToolTask } from "../../task-center/run-tool-task";
+import { placeToolTaskResult } from "../../task-center/place-tool-result";
 import { t } from "../../../i18n";
 import { ModelManager } from "../../../core/models/model-manager";
 import {
@@ -17,7 +15,7 @@ import { SpCheckbox } from "../../../shared/components/SpCheckbox";
 import { SpSlider } from "../../../shared/components/SpSlider";
 import { useUpscaleStore } from "../../../store/upscale-store";
 import type { UpscaleDestination } from "../../../photoshop/commands/upscale-result";
-import { runUpscale, placeUpscaleResult } from "./use-cases/run-upscale";
+import { runUpscale } from "./use-cases/run-upscale";
 
 function resolveUpscaleModelId(models: { id: string }[]): string {
   const saved = getToolParams("image-upscale").modelId;
@@ -122,23 +120,22 @@ export function ImageUpscalePanel() {
               }),
             });
       setResult(output);
+      if (!output.taskId) throw new Error("Missing upscale task ID");
       changeStage("import");
-      const size = await placeUpscaleResult(
-        output.url,
-        output.source,
+      const placed = await placeToolTaskResult(output.taskId, {
         destination,
-        output.name,
-        () => cancelled.current,
-      );
-      markToolResultPlaced(output.taskId);
-      setMessage(
-        t(
-          destination === "new-document"
-            ? "upscale_done_new"
-            : "upscale_done_fit",
-          { width: String(size.width), height: String(size.height) },
-        ),
-      );
+        isCancelled: () => cancelled.current,
+      });
+      if (placed?.kind === "upscale") {
+        setMessage(
+          t(
+            destination === "new-document"
+              ? "upscale_done_new"
+              : "upscale_done_fit",
+            { width: String(placed.width), height: String(placed.height) },
+          ),
+        );
+      }
     } catch (error) {
       if (!cancelled.current)
         console.error(

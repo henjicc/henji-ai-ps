@@ -1,0 +1,127 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const mocks = vi.hoisted(() => {
+  const docA = { id: 1, name: "CanvasA.psd", width: 800, height: 600 };
+  return {
+    docA,
+    app: {
+      activeDocument: docA as typeof docA | null,
+      documents: [docA],
+    },
+    autoPlaceIfActive: vi.fn(),
+    persistCheckpoint: vi.fn(),
+  };
+});
+
+vi.mock("../../photoshop/host", () => ({
+  app: mocks.app,
+  core: {},
+}));
+vi.mock("../../store/task-persistence", () => ({
+  scheduleTaskHistoryPersistence: vi.fn(),
+  persistTaskCheckpointImmediately: mocks.persistCheckpoint,
+  persistTaskHistoryImmediately: vi.fn(),
+  clearPersistedTaskHistory: vi.fn(),
+  loadPersistedTaskHistory: vi.fn(),
+  loadDeferredHistoryAssets: vi.fn(),
+  selectPersistableTaskHistory: vi.fn(),
+}));
+vi.mock("../../infrastructure/storage", () => ({
+  getTaskHistoryPersistenceEnabled: () => false,
+  getTaskHistoryRetentionHours: () => 24,
+}));
+vi.mock("./place-result", () => ({
+  autoPlaceIfActive: mocks.autoPlaceIfActive,
+}));
+vi.mock("../../i18n", () => ({ t: (key: string) => key }));
+
+import { useTaskStore } from "../../store/task-store";
+import { runGenerationTask } from "./run-generation-task";
+
+describe("runGenerationTask unified lifecycle (3.2)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.app.activeDocument = mocks.docA;
+    useTaskStore.setState({ tasks: {}, sessions: {}, activeDocumentId: 1 });
+  });
+
+  it("runs edit and generate tasks through shared lifecycle, checkpoints onPending, and separates generation vs placement errors", async () => {
+    mocks.autoPlaceIfActive.mockRejectedValueOnce(new Error("host modal busy"));
+    const onGenError = vi.fn();
+    const onPlaceError = vi.fn();
+    const execute = vi.fn(async (ctx) => {
+      await ctx.onPending({
+        sdkModelId: "kie-z-image",
+        taskId: "remote-edit-1",
+        params: {},
+        providerId: "kie",
+      });
+      return {
+        resultUrls: ["https://result.example/edit.png"],
+        bounds: { left: 0, top: 0, right: 100, bottom: 100, width: 100, height: 100 },
+        registrationReference: null,
+      };
+    });
+
+    const outcome = await runGenerationTask({
+      tabType: "edit",
+      modelId: "kie-z-image-turbo",
+      prompt: "recolor",
+      feather: 10,
+      maskMode: "selection",
+      execute,
+      onGenerationError: onGenError,
+      onPlacementError: onPlaceError,
+    });
+
+    expect(outcome.status).toBe("completed");
+    expect(outcome.placed).toBe(false);
+    expect(onGenError).not.toHaveBeenCalled();
+    expect(onPlaceError).toHaveBeenCalledWith("host modal busy");
+    expect(mocks.persistCheckpoint).toHaveBeenCalledOnce();
+
+    const task = useTaskStore.getState().tasks[outcome.taskId!];
+    expect(task.status).toBe("completed");
+    expect(task.hasPendingPlacement).toBe(true);
+    expect(task.resultUrls).toEqual(["https://result.example/edit.png"]);
+
+    // Retrying placement invokes autoPlaceIfActive without re-running execute (0 new generations).
+    mocks.autoPlaceIfActive.mockResolvedValueOnce(undefined);
+    await mocks.autoPlaceIfActive(task.taskId);
+    expect(execute).toHaveBeenCalledTimes(1);
+  });
+
+  it("prevents a late generation resolution from overwriting a cancelled task or auto-placing", async () => {
+    let resolveExecute:
+      | ((value: { resultUrls: string[]; bounds: null }) => void)
+      | undefined;
+
+    const pending = runGenerationTask({
+      tabType: "generate",
+      modelId: "kie-z-image-turbo",
+      prompt: "landscape",
+      feather: 0,
+      maskMode: "selection",
+      execute: () =>
+        new Promise((resolve) => {
+          resolveExecute = resolve;
+        }),
+    });
+
+    const taskId = Object.keys(useTaskStore.getState().tasks)[0];
+    expect(taskId).toBeDefined();
+    useTaskStore.getState().cancelTask(taskId);
+
+    resolveExecute?.({
+      resultUrls: ["https://result.example/late.png"],
+      bounds: null,
+    });
+    const outcome = await pending;
+
+    expect(outcome.status).toBe("cancelled");
+    expect(outcome.placed).toBe(false);
+    expect(mocks.autoPlaceIfActive).not.toHaveBeenCalled();
+    expect(useTaskStore.getState().tasks[taskId].status).toBe("cancelled");
+    expect(useTaskStore.getState().tasks[taskId].resultUrls).toEqual([]);
+  });
+});

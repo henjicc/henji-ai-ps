@@ -38,6 +38,18 @@ interface PlacementPatch {
 }
 
 const placementQueues = new Map<string, Promise<void>>();
+const inFlightPlacements = new Map<
+  string,
+  { key: string; promise: Promise<void> }
+>();
+
+function placementRequestKey(task: Task, url: string): string {
+  const settingsKey =
+    task.tabType === "edit"
+      ? placementSettingsKey(getCurrentPlacementSettings())
+      : "";
+  return `${url}\u0000${settingsKey}`;
+}
 
 /**
  * Place a result URL into the task's document/selection, replacing the existing
@@ -319,6 +331,12 @@ export function placeResultForTask(
   url: string,
   updatePlacement: (taskId: string, patch: PlacementPatch) => void,
 ): Promise<void> {
+  const requestKey = placementRequestKey(task, url);
+  const active = inFlightPlacements.get(task.taskId);
+  if (active && active.key === requestKey) {
+    return active.promise;
+  }
+
   const previous = placementQueues.get(task.taskId) ?? Promise.resolve();
   const queued = previous.catch(() => undefined).then(() => {
     const state = useTaskStore.getState?.();
@@ -327,10 +345,14 @@ export function placeResultForTask(
     return executeResultPlacement(current, url, updatePlacement);
   });
   const tracked = queued.finally(() => {
+    if (inFlightPlacements.get(task.taskId)?.promise === tracked) {
+      inFlightPlacements.delete(task.taskId);
+    }
     if (placementQueues.get(task.taskId) === tracked) {
       placementQueues.delete(task.taskId);
     }
   });
+  inFlightPlacements.set(task.taskId, { key: requestKey, promise: tracked });
   placementQueues.set(task.taskId, tracked);
   return tracked;
 }

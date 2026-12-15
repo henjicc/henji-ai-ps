@@ -1,8 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import {
-  runToolTask,
-  markToolResultPlaced,
-} from "../../task-center/run-tool-task";
+import { runToolTask } from "../../task-center/run-tool-task";
+import { placeToolTaskResult } from "../../task-center/place-tool-result";
 import { t } from "../../../i18n";
 import { ModelManager } from "../../../core/models/model-manager";
 import { getToolParams, saveToolParams } from "../../../infrastructure/storage";
@@ -12,7 +10,6 @@ import { getLayerDecompositionModels } from "./models";
 import { sanitizeLogValue } from "../../../infrastructure/ai-sdk/logger";
 import {
   runLayerDecomposition,
-  placeDecompositionResult,
   type DecompositionResult,
 } from "./use-cases/run-layer-decomposition";
 
@@ -105,12 +102,17 @@ export function LayerDecompositionPanel() {
             });
       setResult(output);
       changeStage("import");
-      await placeDecompositionResult(output, () => cancelled.current);
-      markToolResultPlaced(output.taskId);
+      const placed = await placeToolTaskResult(output.taskId, {
+        isCancelled: () => cancelled.current,
+      });
       setResult(null);
       setMessage(
         t("layer_decomposition_done", {
-          count: String(output.stack.outputs.length),
+          count: String(
+            placed?.kind === "layer-decomposition"
+              ? placed.count
+              : output.stack.outputs.length,
+          ),
         }),
       );
     } catch (error) {

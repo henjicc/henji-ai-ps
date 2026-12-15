@@ -5,6 +5,7 @@ import {
   useTaskStore,
   isTaskCancellationRequested,
   releaseTaskCancellationRequest,
+  TASK_STATUS_RUNNING,
 } from "../../store/task-store";
 import { taskGenerationCallbacks } from "./generation-lifecycle";
 import { t } from "../../i18n";
@@ -81,7 +82,12 @@ export async function runToolTask<T>(options: {
     });
     const result = options.result(output);
     assertCapturedSourceMatchesTask(task, result.metadata);
-    if (isCancelled()) throw new Error("Cancelled");
+    if (
+      isCancelled() ||
+      useTaskStore.getState().tasks[task.taskId]?.status !== TASK_STATUS_RUNNING
+    ) {
+      throw new Error("Cancelled");
+    }
     useTaskStore.getState().setToolResult(task.taskId, result.metadata);
     useTaskStore.getState().completeTask(task.taskId, result.urls, null);
     return { ...output, taskId: task.taskId };

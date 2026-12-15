@@ -7,20 +7,13 @@ import { SpPicker } from "../../shared/components/SpPicker";
 import { SpTextfield } from "../../shared/components/SpTextfield";
 import { SpSlider } from "../../shared/components/SpSlider";
 import { ToggleGroup } from "../../shared/components/ToggleGroup";
-import {
-  useTaskStore,
-  getCurrentDocumentContext,
-  isTaskCancellationRequested,
-  releaseTaskCancellationRequest,
-  TASK_STATUS_COMPLETED,
-} from "../../store/task-store";
+import { runGenerationTask } from "../task-center/run-generation-task";
 import { ReferenceImages } from "./ReferenceImages";
 import { AdvancedControls, initControls } from "./AdvancedControls";
 import {
   runEditGeneration,
   type EditControls,
 } from "./use-cases/run-edit-generation";
-import { autoPlaceIfActive } from "../task-center/place-result";
 import {
   getEditMaskMode,
   getRegistrationQuality,
@@ -64,10 +57,6 @@ export const EditPanel = () => {
     return m ? initControls(m, true) : {};
   });
 
-  const createTask = useTaskStore((s) => s.createTask);
-  const completeTask = useTaskStore((s) => s.completeTask);
-  const failTask = useTaskStore((s) => s.failTask);
-
   const model = ModelManager.getModel(modelId);
   const effectiveSettings = model
     ? getEffectiveModelSettings(model, controls.channel, true)
@@ -91,64 +80,38 @@ export const EditPanel = () => {
 
   const handleGenerate = async () => {
     if (!model) return;
-
     const registrationQuality = getRegistrationQuality();
-
-    const ctx = getCurrentDocumentContext();
-    if (!ctx) {
-      await app.showAlert(t("error_no_doc"));
-      return;
-    }
-
-    const created = createTask({
-      documentId: ctx.documentId,
-      documentName: ctx.documentName,
+    await runGenerationTask({
       tabType: "edit",
-      generationOptions: { ...controls },
       modelId: model.id,
       prompt,
+      generationOptions: { ...controls },
       feather,
       maskMode,
       registrationQuality,
-    });
-    if (!created) return;
-
-    let generationCompleted = false;
-
-    try {
-      const { resultUrls, bounds, registrationReference } =
-        await runEditGeneration({
+      execute: (context) =>
+        runEditGeneration({
           model,
           prompt,
           referenceImages: effectiveCaps?.ref_images ? refImages : [],
           controls,
-          requestId: created.taskId,
-          ...taskGenerationCallbacks(created.taskId),
-          targetDocumentId: ctx.documentId,
+          requestId: context.taskId,
+          onPrepared: context.onPrepared,
+          onPending: context.onPending,
+          targetDocumentId: context.targetDocument.documentId,
           registrationQuality,
-          isCancelled: () => isTaskCancellationRequested(created.taskId),
-        });
-      completeTask(created.taskId, resultUrls, bounds, registrationReference);
-      generationCompleted =
-        useTaskStore.getState().tasks[created.taskId]?.status ===
-        TASK_STATUS_COMPLETED;
-    } catch (e) {
-      if (!isTaskCancellationRequested(created.taskId)) {
-        const msg = e instanceof Error ? e.message : String(e);
-        failTask(created.taskId, msg);
+          isCancelled: context.isCancelled,
+        }),
+      onNoDocument: async () => {
+        await app.showAlert(t("error_no_doc"));
+      },
+      onGenerationError: async (msg) => {
         await app.showAlert(t("error_generate_failed") + `: ${msg}`);
-      }
-    } finally {
-      releaseTaskCancellationRequest(created.taskId);
-    }
-
-    if (!generationCompleted) return;
-    try {
-      await autoPlaceIfActive(created.taskId);
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
-      await app.showAlert(t("error_place_failed") + `: ${msg}`);
-    }
+      },
+      onPlacementError: async (msg) => {
+        await app.showAlert(t("error_place_failed") + `: ${msg}`);
+      },
+    });
   };
 
   return (
@@ -252,4 +215,3 @@ export const EditPanel = () => {
     </main>
   );
 };
-import { taskGenerationCallbacks } from "../task-center/generation-lifecycle";

@@ -6,18 +6,11 @@ import { getRatioPresets } from "../../infrastructure/storage";
 import { t } from "../../i18n";
 import { SpPicker } from "../../shared/components/SpPicker";
 import { SpTextfield } from "../../shared/components/SpTextfield";
-import {
-  useTaskStore,
-  getCurrentDocumentContext,
-  isTaskCancellationRequested,
-  releaseTaskCancellationRequest,
-  TASK_STATUS_COMPLETED,
-} from "../../store/task-store";
+import { runGenerationTask } from "../task-center/run-generation-task";
 import { ReferenceImages } from "../edit/ReferenceImages";
 import { AdvancedControls, initControls } from "../edit/AdvancedControls";
 import type { EditControls } from "../edit/use-cases/run-edit-generation";
 import { runGenerateGeneration } from "./use-cases/run-generate-generation";
-import { autoPlaceIfActive } from "../task-center/place-result";
 import { getEffectiveModelSettings } from "../../core/models/model-channel";
 
 const FOLLOW_SELECTION = "__follow__";
@@ -48,10 +41,6 @@ export const GeneratePanel = () => {
     const m = ModelManager.getModel(defaultId);
     return m ? initControls(m) : {};
   });
-
-  const createTask = useTaskStore((s) => s.createTask);
-  const completeTask = useTaskStore((s) => s.completeTask);
-  const failTask = useTaskStore((s) => s.failTask);
 
   const model = ModelManager.getModel(modelId);
   const effectiveSettings = model
@@ -105,60 +94,36 @@ export const GeneratePanel = () => {
 
   const handleGenerate = async () => {
     if (!model) return;
-
-    const ctx = getCurrentDocumentContext();
-    if (!ctx) {
-      await app.showAlert(t("error_no_doc"));
-      return;
-    }
-
-    const created = createTask({
-      documentId: ctx.documentId,
-      documentName: ctx.documentName,
+    await runGenerationTask({
       tabType: "generate",
-      generationOptions: { ...controls },
       modelId: model.id,
       prompt,
+      generationOptions: { ...controls },
       feather: 0,
       maskMode: "selection",
-    });
-    if (!created) return;
-
-    let generationCompleted = false;
-
-    try {
-      const { resultUrls, bounds } = await runGenerateGeneration({
-        model,
-        prompt,
-        referenceImages: genRefEnabled ? refImages : [],
-        controls,
-        requestId: created.taskId,
-        ...taskGenerationCallbacks(created.taskId),
-        targetDocumentId: ctx.documentId,
-        followSelection: ratioMode === FOLLOW_SELECTION,
-        isCancelled: () => isTaskCancellationRequested(created.taskId),
-      });
-      completeTask(created.taskId, resultUrls, bounds);
-      generationCompleted =
-        useTaskStore.getState().tasks[created.taskId]?.status ===
-        TASK_STATUS_COMPLETED;
-    } catch (e) {
-      if (!isTaskCancellationRequested(created.taskId)) {
-        const msg = e instanceof Error ? e.message : String(e);
-        failTask(created.taskId, msg);
+      execute: (context) =>
+        runGenerateGeneration({
+          model,
+          prompt,
+          referenceImages: genRefEnabled ? refImages : [],
+          controls,
+          requestId: context.taskId,
+          onPrepared: context.onPrepared,
+          onPending: context.onPending,
+          targetDocumentId: context.targetDocument.documentId,
+          followSelection: ratioMode === FOLLOW_SELECTION,
+          isCancelled: context.isCancelled,
+        }),
+      onNoDocument: async () => {
+        await app.showAlert(t("error_no_doc"));
+      },
+      onGenerationError: async (msg) => {
         await app.showAlert(t("error_generate_failed") + `: ${msg}`);
-      }
-    } finally {
-      releaseTaskCancellationRequest(created.taskId);
-    }
-
-    if (!generationCompleted) return;
-    try {
-      await autoPlaceIfActive(created.taskId);
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
-      await app.showAlert(t("error_place_failed") + `: ${msg}`);
-    }
+      },
+      onPlacementError: async (msg) => {
+        await app.showAlert(t("error_place_failed") + `: ${msg}`);
+      },
+    });
   };
 
   return (
@@ -259,4 +224,3 @@ export const GeneratePanel = () => {
     </main>
   );
 };
-import { taskGenerationCallbacks } from "../task-center/generation-lifecycle";

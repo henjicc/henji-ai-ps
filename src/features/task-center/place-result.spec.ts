@@ -510,4 +510,27 @@ describe("aligned result placement", () => {
         "fast:safe:no-post-verify:no-local-warp:photo:photo-safe:color",
     });
   });
+  it("deduplicates concurrent identical placements while still allowing candidate switching (3.2)", async () => {
+    let releaseFirst: ((id: number) => void) | undefined;
+    mocks.placeImageToSelection.mockReset().mockImplementationOnce(
+      () =>
+        new Promise<number>((resolve) => {
+          releaseFirst = resolve;
+        }),
+    ).mockResolvedValueOnce(99);
+    const updatePlacement = vi.fn();
+    const task = makeEditTask();
+
+    const first = placeResultForTask(task, "result-a", updatePlacement);
+    const duplicate = placeResultForTask(task, "result-a", updatePlacement);
+    const candidateSwitch = placeResultForTask(task, "result-b", updatePlacement);
+    await vi.waitFor(() => expect(releaseFirst).toBeTypeOf("function"));
+
+    releaseFirst?.(42);
+    await Promise.all([first, duplicate, candidateSwitch]);
+
+    expect(mocks.placeImageToSelection).toHaveBeenCalledTimes(2);
+    expect(mocks.placeImageToSelection.mock.calls[0][0]).toBe("result-a");
+    expect(mocks.placeImageToSelection.mock.calls[1][0]).toBe("result-b");
+  });
 });
