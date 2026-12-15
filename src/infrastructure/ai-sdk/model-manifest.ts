@@ -10,6 +10,7 @@ import { MODELSCOPE_GENERATION_BINDINGS } from "./generation-bindings/modelscope
 import { BAILIAN_GENERATION_BINDINGS } from "./generation-bindings/bailian";
 import { VOLCENGINE_GENERATION_BINDINGS } from "./generation-bindings/volcengine";
 import { UPSCALE_GENERATION_BINDINGS } from "./generation-bindings/upscale";
+import { SDK_024_ENTRIES } from "../../models/shared/sdk-024-models";
 import {
   uploadedFilePaths,
   type SdkGenerationBinding,
@@ -166,6 +167,7 @@ const ALL_BINDINGS: readonly SdkGenerationBinding[] = [
   ...MODELSCOPE_GENERATION_BINDINGS,
   ...BAILIAN_GENERATION_BINDINGS,
   ...VOLCENGINE_GENERATION_BINDINGS,
+  ...SDK_024_ENTRIES.map((entry) => createDirectSdkBinding(entry.id, entry.pack)),
   ...ERASE_GENERATION_BINDINGS,
   ...UPSCALE_GENERATION_BINDINGS,
 ];

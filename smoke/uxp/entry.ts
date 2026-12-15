@@ -183,8 +183,8 @@ function checkProfile(): unknown {
     ),
   );
   if (
-    PHOTOSHOP_SDK_PACKS.length !== 47 ||
-    PHOTOSHOP_GENERATION_CAPABILITIES.length !== 39 ||
+    PHOTOSHOP_SDK_PACKS.length !== 92 ||
+    PHOTOSHOP_GENERATION_CAPABILITIES.length !== 82 ||
     PHOTOSHOP_ERASE_CAPABILITIES.length !== 3 ||
     generationProviders.size !== 7
   ) {

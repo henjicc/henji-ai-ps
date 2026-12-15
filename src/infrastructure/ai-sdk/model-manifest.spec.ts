@@ -26,7 +26,7 @@ describe("Photoshop SDK single manifest & parameter consolidation (4.1)", () => 
     );
     expect(generationEntries).toHaveLength(MODELS.length);
     expect(eraseEntries).toHaveLength(3);
-    expect(upscaleEntries).toHaveLength(5);
+    expect(upscaleEntries).toHaveLength(7);
 
     const sampleBinding = {
       legacyModelId: "kie-gpt-image-2",

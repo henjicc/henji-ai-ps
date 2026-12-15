@@ -29,7 +29,6 @@ import {
 import { setProviderEnabled } from "../../../infrastructure/storage";
 import { getUpscaleModels } from "../../../infrastructure/ai-sdk/upscale-models";
 import { SDK_LAYER_MODELS } from "../../../infrastructure/ai-sdk/layer-decomposition-models";
-import { PHOTOSHOP_GENERATION_CAPABILITIES } from "../../../infrastructure/ai-sdk/application-profile";
 
 beforeEach(() => {
   localItems.clear();
@@ -38,22 +37,26 @@ beforeEach(() => {
 describe("layer tool catalog", () => {
   it("includes every SDK layer-capable image model, including APIMart and official Volcengine", () => {
     expect(
-      LAYER_DECOMPOSITION_MODELS.map((model) => model.providerId).sort(),
-    ).toEqual(["apimart", "kie", "volcengine"]);
-    expect(SDK_LAYER_MODELS.map((model) => model.sdkModelId).sort()).toEqual(
-      PHOTOSHOP_GENERATION_CAPABILITIES.filter((item) =>
-        item.profile.features.includes("layer-decomposition"),
-      )
-        .map((item) => item.id)
-        .sort(),
-    );
+      [...new Set(LAYER_DECOMPOSITION_MODELS.map((model) => model.providerId))].sort(),
+    ).toEqual(["apimart", "fal", "kie", "volcengine"]);
+    expect(SDK_LAYER_MODELS.map((model) => model.sdkModelId).sort()).toEqual([
+      "apimart-seedream-5.0-pro",
+      "apimart-seedream-5.5",
+      "fal-ai-seedream-5.5",
+      "kie-seedream-5.0-flash",
+      "kie-seedream-5.0-pro",
+      "kie-seedream-5.5",
+      "volcengine-seedream-5.0-flash",
+      "volcengine-seedream-5.0-pro",
+      "volcengine-seedream-5.5",
+    ]);
     expect(LAYER_DECOMPOSITION_MODELS).toHaveLength(SDK_LAYER_MODELS.length);
     for (const model of LAYER_DECOMPOSITION_MODELS)
       expect(model.sizes).toEqual(["auto", "1K", "1.5K", "2K"]);
   });
 
   it("filters layer-decomposition and upscale models by provider switch and restores on re-enable", () => {
-    expect(getLayerDecompositionModels()).toHaveLength(3);
+    expect(getLayerDecompositionModels()).toHaveLength(9);
     expect(getUpscaleModels().length).toBeGreaterThan(0);
 
     setProviderEnabled("apimart", false);
@@ -68,9 +71,9 @@ describe("layer tool catalog", () => {
     setProviderEnabled("apimart", true);
     setProviderEnabled("fal", true);
 
-    expect(getLayerDecompositionModels().map((m) => m.providerId)).toEqual([
-      "apimart",
-    ]);
+    expect(
+      [...new Set(getLayerDecompositionModels().map((m) => m.providerId))].sort(),
+    ).toEqual(["apimart", "fal"]);
     expect(getUpscaleModels().length).toBeGreaterThan(0);
   });
 });

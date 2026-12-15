@@ -264,7 +264,7 @@ describe("runGeneration provider gate", () => {
       }),
     ).toBe(true);
     expect(secureGetItem).not.toHaveBeenCalled();
-    expect(transportCalls).toHaveLength(10);
+    expect(transportCalls).toHaveLength(19);
     expect(
       transportCalls.every(
         (call) => call.url === "https://api.kie.ai/api/v1/jobs/createTask",

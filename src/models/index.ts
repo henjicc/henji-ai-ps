@@ -19,6 +19,7 @@ import { APIMART_MODELS } from "./apimart/catalog";
 import { FAL_MODELS } from "./fal/catalog";
 import { BAILIAN_MODELS } from "./bailian/catalog";
 import { VOLCENGINE_MODELS } from "./volcengine/catalog";
+import { SDK_024_MODELS } from "./shared/sdk-024-models";
 
 export const MODELS: Model[] = [
   createGptImage25Model("grsai"),
@@ -43,4 +44,5 @@ export const MODELS: Model[] = [
   ...FAL_MODELS,
   ...BAILIAN_MODELS,
   ...VOLCENGINE_MODELS,
+  ...SDK_024_MODELS,
 ];

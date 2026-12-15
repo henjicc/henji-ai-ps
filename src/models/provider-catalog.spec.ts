@@ -47,7 +47,7 @@ describe("provider model catalog", () => {
       expectedIds.every((id) => MODELS.some((model) => model.id === id)),
     ).toBe(true);
     expect(new Set(MODELS.map((model) => model.id)).size).toBe(MODELS.length);
-    expect(MODELS).toHaveLength(39);
+    expect(MODELS).toHaveLength(82);
   });
 
   it("binds every active generation model to exactly one SDK model", () => {
@@ -57,30 +57,15 @@ describe("provider model catalog", () => {
         .map((binding) => binding.legacyModelId)
         .filter((modelId) => activeIds.has(modelId)),
     );
-    expect([...migratedIds].filter((id) => id.startsWith("kie-"))).toEqual([
-      "kie-gpt-image-2-5",
-      "kie-z-image-turbo",
-      "kie-gpt-image-2",
-      "kie-grok-imagine-2-0",
-      "kie-nano-banana-2-lite",
-      "kie-nano-banana-2",
-      "kie-nano-banana-pro",
-      "kie-qwen-image-3-0",
-      "kie-seedream-5-0-lite",
-      "kie-seedream-5-0-pro",
-    ]);
+    expect([...migratedIds].filter((id) => id.startsWith("kie-"))).toHaveLength(19);
     expect(
       [...migratedIds].filter((id) => id.startsWith("apimart-")),
-    ).toHaveLength(11);
-    expect([...migratedIds].filter((id) => id.startsWith("fal-"))).toHaveLength(
-      9,
-    );
-    expect(migratedIds.size).toBe(39);
+    ).toHaveLength(24);
+    expect([...migratedIds].filter((id) => id.startsWith("fal-"))).toHaveLength(21);
+    expect(migratedIds.size).toBe(82);
     expect(MODELS.every((model) => migratedIds.has(model.id))).toBe(true);
     expect(MODELS.every((model) => !("generate" in model))).toBe(true);
-    expect(MODELS.filter((model) => model.providerId === "kie")).toHaveLength(
-      10,
-    );
+    expect(MODELS.filter((model) => model.providerId === "kie")).toHaveLength(19);
     expect(
       MODELS.some((model) =>
         ["kie-gpt-image-1.5", "kie-seedream-4-0", "kie-seedream-4-5"].includes(
@@ -92,8 +77,6 @@ describe("provider model catalog", () => {
       MODELS.some((model) =>
         [
           "grsai-gpt-image-15",
-          "modelscope-qwen-image-2512",
-          "modelscope-qwen-image-edit-2511",
           "modelscope-firered-image-edit-1-1",
           "modelscope-hidream-o1-image",
         ].includes(model.id),

@@ -88,8 +88,6 @@ describe("provider settings", () => {
     ["kie-seedream-4-0", "kie-seedream-5-0-lite"],
     ["kie-seedream-4-5", "kie-seedream-5-0-lite"],
     ["grsai-gpt-image-15", "grsai-gpt-image-2"],
-    ["modelscope-qwen-image-2512", "modelscope-z-image-turbo"],
-    ["modelscope-qwen-image-edit-2511", "modelscope-z-image-turbo"],
     ["modelscope-firered-image-edit-1-1", "modelscope-z-image-turbo"],
     ["modelscope-hidream-o1-image", "modelscope-z-image-turbo"],
   ])("migrates retired default model %s to %s", (retiredId, replacementId) => {
@@ -110,8 +108,6 @@ describe("provider settings", () => {
         "kie-seedream-4-0",
         "kie-seedream-4-5",
         "grsai-gpt-image-15",
-        "modelscope-qwen-image-2512",
-        "modelscope-qwen-image-edit-2511",
         "modelscope-firered-image-edit-1-1",
         "modelscope-hidream-o1-image",
         "apimart-gpt-image-2",

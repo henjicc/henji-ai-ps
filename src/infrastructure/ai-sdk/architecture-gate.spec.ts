@@ -42,7 +42,7 @@ function assertExactCoverage(
 }
 
 describe("SDK-only product architecture gate", () => {
-  it("covers all 39 generation models and three erase tools and five upscale models exactly once", () => {
+  it("covers all 82 generation models and three erase tools and seven upscale models exactly once", () => {
     const bindings = listSdkGenerationBindings();
     const generationIds = MODELS.map((model) => model.id);
     const eraseIds = ERASE_MODELS.map((model) => model.id);
@@ -54,16 +54,16 @@ describe("SDK-only product architecture gate", () => {
       .filter((id) => eraseIds.includes(id));
 
     const upscaleIds = UPSCALE_MODELS.map((model) => model.id);
-    expect(upscaleIds).toHaveLength(5);
+    expect(upscaleIds).toHaveLength(7);
     expect(() =>
       assertExactCoverage(
         [...generationIds, ...eraseIds, ...upscaleIds],
         bindings.map((binding) => binding.legacyModelId),
       ),
     ).not.toThrow();
-    expect(generationIds).toHaveLength(39);
+    expect(generationIds).toHaveLength(82);
     expect(eraseIds).toHaveLength(3);
-    expect(bindings).toHaveLength(47);
+    expect(bindings).toHaveLength(92);
     expect(() =>
       assertExactCoverage(generationIds, generationBindings),
     ).not.toThrow();
@@ -82,8 +82,14 @@ describe("SDK-only product architecture gate", () => {
     ).not.toThrow();
     expect(SDK_LAYER_MODELS.map((item) => item.sdkModelId).sort()).toEqual([
       "apimart-seedream-5.0-pro",
+      "apimart-seedream-5.5",
+      "fal-ai-seedream-5.5",
+      "kie-seedream-5.0-flash",
       "kie-seedream-5.0-pro",
+      "kie-seedream-5.5",
+      "volcengine-seedream-5.0-flash",
       "volcengine-seedream-5.0-pro",
+      "volcengine-seedream-5.5",
     ]);
   });
 

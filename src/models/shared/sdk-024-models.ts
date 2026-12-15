@@ -1,0 +1,850 @@
+import type { GenerationPack } from "@henjicc/ai-sdk/generation/core";
+import type { GenerateOptions, Model, ModelUiControl } from "../../core/types";
+import type { SdkGenerationParams } from "../../infrastructure/ai-sdk/generation-bindings/shared";
+import { SDK_024_PACK_MAP } from "../../infrastructure/ai-sdk/sdk-024-packs";
+import { createSdkImageModel, type SdkImageModelConfig } from "./sdk-image-model";
+
+const p = SDK_024_PACK_MAP;
+
+const GPT26_EXT_RATIOS = [
+  "1:1",
+  "3:2",
+  "2:3",
+  "4:3",
+  "3:4",
+  "5:4",
+  "4:5",
+  "16:9",
+  "9:16",
+  "21:9",
+];
+
+function optionList(values: readonly string[]) {
+  return values.map((value) => ({ value, label: value }));
+}
+
+function backgroundControl(
+  id: string,
+  visibleWhen?: ModelUiControl["visibleWhen"],
+): ModelUiControl {
+  return {
+    id,
+    labelKey: "label_gpt_background",
+    type: "picker",
+    placement: "advanced",
+    defaultValue: "auto",
+    options: ["auto", "opaque", "transparent"].map((value) => ({
+      value,
+      labelKey: `option_background_${value}`,
+    })),
+    ...(visibleWhen ? { visibleWhen } : {}),
+  };
+}
+
+function builderRatioResolver(ratioParamId: string) {
+  return async (
+    options: GenerateOptions,
+    sdkModel: GenerationPack["models"][number],
+    toSdkParams: (options: GenerateOptions) => Record<string, unknown>,
+  ): Promise<string[]> => {
+    const definition = sdkModel.params.find((item) => item.id === ratioParamId);
+    const builder = sdkModel.request?.builder;
+    if (!builder || !definition || !("options" in definition)) {
+      throw new Error(`SDK ratio contract unavailable for ${sdkModel.meta.id}`);
+    }
+    const baseParams = toSdkParams(options) as SdkGenerationParams;
+    await builder({ ...baseParams, [ratioParamId]: "smart" });
+    const supported: string[] = [];
+    for (const option of definition.options) {
+      const ratio = String(option.value);
+      if (!/^\d+:\d+$/.test(ratio)) continue;
+      try {
+        await builder({ ...baseParams, [ratioParamId]: ratio });
+        supported.push(ratio);
+      } catch (error) {
+        if (
+          !(error instanceof Error) ||
+          !/参数不支持|尚无官方像素规格/.test(error.message)
+        ) {
+          throw error;
+        }
+      }
+    }
+    if (!supported.length) {
+      throw new Error(`No valid ratios resolved for ${sdkModel.meta.id}`);
+    }
+    return supported;
+  };
+}
+
+const apimartGpt26Controls: readonly ModelUiControl[] = [
+  {
+    id: "gptChannel",
+    labelKey: "label_channel",
+    type: "segments",
+    placement: "primary",
+    defaultValue: "ext",
+    options: [
+      { value: "ext", label: "Ext" },
+      { value: "official", labelKey: "option_channel_official" },
+    ],
+  },
+  {
+    id: "gptVariant",
+    labelKey: "label_gpt_variant",
+    type: "segments",
+    placement: "primary",
+    defaultValue: "flare",
+    options: [
+      { value: "flare", label: "Flare" },
+      { value: "sunburst", label: "Sunburst" },
+    ],
+  },
+  {
+    id: "gptQuality",
+    labelKey: "label_quality",
+    type: "picker",
+    placement: "advanced",
+    defaultValue: "medium",
+    options: optionList(["auto", "low", "medium", "high", "xhigh", "max"]),
+  },
+  backgroundControl("gptBackground", (v) => v.gptChannel === "official"),
+  {
+    id: "gptCount",
+    labelKey: "label_gpt_count",
+    type: "slider",
+    placement: "advanced",
+    defaultValue: 1,
+    min: 1,
+    max: 4,
+    step: 1,
+    visibleWhen: (v) => v.gptChannel === "official",
+  },
+];
+
+const falGpt26Controls: readonly ModelUiControl[] = [
+  {
+    id: "gptVariant",
+    labelKey: "label_gpt_variant",
+    type: "segments",
+    placement: "primary",
+    defaultValue: "flare",
+    options: [
+      { value: "flare", label: "Flare" },
+      { value: "sunburst", label: "Sunburst" },
+    ],
+  },
+  {
+    id: "gptQuality",
+    labelKey: "label_quality",
+    type: "picker",
+    placement: "advanced",
+    defaultValue: "high",
+    options: optionList(["auto", "low", "medium", "high", "xhigh", "max"]),
+  },
+  backgroundControl("gptBackground"),
+  {
+    id: "gptCount",
+    labelKey: "label_gpt_count",
+    type: "slider",
+    placement: "advanced",
+    defaultValue: 1,
+    min: 1,
+    max: 10,
+    step: 1,
+  },
+];
+
+const kieGpt26Controls: readonly ModelUiControl[] = [
+  {
+    id: "gptVariant",
+    labelKey: "label_gpt_variant",
+    type: "segments",
+    placement: "primary",
+    defaultValue: "flare",
+    options: [
+      { value: "flare", label: "Flare" },
+      { value: "sunburst", label: "Sunburst" },
+      { value: "economy", label: "Economy" },
+    ],
+  },
+  {
+    id: "gptQuality",
+    labelKey: "label_quality",
+    type: "picker",
+    placement: "advanced",
+    defaultValue: "medium",
+    options: optionList(["auto", "low", "medium", "high", "xhigh", "max"]),
+    visibleWhen: (v) => v.gptVariant !== "economy",
+  },
+  backgroundControl("gptBackground"),
+];
+
+const grsaiGpt26Controls: readonly ModelUiControl[] = [
+  {
+    id: "gptChannel",
+    labelKey: "label_channel",
+    type: "segments",
+    placement: "primary",
+    defaultValue: "standard",
+    options: [
+      { value: "standard", label: "Standard" },
+      { value: "flare", label: "Flare" },
+      { value: "sunburst", label: "Sunburst" },
+    ],
+  },
+  {
+    id: "gptQuality",
+    labelKey: "label_quality",
+    type: "picker",
+    placement: "advanced",
+    defaultValue: "auto",
+    options: optionList(["auto", "low", "medium", "high"]),
+    visibleWhen: (v) => v.gptChannel !== "standard",
+  },
+];
+
+export interface Sdk024Entry {
+  readonly id: string;
+  readonly pack: GenerationPack;
+  readonly model: Model;
+}
+
+const DEFINITIONS: readonly SdkImageModelConfig[] = [
+  // ===== APIMart (13) =====
+  {
+    id: "apimart-gpt-image-2-6",
+    name: "GPT Image 2.6",
+    pack: p.apimartGptImage26Pack,
+    sortFamily: "GPT Image",
+    sortVersion: "2.6",
+    ratioParamId: "gpt26AspectRatio",
+    supportedRatios: GPT26_EXT_RATIOS,
+    resolutionParamId: "gpt26Resolution",
+    fixedSdkParams: { gpt26Output: "image", gpt26Complexity: "high" },
+    uiControls: apimartGpt26Controls,
+    uiControlParamMap: {
+      gptChannel: "gpt26Channel",
+      gptVariant: "gpt26Variant",
+      gptQuality: "gpt26Quality",
+      gptBackground: "gpt26Background",
+      gptCount: "gpt26Count",
+    },
+    resolveSupportedRatios: builderRatioResolver("gpt26AspectRatio"),
+  },
+  {
+    id: "apimart-nano-banana-2-1",
+    name: "Nano Banana 2.1",
+    pack: p.apimartNanoBanana21Pack,
+    sortFamily: "Nano Banana",
+    sortVersion: "2.1",
+    ratioParamId: "apimartNanoBanana21AspectRatio",
+    resolutionParamId: "apimartNanoBanana21Resolution",
+    fallbackMaxTotalImages: 14,
+    uiControls: [
+      {
+        id: "nbChannel",
+        labelKey: "label_channel",
+        type: "segments",
+        placement: "primary",
+        defaultValue: "official",
+        options: [
+          { value: "official", labelKey: "option_channel_official" },
+          { value: "ext", label: "Ext" },
+        ],
+      },
+    ],
+    uiControlParamMap: { nbChannel: "apimartNanoBanana21Channel" },
+  },
+  {
+    id: "apimart-nano-banana-3",
+    name: "Nano Banana 3",
+    pack: p.apimartNanoBanana3Pack,
+    sortFamily: "Nano Banana",
+    sortVersion: "3",
+    ratioParamId: "apimartNanoBanana3AspectRatio",
+    resolutionParamId: "apimartNanoBanana3Resolution",
+    fallbackMaxTotalImages: 14,
+    fixedSdkParams: { apimartNanoBanana3Task: "generate" },
+    uiControls: [
+      {
+        id: "nbChannel",
+        labelKey: "label_channel",
+        type: "segments",
+        placement: "primary",
+        defaultValue: "official",
+        options: [
+          { value: "official", labelKey: "option_channel_official" },
+          { value: "ext", label: "Ext" },
+        ],
+      },
+      backgroundControl("nbBackground"),
+    ],
+    uiControlParamMap: {
+      nbChannel: "apimartNanoBanana3Channel",
+      nbBackground: "apimartNanoBanana3Background",
+    },
+  },
+  {
+    id: "apimart-seedream-5-5",
+    name: "Seedream 5.5",
+    pack: p.apimartSeedream55Pack,
+    sortFamily: "seedream",
+    sortVersion: "5.5",
+    ratioParamId: "apimartSeedream55AspectRatio",
+    resolutionParamId: "apimartSeedream55Resolution",
+    fixedSdkParams: { apimartSeedream55Mode: "generate" },
+    uiControls: [backgroundControl("seedreamBackground")],
+    uiControlParamMap: { seedreamBackground: "apimartSeedream55Background" },
+  },
+  {
+    id: "apimart-seedream-5-0-flash",
+    name: "Seedream 5.0 Flash",
+    pack: p.apimartSeedream50FlashPack,
+    sortFamily: "seedream",
+    sortVersion: "5.0-flash",
+    ratioParamId: "apimartSeedream50FlashAspectRatio",
+    resolutionParamId: "apimartSeedream50FlashResolution",
+  },
+  {
+    id: "apimart-kling-image-4-0",
+    name: "Kling Image 4.0",
+    pack: p.apimartKlingImage40Pack,
+    sortFamily: "Kling Image",
+    sortVersion: "4.0",
+    ratioParamId: "apimartKlingImage40AspectRatio",
+    resolutionParamId: "apimartKlingImage40Resolution",
+    fixedSdkParams: {
+      apimartKlingImage40Mode: "generate",
+      apimartKlingImage40Series: false,
+      apimartKlingImage40Count: 1,
+    },
+  },
+  {
+    id: "apimart-minimax-h3-image",
+    name: "MiniMax H3 Image",
+    pack: p.apimartMinimaxH3ImagePack,
+    sortFamily: "MiniMax",
+    sortVersion: "3",
+    ratioParamId: "apimartMiniMaxH3ImageAspectRatio",
+    resolutionParamId: "apimartMiniMaxH3ImageResolution",
+    fixedSdkParams: {
+      apimartMiniMaxH3ImageVersion: "standard",
+      apimartMiniMaxH3ImageCount: 1,
+      apimartMiniMaxH3ImagePromptExpansion: true,
+    },
+  },
+  {
+    id: "apimart-flux-3-image",
+    name: "FLUX 3",
+    pack: p.apimartFlux3ImagePack,
+    sortFamily: "FLUX",
+    sortVersion: "3",
+    ratioParamId: "apimartFlux3AspectRatio",
+    resolutionParamId: "apimartFlux3Resolution",
+    uiControls: [
+      {
+        id: "fluxVariant",
+        labelKey: "label_gpt_variant",
+        type: "segments",
+        placement: "primary",
+        defaultValue: "standard",
+        options: [
+          { value: "standard", label: "Standard" },
+          { value: "klein", label: "Klein" },
+        ],
+      },
+    ],
+    uiControlParamMap: { fluxVariant: "apimartFlux3Variant" },
+  },
+  {
+    id: "apimart-mai-image-2-6",
+    name: "MAI Image 2.6",
+    pack: p.apimartMaiImage26Pack,
+    sortFamily: "MAI Image",
+    sortVersion: "2.6",
+    ratioParamId: "apimartMaiImage26AspectRatio",
+    resolutionParamId: "apimartMaiImage26Resolution",
+    fixedSdkParams: {
+      apimartMaiImage26Version: "standard",
+      apimartMaiImage26WebGrounding: false,
+    },
+  },
+  {
+    id: "apimart-mai-image-2-7",
+    name: "MAI Image 2.7",
+    pack: p.apimartMaiImage27Pack,
+    sortFamily: "MAI Image",
+    sortVersion: "2.7",
+    ratioParamId: "apimartMaiImage27AspectRatio",
+    resolutionParamId: "apimartMaiImage27Resolution",
+    fixedSdkParams: { apimartMaiImage27Version: "standard" },
+  },
+  {
+    id: "apimart-wan-2-7-image",
+    name: "Wan 2.7 Image",
+    pack: p.apimartWan27ImagePack,
+    sortFamily: "Wan",
+    sortVersion: "2.7",
+    ratioParamId: "apimartWan27ImageAspectRatio",
+    resolutionParamId: "apimartWan27ImageResolution",
+    fixedSdkParams: {
+      apimartWan27ImageVariant: "standard",
+      apimartWan27ImageCount: 1,
+      apimartWan27ImageSequential: false,
+    },
+  },
+  {
+    id: "apimart-hy-image-3-5-preview",
+    name: "Hunyuan Image 3.5 Preview",
+    pack: p.apimartHyImage35PreviewPack,
+    sortFamily: "Hunyuan Image",
+    sortVersion: "3.5",
+    ratioParamId: "apimartHyImage35AspectRatio",
+    resolutionParamId: "apimartHyImage35Resolution",
+    negativePromptParamId: "apimartHyImage35NegativePrompt",
+  },
+  {
+    id: "apimart-muse-image",
+    name: "Muse Image",
+    pack: p.apimartMuseImagePack,
+    sortFamily: "Muse",
+    sortVersion: "1",
+    ratioParamId: "apimartMuseImageAspectRatio",
+  },
+
+  // ===== Fal (12) =====
+  {
+    id: "fal-gpt-image-2-6",
+    name: "GPT Image 2.6",
+    pack: p.falGptImage26Pack,
+    sortFamily: "GPT Image",
+    sortVersion: "2.6",
+    ratioParamId: "falGptImage26AspectRatio",
+    resolutionParamId: "falGptImage26Resolution",
+    fixedSdkParams: {
+      falGptImage26Output: "image",
+      falGptImage26ReasoningEffort: "high",
+      falGptImage26Mask: [],
+    },
+    uiControls: falGpt26Controls,
+    uiControlParamMap: {
+      gptVariant: "falGptImage26Variant",
+      gptQuality: "falGptImage26Quality",
+      gptBackground: "falGptImage26Background",
+      gptCount: "falGptImage26Count",
+    },
+  },
+  {
+    id: "fal-nano-banana-2-1",
+    name: "Nano Banana 2.1",
+    pack: p.falNanoBanana21Pack,
+    sortFamily: "Nano Banana",
+    sortVersion: "2.1",
+    ratioParamId: "falNanoBanana21AspectRatio",
+    resolutionParamId: "falNanoBanana21Resolution",
+    fallbackMaxTotalImages: 14,
+    fixedSdkParams: {
+      falNanoBanana21NumImages: 1,
+      falNanoBanana21WebSearch: false,
+      falNanoBanana21Thinking: "medium",
+      falNanoBanana21Pdf: [],
+      falNanoBanana21SystemPrompt: "",
+      falNanoBanana21OutputFormat: "png",
+      falNanoBanana21LimitGenerations: true,
+    },
+  },
+  {
+    id: "fal-nano-banana-3",
+    name: "Nano Banana 3",
+    pack: p.falNanoBanana3Pack,
+    sortFamily: "Nano Banana",
+    sortVersion: "3",
+    ratioParamId: "falNanoBanana3AspectRatio",
+    resolutionParamId: "falNanoBanana3Resolution",
+    fallbackMaxTotalImages: 14,
+    fixedSdkParams: {
+      falNanoBanana3Mode: "generate",
+      falNanoBanana3NumImages: 1,
+      falNanoBanana3Thinking: "medium",
+      falNanoBanana3WebSearch: false,
+      falNanoBanana3ImageSearch: false,
+      falNanoBanana3Pdf: [],
+    },
+    uiControls: [backgroundControl("nbBackground")],
+    uiControlParamMap: { nbBackground: "falNanoBanana3Background" },
+  },
+  {
+    id: "fal-seedream-5-5",
+    name: "Seedream 5.5",
+    pack: p.falSeedream55Pack,
+    sortFamily: "seedream",
+    sortVersion: "5.5",
+    ratioParamId: "falSeedream55AspectRatio",
+    resolutionParamId: "falSeedream55Resolution",
+    fixedSdkParams: {
+      falSeedream55Mode: "generate",
+      falSeedream55NumImages: 1,
+    },
+    uiControls: [backgroundControl("seedreamBackground")],
+    uiControlParamMap: { seedreamBackground: "falSeedream55Background" },
+  },
+  {
+    id: "fal-kling-image-4-0",
+    name: "Kling Image 4.0",
+    pack: p.falKlingImage40Pack,
+    sortFamily: "Kling Image",
+    sortVersion: "4.0",
+    ratioParamId: "falKlingImage40AspectRatio",
+    resolutionParamId: "falKlingImage40Resolution",
+    fixedSdkParams: {
+      falKlingImage40Mode: "generate",
+      falKlingImage40Series: false,
+      falKlingImage40Count: 1,
+    },
+  },
+  {
+    id: "fal-minimax-h3-image",
+    name: "MiniMax H3 Image",
+    pack: p.falMinimaxH3ImagePack,
+    sortFamily: "MiniMax",
+    sortVersion: "3",
+    ratioParamId: "falMiniMaxH3ImageAspectRatio",
+    resolutionParamId: "falMiniMaxH3ImageResolution",
+    fixedSdkParams: {
+      falMiniMaxH3ImageVersion: "standard",
+      falMiniMaxH3ImageNumImages: 1,
+      falMiniMaxH3ImagePromptExpansion: true,
+    },
+  },
+  {
+    id: "fal-flux-3",
+    name: "FLUX 3",
+    pack: p.falFlux3Pack,
+    sortFamily: "FLUX",
+    sortVersion: "3",
+    ratioParamId: "falFlux3AspectRatio",
+    resolutionParamId: "falFlux3Resolution",
+    fixedSdkParams: {
+      falFlux3PromptExpansion: false,
+      falFlux3Regions: [],
+    },
+  },
+  {
+    id: "fal-flux-3-1",
+    name: "FLUX 3.1",
+    pack: p.falFlux31Pack,
+    sortFamily: "FLUX",
+    sortVersion: "3.1",
+    ratioParamId: "falFlux31AspectRatio",
+    resolutionParamId: "falFlux31Resolution",
+    fixedSdkParams: {
+      falFlux31Tier: "standard",
+      falFlux31PromptExpansion: false,
+      falFlux31Regions: [],
+    },
+  },
+  {
+    id: "fal-mai-image-2-7",
+    name: "MAI Image 2.7",
+    pack: p.falMaiImage27Pack,
+    sortFamily: "MAI Image",
+    sortVersion: "2.7",
+    ratioParamId: "falMaiImage27AspectRatio",
+    resolutionParamId: "falMaiImage27Resolution",
+    fixedSdkParams: {
+      falMaiImage27Version: "standard",
+      falMaiImage27Transparent: false,
+    },
+  },
+  {
+    id: "fal-ideogram-4-6",
+    name: "Ideogram 4.6",
+    pack: p.falIdeogram46Pack,
+    sortFamily: "Ideogram",
+    sortVersion: "4.6",
+    ratioParamId: "falIdeogram46AspectRatio",
+    resolutionParamId: "falIdeogram46Resolution",
+    fixedSdkParams: {
+      falIdeogram46Quality: "medium",
+      falIdeogram46Count: 1,
+      falIdeogram46Transparent: false,
+      falIdeogram46EditPrecision: "regular",
+      falIdeogram46PromptExpansion: true,
+      falIdeogram46Mask: [],
+    },
+  },
+  {
+    id: "fal-krea-3",
+    name: "Krea 3",
+    pack: p.falKrea3Pack,
+    sortFamily: "Krea",
+    sortVersion: "3",
+    ratioParamId: "falKrea3AspectRatio",
+    fixedSdkParams: { falKrea3Reasoning: "medium" },
+  },
+  {
+    id: "fal-recraft-v4-1-flash-v2",
+    name: "Recraft V4.1 Flash V2",
+    pack: p.falRecraftV41FlashV2Pack,
+    sortFamily: "Recraft",
+    sortVersion: "4.1",
+    ratioParamId: "falRecraftV41AspectRatio",
+    edit: false,
+    generate: true,
+  },
+
+  // ===== Grsai (3) =====
+  {
+    id: "grsai-gpt-image-2-6",
+    name: "GPT Image 2.6",
+    pack: p.grsaiGptImage26Pack,
+    sortFamily: "GPT Image",
+    sortVersion: "2.6",
+    ratioParamId: "grsaiGpt26AspectRatio",
+    resolutionParamId: "grsaiGpt26Resolution",
+    fallbackMaxTotalImages: 16,
+    fixedSdkParams: { grsaiGpt26Output: "image", grsaiGpt26Transparent: false },
+    uiControls: grsaiGpt26Controls,
+    uiControlParamMap: {
+      gptChannel: "grsaiGpt26Channel",
+      gptQuality: "grsaiGpt26Quality",
+    },
+  },
+  {
+    id: "grsai-nano-banana-2-1",
+    name: "Nano Banana 2.1",
+    pack: p.grsaiNanoBanana21Pack,
+    sortFamily: "Nano Banana",
+    sortVersion: "2.1",
+    ratioParamId: "grsaiNanoBanana21AspectRatio",
+    resolutionParamId: "grsaiNanoBanana21Resolution",
+    fallbackMaxTotalImages: 14,
+  },
+  {
+    id: "grsai-nano-banana-3",
+    name: "Nano Banana 3",
+    pack: p.grsaiNanoBanana3Pack,
+    sortFamily: "Nano Banana",
+    sortVersion: "3",
+    ratioParamId: "grsaiNanoBanana3AspectRatio",
+    resolutionParamId: "grsaiNanoBanana3Resolution",
+  },
+
+  // ===== KIE (9) =====
+  {
+    id: "kie-gpt-image-2-6",
+    name: "GPT Image 2.6",
+    pack: p.kieGptImage26Pack,
+    sortFamily: "GPT Image",
+    sortVersion: "2.6",
+    ratioParamId: "kieGpt26AspectRatio",
+    resolutionParamId: "kieGpt26Resolution",
+    fixedSdkParams: {
+      kieGpt26Output: "image",
+      kieGpt26Complexity: "high",
+      kieGpt26Mask: [],
+    },
+    uiControls: kieGpt26Controls,
+    uiControlParamMap: {
+      gptVariant: "kieGpt26Variant",
+      gptQuality: "kieGpt26Quality",
+      gptBackground: "kieGpt26Background",
+    },
+    resolveSupportedRatios: builderRatioResolver("kieGpt26AspectRatio"),
+  },
+  {
+    id: "kie-nano-banana-2-1",
+    name: "Nano Banana 2.1",
+    pack: p.kieNanoBanana21Pack,
+    sortFamily: "Nano Banana",
+    sortVersion: "2.1",
+    ratioParamId: "kieNanoBanana21AspectRatio",
+    resolutionParamId: "kieNanoBanana21Resolution",
+    fixedSdkParams: { kieNanoBanana21OutputFormat: "jpg" },
+  },
+  {
+    id: "kie-nano-banana-3",
+    name: "Nano Banana 3",
+    pack: p.kieNanoBanana3Pack,
+    sortFamily: "Nano Banana",
+    sortVersion: "3",
+    ratioParamId: "kieNanoBanana3AspectRatio",
+    resolutionParamId: "kieNanoBanana3Resolution",
+    fallbackMaxTotalImages: 14,
+    fixedSdkParams: { kieNanoBanana3Mode: "generate" },
+    uiControls: [backgroundControl("nbBackground")],
+    uiControlParamMap: { nbBackground: "kieNanoBanana3Background" },
+  },
+  {
+    id: "kie-seedream-5-5",
+    name: "Seedream 5.5",
+    pack: p.kieSeedream55Pack,
+    sortFamily: "seedream",
+    sortVersion: "5.5",
+    ratioParamId: "kieSeedream55AspectRatio",
+    resolutionParamId: "kieSeedream55Resolution",
+    fixedSdkParams: { kieSeedream55Mode: "generate" },
+    uiControls: [backgroundControl("seedreamBackground")],
+    uiControlParamMap: { seedreamBackground: "kieSeedream55Background" },
+  },
+  {
+    id: "kie-seedream-5-0-flash",
+    name: "Seedream 5.0 Flash",
+    pack: p.kieSeedream50FlashPack,
+    sortFamily: "seedream",
+    sortVersion: "5.0-flash",
+    ratioParamId: "kieSeedream50FlashAspectRatio",
+    resolutionParamId: "kieSeedream50FlashResolution",
+    fixedSdkParams: { kieSeedream50FlashMode: "generate" },
+  },
+  {
+    id: "kie-qwen-image-2-1",
+    name: "Qwen Image 2.1",
+    pack: p.kieQwenImage21Pack,
+    sortFamily: "Qwen Image",
+    sortVersion: "2.1",
+    ratioParamId: "kieQwenImage21AspectRatio",
+    resolutionParamId: "kieQwenImage21Resolution",
+    fixedSdkParams: {
+      kieQwenImage21Transparent: false,
+      kieQwenImage21EnhancePrompt: true,
+      kieQwenImage21Mask: [],
+    },
+  },
+  {
+    id: "kie-kling-image-4-0",
+    name: "Kling Image 4.0",
+    pack: p.kieKlingImage40Pack,
+    sortFamily: "Kling Image",
+    sortVersion: "4.0",
+    ratioParamId: "kieKlingImage40AspectRatio",
+    resolutionParamId: "kieKlingImage40Resolution",
+    fixedSdkParams: {
+      kieKlingImage40Mode: "generate",
+      kieKlingImage40Series: false,
+      kieKlingImage40Count: 1,
+    },
+  },
+  {
+    id: "kie-minimax-h3-image",
+    name: "MiniMax H3 Image",
+    pack: p.kieMinimaxH3ImagePack,
+    sortFamily: "MiniMax",
+    sortVersion: "3",
+    ratioParamId: "kieMiniMaxH3ImageAspectRatio",
+    resolutionParamId: "kieMiniMaxH3ImageResolution",
+    fixedSdkParams: { kieMiniMaxH3ImagePromptExpansion: true },
+  },
+  {
+    id: "kie-flux-3-klein",
+    name: "FLUX 3 Klein",
+    pack: p.kieFlux3KleinPack,
+    sortFamily: "FLUX",
+    sortVersion: "3-klein",
+    ratioParamId: "kieFlux3KleinAspectRatio",
+    resolutionParamId: "kieFlux3KleinResolution",
+    fixedSdkParams: {
+      kieFlux3KleinCount: 1,
+      kieFlux3KleinEnhancePrompt: true,
+    },
+  },
+
+  // ===== Bailian (2) =====
+  {
+    id: "bailian-kling-image-4-0",
+    name: "Kling Image 4.0",
+    pack: p.bailianKlingImage40Pack,
+    sortFamily: "Kling Image",
+    sortVersion: "4.0",
+    ratioParamId: "bailianKlingImage4AspectRatio",
+    resolutionParamId: "bailianKlingImage4Resolution",
+    fixedSdkParams: {
+      bailianKlingImage4ResultType: "single",
+      bailianKlingImage4Count: 1,
+    },
+  },
+  {
+    id: "bailian-qwen-image-2-1",
+    name: "Qwen Image 2.1",
+    pack: p.bailianQwenImage21Pack,
+    sortFamily: "Qwen Image",
+    sortVersion: "2.1",
+    ratioParamId: "bailianQwenImage21AspectRatio",
+    resolutionParamId: "bailianQwenImage21Resolution",
+    fixedSdkParams: {
+      bailianQwenImage21Variant: "pro",
+      bailianQwenImage21Count: 1,
+    },
+  },
+
+  // ===== Volcengine (2) =====
+  {
+    id: "volcengine-seedream-5-5",
+    name: "Seedream 5.5",
+    pack: p.volcengineSeedream55Pack,
+    sortFamily: "seedream",
+    sortVersion: "5.5",
+    ratioParamId: "volcengineSeedream55AspectRatio",
+    resolutionParamId: "volcengineSeedream55Resolution",
+    fixedSdkParams: { volcengineSeedream55Mode: "generate" },
+    uiControls: [backgroundControl("seedreamBackground")],
+    uiControlParamMap: { seedreamBackground: "volcengineSeedream55Background" },
+  },
+  {
+    id: "volcengine-seedream-5-0-flash",
+    name: "Seedream 5.0 Flash",
+    pack: p.volcengineSeedream50FlashPack,
+    sortFamily: "seedream",
+    sortVersion: "5.0-flash",
+    ratioParamId: "volcengineSeedream50FlashAspectRatio",
+    resolutionParamId: "volcengineSeedream50FlashResolution",
+    fixedSdkParams: {
+      volcengineSeedream50FlashMode: "generate",
+      volcengineSeedream50FlashBackground: "opaque",
+    },
+  },
+
+  // ===== ModelScope (2) =====
+  {
+    id: "modelscope-qwen-image-2512",
+    name: "Qwen Image 2512",
+    pack: p.modelscopeQwenImage2512Pack,
+    sortFamily: "Qwen Image",
+    sortVersion: "2512",
+    ratioParamId: "modelscopeImageSize",
+    negativePromptParamId: "modelscopeNegativePrompt",
+    stepsParamId: "modelscopeSteps",
+    fixedSdkParams: {
+      resolutionBaseSize: 1024,
+      modelscopeSteps: 30,
+      modelscopeGuidance: 7.5,
+    },
+    edit: false,
+    generate: true,
+  },
+  {
+    id: "modelscope-qwen-image-edit-2511",
+    name: "Qwen Image Edit 2511",
+    pack: p.modelscopeQwenImageEdit2511Pack,
+    sortFamily: "Qwen Image",
+    sortVersion: "2511",
+    ratioParamId: "modelscopeImageSize",
+    stepsParamId: "modelscopeSteps",
+    fixedSdkParams: { modelscopeSteps: 30 },
+    edit: true,
+    generate: false,
+  },
+];
+
+export const SDK_024_ENTRIES: readonly Sdk024Entry[] = DEFINITIONS.map(
+  (config) => ({
+    id: config.id,
+    pack: config.pack,
+    model: createSdkImageModel(config),
+  }),
+);
+
+export const SDK_024_MODELS: readonly Model[] = SDK_024_ENTRIES.map(
+  (entry) => entry.model,
+);

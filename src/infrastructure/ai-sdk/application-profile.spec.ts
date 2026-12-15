@@ -48,6 +48,49 @@ const GENERATION_IDS = [
   "bailian-qwen-image-3.0",
   "bailian-z-image-turbo",
   "volcengine-seedream-5.0-pro",
+  "apimart-gpt-image-2.6",
+  "apimart-nano-banana-2.1",
+  "apimart-nano-banana-3",
+  "apimart-seedream-5.5",
+  "apimart-seedream-5.0-flash",
+  "apimart-kling-image-4.0",
+  "apimart-minimax-h3-image",
+  "apimart-flux-3-image",
+  "apimart-mai-image-2.6",
+  "apimart-mai-image-2.7",
+  "apimart-wan-2.7-image",
+  "apimart-hy-image-3.5-preview",
+  "apimart-muse-image",
+  "fal-ai-gpt-image-2.6",
+  "fal-ai-nano-banana-2.1",
+  "fal-ai-nano-banana-3",
+  "fal-ai-seedream-5.5",
+  "fal-ai-kling-image-4.0",
+  "fal-ai-minimax-h3-image",
+  "fal-ai-flux-3",
+  "fal-ai-flux-3.1",
+  "fal-ai-mai-image-2.7",
+  "fal-ai-ideogram-4.6",
+  "fal-ai-krea-3",
+  "fal-ai-recraft-v4.1-flash-v2",
+  "grsai-gpt-image-2.6",
+  "grsai-nano-banana-2.1",
+  "grsai-nano-banana-3",
+  "kie-gpt-image-2.6",
+  "kie-nano-banana-2.1",
+  "kie-nano-banana-3",
+  "kie-seedream-5.5",
+  "kie-seedream-5.0-flash",
+  "kie-qwen-image-2.1",
+  "kie-kling-image-4.0",
+  "kie-minimax-h3-image",
+  "kie-flux-3-klein",
+  "bailian-kling-image-4.0",
+  "bailian-qwen-image-2.1",
+  "volcengine-seedream-5.5",
+  "volcengine-seedream-5.0-flash",
+  "Qwen/Qwen-Image-2512",
+  "Qwen/Qwen-Image-Edit-2511",
 ] as const;
 
 const ERASE_IDS = [
@@ -57,16 +100,17 @@ const ERASE_IDS = [
 ] as const;
 
 describe("Photoshop SDK application profile", () => {
-  it("discovers only the 39 selected image generation capabilities", () => {
+  it("discovers only the 82 selected image generation capabilities", () => {
     expect(PHOTOSHOP_GENERATION_CAPABILITIES.map((item) => item.id)).toEqual(
       GENERATION_IDS,
     );
     for (const item of PHOTOSHOP_GENERATION_CAPABILITIES) {
       expect(item.sourceKind).toBe("generation-model");
       expect(item.profile.outputContentKinds).toContain("image");
-      expect(item.profile.operations).toEqual(
-        expect.arrayContaining(["image-generation"]),
-      );
+      expect(
+        item.profile.operations.includes("image-generation") ||
+          item.profile.operations.includes("image-edit"),
+      ).toBe(true);
       expect([
         "kie",
         "apimart",
@@ -90,7 +134,7 @@ describe("Photoshop SDK application profile", () => {
     }
   });
 
-  it("builds a modular client with only the 47 explicitly imported models", () => {
+  it("builds a modular client with only the 92 explicitly imported models", () => {
     const client = createPhotoshopGenerationClient(
       createUxpRuntimeContext({
         fetcher: async () => {
@@ -103,7 +147,7 @@ describe("Photoshop SDK application profile", () => {
       }),
     );
 
-    expect(PHOTOSHOP_SDK_PACKS).toHaveLength(47);
+    expect(PHOTOSHOP_SDK_PACKS).toHaveLength(92);
     expect(client.catalog.list().map((model) => model.meta.id)).toEqual([
       ...GENERATION_IDS,
       ...ERASE_IDS,
@@ -112,6 +156,8 @@ describe("Photoshop SDK application profile", () => {
       "fal-ai-topaz-transparent-upscale",
       "fal-ai-bria-creative-upscale",
       "fal-ai-ideogram-upscale",
+      "fal-ai-bria-upscale-exact",
+      "fal-ai-kandinsky-image-sr-2",
     ]);
     expect(client.providers.list().sort()).toEqual([
       "apimart",

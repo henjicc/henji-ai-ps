@@ -42,6 +42,7 @@ import { pack as falBriaEraserPack } from "@henjicc/ai-sdk/tool-models/fal/bria-
 import { pack as falFinegrainEraserPack } from "@henjicc/ai-sdk/tool-models/fal/finegrain-eraser";
 import { pack as falFluxProErasePack } from "@henjicc/ai-sdk/tool-models/fal/flux-pro-erase";
 import { PHOTOSHOP_UPSCALE_PACKS } from "./upscale-models";
+import { SDK_024_GENERATION_PACKS } from "./sdk-024-packs";
 
 /**
  * Single authoritative list of explicitly imported on-demand SDK packs.
@@ -88,6 +89,7 @@ export const PHOTOSHOP_GENERATION_PACKS = [
   bailianQwenImage30Pack,
   bailianZImageTurboPack,
   volcengineSeedream50ProPack,
+  ...SDK_024_GENERATION_PACKS,
 ] as const satisfies readonly GenerationPack[];
 
 export const PHOTOSHOP_ERASE_PACKS = [

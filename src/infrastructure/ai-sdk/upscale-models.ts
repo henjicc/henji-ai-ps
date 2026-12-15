@@ -3,6 +3,8 @@ import { pack as topaz } from "@henjicc/ai-sdk/models/fal/topaz-image-upscale";
 import { pack as transparent } from "@henjicc/ai-sdk/models/fal/topaz-transparent-upscale";
 import { pack as bria } from "@henjicc/ai-sdk/models/fal/bria-creative-upscale";
 import { pack as ideogram } from "@henjicc/ai-sdk/models/fal/ideogram-upscale";
+import { pack as briaExact } from "@henjicc/ai-sdk/models/fal/bria-upscale-exact";
+import { pack as kandinskySr2 } from "@henjicc/ai-sdk/models/fal/kandinsky-image-sr-2";
 import { isProviderEnabled } from "../storage";
 import type { SdkGenerationParams } from "./generation-bindings/shared";
 
@@ -12,6 +14,8 @@ export const PHOTOSHOP_UPSCALE_PACKS = [
   transparent,
   bria,
   ideogram,
+  briaExact,
+  kandinskySr2,
 ];
 const names = [
   "SeedVR2",
@@ -19,6 +23,8 @@ const names = [
   "Topaz Transparent",
   "Bria Creative",
   "Ideogram",
+  "Bria Exact",
+  "Kandinsky SR 2",
 ];
 
 export const UPSCALE_MODELS = PHOTOSHOP_UPSCALE_PACKS.map((pack, index) => {

@@ -193,7 +193,15 @@ export function ImageUpscalePanel() {
       </div>
       {model &&
         visibleUpscaleParams(model.id, params).map((param) => {
-        const label = t(`upscale_param_${param.transferKey}`);
+        const paramKey = param.transferKey ?? param.id;
+        const label = t(`upscale_param_${paramKey}`);
+        const isFactorParam =
+          param.transferKey === "upscaleFactor" ||
+          param.id === "falBriaExactFactor" ||
+          param.id === "falKandinskyImgSrFactor";
+        const isNumericDropdown =
+          param.type === "dropdown" &&
+          (param.valueType === "number" || typeof param.default === "number");
         if (param.type === "switch")
           return (
             <SpCheckbox
@@ -218,7 +226,7 @@ export function ImageUpscalePanel() {
                   .map((o) => ({
                     value: String(o.value),
                     label:
-                      param.transferKey === "upscaleFactor"
+                      isFactorParam && String(o.value) !== "auto"
                         ? `${o.value}×`
                         : t(`upscale_option_${o.value}`) ===
                             `upscale_option_${o.value}`
@@ -226,10 +234,7 @@ export function ImageUpscalePanel() {
                           : t(`upscale_option_${o.value}`),
                   }))}
                 onChange={(value) =>
-                  patch(
-                    param.id,
-                    param.valueType === "number" ? Number(value) : value,
-                  )
+                  patch(param.id, isNumericDropdown ? Number(value) : value)
                 }
                 style={{ width: "100%" }}
               />

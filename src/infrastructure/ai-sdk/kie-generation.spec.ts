@@ -237,7 +237,7 @@ function requestFor(
 }
 
 describe("KIE SDK catalog request builders", () => {
-  it("keeps the exact ten-model KIE registry including GPT Image 2.5", () => {
+  it("keeps the exact 19-model KIE registry including SDK 0.24.0 additions", () => {
     expect(
       listSdkGenerationBindings()
         .filter((binding) => binding.legacyModelId.startsWith("kie-"))
@@ -245,12 +245,27 @@ describe("KIE SDK catalog request builders", () => {
           legacyModelId,
           sdkModelId,
         })),
-    ).toEqual(
-      FIXTURES.map(({ legacyModelId, sdkModelId }) => ({
+    ).toEqual([
+      ...FIXTURES.map(({ legacyModelId, sdkModelId }) => ({
         legacyModelId,
         sdkModelId,
       })),
-    );
+      { legacyModelId: "kie-gpt-image-2-6", sdkModelId: "kie-gpt-image-2.6" },
+      { legacyModelId: "kie-nano-banana-2-1", sdkModelId: "kie-nano-banana-2.1" },
+      { legacyModelId: "kie-nano-banana-3", sdkModelId: "kie-nano-banana-3" },
+      { legacyModelId: "kie-seedream-5-5", sdkModelId: "kie-seedream-5.5" },
+      {
+        legacyModelId: "kie-seedream-5-0-flash",
+        sdkModelId: "kie-seedream-5.0-flash",
+      },
+      { legacyModelId: "kie-qwen-image-2-1", sdkModelId: "kie-qwen-image-2.1" },
+      { legacyModelId: "kie-kling-image-4-0", sdkModelId: "kie-kling-image-4.0" },
+      {
+        legacyModelId: "kie-minimax-h3-image",
+        sdkModelId: "kie-minimax-h3-image",
+      },
+      { legacyModelId: "kie-flux-3-klein", sdkModelId: "kie-flux-3-klein" },
+    ]);
     for (const retiredId of [
       "kie-gpt-image-1.5",
       "kie-seedream-4-0",

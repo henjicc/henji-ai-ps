@@ -9,7 +9,8 @@ export const SDK_LAYER_MODELS = PHOTOSHOP_GENERATION_PACKS.flatMap(
   .filter(
     (model) =>
       model.meta.type === "image" &&
-      model.meta.tags?.includes("layer-decomposition"),
+      model.meta.tags?.includes("layer-decomposition") &&
+      typeof model.response?.structuredOutput === "function",
   )
   .map((model) => {
     const mode = model.params.find(

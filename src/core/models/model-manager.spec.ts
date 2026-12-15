@@ -68,8 +68,10 @@ describe("ModelManager.sortModels", () => {
       .filter((m) => m.provider === "KIE" && m.sortFamily === "seedream")
       .map((m) => m.id);
     expect(kieSeedream).toEqual([
+      "kie-seedream-5-5",
       "kie-seedream-5-0-pro",
       "kie-seedream-5-0-lite",
+      "kie-seedream-5-0-flash",
     ]);
   });
 
@@ -120,8 +122,6 @@ describe("ModelManager provider availability", () => {
       "kie-seedream-4-0",
       "kie-seedream-4-5",
       "grsai-gpt-image-15",
-      "modelscope-qwen-image-2512",
-      "modelscope-qwen-image-edit-2511",
       "modelscope-firered-image-edit-1-1",
       "modelscope-hidream-o1-image",
       "volcengine-seedream-5-0-lite",
@@ -161,7 +161,7 @@ describe("ModelManager provider availability", () => {
 
   it("falls back from a disabled provider, blocks stale model ids, and restores preference on re-enable", () => {
     setProviderEnabled("modelscope", true);
-    setDefaultEditModel("modelscope-qwen-image-edit-2511");
+    setDefaultEditModel("modelscope-firered-image-edit-1-1");
     expect(getDefaultEditModel()).toBe("modelscope-z-image-turbo");
 
     setProviderEnabled("fal", true);
@@ -173,7 +173,7 @@ describe("ModelManager provider availability", () => {
 
     expect(ModelManager.getDefaultModelForTab("edit")?.id).not.toContain("fal");
     expect(
-      ModelManager.getModel("modelscope-qwen-image-edit-2511"),
+      ModelManager.getModel("modelscope-firered-image-edit-1-1"),
     ).toBeUndefined();
     expect(ModelManager.getModel("fal-z-image-turbo")).toBeUndefined();
 
