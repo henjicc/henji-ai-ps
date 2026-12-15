@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import falBriaEraser from "../../models/erase/fal-bria-eraser";
 import falFinegrainEraser from "../../models/erase/fal-finegrain-eraser";
 import falFluxProErase from "../../models/erase/fal-flux-pro-erase";
+import type { GenerationCheckpoint } from "../../core/types/generation-checkpoint";
 import { createPhotoshopGenerationClient } from "./application-profile";
 import { SdkGenerationBridge } from "./generation-client";
 import { getSdkGenerationBinding } from "./generation-registry";
@@ -257,28 +258,52 @@ describe("Fal SDK erase tools", () => {
     bridge.dispose();
   });
 
-  it("resumes an accepted Fal erase task via continuePolling with 0 uploads, 0 POSTs, and 2 GETs", async () => {
-    vi.useFakeTimers();
-    const fixture = FIXTURES[1];
-    const runtime = createFixture(fixture);
-    const statusUrl = `https://queue.fal.run/${fixture.endpoint}/requests/task/status`;
-    const result = runtime.bridge.generate({
-      legacyModelId: fixture.legacyModelId,
-      payload: {},
-      requestId: "fal-erase-resume",
-      resume: {
-        sdkModelId: getSdkGenerationBinding(fixture.legacyModelId)!.sdkModelId,
-        taskId: statusUrl,
-        params: {},
-      },
-    });
-    await vi.advanceTimersByTimeAsync(0);
-    await vi.advanceTimersByTimeAsync(2_500);
-    await expect(result).resolves.toEqual([fixture.resultUrl]);
-    expect(runtime.calls).toHaveLength(2);
-    expect(
-      runtime.calls.every((call) => (call.init?.method ?? "GET") === "GET"),
-    ).toBe(true);
-    runtime.bridge.dispose();
-  });
+  it.each(FIXTURES)(
+    "$legacyModelId preserves a minimal checkpoint on onPending and resumes via continuePolling with 0 uploads, 0 POSTs, and 2 GETs (3.3)",
+    async (fixture) => {
+      vi.useFakeTimers();
+      const firstRuntime = createFixture(fixture);
+      const checkpoints: GenerationCheckpoint[] = [];
+      const initial = firstRuntime.bridge.generate({
+        legacyModelId: fixture.legacyModelId,
+        payload: fixture.payload,
+        requestId: `${fixture.legacyModelId}-pending`,
+        onPending: async (cp) => {
+          checkpoints.push(cp);
+        },
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(2_000);
+      await expect(initial).resolves.toEqual([fixture.resultUrl]);
+      expect(checkpoints).toHaveLength(1);
+      expect(checkpoints[0].sdkModelId).toBe(
+        getSdkGenerationBinding(fixture.legacyModelId)!.sdkModelId,
+      );
+      expect(checkpoints[0].taskId).toBe(
+        `https://queue.fal.run/${fixture.endpoint}/requests/task/status`,
+      );
+      expect(JSON.stringify(checkpoints[0].params)).not.toContain("data:image");
+      firstRuntime.bridge.dispose();
+
+      // Resume in a fresh runtime using only the persisted checkpoint: 0 uploads, 0 POSTs, 2 GETs.
+      const resumedRuntime = createFixture(fixture);
+      const resumed = resumedRuntime.bridge.generate({
+        legacyModelId: fixture.legacyModelId,
+        payload: {},
+        requestId: `${fixture.legacyModelId}-resume`,
+        resume: checkpoints[0],
+        resumeTrigger: "manual",
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(2_500);
+      await expect(resumed).resolves.toEqual([fixture.resultUrl]);
+      expect(resumedRuntime.calls).toHaveLength(2);
+      expect(
+        resumedRuntime.calls.every(
+          (call) => (call.init?.method ?? "GET") === "GET",
+        ),
+      ).toBe(true);
+      resumedRuntime.bridge.dispose();
+    },
+  );
 });

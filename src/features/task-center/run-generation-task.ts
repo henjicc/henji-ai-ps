@@ -2,6 +2,7 @@ import type { RegistrationFrame, RegistrationQuality } from "../../core/registra
 import type { MaskMode } from "../../photoshop/commands/layer";
 import type { DocumentTargetSnapshot } from "../../photoshop/queries/document-identity";
 import type { SelectionBounds } from "../../photoshop/queries/selection";
+import type { EraseRevealMask } from "../../tools/erase/geometry";
 import { t } from "../../i18n";
 import {
   getCurrentDocumentContext,
@@ -19,8 +20,19 @@ export interface GenerationTaskExecutionContext {
   taskId: string;
   targetDocument: DocumentTargetSnapshot;
   isCancelled: () => boolean;
-  onPrepared: (bounds: SelectionBounds, reference: RegistrationFrame | null) => void;
+  onPrepared: (
+    bounds: SelectionBounds,
+    reference: RegistrationFrame | null,
+    eraseMask?: EraseRevealMask | null,
+  ) => void;
   onPending: ReturnType<typeof taskGenerationCallbacks>["onPending"];
+}
+
+export interface PinnedGenerationDocumentContext {
+  documentId: number;
+  documentName: string;
+  documentWidth?: number | null;
+  documentHeight?: number | null;
 }
 
 export interface GenerationTaskOutput {
@@ -38,6 +50,7 @@ export interface RunGenerationTaskOptions {
   maskMode: MaskMode;
   registrationQuality?: RegistrationQuality;
   eraseStencilLayerId?: number | null;
+  documentContext?: PinnedGenerationDocumentContext;
   autoPlace?: boolean;
   execute: (
     context: GenerationTaskExecutionContext,
@@ -61,7 +74,7 @@ export interface RunGenerationTaskResult {
 export async function runGenerationTask(
   options: RunGenerationTaskOptions,
 ): Promise<RunGenerationTaskResult> {
-  const ctx = getCurrentDocumentContext();
+  const ctx = options.documentContext ?? getCurrentDocumentContext();
   if (!ctx) {
     if (options.onNoDocument) {
       await options.onNoDocument();
@@ -86,10 +99,19 @@ export async function runGenerationTask(
     return { taskId: null, status: "failed", placed: false };
   }
 
+  const pinnedWidth =
+    options.documentContext?.documentWidth ??
+    created.documentWidth ??
+    ctx.documentWidth;
+  const pinnedHeight =
+    options.documentContext?.documentHeight ??
+    created.documentHeight ??
+    ctx.documentHeight;
   const targetDocument: DocumentTargetSnapshot = {
-    documentId: created.documentId,
-    width: created.documentWidth ?? ctx.documentWidth,
-    height: created.documentHeight ?? ctx.documentHeight,
+    documentId: created.documentId ?? ctx.documentId,
+    ...(typeof pinnedWidth === "number" && typeof pinnedHeight === "number"
+      ? { width: pinnedWidth, height: pinnedHeight }
+      : {}),
   };
   const callbacks = taskGenerationCallbacks(created.taskId);
   const isCancelled = () => isTaskCancellationRequested(created.taskId);

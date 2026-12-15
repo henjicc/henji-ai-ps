@@ -29,8 +29,22 @@ const mocks = vi.hoisted(() => {
     bounds: { left: 0, top: 0, right: 100, bottom: 100, width: 100, height: 100 },
     delete: vi.fn(),
   };
+  const imageDataDispose = vi.fn(async () => undefined);
+  const createImageDataFromBuffer = vi.fn(async (buf: Uint8Array, opts: Record<string, unknown>) => ({
+    buf,
+    opts,
+    dispose: imageDataDispose,
+  }));
+  const putSelection = vi.fn(async () => undefined);
   const document = {
     id: 42,
+    width: 100,
+    height: 100,
+    selection: {
+      load: vi.fn(async () => undefined),
+      expand: vi.fn(async () => undefined),
+      deselect: vi.fn(async () => undefined),
+    },
     layers: [oldLayer] as Array<
       typeof oldLayer | typeof otherLayer | typeof newLayer
     >,
@@ -55,6 +69,9 @@ const mocks = vi.hoisted(() => {
     document,
     hostControl,
     appMock,
+    imageDataDispose,
+    createImageDataFromBuffer,
+    putSelection,
     batchPlay: vi.fn(),
     executeAsModal: vi.fn(),
   };
@@ -64,6 +81,10 @@ vi.mock("../host", () => ({
   app: mocks.appMock,
   core: { executeAsModal: mocks.executeAsModal },
   action: { batchPlay: mocks.batchPlay },
+  imaging: {
+    createImageDataFromBuffer: mocks.createImageDataFromBuffer,
+    putSelection: mocks.putSelection,
+  },
   fs: {
     getTemporaryFolder: vi.fn(async () => ({
       createFile: vi.fn(async () => mocks.tempFile),
@@ -100,6 +121,14 @@ describe("generated layer placement failure safety", () => {
     mocks.otherLayer.delete.mockReset();
     mocks.newLayer.name = "";
     mocks.newLayer.delete.mockReset();
+    mocks.document.width = 100;
+    mocks.document.height = 100;
+    mocks.document.selection.load.mockClear();
+    mocks.document.selection.expand.mockClear();
+    mocks.document.selection.deselect.mockClear();
+    mocks.imageDataDispose.mockClear();
+    mocks.createImageDataFromBuffer.mockClear();
+    mocks.putSelection.mockClear();
     mocks.document.layers = [mocks.otherLayer, mocks.oldLayer];
     mocks.document.activeLayers = [mocks.oldLayer];
     mocks.appMock.documents = [mocks.document];
@@ -505,6 +534,140 @@ describe("generated layer placement failure safety", () => {
 
     expect(mocks.oldLayer.delete).not.toHaveBeenCalled();
     expect(mocks.hostControl.resumeHistory).toHaveBeenCalledOnce();
+    expect(mocks.hostControl.resumeHistory).toHaveBeenCalledWith(99, false);
+  });
+
+  it("reconstructs soft-edge, scaled, and boundary reveal masks via Photoshop 25.0+ Imaging API when stencil layer is gone (3.3)", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        new Response(new Uint8Array([1, 2, 3]), { status: 200 }),
+      ),
+    );
+    const scaledSoftMask = {
+      width: 2,
+      height: 2,
+      bounds: { left: 0, top: 0, width: 4, height: 4 },
+      documentWidth: 100,
+      documentHeight: 100,
+      expandPixels: 6,
+      data: new Uint8Array([0, 128, 128, 255]),
+    };
+
+    const createdId = await placeImageToSelection(
+      "https://example.invalid/erased.png",
+      { left: 0, top: 0, width: 40, height: 40 },
+      "Erase Result",
+      25,
+      42,
+      "none",
+      null,
+      false,
+      undefined,
+      { revealMask: scaledSoftMask, requireRevealMask: true },
+    );
+
+    expect(createdId).toBe(8);
+    expect(mocks.createImageDataFromBuffer).toHaveBeenCalledWith(
+      expect.any(Uint8Array),
+      expect.objectContaining({
+        width: 4,
+        height: 4,
+        components: 1,
+        colorSpace: "Grayscale",
+      }),
+    );
+    const writtenBuffer = mocks.createImageDataFromBuffer.mock.calls[0][0] as Uint8Array;
+    expect(writtenBuffer).toHaveLength(16);
+    // Soft corners & interpolated interior preserved (0 -> intermediate -> 255).
+    expect(writtenBuffer[0]).toBe(0);
+    expect(writtenBuffer[15]).toBe(255);
+    expect(writtenBuffer[5]).toBeGreaterThan(0);
+    expect(writtenBuffer[5]).toBeLessThan(255);
+    expect(mocks.putSelection).toHaveBeenCalledWith(
+      expect.objectContaining({
+        documentID: 42,
+        replace: true,
+        targetBounds: { left: 0, top: 0, width: 4, height: 4 },
+      }),
+    );
+    expect(mocks.document.selection.expand).toHaveBeenCalledWith(6, false);
+    expect(mocks.document.selection.deselect).toHaveBeenCalledOnce();
+    expect(mocks.imageDataDispose).toHaveBeenCalledOnce();
+    expect(mocks.hostControl.resumeHistory).toHaveBeenCalledWith(99, true);
+  });
+
+  it("fails closed and rolls back history when erase reveal mask is missing or document dimensions do not match (3.3)", async () => {
+    const fetchMock = vi.fn(async () =>
+      new Response(new Uint8Array([1, 2, 3]), { status: 200 }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    // 1. Missing both stencil and revealMask when requireRevealMask is true -> fails before fetch/modal.
+    await expect(
+      placeImageToSelection(
+        "https://example.invalid/erased.png",
+        { left: 0, top: 0, width: 40, height: 40 },
+        "Erase Result",
+        25,
+        42,
+        "none",
+        null,
+        false,
+        undefined,
+        { revealMask: null, requireRevealMask: true },
+      ),
+    ).rejects.toThrow(/reveal mask is missing or corrupted/i);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(mocks.executeAsModal).not.toHaveBeenCalled();
+
+    // 2. Stencil layer ID missing from document and no revealMask -> rolls back history instead of skipping mask.
+    await expect(
+      placeImageToSelection(
+        "https://example.invalid/erased.png",
+        { left: 0, top: 0, width: 40, height: 40 },
+        "Erase Result",
+        25,
+        42,
+        "none",
+        999,
+        false,
+        undefined,
+        { revealMask: null, requireRevealMask: true },
+      ),
+    ).rejects.toThrow(/reveal mask is missing or corrupted/i);
+    expect(mocks.hostControl.resumeHistory).toHaveBeenCalledWith(99, false);
+
+    // 3. Target document resized since capture -> rejects and rolls back history.
+    mocks.hostControl.resumeHistory.mockClear();
+    mocks.document.layers = [mocks.otherLayer, mocks.oldLayer];
+    mocks.document.activeLayers = [mocks.oldLayer];
+    mocks.document.width = 200;
+    await expect(
+      placeImageToSelection(
+        "https://example.invalid/erased.png",
+        { left: 0, top: 0, width: 40, height: 40 },
+        "Erase Result",
+        25,
+        42,
+        "none",
+        null,
+        false,
+        undefined,
+        {
+          revealMask: {
+            width: 2,
+            height: 2,
+            bounds: { left: 0, top: 0, width: 2, height: 2 },
+            documentWidth: 100,
+            documentHeight: 100,
+            expandPixels: 4,
+            data: new Uint8Array([0, 128, 255, 255]),
+          },
+          requireRevealMask: true,
+        },
+      ),
+    ).rejects.toThrow(/dimensions.*do not match/i);
     expect(mocks.hostControl.resumeHistory).toHaveBeenCalledWith(99, false);
   });
 });

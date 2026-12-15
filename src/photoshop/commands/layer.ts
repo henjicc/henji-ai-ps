@@ -1,4 +1,4 @@
-import { app, action, fs, formats } from "../host";
+import { app, action, fs, formats, imaging } from "../host";
 import { runInModal } from "../modal";
 import { assertBatchPlaySucceeded } from "../batch-play/result";
 import { readImageBytes } from "../../infrastructure/network/read-image";
@@ -6,6 +6,12 @@ import { base64ToArrayBuffer } from "../../shared/utils";
 import { getLayerColor } from "../../infrastructure/storage";
 import { registrationPlacement } from "../../core/registration";
 import { t } from "../../i18n";
+import {
+  computeEraseExpandPixels,
+  isValidEraseRevealMask,
+  resampleGrayscaleMask,
+  type EraseRevealMask,
+} from "../../tools/erase/geometry";
 import type { SelectionBounds } from "../queries/selection";
 
 type PsDoc = NonNullable<typeof app.activeDocument>;
@@ -33,6 +39,10 @@ interface HistoryControl {
 type Region = Pick<SelectionBounds, "left" | "top" | "width" | "height">;
 export type MaskMode = "auto" | "selection" | "hidden" | "none";
 export type PlacedLayerFinalizer = (layerId: number) => Promise<void>;
+export interface EraseRevealOptions {
+  revealMask?: EraseRevealMask | null;
+  requireRevealMask?: boolean;
+}
 
 function getDocumentById(documentId?: number): PsDoc | null {
   if (!documentId) return app.activeDocument || null;
@@ -85,13 +95,6 @@ function getHistoryControl(executionContext: unknown): HistoryControl {
 }
 
 type BatchPlayCommand = { _obj: string; [k: string]: unknown };
-
-// Erase masks come from a freehand painted shape (not a placed image's own
-// rectangular bounds), so the mask source is expanded outward by a small
-// fraction of its own size before feathering — see `applyRevealMaskFromLayer`.
-const ERASE_MASK_EXPAND_RATIO = 0.08;
-const ERASE_MASK_EXPAND_MIN = 4;
-const ERASE_MASK_EXPAND_MAX = 50;
 
 /** "Make reveal-selection mask" + optional feather, assuming the desired
  *  selection is already active. Shared tail for `applySelectionMask`
@@ -164,20 +167,9 @@ async function applySelectionMask(featherRadius?: number): Promise<void> {
  *  the source layer afterward — its only purpose is supplying this mask. */
 async function applyRevealMaskFromLayer(
   doc: PsDoc,
-  sourceLayerId: number,
+  sourceLayer: LayerNodeLike,
   featherRadius?: number,
 ): Promise<void> {
-  const sourceLayer = findLayerById(
-    doc.layers as unknown as readonly LayerNodeLike[],
-    sourceLayerId,
-  );
-  if (!sourceLayer) {
-    console.warn(
-      `[Layer] Reveal-source layer ${sourceLayerId} not found, skipping mask`,
-    );
-    return;
-  }
-
   await doc.selection.load(
     sourceLayer as unknown as Parameters<typeof doc.selection.load>[0],
   );
@@ -189,14 +181,7 @@ async function applyRevealMaskFromLayer(
   const boundsHeight = bounds
     ? (bounds.height ?? bounds.bottom - bounds.top)
     : 0;
-  const strokeSize = Math.max(boundsWidth, boundsHeight);
-  const expandPixels = Math.min(
-    ERASE_MASK_EXPAND_MAX,
-    Math.max(
-      ERASE_MASK_EXPAND_MIN,
-      Math.round(strokeSize * ERASE_MASK_EXPAND_RATIO),
-    ),
-  );
+  const expandPixels = computeEraseExpandPixels(boundsWidth, boundsHeight);
   await doc.selection.expand(expandPixels, false);
 
   const maskCommands = buildMaskAndFeatherCommands(featherRadius);
@@ -207,8 +192,92 @@ async function applyRevealMaskFromLayer(
     expectedCount: maskCommands.length,
     fallbackMessage: "Failed to apply erase reveal mask",
   });
+  await doc.selection.deselect?.();
   if (typeof sourceLayer.delete === "function") {
     await sourceLayer.delete();
+  }
+}
+
+/**
+ * Reconstruct the exact erase reveal mask from a persisted 8-bit grayscale
+ * `EraseRevealMask` using Photoshop 25.0.0+ native Imaging + Selection APIs.
+ * Fails closed when document dimensions or mask bytes do not match.
+ */
+async function applyRevealMaskFromData(
+  doc: PsDoc,
+  mask: EraseRevealMask,
+  featherRadius?: number,
+): Promise<void> {
+  if (!isValidEraseRevealMask(mask)) {
+    throw new Error("Erase reveal mask is missing or corrupted");
+  }
+  if (doc.width !== mask.documentWidth || doc.height !== mask.documentHeight) {
+    throw new Error(
+      `Target document dimensions (${doc.width}x${doc.height}) do not match erase mask (${mask.documentWidth}x${mask.documentHeight})`,
+    );
+  }
+  if (
+    typeof imaging?.createImageDataFromBuffer !== "function" ||
+    typeof imaging?.putSelection !== "function"
+  ) {
+    throw new Error("Photoshop Imaging API putSelection is unavailable");
+  }
+
+  const targetLeft = Math.round(mask.bounds.left);
+  const targetTop = Math.round(mask.bounds.top);
+  const targetWidth = Math.max(1, Math.round(mask.bounds.width));
+  const targetHeight = Math.max(1, Math.round(mask.bounds.height));
+  if (
+    targetLeft < 0 ||
+    targetTop < 0 ||
+    targetLeft + targetWidth > doc.width ||
+    targetTop + targetHeight > doc.height
+  ) {
+    throw new Error("Erase reveal mask bounds exceed target document");
+  }
+
+  const pixels = resampleGrayscaleMask(
+    mask.data,
+    mask.width,
+    mask.height,
+    targetWidth,
+    targetHeight,
+  );
+  const imageData = await imaging.createImageDataFromBuffer(pixels, {
+    width: targetWidth,
+    height: targetHeight,
+    components: 1,
+    chunky: false,
+    colorSpace: "Grayscale",
+    colorProfile: "Gray Gamma 2.2",
+  });
+  try {
+    await imaging.putSelection({
+      documentID: doc.id,
+      imageData,
+      replace: true,
+      targetBounds: {
+        left: targetLeft,
+        top: targetTop,
+        width: targetWidth,
+        height: targetHeight,
+      },
+      commandName: "Restore Erase Selection",
+    });
+    if (mask.expandPixels > 0) {
+      await doc.selection.expand(mask.expandPixels, false);
+    }
+    const maskCommands = buildMaskAndFeatherCommands(featherRadius);
+    const results = await action.batchPlay(maskCommands, {
+      synchronousExecution: true,
+    });
+    assertBatchPlaySucceeded(results, {
+      expectedCount: maskCommands.length,
+      fallbackMessage: "Failed to apply restored erase reveal mask",
+    });
+    await doc.selection.deselect?.();
+  } finally {
+    await imageData.dispose();
   }
 }
 
@@ -360,6 +429,8 @@ interface PlacementTransactionOptions {
   targetDocumentId?: number;
   maskMode: MaskMode;
   revealFromLayerId?: number | null;
+  revealMask?: EraseRevealMask | null;
+  requireRevealMask?: boolean;
   deferRegionPlacement: boolean;
   finalizeBeforeCommit?: PlacedLayerFinalizer;
   replaceLayerId?: number;
@@ -376,6 +447,8 @@ async function executeImagePlacement(
     targetDocumentId,
     maskMode,
     revealFromLayerId,
+    revealMask,
+    requireRevealMask,
     deferRegionPlacement,
     finalizeBeforeCommit,
     replaceLayerId,
@@ -383,6 +456,13 @@ async function executeImagePlacement(
 
   if (!imageUrl) {
     throw new Error("placeImageToSelection received undefined imageUrl");
+  }
+  if (
+    requireRevealMask &&
+    revealFromLayerId == null &&
+    !isValidEraseRevealMask(revealMask)
+  ) {
+    throw new Error("Erase reveal mask is missing or corrupted");
   }
   console.log(
     "placeImageToSelection called with:",
@@ -534,12 +614,30 @@ async function executeImagePlacement(
             );
           }
 
-          if (revealFromLayerId != null) {
-            await applyRevealMaskFromLayer(
-              currentDoc,
-              revealFromLayerId,
-              featherRadius,
-            );
+          if (
+            revealFromLayerId != null ||
+            revealMask != null ||
+            requireRevealMask
+          ) {
+            const sourceLayer =
+              revealFromLayerId != null
+                ? findLayerById(postPlacementLayers, revealFromLayerId)
+                : null;
+            if (sourceLayer) {
+              await applyRevealMaskFromLayer(
+                currentDoc,
+                sourceLayer,
+                featherRadius,
+              );
+            } else if (revealMask != null) {
+              await applyRevealMaskFromData(
+                currentDoc,
+                revealMask,
+                featherRadius,
+              );
+            } else {
+              throw new Error("Erase reveal mask is missing or corrupted");
+            }
           } else if (maskMode === "selection") {
             await applySelectionMask(featherRadius);
           } else if (maskMode === "hidden") {
@@ -631,6 +729,7 @@ export async function placeImageToSelection(
   /** Finish native-size post-processing before the outer placement modal and
    * history state are committed. The layer remains visible throughout. */
   finalizeBeforeCommit?: PlacedLayerFinalizer,
+  revealOptions?: EraseRevealOptions,
 ): Promise<number | null> {
   return executeImagePlacement({
     imageUrl,
@@ -640,6 +739,8 @@ export async function placeImageToSelection(
     targetDocumentId,
     maskMode,
     revealFromLayerId,
+    revealMask: revealOptions?.revealMask,
+    requireRevealMask: revealOptions?.requireRevealMask,
     deferRegionPlacement,
     finalizeBeforeCommit,
   });
@@ -659,6 +760,7 @@ export async function replaceLayerContent(
   maskMode: MaskMode = "selection",
   deferRegionPlacement = false,
   finalizeBeforeCommit?: PlacedLayerFinalizer,
+  revealOptions?: EraseRevealOptions & { revealFromLayerId?: number | null },
 ): Promise<number | null> {
   return executeImagePlacement({
     imageUrl,
@@ -667,6 +769,9 @@ export async function replaceLayerContent(
     featherRadius,
     targetDocumentId,
     maskMode,
+    revealFromLayerId: revealOptions?.revealFromLayerId,
+    revealMask: revealOptions?.revealMask,
+    requireRevealMask: revealOptions?.requireRevealMask,
     deferRegionPlacement,
     finalizeBeforeCommit,
     replaceLayerId: layerId,

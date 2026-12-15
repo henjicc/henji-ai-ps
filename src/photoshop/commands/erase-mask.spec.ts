@@ -24,19 +24,35 @@ const mocks = vi.hoisted(() => {
     duplicate: vi.fn(),
     delete: vi.fn(async () => 0),
   };
+  const tempFile = {
+    read: vi.fn(async () => new Uint8Array([1, 2, 3, 4]).buffer),
+    delete: vi.fn(async () => 0),
+  };
+  const imageDataDispose = vi.fn(async () => undefined);
+  const getSelection = vi.fn();
+  const hostControl = {
+    suspendHistory: vi.fn(async () => 55),
+    resumeHistory: vi.fn(async () => undefined),
+  };
   const document = {
     id: 7,
     width: 100,
     height: 100,
     layers: [] as Array<typeof stencil | typeof redLayer>,
+    activeLayers: [] as Array<typeof stencil | typeof redLayer>,
     selection: {
       bounds: { left: 0, top: 0, right: 20, bottom: 20 },
       load: vi.fn(async () => undefined),
+      selectAll: vi.fn(async () => undefined),
+      deselect: vi.fn(async () => undefined),
       expand: vi.fn(async () => undefined),
       contract: vi.fn(async () => undefined),
       smooth: vi.fn(async () => undefined),
     },
     createPixelLayer: vi.fn(),
+    crop: vi.fn(async () => undefined),
+    resizeImage: vi.fn(async () => undefined),
+    flatten: vi.fn(async () => undefined),
   };
   const documentB = {
     id: 8,
@@ -65,8 +81,14 @@ const mocks = vi.hoisted(() => {
     document,
     documentB,
     appMock,
+    tempFile,
+    imageDataDispose,
+    getSelection,
+    hostControl,
     batchPlay: vi.fn(async () => [{}]),
-    executeAsModal: vi.fn(async (callback: () => Promise<void>) => callback()),
+    executeAsModal: vi.fn(async (callback: (ctx: unknown) => Promise<void>) =>
+      callback({ hostControl }),
+    ),
   };
 });
 
@@ -74,8 +96,14 @@ vi.mock("../host", () => ({
   app: mocks.appMock,
   core: { executeAsModal: mocks.executeAsModal },
   action: { batchPlay: mocks.batchPlay },
-  fs: {},
-  formats: {},
+  imaging: { getSelection: mocks.getSelection },
+  fs: {
+    getTemporaryFolder: vi.fn(async () => ({
+      createFile: vi.fn(async () => mocks.tempFile),
+    })),
+    createSessionToken: vi.fn(async () => "tok"),
+  },
+  formats: { binary: Symbol("binary") },
 }));
 
 vi.mock("../../infrastructure/storage", () => ({
@@ -83,9 +111,20 @@ vi.mock("../../infrastructure/storage", () => ({
   getRatioPresets: vi.fn(() => []),
 }));
 
-vi.mock("../../tools/erase/geometry", () => ({
-  computeExpandedRegion: vi.fn(),
-}));
+vi.mock("../../tools/erase/geometry", async () => {
+  const actual = await vi.importActual<
+    typeof import("../../tools/erase/geometry")
+  >("../../tools/erase/geometry");
+  return {
+    ...actual,
+    computeExpandedRegion: vi.fn((bbox: { left: number; top: number; width: number; height: number }) => ({
+      left: Math.max(0, bbox.left - 8),
+      top: Math.max(0, bbox.top - 8),
+      width: Math.min(100, bbox.width + 16),
+      height: Math.min(100, bbox.height + 16),
+    })),
+  };
+});
 
 import {
   applySelectionAdjustment,
@@ -109,7 +148,19 @@ describe("erase input capture cleanup", () => {
         mocks.document.layers.push(mocks.stencil);
         return mocks.stencil;
       });
+    mocks.stencil.bounds = { left: 0, top: 0, width: 0, height: 0 };
+    mocks.document.width = 100;
+    mocks.document.height = 100;
     mocks.document.layers = [];
+    mocks.document.activeLayers = [];
+    mocks.document.crop.mockClear();
+    mocks.document.resizeImage.mockClear();
+    mocks.document.flatten.mockClear();
+    mocks.document.selection.deselect.mockClear();
+    mocks.hostControl.suspendHistory.mockClear();
+    mocks.hostControl.resumeHistory.mockClear();
+    mocks.imageDataDispose.mockClear();
+    mocks.getSelection.mockReset();
     mocks.documentB.layers = [mocks.docBRedLayer];
     mocks.appMock.documents = [mocks.document, mocks.documentB];
     mocks.appMock.activeDocument = mocks.document;
@@ -171,5 +222,89 @@ describe("erase input capture cleanup", () => {
 
     expect(mocks.document.selection.load).toHaveBeenCalledWith(mocks.redLayer);
     expect(mocks.documentB.selection.load).not.toHaveBeenCalled();
+  });
+
+  it("captures full-resolution soft-edge revealMask before cropping and preserves boundary + expand semantics (3.3)", async () => {
+    const softPixels = new Uint8Array([0, 64, 192, 255]);
+    mocks.stencil.bounds = { left: 0, top: 0, width: 2, height: 2 };
+    mocks.redLayer.bounds = { left: 0, top: 0, width: 2, height: 2 };
+    mocks.document.layers = [mocks.redLayer];
+    const order: string[] = [];
+    mocks.getSelection.mockImplementationOnce(async () => {
+      order.push("getSelection");
+      return {
+        sourceBounds: { left: 0, top: 0, right: 2, bottom: 2 },
+        imageData: {
+          width: 2,
+          height: 2,
+          components: 1,
+          getData: vi.fn(async () => softPixels),
+          dispose: mocks.imageDataDispose,
+        },
+      };
+    });
+    mocks.document.crop.mockImplementationOnce(async () => {
+      order.push("crop");
+    });
+
+    const result = await captureEraseInputs(11, "task-soft", {
+      documentId: 7,
+      width: 100,
+      height: 100,
+    });
+
+    expect(order).toEqual(["getSelection", "crop"]);
+    expect(result.revealMask).toEqual({
+      width: 2,
+      height: 2,
+      bounds: { left: 0, top: 0, width: 2, height: 2 },
+      documentWidth: 100,
+      documentHeight: 100,
+      expandPixels: 4,
+      data: softPixels,
+    });
+    expect(mocks.imageDataDispose).toHaveBeenCalledOnce();
+    expect(mocks.hostControl.resumeHistory).toHaveBeenCalledWith(55, false);
+  });
+
+  it("caps stored revealMask grid via targetSize for oversized strokes while keeping full document-space bounds (3.3)", async () => {
+    mocks.document.width = 4000;
+    mocks.document.height = 3000;
+    mocks.stencil.bounds = { left: 0, top: 0, width: 4000, height: 3000 };
+    mocks.getSelection.mockResolvedValueOnce({
+      sourceBounds: { left: 0, top: 0, right: 4000, bottom: 3000 },
+      imageData: {
+        width: 2,
+        height: 2,
+        components: 1,
+        getData: vi.fn(async () => new Uint8Array([32, 128, 255, 255])),
+        dispose: mocks.imageDataDispose,
+      },
+    });
+
+    const result = await captureEraseInputsFromSelection("task-huge", {
+      documentId: 7,
+      width: 4000,
+      height: 3000,
+    });
+
+    expect(mocks.getSelection).toHaveBeenCalledWith(
+      expect.objectContaining({
+        documentID: 7,
+        sourceBounds: { left: 0, top: 0, right: 4000, bottom: 3000 },
+        targetSize: expect.objectContaining({
+          width: expect.any(Number),
+          height: expect.any(Number),
+        }),
+      }),
+    );
+    expect(result.revealMask.bounds).toEqual({
+      left: 0,
+      top: 0,
+      width: 4000,
+      height: 3000,
+    });
+    expect(result.revealMask.expandPixels).toBe(50);
+    expect(mocks.imageDataDispose).toHaveBeenCalledOnce();
   });
 });

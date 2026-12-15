@@ -1,4 +1,4 @@
-import { app, core, action, fs, formats } from "../host";
+import { app, core, action, fs, formats, imaging } from "../host";
 import { assertBatchPlaySucceeded } from "../batch-play/result";
 import {
   assertDocumentMatchesSnapshot,
@@ -7,7 +7,13 @@ import {
 } from "../queries/document-identity";
 import { arrayBufferToBase64 } from "../../shared/utils";
 import { clampToMaxPixels } from "../../shared/utils/size";
-import { computeExpandedRegion, type Rect } from "../../tools/erase/geometry";
+import {
+  computeEraseExpandPixels,
+  computeExpandedRegion,
+  isValidEraseRevealMask,
+  type EraseRevealMask,
+  type Rect,
+} from "../../tools/erase/geometry";
 import { isAdjustRatioEnabled, getRatioPresets } from "../../infrastructure/storage";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -19,6 +25,9 @@ type PsLayer = PsDoc["layers"][number];
 // (`getSelectionBase64`), applied once after cropping so the image and mask
 // exports always share identical dimensions.
 const MAX_ERASE_PIXELS = 36000000;
+// Upper bound for persisted reveal-mask pixel grid (4MP = ~4MB max grayscale);
+// smaller strokes keep exact 1:1 native document resolution.
+export const MAX_ERASE_MASK_PIXELS = 4_194_304;
 
 function resolveTargetDocument(
   target?: number | DocumentTargetSnapshot,
@@ -246,6 +255,121 @@ export interface CaptureEraseResult {
   /** Hidden layer holding the painted shape; kept until backfill builds the
    *  result's reveal-mask from it, then deleted. */
   stencilLayerId: number;
+  /** Document-space 8-bit reveal mask captured before crop/downscale so
+   *  placement can safely reconstruct the exact region after restart or rebind. */
+  revealMask: EraseRevealMask;
+}
+
+function extractGrayscaleChannel(
+  raw: Uint8Array | Uint16Array | Float32Array,
+  pixelCount: number,
+  components: number,
+): Uint8Array {
+  const step = Math.max(1, components);
+  const out = new Uint8Array(pixelCount);
+  if (raw instanceof Uint8Array) {
+    if (step === 1 && raw.length >= pixelCount) {
+      out.set(raw.subarray(0, pixelCount));
+      return out;
+    }
+    for (let i = 0; i < pixelCount; i++) {
+      out[i] = raw[i * step] ?? 0;
+    }
+    return out;
+  }
+  if (raw instanceof Uint16Array) {
+    for (let i = 0; i < pixelCount; i++) {
+      out[i] = Math.round(((raw[i * step] ?? 0) * 255) / 65535);
+    }
+    return out;
+  }
+  for (let i = 0; i < pixelCount; i++) {
+    const v = raw[i * step] ?? 0;
+    out[i] = Math.max(0, Math.min(255, Math.round(v * 255)));
+  }
+  return out;
+}
+
+/**
+ * Capture the stencil layer's exact 8-bit grayscale transparency in full document
+ * coordinates BEFORE cropping or downscaling for the remote provider.
+ */
+async function captureRevealMaskFromStencil(
+  doc: PsDoc,
+  stencilLayer: PsLayer,
+  bbox: Rect,
+  docWidth: number,
+  docHeight: number,
+): Promise<EraseRevealMask> {
+  if (typeof imaging?.getSelection !== "function") {
+    throw new Error("Photoshop Imaging API getSelection is unavailable");
+  }
+  const left = Math.max(0, Math.floor(bbox.left));
+  const top = Math.max(0, Math.floor(bbox.top));
+  const right = Math.min(docWidth, Math.ceil(bbox.left + bbox.width));
+  const bottom = Math.min(docHeight, Math.ceil(bbox.top + bbox.height));
+  const captureWidth = right - left;
+  const captureHeight = bottom - top;
+  if (captureWidth <= 0 || captureHeight <= 0) {
+    throw new Error("erase_no_paint");
+  }
+
+  const target = clampToMaxPixels(
+    captureWidth,
+    captureHeight,
+    MAX_ERASE_MASK_PIXELS,
+  );
+  const scaled =
+    target.width !== captureWidth || target.height !== captureHeight;
+
+  await doc.selection.load(stencilLayer);
+  const selectionResult = await imaging.getSelection({
+    documentID: doc.id,
+    sourceBounds: { left, top, right, bottom },
+    ...(scaled ? { targetSize: target } : {}),
+  });
+  let revealMask: EraseRevealMask;
+  try {
+    const imageData = selectionResult?.imageData;
+    if (!imageData || imageData.width <= 0 || imageData.height <= 0) {
+      throw new Error("erase_no_paint");
+    }
+    const raw = await imageData.getData({ chunky: true, fullRange: true });
+    const pixelCount = imageData.width * imageData.height;
+    const data = extractGrayscaleChannel(
+      raw,
+      pixelCount,
+      imageData.components ?? 1,
+    );
+    const sb = selectionResult.sourceBounds;
+    const sbLeft = Math.max(0, Math.floor(sb?.left ?? left));
+    const sbTop = Math.max(0, Math.floor(sb?.top ?? top));
+    const sbRight = Math.min(docWidth, Math.ceil(sb?.right ?? right));
+    const sbBottom = Math.min(docHeight, Math.ceil(sb?.bottom ?? bottom));
+    const bounds: Rect = {
+      left: sbLeft,
+      top: sbTop,
+      width: sbRight - sbLeft,
+      height: sbBottom - sbTop,
+    };
+    revealMask = {
+      width: imageData.width,
+      height: imageData.height,
+      bounds,
+      documentWidth: docWidth,
+      documentHeight: docHeight,
+      expandPixels: computeEraseExpandPixels(bbox.width, bbox.height),
+      data,
+    };
+  } finally {
+    await selectionResult?.imageData?.dispose?.();
+  }
+
+  if (!isValidEraseRevealMask(revealMask)) {
+    throw new Error("erase_no_paint");
+  }
+  await doc.selection.deselect();
+  return revealMask;
 }
 
 /**
@@ -374,6 +498,7 @@ async function captureFromStencilLayer(
     overwrite: true,
   });
 
+  let revealMask: EraseRevealMask | null = null;
   try {
     await core.executeAsModal(
       async (executionContext) => {
@@ -392,6 +517,18 @@ async function captureFromStencilLayer(
         }
 
         try {
+          const initialStencilLayer = doc.layers.find(
+            (l) => l.id === stencilLayerId,
+          );
+          if (!initialStencilLayer) throw new Error("Stencil layer missing");
+          revealMask = await captureRevealMaskFromStencil(
+            doc,
+            initialStencilLayer,
+            bbox,
+            pinnedSnapshot.width!,
+            pinnedSnapshot.height!,
+          );
+
           await doc.crop({
             left: region.left,
             top: region.top,
@@ -473,7 +610,10 @@ async function captureFromStencilLayer(
       readFileAsBase64(maskFile, "image/png"),
     ]);
 
-    return { image, mask, region, stencilLayerId };
+    if (!revealMask) {
+      throw new Error("Failed to capture erase reveal mask");
+    }
+    return { image, mask, region, stencilLayerId, revealMask };
   } finally {
     try {
       await imageFile.delete();

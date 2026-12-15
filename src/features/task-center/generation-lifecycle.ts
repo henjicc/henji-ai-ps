@@ -2,6 +2,7 @@ import type { GenerationCheckpoint } from "../../core/types/generation-checkpoin
 import { ensureTaskAssets } from "./task-assets";
 import type { RegistrationFrame } from "../../core/registration";
 import type { SelectionBounds } from "../../photoshop/queries/selection";
+import type { EraseRevealMask } from "../../tools/erase/geometry";
 import { getDefaultSdkGenerationBridge } from "../../infrastructure/ai-sdk/generation-client";
 import { sanitizeLogValue } from "../../infrastructure/ai-sdk/logger";
 import { persistTaskCheckpointImmediately } from "../../store/task-persistence";
@@ -17,8 +18,12 @@ const activeResumes = new Set<string>();
 
 export function taskGenerationCallbacks(taskId: string) {
   return {
-    onPrepared(bounds: SelectionBounds, reference: RegistrationFrame | null) {
-      useTaskStore.getState().prepareTask(taskId, bounds, reference);
+    onPrepared(
+      bounds: SelectionBounds,
+      reference: RegistrationFrame | null,
+      eraseMask?: EraseRevealMask | null,
+    ) {
+      useTaskStore.getState().prepareTask(taskId, bounds, reference, eraseMask);
     },
     async onPending(checkpoint: GenerationCheckpoint) {
       useTaskStore.getState().checkpointTask(taskId, checkpoint);

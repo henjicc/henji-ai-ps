@@ -685,4 +685,144 @@ describe("task history persistence", () => {
     expect(indexFile.content).toBe(original);
     await clearPersistedTaskHistory();
   });
+
+  it("persists eraseMask as an independent asset outside history.json/checkpoint and preserves it after checkpoint cleanup (3.3)", async () => {
+    const eraseMask = {
+      width: 2,
+      height: 2,
+      bounds: { left: 4, top: 8, width: 2, height: 2 },
+      documentWidth: 100,
+      documentHeight: 80,
+      expandPixels: 4,
+      data: new Uint8Array([0, 64, 192, 255]),
+    };
+    const runningErase = makeTask("erase-1", {
+      tabType: "erase",
+      status: "running",
+      completedAt: null,
+      resultUrls: [],
+      currentSelectedUrl: null,
+      registrationReference: null,
+      eraseStencilLayerId: 77,
+      eraseMask,
+      checkpoint: {
+        sdkModelId: "fal-bria-eraser",
+        taskId: "https://queue.fal.run/fal-ai/bria/eraser/requests/req-9/status",
+        params: {},
+        providerId: "fal",
+      },
+    });
+    await persistTaskCheckpointImmediately({ [runningErase.taskId]: runningErase });
+
+    const folder = (await dataFolder.getEntry(
+      HISTORY_FOLDER_NAME,
+    )) as MemoryFolder;
+    const rawIndex = String(
+      await ((await folder.getEntry("history.json")) as MemoryFile).read(),
+    );
+    const rawCheckpoint = String(
+      await (
+        (await folder.getEntry("erase-1_checkpoint.json")) as MemoryFile
+      ).read(),
+    );
+    expect(folder.entries.has("erase-1_erase_mask.bin")).toBe(true);
+    expect(rawIndex).not.toContain("192");
+    expect(rawCheckpoint).not.toContain("erase_mask");
+
+    // Lazy restore defers reading the mask file until loadDeferredHistoryAssets.
+    const maskFile = (await folder.getEntry(
+      "erase-1_erase_mask.bin",
+    )) as MemoryFile;
+    const maskReadSpy = vi.spyOn(maskFile, "read");
+    const lazyRestored = await loadPersistedTaskHistory({ lazyAssets: true });
+    expect(lazyRestored["erase-1"].eraseStencilLayerId).toBeNull();
+    expect(lazyRestored["erase-1"].eraseMask).toBeNull();
+    expect(lazyRestored["erase-1"].checkpoint?.taskId).toContain("req-9");
+    expect(maskReadSpy).not.toHaveBeenCalled();
+
+    const loaded = await loadDeferredHistoryAssets("erase-1");
+    expect(maskReadSpy).toHaveBeenCalledOnce();
+    expect(loaded.eraseMask).toEqual(eraseMask);
+
+    // Completing the task clears checkpoint while keeping erase_mask.bin intact.
+    const completedErase = makeTask("erase-1", {
+      tabType: "erase",
+      status: "completed",
+      resultUrls: ["https://example.com/erased.png"],
+      currentSelectedUrl: "https://example.com/erased.png",
+      registrationReference: null,
+      eraseStencilLayerId: null,
+      eraseMask: loaded.eraseMask,
+      checkpoint: undefined,
+    });
+    await persistTaskHistoryImmediately({
+      [completedErase.taskId]: completedErase,
+    });
+    // One more commit flushes previous backup reference to checkpoint.
+    await persistTaskHistoryImmediately({
+      [completedErase.taskId]: completedErase,
+    });
+    expect(folder.entries.has("erase-1_checkpoint.json")).toBe(false);
+    expect(folder.entries.has("erase-1_erase_mask.bin")).toBe(true);
+
+    const restoredCompleted = await loadPersistedTaskHistory();
+    expect(restoredCompleted["erase-1"].eraseMask).toEqual(eraseMask);
+    expect(restoredCompleted["erase-1"].resultUrls).toEqual([
+      "blob:restored-result",
+    ]);
+
+    // Corrupting the mask file isolates only eraseMask while preserving resultUrls (still savable) and sibling tasks.
+    const liveMaskFile = (await folder.getEntry(
+      "erase-1_erase_mask.bin",
+    )) as MemoryFile;
+    await liveMaskFile.write(new Uint8Array([1]).buffer);
+    const afterCorrupt = await loadPersistedTaskHistory();
+    expect(afterCorrupt["erase-1"].eraseMask).toBeNull();
+    expect(afterCorrupt["erase-1"].resultUrls).toEqual([
+      "blob:restored-result",
+    ]);
+    expect(useHistoryHealth.getState().issue).toBe("partial");
+    await clearPersistedTaskHistory();
+  });
+
+  it("never claims an unwritten eraseMask was persisted when cache is full (3.3)", async () => {
+    await persistTaskHistoryImmediately({
+      existing: makeTask("existing", { registrationReference: null }),
+    });
+    const folder = (await dataFolder.getEntry(
+      HISTORY_FOLDER_NAME,
+    )) as MemoryFolder;
+    const savedImage = (await folder.getEntry(
+      "existing_result_0.bin",
+    )) as MemoryFile;
+    vi.spyOn(savedImage, "getMetadata").mockResolvedValue({
+      size: 1024 * 1024 * 1024,
+    });
+
+    const fullErase = makeTask("erase-full", {
+      tabType: "erase",
+      registrationReference: null,
+      eraseMask: {
+        width: 2,
+        height: 2,
+        bounds: { left: 0, top: 0, width: 2, height: 2 },
+        documentWidth: 100,
+        documentHeight: 100,
+        expandPixels: 4,
+        data: new Uint8Array([255, 255, 255, 255]),
+      },
+    });
+    await persistTaskHistoryImmediately({
+      existing: makeTask("existing", { registrationReference: null }),
+      [fullErase.taskId]: fullErase,
+    });
+
+    expect(useHistoryHealth.getState().issue).toBe("partial");
+    const restored = await loadPersistedTaskHistory();
+    expect(restored["erase-full"].eraseMask).toBeNull();
+    expect(restored["erase-full"].resultUrls).toEqual([
+      "https://example.com/result.png",
+    ]);
+    await clearPersistedTaskHistory();
+  });
 });

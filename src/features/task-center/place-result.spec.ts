@@ -473,6 +473,7 @@ describe("aligned result placement", () => {
     const task = makeEditTask();
     task.tabType = "erase";
     task.eraseStencilLayerId = 15;
+    mocks.layerExists.mockImplementation((layerId: number) => layerId === 15);
     mocks.placeImageToSelection.mockReset().mockResolvedValue(null);
     const updatePlacement = vi.fn();
 
@@ -481,6 +482,62 @@ describe("aligned result placement", () => {
     ).rejects.toThrow(/place generated image/i);
 
     expect(updatePlacement).not.toHaveBeenCalled();
+  });
+
+  it("reconstructs erase mask from persisted eraseMask after restart/rebind or second import (3.3)", async () => {
+    const eraseMask = {
+      width: 2,
+      height: 2,
+      bounds: { left: 10, top: 20, width: 2, height: 2 },
+      documentWidth: 100,
+      documentHeight: 100,
+      expandPixels: 4,
+      data: new Uint8Array([0, 80, 200, 255]),
+    };
+    const task = makeEditTask();
+    task.tabType = "erase";
+    task.eraseStencilLayerId = null;
+    task.eraseMask = eraseMask;
+    mocks.placeImageToSelection.mockReset().mockResolvedValue(61);
+    const updatePlacement = vi.fn();
+
+    await placeResultForTask(task, "result-url", updatePlacement);
+
+    expect(mocks.placeImageToSelection).toHaveBeenCalledWith(
+      "result-url",
+      task.selectionBounds,
+      "prompt",
+      8,
+      7,
+      "none",
+      null,
+      false,
+      undefined,
+      { revealMask: eraseMask, requireRevealMask: true },
+    );
+    expect(updatePlacement).toHaveBeenCalledWith("task-1", {
+      layerId: 61,
+      selectedUrl: "result-url",
+      clearPendingPlacement: true,
+    });
+  });
+
+  it("blocks unmasked erase placement when stencil and persisted eraseMask are both unavailable while keeping resultUrls intact (3.3)", async () => {
+    const task = makeEditTask();
+    task.tabType = "erase";
+    task.eraseStencilLayerId = null;
+    task.eraseMask = null;
+    task.resultUrls = ["https://result.example/paid-erase.png"];
+    mocks.placeImageToSelection.mockReset();
+    const updatePlacement = vi.fn();
+
+    await expect(
+      placeResultForTask(task, task.resultUrls[0], updatePlacement),
+    ).rejects.toThrow(/reveal mask is missing or corrupted/i);
+
+    expect(mocks.placeImageToSelection).not.toHaveBeenCalled();
+    expect(updatePlacement).not.toHaveBeenCalled();
+    expect(task.resultUrls).toEqual(["https://result.example/paid-erase.png"]);
   });
 
   it("preserves edit registration fallback when autoAlignPlacedResult throws", async () => {

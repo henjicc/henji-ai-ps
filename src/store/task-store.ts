@@ -8,6 +8,7 @@ import {
 } from "../photoshop/queries/document-identity";
 import type { SelectionBounds } from "../photoshop/queries/selection";
 import type { MaskMode } from "../photoshop/commands/layer";
+import type { EraseRevealMask } from "../tools/erase/geometry";
 import type {
   RegistrationFrame,
   RegistrationQuality,
@@ -86,6 +87,9 @@ export interface Task extends DocumentIdentity {
   /** Erase tasks only: hidden layer holding the painted shape, used to build
    *  the backfill reveal-mask and deleted once consumed. */
   eraseStencilLayerId: number | null;
+  /** Erase tasks only: persisted document-space 8-bit reveal mask captured
+   *  before cropping/downscaling so restart and repeat placement remain safe. */
+  eraseMask?: EraseRevealMask | null;
   /** In-memory, downsampled pre-generation pixels for robust alignment. */
   registrationReference: RegistrationFrame | null;
   /** Quality used only to capture the immutable task reference. Placement
@@ -125,13 +129,14 @@ interface TaskStoreState {
     assets: Pick<
       Task,
       "resultUrls" | "currentSelectedUrl" | "registrationReference"
-    >,
+    > & { eraseMask?: EraseRevealMask | null },
   ) => void;
   setToolResult: (taskId: string, result: ToolTaskResult) => void;
   prepareTask: (
     taskId: string,
     bounds: SelectionBounds | null,
     reference: RegistrationFrame | null,
+    eraseMask?: EraseRevealMask | null,
   ) => void;
   checkpointTask: (taskId: string, checkpoint: GenerationCheckpoint) => void;
   resumeTask: (taskId: string) => void;
@@ -160,6 +165,7 @@ interface TaskStoreState {
       registrationStatus?: RegistrationPlacementStatus | null;
       registrationResult?: RegistrationResult | null;
       lastPlacementSettingsKey?: string | null;
+      eraseStencilLayerId?: number | null;
     },
   ) => void;
   syncOpenDocuments: () => void;
@@ -354,7 +360,7 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
     scheduleTaskHistoryMaintenance(get().tasks);
   },
 
-  prepareTask: (taskId, bounds, reference) => {
+  prepareTask: (taskId, bounds, reference, eraseMask) => {
     const task = get().tasks[taskId];
     if (!task || task.status !== TASK_STATUS_RUNNING) return;
     set({
@@ -364,6 +370,7 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
           ...task,
           selectionBounds: bounds,
           registrationReference: reference,
+          ...(eraseMask !== undefined ? { eraseMask } : {}),
           stage: "generate",
         },
       },
@@ -441,6 +448,7 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
       hasPendingPlacement: false,
       isOpen: true,
       eraseStencilLayerId: input.eraseStencilLayerId ?? null,
+      eraseMask: null,
       registrationReference: null,
       registrationQuality: input.registrationQuality ?? "precise",
       registrationStatus: null,
@@ -615,6 +623,10 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
           patch.lastPlacementSettingsKey !== undefined
             ? patch.lastPlacementSettingsKey
             : task.lastPlacementSettingsKey,
+        eraseStencilLayerId:
+          patch.eraseStencilLayerId !== undefined
+            ? patch.eraseStencilLayerId
+            : task.eraseStencilLayerId,
       },
     });
     set({

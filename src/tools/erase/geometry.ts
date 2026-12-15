@@ -118,3 +118,129 @@ export function mergeRects(rects: Rect[]): Rect {
   }
   return { left, top, width: right - left, height: bottom - top };
 }
+
+export const ERASE_MASK_EXPAND_RATIO = 0.08;
+export const ERASE_MASK_EXPAND_MIN = 4;
+export const ERASE_MASK_EXPAND_MAX = 50;
+
+/**
+ * Outward expand radius applied to the painted/selected erase shape before
+ * creating its feathered reveal mask, ensuring brush edges are fully covered.
+ */
+export function computeEraseExpandPixels(
+  width: number,
+  height: number,
+): number {
+  const strokeSize = Math.max(0, width, height);
+  return Math.min(
+    ERASE_MASK_EXPAND_MAX,
+    Math.max(
+      ERASE_MASK_EXPAND_MIN,
+      Math.round(strokeSize * ERASE_MASK_EXPAND_RATIO),
+    ),
+  );
+}
+
+/**
+ * Persisted document-space 8-bit reveal mask captured before cropping or
+ * downscaling for the remote erase provider, enabling accurate post-restart
+ * and repeat placement without relying on a session-only stencil layer.
+ */
+export interface EraseRevealMask {
+  width: number;
+  height: number;
+  bounds: Rect;
+  documentWidth: number;
+  documentHeight: number;
+  expandPixels: number;
+  data: Uint8Array;
+}
+
+export function isValidEraseRevealMask(
+  mask: unknown,
+): mask is EraseRevealMask {
+  if (!mask || typeof mask !== "object") return false;
+  const candidate = mask as Partial<EraseRevealMask>;
+  if (
+    !Number.isInteger(candidate.width) ||
+    !Number.isInteger(candidate.height) ||
+    !Number.isInteger(candidate.documentWidth) ||
+    !Number.isInteger(candidate.documentHeight) ||
+    !Number.isInteger(candidate.expandPixels) ||
+    (candidate.width ?? 0) <= 0 ||
+    (candidate.height ?? 0) <= 0 ||
+    (candidate.documentWidth ?? 0) <= 0 ||
+    (candidate.documentHeight ?? 0) <= 0 ||
+    (candidate.expandPixels ?? -1) < 0
+  ) {
+    return false;
+  }
+  const bounds = candidate.bounds;
+  if (
+    !bounds ||
+    typeof bounds !== "object" ||
+    !Number.isFinite(bounds.left) ||
+    !Number.isFinite(bounds.top) ||
+    !Number.isFinite(bounds.width) ||
+    !Number.isFinite(bounds.height) ||
+    bounds.left < 0 ||
+    bounds.top < 0 ||
+    bounds.width <= 0 ||
+    bounds.height <= 0 ||
+    bounds.left + bounds.width > candidate.documentWidth! ||
+    bounds.top + bounds.height > candidate.documentHeight!
+  ) {
+    return false;
+  }
+  if (
+    !(candidate.data instanceof Uint8Array) ||
+    candidate.data.length !== candidate.width! * candidate.height!
+  ) {
+    return false;
+  }
+  for (let i = 0; i < candidate.data.length; i++) {
+    if (candidate.data[i] > 0) return true;
+  }
+  return false;
+}
+
+/**
+ * Bilinearly resample a single-channel 8-bit grayscale mask while preserving
+ * soft edge values `[0..255]`. Returns `source` unchanged when sizes match.
+ */
+export function resampleGrayscaleMask(
+  source: Uint8Array,
+  sourceWidth: number,
+  sourceHeight: number,
+  targetWidth: number,
+  targetHeight: number,
+): Uint8Array {
+  if (sourceWidth === targetWidth && sourceHeight === targetHeight) {
+    return source;
+  }
+  const output = new Uint8Array(targetWidth * targetHeight);
+  for (let y = 0; y < targetHeight; y++) {
+    const srcY =
+      targetHeight === 1
+        ? 0
+        : (y * (sourceHeight - 1)) / (targetHeight - 1);
+    const y0 = Math.floor(srcY);
+    const y1 = Math.min(sourceHeight - 1, y0 + 1);
+    const fy = srcY - y0;
+    for (let x = 0; x < targetWidth; x++) {
+      const srcX =
+        targetWidth === 1 ? 0 : (x * (sourceWidth - 1)) / (targetWidth - 1);
+      const x0 = Math.floor(srcX);
+      const x1 = Math.min(sourceWidth - 1, x0 + 1);
+      const fx = srcX - x0;
+      const top =
+        source[y0 * sourceWidth + x0] * (1 - fx) +
+        source[y0 * sourceWidth + x1] * fx;
+      const bottom =
+        source[y1 * sourceWidth + x0] * (1 - fx) +
+        source[y1 * sourceWidth + x1] * fx;
+      output[y * targetWidth + x] = Math.round(top * (1 - fy) + bottom * fy);
+    }
+  }
+  return output;
+}

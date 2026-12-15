@@ -27,6 +27,7 @@ import {
   applyVerifiedSelectiveCompositeMask,
   detectVerifiedSelectiveComposite,
 } from "./selective-composite";
+import { isValidEraseRevealMask } from "../../tools/erase/geometry";
 
 interface PlacementPatch {
   layerId?: number | null;
@@ -35,6 +36,7 @@ interface PlacementPatch {
   registrationStatus?: RegistrationPlacementStatus | null;
   registrationResult?: RegistrationResult | null;
   lastPlacementSettingsKey?: string | null;
+  eraseStencilLayerId?: number | null;
 }
 
 const placementQueues = new Map<string, Promise<void>>();
@@ -79,15 +81,54 @@ async function executeResultPlacement(
   }
 
   if (task.tabType === "erase") {
-    const newId = await placeImageToSelection(
-      url,
-      task.selectionBounds,
-      task.prompt,
-      task.feather,
-      task.documentId,
-      "none",
-      task.eraseStencilLayerId,
-    );
+    if (!task.selectionBounds) {
+      throw new Error("Erase placement bounds are missing");
+    }
+    const hasLiveStencil =
+      task.eraseStencilLayerId != null &&
+      layerExists(task.eraseStencilLayerId, task.documentId);
+    const revealMask = isValidEraseRevealMask(task.eraseMask)
+      ? task.eraseMask
+      : null;
+    if (!hasLiveStencil && !revealMask) {
+      throw new Error(
+        "Erase reveal mask is missing or corrupted; original document was not modified",
+      );
+    }
+    const revealFromLayerId = hasLiveStencil ? task.eraseStencilLayerId : null;
+    const newId =
+      stillExists && layerId
+        ? await replaceLayerContent(
+            layerId,
+            url,
+            task.selectionBounds,
+            task.prompt,
+            task.feather,
+            task.documentId,
+            "none",
+            false,
+            undefined,
+            {
+              revealFromLayerId,
+              revealMask,
+              requireRevealMask: true,
+            },
+          )
+        : await placeImageToSelection(
+            url,
+            task.selectionBounds,
+            task.prompt,
+            task.feather,
+            task.documentId,
+            "none",
+            revealFromLayerId,
+            false,
+            undefined,
+            {
+              revealMask,
+              requireRevealMask: true,
+            },
+          );
     if (newId == null) {
       throw new Error("Failed to place generated image");
     }
@@ -95,6 +136,7 @@ async function executeResultPlacement(
       layerId: newId,
       selectedUrl: url,
       clearPendingPlacement: true,
+      ...(hasLiveStencil ? { eraseStencilLayerId: null } : {}),
     });
     return;
   }

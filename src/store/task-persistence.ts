@@ -1,4 +1,8 @@
 import type { RegistrationFrame } from "../core/registration";
+import {
+  isValidEraseRevealMask,
+  type EraseRevealMask,
+} from "../tools/erase/geometry";
 import type { Task } from "./task-store";
 import { base64ToArrayBuffer } from "../shared/utils";
 import { uxp } from "../globals";
@@ -63,11 +67,22 @@ interface PersistedFrame {
   validMaskFileName?: string;
 }
 
+interface PersistedEraseMask {
+  width: number;
+  height: number;
+  bounds: { left: number; top: number; width: number; height: number };
+  documentWidth: number;
+  documentHeight: number;
+  expandPixels: number;
+  dataFileName: string;
+}
+
 type PersistedTaskData = Omit<
   Task,
   | "resultUrls"
   | "currentSelectedUrl"
   | "registrationReference"
+  | "eraseMask"
   | "checkpoint"
   | "deferredHistory"
 >;
@@ -78,6 +93,7 @@ interface PersistedTask {
   results: PersistedResult[];
   selectedResultIndex: number;
   registrationReference?: PersistedFrame;
+  eraseMask?: PersistedEraseMask;
 }
 
 interface PersistedHistory {
@@ -122,6 +138,7 @@ function historyAssetNames(history: PersistedHistory | null): string[] {
       entry.checkpointFileName,
       entry.registrationReference?.dataFileName,
       entry.registrationReference?.validMaskFileName,
+      entry.eraseMask?.dataFileName,
       ...entry.results.map((result) => result?.fileName),
     ].filter((name): name is string => typeof name === "string");
   });
@@ -359,6 +376,45 @@ async function persistFrame(
   };
 }
 
+async function persistEraseMask(
+  folder: RuntimeFolder,
+  existingNames: Set<string>,
+  task: Task,
+  mask: EraseRevealMask,
+  budget: { remaining: number },
+): Promise<PersistedEraseMask> {
+  if (!isValidEraseRevealMask(mask)) {
+    throw new Error("Invalid erase mask payload");
+  }
+  const dataFileName = `${safeAssetPrefix(task.taskId)}_erase_mask.bin`;
+  if (!existingNames.has(dataFileName)) {
+    if (mask.data.byteLength > budget.remaining) {
+      throw new Error("Result cache limit reached");
+    }
+    const file = await folder.createFile(dataFileName, { overwrite: true });
+    await file.write(copyArrayBuffer(mask.data), {
+      format: storageFormats().binary,
+    });
+    existingNames.add(dataFileName);
+    invalidAssets.delete(dataFileName);
+    budget.remaining -= mask.data.byteLength;
+  }
+  return {
+    width: mask.width,
+    height: mask.height,
+    bounds: {
+      left: mask.bounds.left,
+      top: mask.bounds.top,
+      width: mask.bounds.width,
+      height: mask.bounds.height,
+    },
+    documentWidth: mask.documentWidth,
+    documentHeight: mask.documentHeight,
+    expandPixels: mask.expandPixels,
+    dataFileName,
+  };
+}
+
 /**
  * Phase 1 (fast path): commit checkpoints, task metadata, local frames, and
  * inline data URLs without awaiting any remote network image downloads.
@@ -534,6 +590,27 @@ async function commitIndexNow(
       }
     }
 
+    // 4. Local erase reveal mask (independent history asset, preserved after checkpoint cleanup).
+    let eraseMask: PersistedEraseMask | undefined = deferred?.eraseMask;
+    if (eraseMask) {
+      keepNames.add(eraseMask.dataFileName);
+    }
+    if (task.eraseMask) {
+      try {
+        eraseMask = await persistEraseMask(
+          folder,
+          existingNames,
+          task,
+          task.eraseMask,
+          budget,
+        );
+        keepNames.add(eraseMask.dataFileName);
+      } catch (error) {
+        partial = true;
+        console.warn("[TaskHistory] erase mask cache failed", error);
+      }
+    }
+
     const selectedResultIndex = deferred
       ? deferred.selectedResultIndex
       : task.currentSelectedUrl
@@ -543,6 +620,7 @@ async function commitIndexNow(
       resultUrls: _results,
       currentSelectedUrl: _selected,
       registrationReference: _reference,
+      eraseMask: _eraseMask,
       checkpoint: _checkpoint,
       deferredHistory: _deferred,
       ...taskData
@@ -554,6 +632,7 @@ async function commitIndexNow(
       results,
       selectedResultIndex,
       registrationReference,
+      eraseMask,
     });
   }
 
@@ -581,6 +660,9 @@ async function commitIndexNow(
       keepNames.add(entry.registrationReference.dataFileName);
       if (entry.registrationReference.validMaskFileName)
         keepNames.add(entry.registrationReference.validMaskFileName);
+    }
+    if (entry.eraseMask?.dataFileName) {
+      keepNames.add(entry.eraseMask.dataFileName);
     }
   }
   const indexFile = await folder.createFile(HISTORY_INDEX_NAME, {
@@ -877,6 +959,41 @@ async function restoreFrame(
   };
 }
 
+async function restoreEraseMask(
+  folder: RuntimeFolder,
+  persisted: PersistedEraseMask,
+): Promise<EraseRevealMask> {
+  const dataFile = await getFile(folder, persisted.dataFileName);
+  if (!dataFile) {
+    invalidAssets.add(persisted.dataFileName);
+    throw new Error("Cached erase mask file is missing");
+  }
+  const raw = await dataFile
+    .read({ format: storageFormats().binary })
+    .catch((error) => {
+      invalidAssets.add(persisted.dataFileName);
+      throw error;
+    });
+  if (!(raw instanceof ArrayBuffer)) {
+    invalidAssets.add(persisted.dataFileName);
+    throw new Error("Cached erase mask is unreadable");
+  }
+  const candidate: EraseRevealMask = {
+    width: persisted.width,
+    height: persisted.height,
+    bounds: persisted.bounds,
+    documentWidth: persisted.documentWidth,
+    documentHeight: persisted.documentHeight,
+    expandPixels: persisted.expandPixels,
+    data: new Uint8Array(raw),
+  };
+  if (!isValidEraseRevealMask(candidate)) {
+    invalidAssets.add(persisted.dataFileName);
+    throw new Error("Invalid cached erase mask");
+  }
+  return candidate;
+}
+
 async function restoreResultUrl(
   folder: RuntimeFolder,
   result: PersistedResult,
@@ -1028,6 +1145,16 @@ export async function loadPersistedTaskHistory(
                 },
               )
             : null;
+        const eraseMask =
+          !options.lazyAssets && persisted.eraseMask
+            ? await restoreEraseMask(folder, persisted.eraseMask).catch(
+                (error) => {
+                  partial = true;
+                  console.warn("[TaskHistory] erase mask restore failed", error);
+                  return null;
+                },
+              )
+            : null;
         restored[persisted.task.taskId] = {
           ...persisted.task,
           checkpoint,
@@ -1044,6 +1171,7 @@ export async function loadPersistedTaskHistory(
           currentSelectedUrl:
             resultUrls[persisted.selectedResultIndex] ?? resultUrls[0] ?? null,
           registrationReference,
+          eraseMask,
           lastPlacedLayerId: null,
           eraseStencilLayerId: null,
           lastPlacementSettingsKey: null,
@@ -1077,7 +1205,10 @@ let persistTimer: ReturnType<typeof setTimeout> | null = null;
 export async function loadDeferredHistoryAssets(
   taskId: string,
 ): Promise<
-  Pick<Task, "resultUrls" | "currentSelectedUrl" | "registrationReference">
+  Pick<
+    Task,
+    "resultUrls" | "currentSelectedUrl" | "registrationReference" | "eraseMask"
+  >
 > {
   return enqueueHistoryIo(async () => {
     const persisted = deferredHistories.get(taskId);
@@ -1102,11 +1233,19 @@ export async function loadDeferredHistoryAssets(
           },
         )
       : null;
+    const eraseMask = persisted.eraseMask
+      ? await restoreEraseMask(folder, persisted.eraseMask).catch((error) => {
+          reportHistoryIssue("partial");
+          console.warn("[TaskHistory] erase mask unavailable", error);
+          return null;
+        })
+      : null;
     return {
       resultUrls,
       currentSelectedUrl:
         resultUrls[persisted.selectedResultIndex] ?? resultUrls[0] ?? null,
       registrationReference,
+      eraseMask,
     };
   });
 }
