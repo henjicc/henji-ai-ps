@@ -4,7 +4,7 @@
   "version": "1.0.0",
   "main": "index.html",
   "manifestVersion": 5,
-  "host": [{ "app": "PS", "minVersion": "23.0.0", "apiVersion": 2 }],
+  "host": [{ "app": "PS", "minVersion": "25.0.0", "apiVersion": 2 }],
   "entrypoints": [
     {
       "type": "panel",

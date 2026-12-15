@@ -22,7 +22,7 @@ Photoshop 扩展，集成了 AI 图片生成能力，支持直接在 Photoshop �
 
 ## 🛠️ 开发 (Development)
 
-技术栈：Bolt UXP（vite-uxp-plugin）+ Vite 6 + React 19 + TypeScript 5（strict）+ Zustand。宿主 Photoshop ≥ 23.0.0，manifestVersion 5。包管理器 pnpm，Node 22.x。
+技术栈：Bolt UXP（vite-uxp-plugin）+ Vite 6 + React 19 + TypeScript 5（strict）+ Zustand。宿主 Photoshop ≥ 25.0.0，manifestVersion 5。包管理器 pnpm，Node 22.x。
 
 ```bash
 pnpm install        # 安装依赖

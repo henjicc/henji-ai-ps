@@ -14,7 +14,7 @@
 
 ## 面板启动约束
 
-- 清单源为 [uxp.config.ts](../../uxp.config.ts)：manifestVersion 5，Photoshop minVersion 23.0.0 / apiVersion 2；面板 ID 为 `ai-gen-panel` 与 `task-center-panel`，不得擅自更改。
+- 清单源为 [uxp.config.ts](../../uxp.config.ts)：manifestVersion 5，Photoshop minVersion 25.0.0 / apiVersion 2；面板 ID 为 `ai-gen-panel` 与 `task-center-panel`，不得擅自更改。
 - 两个 `<uxp-panel panelid="...">` 必须是 [index.html](../../index.html) 的静态节点；React 经 [src/main.tsx](../../src/main.tsx) 的 `createPortal` 渲染内容，不能用 JSX 动态创建宿主面板节点。
 - 历史上动态创建节点曾导致首次 Load 空白、Reload 恢复且无报错。保留静态发现顺序，不以关闭压缩或吞错处理此类问题；修改启动链路后需验证首次 Load 与 Reload，不能只验证后者。
 

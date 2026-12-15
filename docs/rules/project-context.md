@@ -11,7 +11,7 @@ template_state: ready
 
 - “痕迹AI”是 Photoshop UXP 图片生成插件，提供编辑、生成、图片工具与任务中心；React 是面板实现技术，不将插件设计成网站。
 - 工程已从原生实现迁移到仓库根。迁移基线保持原有 UX 与行为；后续仅按用户需求变更，不自行增加界面说明或兼容承诺。
-- 宿主兼容、面板 ID 和权限以 [uxp.config.ts](../../uxp.config.ts) 为准：Photoshop ≥ 23.0.0、manifestVersion 5、apiVersion 2。
+- 宿主兼容、面板 ID 和权限以 [uxp.config.ts](../../uxp.config.ts) 为准：Photoshop ≥ 25.0.0、manifestVersion 5、apiVersion 2。
 - 使用 Bolt UXP、Vite、React、TypeScript strict、Zustand、Vitest。原生 `sp-*` 控件经本地 React 包装组件使用，不依赖 swc-react 包装。
 - Node 22.x 与 CI 保持一致；使用 [package.json](../../package.json) 锁定的 pnpm，精确依赖见 [pnpm-lock.yaml](../../pnpm-lock.yaml)。未经需求支持不升级 React、Vite、Bolt、TypeScript 或 SDK。
 - 当前不引入代码混淆、Hybrid C++ 或自建后端；这些只是可能的未来方案，并非已批准实施计划。
