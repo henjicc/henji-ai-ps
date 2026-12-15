@@ -17,6 +17,10 @@ export function getEraseModels(): EraseModel[] {
   );
 }
 
+export function findEraseModelById(id: string): EraseModel | undefined {
+  return ERASE_MODELS.find((m) => m.id === id);
+}
+
 export function getEraseModel(id: string): EraseModel | undefined {
   return getEraseModels().find((m) => m.id === id);
 }

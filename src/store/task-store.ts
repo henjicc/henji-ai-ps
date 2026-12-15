@@ -377,7 +377,12 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
   },
   resumeTask: (taskId) => {
     const task = get().tasks[taskId];
-    if (!task?.checkpoint || task.status === TASK_STATUS_RUNNING) return;
+    if (
+      !task?.checkpoint ||
+      task.status === TASK_STATUS_RUNNING ||
+      task.status === TASK_STATUS_COMPLETED
+    )
+      return;
     cancelledTaskIds.delete(taskId);
     const tasks: Record<string, Task> = {
       ...get().tasks,

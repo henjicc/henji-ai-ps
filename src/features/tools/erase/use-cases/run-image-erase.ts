@@ -9,11 +9,14 @@ import {
   restorePreviousToolState,
 } from "../../../../photoshop/commands/erase-mask";
 import { getSelectionBounds } from "../../../../photoshop/queries/selection";
-import { getEraseModel } from "../../../../models/erase";
+import { findEraseModelById } from "../../../../models/erase";
 import {
+  assertProviderEnabledForSubmission,
+  assertProviderReadyForSubmission,
   getDefaultSdkGenerationBridge,
   type SdkGenerationBridge,
 } from "../../../../infrastructure/ai-sdk";
+import type { EraseModel } from "../../../../core/types/erase";
 import type { CancelCheck, GenPayload } from "../../../../core/types";
 import {
   useTaskStore,
@@ -51,6 +54,15 @@ export async function runSdkErase(input: RunSdkEraseInput): Promise<string[]> {
   });
 }
 
+async function resolveReadyEraseModel(modelId: string): Promise<EraseModel> {
+  const model = findEraseModelById(modelId);
+  if (!model) throw new Error(t("error_no_erase_model"));
+  await assertProviderReadyForSubmission(model.providerId || model.provider, {
+    providerLabel: model.provider,
+  });
+  return model;
+}
+
 /** Create the red paint layer and enter full-page drawing mode. */
 export async function enterEraseDrawing(
   modelId: string,
@@ -59,8 +71,7 @@ export async function enterEraseDrawing(
   const ctx = getCurrentDocumentContext();
   if (!ctx) throw new Error(t("error_no_doc"));
 
-  const model = getEraseModel(modelId);
-  if (!model) throw new Error(t("error_no_erase_model"));
+  await resolveReadyEraseModel(modelId);
 
   const { layerId, prevForegroundColor, prevToolId } = await enterEraseMode(
     t("label_erase_mask_layer"),
@@ -113,10 +124,12 @@ export async function confirmErase(): Promise<void> {
     useEraseStore.getState().exit();
   };
 
-  const model = getEraseModel(modelId);
-  if (!model) {
+  let model: EraseModel;
+  try {
+    model = await resolveReadyEraseModel(modelId);
+  } catch (error) {
     await exitAndRestore();
-    throw new Error(t("error_no_erase_model"));
+    throw error;
   }
 
   useEraseStore.getState().setBusy(true);
@@ -168,6 +181,9 @@ export async function confirmErase(): Promise<void> {
     const isCancelled = () =>
       isTaskCancellationRequested(created.taskId);
 
+    assertProviderEnabledForSubmission(model.providerId || model.provider, {
+      providerLabel: model.provider,
+    });
     const resultUrls = await runSdkErase({
       modelId: model.id,
       payload,
@@ -229,14 +245,13 @@ export async function eraseFromExistingSelection(
   const ctx = getCurrentDocumentContext();
   if (!ctx) throw new Error(t("error_no_doc"));
 
+  const model = await resolveReadyEraseModel(modelId);
+
   const bounds = await getSelectionBounds();
   if (!bounds) {
     await app.showAlert(t("error_no_selection_for_erase"));
     return;
   }
-
-  const model = getEraseModel(modelId);
-  if (!model) throw new Error(t("error_no_erase_model"));
 
   const created = useTaskStore.getState().createTask({
     documentId: ctx.documentId,
@@ -277,6 +292,9 @@ export async function eraseFromExistingSelection(
     const isCancelled = () =>
       isTaskCancellationRequested(created.taskId);
 
+    assertProviderEnabledForSubmission(model.providerId || model.provider, {
+      providerLabel: model.provider,
+    });
     const resultUrls = await runSdkErase({
       modelId: model.id,
       payload,
@@ -334,14 +352,13 @@ export async function startSelectionAdjustment(
   const ctx = getCurrentDocumentContext();
   if (!ctx) throw new Error(t("error_no_doc"));
 
+  await resolveReadyEraseModel(modelId);
+
   const bounds = await getSelectionBounds();
   if (!bounds) {
     await app.showAlert(t("error_no_selection_for_erase"));
     return;
   }
-
-  const model = getEraseModel(modelId);
-  if (!model) throw new Error(t("error_no_erase_model"));
 
   const baseStencilLayerId = await createStencilFromSelection(`erase_base_${Date.now()}`);
   useEraseStore.getState().startAdjustingSelection({
@@ -379,6 +396,8 @@ export async function confirmSelectionAdjustment(): Promise<void> {
     useEraseStore.getState().exit();
     return;
   }
+
+  await resolveReadyEraseModel(modelId);
 
   useEraseStore.getState().setBusy(true);
   if (baseStencilLayerId != null) {

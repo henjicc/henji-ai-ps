@@ -24,6 +24,13 @@ const FOLLOW_SELECTION = "__follow__";
 
 /** Generate (text-to-image) Tab. Selection only provides target size. */
 export const GeneratePanel = () => {
+  const [, setAvailabilityTick] = useState(0);
+  useEffect(() => {
+    const listener = () => setAvailabilityTick((tick) => tick + 1);
+    ModelManager.addListener(listener);
+    return () => ModelManager.removeListener(listener);
+  }, []);
+
   const models = ModelManager.getVisibleModels().filter(
     (m) => m.capabilities.generate !== false,
   );

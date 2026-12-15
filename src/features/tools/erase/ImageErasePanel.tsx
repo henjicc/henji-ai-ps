@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { app } from "../../../photoshop/host";
+import { ModelManager } from "../../../core/models/model-manager";
 import { getEraseModels, getEraseModel } from "../../../models/erase";
 import { getEraseModelId, setEraseModelId } from "../../../infrastructure/storage";
 import { t } from "../../../i18n";
@@ -16,6 +17,13 @@ function getSavedEraseModelId(models: { id: string }[]): string {
  *  + any model-specific options it declares + entry points into drawing mode
  *  or the selection-adjustment view. */
 export const ImageErasePanel = () => {
+  const [, setAvailabilityTick] = useState(0);
+  useEffect(() => {
+    const listener = () => setAvailabilityTick((tick) => tick + 1);
+    ModelManager.addListener(listener);
+    return () => ModelManager.removeListener(listener);
+  }, []);
+
   const models = getEraseModels();
   const fallbackModelId = getSavedEraseModelId(models);
   const [modelId, setModelId] = useState<string>(() => fallbackModelId);
@@ -27,9 +35,11 @@ export const ImageErasePanel = () => {
   const isSelectedModelAvailable = models.some((item) => item.id === modelId);
 
   useEffect(() => {
-    if (!isSelectedModelAvailable && modelId !== fallbackModelId) {
+    const saved = getEraseModelId();
+    const shouldRestoreSaved =
+      Boolean(saved) && saved === fallbackModelId && modelId !== saved;
+    if ((!isSelectedModelAvailable || shouldRestoreSaved) && modelId !== fallbackModelId) {
       setModelId(fallbackModelId);
-      if (fallbackModelId) setEraseModelId(fallbackModelId);
     }
   }, [fallbackModelId, isSelectedModelAvailable, modelId]);
 

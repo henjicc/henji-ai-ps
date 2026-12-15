@@ -1,10 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   key: vi.fn(),
+  enabled: vi.fn(),
   capture: vi.fn(),
   generate: vi.fn(),
 }));
-vi.mock("../../../../infrastructure/storage", () => ({ getApiKey: mocks.key }));
+vi.mock("../../../../infrastructure/storage", () => ({
+  getApiKey: mocks.key,
+  isProviderEnabled: mocks.enabled,
+  getProviderConfig: (id: string) => ({ id, name: "fal", userVisible: true }),
+}));
 vi.mock("../../../../infrastructure/ai-sdk/generation-client", () => ({
   getDefaultSdkGenerationBridge: () => ({ generate: mocks.generate }),
 }));
@@ -27,6 +32,7 @@ const options = () => ({
 describe("upscale orchestration", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.enabled.mockReturnValue(true);
     mocks.key.mockResolvedValue("key");
     mocks.capture.mockResolvedValue({
       source,
@@ -73,5 +79,21 @@ describe("upscale orchestration", () => {
   it("rejects an empty response", async () => {
     mocks.generate.mockResolvedValue([]);
     await expect(runUpscale(options())).rejects.toThrow("upscale_empty_result");
+  });
+
+  it("blocks upscale before capture when Fal provider is disabled", async () => {
+    mocks.enabled.mockReturnValue(false);
+    await expect(runUpscale(options())).rejects.toThrow("error_provider_disabled");
+    expect(mocks.capture).not.toHaveBeenCalled();
+    expect(mocks.generate).not.toHaveBeenCalled();
+  });
+
+  it("re-checks provider availability after capture before uploading or generating", async () => {
+    mocks.capture.mockImplementationOnce(async () => {
+      mocks.enabled.mockReturnValue(false);
+      return { source, image: "data:image/png;base64,AAAA" };
+    });
+    await expect(runUpscale(options())).rejects.toThrow("error_provider_disabled");
+    expect(mocks.generate).not.toHaveBeenCalled();
   });
 });

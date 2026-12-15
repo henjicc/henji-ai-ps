@@ -633,10 +633,22 @@ export async function loadPersistedTaskHistory(
               typeof value.taskId !== "string" ||
               !value.params ||
               typeof value.params !== "object" ||
-              Array.isArray(value.params)
+              Array.isArray(value.params) ||
+              (value.providerId !== undefined &&
+                typeof value.providerId !== "string") ||
+              (value.credentialFingerprint !== undefined &&
+                typeof value.credentialFingerprint !== "string")
             )
               throw new Error("Invalid task checkpoint");
-            checkpoint = value;
+            checkpoint = {
+              sdkModelId: value.sdkModelId,
+              taskId: value.taskId,
+              params: value.params,
+              ...(value.providerId ? { providerId: value.providerId } : {}),
+              ...(value.credentialFingerprint
+                ? { credentialFingerprint: value.credentialFingerprint }
+                : {}),
+            };
           } catch (error) {
             partial = true;
             console.warn("[TaskHistory] checkpoint restore failed", error);

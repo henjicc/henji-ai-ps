@@ -1,11 +1,12 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   runToolTask,
   markToolResultPlaced,
 } from "../../task-center/run-tool-task";
 import { t } from "../../../i18n";
+import { ModelManager } from "../../../core/models/model-manager";
 import {
-  UPSCALE_MODELS,
+  getUpscaleModels,
   upscaleDefaults,
   visibleUpscaleParams,
 } from "../../../infrastructure/ai-sdk/upscale-models";
@@ -18,9 +19,31 @@ import { useUpscaleStore } from "../../../store/upscale-store";
 import type { UpscaleDestination } from "../../../photoshop/commands/upscale-result";
 import { runUpscale, placeUpscaleResult } from "./use-cases/run-upscale";
 
+function resolveUpscaleModelId(models: { id: string }[]): string {
+  const saved = getToolParams("image-upscale").modelId;
+  if (typeof saved === "string" && models.some((item) => item.id === saved)) {
+    return saved;
+  }
+  return models[0]?.id ?? "";
+}
+
 export function ImageUpscalePanel() {
-  const [modelId, setModelId] = useState(UPSCALE_MODELS[0].id);
-  const [params, setParams] = useState(() => upscaleDefaults(modelId));
+  const [, setAvailabilityTick] = useState(0);
+  useEffect(() => {
+    const listener = () => setAvailabilityTick((tick) => tick + 1);
+    ModelManager.addListener(listener);
+    return () => ModelManager.removeListener(listener);
+  }, []);
+
+  const models = getUpscaleModels();
+  const preferredModelId = resolveUpscaleModelId(models);
+  const [modelId, setModelId] = useState<string>(() => preferredModelId);
+  const effectiveModelId = models.some((item) => item.id === modelId)
+    ? modelId
+    : preferredModelId;
+  const [params, setParams] = useState(() =>
+    effectiveModelId ? upscaleDefaults(effectiveModelId) : {},
+  );
   const [destination, setDestination] = useState<UpscaleDestination>(() =>
     getToolParams("image-upscale").destination === "fit-original"
       ? "fit-original"
@@ -31,13 +54,27 @@ export function ImageUpscalePanel() {
   const { result, setResult } = useUpscaleStore();
   const running = useRef(false);
   const cancelled = useRef(false);
-  const model = UPSCALE_MODELS.find((item) => item.id === modelId)!;
+  const model = models.find((item) => item.id === effectiveModelId);
+
+  useEffect(() => {
+    if (modelId !== preferredModelId) {
+      const saved = getToolParams("image-upscale").modelId;
+      const shouldRestoreSaved =
+        typeof saved === "string" &&
+        saved === preferredModelId &&
+        modelId !== saved;
+      if (!models.some((item) => item.id === modelId) || shouldRestoreSaved) {
+        setModelId(preferredModelId);
+        setParams(preferredModelId ? upscaleDefaults(preferredModelId) : {});
+      }
+    }
+  }, [models, modelId, preferredModelId]);
 
   const patch = (id: string, value: string | number | boolean) => {
     if (!running.current) setParams((current) => ({ ...current, [id]: value }));
   };
   const run = async (reuse: boolean) => {
-    if (running.current || (reuse && !result)) return;
+    if (running.current || (reuse && !result) || (!reuse && !model)) return;
     running.current = true;
     cancelled.current = false;
     setMessage("");
@@ -54,12 +91,12 @@ export function ImageUpscalePanel() {
           : await runToolTask({
               kind: "upscale",
               parameters: { ...params, destination },
-              modelId,
-              prompt: model.name,
+              modelId: model!.id,
+              prompt: model!.name,
               isCancelled: () => cancelled.current,
               generate: (context) =>
                 runUpscale({
-                  modelId,
+                  modelId: model!.id,
                   params,
                   requestId: context.requestId,
                   isCancelled: context.isCancelled,
@@ -70,7 +107,7 @@ export function ImageUpscalePanel() {
                       kind: "upscale",
                       source,
                       destination,
-                      name: model.name,
+                      name: model!.name,
                     }),
                 }),
               result: (output) => ({
@@ -105,7 +142,11 @@ export function ImageUpscalePanel() {
       if (!cancelled.current)
         console.error(
           "[Upscale]",
-          sanitizeLogValue({ modelId, stage: activeStage, error }),
+          sanitizeLogValue({
+            modelId: effectiveModelId,
+            stage: activeStage,
+            error,
+          }),
         );
       setMessage(
         cancelled.current
@@ -130,8 +171,8 @@ export function ImageUpscalePanel() {
       <div>
         <sp-label>{t("label_model")} · Fal</sp-label>
         <SpPicker
-          value={modelId}
-          options={UPSCALE_MODELS.map((item) => ({
+          value={effectiveModelId}
+          options={models.map((item) => ({
             value: item.id,
             label: item.name,
           }))}
@@ -139,11 +180,21 @@ export function ImageUpscalePanel() {
             if (running.current) return;
             setModelId(id);
             setParams(upscaleDefaults(id));
+            saveToolParams("image-upscale", {
+              ...getToolParams("image-upscale"),
+              modelId: id,
+            });
           }}
           style={{ width: "100%" }}
         />
+        {models.length === 0 && (
+          <sp-body size="XS" style={{ color: "#888", display: "block" }}>
+            {t("info_no_available_models")}
+          </sp-body>
+        )}
       </div>
-      {visibleUpscaleParams(modelId, params).map((param) => {
+      {model &&
+        visibleUpscaleParams(model.id, params).map((param) => {
         const label = t(`upscale_param_${param.transferKey}`);
         if (param.type === "switch")
           return (
@@ -213,14 +264,17 @@ export function ImageUpscalePanel() {
             )
               return;
             setDestination(value);
-            saveToolParams("image-upscale", { destination: value });
+            saveToolParams("image-upscale", {
+              ...getToolParams("image-upscale"),
+              destination: value,
+            });
           }}
           style={{ width: "100%" }}
         />
       </div>
       <sp-button
         variant="cta"
-        disabled={Boolean(stage)}
+        disabled={Boolean(stage) || !model}
         onClick={() => void run(false)}
         style={{ width: "100%" }}
       >

@@ -1,8 +1,20 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { localItems } = vi.hoisted(() => ({
-  localItems: new Map<string, string>(),
-}));
+const { localItems, secureItems, secureSetItem, secureGetItem, secureRemoveItem } =
+  vi.hoisted(() => {
+    const secureItems = new Map<string, Uint8Array>();
+    return {
+      localItems: new Map<string, string>(),
+      secureItems,
+      secureGetItem: vi.fn(async (key: string) => secureItems.get(key) ?? null),
+      secureSetItem: vi.fn(async (key: string, value: Uint8Array) => {
+        secureItems.set(key, value);
+      }),
+      secureRemoveItem: vi.fn(async (key: string) => {
+        secureItems.delete(key);
+      }),
+    };
+  });
 
 vi.mock("../../globals", () => ({
   uxp: {
@@ -13,21 +25,23 @@ vi.mock("../../globals", () => ({
         removeItem: (key: string) => localItems.delete(key),
       },
       secureStorage: {
-        getItem: vi.fn(),
-        setItem: vi.fn(),
-        removeItem: vi.fn(),
+        getItem: secureGetItem,
+        setItem: secureSetItem,
+        removeItem: secureRemoveItem,
       },
     },
   },
 }));
 
 import {
+  getApiKey,
   getDefaultEditModel,
   getDefaultGenModel,
   getHiddenModels,
   getProviderConfig,
   getProviders,
   isProviderEnabled,
+  saveApiKey,
   setProviderEnabled,
 } from "./index";
 
@@ -126,5 +140,25 @@ describe("provider settings", () => {
     expect(isProviderEnabled("kie")).toBe(false);
     expect(isProviderEnabled("unknown-provider")).toBe(false);
     expect(localItems.has("provider_enabled_unknown-provider")).toBe(false);
+  });
+
+  it("propagates secureStorage write failures and redacts read errors without leaking keys", async () => {
+    secureItems.clear();
+    secureSetItem.mockRejectedValueOnce(new Error("secureStorage quota full"));
+    await expect(saveApiKey("kie", "sk-secret-123456")).rejects.toThrow(
+      "secureStorage quota full",
+    );
+
+    await saveApiKey("kie", "sk-secret-123456");
+    expect(await getApiKey("kie")).toBe("sk-secret-123456");
+
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    secureGetItem.mockRejectedValueOnce(
+      new Error("failed decoding Bearer sk-secret-123456"),
+    );
+    expect(await getApiKey("kie")).toBeNull();
+    const logged = errorSpy.mock.calls.flat().map(String).join(" ");
+    expect(logged).not.toContain("sk-secret-123456");
+    errorSpy.mockRestore();
   });
 });

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ExternalLink, X } from "lucide-react";
 import { uxp } from "../../globals";
 import {
@@ -73,6 +73,9 @@ export const SettingsView = ({ onClose }: Props) => {
 
   // General tab state
   const [keys, setKeys] = useState<Record<string, string>>({});
+  const savedKeysRef = useRef<Record<string, string>>({});
+  const saveSeqRef = useRef<Record<string, number>>({});
+  const [saveError, setSaveError] = useState("");
   const [adjustRatio, setAdjustRatio] = useState(true);
   const [forceRegistration, setForceRegistration] = useState(() =>
     getForceRegistrationResult(),
@@ -103,7 +106,7 @@ export const SettingsView = ({ onClose }: Props) => {
   const [newRatio, setNewRatio] = useState("");
 
   // Models tab state
-  const [modelRefreshKey, setModelRefreshKey] = useState(0);
+  const [, setModelRefreshKey] = useState(0);
   const allModels = ModelManager.getModelsForEnabledProviders();
   const visibleModels = ModelManager.getVisibleModels();
   const editModels = visibleModels.filter(
@@ -124,6 +127,7 @@ export const SettingsView = ({ onClose }: Props) => {
       for (const p of PROVIDERS) {
         loaded[p.id] = (await getApiKey(p.id)) || "";
       }
+      savedKeysRef.current = { ...loaded };
       setKeys(loaded);
       setAdjustRatio(isAdjustRatioEnabled());
       setForceRegistration(getForceRegistrationResult());
@@ -139,14 +143,22 @@ export const SettingsView = ({ onClose }: Props) => {
     })();
   }, []);
 
-  useEffect(() => {
-    if (editValue && editValue !== getDefaultEditModel()) setDefaultEditModel(editValue);
-    if (genValue && genValue !== getDefaultGenModel()) setDefaultGenModel(genValue);
-  }, [editValue, genValue, modelRefreshKey]);
-
   const handleKeyChange = async (id: string, value: string) => {
+    const seq = (saveSeqRef.current[id] ?? 0) + 1;
+    saveSeqRef.current[id] = seq;
+    setSaveError("");
     setKeys((prev) => ({ ...prev, [id]: value }));
-    await saveApiKey(id, value);
+    try {
+      await saveApiKey(id, value);
+      if (saveSeqRef.current[id] === seq) {
+        savedKeysRef.current[id] = value.trim();
+      }
+    } catch {
+      if (saveSeqRef.current[id] === seq) {
+        setKeys((prev) => ({ ...prev, [id]: savedKeysRef.current[id] ?? "" }));
+        setSaveError(t("error_save_failed"));
+      }
+    }
   };
 
   const handleAdjustRatio = (val: boolean) => {
@@ -241,9 +253,14 @@ export const SettingsView = ({ onClose }: Props) => {
   };
 
   const handleProviderToggle = (id: string, enabled: boolean) => {
-    setProviderEnabled(id, enabled);
-    ModelManager.handleProviderAvailabilityChange();
-    setModelRefreshKey((key) => key + 1);
+    setSaveError("");
+    try {
+      setProviderEnabled(id, enabled);
+      ModelManager.handleProviderAvailabilityChange();
+      setModelRefreshKey((key) => key + 1);
+    } catch {
+      setSaveError(t("error_save_failed"));
+    }
   };
 
   const handleEditChange = (value: string) => {
@@ -293,6 +310,15 @@ export const SettingsView = ({ onClose }: Props) => {
         <div style={{ display: settingsTab === "general" ? "block" : "none" }}>
           <main className="panel">
             <sp-label>{t("label_api_keys")}</sp-label>
+            {saveError && (
+              <sp-body
+                role="alert"
+                size="XS"
+                style={{ color: "#e5534b", display: "block" }}
+              >
+                {saveError}
+              </sp-body>
+            )}
             {enabledProviders.map((p) => (
               <div key={p.id}>
                 <div style={{ display: "flex", alignItems: "center", gap: "4px", marginBottom: "4px" }}>

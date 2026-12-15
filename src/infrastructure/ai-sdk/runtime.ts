@@ -38,15 +38,26 @@ export function createScopedCredentialReader(
   readCredential: GenerationCredentialReader,
 ): ScopedCredentialReader {
   const cache = new Map<string, Promise<string | null | undefined>>();
+  let generation = 0;
+
   return {
     read(providerId) {
       const cached = cache.get(providerId);
       if (cached) return cached;
-      const pending = Promise.resolve(readCredential(providerId));
+      const readGeneration = generation;
+      const pending = Promise.resolve()
+        .then(() => readCredential(providerId))
+        .catch((error) => {
+          if (generation === readGeneration && cache.get(providerId) === pending) {
+            cache.delete(providerId);
+          }
+          throw error;
+        });
       cache.set(providerId, pending);
       return pending;
     },
     clear() {
+      generation += 1;
       cache.clear();
     },
   };

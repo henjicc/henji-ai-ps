@@ -1,5 +1,8 @@
-import { getApiKey } from "../../../../infrastructure/storage";
 import { getDefaultSdkGenerationBridge } from "../../../../infrastructure/ai-sdk/generation-client";
+import {
+  assertProviderEnabledForSubmission,
+  assertProviderReadyForSubmission,
+} from "../../../../infrastructure/ai-sdk/provider-policy";
 import {
   getUpscaleModel,
   normalizeUpscaleParams,
@@ -21,7 +24,9 @@ export async function runUpscale(options: {
 }): Promise<UpscaleResult> {
   const model = getUpscaleModel(options.modelId);
   const params = normalizeUpscaleParams(model.id, options.params);
-  if (!(await getApiKey("fal"))) throw new Error(t("upscale_missing_key"));
+  await assertProviderReadyForSubmission(model.providerId, {
+    missingKeyMessage: t("upscale_missing_key"),
+  });
   const check = () => {
     if (options.isCancelled()) throw new Error("Cancelled");
   };
@@ -30,6 +35,7 @@ export async function runUpscale(options: {
   const { source, image } = await captureUpscaleSource(options.isCancelled);
   options.onCaptured?.(source);
   check();
+  assertProviderEnabledForSubmission(model.providerId);
   options.onStage("generate");
   const urls = await getDefaultSdkGenerationBridge().generate({
     legacyModelId: model.id,

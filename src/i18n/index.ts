@@ -386,6 +386,8 @@ export const translations: Record<LangCode, Record<string, string>> = {
     info_no_available_erase_models:
       "暂无可用擦除模型，请在模型管理中开启对应供应商。",
     error_provider_disabled: "供应商已关闭",
+    error_resume_account_mismatch:
+      "无法确认原提交账号，请恢复原 API Key 后再查询。",
     error_no_erase_paint: "请先涂抹要移除的区域",
     error_no_selection_for_erase:
       "当前没有选区。你可以使用「开始绘制遮罩」，也可以自行创建一个选区后再点击此按钮。",
@@ -810,6 +812,8 @@ export const translations: Record<LangCode, Record<string, string>> = {
     info_no_available_erase_models:
       "No erase models are available. Enable the provider in Model Management.",
     error_provider_disabled: "Provider is disabled",
+    error_resume_account_mismatch:
+      "Cannot verify the original submission account. Restore the original API key before checking status.",
     error_no_erase_paint: "Please paint the area to remove first",
     error_no_selection_for_erase:
       'There\'s no active selection. You can use "Start Drawing Mask", or make a selection yourself and click this again.',

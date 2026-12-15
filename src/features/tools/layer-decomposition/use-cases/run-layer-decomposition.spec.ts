@@ -5,8 +5,13 @@ const mocks = vi.hoisted(() => ({
   capture: vi.fn(),
   generate: vi.fn(),
   key: vi.fn(),
+  enabled: vi.fn(),
 }));
-vi.mock("../../../../infrastructure/storage", () => ({ getApiKey: mocks.key }));
+vi.mock("../../../../infrastructure/storage", () => ({
+  getApiKey: mocks.key,
+  isProviderEnabled: mocks.enabled,
+  getProviderConfig: (id: string) => ({ id, name: id, userVisible: true }),
+}));
 vi.mock("../../../../infrastructure/ai-sdk/generation-client", () => ({
   getDefaultSdkGenerationBridge: () => ({ generateDetailed: mocks.generate }),
 }));
@@ -34,6 +39,7 @@ const options = {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.enabled.mockReturnValue(true);
   mocks.key.mockResolvedValue("fixture-key");
   mocks.capture.mockResolvedValue(snapshot);
   mocks.generate.mockResolvedValue({
@@ -79,6 +85,32 @@ describe("layer decomposition provider routing", () => {
       }),
     ).rejects.toThrow("API Key");
     expect(mocks.capture).not.toHaveBeenCalled();
+    expect(mocks.generate).not.toHaveBeenCalled();
+  });
+
+  it("blocks layer decomposition before capture when the provider is disabled", async () => {
+    mocks.enabled.mockReturnValue(false);
+    await expect(
+      runLayerDecomposition({
+        ...options,
+        modelId: "apimart-seedream-5-0-pro",
+      }),
+    ).rejects.toThrow("供应商已关闭");
+    expect(mocks.capture).not.toHaveBeenCalled();
+    expect(mocks.generate).not.toHaveBeenCalled();
+  });
+
+  it("re-checks provider availability after capture before submitting", async () => {
+    mocks.capture.mockImplementationOnce(async () => {
+      mocks.enabled.mockReturnValue(false);
+      return snapshot;
+    });
+    await expect(
+      runLayerDecomposition({
+        ...options,
+        modelId: "apimart-seedream-5-0-pro",
+      }),
+    ).rejects.toThrow("供应商已关闭");
     expect(mocks.generate).not.toHaveBeenCalled();
   });
 });

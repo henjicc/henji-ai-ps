@@ -1,12 +1,14 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   runToolTask,
   markToolResultPlaced,
 } from "../../task-center/run-tool-task";
 import { t } from "../../../i18n";
+import { ModelManager } from "../../../core/models/model-manager";
+import { getToolParams, saveToolParams } from "../../../infrastructure/storage";
 import { SpPicker } from "../../../shared/components/SpPicker";
 import { SpTextfield } from "../../../shared/components/SpTextfield";
-import { LAYER_DECOMPOSITION_MODELS } from "./models";
+import { getLayerDecompositionModels } from "./models";
 import { sanitizeLogValue } from "../../../infrastructure/ai-sdk/logger";
 import {
   runLayerDecomposition,
@@ -14,11 +16,29 @@ import {
   type DecompositionResult,
 } from "./use-cases/run-layer-decomposition";
 
+function resolveLayerModelId(models: { id: string }[]): string {
+  const saved = getToolParams("layer-decomposition").modelId;
+  if (typeof saved === "string" && models.some((item) => item.id === saved)) {
+    return saved;
+  }
+  return models[0]?.id ?? "";
+}
+
 export function LayerDecompositionPanel() {
-  const [modelId, setModelId] = useState(
-    LAYER_DECOMPOSITION_MODELS[0]?.id ?? "",
-  );
-  const model = LAYER_DECOMPOSITION_MODELS.find((item) => item.id === modelId);
+  const [, setAvailabilityTick] = useState(0);
+  useEffect(() => {
+    const listener = () => setAvailabilityTick((tick) => tick + 1);
+    ModelManager.addListener(listener);
+    return () => ModelManager.removeListener(listener);
+  }, []);
+
+  const models = getLayerDecompositionModels();
+  const preferredModelId = resolveLayerModelId(models);
+  const [modelId, setModelId] = useState(preferredModelId);
+  const effectiveModelId = models.some((item) => item.id === modelId)
+    ? modelId
+    : preferredModelId;
+  const model = models.find((item) => item.id === effectiveModelId);
   const [size, setSize] = useState("auto");
   const [prompt, setPrompt] = useState("");
   const [stage, setStage] = useState("");
@@ -29,8 +49,22 @@ export function LayerDecompositionPanel() {
   const cancelled = useRef(false);
   const running = useRef(false);
 
+  useEffect(() => {
+    if (modelId !== preferredModelId) {
+      const saved = getToolParams("layer-decomposition").modelId;
+      const shouldRestoreSaved =
+        typeof saved === "string" &&
+        saved === preferredModelId &&
+        modelId !== saved;
+      if (!models.some((item) => item.id === modelId) || shouldRestoreSaved) {
+        setModelId(preferredModelId);
+        setSize("auto");
+      }
+    }
+  }, [models, modelId, preferredModelId]);
+
   const run = async (retry = false) => {
-    if (running.current) return;
+    if (running.current || (!retry && !model)) return;
     running.current = true;
     cancelled.current = false;
     setMessage("");
@@ -48,12 +82,12 @@ export function LayerDecompositionPanel() {
           : await runToolTask({
               kind: "layer-decomposition",
               parameters: { size },
-              modelId,
+              modelId: model!.id,
               prompt: prompt || t("tool_layer_decomposition"),
               isCancelled: () => cancelled.current,
               generate: (context) =>
                 runLayerDecomposition({
-                  modelId,
+                  modelId: model!.id,
                   size,
                   prompt,
                   requestId: context.requestId,
@@ -83,7 +117,7 @@ export function LayerDecompositionPanel() {
         console.error(
           "[LayerDecomposition]",
           sanitizeLogValue({
-            modelId,
+            modelId: effectiveModelId,
             stage: activeStage,
             error,
             stack: error instanceof Error ? error.stack : undefined,
@@ -115,8 +149,8 @@ export function LayerDecompositionPanel() {
       <div>
         <sp-label>{t("label_model")}</sp-label>
         <SpPicker
-          value={modelId}
-          options={LAYER_DECOMPOSITION_MODELS.map((item) => ({
+          value={effectiveModelId}
+          options={models.map((item) => ({
             value: item.id,
             label: item.name,
           }))}
@@ -124,9 +158,18 @@ export function LayerDecompositionPanel() {
             if (running.current) return;
             setModelId(id);
             setSize("auto");
+            saveToolParams("layer-decomposition", {
+              ...getToolParams("layer-decomposition"),
+              modelId: id,
+            });
           }}
           style={{ width: "100%" }}
         />
+        {models.length === 0 && (
+          <sp-body size="XS" style={{ color: "#888", display: "block" }}>
+            {t("info_no_available_models")}
+          </sp-body>
+        )}
       </div>
       <div>
         <sp-label>{t("label_resolution")}</sp-label>
@@ -153,7 +196,7 @@ export function LayerDecompositionPanel() {
       </div>
       <sp-button
         variant="cta"
-        disabled={Boolean(stage)}
+        disabled={Boolean(stage) || !model}
         onClick={() => void run()}
         style={{ width: "100%" }}
       >

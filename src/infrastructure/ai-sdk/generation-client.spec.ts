@@ -326,3 +326,378 @@ describe("KIE Z-Image SDK generation bridge", () => {
     fixture.bridge.dispose();
   });
 });
+
+function authHeader(init?: RequestInit): string {
+  const headers = new Headers(init?.headers);
+  return headers.get("authorization") ?? "";
+}
+
+describe("Task-scoped credential isolation and disabled-provider resume policy (1.3)", () => {
+  it("isolates credentials across concurrent key rotation (A=old, B=new, C=new)", async () => {
+    const keys = new Map<string, string | null>([["kie", "key-old"]]);
+    let releaseTaskACreate!: () => void;
+    const taskACreateStarted = new Promise<void>((resolve) => {
+      releaseTaskACreate = resolve;
+    });
+    let allowTaskACreateFinish!: () => void;
+    const waitTaskACreateFinish = new Promise<void>((resolve) => {
+      allowTaskACreateFinish = resolve;
+    });
+
+    const recordedCalls: Array<{
+      url: string;
+      method: string;
+      auth: string;
+      body: string;
+    }> = [];
+
+    const bridge = new SdkGenerationBridge({
+      runtimeDependencies: {
+        fetcher: async (url, init) => {
+          const method = init?.method ?? "GET";
+          const auth = authHeader(init);
+          const body = typeof init?.body === "string" ? init.body : "";
+          recordedCalls.push({ url, method, auth, body });
+
+          if (method === "POST" && body.includes("prompt-A")) {
+            releaseTaskACreate();
+            await waitTaskACreateFinish;
+            return jsonResponse({ code: 200, data: { taskId: "remote-A" } });
+          }
+          if (method === "GET" && url.includes("remote-A")) {
+            return jsonResponse({
+              code: 200,
+              data: {
+                state: "success",
+                resultJson: JSON.stringify({
+                  resultUrls: ["https://result.example/a.png"],
+                }),
+              },
+            });
+          }
+          if (method === "POST" && body.includes("prompt-B")) {
+            return jsonResponse({
+              code: 200,
+              data: {
+                state: "success",
+                resultJson: JSON.stringify({
+                  resultUrls: ["https://result.example/b.png"],
+                }),
+              },
+            });
+          }
+          if (method === "POST" && body.includes("prompt-C")) {
+            return jsonResponse({
+              code: 200,
+              data: {
+                state: "success",
+                resultJson: JSON.stringify({
+                  resultUrls: ["https://result.example/c.png"],
+                }),
+              },
+            });
+          }
+          throw new Error(`Unexpected request: ${method} ${url}`);
+        },
+        readGenerationCredential: async (providerId) =>
+          keys.get(providerId) ?? null,
+        readEncodedMedia: async () => {
+          throw new Error("media not expected");
+        },
+      },
+      isProviderEnabled: () => true,
+    });
+
+    try {
+      const taskA = bridge.generate({
+        ...request("task-A"),
+        payload: {
+          model: "z-image",
+          input: { prompt: "prompt-A", aspect_ratio: "1:1" },
+        },
+      });
+      await taskACreateStarted;
+
+      // Rotate key while Task A is still in flight
+      keys.set("kie", "key-new");
+
+      // Submit Task B while Task A is still running -> must use key-new immediately
+      const taskB = bridge.generate({
+        ...request("task-B"),
+        payload: {
+          model: "z-image",
+          input: { prompt: "prompt-B", aspect_ratio: "1:1" },
+        },
+      });
+      await expect(taskB).resolves.toEqual(["https://result.example/b.png"]);
+
+      // Finish Task A -> its poll must STILL use key-old (account consistency)
+      allowTaskACreateFinish();
+      await expect(taskA).resolves.toEqual(["https://result.example/a.png"]);
+
+      // Submit Task C after Task A completes -> must use key-new
+      const taskC = bridge.generate({
+        ...request("task-C"),
+        payload: {
+          model: "z-image",
+          input: { prompt: "prompt-C", aspect_ratio: "1:1" },
+        },
+      });
+      await expect(taskC).resolves.toEqual(["https://result.example/c.png"]);
+
+      const callACreate = recordedCalls.find(
+        (c) => c.method === "POST" && c.body.includes("prompt-A"),
+      );
+      const callAPoll = recordedCalls.find(
+        (c) => c.method === "GET" && c.url.includes("remote-A"),
+      );
+      const callB = recordedCalls.find(
+        (c) => c.method === "POST" && c.body.includes("prompt-B"),
+      );
+      const callC = recordedCalls.find(
+        (c) => c.method === "POST" && c.body.includes("prompt-C"),
+      );
+
+      expect(callACreate?.auth).toBe("Bearer key-old");
+      expect(callAPoll?.auth).toBe("Bearer key-old");
+      expect(callB?.auth).toBe("Bearer key-new");
+      expect(callC?.auth).toBe("Bearer key-new");
+    } finally {
+      bridge.dispose();
+    }
+  });
+
+  it("handles key deletion, storage read failure, and multi-provider concurrency safely", async () => {
+    const keys = new Map<string, string | null>([
+      ["kie", "kie-secret-1"],
+      ["fal", "fal-secret-1"],
+    ]);
+    let failNextRead = false;
+    const calls: Array<{ url: string; auth: string }> = [];
+
+    const bridge = new SdkGenerationBridge({
+      runtimeDependencies: {
+        fetcher: async (url, init) => {
+          calls.push({ url, auth: authHeader(init) });
+          if (url.includes("api.kie.ai")) {
+            return jsonResponse({
+              code: 200,
+              data: {
+                state: "success",
+                resultJson: JSON.stringify({
+                  resultUrls: ["https://result.example/kie.png"],
+                }),
+              },
+            });
+          }
+          if (url.endsWith("/status")) {
+            return jsonResponse({
+              status: "COMPLETED",
+              response_url: "https://queue.fal.run/fal-ai/z-image/requests/fal-1",
+            });
+          }
+          if (url.includes("/requests/fal-1")) {
+            return jsonResponse({
+              images: [{ url: "https://result.example/fal.png" }],
+            });
+          }
+          return jsonResponse({
+            request_id: "fal-1",
+            status_url: "https://queue.fal.run/fal-ai/z-image/requests/fal-1/status",
+            response_url: "https://queue.fal.run/fal-ai/z-image/requests/fal-1",
+          });
+        },
+        readGenerationCredential: async (providerId) => {
+          if (failNextRead) {
+            failNextRead = false;
+            throw new Error("secureStorage read failed");
+          }
+          return keys.get(providerId) ?? null;
+        },
+        readEncodedMedia: async () => {
+          throw new Error("media not expected");
+        },
+      },
+      isProviderEnabled: () => true,
+    });
+
+    try {
+      // Storage read failure fails closed without poisoning subsequent reads
+      failNextRead = true;
+      await expect(bridge.generate(request("fail-read"))).rejects.toThrow(
+        "secureStorage read failed",
+      );
+      expect(calls).toHaveLength(0);
+
+      // Multi-provider concurrent requests use their respective keys
+      const [kieUrls, falUrls] = await Promise.all([
+        bridge.generate(request("multi-kie")),
+        bridge.generate({
+          legacyModelId: "fal-z-image-turbo",
+          requestId: "multi-fal",
+          payload: {
+            prompt: "fal prompt",
+            _aspectRatio: "1:1",
+            image_size: "square_hd",
+          },
+        }),
+      ]);
+      expect(kieUrls).toEqual(["https://result.example/kie.png"]);
+      expect(falUrls).toEqual(["https://result.example/fal.png"]);
+      expect(calls.find((c) => c.url.includes("kie.ai"))?.auth).toBe(
+        "Bearer kie-secret-1",
+      );
+      expect(calls.find((c) => c.url.includes("fal"))?.auth).toBe(
+        "Key fal-secret-1",
+      );
+
+      // Delete KIE key -> new request blocked before any network call
+      keys.set("kie", null);
+      const beforeDeleteCount = calls.length;
+      await expect(bridge.generate(request("deleted-key"))).rejects.toSatisfy(
+        (error: unknown) => errorCode(error) === "api_key_missing",
+      );
+      expect(calls).toHaveLength(beforeDeleteCount);
+    } finally {
+      bridge.dispose();
+    }
+  });
+
+  it("enforces Record 004: blocks new submit & auto-poll on disabled provider, allows manual same-account resume, blocks missing/mismatched key", async () => {
+    const keys = new Map<string, string | null>([["kie", "sk-original-account"]]);
+    const enabled = new Map<string, boolean>([["kie", true]]);
+    const calls: Array<{ method: string; url: string; auth: string }> = [];
+    let savedCheckpoint:
+      | Parameters<NonNullable<Parameters<SdkGenerationBridge["generate"]>[0]["onPending"]>>[0]
+      | undefined;
+
+    const bridge = new SdkGenerationBridge({
+      runtimeDependencies: {
+        fetcher: async (url, init) => {
+          const method = init?.method ?? "GET";
+          calls.push({ method, url, auth: authHeader(init) });
+          if (method === "POST") {
+            return jsonResponse({ code: 200, data: { taskId: "paid-task-99" } });
+          }
+          return jsonResponse({
+            code: 200,
+            data: {
+              state: "success",
+              resultJson: JSON.stringify({
+                resultUrls: ["https://result.example/paid.png"],
+              }),
+            },
+          });
+        },
+        readGenerationCredential: async (providerId) =>
+          keys.get(providerId) ?? null,
+        readEncodedMedia: async () => {
+          throw new Error("media not expected");
+        },
+      },
+      isProviderEnabled: (providerId) => enabled.get(providerId) ?? false,
+    });
+
+    try {
+      // 1. Task accepted, then provider is disabled inside onPending -> automatic polling stops, checkpoint is saved without raw key
+      await expect(
+        bridge.generate({
+          ...request("paid-1"),
+          onPending: async (checkpoint) => {
+            savedCheckpoint = checkpoint;
+            enabled.set("kie", false);
+          },
+        }),
+      ).rejects.toSatisfy(
+        (error: unknown) => errorCode(error) === "provider_disabled",
+      );
+      expect(savedCheckpoint).toBeDefined();
+      expect(savedCheckpoint?.providerId).toBe("kie");
+      expect(savedCheckpoint?.credentialFingerprint).toMatch(/^sha256:/);
+      expect(JSON.stringify(savedCheckpoint)).not.toContain(
+        "sk-original-account",
+      );
+      expect(calls).toHaveLength(1);
+      expect(calls[0].method).toBe("POST");
+
+      // 2. New submission on disabled provider is blocked with 0 network calls
+      await expect(bridge.generate(request("new-blocked"))).rejects.toSatisfy(
+        (error: unknown) => errorCode(error) === "provider_disabled",
+      );
+      expect(calls).toHaveLength(1);
+
+      // 3. Automatic resume on disabled provider is blocked with 0 network calls
+      await expect(
+        bridge.generate({
+          ...request("auto-resume-blocked"),
+          payload: {},
+          resume: savedCheckpoint,
+          resumeTrigger: "auto",
+        }),
+      ).rejects.toSatisfy(
+        (error: unknown) => errorCode(error) === "provider_disabled",
+      );
+      expect(calls).toHaveLength(1);
+
+      // 4. Manual resume with deleted key fails safely with 0 network calls
+      keys.set("kie", null);
+      await expect(
+        bridge.generate({
+          ...request("manual-missing-key"),
+          payload: {},
+          resume: savedCheckpoint,
+          resumeTrigger: "manual",
+        }),
+      ).rejects.toSatisfy(
+        (error: unknown) => errorCode(error) === "api_key_missing",
+      );
+      expect(calls).toHaveLength(1);
+
+      // 5. Manual resume with different account key fails safely (never routes to another account)
+      keys.set("kie", "sk-different-account");
+      await expect(
+        bridge.generate({
+          ...request("manual-wrong-key"),
+          payload: {},
+          resume: savedCheckpoint,
+          resumeTrigger: "manual",
+        }),
+      ).rejects.toSatisfy(
+        (error: unknown) => errorCode(error) === "credential_mismatch",
+      );
+      expect(calls).toHaveLength(1);
+
+      // 6. Manual resume without fingerprint fails safely (cannot verify original account)
+      keys.set("kie", "sk-original-account");
+      await expect(
+        bridge.generate({
+          ...request("manual-no-fp"),
+          payload: {},
+          resume: {
+            sdkModelId: savedCheckpoint!.sdkModelId,
+            taskId: savedCheckpoint!.taskId,
+            params: savedCheckpoint!.params,
+          },
+          resumeTrigger: "manual",
+        }),
+      ).rejects.toSatisfy(
+        (error: unknown) => errorCode(error) === "credential_mismatch",
+      );
+      expect(calls).toHaveLength(1);
+
+      // 7. Manual resume with original key while provider is STILL disabled succeeds via GET only
+      const urls = await bridge.generate({
+        ...request("manual-ok"),
+        payload: {},
+        resume: savedCheckpoint,
+        resumeTrigger: "manual",
+      });
+      expect(urls).toEqual(["https://result.example/paid.png"]);
+      expect(calls).toHaveLength(2);
+      expect(calls[1].method).toBe("GET");
+      expect(calls[1].auth).toBe("Bearer sk-original-account");
+    } finally {
+      bridge.dispose();
+    }
+  });
+});

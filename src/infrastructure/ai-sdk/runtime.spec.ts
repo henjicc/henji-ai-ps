@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   createGenerationCredentialStore,
+  createScopedCredentialReader,
   createUxpRuntimeContext,
   validateEncodedMedia,
 } from "./runtime";
@@ -49,5 +50,38 @@ describe("UXP SDK runtime baseline", () => {
         filename: "selection.png",
       }),
     ).toThrow("non-PNG bytes");
+  });
+
+  it("evicts rejected reads and does not repopulate after clear", async () => {
+    let calls = 0;
+    let resolveInFlight: ((value: string | null) => void) | undefined;
+    const reader = createScopedCredentialReader((providerId) => {
+      calls += 1;
+      if (providerId === "sync-throw" && calls === 1) {
+        throw new Error("storage locked");
+      }
+      if (providerId === "async-reject" && calls === 3) {
+        return Promise.reject(new Error("read failed"));
+      }
+      if (providerId === "in-flight" && calls === 5) {
+        return new Promise<string | null>((resolve) => {
+          resolveInFlight = resolve;
+        });
+      }
+      return `key-${calls}`;
+    });
+
+    await expect(reader.read("sync-throw")).rejects.toThrow("storage locked");
+    await expect(reader.read("sync-throw")).resolves.toBe("key-2");
+
+    await expect(reader.read("async-reject")).rejects.toThrow("read failed");
+    await expect(reader.read("async-reject")).resolves.toBe("key-4");
+
+    const pending = reader.read("in-flight");
+    await Promise.resolve();
+    reader.clear();
+    resolveInFlight?.("stale-key");
+    await expect(pending).resolves.toBe("stale-key");
+    await expect(reader.read("in-flight")).resolves.toBe("key-6");
   });
 });

@@ -157,6 +157,16 @@ export async function runGeneration(
     throw new Error(t("error_no_prompt"));
   }
 
+  const sdkBridge =
+    input.sdkGenerationBridge ?? getDefaultSdkGenerationBridge();
+  if (!getSdkGenerationBinding(model.id) || !sdkBridge.supports(model.id)) {
+    throw new AiRuntimeError(
+      "sdk_binding_missing",
+      `Registered Photoshop model has no SDK binding: ${model.id}`,
+    );
+  }
+  await sdkBridge.assertCanSubmit?.(model.id);
+
   const preflightRatios = await model.resolveSupportedRatios?.({
     prompt,
     width: 1,
@@ -344,13 +354,8 @@ export async function runGeneration(
     ...(resolvedAspectRatio ? { resolvedAspectRatio } : {}),
   });
 
-  const sdkBridge =
-    input.sdkGenerationBridge ?? getDefaultSdkGenerationBridge();
-  if (!getSdkGenerationBinding(model.id) || !sdkBridge.supports(model.id)) {
-    throw new AiRuntimeError(
-      "sdk_binding_missing",
-      `Registered Photoshop model has no SDK binding: ${model.id}`,
-    );
+  if (!isProviderEnabled(providerKey)) {
+    throw new Error(t("error_provider_disabled") + ` (${model.provider})`);
   }
   input.onPrepared?.(bounds, registrationReference);
   const resultUrls = await sdkBridge.generate({

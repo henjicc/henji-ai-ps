@@ -1,5 +1,8 @@
-import { getApiKey } from "../../../../infrastructure/storage";
 import { getDefaultSdkGenerationBridge } from "../../../../infrastructure/ai-sdk/generation-client";
+import {
+  assertProviderEnabledForSubmission,
+  assertProviderReadyForSubmission,
+} from "../../../../infrastructure/ai-sdk/provider-policy";
 import { captureDocumentComposite } from "../../../../photoshop/queries/document-composite";
 import { importLayerStack } from "../../../../photoshop/commands/layer-stack";
 import type {
@@ -30,8 +33,10 @@ export async function runLayerDecomposition(options: {
   if (!model) throw new Error("该模型不支持图层分离");
   if (!model.sizes.includes(options.size) || options.prompt.length > 5000)
     throw new Error("图层分离参数无效");
-  if (!(await getApiKey(model.providerId)))
-    throw new Error(`请先在设置中填写 ${model.providerName} API Key`);
+  await assertProviderReadyForSubmission(model.providerId, {
+    providerLabel: model.providerName,
+    missingKeyMessage: `请先在设置中填写 ${model.providerName} API Key`,
+  });
   const check = () => {
     if (options.isCancelled()) throw new Error("Cancelled");
   };
@@ -46,6 +51,9 @@ export async function runLayerDecomposition(options: {
     inputHeight: snapshot.inputHeight,
   });
   check();
+  assertProviderEnabledForSubmission(model.providerId, {
+    providerLabel: model.providerName,
+  });
   options.onStage("generate");
   const result = await getDefaultSdkGenerationBridge().generateDetailed({
     legacyModelId: model.id,

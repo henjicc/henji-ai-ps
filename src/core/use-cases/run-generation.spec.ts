@@ -398,4 +398,70 @@ describe("runGeneration provider gate", () => {
     expect(selectAll).not.toHaveBeenCalled();
     expect(generate).toHaveBeenCalledOnce();
   });
+
+  it("blocks before selection capture when the provider API key is missing", async () => {
+    const model = MODELS.find((item) => item.id === "kie-z-image-turbo")!;
+    const fetcher = vi.fn();
+    const bridge = new SdkGenerationBridge({
+      runtimeDependencies: {
+        fetcher,
+        readGenerationCredential: async () => null,
+        readEncodedMedia: async () => {
+          throw new Error("should not read media");
+        },
+      },
+      isProviderEnabled: () => true,
+    });
+
+    try {
+      await expect(
+        runGeneration({
+          model,
+          prompt: "fixture prompt",
+          isEditMode: true,
+          snapRatio: true,
+          targetDocumentId: 42,
+          sdkGenerationBridge: bridge,
+        }),
+      ).rejects.toMatchObject({ code: "api_key_missing" });
+
+      expect(getSelectionBounds).not.toHaveBeenCalled();
+      expect(selectAll).not.toHaveBeenCalled();
+      expect(setSelection).not.toHaveBeenCalled();
+      expect(getSelectionCapture).not.toHaveBeenCalled();
+      expect(fetcher).not.toHaveBeenCalled();
+    } finally {
+      bridge.dispose();
+    }
+  });
+
+  it("re-checks provider availability after capture before submitting to the bridge", async () => {
+    const model = MODELS.find((item) => item.id === "apimart-gpt-image-2")!;
+    getSelectionCapture.mockImplementationOnce(async () => {
+      localItems.set("provider_enabled_apimart", "false");
+      return {
+        base64: "data:image/jpeg;base64,fixture",
+        registrationReference: null,
+      };
+    });
+    const generate = vi.fn();
+    const bridge = {
+      supports: vi.fn(() => true),
+      assertCanSubmit: vi.fn(async () => undefined),
+      generate,
+    } as unknown as SdkGenerationBridge;
+
+    await expect(
+      runGeneration({
+        model,
+        prompt: "fixture prompt",
+        isEditMode: true,
+        snapRatio: false,
+        targetDocumentId: 42,
+        sdkGenerationBridge: bridge,
+      }),
+    ).rejects.toThrow("供应商已关闭");
+
+    expect(generate).not.toHaveBeenCalled();
+  });
 });

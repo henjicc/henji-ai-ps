@@ -6,12 +6,22 @@ import { AiRuntimeError, cancelledError } from "@henjicc/ai-sdk/runtime";
 
 import type { CancelCheck, GenPayload } from "../../core/types";
 import type { GenerationCheckpoint } from "../../core/types/generation-checkpoint";
-import { getApiKey } from "../storage";
+import { getApiKey, isProviderEnabled } from "../storage";
 import { createPhotoshopGenerationClient } from "./application-profile";
+import {
+  assertProviderCanResume,
+  assertProviderEnabledForSubmission,
+  assertProviderReadyForSubmission,
+  computeCredentialFingerprint,
+  resolveProviderIdForSdkModel,
+} from "./provider-policy";
 import {
   createScopedCredentialReader,
   createUxpRuntimeContext,
+  type GenerationCredentialReader,
+  type ScopedCredentialReader,
   type UxpFetch,
+  type UxpRuntimeDependencies,
 } from "./runtime";
 import { getSdkGenerationBinding } from "./generation-registry";
 
@@ -25,13 +35,27 @@ export interface SdkGenerationRequest {
   isCancelled?: CancelCheck;
   onPending?: (checkpoint: GenerationCheckpoint) => Promise<void>;
   resume?: GenerationCheckpoint;
+  /** Manual user-triggered resume is allowed on disabled providers (Record 004). */
+  resumeTrigger?: "manual" | "auto";
 }
 
 export interface SdkGenerationBridgeOptions {
-  client: GenerationClient;
+  /** Shared client (kept for low-level tests that inject a prebuilt client). */
+  client?: GenerationClient;
+  /** Per-task runtime dependencies; each task gets an isolated credential scope and client. */
+  runtimeDependencies?: UxpRuntimeDependencies;
+  /** Provider availability checker; defaults to enabled for custom prebuilt-client tests. */
+  isProviderEnabled?: (providerId: string) => boolean;
   operationTimeoutMs?: number;
   cancelCheckIntervalMs?: number;
   onIdle?: () => void;
+}
+
+interface ActiveTaskHandle {
+  client: GenerationClient;
+  taskId: string;
+  credentials?: ScopedCredentialReader;
+  ownedClient: boolean;
 }
 
 function resultUrls(result: GenerationClientResult): string[] {
@@ -55,7 +79,9 @@ function resultUrls(result: GenerationClientResult): string[] {
 }
 
 export class SdkGenerationBridge {
-  private readonly client: GenerationClient;
+  private readonly sharedClient?: GenerationClient;
+  private readonly runtimeDependencies?: UxpRuntimeDependencies;
+  private readonly checkProviderEnabled?: (providerId: string) => boolean;
   private readonly operationTimeoutMs: number;
   private readonly cancelCheckIntervalMs: number;
   private readonly onIdle?: () => void;
@@ -64,11 +90,18 @@ export class SdkGenerationBridge {
     string,
     Promise<GenerationClientResult>
   >();
-  private readonly activeTaskIds = new Map<string, string>();
+  private readonly activeTaskHandles = new Map<string, ActiveTaskHandle>();
   private disposed = false;
 
   constructor(options: SdkGenerationBridgeOptions) {
-    this.client = options.client;
+    if (!options.client && !options.runtimeDependencies) {
+      throw new Error(
+        "SdkGenerationBridge requires either client or runtimeDependencies",
+      );
+    }
+    this.sharedClient = options.client;
+    this.runtimeDependencies = options.runtimeDependencies;
+    this.checkProviderEnabled = options.isProviderEnabled;
     this.operationTimeoutMs =
       options.operationTimeoutMs ?? DEFAULT_OPERATION_TIMEOUT_MS;
     this.cancelCheckIntervalMs =
@@ -78,6 +111,38 @@ export class SdkGenerationBridge {
 
   supports(legacyModelId: string): boolean {
     return getSdkGenerationBinding(legacyModelId) !== undefined;
+  }
+
+  /**
+   * Pre-capture submission precheck using this bridge's own provider & credential policy.
+   */
+  async assertCanSubmit(legacyModelId: string): Promise<void> {
+    if (this.disposed) {
+      throw new AiRuntimeError(
+        "client_disposed",
+        "SDK generation bridge has been disposed",
+      );
+    }
+    const binding = getSdkGenerationBinding(legacyModelId);
+    if (!binding) {
+      throw new AiRuntimeError(
+        "sdk_binding_missing",
+        `Registered Photoshop model has no SDK binding: ${legacyModelId}`,
+      );
+    }
+    const providerId = resolveProviderIdForSdkModel(binding.sdkModelId);
+    if (!providerId) return;
+    if (this.checkProviderEnabled) {
+      assertProviderEnabledForSubmission(providerId, {
+        isEnabled: this.checkProviderEnabled,
+      });
+    }
+    if (this.runtimeDependencies) {
+      await assertProviderReadyForSubmission(providerId, {
+        isEnabled: this.checkProviderEnabled ?? (() => true),
+        readCredential: this.runtimeDependencies.readGenerationCredential,
+      });
+    }
   }
 
   generate(request: SdkGenerationRequest): Promise<string[]> {
@@ -125,14 +190,43 @@ export class SdkGenerationBridge {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
-    for (const taskId of this.activeTaskIds.values()) {
-      this.client.cancel({ namespace: "generation", taskId });
+    for (const handle of this.activeTaskHandles.values()) {
+      handle.client.cancel({ namespace: "generation", taskId: handle.taskId });
+      handle.credentials?.clear();
+      if (handle.ownedClient) {
+        handle.client.dispose();
+      }
     }
     this.activeRuns.clear();
     this.detailedRuns.clear();
-    this.activeTaskIds.clear();
-    this.client.dispose();
+    this.activeTaskHandles.clear();
+    this.sharedClient?.dispose();
     this.onIdle?.();
+  }
+
+  private createTaskExecution(): {
+    client: GenerationClient;
+    credentials?: ScopedCredentialReader;
+    ownedClient: boolean;
+  } {
+    if (this.runtimeDependencies) {
+      const credentials = createScopedCredentialReader(
+        this.runtimeDependencies.readGenerationCredential,
+      );
+      const runtime = createUxpRuntimeContext({
+        ...this.runtimeDependencies,
+        readGenerationCredential: credentials.read,
+      });
+      return {
+        client: createPhotoshopGenerationClient(runtime),
+        credentials,
+        ownedClient: true,
+      };
+    }
+    return {
+      client: this.sharedClient!,
+      ownedClient: false,
+    };
   }
 
   private async execute(
@@ -149,88 +243,155 @@ export class SdkGenerationBridge {
     if (request.resume && request.resume.sdkModelId !== binding.sdkModelId) {
       throw new Error("Saved task model no longer matches the SDK binding");
     }
-    const params =
-      request.resume?.params ?? (await binding.toSdkParams(request.payload));
+
+    const providerId = resolveProviderIdForSdkModel(binding.sdkModelId);
+    const { client, credentials, ownedClient } = this.createTaskExecution();
+    const taskCredentialReader: GenerationCredentialReader | undefined =
+      credentials?.read;
+
     let activeSdkTaskId = request.resume?.taskId ?? request.requestId;
+    const handle: ActiveTaskHandle = {
+      client,
+      taskId: activeSdkTaskId,
+      credentials,
+      ownedClient,
+    };
     let cancelTimer: ReturnType<typeof setInterval> | undefined;
     let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
 
     const cancelActive = () => {
-      this.client.cancel({
+      client.cancel({
         namespace: "generation",
         taskId: activeSdkTaskId,
       });
     };
-    if (request.isCancelled?.()) {
-      throw cancelledError(request.requestId);
-    }
-    this.activeTaskIds.set(request.requestId, activeSdkTaskId);
-    if (request.isCancelled) {
-      cancelTimer = setInterval(() => {
-        if (request.isCancelled?.()) cancelActive();
-      }, this.cancelCheckIntervalMs);
-    }
-
-    const operation = async (): Promise<GenerationClientResult> => {
-      const created: GenerationClientResult = request.resume
-        ? {
-            status: "pending",
-            url: "",
-            taskId: request.resume.taskId,
-            metadata: null,
-          }
-        : await this.client.generate({
-            modelId: binding.sdkModelId,
-            params,
-            requestId: request.requestId,
-          });
-      if (created.status === "completed" || created.status === "failed") {
-        resultUrls(created);
-        return created;
-      }
-      if (!created.taskId?.trim()) {
-        throw new AiRuntimeError(
-          "provider_task_failed",
-          "SDK generation returned pending without a task ID",
-        );
-      }
-
-      activeSdkTaskId = created.taskId;
-      this.activeTaskIds.set(request.requestId, activeSdkTaskId);
-      await request.onPending?.({
-        sdkModelId: binding.sdkModelId,
-        taskId: created.taskId,
-        params,
-      });
-      if (request.isCancelled?.()) throw cancelledError(request.requestId);
-      const completed = await this.client.continuePolling({
-        modelId: binding.sdkModelId,
-        taskId: created.taskId,
-        params,
-        requestId: request.requestId,
-      });
-      resultUrls(completed);
-      if (completed.status !== "completed")
-        throw new AiRuntimeError(
-          "provider_task_failed",
-          "SDK polling did not complete",
-        );
-      return completed;
-    };
-
-    const timeout = new Promise<never>((_resolve, reject) => {
-      timeoutTimer = setTimeout(() => {
-        cancelActive();
-        reject(
-          new AiRuntimeError(
-            "sdk_generation_timeout",
-            `SDK generation timed out after ${this.operationTimeoutMs}ms`,
-          ),
-        );
-      }, this.operationTimeoutMs);
-    });
 
     try {
+      if (request.isCancelled?.()) {
+        throw cancelledError(request.requestId);
+      }
+
+      if (providerId) {
+        if (request.resume) {
+          await assertProviderCanResume({
+            providerId,
+            checkpoint: request.resume,
+            manual: request.resumeTrigger === "manual",
+            isEnabled: this.checkProviderEnabled ?? (() => true),
+            readCredential: taskCredentialReader,
+            requireFingerprint: Boolean(taskCredentialReader),
+          });
+        } else {
+          if (this.checkProviderEnabled) {
+            assertProviderEnabledForSubmission(providerId, {
+              isEnabled: this.checkProviderEnabled,
+            });
+          }
+          if (taskCredentialReader) {
+            await assertProviderReadyForSubmission(providerId, {
+              isEnabled: this.checkProviderEnabled ?? (() => true),
+              readCredential: taskCredentialReader,
+            });
+          }
+        }
+      }
+
+      const params =
+        request.resume?.params ?? (await binding.toSdkParams(request.payload));
+
+      if (request.isCancelled?.()) {
+        throw cancelledError(request.requestId);
+      }
+
+      this.activeTaskHandles.set(request.requestId, handle);
+      if (request.isCancelled) {
+        cancelTimer = setInterval(() => {
+          if (request.isCancelled?.()) cancelActive();
+        }, this.cancelCheckIntervalMs);
+      }
+
+      const operation = async (): Promise<GenerationClientResult> => {
+        const created: GenerationClientResult = request.resume
+          ? {
+              status: "pending",
+              url: "",
+              taskId: request.resume.taskId,
+              metadata: null,
+            }
+          : await client.generate({
+              modelId: binding.sdkModelId,
+              params,
+              requestId: request.requestId,
+            });
+        if (created.status === "completed" || created.status === "failed") {
+          resultUrls(created);
+          return created;
+        }
+        if (!created.taskId?.trim()) {
+          throw new AiRuntimeError(
+            "provider_task_failed",
+            "SDK generation returned pending without a task ID",
+          );
+        }
+
+        activeSdkTaskId = created.taskId;
+        handle.taskId = activeSdkTaskId;
+
+        let credentialFingerprint = request.resume?.credentialFingerprint;
+        if (!credentialFingerprint && providerId && taskCredentialReader) {
+          const usedKey = (await taskCredentialReader(providerId))?.trim();
+          if (usedKey) {
+            credentialFingerprint = computeCredentialFingerprint(
+              providerId,
+              usedKey,
+            );
+          }
+        }
+
+        await request.onPending?.({
+          sdkModelId: binding.sdkModelId,
+          taskId: created.taskId,
+          params,
+          ...(providerId ? { providerId } : {}),
+          ...(credentialFingerprint ? { credentialFingerprint } : {}),
+        });
+        if (request.isCancelled?.()) throw cancelledError(request.requestId);
+
+        // If the user disabled the provider while the task was being accepted,
+        // stop automatic polling while preserving the saved checkpoint for manual resume.
+        if (!request.resume && providerId && this.checkProviderEnabled) {
+          assertProviderEnabledForSubmission(providerId, {
+            isEnabled: this.checkProviderEnabled,
+          });
+        }
+
+        const completed = await client.continuePolling({
+          modelId: binding.sdkModelId,
+          taskId: created.taskId,
+          params,
+          requestId: request.requestId,
+        });
+        resultUrls(completed);
+        if (completed.status !== "completed")
+          throw new AiRuntimeError(
+            "provider_task_failed",
+            "SDK polling did not complete",
+          );
+        return completed;
+      };
+
+      const timeout = new Promise<never>((_resolve, reject) => {
+        timeoutTimer = setTimeout(() => {
+          cancelActive();
+          reject(
+            new AiRuntimeError(
+              "sdk_generation_timeout",
+              `SDK generation timed out after ${this.operationTimeoutMs}ms`,
+            ),
+          );
+        }, this.operationTimeoutMs);
+      });
+
       return await Promise.race([operation(), timeout]);
     } catch (error) {
       if (
@@ -243,26 +404,28 @@ export class SdkGenerationBridge {
     } finally {
       if (cancelTimer) clearInterval(cancelTimer);
       if (timeoutTimer) clearTimeout(timeoutTimer);
-      this.activeTaskIds.delete(request.requestId);
+      this.activeTaskHandles.delete(request.requestId);
+      credentials?.clear();
+      if (ownedClient) {
+        client.dispose();
+      }
     }
   }
 }
 
 function createDefaultBridge(): SdkGenerationBridge {
   const fetcher: UxpFetch = (url, init) => globalThis.fetch(url, init);
-  const credentials = createScopedCredentialReader(getApiKey);
-  const runtime = createUxpRuntimeContext({
-    fetcher,
-    readGenerationCredential: credentials.read,
-    readEncodedMedia: async () => {
-      throw new Error(
-        "SDK media upload is not enabled for this generation path",
-      );
-    },
-  });
   return new SdkGenerationBridge({
-    client: createPhotoshopGenerationClient(runtime),
-    onIdle: credentials.clear,
+    runtimeDependencies: {
+      fetcher,
+      readGenerationCredential: getApiKey,
+      readEncodedMedia: async () => {
+        throw new Error(
+          "SDK media upload is not enabled for this generation path",
+        );
+      },
+    },
+    isProviderEnabled,
   });
 }
 

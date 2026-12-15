@@ -221,7 +221,8 @@ class ModelManagerClass {
   }
 
   handleProviderAvailabilityChange(): void {
-    this.reconcileDefaultModels();
+    // Keep persisted default model IDs intact so re-enabling a provider restores
+    // the user's original preference; getDefaultModelForTab falls back dynamically.
     this.notifyListeners();
   }
 

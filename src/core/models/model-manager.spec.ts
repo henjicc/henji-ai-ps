@@ -153,18 +153,29 @@ describe("ModelManager provider availability", () => {
     ).toBe(false);
   });
 
-  it("falls back from a disabled provider and blocks stale model ids", () => {
+  it("falls back from a disabled provider, blocks stale model ids, and restores preference on re-enable", () => {
     setProviderEnabled("modelscope", true);
     setDefaultEditModel("modelscope-qwen-image-edit-2511");
     expect(getDefaultEditModel()).toBe("modelscope-z-image-turbo");
 
+    setProviderEnabled("fal", true);
+    setDefaultEditModel("fal-z-image-turbo");
+
+    setProviderEnabled("fal", false);
     setProviderEnabled("modelscope", false);
     ModelManager.handleProviderAvailabilityChange();
 
-    expect(getDefaultEditModel()).not.toContain("modelscope");
+    expect(ModelManager.getDefaultModelForTab("edit")?.id).not.toContain("fal");
     expect(
       ModelManager.getModel("modelscope-qwen-image-edit-2511"),
     ).toBeUndefined();
+    expect(ModelManager.getModel("fal-z-image-turbo")).toBeUndefined();
+
+    setProviderEnabled("fal", true);
+    ModelManager.handleProviderAvailabilityChange();
+    expect(ModelManager.getDefaultModelForTab("edit")?.id).toBe(
+      "fal-z-image-turbo",
+    );
   });
 });
 

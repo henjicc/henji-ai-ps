@@ -1,4 +1,5 @@
 import { uxp } from "../../globals";
+import { sanitizeLogValue } from "../ai-sdk/logger";
 
 // Runtime shapes for uxp.storage.{secureStorage,localStorage}. The bundled UXP
 // types model these on separate modules/globals, so we narrow via a cast while
@@ -188,7 +189,7 @@ export async function getApiKey(providerId: string): Promise<string | null> {
     }
     return str;
   } catch (e) {
-    console.error("Failed to get API key:", e);
+    console.error("Failed to get API key:", sanitizeLogValue(e));
     return null;
   }
 }

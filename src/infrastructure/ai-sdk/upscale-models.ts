@@ -3,6 +3,7 @@ import { pack as topaz } from "@henjicc/ai-sdk/models/fal/topaz-image-upscale";
 import { pack as transparent } from "@henjicc/ai-sdk/models/fal/topaz-transparent-upscale";
 import { pack as bria } from "@henjicc/ai-sdk/models/fal/bria-creative-upscale";
 import { pack as ideogram } from "@henjicc/ai-sdk/models/fal/ideogram-upscale";
+import { isProviderEnabled } from "../storage";
 import type { SdkGenerationParams } from "./generation-bindings/shared";
 
 export const PHOTOSHOP_UPSCALE_PACKS = [
@@ -25,9 +26,18 @@ export const UPSCALE_MODELS = PHOTOSHOP_UPSCALE_PACKS.map((pack, index) => {
   return {
     id: model.meta.id,
     name: names[index],
+    providerId: model.meta.provider.toLowerCase(),
     params: model.params,
   };
 });
+
+export function getUpscaleModels() {
+  return UPSCALE_MODELS.filter((item) => isProviderEnabled(item.providerId));
+}
+
+export function getEnabledUpscaleModel(id: string) {
+  return getUpscaleModels().find((item) => item.id === id);
+}
 
 export function getUpscaleModel(id: string) {
   const model = UPSCALE_MODELS.find((item) => item.id === id);

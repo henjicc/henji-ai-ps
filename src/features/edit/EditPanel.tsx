@@ -33,6 +33,13 @@ import { getEffectiveModelSettings } from "../../core/models/model-channel";
  * task store and surfaced by the Task Center; this panel owns the input form.
  */
 export const EditPanel = () => {
+  const [, setAvailabilityTick] = useState(0);
+  useEffect(() => {
+    const listener = () => setAvailabilityTick((tick) => tick + 1);
+    ModelManager.addListener(listener);
+    return () => ModelManager.removeListener(listener);
+  }, []);
+
   const models = ModelManager.getVisibleModels().filter(
     (m) => m.capabilities.edit !== false,
   );
