@@ -1,4 +1,7 @@
 import type { Model } from "../../core/types";
+import { getManifestEntryById } from "../../infrastructure/ai-sdk/model-manifest";
+import { resolveSdkSupportedRatios } from "../../infrastructure/ai-sdk/sdk-ratio-preflight";
+import type { SdkGenerationParams } from "../../infrastructure/ai-sdk/generation-bindings/shared";
 import { closestRatio, collectInputImages } from "../shared/provider-model";
 
 const SUPPORTED_RATIOS = [
@@ -19,19 +22,8 @@ const SUPPORTED_RATIOS = [
   "9:21",
 ];
 
-function normalizeResolution(
-  resolution: string | undefined,
-  aspectRatio: string,
-): string {
-  const normalized =
-    resolution === "1K" || resolution === "4K" ? resolution : "2K";
-
-  if (normalized === "4K" && aspectRatio === "1:1") {
-    console.log("[KIE-GPT2] 4K is not supported for 1:1, fallback to 2K");
-    return "2K";
-  }
-
-  return normalized;
+function normalizeResolution(resolution: string | undefined): string {
+  return resolution === "1K" || resolution === "4K" ? resolution : "2K";
 }
 
 const model: Model = {
@@ -68,10 +60,7 @@ const model: Model = {
     const aspectRatio =
       options.resolvedAspectRatio ||
       closestRatio(options.width, options.height, SUPPORTED_RATIOS);
-    const normalizedResolution = normalizeResolution(
-      options.resolution,
-      aspectRatio,
-    );
+    const normalizedResolution = normalizeResolution(options.resolution);
     const imagesToUpload = options.isEditMode
       ? collectInputImages(options, 16)
       : [];
@@ -88,6 +77,27 @@ const model: Model = {
         ? { _imagesToUpload: imagesToUpload }
         : {}),
     };
+  },
+
+  resolveSupportedRatios: async (options) => {
+    const entry = getManifestEntryById("kie-gpt-image-2");
+    if (!entry) {
+      throw new Error("KIE GPT Image 2 SDK ratio contract is unavailable");
+    }
+    const payload = model.createPayload({
+      ...options,
+      selectionImage: options.isEditMode
+        ? (options.selectionImage ?? "https://preflight.local/selection.png")
+        : null,
+      resolvedAspectRatio: "1:1",
+    });
+    const baseParams = (await entry.toSdkParams(payload)) as SdkGenerationParams;
+    return resolveSdkSupportedRatios({
+      sdkModel: entry.sdkModel,
+      ratioParamId: "kieGptImage2AspectRatio",
+      baseParams,
+      baselineRatio: "smart",
+    });
   },
 };
 

@@ -282,6 +282,7 @@ export const translations: Record<LangCode, Record<string, string>> = {
 
     // Error messages
     error_no_prompt: "请输入提示词",
+    error_too_many_ref_images: "参考图超出上限（当前 {count} 张，最多 {max} 张），请先移除多余图片",
     error_no_api_key: "请先在设置中配置 API Key",
     error_no_images: "API 未返回任何图片",
     error_no_selection: "当前无有效选区",
@@ -696,6 +697,8 @@ export const translations: Record<LangCode, Record<string, string>> = {
 
     // Error messages
     error_no_prompt: "Please enter a prompt",
+    error_too_many_ref_images:
+      "Too many reference images ({count}/{max}). Remove extra images first.",
     error_no_api_key: "Please configure API Key in settings",
     error_no_images: "API returned no images",
     error_no_selection: "No active selection",

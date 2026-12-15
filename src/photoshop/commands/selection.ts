@@ -1,6 +1,7 @@
 import { action, app, core } from "../host";
 import { assertBatchPlaySucceeded } from "../batch-play/result";
 import { assertDocumentMatchesSnapshot } from "../queries/document-identity";
+import { fitRatioSelectionBounds } from "../../shared/utils/size";
 
 function activateTargetDocument(
   documentId?: number,
@@ -113,7 +114,7 @@ export async function clearSelection(documentId?: number): Promise<void> {
   );
 }
 
-/** Create a centered selection of the given ratio (e.g. "16:9"), sized to fill the document. */
+/** Create a centered selection of the given ratio (e.g. "16:9" or "19.5:9"), sized to fill the document. */
 export async function createRatioSelection(
   ratioStr: string,
   documentId?: number,
@@ -123,31 +124,16 @@ export async function createRatioSelection(
     : app.activeDocument;
   if (!doc) return;
 
-  const parts = ratioStr.split(":");
-  if (parts.length !== 2) return;
-  const ratioW = parseInt(parts[0], 10);
-  const ratioH = parseInt(parts[1], 10);
-  if (isNaN(ratioW) || isNaN(ratioH) || ratioW <= 0 || ratioH <= 0) return;
-
   const docWidth = doc.width as number;
   const docHeight = doc.height as number;
-  const targetRatio = ratioW / ratioH;
-  const docRatio = docWidth / docHeight;
+  const fitted = fitRatioSelectionBounds(ratioStr, docWidth, docHeight);
+  if (!fitted) return;
 
-  let selWidth: number;
-  let selHeight: number;
-  if (targetRatio > docRatio) {
-    selWidth = docWidth;
-    selHeight = docWidth / targetRatio;
-  } else {
-    selHeight = docHeight;
-    selWidth = docHeight * targetRatio;
-  }
-
-  const left = Math.round((docWidth - selWidth) / 2);
-  const top = Math.round((docHeight - selHeight) / 2);
-  const right = Math.round(left + selWidth);
-  const bottom = Math.round(top + selHeight);
-
-  await setSelection(top, left, bottom, right, doc.id);
+  await setSelection(
+    fitted.top,
+    fitted.left,
+    fitted.bottom,
+    fitted.right,
+    doc.id,
+  );
 }

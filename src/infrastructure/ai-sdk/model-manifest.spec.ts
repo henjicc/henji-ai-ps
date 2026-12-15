@@ -67,40 +67,65 @@ describe("Photoshop SDK single manifest & parameter consolidation (4.1)", () => 
     const entry = getManifestEntryById("kie-gpt-image-2")!;
     const sdkModel = getSdkModelByLegacyId("kie-gpt-image-2")!;
 
-    // Edit mode with selection + reference + 4K on 1:1 fallback to 2K
-    const payload = model.createPayload({
+    // Edit mode with selection + reference at 16:9 + 4K preserves exact 4K and [selection, ref] order
+    const editPayload = model.createPayload({
       prompt: "make it cinematic",
-      width: 1024,
-      height: 1024,
+      width: 1600,
+      height: 900,
       isEditMode: true,
       resolution: "4K",
       selectionImage: "https://upload.fixture/selection.png",
       referenceImages: ["https://upload.fixture/ref-1.png"],
     });
-    expect(payload).not.toHaveProperty("input");
-    expect(payload).not.toHaveProperty("_uploadTargetField");
-    expect(payload).toEqual({
+    expect(editPayload).not.toHaveProperty("input");
+    expect(editPayload).not.toHaveProperty("_uploadTargetField");
+    expect(editPayload).toEqual({
       prompt: "make it cinematic",
-      aspectRatio: "1:1",
-      resolution: "2K",
+      aspectRatio: "16:9",
+      resolution: "4K",
       _imagesToUpload: [
         "https://upload.fixture/selection.png",
         "https://upload.fixture/ref-1.png",
       ],
     });
 
-    const sdkParams = await entry.toSdkParams(payload);
+    const sdkParams = await entry.toSdkParams(editPayload);
     const body = await sdkModel.request!.builder!(sdkParams);
     expect(body).toEqual({
       model: "gpt-image-2-image-to-image",
       input: {
         prompt: "make it cinematic",
-        aspect_ratio: "1:1",
-        resolution: "2K",
+        aspect_ratio: "16:9",
+        resolution: "4K",
         input_urls: [
           "https://upload.fixture/selection.png",
           "https://upload.fixture/ref-1.png",
         ],
+      },
+    });
+
+    // Text-to-image 1:1 + 4K must NOT downgrade to 2K
+    const genPayload = model.createPayload({
+      prompt: "square 4k",
+      width: 1024,
+      height: 1024,
+      isEditMode: false,
+      resolution: "4K",
+    });
+    expect(genPayload).toEqual({
+      prompt: "square 4k",
+      aspectRatio: "1:1",
+      resolution: "4K",
+    });
+    const genBody = await sdkModel.request!.builder!(
+      await entry.toSdkParams(genPayload),
+    );
+    expect(genBody).toEqual({
+      model: "gpt-image-2-text-to-image",
+      input: {
+        prompt: "square 4k",
+        aspect_ratio: "1:1",
+        resolution: "4K",
       },
     });
   });

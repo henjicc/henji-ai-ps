@@ -19,7 +19,10 @@ import {
   getRegistrationQuality,
   setEditMaskMode,
 } from "../../infrastructure/storage";
-import { getEffectiveModelSettings } from "../../core/models/model-channel";
+import {
+  getEffectiveModelSettings,
+  validateReferenceImageCount,
+} from "../../core/models/model-channel";
 
 /**
  * Edit Tab. Generation lifecycle (running/progress/results) is tracked in the
@@ -61,7 +64,8 @@ export const EditPanel = () => {
   const effectiveSettings = model
     ? getEffectiveModelSettings(model, controls.channel, true)
     : undefined;
-  const effectiveCaps = effectiveSettings?.capabilities;
+  const refEnabled = Boolean(effectiveSettings?.refImagesEnabled);
+  const maxRefImages = effectiveSettings?.maxRefImages ?? 0;
   const isSelectedModelAvailable = models.some((item) => item.id === modelId);
 
   useEffect(() => {
@@ -80,6 +84,23 @@ export const EditPanel = () => {
 
   const handleGenerate = async () => {
     if (!model) return;
+    if (refEnabled) {
+      const refCheck = validateReferenceImageCount(
+        model,
+        refImages.length,
+        true,
+        controls.channel,
+      );
+      if (!refCheck.valid) {
+        await app.showAlert(
+          t("error_too_many_ref_images", {
+            count: refCheck.count,
+            max: refCheck.maxAllowed,
+          }),
+        );
+        return;
+      }
+    }
     const registrationQuality = getRegistrationQuality();
     await runGenerationTask({
       tabType: "edit",
@@ -93,7 +114,7 @@ export const EditPanel = () => {
         runEditGeneration({
           model,
           prompt,
-          referenceImages: effectiveCaps?.ref_images ? refImages : [],
+          referenceImages: refEnabled ? refImages : [],
           controls,
           requestId: context.taskId,
           onPrepared: context.onPrepared,
@@ -142,10 +163,10 @@ export const EditPanel = () => {
           )}
         </div>
 
-        {effectiveCaps?.ref_images && (
+        {refEnabled && (
           <ReferenceImages
             images={refImages}
-            maxImages={effectiveCaps.maxRefImages ?? 8}
+            maxImages={maxRefImages}
             onChange={setRefImages}
           />
         )}

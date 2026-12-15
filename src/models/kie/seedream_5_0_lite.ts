@@ -1,4 +1,5 @@
 import type { Model } from "../../core/types";
+import { collectInputImages } from "../shared/provider-model";
 
 const SUPPORTED_RATIOS = [
   "1:1",
@@ -64,18 +65,9 @@ const model: Model = {
   defaultParams: { resolution: "2K" },
 
   createPayload: (options) => {
-    const {
-      prompt,
-      width,
-      height,
-      referenceImages,
-      selectionImage,
-      isEditMode,
-      resolution,
-    } = options;
+    const { prompt, width, height, isEditMode, resolution } = options;
 
     const aspectRatio = findClosestRatio(width, height);
-    const refImages = referenceImages || [];
 
     const payload: Record<string, unknown> = {
       model: isEditMode
@@ -94,17 +86,9 @@ const model: Model = {
     };
 
     if (isEditMode) {
-      const imagesToUpload: string[] = [];
-
-      if (selectionImage) {
-        imagesToUpload.push(selectionImage);
-      }
-      if (refImages.length > 0) {
-        imagesToUpload.push(...refImages);
-      }
-
+      const imagesToUpload = collectInputImages(options, 14);
       if (imagesToUpload.length > 0) {
-        payload._imagesToUpload = imagesToUpload.slice(0, 14);
+        payload._imagesToUpload = imagesToUpload;
         payload._uploadTargetField = "image_urls";
         (payload.input as Record<string, unknown>).image_urls = [];
       }

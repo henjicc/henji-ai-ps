@@ -9,6 +9,7 @@ import type { EditControls } from "./use-cases/run-edit-generation";
 import {
   getAvailableModelChannels,
   getEffectiveModelSettings,
+  resolveEffectiveResolution,
 } from "../../core/models/model-channel";
 import { initModelUiControlValues } from "../../core/models/model-ui-controls";
 import { getRenderedModelUiControls, ModelUiControls } from "./ModelUiControls";
@@ -30,7 +31,9 @@ export function initControls(model: Model, isEditMode = false): EditControls {
     channel: settings.channel?.id,
     optimizePrompt: "disabled",
     autoSizeMode: null,
-    resolution: (dp.resolution as EditControls["resolution"]) || "2K",
+    resolution:
+      (resolveEffectiveResolution(settings) as EditControls["resolution"]) ||
+      "2K",
     qualityHigh: dp.quality === "high",
     qualitySelect: (dp.quality as string) || "auto",
     negativePrompt: (dp.negativePrompt as string) || "",
@@ -155,8 +158,7 @@ export const AdvancedControls = ({
           <sp-label>{t("label_resolution")}</sp-label>
           <ToggleGroup
             value={
-              controls.resolution ||
-              (settings.defaultParams.resolution as string) ||
+              resolveEffectiveResolution(settings, controls.resolution) ||
               resolutionOptions[0]?.value ||
               "1K"
             }

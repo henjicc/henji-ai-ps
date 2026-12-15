@@ -1,6 +1,7 @@
 import type { GenerationPack } from "@henjicc/ai-sdk/generation/core";
 import type { GenerateOptions, Model, ModelUiControl } from "../../core/types";
 import type { SdkGenerationParams } from "../../infrastructure/ai-sdk/generation-bindings/shared";
+import { resolveSdkSupportedRatios } from "../../infrastructure/ai-sdk/sdk-ratio-preflight";
 import { SDK_024_PACK_MAP } from "../../infrastructure/ai-sdk/sdk-024-packs";
 import { createSdkImageModel, type SdkImageModelConfig } from "./sdk-image-model";
 
@@ -46,35 +47,12 @@ function builderRatioResolver(ratioParamId: string) {
     options: GenerateOptions,
     sdkModel: GenerationPack["models"][number],
     toSdkParams: (options: GenerateOptions) => Record<string, unknown>,
-  ): Promise<string[]> => {
-    const definition = sdkModel.params.find((item) => item.id === ratioParamId);
-    const builder = sdkModel.request?.builder;
-    if (!builder || !definition || !("options" in definition)) {
-      throw new Error(`SDK ratio contract unavailable for ${sdkModel.meta.id}`);
-    }
-    const baseParams = toSdkParams(options) as SdkGenerationParams;
-    await builder({ ...baseParams, [ratioParamId]: "smart" });
-    const supported: string[] = [];
-    for (const option of definition.options) {
-      const ratio = String(option.value);
-      if (!/^\d+:\d+$/.test(ratio)) continue;
-      try {
-        await builder({ ...baseParams, [ratioParamId]: ratio });
-        supported.push(ratio);
-      } catch (error) {
-        if (
-          !(error instanceof Error) ||
-          !/参数不支持|尚无官方像素规格/.test(error.message)
-        ) {
-          throw error;
-        }
-      }
-    }
-    if (!supported.length) {
-      throw new Error(`No valid ratios resolved for ${sdkModel.meta.id}`);
-    }
-    return supported;
-  };
+  ): Promise<string[]> =>
+    resolveSdkSupportedRatios({
+      sdkModel,
+      ratioParamId,
+      baseParams: toSdkParams(options) as SdkGenerationParams,
+    });
 }
 
 const apimartGpt26Controls: readonly ModelUiControl[] = [
@@ -255,6 +233,9 @@ const DEFINITIONS: readonly SdkImageModelConfig[] = [
       },
     ],
     uiControlParamMap: { nbChannel: "apimartNanoBanana21Channel" },
+    resolveSupportedRatios: builderRatioResolver(
+      "apimartNanoBanana21AspectRatio",
+    ),
   },
   {
     id: "apimart-nano-banana-3",
@@ -388,6 +369,8 @@ const DEFINITIONS: readonly SdkImageModelConfig[] = [
     sortVersion: "2.7",
     ratioParamId: "apimartWan27ImageAspectRatio",
     resolutionParamId: "apimartWan27ImageResolution",
+    // Standard tier does not support 4K in SDK 0.24.0 (4K is Pro non-sequential text-only).
+    resolutionOptions: ["1K", "2K"],
     fixedSdkParams: {
       apimartWan27ImageVariant: "standard",
       apimartWan27ImageCount: 1,

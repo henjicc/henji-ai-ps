@@ -3,6 +3,7 @@ import type {
   Model,
   ModelCapabilities,
 } from "../../core/types";
+import { parseRatio } from "../../shared/utils/size";
 
 export const COMMON_RATIOS = [
   "1:1",
@@ -24,10 +25,12 @@ export function closestRatio(
 ): string {
   const current = width / height;
   return ratios.reduce((closest, candidate) => {
-    const [candidateWidth, candidateHeight] = candidate.split(":").map(Number);
-    const [closestWidth, closestHeight] = closest.split(":").map(Number);
-    return Math.abs(candidateWidth / candidateHeight - current) <
-      Math.abs(closestWidth / closestHeight - current)
+    const candidateParsed = parseRatio(candidate);
+    const closestParsed = parseRatio(closest);
+    if (!candidateParsed) return closest;
+    if (!closestParsed) return candidate;
+    return Math.abs(candidateParsed.ratio - current) <
+      Math.abs(closestParsed.ratio - current)
       ? candidate
       : closest;
   }, ratios[0]);
@@ -40,7 +43,12 @@ export function collectInputImages(
   const images = [...(options.referenceImages || [])];
   if (options.isEditMode && options.selectionImage)
     images.unshift(options.selectionImage);
-  return images.slice(0, limit);
+  if (images.length > limit) {
+    throw new Error(
+      `Too many input images (${images.length} > ${limit})`,
+    );
+  }
+  return images;
 }
 
 export function imageCapabilities(

@@ -215,13 +215,24 @@ describe("GPT Image 2.5 host integration", () => {
     },
   );
   it.each(PROVIDERS)(
-    "%s keeps the selection first and respects the 16-image limit",
+    "%s keeps the selection first and respects the 16-image limit without silent truncation",
     async (provider) => {
+      await expect(
+        request(provider, {
+          isEditMode: true,
+          selectionImage: IMAGE,
+          referenceImages: Array.from(
+            { length: 20 },
+            (_, index) => `https://images.fixture/${index}.png`,
+          ),
+        }),
+      ).rejects.toThrow(/Too many input images/);
+
       const result = await request(provider, {
         isEditMode: true,
         selectionImage: IMAGE,
         referenceImages: Array.from(
-          { length: 20 },
+          { length: 15 },
           (_, index) => `https://images.fixture/${index}.png`,
         ),
       });

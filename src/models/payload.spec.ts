@@ -68,11 +68,21 @@ describe("KIE Seedream 5.0 Pro createPayload", () => {
     expect(generatePayload.input.output_format).toBeUndefined();
     expect(generatePayload._imagesToUpload).toBeUndefined();
 
+    expect(() =>
+      kieSeedream50Pro.createPayload(
+        base({
+          isEditMode: true,
+          selectionImage: "SEL",
+          referenceImages: Array.from({ length: 10 }, (_, i) => `R${i}`),
+        }),
+      ),
+    ).toThrow(/Too many input images/);
+
     const editPayload = kieSeedream50Pro.createPayload(
       base({
         isEditMode: true,
         selectionImage: "SEL",
-        referenceImages: Array.from({ length: 10 }, (_, i) => `R${i}`),
+        referenceImages: Array.from({ length: 9 }, (_, i) => `R${i}`),
       }),
     );
     expect(editPayload.model).toBe("seedream/5-pro-image-to-image");
@@ -240,12 +250,22 @@ describe("documented image model contracts", () => {
     expect(payload.prompt).toBe("z".repeat(800));
   });
 
-  it("limits APIMart Midjourney edits to six uploaded images", () => {
+  it("limits APIMart Midjourney edits to six uploaded images without silent truncation", () => {
+    expect(() =>
+      apimartMidjourney.createPayload(
+        base({
+          isEditMode: true,
+          selectionImage: "SEL",
+          referenceImages: ["R1", "R2", "R3", "R4", "R5", "R6"],
+        }),
+      ),
+    ).toThrow(/Too many input images/);
+
     const payload = apimartMidjourney.createPayload(
       base({
         isEditMode: true,
         selectionImage: "SEL",
-        referenceImages: ["R1", "R2", "R3", "R4", "R5", "R6"],
+        referenceImages: ["R1", "R2", "R3", "R4", "R5"],
       }),
     );
     expect(payload._imagesToUpload).toEqual([

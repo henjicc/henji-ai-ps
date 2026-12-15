@@ -2,19 +2,55 @@ import { describe, it, expect } from "vitest";
 import {
   parseRatio,
   findClosestRatio,
+  fitRatioSelectionBounds,
   expandToRatio,
   calculateAutoSizeDimensions,
   clampToMaxPixels,
 } from "./size";
 
 describe("parseRatio", () => {
-  it("parses a valid ratio string", () => {
+  it("parses integer and decimal ratio strings", () => {
     expect(parseRatio("16:9")).toEqual({ w: 16, h: 9, ratio: 16 / 9 });
+    expect(parseRatio("19.5:9")).toEqual({ w: 19.5, h: 9, ratio: 19.5 / 9 });
+    expect(parseRatio("9:19.5")).toEqual({ w: 9, h: 19.5, ratio: 9 / 19.5 });
   });
-  it("returns null for malformed input", () => {
+  it("returns null for malformed or non-positive input", () => {
     expect(parseRatio("16-9")).toBeNull();
     expect(parseRatio("1:0")).toBeNull();
+    expect(parseRatio("0:1")).toBeNull();
+    expect(parseRatio("-1:2")).toBeNull();
     expect(parseRatio("abc")).toBeNull();
+  });
+});
+
+describe("fitRatioSelectionBounds", () => {
+  it("preserves non-integer ratios such as 19.5:9 and 9:19.5 without integer truncation", () => {
+    const officialRatios = [
+      "1:1",
+      "3:4",
+      "4:3",
+      "9:16",
+      "16:9",
+      "2:3",
+      "3:2",
+      "9:19.5",
+      "19.5:9",
+      "9:20",
+      "20:9",
+      "1:2",
+      "2:1",
+    ];
+    for (const ratio of ["19.5:9", "9:19.5", "20:9", "9:20"]) {
+      const fitted = fitRatioSelectionBounds(ratio, 1000, 1000)!;
+      expect(fitted).not.toBeNull();
+      expect(fitted.left).toBeGreaterThanOrEqual(0);
+      expect(fitted.top).toBeGreaterThanOrEqual(0);
+      expect(fitted.right).toBeLessThanOrEqual(1000);
+      expect(fitted.bottom).toBeLessThanOrEqual(1000);
+      expect(
+        findClosestRatio(fitted.width, fitted.height, officialRatios)?.ratioStr,
+      ).toBe(ratio);
+    }
   });
 });
 

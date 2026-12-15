@@ -6,6 +6,7 @@ import type {
   ModelUiControl,
 } from "../../core/types";
 import { closestRatio, collectInputImages } from "./provider-model";
+import { RATIO_STRING_PATTERN } from "../../infrastructure/ai-sdk/sdk-ratio-preflight";
 
 type SdkModel = GenerationPack["models"][number];
 
@@ -19,7 +20,7 @@ const PROVIDER_DISPLAY_NAMES: Record<string, string> = {
   modelscope: "ModelScope",
 };
 
-const RATIO_PATTERN = /^\d+:\d+$/;
+const RATIO_PATTERN = RATIO_STRING_PATTERN;
 
 export interface SdkImageModelConfig {
   readonly id: string;

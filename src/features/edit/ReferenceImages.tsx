@@ -33,6 +33,7 @@ interface Props {
  */
 export const ReferenceImages = ({ images, maxImages, onChange }: Props) => {
   const canAdd = images.length < maxImages;
+  const overLimit = images.length > maxImages;
 
   const addFromFiles = async () => {
     if (!canAdd) {
@@ -109,7 +110,29 @@ export const ReferenceImages = ({ images, maxImages, onChange }: Props) => {
 
   return (
     <div>
-      <sp-label>{t("label_ref_images")}</sp-label>
+      <sp-label
+        style={overLimit ? { color: "var(--uxp-host-text-color-danger, #ff6b6b)" } : undefined}
+      >
+        {t("label_ref_images")}
+        {maxImages > 0 && images.length > 0
+          ? ` (${images.length}/${maxImages})`
+          : ""}
+      </sp-label>
+      {overLimit && (
+        <sp-body
+          size="XS"
+          style={{
+            color: "var(--uxp-host-text-color-danger, #ff6b6b)",
+            display: "block",
+            marginBottom: "4px",
+          }}
+        >
+          {t("error_too_many_ref_images", {
+            count: images.length,
+            max: maxImages,
+          })}
+        </sp-body>
+      )}
       <div style={{ display: "flex", flexWrap: "wrap", gap: "6px" }}>
         {images.map((url, i) => (
           <div

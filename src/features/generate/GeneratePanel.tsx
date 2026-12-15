@@ -11,7 +11,11 @@ import { ReferenceImages } from "../edit/ReferenceImages";
 import { AdvancedControls, initControls } from "../edit/AdvancedControls";
 import type { EditControls } from "../edit/use-cases/run-edit-generation";
 import { runGenerateGeneration } from "./use-cases/run-generate-generation";
-import { getEffectiveModelSettings } from "../../core/models/model-channel";
+import { resolveEffectiveRatios } from "../../core/use-cases/run-generation";
+import {
+  getEffectiveModelSettings,
+  validateReferenceImageCount,
+} from "../../core/models/model-channel";
 
 const FOLLOW_SELECTION = "__follow__";
 
@@ -37,6 +41,7 @@ export const GeneratePanel = () => {
   const [prompt, setPrompt] = useState("");
   const [refImages, setRefImages] = useState<string[]>([]);
   const [ratioMode, setRatioMode] = useState<string>(FOLLOW_SELECTION);
+  const [dynamicRatios, setDynamicRatios] = useState<string[] | null>(null);
   const [controls, setControls] = useState<EditControls>(() => {
     const m = ModelManager.getModel(defaultId);
     return m ? initControls(m) : {};
@@ -46,6 +51,9 @@ export const GeneratePanel = () => {
   const effectiveSettings = model
     ? getEffectiveModelSettings(model, controls.channel, false)
     : undefined;
+  const genRefEnabled = Boolean(effectiveSettings?.refImagesEnabled);
+  const genRefMax = effectiveSettings?.maxRefImages ?? 0;
+  const hasGenRefImages = genRefEnabled && refImages.length > 0;
   const isSelectedModelAvailable = models.some((item) => item.id === modelId);
 
   useEffect(() => {
@@ -57,20 +65,59 @@ export const GeneratePanel = () => {
   useEffect(() => {
     if (model) setControls(initControls(model));
     setRatioMode(FOLLOW_SELECTION);
+    setDynamicRatios(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [modelId]);
+
+  const modelParamsKey = JSON.stringify(controls.modelParams ?? {});
+  useEffect(() => {
+    if (!model?.resolveSupportedRatios) {
+      setDynamicRatios(null);
+      return;
+    }
+    let cancelled = false;
+    void resolveEffectiveRatios(model, controls, false, hasGenRefImages)
+      .then((resolved) => {
+        if (cancelled) return;
+        const next = resolved && resolved.length > 0 ? resolved : null;
+        setDynamicRatios(next);
+        if (next) {
+          setRatioMode((current) =>
+            current === FOLLOW_SELECTION || next.includes(current)
+              ? current
+              : FOLLOW_SELECTION,
+          );
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setDynamicRatios(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    model,
+    controls.channel,
+    controls.resolution,
+    controls.qualitySelect,
+    modelParamsKey,
+    hasGenRefImages,
+  ]);
 
   const patchControls = (patch: Partial<EditControls>) => {
     if (patch.channel) setRatioMode(FOLLOW_SELECTION);
     setControls((c) => ({ ...c, ...patch }));
   };
 
-  // Ratio preset buttons: model's own ratios if it has any, else global presets.
+  // Ratio preset buttons: dynamically resolved SDK ratios when conditional, else model ratios or global presets.
   const ratioOptions =
-    effectiveSettings?.supportedRatios &&
-    effectiveSettings.supportedRatios.length > 0
-      ? effectiveSettings.supportedRatios
-      : getRatioPresets();
+    dynamicRatios && dynamicRatios.length > 0
+      ? dynamicRatios
+      : effectiveSettings?.supportedRatios &&
+          effectiveSettings.supportedRatios.length > 0
+        ? effectiveSettings.supportedRatios
+        : getRatioPresets();
 
   const handleRatioClick = async (ratioStr: string) => {
     setRatioMode(ratioStr);
@@ -81,19 +128,25 @@ export const GeneratePanel = () => {
     }
   };
 
-  // Generate-tab reference image support (falls back to ref_images).
-  const caps = effectiveSettings?.capabilities;
-  const genRefEnabled = caps
-    ? caps.ref_images_generate !== undefined
-      ? caps.ref_images_generate
-      : caps.ref_images
-    : false;
-  const genRefMax = (caps?.maxRefImagesGenerate ||
-    caps?.maxRefImages ||
-    8) as number;
-
   const handleGenerate = async () => {
     if (!model) return;
+    if (genRefEnabled) {
+      const refCheck = validateReferenceImageCount(
+        model,
+        refImages.length,
+        false,
+        controls.channel,
+      );
+      if (!refCheck.valid) {
+        await app.showAlert(
+          t("error_too_many_ref_images", {
+            count: refCheck.count,
+            max: refCheck.maxAllowed,
+          }),
+        );
+        return;
+      }
+    }
     await runGenerationTask({
       tabType: "generate",
       modelId: model.id,

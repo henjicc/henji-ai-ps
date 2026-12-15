@@ -132,7 +132,7 @@ describe("provider model catalog", () => {
 
   it("selects Fal edit endpoint and preserves model-specific fields", () => {
     const model = MODELS.find((item) => item.id === "fal-z-image-turbo");
-    const payload = model?.createPayload(options);
+    const payload = model?.createPayload({ ...options, referenceImages: [] });
 
     expect(payload).toMatchObject({
       _endpoint: "fal-ai/z-image/turbo/image-to-image",

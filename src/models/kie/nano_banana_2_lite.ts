@@ -1,4 +1,5 @@
 import type { Model } from "../../core/types";
+import { collectInputImages } from "../shared/provider-model";
 
 const SUPPORTED_RATIOS = [
   "1:1",
@@ -58,18 +59,8 @@ const model: Model = {
   supportedRatios: SUPPORTED_RATIOS,
 
   createPayload: (options) => {
-    const {
-      prompt,
-      width,
-      height,
-      referenceImages,
-      selectionImage,
-      isEditMode,
-    } = options;
-    const imagesToUpload = [
-      ...(isEditMode && selectionImage ? [selectionImage] : []),
-      ...(referenceImages || []),
-    ].slice(0, 10);
+    const { prompt, width, height } = options;
+    const imagesToUpload = collectInputImages(options, 10);
 
     const payload: Record<string, unknown> = {
       model: "nano-banana-2-lite",

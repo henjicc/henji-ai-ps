@@ -26,7 +26,11 @@ import {
   type RegistrationFrame,
   type RegistrationQuality,
 } from "../registration";
-import { getEffectiveModelSettings } from "../models/model-channel";
+import {
+  getEffectiveModelSettings,
+  resolveEffectiveResolution,
+  validateReferenceImageCount,
+} from "../models/model-channel";
 import {
   getDefaultSdkGenerationBridge,
   getSdkGenerationBinding,
@@ -110,11 +114,25 @@ export function collectModelOptions(
   if (caps.negative_prompt) out.negativePrompt = controls.negativePrompt || "";
   if (caps.steps) out.steps = Number(controls.steps ?? 30);
   if (caps.max_size_input) out.maxSize = Number(controls.maxSize ?? 2048);
-  if (caps.resolution)
+  if (caps.resolution) {
     out.resolution =
-      controls.resolution || (defaults.resolution as string) || "2K";
+      resolveEffectiveResolution(settings, controls.resolution) ||
+      (defaults.resolution as string) ||
+      "2K";
+  }
   if (caps.quality) out.quality = controls.qualityHigh ? "high" : "basic";
-  if (caps.quality_select) out.quality = controls.qualitySelect || "auto";
+  if (caps.quality_select) {
+    const requestedQuality = controls.qualitySelect;
+    const validQuality =
+      requestedQuality &&
+      (!settings.qualityOptions?.length ||
+        settings.qualityOptions.includes(requestedQuality))
+        ? requestedQuality
+        : (defaults.quality as string) ||
+          settings.qualityOptions?.[0] ||
+          "auto";
+    out.quality = validQuality;
+  }
   if (caps.google_search) out.googleSearch = Boolean(controls.googleSearch);
 
   if (model.uiControls?.length) {
@@ -130,6 +148,33 @@ export function collectModelOptions(
   }
 
   return out;
+}
+
+/**
+ * Shared effective ratio resolver used by both Generate UI and pre-submit
+ * validation so ratio options stay aligned with mode, channel, resolution,
+ * model-specific controls, and image inputs.
+ */
+export async function resolveEffectiveRatios(
+  model: Model,
+  controls: GenControls,
+  isEditMode: boolean,
+  hasImageInputs: boolean,
+): Promise<string[] | undefined> {
+  const settings = getEffectiveModelSettings(model, controls.channel, isEditMode);
+  if (!model.resolveSupportedRatios) {
+    return settings.supportedRatios;
+  }
+  return model.resolveSupportedRatios({
+    prompt: "ratio-preflight",
+    width: 1024,
+    height: 1024,
+    isEditMode,
+    selectionImage: isEditMode ? "https://preflight.local/selection.png" : null,
+    referenceImages:
+      !isEditMode && hasImageInputs ? ["https://preflight.local/ref.png"] : [],
+    ...collectModelOptions(model, controls, isEditMode, hasImageInputs),
+  });
 }
 
 /**
@@ -159,6 +204,22 @@ export async function runGeneration(
     throw new Error(t("error_no_prompt"));
   }
 
+  const refImages = input.referenceImages || [];
+  const refValidation = validateReferenceImageCount(
+    model,
+    refImages.length,
+    isEditMode,
+    controls.channel,
+  );
+  if (!refValidation.valid) {
+    throw new Error(
+      t("error_too_many_ref_images", {
+        count: refValidation.count,
+        max: refValidation.maxAllowed,
+      }),
+    );
+  }
+
   const sdkBridge =
     input.sdkGenerationBridge ?? getDefaultSdkGenerationBridge();
   if (!getSdkGenerationBinding(model.id) || !sdkBridge.supports(model.id)) {
@@ -174,12 +235,13 @@ export async function runGeneration(
     width: 1,
     height: 1,
     isEditMode,
-    referenceImages: input.referenceImages || [],
+    selectionImage: isEditMode ? "https://preflight.local/selection.png" : null,
+    referenceImages: refImages,
     ...collectModelOptions(
       model,
       controls,
       isEditMode,
-      isEditMode || Boolean(input.referenceImages?.length),
+      isEditMode || refImages.length > 0,
     ),
   });
 
@@ -218,10 +280,12 @@ export async function runGeneration(
     }
   }
 
-  let width = Math.round(bounds.width / 8) * 8;
-  let height = Math.round(bounds.height / 8) * 8;
-  const resolvedAspectRatio = preflightRatios
-    ? findClosestRatio(width, height, preflightRatios)?.ratioStr
+  const rawWidth = Math.max(1, bounds.width);
+  const rawHeight = Math.max(1, bounds.height);
+  let width = Math.max(8, Math.round(bounds.width / 8) * 8);
+  let height = Math.max(8, Math.round(bounds.height / 8) * 8);
+  let resolvedAspectRatio = preflightRatios
+    ? findClosestRatio(rawWidth, rawHeight, preflightRatios)?.ratioStr
     : undefined;
 
   let selectionImage: string | null = null;
@@ -241,8 +305,11 @@ export async function runGeneration(
         settings.supportedRatios.length > 0
           ? settings.supportedRatios
           : null);
-      const closest = findClosestRatio(width, height, ratioList);
+      const closest = findClosestRatio(rawWidth, rawHeight, ratioList);
       if (closest) {
+        if (preflightRatios) {
+          resolvedAspectRatio = closest.ratioStr;
+        }
         const expanded = expandToRatio(width, height, closest.ratio);
         const centerX = bounds.left + bounds.width / 2;
         const centerY = bounds.top + bounds.height / 2;
@@ -375,12 +442,28 @@ export async function runGeneration(
     width: adapted.width,
     height: adapted.height,
     selectionImage,
-    referenceImages: input.referenceImages || [],
+    referenceImages: refImages,
     isEditMode,
     quantity,
     quantityPrefix,
     watermark: false,
   };
+
+  // Match exact un-quantized bounds against model ratios so decimal ratios
+  // (e.g. "19.5:9") do not drift when dimensions are rounded to multiples of 8.
+  const exactRatioSource = preflightRatios
+    ? null
+    : Array.isArray(settings.supportedRatios) &&
+        settings.supportedRatios.length > 0
+      ? settings.supportedRatios
+      : null;
+  if (!resolvedAspectRatio && exactRatioSource) {
+    resolvedAspectRatio = findClosestRatio(
+      Math.max(1, bounds.width),
+      Math.max(1, bounds.height),
+      exactRatioSource,
+    )?.ratioStr;
+  }
 
   const payload = model.createPayload({
     ...standardOptions,
@@ -388,7 +471,7 @@ export async function runGeneration(
       model,
       controls,
       isEditMode,
-      Boolean(selectionImage || input.referenceImages?.length),
+      Boolean(selectionImage || refImages.length > 0),
     ),
     ...(resolvedAspectRatio ? { resolvedAspectRatio } : {}),
   });

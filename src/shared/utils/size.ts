@@ -15,14 +15,65 @@ export interface Size {
   height: number;
 }
 
-/** Parse a ratio string such as "16:9" into numeric width/height/ratio. */
+/** Parse a ratio string such as "16:9" or "19.5:9" into numeric width/height/ratio. */
 export function parseRatio(ratioStr: string): ParsedRatio | null {
   const parts = ratioStr.split(":");
   if (parts.length !== 2) return null;
   const w = parseFloat(parts[0]);
   const h = parseFloat(parts[1]);
-  if (isNaN(w) || isNaN(h) || h === 0) return null;
+  if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0)
+    return null;
   return { w, h, ratio: w / h };
+}
+
+export interface FittedSelectionBounds {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+  width: number;
+  height: number;
+}
+
+/**
+ * Fit a centered rectangular selection of `ratioStr` (including decimal ratios
+ * such as "19.5:9") inside a document of `docWidth x docHeight`.
+ */
+export function fitRatioSelectionBounds(
+  ratioStr: string,
+  docWidth: number,
+  docHeight: number,
+): FittedSelectionBounds | null {
+  const parsed = parseRatio(ratioStr);
+  if (!parsed || docWidth <= 0 || docHeight <= 0) return null;
+  const targetRatio = parsed.ratio;
+  const docRatio = docWidth / docHeight;
+
+  let selWidth: number;
+  let selHeight: number;
+  if (targetRatio > docRatio) {
+    selWidth = docWidth;
+    selHeight = docWidth / targetRatio;
+  } else {
+    selHeight = docHeight;
+    selWidth = docHeight * targetRatio;
+  }
+
+  const width = Math.max(1, Math.min(docWidth, Math.round(selWidth)));
+  const height = Math.max(1, Math.min(docHeight, Math.round(selHeight)));
+  const left = Math.max(0, Math.round((docWidth - width) / 2));
+  const top = Math.max(0, Math.round((docHeight - height) / 2));
+  const right = Math.min(docWidth, left + width);
+  const bottom = Math.min(docHeight, top + height);
+
+  return {
+    left,
+    top,
+    right,
+    bottom,
+    width: right - left,
+    height: bottom - top,
+  };
 }
 
 /**
