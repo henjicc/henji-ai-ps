@@ -1,0 +1,500 @@
+import { describe, expect, it, vi } from "vitest";
+
+import type { ComfyCapabilities } from "../../core/types/comfyui";
+import type { GenerationCheckpoint } from "../../core/types/generation-checkpoint";
+import { ComfyUiClient, type ComfyFetch } from "./client";
+import {
+  collectOutputsFromHistory,
+  ComfyUiGenerationBridge,
+  compileRuntimePrompt,
+} from "./comfyui-bridge";
+import { analyzeComfyApiPrompt } from "./graph-analyzer";
+import { computeComfyEndpointFingerprint } from "./hash";
+import { encodePng } from "./png-encoder";
+import { compileWorkflowToModel } from "./workflow-to-model";
+
+const VANILLA_CAPS: ComfyCapabilities = {
+  bridgeAvailable: false,
+  protocolVersion: 0,
+  rawBlobTransfer: false,
+  workflowSync: false,
+  preflight: false,
+  rawOutputTransfer: false,
+  jobsApi: false,
+};
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+describe("ComfyUiGenerationBridge", () => {
+  it("compiles runtime prompt without mutating original, applies pathRemaps, injects media/params/size/seeds, and rewrites SaveImage to PreviewImage", () => {
+    const pkg = analyzeComfyApiPrompt(
+      {
+        "1": {
+          class_type: "CheckpointLoaderSimple",
+          inputs: { ckpt_name: "win\\sdxl.safetensors" },
+        },
+        "2": { class_type: "CLIPTextEncode", inputs: { text: "old", clip: ["1", 1] } },
+        "3": { class_type: "LoadImage", inputs: { image: "old.png" } },
+        "4": { class_type: "EmptyLatentImage", inputs: { width: 512, height: 512, batch_size: 1 } },
+        "4b": { class_type: "VAEEncode", inputs: { pixels: ["3", 0], vae: ["1", 2] } },
+        "5": {
+          class_type: "KSampler",
+          inputs: {
+            model: ["1", 0],
+            positive: ["2", 0],
+            latent_image: ["4b", 0],
+            seed: 1,
+            denoise: 0.8,
+          },
+        },
+        "6": { class_type: "VAEDecode", inputs: { samples: ["5", 0], vae: ["1", 2] } },
+        "7": {
+          class_type: "SaveImage",
+          inputs: { images: ["6", 0], filename_prefix: "pollute" },
+        },
+      },
+      { id: "wf_compile", name: "Compile Test" },
+    );
+
+    const model = compileWorkflowToModel(pkg);
+    const payload = model.createPayload({
+      prompt: "new prompt",
+      width: 1021,
+      height: 765,
+      isEditMode: true,
+      node_5_denoise: 0.45,
+    });
+
+    const runtime = compileRuntimePrompt({
+      workflow: pkg,
+      payload,
+      uploadedSourcePath: "uploaded/canvas.png",
+      preflight: {
+        ok: true,
+        missingNodes: [],
+        missingModels: [],
+        pathRemaps: { "win\\sdxl.safetensors": "win/sdxl.safetensors" },
+      },
+      avoidOutputPollution: true,
+      seedGenerator: () => 987654,
+    });
+
+    // Original package prompt untouched!
+    expect(pkg.prompt["2"].inputs.text).toBe("old");
+    expect(pkg.prompt["7"].class_type).toBe("SaveImage");
+
+    // Runtime copy transformed accurately
+    expect(runtime["1"].inputs.ckpt_name).toBe("win/sdxl.safetensors");
+    expect(runtime["2"].inputs.text).toBe("new prompt");
+    expect(runtime["3"].inputs.image).toBe("uploaded/canvas.png");
+    expect(runtime["4"].inputs.width).toBe(1024); // snapped to multipleOf=8
+    expect(runtime["4"].inputs.height).toBe(768);
+    expect(runtime["5"].inputs.seed).toBe(987654);
+    expect(runtime["5"].inputs.denoise).toBe(0.45);
+    expect(runtime["7"].class_type).toBe("PreviewImage");
+    expect(runtime["7"].inputs.filename_prefix).toBeUndefined();
+  });
+
+  it("executes end-to-end: uploads media, submits prompt, commits minimal checkpoint via onPending, downloads auth-protected outputs", async () => {
+    const outPng = encodePng(new Uint8Array([12, 34, 56, 255]), 1, 1, 4);
+    const pkg = analyzeComfyApiPrompt(
+      {
+        "1": { class_type: "CLIPTextEncode", inputs: { text: "base" } },
+        "2": { class_type: "LoadImage", inputs: { image: "canvas.png" } },
+        "3": { class_type: "VAEEncode", inputs: { pixels: ["2", 0] } },
+        "4": {
+          class_type: "KSampler",
+          inputs: { positive: ["1", 0], latent_image: ["3", 0], seed: 1, denoise: 0.7 },
+        },
+        "5": {
+          class_type: "HenjiccOutput",
+          inputs: {
+            images: ["4", 0],
+            output_mode: "edit_result",
+            layer_name: "Edited Layer",
+            blend_mode: "normal",
+            opacity: 100,
+            post_process: "align_and_blend",
+          },
+        },
+      },
+      { id: "qwen_edit", name: "Qwen Edit" },
+    );
+
+    const authHeadersSeen: string[] = [];
+    const fetchMock = vi.fn<ComfyFetch>(async (url, init) => {
+      const headers = new Headers(init?.headers);
+      const auth = headers.get("Authorization");
+      if (auth) authHeadersSeen.push(`${new URL(String(url)).pathname}:${auth}`);
+      const pathname = new URL(String(url)).pathname;
+
+      if (pathname === "/upload/image") {
+        return jsonResponse({ name: "in_01.png", subfolder: "", type: "input" });
+      }
+      if (pathname === "/prompt") {
+        return jsonResponse({ prompt_id: "prompt-abc", number: 1 });
+      }
+      if (pathname === "/history/prompt-abc") {
+        return jsonResponse({
+          "prompt-abc": {
+            status: { completed: true, status_str: "success" },
+            outputs: {
+              "5": {
+                henjicc_outputs: [
+                  {
+                    filename: "res_01.png",
+                    subfolder: "henjicc",
+                    type: "temp",
+                    output_mode: "edit_result",
+                    layer_name: "Edited Layer",
+                    blend_mode: "normal",
+                    opacity: 100,
+                    post_process: "align_and_blend",
+                    width: 1,
+                    height: 1,
+                  },
+                ],
+              },
+            },
+          },
+        });
+      }
+      if (pathname === "/view") {
+        const copy = new Uint8Array(outPng.byteLength);
+        copy.set(outPng);
+        return new Response(copy.buffer, {
+          status: 200,
+          headers: { "Content-Type": "image/png" },
+        });
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    const client = new ComfyUiClient({
+      fetchImpl: fetchMock,
+      WebSocketImpl: undefined,
+      pollIntervalMs: 10,
+    });
+    const bridge = new ComfyUiGenerationBridge({ client });
+
+    let capturedCheckpoint: GenerationCheckpoint | undefined;
+    const livePhases: Array<string | undefined> = [];
+
+    const result = await bridge.execute({
+      workflow: pkg,
+      payload: {
+        prompt: "secret user prompt",
+        width: 512,
+        height: 512,
+        _comfyWorkflowId: "qwen_edit",
+        _comfyParams: { node_4_denoise: 0.6 },
+      },
+      sourceMedia: {
+        kind: "raw",
+        pixels: new Uint8Array([255, 255, 255, 255]),
+        width: 1,
+        height: 1,
+        channels: 4,
+      },
+      requestId: "req-1",
+      config: { baseUrl: "http://127.0.0.1:8188", token: "my-secret-token" },
+      capabilities: VANILLA_CAPS,
+      onPending: async (cp) => {
+        capturedCheckpoint = cp;
+      },
+      onLiveUpdate: (state) => {
+        livePhases.push(state.phase);
+      },
+    });
+
+    expect(capturedCheckpoint).toBeDefined();
+    expect(capturedCheckpoint?.engine).toBe("comfyui");
+    expect(capturedCheckpoint?.sdkModelId).toBe("comfyui:qwen_edit");
+    expect(capturedCheckpoint?.taskId).toBe("prompt-abc");
+    expect(capturedCheckpoint?.providerId).toBe("comfyui");
+    expect(capturedCheckpoint?.credentialFingerprint).toBe(
+      computeComfyEndpointFingerprint("http://127.0.0.1:8188", "my-secret-token"),
+    );
+    // Checkpoint MUST NOT contain raw prompt, token, or base64 media!
+    const serializedCp = JSON.stringify(capturedCheckpoint);
+    expect(serializedCp).not.toContain("my-secret-token");
+    expect(serializedCp).not.toContain("secret user prompt");
+    expect(serializedCp).not.toContain("data:image");
+
+    expect(result.promptId).toBe("prompt-abc");
+    expect(result.resultUrls).toHaveLength(1);
+    expect(result.resultUrls[0].startsWith("data:image/png;base64,")).toBe(true);
+    expect(result.outputs[0]).toEqual({
+      nodeId: "5",
+      resultIndex: 0,
+      role: "edit_result",
+      layerName: "Edited Layer",
+      blendMode: "normal",
+      opacity: 100,
+      postProcess: "align_and_blend",
+      width: 1,
+      height: 1,
+      remoteFile: { filename: "res_01.png", subfolder: "henjicc", type: "temp" },
+    });
+    expect(authHeadersSeen).toContain("/view:Bearer my-secret-token");
+    expect(livePhases).toContain("uploading");
+    expect(livePhases).toContain("downloading");
+  });
+
+  it("resumes from checkpoint without resubmitting /prompt and rejects mismatched endpoint/token fingerprints", async () => {
+    const outPng = encodePng(new Uint8Array([99, 88, 77, 255]), 1, 1, 4);
+    let promptPostCalls = 0;
+
+    const fetchMock = vi.fn<ComfyFetch>(async (url, init) => {
+      const pathname = new URL(String(url)).pathname;
+      if (pathname === "/prompt" && init?.method === "POST") {
+        promptPostCalls += 1;
+        return jsonResponse({ prompt_id: "should-never-happen" });
+      }
+      if (pathname === "/history/prompt-resume-1") {
+        return jsonResponse({
+          "prompt-resume-1": {
+            status: { completed: true, status_str: "success" },
+            outputs: {
+              "9": {
+                images: [{ filename: "done.png", subfolder: "", type: "output" }],
+              },
+            },
+          },
+        });
+      }
+      if (pathname === "/view") {
+        const copy = new Uint8Array(outPng.byteLength);
+        copy.set(outPng);
+        return new Response(copy.buffer, {
+          status: 200,
+          headers: { "Content-Type": "image/png" },
+        });
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    const client = new ComfyUiClient({ fetchImpl: fetchMock, pollIntervalMs: 10 });
+    const bridge = new ComfyUiGenerationBridge({ client });
+
+    const checkpoint: GenerationCheckpoint = {
+      engine: "comfyui",
+      sdkModelId: "comfyui:wf_1",
+      taskId: "prompt-resume-1",
+      params: {
+        baseUrl: "http://127.0.0.1:8188",
+        clientId: "cli-1",
+        workflowId: "wf_1",
+        outputs: [{ nodeId: "9", role: "generated_layer" }],
+      },
+      providerId: "comfyui",
+      credentialFingerprint: computeComfyEndpointFingerprint(
+        "http://127.0.0.1:8188",
+        "good-token",
+      ),
+    };
+
+    // Wrong token -> rejected before any network call
+    await expect(
+      bridge.resume({
+        checkpoint,
+        config: { baseUrl: "http://127.0.0.1:8188", token: "wrong-token" },
+      }),
+    ).rejects.toMatchObject({ code: "unauthorized" });
+
+    // Matching token -> resumes directly from history without calling /prompt
+    const resumed = await bridge.resume({
+      checkpoint,
+      config: { baseUrl: "http://127.0.0.1:8188", token: "good-token" },
+    });
+    expect(promptPostCalls).toBe(0);
+    expect(resumed.promptId).toBe("prompt-resume-1");
+    expect(resumed.resultUrls).toHaveLength(1);
+    expect(resumed.outputs[0].role).toBe("generated_layer");
+  });
+
+  it("collectOutputsFromHistory prefers henjicc_outputs and falls back to vanilla binding outputs", () => {
+    const structured = collectOutputsFromHistory(
+      {
+        outputs: {
+          "5": {
+            images: [{ filename: "plain.png", subfolder: "", type: "temp" }],
+            henjicc_outputs: [
+              {
+                filename: "meta.png",
+                subfolder: "sub",
+                type: "temp",
+                role: "rgba_cutout",
+                layer_name: "Cutout",
+              },
+            ],
+          },
+        },
+      },
+      [{ nodeId: "5", role: "generated_layer" }],
+    );
+    expect(structured).toHaveLength(1);
+    expect(structured[0].remoteFile.filename).toBe("meta.png");
+    expect(structured[0].role).toBe("rgba_cutout");
+    expect(structured[0].layerName).toBe("Cutout");
+  });
+
+  it("resumes a still-running prompt found in /queue by watching execution until history completes", async () => {
+    const outPng = encodePng(new Uint8Array([1, 2, 3, 255]), 1, 1, 4);
+    let historyCalls = 0;
+
+    const fetchMock = vi.fn<ComfyFetch>(async (url) => {
+      const pathname = new URL(String(url)).pathname;
+      if (pathname === "/history/prompt-running-2") {
+        historyCalls += 1;
+        if (historyCalls < 2) return jsonResponse({});
+        return jsonResponse({
+          "prompt-running-2": {
+            status: { completed: true, status_str: "success" },
+            outputs: {
+              "9": {
+                images: [{ filename: "later.png", subfolder: "", type: "output" }],
+              },
+            },
+          },
+        });
+      }
+      if (pathname === "/queue") {
+        return jsonResponse({
+          queue_running: [[1, "prompt-running-2"]],
+          queue_pending: [],
+        });
+      }
+      if (pathname === "/view") {
+        const copy = new Uint8Array(outPng.byteLength);
+        copy.set(outPng);
+        return new Response(copy.buffer, {
+          status: 200,
+          headers: { "Content-Type": "image/png" },
+        });
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    const client = new ComfyUiClient({
+      fetchImpl: fetchMock,
+      WebSocketImpl: undefined,
+      pollIntervalMs: 15,
+    });
+    const bridge = new ComfyUiGenerationBridge({ client });
+
+    const checkpoint: GenerationCheckpoint = {
+      engine: "comfyui",
+      sdkModelId: "comfyui:wf_2",
+      taskId: "prompt-running-2",
+      params: {
+        baseUrl: "http://127.0.0.1:8188",
+        clientId: "cli-2",
+        workflowId: "wf_2",
+        outputs: [{ nodeId: "9", role: "edit_result" }],
+      },
+      providerId: "comfyui",
+      credentialFingerprint: computeComfyEndpointFingerprint(
+        "http://127.0.0.1:8188",
+      ),
+    };
+
+    const result = await bridge.resume({
+      checkpoint,
+      config: { baseUrl: "http://127.0.0.1:8188" },
+    });
+    expect(result.promptId).toBe("prompt-running-2");
+    expect(result.outputs[0].role).toBe("edit_result");
+    expect(historyCalls).toBeGreaterThanOrEqual(2);
+  });
+
+  it("analyzes and compiles real ComfyUI-Henjicc V3 SuperLoader (media JSON), ResolutionBoard, and DynamicCombo HenjiccOutput", () => {
+    const prompt = {
+      "1": {
+        class_type: "HenjiccSuperLoader",
+        inputs: {
+          media: JSON.stringify({
+            version: 1,
+            profile: "qwen",
+            items: [],
+            prompt: [],
+            _output_names: ["media", "prompt", "primary_image", "primary_mask"],
+          }),
+        },
+      },
+      "2": {
+        class_type: "HenjiccResolutionBoard",
+        inputs: {
+          mode: "reference",
+          profile: "qwen21",
+          width: 1024,
+          height: 1024,
+          alignment: "32",
+        },
+      },
+      "3": {
+        class_type: "HenjiccOutput",
+        inputs: {
+          images: ["1", 2],
+          mask: ["1", 3],
+          layer_name: "Subject Cutout",
+          output_mode: "rgba_cutout",
+          "output_mode.blend_mode": "softLight",
+          "output_mode.opacity": 85,
+          "output_mode.save_to_disk": false,
+        },
+      },
+    };
+
+    const pkg = analyzeComfyApiPrompt(prompt, { name: "V3 Contract E2E" });
+    expect(pkg.bindingSource).toBe("contract_nodes");
+    expect(pkg.binding.inputs.sourceImage).toEqual({
+      nodeId: "1",
+      field: "media",
+      kind: "super_loader",
+    });
+    expect(pkg.binding.inputs.size?.multipleOf).toBe(32);
+    expect(pkg.binding.outputs).toEqual([
+      {
+        nodeId: "3",
+        role: "rgba_cutout",
+        layerName: "Subject Cutout",
+        blendMode: "softLight",
+        opacity: 85,
+      },
+    ]);
+
+    const compiled = compileRuntimePrompt({
+      workflow: pkg,
+      payload: {
+        prompt: "studio portrait <image1>",
+        width: 1030,
+        height: 770,
+      },
+      uploadedSourcePath: "henjicc/ps_cache/aaa.png",
+      uploadedReferencePaths: ["henjicc/ps_cache/bbb.png"],
+      uploadedMaskPath: "henjicc/ps_cache/mmm.png",
+    });
+
+    const parsedMedia = JSON.parse(String(compiled["1"].inputs.media)) as Record<string, unknown>;
+    expect(parsedMedia.version).toBe(1);
+    expect(parsedMedia.profile).toBe("qwen");
+    expect(parsedMedia._output_names).toEqual(["media", "prompt", "primary_image", "primary_mask"]);
+    expect(parsedMedia.items).toEqual([
+      { id: "ps_source", path: "henjicc/ps_cache/aaa.png", soundtrack: false },
+      { id: "ps_ref_1", path: "henjicc/ps_cache/bbb.png", soundtrack: false },
+    ]);
+    expect(parsedMedia.prompt).toEqual(["studio portrait <image1>"]);
+    expect(parsedMedia.mask_path).toBe("henjicc/ps_cache/mmm.png");
+    expect(parsedMedia.preset).toEqual({ name: "PS", width: 1024, height: 768 });
+
+    expect(compiled["2"].inputs.width).toBe(1024);
+    expect(compiled["2"].inputs.height).toBe(768);
+    expect(compiled["2"].inputs.mode).toBe("custom");
+  });
+});

@@ -11,6 +11,8 @@ const {
   selectAll,
   clearSelection,
   captureRegistrationReference,
+  captureComfyCanvasAndMask,
+  captureComfyLayer,
 } = vi.hoisted(() => ({
   localItems: new Map<string, string>(),
   secureGetItem: vi.fn(),
@@ -21,6 +23,8 @@ const {
   selectAll: vi.fn(),
   clearSelection: vi.fn(),
   captureRegistrationReference: vi.fn(),
+  captureComfyCanvasAndMask: vi.fn(),
+  captureComfyLayer: vi.fn(),
 }));
 
 vi.mock("../../globals", () => ({
@@ -57,12 +61,43 @@ vi.mock("../../photoshop/queries/registration", () => ({
   captureActiveRegistrationReference: captureRegistrationReference,
 }));
 
+vi.mock("../../photoshop/queries/comfy-capture", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../../photoshop/queries/comfy-capture")>();
+  return {
+    ...actual,
+    captureComfyCanvasAndMask,
+    captureComfyLayer,
+  };
+});
+
+import { deflateSync } from "node:zlib";
 import { collectModelOptions, runGeneration } from "./run-generation";
 import { MODELS } from "../../models";
 import { SdkGenerationBridge } from "../../infrastructure/ai-sdk/generation-client";
 import { listSdkGenerationBindings } from "../../infrastructure/ai-sdk/generation-registry";
 import { createUxpRuntimeContext } from "../../infrastructure/ai-sdk/runtime";
 import { createPhotoshopGenerationClient } from "../../infrastructure/ai-sdk/application-profile";
+import {
+  ComfyUiClient,
+  ComfyWorkflowRepository,
+  compileWorkflowToModel,
+  configureComfyUiRuntimeForTests,
+  crc32,
+  createMemoryWorkflowFileStorage,
+  decodePngToGrayscale,
+  encodePng,
+  importLocalComfyWorkflowJson,
+  resetComfyUiRuntimeForTests,
+  runComfyWorkflowPreflight,
+  type ComfyUiGenerationBridge,
+} from "../../infrastructure/comfyui";
+import { saveComfyUiConfig } from "../../infrastructure/storage";
+import { useTaskLiveStore } from "../../store/task-live-store";
+import {
+  HENJI_BRIDGE_SCHEMA_VERSION,
+  type HenjiWorkflowPackage,
+} from "../types/comfyui";
 
 beforeEach(() => {
   localItems.clear();
@@ -81,6 +116,10 @@ beforeEach(() => {
   selectAll.mockReset();
   clearSelection.mockReset();
   captureRegistrationReference.mockReset().mockResolvedValue(null);
+  captureComfyCanvasAndMask.mockReset();
+  captureComfyLayer.mockReset();
+  resetComfyUiRuntimeForTests();
+  useTaskLiveStore.setState({ byTaskId: {} });
 });
 
 describe("runGeneration provider gate", () => {
@@ -583,5 +622,329 @@ describe("runGeneration provider gate", () => {
       }),
     );
     createPayloadSpy.mockRestore();
+  });
+
+  it("executes ComfyUI prompt-optional edit workflow with Crop & Stitch, bound layer capture, and live progress", async () => {
+    saveComfyUiConfig({ enabled: true, baseUrl: "http://127.0.0.1:8188" });
+
+    const pkg: HenjiWorkflowPackage = {
+      schemaVersion: HENJI_BRIDGE_SCHEMA_VERSION,
+      id: "rmbg-edit",
+      name: "RMBG Edit",
+      revision: 1,
+      updatedAt: "2026-01-01T00:00:00Z",
+      contentHash: "hash-rmbg",
+      category: "edit",
+      bindingSource: "contract_nodes",
+      prompt: {
+        "1": { class_type: "LoadImage", inputs: { image: "src.png" } },
+        "2": { class_type: "LoadImage", inputs: { image: "depth.png" } },
+        "3": { class_type: "SaveImage", inputs: { images: ["1", 0] } },
+      },
+      binding: {
+        inputs: {
+          sourceImage: { nodeId: "1", field: "image", kind: "load_image" },
+          mask: {
+            nodeId: "1",
+            field: "image",
+            kind: "load_image_alpha",
+          },
+          layers: [
+            {
+              id: "depth",
+              nodeId: "2",
+              field: "image",
+              label: "Depth Map",
+              required: true,
+            },
+          ],
+          size: { multipleOf: 16 },
+        },
+        params: [],
+        outputs: [{ nodeId: "3", role: "edit_result", layerName: "Result" }],
+        cropStitch: { enabled: true, contextPaddingRatio: 0.25, minPaddingPx: 64 },
+      },
+      requirements: {
+        nodeClasses: ["LoadImage", "SaveImage"],
+        modelRefs: [],
+      },
+    };
+
+    configureComfyUiRuntimeForTests({
+      records: [
+        {
+          pkg,
+          enabled: true,
+          hidden: false,
+          source: "imported",
+          importedAt: "2026-01-01T00:00:00Z",
+        },
+      ],
+    });
+
+    const comfyModel = compileWorkflowToModel(pkg);
+    expect(comfyModel.capabilities.promptOptional).toBe(true);
+
+    // Missing required bound layer rejects cleanly before capture.
+    await expect(
+      runGeneration({
+        model: comfyModel,
+        prompt: "",
+        isEditMode: true,
+        snapRatio: false,
+        targetDocumentId: 9,
+      }),
+    ).rejects.toThrow("Depth Map");
+
+    const revealMask = {
+      width: 2,
+      height: 2,
+      bounds: { left: 10, top: 10, width: 20, height: 20 },
+      documentWidth: 256,
+      documentHeight: 256,
+      expandPixels: 0,
+      data: new Uint8Array([255, 255, 255, 255]),
+    };
+    const cropBounds = {
+      left: 0,
+      top: 0,
+      right: 64,
+      bottom: 64,
+      width: 64,
+      height: 64,
+    };
+    captureComfyCanvasAndMask.mockResolvedValue({
+      image: {
+        width: 64,
+        height: 64,
+        channels: 4,
+        format: "raw-rgba8",
+        data: new Uint8Array(64 * 64 * 4),
+      },
+      mask: {
+        width: 64,
+        height: 64,
+        channels: 1,
+        format: "raw-gray8",
+        data: new Uint8Array(64 * 64).fill(255),
+      },
+      registrationReference: {
+        width: 16,
+        height: 16,
+        components: 3,
+        data: new Uint8Array(16 * 16 * 3),
+      },
+      cropPlan: {
+        documentWidth: 256,
+        documentHeight: 256,
+        selectionBounds: {
+          left: 10,
+          top: 10,
+          right: 30,
+          bottom: 30,
+          width: 20,
+          height: 20,
+        },
+        cropBounds,
+        modelInputSize: { width: 64, height: 64 },
+        featherRadius: 15,
+        maskExpandPixels: 0,
+        revealMask,
+      },
+    });
+    captureComfyLayer.mockResolvedValue({
+      width: 64,
+      height: 64,
+      channels: 4,
+      format: "raw-rgba8",
+      data: new Uint8Array(64 * 64 * 4).fill(128),
+    });
+
+    const onPrepared = vi.fn();
+    const onToolResult = vi.fn();
+    const execute = vi.fn(async (req) => {
+      req.onLiveUpdate?.({
+        phase: "executing",
+        step: 5,
+        maxSteps: 10,
+        currentNodeTitle: "KSampler",
+      });
+      return {
+        promptId: "pid-1",
+        resultUrls: ["data:image/png;base64,AAAA"],
+        outputs: [
+          {
+            nodeId: "3",
+            resultIndex: 0,
+            role: "edit_result" as const,
+            layerName: "Result",
+          },
+        ],
+      };
+    });
+
+    const result = await runGeneration({
+      model: comfyModel,
+      prompt: "",
+      isEditMode: true,
+      snapRatio: false,
+      feather: 15,
+      controls: { modelParams: { __layer__depth: "77" } },
+      requestId: "task-comfy-1",
+      targetDocumentId: 9,
+      onPrepared,
+      onToolResult,
+      comfyUiGenerationBridge: { execute } as unknown as ComfyUiGenerationBridge,
+    });
+
+    expect(captureComfyCanvasAndMask).toHaveBeenCalledWith(
+      expect.objectContaining({
+        documentId: 9,
+        captureMask: true,
+        captureRegistration: true,
+        featherRadius: 15,
+      }),
+    );
+    expect(captureComfyLayer).toHaveBeenCalledWith({
+      documentId: 9,
+      layerId: 77,
+      cropBounds,
+      targetSize: { width: 64, height: 64 },
+    });
+    expect(onPrepared).toHaveBeenCalledWith(
+      cropBounds,
+      expect.objectContaining({ width: 16, height: 16 }),
+      revealMask,
+    );
+    expect(onToolResult).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: "comfyui-outputs",
+        workflowId: "rmbg-edit",
+      }),
+    );
+    expect(useTaskLiveStore.getState().byTaskId["task-comfy-1"]).toMatchObject({
+      phase: "executing",
+      step: 5,
+      maxSteps: 10,
+      currentNodeTitle: "KSampler",
+    });
+    expect(result.comfyToolResult?.outputs).toHaveLength(1);
+    expect(result.revealMask).toEqual(revealMask);
+  });
+
+  it("rejects UI workflow JSON on import, runs vanilla preflight, and decodes stored/compressed PNG masks", async () => {
+    const repo = new ComfyWorkflowRepository({
+      storage: createMemoryWorkflowFileStorage(),
+    });
+    const fakeClient = new ComfyUiClient({
+      fetchImpl: async (url) => {
+        if (url.endsWith("/henjicc/ps/capabilities")) {
+          return new Response("Not Found", { status: 404 });
+        }
+        if (url.endsWith("/system_stats")) {
+          return new Response(
+            JSON.stringify({ system: { comfyui_version: "0.3.10" } }),
+            { status: 200 },
+          );
+        }
+        if (url.includes("/object_info/")) {
+          const cls = decodeURIComponent(url.split("/object_info/")[1]);
+          if (cls === "CheckpointLoaderSimple") {
+            return new Response(
+              JSON.stringify({
+                CheckpointLoaderSimple: {
+                  input: {
+                    required: {
+                      ckpt_name: [["sdxl/base.safetensors"]],
+                    },
+                  },
+                },
+              }),
+              { status: 200 },
+            );
+          }
+          return new Response("Not Found", { status: 404 });
+        }
+        return new Response("Not Found", { status: 404 });
+      },
+    });
+    configureComfyUiRuntimeForTests({ client: fakeClient, repository: repo });
+
+    await expect(
+      importLocalComfyWorkflowJson(JSON.stringify({ nodes: [], links: [] })),
+    ).rejects.toThrow(/Export \(API\)/i);
+
+    const apiPrompt = {
+      "1": {
+        class_type: "CheckpointLoaderSimple",
+        inputs: { ckpt_name: "sdxl\\base.safetensors" },
+      },
+      "2": {
+        class_type: "MissingCustomNode",
+        inputs: { model: ["1", 0] },
+      },
+    };
+    const imported = await importLocalComfyWorkflowJson(
+      JSON.stringify(apiPrompt),
+      "my-flow.json",
+    );
+    expect(imported.pkg.name).toBe("my-flow");
+
+    const preflight = await runComfyWorkflowPreflight(imported.pkg.id, {
+      baseUrl: "http://127.0.0.1:8188",
+    });
+    expect(preflight.ok).toBe(false);
+    expect(preflight.missingNodes).toEqual(["MissingCustomNode"]);
+    expect(preflight.pathRemaps).toEqual({
+      "sdxl\\base.safetensors": "sdxl/base.safetensors",
+    });
+
+    // Verify stored-DEFLATE PNG decode roundtrip.
+    const rawGray = new Uint8Array([0, 64, 192, 255]);
+    const storedPng = encodePng(rawGray, 2, 2, 1);
+    expect(decodePngToGrayscale(storedPng)).toEqual({
+      width: 2,
+      height: 2,
+      data: rawGray,
+    });
+
+    // Verify compressed (dynamic/fixed Huffman + Sub filter) PNG decode.
+    const scanlines = new Uint8Array([
+      1, 10, 20, // Filter=Sub -> pixels 10, 30
+      2, 5, 10, // Filter=Up  -> pixels 15, 40
+    ]);
+    const compressed = new Uint8Array(deflateSync(scanlines));
+    const makeChunk = (type: string, data: Uint8Array) => {
+      const buf = new Uint8Array(12 + data.length);
+      const dv = new DataView(buf.buffer);
+      dv.setUint32(0, data.length, false);
+      for (let i = 0; i < 4; i++) buf[4 + i] = type.charCodeAt(i);
+      buf.set(data, 8);
+      dv.setUint32(8 + data.length, crc32(buf, 4, 4 + data.length), false);
+      return buf;
+    };
+    const ihdr = new Uint8Array(13);
+    const ihdrView = new DataView(ihdr.buffer);
+    ihdrView.setUint32(0, 2, false);
+    ihdrView.setUint32(4, 2, false);
+    ihdr[8] = 8; // 8-bit
+    ihdr[9] = 0; // grayscale
+    const sig = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+    const c1 = makeChunk("IHDR", ihdr);
+    const c2 = makeChunk("IDAT", compressed);
+    const c3 = makeChunk("IEND", new Uint8Array(0));
+    const compressedPng = new Uint8Array(
+      sig.length + c1.length + c2.length + c3.length,
+    );
+    compressedPng.set(sig, 0);
+    compressedPng.set(c1, sig.length);
+    compressedPng.set(c2, sig.length + c1.length);
+    compressedPng.set(c3, sig.length + c1.length + c2.length);
+
+    expect(decodePngToGrayscale(compressedPng)).toEqual({
+      width: 2,
+      height: 2,
+      data: new Uint8Array([10, 30, 15, 40]),
+    });
   });
 });

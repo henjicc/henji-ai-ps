@@ -33,6 +33,8 @@ function assertCapturedSourceMatchesTask(
   if (
     task.documentWidth !== undefined &&
     task.documentHeight !== undefined &&
+    source.width !== undefined &&
+    source.height !== undefined &&
     (source.width !== task.documentWidth ||
       source.height !== task.documentHeight)
   ) {
@@ -42,7 +44,7 @@ function assertCapturedSourceMatchesTask(
 
 /** Generation belongs to the task, so switching tool views cannot lose a paid result. */
 export async function runToolTask<T>(options: {
-  kind: ToolTaskResult["kind"];
+  kind: Exclude<ToolTaskResult["kind"], "comfyui-outputs">;
   modelId: string;
   parameters?: Record<string, unknown>;
   prompt: string;

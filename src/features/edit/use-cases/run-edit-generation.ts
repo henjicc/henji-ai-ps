@@ -14,14 +14,17 @@ export type EditControls = GenControls;
 export interface EditGenerationInput {
   onPrepared?: RunGenerationInput["onPrepared"];
   onPending?: RunGenerationInput["onPending"];
+  onToolResult?: RunGenerationInput["onToolResult"];
   model: Model;
   prompt: string;
   referenceImages?: string[];
   controls?: EditControls;
+  feather?: number;
   isCancelled?: CancelCheck;
   registrationQuality?: RegistrationQuality;
   requestId?: string;
   targetDocumentId?: number;
+  targetDocumentSize?: { width: number; height: number };
 }
 
 /**

@@ -1,0 +1,163 @@
+import { describe, expect, it } from "vitest";
+
+import { initModelUiControlValues } from "../../core/models/model-ui-controls";
+import { analyzeComfyApiPrompt } from "./graph-analyzer";
+import {
+  COMFY_LAYER_CONTROL_PREFIX,
+  compileWorkflowToModel,
+  extractComfyWorkflowId,
+  isComfyModelId,
+} from "./workflow-to-model";
+
+describe("compileWorkflowToModel", () => {
+  it("compiles a workflow with dynamicEnum LoRA, layers, and edit params into a valid Model", () => {
+    const pkg = analyzeComfyApiPrompt(
+      {
+        "1": {
+          class_type: "CheckpointLoaderSimple",
+          inputs: { ckpt_name: "sdxl.safetensors" },
+        },
+        "2": {
+          class_type: "LoraLoader",
+          inputs: {
+            model: ["1", 0],
+            clip: ["1", 1],
+            lora_name: "custom_offline_lora.safetensors",
+            strength_model: 0.6,
+            strength_clip: 0.6,
+          },
+        },
+        "3": {
+          class_type: "CLIPTextEncode",
+          inputs: { text: "studio lighting", clip: ["2", 1] },
+        },
+        "4": {
+          class_type: "CLIPTextEncode",
+          inputs: { text: "bad hands", clip: ["2", 1] },
+        },
+        "5": {
+          class_type: "LoadImage",
+          inputs: { image: "src.png" },
+        },
+        "6": {
+          class_type: "HenjiccLayerInput",
+          inputs: { image: "", role_name: "Lighting Map", required: true },
+        },
+        "7": {
+          class_type: "VAEEncode",
+          inputs: { pixels: ["5", 0], vae: ["1", 2] },
+        },
+        "8": {
+          class_type: "KSampler",
+          inputs: {
+            model: ["2", 0],
+            positive: ["3", 0],
+            negative: ["4", 0],
+            latent_image: ["7", 0],
+            seed: 100,
+            denoise: 0.7,
+          },
+        },
+        "9": {
+          class_type: "VAEDecode",
+          inputs: { samples: ["8", 0], vae: ["1", 2] },
+        },
+        "10": {
+          class_type: "SaveImage",
+          inputs: { images: ["9", 0] },
+        },
+      },
+      { id: "relight_v1", name: "Relight Studio" },
+    );
+
+    // 1. Offline (no objectInfo): preserves current default option!
+    const offlineModel = compileWorkflowToModel(pkg);
+    expect(offlineModel.id).toBe("comfyui:relight_v1");
+    expect(isComfyModelId(offlineModel.id)).toBe(true);
+    expect(extractComfyWorkflowId(offlineModel.id)).toBe("relight_v1");
+    expect(offlineModel.provider).toBe("ComfyUI");
+    expect(offlineModel.providerId).toBe("comfyui");
+    expect(offlineModel.capabilities.edit).toBe(true);
+    expect(offlineModel.capabilities.promptOptional).toBe(false);
+    expect(offlineModel.capabilities.negative_prompt).toBe(true);
+
+    const layerCtrl = offlineModel.uiControls?.find((c) => c.type === "layer");
+    expect(layerCtrl).toMatchObject({
+      id: `${COMFY_LAYER_CONTROL_PREFIX}lighting_map`,
+      label: "Lighting Map",
+      placement: "primary",
+      layerRequired: true,
+    });
+
+    const initialized = initModelUiControlValues(offlineModel, {
+      isEditMode: true,
+      hasImageInputs: true,
+    });
+    expect(initialized["node_2_lora_name"]).toBe("custom_offline_lora.safetensors");
+
+    // 2. Online (with objectInfo): populates server list AND keeps default if absent on server!
+    const onlineModel = compileWorkflowToModel(pkg, {
+      LoraLoader: {
+        input: {
+          required: {
+            lora_name: [["server_a.safetensors", "server_b.safetensors"]],
+          },
+        },
+      },
+    });
+    const loraCtrl = onlineModel.uiControls?.find(
+      (c) => c.id === "node_2_lora_name",
+    );
+    const optValues = (loraCtrl?.options as Array<{ value: string }>).map(
+      (o) => o.value,
+    );
+    expect(optValues).toEqual([
+      "server_a.safetensors",
+      "server_b.safetensors",
+      "custom_offline_lora.safetensors",
+    ]);
+
+    const payload = onlineModel.createPayload({
+      prompt: "dramatic rim light",
+      negativePrompt: "flat",
+      width: 1024,
+      height: 768,
+      isEditMode: true,
+      selectionImage: "data:image/png;base64,AA==",
+      node_8_denoise: 0.45,
+      node_2_lora_name: "server_a.safetensors",
+      __layer__lighting_map: "layer:42",
+    });
+
+    expect(payload._comfyWorkflowId).toBe("relight_v1");
+    expect(payload._comfyParams).toMatchObject({
+      node_8_denoise: 0.45,
+      node_2_lora_name: "server_a.safetensors",
+      node_2_strength_model: 0.6,
+    });
+    expect(payload._comfyLayerBindings).toEqual({
+      lighting_map: "layer:42",
+    });
+    expect(payload.prompt).toBe("dramatic rim light");
+    expect(payload.negativePrompt).toBe("flat");
+  });
+
+  it("sets promptOptional=true for workflows without a prompt binding (e.g. upscale)", () => {
+    const pkg = analyzeComfyApiPrompt(
+      {
+        "1": { class_type: "LoadImage", inputs: { image: "in.png" } },
+        "2": { class_type: "UpscaleModelLoader", inputs: { model_name: "4x.pth" } },
+        "3": {
+          class_type: "ImageUpscaleWithModel",
+          inputs: { upscale_model: ["2", 0], image: ["1", 0] },
+        },
+        "4": { class_type: "SaveImage", inputs: { images: ["3", 0] } },
+      },
+      { id: "up4x", name: "4x Upscale" },
+    );
+
+    const model = compileWorkflowToModel(pkg);
+    expect(model.capabilities.promptOptional).toBe(true);
+    expect(model.capabilities.generate).toBe(false);
+  });
+});

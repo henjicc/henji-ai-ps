@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
+import type { Model } from "../types";
 import { apimartMidjourney } from "../../models/apimart/catalog";
 import {
   getVisibleModelUiControls,
   initModelUiControlValues,
+  normalizeModelUiControlValues,
   updateModelUiControlValue,
 } from "./model-ui-controls";
 
@@ -135,5 +137,84 @@ describe("model UI controls", () => {
       GENERATE_CONTEXT,
     );
     expect(values.midjourneyQuality).toBe("1");
+  });
+
+  it("normalizes textfield, number, layer, and offline empty-options picker controls", () => {
+    const comfyModel: Model = {
+      id: "comfyui:custom",
+      name: "Custom",
+      provider: "ComfyUI",
+      providerId: "comfyui",
+      capabilities: { edit: true, generate: true },
+      uiControls: [
+        {
+          id: "lora",
+          labelKey: "",
+          label: "LoRA",
+          type: "picker",
+          placement: "primary",
+          defaultValue: "style_v1.safetensors",
+        },
+        {
+          id: "cfg",
+          labelKey: "",
+          label: "CFG",
+          type: "number",
+          placement: "primary",
+          defaultValue: 3.5,
+          min: 1,
+          max: 10,
+        },
+        {
+          id: "prefix",
+          labelKey: "",
+          label: "Prefix",
+          type: "textfield",
+          placement: "advanced",
+          defaultValue: "photo",
+        },
+        {
+          id: "__layer__depth",
+          labelKey: "",
+          label: "Depth Layer",
+          type: "layer",
+          placement: "primary",
+          defaultValue: "",
+        },
+      ],
+      createPayload: () => ({}),
+    };
+
+    const initialized = initModelUiControlValues(comfyModel, GENERATE_CONTEXT);
+    expect(initialized).toEqual({
+      lora: "style_v1.safetensors",
+      cfg: 3.5,
+      prefix: "photo",
+      __layer__depth: "",
+    });
+
+    const clamped = normalizeModelUiControlValues(
+      comfyModel,
+      {
+        lora: "custom_offline.safetensors",
+        cfg: 99,
+        prefix: "studio",
+        __layer__depth: "42",
+      },
+      GENERATE_CONTEXT,
+    );
+    expect(clamped).toEqual({
+      lora: "custom_offline.safetensors",
+      cfg: 10,
+      prefix: "studio",
+      __layer__depth: "42",
+    });
+
+    const nanFallback = normalizeModelUiControlValues(
+      comfyModel,
+      { cfg: "not-a-number" },
+      GENERATE_CONTEXT,
+    );
+    expect(nanFallback.cfg).toBe(3.5);
   });
 });

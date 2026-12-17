@@ -1,11 +1,22 @@
 import type { CancelCheck, GenerateOptions, Model } from "../types";
+import type {
+  ComfyToolTaskResult,
+  CropStitchPlan,
+} from "../types/comfyui";
 import type { GenerationCheckpoint } from "../types/generation-checkpoint";
+import type { ToolTaskResult } from "../types/tool-task-result";
+import type { EraseRevealMask } from "../../tools/erase/geometry";
 import {
   getSelectionBounds,
   getSelectionCapture,
   getDocumentSize,
   type SelectionBounds,
 } from "../../photoshop/queries/selection";
+import {
+  captureComfyCanvasAndMask,
+  captureComfyLayer,
+  computeComfyModelSize,
+} from "../../photoshop/queries/comfy-capture";
 import {
   setSelection,
   selectAll,
@@ -37,6 +48,18 @@ import {
   type SdkGenerationBridge,
 } from "../../infrastructure/ai-sdk";
 import {
+  COMFY_LAYER_CONTROL_PREFIX,
+  extractComfyWorkflowId,
+  getCachedComfyCapabilities,
+  getComfyConnectionConfig,
+  getDefaultComfyUiGenerationBridge,
+  isComfyModelId,
+  resolveComfyWorkflowPackage,
+  type ComfyUiGenerationBridge,
+  type ComfyUploadMedia,
+} from "../../infrastructure/comfyui";
+import { useTaskLiveStore } from "../../store/task-live-store";
+import {
   initModelUiControlValues,
   normalizeModelUiControlValues,
   type ModelUiControlValues,
@@ -62,8 +85,10 @@ export interface RunGenerationInput {
   onPrepared?: (
     bounds: SelectionBounds,
     reference: RegistrationFrame | null,
+    eraseMask?: EraseRevealMask | null,
   ) => void;
   onPending?: (checkpoint: GenerationCheckpoint) => Promise<void>;
+  onToolResult?: (result: ToolTaskResult) => void;
   model: Model;
   prompt: string;
   referenceImages?: string[];
@@ -73,6 +98,8 @@ export interface RunGenerationInput {
   isEditMode: boolean;
   /** Whether to coerce the selection to the nearest ratio before capture. */
   snapRatio: boolean;
+  /** Mask feather radius (used by ComfyUI Crop & Stitch capture plan). */
+  feather?: number;
   registrationQuality?: RegistrationQuality;
   /** Stable task identity used by the SDK for deduplication and cancellation. */
   requestId?: string;
@@ -82,6 +109,8 @@ export interface RunGenerationInput {
   targetDocumentSize?: { width: number; height: number };
   /** Test/host lifecycle seam; production uses the module-level SDK bridge. */
   sdkGenerationBridge?: SdkGenerationBridge;
+  /** Test/host lifecycle seam; production uses the module-level ComfyUI bridge. */
+  comfyUiGenerationBridge?: ComfyUiGenerationBridge;
 }
 
 export interface GenerationResult {
@@ -89,6 +118,8 @@ export interface GenerationResult {
   bounds: SelectionBounds;
   prompt: string;
   registrationReference: RegistrationFrame | null;
+  comfyToolResult?: ComfyToolTaskResult;
+  revealMask?: EraseRevealMask | null;
 }
 
 /** Build model-specific options from capabilities + UI control values. */
@@ -200,7 +231,7 @@ export async function runGeneration(
   }
 
   const prompt = input.prompt;
-  if (!prompt.trim()) {
+  if (!prompt.trim() && caps.promptOptional !== true) {
     throw new Error(t("error_no_prompt"));
   }
 
@@ -218,6 +249,10 @@ export async function runGeneration(
         max: refValidation.maxAllowed,
       }),
     );
+  }
+
+  if (model.providerId === "comfyui" || isComfyModelId(model.id)) {
+    return runComfyUiGeneration(input, prompt, refImages, controls, providerKey);
   }
 
   const sdkBridge =
@@ -493,4 +528,240 @@ export async function runGeneration(
   }
 
   return { resultUrls, bounds, prompt, registrationReference };
+}
+
+async function runComfyUiGeneration(
+  input: RunGenerationInput,
+  prompt: string,
+  refImages: string[],
+  controls: GenControls,
+  providerKey: string,
+): Promise<GenerationResult> {
+  const { model, isEditMode, isCancelled } = input;
+  const workflowId = extractComfyWorkflowId(model.id);
+  const pkg = workflowId
+    ? await resolveComfyWorkflowPackage(workflowId)
+    : undefined;
+  if (!pkg) {
+    throw new Error(t("comfy_error_workflow_not_found"));
+  }
+
+  const connConfig = await getComfyConnectionConfig();
+  const collectedPreCapture = collectModelOptions(
+    model,
+    controls,
+    isEditMode,
+    isEditMode || refImages.length > 0,
+  );
+
+  for (const layerSpec of pkg.binding.inputs.layers ?? []) {
+    if (!layerSpec.required) continue;
+    const rawVal =
+      collectedPreCapture[`${COMFY_LAYER_CONTROL_PREFIX}${layerSpec.id}`];
+    if (typeof rawVal !== "string" || !rawVal.trim()) {
+      throw new Error(
+        t("comfy_error_missing_required_layer", { label: layerSpec.label }),
+      );
+    }
+  }
+
+  const needsCanvasCapture =
+    isEditMode ||
+    Boolean(pkg.binding.inputs.sourceImage) ||
+    Boolean(pkg.binding.inputs.mask);
+
+  let bounds: SelectionBounds;
+  let cropPlan: CropStitchPlan;
+  let registrationReference: RegistrationFrame | null = null;
+  let revealMask: EraseRevealMask | null = null;
+  let sourceMedia: ComfyUploadMedia | undefined;
+  let maskMedia: ComfyUploadMedia | undefined;
+
+  if (needsCanvasCapture) {
+    const registrationProfile = resolveRegistrationQuality(
+      input.registrationQuality,
+    );
+    const capture = await captureComfyCanvasAndMask({
+      documentId: input.targetDocumentId,
+      expectedSize: input.targetDocumentSize,
+      cropStitch: pkg.binding.cropStitch,
+      sizeConstraint: pkg.binding.inputs.size,
+      captureMask: Boolean(pkg.binding.inputs.mask),
+      captureRegistration: isEditMode,
+      registrationMaxEdge: registrationProfile.frameMaxEdge,
+      featherRadius: input.feather ?? 0,
+    });
+    bounds = capture.cropPlan.cropBounds;
+    cropPlan = capture.cropPlan;
+    registrationReference = capture.registrationReference;
+    revealMask = capture.cropPlan.revealMask ?? null;
+    sourceMedia = {
+      kind: "raw",
+      pixels: capture.image.data,
+      width: capture.image.width,
+      height: capture.image.height,
+      channels: capture.image.channels,
+    };
+    if (capture.mask) {
+      maskMedia = {
+        kind: "raw",
+        pixels: capture.mask.data,
+        width: capture.mask.width,
+        height: capture.mask.height,
+        channels: capture.mask.channels,
+      };
+    }
+  } else {
+    const targetDocumentId = input.targetDocumentId;
+    const targetDocumentSize = input.targetDocumentSize;
+    const selectionBounds = targetDocumentSize
+      ? await getSelectionBounds(targetDocumentId, targetDocumentSize)
+      : await getSelectionBounds(targetDocumentId);
+    const docSize = getDocumentSize(targetDocumentId) ?? targetDocumentSize;
+    if (!docSize) {
+      throw new Error(
+        targetDocumentId ? "Target document is not open" : t("error_no_doc"),
+      );
+    }
+    if (
+      targetDocumentSize &&
+      (docSize.width !== targetDocumentSize.width ||
+        docSize.height !== targetDocumentSize.height)
+    ) {
+      throw new Error("Target document dimensions changed");
+    }
+    bounds = selectionBounds ?? {
+      left: 0,
+      top: 0,
+      right: docSize.width,
+      bottom: docSize.height,
+      width: docSize.width,
+      height: docSize.height,
+    };
+    const modelInputSize = computeComfyModelSize(
+      bounds,
+      pkg.binding.inputs.size,
+    );
+    cropPlan = {
+      documentWidth: docSize.width,
+      documentHeight: docSize.height,
+      selectionBounds: bounds,
+      cropBounds: bounds,
+      modelInputSize,
+      featherRadius: 0,
+      maskExpandPixels: 0,
+    };
+  }
+
+  const payload = model.createPayload({
+    prompt,
+    width: cropPlan.modelInputSize.width,
+    height: cropPlan.modelInputSize.height,
+    selectionImage: null,
+    referenceImages: refImages,
+    isEditMode,
+    watermark: false,
+    ...collectModelOptions(
+      model,
+      controls,
+      isEditMode,
+      Boolean(sourceMedia || refImages.length > 0),
+    ),
+  });
+
+  const layerMedia: Record<string, ComfyUploadMedia> = {};
+  const layerBindings =
+    payload._comfyLayerBindings &&
+    typeof payload._comfyLayerBindings === "object"
+      ? (payload._comfyLayerBindings as Record<string, string>)
+      : {};
+  for (const layerSpec of pkg.binding.inputs.layers ?? []) {
+    const rawId = layerBindings[layerSpec.id];
+    if (!rawId) continue;
+    const parsedLayerId = Number(rawId);
+    if (!Number.isFinite(parsedLayerId)) continue;
+    const captured = await captureComfyLayer({
+      documentId: input.targetDocumentId,
+      layerId: parsedLayerId,
+      cropBounds: bounds,
+      targetSize: cropPlan.modelInputSize,
+    });
+    if (!captured) {
+      if (layerSpec.required) {
+        throw new Error(
+          t("comfy_error_missing_required_layer", { label: layerSpec.label }),
+        );
+      }
+      continue;
+    }
+    layerMedia[layerSpec.id] = {
+      kind: "raw",
+      pixels: captured.data,
+      width: captured.width,
+      height: captured.height,
+      channels: captured.channels,
+    };
+  }
+
+  if (!isProviderEnabled(providerKey)) {
+    throw new Error(t("error_provider_disabled") + ` (${model.provider})`);
+  }
+
+  input.onPrepared?.(bounds, registrationReference, revealMask);
+
+  const { revealMask: _omitReveal, ...serializableCropPlan } = cropPlan;
+  const baseToolResult: ComfyToolTaskResult = {
+    kind: "comfyui-outputs",
+    workflowId: pkg.id,
+    workflowName: pkg.name,
+    source: {
+      documentId: input.targetDocumentId ?? 0,
+      width: cropPlan.documentWidth,
+      height: cropPlan.documentHeight,
+    },
+    cropPlan: serializableCropPlan,
+    outputs: [],
+  };
+  input.onToolResult?.(baseToolResult);
+
+  const comfyBridge =
+    input.comfyUiGenerationBridge ?? getDefaultComfyUiGenerationBridge();
+  const requestId =
+    input.requestId?.trim() || `${model.id}-${Date.now().toString(36)}`;
+
+  const executed = await comfyBridge.execute({
+    workflow: pkg,
+    payload,
+    requestId,
+    config: connConfig,
+    sourceMedia,
+    maskMedia,
+    layerMedia: Object.keys(layerMedia).length > 0 ? layerMedia : undefined,
+    capabilities: getCachedComfyCapabilities(connConfig.baseUrl) ?? undefined,
+    isCancelled,
+    onPending: input.onPending,
+    onLiveUpdate: (liveState) => {
+      if (input.requestId) {
+        useTaskLiveStore.getState().setLiveState(input.requestId, liveState);
+      }
+    },
+  });
+
+  if (!executed.resultUrls || executed.resultUrls.length === 0) {
+    throw new Error(t("error_no_images"));
+  }
+
+  const comfyToolResult: ComfyToolTaskResult = {
+    ...baseToolResult,
+    outputs: executed.outputs,
+  };
+
+  return {
+    resultUrls: executed.resultUrls,
+    bounds,
+    prompt,
+    registrationReference,
+    comfyToolResult,
+    revealMask,
+  };
 }

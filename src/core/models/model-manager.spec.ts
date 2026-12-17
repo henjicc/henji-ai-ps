@@ -1,7 +1,8 @@
 import { beforeEach, describe, it, expect, vi } from "vitest";
 
-const { localItems } = vi.hoisted(() => ({
+const { localItems, secureItems } = vi.hoisted(() => ({
   localItems: new Map<string, string>(),
+  secureItems: new Map<string, Uint8Array>(),
 }));
 
 vi.mock("../../globals", () => ({
@@ -13,9 +14,13 @@ vi.mock("../../globals", () => ({
         removeItem: (key: string) => localItems.delete(key),
       },
       secureStorage: {
-        getItem: vi.fn(),
-        setItem: vi.fn(),
-        removeItem: vi.fn(),
+        getItem: vi.fn(async (key: string) => secureItems.get(key) ?? null),
+        setItem: vi.fn(async (key: string, value: Uint8Array) => {
+          secureItems.set(key, value);
+        }),
+        removeItem: vi.fn(async (key: string) => {
+          secureItems.delete(key);
+        }),
       },
     },
   },
@@ -23,14 +28,22 @@ vi.mock("../../globals", () => ({
 
 import { ModelManager } from "./model-manager";
 import {
+  getComfyUiConfig,
+  getComfyUiToken,
   getDefaultEditModel,
+  isProviderEnabled,
+  saveComfyUiConfig,
+  saveComfyUiToken,
   setDefaultEditModel,
   setHiddenModels,
   setProviderEnabled,
 } from "../../infrastructure/storage";
+import type { Model } from "../types";
 
 beforeEach(() => {
   localItems.clear();
+  secureItems.clear();
+  ModelManager.clearDynamicModels("comfyui");
 });
 
 describe("ModelManager.compareVersionDesc", () => {
@@ -204,5 +217,75 @@ describe("ModelManager.getSupportedParams / filterParams", () => {
     expect(filtered).toHaveProperty("prompt");
     expect(filtered).toHaveProperty("steps");
     expect(filtered).not.toHaveProperty("resolution");
+  });
+});
+
+describe("ModelManager dynamic ComfyUI models", () => {
+  const sampleComfyModel: Model = {
+    id: "comfyui:flux-edit",
+    name: "Flux Edit",
+    provider: "ComfyUI",
+    providerId: "comfyui",
+    sortFamily: "comfyui",
+    capabilities: { edit: true, generate: false, promptOptional: false },
+    createPayload: () => ({}),
+  };
+
+  it("gates ComfyUI dynamic models behind comfyui_config.enabled and appends them after static providers", () => {
+    expect(isProviderEnabled("comfyui")).toBe(false);
+    ModelManager.setDynamicModels("comfyui", [sampleComfyModel]);
+
+    expect(ModelManager.getAllModels().at(-1)?.id).toBe("comfyui:flux-edit");
+    expect(ModelManager.getModel("comfyui:flux-edit")).toBeUndefined();
+    expect(
+      ModelManager.getVisibleModels().some((m) => m.id === "comfyui:flux-edit"),
+    ).toBe(false);
+
+    saveComfyUiConfig({ enabled: true, baseUrl: "http://127.0.0.1:8188/" });
+    expect(isProviderEnabled("comfyui")).toBe(true);
+    expect(ModelManager.getModel("comfyui:flux-edit")?.name).toBe("Flux Edit");
+    expect(
+      ModelManager.getVisibleModels().some((m) => m.id === "comfyui:flux-edit"),
+    ).toBe(true);
+
+    expect(ModelManager.toggleModelVisibility("comfyui:flux-edit")).toBe(true);
+    expect(ModelManager.getModel("comfyui:flux-edit")).toBeUndefined();
+
+    ModelManager.clearDynamicModels("comfyui");
+    expect(
+      ModelManager.getAllModels().some((m) => m.id === "comfyui:flux-edit"),
+    ).toBe(false);
+  });
+
+  it("validates ComfyUI server URLs and stores bearer tokens exclusively in secureStorage", async () => {
+    expect(getComfyUiConfig()).toEqual({
+      enabled: false,
+      baseUrl: "http://127.0.0.1:8188",
+    });
+
+    expect(() =>
+      saveComfyUiConfig({ baseUrl: "ftp://127.0.0.1:8188" }),
+    ).toThrow(/Invalid ComfyUI server URL/i);
+    expect(() =>
+      saveComfyUiConfig({ baseUrl: "http://user:pass@127.0.0.1:8188" }),
+    ).toThrow(/Invalid ComfyUI server URL/i);
+
+    const saved = saveComfyUiConfig({
+      enabled: true,
+      baseUrl: "https://comfy.local/api/",
+    });
+    expect(saved).toEqual({
+      enabled: true,
+      baseUrl: "https://comfy.local/api",
+    });
+
+    await saveComfyUiToken("secret-comfy-token");
+    expect(await getComfyUiToken()).toBe("secret-comfy-token");
+    expect(localItems.get("comfyui_config")).not.toContain("secret-comfy-token");
+    expect(secureItems.has("api_key_comfyui")).toBe(true);
+
+    await saveComfyUiToken("");
+    expect(await getComfyUiToken()).toBe("");
+    expect(secureItems.has("api_key_comfyui")).toBe(false);
   });
 });

@@ -1,4 +1,6 @@
 import type { RegistrationFrame, RegistrationQuality } from "../../core/registration";
+import type { ComfyToolTaskResult } from "../../core/types/comfyui";
+import type { ToolTaskResult } from "../../core/types/tool-task-result";
 import type { MaskMode } from "../../photoshop/commands/layer";
 import type { DocumentTargetSnapshot } from "../../photoshop/queries/document-identity";
 import type { SelectionBounds } from "../../photoshop/queries/selection";
@@ -26,6 +28,7 @@ export interface GenerationTaskExecutionContext {
     eraseMask?: EraseRevealMask | null,
   ) => void;
   onPending: ReturnType<typeof taskGenerationCallbacks>["onPending"];
+  onToolResult: (result: ToolTaskResult) => void;
 }
 
 export interface PinnedGenerationDocumentContext {
@@ -39,6 +42,8 @@ export interface GenerationTaskOutput {
   resultUrls: string[];
   bounds: SelectionBounds | null;
   registrationReference?: RegistrationFrame | null;
+  comfyToolResult?: ComfyToolTaskResult;
+  revealMask?: EraseRevealMask | null;
 }
 
 export interface RunGenerationTaskOptions {
@@ -124,10 +129,28 @@ export async function runGenerationTask(
       isCancelled,
       onPrepared: callbacks.onPrepared,
       onPending: callbacks.onPending,
+      onToolResult: (result) => {
+        useTaskStore.getState().setToolResult(created.taskId, result);
+      },
     });
     const current = useTaskStore.getState().tasks[created.taskId];
     if (isCancelled() || current?.status !== TASK_STATUS_RUNNING) {
       return { taskId: created.taskId, status: "cancelled", placed: false };
+    }
+    if (output.comfyToolResult) {
+      useTaskStore
+        .getState()
+        .setToolResult(created.taskId, output.comfyToolResult);
+    }
+    if (output.revealMask && !current.eraseMask) {
+      useTaskStore
+        .getState()
+        .prepareTask(
+          created.taskId,
+          output.bounds,
+          output.registrationReference ?? current.registrationReference,
+          output.revealMask,
+        );
     }
     useTaskStore
       .getState()

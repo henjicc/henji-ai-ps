@@ -90,6 +90,8 @@ export interface ModelCapabilities {
   google_search?: boolean;
   edit?: boolean;
   generate?: boolean;
+  /** When true, submitting with an empty prompt is permitted (e.g. ComfyUI workflows without prompt inputs). */
+  promptOptional?: boolean;
   [key: string]: boolean | number | undefined;
 }
 
@@ -117,7 +119,9 @@ export interface ModelUiControlOption {
 export interface ModelUiControl {
   id: string;
   labelKey: string;
-  type: "picker" | "segments" | "slider" | "toggle";
+  /** Explicit display label for dynamic workflows where no static i18n key exists. */
+  label?: string;
+  type: "picker" | "segments" | "slider" | "toggle" | "textfield" | "number" | "layer";
   placement: "primary" | "advanced";
   defaultValue: ModelUiControlValue;
   options?:
@@ -129,6 +133,8 @@ export interface ModelUiControl {
   min?: number;
   max?: number;
   step?: number;
+  /** Layer binding metadata used when type === "layer". */
+  layerRequired?: boolean;
   visibleWhen?: (
     values: Record<string, ModelUiControlValue>,
     context: ModelUiControlContext,

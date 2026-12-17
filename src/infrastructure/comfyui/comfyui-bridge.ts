@@ -1,0 +1,1185 @@
+import type { CancelCheck, GenPayload } from "../../core/types";
+import type {
+  ComfyApiPrompt,
+  ComfyBlendMode,
+  ComfyCapabilities,
+  ComfyLiveTaskState,
+  ComfyOutputArtifact,
+  ComfyOutputBinding,
+  ComfyOutputRole,
+  ComfyPostProcessMode,
+  ComfyPreflightResult,
+  ComfySizeInputBinding,
+  HenjiWorkflowPackage,
+} from "../../core/types/comfyui";
+import type { GenerationCheckpoint } from "../../core/types/generation-checkpoint";
+import { sanitizeLogValue } from "../ai-sdk/logger";
+import {
+  ComfyClientError,
+  ComfyUiClient,
+  normalizeComfyBaseUrl,
+  type ComfyConnectionConfig,
+  type ComfyHistoryEntry,
+  type ComfyRemoteFileRef,
+  type ComfyUploadMedia,
+} from "./client";
+import { computeComfyEndpointFingerprint } from "./hash";
+import { toComfyModelId } from "./workflow-to-model";
+
+export interface ComfyExecutionRequest {
+  workflow: HenjiWorkflowPackage;
+  payload: GenPayload;
+  requestId: string;
+  config: ComfyConnectionConfig;
+  sourceMedia?: ComfyUploadMedia;
+  maskMedia?: ComfyUploadMedia;
+  referenceMedia?: ComfyUploadMedia[];
+  layerMedia?: Record<string, ComfyUploadMedia>;
+  preflight?: ComfyPreflightResult;
+  runPreflight?: boolean;
+  capabilities?: ComfyCapabilities;
+  /** Rewrites terminal SaveImage nodes to PreviewImage on runtime prompt copies (default true). */
+  avoidOutputPollution?: boolean;
+  seedGenerator?: () => number;
+  isCancelled?: CancelCheck;
+  onPending?: (checkpoint: GenerationCheckpoint) => Promise<void>;
+  onLiveUpdate?: (state: ComfyLiveTaskState) => void;
+  timeoutMs?: number;
+}
+
+export interface ComfyExecutionResult {
+  promptId: string;
+  resultUrls: string[];
+  outputs: ComfyOutputArtifact[];
+}
+
+export interface ComfyResumeRequest {
+  checkpoint: GenerationCheckpoint;
+  config: ComfyConnectionConfig;
+  requestId?: string;
+  capabilities?: ComfyCapabilities;
+  isCancelled?: CancelCheck;
+  onLiveUpdate?: (state: ComfyLiveTaskState) => void;
+  timeoutMs?: number;
+}
+
+export interface CompileRuntimePromptInput {
+  workflow: HenjiWorkflowPackage;
+  payload: GenPayload;
+  uploadedSourcePath?: string;
+  uploadedMaskPath?: string;
+  uploadedReferencePaths?: string[];
+  uploadedLayerPaths?: Record<string, string>;
+  preflight?: ComfyPreflightResult;
+  avoidOutputPollution?: boolean;
+  seedGenerator?: () => number;
+}
+
+interface CollectedOutputItem {
+  nodeId: string;
+  role: ComfyOutputRole;
+  layerName?: string;
+  blendMode?: ComfyBlendMode;
+  opacity?: number;
+  postProcess?: ComfyPostProcessMode;
+  width?: number;
+  height?: number;
+  remoteFile: {
+    filename: string;
+    subfolder: string;
+    type: "temp" | "output" | "input";
+  };
+}
+
+const VALID_ROLES = new Set<ComfyOutputRole>([
+  "edit_result",
+  "generated_layer",
+  "rgba_cutout",
+  "ps_mask",
+  "ps_selection",
+  "layer_stack",
+]);
+
+const VALID_BLENDS = new Set<ComfyBlendMode>([
+  "normal",
+  "multiply",
+  "screen",
+  "overlay",
+  "softLight",
+  "hardLight",
+  "colorDodge",
+  "linearDodge",
+  "colorBurn",
+  "linearBurn",
+  "darken",
+  "lighten",
+  "difference",
+  "exclusion",
+  "hue",
+  "saturation",
+  "color",
+  "luminosity",
+]);
+
+const VALID_POST_PROCESS = new Set<ComfyPostProcessMode>([
+  "auto",
+  "align_and_blend",
+  "pixel_exact",
+  "raw",
+]);
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function defaultSeedGenerator(): number {
+  return Math.floor(Math.random() * 0x7ffffffe) + 1;
+}
+
+function snapDimension(value: number, size: ComfySizeInputBinding): number {
+  const step = Math.max(1, Math.round(size.multipleOf || 8));
+  let result = Math.max(step, Math.round(value / step) * step);
+  if (size.minSide !== undefined && size.minSide > 0) {
+    result = Math.max(Math.ceil(size.minSide / step) * step, result);
+  }
+  if (size.maxSide !== undefined && size.maxSide > 0) {
+    result = Math.min(Math.floor(size.maxSide / step) * step, result);
+  }
+  return Math.max(step, result);
+}
+
+function composeRgbaWithAlphaMask(
+  source: Extract<ComfyUploadMedia, { kind: "raw" }>,
+  mask: Extract<ComfyUploadMedia, { kind: "raw" }>,
+  invert = false,
+): Extract<ComfyUploadMedia, { kind: "raw" }> | null {
+  if (
+    source.width !== mask.width ||
+    source.height !== mask.height ||
+    mask.channels !== 1 ||
+    (source.channels !== 3 && source.channels !== 4)
+  ) {
+    return null;
+  }
+  const pixelCount = source.width * source.height;
+  const rgba = new Uint8Array(pixelCount * 4);
+  const srcStride = source.channels;
+  for (let i = 0; i < pixelCount; i += 1) {
+    const srcOffset = i * srcStride;
+    const dstOffset = i * 4;
+    rgba[dstOffset] = source.pixels[srcOffset];
+    rgba[dstOffset + 1] = source.pixels[srcOffset + 1];
+    rgba[dstOffset + 2] = source.pixels[srcOffset + 2];
+    const maskGray = mask.pixels[i];
+    // ComfyUI LoadImage derives mask = 1.0 - (alpha / 255), so white mask (255) -> alpha 0.
+    rgba[dstOffset + 3] = invert ? maskGray : 255 - maskGray;
+  }
+  return {
+    kind: "raw",
+    pixels: rgba,
+    width: source.width,
+    height: source.height,
+    channels: 4,
+  };
+}
+
+function isNativeSuperLoaderNode(node: ComfyApiPrompt[string] | undefined): boolean {
+  return Boolean(
+    node &&
+      node.class_type === "HenjiccSuperLoader" &&
+      typeof node.inputs.media === "string",
+  );
+}
+
+function buildHenjiccMediaStateJson(
+  existingMediaRaw: string,
+  options: {
+    sourcePath?: string;
+    refPaths: readonly string[];
+    maskPath?: string;
+    invertMask?: boolean;
+    promptText?: string;
+    width?: number;
+    height?: number;
+  },
+): string {
+  let base: Record<string, unknown> = {};
+  try {
+    const parsed = JSON.parse(existingMediaRaw) as unknown;
+    if (isPlainObject(parsed)) {
+      base = parsed;
+    }
+  } catch {
+    base = {};
+  }
+
+  const profile =
+    typeof base.profile === "string" && base.profile.trim().length > 0
+      ? base.profile
+      : "general";
+
+  const items: Array<{ id: string; path: string; soundtrack: boolean }> = [];
+  if (options.sourcePath) {
+    items.push({ id: "ps_source", path: options.sourcePath, soundtrack: false });
+  }
+  for (let i = 0; i < options.refPaths.length; i += 1) {
+    const refPath = options.refPaths[i];
+    if (!refPath) continue;
+    items.push({ id: `ps_ref_${i + 1}`, path: refPath, soundtrack: false });
+  }
+
+  const state: Record<string, unknown> = {
+    version: 1,
+    profile,
+    items,
+    prompt:
+      typeof options.promptText === "string" && options.promptText.length > 0
+        ? [options.promptText]
+        : [],
+  };
+
+  // Preserve compact UI output mapping so ComfyUI-Henjicc's prepare_media_prompt
+  // rewrites downstream links to fixed indices when executing.
+  if (Array.isArray(base._output_names)) {
+    state._output_names = base._output_names;
+  }
+
+  if (options.maskPath) {
+    state.mask_path = options.maskPath;
+    if (options.invertMask !== undefined) {
+      state.invert_mask = Boolean(options.invertMask);
+    }
+  }
+
+  if (
+    typeof options.width === "number" &&
+    typeof options.height === "number" &&
+    options.width > 0 &&
+    options.height > 0
+  ) {
+    state.preset = {
+      name: "PS",
+      width: Math.max(8, Math.min(8192, Math.round(options.width))),
+      height: Math.max(8, Math.min(8192, Math.round(options.height))),
+    };
+  }
+
+  return JSON.stringify(state);
+}
+
+/**
+ * Pure runtime prompt compiler: clones `workflow.prompt`, applies preflight
+ * remaps, injects uploaded media paths, prompts, dimensions, seeds, and user
+ * parameters, and optionally rewrites terminal `SaveImage` to `PreviewImage`.
+ */
+export function compileRuntimePrompt(
+  input: CompileRuntimePromptInput,
+): ComfyApiPrompt {
+  const { workflow, payload } = input;
+  const compiled = JSON.parse(JSON.stringify(workflow.prompt)) as ComfyApiPrompt;
+
+  // 1. Apply preflight pathRemaps across all string inputs
+  const remaps = input.preflight?.pathRemaps;
+  if (remaps && Object.keys(remaps).length > 0) {
+    for (const node of Object.values(compiled)) {
+      for (const [field, value] of Object.entries(node.inputs)) {
+        if (typeof value === "string" && remaps[value] !== undefined) {
+          node.inputs[field] = remaps[value];
+        }
+      }
+    }
+  }
+
+  const { inputs, params, outputs } = workflow.binding;
+  const refPaths = input.uploadedReferencePaths ?? [];
+
+  // Pre-compute snapped size once so both native HenjiccSuperLoader and standard nodes share it.
+  const hasPayloadSize =
+    inputs.size !== undefined &&
+    typeof payload.width === "number" &&
+    typeof payload.height === "number" &&
+    payload.width > 0 &&
+    payload.height > 0;
+  const snappedWidth =
+    hasPayloadSize && inputs.size
+      ? snapDimension(payload.width as number, inputs.size)
+      : undefined;
+  const snappedHeight =
+    hasPayloadSize && inputs.size
+      ? snapDimension(payload.height as number, inputs.size)
+      : undefined;
+
+  // 1b. Native ComfyUI-Henjicc HenjiccSuperLoader (`inputs.media` JSON contract)
+  const superLoaderNodeIds = new Set<string>();
+  for (const candidateId of [
+    inputs.sourceImage?.kind === "super_loader" ? inputs.sourceImage.nodeId : undefined,
+    inputs.mask?.kind === "super_loader" ? inputs.mask.nodeId : undefined,
+    inputs.prompt?.kind === "super_loader" ? inputs.prompt.nodeId : undefined,
+    inputs.size?.superLoaderNodeId,
+    ...(inputs.referenceImages ?? [])
+      .filter((r) => r.kind === "super_loader")
+      .map((r) => r.nodeId),
+  ]) {
+    if (candidateId && isNativeSuperLoaderNode(compiled[candidateId])) {
+      superLoaderNodeIds.add(candidateId);
+    }
+  }
+
+  for (const nodeId of superLoaderNodeIds) {
+    const node = compiled[nodeId];
+    const refBinding = (inputs.referenceImages ?? []).find(
+      (r) => r.kind === "super_loader" && r.nodeId === nodeId,
+    );
+    const maxRefs = refBinding?.maxCount ?? refPaths.length;
+    const slicedRefs = refPaths.slice(0, maxRefs);
+    node.inputs.media = buildHenjiccMediaStateJson(String(node.inputs.media), {
+      sourcePath:
+        inputs.sourceImage?.nodeId === nodeId ? input.uploadedSourcePath : undefined,
+      refPaths: slicedRefs,
+      maskPath:
+        inputs.mask?.nodeId === nodeId ? input.uploadedMaskPath : undefined,
+      invertMask:
+        inputs.mask?.nodeId === nodeId ? inputs.mask.invert : undefined,
+      promptText:
+        inputs.prompt?.nodeId === nodeId && typeof payload.prompt === "string"
+          ? payload.prompt
+          : undefined,
+      width: inputs.size?.superLoaderNodeId === nodeId ? snappedWidth : undefined,
+      height: inputs.size?.superLoaderNodeId === nodeId ? snappedHeight : undefined,
+    });
+  }
+
+  // 2. Inject source image
+  if (
+    inputs.sourceImage &&
+    input.uploadedSourcePath &&
+    !(
+      inputs.sourceImage.field === "media" &&
+      superLoaderNodeIds.has(inputs.sourceImage.nodeId)
+    )
+  ) {
+    const node = compiled[inputs.sourceImage.nodeId];
+    if (node) {
+      node.inputs[inputs.sourceImage.field] = input.uploadedSourcePath;
+    }
+  }
+
+  // 3. Inject mask (skip overwriting source node when sharing load_image_alpha)
+  if (
+    inputs.mask &&
+    input.uploadedMaskPath &&
+    !(inputs.mask.field === "media" && superLoaderNodeIds.has(inputs.mask.nodeId))
+  ) {
+    const sharesSourceNode =
+      inputs.mask.kind === "load_image_alpha" &&
+      inputs.sourceImage?.nodeId === inputs.mask.nodeId;
+    if (!sharesSourceNode) {
+      const node = compiled[inputs.mask.nodeId];
+      if (node) {
+        node.inputs[inputs.mask.field] = input.uploadedMaskPath;
+      }
+    }
+  }
+
+  // 4. Inject reference images
+  if (inputs.referenceImages && refPaths.length > 0) {
+    let refCursor = 0;
+    for (const refBinding of inputs.referenceImages) {
+      const node = compiled[refBinding.nodeId];
+      if (!node) continue;
+      if (refBinding.field === "media" && superLoaderNodeIds.has(refBinding.nodeId)) {
+        const limit = refBinding.maxCount ?? refPaths.length;
+        refCursor += Math.min(limit, Math.max(0, refPaths.length - refCursor));
+        continue;
+      }
+      if (refBinding.kind === "super_loader") {
+        const limit = refBinding.maxCount ?? refPaths.length;
+        const slice = refPaths.slice(refCursor, refCursor + limit);
+        refCursor += slice.length;
+        node.inputs[refBinding.field] = Array.isArray(node.inputs[refBinding.field])
+          ? slice
+          : JSON.stringify(slice);
+      } else if (refCursor < refPaths.length) {
+        node.inputs[refBinding.field] = refPaths[refCursor];
+        refCursor += 1;
+      }
+    }
+  }
+
+  // 5. Inject layer inputs
+  const layerPaths = input.uploadedLayerPaths ?? {};
+  for (const layer of inputs.layers ?? []) {
+    const uploadedPath = layerPaths[layer.id];
+    if (!uploadedPath) {
+      if (layer.required) {
+        throw new ComfyClientError(
+          "protocol_error",
+          `Missing required ComfyUI layer input: ${layer.label}`,
+        );
+      }
+      continue;
+    }
+    const node = compiled[layer.nodeId];
+    if (node) {
+      node.inputs[layer.field] = uploadedPath;
+    }
+  }
+
+  // 6. Inject prompt & negativePrompt
+  if (
+    inputs.prompt &&
+    typeof payload.prompt === "string" &&
+    !(inputs.prompt.field === "media" && superLoaderNodeIds.has(inputs.prompt.nodeId))
+  ) {
+    const node = compiled[inputs.prompt.nodeId];
+    if (node) {
+      node.inputs[inputs.prompt.field] = payload.prompt;
+    }
+  }
+  if (inputs.negativePrompt && typeof payload.negativePrompt === "string") {
+    const node = compiled[inputs.negativePrompt.nodeId];
+    if (node) {
+      node.inputs[inputs.negativePrompt.field] = payload.negativePrompt;
+    }
+  }
+
+  // 7. Inject size targets
+  if (inputs.size && snappedWidth !== undefined && snappedHeight !== undefined) {
+    if (inputs.size.widthTarget) {
+      const node = compiled[inputs.size.widthTarget.nodeId];
+      if (node) node.inputs[inputs.size.widthTarget.field] = snappedWidth;
+    }
+    if (inputs.size.heightTarget) {
+      const node = compiled[inputs.size.heightTarget.nodeId];
+      if (node) node.inputs[inputs.size.heightTarget.field] = snappedHeight;
+    }
+    if (
+      inputs.size.superLoaderNodeId &&
+      !superLoaderNodeIds.has(inputs.size.superLoaderNodeId)
+    ) {
+      const node = compiled[inputs.size.superLoaderNodeId];
+      if (node) {
+        if ("width" in node.inputs) node.inputs.width = snappedWidth;
+        if ("height" in node.inputs) node.inputs.height = snappedHeight;
+      }
+    }
+    if (inputs.size.resolutionBoardNodeId) {
+      const node = compiled[inputs.size.resolutionBoardNodeId];
+      if (node) {
+        if ("target_width" in node.inputs) node.inputs.target_width = snappedWidth;
+        else if ("width" in node.inputs) node.inputs.width = snappedWidth;
+        if ("target_height" in node.inputs) node.inputs.target_height = snappedHeight;
+        else if ("height" in node.inputs) node.inputs.height = snappedHeight;
+        // When preset is not linked from SuperLoader, force custom mode so width/height take effect.
+        if (
+          "mode" in node.inputs &&
+          !Array.isArray(node.inputs.preset)
+        ) {
+          node.inputs.mode = "custom";
+        }
+      }
+    }
+  }
+
+  // 8. Inject randomized seeds
+  const nextSeed = input.seedGenerator ?? defaultSeedGenerator;
+  for (const seedBinding of inputs.seeds ?? []) {
+    if (seedBinding.mode !== "randomize") continue;
+    const node = compiled[seedBinding.nodeId];
+    if (node) {
+      node.inputs[seedBinding.field] = nextSeed();
+    }
+  }
+
+  // 9. Inject curated user params
+  const userParams = isPlainObject(payload._comfyParams)
+    ? payload._comfyParams
+    : {};
+  for (const param of params) {
+    const raw = userParams[param.id];
+    if (raw === undefined) continue;
+    const node = compiled[param.nodeId];
+    if (!node) continue;
+
+    if (param.type === "toggle") {
+      node.inputs[param.field] = Boolean(raw);
+    } else if (param.type === "slider" || param.type === "number") {
+      const num = Number(raw);
+      if (Number.isFinite(num)) {
+        let clamped = num;
+        if (param.min !== undefined) clamped = Math.max(param.min, clamped);
+        if (param.max !== undefined) clamped = Math.min(param.max, clamped);
+        node.inputs[param.field] = clamped;
+      }
+    } else {
+      node.inputs[param.field] = String(raw);
+    }
+  }
+
+  // 10. Optional output folder pollution guard (SaveImage -> PreviewImage)
+  if (input.avoidOutputPollution !== false) {
+    const outputIds = new Set(outputs.map((o) => o.nodeId));
+    for (const nodeId of outputIds) {
+      const node = compiled[nodeId];
+      if (!node || node.class_type !== "SaveImage") continue;
+      node.class_type = "PreviewImage";
+      delete node.inputs.filename_prefix;
+    }
+  }
+
+  return compiled;
+}
+
+function normalizeRemoteType(
+  raw: unknown,
+): "temp" | "output" | "input" {
+  return raw === "temp" || raw === "input" ? raw : "output";
+}
+
+function parseStructuredHenjiccOutput(
+  nodeId: string,
+  entry: Record<string, unknown>,
+  bindingFallback?: ComfyOutputBinding,
+): CollectedOutputItem | null {
+  const filename =
+    typeof entry.filename === "string" && entry.filename.trim()
+      ? entry.filename.trim()
+      : "";
+  if (!filename) return null;
+
+  const subfolder = typeof entry.subfolder === "string" ? entry.subfolder : "";
+  const type = normalizeRemoteType(entry.type);
+
+  const rawRole = entry.role ?? entry.output_mode ?? bindingFallback?.role;
+  const role: ComfyOutputRole =
+    typeof rawRole === "string" && VALID_ROLES.has(rawRole as ComfyOutputRole)
+      ? (rawRole as ComfyOutputRole)
+      : "generated_layer";
+
+  const rawLayerName =
+    entry.layerName ?? entry.layer_name ?? bindingFallback?.layerName;
+  const layerName =
+    typeof rawLayerName === "string" && rawLayerName.trim()
+      ? rawLayerName.trim()
+      : undefined;
+
+  const rawBlend =
+    entry.blendMode ?? entry.blend_mode ?? bindingFallback?.blendMode;
+  const blendMode =
+    typeof rawBlend === "string" && VALID_BLENDS.has(rawBlend as ComfyBlendMode)
+      ? (rawBlend as ComfyBlendMode)
+      : undefined;
+
+  const rawOpacity = entry.opacity ?? bindingFallback?.opacity;
+  const opacity =
+    typeof rawOpacity === "number" && Number.isFinite(rawOpacity)
+      ? Math.max(0, Math.min(100, rawOpacity))
+      : undefined;
+
+  const rawPost =
+    entry.postProcess ?? entry.post_process ?? bindingFallback?.postProcess;
+  const postProcess =
+    typeof rawPost === "string" &&
+    VALID_POST_PROCESS.has(rawPost as ComfyPostProcessMode)
+      ? (rawPost as ComfyPostProcessMode)
+      : undefined;
+
+  const width =
+    typeof entry.width === "number" && entry.width > 0
+      ? Math.round(entry.width)
+      : undefined;
+  const height =
+    typeof entry.height === "number" && entry.height > 0
+      ? Math.round(entry.height)
+      : undefined;
+
+  return {
+    nodeId,
+    role,
+    ...(layerName ? { layerName } : {}),
+    ...(blendMode ? { blendMode } : {}),
+    ...(opacity !== undefined ? { opacity } : {}),
+    ...(postProcess ? { postProcess } : {}),
+    ...(width ? { width } : {}),
+    ...(height ? { height } : {}),
+    remoteFile: { filename, subfolder, type },
+  };
+}
+
+/**
+ * Extracts structured output items from a completed ComfyUI `/history/{promptId}`
+ * entry, preferring `henjicc_outputs` metadata emitted by `HenjiccOutput` nodes
+ * before falling back to `binding.outputs` mapped onto vanilla `images`/`gifs`.
+ */
+export function collectOutputsFromHistory(
+  history: ComfyHistoryEntry,
+  outputBindings: readonly ComfyOutputBinding[],
+): CollectedOutputItem[] {
+  const historyOutputs = history.outputs ?? {};
+  const bindingByNode = new Map<string, ComfyOutputBinding>(
+    outputBindings.map((b) => [b.nodeId, b]),
+  );
+
+  // 1. Prefer structured `henjicc_outputs` when present
+  const structured: CollectedOutputItem[] = [];
+  const orderedNodeIds = [
+    ...outputBindings.map((b) => b.nodeId),
+    ...Object.keys(historyOutputs).filter((id) => !bindingByNode.has(id)).sort(),
+  ];
+  const visitedStructured = new Set<string>();
+
+  for (const nodeId of orderedNodeIds) {
+    if (visitedStructured.has(nodeId)) continue;
+    visitedStructured.add(nodeId);
+    const nodeOut = historyOutputs[nodeId];
+    if (!nodeOut || !Array.isArray(nodeOut.henjicc_outputs)) continue;
+    const fallback = bindingByNode.get(nodeId);
+    for (const raw of nodeOut.henjicc_outputs) {
+      if (!isPlainObject(raw)) continue;
+      const item = parseStructuredHenjiccOutput(nodeId, raw, fallback);
+      if (item) structured.push(item);
+    }
+  }
+
+  if (structured.length > 0) return structured;
+
+  // 2. Fallback: map declared `outputBindings` onto vanilla `images` / `gifs`
+  const mapped: CollectedOutputItem[] = [];
+  for (const binding of outputBindings) {
+    const nodeOut = historyOutputs[binding.nodeId];
+    if (!nodeOut) continue;
+    const files = [
+      ...(Array.isArray(nodeOut.images) ? nodeOut.images : []),
+      ...(Array.isArray(nodeOut.gifs) ? nodeOut.gifs : []),
+    ];
+    for (const file of files) {
+      if (!file || typeof file.filename !== "string" || !file.filename) continue;
+      mapped.push({
+        nodeId: binding.nodeId,
+        role: binding.role,
+        ...(binding.layerName ? { layerName: binding.layerName } : {}),
+        ...(binding.blendMode ? { blendMode: binding.blendMode } : {}),
+        ...(binding.opacity !== undefined ? { opacity: binding.opacity } : {}),
+        ...(binding.postProcess ? { postProcess: binding.postProcess } : {}),
+        remoteFile: {
+          filename: file.filename,
+          subfolder: file.subfolder ?? "",
+          type: normalizeRemoteType(file.type),
+        },
+      });
+    }
+  }
+
+  if (mapped.length > 0) return mapped;
+
+  // 3. Final fallback: collect any `images` / `gifs` across all history output nodes
+  const fallbackAll: CollectedOutputItem[] = [];
+  for (const nodeId of Object.keys(historyOutputs).sort()) {
+    const nodeOut = historyOutputs[nodeId];
+    if (!nodeOut) continue;
+    const files = [
+      ...(Array.isArray(nodeOut.images) ? nodeOut.images : []),
+      ...(Array.isArray(nodeOut.gifs) ? nodeOut.gifs : []),
+    ];
+    for (const file of files) {
+      if (!file || typeof file.filename !== "string" || !file.filename) continue;
+      fallbackAll.push({
+        nodeId,
+        role: "generated_layer",
+        remoteFile: {
+          filename: file.filename,
+          subfolder: file.subfolder ?? "",
+          type: normalizeRemoteType(file.type),
+        },
+      });
+    }
+  }
+
+  return fallbackAll;
+}
+
+function serializeOutputBindings(
+  outputs: readonly ComfyOutputBinding[],
+): Array<Record<string, string | number>> {
+  return outputs.map((o) => ({
+    nodeId: o.nodeId,
+    role: o.role,
+    ...(o.layerName ? { layerName: o.layerName } : {}),
+    ...(o.blendMode ? { blendMode: o.blendMode } : {}),
+    ...(o.opacity !== undefined ? { opacity: o.opacity } : {}),
+    ...(o.postProcess ? { postProcess: o.postProcess } : {}),
+  }));
+}
+
+function parseCheckpointOutputBindings(raw: unknown): ComfyOutputBinding[] {
+  if (!Array.isArray(raw)) return [];
+  const result: ComfyOutputBinding[] = [];
+  for (const item of raw) {
+    if (!isPlainObject(item)) continue;
+    const nodeId = typeof item.nodeId === "string" ? item.nodeId : "";
+    const role = item.role;
+    if (!nodeId || typeof role !== "string" || !VALID_ROLES.has(role as ComfyOutputRole)) {
+      continue;
+    }
+    const layerName =
+      typeof item.layerName === "string" && item.layerName.trim()
+        ? item.layerName.trim()
+        : undefined;
+    const blendMode =
+      typeof item.blendMode === "string" &&
+      VALID_BLENDS.has(item.blendMode as ComfyBlendMode)
+        ? (item.blendMode as ComfyBlendMode)
+        : undefined;
+    const opacity =
+      typeof item.opacity === "number" && Number.isFinite(item.opacity)
+        ? item.opacity
+        : undefined;
+    const postProcess =
+      typeof item.postProcess === "string" &&
+      VALID_POST_PROCESS.has(item.postProcess as ComfyPostProcessMode)
+        ? (item.postProcess as ComfyPostProcessMode)
+        : undefined;
+    result.push({
+      nodeId,
+      role: role as ComfyOutputRole,
+      ...(layerName ? { layerName } : {}),
+      ...(blendMode ? { blendMode } : {}),
+      ...(opacity !== undefined ? { opacity } : {}),
+      ...(postProcess ? { postProcess } : {}),
+    });
+  }
+  return result;
+}
+
+function buildNodeTitleMap(prompt: ComfyApiPrompt): Record<string, string> {
+  const titles: Record<string, string> = {};
+  for (const [nodeId, node] of Object.entries(prompt)) {
+    titles[nodeId] = node._meta?.title?.trim() || node.class_type;
+  }
+  return titles;
+}
+
+function isHistoryCompleteForResume(entry: ComfyHistoryEntry): boolean {
+  if (entry.status?.status_str === "error") return true;
+  if (entry.status?.completed === true) return true;
+  if (entry.status?.status_str === "success") return true;
+  return Boolean(
+    entry.outputs &&
+      Object.keys(entry.outputs).length > 0 &&
+      entry.status?.completed !== false,
+  );
+}
+
+function extractQueuePromptIds(entries: unknown[][]): Set<string> {
+  const ids = new Set<string>();
+  for (const entry of entries) {
+    if (Array.isArray(entry) && typeof entry[1] === "string") {
+      ids.add(entry[1]);
+    }
+  }
+  return ids;
+}
+
+export class ComfyUiGenerationBridge {
+  private readonly client: ComfyUiClient;
+
+  constructor(options: { client?: ComfyUiClient } = {}) {
+    this.client = options.client ?? new ComfyUiClient();
+  }
+
+  getClient(): ComfyUiClient {
+    return this.client;
+  }
+
+  private assertNotCancelled(isCancelled?: CancelCheck): void {
+    if (isCancelled?.()) {
+      throw new ComfyClientError("cancelled", "ComfyUI task cancelled");
+    }
+  }
+
+  private async downloadCollectedOutputs(
+    config: ComfyConnectionConfig,
+    items: CollectedOutputItem[],
+    isCancelled?: CancelCheck,
+    onLiveUpdate?: (state: ComfyLiveTaskState) => void,
+  ): Promise<{ resultUrls: string[]; outputs: ComfyOutputArtifact[] }> {
+    if (items.length === 0) {
+      throw new ComfyClientError(
+        "protocol_error",
+        "ComfyUI execution completed without producing any output images",
+      );
+    }
+
+    onLiveUpdate?.({ phase: "downloading" });
+
+    const resultUrls: string[] = [];
+    const outputs: ComfyOutputArtifact[] = [];
+
+    for (let i = 0; i < items.length; i += 1) {
+      this.assertNotCancelled(isCancelled);
+      const item = items[i];
+      const fileRef: ComfyRemoteFileRef = {
+        filename: item.remoteFile.filename,
+        subfolder: item.remoteFile.subfolder,
+        type: item.remoteFile.type,
+      };
+      const downloaded = await this.client.downloadOutput(config, fileRef, {
+        isCancelled,
+      });
+
+      resultUrls.push(downloaded.dataUrl);
+      outputs.push({
+        nodeId: item.nodeId,
+        resultIndex: i,
+        role: item.role,
+        ...(item.layerName ? { layerName: item.layerName } : {}),
+        ...(item.blendMode ? { blendMode: item.blendMode } : {}),
+        ...(item.opacity !== undefined ? { opacity: item.opacity } : {}),
+        ...(item.postProcess ? { postProcess: item.postProcess } : {}),
+        ...(item.width ? { width: item.width } : {}),
+        ...(item.height ? { height: item.height } : {}),
+        remoteFile: { ...item.remoteFile },
+      });
+    }
+
+    return { resultUrls, outputs };
+  }
+
+  async execute(request: ComfyExecutionRequest): Promise<ComfyExecutionResult> {
+    const { workflow, payload, config, isCancelled, onLiveUpdate } = request;
+    this.assertNotCancelled(isCancelled);
+
+    const caps: ComfyCapabilities =
+      request.capabilities ??
+      (await this.client.probeCapabilities(config, { isCancelled }));
+
+    this.assertNotCancelled(isCancelled);
+
+    let preflight = request.preflight;
+    if (!preflight && request.runPreflight && caps.preflight) {
+      preflight = await this.client.runPreflight(config, workflow, {
+        isCancelled,
+      });
+    }
+
+    this.assertNotCancelled(isCancelled);
+    onLiveUpdate?.({ phase: "uploading" });
+
+    const { inputs } = workflow.binding;
+
+    // Resolve & upload source image (embedding alpha mask when sharing load_image_alpha)
+    let uploadedSourcePath: string | undefined;
+    let uploadedMaskPath: string | undefined;
+
+    const sourceMedia: ComfyUploadMedia | undefined =
+      request.sourceMedia ??
+      (typeof payload.selectionImage === "string" && payload.selectionImage.trim()
+        ? { kind: "dataUrl", dataUrl: payload.selectionImage }
+        : undefined);
+
+    const sharesAlphaMaskNode =
+      inputs.mask?.kind === "load_image_alpha" &&
+      inputs.sourceImage?.nodeId === inputs.mask.nodeId;
+
+    if (inputs.sourceImage && sourceMedia) {
+      let mediaToUpload = sourceMedia;
+      if (
+        sharesAlphaMaskNode &&
+        sourceMedia.kind === "raw" &&
+        request.maskMedia?.kind === "raw"
+      ) {
+        const composed = composeRgbaWithAlphaMask(
+          sourceMedia,
+          request.maskMedia,
+          inputs.mask?.invert,
+        );
+        if (composed) {
+          mediaToUpload = composed;
+        }
+      }
+      const res = await this.client.uploadMedia(config, mediaToUpload, caps, {
+        isCancelled,
+      });
+      uploadedSourcePath = res.inputPath;
+    }
+
+    if (inputs.mask && request.maskMedia && !sharesAlphaMaskNode) {
+      this.assertNotCancelled(isCancelled);
+      const res = await this.client.uploadMedia(
+        config,
+        request.maskMedia,
+        caps,
+        { isCancelled },
+      );
+      uploadedMaskPath = res.inputPath;
+    }
+
+    // Upload reference images
+    const uploadedReferencePaths: string[] = [];
+    const refMediaList: ComfyUploadMedia[] =
+      request.referenceMedia ??
+      (Array.isArray(payload.referenceImages)
+        ? payload.referenceImages
+            .filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+            .map((dataUrl) => ({ kind: "dataUrl" as const, dataUrl }))
+        : []);
+
+    if (inputs.referenceImages && refMediaList.length > 0) {
+      for (const refMedia of refMediaList) {
+        this.assertNotCancelled(isCancelled);
+        const res = await this.client.uploadMedia(config, refMedia, caps, {
+          isCancelled,
+        });
+        uploadedReferencePaths.push(res.inputPath);
+      }
+    }
+
+    // Upload bound layers
+    const uploadedLayerPaths: Record<string, string> = {};
+    if (inputs.layers && inputs.layers.length > 0) {
+      for (const layer of inputs.layers) {
+        this.assertNotCancelled(isCancelled);
+        const media = request.layerMedia?.[layer.id];
+        if (!media) continue;
+        const res = await this.client.uploadMedia(config, media, caps, {
+          isCancelled,
+        });
+        uploadedLayerPaths[layer.id] = res.inputPath;
+      }
+    }
+
+    this.assertNotCancelled(isCancelled);
+
+    // Compile runtime prompt copy
+    const compiledPrompt = compileRuntimePrompt({
+      workflow,
+      payload,
+      uploadedSourcePath,
+      uploadedMaskPath,
+      uploadedReferencePaths,
+      uploadedLayerPaths,
+      preflight,
+      avoidOutputPollution: request.avoidOutputPollution,
+      seedGenerator: request.seedGenerator,
+    });
+
+    const clientId = `henjicc_${request.requestId.replace(/[^a-zA-Z0-9_-]/g, "_")}_${Date.now().toString(36)}`;
+    const submitted = await this.client.submitPrompt(
+      config,
+      compiledPrompt,
+      clientId,
+      { isCancelled },
+    );
+
+    const normalizedUrl = normalizeComfyBaseUrl(config.baseUrl);
+    const credentialFingerprint = computeComfyEndpointFingerprint(
+      normalizedUrl,
+      config.token,
+    );
+
+    // Commit minimal polling checkpoint immediately after server acceptance (zero secrets/prompts/media!)
+    const checkpoint: GenerationCheckpoint = {
+      engine: "comfyui",
+      sdkModelId: toComfyModelId(workflow.id),
+      taskId: submitted.promptId,
+      params: {
+        baseUrl: normalizedUrl,
+        clientId,
+        workflowId: workflow.id,
+        outputs: serializeOutputBindings(workflow.binding.outputs),
+      },
+      providerId: "comfyui",
+      credentialFingerprint,
+    };
+
+    await request.onPending?.(checkpoint);
+
+    if (isCancelled?.()) {
+      void this.client
+        .cancelPrompt(config, submitted.promptId, caps)
+        .catch((err) =>
+          console.warn(
+            "[ComfyUiBridge] cancelPrompt after accept failed",
+            sanitizeLogValue(err),
+          ),
+        );
+      throw new ComfyClientError("cancelled", "ComfyUI task cancelled");
+    }
+
+    let history: ComfyHistoryEntry;
+    try {
+      history = await this.client.watchExecution(
+        config,
+        submitted.promptId,
+        clientId,
+        {
+          isCancelled,
+          timeoutMs: request.timeoutMs,
+          nodeTitles: buildNodeTitleMap(workflow.prompt),
+          onState: onLiveUpdate,
+        },
+      );
+    } catch (error) {
+      if (
+        (error instanceof ComfyClientError && error.code === "cancelled") ||
+        isCancelled?.()
+      ) {
+        void this.client
+          .cancelPrompt(config, submitted.promptId, caps)
+          .catch((err) =>
+            console.warn(
+              "[ComfyUiBridge] server cancel failed",
+              sanitizeLogValue(err),
+            ),
+          );
+      }
+      throw error;
+    }
+
+    const collected = collectOutputsFromHistory(
+      history,
+      workflow.binding.outputs,
+    );
+    const { resultUrls, outputs } = await this.downloadCollectedOutputs(
+      config,
+      collected,
+      isCancelled,
+      onLiveUpdate,
+    );
+
+    return {
+      promptId: submitted.promptId,
+      resultUrls,
+      outputs,
+    };
+  }
+
+  /**
+   * Resumes a previously accepted ComfyUI task from its persisted checkpoint.
+   * Verifies endpoint/token fingerprint and NEVER resubmits `/prompt`.
+   */
+  async resume(request: ComfyResumeRequest): Promise<ComfyExecutionResult> {
+    const { checkpoint, config, isCancelled, onLiveUpdate } = request;
+    this.assertNotCancelled(isCancelled);
+
+    if (checkpoint.engine !== "comfyui") {
+      throw new ComfyClientError(
+        "protocol_error",
+        `Cannot resume non-ComfyUI checkpoint (engine=${String(checkpoint.engine)})`,
+      );
+    }
+
+    const promptId = checkpoint.taskId?.trim();
+    if (!promptId) {
+      throw new ComfyClientError(
+        "protocol_error",
+        "ComfyUI checkpoint is missing prompt_id",
+      );
+    }
+
+    const normalizedUrl = normalizeComfyBaseUrl(config.baseUrl);
+    const actualFingerprint = computeComfyEndpointFingerprint(
+      normalizedUrl,
+      config.token,
+    );
+    if (
+      !checkpoint.credentialFingerprint ||
+      checkpoint.credentialFingerprint !== actualFingerprint
+    ) {
+      throw new ComfyClientError(
+        "unauthorized",
+        "ComfyUI server endpoint or token no longer matches the checkpoint",
+      );
+    }
+
+    const outputBindings = parseCheckpointOutputBindings(
+      checkpoint.params?.outputs,
+    );
+    const clientId =
+      typeof checkpoint.params?.clientId === "string" &&
+      checkpoint.params.clientId.trim()
+        ? checkpoint.params.clientId.trim()
+        : `henjicc_resume_${Date.now().toString(36)}`;
+
+    // 1. Check /history/{promptId} first (might already be complete!)
+    let history = await this.client.getHistory(config, promptId, {
+      isCancelled,
+    });
+
+    if (history && isHistoryCompleteForResume(history)) {
+      if (history.status?.status_str === "error") {
+        throw new ComfyClientError(
+          "execution_error",
+          "ComfyUI workflow execution failed on server",
+        );
+      }
+      const collected = collectOutputsFromHistory(history, outputBindings);
+      const { resultUrls, outputs } = await this.downloadCollectedOutputs(
+        config,
+        collected,
+        isCancelled,
+        onLiveUpdate,
+      );
+      return { promptId, resultUrls, outputs };
+    }
+
+    // 2. Check /queue to verify task is still active before watching
+    const queue = await this.client.getQueue(config, { isCancelled });
+    const runningIds = extractQueuePromptIds(queue.queue_running);
+    const pendingIds = extractQueuePromptIds(queue.queue_pending);
+
+    if (!runningIds.has(promptId) && !pendingIds.has(promptId)) {
+      // Handle race where task finished between getHistory and getQueue
+      history = await this.client.getHistory(config, promptId, { isCancelled });
+      if (history && isHistoryCompleteForResume(history)) {
+        if (history.status?.status_str === "error") {
+          throw new ComfyClientError(
+            "execution_error",
+            "ComfyUI workflow execution failed on server",
+          );
+        }
+        const collected = collectOutputsFromHistory(history, outputBindings);
+        const { resultUrls, outputs } = await this.downloadCollectedOutputs(
+          config,
+          collected,
+          isCancelled,
+          onLiveUpdate,
+        );
+        return { promptId, resultUrls, outputs };
+      }
+
+      throw new ComfyClientError(
+        "protocol_error",
+        `ComfyUI task ${promptId} is no longer in queue or history`,
+      );
+    }
+
+    onLiveUpdate?.({
+      phase: runningIds.has(promptId) ? "executing" : "queued",
+    });
+
+    const completedHistory = await this.client.watchExecution(
+      config,
+      promptId,
+      clientId,
+      {
+        isCancelled,
+        timeoutMs: request.timeoutMs,
+        onState: onLiveUpdate,
+      },
+    );
+
+    const collected = collectOutputsFromHistory(
+      completedHistory,
+      outputBindings,
+    );
+    const { resultUrls, outputs } = await this.downloadCollectedOutputs(
+      config,
+      collected,
+      isCancelled,
+      onLiveUpdate,
+    );
+
+    return { promptId, resultUrls, outputs };
+  }
+}

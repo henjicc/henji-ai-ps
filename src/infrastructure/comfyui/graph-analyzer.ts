@@ -1,0 +1,2054 @@
+import {
+  HENJI_BRIDGE_SCHEMA_VERSION,
+  type ComfyApiPrompt,
+  type ComfyBlendMode,
+  type ComfyCropStitchConfig,
+  type ComfyImageInputBinding,
+  type ComfyLayerInputBinding,
+  type ComfyMaskInputBinding,
+  type ComfyModelRef,
+  type ComfyOutputBinding,
+  type ComfyOutputRole,
+  type ComfyParamBinding,
+  type ComfyParamControlType,
+  type ComfyPostProcessMode,
+  type ComfyPromptInputBinding,
+  type ComfyPromptNode,
+  type ComfySeedInputBinding,
+  type ComfySizeInputBinding,
+  type ComfyWorkflowBinding,
+  type ComfyWorkflowCategory,
+  type ComfyWorkflowRequirements,
+  type HenjiWorkflowPackage,
+} from "../../core/types/comfyui";
+import { canonicalWorkflowHash } from "./hash";
+
+export interface GraphAnalyzerShowNodeOverride {
+  nodeId: string;
+  field: string;
+  label?: string;
+  placement?: "primary" | "advanced";
+}
+
+export interface GraphAnalyzerHideNodeOverride {
+  nodeId: string;
+  field?: string;
+}
+
+export interface GraphAnalyzerOutputRoleOverride {
+  role: ComfyOutputRole;
+  layerName?: string;
+  blendMode?: ComfyBlendMode;
+  opacity?: number;
+  postProcess?: ComfyPostProcessMode;
+}
+
+export interface GraphAnalyzerLayerInputOverride {
+  nodeId: string;
+  field?: string;
+  label: string;
+  required?: boolean;
+  id?: string;
+}
+
+export interface GraphAnalyzerOverrides {
+  name?: string;
+  category?: ComfyWorkflowCategory;
+  showNodes?: GraphAnalyzerShowNodeOverride[];
+  hideNodes?: GraphAnalyzerHideNodeOverride[];
+  outputRoles?: Record<string, GraphAnalyzerOutputRoleOverride>;
+  layerInputs?: GraphAnalyzerLayerInputOverride[];
+  cropStitch?: ComfyCropStitchConfig;
+  size?: Partial<ComfySizeInputBinding>;
+}
+
+export interface AnalyzeComfyPromptOptions {
+  name?: string;
+  id?: string;
+  revision?: number;
+  updatedAt?: string;
+  uiWorkflow?: Record<string, unknown> | null;
+  overrides?: GraphAnalyzerOverrides;
+  objectInfo?: Record<string, unknown>;
+}
+
+export interface ObjectInfoFieldSpec {
+  options?: string[];
+  min?: number;
+  max?: number;
+  step?: number;
+  kind?: "combo" | "int" | "float" | "boolean" | "string";
+}
+
+interface IncomingEdge {
+  inputField: string;
+  sourceNodeId: string;
+  sourceSlot: number;
+}
+
+interface OutgoingEdge {
+  sourceSlot: number;
+  targetNodeId: string;
+  targetField: string;
+}
+
+interface GraphIndex {
+  prompt: ComfyApiPrompt;
+  sortedNodeIds: string[];
+  incoming: Map<string, IncomingEdge[]>;
+  outgoing: Map<string, OutgoingEdge[]>;
+}
+
+const VALID_CATEGORIES = new Set<ComfyWorkflowCategory>([
+  "edit",
+  "generate",
+  "erase",
+  "upscale",
+  "tool",
+]);
+
+const VALID_OUTPUT_ROLES = new Set<ComfyOutputRole>([
+  "edit_result",
+  "generated_layer",
+  "rgba_cutout",
+  "ps_mask",
+  "ps_selection",
+  "layer_stack",
+]);
+
+const VALID_BLEND_MODES = new Set<ComfyBlendMode>([
+  "normal",
+  "multiply",
+  "screen",
+  "overlay",
+  "softLight",
+  "hardLight",
+  "colorDodge",
+  "linearDodge",
+  "colorBurn",
+  "linearBurn",
+  "darken",
+  "lighten",
+  "difference",
+  "exclusion",
+  "hue",
+  "saturation",
+  "color",
+  "luminosity",
+]);
+
+const VALID_POST_PROCESS_MODES = new Set<ComfyPostProcessMode>([
+  "auto",
+  "align_and_blend",
+  "pixel_exact",
+  "raw",
+]);
+
+const MODEL_LOADER_FIELDS = new Set<string>([
+  "ckpt_name",
+  "unet_name",
+  "clip_name",
+  "clip_name1",
+  "clip_name2",
+  "clip_name3",
+  "vae_name",
+  "lora_name",
+  "control_net_name",
+  "model_name",
+  "style_model_name",
+  "clip_vision_name",
+  "upscale_model_name",
+  "ipadapter_file",
+  "bbox_detector",
+  "segm_detector",
+]);
+
+const SAMPLER_OR_GUIDER_CLASSES = new Set<string>([
+  "KSampler",
+  "KSamplerAdvanced",
+  "SamplerCustom",
+  "SamplerCustomAdvanced",
+  "CFGGuider",
+  "BasicGuider",
+  "DualCFGGuider",
+  "FluxGuidance",
+  "TextEncodeQwenImageEdit",
+  "TextEncodeQwenImageEditPlus",
+  "TextEncodeQwenImage21",
+]);
+
+const DIRECT_PROMPT_ENCODER_CLASSES = new Set<string>([
+  "TextEncodeQwenImageEdit",
+  "TextEncodeQwenImageEditPlus",
+  "TextEncodeQwenImage21",
+]);
+
+const EMPTY_LATENT_CLASSES = new Set<string>([
+  "EmptyLatentImage",
+  "EmptySD3LatentImage",
+  "EmptyFlux2LatentImage",
+  "EmptyHunyuanLatentVideo",
+  "EmptyMochiLatentVideo",
+  "EmptyLTXVLatentVideo",
+  "EmptyCosmosLatentVideo",
+  "EmptyChromaLatentImage",
+  "SD3EmptyLatentImage",
+]);
+
+const SEED_NODE_FIELDS: Record<string, string[]> = {
+  KSampler: ["seed"],
+  KSamplerAdvanced: ["noise_seed"],
+  SamplerCustom: ["noise_seed"],
+  RandomNoise: ["noise_seed"],
+  FaceDetailer: ["seed"],
+  DetailerForEach: ["seed"],
+  UltimateSDUpscale: ["seed"],
+  UltimateSDUpscaleNoUpscale: ["seed"],
+};
+
+const DENOISE_NODE_CLASSES = new Set<string>([
+  "KSampler",
+  "KSamplerAdvanced",
+  "BasicScheduler",
+  "UltimateSDUpscale",
+  "UltimateSDUpscaleNoUpscale",
+  "FaceDetailer",
+  "DetailerForEach",
+]);
+
+const LORA_NODE_CLASSES = new Set<string>([
+  "LoraLoader",
+  "LoraLoaderModelOnly",
+]);
+
+const SAVE_OUTPUT_CLASSES = new Set<string>([
+  "SaveImage",
+  "SaveImageAdvanced",
+  "SaveAnimatedPNG",
+  "SaveAnimatedWEBP",
+  "SaveImageWebsocket",
+  "ImageSave",
+]);
+
+const PREVIEW_OUTPUT_CLASSES = new Set<string>([
+  "PreviewImage",
+  "MaskPreview",
+]);
+
+const ALL_VANILLA_OUTPUT_CLASSES = new Set<string>([
+  ...SAVE_OUTPUT_CLASSES,
+  ...PREVIEW_OUTPUT_CLASSES,
+]);
+
+const MULTIPLE_OF_16_CLASSES = new Set<string>([
+  "EmptySD3LatentImage",
+  "EmptyFlux2LatentImage",
+  "FluxGuidance",
+  "ModelSamplingFlux",
+  "ModelSamplingSD3",
+  "ModelSamplingAuraFlow",
+  "TextEncodeQwenImageEdit",
+  "TextEncodeQwenImageEditPlus",
+  "TextEncodeQwenImage21",
+  "CLIPTextEncodeFlux",
+  "CLIPTextEncodeSD3",
+  "EmptyChromaLatentImage",
+]);
+
+const MULTIPLE_OF_16_MODEL_PATTERN =
+  /(?:flux|sd3|qwen|aura|lumina|chroma|hidream|z[-_]?image|wan)/i;
+
+const PRIMITIVE_CLASSES = new Set<string>([
+  "PrimitiveString",
+  "PrimitiveStringMultiline",
+  "PrimitiveInt",
+  "PrimitiveFloat",
+  "PrimitiveBoolean",
+  "PrimitiveNode",
+  "INTConstant",
+  "FloatConstant",
+  "BooleanConstant",
+  "StringLiteral",
+]);
+
+const MASK_SINK_CLASSES = new Set<string>([
+  "SetLatentNoiseMask",
+  "GrowMask",
+  "FeatherMask",
+  "InvertMask",
+  "MaskComposite",
+  "MaskPreview",
+  "DifferentialDiffusion",
+  "CropMask",
+  "ThresholdMask",
+]);
+
+const INPAINT_CLASSES = new Set<string>([
+  "VAEEncodeForInpaint",
+  "InpaintModelConditioning",
+  "SetLatentNoiseMask",
+]);
+
+const UPSCALE_CLASSES = new Set<string>([
+  "ImageUpscaleWithModel",
+  "UpscaleModelLoader",
+  "UltimateSDUpscale",
+  "UltimateSDUpscaleNoUpscale",
+]);
+
+const CUTOUT_OR_MATTING_PATTERN =
+  /(?:rmbg|rembg|birefnet|inspyrenet|removebackground|imageremovebackground|joinimagewithalpha|segmentanything|\bsam\b|sam2|matting|cutout)/i;
+
+const REF_IMAGE_CONSUMER_PATTERN =
+  /(?:^ipadapter|^stylemodelapply|^controlnetapply|^clipvisionencode|redux)/i;
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Detects ComfyUI UI-format workflow JSON (saved via "Save" instead of "Save (API Format)").
+ */
+export function isUiWorkflowJson(data: unknown): boolean {
+  if (!isPlainObject(data)) return false;
+  return Array.isArray(data.nodes) && Array.isArray(data.links);
+}
+
+export function isComfyApiPrompt(data: unknown): data is ComfyApiPrompt {
+  if (!isPlainObject(data) || isUiWorkflowJson(data)) return false;
+  const entries = Object.entries(data);
+  if (entries.length === 0) return false;
+  return entries.every(
+    ([, node]) =>
+      isPlainObject(node) &&
+      typeof node.class_type === "string" &&
+      node.class_type.trim().length > 0 &&
+      isPlainObject(node.inputs),
+  );
+}
+
+function compareNodeIds(a: string, b: string): number {
+  const numA = Number(a);
+  const numB = Number(b);
+  const aIsNum = Number.isFinite(numA) && String(numA) === a;
+  const bIsNum = Number.isFinite(numB) && String(numB) === b;
+  if (aIsNum && bIsNum) return numA - numB;
+  if (aIsNum) return -1;
+  if (bIsNum) return 1;
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+function parseLink(value: unknown): { sourceNodeId: string; slot: number } | null {
+  if (!Array.isArray(value) || value.length !== 2) return null;
+  const [rawNodeId, rawSlot] = value;
+  if (
+    (typeof rawNodeId !== "string" && typeof rawNodeId !== "number") ||
+    typeof rawSlot !== "number" ||
+    !Number.isInteger(rawSlot) ||
+    rawSlot < 0
+  ) {
+    return null;
+  }
+  return { sourceNodeId: String(rawNodeId), slot: rawSlot };
+}
+
+function buildGraphIndex(prompt: ComfyApiPrompt): GraphIndex {
+  const sortedNodeIds = Object.keys(prompt).sort(compareNodeIds);
+  const incoming = new Map<string, IncomingEdge[]>();
+  const outgoing = new Map<string, OutgoingEdge[]>();
+
+  for (const nodeId of sortedNodeIds) {
+    incoming.set(nodeId, []);
+    outgoing.set(nodeId, []);
+  }
+
+  for (const targetNodeId of sortedNodeIds) {
+    const node = prompt[targetNodeId];
+    const inputEntries = Object.entries(node.inputs).sort(([a], [b]) =>
+      a < b ? -1 : a > b ? 1 : 0,
+    );
+    for (const [inputField, value] of inputEntries) {
+      const link = parseLink(value);
+      if (!link || !prompt[link.sourceNodeId]) continue;
+      incoming.get(targetNodeId)!.push({
+        inputField,
+        sourceNodeId: link.sourceNodeId,
+        sourceSlot: link.slot,
+      });
+      outgoing.get(link.sourceNodeId)!.push({
+        sourceSlot: link.slot,
+        targetNodeId,
+        targetField: inputField,
+      });
+    }
+  }
+
+  return { prompt, sortedNodeIds, incoming, outgoing };
+}
+
+/**
+ * Parses a ComfyUI `/object_info` input spec (supports both legacy `[string[], cfg]`
+ * and ComfyUI V3 `["COMBO", { options: string[] }]` formats).
+ */
+export function extractObjectInfoFieldSpec(
+  objectInfo: Record<string, unknown> | undefined,
+  classType: string,
+  inputName: string,
+): ObjectInfoFieldSpec | null {
+  if (!objectInfo) return null;
+  const nodeDef = objectInfo[classType];
+  if (!isPlainObject(nodeDef) || !isPlainObject(nodeDef.input)) return null;
+  const required = isPlainObject(nodeDef.input.required)
+    ? nodeDef.input.required
+    : undefined;
+  const optional = isPlainObject(nodeDef.input.optional)
+    ? nodeDef.input.optional
+    : undefined;
+  const spec = required?.[inputName] ?? optional?.[inputName];
+  if (!Array.isArray(spec) || spec.length === 0) return null;
+
+  const first = spec[0];
+  const cfg = isPlainObject(spec[1]) ? spec[1] : undefined;
+
+  if (Array.isArray(first)) {
+    const options = first
+      .filter((item): item is string | number => typeof item === "string" || typeof item === "number")
+      .map((item) => String(item));
+    return { kind: "combo", options };
+  }
+
+  if (first === "COMBO") {
+    const rawOptions = Array.isArray(cfg?.options) ? cfg.options : [];
+    const options = rawOptions
+      .filter((item): item is string | number => typeof item === "string" || typeof item === "number")
+      .map((item) => String(item));
+    return { kind: "combo", options };
+  }
+
+  const min = typeof cfg?.min === "number" && Number.isFinite(cfg.min) ? cfg.min : undefined;
+  const max = typeof cfg?.max === "number" && Number.isFinite(cfg.max) ? cfg.max : undefined;
+  const step = typeof cfg?.step === "number" && Number.isFinite(cfg.step) ? cfg.step : undefined;
+
+  if (first === "INT") return { kind: "int", min, max, step };
+  if (first === "FLOAT") return { kind: "float", min, max, step };
+  if (first === "BOOLEAN") return { kind: "boolean" };
+  if (first === "STRING") return { kind: "string" };
+  return null;
+}
+
+function fieldKey(nodeId: string, field: string): string {
+  return `${nodeId}:${field}`;
+}
+
+function slugify(value: string, fallback: string): string {
+  const cleaned = value
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_\u4e00-\u9fff]+/g, "_")
+    .replace(/^_+|_+$/g, "");
+  return cleaned || fallback;
+}
+
+function isStringPassThroughNode(classType: string): boolean {
+  return (
+    /^PrimitiveString/i.test(classType) ||
+    /^StringConcat/i.test(classType) ||
+    /^StringReplace/i.test(classType) ||
+    /^StringFunction/i.test(classType) ||
+    classType === "PrimitiveNode" ||
+    classType === "StringLiteral" ||
+    classType === "Text Multiline" ||
+    /^ShowText/i.test(classType)
+  );
+}
+
+function traceUpstreamStringLiteral(
+  graph: GraphIndex,
+  startNodeId: string,
+  visited = new Set<string>(),
+): { nodeId: string; field: string } | null {
+  if (visited.has(startNodeId)) return null;
+  visited.add(startNodeId);
+  const node = graph.prompt[startNodeId];
+  if (!node) return null;
+
+  const candidateFields = [
+    "prompt",
+    "text",
+    "value",
+    "string",
+    "string_a",
+    "text_a",
+    "t5xxl",
+    "clip_l",
+    "text_g",
+    "text_l",
+  ];
+
+  for (const field of candidateFields) {
+    if (!(field in node.inputs)) continue;
+    const val = node.inputs[field];
+    if (typeof val === "string") {
+      return { nodeId: startNodeId, field };
+    }
+    const link = parseLink(val);
+    if (link && graph.prompt[link.sourceNodeId]) {
+      const upstream = graph.prompt[link.sourceNodeId];
+      if (isStringPassThroughNode(upstream.class_type)) {
+        const found = traceUpstreamStringLiteral(
+          graph,
+          link.sourceNodeId,
+          visited,
+        );
+        if (found) return found;
+      }
+    }
+  }
+
+  return null;
+}
+
+function traceUpstreamNumericLiteral(
+  graph: GraphIndex,
+  nodeId: string,
+  field: string,
+  visited = new Set<string>(),
+): { nodeId: string; field: string } | null {
+  const node = graph.prompt[nodeId];
+  if (!node || !(field in node.inputs)) return null;
+  const val = node.inputs[field];
+  if (typeof val === "number" && Number.isFinite(val)) {
+    return { nodeId, field };
+  }
+  const link = parseLink(val);
+  if (!link || visited.has(link.sourceNodeId)) return null;
+  visited.add(link.sourceNodeId);
+  const upstream = graph.prompt[link.sourceNodeId];
+  if (!upstream) return null;
+
+  for (const candidate of ["value", "seed", "noise_seed", "int", "number", "width", "height"]) {
+    if (!(candidate in upstream.inputs)) continue;
+    const found = traceUpstreamNumericLiteral(
+      graph,
+      link.sourceNodeId,
+      candidate,
+      visited,
+    );
+    if (found) return found;
+  }
+  return null;
+}
+
+function isTextEncoderClass(classType: string): boolean {
+  return (
+    DIRECT_PROMPT_ENCODER_CLASSES.has(classType) ||
+    /TextEncode/i.test(classType) ||
+    classType === "CLIPTextEncode"
+  );
+}
+
+function isConditioningPassThrough(classType: string): boolean {
+  return (
+    /^Conditioning/i.test(classType) ||
+    classType === "FluxGuidance" ||
+    classType === "InpaintModelConditioning" ||
+    /^ControlNetApply/i.test(classType) ||
+    classType === "ReferenceLatent" ||
+    classType === "StyleModelApply" ||
+    classType === "DifferentialDiffusion"
+  );
+}
+
+function traceConditioningToPrompt(
+  graph: GraphIndex,
+  startNodeId: string,
+  branch: "positive" | "negative",
+  visited = new Set<string>(),
+): { nodeId: string; field: string } | null {
+  if (visited.has(startNodeId)) return null;
+  visited.add(startNodeId);
+  const node = graph.prompt[startNodeId];
+  if (!node) return null;
+
+  if (isTextEncoderClass(node.class_type)) {
+    return traceUpstreamStringLiteral(graph, startNodeId);
+  }
+
+  if (isStringPassThroughNode(node.class_type)) {
+    return traceUpstreamStringLiteral(graph, startNodeId);
+  }
+
+  if (!isConditioningPassThrough(node.class_type)) {
+    return null;
+  }
+
+  // Respect positive/negative branch separation on dual-conditioning nodes.
+  const fieldsToFollow: string[] = [];
+  if (branch in node.inputs) {
+    fieldsToFollow.push(branch);
+  } else {
+    for (const candidate of [
+      "conditioning",
+      "conditioning_1",
+      "conditioning_2",
+      "conditioning_to",
+      "conditioning_from",
+      "cond",
+    ]) {
+      if (candidate in node.inputs) fieldsToFollow.push(candidate);
+    }
+  }
+
+  for (const field of fieldsToFollow) {
+    const link = parseLink(node.inputs[field]);
+    if (!link) continue;
+    const found = traceConditioningToPrompt(
+      graph,
+      link.sourceNodeId,
+      branch,
+      visited,
+    );
+    if (found) return found;
+  }
+
+  return null;
+}
+
+function inferPrompts(
+  graph: GraphIndex,
+  existingPrompt: ComfyPromptInputBinding | undefined,
+  existingNegative: { nodeId: string; field: string } | undefined,
+): {
+  prompt?: ComfyPromptInputBinding;
+  negativePrompt?: { nodeId: string; field: string };
+} {
+  let promptBinding = existingPrompt;
+  let negativeBinding = existingNegative;
+
+  if (promptBinding && negativeBinding) {
+    return { prompt: promptBinding, negativePrompt: negativeBinding };
+  }
+
+  // 1. Direct Qwen/prompt-bearing encoders first
+  for (const nodeId of graph.sortedNodeIds) {
+    const node = graph.prompt[nodeId];
+    if (!DIRECT_PROMPT_ENCODER_CLASSES.has(node.class_type)) continue;
+    if (!promptBinding) {
+      const target = traceUpstreamStringLiteral(graph, nodeId);
+      if (target) {
+        promptBinding = {
+          nodeId: target.nodeId,
+          field: target.field,
+          kind: "text",
+        };
+      }
+    }
+  }
+
+  // 2. Trace backwards from samplers and guiders
+  const entryNodes = graph.sortedNodeIds.filter((id) =>
+    SAMPLER_OR_GUIDER_CLASSES.has(graph.prompt[id].class_type),
+  );
+
+  for (const nodeId of entryNodes) {
+    const node = graph.prompt[nodeId];
+    const followEdges: Array<{ field: string; branch: "positive" | "negative" }> =
+      [];
+
+    if (node.class_type === "SamplerCustomAdvanced") {
+      const guiderLink = parseLink(node.inputs.guider);
+      if (guiderLink && graph.prompt[guiderLink.sourceNodeId]) {
+        const guider = graph.prompt[guiderLink.sourceNodeId];
+        if (!promptBinding) {
+          const posLink =
+            parseLink(guider.inputs.positive) ??
+            parseLink(guider.inputs.conditioning);
+          if (posLink) {
+            const target = traceConditioningToPrompt(
+              graph,
+              posLink.sourceNodeId,
+              "positive",
+            );
+            if (target) {
+              promptBinding = { ...target, kind: "text" };
+            }
+          }
+        }
+        if (!negativeBinding) {
+          const negLink = parseLink(guider.inputs.negative);
+          if (negLink) {
+            const target = traceConditioningToPrompt(
+              graph,
+              negLink.sourceNodeId,
+              "negative",
+            );
+            if (
+              target &&
+              (!promptBinding ||
+                fieldKey(target.nodeId, target.field) !==
+                  fieldKey(promptBinding.nodeId, promptBinding.field))
+            ) {
+              negativeBinding = target;
+            }
+          }
+        }
+      }
+      continue;
+    }
+
+    if ("positive" in node.inputs) {
+      followEdges.push({ field: "positive", branch: "positive" });
+    } else if (
+      (node.class_type === "BasicGuider" || node.class_type === "FluxGuidance") &&
+      "conditioning" in node.inputs
+    ) {
+      followEdges.push({ field: "conditioning", branch: "positive" });
+    }
+    if ("negative" in node.inputs) {
+      followEdges.push({ field: "negative", branch: "negative" });
+    }
+
+    for (const edge of followEdges) {
+      const link = parseLink(node.inputs[edge.field]);
+      if (!link) continue;
+      if (edge.branch === "positive" && !promptBinding) {
+        const target = traceConditioningToPrompt(
+          graph,
+          link.sourceNodeId,
+          "positive",
+        );
+        if (target) {
+          promptBinding = { ...target, kind: "text" };
+        }
+      } else if (edge.branch === "negative" && !negativeBinding) {
+        const target = traceConditioningToPrompt(
+          graph,
+          link.sourceNodeId,
+          "negative",
+        );
+        if (
+          target &&
+          (!promptBinding ||
+            fieldKey(target.nodeId, target.field) !==
+              fieldKey(promptBinding.nodeId, promptBinding.field))
+        ) {
+          negativeBinding = target;
+        }
+      }
+    }
+  }
+
+  // 3. Fallback: standalone text encoders if no sampler edge existed
+  if (!promptBinding) {
+    const encoders = graph.sortedNodeIds.filter((id) =>
+      isTextEncoderClass(graph.prompt[id].class_type),
+    );
+    for (const encoderId of encoders) {
+      const title = graph.prompt[encoderId]._meta?.title?.toLowerCase() ?? "";
+      const target = traceUpstreamStringLiteral(graph, encoderId);
+      if (!target) continue;
+      if (/\bneg(?:ative)?\b|反向|负面/.test(title)) {
+        if (!negativeBinding) negativeBinding = target;
+      } else if (!promptBinding) {
+        promptBinding = { ...target, kind: "text" };
+      } else if (
+        !negativeBinding &&
+        fieldKey(target.nodeId, target.field) !==
+          fieldKey(promptBinding.nodeId, promptBinding.field)
+      ) {
+        negativeBinding = target;
+      }
+    }
+  }
+
+  return { prompt: promptBinding, negativePrompt: negativeBinding };
+}
+
+interface DownstreamHit {
+  targetNodeId: string;
+  targetClass: string;
+  targetField: string;
+  viaMaskTransform: boolean;
+  viaVaeEncode: boolean;
+}
+
+function collectDownstreamHits(
+  graph: GraphIndex,
+  startNodeId: string,
+  startSlot: number,
+): DownstreamHit[] {
+  const hits: DownstreamHit[] = [];
+  const queue: Array<{
+    nodeId: string;
+    slotFilter: number | null;
+    viaMaskTransform: boolean;
+    viaVaeEncode: boolean;
+  }> = [
+    {
+      nodeId: startNodeId,
+      slotFilter: startSlot,
+      viaMaskTransform: false,
+      viaVaeEncode: false,
+    },
+  ];
+  const visited = new Set<string>();
+
+  while (queue.length > 0) {
+    const current = queue.shift()!;
+    const visitKey = `${current.nodeId}:${current.slotFilter ?? "*"}:${current.viaMaskTransform ? 1 : 0}:${current.viaVaeEncode ? 1 : 0}`;
+    if (visited.has(visitKey)) continue;
+    visited.add(visitKey);
+
+    const edges = graph.outgoing.get(current.nodeId) ?? [];
+    for (const edge of edges) {
+      if (current.slotFilter !== null && edge.sourceSlot !== current.slotFilter) {
+        continue;
+      }
+      const target = graph.prompt[edge.targetNodeId];
+      if (!target) continue;
+
+      const nextViaMask =
+        current.viaMaskTransform ||
+        target.class_type === "ImageToMask" ||
+        MASK_SINK_CLASSES.has(target.class_type);
+      const nextViaVae =
+        current.viaVaeEncode || target.class_type === "VAEEncode";
+
+      hits.push({
+        targetNodeId: edge.targetNodeId,
+        targetClass: target.class_type,
+        targetField: edge.targetField,
+        viaMaskTransform: nextViaMask,
+        viaVaeEncode: nextViaVae,
+      });
+
+      // Continue traversing through image/mask/latent transforms, stop at terminal outputs.
+      if (!ALL_VANILLA_OUTPUT_CLASSES.has(target.class_type) && target.class_type !== "HenjiccOutput") {
+        queue.push({
+          nodeId: edge.targetNodeId,
+          slotFilter: null,
+          viaMaskTransform: nextViaMask,
+          viaVaeEncode: nextViaVae,
+        });
+      }
+    }
+  }
+
+  return hits;
+}
+
+function isMaskHit(hit: DownstreamHit): boolean {
+  if (MASK_SINK_CLASSES.has(hit.targetClass)) return true;
+  if (
+    (hit.targetClass === "InpaintModelConditioning" ||
+      hit.targetClass === "VAEEncodeForInpaint") &&
+    hit.targetField === "mask"
+  ) {
+    return true;
+  }
+  return hit.targetField === "mask" || hit.targetField === "noise_mask";
+}
+
+function scoreSourceImageCandidate(hits: DownstreamHit[]): {
+  sourceScore: number;
+  isReference: boolean;
+} {
+  let sourceScore = 0;
+  let isReference = false;
+  let hitsVaeEncode = false;
+  let hitsSamplerLatent = false;
+  let hitsReferenceLatent = false;
+
+  for (const hit of hits) {
+    const cls = hit.targetClass;
+    const field = hit.targetField;
+
+    if (
+      (cls === "VAEEncodeForInpaint" || cls === "InpaintModelConditioning") &&
+      field === "pixels"
+    ) {
+      sourceScore = Math.max(sourceScore, 100);
+    } else if (cls === "VAEEncode" && field === "pixels") {
+      hitsVaeEncode = true;
+    } else if (
+      hit.viaVaeEncode &&
+      (SAMPLER_OR_GUIDER_CLASSES.has(cls) || cls === "SetLatentNoiseMask") &&
+      (field === "latent_image" || field === "samples")
+    ) {
+      hitsSamplerLatent = true;
+    } else if (cls === "ReferenceLatent") {
+      hitsReferenceLatent = true;
+      isReference = true;
+    } else if (DIRECT_PROMPT_ENCODER_CLASSES.has(cls)) {
+      if (field === "image" || field === "image1") {
+        sourceScore = Math.max(sourceScore, 85);
+      } else if (/^image[_]?[2-9]\d*$|^ref_image/i.test(field)) {
+        isReference = true;
+      }
+    } else if (cls === "ImageUpscaleWithModel" && field === "image") {
+      sourceScore = Math.max(sourceScore, 80);
+    } else if (
+      CUTOUT_OR_MATTING_PATTERN.test(cls) &&
+      (field === "image" || field === "images")
+    ) {
+      sourceScore = Math.max(sourceScore, 75);
+    } else if (
+      REF_IMAGE_CONSUMER_PATTERN.test(cls) ||
+      /^image[_]?[2-9]\d*$|^ref_image/i.test(field)
+    ) {
+      isReference = true;
+    }
+  }
+
+  if (hitsVaeEncode) {
+    if (hitsSamplerLatent || !hitsReferenceLatent) {
+      sourceScore = Math.max(sourceScore, 90);
+    } else {
+      // LoadImage -> VAEEncode -> ReferenceLatent (Kontext / Edit reference path)
+      sourceScore = Math.max(sourceScore, 50);
+    }
+  }
+
+  return { sourceScore, isReference };
+}
+
+function inferImagesAndMasks(
+  graph: GraphIndex,
+  layerNodeIds: Set<string>,
+  existing: {
+    sourceImage?: ComfyImageInputBinding;
+    mask?: ComfyMaskInputBinding;
+    referenceImages?: ComfyImageInputBinding[];
+  },
+): {
+  sourceImage?: ComfyImageInputBinding;
+  mask?: ComfyMaskInputBinding;
+  referenceImages?: ComfyImageInputBinding[];
+} {
+  let sourceImage = existing.sourceImage;
+  let mask = existing.mask;
+  const referenceImages: ComfyImageInputBinding[] = existing.referenceImages
+    ? [...existing.referenceImages]
+    : [];
+
+  const loadCandidates = graph.sortedNodeIds.filter((id) => {
+    if (layerNodeIds.has(id)) return false;
+    const cls = graph.prompt[id].class_type;
+    return (
+      cls === "LoadImage" ||
+      cls === "LoadImageMask" ||
+      cls === "LoadImageOutput"
+    );
+  });
+
+  const sourceCandidates: Array<{
+    nodeId: string;
+    score: number;
+    isReference: boolean;
+  }> = [];
+  const refCandidates: string[] = [];
+
+  for (const nodeId of loadCandidates) {
+    const node = graph.prompt[nodeId];
+
+    if (node.class_type === "LoadImageMask") {
+      if (!mask) {
+        mask = { nodeId, field: "image", kind: "load_image_mask" };
+      }
+      continue;
+    }
+
+    // Slot 0 = IMAGE, Slot 1 = MASK on LoadImage / LoadImageOutput
+    const imageHits = collectDownstreamHits(graph, nodeId, 0);
+    const maskSlotHits = collectDownstreamHits(graph, nodeId, 1);
+
+    const slot1FeedsMask = maskSlotHits.some(isMaskHit);
+    if (slot1FeedsMask && !mask) {
+      mask = { nodeId, field: "image", kind: "load_image_alpha" };
+    }
+
+    const { sourceScore, isReference } = scoreSourceImageCandidate(imageHits);
+    if (sourceScore > 0) {
+      sourceCandidates.push({ nodeId, score: sourceScore, isReference });
+    } else if (isReference) {
+      refCandidates.push(nodeId);
+    } else if (!slot1FeedsMask && imageHits.some((h) => h.viaMaskTransform && isMaskHit(h))) {
+      // Dedicated LoadImage -> ImageToMask -> mask sink
+      if (!mask) {
+        mask = { nodeId, field: "image", kind: "load_image_mask" };
+      }
+    } else if (imageHits.length > 0 && !slot1FeedsMask) {
+      // Generic image transform directly to output (e.g. LoadImage -> ImageScale -> SaveImage)
+      sourceCandidates.push({ nodeId, score: 30, isReference: false });
+    }
+  }
+
+  if (!sourceImage && sourceCandidates.length > 0) {
+    sourceCandidates.sort((a, b) =>
+      b.score !== a.score ? b.score - a.score : compareNodeIds(a.nodeId, b.nodeId),
+    );
+    const winner = sourceCandidates[0];
+    sourceImage = { nodeId: winner.nodeId, field: "image", kind: "load_image" };
+
+    // Any remaining candidate that feeds reference paths becomes a reference image.
+    for (let i = 1; i < sourceCandidates.length; i += 1) {
+      const rest = sourceCandidates[i];
+      if (rest.isReference) {
+        refCandidates.push(rest.nodeId);
+      }
+    }
+  }
+
+  for (const refNodeId of refCandidates) {
+    if (sourceImage && refNodeId === sourceImage.nodeId) continue;
+    if (referenceImages.some((item) => item.nodeId === refNodeId)) continue;
+    referenceImages.push({
+      nodeId: refNodeId,
+      field: "image",
+      kind: "load_image",
+      maxCount: 1,
+    });
+  }
+
+  return {
+    sourceImage,
+    mask,
+    referenceImages: referenceImages.length > 0 ? referenceImages : undefined,
+  };
+}
+
+function inferMultipleOf(
+  graph: GraphIndex,
+  requirements: ComfyWorkflowRequirements,
+): number {
+  for (const cls of requirements.nodeClasses) {
+    if (MULTIPLE_OF_16_CLASSES.has(cls)) return 16;
+  }
+  for (const ref of requirements.modelRefs) {
+    if (MULTIPLE_OF_16_MODEL_PATTERN.test(ref.value)) return 16;
+  }
+  for (const nodeId of graph.sortedNodeIds) {
+    const node = graph.prompt[nodeId];
+    if (node.class_type === "DualCLIPLoader" || node.class_type === "CLIPLoader") {
+      const typeVal = String(node.inputs.type ?? "");
+      if (MULTIPLE_OF_16_MODEL_PATTERN.test(typeVal)) return 16;
+    }
+  }
+  return 8;
+}
+
+function inferSize(
+  graph: GraphIndex,
+  requirements: ComfyWorkflowRequirements,
+  existing: ComfySizeInputBinding | undefined,
+  sizeOverride?: Partial<ComfySizeInputBinding>,
+): ComfySizeInputBinding | undefined {
+  const multipleOf =
+    sizeOverride?.multipleOf ??
+    existing?.multipleOf ??
+    inferMultipleOf(graph, requirements);
+
+  let size: ComfySizeInputBinding | undefined = existing
+    ? { ...existing, multipleOf }
+    : undefined;
+
+  if (!size || (!size.widthTarget && !size.heightTarget && !size.superLoaderNodeId && !size.resolutionBoardNodeId)) {
+    for (const nodeId of graph.sortedNodeIds) {
+      const node = graph.prompt[nodeId];
+      if (!EMPTY_LATENT_CLASSES.has(node.class_type)) continue;
+      const widthTarget = traceUpstreamNumericLiteral(graph, nodeId, "width");
+      const heightTarget = traceUpstreamNumericLiteral(graph, nodeId, "height");
+      if (widthTarget || heightTarget) {
+        size = {
+          ...(size ?? {}),
+          ...(widthTarget ? { widthTarget } : {}),
+          ...(heightTarget ? { heightTarget } : {}),
+          multipleOf,
+        };
+        break;
+      }
+    }
+  }
+
+  if (sizeOverride) {
+    size = {
+      ...(size ?? { multipleOf }),
+      ...sizeOverride,
+      multipleOf: sizeOverride.multipleOf ?? size?.multipleOf ?? multipleOf,
+    };
+  }
+
+  return size;
+}
+
+function inferSeeds(graph: GraphIndex): ComfySeedInputBinding[] | undefined {
+  const seeds: ComfySeedInputBinding[] = [];
+  const seen = new Set<string>();
+
+  for (const nodeId of graph.sortedNodeIds) {
+    const node = graph.prompt[nodeId];
+    const fields = SEED_NODE_FIELDS[node.class_type];
+    if (!fields) continue;
+    for (const field of fields) {
+      if (!(field in node.inputs)) continue;
+      const target = traceUpstreamNumericLiteral(graph, nodeId, field);
+      if (!target) continue;
+      const key = fieldKey(target.nodeId, target.field);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      seeds.push({
+        nodeId: target.nodeId,
+        field: target.field,
+        mode: "randomize",
+      });
+    }
+  }
+
+  return seeds.length > 0 ? seeds : undefined;
+}
+
+function extractRequirements(graph: GraphIndex): ComfyWorkflowRequirements {
+  const classSet = new Set<string>();
+  const modelRefs: ComfyModelRef[] = [];
+  const refSeen = new Set<string>();
+
+  for (const nodeId of graph.sortedNodeIds) {
+    const node = graph.prompt[nodeId];
+    classSet.add(node.class_type);
+
+    for (const [field, value] of Object.entries(node.inputs)) {
+      if (!MODEL_LOADER_FIELDS.has(field)) continue;
+      if (typeof value !== "string" || value.trim().length === 0) continue;
+      const key = `${node.class_type}\0${field}\0${value}`;
+      if (refSeen.has(key)) continue;
+      refSeen.add(key);
+      modelRefs.push({ classType: node.class_type, field, value });
+    }
+  }
+
+  const nodeClasses = Array.from(classSet).sort();
+  modelRefs.sort((a, b) => {
+    if (a.classType !== b.classType) return a.classType < b.classType ? -1 : 1;
+    if (a.field !== b.field) return a.field < b.field ? -1 : 1;
+    return a.value < b.value ? -1 : a.value > b.value ? 1 : 0;
+  });
+
+  return { nodeClasses, modelRefs };
+}
+
+function collectUpstreamNodes(
+  graph: GraphIndex,
+  startNodeId: string,
+): Array<{ nodeId: string; classType: string; depth: number }> {
+  const result: Array<{ nodeId: string; classType: string; depth: number }> = [];
+  const visited = new Set<string>([startNodeId]);
+  const queue: Array<{ nodeId: string; depth: number }> = [
+    { nodeId: startNodeId, depth: 0 },
+  ];
+
+  while (queue.length > 0) {
+    const { nodeId, depth } = queue.shift()!;
+    const edges = graph.incoming.get(nodeId) ?? [];
+    for (const edge of edges) {
+      if (visited.has(edge.sourceNodeId)) continue;
+      visited.add(edge.sourceNodeId);
+      const source = graph.prompt[edge.sourceNodeId];
+      if (!source) continue;
+      result.push({
+        nodeId: edge.sourceNodeId,
+        classType: source.class_type,
+        depth: depth + 1,
+      });
+      queue.push({ nodeId: edge.sourceNodeId, depth: depth + 1 });
+    }
+  }
+
+  return result;
+}
+
+function canReachAnyTarget(
+  graph: GraphIndex,
+  startNodeId: string,
+  targets: Set<string>,
+  excludeNodeId?: string,
+): boolean {
+  const visited = new Set<string>([startNodeId]);
+  const queue = [startNodeId];
+  while (queue.length > 0) {
+    const current = queue.shift()!;
+    for (const edge of graph.outgoing.get(current) ?? []) {
+      if (edge.targetNodeId === excludeNodeId) continue;
+      if (targets.has(edge.targetNodeId)) return true;
+      if (!visited.has(edge.targetNodeId)) {
+        visited.add(edge.targetNodeId);
+        queue.push(edge.targetNodeId);
+      }
+    }
+  }
+  return false;
+}
+
+function inferCategory(
+  graph: GraphIndex,
+  inputs: ComfyWorkflowBinding["inputs"],
+  superLoaderNode: ComfyPromptNode | undefined,
+  categoryOverride?: ComfyWorkflowCategory,
+): ComfyWorkflowCategory {
+  if (categoryOverride && VALID_CATEGORIES.has(categoryOverride)) {
+    return categoryOverride;
+  }
+  const rawSuperCategory = superLoaderNode?.inputs.category;
+  if (
+    typeof rawSuperCategory === "string" &&
+    VALID_CATEGORIES.has(rawSuperCategory as ComfyWorkflowCategory)
+  ) {
+    return rawSuperCategory as ComfyWorkflowCategory;
+  }
+
+  const hasPrompt = Boolean(inputs.prompt);
+  const hasSourceImage = Boolean(inputs.sourceImage);
+  const hasMask = Boolean(inputs.mask);
+
+  let hasUpscale = false;
+  let hasInpaint = false;
+  for (const nodeId of graph.sortedNodeIds) {
+    const cls = graph.prompt[nodeId].class_type;
+    if (UPSCALE_CLASSES.has(cls)) hasUpscale = true;
+    if (INPAINT_CLASSES.has(cls) || /inpaint|lama/i.test(cls)) hasInpaint = true;
+  }
+
+  if (hasUpscale && !hasPrompt) return "upscale";
+  if (hasMask && hasInpaint && !hasPrompt) return "erase";
+  if (hasSourceImage) return "edit";
+  return "generate";
+}
+
+function inferVanillaOutputs(
+  graph: GraphIndex,
+  category: ComfyWorkflowCategory,
+  overrides?: Record<string, GraphAnalyzerOutputRoleOverride>,
+): ComfyOutputBinding[] {
+  const allOutputIds = graph.sortedNodeIds.filter((id) =>
+    ALL_VANILLA_OUTPUT_CLASSES.has(graph.prompt[id].class_type),
+  );
+  if (allOutputIds.length === 0) return [];
+
+  const saveIds = new Set(
+    allOutputIds.filter((id) => SAVE_OUTPUT_CLASSES.has(graph.prompt[id].class_type)),
+  );
+  const allOutputSet = new Set(allOutputIds);
+
+  // Exclude intermediate debug PreviewImage nodes when downstream save outputs exist,
+  // or pass-through outputs that feed into another output node.
+  const selectedIds = allOutputIds.filter((id) => {
+    // If this output node itself feeds another downstream output, it's intermediate.
+    if (canReachAnyTarget(graph, id, allOutputSet, id)) {
+      return false;
+    }
+
+    const cls = graph.prompt[id].class_type;
+    if (cls === "PreviewImage" && saveIds.size > 0) {
+      // Check if its direct upstream producer branches to a SaveImage output.
+      const incomingEdges = graph.incoming.get(id) ?? [];
+      const isDebugTap = incomingEdges.some((edge) =>
+        canReachAnyTarget(graph, edge.sourceNodeId, saveIds, id),
+      );
+      if (isDebugTap) return false;
+    }
+    return true;
+  });
+
+  const finalIds = selectedIds.length > 0 ? selectedIds : allOutputIds;
+
+  return finalIds.map((nodeId) => {
+    const node = graph.prompt[nodeId];
+    const override = overrides?.[nodeId];
+    if (override) {
+      return {
+        nodeId,
+        role: override.role,
+        ...(override.layerName ? { layerName: override.layerName } : {}),
+        ...(override.blendMode ? { blendMode: override.blendMode } : {}),
+        ...(override.opacity !== undefined ? { opacity: override.opacity } : {}),
+        ...(override.postProcess ? { postProcess: override.postProcess } : {}),
+      };
+    }
+
+    if (node.class_type === "MaskPreview") {
+      return {
+        nodeId,
+        role: "ps_mask",
+        postProcess: "pixel_exact",
+      };
+    }
+
+    const upstream = collectUpstreamNodes(graph, nodeId);
+    const samplerDepth = upstream.find((u) =>
+      SAMPLER_OR_GUIDER_CLASSES.has(u.classType),
+    )?.depth;
+    const maskToImageHit = upstream.find((u) => u.classType === "MaskToImage");
+    const cutoutHit = upstream.find((u) =>
+      CUTOUT_OR_MATTING_PATTERN.test(u.classType),
+    );
+
+    if (
+      maskToImageHit &&
+      (samplerDepth === undefined || maskToImageHit.depth < samplerDepth)
+    ) {
+      return {
+        nodeId,
+        role: "ps_mask",
+        postProcess: "pixel_exact",
+      };
+    }
+
+    if (
+      cutoutHit &&
+      (samplerDepth === undefined || cutoutHit.depth < samplerDepth)
+    ) {
+      return {
+        nodeId,
+        role: "rgba_cutout",
+        postProcess: "pixel_exact",
+      };
+    }
+
+    if (category === "upscale") {
+      return {
+        nodeId,
+        role: "generated_layer",
+        postProcess: "pixel_exact",
+      };
+    }
+
+    if (category === "edit" || category === "erase") {
+      return {
+        nodeId,
+        role: "edit_result",
+        postProcess: "auto",
+      };
+    }
+
+    return {
+      nodeId,
+      role: "generated_layer",
+      postProcess: "auto",
+    };
+  });
+}
+
+function buildParamFromNodeField(
+  nodeId: string,
+  node: ComfyPromptNode,
+  field: string,
+  placement: "primary" | "advanced",
+  label: string,
+  objectInfo?: Record<string, unknown>,
+  dynamicTarget?: { classType: string; inputName: string },
+): ComfyParamBinding | null {
+  const raw = node.inputs[field];
+  if (parseLink(raw)) return null;
+  if (
+    typeof raw !== "string" &&
+    typeof raw !== "number" &&
+    typeof raw !== "boolean"
+  ) {
+    return null;
+  }
+
+  const targetClass = dynamicTarget?.classType ?? node.class_type;
+  const targetInput = dynamicTarget?.inputName ?? field;
+  const spec = extractObjectInfoFieldSpec(objectInfo, targetClass, targetInput);
+
+  let type: ComfyParamControlType;
+  const min: number | undefined = spec?.min;
+  const max: number | undefined = spec?.max;
+  let step: number | undefined = spec?.step;
+  let options: Array<{ value: string; label?: string }> | undefined;
+  let dynamicEnum: { classType: string; inputName: string } | undefined;
+
+  if (typeof raw === "boolean" || spec?.kind === "boolean") {
+    type = "toggle";
+  } else if (spec?.kind === "combo") {
+    type = "picker";
+    dynamicEnum = { classType: targetClass, inputName: targetInput };
+    const optionValues = new Set(spec.options ?? []);
+    if (typeof raw === "string" && raw.length > 0) optionValues.add(raw);
+    options = Array.from(optionValues).map((value) => ({ value, label: value }));
+  } else if (typeof raw === "number") {
+    if (min !== undefined && max !== undefined) {
+      type = "slider";
+      step = step ?? (spec?.kind === "int" ? 1 : 0.05);
+    } else {
+      type = "number";
+    }
+  } else {
+    type = "textfield";
+  }
+
+  return {
+    id: `node_${nodeId}_${field}`,
+    nodeId,
+    field,
+    label,
+    placement,
+    type,
+    defaultValue: raw,
+    ...(min !== undefined ? { min } : {}),
+    ...(max !== undefined ? { max } : {}),
+    ...(step !== undefined ? { step } : {}),
+    ...(options ? { options } : {}),
+    ...(dynamicEnum ? { dynamicEnum } : {}),
+  };
+}
+
+function inferCuratedParams(
+  graph: GraphIndex,
+  category: ComfyWorkflowCategory,
+  boundSpecialFields: Set<string>,
+  overrides?: GraphAnalyzerOverrides,
+  objectInfo?: Record<string, unknown>,
+): ComfyParamBinding[] {
+  const params: ComfyParamBinding[] = [];
+  const seen = new Set<string>();
+
+  const addParam = (param: ComfyParamBinding) => {
+    const key = fieldKey(param.nodeId, param.field);
+    if (seen.has(key)) return;
+    seen.add(key);
+    params.push(param);
+  };
+
+  // 1. Denoise slider on samplers/schedulers
+  const denoiseNodes = graph.sortedNodeIds.filter((id) => {
+    const node = graph.prompt[id];
+    return (
+      DENOISE_NODE_CLASSES.has(node.class_type) &&
+      typeof node.inputs.denoise === "number" &&
+      Number.isFinite(node.inputs.denoise)
+    );
+  });
+
+  for (const nodeId of denoiseNodes) {
+    const node = graph.prompt[nodeId];
+    const value = Number(node.inputs.denoise);
+    const clamped = Math.max(0, Math.min(1, value));
+    const label =
+      denoiseNodes.length > 1
+        ? `${node._meta?.title || node.class_type} Denoise`
+        : "Denoise";
+    addParam({
+      id: `node_${nodeId}_denoise`,
+      nodeId,
+      field: "denoise",
+      label,
+      placement:
+        category === "edit" || category === "erase" ? "primary" : "advanced",
+      type: "slider",
+      defaultValue: clamped,
+      min: 0,
+      max: 1,
+      step: 0.05,
+    });
+  }
+
+  // 2. LoRA picker + strength_model
+  const loraNodes = graph.sortedNodeIds.filter((id) =>
+    LORA_NODE_CLASSES.has(graph.prompt[id].class_type),
+  );
+  for (const nodeId of loraNodes) {
+    const node = graph.prompt[nodeId];
+    const prefix =
+      loraNodes.length > 1 ? `${node._meta?.title || "LoRA"} (${nodeId})` : "LoRA";
+
+    if (typeof node.inputs.lora_name === "string") {
+      const spec = extractObjectInfoFieldSpec(
+        objectInfo,
+        node.class_type,
+        "lora_name",
+      );
+      const optionValues = new Set(spec?.options ?? []);
+      if (node.inputs.lora_name.length > 0) {
+        optionValues.add(node.inputs.lora_name);
+      }
+      addParam({
+        id: `node_${nodeId}_lora_name`,
+        nodeId,
+        field: "lora_name",
+        label: prefix,
+        placement: "advanced",
+        type: "picker",
+        defaultValue: node.inputs.lora_name,
+        options: Array.from(optionValues).map((value) => ({
+          value,
+          label: value,
+        })),
+        dynamicEnum: {
+          classType: node.class_type,
+          inputName: "lora_name",
+        },
+      });
+    }
+
+    if (
+      typeof node.inputs.strength_model === "number" &&
+      Number.isFinite(node.inputs.strength_model)
+    ) {
+      addParam({
+        id: `node_${nodeId}_strength_model`,
+        nodeId,
+        field: "strength_model",
+        label:
+          loraNodes.length > 1
+            ? `${prefix} Strength`
+            : "LoRA Strength",
+        placement: "advanced",
+        type: "slider",
+        defaultValue: node.inputs.strength_model,
+        min: -2,
+        max: 2,
+        step: 0.05,
+      });
+    }
+  }
+
+  // 3. Primitive* nodes connected to non-prompt / non-size / non-seed fields
+  for (const nodeId of graph.sortedNodeIds) {
+    const node = graph.prompt[nodeId];
+    if (!PRIMITIVE_CLASSES.has(node.class_type)) continue;
+    const outEdges = graph.outgoing.get(nodeId) ?? [];
+    if (outEdges.length === 0) continue;
+
+    const valueField =
+      "value" in node.inputs
+        ? "value"
+        : "string" in node.inputs
+          ? "string"
+          : "text" in node.inputs
+            ? "text"
+            : undefined;
+    if (!valueField) continue;
+    if (boundSpecialFields.has(fieldKey(nodeId, valueField))) continue;
+
+    const firstTarget = outEdges[0];
+    const targetNode = graph.prompt[firstTarget.targetNodeId];
+    const label = node._meta?.title?.trim() || firstTarget.targetField;
+    const param = buildParamFromNodeField(
+      nodeId,
+      node,
+      valueField,
+      "advanced",
+      label,
+      objectInfo,
+      targetNode
+        ? {
+            classType: targetNode.class_type,
+            inputName: firstTarget.targetField,
+          }
+        : undefined,
+    );
+    if (param) addParam(param);
+  }
+
+  // 4. Apply user hideNodes overrides
+  const hidden = overrides?.hideNodes ?? [];
+  const filtered = params.filter((param) => {
+    return !hidden.some(
+      (rule) =>
+        rule.nodeId === param.nodeId &&
+        (rule.field === undefined || rule.field === param.field),
+    );
+  });
+
+  // 5. Apply user showNodes overrides
+  for (const rule of overrides?.showNodes ?? []) {
+    const node = graph.prompt[rule.nodeId];
+    if (!node || !(rule.field in node.inputs)) continue;
+    const existingIdx = filtered.findIndex(
+      (p) => p.nodeId === rule.nodeId && p.field === rule.field,
+    );
+    if (existingIdx >= 0) {
+      filtered[existingIdx] = {
+        ...filtered[existingIdx],
+        ...(rule.label ? { label: rule.label } : {}),
+        ...(rule.placement ? { placement: rule.placement } : {}),
+      };
+      continue;
+    }
+    const label =
+      rule.label ||
+      `${node._meta?.title?.trim() || node.class_type}: ${rule.field}`;
+    const created = buildParamFromNodeField(
+      rule.nodeId,
+      node,
+      rule.field,
+      rule.placement ?? "advanced",
+      label,
+      objectInfo,
+    );
+    if (created) filtered.push(created);
+  }
+
+  return filtered;
+}
+
+function readDynamicComboValue(
+  inputs: Record<string, unknown>,
+  subField: string,
+): unknown {
+  const dotted = inputs[`output_mode.${subField}`];
+  if (dotted !== undefined) return dotted;
+  const modeVal = inputs.output_mode;
+  if (isPlainObject(modeVal) && modeVal[subField] !== undefined) {
+    return modeVal[subField];
+  }
+  return inputs[subField];
+}
+
+function parseContractOutputNode(
+  nodeId: string,
+  node: ComfyPromptNode,
+  fallbackRole: ComfyOutputRole,
+  override?: GraphAnalyzerOutputRoleOverride,
+): ComfyOutputBinding {
+  const rawModeInput = node.inputs.output_mode;
+  const modeFromInput = isPlainObject(rawModeInput)
+    ? rawModeInput.output_mode
+    : rawModeInput;
+  const rawRole = override?.role ?? modeFromInput ?? node.inputs.role;
+  const role: ComfyOutputRole =
+    typeof rawRole === "string" &&
+    VALID_OUTPUT_ROLES.has(rawRole as ComfyOutputRole)
+      ? (rawRole as ComfyOutputRole)
+      : fallbackRole;
+
+  const rawLayerName =
+    override?.layerName ?? readDynamicComboValue(node.inputs, "layer_name");
+  const layerName =
+    typeof rawLayerName === "string" && rawLayerName.trim().length > 0
+      ? rawLayerName.trim()
+      : undefined;
+
+  const rawBlend =
+    override?.blendMode ?? readDynamicComboValue(node.inputs, "blend_mode");
+  const blendMode =
+    typeof rawBlend === "string" &&
+    VALID_BLEND_MODES.has(rawBlend as ComfyBlendMode)
+      ? (rawBlend as ComfyBlendMode)
+      : undefined;
+
+  const rawOpacity =
+    override?.opacity ?? readDynamicComboValue(node.inputs, "opacity");
+  const opacity =
+    typeof rawOpacity === "number" && Number.isFinite(rawOpacity)
+      ? Math.max(0, Math.min(100, rawOpacity))
+      : undefined;
+
+  const rawPost =
+    override?.postProcess ?? readDynamicComboValue(node.inputs, "post_process");
+  const postProcess =
+    typeof rawPost === "string" &&
+    VALID_POST_PROCESS_MODES.has(rawPost as ComfyPostProcessMode)
+      ? (rawPost as ComfyPostProcessMode)
+      : undefined;
+
+  return {
+    nodeId,
+    role,
+    ...(layerName ? { layerName } : {}),
+    ...(blendMode ? { blendMode } : {}),
+    ...(opacity !== undefined ? { opacity } : {}),
+    ...(postProcess ? { postProcess } : {}),
+  };
+}
+
+function hasCustomOverrides(overrides?: GraphAnalyzerOverrides): boolean {
+  if (!overrides) return false;
+  return Boolean(
+    overrides.category ||
+      (overrides.showNodes && overrides.showNodes.length > 0) ||
+      (overrides.hideNodes && overrides.hideNodes.length > 0) ||
+      (overrides.outputRoles && Object.keys(overrides.outputRoles).length > 0) ||
+      (overrides.layerInputs && overrides.layerInputs.length > 0) ||
+      overrides.cropStitch ||
+      overrides.size,
+  );
+}
+
+/**
+ * Deterministic ComfyUI API prompt topology analyzer.
+ * Supports both Henjicc contract nodes (`HenjiccSuperLoader`, `HenjiccResolutionBoard`,
+ * `HenjiccLayerInput`, `HenjiccOutput`) and zero-modification vanilla ComfyUI graphs.
+ */
+export function analyzeComfyApiPrompt(
+  prompt: ComfyApiPrompt,
+  options: AnalyzeComfyPromptOptions = {},
+): HenjiWorkflowPackage {
+  if (isUiWorkflowJson(prompt)) {
+    throw new Error(
+      "ComfyUI UI workflow JSON detected (contains top-level nodes/links arrays). Please export the workflow in API format (Save API Format).",
+    );
+  }
+  if (!isComfyApiPrompt(prompt)) {
+    throw new Error(
+      "Invalid ComfyUI API prompt JSON: expected a map of node IDs to { class_type, inputs }.",
+    );
+  }
+
+  const graph = buildGraphIndex(prompt);
+  const requirements = extractRequirements(graph);
+  const overrides = options.overrides;
+
+  // --- 1. Detect Henjicc contract nodes ---
+  let hasContractNodes = false;
+  let superLoaderId: string | undefined;
+  let resolutionBoardId: string | undefined;
+  const contractLayerIds: string[] = [];
+  const contractOutputIds: string[] = [];
+
+  for (const nodeId of graph.sortedNodeIds) {
+    const cls = graph.prompt[nodeId].class_type;
+    if (cls === "HenjiccSuperLoader" && !superLoaderId) {
+      superLoaderId = nodeId;
+      hasContractNodes = true;
+    } else if (cls === "HenjiccResolutionBoard" && !resolutionBoardId) {
+      resolutionBoardId = nodeId;
+      hasContractNodes = true;
+    } else if (cls === "HenjiccLayerInput") {
+      contractLayerIds.push(nodeId);
+      hasContractNodes = true;
+    } else if (cls === "HenjiccOutput") {
+      contractOutputIds.push(nodeId);
+      hasContractNodes = true;
+    }
+  }
+
+  const inputs: ComfyWorkflowBinding["inputs"] = {};
+  const layerBindings: ComfyLayerInputBinding[] = [];
+  const layerNodeIds = new Set<string>();
+  const usedLayerIds = new Set<string>();
+
+  const registerLayer = (
+    nodeId: string,
+    field: string,
+    label: string,
+    required: boolean,
+    explicitId?: string,
+  ) => {
+    let baseId = explicitId ? slugify(explicitId, `layer_${nodeId}`) : slugify(label, `layer_${nodeId}`);
+    if (usedLayerIds.has(baseId)) {
+      baseId = `${baseId}_${nodeId}`;
+    }
+    usedLayerIds.add(baseId);
+    layerNodeIds.add(nodeId);
+    layerBindings.push({ id: baseId, nodeId, field, label, required });
+  };
+
+  // Contract: HenjiccSuperLoader
+  const superLoaderNode = superLoaderId ? graph.prompt[superLoaderId] : undefined;
+  if (superLoaderId && superLoaderNode) {
+    const usesNativeMediaJson = typeof superLoaderNode.inputs.media === "string";
+    if (usesNativeMediaJson) {
+      inputs.prompt = {
+        nodeId: superLoaderId,
+        field: "media",
+        kind: "super_loader",
+      };
+      inputs.sourceImage = {
+        nodeId: superLoaderId,
+        field: "media",
+        kind: "super_loader",
+      };
+      inputs.mask = {
+        nodeId: superLoaderId,
+        field: "media",
+        kind: "super_loader",
+      };
+      inputs.referenceImages = [
+        {
+          nodeId: superLoaderId,
+          field: "media",
+          kind: "super_loader",
+          maxCount: 10,
+        },
+      ];
+      inputs.size = {
+        superLoaderNodeId: superLoaderId,
+        multipleOf: inferMultipleOf(graph, requirements),
+      };
+    } else {
+      inputs.prompt = {
+        nodeId: superLoaderId,
+        field: "prompt",
+        kind: "super_loader",
+      };
+      if ("negative_prompt" in superLoaderNode.inputs) {
+        inputs.negativePrompt = {
+          nodeId: superLoaderId,
+          field: "negative_prompt",
+        };
+      }
+      inputs.sourceImage = {
+        nodeId: superLoaderId,
+        field: "source_image" in superLoaderNode.inputs ? "source_image" : "image",
+        kind: "super_loader",
+      };
+      inputs.mask = {
+        nodeId: superLoaderId,
+        field: "mask_image" in superLoaderNode.inputs ? "mask_image" : "mask",
+        kind: "super_loader",
+      };
+      const rawMaxRefs = superLoaderNode.inputs.max_reference_images;
+      inputs.referenceImages = [
+        {
+          nodeId: superLoaderId,
+          field:
+            "reference_images" in superLoaderNode.inputs
+              ? "reference_images"
+              : "ref_images",
+          kind: "super_loader",
+          maxCount:
+            typeof rawMaxRefs === "number" && rawMaxRefs > 0
+              ? Math.round(rawMaxRefs)
+              : 8,
+        },
+      ];
+      const superMultiple =
+        typeof superLoaderNode.inputs.multiple_of === "number" &&
+        superLoaderNode.inputs.multiple_of > 0
+          ? Math.round(superLoaderNode.inputs.multiple_of)
+          : inferMultipleOf(graph, requirements);
+      inputs.size = {
+        superLoaderNodeId: superLoaderId,
+        ...("width" in superLoaderNode.inputs
+          ? { widthTarget: { nodeId: superLoaderId, field: "width" } }
+          : {}),
+        ...("height" in superLoaderNode.inputs
+          ? { heightTarget: { nodeId: superLoaderId, field: "height" } }
+          : {}),
+        multipleOf: superMultiple,
+      };
+    }
+  }
+
+  // Contract: HenjiccResolutionBoard
+  if (resolutionBoardId) {
+    const boardNode = graph.prompt[resolutionBoardId];
+    const parsedAlignment =
+      typeof boardNode.inputs.alignment === "string" &&
+      /^\d+$/.test(boardNode.inputs.alignment)
+        ? Number(boardNode.inputs.alignment)
+        : undefined;
+    const profileGrid =
+      boardNode.inputs.profile === "qwen21"
+        ? 32
+        : boardNode.inputs.profile === "general"
+          ? 8
+          : undefined;
+    const boardMultiple =
+      typeof boardNode.inputs.multiple_of === "number" &&
+      boardNode.inputs.multiple_of > 0
+        ? Math.round(boardNode.inputs.multiple_of)
+        : parsedAlignment && parsedAlignment > 0
+          ? Math.max(parsedAlignment, profileGrid === 32 ? 32 : parsedAlignment)
+          : profileGrid ?? inputs.size?.multipleOf ?? inferMultipleOf(graph, requirements);
+    const widthField =
+      "target_width" in boardNode.inputs
+        ? "target_width"
+        : "width" in boardNode.inputs
+          ? "width"
+          : undefined;
+    const heightField =
+      "target_height" in boardNode.inputs
+        ? "target_height"
+        : "height" in boardNode.inputs
+          ? "height"
+          : undefined;
+    inputs.size = {
+      ...(inputs.size ?? { multipleOf: boardMultiple }),
+      resolutionBoardNodeId: resolutionBoardId,
+      multipleOf: boardMultiple,
+      ...(!inputs.size?.widthTarget && widthField
+        ? { widthTarget: { nodeId: resolutionBoardId, field: widthField } }
+        : {}),
+      ...(!inputs.size?.heightTarget && heightField
+        ? { heightTarget: { nodeId: resolutionBoardId, field: heightField } }
+        : {}),
+      ...(typeof boardNode.inputs.min_side === "number"
+        ? { minSide: boardNode.inputs.min_side }
+        : {}),
+      ...(typeof boardNode.inputs.max_side === "number"
+        ? { maxSide: boardNode.inputs.max_side }
+        : {}),
+      ...(typeof boardNode.inputs.megapixels === "number"
+        ? { megapixels: boardNode.inputs.megapixels }
+        : {}),
+    };
+  }
+
+  // Contract: HenjiccLayerInput
+  for (const nodeId of contractLayerIds) {
+    const node = graph.prompt[nodeId];
+    const field =
+      "layer_image" in node.inputs ? "layer_image" : "image";
+    const label =
+      (typeof node.inputs.role_name === "string" &&
+        node.inputs.role_name.trim()) ||
+      (typeof node.inputs.label === "string" && node.inputs.label.trim()) ||
+      node._meta?.title?.trim() ||
+      `Layer ${nodeId}`;
+    const required =
+      typeof node.inputs.required === "boolean" ? node.inputs.required : true;
+    registerLayer(nodeId, field, label, required);
+  }
+
+  // User layer input overrides
+  for (const layerOverride of overrides?.layerInputs ?? []) {
+    if (!graph.prompt[layerOverride.nodeId] || layerNodeIds.has(layerOverride.nodeId)) {
+      continue;
+    }
+    registerLayer(
+      layerOverride.nodeId,
+      layerOverride.field ?? "image",
+      layerOverride.label,
+      layerOverride.required ?? true,
+      layerOverride.id,
+    );
+  }
+
+  if (layerBindings.length > 0) {
+    inputs.layers = layerBindings;
+  }
+
+  // --- 2. Vanilla graph inference for unbound slots ---
+  const inferredPrompts = inferPrompts(
+    graph,
+    inputs.prompt,
+    inputs.negativePrompt,
+  );
+  if (inferredPrompts.prompt) inputs.prompt = inferredPrompts.prompt;
+  if (inferredPrompts.negativePrompt) {
+    inputs.negativePrompt = inferredPrompts.negativePrompt;
+  }
+
+  const inferredImages = inferImagesAndMasks(graph, layerNodeIds, {
+    sourceImage: inputs.sourceImage,
+    mask: inputs.mask,
+    referenceImages: inputs.referenceImages,
+  });
+  if (inferredImages.sourceImage) inputs.sourceImage = inferredImages.sourceImage;
+  if (inferredImages.mask) inputs.mask = inferredImages.mask;
+  if (inferredImages.referenceImages) {
+    inputs.referenceImages = inferredImages.referenceImages;
+  }
+
+  const inferredSize = inferSize(
+    graph,
+    requirements,
+    inputs.size,
+    overrides?.size,
+  );
+  if (inferredSize) inputs.size = inferredSize;
+
+  const inferredSeeds = inferSeeds(graph);
+  if (inferredSeeds) inputs.seeds = inferredSeeds;
+
+  // --- 3. Category, outputs, curated params, cropStitch ---
+  const category = inferCategory(
+    graph,
+    inputs,
+    superLoaderNode,
+    overrides?.category,
+  );
+
+  const defaultContractOutputRole: ComfyOutputRole =
+    category === "edit" || category === "erase"
+      ? "edit_result"
+      : "generated_layer";
+
+  const outputs: ComfyOutputBinding[] =
+    contractOutputIds.length > 0
+      ? contractOutputIds.map((nodeId) =>
+          parseContractOutputNode(
+            nodeId,
+            graph.prompt[nodeId],
+            defaultContractOutputRole,
+            overrides?.outputRoles?.[nodeId],
+          ),
+        )
+      : inferVanillaOutputs(graph, category, overrides?.outputRoles);
+
+  // Track fields already bound to prompt/size/seeds so Primitive* param discovery skips them.
+  const boundSpecialFields = new Set<string>();
+  if (inputs.prompt) {
+    boundSpecialFields.add(fieldKey(inputs.prompt.nodeId, inputs.prompt.field));
+  }
+  if (inputs.negativePrompt) {
+    boundSpecialFields.add(
+      fieldKey(inputs.negativePrompt.nodeId, inputs.negativePrompt.field),
+    );
+  }
+  if (inputs.size?.widthTarget) {
+    boundSpecialFields.add(
+      fieldKey(inputs.size.widthTarget.nodeId, inputs.size.widthTarget.field),
+    );
+  }
+  if (inputs.size?.heightTarget) {
+    boundSpecialFields.add(
+      fieldKey(inputs.size.heightTarget.nodeId, inputs.size.heightTarget.field),
+    );
+  }
+  for (const seed of inputs.seeds ?? []) {
+    boundSpecialFields.add(fieldKey(seed.nodeId, seed.field));
+  }
+
+  const params = inferCuratedParams(
+    graph,
+    category,
+    boundSpecialFields,
+    overrides,
+    options.objectInfo,
+  );
+
+  const cropStitch: ComfyCropStitchConfig = overrides?.cropStitch ?? {
+    enabled:
+      category === "erase" ||
+      (category === "edit" && Boolean(inputs.mask || inputs.sourceImage)),
+    contextPaddingRatio: 0.25,
+    minPaddingPx: 64,
+  };
+
+  const binding: ComfyWorkflowBinding = {
+    inputs,
+    params,
+    outputs,
+    cropStitch,
+  };
+
+  const bindingSource: HenjiWorkflowPackage["bindingSource"] =
+    hasCustomOverrides(overrides)
+      ? "custom"
+      : hasContractNodes
+        ? "contract_nodes"
+        : "auto";
+
+  const contentHash = canonicalWorkflowHash(prompt, binding);
+  const id = options.id?.trim() || `wf_${contentHash.slice(0, 12)}`;
+  const name =
+    overrides?.name?.trim() || options.name?.trim() || "ComfyUI Workflow";
+
+  return {
+    schemaVersion: HENJI_BRIDGE_SCHEMA_VERSION,
+    id,
+    name,
+    revision: options.revision ?? 1,
+    updatedAt: options.updatedAt ?? new Date().toISOString(),
+    contentHash,
+    category,
+    bindingSource,
+    prompt,
+    uiWorkflow: options.uiWorkflow ?? null,
+    binding,
+    requirements,
+  };
+}

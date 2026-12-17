@@ -1,0 +1,211 @@
+import type {
+  GenPayload,
+  GenerateOptions,
+  Model,
+  ModelCapabilities,
+  ModelUiControl,
+  ModelUiControlOption,
+  ModelUiControlValue,
+} from "../../core/types";
+import type {
+  ComfyParamBinding,
+  HenjiWorkflowPackage,
+} from "../../core/types/comfyui";
+import { extractObjectInfoFieldSpec } from "./graph-analyzer";
+
+export const COMFY_MODEL_ID_PREFIX = "comfyui:";
+export const COMFY_LAYER_CONTROL_PREFIX = "__layer__";
+
+export function toComfyModelId(workflowId: string): string {
+  return `${COMFY_MODEL_ID_PREFIX}${workflowId}`;
+}
+
+export function isComfyModelId(modelId: string): boolean {
+  return modelId.startsWith(COMFY_MODEL_ID_PREFIX);
+}
+
+export function extractComfyWorkflowId(modelId: string): string | null {
+  if (!isComfyModelId(modelId)) return null;
+  const id = modelId.slice(COMFY_MODEL_ID_PREFIX.length).trim();
+  return id.length > 0 ? id : null;
+}
+
+function resolveParamOptions(
+  param: ComfyParamBinding,
+  objectInfo?: Record<string, unknown>,
+): readonly ModelUiControlOption[] | undefined {
+  const seen = new Set<string>();
+  const options: ModelUiControlOption[] = [];
+
+  const addOption = (value: string, label?: string) => {
+    if (seen.has(value)) return;
+    seen.add(value);
+    options.push({ value, label: label ?? value });
+  };
+
+  if (param.dynamicEnum && objectInfo) {
+    const spec = extractObjectInfoFieldSpec(
+      objectInfo,
+      param.dynamicEnum.classType,
+      param.dynamicEnum.inputName,
+    );
+    for (const item of spec?.options ?? []) {
+      addOption(item, item);
+    }
+  }
+
+  for (const staticOpt of param.options ?? []) {
+    addOption(staticOpt.value, staticOpt.label ?? staticOpt.value);
+  }
+
+  // Always preserve the workflow's default value even when offline or missing on server.
+  if (
+    (param.type === "picker" || param.type === "segments" || param.dynamicEnum) &&
+    typeof param.defaultValue === "string" &&
+    param.defaultValue.length > 0
+  ) {
+    addOption(param.defaultValue, param.defaultValue);
+  }
+
+  return options.length > 0 ? options : undefined;
+}
+
+function coerceControlValue(
+  param: ComfyParamBinding,
+  raw: unknown,
+): ModelUiControlValue {
+  if (raw === undefined || raw === null) return param.defaultValue;
+  if (param.type === "toggle") {
+    return Boolean(raw);
+  }
+  if (param.type === "slider" || param.type === "number") {
+    const num = Number(raw);
+    if (!Number.isFinite(num)) return param.defaultValue;
+    let clamped = num;
+    if (param.min !== undefined) clamped = Math.max(param.min, clamped);
+    if (param.max !== undefined) clamped = Math.min(param.max, clamped);
+    return clamped;
+  }
+  return String(raw);
+}
+
+/**
+ * Compiles a dynamic ComfyUI workflow package into a first-class plugin `Model`
+ * rendered via the standard `uiControls` and `capabilities` pipeline.
+ */
+export function compileWorkflowToModel(
+  pkg: HenjiWorkflowPackage,
+  objectInfo?: Record<string, unknown>,
+): Model {
+  const refBindings = pkg.binding.inputs.referenceImages ?? [];
+  const totalMaxRefs = refBindings.reduce(
+    (sum, binding) => sum + Math.max(1, binding.maxCount ?? 1),
+    0,
+  );
+  const supportsEdit =
+    pkg.category === "edit" ||
+    pkg.category === "erase" ||
+    (pkg.category === "tool" && Boolean(pkg.binding.inputs.sourceImage));
+  const supportsGenerate =
+    pkg.category === "generate" ||
+    (pkg.category === "tool" && !pkg.binding.inputs.sourceImage);
+
+  const capabilities: ModelCapabilities = {
+    edit: supportsEdit,
+    generate: supportsGenerate,
+    promptOptional: !pkg.binding.inputs.prompt,
+    negative_prompt: Boolean(pkg.binding.inputs.negativePrompt),
+    ref_images: totalMaxRefs > 0,
+    ref_images_generate: totalMaxRefs > 0 && supportsGenerate,
+    ...(totalMaxRefs > 0 ? { maxRefImages: totalMaxRefs } : {}),
+    ...(totalMaxRefs > 0 && supportsGenerate
+      ? { maxRefImagesGenerate: totalMaxRefs }
+      : {}),
+    feather: pkg.category === "edit" || pkg.category === "erase",
+    auto_size: false,
+    multi_image: false,
+  };
+
+  const layerControls: ModelUiControl[] = (pkg.binding.inputs.layers ?? []).map(
+    (layer) => ({
+      id: `${COMFY_LAYER_CONTROL_PREFIX}${layer.id}`,
+      labelKey: "",
+      label: layer.label,
+      type: "layer",
+      placement: "primary",
+      defaultValue: "",
+      layerRequired: layer.required,
+    }),
+  );
+
+  const paramControls: ModelUiControl[] = pkg.binding.params.map((param) => {
+    const options = resolveParamOptions(param, objectInfo);
+    return {
+      id: param.id,
+      labelKey: "",
+      label: param.label,
+      type: param.type,
+      placement: param.placement,
+      defaultValue: param.defaultValue,
+      ...(param.min !== undefined ? { min: param.min } : {}),
+      ...(param.max !== undefined ? { max: param.max } : {}),
+      ...(param.step !== undefined ? { step: param.step } : {}),
+      ...(options ? { options } : {}),
+    };
+  });
+
+  const uiControls: readonly ModelUiControl[] = [
+    ...layerControls,
+    ...paramControls,
+  ];
+
+  const defaultParams: Record<string, unknown> = Object.fromEntries(
+    uiControls.map((ctrl) => [ctrl.id, ctrl.defaultValue]),
+  );
+
+  return {
+    id: toComfyModelId(pkg.id),
+    name: pkg.name,
+    provider: "ComfyUI",
+    providerId: "comfyui",
+    sortFamily: "comfyui",
+    capabilities,
+    defaultParams,
+    uiControls,
+    createPayload(options: GenerateOptions): GenPayload {
+      const comfyParams: Record<string, ModelUiControlValue> = {};
+      for (const param of pkg.binding.params) {
+        comfyParams[param.id] = coerceControlValue(param, options[param.id]);
+      }
+
+      const comfyLayerBindings: Record<string, string> = {};
+      for (const layer of pkg.binding.inputs.layers ?? []) {
+        const key = `${COMFY_LAYER_CONTROL_PREFIX}${layer.id}`;
+        const rawVal = options[key];
+        if (typeof rawVal === "string" && rawVal.trim().length > 0) {
+          comfyLayerBindings[layer.id] = rawVal.trim();
+        }
+      }
+
+      const payload: GenPayload = {
+        _comfyWorkflowId: pkg.id,
+        _comfyParams: comfyParams,
+        _comfyLayerBindings: comfyLayerBindings,
+        prompt: options.prompt ?? "",
+        width: options.width,
+        height: options.height,
+        ...(options.negativePrompt !== undefined
+          ? { negativePrompt: options.negativePrompt }
+          : {}),
+        ...(options.selectionImage
+          ? { selectionImage: options.selectionImage }
+          : {}),
+        ...(options.referenceImages && options.referenceImages.length > 0
+          ? { referenceImages: options.referenceImages }
+          : {}),
+      };
+
+      return payload;
+    },
+  };
+}

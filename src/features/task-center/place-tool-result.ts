@@ -4,11 +4,13 @@ import {
   type UpscaleDestination,
 } from "../../photoshop/commands/upscale-result";
 import { useTaskStore } from "../../store/task-store";
+import { placeComfyTaskResult } from "./place-result";
 import { ensureTaskAssets } from "./task-assets";
 
 export type ToolPlacementOutcome =
   | { kind: "upscale"; width: number; height: number }
-  | { kind: "layer-decomposition"; count: number };
+  | { kind: "layer-decomposition"; count: number }
+  | { kind: "comfyui-outputs"; count: number };
 
 export interface PlaceToolResultOptions {
   destination?: UpscaleDestination;
@@ -54,6 +56,8 @@ async function executeToolTaskPlacement(
     !(result.kind === "upscale" && resolvedDestination === "new-document") &&
     task.documentWidth !== undefined &&
     task.documentHeight !== undefined &&
+    result.source.width !== undefined &&
+    result.source.height !== undefined &&
     (result.source.width !== task.documentWidth ||
       result.source.height !== task.documentHeight)
   ) {
@@ -75,29 +79,43 @@ async function executeToolTaskPlacement(
     return { kind: "upscale", width: size.width, height: size.height };
   }
 
-  if (!result.stack) throw new Error("Missing layer stack result");
-  await importLayerStack(
-    {
-      ...result.stack,
-      outputs: result.stack.outputs.map((layer, index) => ({
-        ...layer,
-        url: task.resultUrls[index] || layer.url,
-      })),
-    },
-    { ...result.source, documentId: task.documentId },
-    isCancelled,
-  );
-  if (isCancelled()) throw new Error("Cancelled");
-  useTaskStore
-    .getState()
-    .updatePlacement(taskId, { clearPendingPlacement: true });
-  return { kind: "layer-decomposition", count: result.stack.outputs.length };
+  if (result.kind === "layer-decomposition") {
+    if (!result.stack) throw new Error("Missing layer stack result");
+    await importLayerStack(
+      {
+        ...result.stack,
+        outputs: result.stack.outputs.map((layer, index) => ({
+          ...layer,
+          url: task.resultUrls[index] || layer.url,
+        })),
+      },
+      { ...result.source, documentId: task.documentId },
+      isCancelled,
+    );
+    if (isCancelled()) throw new Error("Cancelled");
+    useTaskStore
+      .getState()
+      .updatePlacement(taskId, { clearPendingPlacement: true });
+    return { kind: "layer-decomposition", count: result.stack.outputs.length };
+  }
+
+  if (result.kind === "comfyui-outputs") {
+    const placed = await placeComfyTaskResult(
+      task,
+      useTaskStore.getState().updatePlacement,
+      { isCancelled },
+    );
+    if (isCancelled()) throw new Error("Cancelled");
+    return { kind: "comfyui-outputs", count: placed.placed.length };
+  }
+
+  const exhaustive: never = result;
+  throw new Error(`Unsupported tool result kind: ${String(exhaustive)}`);
 }
 
 /**
- * Single mutex-protected import entry for Upscale and Layer Decomposition tasks,
- * shared by both tool panels and Task Center. Deduplicates identical concurrent
- * imports and serializes distinct destinations for the same task.
+ * Single mutex-protected import entry for Upscale, Layer Decomposition, and
+ * ComfyUI multi-semantic tasks, shared by panels and Task Center.
  */
 export function placeToolTaskResult(
   taskId: string,

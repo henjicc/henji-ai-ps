@@ -36,12 +36,26 @@ const mocks = vi.hoisted(() => {
     suspendHistory: vi.fn(async () => 99),
     resumeHistory: vi.fn(),
   };
+  const imageDataDispose = vi.fn(async () => undefined);
+  const createImageDataFromBuffer = vi.fn(
+    async (buf: Uint8Array, opts: Record<string, unknown>) => ({
+      buf,
+      opts,
+      dispose: imageDataDispose,
+    }),
+  );
+  const putLayerMask = vi.fn(async () => undefined);
+  const batchPlay = vi.fn(async (cmds: unknown[]) => cmds.map(() => ({})));
   return {
     target,
     group,
     images,
     imported,
     history,
+    imageDataDispose,
+    createImageDataFromBuffer,
+    putLayerMask,
+    batchPlay,
     open: vi.fn(),
     download: vi.fn(),
     cleanup: vi.fn(),
@@ -57,16 +71,48 @@ vi.mock("../host", () => ({
     executeAsModal: async (fn: (ctx: unknown) => Promise<unknown>) =>
       fn({ hostControl: mocks.history }),
   },
+  action: {
+    batchPlay: mocks.batchPlay,
+  },
+  imaging: {
+    createImageDataFromBuffer: mocks.createImageDataFromBuffer,
+    putLayerMask: mocks.putLayerMask,
+  },
   constants: {
     ElementPlacement: { PLACEINSIDE: "inside", PLACEBEFORE: "before" },
-    BlendMode: { NORMAL: "normal" },
+    BlendMode: {
+      NORMAL: "normal",
+      MULTIPLY: "multiply",
+      SCREEN: "screen",
+      OVERLAY: "overlay",
+      SOFTLIGHT: "softLight",
+      HARDLIGHT: "hardLight",
+      COLORDODGE: "colorDodge",
+      LINEARDODGE: "linearDodge",
+      COLORBURN: "colorBurn",
+      LINEARBURN: "linearBurn",
+      DARKEN: "darken",
+      LIGHTEN: "lighten",
+      DIFFERENCE: "difference",
+      EXCLUSION: "exclusion",
+      HUE: "hue",
+      SATURATION: "saturation",
+      COLOR: "color",
+      LUMINOSITY: "luminosity",
+    },
   },
 }));
 vi.mock("../../infrastructure/filesystem/layer-stack-files", () => ({
   downloadLayerFile: mocks.download,
   removeImageTempFile: mocks.cleanup,
 }));
-import { importLayerStack } from "./layer-stack";
+import {
+  BLEND_MODE_MAP,
+  importCompositeLayerStack,
+  importLayerStack,
+  resolvePhotoshopBlendMode,
+} from "./layer-stack";
+import type { ComfyBlendMode } from "../../core/types/comfyui";
 
 const base = {
   version: 1 as const,
@@ -179,5 +225,203 @@ describe("Photoshop layer stack import", () => {
     ).rejects.toThrow("Cancelled");
     expect(mocks.history.resumeHistory).toHaveBeenCalledWith(99, false);
     expect(mocks.open).toHaveBeenCalledOnce();
+  });
+});
+
+describe("Composite layer stack import & blend mode mapping", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.open
+      .mockReset()
+      .mockResolvedValueOnce(mocks.images[0])
+      .mockResolvedValueOnce(mocks.images[1]);
+    mocks.download
+      .mockReset()
+      .mockImplementation(async (url: string) => ({ url }));
+    mocks.batchPlay
+      .mockReset()
+      .mockImplementation(async (cmds: unknown[]) => cmds.map(() => ({})));
+    mocks.putLayerMask.mockReset().mockResolvedValue(undefined);
+    mocks.imageDataDispose.mockReset().mockResolvedValue(undefined);
+    mocks.target.width = 2000;
+    mocks.target.height = 2000;
+    for (const layer of mocks.imported) {
+      layer.translate.mockReset().mockResolvedValue(undefined);
+      layer.blendMode = "";
+      layer.opacity = 0;
+      layer.visible = false;
+    }
+  });
+
+  it("maps every ComfyBlendMode value to Photoshop BlendMode constants", () => {
+    const allModes: ComfyBlendMode[] = [
+      "normal",
+      "multiply",
+      "screen",
+      "overlay",
+      "softLight",
+      "hardLight",
+      "colorDodge",
+      "linearDodge",
+      "colorBurn",
+      "linearBurn",
+      "darken",
+      "lighten",
+      "difference",
+      "exclusion",
+      "hue",
+      "saturation",
+      "color",
+      "luminosity",
+    ];
+    expect(Object.keys(BLEND_MODE_MAP).sort()).toEqual([...allModes].sort());
+    for (const mode of allModes) {
+      expect(BLEND_MODE_MAP[mode]).toBe(mode);
+      expect(resolvePhotoshopBlendMode(mode)).toBe(mode);
+    }
+    expect(resolvePhotoshopBlendMode(undefined)).toBe("normal");
+  });
+
+  it("imports composite layers sorted by zIndex with blendMode, opacity, visibility, bounds, and maskData", async () => {
+    const maskBytes = new Uint8Array([0, 255, 128, 64]);
+    const groupId = await importCompositeLayerStack({
+      documentId: 42,
+      groupName: "Relight Stack",
+      sourceSize: { width: 2000, height: 2000 },
+      allowedHttpOrigins: ["http://127.0.0.1:8188"],
+      layers: [
+        {
+          name: "Lighting",
+          url: "http://127.0.0.1:8188/view?filename=light.png",
+          zIndex: 2,
+          blendMode: "softLight",
+          opacity: 65,
+          visible: false,
+          bounds: {
+            left: 400,
+            top: 200,
+            right: 1200,
+            bottom: 800,
+            width: 800,
+            height: 600,
+          },
+          maskData: { width: 2, height: 2, data: maskBytes },
+        },
+        {
+          name: "Base",
+          url: "http://127.0.0.1:8188/view?filename=base.png",
+          zIndex: 0,
+          blendMode: "normal",
+          opacity: 100,
+          visible: true,
+        },
+      ],
+    });
+
+    expect(groupId).toBe(90);
+    expect(mocks.download).toHaveBeenNthCalledWith(
+      1,
+      "http://127.0.0.1:8188/view?filename=base.png",
+      "png",
+      expect.any(Function),
+      { allowedHttpOrigins: ["http://127.0.0.1:8188"] },
+    );
+    expect(mocks.download).toHaveBeenNthCalledWith(
+      2,
+      "http://127.0.0.1:8188/view?filename=light.png",
+      "png",
+      expect.any(Function),
+      { allowedHttpOrigins: ["http://127.0.0.1:8188"] },
+    );
+
+    // Base layer (zIndex 0) first, Lighting (zIndex 2) second
+    expect(mocks.imported[0].name).toBe("Base");
+    expect(mocks.imported[0].blendMode).toBe("normal");
+    expect(mocks.imported[0].opacity).toBe(100);
+    expect(mocks.imported[0].visible).toBe(true);
+
+    expect(mocks.imported[1].name).toBe("Lighting");
+    expect(mocks.imported[1].blendMode).toBe("softLight");
+    expect(mocks.imported[1].opacity).toBe(65);
+    expect(mocks.imported[1].visible).toBe(false);
+    expect(mocks.images[1].resizeImage).toHaveBeenCalledWith(800, 600);
+    expect(mocks.imported[1].translate).toHaveBeenCalledWith(
+      400 + 12 - 700,
+      200 + 8 - 500,
+    );
+
+    expect(mocks.createImageDataFromBuffer).toHaveBeenCalledWith(
+      expect.any(Uint8Array),
+      expect.objectContaining({
+        width: 800,
+        height: 600,
+        components: 1,
+        chunky: false,
+        colorSpace: "Grayscale",
+        colorProfile: "Gray Gamma 2.2",
+      }),
+    );
+    expect(mocks.putLayerMask).toHaveBeenCalledWith(
+      expect.objectContaining({
+        documentID: 42,
+        layerID: 1,
+        kind: "user",
+        targetBounds: { left: 400, top: 200, width: 800, height: 600 },
+      }),
+    );
+    expect(mocks.imageDataDispose).toHaveBeenCalledOnce();
+    expect(mocks.history.resumeHistory).toHaveBeenCalledWith(99, true);
+    expect(mocks.cleanup).toHaveBeenCalledTimes(2);
+  });
+
+  it("disposes mask imageData and rolls back history when putLayerMask fails", async () => {
+    mocks.putLayerMask.mockRejectedValueOnce(new Error("mask write failed"));
+    await expect(
+      importCompositeLayerStack({
+        documentId: 42,
+        groupName: "Broken Mask Stack",
+        sourceSize: { width: 2000, height: 2000 },
+        layers: [
+          {
+            name: "Base",
+            url: "https://result.test/base.png",
+            zIndex: 0,
+            maskData: {
+              width: 2,
+              height: 2,
+              data: new Uint8Array([255, 255, 255, 255]),
+            },
+          },
+        ],
+      }),
+    ).rejects.toThrow("mask write failed");
+
+    expect(mocks.imageDataDispose).toHaveBeenCalledOnce();
+    expect(mocks.history.resumeHistory).toHaveBeenCalledWith(99, false);
+    expect(mocks.history.resumeHistory).not.toHaveBeenCalledWith(99, true);
+    expect(mocks.images[0].closeWithoutSaving).toHaveBeenCalledOnce();
+    expect(mocks.cleanup).toHaveBeenCalledOnce();
+  });
+
+  it("rolls back history on cancellation during composite import", async () => {
+    let cancelled = false;
+    mocks.imported[0].translate.mockImplementationOnce(async () => {
+      cancelled = true;
+    });
+    await expect(
+      importCompositeLayerStack({
+        documentId: 42,
+        groupName: "Cancelled Stack",
+        sourceSize: { width: 2000, height: 2000 },
+        layers: [
+          { name: "Base", url: "https://result.test/a.png", zIndex: 0 },
+          { name: "Top", url: "https://result.test/b.png", zIndex: 1 },
+        ],
+        isCancelled: () => cancelled,
+      }),
+    ).rejects.toThrow("Cancelled");
+
+    expect(mocks.history.resumeHistory).toHaveBeenCalledWith(99, false);
+    expect(mocks.cleanup).toHaveBeenCalledTimes(2);
   });
 });

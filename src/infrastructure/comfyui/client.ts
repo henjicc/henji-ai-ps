@@ -1,0 +1,1738 @@
+import {
+  HENJI_BRIDGE_HEADERS,
+  type ComfyApiPrompt,
+  type ComfyCapabilities,
+  type ComfyLiveTaskState,
+  type ComfyPreflightMissingModel,
+  type ComfyPreflightResult,
+  type ComfyRawBlobFormat,
+  type ComfyWorkflowSummary,
+  type HenjiWorkflowPackage,
+} from "../../core/types/comfyui";
+import type { CancelCheck } from "../../core/types";
+import { sanitizeLogValue } from "../ai-sdk/logger";
+import {
+  installUxpMultipartCompatibility,
+  prepareUxpMultipart,
+} from "../ai-sdk/uxp-multipart";
+import { decodeUtf8, sha256Hex } from "./hash";
+import {
+  base64ToUint8Array,
+  detectImageMimeType,
+  encodePng,
+  parseDataUrl,
+  uint8ArrayToDataUrl,
+} from "./png-encoder";
+
+export type ComfyClientErrorCode =
+  | "invalid_url"
+  | "unauthorized"
+  | "ats_or_tls_blocked"
+  | "unreachable"
+  | "timeout"
+  | "cancelled"
+  | "node_errors"
+  | "http_error"
+  | "protocol_error"
+  | "execution_error";
+
+export class ComfyClientError extends Error {
+  readonly code: ComfyClientErrorCode;
+  readonly status?: number;
+  readonly nodeErrors?: Record<string, unknown>;
+  readonly cause?: unknown;
+
+  constructor(
+    code: ComfyClientErrorCode,
+    message: string,
+    details?: {
+      status?: number;
+      nodeErrors?: Record<string, unknown>;
+      cause?: unknown;
+    },
+  ) {
+    super(message);
+    this.name = "ComfyClientError";
+    this.code = code;
+    this.status = details?.status;
+    this.nodeErrors = details?.nodeErrors;
+    this.cause = details?.cause;
+  }
+}
+
+export interface ComfyConnectionConfig {
+  baseUrl: string;
+  token?: string | null;
+}
+
+export interface ComfyRequestOptions {
+  timeoutMs?: number;
+  isCancelled?: CancelCheck;
+}
+
+export type ComfyUploadMedia =
+  | {
+      kind: "raw";
+      pixels: Uint8Array;
+      width: number;
+      height: number;
+      channels: 1 | 3 | 4;
+    }
+  | {
+      kind: "encoded";
+      bytes: Uint8Array;
+      mimeType?: string;
+      filename?: string;
+    }
+  | {
+      kind: "dataUrl";
+      dataUrl: string;
+      filename?: string;
+    };
+
+export interface ComfyUploadResult {
+  inputPath: string;
+  sha256: string;
+  deduplicated: boolean;
+  name?: string;
+  subfolder?: string;
+}
+
+export interface ComfySubmitPromptResult {
+  promptId: string;
+  number?: number;
+  nodeErrors?: Record<string, unknown>;
+}
+
+export interface ComfyRemoteFileRef {
+  filename: string;
+  subfolder?: string;
+  type?: "output" | "temp" | "input";
+}
+
+export interface ComfyDownloadedOutput {
+  bytes: Uint8Array;
+  mimeType: string;
+  dataUrl: string;
+  width?: number;
+  height?: number;
+  rawFormat?: ComfyRawBlobFormat;
+}
+
+export interface ComfyHistoryOutputNode {
+  images?: Array<{
+    filename: string;
+    subfolder?: string;
+    type?: "output" | "temp" | "input";
+  }>;
+  gifs?: Array<{
+    filename: string;
+    subfolder?: string;
+    type?: "output" | "temp" | "input";
+  }>;
+  henjicc_outputs?: Array<Record<string, unknown>>;
+  [key: string]: unknown;
+}
+
+export interface ComfyHistoryEntry {
+  prompt?: unknown;
+  outputs?: Record<string, ComfyHistoryOutputNode>;
+  status?: {
+    status_str?: string;
+    completed?: boolean;
+    messages?: unknown[];
+  };
+}
+
+export interface ComfyQueueSnapshot {
+  queue_running: unknown[][];
+  queue_pending: unknown[][];
+}
+
+export interface ComfyCancelResult {
+  cancelled: boolean;
+  method: "jobs_api" | "queue_delete" | "interrupt" | "not_found";
+}
+
+export interface ComfyBinaryPreviewFrame {
+  eventType: number;
+  bytes: Uint8Array;
+  mimeType: string;
+  promptId?: string;
+  nodeId?: string;
+}
+
+export interface ComfyWatchOptions {
+  isCancelled?: CancelCheck;
+  timeoutMs?: number;
+  pollIntervalMs?: number;
+  previewThrottleMs?: number;
+  maxReconnects?: number;
+  nodeTitles?: Record<string, string>;
+  onState?: (state: ComfyLiveTaskState) => void;
+  onPreview?: (preview: {
+    bytes: Uint8Array;
+    mimeType: string;
+    dataUrl: string;
+  }) => void;
+}
+
+export interface ComfyWebSocketLike {
+  binaryType: string;
+  readyState: number;
+  onopen: ((event: unknown) => void) | null;
+  onmessage: ((event: { data: unknown }) => void) | null;
+  onerror: ((event: unknown) => void) | null;
+  onclose: ((event: unknown) => void) | null;
+  close(code?: number, reason?: string): void;
+}
+
+export type ComfyWebSocketConstructor = new (url: string) => ComfyWebSocketLike;
+
+export interface ComfyClientLogger {
+  info(message: string, context?: unknown): void;
+  warn(message: string, context?: unknown): void;
+  error(message: string, context?: unknown): void;
+}
+
+export type ComfyFetch = (url: string, init?: RequestInit) => Promise<Response>;
+
+export interface ComfyUiClientOptions {
+  fetchImpl?: ComfyFetch;
+  WebSocketImpl?: ComfyWebSocketConstructor;
+  logger?: ComfyClientLogger;
+  now?: () => number;
+  pollIntervalMs?: number;
+  defaultTimeoutMs?: number;
+}
+
+const DEFAULT_PROBE_TIMEOUT_MS = 5_000;
+const DEFAULT_REQUEST_TIMEOUT_MS = 60_000;
+const DEFAULT_WATCH_TIMEOUT_MS = 15 * 60 * 1_000;
+const DEFAULT_POLL_INTERVAL_MS = 1_500;
+const DEFAULT_PREVIEW_THROTTLE_MS = 250;
+const DEFAULT_MAX_RECONNECTS = 5;
+const CANCEL_CHECK_INTERVAL_MS = 100;
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Normalizes and validates a ComfyUI HTTP(S) base URL.
+ * Rejects non-HTTP(S) schemes and embedded credentials.
+ */
+export function normalizeComfyBaseUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) {
+    throw new ComfyClientError(
+      "invalid_url",
+      "ComfyUI server URL cannot be empty",
+    );
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch (error) {
+    throw new ComfyClientError(
+      "invalid_url",
+      `Invalid ComfyUI server URL: ${trimmed}`,
+      { cause: error },
+    );
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new ComfyClientError(
+      "invalid_url",
+      `Unsupported ComfyUI URL protocol "${parsed.protocol}"; expected http: or https:`,
+    );
+  }
+  if (parsed.username || parsed.password) {
+    throw new ComfyClientError(
+      "invalid_url",
+      "ComfyUI URL must not contain embedded credentials; use the bearer token field instead",
+    );
+  }
+  const cleanPath = parsed.pathname.replace(/\/+$/, "");
+  return `${parsed.origin}${cleanPath}`;
+}
+
+export function toWebSocketUrl(baseUrl: string, pathWithQuery: string): string {
+  const normalized = normalizeComfyBaseUrl(baseUrl);
+  const wsBase = normalized.replace(/^http/i, (m) =>
+    m.toLowerCase() === "https" ? "wss" : "ws",
+  );
+  const path = pathWithQuery.startsWith("/") ? pathWithQuery : `/${pathWithQuery}`;
+  return `${wsBase}${path}`;
+}
+
+export function isLocalOrLanHost(baseUrl: string): boolean {
+  try {
+    const host = new URL(baseUrl).hostname.toLowerCase();
+    if (
+      host === "localhost" ||
+      host === "::1" ||
+      host === "[::1]" ||
+      host.endsWith(".local") ||
+      host.startsWith("127.") ||
+      host.startsWith("10.") ||
+      host.startsWith("192.168.")
+    ) {
+      return true;
+    }
+    const m172 = /^172\.(\d+)\.\d+\.\d+$/.exec(host);
+    if (m172) {
+      const octet = Number(m172[1]);
+      return octet >= 16 && octet <= 31;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+export function buildHeaders(
+  token?: string | null,
+  extra?: Record<string, string>,
+): Record<string, string> {
+  const headers: Record<string, string> = { ...(extra ?? {}) };
+  const trimmed = token?.trim();
+  if (trimmed) {
+    headers["Authorization"] = `Bearer ${trimmed}`;
+  }
+  return headers;
+}
+
+export function classifyNetworkError(
+  error: unknown,
+  baseUrl: string,
+): ComfyClientError {
+  if (error instanceof ComfyClientError) return error;
+
+  const message =
+    error instanceof Error ? error.message : String(error ?? "Network error");
+  const name = error instanceof Error ? error.name : "";
+
+  if (
+    /app transport security|NSURLErrorAppTransportSecurity|cleartext|ERR_CERT|CERT_|SELF_SIGNED|UNABLE_TO_VERIFY|certificate|SSL|TLS/i.test(
+      message,
+    )
+  ) {
+    const isHttp = /^http:\/\//i.test(baseUrl);
+    return new ComfyClientError(
+      "ats_or_tls_blocked",
+      isHttp
+        ? "Blocked by platform transport security (ATS/cleartext HTTP). Use HTTPS or localhost."
+        : "TLS certificate verification failed (self-signed or untrusted certificate).",
+      { cause: error },
+    );
+  }
+
+  if (name === "AbortError" || /aborted|timeout/i.test(message)) {
+    return new ComfyClientError("timeout", "ComfyUI request timed out", {
+      cause: error,
+    });
+  }
+
+  return new ComfyClientError(
+    "unreachable",
+    `Unable to reach ComfyUI server: ${message}`,
+    { cause: error },
+  );
+}
+
+/**
+ * Parses ComfyUI binary WebSocket preview frames:
+ * - Event 1 (`PREVIEW_IMAGE`): [eventType:u32be, imgType:u32be, imgBytes...]
+ * - Event 4 (`PREVIEW_IMAGE_WITH_METADATA`): [eventType:u32be, metaLen:u32be, metaJsonUtf8..., imgBytes...]
+ */
+export function parseBinaryPreviewFrame(
+  raw: ArrayBuffer | Uint8Array,
+): ComfyBinaryPreviewFrame | null {
+  const bytes = raw instanceof Uint8Array ? raw : new Uint8Array(raw);
+  if (bytes.byteLength < 8) return null;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const eventType = view.getUint32(0, false);
+
+  if (eventType === 1) {
+    const imgType = view.getUint32(4, false);
+    const imgBytes = bytes.slice(8);
+    if (imgBytes.byteLength === 0) return null;
+    const mimeType =
+      imgType === 1
+        ? "image/jpeg"
+        : imgType === 2
+          ? "image/png"
+          : detectImageMimeType(imgBytes);
+    return { eventType, bytes: imgBytes, mimeType };
+  }
+
+  if (eventType === 4) {
+    const metaLen = view.getUint32(4, false);
+    if (8 + metaLen > bytes.byteLength) return null;
+    let meta: Record<string, unknown> | undefined;
+    if (metaLen > 0) {
+      try {
+        const parsed: unknown = JSON.parse(
+          decodeUtf8(bytes.subarray(8, 8 + metaLen)),
+        );
+        if (isPlainObject(parsed)) meta = parsed;
+      } catch {
+        // Ignore malformed preview metadata and fall back to image bytes.
+      }
+    }
+    const imgBytes = bytes.slice(8 + metaLen);
+    if (imgBytes.byteLength === 0) return null;
+    const declaredMime =
+      typeof meta?.image_type === "string" &&
+      meta.image_type.startsWith("image/")
+        ? meta.image_type
+        : undefined;
+    return {
+      eventType,
+      bytes: imgBytes,
+      mimeType: declaredMime ?? detectImageMimeType(imgBytes),
+      promptId:
+        typeof meta?.prompt_id === "string" ? meta.prompt_id : undefined,
+      nodeId:
+        typeof meta?.display_node === "string"
+          ? meta.display_node
+          : typeof meta?.node_id === "string"
+            ? meta.node_id
+            : undefined,
+    };
+  }
+
+  return null;
+}
+
+function toExactArrayBuffer(bytes: Uint8Array): ArrayBuffer {
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  return copy.buffer;
+}
+
+function extensionForMime(mimeType: string): string {
+  const lower = mimeType.toLowerCase();
+  if (lower === "image/jpeg" || lower === "image/jpg") return "jpg";
+  if (lower === "image/webp") return "webp";
+  return "png";
+}
+
+function formatNodeErrors(
+  topError: unknown,
+  nodeErrors: Record<string, unknown> | undefined,
+): string {
+  const parts: string[] = [];
+  if (isPlainObject(topError) && typeof topError.message === "string") {
+    parts.push(topError.message);
+  } else if (typeof topError === "string" && topError.trim()) {
+    parts.push(topError.trim());
+  }
+
+  if (nodeErrors) {
+    for (const [nodeId, details] of Object.entries(nodeErrors)) {
+      if (!isPlainObject(details)) continue;
+      const cls =
+        typeof details.class_type === "string" ? details.class_type : "Node";
+      const errs = Array.isArray(details.errors)
+        ? details.errors
+            .map((e) =>
+              isPlainObject(e) && typeof e.message === "string"
+                ? e.details
+                  ? `${e.message}: ${String(e.details)}`
+                  : e.message
+                : String(e),
+            )
+            .join("; ")
+        : "";
+      parts.push(`#${nodeId} (${cls})${errs ? `: ${errs}` : ""}`);
+    }
+  }
+
+  return parts.length > 0
+    ? `ComfyUI rejected prompt: ${parts.join(" | ")}`
+    : "ComfyUI rejected prompt with node errors";
+}
+
+function extractQueuePromptId(entry: unknown): string | null {
+  if (Array.isArray(entry) && entry.length >= 2 && typeof entry[1] === "string") {
+    return entry[1];
+  }
+  return null;
+}
+
+function extractHistoryError(entry: ComfyHistoryEntry): string {
+  const messages = entry.status?.messages;
+  if (Array.isArray(messages)) {
+    for (const msg of messages) {
+      if (
+        Array.isArray(msg) &&
+        msg[0] === "execution_error" &&
+        isPlainObject(msg[1])
+      ) {
+        const err = msg[1];
+        const node = err.node_type ?? err.node_id ?? "unknown";
+        const exc = err.exception_message ?? err.exception_type ?? "execution error";
+        return `ComfyUI execution failed at ${String(node)}: ${String(exc)}`;
+      }
+    }
+  }
+  return "ComfyUI workflow execution failed";
+}
+
+function isHistoryComplete(entry: ComfyHistoryEntry): boolean {
+  if (entry.status?.status_str === "error") return true;
+  if (entry.status?.completed === true) return true;
+  if (entry.status?.status_str === "success") return true;
+  if (
+    entry.outputs &&
+    Object.keys(entry.outputs).length > 0 &&
+    entry.status?.completed !== false
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function normalizeCapabilitiesPayload(raw: Record<string, unknown>): ComfyCapabilities {
+  const bool = (camel: string, snake: string, fallback = false): boolean => {
+    const val = raw[camel] ?? raw[snake];
+    return typeof val === "boolean" ? val : fallback;
+  };
+  const proto = raw.protocolVersion ?? raw.protocol_version;
+  const version = raw.comfyuiVersion ?? raw.comfyui_version;
+  return {
+    bridgeAvailable: bool("bridgeAvailable", "bridge_available", true),
+    protocolVersion: typeof proto === "number" && Number.isFinite(proto) ? proto : 1,
+    ...(typeof version === "string" && version.trim()
+      ? { comfyuiVersion: version.trim() }
+      : {}),
+    rawBlobTransfer: bool("rawBlobTransfer", "raw_blob_transfer", false),
+    workflowSync: bool("workflowSync", "workflow_sync", false),
+    preflight: bool("preflight", "preflight", false),
+    rawOutputTransfer: bool("rawOutputTransfer", "raw_output_transfer", false),
+    jobsApi: bool("jobsApi", "jobs_api", false),
+  };
+}
+
+function normalizePreflightPayload(raw: Record<string, unknown>): ComfyPreflightResult {
+  const missingNodesRaw = raw.missingNodes ?? raw.missing_nodes;
+  const missingNodes = Array.isArray(missingNodesRaw)
+    ? missingNodesRaw.filter((item): item is string => typeof item === "string")
+    : [];
+
+  const missingModelsRaw = raw.missingModels ?? raw.missing_models;
+  const missingModels: ComfyPreflightMissingModel[] = Array.isArray(missingModelsRaw)
+    ? missingModelsRaw.filter(isPlainObject).map((item) => ({
+        classType: String(item.classType ?? item.class_type ?? ""),
+        field: String(item.field ?? ""),
+        requested: String(item.requested ?? ""),
+        normalizedMatch:
+          typeof item.normalizedMatch === "string"
+            ? item.normalizedMatch
+            : typeof item.normalized_match === "string"
+              ? item.normalized_match
+              : null,
+      }))
+    : [];
+
+  const pathRemapsRaw = raw.pathRemaps ?? raw.path_remaps;
+  const pathRemaps: Record<string, string> = {};
+  if (isPlainObject(pathRemapsRaw)) {
+    for (const [k, v] of Object.entries(pathRemapsRaw)) {
+      if (typeof v === "string") pathRemaps[k] = v;
+    }
+  }
+
+  return {
+    ok:
+      typeof raw.ok === "boolean"
+        ? raw.ok
+        : missingNodes.length === 0 && missingModels.length === 0,
+    missingNodes,
+    missingModels,
+    pathRemaps,
+  };
+}
+
+export class ComfyUiClient {
+  private readonly fetchImpl: ComfyFetch;
+  private readonly WebSocketImpl?: ComfyWebSocketConstructor;
+  private readonly logger?: ComfyClientLogger;
+  private readonly now: () => number;
+  private readonly pollIntervalMs: number;
+  private readonly defaultTimeoutMs: number;
+  private multipartInitialized = false;
+
+  constructor(options: ComfyUiClientOptions = {}) {
+    this.fetchImpl =
+      options.fetchImpl ?? ((url, init) => globalThis.fetch(url, init));
+    this.WebSocketImpl =
+      options.WebSocketImpl ??
+      (typeof globalThis.WebSocket === "function"
+        ? (globalThis.WebSocket as unknown as ComfyWebSocketConstructor)
+        : undefined);
+    this.logger = options.logger;
+    this.now = options.now ?? (() => Date.now());
+    this.pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
+    this.defaultTimeoutMs =
+      options.defaultTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+  }
+
+  private logWarn(message: string, context?: unknown): void {
+    this.logger?.warn(message, context ? sanitizeLogValue(context) : undefined);
+  }
+
+  private async request(
+    config: ComfyConnectionConfig,
+    path: string,
+    init: RequestInit = {},
+    options: ComfyRequestOptions = {},
+  ): Promise<Response> {
+    const baseUrl = normalizeComfyBaseUrl(config.baseUrl);
+    if (options.isCancelled?.()) {
+      throw new ComfyClientError("cancelled", "ComfyUI request cancelled");
+    }
+
+    const url = `${baseUrl}${path.startsWith("/") ? path : `/${path}`}`;
+    const timeoutMs = options.timeoutMs ?? this.defaultTimeoutMs;
+    const controller = new AbortController();
+    let timedOut = false;
+    let cancelled = false;
+
+    const timeoutHandle =
+      timeoutMs > 0
+        ? setTimeout(() => {
+            timedOut = true;
+            controller.abort();
+          }, timeoutMs)
+        : undefined;
+
+    const cancelHandle = options.isCancelled
+      ? setInterval(() => {
+          if (options.isCancelled?.()) {
+            cancelled = true;
+            controller.abort();
+          }
+        }, CANCEL_CHECK_INTERVAL_MS)
+      : undefined;
+
+    const mergedHeaders = new Headers(init.headers);
+    const trimmedToken = config.token?.trim();
+    if (trimmedToken && !mergedHeaders.has("Authorization")) {
+      mergedHeaders.set("Authorization", `Bearer ${trimmedToken}`);
+    }
+
+    try {
+      const response = await this.fetchImpl(url, {
+        ...init,
+        headers: mergedHeaders,
+        signal: controller.signal,
+      });
+
+      if (response.status === 401 || response.status === 403) {
+        throw new ComfyClientError(
+          "unauthorized",
+          `ComfyUI authentication failed (HTTP ${response.status})`,
+          { status: response.status },
+        );
+      }
+
+      return response;
+    } catch (error) {
+      if (cancelled || options.isCancelled?.()) {
+        throw new ComfyClientError("cancelled", "ComfyUI request cancelled", {
+          cause: error,
+        });
+      }
+      if (timedOut) {
+        throw new ComfyClientError(
+          "timeout",
+          `ComfyUI request timed out after ${timeoutMs}ms`,
+          { cause: error },
+        );
+      }
+      throw classifyNetworkError(error, baseUrl);
+    } finally {
+      if (timeoutHandle) clearTimeout(timeoutHandle);
+      if (cancelHandle) clearInterval(cancelHandle);
+    }
+  }
+
+  private async parseJsonResponse<T>(
+    response: Response,
+    context: string,
+  ): Promise<T> {
+    const text = await response.text();
+    try {
+      return JSON.parse(text) as T;
+    } catch (error) {
+      throw new ComfyClientError(
+        "protocol_error",
+        `Invalid JSON response from ComfyUI (${context})`,
+        { status: response.status, cause: error },
+      );
+    }
+  }
+
+  async probeCapabilities(
+    config: ComfyConnectionConfig,
+    options: ComfyRequestOptions = {},
+  ): Promise<ComfyCapabilities> {
+    const timeoutMs = options.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
+
+    const bridgeResp = await this.request(
+      config,
+      "/henjicc/ps/capabilities",
+      { method: "GET" },
+      { ...options, timeoutMs },
+    );
+
+    if (bridgeResp.ok) {
+      const data = await this.parseJsonResponse<unknown>(
+        bridgeResp,
+        "/henjicc/ps/capabilities",
+      );
+      if (isPlainObject(data)) {
+        return normalizeCapabilitiesPayload(data);
+      }
+    } else if (bridgeResp.status !== 404 && bridgeResp.status !== 405) {
+      throw new ComfyClientError(
+        "http_error",
+        `ComfyUI capabilities check failed (HTTP ${bridgeResp.status})`,
+        { status: bridgeResp.status },
+      );
+    }
+
+    // Fallback: vanilla ComfyUI server probe
+    const statsResp = await this.request(
+      config,
+      "/system_stats",
+      { method: "GET" },
+      { ...options, timeoutMs },
+    );
+
+    if (!statsResp.ok) {
+      throw new ComfyClientError(
+        "http_error",
+        `ComfyUI /system_stats probe failed (HTTP ${statsResp.status})`,
+        { status: statsResp.status },
+      );
+    }
+
+    const stats = await this.parseJsonResponse<unknown>(
+      statsResp,
+      "/system_stats",
+    );
+    const comfyuiVersion =
+      isPlainObject(stats) &&
+      isPlainObject(stats.system) &&
+      typeof stats.system.comfyui_version === "string"
+        ? stats.system.comfyui_version
+        : undefined;
+
+    return {
+      bridgeAvailable: false,
+      protocolVersion: 0,
+      ...(comfyuiVersion ? { comfyuiVersion } : {}),
+      rawBlobTransfer: false,
+      workflowSync: false,
+      preflight: false,
+      rawOutputTransfer: false,
+      jobsApi: false,
+    };
+  }
+
+  async fetchObjectInfo(
+    config: ComfyConnectionConfig,
+    nodeClasses?: string[],
+    options: ComfyRequestOptions = {},
+  ): Promise<Record<string, unknown>> {
+    const uniqueClasses = Array.from(
+      new Set((nodeClasses ?? []).map((c) => c.trim()).filter(Boolean)),
+    );
+
+    if (uniqueClasses.length > 0 && uniqueClasses.length <= 8) {
+      const merged: Record<string, unknown> = {};
+      for (const cls of uniqueClasses) {
+        const resp = await this.request(
+          config,
+          `/object_info/${encodeURIComponent(cls)}`,
+          { method: "GET" },
+          options,
+        );
+        if (resp.status === 404) continue;
+        if (!resp.ok) {
+          throw new ComfyClientError(
+            "http_error",
+            `ComfyUI /object_info/${cls} failed (HTTP ${resp.status})`,
+            { status: resp.status },
+          );
+        }
+        const chunk = await this.parseJsonResponse<unknown>(
+          resp,
+          `/object_info/${cls}`,
+        );
+        if (isPlainObject(chunk)) {
+          Object.assign(merged, chunk);
+        }
+      }
+      return merged;
+    }
+
+    const resp = await this.request(
+      config,
+      "/object_info",
+      { method: "GET" },
+      options,
+    );
+    if (!resp.ok) {
+      throw new ComfyClientError(
+        "http_error",
+        `ComfyUI /object_info failed (HTTP ${resp.status})`,
+        { status: resp.status },
+      );
+    }
+    const parsed = await this.parseJsonResponse<unknown>(resp, "/object_info");
+    if (!isPlainObject(parsed)) {
+      throw new ComfyClientError(
+        "protocol_error",
+        "Expected JSON object from ComfyUI /object_info",
+      );
+    }
+    return parsed;
+  }
+
+  async listRemoteWorkflows(
+    config: ComfyConnectionConfig,
+    options: ComfyRequestOptions = {},
+  ): Promise<ComfyWorkflowSummary[]> {
+    const resp = await this.request(
+      config,
+      "/henjicc/ps/workflows",
+      { method: "GET" },
+      options,
+    );
+    if (!resp.ok) {
+      throw new ComfyClientError(
+        "http_error",
+        `Failed to list remote workflows (HTTP ${resp.status})`,
+        { status: resp.status },
+      );
+    }
+    const parsed = await this.parseJsonResponse<unknown>(
+      resp,
+      "/henjicc/ps/workflows",
+    );
+    if (Array.isArray(parsed)) return parsed as ComfyWorkflowSummary[];
+    if (isPlainObject(parsed) && Array.isArray(parsed.workflows)) {
+      return parsed.workflows as ComfyWorkflowSummary[];
+    }
+    throw new ComfyClientError(
+      "protocol_error",
+      "Unexpected response shape from /henjicc/ps/workflows",
+    );
+  }
+
+  async getRemoteWorkflow(
+    config: ComfyConnectionConfig,
+    workflowId: string,
+    options: ComfyRequestOptions = {},
+  ): Promise<HenjiWorkflowPackage> {
+    const resp = await this.request(
+      config,
+      `/henjicc/ps/workflows/${encodeURIComponent(workflowId)}`,
+      { method: "GET" },
+      options,
+    );
+    if (!resp.ok) {
+      throw new ComfyClientError(
+        "http_error",
+        `Failed to fetch remote workflow "${workflowId}" (HTTP ${resp.status})`,
+        { status: resp.status },
+      );
+    }
+    const parsed = await this.parseJsonResponse<unknown>(
+      resp,
+      `/henjicc/ps/workflows/${workflowId}`,
+    );
+    if (!isPlainObject(parsed) || !isPlainObject(parsed.prompt)) {
+      throw new ComfyClientError(
+        "protocol_error",
+        `Invalid workflow package payload for "${workflowId}"`,
+      );
+    }
+    return parsed as unknown as HenjiWorkflowPackage;
+  }
+
+  async runPreflight(
+    config: ComfyConnectionConfig,
+    pkg: Pick<HenjiWorkflowPackage, "id" | "prompt" | "requirements">,
+    options: ComfyRequestOptions = {},
+  ): Promise<ComfyPreflightResult> {
+    const resp = await this.request(
+      config,
+      "/henjicc/ps/preflight",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          workflow_id: pkg.id,
+          prompt: pkg.prompt,
+          requirements: pkg.requirements,
+        }),
+      },
+      options,
+    );
+    if (!resp.ok) {
+      throw new ComfyClientError(
+        "http_error",
+        `ComfyUI preflight failed (HTTP ${resp.status})`,
+        { status: resp.status },
+      );
+    }
+    const parsed = await this.parseJsonResponse<unknown>(
+      resp,
+      "/henjicc/ps/preflight",
+    );
+    if (!isPlainObject(parsed)) {
+      throw new ComfyClientError(
+        "protocol_error",
+        "Unexpected preflight response shape",
+      );
+    }
+    return normalizePreflightPayload(parsed);
+  }
+
+  async uploadMedia(
+    config: ComfyConnectionConfig,
+    media: ComfyUploadMedia,
+    caps: ComfyCapabilities,
+    options: ComfyRequestOptions = {},
+  ): Promise<ComfyUploadResult> {
+    const baseUrl = normalizeComfyBaseUrl(config.baseUrl);
+
+    if (caps.rawBlobTransfer) {
+      let payloadBytes: Uint8Array;
+      let formatHeader: string;
+      let contentType: string;
+      let widthHeader: string | undefined;
+      let heightHeader: string | undefined;
+
+      if (media.kind === "raw") {
+        if (isLocalOrLanHost(baseUrl)) {
+          payloadBytes = media.pixels;
+          formatHeader =
+            media.channels === 4
+              ? "raw-rgba8"
+              : media.channels === 3
+                ? "raw-rgb8"
+                : "raw-gray8";
+          contentType = "application/octet-stream";
+          widthHeader = String(media.width);
+          heightHeader = String(media.height);
+        } else {
+          payloadBytes = encodePng(
+            media.pixels,
+            media.width,
+            media.height,
+            media.channels,
+          );
+          formatHeader = "image/png";
+          contentType = "image/png";
+        }
+      } else if (media.kind === "dataUrl") {
+        const parsed = parseDataUrl(media.dataUrl);
+        payloadBytes = parsed ? parsed.bytes : base64ToUint8Array(media.dataUrl);
+        formatHeader = parsed?.mimeType ?? detectImageMimeType(payloadBytes);
+        contentType = formatHeader;
+      } else {
+        payloadBytes = media.bytes;
+        formatHeader = media.mimeType || detectImageMimeType(payloadBytes);
+        contentType = formatHeader;
+      }
+
+      const digest = sha256Hex(payloadBytes);
+
+      // 1. Deduplication check: 0 bytes uploaded on cache hit!
+      const headResp = await this.request(
+        config,
+        `/henjicc/ps/blob/${digest}`,
+        { method: "HEAD" },
+        options,
+      );
+      if (headResp.status === 200) {
+        const cachedPath = headResp.headers.get(HENJI_BRIDGE_HEADERS.inputPath);
+        if (cachedPath && cachedPath.trim()) {
+          return {
+            inputPath: cachedPath.trim(),
+            sha256: digest,
+            deduplicated: true,
+          };
+        }
+      }
+
+      // 2. Upload raw/encoded blob to bridge endpoint
+      const uploadHeaders: Record<string, string> = {
+        "Content-Type": contentType,
+        [HENJI_BRIDGE_HEADERS.format]: formatHeader,
+        [HENJI_BRIDGE_HEADERS.sha256]: digest,
+      };
+      if (widthHeader && heightHeader) {
+        uploadHeaders[HENJI_BRIDGE_HEADERS.width] = widthHeader;
+        uploadHeaders[HENJI_BRIDGE_HEADERS.height] = heightHeader;
+      }
+
+      const postResp = await this.request(
+        config,
+        "/henjicc/ps/blob",
+        {
+          method: "POST",
+          headers: uploadHeaders,
+          body: toExactArrayBuffer(payloadBytes),
+        },
+        options,
+      );
+
+      if (!postResp.ok) {
+        throw new ComfyClientError(
+          "http_error",
+          `ComfyUI bridge blob upload failed (HTTP ${postResp.status})`,
+          { status: postResp.status },
+        );
+      }
+
+      const headerPath = postResp.headers.get(HENJI_BRIDGE_HEADERS.inputPath);
+      if (headerPath && headerPath.trim()) {
+        return {
+          inputPath: headerPath.trim(),
+          sha256: digest,
+          deduplicated: false,
+        };
+      }
+
+      const body = await this.parseJsonResponse<unknown>(
+        postResp,
+        "/henjicc/ps/blob",
+      );
+      if (isPlainObject(body)) {
+        const inputPath =
+          typeof body.inputPath === "string"
+            ? body.inputPath
+            : typeof body.input_path === "string"
+              ? body.input_path
+              : typeof body.name === "string"
+                ? body.subfolder
+                  ? `${String(body.subfolder)}/${body.name}`
+                  : body.name
+                : "";
+        if (inputPath) {
+          return { inputPath, sha256: digest, deduplicated: false };
+        }
+      }
+      throw new ComfyClientError(
+        "protocol_error",
+        "ComfyUI bridge blob upload did not return an input path",
+      );
+    }
+
+    // Vanilla ComfyUI fallback: PNG-encode if raw, upload via UXP-safe multipart /upload/image
+    let encodedBytes: Uint8Array;
+    let mimeType: string;
+    if (media.kind === "raw") {
+      encodedBytes = encodePng(
+        media.pixels,
+        media.width,
+        media.height,
+        media.channels,
+      );
+      mimeType = "image/png";
+    } else if (media.kind === "dataUrl") {
+      const parsed = parseDataUrl(media.dataUrl);
+      encodedBytes = parsed ? parsed.bytes : base64ToUint8Array(media.dataUrl);
+      mimeType = parsed?.mimeType ?? detectImageMimeType(encodedBytes);
+    } else {
+      encodedBytes = media.bytes;
+      mimeType = media.mimeType || detectImageMimeType(encodedBytes);
+    }
+
+    const digest = sha256Hex(encodedBytes);
+    const filename = `henjicc_${digest.slice(0, 16)}.${extensionForMime(mimeType)}`;
+
+    if (!this.multipartInitialized && typeof FormData !== "undefined") {
+      try {
+        installUxpMultipartCompatibility();
+      } catch (error) {
+        this.logWarn("UXP multipart init skipped", { error });
+      }
+      this.multipartInitialized = true;
+    }
+
+    const form = new FormData();
+    const blob = new Blob([toExactArrayBuffer(encodedBytes)], { type: mimeType });
+    form.append("image", blob, filename);
+    form.append("type", "input");
+    form.append("overwrite", "true");
+
+    const preparedInit =
+      (await prepareUxpMultipart({
+        method: "POST",
+        body: form,
+      })) ?? { method: "POST", body: form };
+
+    const resp = await this.request(
+      config,
+      "/upload/image",
+      preparedInit,
+      options,
+    );
+
+    if (!resp.ok) {
+      throw new ComfyClientError(
+        "http_error",
+        `ComfyUI /upload/image failed (HTTP ${resp.status})`,
+        { status: resp.status },
+      );
+    }
+
+    const parsed = await this.parseJsonResponse<unknown>(resp, "/upload/image");
+    if (!isPlainObject(parsed) || typeof parsed.name !== "string") {
+      throw new ComfyClientError(
+        "protocol_error",
+        "ComfyUI /upload/image returned unexpected response",
+      );
+    }
+
+    const subfolder =
+      typeof parsed.subfolder === "string" ? parsed.subfolder : "";
+    const inputPath = subfolder ? `${subfolder}/${parsed.name}` : parsed.name;
+    return {
+      inputPath,
+      sha256: digest,
+      deduplicated: false,
+      name: parsed.name,
+      subfolder,
+    };
+  }
+
+  async submitPrompt(
+    config: ComfyConnectionConfig,
+    prompt: ComfyApiPrompt,
+    clientId: string,
+    options: ComfyRequestOptions = {},
+  ): Promise<ComfySubmitPromptResult> {
+    const resp = await this.request(
+      config,
+      "/prompt",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ prompt, client_id: clientId }),
+      },
+      options,
+    );
+
+    const parsed = await this.parseJsonResponse<unknown>(resp, "/prompt");
+    if (!isPlainObject(parsed)) {
+      throw new ComfyClientError(
+        "protocol_error",
+        `Unexpected /prompt response (HTTP ${resp.status})`,
+        { status: resp.status },
+      );
+    }
+
+    const nodeErrors = isPlainObject(parsed.node_errors)
+      ? parsed.node_errors
+      : undefined;
+    const hasNodeErrors =
+      nodeErrors !== undefined && Object.keys(nodeErrors).length > 0;
+
+    if (!resp.ok || parsed.error || hasNodeErrors) {
+      throw new ComfyClientError(
+        "node_errors",
+        formatNodeErrors(parsed.error, nodeErrors),
+        { status: resp.status, nodeErrors },
+      );
+    }
+
+    if (typeof parsed.prompt_id !== "string" || !parsed.prompt_id.trim()) {
+      throw new ComfyClientError(
+        "protocol_error",
+        "ComfyUI /prompt succeeded without returning prompt_id",
+        { status: resp.status },
+      );
+    }
+
+    return {
+      promptId: parsed.prompt_id,
+      number: typeof parsed.number === "number" ? parsed.number : undefined,
+      nodeErrors,
+    };
+  }
+
+  async getHistory(
+    config: ComfyConnectionConfig,
+    promptId: string,
+    options: ComfyRequestOptions = {},
+  ): Promise<ComfyHistoryEntry | null> {
+    const resp = await this.request(
+      config,
+      `/history/${encodeURIComponent(promptId)}`,
+      { method: "GET" },
+      options,
+    );
+    if (!resp.ok) {
+      throw new ComfyClientError(
+        "http_error",
+        `ComfyUI /history failed (HTTP ${resp.status})`,
+        { status: resp.status },
+      );
+    }
+    const parsed = await this.parseJsonResponse<unknown>(
+      resp,
+      `/history/${promptId}`,
+    );
+    if (!isPlainObject(parsed)) return null;
+    const entry = parsed[promptId];
+    return isPlainObject(entry) ? (entry as ComfyHistoryEntry) : null;
+  }
+
+  async getQueue(
+    config: ComfyConnectionConfig,
+    options: ComfyRequestOptions = {},
+  ): Promise<ComfyQueueSnapshot> {
+    const resp = await this.request(
+      config,
+      "/queue",
+      { method: "GET" },
+      options,
+    );
+    if (!resp.ok) {
+      throw new ComfyClientError(
+        "http_error",
+        `ComfyUI /queue failed (HTTP ${resp.status})`,
+        { status: resp.status },
+      );
+    }
+    const parsed = await this.parseJsonResponse<unknown>(resp, "/queue");
+    if (!isPlainObject(parsed)) {
+      throw new ComfyClientError(
+        "protocol_error",
+        "Unexpected /queue response shape",
+      );
+    }
+    return {
+      queue_running: Array.isArray(parsed.queue_running)
+        ? (parsed.queue_running as unknown[][])
+        : [],
+      queue_pending: Array.isArray(parsed.queue_pending)
+        ? (parsed.queue_pending as unknown[][])
+        : [],
+    };
+  }
+
+  /**
+   * Safely cancels a prompt without blindly interrupting another user's running job.
+   */
+  async cancelPrompt(
+    config: ComfyConnectionConfig,
+    promptId: string,
+    caps?: ComfyCapabilities,
+    options: ComfyRequestOptions = {},
+  ): Promise<ComfyCancelResult> {
+    if (caps?.jobsApi) {
+      const resp = await this.request(
+        config,
+        `/api/jobs/${encodeURIComponent(promptId)}/cancel`,
+        { method: "POST" },
+        { ...options, timeoutMs: options.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS },
+      );
+      if (resp.ok) {
+        return { cancelled: true, method: "jobs_api" };
+      }
+    }
+
+    const queue = await this.getQueue(config, {
+      ...options,
+      timeoutMs: options.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS,
+    });
+
+    const isPending = queue.queue_pending.some(
+      (entry) => extractQueuePromptId(entry) === promptId,
+    );
+    if (isPending) {
+      const delResp = await this.request(
+        config,
+        "/queue",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ delete: [promptId] }),
+        },
+        { ...options, timeoutMs: options.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS },
+      );
+      return { cancelled: delResp.ok, method: "queue_delete" };
+    }
+
+    const isRunning = queue.queue_running.some(
+      (entry) => extractQueuePromptId(entry) === promptId,
+    );
+    if (isRunning) {
+      const intResp = await this.request(
+        config,
+        "/interrupt",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ prompt_id: promptId }),
+        },
+        { ...options, timeoutMs: options.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS },
+      );
+      return { cancelled: intResp.ok, method: "interrupt" };
+    }
+
+    return { cancelled: false, method: "not_found" };
+  }
+
+  async downloadOutput(
+    config: ComfyConnectionConfig,
+    fileRef: ComfyRemoteFileRef,
+    options: ComfyRequestOptions & {
+      raw?: boolean;
+      caps?: ComfyCapabilities;
+    } = {},
+  ): Promise<ComfyDownloadedOutput> {
+    const params = new URLSearchParams({
+      filename: fileRef.filename,
+      subfolder: fileRef.subfolder ?? "",
+      type: fileRef.type ?? "output",
+    });
+
+    if (options.raw && options.caps?.rawOutputTransfer) {
+      params.set("format", "raw");
+      const resp = await this.request(
+        config,
+        `/henjicc/ps/output?${params.toString()}`,
+        { method: "GET" },
+        options,
+      );
+      if (!resp.ok) {
+        throw new ComfyClientError(
+          "http_error",
+          `ComfyUI raw output download failed (HTTP ${resp.status})`,
+          { status: resp.status },
+        );
+      }
+      const bytes = new Uint8Array(await resp.arrayBuffer());
+      const rawFormatHeader = resp.headers.get(HENJI_BRIDGE_HEADERS.format);
+      const widthHeader = Number(resp.headers.get(HENJI_BRIDGE_HEADERS.width));
+      const heightHeader = Number(resp.headers.get(HENJI_BRIDGE_HEADERS.height));
+      if (
+        rawFormatHeader === "raw-rgba8" ||
+        rawFormatHeader === "raw-rgb8" ||
+        rawFormatHeader === "raw-gray8"
+      ) {
+        const channels: 1 | 3 | 4 =
+          rawFormatHeader === "raw-rgba8"
+            ? 4
+            : rawFormatHeader === "raw-rgb8"
+              ? 3
+              : 1;
+        const width = Number.isFinite(widthHeader) ? widthHeader : undefined;
+        const height = Number.isFinite(heightHeader) ? heightHeader : undefined;
+        const pngBytes =
+          width && height ? encodePng(bytes, width, height, channels) : bytes;
+        return {
+          bytes,
+          mimeType: "application/octet-stream",
+          dataUrl: uint8ArrayToDataUrl(pngBytes, "image/png"),
+          width,
+          height,
+          rawFormat: rawFormatHeader,
+        };
+      }
+      const mimeType = detectImageMimeType(bytes);
+      return {
+        bytes,
+        mimeType,
+        dataUrl: uint8ArrayToDataUrl(bytes, mimeType),
+      };
+    }
+
+    const resp = await this.request(
+      config,
+      `/view?${params.toString()}`,
+      { method: "GET" },
+      options,
+    );
+    if (!resp.ok) {
+      throw new ComfyClientError(
+        "http_error",
+        `ComfyUI /view download failed (HTTP ${resp.status})`,
+        { status: resp.status },
+      );
+    }
+
+    const bytes = new Uint8Array(await resp.arrayBuffer());
+    const contentType = resp.headers.get("content-type")?.split(";")[0]?.trim();
+    const mimeType =
+      contentType && contentType.startsWith("image/")
+        ? contentType
+        : detectImageMimeType(bytes);
+
+    return {
+      bytes,
+      mimeType,
+      dataUrl: uint8ArrayToDataUrl(bytes, mimeType),
+    };
+  }
+
+  /**
+   * Watches a submitted prompt via WebSocket + bounded HTTP `/history/{promptId}` fallback.
+   * WS drops or missing WebSocket support never lose task completion.
+   */
+  watchExecution(
+    config: ComfyConnectionConfig,
+    promptId: string,
+    clientId: string,
+    options: ComfyWatchOptions = {},
+  ): Promise<ComfyHistoryEntry> {
+    const baseUrl = normalizeComfyBaseUrl(config.baseUrl);
+    const timeoutMs = options.timeoutMs ?? DEFAULT_WATCH_TIMEOUT_MS;
+    const pollIntervalMs = options.pollIntervalMs ?? this.pollIntervalMs;
+    const previewThrottleMs =
+      options.previewThrottleMs ?? DEFAULT_PREVIEW_THROTTLE_MS;
+    const maxReconnects = options.maxReconnects ?? DEFAULT_MAX_RECONNECTS;
+
+    if (options.isCancelled?.()) {
+      return Promise.reject(
+        new ComfyClientError("cancelled", "ComfyUI execution cancelled"),
+      );
+    }
+
+    return new Promise<ComfyHistoryEntry>((resolve, reject) => {
+      let settled = false;
+      let ws: ComfyWebSocketLike | null = null;
+      let reconnectCount = 0;
+      let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+      let pollTimer: ReturnType<typeof setTimeout> | undefined;
+      let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
+      let cancelTimer: ReturnType<typeof setInterval> | undefined;
+      let pollInFlight = false;
+      let lastPreviewAt = -Infinity;
+
+      const liveState: ComfyLiveTaskState = { phase: "queued" };
+
+      const emitState = (patch: Partial<ComfyLiveTaskState>) => {
+        if (settled) return;
+        Object.assign(liveState, patch);
+        options.onState?.({ ...liveState });
+      };
+
+      const closeSocket = () => {
+        if (!ws) return;
+        const current = ws;
+        ws = null;
+        current.onopen = null;
+        current.onmessage = null;
+        current.onerror = null;
+        current.onclose = null;
+        try {
+          current.close(1000, "done");
+        } catch {
+          // Ignore close errors on already-closed sockets.
+        }
+      };
+
+      const cleanup = () => {
+        if (reconnectTimer) {
+          clearTimeout(reconnectTimer);
+          reconnectTimer = undefined;
+        }
+        if (pollTimer) {
+          clearTimeout(pollTimer);
+          pollTimer = undefined;
+        }
+        if (timeoutTimer) {
+          clearTimeout(timeoutTimer);
+          timeoutTimer = undefined;
+        }
+        if (cancelTimer) {
+          clearInterval(cancelTimer);
+          cancelTimer = undefined;
+        }
+        closeSocket();
+      };
+
+      const settleResolve = (entry: ComfyHistoryEntry) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(entry);
+      };
+
+      const settleReject = (error: unknown) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(error);
+      };
+
+      const scheduleNextPoll = () => {
+        if (settled) return;
+        if (pollTimer) clearTimeout(pollTimer);
+        pollTimer = setTimeout(() => {
+          void checkHistory();
+        }, pollIntervalMs);
+      };
+
+      const checkHistory = async () => {
+        if (settled || pollInFlight) return;
+        if (options.isCancelled?.()) {
+          settleReject(
+            new ComfyClientError("cancelled", "ComfyUI execution cancelled"),
+          );
+          return;
+        }
+        pollInFlight = true;
+        try {
+          const entry = await this.getHistory(config, promptId, {
+            isCancelled: options.isCancelled,
+            timeoutMs: Math.min(timeoutMs, 15_000),
+          });
+          if (settled) return;
+          if (entry && isHistoryComplete(entry)) {
+            if (entry.status?.status_str === "error") {
+              settleReject(
+                new ComfyClientError(
+                  "execution_error",
+                  extractHistoryError(entry),
+                ),
+              );
+              return;
+            }
+            settleResolve(entry);
+            return;
+          }
+        } catch (error) {
+          if (settled) return;
+          if (
+            error instanceof ComfyClientError &&
+            (error.code === "cancelled" || error.code === "unauthorized")
+          ) {
+            settleReject(error);
+            return;
+          }
+          this.logWarn("ComfyUI history poll transient error", {
+            promptId,
+            error,
+          });
+        } finally {
+          pollInFlight = false;
+          if (!settled) scheduleNextPoll();
+        }
+      };
+
+      const handleTextMessage = (rawText: string) => {
+        if (settled) return;
+        let msg: unknown;
+        try {
+          msg = JSON.parse(rawText);
+        } catch {
+          return;
+        }
+        if (!isPlainObject(msg) || typeof msg.type !== "string") return;
+        const data = isPlainObject(msg.data) ? msg.data : {};
+        const msgPromptId =
+          typeof data.prompt_id === "string" ? data.prompt_id : undefined;
+
+        if (msgPromptId && msgPromptId !== promptId) {
+          return;
+        }
+
+        switch (msg.type) {
+          case "status": {
+            const execInfo =
+              isPlainObject(data.status) && isPlainObject(data.status.exec_info)
+                ? data.status.exec_info
+                : undefined;
+            if (
+              execInfo &&
+              typeof execInfo.queue_remaining === "number" &&
+              liveState.phase === "queued"
+            ) {
+              emitState({ queuePosition: execInfo.queue_remaining });
+            }
+            break;
+          }
+          case "execution_start":
+            emitState({ phase: "executing" });
+            break;
+          case "executing": {
+            if (data.node === null || data.node === undefined) {
+              // Execution finished for this prompt; verify via authoritative history.
+              if (msgPromptId === promptId) {
+                void checkHistory();
+              }
+            } else {
+              const nodeId = String(data.node);
+              emitState({
+                phase: "executing",
+                currentNodeId: nodeId,
+                currentNodeTitle: options.nodeTitles?.[nodeId],
+              });
+            }
+            break;
+          }
+          case "progress": {
+            const step = Number(data.value);
+            const maxSteps = Number(data.max);
+            emitState({
+              phase: "executing",
+              ...(Number.isFinite(step) ? { step } : {}),
+              ...(Number.isFinite(maxSteps) ? { maxSteps } : {}),
+              ...(data.node !== undefined
+                ? {
+                    currentNodeId: String(data.node),
+                    currentNodeTitle: options.nodeTitles?.[String(data.node)],
+                  }
+                : {}),
+            });
+            break;
+          }
+          case "execution_cached":
+            emitState({ phase: "executing" });
+            break;
+          case "execution_success":
+            if (msgPromptId === promptId) {
+              void checkHistory();
+            }
+            break;
+          case "executed":
+            if (msgPromptId === promptId) {
+              emitState({ phase: "executing" });
+            }
+            break;
+          case "execution_error": {
+            const nodeLabel = data.node_type ?? data.node_id ?? "unknown";
+            const errMsg =
+              data.exception_message ??
+              data.exception_type ??
+              "ComfyUI execution error";
+            settleReject(
+              new ComfyClientError(
+                "execution_error",
+                `ComfyUI execution failed at ${String(nodeLabel)}: ${String(errMsg)}`,
+              ),
+            );
+            break;
+          }
+          case "execution_interrupted":
+            settleReject(
+              new ComfyClientError(
+                "cancelled",
+                "ComfyUI execution was interrupted on the server",
+              ),
+            );
+            break;
+        }
+      };
+
+      const handleBinaryMessage = (payload: ArrayBuffer | Uint8Array) => {
+        if (settled) return;
+        const frame = parseBinaryPreviewFrame(payload);
+        if (!frame) return;
+        if (frame.promptId && frame.promptId !== promptId) return;
+
+        const nowMs = this.now();
+        if (nowMs - lastPreviewAt < previewThrottleMs) return;
+        lastPreviewAt = nowMs;
+
+        const dataUrl = uint8ArrayToDataUrl(frame.bytes, frame.mimeType);
+        emitState({ previewUrl: dataUrl });
+        options.onPreview?.({
+          bytes: frame.bytes,
+          mimeType: frame.mimeType,
+          dataUrl,
+        });
+      };
+
+      const connectWebSocket = () => {
+        if (settled || !this.WebSocketImpl) return;
+        const wsUrl = toWebSocketUrl(
+          baseUrl,
+          `/ws?clientId=${encodeURIComponent(clientId)}`,
+        );
+
+        let socket: ComfyWebSocketLike;
+        try {
+          socket = new this.WebSocketImpl(wsUrl);
+        } catch (error) {
+          this.logWarn("ComfyUI WebSocket creation failed; using HTTP poll", {
+            error,
+          });
+          return;
+        }
+
+        ws = socket;
+        try {
+          socket.binaryType = "arraybuffer";
+        } catch {
+          // Some test mocks may make binaryType read-only.
+        }
+
+        socket.onopen = () => {
+          reconnectCount = 0;
+        };
+
+        socket.onmessage = (event) => {
+          const data = event.data;
+          if (typeof data === "string") {
+            handleTextMessage(data);
+          } else if (data instanceof ArrayBuffer || data instanceof Uint8Array) {
+            handleBinaryMessage(data);
+          }
+        };
+
+        socket.onerror = () => {
+          // Handled via onclose reconnect / HTTP poll fallback.
+        };
+
+        socket.onclose = () => {
+          if (ws === socket) ws = null;
+          if (settled) return;
+          if (reconnectCount < maxReconnects) {
+            const delayMs = Math.min(5_000, 500 * Math.pow(2, reconnectCount));
+            reconnectCount += 1;
+            reconnectTimer = setTimeout(() => {
+              connectWebSocket();
+            }, delayMs);
+          }
+        };
+      };
+
+      timeoutTimer = setTimeout(() => {
+        settleReject(
+          new ComfyClientError(
+            "timeout",
+            `ComfyUI execution timed out after ${timeoutMs}ms`,
+          ),
+        );
+      }, timeoutMs);
+
+      if (options.isCancelled) {
+        cancelTimer = setInterval(() => {
+          if (options.isCancelled?.()) {
+            settleReject(
+              new ComfyClientError("cancelled", "ComfyUI execution cancelled"),
+            );
+          }
+        }, CANCEL_CHECK_INTERVAL_MS);
+      }
+
+      emitState({ phase: "queued" });
+      connectWebSocket();
+      scheduleNextPoll();
+    });
+  }
+}

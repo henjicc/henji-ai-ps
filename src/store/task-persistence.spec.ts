@@ -825,4 +825,102 @@ describe("task history persistence", () => {
     ]);
     await clearPersistedTaskHistory();
   });
+
+  it("persists and restores ComfyUI checkpoint engine and comfyui-outputs toolResult cleanly", async () => {
+    const comfyCheckpoint = {
+      engine: "comfyui" as const,
+      sdkModelId: "comfyui:inpaint-v1",
+      taskId: "prompt-uuid-123",
+      params: {
+        baseUrl: "http://127.0.0.1:8188",
+        clientId: "henjicc_client_1",
+        workflowId: "inpaint-v1",
+        outputs: [{ nodeId: "9", role: "edit_result" }],
+      },
+      providerId: "comfyui",
+      credentialFingerprint: "fp-123",
+    };
+
+    const comfyToolResult = {
+      kind: "comfyui-outputs" as const,
+      workflowId: "inpaint-v1",
+      workflowName: "Inpaint V1",
+      source: { documentId: 1, width: 1024, height: 1024 },
+      cropPlan: {
+        documentWidth: 1024,
+        documentHeight: 1024,
+        selectionBounds: {
+          left: 100,
+          top: 100,
+          right: 400,
+          bottom: 400,
+          width: 300,
+          height: 300,
+        },
+        cropBounds: {
+          left: 0,
+          top: 0,
+          right: 512,
+          bottom: 512,
+          width: 512,
+          height: 512,
+        },
+        modelInputSize: { width: 512, height: 512 },
+        featherRadius: 12,
+        maskExpandPixels: 0,
+      },
+      outputs: [
+        {
+          nodeId: "9",
+          resultIndex: 0,
+          role: "edit_result" as const,
+          layerName: "Inpaint",
+          remoteFile: {
+            filename: "out_0001.png",
+            subfolder: "",
+            type: "temp" as const,
+          },
+        },
+      ],
+    };
+
+    await persistTaskHistoryImmediately({
+      comfyRunning: makeTask("comfyRunning", {
+        status: "running",
+        completedAt: null,
+        resultUrls: [],
+        registrationReference: null,
+        checkpoint: comfyCheckpoint,
+      }),
+      comfyDone: makeTask("comfyDone", {
+        status: "completed",
+        registrationReference: null,
+        toolResult: comfyToolResult,
+      }),
+    });
+
+    const restored = await loadPersistedTaskHistory();
+    expect(restored.comfyRunning.checkpoint).toEqual(comfyCheckpoint);
+    expect(restored.comfyRunning.interrupted).toBe(true);
+    expect(restored.comfyDone.toolResult).toEqual(comfyToolResult);
+
+    // Invalid checkpoint.engine must be rejected rather than silently coerced.
+    const folder = (await dataFolder.getEntry(
+      HISTORY_FOLDER_NAME,
+    )) as MemoryFolder;
+    const cpFile = (await folder.getEntry(
+      "comfyRunning_checkpoint.json",
+    )) as MemoryFile;
+    cpFile.content = JSON.stringify({
+      ...comfyCheckpoint,
+      engine: "invalid-engine",
+    });
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const restoredWithBadEngine = await loadPersistedTaskHistory();
+    expect(restoredWithBadEngine.comfyRunning.checkpoint).toBeUndefined();
+    expect(useHistoryHealth.getState().issue).toBe("partial");
+    warnSpy.mockRestore();
+
+    await clearPersistedTaskHistory();
+  });
 });

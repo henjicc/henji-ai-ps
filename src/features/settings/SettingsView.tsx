@@ -51,6 +51,7 @@ import { SpPicker } from "../../shared/components/SpPicker";
 import { SpCheckbox } from "../../shared/components/SpCheckbox";
 import { SpSwitch } from "../../shared/components/SpSwitch";
 import { UXPIcon } from "../../shared/components/UXPIcon";
+import { ComfyUiSettingsSection } from "./ComfyUiSettingsSection";
 
 const PROVIDERS = getProviders();
 
@@ -58,7 +59,7 @@ function resolveDefault(saved: string, visible: Model[]): string {
   return saved && visible.some((m) => m.id === saved) ? saved : visible[0]?.id ?? "";
 }
 
-type SettingsTab = "general" | "models";
+type SettingsTab = "general" | "models" | "comfyui";
 
 interface Props {
   onClose: () => void;
@@ -107,6 +108,11 @@ export const SettingsView = ({ onClose }: Props) => {
 
   // Models tab state
   const [, setModelRefreshKey] = useState(0);
+  useEffect(() => {
+    const listener = () => setModelRefreshKey((key) => key + 1);
+    ModelManager.addListener(listener);
+    return () => ModelManager.removeListener(listener);
+  }, []);
   const allModels = ModelManager.getModelsForEnabledProviders();
   const visibleModels = ModelManager.getVisibleModels();
   const editModels = visibleModels.filter(
@@ -297,6 +303,12 @@ export const SettingsView = ({ onClose }: Props) => {
           onClick={() => setSettingsTab("models")}
         >
           <sp-label>{t("tab_settings_models")}</sp-label>
+        </div>
+        <div
+          className={"sp-tab" + (settingsTab === "comfyui" ? " selected" : "")}
+          onClick={() => setSettingsTab("comfyui")}
+        >
+          <sp-label>{t("tab_settings_comfyui")}</sp-label>
         </div>
         <div style={{ flex: 1 }} />
         <sp-action-button quiet onClick={onClose} title={t("btn_close")}>
@@ -682,6 +694,13 @@ export const SettingsView = ({ onClose }: Props) => {
                 )}
               </div>
             </section>
+          </main>
+        </div>
+
+        {/* ComfyUI */}
+        <div style={{ display: settingsTab === "comfyui" ? "block" : "none" }}>
+          <main className="panel">
+            <ComfyUiSettingsSection />
           </main>
         </div>
       </div>

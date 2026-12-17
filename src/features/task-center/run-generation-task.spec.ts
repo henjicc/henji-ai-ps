@@ -124,4 +124,40 @@ describe("runGenerationTask unified lifecycle (3.2)", () => {
     expect(useTaskStore.getState().tasks[taskId].status).toBe("cancelled");
     expect(useTaskStore.getState().tasks[taskId].resultUrls).toEqual([]);
   });
+
+  it("commits comfyToolResult to task store before marking task completed", async () => {
+    mocks.autoPlaceIfActive.mockResolvedValueOnce(undefined);
+    const comfyToolResult = {
+      kind: "comfyui-outputs" as const,
+      workflowId: "cutout-v1",
+      workflowName: "Cutout",
+      source: { documentId: 1, width: 800, height: 600 },
+      outputs: [
+        {
+          nodeId: "7",
+          resultIndex: 0,
+          role: "rgba_cutout" as const,
+          layerName: "Cutout",
+        },
+      ],
+    };
+
+    const outcome = await runGenerationTask({
+      tabType: "edit",
+      modelId: "comfyui:cutout-v1",
+      prompt: "",
+      feather: 0,
+      maskMode: "none",
+      execute: async () => ({
+        resultUrls: ["data:image/png;base64,AAAA"],
+        bounds: { left: 0, top: 0, right: 800, bottom: 600, width: 800, height: 600 },
+        comfyToolResult,
+      }),
+    });
+
+    expect(outcome.status).toBe("completed");
+    expect(outcome.placed).toBe(true);
+    const task = useTaskStore.getState().tasks[outcome.taskId!];
+    expect(task.toolResult).toEqual(comfyToolResult);
+  });
 });

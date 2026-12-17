@@ -17,6 +17,10 @@ const mocks = vi.hoisted(() => ({
   detectVerifiedSelectiveComposite: vi.fn(),
   applyVerifiedSelectiveCompositeMask: vi.fn(),
   getTaskStoreState: vi.fn(),
+  placeComfyOutputs: vi.fn(),
+  applyCropStitchRevealMask: vi.fn(),
+  getComfyAllowedHttpOrigins: vi.fn(() => ["http://127.0.0.1:8188"]),
+  resolveComfyGrayscaleBuffer: vi.fn(),
 }));
 
 vi.mock("../../photoshop/commands/layer", () => ({
@@ -24,6 +28,16 @@ vi.mock("../../photoshop/commands/layer", () => ({
   replaceLayerContent: mocks.replaceLayerContent,
   layerExists: mocks.layerExists,
   applyPlacementMask: mocks.applyPlacementMask,
+}));
+
+vi.mock("../../photoshop/commands/comfy-place", () => ({
+  placeComfyOutputs: mocks.placeComfyOutputs,
+  applyCropStitchRevealMask: mocks.applyCropStitchRevealMask,
+}));
+
+vi.mock("../../infrastructure/comfyui", () => ({
+  getComfyAllowedHttpOrigins: mocks.getComfyAllowedHttpOrigins,
+  resolveComfyGrayscaleBuffer: mocks.resolveComfyGrayscaleBuffer,
 }));
 
 vi.mock("./auto-align-result", () => ({
@@ -589,5 +603,127 @@ describe("aligned result placement", () => {
     expect(mocks.placeImageToSelection).toHaveBeenCalledTimes(2);
     expect(mocks.placeImageToSelection.mock.calls[0][0]).toBe("result-a");
     expect(mocks.placeImageToSelection.mock.calls[1][0]).toBe("result-b");
+  });
+
+  it("routes ComfyUI multi-semantic outputs through placeComfyOutputs with alignment, reveal mask, and grayscale mask decoding", async () => {
+    const task = makeEditTask();
+    task.modelId = "comfyui:hybrid-edit";
+    task.resultUrls = [
+      "data:image/png;base64,EDIT",
+      "data:image/png;base64,MASK",
+    ];
+    task.eraseMask = {
+      width: 2,
+      height: 2,
+      bounds: { left: 20, top: 20, width: 40, height: 40 },
+      documentWidth: 200,
+      documentHeight: 200,
+      expandPixels: 0,
+      data: new Uint8Array([255, 255, 255, 255]),
+    };
+    task.toolResult = {
+      kind: "comfyui-outputs",
+      workflowId: "hybrid-edit",
+      workflowName: "Hybrid Edit",
+      source: { documentId: 7, width: 200, height: 200 },
+      cropPlan: {
+        documentWidth: 200,
+        documentHeight: 200,
+        selectionBounds: {
+          left: 20,
+          top: 20,
+          right: 60,
+          bottom: 60,
+          width: 40,
+          height: 40,
+        },
+        cropBounds: task.selectionBounds!,
+        modelInputSize: { width: 100, height: 100 },
+        featherRadius: 8,
+        maskExpandPixels: 0,
+      },
+      outputs: [
+        {
+          nodeId: "9",
+          resultIndex: 0,
+          role: "edit_result",
+          layerName: "Edited",
+        },
+        {
+          nodeId: "10",
+          resultIndex: 1,
+          role: "ps_mask",
+          remoteFile: {
+            filename: "mask.png",
+            subfolder: "",
+            type: "temp",
+          },
+        },
+      ],
+    };
+
+    const decodedMask = {
+      width: 4,
+      height: 4,
+      data: new Uint8Array(16).fill(200),
+    };
+    mocks.resolveComfyGrayscaleBuffer.mockResolvedValueOnce(decodedMask);
+    mocks.placeComfyOutputs.mockImplementationOnce(async (opts) => {
+      await opts.finalizeEditResult?.(88, {
+        documentId: 7,
+        output: opts.outputs[0],
+        cropPlan: opts.cropPlan,
+      });
+      return {
+        documentId: 7,
+        placed: [
+          { index: 0, role: "edit_result", layerId: 88 },
+          { index: 1, role: "ps_mask", appliedToLayerId: 88 },
+        ],
+        primaryLayerId: 88,
+      };
+    });
+
+    const updatePlacement = vi.fn();
+    await placeResultForTask(task, task.resultUrls[0], updatePlacement);
+
+    expect(mocks.resolveComfyGrayscaleBuffer).toHaveBeenCalledWith(
+      expect.objectContaining({
+        remoteFile: { filename: "mask.png", subfolder: "", type: "temp" },
+        fallbackUrl: "data:image/png;base64,MASK",
+      }),
+    );
+    expect(mocks.placeComfyOutputs).toHaveBeenCalledWith(
+      expect.objectContaining({
+        documentId: 7,
+        allowedHttpOrigins: ["http://127.0.0.1:8188"],
+        deferRegionPlacement: true,
+        applyRevealMask: false,
+        outputs: [
+          expect.objectContaining({
+            role: "edit_result",
+            imageUrl: "data:image/png;base64,EDIT",
+          }),
+          expect.objectContaining({
+            role: "ps_mask",
+            maskBuffer: decodedMask,
+          }),
+        ],
+      }),
+    );
+    expect(mocks.autoAlignPlacedResult).toHaveBeenCalled();
+    expect(mocks.applyPhotometricAdjustment).toHaveBeenCalled();
+    expect(mocks.applyCropStitchRevealMask).toHaveBeenCalledWith(
+      88,
+      expect.objectContaining({ revealMask: task.eraseMask }),
+      7,
+    );
+    expect(updatePlacement).toHaveBeenLastCalledWith(
+      "task-1",
+      expect.objectContaining({
+        layerId: 88,
+        clearPendingPlacement: true,
+      }),
+    );
   });
 });

@@ -11,6 +11,7 @@ export type GenerateControls = GenControls;
 export interface GenerateGenerationInput {
   onPrepared?: RunGenerationInput["onPrepared"];
   onPending?: RunGenerationInput["onPending"];
+  onToolResult?: RunGenerationInput["onToolResult"];
   model: Model;
   prompt: string;
   referenceImages?: string[];
@@ -18,6 +19,7 @@ export interface GenerateGenerationInput {
   isCancelled?: CancelCheck;
   requestId?: string;
   targetDocumentId?: number;
+  targetDocumentSize?: { width: number; height: number };
   /** "Follow selection": coerce the selection to the nearest ratio. */
   followSelection: boolean;
 }
@@ -37,8 +39,10 @@ export async function runGenerateGeneration(
     isCancelled: input.isCancelled,
     requestId: input.requestId,
     targetDocumentId: input.targetDocumentId,
+    targetDocumentSize: input.targetDocumentSize,
     onPrepared: input.onPrepared,
     onPending: input.onPending,
+    onToolResult: input.onToolResult,
     isEditMode: false,
     snapRatio: input.followSelection,
   });

@@ -1,4 +1,5 @@
 import type { DocumentSnapshot, LayerStack } from "./layer-stack";
+import type { ComfyToolTaskResult } from "./comfyui";
 
 export type ToolTaskResult =
   | {
@@ -16,4 +17,5 @@ export type ToolTaskResult =
       kind: "layer-decomposition";
       source: Omit<DocumentSnapshot, "image">;
       stack?: LayerStack;
-    };
+    }
+  | ComfyToolTaskResult;

@@ -1,13 +1,198 @@
-import { app, core, constants } from "../host";
+import { action, app, core, constants, imaging } from "../host";
+import { runInModal } from "../modal";
+import { assertBatchPlaySucceeded } from "../batch-play/result";
 import type {
   DocumentSnapshot,
   LayerStack,
 } from "../../core/types/layer-stack";
+import type { CancelCheck } from "../../core/types";
+import type { ComfyBlendMode } from "../../core/types/comfyui";
+import type { SelectionBounds } from "../queries/selection";
 import { layerPlacement } from "../../core/layer-stack";
+import { resampleGrayscaleMask } from "../../tools/erase/geometry";
 import {
   downloadLayerFile,
   removeImageTempFile,
 } from "../../infrastructure/filesystem/layer-stack-files";
+
+type PsBlendMode = (typeof constants.BlendMode)[keyof typeof constants.BlendMode];
+
+const BLEND_MODE_CONSTANT_KEYS: Record<
+  ComfyBlendMode,
+  keyof typeof constants.BlendMode
+> = {
+  normal: "NORMAL",
+  multiply: "MULTIPLY",
+  screen: "SCREEN",
+  overlay: "OVERLAY",
+  softLight: "SOFTLIGHT",
+  hardLight: "HARDLIGHT",
+  colorDodge: "COLORDODGE",
+  linearDodge: "LINEARDODGE",
+  colorBurn: "COLORBURN",
+  linearBurn: "LINEARBURN",
+  darken: "DARKEN",
+  lighten: "LIGHTEN",
+  difference: "DIFFERENCE",
+  exclusion: "EXCLUSION",
+  hue: "HUE",
+  saturation: "SATURATION",
+  color: "COLOR",
+  luminosity: "LUMINOSITY",
+};
+
+/** Safe mapping of all `ComfyBlendMode` values to Photoshop `constants.BlendMode.*`. */
+export const BLEND_MODE_MAP: Readonly<Record<ComfyBlendMode, PsBlendMode>> = {
+  normal: (constants?.BlendMode?.NORMAL ?? "normal") as PsBlendMode,
+  multiply: (constants?.BlendMode?.MULTIPLY ?? "multiply") as PsBlendMode,
+  screen: (constants?.BlendMode?.SCREEN ?? "screen") as PsBlendMode,
+  overlay: (constants?.BlendMode?.OVERLAY ?? "overlay") as PsBlendMode,
+  softLight: (constants?.BlendMode?.SOFTLIGHT ?? "softLight") as PsBlendMode,
+  hardLight: (constants?.BlendMode?.HARDLIGHT ?? "hardLight") as PsBlendMode,
+  colorDodge: (constants?.BlendMode?.COLORDODGE ?? "colorDodge") as PsBlendMode,
+  linearDodge: (constants?.BlendMode?.LINEARDODGE ??
+    "linearDodge") as PsBlendMode,
+  colorBurn: (constants?.BlendMode?.COLORBURN ?? "colorBurn") as PsBlendMode,
+  linearBurn: (constants?.BlendMode?.LINEARBURN ?? "linearBurn") as PsBlendMode,
+  darken: (constants?.BlendMode?.DARKEN ?? "darken") as PsBlendMode,
+  lighten: (constants?.BlendMode?.LIGHTEN ?? "lighten") as PsBlendMode,
+  difference: (constants?.BlendMode?.DIFFERENCE ?? "difference") as PsBlendMode,
+  exclusion: (constants?.BlendMode?.EXCLUSION ?? "exclusion") as PsBlendMode,
+  hue: (constants?.BlendMode?.HUE ?? "hue") as PsBlendMode,
+  saturation: (constants?.BlendMode?.SATURATION ?? "saturation") as PsBlendMode,
+  color: (constants?.BlendMode?.COLOR ?? "color") as PsBlendMode,
+  luminosity: (constants?.BlendMode?.LUMINOSITY ?? "luminosity") as PsBlendMode,
+};
+
+/** Resolve a `ComfyBlendMode` to the active Photoshop `constants.BlendMode` enum value. */
+export function resolvePhotoshopBlendMode(
+  mode?: ComfyBlendMode,
+): PsBlendMode {
+  if (!mode) {
+    return (constants?.BlendMode?.NORMAL ?? BLEND_MODE_MAP.normal) as PsBlendMode;
+  }
+  const key = BLEND_MODE_CONSTANT_KEYS[mode];
+  if (key && constants?.BlendMode?.[key] !== undefined) {
+    return constants.BlendMode[key];
+  }
+  return BLEND_MODE_MAP[mode] ?? BLEND_MODE_MAP.normal;
+}
+
+export interface CompositeLayerSpec {
+  name: string;
+  url: string;
+  zIndex: number;
+  blendMode?: ComfyBlendMode;
+  opacity?: number;
+  visible?: boolean;
+  bounds?: SelectionBounds;
+  maskData?: { width: number; height: number; data: Uint8Array };
+}
+
+export interface ImportCompositeLayerStackOptions {
+  documentId?: number;
+  groupName: string;
+  sourceSize: { width: number; height: number };
+  layers: CompositeLayerSpec[];
+  allowedHttpOrigins?: readonly string[];
+  isCancelled?: CancelCheck;
+}
+
+function inferImageExtension(url: string): string {
+  if (/^data:image\/jpe?g/i.test(url)) return "jpg";
+  if (/^data:image\/webp/i.test(url)) return "webp";
+  if (/^data:image\/png/i.test(url)) return "png";
+  try {
+    const pathname = new URL(url).pathname.toLowerCase();
+    if (pathname.endsWith(".jpg") || pathname.endsWith(".jpeg")) return "jpg";
+    if (pathname.endsWith(".webp")) return "webp";
+  } catch {
+    // Non-URL strings default to PNG.
+  }
+  return "png";
+}
+
+async function applyMaskToImportedLayer(
+  documentId: number,
+  layerId: number,
+  maskData: { width: number; height: number; data: Uint8Array },
+  targetBounds: { left: number; top: number; width: number; height: number },
+): Promise<void> {
+  if (
+    maskData.width <= 0 ||
+    maskData.height <= 0 ||
+    !(maskData.data instanceof Uint8Array) ||
+    maskData.data.length !== maskData.width * maskData.height
+  ) {
+    throw new Error("Invalid layer mask buffer");
+  }
+  if (
+    typeof imaging?.createImageDataFromBuffer !== "function" ||
+    typeof imaging?.putLayerMask !== "function"
+  ) {
+    throw new Error("Photoshop Imaging API putLayerMask is unavailable");
+  }
+
+  const width = Math.max(1, Math.round(targetBounds.width));
+  const height = Math.max(1, Math.round(targetBounds.height));
+  const pixels = resampleGrayscaleMask(
+    maskData.data,
+    maskData.width,
+    maskData.height,
+    width,
+    height,
+  );
+
+  const maskSetup = await action.batchPlay(
+    [
+      {
+        _obj: "select",
+        _target: [{ _ref: "layer", _id: layerId }],
+        makeVisible: false,
+        _isCommand: true,
+      },
+      {
+        _obj: "make",
+        new: { _class: "channel" },
+        at: { _ref: "channel", _enum: "channel", _value: "mask" },
+        using: { _enum: "userMaskEnabled", _value: "hideAll" },
+        _isCommand: true,
+      },
+    ],
+    { synchronousExecution: true },
+  );
+  assertBatchPlaySucceeded(maskSetup, {
+    expectedCount: 2,
+    fallbackMessage: "Failed to initialize imported layer mask",
+  });
+
+  const imageData = await imaging.createImageDataFromBuffer(pixels, {
+    width,
+    height,
+    components: 1,
+    chunky: false,
+    colorSpace: "Grayscale",
+    colorProfile: "Gray Gamma 2.2",
+  });
+  try {
+    await imaging.putLayerMask({
+      documentID: documentId,
+      layerID: layerId,
+      kind: "user",
+      imageData,
+      replace: false,
+      targetBounds: {
+        left: Math.round(targetBounds.left),
+        top: Math.round(targetBounds.top),
+        width,
+        height,
+      },
+      commandName: "Apply ComfyUI Layer Mask",
+    });
+  } finally {
+    await imageData.dispose();
+  }
+}
 
 interface HistoryControl {
   suspendHistory(options: {
@@ -123,6 +308,171 @@ export async function importLayerStack(
       },
       { commandName: "Import Seedream Layers" },
     );
+  } finally {
+    for (const file of files) await removeImageTempFile(file);
+  }
+}
+
+/**
+ * Generalized atomic layer-group importer supporting blend modes, opacity,
+ * visibility, explicit placement bounds (preserving transparent canvas padding),
+ * and optional grayscale user masks via Photoshop Imaging API.
+ */
+export async function importCompositeLayerStack(
+  options: ImportCompositeLayerStackOptions,
+): Promise<number> {
+  const {
+    documentId,
+    groupName,
+    sourceSize,
+    layers,
+    allowedHttpOrigins,
+    isCancelled = () => false,
+  } = options;
+
+  if (!layers.length) {
+    throw new Error("Invalid layer stack: no layers provided");
+  }
+
+  const ordered = [...layers].sort((a, b) => a.zIndex - b.zIndex);
+  const files: Array<Awaited<ReturnType<typeof downloadLayerFile>>> = [];
+  const checkCancelled = () => {
+    if (isCancelled()) throw new Error("Cancelled");
+  };
+
+  try {
+    checkCancelled();
+    for (const layer of ordered) {
+      files.push(
+        await downloadLayerFile(
+          layer.url,
+          inferImageExtension(layer.url),
+          isCancelled,
+          { allowedHttpOrigins },
+        ),
+      );
+    }
+    checkCancelled();
+
+    return await runInModal("Import ComfyUI Layer Stack", async (context) => {
+      const target =
+        documentId != null
+          ? app.documents.find((doc) => doc.id === documentId)
+          : app.activeDocument;
+      if (!target) throw new Error("原文档已关闭，无法导入图层");
+      if (
+        target.width !== sourceSize.width ||
+        target.height !== sourceSize.height
+      ) {
+        throw new Error("原文档尺寸已改变，无法按原位置导入图层");
+      }
+
+      const previous = app.activeDocument;
+      const history = context.hostControl as unknown as HistoryControl;
+      const suspension = await history.suspendHistory({
+        documentID: target.id,
+        name: groupName?.slice(0, 200) || "ComfyUI 图层组",
+      });
+      let historyClosed = false;
+
+      try {
+        app.activeDocument = target;
+        const topLayer = target.layers[0];
+        const group = await target.createLayerGroup({
+          name: groupName?.slice(0, 200) || "ComfyUI Layers",
+        });
+        if (!group) throw new Error("无法创建图层组");
+        if (topLayer) {
+          await group.move(topLayer, constants.ElementPlacement.PLACEBEFORE);
+        }
+        group.blendMode = resolvePhotoshopBlendMode("normal");
+
+        let previousLayer: Awaited<ReturnType<typeof group.duplicate>> = null;
+        for (let index = 0; index < files.length; index++) {
+          checkCancelled();
+          const layerSpec = ordered[index];
+          const placementBounds = layerSpec.bounds ?? {
+            left: 0,
+            top: 0,
+            right: sourceSize.width,
+            bottom: sourceSize.height,
+            width: sourceSize.width,
+            height: sourceSize.height,
+          };
+          const targetWidth = Math.max(1, Math.round(placementBounds.width));
+          const targetHeight = Math.max(1, Math.round(placementBounds.height));
+
+          const image = await app.open(files[index]);
+          try {
+            if (image.width !== targetWidth || image.height !== targetHeight) {
+              await image.resizeImage(targetWidth, targetHeight);
+            }
+            const original = image.layers[0];
+            if (!original) throw new Error(`图层 ${index} 没有可导入的像素`);
+            const originalBounds = original.bounds;
+            const imported = await original.duplicate(target);
+            if (!imported) throw new Error(`图层 ${index} 导入失败`);
+
+            app.activeDocument = target;
+            imported.name =
+              layerSpec.name?.slice(0, 200) || `图层 ${index + 1}`;
+            imported.blendMode = resolvePhotoshopBlendMode(layerSpec.blendMode);
+            imported.opacity =
+              layerSpec.opacity !== undefined
+                ? Math.max(0, Math.min(100, layerSpec.opacity))
+                : 100;
+            imported.visible = layerSpec.visible ?? true;
+
+            await imported.move(group, constants.ElementPlacement.PLACEINSIDE);
+            if (previousLayer) {
+              await imported.move(
+                previousLayer,
+                constants.ElementPlacement.PLACEBEFORE,
+              );
+            }
+
+            const importedBounds = imported.bounds;
+            await imported.translate(
+              placementBounds.left + originalBounds.left - importedBounds.left,
+              placementBounds.top + originalBounds.top - importedBounds.top,
+            );
+
+            if (layerSpec.maskData) {
+              await applyMaskToImportedLayer(
+                target.id,
+                imported.id,
+                layerSpec.maskData,
+                {
+                  left: placementBounds.left,
+                  top: placementBounds.top,
+                  width: targetWidth,
+                  height: targetHeight,
+                },
+              );
+            }
+
+            previousLayer = imported;
+          } finally {
+            await image.closeWithoutSaving();
+          }
+        }
+
+        checkCancelled();
+        await history.resumeHistory(suspension, true);
+        historyClosed = true;
+        return group.id;
+      } catch (error) {
+        if (!historyClosed) {
+          await history.resumeHistory(suspension, false);
+          historyClosed = true;
+        }
+        throw error;
+      } finally {
+        if (previous && app.documents.find((doc) => doc.id === previous.id)) {
+          app.activeDocument = previous;
+        }
+      }
+    });
   } finally {
     for (const file of files) await removeImageTempFile(file);
   }

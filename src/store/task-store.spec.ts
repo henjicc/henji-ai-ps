@@ -1,6 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Task } from "./task-store";
 import { getTaskSummary, pruneTaskHistory } from "./task-history";
+import { useTaskLiveStore } from "./task-live-store";
 
 function makeTask(taskId: string, patch: Partial<Task> = {}): Task {
   return {
@@ -70,5 +71,50 @@ describe("task store selectors", () => {
     };
 
     expect(pruneTaskHistory(tasks, 1)).toBe(tasks);
+  });
+});
+
+describe("task live store", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    useTaskLiveStore.setState({ byTaskId: {} });
+  });
+
+  it("merges live progress patches and revokes replaced or cleared blob preview URLs", () => {
+    const revokeSpy = vi
+      .spyOn(URL, "revokeObjectURL")
+      .mockImplementation(() => undefined);
+
+    useTaskLiveStore.getState().setLiveState("task-1", {
+      phase: "executing",
+      step: 1,
+      maxSteps: 10,
+      previewUrl: "blob:preview-1",
+    });
+    expect(useTaskLiveStore.getState().byTaskId["task-1"]).toEqual({
+      phase: "executing",
+      step: 1,
+      maxSteps: 10,
+      previewUrl: "blob:preview-1",
+    });
+    expect(revokeSpy).not.toHaveBeenCalled();
+
+    // Updating steps without changing preview keeps existing preview URL intact.
+    useTaskLiveStore.getState().setLiveState("task-1", { step: 2 });
+    expect(useTaskLiveStore.getState().byTaskId["task-1"].previewUrl).toBe(
+      "blob:preview-1",
+    );
+    expect(revokeSpy).not.toHaveBeenCalled();
+
+    // Replacing preview URL revokes previous blob URL.
+    useTaskLiveStore
+      .getState()
+      .setLiveState("task-1", { previewUrl: "blob:preview-2" });
+    expect(revokeSpy).toHaveBeenCalledWith("blob:preview-1");
+
+    // Clearing revokes active blob URL and removes entry.
+    useTaskLiveStore.getState().clearLiveState("task-1");
+    expect(revokeSpy).toHaveBeenCalledWith("blob:preview-2");
+    expect(useTaskLiveStore.getState().byTaskId["task-1"]).toBeUndefined();
   });
 });

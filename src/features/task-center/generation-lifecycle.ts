@@ -1,11 +1,20 @@
 import type { GenerationCheckpoint } from "../../core/types/generation-checkpoint";
+import type { ComfyToolTaskResult } from "../../core/types/comfyui";
 import { ensureTaskAssets } from "./task-assets";
 import type { RegistrationFrame } from "../../core/registration";
 import type { SelectionBounds } from "../../photoshop/queries/selection";
 import type { EraseRevealMask } from "../../tools/erase/geometry";
 import { getDefaultSdkGenerationBridge } from "../../infrastructure/ai-sdk/generation-client";
+import {
+  extractComfyWorkflowId,
+  getCachedComfyCapabilities,
+  getComfyConnectionConfig,
+  getComfyWorkflowPackage,
+  getDefaultComfyUiGenerationBridge,
+} from "../../infrastructure/comfyui";
 import { sanitizeLogValue } from "../../infrastructure/ai-sdk/logger";
 import { persistTaskCheckpointImmediately } from "../../store/task-persistence";
+import { useTaskLiveStore } from "../../store/task-live-store";
 import {
   useTaskStore,
   isTaskCancellationRequested,
@@ -55,6 +64,84 @@ export async function resumeGenerationTask(taskId: string): Promise<void> {
     }
     useTaskStore.getState().resumeTask(taskId);
     try {
+      if (task.checkpoint.engine === "comfyui") {
+        const config = await getComfyConnectionConfig();
+        const comfyResult = await getDefaultComfyUiGenerationBridge().resume({
+          checkpoint: task.checkpoint,
+          config,
+          requestId: taskId,
+          capabilities: getCachedComfyCapabilities(config.baseUrl) ?? undefined,
+          isCancelled: () => isTaskCancellationRequested(taskId),
+          onLiveUpdate: (liveState) => {
+            useTaskLiveStore.getState().setLiveState(taskId, liveState);
+          },
+        });
+        const current = useTaskStore.getState().tasks[taskId];
+        if (
+          !current ||
+          current.status !== TASK_STATUS_RUNNING ||
+          isTaskCancellationRequested(taskId)
+        ) {
+          return;
+        }
+        const workflowId =
+          typeof task.checkpoint.params?.workflowId === "string" &&
+          task.checkpoint.params.workflowId.trim()
+            ? task.checkpoint.params.workflowId.trim()
+            : (extractComfyWorkflowId(current.modelId) ?? current.modelId);
+        const existingComfyResult =
+          current.toolResult?.kind === "comfyui-outputs"
+            ? current.toolResult
+            : undefined;
+        const fallbackCropPlan =
+          !existingComfyResult?.cropPlan &&
+          current.selectionBounds &&
+          current.documentWidth &&
+          current.documentHeight
+            ? {
+                documentWidth: current.documentWidth,
+                documentHeight: current.documentHeight,
+                selectionBounds: current.selectionBounds,
+                cropBounds: current.selectionBounds,
+                modelInputSize: {
+                  width: current.selectionBounds.width,
+                  height: current.selectionBounds.height,
+                },
+                featherRadius: current.feather,
+                maskExpandPixels: 0,
+              }
+            : undefined;
+        const nextToolResult: ComfyToolTaskResult = existingComfyResult
+          ? {
+              ...existingComfyResult,
+              outputs: comfyResult.outputs,
+            }
+          : {
+              kind: "comfyui-outputs",
+              workflowId,
+              workflowName:
+                getComfyWorkflowPackage(workflowId)?.name ?? workflowId,
+              source: {
+                documentId: current.documentId,
+                width: current.documentWidth,
+                height: current.documentHeight,
+                name: current.documentName,
+              },
+              ...(fallbackCropPlan ? { cropPlan: fallbackCropPlan } : {}),
+              outputs: comfyResult.outputs,
+            };
+        useTaskStore.getState().setToolResult(taskId, nextToolResult);
+        useTaskStore
+          .getState()
+          .completeTask(
+            taskId,
+            comfyResult.resultUrls,
+            current.selectionBounds,
+            current.registrationReference,
+          );
+        return;
+      }
+
       const result = await getDefaultSdkGenerationBridge().generateDetailed({
         legacyModelId: task.modelId,
         payload: {},

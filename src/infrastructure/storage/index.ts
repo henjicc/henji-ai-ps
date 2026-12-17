@@ -1,4 +1,5 @@
 import { uxp } from "../../globals";
+import type { ComfyServerConfig } from "../../core/types/comfyui";
 import { sanitizeLogValue } from "../ai-sdk/logger";
 
 // Runtime shapes for uxp.storage.{secureStorage,localStorage}. The bundled UXP
@@ -148,6 +149,9 @@ export function getProviderConfig(
 }
 
 export function isProviderEnabled(providerId: string): boolean {
+  if (providerId.toLowerCase() === "comfyui") {
+    return getComfyUiConfig().enabled;
+  }
   const provider = getProviderConfig(providerId);
   if (!provider?.userVisible) return false;
 
@@ -430,4 +434,84 @@ export function getEraseModelId(): string | null {
 
 export function setEraseModelId(id: string): void {
   local().setItem("erase_model_id", id);
+}
+
+const COMFYUI_CONFIG_KEY = "comfyui_config";
+export const DEFAULT_COMFYUI_BASE_URL = "http://127.0.0.1:8188";
+
+function normalizeStoredComfyBaseUrl(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return null;
+    }
+    if (parsed.username || parsed.password) {
+      return null;
+    }
+    const cleanPath = parsed.pathname.replace(/\/+$/, "");
+    return `${parsed.origin}${cleanPath}`;
+  } catch {
+    return null;
+  }
+}
+
+function isStoredComfyConfig(
+  value: unknown,
+): value is { enabled: boolean; baseUrl: string } {
+  return (
+    isRecord(value) &&
+    typeof value.enabled === "boolean" &&
+    typeof value.baseUrl === "string" &&
+    normalizeStoredComfyBaseUrl(value.baseUrl) !== null
+  );
+}
+
+export function getComfyUiConfig(): ComfyServerConfig {
+  const stored = readValidatedJson(
+    COMFYUI_CONFIG_KEY,
+    isStoredComfyConfig,
+    () => ({
+      enabled: false,
+      baseUrl: DEFAULT_COMFYUI_BASE_URL,
+    }),
+  );
+  return {
+    enabled: stored.enabled,
+    baseUrl:
+      normalizeStoredComfyBaseUrl(stored.baseUrl) ?? DEFAULT_COMFYUI_BASE_URL,
+  };
+}
+
+export function saveComfyUiConfig(
+  config: Partial<ComfyServerConfig>,
+): ComfyServerConfig {
+  const current = getComfyUiConfig();
+  const enabled =
+    config.enabled !== undefined ? Boolean(config.enabled) : current.enabled;
+  let baseUrl = current.baseUrl;
+  if (config.baseUrl !== undefined) {
+    const trimmed = config.baseUrl.trim();
+    if (!trimmed) {
+      baseUrl = DEFAULT_COMFYUI_BASE_URL;
+    } else {
+      const normalized = normalizeStoredComfyBaseUrl(trimmed);
+      if (!normalized) {
+        throw new Error(`Invalid ComfyUI server URL: ${trimmed}`);
+      }
+      baseUrl = normalized;
+    }
+  }
+  const next: ComfyServerConfig = { enabled, baseUrl };
+  local().setItem(COMFYUI_CONFIG_KEY, JSON.stringify(next));
+  return next;
+}
+
+export async function getComfyUiToken(): Promise<string> {
+  return (await getApiKey("comfyui")) ?? "";
+}
+
+export async function saveComfyUiToken(token: string): Promise<void> {
+  await saveApiKey("comfyui", token);
 }

@@ -16,18 +16,29 @@ function normalizeByDefinition(
   const values = { ...source };
   for (const control of controls) {
     let value = values[control.id] ?? control.defaultValue;
-    if (control.type === "slider") {
+    if (control.type === "slider" || control.type === "number") {
       const numeric = Number(value);
-      value = Number.isFinite(numeric) ? numeric : Number(control.defaultValue);
-      if (control.min !== undefined) value = Math.max(control.min, value);
-      if (control.max !== undefined) value = Math.min(control.max, value);
-    }
-    const options = resolveModelUiControlOptions(control, values, context);
-    if (
-      options.length > 0 &&
-      !options.some((option) => option.value === String(value))
-    ) {
-      value = options[0].value;
+      let resolved = Number.isFinite(numeric)
+        ? numeric
+        : Number(control.defaultValue);
+      if (!Number.isFinite(resolved)) resolved = 0;
+      if (control.min !== undefined) resolved = Math.max(control.min, resolved);
+      if (control.max !== undefined) resolved = Math.min(control.max, resolved);
+      value = resolved;
+    } else if (control.type === "toggle") {
+      value = Boolean(value);
+    } else if (control.type === "textfield" || control.type === "layer") {
+      value = value === undefined || value === null ? "" : String(value);
+    } else {
+      const options = resolveModelUiControlOptions(control, values, context);
+      if (
+        options.length > 0 &&
+        !options.some((option) => option.value === String(value))
+      ) {
+        value = options[0].value;
+      } else if (options.length === 0) {
+        value = value === undefined || value === null ? "" : String(value);
+      }
     }
     values[control.id] = value;
   }

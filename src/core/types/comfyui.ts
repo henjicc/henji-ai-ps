@@ -1,0 +1,278 @@
+import type { SelectionBounds } from "../../photoshop/queries/selection";
+import type { EraseRevealMask } from "../../tools/erase/geometry";
+import type { DocumentTargetSnapshot } from "../../photoshop/queries/document-identity";
+
+export const HENJI_BRIDGE_SCHEMA_VERSION = 1 as const;
+
+export const HENJI_BRIDGE_HEADERS = {
+  format: "X-Henjicc-Format",
+  width: "X-Henjicc-Width",
+  height: "X-Henjicc-Height",
+  sha256: "X-Henjicc-Sha256",
+  inputPath: "X-Henjicc-Input-Path",
+} as const;
+
+export type ComfyRawBlobFormat = "raw-rgba8" | "raw-rgb8" | "raw-gray8";
+
+export type ComfyWorkflowCategory =
+  | "edit"
+  | "generate"
+  | "erase"
+  | "upscale"
+  | "tool";
+
+export type ComfyOutputRole =
+  | "edit_result"
+  | "generated_layer"
+  | "rgba_cutout"
+  | "ps_mask"
+  | "ps_selection"
+  | "layer_stack";
+
+export type ComfyBlendMode =
+  | "normal"
+  | "multiply"
+  | "screen"
+  | "overlay"
+  | "softLight"
+  | "hardLight"
+  | "colorDodge"
+  | "linearDodge"
+  | "colorBurn"
+  | "linearBurn"
+  | "darken"
+  | "lighten"
+  | "difference"
+  | "exclusion"
+  | "hue"
+  | "saturation"
+  | "color"
+  | "luminosity";
+
+export type ComfyPostProcessMode =
+  | "auto"
+  | "align_and_blend"
+  | "pixel_exact"
+  | "raw";
+
+export interface ComfyPromptNode {
+  class_type: string;
+  inputs: Record<string, unknown>;
+  _meta?: { title?: string };
+}
+
+export type ComfyApiPrompt = Record<string, ComfyPromptNode>;
+
+export interface ComfyPromptInputBinding {
+  nodeId: string;
+  field: string;
+  kind: "text" | "super_loader";
+}
+
+export interface ComfyImageInputBinding {
+  nodeId: string;
+  field: string;
+  kind: "load_image" | "super_loader";
+  maxCount?: number;
+}
+
+export interface ComfyMaskInputBinding {
+  nodeId: string;
+  field: string;
+  kind: "load_image_mask" | "load_image_alpha" | "super_loader";
+  invert?: boolean;
+}
+
+export interface ComfyLayerInputBinding {
+  id: string;
+  nodeId: string;
+  field: string;
+  label: string;
+  required: boolean;
+}
+
+export interface ComfySizeInputBinding {
+  widthTarget?: { nodeId: string; field: string };
+  heightTarget?: { nodeId: string; field: string };
+  superLoaderNodeId?: string;
+  resolutionBoardNodeId?: string;
+  multipleOf: number;
+  minSide?: number;
+  maxSide?: number;
+  megapixels?: number;
+}
+
+export interface ComfySeedInputBinding {
+  nodeId: string;
+  field: string;
+  mode: "randomize" | "fixed";
+}
+
+export type ComfyParamControlType =
+  | "picker"
+  | "segments"
+  | "slider"
+  | "toggle"
+  | "textfield"
+  | "number";
+
+export interface ComfyParamBinding {
+  id: string;
+  nodeId: string;
+  field: string;
+  label: string;
+  placement: "primary" | "advanced";
+  type: ComfyParamControlType;
+  defaultValue: string | number | boolean;
+  min?: number;
+  max?: number;
+  step?: number;
+  options?: Array<{ value: string; label?: string }>;
+  dynamicEnum?: { classType: string; inputName: string };
+}
+
+export interface ComfyOutputBinding {
+  nodeId: string;
+  role: ComfyOutputRole;
+  layerName?: string;
+  blendMode?: ComfyBlendMode;
+  opacity?: number;
+  postProcess?: ComfyPostProcessMode;
+}
+
+export interface ComfyCropStitchConfig {
+  enabled: boolean;
+  contextPaddingRatio: number;
+  minPaddingPx: number;
+}
+
+export interface ComfyWorkflowBinding {
+  inputs: {
+    prompt?: ComfyPromptInputBinding;
+    negativePrompt?: { nodeId: string; field: string };
+    sourceImage?: ComfyImageInputBinding;
+    mask?: ComfyMaskInputBinding;
+    referenceImages?: ComfyImageInputBinding[];
+    layers?: ComfyLayerInputBinding[];
+    size?: ComfySizeInputBinding;
+    seeds?: ComfySeedInputBinding[];
+  };
+  params: ComfyParamBinding[];
+  outputs: ComfyOutputBinding[];
+  cropStitch?: ComfyCropStitchConfig;
+}
+
+export interface ComfyModelRef {
+  classType: string;
+  field: string;
+  value: string;
+}
+
+export interface ComfyWorkflowRequirements {
+  nodeClasses: string[];
+  modelRefs: ComfyModelRef[];
+}
+
+export interface HenjiWorkflowPackage {
+  schemaVersion: typeof HENJI_BRIDGE_SCHEMA_VERSION;
+  id: string;
+  name: string;
+  revision: number;
+  updatedAt: string;
+  contentHash: string;
+  category: ComfyWorkflowCategory;
+  bindingSource: "auto" | "custom" | "contract_nodes";
+  prompt: ComfyApiPrompt;
+  uiWorkflow?: Record<string, unknown> | null;
+  binding: ComfyWorkflowBinding;
+  requirements: ComfyWorkflowRequirements;
+}
+
+export interface ComfyWorkflowSummary {
+  id: string;
+  name: string;
+  revision: number;
+  updatedAt: string;
+  contentHash: string;
+  category: ComfyWorkflowCategory;
+  bindingSource: "auto" | "custom" | "contract_nodes";
+}
+
+export interface ComfyServerConfig {
+  enabled: boolean;
+  baseUrl: string;
+  hasToken?: boolean;
+}
+
+export interface ComfyCapabilities {
+  bridgeAvailable: boolean;
+  protocolVersion: number;
+  comfyuiVersion?: string;
+  rawBlobTransfer: boolean;
+  workflowSync: boolean;
+  preflight: boolean;
+  rawOutputTransfer: boolean;
+  jobsApi: boolean;
+}
+
+export interface ComfyPreflightMissingModel {
+  classType: string;
+  field: string;
+  requested: string;
+  normalizedMatch?: string | null;
+}
+
+export interface ComfyPreflightResult {
+  ok: boolean;
+  missingNodes: string[];
+  missingModels: ComfyPreflightMissingModel[];
+  pathRemaps: Record<string, string>;
+}
+
+export interface CropStitchPlan {
+  documentWidth: number;
+  documentHeight: number;
+  selectionBounds: SelectionBounds;
+  cropBounds: SelectionBounds;
+  modelInputSize: { width: number; height: number };
+  featherRadius: number;
+  maskExpandPixels: number;
+  revealMask?: EraseRevealMask;
+}
+
+export interface ComfyOutputArtifact {
+  nodeId: string;
+  resultIndex: number;
+  role: ComfyOutputRole;
+  layerName?: string;
+  blendMode?: ComfyBlendMode;
+  opacity?: number;
+  postProcess?: ComfyPostProcessMode;
+  width?: number;
+  height?: number;
+  /** Optional server-side temp/output coordinate for raw fast-path reads. */
+  remoteFile?: {
+    filename: string;
+    subfolder: string;
+    type: "temp" | "output" | "input";
+  };
+}
+
+export interface ComfyToolTaskResult {
+  kind: "comfyui-outputs";
+  workflowId: string;
+  workflowName: string;
+  source: DocumentTargetSnapshot & { name?: string };
+  cropPlan?: Omit<CropStitchPlan, "revealMask">;
+  outputs: ComfyOutputArtifact[];
+}
+
+export interface ComfyLiveTaskState {
+  phase?: "uploading" | "queued" | "executing" | "downloading";
+  queuePosition?: number;
+  currentNodeId?: string;
+  currentNodeTitle?: string;
+  step?: number;
+  maxSteps?: number;
+  previewUrl?: string;
+}

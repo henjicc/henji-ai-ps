@@ -1,7 +1,8 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Settings } from "lucide-react";
 import { UXPIcon } from "../shared/components/UXPIcon";
 import { t } from "../i18n";
+import { hydrateComfyUiWorkflows } from "../infrastructure/comfyui";
 import { EditPanel } from "../features/edit/EditPanel";
 import { GeneratePanel } from "../features/generate/GeneratePanel";
 import { ToolsPanel } from "../features/tools/ToolsPanel";
@@ -26,6 +27,10 @@ export const AiGenPanel = () => {
   const [showSettings, setShowSettings] = useState(false);
   const eraseDrawingActive = useEraseStore((s) => s.active);
   const eraseAdjustingSelection = useEraseStore((s) => s.adjustingSelection);
+
+  useEffect(() => {
+    void hydrateComfyUiWorkflows();
+  }, []);
 
   return (
     <div

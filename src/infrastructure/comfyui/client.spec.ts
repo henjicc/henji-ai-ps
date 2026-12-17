@@ -1,0 +1,422 @@
+import { describe, expect, it, vi } from "vitest";
+
+import { HENJI_BRIDGE_HEADERS } from "../../core/types/comfyui";
+import { encodeUtf8, sha256Hex } from "./hash";
+import { encodePng } from "./png-encoder";
+import {
+  buildHeaders,
+  classifyNetworkError,
+  ComfyClientError,
+  ComfyUiClient,
+  normalizeComfyBaseUrl,
+  parseBinaryPreviewFrame,
+  type ComfyFetch,
+  type ComfyWebSocketLike,
+} from "./client";
+
+function jsonResponse(
+  body: unknown,
+  status = 200,
+  headers: Record<string, string> = {},
+): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json", ...headers },
+  });
+}
+
+class MockWebSocket implements ComfyWebSocketLike {
+  static instances: MockWebSocket[] = [];
+  readonly url: string;
+  binaryType = "blob";
+  readyState = 1;
+  onopen: ((event: unknown) => void) | null = null;
+  onmessage: ((event: { data: unknown }) => void) | null = null;
+  onerror: ((event: unknown) => void) | null = null;
+  onclose: ((event: unknown) => void) | null = null;
+  closed = false;
+
+  constructor(url: string) {
+    this.url = url;
+    MockWebSocket.instances.push(this);
+  }
+
+  close(): void {
+    this.closed = true;
+    this.readyState = 3;
+  }
+
+  emitText(obj: unknown): void {
+    this.onmessage?.({ data: JSON.stringify(obj) });
+  }
+
+  emitBinary(bytes: Uint8Array): void {
+    const ab = bytes.buffer.slice(
+      bytes.byteOffset,
+      bytes.byteOffset + bytes.byteLength,
+    );
+    this.onmessage?.({ data: ab });
+  }
+
+  emitClose(): void {
+    this.readyState = 3;
+    this.onclose?.({});
+  }
+}
+
+describe("ComfyUiClient", () => {
+  it("normalizes valid URLs and rejects invalid schemes or embedded credentials", () => {
+    expect(normalizeComfyBaseUrl("http://127.0.0.1:8188///")).toBe(
+      "http://127.0.0.1:8188",
+    );
+    expect(normalizeComfyBaseUrl("https://gpu.example.com/comfy/")).toBe(
+      "https://gpu.example.com/comfy",
+    );
+    expect(() => normalizeComfyBaseUrl("file:///etc/passwd")).toThrow(
+      ComfyClientError,
+    );
+    expect(() =>
+      normalizeComfyBaseUrl("http://user:pass@127.0.0.1:8188"),
+    ).toThrow(ComfyClientError);
+    expect(buildHeaders(" secret-token ").Authorization).toBe(
+      "Bearer secret-token",
+    );
+    expect(buildHeaders(undefined).Authorization).toBeUndefined();
+  });
+
+  it("classifies ATS / self-signed TLS / unreachable network errors", () => {
+    const atsErr = classifyNetworkError(
+      new Error("NSURLErrorAppTransportSecurityRequiresSecureConnection"),
+      "http://remote-gpu.local:8188",
+    );
+    expect(atsErr.code).toBe("ats_or_tls_blocked");
+
+    const tlsErr = classifyNetworkError(
+      new Error("DEPTH_ZERO_SELF_SIGNED_CERT"),
+      "https://remote-gpu.local:8188",
+    );
+    expect(tlsErr.code).toBe("ats_or_tls_blocked");
+
+    const netErr = classifyNetworkError(
+      new Error("connect ECONNREFUSED 127.0.0.1:8188"),
+      "http://127.0.0.1:8188",
+    );
+    expect(netErr.code).toBe("unreachable");
+  });
+
+  it("probes bridge capabilities and falls back to /system_stats on vanilla ComfyUI", async () => {
+    const bridgeFetch = vi.fn<ComfyFetch>(async (url) => {
+      if (String(url).endsWith("/henjicc/ps/capabilities")) {
+        return jsonResponse({
+          protocol_version: 1,
+          comfyui_version: "0.3.18",
+          raw_blob_transfer: true,
+          workflow_sync: true,
+          preflight: true,
+          raw_output_transfer: true,
+          jobs_api: true,
+        });
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    const bridgeClient = new ComfyUiClient({ fetchImpl: bridgeFetch });
+    const bridgeCaps = await bridgeClient.probeCapabilities({
+      baseUrl: "http://127.0.0.1:8188",
+      token: "tok",
+    });
+    expect(bridgeCaps).toEqual({
+      bridgeAvailable: true,
+      protocolVersion: 1,
+      comfyuiVersion: "0.3.18",
+      rawBlobTransfer: true,
+      workflowSync: true,
+      preflight: true,
+      rawOutputTransfer: true,
+      jobsApi: true,
+    });
+
+    const vanillaFetch = vi.fn<ComfyFetch>(async (url) => {
+      if (String(url).endsWith("/henjicc/ps/capabilities")) {
+        return new Response("Not Found", { status: 404 });
+      }
+      if (String(url).endsWith("/system_stats")) {
+        return jsonResponse({ system: { comfyui_version: "0.3.10" } });
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+    const vanillaClient = new ComfyUiClient({ fetchImpl: vanillaFetch });
+    const vanillaCaps = await vanillaClient.probeCapabilities({
+      baseUrl: "http://127.0.0.1:8188",
+    });
+    expect(vanillaCaps).toEqual({
+      bridgeAvailable: false,
+      protocolVersion: 0,
+      comfyuiVersion: "0.3.10",
+      rawBlobTransfer: false,
+      workflowSync: false,
+      preflight: false,
+      rawOutputTransfer: false,
+      jobsApi: false,
+    });
+  });
+
+  it("deduplicates bridge raw blob uploads via HEAD and falls back to multipart /upload/image on vanilla servers", async () => {
+    const pixels = new Uint8Array([255, 0, 0, 255, 0, 255, 0, 255]);
+    const digest = sha256Hex(pixels);
+
+    // 1. Bridge HEAD cache hit (0 bytes uploaded!)
+    const hitFetch = vi.fn<ComfyFetch>(async (url, init) => {
+      if (init?.method === "HEAD" && String(url).endsWith(`/henjicc/ps/blob/${digest}`)) {
+        return new Response(null, {
+          status: 200,
+          headers: { [HENJI_BRIDGE_HEADERS.inputPath]: `henjicc/${digest}.png` },
+        });
+      }
+      throw new Error(`Unexpected request ${init?.method} ${String(url)}`);
+    });
+
+    const bridgeClient = new ComfyUiClient({ fetchImpl: hitFetch });
+    const hitResult = await bridgeClient.uploadMedia(
+      { baseUrl: "http://127.0.0.1:8188", token: "abc" },
+      { kind: "raw", pixels, width: 2, height: 1, channels: 4 },
+      {
+        bridgeAvailable: true,
+        protocolVersion: 1,
+        rawBlobTransfer: true,
+        workflowSync: true,
+        preflight: true,
+        rawOutputTransfer: true,
+        jobsApi: false,
+      },
+    );
+    expect(hitResult).toEqual({
+      inputPath: `henjicc/${digest}.png`,
+      sha256: digest,
+      deduplicated: true,
+    });
+    expect(hitFetch).toHaveBeenCalledTimes(1);
+
+    // 2. Vanilla multipart /upload/image fallback encodes PNG cleanly
+    let receivedFormData = false;
+    const vanillaFetch = vi.fn<ComfyFetch>(async (url, init) => {
+      expect(String(url)).toBe("http://127.0.0.1:8188/upload/image");
+      expect(init?.method).toBe("POST");
+      receivedFormData =
+        init?.body instanceof FormData || init?.body instanceof ArrayBuffer;
+      return jsonResponse({
+        name: "henjicc_uploaded.png",
+        subfolder: "",
+        type: "input",
+      });
+    });
+
+    const vanillaClient = new ComfyUiClient({ fetchImpl: vanillaFetch });
+    const vanillaResult = await vanillaClient.uploadMedia(
+      { baseUrl: "http://127.0.0.1:8188" },
+      { kind: "raw", pixels, width: 2, height: 1, channels: 4 },
+      {
+        bridgeAvailable: false,
+        protocolVersion: 0,
+        rawBlobTransfer: false,
+        workflowSync: false,
+        preflight: false,
+        rawOutputTransfer: false,
+        jobsApi: false,
+      },
+    );
+    expect(receivedFormData).toBe(true);
+    expect(vanillaResult.inputPath).toBe("henjicc_uploaded.png");
+    expect(vanillaResult.deduplicated).toBe(false);
+  });
+
+  it("cancels pending prompts via /queue delete, running prompts via /interrupt, and never interrupts unrelated jobs", async () => {
+    const calls: Array<{ method: string; path: string; body?: string }> = [];
+    let queueState = {
+      queue_running: [[1, "other-user-job"]],
+      queue_pending: [[2, "my-pending-job"]],
+    };
+
+    const fetchMock = vi.fn<ComfyFetch>(async (url, init) => {
+      const path = new URL(String(url)).pathname;
+      const body = typeof init?.body === "string" ? init.body : undefined;
+      calls.push({ method: init?.method ?? "GET", path, body });
+      if (path === "/queue" && init?.method === "GET") {
+        return jsonResponse(queueState);
+      }
+      return jsonResponse({});
+    });
+
+    const client = new ComfyUiClient({ fetchImpl: fetchMock });
+
+    // Pending job -> POST /queue { delete: [...] }, NO /interrupt
+    const r1 = await client.cancelPrompt(
+      { baseUrl: "http://127.0.0.1:8188" },
+      "my-pending-job",
+    );
+    expect(r1).toEqual({ cancelled: true, method: "queue_delete" });
+    expect(calls.some((c) => c.path === "/interrupt")).toBe(false);
+
+    // Unrelated job -> NOT in pending or running -> NO /interrupt!
+    calls.length = 0;
+    const r2 = await client.cancelPrompt(
+      { baseUrl: "http://127.0.0.1:8188" },
+      "missing-job",
+    );
+    expect(r2).toEqual({ cancelled: false, method: "not_found" });
+    expect(calls.some((c) => c.path === "/interrupt")).toBe(false);
+
+    // Active running job -> ONLY then calls POST /interrupt
+    calls.length = 0;
+    queueState = {
+      queue_running: [[3, "my-running-job"]],
+      queue_pending: [],
+    };
+    const r3 = await client.cancelPrompt(
+      { baseUrl: "http://127.0.0.1:8188" },
+      "my-running-job",
+    );
+    expect(r3).toEqual({ cancelled: true, method: "interrupt" });
+    expect(calls.some((c) => c.path === "/interrupt")).toBe(true);
+  });
+
+  it("parses binary preview frames for event 1 (legacy) and event 4 (with metadata)", () => {
+    const png = encodePng(new Uint8Array([10, 20, 30, 255]), 1, 1, 4);
+
+    // Event 1: [1:u32be, 2(PNG):u32be, pngBytes]
+    const ev1 = new Uint8Array(8 + png.byteLength);
+    const v1 = new DataView(ev1.buffer);
+    v1.setUint32(0, 1, false);
+    v1.setUint32(4, 2, false);
+    ev1.set(png, 8);
+    const parsed1 = parseBinaryPreviewFrame(ev1);
+    expect(parsed1?.eventType).toBe(1);
+    expect(parsed1?.mimeType).toBe("image/png");
+    expect(parsed1?.bytes).toEqual(png);
+
+    // Event 4: [4:u32be, metaLen:u32be, metaJson, pngBytes]
+    const metaBytes = encodeUtf8(
+      JSON.stringify({ prompt_id: "p-42", image_type: "image/png", node_id: "7" }),
+    );
+    const ev4 = new Uint8Array(8 + metaBytes.byteLength + png.byteLength);
+    const v4 = new DataView(ev4.buffer);
+    v4.setUint32(0, 4, false);
+    v4.setUint32(4, metaBytes.byteLength, false);
+    ev4.set(metaBytes, 8);
+    ev4.set(png, 8 + metaBytes.byteLength);
+    const parsed4 = parseBinaryPreviewFrame(ev4);
+    expect(parsed4?.eventType).toBe(4);
+    expect(parsed4?.promptId).toBe("p-42");
+    expect(parsed4?.nodeId).toBe("7");
+    expect(parsed4?.bytes).toEqual(png);
+  });
+
+  it("streams WS progress + throttled previews and recovers completion via HTTP history poll after WS drop", async () => {
+    MockWebSocket.instances = [];
+    let historyReady = false;
+    let fakeNow = 1000;
+
+    const fetchMock = vi.fn<ComfyFetch>(async (url) => {
+      if (String(url).includes("/history/prompt-99")) {
+        if (!historyReady) return jsonResponse({});
+        return jsonResponse({
+          "prompt-99": {
+            status: { completed: true, status_str: "success" },
+            outputs: {
+              "9": { images: [{ filename: "out.png", subfolder: "", type: "output" }] },
+            },
+          },
+        });
+      }
+      return jsonResponse({});
+    });
+
+    const client = new ComfyUiClient({
+      fetchImpl: fetchMock,
+      WebSocketImpl: MockWebSocket,
+      now: () => fakeNow,
+      pollIntervalMs: 30,
+    });
+
+    const states: unknown[] = [];
+    const previews: string[] = [];
+
+    const watchPromise = client.watchExecution(
+      { baseUrl: "http://127.0.0.1:8188" },
+      "prompt-99",
+      "client-1",
+      {
+        pollIntervalMs: 30,
+        previewThrottleMs: 250,
+        nodeTitles: { "7": "KSampler" },
+        onState: (s) => states.push(s),
+        onPreview: (p) => previews.push(p.dataUrl),
+      },
+    );
+
+    const ws = MockWebSocket.instances[0];
+    expect(ws).toBeDefined();
+
+    ws.emitText({
+      type: "executing",
+      data: { prompt_id: "prompt-99", node: "7" },
+    });
+    ws.emitText({
+      type: "progress",
+      data: { prompt_id: "prompt-99", node: "7", value: 5, max: 20 },
+    });
+
+    // Send two binary previews within 100ms -> second should be throttled!
+    const png = encodePng(new Uint8Array([1, 2, 3, 255]), 1, 1, 4);
+    const frame = new Uint8Array(8 + png.byteLength);
+    const view = new DataView(frame.buffer);
+    view.setUint32(0, 1, false);
+    view.setUint32(4, 2, false);
+    frame.set(png, 8);
+
+    ws.emitBinary(frame);
+    fakeNow += 100;
+    ws.emitBinary(frame);
+    fakeNow += 300;
+    ws.emitBinary(frame);
+
+    expect(previews).toHaveLength(2);
+
+    // Drop the WebSocket; HTTP history fallback should still resolve cleanly!
+    ws.emitClose();
+    historyReady = true;
+
+    const history = await watchPromise;
+    expect(history.outputs?.["9"]?.images?.[0]?.filename).toBe("out.png");
+    expect(states.length).toBeGreaterThanOrEqual(3);
+  });
+
+  it("surfaces ComfyUI /prompt node_errors clearly", async () => {
+    const fetchMock = vi.fn<ComfyFetch>(async () =>
+      jsonResponse(
+        {
+          error: { message: "Prompt outputs failed validation" },
+          node_errors: {
+            "4": {
+              class_type: "CheckpointLoaderSimple",
+              errors: [{ message: "Value not in list", details: "missing.safetensors" }],
+            },
+          },
+        },
+        400,
+      ),
+    );
+
+    const client = new ComfyUiClient({ fetchImpl: fetchMock });
+    await expect(
+      client.submitPrompt(
+        { baseUrl: "http://127.0.0.1:8188" },
+        { "4": { class_type: "CheckpointLoaderSimple", inputs: {} } },
+        "cli-1",
+      ),
+    ).rejects.toMatchObject({
+      code: "node_errors",
+      message: expect.stringContaining("missing.safetensors"),
+    });
+  });
+});

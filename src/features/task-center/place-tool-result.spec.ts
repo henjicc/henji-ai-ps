@@ -4,6 +4,7 @@ import type { Task } from "../../store/task-store";
 const mocks = vi.hoisted(() => ({
   placeUpscaleResult: vi.fn(),
   importLayerStack: vi.fn(),
+  placeComfyTaskResult: vi.fn(),
   ensureTaskAssets: vi.fn(),
 }));
 
@@ -32,6 +33,9 @@ vi.mock("../../photoshop/commands/upscale-result", () => ({
 }));
 vi.mock("../../photoshop/commands/layer-stack", () => ({
   importLayerStack: mocks.importLayerStack,
+}));
+vi.mock("./place-result", () => ({
+  placeComfyTaskResult: mocks.placeComfyTaskResult,
 }));
 vi.mock("./task-assets", () => ({
   ensureTaskAssets: mocks.ensureTaskAssets,
@@ -249,5 +253,35 @@ describe("placeToolTaskResult unified mutex import (3.2)", () => {
       [1, "blob:layer-1"],
     ]);
     expect(useTaskStore.getState().tasks["layer-1"].hasPendingPlacement).toBe(false);
+  });
+
+  it("places ComfyUI multi-semantic outputs via placeToolTaskResult", async () => {
+    seedTask(
+      makeToolTask({
+        taskId: "comfy-1",
+        tabType: "edit",
+        modelId: "comfyui:cutout",
+        resultUrls: ["data:image/png;base64,CUTOUT"],
+        toolResult: {
+          kind: "comfyui-outputs",
+          workflowId: "cutout",
+          workflowName: "Cutout",
+          source: { documentId: 1, width: 200, height: 100 },
+          outputs: [
+            { nodeId: "5", resultIndex: 0, role: "rgba_cutout", layerName: "Cutout" },
+          ],
+        },
+      }),
+    );
+
+    mocks.placeComfyTaskResult.mockResolvedValueOnce({
+      documentId: 1,
+      placed: [{ index: 0, role: "rgba_cutout", layerId: 12 }],
+      primaryLayerId: 12,
+    });
+
+    const outcome = await placeToolTaskResult("comfy-1");
+    expect(outcome).toEqual({ kind: "comfyui-outputs", count: 1 });
+    expect(mocks.placeComfyTaskResult).toHaveBeenCalledOnce();
   });
 });

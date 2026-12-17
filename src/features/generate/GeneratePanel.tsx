@@ -163,7 +163,16 @@ export const GeneratePanel = () => {
           requestId: context.taskId,
           onPrepared: context.onPrepared,
           onPending: context.onPending,
+          onToolResult: context.onToolResult,
           targetDocumentId: context.targetDocument.documentId,
+          targetDocumentSize:
+            context.targetDocument.width !== undefined &&
+            context.targetDocument.height !== undefined
+              ? {
+                  width: context.targetDocument.width,
+                  height: context.targetDocument.height,
+                }
+              : undefined,
           followSelection: ratioMode === FOLLOW_SELECTION,
           isCancelled: context.isCancelled,
         }),
@@ -244,11 +253,19 @@ export const GeneratePanel = () => {
         </div>
 
         <div>
-          <sp-label>{t("label_prompt")}</sp-label>
+          <sp-label>
+            {model?.capabilities?.promptOptional
+              ? t("label_prompt_optional")
+              : t("label_prompt")}
+          </sp-label>
           <SpTextfield
             multiline
             value={prompt}
-            placeholder={t("placeholder_prompt")}
+            placeholder={
+              model?.capabilities?.promptOptional
+                ? t("placeholder_prompt_optional")
+                : t("placeholder_prompt")
+            }
             onChange={setPrompt}
             style={{ width: "100%" }}
           />

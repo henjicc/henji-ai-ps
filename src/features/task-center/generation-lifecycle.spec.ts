@@ -4,6 +4,7 @@ import type { GenerationCheckpoint } from "../../core/types/generation-checkpoin
 const mocks = vi.hoisted(() => ({
   persistCheckpoint: vi.fn(),
   generateDetailed: vi.fn(),
+  comfyResume: vi.fn(),
   ensureTaskAssets: vi.fn(),
   scheduleTaskHistoryPersistence: vi.fn(),
 }));
@@ -34,10 +35,21 @@ vi.mock("../../infrastructure/ai-sdk/generation-client", () => ({
     generateDetailed: mocks.generateDetailed,
   }),
 }));
+vi.mock("../../infrastructure/comfyui", () => ({
+  extractComfyWorkflowId: (id: string) =>
+    id.startsWith("comfyui:") ? id.slice("comfyui:".length) : null,
+  getCachedComfyCapabilities: () => null,
+  getComfyConnectionConfig: async () => ({ baseUrl: "http://127.0.0.1:8188" }),
+  getComfyWorkflowPackage: () => undefined,
+  getDefaultComfyUiGenerationBridge: () => ({
+    resume: mocks.comfyResume,
+  }),
+}));
 vi.mock("./task-assets", () => ({
   ensureTaskAssets: mocks.ensureTaskAssets,
 }));
 
+import { useTaskLiveStore } from "../../store/task-live-store";
 import { useTaskStore } from "../../store/task-store";
 import {
   resumeGenerationTask,
@@ -128,5 +140,78 @@ describe("generation lifecycle checkpoint & terminal-state protection (3.1)", ()
     const finalTask = useTaskStore.getState().tasks[task.taskId];
     expect(finalTask.status).toBe("cancelled");
     expect(finalTask.resultUrls).toEqual([]);
+  });
+
+  it("resumes ComfyUI checkpoints via ComfyUiGenerationBridge without calling SDK or resubmitting", async () => {
+    const task = useTaskStore.getState().createTask({
+      documentId: 1,
+      documentName: "Doc.psd",
+      tabType: "edit",
+      modelId: "comfyui:inpaint-v1",
+      prompt: "fix sky",
+      feather: 10,
+      maskMode: "selection",
+    })!;
+    const cp: GenerationCheckpoint = {
+      engine: "comfyui",
+      sdkModelId: "comfyui:inpaint-v1",
+      taskId: "comfy-prompt-99",
+      params: {
+        baseUrl: "http://127.0.0.1:8188",
+        clientId: "henjicc_1",
+        workflowId: "inpaint-v1",
+        outputs: [{ nodeId: "9", role: "edit_result" }],
+      },
+      providerId: "comfyui",
+      credentialFingerprint: "fp-99",
+    };
+    useTaskStore.getState().checkpointTask(task.taskId, cp);
+    useTaskStore.getState().failTask(task.taskId, "interrupted");
+
+    mocks.ensureTaskAssets.mockImplementation(
+      async (id: string) => useTaskStore.getState().tasks[id],
+    );
+    let liveDuringResume: unknown = null;
+    mocks.comfyResume.mockImplementationOnce(async (req) => {
+      req.onLiveUpdate?.({ phase: "executing", step: 3, maxSteps: 8 });
+      liveDuringResume = useTaskLiveStore.getState().byTaskId[task.taskId];
+      return {
+        promptId: "comfy-prompt-99",
+        resultUrls: ["data:image/png;base64,BBBB"],
+        outputs: [
+          {
+            nodeId: "9",
+            resultIndex: 0,
+            role: "edit_result" as const,
+            layerName: "Inpaint",
+          },
+        ],
+      };
+    });
+
+    await resumeGenerationTask(task.taskId);
+
+    expect(mocks.generateDetailed).not.toHaveBeenCalled();
+    expect(mocks.comfyResume).toHaveBeenCalledWith(
+      expect.objectContaining({
+        checkpoint: cp,
+        config: { baseUrl: "http://127.0.0.1:8188" },
+      }),
+    );
+    expect(liveDuringResume).toEqual({
+      phase: "executing",
+      step: 3,
+      maxSteps: 8,
+    });
+    const completed = useTaskStore.getState().tasks[task.taskId];
+    expect(completed.status).toBe("completed");
+    expect(completed.resultUrls).toEqual(["data:image/png;base64,BBBB"]);
+    expect(completed.toolResult).toMatchObject({
+      kind: "comfyui-outputs",
+      workflowId: "inpaint-v1",
+      outputs: [{ nodeId: "9", resultIndex: 0, role: "edit_result" }],
+    });
+    // Live state is automatically cleared upon task completion.
+    expect(useTaskLiveStore.getState().byTaskId[task.taskId]).toBeUndefined();
   });
 });

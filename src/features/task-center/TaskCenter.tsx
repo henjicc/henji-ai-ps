@@ -212,6 +212,9 @@ function TaskRow({ task }: { task: Task }) {
             {task.toolResult && (
               <div>
                 <sp-button
+                  disabled={
+                    task.toolResult.kind === "comfyui-outputs" && !task.isOpen
+                  }
                   onClick={() =>
                     void placeToolTaskResult(
                       task.taskId,
@@ -224,7 +227,9 @@ function TaskRow({ task }: { task: Task }) {
                   {t(
                     task.toolResult.kind === "upscale"
                       ? "upscale_new_document"
-                      : "task_import_layers",
+                      : task.toolResult.kind === "comfyui-outputs"
+                        ? "comfy_place_outputs"
+                        : "task_import_layers",
                   )}
                 </sp-button>
                 {task.toolResult.kind === "upscale" && (

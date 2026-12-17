@@ -33,9 +33,10 @@ React 组件 (app/, features/*/components)
 - `core/types`、`core/models`（参数 schema + 模型注册表/排序/可见性/默认/过滤）、`core/use-cases`（无 DOM、无 React 的生成编排）。
 - `models/<provider>/<model>.ts` + `models/index.ts`：模型定义与注册（扩展点）。
 - `infrastructure/ai-sdk/`：单一显式模型清单（`model-packs.ts`、`model-manifest.ts`）、UXP 网络/媒体兼容、SDK 生命周期与按需能力发现；供应商协议、上传、轮询与解析由 `@henjicc/ai-sdk` 负责，本仓不复制供应商实现，也不导入 SDK 整包目录。
-- `photoshop/queries|commands|batch-play|modal`：PS 读/写操作、descriptor 集中、executeAsModal 封装。
+- `infrastructure/comfyui/`：独立于 SDK 的本地/远程 ComfyUI 引擎边界（Henji Bridge v1 协议、纯 TS 无损 PNG 编码器、智能图拓扑分析器、HTTP/WS 客户端、工作流本地仓库、`workflow-to-model` 动态编译器与 `ComfyUiGenerationBridge`）；不修改静态 82 个 SDK `MODELS` 与 92 个 SDK pack 门禁。
+- `photoshop/queries|commands|batch-play|modal`：PS 读/写操作（含 `comfy-capture.ts` Imaging 采图/Crop&Stitch/多图层捕获与 `comfy-place.ts`/`layer-stack.ts` 多语义落图）、descriptor 集中、executeAsModal 封装。
 - 存储、文件系统和网络适配放 `infrastructure/` 对应模块；SDK 日志入口为 `infrastructure/ai-sdk/logger.ts`，不为目录对称新增 logging 层。
-- `store/`：Zustand（当前模型、任务状态、跨文档任务）。
+- `store/`：Zustand（当前模型、任务状态、跨文档任务，及非持久化瞬态 `task-live-store.ts` 用于高频 WS 进度与去噪预览，避免触发历史写盘）。
 - `i18n/`、`shared/components|styles|utils`。
 
 ## 模型契约
@@ -59,8 +60,9 @@ React 组件 (app/, features/*/components)
 
 ## 任务与结果
 
-- 编辑、生成、擦除、放大、图层分离统一进入任务中心。生成成功与结果导入是不同阶段；导入失败保留生成结果，重试导入不得重新调用生成接口。
-- 支持异步任务的 SDK 请求保存查询检查点，恢复仅调用 `continuePolling`。未拿到检查点的中断请求显示状态未知，不自动重新提交。
+- 编辑、生成、擦除、放大、图层分离及 ComfyUI 工作流统一进入任务中心。生成成功与结果导入是不同阶段；导入失败保留生成结果，重试导入不得重新调用生成接口。
+- 支持异步任务的请求保存查询检查点（`checkpoint.engine` 区分 `"sdk"` 与 `"comfyui"`，缺省 `"sdk"` 向后兼容），恢复仅查询远端状态（SDK 调用 `continuePolling`、ComfyUI 查询 `/history` 与 `/queue`）。未拿到检查点的中断请求显示状态未知，不自动重新提交。
+- 动态 ComfyUI 工作流经 `ModelManager.setDynamicModels("comfyui", ...)` 注入运行期模型列表，与静态 `MODELS` 隔离；远程 ComfyUI 鉴权凭据统一走 `uxp.storage.secureStorage`，不得落明文 `localStorage` 或日志。
 - 历史索引保存上一份有效备份；图片与查询参数放在独立文件中。启动仅加载任务信息，历史图片和配准数据按需读取。结果缓存上限控制新增图片写入，不自动删除待处理结果。
 - 跨会话按文档路径与尺寸关联，未保存或旧版无路径的任务由用户选择当前文档。不得仅凭文件名或 Photoshop 会话内 ID 自动恢复关联。
 - 持久化变更考虑旧数据、部分完成、重复恢复与退出条件，不以静默丢字段或重置用户数据实现兼容。错误与恢复验证见 [observability.md](observability.md) 和 [testing.md](testing.md)。

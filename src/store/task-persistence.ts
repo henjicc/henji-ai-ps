@@ -1,4 +1,9 @@
 import type { RegistrationFrame } from "../core/registration";
+import type {
+  ComfyOutputArtifact,
+  ComfyOutputRole,
+  ComfyToolTaskResult,
+} from "../core/types/comfyui";
 import {
   isValidEraseRevealMask,
   type EraseRevealMask,
@@ -885,6 +890,106 @@ function isPersistedHistory(value: unknown): value is PersistedHistory {
   );
 }
 
+const VALID_COMFY_ROLES = new Set<ComfyOutputRole>([
+  "edit_result",
+  "generated_layer",
+  "rgba_cutout",
+  "ps_mask",
+  "ps_selection",
+  "layer_stack",
+]);
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isValidSelectionBounds(value: unknown): boolean {
+  if (!isPlainRecord(value)) return false;
+  return (
+    typeof value.left === "number" &&
+    Number.isFinite(value.left) &&
+    typeof value.top === "number" &&
+    Number.isFinite(value.top) &&
+    typeof value.right === "number" &&
+    Number.isFinite(value.right) &&
+    typeof value.bottom === "number" &&
+    Number.isFinite(value.bottom) &&
+    typeof value.width === "number" &&
+    Number.isFinite(value.width) &&
+    typeof value.height === "number" &&
+    Number.isFinite(value.height)
+  );
+}
+
+function isValidComfyArtifact(value: unknown): value is ComfyOutputArtifact {
+  if (!isPlainRecord(value)) return false;
+  if (typeof value.nodeId !== "string" || !value.nodeId) return false;
+  if (
+    typeof value.resultIndex !== "number" ||
+    !Number.isInteger(value.resultIndex) ||
+    value.resultIndex < 0
+  ) {
+    return false;
+  }
+  if (
+    typeof value.role !== "string" ||
+    !VALID_COMFY_ROLES.has(value.role as ComfyOutputRole)
+  ) {
+    return false;
+  }
+  if (value.remoteFile !== undefined) {
+    if (
+      !isPlainRecord(value.remoteFile) ||
+      typeof value.remoteFile.filename !== "string" ||
+      typeof value.remoteFile.subfolder !== "string" ||
+      (value.remoteFile.type !== "temp" &&
+        value.remoteFile.type !== "output" &&
+        value.remoteFile.type !== "input")
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function isValidComfyToolTaskResult(
+  value: unknown,
+): value is ComfyToolTaskResult {
+  if (!isPlainRecord(value) || value.kind !== "comfyui-outputs") return false;
+  if (typeof value.workflowId !== "string" || !value.workflowId) return false;
+  if (typeof value.workflowName !== "string") return false;
+  if (
+    !isPlainRecord(value.source) ||
+    typeof value.source.documentId !== "number"
+  ) {
+    return false;
+  }
+  if (
+    !Array.isArray(value.outputs) ||
+    !value.outputs.every(isValidComfyArtifact)
+  ) {
+    return false;
+  }
+  if (value.cropPlan !== undefined) {
+    const cp = value.cropPlan;
+    if (
+      !isPlainRecord(cp) ||
+      typeof cp.documentWidth !== "number" ||
+      typeof cp.documentHeight !== "number" ||
+      !isValidSelectionBounds(cp.selectionBounds) ||
+      !isValidSelectionBounds(cp.cropBounds) ||
+      !isPlainRecord(cp.modelInputSize) ||
+      typeof cp.modelInputSize.width !== "number" ||
+      typeof cp.modelInputSize.height !== "number" ||
+      typeof cp.featherRadius !== "number" ||
+      typeof cp.maskExpandPixels !== "number"
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 async function readHistoryIndex(
   folder: RuntimeFolder,
   name: string,
@@ -1089,6 +1194,9 @@ export async function loadPersistedTaskHistory(
               !value.params ||
               typeof value.params !== "object" ||
               Array.isArray(value.params) ||
+              (value.engine !== undefined &&
+                value.engine !== "sdk" &&
+                value.engine !== "comfyui") ||
               (value.providerId !== undefined &&
                 typeof value.providerId !== "string") ||
               (value.credentialFingerprint !== undefined &&
@@ -1096,6 +1204,7 @@ export async function loadPersistedTaskHistory(
             )
               throw new Error("Invalid task checkpoint");
             checkpoint = {
+              ...(value.engine ? { engine: value.engine } : {}),
               sdkModelId: value.sdkModelId,
               taskId: value.taskId,
               params: value.params,
@@ -1155,8 +1264,22 @@ export async function loadPersistedTaskHistory(
                 },
               )
             : null;
+        let restoredToolResult = persisted.task.toolResult;
+        if (
+          restoredToolResult &&
+          restoredToolResult.kind === "comfyui-outputs" &&
+          !isValidComfyToolTaskResult(restoredToolResult)
+        ) {
+          partial = true;
+          console.warn(
+            "[TaskHistory] invalid comfyui-outputs toolResult skipped",
+            persisted.task.taskId,
+          );
+          restoredToolResult = undefined;
+        }
         restored[persisted.task.taskId] = {
           ...persisted.task,
+          toolResult: restoredToolResult,
           checkpoint,
           deferredHistory: options.lazyAssets === true,
           ...(persisted.task.status === "running"

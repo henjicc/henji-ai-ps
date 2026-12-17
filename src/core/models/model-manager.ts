@@ -17,6 +17,7 @@ type Listener = () => void;
 
 class ModelManagerClass {
   models: Model[];
+  private dynamicModels = new Map<string, Model[]>();
   private originalOrder = new Map<string, number>();
   private providerOrder = new Map<string, number>();
   private listeners: Listener[] = [];
@@ -40,9 +41,16 @@ class ModelManagerClass {
     return this.providerOrder.get(model.provider) ?? Number.MAX_SAFE_INTEGER;
   }
 
-  private static PROVIDER_PRIORITY = new Map(
-    getProviders().map((provider, index) => [provider.id, index]),
-  );
+  private static PROVIDER_PRIORITY: Map<string, number> | null = null;
+
+  private static getProviderPriorityMap(): Map<string, number> {
+    if (!ModelManagerClass.PROVIDER_PRIORITY) {
+      ModelManagerClass.PROVIDER_PRIORITY = new Map(
+        getProviders().map((provider, index) => [provider.id, index]),
+      );
+    }
+    return ModelManagerClass.PROVIDER_PRIORITY;
+  }
 
   private static DEFAULT_HIDDEN_VERSIONS: Record<string, readonly string[]> = {
     "gpt image": ["1.5"],
@@ -51,8 +59,11 @@ class ModelManagerClass {
 
   private providerPriority(model: Model): number {
     const providerId = (model.providerId || model.provider).toLowerCase();
-    const p = ModelManagerClass.PROVIDER_PRIORITY.get(providerId);
-    return p ?? 50 + this.getProviderIndex(model);
+    const p = ModelManagerClass.getProviderPriorityMap().get(providerId);
+    if (p !== undefined) return p;
+    const providerIdx = this.providerOrder.get(model.provider);
+    if (providerIdx !== undefined) return 50 + providerIdx;
+    return 1000;
   }
 
   // Family display order within a provider: GPT Image → Nano Banana → Seedream → others.
@@ -150,8 +161,25 @@ class ModelManagerClass {
     this.listeners.forEach((cb) => cb());
   }
 
+  setDynamicModels(providerId: string, models: Model[]): void {
+    const key = providerId.toLowerCase();
+    if (models.length === 0) {
+      this.clearDynamicModels(key);
+      return;
+    }
+    this.dynamicModels.set(key, [...models]);
+    this.notifyListeners();
+  }
+
+  clearDynamicModels(providerId: string): void {
+    const key = providerId.toLowerCase();
+    if (this.dynamicModels.delete(key)) {
+      this.notifyListeners();
+    }
+  }
+
   getAllModels(): Model[] {
-    return this.sortModels(this.models);
+    return this.sortModels(this.getAllRegisteredModels());
   }
 
   getModel(id: string): Model | undefined {
@@ -170,7 +198,9 @@ class ModelManagerClass {
 
   getModelsForEnabledProviders(): Model[] {
     return this.sortModels(
-      this.models.filter((model) => this.isModelProviderEnabled(model)),
+      this.getAllRegisteredModels().filter((model) =>
+        this.isModelProviderEnabled(model),
+      ),
     );
   }
 
@@ -192,7 +222,7 @@ class ModelManagerClass {
       ? hidden.filter((h) => h !== id)
       : [...hidden, id];
 
-    if (newHidden.length >= this.models.length) {
+    if (newHidden.length >= this.getAllRegisteredModels().length) {
       return false;
     }
 
@@ -270,8 +300,17 @@ class ModelManagerClass {
     return filtered;
   }
 
+  private getAllRegisteredModels(): Model[] {
+    if (this.dynamicModels.size === 0) return this.models;
+    const dynamic: Model[] = [];
+    for (const list of this.dynamicModels.values()) {
+      dynamic.push(...list);
+    }
+    return [...this.models, ...dynamic];
+  }
+
   private getRegisteredModel(id: string): Model | undefined {
-    return this.models.find((model) => model.id === id);
+    return this.getAllRegisteredModels().find((model) => model.id === id);
   }
 
   private getHiddenModelIds(): string[] {

@@ -26,6 +26,7 @@ import {
   getTaskHistoryPersistenceEnabled,
   getTaskHistoryRetentionHours,
 } from "../infrastructure/storage";
+import { useTaskLiveStore } from "./task-live-store";
 
 export {
   getTaskSummary,
@@ -207,7 +208,10 @@ function revokeRemovedTaskUrls(
   next: Record<string, Task>,
 ): void {
   Object.values(previous).forEach((task) => {
-    if (!next[task.taskId]) revokeTaskResultUrls(task);
+    if (!next[task.taskId]) {
+      revokeTaskResultUrls(task);
+      useTaskLiveStore.getState().clearLiveState(task.taskId);
+    }
   });
 }
 
@@ -497,6 +501,7 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
       lastPlacementSettingsKey: null,
     };
     set({ tasks: { ...get().tasks, [taskId]: updated }, sessions });
+    useTaskLiveStore.getState().clearLiveState(taskId);
     scheduleTaskHistoryMaintenance(get().tasks);
   },
 
@@ -524,6 +529,7 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
       },
       sessions,
     });
+    useTaskLiveStore.getState().clearLiveState(taskId);
     scheduleTaskHistoryMaintenance(get().tasks);
   },
 
@@ -551,6 +557,7 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
       },
       sessions,
     });
+    useTaskLiveStore.getState().clearLiveState(taskId);
     scheduleTaskHistoryMaintenance(get().tasks);
   },
 
@@ -569,6 +576,7 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
     delete tasks[taskId];
     set({ tasks, sessions });
     revokeTaskResultUrls(task);
+    useTaskLiveStore.getState().clearLiveState(taskId);
     scheduleTaskHistoryMaintenance(tasks);
   },
 

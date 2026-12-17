@@ -1,0 +1,1034 @@
+import { uxp } from "../../globals";
+import { ModelManager } from "../../core/models/model-manager";
+import type { CancelCheck, Model } from "../../core/types";
+import type {
+  ComfyCapabilities,
+  ComfyOutputArtifact,
+  ComfyPreflightMissingModel,
+  ComfyPreflightResult,
+  HenjiWorkflowPackage,
+} from "../../core/types/comfyui";
+import { t } from "../../i18n";
+import { sanitizeLogValue } from "../ai-sdk/logger";
+import { readImageBytes } from "../network/read-image";
+import { getComfyUiConfig, getComfyUiToken } from "../storage";
+import {
+  ComfyUiClient,
+  normalizeComfyBaseUrl,
+  type ComfyConnectionConfig,
+} from "./client";
+import { ComfyUiGenerationBridge } from "./comfyui-bridge";
+import {
+  analyzeComfyApiPrompt,
+  extractObjectInfoFieldSpec,
+  isComfyApiPrompt,
+  isUiWorkflowJson,
+} from "./graph-analyzer";
+import { parseDataUrl } from "./png-encoder";
+import {
+  ComfyWorkflowRepository,
+  isValidWorkflowPackage,
+  type ComfyWorkflowRecord,
+} from "./workflow-repository";
+import { compileWorkflowToModel } from "./workflow-to-model";
+
+export interface ComfyGrayscaleImage {
+  width: number;
+  height: number;
+  data: Uint8Array;
+}
+
+interface RuntimePickerFile {
+  name?: string;
+  read(options?: { format?: symbol }): Promise<string | ArrayBuffer>;
+}
+
+interface RuntimePickerFileSystem {
+  getFileForOpening(options?: {
+    types?: string[];
+    allowMultiple?: boolean;
+  }): Promise<RuntimePickerFile | RuntimePickerFile[] | null>;
+}
+
+let defaultClient: ComfyUiClient | null = null;
+let defaultRepository: ComfyWorkflowRepository | null = null;
+let defaultBridge: ComfyUiGenerationBridge | null = null;
+
+let objectInfoCache: Record<string, unknown> = {};
+let workflowRecordsCache: ComfyWorkflowRecord[] = [];
+let cachedCapabilities: { baseUrl: string; caps: ComfyCapabilities } | null =
+  null;
+
+export function getDefaultComfyUiClient(): ComfyUiClient {
+  if (!defaultClient) {
+    defaultClient = new ComfyUiClient({
+      logger: {
+        info: (msg, ctx) => console.log(`[ComfyUI] ${msg}`, ctx ?? ""),
+        warn: (msg, ctx) => console.warn(`[ComfyUI] ${msg}`, ctx ?? ""),
+        error: (msg, ctx) => console.error(`[ComfyUI] ${msg}`, ctx ?? ""),
+      },
+    });
+  }
+  return defaultClient;
+}
+
+export function getDefaultComfyWorkflowRepository(): ComfyWorkflowRepository {
+  if (!defaultRepository) {
+    defaultRepository = new ComfyWorkflowRepository();
+  }
+  return defaultRepository;
+}
+
+export function getDefaultComfyUiGenerationBridge(): ComfyUiGenerationBridge {
+  if (!defaultBridge) {
+    defaultBridge = new ComfyUiGenerationBridge({
+      client: getDefaultComfyUiClient(),
+    });
+  }
+  return defaultBridge;
+}
+
+/** Test-only injection seam to replace singleton instances deterministically. */
+export function configureComfyUiRuntimeForTests(overrides: {
+  client?: ComfyUiClient | null;
+  repository?: ComfyWorkflowRepository | null;
+  bridge?: ComfyUiGenerationBridge | null;
+  records?: ComfyWorkflowRecord[];
+  objectInfo?: Record<string, unknown>;
+  capabilities?: { baseUrl: string; caps: ComfyCapabilities } | null;
+}): void {
+  if ("client" in overrides) defaultClient = overrides.client ?? null;
+  if ("repository" in overrides)
+    defaultRepository = overrides.repository ?? null;
+  if ("bridge" in overrides) defaultBridge = overrides.bridge ?? null;
+  if ("records" in overrides)
+    workflowRecordsCache = [...(overrides.records ?? [])];
+  if ("objectInfo" in overrides)
+    objectInfoCache = { ...(overrides.objectInfo ?? {}) };
+  if ("capabilities" in overrides)
+    cachedCapabilities = overrides.capabilities ?? null;
+}
+
+export function resetComfyUiRuntimeForTests(): void {
+  defaultClient = null;
+  defaultRepository = null;
+  defaultBridge = null;
+  objectInfoCache = {};
+  workflowRecordsCache = [];
+  cachedCapabilities = null;
+  ModelManager.clearDynamicModels("comfyui");
+}
+
+export async function getComfyConnectionConfig(): Promise<ComfyConnectionConfig> {
+  const cfg = getComfyUiConfig();
+  const token = await getComfyUiToken();
+  return {
+    baseUrl: cfg.baseUrl,
+    ...(token ? { token } : {}),
+  };
+}
+
+export function getComfyAllowedHttpOrigins(): string[] {
+  try {
+    const parsed = new URL(getComfyUiConfig().baseUrl);
+    return parsed.protocol === "http:" ? [parsed.origin] : [];
+  } catch {
+    return [];
+  }
+}
+
+export function getCachedComfyCapabilities(
+  baseUrl?: string,
+): ComfyCapabilities | null {
+  if (!cachedCapabilities) return null;
+  const target = baseUrl
+    ? normalizeComfyBaseUrlSafe(baseUrl)
+    : normalizeComfyBaseUrlSafe(getComfyUiConfig().baseUrl);
+  if (!target || cachedCapabilities.baseUrl !== target) return null;
+  return cachedCapabilities.caps;
+}
+
+function normalizeComfyBaseUrlSafe(raw: string): string | null {
+  try {
+    return normalizeComfyBaseUrl(raw);
+  } catch {
+    return null;
+  }
+}
+
+function collectDynamicEnumClasses(records: readonly ComfyWorkflowRecord[]): string[] {
+  const classes = new Set<string>();
+  for (const rec of records) {
+    for (const param of rec.pkg.binding.params) {
+      if (param.dynamicEnum?.classType) {
+        classes.add(param.dynamicEnum.classType);
+      }
+    }
+  }
+  return Array.from(classes);
+}
+
+async function refreshObjectInfoForRecords(
+  config: ComfyConnectionConfig,
+  records: readonly ComfyWorkflowRecord[],
+): Promise<void> {
+  const classes = collectDynamicEnumClasses(records);
+  if (classes.length === 0) return;
+  try {
+    const fetched = await getDefaultComfyUiClient().fetchObjectInfo(
+      config,
+      classes,
+    );
+    objectInfoCache = { ...objectInfoCache, ...fetched };
+  } catch (error) {
+    console.warn(
+      "[ComfyUI] Failed to refresh /object_info for dynamic enums:",
+      sanitizeLogValue(error),
+    );
+  }
+}
+
+/**
+ * Compiles enabled ComfyUI workflow records into `ModelManager` dynamic models.
+ * Pure local operation (zero network).
+ */
+export function syncComfyModelsToManager(): Model[] {
+  const cfg = getComfyUiConfig();
+  if (!cfg.enabled) {
+    ModelManager.clearDynamicModels("comfyui");
+    return [];
+  }
+
+  const compiled = workflowRecordsCache
+    .filter((rec) => rec.enabled && !rec.hidden)
+    .map((rec) => compileWorkflowToModel(rec.pkg, objectInfoCache));
+
+  ModelManager.setDynamicModels("comfyui", compiled);
+  return compiled;
+}
+
+/**
+ * Boot-time hydration: reads locally persisted workflows from disk only (ZERO
+ * network calls) and registers enabled workflows into `ModelManager`.
+ */
+export async function hydrateComfyUiWorkflows(): Promise<ComfyWorkflowRecord[]> {
+  try {
+    const records = await getDefaultComfyWorkflowRepository().list();
+    workflowRecordsCache = records;
+    syncComfyModelsToManager();
+    return records;
+  } catch (error) {
+    console.warn(
+      "[ComfyUI] Local workflow hydration failed:",
+      sanitizeLogValue(error),
+    );
+    workflowRecordsCache = [];
+    syncComfyModelsToManager();
+    return [];
+  }
+}
+
+export function getCachedComfyWorkflowRecords(): ComfyWorkflowRecord[] {
+  return [...workflowRecordsCache];
+}
+
+export async function listComfyWorkflowRecords(): Promise<ComfyWorkflowRecord[]> {
+  const records = await getDefaultComfyWorkflowRepository().list();
+  workflowRecordsCache = records;
+  syncComfyModelsToManager();
+  return records;
+}
+
+export function getComfyWorkflowPackage(
+  workflowId: string,
+): HenjiWorkflowPackage | undefined {
+  return workflowRecordsCache.find((rec) => rec.pkg.id === workflowId)?.pkg;
+}
+
+export async function resolveComfyWorkflowPackage(
+  workflowId: string,
+): Promise<HenjiWorkflowPackage | undefined> {
+  const cached = getComfyWorkflowPackage(workflowId);
+  if (cached) return cached;
+  const fromDisk = await getDefaultComfyWorkflowRepository().get(workflowId);
+  if (fromDisk) {
+    const idx = workflowRecordsCache.findIndex(
+      (rec) => rec.pkg.id === workflowId,
+    );
+    if (idx >= 0) {
+      workflowRecordsCache = workflowRecordsCache.map((rec, i) =>
+        i === idx ? fromDisk : rec,
+      );
+    } else {
+      workflowRecordsCache = [...workflowRecordsCache, fromDisk];
+    }
+    return fromDisk.pkg;
+  }
+  return undefined;
+}
+
+export async function testComfyUiConnection(
+  overrideConfig?: ComfyConnectionConfig,
+): Promise<ComfyCapabilities> {
+  const config = overrideConfig ?? (await getComfyConnectionConfig());
+  const normalizedUrl = normalizeComfyBaseUrl(config.baseUrl);
+  const caps = await getDefaultComfyUiClient().probeCapabilities(config);
+  cachedCapabilities = { baseUrl: normalizedUrl, caps };
+
+  await refreshObjectInfoForRecords(config, workflowRecordsCache);
+  syncComfyModelsToManager();
+  return caps;
+}
+
+export async function syncRemoteComfyWorkflows(
+  overrideConfig?: ComfyConnectionConfig,
+): Promise<{ records: ComfyWorkflowRecord[]; syncedCount: number }> {
+  const config = overrideConfig ?? (await getComfyConnectionConfig());
+  const client = getDefaultComfyUiClient();
+  const summaries = await client.listRemoteWorkflows(config);
+
+  const packages: HenjiWorkflowPackage[] = [];
+  for (const summary of summaries) {
+    const pkg = await client.getRemoteWorkflow(config, summary.id);
+    packages.push(pkg);
+  }
+
+  const records = await getDefaultComfyWorkflowRepository().upsertMany(
+    packages,
+    { source: "synced", pruneMissingSynced: true },
+  );
+  workflowRecordsCache = records;
+
+  await refreshObjectInfoForRecords(config, records);
+  syncComfyModelsToManager();
+
+  return { records, syncedCount: packages.length };
+}
+
+function stripJsonExtension(fileName?: string): string | undefined {
+  if (!fileName) return undefined;
+  const trimmed = fileName.trim().replace(/\.json$/i, "").trim();
+  return trimmed || undefined;
+}
+
+export async function importLocalComfyWorkflowJson(
+  jsonText: string,
+  fileName?: string,
+): Promise<ComfyWorkflowRecord> {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(jsonText);
+  } catch {
+    throw new Error(t("comfy_error_invalid_json"));
+  }
+
+  if (isUiWorkflowJson(parsed)) {
+    throw new Error(t("comfy_error_ui_workflow_format"));
+  }
+
+  let pkg: HenjiWorkflowPackage;
+  if (isValidWorkflowPackage(parsed)) {
+    pkg = parsed;
+  } else if (isComfyApiPrompt(parsed)) {
+    pkg = analyzeComfyApiPrompt(parsed, {
+      name: stripJsonExtension(fileName),
+      objectInfo: objectInfoCache,
+    });
+  } else {
+    throw new Error(t("comfy_error_invalid_api_prompt"));
+  }
+
+  const saved = await getDefaultComfyWorkflowRepository().upsert(pkg, {
+    source: "imported",
+  });
+  workflowRecordsCache = await getDefaultComfyWorkflowRepository().list();
+  syncComfyModelsToManager();
+  return saved;
+}
+
+export async function openAndImportLocalComfyWorkflowJson(): Promise<ComfyWorkflowRecord | null> {
+  const fs = uxp.storage.localFileSystem as unknown as RuntimePickerFileSystem;
+  const formats = uxp.storage.formats as unknown as { utf8: symbol };
+  const picked = await fs.getFileForOpening({
+    types: ["json"],
+    allowMultiple: false,
+  });
+  const file = Array.isArray(picked) ? picked[0] : picked;
+  if (!file) return null;
+
+  const content = await file.read({ format: formats.utf8 });
+  if (typeof content !== "string") {
+    throw new Error(t("comfy_error_invalid_json"));
+  }
+  return importLocalComfyWorkflowJson(content, file.name);
+}
+
+export async function toggleComfyWorkflowEnabled(
+  workflowId: string,
+  enabled: boolean,
+): Promise<ComfyWorkflowRecord[]> {
+  await getDefaultComfyWorkflowRepository().setVisibility(workflowId, {
+    enabled,
+  });
+  const records = await getDefaultComfyWorkflowRepository().list();
+  workflowRecordsCache = records;
+  syncComfyModelsToManager();
+  return records;
+}
+
+export async function deleteComfyWorkflow(
+  workflowId: string,
+): Promise<ComfyWorkflowRecord[]> {
+  await getDefaultComfyWorkflowRepository().remove(workflowId);
+  const records = await getDefaultComfyWorkflowRepository().list();
+  workflowRecordsCache = records;
+  syncComfyModelsToManager();
+  return records;
+}
+
+function normalizeModelPathForMatch(value: string): string {
+  return value.replace(/\\/g, "/").trim().toLowerCase();
+}
+
+function basenameOfPath(value: string): string {
+  const normalized = value.replace(/\\/g, "/");
+  const idx = normalized.lastIndexOf("/");
+  return idx >= 0 ? normalized.slice(idx + 1) : normalized;
+}
+
+function runClientSidePreflight(
+  pkg: HenjiWorkflowPackage,
+  objectInfo: Record<string, unknown>,
+): ComfyPreflightResult {
+  const missingNodes: string[] = [];
+  for (const cls of pkg.requirements.nodeClasses) {
+    if (!(cls in objectInfo)) {
+      missingNodes.push(cls);
+    }
+  }
+
+  const missingModels: ComfyPreflightMissingModel[] = [];
+  const pathRemaps: Record<string, string> = {};
+
+  for (const ref of pkg.requirements.modelRefs) {
+    if (!(ref.classType in objectInfo)) continue;
+    const spec = extractObjectInfoFieldSpec(
+      objectInfo,
+      ref.classType,
+      ref.field,
+    );
+    const options = spec?.options;
+    if (!options || options.length === 0) continue;
+    if (options.includes(ref.value)) continue;
+
+    const targetNorm = normalizeModelPathForMatch(ref.value);
+    const targetBase = basenameOfPath(targetNorm);
+    const exactNormMatch = options.find(
+      (opt) => normalizeModelPathForMatch(opt) === targetNorm,
+    );
+    const baseMatch =
+      exactNormMatch ??
+      options.find(
+        (opt) => basenameOfPath(normalizeModelPathForMatch(opt)) === targetBase,
+      );
+
+    if (baseMatch) {
+      pathRemaps[ref.value] = baseMatch;
+    } else {
+      missingModels.push({
+        classType: ref.classType,
+        field: ref.field,
+        requested: ref.value,
+        normalizedMatch: null,
+      });
+    }
+  }
+
+  return {
+    ok: missingNodes.length === 0 && missingModels.length === 0,
+    missingNodes,
+    missingModels,
+    pathRemaps,
+  };
+}
+
+export async function runComfyWorkflowPreflight(
+  workflowId: string,
+  overrideConfig?: ComfyConnectionConfig,
+): Promise<ComfyPreflightResult> {
+  const pkg = await resolveComfyWorkflowPackage(workflowId);
+  if (!pkg) {
+    throw new Error(t("comfy_error_workflow_not_found"));
+  }
+
+  const config = overrideConfig ?? (await getComfyConnectionConfig());
+  const normalizedUrl = normalizeComfyBaseUrl(config.baseUrl);
+  const client = getDefaultComfyUiClient();
+
+  let caps = getCachedComfyCapabilities(normalizedUrl);
+  if (!caps) {
+    caps = await client.probeCapabilities(config);
+    cachedCapabilities = { baseUrl: normalizedUrl, caps };
+  }
+
+  if (caps.preflight) {
+    return client.runPreflight(config, pkg);
+  }
+
+  // Vanilla ComfyUI fallback: inspect /object_info locally.
+  const fetchedInfo = await client.fetchObjectInfo(
+    config,
+    pkg.requirements.nodeClasses,
+  );
+  objectInfoCache = { ...objectInfoCache, ...fetchedInfo };
+  syncComfyModelsToManager();
+  return runClientSidePreflight(pkg, fetchedInfo);
+}
+
+// ---------------------------------------------------------------------------
+// Pure-TS PNG / Zlib decoder for `ps_mask` / `ps_selection` fallback when
+// `raw-gray8` bridge transfer is unavailable (vanilla ComfyUI or offline cache).
+// ---------------------------------------------------------------------------
+
+const PNG_SIG = [137, 80, 78, 71, 13, 10, 26, 10] as const;
+
+const LEN_BASE = [
+  3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67,
+  83, 99, 115, 131, 163, 195, 227, 258,
+] as const;
+const LEN_EXTRA = [
+  0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5,
+  5, 5, 0,
+] as const;
+const DIST_BASE = [
+  1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769,
+  1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577,
+] as const;
+const DIST_EXTRA = [
+  0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11,
+  11, 12, 12, 13, 13,
+] as const;
+const CODE_LEN_ORDER = [
+  16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15,
+] as const;
+
+interface HuffmanTable {
+  counts: Int32Array;
+  symbols: Int32Array;
+}
+
+class BitReader {
+  private bytePos: number;
+  private bitBuf = 0;
+  private bitCount = 0;
+
+  constructor(
+    private readonly bytes: Uint8Array,
+    startOffset: number,
+  ) {
+    this.bytePos = startOffset;
+  }
+
+  readBit(): number {
+    if (this.bitCount === 0) {
+      if (this.bytePos >= this.bytes.length) {
+        throw new Error("Unexpected end of DEFLATE stream");
+      }
+      this.bitBuf = this.bytes[this.bytePos++];
+      this.bitCount = 8;
+    }
+    const bit = this.bitBuf & 1;
+    this.bitBuf >>>= 1;
+    this.bitCount -= 1;
+    return bit;
+  }
+
+  readBits(count: number): number {
+    let val = 0;
+    for (let i = 0; i < count; i += 1) {
+      val |= this.readBit() << i;
+    }
+    return val;
+  }
+
+  alignToByte(): void {
+    this.bitBuf = 0;
+    this.bitCount = 0;
+  }
+
+  readU16LE(): number {
+    if (this.bytePos + 2 > this.bytes.length) {
+      throw new Error("Unexpected end of stored DEFLATE block");
+    }
+    const v = this.bytes[this.bytePos] | (this.bytes[this.bytePos + 1] << 8);
+    this.bytePos += 2;
+    return v;
+  }
+
+  copyBytes(dst: Uint8Array, dstOffset: number, length: number): void {
+    if (this.bytePos + length > this.bytes.length) {
+      throw new Error("Stored DEFLATE block exceeds input size");
+    }
+    dst.set(this.bytes.subarray(this.bytePos, this.bytePos + length), dstOffset);
+    this.bytePos += length;
+  }
+}
+
+function buildHuffmanTable(
+  lengths: Int32Array,
+  numSymbols: number,
+): HuffmanTable {
+  const counts = new Int32Array(16);
+  for (let i = 0; i < numSymbols; i += 1) {
+    const len = lengths[i];
+    if (len > 0 && len <= 15) counts[len] += 1;
+  }
+  const offsets = new Int32Array(16);
+  let total = 0;
+  for (let bits = 1; bits <= 15; bits += 1) {
+    offsets[bits] = total;
+    total += counts[bits];
+  }
+  const symbols = new Int32Array(total);
+  for (let sym = 0; sym < numSymbols; sym += 1) {
+    const len = lengths[sym];
+    if (len > 0 && len <= 15) {
+      symbols[offsets[len]++] = sym;
+    }
+  }
+  return { counts, symbols };
+}
+
+function decodeHuffmanSymbol(reader: BitReader, table: HuffmanTable): number {
+  let code = 0;
+  let first = 0;
+  let index = 0;
+  for (let len = 1; len <= 15; len += 1) {
+    code |= reader.readBit();
+    const count = table.counts[len];
+    if (code - count < first) {
+      return table.symbols[index + (code - first)];
+    }
+    index += count;
+    first = (first + count) << 1;
+    code <<= 1;
+  }
+  throw new Error("Invalid DEFLATE Huffman symbol");
+}
+
+const FIXED_LIT_TABLE = (() => {
+  const lengths = new Int32Array(288);
+  for (let i = 0; i <= 143; i += 1) lengths[i] = 8;
+  for (let i = 144; i <= 255; i += 1) lengths[i] = 9;
+  for (let i = 256; i <= 279; i += 1) lengths[i] = 7;
+  for (let i = 280; i <= 287; i += 1) lengths[i] = 8;
+  return buildHuffmanTable(lengths, 288);
+})();
+
+const FIXED_DIST_TABLE = (() => {
+  const lengths = new Int32Array(32).fill(5);
+  return buildHuffmanTable(lengths, 32);
+})();
+
+function inflateZlib(zlibBytes: Uint8Array, expectedSize: number): Uint8Array {
+  if (zlibBytes.length < 6) {
+    throw new Error("Invalid zlib stream");
+  }
+  const cmf = zlibBytes[0];
+  const flg = zlibBytes[1];
+  if ((cmf & 0x0f) !== 8 || ((cmf << 8) | flg) % 31 !== 0) {
+    throw new Error("Unsupported zlib header");
+  }
+  let offset = 2;
+  if ((flg & 0x20) !== 0) {
+    offset += 4; // FDICT
+  }
+
+  const reader = new BitReader(zlibBytes, offset);
+  const out = new Uint8Array(expectedSize);
+  let outPos = 0;
+
+  let bfinal = 0;
+  while (bfinal === 0) {
+    bfinal = reader.readBit();
+    const btype = reader.readBits(2);
+
+    if (btype === 0) {
+      reader.alignToByte();
+      const len = reader.readU16LE();
+      const nlen = reader.readU16LE();
+      if ((len ^ 0xffff) !== nlen) {
+        throw new Error("Corrupted stored DEFLATE block");
+      }
+      if (outPos + len > out.length) {
+        throw new Error("DEFLATE output exceeds expected PNG scanline size");
+      }
+      reader.copyBytes(out, outPos, len);
+      outPos += len;
+    } else if (btype === 1 || btype === 2) {
+      let litTable = FIXED_LIT_TABLE;
+      let distTable = FIXED_DIST_TABLE;
+
+      if (btype === 2) {
+        const hlit = reader.readBits(5) + 257;
+        const hdist = reader.readBits(5) + 1;
+        const hclen = reader.readBits(4) + 4;
+        const codeLens = new Int32Array(19);
+        for (let i = 0; i < hclen; i += 1) {
+          codeLens[CODE_LEN_ORDER[i]] = reader.readBits(3);
+        }
+        const codeLenTable = buildHuffmanTable(codeLens, 19);
+        const totalCodes = hlit + hdist;
+        const lengths = new Int32Array(totalCodes);
+        let idx = 0;
+        while (idx < totalCodes) {
+          const sym = decodeHuffmanSymbol(reader, codeLenTable);
+          if (sym < 16) {
+            lengths[idx++] = sym;
+          } else if (sym === 16) {
+            if (idx === 0) throw new Error("Invalid repeat in DEFLATE header");
+            const repeat = reader.readBits(2) + 3;
+            const prev = lengths[idx - 1];
+            for (let r = 0; r < repeat && idx < totalCodes; r += 1) {
+              lengths[idx++] = prev;
+            }
+          } else if (sym === 17) {
+            const repeat = reader.readBits(3) + 3;
+            for (let r = 0; r < repeat && idx < totalCodes; r += 1) {
+              lengths[idx++] = 0;
+            }
+          } else if (sym === 18) {
+            const repeat = reader.readBits(7) + 11;
+            for (let r = 0; r < repeat && idx < totalCodes; r += 1) {
+              lengths[idx++] = 0;
+            }
+          } else {
+            throw new Error("Invalid code-length symbol in DEFLATE header");
+          }
+        }
+        litTable = buildHuffmanTable(lengths.subarray(0, hlit), hlit);
+        distTable = buildHuffmanTable(lengths.subarray(hlit, totalCodes), hdist);
+      }
+
+      let sym = decodeHuffmanSymbol(reader, litTable);
+      while (sym !== 256) {
+        if (sym < 256) {
+          if (outPos >= out.length) {
+            throw new Error("DEFLATE literal overflows expected PNG size");
+          }
+          out[outPos++] = sym;
+        } else {
+          const lenIdx = sym - 257;
+          if (lenIdx < 0 || lenIdx >= LEN_BASE.length) {
+            throw new Error("Invalid DEFLATE length code");
+          }
+          const length =
+            LEN_BASE[lenIdx] +
+            (LEN_EXTRA[lenIdx] > 0 ? reader.readBits(LEN_EXTRA[lenIdx]) : 0);
+          const distSym = decodeHuffmanSymbol(reader, distTable);
+          if (distSym < 0 || distSym >= DIST_BASE.length) {
+            throw new Error("Invalid DEFLATE distance code");
+          }
+          const dist =
+            DIST_BASE[distSym] +
+            (DIST_EXTRA[distSym] > 0
+              ? reader.readBits(DIST_EXTRA[distSym])
+              : 0);
+          if (dist > outPos || outPos + length > out.length) {
+            throw new Error("DEFLATE back-reference out of bounds");
+          }
+          for (let i = 0; i < length; i += 1) {
+            out[outPos] = out[outPos - dist];
+            outPos += 1;
+          }
+        }
+        sym = decodeHuffmanSymbol(reader, litTable);
+      }
+    } else {
+      throw new Error("Reserved DEFLATE block type");
+    }
+  }
+
+  return out;
+}
+
+function paethPredictor(a: number, b: number, c: number): number {
+  const p = a + b - c;
+  const pa = Math.abs(p - a);
+  const pb = Math.abs(p - b);
+  const pc = Math.abs(p - c);
+  if (pa <= pb && pa <= pc) return a;
+  if (pb <= pc) return b;
+  return c;
+}
+
+function rgbToLuma(r: number, g: number, b: number): number {
+  return Math.max(0, Math.min(255, Math.round(0.299 * r + 0.587 * g + 0.114 * b)));
+}
+
+/**
+ * Pure-TS lossless PNG decoder producing an 8-bit grayscale buffer (`raw-gray8`).
+ * Safe in Adobe UXP without Canvas or WebCodecs.
+ */
+export function decodePngToGrayscale(pngBytes: Uint8Array): ComfyGrayscaleImage {
+  if (pngBytes.length < 33) {
+    throw new Error("Invalid PNG data: file too short");
+  }
+  for (let i = 0; i < 8; i += 1) {
+    if (pngBytes[i] !== PNG_SIG[i]) {
+      throw new Error("Invalid PNG signature");
+    }
+  }
+
+  const view = new DataView(
+    pngBytes.buffer,
+    pngBytes.byteOffset,
+    pngBytes.byteLength,
+  );
+  let pos = 8;
+  let width = 0;
+  let height = 0;
+  let bitDepth = 0;
+  let colorType = 0;
+  let interlace = 0;
+  let palette: Uint8Array | null = null;
+  const idatChunks: Uint8Array[] = [];
+  let totalIdatLen = 0;
+
+  while (pos + 12 <= pngBytes.length) {
+    const chunkLen = view.getUint32(pos, false);
+    const type = String.fromCharCode(
+      pngBytes[pos + 4],
+      pngBytes[pos + 5],
+      pngBytes[pos + 6],
+      pngBytes[pos + 7],
+    );
+    const dataStart = pos + 8;
+    const dataEnd = dataStart + chunkLen;
+    if (dataEnd + 4 > pngBytes.length) break;
+
+    if (type === "IHDR" && chunkLen >= 13) {
+      width = view.getUint32(dataStart, false);
+      height = view.getUint32(dataStart + 4, false);
+      bitDepth = pngBytes[dataStart + 8];
+      colorType = pngBytes[dataStart + 9];
+      interlace = pngBytes[dataStart + 12];
+    } else if (type === "PLTE") {
+      palette = pngBytes.subarray(dataStart, dataEnd);
+    } else if (type === "IDAT") {
+      idatChunks.push(pngBytes.subarray(dataStart, dataEnd));
+      totalIdatLen += chunkLen;
+    } else if (type === "IEND") {
+      break;
+    }
+
+    pos = dataEnd + 4;
+  }
+
+  if (width <= 0 || height <= 0 || idatChunks.length === 0) {
+    throw new Error("Invalid PNG: missing IHDR or IDAT");
+  }
+  if (interlace !== 0) {
+    throw new Error("Interlaced PNG masks are not supported");
+  }
+
+  const samplesPerPixel =
+    colorType === 0
+      ? 1
+      : colorType === 2
+        ? 3
+        : colorType === 3
+          ? 1
+          : colorType === 4
+            ? 2
+            : colorType === 6
+              ? 4
+              : 0;
+  if (samplesPerPixel === 0) {
+    throw new Error(`Unsupported PNG color type: ${colorType}`);
+  }
+
+  const zlibBuf = new Uint8Array(totalIdatLen);
+  let zOffset = 0;
+  for (const chunk of idatChunks) {
+    zlibBuf.set(chunk, zOffset);
+    zOffset += chunk.length;
+  }
+
+  const rowBytes = Math.ceil((width * samplesPerPixel * bitDepth) / 8);
+  const bpp = Math.max(1, Math.ceil((samplesPerPixel * bitDepth) / 8));
+  const inflated = inflateZlib(zlibBuf, height * (rowBytes + 1));
+
+  const unfilt = new Uint8Array(height * rowBytes);
+  for (let y = 0; y < height; y += 1) {
+    const srcRowStart = y * (rowBytes + 1);
+    const filterType = inflated[srcRowStart];
+    const dstRowStart = y * rowBytes;
+    const prevRowStart = (y - 1) * rowBytes;
+
+    for (let x = 0; x < rowBytes; x += 1) {
+      const raw = inflated[srcRowStart + 1 + x];
+      const a = x >= bpp ? unfilt[dstRowStart + x - bpp] : 0;
+      const b = y > 0 ? unfilt[prevRowStart + x] : 0;
+      const c = y > 0 && x >= bpp ? unfilt[prevRowStart + x - bpp] : 0;
+
+      let recon: number;
+      if (filterType === 0) recon = raw;
+      else if (filterType === 1) recon = (raw + a) & 0xff;
+      else if (filterType === 2) recon = (raw + b) & 0xff;
+      else if (filterType === 3) recon = (raw + ((a + b) >>> 1)) & 0xff;
+      else if (filterType === 4) recon = (raw + paethPredictor(a, b, c)) & 0xff;
+      else throw new Error(`Unsupported PNG filter type: ${filterType}`);
+
+      unfilt[dstRowStart + x] = recon;
+    }
+  }
+
+  const gray = new Uint8Array(width * height);
+  for (let y = 0; y < height; y += 1) {
+    const rowStart = y * rowBytes;
+    const outRow = y * width;
+
+    if (colorType === 0) {
+      if (bitDepth === 8) {
+        gray.set(unfilt.subarray(rowStart, rowStart + width), outRow);
+      } else if (bitDepth === 16) {
+        for (let x = 0; x < width; x += 1) {
+          gray[outRow + x] = unfilt[rowStart + x * 2];
+        }
+      } else if (bitDepth === 1 || bitDepth === 2 || bitDepth === 4) {
+        const mask = (1 << bitDepth) - 1;
+        const scale = 255 / mask;
+        const perByte = 8 / bitDepth;
+        for (let x = 0; x < width; x += 1) {
+          const byte = unfilt[rowStart + Math.floor(x / perByte)];
+          const shift = 8 - bitDepth * ((x % perByte) + 1);
+          gray[outRow + x] = Math.round(((byte >>> shift) & mask) * scale);
+        }
+      } else {
+        throw new Error(`Unsupported grayscale bit depth: ${bitDepth}`);
+      }
+    } else if (colorType === 4) {
+      const stride = bitDepth === 16 ? 4 : 2;
+      for (let x = 0; x < width; x += 1) {
+        gray[outRow + x] = unfilt[rowStart + x * stride];
+      }
+    } else if (colorType === 2 || colorType === 6) {
+      const step = bitDepth === 16 ? 2 : 1;
+      const stride = samplesPerPixel * step;
+      for (let x = 0; x < width; x += 1) {
+        const base = rowStart + x * stride;
+        gray[outRow + x] = rgbToLuma(
+          unfilt[base],
+          unfilt[base + step],
+          unfilt[base + step * 2],
+        );
+      }
+    } else if (colorType === 3 && palette) {
+      const mask = (1 << bitDepth) - 1;
+      const perByte = 8 / bitDepth;
+      for (let x = 0; x < width; x += 1) {
+        const idx =
+          bitDepth === 8
+            ? unfilt[rowStart + x]
+            : (unfilt[rowStart + Math.floor(x / perByte)] >>>
+                (8 - bitDepth * ((x % perByte) + 1))) &
+              mask;
+        const p = idx * 3;
+        gray[outRow + x] =
+          p + 2 < palette.length
+            ? rgbToLuma(palette[p], palette[p + 1], palette[p + 2])
+            : 0;
+      }
+    }
+  }
+
+  return { width, height, data: gray };
+}
+
+function rawBufferToGrayscale(
+  bytes: Uint8Array,
+  width: number,
+  height: number,
+  format: "raw-gray8" | "raw-rgb8" | "raw-rgba8",
+): ComfyGrayscaleImage | null {
+  const pixelCount = width * height;
+  if (format === "raw-gray8") {
+    if (bytes.length !== pixelCount) return null;
+    return { width, height, data: bytes };
+  }
+  const stride = format === "raw-rgba8" ? 4 : 3;
+  if (bytes.length !== pixelCount * stride) return null;
+  const gray = new Uint8Array(pixelCount);
+  for (let i = 0; i < pixelCount; i += 1) {
+    const off = i * stride;
+    gray[i] = rgbToLuma(bytes[off], bytes[off + 1], bytes[off + 2]);
+  }
+  return { width, height, data: gray };
+}
+
+/**
+ * Resolves a ComfyUI output artifact into an 8-bit grayscale buffer for
+ * `ps_mask` / `ps_selection` placement. Prefers the bridge `raw-gray8` fast
+ * path when available, falling back to decoding the cached/downloaded PNG.
+ */
+export async function resolveComfyGrayscaleBuffer(options: {
+  remoteFile?: ComfyOutputArtifact["remoteFile"];
+  fallbackUrl?: string;
+  isCancelled?: CancelCheck;
+}): Promise<ComfyGrayscaleImage | null> {
+  const { remoteFile, fallbackUrl, isCancelled } = options;
+
+  // 1. Fast path: raw-gray8 from bridge when server has rawOutputTransfer.
+  if (remoteFile) {
+    try {
+      const config = await getComfyConnectionConfig();
+      const caps = getCachedComfyCapabilities(config.baseUrl);
+      if (caps?.rawOutputTransfer) {
+        const downloaded = await getDefaultComfyUiClient().downloadOutput(
+          config,
+          remoteFile,
+          { raw: true, caps, isCancelled },
+        );
+        if (downloaded.rawFormat && downloaded.width && downloaded.height) {
+          const gray = rawBufferToGrayscale(
+            downloaded.bytes,
+            downloaded.width,
+            downloaded.height,
+            downloaded.rawFormat,
+          );
+          if (gray) return gray;
+        }
+      }
+    } catch (error) {
+      if (isCancelled?.()) throw error;
+      console.warn(
+        "[ComfyUI] Raw mask fast-path unavailable; falling back to PNG decode:",
+        sanitizeLogValue(error),
+      );
+    }
+  }
+
+  // 2. Decode from local data URL / cached blob URL / HTTP fallback URL.
+  if (fallbackUrl) {
+    const parsedDataUrl = parseDataUrl(fallbackUrl);
+    if (parsedDataUrl) {
+      return decodePngToGrayscale(parsedDataUrl.bytes);
+    }
+    const { data } = await readImageBytes(fallbackUrl, { isCancelled });
+    return decodePngToGrayscale(new Uint8Array(data));
+  }
+
+  // 3. Last resort: fetch via ComfyUI `/view` when no local URL is cached.
+  if (remoteFile) {
+    const config = await getComfyConnectionConfig();
+    const downloaded = await getDefaultComfyUiClient().downloadOutput(
+      config,
+      remoteFile,
+      { isCancelled },
+    );
+    return decodePngToGrayscale(downloaded.bytes);
+  }
+
+  return null;
+}
