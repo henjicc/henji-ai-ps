@@ -423,6 +423,10 @@ export const translations: Record<LangCode, Record<string, string>> = {
     comfy_error_ui_workflow_format:
       "检测到 ComfyUI 界面工作流格式，请使用 ComfyUI 的「Export (API)」导出或在 ComfyUI 中一键同步",
     comfy_error_invalid_api_prompt: "无效的 ComfyUI API 工作流文件",
+    comfy_error_video_workflow: "该工作流输出为视频，不支持导入到 Photoshop",
+    comfy_error_audio_workflow: "该工作流输出为音频，不支持导入到 Photoshop",
+    comfy_error_3d_workflow: "该工作流输出为 3D 模型，不支持导入到 Photoshop",
+    comfy_error_no_image_output: "该工作流未包含图片或遮罩输出，不支持导入到 Photoshop",
     comfy_error_workflow_not_found: "未找到对应的 ComfyUI 工作流",
     comfy_error_missing_required_layer: "请先选择必需图层：{label}",
     comfy_layer_auto_none: "自动 / 无",
@@ -894,6 +898,10 @@ export const translations: Record<LangCode, Record<string, string>> = {
     comfy_error_ui_workflow_format:
       'UI workflow JSON detected. Export using ComfyUI "Export (API)" or sync from ComfyUI.',
     comfy_error_invalid_api_prompt: "Invalid ComfyUI API workflow JSON",
+    comfy_error_video_workflow: "This workflow outputs video and cannot be imported into Photoshop",
+    comfy_error_audio_workflow: "This workflow outputs audio and cannot be imported into Photoshop",
+    comfy_error_3d_workflow: "This workflow outputs 3D assets and cannot be imported into Photoshop",
+    comfy_error_no_image_output: "This workflow has no image or mask output for Photoshop",
     comfy_error_workflow_not_found: "ComfyUI workflow not found",
     comfy_error_missing_required_layer: "Please select required layer: {label}",
     comfy_layer_auto_none: "Auto / None",

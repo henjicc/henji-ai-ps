@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
 
 import type { ComfyApiPrompt } from "../../core/types/comfyui";
-import { analyzeComfyApiPrompt, isUiWorkflowJson } from "./graph-analyzer";
+import {
+  analyzeComfyApiPrompt,
+  assessPsCompatibility,
+  isUiWorkflowJson,
+} from "./graph-analyzer";
 
 describe("ComfyUI graph analyzer", () => {
   it("detects and rejects ComfyUI UI workflow JSON format", () => {
@@ -479,5 +483,75 @@ describe("ComfyUI graph analyzer", () => {
         opacity: 90,
       },
     ]);
+  });
+
+  it("blocks video, audio, 3D, and no-output workflows via assessPsCompatibility", () => {
+    const videoPrompt: ComfyApiPrompt = {
+      "1": {
+        class_type: "HenjiccSuperLoader",
+        inputs: {
+          media:
+            '{"version":1,"profile":"minimax_reference","items":[],"prompt":[]}',
+        },
+      },
+      "2": { class_type: "PreviewImage", inputs: { images: ["1", 5] } },
+      "3": { class_type: "HenjiccH3VideoOutput", inputs: { images: ["1", 5] } },
+      "4": { class_type: "SaveVideo", inputs: { video: ["3", 0] } },
+    };
+    expect(assessPsCompatibility(videoPrompt)).toMatchObject({
+      compatible: false,
+      mediaKind: "video",
+      reason: "video_output",
+    });
+
+    const audioPrompt: ComfyApiPrompt = {
+      "1": { class_type: "HenjiccAudioMix", inputs: {} },
+      "2": { class_type: "SaveAudio", inputs: { audio: ["1", 0] } },
+    };
+    expect(assessPsCompatibility(audioPrompt)).toMatchObject({
+      compatible: false,
+      mediaKind: "audio",
+      reason: "audio_output",
+    });
+
+    const customVideo = assessPsCompatibility(
+      { "1": { class_type: "CustomMp4Sink", inputs: { clip: ["0", 0] } } },
+      {
+        objectInfo: {
+          CustomMp4Sink: {
+            output_node: true,
+            input: { required: { clip: ["VIDEO"] } },
+          },
+        },
+      },
+    );
+    expect(customVideo).toMatchObject({
+      compatible: false,
+      mediaKind: "video",
+      reason: "video_output",
+    });
+
+    expect(
+      assessPsCompatibility({
+        "1": {
+          class_type: "CheckpointLoaderSimple",
+          inputs: { ckpt_name: "a.safetensors" },
+        },
+      }),
+    ).toMatchObject({
+      compatible: false,
+      reason: "no_image_output",
+    });
+
+    expect(
+      assessPsCompatibility({
+        "1": { class_type: "LoadImage", inputs: { image: "a.png" } },
+        "2": { class_type: "SaveImage", inputs: { images: ["1", 0] } },
+      }),
+    ).toMatchObject({
+      compatible: true,
+      mediaKind: "image",
+      reason: null,
+    });
   });
 });

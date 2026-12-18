@@ -20,16 +20,20 @@ export {
 
 export {
   analyzeComfyApiPrompt,
+  assessPsCompatibility,
   extractObjectInfoFieldSpec,
   isComfyApiPrompt,
   isUiWorkflowJson,
   type AnalyzeComfyPromptOptions,
+  type ComfyIncompatibilityReason,
+  type ComfyOutputMediaKind,
   type GraphAnalyzerHideNodeOverride,
   type GraphAnalyzerLayerInputOverride,
   type GraphAnalyzerOutputRoleOverride,
   type GraphAnalyzerOverrides,
   type GraphAnalyzerShowNodeOverride,
   type ObjectInfoFieldSpec,
+  type PsCompatibilityResult,
 } from "./graph-analyzer";
 
 export {

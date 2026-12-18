@@ -224,8 +224,6 @@ const LORA_NODE_CLASSES = new Set<string>([
 const SAVE_OUTPUT_CLASSES = new Set<string>([
   "SaveImage",
   "SaveImageAdvanced",
-  "SaveAnimatedPNG",
-  "SaveAnimatedWEBP",
   "SaveImageWebsocket",
   "ImageSave",
 ]);
@@ -234,6 +232,46 @@ const PREVIEW_OUTPUT_CLASSES = new Set<string>([
   "PreviewImage",
   "MaskPreview",
 ]);
+
+const VIDEO_OUTPUT_CLASSES = new Set<string>([
+  "SaveVideo",
+  "PreviewVideo",
+  "SaveWEBM",
+  "VHS_VideoCombine",
+  "SaveAnimatedPNG",
+  "SaveAnimatedWEBP",
+  "ADE_AnimateDiffCombine",
+  "HenjiccH3VideoOutput",
+  "CreateVideo",
+]);
+
+const AUDIO_OUTPUT_CLASSES = new Set<string>([
+  "SaveAudio",
+  "SaveAudioMP3",
+  "SaveAudioOpus",
+  "SaveAudioFLAC",
+  "PreviewAudio",
+  "VHS_AudioCombine",
+  "HenjiccAudioMix",
+]);
+
+const MODEL3D_OUTPUT_CLASSES = new Set<string>([
+  "SaveGLB",
+  "Save3D",
+  "Preview3D",
+  "PreviewUI3D",
+  "PreviewUI3DAdvanced",
+  "SaveMesh",
+  "SaveVoxel",
+  "SaveSplat",
+]);
+
+const VIDEO_OUTPUT_PATTERN =
+  /(?:^|_)(?:(?:Save|Preview|Export|Write)(?:Video|Webm|Mp4|Gif|Animated|Movie)|VideoCombine|VideoOutput)(?:$|_)/i;
+const AUDIO_OUTPUT_PATTERN =
+  /(?:^|_)(?:(?:Save|Preview|Export|Write)(?:Audio|Sound|Music|Wav|Mp3|Flac|Opus)|AudioOutput)(?:$|_)/i;
+const MODEL3D_OUTPUT_PATTERN =
+  /(?:^|_)(?:(?:Save|Preview|Export|Write)(?:GLB|3D|Mesh|OBJ|PLY|Voxel|Splat)|PreviewUI3D)(?:$|_)/i;
 
 const ALL_VANILLA_OUTPUT_CLASSES = new Set<string>([
   ...SAVE_OUTPUT_CLASSES,
@@ -2050,5 +2088,180 @@ export function analyzeComfyApiPrompt(
     uiWorkflow: options.uiWorkflow ?? null,
     binding,
     requirements,
+  };
+}
+
+export type ComfyOutputMediaKind = "image" | "video" | "audio" | "3d" | "none";
+
+export type ComfyIncompatibilityReason =
+  | "empty"
+  | "video_output"
+  | "audio_output"
+  | "3d_output"
+  | "no_image_output";
+
+export interface PsCompatibilityResult {
+  compatible: boolean;
+  mediaKind: ComfyOutputMediaKind;
+  reason: ComfyIncompatibilityReason | null;
+  nonImageNodeIds: string[];
+  imageOutputCount: number;
+}
+
+function classifyNonImageNodeByObjectInfo(
+  classType: string,
+  objectInfo?: Record<string, unknown>,
+): "video" | "audio" | "3d" | null {
+  if (!isPlainObject(objectInfo)) return null;
+  const def = objectInfo[classType];
+  if (!isPlainObject(def) || def.output_node !== true) return null;
+  const inputDef = isPlainObject(def.input) ? def.input : null;
+  if (!inputDef) return null;
+
+  const seenTypes = new Set<string>();
+  for (const bucketKey of ["required", "optional"] as const) {
+    const bucket = inputDef[bucketKey];
+    if (!isPlainObject(bucket)) continue;
+    for (const spec of Object.values(bucket)) {
+      if (!Array.isArray(spec) || spec.length === 0) continue;
+      if (typeof spec[0] === "string" && spec[0]) {
+        seenTypes.add(spec[0].toUpperCase());
+      }
+    }
+  }
+
+  if (seenTypes.has("VIDEO")) return "video";
+  if (seenTypes.has("AUDIO")) return "audio";
+  if (
+    seenTypes.has("MESH") ||
+    seenTypes.has("VOXEL") ||
+    seenTypes.has("SPLAT") ||
+    seenTypes.has("FILE_3D") ||
+    seenTypes.has("3D")
+  ) {
+    return "3d";
+  }
+  return null;
+}
+
+function classifyNonImageOutputNode(
+  graph: GraphIndex,
+  nodeId: string,
+  objectInfo?: Record<string, unknown>,
+): "video" | "audio" | "3d" | null {
+  const node = graph.prompt[nodeId];
+  if (!node) return null;
+  const cls = node.class_type;
+  if (cls === "HenjiccOutput" || ALL_VANILLA_OUTPUT_CLASSES.has(cls)) {
+    return null;
+  }
+
+  const hasOutgoing = (graph.outgoing.get(nodeId) ?? []).length > 0;
+  if (cls === "CreateVideo" || cls === "HenjiccH3VideoOutput") {
+    return hasOutgoing ? null : "video";
+  }
+  if (cls === "HenjiccAudioMix") {
+    return hasOutgoing ? null : "audio";
+  }
+
+  if (VIDEO_OUTPUT_CLASSES.has(cls) || VIDEO_OUTPUT_PATTERN.test(cls)) {
+    return "video";
+  }
+  if (AUDIO_OUTPUT_CLASSES.has(cls) || AUDIO_OUTPUT_PATTERN.test(cls)) {
+    return "audio";
+  }
+  if (MODEL3D_OUTPUT_CLASSES.has(cls) || MODEL3D_OUTPUT_PATTERN.test(cls)) {
+    return "3d";
+  }
+
+  return classifyNonImageNodeByObjectInfo(cls, objectInfo);
+}
+
+/**
+ * Determines whether a ComfyUI API prompt produces Photoshop-compatible image/mask
+ * outputs or should be blocked from importing/syncing (video, audio, 3D, or no image output).
+ */
+export function assessPsCompatibility(
+  prompt: ComfyApiPrompt,
+  options: {
+    overrides?: GraphAnalyzerOverrides;
+    objectInfo?: Record<string, unknown>;
+  } = {},
+): PsCompatibilityResult {
+  if (!isComfyApiPrompt(prompt)) {
+    return {
+      compatible: false,
+      mediaKind: "none",
+      reason: "empty",
+      nonImageNodeIds: [],
+      imageOutputCount: 0,
+    };
+  }
+
+  const graph = buildGraphIndex(prompt);
+  const overrides = options.overrides;
+  const contractOutputIds = graph.sortedNodeIds.filter(
+    (id) => graph.prompt[id].class_type === "HenjiccOutput",
+  );
+  const explicitRoleIds = Object.keys(overrides?.outputRoles ?? {}).filter((id) =>
+    Boolean(graph.prompt[id]),
+  );
+
+  if (contractOutputIds.length > 0 || explicitRoleIds.length > 0) {
+    return {
+      compatible: true,
+      mediaKind: "image",
+      reason: null,
+      nonImageNodeIds: [],
+      imageOutputCount: Math.max(contractOutputIds.length, explicitRoleIds.length),
+    };
+  }
+
+  const nonImageKinds = new Set<"video" | "audio" | "3d">();
+  const nonImageNodeIds: string[] = [];
+  for (const nodeId of graph.sortedNodeIds) {
+    const kind = classifyNonImageOutputNode(graph, nodeId, options.objectInfo);
+    if (kind) {
+      nonImageKinds.add(kind);
+      nonImageNodeIds.push(nodeId);
+    }
+  }
+
+  if (nonImageKinds.size > 0) {
+    const primaryKind: "video" | "audio" | "3d" = nonImageKinds.has("video")
+      ? "video"
+      : nonImageKinds.has("audio")
+        ? "audio"
+        : "3d";
+    return {
+      compatible: false,
+      mediaKind: primaryKind,
+      reason: `${primaryKind}_output`,
+      nonImageNodeIds,
+      imageOutputCount: 0,
+    };
+  }
+
+  const vanillaOutputs = inferVanillaOutputs(
+    graph,
+    "generate",
+    overrides?.outputRoles,
+  );
+  if (vanillaOutputs.length === 0) {
+    return {
+      compatible: false,
+      mediaKind: "none",
+      reason: "no_image_output",
+      nonImageNodeIds: [],
+      imageOutputCount: 0,
+    };
+  }
+
+  return {
+    compatible: true,
+    mediaKind: "image",
+    reason: null,
+    nonImageNodeIds: [],
+    imageOutputCount: vanillaOutputs.length,
   };
 }

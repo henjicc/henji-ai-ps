@@ -20,9 +20,11 @@ import {
 import { ComfyUiGenerationBridge } from "./comfyui-bridge";
 import {
   analyzeComfyApiPrompt,
+  assessPsCompatibility,
   extractObjectInfoFieldSpec,
   isComfyApiPrompt,
   isUiWorkflowJson,
+  type PsCompatibilityResult,
 } from "./graph-analyzer";
 import { parseDataUrl } from "./png-encoder";
 import {
@@ -311,6 +313,19 @@ function stripJsonExtension(fileName?: string): string | undefined {
   return trimmed || undefined;
 }
 
+function formatIncompatibilityError(result: PsCompatibilityResult): string {
+  switch (result.reason) {
+    case "video_output":
+      return t("comfy_error_video_workflow");
+    case "audio_output":
+      return t("comfy_error_audio_workflow");
+    case "3d_output":
+      return t("comfy_error_3d_workflow");
+    default:
+      return t("comfy_error_no_image_output");
+  }
+}
+
 export async function importLocalComfyWorkflowJson(
   jsonText: string,
   fileName?: string,
@@ -328,8 +343,20 @@ export async function importLocalComfyWorkflowJson(
 
   let pkg: HenjiWorkflowPackage;
   if (isValidWorkflowPackage(parsed)) {
+    const compat = assessPsCompatibility(parsed.prompt, {
+      objectInfo: objectInfoCache,
+    });
+    if (!compat.compatible && parsed.binding.outputs.length === 0) {
+      throw new Error(formatIncompatibilityError(compat));
+    }
     pkg = parsed;
   } else if (isComfyApiPrompt(parsed)) {
+    const compat = assessPsCompatibility(parsed, {
+      objectInfo: objectInfoCache,
+    });
+    if (!compat.compatible) {
+      throw new Error(formatIncompatibilityError(compat));
+    }
     pkg = analyzeComfyApiPrompt(parsed, {
       name: stripJsonExtension(fileName),
       objectInfo: objectInfoCache,
