@@ -1,9 +1,15 @@
 import { useCallback, useEffect, useState, type DragEvent } from "react";
-import { Layers, Plus, Trash2, X } from "lucide-react";
+import { Crop, Layers, Plus, Trash2, X } from "lucide-react";
 import { t } from "../../i18n";
 import { rpc, showToast } from "../../webview-bridge/client";
 import type { ReferenceImageItem } from "./prompt-editor/types";
 import { PsButton, PsLightbox, PsTooltip } from "./ui";
+
+export interface PinnedFirstSlot {
+  thumbnailSrc?: string;
+  title: string;
+  badge: string;
+}
 
 const IMAGE_EXT_RE = /\.(png|jpe?g|webp|bmp|gif|tiff?)$/i;
 let refIdCounter = 0;
@@ -30,6 +36,7 @@ export function ReferenceImagesView({
   images,
   maxImages,
   indexOffset = 0,
+  pinnedFirst,
   active = true,
   previewId,
   onPreviewIdChange,
@@ -39,6 +46,8 @@ export function ReferenceImagesView({
   maxImages: number;
   /** 1 in Edit mode (canvas selection occupies Image 1), 0 in Generate mode. */
   indexOffset?: number;
+  /** Optional non-deletable Slot 1 tile (active canvas / selection in Edit mode). */
+  pinnedFirst?: PinnedFirstSlot | null;
   active?: boolean;
   previewId?: string | null;
   onPreviewIdChange?: (id: string | null) => void;
@@ -48,6 +57,7 @@ export function ReferenceImagesView({
   const [dragIndex, setDragIndex] = useState<number | null>(null);
   const [dropIndex, setDropIndex] = useState<number | null>(null);
   const [localPreviewIndex, setLocalPreviewIndex] = useState<number | null>(null);
+  const [pinnedPreviewOpen, setPinnedPreviewOpen] = useState(false);
 
   const canAdd = images.length < maxImages;
   const overLimit = images.length > maxImages;
@@ -233,6 +243,29 @@ export function ReferenceImagesView({
         onDragLeave={handleGridDragLeave}
         onDrop={handleGridDrop}
       >
+        {pinnedFirst && (
+          <div
+            className="ps-ref-item pinned"
+            title={pinnedFirst.title}
+            onClick={() => {
+              if (pinnedFirst.thumbnailSrc) setPinnedPreviewOpen(true);
+            }}
+          >
+            {pinnedFirst.thumbnailSrc ? (
+              <img
+                src={pinnedFirst.thumbnailSrc}
+                alt=""
+                className="ps-ref-thumb"
+                draggable={false}
+              />
+            ) : (
+              <div className="ps-ref-item-placeholder">
+                <Crop size={16} />
+              </div>
+            )}
+            <span className="ps-ref-index">{pinnedFirst.badge}</span>
+          </div>
+        )}
         {images.map((item, index) => {
           const displayNum = index + 1 + indexOffset;
           const refLabel = t("prompt_ref_image", { index: displayNum });
@@ -320,6 +353,15 @@ export function ReferenceImagesView({
           </>
         )}
       </div>
+
+      {pinnedPreviewOpen && pinnedFirst?.thumbnailSrc && (
+        <PsLightbox
+          images={[pinnedFirst.thumbnailSrc]}
+          index={0}
+          onIndexChange={() => {}}
+          onClose={() => setPinnedPreviewOpen(false)}
+        />
+      )}
 
       {resolvedPreviewIndex !== null && (
         <PsLightbox

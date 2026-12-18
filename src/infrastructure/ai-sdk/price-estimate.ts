@@ -1,40 +1,89 @@
 import type { Model } from "../../core/types";
+import type { LangCode } from "../../i18n";
 import type { EditControls } from "../../features/edit/use-cases/run-edit-generation";
 import { getEffectiveModelSettings } from "../../core/models/model-channel";
 import { getManifestEntryById } from "./model-manifest";
+
+/** Matches Henji-AI's default USD -> CNY display conversion rate. */
+export const DEFAULT_USD_TO_CNY_RATE = 6.77;
 
 export interface ModelPriceEstimate {
   text: string;
   title: string;
 }
 
-function formatAmount(amount: number, currency: string): string {
-  if (!Number.isFinite(amount) || amount < 0) return "";
-  if (amount === 0) return `${currency}0`;
-  if (amount < 0.01) {
-    const fixed = amount.toFixed(4).replace(/0+$/, "").replace(/\.$/, "");
-    return `${currency}${fixed}`;
+function roundToTwoDecimals(value: number): number {
+  if (!Number.isFinite(value) || value === 0) return 0;
+  const abs = Math.abs(value);
+  if (abs < 0.005) return 0;
+  const rounded =
+    abs < 1e15
+      ? Number(`${Math.round(Number(`${abs}e2`))}e-2`)
+      : Math.round(abs * 100) / 100;
+  return value < 0 ? -rounded : rounded;
+}
+
+/**
+ * Format a numeric amount in the target currency with at most 2 decimal places
+ * (e.g. `¥0.06`, `¥0.2`, `$0.01`, or `< ¥0.01` for positive sub-cent values).
+ */
+export function formatCurrencyAmount(
+  amount: number,
+  sourceCurrency: string | undefined,
+  language: LangCode,
+  usdToCnyRate = DEFAULT_USD_TO_CNY_RATE,
+): { symbol: string; valueText: string; isSubCent: boolean } | null {
+  if (!Number.isFinite(amount) || amount < 0) return null;
+
+  const isSourceCny = sourceCurrency === "¥";
+  const isSourceUsd = !sourceCurrency || sourceCurrency === "$";
+  const wantCny = language === "zh";
+
+  let converted = amount;
+  let symbol = sourceCurrency || "$";
+
+  if (isSourceCny || isSourceUsd) {
+    if (wantCny) {
+      symbol = "¥";
+      if (isSourceUsd) converted = amount * usdToCnyRate;
+    } else {
+      symbol = "$";
+      if (isSourceCny) converted = amount / usdToCnyRate;
+    }
   }
-  if (amount < 1) {
-    const fixed = amount.toFixed(4).replace(/0+$/, "");
-    const parts = fixed.split(".");
-    const decimals = parts[1] ?? "";
-    return `${currency}${decimals.length < 2 ? amount.toFixed(2) : fixed}`;
+
+  if (converted === 0) {
+    return { symbol, valueText: `${symbol}0`, isSubCent: false };
   }
-  return `${currency}${amount.toFixed(2)}`;
+
+  const rounded = roundToTwoDecimals(converted);
+  if (rounded === 0) {
+    return { symbol, valueText: `< ${symbol}0.01`, isSubCent: true };
+  }
+
+  const compact = String(Number(rounded.toFixed(2)));
+  return { symbol, valueText: `${symbol}${compact}`, isSubCent: false };
 }
 
 /**
  * Compute an offline live price estimate for an SDK-backed model using the
  * exact `pricing.calculator` embedded in its `@henjicc/ai-sdk` pack.
+ * Displays CNY (`¥`) in Chinese UI and USD (`$`) in English UI, at most 2 decimals.
  */
 export async function estimateModelPrice(options: {
   model: Model;
   controls: EditControls;
   isEditMode: boolean;
   refImageCount: number;
+  language?: LangCode;
 }): Promise<ModelPriceEstimate | null> {
-  const { model, controls, isEditMode, refImageCount } = options;
+  const {
+    model,
+    controls,
+    isEditMode,
+    refImageCount,
+    language = "zh",
+  } = options;
   const settings = getEffectiveModelSettings(
     model,
     controls.channel,
@@ -90,16 +139,23 @@ export async function estimateModelPrice(options: {
       return null;
     }
 
-    const currency = pricing.currency || "$";
-    const formatted = formatAmount(rawEstimate, currency);
+    const formatted = formatCurrencyAmount(
+      rawEstimate,
+      pricing.currency,
+      language,
+    );
     if (!formatted) return null;
 
     const unitSuffix =
       pricing.estimateMode === "unit" && pricing.estimateUnit
         ? `/${pricing.estimateUnit}`
         : "";
-    const prefix = pricing.estimateKind === "upper-bound" ? "≤ " : "≈ ";
-    const text = `${prefix}${formatted}${unitSuffix}`;
+    const prefix = formatted.isSubCent
+      ? ""
+      : pricing.estimateKind === "upper-bound"
+        ? "≤ "
+        : "≈ ";
+    const text = `${prefix}${formatted.valueText}${unitSuffix}`;
     const title = pricing.description
       ? `${text} · ${pricing.description}`
       : text;

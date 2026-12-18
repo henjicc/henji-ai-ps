@@ -171,9 +171,18 @@ function SuggestionPopup({ state }: { state: SuggestionPopupState }) {
                       className={`ps-mention-option${active ? " active" : ""}`}
                       onClick={() => state.selectItem(entry)}
                     >
-                      <span className="ps-mention-icon">
-                        <Layers size={13} />
-                      </span>
+                      {layer.thumbnailSrc ? (
+                        <img
+                          src={layer.thumbnailSrc}
+                          alt=""
+                          className="ps-mention-thumb"
+                          draggable={false}
+                        />
+                      ) : (
+                        <span className="ps-mention-icon">
+                          <Layers size={13} />
+                        </span>
+                      )}
                       <span
                         className="ps-mention-label"
                         style={{

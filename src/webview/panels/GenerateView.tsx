@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { EditControls } from "../../features/edit/use-cases/run-edit-generation";
 import type {
   HostSnapshot,
-  LayerListResult,
+  LayerThumbnailListResult,
   ResolvedModelUiState,
 } from "../../webview-bridge/protocol";
 import {
@@ -164,11 +164,14 @@ export function GenerateView({
   const loadDocumentLayers = useCallback(async (): Promise<
     PromptLayerSuggestionItem[]
   > => {
-    const layers = await rpc<LayerListResult>("models.listDocumentLayers");
+    const layers = await rpc<LayerThumbnailListResult>(
+      "models.listDocumentLayersWithThumbnails",
+    );
     return (layers || []).map((layer) => ({
       layerId: layer.id,
       name: layer.name || `#${layer.id}`,
       depth: layer.depth,
+      thumbnailSrc: layer.thumbnailSrc,
     }));
   }, []);
 
@@ -341,22 +344,25 @@ export function GenerateView({
       </div>
 
       <div className="ps-footer">
-        <PsTooltip content={uiState?.priceEstimate?.title} fullWidth>
-          <PsButton
-            variant="primary"
-            size="lg"
-            fullWidth
-            disabled={!modelId}
-            onClick={handleGenerate}
-          >
-            <span>{t("btn_generate")}</span>
-            {uiState?.priceEstimate && (
-              <span className="ps-price-pill">
+        {uiState?.priceEstimate && (
+          <div className="ps-footer-price-row">
+            <span>{t("label_price_estimate")}</span>
+            <PsTooltip content={uiState.priceEstimate.title}>
+              <span className="ps-footer-price-value">
                 {uiState.priceEstimate.text}
               </span>
-            )}
-          </PsButton>
-        </PsTooltip>
+            </PsTooltip>
+          </div>
+        )}
+        <PsButton
+          variant="primary"
+          size="lg"
+          fullWidth
+          disabled={!modelId}
+          onClick={handleGenerate}
+        >
+          {t("btn_generate")}
+        </PsButton>
       </div>
     </div>
   );

@@ -15,6 +15,10 @@ import {
   quickExportLayersToPngBase64,
 } from "../photoshop/queries/layer_export";
 import { listDocumentLayers } from "../photoshop/queries/comfy-capture";
+import {
+  captureActiveCanvasThumbnail,
+  listDocumentLayersWithThumbnails,
+} from "../photoshop/queries/thumbnails";
 import { ModelManager } from "../core/models/model-manager";
 import {
   getAvailableModelChannels,
@@ -185,6 +189,18 @@ let layerRunning = false;
 let layerCancelled = false;
 let lastLayerResult: (DecompositionResult & { taskId: string }) | null = null;
 let applyTaskSeq = 0;
+let canvasRevision = 0;
+let canvasRevisionTimer: ReturnType<typeof setTimeout> | null = null;
+
+/** Debounced signal telling visible WebView panels to refresh canvas preview. */
+export function notifyCanvasStateChanged(): void {
+  if (canvasRevisionTimer !== null) return;
+  canvasRevisionTimer = setTimeout(() => {
+    canvasRevisionTimer = null;
+    canvasRevision += 1;
+    scheduleSnapshotBroadcast();
+  }, 350);
+}
 
 function emitToast(
   message: string,
@@ -513,6 +529,7 @@ export async function buildHostSnapshot(): Promise<HostSnapshot> {
     visibleGenModels,
     tasks: serializedTasks,
     activeDocumentId: taskState.activeDocumentId,
+    canvasRevision,
     historyHealth: {
       issue: historyHealth.issue,
       cacheBytes: historyHealth.cacheBytes,
@@ -706,6 +723,7 @@ async function resolveModelUiStateRpc(
         },
         isEditMode: args.isEditMode,
         refImageCount: args.refImageCount ?? (args.hasImageInputs && !args.isEditMode ? 1 : 0),
+        language: useAppStore.getState().language,
       })
     : null;
 
@@ -765,6 +783,12 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
     }
     case "models.listDocumentLayers": {
       return listDocumentLayers().catch(() => []);
+    }
+    case "models.listDocumentLayersWithThumbnails": {
+      return listDocumentLayersWithThumbnails().catch(() => []);
+    }
+    case "canvas.getPreview": {
+      return captureActiveCanvasThumbnail().catch(() => null);
     }
     case "models.toggleVisibility": {
       const ok = ModelManager.toggleModelVisibility(String(args?.modelId ?? ""));

@@ -10,6 +10,10 @@ import type { LangCode } from "../i18n";
 import type { MaskMode } from "../photoshop/commands/layer";
 import type { UpscaleDestination } from "../photoshop/commands/upscale-result";
 import type { DocumentLayerSummary } from "../photoshop/queries/comfy-capture";
+import type {
+  ActiveCanvasPreview,
+  DocumentLayerWithThumbnail,
+} from "../photoshop/queries/thumbnails";
 import type { TaskStatus, TabType } from "../store/task-store";
 import type { EditControls } from "../features/edit/use-cases/run-edit-generation";
 
@@ -207,6 +211,7 @@ export interface HostSnapshot {
   visibleGenModels: SerializedModelSummary[];
   tasks: SerializedTask[];
   activeDocumentId: number | null;
+  canvasRevision: number;
   historyHealth: {
     issue: "save" | "restore" | "partial" | null;
     cacheBytes: number;
@@ -292,6 +297,8 @@ export interface ComfyImportResult {
 }
 
 export type LayerListResult = DocumentLayerSummary[];
+export type LayerThumbnailListResult = DocumentLayerWithThumbnail[];
+export type ActiveCanvasPreviewResult = ActiveCanvasPreview | null;
 export type PreflightRpcResult = ComfyPreflightResult;
 export type UpscaleRunArgs = {
   modelId: string;

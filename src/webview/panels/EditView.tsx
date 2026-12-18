@@ -2,8 +2,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { EditControls } from "../../features/edit/use-cases/run-edit-generation";
 import type { MaskMode } from "../../photoshop/commands/layer";
 import type {
+  ActiveCanvasPreviewResult,
   HostSnapshot,
-  LayerListResult,
+  LayerThumbnailListResult,
   ResolvedModelUiState,
 } from "../../webview-bridge/protocol";
 import {
@@ -50,6 +51,8 @@ export function EditView({
   const [promptSyncKey, setPromptSyncKey] = useState(0);
   const [refImages, setRefImages] = useState<ReferenceImageItem[]>([]);
   const [previewRefId, setPreviewRefId] = useState<string | null>(null);
+  const [canvasPreview, setCanvasPreview] =
+    useState<ActiveCanvasPreviewResult>(null);
   const [maskMode, setMaskMode] = useState<MaskMode>(
     snapshot.settings.editMaskMode,
   );
@@ -139,17 +142,41 @@ export function EditView({
     snapshot.settings.showPriceEstimate,
   ]);
 
+  // Refresh active canvas/selection thumbnail whenever Edit tab is visible
+  // and document/selection/layer state changes or the panel regains focus.
+  useEffect(() => {
+    if (!active) return;
+    let cancelled = false;
+    const refreshPreview = () => {
+      void rpc<ActiveCanvasPreviewResult>("canvas.getPreview")
+        .then((preview) => {
+          if (!cancelled) setCanvasPreview(preview);
+        })
+        .catch(() => {});
+    };
+    refreshPreview();
+    window.addEventListener("focus", refreshPreview);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("focus", refreshPreview);
+    };
+  }, [active, snapshot.activeDocumentId, snapshot.canvasRevision]);
+
   const patchControls = (patch: Partial<EditControls>) => {
     setControls((prev) => ({ ...prev, ...patch }));
   };
 
   // In Edit mode, Image 1 is the active selection/canvas and reference images start at Image 2.
   const promptReferences = useMemo<PromptReferenceItem[]>(() => {
+    const canvasMeta = canvasPreview?.hasSelection
+      ? t("prompt_ref_canvas_meta")
+      : t("prompt_ref_canvas_full");
     const items: PromptReferenceItem[] = [
       {
         resourceId: CANVAS_SELECTION_REF_ID,
         label: t("prompt_ref_image", { index: 1 }),
-        meta: t("prompt_ref_canvas_meta"),
+        meta: canvasMeta,
+        thumbnailSrc: canvasPreview?.thumbnailSrc,
         kind: "canvas",
       },
     ];
@@ -166,16 +193,25 @@ export function EditView({
     }
     return items;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [refImages, uiState?.refImagesEnabled, snapshot.settings.language]);
+  }, [
+    canvasPreview?.hasSelection,
+    canvasPreview?.thumbnailSrc,
+    refImages,
+    uiState?.refImagesEnabled,
+    snapshot.settings.language,
+  ]);
 
   const loadDocumentLayers = useCallback(async (): Promise<
     PromptLayerSuggestionItem[]
   > => {
-    const layers = await rpc<LayerListResult>("models.listDocumentLayers");
+    const layers = await rpc<LayerThumbnailListResult>(
+      "models.listDocumentLayersWithThumbnails",
+    );
     return (layers || []).map((layer) => ({
       layerId: layer.id,
       name: layer.name || `#${layer.id}`,
       depth: layer.depth,
+      thumbnailSrc: layer.thumbnailSrc,
     }));
   }, []);
 
@@ -268,6 +304,19 @@ export function EditView({
               images={refImages}
               maxImages={uiState.maxRefImages}
               indexOffset={1}
+              pinnedFirst={{
+                thumbnailSrc: canvasPreview?.thumbnailSrc,
+                badge: "1",
+                title: `@${t("prompt_ref_image", { index: 1 })} · ${
+                  canvasPreview?.hasSelection
+                    ? t("prompt_ref_canvas_meta")
+                    : t("prompt_ref_canvas_full")
+                }${
+                  canvasPreview
+                    ? ` (${canvasPreview.width}×${canvasPreview.height})`
+                    : ""
+                }`,
+              }}
               active={active}
               previewId={previewRefId}
               onPreviewIdChange={setPreviewRefId}
@@ -341,22 +390,25 @@ export function EditView({
       </div>
 
       <div className="ps-footer">
-        <PsTooltip content={uiState?.priceEstimate?.title} fullWidth>
-          <PsButton
-            variant="primary"
-            size="lg"
-            fullWidth
-            disabled={!modelId}
-            onClick={handleGenerate}
-          >
-            <span>{t("btn_generate")}</span>
-            {uiState?.priceEstimate && (
-              <span className="ps-price-pill">
+        {uiState?.priceEstimate && (
+          <div className="ps-footer-price-row">
+            <span>{t("label_price_estimate")}</span>
+            <PsTooltip content={uiState.priceEstimate.title}>
+              <span className="ps-footer-price-value">
                 {uiState.priceEstimate.text}
               </span>
-            )}
-          </PsButton>
-        </PsTooltip>
+            </PsTooltip>
+          </div>
+        )}
+        <PsButton
+          variant="primary"
+          size="lg"
+          fullWidth
+          disabled={!modelId}
+          onClick={handleGenerate}
+        >
+          {t("btn_generate")}
+        </PsButton>
       </div>
     </div>
   );

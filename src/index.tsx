@@ -12,6 +12,7 @@ import {
 import { photoshop } from "./globals";
 import {
   attachWebViewHost,
+  notifyCanvasStateChanged,
   type UxpWebViewElement,
 } from "./webview-bridge/host";
 
@@ -53,8 +54,19 @@ function mount() {
   });
   try {
     photoshop.action.addNotificationListener(
-      ["open", "close", "select", "make", "newDocument"],
-      () => useTaskStore.getState().syncOpenDocuments(),
+      ["open", "close", "select", "make", "newDocument", "set", "delete"],
+      (event: string) => {
+        if (
+          event === "open" ||
+          event === "close" ||
+          event === "select" ||
+          event === "make" ||
+          event === "newDocument"
+        ) {
+          useTaskStore.getState().syncOpenDocuments();
+        }
+        notifyCanvasStateChanged();
+      },
     );
   } catch (e) {
     console.warn("[TaskCenter] document notification listener failed", e);

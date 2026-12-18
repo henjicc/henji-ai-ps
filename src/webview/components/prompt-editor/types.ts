@@ -17,6 +17,7 @@ export interface PromptLayerSuggestionItem {
   layerId: number;
   name: string;
   depth: number;
+  thumbnailSrc?: string;
 }
 
 export type PromptSuggestionEntry =
