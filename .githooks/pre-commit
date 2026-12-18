@@ -294,8 +294,9 @@ if [ -s "$work/real" ]; then
   show "出现真实用户名的主目录路径（示例请用 demo、test 等假名或 ~ 占位；确属网页路由等误报时告知用户）" < "$work/hits"
 fi
 
+# 要求紧跟至少 64 个 base64 字符，避免误报源码里的 Data URI 前缀拼接、API 文档与极短合成测试占位，同时拦截真实内嵌媒体
 report "出现内嵌的 base64 媒体（请改为白名单目录里的文件）" -E \
-  -e 'data:(image|video|audio)/[^;,[:space:]]+(;[^;,[:space:]]+)*;base64,'
+  -e 'data:(image|video|audio)/[^;,[:space:]]+(;[^;,[:space:]]+)*;base64,[A-Za-z0-9+/=]{64,}'
 
 if [ $failed -ne 0 ]; then
   echo

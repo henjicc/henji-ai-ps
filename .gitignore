@@ -46,3 +46,5 @@ public/webview-ui/*
 /.local-data/
 # 一次性临时产物与缓存：草稿、截图、录屏、验收证据、任务记录、调试输出，随时可清空
 /.local/
+# Claude Code 按本机绝对路径生成的项目会话与自动记忆目录，禁止提交
+/.claude/projects/
