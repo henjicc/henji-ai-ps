@@ -16,7 +16,6 @@ import {
 } from "./use-cases/run-edit-generation";
 import {
   getEditMaskMode,
-  getRegistrationQuality,
   setEditMaskMode,
 } from "../../infrastructure/storage";
 import {
@@ -101,7 +100,6 @@ export const EditPanel = () => {
         return;
       }
     }
-    const registrationQuality = getRegistrationQuality();
     await runGenerationTask({
       tabType: "edit",
       modelId: model.id,
@@ -109,7 +107,7 @@ export const EditPanel = () => {
       generationOptions: { ...controls },
       feather,
       maskMode,
-      registrationQuality,
+      registrationQuality: "precise",
       execute: (context) =>
         runEditGeneration({
           model,
@@ -130,7 +128,7 @@ export const EditPanel = () => {
                   height: context.targetDocument.height,
                 }
               : undefined,
-          registrationQuality,
+          registrationQuality: "precise",
           isCancelled: context.isCancelled,
         }),
       onNoDocument: async () => {

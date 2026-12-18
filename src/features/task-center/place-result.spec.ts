@@ -12,6 +12,8 @@ const mocks = vi.hoisted(() => ({
   applyPlacementMask: vi.fn(),
   applyPhotometricAdjustment: vi.fn(),
   autoAlignPlacedResult: vi.fn(),
+  captureStablePlacedLayerFrame: vi.fn(),
+  fitPhotometricModel: vi.fn(),
   getCurrentPlacementSettings: vi.fn(),
   placementSettingsKey: vi.fn(),
   detectVerifiedSelectiveComposite: vi.fn(),
@@ -21,6 +23,19 @@ const mocks = vi.hoisted(() => ({
   applyCropStitchRevealMask: vi.fn(),
   getComfyAllowedHttpOrigins: vi.fn(() => ["http://127.0.0.1:8188"]),
   resolveComfyGrayscaleBuffer: vi.fn(),
+}));
+
+vi.mock("../../core/registration", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../../core/registration")>();
+  return {
+    ...actual,
+    fitPhotometricModel: mocks.fitPhotometricModel,
+  };
+});
+
+vi.mock("../../photoshop/queries/registration", () => ({
+  captureStablePlacedLayerFrame: mocks.captureStablePlacedLayerFrame,
 }));
 
 vi.mock("../../photoshop/commands/layer", () => ({
@@ -142,17 +157,17 @@ describe("aligned result placement", () => {
     mocks.applyPhotometricAdjustment.mockResolvedValue(true);
     mocks.applyVerifiedSelectiveCompositeMask.mockResolvedValue(false);
     mocks.getCurrentPlacementSettings.mockReturnValue({
-      registrationQuality: "fast",
-      forceRegistrationResult: false,
-      postPlacementVerificationEnabled: false,
-      localDeformationAlignmentEnabled: false,
-      photometricCorrectionEnabled: true,
-      forcePhotometricCorrection: false,
-      photometricCorrectionScope: "color",
+      autoAlignmentEnabled: true,
+      colorCorrectionEnabled: true,
     });
-    mocks.placementSettingsKey.mockReturnValue(
-      "fast:safe:no-post-verify:no-local-warp:photo:photo-safe:color",
-    );
+    mocks.placementSettingsKey.mockReturnValue("align:color");
+    mocks.captureStablePlacedLayerFrame.mockResolvedValue({
+      frame: reference,
+      attempts: 1,
+      stable: true,
+      sampledDifference: 0,
+    });
+    mocks.fitPhotometricModel.mockReturnValue(registrationResult.photometric);
     mocks.placeImageToSelection.mockImplementation(
       async (...args: unknown[]) => {
         const finalizeBeforeCommit = args[8] as
@@ -194,12 +209,13 @@ describe("aligned result placement", () => {
       reference,
       expect.objectContaining({
         forceApplyResult: false,
-        verifyAfterApply: false,
-        localDeformationEnabled: false,
-        photometricScope: "color",
-        featureMaxEdge: 480,
-        maxKeypoints: 360,
-        ransacIterations: 600,
+        verifyAfterApply: true,
+        localDeformationEnabled: true,
+        photometricScope: "auto",
+        featureMaxEdge: 640,
+        maxKeypoints: 540,
+        ransacIterations: 900,
+        onFinalFrame: expect.any(Function),
       }),
     );
     expect(
@@ -224,8 +240,7 @@ describe("aligned result placement", () => {
       layerId: 42,
       selectedUrl: "result-url",
       clearPendingPlacement: true,
-      lastPlacementSettingsKey:
-        "fast:safe:no-post-verify:no-local-warp:photo:photo-safe:color",
+      lastPlacementSettingsKey: "align:color",
     });
   });
 
@@ -315,8 +330,7 @@ describe("aligned result placement", () => {
     const task = makeEditTask();
     task.lastPlacedLayerId = 21;
     task.currentSelectedUrl = "result-url";
-    task.lastPlacementSettingsKey =
-      "extreme:force:no-post-verify:no-local-warp:no-photo:photo-safe:auto";
+    task.lastPlacementSettingsKey = "no-align:no-color";
 
     await placeResultForTask(task, "result-url", vi.fn());
 
@@ -328,8 +342,7 @@ describe("aligned result placement", () => {
     const task = makeEditTask();
     task.lastPlacedLayerId = 21;
     task.currentSelectedUrl = "result-url";
-    task.lastPlacementSettingsKey =
-      "fast:safe:no-post-verify:no-local-warp:photo:photo-safe:color";
+    task.lastPlacementSettingsKey = "align:color";
 
     await placeResultForTask(task, "result-url", vi.fn());
 
@@ -396,7 +409,146 @@ describe("aligned result placement", () => {
     expect(mocks.applyPhotometricAdjustment).not.toHaveBeenCalled();
   });
 
-  it("can force a rejected photometric model after safe geometry", async () => {
+  it("fits color correction on the final post-alignment frame when available", async () => {
+    const alignedFrame: RegistrationFrame = {
+      width: 2,
+      height: 2,
+      components: 4,
+      data: new Uint8Array(16).fill(120),
+    };
+    const postAlignedPhotometric = {
+      ...registrationResult.photometric!,
+      gains: [1.04, 1.01, 0.96],
+    };
+    mocks.fitPhotometricModel.mockReturnValue(postAlignedPhotometric);
+    mocks.autoAlignPlacedResult.mockImplementation(
+      async (_docId, _layerId, _bounds, _ref, opts) => {
+        opts?.onFinalFrame?.(alignedFrame);
+        return registrationResult;
+      },
+    );
+
+    await placeResultForTask(makeEditTask(), "result-url", vi.fn());
+
+    expect(mocks.fitPhotometricModel).toHaveBeenCalledWith(
+      reference,
+      alignedFrame,
+      { a: 1, b: 0, tx: 0, ty: 0 },
+      "auto",
+    );
+    expect(mocks.applyPhotometricAdjustment).toHaveBeenCalledWith(
+      42,
+      postAlignedPhotometric,
+      7,
+      false,
+    );
+  });
+
+  it("runs color correction independently when auto alignment is disabled", async () => {
+    const capturedFrame: RegistrationFrame = {
+      width: 2,
+      height: 2,
+      components: 4,
+      data: new Uint8Array(16).fill(90),
+    };
+    mocks.getCurrentPlacementSettings.mockReturnValue({
+      autoAlignmentEnabled: false,
+      colorCorrectionEnabled: true,
+    });
+    mocks.placementSettingsKey.mockReturnValue("no-align:color");
+    mocks.captureStablePlacedLayerFrame.mockResolvedValue({
+      frame: capturedFrame,
+      attempts: 1,
+      stable: true,
+      sampledDifference: 0,
+    });
+    const updatePlacement = vi.fn();
+
+    await placeResultForTask(makeEditTask(), "result-url", updatePlacement);
+
+    expect(mocks.placeImageToSelection).toHaveBeenCalledWith(
+      "result-url",
+      expect.any(Object),
+      "prompt",
+      8,
+      7,
+      "none",
+      undefined,
+      false,
+      expect.any(Function),
+    );
+    expect(mocks.autoAlignPlacedResult).not.toHaveBeenCalled();
+    expect(mocks.captureStablePlacedLayerFrame).toHaveBeenCalledWith(
+      7,
+      42,
+      expect.any(Object),
+      2,
+      2,
+    );
+    expect(mocks.fitPhotometricModel).toHaveBeenCalledWith(
+      reference,
+      capturedFrame,
+      { a: 1, b: 0, tx: 0, ty: 0 },
+      "auto",
+    );
+    expect(mocks.applyPhotometricAdjustment).toHaveBeenCalledWith(
+      42,
+      registrationResult.photometric,
+      7,
+      false,
+    );
+    expect(mocks.applyPlacementMask).toHaveBeenCalledWith(
+      42,
+      expect.any(Object),
+      8,
+      "selection",
+      7,
+    );
+    expect(updatePlacement).toHaveBeenLastCalledWith("task-1", {
+      layerId: 42,
+      selectedUrl: "result-url",
+      clearPendingPlacement: true,
+      lastPlacementSettingsKey: "no-align:color",
+      registrationStatus: null,
+      registrationResult: null,
+    });
+  });
+
+  it("skips alignment and color correction completely when both switches are off", async () => {
+    mocks.getCurrentPlacementSettings.mockReturnValue({
+      autoAlignmentEnabled: false,
+      colorCorrectionEnabled: false,
+    });
+    mocks.placementSettingsKey.mockReturnValue("no-align:no-color");
+    const updatePlacement = vi.fn();
+
+    await placeResultForTask(makeEditTask(), "result-url", updatePlacement);
+
+    expect(mocks.placeImageToSelection).toHaveBeenCalledWith(
+      "result-url",
+      expect.any(Object),
+      "prompt",
+      8,
+      7,
+      "selection",
+      undefined,
+      false,
+      undefined,
+    );
+    expect(mocks.autoAlignPlacedResult).not.toHaveBeenCalled();
+    expect(mocks.captureStablePlacedLayerFrame).not.toHaveBeenCalled();
+    expect(mocks.applyPhotometricAdjustment).not.toHaveBeenCalled();
+    expect(updatePlacement).toHaveBeenLastCalledWith("task-1", {
+      layerId: 42,
+      selectedUrl: "result-url",
+      clearPendingPlacement: true,
+      lastPlacementSettingsKey: "no-align:no-color",
+      registrationStatus: null,
+      registrationResult: null,
+    });
+  });
+
+  it("skips a rejected photometric model without forcing it", async () => {
     const rejectedPhotometric = {
       ...registrationResult.photometric!,
       accepted: false,
@@ -406,24 +558,10 @@ describe("aligned result placement", () => {
       ...registrationResult,
       photometric: rejectedPhotometric,
     });
-    mocks.getCurrentPlacementSettings.mockReturnValue({
-      registrationQuality: "fast",
-      forceRegistrationResult: false,
-      postPlacementVerificationEnabled: false,
-      localDeformationAlignmentEnabled: false,
-      photometricCorrectionEnabled: true,
-      forcePhotometricCorrection: true,
-      photometricCorrectionScope: "color",
-    });
 
     await placeResultForTask(makeEditTask(), "result-url", vi.fn());
 
-    expect(mocks.applyPhotometricAdjustment).toHaveBeenCalledWith(
-      42,
-      rejectedPhotometric,
-      7,
-      true,
-    );
+    expect(mocks.applyPhotometricAdjustment).not.toHaveBeenCalled();
   });
 
   it("does not update selected result or clear pending placement when placement returns null", async () => {
@@ -577,8 +715,7 @@ describe("aligned result placement", () => {
       layerId: 42,
       selectedUrl: "result-url",
       clearPendingPlacement: true,
-      lastPlacementSettingsKey:
-        "fast:safe:no-post-verify:no-local-warp:photo:photo-safe:color",
+      lastPlacementSettingsKey: "align:color",
     });
   });
   it("deduplicates concurrent identical placements while still allowing candidate switching (3.2)", async () => {

@@ -207,7 +207,7 @@ export async function applySmartObjectLocalWarp(
       const error = descriptorError(result[0]);
       if (error) throw new Error(error);
     },
-    { commandName: "Apply Experimental Local Alignment" },
+    { commandName: "Apply Local Alignment" },
   );
 }
 
@@ -237,6 +237,6 @@ export async function resetSmartObjectTransform(
       const error = descriptorError(result[0]);
       if (error) throw new Error(error);
     },
-    { commandName: "Reset Experimental Local Alignment" },
+    { commandName: "Reset Local Alignment" },
   );
 }

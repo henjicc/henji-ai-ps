@@ -21,12 +21,15 @@ import {
 import type { RegistrationPlacementStatus, Task } from "../../store/task-store";
 import {
   REGISTRATION_ROTATION_ENABLED,
+  fitPhotometricModel,
   resolveRegistrationQuality,
   resizeRegistrationFrameToMaxEdge,
+  type PhotometricModel,
   type RegistrationFrame,
   type RegistrationResult,
 } from "../../core/registration";
 import type { CropStitchPlan } from "../../core/types/comfyui";
+import { captureStablePlacedLayerFrame } from "../../photoshop/queries/registration";
 import type { SelectionBounds } from "../../photoshop/queries/selection";
 import { autoAlignPlacedResult } from "./auto-align-result";
 import { applyPhotometricAdjustment } from "../../photoshop/commands/photometric";
@@ -82,6 +85,49 @@ function isSubRegionOf(
   );
 }
 
+const FORMAL_REGISTRATION_QUALITY = "precise" as const;
+const IDENTITY_TRANSFORM = { a: 1, b: 0, tx: 0, ty: 0 } as const;
+
+async function applyVerifiedColorCorrection(options: {
+  placedLayerId: number;
+  documentId: number;
+  photometric: PhotometricModel | null;
+  skipReason?: string | null;
+}): Promise<void> {
+  const { placedLayerId, documentId, photometric } = options;
+  const skipReason =
+    options.skipReason ??
+    (!photometric
+      ? "photometric-model-unavailable"
+      : !photometric.accepted
+        ? (photometric.rejectionReason ?? "photometric-validation-rejected")
+        : null);
+  if (skipReason) {
+    console.log("[Registration] Color correction", {
+      applied: false,
+      reason: skipReason,
+    });
+    return;
+  }
+  if (!photometric) return;
+  try {
+    const applied = await applyPhotometricAdjustment(
+      placedLayerId,
+      photometric,
+      documentId,
+      false,
+    );
+    console.log("[Registration] Color correction", {
+      applied,
+      kind: photometric.kind,
+      excludedFraction: photometric.excludedFraction,
+      validationImprovement: photometric.validationImprovement,
+    });
+  } catch (error) {
+    console.warn("[Registration] Color correction unavailable:", error);
+  }
+}
+
 async function runEditAlignmentAndPhotometric(options: {
   documentId: number;
   placedLayerId: number;
@@ -92,7 +138,7 @@ async function runEditAlignmentAndPhotometric(options: {
   automaticMaskEnabled: boolean;
   feather: number;
 }): Promise<{
-  registrationStatus: RegistrationPlacementStatus;
+  registrationStatus: RegistrationPlacementStatus | null;
   registrationResult: RegistrationResult | null;
   automaticMaskApplied: boolean;
 }> {
@@ -107,56 +153,57 @@ async function runEditAlignmentAndPhotometric(options: {
     feather,
   } = options;
 
-  let registrationStatus: RegistrationPlacementStatus = "unavailable";
+  let registrationStatus: RegistrationPlacementStatus | null =
+    currentSettings.autoAlignmentEnabled ? "unavailable" : null;
   let registrationResult: RegistrationResult | null = null;
+  let finalAlignedFrame: RegistrationFrame | null = null;
 
-  try {
-    console.log("[Registration] Placement settings", {
-      quality: currentSettings.registrationQuality,
-      reference: `${registrationReference.width}x${registrationReference.height}`,
-      enabled: [
-        currentSettings.localDeformationAlignmentEnabled ? "local-warp" : null,
-        currentSettings.postPlacementVerificationEnabled ? "post-verify" : null,
-        automaticMaskEnabled ? "automatic-mask" : null,
-        currentSettings.photometricCorrectionEnabled
-          ? `photometric:${currentSettings.photometricCorrectionScope}`
-          : null,
-        currentSettings.forceRegistrationResult ? "force-geometry" : null,
-        currentSettings.forcePhotometricCorrection ? "force-photometric" : null,
-      ].filter(Boolean),
-      rotationEnabled: REGISTRATION_ROTATION_ENABLED,
-    });
-    registrationResult = await autoAlignPlacedResult(
-      documentId,
-      placedLayerId,
-      bounds,
-      registrationReference,
-      {
-        forceApplyResult: currentSettings.forceRegistrationResult,
-        verifyAfterApply: currentSettings.postPlacementVerificationEnabled,
-        localDeformationEnabled:
-          currentSettings.localDeformationAlignmentEnabled,
-        automaticMaskEnabled,
-        photometricScope: currentSettings.photometricCorrectionScope,
-        featureMaxEdge: registrationProfile.featureMaxEdge,
-        maxKeypoints: registrationProfile.maxKeypoints,
-        ransacIterations: registrationProfile.ransacIterations,
-        enableAnisotropicRefinement:
-          registrationProfile.enableAnisotropicRefinement,
-        refinementSchedule: registrationProfile.refinementSchedule,
-      },
-    );
-    registrationStatus = registrationResult
-      ? registrationResult.success
-        ? "applied"
-        : "rejected"
-      : "unavailable";
-  } catch (error) {
-    registrationStatus = "error";
-    console.warn(
-      "[Registration] Auto alignment failed; using legacy placement:",
-      error,
-    );
+  console.log("[Registration] Placement settings", {
+    reference: `${registrationReference.width}x${registrationReference.height}`,
+    enabled: [
+      currentSettings.autoAlignmentEnabled ? "auto-alignment" : null,
+      automaticMaskEnabled ? "automatic-mask" : null,
+      currentSettings.colorCorrectionEnabled ? "color-correction" : null,
+    ].filter(Boolean),
+    rotationEnabled: REGISTRATION_ROTATION_ENABLED,
+  });
+
+  if (currentSettings.autoAlignmentEnabled) {
+    try {
+      registrationResult = await autoAlignPlacedResult(
+        documentId,
+        placedLayerId,
+        bounds,
+        registrationReference,
+        {
+          forceApplyResult: false,
+          verifyAfterApply: true,
+          localDeformationEnabled: true,
+          automaticMaskEnabled,
+          photometricScope: "auto",
+          onFinalFrame: (frame) => {
+            finalAlignedFrame = frame;
+          },
+          featureMaxEdge: registrationProfile.featureMaxEdge,
+          maxKeypoints: registrationProfile.maxKeypoints,
+          ransacIterations: registrationProfile.ransacIterations,
+          enableAnisotropicRefinement:
+            registrationProfile.enableAnisotropicRefinement,
+          refinementSchedule: registrationProfile.refinementSchedule,
+        },
+      );
+      registrationStatus = registrationResult
+        ? registrationResult.success
+          ? "applied"
+          : "rejected"
+        : "unavailable";
+    } catch (error) {
+      registrationStatus = "error";
+      console.warn(
+        "[Registration] Auto alignment failed; using legacy placement:",
+        error,
+      );
+    }
   }
 
   let automaticMask = null;
@@ -175,50 +222,64 @@ async function runEditAlignmentAndPhotometric(options: {
     }
   }
 
-  if (currentSettings.photometricCorrectionEnabled) {
-    const photometric = registrationResult?.photometric;
-    const skipReason = !registrationResult
-      ? "registration-unavailable"
-      : !registrationResult.success
-        ? "geometry-rejected"
-        : registrationResult.diagnostics.forced
-          ? "forced-geometry-is-not-safe-for-color-fitting"
-          : registrationResult.diagnostics.captureStable === false
-            ? "capture-unstable"
-            : !photometric
-              ? "photometric-model-unavailable"
-              : !photometric.accepted &&
-                  !currentSettings.forcePhotometricCorrection
-                ? (photometric.rejectionReason ??
-                  "photometric-validation-rejected")
-                : null;
-    if (skipReason) {
-      console.log("[Registration] Photometric correction", {
-        applied: false,
-        reason: skipReason,
+  if (currentSettings.colorCorrectionEnabled) {
+    if (currentSettings.autoAlignmentEnabled) {
+      const skipReason = !registrationResult
+        ? "registration-unavailable"
+        : !registrationResult.success
+          ? "geometry-rejected"
+          : registrationResult.diagnostics.forced
+            ? "forced-geometry-is-not-safe-for-color-fitting"
+            : registrationResult.diagnostics.captureStable === false
+              ? "capture-unstable"
+              : null;
+      const photometric = skipReason
+        ? null
+        : finalAlignedFrame
+          ? fitPhotometricModel(
+              registrationReference,
+              finalAlignedFrame,
+              IDENTITY_TRANSFORM,
+              "auto",
+            )
+          : (registrationResult?.photometric ?? null);
+      await applyVerifiedColorCorrection({
+        placedLayerId,
+        documentId,
+        photometric,
+        skipReason,
       });
-    } else if (photometric) {
+    } else {
       try {
-        const applied = await applyPhotometricAdjustment(
-          placedLayerId,
-          photometric,
+        const capture = await captureStablePlacedLayerFrame(
           documentId,
-          currentSettings.forcePhotometricCorrection,
+          placedLayerId,
+          bounds,
+          registrationReference.width,
+          registrationReference.height,
         );
-        console.log("[Registration] Photometric correction", {
-          applied,
-          forced:
-            !photometric.accepted &&
-            currentSettings.forcePhotometricCorrection,
-          kind: photometric.kind,
-          excludedFraction: photometric.excludedFraction,
-          validationImprovement: photometric.validationImprovement,
+        const skipReason = !capture
+          ? "capture-unavailable"
+          : !capture.stable
+            ? "capture-unstable"
+            : null;
+        const photometric =
+          !skipReason && capture
+            ? fitPhotometricModel(
+                registrationReference,
+                capture.frame,
+                IDENTITY_TRANSFORM,
+                "auto",
+              )
+            : null;
+        await applyVerifiedColorCorrection({
+          placedLayerId,
+          documentId,
+          photometric,
+          skipReason,
         });
       } catch (error) {
-        console.warn(
-          "[Registration] Photometric adjustment unavailable:",
-          error,
-        );
+        console.warn("[Registration] Color correction capture failed:", error);
       }
     }
   }
@@ -306,7 +367,7 @@ async function executeComfyResultPlacement(
     task.maskMode === "auto" ? "selection" : task.maskMode;
   const automaticMaskEnabled = task.maskMode === "auto";
   const registrationProfile = resolveRegistrationQuality(
-    currentSettings?.registrationQuality,
+    FORMAL_REGISTRATION_QUALITY,
   );
   const registrationReference = task.registrationReference
     ? resizeRegistrationFrameToMaxEdge(
@@ -315,20 +376,25 @@ async function executeComfyResultPlacement(
       )
     : null;
   const alignBounds = fullCropPlan?.cropBounds ?? task.selectionBounds;
-  const canAutoAlign = Boolean(
+  const canPostProcess = Boolean(
     task.tabType === "edit" &&
       registrationReference &&
       alignBounds &&
-      currentSettings,
+      currentSettings &&
+      (currentSettings.autoAlignmentEnabled ||
+        currentSettings.colorCorrectionEnabled),
   );
-  const hasAlignableEdit =
-    canAutoAlign &&
+  const hasPostProcessEdit =
+    canPostProcess &&
     comfyResult.outputs.some(
       (artifact) =>
         artifact.role === "edit_result" &&
         artifact.postProcess !== "raw" &&
         artifact.postProcess !== "pixel_exact",
     );
+  const shouldDeferRegionPlacement = Boolean(
+    hasPostProcessEdit && currentSettings?.autoAlignmentEnabled,
+  );
 
   const items: ComfyPlaceOutputItem[] = [];
   for (let i = 0; i < comfyResult.outputs.length; i += 1) {
@@ -365,7 +431,7 @@ async function executeComfyResultPlacement(
       artifact.role === "edit_result"
         ? artifact.postProcess === "raw"
           ? "none"
-          : hasAlignableEdit
+          : hasPostProcessEdit
             ? "none"
             : fallbackMaskMode
         : undefined;
@@ -388,12 +454,11 @@ async function executeComfyResultPlacement(
     });
   }
 
-  let registrationStatus: RegistrationPlacementStatus | null = hasAlignableEdit
-    ? "unavailable"
-    : null;
+  let registrationStatus: RegistrationPlacementStatus | null =
+    shouldDeferRegionPlacement ? "unavailable" : null;
   let registrationResult: RegistrationResult | null = null;
 
-  const finalizeEditResult = hasAlignableEdit
+  const finalizeEditResult = hasPostProcessEdit
     ? async (placedLayerId: number, context: ComfyEditFinalizeContext) => {
         if (context.output.postProcess === "raw") return;
         const region =
@@ -466,13 +531,13 @@ async function executeComfyResultPlacement(
     cropPlan: fullCropPlan,
     groupName: comfyResult.workflowName || task.prompt || "ComfyUI Layers",
     allowedHttpOrigins: getComfyAllowedHttpOrigins(),
-    deferRegionPlacement: hasAlignableEdit,
+    deferRegionPlacement: shouldDeferRegionPlacement,
     finalizeEditResult,
-    applyRevealMask: !hasAlignableEdit && task.maskMode !== "none",
+    applyRevealMask: !hasPostProcessEdit && task.maskMode !== "none",
     isCancelled: options.isCancelled,
   });
 
-  if (hasAlignableEdit) {
+  if (shouldDeferRegionPlacement) {
     updatePlacement(task.taskId, {
       registrationStatus,
       registrationResult,
@@ -484,6 +549,11 @@ async function executeComfyResultPlacement(
     selectedUrl: selectedUrl || task.resultUrls[0] || null,
     clearPendingPlacement: true,
     lastPlacementSettingsKey: currentSettingsKey,
+    ...(!shouldDeferRegionPlacement &&
+    task.tabType === "edit" &&
+    (task.registrationStatus !== null || task.registrationResult !== null)
+      ? { registrationStatus: null, registrationResult: null }
+      : {}),
   });
 
   return placedResult;
@@ -623,13 +693,19 @@ async function executeResultPlacement(
   const fallbackMaskMode =
     task.maskMode === "auto" ? "selection" : task.maskMode;
   const automaticMaskEnabled = task.maskMode === "auto";
-  const shouldAutoAlign = Boolean(
+  const shouldPostProcess = Boolean(
     task.tabType === "edit" &&
-    task.registrationReference &&
-    task.selectionBounds,
+      task.registrationReference &&
+      task.selectionBounds &&
+      currentSettings &&
+      (currentSettings.autoAlignmentEnabled ||
+        currentSettings.colorCorrectionEnabled),
+  );
+  const shouldAutoAlign = Boolean(
+    shouldPostProcess && currentSettings?.autoAlignmentEnabled,
   );
   const registrationProfile = resolveRegistrationQuality(
-    currentSettings?.registrationQuality,
+    FORMAL_REGISTRATION_QUALITY,
   );
   const registrationReference = task.registrationReference
     ? resizeRegistrationFrameToMaxEdge(
@@ -643,14 +719,17 @@ async function executeResultPlacement(
     : null;
   let registrationResult: RegistrationResult | null = null;
   const finalizeAlignedPlacement =
-    shouldAutoAlign && registrationReference && task.selectionBounds
+    shouldPostProcess &&
+    registrationReference &&
+    task.selectionBounds &&
+    currentSettings
       ? async (placedLayerId: number) => {
           const outcome = await runEditAlignmentAndPhotometric({
             documentId: task.documentId,
             placedLayerId,
             bounds: task.selectionBounds!,
             registrationReference,
-            currentSettings: currentSettings!,
+            currentSettings,
             registrationProfile,
             automaticMaskEnabled,
             feather,
@@ -678,7 +757,7 @@ async function executeResultPlacement(
       task.prompt,
       feather,
       task.documentId,
-      shouldAutoAlign ? "none" : fallbackMaskMode,
+      shouldPostProcess ? "none" : fallbackMaskMode,
       shouldAutoAlign,
       finalizeAlignedPlacement,
     );
@@ -689,7 +768,7 @@ async function executeResultPlacement(
       task.prompt,
       feather,
       task.documentId,
-      shouldAutoAlign ? "none" : fallbackMaskMode,
+      shouldPostProcess ? "none" : fallbackMaskMode,
       undefined,
       shouldAutoAlign,
       finalizeAlignedPlacement,
@@ -711,6 +790,11 @@ async function executeResultPlacement(
     selectedUrl: url,
     clearPendingPlacement: true,
     lastPlacementSettingsKey: currentSettingsKey,
+    ...(!shouldAutoAlign &&
+    task.tabType === "edit" &&
+    (task.registrationStatus !== null || task.registrationResult !== null)
+      ? { registrationStatus: null, registrationResult: null }
+      : {}),
   });
 }
 

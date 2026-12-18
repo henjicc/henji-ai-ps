@@ -350,70 +350,20 @@ export function setEditMaskMode(mode: string): void {
   local().setItem("edit_mask_mode", mode);
 }
 
-export function getForceRegistrationResult(): boolean {
-  return local().getItem("force_registration_result") === "true";
+export function getAutoAlignmentEnabled(): boolean {
+  return local().getItem("auto_alignment_enabled") !== "false";
 }
 
-export function setForceRegistrationResult(enabled: boolean): void {
-  local().setItem("force_registration_result", String(enabled));
+export function setAutoAlignmentEnabled(enabled: boolean): void {
+  local().setItem("auto_alignment_enabled", String(enabled));
 }
 
-export function getPostPlacementVerificationEnabled(): boolean {
-  return local().getItem("post_placement_verification_enabled") === "true";
+export function getColorCorrectionEnabled(): boolean {
+  return local().getItem("color_correction_enabled") !== "false";
 }
 
-export function setPostPlacementVerificationEnabled(enabled: boolean): void {
-  local().setItem("post_placement_verification_enabled", String(enabled));
-}
-
-export function getLocalDeformationAlignmentEnabled(): boolean {
-  return local().getItem("local_deformation_alignment_enabled") === "true";
-}
-
-export function setLocalDeformationAlignmentEnabled(enabled: boolean): void {
-  local().setItem("local_deformation_alignment_enabled", String(enabled));
-}
-
-export type StoredRegistrationQuality = "fast" | "precise" | "extreme";
-
-export function getRegistrationQuality(): StoredRegistrationQuality {
-  const saved = local().getItem("registration_quality");
-  return saved === "fast" || saved === "extreme" ? saved : "precise";
-}
-
-export function setRegistrationQuality(
-  quality: StoredRegistrationQuality,
-): void {
-  local().setItem("registration_quality", quality);
-}
-
-export type StoredPhotometricCorrectionScope = "auto" | "luminance" | "color";
-
-export function getPhotometricCorrectionEnabled(): boolean {
-  return local().getItem("photometric_correction_enabled") === "true";
-}
-
-export function setPhotometricCorrectionEnabled(enabled: boolean): void {
-  local().setItem("photometric_correction_enabled", String(enabled));
-}
-
-export function getForcePhotometricCorrection(): boolean {
-  return local().getItem("force_photometric_correction") === "true";
-}
-
-export function setForcePhotometricCorrection(enabled: boolean): void {
-  local().setItem("force_photometric_correction", String(enabled));
-}
-
-export function getPhotometricCorrectionScope(): StoredPhotometricCorrectionScope {
-  const saved = local().getItem("photometric_correction_scope");
-  return saved === "luminance" || saved === "color" ? saved : "auto";
-}
-
-export function setPhotometricCorrectionScope(
-  scope: StoredPhotometricCorrectionScope,
-): void {
-  local().setItem("photometric_correction_scope", scope);
+export function setColorCorrectionEnabled(enabled: boolean): void {
+  local().setItem("color_correction_enabled", String(enabled));
 }
 
 export const DEFAULT_TASK_HISTORY_RETENTION_HOURS = 24;

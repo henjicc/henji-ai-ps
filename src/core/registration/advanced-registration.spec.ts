@@ -218,6 +218,77 @@ describe("advanced registration refinement", () => {
     expect(model!.rmse).toBeLessThan(model!.baselineRmse);
   });
 
+  it("accepts a consistent global color shift even when a local edit covers over half the selection", () => {
+    const width = 160;
+    const height = 120;
+    const moving = texture(width, height);
+    const gains = [1.07, 0.93, 1.05];
+    const biases = [6, 9, -4];
+    const referenceData = new Uint8Array(moving.data.length);
+    for (let i = 0; i < moving.data.length; i += 3) {
+      for (let channel = 0; channel < 3; channel++) {
+        referenceData[i + channel] = Math.max(
+          0,
+          Math.min(
+            255,
+            moving.data[i + channel] * gains[channel] + biases[channel],
+          ),
+        );
+      }
+    }
+    // Replace a ~50% central region with completely new edited content.
+    for (let y = 18; y < 102; y++) {
+      for (let x = 22; x < 138; x++) {
+        const offset = (y * width + x) * 3;
+        referenceData[offset] = 15;
+        referenceData[offset + 1] = 240;
+        referenceData[offset + 2] = 65;
+      }
+    }
+    const reference = { ...moving, data: referenceData };
+    const model = fitPhotometricModel(reference, moving, {
+      a: 1,
+      b: 0,
+      tx: 0,
+      ty: 0,
+    });
+    expect(model).not.toBeNull();
+    expect(model!.excludedFraction).toBeGreaterThan(0.45);
+    expect(model!.excludedFraction).toBeLessThan(0.68);
+    expect(model!.accepted).toBe(true);
+    model!.gains.forEach((gain, channel) => {
+      expect(gain).toBeCloseTo(gains[channel], 1);
+    });
+  });
+
+  it("rejects color matching when over 75% of the selection was completely replaced", () => {
+    const width = 160;
+    const height = 120;
+    const moving = texture(width, height);
+    const referenceData = new Uint8Array(moving.data.length);
+    for (let i = 0; i < moving.data.length; i += 3) {
+      referenceData[i] = Math.min(255, moving.data[i] * 1.07 + 6);
+      referenceData[i + 1] = Math.min(255, moving.data[i + 1] * 0.93 + 9);
+      referenceData[i + 2] = Math.min(255, moving.data[i + 2] * 1.05 - 4);
+    }
+    // Replace ~80% of the frame with completely unrelated content.
+    for (let y = 6; y < 114; y++) {
+      for (let x = 8; x < 152; x++) {
+        const offset = (y * width + x) * 3;
+        referenceData[offset] = 20;
+        referenceData[offset + 1] = 230;
+        referenceData[offset + 2] = 75;
+      }
+    }
+    const model = fitPhotometricModel(
+      { ...moving, data: referenceData },
+      moving,
+      { a: 1, b: 0, tx: 0, ty: 0 },
+    );
+    expect(model).not.toBeNull();
+    expect(model!.accepted).toBe(false);
+  });
+
   it("does not invent a global correction from a local black-to-white edit", () => {
     const width = 140;
     const height = 100;

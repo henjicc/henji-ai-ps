@@ -14,22 +14,10 @@ import {
   getDefaultGenModel,
   setDefaultEditModel,
   setDefaultGenModel,
-  getForceRegistrationResult,
-  setForceRegistrationResult,
-  getPostPlacementVerificationEnabled,
-  setPostPlacementVerificationEnabled,
-  getLocalDeformationAlignmentEnabled,
-  setLocalDeformationAlignmentEnabled,
-  getRegistrationQuality,
-  setRegistrationQuality,
-  type StoredRegistrationQuality,
-  getPhotometricCorrectionEnabled,
-  setPhotometricCorrectionEnabled,
-  getForcePhotometricCorrection,
-  setForcePhotometricCorrection,
-  getPhotometricCorrectionScope,
-  setPhotometricCorrectionScope,
-  type StoredPhotometricCorrectionScope,
+  getAutoAlignmentEnabled,
+  setAutoAlignmentEnabled,
+  getColorCorrectionEnabled,
+  setColorCorrectionEnabled,
   getTaskHistoryPersistenceEnabled,
   setTaskHistoryPersistenceEnabled,
   getTaskHistoryRetentionHours,
@@ -78,26 +66,12 @@ export const SettingsView = ({ onClose }: Props) => {
   const saveSeqRef = useRef<Record<string, number>>({});
   const [saveError, setSaveError] = useState("");
   const [adjustRatio, setAdjustRatio] = useState(true);
-  const [forceRegistration, setForceRegistration] = useState(() =>
-    getForceRegistrationResult(),
+  const [autoAlignment, setAutoAlignment] = useState(() =>
+    getAutoAlignmentEnabled(),
   );
-  const [registrationQuality, setRegistrationQualityState] =
-    useState<StoredRegistrationQuality>(() => getRegistrationQuality());
-  const [postPlacementVerification, setPostPlacementVerification] = useState(
-    () => getPostPlacementVerificationEnabled(),
+  const [colorCorrection, setColorCorrection] = useState(() =>
+    getColorCorrectionEnabled(),
   );
-  const [localDeformationAlignment, setLocalDeformationAlignment] = useState(
-    () => getLocalDeformationAlignmentEnabled(),
-  );
-  const [photometricCorrection, setPhotometricCorrection] = useState(() =>
-    getPhotometricCorrectionEnabled(),
-  );
-  const [forcePhotometricCorrection, setForcePhotometricCorrectionState] =
-    useState(() => getForcePhotometricCorrection());
-  const [photometricScope, setPhotometricScopeState] =
-    useState<StoredPhotometricCorrectionScope>(() =>
-      getPhotometricCorrectionScope(),
-    );
   const [persistTaskHistory, setPersistTaskHistory] = useState(() =>
     getTaskHistoryPersistenceEnabled(),
   );
@@ -136,13 +110,8 @@ export const SettingsView = ({ onClose }: Props) => {
       savedKeysRef.current = { ...loaded };
       setKeys(loaded);
       setAdjustRatio(isAdjustRatioEnabled());
-      setForceRegistration(getForceRegistrationResult());
-      setRegistrationQualityState(getRegistrationQuality());
-      setPostPlacementVerification(getPostPlacementVerificationEnabled());
-      setLocalDeformationAlignment(getLocalDeformationAlignmentEnabled());
-      setPhotometricCorrection(getPhotometricCorrectionEnabled());
-      setForcePhotometricCorrectionState(getForcePhotometricCorrection());
-      setPhotometricScopeState(getPhotometricCorrectionScope());
+      setAutoAlignment(getAutoAlignmentEnabled());
+      setColorCorrection(getColorCorrectionEnabled());
       setPersistTaskHistory(getTaskHistoryPersistenceEnabled());
       setTaskHistoryRetentionHoursState(getTaskHistoryRetentionHours());
       setPresets(getRatioPresets());
@@ -172,41 +141,14 @@ export const SettingsView = ({ onClose }: Props) => {
     setAdjustRatioEnabled(val);
   };
 
-  const handleForceRegistration = (enabled: boolean) => {
-    setForceRegistration(enabled);
-    setForceRegistrationResult(enabled);
+  const handleAutoAlignment = (enabled: boolean) => {
+    setAutoAlignment(enabled);
+    setAutoAlignmentEnabled(enabled);
   };
 
-  const handleRegistrationQuality = (value: string) => {
-    const quality = value as StoredRegistrationQuality;
-    setRegistrationQualityState(quality);
-    setRegistrationQuality(quality);
-  };
-
-  const handlePostPlacementVerification = (enabled: boolean) => {
-    setPostPlacementVerification(enabled);
-    setPostPlacementVerificationEnabled(enabled);
-  };
-
-  const handleLocalDeformationAlignment = (enabled: boolean) => {
-    setLocalDeformationAlignment(enabled);
-    setLocalDeformationAlignmentEnabled(enabled);
-  };
-
-  const handlePhotometricCorrection = (enabled: boolean) => {
-    setPhotometricCorrection(enabled);
-    setPhotometricCorrectionEnabled(enabled);
-  };
-
-  const handleForcePhotometricCorrection = (enabled: boolean) => {
-    setForcePhotometricCorrectionState(enabled);
-    setForcePhotometricCorrection(enabled);
-  };
-
-  const handlePhotometricScope = (value: string) => {
-    const scope = value as StoredPhotometricCorrectionScope;
-    setPhotometricScopeState(scope);
-    setPhotometricCorrectionScope(scope);
+  const handleColorCorrection = (enabled: boolean) => {
+    setColorCorrection(enabled);
+    setColorCorrectionEnabled(enabled);
   };
 
   const handleTaskHistoryPersistence = (enabled: boolean) => {
@@ -433,89 +375,22 @@ export const SettingsView = ({ onClose }: Props) => {
 
             <sp-divider />
 
-            <sp-label>{t("label_alignment_behavior")}</sp-label>
-            <SpPicker
-              value={registrationQuality}
-              options={[
-                { value: "fast", label: t("option_alignment_fast") },
-                { value: "precise", label: t("option_alignment_precise") },
-                { value: "extreme", label: t("option_alignment_extreme") },
-              ]}
-              onChange={handleRegistrationQuality}
-              style={{ width: "100%" }}
-            />
-            <sp-body className="settings-hint">
-              {t(`info_alignment_${registrationQuality}`)}
-            </sp-body>
-            <SpCheckbox
-              checked={forceRegistration}
-              onChange={handleForceRegistration}
-            >
-              {t("checkbox_force_registration")}
+            <sp-label>{t("label_placement_settings")}</sp-label>
+            <SpCheckbox checked={autoAlignment} onChange={handleAutoAlignment}>
+              {t("checkbox_auto_alignment")}
             </SpCheckbox>
             <sp-body className="settings-hint">
-              {t("info_force_registration")}
+              {t("info_auto_alignment")}
             </sp-body>
             <SpCheckbox
-              checked={postPlacementVerification}
-              onChange={handlePostPlacementVerification}
+              checked={colorCorrection}
+              onChange={handleColorCorrection}
             >
-              {t("checkbox_post_placement_verification")}
+              {t("checkbox_color_correction")}
             </SpCheckbox>
             <sp-body className="settings-hint">
-              {t("info_post_placement_verification")}
+              {t("info_color_correction")}
             </sp-body>
-            <SpCheckbox
-              checked={localDeformationAlignment}
-              onChange={handleLocalDeformationAlignment}
-            >
-              {t("checkbox_local_deformation_alignment")}
-            </SpCheckbox>
-            <sp-body className="settings-hint">
-              {t("info_local_deformation_alignment")}
-            </sp-body>
-            <SpCheckbox
-              checked={photometricCorrection}
-              onChange={handlePhotometricCorrection}
-            >
-              {t("checkbox_photometric_correction")}
-            </SpCheckbox>
-            <sp-body className="settings-hint">
-              {t("info_photometric_correction")}
-            </sp-body>
-            {photometricCorrection && (
-              <>
-                <SpCheckbox
-                  checked={forcePhotometricCorrection}
-                  onChange={handleForcePhotometricCorrection}
-                >
-                  {t("checkbox_force_photometric_correction")}
-                </SpCheckbox>
-                <sp-body className="settings-hint">
-                  {t("info_force_photometric_correction")}
-                </sp-body>
-                <sp-label>{t("label_photometric_scope")}</sp-label>
-                <SpPicker
-                  value={photometricScope}
-                  options={[
-                    { value: "auto", label: t("option_photometric_auto") },
-                    {
-                      value: "luminance",
-                      label: t("option_photometric_luminance"),
-                    },
-                    {
-                      value: "color",
-                      label: t("option_photometric_color"),
-                    },
-                  ]}
-                  onChange={handlePhotometricScope}
-                  style={{ width: "100%" }}
-                />
-                <sp-body className="settings-hint">
-                  {t(`info_photometric_${photometricScope}`)}
-                </sp-body>
-              </>
-            )}
 
             <sp-divider />
 

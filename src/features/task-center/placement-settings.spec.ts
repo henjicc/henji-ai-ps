@@ -1,13 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const storage = vi.hoisted(() => ({
-  getRegistrationQuality: vi.fn(),
-  getForceRegistrationResult: vi.fn(),
-  getPostPlacementVerificationEnabled: vi.fn(),
-  getLocalDeformationAlignmentEnabled: vi.fn(),
-  getPhotometricCorrectionEnabled: vi.fn(),
-  getForcePhotometricCorrection: vi.fn(),
-  getPhotometricCorrectionScope: vi.fn(),
+  getAutoAlignmentEnabled: vi.fn(),
+  getColorCorrectionEnabled: vi.fn(),
 }));
 
 vi.mock("../../infrastructure/storage", () => storage);
@@ -19,30 +14,37 @@ import {
 
 describe("current placement settings", () => {
   beforeEach(() => {
-    storage.getRegistrationQuality.mockReturnValue("extreme");
-    storage.getForceRegistrationResult.mockReturnValue(false);
-    storage.getPostPlacementVerificationEnabled.mockReturnValue(true);
-    storage.getLocalDeformationAlignmentEnabled.mockReturnValue(true);
-    storage.getPhotometricCorrectionEnabled.mockReturnValue(true);
-    storage.getForcePhotometricCorrection.mockReturnValue(true);
-    storage.getPhotometricCorrectionScope.mockReturnValue("color");
+    storage.getAutoAlignmentEnabled.mockReturnValue(true);
+    storage.getColorCorrectionEnabled.mockReturnValue(true);
   });
 
-  it("reads the force photometric switch for every placement", () => {
+  it("reads auto alignment and color correction switches for every placement", () => {
     const settings = getCurrentPlacementSettings();
 
-    expect(settings.forcePhotometricCorrection).toBe(true);
-    expect(placementSettingsKey(settings)).toBe(
-      "extreme:safe:post-verify:local-warp:photo:photo-force:color",
+    expect(settings).toEqual({
+      autoAlignmentEnabled: true,
+      colorCorrectionEnabled: true,
+    });
+    expect(placementSettingsKey(settings)).toBe("align:color");
+  });
+
+  it("produces distinct placement keys for each switch combination", () => {
+    storage.getAutoAlignmentEnabled.mockReturnValue(false);
+    storage.getColorCorrectionEnabled.mockReturnValue(true);
+    expect(placementSettingsKey(getCurrentPlacementSettings())).toBe(
+      "no-align:color",
     );
-  });
 
-  it("ignores a stored force value while photometric correction is disabled", () => {
-    storage.getPhotometricCorrectionEnabled.mockReturnValue(false);
-    const settings = getCurrentPlacementSettings();
+    storage.getAutoAlignmentEnabled.mockReturnValue(true);
+    storage.getColorCorrectionEnabled.mockReturnValue(false);
+    expect(placementSettingsKey(getCurrentPlacementSettings())).toBe(
+      "align:no-color",
+    );
 
-    expect(placementSettingsKey(settings)).toBe(
-      "extreme:safe:post-verify:local-warp:no-photo:photo-safe:color",
+    storage.getAutoAlignmentEnabled.mockReturnValue(false);
+    storage.getColorCorrectionEnabled.mockReturnValue(false);
+    expect(placementSettingsKey(getCurrentPlacementSettings())).toBe(
+      "no-align:no-color",
     );
   });
 });

@@ -213,41 +213,11 @@ export const translations: Record<LangCode, Record<string, string>> = {
     option_retention_3d: "3 天",
     option_retention_7d: "7 天",
     option_retention_30d: "30 天",
-    label_alignment_behavior: "自动对齐",
-    option_alignment_fast: "快速",
-    option_alignment_precise: "精准（推荐）",
-    option_alignment_extreme: "极致",
-    info_alignment_fast:
-      "每次放置使用 640px 采样与轻量精修，速度最快。旧任务不会超过其已保存的参考分辨率。",
-    info_alignment_precise:
-      "每次放置使用最高 1024px 多分辨率精修，在速度和精度之间取得平衡。",
-    info_alignment_extreme:
-      "每次放置使用任务已保存的最高分辨率与最细精修；旧任务参考不足 1536px 时不会伪造清晰度。",
-    checkbox_force_registration: "强制应用低置信度对齐结果（实验）",
-    info_force_registration:
-      "任务中心每次放置都读取当前开关。开启后，质量门槛未通过但算法已估计出有效变换时仍会应用；完全无法匹配时不会强制。",
-    checkbox_post_placement_verification: "应用后复检并微调（实验）",
-    info_post_placement_verification:
-      "对齐应用后重新采样，只补偿有明确改善的残余 X/Y 亚像素平移，再记录最终残差。速度较慢。",
-    checkbox_local_deformation_alignment: "启用局部非刚性对齐（实验）",
-    info_local_deformation_alignment:
-      "全局对齐后，从未改变的结构区域估计平滑局部形变，并以可重置的智能对象 Warp 应用。仅在整图复检确有改善时保留，速度很慢。",
-    checkbox_photometric_correction: "自动匹配亮度与颜色（实验）",
-    info_photometric_correction:
-      "只用未改变区域估计，并作为可编辑曲线智能滤镜应用到生成图层。任务中心每次放置都读取当前开关。",
-    checkbox_force_photometric_correction: "强制应用亮度与颜色结果（实验）",
-    info_force_photometric_correction:
-      "越过光度模型的质量验收，用于对比测试；几何失败、强制几何、采样不稳定或无有效模型时仍不会应用。",
-    label_photometric_scope: "校正范围",
-    option_photometric_auto: "自动（推荐）",
-    option_photometric_luminance: "仅明暗与对比度",
-    option_photometric_color: "明暗与完整颜色",
-    info_photometric_auto:
-      "自动选择能通过独立验证的最简单模型，避免不必要的颜色变化。",
-    info_photometric_luminance:
-      "统一校正三个通道，只调整亮度、黑位和全局对比度。",
-    info_photometric_color:
-      "允许分别校正 RGB 通道，可处理白平衡、色温、色偏和部分饱和度变化。",
+    label_placement_settings: "放置设置",
+    checkbox_auto_alignment: "自动对齐",
+    info_auto_alignment: "放置编辑结果时自动对齐原图位置。",
+    checkbox_color_correction: "颜色矫正",
+    info_color_correction: "自动匹配原图明暗与色彩，以可编辑曲线滤镜应用。",
     placeholder_new_ratio: "如 16:9",
     btn_add: "添加",
     btn_reset: "重置",
@@ -693,46 +663,13 @@ export const translations: Record<LangCode, Record<string, string>> = {
     option_retention_3d: "3 days",
     option_retention_7d: "7 days",
     option_retention_30d: "30 days",
-    label_alignment_behavior: "Automatic Alignment",
-    option_alignment_fast: "Fast",
-    option_alignment_precise: "Precise (Recommended)",
-    option_alignment_extreme: "Extreme",
-    info_alignment_fast:
-      "Uses 640px sampling and lightweight refinement on every placement. Existing tasks cannot exceed their saved reference resolution.",
-    info_alignment_precise:
-      "Uses up to 1024px multi-resolution refinement on every placement, balancing speed and accuracy.",
-    info_alignment_extreme:
-      "Uses the task's highest saved resolution and finest refinement; existing references below 1536px are never artificially upscaled.",
-    checkbox_force_registration:
-      "Force low-confidence alignment results (experimental)",
-    info_force_registration:
-      "Every Task Center placement reads the current switch. Applies an estimated transform even when quality checks reject it; no transform is forced when matching fails completely.",
-    checkbox_post_placement_verification:
-      "Verify and refine after applying (experimental)",
-    info_post_placement_verification:
-      "Resamples the applied result, corrects only residual X/Y subpixel translation with clear evidence, then logs the final residual. Slower.",
-    checkbox_local_deformation_alignment:
-      "Enable local non-rigid alignment (experimental)",
-    info_local_deformation_alignment:
-      "After global alignment, estimates a smooth local deformation from unchanged structure and applies it as a resettable Smart Object Warp. Keeps it only when full-frame verification improves. Very slow.",
-    checkbox_photometric_correction:
-      "Match brightness and color automatically (experimental)",
-    info_photometric_correction:
-      "Estimates only from unchanged regions and applies an editable Curves Smart Filter to the generated layer. Every Task Center placement reads the current switch.",
-    checkbox_force_photometric_correction:
-      "Force brightness and color result (experimental)",
-    info_force_photometric_correction:
-      "Bypasses photometric quality acceptance for comparison testing. It still will not apply after failed or forced geometry, unstable capture, or when no model exists.",
-    label_photometric_scope: "Correction range",
-    option_photometric_auto: "Auto (Recommended)",
-    option_photometric_luminance: "Light and contrast only",
-    option_photometric_color: "Light and full color",
-    info_photometric_auto:
-      "Selects the simplest model that passes independent validation to avoid unnecessary color shifts.",
-    info_photometric_luminance:
-      "Uses one mapping for all channels, changing only brightness, black point, and global contrast.",
-    info_photometric_color:
-      "Allows separate RGB mappings for white balance, temperature, color cast, and part of saturation differences.",
+    label_placement_settings: "Placement",
+    checkbox_auto_alignment: "Auto Alignment",
+    info_auto_alignment:
+      "Automatically align edited results to the original image.",
+    checkbox_color_correction: "Color Correction",
+    info_color_correction:
+      "Automatically match brightness and color to the original image as an editable Curves filter.",
     placeholder_new_ratio: "e.g. 16:9",
     btn_add: "Add",
     btn_reset: "Reset",

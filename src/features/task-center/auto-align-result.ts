@@ -18,7 +18,11 @@ export interface AutoAlignPlacedResultOptions extends Partial<RegistrationOption
   verifyAfterApply?: boolean;
   localDeformationEnabled?: boolean;
   automaticMaskEnabled?: boolean;
+  /** Receives the latest verified post-alignment frame for downstream color matching. */
+  onFinalFrame?: (frame: RegistrationFrame) => void;
 }
+
+const CHANGE_AWARE_REFINEMENT_THRESHOLD = 0.12;
 
 const POST_VERIFICATION_MIN_TRANSLATION = 0.05;
 const POST_VERIFICATION_MAX_TRANSLATION = 3;
@@ -90,6 +94,7 @@ export async function autoAlignPlacedResult(
     verifyAfterApply = false,
     localDeformationEnabled = false,
     automaticMaskEnabled = false,
+    onFinalFrame,
     ...registrationOptions
   } = options;
   let capture: Awaited<ReturnType<typeof captureStablePlacedLayerFrame>> = null;
@@ -114,7 +119,12 @@ export async function autoAlignPlacedResult(
   result.diagnostics.captureAttempts = capture.attempts;
   result.diagnostics.captureStable = capture.stable;
   result.diagnostics.captureDifference = capture.sampledDifference;
-  if (automaticMaskEnabled && result.success) {
+  const shouldRunChangeAwareRefinement =
+    result.success &&
+    (automaticMaskEnabled ||
+      (Number.isFinite(result.diagnostics.changedFraction) &&
+        result.diagnostics.changedFraction >= CHANGE_AWARE_REFINEMENT_THRESHOLD));
+  if (shouldRunChangeAwareRefinement) {
     const refinement = refineRegistrationUsingUnchangedRegions(
       reference,
       capture.frame,
@@ -159,8 +169,9 @@ export async function autoAlignPlacedResult(
       bounds,
       documentId,
     );
+    let latestFrame: RegistrationFrame | null = null;
     if (localDeformationEnabled) {
-      await applyVerifiedLocalDeformation(
+      latestFrame = await applyVerifiedLocalDeformation(
         documentId,
         layerId,
         bounds,
@@ -169,13 +180,18 @@ export async function autoAlignPlacedResult(
       );
     }
     if (verifyAfterApply) {
-      await verifyAndRefineAppliedTranslation(
+      const verifiedFrame = await verifyAndRefineAppliedTranslation(
         documentId,
         layerId,
         bounds,
         reference,
         result,
+        latestFrame,
       );
+      if (verifiedFrame) latestFrame = verifiedFrame;
+    }
+    if (latestFrame) {
+      onFinalFrame?.(latestFrame);
     }
   }
   return result;
@@ -187,33 +203,36 @@ async function verifyAndRefineAppliedTranslation(
   bounds: SelectionBounds,
   reference: RegistrationFrame,
   result: RegistrationResult,
-): Promise<void> {
+  preCapturedFrame?: RegistrationFrame | null,
+): Promise<RegistrationFrame | null> {
   if (result.diagnostics.forced) {
     result.diagnostics.postVerificationApplied = false;
     result.diagnostics.postVerificationReason =
       "forced geometry is not safe for post verification";
     logPostVerification(result);
-    return;
+    return preCapturedFrame ?? null;
   }
   if (result.diagnostics.captureStable === false) {
     result.diagnostics.postVerificationApplied = false;
     result.diagnostics.postVerificationReason = "baseline capture was unstable";
     logPostVerification(result);
-    return;
+    return preCapturedFrame ?? null;
   }
-  const verification = await captureStablePlacedLayerFrame(
-    documentId,
-    layerId,
-    bounds,
-    reference.width,
-    reference.height,
-  );
+  const verification = preCapturedFrame
+    ? { frame: preCapturedFrame, attempts: 1, stable: true, sampledDifference: 0 }
+    : await captureStablePlacedLayerFrame(
+        documentId,
+        layerId,
+        bounds,
+        reference.width,
+        reference.height,
+      );
   if (!verification) {
     result.diagnostics.postVerificationApplied = false;
     result.diagnostics.postVerificationReason =
       "post-apply capture unavailable";
     logPostVerification(result);
-    return;
+    return null;
   }
   if (!verification.stable) {
     result.diagnostics.postVerificationApplied = false;
@@ -223,7 +242,7 @@ async function verifyAndRefineAppliedTranslation(
       captureAttempts: verification.attempts,
       captureDifference: verification.sampledDifference,
     });
-    return;
+    return null;
   }
 
   const residual = refineResidualTranslation(reference, verification.frame);
@@ -257,7 +276,7 @@ async function verifyAndRefineAppliedTranslation(
       residualDocumentX,
       residualDocumentY,
     });
-    return;
+    return verification.frame;
   }
 
   await transformLayerByRegistration(
@@ -295,7 +314,7 @@ async function verifyAndRefineAppliedTranslation(
       finalCaptureStable: finalCapture?.stable ?? false,
       rolledBack: true,
     });
-    return;
+    return verification.frame;
   }
 
   const finalResidual = refineResidualTranslation(
@@ -336,6 +355,9 @@ async function verifyAndRefineAppliedTranslation(
     finalResidualDocumentY:
       (finalResidual.transform.ty * bounds.height) / reference.height,
   });
+  return result.diagnostics.postVerificationApplied
+    ? finalCapture.frame
+    : verification.frame;
 }
 
 async function rollbackResidualTranslation(

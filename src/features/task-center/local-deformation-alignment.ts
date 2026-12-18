@@ -21,6 +21,7 @@ import type { SelectionBounds } from "../../photoshop/queries/selection";
 const MAX_DOCUMENT_DISPLACEMENT = 14;
 const MIN_ACTUAL_SCORE_GAIN = 0.0005;
 const MIN_UNCHANGED_FRACTION = 0.3;
+const EARLY_EXIT_STRUCTURAL_SCORE = 0.97;
 const WARP_TRIAL_SCALES = [1, 0.5, -0.5] as const;
 
 interface WarpTrial {
@@ -59,19 +60,19 @@ export async function applyVerifiedLocalDeformation(
   bounds: SelectionBounds,
   reference: RegistrationFrame,
   result: RegistrationResult,
-): Promise<void> {
+): Promise<RegistrationFrame | null> {
   if (result.diagnostics.forced) {
     result.diagnostics.localDeformationApplied = false;
     result.diagnostics.localDeformationReason =
       "forced geometry is not safe for local deformation";
     logLocalDeformation(result);
-    return;
+    return null;
   }
   if (result.diagnostics.captureStable === false) {
     result.diagnostics.localDeformationApplied = false;
     result.diagnostics.localDeformationReason = "baseline capture was unstable";
     logLocalDeformation(result);
-    return;
+    return null;
   }
   const verification = await captureStablePlacedLayerFrame(
     documentId,
@@ -90,7 +91,7 @@ export async function applyVerifiedLocalDeformation(
       captureAttempts: verification?.attempts,
       captureDifference: verification?.sampledDifference,
     });
-    return;
+    return null;
   }
 
   let evaluationReference = reference;
@@ -119,6 +120,26 @@ export async function applyVerifiedLocalDeformation(
       evaluationReference = unchanged.reference;
       evaluationMoving = unchanged.moving;
     }
+  }
+
+  // Fast early-exit gate: skip expensive 4x4 patch search and Smart Object warps
+  // when global alignment already aligns unchanged structure to near-pixel precision.
+  const baselineScore = localDeformationStructuralScore(
+    evaluationReference,
+    combineEvaluationMask(evaluationMoving, evaluationReference),
+  );
+  if (
+    Number.isFinite(baselineScore) &&
+    baselineScore >= EARLY_EXIT_STRUCTURAL_SCORE
+  ) {
+    result.diagnostics.localDeformationApplied = false;
+    result.diagnostics.localDeformationScoreBefore = baselineScore;
+    result.diagnostics.localDeformationMaskFraction = localMaskFraction;
+    result.diagnostics.localDeformationRetainedFraction = retainedFraction;
+    result.diagnostics.localDeformationReason =
+      "global alignment already meets structural precision";
+    logLocalDeformation(result);
+    return verification.frame;
   }
 
   const deformation = estimateLocalDeformation(
@@ -153,17 +174,18 @@ export async function applyVerifiedLocalDeformation(
     result.diagnostics.localDeformationApplied = false;
     result.diagnostics.localDeformationReason = deformation.reason;
     logLocalDeformation(result);
-    return;
+    return verification.frame;
   }
   if (maxDocumentDisplacement > MAX_DOCUMENT_DISPLACEMENT) {
     result.diagnostics.localDeformationApplied = false;
     result.diagnostics.localDeformationReason =
       "local deformation exceeds document-space safety limit";
     logLocalDeformation(result);
-    return;
+    return verification.frame;
   }
 
   const trials: WarpTrial[] = [];
+  let acceptedFrame: RegistrationFrame | null = null;
   try {
     for (let index = 0; index < WARP_TRIAL_SCALES.length; index++) {
       const scale = WARP_TRIAL_SCALES[index];
@@ -214,6 +236,7 @@ export async function applyVerifiedLocalDeformation(
         result.diagnostics.localDeformationApplied = true;
         result.diagnostics.localDeformationAppliedScale = scale;
         result.diagnostics.localDeformationActualScoreGain = actualScoreGain;
+        acceptedFrame = finalCapture.frame;
         break;
       }
     }
@@ -244,6 +267,7 @@ export async function applyVerifiedLocalDeformation(
       trials,
       rolledBack: !result.diagnostics.localDeformationApplied,
     });
+    return acceptedFrame ?? verification.frame;
   } catch (error) {
     // Unsupported Warp descriptors must not leave a partial transform behind.
     await restoreGlobalRegistrationPlacement(
@@ -260,6 +284,7 @@ export async function applyVerifiedLocalDeformation(
       trials,
       rolledBack: true,
     });
+    return verification.frame;
   }
 }
 

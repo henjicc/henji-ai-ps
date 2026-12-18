@@ -377,6 +377,7 @@ describe("automatic result alignment", () => {
       height: 2100,
     };
     mocks.localDeformationStructuralScore
+      .mockReturnValueOnce(0.9)
       .mockReturnValueOnce(0.899)
       .mockReturnValueOnce(0.905);
 
@@ -388,6 +389,56 @@ describe("automatic result alignment", () => {
     expect(mocks.resetSmartObjectTransform).toHaveBeenCalledTimes(1);
     expect(result?.diagnostics.localDeformationApplied).toBe(true);
     expect(result?.diagnostics.localDeformationAppliedScale).toBe(0.5);
+  });
+
+  it("skips local deformation when global alignment already meets structural precision", async () => {
+    const bounds = {
+      left: 10,
+      top: 20,
+      right: 1410,
+      bottom: 2120,
+      width: 1400,
+      height: 2100,
+    };
+    const onFinalFrame = vi.fn();
+    mocks.localDeformationStructuralScore.mockReturnValue(0.985);
+
+    const result = await autoAlignPlacedResult(7, 42, bounds, reference, {
+      localDeformationEnabled: true,
+      verifyAfterApply: true,
+      onFinalFrame,
+    });
+
+    expect(mocks.estimateLocalDeformation).not.toHaveBeenCalled();
+    expect(mocks.applySmartObjectLocalWarp).not.toHaveBeenCalled();
+    expect(result?.diagnostics.localDeformationApplied).toBe(false);
+    expect(result?.diagnostics.localDeformationReason).toContain(
+      "structural precision",
+    );
+    // Reuses the baseline capture inside post-apply verification instead of recapturing.
+    expect(mocks.captureStablePlacedLayerFrame).toHaveBeenCalledTimes(2);
+    expect(onFinalFrame).toHaveBeenCalledWith(reference);
+  });
+
+  it("triggers change-aware refinement automatically when edited area is substantial", async () => {
+    const bounds = {
+      left: 10,
+      top: 20,
+      right: 1410,
+      bottom: 2120,
+      width: 1400,
+      height: 2100,
+    };
+    mocks.registerImages.mockReturnValue({
+      ...registration,
+      diagnostics: { changedFraction: 0.25 },
+    });
+
+    await autoAlignPlacedResult(7, 42, bounds, reference, {
+      automaticMaskEnabled: false,
+    });
+
+    expect(mocks.refineRegistrationUsingUnchangedRegions).toHaveBeenCalled();
   });
 
   it("resets the smart object and restores global alignment when actual warp is worse", async () => {
