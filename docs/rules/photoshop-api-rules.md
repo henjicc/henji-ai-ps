@@ -14,8 +14,8 @@
 
 ## 面板启动与 WebView 约束
 
-- 清单源为 [uxp.config.ts](../../uxp.config.ts)：manifestVersion 5，Photoshop minVersion 26.0.0 / apiVersion 2，`requiredPermissions.webview` 开启 `allow: "yes"`、`allowLocalRendering: "yes"`、`enableMessageBridge: "localAndRemote"`；面板 ID 为 `ai-gen-panel` 与 `task-center-panel`，不得擅自更改。
-- 两个 `<uxp-panel panelid="...">` 及其内嵌 `<webview src="plugin:/webview-ui/...">` 必须是 [index.html](../../index.html) 的静态节点，由 [src/index.tsx](../../src/index.tsx) 直接绑定宿主桥，不得用 React 动态创建或双挂载 `<webview>`。
+- 清单源为 [uxp.config.ts](../../uxp.config.ts)：manifestVersion 5，Photoshop minVersion 26.0.0 / apiVersion 2，`requiredPermissions.webview` 开启 `allow: "yes"`、`allowLocalRendering: "yes"`、`enableMessageBridge: "localAndRemote"`；主面板 ID 为 `ai-gen-panel`（内含编辑 / 生成 / 工具 / 任务四个 Tab），不得擅自更改。
+- `<uxp-panel panelid="ai-gen-panel">` 及其内嵌 `<webview src="plugin:/webview-ui/ai-gen-panel.html">` 必须是 [index.html](../../index.html) 的静态节点，由 [src/index.tsx](../../src/index.tsx) 直接绑定宿主桥，不得用 React 动态创建或双挂载 `<webview>`。
 - WebView 产物由 [vite.webview.config.ts](../../vite.webview.config.ts) 编译为经典 IIFE（`public/webview-ui/webview.js` + `webview.css`）以避免 `plugin:/` 协议下 ES Module CORS 问题，且宿主侧同时监听 `webview` 与 `window` 的 `message` 事件。
 - 修改启动链路或清单权限后需在 Photoshop 中验证首次 Load 与 Reload，不能只验证热重载。
 

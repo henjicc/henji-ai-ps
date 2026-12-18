@@ -1,8 +1,15 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Settings } from "lucide-react";
 import { t } from "../../i18n";
 import { useHostBridge } from "../../webview-bridge/client";
 import { PsButton, PsToastHost } from "../components/ui";
+import {
+  clearTaskAttention,
+  computeTaskBadgeSummary,
+  INITIAL_TASK_ATTENTION,
+  reconcileTaskAttention,
+  type TaskAttentionState,
+} from "../utils/taskBadge";
 import { EditView } from "./EditView";
 import { GenerateView } from "./GenerateView";
 import {
@@ -11,29 +18,83 @@ import {
   ToolsView,
 } from "./ToolsView";
 import { SettingsPanelView } from "./SettingsPanelView";
-import { TaskStatusBarView } from "./TaskCenterApp";
+import { TaskMiniDockView, TasksTabView } from "./TaskCenterApp";
 
-type MainTab = "edit" | "generate" | "tools";
+type MainTab = "edit" | "generate" | "tools" | "tasks";
+
+export interface PendingAddRefImage {
+  seq: number;
+  target: "edit" | "generate";
+  url: string;
+  name?: string;
+}
 
 export function AiGenApp() {
   const snapshot = useHostBridge((s) => s.snapshot);
   const pendingApplyTask = useHostBridge((s) => s.pendingApplyTask);
   const [tab, setTab] = useState<MainTab>("edit");
+  const [lastEditorTab, setLastEditorTab] = useState<"edit" | "generate">(
+    "edit",
+  );
   const [showSettings, setShowSettings] = useState(false);
+  const [attention, setAttention] = useState<TaskAttentionState>(
+    INITIAL_TASK_ATTENTION,
+  );
+  const [pendingRef, setPendingRef] = useState<PendingAddRefImage | null>(null);
+  const refSeqRef = useRef(0);
 
   useEffect(() => {
     if (!pendingApplyTask) return;
     setShowSettings(false);
     setTab(pendingApplyTask.tabType);
+    setLastEditorTab(pendingApplyTask.tabType);
   }, [pendingApplyTask]);
+
+  const eraseState = snapshot?.eraseState;
+  const overlayOpen = Boolean(
+    showSettings || eraseState?.active || eraseState?.adjustingSelection,
+  );
+  const viewingTasksTab = !overlayOpen && tab === "tasks";
+
+  useEffect(() => {
+    if (!snapshot) return;
+    setAttention((prev) =>
+      reconcileTaskAttention(prev, snapshot.tasks, viewingTasksTab),
+    );
+  }, [snapshot, viewingTasksTab]);
+
+  const badgeSummary = useMemo(
+    () => computeTaskBadgeSummary(attention, snapshot?.tasks ?? []),
+    [attention, snapshot?.tasks],
+  );
+
+  const selectTab = (next: MainTab) => {
+    setTab(next);
+    if (next === "edit" || next === "generate") {
+      setLastEditorTab(next);
+    }
+    if (next === "tasks") {
+      setAttention(clearTaskAttention);
+    }
+  };
+
+  const handleUseAsReference = useCallback(
+    (url: string, name?: string) => {
+      const seq = ++refSeqRef.current;
+      setPendingRef({ seq, target: lastEditorTab, url, name });
+      setShowSettings(false);
+      setTab(lastEditorTab);
+    },
+    [lastEditorTab],
+  );
+
+  const handleConsumePendingRef = useCallback((seq: number) => {
+    setPendingRef((prev) => (prev?.seq === seq ? null : prev));
+  }, []);
 
   if (!snapshot) {
     return <div className="ps-shell" />;
   }
-
-  const { eraseState } = snapshot;
-  const overlayOpen =
-    showSettings || eraseState.active || eraseState.adjustingSelection;
 
   return (
     <div className="ps-shell">
@@ -47,7 +108,7 @@ export function AiGenApp() {
             className={`ps-tab${tab === "edit" ? " active" : ""}`}
             onClick={(e) => {
               if (e.detail > 0) e.currentTarget.blur();
-              setTab("edit");
+              selectTab("edit");
             }}
           >
             {t("tab_edit")}
@@ -57,7 +118,7 @@ export function AiGenApp() {
             className={`ps-tab${tab === "generate" ? " active" : ""}`}
             onClick={(e) => {
               if (e.detail > 0) e.currentTarget.blur();
-              setTab("generate");
+              selectTab("generate");
             }}
           >
             {t("tab_generate")}
@@ -67,10 +128,36 @@ export function AiGenApp() {
             className={`ps-tab${tab === "tools" ? " active" : ""}`}
             onClick={(e) => {
               if (e.detail > 0) e.currentTarget.blur();
-              setTab("tools");
+              selectTab("tools");
             }}
           >
             {t("tab_tools")}
+          </button>
+          <button
+            type="button"
+            className={`ps-tab ps-tab-with-badge${tab === "tasks" ? " active" : ""}`}
+            onClick={(e) => {
+              if (e.detail > 0) e.currentTarget.blur();
+              selectTab("tasks");
+            }}
+          >
+            <span>{t("tab_tasks")}</span>
+            {badgeSummary.badgeKind === "running" && (
+              <span className="ps-tab-badge running">
+                <span className="ps-tab-badge-spinner" />
+                {badgeSummary.badgeCount}
+              </span>
+            )}
+            {badgeSummary.badgeKind === "failed" && (
+              <span className="ps-tab-badge failed">
+                !{badgeSummary.badgeCount}
+              </span>
+            )}
+            {badgeSummary.badgeKind === "completed" && (
+              <span className="ps-tab-badge completed">
+                +{badgeSummary.badgeCount}
+              </span>
+            )}
           </button>
           <div className="ps-tab-spacer" />
           <PsButton
@@ -91,7 +178,14 @@ export function AiGenApp() {
               flexDirection: "column",
             }}
           >
-            <EditView snapshot={snapshot} active={!overlayOpen && tab === "edit"} />
+            <EditView
+              snapshot={snapshot}
+              active={!overlayOpen && tab === "edit"}
+              pendingRefImage={
+                pendingRef?.target === "edit" ? pendingRef : null
+              }
+              onConsumePendingRef={handleConsumePendingRef}
+            />
           </div>
           <div
             style={{
@@ -104,6 +198,10 @@ export function AiGenApp() {
             <GenerateView
               snapshot={snapshot}
               active={!overlayOpen && tab === "generate"}
+              pendingRefImage={
+                pendingRef?.target === "generate" ? pendingRef : null
+              }
+              onConsumePendingRef={handleConsumePendingRef}
             />
           </div>
           <div
@@ -116,9 +214,28 @@ export function AiGenApp() {
           >
             <ToolsView snapshot={snapshot} />
           </div>
+          <div
+            style={{
+              position: "absolute",
+              inset: 0,
+              display: tab === "tasks" ? "flex" : "none",
+              flexDirection: "column",
+            }}
+          >
+            <TasksTabView
+              snapshot={snapshot}
+              onUseAsReference={handleUseAsReference}
+            />
+          </div>
         </div>
 
-        <TaskStatusBarView snapshot={snapshot} />
+        {tab !== "tasks" && (
+          <TaskMiniDockView
+            summary={badgeSummary}
+            onOpenTasks={() => selectTab("tasks")}
+            onDismiss={() => setAttention(clearTaskAttention)}
+          />
+        )}
       </div>
 
       {showSettings && (
@@ -128,10 +245,12 @@ export function AiGenApp() {
         />
       )}
 
-      {eraseState.active && <EraseDrawingOverlay busy={eraseState.busy} />}
+      {snapshot.eraseState.active && (
+        <EraseDrawingOverlay busy={snapshot.eraseState.busy} />
+      )}
 
-      {eraseState.adjustingSelection && (
-        <EraseSelectionAdjustOverlay busy={eraseState.busy} />
+      {snapshot.eraseState.adjustingSelection && (
+        <EraseSelectionAdjustOverlay busy={snapshot.eraseState.busy} />
       )}
 
       <PsToastHost />

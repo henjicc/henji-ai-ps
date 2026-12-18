@@ -56,11 +56,6 @@ export default defineConfig({
           fileName: "ai-gen-panel.html",
           source: panelHtml("ai-gen-panel", "痕迹AI"),
         });
-        this.emitFile({
-          type: "asset",
-          fileName: "task-center-panel.html",
-          source: panelHtml("task-center-panel", "痕迹AI - 任务中心"),
-        });
       },
     },
   ],

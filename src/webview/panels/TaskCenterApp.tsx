@@ -1,11 +1,10 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import {
   ArrowLeftRight,
-  ChevronRight,
   Copy,
   CornerUpLeft,
   Download,
-  Eye,
+  ImagePlus,
   ListChecks,
   Maximize2,
   X,
@@ -17,8 +16,9 @@ import type {
   HostSnapshot,
   SerializedTask,
 } from "../../webview-bridge/protocol";
-import { rpc, showToast, useHostBridge } from "../../webview-bridge/client";
-import { PsButton, PsLightbox, PsToastHost } from "../components/ui";
+import { rpc, showToast } from "../../webview-bridge/client";
+import { PsButton, PsLightbox } from "../components/ui";
+import type { TaskBadgeSummary } from "../utils/taskBadge";
 
 const STATUS_KEY: Record<TaskStatus, string> = {
   running: "task_status_running",
@@ -27,6 +27,14 @@ const STATUS_KEY: Record<TaskStatus, string> = {
   cancelled: "task_status_cancelled",
 };
 
+function computeLiveProgress(task: SerializedTask, now: number): number {
+  const elapsed = Math.max(0, Math.floor((now - task.createdAt) / 1000));
+  const est = Math.max(10, task.estimatedSeconds || 60);
+  return task.stage === "capture"
+    ? 5
+    : Math.min(95, Math.max(task.progress, Math.round((elapsed / est) * 90)));
+}
+
 function TaskProgressView({ task }: { task: SerializedTask }) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -34,12 +42,7 @@ function TaskProgressView({ task }: { task: SerializedTask }) {
     return () => clearInterval(timer);
   }, []);
 
-  const elapsed = Math.max(0, Math.floor((now - task.createdAt) / 1000));
-  const est = Math.max(10, task.estimatedSeconds || 60);
-  const progress =
-    task.stage === "capture"
-      ? 5
-      : Math.min(95, Math.max(task.progress, Math.round((elapsed / est) * 90)));
+  const progress = computeLiveProgress(task, now);
 
   return (
     <div className="ps-progress-row">
@@ -55,30 +58,14 @@ function TaskRowView({
   task,
   activeDocumentId,
   onOpenPreview,
+  onUseAsReference,
 }: {
   task: SerializedTask;
   activeDocumentId: number | null;
   onOpenPreview: (task: SerializedTask, index: number) => void;
+  onUseAsReference: (url: string, name?: string) => void;
 }) {
   const [loadingAssets, setLoadingAssets] = useState(false);
-  const [comparing, setComparing] = useState(false);
-  const comparingRef = useRef(false);
-
-  const endCompare = () => {
-    if (!comparingRef.current) return;
-    comparingRef.current = false;
-    setComparing(false);
-    void rpc("tasks.setResultVisible", {
-      taskId: task.taskId,
-      visible: true,
-    }).catch(() => {});
-  };
-
-  useEffect(
-    () => () => endCompare(),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [],
-  );
 
   const safeCall = (method: string, args?: unknown, errorPrefix?: string) => {
     void rpc(method, args).catch((error) => {
@@ -105,37 +92,6 @@ function TaskRowView({
           )}
         </div>
         <div className="ps-task-actions">
-          {task.hasPlacedLayer && task.isOpen && task.status === "completed" && (
-            <button
-              type="button"
-              className={`ps-btn ps-btn-quiet${comparing ? " ps-btn-compare-active" : ""}`}
-              title={t("task_hold_compare")}
-              onPointerDown={(e) => {
-                if (e.button !== 0) return;
-                e.currentTarget.setPointerCapture(e.pointerId);
-                comparingRef.current = true;
-                setComparing(true);
-                void rpc("tasks.setResultVisible", {
-                  taskId: task.taskId,
-                  visible: false,
-                }).catch(() => {
-                  comparingRef.current = false;
-                  setComparing(false);
-                });
-              }}
-              onPointerUp={(e) => {
-                if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-                  e.currentTarget.releasePointerCapture(e.pointerId);
-                }
-                endCompare();
-                e.currentTarget.blur();
-              }}
-              onPointerCancel={endCompare}
-              onLostPointerCapture={endCompare}
-            >
-              <Eye size={13} />
-            </button>
-          )}
           {(task.tabType === "edit" || task.tabType === "generate") && (
             <PsButton
               variant="quiet"
@@ -343,18 +299,32 @@ function TaskRowView({
                     )}
                   </div>
                   {url && (
-                    <PsButton
-                      variant="quiet"
-                      title={t("task_save_result")}
-                      onClick={() =>
-                        safeCall("tasks.saveResult", {
-                          taskId: task.taskId,
-                          index,
-                        })
-                      }
-                    >
-                      <Download size={12} />
-                    </PsButton>
+                    <div className="ps-task-thumb-actions">
+                      <PsButton
+                        variant="quiet"
+                        title={t("task_use_as_ref")}
+                        onClick={() =>
+                          onUseAsReference(
+                            url,
+                            t("task_result_alt", { index: index + 1 }),
+                          )
+                        }
+                      >
+                        <ImagePlus size={12} />
+                      </PsButton>
+                      <PsButton
+                        variant="quiet"
+                        title={t("task_save_result")}
+                        onClick={() =>
+                          safeCall("tasks.saveResult", {
+                            taskId: task.taskId,
+                            index,
+                          })
+                        }
+                      >
+                        <Download size={12} />
+                      </PsButton>
+                    </div>
                   )}
                 </div>
               ))}
@@ -382,18 +352,19 @@ function groupTasks(
   });
 }
 
-export function TaskCenterApp() {
-  const snapshot = useHostBridge((s) => s.snapshot);
+export function TasksTabView({
+  snapshot,
+  onUseAsReference,
+}: {
+  snapshot: HostSnapshot;
+  onUseAsReference: (url: string, name?: string) => void;
+}) {
   const [filter, setFilter] = useState<"all" | "current">("all");
   const [retrying, setRetrying] = useState(false);
   const [preview, setPreview] = useState<{
     taskId: string;
     index: number;
   } | null>(null);
-
-  if (!snapshot) {
-    return <div className="ps-shell" />;
-  }
 
   const previewTask = preview
     ? snapshot.tasks.find((item) => item.taskId === preview.taskId) ?? null
@@ -404,9 +375,12 @@ export function TaskCenterApp() {
 
   const visible =
     filter === "current"
-      ? snapshot.tasks.filter((task) => task.documentId === snapshot.activeDocumentId)
+      ? snapshot.tasks.filter(
+          (task) => task.documentId === snapshot.activeDocumentId,
+        )
       : snapshot.tasks;
   const groups = groupTasks(visible, snapshot.activeDocumentId);
+  const hasFinished = snapshot.tasks.some((task) => task.status !== "running");
   const issue = snapshot.historyHealth.issue;
 
   const retryHistory = async () => {
@@ -422,27 +396,43 @@ export function TaskCenterApp() {
 
   return (
     <div className="ps-shell">
-      <nav className="ps-tab-bar" role="tablist" aria-label={t("task_filter_label")}>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={filter === "all"}
-          className={`ps-tab${filter === "all" ? " active" : ""}`}
-          onClick={() => setFilter("all")}
+      <div className="ps-task-toolbar">
+        <div
+          className="ps-task-filter-pill"
+          role="tablist"
+          aria-label={t("task_filter_label")}
         >
-          {t("task_filter_all")}
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={filter === "current"}
-          disabled={snapshot.activeDocumentId == null}
-          className={`ps-tab${filter === "current" ? " active" : ""}`}
-          onClick={() => setFilter("current")}
-        >
-          {t("task_filter_current")}
-        </button>
-      </nav>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={filter === "all"}
+            className={`ps-task-filter-btn${filter === "all" ? " active" : ""}`}
+            onClick={() => setFilter("all")}
+          >
+            {t("task_filter_all")}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={filter === "current"}
+            disabled={snapshot.activeDocumentId == null}
+            className={`ps-task-filter-btn${filter === "current" ? " active" : ""}`}
+            onClick={() => setFilter("current")}
+          >
+            {t("task_filter_current")}
+          </button>
+        </div>
+
+        {hasFinished && (
+          <button
+            type="button"
+            className="ps-task-clear-link"
+            onClick={() => void rpc("tasks.clearFinished").catch(() => {})}
+          >
+            {t("task_clear_finished")}
+          </button>
+        )}
+      </div>
 
       {issue && (
         <div className="ps-history-banner" role="status">
@@ -490,6 +480,7 @@ export function TaskCenterApp() {
                   onOpenPreview={(target, index) =>
                     setPreview({ taskId: target.taskId, index })
                   }
+                  onUseAsReference={onUseAsReference}
                 />
               ))}
             </section>
@@ -527,6 +518,24 @@ export function TaskCenterApp() {
               >
                 {t("btn_place_to_canvas")}
               </PsButton>
+              {previewTask.resultUrls[idx] && (
+                <PsButton
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => {
+                    const url = previewTask.resultUrls[idx];
+                    if (!url) return;
+                    setPreview(null);
+                    onUseAsReference(
+                      url,
+                      t("task_result_alt", { index: idx + 1 }),
+                    );
+                  }}
+                >
+                  <ImagePlus size={12} />
+                  {t("task_use_as_ref")}
+                </PsButton>
+              )}
               <PsButton
                 variant="secondary"
                 size="sm"
@@ -549,37 +558,120 @@ export function TaskCenterApp() {
           )}
         />
       )}
-
-      <PsToastHost />
     </div>
   );
 }
 
-export function TaskStatusBarView({ snapshot }: { snapshot: HostSnapshot }) {
-  if (snapshot.tasks.length === 0) return null;
-  const running = snapshot.tasks.filter(
-    (item) => item.status === "running",
-  ).length;
-  const completed = snapshot.tasks.filter(
-    (item) => item.status === "completed",
-  ).length;
-  const summary =
-    running > 0
-      ? t("task_summary_running", { count: running })
-      : t("task_summary_completed", { count: completed });
+/**
+ * Slim on-demand live task bar docked at the bottom of non-Tasks tabs.
+ * Hidden completely when idle (0 running, 0 unread completed/failed).
+ */
+export function TaskMiniDockView({
+  summary,
+  onOpenTasks,
+  onDismiss,
+}: {
+  summary: TaskBadgeSummary;
+  onOpenTasks: () => void;
+  onDismiss: () => void;
+}) {
+  const [now, setNow] = useState(() => Date.now());
+  const isRunning = summary.badgeKind === "running";
+
+  useEffect(() => {
+    if (!isRunning) return;
+    setNow(Date.now());
+    const timer = setInterval(() => setNow(Date.now()), 500);
+    return () => clearInterval(timer);
+  }, [isRunning]);
+
+  if (summary.badgeKind === "none") return null;
+
+  if (summary.badgeKind === "running" && summary.primaryRunningTask) {
+    const progress = computeLiveProgress(summary.primaryRunningTask, now);
+    const stageText =
+      summary.runningCount === 1
+        ? `${t(
+            summary.primaryRunningTask.stage === "capture"
+              ? "task_stage_capture"
+              : "task_stage_generate",
+          )} · ${progress}%`
+        : `${t("task_summary_running", { count: summary.runningCount })} · ${progress}%`;
+
+    return (
+      <div className="ps-mini-dock" role="status">
+        <div
+          className="ps-mini-dock-progress"
+          style={{ width: `${progress}%` }}
+        />
+        <button
+          type="button"
+          className="ps-mini-dock-main"
+          onClick={onOpenTasks}
+        >
+          <span className="ps-mini-dock-spinner" />
+          <span className="ps-mini-dock-text">{stageText}</span>
+          <span className="ps-mini-dock-link">{t("task_mini_view")}</span>
+        </button>
+      </div>
+    );
+  }
+
+  if (summary.badgeKind === "failed") {
+    return (
+      <div className="ps-mini-dock failed" role="status">
+        <button
+          type="button"
+          className="ps-mini-dock-main"
+          onClick={onOpenTasks}
+        >
+          <span className="ps-mini-dock-dot failed" />
+          <span className="ps-mini-dock-text">
+            {t("task_mini_failed", { count: summary.unreadFailedCount })}
+          </span>
+          <span className="ps-mini-dock-link">{t("task_mini_view")}</span>
+        </button>
+        <button
+          type="button"
+          className="ps-mini-dock-close"
+          title={t("btn_close")}
+          onClick={onDismiss}
+        >
+          <X size={12} />
+        </button>
+      </div>
+    );
+  }
+
+  const thumbUrl = summary.highlightTask?.resultUrls[0];
+  const doneLabel =
+    summary.unreadCompletedCount === 1
+      ? t("task_mini_completed_one")
+      : t("task_summary_completed", { count: summary.unreadCompletedCount });
 
   return (
-    <button
-      type="button"
-      className="ps-status-bar"
-      title={t("task_quick_view_hint")}
-      onClick={() => void rpc("app.openTaskCenter")}
-    >
-      <ListChecks size={14} />
-      <span className="ps-status-summary">{summary}</span>
-      <span style={{ opacity: 0.5 }}>·</span>
-      <span className="ps-status-action">{t("task_open_hint")}</span>
-      <ChevronRight size={13} />
-    </button>
+    <div className="ps-mini-dock completed" role="status">
+      <button
+        type="button"
+        className="ps-mini-dock-main"
+        onClick={onOpenTasks}
+      >
+        {thumbUrl ? (
+          <img src={thumbUrl} alt="" className="ps-mini-dock-thumb" />
+        ) : (
+          <span className="ps-mini-dock-dot completed" />
+        )}
+        <span className="ps-mini-dock-text">{doneLabel}</span>
+        <span className="ps-mini-dock-link">{t("task_mini_view")}</span>
+      </button>
+      <button
+        type="button"
+        className="ps-mini-dock-close"
+        title={t("btn_close")}
+        onClick={onDismiss}
+      >
+        <X size={12} />
+      </button>
+    </div>
   );
 }

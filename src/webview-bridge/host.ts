@@ -5,10 +5,7 @@ import {
   applySelectionAdjustment,
   deleteLayerIfExists,
 } from "../photoshop/commands/erase-mask";
-import {
-  setLayerVisibility,
-  type MaskMode,
-} from "../photoshop/commands/layer";
+import type { MaskMode } from "../photoshop/commands/layer";
 import type { UpscaleDestination } from "../photoshop/commands/upscale-result";
 import { quickExportLayersToPngBase64 } from "../photoshop/queries/layer_export";
 import { listDocumentLayers } from "../photoshop/queries/comfy-capture";
@@ -108,7 +105,6 @@ import { ToolManager } from "../tools";
 import { initControls } from "../core/models/init-controls";
 import { runEditGeneration } from "../features/edit/use-cases/run-edit-generation";
 import { runGenerateGeneration } from "../features/generate/use-cases/run-generate-generation";
-import { showTaskCenterPanel } from "../features/task-center/open-task-center";
 import { placeResultForTask } from "../features/task-center/place-result";
 import { placeToolTaskResult } from "../features/task-center/place-tool-result";
 import { resumeGenerationTask } from "../features/task-center/generation-lifecycle";
@@ -766,10 +762,6 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
       await app.showAlert(String(args?.message ?? ""));
       return null;
     }
-    case "app.openTaskCenter": {
-      await showTaskCenterPanel();
-      return null;
-    }
     case "app.setLanguage": {
       const lang = args?.lang as LangCode;
       useAppStore.getState().setLanguage(lang);
@@ -1189,7 +1181,7 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
     }
     case "tasks.copyParameters": {
       await copyTaskParameters(String(args?.taskId ?? ""));
-      emitToast(t("toast_parameters_copied"), "success", "task-center-panel");
+      emitToast(t("toast_parameters_copied"), "success", "ai-gen-panel");
       return null;
     }
     case "tasks.applyParameters": {
@@ -1199,7 +1191,7 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
       }
       const model = ModelManager.getModel(task.modelId);
       if (!model) {
-        emitToast(t("toast_model_unavailable"), "error", "task-center-panel");
+        emitToast(t("toast_model_unavailable"), "error", "ai-gen-panel");
         return { applied: false };
       }
       const aiGenWebView = connectedWebViews.get("ai-gen-panel");
@@ -1241,15 +1233,20 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
       await activateDocument(Number(args?.documentId));
       return null;
     }
-    case "tasks.setResultVisible": {
-      const task = useTaskStore.getState().tasks[String(args?.taskId ?? "")];
-      if (!task || task.lastPlacedLayerId == null) return { ok: false };
-      const ok = await setLayerVisibility(
-        task.lastPlacedLayerId,
-        Boolean(args?.visible),
-        task.documentId,
+    case "tasks.clearFinished": {
+      const state = useTaskStore.getState();
+      const finished = Object.values(state.tasks).filter(
+        (task) => task.status !== TASK_STATUS_RUNNING,
       );
-      return { ok };
+      for (const task of finished) {
+        if (task.tabType === "erase" && task.eraseStencilLayerId != null) {
+          deleteLayerIfExists(task.eraseStencilLayerId, task.documentId).catch(
+            () => {},
+          );
+        }
+        state.clearTask(task.taskId);
+      }
+      return null;
     }
     case "tasks.dismiss": {
       const state = useTaskStore.getState();

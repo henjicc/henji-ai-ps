@@ -97,6 +97,7 @@ export const translations: Record<LangCode, Record<string, string>> = {
     tab_edit: "编辑",
     tab_generate: "生成",
     tab_tools: "工具",
+    tab_tasks: "任务",
 
     // Edit Tab
     label_model: "模型",
@@ -157,6 +158,7 @@ export const translations: Record<LangCode, Record<string, string>> = {
     option_on: "开启",
     option_off: "关闭",
     btn_generate: "生成图像",
+    btn_task_queued: "已加入任务",
     btn_generating: "生成中...",
     btn_cancel_generate: "取消生成",
     btn_placing: "正在回填...",
@@ -174,9 +176,15 @@ export const translations: Record<LangCode, Record<string, string>> = {
     btn_switch_document: "切换到文档",
     btn_clear_task: "清除",
     task_type_erase: "擦除",
-    task_summary_running: "{count} 个任务处理中",
+    task_summary_running: "{count} 个任务运行中",
     task_summary_completed: "{count} 个任务已完成",
-    task_open_hint: "点击打开任务中心",
+    task_mini_view: "查看",
+    task_mini_completed_one: "生成完成",
+    task_mini_failed: "{count} 个任务失败",
+    task_clear_finished: "清理已完成",
+    task_use_as_ref: "用作参考图",
+    toast_ref_added_from_task: "已加入参考图",
+    toast_ref_not_supported: "当前模型不支持参考图",
     task_filter_label: "任务筛选",
     task_filter_all: "全部",
     task_filter_current: "当前文档",
@@ -185,7 +193,6 @@ export const translations: Record<LangCode, Record<string, string>> = {
     task_empty_title: "这里还没有任务",
     task_empty_description: "开始生成后，进度和结果会出现在这里。",
     task_result_alt: "生成结果 {index}",
-    task_quick_view_hint: "打开任务中心",
 
     // Settings tabs
     tab_settings_general: "通用",
@@ -323,9 +330,6 @@ export const translations: Record<LangCode, Record<string, string>> = {
     error_generate_failed: "生成失败",
     error_place_failed: "上图失败",
     error_switch_document_failed: "切换文档失败",
-    error_open_task_center_failed: "打开任务中心失败",
-    error_open_task_center_unavailable:
-      "任务中心面板权限尚未生效。请在 UXP Developer Tool 中先 Unload，再 Load 插件；如果仍然失败，请确认 Photoshop 版本不低于 23.3。",
     error_save_failed: "保存设置失败",
     error_export_layer_failed: "图层导出失败",
 
@@ -458,7 +462,6 @@ export const translations: Record<LangCode, Record<string, string>> = {
     prompt_mention_group_layers: "Photoshop 图层",
     prompt_mention_loading: "正在读取图层…",
     prompt_mention_empty: "无匹配素材或图层",
-    task_hold_compare: "按住对比原图",
     checkbox_show_price_estimate: "显示预估费用",
     label_price_estimate: "预估费用",
 
@@ -568,6 +571,7 @@ export const translations: Record<LangCode, Record<string, string>> = {
     tab_edit: "Edit",
     tab_generate: "Generate",
     tab_tools: "Tools",
+    tab_tasks: "Tasks",
 
     // Edit Tab
     label_model: "Model",
@@ -633,6 +637,7 @@ export const translations: Record<LangCode, Record<string, string>> = {
     option_on: "On",
     option_off: "Off",
     btn_generate: "Generate",
+    btn_task_queued: "Added to tasks",
     btn_generating: "Generating...",
     btn_cancel_generate: "Cancel",
     btn_placing: "Placing...",
@@ -650,9 +655,15 @@ export const translations: Record<LangCode, Record<string, string>> = {
     btn_switch_document: "Switch",
     btn_clear_task: "Clear",
     task_type_erase: "Erase",
-    task_summary_running: "{count} tasks processing",
-    task_summary_completed: "{count} tasks completed",
-    task_open_hint: "Open Task Center",
+    task_summary_running: "{count} running",
+    task_summary_completed: "{count} completed",
+    task_mini_view: "View",
+    task_mini_completed_one: "Generation complete",
+    task_mini_failed: "{count} failed",
+    task_clear_finished: "Clear finished",
+    task_use_as_ref: "Use as reference",
+    toast_ref_added_from_task: "Added to reference images",
+    toast_ref_not_supported: "Current model does not support reference images",
     task_filter_label: "Task filter",
     task_filter_all: "All",
     task_filter_current: "Current document",
@@ -661,7 +672,6 @@ export const translations: Record<LangCode, Record<string, string>> = {
     task_empty_title: "No tasks yet",
     task_empty_description: "Generation progress and results will appear here.",
     task_result_alt: "Generated result {index}",
-    task_quick_view_hint: "Open Task Center",
 
     // Settings tabs
     tab_settings_general: "General",
@@ -815,9 +825,6 @@ export const translations: Record<LangCode, Record<string, string>> = {
     error_generate_failed: "Generation failed",
     error_place_failed: "Failed to place image",
     error_switch_document_failed: "Failed to switch document",
-    error_open_task_center_failed: "Failed to open Task Center",
-    error_open_task_center_unavailable:
-      "The Task Center panel permission is not active. Unload and then Load the plugin in UXP Developer Tool. If it still fails, make sure Photoshop is version 23.3 or later.",
     error_save_failed: "Failed to save settings",
     error_export_layer_failed: "Layer export failed",
 
@@ -956,7 +963,6 @@ export const translations: Record<LangCode, Record<string, string>> = {
     prompt_mention_group_layers: "Photoshop Layers",
     prompt_mention_loading: "Loading layers…",
     prompt_mention_empty: "No matching references or layers",
-    task_hold_compare: "Hold to compare original",
     checkbox_show_price_estimate: "Show estimated cost",
     label_price_estimate: "Est. cost",
 

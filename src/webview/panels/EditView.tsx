@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Check } from "lucide-react";
 import type { EditControls } from "../../features/edit/use-cases/run-edit-generation";
 import type { MaskMode } from "../../photoshop/commands/layer";
 import type {
@@ -32,15 +33,20 @@ import type {
   PromptReferenceItem,
   ReferenceImageItem,
 } from "../components/prompt-editor/types";
+import type { PendingAddRefImage } from "./AiGenApp";
 
 const CANVAS_SELECTION_REF_ID = "__canvas_selection__";
 
 export function EditView({
   snapshot,
   active,
+  pendingRefImage,
+  onConsumePendingRef,
 }: {
   snapshot: HostSnapshot;
   active: boolean;
+  pendingRefImage?: PendingAddRefImage | null;
+  onConsumePendingRef?: (seq: number) => void;
 }) {
   const models = snapshot.visibleEditModels;
   const defaultId = snapshot.settings.defaultEditModelId;
@@ -59,9 +65,42 @@ export function EditView({
   const [feather, setFeather] = useState(25);
   const [controls, setControls] = useState<EditControls>({});
   const [uiState, setUiState] = useState<ResolvedModelUiState | null>(null);
+  const [queuedFlash, setQueuedFlash] = useState(false);
+  const queuedTimerRef = useRef<number | null>(null);
   const skipInitForModelRef = useRef<string | null>(null);
   const refImagesRef = useRef(refImages);
   refImagesRef.current = refImages;
+
+  useEffect(() => {
+    return () => {
+      if (queuedTimerRef.current !== null) {
+        window.clearTimeout(queuedTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!pendingRefImage || !uiState) return;
+    if (!uiState.refImagesEnabled || uiState.maxRefImages <= 0) {
+      showToast(t("toast_ref_not_supported"), "error");
+    } else if (refImagesRef.current.length >= uiState.maxRefImages) {
+      showToast(
+        t("ref_limit_reached", { max: uiState.maxRefImages }),
+        "error",
+      );
+    } else {
+      setRefImages((prev) => [
+        ...prev,
+        {
+          id: createRefImageId(),
+          url: pendingRefImage.url,
+          name: pendingRefImage.name,
+        },
+      ]);
+      showToast(t("toast_ref_added_from_task"), "success");
+    }
+    onConsumePendingRef?.(pendingRefImage.seq);
+  }, [pendingRefImage, uiState, onConsumePendingRef]);
 
   useEffect(() => {
     if (!pendingApplyTask || pendingApplyTask.tabType !== "edit") return;
@@ -267,6 +306,14 @@ export function EditView({
 
   const handleGenerate = () => {
     if (!modelId) return;
+    setQueuedFlash(true);
+    if (queuedTimerRef.current !== null) {
+      window.clearTimeout(queuedTimerRef.current);
+    }
+    queuedTimerRef.current = window.setTimeout(() => {
+      queuedTimerRef.current = null;
+      setQueuedFlash(false);
+    }, 750);
     void rpc("edit.generate", {
       modelId,
       prompt,
@@ -421,7 +468,14 @@ export function EditView({
           disabled={!modelId}
           onClick={handleGenerate}
         >
-          {t("btn_generate")}
+          {queuedFlash ? (
+            <>
+              <Check size={14} />
+              {t("btn_task_queued")}
+            </>
+          ) : (
+            t("btn_generate")
+          )}
         </PsButton>
       </div>
     </div>

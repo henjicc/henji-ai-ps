@@ -6,7 +6,6 @@ import { initWebViewBridge } from "../webview-bridge/client";
 import type { PanelId } from "../webview-bridge/protocol";
 import { PsButton } from "./components/ui";
 import { AiGenApp } from "./panels/AiGenApp";
-import { TaskCenterApp } from "./panels/TaskCenterApp";
 
 class WebViewErrorBoundary extends Component<
   { children: ReactNode; panel: PanelId },
@@ -51,10 +50,7 @@ class WebViewErrorBoundary extends Component<
   }
 }
 
-const panelId: PanelId =
-  window.__HENJI_PANEL__ === "task-center-panel"
-    ? "task-center-panel"
-    : "ai-gen-panel";
+const panelId: PanelId = "ai-gen-panel";
 
 initWebViewBridge(panelId);
 
@@ -63,7 +59,7 @@ if (rootEl) {
   ReactDOM.createRoot(rootEl).render(
     <React.StrictMode>
       <WebViewErrorBoundary panel={panelId}>
-        {panelId === "task-center-panel" ? <TaskCenterApp /> : <AiGenApp />}
+        <AiGenApp />
       </WebViewErrorBoundary>
     </React.StrictMode>,
   );

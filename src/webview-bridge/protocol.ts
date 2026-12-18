@@ -17,7 +17,7 @@ import type {
 import type { TaskStatus, TabType } from "../store/task-store";
 import type { EditControls } from "../features/edit/use-cases/run-edit-generation";
 
-export type PanelId = "ai-gen-panel" | "task-center-panel";
+export type PanelId = "ai-gen-panel";
 
 export type PsThemeName = "darkest" | "dark" | "medium" | "light";
 

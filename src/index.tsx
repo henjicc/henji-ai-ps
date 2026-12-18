@@ -22,10 +22,7 @@ function mount() {
   const aiGenWebView = document.getElementById(
     "wv-ai-gen-panel",
   ) as UxpWebViewElement | null;
-  const taskCenterWebView = document.getElementById(
-    "wv-task-center-panel",
-  ) as UxpWebViewElement | null;
-  if (!aiGenWebView || !taskCenterWebView) {
+  if (!aiGenWebView) {
     document.addEventListener("DOMContentLoaded", mount, { once: true });
     return;
   }
@@ -42,7 +39,6 @@ function mount() {
   void hydrateComfyUiWorkflows();
 
   attachWebViewHost("ai-gen-panel", aiGenWebView);
-  attachWebViewHost("task-center-panel", taskCenterWebView);
 
   // Track open documents + active document for the cross-document Task Center.
   void initializeTaskHistoryPersistence().catch((error) => {
