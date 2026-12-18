@@ -256,10 +256,15 @@ describe("GPT Image 2.5 host integration", () => {
     const model = product("apimart");
     const values = initModelUiControlValues(model, CONTEXT);
     expect(
+      getVisibleModelUiControls(model, "primary", values, CONTEXT).map(
+        (item) => item.id,
+      ),
+    ).toEqual(["gptVariant"]);
+    expect(
       getVisibleModelUiControls(model, "advanced", values, CONTEXT).map(
         (item) => item.id,
       ),
-    ).toEqual(["gptCount"]);
+    ).toEqual(["gptChannel", "gptCount"]);
     expect(model.defaultParams?.resolution).toBe("1K");
   });
 });

@@ -1,10 +1,13 @@
 import { describe, expect, it } from "vitest";
 import type { Model } from "../types";
+import { t, setLanguage } from "../../i18n";
+import { MODELS } from "../../models";
 import { apimartMidjourney } from "../../models/apimart/catalog";
 import {
   getVisibleModelUiControls,
   initModelUiControlValues,
   normalizeModelUiControlValues,
+  resolveModelUiControlOptions,
   updateModelUiControlValue,
 } from "./model-ui-controls";
 
@@ -216,5 +219,58 @@ describe("model UI controls", () => {
       GENERATE_CONTEXT,
     );
     expect(nanFallback.cfg).toBe(3.5);
+  });
+
+  it("places version and localized quality in primary controls and moves channels into advanced", () => {
+    setLanguage("zh");
+    const apimartGpt26 = MODELS.find((m) => m.id === "apimart-gpt-image-2-6")!;
+    const values = initModelUiControlValues(apimartGpt26, GENERATE_CONTEXT);
+
+    const primaryIds = getVisibleModelUiControls(
+      apimartGpt26,
+      "primary",
+      values,
+      GENERATE_CONTEXT,
+    ).map((c) => c.id);
+    const advancedIds = getVisibleModelUiControls(
+      apimartGpt26,
+      "advanced",
+      values,
+      GENERATE_CONTEXT,
+    ).map((c) => c.id);
+
+    expect(primaryIds).toEqual(["gptVariant", "gptQuality"]);
+    expect(advancedIds).toContain("gptChannel");
+
+    const qualityControl = apimartGpt26.uiControls!.find(
+      (c) => c.id === "gptQuality",
+    )!;
+    const qualityLabels = resolveModelUiControlOptions(
+      qualityControl,
+      values,
+      GENERATE_CONTEXT,
+    ).map((opt) => (opt.labelKey ? t(opt.labelKey) : opt.label));
+    expect(qualityLabels).toEqual([
+      "自动",
+      "低",
+      "标准",
+      "高质量",
+      "超高",
+      "最高",
+    ]);
+
+    const apimartNb3 = MODELS.find((m) => m.id === "apimart-nano-banana-3")!;
+    const nbValues = initModelUiControlValues(apimartNb3, GENERATE_CONTEXT);
+    expect(
+      getVisibleModelUiControls(apimartNb3, "primary", nbValues, GENERATE_CONTEXT),
+    ).toEqual([]);
+    expect(
+      getVisibleModelUiControls(
+        apimartNb3,
+        "advanced",
+        nbValues,
+        GENERATE_CONTEXT,
+      ).map((c) => c.id),
+    ).toContain("nbChannel");
   });
 });

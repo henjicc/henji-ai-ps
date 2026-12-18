@@ -20,8 +20,11 @@ const GPT26_EXT_RATIOS = [
   "21:9",
 ];
 
-function optionList(values: readonly string[]) {
-  return values.map((value) => ({ value, label: value }));
+function qualityOptionList(values: readonly string[]) {
+  return values.map((value) => ({
+    value,
+    labelKey: `option_quality_${value}`,
+  }));
 }
 
 function backgroundControl(
@@ -57,17 +60,6 @@ function builderRatioResolver(ratioParamId: string) {
 
 const apimartGpt26Controls: readonly ModelUiControl[] = [
   {
-    id: "gptChannel",
-    labelKey: "label_channel",
-    type: "segments",
-    placement: "primary",
-    defaultValue: "ext",
-    options: [
-      { value: "ext", label: "Ext" },
-      { value: "official", labelKey: "option_channel_official" },
-    ],
-  },
-  {
     id: "gptVariant",
     labelKey: "label_gpt_variant",
     type: "segments",
@@ -82,9 +74,27 @@ const apimartGpt26Controls: readonly ModelUiControl[] = [
     id: "gptQuality",
     labelKey: "label_quality",
     type: "picker",
-    placement: "advanced",
+    placement: "primary",
     defaultValue: "medium",
-    options: optionList(["auto", "low", "medium", "high", "xhigh", "max"]),
+    options: qualityOptionList([
+      "auto",
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max",
+    ]),
+  },
+  {
+    id: "gptChannel",
+    labelKey: "label_channel",
+    type: "segments",
+    placement: "advanced",
+    defaultValue: "ext",
+    options: [
+      { value: "ext", label: "Ext" },
+      { value: "official", labelKey: "option_channel_official" },
+    ],
   },
   backgroundControl("gptBackground", (v) => v.gptChannel === "official"),
   {
@@ -116,9 +126,16 @@ const falGpt26Controls: readonly ModelUiControl[] = [
     id: "gptQuality",
     labelKey: "label_quality",
     type: "picker",
-    placement: "advanced",
+    placement: "primary",
     defaultValue: "high",
-    options: optionList(["auto", "low", "medium", "high", "xhigh", "max"]),
+    options: qualityOptionList([
+      "auto",
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max",
+    ]),
   },
   backgroundControl("gptBackground"),
   {
@@ -150,9 +167,16 @@ const kieGpt26Controls: readonly ModelUiControl[] = [
     id: "gptQuality",
     labelKey: "label_quality",
     type: "picker",
-    placement: "advanced",
+    placement: "primary",
     defaultValue: "medium",
-    options: optionList(["auto", "low", "medium", "high", "xhigh", "max"]),
+    options: qualityOptionList([
+      "auto",
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max",
+    ]),
     visibleWhen: (v) => v.gptVariant !== "economy",
   },
   backgroundControl("gptBackground"),
@@ -160,25 +184,25 @@ const kieGpt26Controls: readonly ModelUiControl[] = [
 
 const grsaiGpt26Controls: readonly ModelUiControl[] = [
   {
-    id: "gptChannel",
-    labelKey: "label_channel",
-    type: "segments",
-    placement: "primary",
-    defaultValue: "standard",
-    options: [
-      { value: "standard", label: "Standard" },
-      { value: "flare", label: "Flare" },
-      { value: "sunburst", label: "Sunburst" },
-    ],
-  },
-  {
     id: "gptQuality",
     labelKey: "label_quality",
     type: "picker",
-    placement: "advanced",
+    placement: "primary",
     defaultValue: "auto",
-    options: optionList(["auto", "low", "medium", "high"]),
+    options: qualityOptionList(["auto", "low", "medium", "high"]),
     visibleWhen: (v) => v.gptChannel !== "standard",
+  },
+  {
+    id: "gptChannel",
+    labelKey: "label_channel",
+    type: "segments",
+    placement: "advanced",
+    defaultValue: "standard",
+    options: [
+      { value: "standard", labelKey: "option_channel_standard" },
+      { value: "flare", label: "Flare" },
+      { value: "sunburst", label: "Sunburst" },
+    ],
   },
 ];
 
@@ -224,7 +248,7 @@ const DEFINITIONS: readonly SdkImageModelConfig[] = [
         id: "nbChannel",
         labelKey: "label_channel",
         type: "segments",
-        placement: "primary",
+        placement: "advanced",
         defaultValue: "official",
         options: [
           { value: "official", labelKey: "option_channel_official" },
@@ -252,7 +276,7 @@ const DEFINITIONS: readonly SdkImageModelConfig[] = [
         id: "nbChannel",
         labelKey: "label_channel",
         type: "segments",
-        placement: "primary",
+        placement: "advanced",
         defaultValue: "official",
         options: [
           { value: "official", labelKey: "option_channel_official" },

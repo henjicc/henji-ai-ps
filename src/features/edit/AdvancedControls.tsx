@@ -134,9 +134,7 @@ export const AdvancedControls = ({
     showChannel ||
     caps.auto_size ||
     caps.multi_image ||
-    caps.quality ||
     caps.optimize_prompt ||
-    showQualitySelect ||
     caps.google_search ||
     caps.negative_prompt ||
     caps.steps ||
@@ -151,6 +149,43 @@ export const AdvancedControls = ({
         placement="primary"
         onChange={onChange}
       />
+
+      {caps.quality && (
+        <div>
+          <sp-label>{t("label_quality")}</sp-label>
+          <ToggleGroup
+            value={controls.qualityHigh ? "high" : "basic"}
+            options={[
+              {
+                value: "basic",
+                label: caps.quality_ui ? t("option_quality_medium") : "2K",
+              },
+              {
+                value: "high",
+                label: caps.quality_ui ? t("option_quality_high") : "4K",
+              },
+            ]}
+            onChange={(v) => onChange({ qualityHigh: v === "high" })}
+          />
+        </div>
+      )}
+
+      {showQualitySelect && (
+        <div>
+          <sp-label>{t("label_quality")}</sp-label>
+          <SpPicker
+            value={controls.qualitySelect ?? "auto"}
+            options={(
+              settings.qualityOptions || ["auto", "low", "medium", "high"]
+            ).map((quality) => ({
+              value: quality,
+              label: t(`option_quality_${quality}`),
+            }))}
+            onChange={(v) => onChange({ qualitySelect: v })}
+            style={{ width: "100%" }}
+          />
+        </div>
+      )}
 
       {/* Resolution directly controls output size and must stay visible. */}
       {caps.resolution && (
@@ -212,45 +247,6 @@ export const AdvancedControls = ({
               placement="advanced"
               onChange={onChange}
             />
-
-            {caps.quality && (
-              <div>
-                <sp-label>{t("label_quality")}</sp-label>
-                <ToggleGroup
-                  value={controls.qualityHigh ? "high" : "basic"}
-                  options={[
-                    {
-                      value: "basic",
-                      label: caps.quality_ui
-                        ? t("option_quality_medium")
-                        : "2K",
-                    },
-                    {
-                      value: "high",
-                      label: caps.quality_ui ? t("option_quality_high") : "4K",
-                    },
-                  ]}
-                  onChange={(v) => onChange({ qualityHigh: v === "high" })}
-                />
-              </div>
-            )}
-
-            {showQualitySelect && (
-              <div>
-                <sp-label>{t("label_quality")}</sp-label>
-                <SpPicker
-                  value={controls.qualitySelect ?? "auto"}
-                  options={(
-                    settings.qualityOptions || ["auto", "low", "medium", "high"]
-                  ).map((quality) => ({
-                    value: quality,
-                    label: t(`option_quality_${quality}`),
-                  }))}
-                  onChange={(v) => onChange({ qualitySelect: v })}
-                  style={{ width: "100%" }}
-                />
-              </div>
-            )}
 
             {caps.multi_image && (
               <div>

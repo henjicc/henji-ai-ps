@@ -42,8 +42,8 @@ const PROVIDERS = {
   fal: "Fal",
   grsai: "Grsai",
 };
-const options = (values: string[]) =>
-  values.map((value) => ({ value, label: value }));
+const qualityOptions = (values: string[]) =>
+  values.map((value) => ({ value, labelKey: `option_quality_${value}` }));
 
 export function createGptImage25Model(provider: Provider): Model {
   const isGrsai = provider === "grsai";
@@ -54,18 +54,6 @@ export function createGptImage25Model(provider: Provider): Model {
         ? EXT_RATIOS
         : RATIOS;
   const controls: ModelUiControl[] = [];
-  if (provider === "apimart")
-    controls.push({
-      id: "gptChannel",
-      labelKey: "label_channel",
-      type: "segments",
-      placement: "primary",
-      defaultValue: "ext",
-      options: [
-        { value: "ext", label: "Ext" },
-        { value: "official", labelKey: "option_channel_official" },
-      ],
-    });
   if (!isGrsai) {
     controls.push({
       id: "gptVariant",
@@ -83,13 +71,27 @@ export function createGptImage25Model(provider: Provider): Model {
         id: "gptQuality",
         labelKey: "label_quality",
         type: "picker",
-        placement: "advanced",
+        placement: "primary",
         defaultValue: provider === "fal" ? "high" : "medium",
         options: () =>
-          options(["auto", "low", "medium", "high", "xhigh", "max"]),
+          qualityOptions(["auto", "low", "medium", "high", "xhigh", "max"]),
         visibleWhen: (values) =>
           provider !== "apimart" || values.gptChannel === "official",
       });
+  }
+  if (provider === "apimart")
+    controls.push({
+      id: "gptChannel",
+      labelKey: "label_channel",
+      type: "segments",
+      placement: "advanced",
+      defaultValue: "ext",
+      options: [
+        { value: "ext", label: "Ext" },
+        { value: "official", labelKey: "option_channel_official" },
+      ],
+    });
+  if (!isGrsai) {
     controls.push({
       id: "gptBackground",
       labelKey: "label_gpt_background",
