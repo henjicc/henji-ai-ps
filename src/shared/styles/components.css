@@ -32,6 +32,14 @@ sp-action-button.selected {
   height: 56px !important;
 }
 
+/* Secondary description text in settings — 12px avoids Windows UXP 11px CJK hinting distortion. */
+.settings-hint {
+  display: block;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--uxp-host-text-color-secondary, #9a9a9a);
+}
+
 /* Hover tooltip trigger & portal bubble scoped to the enclosing <uxp-panel>. */
 .uxp-tooltip-trigger {
   display: inline-flex;

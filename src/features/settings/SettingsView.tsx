@@ -371,7 +371,7 @@ export const SettingsView = ({ onClose }: Props) => {
             <SpCheckbox checked={adjustRatio} onChange={handleAdjustRatio}>
               {t("checkbox_adjust_ratio")}
             </SpCheckbox>
-            <sp-body style={{ opacity: 0.6, fontSize: "11px" }}>
+            <sp-body className="settings-hint">
               {t("info_ratio_lock")}
             </sp-body>
 
@@ -394,15 +394,18 @@ export const SettingsView = ({ onClose }: Props) => {
                 setCacheLimitMb(Number(value));
                 useTaskStore.getState().applyTaskHistoryPersistenceSettings();
               }}
+              style={{ width: "100%" }}
             />
-            <sp-body>{t("history_cache_limit_hint")}</sp-body>
+            <sp-body className="settings-hint">
+              {t("history_cache_limit_hint")}
+            </sp-body>
             <SpCheckbox
               checked={persistTaskHistory}
               onChange={handleTaskHistoryPersistence}
             >
               {t("checkbox_persist_task_history")}
             </SpCheckbox>
-            <sp-body style={{ opacity: 0.6, fontSize: "11px" }}>
+            <sp-body className="settings-hint">
               {t("info_persist_task_history")}
             </sp-body>
             {persistTaskHistory && (
@@ -422,7 +425,7 @@ export const SettingsView = ({ onClose }: Props) => {
                   onChange={handleTaskHistoryRetention}
                   style={{ width: "100%" }}
                 />
-                <sp-body style={{ opacity: 0.6, fontSize: "11px" }}>
+                <sp-body className="settings-hint">
                   {t("info_task_history_retention")}
                 </sp-body>
               </>
@@ -441,7 +444,7 @@ export const SettingsView = ({ onClose }: Props) => {
               onChange={handleRegistrationQuality}
               style={{ width: "100%" }}
             />
-            <sp-body style={{ opacity: 0.6, fontSize: "11px" }}>
+            <sp-body className="settings-hint">
               {t(`info_alignment_${registrationQuality}`)}
             </sp-body>
             <SpCheckbox
@@ -450,7 +453,7 @@ export const SettingsView = ({ onClose }: Props) => {
             >
               {t("checkbox_force_registration")}
             </SpCheckbox>
-            <sp-body style={{ opacity: 0.6, fontSize: "11px" }}>
+            <sp-body className="settings-hint">
               {t("info_force_registration")}
             </sp-body>
             <SpCheckbox
@@ -459,7 +462,7 @@ export const SettingsView = ({ onClose }: Props) => {
             >
               {t("checkbox_post_placement_verification")}
             </SpCheckbox>
-            <sp-body style={{ opacity: 0.6, fontSize: "11px" }}>
+            <sp-body className="settings-hint">
               {t("info_post_placement_verification")}
             </sp-body>
             <SpCheckbox
@@ -468,7 +471,7 @@ export const SettingsView = ({ onClose }: Props) => {
             >
               {t("checkbox_local_deformation_alignment")}
             </SpCheckbox>
-            <sp-body style={{ opacity: 0.6, fontSize: "11px" }}>
+            <sp-body className="settings-hint">
               {t("info_local_deformation_alignment")}
             </sp-body>
             <SpCheckbox
@@ -477,7 +480,7 @@ export const SettingsView = ({ onClose }: Props) => {
             >
               {t("checkbox_photometric_correction")}
             </SpCheckbox>
-            <sp-body style={{ opacity: 0.6, fontSize: "11px" }}>
+            <sp-body className="settings-hint">
               {t("info_photometric_correction")}
             </sp-body>
             {photometricCorrection && (
@@ -488,7 +491,7 @@ export const SettingsView = ({ onClose }: Props) => {
                 >
                   {t("checkbox_force_photometric_correction")}
                 </SpCheckbox>
-                <sp-body style={{ opacity: 0.6, fontSize: "11px" }}>
+                <sp-body className="settings-hint">
                   {t("info_force_photometric_correction")}
                 </sp-body>
                 <sp-label>{t("label_photometric_scope")}</sp-label>
@@ -508,7 +511,7 @@ export const SettingsView = ({ onClose }: Props) => {
                   onChange={handlePhotometricScope}
                   style={{ width: "100%" }}
                 />
-                <sp-body style={{ opacity: 0.6, fontSize: "11px" }}>
+                <sp-body className="settings-hint">
                   {t(`info_photometric_${photometricScope}`)}
                 </sp-body>
               </>

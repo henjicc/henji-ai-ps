@@ -4,12 +4,35 @@ body {
     padding: 0;
     margin: 0;
     font-family:
+        "Microsoft YaHei UI",
+        "Microsoft YaHei",
+        "PingFang SC",
+        "Hiragino Sans GB",
+        "Segoe UI",
         system-ui,
         -apple-system,
         sans-serif;
     overflow: hidden;
     /* 由内部视图滚动 */
     height: 100vh;
+}
+
+sp-label,
+sp-body,
+sp-checkbox,
+sp-button,
+sp-action-button,
+sp-picker,
+sp-textfield {
+    font-family:
+        "Microsoft YaHei UI",
+        "Microsoft YaHei",
+        "PingFang SC",
+        "Hiragino Sans GB",
+        "Segoe UI",
+        system-ui,
+        -apple-system,
+        sans-serif;
 }
 
 uxp-panel {

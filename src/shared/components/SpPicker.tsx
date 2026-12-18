@@ -47,7 +47,7 @@ export const SpPicker = ({ value, options, onChange, style }: Props) => {
   }, [onChange]);
 
   return (
-    <sp-picker ref={ref} style={style}>
+    <sp-picker ref={ref} style={{ width: "100%", ...style }}>
       <sp-menu slot="options">
         {options.map((o) => (
           <sp-menu-item
