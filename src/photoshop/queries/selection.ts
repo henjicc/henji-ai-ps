@@ -301,15 +301,26 @@ export async function getSelectionCapture(
         }
 
         try {
-          // 1. Merge Visible (duplicate, leaving original layers intact)
-          const mergeRes = await action.batchPlay(
-            [{ _obj: "mergeVisible", duplicate: true, _isCommand: true }],
-            { synchronousExecution: true },
-          );
-          if (Array.isArray(mergeRes) && mergeRes.length > 0) {
-            assertBatchPlaySucceeded(mergeRes, {
-              fallbackMessage: "Failed to merge visible layers for selection capture",
-            });
+          // 1. Best-effort Merge Visible (duplicate) when multiple layers exist.
+          // Photoshop disables `mergeVisible` on single-layer / locked Background
+          // documents (returning a localized "not currently available" error
+          // descriptor), which is harmless because crop + flatten below already
+          // builds the exact composite inside the suspended history scope.
+          const layerCount = Array.isArray((doc as any).layers)
+            ? (doc as any).layers.length
+            : 2;
+          if (layerCount > 1) {
+            try {
+              await action.batchPlay(
+                [{ _obj: "mergeVisible", duplicate: true, _isCommand: true }],
+                { synchronousExecution: true },
+              );
+            } catch (mergeErr) {
+              console.warn(
+                "[selection] mergeVisible skipped (flatten will composite):",
+                mergeErr,
+              );
+            }
           }
 
           // 2. Crop to selection (runtime accepts a plain bounds object)
@@ -343,8 +354,14 @@ export async function getSelectionCapture(
             await doc.resizeImage(newWidth, newHeight);
           }
 
-          // 3. Flatten (handles transparency)
-          await doc.flatten();
+          // 3. Flatten (handles transparency and composites remaining layers)
+          const singleBackgroundOnly =
+            Array.isArray((doc as any).layers) &&
+            (doc as any).layers.length === 1 &&
+            Boolean((doc as any).layers[0]?.isBackgroundLayer);
+          if (!singleBackgroundOnly) {
+            await doc.flatten();
+          }
 
           // Capture registration pixels while the document is still the exact
           // cropped/resized composite that will be encoded and sent to the API.

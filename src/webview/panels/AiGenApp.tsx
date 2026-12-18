@@ -96,6 +96,15 @@ export function AiGenApp() {
     return <div className="ps-shell" />;
   }
 
+  const miniDock =
+    tab !== "tasks" ? (
+      <TaskMiniDockView
+        summary={badgeSummary}
+        onOpenTasks={() => selectTab("tasks")}
+        onDismiss={() => setAttention(clearTaskAttention)}
+      />
+    ) : null;
+
   return (
     <div className="ps-shell">
       <div
@@ -150,7 +159,7 @@ export function AiGenApp() {
             )}
             {badgeSummary.badgeKind === "failed" && (
               <span className="ps-tab-badge failed">
-                !{badgeSummary.badgeCount}
+                {badgeSummary.badgeCount}
               </span>
             )}
             {badgeSummary.badgeKind === "completed" && (
@@ -185,6 +194,7 @@ export function AiGenApp() {
                 pendingRef?.target === "edit" ? pendingRef : null
               }
               onConsumePendingRef={handleConsumePendingRef}
+              miniDock={miniDock}
             />
           </div>
           <div
@@ -202,6 +212,7 @@ export function AiGenApp() {
                 pendingRef?.target === "generate" ? pendingRef : null
               }
               onConsumePendingRef={handleConsumePendingRef}
+              miniDock={miniDock}
             />
           </div>
           <div
@@ -212,7 +223,7 @@ export function AiGenApp() {
               flexDirection: "column",
             }}
           >
-            <ToolsView snapshot={snapshot} />
+            <ToolsView snapshot={snapshot} miniDock={miniDock} />
           </div>
           <div
             style={{
@@ -228,14 +239,6 @@ export function AiGenApp() {
             />
           </div>
         </div>
-
-        {tab !== "tasks" && (
-          <TaskMiniDockView
-            summary={badgeSummary}
-            onOpenTasks={() => selectTab("tasks")}
-            onDismiss={() => setAttention(clearTaskAttention)}
-          />
-        )}
       </div>
 
       {showSettings && (

@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { Check } from "lucide-react";
 import type { EditControls } from "../../features/edit/use-cases/run-edit-generation";
 import type { MaskMode } from "../../photoshop/commands/layer";
@@ -20,7 +27,6 @@ import {
   PsSegmented,
   PsSelect,
   PsSliderField,
-  PsTooltip,
 } from "../components/ui";
 import {
   createRefImageId,
@@ -42,11 +48,13 @@ export function EditView({
   active,
   pendingRefImage,
   onConsumePendingRef,
+  miniDock,
 }: {
   snapshot: HostSnapshot;
   active: boolean;
   pendingRefImage?: PendingAddRefImage | null;
   onConsumePendingRef?: (seq: number) => void;
+  miniDock?: ReactNode;
 }) {
   const models = snapshot.visibleEditModels;
   const defaultId = snapshot.settings.defaultEditModelId;
@@ -450,22 +458,15 @@ export function EditView({
         </div>
       </div>
 
+      {miniDock}
+
       <div className="ps-footer">
-        {uiState?.priceEstimate && (
-          <div className="ps-footer-price-row">
-            <span>{t("label_price_estimate")}</span>
-            <PsTooltip content={uiState.priceEstimate.title}>
-              <span className="ps-footer-price-value">
-                {uiState.priceEstimate.text}
-              </span>
-            </PsTooltip>
-          </div>
-        )}
         <PsButton
           variant="primary"
           size="lg"
           fullWidth
           disabled={!modelId}
+          title={uiState?.priceEstimate?.title}
           onClick={handleGenerate}
         >
           {queuedFlash ? (
@@ -474,7 +475,14 @@ export function EditView({
               {t("btn_task_queued")}
             </>
           ) : (
-            t("btn_generate")
+            <>
+              <span>{t("btn_generate")}</span>
+              {uiState?.priceEstimate && (
+                <span className="ps-btn-price-pill">
+                  {uiState.priceEstimate.text}
+                </span>
+              )}
+            </>
           )}
         </PsButton>
       </div>

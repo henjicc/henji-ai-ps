@@ -1648,12 +1648,12 @@ body,
   box-shadow: 0 0 0 1px var(--ps-accent);
 }
 
-/* Non-blocking Toast */
+/* Non-blocking Toast (sits cleanly above footer CTA) */
 .ps-toast-host {
   position: fixed;
   left: 10px;
   right: 10px;
-  bottom: 12px;
+  bottom: 58px;
   z-index: 25000;
   display: flex;
   justify-content: center;
@@ -2082,19 +2082,14 @@ body,
   flex-shrink: 0;
 }
 
-/* Quiet price row above Generate CTA & compare active indicator */
-.ps-footer-price-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 6px;
+/* Inline price badge inside Generate CTA button */
+.ps-btn-price-pill {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.18);
+  color: rgba(255, 255, 255, 0.94);
   font-size: 11px;
-  color: var(--ps-text-subtle);
+  font-weight: 400;
+  line-height: 1.4;
   font-variant-numeric: tabular-nums;
-}
-
-.ps-footer-price-value {
-  color: var(--ps-text-muted);
-  font-weight: 500;
 }

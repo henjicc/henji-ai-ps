@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Save, Trash2 } from "lucide-react";
 import type { SaveTarget, ToolParamDef } from "../../core/types/tool";
 import type { UpscaleDestination } from "../../photoshop/commands/upscale-result";
@@ -572,7 +572,13 @@ function LayerDecompositionToolView({ snapshot }: { snapshot: HostSnapshot }) {
 /* ==========================================================================
  * Main Tools Tab
  * ========================================================================== */
-export function ToolsView({ snapshot }: { snapshot: HostSnapshot }) {
+export function ToolsView({
+  snapshot,
+  miniDock,
+}: {
+  snapshot: HostSnapshot;
+  miniDock?: ReactNode;
+}) {
   const tools = snapshot.tools;
   const [toolId, setToolId] = useState<string>(tools[0]?.id ?? "");
   const [paramValues, setParamValues] = useState<Record<string, unknown>>({});
@@ -730,38 +736,41 @@ export function ToolsView({ snapshot }: { snapshot: HostSnapshot }) {
   };
 
   return (
-    <div className="ps-scroll">
-      <div className="ps-panel-body">
-        <div className="ps-field">
-          <span className="ps-label">{t("label_tool_select")}</span>
-          <PsSelect
-            value={toolId}
-            options={tools.map((tl) => ({ value: tl.id, label: tl.name }))}
-            onChange={setToolId}
-          />
+    <div className="ps-shell">
+      <div className="ps-scroll">
+        <div className="ps-panel-body">
+          <div className="ps-field">
+            <span className="ps-label">{t("label_tool_select")}</span>
+            <PsSelect
+              value={toolId}
+              options={tools.map((tl) => ({ value: tl.id, label: tl.name }))}
+              onChange={setToolId}
+            />
+          </div>
+
+          {tool?.id === "image-erase" && <ImageEraseToolView snapshot={snapshot} />}
+          {tool?.id === "image-upscale" && (
+            <ImageUpscaleToolView snapshot={snapshot} />
+          )}
+          {tool?.id === "layer-decomposition" && (
+            <LayerDecompositionToolView snapshot={snapshot} />
+          )}
+          {tool && !tool.custom && tool.parameters.map(renderParam)}
+
+          {tool && !tool.custom && !tool.hideRunButton && (
+            <PsButton
+              variant="primary"
+              size="lg"
+              fullWidth
+              disabled={running}
+              onClick={() => void handleRun()}
+            >
+              {running ? t("btn_running") : t("btn_run_tool")}
+            </PsButton>
+          )}
         </div>
-
-        {tool?.id === "image-erase" && <ImageEraseToolView snapshot={snapshot} />}
-        {tool?.id === "image-upscale" && (
-          <ImageUpscaleToolView snapshot={snapshot} />
-        )}
-        {tool?.id === "layer-decomposition" && (
-          <LayerDecompositionToolView snapshot={snapshot} />
-        )}
-        {tool && !tool.custom && tool.parameters.map(renderParam)}
-
-        {tool && !tool.custom && !tool.hideRunButton && (
-          <PsButton
-            variant="primary"
-            size="lg"
-            fullWidth
-            disabled={running}
-            onClick={() => void handleRun()}
-          >
-            {running ? t("btn_running") : t("btn_run_tool")}
-          </PsButton>
-        )}
       </div>
+      {miniDock}
     </div>
   );
 }
