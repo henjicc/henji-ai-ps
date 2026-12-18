@@ -506,7 +506,8 @@ describe("ComfyUiGenerationBridge", () => {
           inputs: {
             media: JSON.stringify({
               version: 1,
-              profile: "ideogram4",
+              profile: "general",
+              ref_format: "picture_1",
               items: [],
               prompt: [],
             }),
@@ -545,6 +546,7 @@ describe("ComfyUiGenerationBridge", () => {
     expect(parsedMedia.items).toEqual([]);
     expect(parsedMedia.mask_path).toBeUndefined();
     expect(parsedMedia.task_mode).toBe("generate");
+    expect(parsedMedia.ref_format).toBe("picture_1");
     expect(parsedMedia.prompt).toEqual(["editorial film portrait"]);
   });
 });

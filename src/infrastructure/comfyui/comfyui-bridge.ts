@@ -239,10 +239,13 @@ function buildHenjiccMediaStateJson(
         : [],
   };
 
-  // Preserve compact UI output mapping so ComfyUI-Henjicc's prepare_media_prompt
-  // rewrites downstream links to fixed indices when executing.
+  // Preserve compact UI output mapping and reference format so ComfyUI-Henjicc's
+  // prepare_media_prompt and prompt compiler stay faithful when executing.
   if (Array.isArray(base._output_names)) {
     state._output_names = base._output_names;
+  }
+  if (typeof base.ref_format === "string" && base.ref_format.trim().length > 0) {
+    state.ref_format = base.ref_format;
   }
 
   if (options.maskPath) {

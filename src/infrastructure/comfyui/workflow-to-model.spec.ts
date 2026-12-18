@@ -169,7 +169,7 @@ describe("compileWorkflowToModel", () => {
           inputs: {
             media: JSON.stringify({
               version: 1,
-              profile: "ideogram4",
+              profile: "general",
               items: [],
               prompt: [],
             }),
@@ -197,7 +197,7 @@ describe("compileWorkflowToModel", () => {
     expect(model.capabilities.generate).toBe(true);
     expect(model.capabilities.ref_images).toBe(true);
     expect(model.capabilities.ref_images_generate).toBe(true);
-    expect(model.capabilities.maxRefImagesGenerate).toBe(10);
+    expect(model.capabilities.maxRefImagesGenerate).toBe(16);
     expect(model.capabilities.feather).toBe(true);
 
     const genPayload = model.createPayload({

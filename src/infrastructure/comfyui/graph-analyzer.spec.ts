@@ -640,7 +640,7 @@ describe("ComfyUI graph analyzer", () => {
         inputs: {
           media: JSON.stringify({
             version: 1,
-            profile: "ideogram4",
+            profile: "general",
             items: [],
             prompt: [],
           }),
