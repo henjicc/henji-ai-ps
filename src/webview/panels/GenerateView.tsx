@@ -415,7 +415,6 @@ export function GenerateView({
           size="lg"
           fullWidth
           disabled={!modelId}
-          title={uiState?.priceEstimate?.title}
           onClick={handleGenerate}
         >
           {queuedFlash ? (

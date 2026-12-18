@@ -685,7 +685,6 @@ export function ToolsView({
             {((value as SaveTarget[]) || []).map((target, index) => (
               <div className="ps-list-card" key={target.token}>
                 <span
-                  title={target.nativePath || target.name}
                   style={{
                     flex: 1,
                     minWidth: 0,

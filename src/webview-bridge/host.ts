@@ -185,14 +185,16 @@ let applyTaskSeq = 0;
 let canvasRevision = 0;
 let canvasRevisionTimer: ReturnType<typeof setTimeout> | null = null;
 
-/** Debounced signal telling visible WebView panels to refresh canvas preview. */
+/** Trailing debounce telling visible WebView panels to refresh canvas preview. */
 export function notifyCanvasStateChanged(): void {
-  if (canvasRevisionTimer !== null) return;
+  if (canvasRevisionTimer !== null) {
+    clearTimeout(canvasRevisionTimer);
+  }
   canvasRevisionTimer = setTimeout(() => {
     canvasRevisionTimer = null;
     canvasRevision += 1;
     scheduleSnapshotBroadcast();
-  }, 350);
+  }, 220);
 }
 
 function emitToast(

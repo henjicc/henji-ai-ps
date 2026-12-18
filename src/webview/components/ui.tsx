@@ -665,7 +665,7 @@ export function PsButton({
       type="button"
       className={classes}
       disabled={disabled}
-      title={title}
+      aria-label={title}
       onClick={(e) => {
         blurOnMouseClick(e);
         onClick?.();
@@ -1218,7 +1218,7 @@ export function PsLightbox({
           <button
             type="button"
             className="ps-lightbox-tool-btn"
-            title={t("lightbox_zoom_out")}
+            aria-label={t("lightbox_zoom_out")}
             disabled={viewport.zoom <= LIGHTBOX_MIN_ZOOM + 0.01}
             onClick={(e) => {
               blurOnMouseClick(e);
@@ -1230,7 +1230,7 @@ export function PsLightbox({
           <button
             type="button"
             className="ps-lightbox-zoom-readout"
-            title={t("lightbox_zoom_reset")}
+            aria-label={t("lightbox_zoom_reset")}
             onClick={(e) => {
               blurOnMouseClick(e);
               resetViewport();
@@ -1241,7 +1241,7 @@ export function PsLightbox({
           <button
             type="button"
             className="ps-lightbox-tool-btn"
-            title={t("lightbox_zoom_in")}
+            aria-label={t("lightbox_zoom_in")}
             disabled={viewport.zoom >= LIGHTBOX_MAX_ZOOM - 0.01}
             onClick={(e) => {
               blurOnMouseClick(e);
@@ -1254,7 +1254,7 @@ export function PsLightbox({
             <button
               type="button"
               className="ps-lightbox-tool-btn"
-              title={t("lightbox_zoom_reset")}
+              aria-label={t("lightbox_zoom_reset")}
               onClick={(e) => {
                 blurOnMouseClick(e);
                 resetViewport();

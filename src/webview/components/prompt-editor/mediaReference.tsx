@@ -48,7 +48,6 @@ function MediaReferenceNodeView({ node, extension, selected }: NodeViewProps) {
         data-prompt-media-reference=""
         data-reference-id={resourceId}
         data-reference-state={isMissing ? "missing" : "resolved"}
-        title={resolved?.meta ? `${label} · ${resolved.meta}` : label}
         onClick={(e: React.MouseEvent) => {
           if (resolved?.thumbnailSrc && registry.previewReference) {
             e.preventDefault();

@@ -288,7 +288,7 @@ function TaskRowView({
                       <button
                         type="button"
                         className="ps-task-thumb-zoom"
-                        title={t("task_preview_result")}
+                        aria-label={t("task_preview_result")}
                         onClick={(e) => {
                           e.stopPropagation();
                           onOpenPreview(task, index);
@@ -634,7 +634,7 @@ export function TaskMiniDockView({
         <button
           type="button"
           className="ps-mini-dock-close"
-          title={t("btn_close")}
+          aria-label={t("btn_close")}
           onClick={onDismiss}
         >
           <X size={12} />
@@ -667,7 +667,7 @@ export function TaskMiniDockView({
       <button
         type="button"
         className="ps-mini-dock-close"
-        title={t("btn_close")}
+        aria-label={t("btn_close")}
         onClick={onDismiss}
       >
         <X size={12} />

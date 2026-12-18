@@ -49,16 +49,50 @@ function mount() {
     useTaskStore.getState().syncOpenDocuments();
   });
   try {
+    const DOCUMENT_SYNC_EVENTS = new Set([
+      "open",
+      "close",
+      "select",
+      "make",
+      "newDocument",
+    ]);
+    const CANVAS_WATCH_EVENTS = [
+      "open",
+      "close",
+      "select",
+      "make",
+      "newDocument",
+      "set",
+      "delete",
+      "move",
+      "addTo",
+      "subtractFrom",
+      "intersectWith",
+      "transform",
+      "inverse",
+      "expand",
+      "contract",
+      "feather",
+      "smooth",
+      "border",
+      "grow",
+      "similar",
+      "show",
+      "hide",
+      "historyStateChanged",
+      "crop",
+      "imageSize",
+      "canvasSize",
+      "paste",
+      "placeEvent",
+      "flattenImage",
+      "mergeLayersNew",
+      "mergeVisible",
+    ];
     photoshop.action.addNotificationListener(
-      ["open", "close", "select", "make", "newDocument", "set", "delete"],
+      CANVAS_WATCH_EVENTS,
       (event: string) => {
-        if (
-          event === "open" ||
-          event === "close" ||
-          event === "select" ||
-          event === "make" ||
-          event === "newDocument"
-        ) {
+        if (DOCUMENT_SYNC_EVENTS.has(event)) {
           useTaskStore.getState().syncOpenDocuments();
         }
         notifyCanvasStateChanged();

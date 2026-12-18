@@ -294,7 +294,6 @@ export function ReferenceImagesView({
         {pinnedFirst && (
           <div
             className="ps-ref-item pinned"
-            title={pinnedFirst.title}
             onClick={() => {
               if (pinnedFirst.thumbnailSrc) setActivePreviewId(pinnedFirst.id);
             }}
@@ -316,8 +315,6 @@ export function ReferenceImagesView({
         )}
         {images.map((item, index) => {
           const displayNum = index + 1 + indexOffset;
-          const refLabel = t("prompt_ref_image", { index: displayNum });
-          const title = item.name ? `@${refLabel} · ${item.name}` : `@${refLabel}`;
           return (
             <div
               className={`ps-ref-item${dragIndex === index ? " dragging" : ""}${dropIndex === index && dragIndex !== index ? " drop-target" : ""}`}
@@ -347,7 +344,6 @@ export function ReferenceImagesView({
                 setDropIndex(null);
               }}
               onClick={() => setActivePreviewId(item.id)}
-              title={title}
             >
               <img
                 src={item.url}
@@ -365,7 +361,7 @@ export function ReferenceImagesView({
                   e.stopPropagation();
                   removeAt(index);
                 }}
-                title={t("btn_delete")}
+                aria-label={t("btn_delete")}
               >
                 <X size={11} />
               </button>
