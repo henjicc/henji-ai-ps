@@ -1,11 +1,14 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { uxp } from "../../globals";
 import { analyzeComfyApiPrompt } from "./graph-analyzer";
 import {
   COMFY_WORKFLOWS_BACKUP_NAME,
   COMFY_WORKFLOWS_FILE_NAME,
+  COMFY_WORKFLOWS_FOLDER_NAME,
   ComfyWorkflowRepository,
   createMemoryWorkflowFileStorage,
+  createUxpWorkflowFileStorage,
 } from "./workflow-repository";
 
 function makePkg(id: string, name: string) {
@@ -119,5 +122,188 @@ describe("ComfyWorkflowRepository", () => {
     });
     const repo = new ComfyWorkflowRepository({ storage });
     await expect(repo.load()).rejects.toThrow(/corrupted/i);
+  });
+});
+
+describe("createUxpWorkflowFileStorage", () => {
+  const originalStorage = uxp.storage;
+
+  afterEach(() => {
+    uxp.storage = originalStorage;
+  });
+
+  it("enumerates entries on first launch without throwing UXP missing-entry errors and creates the folder on first write", async () => {
+    const files = new Map<string, string>();
+    let subFolderCreated = false;
+
+    const subFolder = {
+      name: COMFY_WORKFLOWS_FOLDER_NAME,
+      isFile: false,
+      isFolder: true,
+      async getEntries() {
+        return Array.from(files.keys()).map((name) => ({
+          name,
+          isFile: true,
+          isFolder: false,
+          async read() {
+            return files.get(name) ?? "";
+          },
+          async write(data: string) {
+            files.set(name, data);
+            return data.length;
+          },
+        }));
+      },
+      async getEntry(name: string) {
+        throw new Error(`Could not find an entry of 'plugin-data:/${COMFY_WORKFLOWS_FOLDER_NAME}/${name}'`);
+      },
+      async createFile(name: string) {
+        return {
+          name,
+          isFile: true,
+          isFolder: false,
+          async read() {
+            return files.get(name) ?? "";
+          },
+          async write(data: string) {
+            files.set(name, data);
+            return data.length;
+          },
+        };
+      },
+      async createFolder() {
+        throw new Error("Unexpected nested folder creation");
+      },
+    };
+
+    const getEntrySpy = vi.fn(async (name: string) => {
+      throw new Error(`Could not find an entry of 'plugin-data:/${name}'`);
+    });
+
+    const dataFolder = {
+      name: "plugin-data",
+      isFile: false,
+      isFolder: true,
+      getEntry: getEntrySpy,
+      async getEntries() {
+        return subFolderCreated ? [subFolder] : [];
+      },
+      async createFolder(name: string) {
+        expect(name).toBe(COMFY_WORKFLOWS_FOLDER_NAME);
+        subFolderCreated = true;
+        return subFolder;
+      },
+      async createFile() {
+        throw new Error("Unexpected root file creation");
+      },
+    };
+
+    uxp.storage = {
+      localFileSystem: {
+        async getDataFolder() {
+          return dataFolder;
+        },
+      },
+      formats: { utf8: Symbol("utf8") },
+    } as unknown as typeof uxp.storage;
+
+    const repo = new ComfyWorkflowRepository({
+      storage: createUxpWorkflowFileStorage(),
+      now: () => "2026-01-02T00:00:00.000Z",
+    });
+
+    // Fresh plugin-data folder should load cleanly as empty without calling getEntry().
+    const initial = await repo.load();
+    expect(initial.records).toEqual([]);
+    expect(getEntrySpy).not.toHaveBeenCalled();
+
+    // First upsert should auto-create the folder and persist workflows.json.
+    await repo.upsert(makePkg("wf_first", "First Workflow"), { source: "imported" });
+    expect(subFolderCreated).toBe(true);
+    const reloaded = await repo.list();
+    expect(reloaded.map((r) => r.pkg.id)).toEqual(["wf_first"]);
+  });
+
+  it("handles UXP 'Could not find an entry' and localized errors when falling back to getEntry()", async () => {
+    const files = new Map<string, string>();
+    let subFolderCreated = false;
+
+    const subFolder = {
+      name: COMFY_WORKFLOWS_FOLDER_NAME,
+      isFile: false,
+      isFolder: true,
+      async getEntry(name: string) {
+        if (!files.has(name)) {
+          throw new Error("系统找不到指定的文件");
+        }
+        return {
+          name,
+          isFile: true,
+          isFolder: false,
+          async read() {
+            return files.get(name) ?? "";
+          },
+          async write(data: string) {
+            files.set(name, data);
+            return data.length;
+          },
+        };
+      },
+      async createFile(name: string) {
+        return {
+          name,
+          isFile: true,
+          isFolder: false,
+          async read() {
+            return files.get(name) ?? "";
+          },
+          async write(data: string) {
+            files.set(name, data);
+            return data.length;
+          },
+        };
+      },
+      async createFolder() {
+        throw new Error("Unexpected nested folder creation");
+      },
+    };
+
+    const dataFolder = {
+      name: "plugin-data",
+      isFile: false,
+      isFolder: true,
+      async getEntry(name: string) {
+        if (!subFolderCreated || name !== COMFY_WORKFLOWS_FOLDER_NAME) {
+          throw new Error(`Could not find an entry of 'plugin-data:/${name}'`);
+        }
+        return subFolder;
+      },
+      async createFolder(name: string) {
+        expect(name).toBe(COMFY_WORKFLOWS_FOLDER_NAME);
+        subFolderCreated = true;
+        return subFolder;
+      },
+      async createFile() {
+        throw new Error("Unexpected root file creation");
+      },
+    };
+
+    uxp.storage = {
+      localFileSystem: {
+        async getDataFolder() {
+          return dataFolder;
+        },
+      },
+      formats: { utf8: Symbol("utf8") },
+    } as unknown as typeof uxp.storage;
+
+    const repo = new ComfyWorkflowRepository({
+      storage: createUxpWorkflowFileStorage(),
+      now: () => "2026-01-02T00:00:00.000Z",
+    });
+
+    expect((await repo.load()).records).toEqual([]);
+    await repo.upsert(makePkg("wf_fallback", "Fallback Workflow"), { source: "synced" });
+    expect((await repo.list()).map((r) => r.pkg.id)).toEqual(["wf_fallback"]);
   });
 });

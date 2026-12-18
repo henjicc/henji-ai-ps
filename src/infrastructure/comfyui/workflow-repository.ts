@@ -51,6 +51,7 @@ interface RuntimeFile extends RuntimeEntry {
 
 interface RuntimeFolder extends RuntimeEntry {
   getEntry(path: string): Promise<RuntimeEntry>;
+  getEntries?(): Promise<RuntimeEntry[]>;
   createFile(
     name: string,
     options?: { overwrite?: boolean },
@@ -66,16 +67,41 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+const NOT_FOUND_ERROR_RE =
+  /not found|couldn['’]?t (?:be )?found|could not (?:be )?found|couldn['’]?t find|could not find|cannot find|unable to find|missing entry|no such file|does not exist|doesn['’]?t exist|no entry|找不到/i;
+
 function isNotFoundError(error: unknown): boolean {
-  if (!error || typeof error !== "object") return false;
+  if (!error) return false;
+  if (typeof error === "string") {
+    return NOT_FOUND_ERROR_RE.test(error);
+  }
+  if (typeof error !== "object") return false;
   const code = "code" in error ? String(error.code) : "";
   const name = "name" in error ? String(error.name) : "";
   const message = error instanceof Error ? error.message : String(error);
   return (
     code === "ENOENT" ||
     name === "NotFoundError" ||
-    /not found|missing entry|no such file|does not exist/i.test(message)
+    NOT_FOUND_ERROR_RE.test(message)
   );
+}
+
+async function findEntry(
+  folder: RuntimeFolder,
+  name: string,
+): Promise<RuntimeEntry | null> {
+  // Enumerating entries avoids UXP getEntry() throwing host- or locale-specific
+  // missing-entry messages (e.g. "Could not find an entry of 'plugin-data:/...'").
+  if (typeof folder.getEntries === "function") {
+    const entries = await folder.getEntries();
+    return entries.find((entry) => entry.name === name) ?? null;
+  }
+  try {
+    return await folder.getEntry(name);
+  } catch (error) {
+    if (isNotFoundError(error)) return null;
+    throw error;
+  }
 }
 
 function assertSafeFileName(fileName: string): void {
@@ -197,12 +223,19 @@ export function createUxpWorkflowFileStorage(): WorkflowFileStorage {
 
   async function getFolder(create: boolean): Promise<RuntimeFolder | null> {
     const dataFolder = await fileSystem().getDataFolder();
+    const existing = await findEntry(dataFolder, COMFY_WORKFLOWS_FOLDER_NAME);
+    if (existing) {
+      return existing.isFolder ? (existing as RuntimeFolder) : null;
+    }
+    if (!create) return null;
     try {
-      const entry = await dataFolder.getEntry(COMFY_WORKFLOWS_FOLDER_NAME);
-      return entry.isFolder ? (entry as RuntimeFolder) : null;
+      return await dataFolder.createFolder(COMFY_WORKFLOWS_FOLDER_NAME);
     } catch (error) {
-      if (!isNotFoundError(error)) throw error;
-      return create ? dataFolder.createFolder(COMFY_WORKFLOWS_FOLDER_NAME) : null;
+      const retry = await findEntry(dataFolder, COMFY_WORKFLOWS_FOLDER_NAME);
+      if (retry && retry.isFolder) {
+        return retry as RuntimeFolder;
+      }
+      throw error;
     }
   }
 
@@ -211,17 +244,12 @@ export function createUxpWorkflowFileStorage(): WorkflowFileStorage {
       assertSafeFileName(fileName);
       const folder = await getFolder(false);
       if (!folder) return null;
-      try {
-        const entry = await folder.getEntry(fileName);
-        if (!entry.isFile) return null;
-        const content = await (entry as RuntimeFile).read({
-          format: storageFormats().utf8,
-        });
-        return typeof content === "string" ? content : null;
-      } catch (error) {
-        if (isNotFoundError(error)) return null;
-        throw error;
-      }
+      const entry = await findEntry(folder, fileName);
+      if (!entry || !entry.isFile) return null;
+      const content = await (entry as RuntimeFile).read({
+        format: storageFormats().utf8,
+      });
+      return typeof content === "string" ? content : null;
     },
 
     async writeText(fileName: string, content: string): Promise<void> {
