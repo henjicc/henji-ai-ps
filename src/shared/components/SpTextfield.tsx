@@ -60,20 +60,21 @@ export const SpTextfield = ({
 
   if (password && showToggle) {
     return (
-      <div style={{ display: "flex", alignItems: "center", gap: "4px", ...style }}>
+      <div className="password-field-row" style={style}>
         {/* key forces remount so UXP sp-textfield picks up the new type attribute */}
         <sp-textfield
           key={visible ? "text" : "password"}
           ref={ref}
           placeholder={placeholder}
-          style={{ flex: 1 }}
+          style={{ flex: 1, minWidth: 0 }}
         />
-        <span
-          style={{ cursor: "pointer", display: "inline-flex", opacity: 0.7, flexShrink: 0 }}
+        <sp-action-button
+          quiet
+          className="password-field-toggle"
           onClick={() => setVisible((v) => !v)}
         >
           <UXPIcon icon={visible ? EyeOff : Eye} size={14} />
-        </span>
+        </sp-action-button>
       </div>
     );
   }

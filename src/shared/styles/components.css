@@ -67,3 +67,16 @@ sp-action-button.selected {
   border: 1px solid var(--uxp-host-border-color, #525252);
   box-shadow: 0 3px 10px rgba(0, 0, 0, 0.35);
 }
+
+/* Native sp-textfield cannot have transparent chrome or overlaid icons in UXP,
+ * so place the visibility toggle neatly alongside as a quiet action button. */
+.password-field-row {
+  display: flex;
+  align-items: center;
+  width: 100%;
+}
+
+.password-field-toggle {
+  flex-shrink: 0;
+  margin-left: 4px;
+}
