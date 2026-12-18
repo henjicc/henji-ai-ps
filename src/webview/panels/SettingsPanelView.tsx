@@ -760,6 +760,7 @@ export function SettingsPanelView({
                 <PsSelect
                   value={settings.defaultEditModelId}
                   searchable
+                  groupFilterable
                   options={snapshot.visibleEditModels.map((m) => ({
                     value: m.id,
                     label: m.name,
@@ -777,6 +778,7 @@ export function SettingsPanelView({
                 <PsSelect
                   value={settings.defaultGenModelId}
                   searchable
+                  groupFilterable
                   options={snapshot.visibleGenModels.map((m) => ({
                     value: m.id,
                     label: m.name,

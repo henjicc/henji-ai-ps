@@ -10,6 +10,8 @@ export interface PromptReferenceItem {
   label: string;
   meta?: string;
   thumbnailSrc?: string;
+  /** Original Photoshop layer ID when imported from a document layer. */
+  sourceLayerId?: number;
   kind: "canvas" | "image";
 }
 

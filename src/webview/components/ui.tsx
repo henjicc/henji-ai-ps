@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -16,11 +17,24 @@ import {
   ChevronRight,
   Eye,
   EyeOff,
+  Minus,
+  Plus,
+  RotateCcw,
   Search,
   X,
 } from "lucide-react";
 import { t } from "../../i18n";
 import { dismissToast, useHostBridge } from "../../webview-bridge/client";
+import {
+  clampLightboxPan,
+  computeFitSize,
+  LIGHTBOX_DOUBLE_CLICK_ZOOM,
+  LIGHTBOX_MAX_ZOOM,
+  LIGHTBOX_MIN_ZOOM,
+  resolveWheelZoom,
+  zoomAroundPoint,
+  type LightboxViewportState,
+} from "../utils/lightboxTransform";
 import {
   resolveScrubFactor,
   resolveScrubPixelsPerStep,
@@ -216,6 +230,7 @@ export function PsSelect({
   placeholder,
   searchable,
   searchPlaceholder,
+  groupFilterable,
 }: {
   value: string;
   options: PsSelectOption[];
@@ -224,29 +239,55 @@ export function PsSelect({
   placeholder?: string;
   searchable?: boolean;
   searchPlaceholder?: string;
+  /** Show top provider/group quick-filter pills when >1 groups exist. */
+  groupFilterable?: boolean;
 }) {
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
+  const [activeGroup, setActiveGroup] = useState("");
   const [menuStyle, setMenuStyle] = useState<CSSProperties>({});
 
   const selected = options.find((o) => o.value === value);
   const showSearch = searchable ?? options.length >= 10;
 
+  const availableGroups = useMemo(() => {
+    const seen = new Set<string>();
+    const list: string[] = [];
+    for (const opt of options) {
+      if (opt.group && !seen.has(opt.group)) {
+        seen.add(opt.group);
+        list.push(opt.group);
+      }
+    }
+    return list;
+  }, [options]);
+
+  const showGroupFilter = Boolean(groupFilterable && availableGroups.length > 1);
+  const effectiveGroup =
+    activeGroup && availableGroups.includes(activeGroup) ? activeGroup : "";
+
   const filteredOptions = useMemo(() => {
+    const byGroup = effectiveGroup
+      ? options.filter((o) => o.group === effectiveGroup)
+      : options;
     const q = query.trim().toLowerCase();
-    if (!q) return options;
-    return options.filter(
+    if (!q) return byGroup;
+    return byGroup.filter(
       (o) =>
         o.label.toLowerCase().includes(q) ||
         (o.triggerLabel?.toLowerCase().includes(q) ?? false) ||
         (o.group?.toLowerCase().includes(q) ?? false),
     );
-  }, [options, query]);
+  }, [options, effectiveGroup, query]);
 
   const groupedSections = useMemo(() => {
+    if (effectiveGroup) {
+      return [{ group: "", items: filteredOptions }];
+    }
     const hasGroups = filteredOptions.some((o) => Boolean(o.group));
     if (!hasGroups) {
       return [{ group: "", items: filteredOptions }];
@@ -262,17 +303,17 @@ export function PsSelect({
       map.get(key)!.push(opt);
     }
     return order.map((group) => ({ group, items: map.get(group)! }));
-  }, [filteredOptions]);
+  }, [filteredOptions, effectiveGroup]);
 
   useLayoutEffect(() => {
     if (!open || !triggerRef.current) return;
     const rect = triggerRef.current.getBoundingClientRect();
-    const maxMenuHeight = showSearch ? 300 : 240;
+    const maxMenuHeight = showGroupFilter ? 360 : showSearch ? 300 : 240;
     const spaceBelow = window.innerHeight - rect.bottom - 8;
     const spaceAbove = rect.top - 8;
-    const openUpward = spaceBelow < 160 && spaceAbove > spaceBelow;
+    const openUpward = spaceBelow < 180 && spaceAbove > spaceBelow;
     const maxHeight = Math.max(
-      110,
+      120,
       Math.min(maxMenuHeight, openUpward ? spaceAbove : spaceBelow),
     );
     setMenuStyle({
@@ -283,11 +324,18 @@ export function PsSelect({
         ? { bottom: window.innerHeight - rect.top + 4 }
         : { top: rect.bottom + 4 }),
     });
-  }, [open, options.length, showSearch]);
+  }, [open, options.length, showSearch, showGroupFilter]);
+
+  useEffect(() => {
+    if (listRef.current) {
+      listRef.current.scrollTop = 0;
+    }
+  }, [effectiveGroup, query]);
 
   useEffect(() => {
     if (!open) {
       setQuery("");
+      setActiveGroup("");
       return;
     }
     if (showSearch) {
@@ -358,6 +406,37 @@ export function PsSelect({
             role="listbox"
             style={menuStyle}
           >
+            {showGroupFilter && (
+              <div className="ps-select-group-bar" role="tablist">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={effectiveGroup === ""}
+                  className={`ps-select-group-pill${effectiveGroup === "" ? " active" : ""}`}
+                  onClick={(e) => {
+                    blurOnMouseClick(e);
+                    setActiveGroup("");
+                  }}
+                >
+                  {t("option_all")}
+                </button>
+                {availableGroups.map((group) => (
+                  <button
+                    key={group}
+                    type="button"
+                    role="tab"
+                    aria-selected={effectiveGroup === group}
+                    className={`ps-select-group-pill${effectiveGroup === group ? " active" : ""}`}
+                    onClick={(e) => {
+                      blurOnMouseClick(e);
+                      setActiveGroup(group);
+                    }}
+                  >
+                    {group}
+                  </button>
+                ))}
+              </div>
+            )}
             {showSearch && (
               <div className="ps-select-search-wrap">
                 <Search size={12} color="var(--ps-text-subtle)" />
@@ -387,7 +466,7 @@ export function PsSelect({
                 )}
               </div>
             )}
-            <div className="ps-select-list">
+            <div ref={listRef} className="ps-select-list">
               {filteredOptions.length === 0 ? (
                 <div className="ps-select-empty">{t("empty_search_results")}</div>
               ) : (
@@ -928,23 +1007,137 @@ export function PsToastHost() {
 }
 
 /* ==========================================================================
- * PsLightbox — Full-panel image preview with prev/next & optional actions
+ * PsLightbox — Interactive image viewer with wheel zoom, left-drag pan & HD
  * ========================================================================== */
+const INITIAL_VIEWPORT: LightboxViewportState = { zoom: 1, tx: 0, ty: 0 };
+
 export function PsLightbox({
   images,
   index,
   onIndexChange,
   onClose,
+  loading = false,
   renderActions,
 }: {
   images: string[];
   index: number;
   onIndexChange: (nextIndex: number) => void;
   onClose: () => void;
+  loading?: boolean;
   renderActions?: (currentIndex: number) => ReactNode;
 }) {
   const safeIndex = Math.max(0, Math.min(images.length - 1, index));
   const currentUrl = images[safeIndex];
+
+  const stageRef = useRef<HTMLDivElement>(null);
+  const imgRef = useRef<HTMLImageElement>(null);
+  const [stageSize, setStageSize] = useState({ width: 0, height: 0 });
+  const [naturalSize, setNaturalSize] = useState({ width: 0, height: 0 });
+  const [viewport, setViewport] =
+    useState<LightboxViewportState>(INITIAL_VIEWPORT);
+  const [dragging, setDragging] = useState(false);
+
+  const dragRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    originTx: number;
+    originTy: number;
+    moved: boolean;
+  } | null>(null);
+  const suppressCloseRef = useRef(false);
+
+  // Reset zoom/pan when switching slides (NOT when HD URL upgrades same slide).
+  useEffect(() => {
+    setViewport(INITIAL_VIEWPORT);
+  }, [safeIndex]);
+
+  useLayoutEffect(() => {
+    const stage = stageRef.current;
+    if (!stage) return;
+    const updateSize = () => {
+      setStageSize({
+        width: stage.clientWidth,
+        height: stage.clientHeight,
+      });
+    };
+    updateSize();
+    const observer = new ResizeObserver(updateSize);
+    observer.observe(stage);
+    return () => observer.disconnect();
+  }, []);
+
+  // Re-read natural dimensions immediately if cached image loads synchronously.
+  useEffect(() => {
+    const img = imgRef.current;
+    if (img && img.complete && img.naturalWidth > 0 && img.naturalHeight > 0) {
+      setNaturalSize({ width: img.naturalWidth, height: img.naturalHeight });
+    }
+  }, [currentUrl]);
+
+  const fitSize = useMemo(
+    () =>
+      computeFitSize(
+        naturalSize.width,
+        naturalSize.height,
+        stageSize.width,
+        stageSize.height,
+        10,
+      ),
+    [naturalSize.width, naturalSize.height, stageSize.width, stageSize.height],
+  );
+
+  const canPan =
+    fitSize.width * viewport.zoom > stageSize.width + 1 ||
+    fitSize.height * viewport.zoom > stageSize.height + 1;
+
+  // Keep latest geometry in ref for non-passive native wheel listener.
+  const geoRef = useRef({ fitSize, stageSize });
+  geoRef.current = { fitSize, stageSize };
+
+  useEffect(() => {
+    const stage = stageRef.current;
+    if (!stage) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const rect = stage.getBoundingClientRect();
+      const cursorRelX = e.clientX - (rect.left + rect.width / 2);
+      const cursorRelY = e.clientY - (rect.top + rect.height / 2);
+      const { fitSize: fit } = geoRef.current;
+      setViewport((prev) =>
+        zoomAroundPoint(
+          prev,
+          resolveWheelZoom(prev.zoom, e.deltaY),
+          cursorRelX,
+          cursorRelY,
+          fit.width,
+          fit.height,
+          rect.width,
+          rect.height,
+        ),
+      );
+    };
+    stage.addEventListener("wheel", onWheel, { passive: false });
+    return () => stage.removeEventListener("wheel", onWheel);
+  }, []);
+
+  const stepZoom = useCallback((factor: number) => {
+    const { fitSize: fit, stageSize: stage } = geoRef.current;
+    setViewport((prev) =>
+      zoomAroundPoint(
+        prev,
+        prev.zoom * factor,
+        0,
+        0,
+        fit.width,
+        fit.height,
+        stage.width,
+        stage.height,
+      ),
+    );
+  }, []);
+
+  const resetViewport = useCallback(() => setViewport(INITIAL_VIEWPORT), []);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -957,33 +1150,163 @@ export function PsLightbox({
       } else if (e.key === "ArrowRight" && images.length > 1) {
         e.preventDefault();
         onIndexChange((safeIndex + 1) % images.length);
+      } else if (e.key === "+" || e.key === "=") {
+        e.preventDefault();
+        stepZoom(1.35);
+      } else if (e.key === "-") {
+        e.preventDefault();
+        stepZoom(1 / 1.35);
+      } else if (e.key === "0") {
+        e.preventDefault();
+        resetViewport();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [images.length, onClose, onIndexChange, safeIndex]);
+  }, [images.length, onClose, onIndexChange, resetViewport, safeIndex, stepZoom]);
 
   if (!currentUrl) return null;
+
+  const isTransformed =
+    Math.abs(viewport.zoom - 1) > 0.01 ||
+    Math.abs(viewport.tx) > 0.5 ||
+    Math.abs(viewport.ty) > 0.5;
+  const zoomPct = Math.round(viewport.zoom * 100);
 
   return createPortal(
     <div
       className="ps-lightbox-backdrop"
       onClick={(e) => {
+        if (suppressCloseRef.current) return;
         if (e.target === e.currentTarget) onClose();
       }}
     >
       <div className="ps-lightbox-header">
-        <span>
+        <span className="ps-lightbox-counter">
           {safeIndex + 1} / {images.length}
+          {loading && <span className="ps-lightbox-loading-dot" />}
         </span>
+
+        <div className="ps-lightbox-zoom-bar">
+          <button
+            type="button"
+            className="ps-lightbox-tool-btn"
+            title={t("lightbox_zoom_out")}
+            disabled={viewport.zoom <= LIGHTBOX_MIN_ZOOM + 0.01}
+            onClick={(e) => {
+              blurOnMouseClick(e);
+              stepZoom(1 / 1.35);
+            }}
+          >
+            <Minus size={12} />
+          </button>
+          <button
+            type="button"
+            className="ps-lightbox-zoom-readout"
+            title={t("lightbox_zoom_reset")}
+            onClick={(e) => {
+              blurOnMouseClick(e);
+              resetViewport();
+            }}
+          >
+            {zoomPct}%
+          </button>
+          <button
+            type="button"
+            className="ps-lightbox-tool-btn"
+            title={t("lightbox_zoom_in")}
+            disabled={viewport.zoom >= LIGHTBOX_MAX_ZOOM - 0.01}
+            onClick={(e) => {
+              blurOnMouseClick(e);
+              stepZoom(1.35);
+            }}
+          >
+            <Plus size={12} />
+          </button>
+          {isTransformed && (
+            <button
+              type="button"
+              className="ps-lightbox-tool-btn"
+              title={t("lightbox_zoom_reset")}
+              onClick={(e) => {
+                blurOnMouseClick(e);
+                resetViewport();
+              }}
+            >
+              <RotateCcw size={11} />
+            </button>
+          )}
+        </div>
+
         <PsButton variant="quiet" title={t("btn_close")} onClick={onClose}>
           <X size={15} color="#ffffff" />
         </PsButton>
       </div>
 
       <div
-        className="ps-lightbox-stage"
+        ref={stageRef}
+        className={`ps-lightbox-stage${canPan ? (dragging ? " grabbing" : " grabbable") : ""}`}
+        onPointerDown={(e) => {
+          if (e.button !== 0 || !canPan) return;
+          if ((e.target as HTMLElement).closest("button")) return;
+          e.currentTarget.setPointerCapture(e.pointerId);
+          dragRef.current = {
+            pointerId: e.pointerId,
+            startX: e.clientX,
+            startY: e.clientY,
+            originTx: viewport.tx,
+            originTy: viewport.ty,
+            moved: false,
+          };
+        }}
+        onPointerMove={(e) => {
+          const d = dragRef.current;
+          if (!d || d.pointerId !== e.pointerId) return;
+          const dx = e.clientX - d.startX;
+          const dy = e.clientY - d.startY;
+          if (!d.moved && Math.hypot(dx, dy) < 3) return;
+          if (!d.moved) {
+            d.moved = true;
+            setDragging(true);
+          }
+          const clamped = clampLightboxPan(
+            d.originTx + dx,
+            d.originTy + dy,
+            fitSize.width,
+            fitSize.height,
+            stageSize.width,
+            stageSize.height,
+            viewport.zoom,
+          );
+          setViewport((prev) => ({
+            ...prev,
+            tx: clamped.tx,
+            ty: clamped.ty,
+          }));
+        }}
+        onPointerUp={(e) => {
+          const d = dragRef.current;
+          if (!d || d.pointerId !== e.pointerId) return;
+          dragRef.current = null;
+          setDragging(false);
+          if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+            e.currentTarget.releasePointerCapture(e.pointerId);
+          }
+          if (d.moved) {
+            suppressCloseRef.current = true;
+            window.requestAnimationFrame(() => {
+              suppressCloseRef.current = false;
+            });
+          }
+        }}
+        onPointerCancel={(e) => {
+          const d = dragRef.current;
+          if (!d || d.pointerId !== e.pointerId) return;
+          dragRef.current = null;
+          setDragging(false);
+        }}
         onClick={(e) => {
+          if (suppressCloseRef.current) return;
           if (e.target === e.currentTarget) onClose();
         }}
       >
@@ -991,28 +1314,79 @@ export function PsLightbox({
           <button
             type="button"
             className="ps-lightbox-nav prev"
-            onClick={() =>
-              onIndexChange((safeIndex - 1 + images.length) % images.length)
-            }
+            onClick={(e) => {
+              e.stopPropagation();
+              onIndexChange((safeIndex - 1 + images.length) % images.length);
+            }}
           >
             <ChevronLeft size={16} />
           </button>
         )}
-        <img src={currentUrl} alt="" className="ps-lightbox-img" />
+        <img
+          ref={imgRef}
+          src={currentUrl}
+          alt=""
+          draggable={false}
+          className="ps-lightbox-img"
+          style={{
+            width: stageSize.width > 0 ? `${fitSize.width}px` : undefined,
+            height: stageSize.height > 0 ? `${fitSize.height}px` : undefined,
+            transform: `translate3d(${viewport.tx}px, ${viewport.ty}px, 0) scale(${viewport.zoom})`,
+          }}
+          onLoad={(e) => {
+            const img = e.currentTarget;
+            if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+              setNaturalSize({
+                width: img.naturalWidth,
+                height: img.naturalHeight,
+              });
+            }
+          }}
+          onDoubleClick={(e) => {
+            e.stopPropagation();
+            if (viewport.zoom > 1.05) {
+              resetViewport();
+              return;
+            }
+            const stage = stageRef.current;
+            if (!stage) return;
+            const rect = stage.getBoundingClientRect();
+            const cursorRelX = e.clientX - (rect.left + rect.width / 2);
+            const cursorRelY = e.clientY - (rect.top + rect.height / 2);
+            setViewport((prev) =>
+              zoomAroundPoint(
+                prev,
+                LIGHTBOX_DOUBLE_CLICK_ZOOM,
+                cursorRelX,
+                cursorRelY,
+                fitSize.width,
+                fitSize.height,
+                rect.width,
+                rect.height,
+              ),
+            );
+          }}
+        />
         {images.length > 1 && (
           <button
             type="button"
             className="ps-lightbox-nav next"
-            onClick={() => onIndexChange((safeIndex + 1) % images.length)}
+            onClick={(e) => {
+              e.stopPropagation();
+              onIndexChange((safeIndex + 1) % images.length);
+            }}
           >
             <ChevronRight size={16} />
           </button>
         )}
       </div>
 
-      {renderActions && (
-        <div className="ps-lightbox-footer">{renderActions(safeIndex)}</div>
-      )}
+      {(() => {
+        const actions = renderActions?.(safeIndex);
+        return actions ? (
+          <div className="ps-lightbox-footer">{actions}</div>
+        ) : null;
+      })()}
     </div>,
     document.body,
   );

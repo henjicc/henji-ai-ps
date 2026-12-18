@@ -187,6 +187,7 @@ export function EditView({
           label: t("prompt_ref_image", { index: index + 2 }),
           meta: img.name,
           thumbnailSrc: img.url,
+          sourceLayerId: img.layerId,
           kind: "image",
         });
       });
@@ -230,6 +231,7 @@ export function EditView({
           label: t("prompt_ref_image", { index: existingIdx + 2 }),
           meta: existing.name,
           thumbnailSrc: existing.url,
+          sourceLayerId: existing.layerId,
           kind: "image",
         };
       }
@@ -256,6 +258,7 @@ export function EditView({
         label: t("prompt_ref_image", { index: next.length + 1 }),
         meta: created.name,
         thumbnailSrc: created.url,
+        sourceLayerId: created.layerId,
         kind: "image",
       };
     },
@@ -285,6 +288,7 @@ export function EditView({
             <PsSelect
               value={modelId}
               searchable
+              groupFilterable
               options={models.map((m) => ({
                 value: m.id,
                 label: m.name,
@@ -305,6 +309,7 @@ export function EditView({
               maxImages={uiState.maxRefImages}
               indexOffset={1}
               pinnedFirst={{
+                id: CANVAS_SELECTION_REF_ID,
                 thumbnailSrc: canvasPreview?.thumbnailSrc,
                 badge: "1",
                 title: `@${t("prompt_ref_image", { index: 1 })} · ${
@@ -316,6 +321,13 @@ export function EditView({
                     ? ` (${canvasPreview.width}×${canvasPreview.height})`
                     : ""
                 }`,
+                loadHdPreview: async () => {
+                  const hd = await rpc<ActiveCanvasPreviewResult>(
+                    "canvas.getPreview",
+                    { maxEdge: 1400 },
+                  );
+                  return hd?.thumbnailSrc ?? null;
+                },
               }}
               active={active}
               previewId={previewRefId}
@@ -339,12 +351,13 @@ export function EditView({
                   : t("placeholder_prompt")
               }
               references={promptReferences}
-              canImportLayers={Boolean(uiState?.refImagesEnabled)}
+              canImportLayers={Boolean(
+                uiState?.refImagesEnabled &&
+                  refImages.length < (uiState?.maxRefImages ?? 0),
+              )}
               onLoadLayers={loadDocumentLayers}
               onSelectLayer={handleSelectLayerForMention}
-              onPreviewReference={(id) => {
-                if (id !== CANVAS_SELECTION_REF_ID) setPreviewRefId(id);
-              }}
+              onPreviewReference={setPreviewRefId}
               onChange={setPrompt}
               onSubmit={handleGenerate}
             />

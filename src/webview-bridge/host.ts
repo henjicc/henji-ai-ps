@@ -10,10 +10,7 @@ import {
   type MaskMode,
 } from "../photoshop/commands/layer";
 import type { UpscaleDestination } from "../photoshop/commands/upscale-result";
-import {
-  getActiveLayersInStackOrder,
-  quickExportLayersToPngBase64,
-} from "../photoshop/queries/layer_export";
+import { quickExportLayersToPngBase64 } from "../photoshop/queries/layer_export";
 import { listDocumentLayers } from "../photoshop/queries/comfy-capture";
 import {
   captureActiveCanvasThumbnail,
@@ -788,7 +785,11 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
       return listDocumentLayersWithThumbnails().catch(() => []);
     }
     case "canvas.getPreview": {
-      return captureActiveCanvasThumbnail().catch(() => null);
+      const requested = Number(args?.maxEdge);
+      const maxEdge = Number.isFinite(requested)
+        ? Math.max(64, Math.min(1600, Math.round(requested)))
+        : 112;
+      return captureActiveCanvasThumbnail(maxEdge).catch(() => null);
     }
     case "models.toggleVisibility": {
       const ok = ModelManager.toggleModelVisibility(String(args?.modelId ?? ""));
@@ -994,45 +995,6 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
         }
       }
       return results;
-    }
-    case "refImages.addFromLayer": {
-      const sourceDoc = app.activeDocument;
-      if (!sourceDoc) {
-        emitToast(t("error_no_doc"), "error", "ai-gen-panel");
-        return null;
-      }
-      const targetDoc = {
-        documentId: sourceDoc.id,
-        width: sourceDoc.width,
-        height: sourceDoc.height,
-      };
-      const layerInfos = await getActiveLayersInStackOrder(
-        targetDoc.documentId,
-      );
-      if (!layerInfos || layerInfos.length === 0) {
-        emitToast(t("error_no_layers_selected"), "error", "ai-gen-panel");
-        return null;
-      }
-      try {
-        const exported = await quickExportLayersToPngBase64(
-          [layerInfos[0].id],
-          targetDoc,
-        );
-        const first = exported.find((b64): b64 is string => Boolean(b64));
-        if (!first) {
-          emitToast(t("error_export_layer_failed"), "error", "ai-gen-panel");
-          return null;
-        }
-        return {
-          url: first,
-          name: layerInfos[0].name,
-          layerId: layerInfos[0].id,
-        };
-      } catch (e) {
-        console.error("[RefImage] layer export failed:", e);
-        emitToast(t("error_export_layer_failed"), "error", "ai-gen-panel");
-        return null;
-      }
     }
     case "refImages.exportLayerById": {
       const layerId = Number(args?.layerId);

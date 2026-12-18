@@ -156,6 +156,7 @@ export function GenerateView({
       label: t("prompt_ref_image", { index: index + 1 }),
       meta: img.name,
       thumbnailSrc: img.url,
+      sourceLayerId: img.layerId,
       kind: "image",
     }));
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -190,6 +191,7 @@ export function GenerateView({
           label: t("prompt_ref_image", { index: existingIdx + 1 }),
           meta: existing.name,
           thumbnailSrc: existing.url,
+          sourceLayerId: existing.layerId,
           kind: "image",
         };
       }
@@ -216,6 +218,7 @@ export function GenerateView({
         label: t("prompt_ref_image", { index: next.length }),
         meta: created.name,
         thumbnailSrc: created.url,
+        sourceLayerId: created.layerId,
         kind: "image",
       };
     },
@@ -254,6 +257,7 @@ export function GenerateView({
             <PsSelect
               value={modelId}
               searchable
+              groupFilterable
               options={models.map((m) => ({
                 value: m.id,
                 label: m.name,
@@ -324,7 +328,10 @@ export function GenerateView({
                   : t("placeholder_prompt")
               }
               references={promptReferences}
-              canImportLayers={Boolean(uiState?.refImagesEnabled)}
+              canImportLayers={Boolean(
+                uiState?.refImagesEnabled &&
+                  refImages.length < (uiState?.maxRefImages ?? 0),
+              )}
               onLoadLayers={loadDocumentLayers}
               onSelectLayer={handleSelectLayerForMention}
               onPreviewReference={setPreviewRefId}

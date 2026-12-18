@@ -1,14 +1,24 @@
-import { useCallback, useEffect, useState, type DragEvent } from "react";
-import { Crop, Layers, Plus, Trash2, X } from "lucide-react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type DragEvent,
+} from "react";
+import { Crop, Plus, Trash2, X } from "lucide-react";
 import { t } from "../../i18n";
 import { rpc, showToast } from "../../webview-bridge/client";
 import type { ReferenceImageItem } from "./prompt-editor/types";
 import { PsButton, PsLightbox, PsTooltip } from "./ui";
 
 export interface PinnedFirstSlot {
+  id: string;
   thumbnailSrc?: string;
   title: string;
   badge: string;
+  /** Optional lazy HD loader invoked when opening the lightbox on this slot. */
+  loadHdPreview?: () => Promise<string | null>;
 }
 
 const IMAGE_EXT_RE = /\.(png|jpe?g|webp|bmp|gif|tiff?)$/i;
@@ -56,27 +66,81 @@ export function ReferenceImagesView({
   const [fileDragOver, setFileDragOver] = useState(false);
   const [dragIndex, setDragIndex] = useState<number | null>(null);
   const [dropIndex, setDropIndex] = useState<number | null>(null);
-  const [localPreviewIndex, setLocalPreviewIndex] = useState<number | null>(null);
-  const [pinnedPreviewOpen, setPinnedPreviewOpen] = useState(false);
+  const [localPreviewId, setLocalPreviewId] = useState<string | null>(null);
+  const [pinnedHdSrc, setPinnedHdSrc] = useState<string | null>(null);
+  const [loadingPinnedHd, setLoadingPinnedHd] = useState(false);
 
   const canAdd = images.length < maxImages;
   const overLimit = images.length > maxImages;
 
-  const resolvedPreviewIndex =
-    previewId != null
+  const hasPinnedPreview = Boolean(pinnedFirst?.thumbnailSrc);
+  const activePreviewId = previewId !== undefined ? previewId : localPreviewId;
+
+  const gallery = useMemo(() => {
+    const entries: Array<{ id: string; url: string; refIndex: number | null }> =
+      [];
+    if (pinnedFirst?.thumbnailSrc) {
+      entries.push({
+        id: pinnedFirst.id,
+        url: pinnedHdSrc || pinnedFirst.thumbnailSrc,
+        refIndex: null,
+      });
+    }
+    images.forEach((item, idx) => {
+      entries.push({ id: item.id, url: item.url, refIndex: idx });
+    });
+    return entries;
+  }, [images, pinnedFirst?.id, pinnedFirst?.thumbnailSrc, pinnedHdSrc]);
+
+  const resolvedGalleryIndex =
+    activePreviewId != null
       ? (() => {
-          const idx = images.findIndex((item) => item.id === previewId);
+          const idx = gallery.findIndex((entry) => entry.id === activePreviewId);
           return idx >= 0 ? idx : null;
         })()
-      : localPreviewIndex;
+      : null;
 
-  const setPreviewIndex = (nextIdx: number | null) => {
-    if (onPreviewIdChange) {
-      onPreviewIdChange(nextIdx !== null ? (images[nextIdx]?.id ?? null) : null);
-    } else {
-      setLocalPreviewIndex(nextIdx);
-    }
-  };
+  const setActivePreviewId = useCallback(
+    (nextId: string | null) => {
+      if (onPreviewIdChange) {
+        onPreviewIdChange(nextId);
+      } else {
+        setLocalPreviewId(nextId);
+      }
+    },
+    [onPreviewIdChange],
+  );
+
+  // Clear cached HD canvas image whenever canvas thumbnail changes or lightbox closes.
+  useEffect(() => {
+    setPinnedHdSrc(null);
+  }, [pinnedFirst?.thumbnailSrc]);
+
+  const viewingPinned =
+    hasPinnedPreview &&
+    resolvedGalleryIndex !== null &&
+    gallery[resolvedGalleryIndex]?.id === pinnedFirst?.id;
+
+  const loadHdPreviewRef = useRef(pinnedFirst?.loadHdPreview);
+  loadHdPreviewRef.current = pinnedFirst?.loadHdPreview;
+
+  useEffect(() => {
+    const loader = loadHdPreviewRef.current;
+    if (!viewingPinned || pinnedHdSrc || !loader) return;
+    let cancelled = false;
+    setLoadingPinnedHd(true);
+    void loader()
+      .then((hd) => {
+        if (!cancelled && hd) setPinnedHdSrc(hd);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setLoadingPinnedHd(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [viewingPinned, pinnedHdSrc, pinnedFirst?.thumbnailSrc]);
 
   const appendImageFiles = useCallback(
     async (files: File[]) => {
@@ -147,27 +211,6 @@ export function ReferenceImagesView({
     }
   };
 
-  const addFromLayer = async () => {
-    if (!canAdd) {
-      showToast(t("ref_limit_reached", { max: maxImages }), "error");
-      return;
-    }
-    const exported = await rpc<
-      string | { url: string; name?: string; layerId?: number } | null
-    >("refImages.addFromLayer");
-    if (!exported) return;
-    const item: ReferenceImageItem =
-      typeof exported === "string"
-        ? { id: createRefImageId(), url: exported }
-        : {
-            id: createRefImageId(),
-            url: exported.url,
-            name: exported.name,
-            layerId: exported.layerId,
-          };
-    onChange([...images, item].slice(0, maxImages));
-  };
-
   const handleGridDragOver = (e: DragEvent<HTMLDivElement>) => {
     if (dragIndex !== null) return;
     if (e.dataTransfer.types.includes("Files")) {
@@ -209,12 +252,17 @@ export function ReferenceImagesView({
   };
 
   const removeAt = (index: number) => {
+    const removedId = images[index]?.id;
     const next = images.filter((_, i) => i !== index);
     onChange(next);
-    if (resolvedPreviewIndex !== null) {
-      if (next.length === 0) setPreviewIndex(null);
-      else if (resolvedPreviewIndex >= next.length) {
-        setPreviewIndex(next.length - 1);
+    if (removedId && activePreviewId === removedId) {
+      if (next.length > 0) {
+        const nextIdx = Math.min(index, next.length - 1);
+        setActivePreviewId(next[nextIdx].id);
+      } else if (hasPinnedPreview && pinnedFirst) {
+        setActivePreviewId(pinnedFirst.id);
+      } else {
+        setActivePreviewId(null);
       }
     }
   };
@@ -248,7 +296,7 @@ export function ReferenceImagesView({
             className="ps-ref-item pinned"
             title={pinnedFirst.title}
             onClick={() => {
-              if (pinnedFirst.thumbnailSrc) setPinnedPreviewOpen(true);
+              if (pinnedFirst.thumbnailSrc) setActivePreviewId(pinnedFirst.id);
             }}
           >
             {pinnedFirst.thumbnailSrc ? (
@@ -298,7 +346,7 @@ export function ReferenceImagesView({
                 setDragIndex(null);
                 setDropIndex(null);
               }}
-              onClick={() => setPreviewIndex(index)}
+              onClick={() => setActivePreviewId(item.id)}
               title={title}
             >
               <img
@@ -325,60 +373,44 @@ export function ReferenceImagesView({
           );
         })}
         {canAdd && (
-          <>
-            <PsTooltip content={t("ref_add_from_files")}>
-              <button
-                type="button"
-                className="ps-ref-add"
-                onClick={(e) => {
-                  if (e.detail > 0) e.currentTarget.blur();
-                  void addFromFiles();
-                }}
-              >
-                <Plus size={18} />
-              </button>
-            </PsTooltip>
-            <PsTooltip content={t("ref_add_from_layer")}>
-              <button
-                type="button"
-                className="ps-ref-add"
-                onClick={(e) => {
-                  if (e.detail > 0) e.currentTarget.blur();
-                  void addFromLayer();
-                }}
-              >
-                <Layers size={18} />
-              </button>
-            </PsTooltip>
-          </>
+          <PsTooltip content={t("ref_add_from_files")}>
+            <button
+              type="button"
+              className="ps-ref-add"
+              onClick={(e) => {
+                if (e.detail > 0) e.currentTarget.blur();
+                void addFromFiles();
+              }}
+            >
+              <Plus size={18} />
+            </button>
+          </PsTooltip>
         )}
       </div>
 
-      {pinnedPreviewOpen && pinnedFirst?.thumbnailSrc && (
+      {resolvedGalleryIndex !== null && (
         <PsLightbox
-          images={[pinnedFirst.thumbnailSrc]}
-          index={0}
-          onIndexChange={() => {}}
-          onClose={() => setPinnedPreviewOpen(false)}
-        />
-      )}
-
-      {resolvedPreviewIndex !== null && (
-        <PsLightbox
-          images={images.map((item) => item.url)}
-          index={resolvedPreviewIndex}
-          onIndexChange={setPreviewIndex}
-          onClose={() => setPreviewIndex(null)}
-          renderActions={(idx) => (
-            <PsButton
-              variant="secondary"
-              size="sm"
-              onClick={() => removeAt(idx)}
-            >
-              <Trash2 size={12} />
-              {t("btn_delete")}
-            </PsButton>
-          )}
+          images={gallery.map((entry) => entry.url)}
+          index={resolvedGalleryIndex}
+          loading={viewingPinned && loadingPinnedHd}
+          onIndexChange={(nextIdx) => {
+            setActivePreviewId(gallery[nextIdx]?.id ?? null);
+          }}
+          onClose={() => setActivePreviewId(null)}
+          renderActions={(galleryIdx) => {
+            const refIdx = gallery[galleryIdx]?.refIndex;
+            if (refIdx === null || refIdx === undefined) return null;
+            return (
+              <PsButton
+                variant="secondary"
+                size="sm"
+                onClick={() => removeAt(refIdx)}
+              >
+                <Trash2 size={12} />
+                {t("btn_delete")}
+              </PsButton>
+            );
+          }}
         />
       )}
     </div>

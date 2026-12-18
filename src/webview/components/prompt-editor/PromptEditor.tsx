@@ -19,6 +19,7 @@ import { t } from "../../../i18n";
 import { MediaReferenceExtension } from "./mediaReference";
 import { PromptReferenceRegistry } from "./registry";
 import { plainTextToTiptapDoc, serializePromptForModel } from "./serialize";
+import { buildMentionSuggestions } from "./suggestions";
 import type {
   PromptLayerSuggestionItem,
   PromptReferenceItem,
@@ -271,36 +272,27 @@ export function PromptEditor({
           allowedPrefixes: null,
           allowSpaces: false,
           items: async ({ query }) => {
-            const q = query.trim().toLowerCase();
             const refs = registry.getReferences();
-            const refEntries: PromptSuggestionEntry[] = refs
-              .filter((item) => {
-                if (!q) return true;
-                return (
-                  item.label.toLowerCase().includes(q) ||
-                  (item.meta?.toLowerCase().includes(q) ?? false)
-                );
-              })
-              .map((item) => ({ kind: "reference", item }));
-
-            let layerEntries: PromptSuggestionEntry[] = [];
+            let layers: PromptLayerSuggestionItem[] = [];
             if (registry.canImportLayers && registry.loadLayers) {
               const now = Date.now();
               if (now - cachedLayersRef.current.fetchedAt > 1500) {
                 try {
-                  const layers = await registry.loadLayers();
-                  cachedLayersRef.current = { fetchedAt: Date.now(), layers };
+                  const fetched = await registry.loadLayers();
+                  cachedLayersRef.current = { fetchedAt: Date.now(), layers: fetched };
                 } catch {
                   cachedLayersRef.current = { fetchedAt: Date.now(), layers: [] };
                 }
               }
-              layerEntries = cachedLayersRef.current.layers
-                .filter((layer) => !q || layer.name.toLowerCase().includes(q))
-                .slice(0, 12)
-                .map((layer) => ({ kind: "layer", layer }));
+              layers = cachedLayersRef.current.layers;
             }
 
-            return [...refEntries, ...layerEntries];
+            return buildMentionSuggestions({
+              query,
+              references: refs,
+              layers,
+              canImportLayers: registry.canImportLayers,
+            });
           },
           command: ({
             editor: ed,
