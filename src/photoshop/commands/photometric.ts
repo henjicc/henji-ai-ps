@@ -1,5 +1,6 @@
 import type { PhotometricModel } from "../../core/registration";
 import { buildAffineCurvePoints } from "../../core/registration";
+import { assertBatchPlaySucceeded } from "../batch-play/result";
 import { action, app } from "../host";
 
 type BatchPlayCommand = { _obj: string; [key: string]: unknown };
@@ -59,15 +60,21 @@ export async function applyPhotometricAdjustment(
     },
     {
       _obj: "curves",
-      transferFunction: 0,
       presetKind: {
         _enum: "presetKindType",
         _value: "presetKindCustom",
       },
       adjustment: adjustmentDescriptors(model),
+      _isCommand: true,
       _options: { dialogOptions: "dontDisplay" },
     },
   ];
-  await action.batchPlay(commands, {});
+  const results = await action.batchPlay(commands, {
+    synchronousExecution: true,
+  });
+  assertBatchPlaySucceeded(results, {
+    expectedCount: commands.length,
+    fallbackMessage: "Failed to apply photometric curves smart filter",
+  });
   return true;
 }

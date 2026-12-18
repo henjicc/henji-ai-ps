@@ -399,9 +399,10 @@ function collectSamples(
   return { samples, step };
 }
 
-/** Detect high-residual cells and expand them by one sampling cell.
- * This makes genuine edits ineligible for the final fit, including their
- * antialiased boundary where tiny geometric errors can create large residuals. */
+/** Detect high-residual cells and expand spatially coherent edited regions by
+ * one sampling cell to exclude their antialiased boundaries. Isolated 1-2 cell
+ * texture/resampling spikes are excluded individually without 3x3 dilation so
+ * fine natural textures (grass, foliage, fabric) do not inflate excludedFraction. */
 function excludeChangedRegion(
   samples: ColorSample[],
   candidate: Candidate,
@@ -410,7 +411,6 @@ function excludeChangedRegion(
   step: number,
 ): number {
   const errors = samples
-    .filter((sample) => !sample.excluded)
     .map((sample) => residual(sample, candidate.gains, candidate.biases))
     .sort((a, b) => a - b);
   const q10 = quantile(errors, 0.1);
@@ -422,7 +422,6 @@ function excludeChangedRegion(
   const gridHeight = Math.ceil(height / step);
   const changed = new Uint8Array(gridWidth * gridHeight);
   for (const sample of samples) {
-    if (sample.excluded) continue;
     if (residual(sample, candidate.gains, candidate.biases) < threshold)
       continue;
     const gridX = Math.floor(sample.x / step);
@@ -432,28 +431,44 @@ function excludeChangedRegion(
   const expanded = new Uint8Array(changed.length);
   for (let y = 0; y < gridHeight; y++) {
     for (let x = 0; x < gridWidth; x++) {
-      if (!changed[y * gridWidth + x]) continue;
+      const idx = y * gridWidth + x;
+      if (!changed[idx]) continue;
+      let clusterCount = 0;
       for (let oy = -1; oy <= 1; oy++) {
-        const targetY = y + oy;
-        if (targetY < 0 || targetY >= gridHeight) continue;
+        const ny = y + oy;
+        if (ny < 0 || ny >= gridHeight) continue;
         for (let ox = -1; ox <= 1; ox++) {
-          const targetX = x + ox;
-          if (targetX < 0 || targetX >= gridWidth) continue;
-          expanded[targetY * gridWidth + targetX] = 1;
+          const nx = x + ox;
+          if (nx < 0 || nx >= gridWidth) continue;
+          if (changed[ny * gridWidth + nx]) clusterCount++;
         }
+      }
+      if (clusterCount >= 3) {
+        for (let oy = -1; oy <= 1; oy++) {
+          const targetY = y + oy;
+          if (targetY < 0 || targetY >= gridHeight) continue;
+          for (let ox = -1; ox <= 1; ox++) {
+            const targetX = x + ox;
+            if (targetX < 0 || targetX >= gridWidth) continue;
+            expanded[targetY * gridWidth + targetX] = 1;
+          }
+        }
+      } else {
+        expanded[idx] = 1;
       }
     }
   }
-  let newlyExcluded = 0;
+  let changedExclusion = 0;
   for (const sample of samples) {
     const gridX = Math.floor(sample.x / step);
     const gridY = Math.floor(sample.y / step);
-    if (!sample.excluded && expanded[gridY * gridWidth + gridX]) {
-      sample.excluded = true;
-      newlyExcluded++;
+    const nextExcluded = expanded[gridY * gridWidth + gridX] === 1;
+    if (sample.excluded !== nextExcluded) {
+      sample.excluded = nextExcluded;
+      changedExclusion++;
     }
   }
-  return newlyExcluded;
+  return changedExclusion;
 }
 
 function evaluate(

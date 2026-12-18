@@ -261,6 +261,57 @@ describe("advanced registration refinement", () => {
     });
   });
 
+  it("does not let scattered single-cell texture jitter inflate excludedFraction into false rejection", () => {
+    const width = 200;
+    const height = 160;
+    const moving = texture(width, height);
+    const gains = [0.97, 0.98, 1.04];
+    const biases = [-4, -5, -2];
+    const referenceData = new Uint8Array(moving.data.length);
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const offset = (y * width + x) * 3;
+        // Simulate ~12% scattered single-cell resampling/VAE texture jitter on fine edges
+        // (step=2 grid cells hit sparsely across the image).
+        const cellHash =
+          ((Math.floor(x / 2) * 73856093) ^ (Math.floor(y / 2) * 19349663)) >>>
+          0;
+        const jitter = cellHash % 9 === 0 ? 14 : 0;
+        for (let channel = 0; channel < 3; channel++) {
+          referenceData[offset + channel] = Math.max(
+            0,
+            Math.min(
+              255,
+              Math.round(
+                moving.data[offset + channel] * gains[channel] +
+                  biases[channel] +
+                  jitter,
+              ),
+            ),
+          );
+        }
+      }
+    }
+    // Add a genuine ~12% local edit block.
+    for (let y = 50; y < 105; y++) {
+      for (let x = 70; x < 140; x++) {
+        const offset = (y * width + x) * 3;
+        referenceData[offset] = 235;
+        referenceData[offset + 1] = 25;
+        referenceData[offset + 2] = 40;
+      }
+    }
+    const model = fitPhotometricModel(
+      { ...moving, data: referenceData },
+      moving,
+      { a: 1, b: 0, tx: 0, ty: 0 },
+    );
+    expect(model).not.toBeNull();
+    expect(model!.accepted).toBe(true);
+    expect(model!.excludedFraction).toBeLessThan(0.45);
+    expect(model!.rmse).toBeLessThan(model!.baselineRmse);
+  });
+
   it("rejects color matching when over 75% of the selection was completely replaced", () => {
     const width = 160;
     const height = 120;

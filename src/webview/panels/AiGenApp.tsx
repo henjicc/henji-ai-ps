@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Settings } from "lucide-react";
 import { t } from "../../i18n";
 import { useHostBridge } from "../../webview-bridge/client";
-import { PsButton, PsToastHost } from "../components/ui";
+import { PsButton, PsSpinner, PsToastHost } from "../components/ui";
 import {
   clearTaskAttention,
   computeTaskBadgeSummary,
@@ -153,7 +153,11 @@ export function AiGenApp() {
             <span>{t("tab_tasks")}</span>
             {badgeSummary.badgeKind === "running" && (
               <span className="ps-tab-badge running">
-                <span className="ps-tab-badge-spinner" />
+                <PsSpinner
+                  size={10}
+                  strokeWidth={1.4}
+                  className="ps-tab-badge-spinner"
+                />
                 {badgeSummary.badgeCount}
               </span>
             )}

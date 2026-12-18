@@ -1418,3 +1418,50 @@ export function PsLightbox({
     document.body,
   );
 }
+
+/* ==========================================================================
+ * PsSpinner — Drift-free even-pixel SVG ring spinner
+ * ========================================================================== */
+export function PsSpinner({
+  size = 12,
+  strokeWidth = 1.5,
+  className = "",
+}: {
+  size?: number;
+  strokeWidth?: number;
+  className?: string;
+}) {
+  const center = size / 2;
+  const radius = center - strokeWidth;
+  const circumference = 2 * Math.PI * radius;
+  const arcLength = Number((circumference * 0.28).toFixed(2));
+  const gapLength = Number((circumference - arcLength).toFixed(2));
+  return (
+    <svg
+      className={`ps-spinner${className ? ` ${className}` : ""}`}
+      width={size}
+      height={size}
+      viewBox={`0 0 ${size} ${size}`}
+      aria-hidden="true"
+    >
+      <circle
+        className="ps-spinner-track"
+        cx={center}
+        cy={center}
+        r={radius}
+        fill="none"
+        strokeWidth={strokeWidth}
+      />
+      <circle
+        className="ps-spinner-arc"
+        cx={center}
+        cy={center}
+        r={radius}
+        fill="none"
+        strokeWidth={strokeWidth}
+        strokeLinecap="round"
+        strokeDasharray={`${arcLength} ${gapLength}`}
+      />
+    </svg>
+  );
+}

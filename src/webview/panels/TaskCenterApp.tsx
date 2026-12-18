@@ -17,7 +17,7 @@ import type {
   SerializedTask,
 } from "../../webview-bridge/protocol";
 import { rpc, showToast } from "../../webview-bridge/client";
-import { PsButton, PsLightbox } from "../components/ui";
+import { PsButton, PsLightbox, PsSpinner } from "../components/ui";
 import type { TaskBadgeSummary } from "../utils/taskBadge";
 
 const STATUS_KEY: Record<TaskStatus, string> = {
@@ -595,8 +595,8 @@ export function TaskMiniDockView({
             summary.primaryRunningTask.stage === "capture"
               ? "task_stage_capture"
               : "task_stage_generate",
-          )} · ${progress}%`
-        : `${t("task_summary_running", { count: summary.runningCount })} · ${progress}%`;
+          )} ${progress}%`
+        : `${t("task_summary_running", { count: summary.runningCount })} ${progress}%`;
 
     return (
       <div className="ps-mini-dock" role="status">
@@ -609,7 +609,11 @@ export function TaskMiniDockView({
           className="ps-mini-dock-main"
           onClick={onOpenTasks}
         >
-          <span className="ps-mini-dock-spinner" />
+          <PsSpinner
+            size={12}
+            strokeWidth={1.5}
+            className="ps-mini-dock-spinner"
+          />
           <span className="ps-mini-dock-text">{stageText}</span>
           <span className="ps-mini-dock-link">{t("task_mini_view")}</span>
         </button>

@@ -236,17 +236,30 @@ body,
   background: var(--ps-danger);
 }
 
-.ps-tab-badge-spinner {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  border: 1.5px solid rgba(255, 255, 255, 0.35);
-  border-top-color: #ffffff;
-  animation: ps-spin 0.85s linear infinite;
+.ps-spinner {
+  display: block;
   flex-shrink: 0;
+  overflow: visible;
+}
+
+.ps-spinner-arc {
+  transform-box: view-box;
+  transform-origin: 50% 50%;
+  animation: ps-spin 0.85s linear infinite;
+}
+
+.ps-tab-badge-spinner .ps-spinner-track {
+  stroke: rgba(255, 255, 255, 0.32);
+}
+
+.ps-tab-badge-spinner .ps-spinner-arc {
+  stroke: #ffffff;
 }
 
 @keyframes ps-spin {
+  from {
+    transform: rotate(0deg);
+  }
   to {
     transform: rotate(360deg);
   }
@@ -1274,14 +1287,12 @@ body,
   background: var(--ps-surface-hover);
 }
 
-.ps-mini-dock-spinner {
-  width: 11px;
-  height: 11px;
-  border-radius: 50%;
-  border: 1.5px solid var(--ps-input-border-hover);
-  border-top-color: var(--ps-link);
-  animation: ps-spin 0.85s linear infinite;
-  flex-shrink: 0;
+.ps-mini-dock-spinner .ps-spinner-track {
+  stroke: var(--ps-input-border-hover);
+}
+
+.ps-mini-dock-spinner .ps-spinner-arc {
+  stroke: var(--ps-link);
 }
 
 .ps-mini-dock-dot {
