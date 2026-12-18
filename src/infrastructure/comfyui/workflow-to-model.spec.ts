@@ -160,4 +160,60 @@ describe("compileWorkflowToModel", () => {
     expect(model.capabilities.promptOptional).toBe(true);
     expect(model.capabilities.generate).toBe(false);
   });
+
+  it("compiles a dual-mode workflow (supportedModes: ['edit', 'generate']) for both PS tabs and propagates _comfyIsEditMode", () => {
+    const pkg = analyzeComfyApiPrompt(
+      {
+        "1": {
+          class_type: "HenjiccSuperLoader",
+          inputs: {
+            media: JSON.stringify({
+              version: 1,
+              profile: "ideogram4",
+              items: [],
+              prompt: [],
+            }),
+          },
+        },
+        "2": {
+          class_type: "ComfySwitchNode",
+          inputs: { switch: ["1", 2], on_true: ["3", 0], on_false: ["4", 0] },
+        },
+        "2b": {
+          class_type: "HenjiccQwenReferenceList",
+          inputs: { media: ["1", 0], reference_megapixels: 1.0, alignment: "32" },
+        },
+        "3": { class_type: "EmptyFlux2LatentImage", inputs: { width: 1024, height: 1024 } },
+        "4": { class_type: "EmptyFlux2LatentImage", inputs: { width: 1024, height: 1024 } },
+        "5": { class_type: "KSampler", inputs: { latent_image: ["2", 0], seed: 1, denoise: 1 } },
+        "6": { class_type: "HenjiccOutput", inputs: { images: ["5", 0], output_mode: "edit_result" } },
+      },
+      { id: "wf_dual", name: "Ideogram All-in-One" },
+    );
+
+    expect(pkg.supportedModes).toEqual(["edit", "generate"]);
+    const model = compileWorkflowToModel(pkg);
+    expect(model.capabilities.edit).toBe(true);
+    expect(model.capabilities.generate).toBe(true);
+    expect(model.capabilities.ref_images).toBe(true);
+    expect(model.capabilities.ref_images_generate).toBe(true);
+    expect(model.capabilities.maxRefImagesGenerate).toBe(10);
+    expect(model.capabilities.feather).toBe(true);
+
+    const genPayload = model.createPayload({
+      prompt: "cinematic portrait",
+      width: 1024,
+      height: 1536,
+      isEditMode: false,
+    });
+    expect(genPayload._comfyIsEditMode).toBe(false);
+
+    const editPayload = model.createPayload({
+      prompt: "make it sunset",
+      width: 1024,
+      height: 1536,
+      isEditMode: true,
+    });
+    expect(editPayload._comfyIsEditMode).toBe(true);
+  });
 });

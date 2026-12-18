@@ -181,6 +181,7 @@ export interface HenjiWorkflowPackage {
   updatedAt: string;
   contentHash: string;
   category: ComfyWorkflowCategory;
+  supportedModes?: ComfyWorkflowCategory[];
   bindingSource: "auto" | "custom" | "contract_nodes";
   prompt: ComfyApiPrompt;
   uiWorkflow?: Record<string, unknown> | null;
@@ -195,6 +196,7 @@ export interface ComfyWorkflowSummary {
   updatedAt: string;
   contentHash: string;
   category: ComfyWorkflowCategory;
+  supportedModes?: ComfyWorkflowCategory[];
   bindingSource: "auto" | "custom" | "contract_nodes";
 }
 

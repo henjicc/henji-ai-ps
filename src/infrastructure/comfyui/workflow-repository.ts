@@ -102,6 +102,20 @@ export function isValidWorkflowPackage(
   if (typeof value.contentHash !== "string" || value.contentHash.length === 0) {
     return false;
   }
+  if (
+    value.supportedModes !== undefined &&
+    (!Array.isArray(value.supportedModes) ||
+      !value.supportedModes.every(
+        (m) =>
+          m === "edit" ||
+          m === "generate" ||
+          m === "erase" ||
+          m === "upscale" ||
+          m === "tool",
+      ))
+  ) {
+    return false;
+  }
   if (!isComfyApiPrompt(value.prompt)) return false;
   if (!isPlainObject(value.binding)) return false;
   if (

@@ -201,6 +201,7 @@ function buildHenjiccMediaStateJson(
     promptText?: string;
     width?: number;
     height?: number;
+    taskMode?: "auto" | "generate" | "edit" | "erase";
   },
 ): string {
   let base: Record<string, unknown> = {};
@@ -249,6 +250,10 @@ function buildHenjiccMediaStateJson(
     if (options.invertMask !== undefined) {
       state.invert_mask = Boolean(options.invertMask);
     }
+  }
+
+  if (options.taskMode) {
+    state.task_mode = options.taskMode;
   }
 
   if (
@@ -332,6 +337,12 @@ export function compileRuntimePrompt(
     );
     const maxRefs = refBinding?.maxCount ?? refPaths.length;
     const slicedRefs = refPaths.slice(0, maxRefs);
+    const taskMode =
+      payload._comfyIsEditMode === true
+        ? ("edit" as const)
+        : payload._comfyIsEditMode === false
+          ? ("generate" as const)
+          : undefined;
     node.inputs.media = buildHenjiccMediaStateJson(String(node.inputs.media), {
       sourcePath:
         inputs.sourceImage?.nodeId === nodeId ? input.uploadedSourcePath : undefined,
@@ -341,11 +352,13 @@ export function compileRuntimePrompt(
       invertMask:
         inputs.mask?.nodeId === nodeId ? inputs.mask.invert : undefined,
       promptText:
-        inputs.prompt?.nodeId === nodeId && typeof payload.prompt === "string"
+        (inputs.prompt?.nodeId === nodeId || !inputs.prompt) &&
+        typeof payload.prompt === "string"
           ? payload.prompt
           : undefined,
       width: inputs.size?.superLoaderNodeId === nodeId ? snappedWidth : undefined,
       height: inputs.size?.superLoaderNodeId === nodeId ? snappedHeight : undefined,
+      taskMode,
     });
   }
 

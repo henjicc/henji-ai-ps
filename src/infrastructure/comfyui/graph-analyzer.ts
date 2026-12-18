@@ -54,6 +54,7 @@ export interface GraphAnalyzerLayerInputOverride {
 export interface GraphAnalyzerOverrides {
   name?: string;
   category?: ComfyWorkflowCategory;
+  supportedModes?: ComfyWorkflowCategory[];
   showNodes?: GraphAnalyzerShowNodeOverride[];
   hideNodes?: GraphAnalyzerHideNodeOverride[];
   outputRoles?: Record<string, GraphAnalyzerOutputRoleOverride>;
@@ -163,6 +164,24 @@ const MODEL_LOADER_FIELDS = new Set<string>([
   "segm_detector",
 ]);
 
+const SUPER_OUTPUT_NAMES = [
+  "media",
+  "prompt",
+  "has_images",
+  "first_last",
+  "preset",
+  "primary_image",
+  "primary_mask",
+  "has_mask",
+] as const;
+
+const SUPER_OUTPUT_ALIASES: Record<string, string> = {
+  "Preset size": "preset",
+  "Primary image": "primary_image",
+  "Primary mask": "primary_mask",
+  "Has mask": "has_mask",
+};
+
 const SAMPLER_OR_GUIDER_CLASSES = new Set<string>([
   "KSampler",
   "KSamplerAdvanced",
@@ -175,18 +194,29 @@ const SAMPLER_OR_GUIDER_CLASSES = new Set<string>([
   "TextEncodeQwenImageEdit",
   "TextEncodeQwenImageEditPlus",
   "TextEncodeQwenImage21",
+  "TextEncodeFibo2",
+  "TextEncodeMOSSImageEdit",
+  "TextEncodeMingImageEdit",
+  "MiniMaxH3ImageConditioning",
+  "SenseNovaConditioning",
 ]);
 
 const DIRECT_PROMPT_ENCODER_CLASSES = new Set<string>([
   "TextEncodeQwenImageEdit",
   "TextEncodeQwenImageEditPlus",
   "TextEncodeQwenImage21",
+  "TextEncodeFibo2",
+  "TextEncodeMingImageEdit",
+  "MiniMaxH3ImageConditioning",
 ]);
 
 const EMPTY_LATENT_CLASSES = new Set<string>([
   "EmptyLatentImage",
   "EmptySD3LatentImage",
   "EmptyFlux2LatentImage",
+  "EmptyHiDreamO1LatentImage",
+  "EmptyQwenImageLayeredLatentImage",
+  "MiniMaxH3ImageConditioning",
   "EmptyHunyuanLatentVideo",
   "EmptyMochiLatentVideo",
   "EmptyLTXVLatentVideo",
@@ -200,6 +230,7 @@ const SEED_NODE_FIELDS: Record<string, string[]> = {
   KSamplerAdvanced: ["noise_seed"],
   SamplerCustom: ["noise_seed"],
   RandomNoise: ["noise_seed"],
+  Ideogram46MagicPrompt: ["seed"],
   FaceDetailer: ["seed"],
   DetailerForEach: ["seed"],
   UltimateSDUpscale: ["seed"],
@@ -278,6 +309,25 @@ const ALL_VANILLA_OUTPUT_CLASSES = new Set<string>([
   ...PREVIEW_OUTPUT_CLASSES,
 ]);
 
+const MULTIPLE_OF_32_CLASSES = new Set<string>([
+  "Ideogram4Scheduler",
+  "Ideogram46MagicPrompt",
+  "Ideogram46Snapback",
+  "MiniMaxH3ImageConditioning",
+  "EmptyHiDreamO1LatentImage",
+  "SenseNovaConditioning",
+  "HiDreamO1ReferenceImages",
+  "ReferenceMultiLatent",
+  "TextEncodeFibo2",
+  "TextEncodeMOSSImageEdit",
+  "MOSSImageControl",
+  "TextEncodeMingImageEdit",
+  "TextEncodeQwenImage21",
+]);
+
+const MULTIPLE_OF_32_MODEL_PATTERN =
+  /(?:ideogram[-_ ]?4|minimax[-_ ]?h3|h3[-_ ]?image|sensenova|hidream[-_ ]?o1|moss[-_ ]?image|ming[-_ ]?image|fibo[-_ ]?2|qwen[-_ ]?image[-_ ]?2\.?1|flux[-_ ]?3)/i;
+
 const MULTIPLE_OF_16_CLASSES = new Set<string>([
   "EmptySD3LatentImage",
   "EmptyFlux2LatentImage",
@@ -287,7 +337,6 @@ const MULTIPLE_OF_16_CLASSES = new Set<string>([
   "ModelSamplingAuraFlow",
   "TextEncodeQwenImageEdit",
   "TextEncodeQwenImageEditPlus",
-  "TextEncodeQwenImage21",
   "CLIPTextEncodeFlux",
   "CLIPTextEncodeSD3",
   "EmptyChromaLatentImage",
@@ -496,6 +545,11 @@ function isStringPassThroughNode(classType: string): boolean {
     classType === "PrimitiveNode" ||
     classType === "StringLiteral" ||
     classType === "Text Multiline" ||
+    classType === "Ideogram46MagicPrompt" ||
+    classType === "Flux3LayoutPrompt" ||
+    classType === "MOSSImageLayoutPrompt" ||
+    classType === "BuildJsonPromptIdeogram" ||
+    classType === "ComfySwitchNode" ||
     /^ShowText/i.test(classType)
   );
 }
@@ -510,18 +564,21 @@ function traceUpstreamStringLiteral(
   const node = graph.prompt[startNodeId];
   if (!node) return null;
 
-  const candidateFields = [
-    "prompt",
-    "text",
-    "value",
-    "string",
-    "string_a",
-    "text_a",
-    "t5xxl",
-    "clip_l",
-    "text_g",
-    "text_l",
-  ];
+  const candidateFields =
+    node.class_type === "ComfySwitchNode"
+      ? ["on_true", "on_false"]
+      : [
+          "prompt",
+          "text",
+          "value",
+          "string",
+          "string_a",
+          "text_a",
+          "t5xxl",
+          "clip_l",
+          "text_g",
+          "text_l",
+        ];
 
   for (const field of candidateFields) {
     if (!(field in node.inputs)) continue;
@@ -581,7 +638,8 @@ function isTextEncoderClass(classType: string): boolean {
   return (
     DIRECT_PROMPT_ENCODER_CLASSES.has(classType) ||
     /TextEncode/i.test(classType) ||
-    classType === "CLIPTextEncode"
+    classType === "CLIPTextEncode" ||
+    classType === "MiniMaxH3ImageConditioning"
   );
 }
 
@@ -592,6 +650,11 @@ function isConditioningPassThrough(classType: string): boolean {
     classType === "InpaintModelConditioning" ||
     /^ControlNetApply/i.test(classType) ||
     classType === "ReferenceLatent" ||
+    classType === "ReferenceMultiLatent" ||
+    classType === "HiDreamO1ReferenceImages" ||
+    classType === "MOSSImageControl" ||
+    classType === "SenseNovaConditioning" ||
+    classType === "FluxKontextMultiReferenceLatentMethod" ||
     classType === "StyleModelApply" ||
     classType === "DifferentialDiffusion"
   );
@@ -679,6 +742,32 @@ function inferPrompts(
           field: target.field,
           kind: "text",
         };
+      }
+    }
+    if (!negativeBinding && "negative_prompt" in node.inputs) {
+      const rawNeg = node.inputs.negative_prompt;
+      if (typeof rawNeg === "string") {
+        negativeBinding = { nodeId, field: "negative_prompt" };
+      } else {
+        const negLink = parseLink(rawNeg);
+        if (
+          negLink &&
+          graph.prompt[negLink.sourceNodeId] &&
+          isStringPassThroughNode(graph.prompt[negLink.sourceNodeId].class_type)
+        ) {
+          const negTarget = traceUpstreamStringLiteral(
+            graph,
+            negLink.sourceNodeId,
+          );
+          if (
+            negTarget &&
+            (!promptBinding ||
+              fieldKey(negTarget.nodeId, negTarget.field) !==
+                fieldKey(promptBinding.nodeId, promptBinding.field))
+          ) {
+            negativeBinding = negTarget;
+          }
+        }
       }
     }
   }
@@ -887,7 +976,10 @@ function isMaskHit(hit: DownstreamHit): boolean {
   return hit.targetField === "mask" || hit.targetField === "noise_mask";
 }
 
-function scoreSourceImageCandidate(hits: DownstreamHit[]): {
+function scoreSourceImageCandidate(
+  hits: DownstreamHit[],
+  graph?: GraphIndex,
+): {
   sourceScore: number;
   isReference: boolean;
 } {
@@ -917,12 +1009,53 @@ function scoreSourceImageCandidate(hits: DownstreamHit[]): {
     } else if (cls === "ReferenceLatent") {
       hitsReferenceLatent = true;
       isReference = true;
-    } else if (DIRECT_PROMPT_ENCODER_CLASSES.has(cls)) {
-      if (field === "image" || field === "image1") {
+    } else if (cls === "ReferenceMultiLatent") {
+      if (field === "images.image0" || field === "images.image_0") {
         sourceScore = Math.max(sourceScore, 85);
-      } else if (/^image[_]?[2-9]\d*$|^ref_image/i.test(field)) {
+      } else if (/^images\.image_?[1-9]\d*$|^images$/i.test(field)) {
         isReference = true;
       }
+    } else if (
+      cls === "MiniMaxH3ImageConditioning" ||
+      cls === "TextEncodeMOSSImageEdit"
+    ) {
+      if (field === "images.image_0" || field === "images.image0") {
+        sourceScore = Math.max(sourceScore, 85);
+      } else if (/^images\.image_?[1-9]\d*$/i.test(field)) {
+        isReference = true;
+      }
+    } else if (
+      DIRECT_PROMPT_ENCODER_CLASSES.has(cls) ||
+      cls === "HiDreamO1ReferenceImages" ||
+      cls === "Ideogram46MagicPrompt"
+    ) {
+      if (
+        field === "image" ||
+        field === "image1" ||
+        field === "images.image_1" ||
+        field === "images.image1"
+      ) {
+        sourceScore = Math.max(sourceScore, 85);
+      } else if (/^(?:images\.)?image_?[2-9]\d*$|^ref_image/i.test(field)) {
+        isReference = true;
+      }
+    } else if (
+      (cls === "Ideogram46Snapback" || cls === "HenjiccPixelSnapback") &&
+      field === "reference"
+    ) {
+      sourceScore = Math.max(sourceScore, 70);
+    } else if (cls === "AnimaLLLiteApply" && field === "image") {
+      const targetNode = graph?.prompt[hit.targetNodeId];
+      if (targetNode && parseLink(targetNode.inputs.mask)) {
+        sourceScore = Math.max(sourceScore, 85);
+      } else {
+        isReference = true;
+      }
+    } else if (
+      cls === "MOSSImageControl" &&
+      (field === "color_map" || field === "depth_map")
+    ) {
+      isReference = true;
     } else if (cls === "ImageUpscaleWithModel" && field === "image") {
       sourceScore = Math.max(sourceScore, 80);
     } else if (
@@ -932,7 +1065,7 @@ function scoreSourceImageCandidate(hits: DownstreamHit[]): {
       sourceScore = Math.max(sourceScore, 75);
     } else if (
       REF_IMAGE_CONSUMER_PATTERN.test(cls) ||
-      /^image[_]?[2-9]\d*$|^ref_image/i.test(field)
+      /^(?:images\.)?image_?[2-9]\d*$|^ref_image/i.test(field)
     ) {
       isReference = true;
     }
@@ -1005,7 +1138,10 @@ function inferImagesAndMasks(
       mask = { nodeId, field: "image", kind: "load_image_alpha" };
     }
 
-    const { sourceScore, isReference } = scoreSourceImageCandidate(imageHits);
+    const { sourceScore, isReference } = scoreSourceImageCandidate(
+      imageHits,
+      graph,
+    );
     if (sourceScore > 0) {
       sourceCandidates.push({ nodeId, score: sourceScore, isReference });
     } else if (isReference) {
@@ -1060,6 +1196,12 @@ function inferMultipleOf(
   requirements: ComfyWorkflowRequirements,
 ): number {
   for (const cls of requirements.nodeClasses) {
+    if (MULTIPLE_OF_32_CLASSES.has(cls)) return 32;
+  }
+  for (const ref of requirements.modelRefs) {
+    if (MULTIPLE_OF_32_MODEL_PATTERN.test(ref.value)) return 32;
+  }
+  for (const cls of requirements.nodeClasses) {
     if (MULTIPLE_OF_16_CLASSES.has(cls)) return 16;
   }
   for (const ref of requirements.modelRefs) {
@@ -1069,6 +1211,7 @@ function inferMultipleOf(
     const node = graph.prompt[nodeId];
     if (node.class_type === "DualCLIPLoader" || node.class_type === "CLIPLoader") {
       const typeVal = String(node.inputs.type ?? "");
+      if (MULTIPLE_OF_32_MODEL_PATTERN.test(typeVal)) return 32;
       if (MULTIPLE_OF_16_MODEL_PATTERN.test(typeVal)) return 16;
     }
   }
@@ -1155,7 +1298,11 @@ function extractRequirements(graph: GraphIndex): ComfyWorkflowRequirements {
     classSet.add(node.class_type);
 
     for (const [field, value] of Object.entries(node.inputs)) {
-      if (!MODEL_LOADER_FIELDS.has(field)) continue;
+      const isModelField =
+        MODEL_LOADER_FIELDS.has(field) ||
+        (node.class_type === "ModelPatchLoader" && field === "name") ||
+        /^loras\.\d+\.lora_name$/.test(field);
+      if (!isModelField) continue;
       if (typeof value !== "string" || value.trim().length === 0) continue;
       const key = `${node.class_type}\0${field}\0${value}`;
       if (refSeen.has(key)) continue;
@@ -1700,10 +1847,96 @@ function parseContractOutputNode(
   };
 }
 
+function parseSuperLoaderMediaState(
+  node: ComfyPromptNode | undefined,
+): Record<string, unknown> | null {
+  const raw = node?.inputs?.media;
+  if (typeof raw !== "string" || !raw.trim()) return null;
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    return isPlainObject(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function superLoaderSlotName(
+  parsedMedia: Record<string, unknown> | null,
+  slotIndex: number,
+): string {
+  const names = parsedMedia?._output_names;
+  if (Array.isArray(names) && slotIndex < names.length) {
+    const raw = names[slotIndex];
+    if (typeof raw === "string") {
+      return SUPER_OUTPUT_ALIASES[raw] ?? raw;
+    }
+  }
+  return SUPER_OUTPUT_NAMES[slotIndex] ?? "";
+}
+
+function normalizeSupportedModes(
+  raw: readonly ComfyWorkflowCategory[] | undefined,
+): ComfyWorkflowCategory[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const seen = new Set<ComfyWorkflowCategory>();
+  const modes: ComfyWorkflowCategory[] = [];
+  for (const item of raw) {
+    if (VALID_CATEGORIES.has(item) && !seen.has(item)) {
+      seen.add(item);
+      modes.push(item);
+    }
+  }
+  return modes.length > 0 ? modes : undefined;
+}
+
+function isSwitchClass(classType: string): boolean {
+  return classType === "ComfySwitchNode" || /switch/i.test(classType);
+}
+
+function inferSupportedModes(
+  graph: GraphIndex,
+  inputs: ComfyWorkflowBinding["inputs"],
+  category: ComfyWorkflowCategory,
+  superLoaderId: string | undefined,
+  parsedSuperMedia: Record<string, unknown> | null,
+  overrideModes?: ComfyWorkflowCategory[],
+): ComfyWorkflowCategory[] | undefined {
+  const normalizedOverride = normalizeSupportedModes(overrideModes);
+  if (normalizedOverride) return normalizedOverride;
+
+  if (category !== "edit" || !inputs.prompt || !inputs.sourceImage) {
+    return undefined;
+  }
+
+  if (superLoaderId) {
+    for (const edge of graph.outgoing.get(superLoaderId) ?? []) {
+      const slotName = superLoaderSlotName(parsedSuperMedia, edge.sourceSlot);
+      const target = graph.prompt[edge.targetNodeId];
+      if (target && slotName === "has_images" && isSwitchClass(target.class_type)) {
+        return ["edit", "generate"];
+      }
+    }
+  }
+
+  for (const nodeId of graph.sortedNodeIds) {
+    if (graph.prompt[nodeId].class_type !== "HenjiccQwenReferenceList") continue;
+    for (const edge of graph.outgoing.get(nodeId) ?? []) {
+      if (edge.sourceSlot !== 1) continue;
+      const target = graph.prompt[edge.targetNodeId];
+      if (target && isSwitchClass(target.class_type)) {
+        return ["edit", "generate"];
+      }
+    }
+  }
+
+  return undefined;
+}
+
 function hasCustomOverrides(overrides?: GraphAnalyzerOverrides): boolean {
   if (!overrides) return false;
   return Boolean(
     overrides.category ||
+      (overrides.supportedModes && overrides.supportedModes.length > 0) ||
       (overrides.showNodes && overrides.showNodes.length > 0) ||
       (overrides.hideNodes && overrides.hideNodes.length > 0) ||
       (overrides.outputRoles && Object.keys(overrides.outputRoles).length > 0) ||
@@ -1784,36 +2017,75 @@ export function analyzeComfyApiPrompt(
 
   // Contract: HenjiccSuperLoader
   const superLoaderNode = superLoaderId ? graph.prompt[superLoaderId] : undefined;
+  let parsedSuperMedia: Record<string, unknown> | null = null;
   if (superLoaderId && superLoaderNode) {
     const usesNativeMediaJson = typeof superLoaderNode.inputs.media === "string";
     if (usesNativeMediaJson) {
-      inputs.prompt = {
-        nodeId: superLoaderId,
-        field: "media",
-        kind: "super_loader",
-      };
-      inputs.sourceImage = {
-        nodeId: superLoaderId,
-        field: "media",
-        kind: "super_loader",
-      };
-      inputs.mask = {
-        nodeId: superLoaderId,
-        field: "media",
-        kind: "super_loader",
-      };
-      inputs.referenceImages = [
-        {
+      parsedSuperMedia = parseSuperLoaderMediaState(superLoaderNode);
+      const outgoing = graph.outgoing.get(superLoaderId) ?? [];
+      const connectedSlots = new Set(
+        outgoing.map((edge) =>
+          superLoaderSlotName(parsedSuperMedia, edge.sourceSlot),
+        ),
+      );
+      const hasConnections = connectedSlots.size > 0;
+      const usesMedia = !hasConnections || connectedSlots.has("media");
+      const usesPrompt =
+        !hasConnections || connectedSlots.has("prompt") || usesMedia;
+      const usesPrimaryImage =
+        !hasConnections || connectedSlots.has("primary_image") || usesMedia;
+      const usesPrimaryMask =
+        !hasConnections ||
+        connectedSlots.has("primary_mask") ||
+        connectedSlots.has("has_mask") ||
+        Boolean(parsedSuperMedia?.mask_path);
+      const usesPreset = !hasConnections || connectedSlots.has("preset");
+
+      if (usesPrompt) {
+        inputs.prompt = {
           nodeId: superLoaderId,
           field: "media",
           kind: "super_loader",
-          maxCount: 10,
-        },
-      ];
-      inputs.size = {
-        superLoaderNodeId: superLoaderId,
-        multipleOf: inferMultipleOf(graph, requirements),
-      };
+        };
+      }
+      if (usesPrimaryImage) {
+        inputs.sourceImage = {
+          nodeId: superLoaderId,
+          field: "media",
+          kind: "super_loader",
+        };
+      }
+      if (usesPrimaryMask) {
+        inputs.mask = {
+          nodeId: superLoaderId,
+          field: "media",
+          kind: "super_loader",
+          ...(parsedSuperMedia?.invert_mask === true ? { invert: true } : {}),
+        };
+      }
+      if (usesMedia) {
+        const profile = parsedSuperMedia?.profile;
+        const maxRefs =
+          profile === "minimax_image"
+            ? 16
+            : profile === "qwen" || profile === "ideogram4" || profile === "flux3"
+              ? 10
+              : 8;
+        inputs.referenceImages = [
+          {
+            nodeId: superLoaderId,
+            field: "media",
+            kind: "super_loader",
+            maxCount: maxRefs,
+          },
+        ];
+      }
+      if (usesPreset || resolutionBoardId) {
+        inputs.size = {
+          superLoaderNodeId: superLoaderId,
+          multipleOf: inferMultipleOf(graph, requirements),
+        };
+      }
     } else {
       inputs.prompt = {
         nodeId: superLoaderId,
@@ -1991,12 +2263,20 @@ export function analyzeComfyApiPrompt(
   const inferredSeeds = inferSeeds(graph);
   if (inferredSeeds) inputs.seeds = inferredSeeds;
 
-  // --- 3. Category, outputs, curated params, cropStitch ---
+  // --- 3. Category, supportedModes, outputs, curated params, cropStitch ---
   const category = inferCategory(
     graph,
     inputs,
     superLoaderNode,
     overrides?.category,
+  );
+  const supportedModes = inferSupportedModes(
+    graph,
+    inputs,
+    category,
+    superLoaderId,
+    parsedSuperMedia,
+    overrides?.supportedModes,
   );
 
   const defaultContractOutputRole: ComfyOutputRole =
@@ -2083,6 +2363,7 @@ export function analyzeComfyApiPrompt(
     updatedAt: options.updatedAt ?? new Date().toISOString(),
     contentHash,
     category,
+    ...(supportedModes ? { supportedModes } : {}),
     bindingSource,
     prompt,
     uiWorkflow: options.uiWorkflow ?? null,

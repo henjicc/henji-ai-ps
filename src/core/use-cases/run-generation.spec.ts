@@ -962,4 +962,141 @@ describe("runGeneration provider gate", () => {
       data: new Uint8Array([10, 30, 15, 40]),
     });
   });
+
+  it("skips PS canvas/mask capture and normalizes edit_result -> generated_layer when running a dual-mode workflow in Generate mode", async () => {
+    saveComfyUiConfig({ enabled: true, baseUrl: "http://127.0.0.1:8188" });
+
+    const dualPkg: HenjiWorkflowPackage = {
+      schemaVersion: 1,
+      id: "dual-ideogram",
+      name: "Dual Ideogram",
+      revision: 1,
+      updatedAt: "2026-12-19T00:00:00Z",
+      contentHash: "def456",
+      category: "edit",
+      supportedModes: ["edit", "generate"],
+      bindingSource: "contract_nodes",
+      prompt: {
+        "1": {
+          class_type: "HenjiccSuperLoader",
+          inputs: {
+            media: JSON.stringify({
+              version: 1,
+              profile: "ideogram4",
+              items: [],
+              prompt: [],
+            }),
+          },
+        },
+        "2": {
+          class_type: "HenjiccLayerInput",
+          inputs: { image: "", role_name: "Depth", required: false },
+        },
+        "3": {
+          class_type: "HenjiccOutput",
+          inputs: { images: ["1", 5], output_mode: "edit_result" },
+        },
+      },
+      binding: {
+        inputs: {
+          prompt: { nodeId: "1", field: "media", kind: "super_loader" },
+          sourceImage: { nodeId: "1", field: "media", kind: "super_loader" },
+          mask: { nodeId: "1", field: "media", kind: "super_loader" },
+          layers: [
+            {
+              id: "depth",
+              nodeId: "2",
+              field: "image",
+              label: "Depth",
+              required: false,
+            },
+          ],
+          size: { superLoaderNodeId: "1", multipleOf: 32 },
+        },
+        params: [],
+        outputs: [
+          {
+            nodeId: "3",
+            role: "edit_result",
+            postProcess: "align_and_blend",
+          },
+        ],
+        cropStitch: { enabled: true, contextPaddingRatio: 0.35, minPaddingPx: 64 },
+      },
+      requirements: {
+        nodeClasses: ["HenjiccSuperLoader", "HenjiccLayerInput", "HenjiccOutput"],
+        modelRefs: [],
+      },
+    };
+
+    configureComfyUiRuntimeForTests({
+      records: [
+        {
+          pkg: dualPkg,
+          enabled: true,
+          hidden: false,
+          source: "synced",
+          importedAt: "2026-12-19T00:00:00Z",
+        },
+      ],
+    });
+
+    const comfyModel = compileWorkflowToModel(dualPkg);
+    expect(comfyModel.capabilities.generate).toBe(true);
+    expect(comfyModel.capabilities.edit).toBe(true);
+
+    captureComfyCanvasAndMask.mockClear();
+    captureComfyLayer.mockResolvedValue({
+      width: 64,
+      height: 64,
+      channels: 4,
+      format: "raw-rgba8",
+      data: new Uint8Array(64 * 64 * 4).fill(64),
+    });
+
+    const execute = vi.fn(async () => ({
+      promptId: "pid-dual-t2i",
+      resultUrls: ["data:image/png;base64,BBBB"],
+      outputs: [
+        {
+          nodeId: "3",
+          resultIndex: 0,
+          role: "edit_result" as const,
+          postProcess: "align_and_blend" as const,
+        },
+      ],
+    }));
+
+    const result = await runGeneration({
+      model: comfyModel,
+      prompt: "editorial studio portrait",
+      isEditMode: false,
+      snapRatio: false,
+      controls: { modelParams: { __layer__depth: "88" } },
+      requestId: "task-dual-gen",
+      targetDocumentId: 9,
+      comfyUiGenerationBridge: { execute } as unknown as ComfyUiGenerationBridge,
+    });
+
+    expect(captureComfyCanvasAndMask).not.toHaveBeenCalled();
+    expect(execute).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sourceMedia: undefined,
+        maskMedia: undefined,
+        layerMedia: expect.objectContaining({ depth: expect.any(Object) }),
+        payload: expect.objectContaining({
+          _comfyIsEditMode: false,
+          prompt: "editorial studio portrait",
+        }),
+      }),
+    );
+    expect(result.comfyToolResult?.outputs).toEqual([
+      {
+        nodeId: "3",
+        resultIndex: 0,
+        role: "generated_layer",
+        postProcess: "raw",
+      },
+    ]);
+  });
 });

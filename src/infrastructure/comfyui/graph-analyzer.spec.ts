@@ -554,4 +554,198 @@ describe("ComfyUI graph analyzer", () => {
       reason: null,
     });
   });
+
+  it("analyzes 2026 model graphs (Ideogram 4.6, MOSS Edit, Qwen 2.1, LoadLoraModel, ModelPatchLoader) and dual-mode SuperLoader switches", () => {
+    const ideoPrompt: ComfyApiPrompt = {
+      "1": { class_type: "LoadImage", inputs: { image: "src.png" } },
+      "2": { class_type: "LoadImage", inputs: { image: "ref.png" } },
+      "3": {
+        class_type: "Ideogram46MagicPrompt",
+        inputs: {
+          prompt: "Warm bookstore background",
+          seed: 42,
+          "images.image1": ["1", 0],
+          "images.image2": ["2", 0],
+        },
+      },
+      "4": {
+        class_type: "ComfySwitchNode",
+        inputs: { switch: true, on_true: ["3", 0], on_false: "fallback" },
+      },
+      "5": {
+        class_type: "CLIPTextEncode",
+        inputs: { text: ["4", 0], clip: ["10", 0] },
+      },
+      "6": {
+        class_type: "ReferenceMultiLatent",
+        inputs: {
+          positive: ["5", 0],
+          "images.image0": ["1", 0],
+          "images.image1": ["2", 0],
+        },
+      },
+      "7": {
+        class_type: "EmptyFlux2LatentImage",
+        inputs: { width: 1024, height: 1024, batch_size: 1 },
+      },
+      "8": {
+        class_type: "Ideogram4Scheduler",
+        inputs: { width: 1024, height: 1024 },
+      },
+      "9": {
+        class_type: "SamplerCustomAdvanced",
+        inputs: { guider: ["11", 0], sigmas: ["8", 0], latent_image: ["7", 0] },
+      },
+      "10": {
+        class_type: "CLIPLoader",
+        inputs: { clip_name: "qwen3vl_8b.safetensors", type: "ideogram4" },
+      },
+      "11": { class_type: "BasicGuider", inputs: { conditioning: ["6", 0] } },
+      "12": {
+        class_type: "Ideogram46Snapback",
+        inputs: { image: ["9", 0], reference: ["1", 0], mask: ["1", 1] },
+      },
+      "13": {
+        class_type: "SaveImage",
+        inputs: { images: ["12", 0], filename_prefix: "ideo" },
+      },
+    };
+    const ideoPkg = analyzeComfyApiPrompt(ideoPrompt, {
+      name: "Ideogram 4.6 Edit",
+    });
+    expect(ideoPkg.category).toBe("edit");
+    expect(ideoPkg.binding.inputs.prompt).toEqual({
+      nodeId: "3",
+      field: "prompt",
+      kind: "text",
+    });
+    expect(ideoPkg.binding.inputs.sourceImage).toEqual({
+      nodeId: "1",
+      field: "image",
+      kind: "load_image",
+    });
+    expect(ideoPkg.binding.inputs.mask).toEqual({
+      nodeId: "1",
+      field: "image",
+      kind: "load_image_alpha",
+    });
+    expect(ideoPkg.binding.inputs.referenceImages).toEqual([
+      { nodeId: "2", field: "image", kind: "load_image", maxCount: 1 },
+    ]);
+    expect(ideoPkg.binding.inputs.size?.multipleOf).toBe(32);
+
+    const dualPrompt: ComfyApiPrompt = {
+      "1": {
+        class_type: "HenjiccSuperLoader",
+        inputs: {
+          media: JSON.stringify({
+            version: 1,
+            profile: "ideogram4",
+            items: [],
+            prompt: [],
+          }),
+        },
+      },
+      "2": {
+        class_type: "ComfySwitchNode",
+        inputs: { switch: ["1", 2], on_true: ["3", 0], on_false: ["4", 0] },
+      },
+      "2b": {
+        class_type: "HenjiccQwenReferenceList",
+        inputs: { media: ["1", 0], reference_megapixels: 1.0, alignment: "32" },
+      },
+      "3": {
+        class_type: "EmptyFlux2LatentImage",
+        inputs: { width: 1024, height: 1024 },
+      },
+      "4": {
+        class_type: "EmptyFlux2LatentImage",
+        inputs: { width: 1024, height: 1024 },
+      },
+      "5": {
+        class_type: "TextEncodeQwenImage21",
+        inputs: {
+          prompt: ["1", 1],
+          negative_prompt: "blurry",
+          "images.image_1": ["1", 5],
+          "images.image_2": ["2b", 0],
+        },
+      },
+      "6": {
+        class_type: "KSampler",
+        inputs: {
+          positive: ["5", 0],
+          negative: ["5", 1],
+          latent_image: ["2", 0],
+          seed: 1,
+          denoise: 1,
+        },
+      },
+      "7": {
+        class_type: "HenjiccOutput",
+        inputs: { images: ["6", 0], output_mode: "edit_result" },
+      },
+    };
+    const dualPkg = analyzeComfyApiPrompt(dualPrompt, {
+      name: "Dual Mode Edit + T2I",
+    });
+    expect(dualPkg.category).toBe("edit");
+    expect(dualPkg.supportedModes).toEqual(["edit", "generate"]);
+    expect(dualPkg.binding.inputs.size?.multipleOf).toBe(32);
+    expect(dualPkg.binding.inputs.negativePrompt).toEqual({
+      nodeId: "5",
+      field: "negative_prompt",
+    });
+
+    const mossPrompt: ComfyApiPrompt = {
+      "1": { class_type: "LoadImage", inputs: { image: "a.png" } },
+      "2": {
+        class_type: "TextEncodeMOSSImageEdit",
+        inputs: { prompt: "worst quality", "images.image_0": ["1", 0] },
+      },
+      "3": {
+        class_type: "TextEncodeMOSSImageEdit",
+        inputs: { prompt: "change coat to black", "images.image_0": ["1", 0] },
+      },
+      "4": {
+        class_type: "LoadLoraModel",
+        inputs: { "loras.0.lora_name": "moss_edit.safetensors" },
+      },
+      "5": {
+        class_type: "ModelPatchLoader",
+        inputs: { name: "anima-lllite-depth-1.safetensors" },
+      },
+      "6": {
+        class_type: "KSampler",
+        inputs: {
+          model: ["4", 0],
+          positive: ["3", 0],
+          negative: ["2", 0],
+          seed: 7,
+          denoise: 1,
+        },
+      },
+      "7": { class_type: "SaveImage", inputs: { images: ["6", 0] } },
+    };
+    const mossPkg = analyzeComfyApiPrompt(mossPrompt, { name: "MOSS Edit" });
+    expect(mossPkg.binding.inputs.prompt).toEqual({
+      nodeId: "3",
+      field: "prompt",
+      kind: "text",
+    });
+    expect(mossPkg.binding.inputs.negativePrompt).toEqual({
+      nodeId: "2",
+      field: "prompt",
+    });
+    expect(mossPkg.requirements.modelRefs).toContainEqual({
+      classType: "LoadLoraModel",
+      field: "loras.0.lora_name",
+      value: "moss_edit.safetensors",
+    });
+    expect(mossPkg.requirements.modelRefs).toContainEqual({
+      classType: "ModelPatchLoader",
+      field: "name",
+      value: "anima-lllite-depth-1.safetensors",
+    });
+  });
 });

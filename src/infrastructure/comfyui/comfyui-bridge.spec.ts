@@ -497,4 +497,54 @@ describe("ComfyUiGenerationBridge", () => {
     expect(compiled["2"].inputs.height).toBe(768);
     expect(compiled["2"].inputs.mode).toBe("custom");
   });
+
+  it("compiles dual-mode SuperLoader prompt in Generate mode with task_mode='generate' and empty items when no source/refs uploaded", () => {
+    const pkg = analyzeComfyApiPrompt(
+      {
+        "1": {
+          class_type: "HenjiccSuperLoader",
+          inputs: {
+            media: JSON.stringify({
+              version: 1,
+              profile: "ideogram4",
+              items: [],
+              prompt: [],
+            }),
+          },
+        },
+        "2": {
+          class_type: "ComfySwitchNode",
+          inputs: { switch: ["1", 2], on_true: ["3", 0], on_false: ["4", 0] },
+        },
+        "2b": {
+          class_type: "HenjiccQwenReferenceList",
+          inputs: { media: ["1", 0], reference_megapixels: 1.0, alignment: "32" },
+        },
+        "3": { class_type: "EmptyFlux2LatentImage", inputs: { width: 1024, height: 1024 } },
+        "4": { class_type: "EmptyFlux2LatentImage", inputs: { width: 1024, height: 1024 } },
+        "5": { class_type: "HenjiccOutput", inputs: { images: ["2", 0], output_mode: "edit_result" } },
+      },
+      { id: "wf_dual_t2i", name: "Dual T2I" },
+    );
+
+    const model = compileWorkflowToModel(pkg);
+    const payload = model.createPayload({
+      prompt: "editorial film portrait",
+      width: 1024,
+      height: 1536,
+      isEditMode: false,
+    });
+    const compiled = compileRuntimePrompt({
+      workflow: pkg,
+      payload,
+      uploadedSourcePath: undefined,
+      uploadedMaskPath: undefined,
+    });
+
+    const parsedMedia = JSON.parse(String(compiled["1"].inputs.media)) as Record<string, unknown>;
+    expect(parsedMedia.items).toEqual([]);
+    expect(parsedMedia.mask_path).toBeUndefined();
+    expect(parsedMedia.task_mode).toBe("generate");
+    expect(parsedMedia.prompt).toEqual(["editorial film portrait"]);
+  });
 });

@@ -102,13 +102,17 @@ export function compileWorkflowToModel(
     (sum, binding) => sum + Math.max(1, binding.maxCount ?? 1),
     0,
   );
+  const modes =
+    pkg.supportedModes && pkg.supportedModes.length > 0
+      ? pkg.supportedModes
+      : [pkg.category];
   const supportsEdit =
-    pkg.category === "edit" ||
-    pkg.category === "erase" ||
-    (pkg.category === "tool" && Boolean(pkg.binding.inputs.sourceImage));
+    modes.includes("edit") ||
+    modes.includes("erase") ||
+    (modes.includes("tool") && Boolean(pkg.binding.inputs.sourceImage));
   const supportsGenerate =
-    pkg.category === "generate" ||
-    (pkg.category === "tool" && !pkg.binding.inputs.sourceImage);
+    modes.includes("generate") ||
+    (modes.includes("tool") && !pkg.binding.inputs.sourceImage);
 
   const capabilities: ModelCapabilities = {
     edit: supportsEdit,
@@ -121,7 +125,7 @@ export function compileWorkflowToModel(
     ...(totalMaxRefs > 0 && supportsGenerate
       ? { maxRefImagesGenerate: totalMaxRefs }
       : {}),
-    feather: pkg.category === "edit" || pkg.category === "erase",
+    feather: modes.includes("edit") || modes.includes("erase"),
     auto_size: false,
     multi_image: false,
   };
@@ -189,6 +193,7 @@ export function compileWorkflowToModel(
 
       const payload: GenPayload = {
         _comfyWorkflowId: pkg.id,
+        _comfyIsEditMode: Boolean(options.isEditMode),
         _comfyParams: comfyParams,
         _comfyLayerBindings: comfyLayerBindings,
         prompt: options.prompt ?? "",

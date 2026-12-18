@@ -567,10 +567,14 @@ async function runComfyUiGeneration(
     }
   }
 
+  const supportsGenerateMode =
+    pkg.category === "generate" ||
+    Boolean(pkg.supportedModes?.includes("generate"));
   const needsCanvasCapture =
     isEditMode ||
-    Boolean(pkg.binding.inputs.sourceImage) ||
-    Boolean(pkg.binding.inputs.mask);
+    (!supportsGenerateMode &&
+      (Boolean(pkg.binding.inputs.sourceImage) ||
+        Boolean(pkg.binding.inputs.mask)));
 
   let bounds: SelectionBounds;
   let cropPlan: CropStitchPlan;
@@ -753,9 +757,25 @@ async function runComfyUiGeneration(
     throw new Error(t("error_no_images"));
   }
 
+  const normalizedOutputs =
+    !isEditMode && supportsGenerateMode
+      ? executed.outputs.map((out) =>
+          out.role === "edit_result"
+            ? {
+                ...out,
+                role: "generated_layer" as const,
+                postProcess:
+                  out.postProcess === "align_and_blend"
+                    ? ("raw" as const)
+                    : out.postProcess,
+              }
+            : out,
+        )
+      : executed.outputs;
+
   const comfyToolResult: ComfyToolTaskResult = {
     ...baseToolResult,
-    outputs: executed.outputs,
+    outputs: normalizedOutputs,
   };
 
   return {
