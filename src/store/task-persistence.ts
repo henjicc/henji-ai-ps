@@ -124,7 +124,13 @@ const invalidAssets = new Set<string>();
 const inFlightAssetDownloads = new Map<string, Promise<void>>();
 
 function isNotFoundError(error: unknown): boolean {
-  if (!error || typeof error !== "object") return false;
+  if (!error) return false;
+  if (typeof error === "string") {
+    return /not found|couldn['’]?t (?:be )?found|could not (?:be )?found|couldn['’]?t find|could not find|cannot find|unable to find|missing entry|no such file|does not exist|doesn['’]?t exist|no entry|找不到/i.test(
+      error,
+    );
+  }
+  if (typeof error !== "object") return false;
   const code = "code" in error ? String(error.code) : "";
   const name = "name" in error ? String(error.name) : "";
   const message =
@@ -132,7 +138,9 @@ function isNotFoundError(error: unknown): boolean {
   return (
     code === "ENOENT" ||
     name === "NotFoundError" ||
-    /not found|missing entry|no such file|does not exist/i.test(message)
+    /not found|couldn['’]?t (?:be )?found|could not (?:be )?found|couldn['’]?t find|could not find|cannot find|unable to find|missing entry|no such file|does not exist|doesn['’]?t exist|no entry|找不到/i.test(
+      message,
+    )
   );
 }
 
@@ -193,10 +201,22 @@ async function deleteFolderRecursively(folder: RuntimeFolder): Promise<void> {
   await folder.delete();
 }
 
+async function findEntry(
+  folder: RuntimeFolder,
+  name: string,
+): Promise<RuntimeEntry | null> {
+  // Enumerating entries avoids UXP getEntry() throwing OS-localized missing-file
+  // messages (e.g. Chinese Windows "系统找不到指定的文件" or "Couldn't find entry")
+  // that vary across host versions and locales.
+  const entries = await folder.getEntries();
+  return entries.find((entry) => entry.name === name) ?? null;
+}
+
 async function cleanupLegacyDevHistoryFolder(): Promise<void> {
   try {
     const dataFolder = await fileSystem().getDataFolder();
-    const entry = await dataFolder.getEntry(LEGACY_HISTORY_FOLDER_NAME);
+    const entry = await findEntry(dataFolder, LEGACY_HISTORY_FOLDER_NAME);
+    if (!entry) return;
     if (entry.isFolder) {
       await deleteFolderRecursively(entry as RuntimeFolder);
     } else {
@@ -213,13 +233,11 @@ async function getHistoryFolder(
   create: boolean,
 ): Promise<RuntimeFolder | null> {
   const dataFolder = await fileSystem().getDataFolder();
-  try {
-    const entry = await dataFolder.getEntry(HISTORY_FOLDER_NAME);
+  const entry = await findEntry(dataFolder, HISTORY_FOLDER_NAME);
+  if (entry) {
     return entry.isFolder ? (entry as RuntimeFolder) : null;
-  } catch (error) {
-    if (!isNotFoundError(error)) throw error;
-    return create ? dataFolder.createFolder(HISTORY_FOLDER_NAME) : null;
   }
+  return create ? dataFolder.createFolder(HISTORY_FOLDER_NAME) : null;
 }
 
 async function getFile(
@@ -228,13 +246,8 @@ async function getFile(
 ): Promise<RuntimeFile | null> {
   if (!name || !/^[a-zA-Z0-9_.-]+$/.test(name) || name === "." || name === "..")
     return null;
-  try {
-    const entry = await folder.getEntry(name);
-    return entry.isFile ? (entry as RuntimeFile) : null;
-  } catch (error) {
-    if (isNotFoundError(error)) return null;
-    throw error;
-  }
+  const entry = await findEntry(folder, name);
+  return entry?.isFile ? (entry as RuntimeFile) : null;
 }
 
 function parseDataUrl(
@@ -1137,6 +1150,7 @@ export async function loadPersistedTaskHistory(
     try {
       if (!getTaskHistoryPersistenceEnabled()) {
         markReady();
+        reportHistoryIssue(null);
         return {};
       }
       // Clean up legacy unreleased dev history folder safely without crashing.
@@ -1145,6 +1159,7 @@ export async function loadPersistedTaskHistory(
       const folder = await getHistoryFolder(false);
       if (!folder) {
         markReady();
+        reportHistoryIssue(null);
         return {};
       }
 
@@ -1156,6 +1171,7 @@ export async function loadPersistedTaskHistory(
 
       if (primaryRead.status === "missing" && backupRead.status === "missing") {
         markReady();
+        reportHistoryIssue(null);
         return {};
       }
 

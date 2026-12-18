@@ -3,6 +3,8 @@ body {
     color: var(--uxp-host-text-color);
     padding: 0;
     margin: 0;
+    font-size: 12px;
+    line-height: 1.4;
     font-family:
         "Microsoft YaHei UI",
         "Microsoft YaHei",
@@ -128,6 +130,8 @@ uxp-panel {
     padding-bottom: 8px;
     border-bottom: 2px solid transparent;
     margin-bottom: -2px;
+    font-size: 12px;
+    font-weight: 400;
     /* Force label to shrink to text width */
     display: inline-block;
     width: auto;
@@ -228,10 +232,32 @@ uxp-panel {
 }
 
 .task-filter {
-    min-height: 38px;
     padding: 8px 12px 0;
     justify-content: flex-start;
     border-bottom: 1px solid var(--uxp-host-border-color);
+}
+
+.task-history-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 8px 12px;
+    background: rgba(235, 168, 52, 0.12);
+    border-bottom: 1px solid rgba(235, 168, 52, 0.28);
+    flex-shrink: 0;
+}
+
+.task-history-banner-text {
+    flex: 1;
+    min-width: 0;
+    margin-right: 8px;
+    font-size: 12px;
+    line-height: 1.45;
+    color: var(--uxp-host-text-color);
+}
+
+.task-history-banner sp-action-button {
+    flex-shrink: 0;
 }
 
 .task-icon-button {
@@ -242,11 +268,11 @@ uxp-panel {
 }
 
 .task-filter .sp-tab {
-    margin-right: 0;
+    margin-right: 16px;
 }
 
-.task-filter .sp-tab + .sp-tab {
-    margin-left: 28px;
+.task-filter .sp-tab:last-child {
+    margin-right: 0;
 }
 
 .task-filter .sp-tab[aria-disabled="true"] {
@@ -274,14 +300,13 @@ uxp-panel {
 }
 
 .task-document-heading {
-    min-height: 24px;
-    padding: 0 10px;
+    min-height: 26px;
+    padding: 6px 12px 4px;
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 8px;
     color: var(--uxp-host-text-color);
-    font-size: 10px;
+    font-size: 11px;
 }
 
 .task-document-heading span {
@@ -290,11 +315,12 @@ uxp-panel {
 
 .task-document-heading span:first-child {
     min-width: 0;
+    margin-right: 8px;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
     opacity: 0.9;
-    font-weight: 600;
+    font-weight: 500;
 }
 
 .task-document-heading.current span:first-child {
@@ -308,7 +334,7 @@ uxp-panel {
 }
 
 .task-item {
-    padding: 3px 10px 6px;
+    padding: 8px 12px;
     border-bottom: 1px solid var(--uxp-host-border-color);
     background: transparent;
 }
@@ -320,7 +346,6 @@ uxp-panel {
 .task-item-heading {
     display: flex;
     align-items: center;
-    gap: 4px;
 }
 
 .task-status-running {
@@ -339,17 +364,14 @@ uxp-panel {
 .task-item-title-wrap {
     min-width: 0;
     flex: 1;
-}
-
-.task-item-title,
-.task-error {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    margin-right: 6px;
 }
 
 .task-item-title {
-    font-size: 11px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 12px;
     font-weight: 500;
 }
 
@@ -362,8 +384,23 @@ uxp-panel {
 .task-item-actions {
     display: flex;
     align-items: center;
-    gap: 2px;
     flex-shrink: 0;
+}
+
+.task-item-actions > .task-icon-button + .task-icon-button {
+    margin-left: 2px;
+}
+
+.task-item-action-row {
+    margin-top: 6px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+}
+
+.task-item-action-row > * {
+    margin-right: 6px;
+    margin-bottom: 4px;
 }
 
 .task-icon-button {
@@ -430,26 +467,49 @@ uxp-panel {
 }
 
 .task-error {
-    margin: 5px 0 0;
+    margin: 6px 0 0;
     color: #ed777c;
-    font-size: 10px;
+    font-size: 11px;
+    line-height: 1.45;
+    white-space: normal;
+    word-break: break-word;
+}
+
+.task-error-hint {
+    margin-top: 2px;
+    opacity: 0.8;
+}
+
+.task-interrupted-note {
+    margin: 6px 0 0;
+    font-size: 11px;
+    line-height: 1.45;
+    color: var(--uxp-host-text-color-secondary, #9a9a9a);
 }
 
 .task-results {
-    margin: 7px 0 0;
+    margin: 8px 0 0;
     display: flex;
     flex-wrap: wrap;
-    gap: 5px;
+    align-items: flex-start;
+}
+
+.task-result-card {
+    display: inline-flex;
+    flex-direction: column;
+    align-items: center;
+    margin-right: 8px;
+    margin-bottom: 6px;
 }
 
 .task-result-thumbnail {
     box-sizing: border-box;
-    width: 40px;
-    height: 40px;
+    width: 48px;
+    height: 48px;
     object-fit: contain;
     cursor: pointer;
-    border: 1px solid transparent;
-    border-radius: 3px;
+    border: 1px solid var(--uxp-host-border-color);
+    border-radius: 4px;
     background: var(--uxp-host-background-color);
 }
 
@@ -458,26 +518,41 @@ uxp-panel {
     border-color: #4a91df;
 }
 
+.task-result-save {
+    width: 22px;
+    height: 20px;
+    margin-top: 2px;
+    opacity: 0.75;
+}
+
+.task-result-save:hover,
+.task-result-save:focus {
+    opacity: 1;
+}
+
 .task-empty-state {
-    min-height: 180px;
+    min-height: 220px;
+    padding: 32px 20px;
     display: flex;
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: 7px;
     text-align: center;
 }
 
-.task-empty-state strong {
-    font-size: 12px;
-    font-weight: 600;
+.task-empty-title {
+    margin-top: 10px;
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--uxp-host-text-color);
+    opacity: 0.9;
 }
 
-.task-empty-state span {
-    max-width: 230px;
-    color: var(--uxp-host-text-color);
-    opacity: 0.5;
-    font-size: 10px;
+.task-empty-desc {
+    margin-top: 6px;
+    max-width: 240px;
+    color: var(--uxp-host-text-color-secondary, #9a9a9a);
+    font-size: 12px;
     line-height: 1.5;
 }
 

@@ -663,6 +663,19 @@ describe("task history persistence", () => {
     await clearPersistedTaskHistory();
   });
 
+  it("treats an empty PluginData directory as healthy empty history without depending on getEntry error strings", async () => {
+    useHistoryHealth.setState({ issue: "restore" });
+    const getEntrySpy = vi
+      .spyOn(dataFolder, "getEntry")
+      .mockRejectedValue(new Error("系统找不到指定的文件。"));
+
+    const restored = await loadPersistedTaskHistory();
+
+    expect(restored).toEqual({});
+    expect(useHistoryHealth.getState().issue).toBeNull();
+    expect(getEntrySpy).not.toHaveBeenCalled();
+  });
+
   it("distinguishes transient read errors from missing files and refuses to overwrite with empty history (3.1)", async () => {
     const task = makeTask("io-guard");
     await persistTaskHistoryImmediately({ [task.taskId]: task });

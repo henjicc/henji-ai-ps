@@ -1,5 +1,12 @@
 import { useState, type KeyboardEvent } from "react";
-import { ArrowLeftRight, ChevronRight, ListChecks, X } from "lucide-react";
+import {
+  ArrowLeftRight,
+  ChevronRight,
+  Copy,
+  Download,
+  ListChecks,
+  X,
+} from "lucide-react";
 import { app } from "../../photoshop/host";
 import { deleteLayerIfExists } from "../../photoshop/commands/erase-mask";
 import { t } from "../../i18n";
@@ -78,6 +85,18 @@ function TaskRow({ task }: { task: Task }) {
     action();
   };
 
+  const hasSecondaryActions = Boolean(
+    (task.checkpoint && task.status !== TASK_STATUS_RUNNING) ||
+      (!task.isOpen && task.status !== TASK_STATUS_RUNNING) ||
+      (task.deferredHistory && task.resultUrls.length > 0),
+  );
+
+  const copyParams = () => {
+    void copyTaskParameters(task.taskId).catch((error) =>
+      app.showAlert(String(error)),
+    );
+  };
+
   return (
     <article className="task-item">
       <div className="task-item-heading">
@@ -92,6 +111,16 @@ function TaskRow({ task }: { task: Task }) {
           </div>
         </div>
         <div className="task-item-actions">
+          <span
+            className="task-icon-button"
+            role="button"
+            tabIndex={0}
+            title={t("task_copy_parameters")}
+            onClick={copyParams}
+            onKeyDown={(event) => runActionWithKeyboard(event, copyParams)}
+          >
+            <UXPIcon icon={Copy} size={13} />
+          </span>
           {task.isOpen && task.documentId !== activeDocumentId && (
             <span
               className="task-icon-button"
@@ -134,84 +163,84 @@ function TaskRow({ task }: { task: Task }) {
           </span>
         </div>
       </div>
-      <sp-button
-        onClick={() =>
-          void copyTaskParameters(task.taskId).catch((error) =>
-            app.showAlert(String(error)),
-          )
-        }
-      >
-        {t("task_copy_parameters")}
-      </sp-button>
 
       {task.status === TASK_STATUS_RUNNING && <TaskProgress task={task} />}
 
       {task.status === TASK_STATUS_FAILED && task.errorMessage && (
         <div className="task-error">
-          {task.errorMessage}
-          <p>{t(taskErrorHint(task.errorMessage))}</p>
+          <div>{task.errorMessage}</div>
+          <div className="task-error-hint">
+            {t(taskErrorHint(task.errorMessage))}
+          </div>
         </div>
       )}
       {task.interrupted && (
-        <p>
+        <div className="task-interrupted-note">
           {t(
             task.checkpoint
               ? "task_interrupted_query"
               : "task_interrupted_unknown",
           )}
-        </p>
+        </div>
       )}
-      {task.checkpoint && task.status !== TASK_STATUS_RUNNING && (
-        <sp-button
-          onClick={() =>
-            void resumeGenerationTask(task.taskId).catch((error) =>
-              app.showAlert(String(error)),
-            )
-          }
-        >
-          {t("task_resume_query")}
-        </sp-button>
-      )}
-      {!task.isOpen && task.status !== TASK_STATUS_RUNNING && (
-        <sp-button
-          disabled={activeDocumentId == null}
-          onClick={() => {
-            if (activeDocumentId == null) return;
-            try {
-              useTaskStore
-                .getState()
-                .bindTaskToDocument(task.taskId, activeDocumentId);
-            } catch (error) {
-              void app.showAlert(
-                error instanceof Error ? error.message : String(error),
-              );
-            }
-          }}
-        >
-          {t("task_bind_current")}
-        </sp-button>
-      )}
-
-      {task.deferredHistory && task.resultUrls.length > 0 && (
-        <sp-button
-          disabled={loadingAssets}
-          onClick={() => {
-            setLoadingAssets(true);
-            void ensureTaskAssets(task.taskId)
-              .catch((error) => app.showAlert(String(error)))
-              .finally(() => setLoadingAssets(false));
-          }}
-        >
-          {t("task_load_results")}
-        </sp-button>
+      {hasSecondaryActions && (
+        <div className="task-item-action-row">
+          {task.checkpoint && task.status !== TASK_STATUS_RUNNING && (
+            <sp-action-button
+              size="s"
+              onClick={() =>
+                void resumeGenerationTask(task.taskId).catch((error) =>
+                  app.showAlert(String(error)),
+                )
+              }
+            >
+              {t("task_resume_query")}
+            </sp-action-button>
+          )}
+          {!task.isOpen && task.status !== TASK_STATUS_RUNNING && (
+            <sp-action-button
+              size="s"
+              disabled={activeDocumentId == null}
+              onClick={() => {
+                if (activeDocumentId == null) return;
+                try {
+                  useTaskStore
+                    .getState()
+                    .bindTaskToDocument(task.taskId, activeDocumentId);
+                } catch (error) {
+                  void app.showAlert(
+                    error instanceof Error ? error.message : String(error),
+                  );
+                }
+              }}
+            >
+              {t("task_bind_current")}
+            </sp-action-button>
+          )}
+          {task.deferredHistory && task.resultUrls.length > 0 && (
+            <sp-action-button
+              size="s"
+              disabled={loadingAssets}
+              onClick={() => {
+                setLoadingAssets(true);
+                void ensureTaskAssets(task.taskId)
+                  .catch((error) => app.showAlert(String(error)))
+                  .finally(() => setLoadingAssets(false));
+              }}
+            >
+              {t("task_load_results")}
+            </sp-action-button>
+          )}
+        </div>
       )}
       {!task.deferredHistory &&
         task.status === TASK_STATUS_COMPLETED &&
         task.resultUrls.length > 0 && (
-          <div className="task-results">
+          <>
             {task.toolResult && (
-              <div>
-                <sp-button
+              <div className="task-item-action-row">
+                <sp-action-button
+                  size="s"
                   disabled={
                     task.toolResult.kind === "comfyui-outputs" && !task.isOpen
                   }
@@ -231,9 +260,10 @@ function TaskRow({ task }: { task: Task }) {
                         ? "comfy_place_outputs"
                         : "task_import_layers",
                   )}
-                </sp-button>
+                </sp-action-button>
                 {task.toolResult.kind === "upscale" && (
-                  <sp-button
+                  <sp-action-button
+                    size="s"
                     disabled={!task.isOpen}
                     onClick={() =>
                       void placeToolTaskResult(
@@ -243,43 +273,57 @@ function TaskRow({ task }: { task: Task }) {
                     }
                   >
                     {t("upscale_fit_original")}
-                  </sp-button>
+                  </sp-action-button>
                 )}
               </div>
             )}
-            {task.resultUrls.map((url, index) => (
-              <div key={url + index}>
-                <img
-                  src={url}
-                  alt={t("task_result_alt", { index: index + 1 })}
-                  className={
-                    "task-result-thumbnail" +
-                    (url === task.currentSelectedUrl ? " selected" : "")
-                  }
-                  onClick={() =>
-                    (task.toolResult
-                      ? placeToolTaskResult(task.taskId)
-                      : placeResultForTask(task, url, updatePlacement)
-                    ).catch((error) =>
-                      app.showAlert(
-                        `${t("error_place_failed")}: ${error instanceof Error ? error.message : String(error)}`,
-                      ),
-                    )
-                  }
-                />
-                <sp-button
-                  disabled={!url}
-                  onClick={() =>
-                    void saveTaskResult(task.taskId, index).catch((error) =>
-                      app.showAlert(String(error)),
-                    )
-                  }
-                >
-                  {t("task_save_result")}
-                </sp-button>
-              </div>
-            ))}
-          </div>
+            <div className="task-results">
+              {task.resultUrls.map((url, index) => (
+                <div className="task-result-card" key={url + index}>
+                  <img
+                    src={url}
+                    alt={t("task_result_alt", { index: index + 1 })}
+                    className={
+                      "task-result-thumbnail" +
+                      (url === task.currentSelectedUrl ? " selected" : "")
+                    }
+                    onClick={() =>
+                      (task.toolResult
+                        ? placeToolTaskResult(task.taskId)
+                        : placeResultForTask(task, url, updatePlacement)
+                      ).catch((error) =>
+                        app.showAlert(
+                          `${t("error_place_failed")}: ${error instanceof Error ? error.message : String(error)}`,
+                        ),
+                      )
+                    }
+                  />
+                  {url && (
+                    <span
+                      className="task-icon-button task-result-save"
+                      role="button"
+                      tabIndex={0}
+                      title={t("task_save_result")}
+                      onClick={() =>
+                        void saveTaskResult(task.taskId, index).catch((error) =>
+                          app.showAlert(String(error)),
+                        )
+                      }
+                      onKeyDown={(event) =>
+                        runActionWithKeyboard(event, () => {
+                          void saveTaskResult(task.taskId, index).catch(
+                            (error) => app.showAlert(String(error)),
+                          );
+                        })
+                      }
+                    >
+                      <UXPIcon icon={Download} size={12} />
+                    </span>
+                  )}
+                </div>
+              ))}
+            </div>
+          </>
         )}
     </article>
   );
@@ -319,7 +363,6 @@ export function TaskCenter() {
 
   return (
     <section className="task-center-panel-root">
-      <HistoryStatus />
       <nav
         className="tab-header task-filter"
         role="tablist"
@@ -353,13 +396,14 @@ export function TaskCenter() {
           <sp-label>{t("task_filter_current")}</sp-label>
         </div>
       </nav>
+      <HistoryStatus />
 
       <div className="task-center-scroll">
         {groups.length === 0 ? (
           <div className="task-empty-state">
             <UXPIcon icon={ListChecks} size={24} color="#8d8d8d" />
-            <strong>{t("task_empty_title")}</strong>
-            <span>{t("task_empty_description")}</span>
+            <div className="task-empty-title">{t("task_empty_title")}</div>
+            <div className="task-empty-desc">{t("task_empty_description")}</div>
           </div>
         ) : (
           groups.map((group) => (

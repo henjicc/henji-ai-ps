@@ -23,11 +23,17 @@ export function HistoryStatus() {
     }
   };
   return (
-    <div role="status" style={{ padding: "8px" }}>
-      <p>{t(`history_issue_${issue}`)}</p>
-      <sp-button disabled={busy} onClick={() => void retry()}>
+    <div className="task-history-banner" role="status">
+      <span className="task-history-banner-text">
+        {t(`history_issue_${issue}`)}
+      </span>
+      <sp-action-button
+        size="s"
+        disabled={busy}
+        onClick={() => void retry()}
+      >
         {t("history_retry")}
-      </sp-button>
+      </sp-action-button>
     </div>
   );
 }
