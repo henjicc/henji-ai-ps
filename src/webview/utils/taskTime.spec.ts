@@ -1,0 +1,88 @@
+import { describe, expect, it } from "vitest";
+import { taskErrorHint } from "../../features/task-center/task-error";
+import {
+  canBindTaskToCurrentDocument,
+  formatTaskTimestamp,
+  shouldAutoLoadTaskAssets,
+} from "./taskTime";
+
+describe("taskTime & TaskCenter view helpers", () => {
+  it("formats timestamps compactly relative to the current calendar day and year", () => {
+    const now = new Date(2026, 11, 19, 14, 30).getTime();
+    const sameDay = new Date(2026, 11, 19, 4, 5).getTime();
+    const sameYear = new Date(2026, 11, 13, 21, 5).getTime();
+    const prevYear = new Date(2025, 3, 5, 11, 31).getTime();
+
+    expect(formatTaskTimestamp(sameDay, now)).toBe("04:05");
+    expect(formatTaskTimestamp(sameYear, now)).toBe("12-13 21:05");
+    expect(formatTaskTimestamp(prevYear, now)).toBe("2025-04-05");
+    expect(formatTaskTimestamp(0, now)).toBe("");
+    expect(formatTaskTimestamp(Number.NaN, now)).toBe("");
+  });
+
+  it("hides bind-to-current action on failed/cancelled tasks without outputs or checkpoint", () => {
+    expect(
+      canBindTaskToCurrentDocument({
+        isOpen: false,
+        status: "failed",
+        hasCheckpoint: false,
+        resultUrls: [],
+      }),
+    ).toBe(false);
+    expect(
+      canBindTaskToCurrentDocument({
+        isOpen: false,
+        status: "completed",
+        hasCheckpoint: false,
+        resultUrls: ["https://example.com/a.png"],
+      }),
+    ).toBe(true);
+    expect(
+      canBindTaskToCurrentDocument({
+        isOpen: false,
+        status: "failed",
+        hasCheckpoint: true,
+        resultUrls: [],
+      }),
+    ).toBe(true);
+    expect(
+      canBindTaskToCurrentDocument({
+        isOpen: true,
+        status: "completed",
+        hasCheckpoint: false,
+        resultUrls: ["https://example.com/a.png"],
+      }),
+    ).toBe(false);
+  });
+
+  it("auto-hydrates deferred completed tasks that have results and skips non-deferred or empty tasks", () => {
+    expect(
+      shouldAutoLoadTaskAssets({
+        deferredHistory: true,
+        status: "completed",
+        resultUrls: [""],
+      }),
+    ).toBe(true);
+    expect(
+      shouldAutoLoadTaskAssets({
+        deferredHistory: false,
+        status: "completed",
+        resultUrls: ["data:image/png;base64,AAA"],
+      }),
+    ).toBe(false);
+    expect(
+      shouldAutoLoadTaskAssets({
+        deferredHistory: true,
+        status: "failed",
+        resultUrls: [],
+      }),
+    ).toBe(false);
+  });
+
+  it("returns specific recovery hints only for actionable failure classes", () => {
+    expect(taskErrorHint("HTTP 401 unauthorized")).toBe("task_hint_credentials");
+    expect(taskErrorHint("429 too many requests")).toBe("task_hint_rate_limit");
+    expect(taskErrorHint("Request timed out")).toBe("task_hint_network");
+    expect(taskErrorHint("无法读取当前选区，已取消生成")).toBeNull();
+  });
+});

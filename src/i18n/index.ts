@@ -7,7 +7,6 @@ export const translations: Record<LangCode, Record<string, string>> = {
     task_hint_credentials: "请检查该渠道的 API Key 和访问权限。",
     task_hint_rate_limit: "渠道暂时限流，请稍后再试；已有任务可继续查询。",
     task_hint_network: "请检查网络连接；已有任务优先继续查询，避免重复生成。",
-    task_hint_provider: "请根据上方错误检查参数或供应商任务状态。",
     task_stage_capture: "准备中……",
     task_stage_generate: "生成中……",
     task_stage_poll: "查询远端结果",
@@ -475,8 +474,6 @@ export const translations: Record<LangCode, Record<string, string>> = {
       "The provider is rate limiting requests. Retry later; existing tasks can be queried again.",
     task_hint_network:
       "Check the network. Query existing tasks before submitting another generation.",
-    task_hint_provider:
-      "Review the error above, request parameters, and provider task status.",
     task_stage_capture: "Preparing...",
     task_stage_generate: "Generating...",
     task_stage_poll: "Querying remote result",

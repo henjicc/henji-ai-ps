@@ -1,12 +1,16 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ArrowLeftRight,
   Copy,
   CornerUpLeft,
   Download,
+  FileImage,
+  ImageOff,
   ImagePlus,
+  Link2,
   ListChecks,
   Maximize2,
+  RotateCw,
   X,
 } from "lucide-react";
 import { t } from "../../i18n";
@@ -19,6 +23,11 @@ import type {
 import { rpc, showToast } from "../../webview-bridge/client";
 import { PsButton, PsLightbox, PsSpinner } from "../components/ui";
 import type { TaskBadgeSummary } from "../utils/taskBadge";
+import {
+  canBindTaskToCurrentDocument,
+  formatTaskTimestamp,
+  shouldAutoLoadTaskAssets,
+} from "../utils/taskTime";
 
 const STATUS_KEY: Record<TaskStatus, string> = {
   running: "task_status_running",
@@ -26,6 +35,9 @@ const STATUS_KEY: Record<TaskStatus, string> = {
   failed: "task_status_failed",
   cancelled: "task_status_cancelled",
 };
+
+/** Tracks background asset hydration state across tab switches & snapshot refreshes. */
+const autoLoadStatus = new Map<string, "loading" | "error">();
 
 function computeLiveProgress(task: SerializedTask, now: number): number {
   const elapsed = Math.max(0, Math.floor((now - task.createdAt) / 1000));
@@ -65,7 +77,68 @@ function TaskRowView({
   onOpenPreview: (task: SerializedTask, index: number) => void;
   onUseAsReference: (url: string, name?: string) => void;
 }) {
-  const [loadingAssets, setLoadingAssets] = useState(false);
+  const rowRef = useRef<HTMLElement>(null);
+  const needsAutoLoad = shouldAutoLoadTaskAssets(task);
+  const [assetLoadState, setAssetLoadState] = useState<
+    "idle" | "loading" | "error"
+  >(() =>
+    needsAutoLoad ? (autoLoadStatus.get(task.taskId) ?? "idle") : "idle",
+  );
+  const [brokenIndices, setBrokenIndices] = useState<Record<number, boolean>>(
+    {},
+  );
+
+  // Automatically hydrate deferred local history thumbnails when scrolled near viewport.
+  useEffect(() => {
+    if (!needsAutoLoad) {
+      autoLoadStatus.delete(task.taskId);
+      setAssetLoadState("idle");
+      return;
+    }
+    const existing = autoLoadStatus.get(task.taskId);
+    if (existing) {
+      setAssetLoadState(existing);
+      return;
+    }
+
+    let cancelled = false;
+    const startLoad = () => {
+      if (cancelled || autoLoadStatus.has(task.taskId)) return;
+      autoLoadStatus.set(task.taskId, "loading");
+      setAssetLoadState("loading");
+      void rpc("tasks.loadAssets", { taskId: task.taskId })
+        .then(() => {
+          autoLoadStatus.delete(task.taskId);
+        })
+        .catch(() => {
+          autoLoadStatus.set(task.taskId, "error");
+          if (!cancelled) setAssetLoadState("error");
+        });
+    };
+
+    const node = rowRef.current;
+    if (typeof IntersectionObserver !== "function" || !node) {
+      startLoad();
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          observer.disconnect();
+          startLoad();
+        }
+      },
+      { rootMargin: "200px 0px" },
+    );
+    observer.observe(node);
+    return () => {
+      cancelled = true;
+      observer.disconnect();
+    };
+  }, [needsAutoLoad, task.taskId]);
 
   const safeCall = (method: string, args?: unknown, errorPrefix?: string) => {
     void rpc(method, args).catch((error) => {
@@ -74,16 +147,40 @@ function TaskRowView({
     });
   };
 
-  const hasSecondaryActions = Boolean(
-    (task.hasCheckpoint && task.status !== "running") ||
-      (!task.isOpen && task.status !== "running") ||
-      (task.deferredHistory && task.resultUrls.length > 0),
-  );
+  const retryAssetLoad = () => {
+    autoLoadStatus.set(task.taskId, "loading");
+    setAssetLoadState("loading");
+    void rpc("tasks.loadAssets", { taskId: task.taskId })
+      .then(() => {
+        autoLoadStatus.delete(task.taskId);
+      })
+      .catch((error) => {
+        autoLoadStatus.set(task.taskId, "error");
+        setAssetLoadState("error");
+        showToast(
+          error instanceof Error ? error.message : String(error),
+          "error",
+        );
+      });
+  };
+
+  const canResume = task.hasCheckpoint && task.status !== "running";
+  const canBindCurrent = canBindTaskToCurrentDocument(task);
+  const errorHintKey =
+    task.status === "failed" && task.errorMessage
+      ? taskErrorHint(task.errorMessage)
+      : null;
+  const timeLabel = formatTaskTimestamp(task.createdAt);
+  const useContainFit = task.toolResultKind === "layer-decomposition";
 
   return (
-    <article className="ps-task-item">
+    <article ref={rowRef} className="ps-task-item">
       <div className="ps-task-header">
         <div className="ps-task-title">
+          <span
+            className={`ps-task-dot ${task.status}`}
+            aria-hidden="true"
+          />
           <span className={`ps-task-status-${task.status}`}>
             {t(STATUS_KEY[task.status])}
           </span>
@@ -91,30 +188,34 @@ function TaskRowView({
             <span className="ps-task-prompt"> · {task.prompt}</span>
           )}
         </div>
+        {timeLabel && <span className="ps-task-time">{timeLabel}</span>}
         <div className="ps-task-actions">
           {(task.tabType === "edit" || task.tabType === "generate") && (
             <PsButton
               variant="quiet"
+              className="ps-task-icon-btn"
               title={t("task_apply_parameters")}
               onClick={() =>
                 safeCall("tasks.applyParameters", { taskId: task.taskId })
               }
             >
-              <CornerUpLeft size={13} />
+              <CornerUpLeft size={12} />
             </PsButton>
           )}
           <PsButton
             variant="quiet"
+            className="ps-task-icon-btn"
             title={t("task_copy_parameters")}
             onClick={() =>
               safeCall("tasks.copyParameters", { taskId: task.taskId })
             }
           >
-            <Copy size={13} />
+            <Copy size={12} />
           </PsButton>
           {task.isOpen && task.documentId !== activeDocumentId && (
             <PsButton
               variant="quiet"
+              className="ps-task-icon-btn"
               title={t("btn_switch_document")}
               onClick={() =>
                 safeCall(
@@ -124,14 +225,14 @@ function TaskRowView({
                 )
               }
             >
-              <ArrowLeftRight size={13} />
+              <ArrowLeftRight size={12} />
             </PsButton>
           )}
           <PsButton
             variant="quiet"
-            className={
-              task.status === "running" ? "ps-btn-danger-icon" : ""
-            }
+            className={`ps-task-icon-btn${
+              task.status === "running" ? " ps-btn-danger-icon" : ""
+            }`}
             title={
               task.status === "running"
                 ? t("btn_cancel_generate")
@@ -139,7 +240,7 @@ function TaskRowView({
             }
             onClick={() => safeCall("tasks.dismiss", { taskId: task.taskId })}
           >
-            <X size={13} />
+            <X size={12} />
           </PsButton>
         </div>
       </div>
@@ -149,9 +250,9 @@ function TaskRowView({
       {task.status === "failed" && task.errorMessage && (
         <div className="ps-task-error">
           <div>{task.errorMessage}</div>
-          <div className="ps-task-error-hint">
-            {t(taskErrorHint(task.errorMessage))}
-          </div>
+          {errorHintKey && (
+            <div className="ps-task-error-hint">{t(errorHintKey)}</div>
+          )}
         </div>
       )}
 
@@ -165,49 +266,27 @@ function TaskRowView({
         </p>
       )}
 
-      {hasSecondaryActions && (
+      {needsAutoLoad && assetLoadState !== "error" && (
+        <div
+          className="ps-task-results"
+          aria-busy="true"
+          aria-label={t("task_load_results")}
+        >
+          {task.resultUrls.map((_, index) => (
+            <div
+              className="ps-task-thumb-skeleton"
+              key={`${task.taskId}_skel_${index}`}
+            />
+          ))}
+        </div>
+      )}
+
+      {needsAutoLoad && assetLoadState === "error" && (
         <div className="ps-task-action-row">
-          {task.hasCheckpoint && task.status !== "running" && (
-            <PsButton
-              variant="secondary"
-              size="sm"
-              onClick={() => safeCall("tasks.resume", { taskId: task.taskId })}
-            >
-              {t("task_resume_query")}
-            </PsButton>
-          )}
-          {!task.isOpen && task.status !== "running" && (
-            <PsButton
-              variant="secondary"
-              size="sm"
-              disabled={activeDocumentId == null}
-              onClick={() =>
-                safeCall("tasks.bindToCurrent", { taskId: task.taskId })
-              }
-            >
-              {t("task_bind_current")}
-            </PsButton>
-          )}
-          {task.deferredHistory && task.resultUrls.length > 0 && (
-            <PsButton
-              variant="secondary"
-              size="sm"
-              disabled={loadingAssets}
-              onClick={() => {
-                setLoadingAssets(true);
-                void rpc("tasks.loadAssets", { taskId: task.taskId })
-                  .catch((error) =>
-                    showToast(
-                      error instanceof Error ? error.message : String(error),
-                      "error",
-                    ),
-                  )
-                  .finally(() => setLoadingAssets(false));
-              }}
-            >
-              {t("task_load_results")}
-            </PsButton>
-          )}
+          <PsButton variant="secondary" size="sm" onClick={retryAssetLoad}>
+            <RotateCw size={11} />
+            {t("task_load_results")}
+          </PsButton>
         </div>
       )}
 
@@ -260,77 +339,133 @@ function TaskRowView({
             )}
 
             <div className="ps-task-results">
-              {task.resultUrls.map((url, index) => (
-                <div className="ps-task-thumb-card" key={`${task.taskId}_${index}`}>
-                  <div className="ps-task-thumb-wrap">
-                    <img
-                      src={url}
-                      alt={t("task_result_alt", { index: index + 1 })}
-                      className={`ps-task-thumb${index === task.currentSelectedIndex ? " selected" : ""}`}
-                      onClick={() =>
-                        task.toolResultKind
-                          ? safeCall(
-                              "tasks.placeToolResult",
-                              { taskId: task.taskId },
-                              t("error_place_failed"),
+              {task.resultUrls.map((url, index) => {
+                const isBroken = !url || Boolean(brokenIndices[index]);
+                const isSelected =
+                  task.isOpen && index === task.currentSelectedIndex;
+                return (
+                  <div
+                    className="ps-task-thumb-card"
+                    key={`${task.taskId}_${index}`}
+                  >
+                    <div className="ps-task-thumb-wrap">
+                      {isBroken ? (
+                        <div className="ps-task-thumb-broken">
+                          <ImageOff size={16} />
+                        </div>
+                      ) : (
+                        <img
+                          src={url}
+                          alt={t("task_result_alt", { index: index + 1 })}
+                          loading="lazy"
+                          className={`ps-task-thumb${useContainFit ? " contain" : ""}${isSelected ? " selected" : ""}`}
+                          onError={() =>
+                            setBrokenIndices((prev) => ({
+                              ...prev,
+                              [index]: true,
+                            }))
+                          }
+                          onClick={() => {
+                            if (!task.isOpen) {
+                              onOpenPreview(task, index);
+                              return;
+                            }
+                            if (task.toolResultKind) {
+                              safeCall(
+                                "tasks.placeToolResult",
+                                { taskId: task.taskId },
+                                t("error_place_failed"),
+                              );
+                            } else {
+                              safeCall(
+                                "tasks.placeResult",
+                                { taskId: task.taskId, urlIndex: index },
+                                t("error_place_failed"),
+                              );
+                            }
+                          }}
+                          onDoubleClick={() => {
+                            if (url) onOpenPreview(task, index);
+                          }}
+                        />
+                      )}
+                      {!isBroken && (
+                        <button
+                          type="button"
+                          className="ps-task-thumb-zoom"
+                          aria-label={t("task_preview_result")}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onOpenPreview(task, index);
+                          }}
+                        >
+                          <Maximize2 size={10} />
+                        </button>
+                      )}
+                    </div>
+                    {!isBroken && (
+                      <div className="ps-task-thumb-actions">
+                        <PsButton
+                          variant="quiet"
+                          className="ps-task-thumb-btn"
+                          title={t("task_use_as_ref")}
+                          onClick={() =>
+                            onUseAsReference(
+                              url,
+                              t("task_result_alt", { index: index + 1 }),
                             )
-                          : safeCall(
-                              "tasks.placeResult",
-                              { taskId: task.taskId, urlIndex: index },
-                              t("error_place_failed"),
-                            )
-                      }
-                      onDoubleClick={() => {
-                        if (url) onOpenPreview(task, index);
-                      }}
-                    />
-                    {url && (
-                      <button
-                        type="button"
-                        className="ps-task-thumb-zoom"
-                        aria-label={t("task_preview_result")}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onOpenPreview(task, index);
-                        }}
-                      >
-                        <Maximize2 size={10} />
-                      </button>
+                          }
+                        >
+                          <ImagePlus size={12} />
+                        </PsButton>
+                        <PsButton
+                          variant="quiet"
+                          className="ps-task-thumb-btn"
+                          title={t("task_save_result")}
+                          onClick={() =>
+                            safeCall("tasks.saveResult", {
+                              taskId: task.taskId,
+                              index,
+                            })
+                          }
+                        >
+                          <Download size={12} />
+                        </PsButton>
+                      </div>
                     )}
                   </div>
-                  {url && (
-                    <div className="ps-task-thumb-actions">
-                      <PsButton
-                        variant="quiet"
-                        title={t("task_use_as_ref")}
-                        onClick={() =>
-                          onUseAsReference(
-                            url,
-                            t("task_result_alt", { index: index + 1 }),
-                          )
-                        }
-                      >
-                        <ImagePlus size={12} />
-                      </PsButton>
-                      <PsButton
-                        variant="quiet"
-                        title={t("task_save_result")}
-                        onClick={() =>
-                          safeCall("tasks.saveResult", {
-                            taskId: task.taskId,
-                            index,
-                          })
-                        }
-                      >
-                        <Download size={12} />
-                      </PsButton>
-                    </div>
-                  )}
-                </div>
-              ))}
+                );
+              })}
             </div>
           </>
         )}
+
+      {(canResume || canBindCurrent) && (
+        <div className="ps-task-action-row">
+          {canResume && (
+            <PsButton
+              variant="secondary"
+              size="sm"
+              onClick={() => safeCall("tasks.resume", { taskId: task.taskId })}
+            >
+              {t("task_resume_query")}
+            </PsButton>
+          )}
+          {canBindCurrent && (
+            <PsButton
+              variant="secondary"
+              size="sm"
+              disabled={activeDocumentId == null}
+              onClick={() =>
+                safeCall("tasks.bindToCurrent", { taskId: task.taskId })
+              }
+            >
+              <Link2 size={11} />
+              {t("task_bind_current")}
+            </PsButton>
+          )}
+        </div>
+      )}
     </article>
   );
 }
@@ -373,12 +508,16 @@ export function TasksTabView({
     ? previewTask.resultUrls.filter(Boolean)
     : [];
 
-  const visible =
-    filter === "current"
-      ? snapshot.tasks.filter(
+  const effectiveFilter =
+    snapshot.activeDocumentId == null ? "all" : filter;
+  const totalCount = snapshot.tasks.length;
+  const currentDocTasks =
+    snapshot.activeDocumentId == null
+      ? []
+      : snapshot.tasks.filter(
           (task) => task.documentId === snapshot.activeDocumentId,
-        )
-      : snapshot.tasks;
+        );
+  const visible = effectiveFilter === "current" ? currentDocTasks : snapshot.tasks;
   const groups = groupTasks(visible, snapshot.activeDocumentId);
   const hasFinished = snapshot.tasks.some((task) => task.status !== "running");
   const issue = snapshot.historyHealth.issue;
@@ -398,28 +537,42 @@ export function TasksTabView({
     <div className="ps-shell">
       <div className="ps-task-toolbar">
         <div
-          className="ps-task-filter-pill"
+          className="ps-task-filter-group"
           role="tablist"
           aria-label={t("task_filter_label")}
         >
           <button
             type="button"
             role="tab"
-            aria-selected={filter === "all"}
-            className={`ps-task-filter-btn${filter === "all" ? " active" : ""}`}
-            onClick={() => setFilter("all")}
+            aria-selected={effectiveFilter === "all"}
+            className={`ps-task-filter-btn${effectiveFilter === "all" ? " active" : ""}`}
+            onClick={(e) => {
+              if (e.detail > 0) e.currentTarget.blur();
+              setFilter("all");
+            }}
           >
-            {t("task_filter_all")}
+            <span>{t("task_filter_all")}</span>
+            {totalCount > 0 && (
+              <span className="ps-task-filter-count">{totalCount}</span>
+            )}
           </button>
           <button
             type="button"
             role="tab"
-            aria-selected={filter === "current"}
+            aria-selected={effectiveFilter === "current"}
             disabled={snapshot.activeDocumentId == null}
-            className={`ps-task-filter-btn${filter === "current" ? " active" : ""}`}
-            onClick={() => setFilter("current")}
+            className={`ps-task-filter-btn${effectiveFilter === "current" ? " active" : ""}`}
+            onClick={(e) => {
+              if (e.detail > 0) e.currentTarget.blur();
+              setFilter("current");
+            }}
           >
-            {t("task_filter_current")}
+            <span>{t("task_filter_current")}</span>
+            {snapshot.activeDocumentId != null && currentDocTasks.length > 0 && (
+              <span className="ps-task-filter-count">
+                {currentDocTasks.length}
+              </span>
+            )}
           </button>
         </div>
 
@@ -427,7 +580,10 @@ export function TasksTabView({
           <button
             type="button"
             className="ps-task-clear-link"
-            onClick={() => void rpc("tasks.clearFinished").catch(() => {})}
+            onClick={(e) => {
+              if (e.detail > 0) e.currentTarget.blur();
+              void rpc("tasks.clearFinished").catch(() => {});
+            }}
           >
             {t("task_clear_finished")}
           </button>
@@ -458,33 +614,40 @@ export function TasksTabView({
             <div className="ps-empty-desc">{t("task_empty_description")}</div>
           </div>
         ) : (
-          groups.map((group) => (
-            <section className="ps-doc-group" key={group[0].documentId}>
-              <div
-                className={`ps-doc-heading${group[0].documentId === snapshot.activeDocumentId ? " current" : ""}`}
-              >
-                <span className="ps-doc-name">{group[0].documentName}</span>
-                {group[0].documentId !== snapshot.activeDocumentId && (
-                  <span>
-                    {group[0].isOpen
-                      ? t("task_document_open")
-                      : t("task_status_doc_closed")}
+          groups.map((group) => {
+            const isCurrent =
+              group[0].documentId === snapshot.activeDocumentId;
+            return (
+              <section className="ps-doc-group" key={group[0].documentId}>
+                <div
+                  className={`ps-doc-heading${isCurrent ? " current" : ""}`}
+                >
+                  <span className="ps-doc-title-wrap">
+                    <FileImage size={11} className="ps-doc-icon" />
+                    <span className="ps-doc-name">{group[0].documentName}</span>
                   </span>
-                )}
-              </div>
-              {group.map((task) => (
-                <TaskRowView
-                  key={task.taskId}
-                  task={task}
-                  activeDocumentId={snapshot.activeDocumentId}
-                  onOpenPreview={(target, index) =>
-                    setPreview({ taskId: target.taskId, index })
-                  }
-                  onUseAsReference={onUseAsReference}
-                />
-              ))}
-            </section>
-          ))
+                  <span className="ps-doc-state">
+                    {isCurrent
+                      ? t("task_document_current")
+                      : group[0].isOpen
+                        ? t("task_document_open")
+                        : t("task_status_doc_closed")}
+                  </span>
+                </div>
+                {group.map((task) => (
+                  <TaskRowView
+                    key={task.taskId}
+                    task={task}
+                    activeDocumentId={snapshot.activeDocumentId}
+                    onOpenPreview={(target, index) =>
+                      setPreview({ taskId: target.taskId, index })
+                    }
+                    onUseAsReference={onUseAsReference}
+                  />
+                ))}
+              </section>
+            );
+          })
         )}
       </div>
 
@@ -498,26 +661,50 @@ export function TasksTabView({
           onClose={() => setPreview(null)}
           renderActions={(idx) => (
             <>
-              <PsButton
-                variant="primary"
-                size="sm"
-                onClick={() => {
-                  const method = previewTask.toolResultKind
-                    ? "tasks.placeToolResult"
-                    : "tasks.placeResult";
-                  const args = previewTask.toolResultKind
-                    ? { taskId: previewTask.taskId }
-                    : { taskId: previewTask.taskId, urlIndex: idx };
-                  void rpc(method, args).catch((error) =>
-                    showToast(
-                      `${t("error_place_failed")}: ${error instanceof Error ? error.message : String(error)}`,
-                      "error",
-                    ),
-                  );
-                }}
-              >
-                {t("btn_place_to_canvas")}
-              </PsButton>
+              {previewTask.isOpen ? (
+                <PsButton
+                  variant="primary"
+                  size="sm"
+                  onClick={() => {
+                    const method = previewTask.toolResultKind
+                      ? "tasks.placeToolResult"
+                      : "tasks.placeResult";
+                    const args = previewTask.toolResultKind
+                      ? { taskId: previewTask.taskId }
+                      : { taskId: previewTask.taskId, urlIndex: idx };
+                    void rpc(method, args).catch((error) =>
+                      showToast(
+                        `${t("error_place_failed")}: ${error instanceof Error ? error.message : String(error)}`,
+                        "error",
+                      ),
+                    );
+                  }}
+                >
+                  {t("btn_place_to_canvas")}
+                </PsButton>
+              ) : (
+                snapshot.activeDocumentId != null && (
+                  <PsButton
+                    variant="secondary"
+                    size="sm"
+                    onClick={() =>
+                      void rpc("tasks.bindToCurrent", {
+                        taskId: previewTask.taskId,
+                      }).catch((error) =>
+                        showToast(
+                          error instanceof Error
+                            ? error.message
+                            : String(error),
+                          "error",
+                        ),
+                      )
+                    }
+                  >
+                    <Link2 size={12} />
+                    {t("task_bind_current")}
+                  </PsButton>
+                )
+              )}
               {previewTask.resultUrls[idx] && (
                 <PsButton
                   variant="secondary"
