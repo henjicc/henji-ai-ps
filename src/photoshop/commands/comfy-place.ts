@@ -18,6 +18,10 @@ import {
   type CompositeLayerSpec,
 } from "./layer-stack";
 import {
+  canPlaceFileDirectly,
+  placeFileAsSmartObjectLayer,
+} from "./place-file-layer";
+import {
   downloadLayerFile,
   isAllowedLayerImageUrl,
   removeImageTempFile,
@@ -757,6 +761,41 @@ async function placeFileLayerInsideModal(options: {
     options;
   const targetWidth = Math.max(1, Math.round(bounds.width));
   const targetHeight = Math.max(1, Math.round(bounds.height));
+
+  if (canPlaceFileDirectly()) {
+    try {
+      app.activeDocument = target;
+      const topLayerBeforePlace = target.layers[0];
+      const placed = await placeFileAsSmartObjectLayer({
+        target,
+        file,
+        bounds: {
+          left: bounds.left,
+          top: bounds.top,
+          width: targetWidth,
+          height: targetHeight,
+        },
+      });
+      const imported = placed.layer;
+      if (topLayerBeforePlace && topLayerBeforePlace.id !== imported.id) {
+        await imported.move(
+          topLayerBeforePlace,
+          constants.ElementPlacement.PLACEBEFORE,
+        );
+      }
+      imported.name = layerName.slice(0, 200);
+      imported.blendMode = resolvePhotoshopBlendMode(blendMode);
+      imported.opacity =
+        opacity !== undefined ? Math.max(0, Math.min(100, opacity)) : 100;
+      imported.visible = visible ?? true;
+      return imported.id;
+    } catch (placeErr) {
+      console.warn(
+        "[comfy-place] placeEvent unavailable, falling back to app.open:",
+        placeErr,
+      );
+    }
+  }
 
   const image = await app.open(file);
   try {

@@ -36,6 +36,7 @@ const mocks = vi.hoisted(() => {
     batchPlay: vi.fn(),
     cleanup: vi.fn(),
     read: vi.fn(async () => "data:image/jpeg;base64,/9j/"),
+    imaging: {} as { getPixels?: ReturnType<typeof vi.fn> },
   };
 });
 vi.mock("../host", () => ({
@@ -48,6 +49,7 @@ vi.mock("../host", () => ({
   },
   action: { batchPlay: mocks.batchPlay },
   fs: { createSessionToken: () => "file-token" },
+  imaging: mocks.imaging,
 }));
 vi.mock("../../infrastructure/filesystem/layer-stack-files", () => ({
   createImageTempFile: async () => ({}),
@@ -64,6 +66,37 @@ describe("document composite capture", () => {
     mocks.source.height = 1000;
     mocks.appMock.documents = [mocks.source, mocks.other];
     mocks.appMock.activeDocument = mocks.source;
+    mocks.imaging.getPixels = undefined;
+  });
+  it("captures full document via Imaging API without duplicating tabs or writing temp files", async () => {
+    const dispose = vi.fn(async () => undefined);
+    const rgb = new Uint8Array(640 * 320 * 3).fill(180);
+    mocks.source.width = 640;
+    mocks.source.height = 320;
+    mocks.imaging.getPixels = vi.fn(async () => ({
+      imageData: {
+        width: 640,
+        height: 320,
+        components: 3,
+        getData: vi.fn(async () => rgb),
+        dispose,
+      },
+      sourceBounds: { left: 0, top: 0, right: 640, bottom: 320 },
+      level: 0,
+    }));
+
+    const result = await captureDocumentComposite();
+    expect(result).toMatchObject({
+      documentId: 42,
+      width: 640,
+      height: 320,
+      inputWidth: 725,
+      inputHeight: 363,
+    });
+    expect(result.image).toMatch(/^data:image\/jpeg;base64,/);
+    expect(dispose).toHaveBeenCalledOnce();
+    expect(mocks.source.duplicate).not.toHaveBeenCalled();
+    expect(mocks.cleanup).not.toHaveBeenCalled();
   });
   it("captures a merged duplicate of the complete document regardless of selected layer or selection", async () => {
     expect(await captureDocumentComposite()).toMatchObject({

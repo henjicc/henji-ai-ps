@@ -14,8 +14,14 @@ import {
 } from "../../core/registration";
 import { encodeJpeg } from "../../shared/utils/jpeg-encoder";
 import { uint8ArrayToDataUrl } from "../../infrastructure/comfyui/png-encoder";
+import {
+  copyTypedPixelData,
+  DocumentIdentityError,
+  restoreRgbToWhiteCanvas,
+  STANDARD_SRGB_PROFILE,
+  type RawImagingPixelRead,
+} from "./imaging-capture";
 
-const STANDARD_SRGB_PROFILE = "sRGB IEC61966-2.1";
 const SELECTION_MAX_PIXELS = 36_000_000;
 const SELECTION_JPEG_QUALITY = 92;
 
@@ -37,22 +43,6 @@ export interface SelectionCapture {
   base64: string | null;
   /** Pixels from the same cropped/resized composite that is sent to the API. */
   registrationReference: RegistrationFrame | null;
-}
-
-interface RawImagingSelectionRead {
-  width: number;
-  height: number;
-  components: number;
-  data: Uint8Array | Uint16Array | Float32Array;
-  sourceBounds: { left: number; top: number; right: number; bottom: number };
-  level: number;
-}
-
-class DocumentIdentityError extends Error {
-  constructor(cause: unknown) {
-    super(cause instanceof Error ? cause.message : String(cause));
-    this.name = "DocumentIdentityError";
-  }
 }
 
 function findDocument(documentId?: number) {
@@ -100,209 +90,6 @@ function computeCaptureTargetSize(
   return { width: safeW, height: safeH };
 }
 
-function toUint8Pixels(
-  raw: Uint8Array | Uint16Array | Float32Array,
-): Uint8Array {
-  if (raw instanceof Uint8Array) return raw;
-  const out = new Uint8Array(raw.length);
-  if (raw instanceof Uint16Array) {
-    for (let i = 0; i < raw.length; i += 1) {
-      out[i] = Math.round((raw[i] * 255) / 65535);
-    }
-    return out;
-  }
-  for (let i = 0; i < raw.length; i += 1) {
-    out[i] = Math.max(0, Math.min(255, Math.round(raw[i] * 255)));
-  }
-  return out;
-}
-
-function normalizeToWhiteMattedRgb(
-  raw: Uint8Array | Uint16Array | Float32Array,
-  width: number,
-  height: number,
-  components: number,
-): Uint8Array {
-  const bytes = toUint8Pixels(raw);
-  const pixelCount = width * height;
-  if (components === 3 && bytes.byteLength >= pixelCount * 3) {
-    return bytes.byteLength === pixelCount * 3
-      ? bytes
-      : bytes.subarray(0, pixelCount * 3);
-  }
-
-  const rgb = new Uint8Array(pixelCount * 3);
-  if (components === 4 && bytes.byteLength >= pixelCount * 4) {
-    for (let i = 0; i < pixelCount; i += 1) {
-      const src = i * 4;
-      const dst = i * 3;
-      const alpha = bytes[src + 3];
-      if (alpha === 255) {
-        rgb[dst] = bytes[src];
-        rgb[dst + 1] = bytes[src + 1];
-        rgb[dst + 2] = bytes[src + 2];
-      } else if (alpha === 0) {
-        rgb[dst] = 255;
-        rgb[dst + 1] = 255;
-        rgb[dst + 2] = 255;
-      } else {
-        const inv = 255 - alpha;
-        rgb[dst] = Math.round((bytes[src] * alpha + 255 * inv) / 255);
-        rgb[dst + 1] = Math.round((bytes[src + 1] * alpha + 255 * inv) / 255);
-        rgb[dst + 2] = Math.round((bytes[src + 2] * alpha + 255 * inv) / 255);
-      }
-    }
-    return rgb;
-  }
-
-  if (components === 2 && bytes.byteLength >= pixelCount * 2) {
-    for (let i = 0; i < pixelCount; i += 1) {
-      const gray = bytes[i * 2];
-      const alpha = bytes[i * 2 + 1];
-      const v =
-        alpha === 255
-          ? gray
-          : alpha === 0
-            ? 255
-            : Math.round((gray * alpha + 255 * (255 - alpha)) / 255);
-      const dst = i * 3;
-      rgb[dst] = v;
-      rgb[dst + 1] = v;
-      rgb[dst + 2] = v;
-    }
-    return rgb;
-  }
-
-  if (components === 1 && bytes.byteLength >= pixelCount) {
-    for (let i = 0; i < pixelCount; i += 1) {
-      const v = bytes[i];
-      const dst = i * 3;
-      rgb[dst] = v;
-      rgb[dst + 1] = v;
-      rgb[dst + 2] = v;
-    }
-    return rgb;
-  }
-
-  rgb.fill(255);
-  return rgb;
-}
-
-function boundsMatchExactly(
-  actual: { left: number; top: number; right: number; bottom: number },
-  requested: SelectionBounds,
-): boolean {
-  return (
-    Math.abs(actual.left - requested.left) < 1e-3 &&
-    Math.abs(actual.top - requested.top) < 1e-3 &&
-    Math.abs(actual.right - requested.right) < 1e-3 &&
-    Math.abs(actual.bottom - requested.bottom) < 1e-3
-  );
-}
-
-/**
- * Restore pixels returned by `imaging.getPixels` (which Photoshop trims around
- * transparent edges and may read from a pyramid level) into an exact
- * `targetWidth x targetHeight` white-matted sRGB buffer matching `requested`.
- */
-function restoreSelectionRgbToWhiteCanvas(
-  read: RawImagingSelectionRead | null,
-  requested: SelectionBounds,
-  targetWidth: number,
-  targetHeight: number,
-): Uint8Array {
-  const outLen = targetWidth * targetHeight * 3;
-  if (!read || read.width <= 0 || read.height <= 0) {
-    const blank = new Uint8Array(outLen);
-    blank.fill(255);
-    return blank;
-  }
-
-  const srcRgb = normalizeToWhiteMattedRgb(
-    read.data,
-    read.width,
-    read.height,
-    read.components,
-  );
-  const level = Math.max(0, read.level || 0);
-  if (
-    level === 0 &&
-    read.width === targetWidth &&
-    read.height === targetHeight &&
-    boundsMatchExactly(read.sourceBounds, requested)
-  ) {
-    return srcRgb;
-  }
-
-  const out = new Uint8Array(outLen);
-  out.fill(255);
-
-  const levelScale = 2 ** level;
-  const actualLeft = read.sourceBounds.left * levelScale;
-  const actualTop = read.sourceBounds.top * levelScale;
-  const actualRight = read.sourceBounds.right * levelScale;
-  const actualBottom = read.sourceBounds.bottom * levelScale;
-
-  const dstLeft =
-    ((actualLeft - requested.left) / requested.width) * targetWidth;
-  const dstTop =
-    ((actualTop - requested.top) / requested.height) * targetHeight;
-  const dstWidth =
-    ((actualRight - actualLeft) / requested.width) * targetWidth;
-  const dstHeight =
-    ((actualBottom - actualTop) / requested.height) * targetHeight;
-  if (dstWidth <= 0 || dstHeight <= 0) return out;
-
-  const xStart = Math.max(0, Math.floor(dstLeft));
-  const yStart = Math.max(0, Math.floor(dstTop));
-  const xEnd = Math.min(targetWidth, Math.ceil(dstLeft + dstWidth));
-  const yEnd = Math.min(targetHeight, Math.ceil(dstTop + dstHeight));
-  const maxSrcX = read.width - 1;
-  const maxSrcY = read.height - 1;
-
-  for (let y = yStart; y < yEnd; y += 1) {
-    const v = Math.max(
-      0,
-      Math.min(
-        maxSrcY,
-        ((y + 0.5 - dstTop) / dstHeight) * read.height - 0.5,
-      ),
-    );
-    const y0 = Math.floor(v);
-    const y1 = Math.min(maxSrcY, y0 + 1);
-    const fy = v - y0;
-    const invFy = 1 - fy;
-
-    for (let x = xStart; x < xEnd; x += 1) {
-      const u = Math.max(
-        0,
-        Math.min(
-          maxSrcX,
-          ((x + 0.5 - dstLeft) / dstWidth) * read.width - 0.5,
-        ),
-      );
-      const x0 = Math.floor(u);
-      const x1 = Math.min(maxSrcX, x0 + 1);
-      const fx = u - x0;
-      const invFx = 1 - fx;
-
-      const i00 = (y0 * read.width + x0) * 3;
-      const i10 = (y0 * read.width + x1) * 3;
-      const i01 = (y1 * read.width + x0) * 3;
-      const i11 = (y1 * read.width + x1) * 3;
-      const dst = (y * targetWidth + x) * 3;
-
-      for (let c = 0; c < 3; c += 1) {
-        const top = srcRgb[i00 + c] * invFx + srcRgb[i10 + c] * fx;
-        const bot = srcRgb[i01 + c] * invFx + srcRgb[i11 + c] * fx;
-        out[dst + c] = Math.round(top * invFy + bot * fy);
-      }
-    }
-  }
-
-  return out;
-}
-
 async function captureSelectionViaImaging(
   bounds: SelectionBounds,
   maxEdge: number | undefined,
@@ -312,7 +99,7 @@ async function captureSelectionViaImaging(
 ): Promise<SelectionCapture> {
   let clampedBounds: SelectionBounds | null = null;
   let targetSize = { width: 1, height: 1 };
-  let pixelRead: RawImagingSelectionRead | null = null;
+  let pixelRead: RawImagingPixelRead | null = null;
 
   await core.executeAsModal(
     async () => {
@@ -371,17 +158,11 @@ async function captureSelectionViaImaging(
       try {
         if (imageData.width <= 0 || imageData.height <= 0) return;
         const raw = await imageData.getData({ chunky: true });
-        const copied =
-          raw instanceof Uint8Array
-            ? new Uint8Array(raw)
-            : raw instanceof Uint16Array
-              ? new Uint16Array(raw)
-              : new Float32Array(raw);
         pixelRead = {
           width: imageData.width,
           height: imageData.height,
           components: imageData.components,
-          data: copied,
+          data: copyTypedPixelData(raw),
           sourceBounds: result.sourceBounds ?? { left, top, right, bottom },
           level: result.level ?? 0,
         };
@@ -396,7 +177,7 @@ async function captureSelectionViaImaging(
     return { base64: null, registrationReference: null };
   }
 
-  const rgb = restoreSelectionRgbToWhiteCanvas(
+  const rgb = restoreRgbToWhiteCanvas(
     pixelRead,
     clampedBounds,
     targetSize.width,

@@ -7,6 +7,19 @@ import {
 } from "../queries/document-identity";
 import { arrayBufferToBase64 } from "../../shared/utils";
 import { clampToMaxPixels } from "../../shared/utils/size";
+import { encodeJpeg } from "../../shared/utils/jpeg-encoder";
+import {
+  encodeCompressedPng,
+  uint8ArrayToDataUrl,
+} from "../../infrastructure/comfyui/png-encoder";
+import {
+  copyTypedPixelData,
+  DocumentIdentityError,
+  restoreRgbToWhiteCanvas,
+  STANDARD_SRGB_PROFILE,
+  type RawImagingPixelRead,
+} from "../queries/imaging-capture";
+import { projectRevealMaskToCrop } from "../queries/comfy-capture";
 import {
   computeEraseExpandPixels,
   computeExpandedRegion,
@@ -489,6 +502,157 @@ async function captureFromStencilLayer(
     { width: pinnedSnapshot.width!, height: pinnedSnapshot.height! },
     { ratioPresets: isAdjustRatioEnabled() ? getRatioPresets() : null },
   );
+
+  if (typeof imaging?.getPixels === "function") {
+    try {
+      const clamped = clampToMaxPixels(
+        region.width,
+        region.height,
+        MAX_ERASE_PIXELS,
+      );
+      const regionBounds = {
+        left: region.left,
+        top: region.top,
+        right: region.left + region.width,
+        bottom: region.top + region.height,
+        width: region.width,
+        height: region.height,
+      };
+      let revealMask: EraseRevealMask | null = null;
+      let pixelRead: RawImagingPixelRead | null = null;
+
+      await core.executeAsModal(
+        async (executionContext) => {
+          let doc: PsDoc;
+          try {
+            doc = resolveTargetDocument(pinnedSnapshot);
+          } catch (err) {
+            throw new DocumentIdentityError(err);
+          }
+          const previous = app.activeDocument;
+          if (app.activeDocument?.id !== doc.id) {
+            app.activeDocument = doc;
+          }
+          const hostControl = executionContext?.hostControl as any;
+          let suspensionID: any = null;
+          if (hostControl) {
+            suspensionID = await hostControl.suspendHistory({
+              documentID: doc.id,
+              name: "Capture Erase Inputs",
+            });
+          }
+
+          try {
+            const initialStencilLayer = doc.layers.find(
+              (l) => l.id === stencilLayerId,
+            );
+            if (!initialStencilLayer) {
+              throw new DocumentIdentityError("Stencil layer missing");
+            }
+            try {
+              revealMask = await captureRevealMaskFromStencil(
+                doc,
+                initialStencilLayer,
+                bbox,
+                pinnedSnapshot.width!,
+                pinnedSnapshot.height!,
+              );
+            } catch (maskErr) {
+              if (
+                maskErr instanceof Error &&
+                maskErr.message === "erase_no_paint"
+              ) {
+                throw new DocumentIdentityError("erase_no_paint");
+              }
+              throw maskErr;
+            }
+
+            // Ensure the stencil layer stays hidden while sampling the composite;
+            // suspendHistory rollback restores prior state without cropping or flattening.
+            if (initialStencilLayer.visible) {
+              initialStencilLayer.visible = false;
+            }
+
+            const result = await imaging.getPixels({
+              documentID: doc.id,
+              sourceBounds: {
+                left: regionBounds.left,
+                top: regionBounds.top,
+                right: regionBounds.right,
+                bottom: regionBounds.bottom,
+              },
+              targetSize: clamped,
+              colorSpace: "RGB",
+              colorProfile: STANDARD_SRGB_PROFILE,
+              componentSize: 8,
+              applyAlpha: true,
+            });
+            const imageData = result?.imageData;
+            if (imageData) {
+              try {
+                if (imageData.width > 0 && imageData.height > 0) {
+                  const raw = await imageData.getData({ chunky: true });
+                  pixelRead = {
+                    width: imageData.width,
+                    height: imageData.height,
+                    components: imageData.components,
+                    data: copyTypedPixelData(raw),
+                    sourceBounds: result.sourceBounds ?? {
+                      left: regionBounds.left,
+                      top: regionBounds.top,
+                      right: regionBounds.right,
+                      bottom: regionBounds.bottom,
+                    },
+                    level: result.level ?? 0,
+                  };
+                }
+              } finally {
+                await imageData.dispose?.();
+              }
+            }
+          } finally {
+            if (suspensionID !== null && hostControl) {
+              await hostControl.resumeHistory(suspensionID, false);
+            }
+            restoreActiveDocument(previous, doc.id);
+          }
+        },
+        { commandName: "Capture Erase Inputs" },
+      );
+
+      if (!revealMask) {
+        throw new DocumentIdentityError("Failed to capture erase reveal mask");
+      }
+      const rgb = restoreRgbToWhiteCanvas(
+        pixelRead,
+        regionBounds,
+        clamped.width,
+        clamped.height,
+      );
+      const image = uint8ArrayToDataUrl(
+        encodeJpeg(rgb, clamped.width, clamped.height, 92, 3),
+        "image/jpeg",
+      );
+      const maskGray = projectRevealMaskToCrop(
+        revealMask,
+        regionBounds,
+        clamped,
+      );
+      const mask = uint8ArrayToDataUrl(
+        encodeCompressedPng(maskGray, clamped.width, clamped.height, 1),
+        "image/png",
+      );
+      return { image, mask, region, stencilLayerId, revealMask };
+    } catch (error) {
+      if (error instanceof DocumentIdentityError) {
+        throw new Error(error.message);
+      }
+      console.warn(
+        "[Erase] Imaging API capture unavailable, falling back to legacy crop:",
+        error,
+      );
+    }
+  }
 
   const tempFolder = await fs.getTemporaryFolder();
   const imageFile = await tempFolder.createFile(`erase_img_${Date.now()}.jpg`, {

@@ -1,10 +1,20 @@
-import { app, action, core, fs, formats } from "../host";
+import { app, action, core, fs, formats, imaging } from "../host";
 import { getBatchPlayDescriptorError } from "../batch-play/result";
 import {
   assertDocumentMatchesSnapshot,
   normalizeDocumentTarget,
   type DocumentTargetSnapshot,
 } from "./document-identity";
+import {
+  copyTypedPixelData,
+  normalizeToAlphaPreservingPixels,
+  STANDARD_SRGB_PROFILE,
+} from "./imaging-capture";
+import {
+  encodeCompressedPng,
+  uint8ArrayToBase64,
+  uint8ArrayToDataUrl,
+} from "../../infrastructure/comfyui/png-encoder";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -23,25 +33,31 @@ interface LayerBounds {
   height: number;
 }
 
-function hasLayerId(layers: readonly any[] | undefined, layerId: number): boolean {
-  if (!layers) return false;
+interface DirectLayerPixelRead {
+  width: number;
+  height: number;
+  components: number;
+  data: Uint8Array | Uint16Array | Float32Array;
+}
+
+function findLayerById(layers: readonly any[] | undefined, layerId: number): any | null {
+  if (!layers) return null;
   for (const layer of layers) {
-    if (layer?.id === layerId) return true;
-    if (Array.isArray(layer?.layers) && hasLayerId(layer.layers, layerId)) {
-      return true;
+    if (layer?.id === layerId) return layer;
+    if (Array.isArray(layer?.layers)) {
+      const nested = findLayerById(layer.layers, layerId);
+      if (nested) return nested;
     }
   }
-  return false;
+  return null;
+}
+
+function hasLayerId(layers: readonly any[] | undefined, layerId: number): boolean {
+  return findLayerById(layers, layerId) !== null;
 }
 
 function arrayBufferToBase64(buffer: ArrayBuffer): string {
-  let binary = "";
-  const bytes = new Uint8Array(buffer);
-  const len = bytes.byteLength;
-  for (let i = 0; i < len; i++) {
-    binary += String.fromCharCode(bytes[i]);
-  }
-  return btoa(binary);
+  return uint8ArrayToBase64(new Uint8Array(buffer));
 }
 
 async function getLayerItemIndex(
@@ -72,10 +88,10 @@ async function getLayerItemIndex(
   }
 }
 
-async function getLayerBounds(
+async function getLayerDescriptor(
   layerId: number,
   documentId?: number,
-): Promise<LayerBounds | null> {
+): Promise<Record<string, any> | null> {
   try {
     const target: any[] = [{ _ref: "layer", _id: layerId }];
     if (documentId) target.push({ _ref: "document", _id: documentId });
@@ -89,8 +105,78 @@ async function getLayerBounds(
       ],
       { synchronousExecution: true },
     );
+    const desc = result?.[0];
+    if (!desc || typeof desc !== "object" || getBatchPlayDescriptorError(desc)) {
+      return null;
+    }
+    return desc;
+  } catch {
+    return null;
+  }
+}
 
-    const bounds = result?.[0]?.bounds || result?.[0]?.boundsNoEffects;
+/**
+ * Determine whether a layer can be exported directly with `imaging.getPixels({ layerID })`
+ * with full WYSIWYG parity (plain raster layer without masks, layer effects, or clipping).
+ * Smart objects, groups, text/vector/adjustment layers, and masked/styled layers fall
+ * back to Quick Export so Photoshop renders their full appearance.
+ */
+function isDirectImagingExportSafe(
+  domLayer: any,
+  descriptor: Record<string, any> | null,
+): boolean {
+  if (!domLayer) return false;
+  if (Array.isArray(domLayer.layers)) return false;
+
+  const domKind = domLayer.kind != null ? String(domLayer.kind).toLowerCase() : "";
+  if (
+    domKind &&
+    domKind !== "pixel" &&
+    domKind !== "normal" &&
+    domKind !== "1"
+  ) {
+    return false;
+  }
+  if (domLayer.hasUserMask === true || domLayer.hasVectorMask === true) {
+    return false;
+  }
+
+  if (descriptor) {
+    // Photoshop ActionManager layerKind: 1 = kPixelSheet (normal raster layer)
+    if (
+      typeof descriptor.layerKind === "number" &&
+      descriptor.layerKind !== 1
+    ) {
+      return false;
+    }
+    if (
+      descriptor.hasUserMask === true ||
+      descriptor.hasVectorMask === true ||
+      descriptor.hasFilterMask === true
+    ) {
+      return false;
+    }
+    if (
+      descriptor.layerEffects &&
+      descriptor.layerFXVisible !== false
+    ) {
+      return false;
+    }
+    if (descriptor.group === true) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
+async function getLayerBounds(
+  layerId: number,
+  documentId?: number,
+): Promise<LayerBounds | null> {
+  try {
+    const desc = await getLayerDescriptor(layerId, documentId);
+    const bounds = desc?.bounds || desc?.boundsNoEffects;
     if (!bounds) return null;
 
     const left = bounds.left?._value ?? bounds.left;
@@ -233,7 +319,12 @@ export async function getActiveLayersInStackOrder(
   return infos;
 }
 
-/** Quick-export each layer id to a PNG base64 data URL (null on failure). */
+/**
+ * Export each layer id to a PNG base64 data URL (null on failure).
+ * Plain raster layers use direct in-memory `imaging.getPixels({ layerID })`
+ * (zero layer-selection flicker, zero disk I/O, zero polling); smart objects,
+ * groups, text/vector/masked/styled layers fall back to Quick Export.
+ */
 export async function quickExportLayersToPngBase64(
   layerIds: number[],
   target?: number | DocumentTargetSnapshot,
@@ -255,21 +346,114 @@ export async function quickExportLayersToPngBase64(
     height: normalizedTarget?.height ?? initialDoc.height,
   };
 
+  const results: (string | null)[] = new Array(layerIds.length).fill(null);
+  const directCandidates: Array<{ index: number; layerId: number }> = [];
+  const fallbackIndices: number[] = [];
+
+  const canUseImaging = typeof imaging?.getPixels === "function";
+  for (let i = 0; i < layerIds.length; i += 1) {
+    const layerId = layerIds[i];
+    const domLayer = findLayerById(initialDoc.layers, layerId);
+    if (!domLayer) continue;
+
+    if (canUseImaging) {
+      const desc = await getLayerDescriptor(layerId, pinnedTarget.documentId);
+      if (isDirectImagingExportSafe(domLayer, desc)) {
+        directCandidates.push({ index: i, layerId });
+        continue;
+      }
+    }
+    fallbackIndices.push(i);
+  }
+
+  if (directCandidates.length > 0) {
+    const directReads = new Map<number, DirectLayerPixelRead>();
+    await core.executeAsModal(
+      async () => {
+        const doc = assertDocumentMatchesSnapshot(
+          app.documents.find((candidate) => candidate.id === pinnedTarget.documentId),
+          pinnedTarget,
+        );
+        for (const item of directCandidates) {
+          if (!hasLayerId(doc.layers, item.layerId)) continue;
+          try {
+            const res = await imaging.getPixels({
+              documentID: doc.id,
+              layerID: item.layerId,
+              colorSpace: "RGB",
+              colorProfile: STANDARD_SRGB_PROFILE,
+              componentSize: 8,
+              applyAlpha: false,
+            });
+            const imageData = res?.imageData;
+            if (!imageData) {
+              fallbackIndices.push(item.index);
+              continue;
+            }
+            try {
+              if (imageData.width <= 0 || imageData.height <= 0) {
+                fallbackIndices.push(item.index);
+                continue;
+              }
+              const raw = await imageData.getData({ chunky: true });
+              directReads.set(item.index, {
+                width: imageData.width,
+                height: imageData.height,
+                components: imageData.components,
+                data: copyTypedPixelData(raw),
+              });
+            } finally {
+              await imageData.dispose?.();
+            }
+          } catch {
+            // Smart object / effect / unsupported layer falls back to Quick Export.
+            fallbackIndices.push(item.index);
+          }
+        }
+      },
+      { commandName: "Export Reference Layers" },
+    );
+
+    for (const [idx, read] of directReads) {
+      const { data, channels } = normalizeToAlphaPreservingPixels(
+        read.data,
+        read.width,
+        read.height,
+        read.components,
+      );
+      const pngBytes = encodeCompressedPng(
+        data,
+        read.width,
+        read.height,
+        channels,
+      );
+      results[idx] = uint8ArrayToDataUrl(pngBytes, "image/png");
+    }
+  }
+
+  if (fallbackIndices.length === 0) {
+    return results;
+  }
+
   const tempRoot = await fs.getTemporaryFolder();
   const exportItems: {
+    resultIndex: number;
     layerId: number;
     folder: any;
     waitMs: number;
     exported: boolean;
   }[] = [];
 
-  for (let i = 0; i < layerIds.length; i++) {
+  for (let i = 0; i < fallbackIndices.length; i += 1) {
+    const resultIndex = fallbackIndices[i];
+    const layerId = layerIds[resultIndex];
     const folderName = `ref_layer_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 8)}`;
     const folder = await tempRoot.createFolder(folderName);
-    const bounds = await getLayerBounds(layerIds[i], pinnedTarget.documentId);
+    const bounds = await getLayerBounds(layerId, pinnedTarget.documentId);
     const waitMs = estimateWaitMsForBounds(bounds);
     exportItems.push({
-      layerId: layerIds[i],
+      resultIndex,
+      layerId,
       folder,
       waitMs,
       exported: false,
@@ -355,13 +539,11 @@ export async function quickExportLayersToPngBase64(
     { commandName: "Quick Export Layers" },
   );
 
-  const results: (string | null)[] = [];
-
   for (const item of exportItems) {
     let base64: string | null = null;
     try {
       if (!item.exported) {
-        results.push(null);
+        results[item.resultIndex] = null;
         continue;
       }
       let entries = await item.folder.getEntries();
@@ -408,7 +590,7 @@ export async function quickExportLayersToPngBase64(
       }
     }
 
-    results.push(base64);
+    results[item.resultIndex] = base64;
   }
 
   return results;

@@ -1,3 +1,5 @@
+import { zlibSync } from "fflate";
+
 const PNG_SIGNATURE = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
 const MAX_DEFLATE_BLOCK = 65535;
 const MOD_ADLER = 65521;
@@ -179,6 +181,92 @@ export function encodePng(
   pos += 4;
 
   // 4. IEND chunk
+  const iendTypeStart = pos + 4;
+  pos = writeChunkHeader(out, pos, "IEND", 0);
+  writeU32BE(out, pos, crc32(out, iendTypeStart, 4));
+
+  return out;
+}
+
+/**
+ * Pure TypeScript lossless PNG encoder with PNG Sub row filtering and fflate
+ * zlib compression. Produces compact RGBA/RGB/Grayscale PNGs suitable for
+ * cloud uploads (e.g. AI Upscale, Erase masks, and layer exports) in UXP.
+ */
+export function encodeCompressedPng(
+  pixels: Uint8Array,
+  width: number,
+  height: number,
+  channels: 1 | 3 | 4,
+  level: 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 = 6,
+): Uint8Array {
+  if (!Number.isInteger(width) || width <= 0) {
+    throw new RangeError(`PNG width must be a positive integer, got ${width}`);
+  }
+  if (!Number.isInteger(height) || height <= 0) {
+    throw new RangeError(
+      `PNG height must be a positive integer, got ${height}`,
+    );
+  }
+  if (channels !== 1 && channels !== 3 && channels !== 4) {
+    throw new RangeError(
+      `PNG channels must be 1, 3, or 4, got ${String(channels)}`,
+    );
+  }
+  const expectedBytes = width * height * channels;
+  if (pixels.byteLength !== expectedBytes) {
+    throw new RangeError(
+      `PNG pixel buffer length mismatch: expected ${expectedBytes}, got ${pixels.byteLength}`,
+    );
+  }
+
+  const colorType = channels === 1 ? 0 : channels === 3 ? 2 : 6;
+  const rowStride = width * channels;
+  const scanlineStride = rowStride + 1;
+  const filtered = new Uint8Array(height * scanlineStride);
+
+  // PNG Filter Type 1 (Sub): Raw(x) - Raw(x - bpp) mod 256
+  for (let y = 0; y < height; y += 1) {
+    const srcRow = y * rowStride;
+    const dstRow = y * scanlineStride;
+    filtered[dstRow] = 1;
+    for (let x = 0; x < channels; x += 1) {
+      filtered[dstRow + 1 + x] = pixels[srcRow + x];
+    }
+    for (let x = channels; x < rowStride; x += 1) {
+      filtered[dstRow + 1 + x] =
+        (pixels[srcRow + x] - pixels[srcRow + x - channels]) & 0xff;
+    }
+  }
+
+  const compressed = zlibSync(filtered, { level });
+  const totalLen = 8 + (12 + 13) + (12 + compressed.byteLength) + 12;
+  const out = new Uint8Array(totalLen);
+  let pos = 0;
+
+  out.set(PNG_SIGNATURE, pos);
+  pos += 8;
+
+  const ihdrTypeStart = pos + 4;
+  pos = writeChunkHeader(out, pos, "IHDR", 13);
+  writeU32BE(out, pos, width);
+  writeU32BE(out, pos + 4, height);
+  out[pos + 8] = 8;
+  out[pos + 9] = colorType;
+  out[pos + 10] = 0;
+  out[pos + 11] = 0;
+  out[pos + 12] = 0;
+  pos += 13;
+  writeU32BE(out, pos, crc32(out, ihdrTypeStart, 4 + 13));
+  pos += 4;
+
+  const idatTypeStart = pos + 4;
+  pos = writeChunkHeader(out, pos, "IDAT", compressed.byteLength);
+  out.set(compressed, pos);
+  pos += compressed.byteLength;
+  writeU32BE(out, pos, crc32(out, idatTypeStart, 4 + compressed.byteLength));
+  pos += 4;
+
   const iendTypeStart = pos + 4;
   pos = writeChunkHeader(out, pos, "IEND", 0);
   writeU32BE(out, pos, crc32(out, iendTypeStart, 4));

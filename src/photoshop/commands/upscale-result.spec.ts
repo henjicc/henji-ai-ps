@@ -30,13 +30,16 @@ const mocks = vi.hoisted(() => {
     width: 1200,
     height: 800,
     layers: [{ id: 10 }],
+    activeLayers: [] as Array<typeof imported & { id: number }>,
     resizeImage: vi.fn(),
   };
+  const fs = {} as { createSessionToken?: ReturnType<typeof vi.fn> };
   return {
     image,
     target,
     result,
     imported,
+    fs,
     file: {},
     download: vi.fn(),
     cleanup: vi.fn(),
@@ -52,6 +55,7 @@ vi.mock("../host", () => ({
     open: mocks.open,
   },
   action: { batchPlay: mocks.batchPlay },
+  fs: mocks.fs,
   core: {
     executeAsModal: async (fn: (ctx: unknown) => Promise<unknown>) =>
       fn({ hostControl: mocks.history }),
@@ -91,6 +95,8 @@ describe("upscale output placement", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.target.width = 1200;
+    mocks.target.activeLayers = [];
+    mocks.fs.createSessionToken = undefined;
     mocks.open.mockResolvedValue(mocks.image);
     mocks.download.mockResolvedValue(mocks.file);
     mocks.imported.scale.mockResolvedValue(undefined);
@@ -141,5 +147,39 @@ describe("upscale output placement", () => {
       "Cancelled",
     );
     expect(mocks.open).not.toHaveBeenCalled();
+  });
+  it("places fit-original smart object directly via placeEvent + smartObjectMore without opening temp tabs", async () => {
+    const placedLayer = { ...mocks.imported, id: 77 };
+    mocks.fs.createSessionToken = vi.fn(async () => "tok-upscale");
+    mocks.batchPlay.mockReset().mockImplementation(async (cmds: Array<{ _obj: string }>) => {
+      if (cmds[0]._obj === "placeEvent") {
+        mocks.target.activeLayers = [placedLayer];
+        return [{}];
+      }
+      if (cmds[0]._obj === "get") {
+        // Photoshop placed a 4800x3200 PNG auto-scaled to 1200x800 centered at (0..1200, 0..800)
+        return [
+          {
+            smartObjectMore: {
+              size: { width: 4800, height: 3200 },
+              transform: [0, 0, 1200, 0, 1200, 800, 0, 800],
+            },
+          },
+        ];
+      }
+      return [{}];
+    });
+
+    await expect(place("fit-original")).resolves.toEqual({
+      width: 4800,
+      height: 3200,
+    });
+    expect(mocks.open).not.toHaveBeenCalled();
+    expect(placedLayer.name).toBe("Topaz");
+    expect(placedLayer.move).toHaveBeenCalledWith(
+      mocks.target.layers[0],
+      "before",
+    );
+    expect(mocks.history.resumeHistory).toHaveBeenCalledWith(99, true);
   });
 });

@@ -74,6 +74,7 @@ const mocks = vi.hoisted(() => {
   const importCompositeLayerStack = vi.fn();
   const downloadLayerFile = vi.fn();
   const removeImageTempFile = vi.fn();
+  const fs = {} as { createSessionToken?: ReturnType<typeof vi.fn> };
 
   return {
     history,
@@ -93,6 +94,7 @@ const mocks = vi.hoisted(() => {
     importCompositeLayerStack,
     downloadLayerFile,
     removeImageTempFile,
+    fs,
   };
 });
 
@@ -100,6 +102,7 @@ vi.mock("../host", () => ({
   app: mocks.appMock,
   core: { executeAsModal: mocks.executeAsModal },
   action: { batchPlay: mocks.batchPlay },
+  fs: mocks.fs,
   imaging: {
     createImageDataFromBuffer: mocks.createImageDataFromBuffer,
     putLayerMask: mocks.putLayerMask,

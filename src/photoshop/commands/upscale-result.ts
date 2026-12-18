@@ -1,6 +1,10 @@
 import { app, action, constants } from "../host";
 import { runInModal } from "../modal";
 import { convertToSmartObject } from "../batch-play/upscale";
+import {
+  canPlaceFileDirectly,
+  placeFileAsSmartObjectLayer,
+} from "./place-file-layer";
 import type { UpscaleSource } from "../queries/upscale-source";
 import {
   downloadLayerFile,
@@ -45,12 +49,72 @@ export async function placeUpscaleResult(
           target.height !== source.height)
       )
         throw new Error(t("upscale_source_changed"));
+
+      // Runtime history IDs are numeric; the bundled Adobe declarations describe an object.
+      const history = context.hostControl as unknown as HistoryControl;
+
+      // In `fit-original` mode, place the full-resolution upscaled file directly as a Smart Object
+      // via `placeEvent` + `smartObjectMore` alignment so no temporary document tab flashes open.
+      if (destination === "fit-original" && target && canPlaceFileDirectly()) {
+        let suspension: number | undefined;
+        let success = false;
+        try {
+          check();
+          app.activeDocument = target;
+          const top = target.layers[0];
+          suspension = await history.suspendHistory({
+            documentID: target.id,
+            name,
+          });
+          const placed = await placeFileAsSmartObjectLayer({
+            target,
+            file,
+            bounds: {
+              left: 0,
+              top: 0,
+              width: source.width,
+              height: source.height,
+            },
+          });
+          const imported = placed.layer;
+          if (top && top.id !== imported.id) {
+            await imported.move(top, constants.ElementPlacement.PLACEBEFORE);
+          }
+          imported.name = name;
+          imported.opacity = 100;
+          imported.blendMode = constants.BlendMode.NORMAL;
+          imported.visible = true;
+          check();
+          await history.resumeHistory(suspension, true);
+          suspension = undefined;
+          success = true;
+          return { width: placed.nativeWidth, height: placed.nativeHeight };
+        } catch (placeErr) {
+          if (suspension !== undefined) {
+            await history.resumeHistory(suspension, false);
+            suspension = undefined;
+          }
+          if (
+            placeErr instanceof Error &&
+            placeErr.message === "Cancelled"
+          ) {
+            throw placeErr;
+          }
+          console.warn(
+            "[upscale-result] placeEvent unavailable, falling back to app.open:",
+            placeErr,
+          );
+        } finally {
+          if (!success && previous && app.documents.find((doc) => doc.id === previous.id)) {
+            app.activeDocument = previous;
+          }
+        }
+      }
+
       const image = await app.open(file);
       let outputDocument: typeof image | undefined;
       let imported: (typeof image.activeLayers)[number] | undefined;
       let success = false;
-      // Runtime history IDs are numeric; the bundled Adobe declarations describe an object.
-      const history = context.hostControl as unknown as HistoryControl;
       let suspension: number | undefined;
       try {
         check();

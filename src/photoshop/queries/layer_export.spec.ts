@@ -39,6 +39,7 @@ const mocks = vi.hoisted(() => {
     folder,
     batchPlay: vi.fn(),
     executeAsModal: vi.fn(async (cb: () => Promise<void>) => cb()),
+    imaging: {} as { getPixels?: ReturnType<typeof vi.fn> },
   };
 });
 
@@ -46,6 +47,7 @@ vi.mock("../host", () => ({
   app: mocks.appMock,
   core: { executeAsModal: mocks.executeAsModal },
   action: { batchPlay: mocks.batchPlay },
+  imaging: mocks.imaging,
   fs: {
     getTemporaryFolder: vi.fn(async () => ({
       createFolder: vi.fn(async () => mocks.folder),
@@ -62,6 +64,63 @@ describe("reference layer export document isolation (1.2)", () => {
     mocks.appMock.documents = [mocks.docA, mocks.docB];
     mocks.appMock.activeDocument = mocks.docB;
     mocks.batchPlay.mockResolvedValue([{}]);
+    mocks.imaging.getPixels = undefined;
+  });
+
+  it("exports plain raster layers directly via Imaging API without switching activeDocument, selecting layers, or writing temp files", async () => {
+    const dispose = vi.fn(async () => undefined);
+    const rgba = new Uint8Array(8 * 6 * 4).fill(200);
+    mocks.batchPlay.mockResolvedValueOnce([{ layerKind: 1 }]);
+    mocks.imaging.getPixels = vi.fn(async () => ({
+      imageData: {
+        width: 8,
+        height: 6,
+        components: 4,
+        getData: vi.fn(async () => rgba),
+        dispose,
+      },
+    }));
+
+    const result = await quickExportLayersToPngBase64([5], {
+      documentId: 1,
+      width: 1000,
+      height: 1000,
+    });
+
+    expect(result[0]).toMatch(/^data:image\/png;base64,/);
+    expect(mocks.imaging.getPixels).toHaveBeenCalledWith(
+      expect.objectContaining({ documentID: 1, layerID: 5, applyAlpha: false }),
+    );
+    expect(dispose).toHaveBeenCalledOnce();
+    expect(mocks.appMock.activeDocument).toBe(mocks.docB);
+    expect(mocks.batchPlay).not.toHaveBeenCalledWith(
+      expect.arrayContaining([
+        expect.objectContaining({ _obj: "exportSelectionAsFileTypePressed" }),
+      ]),
+      expect.anything(),
+    );
+  });
+
+  it("falls back to Quick Export for masked or smart-object layers so masks and effects stay WYSIWYG", async () => {
+    mocks.imaging.getPixels = vi.fn();
+    mocks.batchPlay
+      .mockResolvedValueOnce([{ layerKind: 5, hasUserMask: true }])
+      .mockResolvedValue([{}]);
+
+    const result = await quickExportLayersToPngBase64([5], {
+      documentId: 1,
+      width: 1000,
+      height: 1000,
+    });
+
+    expect(mocks.imaging.getPixels).not.toHaveBeenCalled();
+    expect(result[0]).toMatch(/^data:image\/png;base64,/);
+    expect(mocks.batchPlay).toHaveBeenCalledWith(
+      expect.arrayContaining([
+        expect.objectContaining({ _obj: "exportSelectionAsFileTypePressed" }),
+      ]),
+      expect.anything(),
+    );
   });
 
   it("switches to and exports only from the pinned target document and restores activeDocument", async () => {

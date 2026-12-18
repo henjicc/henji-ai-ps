@@ -30,8 +30,10 @@ const mocks = vi.hoisted(() => {
     width: 2000,
     height: 2000,
     layers: [{ id: 4 }],
+    activeLayers: [] as typeof imported,
     createLayerGroup: vi.fn(async () => group),
   };
+  const fs = {} as { createSessionToken?: ReturnType<typeof vi.fn> };
   const history = {
     suspendHistory: vi.fn(async () => 99),
     resumeHistory: vi.fn(),
@@ -56,6 +58,7 @@ const mocks = vi.hoisted(() => {
     createImageDataFromBuffer,
     putLayerMask,
     batchPlay,
+    fs,
     open: vi.fn(),
     download: vi.fn(),
     cleanup: vi.fn(),
@@ -74,6 +77,7 @@ vi.mock("../host", () => ({
   action: {
     batchPlay: mocks.batchPlay,
   },
+  fs: mocks.fs,
   imaging: {
     createImageDataFromBuffer: mocks.createImageDataFromBuffer,
     putLayerMask: mocks.putLayerMask,
@@ -169,8 +173,50 @@ describe("Photoshop layer stack import", () => {
       .mockReset()
       .mockImplementation(async (url: string) => ({ url }));
     mocks.target.width = 2000;
+    mocks.target.activeLayers = [];
+    mocks.fs.createSessionToken = undefined;
     for (const layer of mocks.imported)
       layer.translate.mockReset().mockResolvedValue(undefined);
+  });
+  it("places layers directly via placeEvent + smartObjectMore without flashing app.open temp tabs", async () => {
+    mocks.fs.createSessionToken = vi.fn(async () => "tok-layer");
+    let placedCount = 0;
+    mocks.batchPlay.mockReset().mockImplementation(async (cmds: unknown[]) => {
+      const cmd = cmds[0] as { _obj: string };
+      if (cmd._obj === "placeEvent") {
+        mocks.target.activeLayers = [mocks.imported[placedCount++]];
+        return [{}];
+      }
+      if (cmd._obj === "get") {
+        // First layer: 1000x1000 placed centered at (500..1500, 500..1500)
+        // Second layer: 300x200 placed centered at (850..1150, 900..1100)
+        if (placedCount === 1) {
+          return [{ smartObjectMore: { size: { width: 1000, height: 1000 }, transform: [500, 500, 1500, 500, 1500, 1500, 500, 1500] } }];
+        }
+        return [{ smartObjectMore: { size: { width: 300, height: 200 }, transform: [850, 900, 1150, 900, 1150, 1100, 850, 1100] } }];
+      }
+      return [{}];
+    });
+
+    await expect(importLayerStack(stack, source)).resolves.toBe(90);
+    expect(mocks.open).not.toHaveBeenCalled();
+    // Second layer target bounds are left=400, top=200, width=800, height=600 (center 800,500 vs placed 1000,1000)
+    expect(mocks.batchPlay).toHaveBeenCalledWith(
+      [
+        expect.objectContaining({
+          _obj: "transform",
+          width: { _unit: "percentUnit", _value: (800 / 300) * 100 },
+          height: { _unit: "percentUnit", _value: (600 / 200) * 100 },
+          offset: {
+            _obj: "offset",
+            horizontal: { _unit: "pixelsUnit", _value: -200 },
+            vertical: { _unit: "pixelsUnit", _value: -500 },
+          },
+        }),
+      ],
+      { synchronousExecution: true },
+    );
+    expect(mocks.history.resumeHistory).toHaveBeenCalledWith(99, true);
   });
   it("imports bottom-to-top, preserving transparent canvas padding and grouping into one history state", async () => {
     await expect(importLayerStack(stack, source)).resolves.toBe(90);
@@ -245,6 +291,8 @@ describe("Composite layer stack import & blend mode mapping", () => {
     mocks.imageDataDispose.mockReset().mockResolvedValue(undefined);
     mocks.target.width = 2000;
     mocks.target.height = 2000;
+    mocks.target.activeLayers = [];
+    mocks.fs.createSessionToken = undefined;
     for (const layer of mocks.imported) {
       layer.translate.mockReset().mockResolvedValue(undefined);
       layer.blendMode = "";

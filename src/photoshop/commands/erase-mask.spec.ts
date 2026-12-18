@@ -30,6 +30,13 @@ const mocks = vi.hoisted(() => {
   };
   const imageDataDispose = vi.fn(async () => undefined);
   const getSelection = vi.fn();
+  const imaging: {
+    getSelection: typeof getSelection;
+    getPixels?: ReturnType<typeof vi.fn>;
+  } = {
+    getSelection,
+    getPixels: undefined,
+  };
   const hostControl = {
     suspendHistory: vi.fn(async () => 55),
     resumeHistory: vi.fn(async () => undefined),
@@ -84,6 +91,7 @@ const mocks = vi.hoisted(() => {
     tempFile,
     imageDataDispose,
     getSelection,
+    imaging,
     hostControl,
     batchPlay: vi.fn(async () => [{}]),
     executeAsModal: vi.fn(async (callback: (ctx: unknown) => Promise<void>) =>
@@ -96,7 +104,7 @@ vi.mock("../host", () => ({
   app: mocks.appMock,
   core: { executeAsModal: mocks.executeAsModal },
   action: { batchPlay: mocks.batchPlay },
-  imaging: { getSelection: mocks.getSelection },
+  imaging: mocks.imaging,
   fs: {
     getTemporaryFolder: vi.fn(async () => ({
       createFile: vi.fn(async () => mocks.tempFile),
@@ -160,7 +168,9 @@ describe("erase input capture cleanup", () => {
     mocks.hostControl.suspendHistory.mockClear();
     mocks.hostControl.resumeHistory.mockClear();
     mocks.imageDataDispose.mockClear();
+    mocks.tempFile.read.mockClear();
     mocks.getSelection.mockReset();
+    mocks.imaging.getPixels = undefined;
     mocks.documentB.layers = [mocks.docBRedLayer];
     mocks.appMock.documents = [mocks.document, mocks.documentB];
     mocks.appMock.activeDocument = mocks.document;
@@ -306,5 +316,57 @@ describe("erase input capture cleanup", () => {
     });
     expect(result.revealMask.expandPixels).toBe(50);
     expect(mocks.imageDataDispose).toHaveBeenCalledOnce();
+  });
+
+  it("captures erase image and mask non-destructively via Imaging API without cropping, flattening, or writing temp files", async () => {
+    const softPixels = new Uint8Array([0, 64, 192, 255]);
+    mocks.stencil.bounds = { left: 10, top: 10, width: 2, height: 2 };
+    mocks.redLayer.bounds = { left: 10, top: 10, width: 2, height: 2 };
+    mocks.document.layers = [mocks.redLayer];
+    mocks.getSelection.mockResolvedValueOnce({
+      sourceBounds: { left: 10, top: 10, right: 12, bottom: 12 },
+      imageData: {
+        width: 2,
+        height: 2,
+        components: 1,
+        getData: vi.fn(async () => softPixels),
+        dispose: mocks.imageDataDispose,
+      },
+    });
+    const disposePixels = vi.fn(async () => undefined);
+    // computeExpandedRegion expands 2x2 by 8px on each side -> 18x18
+    mocks.imaging.getPixels = vi.fn(async () => ({
+      sourceBounds: { left: 2, top: 2, right: 20, bottom: 20 },
+      level: 0,
+      imageData: {
+        width: 18,
+        height: 18,
+        components: 3,
+        getData: vi.fn(async () => new Uint8Array(18 * 18 * 3).fill(120)),
+        dispose: disposePixels,
+      },
+    }));
+
+    const result = await captureEraseInputs(11, "task-imaging", {
+      documentId: 7,
+      width: 100,
+      height: 100,
+    });
+
+    expect(result.image).toMatch(/^data:image\/jpeg;base64,/);
+    expect(result.mask).toMatch(/^data:image\/png;base64,/);
+    expect(mocks.imaging.getPixels).toHaveBeenCalledWith(
+      expect.objectContaining({
+        documentID: 7,
+        sourceBounds: { left: 2, top: 2, right: 20, bottom: 20 },
+        applyAlpha: true,
+      }),
+    );
+    expect(disposePixels).toHaveBeenCalledOnce();
+    expect(mocks.document.crop).not.toHaveBeenCalled();
+    expect(mocks.document.resizeImage).not.toHaveBeenCalled();
+    expect(mocks.document.flatten).not.toHaveBeenCalled();
+    expect(mocks.tempFile.read).not.toHaveBeenCalled();
+    expect(mocks.hostControl.resumeHistory).toHaveBeenCalledWith(55, false);
   });
 });

@@ -5,6 +5,7 @@ import {
   base64ToUint8Array,
   crc32,
   detectImageMimeType,
+  encodeCompressedPng,
   encodePng,
   parseDataUrl,
   uint8ArrayToBase64,
@@ -157,6 +158,53 @@ describe("pure TS PNG encoder & base64 helpers", () => {
       const parsed = parseDataUrl(dataUrl);
       expect(parsed?.mimeType).toBe("image/png");
       expect(parsed?.bytes).toEqual(raw);
+    }
+  });
+
+  it("encodes compressed lossless PNGs (1/3/4 channels) smaller than uncompressed PNGs", () => {
+    for (const channels of [1, 3, 4] as const) {
+      const width = 64;
+      const height = 48;
+      const pixels = new Uint8Array(width * height * channels);
+      for (let y = 0; y < height; y += 1) {
+        for (let x = 0; x < width; x += 1) {
+          const base = (y * width + x) * channels;
+          pixels[base] = (x * 4) & 0xff;
+          if (channels >= 3) {
+            pixels[base + 1] = (y * 5) & 0xff;
+            pixels[base + 2] = ((x + y) * 2) & 0xff;
+          }
+          if (channels === 4) {
+            pixels[base + 3] = x < 16 ? 0 : 255;
+          }
+        }
+      }
+
+      const stored = encodePng(pixels, width, height, channels);
+      const compressed = encodeCompressedPng(pixels, width, height, channels);
+      expect(detectImageMimeType(compressed)).toBe("image/png");
+      expect(compressed.byteLength).toBeLessThan(stored.byteLength);
+
+      const chunks = parsePngChunks(compressed);
+      expect(chunks.map((c) => c.type)).toEqual(["IHDR", "IDAT", "IEND"]);
+      for (const chunk of chunks) {
+        expect(chunk.storedCrc).toBe(chunk.computedCrc);
+      }
+
+      // Unfilter Sub scanlines after zlib decompression and verify bit-exact equality
+      const inflated = new Uint8Array(inflateSync(chunks[1].data));
+      const rowStride = width * channels;
+      const restored = new Uint8Array(width * height * channels);
+      for (let y = 0; y < height; y += 1) {
+        const srcRow = y * (rowStride + 1);
+        expect(inflated[srcRow]).toBe(1);
+        const dstRow = y * rowStride;
+        for (let x = 0; x < rowStride; x += 1) {
+          const left = x >= channels ? restored[dstRow + x - channels] : 0;
+          restored[dstRow + x] = (inflated[srcRow + 1 + x] + left) & 0xff;
+        }
+      }
+      expect(restored).toEqual(pixels);
     }
   });
 });

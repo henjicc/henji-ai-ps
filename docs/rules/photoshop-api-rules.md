@@ -7,7 +7,7 @@
 - 所有会改变文档的操作必须处于 `core.executeAsModal(...)` 内，统一经 [src/photoshop/modal.ts](../../src/photoshop/modal.ts) 封装。
 - 读操作放 `src/photoshop/queries`，写操作放 `src/photoshop/commands`，descriptor 集中放 `src/photoshop/batch-play`；业务与 UI 不散落 `action.batchPlay`。
 - 临时文件读写经 `src/infrastructure/filesystem` 边界；大文件读取尽量在 modal 外进行，减少宿主锁定时间。
-- 捕获选区优先使用只读无损的 `imaging.getPixels` + 内存编码，不改动文档尺寸、图层、活动标签或历史（避免画布闪烁与视口位移）；仅在不支持 `imaging.getPixels` 的降级路径使用 `suspendHistory` / `resumeHistory`，并确保失败时也恢复、不留下永久历史污染。
+- 采图（选区、消除、图层分离、放大与普通参考图层）优先使用只读无损的 `imaging.getPixels` + 内存编码（`encodeJpeg` / `encodeCompressedPng`），不改动文档尺寸、图层、活动标签或历史（避免画布闪烁、视口位移与临时标签闪窗）；落图置入优先使用 `placeEvent` + `smartObjectMore` 全画布对齐，避免 `app.open()` 连闪临时文档标签。仅在不支持的色彩模式、蒙版/样式/智能对象图层等降级路径回退到旧方式并确保失败时完整恢复。
 - 上传、轮询与导入透传并检查取消信号，链路为面板 → use-case → SDK 宿主桥接 / Photoshop 操作，不能只改变按钮状态。
 - API Key 与日志脱敏遵守 [security.md](security.md) 和 [observability.md](observability.md)，不在宿主适配层另建明文存储。
 - UXP 缺少部分 Web API；新增依赖或使用浏览器 API 前确认宿主支持。外部版本行为不确定时按 [research.md](research.md) 核验。

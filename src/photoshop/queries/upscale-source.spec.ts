@@ -35,6 +35,7 @@ const mocks = vi.hoisted(() => {
     file: {},
     cleanup: vi.fn(),
     read: vi.fn(async () => "data:image/png;base64,AAAA"),
+    imaging: {} as { getPixels?: ReturnType<typeof vi.fn> },
   };
 });
 vi.mock("../host", () => ({
@@ -45,6 +46,7 @@ vi.mock("../host", () => ({
     BitsPerChannelType: { EIGHT: 8 },
     Intent: { RELATIVECOLORIMETRIC: "relative" },
   },
+  imaging: mocks.imaging,
 }));
 vi.mock("../../i18n", () => ({ t: (key: string) => key }));
 vi.mock("../../infrastructure/filesystem/layer-stack-files", () => ({
@@ -63,6 +65,37 @@ describe("upscale source capture", () => {
     mocks.appMock.documents = [mocks.source, mocks.other];
     mocks.appMock.activeDocument = mocks.source;
     mocks.copy.saveAs.png.mockResolvedValue(undefined);
+    mocks.imaging.getPixels = undefined;
+  });
+  it("captures alpha-preserving compressed PNG via Imaging API without duplicating tabs or writing temp files", async () => {
+    const dispose = vi.fn(async () => undefined);
+    mocks.source.width = 16;
+    mocks.source.height = 12;
+    const rgba = new Uint8Array(8 * 6 * 4);
+    rgba.fill(200);
+    mocks.imaging.getPixels = vi.fn(async () => ({
+      imageData: {
+        width: 8,
+        height: 6,
+        components: 4,
+        getData: vi.fn(async () => rgba),
+        dispose,
+      },
+      sourceBounds: { left: 4, top: 3, right: 12, bottom: 9 },
+      level: 0,
+    }));
+
+    const result = await captureUpscaleSource(() => false);
+    expect(result.source).toEqual({
+      documentId: 42,
+      name: "Artwork.psd",
+      width: 16,
+      height: 12,
+    });
+    expect(result.image).toMatch(/^data:image\/png;base64,/);
+    expect(dispose).toHaveBeenCalledOnce();
+    expect(mocks.source.duplicate).not.toHaveBeenCalled();
+    expect(mocks.cleanup).not.toHaveBeenCalled();
   });
   it("exports full-size PNG from a merged duplicate without flattening alpha or resizing", async () => {
     const result = await captureUpscaleSource(() => false);

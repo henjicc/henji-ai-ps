@@ -1,6 +1,11 @@
 import { action, app, core, constants, imaging } from "../host";
 import { runInModal } from "../modal";
 import { assertBatchPlaySucceeded } from "../batch-play/result";
+import {
+  canPlaceFileDirectly,
+  PlacedLayerValidationError,
+  placeFileAsSmartObjectLayer,
+} from "./place-file-layer";
 import type {
   DocumentSnapshot,
   LayerStack,
@@ -256,17 +261,70 @@ export async function importLayerStack(
           let previousLayer: Awaited<ReturnType<typeof group.duplicate>> = null;
           for (let index = 0; index < files.length; index++) {
             checkCancelled();
+            const layer = outputs[index];
+            const placement = placements[index];
+            let imported: Awaited<ReturnType<typeof group.duplicate>> = null;
+            let placedViaEvent = false;
+
+            if (canPlaceFileDirectly()) {
+              try {
+                const placed = await placeFileAsSmartObjectLayer({
+                  target,
+                  file: files[index],
+                  bounds: {
+                    left: placement.left,
+                    top: placement.top,
+                    width: placement.width,
+                    height: placement.height,
+                  },
+                  expectedNativeSize: {
+                    width: layer.width,
+                    height: layer.height,
+                  },
+                  expectedNativeSizeErrorMessage: `图层 ${index} 的实际尺寸与返回数据不一致`,
+                });
+                imported = placed.layer;
+                placedViaEvent = true;
+              } catch (placeErr) {
+                if (placeErr instanceof PlacedLayerValidationError) {
+                  throw new Error(placeErr.message);
+                }
+                console.warn(
+                  `[layer-stack] placeEvent unavailable for layer ${index}, falling back to app.open:`,
+                  placeErr,
+                );
+              }
+            }
+
+            if (placedViaEvent && imported) {
+              imported.name =
+                layer.name?.slice(0, 200) ||
+                (layer.role === "base" ? "底图" : `图层 ${index}`);
+              imported.blendMode = constants.BlendMode.NORMAL;
+              imported.opacity = 100;
+              imported.visible = true;
+              await imported.move(
+                group,
+                constants.ElementPlacement.PLACEINSIDE,
+              );
+              if (previousLayer)
+                await imported.move(
+                  previousLayer,
+                  constants.ElementPlacement.PLACEBEFORE,
+                );
+              previousLayer = imported;
+              continue;
+            }
+
             const image = await app.open(files[index]);
             try {
-              const layer = outputs[index];
               if (image.width !== layer.width || image.height !== layer.height)
                 throw new Error(`图层 ${index} 的实际尺寸与返回数据不一致`);
-              const placement = placements[index];
               await image.resizeImage(placement.width, placement.height);
               const original = image.layers[0];
               if (!original) throw new Error(`图层 ${index} 没有可导入的像素`);
               const originalBounds = original.bounds;
-              const imported = await original.duplicate(target);
+              imported = await original.duplicate(target);
               if (!imported) throw new Error(`图层 ${index} 导入失败`);
               app.activeDocument = target;
               imported.name =
@@ -402,6 +460,66 @@ export async function importCompositeLayerStack(
           const targetWidth = Math.max(1, Math.round(placementBounds.width));
           const targetHeight = Math.max(1, Math.round(placementBounds.height));
 
+          let imported: Awaited<ReturnType<typeof group.duplicate>> = null;
+          let placedViaEvent = false;
+          if (canPlaceFileDirectly()) {
+            try {
+              const placed = await placeFileAsSmartObjectLayer({
+                target,
+                file: files[index],
+                bounds: {
+                  left: placementBounds.left,
+                  top: placementBounds.top,
+                  width: targetWidth,
+                  height: targetHeight,
+                },
+              });
+              imported = placed.layer;
+              placedViaEvent = true;
+            } catch (placeErr) {
+              console.warn(
+                `[layer-stack] placeEvent unavailable for composite layer ${index}, falling back to app.open:`,
+                placeErr,
+              );
+            }
+          }
+
+          if (placedViaEvent && imported) {
+            imported.name =
+              layerSpec.name?.slice(0, 200) || `图层 ${index + 1}`;
+            imported.blendMode = resolvePhotoshopBlendMode(layerSpec.blendMode);
+            imported.opacity =
+              layerSpec.opacity !== undefined
+                ? Math.max(0, Math.min(100, layerSpec.opacity))
+                : 100;
+            imported.visible = layerSpec.visible ?? true;
+
+            await imported.move(group, constants.ElementPlacement.PLACEINSIDE);
+            if (previousLayer) {
+              await imported.move(
+                previousLayer,
+                constants.ElementPlacement.PLACEBEFORE,
+              );
+            }
+
+            if (layerSpec.maskData) {
+              await applyMaskToImportedLayer(
+                target.id,
+                imported.id,
+                layerSpec.maskData,
+                {
+                  left: placementBounds.left,
+                  top: placementBounds.top,
+                  width: targetWidth,
+                  height: targetHeight,
+                },
+              );
+            }
+
+            previousLayer = imported;
+            continue;
+          }
+
           const image = await app.open(files[index]);
           try {
             if (image.width !== targetWidth || image.height !== targetHeight) {
@@ -410,7 +528,7 @@ export async function importCompositeLayerStack(
             const original = image.layers[0];
             if (!original) throw new Error(`图层 ${index} 没有可导入的像素`);
             const originalBounds = original.bounds;
-            const imported = await original.duplicate(target);
+            imported = await original.duplicate(target);
             if (!imported) throw new Error(`图层 ${index} 导入失败`);
 
             app.activeDocument = target;
