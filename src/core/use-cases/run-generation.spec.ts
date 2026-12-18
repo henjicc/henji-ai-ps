@@ -863,6 +863,17 @@ describe("runGeneration provider gate", () => {
               { status: 200 },
             );
           }
+          if (cls === "SaveImage") {
+            return new Response(
+              JSON.stringify({
+                SaveImage: {
+                  output_node: true,
+                  input: { required: { images: ["IMAGE"] } },
+                },
+              }),
+              { status: 200 },
+            );
+          }
           return new Response("Not Found", { status: 404 });
         }
         return new Response("Not Found", { status: 404 });
@@ -882,6 +893,10 @@ describe("runGeneration provider gate", () => {
       "2": {
         class_type: "MissingCustomNode",
         inputs: { model: ["1", 0] },
+      },
+      "3": {
+        class_type: "SaveImage",
+        inputs: { images: ["2", 0], filename_prefix: "out" },
       },
     };
     const imported = await importLocalComfyWorkflowJson(

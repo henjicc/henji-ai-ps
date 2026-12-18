@@ -100,13 +100,52 @@ describe("ModelManager.sortModels", () => {
 });
 
 describe("ModelManager provider availability", () => {
-  it("defaults both tabs to the KIE GPT Image 2.5 model", () => {
+  it("defaults both tabs to the KIE GPT Image 2.6 model", () => {
     expect(ModelManager.getDefaultModelForTab("edit")?.id).toBe(
-      "kie-gpt-image-2-5",
+      "kie-gpt-image-2-6",
     );
     expect(ModelManager.getDefaultModelForTab("generate")?.id).toBe(
-      "kie-gpt-image-2-5",
+      "kie-gpt-image-2-6",
     );
+  });
+
+  it("hides superseded legacy versions by default and resets stale local hidden_models once", () => {
+    localItems.set("hidden_models", JSON.stringify(["apimart-gpt-image-2-6"]));
+
+    expect(ModelManager.isModelHidden("apimart-gpt-image-2-6")).toBe(false);
+    for (const supersededId of [
+      "kie-gpt-image-2",
+      "kie-gpt-image-2-5",
+      "apimart-nano-banana-2",
+      "apimart-nano-banana-2-1",
+      "apimart-nano-banana-2-lite",
+      "apimart-nano-banana-pro",
+      "kie-seedream-5-0-pro",
+      "kie-seedream-5-0-lite",
+      "bailian-qwen-image-2-1",
+      "kie-qwen-image-2-1",
+      "fal-flux-3",
+      "apimart-mai-image-2-6",
+    ]) {
+      expect(ModelManager.isModelHidden(supersededId)).toBe(true);
+    }
+    for (const keptId of [
+      "kie-gpt-image-2-6",
+      "apimart-nano-banana-3",
+      "kie-seedream-5-5",
+      "kie-seedream-5-0-flash",
+      "fal-flux-3-1",
+      "apimart-mai-image-2-7",
+      "bailian-qwen-image-3-0",
+    ]) {
+      expect(ModelManager.isModelHidden(keptId)).toBe(false);
+    }
+
+    // Subsequent user toggle persists cleanly without being reset again
+    expect(ModelManager.toggleModelVisibility("apimart-nano-banana-2-lite")).toBe(
+      true,
+    );
+    expect(ModelManager.isModelHidden("apimart-nano-banana-2-lite")).toBe(false);
   });
 
   it("defaults ModelScope off", () => {

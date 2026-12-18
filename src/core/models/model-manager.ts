@@ -52,10 +52,48 @@ class ModelManagerClass {
     return ModelManagerClass.PROVIDER_PRIORITY;
   }
 
-  private static DEFAULT_HIDDEN_VERSIONS: Record<string, readonly string[]> = {
-    "gpt image": ["1.5"],
-    seedream: ["4.5"],
-  };
+  private static readonly DEFAULT_HIDDEN_MODEL_IDS: ReadonlySet<string> = new Set([
+    // Nano Banana: superseded by Nano Banana 3
+    "apimart-nano-banana-pro",
+    "fal-nano-banana-pro",
+    "grsai-nano-banana-pro",
+    "kie-nano-banana-pro",
+    "apimart-nano-banana-2",
+    "fal-nano-banana-2",
+    "grsai-nano-banana-2",
+    "kie-nano-banana-2",
+    "apimart-nano-banana-2-1",
+    "fal-nano-banana-2-1",
+    "grsai-nano-banana-2-1",
+    "kie-nano-banana-2-1",
+    "apimart-nano-banana-2-lite",
+    "grsai-nano-banana-2-lite",
+    "kie-nano-banana-2-lite",
+    // GPT Image: superseded by GPT Image 2.6
+    "apimart-gpt-image-2",
+    "fal-gpt-image-2",
+    "grsai-gpt-image-2",
+    "kie-gpt-image-2",
+    "apimart-gpt-image-2-5",
+    "fal-gpt-image-2-5",
+    "grsai-gpt-image-2-5",
+    "kie-gpt-image-2-5",
+    // Seedream: 5.0 Pro & 5.0 Lite superseded by newer & cheaper Seedream 5.5
+    "apimart-seedream-5-0-pro",
+    "fal-seedream-5-0-pro",
+    "kie-seedream-5-0-pro",
+    "volcengine-seedream-5-0-pro",
+    "apimart-seedream-5-0-lite",
+    "fal-seedream-5-0-lite",
+    "kie-seedream-5-0-lite",
+    // Qwen Image: 2.1 superseded by Qwen Image 3.0 on Bailian & KIE
+    "bailian-qwen-image-2-1",
+    "kie-qwen-image-2-1",
+    // FLUX: Fal FLUX 3 superseded by newer & cheaper FLUX 3.1
+    "fal-flux-3",
+    // MAI Image: APIMart MAI Image 2.6 superseded by newer & cheaper MAI Image 2.7
+    "apimart-mai-image-2-6",
+  ]);
 
   private providerPriority(model: Model): number {
     const providerId = (model.providerId || model.provider).toLowerCase();
@@ -315,14 +353,9 @@ class ModelManagerClass {
 
   private getHiddenModelIds(): string[] {
     const defaultIds = this.models
-      .filter((model) => {
-        const family = (model.sortFamily || "").toLowerCase();
-        return ModelManagerClass.DEFAULT_HIDDEN_VERSIONS[family]?.includes(
-          model.sortVersion || "",
-        );
-      })
+      .filter((model) => ModelManagerClass.DEFAULT_HIDDEN_MODEL_IDS.has(model.id))
       .map((model) => model.id);
-    return getHiddenModels(defaultIds);
+    return getHiddenModels(defaultIds, true);
   }
 
   private isModelProviderEnabled(model: Model): boolean {

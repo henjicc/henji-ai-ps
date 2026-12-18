@@ -71,9 +71,9 @@ describe("provider settings", () => {
     );
   });
 
-  it("defaults both tabs to KIE GPT Image 2.5", () => {
-    expect(getDefaultEditModel()).toBe("kie-gpt-image-2-5");
-    expect(getDefaultGenModel()).toBe("kie-gpt-image-2-5");
+  it("defaults both tabs to KIE GPT Image 2.6", () => {
+    expect(getDefaultEditModel()).toBe("kie-gpt-image-2-6");
+    expect(getDefaultGenModel()).toBe("kie-gpt-image-2-6");
   });
 
   it("preserves saved model choices when the initial default changes", () => {

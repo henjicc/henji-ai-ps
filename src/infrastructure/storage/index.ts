@@ -258,7 +258,26 @@ const RETIRED_MODEL_REPLACEMENTS: Readonly<Record<string, string>> = {
   "modelscope-hidream-o1-image": "modelscope-z-image-turbo",
 };
 
-export function getHiddenModels(defaultIds: string[] = []): string[] {
+const HIDDEN_MODELS_PRESET_VERSION = "2026-12-18";
+
+export function getHiddenModels(
+  defaultIds: string[] = [],
+  applyPresetReset = false,
+): string[] {
+  if (
+    applyPresetReset &&
+    local().getItem("hidden_models_preset_version") !==
+      HIDDEN_MODELS_PRESET_VERSION
+  ) {
+    if (local().getItem("hidden_models") !== null) {
+      local().removeItem("hidden_models");
+    }
+    local().setItem(
+      "hidden_models_preset_version",
+      HIDDEN_MODELS_PRESET_VERSION,
+    );
+    return [...defaultIds];
+  }
   const saved = local().getItem("hidden_models");
   if (saved === null) return [...defaultIds];
   const parsed = readValidatedJson("hidden_models", isStringArray, () => [
@@ -276,11 +295,12 @@ export function getHiddenModels(defaultIds: string[] = []): string[] {
 
 export function setHiddenModels(ids: string[]): void {
   local().setItem("hidden_models", JSON.stringify(ids));
+  local().setItem("hidden_models_preset_version", HIDDEN_MODELS_PRESET_VERSION);
 }
 
 function getMigratedDefaultModel(storageKey: string): string {
   const saved = local().getItem(storageKey);
-  if (!saved) return "kie-gpt-image-2-5";
+  if (!saved) return "kie-gpt-image-2-6";
   const replacement = RETIRED_MODEL_REPLACEMENTS[saved];
   if (!replacement) return saved;
   local().setItem(storageKey, replacement);
