@@ -41,8 +41,10 @@ import {
   listComfyWorkflowRecords,
   openAndImportLocalComfyWorkflowJson,
   runComfyWorkflowPreflight,
+  saveComfyWorkflowModelOverrides,
   syncComfyModelsToManager,
   syncRemoteComfyWorkflows,
+  syncRemoteComfyWorkflowsIfChanged,
   testComfyUiConnection,
   toggleComfyWorkflowEnabled,
   type ComfyWorkflowRecord,
@@ -1108,11 +1110,11 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
     }
     case "comfy.testConnection": {
       const saved = saveComfyUiConfig({ baseUrl: String(args?.baseUrl ?? "") });
-      scheduleSnapshotBroadcast();
       const caps = await testComfyUiConnection({
         baseUrl: saved.baseUrl,
         token: String(args?.token ?? "").trim() || undefined,
       });
+      scheduleSnapshotBroadcast();
       return {
         bridgeAvailable: caps.bridgeAvailable,
         comfyuiVersion: caps.comfyuiVersion,
@@ -1126,6 +1128,18 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
       });
       scheduleSnapshotBroadcast();
       return { records: serializeComfyRecords(records), syncedCount };
+    }
+    case "comfy.autoSync": {
+      const force = Boolean(args?.force);
+      const res = await syncRemoteComfyWorkflowsIfChanged(undefined, { force });
+      if (res.changed) {
+        scheduleSnapshotBroadcast();
+      }
+      return {
+        changed: res.changed,
+        records: serializeComfyRecords(res.records),
+        syncedCount: res.syncedCount,
+      };
     }
     case "comfy.importJson": {
       const imported = await openAndImportLocalComfyWorkflowJson();
@@ -1145,11 +1159,28 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
       return serializeComfyRecords(records);
     }
     case "comfy.preflight": {
-      const saved = saveComfyUiConfig({ baseUrl: String(args?.baseUrl ?? "") });
-      return runComfyWorkflowPreflight(String(args?.workflowId ?? ""), {
-        baseUrl: saved.baseUrl,
-        token: String(args?.token ?? "").trim() || undefined,
-      });
+      const rawUrl = typeof args?.baseUrl === "string" ? args.baseUrl.trim() : "";
+      const rawToken = typeof args?.token === "string" ? args.token.trim() : "";
+      if (rawUrl) {
+        const saved = saveComfyUiConfig({ baseUrl: rawUrl });
+        return runComfyWorkflowPreflight(String(args?.workflowId ?? ""), {
+          baseUrl: saved.baseUrl,
+          token: rawToken || undefined,
+        });
+      }
+      return runComfyWorkflowPreflight(String(args?.workflowId ?? ""));
+    }
+    case "comfy.saveModelOverrides": {
+      const rawOverrides =
+        args?.overrides && typeof args.overrides === "object"
+          ? (args.overrides as Record<string, string>)
+          : {};
+      await saveComfyWorkflowModelOverrides(
+        String(args?.workflowId ?? ""),
+        rawOverrides,
+      );
+      scheduleSnapshotBroadcast();
+      return { ok: true };
     }
     case "comfy.deleteWorkflow": {
       const records = await deleteComfyWorkflow(String(args?.workflowId ?? ""));

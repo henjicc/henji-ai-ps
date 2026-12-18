@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Settings } from "lucide-react";
 import { t } from "../../i18n";
-import { useHostBridge } from "../../webview-bridge/client";
+import { rpc, useHostBridge } from "../../webview-bridge/client";
 import { PsButton, PsSpinner, PsToastHost } from "../components/ui";
 import {
   clearTaskAttention,
@@ -91,6 +91,31 @@ export function AiGenApp() {
   const handleConsumePendingRef = useCallback((seq: number) => {
     setPendingRef((prev) => (prev?.seq === seq ? null : prev));
   }, []);
+
+  useEffect(() => {
+    if (
+      !snapshot?.settings.comfyConfig.enabled ||
+      !snapshot.settings.comfyConfig.baseUrl.trim()
+    ) {
+      return;
+    }
+    const triggerAutoSync = () => {
+      void rpc("comfy.autoSync").catch(() => {});
+    };
+    triggerAutoSync();
+    const handleVisibility = () => {
+      if (!document.hidden) triggerAutoSync();
+    };
+    window.addEventListener("focus", triggerAutoSync);
+    document.addEventListener("visibilitychange", handleVisibility);
+    return () => {
+      window.removeEventListener("focus", triggerAutoSync);
+      document.removeEventListener("visibilitychange", handleVisibility);
+    };
+  }, [
+    snapshot?.settings.comfyConfig.enabled,
+    snapshot?.settings.comfyConfig.baseUrl,
+  ]);
 
   if (!snapshot) {
     return <div className="ps-shell" />;

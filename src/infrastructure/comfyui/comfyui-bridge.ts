@@ -1,17 +1,19 @@
 import type { CancelCheck, GenPayload } from "../../core/types";
-import type {
-  ComfyApiPrompt,
-  ComfyBlendMode,
-  ComfyCapabilities,
-  ComfyLiveTaskState,
-  ComfyOutputArtifact,
-  ComfyOutputBinding,
-  ComfyOutputRole,
-  ComfyPostProcessMode,
-  ComfyPreflightResult,
-  ComfySizeInputBinding,
-  HenjiWorkflowPackage,
+import {
+  comfyModelOverrideKey,
+  type ComfyApiPrompt,
+  type ComfyBlendMode,
+  type ComfyCapabilities,
+  type ComfyLiveTaskState,
+  type ComfyOutputArtifact,
+  type ComfyOutputBinding,
+  type ComfyOutputRole,
+  type ComfyPostProcessMode,
+  type ComfyPreflightResult,
+  type ComfySizeInputBinding,
+  type HenjiWorkflowPackage,
 } from "../../core/types/comfyui";
+import { t } from "../../i18n";
 import type { GenerationCheckpoint } from "../../core/types/generation-checkpoint";
 import { sanitizeLogValue } from "../ai-sdk/logger";
 import {
@@ -36,6 +38,7 @@ export interface ComfyExecutionRequest {
   referenceMedia?: ComfyUploadMedia[];
   layerMedia?: Record<string, ComfyUploadMedia>;
   preflight?: ComfyPreflightResult;
+  modelOverrides?: Record<string, string>;
   runPreflight?: boolean;
   capabilities?: ComfyCapabilities;
   /** Rewrites terminal SaveImage nodes to PreviewImage on runtime prompt copies (default true). */
@@ -71,6 +74,7 @@ export interface CompileRuntimePromptInput {
   uploadedReferencePaths?: string[];
   uploadedLayerPaths?: Record<string, string>;
   preflight?: ComfyPreflightResult;
+  modelOverrides?: Record<string, string>;
   avoidOutputPollution?: boolean;
   seedGenerator?: () => number;
 }
@@ -130,6 +134,49 @@ const VALID_POST_PROCESS = new Set<ComfyPostProcessMode>([
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function applyModelOverridesForPreflight(
+  workflow: HenjiWorkflowPackage,
+  overrides: Record<string, string>,
+): HenjiWorkflowPackage {
+  const cloned = JSON.parse(JSON.stringify(workflow)) as HenjiWorkflowPackage;
+  for (const node of Object.values(cloned.prompt)) {
+    for (const [field, value] of Object.entries(node.inputs)) {
+      if (typeof value !== "string") continue;
+      const key = comfyModelOverrideKey(node.class_type, field, value);
+      if (overrides[key]) {
+        node.inputs[field] = overrides[key];
+      }
+    }
+  }
+  cloned.requirements = {
+    ...cloned.requirements,
+    modelRefs: cloned.requirements.modelRefs.map((ref) => {
+      const key = comfyModelOverrideKey(ref.classType, ref.field, ref.value);
+      return overrides[key] ? { ...ref, value: overrides[key] } : ref;
+    }),
+  };
+  return cloned;
+}
+
+function formatPreflightBlockMessage(preflight: ComfyPreflightResult): string {
+  const parts: string[] = [];
+  if (preflight.missingNodes.length > 0) {
+    parts.push(
+      t("comfy_preflight_missing_nodes", {
+        nodes: preflight.missingNodes.join(", "),
+      }),
+    );
+  }
+  if (preflight.missingModels.length > 0) {
+    parts.push(
+      t("comfy_preflight_missing_models", {
+        models: preflight.missingModels.map((m) => m.requested).join(", "),
+      }),
+    );
+  }
+  return parts.length > 0 ? parts.join(" · ") : t("comfy_preflight_failed");
 }
 
 function defaultSeedGenerator(): number {
@@ -285,6 +332,20 @@ export function compileRuntimePrompt(
 ): ComfyApiPrompt {
   const { workflow, payload } = input;
   const compiled = JSON.parse(JSON.stringify(workflow.prompt)) as ComfyApiPrompt;
+
+  // 0. Apply user-persisted model overrides before preflight pathRemaps
+  const overrides = input.modelOverrides;
+  if (overrides && Object.keys(overrides).length > 0) {
+    for (const node of Object.values(compiled)) {
+      for (const [field, value] of Object.entries(node.inputs)) {
+        if (typeof value !== "string") continue;
+        const key = comfyModelOverrideKey(node.class_type, field, value);
+        if (overrides[key]) {
+          node.inputs[field] = overrides[key];
+        }
+      }
+    }
+  }
 
   // 1. Apply preflight pathRemaps across all string inputs
   const remaps = input.preflight?.pathRemaps;
@@ -871,11 +932,23 @@ export class ComfyUiGenerationBridge {
 
     this.assertNotCancelled(isCancelled);
 
+    const effectiveWorkflow =
+      request.modelOverrides && Object.keys(request.modelOverrides).length > 0
+        ? applyModelOverridesForPreflight(workflow, request.modelOverrides)
+        : workflow;
+
     let preflight = request.preflight;
     if (!preflight && request.runPreflight && caps.preflight) {
-      preflight = await this.client.runPreflight(config, workflow, {
+      preflight = await this.client.runPreflight(config, effectiveWorkflow, {
         isCancelled,
       });
+    }
+
+    if (preflight && !preflight.ok) {
+      throw new ComfyClientError(
+        "preflight_failed",
+        formatPreflightBlockMessage(preflight),
+      );
     }
 
     this.assertNotCancelled(isCancelled);
@@ -975,6 +1048,7 @@ export class ComfyUiGenerationBridge {
       uploadedReferencePaths,
       uploadedLayerPaths,
       preflight,
+      modelOverrides: request.modelOverrides,
       avoidOutputPollution: request.avoidOutputPollution,
       seedGenerator: request.seedGenerator,
     });

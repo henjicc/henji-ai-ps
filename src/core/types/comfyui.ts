@@ -222,6 +222,15 @@ export interface ComfyPreflightMissingModel {
   field: string;
   requested: string;
   normalizedMatch?: string | null;
+  availableOptions?: string[];
+}
+
+export function comfyModelOverrideKey(
+  classType: string,
+  field: string,
+  requested: string,
+): string {
+  return `${classType}::${field}::${requested}`;
 }
 
 export interface ComfyPreflightResult {

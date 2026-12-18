@@ -18,6 +18,7 @@ import {
   PsSelect,
   PsSwitch,
 } from "../components/ui";
+import { ComfyPreflightCard } from "../components/ComfyPreflightCard";
 
 type SettingsTab = "general" | "models" | "comfyui";
 
@@ -58,9 +59,14 @@ function ComfyUiTabView({ snapshot }: { snapshot: HostSnapshot }) {
   const [preflightById, setPreflightById] = useState<
     Record<string, FeedbackMessage>
   >({});
+  const [preflightResultById, setPreflightResultById] = useState<
+    Record<string, PreflightRpcResult | undefined>
+  >({});
 
   const savedTokenRef = useRef("");
   const tokenSeqRef = useRef(0);
+  const initialComfyEnabledRef = useRef(snapshot.settings.comfyConfig.enabled);
+  const initialComfyUrlRef = useRef(snapshot.settings.comfyConfig.baseUrl);
 
   useEffect(() => {
     setEnabled(snapshot.settings.comfyConfig.enabled);
@@ -80,6 +86,16 @@ function ComfyUiTabView({ snapshot }: { snapshot: HostSnapshot }) {
         savedTokenRef.current = res.token;
         setToken(res.token);
         setRecords(res.records);
+        if (initialComfyEnabledRef.current && initialComfyUrlRef.current.trim()) {
+          void rpc<{ changed: boolean; records: SerializedComfyWorkflowRecord[] }>(
+            "comfy.autoSync",
+          )
+            .then((syncRes) => {
+              if (!active || !syncRes?.changed) return;
+              setRecords(syncRes.records);
+            })
+            .catch(() => {});
+        }
       })
       .catch((error) => {
         if (!active) return;
@@ -154,6 +170,11 @@ function ComfyUiTabView({ snapshot }: { snapshot: HostSnapshot }) {
         ? ` · v${caps.comfyuiVersion}`
         : "";
       setFeedback({ kind: "info", text: `${modeLabel}${versionSuffix}` });
+      const refreshed = await rpc<{
+        token: string;
+        records: SerializedComfyWorkflowRecord[];
+      }>("comfy.getState");
+      setRecords(refreshed.records);
     } catch (error) {
       setFeedback({
         kind: "error",
@@ -236,6 +257,47 @@ function ComfyUiTabView({ snapshot }: { snapshot: HostSnapshot }) {
       setPreflightById((prev) => ({
         ...prev,
         [workflowId]: formatPreflightSummary(result),
+      }));
+      setPreflightResultById((prev) => ({
+        ...prev,
+        [workflowId]: result.ok ? undefined : result,
+      }));
+    } catch (error) {
+      setPreflightResultById((prev) => ({
+        ...prev,
+        [workflowId]: undefined,
+      }));
+      setPreflightById((prev) => ({
+        ...prev,
+        [workflowId]: {
+          kind: "error",
+          text: error instanceof Error ? error.message : String(error),
+        },
+      }));
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleApplyOverrides = async (
+    workflowId: string,
+    overrides: Record<string, string>,
+  ) => {
+    setBusyAction(`preflight:${workflowId}`);
+    try {
+      await rpc("comfy.saveModelOverrides", { workflowId, overrides });
+      const recheck = await rpc<PreflightRpcResult>("comfy.preflight", {
+        workflowId,
+        baseUrl,
+        token,
+      });
+      setPreflightById((prev) => ({
+        ...prev,
+        [workflowId]: formatPreflightSummary(recheck),
+      }));
+      setPreflightResultById((prev) => ({
+        ...prev,
+        [workflowId]: recheck.ok ? undefined : recheck,
       }));
     } catch (error) {
       setPreflightById((prev) => ({
@@ -400,10 +462,27 @@ function ComfyUiTabView({ snapshot }: { snapshot: HostSnapshot }) {
                     {t("btn_delete")}
                   </PsButton>
                 </div>
-                {preflight && (
-                  <div className={`ps-feedback ${preflight.kind}`}>
-                    {preflight.text}
-                  </div>
+                {preflightResultById[record.id] ? (
+                  <ComfyPreflightCard
+                    result={preflightResultById[record.id]!}
+                    submitLabel={t("comfy_preflight_apply_save")}
+                    busy={isBusy}
+                    onApply={(overrides) =>
+                      handleApplyOverrides(record.id, overrides)
+                    }
+                    onDismiss={() =>
+                      setPreflightResultById((prev) => ({
+                        ...prev,
+                        [record.id]: undefined,
+                      }))
+                    }
+                  />
+                ) : (
+                  preflight && (
+                    <div className={`ps-feedback ${preflight.kind}`}>
+                      {preflight.text}
+                    </div>
+                  )
                 )}
               </div>
             );

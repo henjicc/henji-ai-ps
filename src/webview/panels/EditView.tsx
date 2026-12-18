@@ -13,6 +13,7 @@ import type {
   ActiveCanvasPreviewResult,
   HostSnapshot,
   LayerThumbnailListResult,
+  PreflightRpcResult,
   ResolvedModelUiState,
 } from "../../webview-bridge/protocol";
 import {
@@ -33,6 +34,7 @@ import {
   ReferenceImagesView,
 } from "../components/ReferenceImagesView";
 import { ModelControlsView } from "../components/ModelControlsView";
+import { ComfyPreflightCard } from "../components/ComfyPreflightCard";
 import { PromptEditor } from "../components/prompt-editor/PromptEditor";
 import type {
   PromptLayerSuggestionItem,
@@ -74,6 +76,11 @@ export function EditView({
   const [controls, setControls] = useState<EditControls>({});
   const [uiState, setUiState] = useState<ResolvedModelUiState | null>(null);
   const [queuedFlash, setQueuedFlash] = useState(false);
+  const [preflightBusy, setPreflightBusy] = useState(false);
+  const [preflightBlock, setPreflightBlock] = useState<{
+    workflowId: string;
+    result: PreflightRpcResult;
+  } | null>(null);
   const queuedTimerRef = useRef<number | null>(null);
   const skipInitForModelRef = useRef<string | null>(null);
   const refImagesRef = useRef(refImages);
@@ -135,6 +142,7 @@ export function EditView({
   }, [defaultId, isSelectedAvailable, modelId]);
 
   useEffect(() => {
+    setPreflightBlock(null);
     if (!modelId) {
       setUiState(null);
       return;
@@ -312,8 +320,7 @@ export function EditView({
     [uiState?.maxRefImages, uiState?.refImagesEnabled],
   );
 
-  const handleGenerate = () => {
-    if (!modelId) return;
+  const dispatchEditGenerate = useCallback(() => {
     setQueuedFlash(true);
     if (queuedTimerRef.current !== null) {
       window.clearTimeout(queuedTimerRef.current);
@@ -332,6 +339,65 @@ export function EditView({
       maskMode,
       feather,
     });
+  }, [controls, feather, maskMode, modelId, prompt, refImages, uiState?.refImagesEnabled]);
+
+  const handleGenerate = async () => {
+    if (!modelId || preflightBusy) return;
+    if (modelId.startsWith("comfyui:")) {
+      const workflowId = modelId.slice("comfyui:".length);
+      setPreflightBusy(true);
+      try {
+        const res = await rpc<PreflightRpcResult>("comfy.preflight", {
+          workflowId,
+        });
+        if (!res.ok) {
+          setPreflightBlock({ workflowId, result: res });
+          return;
+        }
+        setPreflightBlock(null);
+      } catch (error) {
+        showToast(
+          error instanceof Error ? error.message : String(error),
+          "error",
+        );
+        return;
+      } finally {
+        setPreflightBusy(false);
+      }
+    }
+    dispatchEditGenerate();
+  };
+
+  const handleApplyPreflightOverrides = async (
+    overrides: Record<string, string>,
+  ) => {
+    if (!preflightBlock || preflightBusy) return;
+    setPreflightBusy(true);
+    try {
+      await rpc("comfy.saveModelOverrides", {
+        workflowId: preflightBlock.workflowId,
+        overrides,
+      });
+      const recheck = await rpc<PreflightRpcResult>("comfy.preflight", {
+        workflowId: preflightBlock.workflowId,
+      });
+      if (!recheck.ok) {
+        setPreflightBlock({
+          workflowId: preflightBlock.workflowId,
+          result: recheck,
+        });
+        return;
+      }
+      setPreflightBlock(null);
+      dispatchEditGenerate();
+    } catch (error) {
+      showToast(
+        error instanceof Error ? error.message : String(error),
+        "error",
+      );
+    } finally {
+      setPreflightBusy(false);
+    }
   };
 
   return (
@@ -415,7 +481,7 @@ export function EditView({
               onSelectLayer={handleSelectLayerForMention}
               onPreviewReference={setPreviewRefId}
               onChange={setPrompt}
-              onSubmit={handleGenerate}
+              onSubmit={() => void handleGenerate()}
             />
           </div>
 
@@ -455,6 +521,16 @@ export function EditView({
               onChange={setFeather}
             />
           )}
+
+          {preflightBlock && (
+            <ComfyPreflightCard
+              result={preflightBlock.result}
+              submitLabel={t("comfy_preflight_apply_retry")}
+              busy={preflightBusy}
+              onApply={handleApplyPreflightOverrides}
+              onDismiss={() => setPreflightBlock(null)}
+            />
+          )}
         </div>
       </div>
 
@@ -465,8 +541,8 @@ export function EditView({
           variant="primary"
           size="lg"
           fullWidth
-          disabled={!modelId}
-          onClick={handleGenerate}
+          disabled={!modelId || preflightBusy}
+          onClick={() => void handleGenerate()}
         >
           {queuedFlash ? (
             <>

@@ -1,12 +1,13 @@
 import { uxp } from "../../globals";
 import { ModelManager } from "../../core/models/model-manager";
 import type { CancelCheck, Model } from "../../core/types";
-import type {
-  ComfyCapabilities,
-  ComfyOutputArtifact,
-  ComfyPreflightMissingModel,
-  ComfyPreflightResult,
-  HenjiWorkflowPackage,
+import {
+  comfyModelOverrideKey,
+  type ComfyCapabilities,
+  type ComfyOutputArtifact,
+  type ComfyPreflightMissingModel,
+  type ComfyPreflightResult,
+  type HenjiWorkflowPackage,
 } from "../../core/types/comfyui";
 import { t } from "../../i18n";
 import { sanitizeLogValue } from "../ai-sdk/logger";
@@ -60,6 +61,14 @@ let objectInfoCache: Record<string, unknown> = {};
 let workflowRecordsCache: ComfyWorkflowRecord[] = [];
 let cachedCapabilities: { baseUrl: string; caps: ComfyCapabilities } | null =
   null;
+let lastAutoSyncAttemptAt = 0;
+let autoSyncInFlight: Promise<{
+  changed: boolean;
+  records: ComfyWorkflowRecord[];
+  syncedCount: number;
+}> | null = null;
+
+const DEFAULT_AUTO_SYNC_COOLDOWN_MS = 15_000;
 
 export function getDefaultComfyUiClient(): ComfyUiClient {
   if (!defaultClient) {
@@ -118,6 +127,8 @@ export function resetComfyUiRuntimeForTests(): void {
   objectInfoCache = {};
   workflowRecordsCache = [];
   cachedCapabilities = null;
+  lastAutoSyncAttemptAt = 0;
+  autoSyncInFlight = null;
   ModelManager.clearDynamicModels("comfyui");
 }
 
@@ -247,6 +258,39 @@ export function getComfyWorkflowPackage(
   return workflowRecordsCache.find((rec) => rec.pkg.id === workflowId)?.pkg;
 }
 
+export function getComfyWorkflowModelOverrides(
+  workflowId: string,
+): Record<string, string> | undefined {
+  const overrides = workflowRecordsCache.find(
+    (rec) => rec.pkg.id === workflowId,
+  )?.modelOverrides;
+  return overrides && Object.keys(overrides).length > 0
+    ? { ...overrides }
+    : undefined;
+}
+
+export async function saveComfyWorkflowModelOverrides(
+  workflowId: string,
+  overrides: Record<string, string>,
+): Promise<ComfyWorkflowRecord | undefined> {
+  const existing = getComfyWorkflowModelOverrides(workflowId) ?? {};
+  const merged: Record<string, string> = { ...existing };
+  for (const [key, val] of Object.entries(overrides)) {
+    const trimmed = val.trim();
+    if (trimmed) {
+      merged[key] = trimmed;
+    } else {
+      delete merged[key];
+    }
+  }
+  const updated = await getDefaultComfyWorkflowRepository().setModelOverrides(
+    workflowId,
+    merged,
+  );
+  workflowRecordsCache = await getDefaultComfyWorkflowRepository().list();
+  return updated;
+}
+
 export async function resolveComfyWorkflowPackage(
   workflowId: string,
 ): Promise<HenjiWorkflowPackage | undefined> {
@@ -277,9 +321,124 @@ export async function testComfyUiConnection(
   const caps = await getDefaultComfyUiClient().probeCapabilities(config);
   cachedCapabilities = { baseUrl: normalizedUrl, caps };
 
+  if (caps.workflowSync) {
+    try {
+      await syncRemoteComfyWorkflowsIfChanged(config, { force: true });
+      return caps;
+    } catch (error) {
+      console.warn(
+        "[ComfyUI] Auto-sync after connection test failed:",
+        sanitizeLogValue(error),
+      );
+    }
+  }
+
   await refreshObjectInfoForRecords(config, workflowRecordsCache);
   syncComfyModelsToManager();
   return caps;
+}
+
+export async function syncRemoteComfyWorkflowsIfChanged(
+  overrideConfig?: ComfyConnectionConfig,
+  options: { force?: boolean; minIntervalMs?: number } = {},
+): Promise<{
+  changed: boolean;
+  records: ComfyWorkflowRecord[];
+  syncedCount: number;
+}> {
+  if (!overrideConfig) {
+    const cfg = getComfyUiConfig();
+    if (!cfg.enabled || !cfg.baseUrl.trim()) {
+      return {
+        changed: false,
+        records: [...workflowRecordsCache],
+        syncedCount: 0,
+      };
+    }
+  }
+
+  const now = Date.now();
+  const cooldown = options.minIntervalMs ?? DEFAULT_AUTO_SYNC_COOLDOWN_MS;
+  if (!options.force && now - lastAutoSyncAttemptAt < cooldown) {
+    return {
+      changed: false,
+      records: [...workflowRecordsCache],
+      syncedCount: 0,
+    };
+  }
+
+  if (autoSyncInFlight) {
+    return autoSyncInFlight;
+  }
+
+  lastAutoSyncAttemptAt = now;
+
+  const task = (async () => {
+    const config = overrideConfig ?? (await getComfyConnectionConfig());
+    const client = getDefaultComfyUiClient();
+    const summaries = await client.listRemoteWorkflows(config);
+
+    const localById = new Map(
+      workflowRecordsCache.map((rec) => [rec.pkg.id, rec]),
+    );
+    const remoteIds = new Set(summaries.map((s) => s.id));
+
+    let hasChanges = false;
+    for (const rec of workflowRecordsCache) {
+      if (rec.source === "synced" && !remoteIds.has(rec.pkg.id)) {
+        hasChanges = true;
+        break;
+      }
+    }
+
+    const packagesToPersist: HenjiWorkflowPackage[] = [];
+    for (const summary of summaries) {
+      const local = localById.get(summary.id);
+      const unchanged =
+        local &&
+        local.pkg.revision === summary.revision &&
+        local.pkg.contentHash === summary.contentHash;
+      if (unchanged) {
+        packagesToPersist.push(local.pkg);
+      } else {
+        hasChanges = true;
+        const pkg = await client.getRemoteWorkflow(config, summary.id);
+        packagesToPersist.push(pkg);
+      }
+    }
+
+    if (!hasChanges) {
+      return {
+        changed: false,
+        records: [...workflowRecordsCache],
+        syncedCount: summaries.length,
+      };
+    }
+
+    const records = await getDefaultComfyWorkflowRepository().upsertMany(
+      packagesToPersist,
+      { source: "synced", pruneMissingSynced: true },
+    );
+    workflowRecordsCache = records;
+
+    await refreshObjectInfoForRecords(config, records);
+    syncComfyModelsToManager();
+
+    return {
+      changed: true,
+      records,
+      syncedCount: packagesToPersist.length,
+    };
+  })();
+
+  autoSyncInFlight = task;
+  try {
+    return await task;
+  } finally {
+    if (autoSyncInFlight === task) {
+      autoSyncInFlight = null;
+    }
+  }
 }
 
 export async function syncRemoteComfyWorkflows(
@@ -423,6 +582,95 @@ function basenameOfPath(value: string): string {
   return idx >= 0 ? normalized.slice(idx + 1) : normalized;
 }
 
+const GENERIC_MODEL_TOKENS = new Set([
+  "safetensors",
+  "ckpt",
+  "pt",
+  "pth",
+  "bin",
+  "gguf",
+  "onnx",
+  "model",
+]);
+
+function tokenizeModelName(value: string): string[] {
+  const base = basenameOfPath(value).toLowerCase();
+  return (base.match(/[a-z0-9]+/g) ?? []).filter(
+    (tok) => !GENERIC_MODEL_TOKENS.has(tok),
+  );
+}
+
+function rankAvailableModelOptions(
+  requested: string,
+  options: readonly string[],
+  limit = 50,
+): string[] {
+  const reqTokens = tokenizeModelName(requested);
+  const reqSet = new Set(reqTokens);
+  const lead = reqTokens[0] ?? "";
+  const reqBase = basenameOfPath(requested).toLowerCase();
+  const reqExt = reqBase.includes(".") ? reqBase.slice(reqBase.lastIndexOf(".") + 1) : "";
+
+  const unique = Array.from(new Set(options.filter((opt) => typeof opt === "string" && opt.length > 0)));
+  const scoreOf = (opt: string): number => {
+    const optTokens = tokenizeModelName(opt);
+    const optSet = new Set(optTokens);
+    let score = 0;
+    for (const tok of reqSet) {
+      if (optSet.has(tok)) score += 10;
+    }
+    if (lead && optSet.has(lead)) score += 20;
+    const optBase = basenameOfPath(opt).toLowerCase();
+    const optExt = optBase.includes(".") ? optBase.slice(optBase.lastIndexOf(".") + 1) : "";
+    if (reqExt && optExt === reqExt) score += 2;
+    return score;
+  };
+
+  return unique
+    .sort((a, b) => {
+      const diff = scoreOf(b) - scoreOf(a);
+      return diff !== 0 ? diff : a.toLowerCase().localeCompare(b.toLowerCase());
+    })
+    .slice(0, limit);
+}
+
+function applyOverridesToPackageForPreflight(
+  pkg: HenjiWorkflowPackage,
+  overrides?: Record<string, string>,
+): {
+  effectivePkg: HenjiWorkflowPackage;
+  originalRequestedByEffectiveKey: Map<string, string>;
+} {
+  const originalRequestedByEffectiveKey = new Map<string, string>();
+  if (!overrides || Object.keys(overrides).length === 0) {
+    return { effectivePkg: pkg, originalRequestedByEffectiveKey };
+  }
+  const cloned = JSON.parse(JSON.stringify(pkg)) as HenjiWorkflowPackage;
+  for (const node of Object.values(cloned.prompt)) {
+    for (const [field, value] of Object.entries(node.inputs)) {
+      if (typeof value !== "string") continue;
+      const key = comfyModelOverrideKey(node.class_type, field, value);
+      if (overrides[key]) {
+        node.inputs[field] = overrides[key];
+      }
+    }
+  }
+  cloned.requirements = {
+    ...cloned.requirements,
+    modelRefs: cloned.requirements.modelRefs.map((ref) => {
+      const key = comfyModelOverrideKey(ref.classType, ref.field, ref.value);
+      const replaced = overrides[key];
+      if (!replaced) return ref;
+      originalRequestedByEffectiveKey.set(
+        comfyModelOverrideKey(ref.classType, ref.field, replaced),
+        ref.value,
+      );
+      return { ...ref, value: replaced };
+    }),
+  };
+  return { effectivePkg: cloned, originalRequestedByEffectiveKey };
+}
+
 function runClientSidePreflight(
   pkg: HenjiWorkflowPackage,
   objectInfo: Record<string, unknown>,
@@ -467,6 +715,7 @@ function runClientSidePreflight(
         field: ref.field,
         requested: ref.value,
         normalizedMatch: null,
+        availableOptions: rankAvailableModelOptions(ref.value, options),
       });
     }
   }
@@ -488,6 +737,10 @@ export async function runComfyWorkflowPreflight(
     throw new Error(t("comfy_error_workflow_not_found"));
   }
 
+  const overrides = getComfyWorkflowModelOverrides(workflowId);
+  const { effectivePkg, originalRequestedByEffectiveKey } =
+    applyOverridesToPackageForPreflight(pkg, overrides);
+
   const config = overrideConfig ?? (await getComfyConnectionConfig());
   const normalizedUrl = normalizeComfyBaseUrl(config.baseUrl);
   const client = getDefaultComfyUiClient();
@@ -498,18 +751,76 @@ export async function runComfyWorkflowPreflight(
     cachedCapabilities = { baseUrl: normalizedUrl, caps };
   }
 
+  let result: ComfyPreflightResult;
   if (caps.preflight) {
-    return client.runPreflight(config, pkg);
+    result = await client.runPreflight(config, effectivePkg);
+    // Backward-compatible enrichment: if server is older bridge (< 0.2.0) and omits
+    // `availableOptions`, fetch /object_info only for missing model loader classes.
+    const classesMissingOptions = Array.from(
+      new Set(
+        result.missingModels
+          .filter((m) => !m.availableOptions)
+          .map((m) => m.classType),
+      ),
+    );
+    if (classesMissingOptions.length > 0) {
+      try {
+        const fetched = await client.fetchObjectInfo(
+          config,
+          classesMissingOptions,
+        );
+        objectInfoCache = { ...objectInfoCache, ...fetched };
+        result = {
+          ...result,
+          missingModels: result.missingModels.map((m) => {
+            if (m.availableOptions) return m;
+            const spec = extractObjectInfoFieldSpec(
+              fetched,
+              m.classType,
+              m.field,
+            );
+            return spec?.options
+              ? {
+                  ...m,
+                  availableOptions: rankAvailableModelOptions(
+                    m.requested,
+                    spec.options,
+                  ),
+                }
+              : m;
+          }),
+        };
+      } catch (error) {
+        console.warn(
+          "[ComfyUI] Failed to enrich missing model options from /object_info:",
+          sanitizeLogValue(error),
+        );
+      }
+    }
+  } else {
+    // Vanilla ComfyUI fallback: inspect /object_info locally.
+    const fetchedInfo = await client.fetchObjectInfo(
+      config,
+      effectivePkg.requirements.nodeClasses,
+    );
+    objectInfoCache = { ...objectInfoCache, ...fetchedInfo };
+    syncComfyModelsToManager();
+    result = runClientSidePreflight(effectivePkg, fetchedInfo);
   }
 
-  // Vanilla ComfyUI fallback: inspect /object_info locally.
-  const fetchedInfo = await client.fetchObjectInfo(
-    config,
-    pkg.requirements.nodeClasses,
-  );
-  objectInfoCache = { ...objectInfoCache, ...fetchedInfo };
-  syncComfyModelsToManager();
-  return runClientSidePreflight(pkg, fetchedInfo);
+  // Restore original workflow requested model key so re-binding overwrites the original slot cleanly.
+  if (originalRequestedByEffectiveKey.size > 0 && result.missingModels.length > 0) {
+    result = {
+      ...result,
+      missingModels: result.missingModels.map((m) => {
+        const effKey = comfyModelOverrideKey(m.classType, m.field, m.requested);
+        const orig = originalRequestedByEffectiveKey.get(effKey);
+        return orig ? { ...m, requested: orig } : m;
+      }),
+    };
+  }
+
+  return result;
 }
 
 // ---------------------------------------------------------------------------

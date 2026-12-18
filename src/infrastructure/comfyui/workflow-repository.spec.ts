@@ -306,4 +306,33 @@ describe("createUxpWorkflowFileStorage", () => {
     await repo.upsert(makePkg("wf_fallback", "Fallback Workflow"), { source: "synced" });
     expect((await repo.list()).map((r) => r.pkg.id)).toEqual(["wf_fallback"]);
   });
+
+  it("persists modelOverrides and preserves them across synced upsertMany updates", async () => {
+    const storage = createMemoryWorkflowFileStorage();
+    const repo = new ComfyWorkflowRepository({
+      storage,
+      now: () => "2026-01-03T00:00:00.000Z",
+    });
+
+    await repo.upsert(makePkg("wf_sync_1", "Krea2 Flow"), { source: "synced" });
+    await repo.setModelOverrides("wf_sync_1", {
+      "UNETLoader::unet_name::krea2_turbo_int8_convrot.safetensors":
+        "krea2_turbo_fp8_e4m3fn.safetensors",
+    });
+
+    const updatedPkg = {
+      ...makePkg("wf_sync_1", "Krea2 Flow v2"),
+      revision: 2,
+      contentHash: "hash_rev2",
+    };
+    const afterSync = await repo.upsertMany([updatedPkg], {
+      source: "synced",
+      pruneMissingSynced: true,
+    });
+    expect(afterSync[0].pkg.revision).toBe(2);
+    expect(afterSync[0].modelOverrides).toEqual({
+      "UNETLoader::unet_name::krea2_turbo_int8_convrot.safetensors":
+        "krea2_turbo_fp8_e4m3fn.safetensors",
+    });
+  });
 });

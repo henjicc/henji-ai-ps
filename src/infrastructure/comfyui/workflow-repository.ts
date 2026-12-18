@@ -16,6 +16,8 @@ export interface ComfyWorkflowRecord {
   hidden: boolean;
   source: "imported" | "synced";
   importedAt: string;
+  /** User-selected local ComfyUI model overrides keyed by `classType::field::requested`. */
+  modelOverrides?: Record<string, string>;
 }
 
 export interface ComfyWorkflowStoreSnapshot {
@@ -161,10 +163,22 @@ export function isValidWorkflowPackage(
   return true;
 }
 
+function sanitizeModelOverrides(raw: unknown): Record<string, string> | undefined {
+  if (!isPlainObject(raw)) return undefined;
+  const cleaned: Record<string, string> = {};
+  for (const [key, val] of Object.entries(raw)) {
+    if (typeof key === "string" && key.trim() && typeof val === "string" && val.trim()) {
+      cleaned[key] = val.trim();
+    }
+  }
+  return Object.keys(cleaned).length > 0 ? cleaned : undefined;
+}
+
 function parseRecord(raw: unknown): ComfyWorkflowRecord | null {
   if (!isPlainObject(raw)) return null;
   if (!isValidWorkflowPackage(raw.pkg)) return null;
   const source = raw.source === "synced" ? "synced" : "imported";
+  const modelOverrides = sanitizeModelOverrides(raw.modelOverrides);
   return {
     pkg: raw.pkg,
     enabled: typeof raw.enabled === "boolean" ? raw.enabled : true,
@@ -174,6 +188,7 @@ function parseRecord(raw: unknown): ComfyWorkflowRecord | null {
       typeof raw.importedAt === "string" && raw.importedAt.trim()
         ? raw.importedAt
         : raw.pkg.updatedAt || new Date().toISOString(),
+    ...(modelOverrides ? { modelOverrides } : {}),
   };
 }
 
@@ -411,6 +426,7 @@ export class ComfyWorkflowRepository {
         hidden: options.hidden ?? existing?.hidden ?? false,
         source: options.source ?? existing?.source ?? "imported",
         importedAt: existing?.importedAt ?? this.now(),
+        ...(existing?.modelOverrides ? { modelOverrides: { ...existing.modelOverrides } } : {}),
       };
       const updated =
         idx >= 0
@@ -457,6 +473,7 @@ export class ComfyWorkflowRepository {
           hidden: existing?.hidden ?? false,
           source: existing?.source === "imported" && source === "synced" ? "imported" : source,
           importedAt: existing?.importedAt ?? this.now(),
+          ...(existing?.modelOverrides ? { modelOverrides: { ...existing.modelOverrides } } : {}),
         });
       }
 
@@ -487,6 +504,27 @@ export class ComfyWorkflowRepository {
       const updated = records.map((rec, i) => (i === idx ? updatedRecord : rec));
       await this.writeInternal(updated);
       return updatedRecord;
+    });
+  }
+
+  setModelOverrides(
+    workflowId: string,
+    overrides: Record<string, string>,
+  ): Promise<ComfyWorkflowRecord | undefined> {
+    const cleaned = sanitizeModelOverrides(overrides);
+    return this.enqueue(async () => {
+      const { records } = await this.readInternal();
+      const idx = records.findIndex((rec) => rec.pkg.id === workflowId);
+      if (idx < 0) return undefined;
+      const base = { ...records[idx] };
+      if (cleaned) {
+        base.modelOverrides = cleaned;
+      } else {
+        delete base.modelOverrides;
+      }
+      const updated = records.map((rec, i) => (i === idx ? base : rec));
+      await this.writeInternal(updated);
+      return base;
     });
   }
 

@@ -32,6 +32,7 @@ export type ComfyClientErrorCode =
   | "timeout"
   | "cancelled"
   | "node_errors"
+  | "preflight_failed"
   | "http_error"
   | "protocol_error"
   | "execution_error";
@@ -523,17 +524,24 @@ function normalizePreflightPayload(raw: Record<string, unknown>): ComfyPreflight
 
   const missingModelsRaw = raw.missingModels ?? raw.missing_models;
   const missingModels: ComfyPreflightMissingModel[] = Array.isArray(missingModelsRaw)
-    ? missingModelsRaw.filter(isPlainObject).map((item) => ({
-        classType: String(item.classType ?? item.class_type ?? ""),
-        field: String(item.field ?? ""),
-        requested: String(item.requested ?? ""),
-        normalizedMatch:
-          typeof item.normalizedMatch === "string"
-            ? item.normalizedMatch
-            : typeof item.normalized_match === "string"
-              ? item.normalized_match
-              : null,
-      }))
+    ? missingModelsRaw.filter(isPlainObject).map((item) => {
+        const rawAvail = item.availableOptions ?? item.available_options;
+        const availableOptions = Array.isArray(rawAvail)
+          ? rawAvail.filter((opt): opt is string => typeof opt === "string" && opt.length > 0)
+          : undefined;
+        return {
+          classType: String(item.classType ?? item.class_type ?? ""),
+          field: String(item.field ?? ""),
+          requested: String(item.requested ?? ""),
+          normalizedMatch:
+            typeof item.normalizedMatch === "string"
+              ? item.normalizedMatch
+              : typeof item.normalized_match === "string"
+                ? item.normalized_match
+                : null,
+          ...(availableOptions ? { availableOptions } : {}),
+        };
+      })
     : [];
 
   const pathRemapsRaw = raw.pathRemaps ?? raw.path_remaps;

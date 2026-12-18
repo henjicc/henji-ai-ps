@@ -1,8 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
 
-import type { ComfyCapabilities } from "../../core/types/comfyui";
+import { uxp } from "../../globals";
+
+import {
+  comfyModelOverrideKey,
+  type ComfyCapabilities,
+  type HenjiWorkflowPackage,
+} from "../../core/types/comfyui";
 import type { GenerationCheckpoint } from "../../core/types/generation-checkpoint";
-import { ComfyUiClient, type ComfyFetch } from "./client";
+import { ComfyClientError, ComfyUiClient, type ComfyFetch } from "./client";
 import {
   collectOutputsFromHistory,
   ComfyUiGenerationBridge,
@@ -11,6 +17,17 @@ import {
 import { analyzeComfyApiPrompt } from "./graph-analyzer";
 import { computeComfyEndpointFingerprint } from "./hash";
 import { encodePng } from "./png-encoder";
+import {
+  configureComfyUiRuntimeForTests,
+  resetComfyUiRuntimeForTests,
+  runComfyWorkflowPreflight,
+  saveComfyWorkflowModelOverrides,
+  syncRemoteComfyWorkflowsIfChanged,
+} from "./runtime";
+import {
+  ComfyWorkflowRepository,
+  createMemoryWorkflowFileStorage,
+} from "./workflow-repository";
 import { compileWorkflowToModel } from "./workflow-to-model";
 
 const VANILLA_CAPS: ComfyCapabilities = {
@@ -548,5 +565,249 @@ describe("ComfyUiGenerationBridge", () => {
     expect(parsedMedia.task_mode).toBe("generate");
     expect(parsedMedia.ref_format).toBe("picture_1");
     expect(parsedMedia.prompt).toEqual(["editorial film portrait"]);
+  });
+
+  it("blocks execution before /prompt on preflight failure and applies persisted modelOverrides", async () => {
+    const pkg = analyzeComfyApiPrompt(
+      {
+        "1": {
+          class_type: "UNETLoader",
+          inputs: { unet_name: "krea2_turbo_int8_convrot.safetensors" },
+        },
+        "2": {
+          class_type: "HenjiccOutput",
+          inputs: { images: ["1", 0], output_mode: "generated_layer" },
+        },
+      },
+      { id: "wf_krea", name: "Krea2" },
+    );
+
+    let promptSubmitted = 0;
+    const client = new ComfyUiClient({
+      fetchImpl: async (url, init) => {
+        const u = String(url);
+        if (u.endsWith("/henjicc/ps/preflight")) {
+          const body = JSON.parse(String(init?.body ?? "{}")) as {
+            requirements?: { modelRefs?: Array<{ value: string }> };
+          };
+          const requested = body.requirements?.modelRefs?.[0]?.value ?? "";
+          if (requested === "krea2_turbo_fp8_e4m3fn.safetensors") {
+            return new Response(
+              JSON.stringify({
+                ok: true,
+                missingNodes: [],
+                missingModels: [],
+                pathRemaps: {},
+              }),
+              { status: 200, headers: { "Content-Type": "application/json" } },
+            );
+          }
+          return new Response(
+            JSON.stringify({
+              ok: false,
+              missingNodes: [],
+              missingModels: [
+                {
+                  classType: "UNETLoader",
+                  field: "unet_name",
+                  requested,
+                  normalizedMatch: null,
+                  availableOptions: ["krea2_turbo_fp8_e4m3fn.safetensors"],
+                },
+              ],
+              pathRemaps: {},
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        if (u.endsWith("/prompt")) {
+          promptSubmitted += 1;
+          return new Response(JSON.stringify({ prompt_id: "p1" }), { status: 200 });
+        }
+        return new Response("Not Found", { status: 404 });
+      },
+    });
+
+    const bridge = new ComfyUiGenerationBridge({ client });
+    const bridgeCaps: ComfyCapabilities = { ...VANILLA_CAPS, preflight: true };
+
+    await expect(
+      bridge.execute({
+        workflow: pkg,
+        payload: { prompt: "test" },
+        requestId: "req-block-1",
+        config: { baseUrl: "http://127.0.0.1:8188" },
+        capabilities: bridgeCaps,
+        runPreflight: true,
+      }),
+    ).rejects.toMatchObject({
+      name: "ComfyClientError",
+      code: "preflight_failed",
+    } satisfies Partial<ComfyClientError>);
+    expect(promptSubmitted).toBe(0);
+
+    const overrideKey = comfyModelOverrideKey(
+      "UNETLoader",
+      "unet_name",
+      "krea2_turbo_int8_convrot.safetensors",
+    );
+    const compiled = compileRuntimePrompt({
+      workflow: pkg,
+      payload: { prompt: "test" },
+      modelOverrides: {
+        [overrideKey]: "krea2_turbo_fp8_e4m3fn.safetensors",
+      },
+    });
+    expect(compiled["1"].inputs.unet_name).toBe("krea2_turbo_fp8_e4m3fn.safetensors");
+  });
+
+  it("incrementally syncs only changed workflow revisions and persists runtime model overrides", async () => {
+    const pkgV1 = analyzeComfyApiPrompt(
+      {
+        "1": {
+          class_type: "UNETLoader",
+          inputs: { unet_name: "krea2_turbo_int8_convrot.safetensors" },
+        },
+        "2": {
+          class_type: "HenjiccOutput",
+          inputs: { images: ["1", 0], output_mode: "generated_layer" },
+        },
+      },
+      { id: "wf_auto", name: "Auto Flow" },
+    );
+    const pkgV2: HenjiWorkflowPackage = {
+      ...pkgV1,
+      revision: 2,
+      contentHash: "rev2_hash",
+      name: "Auto Flow v2",
+    };
+
+    let currentRemote = pkgV1;
+    let getWorkflowCalls = 0;
+
+    const repo = new ComfyWorkflowRepository({
+      storage: createMemoryWorkflowFileStorage(),
+    });
+    const client = new ComfyUiClient({
+      fetchImpl: async (url, init) => {
+        const u = String(url);
+        if (u.endsWith("/henjicc/ps/workflows")) {
+          return new Response(
+            JSON.stringify({
+              workflows: [
+                {
+                  id: currentRemote.id,
+                  name: currentRemote.name,
+                  revision: currentRemote.revision,
+                  updatedAt: currentRemote.updatedAt,
+                  contentHash: currentRemote.contentHash,
+                  category: currentRemote.category,
+                  bindingSource: currentRemote.bindingSource,
+                },
+              ],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        if (u.endsWith(`/henjicc/ps/workflows/${currentRemote.id}`)) {
+          getWorkflowCalls += 1;
+          return new Response(JSON.stringify(currentRemote), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        if (u.endsWith("/henjicc/ps/capabilities")) {
+          return new Response(
+            JSON.stringify({
+              bridgeAvailable: true,
+              protocolVersion: 1,
+              rawBlobTransfer: true,
+              workflowSync: true,
+              preflight: true,
+              rawOutputTransfer: true,
+              jobsApi: true,
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        if (u.endsWith("/henjicc/ps/preflight")) {
+          const body = JSON.parse(String(init?.body ?? "{}")) as {
+            requirements?: { modelRefs?: Array<{ value: string }> };
+          };
+          const ok =
+            body.requirements?.modelRefs?.[0]?.value ===
+            "krea2_turbo_fp8_e4m3fn.safetensors";
+          return new Response(
+            JSON.stringify({
+              ok,
+              missingNodes: [],
+              missingModels: [],
+              pathRemaps: {},
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        return new Response("Not Found", { status: 404 });
+      },
+    });
+
+    const prevStorage = uxp.storage;
+    const memStore = new Map<string, string>();
+    uxp.storage = {
+      localStorage: {
+        getItem: (k: string) => memStore.get(k) ?? null,
+        setItem: (k: string, v: string) => {
+          memStore.set(k, v);
+        },
+        removeItem: (k: string) => {
+          memStore.delete(k);
+        },
+      },
+    } as unknown as typeof uxp.storage;
+
+    try {
+      configureComfyUiRuntimeForTests({ client, repository: repo });
+      const first = await syncRemoteComfyWorkflowsIfChanged(
+        { baseUrl: "http://127.0.0.1:8188" },
+        { force: true },
+      );
+      expect(first.changed).toBe(true);
+      expect(getWorkflowCalls).toBe(1);
+
+      const second = await syncRemoteComfyWorkflowsIfChanged(
+        { baseUrl: "http://127.0.0.1:8188" },
+        { force: true },
+      );
+      expect(second.changed).toBe(false);
+      expect(getWorkflowCalls).toBe(1);
+
+      const key = comfyModelOverrideKey(
+        "UNETLoader",
+        "unet_name",
+        "krea2_turbo_int8_convrot.safetensors",
+      );
+      await saveComfyWorkflowModelOverrides("wf_auto", {
+        [key]: "krea2_turbo_fp8_e4m3fn.safetensors",
+      });
+      currentRemote = pkgV2;
+      const third = await syncRemoteComfyWorkflowsIfChanged(
+        { baseUrl: "http://127.0.0.1:8188" },
+        { force: true },
+      );
+      expect(third.changed).toBe(true);
+      expect(getWorkflowCalls).toBe(2);
+      expect(third.records[0].pkg.name).toBe("Auto Flow v2");
+      expect(third.records[0].modelOverrides).toEqual({
+        [key]: "krea2_turbo_fp8_e4m3fn.safetensors",
+      });
+
+      const pf = await runComfyWorkflowPreflight("wf_auto", {
+        baseUrl: "http://127.0.0.1:8188",
+      });
+      expect(pf.ok).toBe(true);
+    } finally {
+      resetComfyUiRuntimeForTests();
+      uxp.storage = prevStorage;
+    }
   });
 });
