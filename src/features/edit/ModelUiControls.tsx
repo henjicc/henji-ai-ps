@@ -18,6 +18,7 @@ import { SpPicker } from "../../shared/components/SpPicker";
 import { SpSlider } from "../../shared/components/SpSlider";
 import { SpTextfield } from "../../shared/components/SpTextfield";
 import { ToggleButton, ToggleGroup } from "../../shared/components/ToggleGroup";
+import { Tooltip } from "../../shared/components/Tooltip";
 import { UXPIcon } from "../../shared/components/UXPIcon";
 import type { EditControls } from "./use-cases/run-edit-generation";
 
@@ -209,6 +210,7 @@ export const ModelUiControls = ({
       label: option.labelKey
         ? t(option.labelKey)
         : option.label || option.value,
+      tooltip: option.tooltipKey ? t(option.tooltipKey) : option.tooltip,
     }));
     const pickerOptions =
       resolvedOptions.length > 0
@@ -216,6 +218,13 @@ export const ModelUiControls = ({
         : String(value)
           ? [{ value: String(value), label: String(value) }]
           : [];
+    const selectedOptionTooltip = resolvedOptions.find(
+      (opt) => opt.value === String(value),
+    )?.tooltip;
+    const controlTooltip = control.tooltipKey
+      ? t(control.tooltipKey)
+      : control.tooltip;
+    const pickerTooltip = selectedOptionTooltip || controlTooltip;
     const disabled = isModelUiControlDisabled(control, values, context);
     const labelText = control.label || t(control.labelKey);
 
@@ -227,12 +236,14 @@ export const ModelUiControls = ({
         </sp-label>
 
         {control.type === "picker" && (
-          <SpPicker
-            value={String(value)}
-            options={pickerOptions}
-            onChange={(next) => patchValue(control.id, next)}
-            style={{ width: "100%" }}
-          />
+          <Tooltip content={pickerTooltip} fullWidth>
+            <SpPicker
+              value={String(value)}
+              options={pickerOptions}
+              onChange={(next) => patchValue(control.id, next)}
+              style={{ width: "100%" }}
+            />
+          </Tooltip>
         )}
 
         {control.type === "segments" && (

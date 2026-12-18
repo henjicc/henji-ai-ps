@@ -113,6 +113,8 @@ export interface ModelUiControlOption {
   value: string;
   label?: string;
   labelKey?: string;
+  tooltip?: string;
+  tooltipKey?: string;
 }
 
 /** Data-driven model-specific control rendered by both generation panels. */
@@ -121,6 +123,8 @@ export interface ModelUiControl {
   labelKey: string;
   /** Explicit display label for dynamic workflows where no static i18n key exists. */
   label?: string;
+  tooltip?: string;
+  tooltipKey?: string;
   type: "picker" | "segments" | "slider" | "toggle" | "textfield" | "number" | "layer";
   placement: "primary" | "advanced";
   defaultValue: ModelUiControlValue;
@@ -150,6 +154,7 @@ export interface ModelUiControl {
 export interface ModelChannel {
   id: string;
   labelKey: string;
+  tooltipKey?: string;
   apiModelId?: string;
   capabilities?: ModelCapabilities;
   defaultParams?: Record<string, unknown>;

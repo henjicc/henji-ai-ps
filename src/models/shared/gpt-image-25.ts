@@ -62,8 +62,16 @@ export function createGptImage25Model(provider: Provider): Model {
       placement: "primary",
       defaultValue: "flare",
       options: [
-        { value: "flare", label: "Flare" },
-        { value: "sunburst", label: "Sunburst" },
+        {
+          value: "flare",
+          label: "Flare",
+          tooltipKey: "tooltip_gpt_variant_flare",
+        },
+        {
+          value: "sunburst",
+          label: "Sunburst",
+          tooltipKey: "tooltip_gpt_variant_sunburst",
+        },
       ],
     });
     if (provider !== "kie")
@@ -87,8 +95,16 @@ export function createGptImage25Model(provider: Provider): Model {
       placement: "advanced",
       defaultValue: "ext",
       options: [
-        { value: "ext", label: "Ext" },
-        { value: "official", labelKey: "option_channel_official" },
+        {
+          value: "ext",
+          label: "Ext",
+          tooltipKey: "tooltip_channel_apimart_gpt26_ext",
+        },
+        {
+          value: "official",
+          labelKey: "option_channel_official",
+          tooltipKey: "tooltip_channel_apimart_gpt26_official",
+        },
       ],
     });
   if (!isGrsai) {

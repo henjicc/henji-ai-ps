@@ -1,6 +1,9 @@
+import { Tooltip } from "./Tooltip";
+
 export interface ToggleOption {
   value: string;
   label: string;
+  tooltip?: string;
 }
 
 interface GroupProps {
@@ -16,15 +19,24 @@ interface GroupProps {
  */
 export const ToggleGroup = ({ options, value, onChange }: GroupProps) => (
   <div style={{ display: "flex", gap: "4px", flexWrap: "wrap" }}>
-    {options.map((o) => (
-      <sp-action-button
-        key={o.value}
-        className={o.value === value ? "selected" : undefined}
-        onClick={() => onChange(o.value)}
-      >
-        {o.label}
-      </sp-action-button>
-    ))}
+    {options.map((o) => {
+      const button = (
+        <sp-action-button
+          key={o.value}
+          className={o.value === value ? "selected" : undefined}
+          onClick={() => onChange(o.value)}
+        >
+          {o.label}
+        </sp-action-button>
+      );
+      return o.tooltip ? (
+        <Tooltip key={o.value} content={o.tooltip}>
+          {button}
+        </Tooltip>
+      ) : (
+        button
+      );
+    })}
   </div>
 );
 

@@ -20,6 +20,7 @@ import {
 interface ApiMartChannelConfig {
   id: string;
   labelKey: string;
+  tooltipKey?: string;
   apiModelId: string;
   ratios?: string[];
   resolutions?: string[];
@@ -68,6 +69,7 @@ interface ApiMartModelConfig {
 interface ResolvedApiMartChannel {
   id?: string;
   labelKey?: string;
+  tooltipKey?: string;
   apiModelId?: string;
   ratios: string[];
   resolutions?: string[];
@@ -90,6 +92,7 @@ function resolveChannelConfig(
   return {
     id: channel?.id,
     labelKey: channel?.labelKey,
+    tooltipKey: channel?.tooltipKey,
     apiModelId: channel?.apiModelId ?? config.apiModelId,
     ratios: channel?.ratios ?? config.ratios,
     resolutions: channel?.resolutions ?? config.resolutions,
@@ -171,6 +174,7 @@ function createApiMartModel(config: ApiMartModelConfig): Model {
     (channel) => ({
       id: channel.id || "",
       labelKey: channel.labelKey || "",
+      ...(channel.tooltipKey ? { tooltipKey: channel.tooltipKey } : {}),
       apiModelId: channel.apiModelId,
       capabilities: channelCapabilities(channel),
       defaultParams: channelDefaults(channel),
@@ -456,11 +460,13 @@ export const apimartGrokImagine20 = createApiMartModel({
   channels: [
     {
       ...STANDARD_CHANNEL,
+      tooltipKey: "tooltip_channel_apimart_grok_ext",
       apiModelId: "grok-imagine-2.0-ext",
       maxOutputImages: 12,
     },
     {
       ...OFFICIAL_CHANNEL,
+      tooltipKey: "tooltip_channel_apimart_grok_official",
       apiModelId: "grok-imagine-image-2.0",
       ratios: GROK_OFFICIAL_RATIOS,
       ratioField: "aspect_ratio",

@@ -272,5 +272,36 @@ describe("model UI controls", () => {
         GENERATE_CONTEXT,
       ).map((c) => c.id),
     ).toContain("nbChannel");
+
+    // Tooltips are attached only to variant/channel controls and translate in zh & en.
+    const variantControl = apimartGpt26.uiControls!.find(
+      (c) => c.id === "gptVariant",
+    )!;
+    const channelControl = apimartGpt26.uiControls!.find(
+      (c) => c.id === "gptChannel",
+    )!;
+    for (const control of [variantControl, channelControl]) {
+      const opts = resolveModelUiControlOptions(
+        control,
+        values,
+        GENERATE_CONTEXT,
+      );
+      for (const opt of opts) {
+        expect(opt.tooltipKey).toBeTruthy();
+        setLanguage("zh");
+        expect(t(opt.tooltipKey!)).not.toBe(opt.tooltipKey);
+        setLanguage("en");
+        expect(t(opt.tooltipKey!)).not.toBe(opt.tooltipKey);
+      }
+    }
+    for (const opt of resolveModelUiControlOptions(
+      qualityControl,
+      values,
+      GENERATE_CONTEXT,
+    )) {
+      expect(opt.tooltipKey).toBeUndefined();
+      expect(opt.tooltip).toBeUndefined();
+    }
+    setLanguage("zh");
   });
 });

@@ -66,8 +66,16 @@ const apimartGpt26Controls: readonly ModelUiControl[] = [
     placement: "primary",
     defaultValue: "flare",
     options: [
-      { value: "flare", label: "Flare" },
-      { value: "sunburst", label: "Sunburst" },
+      {
+        value: "flare",
+        label: "Flare",
+        tooltipKey: "tooltip_gpt_variant_flare",
+      },
+      {
+        value: "sunburst",
+        label: "Sunburst",
+        tooltipKey: "tooltip_gpt_variant_sunburst",
+      },
     ],
   },
   {
@@ -92,8 +100,16 @@ const apimartGpt26Controls: readonly ModelUiControl[] = [
     placement: "advanced",
     defaultValue: "ext",
     options: [
-      { value: "ext", label: "Ext" },
-      { value: "official", labelKey: "option_channel_official" },
+      {
+        value: "ext",
+        label: "Ext",
+        tooltipKey: "tooltip_channel_apimart_gpt26_ext",
+      },
+      {
+        value: "official",
+        labelKey: "option_channel_official",
+        tooltipKey: "tooltip_channel_apimart_gpt26_official",
+      },
     ],
   },
   backgroundControl("gptBackground", (v) => v.gptChannel === "official"),
@@ -118,8 +134,16 @@ const falGpt26Controls: readonly ModelUiControl[] = [
     placement: "primary",
     defaultValue: "flare",
     options: [
-      { value: "flare", label: "Flare" },
-      { value: "sunburst", label: "Sunburst" },
+      {
+        value: "flare",
+        label: "Flare",
+        tooltipKey: "tooltip_gpt_variant_flare",
+      },
+      {
+        value: "sunburst",
+        label: "Sunburst",
+        tooltipKey: "tooltip_gpt_variant_sunburst",
+      },
     ],
   },
   {
@@ -158,9 +182,21 @@ const kieGpt26Controls: readonly ModelUiControl[] = [
     placement: "primary",
     defaultValue: "flare",
     options: [
-      { value: "flare", label: "Flare" },
-      { value: "sunburst", label: "Sunburst" },
-      { value: "economy", label: "Economy" },
+      {
+        value: "flare",
+        label: "Flare",
+        tooltipKey: "tooltip_gpt_variant_flare",
+      },
+      {
+        value: "sunburst",
+        label: "Sunburst",
+        tooltipKey: "tooltip_gpt_variant_sunburst",
+      },
+      {
+        value: "economy",
+        label: "Economy",
+        tooltipKey: "tooltip_gpt_variant_economy",
+      },
     ],
   },
   {
@@ -199,9 +235,21 @@ const grsaiGpt26Controls: readonly ModelUiControl[] = [
     placement: "advanced",
     defaultValue: "standard",
     options: [
-      { value: "standard", labelKey: "option_channel_standard" },
-      { value: "flare", label: "Flare" },
-      { value: "sunburst", label: "Sunburst" },
+      {
+        value: "standard",
+        labelKey: "option_channel_standard",
+        tooltipKey: "tooltip_channel_grsai_gpt26_standard",
+      },
+      {
+        value: "flare",
+        label: "Flare",
+        tooltipKey: "tooltip_channel_grsai_gpt26_flare",
+      },
+      {
+        value: "sunburst",
+        label: "Sunburst",
+        tooltipKey: "tooltip_channel_grsai_gpt26_sunburst",
+      },
     ],
   },
 ];
@@ -251,8 +299,16 @@ const DEFINITIONS: readonly SdkImageModelConfig[] = [
         placement: "advanced",
         defaultValue: "official",
         options: [
-          { value: "official", labelKey: "option_channel_official" },
-          { value: "ext", label: "Ext" },
+          {
+            value: "official",
+            labelKey: "option_channel_official",
+            tooltipKey: "tooltip_channel_apimart_nb_official",
+          },
+          {
+            value: "ext",
+            label: "Ext",
+            tooltipKey: "tooltip_channel_apimart_nb_ext",
+          },
         ],
       },
     ],
@@ -279,8 +335,16 @@ const DEFINITIONS: readonly SdkImageModelConfig[] = [
         placement: "advanced",
         defaultValue: "official",
         options: [
-          { value: "official", labelKey: "option_channel_official" },
-          { value: "ext", label: "Ext" },
+          {
+            value: "official",
+            labelKey: "option_channel_official",
+            tooltipKey: "tooltip_channel_apimart_nb_official",
+          },
+          {
+            value: "ext",
+            label: "Ext",
+            tooltipKey: "tooltip_channel_apimart_nb_ext",
+          },
         ],
       },
       backgroundControl("nbBackground"),
@@ -355,8 +419,16 @@ const DEFINITIONS: readonly SdkImageModelConfig[] = [
         placement: "primary",
         defaultValue: "standard",
         options: [
-          { value: "standard", label: "Standard" },
-          { value: "klein", label: "Klein" },
+          {
+            value: "standard",
+            label: "Standard",
+            tooltipKey: "tooltip_flux3_variant_standard",
+          },
+          {
+            value: "klein",
+            label: "Klein",
+            tooltipKey: "tooltip_flux3_variant_klein",
+          },
         ],
       },
     ],

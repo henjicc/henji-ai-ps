@@ -31,3 +31,31 @@ sp-action-button.selected {
   width: 56px !important;
   height: 56px !important;
 }
+
+/* Hover tooltip trigger & portal bubble scoped to the enclosing <uxp-panel>. */
+.uxp-tooltip-trigger {
+  display: inline-flex;
+  align-items: center;
+}
+.uxp-tooltip-trigger-block {
+  display: block;
+  width: 100%;
+}
+.uxp-tooltip-bubble {
+  position: absolute;
+  z-index: 9999;
+  pointer-events: none;
+  padding: 6px 8px;
+  border-radius: 4px;
+  font-size: 11px;
+  line-height: 1.45;
+  white-space: normal;
+  word-break: break-word;
+  color: var(--uxp-host-text-color, #e5e5e5);
+  background-color: var(
+    --uxp-host-background-color-hover,
+    var(--uxp-host-background-color, #2b2b2b)
+  );
+  border: 1px solid var(--uxp-host-border-color, #525252);
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.35);
+}

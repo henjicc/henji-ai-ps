@@ -125,6 +125,28 @@ export const translations: Record<LangCode, Record<string, string>> = {
     option_channel_cl_2k: "CL · 2K",
     option_channel_cl_4k: "CL · 4K",
     option_channel_vip_4k: "VIP · 4K",
+    tooltip_gpt_variant_flare: "速度更快，适合日常快速出图与迭代",
+    tooltip_gpt_variant_sunburst: "细节表现与编辑一致性更强，生成略慢",
+    tooltip_gpt_variant_economy: "按张固定低价（仅 1K），适合低成本试稿",
+    tooltip_flux3_variant_standard: "标准主力版本，画质与细节更完整",
+    tooltip_flux3_variant_klein: "轻量低价版本（约标准版 1/5 价格），生成更快",
+    tooltip_channel_apimart_gpt26_ext:
+      "按分辨率固定低价，参考图与质量不加价；不支持透明背景与多张",
+    tooltip_channel_apimart_gpt26_official:
+      "直连官方按 Token 计费（价格较高）；支持透明背景与一次多张",
+    tooltip_channel_apimart_nb_ext: "按分辨率固定低价，性价比更高",
+    tooltip_channel_apimart_nb_official:
+      "直连官方按 Token 计费，高分辨率成本较高但线路更稳",
+    tooltip_channel_grsai_gpt26_standard:
+      "按次低价线路（600 积分/次），不支持切换质量档位",
+    tooltip_channel_grsai_gpt26_flare:
+      "高速高配线路（2000 积分/次），支持质量档位",
+    tooltip_channel_grsai_gpt26_sunburst:
+      "高细节高配线路（2400 积分/次），支持质量档位",
+    tooltip_channel_apimart_grok_ext:
+      "第三方扩展线路，仅支持文生图（单次最多 12 张）",
+    tooltip_channel_apimart_grok_official:
+      "官方线路，支持参考图编辑、1K/2K 分辨率与质量选择",
     prompt_generate_x_images: "生成{0}张图片。",
     label_layer_color: "图层颜色",
     label_ratio: "比例",
@@ -577,6 +599,33 @@ export const translations: Record<LangCode, Record<string, string>> = {
     option_channel_cl_2k: "CL · 2K",
     option_channel_cl_4k: "CL · 4K",
     option_channel_vip_4k: "VIP · 4K",
+    tooltip_gpt_variant_flare: "Faster generation, suited for rapid iteration",
+    tooltip_gpt_variant_sunburst:
+      "Stronger detail and edit consistency, slightly slower",
+    tooltip_gpt_variant_economy:
+      "Flat low per-image rate (1K only), ideal for quick drafts",
+    tooltip_flux3_variant_standard:
+      "Standard flagship tier with fuller detail and fidelity",
+    tooltip_flux3_variant_klein:
+      "Lightweight low-cost tier (~1/5 the price), faster generation",
+    tooltip_channel_apimart_gpt26_ext:
+      "Flat low price by resolution; extra refs & quality add no cost; no transparent background or multi-image",
+    tooltip_channel_apimart_gpt26_official:
+      "Official token-billed route (higher cost); supports transparent background and multiple outputs",
+    tooltip_channel_apimart_nb_ext:
+      "Flat low price by resolution, more cost-effective",
+    tooltip_channel_apimart_nb_official:
+      "Official token-billed route; higher cost at high resolutions with official stability",
+    tooltip_channel_grsai_gpt26_standard:
+      "Low-cost flat route (600 credits/run); quality selector unavailable",
+    tooltip_channel_grsai_gpt26_flare:
+      "Fast higher-tier route (2000 credits/run) with quality options",
+    tooltip_channel_grsai_gpt26_sunburst:
+      "High-detail route (2400 credits/run) with quality options",
+    tooltip_channel_apimart_grok_ext:
+      "Extended route, text-to-image only (up to 12 images)",
+    tooltip_channel_apimart_grok_official:
+      "Official route supporting image editing, 1K/2K resolution, and quality selection",
     prompt_generate_x_images: "Generate {0} images.",
     label_layer_color: "Layer Color",
     label_ratio: "Ratio",

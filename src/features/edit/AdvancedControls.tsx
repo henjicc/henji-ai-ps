@@ -5,6 +5,7 @@ import { SpPicker } from "../../shared/components/SpPicker";
 import { SpSlider } from "../../shared/components/SpSlider";
 import { SpTextfield } from "../../shared/components/SpTextfield";
 import { ToggleGroup, ToggleButton } from "../../shared/components/ToggleGroup";
+import { Tooltip } from "../../shared/components/Tooltip";
 import type { EditControls } from "./use-cases/run-edit-generation";
 import {
   getAvailableModelChannels,
@@ -63,31 +64,37 @@ const ChannelControl = ({
   );
   if (channels.length <= 1 || !settings.channel) return null;
 
+  const channelTooltip = settings.channel.tooltipKey
+    ? t(settings.channel.tooltipKey)
+    : undefined;
+
   return (
     <div>
       <sp-label>{t("label_channel")}</sp-label>
-      <SpPicker
-        value={settings.channel.id}
-        options={channels.map((channel) => ({
-          value: channel.id,
-          label: t(channel.labelKey),
-        }))}
-        onChange={(channel) => {
-          const next = getEffectiveModelSettings(model, channel, isEditMode);
-          onChange({
-            channel: next.channel?.id,
-            resolution: (next.defaultParams.resolution ||
-              next.resolutionOptions?.[0] ||
-              controls.resolution) as EditControls["resolution"],
-            qualitySelect:
-              (next.defaultParams.quality as string) ||
-              next.qualityOptions?.[0] ||
-              "auto",
-            quantity: Number(next.defaultParams.quantity || 1),
-          });
-        }}
-        style={{ width: "100%" }}
-      />
+      <Tooltip content={channelTooltip} fullWidth>
+        <SpPicker
+          value={settings.channel.id}
+          options={channels.map((channel) => ({
+            value: channel.id,
+            label: t(channel.labelKey),
+          }))}
+          onChange={(channel) => {
+            const next = getEffectiveModelSettings(model, channel, isEditMode);
+            onChange({
+              channel: next.channel?.id,
+              resolution: (next.defaultParams.resolution ||
+                next.resolutionOptions?.[0] ||
+                controls.resolution) as EditControls["resolution"],
+              qualitySelect:
+                (next.defaultParams.quality as string) ||
+                next.qualityOptions?.[0] ||
+                "auto",
+              quantity: Number(next.defaultParams.quantity || 1),
+            });
+          }}
+          style={{ width: "100%" }}
+        />
+      </Tooltip>
     </div>
   );
 };
