@@ -409,13 +409,16 @@ describe("robust image registration", () => {
     const reference = makeReference(width, height);
     const moving = replaceLargeCentralSubject(warpMoving(reference, expected));
     const result = registerImages(reference, moving, {
-      minInliers: 24,
+      minInliers: 45,
       minCoverage: 0.35,
       minLocalAnchorInliers: 6,
       maxKeypoints: 800,
     });
     expect(result.success, JSON.stringify(result.diagnostics)).toBe(true);
-    expect(result.diagnostics.acceptanceMode).toBe("local-anchors");
+    expect(
+      result.diagnostics.acceptanceMode,
+      JSON.stringify(result.diagnostics),
+    ).toBe("local-anchors");
     expect(result.diagnostics.anchorCells).toBeGreaterThanOrEqual(3);
     expect(result.diagnostics.anchorSpread).toBeGreaterThanOrEqual(0.18);
     expect(result.diagnostics.scale).toBeCloseTo(1.035, 1);
@@ -427,7 +430,7 @@ describe("robust image registration", () => {
     const unrelated = makeReference(180, 140);
     unrelated.data.reverse();
     const result = registerImages(reference, unrelated);
-    expect(result.success).toBe(false);
+    expect(result.success, JSON.stringify(result.diagnostics)).toBe(false);
     expect(result.model).toBe("identity");
     expect(result.diagnostics.acceptanceMode).toBeUndefined();
   });
@@ -440,7 +443,7 @@ describe("robust image registration", () => {
       data: new Uint8Array(180 * 140 * 3),
     };
     const result = registerImages(blank, blank, { forceApplyResult: true });
-    expect(result.success).toBe(false);
+    expect(result.success, JSON.stringify(result.diagnostics)).toBe(false);
     expect(result.model).toBe("identity");
     expect(result.diagnostics.acceptanceMode).toBeUndefined();
   });

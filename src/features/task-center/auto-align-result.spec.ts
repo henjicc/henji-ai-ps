@@ -11,12 +11,14 @@ const mocks = vi.hoisted(() => ({
   registerImages: vi.fn(),
   refineResidualTranslation: vi.fn(),
   estimateLocalDeformation: vi.fn(),
+  estimateDenseOpticalFlow: vi.fn(),
   localDeformationStructuralScore: vi.fn(),
   detectChangeMask: vi.fn(),
   createUnchangedRegistrationFrames: vi.fn(),
   scaleLocalDeformation: vi.fn(),
   applySmartObjectLocalWarp: vi.fn(),
   resetSmartObjectTransform: vi.fn(),
+  applyOpticalFlowWarpToSmartObject: vi.fn(),
   refineRegistrationUsingUnchangedRegions: vi.fn(),
 }));
 
@@ -34,10 +36,15 @@ vi.mock("../../photoshop/commands/local-warp", () => ({
   resetSmartObjectTransform: mocks.resetSmartObjectTransform,
 }));
 
+vi.mock("../../photoshop/commands/optical-flow-warp", () => ({
+  applyOpticalFlowWarpToSmartObject: mocks.applyOpticalFlowWarpToSmartObject,
+}));
+
 vi.mock("../../core/registration", () => ({
   registerImages: mocks.registerImages,
   refineResidualTranslation: mocks.refineResidualTranslation,
   estimateLocalDeformation: mocks.estimateLocalDeformation,
+  estimateDenseOpticalFlow: mocks.estimateDenseOpticalFlow,
   localDeformationStructuralScore: mocks.localDeformationStructuralScore,
   detectChangeMask: mocks.detectChangeMask,
   createUnchangedRegistrationFrames: mocks.createUnchangedRegistrationFrames,
@@ -98,6 +105,8 @@ describe("automatic result alignment", () => {
     mocks.transformLayerByRegistration.mockResolvedValue(undefined);
     mocks.applySmartObjectLocalWarp.mockResolvedValue(undefined);
     mocks.resetSmartObjectTransform.mockResolvedValue(undefined);
+    mocks.applyOpticalFlowWarpToSmartObject.mockResolvedValue(false);
+    mocks.estimateDenseOpticalFlow.mockReturnValue(null);
     mocks.localDeformationStructuralScore.mockReturnValue(0.92);
     mocks.detectChangeMask.mockReturnValue({
       width: reference.width,
@@ -279,6 +288,7 @@ describe("automatic result alignment", () => {
       expect.objectContaining({ success: true }),
       reference,
       7,
+      bounds,
     );
     expect(mocks.resetSmartObjectTransform).not.toHaveBeenCalled();
     expect(result?.diagnostics.localDeformationApplied).toBe(true);
@@ -463,5 +473,133 @@ describe("automatic result alignment", () => {
     expect(result?.diagnostics.localDeformationReason).toContain(
       "no tested local warp amplitude improved",
     );
+  });
+
+  it("triggers change-aware refinement for realistic localized edits (changedFraction >= 0.01)", async () => {
+    const bounds = {
+      left: 10,
+      top: 20,
+      right: 1410,
+      bottom: 2120,
+      width: 1400,
+      height: 2100,
+    };
+    mocks.registerImages.mockReturnValue({
+      ...registration,
+      diagnostics: { changedFraction: 0.02 },
+    });
+
+    await autoAlignPlacedResult(7, 42, bounds, reference, {
+      automaticMaskEnabled: false,
+    });
+
+    expect(mocks.refineRegistrationUsingUnchangedRegions).toHaveBeenCalled();
+  });
+
+  it("rolls back cleanly to selection-fit baseline when aligned render degrades below baseline", async () => {
+    const bounds = {
+      left: 10,
+      top: 20,
+      right: 1410,
+      bottom: 2120,
+      width: 1400,
+      height: 2100,
+    };
+    const baselineFrame: RegistrationFrame = {
+      ...reference,
+      data: new Uint8Array(reference.data.length).fill(10),
+    };
+    const degradedFrame: RegistrationFrame = {
+      ...reference,
+      data: new Uint8Array(reference.data.length).fill(20),
+    };
+    mocks.captureStablePlacedLayerFrame
+      .mockResolvedValueOnce({
+        frame: baselineFrame,
+        attempts: 1,
+        stable: true,
+        sampledDifference: 0,
+      })
+      .mockResolvedValueOnce({
+        frame: degradedFrame,
+        attempts: 1,
+        stable: true,
+        sampledDifference: 0,
+      });
+    // Baseline check calls localDeformationStructuralScore(aligned) then (baseline).
+    mocks.localDeformationStructuralScore
+      .mockReturnValueOnce(0.81)
+      .mockReturnValueOnce(0.92);
+    const onFinalFrame = vi.fn();
+
+    const result = await autoAlignPlacedResult(7, 42, bounds, reference, {
+      verifyAfterApply: true,
+      localDeformationEnabled: false,
+      onFinalFrame,
+    });
+
+    expect(result?.success).toBe(false);
+    expect(result?.diagnostics.baselineRollbackApplied).toBe(true);
+    expect(result?.diagnostics.reason).toContain("selection fit baseline");
+    expect(mocks.resetSmartObjectTransform).toHaveBeenCalledWith(42, 7);
+    expect(mocks.fitLayerToRegion).toHaveBeenCalledTimes(2);
+    expect(mocks.applyOpticalFlowWarpToSmartObject).not.toHaveBeenCalled();
+    expect(onFinalFrame).toHaveBeenCalledWith(baselineFrame);
+  });
+
+  it("applies Layer 4 dense optical flow when residual local drift remains and passes the fresh frame downstream", async () => {
+    const bounds = {
+      left: 10,
+      top: 20,
+      right: 1410,
+      bottom: 2120,
+      width: 1400,
+      height: 2100,
+    };
+    const postFlowFrame: RegistrationFrame = {
+      ...reference,
+      data: new Uint8Array(reference.data.length).fill(77),
+    };
+    const flowField = {
+      gridWidth: 16,
+      gridHeight: 16,
+      frameWidth: 480,
+      frameHeight: 640,
+      displacements: new Float32Array(16 * 16 * 2),
+      accepted: true,
+      acceptedAnchors: 80,
+      anchoredFraction: 0.7,
+      anchoredSides: 4,
+      maxDisplacement: 1.5,
+      minJacobianDet: 0.88,
+      scoreBefore: 0.91,
+      scoreAfter: 0.955,
+      heldOutErrorBefore: 1.2,
+      heldOutErrorAfter: 0.3,
+    };
+    mocks.estimateDenseOpticalFlow.mockReturnValue(flowField);
+    mocks.applyOpticalFlowWarpToSmartObject.mockResolvedValue(true);
+    mocks.captureStablePlacedLayerFrame
+      .mockResolvedValueOnce({ frame: reference, attempts: 1, stable: true, sampledDifference: 0 })
+      .mockResolvedValueOnce({ frame: reference, attempts: 1, stable: true, sampledDifference: 0 })
+      .mockResolvedValueOnce({ frame: reference, attempts: 1, stable: true, sampledDifference: 0 })
+      .mockResolvedValueOnce({ frame: postFlowFrame, attempts: 1, stable: true, sampledDifference: 0 });
+    const onFinalFrame = vi.fn();
+
+    const result = await autoAlignPlacedResult(7, 42, bounds, reference, {
+      localDeformationEnabled: true,
+      onFinalFrame,
+    });
+
+    expect(result?.success).toBe(true);
+    expect(result?.diagnostics.opticalFlowApplied).toBe(true);
+    expect(result?.diagnostics.opticalFlowMinJacobianDet).toBe(0.88);
+    expect(mocks.applyOpticalFlowWarpToSmartObject).toHaveBeenCalledWith({
+      documentId: 7,
+      layerId: 42,
+      bounds,
+      field: flowField,
+    });
+    expect(onFinalFrame).toHaveBeenCalledWith(postFlowFrame);
   });
 });

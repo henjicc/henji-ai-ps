@@ -858,6 +858,10 @@ export async function transformLayerByRegistration(
   await runInModal("Auto Align Generated Image", async () => {
     if (app.activeDocument?.id !== doc.id) app.activeDocument = doc;
     await selectLayerById(layerId);
+    // Keep offset directly inside `_obj: "transform"` instead of issuing a
+    // separate `_obj: "move"`: Photoshop's `move` snaps offsets to integer
+    // pixels (±0.5px error wall), whereas Smart Object `transform` preserves
+    // floating-point sub-pixel translation accurately.
     const results = await action.batchPlay(
       [
         {
@@ -866,6 +870,11 @@ export async function transformLayerByRegistration(
           freeTransformCenterState: {
             _enum: "quadCenterState",
             _value: "QCSAverage",
+          },
+          offset: {
+            _obj: "offset",
+            horizontal: { _unit: "pixelsUnit", _value: offsetX },
+            vertical: { _unit: "pixelsUnit", _value: offsetY },
           },
           width: { _unit: "percentUnit", _value: scaleX * 100 },
           height: { _unit: "percentUnit", _value: scaleY * 100 },
@@ -876,21 +885,11 @@ export async function transformLayerByRegistration(
           },
           _isCommand: true,
         },
-        {
-          _obj: "move",
-          _target: [{ _ref: "layer", _id: layerId }],
-          to: {
-            _obj: "offset",
-            horizontal: { _unit: "pixelsUnit", _value: offsetX },
-            vertical: { _unit: "pixelsUnit", _value: offsetY },
-          },
-          _isCommand: true,
-        },
       ],
       { synchronousExecution: true },
     );
     assertBatchPlaySucceeded(results, {
-      expectedCount: 2,
+      expectedCount: 1,
       fallbackMessage: "Failed to apply registration transform",
     });
   });

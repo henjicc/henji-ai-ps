@@ -1,4 +1,7 @@
 import {
+  createUnchangedRegistrationFrames,
+  detectChangeMask,
+  localDeformationStructuralScore,
   registerImages,
   refineResidualTranslation,
   type RegistrationFrame,
@@ -9,9 +12,13 @@ import {
   fitLayerToRegion,
   transformLayerByRegistration,
 } from "../../photoshop/commands/layer";
+import { resetSmartObjectTransform } from "../../photoshop/commands/local-warp";
 import { captureStablePlacedLayerFrame } from "../../photoshop/queries/registration";
 import type { SelectionBounds } from "../../photoshop/queries/selection";
-import { applyVerifiedLocalDeformation } from "./local-deformation-alignment";
+import {
+  applyVerifiedDenseOpticalFlow,
+  applyVerifiedLocalDeformation,
+} from "./local-deformation-alignment";
 import { refineRegistrationUsingUnchangedRegions } from "./selective-composite";
 
 export interface AutoAlignPlacedResultOptions extends Partial<RegistrationOptions> {
@@ -22,7 +29,9 @@ export interface AutoAlignPlacedResultOptions extends Partial<RegistrationOption
   onFinalFrame?: (frame: RegistrationFrame) => void;
 }
 
-const CHANGE_AWARE_REFINEMENT_THRESHOLD = 0.12;
+const CHANGE_AWARE_REFINEMENT_THRESHOLD = 0.01;
+const BASELINE_ROLLBACK_MIN_UNCHANGED_FRACTION = 0.3;
+const BASELINE_ROLLBACK_TOLERANCE = 0.002;
 
 const POST_VERIFICATION_MIN_TRANSLATION = 0.05;
 const POST_VERIFICATION_MAX_TRANSLATION = 3;
@@ -190,11 +199,129 @@ export async function autoAlignPlacedResult(
       );
       if (verifiedFrame) latestFrame = verifiedFrame;
     }
+
+    // Fail-closed baseline safety net: if the aligned Smart Object render actually
+    // degraded below the fast selection-fit baseline on unchanged regions, roll back
+    // cleanly to fitLayerToRegion rather than keeping a misregistered transform.
+    if (
+      latestFrame &&
+      !result.diagnostics.forced &&
+      result.diagnostics.captureStable !== false
+    ) {
+      const rolledBack = await maybeRollbackToSelectionFitBaseline(
+        documentId,
+        layerId,
+        bounds,
+        reference,
+        capture.frame,
+        latestFrame,
+        result,
+      );
+      if (rolledBack) {
+        onFinalFrame?.(capture.frame);
+        return result;
+      }
+    }
+
+    if (localDeformationEnabled) {
+      const opticalFlowFrame = await applyVerifiedDenseOpticalFlow(
+        documentId,
+        layerId,
+        bounds,
+        reference,
+        result,
+        latestFrame,
+      );
+      if (opticalFlowFrame) latestFrame = opticalFlowFrame;
+    }
+
     if (latestFrame) {
       onFinalFrame?.(latestFrame);
     }
   }
   return result;
+}
+
+function applyMaskToFrame(
+  frame: RegistrationFrame,
+  validMask?: Uint8Array,
+): RegistrationFrame {
+  if (!validMask) return frame;
+  const combined = new Uint8Array(validMask.length);
+  for (let i = 0; i < combined.length; i++) {
+    if (validMask[i] && (!frame.validMask || frame.validMask[i])) {
+      combined[i] = 255;
+    }
+  }
+  return { ...frame, validMask: combined };
+}
+
+async function maybeRollbackToSelectionFitBaseline(
+  documentId: number,
+  layerId: number,
+  bounds: SelectionBounds,
+  reference: RegistrationFrame,
+  baselineFrame: RegistrationFrame,
+  alignedFrame: RegistrationFrame,
+  result: RegistrationResult,
+): Promise<boolean> {
+  let evalReference = reference;
+  let evalAligned = alignedFrame;
+  let evalBaseline = baselineFrame;
+  const mask = detectChangeMask(reference, alignedFrame, {
+    a: 1,
+    b: 0,
+    tx: 0,
+    ty: 0,
+  });
+  if (mask.diagnostics.reliable) {
+    const unchanged = createUnchangedRegistrationFrames(
+      reference,
+      alignedFrame,
+      { a: 1, b: 0, tx: 0, ty: 0 },
+      mask,
+    );
+    if (unchanged.retainedFraction >= BASELINE_ROLLBACK_MIN_UNCHANGED_FRACTION) {
+      evalReference = unchanged.reference;
+      evalAligned = unchanged.moving;
+      evalBaseline = applyMaskToFrame(baselineFrame, evalReference.validMask);
+    }
+  }
+
+  const alignedScore = localDeformationStructuralScore(
+    evalReference,
+    applyMaskToFrame(evalAligned, evalReference.validMask),
+  );
+  const baselineScore = localDeformationStructuralScore(
+    evalReference,
+    evalBaseline,
+  );
+  if (
+    !Number.isFinite(alignedScore) ||
+    !Number.isFinite(baselineScore) ||
+    alignedScore >= baselineScore - BASELINE_ROLLBACK_TOLERANCE
+  ) {
+    return false;
+  }
+
+  await resetSmartObjectTransform(layerId, documentId);
+  await fitLayerToRegion(layerId, bounds, documentId);
+  result.success = false;
+  result.diagnostics.baselineRollbackApplied = true;
+  result.diagnostics.localDeformationApplied = false;
+  result.diagnostics.postVerificationApplied = false;
+  result.diagnostics.reason =
+    "aligned render degraded below selection fit baseline";
+  console.log(
+    "[Registration] Baseline rollback",
+    JSON.stringify({
+      baselineScore: rounded(baselineScore, 5),
+      alignedScore: rounded(alignedScore, 5),
+      delta: rounded(alignedScore - baselineScore, 5),
+      reason: result.diagnostics.reason,
+    }),
+  );
+  return true;
 }
 
 async function verifyAndRefineAppliedTranslation(

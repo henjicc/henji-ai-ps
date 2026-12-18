@@ -1,6 +1,7 @@
 import {
   createUnchangedRegistrationFrames,
   detectChangeMask,
+  estimateDenseOpticalFlow,
   estimateLocalDeformation,
   localDeformationStructuralScore,
   scaleLocalDeformation,
@@ -15,10 +16,12 @@ import {
   applySmartObjectLocalWarp,
   resetSmartObjectTransform,
 } from "../../photoshop/commands/local-warp";
+import { applyOpticalFlowWarpToSmartObject } from "../../photoshop/commands/optical-flow-warp";
 import { captureStablePlacedLayerFrame } from "../../photoshop/queries/registration";
 import type { SelectionBounds } from "../../photoshop/queries/selection";
 
 const MAX_DOCUMENT_DISPLACEMENT = 14;
+const MAX_OPTICAL_FLOW_DOCUMENT_DISPLACEMENT = 12;
 const MIN_ACTUAL_SCORE_GAIN = 0.0005;
 const MIN_UNCHANGED_FRACTION = 0.3;
 const EARLY_EXIT_STRUCTURAL_SCORE = 0.97;
@@ -203,6 +206,7 @@ export async function applyVerifiedLocalDeformation(
         scaleLocalDeformation(deformation, scale),
         reference,
         documentId,
+        bounds,
       );
       const finalCapture = await captureStablePlacedLayerFrame(
         documentId,
@@ -286,6 +290,172 @@ export async function applyVerifiedLocalDeformation(
     });
     return verification.frame;
   }
+}
+
+/** Layer 4 ultimate local alignment: after global transform + 4x4 Bezier warp +
+ * post-verify micro-nudge, apply a verified diffeomorphic harmonic optical flow
+ * directly to the Smart Object contents ONLY when residual mid-frequency drift
+ * still degrades unchanged regions. */
+export async function applyVerifiedDenseOpticalFlow(
+  documentId: number,
+  layerId: number,
+  bounds: SelectionBounds,
+  reference: RegistrationFrame,
+  result: RegistrationResult,
+  preCapturedFrame?: RegistrationFrame | null,
+): Promise<RegistrationFrame | null> {
+  if (result.diagnostics.forced) {
+    result.diagnostics.opticalFlowApplied = false;
+    result.diagnostics.opticalFlowReason =
+      "forced geometry is not safe for optical flow";
+    logDenseOpticalFlow(result);
+    return preCapturedFrame ?? null;
+  }
+  if (result.diagnostics.captureStable === false) {
+    result.diagnostics.opticalFlowApplied = false;
+    result.diagnostics.opticalFlowReason = "baseline capture was unstable";
+    logDenseOpticalFlow(result);
+    return preCapturedFrame ?? null;
+  }
+
+  let currentFrame = preCapturedFrame ?? null;
+  if (!currentFrame) {
+    const capture = await captureStablePlacedLayerFrame(
+      documentId,
+      layerId,
+      bounds,
+      reference.width,
+      reference.height,
+    );
+    if (!capture || !capture.stable) {
+      result.diagnostics.opticalFlowApplied = false;
+      result.diagnostics.opticalFlowReason = capture
+        ? "optical-flow capture was unstable"
+        : "optical-flow capture was unavailable";
+      logDenseOpticalFlow(result);
+      return null;
+    }
+    currentFrame = capture.frame;
+  }
+
+  let evaluationReference = reference;
+  let evaluationMoving = currentFrame;
+  const localMask = detectChangeMask(reference, currentFrame, {
+    a: 1,
+    b: 0,
+    tx: 0,
+    ty: 0,
+  });
+  if (localMask.diagnostics.reliable) {
+    const unchanged = createUnchangedRegistrationFrames(
+      reference,
+      currentFrame,
+      { a: 1, b: 0, tx: 0, ty: 0 },
+      localMask,
+    );
+    if (unchanged.retainedFraction >= MIN_UNCHANGED_FRACTION) {
+      evaluationReference = unchanged.reference;
+      evaluationMoving = unchanged.moving;
+    }
+  }
+
+  const currentScore = localDeformationStructuralScore(
+    evaluationReference,
+    combineEvaluationMask(evaluationMoving, evaluationReference),
+  );
+  if (
+    Number.isFinite(currentScore) &&
+    currentScore >= EARLY_EXIT_STRUCTURAL_SCORE
+  ) {
+    result.diagnostics.opticalFlowApplied = false;
+    result.diagnostics.opticalFlowScoreBefore = currentScore;
+    result.diagnostics.opticalFlowReason =
+      "aligned render already meets structural precision";
+    logDenseOpticalFlow(result);
+    return currentFrame;
+  }
+
+  const field = estimateDenseOpticalFlow(evaluationReference, evaluationMoving);
+  if (!field) {
+    result.diagnostics.opticalFlowApplied = false;
+    result.diagnostics.opticalFlowReason = "optical-flow estimation unavailable";
+    logDenseOpticalFlow(result);
+    return currentFrame;
+  }
+
+  const maxDocumentDisplacement = Math.max(
+    (field.maxDisplacement * bounds.width) / reference.width,
+    (field.maxDisplacement * bounds.height) / reference.height,
+  );
+  result.diagnostics.opticalFlowAnchors = field.acceptedAnchors;
+  result.diagnostics.opticalFlowMaxDocumentDisplacement =
+    maxDocumentDisplacement;
+  result.diagnostics.opticalFlowMinJacobianDet = field.minJacobianDet;
+  result.diagnostics.opticalFlowScoreBefore = field.scoreBefore;
+  result.diagnostics.opticalFlowScoreAfter = field.scoreAfter;
+
+  if (!field.accepted) {
+    result.diagnostics.opticalFlowApplied = false;
+    result.diagnostics.opticalFlowReason = field.rejectionReason;
+    logDenseOpticalFlow(result);
+    return currentFrame;
+  }
+  if (maxDocumentDisplacement > MAX_OPTICAL_FLOW_DOCUMENT_DISPLACEMENT) {
+    result.diagnostics.opticalFlowApplied = false;
+    result.diagnostics.opticalFlowReason =
+      "optical-flow displacement exceeds document-space safety limit";
+    logDenseOpticalFlow(result);
+    return currentFrame;
+  }
+
+  try {
+    const applied = await applyOpticalFlowWarpToSmartObject({
+      documentId,
+      layerId,
+      bounds,
+      field,
+    });
+    if (!applied) {
+      result.diagnostics.opticalFlowApplied = false;
+      result.diagnostics.opticalFlowReason = "smart-object-optical-flow-skipped";
+      logDenseOpticalFlow(result);
+      return currentFrame;
+    }
+    result.diagnostics.opticalFlowApplied = true;
+    result.diagnostics.opticalFlowReason = undefined;
+    logDenseOpticalFlow(result);
+
+    const postFlowCapture = await captureStablePlacedLayerFrame(
+      documentId,
+      layerId,
+      bounds,
+      reference.width,
+      reference.height,
+    );
+    return postFlowCapture?.stable ? postFlowCapture.frame : currentFrame;
+  } catch (error) {
+    result.diagnostics.opticalFlowApplied = false;
+    result.diagnostics.opticalFlowReason =
+      error instanceof Error ? error.message : String(error);
+    logDenseOpticalFlow(result);
+    return currentFrame;
+  }
+}
+
+function logDenseOpticalFlow(result: RegistrationResult): void {
+  const d = result.diagnostics;
+  console.log(
+    "[Registration] Dense optical flow",
+    JSON.stringify({
+      applied: d.opticalFlowApplied ?? false,
+      anchors: d.opticalFlowAnchors,
+      maxDocumentDisplacement: rounded(d.opticalFlowMaxDocumentDisplacement, 3),
+      minJacobianDet: rounded(d.opticalFlowMinJacobianDet, 3),
+      scoreBefore: rounded(d.opticalFlowScoreBefore, 5),
+      scoreAfter: rounded(d.opticalFlowScoreAfter, 5),
+      reason: d.opticalFlowReason,
+    }),
+  );
 }
 
 async function restoreGlobalRegistrationPlacement(

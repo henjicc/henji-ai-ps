@@ -1,7 +1,14 @@
 import { describe, expect, it } from "vitest";
 import {
+  estimateDenseOpticalFlow,
+  warpPixelsByOpticalFlow,
+} from "./dense-optical-flow";
+import {
   estimateLocalDeformation,
+  evaluateBezierDisplacement,
+  localDeformationStructuralScore,
   scaleLocalDeformation,
+  surfaceGridToBezierControls,
 } from "./local-deformation";
 import type { RegistrationFrame } from "./types";
 
@@ -132,5 +139,101 @@ describe("local deformation alignment", () => {
     expect(half.maxDisplacement).toBeCloseTo(result.maxDisplacement * 0.5);
     expect(half.points[0].dx).toBeCloseTo(result.points[0].dx * 0.5);
     expect(result.points[0].dx).not.toBe(half.points[0].dx);
+  });
+
+  it("round-trips 4x4 surface samples through exact Bernstein Bezier inversion", () => {
+    const surface = Array.from({ length: 16 }, (_, idx) => {
+      const col = idx % 4;
+      const row = Math.floor(idx / 4);
+      return {
+        dx: Math.sin((col / 3) * Math.PI) * 1.4 - (row - 1.5) * 0.35,
+        dy: Math.cos((row / 3) * Math.PI) * 1.1 + (col - 1.5) * 0.25,
+      };
+    });
+    const controls = surfaceGridToBezierControls(surface);
+    expect(controls).toHaveLength(16);
+    for (let row = 0; row < 4; row++) {
+      for (let col = 0; col < 4; col++) {
+        const evalPt = evaluateBezierDisplacement(controls, col / 3, row / 3);
+        expect(evalPt.dx).toBeCloseTo(surface[row * 4 + col].dx, 10);
+        expect(evalPt.dy).toBeCloseTo(surface[row * 4 + col].dy, 10);
+      }
+    }
+  });
+});
+
+function bilinearSample(
+  frame: RegistrationFrame,
+  x: number,
+  y: number,
+  channel: number,
+): number {
+  const cx = Math.max(0, Math.min(frame.width - 1.001, x));
+  const cy = Math.max(0, Math.min(frame.height - 1.001, y));
+  const x0 = Math.floor(cx);
+  const y0 = Math.floor(cy);
+  const fx = cx - x0;
+  const fy = cy - y0;
+  const at = (px: number, py: number) =>
+    frame.data[(py * frame.width + px) * frame.components + channel];
+  const top = at(x0, y0) * (1 - fx) + at(x0 + 1, y0) * fx;
+  const bottom = at(x0, y0 + 1) * (1 - fx) + at(x0 + 1, y0 + 1) * fx;
+  return Math.round(top * (1 - fy) + bottom * fy);
+}
+
+describe("diffeomorphic dense harmonic optical flow (Layer 4)", () => {
+  it("recovers mid-frequency local warp while preserving an edited central region and diffeomorphism", () => {
+    const width = 220;
+    const height = 180;
+    const reference = pattern(width, height);
+    const movingData = new Uint8Array(reference.data.length);
+    for (let y = 0; y < height; y++) {
+      const v = y / (height - 1);
+      for (let x = 0; x < width; x++) {
+        const u = x / (width - 1);
+        // Smooth mid-frequency sinusoidal distortion that a single global transform cannot absorb.
+        const dx = 1.6 * Math.sin(u * Math.PI * 2) * Math.sin(v * Math.PI);
+        const dy = 1.4 * Math.sin(v * Math.PI * 2) * Math.sin(u * Math.PI);
+        const off = (y * width + x) * 3;
+        for (let ch = 0; ch < 3; ch++) {
+          movingData[off + ch] = bilinearSample(reference, x + dx, y + dy, ch);
+        }
+        // Central edited region (must be smoothly interpolated across rather than tearing).
+        if (x > width * 0.38 && x < width * 0.62 && y > height * 0.36 && y < height * 0.64) {
+          movingData[off] = 240;
+          movingData[off + 1] = 40;
+          movingData[off + 2] = 85;
+        }
+      }
+    }
+    const moving: RegistrationFrame = { ...reference, data: movingData };
+    const field = estimateDenseOpticalFlow(reference, moving);
+
+    expect(field).not.toBeNull();
+    expect(field!.accepted).toBe(true);
+    expect(field!.minJacobianDet).toBeGreaterThanOrEqual(0.55);
+    expect(field!.heldOutErrorAfter).toBeLessThan(field!.heldOutErrorBefore);
+    expect(field!.scoreAfter).toBeGreaterThan(field!.scoreBefore);
+
+    const warpedPixels = warpPixelsByOpticalFlow(
+      moving.data,
+      width,
+      height,
+      3,
+      field!,
+    );
+    const warpedScore = localDeformationStructuralScore(reference, {
+      ...moving,
+      data: warpedPixels,
+    });
+    expect(warpedScore).toBeGreaterThan(field!.scoreBefore);
+  });
+
+  it("rejects dense optical flow when frames are already aligned", () => {
+    const reference = pattern(200, 160);
+    const field = estimateDenseOpticalFlow(reference, reference);
+
+    expect(field).not.toBeNull();
+    expect(field!.accepted).toBe(false);
   });
 });

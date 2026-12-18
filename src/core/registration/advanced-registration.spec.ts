@@ -160,6 +160,51 @@ describe("advanced registration refinement", () => {
     ).toBeLessThan(transformError(initial, expected, width, height));
   });
 
+  it("converges rapidly via joint Gauss-Newton refinement on coupled anisotropic scale and sub-pixel shift", () => {
+    const width = 260;
+    const height = 180;
+    const reference = texture(width, height);
+    const scaleX = 1.006;
+    const scaleY = 0.994;
+    const cx = width / 2;
+    const cy = height / 2;
+    const expected: SimilarityTransform = {
+      a: scaleX,
+      b: 0,
+      c: 0,
+      d: scaleY,
+      tx: cx + 0.85 - scaleX * cx,
+      ty: cy - 0.65 - scaleY * cy,
+    };
+    const movingData = new Uint8Array(reference.data.length);
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const rx = expected.a * x + expected.tx;
+        const ry = expected.d! * y + expected.ty;
+        const off = (y * width + x) * 3;
+        for (let ch = 0; ch < 3; ch++) {
+          const v = bilinearChannel(reference, rx, ry, ch);
+          movingData[off + ch] = Math.max(0, Math.min(255, Math.round(v * 0.9 + 12)));
+        }
+      }
+    }
+    const moving: RegistrationFrame = { ...reference, data: movingData };
+    const initial: SimilarityTransform = { a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0 };
+
+    const result = refineSimilarityTransform(
+      reference,
+      moving,
+      initial,
+      true,
+    );
+
+    expect(result.converged).toBe(true);
+    expect(result.iterations).toBeLessThan(45);
+    expect(result.scoreAfter).toBeGreaterThan(result.scoreBefore);
+    expect(result.transform.a).toBeCloseTo(scaleX, 2);
+    expect(result.transform.d ?? result.transform.a).toBeCloseTo(scaleY, 2);
+  });
+
   it("recovers only residual translation after the main transform", () => {
     const width = 260;
     const height = 180;

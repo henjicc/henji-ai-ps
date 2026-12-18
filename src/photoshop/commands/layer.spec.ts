@@ -99,12 +99,22 @@ vi.mock("../../infrastructure/storage", () => ({
 }));
 
 vi.mock("../../core/registration", () => ({
-  registrationPlacement: {},
+  registrationPlacement: vi.fn(() => ({
+    scaleX: 1.005,
+    scaleY: 0.996,
+    angle: 0,
+    offsetX: 0.625,
+    offsetY: -0.375,
+  })),
 }));
 
 vi.mock("../../i18n", () => ({ t: (key: string) => key }));
 
-import { placeImageToSelection, replaceLayerContent } from "./layer";
+import {
+  placeImageToSelection,
+  replaceLayerContent,
+  transformLayerByRegistration,
+} from "./layer";
 
 describe("generated layer placement failure safety", () => {
   beforeEach(() => {
@@ -669,5 +679,35 @@ describe("generated layer placement failure safety", () => {
       ),
     ).rejects.toThrow(/dimensions.*do not match/i);
     expect(mocks.hostControl.resumeHistory).toHaveBeenCalledWith(99, false);
+  });
+
+  it("applies sub-pixel registration offset inside a single transform command instead of integer-snapping move", async () => {
+    await transformLayerByRegistration(
+      7,
+      { a: 1.005, b: 0, c: 0, d: 0.996, tx: 0.2, ty: -0.1 },
+      { width: 480, height: 640 },
+      { left: 0, top: 0, width: 960, height: 1280 },
+      42,
+    );
+
+    const allCommands = mocks.batchPlay.mock.calls.flatMap(
+      (call) => call[0] as Array<Record<string, unknown>>,
+    );
+    expect(allCommands.some((cmd) => cmd._obj === "move")).toBe(false);
+    const transformCmd = allCommands.find((cmd) => cmd._obj === "transform");
+    expect(transformCmd).toBeDefined();
+    expect(transformCmd?.offset).toEqual({
+      _obj: "offset",
+      horizontal: { _unit: "pixelsUnit", _value: 0.625 },
+      vertical: { _unit: "pixelsUnit", _value: -0.375 },
+    });
+    expect(transformCmd?.width).toEqual({
+      _unit: "percentUnit",
+      _value: expect.closeTo(100.5, 10),
+    });
+    expect(transformCmd?.height).toEqual({
+      _unit: "percentUnit",
+      _value: expect.closeTo(99.6, 10),
+    });
   });
 });

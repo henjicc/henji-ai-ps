@@ -210,7 +210,42 @@ function descriptorPairs(): Int8Array {
 
 const BRIEF_PAIRS = descriptorPairs();
 
+function smoothGrayImage(image: GrayImage): GrayImage {
+  const { width, height, data, validMask } = image;
+  if (width < 6 || height < 6) return image;
+  const horiz = new Float32Array(width * height);
+  for (let y = 0; y < height; y++) {
+    const row = y * width;
+    for (let x = 0; x < width; x++) {
+      const idx = row + x;
+      if (validMask && !validMask[idx]) continue;
+      const l = x > 0 ? idx - 1 : idx;
+      const r = x + 1 < width ? idx + 1 : idx;
+      const wl = !validMask || validMask[l] ? 1 : 0;
+      const wr = !validMask || validMask[r] ? 1 : 0;
+      horiz[idx] = (data[l] * wl + data[idx] * 2 + data[r] * wr) / (wl + 2 + wr);
+    }
+  }
+  const out = new Float32Array(width * height);
+  for (let y = 0; y < height; y++) {
+    const yUp = y > 0 ? y - 1 : y;
+    const yDn = y + 1 < height ? y + 1 : y;
+    for (let x = 0; x < width; x++) {
+      const idx = y * width + x;
+      if (validMask && !validMask[idx]) continue;
+      const u = yUp * width + x;
+      const d = yDn * width + x;
+      const wu = !validMask || validMask[u] ? 1 : 0;
+      const wd = !validMask || validMask[d] ? 1 : 0;
+      out[idx] = (horiz[u] * wu + horiz[idx] * 2 + horiz[d] * wd) / (wu + 2 + wd);
+    }
+  }
+  return { width, height, data: out, validMask };
+}
+
 function describe(image: GrayImage, x: number, y: number): Uint32Array {
+  // Intensity-centroid orientation on the smoothed image stays stable under
+  // contrast shifts while rejecting 180-degree flipped or symmetric false matches.
   let mx = 0;
   let my = 0;
   for (let oy = -6; oy <= 6; oy += 2) {
@@ -230,19 +265,28 @@ function describe(image: GrayImage, x: number, y: number): Uint32Array {
     const y1 = BRIEF_PAIRS[offset + 1];
     const x2 = BRIEF_PAIRS[offset + 2];
     const y2 = BRIEF_PAIRS[offset + 3];
-    const p1 = sample(image, x + x1 * cos - y1 * sin, y + x1 * sin + y1 * cos);
-    const p2 = sample(image, x + x2 * cos - y2 * sin, y + x2 * sin + y2 * cos);
+    const p1 = bilinearSample(
+      image,
+      Math.max(0, Math.min(image.width - 1.001, x + x1 * cos - y1 * sin)),
+      Math.max(0, Math.min(image.height - 1.001, y + x1 * sin + y1 * cos)),
+    );
+    const p2 = bilinearSample(
+      image,
+      Math.max(0, Math.min(image.width - 1.001, x + x2 * cos - y2 * sin)),
+      Math.max(0, Math.min(image.height - 1.001, y + x2 * sin + y2 * cos)),
+    );
     if (p1 < p2) out[bit >>> 5] |= 1 << (bit & 31);
   }
   return out;
 }
 
 function detectLevel(
-  image: GrayImage,
+  rawImage: GrayImage,
   originalScale: number,
   options: RegistrationOptions,
   limit: number,
 ): Keypoint[] {
+  const image = smoothGrayImage(rawImage);
   const margin = PATCH_RADIUS + 3;
   const candidates: Array<{ x: number; y: number; score: number }> = [];
   const response = new Float32Array(image.width * image.height);
@@ -286,7 +330,24 @@ function detectLevel(
           }
         }
       }
-      if (localMax) candidates.push({ x, y, score });
+      if (localMax) {
+        // Quadratic sub-pixel Harris peak refinement within [-0.5, +0.5].
+        const left = response[y * image.width + x - 1];
+        const right = response[y * image.width + x + 1];
+        const up = response[(y - 1) * image.width + x];
+        const down = response[(y + 1) * image.width + x];
+        const denomX = left - 2 * score + right;
+        const denomY = up - 2 * score + down;
+        const subX =
+          denomX < -1e-9
+            ? Math.max(-0.5, Math.min(0.5, (0.5 * (left - right)) / denomX))
+            : 0;
+        const subY =
+          denomY < -1e-9
+            ? Math.max(-0.5, Math.min(0.5, (0.5 * (up - down)) / denomY))
+            : 0;
+        candidates.push({ x: x + subX, y: y + subY, score });
+      }
     }
   }
   candidates.sort((a, b) => b.score - a.score);
@@ -700,24 +761,34 @@ export function estimateSimilarityRansac(
   };
 }
 
-function gradientMagnitude(image: GrayImage): Float32Array {
-  const output = new Float32Array(image.width * image.height);
+function signedGradients(image: GrayImage): {
+  gx: Float32Array;
+  gy: Float32Array;
+} {
+  const count = image.width * image.height;
+  const gx = new Float32Array(count);
+  const gy = new Float32Array(count);
   let max = 0;
   for (let y = 1; y < image.height - 1; y++) {
     for (let x = 1; x < image.width - 1; x++) {
       const index = y * image.width + x;
-      const gx = image.data[index + 1] - image.data[index - 1];
-      const gy =
+      const dx = image.data[index + 1] - image.data[index - 1];
+      const dy =
         image.data[index + image.width] - image.data[index - image.width];
-      const value = Math.hypot(gx, gy);
-      output[index] = value;
-      if (value > max) max = value;
+      gx[index] = dx;
+      gy[index] = dy;
+      const mag = Math.hypot(dx, dy);
+      if (mag > max) max = mag;
     }
   }
   if (max > 0) {
-    for (let i = 0; i < output.length; i++) output[i] /= max;
+    const inv = 1 / max;
+    for (let i = 0; i < count; i++) {
+      gx[i] *= inv;
+      gy[i] *= inv;
+    }
   }
-  return output;
+  return { gx, gy };
 }
 
 function robustStructuralScore(
@@ -725,8 +796,8 @@ function robustStructuralScore(
   moving: GrayImage,
   transform: SimilarityTransform,
 ): { score: number; changedFraction: number } {
-  const refGradient = gradientMagnitude(reference);
-  const movingGradient = gradientMagnitude(moving);
+  const refGrad = signedGradients(reference);
+  const movingGrad = signedGradients(moving);
   const residuals: number[] = [];
   for (let y = 4; y < reference.height - 4; y += 3) {
     for (let x = 4; x < reference.width - 4; x += 3) {
@@ -746,9 +817,14 @@ function robustStructuralScore(
       ) {
         continue;
       }
-      const movingValue = movingGradient[movingY * moving.width + movingX];
-      const referenceValue = refGradient[y * reference.width + x];
-      residuals.push(Math.abs(referenceValue - movingValue));
+      const refIdx = y * reference.width + x;
+      const movIdx = movingY * moving.width + movingX;
+      residuals.push(
+        Math.hypot(
+          refGrad.gx[refIdx] - movingGrad.gx[movIdx],
+          refGrad.gy[refIdx] - movingGrad.gy[movIdx],
+        ),
+      );
     }
   }
   if (residuals.length < 50) return { score: 0, changedFraction: 1 };
@@ -758,9 +834,9 @@ function robustStructuralScore(
   for (let i = 0; i < reliableCount; i++) sum += residuals[i];
   const robustResidual = sum / reliableCount;
   const changed =
-    residuals.filter((value) => value > 0.22).length / residuals.length;
+    residuals.filter((value) => value > 0.24).length / residuals.length;
   return {
-    score: Math.max(0, Math.min(1, 1 - robustResidual / 0.24)),
+    score: Math.max(0, Math.min(1, 1 - robustResidual / 0.26)),
     changedFraction: changed,
   };
 }
@@ -900,6 +976,229 @@ function evaluateLocalAnchors(
   return { cells: cells.size, spread, structuralScore };
 }
 
+/** Grid ZNCC patch matcher that supplements sparse BRIEF keypoints across
+ * smooth/low-corner regions (portraits, foliage, large edits) with well-spread
+ * brightness-invariant sub-pixel anchors. */
+function collectGridZnccMatches(
+  reference: GrayImage,
+  moving: GrayImage,
+  seed: SimilarityTransform | null,
+): PointMatch[] {
+  const radius = 10;
+  const searchRadius = seed ? 7 : 10;
+  const cols = 8;
+  const rows = 6;
+  const margin = radius + searchRadius + 3;
+  if (reference.width <= margin * 2 + 8 || reference.height <= margin * 2 + 8) {
+    return [];
+  }
+
+  const refSmooth = smoothGrayImage(reference);
+  const movSmooth = smoothGrayImage(moving);
+  const matches: PointMatch[] = [];
+
+  const evalZncc = (
+    rx: number,
+    ry: number,
+    mx: number,
+    my: number,
+  ): number => {
+    let sumR = 0;
+    let sumM = 0;
+    let sumRR = 0;
+    let sumMM = 0;
+    let sumRM = 0;
+    let count = 0;
+    for (let oy = -radius; oy <= radius; oy += 2) {
+      const pry = Math.round(ry + oy);
+      const pmy = Math.round(my + oy);
+      if (
+        pry < 0 ||
+        pry >= refSmooth.height ||
+        pmy < 0 ||
+        pmy >= movSmooth.height
+      ) {
+        return -1;
+      }
+      for (let ox = -radius; ox <= radius; ox += 2) {
+        const prx = Math.round(rx + ox);
+        const pmx = Math.round(mx + ox);
+        if (
+          prx < 0 ||
+          prx >= refSmooth.width ||
+          pmx < 0 ||
+          pmx >= movSmooth.width
+        ) {
+          return -1;
+        }
+        const rIdx = pry * refSmooth.width + prx;
+        const mIdx = pmy * movSmooth.width + pmx;
+        if (
+          (refSmooth.validMask && !refSmooth.validMask[rIdx]) ||
+          (movSmooth.validMask && !movSmooth.validMask[mIdx])
+        ) {
+          return -1;
+        }
+        const rv = refSmooth.data[rIdx];
+        const mv = movSmooth.data[mIdx];
+        sumR += rv;
+        sumM += mv;
+        sumRR += rv * rv;
+        sumMM += mv * mv;
+        sumRM += rv * mv;
+        count++;
+      }
+    }
+    if (count < 40) return -1;
+    const varR = sumRR - (sumR * sumR) / count;
+    const varM = sumMM - (sumM * sumM) / count;
+    if (varR < count * 0.0025 || varM < count * 0.0025) return -1;
+    const cov = sumRM - (sumR * sumM) / count;
+    return cov / Math.sqrt(varR * varM);
+  };
+
+  for (let row = 0; row < rows; row++) {
+    const ry = Math.round(
+      margin + (row / (rows - 1)) * (reference.height - 1 - margin * 2),
+    );
+    for (let col = 0; col < cols; col++) {
+      const rx = Math.round(
+        margin + (col / (cols - 1)) * (reference.width - 1 - margin * 2),
+      );
+      const seedPt = seed
+        ? inverseTransformPoint(seed, rx, ry)
+        : { x: rx, y: ry };
+      if (!seedPt) continue;
+      const baseMx = Math.round(seedPt.x);
+      const baseMy = Math.round(seedPt.y);
+      if (
+        baseMx < margin ||
+        baseMy < margin ||
+        baseMx >= moving.width - margin ||
+        baseMy >= moving.height - margin
+      ) {
+        continue;
+      }
+
+      // Coarse 2px grid scan followed by 1px local refinement around best peak.
+      let bestScore = -1;
+      let bestDx = 0;
+      let bestDy = 0;
+      const coarseScores: Array<{ dx: number; dy: number; score: number }> = [];
+      for (let dy = -searchRadius; dy <= searchRadius; dy += 2) {
+        for (let dx = -searchRadius; dx <= searchRadius; dx += 2) {
+          const s = evalZncc(rx, ry, baseMx + dx, baseMy + dy);
+          if (s > -0.5) coarseScores.push({ dx, dy, score: s });
+          if (s > bestScore) {
+            bestScore = s;
+            bestDx = dx;
+            bestDy = dy;
+          }
+        }
+      }
+      if (bestScore < 0.72) continue;
+
+      let fineScore = bestScore;
+      let fineDx = bestDx;
+      let fineDy = bestDy;
+      for (let dy = bestDy - 1; dy <= bestDy + 1; dy++) {
+        for (let dx = bestDx - 1; dx <= bestDx + 1; dx++) {
+          if (Math.abs(dx) > searchRadius || Math.abs(dy) > searchRadius) continue;
+          const s = evalZncc(rx, ry, baseMx + dx, baseMy + dy);
+          if (s > fineScore) {
+            fineScore = s;
+            fineDx = dx;
+            fineDy = dy;
+          }
+        }
+      }
+      if (fineScore < (seed ? 0.82 : 0.88)) continue;
+
+      // Distinct peak test: reject flat/periodic stripes with high sidelobes.
+      const minSidelobeGap = seed ? 0.08 : 0.14;
+      let bestFar = -1;
+      for (const item of coarseScores) {
+        if (Math.hypot(item.dx - fineDx, item.dy - fineDy) >= 3) {
+          if (item.score > bestFar) bestFar = item.score;
+        }
+      }
+      if (bestFar > fineScore - minSidelobeGap) continue;
+
+      // Signed 2D gradient polarity consistency check: brightness/contrast invariant
+      // yet rejects 180-degree flipped, inverted, or periodic false matches.
+      let gradDot = 0;
+      let gradRefSq = 0;
+      let gradMovSq = 0;
+      for (let oy = -radius + 2; oy <= radius - 2; oy += 2) {
+        const pry = Math.round(ry + oy);
+        const pmy = Math.round(baseMy + fineDy + oy);
+        if (
+          pry < 1 ||
+          pry >= refSmooth.height - 1 ||
+          pmy < 1 ||
+          pmy >= movSmooth.height - 1
+        ) {
+          continue;
+        }
+        for (let ox = -radius + 2; ox <= radius - 2; ox += 2) {
+          const prx = Math.round(rx + ox);
+          const pmx = Math.round(baseMx + fineDx + ox);
+          if (
+            prx < 1 ||
+            prx >= refSmooth.width - 1 ||
+            pmx < 1 ||
+            pmx >= movSmooth.width - 1
+          ) {
+            continue;
+          }
+          const rIdx = pry * refSmooth.width + prx;
+          const mIdx = pmy * movSmooth.width + pmx;
+          const rgx = refSmooth.data[rIdx + 1] - refSmooth.data[rIdx - 1];
+          const rgy =
+            refSmooth.data[rIdx + refSmooth.width] -
+            refSmooth.data[rIdx - refSmooth.width];
+          const mgx = movSmooth.data[mIdx + 1] - movSmooth.data[mIdx - 1];
+          const mgy =
+            movSmooth.data[mIdx + movSmooth.width] -
+            movSmooth.data[mIdx - movSmooth.width];
+          gradDot += rgx * mgx + rgy * mgy;
+          gradRefSq += rgx * rgx + rgy * rgy;
+          gradMovSq += mgx * mgx + mgy * mgy;
+        }
+      }
+      const gradDen = Math.sqrt(gradRefSq * gradMovSq);
+      if (gradDen < 1e-5 || gradDot / gradDen < (seed ? 0.7 : 0.78)) {
+        continue;
+      }
+
+      // Parabolic sub-pixel interpolation around the integer ZNCC peak.
+      const sL = evalZncc(rx, ry, baseMx + fineDx - 1, baseMy + fineDy);
+      const sR = evalZncc(rx, ry, baseMx + fineDx + 1, baseMy + fineDy);
+      const sU = evalZncc(rx, ry, baseMx + fineDx, baseMy + fineDy - 1);
+      const sD = evalZncc(rx, ry, baseMx + fineDx, baseMy + fineDy + 1);
+      const denX = sL - 2 * fineScore + sR;
+      const denY = sU - 2 * fineScore + sD;
+      const subX =
+        sL > 0 && sR > 0 && denX < -1e-6
+          ? Math.max(-0.5, Math.min(0.5, (0.5 * (sL - sR)) / denX))
+          : 0;
+      const subY =
+        sU > 0 && sD > 0 && denY < -1e-6
+          ? Math.max(-0.5, Math.min(0.5, (0.5 * (sU - sD)) / denY))
+          : 0;
+
+      matches.push({
+        movingX: baseMx + fineDx + subX,
+        movingY: baseMy + fineDy + subY,
+        referenceX: rx,
+        referenceY: ry,
+        distance: Math.round((1 - fineScore) * 100),
+      });
+    }
+  }
+  return matches;
+}
+
 export function registerImages(
   referenceFrame: RegistrationFrame,
   movingFrame: RegistrationFrame,
@@ -936,11 +1235,58 @@ export function registerImages(
   const moving = resizeGray(refinementMoving, featureScale);
   const referencePoints = detectKeypoints(reference, options);
   const movingPoints = detectKeypoints(moving, options);
-  const matches = matchKeypoints(
+  const briefMatches = matchKeypoints(
     referencePoints,
     movingPoints,
     options.ratioThreshold,
   );
+  let matches = briefMatches;
+  let estimate =
+    matches.length >= 2
+      ? estimateSimilarityRansac(matches, reference.width, reference.height, options)
+      : null;
+
+  // Supplement BRIEF only when keypoints are genuinely sparse or narrowly
+  // concentrated (e.g., smooth portraits or extreme low-corner frames), while
+  // requiring strong structural agreement if BRIEF found no seed at all.
+  const briefNeedsZnccSupplement =
+    !estimate ||
+    estimate.inliers.length < options.minLocalAnchorInliers ||
+    (estimate.inliers.length < options.minInliers &&
+      estimate.coverage < Math.min(0.18, options.minCoverage * 0.5));
+  if (briefNeedsZnccSupplement) {
+    const znccMatches = collectGridZnccMatches(
+      reference,
+      moving,
+      estimate?.transform ?? null,
+    );
+    if (znccMatches.length >= 6) {
+      const merged = [...briefMatches, ...znccMatches];
+      const mergedEstimate = estimateSimilarityRansac(
+        merged,
+        reference.width,
+        reference.height,
+        options,
+      );
+      if (mergedEstimate) {
+        const seedlessVerified =
+          estimate !== null ||
+          robustStructuralScore(reference, moving, mergedEstimate.transform)
+            .score >= 0.5;
+        if (
+          seedlessVerified &&
+          (!estimate ||
+            mergedEstimate.inliers.length > estimate.inliers.length ||
+            (mergedEstimate.inliers.length >= estimate.inliers.length &&
+              mergedEstimate.coverage > estimate.coverage))
+        ) {
+          matches = merged;
+          estimate = mergedEstimate;
+        }
+      }
+    }
+  }
+
   const base = emptyResult(startedAt, "insufficient reliable structure");
   base.diagnostics.referenceKeypoints = referencePoints.length;
   base.diagnostics.movingKeypoints = movingPoints.length;
@@ -950,17 +1296,10 @@ export function registerImages(
   base.diagnostics.refinementFrameWidth = referenceFrame.width;
   base.diagnostics.refinementFrameHeight = referenceFrame.height;
   if (
-    matches.length < Math.min(options.minInliers, options.minLocalAnchorInliers)
+    matches.length < Math.min(options.minInliers, options.minLocalAnchorInliers) ||
+    !estimate
   )
     return base;
-
-  const estimate = estimateSimilarityRansac(
-    matches,
-    reference.width,
-    reference.height,
-    options,
-  );
-  if (!estimate) return base;
   const anisotropic = refitAnisotropic(
     estimate.inliers,
     estimate.transform,

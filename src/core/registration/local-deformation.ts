@@ -13,11 +13,19 @@ export interface LocalDeformationPoint {
   accepted: boolean;
 }
 
+export interface BezierControlOffset {
+  dx: number;
+  dy: number;
+}
+
 export interface LocalDeformationResult {
   success: boolean;
   columns: number;
   rows: number;
   points: LocalDeformationPoint[];
+  /** 16 row-major Bicubic Bezier control-point offsets (uOrder=4, vOrder=4)
+   * matching Photoshop's customEnvelopeWarp basis exactly. */
+  bezierControls?: BezierControlOffset[];
   acceptedPoints: number;
   coverage: number;
   scoreBefore: number;
@@ -35,47 +43,341 @@ export interface LocalDeformationResult {
 interface StructuralImage {
   width: number;
   height: number;
-  gradient: Float32Array;
+  gx: Float32Array;
+  gy: Float32Array;
+  mag: Float32Array;
   validMask?: Uint8Array;
 }
 
 const GRID_COLUMNS = 4;
 const GRID_ROWS = 4;
 const MIN_ACCEPTED_POINTS = 6;
-const MIN_LOCAL_SCORE = 0.82;
+const MIN_LOCAL_SCORE = 0.8;
 const MIN_LOCAL_GAIN = 0.0005;
 const MIN_TEXTURE = 0.018;
 const MIN_GLOBAL_GAIN = 0.00075;
 const MIN_VALID_PATCH_FRACTION = 0.5;
 
+/** Cubic Bernstein basis polynomials for Photoshop's 4x4 customEnvelopeWarp. */
+export function bernstein3(t: number): [number, number, number, number] {
+  const s = 1 - t;
+  return [s * s * s, 3 * s * s * t, 3 * s * t * t, t * t * t];
+}
+
+/** Exact inverse of the 4x4 cubic Bernstein evaluation matrix at t = [0, 1/3, 2/3, 1].
+ * Maps 4x4 surface sample values back to exact Bezier control points. */
+export const BERNSTEIN3_INVERSE: readonly (readonly [
+  number,
+  number,
+  number,
+  number,
+])[] = [
+  [1, 0, 0, 0],
+  [-5 / 6, 3, -3 / 2, 1 / 3],
+  [1 / 3, -3 / 2, 3, -5 / 6],
+  [0, 0, 0, 1],
+];
+
+/** Convert 4x4 surface displacement samples at u,v in {0, 1/3, 2/3, 1} into
+ * exact 4x4 Bicubic Bezier control point offsets via separable B^-1 * D * (B^-1)^T. */
+export function surfaceGridToBezierControls(
+  surfaceSamples: readonly BezierControlOffset[],
+): BezierControlOffset[] {
+  if (surfaceSamples.length !== 16) {
+    return surfaceSamples.map((p) => ({ dx: p.dx, dy: p.dy }));
+  }
+  const tmpX = new Float64Array(16);
+  const tmpY = new Float64Array(16);
+  // Step 1: apply B^-1 along rows (u direction).
+  for (let row = 0; row < 4; row++) {
+    for (let col = 0; col < 4; col++) {
+      let sx = 0;
+      let sy = 0;
+      for (let k = 0; k < 4; k++) {
+        const w = BERNSTEIN3_INVERSE[col][k];
+        const pt = surfaceSamples[row * 4 + k];
+        sx += w * pt.dx;
+        sy += w * pt.dy;
+      }
+      tmpX[row * 4 + col] = sx;
+      tmpY[row * 4 + col] = sy;
+    }
+  }
+  // Step 2: apply B^-1 along columns (v direction).
+  const controls: BezierControlOffset[] = new Array(16);
+  for (let row = 0; row < 4; row++) {
+    for (let col = 0; col < 4; col++) {
+      let sx = 0;
+      let sy = 0;
+      for (let k = 0; k < 4; k++) {
+        const w = BERNSTEIN3_INVERSE[row][k];
+        sx += w * tmpX[k * 4 + col];
+        sy += w * tmpY[k * 4 + col];
+      }
+      controls[row * 4 + col] = { dx: sx, dy: sy };
+    }
+  }
+  return controls;
+}
+
+/** Evaluate a 4x4 Bicubic Bezier displacement field at normalized (u, v) in [0, 1]^2. */
+export function evaluateBezierDisplacement(
+  controls: readonly BezierControlOffset[],
+  u: number,
+  v: number,
+): { dx: number; dy: number } {
+  const cu = Math.max(0, Math.min(1, u));
+  const cv = Math.max(0, Math.min(1, v));
+  const bu = bernstein3(cu);
+  const bv = bernstein3(cv);
+  let dx = 0;
+  let dy = 0;
+  for (let row = 0; row < 4; row++) {
+    const wv = bv[row];
+    for (let col = 0; col < 4; col++) {
+      const w = wv * bu[col];
+      const ctrl = controls[row * 4 + col];
+      dx += w * ctrl.dx;
+      dy += w * ctrl.dy;
+    }
+  }
+  return { dx, dy };
+}
+
+function solveLinear16(mat: Float64Array, rhs: Float64Array): Float64Array | null {
+  const n = 16;
+  const a = new Float64Array(mat);
+  const b = new Float64Array(rhs);
+  for (let col = 0; col < n; col++) {
+    let pivotRow = col;
+    let pivotAbs = Math.abs(a[col * n + col]);
+    for (let row = col + 1; row < n; row++) {
+      const v = Math.abs(a[row * n + col]);
+      if (v > pivotAbs) {
+        pivotAbs = v;
+        pivotRow = row;
+      }
+    }
+    if (pivotAbs < 1e-11) return null;
+    if (pivotRow !== col) {
+      for (let k = col; k < n; k++) {
+        const tmp = a[col * n + k];
+        a[col * n + k] = a[pivotRow * n + k];
+        a[pivotRow * n + k] = tmp;
+      }
+      const tmpB = b[col];
+      b[col] = b[pivotRow];
+      b[pivotRow] = tmpB;
+    }
+    const diag = a[col * n + col];
+    for (let row = col + 1; row < n; row++) {
+      const f = a[row * n + col] / diag;
+      if (f === 0) continue;
+      for (let k = col + 1; k < n; k++) {
+        a[row * n + k] -= f * a[col * n + k];
+      }
+      b[row] -= f * b[col];
+    }
+  }
+  const x = new Float64Array(n);
+  for (let row = n - 1; row >= 0; row--) {
+    let sum = b[row];
+    for (let k = row + 1; k < n; k++) {
+      sum -= a[row * n + k] * x[k];
+    }
+    x[row] = sum / a[row * n + row];
+    if (!Number.isFinite(x[row])) return null;
+  }
+  return x;
+}
+
+/** Fit 16 Bicubic Bezier control-point offsets directly from measured patch
+ * displacements at their TRUE normalized (u, v) image coordinates, with
+ * thin-plate bending smoothness + mild damping so edges extrapolate cleanly. */
+function fitBezierControls(
+  points: readonly LocalDeformationPoint[],
+): BezierControlOffset[] | null {
+  const accepted = points.filter((point) => point.accepted);
+  if (accepted.length < MIN_ACCEPTED_POINTS) return null;
+
+  const mat = new Float64Array(16 * 16);
+  const rhsX = new Float64Array(16);
+  const rhsY = new Float64Array(16);
+  const basis = new Float64Array(16);
+  let totalW = 0;
+
+  for (const pt of accepted) {
+    const bu = bernstein3(Math.max(0, Math.min(1, pt.u)));
+    const bv = bernstein3(Math.max(0, Math.min(1, pt.v)));
+    for (let r = 0; r < 4; r++) {
+      for (let c = 0; c < 4; c++) {
+        basis[r * 4 + c] = bv[r] * bu[c];
+      }
+    }
+    const w = Math.max(
+      0.05,
+      Math.max(0.001, pt.score - pt.zeroScore) *
+        Math.max(0.05, pt.texture) *
+        pt.validFraction,
+    );
+    totalW += w;
+    for (let i = 0; i < 16; i++) {
+      const wi = w * basis[i];
+      rhsX[i] += wi * pt.dx;
+      rhsY[i] += wi * pt.dy;
+      for (let j = i; j < 16; j++) {
+        mat[i * 16 + j] += wi * basis[j];
+      }
+    }
+  }
+  if (totalW <= 1e-9) return null;
+  for (let i = 0; i < 16; i++) {
+    for (let j = 0; j < i; j++) {
+      mat[i * 16 + j] = mat[j * 16 + i];
+    }
+  }
+
+  // First-order + second-order thin-plate smoothness penalty on control lattice.
+  const addStencil = (entries: Array<[number, number]>, lambda: number) => {
+    for (const [r, vr] of entries) {
+      for (const [c, vc] of entries) {
+        mat[r * 16 + c] += lambda * vr * vc;
+      }
+    }
+  };
+
+  const lambdaBend = totalW * 0.045;
+  const lambdaSlope = totalW * 0.008;
+  const lambdaDamp = totalW * 0.002;
+
+  for (let r = 0; r < 4; r++) {
+    for (let c = 0; c < 4; c++) {
+      const idx = r * 4 + c;
+      mat[idx * 16 + idx] += lambdaDamp;
+      if (c + 1 < 4) addStencil([[idx, 1], [idx + 1, -1]], lambdaSlope);
+      if (r + 1 < 4) addStencil([[idx, 1], [idx + 4, -1]], lambdaSlope);
+      if (c >= 1 && c <= 2) {
+        addStencil([[idx - 1, 1], [idx, -2], [idx + 1, 1]], lambdaBend);
+      }
+      if (r >= 1 && r <= 2) {
+        addStencil([[idx - 4, 1], [idx, -2], [idx + 4, 1]], lambdaBend);
+      }
+      if (r + 1 < 4 && c + 1 < 4) {
+        addStencil(
+          [
+            [idx, 1],
+            [idx + 1, -1],
+            [idx + 4, -1],
+            [idx + 5, 1],
+          ],
+          lambdaBend * 0.6,
+        );
+      }
+    }
+  }
+
+  const solvedX = solveLinear16(mat, rhsX);
+  const solvedY = solveLinear16(mat, rhsY);
+  if (!solvedX || !solvedY) return null;
+
+  const controls: BezierControlOffset[] = new Array(16);
+  for (let i = 0; i < 16; i++) {
+    controls[i] = { dx: solvedX[i], dy: solvedY[i] };
+  }
+  return controls;
+}
+
+function smoothGray3x3(
+  gray: Float32Array,
+  width: number,
+  height: number,
+  validMask?: Uint8Array,
+): Float32Array {
+  if (width < 6 || height < 6) return gray;
+  const horiz = new Float32Array(width * height);
+  for (let y = 0; y < height; y++) {
+    const row = y * width;
+    for (let x = 0; x < width; x++) {
+      const idx = row + x;
+      if (validMask && !validMask[idx]) continue;
+      const l = x > 0 ? idx - 1 : idx;
+      const r = x + 1 < width ? idx + 1 : idx;
+      const wl = !validMask || validMask[l] ? 1 : 0;
+      const wr = !validMask || validMask[r] ? 1 : 0;
+      horiz[idx] = (gray[l] * wl + gray[idx] * 2 + gray[r] * wr) / (wl + 2 + wr);
+    }
+  }
+  const out = new Float32Array(width * height);
+  for (let y = 0; y < height; y++) {
+    const yUp = y > 0 ? y - 1 : y;
+    const yDn = y + 1 < height ? y + 1 : y;
+    for (let x = 0; x < width; x++) {
+      const idx = y * width + x;
+      if (validMask && !validMask[idx]) continue;
+      const u = yUp * width + x;
+      const d = yDn * width + x;
+      const wu = !validMask || validMask[u] ? 1 : 0;
+      const wd = !validMask || validMask[d] ? 1 : 0;
+      out[idx] = (horiz[u] * wu + horiz[idx] * 2 + horiz[d] * wd) / (wu + 2 + wd);
+    }
+  }
+  return out;
+}
+
 function toStructuralImage(frame: RegistrationFrame): StructuralImage {
-  const gray = normalizedLuminance(frame);
-  const gradient = new Float32Array(frame.width * frame.height);
-  let maxGradient = 0;
+  const gray = smoothGray3x3(
+    normalizedLuminance(frame),
+    frame.width,
+    frame.height,
+    frame.validMask,
+  );
+  const count = frame.width * frame.height;
+  const gx = new Float32Array(count);
+  const gy = new Float32Array(count);
+  const mag = new Float32Array(count);
+  let sqSum = 0;
+  let validCount = 0;
   for (let y = 1; y < frame.height - 1; y++) {
     for (let x = 1; x < frame.width - 1; x++) {
       const index = y * frame.width + x;
       if (frame.validMask && !frame.validMask[index]) continue;
-      const gx = gray[index + 1] - gray[index - 1];
-      const gy = gray[index + frame.width] - gray[index - frame.width];
-      const value = Math.hypot(gx, gy);
-      gradient[index] = value;
-      if (value > maxGradient) maxGradient = value;
+      const dx = (gray[index + 1] - gray[index - 1]) * 0.5;
+      const dy = (gray[index + frame.width] - gray[index - frame.width]) * 0.5;
+      const value = Math.hypot(dx, dy);
+      gx[index] = dx;
+      gy[index] = dy;
+      mag[index] = value;
+      sqSum += value * value;
+      validCount++;
     }
   }
-  const normalizer = Math.max(0.35, maxGradient);
-  for (let index = 0; index < gradient.length; index++) {
-    gradient[index] = Math.min(1, gradient[index] / normalizer);
+  const rms = Math.sqrt(sqSum / Math.max(1, validCount));
+  // 6-sigma robust RMS normalizer keeps signed gradient vectors on the same [0, 1]
+  // scale as legacy max-normalized gradients while staying immune to edit-edge spikes.
+  const normalizer = Math.max(0.25, rms * 6.0);
+  for (let index = 0; index < count; index++) {
+    const m = mag[index];
+    if (m <= 0) continue;
+    const scale = m > normalizer ? 1 / m : 1 / normalizer;
+    gx[index] *= scale;
+    gy[index] *= scale;
+    mag[index] = Math.min(1, m / normalizer);
   }
   return {
     width: frame.width,
     height: frame.height,
-    gradient,
+    gx,
+    gy,
+    mag,
     validMask: frame.validMask,
   };
 }
 
-function bilinear(image: StructuralImage, x: number, y: number): number | null {
+function sampleStructural(
+  image: StructuralImage,
+  x: number,
+  y: number,
+): { gx: number; gy: number; mag: number } | null {
   const x0 = Math.floor(x);
   const y0 = Math.floor(y);
   if (x0 < 0 || y0 < 0 || x0 + 1 >= image.width || y0 + 1 >= image.height) {
@@ -96,9 +398,27 @@ function bilinear(image: StructuralImage, x: number, y: number): number | null {
   }
   const fx = x - x0;
   const fy = y - y0;
-  const top = image.gradient[i00] * (1 - fx) + image.gradient[i10] * fx;
-  const bottom = image.gradient[i01] * (1 - fx) + image.gradient[i11] * fx;
-  return top * (1 - fy) + bottom * fy;
+  const w00 = (1 - fx) * (1 - fy);
+  const w10 = fx * (1 - fy);
+  const w01 = (1 - fx) * fy;
+  const w11 = fx * fy;
+  return {
+    gx:
+      image.gx[i00] * w00 +
+      image.gx[i10] * w10 +
+      image.gx[i01] * w01 +
+      image.gx[i11] * w11,
+    gy:
+      image.gy[i00] * w00 +
+      image.gy[i10] * w10 +
+      image.gy[i01] * w01 +
+      image.gy[i11] * w11,
+    mag:
+      image.mag[i00] * w00 +
+      image.mag[i10] * w10 +
+      image.mag[i01] * w01 +
+      image.mag[i11] * w11,
+  };
 }
 
 function patchScore(
@@ -131,19 +451,18 @@ function patchScore(
       possibleSamples++;
       const index = iy * reference.width + ix;
       if (reference.validMask && !reference.validMask[index]) continue;
-      const movingValue = bilinear(moving, x - dx, y - dy);
-      if (movingValue == null) continue;
-      const referenceValue = reference.gradient[index];
-      const residual = Math.abs(referenceValue - movingValue);
-      // Pixels that disagree strongly are likely generated content or an
-      // occlusion. Their influence is capped so unchanged texture drives the
-      // local translation instead of the requested edit.
-      const robustWeight = residual <= 0.12 ? 1 : 0.12 / residual;
-      const structureWeight = 0.04 + Math.max(referenceValue, movingValue);
+      const mov = sampleStructural(moving, x - dx, y - dy);
+      if (!mov) continue;
+      const residual = Math.hypot(
+        reference.gx[index] - mov.gx,
+        reference.gy[index] - mov.gy,
+      );
+      const robustWeight = residual <= 0.16 ? 1 : 0.16 / residual;
+      const structureWeight = 0.04 + Math.max(reference.mag[index], mov.mag);
       const weight = robustWeight * structureWeight;
       weightedError += weight * residual * residual;
       weightSum += weight;
-      textureSum += referenceValue;
+      textureSum += reference.mag[index];
       samples++;
     }
   }
@@ -271,9 +590,9 @@ function weightedLine(
   return { intercept: (ySum - slope * xSum) / weightSum, slope };
 }
 
-/** Global registration already owns translation and independent X/Y scale.
- * Remove those components before constructing a Smart Object mesh so local
- * Warp only receives the non-linear residual it can uniquely explain. */
+/** Global registration owns pure translation and independent X/Y scale.
+ * Remove those components before fitting the 4x4 Bezier mesh so local Warp
+ * focuses purely on micro-rotation, shear, perspective tilt, and smooth distortion. */
 function removeGlobalComponent(
   points: LocalDeformationPoint[],
 ): RemovedGlobalComponent {
@@ -303,60 +622,21 @@ function removeGlobalComponent(
   };
 }
 
-function smoothAndFill(
-  points: LocalDeformationPoint[],
-): LocalDeformationPoint[] {
-  const accepted = points.filter((point) => point.accepted);
-  let current = points.map((point) => {
-    if (point.accepted) return { ...point };
-    let weightSum = 0;
-    let dx = 0;
-    let dy = 0;
-    for (const anchor of accepted) {
-      const distance = Math.hypot(point.u - anchor.u, point.v - anchor.v);
-      const weight = 1 / Math.max(0.04, distance * distance);
-      dx += anchor.dx * weight;
-      dy += anchor.dy * weight;
-      weightSum += weight;
-    }
-    return {
-      ...point,
-      dx: weightSum ? dx / weightSum : 0,
-      dy: weightSum ? dy / weightSum : 0,
-    };
-  });
-  for (let pass = 0; pass < 2; pass++) {
-    current = current.map((point, index) => {
-      const row = Math.floor(index / GRID_COLUMNS);
-      const column = index % GRID_COLUMNS;
-      const neighbors: LocalDeformationPoint[] = [];
-      if (row > 0) neighbors.push(current[index - GRID_COLUMNS]);
-      if (row + 1 < GRID_ROWS) neighbors.push(current[index + GRID_COLUMNS]);
-      if (column > 0) neighbors.push(current[index - 1]);
-      if (column + 1 < GRID_COLUMNS) neighbors.push(current[index + 1]);
-      if (!neighbors.length) return point;
-      const neighborDx =
-        neighbors.reduce((sum, neighbor) => sum + neighbor.dx, 0) /
-        neighbors.length;
-      const neighborDy =
-        neighbors.reduce((sum, neighbor) => sum + neighbor.dy, 0) /
-        neighbors.length;
-      const ownWeight = point.accepted ? 0.72 : 0.35;
-      return {
-        ...point,
-        dx: point.dx * ownWeight + neighborDx * (1 - ownWeight),
-        dy: point.dy * ownWeight + neighborDy * (1 - ownWeight),
-      };
-    });
-  }
-  return current;
-}
-
+/** Sample the local deformation displacement at normalized (u, v) in [0, 1]^2.
+ * Uses the exact Bicubic Bezier surface when bezierControls are available
+ * (matching Photoshop's customEnvelopeWarp), falling back to bilinear grid
+ * interpolation for legacy callers/mocks. */
 export function sampleLocalDeformation(
-  deformation: Pick<LocalDeformationResult, "columns" | "rows" | "points">,
+  deformation: Pick<
+    LocalDeformationResult,
+    "columns" | "rows" | "points" | "bezierControls"
+  >,
   u: number,
   v: number,
 ): { dx: number; dy: number } {
+  if (deformation.bezierControls?.length === 16) {
+    return evaluateBezierDisplacement(deformation.bezierControls, u, v);
+  }
   const x = Math.max(
     0,
     Math.min(deformation.columns - 1, u * (deformation.columns - 1)),
@@ -388,7 +668,10 @@ export function sampleLocalDeformation(
 function globalScore(
   reference: StructuralImage,
   moving: StructuralImage,
-  deformation?: Pick<LocalDeformationResult, "columns" | "rows" | "points">,
+  deformation?: Pick<
+    LocalDeformationResult,
+    "columns" | "rows" | "points" | "bezierControls"
+  >,
 ): number {
   const stride = Math.max(
     2,
@@ -408,16 +691,18 @@ function globalScore(
             y / (reference.height - 1),
           )
         : { dx: 0, dy: 0 };
-      const movingValue = bilinear(
+      const mov = sampleStructural(
         moving,
         x - displacement.dx,
         y - displacement.dy,
       );
-      if (movingValue == null) continue;
-      const referenceValue = reference.gradient[index];
-      const residual = Math.abs(referenceValue - movingValue);
-      const robustWeight = residual <= 0.12 ? 1 : 0.12 / residual;
-      const structureWeight = 0.04 + Math.max(referenceValue, movingValue);
+      if (!mov) continue;
+      const residual = Math.hypot(
+        reference.gx[index] - mov.gx,
+        reference.gy[index] - mov.gy,
+      );
+      const robustWeight = residual <= 0.16 ? 1 : 0.16 / residual;
+      const structureWeight = 0.04 + Math.max(reference.mag[index], mov.mag);
       const weight = robustWeight * structureWeight;
       weightedError += weight * residual * residual;
       weightSum += weight;
@@ -447,13 +732,25 @@ export function scaleLocalDeformation(
     dx: point.dx * scale,
     dy: point.dy * scale,
   }));
+  const bezierControls = deformation.bezierControls?.map((ctrl) => ({
+    dx: ctrl.dx * scale,
+    dy: ctrl.dy * scale,
+  }));
+  const surfaceMagnitudes = bezierControls
+    ? Array.from({ length: 16 }, (_, idx) => {
+        const d = evaluateBezierDisplacement(
+          bezierControls,
+          (idx % 4) / 3,
+          Math.floor(idx / 4) / 3,
+        );
+        return Math.hypot(d.dx, d.dy);
+      })
+    : points.map((point) => Math.hypot(point.dx, point.dy));
   return {
     ...deformation,
     points,
-    maxDisplacement: Math.max(
-      0,
-      ...points.map((point) => Math.hypot(point.dx, point.dy)),
-    ),
+    ...(bezierControls ? { bezierControls } : {}),
+    maxDisplacement: Math.max(0, ...surfaceMagnitudes),
   };
 }
 
@@ -467,30 +764,33 @@ export function estimateLocalDeformation(
   const referenceImage = toStructuralImage(reference);
   const movingImage = toStructuralImage(moving);
   const minimumEdge = Math.min(reference.width, reference.height);
-  const patchRadius = Math.max(18, Math.min(58, Math.round(minimumEdge / 11)));
+  const patchRadius = Math.max(16, Math.min(54, Math.round(minimumEdge / 12)));
   const searchRadius = Math.max(2, Math.min(6, Math.round(minimumEdge / 180)));
+  // Keep border patches close to the selection seams while leaving room for search.
   const marginX = Math.min(
     patchRadius + searchRadius + 2,
-    reference.width * 0.2,
+    reference.width * 0.14,
   );
   const marginY = Math.min(
     patchRadius + searchRadius + 2,
-    reference.height * 0.2,
+    reference.height * 0.14,
   );
   const points: LocalDeformationPoint[] = [];
   for (let row = 0; row < GRID_ROWS; row++) {
-    const v = row / (GRID_ROWS - 1);
+    const vRatio = row / (GRID_ROWS - 1);
     const centerY = Math.round(
-      marginY + v * (reference.height - 1 - marginY * 2),
+      marginY + vRatio * (reference.height - 1 - marginY * 2),
     );
+    const trueV = centerY / Math.max(1, reference.height - 1);
     for (let column = 0; column < GRID_COLUMNS; column++) {
-      const u = column / (GRID_COLUMNS - 1);
+      const uRatio = column / (GRID_COLUMNS - 1);
       const centerX = Math.round(
-        marginX + u * (reference.width - 1 - marginX * 2),
+        marginX + uRatio * (reference.width - 1 - marginX * 2),
       );
+      const trueU = centerX / Math.max(1, reference.width - 1);
       points.push({
-        u,
-        v,
+        u: trueU,
+        v: trueV,
         ...searchLocalTranslation(
           referenceImage,
           movingImage,
@@ -503,9 +803,7 @@ export function estimateLocalDeformation(
     }
   }
 
-  // A vector far from the robust field center is more likely to come from a
-  // changed object than from the smooth camera/composition deformation we can
-  // safely correct.
+  // Reject outlier vectors likely caused by a locally edited object.
   const initiallyAccepted = points.filter((point) => point.accepted);
   const medianDx = median(initiallyAccepted.map((point) => point.dx));
   const medianDy = median(initiallyAccepted.map((point) => point.dy));
@@ -534,31 +832,56 @@ export function estimateLocalDeformation(
   });
   const coverage =
     (acceptedRows.size / GRID_ROWS) * (acceptedColumns.size / GRID_COLUMNS);
-  const smoothed = acceptedPoints ? smoothAndFill(points) : points;
+
+  const bezierControls = fitBezierControls(points);
+  const evaluatedPoints = bezierControls
+    ? points.map((pt) => {
+        const evaluated = evaluateBezierDisplacement(
+          bezierControls,
+          pt.u,
+          pt.v,
+        );
+        return { ...pt, dx: evaluated.dx, dy: evaluated.dy };
+      })
+    : points;
+
   const scoreBefore = globalScore(referenceImage, movingImage);
   const provisional = {
     columns: GRID_COLUMNS,
     rows: GRID_ROWS,
-    points: smoothed,
+    points: evaluatedPoints,
+    ...(bezierControls ? { bezierControls } : {}),
   };
-  const scoreAfter = globalScore(referenceImage, movingImage, provisional);
+  const scoreAfter = bezierControls
+    ? globalScore(referenceImage, movingImage, provisional)
+    : scoreBefore;
   const scoreGain = scoreAfter - scoreBefore;
+
+  const surfaceSamples = bezierControls
+    ? Array.from({ length: 16 }, (_, idx) =>
+        evaluateBezierDisplacement(
+          bezierControls,
+          (idx % 4) / 3,
+          Math.floor(idx / 4) / 3,
+        ),
+      )
+    : evaluatedPoints;
   const maxDisplacement = Math.max(
     0,
-    ...smoothed.map((point) => Math.hypot(point.dx, point.dy)),
+    ...surfaceSamples.map((point) => Math.hypot(point.dx, point.dy)),
   );
   const neighborDifferences: number[] = [];
-  smoothed.forEach((point, index) => {
+  surfaceSamples.forEach((point, index) => {
     const row = Math.floor(index / GRID_COLUMNS);
     const column = index % GRID_COLUMNS;
     if (column + 1 < GRID_COLUMNS) {
-      const next = smoothed[index + 1];
+      const next = surfaceSamples[index + 1];
       neighborDifferences.push(
         Math.hypot(point.dx - next.dx, point.dy - next.dy),
       );
     }
     if (row + 1 < GRID_ROWS) {
-      const next = smoothed[index + GRID_COLUMNS];
+      const next = surfaceSamples[index + GRID_COLUMNS];
       neighborDifferences.push(
         Math.hypot(point.dx - next.dx, point.dy - next.dy),
       );
@@ -571,6 +894,7 @@ export function estimateLocalDeformation(
     reason = "insufficient reliable local anchors";
   else if (coverage < 0.5)
     reason = "local anchors do not cover enough of the frame";
+  else if (!bezierControls) reason = "failed to fit Bezier warp surface";
   else if (maxDisplacement < 0.08) reason = "local deformation is negligible";
   else if (roughness > searchRadius * 0.75)
     reason = "local residual field is not smooth";
@@ -581,7 +905,8 @@ export function estimateLocalDeformation(
     success: !reason,
     columns: GRID_COLUMNS,
     rows: GRID_ROWS,
-    points: smoothed,
+    points: evaluatedPoints,
+    ...(bezierControls ? { bezierControls } : {}),
     acceptedPoints,
     coverage,
     scoreBefore,

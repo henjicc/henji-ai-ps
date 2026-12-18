@@ -162,6 +162,14 @@ export interface RegistrationDiagnostics {
   localDeformationRemovedScaleY?: number;
   localDeformationAppliedScale?: number;
   localDeformationReason?: string;
+  opticalFlowApplied?: boolean;
+  opticalFlowAnchors?: number;
+  opticalFlowMaxDocumentDisplacement?: number;
+  opticalFlowMinJacobianDet?: number;
+  opticalFlowScoreBefore?: number;
+  opticalFlowScoreAfter?: number;
+  opticalFlowReason?: string;
+  baselineRollbackApplied?: boolean;
   changeAwareRefinementApplied?: boolean;
   changeAwareMaskFraction?: number;
   changeAwareRetainedFraction?: number;
