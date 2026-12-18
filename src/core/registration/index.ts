@@ -5,6 +5,7 @@ export * from "./resize-frame";
 export * from "./refine-similarity";
 export * from "./photometric";
 export * from "./photometric-curves";
+export * from "./spatial-harmonization";
 export * from "./normalized-luminance";
 export * from "./transform";
 export * from "./change-mask";

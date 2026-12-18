@@ -11,9 +11,11 @@ const mocks = vi.hoisted(() => ({
   layerExists: vi.fn(),
   applyPlacementMask: vi.fn(),
   applyPhotometricAdjustment: vi.fn(),
+  applySpatialHarmonizationToSmartObject: vi.fn(),
   autoAlignPlacedResult: vi.fn(),
   captureStablePlacedLayerFrame: vi.fn(),
   fitPhotometricModel: vi.fn(),
+  fitSpatialColorField: vi.fn(),
   getCurrentPlacementSettings: vi.fn(),
   placementSettingsKey: vi.fn(),
   detectVerifiedSelectiveComposite: vi.fn(),
@@ -31,6 +33,7 @@ vi.mock("../../core/registration", async (importOriginal) => {
   return {
     ...actual,
     fitPhotometricModel: mocks.fitPhotometricModel,
+    fitSpatialColorField: mocks.fitSpatialColorField,
   };
 });
 
@@ -61,6 +64,11 @@ vi.mock("./auto-align-result", () => ({
 
 vi.mock("../../photoshop/commands/photometric", () => ({
   applyPhotometricAdjustment: mocks.applyPhotometricAdjustment,
+}));
+
+vi.mock("../../photoshop/commands/spatial-harmonize", () => ({
+  applySpatialHarmonizationToSmartObject:
+    mocks.applySpatialHarmonizationToSmartObject,
 }));
 
 vi.mock("./placement-settings", () => ({
@@ -155,6 +163,7 @@ describe("aligned result placement", () => {
       reason: "test fallback",
     });
     mocks.applyPhotometricAdjustment.mockResolvedValue(true);
+    mocks.applySpatialHarmonizationToSmartObject.mockResolvedValue(true);
     mocks.applyVerifiedSelectiveCompositeMask.mockResolvedValue(false);
     mocks.getCurrentPlacementSettings.mockReturnValue({
       autoAlignmentEnabled: true,
@@ -168,6 +177,7 @@ describe("aligned result placement", () => {
       sampledDifference: 0,
     });
     mocks.fitPhotometricModel.mockReturnValue(registrationResult.photometric);
+    mocks.fitSpatialColorField.mockReturnValue(null);
     mocks.placeImageToSelection.mockImplementation(
       async (...args: unknown[]) => {
         const finalizeBeforeCommit = args[8] as
@@ -442,6 +452,65 @@ describe("aligned result placement", () => {
       7,
       false,
     );
+  });
+
+  it("applies accepted spatial harmonization before global Smart Filters and placement mask", async () => {
+    const alignedFrame: RegistrationFrame = {
+      width: 32,
+      height: 32,
+      components: 3,
+      data: new Uint8Array(32 * 32 * 3).fill(128),
+    };
+    const acceptedSpatialField = {
+      gridWidth: 10,
+      gridHeight: 10,
+      deltas: new Float32Array(10 * 10 * 3),
+      accepted: true,
+      baselineRmse: 6.4,
+      rmse: 2.1,
+      baselineSeamRmse: 7.2,
+      seamRmse: 2.0,
+      maxAbsDelta: 7.5,
+      anchoredFraction: 0.9,
+      anchoredSides: 4,
+      validationSamples: 300,
+    };
+    mocks.autoAlignPlacedResult.mockImplementation(
+      async (
+        _docId: number,
+        _layerId: number,
+        _bounds: unknown,
+        _ref: unknown,
+        options?: { onFinalFrame?: (frame: RegistrationFrame) => void },
+      ) => {
+        options?.onFinalFrame?.(alignedFrame);
+        return { ...registrationResult, diagnostics: {} };
+      },
+    );
+    mocks.fitSpatialColorField.mockReturnValue(acceptedSpatialField);
+
+    await placeResultForTask(makeEditTask(), "result-url", vi.fn());
+
+    expect(mocks.fitSpatialColorField).toHaveBeenCalledWith(
+      reference,
+      alignedFrame,
+      registrationResult.photometric,
+    );
+    expect(mocks.applySpatialHarmonizationToSmartObject).toHaveBeenCalledWith({
+      documentId: 7,
+      layerId: 42,
+      bounds: expect.any(Object),
+      field: acceptedSpatialField,
+      globalModel: registrationResult.photometric,
+    });
+    expect(
+      mocks.applySpatialHarmonizationToSmartObject.mock.invocationCallOrder[0],
+    ).toBeLessThan(
+      mocks.applyPhotometricAdjustment.mock.invocationCallOrder[0],
+    );
+    expect(
+      mocks.applyPhotometricAdjustment.mock.invocationCallOrder[0],
+    ).toBeLessThan(mocks.applyPlacementMask.mock.invocationCallOrder[0]);
   });
 
   it("runs color correction independently when auto alignment is disabled", async () => {

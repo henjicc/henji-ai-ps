@@ -80,6 +80,129 @@ export function canPlaceFileDirectly(): boolean {
   );
 }
 
+export interface AlignSmartObjectMetrics {
+  nativeWidth: number;
+  nativeHeight: number;
+}
+
+/**
+ * Inspect `smartObjectMore` on an existing Smart Object layer and transform it
+ * so its full embedded canvas (including any transparent margins) maps 1:1
+ * onto `bounds`. Caller must be inside `executeAsModal` with `target` active.
+ */
+export async function alignSmartObjectToFullBounds(
+  target: PsDoc,
+  layerId: number,
+  bounds: FullCanvasPlacementBounds,
+  options?: {
+    expectedNativeSize?: { width: number; height: number };
+    expectedNativeSizeErrorMessage?: string;
+  },
+): Promise<AlignSmartObjectMetrics> {
+  const infoRes = await action.batchPlay(
+    [
+      {
+        _obj: "get",
+        _target: [
+          { _property: "smartObjectMore" },
+          { _ref: "layer", _id: layerId },
+          { _ref: "document", _id: target.id },
+        ],
+        _options: { dialogOptions: "dontDisplay" },
+      },
+    ],
+    { synchronousExecution: true },
+  );
+
+  const smartObj = (
+    infoRes?.[0] as { smartObjectMore?: Record<string, unknown> } | undefined
+  )?.smartObjectMore;
+  const sizeObj = smartObj?.size as
+    | { width?: unknown; height?: unknown }
+    | undefined;
+  const nativeWidth = readNumeric(sizeObj?.width);
+  const nativeHeight = readNumeric(sizeObj?.height);
+  const quad = parseTransformQuad(smartObj?.transform);
+
+  if (
+    nativeWidth === null ||
+    nativeHeight === null ||
+    nativeWidth <= 0 ||
+    nativeHeight <= 0 ||
+    !quad
+  ) {
+    throw new Error("smartObjectMore metrics unavailable after placeEvent");
+  }
+
+  if (
+    options?.expectedNativeSize &&
+    (nativeWidth !== options.expectedNativeSize.width ||
+      nativeHeight !== options.expectedNativeSize.height)
+  ) {
+    throw new PlacedLayerValidationError(
+      options.expectedNativeSizeErrorMessage ||
+        `Placed image size ${nativeWidth}x${nativeHeight} does not match expected ${options.expectedNativeSize.width}x${options.expectedNativeSize.height}`,
+    );
+  }
+
+  const xs = [quad[0], quad[2], quad[4], quad[6]];
+  const ys = [quad[1], quad[3], quad[5], quad[7]];
+  const curLeft = Math.min(...xs);
+  const curRight = Math.max(...xs);
+  const curTop = Math.min(...ys);
+  const curBottom = Math.max(...ys);
+  const curW = curRight - curLeft;
+  const curH = curBottom - curTop;
+  if (curW <= 0 || curH <= 0) {
+    throw new Error("Invalid placed smart object transform bounds");
+  }
+
+  const scaleX = (bounds.width / curW) * 100;
+  const scaleY = (bounds.height / curH) * 100;
+  const dx = bounds.left + bounds.width / 2 - (curLeft + curRight) / 2;
+  const dy = bounds.top + bounds.height / 2 - (curTop + curBottom) / 2;
+
+  if (
+    Math.abs(scaleX - 100) > 0.01 ||
+    Math.abs(scaleY - 100) > 0.01 ||
+    Math.abs(dx) > 0.01 ||
+    Math.abs(dy) > 0.01
+  ) {
+    const transformRes = await action.batchPlay(
+      [
+        {
+          _obj: "transform",
+          _target: [{ _ref: "layer", _id: layerId }],
+          freeTransformCenterState: {
+            _enum: "quadCenterState",
+            _value: "QCSAverage",
+          },
+          offset: {
+            _obj: "offset",
+            horizontal: { _unit: "pixelsUnit", _value: dx },
+            vertical: { _unit: "pixelsUnit", _value: dy },
+          },
+          width: { _unit: "percentUnit", _value: scaleX },
+          height: { _unit: "percentUnit", _value: scaleY },
+          interfaceIconFrameDimmed: {
+            _enum: "interpolationType",
+            _value: "bicubicAutomatic",
+          },
+          _isCommand: true,
+          _options: { dialogOptions: "dontDisplay" },
+        },
+      ],
+      { synchronousExecution: true },
+    );
+    assertBatchPlaySucceeded(transformRes, {
+      expectedCount: 1,
+      fallbackMessage: "Photoshop failed to align placed smart object",
+    });
+  }
+
+  return { nativeWidth, nativeHeight };
+}
+
 /**
  * Place a local image file directly into `target` as a Smart Object via
  * `placeEvent` (without flashing a temporary document tab via `app.open()`),
@@ -132,106 +255,12 @@ export async function placeFileAsSmartObjectLayer(
 
   let deletePlacedOnError = true;
   try {
-    const infoRes = await action.batchPlay(
-      [
-        {
-          _obj: "get",
-          _target: [
-            { _property: "smartObjectMore" },
-            { _ref: "layer", _id: placedLayer.id },
-            { _ref: "document", _id: target.id },
-          ],
-          _options: { dialogOptions: "dontDisplay" },
-        },
-      ],
-      { synchronousExecution: true },
+    const { nativeWidth, nativeHeight } = await alignSmartObjectToFullBounds(
+      target,
+      placedLayer.id,
+      bounds,
+      { expectedNativeSize, expectedNativeSizeErrorMessage },
     );
-
-    const smartObj = (
-      infoRes?.[0] as { smartObjectMore?: Record<string, unknown> } | undefined
-    )?.smartObjectMore;
-    const sizeObj = smartObj?.size as
-      | { width?: unknown; height?: unknown }
-      | undefined;
-    const nativeWidth = readNumeric(sizeObj?.width);
-    const nativeHeight = readNumeric(sizeObj?.height);
-    const quad = parseTransformQuad(smartObj?.transform);
-
-    if (
-      nativeWidth === null ||
-      nativeHeight === null ||
-      nativeWidth <= 0 ||
-      nativeHeight <= 0 ||
-      !quad
-    ) {
-      throw new Error("smartObjectMore metrics unavailable after placeEvent");
-    }
-
-    if (
-      expectedNativeSize &&
-      (nativeWidth !== expectedNativeSize.width ||
-        nativeHeight !== expectedNativeSize.height)
-    ) {
-      throw new PlacedLayerValidationError(
-        expectedNativeSizeErrorMessage ||
-          `Placed image size ${nativeWidth}x${nativeHeight} does not match expected ${expectedNativeSize.width}x${expectedNativeSize.height}`,
-      );
-    }
-
-    const xs = [quad[0], quad[2], quad[4], quad[6]];
-    const ys = [quad[1], quad[3], quad[5], quad[7]];
-    const curLeft = Math.min(...xs);
-    const curRight = Math.max(...xs);
-    const curTop = Math.min(...ys);
-    const curBottom = Math.max(...ys);
-    const curW = curRight - curLeft;
-    const curH = curBottom - curTop;
-    if (curW <= 0 || curH <= 0) {
-      throw new Error("Invalid placed smart object transform bounds");
-    }
-
-    const scaleX = (bounds.width / curW) * 100;
-    const scaleY = (bounds.height / curH) * 100;
-    const dx = bounds.left + bounds.width / 2 - (curLeft + curRight) / 2;
-    const dy = bounds.top + bounds.height / 2 - (curTop + curBottom) / 2;
-
-    if (
-      Math.abs(scaleX - 100) > 0.01 ||
-      Math.abs(scaleY - 100) > 0.01 ||
-      Math.abs(dx) > 0.01 ||
-      Math.abs(dy) > 0.01
-    ) {
-      const transformRes = await action.batchPlay(
-        [
-          {
-            _obj: "transform",
-            _target: [{ _ref: "layer", _id: placedLayer.id }],
-            freeTransformCenterState: {
-              _enum: "quadCenterState",
-              _value: "QCSAverage",
-            },
-            offset: {
-              _obj: "offset",
-              horizontal: { _unit: "pixelsUnit", _value: dx },
-              vertical: { _unit: "pixelsUnit", _value: dy },
-            },
-            width: { _unit: "percentUnit", _value: scaleX },
-            height: { _unit: "percentUnit", _value: scaleY },
-            interfaceIconFrameDimmed: {
-              _enum: "interpolationType",
-              _value: "bicubicAutomatic",
-            },
-            _isCommand: true,
-            _options: { dialogOptions: "dontDisplay" },
-          },
-        ],
-        { synchronousExecution: true },
-      );
-      assertBatchPlaySucceeded(transformRes, {
-        expectedCount: 1,
-        fallbackMessage: "Photoshop failed to align placed smart object",
-      });
-    }
 
     deletePlacedOnError = false;
     return {

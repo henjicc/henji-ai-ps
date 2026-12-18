@@ -116,6 +116,16 @@ export interface RegistrationDiagnostics {
   photometricImprovement?: number;
   photometricExcludedFraction?: number;
   photometricValidationSamples?: number;
+  photometricHasColorMatrix?: boolean;
+  photometricOklabRmse?: number;
+  photometricBaselineOklabRmse?: number;
+  spatialHarmonizationApplied?: boolean;
+  spatialHarmonizationBaselineRmse?: number;
+  spatialHarmonizationRmse?: number;
+  spatialHarmonizationBaselineSeamRmse?: number;
+  spatialHarmonizationSeamRmse?: number;
+  spatialHarmonizationMaxDelta?: number;
+  spatialHarmonizationReason?: string;
   acceptanceMode?: "global" | "local-anchors" | "forced";
   forced?: boolean;
   anchorCells?: number;

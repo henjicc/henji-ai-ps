@@ -1,6 +1,14 @@
 import { describe, expect, it } from "vitest";
 import { fitPhotometricModel } from "./photometric";
 import {
+  applyCompiledPhotometric,
+  compilePhotometricTransform,
+} from "./photometric-curves";
+import {
+  applySpatialFieldToPixels,
+  fitSpatialColorField,
+} from "./spatial-harmonization";
+import {
   refineResidualTranslation,
   refineSimilarityTransform,
 } from "./refine-similarity";
@@ -388,6 +396,199 @@ describe("advanced registration refinement", () => {
     expect(model).not.toBeNull();
     expect(model!.accepted).toBe(false);
     expect(model!.rejectionReason).toBe("correction reached safety limits");
+  });
+
+  it("fits a non-linear monotone tone curve when shadow/midtone/highlight shifts cannot be explained by a line", () => {
+    const width = 180;
+    const height = 140;
+    const moving = texture(width, height);
+    const referenceData = new Uint8Array(moving.data.length);
+    // Nonlinear gamma + S-curve tone drift (different per channel: warm highlights, lifted shadows).
+    const curveFn = (v: number, gamma: number, lift: number, sAmp: number) => {
+      const t = v / 255;
+      const curved = Math.pow(t, gamma) + sAmp * Math.sin(Math.PI * 2 * t);
+      return Math.max(0, Math.min(255, Math.round(curved * (255 - lift) + lift)));
+    };
+    for (let i = 0; i < moving.data.length; i += 3) {
+      referenceData[i] = curveFn(moving.data[i], 0.82, 12, 0.055);
+      referenceData[i + 1] = curveFn(moving.data[i + 1], 0.92, 8, -0.045);
+      referenceData[i + 2] = curveFn(moving.data[i + 2], 1.14, 16, 0.04);
+    }
+    // Add a 15% local edit block that must be ignored by the curve fit.
+    for (let y = 40; y < 95; y++) {
+      for (let x = 60; x < 125; x++) {
+        const offset = (y * width + x) * 3;
+        referenceData[offset] = 240;
+        referenceData[offset + 1] = 20;
+        referenceData[offset + 2] = 35;
+      }
+    }
+    const model = fitPhotometricModel(
+      { ...moving, data: referenceData },
+      moving,
+      { a: 1, b: 0, tx: 0, ty: 0 },
+    );
+    expect(model).not.toBeNull();
+    expect(model!.accepted).toBe(true);
+    expect(model!.kind).toBe("curve");
+    expect(model!.channelCurves).toHaveLength(3);
+    expect(model!.channelCurves![0].length).toBeGreaterThanOrEqual(5);
+    expect(model!.rmse).toBeLessThan(2.5);
+    expect(model!.rmse).toBeLessThan(model!.baselineRmse * 0.25);
+  });
+
+  it("fits a 3x3 cross-channel color matrix to recover saturation loss and hue cross-talk", () => {
+    const width = 180;
+    const height = 140;
+    // Build a richly colored synthetic frame with independent R, G, B variations
+    // so cross-channel mixing is uniquely identifiable.
+    const movingData = new Uint8Array(width * height * 3);
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const offset = (y * width + x) * 3;
+        movingData[offset] = Math.round(
+          128 + 62 * Math.sin(x * 0.13 + y * 0.05) + 25 * Math.cos(y * 0.19),
+        );
+        movingData[offset + 1] = Math.round(
+          128 + 60 * Math.cos(x * 0.07 - y * 0.15) + 22 * Math.sin(x * 0.21),
+        );
+        movingData[offset + 2] = Math.round(
+          128 + 58 * Math.sin(x * 0.11 - y * 0.11) + 28 * Math.cos(x * 0.04 + y * 0.17),
+        );
+      }
+    }
+    const moving: RegistrationFrame = {
+      width,
+      height,
+      components: 3,
+      data: movingData,
+    };
+    // True reference = moving with +18% saturation boost & subtle R/G hue rotation.
+    const trueRows: [
+      [number, number, number],
+      [number, number, number],
+      [number, number, number],
+    ] = [
+      [1.14, -0.1, -0.04],
+      [-0.06, 1.13, -0.07],
+      [-0.05, -0.09, 1.14],
+    ];
+    const referenceData = new Uint8Array(movingData.length);
+    for (let i = 0; i < movingData.length; i += 3) {
+      const r = movingData[i];
+      const g = movingData[i + 1];
+      const b = movingData[i + 2];
+      for (let c = 0; c < 3; c++) {
+        const v =
+          trueRows[c][0] * r + trueRows[c][1] * g + trueRows[c][2] * b;
+        referenceData[i + c] = Math.max(0, Math.min(255, Math.round(v)));
+      }
+    }
+    const model = fitPhotometricModel(
+      { ...moving, data: referenceData },
+      moving,
+      { a: 1, b: 0, tx: 0, ty: 0 },
+    );
+    expect(model).not.toBeNull();
+    expect(model!.accepted).toBe(true);
+    expect(model!.colorMatrix).toBeDefined();
+    expect(model!.rmse).toBeLessThan(2.5);
+    expect(model!.oklabRmse!).toBeLessThan(model!.baselineOklabRmse! * 0.3);
+  });
+
+  it("harmonizes a spatially varying illumination gradient across seams without leaking a central edit", () => {
+    const width = 180;
+    const height = 140;
+    const reference = texture(width, height);
+    const movingData = new Uint8Array(reference.data.length);
+    // Apply a global shift (+5) PLUS a smooth spatial lighting gradient
+    // (-10 on the left to +10 on the right, +6 top to -6 bottom).
+    for (let y = 0; y < height; y++) {
+      const ny = y / (height - 1) - 0.5;
+      for (let x = 0; x < width; x++) {
+        const nx = x / (width - 1) - 0.5;
+        const offset = (y * width + x) * 3;
+        const driftR = 5 - nx * 20 + ny * 12;
+        const driftG = 4 - nx * 18 + ny * 10;
+        const driftB = 3 - nx * 16 + ny * 8;
+        movingData[offset] = Math.max(
+          0,
+          Math.min(255, Math.round(reference.data[offset] - driftR)),
+        );
+        movingData[offset + 1] = Math.max(
+          0,
+          Math.min(255, Math.round(reference.data[offset + 1] - driftG)),
+        );
+        movingData[offset + 2] = Math.max(
+          0,
+          Math.min(255, Math.round(reference.data[offset + 2] - driftB)),
+        );
+      }
+    }
+    // Central edited object (must NOT distort the spatial illumination field).
+    for (let y = 45; y < 95; y++) {
+      for (let x = 60; x < 120; x++) {
+        const offset = (y * width + x) * 3;
+        movingData[offset] = 240;
+        movingData[offset + 1] = 20;
+        movingData[offset + 2] = 35;
+      }
+    }
+    const moving: RegistrationFrame = { ...reference, data: movingData };
+    const globalModel = fitPhotometricModel(reference, moving, {
+      a: 1,
+      b: 0,
+      tx: 0,
+      ty: 0,
+    });
+    const spatial = fitSpatialColorField(reference, moving, globalModel);
+    expect(spatial).not.toBeNull();
+    expect(spatial!.accepted).toBe(true);
+    expect(spatial!.seamRmse).toBeLessThan(spatial!.baselineSeamRmse * 0.45);
+    expect(spatial!.rmse).toBeLessThan(spatial!.baselineRmse * 0.45);
+
+    // Verify Stage 3a pre-compensation + Stage 1/2 Smart Filter round-trip matches reference!
+    const harmonized = new Uint8Array(moving.data);
+    applySpatialFieldToPixels(
+      harmonized,
+      width,
+      height,
+      3,
+      spatial!,
+      globalModel,
+    );
+    const compiled = globalModel?.accepted
+      ? compilePhotometricTransform(globalModel)
+      : null;
+    let seamSqAfter = 0;
+    let seamCount = 0;
+    for (let y = 4; y < height - 4; y += 2) {
+      for (let x = 4; x < width - 4; x += 2) {
+        if (x >= 18 && x < width - 18 && y >= 18 && y < height - 18) continue;
+        const off = (y * width + x) * 3;
+        const rendered = compiled
+          ? applyCompiledPhotometric(
+              compiled,
+              harmonized[off],
+              harmonized[off + 1],
+              harmonized[off + 2],
+            )
+          : [harmonized[off], harmonized[off + 1], harmonized[off + 2]];
+        for (let c = 0; c < 3; c++) {
+          const e = reference.data[off + c] - rendered[c];
+          seamSqAfter += e * e;
+        }
+        seamCount += 3;
+      }
+    }
+    expect(Math.sqrt(seamSqAfter / seamCount)).toBeLessThan(2.8);
+  });
+
+  it("rejects spatial harmonization when there is no spatial lighting drift", () => {
+    const reference = texture(160, 120);
+    const spatial = fitSpatialColorField(reference, reference, null);
+    expect(spatial).not.toBeNull();
+    expect(spatial!.accepted).toBe(false);
   });
 
   it("keeps transform geometry exact across feature and refinement resolutions", () => {

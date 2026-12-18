@@ -22,6 +22,7 @@ import type { RegistrationPlacementStatus, Task } from "../../store/task-store";
 import {
   REGISTRATION_ROTATION_ENABLED,
   fitPhotometricModel,
+  fitSpatialColorField,
   resolveRegistrationQuality,
   resizeRegistrationFrameToMaxEdge,
   type PhotometricModel,
@@ -33,6 +34,7 @@ import { captureStablePlacedLayerFrame } from "../../photoshop/queries/registrat
 import type { SelectionBounds } from "../../photoshop/queries/selection";
 import { autoAlignPlacedResult } from "./auto-align-result";
 import { applyPhotometricAdjustment } from "../../photoshop/commands/photometric";
+import { applySpatialHarmonizationToSmartObject } from "../../photoshop/commands/spatial-harmonize";
 import {
   getCurrentPlacementSettings,
   placementSettingsKey,
@@ -91,21 +93,98 @@ const IDENTITY_TRANSFORM = { a: 1, b: 0, tx: 0, ty: 0 } as const;
 async function applyVerifiedColorCorrection(options: {
   placedLayerId: number;
   documentId: number;
+  bounds: SelectionBounds;
+  registrationReference: RegistrationFrame;
+  alignedFrame: RegistrationFrame | null;
   photometric: PhotometricModel | null;
+  registrationResult?: RegistrationResult | null;
   skipReason?: string | null;
 }): Promise<void> {
-  const { placedLayerId, documentId, photometric } = options;
-  const skipReason =
-    options.skipReason ??
-    (!photometric
-      ? "photometric-model-unavailable"
-      : !photometric.accepted
-        ? (photometric.rejectionReason ?? "photometric-validation-rejected")
-        : null);
-  if (skipReason) {
+  const {
+    placedLayerId,
+    documentId,
+    bounds,
+    registrationReference,
+    alignedFrame,
+    photometric,
+    registrationResult,
+  } = options;
+
+  if (options.skipReason) {
     console.log("[Registration] Color correction", {
       applied: false,
-      reason: skipReason,
+      reason: options.skipReason,
+    });
+    return;
+  }
+
+  // Stage 3a: Ultra-low-frequency harmonic spatial seam/illumination harmonization.
+  // Applied to the Smart Object contents BEFORE global Smart Filters (pre-compensated
+  // by G^-1) so global Curves + optional Channel Mixer remain editable on a single layer.
+  if (alignedFrame) {
+    try {
+      const spatialField = fitSpatialColorField(
+        registrationReference,
+        alignedFrame,
+        photometric,
+      );
+      if (spatialField) {
+        let spatialApplied = false;
+        if (spatialField.accepted) {
+          spatialApplied = await applySpatialHarmonizationToSmartObject({
+            documentId,
+            layerId: placedLayerId,
+            bounds,
+            field: spatialField,
+            globalModel: photometric,
+          });
+        }
+        if (registrationResult?.diagnostics) {
+          registrationResult.diagnostics.spatialHarmonizationApplied =
+            spatialApplied;
+          registrationResult.diagnostics.spatialHarmonizationBaselineRmse =
+            spatialField.baselineRmse;
+          registrationResult.diagnostics.spatialHarmonizationRmse =
+            spatialField.rmse;
+          registrationResult.diagnostics.spatialHarmonizationBaselineSeamRmse =
+            spatialField.baselineSeamRmse;
+          registrationResult.diagnostics.spatialHarmonizationSeamRmse =
+            spatialField.seamRmse;
+          registrationResult.diagnostics.spatialHarmonizationMaxDelta =
+            spatialField.maxAbsDelta;
+          registrationResult.diagnostics.spatialHarmonizationReason =
+            spatialApplied
+              ? undefined
+              : (spatialField.rejectionReason ?? "smart-object-update-skipped");
+        }
+        console.log("[Registration] Spatial harmonization", {
+          applied: spatialApplied,
+          grid: `${spatialField.gridWidth}x${spatialField.gridHeight}`,
+          baselineRmse: Number(spatialField.baselineRmse.toFixed(3)),
+          rmse: Number(spatialField.rmse.toFixed(3)),
+          baselineSeamRmse: Number(spatialField.baselineSeamRmse.toFixed(3)),
+          seamRmse: Number(spatialField.seamRmse.toFixed(3)),
+          maxAbsDelta: Number(spatialField.maxAbsDelta.toFixed(2)),
+          reason: spatialApplied ? undefined : spatialField.rejectionReason,
+        });
+      }
+    } catch (error) {
+      console.warn(
+        "[Registration] Spatial harmonization unavailable; continuing with global filters:",
+        error,
+      );
+    }
+  }
+
+  const globalSkipReason = !photometric
+    ? "photometric-model-unavailable"
+    : !photometric.accepted
+      ? (photometric.rejectionReason ?? "photometric-validation-rejected")
+      : null;
+  if (globalSkipReason) {
+    console.log("[Registration] Color correction", {
+      applied: false,
+      reason: globalSkipReason,
     });
     return;
   }
@@ -120,7 +199,11 @@ async function applyVerifiedColorCorrection(options: {
     console.log("[Registration] Color correction", {
       applied,
       kind: photometric.kind,
+      hasColorMatrix: Boolean(photometric.colorMatrix),
       excludedFraction: photometric.excludedFraction,
+      baselineRmse: photometric.baselineRmse,
+      rmse: photometric.rmse,
+      oklabRmse: photometric.oklabRmse,
       validationImprovement: photometric.validationImprovement,
     });
   } catch (error) {
@@ -243,10 +326,36 @@ async function runEditAlignmentAndPhotometric(options: {
               "auto",
             )
           : (registrationResult?.photometric ?? null);
+      if (registrationResult && finalAlignedFrame && photometric) {
+        registrationResult.photometric = photometric;
+        registrationResult.diagnostics.photometricKind = photometric.kind;
+        registrationResult.diagnostics.photometricAccepted =
+          photometric.accepted;
+        registrationResult.diagnostics.photometricRejectionReason =
+          photometric.rejectionReason;
+        registrationResult.diagnostics.photometricBaselineRmse =
+          photometric.baselineRmse;
+        registrationResult.diagnostics.colorRmse = photometric.rmse;
+        registrationResult.diagnostics.photometricImprovement =
+          photometric.validationImprovement;
+        registrationResult.diagnostics.photometricExcludedFraction =
+          photometric.excludedFraction;
+        registrationResult.diagnostics.photometricHasColorMatrix = Boolean(
+          photometric.colorMatrix,
+        );
+        registrationResult.diagnostics.photometricOklabRmse =
+          photometric.oklabRmse;
+        registrationResult.diagnostics.photometricBaselineOklabRmse =
+          photometric.baselineOklabRmse;
+      }
       await applyVerifiedColorCorrection({
         placedLayerId,
         documentId,
+        bounds,
+        registrationReference,
+        alignedFrame: finalAlignedFrame,
         photometric,
+        registrationResult,
         skipReason,
       });
     } else {
@@ -275,6 +384,9 @@ async function runEditAlignmentAndPhotometric(options: {
         await applyVerifiedColorCorrection({
           placedLayerId,
           documentId,
+          bounds,
+          registrationReference,
+          alignedFrame: !skipReason && capture ? capture.frame : null,
           photometric,
           skipReason,
         });
