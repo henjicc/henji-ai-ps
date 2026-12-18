@@ -1,0 +1,264 @@
+{
+  "1": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": "input.png"
+    },
+    "_meta": {
+      "title": "PS Source Canvas"
+    }
+  },
+  "2": {
+    "class_type": "ImageScaleToMaxDimension",
+    "inputs": {
+      "image": [
+        "1",
+        0
+      ],
+      "upscale_method": "lanczos",
+      "largest_size": 640
+    },
+    "_meta": {
+      "title": "Scale Input (640 Default / 1024 HD)"
+    }
+  },
+  "3": {
+    "class_type": "UNETLoader",
+    "inputs": {
+      "unet_name": "qwen_image_layered_bf16.safetensors",
+      "weight_dtype": "default"
+    },
+    "_meta": {
+      "title": "Load Qwen-Image-Layered Model"
+    }
+  },
+  "4": {
+    "class_type": "ModelSamplingAuraFlow",
+    "inputs": {
+      "model": [
+        "3",
+        0
+      ],
+      "shift": 1.0
+    },
+    "_meta": {
+      "title": "AuraFlow Sampling (Shift=1)"
+    }
+  },
+  "5": {
+    "class_type": "CLIPLoader",
+    "inputs": {
+      "clip_name": "qwen_2.5_vl_7b_fp8_scaled.safetensors",
+      "type": "qwen_image",
+      "device": "default"
+    },
+    "_meta": {
+      "title": "Load Qwen2.5-VL-7B CLIP"
+    }
+  },
+  "6": {
+    "class_type": "VAELoader",
+    "inputs": {
+      "vae_name": "qwen_image_layered_vae.safetensors"
+    },
+    "_meta": {
+      "title": "Load Qwen-Image-Layered RGBA VAE"
+    }
+  },
+  "7": {
+    "class_type": "CLIPTextEncode",
+    "inputs": {
+      "text": "",
+      "clip": [
+        "5",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "Optional Layer Decomposition Prompt"
+    }
+  },
+  "8": {
+    "class_type": "CLIPTextEncode",
+    "inputs": {
+      "text": "",
+      "clip": [
+        "5",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "Negative Prompt"
+    }
+  },
+  "9": {
+    "class_type": "VAEEncode",
+    "inputs": {
+      "pixels": [
+        "2",
+        0
+      ],
+      "vae": [
+        "6",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "Encode Source Image"
+    }
+  },
+  "10": {
+    "class_type": "ReferenceLatent",
+    "inputs": {
+      "conditioning": [
+        "7",
+        0
+      ],
+      "latent": [
+        "9",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "Attach Reference Latent (Positive)"
+    }
+  },
+  "11": {
+    "class_type": "ReferenceLatent",
+    "inputs": {
+      "conditioning": [
+        "8",
+        0
+      ],
+      "latent": [
+        "9",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "Attach Reference Latent (Negative)"
+    }
+  },
+  "12": {
+    "class_type": "GetImageSize",
+    "inputs": {
+      "image": [
+        "2",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "Get Scaled Size"
+    }
+  },
+  "13": {
+    "class_type": "EmptyQwenImageLayeredLatentImage",
+    "inputs": {
+      "width": [
+        "12",
+        0
+      ],
+      "height": [
+        "12",
+        1
+      ],
+      "layers": 4,
+      "batch_size": 1
+    },
+    "_meta": {
+      "title": "Empty Layered Latent (Layers Count)"
+    }
+  },
+  "14": {
+    "class_type": "KSampler",
+    "inputs": {
+      "model": [
+        "4",
+        0
+      ],
+      "seed": 42,
+      "steps": 20,
+      "cfg": 2.5,
+      "sampler_name": "euler",
+      "scheduler": "simple",
+      "positive": [
+        "10",
+        0
+      ],
+      "negative": [
+        "11",
+        0
+      ],
+      "latent_image": [
+        "13",
+        0
+      ],
+      "denoise": 1.0
+    },
+    "_meta": {
+      "title": "KSampler (Qwen Layered)"
+    }
+  },
+  "15": {
+    "class_type": "LatentCut",
+    "inputs": {
+      "samples": [
+        "14",
+        0
+      ],
+      "dim": "t",
+      "index": 1,
+      "amount": 16384
+    },
+    "_meta": {
+      "title": "Drop Composite Frame 0"
+    }
+  },
+  "16": {
+    "class_type": "LatentCutToBatch",
+    "inputs": {
+      "samples": [
+        "15",
+        0
+      ],
+      "dim": "t",
+      "slice_size": 1
+    },
+    "_meta": {
+      "title": "Split Layers to RGBA Batch"
+    }
+  },
+  "17": {
+    "class_type": "VAEDecode",
+    "inputs": {
+      "samples": [
+        "16",
+        0
+      ],
+      "vae": [
+        "6",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "RGBA Layer Stack Decode"
+    }
+  },
+  "18": {
+    "class_type": "HenjiccOutput",
+    "inputs": {
+      "images": [
+        "17",
+        0
+      ],
+      "layer_name": "Qwen Layers",
+      "output_mode": "layer_stack",
+      "output_mode.blend_mode": "normal",
+      "output_mode.opacity": 100,
+      "output_mode.save_to_disk": false
+    },
+    "_meta": {
+      "title": "PS Output (RGBA Layer Stack)"
+    }
+  }
+}

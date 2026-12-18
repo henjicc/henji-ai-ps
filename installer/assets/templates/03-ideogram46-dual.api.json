@@ -1,0 +1,500 @@
+{
+  "1": {
+    "class_type": "HenjiccSuperLoader",
+    "inputs": {
+      "media": "{\"version\":1,\"profile\":\"general\",\"ref_format\":\"image1\",\"items\":[],\"prompt\":[]}"
+    },
+    "_meta": {
+      "title": "PS Super Input (T2I + Edit Dual Mode)"
+    }
+  },
+  "2": {
+    "class_type": "UNETLoader",
+    "inputs": {
+      "unet_name": "ideogram_4.6_int8_convrot.safetensors",
+      "weight_dtype": "default"
+    },
+    "_meta": {
+      "title": "Load Ideogram 4.6 Model"
+    }
+  },
+  "3": {
+    "class_type": "CLIPLoader",
+    "inputs": {
+      "clip_name": "qwen3vl_8b_int8_convrot.safetensors",
+      "type": "ideogram4",
+      "device": "default"
+    },
+    "_meta": {
+      "title": "Load Ideogram 4.6 Base CLIP"
+    }
+  },
+  "4": {
+    "class_type": "VAELoader",
+    "inputs": {
+      "vae_name": "flux2-vae.safetensors"
+    },
+    "_meta": {
+      "title": "Load FLUX.2 VAE"
+    }
+  },
+  "5": {
+    "class_type": "LoraLoader",
+    "inputs": {
+      "model": [
+        "2",
+        0
+      ],
+      "clip": [
+        "3",
+        0
+      ],
+      "lora_name": "qwen3vl_8b_ideogram_4.6_magic_prompt_lora_bf16.safetensors",
+      "strength_model": 0.0,
+      "strength_clip": 1.0
+    },
+    "_meta": {
+      "title": "Load Magic Prompt CLIP LoRA"
+    }
+  },
+  "6": {
+    "class_type": "HenjiccQwenReferenceList",
+    "inputs": {
+      "media": [
+        "1",
+        0
+      ],
+      "reference_megapixels": 0.0,
+      "alignment": "1",
+      "output_alpha": false
+    },
+    "_meta": {
+      "title": "Decode Reference Image List"
+    }
+  },
+  "7": {
+    "class_type": "HenjiccImageListToSlots",
+    "inputs": {
+      "images": [
+        "6",
+        0
+      ],
+      "strip_alpha": true
+    },
+    "_meta": {
+      "title": "Unpack Images to Slots (1-6)"
+    }
+  },
+  "8": {
+    "class_type": "ResizeImageMaskNode",
+    "inputs": {
+      "input": [
+        "7",
+        0
+      ],
+      "resize_type": "stretch to multiple",
+      "resize_type.multiple": 32,
+      "scale_method": "lanczos"
+    },
+    "_meta": {
+      "title": "Align Source to 32px Grid (for Native Snapback)"
+    }
+  },
+  "9": {
+    "class_type": "Ideogram46MagicPrompt",
+    "inputs": {
+      "clip": [
+        "5",
+        1
+      ],
+      "prompt": [
+        "1",
+        1
+      ],
+      "width": [
+        "13",
+        0
+      ],
+      "height": [
+        "14",
+        0
+      ],
+      "seed": 42,
+      "max_length": 4096,
+      "temperature": 0.7,
+      "top_k": 20,
+      "top_p": 0.8,
+      "images.image1": [
+        "7",
+        0
+      ],
+      "images.image2": [
+        "7",
+        1
+      ],
+      "images.image3": [
+        "7",
+        2
+      ],
+      "images.image4": [
+        "7",
+        3
+      ],
+      "images.image5": [
+        "7",
+        4
+      ],
+      "images.image6": [
+        "7",
+        5
+      ]
+    },
+    "_meta": {
+      "title": "Ideogram 4.6 Magic Prompt (Auto T2I / Edit)"
+    }
+  },
+  "10": {
+    "class_type": "CLIPTextEncode",
+    "inputs": {
+      "text": [
+        "9",
+        0
+      ],
+      "clip": [
+        "3",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "Encode Expanded Caption (Base CLIP)"
+    }
+  },
+  "11": {
+    "class_type": "GetImageSize",
+    "inputs": {
+      "image": [
+        "8",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "Get Aligned Source Size"
+    }
+  },
+  "12": {
+    "class_type": "ReferenceMultiLatent",
+    "inputs": {
+      "positive": [
+        "10",
+        0
+      ],
+      "vae": [
+        "4",
+        0
+      ],
+      "resolution": "keep resolution",
+      "images.image0": [
+        "8",
+        0
+      ],
+      "images.image1": [
+        "7",
+        1
+      ],
+      "images.image2": [
+        "7",
+        2
+      ],
+      "images.image3": [
+        "7",
+        3
+      ],
+      "images.image4": [
+        "7",
+        4
+      ],
+      "images.image5": [
+        "7",
+        5
+      ]
+    },
+    "_meta": {
+      "title": "Encode Reference Multi Latent"
+    }
+  },
+  "13": {
+    "class_type": "PrimitiveInt",
+    "inputs": {
+      "value": 1024
+    },
+    "_meta": {
+      "title": "T2I Width"
+    }
+  },
+  "14": {
+    "class_type": "PrimitiveInt",
+    "inputs": {
+      "value": 1024
+    },
+    "_meta": {
+      "title": "T2I Height"
+    }
+  },
+  "15": {
+    "class_type": "EmptyFlux2LatentImage",
+    "inputs": {
+      "width": [
+        "13",
+        0
+      ],
+      "height": [
+        "14",
+        0
+      ],
+      "batch_size": 1
+    },
+    "_meta": {
+      "title": "T2I Empty Latent"
+    }
+  },
+  "16": {
+    "class_type": "ComfySwitchNode",
+    "inputs": {
+      "switch": [
+        "1",
+        2
+      ],
+      "on_false": [
+        "10",
+        0
+      ],
+      "on_true": [
+        "12",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "Route Conditioning (T2I vs Edit)"
+    }
+  },
+  "17": {
+    "class_type": "ComfySwitchNode",
+    "inputs": {
+      "switch": [
+        "1",
+        2
+      ],
+      "on_false": [
+        "15",
+        0
+      ],
+      "on_true": [
+        "12",
+        2
+      ]
+    },
+    "_meta": {
+      "title": "Route Latent (T2I vs Edit)"
+    }
+  },
+  "18": {
+    "class_type": "ComfySwitchNode",
+    "inputs": {
+      "switch": [
+        "1",
+        2
+      ],
+      "on_false": [
+        "13",
+        0
+      ],
+      "on_true": [
+        "11",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "Route Scheduler Width"
+    }
+  },
+  "19": {
+    "class_type": "ComfySwitchNode",
+    "inputs": {
+      "switch": [
+        "1",
+        2
+      ],
+      "on_false": [
+        "14",
+        0
+      ],
+      "on_true": [
+        "11",
+        1
+      ]
+    },
+    "_meta": {
+      "title": "Route Scheduler Height"
+    }
+  },
+  "20": {
+    "class_type": "Ideogram4Scheduler",
+    "inputs": {
+      "steps": 12,
+      "width": [
+        "18",
+        0
+      ],
+      "height": [
+        "19",
+        0
+      ],
+      "mu": 1.25,
+      "std": 2.25,
+      "alpha": 0.25
+    },
+    "_meta": {
+      "title": "Ideogram 4.6 Scheduler (12 Steps)"
+    }
+  },
+  "21": {
+    "class_type": "BasicGuider",
+    "inputs": {
+      "model": [
+        "2",
+        0
+      ],
+      "conditioning": [
+        "16",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "Basic Guider"
+    }
+  },
+  "22": {
+    "class_type": "KSamplerSelect",
+    "inputs": {
+      "sampler_name": "euler"
+    },
+    "_meta": {
+      "title": "Euler Sampler"
+    }
+  },
+  "23": {
+    "class_type": "RandomNoise",
+    "inputs": {
+      "noise_seed": 42
+    },
+    "_meta": {
+      "title": "Random Noise"
+    }
+  },
+  "24": {
+    "class_type": "SamplerCustomAdvanced",
+    "inputs": {
+      "noise": [
+        "23",
+        0
+      ],
+      "guider": [
+        "21",
+        0
+      ],
+      "sampler": [
+        "22",
+        0
+      ],
+      "sigmas": [
+        "20",
+        0
+      ],
+      "latent_image": [
+        "17",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "Sampler Custom Advanced"
+    }
+  },
+  "25": {
+    "class_type": "VAEDecode",
+    "inputs": {
+      "samples": [
+        "24",
+        0
+      ],
+      "vae": [
+        "4",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "VAE Decode"
+    }
+  },
+  "26": {
+    "class_type": "Ideogram46Snapback",
+    "inputs": {
+      "image": [
+        "25",
+        0
+      ],
+      "reference": [
+        "1",
+        5
+      ],
+      "mask": [
+        "1",
+        6
+      ],
+      "change_threshold": 15.0,
+      "blur": 8.0,
+      "feather": 60.0,
+      "shade_match": true
+    },
+    "_meta": {
+      "title": "Native Ideogram 4.6 Snapback"
+    }
+  },
+  "27": {
+    "class_type": "ComfySwitchNode",
+    "inputs": {
+      "switch": [
+        "1",
+        2
+      ],
+      "on_false": [
+        "25",
+        0
+      ],
+      "on_true": [
+        "26",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "Bypass Snapback in T2I Mode"
+    }
+  },
+  "28": {
+    "class_type": "HenjiccOutput",
+    "inputs": {
+      "images": [
+        "27",
+        0
+      ],
+      "layer_name": "Ideogram 4.6",
+      "output_mode": "edit_result",
+      "output_mode.post_process": "auto",
+      "output_mode.blend_mode": "normal",
+      "output_mode.opacity": 100,
+      "output_mode.save_to_disk": false
+    },
+    "_meta": {
+      "title": "PS Output (Edit / Generate)"
+    }
+  }
+}

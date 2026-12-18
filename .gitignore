@@ -29,6 +29,8 @@ vite.config.ts.timestamp*
 
 ccx
 zip
+installer/build/
+installer/payload/
 
 src/hybrid/win/.vs
 

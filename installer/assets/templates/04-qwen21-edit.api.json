@@ -1,0 +1,421 @@
+{
+  "1": {
+    "class_type": "HenjiccSuperLoader",
+    "inputs": {
+      "media": "{\"version\":1,\"profile\":\"qwen\",\"items\":[],\"prompt\":[]}"
+    },
+    "_meta": {
+      "title": "PS Super Input (Qwen 2.1 T2I + Edit + Mask)"
+    }
+  },
+  "2": {
+    "class_type": "UNETLoader",
+    "inputs": {
+      "unet_name": "qwen_image_2.1_turbo_int8_convrot.safetensors",
+      "weight_dtype": "default"
+    },
+    "_meta": {
+      "title": "Load Qwen-Image-2.1 Turbo Model"
+    }
+  },
+  "3": {
+    "class_type": "QwenImage21Cache",
+    "inputs": {
+      "model": [
+        "2",
+        0
+      ],
+      "device": "auto",
+      "dtype": "default"
+    },
+    "_meta": {
+      "title": "Qwen 2.1 KV Cache"
+    }
+  },
+  "4": {
+    "class_type": "CLIPLoader",
+    "inputs": {
+      "clip_name": "qwen3vl_8b_int8_convrot.safetensors",
+      "type": "qwen_image",
+      "device": "default"
+    },
+    "_meta": {
+      "title": "Load Qwen3-VL-8B CLIP"
+    }
+  },
+  "5": {
+    "class_type": "VAELoader",
+    "inputs": {
+      "vae_name": "qwen_image_2.1_vae_bf16.safetensors"
+    },
+    "_meta": {
+      "title": "Load Qwen-Image-2.1 VAE"
+    }
+  },
+  "6": {
+    "class_type": "HenjiccQwenReferenceList",
+    "inputs": {
+      "media": [
+        "1",
+        0
+      ],
+      "reference_megapixels": 1.5,
+      "alignment": "32",
+      "output_alpha": false
+    },
+    "_meta": {
+      "title": "Align Reference Images (32px Grid)"
+    }
+  },
+  "7": {
+    "class_type": "HenjiccImageListToSlots",
+    "inputs": {
+      "images": [
+        "6",
+        0
+      ],
+      "strip_alpha": true
+    },
+    "_meta": {
+      "title": "Unpack Reference Slots (1-10)"
+    }
+  },
+  "8": {
+    "class_type": "GetImageSize",
+    "inputs": {
+      "image": [
+        "7",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "Green Overlay: Get Aligned Size"
+    }
+  },
+  "9": {
+    "class_type": "EmptyImage",
+    "inputs": {
+      "width": [
+        "8",
+        0
+      ],
+      "height": [
+        "8",
+        1
+      ],
+      "batch_size": 1,
+      "color": 65280
+    },
+    "_meta": {
+      "title": "Green Overlay: Pure Green (#00FF00)"
+    }
+  },
+  "10": {
+    "class_type": "ImageBlend",
+    "inputs": {
+      "image1": [
+        "7",
+        0
+      ],
+      "image2": [
+        "9",
+        0
+      ],
+      "blend_factor": 0.45,
+      "blend_mode": "normal"
+    },
+    "_meta": {
+      "title": "Green Overlay: Translucent Tint (45%)"
+    }
+  },
+  "11": {
+    "class_type": "ImageCompositeMasked",
+    "inputs": {
+      "destination": [
+        "7",
+        0
+      ],
+      "source": [
+        "10",
+        0
+      ],
+      "x": 0,
+      "y": 0,
+      "resize_source": true,
+      "mask": [
+        "1",
+        6
+      ]
+    },
+    "_meta": {
+      "title": "Green Overlay: Composite Inside PS Selection"
+    }
+  },
+  "12": {
+    "class_type": "ComfySwitchNode",
+    "inputs": {
+      "switch": [
+        "1",
+        7
+      ],
+      "on_false": [
+        "7",
+        0
+      ],
+      "on_true": [
+        "11",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "Lazy Switch: Apply Green Mask Only When Mask Present"
+    }
+  },
+  "13": {
+    "class_type": "TextEncodeQwenImage21",
+    "inputs": {
+      "clip": [
+        "4",
+        0
+      ],
+      "prompt": [
+        "1",
+        1
+      ],
+      "negative_prompt": "",
+      "vae": [
+        "5",
+        0
+      ],
+      "resolution": 0,
+      "images.image_1": [
+        "12",
+        0
+      ],
+      "images.image_2": [
+        "7",
+        1
+      ],
+      "images.image_3": [
+        "7",
+        2
+      ],
+      "images.image_4": [
+        "7",
+        3
+      ],
+      "images.image_5": [
+        "7",
+        4
+      ],
+      "images.image_6": [
+        "7",
+        5
+      ],
+      "images.image_7": [
+        "7",
+        6
+      ],
+      "images.image_8": [
+        "7",
+        7
+      ],
+      "images.image_9": [
+        "7",
+        8
+      ],
+      "images.image_10": [
+        "7",
+        9
+      ]
+    },
+    "_meta": {
+      "title": "Text Encode Qwen Image 2.1 (Auto T2I / Multi-Ref Edit)"
+    }
+  },
+  "14": {
+    "class_type": "EmptyLatentImage",
+    "inputs": {
+      "width": 1024,
+      "height": 1024,
+      "batch_size": 1
+    },
+    "_meta": {
+      "title": "T2I Canvas Size"
+    }
+  },
+  "15": {
+    "class_type": "ComfySwitchNode",
+    "inputs": {
+      "switch": [
+        "1",
+        2
+      ],
+      "on_false": [
+        "14",
+        0
+      ],
+      "on_true": [
+        "13",
+        2
+      ]
+    },
+    "_meta": {
+      "title": "Route Latent (T2I vs Edit)"
+    }
+  },
+  "16": {
+    "class_type": "ManualSigmas",
+    "inputs": {
+      "sigmas": "1.0, 0.978453, 0.95418, 0.926626, 0.89508, 0.845148, 0.704534, 0.414568, 0"
+    },
+    "_meta": {
+      "title": "Qwen 2.1 Turbo 8-Step Sigmas"
+    }
+  },
+  "17": {
+    "class_type": "KSamplerSelect",
+    "inputs": {
+      "sampler_name": "euler"
+    },
+    "_meta": {
+      "title": "Euler Sampler"
+    }
+  },
+  "18": {
+    "class_type": "CFGGuider",
+    "inputs": {
+      "model": [
+        "3",
+        0
+      ],
+      "positive": [
+        "13",
+        0
+      ],
+      "negative": [
+        "13",
+        1
+      ],
+      "cfg": 1.0
+    },
+    "_meta": {
+      "title": "CFG Guider (Turbo CFG=1)"
+    }
+  },
+  "19": {
+    "class_type": "RandomNoise",
+    "inputs": {
+      "noise_seed": 42
+    },
+    "_meta": {
+      "title": "Random Noise"
+    }
+  },
+  "20": {
+    "class_type": "SamplerCustomAdvanced",
+    "inputs": {
+      "noise": [
+        "19",
+        0
+      ],
+      "guider": [
+        "18",
+        0
+      ],
+      "sampler": [
+        "17",
+        0
+      ],
+      "sigmas": [
+        "16",
+        0
+      ],
+      "latent_image": [
+        "15",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "Sampler Custom Advanced (Qwen 2.1 Turbo)"
+    }
+  },
+  "21": {
+    "class_type": "VAEDecode",
+    "inputs": {
+      "samples": [
+        "20",
+        0
+      ],
+      "vae": [
+        "5",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "VAE Decode"
+    }
+  },
+  "22": {
+    "class_type": "Ideogram46Snapback",
+    "inputs": {
+      "image": [
+        "21",
+        0
+      ],
+      "reference": [
+        "7",
+        0
+      ],
+      "mask": [
+        "1",
+        6
+      ],
+      "change_threshold": 15.0,
+      "blur": 8.0,
+      "feather": 60.0,
+      "shade_match": true
+    },
+    "_meta": {
+      "title": "Native Pixel Snapback (Clean Unmasked Pixels)"
+    }
+  },
+  "23": {
+    "class_type": "ComfySwitchNode",
+    "inputs": {
+      "switch": [
+        "1",
+        2
+      ],
+      "on_false": [
+        "21",
+        0
+      ],
+      "on_true": [
+        "22",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "Bypass Snapback in T2I Mode"
+    }
+  },
+  "24": {
+    "class_type": "HenjiccOutput",
+    "inputs": {
+      "images": [
+        "23",
+        0
+      ],
+      "layer_name": "Qwen 2.1 Edit",
+      "output_mode": "edit_result",
+      "output_mode.post_process": "auto",
+      "output_mode.blend_mode": "normal",
+      "output_mode.opacity": 100,
+      "output_mode.save_to_disk": false
+    },
+    "_meta": {
+      "title": "PS Output (Edit / Erase / Generate)"
+    }
+  }
+}

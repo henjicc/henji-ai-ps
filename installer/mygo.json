@@ -1,0 +1,14 @@
+{
+  "name": "痕迹 AI（Photoshop 版）安装器",
+  "slug": "henji-ai-ps-installer",
+  "identifier": "com.henjicc.henji-ai-ps.installer",
+  "version": "1.0.1",
+  "copyright": "© 2026 henjicc",
+  "publisher": "henjicc",
+  "license": "GPL-3.0-only",
+  "out": "build",
+  "windows": {
+    "displayName": "痕迹 AI（Photoshop 版）安装器",
+    "installDirName": "HenjiAI-Photoshop-Installer"
+  }
+}

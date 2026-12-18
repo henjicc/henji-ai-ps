@@ -35,10 +35,30 @@ jobs:
       - name: Build CCX package
         run: pnpm ccx
 
+      - name: Build ZIP payload for installer
+        run: pnpm zip
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.3"
+          cache-dependency-path: installer/go.sum
+
+      - name: Build Windows installers (amd64 & arm64)
+        working-directory: installer
+        run: |
+          mkdir -p payload build
+          cp ../zip/*.zip payload/plugin.zip
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -tags embed_payload -ldflags="-s -w -H=windowsgui" -o build/henji-ai-ps-installer-windows-amd64.exe .
+          CGO_ENABLED=0 GOOS=windows GOARCH=arm64 go build -tags embed_payload -ldflags="-s -w -H=windowsgui" -o build/henji-ai-ps-installer-windows-arm64.exe .
+
       - name: Create Release
         uses: softprops/action-gh-release@v2
         with:
-          files: ccx/*.ccx
+          files: |
+            ccx/*.ccx
+            zip/*.zip
+            installer/build/*.exe
           generate_release_notes: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

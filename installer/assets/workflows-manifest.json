@@ -1,0 +1,393 @@
+{
+  "schemaVersion": 1,
+  "manifestRevision": "2026.12.1",
+  "minBridgeVersion": "0.1.1",
+  "mirrorOrder": ["modelscope", "hf-mirror", "huggingface"],
+  "mirrorTemplates": {
+    "modelscope": "https://modelscope.cn/models/{repo}/resolve/master/{path}",
+    "hf-mirror": "https://hf-mirror.com/{repo}/resolve/main/{path}",
+    "huggingface": "https://huggingface.co/{repo}/resolve/main/{path}"
+  },
+  "models": {
+    "krea2_turbo_unet": {
+      "family": "krea2",
+      "role": "主模型",
+      "subdir": "diffusion_models",
+      "filename": "krea2_turbo_int8_convrot.safetensors",
+      "sizeBytes": 13496934400,
+      "sources": [
+        { "provider": "modelscope", "repo": "Comfy-Org/Krea-2", "path": "diffusion_models/krea2_turbo_int8_convrot.safetensors" },
+        { "provider": "hf-mirror", "repo": "Comfy-Org/Krea-2", "path": "diffusion_models/krea2_turbo_int8_convrot.safetensors" },
+        { "provider": "huggingface", "repo": "Comfy-Org/Krea-2", "path": "diffusion_models/krea2_turbo_int8_convrot.safetensors" }
+      ],
+      "matchRules": {
+        "exactNames": ["krea2_turbo_int8_convrot.safetensors"],
+        "requiredTokens": ["krea2"],
+        "preferredTokens": ["turbo", "int8", "fp8", "bf16"],
+        "excludeTokens": ["lora", "vae", "clip", "style"],
+        "extensions": [".safetensors", ".gguf"]
+      }
+    },
+    "qwen3vl_4b_te": {
+      "family": "qwen3vl-4b",
+      "role": "文本编码器",
+      "subdir": "text_encoders",
+      "filename": "qwen3vl_4b_fp8_scaled.safetensors",
+      "sizeBytes": 5239860428,
+      "sources": [
+        { "provider": "modelscope", "repo": "Comfy-Org/Krea-2", "path": "text_encoders/qwen3vl_4b_fp8_scaled.safetensors" },
+        { "provider": "hf-mirror", "repo": "Comfy-Org/Krea-2", "path": "text_encoders/qwen3vl_4b_fp8_scaled.safetensors" },
+        { "provider": "huggingface", "repo": "Comfy-Org/Krea-2", "path": "text_encoders/qwen3vl_4b_fp8_scaled.safetensors" }
+      ],
+      "matchRules": {
+        "exactNames": ["qwen3vl_4b_fp8_scaled.safetensors"],
+        "requiredTokens": ["qwen", "4b"],
+        "preferredTokens": ["qwen3vl", "fp8", "int8", "bf16"],
+        "excludeTokens": ["lora", "vae", "8b", "7b", "06b"],
+        "extensions": [".safetensors", ".gguf"]
+      }
+    },
+    "qwen_image_vae": {
+      "family": "qwen-image-vae",
+      "role": "VAE",
+      "subdir": "vae",
+      "filename": "qwen_image_vae.safetensors",
+      "sizeBytes": 253755392,
+      "sources": [
+        { "provider": "modelscope", "repo": "Comfy-Org/Krea-2", "path": "vae/qwen_image_vae.safetensors" },
+        { "provider": "hf-mirror", "repo": "Comfy-Org/Krea-2", "path": "vae/qwen_image_vae.safetensors" },
+        { "provider": "huggingface", "repo": "Comfy-Org/Krea-2", "path": "vae/qwen_image_vae.safetensors" }
+      ],
+      "matchRules": {
+        "exactNames": ["qwen_image_vae.safetensors"],
+        "requiredTokens": ["qwen", "vae"],
+        "preferredTokens": ["image"],
+        "excludeTokens": ["2.1", "layered", "flux"],
+        "extensions": [".safetensors"]
+      }
+    },
+    "anima_base_unet": {
+      "family": "anima",
+      "role": "主模型",
+      "subdir": "diffusion_models",
+      "filename": "anima-base-v1.0.safetensors",
+      "sizeBytes": 4176855040,
+      "sources": [
+        { "provider": "hf-mirror", "repo": "circlestone-labs/Anima", "path": "split_files/diffusion_models/anima-base-v1.0.safetensors" },
+        { "provider": "huggingface", "repo": "circlestone-labs/Anima", "path": "split_files/diffusion_models/anima-base-v1.0.safetensors" }
+      ],
+      "matchRules": {
+        "exactNames": ["anima-base-v1.0.safetensors"],
+        "requiredTokens": ["anima"],
+        "preferredTokens": ["base", "v1", "bf16", "fp8"],
+        "excludeTokens": ["lora", "lllite", "depth", "canny", "inpaint", "vae"],
+        "extensions": [".safetensors", ".gguf"]
+      }
+    },
+    "qwen_3_06b_te": {
+      "family": "qwen3-06b",
+      "role": "文本编码器",
+      "subdir": "text_encoders",
+      "filename": "qwen_3_06b_base.safetensors",
+      "sizeBytes": 1191853424,
+      "sources": [
+        { "provider": "hf-mirror", "repo": "circlestone-labs/Anima", "path": "split_files/text_encoders/qwen_3_06b_base.safetensors" },
+        { "provider": "huggingface", "repo": "circlestone-labs/Anima", "path": "split_files/text_encoders/qwen_3_06b_base.safetensors" }
+      ],
+      "matchRules": {
+        "exactNames": ["qwen_3_06b_base.safetensors"],
+        "requiredTokens": ["qwen", "06b"],
+        "preferredTokens": ["base", "bf16", "fp8"],
+        "excludeTokens": ["4b", "7b", "8b", "vae"],
+        "extensions": [".safetensors", ".gguf"]
+      }
+    },
+    "anima_lllite_depth": {
+      "family": "anima-lllite-depth",
+      "role": "深度控制补丁",
+      "subdir": "model_patches",
+      "filename": "anima-lllite-depth-1.safetensors",
+      "sizeBytes": 697932185,
+      "sources": [
+        { "provider": "modelscope", "repo": "Comfy-Org/Anima-LLLite", "path": "model_patches/anima-lllite-depth-1.safetensors" },
+        { "provider": "hf-mirror", "repo": "Comfy-Org/Anima-LLLite", "path": "model_patches/anima-lllite-depth-1.safetensors" },
+        { "provider": "huggingface", "repo": "Comfy-Org/Anima-LLLite", "path": "model_patches/anima-lllite-depth-1.safetensors" }
+      ],
+      "matchRules": {
+        "exactNames": ["anima-lllite-depth-1.safetensors"],
+        "requiredTokens": ["anima", "depth"],
+        "preferredTokens": ["lllite"],
+        "excludeTokens": ["canny", "inpaint"],
+        "extensions": [".safetensors"]
+      }
+    },
+    "ideogram46_unet": {
+      "family": "ideogram-4.6",
+      "role": "主模型",
+      "subdir": "diffusion_models",
+      "filename": "ideogram_4.6_int8_convrot.safetensors",
+      "sizeBytes": 10307921510,
+      "sources": [
+        { "provider": "hf-mirror", "repo": "ideogram-ai/Ideogram-4.6-dev-Comfy", "path": "diffusion_models/ideogram_4.6_int8_convrot.safetensors" },
+        { "provider": "huggingface", "repo": "ideogram-ai/Ideogram-4.6-dev-Comfy", "path": "diffusion_models/ideogram_4.6_int8_convrot.safetensors" }
+      ],
+      "matchRules": {
+        "exactNames": ["ideogram_4.6_int8_convrot.safetensors"],
+        "requiredTokens": ["ideogram", "4"],
+        "preferredTokens": ["int8", "fp8", "bf16"],
+        "excludeTokens": ["lora", "magic", "vae", "clip"],
+        "extensions": [".safetensors", ".gguf"]
+      }
+    },
+    "qwen3vl_8b_te": {
+      "family": "qwen3vl-8b",
+      "role": "文本编码器",
+      "subdir": "text_encoders",
+      "filename": "qwen3vl_8b_int8_convrot.safetensors",
+      "sizeBytes": 9234179686,
+      "sources": [
+        { "provider": "modelscope", "repo": "Comfy-Org/Qwen3-VL", "path": "text_encoders/qwen3vl_8b_int8_convrot.safetensors" },
+        { "provider": "hf-mirror", "repo": "Comfy-Org/Qwen3-VL", "path": "text_encoders/qwen3vl_8b_int8_convrot.safetensors" },
+        { "provider": "huggingface", "repo": "Comfy-Org/Qwen3-VL", "path": "text_encoders/qwen3vl_8b_int8_convrot.safetensors" }
+      ],
+      "matchRules": {
+        "exactNames": ["qwen3vl_8b_int8_convrot.safetensors"],
+        "requiredTokens": ["qwen", "8b"],
+        "preferredTokens": ["qwen3vl", "int8", "fp8", "bf16"],
+        "excludeTokens": ["lora", "magic", "vae", "4b", "7b"],
+        "extensions": [".safetensors", ".gguf"]
+      }
+    },
+    "ideogram46_magic_lora": {
+      "family": "ideogram-magic-lora",
+      "role": "MagicPrompt LoRA",
+      "subdir": "loras",
+      "filename": "qwen3vl_8b_ideogram_4.6_magic_prompt_lora_bf16.safetensors",
+      "sizeBytes": 858993459,
+      "sources": [
+        { "provider": "hf-mirror", "repo": "ideogram-ai/Ideogram-4.6-dev-Comfy", "path": "loras/qwen3vl_8b_ideogram_4.6_magic_prompt_lora_bf16.safetensors" },
+        { "provider": "huggingface", "repo": "ideogram-ai/Ideogram-4.6-dev-Comfy", "path": "loras/qwen3vl_8b_ideogram_4.6_magic_prompt_lora_bf16.safetensors" }
+      ],
+      "matchRules": {
+        "exactNames": ["qwen3vl_8b_ideogram_4.6_magic_prompt_lora_bf16.safetensors"],
+        "requiredTokens": ["ideogram", "magic", "lora"],
+        "preferredTokens": ["bf16", "fp8"],
+        "excludeTokens": ["vae"],
+        "extensions": [".safetensors"]
+      }
+    },
+    "flux2_vae": {
+      "family": "flux2-vae",
+      "role": "VAE",
+      "subdir": "vae",
+      "filename": "flux2-vae.safetensors",
+      "sizeBytes": 354334801,
+      "sources": [
+        { "provider": "modelscope", "repo": "Comfy-Org/Idol", "path": "vae/flux2-vae.safetensors" },
+        { "provider": "hf-mirror", "repo": "Comfy-Org/Idol", "path": "vae/flux2-vae.safetensors" },
+        { "provider": "huggingface", "repo": "Comfy-Org/Idol", "path": "vae/flux2-vae.safetensors" }
+      ],
+      "matchRules": {
+        "exactNames": ["flux2-vae.safetensors"],
+        "requiredTokens": ["flux2", "vae"],
+        "preferredTokens": ["ae"],
+        "excludeTokens": ["qwen", "lora"],
+        "extensions": [".safetensors"]
+      }
+    },
+    "qwen21_turbo_unet": {
+      "family": "qwen-image-2.1",
+      "role": "主模型",
+      "subdir": "diffusion_models",
+      "filename": "qwen_image_2.1_turbo_int8_convrot.safetensors",
+      "sizeBytes": 8482560409,
+      "sources": [
+        { "provider": "modelscope", "repo": "Comfy-Org/Qwen-Image-2.1", "path": "diffusion_models/qwen_image_2.1_turbo_int8_convrot.safetensors" },
+        { "provider": "hf-mirror", "repo": "Comfy-Org/Qwen-Image-2.1", "path": "diffusion_models/qwen_image_2.1_turbo_int8_convrot.safetensors" },
+        { "provider": "huggingface", "repo": "Comfy-Org/Qwen-Image-2.1", "path": "diffusion_models/qwen_image_2.1_turbo_int8_convrot.safetensors" }
+      ],
+      "matchRules": {
+        "exactNames": ["qwen_image_2.1_turbo_int8_convrot.safetensors"],
+        "requiredTokens": ["qwen", "2", "1"],
+        "preferredTokens": ["turbo", "int8", "fp8", "bf16"],
+        "excludeTokens": ["vae", "lora", "controlnet", "layered"],
+        "extensions": [".safetensors", ".gguf"]
+      }
+    },
+    "qwen21_vae": {
+      "family": "qwen21-vae",
+      "role": "VAE",
+      "subdir": "vae",
+      "filename": "qwen_image_2.1_vae_bf16.safetensors",
+      "sizeBytes": 279172874,
+      "sources": [
+        { "provider": "modelscope", "repo": "Comfy-Org/Qwen-Image-2.1", "path": "vae/qwen_image_2.1_vae_bf16.safetensors" },
+        { "provider": "hf-mirror", "repo": "Comfy-Org/Qwen-Image-2.1", "path": "vae/qwen_image_2.1_vae_bf16.safetensors" },
+        { "provider": "huggingface", "repo": "Comfy-Org/Qwen-Image-2.1", "path": "vae/qwen_image_2.1_vae_bf16.safetensors" }
+      ],
+      "matchRules": {
+        "exactNames": ["qwen_image_2.1_vae_bf16.safetensors"],
+        "requiredTokens": ["qwen", "vae", "2", "1"],
+        "preferredTokens": ["bf16", "fp16"],
+        "excludeTokens": ["layered", "flux"],
+        "extensions": [".safetensors"]
+      }
+    },
+    "qwen_layered_unet": {
+      "family": "qwen-layered",
+      "role": "主模型",
+      "subdir": "diffusion_models",
+      "filename": "qwen_image_layered_bf16.safetensors",
+      "sizeBytes": 15247133900,
+      "sources": [
+        { "provider": "modelscope", "repo": "Comfy-Org/Qwen-Image-Layered_ComfyUI", "path": "split_files/diffusion_models/qwen_image_layered_bf16.safetensors" },
+        { "provider": "hf-mirror", "repo": "Comfy-Org/Qwen-Image-Layered_ComfyUI", "path": "split_files/diffusion_models/qwen_image_layered_bf16.safetensors" },
+        { "provider": "huggingface", "repo": "Comfy-Org/Qwen-Image-Layered_ComfyUI", "path": "split_files/diffusion_models/qwen_image_layered_bf16.safetensors" }
+      ],
+      "matchRules": {
+        "exactNames": ["qwen_image_layered_bf16.safetensors"],
+        "requiredTokens": ["qwen", "layered"],
+        "preferredTokens": ["bf16", "fp8", "int8"],
+        "excludeTokens": ["vae", "lora"],
+        "extensions": [".safetensors", ".gguf"]
+      }
+    },
+    "qwen25vl_7b_te": {
+      "family": "qwen25vl-7b",
+      "role": "文本编码器",
+      "subdir": "text_encoders",
+      "filename": "qwen_2.5_vl_7b_fp8_scaled.safetensors",
+      "sizeBytes": 9384503214,
+      "sources": [
+        { "provider": "modelscope", "repo": "Comfy-Org/HunyuanVideo_1.5_repackaged", "path": "split_files/text_encoders/qwen_2.5_vl_7b_fp8_scaled.safetensors" },
+        { "provider": "hf-mirror", "repo": "Comfy-Org/HunyuanVideo_1.5_repackaged", "path": "split_files/text_encoders/qwen_2.5_vl_7b_fp8_scaled.safetensors" },
+        { "provider": "huggingface", "repo": "Comfy-Org/HunyuanVideo_1.5_repackaged", "path": "split_files/text_encoders/qwen_2.5_vl_7b_fp8_scaled.safetensors" }
+      ],
+      "matchRules": {
+        "exactNames": ["qwen_2.5_vl_7b_fp8_scaled.safetensors"],
+        "requiredTokens": ["qwen", "7b"],
+        "preferredTokens": ["2", "5", "vl", "fp8", "bf16"],
+        "excludeTokens": ["4b", "8b", "vae", "lora"],
+        "extensions": [".safetensors", ".gguf"]
+      }
+    },
+    "qwen_layered_vae": {
+      "family": "qwen-layered-vae",
+      "role": "RGBA VAE",
+      "subdir": "vae",
+      "filename": "qwen_image_layered_vae.safetensors",
+      "sizeBytes": 253860249,
+      "sources": [
+        { "provider": "modelscope", "repo": "Comfy-Org/Qwen-Image-Layered_ComfyUI", "path": "split_files/vae/qwen_image_layered_vae.safetensors" },
+        { "provider": "hf-mirror", "repo": "Comfy-Org/Qwen-Image-Layered_ComfyUI", "path": "split_files/vae/qwen_image_layered_vae.safetensors" },
+        { "provider": "huggingface", "repo": "Comfy-Org/Qwen-Image-Layered_ComfyUI", "path": "split_files/vae/qwen_image_layered_vae.safetensors" }
+      ],
+      "matchRules": {
+        "exactNames": ["qwen_image_layered_vae.safetensors"],
+        "requiredTokens": ["qwen", "layered", "vae"],
+        "preferredTokens": ["rgba"],
+        "excludeTokens": ["flux"],
+        "extensions": [".safetensors"]
+      }
+    }
+  },
+  "workflows": [
+    {
+      "id": "henji_krea2_aesthetic",
+      "name": "Krea 2 美学文生图",
+      "category": "generate",
+      "supportedModes": ["generate"],
+      "tags": ["文生图", "8步Turbo"],
+      "minComfyVersion": "0.49.0",
+      "minVramGB": 12,
+      "nodeCount": 9,
+      "summary": "摄影质感与概念插画，8 步极速出图并自动输出至 PS 新建图层。",
+      "template": {
+        "file": "templates/01-krea2-aesthetic.api.json"
+      },
+      "slots": [
+        { "nodeId": "1", "classType": "UNETLoader", "field": "unet_name", "modelId": "krea2_turbo_unet", "optional": false },
+        { "nodeId": "2", "classType": "CLIPLoader", "field": "clip_name", "modelId": "qwen3vl_4b_te", "optional": false },
+        { "nodeId": "3", "classType": "VAELoader", "field": "vae_name", "modelId": "qwen_image_vae", "optional": false }
+      ]
+    },
+    {
+      "id": "henji_anima_anime",
+      "name": "Anima 二次元动漫",
+      "category": "generate",
+      "supportedModes": ["generate"],
+      "tags": ["二次元", "可选深度控图"],
+      "minComfyVersion": "0.49.0",
+      "minVramGB": 6,
+      "nodeCount": 14,
+      "summary": "2B 轻量动漫与插画专用；可选绑定 PS 深度图层，不绑自动零开销跳过。",
+      "template": {
+        "file": "templates/02-anima-anime.api.json"
+      },
+      "slots": [
+        { "nodeId": "1", "classType": "UNETLoader", "field": "unet_name", "modelId": "anima_base_unet", "optional": false },
+        { "nodeId": "2", "classType": "CLIPLoader", "field": "clip_name", "modelId": "qwen_3_06b_te", "optional": false },
+        { "nodeId": "3", "classType": "VAELoader", "field": "vae_name", "modelId": "qwen_image_vae", "optional": false },
+        { "nodeId": "8", "classType": "ModelPatchLoader", "field": "name", "modelId": "anima_lllite_depth", "optional": true }
+      ]
+    },
+    {
+      "id": "henji_ideogram46_dual",
+      "name": "Ideogram 4.6 生成编辑二合一",
+      "category": "edit",
+      "supportedModes": ["edit", "generate"],
+      "tags": ["生成+编辑", "像素保底"],
+      "minComfyVersion": "0.49.0",
+      "minVramGB": 16,
+      "nodeCount": 28,
+      "summary": "海报文字排版与多轮精修二合一，内置原生 Snapback 像素保底。",
+      "template": {
+        "file": "templates/03-ideogram46-dual.api.json"
+      },
+      "slots": [
+        { "nodeId": "2", "classType": "UNETLoader", "field": "unet_name", "modelId": "ideogram46_unet", "optional": false },
+        { "nodeId": "3", "classType": "CLIPLoader", "field": "clip_name", "modelId": "qwen3vl_8b_te", "optional": false },
+        { "nodeId": "5", "classType": "LoraLoader", "field": "lora_name", "modelId": "ideogram46_magic_lora", "optional": false },
+        { "nodeId": "4", "classType": "VAELoader", "field": "vae_name", "modelId": "flux2_vae", "optional": false }
+      ]
+    },
+    {
+      "id": "henji_qwen21_edit",
+      "name": "Qwen 2.1 编辑与绿膜消除",
+      "category": "edit",
+      "supportedModes": ["edit", "generate"],
+      "tags": ["编辑+消除", "8步Turbo"],
+      "minComfyVersion": "0.49.0",
+      "minVramGB": 16,
+      "nodeCount": 24,
+      "summary": "PS 日常修图主力：选区局部消除重绘、换装换背景与多图参考融合。",
+      "template": {
+        "file": "templates/04-qwen21-edit.api.json"
+      },
+      "slots": [
+        { "nodeId": "2", "classType": "UNETLoader", "field": "unet_name", "modelId": "qwen21_turbo_unet", "optional": false },
+        { "nodeId": "4", "classType": "CLIPLoader", "field": "clip_name", "modelId": "qwen3vl_8b_te", "optional": false },
+        { "nodeId": "5", "classType": "VAELoader", "field": "vae_name", "modelId": "qwen21_vae", "optional": false }
+      ]
+    },
+    {
+      "id": "henji_qwen_layered",
+      "name": "Qwen Layered 多图层透明拆分",
+      "category": "edit",
+      "supportedModes": ["edit"],
+      "tags": ["RGBA拆层", "图层组"],
+      "minComfyVersion": "0.49.0",
+      "minVramGB": 16,
+      "nodeCount": 18,
+      "summary": "单图拆解为多个带透明通道的独立可编辑图层，直接回传 PS 图层组。",
+      "template": {
+        "file": "templates/05-qwen-layered.api.json"
+      },
+      "slots": [
+        { "nodeId": "3", "classType": "UNETLoader", "field": "unet_name", "modelId": "qwen_layered_unet", "optional": false },
+        { "nodeId": "5", "classType": "CLIPLoader", "field": "clip_name", "modelId": "qwen25vl_7b_te", "optional": false },
+        { "nodeId": "6", "classType": "VAELoader", "field": "vae_name", "modelId": "qwen_layered_vae", "optional": false }
+      ]
+    }
+  ]
+}
