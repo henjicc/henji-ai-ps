@@ -21,6 +21,11 @@ import {
 } from "lucide-react";
 import { t } from "../../i18n";
 import { dismissToast, useHostBridge } from "../../webview-bridge/client";
+import {
+  resolveScrubFactor,
+  resolveScrubPixelsPerStep,
+  SCRUB_START_THRESHOLD_PX,
+} from "../utils/numberScrub";
 
 /** Release DOM button focus after mouse clicks so PS shortcuts stay responsive. */
 function blurOnMouseClick(event: ReactMouseEvent<HTMLElement>): void {
@@ -756,8 +761,16 @@ export function PsSliderField({
   onChange: (value: number) => void;
 }) {
   const [editing, setEditing] = useState(false);
+  const [scrubbing, setScrubbing] = useState(false);
   const [draft, setDraft] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
+  const scrubRef = useRef<{
+    pointerId: number;
+    startX: number;
+    lastX: number;
+    accumulated: number;
+    moved: boolean;
+  } | null>(null);
 
   const clampAndCommit = (raw: number) => {
     const clamped = Math.max(min, Math.min(max, roundToStep(raw, step)));
@@ -805,10 +818,61 @@ export function PsSliderField({
           <button
             type="button"
             disabled={disabled}
-            className="ps-slider-num-btn"
-            onClick={() => {
-              setDraft(String(value));
-              setEditing(true);
+            className={`ps-slider-num-btn${scrubbing ? " scrubbing" : ""}`}
+            onPointerDown={(e) => {
+              if (disabled || e.button !== 0) return;
+              e.currentTarget.setPointerCapture(e.pointerId);
+              scrubRef.current = {
+                pointerId: e.pointerId,
+                startX: e.clientX,
+                lastX: e.clientX,
+                accumulated: value,
+                moved: false,
+              };
+            }}
+            onPointerMove={(e) => {
+              const s = scrubRef.current;
+              if (!s || s.pointerId !== e.pointerId) return;
+              if (!s.moved) {
+                if (Math.abs(e.clientX - s.startX) < SCRUB_START_THRESHOLD_PX) {
+                  return;
+                }
+                s.moved = true;
+                s.lastX = e.clientX;
+                setScrubbing(true);
+                return;
+              }
+              const dx = e.clientX - s.lastX;
+              s.lastX = e.clientX;
+              const pxPerStep = resolveScrubPixelsPerStep({ min, max, step });
+              const factor = resolveScrubFactor({
+                shiftKey: e.shiftKey,
+                altKey: e.altKey,
+              });
+              const nextRaw = s.accumulated + (dx / pxPerStep) * step * factor;
+              s.accumulated = Math.max(min, Math.min(max, nextRaw));
+              clampAndCommit(s.accumulated);
+            }}
+            onPointerUp={(e) => {
+              const s = scrubRef.current;
+              if (!s || s.pointerId !== e.pointerId) return;
+              scrubRef.current = null;
+              setScrubbing(false);
+              if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                e.currentTarget.releasePointerCapture(e.pointerId);
+              }
+              if (!s.moved) {
+                setDraft(String(value));
+                setEditing(true);
+              } else {
+                e.currentTarget.blur();
+              }
+            }}
+            onPointerCancel={(e) => {
+              const s = scrubRef.current;
+              if (!s || s.pointerId !== e.pointerId) return;
+              scrubRef.current = null;
+              setScrubbing(false);
             }}
             onWheel={(e) => {
               if (disabled) return;

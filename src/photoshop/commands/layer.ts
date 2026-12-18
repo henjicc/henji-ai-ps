@@ -21,6 +21,7 @@ type LayerBoundsLike = {
 type LayerNodeLike = {
   id: number;
   name: string;
+  visible?: boolean;
   bounds?: {
     left: number;
     right: number;
@@ -962,4 +963,34 @@ export async function applyPlacementMask(
       fallbackMessage: "Failed to apply generated image mask",
     });
   });
+}
+
+/**
+ * Temporarily show or hide a placed result layer (e.g. press-and-hold canvas
+ * before/after comparison from Task Center) without modifying layer selection.
+ */
+export async function setLayerVisibility(
+  layerId: number,
+  visible: boolean,
+  documentId?: number,
+): Promise<boolean> {
+  const doc = getDocumentById(documentId);
+  if (!doc) return false;
+  let updated = false;
+  await runInModal(
+    visible ? "Show Result Layer" : "Hide Result Layer",
+    async () => {
+      if (app.activeDocument?.id !== doc.id) {
+        app.activeDocument = doc;
+      }
+      const target = findLayerById(
+        doc.layers as unknown as readonly LayerNodeLike[] | undefined,
+        layerId,
+      );
+      if (!target) return;
+      target.visible = visible;
+      updated = true;
+    },
+  );
+  return updated;
 }

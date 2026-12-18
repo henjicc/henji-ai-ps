@@ -1,0 +1,24 @@
+export interface ReferenceImageItem {
+  id: string;
+  url: string;
+  name?: string;
+  layerId?: number;
+}
+
+export interface PromptReferenceItem {
+  resourceId: string;
+  label: string;
+  meta?: string;
+  thumbnailSrc?: string;
+  kind: "canvas" | "image";
+}
+
+export interface PromptLayerSuggestionItem {
+  layerId: number;
+  name: string;
+  depth: number;
+}
+
+export type PromptSuggestionEntry =
+  | { kind: "reference"; item: PromptReferenceItem }
+  | { kind: "layer"; layer: PromptLayerSuggestionItem };

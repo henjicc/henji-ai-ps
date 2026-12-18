@@ -5,7 +5,10 @@ import {
   applySelectionAdjustment,
   deleteLayerIfExists,
 } from "../photoshop/commands/erase-mask";
-import type { MaskMode } from "../photoshop/commands/layer";
+import {
+  setLayerVisibility,
+  type MaskMode,
+} from "../photoshop/commands/layer";
 import type { UpscaleDestination } from "../photoshop/commands/upscale-result";
 import {
   getActiveLayersInStackOrder,
@@ -34,6 +37,7 @@ import {
   visibleUpscaleParams,
 } from "../infrastructure/ai-sdk/upscale-models";
 import { sanitizeLogValue } from "../infrastructure/ai-sdk/logger";
+import { estimateModelPrice } from "../infrastructure/ai-sdk/price-estimate";
 import {
   deleteComfyWorkflow,
   listComfyWorkflowRecords,
@@ -58,6 +62,7 @@ import {
   getEraseModelId,
   getProviders,
   getRatioPresets,
+  getShowPriceEstimate,
   getTaskHistoryCacheLimitMb,
   getTaskHistoryPersistenceEnabled,
   getTaskHistoryRetentionHours,
@@ -78,6 +83,7 @@ import {
   setEraseModelId,
   setProviderEnabled,
   setSavedLanguage,
+  setShowPriceEstimate,
   setTaskHistoryCacheLimitMb,
   setTaskHistoryPersistenceEnabled,
   setTaskHistoryRetentionHours,
@@ -320,6 +326,7 @@ async function serializeTask(task: Task): Promise<SerializedTask> {
     errorMessage: task.errorMessage,
     resultUrls: previewUrls,
     currentSelectedIndex: selectedIndex,
+    hasPlacedLayer: task.lastPlacedLayerId != null,
     hasPendingPlacement: task.hasPendingPlacement,
     isOpen: task.isOpen,
     deferredHistory: Boolean(task.deferredHistory),
@@ -486,6 +493,7 @@ export async function buildHostSnapshot(): Promise<HostSnapshot> {
       adjustRatio: isAdjustRatioEnabled(),
       autoAlignment: getAutoAlignmentEnabled(),
       colorCorrection: getColorCorrectionEnabled(),
+      showPriceEstimate: getShowPriceEstimate(),
       persistTaskHistory: getTaskHistoryPersistenceEnabled(),
       taskHistoryRetentionHours: getTaskHistoryRetentionHours(),
       taskHistoryCacheLimitMb: getTaskHistoryCacheLimitMb(),
@@ -687,6 +695,20 @@ async function resolveModelUiStateRpc(
       !(settings.channel?.qualityTextOnly && args.hasImageInputs),
   );
 
+  const priceEstimate = getShowPriceEstimate()
+    ? await estimateModelPrice({
+        model,
+        controls: {
+          ...args.controls,
+          channel: settings.channel?.id,
+          resolution: effectiveResolution as EditGenerateRpcArgs["controls"]["resolution"],
+          modelParams: normalizedModelParams,
+        },
+        isEditMode: args.isEditMode,
+        refImageCount: args.refImageCount ?? (args.hasImageInputs && !args.isEditMode ? 1 : 0),
+      })
+    : null;
+
   return {
     modelId: model.id,
     refImagesEnabled: Boolean(settings.refImagesEnabled),
@@ -707,6 +729,7 @@ async function resolveModelUiStateRpc(
     primaryControls: mapControls("primary"),
     advancedControls: mapControls("advanced"),
     normalizedModelParams,
+    priceEstimate,
   };
 }
 
@@ -976,9 +999,42 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
           emitToast(t("error_export_layer_failed"), "error", "ai-gen-panel");
           return null;
         }
-        return first;
+        return {
+          url: first,
+          name: layerInfos[0].name,
+          layerId: layerInfos[0].id,
+        };
       } catch (e) {
         console.error("[RefImage] layer export failed:", e);
+        emitToast(t("error_export_layer_failed"), "error", "ai-gen-panel");
+        return null;
+      }
+    }
+    case "refImages.exportLayerById": {
+      const layerId = Number(args?.layerId);
+      const sourceDoc = app.activeDocument;
+      if (!sourceDoc || !Number.isFinite(layerId)) {
+        emitToast(t("error_no_doc"), "error", "ai-gen-panel");
+        return null;
+      }
+      const targetDoc = {
+        documentId: sourceDoc.id,
+        width: sourceDoc.width,
+        height: sourceDoc.height,
+      };
+      try {
+        const exported = await quickExportLayersToPngBase64(
+          [layerId],
+          targetDoc,
+        );
+        const first = exported.find((b64): b64 is string => Boolean(b64));
+        if (!first) {
+          emitToast(t("error_export_layer_failed"), "error", "ai-gen-panel");
+          return null;
+        }
+        return { url: first, layerId };
+      } catch (e) {
+        console.error("[RefImage] exportLayerById failed:", e);
         emitToast(t("error_export_layer_failed"), "error", "ai-gen-panel");
         return null;
       }
@@ -1007,6 +1063,11 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
     }
     case "settings.setColorCorrection": {
       setColorCorrectionEnabled(Boolean(args?.enabled));
+      scheduleSnapshotBroadcast();
+      return null;
+    }
+    case "settings.setShowPriceEstimate": {
+      setShowPriceEstimate(Boolean(args?.enabled));
       scheduleSnapshotBroadcast();
       return null;
     }
@@ -1187,6 +1248,16 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
     case "tasks.switchDocument": {
       await activateDocument(Number(args?.documentId));
       return null;
+    }
+    case "tasks.setResultVisible": {
+      const task = useTaskStore.getState().tasks[String(args?.taskId ?? "")];
+      if (!task || task.lastPlacedLayerId == null) return { ok: false };
+      const ok = await setLayerVisibility(
+        task.lastPlacedLayerId,
+        Boolean(args?.visible),
+        task.documentId,
+      );
+      return { ok };
     }
     case "tasks.dismiss": {
       const state = useTaskStore.getState();

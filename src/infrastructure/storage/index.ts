@@ -485,3 +485,14 @@ export async function getComfyUiToken(): Promise<string> {
 export async function saveComfyUiToken(token: string): Promise<void> {
   await saveApiKey("comfyui", token);
 }
+
+const SHOW_PRICE_ESTIMATE_KEY = "show_price_estimate";
+
+export function getShowPriceEstimate(): boolean {
+  const saved = local().getItem(SHOW_PRICE_ESTIMATE_KEY);
+  return saved === null ? true : saved === "true";
+}
+
+export function setShowPriceEstimate(enabled: boolean): void {
+  local().setItem(SHOW_PRICE_ESTIMATE_KEY, enabled ? "true" : "false");
+}

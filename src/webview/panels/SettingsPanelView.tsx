@@ -576,6 +576,17 @@ export function SettingsPanelView({
               <p className="ps-hint">{t("info_ratio_lock")}</p>
             </div>
 
+            <div className="ps-field">
+              <PsCheckbox
+                checked={settings.showPriceEstimate}
+                onChange={(enabled) =>
+                  void rpc("settings.setShowPriceEstimate", { enabled })
+                }
+              >
+                {t("checkbox_show_price_estimate")}
+              </PsCheckbox>
+            </div>
+
             <PsDivider />
 
             <span className="ps-label ps-label-strong">

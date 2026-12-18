@@ -70,6 +70,11 @@ export interface ResolvedUiControl {
   disabledHint?: string;
 }
 
+export interface ResolvedModelPriceEstimate {
+  text: string;
+  title: string;
+}
+
 export interface ResolvedModelUiState {
   modelId: string;
   refImagesEnabled: boolean;
@@ -88,6 +93,7 @@ export interface ResolvedModelUiState {
   primaryControls: ResolvedUiControl[];
   advancedControls: ResolvedUiControl[];
   normalizedModelParams: Record<string, ModelUiControlValue>;
+  priceEstimate: ResolvedModelPriceEstimate | null;
 }
 
 export interface SerializedTask {
@@ -107,6 +113,7 @@ export interface SerializedTask {
   /** Preview-safe URLs (blob: URLs resolved to data: URLs on host). */
   resultUrls: string[];
   currentSelectedIndex: number;
+  hasPlacedLayer: boolean;
   hasPendingPlacement: boolean;
   isOpen: boolean;
   deferredHistory: boolean;
@@ -176,6 +183,7 @@ export interface HostSettingsSnapshot {
   adjustRatio: boolean;
   autoAlignment: boolean;
   colorCorrection: boolean;
+  showPriceEstimate: boolean;
   persistTaskHistory: boolean;
   taskHistoryRetentionHours: number;
   taskHistoryCacheLimitMb: number;
@@ -265,6 +273,7 @@ export interface ResolveModelUiArgs {
   controls: EditControls;
   isEditMode: boolean;
   hasImageInputs: boolean;
+  refImageCount?: number;
 }
 
 export interface ComfyTestResult {

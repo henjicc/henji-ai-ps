@@ -1,18 +1,29 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { EditControls } from "../../features/edit/use-cases/run-edit-generation";
 import type {
   HostSnapshot,
+  LayerListResult,
   ResolvedModelUiState,
 } from "../../webview-bridge/protocol";
 import {
   clearPendingApplyTask,
   rpc,
+  showToast,
   useHostBridge,
 } from "../../webview-bridge/client";
 import { t } from "../../i18n";
-import { PsButton, PsSelect, PsTextarea } from "../components/ui";
-import { ReferenceImagesView } from "../components/ReferenceImagesView";
+import { PsButton, PsSelect, PsTooltip } from "../components/ui";
+import {
+  createRefImageId,
+  ReferenceImagesView,
+} from "../components/ReferenceImagesView";
 import { ModelControlsView } from "../components/ModelControlsView";
+import { PromptEditor } from "../components/prompt-editor/PromptEditor";
+import type {
+  PromptLayerSuggestionItem,
+  PromptReferenceItem,
+  ReferenceImageItem,
+} from "../components/prompt-editor/types";
 
 const FOLLOW_SELECTION = "__follow__";
 
@@ -29,11 +40,15 @@ export function GenerateView({
 
   const [modelId, setModelId] = useState<string>(defaultId);
   const [prompt, setPrompt] = useState("");
-  const [refImages, setRefImages] = useState<string[]>([]);
+  const [promptSyncKey, setPromptSyncKey] = useState(0);
+  const [refImages, setRefImages] = useState<ReferenceImageItem[]>([]);
+  const [previewRefId, setPreviewRefId] = useState<string | null>(null);
   const [ratioMode, setRatioMode] = useState<string>(FOLLOW_SELECTION);
   const [controls, setControls] = useState<EditControls>({});
   const [uiState, setUiState] = useState<ResolvedModelUiState | null>(null);
   const skipInitForModelRef = useRef<string | null>(null);
+  const refImagesRef = useRef(refImages);
+  refImagesRef.current = refImages;
 
   useEffect(() => {
     if (!pendingApplyTask || pendingApplyTask.tabType !== "generate") return;
@@ -42,6 +57,7 @@ export function GenerateView({
     }
     setModelId(pendingApplyTask.modelId);
     setPrompt(pendingApplyTask.prompt);
+    setPromptSyncKey((k) => k + 1);
     setControls(pendingApplyTask.controls || {});
     clearPendingApplyTask(pendingApplyTask.seq);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -78,12 +94,16 @@ export function GenerateView({
     };
   }, [modelId]);
 
-  const hasImageInputs = Boolean(uiState?.refImagesEnabled && refImages.length > 0);
+  const hasImageInputs = Boolean(
+    uiState?.refImagesEnabled && refImages.length > 0,
+  );
   const ratioPresetsKey = snapshot.settings.ratioPresets.join(",");
   const controlsKey = JSON.stringify({
     channel: controls.channel,
     resolution: controls.resolution,
+    qualityHigh: controls.qualityHigh,
     qualitySelect: controls.qualitySelect,
+    quantity: controls.quantity,
     modelParams: controls.modelParams,
   });
 
@@ -95,6 +115,7 @@ export function GenerateView({
       controls,
       isEditMode: false,
       hasImageInputs,
+      refImageCount: refImages.length,
     })
       .then((resolved) => {
         if (cancelled || !resolved) return;
@@ -117,7 +138,9 @@ export function GenerateView({
     modelId,
     controlsKey,
     hasImageInputs,
+    refImages.length,
     snapshot.settings.language,
+    snapshot.settings.showPriceEstimate,
     ratioPresetsKey,
   ]);
 
@@ -125,6 +148,76 @@ export function GenerateView({
     if (patch.channel) setRatioMode(FOLLOW_SELECTION);
     setControls((prev) => ({ ...prev, ...patch }));
   };
+
+  const promptReferences = useMemo<PromptReferenceItem[]>(() => {
+    if (!uiState?.refImagesEnabled) return [];
+    return refImages.map((img, index) => ({
+      resourceId: img.id,
+      label: t("prompt_ref_image", { index: index + 1 }),
+      meta: img.name,
+      thumbnailSrc: img.url,
+      kind: "image",
+    }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [refImages, uiState?.refImagesEnabled, snapshot.settings.language]);
+
+  const loadDocumentLayers = useCallback(async (): Promise<
+    PromptLayerSuggestionItem[]
+  > => {
+    const layers = await rpc<LayerListResult>("models.listDocumentLayers");
+    return (layers || []).map((layer) => ({
+      layerId: layer.id,
+      name: layer.name || `#${layer.id}`,
+      depth: layer.depth,
+    }));
+  }, []);
+
+  const handleSelectLayerForMention = useCallback(
+    async (
+      layer: PromptLayerSuggestionItem,
+    ): Promise<PromptReferenceItem | null> => {
+      const current = refImagesRef.current;
+      const existingIdx = current.findIndex(
+        (item) => item.layerId === layer.layerId,
+      );
+      if (existingIdx >= 0) {
+        const existing = current[existingIdx];
+        return {
+          resourceId: existing.id,
+          label: t("prompt_ref_image", { index: existingIdx + 1 }),
+          meta: existing.name,
+          thumbnailSrc: existing.url,
+          kind: "image",
+        };
+      }
+      const maxImages = uiState?.maxRefImages ?? 0;
+      if (!uiState?.refImagesEnabled || current.length >= maxImages) {
+        showToast(t("ref_limit_reached", { max: maxImages }), "error");
+        return null;
+      }
+      const exported = await rpc<{ url: string; layerId: number } | null>(
+        "refImages.exportLayerById",
+        { layerId: layer.layerId },
+      );
+      if (!exported?.url) return null;
+      const created: ReferenceImageItem = {
+        id: createRefImageId(),
+        url: exported.url,
+        name: layer.name,
+        layerId: layer.layerId,
+      };
+      const next = [...current, created].slice(0, maxImages);
+      setRefImages(next);
+      return {
+        resourceId: created.id,
+        label: t("prompt_ref_image", { index: next.length }),
+        meta: created.name,
+        thumbnailSrc: created.url,
+        kind: "image",
+      };
+    },
+    [uiState?.maxRefImages, uiState?.refImagesEnabled],
+  );
 
   const ratioOptions =
     uiState && uiState.supportedRatios.length > 0
@@ -141,7 +234,9 @@ export function GenerateView({
     void rpc("generate.run", {
       modelId,
       prompt,
-      referenceImages: uiState?.refImagesEnabled ? refImages : [],
+      referenceImages: uiState?.refImagesEnabled
+        ? refImages.map((img) => img.url)
+        : [],
       controls,
       followSelection: ratioMode === FOLLOW_SELECTION,
     });
@@ -174,7 +269,10 @@ export function GenerateView({
             <ReferenceImagesView
               images={refImages}
               maxImages={uiState.maxRefImages}
+              indexOffset={0}
               active={active}
+              previewId={previewRefId}
+              onPreviewIdChange={setPreviewRefId}
               onChange={setRefImages}
             />
           )}
@@ -214,13 +312,19 @@ export function GenerateView({
                 ? t("label_prompt_optional")
                 : t("label_prompt")}
             </span>
-            <PsTextarea
+            <PromptEditor
               value={prompt}
+              externalSyncKey={promptSyncKey}
               placeholder={
                 uiState?.promptOptional
                   ? t("placeholder_prompt_optional")
                   : t("placeholder_prompt")
               }
+              references={promptReferences}
+              canImportLayers={Boolean(uiState?.refImagesEnabled)}
+              onLoadLayers={loadDocumentLayers}
+              onSelectLayer={handleSelectLayerForMention}
+              onPreviewReference={setPreviewRefId}
               onChange={setPrompt}
               onSubmit={handleGenerate}
             />
@@ -237,15 +341,22 @@ export function GenerateView({
       </div>
 
       <div className="ps-footer">
-        <PsButton
-          variant="primary"
-          size="lg"
-          fullWidth
-          disabled={!modelId}
-          onClick={handleGenerate}
-        >
-          {t("btn_generate")}
-        </PsButton>
+        <PsTooltip content={uiState?.priceEstimate?.title} fullWidth>
+          <PsButton
+            variant="primary"
+            size="lg"
+            fullWidth
+            disabled={!modelId}
+            onClick={handleGenerate}
+          >
+            <span>{t("btn_generate")}</span>
+            {uiState?.priceEstimate && (
+              <span className="ps-price-pill">
+                {uiState.priceEstimate.text}
+              </span>
+            )}
+          </PsButton>
+        </PsTooltip>
       </div>
     </div>
   );

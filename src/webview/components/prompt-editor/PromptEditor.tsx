@@ -1,0 +1,489 @@
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+} from "react";
+import { createPortal } from "react-dom";
+import Document from "@tiptap/extension-document";
+import HardBreak from "@tiptap/extension-hard-break";
+import Paragraph from "@tiptap/extension-paragraph";
+import Text from "@tiptap/extension-text";
+import { Placeholder, UndoRedo } from "@tiptap/extensions";
+import { EditorContent, useEditor } from "@tiptap/react";
+import type { Range } from "@tiptap/core";
+import { Crop, Image as ImageIcon, Layers } from "lucide-react";
+import { t } from "../../../i18n";
+import { MediaReferenceExtension } from "./mediaReference";
+import { PromptReferenceRegistry } from "./registry";
+import { plainTextToTiptapDoc, serializePromptForModel } from "./serialize";
+import type {
+  PromptLayerSuggestionItem,
+  PromptReferenceItem,
+  PromptSuggestionEntry,
+} from "./types";
+
+interface SuggestionPopupState {
+  open: boolean;
+  items: PromptSuggestionEntry[];
+  selectedIndex: number;
+  loading: boolean;
+  clientRect: (() => DOMRect | null) | null;
+  selectItem: (entry: PromptSuggestionEntry) => void;
+}
+
+const INITIAL_POPUP: SuggestionPopupState = {
+  open: false,
+  items: [],
+  selectedIndex: 0,
+  loading: false,
+  clientRect: null,
+  selectItem: () => {},
+};
+
+function SuggestionPopup({ state }: { state: SuggestionPopupState }) {
+  const menuRef = useRef<HTMLDivElement>(null);
+  const [style, setStyle] = useState<CSSProperties>({});
+  const { open, clientRect, items } = state;
+
+  useLayoutEffect(() => {
+    if (!open || !clientRect) return;
+    const rect = clientRect();
+    if (!rect) return;
+
+    const menuWidth = Math.min(260, Math.max(180, window.innerWidth - 16));
+    const margin = 8;
+    const left = Math.max(
+      margin,
+      Math.min(window.innerWidth - menuWidth - margin, rect.left),
+    );
+    const spaceBelow = window.innerHeight - rect.bottom - margin;
+    const spaceAbove = rect.top - margin;
+    const openUpward = spaceBelow < 160 && spaceAbove > spaceBelow;
+    const maxHeight = Math.max(
+      110,
+      Math.min(240, openUpward ? spaceAbove : spaceBelow),
+    );
+
+    setStyle({
+      left,
+      width: menuWidth,
+      maxHeight,
+      ...(openUpward
+        ? { bottom: window.innerHeight - rect.top + 4 }
+        : { top: rect.bottom + 4 }),
+    });
+  }, [open, clientRect, items.length]);
+
+  if (!state.open) return null;
+
+  const refItems = state.items.filter(
+    (e): e is Extract<PromptSuggestionEntry, { kind: "reference" }> =>
+      e.kind === "reference",
+  );
+  const layerItems = state.items.filter(
+    (e): e is Extract<PromptSuggestionEntry, { kind: "layer" }> =>
+      e.kind === "layer",
+  );
+
+  let flatIdx = -1;
+
+  return createPortal(
+    <div
+      ref={menuRef}
+      className="ps-mention-menu"
+      role="listbox"
+      style={style}
+      onMouseDown={(e) => e.preventDefault()}
+    >
+      <div className="ps-select-list">
+        {state.items.length === 0 ? (
+          <div className="ps-select-empty">
+            {state.loading
+              ? t("prompt_mention_loading")
+              : t("prompt_mention_empty")}
+          </div>
+        ) : (
+          <>
+            {refItems.length > 0 && (
+              <div>
+                <div className="ps-select-group-label">
+                  {t("prompt_mention_group_refs")}
+                </div>
+                {refItems.map((entry) => {
+                  flatIdx += 1;
+                  const idx = flatIdx;
+                  const active = idx === state.selectedIndex;
+                  const { item } = entry;
+                  return (
+                    <button
+                      key={`ref:${item.resourceId}`}
+                      type="button"
+                      role="option"
+                      aria-selected={active}
+                      className={`ps-mention-option${active ? " active" : ""}`}
+                      onClick={() => state.selectItem(entry)}
+                    >
+                      {item.thumbnailSrc ? (
+                        <img
+                          src={item.thumbnailSrc}
+                          alt=""
+                          className="ps-mention-thumb"
+                          draggable={false}
+                        />
+                      ) : (
+                        <span className="ps-mention-icon">
+                          {item.kind === "canvas" ? (
+                            <Crop size={13} />
+                          ) : (
+                            <ImageIcon size={13} />
+                          )}
+                        </span>
+                      )}
+                      <span className="ps-mention-label">@{item.label}</span>
+                      {item.meta && (
+                        <span className="ps-mention-meta">{item.meta}</span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {layerItems.length > 0 && (
+              <div>
+                <div className="ps-select-group-label">
+                  {t("prompt_mention_group_layers")}
+                </div>
+                {layerItems.map((entry) => {
+                  flatIdx += 1;
+                  const idx = flatIdx;
+                  const active = idx === state.selectedIndex;
+                  const { layer } = entry;
+                  return (
+                    <button
+                      key={`layer:${layer.layerId}`}
+                      type="button"
+                      role="option"
+                      aria-selected={active}
+                      className={`ps-mention-option${active ? " active" : ""}`}
+                      onClick={() => state.selectItem(entry)}
+                    >
+                      <span className="ps-mention-icon">
+                        <Layers size={13} />
+                      </span>
+                      <span
+                        className="ps-mention-label"
+                        style={{
+                          paddingLeft: `${Math.min(layer.depth, 3) * 8}px`,
+                        }}
+                      >
+                        {layer.name}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </>
+        )}
+      </div>
+    </div>,
+    document.body,
+  );
+}
+
+export function PromptEditor({
+  value,
+  externalSyncKey = 0,
+  placeholder,
+  references,
+  canImportLayers = false,
+  onLoadLayers,
+  onSelectLayer,
+  onPreviewReference,
+  onChange,
+  onSubmit,
+}: {
+  value: string;
+  externalSyncKey?: number;
+  placeholder?: string;
+  references: readonly PromptReferenceItem[];
+  canImportLayers?: boolean;
+  onLoadLayers?: () => Promise<PromptLayerSuggestionItem[]>;
+  onSelectLayer?: (
+    layer: PromptLayerSuggestionItem,
+  ) => Promise<PromptReferenceItem | null>;
+  onPreviewReference?: (resourceId: string) => void;
+  onChange: (serialized: string) => void;
+  onSubmit?: () => void;
+}) {
+  const registry = useMemo(() => new PromptReferenceRegistry(), []);
+  const onChangeRef = useRef(onChange);
+  const onSubmitRef = useRef(onSubmit);
+  const placeholderRef = useRef(placeholder ?? "");
+  onChangeRef.current = onChange;
+  onSubmitRef.current = onSubmit;
+  placeholderRef.current = placeholder ?? "";
+
+  registry.canImportLayers = canImportLayers;
+  registry.loadLayers = onLoadLayers;
+  registry.importLayer = onSelectLayer;
+  registry.previewReference = onPreviewReference;
+
+  const [popup, setPopup] = useState<SuggestionPopupState>(INITIAL_POPUP);
+  const popupRef = useRef(popup);
+  popupRef.current = popup;
+
+  const cachedLayersRef = useRef<{
+    fetchedAt: number;
+    layers: PromptLayerSuggestionItem[];
+  }>({ fetchedAt: 0, layers: [] });
+
+  const lastEmittedRef = useRef(value);
+  const lastSyncKeyRef = useRef(externalSyncKey);
+
+  const extensions = useMemo(
+    () => [
+      Document,
+      Paragraph,
+      Text,
+      HardBreak,
+      UndoRedo,
+      Placeholder.configure({
+        placeholder: () => placeholderRef.current,
+      }),
+      MediaReferenceExtension.configure({
+        registry,
+        suggestion: {
+          char: "@",
+          allowedPrefixes: null,
+          allowSpaces: false,
+          items: async ({ query }) => {
+            const q = query.trim().toLowerCase();
+            const refs = registry.getReferences();
+            const refEntries: PromptSuggestionEntry[] = refs
+              .filter((item) => {
+                if (!q) return true;
+                return (
+                  item.label.toLowerCase().includes(q) ||
+                  (item.meta?.toLowerCase().includes(q) ?? false)
+                );
+              })
+              .map((item) => ({ kind: "reference", item }));
+
+            let layerEntries: PromptSuggestionEntry[] = [];
+            if (registry.canImportLayers && registry.loadLayers) {
+              const now = Date.now();
+              if (now - cachedLayersRef.current.fetchedAt > 1500) {
+                try {
+                  const layers = await registry.loadLayers();
+                  cachedLayersRef.current = { fetchedAt: Date.now(), layers };
+                } catch {
+                  cachedLayersRef.current = { fetchedAt: Date.now(), layers: [] };
+                }
+              }
+              layerEntries = cachedLayersRef.current.layers
+                .filter((layer) => !q || layer.name.toLowerCase().includes(q))
+                .slice(0, 12)
+                .map((layer) => ({ kind: "layer", layer }));
+            }
+
+            return [...refEntries, ...layerEntries];
+          },
+          command: ({
+            editor: ed,
+            range,
+            props,
+          }: {
+            editor: ReturnType<typeof useEditor>;
+            range: Range;
+            props: PromptSuggestionEntry;
+          }) => {
+            if (!ed) return;
+            if (props.kind === "reference") {
+              ed.chain()
+                .focus()
+                .insertContentAt(range, [
+                  {
+                    type: "mediaReference",
+                    attrs: {
+                      resourceId: props.item.resourceId,
+                      fallbackLabel: props.item.label,
+                      kind: props.item.kind,
+                    },
+                  },
+                  { type: "text", text: " " },
+                ])
+                .run();
+              return;
+            }
+
+            // PS Layer direct pick: delete `@query` immediately, export layer on
+            // host, and insert the resolved thumbnail chip at the saved caret.
+            const insertPos = range.from;
+            ed.chain().focus().deleteRange(range).run();
+            if (!registry.importLayer) return;
+            void registry.importLayer(props.layer).then((created) => {
+              if (!created || ed.isDestroyed) return;
+              registry.upsertReference(created);
+              const safePos = Math.min(insertPos, ed.state.doc.content.size);
+              ed.chain()
+                .focus()
+                .insertContentAt(safePos, [
+                  {
+                    type: "mediaReference",
+                    attrs: {
+                      resourceId: created.resourceId,
+                      fallbackLabel: created.label,
+                      kind: created.kind,
+                    },
+                  },
+                  { type: "text", text: " " },
+                ])
+                .run();
+            });
+          },
+          render: () => ({
+            onStart: (props) => {
+              cachedLayersRef.current.fetchedAt = 0;
+              setPopup({
+                open: true,
+                items: props.items,
+                selectedIndex: 0,
+                loading: false,
+                clientRect: props.clientRect ?? null,
+                selectItem: (entry) => props.command(entry),
+              });
+            },
+            onUpdate: (props) => {
+              setPopup((prev) => ({
+                open: true,
+                items: props.items,
+                selectedIndex: Math.min(
+                  prev.selectedIndex,
+                  Math.max(0, props.items.length - 1),
+                ),
+                loading: false,
+                clientRect: props.clientRect ?? null,
+                selectItem: (entry) => props.command(entry),
+              }));
+            },
+            onKeyDown: ({ event }) => {
+              const current = popupRef.current;
+              if (!current.open) return false;
+              if (event.key === "Escape") {
+                setPopup(INITIAL_POPUP);
+                return true;
+              }
+              if (current.items.length === 0) return false;
+              if (event.key === "ArrowDown") {
+                event.preventDefault();
+                setPopup((prev) => ({
+                  ...prev,
+                  selectedIndex: (prev.selectedIndex + 1) % prev.items.length,
+                }));
+                return true;
+              }
+              if (event.key === "ArrowUp") {
+                event.preventDefault();
+                setPopup((prev) => ({
+                  ...prev,
+                  selectedIndex:
+                    (prev.selectedIndex - 1 + prev.items.length) %
+                    prev.items.length,
+                }));
+                return true;
+              }
+              if (event.key === "Enter" || event.key === "Tab") {
+                event.preventDefault();
+                const chosen = current.items[current.selectedIndex];
+                if (chosen) current.selectItem(chosen);
+                return true;
+              }
+              return false;
+            },
+            onExit: () => {
+              setPopup(INITIAL_POPUP);
+            },
+          }),
+        },
+      }),
+    ],
+    [registry],
+  );
+
+  const editor = useEditor({
+    extensions,
+    content: plainTextToTiptapDoc(value, references),
+    editorProps: {
+      attributes: {
+        class: "ps-prompt-content",
+        spellcheck: "false",
+      },
+      handleKeyDown: (_view, event) => {
+        if (
+          !popupRef.current.open &&
+          onSubmitRef.current &&
+          (event.ctrlKey || event.metaKey) &&
+          event.key === "Enter"
+        ) {
+          event.preventDefault();
+          onSubmitRef.current();
+          return true;
+        }
+        return false;
+      },
+    },
+    onUpdate: ({ editor: ed }) => {
+      const serialized = serializePromptForModel(
+        ed.getJSON(),
+        (resourceId, fallback) =>
+          registry.resolve(resourceId)?.label ?? fallback,
+      );
+      lastEmittedRef.current = serialized;
+      onChangeRef.current(serialized);
+    },
+  });
+
+  // Sync reference images / reordered indices into registry AND re-emit
+  // serialized prompt so `@图1`/`@图2` updates propagate to submit state.
+  useEffect(() => {
+    registry.setReferences(references);
+    if (!editor || editor.isDestroyed) return;
+    const serialized = serializePromptForModel(
+      editor.getJSON(),
+      (resourceId, fallback) => registry.resolve(resourceId)?.label ?? fallback,
+    );
+    if (serialized !== lastEmittedRef.current) {
+      lastEmittedRef.current = serialized;
+      onChangeRef.current(serialized);
+    }
+  }, [editor, references, registry]);
+
+  // Refresh Placeholder decoration when optional/required or language changes.
+  useEffect(() => {
+    if (!editor || editor.isDestroyed) return;
+    editor.view.dispatch(editor.state.tr);
+  }, [editor, placeholder]);
+
+  // Sync external replacements (e.g. Task Center "apply parameters to panel").
+  useEffect(() => {
+    if (!editor || editor.isDestroyed) return;
+    if (externalSyncKey === lastSyncKeyRef.current) return;
+    lastSyncKeyRef.current = externalSyncKey;
+    lastEmittedRef.current = value;
+    editor.commands.setContent(plainTextToTiptapDoc(value, references), {
+      emitUpdate: false,
+    });
+  }, [editor, externalSyncKey, value, references]);
+
+  return (
+    <div className="ps-prompt-shell">
+      <EditorContent editor={editor} />
+      <SuggestionPopup state={popup} />
+    </div>
+  );
+}

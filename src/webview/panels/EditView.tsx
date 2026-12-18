@@ -1,13 +1,15 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { EditControls } from "../../features/edit/use-cases/run-edit-generation";
 import type { MaskMode } from "../../photoshop/commands/layer";
 import type {
   HostSnapshot,
+  LayerListResult,
   ResolvedModelUiState,
 } from "../../webview-bridge/protocol";
 import {
   clearPendingApplyTask,
   rpc,
+  showToast,
   useHostBridge,
 } from "../../webview-bridge/client";
 import { t } from "../../i18n";
@@ -16,10 +18,21 @@ import {
   PsSegmented,
   PsSelect,
   PsSliderField,
-  PsTextarea,
+  PsTooltip,
 } from "../components/ui";
-import { ReferenceImagesView } from "../components/ReferenceImagesView";
+import {
+  createRefImageId,
+  ReferenceImagesView,
+} from "../components/ReferenceImagesView";
 import { ModelControlsView } from "../components/ModelControlsView";
+import { PromptEditor } from "../components/prompt-editor/PromptEditor";
+import type {
+  PromptLayerSuggestionItem,
+  PromptReferenceItem,
+  ReferenceImageItem,
+} from "../components/prompt-editor/types";
+
+const CANVAS_SELECTION_REF_ID = "__canvas_selection__";
 
 export function EditView({
   snapshot,
@@ -34,7 +47,9 @@ export function EditView({
 
   const [modelId, setModelId] = useState<string>(defaultId);
   const [prompt, setPrompt] = useState("");
-  const [refImages, setRefImages] = useState<string[]>([]);
+  const [promptSyncKey, setPromptSyncKey] = useState(0);
+  const [refImages, setRefImages] = useState<ReferenceImageItem[]>([]);
+  const [previewRefId, setPreviewRefId] = useState<string | null>(null);
   const [maskMode, setMaskMode] = useState<MaskMode>(
     snapshot.settings.editMaskMode,
   );
@@ -42,6 +57,8 @@ export function EditView({
   const [controls, setControls] = useState<EditControls>({});
   const [uiState, setUiState] = useState<ResolvedModelUiState | null>(null);
   const skipInitForModelRef = useRef<string | null>(null);
+  const refImagesRef = useRef(refImages);
+  refImagesRef.current = refImages;
 
   useEffect(() => {
     if (!pendingApplyTask || pendingApplyTask.tabType !== "edit") return;
@@ -50,6 +67,7 @@ export function EditView({
     }
     setModelId(pendingApplyTask.modelId);
     setPrompt(pendingApplyTask.prompt);
+    setPromptSyncKey((k) => k + 1);
     setControls(pendingApplyTask.controls || {});
     if (pendingApplyTask.maskMode) setMaskMode(pendingApplyTask.maskMode);
     if (typeof pendingApplyTask.feather === "number") {
@@ -89,7 +107,9 @@ export function EditView({
   const controlsKey = JSON.stringify({
     channel: controls.channel,
     resolution: controls.resolution,
+    qualityHigh: controls.qualityHigh,
     qualitySelect: controls.qualitySelect,
+    quantity: controls.quantity,
     modelParams: controls.modelParams,
   });
 
@@ -101,6 +121,7 @@ export function EditView({
       controls,
       isEditMode: true,
       hasImageInputs: true,
+      refImageCount: refImages.length,
     })
       .then((resolved) => {
         if (!cancelled && resolved) setUiState(resolved);
@@ -110,18 +131,109 @@ export function EditView({
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [modelId, controlsKey, snapshot.settings.language]);
+  }, [
+    modelId,
+    controlsKey,
+    refImages.length,
+    snapshot.settings.language,
+    snapshot.settings.showPriceEstimate,
+  ]);
 
   const patchControls = (patch: Partial<EditControls>) => {
     setControls((prev) => ({ ...prev, ...patch }));
   };
+
+  // In Edit mode, Image 1 is the active selection/canvas and reference images start at Image 2.
+  const promptReferences = useMemo<PromptReferenceItem[]>(() => {
+    const items: PromptReferenceItem[] = [
+      {
+        resourceId: CANVAS_SELECTION_REF_ID,
+        label: t("prompt_ref_image", { index: 1 }),
+        meta: t("prompt_ref_canvas_meta"),
+        kind: "canvas",
+      },
+    ];
+    if (uiState?.refImagesEnabled) {
+      refImages.forEach((img, index) => {
+        items.push({
+          resourceId: img.id,
+          label: t("prompt_ref_image", { index: index + 2 }),
+          meta: img.name,
+          thumbnailSrc: img.url,
+          kind: "image",
+        });
+      });
+    }
+    return items;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [refImages, uiState?.refImagesEnabled, snapshot.settings.language]);
+
+  const loadDocumentLayers = useCallback(async (): Promise<
+    PromptLayerSuggestionItem[]
+  > => {
+    const layers = await rpc<LayerListResult>("models.listDocumentLayers");
+    return (layers || []).map((layer) => ({
+      layerId: layer.id,
+      name: layer.name || `#${layer.id}`,
+      depth: layer.depth,
+    }));
+  }, []);
+
+  const handleSelectLayerForMention = useCallback(
+    async (
+      layer: PromptLayerSuggestionItem,
+    ): Promise<PromptReferenceItem | null> => {
+      const current = refImagesRef.current;
+      const existingIdx = current.findIndex(
+        (item) => item.layerId === layer.layerId,
+      );
+      if (existingIdx >= 0) {
+        const existing = current[existingIdx];
+        return {
+          resourceId: existing.id,
+          label: t("prompt_ref_image", { index: existingIdx + 2 }),
+          meta: existing.name,
+          thumbnailSrc: existing.url,
+          kind: "image",
+        };
+      }
+      const maxImages = uiState?.maxRefImages ?? 0;
+      if (!uiState?.refImagesEnabled || current.length >= maxImages) {
+        showToast(t("ref_limit_reached", { max: maxImages }), "error");
+        return null;
+      }
+      const exported = await rpc<{ url: string; layerId: number } | null>(
+        "refImages.exportLayerById",
+        { layerId: layer.layerId },
+      );
+      if (!exported?.url) return null;
+      const created: ReferenceImageItem = {
+        id: createRefImageId(),
+        url: exported.url,
+        name: layer.name,
+        layerId: layer.layerId,
+      };
+      const next = [...current, created].slice(0, maxImages);
+      setRefImages(next);
+      return {
+        resourceId: created.id,
+        label: t("prompt_ref_image", { index: next.length + 1 }),
+        meta: created.name,
+        thumbnailSrc: created.url,
+        kind: "image",
+      };
+    },
+    [uiState?.maxRefImages, uiState?.refImagesEnabled],
+  );
 
   const handleGenerate = () => {
     if (!modelId) return;
     void rpc("edit.generate", {
       modelId,
       prompt,
-      referenceImages: uiState?.refImagesEnabled ? refImages : [],
+      referenceImages: uiState?.refImagesEnabled
+        ? refImages.map((img) => img.url)
+        : [],
       controls,
       maskMode,
       feather,
@@ -155,7 +267,10 @@ export function EditView({
             <ReferenceImagesView
               images={refImages}
               maxImages={uiState.maxRefImages}
+              indexOffset={1}
               active={active}
+              previewId={previewRefId}
+              onPreviewIdChange={setPreviewRefId}
               onChange={setRefImages}
             />
           )}
@@ -166,13 +281,21 @@ export function EditView({
                 ? t("label_prompt_optional")
                 : t("label_prompt")}
             </span>
-            <PsTextarea
+            <PromptEditor
               value={prompt}
+              externalSyncKey={promptSyncKey}
               placeholder={
                 uiState?.promptOptional
                   ? t("placeholder_prompt_optional")
                   : t("placeholder_prompt")
               }
+              references={promptReferences}
+              canImportLayers={Boolean(uiState?.refImagesEnabled)}
+              onLoadLayers={loadDocumentLayers}
+              onSelectLayer={handleSelectLayerForMention}
+              onPreviewReference={(id) => {
+                if (id !== CANVAS_SELECTION_REF_ID) setPreviewRefId(id);
+              }}
               onChange={setPrompt}
               onSubmit={handleGenerate}
             />
@@ -218,15 +341,22 @@ export function EditView({
       </div>
 
       <div className="ps-footer">
-        <PsButton
-          variant="primary"
-          size="lg"
-          fullWidth
-          disabled={!modelId}
-          onClick={handleGenerate}
-        >
-          {t("btn_generate")}
-        </PsButton>
+        <PsTooltip content={uiState?.priceEstimate?.title} fullWidth>
+          <PsButton
+            variant="primary"
+            size="lg"
+            fullWidth
+            disabled={!modelId}
+            onClick={handleGenerate}
+          >
+            <span>{t("btn_generate")}</span>
+            {uiState?.priceEstimate && (
+              <span className="ps-price-pill">
+                {uiState.priceEstimate.text}
+              </span>
+            )}
+          </PsButton>
+        </PsTooltip>
       </div>
     </div>
   );

@@ -1,10 +1,11 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ArrowLeftRight,
   ChevronRight,
   Copy,
   CornerUpLeft,
   Download,
+  Eye,
   ListChecks,
   Maximize2,
   X,
@@ -60,6 +61,24 @@ function TaskRowView({
   onOpenPreview: (task: SerializedTask, index: number) => void;
 }) {
   const [loadingAssets, setLoadingAssets] = useState(false);
+  const [comparing, setComparing] = useState(false);
+  const comparingRef = useRef(false);
+
+  const endCompare = () => {
+    if (!comparingRef.current) return;
+    comparingRef.current = false;
+    setComparing(false);
+    void rpc("tasks.setResultVisible", {
+      taskId: task.taskId,
+      visible: true,
+    }).catch(() => {});
+  };
+
+  useEffect(
+    () => () => endCompare(),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  );
 
   const safeCall = (method: string, args?: unknown, errorPrefix?: string) => {
     void rpc(method, args).catch((error) => {
@@ -86,6 +105,37 @@ function TaskRowView({
           )}
         </div>
         <div className="ps-task-actions">
+          {task.hasPlacedLayer && task.isOpen && task.status === "completed" && (
+            <button
+              type="button"
+              className={`ps-btn ps-btn-quiet${comparing ? " ps-btn-compare-active" : ""}`}
+              title={t("task_hold_compare")}
+              onPointerDown={(e) => {
+                if (e.button !== 0) return;
+                e.currentTarget.setPointerCapture(e.pointerId);
+                comparingRef.current = true;
+                setComparing(true);
+                void rpc("tasks.setResultVisible", {
+                  taskId: task.taskId,
+                  visible: false,
+                }).catch(() => {
+                  comparingRef.current = false;
+                  setComparing(false);
+                });
+              }}
+              onPointerUp={(e) => {
+                if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                  e.currentTarget.releasePointerCapture(e.pointerId);
+                }
+                endCompare();
+                e.currentTarget.blur();
+              }}
+              onPointerCancel={endCompare}
+              onLostPointerCapture={endCompare}
+            >
+              <Eye size={13} />
+            </button>
+          )}
           {(task.tabType === "edit" || task.tabType === "generate") && (
             <PsButton
               variant="quiet"

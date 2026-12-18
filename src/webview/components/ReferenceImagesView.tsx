@@ -2,9 +2,15 @@ import { useCallback, useEffect, useState, type DragEvent } from "react";
 import { Layers, Plus, Trash2, X } from "lucide-react";
 import { t } from "../../i18n";
 import { rpc, showToast } from "../../webview-bridge/client";
+import type { ReferenceImageItem } from "./prompt-editor/types";
 import { PsButton, PsLightbox, PsTooltip } from "./ui";
 
 const IMAGE_EXT_RE = /\.(png|jpe?g|webp|bmp|gif|tiff?)$/i;
+let refIdCounter = 0;
+
+export function createRefImageId(): string {
+  return `ref_${++refIdCounter}_${Date.now().toString(36)}`;
+}
 
 function isImageFile(file: File): boolean {
   return file.type.startsWith("image/") || IMAGE_EXT_RE.test(file.name);
@@ -23,21 +29,44 @@ function readFileAsDataUrl(file: File): Promise<string | null> {
 export function ReferenceImagesView({
   images,
   maxImages,
+  indexOffset = 0,
   active = true,
+  previewId,
+  onPreviewIdChange,
   onChange,
 }: {
-  images: string[];
+  images: ReferenceImageItem[];
   maxImages: number;
+  /** 1 in Edit mode (canvas selection occupies Image 1), 0 in Generate mode. */
+  indexOffset?: number;
   active?: boolean;
-  onChange: (images: string[]) => void;
+  previewId?: string | null;
+  onPreviewIdChange?: (id: string | null) => void;
+  onChange: (images: ReferenceImageItem[]) => void;
 }) {
   const [fileDragOver, setFileDragOver] = useState(false);
   const [dragIndex, setDragIndex] = useState<number | null>(null);
   const [dropIndex, setDropIndex] = useState<number | null>(null);
-  const [previewIndex, setPreviewIndex] = useState<number | null>(null);
+  const [localPreviewIndex, setLocalPreviewIndex] = useState<number | null>(null);
 
   const canAdd = images.length < maxImages;
   const overLimit = images.length > maxImages;
+
+  const resolvedPreviewIndex =
+    previewId != null
+      ? (() => {
+          const idx = images.findIndex((item) => item.id === previewId);
+          return idx >= 0 ? idx : null;
+        })()
+      : localPreviewIndex;
+
+  const setPreviewIndex = (nextIdx: number | null) => {
+    if (onPreviewIdChange) {
+      onPreviewIdChange(nextIdx !== null ? (images[nextIdx]?.id ?? null) : null);
+    } else {
+      setLocalPreviewIndex(nextIdx);
+    }
+  };
 
   const appendImageFiles = useCallback(
     async (files: File[]) => {
@@ -48,20 +77,29 @@ export function ReferenceImagesView({
         showToast(t("ref_limit_reached", { max: maxImages }), "error");
         return;
       }
-      const loaded = (
-        await Promise.all(imageFiles.slice(0, remaining).map(readFileAsDataUrl))
-      ).filter((url): url is string => Boolean(url));
-      if (loaded.length > 0) {
-        onChange([...images, ...loaded].slice(0, maxImages));
-        showToast(t("toast_ref_added", { count: loaded.length }), "success");
+      const picked = imageFiles.slice(0, remaining);
+      const loaded = await Promise.all(
+        picked.map(async (file): Promise<ReferenceImageItem | null> => {
+          const url = await readFileAsDataUrl(file);
+          if (!url) return null;
+          return {
+            id: createRefImageId(),
+            url,
+            name: file.name || undefined,
+          };
+        }),
+      );
+      const valid = loaded.filter(
+        (item): item is ReferenceImageItem => item !== null,
+      );
+      if (valid.length > 0) {
+        onChange([...images, ...valid].slice(0, maxImages));
+        showToast(t("toast_ref_added", { count: valid.length }), "success");
       }
     },
     [images, maxImages, onChange],
   );
 
-  // Support Ctrl+V pasting screenshots/images while this tab is visible.
-  // Only intercepts when clipboard actually contains image files; normal text
-  // paste in inputs/textareas is untouched.
   useEffect(() => {
     if (!active) return;
     const onPaste = (event: ClipboardEvent) => {
@@ -91,7 +129,11 @@ export function ReferenceImagesView({
       remaining: maxImages - images.length,
     });
     if (added && added.length > 0) {
-      onChange([...images, ...added].slice(0, maxImages));
+      const items: ReferenceImageItem[] = added.map((url) => ({
+        id: createRefImageId(),
+        url,
+      }));
+      onChange([...images, ...items].slice(0, maxImages));
     }
   };
 
@@ -100,10 +142,20 @@ export function ReferenceImagesView({
       showToast(t("ref_limit_reached", { max: maxImages }), "error");
       return;
     }
-    const exported = await rpc<string | null>("refImages.addFromLayer");
-    if (exported) {
-      onChange([...images, exported].slice(0, maxImages));
-    }
+    const exported = await rpc<
+      string | { url: string; name?: string; layerId?: number } | null
+    >("refImages.addFromLayer");
+    if (!exported) return;
+    const item: ReferenceImageItem =
+      typeof exported === "string"
+        ? { id: createRefImageId(), url: exported }
+        : {
+            id: createRefImageId(),
+            url: exported.url,
+            name: exported.name,
+            layerId: exported.layerId,
+          };
+    onChange([...images, item].slice(0, maxImages));
   };
 
   const handleGridDragOver = (e: DragEvent<HTMLDivElement>) => {
@@ -131,7 +183,13 @@ export function ReferenceImagesView({
   };
 
   const reorderImages = (from: number, to: number) => {
-    if (from === to || from < 0 || to < 0 || from >= images.length || to >= images.length) {
+    if (
+      from === to ||
+      from < 0 ||
+      to < 0 ||
+      from >= images.length ||
+      to >= images.length
+    ) {
       return;
     }
     const next = [...images];
@@ -143,9 +201,11 @@ export function ReferenceImagesView({
   const removeAt = (index: number) => {
     const next = images.filter((_, i) => i !== index);
     onChange(next);
-    if (previewIndex !== null) {
+    if (resolvedPreviewIndex !== null) {
       if (next.length === 0) setPreviewIndex(null);
-      else if (previewIndex >= next.length) setPreviewIndex(next.length - 1);
+      else if (resolvedPreviewIndex >= next.length) {
+        setPreviewIndex(next.length - 1);
+      }
     }
   };
 
@@ -173,54 +233,64 @@ export function ReferenceImagesView({
         onDragLeave={handleGridDragLeave}
         onDrop={handleGridDrop}
       >
-        {images.map((url, index) => (
-          <div
-            className={`ps-ref-item${dragIndex === index ? " dragging" : ""}${dropIndex === index && dragIndex !== index ? " drop-target" : ""}`}
-            key={`${index}_${url.slice(0, 24)}`}
-            draggable
-            onDragStart={(e) => {
-              setDragIndex(index);
-              e.dataTransfer.effectAllowed = "move";
-              e.dataTransfer.setData("text/plain", String(index));
-            }}
-            onDragOver={(e) => {
-              if (dragIndex === null) return;
-              e.preventDefault();
-              e.dataTransfer.dropEffect = "move";
-              if (dropIndex !== index) setDropIndex(index);
-            }}
-            onDrop={(e) => {
-              if (dragIndex === null) return;
-              e.preventDefault();
-              e.stopPropagation();
-              reorderImages(dragIndex, index);
-              setDragIndex(null);
-              setDropIndex(null);
-            }}
-            onDragEnd={() => {
-              setDragIndex(null);
-              setDropIndex(null);
-            }}
-            onClick={() => setPreviewIndex(index)}
-            title={t("ref_preview")}
-          >
-            <img src={url} alt="" className="ps-ref-thumb" draggable={false} />
-            {images.length > 1 && (
-              <span className="ps-ref-index">{index + 1}</span>
-            )}
-            <button
-              type="button"
-              className="ps-ref-remove"
-              onClick={(e) => {
-                e.stopPropagation();
-                removeAt(index);
+        {images.map((item, index) => {
+          const displayNum = index + 1 + indexOffset;
+          const refLabel = t("prompt_ref_image", { index: displayNum });
+          const title = item.name ? `@${refLabel} · ${item.name}` : `@${refLabel}`;
+          return (
+            <div
+              className={`ps-ref-item${dragIndex === index ? " dragging" : ""}${dropIndex === index && dragIndex !== index ? " drop-target" : ""}`}
+              key={item.id}
+              draggable
+              onDragStart={(e) => {
+                setDragIndex(index);
+                e.dataTransfer.effectAllowed = "move";
+                e.dataTransfer.setData("text/plain", String(index));
               }}
-              title={t("btn_delete")}
+              onDragOver={(e) => {
+                if (dragIndex === null) return;
+                e.preventDefault();
+                e.dataTransfer.dropEffect = "move";
+                if (dropIndex !== index) setDropIndex(index);
+              }}
+              onDrop={(e) => {
+                if (dragIndex === null) return;
+                e.preventDefault();
+                e.stopPropagation();
+                reorderImages(dragIndex, index);
+                setDragIndex(null);
+                setDropIndex(null);
+              }}
+              onDragEnd={() => {
+                setDragIndex(null);
+                setDropIndex(null);
+              }}
+              onClick={() => setPreviewIndex(index)}
+              title={title}
             >
-              <X size={11} />
-            </button>
-          </div>
-        ))}
+              <img
+                src={item.url}
+                alt=""
+                className="ps-ref-thumb"
+                draggable={false}
+              />
+              {(images.length > 1 || indexOffset > 0) && (
+                <span className="ps-ref-index">{displayNum}</span>
+              )}
+              <button
+                type="button"
+                className="ps-ref-remove"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  removeAt(index);
+                }}
+                title={t("btn_delete")}
+              >
+                <X size={11} />
+              </button>
+            </div>
+          );
+        })}
         {canAdd && (
           <>
             <PsTooltip content={t("ref_add_from_files")}>
@@ -251,10 +321,10 @@ export function ReferenceImagesView({
         )}
       </div>
 
-      {previewIndex !== null && (
+      {resolvedPreviewIndex !== null && (
         <PsLightbox
-          images={images}
-          index={previewIndex}
+          images={images.map((item) => item.url)}
+          index={resolvedPreviewIndex}
           onIndexChange={setPreviewIndex}
           onClose={() => setPreviewIndex(null)}
           renderActions={(idx) => (
