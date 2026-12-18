@@ -9,8 +9,15 @@ import {
 } from "./document-identity";
 import {
   REGISTRATION_FRAME_MAX_EDGE,
+  resizeRegistrationFrameToMaxEdge,
   type RegistrationFrame,
 } from "../../core/registration";
+import { encodeJpeg } from "../../shared/utils/jpeg-encoder";
+import { uint8ArrayToDataUrl } from "../../infrastructure/comfyui/png-encoder";
+
+const STANDARD_SRGB_PROFILE = "sRGB IEC61966-2.1";
+const SELECTION_MAX_PIXELS = 36_000_000;
+const SELECTION_JPEG_QUALITY = 92;
 
 export interface SelectionBounds {
   left: number;
@@ -32,6 +39,22 @@ export interface SelectionCapture {
   registrationReference: RegistrationFrame | null;
 }
 
+interface RawImagingSelectionRead {
+  width: number;
+  height: number;
+  components: number;
+  data: Uint8Array | Uint16Array | Float32Array;
+  sourceBounds: { left: number; top: number; right: number; bottom: number };
+  level: number;
+}
+
+class DocumentIdentityError extends Error {
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause));
+    this.name = "DocumentIdentityError";
+  }
+}
+
 function findDocument(documentId?: number) {
   return documentId
     ? app.documents.find((candidate) => candidate.id === documentId) ?? null
@@ -50,6 +73,353 @@ function readNumericField(value: unknown): number | null {
     return (value as { _value: number })._value;
   }
   return null;
+}
+
+function computeCaptureTargetSize(
+  width: number,
+  height: number,
+  maxEdge?: number,
+): { width: number; height: number } {
+  const safeW = Math.max(1, Math.round(width));
+  const safeH = Math.max(1, Math.round(height));
+
+  if (maxEdge && Math.max(safeW, safeH) > maxEdge) {
+    const scale = maxEdge / Math.max(safeW, safeH);
+    return {
+      width: Math.max(1, Math.floor(safeW * scale)),
+      height: Math.max(1, Math.floor(safeH * scale)),
+    };
+  }
+  if (safeW * safeH > SELECTION_MAX_PIXELS) {
+    const scale = Math.sqrt(SELECTION_MAX_PIXELS / (safeW * safeH));
+    return {
+      width: Math.max(1, Math.floor(safeW * scale)),
+      height: Math.max(1, Math.floor(safeH * scale)),
+    };
+  }
+  return { width: safeW, height: safeH };
+}
+
+function toUint8Pixels(
+  raw: Uint8Array | Uint16Array | Float32Array,
+): Uint8Array {
+  if (raw instanceof Uint8Array) return raw;
+  const out = new Uint8Array(raw.length);
+  if (raw instanceof Uint16Array) {
+    for (let i = 0; i < raw.length; i += 1) {
+      out[i] = Math.round((raw[i] * 255) / 65535);
+    }
+    return out;
+  }
+  for (let i = 0; i < raw.length; i += 1) {
+    out[i] = Math.max(0, Math.min(255, Math.round(raw[i] * 255)));
+  }
+  return out;
+}
+
+function normalizeToWhiteMattedRgb(
+  raw: Uint8Array | Uint16Array | Float32Array,
+  width: number,
+  height: number,
+  components: number,
+): Uint8Array {
+  const bytes = toUint8Pixels(raw);
+  const pixelCount = width * height;
+  if (components === 3 && bytes.byteLength >= pixelCount * 3) {
+    return bytes.byteLength === pixelCount * 3
+      ? bytes
+      : bytes.subarray(0, pixelCount * 3);
+  }
+
+  const rgb = new Uint8Array(pixelCount * 3);
+  if (components === 4 && bytes.byteLength >= pixelCount * 4) {
+    for (let i = 0; i < pixelCount; i += 1) {
+      const src = i * 4;
+      const dst = i * 3;
+      const alpha = bytes[src + 3];
+      if (alpha === 255) {
+        rgb[dst] = bytes[src];
+        rgb[dst + 1] = bytes[src + 1];
+        rgb[dst + 2] = bytes[src + 2];
+      } else if (alpha === 0) {
+        rgb[dst] = 255;
+        rgb[dst + 1] = 255;
+        rgb[dst + 2] = 255;
+      } else {
+        const inv = 255 - alpha;
+        rgb[dst] = Math.round((bytes[src] * alpha + 255 * inv) / 255);
+        rgb[dst + 1] = Math.round((bytes[src + 1] * alpha + 255 * inv) / 255);
+        rgb[dst + 2] = Math.round((bytes[src + 2] * alpha + 255 * inv) / 255);
+      }
+    }
+    return rgb;
+  }
+
+  if (components === 2 && bytes.byteLength >= pixelCount * 2) {
+    for (let i = 0; i < pixelCount; i += 1) {
+      const gray = bytes[i * 2];
+      const alpha = bytes[i * 2 + 1];
+      const v =
+        alpha === 255
+          ? gray
+          : alpha === 0
+            ? 255
+            : Math.round((gray * alpha + 255 * (255 - alpha)) / 255);
+      const dst = i * 3;
+      rgb[dst] = v;
+      rgb[dst + 1] = v;
+      rgb[dst + 2] = v;
+    }
+    return rgb;
+  }
+
+  if (components === 1 && bytes.byteLength >= pixelCount) {
+    for (let i = 0; i < pixelCount; i += 1) {
+      const v = bytes[i];
+      const dst = i * 3;
+      rgb[dst] = v;
+      rgb[dst + 1] = v;
+      rgb[dst + 2] = v;
+    }
+    return rgb;
+  }
+
+  rgb.fill(255);
+  return rgb;
+}
+
+function boundsMatchExactly(
+  actual: { left: number; top: number; right: number; bottom: number },
+  requested: SelectionBounds,
+): boolean {
+  return (
+    Math.abs(actual.left - requested.left) < 1e-3 &&
+    Math.abs(actual.top - requested.top) < 1e-3 &&
+    Math.abs(actual.right - requested.right) < 1e-3 &&
+    Math.abs(actual.bottom - requested.bottom) < 1e-3
+  );
+}
+
+/**
+ * Restore pixels returned by `imaging.getPixels` (which Photoshop trims around
+ * transparent edges and may read from a pyramid level) into an exact
+ * `targetWidth x targetHeight` white-matted sRGB buffer matching `requested`.
+ */
+function restoreSelectionRgbToWhiteCanvas(
+  read: RawImagingSelectionRead | null,
+  requested: SelectionBounds,
+  targetWidth: number,
+  targetHeight: number,
+): Uint8Array {
+  const outLen = targetWidth * targetHeight * 3;
+  if (!read || read.width <= 0 || read.height <= 0) {
+    const blank = new Uint8Array(outLen);
+    blank.fill(255);
+    return blank;
+  }
+
+  const srcRgb = normalizeToWhiteMattedRgb(
+    read.data,
+    read.width,
+    read.height,
+    read.components,
+  );
+  const level = Math.max(0, read.level || 0);
+  if (
+    level === 0 &&
+    read.width === targetWidth &&
+    read.height === targetHeight &&
+    boundsMatchExactly(read.sourceBounds, requested)
+  ) {
+    return srcRgb;
+  }
+
+  const out = new Uint8Array(outLen);
+  out.fill(255);
+
+  const levelScale = 2 ** level;
+  const actualLeft = read.sourceBounds.left * levelScale;
+  const actualTop = read.sourceBounds.top * levelScale;
+  const actualRight = read.sourceBounds.right * levelScale;
+  const actualBottom = read.sourceBounds.bottom * levelScale;
+
+  const dstLeft =
+    ((actualLeft - requested.left) / requested.width) * targetWidth;
+  const dstTop =
+    ((actualTop - requested.top) / requested.height) * targetHeight;
+  const dstWidth =
+    ((actualRight - actualLeft) / requested.width) * targetWidth;
+  const dstHeight =
+    ((actualBottom - actualTop) / requested.height) * targetHeight;
+  if (dstWidth <= 0 || dstHeight <= 0) return out;
+
+  const xStart = Math.max(0, Math.floor(dstLeft));
+  const yStart = Math.max(0, Math.floor(dstTop));
+  const xEnd = Math.min(targetWidth, Math.ceil(dstLeft + dstWidth));
+  const yEnd = Math.min(targetHeight, Math.ceil(dstTop + dstHeight));
+  const maxSrcX = read.width - 1;
+  const maxSrcY = read.height - 1;
+
+  for (let y = yStart; y < yEnd; y += 1) {
+    const v = Math.max(
+      0,
+      Math.min(
+        maxSrcY,
+        ((y + 0.5 - dstTop) / dstHeight) * read.height - 0.5,
+      ),
+    );
+    const y0 = Math.floor(v);
+    const y1 = Math.min(maxSrcY, y0 + 1);
+    const fy = v - y0;
+    const invFy = 1 - fy;
+
+    for (let x = xStart; x < xEnd; x += 1) {
+      const u = Math.max(
+        0,
+        Math.min(
+          maxSrcX,
+          ((x + 0.5 - dstLeft) / dstWidth) * read.width - 0.5,
+        ),
+      );
+      const x0 = Math.floor(u);
+      const x1 = Math.min(maxSrcX, x0 + 1);
+      const fx = u - x0;
+      const invFx = 1 - fx;
+
+      const i00 = (y0 * read.width + x0) * 3;
+      const i10 = (y0 * read.width + x1) * 3;
+      const i01 = (y1 * read.width + x0) * 3;
+      const i11 = (y1 * read.width + x1) * 3;
+      const dst = (y * targetWidth + x) * 3;
+
+      for (let c = 0; c < 3; c += 1) {
+        const top = srcRgb[i00 + c] * invFx + srcRgb[i10 + c] * fx;
+        const bot = srcRgb[i01 + c] * invFx + srcRgb[i11 + c] * fx;
+        out[dst + c] = Math.round(top * invFy + bot * fy);
+      }
+    }
+  }
+
+  return out;
+}
+
+async function captureSelectionViaImaging(
+  bounds: SelectionBounds,
+  maxEdge: number | undefined,
+  registrationMaxEdge: number,
+  documentId?: number,
+  expectedSize?: { width: number; height: number },
+): Promise<SelectionCapture> {
+  let clampedBounds: SelectionBounds | null = null;
+  let targetSize = { width: 1, height: 1 };
+  let pixelRead: RawImagingSelectionRead | null = null;
+
+  await core.executeAsModal(
+    async () => {
+      const target: DocumentTargetSnapshot | undefined = documentId
+        ? { documentId, ...expectedSize }
+        : expectedSize && app.activeDocument
+          ? { documentId: app.activeDocument.id, ...expectedSize }
+          : undefined;
+      let doc;
+      try {
+        doc = assertDocumentMatchesSnapshot(
+          findDocument(target?.documentId),
+          target,
+        );
+      } catch (identityErr) {
+        throw new DocumentIdentityError(identityErr);
+      }
+
+      const left = Math.max(0, Math.min(doc.width, Math.floor(bounds.left)));
+      const top = Math.max(0, Math.min(doc.height, Math.floor(bounds.top)));
+      const right = Math.max(left, Math.min(doc.width, Math.ceil(bounds.right)));
+      const bottom = Math.max(
+        top,
+        Math.min(doc.height, Math.ceil(bounds.bottom)),
+      );
+      if (right <= left || bottom <= top) return;
+
+      clampedBounds = {
+        left,
+        top,
+        right,
+        bottom,
+        width: right - left,
+        height: bottom - top,
+      };
+      targetSize = computeCaptureTargetSize(
+        clampedBounds.width,
+        clampedBounds.height,
+        maxEdge,
+      );
+
+      // Read composite pixels directly without mutating document bounds,
+      // layer stack, active tab, or history (eliminates canvas flicker/zoom jump).
+      const result = await imaging.getPixels({
+        documentID: doc.id,
+        sourceBounds: { left, top, right, bottom },
+        targetSize,
+        colorSpace: "RGB",
+        colorProfile: STANDARD_SRGB_PROFILE,
+        componentSize: 8,
+        applyAlpha: true,
+      });
+
+      const imageData = result?.imageData;
+      if (!imageData) return;
+      try {
+        if (imageData.width <= 0 || imageData.height <= 0) return;
+        const raw = await imageData.getData({ chunky: true });
+        const copied =
+          raw instanceof Uint8Array
+            ? new Uint8Array(raw)
+            : raw instanceof Uint16Array
+              ? new Uint16Array(raw)
+              : new Float32Array(raw);
+        pixelRead = {
+          width: imageData.width,
+          height: imageData.height,
+          components: imageData.components,
+          data: copied,
+          sourceBounds: result.sourceBounds ?? { left, top, right, bottom },
+          level: result.level ?? 0,
+        };
+      } finally {
+        await imageData.dispose?.();
+      }
+    },
+    { commandName: "Get Selection Image" },
+  );
+
+  if (!clampedBounds) {
+    return { base64: null, registrationReference: null };
+  }
+
+  const rgb = restoreSelectionRgbToWhiteCanvas(
+    pixelRead,
+    clampedBounds,
+    targetSize.width,
+    targetSize.height,
+  );
+  const registrationReference = resizeRegistrationFrameToMaxEdge(
+    {
+      width: targetSize.width,
+      height: targetSize.height,
+      data: rgb,
+      components: 3,
+    },
+    registrationMaxEdge,
+  );
+  const jpegBytes = encodeJpeg(
+    rgb,
+    targetSize.width,
+    targetSize.height,
+    SELECTION_JPEG_QUALITY,
+    3,
+  );
+  const base64 = uint8ArrayToDataUrl(jpegBytes, "image/jpeg");
+  return { base64, registrationReference };
 }
 
 async function captureCroppedRegistrationFrame(
@@ -74,7 +444,7 @@ async function captureCroppedRegistrationFrame(
     },
     targetSize,
     colorSpace: "RGB",
-    colorProfile: "sRGB IEC61966-2.1",
+    colorProfile: STANDARD_SRGB_PROFILE,
     componentSize: 8,
     applyAlpha: true,
   });
@@ -157,7 +527,11 @@ export async function readSelectionBounds(
     }
 
     const descriptor = result[0] as Record<string, unknown> | null | undefined;
-    if (!descriptor || typeof descriptor !== "object" || Array.isArray(descriptor)) {
+    if (
+      !descriptor ||
+      typeof descriptor !== "object" ||
+      Array.isArray(descriptor)
+    ) {
       return {
         status: "error",
         message: "Unrecognized selection descriptor response",
@@ -252,23 +626,17 @@ export async function getSelectionBounds(
   return read.status === "bounds" ? read.bounds : null;
 }
 
-/** Capture the current selection as a JPEG base64 data URL (history-suspended).
- *  @param maxEdge If provided, downscale the API input to this edge.
- *  @param registrationMaxEdge Independently controls the saved alignment frame. */
-export async function getSelectionCapture(
-  maxEdge?: number,
-  registrationMaxEdge = REGISTRATION_FRAME_MAX_EDGE,
+/**
+ * Legacy fallback for exotic document modes where `imaging.getPixels` is
+ * unavailable or rejected by Photoshop (e.g. unsupported color modes).
+ */
+async function captureSelectionViaLegacyCrop(
+  bounds: SelectionBounds,
+  maxEdge: number | undefined,
+  registrationMaxEdge: number,
   documentId?: number,
   expectedSize?: { width: number; height: number },
 ): Promise<SelectionCapture> {
-  console.log("getSelectionBase64 called");
-  const bounds = await getSelectionBounds(documentId, expectedSize);
-  if (!bounds) {
-    console.log("No selection bounds found.");
-    return { base64: null, registrationReference: null };
-  }
-  console.log("Selection bounds:", bounds);
-
   let base64: string | null = null;
   let registrationReference: RegistrationFrame | null = null;
   /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -301,11 +669,6 @@ export async function getSelectionCapture(
         }
 
         try {
-          // 1. Best-effort Merge Visible (duplicate) when multiple layers exist.
-          // Photoshop disables `mergeVisible` on single-layer / locked Background
-          // documents (returning a localized "not currently available" error
-          // descriptor), which is harmless because crop + flatten below already
-          // builds the exact composite inside the suspended history scope.
           const layerCount = Array.isArray((doc as any).layers)
             ? (doc as any).layers.length
             : 2;
@@ -323,7 +686,6 @@ export async function getSelectionCapture(
             }
           }
 
-          // 2. Crop to selection (runtime accepts a plain bounds object)
           await doc.crop({
             left: bounds.left,
             top: bounds.top,
@@ -331,30 +693,15 @@ export async function getSelectionCapture(
             bottom: bounds.bottom,
           } as any);
 
-          // 2.5 Resize if exceeds maxEdge or the shared 36MP limit
-          const currentWidth = doc.width;
-          const currentHeight = doc.height;
-          const maxPixels = 36000000;
-
-          if (maxEdge && Math.max(currentWidth, currentHeight) > maxEdge) {
-            const scale = maxEdge / Math.max(currentWidth, currentHeight);
-            const newWidth = Math.floor(currentWidth * scale);
-            const newHeight = Math.floor(currentHeight * scale);
-            console.log(
-              `[selection] maxEdge resize ${currentWidth}x${currentHeight} -> ${newWidth}x${newHeight}`,
-            );
-            await doc.resizeImage(newWidth, newHeight);
-          } else if (currentWidth * currentHeight > maxPixels) {
-            const scale = Math.sqrt(maxPixels / (currentWidth * currentHeight));
-            const newWidth = Math.floor(currentWidth * scale);
-            const newHeight = Math.floor(currentHeight * scale);
-            console.log(
-              `Image too large (${currentWidth}x${currentHeight}), resizing to ${newWidth}x${newHeight}`,
-            );
-            await doc.resizeImage(newWidth, newHeight);
+          const targetSize = computeCaptureTargetSize(
+            doc.width,
+            doc.height,
+            maxEdge,
+          );
+          if (targetSize.width !== doc.width || targetSize.height !== doc.height) {
+            await doc.resizeImage(targetSize.width, targetSize.height);
           }
 
-          // 3. Flatten (handles transparency and composites remaining layers)
           const singleBackgroundOnly =
             Array.isArray((doc as any).layers) &&
             (doc as any).layers.length === 1 &&
@@ -363,8 +710,6 @@ export async function getSelectionCapture(
             await doc.flatten();
           }
 
-          // Capture registration pixels while the document is still the exact
-          // cropped/resized composite that will be encoded and sent to the API.
           try {
             registrationReference = await captureCroppedRegistrationFrame(
               registrationMaxEdge,
@@ -377,7 +722,6 @@ export async function getSelectionCapture(
             );
           }
 
-          // 4. Save to temp file
           const tempFolder = await fs.getTemporaryFolder();
           tempFile = await tempFolder.createFile(`sel_temp_${Date.now()}.jpg`, {
             overwrite: true,
@@ -421,23 +765,11 @@ export async function getSelectionCapture(
       { commandName: "Get Selection Image" },
     );
 
-    // Read file outside modal scope to minimize locking time
     if (tempFile) {
       const rawData = await tempFile.read({ format: formats.binary });
       const data = rawData.binary_data || rawData;
-
-      let binary = "";
-      const bytes = new Uint8Array(data);
-      const len = bytes.byteLength;
-      for (let i = 0; i < len; i++) {
-        binary += String.fromCharCode(bytes[i]);
-      }
-      base64 = "data:image/jpeg;base64," + btoa(binary);
-      console.log("Selection image base64 ready, length:", base64.length);
+      base64 = uint8ArrayToDataUrl(new Uint8Array(data), "image/jpeg");
     }
-  } catch (e) {
-    console.error("Failed to capture selection:", e);
-    throw e;
   } finally {
     if (tempFile) {
       try {
@@ -449,6 +781,54 @@ export async function getSelectionCapture(
   }
 
   return { base64, registrationReference };
+}
+
+/**
+ * Capture the selection (or caller-supplied bounds) as a high-quality JPEG data URL.
+ * Uses the non-destructive Photoshop Imaging API as primary path so the live
+ * canvas never crops, flickers, or shifts viewport zoom/pan; falls back to
+ * history-suspended crop only when `imaging.getPixels` is unavailable or unsupported.
+ */
+export async function getSelectionCapture(
+  maxEdge?: number,
+  registrationMaxEdge = REGISTRATION_FRAME_MAX_EDGE,
+  documentId?: number,
+  expectedSize?: { width: number; height: number },
+  explicitBounds?: SelectionBounds,
+): Promise<SelectionCapture> {
+  const bounds =
+    explicitBounds ?? (await getSelectionBounds(documentId, expectedSize));
+  if (!bounds || bounds.width <= 0 || bounds.height <= 0) {
+    return { base64: null, registrationReference: null };
+  }
+
+  if (typeof imaging?.getPixels === "function") {
+    try {
+      return await captureSelectionViaImaging(
+        bounds,
+        maxEdge,
+        registrationMaxEdge,
+        documentId,
+        expectedSize,
+      );
+    } catch (error) {
+      if (error instanceof DocumentIdentityError) {
+        throw new Error(error.message);
+      }
+      console.warn(
+        "[selection] Imaging API capture unavailable, falling back to legacy crop:",
+        error,
+      );
+    }
+  }
+
+  return captureSelectionViaLegacyCrop(
+    bounds,
+    maxEdge,
+    registrationMaxEdge,
+    documentId,
+    expectedSize,
+  );
 }
 
 /** Capture only the encoded selection for callers that do not need alignment. */

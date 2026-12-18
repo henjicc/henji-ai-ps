@@ -17,11 +17,7 @@ import {
   captureComfyLayer,
   computeComfyModelSize,
 } from "../../photoshop/queries/comfy-capture";
-import {
-  setSelection,
-  selectAll,
-  clearSelection,
-} from "../../photoshop/commands/selection";
+import { setSelection } from "../../photoshop/commands/selection";
 import { adaptSizeForApi } from "../../shared/utils";
 import {
   findClosestRatio,
@@ -287,32 +283,29 @@ export async function runGeneration(
       ? getSelectionBounds(targetDocumentId, targetDocumentSize)
       : getSelectionBounds(targetDocumentId);
   let bounds = await readBounds();
-  let isAutoSelectAll = false;
-  const clearAutoSelection = async () => {
-    if (!isAutoSelectAll) return;
-    isAutoSelectAll = false;
-    try {
-      await clearSelection(targetDocumentId);
-    } catch (error) {
-      console.warn("[Generate] Failed to clear auto-created selection:", error);
-    }
-  };
+  const hasUserSelection = bounds !== null;
   if (!bounds) {
-    isAutoSelectAll = true;
-    try {
-      if (targetDocumentSize) {
-        await selectAll(targetDocumentId, targetDocumentSize);
-      } else {
-        await selectAll(targetDocumentId);
-      }
-      bounds = await readBounds();
-      if (!bounds) {
-        throw new Error(t("error_no_selection"));
-      }
-    } catch (error) {
-      await clearAutoSelection();
-      throw error;
+    const docSize = getDocumentSize(targetDocumentId);
+    if (!docSize) {
+      throw new Error(
+        targetDocumentId ? "Target document is not open" : t("error_no_doc"),
+      );
     }
+    if (
+      targetDocumentSize &&
+      (docSize.width !== targetDocumentSize.width ||
+        docSize.height !== targetDocumentSize.height)
+    ) {
+      throw new Error("Target document dimensions changed");
+    }
+    bounds = {
+      left: 0,
+      top: 0,
+      right: docSize.width,
+      bottom: docSize.height,
+      width: docSize.width,
+      height: docSize.height,
+    };
   }
 
   const rawWidth = Math.max(1, bounds.width);
@@ -326,55 +319,55 @@ export async function runGeneration(
   let selectionImage: string | null = null;
   let registrationReference: RegistrationFrame | null = null;
 
-  try {
-    if (snapRatio) {
-      // Edit gates model-specific ratios behind `useModelRatios`; Generate (text-to-image)
-      // always prefers the model's own ratio list when present (matches original generate_tab.js).
-      const useSupportedRatios = isEditMode
-        ? caps.useModelRatios === true
-        : true;
-      const ratioList =
-        preflightRatios ||
-        (useSupportedRatios &&
-        Array.isArray(settings.supportedRatios) &&
-        settings.supportedRatios.length > 0
-          ? settings.supportedRatios
-          : null);
-      const closest = findClosestRatio(rawWidth, rawHeight, ratioList);
-      if (closest) {
-        if (preflightRatios) {
-          resolvedAspectRatio = closest.ratioStr;
-        }
-        const expanded = expandToRatio(width, height, closest.ratio);
-        const centerX = bounds.left + bounds.width / 2;
-        const centerY = bounds.top + bounds.height / 2;
-        let newLeft = Math.round(centerX - expanded.width / 2);
-        let newTop = Math.round(centerY - expanded.height / 2);
+  if (snapRatio) {
+    // Edit gates model-specific ratios behind `useModelRatios`; Generate (text-to-image)
+    // always prefers the model's own ratio list when present (matches original generate_tab.js).
+    const useSupportedRatios = isEditMode
+      ? caps.useModelRatios === true
+      : true;
+    const ratioList =
+      preflightRatios ||
+      (useSupportedRatios &&
+      Array.isArray(settings.supportedRatios) &&
+      settings.supportedRatios.length > 0
+        ? settings.supportedRatios
+        : null);
+    const closest = findClosestRatio(rawWidth, rawHeight, ratioList);
+    if (closest) {
+      if (preflightRatios) {
+        resolvedAspectRatio = closest.ratioStr;
+      }
+      const expanded = expandToRatio(width, height, closest.ratio);
+      const centerX = bounds.left + bounds.width / 2;
+      const centerY = bounds.top + bounds.height / 2;
+      let newLeft = Math.round(centerX - expanded.width / 2);
+      let newTop = Math.round(centerY - expanded.height / 2);
 
-        const docSize = getDocumentSize(targetDocumentId);
-        if (!docSize) {
-          throw new Error(
-            targetDocumentId ? "Target document is not open" : t("error_no_doc"),
-          );
-        }
-        if (
-          targetDocumentSize &&
-          (docSize.width !== targetDocumentSize.width ||
-            docSize.height !== targetDocumentSize.height)
-        ) {
-          throw new Error("Target document dimensions changed");
-        }
-        if (expanded.width <= docSize.width) {
-          if (newLeft < 0) newLeft = 0;
-          else if (newLeft + expanded.width > docSize.width)
-            newLeft = docSize.width - expanded.width;
-        }
-        if (expanded.height <= docSize.height) {
-          if (newTop < 0) newTop = 0;
-          else if (newTop + expanded.height > docSize.height)
-            newTop = docSize.height - expanded.height;
-        }
+      const docSize = getDocumentSize(targetDocumentId);
+      if (!docSize) {
+        throw new Error(
+          targetDocumentId ? "Target document is not open" : t("error_no_doc"),
+        );
+      }
+      if (
+        targetDocumentSize &&
+        (docSize.width !== targetDocumentSize.width ||
+          docSize.height !== targetDocumentSize.height)
+      ) {
+        throw new Error("Target document dimensions changed");
+      }
+      if (expanded.width <= docSize.width) {
+        if (newLeft < 0) newLeft = 0;
+        else if (newLeft + expanded.width > docSize.width)
+          newLeft = docSize.width - expanded.width;
+      }
+      if (expanded.height <= docSize.height) {
+        if (newTop < 0) newTop = 0;
+        else if (newTop + expanded.height > docSize.height)
+          newTop = docSize.height - expanded.height;
+      }
 
+      if (hasUserSelection) {
         if (targetDocumentSize) {
           await setSelection(
             newTop,
@@ -398,51 +391,60 @@ export async function runGeneration(
           throw new Error(t("error_capture_selection_failed"));
         }
         bounds = reread;
-        width = Math.round(bounds.width);
-        height = Math.round(bounds.height);
-      }
-    }
-
-    if (isEditMode) {
-      const registrationProfile = resolveRegistrationQuality(
-        input.registrationQuality,
-      );
-      try {
-        const capture = targetDocumentSize
-          ? await getSelectionCapture(
-              model.maxInputImageDimension,
-              registrationProfile.frameMaxEdge,
-              targetDocumentId,
-              targetDocumentSize,
-            )
-          : await getSelectionCapture(
-              model.maxInputImageDimension,
-              registrationProfile.frameMaxEdge,
-              targetDocumentId,
-            );
-        selectionImage = capture.base64;
-        registrationReference = capture.registrationReference;
-        if (!selectionImage) {
+      } else {
+        const clampedLeft = Math.max(0, newLeft);
+        const clampedTop = Math.max(0, newTop);
+        const clampedRight = Math.min(docSize.width, newLeft + expanded.width);
+        const clampedBottom = Math.min(
+          docSize.height,
+          newTop + expanded.height,
+        );
+        if (clampedRight <= clampedLeft || clampedBottom <= clampedTop) {
           throw new Error(t("error_capture_selection_failed"));
         }
-      } catch (selErr) {
-        console.error("Selection capture failed:", selErr);
-        throw new Error(t("error_capture_selection_failed"));
+        bounds = {
+          left: clampedLeft,
+          top: clampedTop,
+          right: clampedRight,
+          bottom: clampedBottom,
+          width: clampedRight - clampedLeft,
+          height: clampedBottom - clampedTop,
+        };
       }
-      if (!registrationReference) {
-        registrationReference = await captureActiveRegistrationReference(
-          bounds,
-          registrationProfile.frameMaxEdge,
-          targetDocumentId,
-        );
-      }
+      width = Math.round(bounds.width);
+      height = Math.round(bounds.height);
     }
-  } catch (error) {
-    await clearAutoSelection();
-    throw error;
   }
 
-  await clearAutoSelection();
+  if (isEditMode) {
+    const registrationProfile = resolveRegistrationQuality(
+      input.registrationQuality,
+    );
+    try {
+      const capture = await getSelectionCapture(
+        model.maxInputImageDimension,
+        registrationProfile.frameMaxEdge,
+        targetDocumentId,
+        targetDocumentSize,
+        bounds,
+      );
+      selectionImage = capture.base64;
+      registrationReference = capture.registrationReference;
+      if (!selectionImage) {
+        throw new Error(t("error_capture_selection_failed"));
+      }
+    } catch (selErr) {
+      console.error("Selection capture failed:", selErr);
+      throw new Error(t("error_capture_selection_failed"));
+    }
+    if (!registrationReference) {
+      registrationReference = await captureActiveRegistrationReference(
+        bounds,
+        registrationProfile.frameMaxEdge,
+        targetDocumentId,
+      );
+    }
+  }
 
   if (caps.auto_size && controls.autoSizeMode) {
     const dims = calculateAutoSizeDimensions(

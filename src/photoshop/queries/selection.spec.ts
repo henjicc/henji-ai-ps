@@ -37,6 +37,9 @@ const mocks = vi.hoisted(() => {
     suspendHistory: vi.fn(async () => 101),
     resumeHistory: vi.fn(async () => {}),
   };
+  const imaging: { getPixels?: ReturnType<typeof vi.fn> } = {
+    getPixels: vi.fn(),
+  };
   return {
     app,
     targetDocument,
@@ -44,6 +47,7 @@ const mocks = vi.hoisted(() => {
     tempFile,
     fs,
     hostControl,
+    imaging,
     batchPlay: vi.fn(),
     executeAsModal: vi.fn(
       async (callback: (ctx: { hostControl: typeof hostControl }) => Promise<void>) =>
@@ -58,7 +62,7 @@ vi.mock("../host", () => ({
   core: { executeAsModal: mocks.executeAsModal },
   fs: mocks.fs,
   formats: { binary: "binary" },
-  imaging: {},
+  imaging: mocks.imaging,
 }));
 
 import { setSelection } from "../commands/selection";
@@ -74,11 +78,14 @@ describe("selection document identity", () => {
     mocks.app.activeDocument = mocks.otherDocument;
     mocks.targetDocument.layers = [{ isBackgroundLayer: true }];
     mocks.targetDocument.crop.mockClear();
+    mocks.targetDocument.resizeImage.mockClear();
     mocks.targetDocument.flatten.mockClear();
+    mocks.fs.getTemporaryFolder.mockClear();
     mocks.batchPlay.mockReset();
     mocks.executeAsModal.mockClear();
     mocks.hostControl.suspendHistory.mockClear();
     mocks.hostControl.resumeHistory.mockClear();
+    mocks.imaging.getPixels = vi.fn();
   });
 
   it("queries selection bounds by document ID without following the active tab", async () => {
@@ -183,7 +190,122 @@ describe("selection document identity", () => {
     );
   });
 
-  it("captures selection cleanly on single-layer Background docs without failing on mergeVisible", async () => {
+  it("captures selection non-destructively via Imaging API without cropping, mutating history, switching tabs, or writing temp files", async () => {
+    const dispose = vi.fn(async () => {});
+    const rgb = new Uint8Array(40 * 20 * 3);
+    for (let i = 0; i < 40 * 20; i += 1) {
+      rgb[i * 3] = 200;
+      rgb[i * 3 + 1] = 100;
+      rgb[i * 3 + 2] = 50;
+    }
+    mocks.imaging.getPixels!.mockResolvedValueOnce({
+      imageData: {
+        width: 40,
+        height: 20,
+        components: 3,
+        getData: vi.fn(async () => rgb),
+        dispose,
+      },
+      sourceBounds: { left: 10, top: 20, right: 90, bottom: 60 },
+      level: 0,
+    });
+
+    const capture = await getSelectionCapture(
+      40,
+      1024,
+      42,
+      { width: 800, height: 600 },
+      { left: 10, top: 20, right: 90, bottom: 60, width: 80, height: 40 },
+    );
+
+    expect(capture.base64).toMatch(/^data:image\/jpeg;base64,/);
+    expect(capture.registrationReference).toMatchObject({
+      width: 40,
+      height: 20,
+      components: 3,
+    });
+    expect(mocks.imaging.getPixels).toHaveBeenCalledWith({
+      documentID: 42,
+      sourceBounds: { left: 10, top: 20, right: 90, bottom: 60 },
+      targetSize: { width: 40, height: 20 },
+      colorSpace: "RGB",
+      colorProfile: "sRGB IEC61966-2.1",
+      componentSize: 8,
+      applyAlpha: true,
+    });
+    expect(dispose).toHaveBeenCalledOnce();
+    // Zero document mutation, zero canvas flicker, zero active tab switch, zero disk I/O
+    expect(mocks.batchPlay).not.toHaveBeenCalled();
+    expect(mocks.targetDocument.crop).not.toHaveBeenCalled();
+    expect(mocks.targetDocument.resizeImage).not.toHaveBeenCalled();
+    expect(mocks.targetDocument.flatten).not.toHaveBeenCalled();
+    expect(mocks.hostControl.suspendHistory).not.toHaveBeenCalled();
+    expect(mocks.fs.getTemporaryFolder).not.toHaveBeenCalled();
+    expect(mocks.app.activeDocument.id).toBe(7);
+  });
+
+  it("restores trimmed transparent margins onto white canvas when Imaging API returns smaller sourceBounds", async () => {
+    const dispose = vi.fn(async () => {});
+    // Only the bottom-right 20x20 quadrant has dark blue pixels; top/left trimmed by PS.
+    const trimmed = new Uint8Array(20 * 20 * 3);
+    for (let i = 0; i < 20 * 20; i += 1) {
+      trimmed[i * 3] = 20;
+      trimmed[i * 3 + 1] = 40;
+      trimmed[i * 3 + 2] = 220;
+    }
+    mocks.imaging.getPixels!.mockResolvedValueOnce({
+      imageData: {
+        width: 20,
+        height: 20,
+        components: 3,
+        getData: vi.fn(async () => trimmed),
+        dispose,
+      },
+      sourceBounds: { left: 20, top: 20, right: 40, bottom: 40 },
+      level: 0,
+    });
+
+    const capture = await getSelectionCapture(
+      undefined,
+      1024,
+      42,
+      { width: 800, height: 600 },
+      { left: 0, top: 0, right: 40, bottom: 40, width: 40, height: 40 },
+    );
+
+    expect(capture.base64).toMatch(/^data:image\/jpeg;base64,/);
+    const ref = capture.registrationReference!;
+    expect(ref.width).toBe(40);
+    expect(ref.height).toBe(40);
+    // Top-left (0,0) was trimmed transparent margin -> matted to pure white
+    expect([ref.data[0], ref.data[1], ref.data[2]]).toEqual([255, 255, 255]);
+    // Bottom-right (30,30) retains the dark blue pixel
+    const brOffset = (30 * 40 + 30) * 3;
+    expect([
+      ref.data[brOffset],
+      ref.data[brOffset + 1],
+      ref.data[brOffset + 2],
+    ]).toEqual([20, 40, 220]);
+    expect(dispose).toHaveBeenCalledOnce();
+  });
+
+  it("fails closed on document dimension mismatch without falling back to legacy crop", async () => {
+    await expect(
+      getSelectionCapture(
+        undefined,
+        1024,
+        42,
+        { width: 999, height: 600 },
+        { left: 0, top: 0, right: 100, bottom: 100, width: 100, height: 100 },
+      ),
+    ).rejects.toThrow(/dimensions changed/i);
+
+    expect(mocks.imaging.getPixels).not.toHaveBeenCalled();
+    expect(mocks.targetDocument.crop).not.toHaveBeenCalled();
+  });
+
+  it("falls back to legacy history-suspended crop cleanly on single-layer Background docs when Imaging API is unavailable", async () => {
+    mocks.imaging.getPixels = undefined;
     mocks.batchPlay
       .mockResolvedValueOnce([
         {
@@ -214,7 +336,10 @@ describe("selection document identity", () => {
     expect(mocks.hostControl.resumeHistory).toHaveBeenCalledWith(101, false);
   });
 
-  it("survives mergeVisible returning a localized unavailable error on multi-layer docs via flatten", async () => {
+  it("falls back to legacy crop when Imaging API throws on an unsupported mode and survives mergeVisible unavailable error", async () => {
+    mocks.imaging.getPixels!.mockRejectedValueOnce(
+      new Error("Unsupported color mode CMYK"),
+    );
     mocks.targetDocument.layers = [
       { isBackgroundLayer: false },
       { isBackgroundLayer: true },

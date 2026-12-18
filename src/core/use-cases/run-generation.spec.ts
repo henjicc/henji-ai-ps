@@ -345,20 +345,10 @@ describe("runGeneration provider gate", () => {
     bridge.dispose();
   });
 
-  it("does not submit an Edit request when the selection capture is empty", async () => {
+  it("does not submit an Edit request when the selection capture is empty and avoids flashing selectAll/clearSelection", async () => {
     const model = MODELS.find((item) => item.id === "apimart-gpt-image-2");
     expect(model).toBeDefined();
-    getSelectionBounds
-      .mockReset()
-      .mockResolvedValueOnce(null)
-      .mockResolvedValue({
-        top: 0,
-        left: 0,
-        right: 1600,
-        bottom: 900,
-        width: 1600,
-        height: 900,
-      });
+    getSelectionBounds.mockReset().mockResolvedValueOnce(null);
     getSelectionCapture.mockResolvedValue({
       base64: null,
       registrationReference: null,
@@ -384,9 +374,19 @@ describe("runGeneration provider gate", () => {
       model!.maxInputImageDimension,
       expect.any(Number),
       42,
+      undefined,
+      {
+        left: 0,
+        top: 0,
+        right: 1600,
+        bottom: 900,
+        width: 1600,
+        height: 900,
+      },
     );
+    expect(selectAll).not.toHaveBeenCalled();
+    expect(clearSelection).not.toHaveBeenCalled();
     expect(generate).not.toHaveBeenCalled();
-    expect(clearSelection).toHaveBeenCalledWith(42);
   });
 
   it("keeps every Edit selection operation bound to the task document", async () => {
@@ -428,6 +428,8 @@ describe("runGeneration provider gate", () => {
       model!.maxInputImageDimension,
       expect.any(Number),
       42,
+      undefined,
+      expect.objectContaining({ width: 1600, height: 900 }),
     );
     expect(captureRegistrationReference).toHaveBeenCalledWith(
       expect.any(Object),
@@ -566,19 +568,14 @@ describe("runGeneration provider gate", () => {
     expect(clearSelection).not.toHaveBeenCalled();
     expect(generate).not.toHaveBeenCalled();
 
-    // Case 2: Confirmed no selection -> auto selectAll -> reread after snap fails -> clears ONLY auto selection
-    getSelectionBounds
-      .mockReset()
-      .mockResolvedValueOnce(null)
-      .mockResolvedValueOnce({
-        top: 0,
-        left: 0,
-        right: 1000,
-        bottom: 800,
-        width: 1000,
-        height: 800,
-      })
-      .mockResolvedValueOnce(null);
+    // Case 2: Confirmed no selection -> computes snapped full-canvas bounds in memory
+    // without flashing selectAll, setSelection, or clearSelection
+    getSelectionBounds.mockReset().mockResolvedValueOnce(null);
+    getSelectionCapture.mockResolvedValueOnce({
+      base64: "data:image/jpeg;base64,fixture",
+      registrationReference: null,
+    });
+    generate.mockResolvedValueOnce(["https://result.example/full-canvas.png"]);
 
     await expect(
       runGeneration({
@@ -589,10 +586,13 @@ describe("runGeneration provider gate", () => {
         targetDocumentId: 42,
         sdkGenerationBridge: bridge,
       }),
-    ).rejects.toThrow("无法读取当前选区");
-    expect(clearSelection).toHaveBeenCalledOnce();
-    expect(clearSelection).toHaveBeenCalledWith(42);
-    expect(generate).not.toHaveBeenCalled();
+    ).resolves.toMatchObject({
+      resultUrls: ["https://result.example/full-canvas.png"],
+    });
+    expect(selectAll).not.toHaveBeenCalled();
+    expect(setSelection).toHaveBeenCalledOnce(); // only from Case 1
+    expect(clearSelection).not.toHaveBeenCalled();
+    expect(generate).toHaveBeenCalledOnce();
   });
 
   it("never captures or attaches selectionImage in Generate mode", async () => {
