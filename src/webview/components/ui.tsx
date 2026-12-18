@@ -40,6 +40,13 @@ import {
   resolveScrubPixelsPerStep,
   SCRUB_START_THRESHOLD_PX,
 } from "../utils/numberScrub";
+import {
+  collectOptionGroups,
+  filterSelectOptions,
+  optionGroupKey,
+  reconcileGroupFilterOnValueChange,
+  resolveEffectiveGroupKey,
+} from "../utils/selectFilter";
 
 /** Release DOM button focus after mouse clicks so PS shortcuts stay responsive. */
 function blurOnMouseClick(event: ReactMouseEvent<HTMLElement>): void {
@@ -220,6 +227,8 @@ export interface PsSelectOption {
   triggerLabel?: string;
   /** Optional section group header inside the dropdown list. */
   group?: string;
+  /** Optional stable group key (e.g. providerId) so filter persists across locales. */
+  groupKey?: string;
 }
 
 export function PsSelect({
@@ -246,6 +255,7 @@ export function PsSelect({
   const menuRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
+  const prevValueRef = useRef(value);
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [activeGroup, setActiveGroup] = useState("");
@@ -254,55 +264,50 @@ export function PsSelect({
   const selected = options.find((o) => o.value === value);
   const showSearch = searchable ?? options.length >= 10;
 
-  const availableGroups = useMemo(() => {
-    const seen = new Set<string>();
-    const list: string[] = [];
-    for (const opt of options) {
-      if (opt.group && !seen.has(opt.group)) {
-        seen.add(opt.group);
-        list.push(opt.group);
-      }
-    }
-    return list;
-  }, [options]);
+  const availableGroups = useMemo(
+    () => collectOptionGroups(options),
+    [options],
+  );
 
   const showGroupFilter = Boolean(groupFilterable && availableGroups.length > 1);
-  const effectiveGroup =
-    activeGroup && availableGroups.includes(activeGroup) ? activeGroup : "";
+  const effectiveGroup = resolveEffectiveGroupKey(activeGroup, availableGroups);
 
-  const filteredOptions = useMemo(() => {
-    const byGroup = effectiveGroup
-      ? options.filter((o) => o.group === effectiveGroup)
-      : options;
-    const q = query.trim().toLowerCase();
-    if (!q) return byGroup;
-    return byGroup.filter(
-      (o) =>
-        o.label.toLowerCase().includes(q) ||
-        (o.triggerLabel?.toLowerCase().includes(q) ?? false) ||
-        (o.group?.toLowerCase().includes(q) ?? false),
-    );
-  }, [options, effectiveGroup, query]);
+  // If the selected value changes externally (e.g. Task Center apply) to an
+  // option outside the active group filter, align the filter so it stays visible.
+  useEffect(() => {
+    if (prevValueRef.current === value) return;
+    prevValueRef.current = value;
+    setActiveGroup((prev) => reconcileGroupFilterOnValueChange(prev, selected));
+  }, [value, selected]);
+
+  const filteredOptions = useMemo(
+    () => filterSelectOptions(options, effectiveGroup, query),
+    [options, effectiveGroup, query],
+  );
 
   const groupedSections = useMemo(() => {
     if (effectiveGroup) {
-      return [{ group: "", items: filteredOptions }];
+      return [{ groupKey: effectiveGroup, group: "", items: filteredOptions }];
     }
-    const hasGroups = filteredOptions.some((o) => Boolean(o.group));
+    const hasGroups = filteredOptions.some((o) => Boolean(optionGroupKey(o)));
     if (!hasGroups) {
-      return [{ group: "", items: filteredOptions }];
+      return [{ groupKey: "", group: "", items: filteredOptions }];
     }
     const order: string[] = [];
-    const map = new Map<string, PsSelectOption[]>();
+    const map = new Map<string, { label: string; items: PsSelectOption[] }>();
     for (const opt of filteredOptions) {
-      const key = opt.group || "";
+      const key = optionGroupKey(opt);
       if (!map.has(key)) {
-        map.set(key, []);
+        map.set(key, { label: opt.group || key, items: [] });
         order.push(key);
       }
-      map.get(key)!.push(opt);
+      map.get(key)!.items.push(opt);
     }
-    return order.map((group) => ({ group, items: map.get(group)! }));
+    return order.map((key) => ({
+      groupKey: key,
+      group: map.get(key)!.label,
+      items: map.get(key)!.items,
+    }));
   }, [filteredOptions, effectiveGroup]);
 
   useLayoutEffect(() => {
@@ -326,20 +331,42 @@ export function PsSelect({
     });
   }, [open, options.length, showSearch, showGroupFilter]);
 
-  useEffect(() => {
-    if (listRef.current) {
-      listRef.current.scrollTop = 0;
+  // Center the currently selected option inside the dropdown list on open or
+  // group switch so its highlight & checkmark are immediately visible; reset
+  // to top when typing a search query or when selected item isn't in this filter.
+  useLayoutEffect(() => {
+    if (!open) return;
+    const list = listRef.current;
+    if (!list) return;
+    if (query.trim()) {
+      list.scrollTop = 0;
+      return;
     }
-  }, [effectiveGroup, query]);
+    const selectedEl = list.querySelector<HTMLElement>(
+      '.ps-select-option[aria-selected="true"]',
+    );
+    if (selectedEl) {
+      const listRect = list.getBoundingClientRect();
+      const itemRect = selectedEl.getBoundingClientRect();
+      const offsetTop = itemRect.top - listRect.top + list.scrollTop;
+      list.scrollTop = Math.max(
+        0,
+        offsetTop - (list.clientHeight - itemRect.height) / 2,
+      );
+    } else {
+      list.scrollTop = 0;
+    }
+  }, [open, effectiveGroup, query, menuStyle.maxHeight]);
 
   useEffect(() => {
     if (!open) {
       setQuery("");
-      setActiveGroup("");
       return;
     }
     if (showSearch) {
-      window.requestAnimationFrame(() => searchRef.current?.focus());
+      window.requestAnimationFrame(() =>
+        searchRef.current?.focus({ preventScroll: true }),
+      );
     }
     const onPointerDown = (event: MouseEvent) => {
       const target = event.target as Node;
@@ -422,17 +449,17 @@ export function PsSelect({
                 </button>
                 {availableGroups.map((group) => (
                   <button
-                    key={group}
+                    key={group.key}
                     type="button"
                     role="tab"
-                    aria-selected={effectiveGroup === group}
-                    className={`ps-select-group-pill${effectiveGroup === group ? " active" : ""}`}
+                    aria-selected={effectiveGroup === group.key}
+                    className={`ps-select-group-pill${effectiveGroup === group.key ? " active" : ""}`}
                     onClick={(e) => {
                       blurOnMouseClick(e);
-                      setActiveGroup(group);
+                      setActiveGroup(group.key);
                     }}
                   >
-                    {group}
+                    {group.label}
                   </button>
                 ))}
               </div>
@@ -471,7 +498,7 @@ export function PsSelect({
                 <div className="ps-select-empty">{t("empty_search_results")}</div>
               ) : (
                 groupedSections.map((section) => (
-                  <div key={section.group || "__default__"}>
+                  <div key={section.groupKey || "__default__"}>
                     {section.group && (
                       <div className="ps-select-group-label">{section.group}</div>
                     )}

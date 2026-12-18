@@ -594,17 +594,19 @@ body,
 
 .ps-select-option.selected {
   background: var(--ps-accent-soft);
+  box-shadow: inset 0 0 0 1px rgba(20, 115, 230, 0.45);
   color: var(--ps-text);
   font-weight: 500;
 }
 
 .ps-select-option.selected:hover {
   background: var(--ps-accent);
+  box-shadow: none;
   color: #ffffff;
 }
 
 .ps-select-option.selected svg {
-  color: var(--ps-accent-hover);
+  color: var(--ps-link);
   flex-shrink: 0;
 }
 

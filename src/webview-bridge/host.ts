@@ -443,18 +443,24 @@ export async function buildHostSnapshot(): Promise<HostSnapshot> {
     apiKeyUrl: p.apiKeyUrl,
     enabled: isProviderEnabled(p.id),
   }));
+  const providerLabelById = new Map(
+    providers.map((p) => [p.id, t(p.labelKey)]),
+  );
 
-  const allModels = ModelManager.getModelsForEnabledProviders().map((m) => ({
-    id: m.id,
-    name: m.name,
-    provider: m.provider,
-    providerId: m.providerId || m.provider,
-    hidden: ModelManager.isModelHidden(m.id),
-    editEnabled: m.capabilities.edit !== false,
-    generateEnabled: m.capabilities.generate !== false,
-    promptOptional: Boolean(m.capabilities.promptOptional),
-    hasChannels: Boolean(m.channels && m.channels.length > 1),
-  }));
+  const allModels = ModelManager.getModelsForEnabledProviders().map((m) => {
+    const providerId = m.providerId || m.provider;
+    return {
+      id: m.id,
+      name: m.name,
+      provider: providerLabelById.get(providerId) || m.provider,
+      providerId,
+      hidden: ModelManager.isModelHidden(m.id),
+      editEnabled: m.capabilities.edit !== false,
+      generateEnabled: m.capabilities.generate !== false,
+      promptOptional: Boolean(m.capabilities.promptOptional),
+      hasChannels: Boolean(m.channels && m.channels.length > 1),
+    };
+  });
   const visibleModels = allModels.filter((m) => !m.hidden);
   const visibleEditModels = visibleModels.filter((m) => m.editEnabled);
   const visibleGenModels = visibleModels.filter((m) => m.generateEnabled);

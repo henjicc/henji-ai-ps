@@ -766,6 +766,7 @@ export function SettingsPanelView({
                     label: m.name,
                     triggerLabel: `${m.provider} - ${m.name}`,
                     group: m.provider,
+                    groupKey: m.providerId,
                   }))}
                   disabled={snapshot.visibleEditModels.length === 0}
                   onChange={(modelId) =>
@@ -784,6 +785,7 @@ export function SettingsPanelView({
                     label: m.name,
                     triggerLabel: `${m.provider} - ${m.name}`,
                     group: m.provider,
+                    groupKey: m.providerId,
                   }))}
                   disabled={snapshot.visibleGenModels.length === 0}
                   onChange={(modelId) =>

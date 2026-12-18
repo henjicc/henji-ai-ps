@@ -263,6 +263,7 @@ export function GenerateView({
                 label: m.name,
                 triggerLabel: `${m.provider} - ${m.name}`,
                 group: m.provider,
+                groupKey: m.providerId,
               }))}
               onChange={setModelId}
               disabled={models.length === 0}
