@@ -2,6 +2,13 @@
 
 > 读取时机：决定验证范围、验证改动或交付运行结果时。
 
+## 精准测试硬约束（底层已拦截）
+
+- **日常改动严禁运行全量测试**：不得运行无参数的 `pnpm test`、`vitest run`、整目录/通配符测试（如 `src/`、`*.spec.ts`）或日常执行 `pnpm check` 全量门禁。
+- **只跑与本次改动直接相关的精准测试文件**（单次 ≤ 5 个明确 `*.spec.ts` / `*.test.ts` 文件），例如：`pnpm test src/webview-bridge/client.spec.ts`。
+- **底层拦截位置**：[scripts/run-tests.mjs](../../scripts/run-tests.mjs)（`pnpm test` 入口）、[.agents/hooks.json](../../.agents/hooks.json)（Antigravity PreToolUse 钩子）与 [.claude/settings.json](../../.claude/settings.json)（Claude Code PreToolUse 钩子）共用 [verify-command-guard.cjs](../../scripts/lib/verify-command-guard.cjs) 强制拦截。
+- **唯一放行条件**：CI 环境（`CI=1` / `CI=true`）自动放行；本地仅在确属 L3 且用户明确要求全量验证时，显式传 `HENJI_ALLOW_FULL_TEST=1` 放行。
+
 ## 按风险选最小充分证据
 
 | 级别 | 行为变化                                                     | 验证范围                                           |
@@ -34,7 +41,7 @@
 
 ## 项目检查入口
 
-- 实际脚本以 [package.json](../../package.json) 为准：`pnpm test`、`pnpm typecheck`、`pnpm lint`、`pnpm build`；全量 `pnpm check` 包含 SDK 与 smoke 门禁，避免再重复执行其子命令。
+- 实际脚本以 [package.json](../../package.json) 为准：精准单测 `pnpm test <具体测试文件...>`（最多 5 个，无参数默认拦截）、`pnpm typecheck`、`pnpm lint`、`pnpm build`；全量 `pnpm check` 仅供 CI 或用户明确要求时加 `HENJI_ALLOW_FULL_TEST=1` 执行，日常禁止随手触发。
 - Bug 修复在可行时补充根因回归测试；低风险可逆文案不为删除字符串专门添加镜像实现的测试。
 - UXP / Photoshop 运行时验证默认交给用户；报告具体待验证场景，不声称宿主已验证。专用 smoke 的 load / reload 也属于宿主操作，不因有脚本就默认执行。
 - 只改规则或文档按 L0 验证，不运行无关测试、构建或打包。

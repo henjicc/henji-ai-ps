@@ -40,7 +40,7 @@ template_state: ready
 - `pnpm dev` 是 Vite 构建监听，配合 UXP Developer Tool 加载 `dist`；不是普通浏览器页面服务。热更新配置见 `uxp.config.ts`。
 - `pnpm build` 生成可调试产物；`pnpm ccx` / `pnpm zip` 生成压缩发布产物。它们共用 `dist`，执行前遵循 [验证规则](testing.md) 的产物协调约定。
 - `dist/manifest.json` 从 `uxp.config.ts` 生成，禁止手改 `dist`。静态面板节点必须保留在 `index.html`，详见 [宿主规则](photoshop-api-rules.md)。
-- 自动检查入口是 `pnpm check`，包含类型、lint、测试、构建及 SDK / smoke 门禁；按改动风险选择子检查，不每次运行全套。
+- 日常验证只运行与改动直接相关的精准单测（`pnpm test <具体 *.spec.ts 文件...>`，上限 5 个；`scripts/run-tests.mjs` 与 `.agents/hooks.json` / `.claude/settings.json` 底层拦截无参数全量测试与日常 `pnpm check`）。全量 `pnpm check` 仅用于 CI 或用户明确要求时加 `HENJI_ALLOW_FULL_TEST=1` 执行。
 - SDK 冒烟脚本位于 [scripts](../../scripts/)，专用面板位于 [smoke/uxp](../../smoke/uxp/)；脚本检查不等于 Photoshop 实机验证。
 - UXP / Photoshop 运行时验证默认由用户执行；需要宿主冒烟时先阅读对应脚本并核对目标、凭据、费用与授权。
 - 不自动启动、停止或重载用户的 Photoshop / UXP Developer Tool。开发监听进程先确认归属，处理方式见 [testing.md](testing.md)。

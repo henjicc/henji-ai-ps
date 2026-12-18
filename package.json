@@ -17,7 +17,7 @@
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "format": "prettier --write .",
-    "test": "vitest run",
+    "test": "node scripts/run-tests.mjs",
     "test:watch": "vitest",
     "smoke:uxp:server": "node scripts/uxp-smoke-server.mjs",
     "smoke:uxp:build": "node scripts/build-uxp-smoke.mjs",
