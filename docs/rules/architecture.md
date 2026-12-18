@@ -16,20 +16,22 @@
 固定调用链（自上而下，禁止反向依赖）：
 
 ```
-React 组件 (app/, features/*/components)
-  → feature use-case (features/*/use-cases, core/use-cases)
-    → photoshop command/query (photoshop/commands, photoshop/queries)
-       或 SDK 宿主桥接 (infrastructure/ai-sdk)
-      → UXP / Photoshop API
+WebView React 界面 (src/webview/)
+  → 类型化消息桥 (src/webview-bridge/client.ts ↔ host.ts)
+    → feature use-case (features/*/use-cases, core/use-cases)
+      → photoshop command/query (photoshop/commands, photoshop/queries)
+         或 SDK 宿主桥接 (infrastructure/ai-sdk)
+        → UXP / Photoshop API
 ```
 
-- React 组件**禁止**直接出现：`require("photoshop")`、`action.batchPlay(...)`、`core.executeAsModal(...)`、直接读写 `uxp.storage`。这些必须经由对应层封装。
+- `src/webview/` 运行在独立 WebView2/WKWebView 沙箱内，**禁止**直接导入 `photoshop`、`uxp`、`src/photoshop/*`、`src/store/*`、`src/infrastructure/*`（由 `vite.webview.config.ts` 的 `guard-no-host-runtime-in-webview` 插件在构建期强制拦截）。
 - 底层模块（core / photoshop / infrastructure）不得反向依赖 UI 或业务编排。
 
 ## 目录职责（相对 `src/`）
 
-- `app/`：面板根组件与 bootstrap、错误边界。
-- `features/<feature>/`：按功能纵切（edit / generate / tools / reference-images / task-center / settings / model-manager），每个含组件 + use-case。
+- `webview/`：WebView 面板根入口、Photoshop 4 主题样式（`styles/ps-theme.css`）、通用控件（`components/ui.tsx`）及各面板视图（`panels/`）。
+- `webview-bridge/`：宿主与 WebView 之间的类型化协议（`protocol.ts`）、WebView 客户端桥（`client.ts`）及 UXP 宿主桥接与 RPC 分发（`host.ts`）。
+- `features/<feature>/`：按功能纵切（edit / generate / tools / task-center）的业务编排与 use-case。
 - `core/types`、`core/models`（参数 schema + 模型注册表/排序/可见性/默认/过滤）、`core/use-cases`（无 DOM、无 React 的生成编排）。
 - `models/<provider>/<model>.ts` + `models/index.ts`：模型定义与注册（扩展点）。
 - `infrastructure/ai-sdk/`：单一显式模型清单（`model-packs.ts`、`model-manifest.ts`）、UXP 网络/媒体兼容、SDK 生命周期与按需能力发现；供应商协议、上传、轮询与解析由 `@henjicc/ai-sdk` 负责，本仓不复制供应商实现，也不导入 SDK 整包目录。

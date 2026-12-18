@@ -1,0 +1,1671 @@
+import { uxp } from "../globals";
+import { app, fs, formats } from "../photoshop/host";
+import { createRatioSelection } from "../photoshop/commands/selection";
+import {
+  applySelectionAdjustment,
+  deleteLayerIfExists,
+} from "../photoshop/commands/erase-mask";
+import type { MaskMode } from "../photoshop/commands/layer";
+import type { UpscaleDestination } from "../photoshop/commands/upscale-result";
+import {
+  getActiveLayersInStackOrder,
+  quickExportLayersToPngBase64,
+} from "../photoshop/queries/layer_export";
+import { listDocumentLayers } from "../photoshop/queries/comfy-capture";
+import { ModelManager } from "../core/models/model-manager";
+import {
+  getAvailableModelChannels,
+  getEffectiveModelSettings,
+  resolveEffectiveResolution,
+  validateReferenceImageCount,
+} from "../core/models/model-channel";
+import {
+  getVisibleModelUiControls,
+  initModelUiControlValues,
+  isModelUiControlDisabled,
+  normalizeModelUiControlValues,
+  resolveModelUiControlOptions,
+} from "../core/models/model-ui-controls";
+import { resolveEffectiveRatios } from "../core/use-cases/run-generation";
+import { getEraseModels } from "../models/erase";
+import {
+  getUpscaleModels,
+  upscaleDefaults,
+  visibleUpscaleParams,
+} from "../infrastructure/ai-sdk/upscale-models";
+import { sanitizeLogValue } from "../infrastructure/ai-sdk/logger";
+import {
+  deleteComfyWorkflow,
+  listComfyWorkflowRecords,
+  openAndImportLocalComfyWorkflowJson,
+  runComfyWorkflowPreflight,
+  syncComfyModelsToManager,
+  syncRemoteComfyWorkflows,
+  testComfyUiConnection,
+  toggleComfyWorkflowEnabled,
+  type ComfyWorkflowRecord,
+} from "../infrastructure/comfyui";
+import {
+  getApiKey,
+  getAutoAlignmentEnabled,
+  getColorCorrectionEnabled,
+  getComfyUiConfig,
+  getComfyUiToken,
+  getDefaultEditModel,
+  getDefaultGenModel,
+  getDefaultPresets,
+  getEditMaskMode,
+  getEraseModelId,
+  getProviders,
+  getRatioPresets,
+  getTaskHistoryCacheLimitMb,
+  getTaskHistoryPersistenceEnabled,
+  getTaskHistoryRetentionHours,
+  getToolParams,
+  isAdjustRatioEnabled,
+  isProviderEnabled,
+  saveApiKey,
+  saveComfyUiConfig,
+  saveComfyUiToken,
+  saveRatioPresets,
+  saveToolParams,
+  setAdjustRatioEnabled,
+  setAutoAlignmentEnabled,
+  setColorCorrectionEnabled,
+  setDefaultEditModel,
+  setDefaultGenModel,
+  setEditMaskMode,
+  setEraseModelId,
+  setProviderEnabled,
+  setSavedLanguage,
+  setTaskHistoryCacheLimitMb,
+  setTaskHistoryPersistenceEnabled,
+  setTaskHistoryRetentionHours,
+} from "../infrastructure/storage";
+import { t, type LangCode } from "../i18n";
+import { arrayBufferToBase64 } from "../shared/utils";
+import { useAppStore } from "../store/app-store";
+import { useEraseStore } from "../store/erase-store";
+import { useHistoryHealth } from "../store/history-health";
+import {
+  activateDocument,
+  getTasksSorted,
+  initializeTaskHistoryPersistence,
+  TASK_STATUS_RUNNING,
+  useTaskStore,
+  type Task,
+} from "../store/task-store";
+import { persistTaskHistoryImmediately } from "../store/task-persistence";
+import { useUpscaleStore } from "../store/upscale-store";
+import { ToolManager } from "../tools";
+import { initControls } from "../core/models/init-controls";
+import { runEditGeneration } from "../features/edit/use-cases/run-edit-generation";
+import { runGenerateGeneration } from "../features/generate/use-cases/run-generate-generation";
+import { showTaskCenterPanel } from "../features/task-center/open-task-center";
+import { placeResultForTask } from "../features/task-center/place-result";
+import { placeToolTaskResult } from "../features/task-center/place-tool-result";
+import { resumeGenerationTask } from "../features/task-center/generation-lifecycle";
+import { ensureTaskAssets } from "../features/task-center/task-assets";
+import {
+  copyTaskParameters,
+  saveTaskResult,
+} from "../features/task-center/result-actions";
+import { runGenerationTask } from "../features/task-center/run-generation-task";
+import { runToolTask } from "../features/task-center/run-tool-task";
+import {
+  cancelErase,
+  cancelSelectionAdjustment,
+  confirmErase,
+  confirmSelectionAdjustment,
+  enterEraseDrawing,
+  startSelectionAdjustment,
+} from "../features/tools/erase/use-cases/run-image-erase";
+import { runUpscale } from "../features/tools/upscale/use-cases/run-upscale";
+import { getLayerDecompositionModels } from "../features/tools/layer-decomposition/models";
+import {
+  runLayerDecomposition,
+  type DecompositionResult,
+} from "../features/tools/layer-decomposition/use-cases/run-layer-decomposition";
+import type {
+  EditGenerateRpcArgs,
+  GenerateRpcArgs,
+  HostSnapshot,
+  HostToWebViewMessage,
+  LayerDecompRunArgs,
+  PanelId,
+  PsThemeName,
+  PsThemePayload,
+  ResolvedModelUiState,
+  ResolveModelUiArgs,
+  SerializedComfyWorkflowRecord,
+  SerializedTask,
+  SerializedUpscaleParam,
+  ToastTone,
+  UpscaleRunArgs,
+  WebViewToHostMessage,
+} from "./protocol";
+
+/* eslint-disable @typescript-eslint/no-explicit-any */
+
+export interface UxpWebViewElement extends HTMLElement {
+  postMessage: (message: unknown) => void;
+}
+
+const MIME_TYPES: Record<string, string> = {
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  webp: "image/webp",
+  bmp: "image/bmp",
+  tiff: "image/tiff",
+  tif: "image/tiff",
+  gif: "image/gif",
+};
+
+const isDevBuild = ["dev", "build"].includes(
+  import.meta.env.VITE_BOLT_MODE || "",
+);
+
+const connectedWebViews = new Map<PanelId, UxpWebViewElement>();
+const blobUrlDataCache = new Map<string, string>();
+const handledRpcIds = new Set<string>();
+let pushScheduled = false;
+let subscribersBound = false;
+let windowMessageBound = false;
+
+let upscaleRunning = false;
+let upscaleCancelled = false;
+let layerRunning = false;
+let layerCancelled = false;
+let lastLayerResult: (DecompositionResult & { taskId: string }) | null = null;
+let applyTaskSeq = 0;
+
+function emitToast(
+  message: string,
+  tone: ToastTone = "info",
+  targetPanelId?: PanelId,
+): void {
+  const msg: HostToWebViewMessage = { kind: "toast", tone, message };
+  if (targetPanelId) {
+    const target = connectedWebViews.get(targetPanelId);
+    if (target) {
+      sendTo(target, msg);
+      return;
+    }
+  }
+  broadcast(msg);
+}
+
+function broadcast(message: HostToWebViewMessage): void {
+  for (const [, webview] of connectedWebViews) {
+    try {
+      webview.postMessage(message);
+    } catch (error) {
+      console.warn("[WebViewBridge] postMessage failed:", error);
+    }
+  }
+}
+
+function sendTo(webview: UxpWebViewElement, message: HostToWebViewMessage): void {
+  try {
+    webview.postMessage(message);
+  } catch (error) {
+    console.warn("[WebViewBridge] postMessage failed:", error);
+  }
+}
+
+function parseRgbLuminance(color: string): number | null {
+  const hex = /^#([0-9a-f]{6})$/i.exec(color.trim());
+  if (hex) {
+    const n = parseInt(hex[1], 16);
+    const r = (n >> 16) & 255;
+    const g = (n >> 8) & 255;
+    const b = n & 255;
+    return 0.299 * r + 0.587 * g + 0.114 * b;
+  }
+  const rgb = /rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i.exec(color);
+  if (rgb) {
+    return (
+      0.299 * Number(rgb[1]) + 0.587 * Number(rgb[2]) + 0.114 * Number(rgb[3])
+    );
+  }
+  return null;
+}
+
+function detectThemeName(bgColor: string): PsThemeName {
+  try {
+    const raw = (document as any).theme?.getCurrent?.();
+    if (typeof raw === "string") {
+      const lower = raw.toLowerCase();
+      if (lower.includes("darkest")) return "darkest";
+      if (lower.includes("dark")) return "dark";
+      if (lower.includes("lightest") || lower.includes("light")) return "light";
+      if (lower.includes("medium")) return "medium";
+    }
+  } catch {
+    // Fall back to background luminance below.
+  }
+  const lum = parseRgbLuminance(bgColor);
+  if (lum === null) return "dark";
+  if (lum < 60) return "darkest";
+  if (lum < 120) return "dark";
+  if (lum < 210) return "medium";
+  return "light";
+}
+
+export function readHostThemePayload(): PsThemePayload {
+  const styles = getComputedStyle(document.documentElement);
+  const bodyStyles = getComputedStyle(document.body);
+  const readVar = (name: string, fallback: string) =>
+    styles.getPropertyValue(name).trim() ||
+    bodyStyles.getPropertyValue(name).trim() ||
+    fallback;
+
+  const background = readVar("--uxp-host-background-color", "#535353");
+  const theme = detectThemeName(background);
+  return {
+    theme,
+    tokens: {
+      background,
+      backgroundHover: readVar("--uxp-host-background-color-hover", ""),
+      backgroundGroup: readVar("--uxp-host-background-color-group", ""),
+      widgetBackground: readVar("--uxp-host-widget-background-color", ""),
+      text: readVar("--uxp-host-text-color", ""),
+      textSecondary: readVar("--uxp-host-text-color-secondary", ""),
+      border: readVar("--uxp-host-border-color", ""),
+    },
+  };
+}
+
+async function resolvePreviewUrl(url: string): Promise<string> {
+  if (!url || !url.startsWith("blob:")) return url;
+  const cached = blobUrlDataCache.get(url);
+  if (cached) return cached;
+  try {
+    const response = await fetch(url);
+    const buffer = await response.arrayBuffer();
+    const mime = response.headers.get("content-type") || "image/png";
+    const dataUrl = `data:${mime};base64,${arrayBufferToBase64(buffer)}`;
+    if (blobUrlDataCache.size >= 60) {
+      const firstKey = blobUrlDataCache.keys().next().value;
+      if (firstKey) blobUrlDataCache.delete(firstKey);
+    }
+    blobUrlDataCache.set(url, dataUrl);
+    return dataUrl;
+  } catch {
+    return "";
+  }
+}
+
+async function serializeTask(task: Task): Promise<SerializedTask> {
+  const previewUrls = await Promise.all(
+    task.resultUrls.map((url) => resolvePreviewUrl(url)),
+  );
+  const selectedIndex = task.currentSelectedUrl
+    ? task.resultUrls.indexOf(task.currentSelectedUrl)
+    : -1;
+  return {
+    taskId: task.taskId,
+    documentId: task.documentId,
+    documentName: task.documentName,
+    tabType: task.tabType,
+    modelId: task.modelId,
+    prompt: task.prompt,
+    status: task.status,
+    stage: task.stage,
+    progress: task.progress,
+    estimatedSeconds: task.estimatedSeconds,
+    createdAt: task.createdAt,
+    completedAt: task.completedAt,
+    errorMessage: task.errorMessage,
+    resultUrls: previewUrls,
+    currentSelectedIndex: selectedIndex,
+    hasPendingPlacement: task.hasPendingPlacement,
+    isOpen: task.isOpen,
+    deferredHistory: Boolean(task.deferredHistory),
+    interrupted: Boolean(task.interrupted),
+    hasCheckpoint: Boolean(task.checkpoint),
+    toolResultKind: task.toolResult?.kind ?? null,
+  };
+}
+
+function serializeComfyRecords(
+  records: ComfyWorkflowRecord[],
+): SerializedComfyWorkflowRecord[] {
+  return records.map((r) => ({
+    id: r.pkg.id,
+    name: r.pkg.name,
+    category: r.pkg.category,
+    source: r.source,
+    enabled: r.enabled,
+  }));
+}
+
+function toPlainUpscaleParams(
+  raw: Record<string, unknown>,
+): Record<string, string | number | boolean> {
+  const out: Record<string, string | number | boolean> = {};
+  for (const [k, v] of Object.entries(raw)) {
+    if (
+      typeof v === "string" ||
+      typeof v === "number" ||
+      typeof v === "boolean"
+    ) {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
+function buildUpscaleVisibleParams(
+  modelId: string,
+  params: Record<string, string | number | boolean>,
+): SerializedUpscaleParam[] {
+  const result: SerializedUpscaleParam[] = [];
+  for (const param of visibleUpscaleParams(modelId, params)) {
+    if (
+      param.type !== "dropdown" &&
+      param.type !== "number" &&
+      param.type !== "switch"
+    ) {
+      continue;
+    }
+    const paramKey = param.transferKey ?? param.id;
+    const label = t(`upscale_param_${paramKey}`);
+    const isFactorParam =
+      param.transferKey === "upscaleFactor" ||
+      param.id === "falBriaExactFactor" ||
+      param.id === "falKandinskyImgSrFactor";
+    const isNumericDropdown =
+      param.type === "dropdown" &&
+      (param.valueType === "number" || typeof param.default === "number");
+    result.push({
+      id: param.id,
+      label,
+      type: param.type,
+      value: params[param.id],
+      ...(param.type === "number"
+        ? { min: param.min, max: param.max, step: param.step }
+        : {}),
+      isNumericDropdown,
+      options:
+        param.type === "dropdown"
+          ? param.options
+              .filter((o) => !o.disabled)
+              .map((o) => {
+                const translated = t(`upscale_option_${o.value}`);
+                return {
+                  value: o.value,
+                  label:
+                    isFactorParam && String(o.value) !== "auto"
+                      ? `${o.value}×`
+                      : translated === `upscale_option_${o.value}`
+                        ? String(o.value)
+                        : translated,
+                };
+              })
+          : undefined,
+    });
+  }
+  return result;
+}
+
+export async function buildHostSnapshot(): Promise<HostSnapshot> {
+  const language = useAppStore.getState().language;
+  const taskState = useTaskStore.getState();
+  const eraseState = useEraseStore.getState();
+  const upscaleResult = useUpscaleStore.getState().result;
+  const historyHealth = useHistoryHealth.getState();
+
+  const providers = getProviders().map((p) => ({
+    id: p.id,
+    labelKey: p.labelKey,
+    apiKeyUrl: p.apiKeyUrl,
+    enabled: isProviderEnabled(p.id),
+  }));
+
+  const allModels = ModelManager.getModelsForEnabledProviders().map((m) => ({
+    id: m.id,
+    name: m.name,
+    provider: m.provider,
+    providerId: m.providerId || m.provider,
+    hidden: ModelManager.isModelHidden(m.id),
+    editEnabled: m.capabilities.edit !== false,
+    generateEnabled: m.capabilities.generate !== false,
+    promptOptional: Boolean(m.capabilities.promptOptional),
+    hasChannels: Boolean(m.channels && m.channels.length > 1),
+  }));
+  const visibleModels = allModels.filter((m) => !m.hidden);
+  const visibleEditModels = visibleModels.filter((m) => m.editEnabled);
+  const visibleGenModels = visibleModels.filter((m) => m.generateEnabled);
+
+  const savedMaskMode = getEditMaskMode();
+  const editMaskMode: MaskMode = ["auto", "selection", "hidden", "none"].includes(
+    savedMaskMode,
+  )
+    ? (savedMaskMode as MaskMode)
+    : "selection";
+
+  const preferredEdit = ModelManager.getDefaultModelForTab("edit");
+  const preferredGen = ModelManager.getDefaultModelForTab("generate");
+  const defaultEditModelId =
+    getDefaultEditModel() &&
+    visibleEditModels.some((m) => m.id === getDefaultEditModel())
+      ? getDefaultEditModel()
+      : (preferredEdit?.id ?? visibleEditModels[0]?.id ?? "");
+  const defaultGenModelId =
+    getDefaultGenModel() &&
+    visibleGenModels.some((m) => m.id === getDefaultGenModel())
+      ? getDefaultGenModel()
+      : (preferredGen?.id ?? visibleGenModels[0]?.id ?? "");
+
+  const sortedTasks = getTasksSorted(taskState.tasks);
+  const serializedTasks = await Promise.all(sortedTasks.map(serializeTask));
+
+  // Filter dev-only lab tools out of WebView tools list if not needed; keep
+  // all user-facing tools cleanly serialized.
+  const tools = ToolManager.getTools()
+    .filter(
+      (tool) =>
+        tool.id !== "registration-lab" && tool.id !== "auto-mask-lab",
+    )
+    .map((tool) => ({
+      id: tool.id,
+      name: tool.name,
+      custom: Boolean(tool.custom),
+      hideRunButton: Boolean(tool.hideRunButton),
+      parameters: tool.parameters,
+    }));
+
+  const comfyCfg = getComfyUiConfig();
+
+  return {
+    isDev: isDevBuild,
+    settings: {
+      language,
+      adjustRatio: isAdjustRatioEnabled(),
+      autoAlignment: getAutoAlignmentEnabled(),
+      colorCorrection: getColorCorrectionEnabled(),
+      persistTaskHistory: getTaskHistoryPersistenceEnabled(),
+      taskHistoryRetentionHours: getTaskHistoryRetentionHours(),
+      taskHistoryCacheLimitMb: getTaskHistoryCacheLimitMb(),
+      ratioPresets: getRatioPresets(),
+      editMaskMode,
+      defaultEditModelId,
+      defaultGenModelId,
+      eraseModelId: getEraseModelId(),
+      comfyConfig: {
+        enabled: comfyCfg.enabled,
+        baseUrl: comfyCfg.baseUrl,
+      },
+    },
+    providers,
+    allModels,
+    visibleEditModels,
+    visibleGenModels,
+    tasks: serializedTasks,
+    activeDocumentId: taskState.activeDocumentId,
+    historyHealth: {
+      issue: historyHealth.issue,
+      cacheBytes: historyHealth.cacheBytes,
+    },
+    eraseState: {
+      active: eraseState.active,
+      adjustingSelection: eraseState.adjustingSelection,
+      busy: eraseState.busy,
+    },
+    upscaleLastResult: upscaleResult
+      ? {
+          taskId: upscaleResult.taskId,
+          sourceName: upscaleResult.source.name,
+        }
+      : null,
+    tools,
+    upscaleModels: getUpscaleModels().map((m) => ({ id: m.id, name: m.name })),
+    eraseModels: getEraseModels().map((m) => ({
+      id: m.id,
+      name: m.name,
+      provider: m.provider,
+      options: (m.options ?? []).map((opt) => ({
+        id: opt.id,
+        labelKey: opt.labelKey,
+        default: opt.default,
+        choices: opt.choices.map((c) => ({
+          value: c.value,
+          labelKey: c.labelKey,
+        })),
+      })),
+    })),
+    layerModels: getLayerDecompositionModels().map((m) => ({
+      id: m.id,
+      name: m.name,
+      sizes: [...m.sizes],
+    })),
+  };
+}
+
+export function scheduleSnapshotBroadcast(): void {
+  if (pushScheduled || connectedWebViews.size === 0) return;
+  pushScheduled = true;
+  setTimeout(() => {
+    pushScheduled = false;
+    if (connectedWebViews.size === 0) return;
+    void buildHostSnapshot()
+      .then((snapshot) => broadcast({ kind: "snapshot", payload: snapshot }))
+      .catch((error) =>
+        console.warn("[WebViewBridge] snapshot build failed:", error),
+      );
+  }, 24);
+}
+
+function ensureStoreSubscriptions(): void {
+  if (subscribersBound) return;
+  subscribersBound = true;
+
+  useAppStore.subscribe(() => scheduleSnapshotBroadcast());
+  useTaskStore.subscribe(() => scheduleSnapshotBroadcast());
+  useEraseStore.subscribe(() => scheduleSnapshotBroadcast());
+  useUpscaleStore.subscribe(() => scheduleSnapshotBroadcast());
+  useHistoryHealth.subscribe(() => scheduleSnapshotBroadcast());
+  ModelManager.addListener(() => scheduleSnapshotBroadcast());
+
+  try {
+    (document as any).theme?.onUpdated?.addListener?.(() => {
+      broadcast({ kind: "theme", payload: readHostThemePayload() });
+    });
+  } catch {
+    // Host theme listener optional on older builds.
+  }
+}
+
+async function resolveModelUiStateRpc(
+  args: ResolveModelUiArgs,
+): Promise<ResolvedModelUiState | null> {
+  const model = ModelManager.getModel(args.modelId);
+  if (!model) return null;
+
+  const settings = getEffectiveModelSettings(
+    model,
+    args.controls.channel,
+    args.isEditMode,
+  );
+  const channels = getAvailableModelChannels(model, args.isEditMode).map(
+    (ch) => ({
+      id: ch.id,
+      label: t(ch.labelKey),
+      tooltip: ch.tooltipKey ? t(ch.tooltipKey) : undefined,
+    }),
+  );
+
+  const context = {
+    isEditMode: args.isEditMode,
+    hasImageInputs: args.hasImageInputs,
+  };
+  const normalizedModelParams = normalizeModelUiControlValues(
+    model,
+    args.controls.modelParams || initModelUiControlValues(model, context),
+    context,
+  );
+
+  const mapControls = (placement: "primary" | "advanced") =>
+    getVisibleModelUiControls(
+      model,
+      placement,
+      normalizedModelParams,
+      context,
+    ).map((control) => {
+      const value = normalizedModelParams[control.id] ?? control.defaultValue;
+      const options = resolveModelUiControlOptions(
+        control,
+        normalizedModelParams,
+        context,
+      ).map((opt) => ({
+        value: opt.value,
+        label: opt.labelKey ? t(opt.labelKey) : opt.label || opt.value,
+        tooltip: opt.tooltipKey ? t(opt.tooltipKey) : opt.tooltip,
+      }));
+      const disabled = isModelUiControlDisabled(
+        control,
+        normalizedModelParams,
+        context,
+      );
+      return {
+        id: control.id,
+        label: control.label || t(control.labelKey),
+        tooltip: control.tooltipKey ? t(control.tooltipKey) : control.tooltip,
+        type: control.type,
+        placement: control.placement,
+        value,
+        options,
+        min: control.min,
+        max: control.max,
+        step: control.step,
+        disabled,
+        disabledHint:
+          disabled && control.disabledHintKey
+            ? t(control.disabledHintKey)
+            : undefined,
+      };
+    });
+
+  let supportedRatios: string[] = [];
+  if (!args.isEditMode) {
+    if (model.resolveSupportedRatios) {
+      try {
+        const dynamic = await resolveEffectiveRatios(
+          model,
+          { ...args.controls, modelParams: normalizedModelParams },
+          false,
+          args.hasImageInputs,
+        );
+        if (dynamic && dynamic.length > 0) {
+          supportedRatios = [...dynamic];
+        }
+      } catch {
+        // Fall through to static ratios.
+      }
+    }
+    if (supportedRatios.length === 0) {
+      supportedRatios =
+        settings.supportedRatios && settings.supportedRatios.length > 0
+          ? [...settings.supportedRatios]
+          : getRatioPresets();
+    }
+  }
+
+  const caps = settings.capabilities;
+  const resolutionOptions = [...(settings.resolutionOptions || ["1K", "2K", "4K"])];
+  const effectiveResolution =
+    resolveEffectiveResolution(settings, args.controls.resolution) ||
+    resolutionOptions[0] ||
+    "1K";
+  const qualityOptions = [
+    ...(settings.qualityOptions || ["auto", "low", "medium", "high"]),
+  ];
+  const showQualitySelect = Boolean(
+    caps.quality_select &&
+      !(settings.channel?.qualityTextOnly && args.hasImageInputs),
+  );
+
+  return {
+    modelId: model.id,
+    refImagesEnabled: Boolean(settings.refImagesEnabled),
+    maxRefImages: settings.maxRefImages ?? 0,
+    promptOptional: Boolean(model.capabilities?.promptOptional),
+    capabilities: caps,
+    paramLimits: model.paramLimits || {},
+    channels,
+    activeChannelId: settings.channel?.id,
+    activeChannelTooltip: settings.channel?.tooltipKey
+      ? t(settings.channel.tooltipKey)
+      : undefined,
+    resolutionOptions,
+    effectiveResolution,
+    qualityOptions,
+    showQualitySelect,
+    supportedRatios,
+    primaryControls: mapControls("primary"),
+    advancedControls: mapControls("advanced"),
+    normalizedModelParams,
+  };
+}
+
+async function handleRpc(method: string, args: any): Promise<unknown> {
+  switch (method) {
+    case "app.openExternal": {
+      if (typeof args?.url === "string" && args.url) {
+        uxp.shell.openExternal(args.url, "");
+      }
+      return null;
+    }
+    case "app.showAlert": {
+      await app.showAlert(String(args?.message ?? ""));
+      return null;
+    }
+    case "app.openTaskCenter": {
+      await showTaskCenterPanel();
+      return null;
+    }
+    case "app.setLanguage": {
+      const lang = args?.lang as LangCode;
+      useAppStore.getState().setLanguage(lang);
+      setSavedLanguage(lang);
+      return null;
+    }
+
+    case "models.initControls": {
+      const model = ModelManager.getModel(String(args?.modelId ?? ""));
+      return model ? initControls(model, Boolean(args?.isEditMode)) : {};
+    }
+    case "models.resolveUiState": {
+      return resolveModelUiStateRpc(args as ResolveModelUiArgs);
+    }
+    case "models.listDocumentLayers": {
+      return listDocumentLayers().catch(() => []);
+    }
+    case "models.toggleVisibility": {
+      const ok = ModelManager.toggleModelVisibility(String(args?.modelId ?? ""));
+      scheduleSnapshotBroadcast();
+      return { ok };
+    }
+    case "models.setDefaultEdit": {
+      setDefaultEditModel(String(args?.modelId ?? ""));
+      scheduleSnapshotBroadcast();
+      return null;
+    }
+    case "models.setDefaultGen": {
+      setDefaultGenModel(String(args?.modelId ?? ""));
+      scheduleSnapshotBroadcast();
+      return null;
+    }
+    case "models.setProviderEnabled": {
+      setProviderEnabled(String(args?.providerId ?? ""), Boolean(args?.enabled));
+      ModelManager.handleProviderAvailabilityChange();
+      scheduleSnapshotBroadcast();
+      return null;
+    }
+
+    case "edit.setMaskMode": {
+      setEditMaskMode(String(args?.mode ?? "selection"));
+      scheduleSnapshotBroadcast();
+      return null;
+    }
+    case "edit.generate": {
+      const input = args as EditGenerateRpcArgs;
+      const model = ModelManager.getModel(input.modelId);
+      if (!model) return null;
+      const settings = getEffectiveModelSettings(
+        model,
+        input.controls.channel,
+        true,
+      );
+      if (settings.refImagesEnabled) {
+        const refCheck = validateReferenceImageCount(
+          model,
+          input.referenceImages.length,
+          true,
+          input.controls.channel,
+        );
+        if (!refCheck.valid) {
+          emitToast(
+            t("error_too_many_ref_images", {
+              count: refCheck.count,
+              max: refCheck.maxAllowed,
+            }),
+            "error",
+            "ai-gen-panel",
+          );
+          return null;
+        }
+      }
+      await runGenerationTask({
+        tabType: "edit",
+        modelId: model.id,
+        prompt: input.prompt,
+        generationOptions: { ...input.controls },
+        feather: input.feather,
+        maskMode: input.maskMode,
+        registrationQuality: "precise",
+        execute: (context) =>
+          runEditGeneration({
+            model,
+            prompt: input.prompt,
+            referenceImages: settings.refImagesEnabled
+              ? input.referenceImages
+              : [],
+            controls: input.controls,
+            feather: input.feather,
+            requestId: context.taskId,
+            onPrepared: context.onPrepared,
+            onPending: context.onPending,
+            onToolResult: context.onToolResult,
+            targetDocumentId: context.targetDocument.documentId,
+            targetDocumentSize:
+              context.targetDocument.width !== undefined &&
+              context.targetDocument.height !== undefined
+                ? {
+                    width: context.targetDocument.width,
+                    height: context.targetDocument.height,
+                  }
+                : undefined,
+            registrationQuality: "precise",
+            isCancelled: context.isCancelled,
+          }),
+        onNoDocument: async () => {
+          emitToast(t("error_no_doc"), "error", "ai-gen-panel");
+        },
+        onGenerationError: async (msg) => {
+          emitToast(`${t("error_generate_failed")}: ${msg}`, "error");
+        },
+        onPlacementError: async (msg) => {
+          emitToast(`${t("error_place_failed")}: ${msg}`, "error");
+        },
+      });
+      return null;
+    }
+
+    case "generate.createRatioSelection": {
+      try {
+        await createRatioSelection(String(args?.ratio ?? ""));
+      } catch (e) {
+        console.warn("[GenTab] Failed to create ratio selection:", e);
+      }
+      return null;
+    }
+    case "generate.run": {
+      const input = args as GenerateRpcArgs;
+      const model = ModelManager.getModel(input.modelId);
+      if (!model) return null;
+      const settings = getEffectiveModelSettings(
+        model,
+        input.controls.channel,
+        false,
+      );
+      if (settings.refImagesEnabled) {
+        const refCheck = validateReferenceImageCount(
+          model,
+          input.referenceImages.length,
+          false,
+          input.controls.channel,
+        );
+        if (!refCheck.valid) {
+          emitToast(
+            t("error_too_many_ref_images", {
+              count: refCheck.count,
+              max: refCheck.maxAllowed,
+            }),
+            "error",
+            "ai-gen-panel",
+          );
+          return null;
+        }
+      }
+      await runGenerationTask({
+        tabType: "generate",
+        modelId: model.id,
+        prompt: input.prompt,
+        generationOptions: { ...input.controls },
+        feather: 0,
+        maskMode: "selection",
+        execute: (context) =>
+          runGenerateGeneration({
+            model,
+            prompt: input.prompt,
+            referenceImages: settings.refImagesEnabled
+              ? input.referenceImages
+              : [],
+            controls: input.controls,
+            requestId: context.taskId,
+            onPrepared: context.onPrepared,
+            onPending: context.onPending,
+            onToolResult: context.onToolResult,
+            targetDocumentId: context.targetDocument.documentId,
+            targetDocumentSize:
+              context.targetDocument.width !== undefined &&
+              context.targetDocument.height !== undefined
+                ? {
+                    width: context.targetDocument.width,
+                    height: context.targetDocument.height,
+                  }
+                : undefined,
+            followSelection: input.followSelection,
+            isCancelled: context.isCancelled,
+          }),
+        onNoDocument: async () => {
+          emitToast(t("error_no_doc"), "error", "ai-gen-panel");
+        },
+        onGenerationError: async (msg) => {
+          emitToast(`${t("error_generate_failed")}: ${msg}`, "error");
+        },
+        onPlacementError: async (msg) => {
+          emitToast(`${t("error_place_failed")}: ${msg}`, "error");
+        },
+      });
+      return null;
+    }
+
+    case "refImages.pickFiles": {
+      const remaining = Math.max(0, Number(args?.remaining ?? 0));
+      if (remaining <= 0) return [];
+      const picked = await fs.getFileForOpening({ allowMultiple: true });
+      if (!picked) return [];
+      const arr = Array.isArray(picked) ? picked : [picked];
+      const results: string[] = [];
+      for (const file of arr.slice(0, remaining)) {
+        try {
+          const data: any = await (file as any).read({
+            format: formats.binary,
+          });
+          const raw = data.binary_data || data;
+          const base64 = arrayBufferToBase64(raw);
+          const ext =
+            (file as any).name.split(".").pop()?.toLowerCase() || "png";
+          const mime = MIME_TYPES[ext] || "image/png";
+          results.push(`data:${mime};base64,${base64}`);
+        } catch (e) {
+          console.error(`[RefImage] read failed: ${(file as any).name}`, e);
+        }
+      }
+      return results;
+    }
+    case "refImages.addFromLayer": {
+      const sourceDoc = app.activeDocument;
+      if (!sourceDoc) {
+        emitToast(t("error_no_doc"), "error", "ai-gen-panel");
+        return null;
+      }
+      const targetDoc = {
+        documentId: sourceDoc.id,
+        width: sourceDoc.width,
+        height: sourceDoc.height,
+      };
+      const layerInfos = await getActiveLayersInStackOrder(
+        targetDoc.documentId,
+      );
+      if (!layerInfos || layerInfos.length === 0) {
+        emitToast(t("error_no_layers_selected"), "error", "ai-gen-panel");
+        return null;
+      }
+      try {
+        const exported = await quickExportLayersToPngBase64(
+          [layerInfos[0].id],
+          targetDoc,
+        );
+        const first = exported.find((b64): b64 is string => Boolean(b64));
+        if (!first) {
+          emitToast(t("error_export_layer_failed"), "error", "ai-gen-panel");
+          return null;
+        }
+        return first;
+      } catch (e) {
+        console.error("[RefImage] layer export failed:", e);
+        emitToast(t("error_export_layer_failed"), "error", "ai-gen-panel");
+        return null;
+      }
+    }
+
+    case "settings.getApiKeys": {
+      const keys: Record<string, string> = {};
+      for (const p of getProviders()) {
+        keys[p.id] = (await getApiKey(p.id)) || "";
+      }
+      return keys;
+    }
+    case "settings.saveApiKey": {
+      await saveApiKey(String(args?.providerId ?? ""), String(args?.value ?? ""));
+      return null;
+    }
+    case "settings.setAdjustRatio": {
+      setAdjustRatioEnabled(Boolean(args?.enabled));
+      scheduleSnapshotBroadcast();
+      return null;
+    }
+    case "settings.setAutoAlignment": {
+      setAutoAlignmentEnabled(Boolean(args?.enabled));
+      scheduleSnapshotBroadcast();
+      return null;
+    }
+    case "settings.setColorCorrection": {
+      setColorCorrectionEnabled(Boolean(args?.enabled));
+      scheduleSnapshotBroadcast();
+      return null;
+    }
+    case "settings.setTaskHistoryCacheLimitMb": {
+      setTaskHistoryCacheLimitMb(Number(args?.mb));
+      useTaskStore.getState().applyTaskHistoryPersistenceSettings();
+      scheduleSnapshotBroadcast();
+      return null;
+    }
+    case "settings.setTaskHistoryPersistence": {
+      setTaskHistoryPersistenceEnabled(Boolean(args?.enabled));
+      useTaskStore.getState().applyTaskHistoryPersistenceSettings();
+      scheduleSnapshotBroadcast();
+      return null;
+    }
+    case "settings.setTaskHistoryRetentionHours": {
+      setTaskHistoryRetentionHours(Number(args?.hours));
+      useTaskStore.getState().applyTaskHistoryPersistenceSettings(true);
+      scheduleSnapshotBroadcast();
+      return null;
+    }
+    case "settings.saveRatioPresets": {
+      saveRatioPresets(Array.isArray(args?.presets) ? args.presets : []);
+      scheduleSnapshotBroadcast();
+      return null;
+    }
+    case "settings.resetRatioPresets": {
+      const def = getDefaultPresets();
+      saveRatioPresets(def);
+      scheduleSnapshotBroadcast();
+      return def;
+    }
+
+    case "comfy.getState": {
+      const [token, records] = await Promise.all([
+        getComfyUiToken(),
+        listComfyWorkflowRecords(),
+      ]);
+      return { token, records: serializeComfyRecords(records) };
+    }
+    case "comfy.saveConfig": {
+      const saved = saveComfyUiConfig(args ?? {});
+      if ("enabled" in (args ?? {})) {
+        syncComfyModelsToManager();
+      }
+      scheduleSnapshotBroadcast();
+      return saved;
+    }
+    case "comfy.saveToken": {
+      await saveComfyUiToken(String(args?.token ?? ""));
+      return null;
+    }
+    case "comfy.testConnection": {
+      const saved = saveComfyUiConfig({ baseUrl: String(args?.baseUrl ?? "") });
+      scheduleSnapshotBroadcast();
+      const caps = await testComfyUiConnection({
+        baseUrl: saved.baseUrl,
+        token: String(args?.token ?? "").trim() || undefined,
+      });
+      return {
+        bridgeAvailable: caps.bridgeAvailable,
+        comfyuiVersion: caps.comfyuiVersion,
+      };
+    }
+    case "comfy.syncWorkflows": {
+      const saved = saveComfyUiConfig({ baseUrl: String(args?.baseUrl ?? "") });
+      const { records, syncedCount } = await syncRemoteComfyWorkflows({
+        baseUrl: saved.baseUrl,
+        token: String(args?.token ?? "").trim() || undefined,
+      });
+      scheduleSnapshotBroadcast();
+      return { records: serializeComfyRecords(records), syncedCount };
+    }
+    case "comfy.importJson": {
+      const imported = await openAndImportLocalComfyWorkflowJson();
+      const records = await listComfyWorkflowRecords();
+      scheduleSnapshotBroadcast();
+      return {
+        records: serializeComfyRecords(records),
+        importedName: imported?.pkg.name,
+      };
+    }
+    case "comfy.toggleWorkflow": {
+      const records = await toggleComfyWorkflowEnabled(
+        String(args?.workflowId ?? ""),
+        Boolean(args?.enabled),
+      );
+      scheduleSnapshotBroadcast();
+      return serializeComfyRecords(records);
+    }
+    case "comfy.preflight": {
+      const saved = saveComfyUiConfig({ baseUrl: String(args?.baseUrl ?? "") });
+      return runComfyWorkflowPreflight(String(args?.workflowId ?? ""), {
+        baseUrl: saved.baseUrl,
+        token: String(args?.token ?? "").trim() || undefined,
+      });
+    }
+    case "comfy.deleteWorkflow": {
+      const records = await deleteComfyWorkflow(String(args?.workflowId ?? ""));
+      scheduleSnapshotBroadcast();
+      return serializeComfyRecords(records);
+    }
+
+    case "tasks.placeResult": {
+      const task = useTaskStore.getState().tasks[String(args?.taskId ?? "")];
+      if (!task) return null;
+      const idx = Number(args?.urlIndex ?? 0);
+      const url = task.resultUrls[idx];
+      if (!url) return null;
+      await placeResultForTask(
+        task,
+        url,
+        useTaskStore.getState().updatePlacement,
+      );
+      return null;
+    }
+    case "tasks.placeToolResult": {
+      await placeToolTaskResult(
+        String(args?.taskId ?? ""),
+        args?.destination as UpscaleDestination | undefined,
+      );
+      return null;
+    }
+    case "tasks.saveResult": {
+      await saveTaskResult(String(args?.taskId ?? ""), Number(args?.index ?? 0));
+      return null;
+    }
+    case "tasks.copyParameters": {
+      await copyTaskParameters(String(args?.taskId ?? ""));
+      emitToast(t("toast_parameters_copied"), "success", "task-center-panel");
+      return null;
+    }
+    case "tasks.applyParameters": {
+      const task = useTaskStore.getState().tasks[String(args?.taskId ?? "")];
+      if (!task || (task.tabType !== "edit" && task.tabType !== "generate")) {
+        return { applied: false };
+      }
+      const model = ModelManager.getModel(task.modelId);
+      if (!model) {
+        emitToast(t("toast_model_unavailable"), "error", "task-center-panel");
+        return { applied: false };
+      }
+      const aiGenWebView = connectedWebViews.get("ai-gen-panel");
+      if (!aiGenWebView) {
+        return { applied: false };
+      }
+      sendTo(aiGenWebView, {
+        kind: "apply-task-params",
+        payload: {
+          seq: ++applyTaskSeq,
+          tabType: task.tabType,
+          modelId: task.modelId,
+          prompt: task.prompt,
+          controls: (task.generationOptions ?? {}) as EditGenerateRpcArgs["controls"],
+          maskMode: task.maskMode,
+          feather: task.feather,
+        },
+      });
+      emitToast(t("toast_parameters_applied"), "success");
+      return { applied: true };
+    }
+    case "tasks.resume": {
+      await resumeGenerationTask(String(args?.taskId ?? ""));
+      return null;
+    }
+    case "tasks.bindToCurrent": {
+      const activeDocId = useTaskStore.getState().activeDocumentId;
+      if (activeDocId == null) return null;
+      useTaskStore
+        .getState()
+        .bindTaskToDocument(String(args?.taskId ?? ""), activeDocId);
+      return null;
+    }
+    case "tasks.loadAssets": {
+      await ensureTaskAssets(String(args?.taskId ?? ""));
+      return null;
+    }
+    case "tasks.switchDocument": {
+      await activateDocument(Number(args?.documentId));
+      return null;
+    }
+    case "tasks.dismiss": {
+      const state = useTaskStore.getState();
+      const task = state.tasks[String(args?.taskId ?? "")];
+      if (!task) return null;
+      const discardEraseStencil = () => {
+        if (task.tabType === "erase" && task.eraseStencilLayerId != null) {
+          deleteLayerIfExists(task.eraseStencilLayerId, task.documentId).catch(
+            () => {},
+          );
+        }
+      };
+      if (task.status === TASK_STATUS_RUNNING) {
+        state.cancelTask(task.taskId);
+        discardEraseStencil();
+      } else {
+        discardEraseStencil();
+        state.clearTask(task.taskId);
+      }
+      return null;
+    }
+    case "tasks.retryHistory": {
+      const issue = useHistoryHealth.getState().issue;
+      if (issue === "restore") {
+        await initializeTaskHistoryPersistence();
+      } else {
+        await persistTaskHistoryImmediately(useTaskStore.getState().tasks);
+      }
+      return null;
+    }
+
+    case "tools.getParams": {
+      const toolId = String(args?.toolId ?? "");
+      const tool = ToolManager.getTool(toolId);
+      const saved = getToolParams(toolId);
+      const merged: Record<string, unknown> = { ...saved };
+      tool?.parameters.forEach((p) => {
+        if (merged[p.id] === undefined) merged[p.id] = p.default;
+      });
+      return merged;
+    }
+    case "tools.saveParams": {
+      saveToolParams(String(args?.toolId ?? ""), args?.params ?? {});
+      return null;
+    }
+    case "tools.run": {
+      const tool = ToolManager.getTool(String(args?.toolId ?? ""));
+      if (!tool) return null;
+      const result = await tool.execute(args?.params ?? {});
+      return result ?? null;
+    }
+    case "tools.pickFolder": {
+      try {
+        const folder: any = await (fs as any).getFolder();
+        if (!folder) return null;
+        const token = await fs.createPersistentToken(folder);
+        return {
+          name: folder.name,
+          nativePath: folder.nativePath,
+          token,
+        };
+      } catch {
+        return null;
+      }
+    }
+
+    case "upscale.getInit": {
+      const models = getUpscaleModels();
+      const saved = getToolParams("image-upscale");
+      const savedModel =
+        typeof saved.modelId === "string" &&
+        models.some((m) => m.id === saved.modelId)
+          ? saved.modelId
+          : (models[0]?.id ?? "");
+      const destination: UpscaleDestination =
+        saved.destination === "fit-original" ? "fit-original" : "new-document";
+      const params = savedModel
+        ? toPlainUpscaleParams(upscaleDefaults(savedModel))
+        : {};
+      return {
+        modelId: savedModel,
+        destination,
+        params,
+        visibleParams: savedModel
+          ? buildUpscaleVisibleParams(savedModel, params)
+          : [],
+      };
+    }
+    case "upscale.resolveParams": {
+      const modelId = String(args?.modelId ?? "");
+      const params = (args?.params ?? {}) as Record<
+        string,
+        string | number | boolean
+      >;
+      return modelId ? buildUpscaleVisibleParams(modelId, params) : [];
+    }
+    case "upscale.selectModel": {
+      const modelId = String(args?.modelId ?? "");
+      saveToolParams("image-upscale", {
+        ...getToolParams("image-upscale"),
+        modelId,
+      });
+      const params = modelId
+        ? toPlainUpscaleParams(upscaleDefaults(modelId))
+        : {};
+      return {
+        modelId,
+        params,
+        visibleParams: modelId
+          ? buildUpscaleVisibleParams(modelId, params)
+          : [],
+      };
+    }
+    case "upscale.setDestination": {
+      const destination =
+        args?.destination === "fit-original" ? "fit-original" : "new-document";
+      saveToolParams("image-upscale", {
+        ...getToolParams("image-upscale"),
+        destination,
+      });
+      return null;
+    }
+    case "upscale.cancel": {
+      upscaleCancelled = true;
+      return null;
+    }
+    case "upscale.run": {
+      const input = args as UpscaleRunArgs;
+      const existing = useUpscaleStore.getState().result;
+      const model = getUpscaleModels().find((m) => m.id === input.modelId);
+      if (upscaleRunning || (input.reuse && !existing) || (!input.reuse && !model)) {
+        return { message: "" };
+      }
+      upscaleRunning = true;
+      upscaleCancelled = false;
+      let activeStage = input.reuse ? "import" : "capture";
+      const emitStage = (stage: string) => {
+        activeStage = stage;
+        broadcast({ kind: "tool-stage", tool: "upscale", stage });
+      };
+      emitStage(activeStage);
+      try {
+        const output =
+          input.reuse && existing
+            ? existing
+            : await runToolTask({
+                kind: "upscale",
+                parameters: { ...input.params, destination: input.destination },
+                modelId: model!.id,
+                prompt: model!.name,
+                isCancelled: () => upscaleCancelled,
+                generate: (context) =>
+                  runUpscale({
+                    modelId: model!.id,
+                    params: input.params,
+                    requestId: context.requestId,
+                    targetDocument: context.targetDocument,
+                    isCancelled: context.isCancelled,
+                    onPending: context.onPending,
+                    onStage: emitStage,
+                    onCaptured: (source) =>
+                      context.onCaptured({
+                        kind: "upscale",
+                        source,
+                        destination: input.destination,
+                        name: model!.name,
+                      }),
+                  }),
+                result: (out) => ({
+                  urls: [out.url],
+                  metadata: {
+                    kind: "upscale",
+                    source: out.source,
+                    name: out.name,
+                    destination: input.destination,
+                  },
+                }),
+              });
+        useUpscaleStore.getState().setResult(output);
+        if (!output.taskId) throw new Error("Missing upscale task ID");
+        emitStage("import");
+        const placed = await placeToolTaskResult(output.taskId, {
+          destination: input.destination,
+          isCancelled: () => upscaleCancelled,
+        });
+        const message =
+          placed?.kind === "upscale"
+            ? t(
+                input.destination === "new-document"
+                  ? "upscale_done_new"
+                  : "upscale_done_fit",
+                { width: String(placed.width), height: String(placed.height) },
+              )
+            : "";
+        return { message };
+      } catch (error) {
+        if (!upscaleCancelled) {
+          console.error(
+            "[Upscale]",
+            sanitizeLogValue({
+              modelId: input.modelId,
+              stage: activeStage,
+              error,
+            }),
+          );
+        }
+        return {
+          message: upscaleCancelled
+            ? t("upscale_cancelled")
+            : `${t(`upscale_failed_${activeStage}`)} ${error instanceof Error ? error.message : String(error)}`,
+        };
+      } finally {
+        upscaleRunning = false;
+        emitStage("");
+      }
+    }
+
+    case "erase.setModelId": {
+      setEraseModelId(String(args?.modelId ?? ""));
+      scheduleSnapshotBroadcast();
+      return null;
+    }
+    case "erase.startDrawing": {
+      await enterEraseDrawing(
+        String(args?.modelId ?? ""),
+        (args?.options ?? {}) as Record<string, string>,
+      );
+      return null;
+    }
+    case "erase.startSelectionAdjust": {
+      await startSelectionAdjustment(
+        String(args?.modelId ?? ""),
+        (args?.options ?? {}) as Record<string, string>,
+      );
+      return null;
+    }
+    case "erase.adjustSelection": {
+      const s = useEraseStore.getState();
+      if (s.baseStencilLayerId == null || s.documentId == null) return null;
+      const target =
+        s.documentWidth != null && s.documentHeight != null
+          ? {
+              documentId: s.documentId,
+              width: s.documentWidth,
+              height: s.documentHeight,
+            }
+          : s.documentId;
+      await applySelectionAdjustment(
+        s.baseStencilLayerId,
+        Number(args?.size ?? 0),
+        Number(args?.smooth ?? 0),
+        target,
+      );
+      return null;
+    }
+    case "erase.confirmDrawing": {
+      await confirmErase();
+      return null;
+    }
+    case "erase.cancelDrawing": {
+      await cancelErase();
+      return null;
+    }
+    case "erase.confirmSelectionAdjust": {
+      await confirmSelectionAdjustment();
+      return null;
+    }
+    case "erase.cancelSelectionAdjust": {
+      await cancelSelectionAdjustment();
+      return null;
+    }
+
+    case "layerDecomp.getInit": {
+      const models = getLayerDecompositionModels();
+      const saved = getToolParams("layer-decomposition").modelId;
+      const modelId =
+        typeof saved === "string" && models.some((m) => m.id === saved)
+          ? saved
+          : (models[0]?.id ?? "");
+      return { modelId, hasRetry: Boolean(lastLayerResult) };
+    }
+    case "layerDecomp.selectModel": {
+      const modelId = String(args?.modelId ?? "");
+      saveToolParams("layer-decomposition", {
+        ...getToolParams("layer-decomposition"),
+        modelId,
+      });
+      return null;
+    }
+    case "layerDecomp.cancel": {
+      layerCancelled = true;
+      return null;
+    }
+    case "layerDecomp.run": {
+      const input = args as LayerDecompRunArgs;
+      const model = getLayerDecompositionModels().find(
+        (m) => m.id === input.modelId,
+      );
+      if (layerRunning || (!input.retry && !model)) {
+        return { message: "", hasRetry: Boolean(lastLayerResult) };
+      }
+      layerRunning = true;
+      layerCancelled = false;
+      let activeStage = input.retry ? "import" : "capture";
+      const emitStage = (stage: string) => {
+        activeStage = stage;
+        broadcast({ kind: "tool-stage", tool: "layer", stage });
+      };
+      emitStage(activeStage);
+      try {
+        if (!input.retry) lastLayerResult = null;
+        const output =
+          input.retry && lastLayerResult
+            ? lastLayerResult
+            : await runToolTask({
+                kind: "layer-decomposition",
+                parameters: { size: input.size },
+                modelId: model!.id,
+                prompt: input.prompt || t("tool_layer_decomposition"),
+                isCancelled: () => layerCancelled,
+                generate: (context) =>
+                  runLayerDecomposition({
+                    modelId: model!.id,
+                    size: input.size,
+                    prompt: input.prompt,
+                    requestId: context.requestId,
+                    targetDocument: context.targetDocument,
+                    isCancelled: context.isCancelled,
+                    onPending: context.onPending,
+                    onStage: emitStage,
+                    onCaptured: (source) =>
+                      context.onCaptured({
+                        kind: "layer-decomposition",
+                        source,
+                      }),
+                  }),
+                result: (out) => ({
+                  urls: out.stack.outputs.map((layer) => layer.url),
+                  metadata: { kind: "layer-decomposition", ...out },
+                }),
+              });
+        lastLayerResult = output;
+        emitStage("import");
+        const placed = await placeToolTaskResult(output.taskId, {
+          isCancelled: () => layerCancelled,
+        });
+        lastLayerResult = null;
+        const count =
+          placed?.kind === "layer-decomposition"
+            ? placed.count
+            : output.stack.outputs.length;
+        return {
+          message: t("layer_decomposition_done", { count: String(count) }),
+          hasRetry: false,
+        };
+      } catch (error) {
+        if (!layerCancelled) {
+          console.error(
+            "[LayerDecomposition]",
+            sanitizeLogValue({
+              modelId: input.modelId,
+              stage: activeStage,
+              error,
+            }),
+          );
+        }
+        return {
+          message: layerCancelled
+            ? t("layer_decomposition_cancelled")
+            : error instanceof Error
+              ? `${t(`layer_decomposition_failed_${activeStage}`)} ${error.message}`
+              : String(error),
+          hasRetry: Boolean(lastLayerResult),
+        };
+      } finally {
+        layerRunning = false;
+        emitStage("");
+      }
+    }
+
+    default:
+      throw new Error(`Unknown host RPC method: ${method}`);
+  }
+}
+
+function pushInitialStateTo(webview: UxpWebViewElement): void {
+  sendTo(webview, { kind: "theme", payload: readHostThemePayload() });
+  void buildHostSnapshot()
+    .then((snapshot) => sendTo(webview, { kind: "snapshot", payload: snapshot }))
+    .catch((error) =>
+      console.warn("[WebViewBridge] initial snapshot failed:", error),
+    );
+}
+
+function dispatchWebViewMessage(
+  fallbackPanelId: PanelId | null,
+  rawMsg: unknown,
+): void {
+  const msg = rawMsg as WebViewToHostMessage | undefined;
+  if (!msg || typeof msg !== "object" || !("kind" in msg)) return;
+
+  const targetPanelId =
+    "panelId" in msg && msg.panelId ? msg.panelId : fallbackPanelId;
+  const webview = targetPanelId ? connectedWebViews.get(targetPanelId) : null;
+  if (!webview) return;
+
+  if (msg.kind === "ready") {
+    pushInitialStateTo(webview);
+    return;
+  }
+
+  if (msg.kind === "rpc-req") {
+    if (handledRpcIds.has(msg.id)) return;
+    handledRpcIds.add(msg.id);
+    if (handledRpcIds.size > 500) {
+      const oldest = handledRpcIds.values().next().value;
+      if (oldest) handledRpcIds.delete(oldest);
+    }
+    void handleRpc(msg.method, msg.args)
+      .then((result) => {
+        sendTo(webview, { kind: "rpc-res", id: msg.id, ok: true, result });
+      })
+      .catch((error) => {
+        sendTo(webview, {
+          kind: "rpc-res",
+          id: msg.id,
+          ok: false,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      });
+  }
+}
+
+function ensureWindowMessageListener(): void {
+  if (windowMessageBound) return;
+  windowMessageBound = true;
+  window.addEventListener("message", (event: any) => {
+    dispatchWebViewMessage(null, event?.message ?? event?.data);
+  });
+}
+
+/**
+ * Attach a UXP `<webview>` element to the typed host bridge.
+ * Listens on BOTH the `<webview>` element and `window` so messages from
+ * `window.uxpHost.postMessage` are received across all UXP runtime versions.
+ */
+export function attachWebViewHost(
+  panelId: PanelId,
+  webview: UxpWebViewElement,
+): () => void {
+  ensureStoreSubscriptions();
+  ensureWindowMessageListener();
+  connectedWebViews.set(panelId, webview);
+
+  const onLoadStop = () => {
+    console.log(`[WebViewBridge] loadstop: ${panelId}`);
+    pushInitialStateTo(webview);
+  };
+  const onLoadError = (event: any) => {
+    console.error(`[WebViewBridge] loaderror (${panelId}):`, event);
+  };
+  const handleMessage = (event: any) => {
+    dispatchWebViewMessage(panelId, event?.message ?? event?.data);
+  };
+
+  webview.addEventListener("message", handleMessage);
+  webview.addEventListener("loadstop", onLoadStop);
+  webview.addEventListener("loaderror", onLoadError);
+
+  // Also attempt an initial push in case the static <webview> finished loading
+  // before the host script attached.
+  setTimeout(() => pushInitialStateTo(webview), 150);
+
+  return () => {
+    webview.removeEventListener("message", handleMessage);
+    webview.removeEventListener("loadstop", onLoadStop);
+    webview.removeEventListener("loaderror", onLoadError);
+    if (connectedWebViews.get(panelId) === webview) {
+      connectedWebViews.delete(panelId);
+    }
+  };
+}

@@ -12,19 +12,12 @@
 - API Key 与日志脱敏遵守 [security.md](security.md) 和 [observability.md](observability.md)，不在宿主适配层另建明文存储。
 - UXP 缺少部分 Web API；新增依赖或使用浏览器 API 前确认宿主支持。外部版本行为不确定时按 [research.md](research.md) 核验。
 
-## 面板启动约束
+## 面板启动与 WebView 约束
 
-- 清单源为 [uxp.config.ts](../../uxp.config.ts)：manifestVersion 5，Photoshop minVersion 25.0.0 / apiVersion 2；面板 ID 为 `ai-gen-panel` 与 `task-center-panel`，不得擅自更改。
-- 两个 `<uxp-panel panelid="...">` 必须是 [index.html](../../index.html) 的静态节点；React 经 [src/main.tsx](../../src/main.tsx) 的 `createPortal` 渲染内容，不能用 JSX 动态创建宿主面板节点。
-- 历史上动态创建节点曾导致首次 Load 空白、Reload 恢复且无报错。保留静态发现顺序，不以关闭压缩或吞错处理此类问题；修改启动链路后需验证首次 Load 与 Reload，不能只验证后者。
-
-## 原生 widget 的 React 绑定
-
-- `sp-*` 是 UXP 原生 widget，类型声明见 [globals.d.ts](../../globals.d.ts)。优先复用 [共享包装组件](../../src/shared/components/)。
-- 部分原生属性为 getter-only；直接在 JSX 传受控 `value` / `selected` 可能触发 React 属性赋值并导致整棵面板挂载失败。
-- 沿用已验证的 ref / `setAttribute` 和原生事件模式；读取值可通过 ref getter 或 `change` 事件，事件监听需清理。
-- `SpPicker` 中的选项通过 `slot="options"` 挂载，由选项 `selected` attribute 维护显示。不要将此宿主约束误套成普通 HTML select。
-- 更改包装组件时检查所有受影响消费者；实际宿主验证按 [testing.md](testing.md) 默认交给用户。
+- 清单源为 [uxp.config.ts](../../uxp.config.ts)：manifestVersion 5，Photoshop minVersion 26.0.0 / apiVersion 2，`requiredPermissions.webview` 开启 `allow: "yes"`、`allowLocalRendering: "yes"`、`enableMessageBridge: "localAndRemote"`；面板 ID 为 `ai-gen-panel` 与 `task-center-panel`，不得擅自更改。
+- 两个 `<uxp-panel panelid="...">` 及其内嵌 `<webview src="plugin:/webview-ui/...">` 必须是 [index.html](../../index.html) 的静态节点，由 [src/index.tsx](../../src/index.tsx) 直接绑定宿主桥，不得用 React 动态创建或双挂载 `<webview>`。
+- WebView 产物由 [vite.webview.config.ts](../../vite.webview.config.ts) 编译为经典 IIFE（`public/webview-ui/webview.js` + `webview.css`）以避免 `plugin:/` 协议下 ES Module CORS 问题，且宿主侧同时监听 `webview` 与 `window` 的 `message` 事件。
+- 修改启动链路或清单权限后需在 Photoshop 中验证首次 Load 与 Reload，不能只验证热重载。
 
 ## 历史与验证
 

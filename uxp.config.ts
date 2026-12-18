@@ -3,7 +3,7 @@ import { version } from "./package.json";
 
 const extraPrefs: UXP_Config_Extra = {
   hotReloadPort: 8032,
-  // WebView UI is not used (native UXP React only).
+  // Custom local WebView UI is built via vite.webview.config.ts.
   webviewUi: false,
   webviewReloadPort: 8033,
   copyZipAssets: ["public-zip/*"],
@@ -24,7 +24,7 @@ const manifest: UXP_Manifest = {
   host: [
     {
       app: "PS",
-      minVersion: "25.0.0",
+      minVersion: "26.0.0",
       // @ts-ignore - apiVersion is valid for manifest v5 host entries
       apiVersion: 2,
     },
@@ -36,10 +36,10 @@ const manifest: UXP_Manifest = {
       label: {
         default: "痕迹AI",
       },
-      minimumSize: { width: 280, height: 500 },
-      maximumSize: { width: 500, height: 1200 },
-      preferredDockedSize: { width: 320, height: 600 },
-      preferredFloatingSize: { width: 320, height: 600 },
+      minimumSize: { width: 280, height: 400 },
+      maximumSize: { width: 2000, height: 4000 },
+      preferredDockedSize: { width: 320, height: 800 },
+      preferredFloatingSize: { width: 320, height: 680 },
       icons: [
         {
           width: 23,
@@ -64,8 +64,8 @@ const manifest: UXP_Manifest = {
         default: "痕迹AI - 任务中心",
       },
       minimumSize: { width: 280, height: 300 },
-      maximumSize: { width: 600, height: 1200 },
-      preferredDockedSize: { width: 340, height: 520 },
+      maximumSize: { width: 2000, height: 4000 },
+      preferredDockedSize: { width: 340, height: 700 },
       preferredFloatingSize: { width: 380, height: 600 },
       icons: [
         {
@@ -110,6 +110,12 @@ const manifest: UXP_Manifest = {
     ipc: {
       // Required by UXP's Plugin Manager API, including opening our own panel.
       enablePluginCommunication: true,
+    },
+    webview: {
+      allow: "yes",
+      allowLocalRendering: "yes",
+      domains: "all",
+      enableMessageBridge: "localAndRemote",
     },
   },
 };

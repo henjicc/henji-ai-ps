@@ -8,13 +8,30 @@
   <body>
     <div id="app"></div>
     <!--
-      Static (not React-created) panel mounts. UXP needs to discover these
-      <uxp-panel> elements very soon after plugin startup (see known issue on
-      entrypoints.setup() timing); they must exist as soon as the HTML parses,
-      not only after the whole app bundle has loaded and React has rendered.
+      Static (not React-created) panel & webview mounts. UXP discovers
+      <uxp-panel> and initializes native WebView2/WKWebView surfaces cleanly at
+      HTML parse time without React StrictMode double-mount teardown.
     -->
-    <uxp-panel panelid="ai-gen-panel"></uxp-panel>
-    <uxp-panel panelid="task-center-panel"></uxp-panel>
+    <uxp-panel panelid="ai-gen-panel">
+      <webview
+        id="wv-ai-gen-panel"
+        src="plugin:/webview-ui/ai-gen-panel.html"
+        width="100%"
+        height="100%"
+        uxpAllowInspector="true"
+        style="display: block; width: 100%; height: 100%; flex: 1; border: 0;"
+      ></webview>
+    </uxp-panel>
+    <uxp-panel panelid="task-center-panel">
+      <webview
+        id="wv-task-center-panel"
+        src="plugin:/webview-ui/task-center-panel.html"
+        width="100%"
+        height="100%"
+        uxpAllowInspector="true"
+        style="display: block; width: 100%; height: 100%; flex: 1; border: 0;"
+      ></webview>
+    </uxp-panel>
     <script type="module" src="/src/index.tsx"></script>
   </body>
 </html>

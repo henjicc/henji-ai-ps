@@ -7,6 +7,7 @@ export default tseslint.config(
   {
     ignores: [
       "dist/**",
+      "public/webview-ui/**",
       ".uxp-smoke/**",
       "ccx/**",
       "zip/**",

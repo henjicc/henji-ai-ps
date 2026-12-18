@@ -1,0 +1,298 @@
+import type {
+  ModelCapabilities,
+  ModelUiControl,
+  ModelUiControlValue,
+  ParamLimit,
+} from "../core/types";
+import type { ToolParamDef } from "../core/types/tool";
+import type { ComfyPreflightResult } from "../core/types/comfyui";
+import type { LangCode } from "../i18n";
+import type { MaskMode } from "../photoshop/commands/layer";
+import type { UpscaleDestination } from "../photoshop/commands/upscale-result";
+import type { DocumentLayerSummary } from "../photoshop/queries/comfy-capture";
+import type { TaskStatus, TabType } from "../store/task-store";
+import type { EditControls } from "../features/edit/use-cases/run-edit-generation";
+
+export type PanelId = "ai-gen-panel" | "task-center-panel";
+
+export type PsThemeName = "darkest" | "dark" | "medium" | "light";
+
+export interface PsThemePayload {
+  theme: PsThemeName;
+  tokens: {
+    background: string;
+    backgroundHover: string;
+    backgroundGroup: string;
+    widgetBackground: string;
+    text: string;
+    textSecondary: string;
+    border: string;
+  };
+}
+
+export interface SerializedModelSummary {
+  id: string;
+  name: string;
+  provider: string;
+  providerId: string;
+  hidden: boolean;
+  editEnabled: boolean;
+  generateEnabled: boolean;
+  promptOptional: boolean;
+  hasChannels: boolean;
+}
+
+export interface SerializedProviderInfo {
+  id: string;
+  labelKey: string;
+  apiKeyUrl: string;
+  enabled: boolean;
+}
+
+export interface ResolvedUiControlOption {
+  value: string;
+  label: string;
+  tooltip?: string;
+}
+
+export interface ResolvedUiControl {
+  id: string;
+  label: string;
+  tooltip?: string;
+  type: ModelUiControl["type"];
+  placement: ModelUiControl["placement"];
+  value: ModelUiControlValue;
+  options: ResolvedUiControlOption[];
+  min?: number;
+  max?: number;
+  step?: number;
+  disabled: boolean;
+  disabledHint?: string;
+}
+
+export interface ResolvedModelUiState {
+  modelId: string;
+  refImagesEnabled: boolean;
+  maxRefImages: number;
+  promptOptional: boolean;
+  capabilities: ModelCapabilities;
+  paramLimits: Record<string, ParamLimit>;
+  channels: Array<{ id: string; label: string; tooltip?: string }>;
+  activeChannelId?: string;
+  activeChannelTooltip?: string;
+  resolutionOptions: string[];
+  effectiveResolution: string;
+  qualityOptions: string[];
+  showQualitySelect: boolean;
+  supportedRatios: string[];
+  primaryControls: ResolvedUiControl[];
+  advancedControls: ResolvedUiControl[];
+  normalizedModelParams: Record<string, ModelUiControlValue>;
+}
+
+export interface SerializedTask {
+  taskId: string;
+  documentId: number;
+  documentName: string;
+  tabType: TabType;
+  modelId: string;
+  prompt: string;
+  status: TaskStatus;
+  stage?: "capture" | "generate";
+  progress: number;
+  estimatedSeconds: number;
+  createdAt: number;
+  completedAt: number | null;
+  errorMessage: string;
+  /** Preview-safe URLs (blob: URLs resolved to data: URLs on host). */
+  resultUrls: string[];
+  currentSelectedIndex: number;
+  hasPendingPlacement: boolean;
+  isOpen: boolean;
+  deferredHistory: boolean;
+  interrupted: boolean;
+  hasCheckpoint: boolean;
+  toolResultKind: "upscale" | "layer-decomposition" | "comfyui-outputs" | null;
+}
+
+export interface SerializedToolDef {
+  id: string;
+  name: string;
+  custom: boolean;
+  hideRunButton: boolean;
+  parameters: ToolParamDef[];
+}
+
+export interface SerializedUpscaleParamOption {
+  value: string | number;
+  label: string;
+}
+
+export interface SerializedUpscaleParam {
+  id: string;
+  label: string;
+  type: "dropdown" | "number" | "switch";
+  value: string | number | boolean;
+  min?: number;
+  max?: number;
+  step?: number;
+  isNumericDropdown?: boolean;
+  options?: SerializedUpscaleParamOption[];
+}
+
+export interface SerializedUpscaleModel {
+  id: string;
+  name: string;
+}
+
+export interface SerializedEraseModel {
+  id: string;
+  name: string;
+  provider: string;
+  options: Array<{
+    id: string;
+    labelKey: string;
+    default: string;
+    choices: Array<{ value: string; labelKey: string }>;
+  }>;
+}
+
+export interface SerializedLayerModel {
+  id: string;
+  name: string;
+  sizes: string[];
+}
+
+export interface SerializedComfyWorkflowRecord {
+  id: string;
+  name: string;
+  category: string;
+  source: "synced" | "imported";
+  enabled: boolean;
+}
+
+export interface HostSettingsSnapshot {
+  language: LangCode;
+  adjustRatio: boolean;
+  autoAlignment: boolean;
+  colorCorrection: boolean;
+  persistTaskHistory: boolean;
+  taskHistoryRetentionHours: number;
+  taskHistoryCacheLimitMb: number;
+  ratioPresets: string[];
+  editMaskMode: MaskMode;
+  defaultEditModelId: string;
+  defaultGenModelId: string;
+  eraseModelId: string | null;
+  comfyConfig: {
+    enabled: boolean;
+    baseUrl: string;
+  };
+}
+
+export interface HostSnapshot {
+  isDev: boolean;
+  settings: HostSettingsSnapshot;
+  providers: SerializedProviderInfo[];
+  allModels: SerializedModelSummary[];
+  visibleEditModels: SerializedModelSummary[];
+  visibleGenModels: SerializedModelSummary[];
+  tasks: SerializedTask[];
+  activeDocumentId: number | null;
+  historyHealth: {
+    issue: "save" | "restore" | "partial" | null;
+    cacheBytes: number;
+  };
+  eraseState: {
+    active: boolean;
+    adjustingSelection: boolean;
+    busy: boolean;
+  };
+  upscaleLastResult: {
+    taskId?: string;
+    sourceName: string;
+  } | null;
+  tools: SerializedToolDef[];
+  upscaleModels: SerializedUpscaleModel[];
+  eraseModels: SerializedEraseModel[];
+  layerModels: SerializedLayerModel[];
+}
+
+export type ToastTone = "info" | "success" | "error";
+
+export interface ApplyTaskParamsPayload {
+  seq: number;
+  tabType: "edit" | "generate";
+  modelId: string;
+  prompt: string;
+  controls: EditControls;
+  maskMode?: MaskMode;
+  feather?: number;
+}
+
+export type WebViewToHostMessage =
+  | { kind: "ready"; panelId: PanelId }
+  | { kind: "rpc-req"; panelId: PanelId; id: string; method: string; args?: unknown };
+
+export type HostToWebViewMessage =
+  | { kind: "theme"; payload: PsThemePayload }
+  | { kind: "snapshot"; payload: HostSnapshot }
+  | { kind: "rpc-res"; id: string; ok: true; result?: unknown }
+  | { kind: "rpc-res"; id: string; ok: false; error: string }
+  | { kind: "tool-stage"; tool: "upscale" | "layer"; stage: string; message?: string }
+  | { kind: "toast"; tone: ToastTone; message: string }
+  | { kind: "apply-task-params"; payload: ApplyTaskParamsPayload };
+
+export interface EditGenerateRpcArgs {
+  modelId: string;
+  prompt: string;
+  referenceImages: string[];
+  controls: EditControls;
+  maskMode: MaskMode;
+  feather: number;
+}
+
+export interface GenerateRpcArgs {
+  modelId: string;
+  prompt: string;
+  referenceImages: string[];
+  controls: EditControls;
+  followSelection: boolean;
+}
+
+export interface ResolveModelUiArgs {
+  modelId: string;
+  controls: EditControls;
+  isEditMode: boolean;
+  hasImageInputs: boolean;
+}
+
+export interface ComfyTestResult {
+  bridgeAvailable: boolean;
+  comfyuiVersion?: string;
+}
+
+export interface ComfySyncResult {
+  records: SerializedComfyWorkflowRecord[];
+  syncedCount: number;
+}
+
+export interface ComfyImportResult {
+  records: SerializedComfyWorkflowRecord[];
+  importedName?: string;
+}
+
+export type LayerListResult = DocumentLayerSummary[];
+export type PreflightRpcResult = ComfyPreflightResult;
+export type UpscaleRunArgs = {
+  modelId: string;
+  params: Record<string, string | number | boolean>;
+  destination: UpscaleDestination;
+  reuse: boolean;
+};
+export type LayerDecompRunArgs = {
+  modelId: string;
+  size: string;
+  prompt: string;
+  retry: boolean;
+};

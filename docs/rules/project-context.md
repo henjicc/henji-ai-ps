@@ -11,8 +11,8 @@ template_state: ready
 
 - “痕迹AI”是 Photoshop UXP 图片生成插件，提供编辑、生成、图片工具与任务中心；React 是面板实现技术，不将插件设计成网站。
 - 工程已从原生实现迁移到仓库根。迁移基线保持原有 UX 与行为；后续仅按用户需求变更，不自行增加界面说明或兼容承诺。
-- 宿主兼容、面板 ID 和权限以 [uxp.config.ts](../../uxp.config.ts) 为准：Photoshop ≥ 25.0.0、manifestVersion 5、apiVersion 2。
-- 使用 Bolt UXP、Vite、React、TypeScript strict、Zustand、Vitest。原生 `sp-*` 控件经本地 React 包装组件使用，不依赖 swc-react 包装。
+- 宿主兼容、面板 ID 和权限以 [uxp.config.ts](../../uxp.config.ts) 为准：Photoshop ≥ 26.0.0（UXP WebView `allowLocalRendering`）、manifestVersion 5、apiVersion 2。
+- 使用 Bolt UXP、Vite、React、TypeScript strict、Zustand、Vitest。面板界面运行在本地 UXP `<webview>`（[src/webview](../../src/webview/)）中，经类型化消息桥（[src/webview-bridge](../../src/webview-bridge/)）与 UXP 宿主运行时通信。
 - Node 22.x 与 CI 保持一致；使用 [package.json](../../package.json) 锁定的 pnpm，精确依赖见 [pnpm-lock.yaml](../../pnpm-lock.yaml)。未经需求支持不升级 React、Vite、Bolt、TypeScript 或 SDK。
 - 当前不引入代码混淆、Hybrid C++ 或自建后端；这些只是可能的未来方案，并非已批准实施计划。
 
@@ -22,10 +22,10 @@ template_state: ready
 | -------------------------- | ---------------------------------------------------------------------------------------------------- |
 | 安装、开发、检查与构建命令 | [package.json](../../package.json)                                                                   |
 | 插件清单、宿主与权限       | [uxp.config.ts](../../uxp.config.ts)                                                                 |
-| 构建模式、压缩与 sourcemap | [vite.config.ts](../../vite.config.ts)                                                               |
-| 静态面板节点与 React 挂载  | [index.html](../../index.html)、[src/main.tsx](../../src/main.tsx)                                   |
+| 构建模式、压缩与 sourcemap | [vite.config.ts](../../vite.config.ts)、[vite.webview.config.ts](../../vite.webview.config.ts)       |
+| 静态面板节点与 WebView 桥接 | [index.html](../../index.html)、[src/index.tsx](../../src/index.tsx)、[src/webview-bridge](../../src/webview-bridge/) |
 | 分层、模型、SDK 和任务约束 | [architecture.md](architecture.md)                                                                   |
-| 控件和共享样式             | [src/shared/components](../../src/shared/components/)、[src/shared/styles](../../src/shared/styles/) |
+| WebView 控件与 PS 主题样式 | [src/webview/components](../../src/webview/components/)、[src/webview/styles/ps-theme.css](../../src/webview/styles/ps-theme.css) |
 | 密钥与偏好存储             | [src/infrastructure/storage/index.ts](../../src/infrastructure/storage/index.ts)                     |
 | SDK 宿主桥接               | [src/infrastructure/ai-sdk](../../src/infrastructure/ai-sdk/)                                        |
 | 自动检查与发布             | [check.yml](../../.github/workflows/check.yml)、[release.yml](../../.github/workflows/release.yml)   |
