@@ -49,18 +49,27 @@ type MatchRules struct {
 }
 
 type WorkflowSpec struct {
-	ID              string      `json:"id"`
-	Name            string      `json:"name"`
-	Category        string      `json:"category"`
-	SupportedModes  []string    `json:"supportedModes,omitempty"`
-	Tags            []string    `json:"tags"`
-	MinComfyVersion string      `json:"minComfyVersion"`
-	MinVramGB       int         `json:"minVramGB"`
-	NodeCount       int         `json:"nodeCount"`
-	TemplateVersion int         `json:"templateVersion,omitempty"`
-	Summary         string      `json:"summary"`
-	Template        TemplateRef `json:"template"`
-	Slots           []ModelSlot `json:"slots"`
+	ID              string                   `json:"id"`
+	Name            string                   `json:"name"`
+	Category        string                   `json:"category"`
+	SupportedModes  []string                 `json:"supportedModes,omitempty"`
+	Tags            []string                 `json:"tags"`
+	MinComfyVersion string                   `json:"minComfyVersion"`
+	MinVramGB       int                      `json:"minVramGB"`
+	NodeCount       int                      `json:"nodeCount"`
+	TemplateVersion int                      `json:"templateVersion,omitempty"`
+	Summary         string                   `json:"summary"`
+	Resolution      *WorkflowResolutionSpec  `json:"resolution,omitempty"`
+	Template        TemplateRef              `json:"template"`
+	Slots           []ModelSlot              `json:"slots"`
+}
+
+type WorkflowResolutionSpec struct {
+	MinMegapixels float64  `json:"minMegapixels,omitempty"`
+	MaxMegapixels float64  `json:"maxMegapixels,omitempty"`
+	MaxSide       int      `json:"maxSide,omitempty"`
+	Tiers         []string `json:"tiers,omitempty"`
+	DefaultTier   string   `json:"defaultTier,omitempty"`
 }
 
 func (w WorkflowSpec) EffectiveTemplateVersion() int {

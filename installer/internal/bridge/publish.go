@@ -616,10 +616,20 @@ func deriveBinding(prompt map[string]map[string]any, wf manifest.WorkflowSpec) (
 	var superLoaderID string
 	var resolutionBoardID string
 	var boardMegapixels float64
+	var boardMinMegapixels float64
+	var referenceSizeTarget map[string]any
+	var hasLayered bool
 	var textNodes []string
 	var directPromptNode map[string]any
 	var widthTarget, heightTarget map[string]any
 	multipleOf := 16
+
+	for _, id := range ids {
+		if ct, _ := prompt[id]["class_type"].(string); ct == "EmptyQwenImageLayeredLatentImage" {
+			hasLayered = true
+			break
+		}
+	}
 
 	for _, id := range ids {
 		node := prompt[id]
@@ -697,6 +707,29 @@ func deriveBinding(prompt map[string]map[string]any, wf manifest.WorkflowSpec) (
 				if mp, ok := inMap["megapixels"].(float64); ok && mp > 0 {
 					boardMegapixels = mp
 				}
+				if minMp, ok := inMap["min_megapixels"].(float64); ok && minMp > 0 {
+					boardMinMegapixels = minMp
+				}
+			}
+		case "HenjiccQwenReferenceList":
+			if referenceSizeTarget == nil {
+				if refMp, ok := inMap["reference_megapixels"].(float64); ok && refMp > 0 {
+					referenceSizeTarget = map[string]any{
+						"nodeId": id,
+						"field":  "reference_megapixels",
+						"kind":   "megapixels",
+					}
+				}
+			}
+		case "ImageScaleToMaxDimension":
+			if referenceSizeTarget == nil && hasLayered {
+				if _, ok := inMap["largest_size"]; ok {
+					referenceSizeTarget = map[string]any{
+						"nodeId": id,
+						"field":  "largest_size",
+						"kind":   "largest_size",
+					}
+				}
 			}
 		case "HenjiccLayerInput":
 			bindingSource = "contract_nodes"
@@ -724,6 +757,15 @@ func deriveBinding(prompt map[string]map[string]any, wf manifest.WorkflowSpec) (
 			multipleOf = 32
 			if _, ok := inMap["prompt"].(string); ok && directPromptNode == nil {
 				directPromptNode = map[string]any{"nodeId": id, "field": "prompt", "kind": "text"}
+			}
+			if ct == "TextEncodeQwenImage21" && referenceSizeTarget == nil {
+				if resVal, ok := inMap["resolution"].(float64); ok && resVal > 0 {
+					referenceSizeTarget = map[string]any{
+						"nodeId": id,
+						"field":  "resolution",
+						"kind":   "resolution_edge",
+					}
+				}
 			}
 			if ct == "MiniMaxH3ImageConditioning" && widthTarget == nil {
 				wT := resolvePrimitiveIntTarget(prompt, id, "width")
@@ -781,7 +823,7 @@ func deriveBinding(prompt map[string]map[string]any, wf manifest.WorkflowSpec) (
 		}
 	}
 
-	if superLoaderID != "" || resolutionBoardID != "" || (widthTarget != nil && heightTarget != nil) {
+	if superLoaderID != "" || resolutionBoardID != "" || referenceSizeTarget != nil || wf.Resolution != nil || (widthTarget != nil && heightTarget != nil) {
 		sizeBinding := map[string]any{"multipleOf": multipleOf}
 		if superLoaderID != "" {
 			sizeBinding["superLoaderNodeId"] = superLoaderID
@@ -789,12 +831,35 @@ func deriveBinding(prompt map[string]map[string]any, wf manifest.WorkflowSpec) (
 		if resolutionBoardID != "" {
 			sizeBinding["resolutionBoardNodeId"] = resolutionBoardID
 		}
+		if referenceSizeTarget != nil {
+			sizeBinding["referenceSizeTarget"] = referenceSizeTarget
+		}
 		if widthTarget != nil && heightTarget != nil {
 			sizeBinding["widthTarget"] = widthTarget
 			sizeBinding["heightTarget"] = heightTarget
 		}
 		if boardMegapixels > 0 {
 			sizeBinding["megapixels"] = boardMegapixels
+		}
+		if boardMinMegapixels > 0 {
+			sizeBinding["minMegapixels"] = boardMinMegapixels
+		}
+		if wf.Resolution != nil {
+			if wf.Resolution.MaxMegapixels > 0 {
+				sizeBinding["megapixels"] = wf.Resolution.MaxMegapixels
+			}
+			if wf.Resolution.MinMegapixels > 0 {
+				sizeBinding["minMegapixels"] = wf.Resolution.MinMegapixels
+			}
+			if wf.Resolution.MaxSide > 0 {
+				sizeBinding["maxSide"] = wf.Resolution.MaxSide
+			}
+			if len(wf.Resolution.Tiers) > 0 {
+				sizeBinding["resolutionTiers"] = wf.Resolution.Tiers
+			}
+			if wf.Resolution.DefaultTier != "" {
+				sizeBinding["defaultResolutionTier"] = wf.Resolution.DefaultTier
+			}
 		}
 		inputs["size"] = sizeBinding
 	}

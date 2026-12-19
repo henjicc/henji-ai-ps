@@ -73,10 +73,11 @@
       "profile": "general",
       "width": 2048,
       "height": 2048,
-      "megapixels": 4.2,
+      "megapixels": 16.8,
       "fit": true,
       "alignment": "32",
-      "vram_auto": true
+      "vram_auto": true,
+      "min_megapixels": 4
     },
     "_meta": {
       "title": "文生图分辨率画板 (显存自适应 · 32倍数)"
@@ -303,7 +304,7 @@
     }
   },
   "18": {
-    "class_type": "VAEDecode",
+    "class_type": "VAEDecodeTiled",
     "inputs": {
       "samples": [
         "17",
@@ -312,10 +313,14 @@
       "vae": [
         "4",
         0
-      ]
+      ],
+      "tile_size": 1024,
+      "overlap": 64,
+      "temporal_size": 64,
+      "temporal_overlap": 8
     },
     "_meta": {
-      "title": "VAE Decode"
+      "title": "VAE Decode (Tiled · 4K Safe)"
     }
   },
   "19": {

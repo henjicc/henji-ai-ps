@@ -88,7 +88,26 @@ func TestBuildAndPublishAllElevenCuratedWorkflows(t *testing.T) {
 		if wf.TemplateVersion >= 3 {
 			sizeMap, _ := inputs["size"].(map[string]any)
 			if rb, _ := sizeMap["resolutionBoardNodeId"].(string); rb == "" {
-				t.Fatalf("expected v3 workflow %s to bind resolutionBoardNodeId", wf.ID)
+				t.Fatalf("expected v3+ workflow %s to bind resolutionBoardNodeId", wf.ID)
+			}
+		}
+		if wf.Category != "upscale" {
+			sizeMap, _ := inputs["size"].(map[string]any)
+			tiers, _ := sizeMap["resolutionTiers"].([]string)
+			if len(tiers) == 0 {
+				t.Fatalf("expected curated workflow %s to declare resolutionTiers", wf.ID)
+			}
+			if defTier, _ := sizeMap["defaultResolutionTier"].(string); defTier != "auto" {
+				t.Fatalf("expected curated workflow %s defaultResolutionTier=auto, got %q", wf.ID, defTier)
+			}
+		}
+		if wf.ID == "henji_minimax_h3_image" {
+			sizeMap, _ := inputs["size"].(map[string]any)
+			if minMp, _ := sizeMap["minMegapixels"].(float64); minMp < 4.0 {
+				t.Fatalf("expected MiniMax H3 minMegapixels >= 4.0, got %v", minMp)
+			}
+			if maxMp, _ := sizeMap["megapixels"].(float64); maxMp < 16.0 {
+				t.Fatalf("expected MiniMax H3 megapixels >= 16.0, got %v", maxMp)
 			}
 		}
 

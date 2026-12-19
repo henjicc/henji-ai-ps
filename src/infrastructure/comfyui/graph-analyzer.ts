@@ -1258,6 +1258,47 @@ function inferSize(
     }
   }
 
+  if (!size?.referenceSizeTarget) {
+    let refTarget: ComfySizeInputBinding["referenceSizeTarget"];
+    const hasLayered = graph.sortedNodeIds.some(
+      (id) => graph.prompt[id].class_type === "EmptyQwenImageLayeredLatentImage",
+    );
+    for (const nodeId of graph.sortedNodeIds) {
+      const node = graph.prompt[nodeId];
+      if (
+        node.class_type === "HenjiccQwenReferenceList" &&
+        typeof node.inputs.reference_megapixels === "number" &&
+        node.inputs.reference_megapixels > 0
+      ) {
+        refTarget = {
+          nodeId,
+          field: "reference_megapixels",
+          kind: "megapixels",
+        };
+        break;
+      }
+      if (
+        hasLayered &&
+        node.class_type === "ImageScaleToMaxDimension" &&
+        typeof node.inputs.largest_size === "number"
+      ) {
+        refTarget = { nodeId, field: "largest_size", kind: "largest_size" };
+        break;
+      }
+      if (
+        node.class_type === "TextEncodeQwenImage21" &&
+        typeof node.inputs.resolution === "number" &&
+        node.inputs.resolution > 0
+      ) {
+        refTarget = { nodeId, field: "resolution", kind: "resolution_edge" };
+        break;
+      }
+    }
+    if (refTarget) {
+      size = { ...(size ?? { multipleOf }), referenceSizeTarget: refTarget };
+    }
+  }
+
   if (sizeOverride) {
     size = {
       ...(size ?? { multipleOf }),
@@ -2201,6 +2242,10 @@ export function analyzeComfyApiPrompt(
         : {}),
       ...(typeof boardNode.inputs.max_side === "number"
         ? { maxSide: boardNode.inputs.max_side }
+        : {}),
+      ...(typeof boardNode.inputs.min_megapixels === "number" &&
+      boardNode.inputs.min_megapixels > 0
+        ? { minMegapixels: boardNode.inputs.min_megapixels }
         : {}),
       ...(typeof boardNode.inputs.megapixels === "number"
         ? { megapixels: boardNode.inputs.megapixels }

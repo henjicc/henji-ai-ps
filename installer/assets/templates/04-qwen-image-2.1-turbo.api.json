@@ -434,7 +434,8 @@
       "megapixels": 4.2,
       "fit": true,
       "alignment": "32",
-      "vram_auto": true
+      "vram_auto": true,
+      "min_megapixels": 0
     },
     "_meta": {
       "title": "文生图分辨率画板 (显存自适应 · 32倍数)"

@@ -619,16 +619,19 @@ function normalizePreflightPayload(raw: Record<string, unknown>): ComfyPreflight
     const vramTotal = readNum(rawBudget.vramTotalBytes ?? rawBudget.vram_total_bytes);
     if (safeMp !== undefined && maxSide !== undefined) {
       const vramReserved = readNum(rawBudget.vramReservedBytes ?? rawBudget.vram_reserved_bytes);
+      const ramTotal = readNum(rawBudget.ramTotalBytes ?? rawBudget.ram_total_bytes);
       const unetBytes = readNum(rawBudget.unetBytes ?? rawBudget.unet_bytes);
       const clipBytes = readNum(rawBudget.clipBytes ?? rawBudget.clip_bytes);
       vramBudget = {
         vramTotalBytes: vramTotal ?? 0,
         ...(vramReserved !== undefined ? { vramReservedBytes: vramReserved } : {}),
+        ...(ramTotal !== undefined ? { ramTotalBytes: ramTotal } : {}),
         ...(unetBytes !== undefined ? { unetBytes } : {}),
         ...(clipBytes !== undefined ? { clipBytes } : {}),
         ...(typeof rawBudget.usesCfg === "boolean" ? { usesCfg: rawBudget.usesCfg } : {}),
         ...(typeof rawBudget.isMultiRef === "boolean" ? { isMultiRef: rawBudget.isMultiRef } : {}),
         ...(typeof rawBudget.isLayered === "boolean" ? { isLayered: rawBudget.isLayered } : {}),
+        ...(typeof rawBudget.usesTiledVae === "boolean" ? { usesTiledVae: rawBudget.usesTiledVae } : {}),
         safeMegapixels: safeMp,
         maxSide: Math.round(maxSide),
       };
@@ -1013,7 +1016,12 @@ export class ComfyUiClient {
       let heightHeader: string | undefined;
 
       if (media.kind === "raw") {
-        if (isLocalOrLanHost(baseUrl)) {
+        // Bridge /blob enforces a 64 MB body ceiling; encode lossless PNG when
+        // uncompressed 4K raw RGBA exceeds 60 MB so 4K edit uploads never 413.
+        if (
+          isLocalOrLanHost(baseUrl) &&
+          media.pixels.byteLength <= 60 * 1024 * 1024
+        ) {
           payloadBytes = media.pixels;
           formatHeader =
             media.channels === 4

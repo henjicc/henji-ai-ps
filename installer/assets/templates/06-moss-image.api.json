@@ -413,10 +413,11 @@
       "profile": "general",
       "width": 1024,
       "height": 1024,
-      "megapixels": 4.2,
+      "megapixels": 4,
       "fit": true,
       "alignment": "16",
-      "vram_auto": true
+      "vram_auto": true,
+      "min_megapixels": 0
     },
     "_meta": {
       "title": "文生图分辨率画板 (显存自适应 · 16倍数)"

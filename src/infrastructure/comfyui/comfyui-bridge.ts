@@ -562,6 +562,24 @@ export function compileRuntimePrompt(
         }
       }
     }
+    if (inputs.size.referenceSizeTarget) {
+      const refTarget = inputs.size.referenceSizeTarget;
+      const node = compiled[refTarget.nodeId];
+      if (node && refTarget.field in node.inputs) {
+        if (refTarget.kind === "megapixels") {
+          const mp = Math.round(((snappedWidth * snappedHeight) / 1_000_000) * 100) / 100;
+          node.inputs[refTarget.field] = Math.min(4.2, Math.max(0.4, mp));
+        } else if (refTarget.kind === "largest_size") {
+          const step = Math.max(16, inputs.size.multipleOf || 16);
+          const edge = Math.max(512, Math.min(1024, Math.max(snappedWidth, snappedHeight)));
+          node.inputs[refTarget.field] = Math.round(edge / step) * step;
+        } else if (refTarget.kind === "resolution_edge") {
+          const step = Math.max(32, inputs.size.multipleOf || 32);
+          const edge = Math.round(Math.sqrt(snappedWidth * snappedHeight) / step) * step;
+          node.inputs[refTarget.field] = Math.max(512, Math.min(4096, edge));
+        }
+      }
+    }
   }
 
   // 8. Inject randomized seeds

@@ -363,14 +363,14 @@
     },
     {
       "id": 18,
-      "type": "VAEDecode",
+      "type": "VAEDecodeTiled",
       "pos": [
         1590,
         460
       ],
       "size": [
         320,
-        72
+        150
       ],
       "flags": {},
       "order": 11,
@@ -397,9 +397,15 @@
         }
       ],
       "properties": {
-        "Node name for S&R": "VAEDecode"
+        "Node name for S&R": "VAEDecodeTiled"
       },
-      "title": "VAE 解码"
+      "title": "VAE 分块解码 (4K 防爆显存)",
+      "widgets_values": [
+        1024,
+        64,
+        64,
+        8
+      ]
     },
     {
       "id": 19,
@@ -559,10 +565,11 @@
         "general",
         2048,
         2048,
-        4.2,
+        16.8,
         true,
         "32",
-        true
+        true,
+        4
       ]
     }
   ],

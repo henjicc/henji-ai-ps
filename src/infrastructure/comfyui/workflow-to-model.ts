@@ -12,6 +12,7 @@ import type {
   HenjiWorkflowPackage,
 } from "../../core/types/comfyui";
 import { extractObjectInfoFieldSpec } from "./graph-analyzer";
+import { deriveComfyResolutionTiers } from "./vram-budget";
 
 export const COMFY_MODEL_ID_PREFIX = "comfyui:";
 export const COMFY_LAYER_CONTROL_PREFIX = "__layer__";
@@ -115,9 +116,11 @@ export function compileWorkflowToModel(
     modes.includes("generate") ||
     (modes.includes("tool") && !pkg.binding.inputs.sourceImage);
 
+  const resolutionConfig = deriveComfyResolutionTiers(pkg);
   const capabilities: ModelCapabilities = {
     edit: supportsEdit,
     generate: supportsGenerate,
+    resolution: Boolean(resolutionConfig && resolutionConfig.tiers.length > 0),
     promptOptional:
       !pkg.binding.inputs.prompt ||
       Boolean(pkg.binding.inputs.prompt.optional),
@@ -166,9 +169,12 @@ export function compileWorkflowToModel(
     ...paramControls,
   ];
 
-  const defaultParams: Record<string, unknown> = Object.fromEntries(
-    uiControls.map((ctrl) => [ctrl.id, ctrl.defaultValue]),
-  );
+  const defaultParams: Record<string, unknown> = {
+    ...(resolutionConfig ? { resolution: resolutionConfig.defaultTier } : {}),
+    ...Object.fromEntries(
+      uiControls.map((ctrl) => [ctrl.id, ctrl.defaultValue]),
+    ),
+  };
 
   return {
     id: toComfyModelId(pkg.id),
@@ -177,6 +183,7 @@ export function compileWorkflowToModel(
     providerId: "comfyui",
     sortFamily: "comfyui",
     capabilities,
+    ...(resolutionConfig ? { resolutionOptions: resolutionConfig.tiers } : {}),
     defaultParams,
     uiControls,
     createPayload(options: GenerateOptions): GenPayload {

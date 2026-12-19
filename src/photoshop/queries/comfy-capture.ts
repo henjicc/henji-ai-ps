@@ -49,7 +49,10 @@ export interface ComfySizeConstraint {
   multipleOf?: number;
   minSide?: number;
   maxSide?: number;
+  minMegapixels?: number;
   megapixels?: number;
+  /** When set (explicit K-tier), scales aspect-preserving up or down to target megapixels. */
+  targetMegapixels?: number;
 }
 
 export interface CaptureComfyCanvasOptions {
@@ -277,12 +280,34 @@ export function computeComfyModelSize(
     constraint.maxSide > 0
       ? constraint.maxSide
       : undefined;
+  const minPixels =
+    constraint?.minMegapixels &&
+    Number.isFinite(constraint.minMegapixels) &&
+    constraint.minMegapixels > 0
+      ? constraint.minMegapixels * 1_000_000
+      : undefined;
   const maxPixels =
     constraint?.megapixels &&
     Number.isFinite(constraint.megapixels) &&
     constraint.megapixels > 0
-      ? constraint.megapixels * 1024 * 1024
+      ? constraint.megapixels * 1_000_000
       : undefined;
+  const targetPixels =
+    constraint?.targetMegapixels &&
+    Number.isFinite(constraint.targetMegapixels) &&
+    constraint.targetMegapixels > 0
+      ? constraint.targetMegapixels * 1_000_000
+      : undefined;
+
+  if (targetPixels !== undefined) {
+    const scale = Math.sqrt(targetPixels / (w * h));
+    w *= scale;
+    h *= scale;
+  } else if (minPixels !== undefined && w * h < minPixels) {
+    const scale = Math.sqrt(minPixels / (w * h));
+    w *= scale;
+    h *= scale;
+  }
 
   if (minSide !== undefined && Math.min(w, h) < minSide) {
     const scale = minSide / Math.min(w, h);

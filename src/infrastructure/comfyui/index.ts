@@ -137,7 +137,9 @@ export {
 } from "./runtime";
 
 export {
+  COMFY_RESOLUTION_TIER_MP,
   computeComfyVramResolutionBudget,
+  deriveComfyResolutionTiers,
   inspectComfyPromptVramHints,
   resolveEffectiveComfySizeConstraint,
   type ComfyPromptVramHints,

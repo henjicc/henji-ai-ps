@@ -1222,18 +1222,22 @@ describe("runGeneration provider gate", () => {
   });
 });
 
-describe("resolveEffectiveComfySizeConstraint (dynamic VRAM budget)", () => {
+describe("resolveEffectiveComfySizeConstraint (VRAM+RAM safety guard & K-tiers)", () => {
   const gib = 1024 ** 3;
-  const uncappedT2iPkg = {
+  const standardT2iPkg = {
     category: "generate" as const,
     prompt: {
       "1": {
         class_type: "UNETLoader",
-        inputs: { unet_name: "fast_model_int8.safetensors" },
+        inputs: { unet_name: "fast_model_bf16.safetensors" },
       },
       "2": {
         class_type: "KSampler",
         inputs: { cfg: 1.0 },
+      },
+      "3": {
+        class_type: "VAEDecode",
+        inputs: {},
       },
     },
     binding: {
@@ -1242,6 +1246,9 @@ describe("resolveEffectiveComfySizeConstraint (dynamic VRAM budget)", () => {
           widthTarget: { nodeId: "7", field: "width" },
           heightTarget: { nodeId: "7", field: "height" },
           multipleOf: 16,
+          megapixels: 2.4,
+          resolutionTiers: ["auto" as const, "1K" as const, "1.5K" as const],
+          defaultResolutionTier: "auto" as const,
         },
       },
       params: [],
@@ -1249,42 +1256,108 @@ describe("resolveEffectiveComfySizeConstraint (dynamic VRAM budget)", () => {
     },
   };
 
-  it("scales safe ceiling dynamically by GPU VRAM and real model weight footprint", () => {
-    const light24g = resolveEffectiveComfySizeConstraint(uncappedT2iPkg, {
+  it("combines loose VRAM+RAM+TiledVAE ceiling with model quality bounds and K-tiers", () => {
+    // 1. Standard model with 2.4 MP ceiling on 24 GB + 64 GB RAM: auto caps 16.8 MP portrait to <=2.4 MP
+    const autoStandard = resolveEffectiveComfySizeConstraint(standardT2iPkg, {
+      telemetry: { vramTotalBytes: 24 * gib, ramTotalBytes: 64 * gib },
+      isEditMode: false,
+      selectedTier: "auto",
+    });
+    expect(autoStandard?.megapixels).toBe(2.4);
+    const sizedAuto = computeComfyModelSize(
+      { width: 3152, height: 5328 },
+      autoStandard,
+    );
+    expect(sizedAuto.width * sizedAuto.height).toBeLessThanOrEqual(2_400_000);
+    expect(sizedAuto.width * sizedAuto.height).toBeGreaterThan(2_000_000);
+
+    // 2. Explicit 1K tier scales proportionally down to ~1 MP
+    const tier1k = resolveEffectiveComfySizeConstraint(standardT2iPkg, {
+      telemetry: { vramTotalBytes: 24 * gib, ramTotalBytes: 64 * gib },
+      isEditMode: false,
+      selectedTier: "1K",
+    });
+    const sized1k = computeComfyModelSize({ width: 2048, height: 2048 }, tier1k);
+    expect(sized1k).toEqual({ width: 1024, height: 1024 });
+
+    // 3. Tiled-VAE 4K model with 4 MP floor on 24 GB + 64 GB RAM unlocks full 4K (16.8 MP)
+    const tiled4kPkg = {
+      category: "edit" as const,
+      prompt: {
+        "1": {
+          class_type: "UNETLoader",
+          inputs: { unet_name: "h3_w4a8.safetensors" },
+        },
+        "2": {
+          class_type: "VAEDecodeTiled",
+          inputs: {},
+        },
+      },
+      binding: {
+        inputs: {
+          size: {
+            multipleOf: 32,
+            minMegapixels: 4.0,
+            megapixels: 16.8,
+            maxSide: 6272,
+            resolutionTiers: ["auto" as const, "2K" as const, "4K" as const],
+            defaultResolutionTier: "auto" as const,
+          },
+        },
+        params: [],
+        outputs: [],
+      },
+    };
+    const autoFloor = resolveEffectiveComfySizeConstraint(tiled4kPkg, {
+      telemetry: { vramTotalBytes: 24 * gib, ramTotalBytes: 64 * gib },
+      isEditMode: false,
+      selectedTier: "auto",
+    });
+    const lifted = computeComfyModelSize({ width: 1024, height: 1024 }, autoFloor);
+    expect(lifted.width * lifted.height).toBeGreaterThanOrEqual(3_900_000);
+
+    const tier4k = resolveEffectiveComfySizeConstraint(tiled4kPkg, {
+      telemetry: { vramTotalBytes: 24 * gib, ramTotalBytes: 64 * gib },
+      isEditMode: false,
+      selectedTier: "4K",
+    });
+    const sized4k = computeComfyModelSize({ width: 2048, height: 2048 }, tier4k);
+    expect(sized4k).toEqual({ width: 4096, height: 4096 });
+
+    // 4. Low-memory 8 GB VRAM + 16 GB RAM with 38 GB weights safely dampens 4K request
+    const lowPool4k = resolveEffectiveComfySizeConstraint(tiled4kPkg, {
       preflightBudget: {
-        vramTotalBytes: 24 * gib,
-        vramReservedBytes: 4 * gib,
-        unetBytes: Math.round(6.1 * gib),
-        usesCfg: false,
-        safeMegapixels: 4.2,
-        maxSide: 3392,
+        vramTotalBytes: 8 * gib,
+        ramTotalBytes: 16 * gib,
+        unetBytes: Math.round(12.2 * gib),
+        clipBytes: Math.round(25.8 * gib),
+        usesTiledVae: true,
+        safeMegapixels: 1.63,
+        maxSide: 2240,
       },
       isEditMode: false,
+      selectedTier: "4K",
     });
-    expect(light24g?.megapixels).toBeGreaterThanOrEqual(4.0);
-    // 3152x5328 (16.8 MP) portrait scales cleanly to ~4 MP (2K portrait), not raw 16.8 MP or hardcoded 1.5 MP
-    const sized = computeComfyModelSize({ width: 3152, height: 5328 }, light24g);
-    expect(sized.width * sized.height).toBeGreaterThan(3_500_000);
-    expect(sized.width * sized.height).toBeLessThanOrEqual(4_500_000);
+    expect(lowPool4k?.targetMegapixels).toBeLessThanOrEqual(2.0);
+  });
 
-    const heavy24g = resolveEffectiveComfySizeConstraint(uncappedT2iPkg, {
-      preflightBudget: {
-        vramTotalBytes: 24 * gib,
-        vramReservedBytes: 4 * gib,
-        unetBytes: Math.round(13.5 * gib),
-        usesCfg: false,
-        safeMegapixels: 2.24,
-        maxSide: 2496,
-      },
-      isEditMode: false,
+  it("compiles ComfyUI workflows with K-tier resolutionOptions defaulting to auto", () => {
+    const compiled = compileWorkflowToModel({
+      schemaVersion: HENJI_BRIDGE_SCHEMA_VERSION,
+      id: "wf_tiers",
+      name: "Tier Demo",
+      revision: 1,
+      updatedAt: "2026-12-20T00:00:00Z",
+      contentHash: "a".repeat(64),
+      category: "generate",
+      bindingSource: "contract_nodes",
+      prompt: standardT2iPkg.prompt,
+      binding: standardT2iPkg.binding,
+      requirements: { nodeClasses: [], modelRefs: [] },
     });
-    expect(heavy24g?.megapixels).toBeLessThan(light24g?.megapixels ?? 0);
-
-    const lowVram8g = resolveEffectiveComfySizeConstraint(uncappedT2iPkg, {
-      telemetry: { vramTotalBytes: 8 * gib },
-      isEditMode: false,
-    });
-    expect(lowVram8g?.megapixels).toBeLessThanOrEqual(1.2);
+    expect(compiled.capabilities.resolution).toBe(true);
+    expect(compiled.resolutionOptions).toEqual(["auto", "1K", "1.5K"]);
+    expect(compiled.defaultParams?.resolution).toBe("auto");
   });
 
   it("never downscales upscale workflows", () => {

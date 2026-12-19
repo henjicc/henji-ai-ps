@@ -315,7 +315,7 @@ export function ModelControlsView({
             value={uiState.effectiveResolution}
             options={uiState.resolutionOptions.map((r) => ({
               value: r,
-              label: r,
+              label: r === "auto" ? t("option_background_auto") : r,
             }))}
             onChange={(v) =>
               onChange({ resolution: v as EditControls["resolution"] })

@@ -93,15 +93,29 @@ export interface ComfyLayerInputBinding {
   required: boolean;
 }
 
+export type ComfyResolutionTier = "auto" | "0.5K" | "1K" | "1.5K" | "2K" | "4K";
+
+export interface ComfyReferenceSizeTarget {
+  nodeId: string;
+  field: string;
+  kind: "megapixels" | "resolution_edge" | "largest_size";
+}
+
 export interface ComfySizeInputBinding {
   widthTarget?: { nodeId: string; field: string };
   heightTarget?: { nodeId: string; field: string };
   superLoaderNodeId?: string;
   resolutionBoardNodeId?: string;
+  /** Optional edit/processing node target kept in sync with the chosen resolution tier. */
+  referenceSizeTarget?: ComfyReferenceSizeTarget;
   multipleOf: number;
   minSide?: number;
   maxSide?: number;
+  /** Optional minimum total megapixels floor (e.g. 4.0 MP for native 2K–4K models). */
+  minMegapixels?: number;
   megapixels?: number;
+  resolutionTiers?: ComfyResolutionTier[];
+  defaultResolutionTier?: ComfyResolutionTier;
 }
 
 export interface ComfySeedInputBinding {
@@ -240,11 +254,13 @@ export function comfyModelOverrideKey(
 export interface ComfyVramResolutionBudget {
   vramTotalBytes: number;
   vramReservedBytes?: number;
+  ramTotalBytes?: number;
   unetBytes?: number;
   clipBytes?: number;
   usesCfg?: boolean;
   isMultiRef?: boolean;
   isLayered?: boolean;
+  usesTiledVae?: boolean;
   safeMegapixels: number;
   maxSide: number;
 }

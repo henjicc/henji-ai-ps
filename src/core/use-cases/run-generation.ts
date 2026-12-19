@@ -568,6 +568,7 @@ async function runComfyUiGeneration(
     telemetry: preCaptureContext.telemetry,
     preflightBudget: preCaptureContext.preflight?.vramBudget,
     isEditMode,
+    selectedTier: controls.resolution,
   });
 
   if (needsCanvasCapture) {
