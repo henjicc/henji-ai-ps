@@ -7,6 +7,7 @@ import {
 } from "../../../core/use-cases/run-generation";
 import type { CancelCheck, Model } from "../../../core/types";
 import type { RegistrationQuality } from "../../../core/registration";
+import type { OutputDestination } from "../../../core/types/artboard";
 
 /** Edit Tab control values (alias of the shared control set). */
 export type EditControls = GenControls;
@@ -26,6 +27,8 @@ export interface EditGenerationInput {
   requestId?: string;
   targetDocumentId?: number;
   targetDocumentSize?: { width: number; height: number };
+  outputDestination?: OutputDestination;
+  outputAspectRatio?: string;
 }
 
 /**
@@ -36,8 +39,9 @@ export async function runEditGeneration(
   input: EditGenerationInput,
 ): Promise<GenerationResult> {
   const snapRatio =
-    input.model.capabilities?.forceRatioLimit === true ||
-    isAdjustRatioEnabled();
+    input.outputDestination !== "new-artboard" &&
+    (input.model.capabilities?.forceRatioLimit === true ||
+      isAdjustRatioEnabled());
 
   return runGeneration({
     ...input,

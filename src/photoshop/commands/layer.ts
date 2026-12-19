@@ -6,7 +6,11 @@ import {
   SmartObjectMetricsUnavailableError,
   type SmartObjectFitMode,
 } from "./place-file-layer";
+import { queryArtboardContext } from "../queries/artboards";
+import { selectLayerByIdDescriptor } from "../batch-play/artboard";
 import { readImageBytes } from "../../infrastructure/network/read-image";
+import { isAllowedLayerImageUrl } from "../../infrastructure/filesystem/layer-stack-files";
+import { getComfyAllowedHttpOrigins } from "../../infrastructure/comfyui";
 import { base64ToArrayBuffer } from "../../shared/utils";
 import {
   chooseFitModeForMedia,
@@ -520,7 +524,18 @@ async function executeImagePlacement(
   let rawBytes: Uint8Array;
   let mimeHint: string | undefined;
   if (/^https?:\/\//i.test(imageUrl) || imageUrl.startsWith("blob:")) {
+    const allowedOrigins = getComfyAllowedHttpOrigins();
+    if (!isAllowedLayerImageUrl(imageUrl, allowedOrigins)) {
+      throw new Error("Invalid image source URL");
+    }
     const fetched = await readImageBytes(imageUrl, { isCancelled });
+    if (
+      fetched.finalUrl &&
+      fetched.finalUrl !== imageUrl &&
+      !isAllowedLayerImageUrl(fetched.finalUrl, allowedOrigins)
+    ) {
+      throw new Error("Invalid redirected image source URL");
+    }
     rawBytes = new Uint8Array(fetched.data);
     mimeHint = fetched.mimeType;
   } else if (/^data:/i.test(imageUrl)) {
@@ -610,6 +625,32 @@ async function executeImagePlacement(
             documentID: doc.id,
             name: t("history_place_generated_image"),
           });
+
+          // On Artboard documents, select the owning artboard (matched by `selectionBounds`)
+          // before `placeEvent` when not replacing an existing layer so background completions
+          // never get clipped inside whichever artboard the user clicked while waiting.
+          if (!oldLayerToReplace && selectionBounds) {
+            const abCtx = await queryArtboardContext(doc.id).catch(() => null);
+            if (abCtx?.isArtboardDocument && abCtx.artboards.length > 0) {
+              const sRight = selectionBounds.left + selectionBounds.width;
+              const sBottom = selectionBounds.top + selectionBounds.height;
+              let bestAb = abCtx.activeArtboard;
+              let bestArea = 0;
+              for (const ab of abCtx.artboards) {
+                const w = Math.min(ab.bounds.right, sRight) - Math.max(ab.bounds.left, selectionBounds.left);
+                const h = Math.min(ab.bounds.bottom, sBottom) - Math.max(ab.bounds.top, selectionBounds.top);
+                if (w > 0 && h > 0 && w * h > bestArea) {
+                  bestArea = w * h;
+                  bestAb = ab;
+                }
+              }
+              if (bestAb && bestAb.id !== abCtx.activeArtboard?.id) {
+                await action.batchPlay([selectLayerByIdDescriptor(bestAb.id)], {
+                  synchronousExecution: true,
+                }).catch(() => {});
+              }
+            }
+          }
 
           const fileToken = await fs.createSessionToken(tempFile);
 

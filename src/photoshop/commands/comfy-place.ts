@@ -1,4 +1,4 @@
-import { action, app, constants, imaging } from "../host";
+import { action, app, imaging } from "../host";
 import { runInModal } from "../modal";
 import { assertBatchPlaySucceeded } from "../batch-play/result";
 import {
@@ -22,6 +22,8 @@ import {
   canPlaceFileDirectly,
   placeFileAsSmartObjectLayer,
 } from "./place-file-layer";
+import { nestLayerInArtboardOrTop } from "./artboard";
+import { queryArtboardContext } from "../queries/artboards";
 import {
   downloadLayerFile,
   isAllowedLayerImageUrl,
@@ -830,12 +832,10 @@ async function placeFileLayerInsideModal(options: {
       );
     }
     if (placedLayer) {
-      if (topLayerBeforePlace && topLayerBeforePlace.id !== placedLayer.id) {
-        await placedLayer.move(
-          topLayerBeforePlace,
-          constants.ElementPlacement.PLACEBEFORE,
-        );
-      }
+      await nestLayerInArtboardOrTop(target, placedLayer as never, {
+        referenceBounds: bounds,
+        fallbackTopLayer: topLayerBeforePlace as never,
+      });
       placedLayer.name = layerName.slice(0, 200);
       placedLayer.blendMode = resolvePhotoshopBlendMode(blendMode);
       placedLayer.opacity =
@@ -868,9 +868,10 @@ async function placeFileLayerInsideModal(options: {
 
     app.activeDocument = target;
     const topLayer = target.layers[0];
-    if (topLayer && topLayer.id !== imported.id) {
-      await imported.move(topLayer, constants.ElementPlacement.PLACEBEFORE);
-    }
+    await nestLayerInArtboardOrTop(target, imported as never, {
+      referenceBounds: bounds,
+      fallbackTopLayer: topLayer as never,
+    });
 
     imported.name = layerName.slice(0, 200);
     imported.blendMode = resolvePhotoshopBlendMode(blendMode);
@@ -905,7 +906,11 @@ async function placeFileLayerInsideModal(options: {
 
     return imported.id;
   } finally {
-    await image.closeWithoutSaving();
+    try {
+      await image.closeWithoutSaving();
+    } catch {
+      // Preserve original error if temporary image already closed.
+    }
   }
 }
 
@@ -940,11 +945,17 @@ export async function placeComfyOutputs(
   checkCancelled();
 
   const initialResolved = findDocument(documentId);
+  const initialAbCtx = initialResolved
+    ? await queryArtboardContext(initialResolved.id).catch(() => null)
+    : null;
+  const effectiveExpectedSize = initialAbCtx?.isArtboardDocument
+    ? undefined
+    : expectedSize;
   const snapshot: DocumentTargetSnapshot | undefined =
     documentId != null
-      ? { documentId, ...expectedSize }
-      : expectedSize && initialResolved
-        ? { documentId: initialResolved.id, ...expectedSize }
+      ? { documentId, ...effectiveExpectedSize }
+      : effectiveExpectedSize && initialResolved
+        ? { documentId: initialResolved.id, ...effectiveExpectedSize }
         : undefined;
   const initialDoc = assertDocumentMatchesSnapshot(initialResolved, snapshot, {
     closedMessage:

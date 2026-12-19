@@ -57,6 +57,8 @@ export async function runLayerDecomposition(options: {
     height: snapshot.height,
     inputWidth: snapshot.inputWidth,
     inputHeight: snapshot.inputHeight,
+    ...(snapshot.scopeBounds ? { scopeBounds: snapshot.scopeBounds } : {}),
+    ...(snapshot.artboardId != null ? { artboardId: snapshot.artboardId } : {}),
   });
   check();
   assertProviderEnabledForSubmission(model.providerId, {
@@ -82,10 +84,26 @@ export async function runLayerDecomposition(options: {
   if (!stack) {
     throw new Error("供应商未返回独立图层数据，无法导入");
   }
-  const { documentId, width, height, inputWidth, inputHeight } = snapshot;
+  const {
+    documentId,
+    width,
+    height,
+    inputWidth,
+    inputHeight,
+    scopeBounds,
+    artboardId,
+  } = snapshot;
   return {
     stack,
-    source: { documentId, width, height, inputWidth, inputHeight },
+    source: {
+      documentId,
+      width,
+      height,
+      inputWidth,
+      inputHeight,
+      ...(scopeBounds ? { scopeBounds } : {}),
+      ...(artboardId != null ? { artboardId } : {}),
+    },
   };
 }
 

@@ -964,6 +964,27 @@ export function removeCustomLlmModel(
 
 const UPDATE_IGNORED_VERSION_KEY = "henji_update_ignored_version";
 const UPDATE_LAST_CHECK_AT_KEY = "henji_update_last_check_at";
+const ONBOARDING_DISMISSED_KEY = "henji_onboarding_dismissed_v1";
+
+export function isOnboardingDismissed(): boolean {
+  try {
+    return local().getItem(ONBOARDING_DISMISSED_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+export function setOnboardingDismissed(dismissed: boolean): void {
+  try {
+    if (dismissed) {
+      local().setItem(ONBOARDING_DISMISSED_KEY, "1");
+    } else {
+      local().removeItem(ONBOARDING_DISMISSED_KEY);
+    }
+  } catch {
+    // Best-effort persistence for onboarding banner preference.
+  }
+}
 
 export function getIgnoredUpdateVersion(): string | null {
   try {

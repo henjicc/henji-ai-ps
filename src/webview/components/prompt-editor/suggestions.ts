@@ -42,19 +42,39 @@ export function buildMentionSuggestions({
   }
 
   const importedLayerIds = new Set<number>();
+  const importedArtboardIds = new Set<number>();
   for (const item of references) {
     if (typeof item.sourceLayerId === "number") {
       importedLayerIds.add(item.sourceLayerId);
     }
+    if (typeof item.sourceArtboardId === "number") {
+      importedArtboardIds.add(item.sourceArtboardId);
+    }
   }
+
+  // Always show all Artboards in their own pinned section (other artboards first,
+  // active artboard last since @图1 is usually already the active artboard).
+  const artboardEntries: PromptSuggestionEntry[] = layers
+    .filter((layer) => {
+      if (!layer.isArtboard) return false;
+      if (importedArtboardIds.has(layer.layerId)) return false;
+      return !q || layer.name.toLowerCase().includes(q);
+    })
+    .sort((a, b) => Number(Boolean(a.isActiveArtboard)) - Number(Boolean(b.isActiveArtboard)))
+    .map((layer) => ({ kind: "artboard", layer }));
 
   const layerEntries: PromptSuggestionEntry[] = layers
     .filter((layer) => {
+      if (layer.isArtboard) return false;
       if (importedLayerIds.has(layer.layerId)) return false;
-      return !q || layer.name.toLowerCase().includes(q);
+      if (!q) return true;
+      return (
+        layer.name.toLowerCase().includes(q) ||
+        (layer.artboardName?.toLowerCase().includes(q) ?? false)
+      );
     })
     .slice(0, maxLayerEntries)
     .map((layer) => ({ kind: "layer", layer }));
 
-  return [...refEntries, ...layerEntries];
+  return [...refEntries, ...artboardEntries, ...layerEntries];
 }

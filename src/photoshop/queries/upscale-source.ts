@@ -20,6 +20,10 @@ import {
   encodeCompressedPng,
   uint8ArrayToDataUrl,
 } from "../../infrastructure/comfyui/png-encoder";
+import {
+  clampBoundsToDocumentPixels,
+  resolveActiveScopeBounds,
+} from "./artboards";
 import { t } from "../../i18n";
 
 export interface UpscaleSource {
@@ -27,13 +31,23 @@ export interface UpscaleSource {
   name: string;
   width: number;
   height: number;
+  bounds?: {
+    left: number;
+    top: number;
+    right: number;
+    bottom: number;
+    width: number;
+    height: number;
+  };
+  artboardId?: number;
+  artboardName?: string;
 }
 
 async function captureUpscaleSourceViaImaging(
   snapshot: UpscaleSource,
   isCancelled: () => boolean,
 ): Promise<{ source: UpscaleSource; image: string }> {
-  const fullBounds = {
+  const fullDocBounds = {
     left: 0,
     top: 0,
     right: snapshot.width,
@@ -41,6 +55,10 @@ async function captureUpscaleSourceViaImaging(
     width: snapshot.width,
     height: snapshot.height,
   };
+  const captureBounds = snapshot.bounds
+    ? (clampBoundsToDocumentPixels(snapshot.bounds, snapshot.width, snapshot.height) ??
+      fullDocBounds)
+    : fullDocBounds;
   let pixelRead: RawImagingPixelRead | null = null;
 
   await runInModal("Capture AI Upscale", async () => {
@@ -65,10 +83,10 @@ async function captureUpscaleSourceViaImaging(
     const result = await imaging.getPixels({
       documentID: snapshot.documentId,
       sourceBounds: {
-        left: 0,
-        top: 0,
-        right: snapshot.width,
-        bottom: snapshot.height,
+        left: captureBounds.left,
+        top: captureBounds.top,
+        right: captureBounds.right,
+        bottom: captureBounds.bottom,
       },
       colorSpace: "RGB",
       colorProfile: STANDARD_SRGB_PROFILE,
@@ -87,10 +105,10 @@ async function captureUpscaleSourceViaImaging(
         components: imageData.components,
         data: copyTypedPixelData(raw),
         sourceBounds: result.sourceBounds ?? {
-          left: 0,
-          top: 0,
-          right: snapshot.width,
-          bottom: snapshot.height,
+          left: captureBounds.left,
+          top: captureBounds.top,
+          right: captureBounds.right,
+          bottom: captureBounds.bottom,
         },
         level: result.level ?? 0,
       };
@@ -102,14 +120,14 @@ async function captureUpscaleSourceViaImaging(
   if (isCancelled()) throw new DocumentIdentityError("Cancelled");
   const { data, channels } = restorePixelsToTransparentCanvas(
     pixelRead,
-    fullBounds,
-    snapshot.width,
-    snapshot.height,
+    captureBounds,
+    captureBounds.width,
+    captureBounds.height,
   );
   const pngBytes = encodeCompressedPng(
     data,
-    snapshot.width,
-    snapshot.height,
+    captureBounds.width,
+    captureBounds.height,
     channels,
   );
   return {
@@ -133,11 +151,23 @@ export async function captureUpscaleSource(
       )
     : app.activeDocument;
   if (!source) throw new Error(t("upscale_no_document"));
+  const scopeInfo = await resolveActiveScopeBounds(source.id).catch(() => null);
+  const activeArtboard =
+    scopeInfo?.isArtboardDocument && scopeInfo.activeArtboard
+      ? scopeInfo.activeArtboard
+      : null;
   const snapshot: UpscaleSource = {
     documentId: source.id,
     name: source.title,
     width: target?.width ?? source.width,
     height: target?.height ?? source.height,
+    ...(activeArtboard
+      ? {
+          bounds: activeArtboard.bounds,
+          artboardId: activeArtboard.id,
+          artboardName: activeArtboard.name,
+        }
+      : {}),
   };
 
   if (typeof imaging?.getPixels === "function") {
@@ -175,6 +205,14 @@ export async function captureUpscaleSource(
       const copy = await currentDoc.duplicate("AI Upscale input", true);
       try {
         app.activeDocument = copy;
+        if (snapshot.bounds) {
+          await (copy as unknown as { crop?: (b: unknown) => Promise<void> }).crop?.({
+            left: snapshot.bounds.left,
+            top: snapshot.bounds.top,
+            right: snapshot.bounds.right,
+            bottom: snapshot.bounds.bottom,
+          });
+        }
         await copy.changeMode(constants.ChangeMode.RGB);
         copy.bitsPerChannel = constants.BitsPerChannelType.EIGHT;
         await copy.convertProfile(
@@ -186,7 +224,11 @@ export async function captureUpscaleSource(
         if (isCancelled()) throw new Error("Cancelled");
         await copy.saveAs.png(file, undefined, true);
       } finally {
-        await copy.closeWithoutSaving();
+        try {
+          await copy.closeWithoutSaving();
+        } catch {
+          // Preserve original error if temporary copy already closed.
+        }
         if (previous && app.documents.find((doc) => doc.id === previous.id))
           app.activeDocument = previous;
       }

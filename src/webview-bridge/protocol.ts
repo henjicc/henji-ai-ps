@@ -24,6 +24,10 @@ import type {
 } from "../photoshop/queries/thumbnails";
 import type { TaskStatus, TabType } from "../store/task-store";
 import type { EditControls } from "../features/edit/use-cases/run-edit-generation";
+import type {
+  ArtboardDocumentContext,
+  OutputDestination,
+} from "../core/types/artboard";
 
 export type PanelId = "ai-gen-panel";
 
@@ -146,6 +150,8 @@ export interface SerializedTask {
   interrupted: boolean;
   hasCheckpoint: boolean;
   toolResultKind: "upscale" | "layer-decomposition" | "comfyui-outputs" | null;
+  /** True when the task's outputs can be placed or spread directly onto Photoshop Artboards. */
+  canPlaceToArtboard?: boolean;
 }
 
 export interface SerializedToolDef {
@@ -257,6 +263,8 @@ export interface SerializedUpdateState {
 export interface HostSnapshot {
   isDev: boolean;
   pluginVersion: string;
+  onboardingDismissed: boolean;
+  hasAnyConfiguredEngine: boolean;
   updateState: SerializedUpdateState;
   settings: HostSettingsSnapshot;
   providers: SerializedProviderInfo[];
@@ -318,23 +326,37 @@ export type HostToWebViewMessage =
   | { kind: "apply-task-params"; payload: ApplyTaskParamsPayload }
   | { kind: "prompt-opt-stream"; payload: PromptOptStreamPayload };
 
+export interface CrossArtboardRefSlot {
+  index: number;
+  artboardId: number;
+  artboardDocumentId?: number;
+}
+
 export interface EditGenerateRpcArgs {
   modelId: string;
   prompt: string;
   referenceImages: string[];
+  artboardRefs?: CrossArtboardRefSlot[];
   controls: EditControls;
   maskMode: MaskMode;
   feather: number;
   includeFullCanvasRef?: boolean;
+  outputDestination?: OutputDestination;
+  outputAspectRatio?: string;
 }
 
 export interface GenerateRpcArgs {
   modelId: string;
   prompt: string;
   referenceImages: string[];
+  artboardRefs?: CrossArtboardRefSlot[];
   controls: EditControls;
   followSelection: boolean;
+  outputDestination?: OutputDestination;
+  outputAspectRatio?: string;
 }
+
+export type ArtboardContextResult = ArtboardDocumentContext;
 
 export interface ResolveModelUiArgs {
   modelId: string;

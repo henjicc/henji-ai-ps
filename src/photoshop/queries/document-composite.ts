@@ -19,6 +19,10 @@ import {
 } from "../../infrastructure/filesystem/layer-stack-files";
 import { encodeJpeg } from "../../shared/utils/jpeg-encoder";
 import { uint8ArrayToDataUrl } from "../../infrastructure/comfyui/png-encoder";
+import {
+  clampBoundsToDocumentPixels,
+  resolveActiveScopeBounds,
+} from "./artboards";
 import type { DocumentSnapshot } from "../../core/types/layer-stack";
 
 const COMPOSITE_JPEG_QUALITY = 92;
@@ -45,12 +49,17 @@ async function captureDocumentCompositeViaImaging(
   width: number,
   height: number,
   isCancelled?: () => boolean,
+  scopeBounds?: {
+    left: number;
+    top: number;
+    right: number;
+    bottom: number;
+    width: number;
+    height: number;
+  },
+  artboardId?: number,
 ): Promise<DocumentSnapshot> {
-  const { inputWidth, inputHeight } = computeCompositeInputDimensions(
-    width,
-    height,
-  );
-  const fullBounds = {
+  const fullDocBounds = {
     left: 0,
     top: 0,
     right: width,
@@ -58,6 +67,13 @@ async function captureDocumentCompositeViaImaging(
     width,
     height,
   };
+  const captureBounds = scopeBounds
+    ? (clampBoundsToDocumentPixels(scopeBounds, width, height) ?? fullDocBounds)
+    : fullDocBounds;
+  const { inputWidth, inputHeight } = computeCompositeInputDimensions(
+    captureBounds.width,
+    captureBounds.height,
+  );
   let pixelRead: RawImagingPixelRead | null = null;
 
   await core.executeAsModal(
@@ -78,10 +94,16 @@ async function captureDocumentCompositeViaImaging(
 
       // Only pass targetSize when downscaling; upscaling tiny canvases is handled
       // cleanly in restoreRgbToWhiteCanvas so Photoshop doesn't reject targetSize > source.
-      const isDownscaling = inputWidth < width || inputHeight < height;
+      const isDownscaling =
+        inputWidth < captureBounds.width || inputHeight < captureBounds.height;
       const result = await imaging.getPixels({
         documentID: documentId,
-        sourceBounds: { left: 0, top: 0, right: width, bottom: height },
+        sourceBounds: {
+          left: captureBounds.left,
+          top: captureBounds.top,
+          right: captureBounds.right,
+          bottom: captureBounds.bottom,
+        },
         ...(isDownscaling
           ? { targetSize: { width: inputWidth, height: inputHeight } }
           : {}),
@@ -102,10 +124,10 @@ async function captureDocumentCompositeViaImaging(
           components: imageData.components,
           data: copyTypedPixelData(raw),
           sourceBounds: result.sourceBounds ?? {
-            left: 0,
-            top: 0,
-            right: width,
-            bottom: height,
+            left: captureBounds.left,
+            top: captureBounds.top,
+            right: captureBounds.right,
+            bottom: captureBounds.bottom,
           },
           level: result.level ?? 0,
         };
@@ -119,7 +141,7 @@ async function captureDocumentCompositeViaImaging(
   if (isCancelled?.()) throw new DocumentIdentityError("Cancelled");
   const rgb = restoreRgbToWhiteCanvas(
     pixelRead,
-    fullBounds,
+    captureBounds,
     inputWidth,
     inputHeight,
   );
@@ -137,6 +159,8 @@ async function captureDocumentCompositeViaImaging(
     inputWidth,
     inputHeight,
     image: uint8ArrayToDataUrl(jpegBytes, "image/jpeg"),
+    ...(scopeBounds ? { scopeBounds: captureBounds } : {}),
+    ...(artboardId != null ? { artboardId } : {}),
   };
 }
 
@@ -158,7 +182,18 @@ export async function captureDocumentComposite(
   const documentId = source.id;
   const width = target?.width ?? source.width;
   const height = target?.height ?? source.height;
-  if (width / height > 16 || height / width > 16)
+  const scopeInfo = await resolveActiveScopeBounds(documentId).catch(() => null);
+  const activeArtboardBounds =
+    scopeInfo?.isArtboardDocument && scopeInfo.activeArtboard
+      ? scopeInfo.bounds
+      : undefined;
+  const activeArtboardId =
+    scopeInfo?.isArtboardDocument && scopeInfo.activeArtboard
+      ? scopeInfo.activeArtboard.id
+      : undefined;
+  const checkW = activeArtboardBounds?.width ?? width;
+  const checkH = activeArtboardBounds?.height ?? height;
+  if (checkW / checkH > 16 || checkH / checkW > 16)
     throw new Error("文档宽高比需在 1:16 至 16:1 之间");
 
   if (typeof imaging?.getPixels === "function") {
@@ -168,6 +203,8 @@ export async function captureDocumentComposite(
         width,
         height,
         isCancelled,
+        activeArtboardBounds,
+        activeArtboardId,
       );
     } catch (error) {
       if (error instanceof DocumentIdentityError) {
@@ -181,9 +218,11 @@ export async function captureDocumentComposite(
   }
 
   const file = await createImageTempFile("jpg");
+  const effectiveW = activeArtboardBounds?.width ?? width;
+  const effectiveH = activeArtboardBounds?.height ?? height;
   let { inputWidth, inputHeight } = computeCompositeInputDimensions(
-    width,
-    height,
+    effectiveW,
+    effectiveH,
   );
   try {
     await core.executeAsModal(
@@ -202,6 +241,14 @@ export async function captureDocumentComposite(
         const copy = await currentDoc.duplicate("Seedream composite", true);
         try {
           app.activeDocument = copy;
+          if (activeArtboardBounds) {
+            await (copy as unknown as { crop?: (b: unknown) => Promise<void> }).crop?.({
+              left: activeArtboardBounds.left,
+              top: activeArtboardBounds.top,
+              right: activeArtboardBounds.right,
+              bottom: activeArtboardBounds.bottom,
+            });
+          }
           await copy.flatten();
           await copy.changeMode(constants.ChangeMode.RGB);
           copy.bitsPerChannel = constants.BitsPerChannelType.EIGHT;
@@ -211,10 +258,10 @@ export async function captureDocumentComposite(
             true,
             true,
           );
-          const dims = computeCompositeInputDimensions(width, height);
+          const dims = computeCompositeInputDimensions(effectiveW, effectiveH);
           inputWidth = dims.inputWidth;
           inputHeight = dims.inputHeight;
-          if (inputWidth !== width || inputHeight !== height)
+          if (inputWidth !== effectiveW || inputHeight !== effectiveH)
             await copy.resizeImage(inputWidth, inputHeight);
           if (isCancelled?.()) throw new Error("Cancelled");
           const saveRes = await action.batchPlay(
@@ -227,7 +274,11 @@ export async function captureDocumentComposite(
             });
           }
         } finally {
-          await copy.closeWithoutSaving();
+          try {
+            await copy.closeWithoutSaving();
+          } catch {
+            // Preserve original error if temporary copy already closed.
+          }
           if (previous && app.documents.find((doc) => doc.id === previous.id))
             app.activeDocument = previous;
         }
@@ -242,6 +293,8 @@ export async function captureDocumentComposite(
       inputWidth,
       inputHeight,
       image: await readImageDataUrl(file),
+      ...(activeArtboardBounds ? { scopeBounds: activeArtboardBounds } : {}),
+      ...(activeArtboardId != null ? { artboardId: activeArtboardId } : {}),
     };
   } finally {
     await removeImageTempFile(file);

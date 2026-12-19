@@ -9,9 +9,18 @@ export type ToolTaskResult =
         name: string;
         width: number;
         height: number;
+        bounds?: {
+          left: number;
+          top: number;
+          right: number;
+          bottom: number;
+          width: number;
+          height: number;
+        };
+        artboardName?: string;
       };
       name: string;
-      destination: "new-document" | "fit-original";
+      destination: "new-document" | "fit-original" | "new-artboard";
     }
   | {
       kind: "layer-decomposition";

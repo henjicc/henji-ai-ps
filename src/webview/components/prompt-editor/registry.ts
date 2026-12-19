@@ -29,6 +29,7 @@ export class PromptReferenceRegistry {
           prev.meta === item.meta &&
           prev.thumbnailSrc === item.thumbnailSrc &&
           prev.sourceLayerId === item.sourceLayerId &&
+          prev.sourceArtboardId === item.sourceArtboardId &&
           prev.kind === item.kind
         );
       })

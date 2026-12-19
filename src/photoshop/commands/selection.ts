@@ -1,6 +1,7 @@
 import { action, app, core } from "../host";
 import { assertBatchPlaySucceeded } from "../batch-play/result";
 import { assertDocumentMatchesSnapshot } from "../queries/document-identity";
+import { resolveActiveScopeBounds } from "../queries/artboards";
 import { fitRatioSelectionBounds } from "../../shared/utils/size";
 
 function activateTargetDocument(
@@ -114,7 +115,7 @@ export async function clearSelection(documentId?: number): Promise<void> {
   );
 }
 
-/** Create a centered selection of the given ratio (e.g. "16:9" or "19.5:9"), sized to fill the document. */
+/** Create a centered selection of the given ratio (e.g. "16:9" or "19.5:9"), scoped to the active artboard on artboard documents. */
 export async function createRatioSelection(
   ratioStr: string,
   documentId?: number,
@@ -124,16 +125,20 @@ export async function createRatioSelection(
     : app.activeDocument;
   if (!doc) return;
 
-  const docWidth = doc.width as number;
-  const docHeight = doc.height as number;
-  const fitted = fitRatioSelectionBounds(ratioStr, docWidth, docHeight);
+  const scope = await resolveActiveScopeBounds(doc.id).catch(() => null);
+  const scopeW = scope?.bounds.width ?? (doc.width as number);
+  const scopeH = scope?.bounds.height ?? (doc.height as number);
+  const offsetX = scope?.isArtboardDocument ? scope.bounds.left : 0;
+  const offsetY = scope?.isArtboardDocument ? scope.bounds.top : 0;
+
+  const fitted = fitRatioSelectionBounds(ratioStr, scopeW, scopeH);
   if (!fitted) return;
 
   await setSelection(
-    fitted.top,
-    fitted.left,
-    fitted.bottom,
-    fitted.right,
+    fitted.top + offsetY,
+    fitted.left + offsetX,
+    fitted.bottom + offsetY,
+    fitted.right + offsetX,
     doc.id,
   );
 }

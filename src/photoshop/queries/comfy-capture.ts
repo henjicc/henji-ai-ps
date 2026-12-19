@@ -2,6 +2,10 @@ import { app, action, constants, imaging } from "../host";
 import { runInModal } from "../modal";
 import { readSelectionBounds, type SelectionBounds } from "./selection";
 import {
+  clampBoundsToDocumentPixels,
+  resolveScopeBoundsForSelection,
+} from "./artboards";
+import {
   assertDocumentMatchesSnapshot,
   type DocumentTargetSnapshot,
 } from "./document-identity";
@@ -64,6 +68,8 @@ export interface CaptureComfyCanvasOptions {
   captureRegistration?: boolean;
   registrationMaxEdge?: number;
   featherRadius?: number;
+  /** Active artboard bounds when capturing on an artboard document without explicit selection. */
+  scopeBounds?: SelectionBounds;
 }
 
 export interface ComfyCanvasCaptureResult {
@@ -766,6 +772,7 @@ export async function captureComfyCanvasAndMask(
     captureRegistration = false,
     registrationMaxEdge = REGISTRATION_FRAME_MAX_EDGE,
     featherRadius = 0,
+    scopeBounds,
   } = options;
 
   return runInModal("Capture ComfyUI Canvas", async () => {
@@ -795,64 +802,89 @@ export async function captureComfyCanvasAndMask(
       height: docHeight,
     };
 
+    let activeScope: SelectionBounds = scopeBounds ?? fullDocBounds;
     const selectionRead = await readSelectionBounds(docId, expectedSize);
     if (selectionRead.status === "error") {
       throw new Error(selectionRead.message);
     }
 
     let hasSelection = false;
-    let selectionBounds = fullDocBounds;
+    let selectionBounds = activeScope;
     let revealMask: EraseRevealMask | undefined;
 
     if (selectionRead.status === "bounds") {
       const b = selectionRead.bounds;
-      const left = Math.max(0, Math.floor(b.left));
-      const top = Math.max(0, Math.floor(b.top));
-      const right = Math.min(docWidth, Math.ceil(b.right));
-      const bottom = Math.min(docHeight, Math.ceil(b.bottom));
-      const width = Math.max(1, right - left);
-      const height = Math.max(1, bottom - top);
-      selectionBounds = { left, top, right, bottom, width, height };
-      hasSelection = true;
+      const clampedSel = clampBoundsToDocumentPixels(b, docWidth, docHeight);
+      if (clampedSel) {
+        selectionBounds = clampedSel;
+        hasSelection = true;
 
-      revealMask = await captureSelectionRevealMask(
-        docId,
-        selectionBounds,
-        docWidth,
-        docHeight,
-      );
+        // If the marquee lies on a different artboard than `scopeBounds`, re-scope to its owning artboard.
+        if (scopeBounds) {
+          const owning = await resolveScopeBoundsForSelection(docId, selectionBounds).catch(
+            () => null,
+          );
+          if (owning?.isArtboardDocument && owning.activeArtboard) {
+            activeScope = owning.bounds;
+          }
+        }
+
+        revealMask = await captureSelectionRevealMask(
+          docId,
+          selectionBounds,
+          docWidth,
+          docHeight,
+        );
+      }
+    }
+
+    const clampedScope = clampBoundsToDocumentPixels(
+      activeScope,
+      docWidth,
+      docHeight,
+    );
+    if (clampedScope) {
+      activeScope = clampedScope;
+      if (!hasSelection) {
+        selectionBounds = clampedScope;
+      }
     }
 
     const isSubDocumentSelection =
       hasSelection &&
-      (selectionBounds.left > 0 ||
-        selectionBounds.top > 0 ||
-        selectionBounds.right < docWidth ||
-        selectionBounds.bottom < docHeight);
+      (selectionBounds.left > activeScope.left ||
+        selectionBounds.top > activeScope.top ||
+        selectionBounds.right < activeScope.right ||
+        selectionBounds.bottom < activeScope.bottom);
 
     let cropBounds = selectionBounds;
     if (cropStitch?.enabled && isSubDocumentSelection) {
       const expanded = computeExpandedRegion(
         {
-          left: selectionBounds.left,
-          top: selectionBounds.top,
+          left: selectionBounds.left - activeScope.left,
+          top: selectionBounds.top - activeScope.top,
           width: selectionBounds.width,
           height: selectionBounds.height,
         },
-        { width: docWidth, height: docHeight },
+        { width: activeScope.width, height: activeScope.height },
         {
           marginRatio: cropStitch.contextPaddingRatio,
           minMargin: cropStitch.minPaddingPx,
         },
       );
-      cropBounds = {
-        left: expanded.left,
-        top: expanded.top,
-        right: expanded.left + expanded.width,
-        bottom: expanded.top + expanded.height,
-        width: expanded.width,
-        height: expanded.height,
-      };
+      const absRect = clampBoundsToDocumentPixels(
+        {
+          left: activeScope.left + expanded.left,
+          top: activeScope.top + expanded.top,
+          right: activeScope.left + expanded.left + expanded.width,
+          bottom: activeScope.top + expanded.top + expanded.height,
+        },
+        docWidth,
+        docHeight,
+      );
+      if (absRect) {
+        cropBounds = absRect;
+      }
     }
 
     const modelInputSize = computeComfyModelSize(cropBounds, sizeConstraint);

@@ -117,11 +117,11 @@ describe("comfy-capture helpers", () => {
       computeComfyModelSize({ width: 3, height: 5 }, { multipleOf: 16 }),
     ).toEqual({ width: 16, height: 16 });
 
-    // 1MP budget keeps 1024x1024 exact and scales down 4000x3000 cleanly
+    // 1.05MP budget (1K) keeps 1024x1024 exact and scales down 4000x3000 cleanly
     expect(
       computeComfyModelSize(
         { width: 1024, height: 1024 },
-        { multipleOf: 16, megapixels: 1 },
+        { multipleOf: 16, megapixels: 1.05 },
       ),
     ).toEqual({ width: 1024, height: 1024 });
 

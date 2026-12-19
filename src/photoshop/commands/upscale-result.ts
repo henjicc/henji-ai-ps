@@ -10,9 +10,16 @@ import {
   downloadLayerFile,
   removeImageTempFile,
 } from "../../infrastructure/filesystem/layer-stack-files";
+import {
+  nestLayerInArtboardOrTop,
+  placeImageToNewArtboard,
+} from "./artboard";
 import { t } from "../../i18n";
 
-export type UpscaleDestination = "new-document" | "fit-original";
+export type UpscaleDestination =
+  | "new-document"
+  | "fit-original"
+  | "new-artboard";
 
 interface HistoryControl {
   suspendHistory(options: {
@@ -32,6 +39,20 @@ export async function placeUpscaleResult(
   const check = () => {
     if (isCancelled()) throw new Error("Cancelled");
   };
+  if (destination === "new-artboard") {
+    check();
+    const suffix = t("artboard_upscale_suffix");
+    const placed = await placeImageToNewArtboard({
+      url,
+      documentId: source.documentId,
+      layerName: name,
+      baseName: source.artboardName
+        ? `${source.artboardName} ${suffix}`
+        : `${source.name} ${suffix}`,
+      isCancelled,
+    });
+    return { width: placed.nativeWidth, height: placed.nativeHeight };
+  }
   const file = await downloadLayerFile(url, "png", isCancelled);
   try {
     check();
@@ -45,8 +66,9 @@ export async function placeUpscaleResult(
       if (
         destination === "fit-original" &&
         (!target ||
-          target.width !== source.width ||
-          target.height !== source.height)
+          (!source.bounds &&
+            (target.width !== source.width ||
+              target.height !== source.height)))
       )
         throw new Error(t("upscale_source_changed"));
 
@@ -69,7 +91,7 @@ export async function placeUpscaleResult(
           const placed = await placeFileAsSmartObjectLayer({
             target,
             file,
-            bounds: {
+            bounds: source.bounds ?? {
               left: 0,
               top: 0,
               width: source.width,
@@ -77,9 +99,11 @@ export async function placeUpscaleResult(
             },
           });
           const imported = placed.layer;
-          if (top && top.id !== imported.id) {
-            await imported.move(top, constants.ElementPlacement.PLACEBEFORE);
-          }
+          await nestLayerInArtboardOrTop(target, imported as never, {
+            preferredArtboardId: source.artboardId,
+            referenceBounds: source.bounds,
+            fallbackTopLayer: top as never,
+          });
           imported.name = name;
           imported.opacity = 100;
           imported.blendMode = constants.BlendMode.NORMAL;
@@ -115,6 +139,7 @@ export async function placeUpscaleResult(
         }
       }
 
+      check();
       const image = await app.open(file);
       let outputDocument: typeof image | undefined;
       let imported: (typeof image.activeLayers)[number] | undefined;
@@ -134,8 +159,14 @@ export async function placeUpscaleResult(
           const original = image.activeLayers[0];
           if (!original) throw new Error(t("upscale_empty_result"));
           const bounds = original.bounds;
-          const scaleX = source.width / image.width;
-          const scaleY = source.height / image.height;
+          const destBounds = source.bounds ?? {
+            left: 0,
+            top: 0,
+            width: source.width,
+            height: source.height,
+          };
+          const scaleX = destBounds.width / image.width;
+          const scaleY = destBounds.height / image.height;
           const top = target.layers[0];
           suspension = await history.suspendHistory({
             documentID: target.id,
@@ -144,8 +175,11 @@ export async function placeUpscaleResult(
           imported = (await original.duplicate(target)) ?? undefined;
           if (!imported) throw new Error(t("upscale_empty_result"));
           app.activeDocument = target;
-          if (top)
-            await imported.move(top, constants.ElementPlacement.PLACEBEFORE);
+          await nestLayerInArtboardOrTop(target, imported as never, {
+            preferredArtboardId: source.artboardId,
+            referenceBounds: source.bounds,
+            fallbackTopLayer: top as never,
+          });
           imported.name = name;
           imported.opacity = 100;
           imported.blendMode = constants.BlendMode.NORMAL;
@@ -157,8 +191,8 @@ export async function placeUpscaleResult(
             constants.AnchorPosition.TOPLEFT,
           );
           await imported.translate(
-            bounds.left * scaleX - imported.bounds.left,
-            bounds.top * scaleY - imported.bounds.top,
+            destBounds.left + bounds.left * scaleX - imported.bounds.left,
+            destBounds.top + bounds.top * scaleY - imported.bounds.top,
           );
           check();
         }

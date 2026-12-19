@@ -1,5 +1,11 @@
 import { app, fs } from "../photoshop/host";
-import { quickSaveDocument, type SaveFormat } from "../photoshop/commands/save";
+import {
+  quickSaveArtboards,
+  quickSaveDocument,
+  type ArtboardExportScope,
+  type SaveFormat,
+} from "../photoshop/commands/save";
+import { queryArtboardContext } from "../photoshop/queries/artboards";
 import { t } from "../i18n";
 import type {
   Tool,
@@ -107,12 +113,44 @@ export const quickSaveTool: Tool = {
       throw new Error(t("error_invalid_target"));
     }
 
-    const filename = buildFilename(
-      docName,
-      (params.naming as string) || "doc_time",
-    );
+    const naming = (params.naming as string) || "doc_time";
+    const filename = buildFilename(docName, naming);
     const format = (params.format as SaveFormat) || "jpg";
     const quality = Number(params.quality ?? 10);
+    const requestedScope = params.artboardScope as ArtboardExportScope | undefined;
+
+    const artboardCtx = await queryArtboardContext(targetDocumentId).catch(
+      () => ({ isArtboardDocument: false, artboards: [], activeArtboard: null }),
+    );
+    if (artboardCtx.isArtboardDocument && artboardCtx.artboards.length > 0) {
+      const scope: ArtboardExportScope =
+        requestedScope === "all" ? "all" : "active";
+      const written = await quickSaveArtboards(
+        targetEntry,
+        scope,
+        format,
+        quality,
+        naming,
+        filename,
+        targetDocumentId,
+        artboardCtx,
+      );
+      if (written.length > 1) {
+        return {
+          success: true,
+          message: t("msg_saved_artboards", {
+            count: written.length,
+            folder: targetEntry.name,
+          }),
+        };
+      }
+      return {
+        success: true,
+        message: t("msg_saved", {
+          path: `${targetEntry.name}/${written[0] ?? `${filename}.${format}`}`,
+        }),
+      };
+    }
 
     await quickSaveDocument(
       targetEntry,

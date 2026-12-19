@@ -90,6 +90,7 @@ function mount() {
       "flattenImage",
       "mergeLayersNew",
       "mergeVisible",
+      "editArtboardEvent",
     ];
     photoshop.action.addNotificationListener(
       CANVAS_WATCH_EVENTS,

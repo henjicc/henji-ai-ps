@@ -253,6 +253,13 @@ async function fetchJsonWithTimeout(
     if (!res.ok) {
       throw new Error(`HTTP ${res.status}`);
     }
+    if (res.url && res.url !== url && !isTrustedUpdateUrl(res.url)) {
+      throw new Error("Redirected manifest URL is untrusted");
+    }
+    const contentLen = Number(res.headers?.get?.("content-length") ?? 0);
+    if (Number.isFinite(contentLen) && contentLen > MAX_MANIFEST_BYTES) {
+      throw new Error("Manifest size exceeds limit");
+    }
     const text = await res.text();
     if (text.length > MAX_MANIFEST_BYTES) {
       throw new Error("Manifest size exceeds limit");

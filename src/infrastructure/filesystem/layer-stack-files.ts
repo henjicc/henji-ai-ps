@@ -145,13 +145,14 @@ export async function downloadLayerFile(
     rawBytes,
     mimeHint ?? (extension.toLowerCase() === "svg" ? "image/svg+xml" : undefined),
   );
+  const rawExt = extension.toLowerCase().trim();
+  const safeFallbackExt =
+    rawExt !== "svg" && /^[a-z0-9]{1,8}$/.test(rawExt) ? rawExt : "png";
   const resolvedExtension = media.isVector
     ? "svg"
     : media.format !== "unknown"
       ? media.extension
-      : extension.toLowerCase() === "svg"
-        ? "png"
-        : extension || "png";
+      : safeFallbackExt;
   const buffer =
     safeBytes.byteOffset === 0 &&
     safeBytes.byteLength === safeBytes.buffer.byteLength

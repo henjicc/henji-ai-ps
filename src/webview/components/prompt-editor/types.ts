@@ -3,6 +3,8 @@ export interface ReferenceImageItem {
   url: string;
   name?: string;
   layerId?: number;
+  artboardId?: number;
+  artboardDocumentId?: number;
 }
 
 export interface PromptReferenceItem {
@@ -12,6 +14,8 @@ export interface PromptReferenceItem {
   thumbnailSrc?: string;
   /** Original Photoshop layer ID when imported from a document layer. */
   sourceLayerId?: number;
+  /** Original Photoshop artboard ID when imported from a cross-artboard reference. */
+  sourceArtboardId?: number;
   kind: "canvas" | "image";
 }
 
@@ -20,8 +24,14 @@ export interface PromptLayerSuggestionItem {
   name: string;
   depth: number;
   thumbnailSrc?: string;
+  isArtboard?: boolean;
+  isActiveArtboard?: boolean;
+  artboardName?: string;
+  artboardWidth?: number;
+  artboardHeight?: number;
 }
 
 export type PromptSuggestionEntry =
   | { kind: "reference"; item: PromptReferenceItem }
+  | { kind: "artboard"; layer: PromptLayerSuggestionItem }
   | { kind: "layer"; layer: PromptLayerSuggestionItem };

@@ -84,7 +84,7 @@ const manifest: UXP_Manifest = {
       allow: "yes",
       allowLocalRendering: "yes",
       domains: "all",
-      enableMessageBridge: "localAndRemote",
+      enableMessageBridge: "localOnly",
     },
   },
 };

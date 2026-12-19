@@ -53,15 +53,56 @@ import {
   getComfyAllowedHttpOrigins,
   resolveComfyGrayscaleBuffer,
 } from "../../infrastructure/comfyui";
+import {
+  placeImageToNewArtboard,
+  spreadImagesToArtboards,
+  type PlaceImageToArtboardResult,
+} from "../../photoshop/commands/artboard";
+import { formatRatioTag } from "../../core/types/artboard";
+import { t } from "../../i18n";
 
 export interface PlacementPatch {
   layerId?: number | null;
+  artboardId?: number | null;
   selectedUrl?: string | null;
   clearPendingPlacement?: boolean;
   registrationStatus?: RegistrationPlacementStatus | null;
   registrationResult?: RegistrationResult | null;
   lastPlacementSettingsKey?: string | null;
   eraseStencilLayerId?: number | null;
+}
+
+function resolveArtboardBaseName(task: Task): string {
+  if (task.toolResult?.kind === "comfyui-outputs" && task.toolResult.workflowName) {
+    return task.toolResult.workflowName;
+  }
+  const cleanPrompt = task.prompt?.trim();
+  if (cleanPrompt) {
+    return cleanPrompt.length > 20 ? cleanPrompt.slice(0, 20) : cleanPrompt;
+  }
+  return task.tabType === "edit"
+    ? t("artboard_default_edit")
+    : t("artboard_default_gen");
+}
+
+let artboardWarningListener: (() => void) | null = null;
+
+/** Register a host-level toast listener for PSD 25,000px / 12-artboard warnings. */
+export function setArtboardPsdWarningListener(listener: (() => void) | null): void {
+  artboardWarningListener = listener;
+}
+
+export function isArtboardCompatibleComfyTask(task: Task): boolean {
+  if (task.toolResult?.kind !== "comfyui-outputs") return false;
+  const outputs = task.toolResult.outputs;
+  if (outputs.length === 0) return false;
+  return outputs.every(
+    (o) =>
+      o.role === "edit_result" ||
+      o.role === "generated_layer" ||
+      o.role === "rgba_cutout" ||
+      o.role === "svg_vector",
+  );
 }
 
 const placementQueues = new Map<string, Promise<unknown>>();
@@ -451,6 +492,76 @@ async function executeComfyResultPlacement(
     throw new Error("ComfyUI workflow output metadata is missing");
   }
 
+  // Honor `outputDestination === "new-artboard"` consistently for visual ComfyUI outputs
+  // whether invoked from auto-place, Task Center thumb click, or `placeComfyTaskResult`.
+  if (
+    task.outputDestination === "new-artboard" &&
+    task.tabType !== "erase" &&
+    isArtboardCompatibleComfyTask(task)
+  ) {
+    const targetUrl = selectedUrl || task.resultUrls[0];
+    if (!targetUrl) {
+      throw new Error("Missing output image for ComfyUI artboard placement");
+    }
+    const existingLayerId = task.lastPlacedLayerId;
+    const stillExists = existingLayerId
+      ? layerExists(existingLayerId, task.documentId)
+      : false;
+    if (
+      options.skipIfUnchanged &&
+      task.lastPlacedArtboardId &&
+      stillExists &&
+      targetUrl === task.currentSelectedUrl
+    ) {
+      return {
+        documentId: task.documentId,
+        placed: [
+          {
+            index: 0,
+            role: comfyResult.outputs[0]?.role ?? "generated_layer",
+            layerId: existingLayerId ?? undefined,
+          },
+        ],
+        primaryLayerId: existingLayerId ?? null,
+      };
+    }
+    const placed = await placeImageToNewArtboard({
+      url: targetUrl,
+      documentId: task.documentId,
+      layerName: task.prompt || resolveArtboardBaseName(task),
+      baseName: resolveArtboardBaseName(task),
+      ratioLabel: task.outputAspectRatio
+        ? formatRatioTag(task.outputAspectRatio)
+        : undefined,
+      reuseArtboardId: task.lastPlacedArtboardId ?? null,
+      replaceLayerId: stillExists ? existingLayerId : null,
+      allowedHttpOrigins: getComfyAllowedHttpOrigins(),
+      isCancelled: options.isCancelled,
+    });
+    if (placed.exceedsPsdWarning) {
+      artboardWarningListener?.();
+    }
+    updatePlacement(task.taskId, {
+      layerId: placed.layerId,
+      artboardId: placed.artboardId,
+      selectedUrl: targetUrl,
+      clearPendingPlacement: true,
+      registrationStatus: null,
+      registrationResult: null,
+    });
+    return {
+      documentId: placed.documentId,
+      placed: [
+        {
+          index: 0,
+          role: comfyResult.outputs[0]?.role ?? "generated_layer",
+          layerId: placed.layerId,
+        },
+      ],
+      primaryLayerId: placed.layerId,
+    };
+  }
+
   const currentSettings =
     task.tabType === "edit" ? getCurrentPlacementSettings() : null;
   const currentSettingsKey = currentSettings
@@ -819,6 +930,50 @@ async function executeResultPlacement(
 ): Promise<void> {
   if (!task.isOpen) throw new Error("Please associate this task with an open document first");
 
+  if (
+    task.outputDestination === "new-artboard" &&
+    task.tabType !== "erase" &&
+    (task.toolResult?.kind !== "comfyui-outputs" ||
+      isArtboardCompatibleComfyTask(task))
+  ) {
+    const layerId = task.lastPlacedLayerId;
+    const stillExists = layerId ? layerExists(layerId, task.documentId) : false;
+    if (
+      task.lastPlacedArtboardId &&
+      stillExists &&
+      url === task.currentSelectedUrl
+    ) {
+      return;
+    }
+    const placed = await placeImageToNewArtboard({
+      url,
+      documentId: task.documentId,
+      layerName: task.prompt || resolveArtboardBaseName(task),
+      baseName: resolveArtboardBaseName(task),
+      ratioLabel: task.outputAspectRatio
+        ? formatRatioTag(task.outputAspectRatio)
+        : undefined,
+      reuseArtboardId: task.lastPlacedArtboardId ?? null,
+      replaceLayerId: stillExists ? layerId : null,
+      allowedHttpOrigins:
+        task.toolResult?.kind === "comfyui-outputs"
+          ? getComfyAllowedHttpOrigins()
+          : undefined,
+    });
+    if (placed.exceedsPsdWarning) {
+      artboardWarningListener?.();
+    }
+    updatePlacement(task.taskId, {
+      layerId: placed.layerId,
+      artboardId: placed.artboardId,
+      selectedUrl: url,
+      clearPendingPlacement: true,
+      registrationStatus: null,
+      registrationResult: null,
+    });
+    return;
+  }
+
   if (task.toolResult?.kind === "comfyui-outputs") {
     await executeComfyResultPlacement(task, url, updatePlacement, {
       skipIfUnchanged: true,
@@ -1110,4 +1265,127 @@ export async function autoPlaceIfActive(taskId: string): Promise<void> {
   if (otherRunning) return;
 
   await placeResultForTask(task, task.resultUrls[0], store.updatePlacement);
+}
+
+/**
+ * Place a specific result URL onto a brand-new Artboard (never overwriting
+ * the task's existing placed artboard) — triggered by the Task Center `+ 放新画板` action.
+ */
+export function placeResultToNewArtboard(
+  task: Task,
+  url: string,
+  updatePlacement: (taskId: string, patch: PlacementPatch) => void,
+): Promise<PlaceImageToArtboardResult> {
+  const previous = placementQueues.get(task.taskId) ?? Promise.resolve();
+  const queued = previous
+    .catch(() => undefined)
+    .then(async () => {
+      const state = useTaskStore.getState?.();
+      if (state && !state.tasks[task.taskId]) {
+        throw new Error("Task was removed");
+      }
+      const current = state?.tasks[task.taskId] ?? task;
+      if (!current.isOpen) {
+        throw new Error(
+          "Please associate this task with an open document first",
+        );
+      }
+      const placed = await placeImageToNewArtboard({
+        url,
+        documentId: current.documentId,
+        layerName: current.prompt || resolveArtboardBaseName(current),
+        baseName: resolveArtboardBaseName(current),
+        ratioLabel: current.outputAspectRatio
+          ? formatRatioTag(current.outputAspectRatio)
+          : undefined,
+        reuseArtboardId: null,
+        replaceLayerId: null,
+        allowedHttpOrigins:
+          current.toolResult?.kind === "comfyui-outputs"
+            ? getComfyAllowedHttpOrigins()
+            : undefined,
+      });
+      // Do NOT overwrite the task's primary `lastPlacedLayerId` / `lastPlacedArtboardId`
+      // so future thumbnail switches never delete or overwrite independent artboards spun off here.
+      updatePlacement(current.taskId, {
+        clearPendingPlacement: true,
+      });
+      return placed;
+    });
+  const tracked = queued.finally(() => {
+    if (placementQueues.get(task.taskId) === tracked) {
+      placementQueues.delete(task.taskId);
+    }
+  });
+  placementQueues.set(task.taskId, tracked);
+  return tracked;
+}
+
+const inFlightSpreads = new Map<
+  string,
+  Promise<PlaceImageToArtboardResult[]>
+>();
+
+/**
+ * Spread every result URL of a completed multi-image task onto individual
+ * adjacent Artboards in one serialized batch.
+ */
+export function spreadAllResultsToArtboards(
+  task: Task,
+  updatePlacement: (taskId: string, patch: PlacementPatch) => void,
+): Promise<PlaceImageToArtboardResult[]> {
+  const existingSpread = inFlightSpreads.get(task.taskId);
+  if (existingSpread) {
+    return existingSpread;
+  }
+  const previous = placementQueues.get(task.taskId) ?? Promise.resolve();
+  const queued = previous
+    .catch(() => undefined)
+    .then(async () => {
+      const state = useTaskStore.getState?.();
+      if (state && !state.tasks[task.taskId]) {
+        throw new Error("Task was removed");
+      }
+      const current = state?.tasks[task.taskId] ?? task;
+      if (!current.isOpen) {
+        throw new Error(
+          "Please associate this task with an open document first",
+        );
+      }
+      if (!current.resultUrls.length) {
+        throw new Error("No generated images to spread");
+      }
+      const spread = await spreadImagesToArtboards({
+        urls: current.resultUrls,
+        documentId: current.documentId,
+        baseName: resolveArtboardBaseName(current),
+        ratioLabel: current.outputAspectRatio
+          ? formatRatioTag(current.outputAspectRatio)
+          : undefined,
+        allowedHttpOrigins:
+          current.toolResult?.kind === "comfyui-outputs"
+            ? getComfyAllowedHttpOrigins()
+            : undefined,
+      });
+      const placed = spread.results;
+      if (placed.length > 0) {
+        // Keep the task's primary placement pointer intact so later thumb clicks
+        // do not delete or overwrite the newly spread artboards.
+        updatePlacement(current.taskId, {
+          clearPendingPlacement: true,
+        });
+      }
+      return placed;
+    });
+  const tracked = queued.finally(() => {
+    if (inFlightSpreads.get(task.taskId) === tracked) {
+      inFlightSpreads.delete(task.taskId);
+    }
+    if (placementQueues.get(task.taskId) === tracked) {
+      placementQueues.delete(task.taskId);
+    }
+  });
+  inFlightSpreads.set(task.taskId, tracked);
+  placementQueues.set(task.taskId, tracked);
+  return tracked;
 }

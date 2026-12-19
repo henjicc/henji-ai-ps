@@ -12,8 +12,13 @@ import { quickExportLayersToPngBase64 } from "../photoshop/queries/layer_export"
 import { listDocumentLayers } from "../photoshop/queries/comfy-capture";
 import {
   captureActiveCanvasThumbnail,
+  captureArtboardAsDataUrl,
   listDocumentLayersWithThumbnails,
 } from "../photoshop/queries/thumbnails";
+import {
+  queryArtboardContext,
+  resolveActiveScopeBounds,
+} from "../photoshop/queries/artboards";
 import { ModelManager } from "../core/models/model-manager";
 import {
   getAvailableModelChannels,
@@ -58,6 +63,7 @@ import {
   deleteComfyWorkflow,
   fetchComfyUiTelemetry,
   freeComfyUiMemory,
+  getCachedComfyCapabilities,
   listComfyWorkflowRecords,
   openAndImportLocalComfyWorkflowJson,
   runComfyWorkflowPreflight,
@@ -102,6 +108,7 @@ import {
   getToolParams,
   getUnifiedProviderApiKey,
   isAdjustRatioEnabled,
+  isOnboardingDismissed,
   isProviderEnabled,
   KEY_REUSABLE_LLM_PROVIDERS,
   removeCustomLlmModel,
@@ -125,6 +132,7 @@ import {
   setLlmModelEnabled,
   setLlmProviderBaseUrl,
   setLlmProviderEnabled,
+  setOnboardingDismissed,
   setProviderEnabled,
   setSavedLanguage,
   setShowPriceEstimate,
@@ -142,6 +150,7 @@ import { useEraseStore } from "../store/erase-store";
 import { useHistoryHealth } from "../store/history-health";
 import {
   activateDocument,
+  getCurrentDocumentContext,
   getTasksSorted,
   initializeTaskHistoryPersistence,
   TASK_STATUS_RUNNING,
@@ -155,7 +164,13 @@ import { ToolManager } from "../tools";
 import { initControls } from "../core/models/init-controls";
 import { runEditGeneration } from "../features/edit/use-cases/run-edit-generation";
 import { runGenerateGeneration } from "../features/generate/use-cases/run-generate-generation";
-import { placeResultForTask } from "../features/task-center/place-result";
+import {
+  isArtboardCompatibleComfyTask,
+  placeResultForTask,
+  placeResultToNewArtboard,
+  setArtboardPsdWarningListener,
+  spreadAllResultsToArtboards,
+} from "../features/task-center/place-result";
 import { placeToolTaskResult } from "../features/task-center/place-tool-result";
 import { resumeGenerationTask } from "../features/task-center/generation-lifecycle";
 import { ensureTaskAssets } from "../features/task-center/task-assets";
@@ -509,6 +524,9 @@ async function serializeTask(task: Task): Promise<SerializedTask> {
     interrupted: Boolean(task.interrupted),
     hasCheckpoint: Boolean(task.checkpoint),
     toolResultKind: task.toolResult?.kind ?? null,
+    canPlaceToArtboard:
+      task.tabType !== "erase" &&
+      (task.toolResult?.kind == null || isArtboardCompatibleComfyTask(task)),
   };
 }
 
@@ -715,9 +733,14 @@ export async function buildHostSnapshot(): Promise<HostSnapshot> {
       latestUpdateResult.latestVersion !== ignoredVersion,
   );
 
+  const hasAnyConfiguredEngine =
+    providers.some((p) => p.hasKey) || Boolean(comfyCfg.enabled);
+
   return {
     isDev: isDevBuild,
     pluginVersion: PLUGIN_VERSION,
+    onboardingDismissed: isOnboardingDismissed(),
+    hasAnyConfiguredEngine,
     updateState: {
       currentVersion: PLUGIN_VERSION,
       latestVersion: latestUpdateResult?.latestVersion ?? null,
@@ -947,27 +970,29 @@ async function resolveModelUiStateRpc(
     });
 
   let supportedRatios: string[] = [];
-  if (!args.isEditMode) {
-    if (model.resolveSupportedRatios) {
-      try {
-        const dynamic = await resolveEffectiveRatios(
-          model,
-          { ...args.controls, modelParams: normalizedModelParams },
-          false,
-          args.hasImageInputs,
-        );
-        if (dynamic && dynamic.length > 0) {
-          supportedRatios = [...dynamic];
-        }
-      } catch {
-        // Fall through to static ratios.
+  if (model.resolveSupportedRatios) {
+    try {
+      const dynamic = await resolveEffectiveRatios(
+        model,
+        { ...args.controls, modelParams: normalizedModelParams },
+        args.isEditMode,
+        args.hasImageInputs,
+      );
+      if (dynamic && dynamic.length > 0) {
+        supportedRatios = [...dynamic];
       }
+    } catch {
+      // Fall through to static ratios.
     }
-    if (supportedRatios.length === 0) {
-      supportedRatios =
-        settings.supportedRatios && settings.supportedRatios.length > 0
-          ? [...settings.supportedRatios]
-          : getRatioPresets();
+  }
+  if (supportedRatios.length === 0) {
+    if (settings.supportedRatios && settings.supportedRatios.length > 0) {
+      supportedRatios = [...settings.supportedRatios];
+    } else if (
+      !args.isEditMode ||
+      (model.providerId || model.provider).toLowerCase() === "comfyui"
+    ) {
+      supportedRatios = getRatioPresets();
     }
   }
 
@@ -1024,11 +1049,72 @@ async function resolveModelUiStateRpc(
   };
 }
 
+const STATIC_ALLOWED_EXTERNAL_HOSTS = new Set([
+  "henjihenji.com",
+  "www.henjihenji.com",
+  "henjicc.com",
+  "www.henjicc.com",
+  "github.com",
+  "objects.githubusercontent.com",
+  "release-assets.githubusercontent.com",
+  "cnb.cool",
+]);
+
+function isAllowedExternalUrl(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed || /[\r\n\0]/.test(trimmed)) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "https:" || parsed.username || parsed.password) {
+    return null;
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (
+    STATIC_ALLOWED_EXTERNAL_HOSTS.has(host) ||
+    host.endsWith(".henjihenji.com") ||
+    host.endsWith(".henjicc.com") ||
+    host.endsWith(".github.com") ||
+    host.endsWith(".cnb.cool")
+  ) {
+    return parsed.toString();
+  }
+  // Allow HTTPS console/API-key URLs declared by registered image & LLM providers.
+  const allowedHosts = new Set<string>();
+  for (const p of getProviders()) {
+    if (p.apiKeyUrl) {
+      try {
+        allowedHosts.add(new URL(p.apiKeyUrl).hostname.toLowerCase());
+      } catch {
+        // ignore invalid provider metadata
+      }
+    }
+  }
+  for (const llm of getPromptOptimizationProviderPresets()) {
+    if (llm.apiKeyUrl) {
+      try {
+        allowedHosts.add(new URL(llm.apiKeyUrl).hostname.toLowerCase());
+      } catch {
+        // ignore
+      }
+    }
+  }
+  return allowedHosts.has(host) ? parsed.toString() : null;
+}
+
 async function handleRpc(method: string, args: any): Promise<unknown> {
   switch (method) {
     case "app.openExternal": {
       if (typeof args?.url === "string" && args.url) {
-        uxp.shell.openExternal(args.url, "");
+        const safeUrl = isAllowedExternalUrl(args.url);
+        if (safeUrl) {
+          uxp.shell.openExternal(safeUrl, "");
+        } else {
+          console.warn("[WebViewBridge] Blocked disallowed external URL");
+        }
       }
       return null;
     }
@@ -1048,7 +1134,11 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
       const now = Date.now();
       if (silent && !force) {
         const lastAt = getLastUpdateCheckAt();
-        if (lastAt > 0 && now - lastAt < SILENT_CHECK_INTERVAL_MS) {
+        if (
+          latestUpdateResult !== null &&
+          lastAt > 0 &&
+          now - lastAt < SILENT_CHECK_INTERVAL_MS
+        ) {
           return latestUpdateResult;
         }
       }
@@ -1065,6 +1155,23 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
         if (silent) return null;
         throw error;
       }
+    }
+    case "onboarding.dismiss": {
+      setOnboardingDismissed(true);
+      scheduleSnapshotBroadcast();
+      return null;
+    }
+    case "onboarding.reset": {
+      setOnboardingDismissed(false);
+      scheduleSnapshotBroadcast();
+      return null;
+    }
+    case "canvas.getArtboardContext": {
+      return queryArtboardContext().catch(() => ({
+        isArtboardDocument: false,
+        artboards: [],
+        activeArtboard: null,
+      }));
     }
     case "update.ignoreVersion": {
       const ver =
@@ -1177,6 +1284,36 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
           return null;
         }
       }
+      const pinnedEditDoc = getCurrentDocumentContext();
+      const refreshedRefs = [...input.referenceImages];
+      if (
+        settings.refImagesEnabled &&
+        Array.isArray(input.artboardRefs) &&
+        input.artboardRefs.length > 0
+      ) {
+        const docId = pinnedEditDoc?.documentId ?? app.activeDocument?.id;
+        for (const slot of input.artboardRefs) {
+          if (
+            typeof slot?.index === "number" &&
+            slot.index >= 0 &&
+            slot.index < refreshedRefs.length &&
+            Number.isFinite(slot.artboardId) &&
+            (slot.artboardDocumentId == null || slot.artboardDocumentId === docId)
+          ) {
+            const fresh = await captureArtboardAsDataUrl(
+              slot.artboardId,
+              2048,
+              docId,
+            ).catch(() => null);
+            if (fresh?.url) {
+              refreshedRefs[slot.index] = fresh.url;
+            }
+          }
+        }
+      }
+      const editArtboardCtx = await queryArtboardContext(
+        pinnedEditDoc?.documentId,
+      ).catch(() => null);
       await runGenerationTask({
         tabType: "edit",
         modelId: model.id,
@@ -1184,17 +1321,21 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
         generationOptions: { ...input.controls },
         feather: input.feather,
         maskMode: input.maskMode,
+        outputDestination: input.outputDestination,
+        outputAspectRatio: input.outputAspectRatio,
+        sourceArtboardId: editArtboardCtx?.activeArtboard?.id ?? null,
+        documentContext: pinnedEditDoc ?? undefined,
         registrationQuality: "precise",
         execute: (context) =>
           runEditGeneration({
             model,
             prompt: input.prompt,
-            referenceImages: settings.refImagesEnabled
-              ? input.referenceImages
-              : [],
+            referenceImages: settings.refImagesEnabled ? refreshedRefs : [],
             controls: input.controls,
             feather: input.feather,
             includeFullCanvasRef: Boolean(input.includeFullCanvasRef),
+            outputDestination: input.outputDestination,
+            outputAspectRatio: input.outputAspectRatio,
             requestId: context.taskId,
             onPrepared: context.onPrepared,
             onPending: context.onPending,
@@ -1264,6 +1405,36 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
           return null;
         }
       }
+      const pinnedGenDoc = getCurrentDocumentContext();
+      const refreshedGenRefs = [...input.referenceImages];
+      if (
+        settings.refImagesEnabled &&
+        Array.isArray(input.artboardRefs) &&
+        input.artboardRefs.length > 0
+      ) {
+        const docId = pinnedGenDoc?.documentId ?? app.activeDocument?.id;
+        for (const slot of input.artboardRefs) {
+          if (
+            typeof slot?.index === "number" &&
+            slot.index >= 0 &&
+            slot.index < refreshedGenRefs.length &&
+            Number.isFinite(slot.artboardId) &&
+            (slot.artboardDocumentId == null || slot.artboardDocumentId === docId)
+          ) {
+            const fresh = await captureArtboardAsDataUrl(
+              slot.artboardId,
+              2048,
+              docId,
+            ).catch(() => null);
+            if (fresh?.url) {
+              refreshedGenRefs[slot.index] = fresh.url;
+            }
+          }
+        }
+      }
+      const genArtboardCtx = await queryArtboardContext(
+        pinnedGenDoc?.documentId,
+      ).catch(() => null);
       await runGenerationTask({
         tabType: "generate",
         modelId: model.id,
@@ -1271,13 +1442,15 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
         generationOptions: { ...input.controls },
         feather: 0,
         maskMode: "selection",
+        outputDestination: input.outputDestination,
+        outputAspectRatio: input.outputAspectRatio,
+        sourceArtboardId: genArtboardCtx?.activeArtboard?.id ?? null,
+        documentContext: pinnedGenDoc ?? undefined,
         execute: (context) =>
           runGenerateGeneration({
             model,
             prompt: input.prompt,
-            referenceImages: settings.refImagesEnabled
-              ? input.referenceImages
-              : [],
+            referenceImages: settings.refImagesEnabled ? refreshedGenRefs : [],
             controls: input.controls,
             requestId: context.taskId,
             onPrepared: context.onPrepared,
@@ -1293,6 +1466,8 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
                   }
                 : undefined,
             followSelection: input.followSelection,
+            outputDestination: input.outputDestination,
+            outputAspectRatio: input.outputAspectRatio,
             isCancelled: context.isCancelled,
           }),
         onNoDocument: async () => {
@@ -1350,6 +1525,30 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
         emitToast(t("toast_svg_ref_not_supported"), "error", "ai-gen-panel");
       }
       return results;
+    }
+    case "refImages.exportArtboardById": {
+      const artboardId = Number(args?.artboardId);
+      const sourceDoc = app.activeDocument;
+      if (!sourceDoc || !Number.isFinite(artboardId)) {
+        emitToast(t("error_no_doc"), "error", "ai-gen-panel");
+        return null;
+      }
+      try {
+        const captured = await captureArtboardAsDataUrl(
+          artboardId,
+          2048,
+          sourceDoc.id,
+        );
+        if (!captured?.url) {
+          emitToast(t("error_export_layer_failed"), "error", "ai-gen-panel");
+          return null;
+        }
+        return captured;
+      } catch (e) {
+        console.error("[RefImage] exportArtboardById failed:", e);
+        emitToast(t("error_export_layer_failed"), "error", "ai-gen-panel");
+        return null;
+      }
     }
     case "refImages.exportLayerById": {
       const layerId = Number(args?.layerId);
@@ -1823,6 +2022,10 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
         baseUrl: saved.baseUrl,
         token: String(args?.token ?? "").trim() || undefined,
       });
+      const cachedCaps = getCachedComfyCapabilities(saved.baseUrl);
+      if (cachedCaps?.nodeVersion && cachedCaps.nodeVersion !== "unknown") {
+        lastKnownComfyNodeVersion = cachedCaps.nodeVersion;
+      }
       scheduleSnapshotBroadcast();
       return { records: serializeComfyRecords(records), syncedCount };
     }
@@ -1846,6 +2049,10 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
     case "comfy.autoSync": {
       const force = Boolean(args?.force);
       const res = await syncRemoteComfyWorkflowsIfChanged(undefined, { force });
+      const cachedCaps = getCachedComfyCapabilities(getComfyUiConfig().baseUrl);
+      if (cachedCaps?.nodeVersion && cachedCaps.nodeVersion !== "unknown") {
+        lastKnownComfyNodeVersion = cachedCaps.nodeVersion;
+      }
       if (res.changed) {
         scheduleSnapshotBroadcast();
       }
@@ -1902,6 +2109,45 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
       return serializeComfyRecords(records);
     }
 
+    case "tasks.placeToNewArtboard": {
+      const task = useTaskStore.getState().tasks[String(args?.taskId ?? "")];
+      if (!task) return null;
+      const idx = Number(args?.urlIndex ?? 0);
+      const url = task.resultUrls[idx];
+      if (!url) return null;
+      const placed = await placeResultToNewArtboard(
+        task,
+        url,
+        useTaskStore.getState().updatePlacement,
+      );
+      if (placed.exceedsPsdWarning) {
+        emitToast(t("toast_artboard_psd_limit_warn"), "info", "ai-gen-panel");
+      }
+      return {
+        artboardId: placed.artboardId,
+        artboardName: placed.artboardName,
+        exceedsPsdWarning: placed.exceedsPsdWarning,
+      };
+    }
+    case "tasks.spreadToArtboards": {
+      const task = useTaskStore.getState().tasks[String(args?.taskId ?? "")];
+      if (!task) return null;
+      const placedList = await spreadAllResultsToArtboards(
+        task,
+        useTaskStore.getState().updatePlacement,
+      );
+      const anyWarning = placedList.some((p) => p.exceedsPsdWarning);
+      if (anyWarning) {
+        emitToast(t("toast_artboard_psd_limit_warn"), "info", "ai-gen-panel");
+      } else if (placedList.length > 0) {
+        emitToast(
+          t("toast_artboard_spread_done", { count: placedList.length }),
+          "success",
+          "ai-gen-panel",
+        );
+      }
+      return { count: placedList.length, exceedsPsdWarning: anyWarning };
+    }
     case "tasks.placeResult": {
       const task = useTaskStore.getState().tasks[String(args?.taskId ?? "")];
       if (!task) return null;
@@ -2084,7 +2330,10 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
         try {
           const doc = app.activeDocument;
           if (doc && typeof doc.width === "number" && typeof doc.height === "number") {
-            const mp = (doc.width * doc.height) / 1_000_000;
+            const scope = await resolveActiveScopeBounds(doc.id).catch(() => null);
+            const scopeW = scope?.bounds.width ?? doc.width;
+            const scopeH = scope?.bounds.height ?? doc.height;
+            const mp = (scopeW * scopeH) / 1_000_000;
             if (Number.isFinite(mp) && mp > 0) inputMegapixels = mp;
           }
         } catch {
@@ -2109,7 +2358,10 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
           ? saved.modelId
           : (models[0]?.id ?? "");
       const destination: UpscaleDestination =
-        saved.destination === "fit-original" ? "fit-original" : "new-document";
+        saved.destination === "fit-original" ||
+        saved.destination === "new-artboard"
+          ? saved.destination
+          : "new-document";
       const params = savedModel
         ? toPlainUpscaleParams(upscaleDefaults(savedModel))
         : {};
@@ -2148,8 +2400,11 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
       };
     }
     case "upscale.setDestination": {
-      const destination =
-        args?.destination === "fit-original" ? "fit-original" : "new-document";
+      const destination: UpscaleDestination =
+        args?.destination === "fit-original" ||
+        args?.destination === "new-artboard"
+          ? args.destination
+          : "new-document";
       saveToolParams("image-upscale", {
         ...getToolParams("image-upscale"),
         destination,
@@ -2224,7 +2479,9 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
             ? t(
                 input.destination === "new-document"
                   ? "upscale_done_new"
-                  : "upscale_done_fit",
+                  : input.destination === "new-artboard"
+                    ? "upscale_done_artboard"
+                    : "upscale_done_fit",
                 { width: String(placed.width), height: String(placed.height) },
               )
             : "";
@@ -2478,6 +2735,21 @@ function ensureWindowMessageListener(): void {
   if (windowMessageBound) return;
   windowMessageBound = true;
   window.addEventListener("message", (event: any) => {
+    // Allow messages directly from a registered local WebView handle; otherwise reject
+    // explicit remote HTTP(S) origins while keeping UXP's varied local origins
+    // (empty, "null", plugin:, uxp:, file:, or plugin-id virtual hosts) compatible across OSes.
+    const isRegisteredSource =
+      event?.source != null &&
+      Array.from(connectedWebViews.values()).some(
+        (wv) => wv === event.source || (wv as any)?.contentWindow === event.source,
+      );
+    if (!isRegisteredSource) {
+      const origin =
+        typeof event?.origin === "string" ? event.origin.trim().toLowerCase() : "";
+      if (origin.startsWith("http://") || origin.startsWith("https://")) {
+        return;
+      }
+    }
     dispatchWebViewMessage(null, event?.message ?? event?.data);
   });
 }
@@ -2493,6 +2765,9 @@ export function attachWebViewHost(
 ): () => void {
   ensureStoreSubscriptions();
   ensureWindowMessageListener();
+  setArtboardPsdWarningListener(() => {
+    emitToast(t("toast_artboard_psd_limit_warn"), "info", "ai-gen-panel");
+  });
   connectedWebViews.set(panelId, webview);
 
   const onLoadStop = () => {

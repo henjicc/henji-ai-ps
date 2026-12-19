@@ -13,4 +13,13 @@ export interface DocumentSnapshot {
   inputWidth: number;
   inputHeight: number;
   image: string;
+  scopeBounds?: {
+    left: number;
+    top: number;
+    right: number;
+    bottom: number;
+    width: number;
+    height: number;
+  };
+  artboardId?: number;
 }

@@ -577,11 +577,13 @@ export function SettingsPanelView({
   initialTab = "providers",
   initialProviderFilter = "all",
   onClose,
+  onOpenOnboarding,
 }: {
   snapshot: HostSnapshot;
   initialTab?: SettingsTab;
   initialProviderFilter?: ProviderFilter;
   onClose: () => void;
+  onOpenOnboarding?: () => void;
 }) {
   const [settingsTab, setSettingsTab] = useState<SettingsTab>(initialTab);
   const [providerFilter, setProviderFilter] = useState<ProviderFilter>(
@@ -2079,7 +2081,7 @@ export function SettingsPanelView({
               <span className="ps-label" style={{ margin: 0 }}>
                 {t("update_current_version")} · v{snapshot.pluginVersion}
               </span>
-              <div style={{ display: "flex", gap: "6px" }}>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: "6px" }}>
                 <PsButton
                   variant="secondary"
                   size="sm"
@@ -2135,6 +2137,15 @@ export function SettingsPanelView({
                 >
                   {t("update_btn_website")}
                 </PsButton>
+                {onOpenOnboarding && (
+                  <PsButton
+                    variant="secondary"
+                    size="sm"
+                    onClick={onOpenOnboarding}
+                  >
+                    {t("onboarding_btn_reopen")}
+                  </PsButton>
+                )}
               </div>
             </div>
 
@@ -2211,7 +2222,9 @@ export function SettingsPanelView({
                   size="sm"
                   onClick={() =>
                     void rpc("app.openExternal", {
-                      url: "https://henjihenji.com/t/henji-ai-ps/#comfyui",
+                      url:
+                        snapshot.updateState.comfyNode?.releaseUrl ||
+                        "https://henjihenji.com/t/henji-ai-ps/#comfyui",
                     })
                   }
                 >

@@ -832,7 +832,7 @@ export function PsButton({
   onClick,
   children,
 }: {
-  variant?: "primary" | "secondary" | "quiet";
+  variant?: "primary" | "secondary" | "quiet" | "ghost";
   size?: "sm" | "md" | "lg";
   fullWidth?: boolean;
   disabled?: boolean;

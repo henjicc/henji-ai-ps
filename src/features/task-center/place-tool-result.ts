@@ -59,7 +59,11 @@ async function executeToolTaskPlacement(
     throw new Error("Please associate this task with an open document first");
   }
   if (
-    !(result.kind === "upscale" && resolvedDestination === "new-document") &&
+    !(
+      result.kind === "upscale" &&
+      (resolvedDestination === "new-document" ||
+        resolvedDestination === "new-artboard")
+    ) &&
     task.documentWidth !== undefined &&
     task.documentHeight !== undefined &&
     result.source.width !== undefined &&

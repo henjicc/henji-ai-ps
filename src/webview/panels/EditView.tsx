@@ -25,10 +25,16 @@ import {
 import { t } from "../../i18n";
 import { isSvgUrlHint } from "../../core/media/svg-sanitize";
 import {
+  EDIT_RATIO_SAME,
+  resolveEditOutputDestination,
+  type OutputDestination,
+} from "../../core/types/artboard";
+import {
   PsButton,
   PsCheckbox,
   PsModelSelect,
   PsSegmented,
+  PsSelect,
   PsSliderField,
 } from "../components/ui";
 import {
@@ -81,6 +87,10 @@ export function EditView({
     snapshot.settings.editMaskMode,
   );
   const [feather, setFeather] = useState(25);
+  const [outputRatio, setOutputRatio] = useState<string>(EDIT_RATIO_SAME);
+  const [destOverride, setDestOverride] = useState<OutputDestination | null>(
+    null,
+  );
   const [controls, setControls] = useState<EditControls>({});
   const [uiState, setUiState] = useState<ResolvedModelUiState | null>(null);
   const [queuedFlash, setQueuedFlash] = useState(false);
@@ -163,7 +173,13 @@ export function EditView({
   }, [defaultId, isSelectedAvailable, modelId]);
 
   useEffect(() => {
+    setDestOverride(null);
+  }, [snapshot.activeDocumentId]);
+
+  useEffect(() => {
     setPreflightBlock(null);
+    setOutputRatio(EDIT_RATIO_SAME);
+    setDestOverride(null);
     if (!modelId) {
       setUiState(null);
       return;
@@ -203,7 +219,14 @@ export function EditView({
       refImageCount: refImages.length + (fullCanvasRefActive ? 1 : 0),
     })
       .then((resolved) => {
-        if (!cancelled && resolved) setUiState(resolved);
+        if (!cancelled && resolved) {
+          setUiState(resolved);
+          setOutputRatio((prev) =>
+            prev === EDIT_RATIO_SAME || resolved.supportedRatios.includes(prev)
+              ? prev
+              : EDIT_RATIO_SAME,
+          );
+        }
       })
       .catch(() => {});
     return () => {
@@ -250,11 +273,18 @@ export function EditView({
     setControls((prev) => ({ ...prev, ...patch }));
   };
 
+  const effectiveDestination = resolveEditOutputDestination({
+    selectedRatio: outputRatio,
+    sourceWidth: canvasPreview?.width,
+    sourceHeight: canvasPreview?.height,
+    manualOverride: destOverride,
+  });
+
   // In Edit mode, Image 1 is the active selection/canvas and reference images start at Image 2.
   const promptReferences = useMemo<PromptReferenceItem[]>(() => {
     const canvasMeta = canvasPreview?.hasSelection
       ? t("prompt_ref_canvas_meta")
-      : t("prompt_ref_canvas_full");
+      : canvasPreview?.activeArtboardName || t("prompt_ref_canvas_full");
     const items: PromptReferenceItem[] = [
       {
         resourceId: CANVAS_SELECTION_REF_ID,
@@ -272,6 +302,7 @@ export function EditView({
           meta: img.name,
           thumbnailSrc: img.url,
           sourceLayerId: img.layerId,
+          sourceArtboardId: img.artboardId,
           kind: "image",
         });
       });
@@ -288,6 +319,7 @@ export function EditView({
     return items;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
+    canvasPreview?.activeArtboardName,
     canvasPreview?.fullCanvasThumbnailSrc,
     canvasPreview?.hasSelection,
     canvasPreview?.thumbnailSrc,
@@ -308,6 +340,11 @@ export function EditView({
       name: layer.name || `#${layer.id}`,
       depth: layer.depth,
       thumbnailSrc: layer.thumbnailSrc,
+      isArtboard: layer.isArtboard,
+      isActiveArtboard: layer.isActiveArtboard,
+      artboardName: layer.artboardName,
+      artboardWidth: layer.artboardWidth,
+      artboardHeight: layer.artboardHeight,
     }));
   }, []);
 
@@ -316,9 +353,16 @@ export function EditView({
       layer: PromptLayerSuggestionItem,
     ): Promise<PromptReferenceItem | null> => {
       const current = refImagesRef.current;
-      const existingIdx = current.findIndex(
-        (item) => item.layerId === layer.layerId,
-      );
+      const existingIdx = layer.isArtboard
+        ? current.findIndex(
+            (item) =>
+              item.artboardId === layer.layerId &&
+              (item.artboardDocumentId == null ||
+                item.artboardDocumentId === snapshot.activeDocumentId),
+          )
+        : current.findIndex(
+            (item) => !item.artboardId && item.layerId === layer.layerId,
+          );
       if (existingIdx >= 0) {
         const existing = current[existingIdx];
         return {
@@ -327,6 +371,7 @@ export function EditView({
           meta: existing.name,
           thumbnailSrc: existing.url,
           sourceLayerId: existing.layerId,
+          sourceArtboardId: existing.artboardId,
           kind: "image",
         };
       }
@@ -338,18 +383,33 @@ export function EditView({
         );
         return null;
       }
-      const exported = await rpc<{ url: string; layerId: number } | null>(
-        "refImages.exportLayerById",
-        { layerId: layer.layerId },
-      );
+      const activeDocIdAtStart = snapshot.activeDocumentId ?? undefined;
+      const exported = layer.isArtboard
+        ? await rpc<{ url: string; artboardId: number; name: string } | null>(
+            "refImages.exportArtboardById",
+            { artboardId: layer.layerId },
+          )
+        : await rpc<{ url: string; layerId: number } | null>(
+            "refImages.exportLayerById",
+            { layerId: layer.layerId },
+          );
       if (!exported?.url) return null;
-      const created: ReferenceImageItem = {
-        id: createRefImageId(),
-        url: exported.url,
-        name: layer.name,
-        layerId: layer.layerId,
-      };
-      const next = [...current, created].slice(0, maxImages);
+      const created: ReferenceImageItem = layer.isArtboard
+        ? {
+            id: createRefImageId(),
+            url: exported.url,
+            name: layer.name,
+            artboardId: layer.layerId,
+            artboardDocumentId: activeDocIdAtStart,
+          }
+        : {
+            id: createRefImageId(),
+            url: exported.url,
+            name: layer.name,
+            layerId: layer.layerId,
+          };
+      const latest = refImagesRef.current;
+      const next = [...latest, created].slice(0, maxImages);
       setRefImages(next);
       return {
         resourceId: created.id,
@@ -357,10 +417,16 @@ export function EditView({
         meta: created.name,
         thumbnailSrc: created.url,
         sourceLayerId: created.layerId,
+        sourceArtboardId: created.artboardId,
         kind: "image",
       };
     },
-    [effectiveMaxUserRefs, uiState?.maxRefImages, uiState?.refImagesEnabled],
+    [
+      effectiveMaxUserRefs,
+      snapshot.activeDocumentId,
+      uiState?.maxRefImages,
+      uiState?.refImagesEnabled,
+    ],
   );
 
   const handleToggleFullCanvasRef = useCallback(
@@ -407,15 +473,42 @@ export function EditView({
       queuedTimerRef.current = null;
       setQueuedFlash(false);
     }, 750);
+    const artboardRefs = uiState?.refImagesEnabled
+      ? refImages
+          .map((img, index) =>
+            img.artboardId != null
+              ? {
+                  index,
+                  artboardId: img.artboardId,
+                  ...(img.artboardDocumentId != null
+                    ? { artboardDocumentId: img.artboardDocumentId }
+                    : {}),
+                }
+              : null,
+          )
+          .filter(
+            (
+              slot,
+            ): slot is {
+              index: number;
+              artboardId: number;
+              artboardDocumentId?: number;
+            } => slot !== null,
+          )
+      : [];
     void rpc("edit.generate", {
       modelId,
       prompt,
       referenceImages: uiState?.refImagesEnabled
         ? refImages.map((img) => img.url)
         : [],
+      ...(artboardRefs.length > 0 ? { artboardRefs } : {}),
       controls,
       maskMode,
       feather,
+      outputDestination: effectiveDestination,
+      outputAspectRatio:
+        outputRatio !== EDIT_RATIO_SAME ? outputRatio : undefined,
       includeFullCanvasRef: Boolean(
         includeFullCanvasRef &&
           uiState?.refImagesEnabled &&
@@ -425,10 +518,12 @@ export function EditView({
     });
   }, [
     controls,
+    effectiveDestination,
     feather,
     includeFullCanvasRef,
     maskMode,
     modelId,
+    outputRatio,
     prompt,
     refImages,
     uiState?.maxRefImages,
@@ -542,7 +637,8 @@ export function EditView({
                 title: `@${t("prompt_ref_image", { index: 1 })} · ${
                   canvasPreview?.hasSelection
                     ? t("prompt_ref_canvas_meta")
-                    : t("prompt_ref_canvas_full")
+                    : canvasPreview?.activeArtboardName ||
+                      t("prompt_ref_canvas_full")
                 }${
                   canvasPreview
                     ? ` (${canvasPreview.width}×${canvasPreview.height})`
@@ -633,33 +729,77 @@ export function EditView({
             />
           )}
 
+          {uiState && uiState.supportedRatios.length > 0 && (
+            <div className="ps-field">
+              <span className="ps-label">{t("label_output_ratio")}</span>
+              <PsSelect
+                value={outputRatio}
+                options={[
+                  { value: EDIT_RATIO_SAME, label: t("option_ratio_same") },
+                  ...uiState.supportedRatios.map((ratio) => ({
+                    value: ratio,
+                    label: ratio,
+                  })),
+                ]}
+                onChange={(nextRatio) => {
+                  setOutputRatio(nextRatio);
+                  setDestOverride(null);
+                }}
+              />
+            </div>
+          )}
+
           <div className="ps-field">
-            <span className="ps-label">{t("label_mask_mode")}</span>
+            <span className="ps-label">{t("label_output_destination")}</span>
             <PsSegmented
-              value={maskMode}
+              value={effectiveDestination}
               options={[
-                { value: "auto", label: t("label_create_auto_mask") },
-                { value: "selection", label: t("label_create_result_mask") },
-                { value: "hidden", label: t("label_create_hidden_mask") },
-                { value: "none", label: t("label_no_mask") },
+                {
+                  value: "current",
+                  label: canvasPreview?.isArtboardDocument
+                    ? t("dest_current_artboard")
+                    : t("dest_current_canvas"),
+                },
+                { value: "new-artboard", label: t("dest_new_artboard") },
               ]}
-              onChange={(value) => {
-                const next = value as MaskMode;
-                setMaskMode(next);
-                void rpc("edit.setMaskMode", { mode: next });
-              }}
+              onChange={(value) => setDestOverride(value as OutputDestination)}
             />
           </div>
 
-          {(maskMode === "selection" || maskMode === "auto") && (
-            <PsSliderField
-              label={t("label_feather")}
-              min={0}
-              max={100}
-              value={feather}
-              defaultValue={25}
-              onChange={setFeather}
-            />
+          {effectiveDestination !== "new-artboard" && (
+            <>
+              <div className="ps-field">
+                <span className="ps-label">{t("label_mask_mode")}</span>
+                <PsSegmented
+                  value={maskMode}
+                  options={[
+                    { value: "auto", label: t("label_create_auto_mask") },
+                    {
+                      value: "selection",
+                      label: t("label_create_result_mask"),
+                    },
+                    { value: "hidden", label: t("label_create_hidden_mask") },
+                    { value: "none", label: t("label_no_mask") },
+                  ]}
+                  onChange={(value) => {
+                    const next = value as MaskMode;
+                    setMaskMode(next);
+                    void rpc("edit.setMaskMode", { mode: next });
+                  }}
+                />
+              </div>
+
+              {(maskMode === "selection" || maskMode === "auto") && (
+                <PsSliderField
+                  label={t("label_feather")}
+                  min={0}
+                  max={100}
+                  value={feather}
+                  defaultValue={25}
+                  onChange={setFeather}
+                />
+              )}
+            </>
           )}
 
           {preflightBlock && (

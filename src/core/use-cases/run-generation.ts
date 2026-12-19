@@ -14,6 +14,15 @@ import {
 } from "../../photoshop/queries/selection";
 import { captureFullCanvasReference } from "../../photoshop/queries/full-canvas-reference";
 import {
+  resolveActiveScopeBounds,
+  resolveScopeBoundsForSelection,
+} from "../../photoshop/queries/artboards";
+import {
+  computeAspectRatioDimensions,
+  EDIT_RATIO_SAME,
+  type OutputDestination,
+} from "../types/artboard";
+import {
   appendFullCanvasContextPrompt,
   isPartialSelectionBounds,
 } from "../media/full-canvas-reference";
@@ -97,6 +106,10 @@ export interface RunGenerationInput {
   targetDocumentId?: number;
   /** Optional document size snapshot captured at task start to detect mid-flight resizes. */
   targetDocumentSize?: { width: number; height: number };
+  /** Target placement destination ("current" canvas/artboard vs "new-artboard"). */
+  outputDestination?: OutputDestination;
+  /** Explicit output aspect ratio (e.g. "16:9") when targeting a new artboard or cross-ratio edit. */
+  outputAspectRatio?: string;
   /** Test/host lifecycle seam; production uses the module-level SDK bridge. */
   sdkGenerationBridge?: SdkGenerationBridge;
   /** Test/host lifecycle seam; production uses the module-level ComfyUI bridge. */
@@ -139,6 +152,34 @@ export async function resolveEffectiveRatios(
   });
 }
 
+function resolveExplicitOutputRatio(ratio?: string): string | null {
+  const trimmed = ratio?.trim();
+  if (!trimmed || trimmed === EDIT_RATIO_SAME || trimmed === "follow") {
+    return null;
+  }
+  return trimmed;
+}
+
+function isPartialSelectionInScope(
+  bounds: SelectionBounds,
+  scope: { left?: number; top?: number; width: number; height: number } | null | undefined,
+): boolean {
+  if (!scope) return false;
+  const offsetX = scope.left ?? 0;
+  const offsetY = scope.top ?? 0;
+  return isPartialSelectionBounds(
+    {
+      left: bounds.left - offsetX,
+      top: bounds.top - offsetY,
+      right: bounds.right - offsetX,
+      bottom: bounds.bottom - offsetY,
+      width: bounds.width,
+      height: bounds.height,
+    },
+    { width: scope.width, height: scope.height },
+  );
+}
+
 /**
  * Shared generation orchestration for Edit and Generate (no DOM / React).
  * selection → 8px round → optional ratio coercion → (Edit) capture → size
@@ -148,6 +189,10 @@ export async function runGeneration(
   input: RunGenerationInput,
 ): Promise<GenerationResult> {
   const { model, isCancelled, isEditMode, snapRatio } = input;
+  const isNewArtboardTarget = input.outputDestination === "new-artboard";
+  const explicitOutputRatio = resolveExplicitOutputRatio(
+    input.outputAspectRatio,
+  );
   const controls = input.controls || {};
   const settings = getEffectiveModelSettings(
     model,
@@ -219,6 +264,15 @@ export async function runGeneration(
       : getSelectionBounds(targetDocumentId);
   let bounds = await readBounds();
   const hasUserSelection = bounds !== null;
+  const scopeInfo = await (
+    hasUserSelection
+      ? resolveScopeBoundsForSelection(targetDocumentId, bounds)
+      : resolveActiveScopeBounds(targetDocumentId)
+  ).catch(() => null);
+  const activeArtboardBounds =
+    scopeInfo?.isArtboardDocument && scopeInfo.activeArtboard
+      ? scopeInfo.bounds
+      : null;
   if (!bounds) {
     const docSize = getDocumentSize(targetDocumentId);
     if (!docSize) {
@@ -233,7 +287,7 @@ export async function runGeneration(
     ) {
       throw new Error("Target document dimensions changed");
     }
-    bounds = {
+    bounds = activeArtboardBounds ?? {
       left: 0,
       top: 0,
       right: docSize.width,
@@ -254,7 +308,7 @@ export async function runGeneration(
   let selectionImage: string | null = null;
   let registrationReference: RegistrationFrame | null = null;
 
-  if (snapRatio) {
+  if (snapRatio && !isNewArtboardTarget && !explicitOutputRatio) {
     // Edit gates model-specific ratios behind `useModelRatios`; Generate (text-to-image)
     // always prefers the model's own ratio list when present (matches original generate_tab.js).
     const useSupportedRatios = isEditMode
@@ -291,15 +345,26 @@ export async function runGeneration(
       ) {
         throw new Error("Target document dimensions changed");
       }
-      if (expanded.width <= docSize.width) {
-        if (newLeft < 0) newLeft = 0;
-        else if (newLeft + expanded.width > docSize.width)
-          newLeft = docSize.width - expanded.width;
+      const clampMinX = activeArtboardBounds ? activeArtboardBounds.left : 0;
+      const clampMinY = activeArtboardBounds ? activeArtboardBounds.top : 0;
+      const clampMaxX = activeArtboardBounds
+        ? activeArtboardBounds.right
+        : docSize.width;
+      const clampMaxY = activeArtboardBounds
+        ? activeArtboardBounds.bottom
+        : docSize.height;
+      const clampW = Math.max(1, clampMaxX - clampMinX);
+      const clampH = Math.max(1, clampMaxY - clampMinY);
+
+      if (expanded.width <= clampW) {
+        if (newLeft < clampMinX) newLeft = clampMinX;
+        else if (newLeft + expanded.width > clampMaxX)
+          newLeft = clampMaxX - expanded.width;
       }
-      if (expanded.height <= docSize.height) {
-        if (newTop < 0) newTop = 0;
-        else if (newTop + expanded.height > docSize.height)
-          newTop = docSize.height - expanded.height;
+      if (expanded.height <= clampH) {
+        if (newTop < clampMinY) newTop = clampMinY;
+        else if (newTop + expanded.height > clampMaxY)
+          newTop = clampMaxY - expanded.height;
       }
 
       if (hasUserSelection) {
@@ -327,13 +392,10 @@ export async function runGeneration(
         }
         bounds = reread;
       } else {
-        const clampedLeft = Math.max(0, newLeft);
-        const clampedTop = Math.max(0, newTop);
-        const clampedRight = Math.min(docSize.width, newLeft + expanded.width);
-        const clampedBottom = Math.min(
-          docSize.height,
-          newTop + expanded.height,
-        );
+        const clampedLeft = Math.max(clampMinX, newLeft);
+        const clampedTop = Math.max(clampMinY, newTop);
+        const clampedRight = Math.min(clampMaxX, newLeft + expanded.width);
+        const clampedBottom = Math.min(clampMaxY, newTop + expanded.height);
         if (clampedRight <= clampedLeft || clampedBottom <= clampedTop) {
           throw new Error(t("error_capture_selection_failed"));
         }
@@ -364,7 +426,9 @@ export async function runGeneration(
         bounds,
       );
       selectionImage = capture.base64;
-      registrationReference = capture.registrationReference;
+      registrationReference = isNewArtboardTarget
+        ? null
+        : capture.registrationReference;
       if (!selectionImage) {
         throw new Error(t("error_capture_selection_failed"));
       }
@@ -372,12 +436,39 @@ export async function runGeneration(
       console.error("Selection capture failed:", selErr);
       throw new Error(t("error_capture_selection_failed"));
     }
-    if (!registrationReference) {
+    if (!isNewArtboardTarget && !registrationReference) {
       registrationReference = await captureActiveRegistrationReference(
         bounds,
         registrationProfile.frameMaxEdge,
         targetDocumentId,
       );
+    }
+  }
+
+  if (explicitOutputRatio) {
+    const targetDims = computeAspectRatioDimensions(
+      explicitOutputRatio,
+      width,
+      height,
+    );
+    if (targetDims) {
+      width = targetDims.width;
+      height = targetDims.height;
+    }
+    const candidateRatios =
+      preflightRatios ??
+      (Array.isArray(settings.supportedRatios) &&
+      settings.supportedRatios.length > 0
+        ? settings.supportedRatios
+        : null);
+    if (candidateRatios?.includes(explicitOutputRatio)) {
+      resolvedAspectRatio = explicitOutputRatio;
+    } else if (candidateRatios) {
+      resolvedAspectRatio =
+        findClosestRatio(width, height, candidateRatios)?.ratioStr ??
+        explicitOutputRatio;
+    } else {
+      resolvedAspectRatio = explicitOutputRatio;
     }
   }
 
@@ -419,17 +510,42 @@ export async function runGeneration(
   ) {
     const docSizeForFull =
       getDocumentSize(targetDocumentId) ?? targetDocumentSize ?? null;
-    if (docSizeForFull && isPartialSelectionBounds(bounds, docSizeForFull)) {
+    const fullScope =
+      activeArtboardBounds ??
+      (docSizeForFull
+        ? {
+            left: 0,
+            top: 0,
+            right: docSizeForFull.width,
+            bottom: docSizeForFull.height,
+            width: docSizeForFull.width,
+            height: docSizeForFull.height,
+          }
+        : null);
+    if (
+      docSizeForFull &&
+      fullScope &&
+      isPartialSelectionInScope(bounds, fullScope)
+    ) {
       const fullMaxEdge = model.maxInputImageDimension
         ? Math.min(1536, model.maxInputImageDimension)
         : 1536;
-      const fullCanvasDataUrl = await captureFullCanvasReference(
-        bounds,
-        docSizeForFull,
-        fullMaxEdge,
-        targetDocumentId,
-        targetDocumentSize,
-      );
+      const fullCanvasDataUrl = activeArtboardBounds
+        ? await captureFullCanvasReference(
+            bounds,
+            docSizeForFull,
+            fullMaxEdge,
+            targetDocumentId,
+            targetDocumentSize,
+            activeArtboardBounds,
+          )
+        : await captureFullCanvasReference(
+            bounds,
+            docSizeForFull,
+            fullMaxEdge,
+            targetDocumentId,
+            targetDocumentSize,
+          );
       if (fullCanvasDataUrl) {
         effectiveRefImages = [...refImages, fullCanvasDataUrl];
         const fullCanvasImageIndex = effectiveRefImages.length + 1;
@@ -512,6 +628,17 @@ async function runComfyUiGeneration(
   providerKey: string,
 ): Promise<GenerationResult> {
   const { model, isEditMode, isCancelled } = input;
+  const isNewArtboardTarget = input.outputDestination === "new-artboard";
+  const explicitOutputRatio = resolveExplicitOutputRatio(
+    input.outputAspectRatio,
+  );
+  const scopeInfo = await resolveActiveScopeBounds(
+    input.targetDocumentId,
+  ).catch(() => null);
+  const activeArtboardBounds =
+    scopeInfo?.isArtboardDocument && scopeInfo.activeArtboard
+      ? scopeInfo.bounds
+      : null;
   const workflowId = extractComfyWorkflowId(model.id);
   const pkg = workflowId
     ? await resolveComfyWorkflowPackage(workflowId)
@@ -581,13 +708,32 @@ async function runComfyUiGeneration(
       cropStitch: pkg.binding.cropStitch,
       sizeConstraint: effectiveSizeConstraint,
       captureMask: Boolean(pkg.binding.inputs.mask),
-      captureRegistration: isEditMode,
+      captureRegistration: isEditMode && !isNewArtboardTarget,
       registrationMaxEdge: registrationProfile.frameMaxEdge,
       featherRadius: input.feather ?? 0,
+      scopeBounds: activeArtboardBounds ?? undefined,
     });
     bounds = capture.cropPlan.cropBounds;
     cropPlan = capture.cropPlan;
-    registrationReference = capture.registrationReference;
+    if (explicitOutputRatio) {
+      const ratioDims = computeAspectRatioDimensions(
+        explicitOutputRatio,
+        bounds.width,
+        bounds.height,
+      );
+      if (ratioDims) {
+        cropPlan = {
+          ...cropPlan,
+          modelInputSize: computeComfyModelSize(
+            ratioDims,
+            effectiveSizeConstraint,
+          ),
+        };
+      }
+    }
+    registrationReference = isNewArtboardTarget
+      ? null
+      : capture.registrationReference;
     revealMask = capture.cropPlan.revealMask ?? null;
     sourceMedia = {
       kind: "raw",
@@ -624,16 +770,25 @@ async function runComfyUiGeneration(
     ) {
       throw new Error("Target document dimensions changed");
     }
-    bounds = selectionBounds ?? {
-      left: 0,
-      top: 0,
-      right: docSize.width,
-      bottom: docSize.height,
-      width: docSize.width,
-      height: docSize.height,
-    };
+    bounds = selectionBounds ??
+      activeArtboardBounds ?? {
+        left: 0,
+        top: 0,
+        right: docSize.width,
+        bottom: docSize.height,
+        width: docSize.width,
+        height: docSize.height,
+      };
+    const sizeBasis =
+      (explicitOutputRatio
+        ? computeAspectRatioDimensions(
+            explicitOutputRatio,
+            bounds.width,
+            bounds.height,
+          )
+        : null) ?? bounds;
     const modelInputSize = computeComfyModelSize(
-      bounds,
+      sizeBasis,
       effectiveSizeConstraint,
     );
     cropPlan = {
@@ -658,26 +813,49 @@ async function runComfyUiGeneration(
     isEditMode &&
     input.includeFullCanvasRef &&
     comfySettings.refImagesEnabled &&
-    refImages.length < comfySettings.maxRefImages &&
-    isPartialSelectionBounds(bounds, {
-      width: cropPlan.documentWidth,
-      height: cropPlan.documentHeight,
-    })
+    refImages.length < comfySettings.maxRefImages
   ) {
-    const fullCanvasDataUrl = await captureFullCanvasReference(
-      bounds,
-      { width: cropPlan.documentWidth, height: cropPlan.documentHeight },
-      1536,
-      input.targetDocumentId,
-      input.targetDocumentSize,
-    );
-    if (fullCanvasDataUrl) {
-      effectiveComfyRefImages = [...refImages, fullCanvasDataUrl];
-      const fullCanvasImageIndex = effectiveComfyRefImages.length + 1;
-      effectiveComfyPrompt = appendFullCanvasContextPrompt(
-        prompt,
-        fullCanvasImageIndex,
-      );
+    const fullCanvasScope = scopeInfo?.isArtboardDocument
+      ? (
+          await resolveScopeBoundsForSelection(
+            input.targetDocumentId,
+            bounds,
+          ).catch(() => null)
+        )?.bounds ?? activeArtboardBounds
+      : activeArtboardBounds;
+    if (
+      isPartialSelectionInScope(
+        bounds,
+        fullCanvasScope ?? {
+          width: cropPlan.documentWidth,
+          height: cropPlan.documentHeight,
+        },
+      )
+    ) {
+      const fullCanvasDataUrl = fullCanvasScope
+        ? await captureFullCanvasReference(
+            bounds,
+            { width: cropPlan.documentWidth, height: cropPlan.documentHeight },
+            1536,
+            input.targetDocumentId,
+            input.targetDocumentSize,
+            fullCanvasScope,
+          )
+        : await captureFullCanvasReference(
+            bounds,
+            { width: cropPlan.documentWidth, height: cropPlan.documentHeight },
+            1536,
+            input.targetDocumentId,
+            input.targetDocumentSize,
+          );
+      if (fullCanvasDataUrl) {
+        effectiveComfyRefImages = [...refImages, fullCanvasDataUrl];
+        const fullCanvasImageIndex = effectiveComfyRefImages.length + 1;
+        effectiveComfyPrompt = appendFullCanvasContextPrompt(
+          prompt,
+          fullCanvasImageIndex,
+        );
+      }
     }
   }
 

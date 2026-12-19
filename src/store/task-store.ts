@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import type { GenerationCheckpoint } from "../core/types/generation-checkpoint";
 import type { ToolTaskResult } from "../core/types/tool-task-result";
+import type { OutputDestination } from "../core/types/artboard";
 import { app, core } from "../photoshop/host";
 import {
   readDocumentIdentity,
@@ -82,6 +83,10 @@ export interface Task extends DocumentIdentity {
   feather: number;
   maskMode: MaskMode;
   lastPlacedLayerId: number | null;
+  lastPlacedArtboardId?: number | null;
+  outputDestination?: OutputDestination;
+  outputAspectRatio?: string;
+  sourceArtboardId?: number | null;
   currentSelectedUrl: string | null;
   hasPendingPlacement: boolean;
   isOpen: boolean;
@@ -122,6 +127,9 @@ interface CreateTaskInput {
   estimatedSeconds?: number;
   eraseStencilLayerId?: number | null;
   registrationQuality?: RegistrationQuality;
+  outputDestination?: OutputDestination;
+  outputAspectRatio?: string;
+  sourceArtboardId?: number | null;
 }
 
 interface TaskStoreState {
@@ -161,6 +169,7 @@ interface TaskStoreState {
     taskId: string,
     patch: {
       layerId?: number | null;
+      artboardId?: number | null;
       selectedUrl?: string | null;
       clearPendingPlacement?: boolean;
       registrationStatus?: RegistrationPlacementStatus | null;
@@ -262,15 +271,19 @@ export function bindTasksToOpenDocuments(
       const sameId = documents.find(
         (document) => document.id === task.documentId,
       );
+      const allowArtboardGrowth =
+        task.outputDestination === "new-artboard" ||
+        task.sourceArtboardId != null;
       const samePath = task.documentPath
         ? documents.filter(
             (document) =>
               readDocumentIdentity(document).documentPath ===
                 task.documentPath &&
-              (task.documentWidth === undefined ||
-                task.documentWidth === document.width) &&
-              (task.documentHeight === undefined ||
-                task.documentHeight === document.height),
+              (allowArtboardGrowth ||
+                ((task.documentWidth === undefined ||
+                  task.documentWidth === document.width) &&
+                  (task.documentHeight === undefined ||
+                    task.documentHeight === document.height))),
           )
         : [];
       const matched =
@@ -448,6 +461,10 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
       feather: Number.isFinite(input.feather) ? input.feather : 0,
       maskMode: input.maskMode || "selection",
       lastPlacedLayerId: null,
+      lastPlacedArtboardId: null,
+      outputDestination: input.outputDestination,
+      outputAspectRatio: input.outputAspectRatio,
+      sourceArtboardId: input.sourceArtboardId ?? null,
       currentSelectedUrl: null,
       hasPendingPlacement: false,
       isOpen: true,
@@ -612,6 +629,10 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
         ...task,
         lastPlacedLayerId:
           patch.layerId !== undefined ? patch.layerId : task.lastPlacedLayerId,
+        lastPlacedArtboardId:
+          patch.artboardId !== undefined
+            ? patch.artboardId
+            : (task.lastPlacedArtboardId ?? null),
         currentSelectedUrl:
           patch.selectedUrl !== undefined
             ? patch.selectedUrl
@@ -670,11 +691,15 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
     if (!task || !document) throw new Error("No open target document");
     if (task.status === TASK_STATUS_RUNNING)
       throw new Error("Cannot move a running task");
+    const allowArtboardGrowth =
+      task.outputDestination === "new-artboard" ||
+      task.sourceArtboardId != null;
     if (
-      (task.documentWidth !== undefined &&
+      !allowArtboardGrowth &&
+      ((task.documentWidth !== undefined &&
         task.documentWidth !== document.width) ||
-      (task.documentHeight !== undefined &&
-        task.documentHeight !== document.height)
+        (task.documentHeight !== undefined &&
+          task.documentHeight !== document.height))
     ) {
       throw new Error("Target document dimensions do not match the source");
     }
@@ -687,6 +712,7 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
         documentName: docName(document),
         isOpen: true,
         lastPlacedLayerId: null,
+        lastPlacedArtboardId: null,
         lastPlacementSettingsKey: null,
         eraseStencilLayerId: null,
       },

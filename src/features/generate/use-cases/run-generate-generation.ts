@@ -5,6 +5,7 @@ import {
   type RunGenerationInput,
 } from "../../../core/use-cases/run-generation";
 import type { CancelCheck, Model } from "../../../core/types";
+import type { OutputDestination } from "../../../core/types/artboard";
 
 export type GenerateControls = GenControls;
 
@@ -22,6 +23,8 @@ export interface GenerateGenerationInput {
   targetDocumentSize?: { width: number; height: number };
   /** "Follow selection": coerce the selection to the nearest ratio. */
   followSelection: boolean;
+  outputDestination?: OutputDestination;
+  outputAspectRatio?: string;
 }
 
 /**
@@ -44,6 +47,11 @@ export async function runGenerateGeneration(
     onPending: input.onPending,
     onToolResult: input.onToolResult,
     isEditMode: false,
-    snapRatio: input.followSelection,
+    snapRatio:
+      input.outputDestination === "new-artboard"
+        ? false
+        : input.followSelection,
+    outputDestination: input.outputDestination,
+    outputAspectRatio: input.outputAspectRatio,
   });
 }

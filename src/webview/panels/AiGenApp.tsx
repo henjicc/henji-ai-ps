@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Settings } from "lucide-react";
+import { Cloud, Cpu, Download, Settings } from "lucide-react";
 import { t } from "../../i18n";
 import { rpc, useHostBridge } from "../../webview-bridge/client";
 import { PsButton, PsSpinner, PsToastHost } from "../components/ui";
@@ -42,6 +42,12 @@ export function AiGenApp() {
   );
   const [showSettings, setShowSettings] = useState(false);
   const [showPromptOptSetupModal, setShowPromptOptSetupModal] = useState(false);
+  const [manualOnboardingOpen, setManualOnboardingOpen] = useState(false);
+  const [localOnboardingDismissed, setLocalOnboardingDismissed] =
+    useState(false);
+  const [snoozedUpdateVersion, setSnoozedUpdateVersion] = useState<
+    string | null
+  >(null);
   const [settingsInitialTab, setSettingsInitialTab] =
     useState<SettingsTab>("providers");
   const [settingsInitialFilter, setSettingsInitialFilter] =
@@ -104,16 +110,63 @@ export function AiGenApp() {
     setShowPromptOptSetupModal(true);
   }, []);
 
+  const handleDismissOnboarding = useCallback(() => {
+    setManualOnboardingOpen(false);
+    setLocalOnboardingDismissed(true);
+    void rpc("onboarding.dismiss").catch(() => {});
+  }, []);
+
+  const handleOpenOnboardingFromSettings = useCallback(() => {
+    setShowSettings(false);
+    setManualOnboardingOpen(true);
+  }, []);
+
+  const showOnboardingModal = Boolean(
+    snapshot &&
+      !showSettings &&
+      !eraseState?.active &&
+      !eraseState?.adjustingSelection &&
+      (manualOnboardingOpen ||
+        (!localOnboardingDismissed &&
+          !snapshot.onboardingDismissed &&
+          !snapshot.hasAnyConfiguredEngine)),
+  );
+
+  const latestUpdateVersion = snapshot?.updateState?.latestVersion ?? null;
+  const showUpdatePopupModal = Boolean(
+    snapshot &&
+      !showSettings &&
+      !showOnboardingModal &&
+      !showPromptOptSetupModal &&
+      !eraseState?.active &&
+      !eraseState?.adjustingSelection &&
+      latestUpdateVersion &&
+      snoozedUpdateVersion !== latestUpdateVersion &&
+      snapshot.updateState?.hasActiveUpdate,
+  );
+
   useEffect(() => {
-    if (!showPromptOptSetupModal) return;
+    if (!showPromptOptSetupModal && !showOnboardingModal && !showUpdatePopupModal) {
+      return;
+    }
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        setShowPromptOptSetupModal(false);
-      }
+      if (event.key !== "Escape") return;
+      // Do not steal Escape when a higher-z-index lightbox is open above dialogs.
+      if (document.querySelector(".ps-lightbox-backdrop")) return;
+      if (showPromptOptSetupModal) setShowPromptOptSetupModal(false);
+      else if (showUpdatePopupModal)
+        setSnoozedUpdateVersion(latestUpdateVersion);
+      else if (showOnboardingModal) handleDismissOnboarding();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [showPromptOptSetupModal]);
+  }, [
+    handleDismissOnboarding,
+    latestUpdateVersion,
+    showOnboardingModal,
+    showPromptOptSetupModal,
+    showUpdatePopupModal,
+  ]);
 
   const handleUseAsReference = useCallback(
     (url: string, name?: string) => {
@@ -267,7 +320,7 @@ export function AiGenApp() {
                   width: "6px",
                   height: "6px",
                   borderRadius: "50%",
-                  background: "#09A8F7",
+                  background: "var(--ps-accent)",
                   pointerEvents: "none",
                 }}
               />
@@ -324,6 +377,7 @@ export function AiGenApp() {
           >
             <ToolsView
               snapshot={snapshot}
+              active={!overlayOpen && tab === "tools"}
               onRequirePromptOptSetup={handleRequirePromptOptSetup}
               miniDock={miniDock}
             />
@@ -350,6 +404,7 @@ export function AiGenApp() {
           initialTab={settingsInitialTab}
           initialProviderFilter={settingsInitialFilter}
           onClose={() => setShowSettings(false)}
+          onOpenOnboarding={handleOpenOnboardingFromSettings}
         />
       )}
 
@@ -397,6 +452,155 @@ export function AiGenApp() {
                 }}
               >
                 {t("prompt_opt_setup_action")}
+              </PsButton>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showOnboardingModal && (
+        <div
+          className="ps-dialog-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="onboarding-dialog-title"
+          onClick={handleDismissOnboarding}
+        >
+          <div
+            className="ps-dialog-card"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="ps-dialog-title" id="onboarding-dialog-title">
+              {t("onboarding_title")}
+            </div>
+            <div className="ps-dialog-body">{t("onboarding_subtitle")}</div>
+            <div className="ps-onboarding-list">
+              <div className="ps-onboarding-card">
+                <div className="ps-onboarding-card-title">
+                  <Cloud size={13} />
+                  <span>{t("onboarding_cloud_title")}</span>
+                </div>
+                <div className="ps-onboarding-card-desc">
+                  {t("onboarding_cloud_desc")}
+                </div>
+                <div className="ps-onboarding-card-actions">
+                  <PsButton
+                    variant="primary"
+                    size="sm"
+                    onClick={() => {
+                      handleDismissOnboarding();
+                      openSettingsAt("providers", "image");
+                    }}
+                  >
+                    {t("onboarding_cloud_action")}
+                  </PsButton>
+                </div>
+              </div>
+              <div className="ps-onboarding-card">
+                <div className="ps-onboarding-card-title">
+                  <Cpu size={13} />
+                  <span>{t("onboarding_local_title")}</span>
+                </div>
+                <div className="ps-onboarding-card-desc">
+                  {t("onboarding_local_desc")}
+                </div>
+                <div className="ps-onboarding-card-actions">
+                  <PsButton
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => {
+                      handleDismissOnboarding();
+                      openSettingsAt("providers", "local");
+                    }}
+                  >
+                    {t("onboarding_local_action")}
+                  </PsButton>
+                  <PsButton
+                    variant="ghost"
+                    size="sm"
+                    onClick={() =>
+                      void rpc("app.openExternal", {
+                        url: snapshot.updateState.downloadUrl,
+                      }).catch(() => {})
+                    }
+                  >
+                    <Download size={12} />
+                    {t("onboarding_installer_action")}
+                  </PsButton>
+                </div>
+              </div>
+            </div>
+            <div className="ps-dialog-actions">
+              <PsButton
+                variant="secondary"
+                size="sm"
+                onClick={handleDismissOnboarding}
+              >
+                {t("onboarding_btn_later")}
+              </PsButton>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showUpdatePopupModal && snapshot.updateState.latestVersion && (
+        <div
+          className="ps-dialog-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="update-popup-title"
+          onClick={() =>
+            setSnoozedUpdateVersion(snapshot.updateState.latestVersion)
+          }
+        >
+          <div
+            className="ps-dialog-card"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="ps-dialog-title" id="update-popup-title">
+              {t("update_popup_title", {
+                version: snapshot.updateState.latestVersion,
+              })}
+            </div>
+            <div className="ps-dialog-body">{t("update_popup_hint")}</div>
+            {snapshot.updateState.notes.trim() && (
+              <div className="ps-update-notes-box">
+                {snapshot.updateState.notes.trim().slice(0, 400)}
+              </div>
+            )}
+            <div className="ps-dialog-actions">
+              <PsButton
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  setSnoozedUpdateVersion(snapshot.updateState.latestVersion);
+                  void rpc("update.ignoreVersion", {
+                    version: snapshot.updateState.latestVersion,
+                  }).catch(() => {});
+                }}
+              >
+                {t("update_btn_ignore")}
+              </PsButton>
+              <PsButton
+                variant="secondary"
+                size="sm"
+                onClick={() =>
+                  setSnoozedUpdateVersion(snapshot.updateState.latestVersion)
+                }
+              >
+                {t("update_popup_btn_later")}
+              </PsButton>
+              <PsButton
+                variant="primary"
+                size="sm"
+                onClick={() => {
+                  setSnoozedUpdateVersion(snapshot.updateState.latestVersion);
+                  void rpc("app.openExternal", {
+                    url: snapshot.updateState.downloadUrl,
+                  }).catch(() => {});
+                }}
+              >
+                {t("update_popup_btn_download")}
               </PsButton>
             </div>
           </div>

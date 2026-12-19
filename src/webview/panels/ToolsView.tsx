@@ -4,6 +4,7 @@ import type { SaveTarget, ToolParamDef } from "../../core/types/tool";
 import type { EditControls } from "../../features/edit/use-cases/run-edit-generation";
 import type { UpscaleDestination } from "../../photoshop/commands/upscale-result";
 import type {
+  ArtboardContextResult,
   HostSnapshot,
   ResolvedModelPriceEstimate,
   SerializedUpscaleParam,
@@ -613,6 +614,7 @@ function ImageUpscaleToolView({
           options={[
             { value: "new-document", label: t("upscale_new_document") },
             { value: "fit-original", label: t("upscale_fit_original") },
+            { value: "new-artboard", label: t("upscale_new_artboard") },
           ]}
           disabled={Boolean(stage)}
           onChange={(v) => {
@@ -860,10 +862,12 @@ function LayerDecompositionToolView({
  * ========================================================================== */
 export function ToolsView({
   snapshot,
+  active = true,
   onRequirePromptOptSetup,
   miniDock,
 }: {
   snapshot: HostSnapshot;
+  active?: boolean;
   onRequirePromptOptSetup?: () => void;
   miniDock?: ReactNode;
 }) {
@@ -871,8 +875,36 @@ export function ToolsView({
   const [toolId, setToolId] = useState<string>(tools[0]?.id ?? "");
   const [paramValues, setParamValues] = useState<Record<string, unknown>>({});
   const [running, setRunning] = useState(false);
+  const [isArtboardDoc, setIsArtboardDoc] = useState(false);
 
   const tool = tools.find((tl) => tl.id === toolId);
+
+  useEffect(() => {
+    if (!active || tool?.id !== "quick-save") {
+      if (tool?.id !== "quick-save") setIsArtboardDoc(false);
+      return;
+    }
+    let cancelled = false;
+    const refresh = () => {
+      void rpc<ArtboardContextResult>("canvas.getArtboardContext")
+        .then((ctx) => {
+          if (!cancelled) {
+            setIsArtboardDoc(
+              Boolean(ctx?.isArtboardDocument && ctx.artboards.length > 0),
+            );
+          }
+        })
+        .catch(() => {
+          if (!cancelled) setIsArtboardDoc(false);
+        });
+    };
+    refresh();
+    window.addEventListener("focus", refresh);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("focus", refresh);
+    };
+  }, [active, tool?.id, snapshot.activeDocumentId, snapshot.canvasRevision]);
 
   useEffect(() => {
     if (!tool && tools[0]) {
@@ -901,15 +933,21 @@ export function ToolsView({
     if (!tool) return;
     setRunning(true);
     try {
-      await rpc("tools.run", {
-        toolId: tool.id,
-        params: overrideParams || paramValues,
-      });
-    } catch (e) {
-      showToast(
-        `Error: ${e instanceof Error ? e.message : String(e)}`,
-        "error",
+      const result = await rpc<{ success?: boolean; message?: string } | null>(
+        "tools.run",
+        {
+          toolId: tool.id,
+          params: overrideParams || paramValues,
+        },
       );
+      if (result?.message) {
+        showToast(
+          result.message,
+          result.success === false ? "error" : "success",
+        );
+      }
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : String(e), "error");
     } finally {
       setRunning(false);
     }
@@ -1090,6 +1128,21 @@ export function ToolsView({
         ) : undefined
       }
     >
+      {tool?.id === "quick-save" && isArtboardDoc && (
+        <div className="ps-field">
+          <span className="ps-label">{t("label_export_scope")}</span>
+          <PsSegmented
+            value={
+              paramValues.artboardScope === "all" ? "all" : "active"
+            }
+            options={[
+              { value: "active", label: t("export_scope_active_artboard") },
+              { value: "all", label: t("export_scope_all_artboards") },
+            ]}
+            onChange={(v) => patchParam("artboardScope", v)}
+          />
+        </div>
+      )}
       {tool && !tool.custom && tool.parameters.map(renderParam)}
     </ToolPanelShell>
   );

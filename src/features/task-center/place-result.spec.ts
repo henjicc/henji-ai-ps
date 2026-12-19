@@ -26,6 +26,8 @@ const mocks = vi.hoisted(() => ({
   applyCropStitchRevealMask: vi.fn(),
   getComfyAllowedHttpOrigins: vi.fn(() => ["http://127.0.0.1:8188"]),
   resolveComfyGrayscaleBuffer: vi.fn(),
+  placeImageToNewArtboard: vi.fn(),
+  spreadImagesToArtboards: vi.fn(),
 }));
 
 vi.mock("../../core/registration", async (importOriginal) => {
@@ -53,6 +55,11 @@ vi.mock("../../photoshop/commands/layer", () => ({
 vi.mock("../../photoshop/commands/comfy-place", () => ({
   placeComfyOutputs: mocks.placeComfyOutputs,
   applyCropStitchRevealMask: mocks.applyCropStitchRevealMask,
+}));
+
+vi.mock("../../photoshop/commands/artboard", () => ({
+  placeImageToNewArtboard: mocks.placeImageToNewArtboard,
+  spreadImagesToArtboards: mocks.spreadImagesToArtboards,
 }));
 
 vi.mock("../../infrastructure/comfyui", () => ({
@@ -91,7 +98,11 @@ vi.mock("../../store/task-store", () => ({
   TASK_STATUS_RUNNING: "running",
 }));
 
-import { placeResultForTask } from "./place-result";
+import {
+  placeResultForTask,
+  placeResultToNewArtboard,
+  spreadAllResultsToArtboards,
+} from "./place-result";
 
 const reference: RegistrationFrame = {
   width: 2,
@@ -989,6 +1000,113 @@ describe("aligned result placement", () => {
       selectedUrl: "result-transparent.png",
       clearPendingPlacement: true,
       lastPlacementSettingsKey: "align:color",
+    });
+  });
+
+  it("places new-artboard tasks directly to artboards without alignment, mask, or color correction", async () => {
+    mocks.layerExists.mockReturnValue(true);
+    mocks.placeImageToNewArtboard.mockResolvedValue({
+      documentId: 7,
+      artboardId: 301,
+      artboardName: "海报_9x16",
+      layerId: 401,
+      bounds: { left: 1100, top: 0, right: 2000, bottom: 1600, width: 900, height: 1600 },
+      nativeWidth: 900,
+      nativeHeight: 1600,
+      exceedsPsdWarning: false,
+    });
+    const updatePlacement = vi.fn();
+    const task: Task = {
+      ...makeEditTask(),
+      outputDestination: "new-artboard",
+      outputAspectRatio: "9:16",
+      lastPlacedArtboardId: 301,
+      lastPlacedLayerId: 400,
+    };
+    mocks.getTaskStoreState.mockReturnValue({ tasks: { "task-1": task } });
+
+    await placeResultForTask(task, "result-2.png", updatePlacement);
+
+    expect(mocks.placeImageToNewArtboard).toHaveBeenCalledWith(
+      expect.objectContaining({
+        url: "result-2.png",
+        documentId: 7,
+        ratioLabel: "9x16",
+        reuseArtboardId: 301,
+        replaceLayerId: 400,
+      }),
+    );
+    expect(mocks.autoAlignPlacedResult).not.toHaveBeenCalled();
+    expect(mocks.applyPhotometricAdjustment).not.toHaveBeenCalled();
+    expect(mocks.applyPlacementMask).not.toHaveBeenCalled();
+    expect(updatePlacement).toHaveBeenCalledWith("task-1", {
+      layerId: 401,
+      artboardId: 301,
+      selectedUrl: "result-2.png",
+      clearPendingPlacement: true,
+      registrationStatus: null,
+      registrationResult: null,
+    });
+  });
+
+  it("spawns fresh artboards via placeResultToNewArtboard and spreads batches via spreadAllResultsToArtboards", async () => {
+    mocks.placeImageToNewArtboard.mockResolvedValue({
+      documentId: 7,
+      artboardId: 501,
+      artboardName: "新画板",
+      layerId: 601,
+      bounds: { left: 0, top: 0, right: 1024, bottom: 1024, width: 1024, height: 1024 },
+      nativeWidth: 1024,
+      nativeHeight: 1024,
+      exceedsPsdWarning: false,
+    });
+    mocks.spreadImagesToArtboards.mockResolvedValue({
+      results: [
+        {
+          documentId: 7,
+          artboardId: 502,
+          artboardName: "A_1",
+          layerId: 602,
+          bounds: { left: 0, top: 0, right: 1024, bottom: 1024, width: 1024, height: 1024 },
+          nativeWidth: 1024,
+          nativeHeight: 1024,
+          exceedsPsdWarning: false,
+        },
+        {
+          documentId: 7,
+          artboardId: 503,
+          artboardName: "A_2",
+          layerId: 603,
+          bounds: { left: 1124, top: 0, right: 2148, bottom: 1024, width: 1024, height: 1024 },
+          nativeWidth: 1024,
+          nativeHeight: 1024,
+          exceedsPsdWarning: false,
+        },
+      ],
+      exceedsPsdWarning: false,
+    });
+    const updatePlacement = vi.fn();
+    const task: Task = {
+      ...makeEditTask(),
+      resultUrls: ["r1.png", "r2.png"],
+      lastPlacedArtboardId: 301,
+      lastPlacedLayerId: 400,
+    };
+    mocks.getTaskStoreState.mockReturnValue({ tasks: { "task-1": task } });
+
+    await placeResultToNewArtboard(task, "r2.png", updatePlacement);
+    expect(mocks.placeImageToNewArtboard).toHaveBeenCalledWith(
+      expect.objectContaining({
+        url: "r2.png",
+        reuseArtboardId: null,
+        replaceLayerId: null,
+      }),
+    );
+
+    const spread = await spreadAllResultsToArtboards(task, updatePlacement);
+    expect(spread).toHaveLength(2);
+    expect(updatePlacement).toHaveBeenLastCalledWith("task-1", {
+      clearPendingPlacement: true,
     });
   });
 });

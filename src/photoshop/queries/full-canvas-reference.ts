@@ -3,6 +3,7 @@ import {
   assertDocumentMatchesSnapshot,
   type DocumentTargetSnapshot,
 } from "./document-identity";
+import { clampBoundsToDocumentPixels } from "./artboards";
 import {
   copyTypedPixelData,
   DocumentIdentityError,
@@ -53,9 +54,29 @@ export async function captureFullCanvasReference(
   maxEdge = DEFAULT_FULL_CANVAS_MAX_EDGE,
   documentId?: number,
   expectedSize?: DocumentDimensions,
+  scopeBounds?: SelectionBounds | null,
 ): Promise<string | null> {
   if (typeof imaging?.getPixels !== "function") return null;
-  if (!isPartialSelectionBounds(selectionBounds, docSize)) return null;
+  const effectiveScopeW = scopeBounds ? scopeBounds.width : docSize.width;
+  const effectiveScopeH = scopeBounds ? scopeBounds.height : docSize.height;
+  const relativeSel: SelectionBounds = scopeBounds
+    ? {
+        left: selectionBounds.left - scopeBounds.left,
+        top: selectionBounds.top - scopeBounds.top,
+        right: selectionBounds.right - scopeBounds.left,
+        bottom: selectionBounds.bottom - scopeBounds.top,
+        width: selectionBounds.width,
+        height: selectionBounds.height,
+      }
+    : selectionBounds;
+  if (
+    !isPartialSelectionBounds(relativeSel, {
+      width: effectiveScopeW,
+      height: effectiveScopeH,
+    })
+  ) {
+    return null;
+  }
 
   const effectiveMaxEdge = Math.max(
     128,
@@ -95,19 +116,33 @@ export async function captureFullCanvasReference(
 
         const fullW = Math.max(1, Math.round(Number(doc.width) || 1));
         const fullH = Math.max(1, Math.round(Number(doc.height) || 1));
-        setFullBounds({
+        const fallbackRect: SelectionBounds = {
           left: 0,
           top: 0,
           right: fullW,
           bottom: fullH,
           width: fullW,
           height: fullH,
-        });
-        targetSize = computeTargetSize(fullW, fullH, effectiveMaxEdge);
+        };
+        const captureRect: SelectionBounds = scopeBounds
+          ? (clampBoundsToDocumentPixels(scopeBounds, fullW, fullH) ??
+            fallbackRect)
+          : fallbackRect;
+        setFullBounds(captureRect);
+        targetSize = computeTargetSize(
+          captureRect.width,
+          captureRect.height,
+          effectiveMaxEdge,
+        );
 
         const result = await imaging.getPixels({
           documentID: doc.id,
-          sourceBounds: { left: 0, top: 0, right: fullW, bottom: fullH },
+          sourceBounds: {
+            left: captureRect.left,
+            top: captureRect.top,
+            right: captureRect.right,
+            bottom: captureRect.bottom,
+          },
           targetSize,
           colorSpace: "RGB",
           colorProfile: STANDARD_SRGB_PROFILE,
@@ -126,10 +161,10 @@ export async function captureFullCanvasReference(
             components: imageData.components,
             data: copyTypedPixelData(raw),
             sourceBounds: result.sourceBounds ?? {
-              left: 0,
-              top: 0,
-              right: fullW,
-              bottom: fullH,
+              left: captureRect.left,
+              top: captureRect.top,
+              right: captureRect.right,
+              bottom: captureRect.bottom,
             },
             level: result.level ?? 0,
           });
@@ -162,7 +197,7 @@ export async function captureFullCanvasReference(
     targetSize.width,
     targetSize.height,
     3,
-    selectionBounds,
+    relativeSel,
     { width: capturedBounds.width, height: capturedBounds.height },
   );
   const jpegBytes = encodeJpeg(

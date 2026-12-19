@@ -7,10 +7,12 @@ import {
   FileImage,
   ImageOff,
   ImagePlus,
+  LayoutGrid,
   Link2,
   ListChecks,
   Maximize2,
   RotateCw,
+  SquarePlus,
   X,
 } from "lucide-react";
 import { t } from "../../i18n";
@@ -127,6 +129,7 @@ function TaskRowView({
   const [brokenIndices, setBrokenIndices] = useState<Record<number, boolean>>(
     {},
   );
+  const [artboardBusy, setArtboardBusy] = useState(false);
 
   // Automatically hydrate deferred local history thumbnails when scrolled near viewport.
   useEffect(() => {
@@ -361,22 +364,67 @@ function TaskRowView({
                   )}
                 </PsButton>
                 {task.toolResultKind === "upscale" && (
-                  <PsButton
-                    variant="secondary"
-                    size="sm"
-                    disabled={!task.isOpen}
-                    onClick={() =>
-                      safeCall("tasks.placeToolResult", {
-                        taskId: task.taskId,
-                        destination: "fit-original",
-                      })
-                    }
-                  >
-                    {t("upscale_fit_original")}
-                  </PsButton>
+                  <>
+                    <PsButton
+                      variant="secondary"
+                      size="sm"
+                      disabled={!task.isOpen}
+                      onClick={() =>
+                        safeCall("tasks.placeToolResult", {
+                          taskId: task.taskId,
+                          destination: "fit-original",
+                        })
+                      }
+                    >
+                      {t("upscale_fit_original")}
+                    </PsButton>
+                    <PsButton
+                      variant="secondary"
+                      size="sm"
+                      disabled={!task.isOpen}
+                      onClick={() =>
+                        safeCall("tasks.placeToolResult", {
+                          taskId: task.taskId,
+                          destination: "new-artboard",
+                        })
+                      }
+                    >
+                      {t("dest_new_artboard")}
+                    </PsButton>
+                  </>
                 )}
               </div>
             )}
+
+            {task.canPlaceToArtboard &&
+              task.isOpen &&
+              task.resultUrls.length >= 2 && (
+                <div className="ps-task-action-row">
+                  <PsButton
+                    variant="secondary"
+                    size="sm"
+                    disabled={artboardBusy}
+                    onClick={() => {
+                      if (artboardBusy) return;
+                      setArtboardBusy(true);
+                      void rpc("tasks.spreadToArtboards", {
+                        taskId: task.taskId,
+                      })
+                        .catch((error) => {
+                          const msg =
+                            error instanceof Error
+                              ? error.message
+                              : String(error);
+                          showToast(`${t("error_place_failed")}: ${msg}`, "error");
+                        })
+                        .finally(() => setArtboardBusy(false));
+                    }}
+                  >
+                    <LayoutGrid size={11} />
+                    {t("task_spread_artboards")}
+                  </PsButton>
+                </div>
+              )}
 
             <div className="ps-task-results">
               {task.resultUrls.map((url, index) => {
@@ -449,6 +497,35 @@ function TaskRowView({
                     </div>
                     {!isBroken && (
                       <div className="ps-task-thumb-actions">
+                        {task.isOpen && task.canPlaceToArtboard && (
+                            <PsButton
+                              variant="quiet"
+                              className="ps-task-thumb-btn"
+                              disabled={artboardBusy}
+                              title={t("task_place_new_artboard")}
+                              onClick={() => {
+                                if (artboardBusy) return;
+                                setArtboardBusy(true);
+                                void rpc("tasks.placeToNewArtboard", {
+                                  taskId: task.taskId,
+                                  urlIndex: index,
+                                })
+                                  .catch((error) => {
+                                    const msg =
+                                      error instanceof Error
+                                        ? error.message
+                                        : String(error);
+                                    showToast(
+                                      `${t("error_place_failed")}: ${msg}`,
+                                      "error",
+                                    );
+                                  })
+                                  .finally(() => setArtboardBusy(false));
+                              }}
+                            >
+                              <SquarePlus size={12} />
+                            </PsButton>
+                          )}
                         {!isSvg && (
                           <PsButton
                             variant="quiet"

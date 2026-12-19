@@ -9,6 +9,7 @@ import {
 import { Check } from "lucide-react";
 import type { EditControls } from "../../features/edit/use-cases/run-edit-generation";
 import type {
+  ActiveCanvasPreviewResult,
   HostSnapshot,
   LayerThumbnailListResult,
   PreflightRpcResult,
@@ -22,7 +23,11 @@ import {
 } from "../../webview-bridge/client";
 import { t } from "../../i18n";
 import { isSvgUrlHint } from "../../core/media/svg-sanitize";
-import { PsButton, PsModelSelect } from "../components/ui";
+import {
+  resolveGenerateOutputDestination,
+  type OutputDestination,
+} from "../../core/types/artboard";
+import { PsButton, PsModelSelect, PsSegmented } from "../components/ui";
 import {
   createRefImageId,
   ReferenceImagesView,
@@ -66,6 +71,11 @@ export function GenerateView({
   const [refImages, setRefImages] = useState<ReferenceImageItem[]>([]);
   const [previewRefId, setPreviewRefId] = useState<string | null>(null);
   const [ratioMode, setRatioMode] = useState<string>(FOLLOW_SELECTION);
+  const [destOverride, setDestOverride] = useState<OutputDestination | null>(
+    null,
+  );
+  const [canvasPreview, setCanvasPreview] =
+    useState<ActiveCanvasPreviewResult>(null);
   const [controls, setControls] = useState<EditControls>({});
   const [uiState, setUiState] = useState<ResolvedModelUiState | null>(null);
   const [queuedFlash, setQueuedFlash] = useState(false);
@@ -143,6 +153,7 @@ export function GenerateView({
       return;
     }
     setRatioMode(FOLLOW_SELECTION);
+    setDestOverride(null);
     let cancelled = false;
     void rpc<EditControls>("models.initControls", {
       modelId,
@@ -212,6 +223,34 @@ export function GenerateView({
     setControls((prev) => ({ ...prev, ...patch }));
   };
 
+  useEffect(() => {
+    setDestOverride(null);
+  }, [snapshot.activeDocumentId]);
+
+  useEffect(() => {
+    if (!active) return;
+    let cancelled = false;
+    const refresh = () => {
+      void rpc<ActiveCanvasPreviewResult>("canvas.getPreview", { maxEdge: 64 })
+        .then((preview) => {
+          if (!cancelled) setCanvasPreview(preview);
+        })
+        .catch(() => {});
+    };
+    refresh();
+    window.addEventListener("focus", refresh);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("focus", refresh);
+    };
+  }, [active, snapshot.activeDocumentId, snapshot.canvasRevision]);
+
+  const effectiveDestination = resolveGenerateOutputDestination({
+    followSelection: ratioMode === FOLLOW_SELECTION,
+    hasSelection: Boolean(canvasPreview?.hasSelection),
+    manualOverride: destOverride,
+  });
+
   const promptReferences = useMemo<PromptReferenceItem[]>(() => {
     if (!uiState?.refImagesEnabled) return [];
     return refImages.map((img, index) => ({
@@ -220,6 +259,7 @@ export function GenerateView({
       meta: img.name,
       thumbnailSrc: img.url,
       sourceLayerId: img.layerId,
+      sourceArtboardId: img.artboardId,
       kind: "image",
     }));
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -236,6 +276,11 @@ export function GenerateView({
       name: layer.name || `#${layer.id}`,
       depth: layer.depth,
       thumbnailSrc: layer.thumbnailSrc,
+      isArtboard: layer.isArtboard,
+      isActiveArtboard: layer.isActiveArtboard,
+      artboardName: layer.artboardName,
+      artboardWidth: layer.artboardWidth,
+      artboardHeight: layer.artboardHeight,
     }));
   }, []);
 
@@ -244,9 +289,16 @@ export function GenerateView({
       layer: PromptLayerSuggestionItem,
     ): Promise<PromptReferenceItem | null> => {
       const current = refImagesRef.current;
-      const existingIdx = current.findIndex(
-        (item) => item.layerId === layer.layerId,
-      );
+      const existingIdx = layer.isArtboard
+        ? current.findIndex(
+            (item) =>
+              item.artboardId === layer.layerId &&
+              (item.artboardDocumentId == null ||
+                item.artboardDocumentId === snapshot.activeDocumentId),
+          )
+        : current.findIndex(
+            (item) => !item.artboardId && item.layerId === layer.layerId,
+          );
       if (existingIdx >= 0) {
         const existing = current[existingIdx];
         return {
@@ -255,6 +307,7 @@ export function GenerateView({
           meta: existing.name,
           thumbnailSrc: existing.url,
           sourceLayerId: existing.layerId,
+          sourceArtboardId: existing.artboardId,
           kind: "image",
         };
       }
@@ -263,18 +316,33 @@ export function GenerateView({
         showToast(t("ref_limit_reached", { max: maxImages }), "error");
         return null;
       }
-      const exported = await rpc<{ url: string; layerId: number } | null>(
-        "refImages.exportLayerById",
-        { layerId: layer.layerId },
-      );
+      const activeDocIdAtStart = snapshot.activeDocumentId ?? undefined;
+      const exported = layer.isArtboard
+        ? await rpc<{ url: string; artboardId: number; name: string } | null>(
+            "refImages.exportArtboardById",
+            { artboardId: layer.layerId },
+          )
+        : await rpc<{ url: string; layerId: number } | null>(
+            "refImages.exportLayerById",
+            { layerId: layer.layerId },
+          );
       if (!exported?.url) return null;
-      const created: ReferenceImageItem = {
-        id: createRefImageId(),
-        url: exported.url,
-        name: layer.name,
-        layerId: layer.layerId,
-      };
-      const next = [...current, created].slice(0, maxImages);
+      const created: ReferenceImageItem = layer.isArtboard
+        ? {
+            id: createRefImageId(),
+            url: exported.url,
+            name: layer.name,
+            artboardId: layer.layerId,
+            artboardDocumentId: activeDocIdAtStart,
+          }
+        : {
+            id: createRefImageId(),
+            url: exported.url,
+            name: layer.name,
+            layerId: layer.layerId,
+          };
+      const latest = refImagesRef.current;
+      const next = [...latest, created].slice(0, maxImages);
       setRefImages(next);
       return {
         resourceId: created.id,
@@ -282,10 +350,15 @@ export function GenerateView({
         meta: created.name,
         thumbnailSrc: created.url,
         sourceLayerId: created.layerId,
+        sourceArtboardId: created.artboardId,
         kind: "image",
       };
     },
-    [uiState?.maxRefImages, uiState?.refImagesEnabled],
+    [
+      snapshot.activeDocumentId,
+      uiState?.maxRefImages,
+      uiState?.refImagesEnabled,
+    ],
   );
 
   const ratioOptions =
@@ -295,7 +368,15 @@ export function GenerateView({
 
   const handleRatioClick = (ratio: string) => {
     setRatioMode(ratio);
-    void rpc("generate.createRatioSelection", { ratio });
+    setDestOverride(null);
+    const nextDest = resolveGenerateOutputDestination({
+      followSelection: false,
+      hasSelection: Boolean(canvasPreview?.hasSelection),
+      manualOverride: null,
+    });
+    if (nextDest === "current") {
+      void rpc("generate.createRatioSelection", { ratio });
+    }
   };
 
   const handleReplacePrompt = useCallback((nextText: string) => {
@@ -326,16 +407,51 @@ export function GenerateView({
       queuedTimerRef.current = null;
       setQueuedFlash(false);
     }, 750);
+    const artboardRefs = uiState?.refImagesEnabled
+      ? refImages
+          .map((img, index) =>
+            img.artboardId != null
+              ? {
+                  index,
+                  artboardId: img.artboardId,
+                  ...(img.artboardDocumentId != null
+                    ? { artboardDocumentId: img.artboardDocumentId }
+                    : {}),
+                }
+              : null,
+          )
+          .filter(
+            (
+              slot,
+            ): slot is {
+              index: number;
+              artboardId: number;
+              artboardDocumentId?: number;
+            } => slot !== null,
+          )
+      : [];
     void rpc("generate.run", {
       modelId,
       prompt,
       referenceImages: uiState?.refImagesEnabled
         ? refImages.map((img) => img.url)
         : [],
+      ...(artboardRefs.length > 0 ? { artboardRefs } : {}),
       controls,
       followSelection: ratioMode === FOLLOW_SELECTION,
+      outputDestination: effectiveDestination,
+      outputAspectRatio:
+        ratioMode !== FOLLOW_SELECTION ? ratioMode : undefined,
     });
-  }, [controls, modelId, prompt, ratioMode, refImages, uiState?.refImagesEnabled]);
+  }, [
+    controls,
+    effectiveDestination,
+    modelId,
+    prompt,
+    ratioMode,
+    refImages,
+    uiState?.refImagesEnabled,
+  ]);
 
   const handleGenerate = async () => {
     if (!modelId || preflightBusy) return;
@@ -442,6 +558,7 @@ export function GenerateView({
                 onClick={(e) => {
                   if (e.detail > 0) e.currentTarget.blur();
                   setRatioMode(FOLLOW_SELECTION);
+                  setDestOverride(null);
                 }}
               >
                 {t("btn_follow_selection")}
@@ -509,6 +626,31 @@ export function GenerateView({
               onChange={patchControls}
             />
           )}
+
+          <div className="ps-field">
+            <span className="ps-label">{t("label_output_destination")}</span>
+            <PsSegmented
+              value={effectiveDestination}
+              options={[
+                {
+                  value: "current",
+                  label: canvasPreview?.isArtboardDocument
+                    ? t("dest_current_artboard")
+                    : t("dest_current_canvas"),
+                },
+                { value: "new-artboard", label: t("dest_new_artboard") },
+              ]}
+              onChange={(value) => {
+                const nextDest = value as OutputDestination;
+                setDestOverride(nextDest);
+                if (nextDest === "current" && ratioMode !== FOLLOW_SELECTION) {
+                  void rpc("generate.createRatioSelection", {
+                    ratio: ratioMode,
+                  });
+                }
+              }}
+            />
+          </div>
 
           {preflightBlock && (
             <ComfyPreflightCard

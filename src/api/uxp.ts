@@ -14,7 +14,18 @@ export const getUXPInfo = async () => {
 };
 
 export const openURL = async (url: string) => {
-  uxp.shell.openExternal(url, "");
+  const trimmed = typeof url === "string" ? url.trim() : "";
+  if (!trimmed || /[\r\n\0]/.test(trimmed)) return;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return;
+  }
+  if (parsed.protocol !== "https:" || parsed.username || parsed.password) {
+    return;
+  }
+  uxp.shell.openExternal(parsed.toString(), "");
 };
 
 /** Hide the resize gripper on every panel entrypoint (Photoshop only). */

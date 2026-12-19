@@ -378,6 +378,7 @@ export function ReferenceImagesView({
         {pinnedFirst && (
           <div
             className="ps-ref-item pinned"
+            title={pinnedFirst.title}
             onClick={() => {
               if (pinnedFirst.thumbnailSrc) setActivePreviewId(pinnedFirst.id);
             }}

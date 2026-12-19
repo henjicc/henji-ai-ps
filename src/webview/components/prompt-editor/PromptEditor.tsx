@@ -18,6 +18,7 @@ import {
   Crop,
   Image as ImageIcon,
   Layers,
+  LayoutGrid,
   RotateCcw,
   Square,
   WandSparkles,
@@ -90,11 +91,23 @@ function SuggestionPopup({ state }: { state: SuggestionPopupState }) {
     });
   }, [open, clientRect, items.length]);
 
+  useEffect(() => {
+    if (!open || !menuRef.current) return;
+    const activeEl = menuRef.current.querySelector('[aria-selected="true"]');
+    if (activeEl && typeof activeEl.scrollIntoView === "function") {
+      activeEl.scrollIntoView({ block: "nearest" });
+    }
+  }, [open, state.selectedIndex]);
+
   if (!state.open) return null;
 
   const refItems = state.items.filter(
     (e): e is Extract<PromptSuggestionEntry, { kind: "reference" }> =>
       e.kind === "reference",
+  );
+  const artboardItems = state.items.filter(
+    (e): e is Extract<PromptSuggestionEntry, { kind: "artboard" }> =>
+      e.kind === "artboard",
   );
   const layerItems = state.items.filter(
     (e): e is Extract<PromptSuggestionEntry, { kind: "layer" }> =>
@@ -165,6 +178,54 @@ function SuggestionPopup({ state }: { state: SuggestionPopupState }) {
               </div>
             )}
 
+            {artboardItems.length > 0 && (
+              <div>
+                <div className="ps-select-group-label">
+                  {t("prompt_mention_group_artboards")}
+                </div>
+                {artboardItems.map((entry) => {
+                  flatIdx += 1;
+                  const idx = flatIdx;
+                  const active = idx === state.selectedIndex;
+                  const { layer } = entry;
+                  const dimMeta =
+                    layer.artboardWidth && layer.artboardHeight
+                      ? `${layer.artboardWidth}×${layer.artboardHeight}`
+                      : undefined;
+                  const metaText = layer.isActiveArtboard
+                    ? t("artboard_current_badge")
+                    : dimMeta;
+                  return (
+                    <button
+                      key={`artboard:${layer.layerId}`}
+                      type="button"
+                      role="option"
+                      aria-selected={active}
+                      className={`ps-mention-option${active ? " active" : ""}`}
+                      onClick={() => state.selectItem(entry)}
+                    >
+                      {layer.thumbnailSrc ? (
+                        <img
+                          src={layer.thumbnailSrc}
+                          alt=""
+                          className="ps-mention-thumb"
+                          draggable={false}
+                        />
+                      ) : (
+                        <span className="ps-mention-icon">
+                          <LayoutGrid size={13} />
+                        </span>
+                      )}
+                      <span className="ps-mention-label">{layer.name}</span>
+                      {metaText && (
+                        <span className="ps-mention-meta">{metaText}</span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
             {layerItems.length > 0 && (
               <div>
                 <div className="ps-select-group-label">
@@ -204,6 +265,11 @@ function SuggestionPopup({ state }: { state: SuggestionPopupState }) {
                       >
                         {layer.name}
                       </span>
+                      {layer.artboardName && (
+                        <span className="ps-mention-meta">
+                          {layer.artboardName}
+                        </span>
+                      )}
                     </button>
                   );
                 })}

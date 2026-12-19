@@ -1,5 +1,6 @@
 import type { RegistrationFrame, RegistrationQuality } from "../../core/registration";
 import type { ComfyToolTaskResult } from "../../core/types/comfyui";
+import type { OutputDestination } from "../../core/types/artboard";
 import type { ToolTaskResult } from "../../core/types/tool-task-result";
 import type { MaskMode } from "../../photoshop/commands/layer";
 import type { DocumentTargetSnapshot } from "../../photoshop/queries/document-identity";
@@ -55,6 +56,9 @@ export interface RunGenerationTaskOptions {
   maskMode: MaskMode;
   registrationQuality?: RegistrationQuality;
   eraseStencilLayerId?: number | null;
+  outputDestination?: OutputDestination;
+  outputAspectRatio?: string;
+  sourceArtboardId?: number | null;
   documentContext?: PinnedGenerationDocumentContext;
   autoPlace?: boolean;
   execute: (
@@ -99,6 +103,9 @@ export async function runGenerationTask(
     maskMode: options.maskMode,
     registrationQuality: options.registrationQuality,
     eraseStencilLayerId: options.eraseStencilLayerId,
+    outputDestination: options.outputDestination,
+    outputAspectRatio: options.outputAspectRatio,
+    sourceArtboardId: options.sourceArtboardId,
   });
   if (!created) {
     return { taskId: null, status: "failed", placed: false };

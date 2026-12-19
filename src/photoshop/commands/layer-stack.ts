@@ -6,6 +6,8 @@ import {
   PlacedLayerValidationError,
   placeFileAsSmartObjectLayer,
 } from "./place-file-layer";
+import { nestLayerInArtboardOrTop } from "./artboard";
+import { queryArtboardContext } from "../queries/artboards";
 import type {
   DocumentSnapshot,
   LayerStack,
@@ -315,7 +317,23 @@ export async function importLayerStack(
     outputs.some((layer, index) => layer.zIndex !== index)
   )
     throw new Error("Invalid layer order");
-  const placements = outputs.map((layer) => layerPlacement(layer, source));
+  const placementSource = source.scopeBounds
+    ? {
+        ...source,
+        width: source.scopeBounds.width,
+        height: source.scopeBounds.height,
+      }
+    : source;
+  const offsetX = source.scopeBounds?.left ?? 0;
+  const offsetY = source.scopeBounds?.top ?? 0;
+  const placements = outputs.map((layer) => {
+    const p = layerPlacement(layer, placementSource);
+    return {
+      ...p,
+      left: p.left + offsetX,
+      top: p.top + offsetY,
+    };
+  });
   const files: Awaited<ReturnType<typeof downloadLayerFile>>[] = [];
   const checkCancelled = () => {
     if (isCancelled()) throw new Error("Cancelled");
@@ -329,7 +347,10 @@ export async function importLayerStack(
     return await runInModal(resolvedGroupName, async (context) => {
       const target = app.documents.find((doc) => doc.id === source.documentId);
       if (!target) throw new Error("原文档已关闭，无法导入图层");
-      if (target.width !== source.width || target.height !== source.height)
+      if (
+        !source.scopeBounds &&
+        (target.width !== source.width || target.height !== source.height)
+      )
         throw new Error("原文档尺寸已改变，无法按原位置导入图层");
       const previous = app.activeDocument;
       const history = requireHistoryControl(context);
@@ -348,8 +369,11 @@ export async function importLayerStack(
             name: resolvedGroupName,
           });
           if (!group) throw new Error("无法创建图层组");
-          if (topLayer)
-            await group.move(topLayer, constants.ElementPlacement.PLACEBEFORE);
+          await nestLayerInArtboardOrTop(target, group as never, {
+            preferredArtboardId: source.artboardId,
+            referenceBounds: source.scopeBounds,
+            fallbackTopLayer: topLayer as never,
+          });
           group.blendMode = constants.BlendMode.NORMAL;
           let previousLayer: Awaited<ReturnType<typeof group.duplicate>> = null;
           for (let index = 0; index < files.length; index++) {
@@ -457,7 +481,11 @@ export async function importLayerStack(
               }
               previousLayer = imported;
             } finally {
-              await image.closeWithoutSaving();
+              try {
+                await image.closeWithoutSaving();
+              } catch {
+                // Preserve original error if temporary image already closed.
+              }
             }
           }
           checkCancelled();
@@ -535,7 +563,10 @@ export async function importCompositeLayerStack(
         target.width !== sourceSize.width ||
         target.height !== sourceSize.height
       ) {
-        throw new Error("原文档尺寸已改变，无法按原位置导入图层");
+        const abCtx = await queryArtboardContext(target.id).catch(() => null);
+        if (!abCtx?.isArtboardDocument) {
+          throw new Error("原文档尺寸已改变，无法按原位置导入图层");
+        }
       }
 
       const previous = app.activeDocument;
@@ -556,9 +587,10 @@ export async function importCompositeLayerStack(
           name: groupName?.slice(0, 200) || "ComfyUI Layers",
         });
         if (!group) throw new Error("无法创建图层组");
-        if (topLayer) {
-          await group.move(topLayer, constants.ElementPlacement.PLACEBEFORE);
-        }
+        await nestLayerInArtboardOrTop(target, group as never, {
+          referenceBounds: ordered[0]?.bounds,
+          fallbackTopLayer: topLayer as never,
+        });
         group.blendMode = resolvePhotoshopBlendMode("normal");
 
         let previousLayer: Awaited<ReturnType<typeof group.duplicate>> = null;
@@ -719,7 +751,11 @@ export async function importCompositeLayerStack(
 
             previousLayer = imported;
           } finally {
-            await image.closeWithoutSaving();
+            try {
+              await image.closeWithoutSaving();
+            } catch {
+              // Preserve original error if temporary image already closed.
+            }
           }
         }
 

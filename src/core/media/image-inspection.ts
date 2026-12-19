@@ -289,6 +289,107 @@ function inspectPng(bytes: Uint8Array): {
   }
 }
 
+function inspectJpeg(bytes: Uint8Array): {
+  width?: number;
+  height?: number;
+} {
+  if (bytes.byteLength < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) {
+    return {};
+  }
+  let offset = 2;
+  while (offset + 4 <= bytes.byteLength) {
+    // Skip any 0xFF padding bytes before marker.
+    while (offset < bytes.byteLength && bytes[offset] !== 0xff) {
+      offset += 1;
+    }
+    while (offset < bytes.byteLength && bytes[offset] === 0xff) {
+      offset += 1;
+    }
+    if (offset >= bytes.byteLength) break;
+    const marker = bytes[offset];
+    offset += 1;
+
+    // Standalone markers with no length payload: TEM (0x01), RST0-7 (0xD0-0xD7), SOI (0xD8), EOI (0xD9).
+    if (marker === 0xd9 || marker === 0xda) {
+      // EOI or SOS (entropy-coded scan starts; SOF always precedes SOS)
+      break;
+    }
+    if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd8)) {
+      continue;
+    }
+    if (offset + 2 > bytes.byteLength) break;
+    const segLen = (bytes[offset] << 8) | bytes[offset + 1];
+    if (segLen < 2 || offset + segLen > bytes.byteLength) break;
+
+    // SOF0..SOF3, SOF5..SOF7, SOF9..SOF11, SOF13..SOF15 (excludes DHT=0xC4, JPG=0xC8, DAC=0xCC).
+    const isSof =
+      (marker >= 0xc0 && marker <= 0xc3) ||
+      (marker >= 0xc5 && marker <= 0xc7) ||
+      (marker >= 0xc9 && marker <= 0xcb) ||
+      (marker >= 0xcd && marker <= 0xcf);
+    if (isSof && segLen >= 7 && offset + 7 <= bytes.byteLength) {
+      const height = (bytes[offset + 3] << 8) | bytes[offset + 4];
+      const width = (bytes[offset + 5] << 8) | bytes[offset + 6];
+      if (width > 0 && height > 0) {
+        return { width, height };
+      }
+      return {};
+    }
+    offset += segLen;
+  }
+  return {};
+}
+
+function inspectSvgQuickDimensions(bytes: Uint8Array): {
+  width?: number;
+  height?: number;
+} {
+  try {
+    const headLen = Math.min(bytes.byteLength, 4096);
+    const head = new TextDecoder("utf-8", { fatal: false }).decode(
+      bytes.subarray(0, headLen),
+    );
+    const svgTagMatch = /<svg\b([^>]*)>/i.exec(head);
+    if (!svgTagMatch) return {};
+    const attrs = svgTagMatch[1];
+    const readDimAttr = (name: string): number | null => {
+      const m = new RegExp(`\\b${name}\\s*=\\s*["']([^"']+)["']`, "i").exec(
+        attrs,
+      );
+      if (!m) return null;
+      const raw = m[1].trim();
+      if (raw.endsWith("%")) return null;
+      const num = Number.parseFloat(raw);
+      return Number.isFinite(num) && num > 0 ? Math.round(num) : null;
+    };
+    const w = readDimAttr("width");
+    const h = readDimAttr("height");
+    if (w && h) return { width: w, height: h };
+    const vbMatch = /\bviewBox\s*=\s*["']([^"']+)["']/i.exec(attrs);
+    if (vbMatch) {
+      const parts = vbMatch[1]
+        .trim()
+        .split(/[\s,]+/)
+        .map((p) => Number.parseFloat(p));
+      if (
+        parts.length >= 4 &&
+        Number.isFinite(parts[2]) &&
+        Number.isFinite(parts[3]) &&
+        parts[2] > 0 &&
+        parts[3] > 0
+      ) {
+        return {
+          width: w ?? Math.round(parts[2]),
+          height: h ?? Math.round(parts[3]),
+        };
+      }
+    }
+  } catch {
+    // Ignore malformed SVG heads here; sanitizeSvgBytes handles full validation.
+  }
+  return {};
+}
+
 function inspectWebp(bytes: Uint8Array): {
   hasAlpha: boolean;
   width?: number;
@@ -315,7 +416,7 @@ function inspectWebp(bytes: Uint8Array): {
     const dataStart = offset + 8;
     if (fourcc === "ALPH") {
       hasAlpha = true;
-    } else if (fourcc === "VP8X" && dataStart + 10 <= bytes.byteLength) {
+    } else if (fourcc === "VP8X" && chunkSize >= 10 && dataStart + 10 <= bytes.byteLength) {
       if ((bytes[dataStart] & 0x10) !== 0) hasAlpha = true;
       width =
         1 +
@@ -327,7 +428,7 @@ function inspectWebp(bytes: Uint8Array): {
         (bytes[dataStart + 7] |
           (bytes[dataStart + 8] << 8) |
           (bytes[dataStart + 9] << 16));
-    } else if (fourcc === "VP8L" && dataStart + 5 <= bytes.byteLength) {
+    } else if (fourcc === "VP8L" && chunkSize >= 5 && dataStart + 5 <= bytes.byteLength) {
       // Lossless WebP header: 1-byte signature 0x2F, then 14-bit width-1, 14-bit height-1, 1-bit alpha-is-used.
       if (bytes[dataStart] === 0x2f) {
         const bits =
@@ -339,6 +440,19 @@ function inspectWebp(bytes: Uint8Array): {
         if (width === undefined) width = (bits & 0x3fff) + 1;
         if (height === undefined) height = ((bits >>> 14) & 0x3fff) + 1;
         if ((bytes[dataStart + 4] & 0x10) !== 0) hasAlpha = true;
+      }
+    } else if (fourcc === "VP8 " && chunkSize >= 10 && dataStart + 10 <= bytes.byteLength) {
+      // Lossy WebP keyframe (RFC 6386): bit 0 of byte 0 == 0, start code 0x9D 0x01 0x2A at +3..+5.
+      if (
+        (bytes[dataStart] & 0x01) === 0 &&
+        bytes[dataStart + 3] === 0x9d &&
+        bytes[dataStart + 4] === 0x01 &&
+        bytes[dataStart + 5] === 0x2a
+      ) {
+        const rawW = (bytes[dataStart + 6] | (bytes[dataStart + 7] << 8)) & 0x3fff;
+        const rawH = (bytes[dataStart + 8] | (bytes[dataStart + 9] << 8)) & 0x3fff;
+        if (width === undefined && rawW > 0) width = rawW;
+        if (height === undefined && rawH > 0) height = rawH;
       }
     }
     if (hasAlpha && width !== undefined && height !== undefined) break;
@@ -453,6 +567,7 @@ export function inspectImageBytes(
     bytes[1] === 0xd8 &&
     bytes[2] === 0xff
   ) {
+    const jpeg = inspectJpeg(bytes);
     return {
       format: "jpeg",
       mimeType: "image/jpeg",
@@ -460,6 +575,8 @@ export function inspectImageBytes(
       isVector: false,
       hasAlphaChannel: false,
       hasMeaningfulAlpha: false,
+      ...(jpeg.width !== undefined ? { width: jpeg.width } : {}),
+      ...(jpeg.height !== undefined ? { height: jpeg.height } : {}),
     };
   }
 
@@ -507,6 +624,7 @@ export function inspectImageBytes(
   }
 
   if (isSvgBytes(bytes) || mimeHint?.toLowerCase().includes("svg")) {
+    const svgDims = inspectSvgQuickDimensions(bytes);
     return {
       format: "svg",
       mimeType: "image/svg+xml",
@@ -514,6 +632,8 @@ export function inspectImageBytes(
       isVector: true,
       hasAlphaChannel: true,
       hasMeaningfulAlpha: true,
+      ...(svgDims.width !== undefined ? { width: svgDims.width } : {}),
+      ...(svgDims.height !== undefined ? { height: svgDims.height } : {}),
     };
   }
 

@@ -151,13 +151,43 @@ describe("image-inspection", () => {
     expect(new TextDecoder().decode(mixed!.bytes)).toContain('width="100%"');
   });
 
-  it("tags untagged JPEG placement bytes with sRGB ICC profile without re-encoding", () => {
-    const rawJpeg = encodeJpeg(new Uint8Array(8 * 8 * 3).fill(128), 8, 8, 90, 3);
+  it("tags untagged JPEG placement bytes with sRGB ICC profile and parses JPEG SOF, WebP VP8, and SVG dimensions", () => {
+    const rawJpeg = encodeJpeg(new Uint8Array(24 * 16 * 3).fill(128), 24, 16, 90, 3);
     const prepared = prepareMediaBytesForPlacement(rawJpeg, "image/jpeg");
     expect(prepared.media.format).toBe("jpeg");
+    expect(prepared.media.width).toBe(24);
+    expect(prepared.media.height).toBe(16);
     expect(prepared.bytes.byteLength).toBeGreaterThan(rawJpeg.byteLength);
     expect(
       new TextDecoder("latin1").decode(prepared.bytes.subarray(0, 64)),
     ).toContain("ICC_PROFILE");
+
+    // Lossy WebP VP8 keyframe dimensions
+    const vp8 = new Uint8Array(30);
+    vp8.set(new TextEncoder().encode("RIFF"), 0);
+    vp8.set(new TextEncoder().encode("WEBP"), 8);
+    vp8.set(new TextEncoder().encode("VP8 "), 12);
+    vp8[16] = 10;
+    vp8[20] = 0x00; // keyframe bit = 0
+    vp8[23] = 0x9d;
+    vp8[24] = 0x01;
+    vp8[25] = 0x2a;
+    vp8[26] = 0x80; // 640 = 0x0280
+    vp8[27] = 0x02;
+    vp8[28] = 0xe0; // 480 = 0x01e0
+    vp8[29] = 0x01;
+    const vp8Info = inspectImageBytes(vp8);
+    expect(vp8Info.format).toBe("webp");
+    expect(vp8Info.width).toBe(640);
+    expect(vp8Info.height).toBe(480);
+
+    // SVG quick dimension extraction
+    const svgInfo = inspectImageBytes(
+      new TextEncoder().encode('<svg viewBox="0 0 800 600"><rect/></svg>'),
+      "image/svg+xml",
+    );
+    expect(svgInfo.isVector).toBe(true);
+    expect(svgInfo.width).toBe(800);
+    expect(svgInfo.height).toBe(600);
   });
 });

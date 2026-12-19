@@ -17,6 +17,8 @@ import {
 } from "../core/media/image-inspection";
 import { uxp } from "../globals";
 import { readImageBytes } from "../infrastructure/network/read-image";
+import { isAllowedLayerImageUrl } from "../infrastructure/filesystem/layer-stack-files";
+import { getComfyAllowedHttpOrigins } from "../infrastructure/comfyui";
 import { reportHistoryIssue, useHistoryHealth } from "./history-health";
 import {
   getTaskHistoryPersistenceEnabled,
@@ -331,7 +333,18 @@ function decodeInlineImageSource(
 async function downloadRemoteImage(
   url: string,
 ): Promise<{ data: ArrayBuffer; mimeType: string }> {
-  const { data, mimeType: headerMime } = await readImageBytes(url);
+  const allowedOrigins = getComfyAllowedHttpOrigins();
+  if (!isAllowedLayerImageUrl(url, allowedOrigins)) {
+    throw new Error("Invalid remote image URL");
+  }
+  const { data, mimeType: headerMime, finalUrl } = await readImageBytes(url);
+  if (
+    finalUrl &&
+    finalUrl !== url &&
+    !isAllowedLayerImageUrl(finalUrl, allowedOrigins)
+  ) {
+    throw new Error("Invalid redirected remote image URL");
+  }
   const bytes = new Uint8Array(data);
   const resolvedMime =
     headerMime && headerMime.startsWith("image/")
@@ -1401,6 +1414,7 @@ export async function loadPersistedTaskHistory(
           registrationReference,
           eraseMask,
           lastPlacedLayerId: null,
+          lastPlacedArtboardId: null,
           eraseStencilLayerId: null,
           lastPlacementSettingsKey: null,
           isOpen: false,
