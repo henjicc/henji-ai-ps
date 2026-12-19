@@ -1,19 +1,19 @@
 {
-  "id": "00000000-0000-0000-0000-000000000000",
+  "id": "99051b8c-759a-52e3-b81c-201b2ceddbbc",
   "revision": 0,
   "last_node_id": 15,
-  "last_link_id": 16,
+  "last_link_id": 17,
   "nodes": [
     {
       "id": 1,
-      "type": "LoadImage",
+      "type": "HenjiccSuperLoader",
       "pos": [
         60,
-        80
+        120
       ],
       "size": [
-        290,
-        104
+        610,
+        530
       ],
       "flags": {},
       "order": 0,
@@ -21,36 +21,46 @@
       "inputs": [],
       "outputs": [
         {
-          "name": "IMAGE",
+          "name": "media",
+          "label": "素材",
+          "type": "HENJICC_MEDIA",
+          "links": null
+        },
+        {
+          "name": "prompt",
+          "label": "提示词",
+          "type": "STRING",
+          "links": [
+            8
+          ]
+        },
+        {
+          "name": "primary_image",
+          "label": "主图像",
           "type": "IMAGE",
           "links": [
             2
           ]
-        },
-        {
-          "name": "MASK",
-          "type": "MASK",
-          "links": null
         }
       ],
       "properties": {
-        "Node name for S&R": "LoadImage"
+        "Node name for S&R": "HenjiccSuperLoader"
       },
+      "title": "超级输入 · 2K 高清细节放大",
       "widgets_values": [
-        "input.png"
-      ],
-      "title": "PS Source Canvas"
+        "{\"version\":1,\"profile\":\"general\",\"items\":[],\"prompt\":[\"masterpiece, high resolution, natural micro textures, sharp details\"]}"
+      ]
     },
     {
       "id": 2,
       "type": "UNETLoader",
       "pos": [
         60,
-        232
+        770
       ],
       "size": [
-        340,
-        104
+        295,
+        96
       ],
       "flags": {},
       "order": 1,
@@ -68,22 +78,22 @@
       "properties": {
         "Node name for S&R": "UNETLoader"
       },
+      "title": "主模型 · Z-Image Turbo (INT8)",
       "widgets_values": [
         "z_image_turbo_int8_convrot.safetensors",
         "default"
-      ],
-      "title": "Load Z-Image Turbo (INT8)"
+      ]
     },
     {
       "id": 3,
       "type": "ModelSamplingAuraFlow",
       "pos": [
-        490,
-        80
+        375,
+        770
       ],
       "size": [
-        290,
-        104
+        295,
+        76
       ],
       "flags": {},
       "order": 2,
@@ -100,29 +110,29 @@
           "name": "MODEL",
           "type": "MODEL",
           "links": [
-            10
+            11
           ]
         }
       ],
       "properties": {
         "Node name for S&R": "ModelSamplingAuraFlow"
       },
+      "title": "AuraFlow 采样偏移 (Shift=3.0)",
       "widgets_values": [
         3.0,
         "flow"
-      ],
-      "title": "AuraFlow Shift=3.0"
+      ]
     },
     {
       "id": 4,
       "type": "CLIPLoader",
       "pos": [
         60,
-        384
+        930
       ],
       "size": [
-        340,
-        128
+        610,
+        114
       ],
       "flags": {},
       "order": 3,
@@ -133,30 +143,30 @@
           "name": "CLIP",
           "type": "CLIP",
           "links": [
-            8
+            9
           ]
         }
       ],
       "properties": {
         "Node name for S&R": "CLIPLoader"
       },
+      "title": "文本编码器 · Qwen3-4B (FP8)",
       "widgets_values": [
         "qwen_3_4b_fp8_mixed.safetensors",
         "lumina2",
         "default"
-      ],
-      "title": "Load Qwen3-4B CLIP (FP8)"
+      ]
     },
     {
       "id": 5,
       "type": "VAELoader",
       "pos": [
         60,
-        560
+        1110
       ],
       "size": [
-        340,
-        90
+        610,
+        72
       ],
       "flags": {},
       "order": 4,
@@ -168,28 +178,28 @@
           "type": "VAE",
           "links": [
             7,
-            15
+            16
           ]
         }
       ],
       "properties": {
         "Node name for S&R": "VAELoader"
       },
+      "title": "VAE · FLUX AE",
       "widgets_values": [
         "ae.safetensors"
-      ],
-      "title": "Load FLUX AE VAE"
+      ]
     },
     {
       "id": 6,
       "type": "UpscaleModelLoader",
       "pos": [
         60,
-        698
+        1246
       ],
       "size": [
-        340,
-        90
+        610,
+        76
       ],
       "flags": {},
       "order": 5,
@@ -207,21 +217,21 @@
       "properties": {
         "Node name for S&R": "UpscaleModelLoader"
       },
+      "title": "放大模型 · RealESRGAN x4plus",
       "widgets_values": [
         "RealESRGAN_x4plus.safetensors"
-      ],
-      "title": "Load RealESRGAN x4plus (64MB)"
+      ]
     },
     {
       "id": 7,
       "type": "ImageScaleToTotalPixels",
       "pos": [
-        490,
-        232
+        780,
+        140
       ],
       "size": [
-        290,
-        152
+        310,
+        120
       ],
       "flags": {},
       "order": 6,
@@ -245,23 +255,23 @@
       "properties": {
         "Node name for S&R": "ImageScaleToTotalPixels"
       },
+      "title": "标准化输入 (~1MP)",
       "widgets_values": [
         "lanczos",
         1.0,
         1
-      ],
-      "title": "Normalize Input (~1MP)"
+      ]
     },
     {
       "id": 8,
       "type": "ImageUpscaleWithModel",
       "pos": [
-        920,
-        80
+        780,
+        330
       ],
       "size": [
-        290,
-        104
+        310,
+        84
       ],
       "flags": {},
       "order": 7,
@@ -290,19 +300,18 @@
       "properties": {
         "Node name for S&R": "ImageUpscaleWithModel"
       },
-      "widgets_values": [],
-      "title": "RealESRGAN 4x Upscale"
+      "title": "RealESRGAN 4 倍超分"
     },
     {
       "id": 9,
       "type": "ImageScaleBy",
       "pos": [
-        1350,
-        80
+        780,
+        490
       ],
       "size": [
-        290,
-        128
+        310,
+        102
       ],
       "flags": {},
       "order": 8,
@@ -326,22 +335,22 @@
       "properties": {
         "Node name for S&R": "ImageScaleBy"
       },
+      "title": "回缩至清晰 2K (0.5x)",
       "widgets_values": [
         "lanczos",
         0.5
-      ],
-      "title": "Downscale to Crisp 2K (2x Net)"
+      ]
     },
     {
       "id": 10,
       "type": "VAEEncode",
       "pos": [
-        1750,
-        80
+        1170,
+        180
       ],
       "size": [
-        290,
-        104
+        280,
+        76
       ],
       "flags": {},
       "order": 9,
@@ -363,73 +372,41 @@
           "name": "LATENT",
           "type": "LATENT",
           "links": [
-            13
+            14
           ]
         }
       ],
       "properties": {
         "Node name for S&R": "VAEEncode"
       },
-      "widgets_values": [],
-      "title": "Encode 2K Latent"
+      "title": "VAE 编码 2K Latent"
     },
     {
       "id": 11,
       "type": "CLIPTextEncode",
       "pos": [
-        490,
-        432
+        780,
+        670
       ],
       "size": [
-        340,
-        150
+        310,
+        76
       ],
       "flags": {},
       "order": 10,
       "mode": 0,
       "inputs": [
         {
+          "name": "text",
+          "type": "STRING",
+          "widget": {
+            "name": "text"
+          },
+          "link": 8
+        },
+        {
           "name": "clip",
           "type": "CLIP",
-          "link": 8
-        }
-      ],
-      "outputs": [
-        {
-          "name": "CONDITIONING",
-          "type": "CONDITIONING",
-          "links": [
-            9,
-            11
-          ]
-        }
-      ],
-      "properties": {
-        "Node name for S&R": "CLIPTextEncode"
-      },
-      "widgets_values": [
-        "masterpiece, high resolution, natural micro textures, sharp details"
-      ],
-      "title": "Refinement Prompt"
-    },
-    {
-      "id": 12,
-      "type": "ConditioningZeroOut",
-      "pos": [
-        920,
-        232
-      ],
-      "size": [
-        340,
-        90
-      ],
-      "flags": {},
-      "order": 11,
-      "mode": 0,
-      "inputs": [
-        {
-          "name": "conditioning",
-          "type": "CONDITIONING",
           "link": 9
         }
       ],
@@ -438,26 +415,64 @@
           "name": "CONDITIONING",
           "type": "CONDITIONING",
           "links": [
+            10,
             12
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "CLIPTextEncode"
+      },
+      "title": "正向细节精修提示词",
+      "widgets_values": [
+        ""
+      ]
+    },
+    {
+      "id": 12,
+      "type": "ConditioningZeroOut",
+      "pos": [
+        1170,
+        670
+      ],
+      "size": [
+        280,
+        68
+      ],
+      "flags": {},
+      "order": 11,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "conditioning",
+          "type": "CONDITIONING",
+          "link": 10
+        }
+      ],
+      "outputs": [
+        {
+          "name": "CONDITIONING",
+          "type": "CONDITIONING",
+          "links": [
+            13
           ]
         }
       ],
       "properties": {
         "Node name for S&R": "ConditioningZeroOut"
       },
-      "widgets_values": [],
-      "title": "Zero Negative (Turbo CFG=1)"
+      "title": "空负向条件 (CFG=1)"
     },
     {
       "id": 13,
       "type": "KSampler",
       "pos": [
-        2150,
-        80
+        1530,
+        180
       ],
       "size": [
-        290,
-        296
+        330,
+        290
       ],
       "flags": {},
       "order": 12,
@@ -466,22 +481,22 @@
         {
           "name": "model",
           "type": "MODEL",
-          "link": 10
+          "link": 11
         },
         {
           "name": "positive",
           "type": "CONDITIONING",
-          "link": 11
+          "link": 12
         },
         {
           "name": "negative",
           "type": "CONDITIONING",
-          "link": 12
+          "link": 13
         },
         {
           "name": "latent_image",
           "type": "LATENT",
-          "link": 13
+          "link": 14
         }
       ],
       "outputs": [
@@ -489,13 +504,14 @@
           "name": "LATENT",
           "type": "LATENT",
           "links": [
-            14
+            15
           ]
         }
       ],
       "properties": {
         "Node name for S&R": "KSampler"
       },
+      "title": "KSampler · 5步重绘 (0.33)",
       "widgets_values": [
         42,
         "randomize",
@@ -504,19 +520,18 @@
         "dpmpp_2m_sde",
         "beta",
         0.33
-      ],
-      "title": "KSampler (5-Step 2K Detail Refine)"
+      ]
     },
     {
       "id": 14,
       "type": "VAEDecode",
       "pos": [
-        2550,
-        80
+        1530,
+        550
       ],
       "size": [
-        290,
-        104
+        330,
+        72
       ],
       "flags": {},
       "order": 13,
@@ -525,12 +540,12 @@
         {
           "name": "samples",
           "type": "LATENT",
-          "link": 14
+          "link": 15
         },
         {
           "name": "vae",
           "type": "VAE",
-          "link": 15
+          "link": 16
         }
       ],
       "outputs": [
@@ -538,26 +553,25 @@
           "name": "IMAGE",
           "type": "IMAGE",
           "links": [
-            16
+            17
           ]
         }
       ],
       "properties": {
         "Node name for S&R": "VAEDecode"
       },
-      "widgets_values": [],
-      "title": "VAE Decode"
+      "title": "VAE 解码"
     },
     {
       "id": 15,
       "type": "HenjiccOutput",
       "pos": [
-        2950,
-        80
+        1960,
+        200
       ],
       "size": [
-        290,
-        200
+        340,
+        260
       ],
       "flags": {},
       "order": 14,
@@ -566,21 +580,21 @@
         {
           "name": "images",
           "type": "IMAGE",
-          "link": 16
+          "link": 17
         }
       ],
       "outputs": [],
       "properties": {
         "Node name for S&R": "HenjiccOutput"
       },
+      "title": "PS 输出 · 2K 放大图层",
       "widgets_values": [
         "generated_layer",
         "normal",
         100,
         false,
         "Z-Image 2K Upscale"
-      ],
-      "title": "PS Output (2K Upscaled Layer)"
+      ]
     }
   ],
   "links": [
@@ -595,7 +609,7 @@
     [
       2,
       1,
-      0,
+      2,
       7,
       0,
       "IMAGE"
@@ -642,14 +656,22 @@
     ],
     [
       8,
-      4,
-      0,
+      1,
+      1,
       11,
       0,
-      "CLIP"
+      "STRING"
     ],
     [
       9,
+      4,
+      0,
+      11,
+      1,
+      "CLIP"
+    ],
+    [
+      10,
       11,
       0,
       12,
@@ -657,7 +679,7 @@
       "CONDITIONING"
     ],
     [
-      10,
+      11,
       3,
       0,
       13,
@@ -665,7 +687,7 @@
       "MODEL"
     ],
     [
-      11,
+      12,
       11,
       0,
       13,
@@ -673,7 +695,7 @@
       "CONDITIONING"
     ],
     [
-      12,
+      13,
       12,
       0,
       13,
@@ -681,7 +703,7 @@
       "CONDITIONING"
     ],
     [
-      13,
+      14,
       10,
       0,
       13,
@@ -689,7 +711,7 @@
       "LATENT"
     ],
     [
-      14,
+      15,
       13,
       0,
       14,
@@ -697,7 +719,7 @@
       "LATENT"
     ],
     [
-      15,
+      16,
       5,
       0,
       14,
@@ -705,7 +727,7 @@
       "VAE"
     ],
     [
-      16,
+      17,
       14,
       0,
       15,
@@ -713,14 +735,67 @@
       "IMAGE"
     ]
   ],
-  "groups": [],
+  "groups": [
+    {
+      "id": 1,
+      "title": "① 输入",
+      "bounding": [
+        26,
+        34,
+        678,
+        648
+      ],
+      "color": "#2a3b4c",
+      "font_size": 20,
+      "flags": {}
+    },
+    {
+      "id": 2,
+      "title": "② 模型加载",
+      "bounding": [
+        26,
+        684,
+        678,
+        670
+      ],
+      "color": "#33314d",
+      "font_size": 20,
+      "flags": {}
+    },
+    {
+      "id": 3,
+      "title": "③ 2K 超分与 5 步细节精修",
+      "bounding": [
+        746,
+        54,
+        1148,
+        724
+      ],
+      "color": "#23403c",
+      "font_size": 20,
+      "flags": {}
+    },
+    {
+      "id": 4,
+      "title": "④ 输出到 PS",
+      "bounding": [
+        1926,
+        114,
+        408,
+        378
+      ],
+      "color": "#41344a",
+      "font_size": 20,
+      "flags": {}
+    }
+  ],
   "config": {},
   "extra": {
     "ds": {
-      "scale": 0.75,
+      "scale": 0.59,
       "offset": [
-        40,
-        40
+        14,
+        6
       ]
     }
   },

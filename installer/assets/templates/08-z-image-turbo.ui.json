@@ -1,19 +1,19 @@
 {
-  "id": "00000000-0000-0000-0000-000000000000",
+  "id": "0d7eff70-abca-5d0f-9f97-f6a3fa704028",
   "revision": 0,
-  "last_node_id": 10,
-  "last_link_id": 10,
+  "last_node_id": 11,
+  "last_link_id": 11,
   "nodes": [
     {
       "id": 1,
       "type": "UNETLoader",
       "pos": [
         60,
-        80
+        770
       ],
       "size": [
-        340,
-        104
+        295,
+        96
       ],
       "flags": {},
       "order": 0,
@@ -31,22 +31,22 @@
       "properties": {
         "Node name for S&R": "UNETLoader"
       },
+      "title": "主模型 · Z-Image Turbo (INT8)",
       "widgets_values": [
         "z_image_turbo_int8_convrot.safetensors",
         "default"
-      ],
-      "title": "Load Z-Image Turbo (INT8)"
+      ]
     },
     {
       "id": 2,
       "type": "ModelSamplingAuraFlow",
       "pos": [
-        490,
-        80
+        375,
+        770
       ],
       "size": [
-        290,
-        104
+        295,
+        76
       ],
       "flags": {},
       "order": 1,
@@ -63,29 +63,29 @@
           "name": "MODEL",
           "type": "MODEL",
           "links": [
-            4
+            5
           ]
         }
       ],
       "properties": {
         "Node name for S&R": "ModelSamplingAuraFlow"
       },
+      "title": "AuraFlow 采样偏移 (Shift=3.0)",
       "widgets_values": [
         3.0,
         "flow"
-      ],
-      "title": "AuraFlow Shift=3.0"
+      ]
     },
     {
       "id": 3,
       "type": "CLIPLoader",
       "pos": [
         60,
-        232
+        930
       ],
       "size": [
-        340,
-        128
+        610,
+        114
       ],
       "flags": {},
       "order": 2,
@@ -96,30 +96,30 @@
           "name": "CLIP",
           "type": "CLIP",
           "links": [
-            2
+            3
           ]
         }
       ],
       "properties": {
         "Node name for S&R": "CLIPLoader"
       },
+      "title": "文本编码器 · Qwen3-4B (FP8)",
       "widgets_values": [
         "qwen_3_4b_fp8_mixed.safetensors",
         "lumina2",
         "default"
-      ],
-      "title": "Load Qwen3-4B CLIP (FP8)"
+      ]
     },
     {
       "id": 4,
       "type": "VAELoader",
       "pos": [
         60,
-        408
+        1110
       ],
       "size": [
-        340,
-        90
+        610,
+        72
       ],
       "flags": {},
       "order": 3,
@@ -130,75 +130,44 @@
           "name": "VAE",
           "type": "VAE",
           "links": [
-            9
+            10
           ]
         }
       ],
       "properties": {
         "Node name for S&R": "VAELoader"
       },
+      "title": "VAE · FLUX AE",
       "widgets_values": [
         "ae.safetensors"
-      ],
-      "title": "Load FLUX AE VAE"
+      ]
     },
     {
       "id": 5,
       "type": "CLIPTextEncode",
       "pos": [
-        490,
-        232
+        780,
+        140
       ],
       "size": [
-        340,
-        150
+        300,
+        76
       ],
       "flags": {},
       "order": 4,
       "mode": 0,
       "inputs": [
         {
+          "name": "text",
+          "type": "STRING",
+          "widget": {
+            "name": "text"
+          },
+          "link": 2
+        },
+        {
           "name": "clip",
           "type": "CLIP",
-          "link": 2
-        }
-      ],
-      "outputs": [
-        {
-          "name": "CONDITIONING",
-          "type": "CONDITIONING",
-          "links": [
-            3,
-            5
-          ]
-        }
-      ],
-      "properties": {
-        "Node name for S&R": "CLIPTextEncode"
-      },
-      "widgets_values": [
-        "Candid natural light street photography in Shanghai after rain, reflections on wet cobblestones, cinematic color grading, crisp micro texture"
-      ],
-      "title": "Positive Prompt"
-    },
-    {
-      "id": 6,
-      "type": "ConditioningZeroOut",
-      "pos": [
-        920,
-        80
-      ],
-      "size": [
-        340,
-        90
-      ],
-      "flags": {},
-      "order": 5,
-      "mode": 0,
-      "inputs": [
-        {
-          "name": "conditioning",
-          "type": "CONDITIONING",
           "link": 3
         }
       ],
@@ -207,26 +176,64 @@
           "name": "CONDITIONING",
           "type": "CONDITIONING",
           "links": [
+            4,
             6
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "CLIPTextEncode"
+      },
+      "title": "正向提示词编码",
+      "widgets_values": [
+        ""
+      ]
+    },
+    {
+      "id": 6,
+      "type": "ConditioningZeroOut",
+      "pos": [
+        780,
+        290
+      ],
+      "size": [
+        300,
+        68
+      ],
+      "flags": {},
+      "order": 5,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "conditioning",
+          "type": "CONDITIONING",
+          "link": 4
+        }
+      ],
+      "outputs": [
+        {
+          "name": "CONDITIONING",
+          "type": "CONDITIONING",
+          "links": [
+            7
           ]
         }
       ],
       "properties": {
         "Node name for S&R": "ConditioningZeroOut"
       },
-      "widgets_values": [],
-      "title": "Zero Negative (Turbo CFG=1)"
+      "title": "空负向条件 (Turbo CFG=1)"
     },
     {
       "id": 7,
       "type": "EmptySD3LatentImage",
       "pos": [
-        60,
-        546
+        780,
+        440
       ],
       "size": [
-        290,
-        128
+        300,
+        114
       ],
       "flags": {},
       "order": 6,
@@ -237,30 +244,30 @@
           "name": "LATENT",
           "type": "LATENT",
           "links": [
-            7
+            8
           ]
         }
       ],
       "properties": {
         "Node name for S&R": "EmptySD3LatentImage"
       },
+      "title": "画布尺寸 (1024×1024)",
       "widgets_values": [
         1024,
         1024,
         1
-      ],
-      "title": "Canvas Size"
+      ]
     },
     {
       "id": 8,
       "type": "KSampler",
       "pos": [
-        1350,
-        80
+        1160,
+        140
       ],
       "size": [
-        290,
-        296
+        330,
+        290
       ],
       "flags": {},
       "order": 7,
@@ -269,22 +276,22 @@
         {
           "name": "model",
           "type": "MODEL",
-          "link": 4
+          "link": 5
         },
         {
           "name": "positive",
           "type": "CONDITIONING",
-          "link": 5
+          "link": 6
         },
         {
           "name": "negative",
           "type": "CONDITIONING",
-          "link": 6
+          "link": 7
         },
         {
           "name": "latent_image",
           "type": "LATENT",
-          "link": 7
+          "link": 8
         }
       ],
       "outputs": [
@@ -292,13 +299,14 @@
           "name": "LATENT",
           "type": "LATENT",
           "links": [
-            8
+            9
           ]
         }
       ],
       "properties": {
         "Node name for S&R": "KSampler"
       },
+      "title": "KSampler · 8步高速采样",
       "widgets_values": [
         42,
         "randomize",
@@ -307,19 +315,18 @@
         "res_multistep",
         "simple",
         1.0
-      ],
-      "title": "KSampler (Z-Image Turbo 8-Step)"
+      ]
     },
     {
       "id": 9,
       "type": "VAEDecode",
       "pos": [
-        1750,
-        80
+        1160,
+        510
       ],
       "size": [
-        290,
-        104
+        330,
+        72
       ],
       "flags": {},
       "order": 8,
@@ -328,12 +335,12 @@
         {
           "name": "samples",
           "type": "LATENT",
-          "link": 8
+          "link": 9
         },
         {
           "name": "vae",
           "type": "VAE",
-          "link": 9
+          "link": 10
         }
       ],
       "outputs": [
@@ -341,26 +348,25 @@
           "name": "IMAGE",
           "type": "IMAGE",
           "links": [
-            10
+            11
           ]
         }
       ],
       "properties": {
         "Node name for S&R": "VAEDecode"
       },
-      "widgets_values": [],
-      "title": "VAE Decode"
+      "title": "VAE 解码"
     },
     {
       "id": 10,
       "type": "HenjiccOutput",
       "pos": [
-        2150,
-        80
+        1590,
+        160
       ],
       "size": [
-        290,
-        200
+        340,
+        260
       ],
       "flags": {},
       "order": 9,
@@ -369,21 +375,60 @@
         {
           "name": "images",
           "type": "IMAGE",
-          "link": 10
+          "link": 11
         }
       ],
       "outputs": [],
       "properties": {
         "Node name for S&R": "HenjiccOutput"
       },
+      "title": "PS 输出 · 新建图层",
       "widgets_values": [
         "generated_layer",
         "normal",
         100,
         false,
         "Z-Image Turbo"
+      ]
+    },
+    {
+      "id": 11,
+      "type": "HenjiccSuperLoader",
+      "pos": [
+        60,
+        120
       ],
-      "title": "PS Output (Generated Layer)"
+      "size": [
+        610,
+        530
+      ],
+      "flags": {},
+      "order": 10,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "media",
+          "label": "素材",
+          "type": "HENJICC_MEDIA",
+          "links": null
+        },
+        {
+          "name": "prompt",
+          "label": "提示词",
+          "type": "STRING",
+          "links": [
+            2
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "HenjiccSuperLoader"
+      },
+      "title": "超级输入 · Z-Image Turbo 文生图",
+      "widgets_values": [
+        "{\"version\":1,\"profile\":\"general\",\"items\":[],\"prompt\":[\"Candid natural light street photography in Shanghai after rain, reflections on wet cobblestones, cinematic color grading, crisp micro texture\"]}"
+      ]
     }
   ],
   "links": [
@@ -397,14 +442,22 @@
     ],
     [
       2,
-      3,
-      0,
+      11,
+      1,
       5,
       0,
-      "CLIP"
+      "STRING"
     ],
     [
       3,
+      3,
+      0,
+      5,
+      1,
+      "CLIP"
+    ],
+    [
+      4,
       5,
       0,
       6,
@@ -412,7 +465,7 @@
       "CONDITIONING"
     ],
     [
-      4,
+      5,
       2,
       0,
       8,
@@ -420,7 +473,7 @@
       "MODEL"
     ],
     [
-      5,
+      6,
       5,
       0,
       8,
@@ -428,7 +481,7 @@
       "CONDITIONING"
     ],
     [
-      6,
+      7,
       6,
       0,
       8,
@@ -436,7 +489,7 @@
       "CONDITIONING"
     ],
     [
-      7,
+      8,
       7,
       0,
       8,
@@ -444,7 +497,7 @@
       "LATENT"
     ],
     [
-      8,
+      9,
       8,
       0,
       9,
@@ -452,7 +505,7 @@
       "LATENT"
     ],
     [
-      9,
+      10,
       4,
       0,
       9,
@@ -460,7 +513,7 @@
       "VAE"
     ],
     [
-      10,
+      11,
       9,
       0,
       10,
@@ -468,14 +521,67 @@
       "IMAGE"
     ]
   ],
-  "groups": [],
+  "groups": [
+    {
+      "id": 1,
+      "title": "① 输入",
+      "bounding": [
+        26,
+        34,
+        678,
+        648
+      ],
+      "color": "#2a3b4c",
+      "font_size": 20,
+      "flags": {}
+    },
+    {
+      "id": 2,
+      "title": "② 模型加载",
+      "bounding": [
+        26,
+        684,
+        678,
+        530
+      ],
+      "color": "#33314d",
+      "font_size": 20,
+      "flags": {}
+    },
+    {
+      "id": 3,
+      "title": "③ 编码与 8 步采样",
+      "bounding": [
+        746,
+        54,
+        778,
+        560
+      ],
+      "color": "#23403c",
+      "font_size": 20,
+      "flags": {}
+    },
+    {
+      "id": 4,
+      "title": "④ 输出到 PS",
+      "bounding": [
+        1556,
+        74,
+        408,
+        378
+      ],
+      "color": "#41344a",
+      "font_size": 20,
+      "flags": {}
+    }
+  ],
   "config": {},
   "extra": {
     "ds": {
-      "scale": 0.75,
+      "scale": 0.66,
       "offset": [
-        40,
-        40
+        14,
+        6
       ]
     }
   },

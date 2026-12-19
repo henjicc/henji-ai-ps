@@ -1,19 +1,19 @@
 {
-  "id": "00000000-0000-0000-0000-000000000000",
+  "id": "64710cf2-0448-51f7-a7e5-5c1ffffd976b",
   "revision": 0,
-  "last_node_id": 9,
-  "last_link_id": 9,
+  "last_node_id": 10,
+  "last_link_id": 10,
   "nodes": [
     {
       "id": 1,
       "type": "UNETLoader",
       "pos": [
         60,
-        80
+        770
       ],
       "size": [
-        340,
-        104
+        610,
+        96
       ],
       "flags": {},
       "order": 0,
@@ -24,29 +24,29 @@
           "name": "MODEL",
           "type": "MODEL",
           "links": [
-            3
+            4
           ]
         }
       ],
       "properties": {
         "Node name for S&R": "UNETLoader"
       },
+      "title": "主模型 · Krea 2 Turbo (INT8)",
       "widgets_values": [
         "krea2_turbo_int8_convrot.safetensors",
         "default"
-      ],
-      "title": "Load Krea 2 Turbo (INT8)"
+      ]
     },
     {
       "id": 2,
       "type": "CLIPLoader",
       "pos": [
         60,
-        232
+        930
       ],
       "size": [
-        340,
-        128
+        610,
+        114
       ],
       "flags": {},
       "order": 1,
@@ -57,30 +57,30 @@
           "name": "CLIP",
           "type": "CLIP",
           "links": [
-            1
+            2
           ]
         }
       ],
       "properties": {
         "Node name for S&R": "CLIPLoader"
       },
+      "title": "文本编码器 · Qwen3-VL-4B",
       "widgets_values": [
         "qwen3vl_4b_int8_convrot.safetensors",
         "krea2",
         "default"
-      ],
-      "title": "Load Qwen3-VL-4B (INT8)"
+      ]
     },
     {
       "id": 3,
       "type": "VAELoader",
       "pos": [
         60,
-        408
+        1110
       ],
       "size": [
-        340,
-        90
+        610,
+        72
       ],
       "flags": {},
       "order": 2,
@@ -91,75 +91,44 @@
           "name": "VAE",
           "type": "VAE",
           "links": [
-            8
+            9
           ]
         }
       ],
       "properties": {
         "Node name for S&R": "VAELoader"
       },
+      "title": "VAE · Qwen Image",
       "widgets_values": [
         "qwen_image_vae.safetensors"
-      ],
-      "title": "Load Qwen Image VAE"
+      ]
     },
     {
       "id": 4,
       "type": "CLIPTextEncode",
       "pos": [
-        490,
-        80
+        780,
+        140
       ],
       "size": [
-        340,
-        150
+        300,
+        76
       ],
       "flags": {},
       "order": 3,
       "mode": 0,
       "inputs": [
         {
+          "name": "text",
+          "type": "STRING",
+          "widget": {
+            "name": "text"
+          },
+          "link": 1
+        },
+        {
           "name": "clip",
           "type": "CLIP",
-          "link": 1
-        }
-      ],
-      "outputs": [
-        {
-          "name": "CONDITIONING",
-          "type": "CONDITIONING",
-          "links": [
-            2,
-            4
-          ]
-        }
-      ],
-      "properties": {
-        "Node name for S&R": "CLIPTextEncode"
-      },
-      "widgets_values": [
-        "Cinematic editorial portrait in a sunlit studio, soft golden rim light, natural film grain, sharp focus"
-      ],
-      "title": "Positive Prompt"
-    },
-    {
-      "id": 5,
-      "type": "ConditioningZeroOut",
-      "pos": [
-        920,
-        80
-      ],
-      "size": [
-        340,
-        90
-      ],
-      "flags": {},
-      "order": 4,
-      "mode": 0,
-      "inputs": [
-        {
-          "name": "conditioning",
-          "type": "CONDITIONING",
           "link": 2
         }
       ],
@@ -168,26 +137,64 @@
           "name": "CONDITIONING",
           "type": "CONDITIONING",
           "links": [
+            3,
             5
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "CLIPTextEncode"
+      },
+      "title": "正向提示词编码",
+      "widgets_values": [
+        ""
+      ]
+    },
+    {
+      "id": 5,
+      "type": "ConditioningZeroOut",
+      "pos": [
+        780,
+        290
+      ],
+      "size": [
+        300,
+        68
+      ],
+      "flags": {},
+      "order": 4,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "conditioning",
+          "type": "CONDITIONING",
+          "link": 3
+        }
+      ],
+      "outputs": [
+        {
+          "name": "CONDITIONING",
+          "type": "CONDITIONING",
+          "links": [
+            6
           ]
         }
       ],
       "properties": {
         "Node name for S&R": "ConditioningZeroOut"
       },
-      "widgets_values": [],
-      "title": "Zero Negative (Turbo CFG=1)"
+      "title": "空负向条件 (Turbo CFG=1)"
     },
     {
       "id": 6,
       "type": "EmptyLatentImage",
       "pos": [
-        60,
-        546
+        780,
+        440
       ],
       "size": [
-        290,
-        128
+        300,
+        114
       ],
       "flags": {},
       "order": 5,
@@ -198,30 +205,30 @@
           "name": "LATENT",
           "type": "LATENT",
           "links": [
-            6
+            7
           ]
         }
       ],
       "properties": {
         "Node name for S&R": "EmptyLatentImage"
       },
+      "title": "画布尺寸 (1024×1024)",
       "widgets_values": [
         1024,
         1024,
         1
-      ],
-      "title": "Canvas Size"
+      ]
     },
     {
       "id": 7,
       "type": "KSampler",
       "pos": [
-        1350,
-        80
+        1160,
+        140
       ],
       "size": [
-        290,
-        296
+        330,
+        290
       ],
       "flags": {},
       "order": 6,
@@ -230,22 +237,22 @@
         {
           "name": "model",
           "type": "MODEL",
-          "link": 3
+          "link": 4
         },
         {
           "name": "positive",
           "type": "CONDITIONING",
-          "link": 4
+          "link": 5
         },
         {
           "name": "negative",
           "type": "CONDITIONING",
-          "link": 5
+          "link": 6
         },
         {
           "name": "latent_image",
           "type": "LATENT",
-          "link": 6
+          "link": 7
         }
       ],
       "outputs": [
@@ -253,13 +260,14 @@
           "name": "LATENT",
           "type": "LATENT",
           "links": [
-            7
+            8
           ]
         }
       ],
       "properties": {
         "Node name for S&R": "KSampler"
       },
+      "title": "KSampler · 8步极速采样",
       "widgets_values": [
         42,
         "randomize",
@@ -268,19 +276,18 @@
         "euler",
         "simple",
         1.0
-      ],
-      "title": "KSampler (Krea 2 Turbo 8-Step)"
+      ]
     },
     {
       "id": 8,
       "type": "VAEDecode",
       "pos": [
-        1750,
-        80
+        1160,
+        510
       ],
       "size": [
-        290,
-        104
+        330,
+        72
       ],
       "flags": {},
       "order": 7,
@@ -289,12 +296,12 @@
         {
           "name": "samples",
           "type": "LATENT",
-          "link": 7
+          "link": 8
         },
         {
           "name": "vae",
           "type": "VAE",
-          "link": 8
+          "link": 9
         }
       ],
       "outputs": [
@@ -302,26 +309,25 @@
           "name": "IMAGE",
           "type": "IMAGE",
           "links": [
-            9
+            10
           ]
         }
       ],
       "properties": {
         "Node name for S&R": "VAEDecode"
       },
-      "widgets_values": [],
-      "title": "VAE Decode"
+      "title": "VAE 解码"
     },
     {
       "id": 9,
       "type": "HenjiccOutput",
       "pos": [
-        2150,
-        80
+        1590,
+        160
       ],
       "size": [
-        290,
-        200
+        340,
+        260
       ],
       "flags": {},
       "order": 8,
@@ -330,34 +336,81 @@
         {
           "name": "images",
           "type": "IMAGE",
-          "link": 9
+          "link": 10
         }
       ],
       "outputs": [],
       "properties": {
         "Node name for S&R": "HenjiccOutput"
       },
+      "title": "PS 输出 · 新建图层",
       "widgets_values": [
         "generated_layer",
         "normal",
         100,
         false,
         "Krea 2 Turbo"
+      ]
+    },
+    {
+      "id": 10,
+      "type": "HenjiccSuperLoader",
+      "pos": [
+        60,
+        120
       ],
-      "title": "PS Output (Generated Layer)"
+      "size": [
+        610,
+        530
+      ],
+      "flags": {},
+      "order": 9,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "media",
+          "label": "素材",
+          "type": "HENJICC_MEDIA",
+          "links": null
+        },
+        {
+          "name": "prompt",
+          "label": "提示词",
+          "type": "STRING",
+          "links": [
+            1
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "HenjiccSuperLoader"
+      },
+      "title": "超级输入 · Krea 2 文生图",
+      "widgets_values": [
+        "{\"version\":1,\"profile\":\"general\",\"items\":[],\"prompt\":[\"Cinematic editorial portrait in a sunlit studio, soft golden rim light, natural film grain, sharp focus\"]}"
+      ]
     }
   ],
   "links": [
     [
       1,
-      2,
-      0,
+      10,
+      1,
       4,
       0,
-      "CLIP"
+      "STRING"
     ],
     [
       2,
+      2,
+      0,
+      4,
+      1,
+      "CLIP"
+    ],
+    [
+      3,
       4,
       0,
       5,
@@ -365,7 +418,7 @@
       "CONDITIONING"
     ],
     [
-      3,
+      4,
       1,
       0,
       7,
@@ -373,7 +426,7 @@
       "MODEL"
     ],
     [
-      4,
+      5,
       4,
       0,
       7,
@@ -381,7 +434,7 @@
       "CONDITIONING"
     ],
     [
-      5,
+      6,
       5,
       0,
       7,
@@ -389,7 +442,7 @@
       "CONDITIONING"
     ],
     [
-      6,
+      7,
       6,
       0,
       7,
@@ -397,7 +450,7 @@
       "LATENT"
     ],
     [
-      7,
+      8,
       7,
       0,
       8,
@@ -405,7 +458,7 @@
       "LATENT"
     ],
     [
-      8,
+      9,
       3,
       0,
       8,
@@ -413,7 +466,7 @@
       "VAE"
     ],
     [
-      9,
+      10,
       8,
       0,
       9,
@@ -421,14 +474,67 @@
       "IMAGE"
     ]
   ],
-  "groups": [],
+  "groups": [
+    {
+      "id": 1,
+      "title": "① 输入",
+      "bounding": [
+        26,
+        34,
+        678,
+        648
+      ],
+      "color": "#2a3b4c",
+      "font_size": 20,
+      "flags": {}
+    },
+    {
+      "id": 2,
+      "title": "② 模型加载",
+      "bounding": [
+        26,
+        684,
+        678,
+        530
+      ],
+      "color": "#33314d",
+      "font_size": 20,
+      "flags": {}
+    },
+    {
+      "id": 3,
+      "title": "③ 编码与 8 步采样",
+      "bounding": [
+        746,
+        54,
+        778,
+        560
+      ],
+      "color": "#23403c",
+      "font_size": 20,
+      "flags": {}
+    },
+    {
+      "id": 4,
+      "title": "④ 输出到 PS",
+      "bounding": [
+        1556,
+        74,
+        408,
+        378
+      ],
+      "color": "#41344a",
+      "font_size": 20,
+      "flags": {}
+    }
+  ],
   "config": {},
   "extra": {
     "ds": {
-      "scale": 0.75,
+      "scale": 0.66,
       "offset": [
-        40,
-        40
+        14,
+        6
       ]
     }
   },

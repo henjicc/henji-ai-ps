@@ -1,11 +1,11 @@
 {
   "1": {
-    "class_type": "LoadImage",
+    "class_type": "HenjiccSuperLoader",
     "inputs": {
-      "image": "input.png"
+      "media": "{\"version\":1,\"profile\":\"general\",\"items\":[],\"prompt\":[]}"
     },
     "_meta": {
-      "title": "PS Source Canvas"
+      "title": "超级输入 (源图像 + 可选拆层提示词)"
     }
   },
   "2": {
@@ -13,7 +13,7 @@
     "inputs": {
       "image": [
         "1",
-        0
+        5
       ],
       "upscale_method": "lanczos",
       "largest_size": 640
@@ -82,7 +82,10 @@
   "8": {
     "class_type": "CLIPTextEncode",
     "inputs": {
-      "text": "",
+      "text": [
+        "1",
+        1
+      ],
       "clip": [
         "6",
         0

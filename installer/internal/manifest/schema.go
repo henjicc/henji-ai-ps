@@ -57,9 +57,17 @@ type WorkflowSpec struct {
 	MinComfyVersion string      `json:"minComfyVersion"`
 	MinVramGB       int         `json:"minVramGB"`
 	NodeCount       int         `json:"nodeCount"`
+	TemplateVersion int         `json:"templateVersion,omitempty"`
 	Summary         string      `json:"summary"`
 	Template        TemplateRef `json:"template"`
 	Slots           []ModelSlot `json:"slots"`
+}
+
+func (w WorkflowSpec) EffectiveTemplateVersion() int {
+	if w.TemplateVersion > 0 {
+		return w.TemplateVersion
+	}
+	return 1
 }
 
 type TemplateRef struct {

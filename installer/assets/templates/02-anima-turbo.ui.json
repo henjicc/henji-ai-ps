@@ -1,19 +1,19 @@
 {
-  "id": "00000000-0000-0000-0000-000000000000",
+  "id": "110a4bb4-d5a7-58e9-a3dd-5fc984a4c8e7",
   "revision": 0,
-  "last_node_id": 14,
-  "last_link_id": 16,
+  "last_node_id": 20,
+  "last_link_id": 14,
   "nodes": [
     {
       "id": 1,
       "type": "UNETLoader",
       "pos": [
         60,
-        80
+        990
       ],
       "size": [
-        340,
-        104
+        610,
+        96
       ],
       "flags": {},
       "order": 0,
@@ -24,30 +24,29 @@
           "name": "MODEL",
           "type": "MODEL",
           "links": [
-            4,
-            8
+            13
           ]
         }
       ],
       "properties": {
         "Node name for S&R": "UNETLoader"
       },
+      "title": "主模型 · Anima 1.2 Turbo",
       "widgets_values": [
         "anima-turbo-v1.2.safetensors",
         "default"
-      ],
-      "title": "Load Anima 1.2 Turbo"
+      ]
     },
     {
       "id": 2,
       "type": "CLIPLoader",
       "pos": [
         60,
-        232
+        1150
       ],
       "size": [
-        340,
-        128
+        610,
+        114
       ],
       "flags": {},
       "order": 1,
@@ -58,30 +57,30 @@
           "name": "CLIP",
           "type": "CLIP",
           "links": [
-            1
+            2
           ]
         }
       ],
       "properties": {
         "Node name for S&R": "CLIPLoader"
       },
+      "title": "文本编码器 · Qwen3-0.6B",
       "widgets_values": [
         "qwen_3_06b_base.safetensors",
         "stable_diffusion",
         "default"
-      ],
-      "title": "Load Anima CLIP (Qwen3-0.6B)"
+      ]
     },
     {
       "id": 3,
       "type": "VAELoader",
       "pos": [
         60,
-        408
+        1330
       ],
       "size": [
-        340,
-        90
+        610,
+        72
       ],
       "flags": {},
       "order": 2,
@@ -92,75 +91,44 @@
           "name": "VAE",
           "type": "VAE",
           "links": [
-            15
+            9
           ]
         }
       ],
       "properties": {
         "Node name for S&R": "VAELoader"
       },
+      "title": "VAE · Qwen Image",
       "widgets_values": [
         "qwen_image_vae.safetensors"
-      ],
-      "title": "Load Qwen Image VAE"
+      ]
     },
     {
       "id": 4,
       "type": "CLIPTextEncode",
       "pos": [
-        490,
-        80
+        780,
+        140
       ],
       "size": [
-        340,
-        150
+        310,
+        76
       ],
       "flags": {},
       "order": 3,
       "mode": 0,
       "inputs": [
         {
+          "name": "text",
+          "type": "STRING",
+          "widget": {
+            "name": "text"
+          },
+          "link": 1
+        },
+        {
           "name": "clip",
           "type": "CLIP",
-          "link": 1
-        }
-      ],
-      "outputs": [
-        {
-          "name": "CONDITIONING",
-          "type": "CONDITIONING",
-          "links": [
-            2,
-            11
-          ]
-        }
-      ],
-      "properties": {
-        "Node name for S&R": "CLIPTextEncode"
-      },
-      "widgets_values": [
-        "japanese anime illustration, cozy sunlit studio, young artist sketching by a tall window, lush houseplants, warm afternoon light, clean line art, soft cel shading"
-      ],
-      "title": "Positive Prompt"
-    },
-    {
-      "id": 5,
-      "type": "ConditioningZeroOut",
-      "pos": [
-        920,
-        80
-      ],
-      "size": [
-        340,
-        90
-      ],
-      "flags": {},
-      "order": 4,
-      "mode": 0,
-      "inputs": [
-        {
-          "name": "conditioning",
-          "type": "CONDITIONING",
           "link": 2
         }
       ],
@@ -169,26 +137,64 @@
           "name": "CONDITIONING",
           "type": "CONDITIONING",
           "links": [
-            12
+            3,
+            5
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "CLIPTextEncode"
+      },
+      "title": "正向提示词编码",
+      "widgets_values": [
+        ""
+      ]
+    },
+    {
+      "id": 5,
+      "type": "ConditioningZeroOut",
+      "pos": [
+        780,
+        290
+      ],
+      "size": [
+        310,
+        68
+      ],
+      "flags": {},
+      "order": 4,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "conditioning",
+          "type": "CONDITIONING",
+          "link": 3
+        }
+      ],
+      "outputs": [
+        {
+          "name": "CONDITIONING",
+          "type": "CONDITIONING",
+          "links": [
+            6
           ]
         }
       ],
       "properties": {
         "Node name for S&R": "ConditioningZeroOut"
       },
-      "widgets_values": [],
-      "title": "Zero Negative (Turbo CFG=1)"
+      "title": "空负向条件 (Turbo CFG=1)"
     },
     {
       "id": 6,
       "type": "HenjiccLayerInput",
       "pos": [
         60,
-        684
+        740
       ],
       "size": [
-        290,
-        128
+        610,
+        140
       ],
       "flags": {},
       "order": 5,
@@ -199,7 +205,7 @@
           "name": "image",
           "type": "IMAGE",
           "links": [
-            3
+            11
           ]
         },
         {
@@ -211,73 +217,33 @@
           "name": "has_image",
           "type": "BOOLEAN",
           "links": [
-            7
+            12
           ]
         }
       ],
       "properties": {
         "Node name for S&R": "HenjiccLayerInput"
       },
+      "title": "可选深度图层 · PS Layer Input",
       "widgets_values": [
         "Depth Map",
         false,
         ""
-      ],
-      "title": "PS Optional Depth Layer"
-    },
-    {
-      "id": 7,
-      "type": "ResizeImageMaskNode",
-      "pos": [
-        490,
-        278
-      ],
-      "size": [
-        290,
-        152
-      ],
-      "flags": {},
-      "order": 6,
-      "mode": 0,
-      "inputs": [
-        {
-          "name": "input",
-          "type": "IMAGE,MASK",
-          "link": 3
-        }
-      ],
-      "outputs": [
-        {
-          "name": "resized",
-          "type": "*",
-          "links": [
-            6
-          ]
-        }
-      ],
-      "properties": {
-        "Node name for S&R": "ResizeImageMaskNode"
-      },
-      "widgets_values": [
-        "scale total pixels",
-        1.0,
-        "lanczos"
-      ],
-      "title": "Normalize Depth Map (~1MP)"
+      ]
     },
     {
       "id": 8,
       "type": "ModelPatchLoader",
       "pos": [
         60,
-        546
+        1466
       ],
       "size": [
-        340,
-        90
+        610,
+        76
       ],
       "flags": {},
-      "order": 7,
+      "order": 6,
       "mode": 0,
       "inputs": [],
       "outputs": [
@@ -285,28 +251,62 @@
           "name": "MODEL_PATCH",
           "type": "MODEL_PATCH",
           "links": [
-            5
+            14
           ]
         }
       ],
       "properties": {
         "Node name for S&R": "ModelPatchLoader"
       },
+      "title": "深度补丁 · Anima LLLite (可选)",
       "widgets_values": [
         "anima-lllite-depth-1.safetensors"
-      ],
-      "title": "Load Anima LLLite Depth Patch"
+      ]
     },
     {
-      "id": 9,
-      "type": "AnimaLLLiteApply",
+      "id": 11,
+      "type": "EmptyLatentImage",
       "pos": [
-        920,
-        218
+        780,
+        440
       ],
       "size": [
-        290,
-        200
+        310,
+        114
+      ],
+      "flags": {},
+      "order": 7,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "LATENT",
+          "type": "LATENT",
+          "links": [
+            7
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "EmptyLatentImage"
+      },
+      "title": "画布尺寸 (1024×1024)",
+      "widgets_values": [
+        1024,
+        1024,
+        1
+      ]
+    },
+    {
+      "id": 12,
+      "type": "KSampler",
+      "pos": [
+        1180,
+        180
+      ],
+      "size": [
+        330,
+        290
       ],
       "flags": {},
       "order": 8,
@@ -318,154 +318,19 @@
           "link": 4
         },
         {
-          "name": "model_patch",
-          "type": "MODEL_PATCH",
-          "link": 5
-        },
-        {
-          "name": "image",
-          "type": "IMAGE",
-          "link": 6
-        }
-      ],
-      "outputs": [
-        {
-          "name": "MODEL",
-          "type": "MODEL",
-          "links": [
-            9
-          ]
-        }
-      ],
-      "properties": {
-        "Node name for S&R": "AnimaLLLiteApply"
-      },
-      "widgets_values": [
-        1.0,
-        0.0,
-        1.0
-      ],
-      "title": "Apply Anima LLLite Depth Control"
-    },
-    {
-      "id": 10,
-      "type": "ComfySwitchNode",
-      "pos": [
-        1350,
-        80
-      ],
-      "size": [
-        290,
-        128
-      ],
-      "flags": {},
-      "order": 9,
-      "mode": 0,
-      "inputs": [
-        {
-          "name": "switch",
-          "type": "BOOLEAN",
-          "widget": {
-            "name": "switch"
-          },
-          "link": 7
-        },
-        {
-          "name": "on_false",
-          "type": "*",
-          "link": 8
-        },
-        {
-          "name": "on_true",
-          "type": "*",
-          "link": 9
-        }
-      ],
-      "outputs": [
-        {
-          "name": "output",
-          "type": "*",
-          "links": [
-            10
-          ]
-        }
-      ],
-      "properties": {
-        "Node name for S&R": "ComfySwitchNode"
-      },
-      "widgets_values": [
-        false
-      ],
-      "title": "Lazy Switch: Optional Depth Control"
-    },
-    {
-      "id": 11,
-      "type": "EmptyLatentImage",
-      "pos": [
-        60,
-        860
-      ],
-      "size": [
-        290,
-        128
-      ],
-      "flags": {},
-      "order": 10,
-      "mode": 0,
-      "inputs": [],
-      "outputs": [
-        {
-          "name": "LATENT",
-          "type": "LATENT",
-          "links": [
-            13
-          ]
-        }
-      ],
-      "properties": {
-        "Node name for S&R": "EmptyLatentImage"
-      },
-      "widgets_values": [
-        1024,
-        1024,
-        1
-      ],
-      "title": "Canvas Size"
-    },
-    {
-      "id": 12,
-      "type": "KSampler",
-      "pos": [
-        1750,
-        80
-      ],
-      "size": [
-        290,
-        296
-      ],
-      "flags": {},
-      "order": 11,
-      "mode": 0,
-      "inputs": [
-        {
-          "name": "model",
-          "type": "MODEL",
-          "link": 10
-        },
-        {
           "name": "positive",
           "type": "CONDITIONING",
-          "link": 11
+          "link": 5
         },
         {
           "name": "negative",
           "type": "CONDITIONING",
-          "link": 12
+          "link": 6
         },
         {
           "name": "latent_image",
           "type": "LATENT",
-          "link": 13
+          "link": 7
         }
       ],
       "outputs": [
@@ -473,13 +338,14 @@
           "name": "LATENT",
           "type": "LATENT",
           "links": [
-            14
+            8
           ]
         }
       ],
       "properties": {
         "Node name for S&R": "KSampler"
       },
+      "title": "KSampler · 8步蒸馏采样",
       "widgets_values": [
         42,
         "randomize",
@@ -488,33 +354,32 @@
         "euler",
         "simple",
         1.0
-      ],
-      "title": "KSampler (Anima 1.2 Turbo 8-Step)"
+      ]
     },
     {
       "id": 13,
       "type": "VAEDecode",
       "pos": [
-        2150,
-        80
+        1180,
+        550
       ],
       "size": [
-        290,
-        104
+        330,
+        72
       ],
       "flags": {},
-      "order": 12,
+      "order": 9,
       "mode": 0,
       "inputs": [
         {
           "name": "samples",
           "type": "LATENT",
-          "link": 14
+          "link": 8
         },
         {
           "name": "vae",
           "type": "VAE",
-          "link": 15
+          "link": 9
         }
       ],
       "outputs": [
@@ -522,134 +387,172 @@
           "name": "IMAGE",
           "type": "IMAGE",
           "links": [
-            16
+            10
           ]
         }
       ],
       "properties": {
         "Node name for S&R": "VAEDecode"
       },
-      "widgets_values": [],
-      "title": "VAE Decode"
+      "title": "VAE 解码"
     },
     {
       "id": 14,
       "type": "HenjiccOutput",
       "pos": [
-        2550,
-        80
-      ],
-      "size": [
-        290,
+        1610,
         200
       ],
+      "size": [
+        340,
+        260
+      ],
       "flags": {},
-      "order": 13,
+      "order": 10,
       "mode": 0,
       "inputs": [
         {
           "name": "images",
           "type": "IMAGE",
-          "link": 16
+          "link": 10
         }
       ],
       "outputs": [],
       "properties": {
         "Node name for S&R": "HenjiccOutput"
       },
+      "title": "PS 输出 · 新建图层",
       "widgets_values": [
         "generated_layer",
         "normal",
         100,
         false,
         "Anima 1.2 Turbo"
+      ]
+    },
+    {
+      "id": 15,
+      "type": "HenjiccSuperLoader",
+      "pos": [
+        60,
+        120
       ],
-      "title": "PS Output (Generated Layer)"
+      "size": [
+        610,
+        530
+      ],
+      "flags": {},
+      "order": 11,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "media",
+          "label": "素材",
+          "type": "HENJICC_MEDIA",
+          "links": null
+        },
+        {
+          "name": "prompt",
+          "label": "提示词",
+          "type": "STRING",
+          "links": [
+            1
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "HenjiccSuperLoader"
+      },
+      "title": "超级输入 · Anima 二次元",
+      "widgets_values": [
+        "{\"version\":1,\"profile\":\"general\",\"items\":[],\"prompt\":[\"japanese anime illustration, cozy sunlit studio, young artist sketching by a tall window, lush houseplants, warm afternoon light, clean line art, soft cel shading\"]}"
+      ]
+    },
+    {
+      "id": 20,
+      "type": "023e4d0d-b391-5d67-b151-3768e78e085b",
+      "pos": [
+        780,
+        640
+      ],
+      "size": [
+        310,
+        190
+      ],
+      "flags": {},
+      "order": 12,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "depth_image",
+          "type": "IMAGE",
+          "link": 11
+        },
+        {
+          "name": "has_depth",
+          "type": "BOOLEAN",
+          "link": 12
+        },
+        {
+          "name": "model",
+          "type": "MODEL",
+          "link": 13
+        },
+        {
+          "name": "depth_patch",
+          "type": "MODEL_PATCH",
+          "link": 14
+        }
+      ],
+      "outputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "links": [
+            4
+          ]
+        }
+      ],
+      "title": "可选深度控制 (LLLite)",
+      "properties": {}
     }
   ],
   "links": [
     [
       1,
+      15,
+      1,
+      4,
+      0,
+      "STRING"
+    ],
+    [
+      2,
       2,
       0,
       4,
-      0,
+      1,
       "CLIP"
     ],
     [
-      2,
-      4,
-      0,
-      5,
-      0,
-      "CONDITIONING"
-    ],
-    [
       3,
-      6,
+      4,
       0,
-      7,
+      5,
       0,
-      "IMAGE"
+      "CONDITIONING"
     ],
     [
       4,
-      1,
-      0,
-      9,
-      0,
-      "MODEL"
-    ],
-    [
-      5,
-      8,
-      0,
-      9,
-      1,
-      "MODEL_PATCH"
-    ],
-    [
-      6,
-      7,
-      0,
-      9,
-      2,
-      "IMAGE"
-    ],
-    [
-      7,
-      6,
-      2,
-      10,
-      0,
-      "BOOLEAN"
-    ],
-    [
-      8,
-      1,
-      0,
-      10,
-      1,
-      "MODEL"
-    ],
-    [
-      9,
-      9,
-      0,
-      10,
-      2,
-      "MODEL"
-    ],
-    [
-      10,
-      10,
+      20,
       0,
       12,
       0,
       "MODEL"
     ],
     [
-      11,
+      5,
       4,
       0,
       12,
@@ -657,7 +560,7 @@
       "CONDITIONING"
     ],
     [
-      12,
+      6,
       5,
       0,
       12,
@@ -665,7 +568,7 @@
       "CONDITIONING"
     ],
     [
-      13,
+      7,
       11,
       0,
       12,
@@ -673,7 +576,7 @@
       "LATENT"
     ],
     [
-      14,
+      8,
       12,
       0,
       13,
@@ -681,7 +584,7 @@
       "LATENT"
     ],
     [
-      15,
+      9,
       3,
       0,
       13,
@@ -689,24 +592,440 @@
       "VAE"
     ],
     [
-      16,
+      10,
       13,
       0,
       14,
       0,
       "IMAGE"
+    ],
+    [
+      11,
+      6,
+      0,
+      20,
+      0,
+      "IMAGE"
+    ],
+    [
+      12,
+      6,
+      2,
+      20,
+      1,
+      "BOOLEAN"
+    ],
+    [
+      13,
+      1,
+      0,
+      20,
+      2,
+      "MODEL"
+    ],
+    [
+      14,
+      8,
+      0,
+      20,
+      3,
+      "MODEL_PATCH"
     ]
   ],
-  "groups": [],
+  "groups": [
+    {
+      "id": 1,
+      "title": "① 输入",
+      "bounding": [
+        26,
+        34,
+        678,
+        878
+      ],
+      "color": "#2a3b4c",
+      "font_size": 20,
+      "flags": {}
+    },
+    {
+      "id": 2,
+      "title": "② 模型加载",
+      "bounding": [
+        26,
+        904,
+        678,
+        670
+      ],
+      "color": "#33314d",
+      "font_size": 20,
+      "flags": {}
+    },
+    {
+      "id": 3,
+      "title": "③ 编码、深度控制与采样",
+      "bounding": [
+        746,
+        54,
+        798,
+        808
+      ],
+      "color": "#23403c",
+      "font_size": 20,
+      "flags": {}
+    },
+    {
+      "id": 4,
+      "title": "④ 输出到 PS",
+      "bounding": [
+        1576,
+        114,
+        408,
+        378
+      ],
+      "color": "#41344a",
+      "font_size": 20,
+      "flags": {}
+    }
+  ],
   "config": {},
   "extra": {
     "ds": {
-      "scale": 0.75,
+      "scale": 0.51,
       "offset": [
-        40,
-        40
+        14,
+        6
       ]
     }
   },
-  "version": 0.4
+  "version": 0.4,
+  "definitions": {
+    "subgraphs": [
+      {
+        "id": "023e4d0d-b391-5d67-b151-3768e78e085b",
+        "version": 1,
+        "state": {
+          "lastGroupId": 1,
+          "lastNodeId": 10,
+          "lastLinkId": 8,
+          "lastRerouteId": 0
+        },
+        "revision": 0,
+        "config": {},
+        "name": "可选深度控制 (LLLite)",
+        "inputNode": {
+          "id": -10,
+          "bounding": [
+            -170,
+            120,
+            160,
+            140
+          ]
+        },
+        "outputNode": {
+          "id": -20,
+          "bounding": [
+            1230,
+            120,
+            140,
+            80
+          ]
+        },
+        "inputs": [
+          {
+            "id": "077ba12f-f09d-5d3a-97a1-e8a8f381c725",
+            "name": "depth_image",
+            "type": "IMAGE",
+            "linkIds": [
+              1
+            ],
+            "localized_name": "depth_image",
+            "pos": [
+              -30,
+              144
+            ]
+          },
+          {
+            "id": "52c3b8fd-1370-56f9-b3be-62634454307a",
+            "name": "has_depth",
+            "type": "BOOLEAN",
+            "linkIds": [
+              5
+            ],
+            "localized_name": "has_depth",
+            "pos": [
+              -30,
+              166
+            ]
+          },
+          {
+            "id": "a5a49492-49dd-59c7-bb9f-b9af8621649f",
+            "name": "model",
+            "type": "MODEL",
+            "linkIds": [
+              2,
+              6
+            ],
+            "localized_name": "model",
+            "pos": [
+              -30,
+              188
+            ]
+          },
+          {
+            "id": "79f567c3-a2a1-5fd5-914a-ce5439caa34c",
+            "name": "depth_patch",
+            "type": "MODEL_PATCH",
+            "linkIds": [
+              3
+            ],
+            "localized_name": "depth_patch",
+            "pos": [
+              -30,
+              210
+            ]
+          }
+        ],
+        "outputs": [
+          {
+            "id": "68050c29-a7f0-585d-bee9-a6a53cb19c43",
+            "name": "model",
+            "type": "MODEL",
+            "linkIds": [
+              8
+            ],
+            "localized_name": "model",
+            "pos": [
+              1254,
+              144
+            ]
+          }
+        ],
+        "widgets": [],
+        "nodes": [
+          {
+            "id": 7,
+            "type": "ResizeImageMaskNode",
+            "pos": [
+              60,
+              120
+            ],
+            "size": [
+              310,
+              116
+            ],
+            "flags": {},
+            "order": 0,
+            "mode": 0,
+            "inputs": [
+              {
+                "name": "input",
+                "type": "IMAGE,MASK",
+                "link": 1
+              }
+            ],
+            "outputs": [
+              {
+                "name": "resized",
+                "type": "*",
+                "links": [
+                  4
+                ]
+              }
+            ],
+            "properties": {
+              "Node name for S&R": "ResizeImageMaskNode"
+            },
+            "title": "缩放深度图至 ~1MP",
+            "widgets_values": [
+              "scale total pixels",
+              1.0,
+              "lanczos"
+            ]
+          },
+          {
+            "id": 9,
+            "type": "AnimaLLLiteApply",
+            "pos": [
+              440,
+              120
+            ],
+            "size": [
+              320,
+              160
+            ],
+            "flags": {},
+            "order": 1,
+            "mode": 0,
+            "inputs": [
+              {
+                "name": "model",
+                "type": "MODEL",
+                "link": 2
+              },
+              {
+                "name": "model_patch",
+                "type": "MODEL_PATCH",
+                "link": 3
+              },
+              {
+                "name": "image",
+                "type": "IMAGE",
+                "link": 4
+              }
+            ],
+            "outputs": [
+              {
+                "name": "MODEL",
+                "type": "MODEL",
+                "links": [
+                  7
+                ]
+              }
+            ],
+            "properties": {
+              "Node name for S&R": "AnimaLLLiteApply"
+            },
+            "title": "应用 Anima LLLite 深度控制",
+            "widgets_values": [
+              1.0,
+              0.0,
+              1.0
+            ]
+          },
+          {
+            "id": 10,
+            "type": "ComfySwitchNode",
+            "pos": [
+              840,
+              140
+            ],
+            "size": [
+              280,
+              96
+            ],
+            "flags": {},
+            "order": 2,
+            "mode": 0,
+            "inputs": [
+              {
+                "name": "switch",
+                "type": "BOOLEAN",
+                "widget": {
+                  "name": "switch"
+                },
+                "link": 5
+              },
+              {
+                "name": "on_false",
+                "type": "*",
+                "link": 6
+              },
+              {
+                "name": "on_true",
+                "type": "*",
+                "link": 7
+              }
+            ],
+            "outputs": [
+              {
+                "name": "output",
+                "type": "*",
+                "links": [
+                  8
+                ]
+              }
+            ],
+            "properties": {
+              "Node name for S&R": "ComfySwitchNode"
+            },
+            "title": "深度控制懒短路开关",
+            "widgets_values": [
+              0
+            ]
+          }
+        ],
+        "groups": [
+          {
+            "id": 1,
+            "title": "可选深度控制管线（未传入深度图时自动短路跳过）",
+            "bounding": [
+              26,
+              34,
+              1128,
+              278
+            ],
+            "color": "#244234",
+            "font_size": 20,
+            "flags": {}
+          }
+        ],
+        "links": [
+          {
+            "id": 1,
+            "origin_id": -10,
+            "origin_slot": 0,
+            "target_id": 7,
+            "target_slot": 0,
+            "type": "IMAGE"
+          },
+          {
+            "id": 2,
+            "origin_id": -10,
+            "origin_slot": 2,
+            "target_id": 9,
+            "target_slot": 0,
+            "type": "MODEL"
+          },
+          {
+            "id": 3,
+            "origin_id": -10,
+            "origin_slot": 3,
+            "target_id": 9,
+            "target_slot": 1,
+            "type": "MODEL_PATCH"
+          },
+          {
+            "id": 4,
+            "origin_id": 7,
+            "origin_slot": 0,
+            "target_id": 9,
+            "target_slot": 2,
+            "type": "IMAGE"
+          },
+          {
+            "id": 5,
+            "origin_id": -10,
+            "origin_slot": 1,
+            "target_id": 10,
+            "target_slot": 0,
+            "type": "BOOLEAN"
+          },
+          {
+            "id": 6,
+            "origin_id": -10,
+            "origin_slot": 2,
+            "target_id": 10,
+            "target_slot": 1,
+            "type": "MODEL"
+          },
+          {
+            "id": 7,
+            "origin_id": 9,
+            "origin_slot": 0,
+            "target_id": 10,
+            "target_slot": 2,
+            "type": "MODEL"
+          },
+          {
+            "id": 8,
+            "origin_id": 10,
+            "origin_slot": 0,
+            "target_id": -20,
+            "target_slot": 0,
+            "type": "MODEL"
+          }
+        ],
+        "extra": {}
+      }
+    ]
+  }
 }

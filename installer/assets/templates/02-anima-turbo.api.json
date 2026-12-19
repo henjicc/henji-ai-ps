@@ -32,7 +32,10 @@
   "4": {
     "class_type": "CLIPTextEncode",
     "inputs": {
-      "text": "japanese anime illustration, cozy sunlit studio, young artist sketching by a tall window, lush houseplants, warm afternoon light, clean line art, soft cel shading",
+      "text": [
+        "15",
+        1
+      ],
       "clip": [
         "2",
         0
@@ -204,6 +207,15 @@
     },
     "_meta": {
       "title": "PS Output (Generated Layer)"
+    }
+  },
+  "15": {
+    "class_type": "HenjiccSuperLoader",
+    "inputs": {
+      "media": "{\"version\":1,\"profile\":\"general\",\"items\":[],\"prompt\":[\"japanese anime illustration, cozy sunlit studio, young artist sketching by a tall window, lush houseplants, warm afternoon light, clean line art, soft cel shading\"]}"
+    },
+    "_meta": {
+      "title": "超级输入 (二次元提示词)"
     }
   }
 }

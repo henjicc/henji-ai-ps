@@ -32,7 +32,10 @@
   "4": {
     "class_type": "CLIPTextEncode",
     "inputs": {
-      "text": "Cinematic editorial portrait in a sunlit studio, soft golden rim light, natural film grain, sharp focus",
+      "text": [
+        "10",
+        1
+      ],
       "clip": [
         "2",
         0
@@ -126,6 +129,15 @@
     },
     "_meta": {
       "title": "PS Output (Generated Layer)"
+    }
+  },
+  "10": {
+    "class_type": "HenjiccSuperLoader",
+    "inputs": {
+      "media": "{\"version\":1,\"profile\":\"general\",\"items\":[],\"prompt\":[\"Cinematic editorial portrait in a sunlit studio, soft golden rim light, natural film grain, sharp focus\"]}"
+    },
+    "_meta": {
+      "title": "超级输入 (文生图提示词)"
     }
   }
 }

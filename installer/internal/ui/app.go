@@ -92,6 +92,7 @@ type App struct {
 	SlotMatches       *mui.Signal[[]matcher.SlotMatchResult]
 	WorkflowReadiness *mui.Signal[map[string]WorkflowReadiness]
 	PublishedWfs      *mui.Signal[map[string]bool]
+	LocalWfStatus     *mui.Signal[map[string]bridge.LocalWorkflowStatus]
 	FuzzyConfirmed    map[string]map[string]string
 	FuzzyDraft        map[string]*mui.Signal[string]
 	ModelsBusy        *mui.Signal[bool]
@@ -160,6 +161,7 @@ func NewApp(devCfg devsource.Config, payload psdeploy.PayloadSource, skipAutoSca
 		SlotMatches:       mui.NewSignalFunc[[]matcher.SlotMatchResult](nil, nil),
 		WorkflowReadiness: mui.NewSignalFunc[map[string]WorkflowReadiness](map[string]WorkflowReadiness{}, nil),
 		PublishedWfs:      mui.NewSignalFunc[map[string]bool](map[string]bool{}, nil),
+		LocalWfStatus:     mui.NewSignalFunc[map[string]bridge.LocalWorkflowStatus](map[string]bridge.LocalWorkflowStatus{}, nil),
 		FuzzyConfirmed:    map[string]map[string]string{},
 		FuzzyDraft:        map[string]*mui.Signal[string]{},
 		ModelsBusy:        mui.NewSignal(false),
@@ -217,6 +219,7 @@ func (a *App) SetComfyInstance(inst *comfydetect.ComfyInstance, persist bool) {
 		a.ComfyLauncherPick.Set("")
 		a.ComfyMountedDirs.Set(nil)
 		a.PublishedWfs.Set(map[string]bool{})
+		a.LocalWfStatus.Set(map[string]bridge.LocalWorkflowStatus{})
 	}
 	a.RefreshWorkflowMatches()
 }
@@ -237,11 +240,14 @@ func (a *App) RefreshWorkflowMatches() {
 	if len(a.ManifestData.Workflows) == 0 {
 		a.SlotMatches.Set(nil)
 		a.WorkflowReadiness.Set(map[string]WorkflowReadiness{})
+		a.LocalWfStatus.Set(map[string]bridge.LocalWorkflowStatus{})
 		return
 	}
 	var localIndex map[string][]matcher.LocalWeight
-	if inst := a.ComfyInstance.Peek(); inst != nil {
+	inst := a.ComfyInstance.Peek()
+	if inst != nil {
 		localIndex = matcher.IndexLocalModels(inst.ModelsDir, inst.ExtraPathsFile)
+		a.PublishedWfs.Set(bridge.ListPublishedIDs(inst.WorkflowStoreDir))
 	}
 
 	selected := a.currentWorkflow()
@@ -251,6 +257,7 @@ func (a *App) RefreshWorkflowMatches() {
 	}
 
 	readinessMap := make(map[string]WorkflowReadiness, len(a.ManifestData.Workflows))
+	localStatusMap := make(map[string]bridge.LocalWorkflowStatus, len(a.ManifestData.Workflows))
 	var selectedMatches []matcher.SlotMatchResult
 
 	for _, wf := range a.ManifestData.Workflows {
@@ -271,12 +278,16 @@ func (a *App) RefreshWorkflowMatches() {
 			}
 		}
 		readinessMap[wf.ID] = r
+		if inst != nil {
+			localStatusMap[wf.ID] = bridge.InspectLocalWorkflow(inst.WorkflowStoreDir, wf)
+		}
 		if wf.ID == selectedID {
 			selectedMatches = matches
 		}
 	}
 
 	a.WorkflowReadiness.Set(readinessMap)
+	a.LocalWfStatus.Set(localStatusMap)
 	a.SlotMatches.Set(selectedMatches)
 }
 

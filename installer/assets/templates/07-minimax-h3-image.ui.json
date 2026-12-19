@@ -1,19 +1,19 @@
 {
-  "id": "00000000-0000-0000-0000-000000000000",
+  "id": "b0f965de-ea78-5644-9c5d-b348e00517f6",
   "revision": 0,
-  "last_node_id": 19,
-  "last_link_id": 40,
+  "last_node_id": 30,
+  "last_link_id": 18,
   "nodes": [
     {
       "id": 1,
       "type": "HenjiccSuperLoader",
       "pos": [
         60,
-        80
+        120
       ],
       "size": [
-        340,
-        248
+        610,
+        530
       ],
       "flags": {},
       "order": 0,
@@ -22,70 +22,47 @@
       "outputs": [
         {
           "name": "media",
+          "label": "素材",
           "type": "HENJICC_MEDIA",
           "links": [
-            1
+            12
           ]
         },
         {
           "name": "prompt",
+          "label": "提示词",
           "type": "STRING",
           "links": [
-            10
+            13
           ]
         },
         {
           "name": "has_images",
+          "label": "含有图片",
           "type": "BOOLEAN",
           "links": [
-            3,
-            6
+            14
           ]
-        },
-        {
-          "name": "first_last",
-          "type": "BOOLEAN",
-          "links": null
-        },
-        {
-          "name": "Preset size",
-          "type": "HENJICC_PRESET",
-          "links": null
-        },
-        {
-          "name": "Primary image",
-          "type": "IMAGE",
-          "links": null
-        },
-        {
-          "name": "Primary mask",
-          "type": "MASK",
-          "links": null
-        },
-        {
-          "name": "Has mask",
-          "type": "BOOLEAN",
-          "links": null
         }
       ],
       "properties": {
         "Node name for S&R": "HenjiccSuperLoader"
       },
+      "title": "超级输入 · MiniMax H3 (最高 16 图)",
       "widgets_values": [
         "{\"version\":1,\"profile\":\"general\",\"ref_format\":\"picture_1\",\"items\":[],\"prompt\":[]}"
-      ],
-      "title": "PS Super Input (MiniMax H3 T2I + 16-Ref Edit)"
+      ]
     },
     {
       "id": 2,
       "type": "UNETLoader",
       "pos": [
         60,
-        376
+        770
       ],
       "size": [
-        340,
-        104
+        610,
+        96
       ],
       "flags": {},
       "order": 1,
@@ -96,30 +73,30 @@
           "name": "MODEL",
           "type": "MODEL",
           "links": [
-            30,
-            32
+            1,
+            3
           ]
         }
       ],
       "properties": {
         "Node name for S&R": "UNETLoader"
       },
+      "title": "主模型 · MiniMax H3 (W4A8)",
       "widgets_values": [
         "minimax_h3_image_pruned_w4a8.safetensors",
         "default"
-      ],
-      "title": "Load MiniMax H3 Image (W4A8)"
+      ]
     },
     {
       "id": 3,
       "type": "CLIPLoader",
       "pos": [
         60,
-        528
+        930
       ],
       "size": [
-        340,
-        128
+        610,
+        114
       ],
       "flags": {},
       "order": 2,
@@ -130,30 +107,30 @@
           "name": "CLIP",
           "type": "CLIP",
           "links": [
-            9
+            17
           ]
         }
       ],
       "properties": {
         "Node name for S&R": "CLIPLoader"
       },
+      "title": "文本编码器 · Qwen3-VL-32B",
       "widgets_values": [
         "qwen3vl_32b_minimax_h3_int8_convrot.safetensors",
         "minimax",
         "default"
-      ],
-      "title": "Load Qwen3-VL-32B MiniMax CLIP (INT8)"
+      ]
     },
     {
       "id": 4,
       "type": "VAELoader",
       "pos": [
         60,
-        704
+        1110
       ],
       "size": [
-        340,
-        90
+        610,
+        72
       ],
       "flags": {},
       "order": 3,
@@ -164,230 +141,32 @@
           "name": "VAE",
           "type": "VAE",
           "links": [
-            13,
-            39
+            10,
+            18
           ]
         }
       ],
       "properties": {
         "Node name for S&R": "VAELoader"
       },
+      "title": "VAE · MiniMax H3",
       "widgets_values": [
         "minimax_h3_image_vae_fp16.safetensors"
-      ],
-      "title": "Load MiniMax H3 VAE"
-    },
-    {
-      "id": 5,
-      "type": "HenjiccQwenReferenceList",
-      "pos": [
-        490,
-        80
-      ],
-      "size": [
-        290,
-        152
-      ],
-      "flags": {},
-      "order": 4,
-      "mode": 0,
-      "inputs": [
-        {
-          "name": "media",
-          "type": "HENJICC_MEDIA",
-          "link": 1
-        }
-      ],
-      "outputs": [
-        {
-          "name": "images",
-          "type": "IMAGE",
-          "links": [
-            2
-          ]
-        },
-        {
-          "name": "text_mode",
-          "type": "BOOLEAN",
-          "links": null
-        },
-        {
-          "name": "first_image",
-          "type": "IMAGE",
-          "links": null
-        },
-        {
-          "name": "prompt",
-          "type": "STRING",
-          "links": null
-        }
-      ],
-      "properties": {
-        "Node name for S&R": "HenjiccQwenReferenceList"
-      },
-      "widgets_values": [
-        4.0,
-        "32",
-        false
-      ],
-      "title": "Prepare Reference Images (4MP / 32px)"
-    },
-    {
-      "id": 6,
-      "type": "HenjiccImageListToSlots",
-      "pos": [
-        890,
-        80
-      ],
-      "size": [
-        290,
-        440
-      ],
-      "flags": {},
-      "order": 5,
-      "mode": 0,
-      "inputs": [
-        {
-          "name": "images",
-          "type": "IMAGE",
-          "link": 2
-        }
-      ],
-      "outputs": [
-        {
-          "name": "image_1",
-          "type": "IMAGE",
-          "links": [
-            14
-          ]
-        },
-        {
-          "name": "image_2",
-          "type": "IMAGE",
-          "links": [
-            15
-          ]
-        },
-        {
-          "name": "image_3",
-          "type": "IMAGE",
-          "links": [
-            16
-          ]
-        },
-        {
-          "name": "image_4",
-          "type": "IMAGE",
-          "links": [
-            17
-          ]
-        },
-        {
-          "name": "image_5",
-          "type": "IMAGE",
-          "links": [
-            18
-          ]
-        },
-        {
-          "name": "image_6",
-          "type": "IMAGE",
-          "links": [
-            19
-          ]
-        },
-        {
-          "name": "image_7",
-          "type": "IMAGE",
-          "links": [
-            20
-          ]
-        },
-        {
-          "name": "image_8",
-          "type": "IMAGE",
-          "links": [
-            21
-          ]
-        },
-        {
-          "name": "image_9",
-          "type": "IMAGE",
-          "links": [
-            22
-          ]
-        },
-        {
-          "name": "image_10",
-          "type": "IMAGE",
-          "links": [
-            23
-          ]
-        },
-        {
-          "name": "image_11",
-          "type": "IMAGE",
-          "links": [
-            24
-          ]
-        },
-        {
-          "name": "image_12",
-          "type": "IMAGE",
-          "links": [
-            25
-          ]
-        },
-        {
-          "name": "image_13",
-          "type": "IMAGE",
-          "links": [
-            26
-          ]
-        },
-        {
-          "name": "image_14",
-          "type": "IMAGE",
-          "links": [
-            27
-          ]
-        },
-        {
-          "name": "image_15",
-          "type": "IMAGE",
-          "links": [
-            28
-          ]
-        },
-        {
-          "name": "image_16",
-          "type": "IMAGE",
-          "links": [
-            29
-          ]
-        }
-      ],
-      "properties": {
-        "Node name for S&R": "HenjiccImageListToSlots"
-      },
-      "widgets_values": [
-        true
-      ],
-      "title": "Unpack Up to 16 Reference Slots"
+      ]
     },
     {
       "id": 7,
       "type": "PrimitiveInt",
       "pos": [
-        60,
-        842
+        780,
+        490
       ],
       "size": [
-        290,
-        90
+        330,
+        78
       ],
       "flags": {},
-      "order": 6,
+      "order": 4,
       "mode": 0,
       "inputs": [],
       "outputs": [
@@ -395,32 +174,32 @@
           "name": "INT",
           "type": "INT",
           "links": [
-            4
+            15
           ]
         }
       ],
       "properties": {
         "Node name for S&R": "PrimitiveInt"
       },
+      "title": "文生图宽度 (2048 · 32倍数)",
       "widgets_values": [
         2048,
         "randomize"
-      ],
-      "title": "T2I Width (32px Grid)"
+      ]
     },
     {
       "id": 8,
       "type": "PrimitiveInt",
       "pos": [
-        60,
-        980
+        780,
+        630
       ],
       "size": [
-        290,
-        90
+        330,
+        78
       ],
       "flags": {},
-      "order": 7,
+      "order": 5,
       "mode": 0,
       "inputs": [],
       "outputs": [
@@ -428,335 +207,43 @@
           "name": "INT",
           "type": "INT",
           "links": [
-            7
+            16
           ]
         }
       ],
       "properties": {
         "Node name for S&R": "PrimitiveInt"
       },
+      "title": "文生图高度 (2048 · 32倍数)",
       "widgets_values": [
         2048,
         "randomize"
-      ],
-      "title": "T2I Height (32px Grid)"
-    },
-    {
-      "id": 9,
-      "type": "PrimitiveInt",
-      "pos": [
-        60,
-        1118
-      ],
-      "size": [
-        290,
-        90
-      ],
-      "flags": {},
-      "order": 8,
-      "mode": 0,
-      "inputs": [],
-      "outputs": [
-        {
-          "name": "INT",
-          "type": "INT",
-          "links": [
-            5,
-            8
-          ]
-        }
-      ],
-      "properties": {
-        "Node name for S&R": "PrimitiveInt"
-      },
-      "widgets_values": [
-        0,
-        "randomize"
-      ],
-      "title": "Auto Size (0 = Match Picture 1)"
-    },
-    {
-      "id": 10,
-      "type": "ComfySwitchNode",
-      "pos": [
-        490,
-        280
-      ],
-      "size": [
-        290,
-        128
-      ],
-      "flags": {},
-      "order": 9,
-      "mode": 0,
-      "inputs": [
-        {
-          "name": "switch",
-          "type": "BOOLEAN",
-          "widget": {
-            "name": "switch"
-          },
-          "link": 3
-        },
-        {
-          "name": "on_false",
-          "type": "*",
-          "link": 4
-        },
-        {
-          "name": "on_true",
-          "type": "*",
-          "link": 5
-        }
-      ],
-      "outputs": [
-        {
-          "name": "output",
-          "type": "*",
-          "links": [
-            11
-          ]
-        }
-      ],
-      "properties": {
-        "Node name for S&R": "ComfySwitchNode"
-      },
-      "widgets_values": [
-        false
-      ],
-      "title": "Route Width (T2I vs Auto Edit)"
-    },
-    {
-      "id": 11,
-      "type": "ComfySwitchNode",
-      "pos": [
-        490,
-        456
-      ],
-      "size": [
-        290,
-        128
-      ],
-      "flags": {},
-      "order": 10,
-      "mode": 0,
-      "inputs": [
-        {
-          "name": "switch",
-          "type": "BOOLEAN",
-          "widget": {
-            "name": "switch"
-          },
-          "link": 6
-        },
-        {
-          "name": "on_false",
-          "type": "*",
-          "link": 7
-        },
-        {
-          "name": "on_true",
-          "type": "*",
-          "link": 8
-        }
-      ],
-      "outputs": [
-        {
-          "name": "output",
-          "type": "*",
-          "links": [
-            12
-          ]
-        }
-      ],
-      "properties": {
-        "Node name for S&R": "ComfySwitchNode"
-      },
-      "widgets_values": [
-        false
-      ],
-      "title": "Route Height (T2I vs Auto Edit)"
-    },
-    {
-      "id": 12,
-      "type": "MiniMaxH3ImageConditioning",
-      "pos": [
-        1290,
-        80
-      ],
-      "size": [
-        340,
-        560
-      ],
-      "flags": {},
-      "order": 11,
-      "mode": 0,
-      "inputs": [
-        {
-          "name": "clip",
-          "type": "CLIP",
-          "link": 9
-        },
-        {
-          "name": "prompt",
-          "type": "STRING",
-          "widget": {
-            "name": "prompt"
-          },
-          "link": 10
-        },
-        {
-          "name": "width",
-          "type": "INT",
-          "widget": {
-            "name": "width"
-          },
-          "link": 11
-        },
-        {
-          "name": "height",
-          "type": "INT",
-          "widget": {
-            "name": "height"
-          },
-          "link": 12
-        },
-        {
-          "name": "vae",
-          "type": "VAE",
-          "link": 13
-        },
-        {
-          "name": "images.image_1",
-          "type": "IMAGE",
-          "link": 14
-        },
-        {
-          "name": "images.image_2",
-          "type": "IMAGE",
-          "link": 15
-        },
-        {
-          "name": "images.image_3",
-          "type": "IMAGE",
-          "link": 16
-        },
-        {
-          "name": "images.image_4",
-          "type": "IMAGE",
-          "link": 17
-        },
-        {
-          "name": "images.image_5",
-          "type": "IMAGE",
-          "link": 18
-        },
-        {
-          "name": "images.image_6",
-          "type": "IMAGE",
-          "link": 19
-        },
-        {
-          "name": "images.image_7",
-          "type": "IMAGE",
-          "link": 20
-        },
-        {
-          "name": "images.image_8",
-          "type": "IMAGE",
-          "link": 21
-        },
-        {
-          "name": "images.image_9",
-          "type": "IMAGE",
-          "link": 22
-        },
-        {
-          "name": "images.image_10",
-          "type": "IMAGE",
-          "link": 23
-        },
-        {
-          "name": "images.image_11",
-          "type": "IMAGE",
-          "link": 24
-        },
-        {
-          "name": "images.image_12",
-          "type": "IMAGE",
-          "link": 25
-        },
-        {
-          "name": "images.image_13",
-          "type": "IMAGE",
-          "link": 26
-        },
-        {
-          "name": "images.image_14",
-          "type": "IMAGE",
-          "link": 27
-        },
-        {
-          "name": "images.image_15",
-          "type": "IMAGE",
-          "link": 28
-        },
-        {
-          "name": "images.image_16",
-          "type": "IMAGE",
-          "link": 29
-        }
-      ],
-      "outputs": [
-        {
-          "name": "positive",
-          "type": "CONDITIONING",
-          "links": [
-            31
-          ]
-        },
-        {
-          "name": "LATENT",
-          "type": "LATENT",
-          "links": [
-            37
-          ]
-        }
-      ],
-      "properties": {
-        "Node name for S&R": "MiniMaxH3ImageConditioning"
-      },
-      "widgets_values": [
-        "",
-        0,
-        0
-      ],
-      "title": "MiniMax H3 Image Conditioning (Auto T2I / 16-Ref Edit)"
+      ]
     },
     {
       "id": 13,
       "type": "BasicGuider",
       "pos": [
-        1720,
-        80
+        1200,
+        140
       ],
       "size": [
-        290,
-        104
+        300,
+        84
       ],
       "flags": {},
-      "order": 12,
+      "order": 6,
       "mode": 0,
       "inputs": [
         {
           "name": "model",
           "type": "MODEL",
-          "link": 30
+          "link": 1
         },
         {
           "name": "conditioning",
           "type": "CONDITIONING",
-          "link": 31
+          "link": 2
         }
       ],
       "outputs": [
@@ -764,35 +251,34 @@
           "name": "GUIDER",
           "type": "GUIDER",
           "links": [
-            34
+            5
           ]
         }
       ],
       "properties": {
         "Node name for S&R": "BasicGuider"
       },
-      "widgets_values": [],
-      "title": "Basic Guider (Native CFG=1)"
+      "title": "Basic 引导器 (CFG=1)"
     },
     {
       "id": 14,
       "type": "BasicScheduler",
       "pos": [
-        490,
-        632
+        1200,
+        290
       ],
       "size": [
-        290,
-        152
+        300,
+        116
       ],
       "flags": {},
-      "order": 13,
+      "order": 7,
       "mode": 0,
       "inputs": [
         {
           "name": "model",
           "type": "MODEL",
-          "link": 32
+          "link": 3
         }
       ],
       "outputs": [
@@ -800,33 +286,33 @@
           "name": "SIGMAS",
           "type": "SIGMAS",
           "links": [
-            36
+            7
           ]
         }
       ],
       "properties": {
         "Node name for S&R": "BasicScheduler"
       },
+      "title": "6步原生 PDD 调度器",
       "widgets_values": [
         "simple",
         6,
         1.0
-      ],
-      "title": "Native 6-Step PDD Scheduler"
+      ]
     },
     {
       "id": 15,
       "type": "SamplerLCM",
       "pos": [
-        60,
-        1256
+        1200,
+        480
       ],
       "size": [
-        290,
-        128
+        300,
+        116
       ],
       "flags": {},
-      "order": 14,
+      "order": 8,
       "mode": 0,
       "inputs": [],
       "outputs": [
@@ -834,33 +320,33 @@
           "name": "SAMPLER",
           "type": "SAMPLER",
           "links": [
-            35
+            6
           ]
         }
       ],
       "properties": {
         "Node name for S&R": "SamplerLCM"
       },
+      "title": "LCM 防涂抹采样器",
       "widgets_values": [
         1.0,
         1.0,
         0.0
-      ],
-      "title": "SamplerLCM (Anti-Smudge Crisp Detail)"
+      ]
     },
     {
       "id": 16,
       "type": "RandomNoise",
       "pos": [
-        60,
-        1432
+        1200,
+        670
       ],
       "size": [
-        290,
-        90
+        300,
+        96
       ],
       "flags": {},
-      "order": 15,
+      "order": 9,
       "mode": 0,
       "inputs": [],
       "outputs": [
@@ -868,58 +354,58 @@
           "name": "NOISE",
           "type": "NOISE",
           "links": [
-            33
+            4
           ]
         }
       ],
       "properties": {
         "Node name for S&R": "RandomNoise"
       },
+      "title": "随机种子",
       "widgets_values": [
         42,
         "randomize"
-      ],
-      "title": "Random Noise"
+      ]
     },
     {
       "id": 17,
       "type": "SamplerCustomAdvanced",
       "pos": [
-        2120,
-        80
+        1590,
+        220
       ],
       "size": [
-        290,
-        176
+        320,
+        152
       ],
       "flags": {},
-      "order": 16,
+      "order": 10,
       "mode": 0,
       "inputs": [
         {
           "name": "noise",
           "type": "NOISE",
-          "link": 33
+          "link": 4
         },
         {
           "name": "guider",
           "type": "GUIDER",
-          "link": 34
+          "link": 5
         },
         {
           "name": "sampler",
           "type": "SAMPLER",
-          "link": 35
+          "link": 6
         },
         {
           "name": "sigmas",
           "type": "SIGMAS",
-          "link": 36
+          "link": 7
         },
         {
           "name": "latent_image",
           "type": "LATENT",
-          "link": 37
+          "link": 8
         }
       ],
       "outputs": [
@@ -927,7 +413,7 @@
           "name": "output",
           "type": "LATENT",
           "links": [
-            38
+            9
           ]
         },
         {
@@ -939,33 +425,32 @@
       "properties": {
         "Node name for S&R": "SamplerCustomAdvanced"
       },
-      "widgets_values": [],
-      "title": "Sampler Custom Advanced (MiniMax H3 6-Step)"
+      "title": "高级采样器 · 6步高分"
     },
     {
       "id": 18,
       "type": "VAEDecode",
       "pos": [
-        2520,
-        80
+        1590,
+        460
       ],
       "size": [
-        290,
-        104
+        320,
+        72
       ],
       "flags": {},
-      "order": 17,
+      "order": 11,
       "mode": 0,
       "inputs": [
         {
           "name": "samples",
           "type": "LATENT",
-          "link": 38
+          "link": 9
         },
         {
           "name": "vae",
           "type": "VAE",
-          "link": 39
+          "link": 10
         }
       ],
       "outputs": [
@@ -973,41 +458,41 @@
           "name": "IMAGE",
           "type": "IMAGE",
           "links": [
-            40
+            11
           ]
         }
       ],
       "properties": {
         "Node name for S&R": "VAEDecode"
       },
-      "widgets_values": [],
-      "title": "VAE Decode"
+      "title": "VAE 解码"
     },
     {
       "id": 19,
       "type": "HenjiccOutput",
       "pos": [
-        2920,
-        80
+        2010,
+        220
       ],
       "size": [
-        290,
-        224
+        340,
+        270
       ],
       "flags": {},
-      "order": 18,
+      "order": 12,
       "mode": 0,
       "inputs": [
         {
           "name": "images",
           "type": "IMAGE",
-          "link": 40
+          "link": 11
         }
       ],
       "outputs": [],
       "properties": {
         "Node name for S&R": "HenjiccOutput"
       },
+      "title": "PS 输出 · 生成 / 编辑",
       "widgets_values": [
         "edit_result",
         "auto",
@@ -1015,245 +500,82 @@
         100,
         false,
         "MiniMax H3 Image"
+      ]
+    },
+    {
+      "id": 30,
+      "type": "ea857444-9117-5a9f-9b79-0b6ab9bbb4d5",
+      "pos": [
+        780,
+        140
       ],
-      "title": "PS Output (Edit / Generate)"
+      "size": [
+        330,
+        270
+      ],
+      "flags": {},
+      "order": 13,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "media",
+          "type": "HENJICC_MEDIA",
+          "link": 12
+        },
+        {
+          "name": "prompt",
+          "type": "STRING",
+          "link": 13
+        },
+        {
+          "name": "has_images",
+          "type": "BOOLEAN",
+          "link": 14
+        },
+        {
+          "name": "t2i_width",
+          "type": "INT",
+          "link": 15
+        },
+        {
+          "name": "t2i_height",
+          "type": "INT",
+          "link": 16
+        },
+        {
+          "name": "clip",
+          "type": "CLIP",
+          "link": 17
+        },
+        {
+          "name": "vae",
+          "type": "VAE",
+          "link": 18
+        }
+      ],
+      "outputs": [
+        {
+          "name": "positive",
+          "type": "CONDITIONING",
+          "links": [
+            2
+          ]
+        },
+        {
+          "name": "latent",
+          "type": "LATENT",
+          "links": [
+            8
+          ]
+        }
+      ],
+      "title": "MiniMax 16图参考与条件编码",
+      "properties": {}
     }
   ],
   "links": [
     [
       1,
-      1,
-      0,
-      5,
-      0,
-      "HENJICC_MEDIA"
-    ],
-    [
-      2,
-      5,
-      0,
-      6,
-      0,
-      "IMAGE"
-    ],
-    [
-      3,
-      1,
-      2,
-      10,
-      0,
-      "BOOLEAN"
-    ],
-    [
-      4,
-      7,
-      0,
-      10,
-      1,
-      "INT"
-    ],
-    [
-      5,
-      9,
-      0,
-      10,
-      2,
-      "INT"
-    ],
-    [
-      6,
-      1,
-      2,
-      11,
-      0,
-      "BOOLEAN"
-    ],
-    [
-      7,
-      8,
-      0,
-      11,
-      1,
-      "INT"
-    ],
-    [
-      8,
-      9,
-      0,
-      11,
-      2,
-      "INT"
-    ],
-    [
-      9,
-      3,
-      0,
-      12,
-      0,
-      "CLIP"
-    ],
-    [
-      10,
-      1,
-      1,
-      12,
-      1,
-      "STRING"
-    ],
-    [
-      11,
-      10,
-      0,
-      12,
-      2,
-      "INT"
-    ],
-    [
-      12,
-      11,
-      0,
-      12,
-      3,
-      "INT"
-    ],
-    [
-      13,
-      4,
-      0,
-      12,
-      4,
-      "VAE"
-    ],
-    [
-      14,
-      6,
-      0,
-      12,
-      5,
-      "IMAGE"
-    ],
-    [
-      15,
-      6,
-      1,
-      12,
-      6,
-      "IMAGE"
-    ],
-    [
-      16,
-      6,
-      2,
-      12,
-      7,
-      "IMAGE"
-    ],
-    [
-      17,
-      6,
-      3,
-      12,
-      8,
-      "IMAGE"
-    ],
-    [
-      18,
-      6,
-      4,
-      12,
-      9,
-      "IMAGE"
-    ],
-    [
-      19,
-      6,
-      5,
-      12,
-      10,
-      "IMAGE"
-    ],
-    [
-      20,
-      6,
-      6,
-      12,
-      11,
-      "IMAGE"
-    ],
-    [
-      21,
-      6,
-      7,
-      12,
-      12,
-      "IMAGE"
-    ],
-    [
-      22,
-      6,
-      8,
-      12,
-      13,
-      "IMAGE"
-    ],
-    [
-      23,
-      6,
-      9,
-      12,
-      14,
-      "IMAGE"
-    ],
-    [
-      24,
-      6,
-      10,
-      12,
-      15,
-      "IMAGE"
-    ],
-    [
-      25,
-      6,
-      11,
-      12,
-      16,
-      "IMAGE"
-    ],
-    [
-      26,
-      6,
-      12,
-      12,
-      17,
-      "IMAGE"
-    ],
-    [
-      27,
-      6,
-      13,
-      12,
-      18,
-      "IMAGE"
-    ],
-    [
-      28,
-      6,
-      14,
-      12,
-      19,
-      "IMAGE"
-    ],
-    [
-      29,
-      6,
-      15,
-      12,
-      20,
-      "IMAGE"
-    ],
-    [
-      30,
       2,
       0,
       13,
@@ -1261,15 +583,15 @@
       "MODEL"
     ],
     [
-      31,
-      12,
+      2,
+      30,
       0,
       13,
       1,
       "CONDITIONING"
     ],
     [
-      32,
+      3,
       2,
       0,
       14,
@@ -1277,7 +599,7 @@
       "MODEL"
     ],
     [
-      33,
+      4,
       16,
       0,
       17,
@@ -1285,7 +607,7 @@
       "NOISE"
     ],
     [
-      34,
+      5,
       13,
       0,
       17,
@@ -1293,7 +615,7 @@
       "GUIDER"
     ],
     [
-      35,
+      6,
       15,
       0,
       17,
@@ -1301,7 +623,7 @@
       "SAMPLER"
     ],
     [
-      36,
+      7,
       14,
       0,
       17,
@@ -1309,15 +631,15 @@
       "SIGMAS"
     ],
     [
-      37,
-      12,
+      8,
+      30,
       1,
       17,
       4,
       "LATENT"
     ],
     [
-      38,
+      9,
       17,
       0,
       18,
@@ -1325,7 +647,7 @@
       "LATENT"
     ],
     [
-      39,
+      10,
       4,
       0,
       18,
@@ -1333,24 +655,1049 @@
       "VAE"
     ],
     [
-      40,
+      11,
       18,
       0,
       19,
       0,
       "IMAGE"
+    ],
+    [
+      12,
+      1,
+      0,
+      30,
+      0,
+      "HENJICC_MEDIA"
+    ],
+    [
+      13,
+      1,
+      1,
+      30,
+      1,
+      "STRING"
+    ],
+    [
+      14,
+      1,
+      2,
+      30,
+      2,
+      "BOOLEAN"
+    ],
+    [
+      15,
+      7,
+      0,
+      30,
+      3,
+      "INT"
+    ],
+    [
+      16,
+      8,
+      0,
+      30,
+      4,
+      "INT"
+    ],
+    [
+      17,
+      3,
+      0,
+      30,
+      5,
+      "CLIP"
+    ],
+    [
+      18,
+      4,
+      0,
+      30,
+      6,
+      "VAE"
     ]
   ],
-  "groups": [],
+  "groups": [
+    {
+      "id": 1,
+      "title": "① 输入",
+      "bounding": [
+        26,
+        34,
+        678,
+        648
+      ],
+      "color": "#2a3b4c",
+      "font_size": 20,
+      "flags": {}
+    },
+    {
+      "id": 2,
+      "title": "② 模型加载",
+      "bounding": [
+        26,
+        684,
+        678,
+        530
+      ],
+      "color": "#33314d",
+      "font_size": 20,
+      "flags": {}
+    },
+    {
+      "id": 3,
+      "title": "③ 16 图参考与 6 步采样",
+      "bounding": [
+        746,
+        54,
+        1198,
+        744
+      ],
+      "color": "#23403c",
+      "font_size": 20,
+      "flags": {}
+    },
+    {
+      "id": 4,
+      "title": "④ 输出到 PS",
+      "bounding": [
+        1976,
+        134,
+        408,
+        388
+      ],
+      "color": "#41344a",
+      "font_size": 20,
+      "flags": {}
+    }
+  ],
   "config": {},
   "extra": {
     "ds": {
-      "scale": 0.75,
+      "scale": 0.59,
       "offset": [
-        40,
-        40
+        14,
+        6
       ]
     }
   },
-  "version": 0.4
+  "version": 0.4,
+  "definitions": {
+    "subgraphs": [
+      {
+        "id": "ea857444-9117-5a9f-9b79-0b6ab9bbb4d5",
+        "version": 1,
+        "state": {
+          "lastGroupId": 1,
+          "lastNodeId": 12,
+          "lastLinkId": 31,
+          "lastRerouteId": 0
+        },
+        "revision": 0,
+        "config": {},
+        "name": "MiniMax 16图参考与条件编码",
+        "inputNode": {
+          "id": -10,
+          "bounding": [
+            -170,
+            120,
+            160,
+            212
+          ]
+        },
+        "outputNode": {
+          "id": -20,
+          "bounding": [
+            1310,
+            120,
+            140,
+            92
+          ]
+        },
+        "inputs": [
+          {
+            "id": "f78b067d-607c-5c60-a1cb-987f8d46b70b",
+            "name": "media",
+            "type": "HENJICC_MEDIA",
+            "linkIds": [
+              1
+            ],
+            "localized_name": "media",
+            "pos": [
+              -30,
+              144
+            ]
+          },
+          {
+            "id": "ea6ef40b-1821-59fc-8075-2510860370c3",
+            "name": "prompt",
+            "type": "STRING",
+            "linkIds": [
+              11
+            ],
+            "localized_name": "prompt",
+            "pos": [
+              -30,
+              166
+            ]
+          },
+          {
+            "id": "988144d0-13c5-549e-a6e6-c69934c34bd7",
+            "name": "has_images",
+            "type": "BOOLEAN",
+            "linkIds": [
+              3,
+              6
+            ],
+            "localized_name": "has_images",
+            "pos": [
+              -30,
+              188
+            ]
+          },
+          {
+            "id": "941036d0-b8e5-53bd-aadd-db73cf526c9f",
+            "name": "t2i_width",
+            "type": "INT",
+            "linkIds": [
+              4
+            ],
+            "localized_name": "t2i_width",
+            "pos": [
+              -30,
+              210
+            ]
+          },
+          {
+            "id": "caca2ce7-efc0-55b8-ab0b-93903284c6c7",
+            "name": "t2i_height",
+            "type": "INT",
+            "linkIds": [
+              7
+            ],
+            "localized_name": "t2i_height",
+            "pos": [
+              -30,
+              232
+            ]
+          },
+          {
+            "id": "8f3e98d5-032f-5595-aeff-7f79cdeab218",
+            "name": "clip",
+            "type": "CLIP",
+            "linkIds": [
+              9
+            ],
+            "localized_name": "clip",
+            "pos": [
+              -30,
+              254
+            ]
+          },
+          {
+            "id": "24f657ce-8ea5-5aa4-af65-82f73ad2c3c6",
+            "name": "vae",
+            "type": "VAE",
+            "linkIds": [
+              10
+            ],
+            "localized_name": "vae",
+            "pos": [
+              -30,
+              276
+            ]
+          }
+        ],
+        "outputs": [
+          {
+            "id": "0f4cffb7-062a-5fd2-a424-a1ec45411d38",
+            "name": "positive",
+            "type": "CONDITIONING",
+            "linkIds": [
+              30
+            ],
+            "localized_name": "positive",
+            "pos": [
+              1334,
+              144
+            ]
+          },
+          {
+            "id": "13372161-514f-553a-b6c4-ec8009465af8",
+            "name": "latent",
+            "type": "LATENT",
+            "linkIds": [
+              31
+            ],
+            "localized_name": "latent",
+            "pos": [
+              1334,
+              166
+            ]
+          }
+        ],
+        "widgets": [],
+        "nodes": [
+          {
+            "id": 5,
+            "type": "HenjiccQwenReferenceList",
+            "pos": [
+              60,
+              120
+            ],
+            "size": [
+              310,
+              140
+            ],
+            "flags": {},
+            "order": 0,
+            "mode": 0,
+            "inputs": [
+              {
+                "name": "media",
+                "type": "HENJICC_MEDIA",
+                "link": 1
+              }
+            ],
+            "outputs": [
+              {
+                "name": "images",
+                "type": "IMAGE",
+                "links": [
+                  2
+                ]
+              },
+              {
+                "name": "text_mode",
+                "type": "BOOLEAN",
+                "links": null
+              },
+              {
+                "name": "first_image",
+                "type": "IMAGE",
+                "links": null
+              },
+              {
+                "name": "prompt",
+                "type": "STRING",
+                "links": null
+              }
+            ],
+            "properties": {
+              "Node name for S&R": "HenjiccQwenReferenceList"
+            },
+            "title": "预处理参考图 (4MP / 32px)",
+            "widgets_values": [
+              4.0,
+              "32",
+              false
+            ]
+          },
+          {
+            "id": 6,
+            "type": "HenjiccImageListToSlots",
+            "pos": [
+              450,
+              120
+            ],
+            "size": [
+              260,
+              380
+            ],
+            "flags": {},
+            "order": 1,
+            "mode": 0,
+            "inputs": [
+              {
+                "name": "images",
+                "type": "IMAGE",
+                "link": 2
+              }
+            ],
+            "outputs": [
+              {
+                "name": "image_1",
+                "type": "IMAGE",
+                "links": [
+                  14
+                ]
+              },
+              {
+                "name": "image_2",
+                "type": "IMAGE",
+                "links": [
+                  15
+                ]
+              },
+              {
+                "name": "image_3",
+                "type": "IMAGE",
+                "links": [
+                  16
+                ]
+              },
+              {
+                "name": "image_4",
+                "type": "IMAGE",
+                "links": [
+                  17
+                ]
+              },
+              {
+                "name": "image_5",
+                "type": "IMAGE",
+                "links": [
+                  18
+                ]
+              },
+              {
+                "name": "image_6",
+                "type": "IMAGE",
+                "links": [
+                  19
+                ]
+              },
+              {
+                "name": "image_7",
+                "type": "IMAGE",
+                "links": [
+                  20
+                ]
+              },
+              {
+                "name": "image_8",
+                "type": "IMAGE",
+                "links": [
+                  21
+                ]
+              },
+              {
+                "name": "image_9",
+                "type": "IMAGE",
+                "links": [
+                  22
+                ]
+              },
+              {
+                "name": "image_10",
+                "type": "IMAGE",
+                "links": [
+                  23
+                ]
+              },
+              {
+                "name": "image_11",
+                "type": "IMAGE",
+                "links": [
+                  24
+                ]
+              },
+              {
+                "name": "image_12",
+                "type": "IMAGE",
+                "links": [
+                  25
+                ]
+              },
+              {
+                "name": "image_13",
+                "type": "IMAGE",
+                "links": [
+                  26
+                ]
+              },
+              {
+                "name": "image_14",
+                "type": "IMAGE",
+                "links": [
+                  27
+                ]
+              },
+              {
+                "name": "image_15",
+                "type": "IMAGE",
+                "links": [
+                  28
+                ]
+              },
+              {
+                "name": "image_16",
+                "type": "IMAGE",
+                "links": [
+                  29
+                ]
+              }
+            ],
+            "properties": {
+              "Node name for S&R": "HenjiccImageListToSlots"
+            },
+            "title": "拆分最多 16 路参考图槽位",
+            "widgets_values": [
+              true
+            ]
+          },
+          {
+            "id": 9,
+            "type": "PrimitiveInt",
+            "pos": [
+              60,
+              420
+            ],
+            "size": [
+              290,
+              76
+            ],
+            "flags": {},
+            "order": 2,
+            "mode": 0,
+            "inputs": [],
+            "outputs": [
+              {
+                "name": "INT",
+                "type": "INT",
+                "links": [
+                  5,
+                  8
+                ]
+              }
+            ],
+            "properties": {
+              "Node name for S&R": "PrimitiveInt"
+            },
+            "title": "自动匹配主图尺寸 (0=自动)",
+            "widgets_values": [
+              0,
+              "randomize"
+            ]
+          },
+          {
+            "id": 10,
+            "type": "ComfySwitchNode",
+            "pos": [
+              450,
+              580
+            ],
+            "size": [
+              280,
+              96
+            ],
+            "flags": {},
+            "order": 3,
+            "mode": 0,
+            "inputs": [
+              {
+                "name": "switch",
+                "type": "BOOLEAN",
+                "widget": {
+                  "name": "switch"
+                },
+                "link": 3
+              },
+              {
+                "name": "on_false",
+                "type": "*",
+                "link": 4
+              },
+              {
+                "name": "on_true",
+                "type": "*",
+                "link": 5
+              }
+            ],
+            "outputs": [
+              {
+                "name": "output",
+                "type": "*",
+                "links": [
+                  12
+                ]
+              }
+            ],
+            "properties": {
+              "Node name for S&R": "ComfySwitchNode"
+            },
+            "title": "宽度路由 (文生图 / 自动编辑)",
+            "widgets_values": [
+              0
+            ]
+          },
+          {
+            "id": 11,
+            "type": "ComfySwitchNode",
+            "pos": [
+              450,
+              740
+            ],
+            "size": [
+              280,
+              96
+            ],
+            "flags": {},
+            "order": 4,
+            "mode": 0,
+            "inputs": [
+              {
+                "name": "switch",
+                "type": "BOOLEAN",
+                "widget": {
+                  "name": "switch"
+                },
+                "link": 6
+              },
+              {
+                "name": "on_false",
+                "type": "*",
+                "link": 7
+              },
+              {
+                "name": "on_true",
+                "type": "*",
+                "link": 8
+              }
+            ],
+            "outputs": [
+              {
+                "name": "output",
+                "type": "*",
+                "links": [
+                  13
+                ]
+              }
+            ],
+            "properties": {
+              "Node name for S&R": "ComfySwitchNode"
+            },
+            "title": "高度路由 (文生图 / 自动编辑)",
+            "widgets_values": [
+              0
+            ]
+          },
+          {
+            "id": 12,
+            "type": "MiniMaxH3ImageConditioning",
+            "pos": [
+              830,
+              120
+            ],
+            "size": [
+              370,
+              500
+            ],
+            "flags": {},
+            "order": 5,
+            "mode": 0,
+            "inputs": [
+              {
+                "name": "clip",
+                "type": "CLIP",
+                "link": 9
+              },
+              {
+                "name": "prompt",
+                "type": "STRING",
+                "widget": {
+                  "name": "prompt"
+                },
+                "link": 11
+              },
+              {
+                "name": "width",
+                "type": "INT",
+                "widget": {
+                  "name": "width"
+                },
+                "link": 12
+              },
+              {
+                "name": "height",
+                "type": "INT",
+                "widget": {
+                  "name": "height"
+                },
+                "link": 13
+              },
+              {
+                "name": "vae",
+                "type": "VAE",
+                "link": 10
+              },
+              {
+                "name": "images.image_1",
+                "type": "IMAGE",
+                "link": 14
+              },
+              {
+                "name": "images.image_2",
+                "type": "IMAGE",
+                "link": 15
+              },
+              {
+                "name": "images.image_3",
+                "type": "IMAGE",
+                "link": 16
+              },
+              {
+                "name": "images.image_4",
+                "type": "IMAGE",
+                "link": 17
+              },
+              {
+                "name": "images.image_5",
+                "type": "IMAGE",
+                "link": 18
+              },
+              {
+                "name": "images.image_6",
+                "type": "IMAGE",
+                "link": 19
+              },
+              {
+                "name": "images.image_7",
+                "type": "IMAGE",
+                "link": 20
+              },
+              {
+                "name": "images.image_8",
+                "type": "IMAGE",
+                "link": 21
+              },
+              {
+                "name": "images.image_9",
+                "type": "IMAGE",
+                "link": 22
+              },
+              {
+                "name": "images.image_10",
+                "type": "IMAGE",
+                "link": 23
+              },
+              {
+                "name": "images.image_11",
+                "type": "IMAGE",
+                "link": 24
+              },
+              {
+                "name": "images.image_12",
+                "type": "IMAGE",
+                "link": 25
+              },
+              {
+                "name": "images.image_13",
+                "type": "IMAGE",
+                "link": 26
+              },
+              {
+                "name": "images.image_14",
+                "type": "IMAGE",
+                "link": 27
+              },
+              {
+                "name": "images.image_15",
+                "type": "IMAGE",
+                "link": 28
+              },
+              {
+                "name": "images.image_16",
+                "type": "IMAGE",
+                "link": 29
+              }
+            ],
+            "outputs": [
+              {
+                "name": "positive",
+                "type": "CONDITIONING",
+                "links": [
+                  30
+                ]
+              },
+              {
+                "name": "LATENT",
+                "type": "LATENT",
+                "links": [
+                  31
+                ]
+              }
+            ],
+            "properties": {
+              "Node name for S&R": "MiniMaxH3ImageConditioning"
+            },
+            "title": "MiniMax H3 多图条件编码",
+            "widgets_values": [
+              "",
+              0,
+              0
+            ]
+          }
+        ],
+        "groups": [
+          {
+            "id": 1,
+            "title": "16 路参考图解包与双模式尺寸编码",
+            "bounding": [
+              26,
+              34,
+              1208,
+              834
+            ],
+            "color": "#2b3e50",
+            "font_size": 20,
+            "flags": {}
+          }
+        ],
+        "links": [
+          {
+            "id": 1,
+            "origin_id": -10,
+            "origin_slot": 0,
+            "target_id": 5,
+            "target_slot": 0,
+            "type": "HENJICC_MEDIA"
+          },
+          {
+            "id": 2,
+            "origin_id": 5,
+            "origin_slot": 0,
+            "target_id": 6,
+            "target_slot": 0,
+            "type": "IMAGE"
+          },
+          {
+            "id": 3,
+            "origin_id": -10,
+            "origin_slot": 2,
+            "target_id": 10,
+            "target_slot": 0,
+            "type": "BOOLEAN"
+          },
+          {
+            "id": 4,
+            "origin_id": -10,
+            "origin_slot": 3,
+            "target_id": 10,
+            "target_slot": 1,
+            "type": "INT"
+          },
+          {
+            "id": 5,
+            "origin_id": 9,
+            "origin_slot": 0,
+            "target_id": 10,
+            "target_slot": 2,
+            "type": "INT"
+          },
+          {
+            "id": 6,
+            "origin_id": -10,
+            "origin_slot": 2,
+            "target_id": 11,
+            "target_slot": 0,
+            "type": "BOOLEAN"
+          },
+          {
+            "id": 7,
+            "origin_id": -10,
+            "origin_slot": 4,
+            "target_id": 11,
+            "target_slot": 1,
+            "type": "INT"
+          },
+          {
+            "id": 8,
+            "origin_id": 9,
+            "origin_slot": 0,
+            "target_id": 11,
+            "target_slot": 2,
+            "type": "INT"
+          },
+          {
+            "id": 9,
+            "origin_id": -10,
+            "origin_slot": 5,
+            "target_id": 12,
+            "target_slot": 0,
+            "type": "CLIP"
+          },
+          {
+            "id": 10,
+            "origin_id": -10,
+            "origin_slot": 6,
+            "target_id": 12,
+            "target_slot": 4,
+            "type": "VAE"
+          },
+          {
+            "id": 11,
+            "origin_id": -10,
+            "origin_slot": 1,
+            "target_id": 12,
+            "target_slot": 1,
+            "type": "STRING"
+          },
+          {
+            "id": 12,
+            "origin_id": 10,
+            "origin_slot": 0,
+            "target_id": 12,
+            "target_slot": 2,
+            "type": "INT"
+          },
+          {
+            "id": 13,
+            "origin_id": 11,
+            "origin_slot": 0,
+            "target_id": 12,
+            "target_slot": 3,
+            "type": "INT"
+          },
+          {
+            "id": 14,
+            "origin_id": 6,
+            "origin_slot": 0,
+            "target_id": 12,
+            "target_slot": 5,
+            "type": "IMAGE"
+          },
+          {
+            "id": 15,
+            "origin_id": 6,
+            "origin_slot": 1,
+            "target_id": 12,
+            "target_slot": 6,
+            "type": "IMAGE"
+          },
+          {
+            "id": 16,
+            "origin_id": 6,
+            "origin_slot": 2,
+            "target_id": 12,
+            "target_slot": 7,
+            "type": "IMAGE"
+          },
+          {
+            "id": 17,
+            "origin_id": 6,
+            "origin_slot": 3,
+            "target_id": 12,
+            "target_slot": 8,
+            "type": "IMAGE"
+          },
+          {
+            "id": 18,
+            "origin_id": 6,
+            "origin_slot": 4,
+            "target_id": 12,
+            "target_slot": 9,
+            "type": "IMAGE"
+          },
+          {
+            "id": 19,
+            "origin_id": 6,
+            "origin_slot": 5,
+            "target_id": 12,
+            "target_slot": 10,
+            "type": "IMAGE"
+          },
+          {
+            "id": 20,
+            "origin_id": 6,
+            "origin_slot": 6,
+            "target_id": 12,
+            "target_slot": 11,
+            "type": "IMAGE"
+          },
+          {
+            "id": 21,
+            "origin_id": 6,
+            "origin_slot": 7,
+            "target_id": 12,
+            "target_slot": 12,
+            "type": "IMAGE"
+          },
+          {
+            "id": 22,
+            "origin_id": 6,
+            "origin_slot": 8,
+            "target_id": 12,
+            "target_slot": 13,
+            "type": "IMAGE"
+          },
+          {
+            "id": 23,
+            "origin_id": 6,
+            "origin_slot": 9,
+            "target_id": 12,
+            "target_slot": 14,
+            "type": "IMAGE"
+          },
+          {
+            "id": 24,
+            "origin_id": 6,
+            "origin_slot": 10,
+            "target_id": 12,
+            "target_slot": 15,
+            "type": "IMAGE"
+          },
+          {
+            "id": 25,
+            "origin_id": 6,
+            "origin_slot": 11,
+            "target_id": 12,
+            "target_slot": 16,
+            "type": "IMAGE"
+          },
+          {
+            "id": 26,
+            "origin_id": 6,
+            "origin_slot": 12,
+            "target_id": 12,
+            "target_slot": 17,
+            "type": "IMAGE"
+          },
+          {
+            "id": 27,
+            "origin_id": 6,
+            "origin_slot": 13,
+            "target_id": 12,
+            "target_slot": 18,
+            "type": "IMAGE"
+          },
+          {
+            "id": 28,
+            "origin_id": 6,
+            "origin_slot": 14,
+            "target_id": 12,
+            "target_slot": 19,
+            "type": "IMAGE"
+          },
+          {
+            "id": 29,
+            "origin_id": 6,
+            "origin_slot": 15,
+            "target_id": 12,
+            "target_slot": 20,
+            "type": "IMAGE"
+          },
+          {
+            "id": 30,
+            "origin_id": 12,
+            "origin_slot": 0,
+            "target_id": -20,
+            "target_slot": 0,
+            "type": "CONDITIONING"
+          },
+          {
+            "id": 31,
+            "origin_id": 12,
+            "origin_slot": 1,
+            "target_id": -20,
+            "target_slot": 1,
+            "type": "LATENT"
+          }
+        ],
+        "extra": {}
+      }
+    ]
+  }
 }

@@ -59,7 +59,7 @@ func BuildWorkflowPackage(
 		if err := json.Unmarshal(uiWorkflowJSON, &uiWorkflow); err != nil {
 			return nil, fmt.Errorf("解析可视化工作流 JSON 失败：%w", err)
 		}
-		applySlotBindingsToUIWorkflow(uiWorkflow, wf.ID, slotMatches, origBySlot)
+		applySlotBindingsToUIWorkflow(uiWorkflow, wf.ID, wf.EffectiveTemplateVersion(), slotMatches, origBySlot)
 	}
 
 	binding, bindingSource := deriveBinding(prompt, wf)
@@ -98,13 +98,15 @@ func BuildWorkflowPackage(
 func applySlotBindingsToUIWorkflow(
 	uiWorkflow map[string]any,
 	workflowID string,
+	templateVersion int,
 	slotMatches []matcher.SlotMatchResult,
 	origBySlot map[string]string,
 ) {
 	if uiWorkflow == nil {
 		return
 	}
-	// Tag extra.henjicc_ps.workflowId so editing & re-syncing from ComfyUI updates the same workflow ID.
+	// Tag extra.henjicc_ps so editing & saving (Ctrl+S) in ComfyUI auto-syncs the same workflow ID
+	// and tracks which official template version was installed.
 	extra, ok := uiWorkflow["extra"].(map[string]any)
 	if !ok || extra == nil {
 		extra = map[string]any{}
@@ -118,57 +120,75 @@ func applySlotBindingsToUIWorkflow(
 	if workflowID != "" {
 		henjiExtra["workflowId"] = workflowID
 	}
-
-	rawNodes, ok := uiWorkflow["nodes"].([]any)
-	if !ok || len(rawNodes) == 0 {
-		return
+	if templateVersion > 0 {
+		henjiExtra["templateVersion"] = templateVersion
 	}
 
-	nodeByID := make(map[string]map[string]any, len(rawNodes))
-	for _, entry := range rawNodes {
-		nm, ok := entry.(map[string]any)
-		if !ok {
-			continue
+	patchNodes := func(rawNodes []any) {
+		if len(rawNodes) == 0 {
+			return
 		}
-		switch v := nm["id"].(type) {
-		case float64:
-			nodeByID[strconv.Itoa(int(v))] = nm
-		case int:
-			nodeByID[strconv.Itoa(v)] = nm
-		case string:
-			nodeByID[v] = nm
-		}
-	}
-
-	for _, sm := range slotMatches {
-		if sm.BoundPath == "" {
-			continue
-		}
-		nm, ok := nodeByID[sm.Slot.NodeID]
-		if !ok {
-			continue
-		}
-		widgets, ok := nm["widgets_values"].([]any)
-		if !ok || len(widgets) == 0 {
-			continue
-		}
-		origVal := origBySlot[matcher.SlotKey(sm.Slot)]
-		replaced := false
-		for i, w := range widgets {
-			s, ok := w.(string)
+		nodeByID := make(map[string]map[string]any, len(rawNodes))
+		for _, entry := range rawNodes {
+			nm, ok := entry.(map[string]any)
 			if !ok {
 				continue
 			}
-			if (origVal != "" && s == origVal) || (sm.Model.Filename != "" && s == sm.Model.Filename) {
-				widgets[i] = sm.BoundPath
-				replaced = true
-				break
+			switch v := nm["id"].(type) {
+			case float64:
+				nodeByID[strconv.Itoa(int(v))] = nm
+			case int:
+				nodeByID[strconv.Itoa(v)] = nm
+			case string:
+				nodeByID[v] = nm
 			}
 		}
-		// Fallback for standard single-file loader nodes whose model path is always widget index 0.
-		if !replaced {
-			if _, ok := widgets[0].(string); ok {
-				widgets[0] = sm.BoundPath
+
+		for _, sm := range slotMatches {
+			if sm.BoundPath == "" {
+				continue
+			}
+			nm, ok := nodeByID[sm.Slot.NodeID]
+			if !ok {
+				continue
+			}
+			widgets, ok := nm["widgets_values"].([]any)
+			if !ok || len(widgets) == 0 {
+				continue
+			}
+			origVal := origBySlot[matcher.SlotKey(sm.Slot)]
+			replaced := false
+			for i, w := range widgets {
+				s, ok := w.(string)
+				if !ok {
+					continue
+				}
+				if (origVal != "" && s == origVal) || (sm.Model.Filename != "" && s == sm.Model.Filename) {
+					widgets[i] = sm.BoundPath
+					replaced = true
+					break
+				}
+			}
+			// Fallback for standard single-file loader nodes whose model path is always widget index 0.
+			if !replaced {
+				if _, ok := widgets[0].(string); ok {
+					widgets[0] = sm.BoundPath
+				}
+			}
+		}
+	}
+
+	if rawNodes, ok := uiWorkflow["nodes"].([]any); ok {
+		patchNodes(rawNodes)
+	}
+	if defs, ok := uiWorkflow["definitions"].(map[string]any); ok {
+		if subs, ok := defs["subgraphs"].([]any); ok {
+			for _, entry := range subs {
+				if sub, ok := entry.(map[string]any); ok {
+					if subNodes, ok := sub["nodes"].([]any); ok {
+						patchNodes(subNodes)
+					}
+				}
 			}
 		}
 	}
@@ -214,6 +234,219 @@ func ExportUIWorkflowFile(workflowStoreDir, workflowName string, uiWorkflow map[
 		return "", err
 	}
 	return target, nil
+}
+
+// LocalWorkflowStatus describes the local user copy of a curated workflow in ComfyUI.
+type LocalWorkflowStatus struct {
+	Exists           bool
+	Path             string
+	InstalledVersion int
+	LatestVersion    int
+	UserModified     bool
+	UpdateAvailable  bool
+}
+
+type templateStateEntry struct {
+	Version int    `json:"version"`
+	Hash    string `json:"hash"`
+}
+
+func templateStateFile(workflowStoreDir string) string {
+	clean := filepath.Clean(strings.TrimSpace(workflowStoreDir))
+	if clean == "" || clean == "." {
+		return ""
+	}
+	return filepath.Join(clean, ".henji-template-state.json")
+}
+
+func loadTemplateStateMap(workflowStoreDir string) map[string]templateStateEntry {
+	out := make(map[string]templateStateEntry)
+	p := templateStateFile(workflowStoreDir)
+	if p == "" {
+		return out
+	}
+	raw, err := os.ReadFile(p)
+	if err != nil {
+		return out
+	}
+	_ = json.Unmarshal(raw, &out)
+	return out
+}
+
+func saveTemplateStateMap(workflowStoreDir string, state map[string]templateStateEntry) {
+	p := templateStateFile(workflowStoreDir)
+	if p == "" {
+		return
+	}
+	_ = os.MkdirAll(filepath.Dir(p), 0o755)
+	raw, err := marshalIndentNoEscape(state)
+	if err != nil {
+		return
+	}
+	tmp := fmt.Sprintf("%s.%d.tmp", p, time.Now().UnixNano())
+	if err := os.WriteFile(tmp, raw, 0o644); err != nil {
+		return
+	}
+	if err := os.Rename(tmp, p); err != nil {
+		_ = os.Remove(tmp)
+	}
+}
+
+// CanonicalUIWorkflowHash hashes only the structural graph fields (`nodes`, `links`,
+// `groups`, `definitions`), ignoring viewport camera pan/zoom (`extra.ds`) so merely
+// opening or panning a workflow in ComfyUI does not mark it as user-modified.
+func CanonicalUIWorkflowHash(uiWorkflow map[string]any) string {
+	if uiWorkflow == nil {
+		return ""
+	}
+	structural := map[string]any{
+		"nodes":       uiWorkflow["nodes"],
+		"links":       uiWorkflow["links"],
+		"groups":      uiWorkflow["groups"],
+		"definitions": uiWorkflow["definitions"],
+	}
+	raw, err := marshalNoEscape(structural)
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
+// RecordExportedTemplateState remembers the structural hash & version of the last
+// official template exported by the manager so future opens/updates never overwrite user edits.
+func RecordExportedTemplateState(workflowStoreDir string, wf manifest.WorkflowSpec, uiWorkflow map[string]any) {
+	if workflowStoreDir == "" || wf.ID == "" || uiWorkflow == nil {
+		return
+	}
+	state := loadTemplateStateMap(workflowStoreDir)
+	state[wf.ID] = templateStateEntry{
+		Version: wf.EffectiveTemplateVersion(),
+		Hash:    CanonicalUIWorkflowHash(uiWorkflow),
+	}
+	saveTemplateStateMap(workflowStoreDir, state)
+}
+
+// InspectLocalWorkflow checks whether `<user/default>/workflows/痕迹AI/<Name>.json` exists,
+// whether the user modified it in ComfyUI, and whether a newer official template version exists.
+func InspectLocalWorkflow(workflowStoreDir string, wf manifest.WorkflowSpec) LocalWorkflowStatus {
+	latest := wf.EffectiveTemplateVersion()
+	status := LocalWorkflowStatus{LatestVersion: latest}
+	dir := UserWorkflowsDir(workflowStoreDir)
+	if dir == "" {
+		return status
+	}
+	target := filepath.Join(dir, sanitizeFilename(wf.Name)+".json")
+	status.Path = target
+	raw, err := os.ReadFile(target)
+	if err != nil {
+		return status
+	}
+	status.Exists = true
+
+	var doc map[string]any
+	if json.Unmarshal(raw, &doc) != nil || doc == nil {
+		status.UserModified = true
+		status.UpdateAvailable = latest > 0
+		return status
+	}
+
+	if extra, ok := doc["extra"].(map[string]any); ok {
+		if hp, ok := extra["henjicc_ps"].(map[string]any); ok {
+			if tv, ok := hp["templateVersion"].(float64); ok && tv >= 1 {
+				status.InstalledVersion = int(tv)
+			}
+		}
+	}
+
+	state := loadTemplateStateMap(workflowStoreDir)
+	rec, hasRec := state[wf.ID]
+	if status.InstalledVersion == 0 && hasRec && rec.Version > 0 {
+		status.InstalledVersion = rec.Version
+	}
+	if hasRec && rec.Hash != "" {
+		status.UserModified = CanonicalUIWorkflowHash(doc) != rec.Hash
+	} else {
+		// Pre-existing file with no recorded baseline: conservatively treat as user-owned
+		// so opening or syncing never silently overwrites earlier edits.
+		status.UserModified = true
+	}
+	status.UpdateAvailable = latest > status.InstalledVersion
+	return status
+}
+
+// ExportPreviewUIWorkflowFile saves an official updated template as a standalone side-by-side
+// copy (`<Name> (官方新版 vN).json`) with `workflowId` stripped so previewing it in ComfyUI
+// never collides with or auto-overwrites the user's real PS workflow.
+func ExportPreviewUIWorkflowFile(workflowStoreDir, workflowName string, version int, uiWorkflow map[string]any) (string, error) {
+	if uiWorkflow == nil {
+		return "", fmt.Errorf("当前工作流缺少可视化画布模板")
+	}
+	dir := UserWorkflowsDir(workflowStoreDir)
+	if dir == "" {
+		return "", fmt.Errorf("未配置 ComfyUI 用户目录")
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", fmt.Errorf("创建 ComfyUI 工作流目录失败：%w", err)
+	}
+	// Deep copy and strip workflowId so saving the preview tab never hijacks the user's PS workflow.
+	clonedRaw, err := marshalNoEscape(uiWorkflow)
+	if err != nil {
+		return "", err
+	}
+	var cloned map[string]any
+	if err := json.Unmarshal(clonedRaw, &cloned); err != nil {
+		return "", err
+	}
+	if extra, ok := cloned["extra"].(map[string]any); ok {
+		if hp, ok := extra["henjicc_ps"].(map[string]any); ok {
+			delete(hp, "workflowId")
+		}
+	}
+
+	previewBase := fmt.Sprintf("%s (官方新版 v%d)", sanitizeFilename(workflowName), version)
+	filename := previewBase + ".json"
+	target := filepath.Join(dir, filename)
+	outRaw, err := marshalIndentNoEscape(cloned)
+	if err != nil {
+		return "", err
+	}
+	tmp := filepath.Join(dir, fmt.Sprintf(".%s.%d.tmp", previewBase, time.Now().UnixNano()))
+	if err := os.WriteFile(tmp, outRaw, 0o644); err != nil {
+		return "", err
+	}
+	if err := os.Rename(tmp, target); err != nil {
+		_ = os.Remove(tmp)
+		return "", err
+	}
+	return "workflows/痕迹AI/" + filename, nil
+}
+
+// BackupLocalWorkflowFile copies an existing local workflow into `workflows/痕迹AI/备份/`
+// before an explicit user-confirmed reset to the latest official template.
+func BackupLocalWorkflowFile(workflowStoreDir, workflowName string) (string, error) {
+	dir := UserWorkflowsDir(workflowStoreDir)
+	if dir == "" {
+		return "", nil
+	}
+	src := filepath.Join(dir, sanitizeFilename(workflowName)+".json")
+	raw, err := os.ReadFile(src)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", nil
+		}
+		return "", err
+	}
+	backupDir := filepath.Join(dir, "备份")
+	if err := os.MkdirAll(backupDir, 0o755); err != nil {
+		return "", err
+	}
+	backupName := fmt.Sprintf("%s-%s.json", sanitizeFilename(workflowName), time.Now().Format("20060102-150405"))
+	dst := filepath.Join(backupDir, backupName)
+	if err := os.WriteFile(dst, raw, 0o644); err != nil {
+		return "", err
+	}
+	return dst, nil
 }
 
 func sanitizeFilename(name string) string {
@@ -395,17 +628,54 @@ func deriveBinding(prompt map[string]map[string]any, wf manifest.WorkflowSpec) (
 		case "HenjiccSuperLoader":
 			bindingSource = "contract_nodes"
 			superLoaderID = id
-			inputs["prompt"] = map[string]any{"nodeId": id, "field": "media", "kind": "super_loader"}
-			inputs["sourceImage"] = map[string]any{"nodeId": id, "field": "media", "kind": "super_loader"}
-			inputs["mask"] = map[string]any{"nodeId": id, "field": "media", "kind": "super_loader"}
-			maxCount := 10
-			if strings.Contains(wf.ID, "ideogram") || strings.Contains(wf.ID, "minimax") {
-				maxCount = 16
+			// Inspect which output slots of HenjiccSuperLoader are actually wired in the graph
+			// (matches ComfyUI-Henjicc graph-analyzer.js: 0=media, 1=prompt, 5=primary_image, 6=primary_mask, 7=has_mask)
+			// so pure-T2I and single-image workflows using Super Input get exact PS bindings.
+			connectedSlots := map[int]bool{}
+			for _, otherNode := range prompt {
+				otherIn, _ := otherNode["inputs"].(map[string]any)
+				for _, val := range otherIn {
+					link, ok := val.([]any)
+					if !ok || len(link) != 2 {
+						continue
+					}
+					srcStr, ok := link[0].(string)
+					if !ok || srcStr != id {
+						continue
+					}
+					switch slotVal := link[1].(type) {
+					case float64:
+						connectedSlots[int(slotVal)] = true
+					case int:
+						connectedSlots[slotVal] = true
+					}
+				}
 			}
-			inputs["referenceImages"] = []map[string]any{
-				{"nodeId": id, "field": "media", "kind": "super_loader", "maxCount": maxCount},
+			hasConnections := len(connectedSlots) > 0
+			usesMedia := !hasConnections || connectedSlots[0]
+			usesPrompt := !hasConnections || connectedSlots[1] || usesMedia
+			usesPrimaryImage := !hasConnections || connectedSlots[5] || usesMedia
+			usesPrimaryMask := !hasConnections || connectedSlots[6] || connectedSlots[7]
+
+			if usesPrompt {
+				inputs["prompt"] = map[string]any{"nodeId": id, "field": "media", "kind": "super_loader"}
 			}
-			multipleOf = 32
+			if usesPrimaryImage {
+				inputs["sourceImage"] = map[string]any{"nodeId": id, "field": "media", "kind": "super_loader"}
+			}
+			if usesPrimaryMask {
+				inputs["mask"] = map[string]any{"nodeId": id, "field": "media", "kind": "super_loader"}
+			}
+			if usesMedia {
+				maxCount := 10
+				if strings.Contains(wf.ID, "ideogram") || strings.Contains(wf.ID, "minimax") {
+					maxCount = 16
+				}
+				inputs["referenceImages"] = []map[string]any{
+					{"nodeId": id, "field": "media", "kind": "super_loader", "maxCount": maxCount},
+				}
+				multipleOf = 32
+			}
 		case "HenjiccLayerInput":
 			bindingSource = "contract_nodes"
 			role, _ := inMap["role_name"].(string)

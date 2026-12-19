@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "manifestRevision": "2026.12.2",
+  "manifestRevision": "2026.12.3",
   "minBridgeVersion": "0.1.1",
   "mirrorOrder": [
     "modelscope",
@@ -1441,7 +1441,7 @@
       ],
       "minComfyVersion": "0.49.0",
       "minVramGB": 12,
-      "nodeCount": 9,
+      "nodeCount": 10,
       "summary": "摄影质感与艺术美学文生图；全 INT8 量化，8 步极速出图。建议使用英文提示词（不支持画面中文文字）。",
       "template": {
         "file": "templates/01-krea2-turbo.api.json",
@@ -1469,7 +1469,8 @@
           "modelId": "qwen_image_vae",
           "optional": false
         }
-      ]
+      ],
+      "templateVersion": 2
     },
     {
       "id": "henji_anima_anime",
@@ -1484,7 +1485,7 @@
       ],
       "minComfyVersion": "0.49.0",
       "minVramGB": 6,
-      "nodeCount": 14,
+      "nodeCount": 15,
       "summary": "2B 轻量动漫与插画模型；内置 8 步官方蒸馏加速，支持可选深度图层控制。建议使用英文提示词或 Danbooru 标签。",
       "template": {
         "file": "templates/02-anima-turbo.api.json",
@@ -1519,7 +1520,8 @@
           "modelId": "anima_lllite_depth",
           "optional": true
         }
-      ]
+      ],
+      "templateVersion": 2
     },
     {
       "id": "henji_ideogram46_dual",
@@ -1570,7 +1572,8 @@
           "modelId": "flux2_vae",
           "optional": false
         }
-      ]
+      ],
+      "templateVersion": 2
     },
     {
       "id": "henji_qwen21_edit",
@@ -1614,7 +1617,8 @@
           "modelId": "qwen21_vae",
           "optional": false
         }
-      ]
+      ],
+      "templateVersion": 2
     },
     {
       "id": "henji_qwen_layered",
@@ -1664,7 +1668,8 @@
           "modelId": "qwen_layered_vae",
           "optional": false
         }
-      ]
+      ],
+      "templateVersion": 2
     },
     {
       "id": "henji_moss_image",
@@ -1715,7 +1720,8 @@
           "modelId": "moss_edit_lora",
           "optional": false
         }
-      ]
+      ],
+      "templateVersion": 2
     },
     {
       "id": "henji_minimax_h3_image",
@@ -1759,7 +1765,8 @@
           "modelId": "minimax_h3_vae",
           "optional": false
         }
-      ]
+      ],
+      "templateVersion": 2
     },
     {
       "id": "henji_z_image_turbo",
@@ -1774,7 +1781,7 @@
       ],
       "minComfyVersion": "0.49.0",
       "minVramGB": 8,
-      "nodeCount": 10,
+      "nodeCount": 11,
       "summary": "6B 轻量级高速写实文生图；INT8 主模型 + FP8 编码器，8 GB 显存秒级出图。",
       "template": {
         "file": "templates/08-z-image-turbo.api.json",
@@ -1802,7 +1809,8 @@
           "modelId": "flux_ae_vae",
           "optional": false
         }
-      ]
+      ],
+      "templateVersion": 2
     },
     {
       "id": "henji_ming_image_02_design",
@@ -1846,7 +1854,8 @@
           "modelId": "ming_vae",
           "optional": false
         }
-      ]
+      ],
+      "templateVersion": 2
     },
     {
       "id": "henji_qwen21_bg_removal",
@@ -1889,7 +1898,8 @@
           "modelId": "qwen21_vae",
           "optional": false
         }
-      ]
+      ],
+      "templateVersion": 2
     },
     {
       "id": "henji_z_image_turbo_upscaler",
@@ -1939,7 +1949,8 @@
           "modelId": "realesrgan_x4plus",
           "optional": false
         }
-      ]
+      ],
+      "templateVersion": 2
     }
   ]
 }

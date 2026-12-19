@@ -1,19 +1,19 @@
 {
-  "id": "00000000-0000-0000-0000-000000000000",
+  "id": "839ff645-6d8a-5458-a572-98b45540949f",
   "revision": 0,
   "last_node_id": 13,
-  "last_link_id": 15,
+  "last_link_id": 16,
   "nodes": [
     {
       "id": 1,
-      "type": "LoadImage",
+      "type": "HenjiccSuperLoader",
       "pos": [
         60,
-        80
+        120
       ],
       "size": [
-        290,
-        104
+        610,
+        530
       ],
       "flags": {},
       "order": 0,
@@ -21,36 +21,46 @@
       "inputs": [],
       "outputs": [
         {
-          "name": "IMAGE",
-          "type": "IMAGE",
+          "name": "media",
+          "label": "素材",
+          "type": "HENJICC_MEDIA",
+          "links": null
+        },
+        {
+          "name": "prompt",
+          "label": "提示词",
+          "type": "STRING",
           "links": [
-            3
+            4
           ]
         },
         {
-          "name": "MASK",
-          "type": "MASK",
-          "links": null
+          "name": "primary_image",
+          "label": "主图像",
+          "type": "IMAGE",
+          "links": [
+            5
+          ]
         }
       ],
       "properties": {
-        "Node name for S&R": "LoadImage"
+        "Node name for S&R": "HenjiccSuperLoader"
       },
+      "title": "超级输入 · Qwen 2.1 透明抠图",
       "widgets_values": [
-        "input.png"
-      ],
-      "title": "PS Source Canvas"
+        "{\"version\":1,\"profile\":\"general\",\"items\":[],\"prompt\":[\"Remove the background, and output a PNG image\"]}"
+      ]
     },
     {
       "id": 2,
       "type": "UNETLoader",
       "pos": [
         60,
-        232
+        770
       ],
       "size": [
-        340,
-        104
+        295,
+        96
       ],
       "flags": {},
       "order": 1,
@@ -68,22 +78,22 @@
       "properties": {
         "Node name for S&R": "UNETLoader"
       },
+      "title": "主模型 · Qwen 2.1 Turbo (INT8)",
       "widgets_values": [
         "qwen_image_2.1_turbo_int8_convrot.safetensors",
         "default"
-      ],
-      "title": "Load Qwen Image 2.1 Turbo (INT8)"
+      ]
     },
     {
       "id": 3,
       "type": "QwenImage21Cache",
       "pos": [
-        490,
-        80
+        375,
+        770
       ],
       "size": [
-        290,
-        128
+        295,
+        96
       ],
       "flags": {},
       "order": 2,
@@ -100,29 +110,29 @@
           "name": "MODEL",
           "type": "MODEL",
           "links": [
-            5
+            6
           ]
         }
       ],
       "properties": {
         "Node name for S&R": "QwenImage21Cache"
       },
+      "title": "Qwen 2.1 KV 缓存加速",
       "widgets_values": [
         "auto",
         "default"
-      ],
-      "title": "Qwen 2.1 KV Cache"
+      ]
     },
     {
       "id": 4,
       "type": "CLIPLoader",
       "pos": [
         60,
-        384
+        930
       ],
       "size": [
-        340,
-        128
+        610,
+        114
       ],
       "flags": {},
       "order": 3,
@@ -140,23 +150,23 @@
       "properties": {
         "Node name for S&R": "CLIPLoader"
       },
+      "title": "文本编码器 · Qwen3-VL-8B",
       "widgets_values": [
         "qwen3vl_8b_int8_convrot.safetensors",
         "qwen_image",
         "default"
-      ],
-      "title": "Load Qwen3-VL-8B CLIP (INT8)"
+      ]
     },
     {
       "id": 5,
       "type": "VAELoader",
       "pos": [
         60,
-        560
+        1110
       ],
       "size": [
-        340,
-        90
+        610,
+        72
       ],
       "flags": {},
       "order": 4,
@@ -167,29 +177,29 @@
           "name": "VAE",
           "type": "VAE",
           "links": [
-            4,
-            14
+            3,
+            15
           ]
         }
       ],
       "properties": {
         "Node name for S&R": "VAELoader"
       },
+      "title": "VAE · Qwen 2.1 RGBA",
       "widgets_values": [
         "qwen_image_2.1_vae_bf16.safetensors"
-      ],
-      "title": "Load Qwen Image 2.1 RGBA VAE"
+      ]
     },
     {
       "id": 6,
       "type": "TextEncodeQwenImage21",
       "pos": [
-        490,
-        256
+        780,
+        160
       ],
       "size": [
         340,
-        200
+        210
       ],
       "flags": {},
       "order": 5,
@@ -201,14 +211,22 @@
           "link": 2
         },
         {
+          "name": "prompt",
+          "type": "STRING",
+          "widget": {
+            "name": "prompt"
+          },
+          "link": 4
+        },
+        {
           "name": "images.image_1",
           "type": "IMAGE",
-          "link": 3
+          "link": 5
         },
         {
           "name": "vae",
           "type": "VAE",
-          "link": 4
+          "link": 3
         }
       ],
       "outputs": [
@@ -216,44 +234,44 @@
           "name": "positive",
           "type": "CONDITIONING",
           "links": [
-            6
+            7
           ]
         },
         {
           "name": "negative",
           "type": "CONDITIONING",
           "links": [
-            7
+            8
           ]
         },
         {
           "name": "latent",
           "type": "LATENT",
           "links": [
-            12
+            13
           ]
         }
       ],
       "properties": {
         "Node name for S&R": "TextEncodeQwenImage21"
       },
+      "title": "Qwen 2.1 抠图条件编码",
       "widgets_values": [
-        "Remove the background, and output a PNG image",
+        "",
         "",
         1024
-      ],
-      "title": "Qwen 2.1 Background Removal Encode"
+      ]
     },
     {
       "id": 7,
       "type": "ManualSigmas",
       "pos": [
-        60,
-        698
+        1210,
+        320
       ],
       "size": [
-        340,
-        90
+        300,
+        104
       ],
       "flags": {},
       "order": 6,
@@ -264,28 +282,28 @@
           "name": "SIGMAS",
           "type": "SIGMAS",
           "links": [
-            11
+            12
           ]
         }
       ],
       "properties": {
         "Node name for S&R": "ManualSigmas"
       },
+      "title": "Qwen 2.1 8步 Sigmas",
       "widgets_values": [
         "1.0, 0.978453, 0.95418, 0.926626, 0.89508, 0.845148, 0.704534, 0.414568, 0"
-      ],
-      "title": "Qwen 2.1 Turbo 8-Step Sigmas"
+      ]
     },
     {
       "id": 8,
       "type": "KSamplerSelect",
       "pos": [
-        60,
-        836
+        1210,
+        500
       ],
       "size": [
-        290,
-        90
+        300,
+        72
       ],
       "flags": {},
       "order": 7,
@@ -296,28 +314,28 @@
           "name": "SAMPLER",
           "type": "SAMPLER",
           "links": [
-            10
+            11
           ]
         }
       ],
       "properties": {
         "Node name for S&R": "KSamplerSelect"
       },
+      "title": "Euler 采样器",
       "widgets_values": [
         "euler"
-      ],
-      "title": "Euler Sampler"
+      ]
     },
     {
       "id": 9,
       "type": "CFGGuider",
       "pos": [
-        920,
-        80
+        1210,
+        140
       ],
       "size": [
-        290,
-        152
+        300,
+        108
       ],
       "flags": {},
       "order": 8,
@@ -326,17 +344,17 @@
         {
           "name": "model",
           "type": "MODEL",
-          "link": 5
+          "link": 6
         },
         {
           "name": "positive",
           "type": "CONDITIONING",
-          "link": 6
+          "link": 7
         },
         {
           "name": "negative",
           "type": "CONDITIONING",
-          "link": 7
+          "link": 8
         }
       ],
       "outputs": [
@@ -344,28 +362,28 @@
           "name": "GUIDER",
           "type": "GUIDER",
           "links": [
-            9
+            10
           ]
         }
       ],
       "properties": {
         "Node name for S&R": "CFGGuider"
       },
+      "title": "CFG 引导器 (Turbo CFG=1)",
       "widgets_values": [
         1.0
-      ],
-      "title": "CFG Guider (Turbo CFG=1)"
+      ]
     },
     {
       "id": 10,
       "type": "RandomNoise",
       "pos": [
-        60,
-        974
+        1210,
+        640
       ],
       "size": [
-        290,
-        90
+        300,
+        96
       ],
       "flags": {},
       "order": 9,
@@ -376,29 +394,29 @@
           "name": "NOISE",
           "type": "NOISE",
           "links": [
-            8
+            9
           ]
         }
       ],
       "properties": {
         "Node name for S&R": "RandomNoise"
       },
+      "title": "随机种子",
       "widgets_values": [
         42,
         "randomize"
-      ],
-      "title": "Random Noise"
+      ]
     },
     {
       "id": 11,
       "type": "SamplerCustomAdvanced",
       "pos": [
-        1320,
-        80
+        1600,
+        220
       ],
       "size": [
-        290,
-        176
+        320,
+        152
       ],
       "flags": {},
       "order": 10,
@@ -407,27 +425,27 @@
         {
           "name": "noise",
           "type": "NOISE",
-          "link": 8
+          "link": 9
         },
         {
           "name": "guider",
           "type": "GUIDER",
-          "link": 9
+          "link": 10
         },
         {
           "name": "sampler",
           "type": "SAMPLER",
-          "link": 10
+          "link": 11
         },
         {
           "name": "sigmas",
           "type": "SIGMAS",
-          "link": 11
+          "link": 12
         },
         {
           "name": "latent_image",
           "type": "LATENT",
-          "link": 12
+          "link": 13
         }
       ],
       "outputs": [
@@ -435,7 +453,7 @@
           "name": "output",
           "type": "LATENT",
           "links": [
-            13
+            14
           ]
         },
         {
@@ -447,19 +465,18 @@
       "properties": {
         "Node name for S&R": "SamplerCustomAdvanced"
       },
-      "widgets_values": [],
-      "title": "Sampler Custom Advanced (8-Step)"
+      "title": "高级采样器 · 8步抠图"
     },
     {
       "id": 12,
       "type": "VAEDecode",
       "pos": [
-        1720,
-        80
+        1600,
+        460
       ],
       "size": [
-        290,
-        104
+        320,
+        72
       ],
       "flags": {},
       "order": 11,
@@ -468,12 +485,12 @@
         {
           "name": "samples",
           "type": "LATENT",
-          "link": 13
+          "link": 14
         },
         {
           "name": "vae",
           "type": "VAE",
-          "link": 14
+          "link": 15
         }
       ],
       "outputs": [
@@ -481,26 +498,25 @@
           "name": "IMAGE",
           "type": "IMAGE",
           "links": [
-            15
+            16
           ]
         }
       ],
       "properties": {
         "Node name for S&R": "VAEDecode"
       },
-      "widgets_values": [],
-      "title": "RGBA Cutout Decode"
+      "title": "RGBA 透明通道解码"
     },
     {
       "id": 13,
       "type": "HenjiccOutput",
       "pos": [
-        2120,
-        80
+        2020,
+        220
       ],
       "size": [
-        290,
-        224
+        340,
+        280
       ],
       "flags": {},
       "order": 12,
@@ -509,13 +525,14 @@
         {
           "name": "images",
           "type": "IMAGE",
-          "link": 15
+          "link": 16
         }
       ],
       "outputs": [],
       "properties": {
         "Node name for S&R": "HenjiccOutput"
       },
+      "title": "PS 输出 · 透明抠图图层",
       "widgets_values": [
         "rgba_cutout",
         "normal",
@@ -523,8 +540,7 @@
         false,
         false,
         "Qwen 2.1 Cutout"
-      ],
-      "title": "PS Output (Transparent RGBA Cutout)"
+      ]
     }
   ],
   "links": [
@@ -546,22 +562,30 @@
     ],
     [
       3,
-      1,
-      0,
-      6,
-      1,
-      "IMAGE"
-    ],
-    [
-      4,
       5,
       0,
       6,
-      2,
+      3,
       "VAE"
     ],
     [
+      4,
+      1,
+      1,
+      6,
+      1,
+      "STRING"
+    ],
+    [
       5,
+      1,
+      2,
+      6,
+      2,
+      "IMAGE"
+    ],
+    [
+      6,
       3,
       0,
       9,
@@ -569,7 +593,7 @@
       "MODEL"
     ],
     [
-      6,
+      7,
       6,
       0,
       9,
@@ -577,7 +601,7 @@
       "CONDITIONING"
     ],
     [
-      7,
+      8,
       6,
       1,
       9,
@@ -585,7 +609,7 @@
       "CONDITIONING"
     ],
     [
-      8,
+      9,
       10,
       0,
       11,
@@ -593,7 +617,7 @@
       "NOISE"
     ],
     [
-      9,
+      10,
       9,
       0,
       11,
@@ -601,7 +625,7 @@
       "GUIDER"
     ],
     [
-      10,
+      11,
       8,
       0,
       11,
@@ -609,7 +633,7 @@
       "SAMPLER"
     ],
     [
-      11,
+      12,
       7,
       0,
       11,
@@ -617,7 +641,7 @@
       "SIGMAS"
     ],
     [
-      12,
+      13,
       6,
       2,
       11,
@@ -625,7 +649,7 @@
       "LATENT"
     ],
     [
-      13,
+      14,
       11,
       0,
       12,
@@ -633,7 +657,7 @@
       "LATENT"
     ],
     [
-      14,
+      15,
       5,
       0,
       12,
@@ -641,7 +665,7 @@
       "VAE"
     ],
     [
-      15,
+      16,
       12,
       0,
       13,
@@ -649,14 +673,67 @@
       "IMAGE"
     ]
   ],
-  "groups": [],
+  "groups": [
+    {
+      "id": 1,
+      "title": "① 输入",
+      "bounding": [
+        26,
+        34,
+        678,
+        648
+      ],
+      "color": "#2a3b4c",
+      "font_size": 20,
+      "flags": {}
+    },
+    {
+      "id": 2,
+      "title": "② 模型加载",
+      "bounding": [
+        26,
+        684,
+        678,
+        530
+      ],
+      "color": "#33314d",
+      "font_size": 20,
+      "flags": {}
+    },
+    {
+      "id": 3,
+      "title": "③ 抠图编码与 8 步采样",
+      "bounding": [
+        746,
+        54,
+        1208,
+        714
+      ],
+      "color": "#23403c",
+      "font_size": 20,
+      "flags": {}
+    },
+    {
+      "id": 4,
+      "title": "④ 输出到 PS",
+      "bounding": [
+        1986,
+        134,
+        408,
+        398
+      ],
+      "color": "#41344a",
+      "font_size": 20,
+      "flags": {}
+    }
+  ],
   "config": {},
   "extra": {
     "ds": {
-      "scale": 0.75,
+      "scale": 0.58,
       "offset": [
-        40,
-        40
+        14,
+        6
       ]
     }
   },

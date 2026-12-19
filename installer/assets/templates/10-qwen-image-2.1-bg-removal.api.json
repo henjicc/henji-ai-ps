@@ -1,11 +1,11 @@
 {
   "1": {
-    "class_type": "LoadImage",
+    "class_type": "HenjiccSuperLoader",
     "inputs": {
-      "image": "input.png"
+      "media": "{\"version\":1,\"profile\":\"general\",\"items\":[],\"prompt\":[\"Remove the background, and output a PNG image\"]}"
     },
     "_meta": {
-      "title": "PS Source Canvas"
+      "title": "超级输入 (待抠图原画 + 提示词)"
     }
   },
   "2": {
@@ -63,12 +63,15 @@
         "5",
         0
       ],
-      "prompt": "Remove the background, and output a PNG image",
+      "prompt": [
+        "1",
+        1
+      ],
       "negative_prompt": "",
       "resolution": 1024,
       "images.image_1": [
         "1",
-        0
+        5
       ]
     },
     "_meta": {

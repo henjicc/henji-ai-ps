@@ -279,14 +279,17 @@ function buildHenjiccMediaStateJson(
     items.push({ id: `ps_ref_${i + 1}`, path: refPath, soundtrack: false });
   }
 
+  const templatePromptFallback = Array.isArray(base.prompt)
+    ? base.prompt.filter((part): part is string => typeof part === "string" && part.length > 0)
+    : [];
   const state: Record<string, unknown> = {
     version: 1,
     profile,
     items,
     prompt:
-      typeof options.promptText === "string" && options.promptText.length > 0
+      typeof options.promptText === "string" && options.promptText.trim().length > 0
         ? [options.promptText]
-        : [],
+        : templatePromptFallback,
   };
 
   // Preserve compact UI output mapping and reference format so ComfyUI-Henjicc's

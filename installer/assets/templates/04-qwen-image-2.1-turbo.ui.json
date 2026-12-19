@@ -1,19 +1,19 @@
 {
-  "id": "00000000-0000-0000-0000-000000000000",
+  "id": "2d872b24-edad-59be-b5d1-f05a1a886596",
   "revision": 0,
-  "last_node_id": 24,
-  "last_link_id": 47,
+  "last_node_id": 31,
+  "last_link_id": 24,
   "nodes": [
     {
       "id": 1,
       "type": "HenjiccSuperLoader",
       "pos": [
         60,
-        80
+        120
       ],
       "size": [
-        340,
-        248
+        610,
+        530
       ],
       "flags": {},
       "order": 0,
@@ -22,75 +22,65 @@
       "outputs": [
         {
           "name": "media",
+          "label": "素材",
           "type": "HENJICC_MEDIA",
           "links": [
-            2
+            13
           ]
         },
         {
           "name": "prompt",
+          "label": "提示词",
           "type": "STRING",
           "links": [
-            16
+            14
           ]
         },
         {
           "name": "has_images",
+          "label": "含有图片",
           "type": "BOOLEAN",
           "links": [
-            28,
-            44
+            15,
+            24
           ]
         },
         {
-          "name": "first_last",
-          "type": "BOOLEAN",
-          "links": null
-        },
-        {
-          "name": "Preset size",
-          "type": "HENJICC_PRESET",
-          "links": null
-        },
-        {
-          "name": "Primary image",
-          "type": "IMAGE",
-          "links": null
-        },
-        {
-          "name": "Primary mask",
+          "name": "primary_mask",
+          "label": "主遮罩",
           "type": "MASK",
           "links": [
-            11,
-            43
+            16,
+            23
           ]
         },
         {
-          "name": "Has mask",
+          "name": "has_mask",
+          "label": "含有遮罩",
           "type": "BOOLEAN",
           "links": [
-            12
+            17
           ]
         }
       ],
       "properties": {
         "Node name for S&R": "HenjiccSuperLoader"
       },
+      "title": "超级输入 · Qwen 2.1 双模式与绿膜消除",
       "widgets_values": [
         "{\"version\":1,\"profile\":\"qwen\",\"items\":[],\"prompt\":[]}"
-      ],
-      "title": "PS Super Input (Qwen 2.1 T2I + Edit + Mask)"
+      ]
     },
     {
       "id": 2,
       "type": "UNETLoader",
       "pos": [
         60,
-        376
+        770
       ],
       "size": [
-        340,
-        104
+        295,
+        96
       ],
       "flags": {},
       "order": 1,
@@ -108,22 +98,22 @@
       "properties": {
         "Node name for S&R": "UNETLoader"
       },
+      "title": "主模型 · Qwen 2.1 Turbo (INT8)",
       "widgets_values": [
         "qwen_image_2.1_turbo_int8_convrot.safetensors",
         "default"
-      ],
-      "title": "Load Qwen-Image-2.1 Turbo Model"
+      ]
     },
     {
       "id": 3,
       "type": "QwenImage21Cache",
       "pos": [
-        490,
-        80
+        375,
+        770
       ],
       "size": [
-        290,
-        128
+        295,
+        96
       ],
       "flags": {},
       "order": 2,
@@ -140,29 +130,29 @@
           "name": "MODEL",
           "type": "MODEL",
           "links": [
-            31
+            2
           ]
         }
       ],
       "properties": {
         "Node name for S&R": "QwenImage21Cache"
       },
+      "title": "Qwen 2.1 KV 缓存加速",
       "widgets_values": [
         "auto",
         "default"
-      ],
-      "title": "Qwen 2.1 KV Cache"
+      ]
     },
     {
       "id": 4,
       "type": "CLIPLoader",
       "pos": [
         60,
-        528
+        930
       ],
       "size": [
-        340,
-        128
+        610,
+        114
       ],
       "flags": {},
       "order": 3,
@@ -173,30 +163,30 @@
           "name": "CLIP",
           "type": "CLIP",
           "links": [
-            15
+            19
           ]
         }
       ],
       "properties": {
         "Node name for S&R": "CLIPLoader"
       },
+      "title": "文本编码器 · Qwen3-VL-8B",
       "widgets_values": [
         "qwen3vl_8b_int8_convrot.safetensors",
         "qwen_image",
         "default"
-      ],
-      "title": "Load Qwen3-VL-8B CLIP"
+      ]
     },
     {
       "id": 5,
       "type": "VAELoader",
       "pos": [
         60,
-        704
+        1110
       ],
       "size": [
-        340,
-        90
+        610,
+        72
       ],
       "flags": {},
       "order": 4,
@@ -207,584 +197,32 @@
           "name": "VAE",
           "type": "VAE",
           "links": [
-            27,
-            40
+            11,
+            20
           ]
         }
       ],
       "properties": {
         "Node name for S&R": "VAELoader"
       },
+      "title": "VAE · Qwen 2.1 RGBA",
       "widgets_values": [
         "qwen_image_2.1_vae_bf16.safetensors"
-      ],
-      "title": "Load Qwen-Image-2.1 VAE"
-    },
-    {
-      "id": 6,
-      "type": "HenjiccQwenReferenceList",
-      "pos": [
-        490,
-        256
-      ],
-      "size": [
-        290,
-        152
-      ],
-      "flags": {},
-      "order": 5,
-      "mode": 0,
-      "inputs": [
-        {
-          "name": "media",
-          "type": "HENJICC_MEDIA",
-          "link": 2
-        }
-      ],
-      "outputs": [
-        {
-          "name": "images",
-          "type": "IMAGE",
-          "links": [
-            3
-          ]
-        },
-        {
-          "name": "text_mode",
-          "type": "BOOLEAN",
-          "links": null
-        },
-        {
-          "name": "first_image",
-          "type": "IMAGE",
-          "links": null
-        },
-        {
-          "name": "prompt",
-          "type": "STRING",
-          "links": null
-        }
-      ],
-      "properties": {
-        "Node name for S&R": "HenjiccQwenReferenceList"
-      },
-      "widgets_values": [
-        1.5,
-        "32",
-        false
-      ],
-      "title": "Align Reference Images (32px Grid)"
-    },
-    {
-      "id": 7,
-      "type": "HenjiccImageListToSlots",
-      "pos": [
-        890,
-        80
-      ],
-      "size": [
-        290,
-        440
-      ],
-      "flags": {},
-      "order": 6,
-      "mode": 0,
-      "inputs": [
-        {
-          "name": "images",
-          "type": "IMAGE",
-          "link": 3
-        }
-      ],
-      "outputs": [
-        {
-          "name": "image_1",
-          "type": "IMAGE",
-          "links": [
-            4,
-            7,
-            9,
-            13,
-            42
-          ]
-        },
-        {
-          "name": "image_2",
-          "type": "IMAGE",
-          "links": [
-            18
-          ]
-        },
-        {
-          "name": "image_3",
-          "type": "IMAGE",
-          "links": [
-            19
-          ]
-        },
-        {
-          "name": "image_4",
-          "type": "IMAGE",
-          "links": [
-            20
-          ]
-        },
-        {
-          "name": "image_5",
-          "type": "IMAGE",
-          "links": [
-            21
-          ]
-        },
-        {
-          "name": "image_6",
-          "type": "IMAGE",
-          "links": [
-            22
-          ]
-        },
-        {
-          "name": "image_7",
-          "type": "IMAGE",
-          "links": [
-            23
-          ]
-        },
-        {
-          "name": "image_8",
-          "type": "IMAGE",
-          "links": [
-            24
-          ]
-        },
-        {
-          "name": "image_9",
-          "type": "IMAGE",
-          "links": [
-            25
-          ]
-        },
-        {
-          "name": "image_10",
-          "type": "IMAGE",
-          "links": [
-            26
-          ]
-        },
-        {
-          "name": "image_11",
-          "type": "IMAGE",
-          "links": null
-        },
-        {
-          "name": "image_12",
-          "type": "IMAGE",
-          "links": null
-        },
-        {
-          "name": "image_13",
-          "type": "IMAGE",
-          "links": null
-        },
-        {
-          "name": "image_14",
-          "type": "IMAGE",
-          "links": null
-        },
-        {
-          "name": "image_15",
-          "type": "IMAGE",
-          "links": null
-        },
-        {
-          "name": "image_16",
-          "type": "IMAGE",
-          "links": null
-        }
-      ],
-      "properties": {
-        "Node name for S&R": "HenjiccImageListToSlots"
-      },
-      "widgets_values": [
-        true
-      ],
-      "title": "Unpack Reference Slots (1-10)"
-    },
-    {
-      "id": 8,
-      "type": "GetImageSize",
-      "pos": [
-        1290,
-        80
-      ],
-      "size": [
-        290,
-        128
-      ],
-      "flags": {},
-      "order": 7,
-      "mode": 0,
-      "inputs": [
-        {
-          "name": "image",
-          "type": "IMAGE",
-          "link": 4
-        }
-      ],
-      "outputs": [
-        {
-          "name": "width",
-          "type": "INT",
-          "links": [
-            5
-          ]
-        },
-        {
-          "name": "height",
-          "type": "INT",
-          "links": [
-            6
-          ]
-        },
-        {
-          "name": "batch_size",
-          "type": "INT",
-          "links": null
-        }
-      ],
-      "properties": {
-        "Node name for S&R": "GetImageSize"
-      },
-      "widgets_values": [],
-      "title": "Green Overlay: Get Aligned Size"
-    },
-    {
-      "id": 9,
-      "type": "EmptyImage",
-      "pos": [
-        1690,
-        80
-      ],
-      "size": [
-        290,
-        152
-      ],
-      "flags": {},
-      "order": 8,
-      "mode": 0,
-      "inputs": [
-        {
-          "name": "width",
-          "type": "INT",
-          "widget": {
-            "name": "width"
-          },
-          "link": 5
-        },
-        {
-          "name": "height",
-          "type": "INT",
-          "widget": {
-            "name": "height"
-          },
-          "link": 6
-        }
-      ],
-      "outputs": [
-        {
-          "name": "IMAGE",
-          "type": "IMAGE",
-          "links": [
-            8
-          ]
-        }
-      ],
-      "properties": {
-        "Node name for S&R": "EmptyImage"
-      },
-      "widgets_values": [
-        512,
-        512,
-        1,
-        65280
-      ],
-      "title": "Green Overlay: Pure Green (#00FF00)"
-    },
-    {
-      "id": 10,
-      "type": "ImageBlend",
-      "pos": [
-        2090,
-        80
-      ],
-      "size": [
-        290,
-        152
-      ],
-      "flags": {},
-      "order": 9,
-      "mode": 0,
-      "inputs": [
-        {
-          "name": "image1",
-          "type": "IMAGE",
-          "link": 7
-        },
-        {
-          "name": "image2",
-          "type": "IMAGE",
-          "link": 8
-        }
-      ],
-      "outputs": [
-        {
-          "name": "IMAGE",
-          "type": "IMAGE",
-          "links": [
-            10
-          ]
-        }
-      ],
-      "properties": {
-        "Node name for S&R": "ImageBlend"
-      },
-      "widgets_values": [
-        0.45,
-        "normal"
-      ],
-      "title": "Green Overlay: Translucent Tint (45%)"
-    },
-    {
-      "id": 11,
-      "type": "ImageCompositeMasked",
-      "pos": [
-        2490,
-        80
-      ],
-      "size": [
-        290,
-        200
-      ],
-      "flags": {},
-      "order": 10,
-      "mode": 0,
-      "inputs": [
-        {
-          "name": "destination",
-          "type": "IMAGE",
-          "link": 9
-        },
-        {
-          "name": "source",
-          "type": "IMAGE",
-          "link": 10
-        },
-        {
-          "name": "mask",
-          "type": "MASK",
-          "link": 11
-        }
-      ],
-      "outputs": [
-        {
-          "name": "IMAGE",
-          "type": "IMAGE",
-          "links": [
-            14
-          ]
-        }
-      ],
-      "properties": {
-        "Node name for S&R": "ImageCompositeMasked"
-      },
-      "widgets_values": [
-        0,
-        0,
-        true
-      ],
-      "title": "Green Overlay: Composite Inside PS Selection"
-    },
-    {
-      "id": 12,
-      "type": "ComfySwitchNode",
-      "pos": [
-        2890,
-        80
-      ],
-      "size": [
-        290,
-        128
-      ],
-      "flags": {},
-      "order": 11,
-      "mode": 0,
-      "inputs": [
-        {
-          "name": "switch",
-          "type": "BOOLEAN",
-          "widget": {
-            "name": "switch"
-          },
-          "link": 12
-        },
-        {
-          "name": "on_false",
-          "type": "*",
-          "link": 13
-        },
-        {
-          "name": "on_true",
-          "type": "*",
-          "link": 14
-        }
-      ],
-      "outputs": [
-        {
-          "name": "output",
-          "type": "*",
-          "links": [
-            17
-          ]
-        }
-      ],
-      "properties": {
-        "Node name for S&R": "ComfySwitchNode"
-      },
-      "widgets_values": [
-        false
-      ],
-      "title": "Lazy Switch: Apply Green Mask Only When Mask Present"
-    },
-    {
-      "id": 13,
-      "type": "TextEncodeQwenImage21",
-      "pos": [
-        3290,
-        80
-      ],
-      "size": [
-        340,
-        416
-      ],
-      "flags": {},
-      "order": 12,
-      "mode": 0,
-      "inputs": [
-        {
-          "name": "clip",
-          "type": "CLIP",
-          "link": 15
-        },
-        {
-          "name": "prompt",
-          "type": "STRING",
-          "widget": {
-            "name": "prompt"
-          },
-          "link": 16
-        },
-        {
-          "name": "images.image_1",
-          "type": "IMAGE",
-          "link": 17
-        },
-        {
-          "name": "images.image_2",
-          "type": "IMAGE",
-          "link": 18
-        },
-        {
-          "name": "images.image_3",
-          "type": "IMAGE",
-          "link": 19
-        },
-        {
-          "name": "images.image_4",
-          "type": "IMAGE",
-          "link": 20
-        },
-        {
-          "name": "images.image_5",
-          "type": "IMAGE",
-          "link": 21
-        },
-        {
-          "name": "images.image_6",
-          "type": "IMAGE",
-          "link": 22
-        },
-        {
-          "name": "images.image_7",
-          "type": "IMAGE",
-          "link": 23
-        },
-        {
-          "name": "images.image_8",
-          "type": "IMAGE",
-          "link": 24
-        },
-        {
-          "name": "images.image_9",
-          "type": "IMAGE",
-          "link": 25
-        },
-        {
-          "name": "images.image_10",
-          "type": "IMAGE",
-          "link": 26
-        },
-        {
-          "name": "vae",
-          "type": "VAE",
-          "link": 27
-        }
-      ],
-      "outputs": [
-        {
-          "name": "positive",
-          "type": "CONDITIONING",
-          "links": [
-            32
-          ]
-        },
-        {
-          "name": "negative",
-          "type": "CONDITIONING",
-          "links": [
-            33
-          ]
-        },
-        {
-          "name": "latent",
-          "type": "LATENT",
-          "links": [
-            30
-          ]
-        }
-      ],
-      "properties": {
-        "Node name for S&R": "TextEncodeQwenImage21"
-      },
-      "widgets_values": [
-        "",
-        "",
-        0
-      ],
-      "title": "Text Encode Qwen Image 2.1 (Auto T2I / Multi-Ref Edit)"
+      ]
     },
     {
       "id": 14,
       "type": "EmptyLatentImage",
       "pos": [
-        60,
-        842
+        780,
+        530
       ],
       "size": [
-        290,
-        128
+        340,
+        114
       ],
       "flags": {},
-      "order": 13,
+      "order": 5,
       "mode": 0,
       "inputs": [],
       "outputs": [
@@ -792,84 +230,33 @@
           "name": "LATENT",
           "type": "LATENT",
           "links": [
-            29
+            18
           ]
         }
       ],
       "properties": {
         "Node name for S&R": "EmptyLatentImage"
       },
+      "title": "文生图画布尺寸 (1024×1024)",
       "widgets_values": [
         1024,
         1024,
         1
-      ],
-      "title": "T2I Canvas Size"
-    },
-    {
-      "id": 15,
-      "type": "ComfySwitchNode",
-      "pos": [
-        3720,
-        80
-      ],
-      "size": [
-        290,
-        128
-      ],
-      "flags": {},
-      "order": 14,
-      "mode": 0,
-      "inputs": [
-        {
-          "name": "switch",
-          "type": "BOOLEAN",
-          "widget": {
-            "name": "switch"
-          },
-          "link": 28
-        },
-        {
-          "name": "on_false",
-          "type": "*",
-          "link": 29
-        },
-        {
-          "name": "on_true",
-          "type": "*",
-          "link": 30
-        }
-      ],
-      "outputs": [
-        {
-          "name": "output",
-          "type": "*",
-          "links": [
-            38
-          ]
-        }
-      ],
-      "properties": {
-        "Node name for S&R": "ComfySwitchNode"
-      },
-      "widgets_values": [
-        false
-      ],
-      "title": "Route Latent (T2I vs Edit)"
+      ]
     },
     {
       "id": 16,
       "type": "ManualSigmas",
       "pos": [
-        60,
-        1018
+        1210,
+        320
       ],
       "size": [
-        340,
-        90
+        300,
+        104
       ],
       "flags": {},
-      "order": 15,
+      "order": 6,
       "mode": 0,
       "inputs": [],
       "outputs": [
@@ -877,31 +264,31 @@
           "name": "SIGMAS",
           "type": "SIGMAS",
           "links": [
-            37
+            8
           ]
         }
       ],
       "properties": {
         "Node name for S&R": "ManualSigmas"
       },
+      "title": "Qwen 2.1 8步 Sigmas",
       "widgets_values": [
         "1.0, 0.978453, 0.95418, 0.926626, 0.89508, 0.845148, 0.704534, 0.414568, 0"
-      ],
-      "title": "Qwen 2.1 Turbo 8-Step Sigmas"
+      ]
     },
     {
       "id": 17,
       "type": "KSamplerSelect",
       "pos": [
-        60,
-        1156
+        1210,
+        500
       ],
       "size": [
-        290,
-        90
+        300,
+        72
       ],
       "flags": {},
-      "order": 16,
+      "order": 7,
       "mode": 0,
       "inputs": [],
       "outputs": [
@@ -909,47 +296,47 @@
           "name": "SAMPLER",
           "type": "SAMPLER",
           "links": [
-            36
+            7
           ]
         }
       ],
       "properties": {
         "Node name for S&R": "KSamplerSelect"
       },
+      "title": "Euler 采样器",
       "widgets_values": [
         "euler"
-      ],
-      "title": "Euler Sampler"
+      ]
     },
     {
       "id": 18,
       "type": "CFGGuider",
       "pos": [
-        3720,
-        256
+        1210,
+        140
       ],
       "size": [
-        290,
-        152
+        300,
+        108
       ],
       "flags": {},
-      "order": 17,
+      "order": 8,
       "mode": 0,
       "inputs": [
         {
           "name": "model",
           "type": "MODEL",
-          "link": 31
+          "link": 2
         },
         {
           "name": "positive",
           "type": "CONDITIONING",
-          "link": 32
+          "link": 3
         },
         {
           "name": "negative",
           "type": "CONDITIONING",
-          "link": 33
+          "link": 4
         }
       ],
       "outputs": [
@@ -957,31 +344,31 @@
           "name": "GUIDER",
           "type": "GUIDER",
           "links": [
-            35
+            6
           ]
         }
       ],
       "properties": {
         "Node name for S&R": "CFGGuider"
       },
+      "title": "CFG 引导器 (Turbo CFG=1)",
       "widgets_values": [
         1.0
-      ],
-      "title": "CFG Guider (Turbo CFG=1)"
+      ]
     },
     {
       "id": 19,
       "type": "RandomNoise",
       "pos": [
-        60,
-        1294
+        1210,
+        640
       ],
       "size": [
-        290,
-        90
+        300,
+        96
       ],
       "flags": {},
-      "order": 18,
+      "order": 9,
       "mode": 0,
       "inputs": [],
       "outputs": [
@@ -989,58 +376,58 @@
           "name": "NOISE",
           "type": "NOISE",
           "links": [
-            34
+            5
           ]
         }
       ],
       "properties": {
         "Node name for S&R": "RandomNoise"
       },
+      "title": "随机种子",
       "widgets_values": [
         42,
         "randomize"
-      ],
-      "title": "Random Noise"
+      ]
     },
     {
       "id": 20,
       "type": "SamplerCustomAdvanced",
       "pos": [
-        4120,
-        80
+        1600,
+        220
       ],
       "size": [
-        290,
-        176
+        320,
+        152
       ],
       "flags": {},
-      "order": 19,
+      "order": 10,
       "mode": 0,
       "inputs": [
         {
           "name": "noise",
           "type": "NOISE",
-          "link": 34
+          "link": 5
         },
         {
           "name": "guider",
           "type": "GUIDER",
-          "link": 35
+          "link": 6
         },
         {
           "name": "sampler",
           "type": "SAMPLER",
-          "link": 36
+          "link": 7
         },
         {
           "name": "sigmas",
           "type": "SIGMAS",
-          "link": 37
+          "link": 8
         },
         {
           "name": "latent_image",
           "type": "LATENT",
-          "link": 38
+          "link": 9
         }
       ],
       "outputs": [
@@ -1048,7 +435,7 @@
           "name": "output",
           "type": "LATENT",
           "links": [
-            39
+            10
           ]
         },
         {
@@ -1060,33 +447,32 @@
       "properties": {
         "Node name for S&R": "SamplerCustomAdvanced"
       },
-      "widgets_values": [],
-      "title": "Sampler Custom Advanced (Qwen 2.1 Turbo)"
+      "title": "高级采样器 · 8步 Turbo"
     },
     {
       "id": 21,
       "type": "VAEDecode",
       "pos": [
-        4520,
-        80
+        1600,
+        460
       ],
       "size": [
-        290,
-        104
+        320,
+        72
       ],
       "flags": {},
-      "order": 20,
+      "order": 11,
       "mode": 0,
       "inputs": [
         {
           "name": "samples",
           "type": "LATENT",
-          "link": 39
+          "link": 10
         },
         {
           "name": "vae",
           "type": "VAE",
-          "link": 40
+          "link": 11
         }
       ],
       "outputs": [
@@ -1094,144 +480,41 @@
           "name": "IMAGE",
           "type": "IMAGE",
           "links": [
-            41,
-            45
+            21
           ]
         }
       ],
       "properties": {
         "Node name for S&R": "VAEDecode"
       },
-      "widgets_values": [],
-      "title": "VAE Decode"
-    },
-    {
-      "id": 22,
-      "type": "Ideogram46Snapback",
-      "pos": [
-        4920,
-        80
-      ],
-      "size": [
-        290,
-        224
-      ],
-      "flags": {},
-      "order": 21,
-      "mode": 0,
-      "inputs": [
-        {
-          "name": "image",
-          "type": "IMAGE",
-          "link": 41
-        },
-        {
-          "name": "reference",
-          "type": "IMAGE",
-          "link": 42
-        },
-        {
-          "name": "mask",
-          "type": "MASK",
-          "link": 43
-        }
-      ],
-      "outputs": [
-        {
-          "name": "IMAGE",
-          "type": "IMAGE",
-          "links": [
-            46
-          ]
-        }
-      ],
-      "properties": {
-        "Node name for S&R": "Ideogram46Snapback"
-      },
-      "widgets_values": [
-        15.0,
-        8.0,
-        60.0,
-        true
-      ],
-      "title": "Native Pixel Snapback (Clean Unmasked Pixels)"
-    },
-    {
-      "id": 23,
-      "type": "ComfySwitchNode",
-      "pos": [
-        5320,
-        80
-      ],
-      "size": [
-        290,
-        128
-      ],
-      "flags": {},
-      "order": 22,
-      "mode": 0,
-      "inputs": [
-        {
-          "name": "switch",
-          "type": "BOOLEAN",
-          "widget": {
-            "name": "switch"
-          },
-          "link": 44
-        },
-        {
-          "name": "on_false",
-          "type": "*",
-          "link": 45
-        },
-        {
-          "name": "on_true",
-          "type": "*",
-          "link": 46
-        }
-      ],
-      "outputs": [
-        {
-          "name": "output",
-          "type": "*",
-          "links": [
-            47
-          ]
-        }
-      ],
-      "properties": {
-        "Node name for S&R": "ComfySwitchNode"
-      },
-      "widgets_values": [
-        false
-      ],
-      "title": "Bypass Snapback in T2I Mode"
+      "title": "VAE 解码"
     },
     {
       "id": 24,
       "type": "HenjiccOutput",
       "pos": [
-        5720,
-        80
+        2020,
+        470
       ],
       "size": [
-        290,
-        224
+        340,
+        270
       ],
       "flags": {},
-      "order": 23,
+      "order": 12,
       "mode": 0,
       "inputs": [
         {
           "name": "images",
           "type": "IMAGE",
-          "link": 47
+          "link": 12
         }
       ],
       "outputs": [],
       "properties": {
         "Node name for S&R": "HenjiccOutput"
       },
+      "title": "PS 输出 · 编辑 / 消除 / 生成",
       "widgets_values": [
         "edit_result",
         "auto",
@@ -1239,8 +522,144 @@
         100,
         false,
         "Qwen Image 2.1 Turbo"
+      ]
+    },
+    {
+      "id": 30,
+      "type": "5a36cab8-97a1-51be-9830-2ac26d91fc98",
+      "pos": [
+        780,
+        140
       ],
-      "title": "PS Output (Edit / Erase / Generate)"
+      "size": [
+        340,
+        300
+      ],
+      "flags": {},
+      "order": 13,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "media",
+          "type": "HENJICC_MEDIA",
+          "link": 13
+        },
+        {
+          "name": "prompt",
+          "type": "STRING",
+          "link": 14
+        },
+        {
+          "name": "has_images",
+          "type": "BOOLEAN",
+          "link": 15
+        },
+        {
+          "name": "primary_mask",
+          "type": "MASK",
+          "link": 16
+        },
+        {
+          "name": "has_mask",
+          "type": "BOOLEAN",
+          "link": 17
+        },
+        {
+          "name": "t2i_latent",
+          "type": "LATENT",
+          "link": 18
+        },
+        {
+          "name": "clip",
+          "type": "CLIP",
+          "link": 19
+        },
+        {
+          "name": "vae",
+          "type": "VAE",
+          "link": 20
+        }
+      ],
+      "outputs": [
+        {
+          "name": "positive",
+          "type": "CONDITIONING",
+          "links": [
+            3
+          ]
+        },
+        {
+          "name": "negative",
+          "type": "CONDITIONING",
+          "links": [
+            4
+          ]
+        },
+        {
+          "name": "latent",
+          "type": "LATENT",
+          "links": [
+            9
+          ]
+        },
+        {
+          "name": "aligned_ref",
+          "type": "IMAGE",
+          "links": [
+            22
+          ]
+        }
+      ],
+      "title": "多图参考、绿膜消除与条件编码",
+      "properties": {}
+    },
+    {
+      "id": 31,
+      "type": "c8eec2e5-8a37-597a-838c-e07206e7e53e",
+      "pos": [
+        2020,
+        180
+      ],
+      "size": [
+        340,
+        210
+      ],
+      "flags": {},
+      "order": 14,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "image",
+          "type": "IMAGE",
+          "link": 21
+        },
+        {
+          "name": "reference",
+          "type": "IMAGE",
+          "link": 22
+        },
+        {
+          "name": "mask",
+          "type": "MASK",
+          "link": 23
+        },
+        {
+          "name": "has_images",
+          "type": "BOOLEAN",
+          "link": 24
+        }
+      ],
+      "outputs": [
+        {
+          "name": "image",
+          "type": "IMAGE",
+          "links": [
+            12
+          ]
+        }
+      ],
+      "title": "无损像素回贴 (Snapback)",
+      "properties": {}
     }
   ],
   "links": [
@@ -1254,238 +673,6 @@
     ],
     [
       2,
-      1,
-      0,
-      6,
-      0,
-      "HENJICC_MEDIA"
-    ],
-    [
-      3,
-      6,
-      0,
-      7,
-      0,
-      "IMAGE"
-    ],
-    [
-      4,
-      7,
-      0,
-      8,
-      0,
-      "IMAGE"
-    ],
-    [
-      5,
-      8,
-      0,
-      9,
-      0,
-      "INT"
-    ],
-    [
-      6,
-      8,
-      1,
-      9,
-      1,
-      "INT"
-    ],
-    [
-      7,
-      7,
-      0,
-      10,
-      0,
-      "IMAGE"
-    ],
-    [
-      8,
-      9,
-      0,
-      10,
-      1,
-      "IMAGE"
-    ],
-    [
-      9,
-      7,
-      0,
-      11,
-      0,
-      "IMAGE"
-    ],
-    [
-      10,
-      10,
-      0,
-      11,
-      1,
-      "IMAGE"
-    ],
-    [
-      11,
-      1,
-      6,
-      11,
-      2,
-      "MASK"
-    ],
-    [
-      12,
-      1,
-      7,
-      12,
-      0,
-      "BOOLEAN"
-    ],
-    [
-      13,
-      7,
-      0,
-      12,
-      1,
-      "IMAGE"
-    ],
-    [
-      14,
-      11,
-      0,
-      12,
-      2,
-      "IMAGE"
-    ],
-    [
-      15,
-      4,
-      0,
-      13,
-      0,
-      "CLIP"
-    ],
-    [
-      16,
-      1,
-      1,
-      13,
-      1,
-      "STRING"
-    ],
-    [
-      17,
-      12,
-      0,
-      13,
-      2,
-      "IMAGE"
-    ],
-    [
-      18,
-      7,
-      1,
-      13,
-      3,
-      "IMAGE"
-    ],
-    [
-      19,
-      7,
-      2,
-      13,
-      4,
-      "IMAGE"
-    ],
-    [
-      20,
-      7,
-      3,
-      13,
-      5,
-      "IMAGE"
-    ],
-    [
-      21,
-      7,
-      4,
-      13,
-      6,
-      "IMAGE"
-    ],
-    [
-      22,
-      7,
-      5,
-      13,
-      7,
-      "IMAGE"
-    ],
-    [
-      23,
-      7,
-      6,
-      13,
-      8,
-      "IMAGE"
-    ],
-    [
-      24,
-      7,
-      7,
-      13,
-      9,
-      "IMAGE"
-    ],
-    [
-      25,
-      7,
-      8,
-      13,
-      10,
-      "IMAGE"
-    ],
-    [
-      26,
-      7,
-      9,
-      13,
-      11,
-      "IMAGE"
-    ],
-    [
-      27,
-      5,
-      0,
-      13,
-      12,
-      "VAE"
-    ],
-    [
-      28,
-      1,
-      2,
-      15,
-      0,
-      "BOOLEAN"
-    ],
-    [
-      29,
-      14,
-      0,
-      15,
-      1,
-      "LATENT"
-    ],
-    [
-      30,
-      13,
-      2,
-      15,
-      2,
-      "LATENT"
-    ],
-    [
-      31,
       3,
       0,
       18,
@@ -1493,23 +680,23 @@
       "MODEL"
     ],
     [
-      32,
-      13,
+      3,
+      30,
       0,
       18,
       1,
       "CONDITIONING"
     ],
     [
-      33,
-      13,
+      4,
+      30,
       1,
       18,
       2,
       "CONDITIONING"
     ],
     [
-      34,
+      5,
       19,
       0,
       20,
@@ -1517,7 +704,7 @@
       "NOISE"
     ],
     [
-      35,
+      6,
       18,
       0,
       20,
@@ -1525,7 +712,7 @@
       "GUIDER"
     ],
     [
-      36,
+      7,
       17,
       0,
       20,
@@ -1533,7 +720,7 @@
       "SAMPLER"
     ],
     [
-      37,
+      8,
       16,
       0,
       20,
@@ -1541,15 +728,15 @@
       "SIGMAS"
     ],
     [
-      38,
-      15,
-      0,
+      9,
+      30,
+      2,
       20,
       4,
       "LATENT"
     ],
     [
-      39,
+      10,
       20,
       0,
       21,
@@ -1557,7 +744,7 @@
       "LATENT"
     ],
     [
-      40,
+      11,
       5,
       0,
       21,
@@ -1565,72 +752,1561 @@
       "VAE"
     ],
     [
-      41,
-      21,
-      0,
-      22,
-      0,
-      "IMAGE"
-    ],
-    [
-      42,
-      7,
-      0,
-      22,
-      1,
-      "IMAGE"
-    ],
-    [
-      43,
-      1,
-      6,
-      22,
-      2,
-      "MASK"
-    ],
-    [
-      44,
-      1,
-      2,
-      23,
-      0,
-      "BOOLEAN"
-    ],
-    [
-      45,
-      21,
-      0,
-      23,
-      1,
-      "IMAGE"
-    ],
-    [
-      46,
-      22,
-      0,
-      23,
-      2,
-      "IMAGE"
-    ],
-    [
-      47,
-      23,
+      12,
+      31,
       0,
       24,
       0,
       "IMAGE"
+    ],
+    [
+      13,
+      1,
+      0,
+      30,
+      0,
+      "HENJICC_MEDIA"
+    ],
+    [
+      14,
+      1,
+      1,
+      30,
+      1,
+      "STRING"
+    ],
+    [
+      15,
+      1,
+      2,
+      30,
+      2,
+      "BOOLEAN"
+    ],
+    [
+      16,
+      1,
+      3,
+      30,
+      3,
+      "MASK"
+    ],
+    [
+      17,
+      1,
+      4,
+      30,
+      4,
+      "BOOLEAN"
+    ],
+    [
+      18,
+      14,
+      0,
+      30,
+      5,
+      "LATENT"
+    ],
+    [
+      19,
+      4,
+      0,
+      30,
+      6,
+      "CLIP"
+    ],
+    [
+      20,
+      5,
+      0,
+      30,
+      7,
+      "VAE"
+    ],
+    [
+      21,
+      21,
+      0,
+      31,
+      0,
+      "IMAGE"
+    ],
+    [
+      22,
+      30,
+      3,
+      31,
+      1,
+      "IMAGE"
+    ],
+    [
+      23,
+      1,
+      3,
+      31,
+      2,
+      "MASK"
+    ],
+    [
+      24,
+      1,
+      2,
+      31,
+      3,
+      "BOOLEAN"
     ]
   ],
-  "groups": [],
+  "groups": [
+    {
+      "id": 1,
+      "title": "① 输入",
+      "bounding": [
+        26,
+        34,
+        678,
+        648
+      ],
+      "color": "#2a3b4c",
+      "font_size": 20,
+      "flags": {}
+    },
+    {
+      "id": 2,
+      "title": "② 模型加载",
+      "bounding": [
+        26,
+        684,
+        678,
+        530
+      ],
+      "color": "#33314d",
+      "font_size": 20,
+      "flags": {}
+    },
+    {
+      "id": 3,
+      "title": "③ 多图绿膜编码与 8 步采样",
+      "bounding": [
+        746,
+        54,
+        1208,
+        714
+      ],
+      "color": "#23403c",
+      "font_size": 20,
+      "flags": {}
+    },
+    {
+      "id": 4,
+      "title": "④ 无损回贴与输出",
+      "bounding": [
+        1986,
+        94,
+        408,
+        678
+      ],
+      "color": "#41344a",
+      "font_size": 20,
+      "flags": {}
+    }
+  ],
   "config": {},
   "extra": {
     "ds": {
-      "scale": 0.75,
+      "scale": 0.58,
       "offset": [
-        40,
-        40
+        14,
+        6
       ]
     }
   },
-  "version": 0.4
+  "version": 0.4,
+  "definitions": {
+    "subgraphs": [
+      {
+        "id": "5a36cab8-97a1-51be-9830-2ac26d91fc98",
+        "version": 1,
+        "state": {
+          "lastGroupId": 3,
+          "lastNodeId": 15,
+          "lastLinkId": 33,
+          "lastRerouteId": 0
+        },
+        "revision": 0,
+        "config": {},
+        "name": "多图参考、绿膜消除与条件编码",
+        "inputNode": {
+          "id": -10,
+          "bounding": [
+            -170,
+            120,
+            160,
+            236
+          ]
+        },
+        "outputNode": {
+          "id": -20,
+          "bounding": [
+            2710,
+            120,
+            140,
+            140
+          ]
+        },
+        "inputs": [
+          {
+            "id": "5d80a957-ff29-5500-a74e-cd98dcbcaec6",
+            "name": "media",
+            "type": "HENJICC_MEDIA",
+            "linkIds": [
+              1
+            ],
+            "localized_name": "media",
+            "pos": [
+              -30,
+              144
+            ]
+          },
+          {
+            "id": "2b57c899-2630-5411-976a-02c8c86f005c",
+            "name": "prompt",
+            "type": "STRING",
+            "linkIds": [
+              15
+            ],
+            "localized_name": "prompt",
+            "pos": [
+              -30,
+              166
+            ]
+          },
+          {
+            "id": "822b745e-49a5-5bc9-916c-9b2b89302c2a",
+            "name": "has_images",
+            "type": "BOOLEAN",
+            "linkIds": [
+              27
+            ],
+            "localized_name": "has_images",
+            "pos": [
+              -30,
+              188
+            ]
+          },
+          {
+            "id": "b5a8e00d-7ee5-5e60-9c02-0e037151bbb9",
+            "name": "primary_mask",
+            "type": "MASK",
+            "linkIds": [
+              10
+            ],
+            "localized_name": "primary_mask",
+            "pos": [
+              -30,
+              210
+            ]
+          },
+          {
+            "id": "65d47aa8-2925-537e-84af-e2b71571bab3",
+            "name": "has_mask",
+            "type": "BOOLEAN",
+            "linkIds": [
+              11
+            ],
+            "localized_name": "has_mask",
+            "pos": [
+              -30,
+              232
+            ]
+          },
+          {
+            "id": "4f342698-94c7-50ba-95ba-8fad73bf9c31",
+            "name": "t2i_latent",
+            "type": "LATENT",
+            "linkIds": [
+              28
+            ],
+            "localized_name": "t2i_latent",
+            "pos": [
+              -30,
+              254
+            ]
+          },
+          {
+            "id": "9e72daba-f94f-579a-8836-404b3848a174",
+            "name": "clip",
+            "type": "CLIP",
+            "linkIds": [
+              14
+            ],
+            "localized_name": "clip",
+            "pos": [
+              -30,
+              276
+            ]
+          },
+          {
+            "id": "38244597-53e8-551e-a276-8eb0e32158a1",
+            "name": "vae",
+            "type": "VAE",
+            "linkIds": [
+              16
+            ],
+            "localized_name": "vae",
+            "pos": [
+              -30,
+              298
+            ]
+          }
+        ],
+        "outputs": [
+          {
+            "id": "b58306b3-f6ce-5c6d-9769-cfc9b2ec3dc2",
+            "name": "positive",
+            "type": "CONDITIONING",
+            "linkIds": [
+              30
+            ],
+            "localized_name": "positive",
+            "pos": [
+              2734,
+              144
+            ]
+          },
+          {
+            "id": "a087498d-9bd5-542d-8cc6-7a9ddfc2549b",
+            "name": "negative",
+            "type": "CONDITIONING",
+            "linkIds": [
+              31
+            ],
+            "localized_name": "negative",
+            "pos": [
+              2734,
+              166
+            ]
+          },
+          {
+            "id": "046d2c74-a170-54ec-81dc-6a37237c2a84",
+            "name": "latent",
+            "type": "LATENT",
+            "linkIds": [
+              32
+            ],
+            "localized_name": "latent",
+            "pos": [
+              2734,
+              188
+            ]
+          },
+          {
+            "id": "5fcfbb3d-07b5-55ed-b8fd-a82df79a21da",
+            "name": "aligned_ref",
+            "type": "IMAGE",
+            "linkIds": [
+              33
+            ],
+            "localized_name": "aligned_ref",
+            "pos": [
+              2734,
+              210
+            ]
+          }
+        ],
+        "widgets": [],
+        "nodes": [
+          {
+            "id": 6,
+            "type": "HenjiccQwenReferenceList",
+            "pos": [
+              60,
+              120
+            ],
+            "size": [
+              310,
+              140
+            ],
+            "flags": {},
+            "order": 0,
+            "mode": 0,
+            "inputs": [
+              {
+                "name": "media",
+                "type": "HENJICC_MEDIA",
+                "link": 1
+              }
+            ],
+            "outputs": [
+              {
+                "name": "images",
+                "type": "IMAGE",
+                "links": [
+                  2
+                ]
+              },
+              {
+                "name": "text_mode",
+                "type": "BOOLEAN",
+                "links": null
+              },
+              {
+                "name": "first_image",
+                "type": "IMAGE",
+                "links": null
+              },
+              {
+                "name": "prompt",
+                "type": "STRING",
+                "links": null
+              }
+            ],
+            "properties": {
+              "Node name for S&R": "HenjiccQwenReferenceList"
+            },
+            "title": "对齐参考图至 32px 网格 (~1.5MP)",
+            "widgets_values": [
+              1.5,
+              "32",
+              false
+            ]
+          },
+          {
+            "id": 7,
+            "type": "HenjiccImageListToSlots",
+            "pos": [
+              450,
+              120
+            ],
+            "size": [
+              260,
+              380
+            ],
+            "flags": {},
+            "order": 1,
+            "mode": 0,
+            "inputs": [
+              {
+                "name": "images",
+                "type": "IMAGE",
+                "link": 2
+              }
+            ],
+            "outputs": [
+              {
+                "name": "image_1",
+                "type": "IMAGE",
+                "links": [
+                  3,
+                  6,
+                  8,
+                  12,
+                  33
+                ]
+              },
+              {
+                "name": "image_2",
+                "type": "IMAGE",
+                "links": [
+                  18
+                ]
+              },
+              {
+                "name": "image_3",
+                "type": "IMAGE",
+                "links": [
+                  19
+                ]
+              },
+              {
+                "name": "image_4",
+                "type": "IMAGE",
+                "links": [
+                  20
+                ]
+              },
+              {
+                "name": "image_5",
+                "type": "IMAGE",
+                "links": [
+                  21
+                ]
+              },
+              {
+                "name": "image_6",
+                "type": "IMAGE",
+                "links": [
+                  22
+                ]
+              },
+              {
+                "name": "image_7",
+                "type": "IMAGE",
+                "links": [
+                  23
+                ]
+              },
+              {
+                "name": "image_8",
+                "type": "IMAGE",
+                "links": [
+                  24
+                ]
+              },
+              {
+                "name": "image_9",
+                "type": "IMAGE",
+                "links": [
+                  25
+                ]
+              },
+              {
+                "name": "image_10",
+                "type": "IMAGE",
+                "links": [
+                  26
+                ]
+              },
+              {
+                "name": "image_11",
+                "type": "IMAGE",
+                "links": null
+              },
+              {
+                "name": "image_12",
+                "type": "IMAGE",
+                "links": null
+              },
+              {
+                "name": "image_13",
+                "type": "IMAGE",
+                "links": null
+              },
+              {
+                "name": "image_14",
+                "type": "IMAGE",
+                "links": null
+              },
+              {
+                "name": "image_15",
+                "type": "IMAGE",
+                "links": null
+              },
+              {
+                "name": "image_16",
+                "type": "IMAGE",
+                "links": null
+              }
+            ],
+            "properties": {
+              "Node name for S&R": "HenjiccImageListToSlots"
+            },
+            "title": "拆分参考图槽位 (1-10)",
+            "widgets_values": [
+              true
+            ]
+          },
+          {
+            "id": 8,
+            "type": "GetImageSize",
+            "pos": [
+              800,
+              120
+            ],
+            "size": [
+              260,
+              88
+            ],
+            "flags": {},
+            "order": 2,
+            "mode": 0,
+            "inputs": [
+              {
+                "name": "image",
+                "type": "IMAGE",
+                "link": 3
+              }
+            ],
+            "outputs": [
+              {
+                "name": "width",
+                "type": "INT",
+                "links": [
+                  4
+                ]
+              },
+              {
+                "name": "height",
+                "type": "INT",
+                "links": [
+                  5
+                ]
+              },
+              {
+                "name": "batch_size",
+                "type": "INT",
+                "links": null
+              }
+            ],
+            "properties": {
+              "Node name for S&R": "GetImageSize"
+            },
+            "title": "读取对齐后尺寸"
+          },
+          {
+            "id": 9,
+            "type": "EmptyImage",
+            "pos": [
+              800,
+              280
+            ],
+            "size": [
+              260,
+              114
+            ],
+            "flags": {},
+            "order": 3,
+            "mode": 0,
+            "inputs": [
+              {
+                "name": "width",
+                "type": "INT",
+                "widget": {
+                  "name": "width"
+                },
+                "link": 4
+              },
+              {
+                "name": "height",
+                "type": "INT",
+                "widget": {
+                  "name": "height"
+                },
+                "link": 5
+              }
+            ],
+            "outputs": [
+              {
+                "name": "IMAGE",
+                "type": "IMAGE",
+                "links": [
+                  7
+                ]
+              }
+            ],
+            "properties": {
+              "Node name for S&R": "EmptyImage"
+            },
+            "title": "生成纯绿图层 (#00FF00)",
+            "widgets_values": [
+              512,
+              512,
+              1,
+              65280
+            ]
+          },
+          {
+            "id": 10,
+            "type": "ImageBlend",
+            "pos": [
+              1140,
+              120
+            ],
+            "size": [
+              280,
+              110
+            ],
+            "flags": {},
+            "order": 4,
+            "mode": 0,
+            "inputs": [
+              {
+                "name": "image1",
+                "type": "IMAGE",
+                "link": 6
+              },
+              {
+                "name": "image2",
+                "type": "IMAGE",
+                "link": 7
+              }
+            ],
+            "outputs": [
+              {
+                "name": "IMAGE",
+                "type": "IMAGE",
+                "links": [
+                  9
+                ]
+              }
+            ],
+            "properties": {
+              "Node name for S&R": "ImageBlend"
+            },
+            "title": "叠加 45% 半透明绿膜",
+            "widgets_values": [
+              0.45,
+              "normal"
+            ]
+          },
+          {
+            "id": 11,
+            "type": "ImageCompositeMasked",
+            "pos": [
+              1140,
+              300
+            ],
+            "size": [
+              280,
+              150
+            ],
+            "flags": {},
+            "order": 5,
+            "mode": 0,
+            "inputs": [
+              {
+                "name": "destination",
+                "type": "IMAGE",
+                "link": 8
+              },
+              {
+                "name": "source",
+                "type": "IMAGE",
+                "link": 9
+              },
+              {
+                "name": "mask",
+                "type": "MASK",
+                "link": 10
+              }
+            ],
+            "outputs": [
+              {
+                "name": "IMAGE",
+                "type": "IMAGE",
+                "links": [
+                  13
+                ]
+              }
+            ],
+            "properties": {
+              "Node name for S&R": "ImageCompositeMasked"
+            },
+            "title": "仅在 PS 选区蒙版内合成绿膜",
+            "widgets_values": [
+              0,
+              0,
+              true
+            ]
+          },
+          {
+            "id": 12,
+            "type": "ComfySwitchNode",
+            "pos": [
+              1500,
+              160
+            ],
+            "size": [
+              280,
+              96
+            ],
+            "flags": {},
+            "order": 6,
+            "mode": 0,
+            "inputs": [
+              {
+                "name": "switch",
+                "type": "BOOLEAN",
+                "widget": {
+                  "name": "switch"
+                },
+                "link": 11
+              },
+              {
+                "name": "on_false",
+                "type": "*",
+                "link": 12
+              },
+              {
+                "name": "on_true",
+                "type": "*",
+                "link": 13
+              }
+            ],
+            "outputs": [
+              {
+                "name": "output",
+                "type": "*",
+                "links": [
+                  17
+                ]
+              }
+            ],
+            "properties": {
+              "Node name for S&R": "ComfySwitchNode"
+            },
+            "title": "有选区时启用绿膜",
+            "widgets_values": [
+              0
+            ]
+          },
+          {
+            "id": 13,
+            "type": "TextEncodeQwenImage21",
+            "pos": [
+              1870,
+              120
+            ],
+            "size": [
+              360,
+              420
+            ],
+            "flags": {},
+            "order": 7,
+            "mode": 0,
+            "inputs": [
+              {
+                "name": "clip",
+                "type": "CLIP",
+                "link": 14
+              },
+              {
+                "name": "prompt",
+                "type": "STRING",
+                "widget": {
+                  "name": "prompt"
+                },
+                "link": 15
+              },
+              {
+                "name": "images.image_1",
+                "type": "IMAGE",
+                "link": 17
+              },
+              {
+                "name": "images.image_2",
+                "type": "IMAGE",
+                "link": 18
+              },
+              {
+                "name": "images.image_3",
+                "type": "IMAGE",
+                "link": 19
+              },
+              {
+                "name": "images.image_4",
+                "type": "IMAGE",
+                "link": 20
+              },
+              {
+                "name": "images.image_5",
+                "type": "IMAGE",
+                "link": 21
+              },
+              {
+                "name": "images.image_6",
+                "type": "IMAGE",
+                "link": 22
+              },
+              {
+                "name": "images.image_7",
+                "type": "IMAGE",
+                "link": 23
+              },
+              {
+                "name": "images.image_8",
+                "type": "IMAGE",
+                "link": 24
+              },
+              {
+                "name": "images.image_9",
+                "type": "IMAGE",
+                "link": 25
+              },
+              {
+                "name": "images.image_10",
+                "type": "IMAGE",
+                "link": 26
+              },
+              {
+                "name": "vae",
+                "type": "VAE",
+                "link": 16
+              }
+            ],
+            "outputs": [
+              {
+                "name": "positive",
+                "type": "CONDITIONING",
+                "links": [
+                  30
+                ]
+              },
+              {
+                "name": "negative",
+                "type": "CONDITIONING",
+                "links": [
+                  31
+                ]
+              },
+              {
+                "name": "latent",
+                "type": "LATENT",
+                "links": [
+                  29
+                ]
+              }
+            ],
+            "properties": {
+              "Node name for S&R": "TextEncodeQwenImage21"
+            },
+            "title": "Qwen 2.1 多图条件编码",
+            "widgets_values": [
+              "",
+              "",
+              0
+            ]
+          },
+          {
+            "id": 15,
+            "type": "ComfySwitchNode",
+            "pos": [
+              2310,
+              240
+            ],
+            "size": [
+              290,
+              96
+            ],
+            "flags": {},
+            "order": 8,
+            "mode": 0,
+            "inputs": [
+              {
+                "name": "switch",
+                "type": "BOOLEAN",
+                "widget": {
+                  "name": "switch"
+                },
+                "link": 27
+              },
+              {
+                "name": "on_false",
+                "type": "*",
+                "link": 28
+              },
+              {
+                "name": "on_true",
+                "type": "*",
+                "link": 29
+              }
+            ],
+            "outputs": [
+              {
+                "name": "output",
+                "type": "*",
+                "links": [
+                  32
+                ]
+              }
+            ],
+            "properties": {
+              "Node name for S&R": "ComfySwitchNode"
+            },
+            "title": "Latent 路由 (文生图 / 编辑)",
+            "widgets_values": [
+              0
+            ]
+          }
+        ],
+        "groups": [
+          {
+            "id": 1,
+            "title": "1. 参考图对齐与分槽",
+            "bounding": [
+              26,
+              34,
+              718,
+              498
+            ],
+            "color": "#2b3e50",
+            "font_size": 20,
+            "flags": {}
+          },
+          {
+            "id": 2,
+            "title": "2. 原生 PS 选区绿膜局部消除",
+            "bounding": [
+              766,
+              34,
+              1048,
+              448
+            ],
+            "color": "#244234",
+            "font_size": 20,
+            "flags": {}
+          },
+          {
+            "id": 3,
+            "title": "3. 条件编码与双模式路由",
+            "bounding": [
+              1836,
+              34,
+              798,
+              538
+            ],
+            "color": "#3b324e",
+            "font_size": 20,
+            "flags": {}
+          }
+        ],
+        "links": [
+          {
+            "id": 1,
+            "origin_id": -10,
+            "origin_slot": 0,
+            "target_id": 6,
+            "target_slot": 0,
+            "type": "HENJICC_MEDIA"
+          },
+          {
+            "id": 2,
+            "origin_id": 6,
+            "origin_slot": 0,
+            "target_id": 7,
+            "target_slot": 0,
+            "type": "IMAGE"
+          },
+          {
+            "id": 3,
+            "origin_id": 7,
+            "origin_slot": 0,
+            "target_id": 8,
+            "target_slot": 0,
+            "type": "IMAGE"
+          },
+          {
+            "id": 4,
+            "origin_id": 8,
+            "origin_slot": 0,
+            "target_id": 9,
+            "target_slot": 0,
+            "type": "INT"
+          },
+          {
+            "id": 5,
+            "origin_id": 8,
+            "origin_slot": 1,
+            "target_id": 9,
+            "target_slot": 1,
+            "type": "INT"
+          },
+          {
+            "id": 6,
+            "origin_id": 7,
+            "origin_slot": 0,
+            "target_id": 10,
+            "target_slot": 0,
+            "type": "IMAGE"
+          },
+          {
+            "id": 7,
+            "origin_id": 9,
+            "origin_slot": 0,
+            "target_id": 10,
+            "target_slot": 1,
+            "type": "IMAGE"
+          },
+          {
+            "id": 8,
+            "origin_id": 7,
+            "origin_slot": 0,
+            "target_id": 11,
+            "target_slot": 0,
+            "type": "IMAGE"
+          },
+          {
+            "id": 9,
+            "origin_id": 10,
+            "origin_slot": 0,
+            "target_id": 11,
+            "target_slot": 1,
+            "type": "IMAGE"
+          },
+          {
+            "id": 10,
+            "origin_id": -10,
+            "origin_slot": 3,
+            "target_id": 11,
+            "target_slot": 2,
+            "type": "MASK"
+          },
+          {
+            "id": 11,
+            "origin_id": -10,
+            "origin_slot": 4,
+            "target_id": 12,
+            "target_slot": 0,
+            "type": "BOOLEAN"
+          },
+          {
+            "id": 12,
+            "origin_id": 7,
+            "origin_slot": 0,
+            "target_id": 12,
+            "target_slot": 1,
+            "type": "IMAGE"
+          },
+          {
+            "id": 13,
+            "origin_id": 11,
+            "origin_slot": 0,
+            "target_id": 12,
+            "target_slot": 2,
+            "type": "IMAGE"
+          },
+          {
+            "id": 14,
+            "origin_id": -10,
+            "origin_slot": 6,
+            "target_id": 13,
+            "target_slot": 0,
+            "type": "CLIP"
+          },
+          {
+            "id": 15,
+            "origin_id": -10,
+            "origin_slot": 1,
+            "target_id": 13,
+            "target_slot": 1,
+            "type": "STRING"
+          },
+          {
+            "id": 16,
+            "origin_id": -10,
+            "origin_slot": 7,
+            "target_id": 13,
+            "target_slot": 12,
+            "type": "VAE"
+          },
+          {
+            "id": 17,
+            "origin_id": 12,
+            "origin_slot": 0,
+            "target_id": 13,
+            "target_slot": 2,
+            "type": "IMAGE"
+          },
+          {
+            "id": 18,
+            "origin_id": 7,
+            "origin_slot": 1,
+            "target_id": 13,
+            "target_slot": 3,
+            "type": "IMAGE"
+          },
+          {
+            "id": 19,
+            "origin_id": 7,
+            "origin_slot": 2,
+            "target_id": 13,
+            "target_slot": 4,
+            "type": "IMAGE"
+          },
+          {
+            "id": 20,
+            "origin_id": 7,
+            "origin_slot": 3,
+            "target_id": 13,
+            "target_slot": 5,
+            "type": "IMAGE"
+          },
+          {
+            "id": 21,
+            "origin_id": 7,
+            "origin_slot": 4,
+            "target_id": 13,
+            "target_slot": 6,
+            "type": "IMAGE"
+          },
+          {
+            "id": 22,
+            "origin_id": 7,
+            "origin_slot": 5,
+            "target_id": 13,
+            "target_slot": 7,
+            "type": "IMAGE"
+          },
+          {
+            "id": 23,
+            "origin_id": 7,
+            "origin_slot": 6,
+            "target_id": 13,
+            "target_slot": 8,
+            "type": "IMAGE"
+          },
+          {
+            "id": 24,
+            "origin_id": 7,
+            "origin_slot": 7,
+            "target_id": 13,
+            "target_slot": 9,
+            "type": "IMAGE"
+          },
+          {
+            "id": 25,
+            "origin_id": 7,
+            "origin_slot": 8,
+            "target_id": 13,
+            "target_slot": 10,
+            "type": "IMAGE"
+          },
+          {
+            "id": 26,
+            "origin_id": 7,
+            "origin_slot": 9,
+            "target_id": 13,
+            "target_slot": 11,
+            "type": "IMAGE"
+          },
+          {
+            "id": 27,
+            "origin_id": -10,
+            "origin_slot": 2,
+            "target_id": 15,
+            "target_slot": 0,
+            "type": "BOOLEAN"
+          },
+          {
+            "id": 28,
+            "origin_id": -10,
+            "origin_slot": 5,
+            "target_id": 15,
+            "target_slot": 1,
+            "type": "LATENT"
+          },
+          {
+            "id": 29,
+            "origin_id": 13,
+            "origin_slot": 2,
+            "target_id": 15,
+            "target_slot": 2,
+            "type": "LATENT"
+          },
+          {
+            "id": 30,
+            "origin_id": 13,
+            "origin_slot": 0,
+            "target_id": -20,
+            "target_slot": 0,
+            "type": "CONDITIONING"
+          },
+          {
+            "id": 31,
+            "origin_id": 13,
+            "origin_slot": 1,
+            "target_id": -20,
+            "target_slot": 1,
+            "type": "CONDITIONING"
+          },
+          {
+            "id": 32,
+            "origin_id": 15,
+            "origin_slot": 0,
+            "target_id": -20,
+            "target_slot": 2,
+            "type": "LATENT"
+          },
+          {
+            "id": 33,
+            "origin_id": 7,
+            "origin_slot": 0,
+            "target_id": -20,
+            "target_slot": 3,
+            "type": "IMAGE"
+          }
+        ],
+        "extra": {}
+      },
+      {
+        "id": "c8eec2e5-8a37-597a-838c-e07206e7e53e",
+        "version": 1,
+        "state": {
+          "lastGroupId": 1,
+          "lastNodeId": 23,
+          "lastLinkId": 7,
+          "lastRerouteId": 0
+        },
+        "revision": 0,
+        "config": {},
+        "name": "无损像素回贴 (Snapback)",
+        "inputNode": {
+          "id": -10,
+          "bounding": [
+            -170,
+            120,
+            160,
+            140
+          ]
+        },
+        "outputNode": {
+          "id": -20,
+          "bounding": [
+            870,
+            120,
+            140,
+            80
+          ]
+        },
+        "inputs": [
+          {
+            "id": "69e60c9e-a3ac-5680-af80-d1010266a2a7",
+            "name": "image",
+            "type": "IMAGE",
+            "linkIds": [
+              1,
+              5
+            ],
+            "localized_name": "image",
+            "pos": [
+              -30,
+              144
+            ]
+          },
+          {
+            "id": "bab47748-806a-52e7-854c-bf3ab5705d53",
+            "name": "reference",
+            "type": "IMAGE",
+            "linkIds": [
+              2
+            ],
+            "localized_name": "reference",
+            "pos": [
+              -30,
+              166
+            ]
+          },
+          {
+            "id": "bd27fad8-92b1-5a7c-9799-8dfb359b1fc8",
+            "name": "mask",
+            "type": "MASK",
+            "linkIds": [
+              3
+            ],
+            "localized_name": "mask",
+            "pos": [
+              -30,
+              188
+            ]
+          },
+          {
+            "id": "b24c2a2a-87a6-525e-b64b-c7fe92e94265",
+            "name": "has_images",
+            "type": "BOOLEAN",
+            "linkIds": [
+              4
+            ],
+            "localized_name": "has_images",
+            "pos": [
+              -30,
+              210
+            ]
+          }
+        ],
+        "outputs": [
+          {
+            "id": "3ab39884-b486-5ea2-ba82-e13f92a80cf8",
+            "name": "image",
+            "type": "IMAGE",
+            "linkIds": [
+              7
+            ],
+            "localized_name": "image",
+            "pos": [
+              894,
+              144
+            ]
+          }
+        ],
+        "widgets": [],
+        "nodes": [
+          {
+            "id": 22,
+            "type": "Ideogram46Snapback",
+            "pos": [
+              60,
+              120
+            ],
+            "size": [
+              330,
+              196
+            ],
+            "flags": {},
+            "order": 0,
+            "mode": 0,
+            "inputs": [
+              {
+                "name": "image",
+                "type": "IMAGE",
+                "link": 1
+              },
+              {
+                "name": "reference",
+                "type": "IMAGE",
+                "link": 2
+              },
+              {
+                "name": "mask",
+                "type": "MASK",
+                "link": 3
+              }
+            ],
+            "outputs": [
+              {
+                "name": "IMAGE",
+                "type": "IMAGE",
+                "links": [
+                  6
+                ]
+              }
+            ],
+            "properties": {
+              "Node name for S&R": "Ideogram46Snapback"
+            },
+            "title": "未编辑区域原生像素回贴",
+            "widgets_values": [
+              15.0,
+              8.0,
+              60.0,
+              true
+            ]
+          },
+          {
+            "id": 23,
+            "type": "ComfySwitchNode",
+            "pos": [
+              470,
+              140
+            ],
+            "size": [
+              290,
+              96
+            ],
+            "flags": {},
+            "order": 1,
+            "mode": 0,
+            "inputs": [
+              {
+                "name": "switch",
+                "type": "BOOLEAN",
+                "widget": {
+                  "name": "switch"
+                },
+                "link": 4
+              },
+              {
+                "name": "on_false",
+                "type": "*",
+                "link": 5
+              },
+              {
+                "name": "on_true",
+                "type": "*",
+                "link": 6
+              }
+            ],
+            "outputs": [
+              {
+                "name": "output",
+                "type": "*",
+                "links": [
+                  7
+                ]
+              }
+            ],
+            "properties": {
+              "Node name for S&R": "ComfySwitchNode"
+            },
+            "title": "文生图自动跳过回贴",
+            "widgets_values": [
+              0
+            ]
+          }
+        ],
+        "groups": [
+          {
+            "id": 1,
+            "title": "原生 Snapback 像素保底（防止非选区画质劣化）",
+            "bounding": [
+              26,
+              34,
+              768,
+              314
+            ],
+            "color": "#3b324e",
+            "font_size": 20,
+            "flags": {}
+          }
+        ],
+        "links": [
+          {
+            "id": 1,
+            "origin_id": -10,
+            "origin_slot": 0,
+            "target_id": 22,
+            "target_slot": 0,
+            "type": "IMAGE"
+          },
+          {
+            "id": 2,
+            "origin_id": -10,
+            "origin_slot": 1,
+            "target_id": 22,
+            "target_slot": 1,
+            "type": "IMAGE"
+          },
+          {
+            "id": 3,
+            "origin_id": -10,
+            "origin_slot": 2,
+            "target_id": 22,
+            "target_slot": 2,
+            "type": "MASK"
+          },
+          {
+            "id": 4,
+            "origin_id": -10,
+            "origin_slot": 3,
+            "target_id": 23,
+            "target_slot": 0,
+            "type": "BOOLEAN"
+          },
+          {
+            "id": 5,
+            "origin_id": -10,
+            "origin_slot": 0,
+            "target_id": 23,
+            "target_slot": 1,
+            "type": "IMAGE"
+          },
+          {
+            "id": 6,
+            "origin_id": 22,
+            "origin_slot": 0,
+            "target_id": 23,
+            "target_slot": 2,
+            "type": "IMAGE"
+          },
+          {
+            "id": 7,
+            "origin_id": 23,
+            "origin_slot": 0,
+            "target_id": -20,
+            "target_slot": 0,
+            "type": "IMAGE"
+          }
+        ],
+        "extra": {}
+      }
+    ]
+  }
 }

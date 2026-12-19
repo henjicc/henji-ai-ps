@@ -1,11 +1,11 @@
 {
   "1": {
-    "class_type": "LoadImage",
+    "class_type": "HenjiccSuperLoader",
     "inputs": {
-      "image": "input.png"
+      "media": "{\"version\":1,\"profile\":\"general\",\"items\":[],\"prompt\":[\"masterpiece, high resolution, natural micro textures, sharp details\"]}"
     },
     "_meta": {
-      "title": "PS Source Canvas"
+      "title": "超级输入 (原图 + 细节精修提示词)"
     }
   },
   "2": {
@@ -65,7 +65,7 @@
     "inputs": {
       "image": [
         "1",
-        0
+        5
       ],
       "upscale_method": "lanczos",
       "megapixels": 1.0,
@@ -124,7 +124,10 @@
   "11": {
     "class_type": "CLIPTextEncode",
     "inputs": {
-      "text": "masterpiece, high resolution, natural micro textures, sharp details",
+      "text": [
+        "1",
+        1
+      ],
       "clip": [
         "4",
         0

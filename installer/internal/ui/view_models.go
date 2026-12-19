@@ -114,11 +114,33 @@ func (a *App) renderModelsModule(c *mui.Context) {
 					matches := a.SlotMatches.Get()
 					comfyInst := a.ComfyInstance.Get()
 					pubMap := a.PublishedWfs.Get()
+					localSt := a.LocalWfStatus.Get()[wf.ID]
 
 					if comfyInst == nil {
 						mui.Row().Style(StNoticeSubtle, s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
 							renderStatusInline(ColWarning, "请先接入 ComfyUI 目录")
 							mui.Button("去接入").Style(StBtnSecondary).OnClick(func() { a.ActiveTab.Set("comfy") })
+						})
+					} else if localSt.UpdateAvailable {
+						mui.Row().Style(StNoticeSubtle, s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
+							if localSt.UserModified {
+								renderStatusInline(ColLink, fmt.Sprintf("官方模板有新版 v%d（已保留你的修改）", localSt.LatestVersion))
+								mui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
+									mui.Button("预览新版").Style(StBtnSecondary).
+										Tooltip("独立打开官方新版模板，不影响你的原工作流").
+										Disabled(a.ModelsBusy.Get()).
+										OnClick(func() { a.previewUpdatedTemplate(c, *wf, matches) })
+									mui.Button("备份并更新").Style(StBtnSecondary).
+										Tooltip("先备份当前文件到 痕迹AI/备份/，再替换为官方新版").
+										Disabled(a.ModelsBusy.Get()).
+										OnClick(func() { a.resetWorkflowToOfficial(c, *wf, matches) })
+								})
+							} else {
+								renderStatusInline(ColLink, fmt.Sprintf("官方模板可升级至 v%d", localSt.LatestVersion))
+								mui.Button("更新模板").Style(StBtnSecondary).
+									Disabled(a.ModelsBusy.Get()).
+									OnClick(func() { a.resetWorkflowToOfficial(c, *wf, matches) })
+							}
 						})
 					}
 
@@ -133,7 +155,13 @@ func (a *App) renderModelsModule(c *mui.Context) {
 								}
 							})
 							if pubMap[wf.ID] {
-								renderStatusInline(ColSuccess, "已同步到 PS")
+								if localSt.UserModified {
+									renderStatusInline(ColSuccess, "已同步 · 已自定义")
+								} else {
+									renderStatusInline(ColSuccess, "已同步到 PS")
+								}
+							} else if localSt.Exists && localSt.UserModified {
+								renderStatusInline(ColWarning, "本地已修改")
 							}
 						})
 						mui.Text(wf.Summary).Style(StMuted)
@@ -516,23 +544,49 @@ func (a *App) openWorkflowInComfyUI(c *mui.Context, wf manifest.WorkflowSpec, ma
 	if inst == nil {
 		return
 	}
-	pkg, uiWf, err := a.buildCuratedPackage(wf, matches)
-	if err != nil {
-		c.Toast(err.Error())
-		return
-	}
 
 	endpoint := strings.TrimRight(strings.TrimSpace(a.ComfyEndpoint.Peek()), "/")
 	running := inst.Running
 	bridgeReady := inst.BridgeAvailable
 	storeDir := inst.WorkflowStoreDir
 
+	// Protect user-modified local workflows: never overwrite their file or PS bridge copy.
+	status := bridge.InspectLocalWorkflow(storeDir, wf)
+	if status.Exists && status.UserModified {
+		if running && endpoint != "" {
+			if bridgeReady {
+				if a.PublishedWfs.Peek()[wf.ID] {
+					c.OpenURL(endpoint + "/?henjicc_open=" + url.QueryEscape(wf.ID))
+				} else {
+					relPath := "workflows/痕迹AI/" + filepath.Base(status.Path)
+					c.OpenURL(endpoint + "/?henjicc_open_path=" + url.QueryEscape(relPath))
+				}
+				c.Toast("已打开你的工作流「" + wf.Name + "」（保存后自动同步到 PS）")
+			} else {
+				c.OpenURL(endpoint)
+				c.Toast("请在左侧打开「痕迹AI/" + wf.Name + "」")
+			}
+		} else {
+			c.Toast("已保留你的本地工作流「痕迹AI/" + wf.Name + "」")
+		}
+		return
+	}
+
+	pkg, uiWf, err := a.buildCuratedPackage(wf, matches)
+	if err != nil {
+		c.Toast(err.Error())
+		return
+	}
+
 	a.ModelsBusy.Set(true)
 	go func() {
-		// 1. Always export a clean `.json` copy into `<user/default>/workflows/痕迹AI/` so it appears natively in ComfyUI's sidebar.
+		// 1. Export clean `.json` copy into `<user/default>/workflows/痕迹AI/` and record baseline hash.
 		_, exportErr := bridge.ExportUIWorkflowFile(storeDir, wf.Name, uiWf)
+		if exportErr == nil {
+			bridge.RecordExportedTemplateState(storeDir, wf, uiWf)
+		}
 
-		// 2. Also ensure the bridge package has `uiWorkflow` stored so `?henjicc_open=<id>` can load it immediately.
+		// 2. Ensure the bridge package is published so `?henjicc_open=<id>` works and PS stays in sync.
 		var pubErr error
 		if running && bridgeReady {
 			pubErr = bridge.PublishOnline(context.Background(), endpoint, pkg)
@@ -546,18 +600,11 @@ func (a *App) openWorkflowInComfyUI(c *mui.Context, wf manifest.WorkflowSpec, ma
 				c.Toast("准备画布失败：" + exportErr.Error())
 				return
 			}
-			if pubErr == nil {
-				pub := make(map[string]bool)
-				for k, v := range a.PublishedWfs.Peek() {
-					pub[k] = v
-				}
-				pub[wf.ID] = true
-				a.PublishedWfs.Set(pub)
-			}
+			a.RefreshWorkflowMatches()
 			if running && endpoint != "" {
 				if bridgeReady && pubErr == nil {
 					c.OpenURL(endpoint + "/?henjicc_open=" + url.QueryEscape(wf.ID))
-					c.Toast("已在 ComfyUI 中打开「" + wf.Name + "」")
+					c.Toast("已在 ComfyUI 中打开「" + wf.Name + "」（保存即同步到 PS）")
 				} else {
 					c.OpenURL(endpoint)
 					c.Toast("已导出至左侧工作流「痕迹AI/" + wf.Name + "」")
@@ -569,7 +616,48 @@ func (a *App) openWorkflowInComfyUI(c *mui.Context, wf manifest.WorkflowSpec, ma
 	}()
 }
 
-func (a *App) publishWorkflowToBridge(c *mui.Context, wf manifest.WorkflowSpec, matches []matcher.SlotMatchResult) {
+func (a *App) previewUpdatedTemplate(c *mui.Context, wf manifest.WorkflowSpec, matches []matcher.SlotMatchResult) {
+	inst := a.ComfyInstance.Peek()
+	if inst == nil {
+		return
+	}
+	_, uiWf, err := a.buildCuratedPackage(wf, matches)
+	if err != nil {
+		c.Toast(err.Error())
+		return
+	}
+
+	endpoint := strings.TrimRight(strings.TrimSpace(a.ComfyEndpoint.Peek()), "/")
+	running := inst.Running
+	bridgeReady := inst.BridgeAvailable
+	storeDir := inst.WorkflowStoreDir
+	ver := wf.EffectiveTemplateVersion()
+
+	a.ModelsBusy.Set(true)
+	go func() {
+		relPath, exportErr := bridge.ExportPreviewUIWorkflowFile(storeDir, wf.Name, ver, uiWf)
+		c.Post(func() {
+			a.ModelsBusy.Set(false)
+			if exportErr != nil {
+				c.Toast("生成预览失败：" + exportErr.Error())
+				return
+			}
+			if running && endpoint != "" {
+				if bridgeReady {
+					c.OpenURL(endpoint + "/?henjicc_open_path=" + url.QueryEscape(relPath))
+					c.Toast(fmt.Sprintf("已独立打开官方新版 v%d（不影响原工作流）", ver))
+				} else {
+					c.OpenURL(endpoint)
+					c.Toast("已导出新版预览至「" + relPath + "」")
+				}
+			} else {
+				c.Toast("已导出新版预览至「" + relPath + "」")
+			}
+		})
+	}()
+}
+
+func (a *App) resetWorkflowToOfficial(c *mui.Context, wf manifest.WorkflowSpec, matches []matcher.SlotMatchResult) {
 	inst := a.ComfyInstance.Peek()
 	if inst == nil {
 		return
@@ -580,16 +668,80 @@ func (a *App) publishWorkflowToBridge(c *mui.Context, wf manifest.WorkflowSpec, 
 		return
 	}
 
-	endpoint := a.ComfyEndpoint.Peek()
+	endpoint := strings.TrimRight(strings.TrimSpace(a.ComfyEndpoint.Peek()), "/")
 	running := inst.Running
 	bridgeReady := inst.BridgeAvailable
 	storeDir := inst.WorkflowStoreDir
+	status := bridge.InspectLocalWorkflow(storeDir, wf)
+	ver := wf.EffectiveTemplateVersion()
+
+	a.ModelsBusy.Set(true)
+	go func() {
+		backedUp := false
+		if status.Exists && status.UserModified {
+			if p, bErr := bridge.BackupLocalWorkflowFile(storeDir, wf.Name); bErr == nil && p != "" {
+				backedUp = true
+			}
+		}
+		_, exportErr := bridge.ExportUIWorkflowFile(storeDir, wf.Name, uiWf)
+		if exportErr == nil {
+			bridge.RecordExportedTemplateState(storeDir, wf, uiWf)
+		}
+		var pubErr error
+		if exportErr == nil {
+			if running && bridgeReady {
+				pubErr = bridge.PublishOnline(context.Background(), endpoint, pkg)
+			} else {
+				pubErr = bridge.PublishOffline(storeDir, pkg)
+			}
+		}
+		c.Post(func() {
+			a.ModelsBusy.Set(false)
+			if exportErr != nil {
+				c.Toast("更新模板失败：" + exportErr.Error())
+				return
+			}
+			if pubErr != nil {
+				c.Toast("模板已更新，但同步到 PS 失败：" + pubErr.Error())
+			} else if backedUp {
+				c.Toast(fmt.Sprintf("已备份原文件并更新至官方 v%d", ver))
+			} else {
+				c.Toast(fmt.Sprintf("已更新为官方模板 v%d", ver))
+			}
+			a.RefreshWorkflowMatches()
+		})
+	}()
+}
+
+func (a *App) publishWorkflowToBridge(c *mui.Context, wf manifest.WorkflowSpec, matches []matcher.SlotMatchResult) {
+	inst := a.ComfyInstance.Peek()
+	if inst == nil {
+		return
+	}
+	storeDir := inst.WorkflowStoreDir
+	status := bridge.InspectLocalWorkflow(storeDir, wf)
+	if status.Exists && status.UserModified {
+		c.Toast("检测到本地已修改，请在 ComfyUI 中按 Ctrl+S 保存自动同步到 PS")
+		return
+	}
+
+	pkg, uiWf, err := a.buildCuratedPackage(wf, matches)
+	if err != nil {
+		c.Toast(err.Error())
+		return
+	}
+
+	endpoint := a.ComfyEndpoint.Peek()
+	running := inst.Running
+	bridgeReady := inst.BridgeAvailable
 
 	a.ModelsBusy.Set(true)
 	go func() {
 		// Best-effort export to native ComfyUI sidebar folder alongside PS bridge sync.
 		if uiWf != nil {
-			_, _ = bridge.ExportUIWorkflowFile(storeDir, wf.Name, uiWf)
+			if _, expErr := bridge.ExportUIWorkflowFile(storeDir, wf.Name, uiWf); expErr == nil {
+				bridge.RecordExportedTemplateState(storeDir, wf, uiWf)
+			}
 		}
 		var pubErr error
 		if running && bridgeReady {
@@ -603,12 +755,7 @@ func (a *App) publishWorkflowToBridge(c *mui.Context, wf manifest.WorkflowSpec, 
 				c.Toast("同步失败：" + pubErr.Error())
 				return
 			}
-			pub := make(map[string]bool)
-			for k, v := range a.PublishedWfs.Peek() {
-				pub[k] = v
-			}
-			pub[wf.ID] = true
-			a.PublishedWfs.Set(pub)
+			a.RefreshWorkflowMatches()
 			c.Toast("已同步「" + wf.Name + "」到 PS")
 		})
 	}()

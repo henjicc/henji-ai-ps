@@ -45,7 +45,10 @@
   "5": {
     "class_type": "CLIPTextEncode",
     "inputs": {
-      "text": "Candid natural light street photography in Shanghai after rain, reflections on wet cobblestones, cinematic color grading, crisp micro texture",
+      "text": [
+        "11",
+        1
+      ],
       "clip": [
         "3",
         0
@@ -139,6 +142,15 @@
     },
     "_meta": {
       "title": "PS Output (Generated Layer)"
+    }
+  },
+  "11": {
+    "class_type": "HenjiccSuperLoader",
+    "inputs": {
+      "media": "{\"version\":1,\"profile\":\"general\",\"items\":[],\"prompt\":[\"Candid natural light street photography in Shanghai after rain, reflections on wet cobblestones, cinematic color grading, crisp micro texture\"]}"
+    },
+    "_meta": {
+      "title": "超级输入 (文生图提示词)"
     }
   }
 }
