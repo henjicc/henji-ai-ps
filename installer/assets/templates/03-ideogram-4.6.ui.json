@@ -218,74 +218,8 @@
       "title": "Magic Prompt CLIP LoRA",
       "widgets_values": [
         "qwen3vl_8b_ideogram_4.6_magic_prompt_lora_bf16.safetensors",
-        0.0,
-        1.0
-      ]
-    },
-    {
-      "id": 13,
-      "type": "PrimitiveInt",
-      "pos": [
-        780,
-        510
-      ],
-      "size": [
-        330,
-        78
-      ],
-      "flags": {},
-      "order": 5,
-      "mode": 0,
-      "inputs": [],
-      "outputs": [
-        {
-          "name": "INT",
-          "type": "INT",
-          "links": [
-            18
-          ]
-        }
-      ],
-      "properties": {
-        "Node name for S&R": "PrimitiveInt"
-      },
-      "title": "文生图宽度 (32倍数)",
-      "widgets_values": [
-        1024,
-        "randomize"
-      ]
-    },
-    {
-      "id": 14,
-      "type": "PrimitiveInt",
-      "pos": [
-        780,
-        650
-      ],
-      "size": [
-        330,
-        78
-      ],
-      "flags": {},
-      "order": 6,
-      "mode": 0,
-      "inputs": [],
-      "outputs": [
-        {
-          "name": "INT",
-          "type": "INT",
-          "links": [
-            19
-          ]
-        }
-      ],
-      "properties": {
-        "Node name for S&R": "PrimitiveInt"
-      },
-      "title": "文生图高度 (32倍数)",
-      "widgets_values": [
-        1024,
-        "randomize"
+        0,
+        1
       ]
     },
     {
@@ -718,6 +652,65 @@
       ],
       "title": "无损像素回贴 (Snapback)",
       "properties": {}
+    },
+    {
+      "id": 13,
+      "type": "HenjiccResolutionBoard",
+      "pos": [
+        780,
+        490
+      ],
+      "size": [
+        330,
+        400
+      ],
+      "flags": {},
+      "order": 5,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "preset",
+          "type": "HENJICC_PRESET",
+          "shape": 7,
+          "link": null
+        },
+        {
+          "name": "image",
+          "type": "IMAGE",
+          "shape": 7,
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "width",
+          "type": "INT",
+          "links": [
+            18
+          ]
+        },
+        {
+          "name": "height",
+          "type": "INT",
+          "links": [
+            19
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "HenjiccResolutionBoard"
+      },
+      "title": "文生图分辨率画板 (显存自适应 · 32倍数)",
+      "widgets_values": [
+        "custom",
+        "general",
+        1024,
+        1024,
+        4.2,
+        true,
+        "32",
+        true
+      ]
     }
   ],
   "links": [
@@ -867,8 +860,8 @@
     ],
     [
       19,
-      14,
-      0,
+      13,
+      1,
       30,
       4,
       "INT"
@@ -964,7 +957,7 @@
         746,
         54,
         1198,
-        754
+        866
       ],
       "color": "#23403c",
       "font_size": 20,
@@ -1246,7 +1239,7 @@
             },
             "title": "解析参考图列表",
             "widgets_values": [
-              0.0,
+              0,
               "1",
               false
             ]
@@ -2476,9 +2469,9 @@
             },
             "title": "Ideogram 4.6 原生像素保底",
             "widgets_values": [
-              15.0,
-              8.0,
-              60.0,
+              15,
+              8,
+              60,
               true
             ]
           },

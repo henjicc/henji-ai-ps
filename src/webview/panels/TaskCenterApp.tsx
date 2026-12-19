@@ -22,6 +22,7 @@ import type {
 } from "../../webview-bridge/protocol";
 import { rpc, showToast } from "../../webview-bridge/client";
 import { PsButton, PsLightbox, PsSpinner } from "../components/ui";
+import { ComfyTelemetryStrip } from "../components/ComfyTelemetryStrip";
 import { isSvgUrlHint } from "../../core/media/svg-sanitize";
 import type { TaskBadgeSummary } from "../utils/taskBadge";
 import {
@@ -41,28 +42,66 @@ const STATUS_KEY: Record<TaskStatus, string> = {
 const autoLoadStatus = new Map<string, "loading" | "error">();
 
 function computeLiveProgress(task: SerializedTask, now: number): number {
+  if (task.stage === "capture") return 5;
+  if (typeof task.liveState?.progress === "number") {
+    return Math.max(0, Math.min(99, Math.round(task.liveState.progress)));
+  }
+  // ComfyUI tasks report real execution progress via WebSocket; do not fabricate
+  // elapsed-time inflation before the first live event arrives.
+  if (task.modelId.startsWith("comfyui:")) {
+    return Math.max(5, Math.min(95, task.progress));
+  }
   const elapsed = Math.max(0, Math.floor((now - task.createdAt) / 1000));
   const est = Math.max(10, task.estimatedSeconds || 60);
-  return task.stage === "capture"
-    ? 5
-    : Math.min(95, Math.max(task.progress, Math.round((elapsed / est) * 90)));
+  return Math.min(95, Math.max(task.progress, Math.round((elapsed / est) * 90)));
+}
+
+function formatComfyLiveStageLabel(task: SerializedTask): string | null {
+  const live = task.liveState;
+  if (!live) {
+    return task.modelId.startsWith("comfyui:")
+      ? t(task.stage === "capture" ? "task_stage_capture" : "comfy_stage_queued")
+      : null;
+  }
+  const stage = live.stage ?? live.phase;
+  if (stage === "queued") {
+    return live.queuePosition && live.queuePosition > 1
+      ? t("comfy_stage_queued_pos", { pos: String(live.queuePosition) })
+      : t("comfy_stage_queued");
+  }
+  const stageKey = stage ? `comfy_stage_${stage}` : "comfy_stage_executing";
+  const baseLabel = t(stageKey);
+  if (
+    typeof live.step === "number" &&
+    typeof live.maxSteps === "number" &&
+    live.maxSteps > 0
+  ) {
+    return `${baseLabel} ${live.step}/${live.maxSteps}`;
+  }
+  return baseLabel;
 }
 
 function TaskProgressView({ task }: { task: SerializedTask }) {
+  const isComfy =
+    task.modelId.startsWith("comfyui:") || Boolean(task.liveState);
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
+    if (isComfy) return;
     const timer = setInterval(() => setNow(Date.now()), 500);
     return () => clearInterval(timer);
-  }, []);
+  }, [isComfy]);
 
   const progress = computeLiveProgress(task, now);
+  const liveLabel = formatComfyLiveStageLabel(task);
 
   return (
     <div className="ps-progress-row">
       <div className="ps-progress-track">
         <div className="ps-progress-fill" style={{ width: `${progress}%` }} />
       </div>
-      <span>{progress}%</span>
+      <span className="ps-progress-meta">
+        {liveLabel ? `${liveLabel} · ${progress}%` : `${progress}%`}
+      </span>
     </div>
   );
 }
@@ -527,6 +566,9 @@ export function TasksTabView({
   const visible = effectiveFilter === "current" ? currentDocTasks : snapshot.tasks;
   const groups = groupTasks(visible, snapshot.activeDocumentId);
   const hasFinished = snapshot.tasks.some((task) => task.status !== "running");
+  const hasRunningComfyTask = snapshot.tasks.some(
+    (task) => task.status === "running" && task.modelId.startsWith("comfyui:"),
+  );
   const issue = snapshot.historyHealth.issue;
 
   const retryHistory = async () => {
@@ -596,6 +638,10 @@ export function TasksTabView({
           </button>
         )}
       </div>
+
+      {hasRunningComfyTask && snapshot.settings.comfyConfig.enabled && (
+        <ComfyTelemetryStrip active fastPoll />
+      )}
 
       {issue && (
         <div className="ps-history-banner" role="status">
@@ -785,13 +831,17 @@ export function TaskMiniDockView({
 
   if (summary.badgeKind === "running" && summary.primaryRunningTask) {
     const progress = computeLiveProgress(summary.primaryRunningTask, now);
+    const comfyLabel = formatComfyLiveStageLabel(summary.primaryRunningTask);
     const stageText =
       summary.runningCount === 1
-        ? `${t(
-            summary.primaryRunningTask.stage === "capture"
-              ? "task_stage_capture"
-              : "task_stage_generate",
-          )} ${progress}%`
+        ? `${
+            comfyLabel ??
+            t(
+              summary.primaryRunningTask.stage === "capture"
+                ? "task_stage_capture"
+                : "task_stage_generate",
+            )
+          } ${progress}%`
         : `${t("task_summary_running", { count: summary.runningCount })} ${progress}%`;
 
     return (

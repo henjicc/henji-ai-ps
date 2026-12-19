@@ -4,7 +4,6 @@ import {
   ChevronLeft,
   ChevronRight,
   Code2,
-  Cpu,
   ExternalLink,
   Plus,
   RefreshCw,
@@ -116,13 +115,6 @@ function formatPreflightSummary(result: PreflightRpcResult): FeedbackMessage {
 }
 
 function ProviderGlyph({ providerId }: { providerId: string }) {
-  if (providerId === "comfyui") {
-    return (
-      <span className="ps-prop-icon">
-        <Cpu size={14} />
-      </span>
-    );
-  }
   if (providerId === "custom") {
     return (
       <span className="ps-prop-icon">

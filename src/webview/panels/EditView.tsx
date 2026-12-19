@@ -37,6 +37,7 @@ import {
 } from "../components/ReferenceImagesView";
 import { ModelControlsView } from "../components/ModelControlsView";
 import { ComfyPreflightCard } from "../components/ComfyPreflightCard";
+import { ComfyTelemetryStrip } from "../components/ComfyTelemetryStrip";
 import { PromptEditor } from "../components/prompt-editor/PromptEditor";
 import { usePromptOptimization } from "../hooks/usePromptOptimization";
 import type {
@@ -493,6 +494,15 @@ export function EditView({
     }
   };
 
+  const hasRunningComfyTask = snapshot.tasks.some(
+    (task) => task.status === "running" && task.modelId.startsWith("comfyui:"),
+  );
+  const showComfyTelemetry = Boolean(
+    active &&
+      snapshot.settings.comfyConfig.enabled &&
+      (modelId.startsWith("comfyui:") || hasRunningComfyTask),
+  );
+
   return (
     <div className="ps-shell">
       <div className="ps-scroll">
@@ -663,6 +673,11 @@ export function EditView({
           )}
         </div>
       </div>
+
+      <ComfyTelemetryStrip
+        active={showComfyTelemetry}
+        fastPoll={hasRunningComfyTask}
+      />
 
       {miniDock}
 

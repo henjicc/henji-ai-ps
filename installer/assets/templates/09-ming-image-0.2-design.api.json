@@ -137,8 +137,14 @@
   "9": {
     "class_type": "EmptyLatentImage",
     "inputs": {
-      "width": 1024,
-      "height": 1024,
+      "width": [
+        "31",
+        0
+      ],
+      "height": [
+        "31",
+        1
+      ],
       "batch_size": 1
     },
     "_meta": {
@@ -219,7 +225,7 @@
       ],
       "scheduler": "simple",
       "steps": 12,
-      "denoise": 1.0
+      "denoise": 1
     },
     "_meta": {
       "title": "12-Step Scheduler"
@@ -229,8 +235,8 @@
     "class_type": "SamplerLCM",
     "inputs": {
       "s_noise": 1.02,
-      "s_noise_end": 1.0,
-      "noise_clip_std": 0.0
+      "s_noise_end": 1,
+      "noise_clip_std": 0
     },
     "_meta": {
       "title": "SamplerLCM (Ming 0.2 Official)"
@@ -305,6 +311,22 @@
     },
     "_meta": {
       "title": "PS Output (Design / Edit)"
+    }
+  },
+  "31": {
+    "class_type": "HenjiccResolutionBoard",
+    "inputs": {
+      "mode": "custom",
+      "profile": "general",
+      "width": 1024,
+      "height": 1024,
+      "megapixels": 4.2,
+      "fit": true,
+      "alignment": "32",
+      "vram_auto": true
+    },
+    "_meta": {
+      "title": "文生图分辨率画板 (显存自适应 · 32倍数)"
     }
   }
 }

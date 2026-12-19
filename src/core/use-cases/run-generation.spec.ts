@@ -78,7 +78,12 @@ vi.mock("../../photoshop/queries/comfy-capture", async (importOriginal) => {
 });
 
 import { deflateSync } from "node:zlib";
-import { collectModelOptions, runGeneration } from "./run-generation";
+import {
+  collectModelOptions,
+  resolveEffectiveComfySizeConstraint,
+  runGeneration,
+} from "./run-generation";
+import { computeComfyModelSize } from "../../photoshop/queries/comfy-capture";
 import { MODELS } from "../../models";
 import { SdkGenerationBridge } from "../../infrastructure/ai-sdk/generation-client";
 import { listSdkGenerationBindings } from "../../infrastructure/ai-sdk/generation-registry";
@@ -1214,5 +1219,87 @@ describe("runGeneration provider gate", () => {
     const inputObj = (capturedPayloads[0].input ??
       capturedPayloads[0]) as Record<string, unknown>;
     expect(String(inputObj.prompt ?? "")).toBe("调成电影暖色调");
+  });
+});
+
+describe("resolveEffectiveComfySizeConstraint (dynamic VRAM budget)", () => {
+  const gib = 1024 ** 3;
+  const uncappedT2iPkg = {
+    category: "generate" as const,
+    prompt: {
+      "1": {
+        class_type: "UNETLoader",
+        inputs: { unet_name: "fast_model_int8.safetensors" },
+      },
+      "2": {
+        class_type: "KSampler",
+        inputs: { cfg: 1.0 },
+      },
+    },
+    binding: {
+      inputs: {
+        size: {
+          widthTarget: { nodeId: "7", field: "width" },
+          heightTarget: { nodeId: "7", field: "height" },
+          multipleOf: 16,
+        },
+      },
+      params: [],
+      outputs: [],
+    },
+  };
+
+  it("scales safe ceiling dynamically by GPU VRAM and real model weight footprint", () => {
+    const light24g = resolveEffectiveComfySizeConstraint(uncappedT2iPkg, {
+      preflightBudget: {
+        vramTotalBytes: 24 * gib,
+        vramReservedBytes: 4 * gib,
+        unetBytes: Math.round(6.1 * gib),
+        usesCfg: false,
+        safeMegapixels: 4.2,
+        maxSide: 3392,
+      },
+      isEditMode: false,
+    });
+    expect(light24g?.megapixels).toBeGreaterThanOrEqual(4.0);
+    // 3152x5328 (16.8 MP) portrait scales cleanly to ~4 MP (2K portrait), not raw 16.8 MP or hardcoded 1.5 MP
+    const sized = computeComfyModelSize({ width: 3152, height: 5328 }, light24g);
+    expect(sized.width * sized.height).toBeGreaterThan(3_500_000);
+    expect(sized.width * sized.height).toBeLessThanOrEqual(4_500_000);
+
+    const heavy24g = resolveEffectiveComfySizeConstraint(uncappedT2iPkg, {
+      preflightBudget: {
+        vramTotalBytes: 24 * gib,
+        vramReservedBytes: 4 * gib,
+        unetBytes: Math.round(13.5 * gib),
+        usesCfg: false,
+        safeMegapixels: 2.24,
+        maxSide: 2496,
+      },
+      isEditMode: false,
+    });
+    expect(heavy24g?.megapixels).toBeLessThan(light24g?.megapixels ?? 0);
+
+    const lowVram8g = resolveEffectiveComfySizeConstraint(uncappedT2iPkg, {
+      telemetry: { vramTotalBytes: 8 * gib },
+      isEditMode: false,
+    });
+    expect(lowVram8g?.megapixels).toBeLessThanOrEqual(1.2);
+  });
+
+  it("never downscales upscale workflows", () => {
+    const upscaleConstraint = resolveEffectiveComfySizeConstraint(
+      {
+        category: "upscale",
+        binding: {
+          inputs: { size: { multipleOf: 16 } },
+          params: [],
+          outputs: [],
+        },
+      },
+      { telemetry: { vramTotalBytes: 8 * gib } },
+    );
+    expect(upscaleConstraint?.megapixels).toBeUndefined();
+    expect(upscaleConstraint?.maxSide).toBeUndefined();
   });
 });

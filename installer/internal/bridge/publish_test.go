@@ -85,6 +85,12 @@ func TestBuildAndPublishAllElevenCuratedWorkflows(t *testing.T) {
 		if len(seeds) == 0 {
 			t.Fatalf("expected at least 1 randomized seed binding for %s", wf.ID)
 		}
+		if wf.TemplateVersion >= 3 {
+			sizeMap, _ := inputs["size"].(map[string]any)
+			if rb, _ := sizeMap["resolutionBoardNodeId"].(string); rb == "" {
+				t.Fatalf("expected v3 workflow %s to bind resolutionBoardNodeId", wf.ID)
+			}
+		}
 
 		// Verify uiWorkflow is populated and has substituted custom/ model paths
 		uiWf, ok := pkg["uiWorkflow"].(map[string]any)

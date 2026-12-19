@@ -1,8 +1,8 @@
 {
   "id": "2d872b24-edad-59be-b5d1-f05a1a886596",
   "revision": 0,
-  "last_node_id": 31,
-  "last_link_id": 24,
+  "last_node_id": 32,
+  "last_link_id": 26,
   "nodes": [
     {
       "id": 1,
@@ -224,7 +224,24 @@
       "flags": {},
       "order": 5,
       "mode": 0,
-      "inputs": [],
+      "inputs": [
+        {
+          "name": "width",
+          "type": "INT",
+          "widget": {
+            "name": "width"
+          },
+          "link": 25
+        },
+        {
+          "name": "height",
+          "type": "INT",
+          "widget": {
+            "name": "height"
+          },
+          "link": 26
+        }
+      ],
       "outputs": [
         {
           "name": "LATENT",
@@ -237,7 +254,7 @@
       "properties": {
         "Node name for S&R": "EmptyLatentImage"
       },
-      "title": "文生图画布尺寸 (1024×1024)",
+      "title": "文生图画布尺寸",
       "widgets_values": [
         1024,
         1024,
@@ -353,7 +370,7 @@
       },
       "title": "CFG 引导器 (Turbo CFG=1)",
       "widgets_values": [
-        1.0
+        1
       ]
     },
     {
@@ -660,6 +677,65 @@
       ],
       "title": "无损像素回贴 (Snapback)",
       "properties": {}
+    },
+    {
+      "id": 32,
+      "type": "HenjiccResolutionBoard",
+      "pos": [
+        780,
+        690
+      ],
+      "size": [
+        340,
+        400
+      ],
+      "flags": {},
+      "order": 15,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "preset",
+          "type": "HENJICC_PRESET",
+          "shape": 7,
+          "link": null
+        },
+        {
+          "name": "image",
+          "type": "IMAGE",
+          "shape": 7,
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "width",
+          "type": "INT",
+          "links": [
+            25
+          ]
+        },
+        {
+          "name": "height",
+          "type": "INT",
+          "links": [
+            26
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "HenjiccResolutionBoard"
+      },
+      "title": "文生图分辨率画板 (显存自适应 · 32倍数)",
+      "widgets_values": [
+        "custom",
+        "qwen21",
+        1024,
+        1024,
+        4.2,
+        true,
+        "32",
+        true
+      ]
     }
   ],
   "links": [
@@ -854,6 +930,22 @@
       31,
       3,
       "BOOLEAN"
+    ],
+    [
+      25,
+      32,
+      0,
+      14,
+      0,
+      "INT"
+    ],
+    [
+      26,
+      32,
+      1,
+      14,
+      1,
+      "INT"
     ]
   ],
   "groups": [
@@ -890,7 +982,7 @@
         746,
         54,
         1208,
-        714
+        1066
       ],
       "color": "#23403c",
       "font_size": 20,
@@ -2174,9 +2266,9 @@
             },
             "title": "未编辑区域原生像素回贴",
             "widgets_values": [
-              15.0,
-              8.0,
-              60.0,
+              15,
+              8,
+              60,
               true
             ]
           },

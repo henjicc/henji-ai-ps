@@ -1,8 +1,8 @@
 {
   "id": "110a4bb4-d5a7-58e9-a3dd-5fc984a4c8e7",
   "revision": 0,
-  "last_node_id": 20,
-  "last_link_id": 14,
+  "last_node_id": 21,
+  "last_link_id": 16,
   "nodes": [
     {
       "id": 1,
@@ -277,7 +277,24 @@
       "flags": {},
       "order": 7,
       "mode": 0,
-      "inputs": [],
+      "inputs": [
+        {
+          "name": "width",
+          "type": "INT",
+          "widget": {
+            "name": "width"
+          },
+          "link": 15
+        },
+        {
+          "name": "height",
+          "type": "INT",
+          "widget": {
+            "name": "height"
+          },
+          "link": 16
+        }
+      ],
       "outputs": [
         {
           "name": "LATENT",
@@ -290,7 +307,7 @@
       "properties": {
         "Node name for S&R": "EmptyLatentImage"
       },
-      "title": "画布尺寸 (1024×1024)",
+      "title": "画布尺寸",
       "widgets_values": [
         1024,
         1024,
@@ -350,10 +367,10 @@
         42,
         "randomize",
         8,
-        1.0,
+        1,
         "euler",
         "simple",
-        1.0
+        1
       ]
     },
     {
@@ -516,6 +533,65 @@
       ],
       "title": "可选深度控制 (LLLite)",
       "properties": {}
+    },
+    {
+      "id": 21,
+      "type": "HenjiccResolutionBoard",
+      "pos": [
+        780,
+        880
+      ],
+      "size": [
+        310,
+        400
+      ],
+      "flags": {},
+      "order": 13,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "preset",
+          "type": "HENJICC_PRESET",
+          "shape": 7,
+          "link": null
+        },
+        {
+          "name": "image",
+          "type": "IMAGE",
+          "shape": 7,
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "width",
+          "type": "INT",
+          "links": [
+            15
+          ]
+        },
+        {
+          "name": "height",
+          "type": "INT",
+          "links": [
+            16
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "HenjiccResolutionBoard"
+      },
+      "title": "分辨率画板 (显存自适应 · 16倍数)",
+      "widgets_values": [
+        "custom",
+        "general",
+        1024,
+        1024,
+        4.2,
+        true,
+        "16",
+        true
+      ]
     }
   ],
   "links": [
@@ -630,6 +706,22 @@
       20,
       3,
       "MODEL_PATCH"
+    ],
+    [
+      15,
+      21,
+      0,
+      11,
+      0,
+      "INT"
+    ],
+    [
+      16,
+      21,
+      1,
+      11,
+      1,
+      "INT"
     ]
   ],
   "groups": [
@@ -666,7 +758,7 @@
         746,
         54,
         798,
-        808
+        1256
       ],
       "color": "#23403c",
       "font_size": 20,
@@ -837,7 +929,7 @@
             "title": "缩放深度图至 ~1MP",
             "widgets_values": [
               "scale total pixels",
-              1.0,
+              1,
               "lanczos"
             ]
           },
@@ -886,9 +978,9 @@
             },
             "title": "应用 Anima LLLite 深度控制",
             "widgets_values": [
-              1.0,
-              0.0,
-              1.0
+              1,
+              0,
+              1
             ]
           },
           {

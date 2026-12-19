@@ -50,8 +50,8 @@
         0
       ],
       "lora_name": "qwen3vl_8b_ideogram_4.6_magic_prompt_lora_bf16.safetensors",
-      "strength_model": 0.0,
-      "strength_clip": 1.0
+      "strength_model": 0,
+      "strength_clip": 1
     },
     "_meta": {
       "title": "Load Magic Prompt CLIP LoRA"
@@ -64,7 +64,7 @@
         "1",
         0
       ],
-      "reference_megapixels": 0.0,
+      "reference_megapixels": 0,
       "alignment": "1",
       "output_alpha": false
     },
@@ -116,8 +116,8 @@
         0
       ],
       "height": [
-        "14",
-        0
+        "13",
+        1
       ],
       "seed": 42,
       "max_length": 4096,
@@ -223,21 +223,19 @@
     }
   },
   "13": {
-    "class_type": "PrimitiveInt",
+    "class_type": "HenjiccResolutionBoard",
     "inputs": {
-      "value": 1024
+      "mode": "custom",
+      "profile": "general",
+      "width": 1024,
+      "height": 1024,
+      "megapixels": 4.2,
+      "fit": true,
+      "alignment": "32",
+      "vram_auto": true
     },
     "_meta": {
-      "title": "T2I Width"
-    }
-  },
-  "14": {
-    "class_type": "PrimitiveInt",
-    "inputs": {
-      "value": 1024
-    },
-    "_meta": {
-      "title": "T2I Height"
+      "title": "文生图分辨率画板 (显存自适应 · 32倍数)"
     }
   },
   "15": {
@@ -248,8 +246,8 @@
         0
       ],
       "height": [
-        "14",
-        0
+        "13",
+        1
       ],
       "batch_size": 1
     },
@@ -325,8 +323,8 @@
         2
       ],
       "on_false": [
-        "14",
-        0
+        "13",
+        1
       ],
       "on_true": [
         "11",
@@ -450,9 +448,9 @@
         "1",
         6
       ],
-      "change_threshold": 15.0,
-      "blur": 8.0,
-      "feather": 60.0,
+      "change_threshold": 15,
+      "blur": 8,
+      "feather": 60,
       "shade_match": true
     },
     "_meta": {

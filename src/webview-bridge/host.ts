@@ -55,6 +55,7 @@ import {
 } from "../core/prompt-optimization";
 import {
   deleteComfyWorkflow,
+  fetchComfyUiTelemetry,
   freeComfyUiMemory,
   listComfyWorkflowRecords,
   openAndImportLocalComfyWorkflowJson,
@@ -135,6 +136,7 @@ import {
   useTaskStore,
   type Task,
 } from "../store/task-store";
+import { useTaskLiveStore } from "../store/task-live-store";
 import { persistTaskHistoryImmediately } from "../store/task-persistence";
 import { useUpscaleStore } from "../store/upscale-store";
 import { ToolManager } from "../tools";
@@ -444,6 +446,29 @@ async function serializeTask(task: Task): Promise<SerializedTask> {
   const selectedIndex = task.currentSelectedUrl
     ? task.resultUrls.indexOf(task.currentSelectedUrl)
     : -1;
+  const rawLive =
+    task.status === TASK_STATUS_RUNNING
+      ? useTaskLiveStore.getState().byTaskId[task.taskId]
+      : undefined;
+  const liveState = rawLive
+    ? {
+        ...(rawLive.phase ? { phase: rawLive.phase } : {}),
+        ...(rawLive.stage ? { stage: rawLive.stage } : {}),
+        ...(typeof rawLive.progress === "number"
+          ? { progress: rawLive.progress }
+          : {}),
+        ...(typeof rawLive.queuePosition === "number"
+          ? { queuePosition: rawLive.queuePosition }
+          : {}),
+        ...(rawLive.currentNodeTitle
+          ? { currentNodeTitle: rawLive.currentNodeTitle }
+          : {}),
+        ...(typeof rawLive.step === "number" ? { step: rawLive.step } : {}),
+        ...(typeof rawLive.maxSteps === "number"
+          ? { maxSteps: rawLive.maxSteps }
+          : {}),
+      }
+    : undefined;
   return {
     taskId: task.taskId,
     documentId: task.documentId,
@@ -454,6 +479,7 @@ async function serializeTask(task: Task): Promise<SerializedTask> {
     status: task.status,
     stage: task.stage,
     progress: task.progress,
+    ...(liveState ? { liveState } : {}),
     estimatedSeconds: task.estimatedSeconds,
     createdAt: task.createdAt,
     completedAt: task.completedAt,
@@ -799,6 +825,7 @@ function ensureStoreSubscriptions(): void {
 
   useAppStore.subscribe(() => scheduleSnapshotBroadcast());
   useTaskStore.subscribe(() => scheduleSnapshotBroadcast());
+  useTaskLiveStore.subscribe(() => scheduleSnapshotBroadcast());
   useEraseStore.subscribe(() => scheduleSnapshotBroadcast());
   useUpscaleStore.subscribe(() => scheduleSnapshotBroadcast());
   useHistoryHealth.subscribe(() => scheduleSnapshotBroadcast());
@@ -1739,6 +1766,9 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
         await freeComfyUiMemory();
       }
       return { ok: true };
+    }
+    case "comfy.getTelemetry": {
+      return fetchComfyUiTelemetry();
     }
     case "comfy.autoSync": {
       const force = Boolean(args?.force);

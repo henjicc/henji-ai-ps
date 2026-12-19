@@ -2,10 +2,13 @@ import {
   HENJI_BRIDGE_HEADERS,
   type ComfyApiPrompt,
   type ComfyCapabilities,
+  type ComfyExecutionStage,
   type ComfyLiveTaskState,
   type ComfyPreflightMissingModel,
   type ComfyPreflightResult,
   type ComfyRawBlobFormat,
+  type ComfySystemTelemetry,
+  type ComfyVramResolutionBudget,
   type ComfyWorkflowSummary,
   type HenjiWorkflowPackage,
 } from "../../core/types/comfyui";
@@ -174,6 +177,7 @@ export interface ComfyWatchOptions {
   previewThrottleMs?: number;
   maxReconnects?: number;
   nodeTitles?: Record<string, string>;
+  nodeClasses?: Record<string, string>;
   onState?: (state: ComfyLiveTaskState) => void;
   onPreview?: (preview: {
     bytes: Uint8Array;
@@ -519,7 +523,54 @@ function normalizeCapabilitiesPayload(raw: Record<string, unknown>): ComfyCapabi
     rawOutputTransfer: bool("rawOutputTransfer", "raw_output_transfer", false),
     svgOutput: bool("svgOutput", "svg_output", false),
     jobsApi: bool("jobsApi", "jobs_api", false),
+    telemetry: bool("telemetry", "telemetry", false),
   };
+}
+
+/**
+ * Classifies a ComfyUI node class / title into a coarse user-facing stage and
+ * relative execution weight so multi-node progress reflects actual compute time.
+ */
+export function classifyComfyNodeStage(
+  classType?: string,
+  title?: string,
+): { stage: ComfyExecutionStage; weight: number } {
+  const combined = `${classType ?? ""} ${title ?? ""}`.trim();
+  if (!combined) return { stage: "executing", weight: 0.5 };
+
+  // Input / super loaders belong to preparation rather than heavy weight loading.
+  if (/(?:superloader|layerinput|loadimage)/i.test(combined)) {
+    return { stage: "preparing", weight: 1.0 };
+  }
+  if (
+    /(?:vaedecode|henjiccoutput|saveimage|previewimage|savesvg|previewsvg|rmbg|rembg|birefnet|removebackground|matting)/i.test(
+      combined,
+    )
+  ) {
+    return { stage: "decoding", weight: 1.5 };
+  }
+  if (
+    /(?:sampler|ultimatesdupscale|imageupscalewithmodel|detailer|seedvr|supir)/i.test(
+      combined,
+    )
+  ) {
+    return { stage: "sampling", weight: 8.0 };
+  }
+  if (
+    /(?:checkpoint|unet|diffusionmodel|cliploader|dualcliploader|vaeloader|loraloader|upscalemodelloader|controlnetloader|stylemodelloader|clipvisionloader|gguf|nunchaku|loader)/i.test(
+      combined,
+    )
+  ) {
+    return { stage: "loading_model", weight: 1.5 };
+  }
+  if (
+    /(?:clip|textencode|vaeencode|conditioning|imagescale|resize|crop|stitch|empty.*latent|controlnetapply|ipadapter|guidance|modelsampling)/i.test(
+      combined,
+    )
+  ) {
+    return { stage: "preparing", weight: 1.0 };
+  }
+  return { stage: "executing", weight: 0.5 };
 }
 
 function normalizePreflightPayload(raw: Record<string, unknown>): ComfyPreflightResult {
@@ -558,6 +609,32 @@ function normalizePreflightPayload(raw: Record<string, unknown>): ComfyPreflight
     }
   }
 
+  const rawBudget = raw.vramBudget ?? raw.vram_budget;
+  let vramBudget: ComfyVramResolutionBudget | undefined;
+  if (isPlainObject(rawBudget)) {
+    const readNum = (v: unknown): number | undefined =>
+      typeof v === "number" && Number.isFinite(v) ? v : undefined;
+    const safeMp = readNum(rawBudget.safeMegapixels ?? rawBudget.safe_megapixels);
+    const maxSide = readNum(rawBudget.maxSide ?? rawBudget.max_side);
+    const vramTotal = readNum(rawBudget.vramTotalBytes ?? rawBudget.vram_total_bytes);
+    if (safeMp !== undefined && maxSide !== undefined) {
+      const vramReserved = readNum(rawBudget.vramReservedBytes ?? rawBudget.vram_reserved_bytes);
+      const unetBytes = readNum(rawBudget.unetBytes ?? rawBudget.unet_bytes);
+      const clipBytes = readNum(rawBudget.clipBytes ?? rawBudget.clip_bytes);
+      vramBudget = {
+        vramTotalBytes: vramTotal ?? 0,
+        ...(vramReserved !== undefined ? { vramReservedBytes: vramReserved } : {}),
+        ...(unetBytes !== undefined ? { unetBytes } : {}),
+        ...(clipBytes !== undefined ? { clipBytes } : {}),
+        ...(typeof rawBudget.usesCfg === "boolean" ? { usesCfg: rawBudget.usesCfg } : {}),
+        ...(typeof rawBudget.isMultiRef === "boolean" ? { isMultiRef: rawBudget.isMultiRef } : {}),
+        ...(typeof rawBudget.isLayered === "boolean" ? { isLayered: rawBudget.isLayered } : {}),
+        safeMegapixels: safeMp,
+        maxSide: Math.round(maxSide),
+      };
+    }
+  }
+
   return {
     ok:
       typeof raw.ok === "boolean"
@@ -566,6 +643,7 @@ function normalizePreflightPayload(raw: Record<string, unknown>): ComfyPreflight
     missingNodes,
     missingModels,
     pathRemaps,
+    ...(vramBudget ? { vramBudget } : {}),
   };
 }
 
@@ -1517,7 +1595,70 @@ export class ComfyUiClient {
       let pollInFlight = false;
       let lastPreviewAt = -Infinity;
 
-      const liveState: ComfyLiveTaskState = { phase: "queued" };
+      const liveState: ComfyLiveTaskState = {
+        phase: "queued",
+        stage: "queued",
+        progress: 8,
+      };
+      const nodeWeights = new Map<string, number>();
+      const nodeStages = new Map<string, ComfyExecutionStage>();
+      const nodeIds = new Set<string>([
+        ...Object.keys(options.nodeClasses ?? {}),
+        ...Object.keys(options.nodeTitles ?? {}),
+      ]);
+      let totalWeight = 0;
+      for (const id of nodeIds) {
+        const meta = classifyComfyNodeStage(
+          options.nodeClasses?.[id],
+          options.nodeTitles?.[id],
+        );
+        nodeWeights.set(id, meta.weight);
+        nodeStages.set(id, meta.stage);
+        totalWeight += meta.weight;
+      }
+      const completedNodes = new Set<string>();
+      let activeNodeId: string | undefined;
+      let activeNodeFraction = 0;
+      let maxProgress = 8;
+
+      const stageForNode = (nodeId: string): ComfyExecutionStage => {
+        const cached = nodeStages.get(nodeId);
+        if (cached) return cached;
+        return classifyComfyNodeStage(
+          options.nodeClasses?.[nodeId],
+          options.nodeTitles?.[nodeId],
+        ).stage;
+      };
+
+      const computeExecutionProgress = (
+        step?: number,
+        maxSteps?: number,
+      ): number => {
+        let computed = maxProgress;
+        if (totalWeight > 0) {
+          let doneWeight = 0;
+          for (const doneId of completedNodes) {
+            doneWeight += nodeWeights.get(doneId) ?? 0.5;
+          }
+          if (activeNodeId && !completedNodes.has(activeNodeId)) {
+            doneWeight +=
+              (nodeWeights.get(activeNodeId) ?? 1) * activeNodeFraction;
+          }
+          const fraction = Math.max(0, Math.min(1, doneWeight / totalWeight));
+          computed = Math.round(10 + fraction * 84);
+        } else if (
+          step !== undefined &&
+          maxSteps !== undefined &&
+          maxSteps > 0
+        ) {
+          const fraction = Math.max(0, Math.min(1, step / maxSteps));
+          computed = Math.round(12 + fraction * 80);
+        } else {
+          computed = Math.max(12, maxProgress);
+        }
+        maxProgress = Math.max(maxProgress, Math.min(94, computed));
+        return maxProgress;
+      };
 
       const emitState = (patch: Partial<ComfyLiveTaskState>) => {
         if (settled) return;
@@ -1661,21 +1802,52 @@ export class ComfyUiClient {
             }
             break;
           }
-          case "execution_start":
-            emitState({ phase: "executing" });
+          case "execution_start": {
+            const progress = computeExecutionProgress();
+            emitState({
+              phase: "executing",
+              stage: liveState.stage === "queued" ? "preparing" : liveState.stage,
+              progress,
+              queuePosition: undefined,
+            });
             break;
+          }
           case "executing": {
             if (data.node === null || data.node === undefined) {
               // Execution finished for this prompt; verify via authoritative history.
+              if (activeNodeId) {
+                completedNodes.add(activeNodeId);
+                activeNodeId = undefined;
+                activeNodeFraction = 0;
+              }
               if (msgPromptId === promptId) {
+                emitState({
+                  phase: "executing",
+                  stage: "decoding",
+                  progress: Math.max(maxProgress, 94),
+                  step: undefined,
+                  maxSteps: undefined,
+                });
                 void checkHistory();
               }
             } else {
               const nodeId = String(data.node);
+              if (activeNodeId && activeNodeId !== nodeId) {
+                completedNodes.add(activeNodeId);
+              }
+              activeNodeId = nodeId;
+              activeNodeFraction = 0.15;
+              const stage = stageForNode(nodeId);
+              const progress = computeExecutionProgress();
               emitState({
                 phase: "executing",
+                stage,
+                progress,
+                queuePosition: undefined,
                 currentNodeId: nodeId,
                 currentNodeTitle: options.nodeTitles?.[nodeId],
+                step: undefined,
+                maxSteps: undefined,
               });
             }
             break;
@@ -1683,30 +1855,121 @@ export class ComfyUiClient {
           case "progress": {
             const step = Number(data.value);
             const maxSteps = Number(data.max);
+            const hasValidStep =
+              Number.isFinite(step) && Number.isFinite(maxSteps) && maxSteps > 0;
+            const nodeId =
+              data.node !== undefined ? String(data.node) : activeNodeId;
+            if (nodeId) {
+              if (activeNodeId && activeNodeId !== nodeId) {
+                completedNodes.add(activeNodeId);
+              }
+              activeNodeId = nodeId;
+            }
+            if (hasValidStep) {
+              activeNodeFraction = Math.max(0, Math.min(1, step / maxSteps));
+            }
+            const stage = nodeId
+              ? stageForNode(nodeId)
+              : (liveState.stage ?? "sampling");
+            const progress = computeExecutionProgress(
+              hasValidStep ? step : undefined,
+              hasValidStep ? maxSteps : undefined,
+            );
             emitState({
               phase: "executing",
-              ...(Number.isFinite(step) ? { step } : {}),
-              ...(Number.isFinite(maxSteps) ? { maxSteps } : {}),
-              ...(data.node !== undefined
+              stage,
+              progress,
+              queuePosition: undefined,
+              ...(hasValidStep ? { step, maxSteps } : {}),
+              ...(nodeId
                 ? {
-                    currentNodeId: String(data.node),
-                    currentNodeTitle: options.nodeTitles?.[String(data.node)],
+                    currentNodeId: nodeId,
+                    currentNodeTitle: options.nodeTitles?.[nodeId],
                   }
                 : {}),
             });
             break;
           }
-          case "execution_cached":
-            emitState({ phase: "executing" });
+          case "progress_state": {
+            const nodesMap = isPlainObject(data.nodes) ? data.nodes : null;
+            if (!nodesMap) break;
+            let runningNodeId: string | undefined;
+            let runningStep: number | undefined;
+            let runningMax: number | undefined;
+            for (const [id, rawEntry] of Object.entries(nodesMap)) {
+              if (!isPlainObject(rawEntry)) continue;
+              const state = String(rawEntry.state ?? "");
+              if (state === "finished") {
+                completedNodes.add(id);
+              } else if (state === "running") {
+                runningNodeId = id;
+                const val = Number(rawEntry.value);
+                const max = Number(rawEntry.max);
+                if (Number.isFinite(val) && Number.isFinite(max) && max > 0) {
+                  runningStep = val;
+                  runningMax = max;
+                }
+              }
+            }
+            if (runningNodeId) {
+              activeNodeId = runningNodeId;
+              activeNodeFraction =
+                runningStep !== undefined && runningMax
+                  ? Math.max(0, Math.min(1, runningStep / runningMax))
+                  : 0.2;
+            }
+            const stage = runningNodeId
+              ? stageForNode(runningNodeId)
+              : (liveState.stage ?? "executing");
+            const progress = computeExecutionProgress(runningStep, runningMax);
+            emitState({
+              phase: "executing",
+              stage,
+              progress,
+              queuePosition: undefined,
+              ...(runningNodeId
+                ? {
+                    currentNodeId: runningNodeId,
+                    currentNodeTitle: options.nodeTitles?.[runningNodeId],
+                  }
+                : {}),
+              step: runningStep,
+              maxSteps: runningMax,
+            });
             break;
+          }
+          case "execution_cached": {
+            if (Array.isArray(data.nodes)) {
+              for (const cachedId of data.nodes) {
+                completedNodes.add(String(cachedId));
+              }
+            }
+            const progress = computeExecutionProgress();
+            emitState({
+              phase: "executing",
+              stage: liveState.stage === "queued" ? "preparing" : liveState.stage,
+              progress,
+              queuePosition: undefined,
+            });
+            break;
+          }
           case "execution_success":
             if (msgPromptId === promptId) {
+              emitState({
+                phase: "executing",
+                stage: "decoding",
+                progress: Math.max(maxProgress, 94),
+              });
               void checkHistory();
             }
             break;
           case "executed":
             if (msgPromptId === promptId) {
-              emitState({ phase: "executing" });
+              if (data.node !== undefined) {
+                completedNodes.add(String(data.node));
+              }
+              const progress = computeExecutionProgress();
+              emitState({ phase: "executing", progress });
             }
             break;
           case "execution_error": {
@@ -1826,9 +2089,103 @@ export class ComfyUiClient {
         }, CANCEL_CHECK_INTERVAL_MS);
       }
 
-      emitState({ phase: "queued" });
+      emitState({ phase: "queued", stage: "queued", progress: 8 });
       connectWebSocket();
       scheduleNextPoll();
     });
+  }
+
+  /**
+   * Reads live hardware utilization from Henji Bridge `/henjicc/ps/telemetry`
+   * when available, falling back seamlessly to vanilla ComfyUI `/system_stats`.
+   */
+  async fetchSystemTelemetry(
+    config: ComfyConnectionConfig,
+    caps?: ComfyCapabilities | null,
+    options: ComfyRequestOptions = {},
+  ): Promise<ComfySystemTelemetry | null> {
+    const timeoutMs = options.timeoutMs ?? 2_500;
+    const readNumber = (val: unknown): number | undefined =>
+      typeof val === "number" && Number.isFinite(val) ? val : undefined;
+
+    if (caps?.telemetry) {
+      try {
+        const resp = await this.request(
+          config,
+          "/henjicc/ps/telemetry",
+          { method: "GET" },
+          { ...options, timeoutMs },
+        );
+        if (resp.ok) {
+          const data = await this.parseJsonResponse<unknown>(
+            resp,
+            "/henjicc/ps/telemetry",
+          );
+          if (isPlainObject(data)) {
+            return {
+              gpuName: typeof data.gpuName === "string" ? data.gpuName : undefined,
+              gpuUtil: readNumber(data.gpuUtil),
+              gpuTemp: readNumber(data.gpuTemp),
+              vramUsedBytes: readNumber(data.vramUsedBytes),
+              vramTotalBytes: readNumber(data.vramTotalBytes),
+              vramReservedBytes: readNumber(data.vramReservedBytes),
+              ramUsedBytes: readNumber(data.ramUsedBytes),
+              ramTotalBytes: readNumber(data.ramTotalBytes),
+              cpuUtil: readNumber(data.cpuUtil),
+              queueRunning: readNumber(data.queueRunning),
+              queuePending: readNumber(data.queuePending),
+            };
+          }
+        }
+      } catch {
+        // Fall through to vanilla /system_stats below.
+      }
+    }
+
+    const statsResp = await this.request(
+      config,
+      "/system_stats",
+      { method: "GET" },
+      { ...options, timeoutMs },
+    );
+    if (!statsResp.ok) return null;
+    const raw = await this.parseJsonResponse<unknown>(
+      statsResp,
+      "/system_stats",
+    );
+    if (!isPlainObject(raw)) return null;
+
+    const sys = isPlainObject(raw.system) ? raw.system : undefined;
+    const ramTotal = readNumber(sys?.ram_total);
+    const ramFree = readNumber(sys?.ram_free);
+    const ramUsed =
+      ramTotal !== undefined && ramFree !== undefined
+        ? Math.max(0, ramTotal - ramFree)
+        : undefined;
+
+    const devices = Array.isArray(raw.devices) ? raw.devices : [];
+    const primaryDev = devices.find(isPlainObject);
+    const rawName =
+      typeof primaryDev?.name === "string" ? primaryDev.name : undefined;
+    const gpuName = rawName
+      ? rawName
+          .replace(/^cuda:\d+\s+/i, "")
+          .replace(/\s*:\s*cudaMallocAsync$/i, "")
+          .trim()
+      : undefined;
+    const vramTotal = readNumber(primaryDev?.vram_total);
+    const vramFree = readNumber(primaryDev?.vram_free);
+    const vramUsed =
+      vramTotal !== undefined && vramFree !== undefined
+        ? Math.max(0, vramTotal - vramFree)
+        : undefined;
+
+    return {
+      ...(gpuName ? { gpuName } : {}),
+      ...(vramUsed !== undefined ? { vramUsedBytes: vramUsed } : {}),
+      ...(vramTotal !== undefined ? { vramTotalBytes: vramTotal } : {}),
+      ...(ramUsed !== undefined ? { ramUsedBytes: ramUsed } : {}),
+      ...(ramTotal !== undefined ? { ramTotalBytes: ramTotal } : {}),
+    };
   }
 }

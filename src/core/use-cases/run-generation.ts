@@ -56,7 +56,9 @@ import {
   getComfyWorkflowModelOverrides,
   getDefaultComfyUiGenerationBridge,
   isComfyModelId,
+  resolveComfyPreCaptureContext,
   resolveComfyWorkflowPackage,
+  resolveEffectiveComfySizeConstraint,
   type ComfyUiGenerationBridge,
   type ComfyUploadMedia,
 } from "../../infrastructure/comfyui";
@@ -500,6 +502,8 @@ export async function runGeneration(
   return { resultUrls, bounds, prompt, registrationReference };
 }
 
+export { resolveEffectiveComfySizeConstraint };
+
 async function runComfyUiGeneration(
   input: RunGenerationInput,
   prompt: string,
@@ -551,6 +555,21 @@ async function runComfyUiGeneration(
   let sourceMedia: ComfyUploadMedia | undefined;
   let maskMedia: ComfyUploadMedia | undefined;
 
+  const modelOverrides = getComfyWorkflowModelOverrides(pkg.id);
+  const preCaptureContext =
+    pkg.category !== "upscale" && !input.comfyUiGenerationBridge
+      ? await resolveComfyPreCaptureContext(pkg, connConfig, {
+          isCancelled,
+          modelOverrides,
+        })
+      : { preflight: undefined, telemetry: null };
+
+  const effectiveSizeConstraint = resolveEffectiveComfySizeConstraint(pkg, {
+    telemetry: preCaptureContext.telemetry,
+    preflightBudget: preCaptureContext.preflight?.vramBudget,
+    isEditMode,
+  });
+
   if (needsCanvasCapture) {
     const registrationProfile = resolveRegistrationQuality(
       input.registrationQuality,
@@ -559,7 +578,7 @@ async function runComfyUiGeneration(
       documentId: input.targetDocumentId,
       expectedSize: input.targetDocumentSize,
       cropStitch: pkg.binding.cropStitch,
-      sizeConstraint: pkg.binding.inputs.size,
+      sizeConstraint: effectiveSizeConstraint,
       captureMask: Boolean(pkg.binding.inputs.mask),
       captureRegistration: isEditMode,
       registrationMaxEdge: registrationProfile.frameMaxEdge,
@@ -614,7 +633,7 @@ async function runComfyUiGeneration(
     };
     const modelInputSize = computeComfyModelSize(
       bounds,
-      pkg.binding.inputs.size,
+      effectiveSizeConstraint,
     );
     cropPlan = {
       documentWidth: docSize.width,
@@ -745,8 +764,9 @@ async function runComfyUiGeneration(
     sourceMedia,
     maskMedia,
     layerMedia: Object.keys(layerMedia).length > 0 ? layerMedia : undefined,
-    modelOverrides: getComfyWorkflowModelOverrides(pkg.id),
-    runPreflight: true,
+    modelOverrides,
+    preflight: preCaptureContext.preflight,
+    runPreflight: !preCaptureContext.preflight,
     capabilities: getCachedComfyCapabilities(connConfig.baseUrl) ?? undefined,
     isCancelled,
     onPending: input.onPending,

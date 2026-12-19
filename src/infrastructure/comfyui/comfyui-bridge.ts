@@ -876,6 +876,14 @@ function buildNodeTitleMap(prompt: ComfyApiPrompt): Record<string, string> {
   return titles;
 }
 
+function buildNodeClassMap(prompt: ComfyApiPrompt): Record<string, string> {
+  const classes: Record<string, string> = {};
+  for (const [nodeId, node] of Object.entries(prompt)) {
+    classes[nodeId] = node.class_type;
+  }
+  return classes;
+}
+
 function isHistoryCompleteForResume(entry: ComfyHistoryEntry): boolean {
   if (entry.status?.status_str === "error") return true;
   if (entry.status?.completed === true) return true;
@@ -1052,7 +1060,7 @@ export class ComfyUiGenerationBridge {
       );
     }
 
-    onLiveUpdate?.({ phase: "downloading" });
+    onLiveUpdate?.({ phase: "downloading", stage: "downloading", progress: 96 });
 
     const resultUrls: string[] = [];
     const outputs: ComfyOutputArtifact[] = [];
@@ -1182,7 +1190,7 @@ export class ComfyUiGenerationBridge {
     }
 
     this.assertNotCancelled(isCancelled);
-    onLiveUpdate?.({ phase: "uploading" });
+    onLiveUpdate?.({ phase: "uploading", stage: "uploading", progress: 5 });
 
     const { inputs } = workflow.binding;
 
@@ -1344,7 +1352,8 @@ export class ComfyUiGenerationBridge {
         {
           isCancelled,
           timeoutMs: request.timeoutMs,
-          nodeTitles: buildNodeTitleMap(workflow.prompt),
+          nodeTitles: buildNodeTitleMap(compiledPrompt),
+          nodeClasses: buildNodeClassMap(compiledPrompt),
           onState: onLiveUpdate,
         },
       );
@@ -1504,6 +1513,8 @@ export class ComfyUiGenerationBridge {
 
     onLiveUpdate?.({
       phase: runningIds.has(promptId) ? "executing" : "queued",
+      stage: runningIds.has(promptId) ? "executing" : "queued",
+      progress: runningIds.has(promptId) ? 15 : 8,
     });
 
     let completedHistory: ComfyHistoryEntry;

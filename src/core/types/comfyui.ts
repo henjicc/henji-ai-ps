@@ -218,6 +218,7 @@ export interface ComfyCapabilities {
   rawOutputTransfer: boolean;
   svgOutput?: boolean;
   jobsApi: boolean;
+  telemetry?: boolean;
 }
 
 export interface ComfyPreflightMissingModel {
@@ -236,11 +237,24 @@ export function comfyModelOverrideKey(
   return `${classType}::${field}::${requested}`;
 }
 
+export interface ComfyVramResolutionBudget {
+  vramTotalBytes: number;
+  vramReservedBytes?: number;
+  unetBytes?: number;
+  clipBytes?: number;
+  usesCfg?: boolean;
+  isMultiRef?: boolean;
+  isLayered?: boolean;
+  safeMegapixels: number;
+  maxSide: number;
+}
+
 export interface ComfyPreflightResult {
   ok: boolean;
   missingNodes: string[];
   missingModels: ComfyPreflightMissingModel[];
   pathRemaps: Record<string, string>;
+  vramBudget?: ComfyVramResolutionBudget;
 }
 
 export interface CropStitchPlan {
@@ -283,12 +297,38 @@ export interface ComfyToolTaskResult {
   outputs: ComfyOutputArtifact[];
 }
 
+export type ComfyExecutionStage =
+  | "uploading"
+  | "queued"
+  | "loading_model"
+  | "preparing"
+  | "sampling"
+  | "decoding"
+  | "executing"
+  | "downloading";
+
 export interface ComfyLiveTaskState {
   phase?: "uploading" | "queued" | "executing" | "downloading";
+  stage?: ComfyExecutionStage;
+  progress?: number;
   queuePosition?: number;
   currentNodeId?: string;
   currentNodeTitle?: string;
   step?: number;
   maxSteps?: number;
   previewUrl?: string;
+}
+
+export interface ComfySystemTelemetry {
+  gpuName?: string;
+  gpuUtil?: number;
+  gpuTemp?: number;
+  vramUsedBytes?: number;
+  vramTotalBytes?: number;
+  vramReservedBytes?: number;
+  ramUsedBytes?: number;
+  ramTotalBytes?: number;
+  cpuUtil?: number;
+  queueRunning?: number;
+  queuePending?: number;
 }

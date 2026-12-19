@@ -1,8 +1,8 @@
 {
   "id": "64710cf2-0448-51f7-a7e5-5c1ffffd976b",
   "revision": 0,
-  "last_node_id": 10,
-  "last_link_id": 10,
+  "last_node_id": 11,
+  "last_link_id": 12,
   "nodes": [
     {
       "id": 1,
@@ -199,7 +199,24 @@
       "flags": {},
       "order": 5,
       "mode": 0,
-      "inputs": [],
+      "inputs": [
+        {
+          "name": "width",
+          "type": "INT",
+          "widget": {
+            "name": "width"
+          },
+          "link": 11
+        },
+        {
+          "name": "height",
+          "type": "INT",
+          "widget": {
+            "name": "height"
+          },
+          "link": 12
+        }
+      ],
       "outputs": [
         {
           "name": "LATENT",
@@ -212,7 +229,7 @@
       "properties": {
         "Node name for S&R": "EmptyLatentImage"
       },
-      "title": "画布尺寸 (1024×1024)",
+      "title": "画布尺寸",
       "widgets_values": [
         1024,
         1024,
@@ -272,10 +289,10 @@
         42,
         "randomize",
         8,
-        1.0,
+        1,
         "euler",
         "simple",
-        1.0
+        1
       ]
     },
     {
@@ -390,6 +407,65 @@
       "widgets_values": [
         "{\"version\":1,\"profile\":\"general\",\"items\":[],\"prompt\":[\"Cinematic editorial portrait in a sunlit studio, soft golden rim light, natural film grain, sharp focus\"]}"
       ]
+    },
+    {
+      "id": 11,
+      "type": "HenjiccResolutionBoard",
+      "pos": [
+        780,
+        610
+      ],
+      "size": [
+        300,
+        400
+      ],
+      "flags": {},
+      "order": 10,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "preset",
+          "type": "HENJICC_PRESET",
+          "shape": 7,
+          "link": null
+        },
+        {
+          "name": "image",
+          "type": "IMAGE",
+          "shape": 7,
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "width",
+          "type": "INT",
+          "links": [
+            11
+          ]
+        },
+        {
+          "name": "height",
+          "type": "INT",
+          "links": [
+            12
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "HenjiccResolutionBoard"
+      },
+      "title": "分辨率画板 (显存自适应 · 16倍数)",
+      "widgets_values": [
+        "custom",
+        "general",
+        1024,
+        1024,
+        4.2,
+        true,
+        "16",
+        true
+      ]
     }
   ],
   "links": [
@@ -472,6 +548,22 @@
       9,
       0,
       "IMAGE"
+    ],
+    [
+      11,
+      11,
+      0,
+      6,
+      0,
+      "INT"
+    ],
+    [
+      12,
+      11,
+      1,
+      6,
+      1,
+      "INT"
     ]
   ],
   "groups": [
@@ -508,7 +600,7 @@
         746,
         54,
         778,
-        560
+        986
       ],
       "color": "#23403c",
       "font_size": 20,

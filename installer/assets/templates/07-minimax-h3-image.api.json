@@ -45,7 +45,7 @@
         "1",
         0
       ],
-      "reference_megapixels": 4.0,
+      "reference_megapixels": 4,
       "alignment": "32",
       "output_alpha": false
     },
@@ -67,21 +67,19 @@
     }
   },
   "7": {
-    "class_type": "PrimitiveInt",
+    "class_type": "HenjiccResolutionBoard",
     "inputs": {
-      "value": 2048
+      "mode": "custom",
+      "profile": "general",
+      "width": 2048,
+      "height": 2048,
+      "megapixels": 4.2,
+      "fit": true,
+      "alignment": "32",
+      "vram_auto": true
     },
     "_meta": {
-      "title": "T2I Width (32px Grid)"
-    }
-  },
-  "8": {
-    "class_type": "PrimitiveInt",
-    "inputs": {
-      "value": 2048
-    },
-    "_meta": {
-      "title": "T2I Height (32px Grid)"
+      "title": "文生图分辨率画板 (显存自适应 · 32倍数)"
     }
   },
   "9": {
@@ -121,8 +119,8 @@
         2
       ],
       "on_false": [
-        "8",
-        0
+        "7",
+        1
       ],
       "on_true": [
         "9",
@@ -250,7 +248,7 @@
       ],
       "scheduler": "simple",
       "steps": 6,
-      "denoise": 1.0
+      "denoise": 1
     },
     "_meta": {
       "title": "Native 6-Step PDD Scheduler"
@@ -259,9 +257,9 @@
   "15": {
     "class_type": "SamplerLCM",
     "inputs": {
-      "s_noise": 1.0,
-      "s_noise_end": 1.0,
-      "noise_clip_std": 0.0
+      "s_noise": 1,
+      "s_noise_end": 1,
+      "noise_clip_std": 0
     },
     "_meta": {
       "title": "SamplerLCM (Anti-Smudge Crisp Detail)"

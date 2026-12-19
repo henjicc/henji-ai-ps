@@ -38,6 +38,7 @@ export {
 
 export {
   buildHeaders,
+  classifyComfyNodeStage,
   classifyNetworkError,
   ComfyClientError,
   ComfyUiClient,
@@ -106,6 +107,7 @@ export {
   configureComfyUiRuntimeForTests,
   decodePngToGrayscale,
   deleteComfyWorkflow,
+  fetchComfyUiTelemetry,
   freeComfyUiMemory,
   getCachedComfyCapabilities,
   getCachedComfyWorkflowRecords,
@@ -122,6 +124,7 @@ export {
   openAndImportLocalComfyWorkflowJson,
   resetComfyUiRuntimeForTests,
   resolveComfyGrayscaleBuffer,
+  resolveComfyPreCaptureContext,
   resolveComfyWorkflowPackage,
   runComfyWorkflowPreflight,
   saveComfyWorkflowModelOverrides,
@@ -132,3 +135,11 @@ export {
   toggleComfyWorkflowEnabled,
   type ComfyGrayscaleImage,
 } from "./runtime";
+
+export {
+  computeComfyVramResolutionBudget,
+  inspectComfyPromptVramHints,
+  resolveEffectiveComfySizeConstraint,
+  type ComfyPromptVramHints,
+  type ResolveComfySizeConstraintOptions,
+} from "./vram-budget";

@@ -136,6 +136,7 @@ describe("ComfyUiClient", () => {
       rawOutputTransfer: true,
       jobsApi: true,
       svgOutput: true,
+      telemetry: false,
     });
 
     const vanillaFetch = vi.fn<ComfyFetch>(async (url) => {
@@ -421,5 +422,135 @@ describe("ComfyUiClient", () => {
       code: "node_errors",
       message: expect.stringContaining("missing.safetensors"),
     });
+  });
+
+  it("reports real multi-stage progress from progress_state and fetches telemetry with fallback", async () => {
+    MockWebSocket.instances = [];
+    let historyReady = false;
+    const fetchMock = vi.fn<ComfyFetch>(async (url) => {
+      const s = String(url);
+      if (s.endsWith("/henjicc/ps/telemetry")) {
+        return jsonResponse({
+          gpuName: "Test GPU 24GB",
+          gpuUtil: 62,
+          vramUsedBytes: 10 * 1024 ** 3,
+          vramTotalBytes: 24 * 1024 ** 3,
+          vramReservedBytes: 4 * 1024 ** 3,
+          ramUsedBytes: 20 * 1024 ** 3,
+          ramTotalBytes: 64 * 1024 ** 3,
+        });
+      }
+      if (s.endsWith("/system_stats")) {
+        return jsonResponse({
+          system: { ram_total: 32 * 1024 ** 3, ram_free: 12 * 1024 ** 3 },
+          devices: [
+            {
+              name: "cuda:0 Test Vanilla GPU : cudaMallocAsync",
+              vram_total: 16 * 1024 ** 3,
+              vram_free: 10 * 1024 ** 3,
+            },
+          ],
+        });
+      }
+      if (s.includes("/history/prompt-stage")) {
+        return jsonResponse(
+          historyReady
+            ? {
+                "prompt-stage": {
+                  status: { completed: true, status_str: "success" },
+                  outputs: { "4": { images: [{ filename: "ok.png", subfolder: "", type: "temp" }] } },
+                },
+              }
+            : {},
+        );
+      }
+      return jsonResponse({});
+    });
+
+    const client = new ComfyUiClient({
+      fetchImpl: fetchMock,
+      WebSocketImpl: MockWebSocket as unknown as new (url: string) => ComfyWebSocketLike,
+    });
+
+    const bridgeTel = await client.fetchSystemTelemetry(
+      { baseUrl: "http://127.0.0.1:8188" },
+      {
+        bridgeAvailable: true,
+        protocolVersion: 1,
+        rawBlobTransfer: true,
+        workflowSync: true,
+        preflight: true,
+        rawOutputTransfer: true,
+        jobsApi: true,
+        telemetry: true,
+      },
+    );
+    expect(bridgeTel).toMatchObject({
+      gpuName: "Test GPU 24GB",
+      gpuUtil: 62,
+      vramTotalBytes: 24 * 1024 ** 3,
+      vramReservedBytes: 4 * 1024 ** 3,
+    });
+
+    const vanillaTel = await client.fetchSystemTelemetry(
+      { baseUrl: "http://127.0.0.1:8188" },
+      null,
+    );
+    expect(vanillaTel).toMatchObject({
+      gpuName: "Test Vanilla GPU",
+      vramTotalBytes: 16 * 1024 ** 3,
+      vramUsedBytes: 6 * 1024 ** 3,
+    });
+
+    const states: Array<{ stage?: string; progress?: number; step?: number; maxSteps?: number }> = [];
+    const watchPromise = client.watchExecution(
+      { baseUrl: "http://127.0.0.1:8188" },
+      "prompt-stage",
+      "cli-stage",
+      {
+        pollIntervalMs: 30,
+        nodeClasses: {
+          "1": "UNETLoader",
+          "2": "KSampler",
+          "3": "VAEDecode",
+          "4": "HenjiccOutput",
+        },
+        onState: (s) => states.push({ stage: s.stage, progress: s.progress, step: s.step, maxSteps: s.maxSteps }),
+      },
+    );
+
+    const ws = MockWebSocket.instances[0];
+    ws.emitText({
+      type: "progress_state",
+      data: {
+        prompt_id: "prompt-stage",
+        nodes: {
+          "1": { state: "finished", value: 1, max: 1 },
+          "2": { state: "running", value: 4, max: 8 },
+          "3": { state: "pending", value: 0, max: 1 },
+          "4": { state: "pending", value: 0, max: 1 },
+        },
+      },
+    });
+    ws.emitText({
+      type: "progress_state",
+      data: {
+        prompt_id: "prompt-stage",
+        nodes: {
+          "1": { state: "finished", value: 1, max: 1 },
+          "2": { state: "finished", value: 8, max: 8 },
+          "3": { state: "running", value: 0, max: 1 },
+          "4": { state: "pending", value: 0, max: 1 },
+        },
+      },
+    });
+    historyReady = true;
+    ws.emitText({ type: "executing", data: { prompt_id: "prompt-stage", node: null } });
+
+    await watchPromise;
+    const samplingState = states.find((s) => s.stage === "sampling");
+    const decodingState = states.find((s) => s.stage === "decoding");
+    expect(samplingState).toMatchObject({ step: 4, maxSteps: 8 });
+    expect(decodingState?.progress).toBeGreaterThan(samplingState?.progress ?? 0);
   });
 });

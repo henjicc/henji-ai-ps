@@ -7,6 +7,7 @@ import {
   type ComfyOutputArtifact,
   type ComfyPreflightMissingModel,
   type ComfyPreflightResult,
+  type ComfySystemTelemetry,
   type HenjiWorkflowPackage,
 } from "../../core/types/comfyui";
 import { t } from "../../i18n";
@@ -61,6 +62,11 @@ let objectInfoCache: Record<string, unknown> = {};
 let workflowRecordsCache: ComfyWorkflowRecord[] = [];
 let cachedCapabilities: { baseUrl: string; caps: ComfyCapabilities } | null =
   null;
+let cachedTelemetry: {
+  baseUrl: string;
+  at: number;
+  data: ComfySystemTelemetry;
+} | null = null;
 let lastAutoSyncAttemptAt = 0;
 let autoSyncInFlight: Promise<{
   changed: boolean;
@@ -69,6 +75,7 @@ let autoSyncInFlight: Promise<{
 }> | null = null;
 
 const DEFAULT_AUTO_SYNC_COOLDOWN_MS = 15_000;
+const TELEMETRY_REUSE_TTL_MS = 3_000;
 
 export function getDefaultComfyUiClient(): ComfyUiClient {
   if (!defaultClient) {
@@ -127,6 +134,7 @@ export function resetComfyUiRuntimeForTests(): void {
   objectInfoCache = {};
   workflowRecordsCache = [];
   cachedCapabilities = null;
+  cachedTelemetry = null;
   lastAutoSyncAttemptAt = 0;
   autoSyncInFlight = null;
   ModelManager.clearDynamicModels("comfyui");
@@ -349,6 +357,105 @@ export async function freeComfyUiMemory(
   getDefaultComfyUiGenerationBridge().clearEndpointExecutionHistory(
     config.baseUrl,
   );
+}
+
+export async function fetchComfyUiTelemetry(
+  overrideConfig?: ComfyConnectionConfig,
+): Promise<ComfySystemTelemetry | null> {
+  const cfg = getComfyUiConfig();
+  if (!overrideConfig && (!cfg.enabled || !cfg.baseUrl.trim())) {
+    return null;
+  }
+  const config = overrideConfig ?? (await getComfyConnectionConfig());
+  const normalizedUrl = normalizeComfyBaseUrlSafe(config.baseUrl);
+  if (!normalizedUrl) return null;
+
+  const client = getDefaultComfyUiClient();
+  let caps = getCachedComfyCapabilities(normalizedUrl);
+  if (!caps) {
+    try {
+      caps = await client.probeCapabilities(config, { timeoutMs: 2_500 });
+      cachedCapabilities = { baseUrl: normalizedUrl, caps };
+    } catch {
+      return null;
+    }
+  }
+  try {
+    const data = await client.fetchSystemTelemetry(config, caps, {
+      timeoutMs: 2_500,
+    });
+    if (data) {
+      cachedTelemetry = { baseUrl: normalizedUrl, at: Date.now(), data };
+    }
+    return data;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Best-effort pre-capture probe used before canvas sizing so the plugin can
+ * derive a GPU VRAM + real model-weight resolution ceiling without duplicating
+ * `/henjicc/ps/preflight` during execution. Never throws on network errors.
+ */
+export async function resolveComfyPreCaptureContext(
+  pkg: HenjiWorkflowPackage,
+  config: ComfyConnectionConfig,
+  options: { isCancelled?: CancelCheck; modelOverrides?: Record<string, string> } = {},
+): Promise<{
+  preflight?: ComfyPreflightResult;
+  telemetry: ComfySystemTelemetry | null;
+}> {
+  const normalizedUrl = normalizeComfyBaseUrlSafe(config.baseUrl);
+  if (!normalizedUrl) {
+    return { telemetry: null };
+  }
+
+  const client = getDefaultComfyUiClient();
+  let caps = getCachedComfyCapabilities(normalizedUrl);
+  if (!caps) {
+    try {
+      caps = await client.probeCapabilities(config, {
+        timeoutMs: 2_500,
+        isCancelled: options.isCancelled,
+      });
+      cachedCapabilities = { baseUrl: normalizedUrl, caps };
+    } catch {
+      return { telemetry: null };
+    }
+  }
+
+  const freshTelemetry =
+    cachedTelemetry &&
+    cachedTelemetry.baseUrl === normalizedUrl &&
+    Date.now() - cachedTelemetry.at <= TELEMETRY_REUSE_TTL_MS
+      ? cachedTelemetry.data
+      : null;
+
+  if (caps.preflight) {
+    try {
+      const overrides = options.modelOverrides;
+      const effectivePkg =
+        overrides && Object.keys(overrides).length > 0
+          ? applyOverridesToPackageForPreflight(pkg, overrides).effectivePkg
+          : pkg;
+      const preflight = await client.runPreflight(config, effectivePkg, {
+        timeoutMs: 4_000,
+        isCancelled: options.isCancelled,
+      });
+      if (preflight.vramBudget && preflight.vramBudget.vramTotalBytes > 0) {
+        return { preflight, telemetry: freshTelemetry };
+      }
+      const telemetry =
+        freshTelemetry ?? (await fetchComfyUiTelemetry(config));
+      return { preflight, telemetry };
+    } catch {
+      // Fall back to telemetry-only below if preflight failed transiently.
+    }
+  }
+
+  const telemetry = freshTelemetry ?? (await fetchComfyUiTelemetry(config));
+  return { telemetry };
 }
 
 export async function syncRemoteComfyWorkflowsIfChanged(

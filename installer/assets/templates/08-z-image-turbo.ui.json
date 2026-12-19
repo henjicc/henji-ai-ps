@@ -1,8 +1,8 @@
 {
   "id": "0d7eff70-abca-5d0f-9f97-f6a3fa704028",
   "revision": 0,
-  "last_node_id": 11,
-  "last_link_id": 11,
+  "last_node_id": 12,
+  "last_link_id": 13,
   "nodes": [
     {
       "id": 1,
@@ -72,7 +72,7 @@
       },
       "title": "AuraFlow 采样偏移 (Shift=3.0)",
       "widgets_values": [
-        3.0,
+        3,
         "flow"
       ]
     },
@@ -238,7 +238,24 @@
       "flags": {},
       "order": 6,
       "mode": 0,
-      "inputs": [],
+      "inputs": [
+        {
+          "name": "width",
+          "type": "INT",
+          "widget": {
+            "name": "width"
+          },
+          "link": 12
+        },
+        {
+          "name": "height",
+          "type": "INT",
+          "widget": {
+            "name": "height"
+          },
+          "link": 13
+        }
+      ],
       "outputs": [
         {
           "name": "LATENT",
@@ -251,7 +268,7 @@
       "properties": {
         "Node name for S&R": "EmptySD3LatentImage"
       },
-      "title": "画布尺寸 (1024×1024)",
+      "title": "画布尺寸",
       "widgets_values": [
         1024,
         1024,
@@ -311,10 +328,10 @@
         42,
         "randomize",
         8,
-        1.0,
+        1,
         "res_multistep",
         "simple",
-        1.0
+        1
       ]
     },
     {
@@ -429,6 +446,65 @@
       "widgets_values": [
         "{\"version\":1,\"profile\":\"general\",\"items\":[],\"prompt\":[\"Candid natural light street photography in Shanghai after rain, reflections on wet cobblestones, cinematic color grading, crisp micro texture\"]}"
       ]
+    },
+    {
+      "id": 12,
+      "type": "HenjiccResolutionBoard",
+      "pos": [
+        780,
+        610
+      ],
+      "size": [
+        300,
+        400
+      ],
+      "flags": {},
+      "order": 11,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "preset",
+          "type": "HENJICC_PRESET",
+          "shape": 7,
+          "link": null
+        },
+        {
+          "name": "image",
+          "type": "IMAGE",
+          "shape": 7,
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "width",
+          "type": "INT",
+          "links": [
+            12
+          ]
+        },
+        {
+          "name": "height",
+          "type": "INT",
+          "links": [
+            13
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "HenjiccResolutionBoard"
+      },
+      "title": "分辨率画板 (显存自适应 · 16倍数)",
+      "widgets_values": [
+        "custom",
+        "general",
+        1024,
+        1024,
+        4.2,
+        true,
+        "16",
+        true
+      ]
     }
   ],
   "links": [
@@ -519,6 +595,22 @@
       10,
       0,
       "IMAGE"
+    ],
+    [
+      12,
+      12,
+      0,
+      7,
+      0,
+      "INT"
+    ],
+    [
+      13,
+      12,
+      1,
+      7,
+      1,
+      "INT"
     ]
   ],
   "groups": [
@@ -555,7 +647,7 @@
         746,
         54,
         778,
-        560
+        986
       ],
       "color": "#23403c",
       "font_size": 20,

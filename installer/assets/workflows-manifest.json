@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "manifestRevision": "2026.12.3",
+  "manifestRevision": "2026.12.4",
   "minBridgeVersion": "0.1.1",
   "mirrorOrder": [
     "modelscope",
@@ -1485,7 +1485,7 @@
       ],
       "minComfyVersion": "0.49.0",
       "minVramGB": 6,
-      "nodeCount": 15,
+      "nodeCount": 16,
       "summary": "2B 轻量动漫与插画模型；内置 8 步官方蒸馏加速，支持可选深度图层控制。建议使用英文提示词或 Danbooru 标签。",
       "template": {
         "file": "templates/02-anima-turbo.api.json",
@@ -1521,7 +1521,7 @@
           "optional": true
         }
       ],
-      "templateVersion": 2
+      "templateVersion": 3
     },
     {
       "id": "henji_ideogram46_dual",
@@ -1537,7 +1537,7 @@
       ],
       "minComfyVersion": "0.49.0",
       "minVramGB": 16,
-      "nodeCount": 28,
+      "nodeCount": 27,
       "summary": "多轮精修与海报文字排版主力；INT8 量化 + 原生 Snapback 像素保底，与 Qwen 2.1 共用编码器。",
       "template": {
         "file": "templates/03-ideogram-4.6.api.json",
@@ -1573,7 +1573,7 @@
           "optional": false
         }
       ],
-      "templateVersion": 2
+      "templateVersion": 3
     },
     {
       "id": "henji_qwen21_edit",
@@ -1589,7 +1589,7 @@
       ],
       "minComfyVersion": "0.49.0",
       "minVramGB": 12,
-      "nodeCount": 24,
+      "nodeCount": 25,
       "summary": "PS 日常修图、绿膜选区消除与多图融合；INT8 + 原生 KV 缓存 + 8 步 Turbo + Snapback。",
       "template": {
         "file": "templates/04-qwen-image-2.1-turbo.api.json",
@@ -1618,7 +1618,7 @@
           "optional": false
         }
       ],
-      "templateVersion": 2
+      "templateVersion": 3
     },
     {
       "id": "henji_qwen_layered",
@@ -1685,7 +1685,7 @@
       ],
       "minComfyVersion": "0.49.0",
       "minVramGB": 12,
-      "nodeCount": 23,
+      "nodeCount": 24,
       "summary": "写实光影与长指令构图强项，支持双模式生成与编辑；INT8 + W4A8 编码器 + EasyCache 提速。",
       "template": {
         "file": "templates/06-moss-image.api.json",
@@ -1721,7 +1721,7 @@
           "optional": false
         }
       ],
-      "templateVersion": 2
+      "templateVersion": 3
     },
     {
       "id": "henji_minimax_h3_image",
@@ -1737,7 +1737,7 @@
       ],
       "minComfyVersion": "0.49.0",
       "minVramGB": 16,
-      "nodeCount": 19,
+      "nodeCount": 18,
       "summary": "高分辨率写实直出与多达 16 图参考融合；W4A8 主模型 + 6 步 LCM 防涂抹采样。",
       "template": {
         "file": "templates/07-minimax-h3-image.api.json",
@@ -1766,7 +1766,7 @@
           "optional": false
         }
       ],
-      "templateVersion": 2
+      "templateVersion": 3
     },
     {
       "id": "henji_z_image_turbo",
@@ -1781,7 +1781,7 @@
       ],
       "minComfyVersion": "0.49.0",
       "minVramGB": 8,
-      "nodeCount": 11,
+      "nodeCount": 12,
       "summary": "6B 轻量级高速写实文生图；INT8 主模型 + FP8 编码器，8 GB 显存秒级出图。",
       "template": {
         "file": "templates/08-z-image-turbo.api.json",
@@ -1810,7 +1810,7 @@
           "optional": false
         }
       ],
-      "templateVersion": 2
+      "templateVersion": 3
     },
     {
       "id": "henji_ming_image_02_design",
@@ -1826,7 +1826,7 @@
       ],
       "minComfyVersion": "0.49.0",
       "minVramGB": 16,
-      "nodeCount": 19,
+      "nodeCount": 20,
       "summary": "平面海报、UI 版式与精准中英文排版专用；INT8 主模型 + W4A8 编码器 + 12 步 LCM。",
       "template": {
         "file": "templates/09-ming-image-0.2-design.api.json",
@@ -1855,7 +1855,7 @@
           "optional": false
         }
       ],
-      "templateVersion": 2
+      "templateVersion": 3
     },
     {
       "id": "henji_qwen21_bg_removal",

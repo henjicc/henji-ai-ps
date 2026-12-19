@@ -60,8 +60,14 @@
   "6": {
     "class_type": "EmptyLatentImage",
     "inputs": {
-      "width": 1024,
-      "height": 1024,
+      "width": [
+        "11",
+        0
+      ],
+      "height": [
+        "11",
+        1
+      ],
       "batch_size": 1
     },
     "_meta": {
@@ -77,7 +83,7 @@
       ],
       "seed": 42,
       "steps": 8,
-      "cfg": 1.0,
+      "cfg": 1,
       "sampler_name": "euler",
       "scheduler": "simple",
       "positive": [
@@ -92,7 +98,7 @@
         "6",
         0
       ],
-      "denoise": 1.0
+      "denoise": 1
     },
     "_meta": {
       "title": "KSampler (Krea 2 Turbo 8-Step)"
@@ -138,6 +144,22 @@
     },
     "_meta": {
       "title": "超级输入 (文生图提示词)"
+    }
+  },
+  "11": {
+    "class_type": "HenjiccResolutionBoard",
+    "inputs": {
+      "mode": "custom",
+      "profile": "general",
+      "width": 1024,
+      "height": 1024,
+      "megapixels": 4.2,
+      "fit": true,
+      "alignment": "16",
+      "vram_auto": true
+    },
+    "_meta": {
+      "title": "分辨率画板 (显存自适应 · 16倍数)"
     }
   }
 }

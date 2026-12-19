@@ -5,7 +5,11 @@ import type {
   ParamLimit,
 } from "../core/types";
 import type { ToolParamDef } from "../core/types/tool";
-import type { ComfyPreflightResult } from "../core/types/comfyui";
+import type {
+  ComfyExecutionStage,
+  ComfyPreflightResult,
+  ComfySystemTelemetry,
+} from "../core/types/comfyui";
 import type {
   ConcreteLlmProviderId,
   PromptOptimizationConfig,
@@ -105,6 +109,16 @@ export interface ResolvedModelUiState {
   priceEstimate: ResolvedModelPriceEstimate | null;
 }
 
+export interface SerializedTaskLiveState {
+  phase?: "uploading" | "queued" | "executing" | "downloading";
+  stage?: ComfyExecutionStage;
+  progress?: number;
+  queuePosition?: number;
+  currentNodeTitle?: string;
+  step?: number;
+  maxSteps?: number;
+}
+
 export interface SerializedTask {
   taskId: string;
   documentId: number;
@@ -115,6 +129,7 @@ export interface SerializedTask {
   status: TaskStatus;
   stage?: "capture" | "generate";
   progress: number;
+  liveState?: SerializedTaskLiveState;
   estimatedSeconds: number;
   createdAt: number;
   completedAt: number | null;
@@ -308,6 +323,8 @@ export interface ResolveModelUiArgs {
   hasImageInputs: boolean;
   refImageCount?: number;
 }
+
+export type ComfyTelemetryResult = ComfySystemTelemetry | null;
 
 export interface ComfyTestResult {
   bridgeAvailable: boolean;

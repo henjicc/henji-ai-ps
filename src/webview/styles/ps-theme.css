@@ -2222,13 +2222,12 @@ body,
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  scrollbar-width: thin;
   transition: filter 180ms ease, opacity 180ms ease;
 }
 
 .ps-prompt-scroll::-webkit-scrollbar {
-  width: 4px;
-  height: 4px;
+  width: 5px;
+  height: 5px;
 }
 
 .ps-prompt-scroll::-webkit-scrollbar-track {
@@ -2249,6 +2248,10 @@ body,
   opacity: 0.32;
   pointer-events: none;
   user-select: none;
+}
+
+.ps-prompt-shell.optimizing .ps-prompt-actions {
+  background: transparent;
 }
 
 .ps-prompt-stream-overlay {
@@ -2323,8 +2326,8 @@ body,
 }
 
 .ps-prompt-content {
-  min-height: 52px;
-  padding: 7px 9px 4px;
+  min-height: 74px;
+  padding: 7px 10px 22px 9px;
   color: var(--ps-text);
   font: inherit;
   font-size: 12px;
@@ -2335,16 +2338,23 @@ body,
 }
 
 .ps-prompt-actions {
-  position: relative;
+  position: absolute;
+  right: 7px;
+  bottom: 2px;
   z-index: 3;
-  display: flex;
+  display: inline-flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 3px;
-  padding: 1px 5px 4px;
-  flex-shrink: 0;
-  background: transparent;
-  pointer-events: auto;
+  gap: 2px;
+  padding: 10px 3px 3px 20px;
+  border-radius: 0 0 3px 0;
+  background: radial-gradient(
+    130% 130% at 88% 88%,
+    var(--ps-input-bg) 46%,
+    color-mix(in srgb, var(--ps-input-bg) 82%, transparent) 68%,
+    transparent 100%
+  );
+  pointer-events: none;
 }
 
 .ps-prompt-action-btn {
@@ -2359,6 +2369,7 @@ body,
   background: transparent;
   color: var(--ps-text-muted);
   cursor: pointer;
+  pointer-events: auto;
   transition:
     background-color 110ms ease,
     color 110ms ease,
@@ -2989,4 +3000,85 @@ body,
   justify-content: flex-end;
   gap: 6px;
   margin-top: 2px;
+}
+
+.ps-progress-meta {
+  white-space: nowrap;
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--ps-text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Compact Photoshop-native ComfyUI Hardware Telemetry Strip */
+.ps-comfy-telemetry {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 12px 6px;
+  border-top: 1px solid var(--ps-divider);
+  background: var(--ps-surface);
+  flex-shrink: 0;
+}
+
+.ps-telemetry-cell {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.ps-telemetry-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px;
+  font-size: 10.5px;
+  line-height: 1.2;
+}
+
+.ps-telemetry-label {
+  color: var(--ps-text-subtle);
+  flex-shrink: 0;
+}
+
+.ps-telemetry-val {
+  color: var(--ps-text-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ps-telemetry-val.warn {
+  color: #eba834;
+}
+
+.ps-telemetry-val.danger {
+  color: var(--ps-danger-text);
+  font-weight: 500;
+}
+
+.ps-telemetry-track {
+  width: 100%;
+  height: 2px;
+  border-radius: 999px;
+  background: var(--ps-input-bg);
+  overflow: hidden;
+}
+
+.ps-telemetry-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--ps-accent);
+  transition: width 260ms ease, background-color 200ms ease;
+}
+
+.ps-telemetry-fill.warn {
+  background: #eba834;
+}
+
+.ps-telemetry-fill.danger {
+  background: var(--ps-danger);
 }

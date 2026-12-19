@@ -16,7 +16,7 @@
         "1",
         0
       ],
-      "shift": 3.0
+      "shift": 3
     },
     "_meta": {
       "title": "AuraFlow Shift=3.0"
@@ -73,8 +73,14 @@
   "7": {
     "class_type": "EmptySD3LatentImage",
     "inputs": {
-      "width": 1024,
-      "height": 1024,
+      "width": [
+        "12",
+        0
+      ],
+      "height": [
+        "12",
+        1
+      ],
       "batch_size": 1
     },
     "_meta": {
@@ -90,7 +96,7 @@
       ],
       "seed": 42,
       "steps": 8,
-      "cfg": 1.0,
+      "cfg": 1,
       "sampler_name": "res_multistep",
       "scheduler": "simple",
       "positive": [
@@ -105,7 +111,7 @@
         "7",
         0
       ],
-      "denoise": 1.0
+      "denoise": 1
     },
     "_meta": {
       "title": "KSampler (Z-Image Turbo 8-Step)"
@@ -151,6 +157,22 @@
     },
     "_meta": {
       "title": "超级输入 (文生图提示词)"
+    }
+  },
+  "12": {
+    "class_type": "HenjiccResolutionBoard",
+    "inputs": {
+      "mode": "custom",
+      "profile": "general",
+      "width": 1024,
+      "height": 1024,
+      "megapixels": 4.2,
+      "fit": true,
+      "alignment": "16",
+      "vram_auto": true
+    },
+    "_meta": {
+      "title": "分辨率画板 (显存自适应 · 16倍数)"
     }
   }
 }

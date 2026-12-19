@@ -614,6 +614,8 @@ func deriveBinding(prompt map[string]map[string]any, wf manifest.WorkflowSpec) (
 	})
 
 	var superLoaderID string
+	var resolutionBoardID string
+	var boardMegapixels float64
 	var textNodes []string
 	var directPromptNode map[string]any
 	var widthTarget, heightTarget map[string]any
@@ -675,6 +677,26 @@ func deriveBinding(prompt map[string]map[string]any, wf manifest.WorkflowSpec) (
 					{"nodeId": id, "field": "media", "kind": "super_loader", "maxCount": maxCount},
 				}
 				multipleOf = 32
+			}
+		case "HenjiccResolutionBoard":
+			bindingSource = "contract_nodes"
+			if resolutionBoardID == "" {
+				resolutionBoardID = id
+				widthTarget = map[string]any{"nodeId": id, "field": "width"}
+				heightTarget = map[string]any{"nodeId": id, "field": "height"}
+				if prof, _ := inMap["profile"].(string); prof == "qwen21" {
+					multipleOf = 32
+				}
+				if alignStr, _ := inMap["alignment"].(string); alignStr != "" && alignStr != "auto" {
+					if parsed, err := strconv.Atoi(alignStr); err == nil && parsed > 0 {
+						if parsed > multipleOf || inMap["profile"] != "qwen21" {
+							multipleOf = parsed
+						}
+					}
+				}
+				if mp, ok := inMap["megapixels"].(float64); ok && mp > 0 {
+					boardMegapixels = mp
+				}
 			}
 		case "HenjiccLayerInput":
 			bindingSource = "contract_nodes"
@@ -759,14 +781,20 @@ func deriveBinding(prompt map[string]map[string]any, wf manifest.WorkflowSpec) (
 		}
 	}
 
-	if superLoaderID != "" || (widthTarget != nil && heightTarget != nil) {
+	if superLoaderID != "" || resolutionBoardID != "" || (widthTarget != nil && heightTarget != nil) {
 		sizeBinding := map[string]any{"multipleOf": multipleOf}
 		if superLoaderID != "" {
 			sizeBinding["superLoaderNodeId"] = superLoaderID
 		}
+		if resolutionBoardID != "" {
+			sizeBinding["resolutionBoardNodeId"] = resolutionBoardID
+		}
 		if widthTarget != nil && heightTarget != nil {
 			sizeBinding["widthTarget"] = widthTarget
 			sizeBinding["heightTarget"] = heightTarget
+		}
+		if boardMegapixels > 0 {
+			sizeBinding["megapixels"] = boardMegapixels
 		}
 		inputs["size"] = sizeBinding
 	}

@@ -1,8 +1,8 @@
 {
   "id": "2fa94ce3-369e-5a0c-9218-438de4de6e47",
   "revision": 0,
-  "last_node_id": 30,
-  "last_link_id": 18,
+  "last_node_id": 31,
+  "last_link_id": 20,
   "nodes": [
     {
       "id": 1,
@@ -209,7 +209,24 @@
       "flags": {},
       "order": 5,
       "mode": 0,
-      "inputs": [],
+      "inputs": [
+        {
+          "name": "width",
+          "type": "INT",
+          "widget": {
+            "name": "width"
+          },
+          "link": 19
+        },
+        {
+          "name": "height",
+          "type": "INT",
+          "widget": {
+            "name": "height"
+          },
+          "link": 20
+        }
+      ],
       "outputs": [
         {
           "name": "LATENT",
@@ -222,7 +239,7 @@
       "properties": {
         "Node name for S&R": "EmptyLatentImage"
       },
-      "title": "文生图画布尺寸 (1024×1024)",
+      "title": "文生图画布尺寸",
       "widgets_values": [
         1024,
         1024,
@@ -306,7 +323,7 @@
       "widgets_values": [
         "simple",
         12,
-        1.0
+        1
       ]
     },
     {
@@ -339,8 +356,8 @@
       "title": "LCM 采样器 (官方配置)",
       "widgets_values": [
         1.02,
-        1.0,
-        0.0
+        1,
+        0
       ]
     },
     {
@@ -575,6 +592,65 @@
       ],
       "title": "Ming 8图参考与画布路由",
       "properties": {}
+    },
+    {
+      "id": 31,
+      "type": "HenjiccResolutionBoard",
+      "pos": [
+        780,
+        650
+      ],
+      "size": [
+        330,
+        400
+      ],
+      "flags": {},
+      "order": 14,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "preset",
+          "type": "HENJICC_PRESET",
+          "shape": 7,
+          "link": null
+        },
+        {
+          "name": "image",
+          "type": "IMAGE",
+          "shape": 7,
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "width",
+          "type": "INT",
+          "links": [
+            19
+          ]
+        },
+        {
+          "name": "height",
+          "type": "INT",
+          "links": [
+            20
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "HenjiccResolutionBoard"
+      },
+      "title": "文生图分辨率画板 (显存自适应 · 32倍数)",
+      "widgets_values": [
+        "custom",
+        "general",
+        1024,
+        1024,
+        4.2,
+        true,
+        "32",
+        true
+      ]
     }
   ],
   "links": [
@@ -721,6 +797,22 @@
       30,
       5,
       "VAE"
+    ],
+    [
+      19,
+      31,
+      0,
+      9,
+      0,
+      "INT"
+    ],
+    [
+      20,
+      31,
+      1,
+      9,
+      1,
+      "INT"
     ]
   ],
   "groups": [
@@ -757,7 +849,7 @@
         746,
         54,
         1198,
-        744
+        1026
       ],
       "color": "#23403c",
       "font_size": 20,
