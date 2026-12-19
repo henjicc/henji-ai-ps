@@ -6,6 +6,10 @@ import type {
 } from "../core/types";
 import type { ToolParamDef } from "../core/types/tool";
 import type { ComfyPreflightResult } from "../core/types/comfyui";
+import type {
+  ConcreteLlmProviderId,
+  PromptOptimizationConfig,
+} from "../core/prompt-optimization";
 import type { LangCode } from "../i18n";
 import type { MaskMode } from "../photoshop/commands/layer";
 import type { UpscaleDestination } from "../photoshop/commands/upscale-result";
@@ -207,6 +211,12 @@ export interface HostSettingsSnapshot {
     enabled: boolean;
     baseUrl: string;
   };
+  promptOptimization: {
+    config: PromptOptimizationConfig;
+    ready: boolean;
+    effectiveProviderName?: string;
+    effectiveModelId?: string;
+  };
 }
 
 export interface HostSnapshot {
@@ -319,3 +329,71 @@ export type LayerDecompRunArgs = {
   prompt: string;
   retry: boolean;
 };
+
+export interface SerializedPromptOptProviderPreset {
+  id: ConcreteLlmProviderId;
+  displayName: string;
+  defaultModelId: string;
+  recommendedModels: Array<{
+    id: string;
+    label: string;
+    supportsVision: boolean;
+  }>;
+  apiKeyUrl: string;
+  baseUrlPlaceholder: string;
+  supportsKeyReuse: boolean;
+  requiresBaseUrl: boolean;
+  optionalBaseUrl: boolean;
+}
+
+export interface PromptOptSettingsStateResult {
+  config: PromptOptimizationConfig;
+  presets: SerializedPromptOptProviderPreset[];
+  dedicatedKeys: Record<string, string>;
+  reusableMainKeyProviders: ConcreteLlmProviderId[];
+  ready: boolean;
+  effectiveProviderId?: ConcreteLlmProviderId;
+  effectiveProviderName?: string;
+  effectiveModelId?: string;
+  effectiveKeySource?: "dedicated" | "reused";
+}
+
+export interface OptimizePromptRpcArgs {
+  requestId: string;
+  modelId: string;
+  prompt: string;
+  isEditMode: boolean;
+  controls?: EditControls;
+  referenceLabels: string[];
+  referenceImages?: string[];
+  hasCanvasSelection?: boolean;
+}
+
+export type OptimizePromptRpcResult =
+  | {
+      ok: true;
+      optimizedPrompt: string;
+      providerName: string;
+      modelId: string;
+      usedVisualContext: boolean;
+      forceEnglish: boolean;
+    }
+  | {
+      ok: false;
+      code:
+        | "not_configured"
+        | "missing_api_key"
+        | "missing_base_url"
+        | "missing_model"
+        | "cancelled"
+        | "empty_prompt"
+        | "error";
+      message: string;
+    };
+
+export interface DiscoverLlmModelsRpcResult {
+  models: Array<{
+    id: string;
+    label: string;
+  }>;
+}

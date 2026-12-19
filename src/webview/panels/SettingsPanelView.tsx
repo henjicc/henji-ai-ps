@@ -1,12 +1,18 @@
-import { useEffect, useRef, useState } from "react";
-import { ExternalLink, X } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { ExternalLink, RefreshCw, X } from "lucide-react";
 import { getAvailableLanguages, t, type LangCode } from "../../i18n";
+import type {
+  ConcreteLlmProviderId,
+  PromptOptimizationProviderId,
+} from "../../core/prompt-optimization";
 import type {
   ComfyImportResult,
   ComfySyncResult,
   ComfyTestResult,
+  DiscoverLlmModelsRpcResult,
   HostSnapshot,
   PreflightRpcResult,
+  PromptOptSettingsStateResult,
   SerializedComfyWorkflowRecord,
 } from "../../webview-bridge/protocol";
 import { rpc } from "../../webview-bridge/client";
@@ -21,7 +27,7 @@ import {
 } from "../components/ui";
 import { ComfyPreflightCard } from "../components/ComfyPreflightCard";
 
-type SettingsTab = "general" | "models" | "comfyui";
+export type SettingsTab = "general" | "models" | "comfyui" | "promptOpt";
 
 interface FeedbackMessage {
   kind: "info" | "error";
@@ -494,14 +500,407 @@ function ComfyUiTabView({ snapshot }: { snapshot: HostSnapshot }) {
   );
 }
 
+function PromptOptTabView({ snapshot }: { snapshot: HostSnapshot }) {
+  const [state, setState] = useState<PromptOptSettingsStateResult | null>(null);
+  const [providerId, setProviderId] = useState<PromptOptimizationProviderId>(
+    snapshot.settings.promptOptimization.config.providerId,
+  );
+  const [modelId, setModelId] = useState(
+    snapshot.settings.promptOptimization.config.modelId,
+  );
+  const [baseUrl, setBaseUrl] = useState(
+    snapshot.settings.promptOptimization.config.baseUrl,
+  );
+  const [includeVisualContext, setIncludeVisualContext] = useState(
+    snapshot.settings.promptOptimization.config.includeVisualContext,
+  );
+  const [dedicatedKeys, setDedicatedKeys] = useState<Record<string, string>>(
+    {},
+  );
+  const [discoveredByProvider, setDiscoveredByProvider] = useState<
+    Record<string, Array<{ id: string; label: string }>>
+  >({});
+  const [fetchingModels, setFetchingModels] = useState(false);
+  const [feedback, setFeedback] = useState<FeedbackMessage | null>(null);
+
+  const savedKeysRef = useRef<Record<string, string>>({});
+  const keySeqRef = useRef<Record<string, number>>({});
+
+  const refreshState = async (isActive?: () => boolean) => {
+    try {
+      const loaded = await rpc<PromptOptSettingsStateResult>(
+        "promptOpt.getState",
+      );
+      if (isActive && !isActive()) return;
+      setState(loaded);
+      setProviderId(loaded.config.providerId);
+      setModelId(loaded.config.modelId);
+      setBaseUrl(loaded.config.baseUrl);
+      setIncludeVisualContext(loaded.config.includeVisualContext);
+      savedKeysRef.current = { ...loaded.dedicatedKeys };
+      setDedicatedKeys(loaded.dedicatedKeys);
+    } catch (error) {
+      if (isActive && !isActive()) return;
+      setFeedback({
+        kind: "error",
+        text: error instanceof Error ? error.message : String(error),
+      });
+    }
+  };
+
+  useEffect(() => {
+    let active = true;
+    void refreshState(() => active);
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const presets = useMemo(() => state?.presets ?? [], [state?.presets]);
+  const activePreset = useMemo(
+    () =>
+      providerId === "auto"
+        ? null
+        : (presets.find((item) => item.id === providerId) ?? null),
+    [presets, providerId],
+  );
+
+  const providerOptions = useMemo(
+    () => [
+      { value: "auto", label: t("prompt_opt_provider_auto") },
+      ...presets.map((preset) => ({
+        value: preset.id,
+        label: preset.displayName,
+      })),
+    ],
+    [presets],
+  );
+
+  const modelOptions = useMemo(() => {
+    if (!activePreset) return [];
+    const seen = new Set<string>();
+    const options: Array<{ value: string; label: string }> = [];
+    for (const item of activePreset.recommendedModels) {
+      if (seen.has(item.id)) continue;
+      seen.add(item.id);
+      options.push({ value: item.id, label: item.label });
+    }
+    for (const item of discoveredByProvider[activePreset.id] ?? []) {
+      if (seen.has(item.id)) continue;
+      seen.add(item.id);
+      options.push({ value: item.id, label: item.label });
+    }
+    const trimmed = modelId.trim();
+    if (trimmed && !seen.has(trimmed)) {
+      options.unshift({ value: trimmed, label: trimmed });
+    }
+    return options;
+  }, [activePreset, discoveredByProvider, modelId]);
+
+  const handleProviderChange = async (next: string) => {
+    const nextProvider = next as PromptOptimizationProviderId;
+    const nextPreset =
+      nextProvider === "auto"
+        ? null
+        : (presets.find((item) => item.id === nextProvider) ?? null);
+    const nextModel = nextPreset?.defaultModelId ?? "";
+    const nextBaseUrl =
+      nextPreset && (nextPreset.requiresBaseUrl || nextPreset.optionalBaseUrl)
+        ? baseUrl
+        : "";
+    setFeedback(null);
+    setProviderId(nextProvider);
+    setModelId(nextModel);
+    if (!nextPreset?.requiresBaseUrl && !nextPreset?.optionalBaseUrl) {
+      setBaseUrl("");
+    }
+    try {
+      await rpc("promptOpt.saveConfig", {
+        providerId: nextProvider,
+        modelId: nextModel,
+        baseUrl: nextBaseUrl,
+      });
+      await refreshState();
+    } catch (error) {
+      setFeedback({
+        kind: "error",
+        text: error instanceof Error ? error.message : String(error),
+      });
+    }
+  };
+
+  const handleModelChange = async (nextModel: string) => {
+    setModelId(nextModel);
+    setFeedback(null);
+    try {
+      await rpc("promptOpt.saveConfig", { modelId: nextModel });
+      await refreshState();
+    } catch (error) {
+      setFeedback({
+        kind: "error",
+        text: error instanceof Error ? error.message : String(error),
+      });
+    }
+  };
+
+  const handleBaseUrlBlur = async () => {
+    setFeedback(null);
+    try {
+      await rpc("promptOpt.saveConfig", { baseUrl });
+      await refreshState();
+    } catch (error) {
+      setFeedback({
+        kind: "error",
+        text: error instanceof Error ? error.message : String(error),
+      });
+    }
+  };
+
+  const handleKeyChange = async (
+    targetProvider: ConcreteLlmProviderId,
+    nextValue: string,
+  ) => {
+    const seq = (keySeqRef.current[targetProvider] ?? 0) + 1;
+    keySeqRef.current[targetProvider] = seq;
+    setFeedback(null);
+    setDedicatedKeys((prev) => ({ ...prev, [targetProvider]: nextValue }));
+    try {
+      await rpc("promptOpt.saveApiKey", {
+        providerId: targetProvider,
+        value: nextValue,
+      });
+      if (keySeqRef.current[targetProvider] === seq) {
+        savedKeysRef.current[targetProvider] = nextValue.trim();
+        await refreshState();
+      }
+    } catch {
+      if (keySeqRef.current[targetProvider] === seq) {
+        setDedicatedKeys((prev) => ({
+          ...prev,
+          [targetProvider]: savedKeysRef.current[targetProvider] ?? "",
+        }));
+        setFeedback({ kind: "error", text: t("error_save_failed") });
+      }
+    }
+  };
+
+  const handleVisualToggle = async (next: boolean) => {
+    setIncludeVisualContext(next);
+    try {
+      await rpc("promptOpt.saveConfig", { includeVisualContext: next });
+    } catch (error) {
+      setFeedback({
+        kind: "error",
+        text: error instanceof Error ? error.message : String(error),
+      });
+    }
+  };
+
+  const handleFetchModels = async () => {
+    if (!activePreset || fetchingModels) return;
+    setFeedback(null);
+    setFetchingModels(true);
+    try {
+      if (activePreset.requiresBaseUrl || activePreset.optionalBaseUrl) {
+        await rpc("promptOpt.saveConfig", { baseUrl });
+      }
+      const res = await rpc<DiscoverLlmModelsRpcResult>(
+        "promptOpt.discoverModels",
+        {
+          providerId: activePreset.id,
+          baseUrl:
+            activePreset.requiresBaseUrl || activePreset.optionalBaseUrl
+              ? baseUrl
+              : undefined,
+          apiKey: dedicatedKeys[activePreset.id] ?? "",
+        },
+        30_000,
+      );
+      setDiscoveredByProvider((prev) => ({
+        ...prev,
+        [activePreset.id]: res.models,
+      }));
+      if (activePreset.id === "custom" && !modelId.trim() && res.models[0]) {
+        await handleModelChange(res.models[0].id);
+      }
+      setFeedback({
+        kind: "info",
+        text: t("prompt_opt_models_fetched", { count: res.models.length }),
+      });
+    } catch (error) {
+      setFeedback({
+        kind: "error",
+        text: error instanceof Error ? error.message : String(error),
+      });
+    } finally {
+      setFetchingModels(false);
+    }
+  };
+
+  const canReuseMainKey = Boolean(
+    activePreset &&
+      activePreset.supportsKeyReuse &&
+      state?.reusableMainKeyProviders.includes(activePreset.id),
+  );
+
+  return (
+    <div className="ps-panel-body">
+      <div className="ps-field">
+        <span className="ps-label">{t("prompt_opt_label_provider")}</span>
+        <PsSelect
+          value={providerId}
+          options={providerOptions}
+          onChange={(value) => void handleProviderChange(value)}
+        />
+      </div>
+
+      {providerId === "auto" && state && (
+        state.ready && state.effectiveProviderName && state.effectiveModelId ? (
+          <div className="ps-feedback info" role="status">
+            {t("prompt_opt_status_active", {
+              provider: state.effectiveProviderName,
+              model: state.effectiveModelId,
+            })}
+            {state.effectiveKeySource === "reused"
+              ? t("prompt_opt_status_reused_suffix")
+              : ""}
+          </div>
+        ) : (
+          <p className="ps-hint">{t("prompt_opt_status_unconfigured")}</p>
+        )
+      )}
+
+      {activePreset && (
+        <>
+          <div className="ps-field">
+            <div className="ps-field-header">
+              <span className="ps-label">
+                {t("prompt_opt_label_api_key")}
+                {activePreset.apiKeyUrl && (
+                  <button
+                    type="button"
+                    className="ps-link-icon"
+                    aria-label={activePreset.displayName}
+                    onClick={() =>
+                      void rpc("app.openExternal", {
+                        url: activePreset.apiKeyUrl,
+                      })
+                    }
+                  >
+                    <ExternalLink size={11} />
+                  </button>
+                )}
+              </span>
+            </div>
+            <PsInput
+              value={dedicatedKeys[activePreset.id] ?? ""}
+              password
+              showToggle
+              placeholder={
+                canReuseMainKey
+                  ? t("prompt_opt_placeholder_reuse_key")
+                  : t("placeholder_api_key")
+              }
+              onChange={(value) => void handleKeyChange(activePreset.id, value)}
+            />
+          </div>
+
+          {(activePreset.requiresBaseUrl || activePreset.optionalBaseUrl) && (
+            <div className="ps-field">
+              <span className="ps-label">{t("prompt_opt_label_base_url")}</span>
+              <PsInput
+                value={baseUrl}
+                placeholder={activePreset.baseUrlPlaceholder}
+                onChange={setBaseUrl}
+                onBlur={() => void handleBaseUrlBlur()}
+              />
+            </div>
+          )}
+
+          <div className="ps-field">
+            <span className="ps-label">{t("prompt_opt_label_model")}</span>
+            <div style={{ display: "flex", gap: "6px", alignItems: "center" }}>
+              <div style={{ flex: 1, minWidth: 0 }}>
+                {activePreset.id === "custom" ? (
+                  modelOptions.length > 0 ? (
+                    <PsSelect
+                      value={modelId}
+                      options={modelOptions}
+                      onChange={(value) => void handleModelChange(value)}
+                    />
+                  ) : (
+                    <PsInput
+                      value={modelId}
+                      placeholder={t("prompt_opt_placeholder_model_id")}
+                      onChange={setModelId}
+                      onBlur={() => void handleModelChange(modelId)}
+                    />
+                  )
+                ) : (
+                  <PsSelect
+                    value={modelId || activePreset.defaultModelId}
+                    options={modelOptions}
+                    onChange={(value) => void handleModelChange(value)}
+                  />
+                )}
+              </div>
+              <PsButton
+                variant="secondary"
+                disabled={fetchingModels}
+                onClick={() => void handleFetchModels()}
+              >
+                <RefreshCw size={12} />
+                {t("prompt_opt_btn_fetch_models")}
+              </PsButton>
+            </div>
+            {activePreset.id === "custom" && modelOptions.length > 0 && (
+              <div style={{ marginTop: "6px" }}>
+                <PsInput
+                  value={modelId}
+                  placeholder={t("prompt_opt_placeholder_model_id")}
+                  onChange={setModelId}
+                  onBlur={() => void handleModelChange(modelId)}
+                />
+              </div>
+            )}
+          </div>
+        </>
+      )}
+
+      <PsDivider />
+
+      <div className="ps-field">
+        <PsCheckbox
+          checked={includeVisualContext}
+          onChange={(checked) => void handleVisualToggle(checked)}
+        >
+          {t("prompt_opt_checkbox_visual")}
+        </PsCheckbox>
+      </div>
+
+      {feedback && (
+        <div className={`ps-feedback ${feedback.kind}`} role="status">
+          {feedback.text}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function SettingsPanelView({
   snapshot,
+  initialTab = "general",
   onClose,
 }: {
   snapshot: HostSnapshot;
+  initialTab?: SettingsTab;
   onClose: () => void;
 }) {
-  const [settingsTab, setSettingsTab] = useState<SettingsTab>("general");
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>(initialTab);
+
+  useEffect(() => {
+    setSettingsTab(initialTab);
+  }, [initialTab]);
   const [keys, setKeys] = useState<Record<string, string>>({});
   const savedKeysRef = useRef<Record<string, string>>({});
   const saveSeqRef = useRef<Record<string, number>>({});
@@ -584,6 +983,13 @@ export function SettingsPanelView({
           onClick={() => setSettingsTab("comfyui")}
         >
           {t("tab_settings_comfyui")}
+        </button>
+        <button
+          type="button"
+          className={`ps-tab${settingsTab === "promptOpt" ? " active" : ""}`}
+          onClick={() => setSettingsTab("promptOpt")}
+        >
+          {t("tab_settings_prompt_opt")}
         </button>
         <div className="ps-tab-spacer" />
         <PsButton variant="quiet" title={t("btn_close")} onClick={onClose}>
@@ -890,6 +1296,9 @@ export function SettingsPanelView({
         )}
 
         {settingsTab === "comfyui" && <ComfyUiTabView snapshot={snapshot} />}
+        {settingsTab === "promptOpt" && (
+          <PromptOptTabView snapshot={snapshot} />
+        )}
       </div>
     </div>
   );

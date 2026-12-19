@@ -7,6 +7,7 @@ const RIGHT_BOUNDARY = /^[\s,.;:!?，。；：！？、)\]}）】》”’]/;
 function serializeNode(
   node: JSONContent,
   resolveLabel: (resourceId: string, fallback: string) => string,
+  mentionPrefix = "",
 ): string {
   if (node.type === "text") return node.text ?? "";
   if (node.type === "hardBreak") return "\n";
@@ -17,7 +18,8 @@ function serializeNode(
       typeof node.attrs?.fallbackLabel === "string"
         ? node.attrs.fallbackLabel
         : "";
-    return resolveLabel(resourceId, fallback);
+    const label = resolveLabel(resourceId, fallback);
+    return label ? `${mentionPrefix}${label}` : "";
   }
   return "";
 }
@@ -25,10 +27,11 @@ function serializeNode(
 function serializeParagraph(
   nodes: readonly JSONContent[],
   resolveLabel: (resourceId: string, fallback: string) => string,
+  mentionPrefix = "",
 ): string {
   let output = "";
   nodes.forEach((node, index) => {
-    const text = serializeNode(node, resolveLabel);
+    const text = serializeNode(node, resolveLabel, mentionPrefix);
     if (node.type !== "mediaReference") {
       output += text;
       return;
@@ -39,7 +42,9 @@ function serializeParagraph(
     }
     output += text;
     const nextNode = nodes[index + 1];
-    const nextText = nextNode ? serializeNode(nextNode, resolveLabel) : "";
+    const nextText = nextNode
+      ? serializeNode(nextNode, resolveLabel, mentionPrefix)
+      : "";
     if (nextText && !RIGHT_BOUNDARY.test(nextText)) {
       output += " ";
     }
@@ -59,7 +64,25 @@ export function serializePromptForModel(
   return doc.content
     .map((block) =>
       Array.isArray(block.content)
-        ? serializeParagraph(block.content, resolveLabel)
+        ? serializeParagraph(block.content, resolveLabel, "")
+        : "",
+    )
+    .join("\n");
+}
+
+/**
+ * Serialize a Tiptap JSON document while preserving `@label` mention tokens
+ * so round-tripping through prompt optimization or undo restores inline chips.
+ */
+export function serializePromptWithMentions(
+  doc: JSONContent | null | undefined,
+  resolveLabel: (resourceId: string, fallback: string) => string,
+): string {
+  if (!doc || !Array.isArray(doc.content)) return "";
+  return doc.content
+    .map((block) =>
+      Array.isArray(block.content)
+        ? serializeParagraph(block.content, resolveLabel, "@")
         : "",
     )
     .join("\n");

@@ -37,6 +37,12 @@ import {
 import { sanitizeLogValue } from "../infrastructure/ai-sdk/logger";
 import { estimateModelPrice } from "../infrastructure/ai-sdk/price-estimate";
 import {
+  discoverPromptOptimizationModels,
+  getPromptOptimizationProviderPresets,
+  resolveEffectivePromptOptimizationTarget,
+} from "../infrastructure/ai-sdk/llm-prompt-optimizer";
+import type { ConcreteLlmProviderId } from "../core/prompt-optimization";
+import {
   deleteComfyWorkflow,
   listComfyWorkflowRecords,
   openAndImportLocalComfyWorkflowJson,
@@ -60,6 +66,8 @@ import {
   getDefaultPresets,
   getEditMaskMode,
   getEraseModelId,
+  getLlmApiKey,
+  getPromptOptimizationConfig,
   getProviders,
   getRatioPresets,
   getShowPriceEstimate,
@@ -69,9 +77,12 @@ import {
   getToolParams,
   isAdjustRatioEnabled,
   isProviderEnabled,
+  KEY_REUSABLE_LLM_PROVIDERS,
   saveApiKey,
   saveComfyUiConfig,
   saveComfyUiToken,
+  saveLlmApiKey,
+  savePromptOptimizationConfig,
   saveRatioPresets,
   saveToolParams,
   setAdjustRatioEnabled,
@@ -134,13 +145,20 @@ import {
   runLayerDecomposition,
   type DecompositionResult,
 } from "../features/tools/layer-decomposition/use-cases/run-layer-decomposition";
+import {
+  cancelPromptOptimizationRequest,
+  runPromptOptimization,
+} from "../features/prompt-optimization/run-prompt-optimization";
 import type {
+  DiscoverLlmModelsRpcResult,
   EditGenerateRpcArgs,
   GenerateRpcArgs,
   HostSnapshot,
   HostToWebViewMessage,
   LayerDecompRunArgs,
+  OptimizePromptRpcArgs,
   PanelId,
+  PromptOptSettingsStateResult,
   PsThemeName,
   PsThemePayload,
   ResolvedModelUiState,
@@ -586,6 +604,10 @@ export async function buildHostSnapshot(): Promise<HostSnapshot> {
     }));
 
   const comfyCfg = getComfyUiConfig();
+  const promptOptCfg = getPromptOptimizationConfig();
+  const promptOptResolved = await resolveEffectivePromptOptimizationTarget(
+    promptOptCfg,
+  ).catch(() => ({ ok: false as const, reason: "not_configured" as const }));
 
   return {
     isDev: isDevBuild,
@@ -606,6 +628,16 @@ export async function buildHostSnapshot(): Promise<HostSnapshot> {
       comfyConfig: {
         enabled: comfyCfg.enabled,
         baseUrl: comfyCfg.baseUrl,
+      },
+      promptOptimization: {
+        config: promptOptCfg,
+        ready: promptOptResolved.ok,
+        ...(promptOptResolved.ok
+          ? {
+              effectiveProviderName: promptOptResolved.providerName,
+              effectiveModelId: promptOptResolved.modelId,
+            }
+          : {}),
       },
     },
     providers,
@@ -1174,6 +1206,104 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
     }
     case "settings.saveApiKey": {
       await saveApiKey(String(args?.providerId ?? ""), String(args?.value ?? ""));
+      scheduleSnapshotBroadcast();
+      return null;
+    }
+
+    case "promptOpt.getState": {
+      const config = getPromptOptimizationConfig();
+      const presets = getPromptOptimizationProviderPresets();
+      const dedicatedKeys: Record<string, string> = {};
+      await Promise.all(
+        presets.map(async (preset) => {
+          dedicatedKeys[preset.id] = (await getLlmApiKey(preset.id)) || "";
+        }),
+      );
+      const reusableMainKeyProviders: ConcreteLlmProviderId[] = [];
+      for (const providerId of KEY_REUSABLE_LLM_PROVIDERS) {
+        const key = (await getApiKey(providerId))?.trim();
+        if (key) reusableMainKeyProviders.push(providerId);
+      }
+      const resolved = await resolveEffectivePromptOptimizationTarget(config);
+      const result: PromptOptSettingsStateResult = {
+        config,
+        presets,
+        dedicatedKeys,
+        reusableMainKeyProviders,
+        ready: resolved.ok,
+        ...(resolved.ok
+          ? {
+              effectiveProviderId: resolved.providerId,
+              effectiveProviderName: resolved.providerName,
+              effectiveModelId: resolved.modelId,
+              effectiveKeySource: resolved.keySource,
+            }
+          : {}),
+      };
+      return result;
+    }
+    case "promptOpt.saveConfig": {
+      const saved = savePromptOptimizationConfig(args ?? {});
+      scheduleSnapshotBroadcast();
+      return saved;
+    }
+    case "promptOpt.saveApiKey": {
+      await saveLlmApiKey(
+        String(args?.providerId ?? ""),
+        String(args?.value ?? ""),
+      );
+      scheduleSnapshotBroadcast();
+      return null;
+    }
+    case "promptOpt.discoverModels": {
+      const providerId = String(args?.providerId ?? "") as ConcreteLlmProviderId;
+      const baseUrl =
+        typeof args?.baseUrl === "string" ? args.baseUrl : undefined;
+      const apiKeyOverride =
+        typeof args?.apiKey === "string" ? args.apiKey : undefined;
+      const items = await discoverPromptOptimizationModels({
+        providerId,
+        baseUrl,
+        apiKeyOverride,
+      });
+      const result: DiscoverLlmModelsRpcResult = {
+        models: items.map((item) => ({
+          id: item.modelId,
+          label:
+            item.displayName && item.displayName !== item.modelId
+              ? `${item.displayName} (${item.modelId})`
+              : item.modelId,
+        })),
+      };
+      return result;
+    }
+    case "promptOpt.optimize": {
+      const input = args as OptimizePromptRpcArgs;
+      const uiLanguage =
+        useAppStore.getState().language === "en" ? "en" : "zh";
+      return runPromptOptimization({
+        requestId: String(input?.requestId ?? `po_${Date.now()}`),
+        modelId: String(input?.modelId ?? ""),
+        prompt: String(input?.prompt ?? ""),
+        isEditMode: Boolean(input?.isEditMode),
+        controls: input?.controls,
+        referenceLabels: Array.isArray(input?.referenceLabels)
+          ? input.referenceLabels.filter(
+              (item): item is string => typeof item === "string",
+            )
+          : [],
+        referenceImages: Array.isArray(input?.referenceImages)
+          ? input.referenceImages.filter(
+              (item): item is string => typeof item === "string",
+            )
+          : undefined,
+        hasCanvasSelection: Boolean(input?.hasCanvasSelection),
+        uiLanguage,
+      });
+    }
+    case "promptOpt.cancel": {
+      const requestId = String(args?.requestId ?? "");
+      if (requestId) cancelPromptOptimizationRequest(requestId);
       return null;
     }
     case "settings.setAdjustRatio": {

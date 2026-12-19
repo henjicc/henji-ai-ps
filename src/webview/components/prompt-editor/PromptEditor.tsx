@@ -14,11 +14,22 @@ import Text from "@tiptap/extension-text";
 import { Placeholder, UndoRedo } from "@tiptap/extensions";
 import { EditorContent, useEditor } from "@tiptap/react";
 import type { Range } from "@tiptap/core";
-import { Crop, Image as ImageIcon, Layers } from "lucide-react";
+import {
+  Crop,
+  Image as ImageIcon,
+  Layers,
+  RotateCcw,
+  WandSparkles,
+} from "lucide-react";
 import { t } from "../../../i18n";
+import { PsSpinner } from "../ui";
 import { MediaReferenceExtension } from "./mediaReference";
 import { PromptReferenceRegistry } from "./registry";
-import { plainTextToTiptapDoc, serializePromptForModel } from "./serialize";
+import {
+  plainTextToTiptapDoc,
+  serializePromptForModel,
+  serializePromptWithMentions,
+} from "./serialize";
 import { buildMentionSuggestions } from "./suggestions";
 import type {
   PromptLayerSuggestionItem,
@@ -216,6 +227,11 @@ export function PromptEditor({
   onPreviewReference,
   onChange,
   onSubmit,
+  onOptimize,
+  optimizing = false,
+  onCancelOptimize,
+  canRevertOptimize = false,
+  onRevertOptimize,
 }: {
   value: string;
   externalSyncKey?: number;
@@ -227,8 +243,13 @@ export function PromptEditor({
     layer: PromptLayerSuggestionItem,
   ) => Promise<PromptReferenceItem | null>;
   onPreviewReference?: (resourceId: string) => void;
-  onChange: (serialized: string) => void;
+  onChange: (serialized: string, meta?: { source: "user" | "sync" }) => void;
   onSubmit?: () => void;
+  onOptimize?: (promptWithMentions: string) => void;
+  optimizing?: boolean;
+  onCancelOptimize?: () => void;
+  canRevertOptimize?: boolean;
+  onRevertOptimize?: () => void;
 }) {
   const registry = useMemo(() => new PromptReferenceRegistry(), []);
   const onChangeRef = useRef(onChange);
@@ -445,7 +466,7 @@ export function PromptEditor({
           registry.resolve(resourceId)?.label ?? fallback,
       );
       lastEmittedRef.current = serialized;
-      onChangeRef.current(serialized);
+      onChangeRef.current(serialized, { source: "user" });
     },
   });
 
@@ -460,7 +481,7 @@ export function PromptEditor({
     );
     if (serialized !== lastEmittedRef.current) {
       lastEmittedRef.current = serialized;
-      onChangeRef.current(serialized);
+      onChangeRef.current(serialized, { source: "sync" });
     }
   }, [editor, references, registry]);
 
@@ -470,20 +491,85 @@ export function PromptEditor({
     editor.view.dispatch(editor.state.tr);
   }, [editor, placeholder]);
 
-  // Sync external replacements (e.g. Task Center "apply parameters to panel").
+  // Sync external replacements (e.g. Task Center apply or prompt optimization).
   useEffect(() => {
     if (!editor || editor.isDestroyed) return;
     if (externalSyncKey === lastSyncKeyRef.current) return;
     lastSyncKeyRef.current = externalSyncKey;
-    lastEmittedRef.current = value;
     editor.commands.setContent(plainTextToTiptapDoc(value, references), {
       emitUpdate: false,
     });
-  }, [editor, externalSyncKey, value, references]);
+    const normalized = serializePromptForModel(
+      editor.getJSON(),
+      (resourceId, fallback) => registry.resolve(resourceId)?.label ?? fallback,
+    );
+    lastEmittedRef.current = normalized;
+    if (normalized !== value) {
+      onChangeRef.current(normalized, { source: "sync" });
+    }
+  }, [editor, externalSyncKey, value, references, registry]);
+
+  const hasActions = Boolean(onOptimize);
+
+  const handleWandClick = () => {
+    if (optimizing) {
+      onCancelOptimize?.();
+      return;
+    }
+    if (!onOptimize || !editor || editor.isDestroyed) return;
+    const promptWithMentions = serializePromptWithMentions(
+      editor.getJSON(),
+      (resourceId, fallback) => registry.resolve(resourceId)?.label ?? fallback,
+    );
+    onOptimize(promptWithMentions);
+  };
 
   return (
-    <div className="ps-prompt-shell">
-      <EditorContent editor={editor} />
+    <div
+      className={`ps-prompt-shell${hasActions ? " has-actions" : ""}${optimizing ? " optimizing" : ""}`}
+    >
+      <div className="ps-prompt-scroll">
+        <EditorContent editor={editor} />
+      </div>
+      {hasActions && (
+        <div className="ps-prompt-actions">
+          {canRevertOptimize && !optimizing && (
+            <button
+              type="button"
+              className="ps-prompt-action-btn"
+              aria-label={t("btn_revert_prompt")}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={(e) => {
+                if (e.detail > 0) e.currentTarget.blur();
+                onRevertOptimize?.();
+              }}
+            >
+              <RotateCcw size={13} />
+            </button>
+          )}
+          <button
+            type="button"
+            className={`ps-prompt-action-btn ps-prompt-wand-btn${optimizing ? " busy" : ""}`}
+            aria-label={
+              optimizing
+                ? t("btn_cancel_optimize_prompt")
+                : t("btn_optimize_prompt")
+            }
+            disabled={!optimizing && !value.trim()}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={(e) => {
+              if (e.detail > 0) e.currentTarget.blur();
+              handleWandClick();
+            }}
+          >
+            {optimizing ? (
+              <PsSpinner size={12} strokeWidth={1.6} />
+            ) : (
+              <WandSparkles size={13} />
+            )}
+          </button>
+        </div>
+      )}
       <SuggestionPopup state={popup} />
     </div>
   );

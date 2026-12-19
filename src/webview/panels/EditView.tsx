@@ -37,6 +37,7 @@ import {
 import { ModelControlsView } from "../components/ModelControlsView";
 import { ComfyPreflightCard } from "../components/ComfyPreflightCard";
 import { PromptEditor } from "../components/prompt-editor/PromptEditor";
+import { usePromptOptimization } from "../hooks/usePromptOptimization";
 import type {
   PromptLayerSuggestionItem,
   PromptReferenceItem,
@@ -51,12 +52,14 @@ export function EditView({
   active,
   pendingRefImage,
   onConsumePendingRef,
+  onOpenPromptOptSettings,
   miniDock,
 }: {
   snapshot: HostSnapshot;
   active: boolean;
   pendingRefImage?: PendingAddRefImage | null;
   onConsumePendingRef?: (seq: number) => void;
+  onOpenPromptOptSettings?: () => void;
   miniDock?: ReactNode;
 }) {
   const models = snapshot.visibleEditModels;
@@ -323,6 +326,25 @@ export function EditView({
     [uiState?.maxRefImages, uiState?.refImagesEnabled],
   );
 
+  const handleReplacePrompt = useCallback((nextText: string) => {
+    setPrompt(nextText);
+    setPromptSyncKey((k) => k + 1);
+  }, []);
+
+  const promptOpt = usePromptOptimization({
+    modelId,
+    isEditMode: true,
+    controls,
+    promptReferences,
+    refImages,
+    refImagesEnabled: Boolean(uiState?.refImagesEnabled),
+    hasCanvasSelection: canvasPreview?.hasSelection,
+    includeVisualContext:
+      snapshot.settings.promptOptimization.config.includeVisualContext,
+    onReplacePrompt: handleReplacePrompt,
+    onOpenSettings: onOpenPromptOptSettings,
+  });
+
   const dispatchEditGenerate = useCallback(() => {
     setQueuedFlash(true);
     if (queuedTimerRef.current !== null) {
@@ -474,8 +496,20 @@ export function EditView({
               onLoadLayers={loadDocumentLayers}
               onSelectLayer={handleSelectLayerForMention}
               onPreviewReference={setPreviewRefId}
-              onChange={setPrompt}
+              onChange={(next, meta) => {
+                setPrompt(next);
+                if (meta?.source === "user") {
+                  promptOpt.clearRevert();
+                }
+              }}
               onSubmit={() => void handleGenerate()}
+              onOptimize={(textWithMentions) =>
+                void promptOpt.handleOptimize(textWithMentions)
+              }
+              optimizing={promptOpt.optimizing}
+              onCancelOptimize={promptOpt.handleCancelOptimize}
+              canRevertOptimize={promptOpt.canRevertOptimize}
+              onRevertOptimize={promptOpt.handleRevertOptimize}
             />
           </div>
 

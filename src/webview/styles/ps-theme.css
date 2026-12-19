@@ -2137,10 +2137,12 @@ body,
  * Tiptap Rich Prompt Editor & @ Mention Chips
  * ========================================================================== */
 .ps-prompt-shell {
+  position: relative;
+  display: flex;
+  flex-direction: column;
   width: 100%;
-  min-height: 74px;
-  max-height: 180px;
-  overflow-y: auto;
+  min-height: 78px;
+  max-height: 184px;
   border-radius: 4px;
   border: 1px solid var(--ps-input-border);
   background: var(--ps-input-bg);
@@ -2152,13 +2154,20 @@ body,
   border-color: var(--ps-input-border-hover);
 }
 
-.ps-prompt-shell:focus-within {
+.ps-prompt-shell:focus-within,
+.ps-prompt-shell.optimizing {
   border-color: var(--ps-accent);
   box-shadow: 0 0 0 1px var(--ps-accent);
 }
 
+.ps-prompt-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
 .ps-prompt-content {
-  min-height: 72px;
+  min-height: 76px;
   padding: 7px 9px;
   color: var(--ps-text);
   font: inherit;
@@ -2167,6 +2176,60 @@ body,
   outline: none;
   user-select: text;
   word-break: break-word;
+}
+
+.ps-prompt-shell.has-actions .ps-prompt-content {
+  padding-bottom: 28px;
+}
+
+.ps-prompt-actions {
+  position: absolute;
+  right: 5px;
+  bottom: 5px;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px;
+  border-radius: 4px;
+  background: var(--ps-input-bg);
+  pointer-events: auto;
+}
+
+.ps-prompt-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--ps-text-muted);
+  cursor: pointer;
+  transition:
+    background-color 110ms ease,
+    color 110ms ease,
+    opacity 110ms ease;
+}
+
+.ps-prompt-action-btn:hover:not(:disabled) {
+  background: var(--ps-bg-hover);
+  color: var(--ps-text);
+}
+
+.ps-prompt-wand-btn:hover:not(:disabled),
+.ps-prompt-wand-btn.busy {
+  color: var(--ps-accent);
+}
+
+.ps-prompt-wand-btn.busy {
+  background: var(--ps-accent-soft);
+}
+
+.ps-prompt-action-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
 }
 
 .ps-prompt-content p {

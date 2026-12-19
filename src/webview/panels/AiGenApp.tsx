@@ -17,7 +17,10 @@ import {
   EraseSelectionAdjustOverlay,
   ToolsView,
 } from "./ToolsView";
-import { SettingsPanelView } from "./SettingsPanelView";
+import {
+  SettingsPanelView,
+  type SettingsTab,
+} from "./SettingsPanelView";
 import { TaskMiniDockView, TasksTabView } from "./TaskCenterApp";
 
 type MainTab = "edit" | "generate" | "tools" | "tasks";
@@ -37,6 +40,8 @@ export function AiGenApp() {
     "edit",
   );
   const [showSettings, setShowSettings] = useState(false);
+  const [settingsInitialTab, setSettingsInitialTab] =
+    useState<SettingsTab>("general");
   const [attention, setAttention] = useState<TaskAttentionState>(
     INITIAL_TASK_ATTENTION,
   );
@@ -77,6 +82,11 @@ export function AiGenApp() {
       setAttention(clearTaskAttention);
     }
   };
+
+  const openSettingsAt = useCallback((initialTab: SettingsTab = "general") => {
+    setSettingsInitialTab(initialTab);
+    setShowSettings(true);
+  }, []);
 
   const handleUseAsReference = useCallback(
     (url: string, name?: string) => {
@@ -201,7 +211,7 @@ export function AiGenApp() {
           <PsButton
             variant="quiet"
             title={t("title_settings")}
-            onClick={() => setShowSettings(true)}
+            onClick={() => openSettingsAt("general")}
           >
             <Settings size={15} />
           </PsButton>
@@ -223,6 +233,7 @@ export function AiGenApp() {
                 pendingRef?.target === "edit" ? pendingRef : null
               }
               onConsumePendingRef={handleConsumePendingRef}
+              onOpenPromptOptSettings={() => openSettingsAt("promptOpt")}
               miniDock={miniDock}
             />
           </div>
@@ -241,6 +252,7 @@ export function AiGenApp() {
                 pendingRef?.target === "generate" ? pendingRef : null
               }
               onConsumePendingRef={handleConsumePendingRef}
+              onOpenPromptOptSettings={() => openSettingsAt("promptOpt")}
               miniDock={miniDock}
             />
           </div>
@@ -273,6 +285,7 @@ export function AiGenApp() {
       {showSettings && (
         <SettingsPanelView
           snapshot={snapshot}
+          initialTab={settingsInitialTab}
           onClose={() => setShowSettings(false)}
         />
       )}

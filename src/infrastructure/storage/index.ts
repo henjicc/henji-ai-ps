@@ -1,5 +1,11 @@
 import { uxp } from "../../globals";
 import type { ComfyServerConfig } from "../../core/types/comfyui";
+import {
+  PROMPT_OPTIMIZATION_PROVIDER_IDS,
+  type ConcreteLlmProviderId,
+  type PromptOptimizationConfig,
+  type PromptOptimizationProviderId,
+} from "../../core/prompt-optimization";
 import { sanitizeLogValue } from "../ai-sdk/logger";
 
 // Runtime shapes for uxp.storage.{secureStorage,localStorage}. The bundled UXP
@@ -495,4 +501,170 @@ export function getShowPriceEstimate(): boolean {
 
 export function setShowPriceEstimate(enabled: boolean): void {
   local().setItem(SHOW_PRICE_ESTIMATE_KEY, enabled ? "true" : "false");
+}
+
+const PROMPT_OPTIMIZATION_CONFIG_KEY = "prompt_optimization_config";
+
+export const DEFAULT_PROMPT_OPTIMIZATION_CONFIG: PromptOptimizationConfig = {
+  providerId: "auto",
+  modelId: "",
+  baseUrl: "",
+  includeVisualContext: true,
+};
+
+const VALID_PROMPT_OPT_PROVIDERS = new Set<string>(
+  PROMPT_OPTIMIZATION_PROVIDER_IDS,
+);
+
+function isPromptOptimizationProviderId(
+  value: unknown,
+): value is PromptOptimizationProviderId {
+  return typeof value === "string" && VALID_PROMPT_OPT_PROVIDERS.has(value);
+}
+
+export function normalizeLlmBaseUrl(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return null;
+    }
+    if (parsed.username || parsed.password) {
+      return null;
+    }
+    const cleanPath = parsed.pathname.replace(/\/+$/, "");
+    return `${parsed.origin}${cleanPath}`;
+  } catch {
+    return null;
+  }
+}
+
+function isStoredPromptOptimizationConfig(
+  value: unknown,
+): value is Partial<PromptOptimizationConfig> {
+  if (!isRecord(value)) return false;
+  if (
+    value.providerId !== undefined &&
+    !isPromptOptimizationProviderId(value.providerId)
+  ) {
+    return false;
+  }
+  if (value.modelId !== undefined && typeof value.modelId !== "string") {
+    return false;
+  }
+  if (value.baseUrl !== undefined) {
+    if (typeof value.baseUrl !== "string") return false;
+    if (normalizeLlmBaseUrl(value.baseUrl) === null) return false;
+  }
+  if (
+    value.includeVisualContext !== undefined &&
+    typeof value.includeVisualContext !== "boolean"
+  ) {
+    return false;
+  }
+  return true;
+}
+
+export function getPromptOptimizationConfig(): PromptOptimizationConfig {
+  const stored = readValidatedJson(
+    PROMPT_OPTIMIZATION_CONFIG_KEY,
+    isStoredPromptOptimizationConfig,
+    () => ({ ...DEFAULT_PROMPT_OPTIMIZATION_CONFIG }),
+  );
+  return {
+    providerId: stored.providerId ?? DEFAULT_PROMPT_OPTIMIZATION_CONFIG.providerId,
+    modelId: (stored.modelId ?? "").trim(),
+    baseUrl: normalizeLlmBaseUrl(stored.baseUrl ?? "") ?? "",
+    includeVisualContext:
+      stored.includeVisualContext ??
+      DEFAULT_PROMPT_OPTIMIZATION_CONFIG.includeVisualContext,
+  };
+}
+
+export function savePromptOptimizationConfig(
+  patch: Partial<PromptOptimizationConfig>,
+): PromptOptimizationConfig {
+  const current = getPromptOptimizationConfig();
+  const providerId =
+    patch.providerId !== undefined &&
+    isPromptOptimizationProviderId(patch.providerId)
+      ? patch.providerId
+      : current.providerId;
+  const modelId =
+    patch.modelId !== undefined ? patch.modelId.trim() : current.modelId;
+  let baseUrl = current.baseUrl;
+  if (patch.baseUrl !== undefined) {
+    const normalized = normalizeLlmBaseUrl(patch.baseUrl);
+    if (normalized === null) {
+      throw new Error(`Invalid LLM Base URL: ${patch.baseUrl}`);
+    }
+    baseUrl = normalized;
+  }
+  const includeVisualContext =
+    patch.includeVisualContext !== undefined
+      ? Boolean(patch.includeVisualContext)
+      : current.includeVisualContext;
+  const next: PromptOptimizationConfig = {
+    providerId,
+    modelId,
+    baseUrl,
+    includeVisualContext,
+  };
+  local().setItem(PROMPT_OPTIMIZATION_CONFIG_KEY, JSON.stringify(next));
+  return next;
+}
+
+export const KEY_REUSABLE_LLM_PROVIDERS: ReadonlySet<ConcreteLlmProviderId> =
+  new Set<ConcreteLlmProviderId>(["volcengine", "bailian"]);
+
+export async function saveLlmApiKey(
+  providerId: string,
+  key: string,
+): Promise<void> {
+  const pid = providerId.trim().toLowerCase();
+  if (!pid) return;
+  const k = key.trim();
+  if (k.length > 0) {
+    const data = new Uint8Array(k.length);
+    for (let i = 0; i < k.length; i++) {
+      data[i] = k.charCodeAt(i);
+    }
+    await secure().setItem(`llm_api_key_${pid}`, data);
+  } else {
+    await secure().removeItem(`llm_api_key_${pid}`);
+  }
+}
+
+export async function getLlmApiKey(providerId: string): Promise<string | null> {
+  try {
+    const pid = providerId.trim().toLowerCase();
+    if (!pid) return null;
+    const uintArray = await secure().getItem(`llm_api_key_${pid}`);
+    if (!uintArray) return null;
+    let str = "";
+    for (let i = 0; i < uintArray.length; i++) {
+      str += String.fromCharCode(uintArray[i]);
+    }
+    return str;
+  } catch (e) {
+    console.error("Failed to get LLM API key:", sanitizeLogValue(e));
+    return null;
+  }
+}
+
+export async function getEffectiveLlmApiKey(
+  providerId: ConcreteLlmProviderId,
+): Promise<{ apiKey: string | null; source: "dedicated" | "reused" | "none" }> {
+  const dedicated = (await getLlmApiKey(providerId))?.trim();
+  if (dedicated) {
+    return { apiKey: dedicated, source: "dedicated" };
+  }
+  if (KEY_REUSABLE_LLM_PROVIDERS.has(providerId)) {
+    const reused = (await getApiKey(providerId))?.trim();
+    if (reused) {
+      return { apiKey: reused, source: "reused" };
+    }
+  }
+  return { apiKey: null, source: "none" };
 }

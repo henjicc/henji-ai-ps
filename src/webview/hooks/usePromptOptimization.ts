@@ -1,0 +1,178 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { EditControls } from "../../features/edit/use-cases/run-edit-generation";
+import type {
+  OptimizePromptRpcArgs,
+  OptimizePromptRpcResult,
+} from "../../webview-bridge/protocol";
+import { rpc, showToast } from "../../webview-bridge/client";
+import { t } from "../../i18n";
+import type {
+  PromptReferenceItem,
+  ReferenceImageItem,
+} from "../components/prompt-editor/types";
+import { downscaleImageDataUrl } from "../utils/downscaleImage";
+
+const CONFIG_ERROR_CODES = new Set([
+  "not_configured",
+  "missing_api_key",
+  "missing_base_url",
+  "missing_model",
+]);
+
+export function usePromptOptimization({
+  modelId,
+  isEditMode,
+  controls,
+  promptReferences,
+  refImages,
+  refImagesEnabled,
+  hasCanvasSelection,
+  includeVisualContext,
+  onReplacePrompt,
+  onOpenSettings,
+}: {
+  modelId: string;
+  isEditMode: boolean;
+  controls: EditControls;
+  promptReferences: readonly PromptReferenceItem[];
+  refImages: readonly ReferenceImageItem[];
+  refImagesEnabled: boolean;
+  hasCanvasSelection?: boolean;
+  includeVisualContext: boolean;
+  onReplacePrompt: (nextPromptWithMentions: string) => void;
+  onOpenSettings?: () => void;
+}) {
+  const [optimizing, setOptimizing] = useState(false);
+  const [revertPrompt, setRevertPrompt] = useState<string | null>(null);
+  const seqRef = useRef(0);
+  const activeRequestIdRef = useRef<string | null>(null);
+
+  const cancelActive = useCallback(() => {
+    seqRef.current += 1;
+    const reqId = activeRequestIdRef.current;
+    activeRequestIdRef.current = null;
+    setOptimizing(false);
+    if (reqId) {
+      void rpc("promptOpt.cancel", { requestId: reqId }).catch(() => {});
+    }
+  }, []);
+
+  // Cancel any in-flight optimization and drop stale revert snapshot when model changes.
+  useEffect(() => {
+    cancelActive();
+    setRevertPrompt(null);
+  }, [modelId, cancelActive]);
+
+  useEffect(() => {
+    return () => {
+      const reqId = activeRequestIdRef.current;
+      activeRequestIdRef.current = null;
+      if (reqId) {
+        void rpc("promptOpt.cancel", { requestId: reqId }).catch(() => {});
+      }
+    };
+  }, []);
+
+  const clearRevert = useCallback(() => {
+    setRevertPrompt(null);
+  }, []);
+
+  const handleRevert = useCallback(() => {
+    if (revertPrompt === null) return;
+    const snapshot = revertPrompt;
+    setRevertPrompt(null);
+    onReplacePrompt(snapshot);
+  }, [onReplacePrompt, revertPrompt]);
+
+  const handleOptimize = useCallback(
+    async (promptWithMentions: string) => {
+      if (!modelId) return;
+      const trimmed = promptWithMentions.trim();
+      if (!trimmed) {
+        showToast(t("prompt_opt_empty_prompt"), "info");
+        return;
+      }
+
+      const seq = ++seqRef.current;
+      const requestId = `po_${Date.now()}_${seq}`;
+      activeRequestIdRef.current = requestId;
+      setOptimizing(true);
+
+      try {
+        const referenceLabels = promptReferences.map((item) => `@${item.label}`);
+        let referenceImageThumbs: string[] | undefined;
+        if (includeVisualContext && refImagesEnabled && refImages.length > 0) {
+          const limit = isEditMode ? 3 : 4;
+          referenceImageThumbs = await Promise.all(
+            refImages
+              .slice(0, limit)
+              .map((img) => downscaleImageDataUrl(img.url, 512, 0.78)),
+          );
+          if (seqRef.current !== seq) return;
+        }
+
+        const args: OptimizePromptRpcArgs = {
+          requestId,
+          modelId,
+          prompt: trimmed,
+          isEditMode,
+          controls,
+          referenceLabels,
+          ...(referenceImageThumbs ? { referenceImages: referenceImageThumbs } : {}),
+          hasCanvasSelection,
+        };
+
+        const result = await rpc<OptimizePromptRpcResult>(
+          "promptOpt.optimize",
+          args,
+          60_000,
+        );
+        if (seqRef.current !== seq) return;
+
+        if (!result.ok) {
+          if (result.code === "cancelled") return;
+          showToast(result.message || t("prompt_opt_failed"), "error");
+          if (CONFIG_ERROR_CODES.has(result.code)) {
+            onOpenSettings?.();
+          }
+          return;
+        }
+
+        setRevertPrompt(promptWithMentions);
+        onReplacePrompt(result.optimizedPrompt);
+      } catch (error) {
+        if (seqRef.current !== seq) return;
+        showToast(
+          error instanceof Error ? error.message : t("prompt_opt_failed"),
+          "error",
+        );
+      } finally {
+        if (seqRef.current === seq) {
+          activeRequestIdRef.current = null;
+          setOptimizing(false);
+        }
+      }
+    },
+    [
+      controls,
+      hasCanvasSelection,
+      includeVisualContext,
+      isEditMode,
+      modelId,
+      onOpenSettings,
+      onReplacePrompt,
+      promptReferences,
+      refImages,
+      refImagesEnabled,
+    ],
+  );
+
+  return {
+    optimizing,
+    canRevertOptimize: revertPrompt !== null,
+    handleOptimize,
+    handleCancelOptimize: cancelActive,
+    handleRevertOptimize: handleRevert,
+    clearRevert,
+  };
+}

@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { plainTextToTiptapDoc, serializePromptForModel } from "./serialize";
+import {
+  plainTextToTiptapDoc,
+  serializePromptForModel,
+  serializePromptWithMentions,
+} from "./serialize";
 import type { PromptReferenceItem } from "./types";
 
 describe("prompt-editor serializer", () => {
@@ -84,5 +88,30 @@ describe("prompt-editor serializer", () => {
     expect(doc.content?.[1].content).toEqual([
       { type: "text", text: "保持构图" },
     ]);
+  });
+
+  it("preserves @label mention tokens for prompt optimization and round-trips cleanly", () => {
+    const refs: PromptReferenceItem[] = [
+      { resourceId: "canvas", label: "图1", kind: "canvas" },
+      { resourceId: "ref_1", label: "图2", kind: "image" },
+    ];
+    const originalDoc = plainTextToTiptapDoc(
+      "把 @图1 的夹克换成 @图2 的大衣",
+      refs,
+    );
+    const withMentions = serializePromptWithMentions(
+      originalDoc,
+      (id, fallback) => refs.find((r) => r.resourceId === id)?.label ?? fallback,
+    );
+    expect(withMentions).toBe("把 @图1 的夹克换成 @图2 的大衣");
+
+    const restoredDoc = plainTextToTiptapDoc(withMentions, refs);
+    expect(
+      serializePromptForModel(
+        restoredDoc,
+        (id, fallback) =>
+          refs.find((r) => r.resourceId === id)?.label ?? fallback,
+      ),
+    ).toBe("把 图1 的夹克换成 图2 的大衣");
   });
 });
