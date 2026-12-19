@@ -281,7 +281,7 @@ export function PsSelect({
   searchPlaceholder?: string;
   /** Show top provider/group quick-filter pills when >1 groups exist. */
   groupFilterable?: boolean;
-  /** Optional icon renderer for group headers and the selected trigger value. */
+  /** Optional icon renderer for dropdown group headers. */
   renderGroupIcon?: (groupKey: string) => ReactNode;
 }) {
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -498,11 +498,6 @@ export function PsSelect({
     };
   }, [open, showSearch]);
 
-  const selectedGroupKey = selected ? optionGroupKey(selected) : "";
-  const triggerIcon =
-    selectedGroupKey && renderGroupIcon
-      ? renderGroupIcon(selectedGroupKey)
-      : null;
   const hasGroupHeaders =
     filteredOptions.length > 0 &&
     groupedSections.some((section) => Boolean(section.group));
@@ -521,11 +516,8 @@ export function PsSelect({
           setOpen((o) => !o);
         }}
       >
-        <span className="ps-select-trigger-main">
-          {triggerIcon}
-          <span className="ps-select-value">
-            {selected?.triggerLabel ?? selected?.label ?? placeholder ?? value ?? ""}
-          </span>
+        <span className="ps-select-value">
+          {selected?.triggerLabel ?? selected?.label ?? placeholder ?? value ?? ""}
         </span>
         <ChevronDown size={14} className="ps-select-chevron" />
       </button>

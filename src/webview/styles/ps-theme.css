@@ -542,14 +542,6 @@ body,
   height: 100%;
 }
 
-.ps-select-trigger-main {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex: 1;
-  min-width: 0;
-}
-
 .ps-select-value {
   flex: 1;
   min-width: 0;
