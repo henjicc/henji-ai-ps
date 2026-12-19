@@ -730,6 +730,7 @@ export function PsInput({
   placeholder,
   password,
   showToggle,
+  inputRef,
   onChange,
   onBlur,
   onKeyDown,
@@ -738,6 +739,7 @@ export function PsInput({
   placeholder?: string;
   password?: boolean;
   showToggle?: boolean;
+  inputRef?: React.RefObject<HTMLInputElement | null>;
   onChange: (value: string) => void;
   onBlur?: () => void;
   onKeyDown?: (event: React.KeyboardEvent<HTMLInputElement>) => void;
@@ -748,6 +750,7 @@ export function PsInput({
   return (
     <div className="ps-input-wrap">
       <input
+        ref={inputRef}
         type={inputType}
         className="ps-input"
         value={value}

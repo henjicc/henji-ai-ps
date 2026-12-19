@@ -564,9 +564,19 @@ export function SettingsPanelView({
     null,
   );
   const [newRatio, setNewRatio] = useState("");
+  const [focusApiKeyNonce, setFocusApiKeyNonce] = useState(0);
 
+  const apiKeyInputRef = useRef<HTMLInputElement | null>(null);
   const savedKeysRef = useRef<Record<string, string>>({});
   const keySeqRef = useRef<Record<string, number>>({});
+
+  useEffect(() => {
+    if (!selectedProviderId || focusApiKeyNonce === 0) return;
+    const raf = window.requestAnimationFrame(() => {
+      apiKeyInputRef.current?.focus();
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [selectedProviderId, focusApiKeyNonce]);
 
   useEffect(() => {
     setSettingsTab(initialTab);
@@ -633,6 +643,7 @@ export function SettingsPanelView({
 
     const entries: UnifiedProviderEntry[] = [];
     const seen = new Set<string>();
+    const hasLoadedKeys = unified !== null;
 
     // 1. Cloud image & dual providers (Volcengine & Bailian share one key + toggle)
     for (const imgProv of snapshot.providers) {
@@ -640,6 +651,7 @@ export function SettingsPanelView({
       seen.add(pid);
       const llmProv = llmById.get(pid);
       const keyStr = (keys[pid] ?? "").trim();
+      const hasKey = hasLoadedKeys ? Boolean(keyStr) : Boolean(imgProv.hasKey);
       entries.push({
         id: pid,
         name: t(imgProv.labelKey),
@@ -648,8 +660,8 @@ export function SettingsPanelView({
         hasLlm: Boolean(llmProv),
         isLocal: false,
         isCustom: false,
-        enabled: imgProv.enabled,
-        hasKey: Boolean(keyStr || llmProv?.hasKey),
+        enabled: hasKey && imgProv.enabled,
+        hasKey,
         apiKeyUrl: imgProv.apiKeyUrl,
         imageProvider: imgProv,
         llmProvider: llmProv,
@@ -678,6 +690,7 @@ export function SettingsPanelView({
     for (const llmProv of unified?.llmProviders ?? []) {
       if (seen.has(llmProv.id)) continue;
       const keyStr = (keys[llmProv.id] ?? "").trim();
+      const hasKey = hasLoadedKeys ? Boolean(keyStr) : Boolean(llmProv.hasKey);
       entries.push({
         id: llmProv.id,
         name: llmProv.displayName,
@@ -686,8 +699,8 @@ export function SettingsPanelView({
         hasLlm: true,
         isLocal: false,
         isCustom: llmProv.id === "custom",
-        enabled: llmProv.enabled,
-        hasKey: Boolean(keyStr || llmProv.hasKey),
+        enabled: hasKey && llmProv.enabled,
+        hasKey,
         apiKeyUrl: llmProv.apiKeyUrl,
         llmProvider: llmProv,
         imageModels: [],
@@ -701,7 +714,7 @@ export function SettingsPanelView({
     keys,
     snapshot.providers,
     snapshot.settings.comfyConfig.enabled,
-    unified?.llmProviders,
+    unified,
   ]);
 
   const filteredProviders = useMemo(() => {
@@ -753,7 +766,10 @@ export function SettingsPanelView({
     [providerEntries, selectedProviderId],
   );
 
-  const openProviderDetail = (entry: UnifiedProviderEntry) => {
+  const openProviderDetail = (
+    entry: UnifiedProviderEntry,
+    options?: { focusApiKey?: boolean },
+  ) => {
     setSelectedProviderId(entry.id);
     setDetailModelSearch("");
     setDetailFeedback(null);
@@ -765,6 +781,9 @@ export function SettingsPanelView({
     } else {
       setDetailSubTab("image");
     }
+    if (options?.focusApiKey) {
+      setFocusApiKeyNonce((n) => n + 1);
+    }
   };
 
   const handleToggleProviderEnabled = async (
@@ -772,6 +791,18 @@ export function SettingsPanelView({
     next: boolean,
   ) => {
     setDetailFeedback(null);
+    // Cloud providers without an API key stay off; toggling them on jumps into
+    // their credential view and focuses the API key input so the user can fill it.
+    if (!entry.isLocal && !entry.hasKey) {
+      if (next) {
+        if (selectedProviderId === entry.id) {
+          setFocusApiKeyNonce((n) => n + 1);
+        } else {
+          openProviderDetail(entry, { focusApiKey: true });
+        }
+      }
+      return;
+    }
     try {
       if (entry.isLocal) {
         await rpc("comfy.saveConfig", { enabled: next });
@@ -1238,6 +1269,7 @@ export function SettingsPanelView({
                   </span>
                 </div>
                 <PsInput
+                  inputRef={apiKeyInputRef}
                   value={keys[selectedProvider.id] ?? ""}
                   password
                   showToggle

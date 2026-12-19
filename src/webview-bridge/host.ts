@@ -43,7 +43,10 @@ import {
   listManagedLlmProviders,
   resolveEffectivePromptOptimizationTarget,
 } from "../infrastructure/ai-sdk/llm-prompt-optimizer";
-import type { ConcreteLlmProviderId } from "../core/prompt-optimization";
+import {
+  PROMPT_OPTIMIZATION_PROVIDER_IDS,
+  type ConcreteLlmProviderId,
+} from "../core/prompt-optimization";
 import {
   deleteComfyWorkflow,
   listComfyWorkflowRecords,
@@ -71,6 +74,7 @@ import {
   getEraseModelId,
   getLlmApiKey,
   getPromptOptimizationConfig,
+  getProviderConfig,
   getProviders,
   getRatioPresets,
   getShowPriceEstimate,
@@ -547,30 +551,55 @@ export async function buildHostSnapshot(): Promise<HostSnapshot> {
   const upscaleResult = useUpscaleStore.getState().result;
   const historyHealth = useHistoryHealth.getState();
 
-  const providers = getProviders().map((p) => ({
-    id: p.id,
-    labelKey: p.labelKey,
-    apiKeyUrl: p.apiKeyUrl,
-    enabled: isProviderEnabled(p.id),
-  }));
+  const rawProviders = getProviders();
+  const providerHasKeyEntries = await Promise.all(
+    rawProviders.map(async (p) => {
+      const key = await getUnifiedProviderApiKey(p.id);
+      return [p.id, Boolean(key.trim())] as const;
+    }),
+  );
+  const providerHasKey = new Map<string, boolean>(providerHasKeyEntries);
+  const providers = rawProviders.map((p) => {
+    const hasKey = providerHasKey.get(p.id) ?? false;
+    return {
+      id: p.id,
+      labelKey: p.labelKey,
+      apiKeyUrl: p.apiKeyUrl,
+      hasKey,
+      enabled: hasKey && isProviderEnabled(p.id),
+    };
+  });
   const providerLabelById = new Map(
     providers.map((p) => [p.id, t(p.labelKey)]),
   );
 
-  const allModels = ModelManager.getModelsForEnabledProviders().map((m) => {
-    const providerId = m.providerId || m.provider;
-    return {
-      id: m.id,
-      name: m.name,
-      provider: providerLabelById.get(providerId) || m.provider,
-      providerId,
-      hidden: ModelManager.isModelHidden(m.id),
-      editEnabled: m.capabilities.edit !== false,
-      generateEnabled: m.capabilities.generate !== false,
-      promptOptional: Boolean(m.capabilities.promptOptional),
-      hasChannels: Boolean(m.channels && m.channels.length > 1),
-    };
-  });
+  const comfyCfg = getComfyUiConfig();
+  const enabledProviderIds = new Set(
+    providers.filter((p) => p.enabled).map((p) => p.id),
+  );
+  if (comfyCfg.enabled) {
+    enabledProviderIds.add("comfyui");
+  }
+
+  const allModels = ModelManager.getModelsForEnabledProviders()
+    .filter((m) => {
+      const pid = (m.providerId || m.provider).toLowerCase();
+      return enabledProviderIds.has(pid);
+    })
+    .map((m) => {
+      const providerId = m.providerId || m.provider;
+      return {
+        id: m.id,
+        name: m.name,
+        provider: providerLabelById.get(providerId) || m.provider,
+        providerId,
+        hidden: ModelManager.isModelHidden(m.id),
+        editEnabled: m.capabilities.edit !== false,
+        generateEnabled: m.capabilities.generate !== false,
+        promptOptional: Boolean(m.capabilities.promptOptional),
+        hasChannels: Boolean(m.channels && m.channels.length > 1),
+      };
+    });
   const visibleModels = allModels.filter((m) => !m.hidden);
   const visibleEditModels = visibleModels.filter((m) => m.editEnabled);
   const visibleGenModels = visibleModels.filter((m) => m.generateEnabled);
@@ -584,16 +613,21 @@ export async function buildHostSnapshot(): Promise<HostSnapshot> {
 
   const preferredEdit = ModelManager.getDefaultModelForTab("edit");
   const preferredGen = ModelManager.getDefaultModelForTab("generate");
+  const savedDefaultEdit = getDefaultEditModel();
+  const savedDefaultGen = getDefaultGenModel();
   const defaultEditModelId =
-    getDefaultEditModel() &&
-    visibleEditModels.some((m) => m.id === getDefaultEditModel())
-      ? getDefaultEditModel()
-      : (preferredEdit?.id ?? visibleEditModels[0]?.id ?? "");
+    savedDefaultEdit && visibleEditModels.some((m) => m.id === savedDefaultEdit)
+      ? savedDefaultEdit
+      : preferredEdit &&
+          visibleEditModels.some((m) => m.id === preferredEdit.id)
+        ? preferredEdit.id
+        : (visibleEditModels[0]?.id ?? "");
   const defaultGenModelId =
-    getDefaultGenModel() &&
-    visibleGenModels.some((m) => m.id === getDefaultGenModel())
-      ? getDefaultGenModel()
-      : (preferredGen?.id ?? visibleGenModels[0]?.id ?? "");
+    savedDefaultGen && visibleGenModels.some((m) => m.id === savedDefaultGen)
+      ? savedDefaultGen
+      : preferredGen && visibleGenModels.some((m) => m.id === preferredGen.id)
+        ? preferredGen.id
+        : (visibleGenModels[0]?.id ?? "");
 
   const sortedTasks = getTasksSorted(taskState.tasks);
   const serializedTasks = await Promise.all(sortedTasks.map(serializeTask));
@@ -613,7 +647,6 @@ export async function buildHostSnapshot(): Promise<HostSnapshot> {
       parameters: tool.parameters,
     }));
 
-  const comfyCfg = getComfyUiConfig();
   const promptOptCfg = getPromptOptimizationConfig();
   const promptOptResolved = await resolveEffectivePromptOptimizationTarget(
     promptOptCfg,
@@ -673,37 +706,44 @@ export async function buildHostSnapshot(): Promise<HostSnapshot> {
         }
       : null,
     tools,
-    upscaleModels: getUpscaleModels().map((m) => {
-      const providerId = m.providerId.toLowerCase();
-      return {
-        id: m.id,
-        name: m.name,
-        provider: providerLabelById.get(providerId) || m.providerId,
-        providerId,
-      };
-    }),
-    eraseModels: getEraseModels().map((m) => {
-      const providerId = (m.providerId || m.provider).toLowerCase();
-      return {
-        id: m.id,
-        name: m.name,
-        provider: providerLabelById.get(providerId) || m.provider,
-        providerId,
-        options: (m.options ?? []).map((opt) => ({
-          id: opt.id,
-          labelKey: opt.labelKey,
-          default: opt.default,
-          choices: opt.choices.map((c) => ({
-            value: c.value,
-            labelKey: c.labelKey,
+    upscaleModels: getUpscaleModels()
+      .filter((m) => enabledProviderIds.has(m.providerId.toLowerCase()))
+      .map((m) => {
+        const providerId = m.providerId.toLowerCase();
+        return {
+          id: m.id,
+          name: m.name,
+          provider: providerLabelById.get(providerId) || m.providerId,
+          providerId,
+        };
+      }),
+    eraseModels: getEraseModels()
+      .filter((m) =>
+        enabledProviderIds.has((m.providerId || m.provider).toLowerCase()),
+      )
+      .map((m) => {
+        const providerId = (m.providerId || m.provider).toLowerCase();
+        return {
+          id: m.id,
+          name: m.name,
+          provider: providerLabelById.get(providerId) || m.provider,
+          providerId,
+          options: (m.options ?? []).map((opt) => ({
+            id: opt.id,
+            labelKey: opt.labelKey,
+            default: opt.default,
+            choices: opt.choices.map((c) => ({
+              value: c.value,
+              labelKey: c.labelKey,
+            })),
           })),
-        })),
-      };
-    }),
+        };
+      }),
     layerModels: (() => {
       const modelOrderById = new Map(allModels.map((m, idx) => [m.id, idx]));
       const providerOrderById = new Map(providers.map((p, idx) => [p.id, idx]));
       return [...getLayerDecompositionModels()]
+        .filter((m) => enabledProviderIds.has(m.providerId.toLowerCase()))
         .sort((a, b) => {
           const pa = providerOrderById.get(a.providerId) ?? 999;
           const pb = providerOrderById.get(b.providerId) ?? 999;
@@ -969,8 +1009,12 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
       return null;
     }
     case "models.setProviderEnabled": {
-      const pid = String(args?.providerId ?? "");
+      const pid = String(args?.providerId ?? "").trim().toLowerCase();
       const enabled = Boolean(args?.enabled);
+      if (enabled && pid !== "comfyui") {
+        const key = await getUnifiedProviderApiKey(pid);
+        if (!key.trim()) return null;
+      }
       setProviderEnabled(pid, enabled);
       ModelManager.handleProviderAvailabilityChange();
       scheduleSnapshotBroadcast();
@@ -1228,11 +1272,19 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
       return keys;
     }
     case "settings.saveApiKey": {
-      const pid = String(args?.providerId ?? "");
+      const pid = String(args?.providerId ?? "").trim().toLowerCase();
       const value = String(args?.value ?? "");
+      const hadKeyBefore = Boolean((await getUnifiedProviderApiKey(pid)).trim());
       await saveApiKey(pid, value);
+      const hasKeyNow = Boolean(value.trim());
+      if (hasKeyNow && !hadKeyBefore && getProviderConfig(pid)) {
+        setProviderEnabled(pid, true);
+        ModelManager.handleProviderAvailabilityChange();
+      } else if (!hasKeyNow && hadKeyBefore && getProviderConfig(pid)) {
+        ModelManager.handleProviderAvailabilityChange();
+      }
       scheduleSnapshotBroadcast();
-      if (value.trim()) {
+      if (hasKeyNow) {
         void warmProviderEndpointIfConfigured(pid);
       }
       return null;
@@ -1304,18 +1356,38 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
       return result;
     }
     case "settings.saveProviderApiKey": {
-      const pid = String(args?.providerId ?? "");
+      const pid = String(args?.providerId ?? "").trim().toLowerCase();
       const value = String(args?.value ?? "");
+      const hadKeyBefore = Boolean((await getUnifiedProviderApiKey(pid)).trim());
       await saveUnifiedProviderApiKey(pid, value);
+      const hasKeyNow = Boolean(value.trim());
+      const isConcreteLlm =
+        pid !== "auto" &&
+        (PROMPT_OPTIMIZATION_PROVIDER_IDS as readonly string[]).includes(pid);
+      if (hasKeyNow && !hadKeyBefore) {
+        if (getProviderConfig(pid)) {
+          setProviderEnabled(pid, true);
+          ModelManager.handleProviderAvailabilityChange();
+        } else if (isConcreteLlm) {
+          setLlmProviderEnabled(pid as ConcreteLlmProviderId, true);
+        }
+      } else if (!hasKeyNow && hadKeyBefore && getProviderConfig(pid)) {
+        ModelManager.handleProviderAvailabilityChange();
+      }
       scheduleSnapshotBroadcast();
-      if (value.trim()) {
+      if (hasKeyNow) {
         void warmProviderEndpointIfConfigured(pid);
       }
       return null;
     }
     case "settings.setLlmProviderEnabled": {
-      const pid = String(args?.providerId ?? "") as ConcreteLlmProviderId;
-      setLlmProviderEnabled(pid, Boolean(args?.enabled));
+      const pid = String(args?.providerId ?? "").trim().toLowerCase() as ConcreteLlmProviderId;
+      const enabled = Boolean(args?.enabled);
+      if (enabled) {
+        const key = await getUnifiedProviderApiKey(pid);
+        if (!key.trim()) return null;
+      }
+      setLlmProviderEnabled(pid, enabled);
       if (KEY_REUSABLE_LLM_PROVIDERS.has(pid)) {
         ModelManager.handleProviderAvailabilityChange();
       }
@@ -1405,10 +1477,17 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
       return saved;
     }
     case "promptOpt.saveApiKey": {
-      await saveLlmApiKey(
-        String(args?.providerId ?? ""),
-        String(args?.value ?? ""),
-      );
+      const pid = String(args?.providerId ?? "").trim().toLowerCase();
+      const value = String(args?.value ?? "");
+      const hadKeyBefore = Boolean((await getUnifiedProviderApiKey(pid)).trim());
+      await saveLlmApiKey(pid, value);
+      const hasKeyNow = Boolean(value.trim());
+      const isConcreteLlm =
+        pid !== "auto" &&
+        (PROMPT_OPTIMIZATION_PROVIDER_IDS as readonly string[]).includes(pid);
+      if (hasKeyNow && !hadKeyBefore && isConcreteLlm) {
+        setLlmProviderEnabled(pid as ConcreteLlmProviderId, true);
+      }
       scheduleSnapshotBroadcast();
       return null;
     }

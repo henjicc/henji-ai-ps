@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   cancelPromptOptimization,
+  DEFAULT_PROMPT_OPT_REASONING,
   ensureStreamReadableResponse,
+  getPromptOptimizationProviderPresets,
   listManagedLlmProviders,
   optimizePromptWithLlm,
   resolveEffectivePromptOptimizationTarget,
@@ -163,7 +165,7 @@ describe("resolveEffectivePromptOptimizationTarget", () => {
     }
   });
 
-  it("lists managed LLM providers merging preset and custom models with enabled state", async () => {
+  it("marks providers without an API key as disabled and selects cost-efficient defaults", async () => {
     const list = await listManagedLlmProviders({
       readLlmCredential: async (pid) =>
         pid === "custom"
@@ -181,6 +183,7 @@ describe("resolveEffectivePromptOptimizationTarget", () => {
 
     const custom = list.find((item) => item.id === "custom");
     expect(custom?.hasKey).toBe(true);
+    expect(custom?.enabled).toBe(true);
     expect(custom?.baseUrl).toBe("https://example.com/v1");
     expect(custom?.models).toEqual([
       {
@@ -193,10 +196,53 @@ describe("resolveEffectivePromptOptimizationTarget", () => {
     ]);
 
     const deepseek = list.find((item) => item.id === "deepseek");
+    expect(deepseek?.hasKey).toBe(false);
+    expect(deepseek?.enabled).toBe(false);
     expect(
       deepseek?.models.find((m) => m.id === "deepseek-v4-pro")?.enabled,
     ).toBe(false);
     expect(list.find((item) => item.id === "groq")?.enabled).toBe(false);
+
+    const presets = new Map(
+      getPromptOptimizationProviderPresets().map((p) => [p.id, p]),
+    );
+    expect(presets.get("deepseek")?.defaultModelId).toBe("deepseek-flash");
+    expect(presets.get("kimi")?.defaultModelId).toBe("kimi-k3");
+    expect(presets.get("google-ai-studio")?.defaultModelId).toBe(
+      "gemini-3.5-flash-lite",
+    );
+    expect(presets.get("bailian")?.defaultModelId).toBe("qwen3.8-flash");
+    expect(presets.get("bigmodel")?.defaultModelId).toBe("glm-5.3-flash");
+    expect(presets.get("mimo")?.defaultModelId).toBe("mimo-v2.6-flash");
+    expect(presets.get("minimax")?.defaultModelId).toBe("MiniMax-M3.1-Flash");
+  });
+
+  it("prioritizes DeepSeek Flash ahead of higher-cost providers in auto mode", async () => {
+    const resolved = await resolveEffectivePromptOptimizationTarget(
+      {
+        providerId: "auto",
+        modelId: "",
+        baseUrl: "",
+        includeVisualContext: true,
+      },
+      {
+        readDedicatedLlmKey: async (pid) =>
+          pid === "kimi" || pid === "google-ai-studio" || pid === "deepseek"
+            ? `${pid}-key`
+            : null,
+        readMainApiKey: async () => null,
+        isLlmProviderEnabled: () => true,
+        readDisabledModels: () => [],
+        readCustomModels: () => [],
+        readProviderBaseUrl: () => "",
+      },
+    );
+
+    expect(resolved.ok).toBe(true);
+    if (resolved.ok) {
+      expect(resolved.providerId).toBe("deepseek");
+      expect(resolved.modelId).toBe("deepseek-flash");
+    }
   });
 });
 
@@ -259,6 +305,12 @@ describe("optimizePromptWithLlm", () => {
     expect(res.forceEnglish).toBe(true);
     expect(res.usedVisualContext).toBe(true);
     expect(capturedBodies).toHaveLength(1);
+    expect(DEFAULT_PROMPT_OPT_REASONING).toEqual({
+      enabled: true,
+      effort: "medium",
+    });
+    expect(capturedBodies[0].enable_thinking).toBe(true);
+    expect(capturedBodies[0].max_tokens).toBe(8192);
     const messages = capturedBodies[0].messages as Array<{
       role: string;
       content: unknown;

@@ -142,7 +142,7 @@ export function EditView({
 
   const isSelectedAvailable = models.some((m) => m.id === modelId);
   useEffect(() => {
-    if (!isSelectedAvailable && defaultId && modelId !== defaultId) {
+    if (!isSelectedAvailable && modelId !== defaultId) {
       setModelId(defaultId);
     }
   }, [defaultId, isSelectedAvailable, modelId]);

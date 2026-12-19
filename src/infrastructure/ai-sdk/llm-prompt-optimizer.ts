@@ -190,13 +190,13 @@ const CURATED_PROVIDERS: readonly CuratedProviderSpec[] = [
         supportsVision: true,
       },
       {
-        id: "doubao-seed-2-1-pro-260915",
-        label: "Doubao-Seed-2.1-Pro",
+        id: "deepseek-v4-1-flash-261017",
+        label: "DeepSeek V4.1 Flash (方舟)",
         supportsVision: true,
       },
       {
-        id: "deepseek-v4-1-flash-261017",
-        label: "DeepSeek V4.1 Flash (方舟)",
+        id: "doubao-seed-2-1-pro-260915",
+        label: "Doubao-Seed-2.1-Pro",
         supportsVision: true,
       },
     ],
@@ -225,13 +225,13 @@ const CURATED_PROVIDERS: readonly CuratedProviderSpec[] = [
         supportsVision: true,
       },
       {
-        id: "qwen4-max",
-        label: "Qwen4-Max",
+        id: "deepseek-v4.1-flash",
+        label: "DeepSeek V4.1 Flash (百炼)",
         supportsVision: true,
       },
       {
-        id: "deepseek-v4.1-flash",
-        label: "DeepSeek V4.1 Flash (百炼)",
+        id: "qwen4-max",
+        label: "Qwen4-Max",
         supportsVision: true,
       },
     ],
@@ -276,14 +276,14 @@ const CURATED_PROVIDERS: readonly CuratedProviderSpec[] = [
         supportsVision: true,
       },
       {
-        id: "glm-5.4",
-        label: "GLM-5.4",
-        supportsVision: true,
-      },
-      {
         id: "glm-5.3",
         label: "GLM-5.3",
         supportsVision: false,
+      },
+      {
+        id: "glm-5.4",
+        label: "GLM-5.4",
+        supportsVision: true,
       },
     ],
     apiKeyUrl: "https://bigmodel.cn/usercenter/proj-mgmt/apikeys",
@@ -351,13 +351,13 @@ const CURATED_PROVIDERS: readonly CuratedProviderSpec[] = [
         supportsVision: true,
       },
       {
-        id: "MiniMax-M4",
-        label: "MiniMax-M4",
+        id: "MiniMax-M3",
+        label: "MiniMax-M3",
         supportsVision: true,
       },
       {
-        id: "MiniMax-M3",
-        label: "MiniMax-M3",
+        id: "MiniMax-M4",
+        label: "MiniMax-M4",
         supportsVision: true,
       },
     ],
@@ -368,11 +368,11 @@ const CURATED_PROVIDERS: readonly CuratedProviderSpec[] = [
   {
     id: "kimi",
     displayName: "Kimi（月之暗面）",
-    defaultModelId: "kimi-k3.1-pro-highspeed",
+    defaultModelId: "kimi-k3",
     recommendedModels: [
       {
-        id: "kimi-k3.1-pro-highspeed",
-        label: "Kimi K3.1 Pro Highspeed",
+        id: "kimi-k3",
+        label: "Kimi K3",
         supportsVision: true,
       },
       {
@@ -381,8 +381,8 @@ const CURATED_PROVIDERS: readonly CuratedProviderSpec[] = [
         supportsVision: true,
       },
       {
-        id: "kimi-k3",
-        label: "Kimi K3",
+        id: "kimi-k3.1-pro-highspeed",
+        label: "Kimi K3.1 Pro Highspeed",
         supportsVision: true,
       },
     ],
@@ -393,16 +393,16 @@ const CURATED_PROVIDERS: readonly CuratedProviderSpec[] = [
   {
     id: "google-ai-studio",
     displayName: "Google AI Studio（Gemini）",
-    defaultModelId: "gemini-3.8-flash",
+    defaultModelId: "gemini-3.5-flash-lite",
     recommendedModels: [
-      {
-        id: "gemini-3.8-flash",
-        label: "Gemini 3.8 Flash",
-        supportsVision: true,
-      },
       {
         id: "gemini-3.5-flash-lite",
         label: "Gemini 3.5 Flash-Lite",
+        supportsVision: true,
+      },
+      {
+        id: "gemini-3.8-flash",
+        label: "Gemini 3.8 Flash",
         supportsVision: true,
       },
       {
@@ -461,7 +461,32 @@ const CURATED_BY_ID = new Map<ConcreteLlmProviderId, CuratedProviderSpec>(
   CURATED_PROVIDERS.map((spec) => [spec.id, spec]),
 );
 
-const DEFAULT_OPTIMIZE_TIMEOUT_MS = 45_000;
+/**
+ * Cost-first provider routing order in `auto` mode when multiple LLM providers
+ * have keys configured: prefer low-cost Flash/Lite providers such as DeepSeek
+ * V4.1 Flash before higher-cost tiers.
+ */
+const AUTO_LLM_PROVIDER_ORDER: readonly ConcreteLlmProviderId[] = [
+  "deepseek",
+  "bigmodel",
+  "mimo",
+  "siliconflow",
+  "minimax",
+  "google-ai-studio",
+  "groq",
+  "kimi",
+  "volcengine",
+  "bailian",
+  "custom",
+];
+
+export const DEFAULT_PROMPT_OPT_REASONING = {
+  enabled: true,
+  effort: "medium",
+} as const;
+
+const DEFAULT_OPTIMIZE_TIMEOUT_MS = 60_000;
+const DEFAULT_OPTIMIZE_MAX_OUTPUT_TOKENS = 8_192;
 const MAX_VISUAL_IMAGES = 4;
 
 const activeOptimizeTasks = new Map<
@@ -631,11 +656,12 @@ export async function listManagedLlmProviders(
         disabledSet,
         readCustom(spec.id),
       );
+      const hasKey = Boolean(cred.apiKey?.trim());
       return {
         id: spec.id,
         displayName: spec.displayName,
-        enabled: checkLlmEnabled(spec.id),
-        hasKey: Boolean(cred.apiKey),
+        enabled: hasKey && checkLlmEnabled(spec.id),
+        hasKey,
         keySource: cred.source,
         baseUrl: readBaseUrl(spec.id),
         baseUrlPlaceholder: spec.baseUrlPlaceholder,
@@ -697,6 +723,12 @@ export async function resolveEffectivePromptOptimizationTarget(
       readCustom(spec.id),
     ).filter((m) => m.enabled);
     if (models.length === 0) return null;
+    if (spec.defaultModelId) {
+      const preferred = models.find(
+        (m) => m.id.toLowerCase() === spec.defaultModelId.toLowerCase(),
+      );
+      if (preferred) return preferred.id;
+    }
     return (models.find((m) => m.supportsVision) ?? models[0]).id;
   };
 
@@ -728,9 +760,10 @@ export async function resolveEffectivePromptOptimizationTarget(
   };
 
   if (config.providerId === "auto") {
-    // 1. Prefer any enabled provider with a dedicated LLM API key saved.
-    for (const spec of CURATED_PROVIDERS) {
-      if (!checkLlmEnabled(spec.id)) continue;
+    // 1. Prefer low-cost Flash/Lite providers that have a dedicated LLM API key saved.
+    for (const providerId of AUTO_LLM_PROVIDER_ORDER) {
+      const spec = CURATED_BY_ID.get(providerId);
+      if (!spec || !checkLlmEnabled(spec.id)) continue;
       const dedicated = (await readDedicated(spec.id))?.trim();
       if (!dedicated) continue;
       const effectiveBaseUrl = readBaseUrl(spec.id) || config.baseUrl.trim();
@@ -916,9 +949,9 @@ export async function optimizePromptWithLlm(
       ...(resolved.apiProtocol ? { apiProtocol: resolved.apiProtocol } : {}),
       ...(resolved.baseUrl ? { baseUrl: resolved.baseUrl } : {}),
       messages,
-      reasoning: { enabled: false, effort: "low" },
+      reasoning: { ...DEFAULT_PROMPT_OPT_REASONING },
       temperature: 0.4,
-      maxOutputTokens: 1024,
+      maxOutputTokens: DEFAULT_OPTIMIZE_MAX_OUTPUT_TOKENS,
     };
 
     const runtime = createLlmRuntimeContext(resolved.apiKey, deps);

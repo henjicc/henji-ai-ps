@@ -55,6 +55,7 @@ export interface SerializedProviderInfo {
   labelKey: string;
   apiKeyUrl: string;
   enabled: boolean;
+  hasKey: boolean;
 }
 
 export interface ResolvedUiControlOption {
