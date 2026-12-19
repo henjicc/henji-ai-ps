@@ -151,13 +151,9 @@ func (a *App) renderPSCard(c *mui.Context, inst psdetect.PSInstance) {
 				a.setPSSelected(inst.ID, checkedSig.Peek())
 			})
 
-			mui.Box().Style(
-				s.Width(28), s.Height(28), s.Radius(4),
-				s.Background(ColPsTile),
-				s.Align(s.Center), s.Justify(s.Center),
-			).Children(func() {
-				mui.Text("Ps").Style(s.FontSize(12), s.FontWeight(s.Bold), s.TextColor(ColPsText))
-			})
+			if svgPSTile != nil {
+				mui.Image(svgPSTile).Style(s.Width(30), s.Height(30))
+			}
 
 			mui.Column().Style(s.Gap(3), s.Grow(1), s.Width(0)).Children(func() {
 				mui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {

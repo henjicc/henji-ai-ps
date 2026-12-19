@@ -50,8 +50,6 @@ var (
 
 	ColSubtleFill = s.RGBA(255, 255, 255, 0.04)
 	ColDangerBg   = s.RGBA(220, 90, 94, 0.12)
-	ColPsTile     = s.Hex("#001E36")
-	ColPsText     = s.Hex("#31A8FF")
 )
 
 // BuildDarkTheme builds the calm low-glare dark MyGo theme.
@@ -276,6 +274,7 @@ var (
 var (
 	svgBrandMark *mui.SVG
 	svgBrandTile *mui.SVG
+	svgPSTile    *mui.SVG
 	svgPS        *mui.SVG
 	svgComfy     *mui.SVG
 	svgModels    *mui.SVG
@@ -289,7 +288,12 @@ func init() {
 	if raw, err := installerAssets.FS.ReadFile("brand-tile.svg"); err == nil {
 		svgBrandTile = mui.MustParseSVG(raw)
 	}
-	svgPS = strokeIcon(`<rect x="3" y="3" width="18" height="18" rx="3"/><path d="M8 16V8h3.2a2.4 2.4 0 0 1 0 4.8H8"/><path d="M15.5 11.2c-.8 0-1.5.4-1.5 1s.6.9 1.6 1.2c1.1.3 1.7.8 1.7 1.6s-.8 1.4-1.9 1.4c-.9 0-1.6-.3-2.1-.8"/>`)
+	if raw, err := installerAssets.FS.ReadFile("ps-tile.svg"); err == nil {
+		svgPSTile = mui.MustParseSVG(raw)
+	}
+	if raw, err := installerAssets.FS.ReadFile("ps-nav.svg"); err == nil {
+		svgPS = mui.MustParseSVG(raw)
+	}
 	svgComfy = strokeIcon(`<rect x="3" y="4" width="7" height="6" rx="1.5"/><rect x="14" y="14" width="7" height="6" rx="1.5"/><rect x="14" y="4" width="7" height="6" rx="1.5"/><path d="M10 7h4M10 7c2 0 2 10 4 10"/>`)
 	svgModels = strokeIcon(`<path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/>`)
 	svgDownload = strokeIcon(`<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>`)
