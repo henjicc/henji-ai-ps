@@ -32,7 +32,8 @@ import {
 } from "./runtime";
 
 const PNG_DATA_URI = "data:image/png;base64,iVBORw0KGgo=";
-const AP_UPLOAD_URL = "https://api.apimart.ai/v1/uploads/images";
+const AP_UPLOAD_URL =
+  "https://api.apimart.ai/v1/uploads/images?retention_days=3";
 const FAL_INITIATE_URL =
   "https://rest.fal.ai/storage/upload/initiate?storage_type=fal-cdn-v3";
 

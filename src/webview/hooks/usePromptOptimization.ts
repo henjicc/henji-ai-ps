@@ -29,8 +29,9 @@ export function usePromptOptimization({
   hasCanvasSelection,
   includeFullCanvasRef,
   includeVisualContext,
+  isConfigured,
   onReplacePrompt,
-  onOpenSettings,
+  onRequireConfigure,
 }: {
   modelId: string;
   isEditMode: boolean;
@@ -41,8 +42,9 @@ export function usePromptOptimization({
   hasCanvasSelection?: boolean;
   includeFullCanvasRef?: boolean;
   includeVisualContext: boolean;
+  isConfigured: boolean;
   onReplacePrompt: (nextPromptWithMentions: string) => void;
-  onOpenSettings?: () => void;
+  onRequireConfigure?: () => void;
 }) {
   const [optimizing, setOptimizing] = useState(false);
   const [revertPrompt, setRevertPrompt] = useState<string | null>(null);
@@ -88,6 +90,10 @@ export function usePromptOptimization({
 
   const handleOptimize = useCallback(
     async (promptWithMentions: string) => {
+      if (!isConfigured) {
+        onRequireConfigure?.();
+        return;
+      }
       if (!modelId) return;
       const trimmed = promptWithMentions.trim();
       if (!trimmed) {
@@ -134,10 +140,11 @@ export function usePromptOptimization({
 
         if (!result.ok) {
           if (result.code === "cancelled") return;
-          showToast(result.message || t("prompt_opt_failed"), "error");
           if (CONFIG_ERROR_CODES.has(result.code)) {
-            onOpenSettings?.();
+            onRequireConfigure?.();
+            return;
           }
+          showToast(result.message || t("prompt_opt_failed"), "error");
           return;
         }
 
@@ -161,10 +168,11 @@ export function usePromptOptimization({
       hasCanvasSelection,
       includeFullCanvasRef,
       includeVisualContext,
+      isConfigured,
       isEditMode,
       modelId,
-      onOpenSettings,
       onReplacePrompt,
+      onRequireConfigure,
       promptReferences,
       refImages,
       refImagesEnabled,

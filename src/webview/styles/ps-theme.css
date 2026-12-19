@@ -2806,3 +2806,49 @@ body,
   line-height: 1.4;
   font-variant-numeric: tabular-nums;
 }
+
+/* Compact Photoshop-native Modal Dialog */
+.ps-dialog-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 23000;
+  background: rgba(0, 0, 0, 0.58);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+
+.ps-dialog-card {
+  width: 100%;
+  max-width: 280px;
+  padding: 14px;
+  border-radius: 5px;
+  border: 1px solid var(--ps-input-border-hover);
+  background: var(--ps-menu-bg);
+  box-shadow: var(--ps-shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ps-dialog-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ps-text);
+  line-height: 1.35;
+}
+
+.ps-dialog-body {
+  font-size: 11.5px;
+  color: var(--ps-text-muted);
+  line-height: 1.55;
+}
+
+.ps-dialog-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 2px;
+}

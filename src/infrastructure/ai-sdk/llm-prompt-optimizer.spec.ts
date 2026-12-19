@@ -1,8 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  buildApiMartEndpoints,
+  resetApiMartEndpointPreference,
+} from "@henjicc/ai-sdk/providers";
+import {
   cancelPromptOptimization,
   DEFAULT_PROMPT_OPT_REASONING,
   ensureStreamReadableResponse,
+  findRecommendedPromptOptCandidate,
   getPromptOptimizationProviderPresets,
   listManagedLlmProviders,
   optimizePromptWithLlm,
@@ -59,24 +64,45 @@ function makeSseResponse(chunks: string[], omitReadableBody = false): Response {
 }
 
 describe("resolveEffectivePromptOptimizationTarget", () => {
-  it("reuses existing Volcengine/Bailian main API keys automatically in auto mode", async () => {
+  it("never auto-enables when providerId is none even if API keys exist", async () => {
+    const noneConfig: PromptOptimizationConfig = {
+      providerId: "none",
+      modelId: "",
+      baseUrl: "",
+      includeVisualContext: true,
+      reasoningEffort: "medium",
+    };
+
+    const resolved = await resolveEffectivePromptOptimizationTarget(noneConfig, {
+      readDedicatedLlmKey: async () => "ds-key",
+      readMainApiKey: async () => "apimart-key",
+      isMainProviderEnabled: () => true,
+      isLlmProviderEnabled: () => true,
+    });
+
+    expect(resolved).toEqual({ ok: false, reason: "not_configured" });
+  });
+
+  it("reuses existing dual-provider main API keys in explicit auto mode (APIMart / Volcengine)", async () => {
     const autoConfig: PromptOptimizationConfig = {
       providerId: "auto",
       modelId: "",
       baseUrl: "",
       includeVisualContext: true,
+      reasoningEffort: "medium",
     };
 
     const resolved = await resolveEffectivePromptOptimizationTarget(autoConfig, {
       readDedicatedLlmKey: async () => null,
-      readMainApiKey: async (pid) => (pid === "volcengine" ? "vk-test-123" : null),
-      isMainProviderEnabled: (pid) => pid === "volcengine",
+      readMainApiKey: async (pid) =>
+        pid === "apimart" ? "am-key-123" : pid === "volcengine" ? "vk-test-123" : null,
+      isMainProviderEnabled: (pid) => pid === "apimart" || pid === "volcengine",
     });
 
     expect(resolved.ok).toBe(true);
     if (resolved.ok) {
-      expect(resolved.providerId).toBe("volcengine");
-      expect(resolved.modelId).toBe("doubao-seed-2-1-lite-260915");
+      expect(resolved.providerId).toBe("apimart");
+      expect(resolved.modelId).toBe("deepseek-v4.1-flash");
       expect(resolved.keySource).toBe("reused");
       expect(resolved.supportsVision).toBe(true);
     }
@@ -88,6 +114,7 @@ describe("resolveEffectivePromptOptimizationTarget", () => {
       modelId: "",
       baseUrl: "",
       includeVisualContext: true,
+      reasoningEffort: "medium",
     };
 
     const resolved = await resolveEffectivePromptOptimizationTarget(autoConfig, {
@@ -111,6 +138,7 @@ describe("resolveEffectivePromptOptimizationTarget", () => {
         modelId: "gpt-4o-mini",
         baseUrl: "",
         includeVisualContext: true,
+        reasoningEffort: "medium",
       },
       {
         readLlmCredential: async () => ({ apiKey: "k", source: "dedicated" }),
@@ -128,6 +156,7 @@ describe("resolveEffectivePromptOptimizationTarget", () => {
         modelId: "",
         baseUrl: "https://example.com/v1",
         includeVisualContext: true,
+        reasoningEffort: "medium",
       },
       {
         readLlmCredential: async () => ({ apiKey: "k", source: "dedicated" }),
@@ -146,6 +175,7 @@ describe("resolveEffectivePromptOptimizationTarget", () => {
       modelId: "",
       baseUrl: "",
       includeVisualContext: true,
+      reasoningEffort: "medium",
     };
 
     const resolved = await resolveEffectivePromptOptimizationTarget(autoConfig, {
@@ -161,7 +191,7 @@ describe("resolveEffectivePromptOptimizationTarget", () => {
     expect(resolved.ok).toBe(true);
     if (resolved.ok) {
       expect(resolved.providerId).toBe("bigmodel");
-      expect(resolved.modelId).toBe("glm-5v-turbo");
+      expect(resolved.modelId).toBe("glm-5.3-flashx");
     }
   });
 
@@ -190,6 +220,7 @@ describe("resolveEffectivePromptOptimizationTarget", () => {
         id: "gpt-4o-mini",
         label: "GPT-4o Mini",
         supportsVision: true,
+        recommended: false,
         enabled: true,
         removable: true,
       },
@@ -206,6 +237,24 @@ describe("resolveEffectivePromptOptimizationTarget", () => {
     const presets = new Map(
       getPromptOptimizationProviderPresets().map((p) => [p.id, p]),
     );
+    expect(presets.get("apimart")?.defaultModelId).toBe("deepseek-v4.1-flash");
+    expect(presets.get("apimart")?.supportsKeyReuse).toBe(true);
+    expect(presets.get("apimart")?.optionalBaseUrl).toBe(true);
+    expect(
+      presets
+        .get("apimart")
+        ?.recommendedModels.some((m) => m.id.startsWith("claude-")),
+    ).toBe(false);
+    expect(presets.get("kie")?.defaultModelId).toBe("deepseek-v4-1-flash");
+    expect(presets.get("grsai")?.defaultModelId).toBe("gemini-3.5-flash-lite");
+    expect(presets.get("grsai")?.supportsModelDiscovery).toBe(false);
+    expect(presets.get("modelscope")?.defaultModelId).toBe(
+      "deepseek-ai/DeepSeek-V4.1-Flash-1214",
+    );
+    expect(presets.get("fal")?.defaultModelId).toBe(
+      "deepseek/deepseek-v4.1-flash",
+    );
+    expect(presets.get("fal")?.supportsModelDiscovery).toBe(false);
     expect(presets.get("deepseek")?.defaultModelId).toBe("deepseek-flash");
     expect(presets.get("kimi")?.defaultModelId).toBe("kimi-k3");
     expect(presets.get("google-ai-studio")?.defaultModelId).toBe(
@@ -217,6 +266,26 @@ describe("resolveEffectivePromptOptimizationTarget", () => {
     expect(presets.get("minimax")?.defaultModelId).toBe("MiniMax-M3.1-Flash");
   });
 
+  it("recommends vision-capable Flash models ahead of text-only models", async () => {
+    const list = await listManagedLlmProviders({
+      readLlmCredential: async (pid) =>
+        pid === "deepseek" || pid === "google-ai-studio"
+          ? { apiKey: `${pid}-key`, source: "dedicated" }
+          : { apiKey: null, source: "none" },
+      isLlmProviderEnabled: () => true,
+      readProviderBaseUrl: () => "",
+      // Disable DeepSeek's vision Flash model so only text-only deepseek-v4-pro remains.
+      readDisabledModels: () => ["deepseek::deepseek-flash"],
+      readCustomModels: () => [],
+    });
+
+    const candidate = findRecommendedPromptOptCandidate(list);
+    expect(candidate?.providerId).toBe("google-ai-studio");
+    expect(candidate?.modelId).toBe("gemini-3.5-flash-lite");
+    expect(candidate?.supportsVision).toBe(true);
+    expect(candidate?.recommended).toBe(true);
+  });
+
   it("prioritizes DeepSeek Flash ahead of higher-cost providers in auto mode", async () => {
     const resolved = await resolveEffectivePromptOptimizationTarget(
       {
@@ -224,6 +293,7 @@ describe("resolveEffectivePromptOptimizationTarget", () => {
         modelId: "",
         baseUrl: "",
         includeVisualContext: true,
+        reasoningEffort: "medium",
       },
       {
         readDedicatedLlmKey: async (pid) =>
@@ -288,6 +358,7 @@ describe("optimizePromptWithLlm", () => {
           modelId: "deepseek-ai/DeepSeek-V4.1-Flash",
           baseUrl: "",
           includeVisualContext: true,
+          reasoningEffort: "medium",
         },
       },
       {
@@ -353,6 +424,7 @@ describe("optimizePromptWithLlm", () => {
           modelId: "local-text-only-model",
           baseUrl: "https://example.com/v1",
           includeVisualContext: true,
+          reasoningEffort: "medium",
         },
       },
       {
@@ -391,6 +463,7 @@ describe("optimizePromptWithLlm", () => {
           modelId: "deepseek-ai/DeepSeek-V4.1-Flash",
           baseUrl: "",
           includeVisualContext: false,
+          reasoningEffort: "medium",
         },
       },
       {
@@ -406,5 +479,54 @@ describe("optimizePromptWithLlm", () => {
     cancelPromptOptimization("req-cancel");
 
     await expect(promise).rejects.toThrow(/cancelled/i);
+  });
+
+  it("fails over APIMart LLM chat requests to reachable domestic mirror via SDK 0.26.1", async () => {
+    resetApiMartEndpointPreference();
+    const calledUrls: string[] = [];
+    const fetcher = vi.fn(async (url: string) => {
+      calledUrls.push(url);
+      if (url.startsWith("https://api.apimart.ai")) {
+        throw Object.assign(new TypeError("fetch failed"), {
+          cause: { code: "UND_ERR_CONNECT_TIMEOUT" },
+        });
+      }
+      return makeSseResponse([
+        'data: {"choices":[{"delta":{"content":"Warm cinematic lighting portrait"},"finish_reason":"stop"}]}\n\n',
+        "data: [DONE]\n\n",
+      ]);
+    });
+
+    const res = await optimizePromptWithLlm(
+      {
+        requestId: "req-apimart-failover",
+        prompt: "温暖电影感人像",
+        target: SAMPLE_TARGET,
+        configOverride: {
+          providerId: "apimart",
+          modelId: "deepseek-v4.1-flash",
+          baseUrl: "",
+          includeVisualContext: false,
+          reasoningEffort: "high",
+        },
+      },
+      {
+        fetcher,
+        readLlmCredential: async () => ({
+          apiKey: "am-test-key",
+          source: "reused",
+        }),
+      },
+    );
+
+    expect(res.optimizedPrompt).toBe("Warm cinematic lighting portrait");
+    expect(calledUrls).toEqual([
+      "https://api.apimart.ai/v1/chat/completions",
+      "https://api.apib.ai/v1/chat/completions",
+    ]);
+    expect(buildApiMartEndpoints("/v1/images/generations")[0]).toBe(
+      "https://api.apib.ai/v1/images/generations",
+    );
+    resetApiMartEndpointPreference();
   });
 });

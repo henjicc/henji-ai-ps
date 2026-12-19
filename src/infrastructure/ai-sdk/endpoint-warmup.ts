@@ -4,7 +4,7 @@ import {
 } from "@henjicc/ai-sdk/providers";
 import type { Transport } from "@henjicc/ai-sdk/runtime";
 
-import { getApiKey, isProviderEnabled } from "../storage";
+import { getUnifiedProviderApiKey, isProviderEnabled } from "../storage";
 import { createUxpTransport, type UxpFetch } from "./runtime";
 
 export type WarmableProviderId = "apimart" | "grsai";
@@ -67,7 +67,7 @@ export async function warmProviderEndpointIfConfigured(
   const checkEnabled = deps.isProviderEnabled ?? isProviderEnabled;
   if (!checkEnabled(providerId)) return false;
 
-  const readKey = deps.readApiKey ?? getApiKey;
+  const readKey = deps.readApiKey ?? getUnifiedProviderApiKey;
   let apiKey: string | null | undefined;
   try {
     apiKey = await readKey(providerId);

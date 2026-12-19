@@ -39,6 +39,7 @@ import { warmProviderEndpointIfConfigured } from "../infrastructure/ai-sdk/endpo
 import { estimateModelPrice } from "../infrastructure/ai-sdk/price-estimate";
 import {
   discoverPromptOptimizationModels,
+  findRecommendedPromptOptCandidate,
   getPromptOptimizationProviderPresets,
   listManagedLlmProviders,
   resolveEffectivePromptOptimizationTarget,
@@ -649,9 +650,15 @@ export async function buildHostSnapshot(): Promise<HostSnapshot> {
     }));
 
   const promptOptCfg = getPromptOptimizationConfig();
-  const promptOptResolved = await resolveEffectivePromptOptimizationTarget(
-    promptOptCfg,
-  ).catch(() => ({ ok: false as const, reason: "not_configured" as const }));
+  const [promptOptResolved, managedLlmProviders] = await Promise.all([
+    resolveEffectivePromptOptimizationTarget(promptOptCfg).catch(() => ({
+      ok: false as const,
+      reason: "not_configured" as const,
+    })),
+    listManagedLlmProviders().catch(() => []),
+  ]);
+  const promptOptRecommended =
+    findRecommendedPromptOptCandidate(managedLlmProviders);
 
   return {
     isDev: isDevBuild,
@@ -682,6 +689,7 @@ export async function buildHostSnapshot(): Promise<HostSnapshot> {
               effectiveModelId: promptOptResolved.modelId,
             }
           : {}),
+        recommendedCandidate: promptOptRecommended,
       },
     },
     providers,
@@ -1340,6 +1348,8 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
       const resolved = await resolveEffectivePromptOptimizationTarget(
         promptOptConfig,
       );
+      const promptOptRecommended =
+        findRecommendedPromptOptCandidate(llmProviders);
 
       const result: UnifiedSettingsStateResult = {
         providerKeys,
@@ -1348,6 +1358,7 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
         comfyRecords: serializeComfyRecords(comfyRecords),
         llmProviders,
         promptOptConfig,
+        promptOptRecommended,
         promptOptResolved: {
           ready: resolved.ok,
           ...(resolved.ok
@@ -1369,6 +1380,7 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
       await saveUnifiedProviderApiKey(pid, value);
       const hasKeyNow = Boolean(value.trim());
       const isConcreteLlm =
+        pid !== "none" &&
         pid !== "auto" &&
         (PROMPT_OPTIMIZATION_PROVIDER_IDS as readonly string[]).includes(pid);
       if (hasKeyNow && !hadKeyBefore) {
@@ -1399,6 +1411,9 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
         ModelManager.handleProviderAvailabilityChange();
       }
       scheduleSnapshotBroadcast();
+      if (enabled) {
+        void warmProviderEndpointIfConfigured(pid);
+      }
       return null;
     }
     case "settings.saveLlmProviderBaseUrl": {
@@ -1490,12 +1505,16 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
       await saveLlmApiKey(pid, value);
       const hasKeyNow = Boolean(value.trim());
       const isConcreteLlm =
+        pid !== "none" &&
         pid !== "auto" &&
         (PROMPT_OPTIMIZATION_PROVIDER_IDS as readonly string[]).includes(pid);
       if (hasKeyNow && !hadKeyBefore && isConcreteLlm) {
         setLlmProviderEnabled(pid as ConcreteLlmProviderId, true);
       }
       scheduleSnapshotBroadcast();
+      if (hasKeyNow) {
+        void warmProviderEndpointIfConfigured(pid);
+      }
       return null;
     }
     case "promptOpt.discoverModels": {

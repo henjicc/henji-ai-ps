@@ -217,6 +217,7 @@ export interface HostSettingsSnapshot {
     ready: boolean;
     effectiveProviderName?: string;
     effectiveModelId?: string;
+    recommendedCandidate?: SerializedRecommendedPromptOptCandidate | null;
   };
 }
 
@@ -340,12 +341,14 @@ export interface SerializedPromptOptProviderPreset {
     id: string;
     label: string;
     supportsVision: boolean;
+    recommended?: boolean;
   }>;
   apiKeyUrl: string;
   baseUrlPlaceholder: string;
   supportsKeyReuse: boolean;
   requiresBaseUrl: boolean;
   optionalBaseUrl: boolean;
+  supportsModelDiscovery: boolean;
 }
 
 export interface PromptOptSettingsStateResult {
@@ -405,6 +408,7 @@ export interface SerializedManagedLlmModel {
   id: string;
   label: string;
   supportsVision: boolean;
+  recommended: boolean;
   enabled: boolean;
   removable: boolean;
 }
@@ -419,9 +423,20 @@ export interface SerializedManagedLlmProvider {
   baseUrlPlaceholder: string;
   requiresBaseUrl: boolean;
   optionalBaseUrl: boolean;
+  supportsModelDiscovery: boolean;
   apiKeyUrl: string;
   isDual: boolean;
   models: SerializedManagedLlmModel[];
+}
+
+export interface SerializedRecommendedPromptOptCandidate {
+  providerId: ConcreteLlmProviderId;
+  providerName: string;
+  modelId: string;
+  modelLabel: string;
+  supportsVision: boolean;
+  recommended: boolean;
+  baseUrl: string;
 }
 
 export interface UnifiedSettingsStateResult {
@@ -431,6 +446,7 @@ export interface UnifiedSettingsStateResult {
   comfyRecords: SerializedComfyWorkflowRecord[];
   llmProviders: SerializedManagedLlmProvider[];
   promptOptConfig: PromptOptimizationConfig;
+  promptOptRecommended: SerializedRecommendedPromptOptCandidate | null;
   promptOptResolved: {
     ready: boolean;
     providerId?: ConcreteLlmProviderId;

@@ -42,6 +42,7 @@ import {
   getHiddenModels,
   getLlmApiKey,
   getLlmProviderBaseUrl,
+  getPromptOptimizationConfig,
   getProviderConfig,
   getProviders,
   getUnifiedProviderApiKey,
@@ -51,6 +52,7 @@ import {
   removeCustomLlmModel,
   saveApiKey,
   saveLlmApiKey,
+  savePromptOptimizationConfig,
   saveUnifiedProviderApiKey,
   setLlmModelEnabled,
   setLlmProviderBaseUrl,
@@ -187,6 +189,34 @@ describe("provider settings", () => {
     setLlmProviderEnabled("volcengine", false);
     expect(isProviderEnabled("volcengine")).toBe(false);
     expect(isLlmProviderEnabled("volcengine")).toBe(false);
+
+    // APIMart also shares one unified key slot between image and LLM layers
+    await saveUnifiedProviderApiKey("apimart", "shared-apimart-key");
+    expect(await getApiKey("apimart")).toBe("shared-apimart-key");
+    expect(await getLlmApiKey("apimart")).toBeNull();
+    expect(await getUnifiedProviderApiKey("apimart")).toBe("shared-apimart-key");
+
+    // Prompt optimization defaults to unconfigured (`none`) with medium reasoning effort
+    expect(getPromptOptimizationConfig()).toEqual({
+      providerId: "none",
+      modelId: "",
+      baseUrl: "",
+      includeVisualContext: true,
+      reasoningEffort: "medium",
+    });
+    expect(
+      savePromptOptimizationConfig({
+        providerId: "apimart",
+        modelId: "deepseek-v4.1-flash",
+        reasoningEffort: "high",
+      }),
+    ).toEqual({
+      providerId: "apimart",
+      modelId: "deepseek-v4.1-flash",
+      baseUrl: "",
+      includeVisualContext: true,
+      reasoningEffort: "high",
+    });
 
     // Pure LLM provider toggles, base URLs, and custom model list
     setLlmProviderEnabled("deepseek", false);

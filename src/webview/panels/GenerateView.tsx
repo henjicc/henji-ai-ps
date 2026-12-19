@@ -45,14 +45,14 @@ export function GenerateView({
   active,
   pendingRefImage,
   onConsumePendingRef,
-  onOpenPromptOptSettings,
+  onRequirePromptOptSetup,
   miniDock,
 }: {
   snapshot: HostSnapshot;
   active: boolean;
   pendingRefImage?: PendingAddRefImage | null;
   onConsumePendingRef?: (seq: number) => void;
-  onOpenPromptOptSettings?: () => void;
+  onRequirePromptOptSetup?: () => void;
   miniDock?: ReactNode;
 }) {
   const models = snapshot.visibleGenModels;
@@ -311,8 +311,9 @@ export function GenerateView({
     refImagesEnabled: Boolean(uiState?.refImagesEnabled),
     includeVisualContext:
       snapshot.settings.promptOptimization.config.includeVisualContext,
+    isConfigured: snapshot.settings.promptOptimization.ready,
     onReplacePrompt: handleReplacePrompt,
-    onOpenSettings: onOpenPromptOptSettings,
+    onRequireConfigure: onRequirePromptOptSetup,
   });
 
   const dispatchGenerate = useCallback(() => {

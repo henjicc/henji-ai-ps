@@ -9,8 +9,8 @@ importers:
   .:
     dependencies:
       '@henjicc/ai-sdk':
-        specifier: 0.24.0
-        version: 0.24.0
+        specifier: 0.26.1
+        version: 0.26.1
       '@tiptap/core':
         specifier: ^3.28.0
         version: 3.35.2(@tiptap/pm@3.35.2)
@@ -620,8 +620,8 @@ packages:
   '@floating-ui/utils@0.2.13':
     resolution: {integrity: sha512-5dSoJ3TQsGLtUbvINWs/cpQv8VIzMF7s3axJYsYdhE7D8CFVwT60c3RTEuXZVCmwlIp36dqaeBQ5mvy4c0A2jg==}
 
-  '@henjicc/ai-sdk@0.24.0':
-    resolution: {integrity: sha512-laLFUkle2QOeGhCGT1QocyfTsrFVTx+diLKO3u+w9DvMj8s7ghCtg9l5OMaRp48djHqvya5/sOdCgqqIOtOarg==}
+  '@henjicc/ai-sdk@0.26.1':
+    resolution: {integrity: sha512-msMTDxKChkYEc/CchSL8kGhbUqo41z54nuAF0YXJb1rGzf6mt64PO3Ebaa3IWmNLefRv1hH0AvtvqK2e6KXo6Q==}
 
   '@humanfs/core@0.19.2':
     resolution: {integrity: sha512-UhXNm+CFMWcbChXywFwkmhqjs3PRCmcSa/hfBgLIb7oQ5HNb1wS0icWsGtSAUNgefHeI+eBrA8I1fxmbHsGdvA==}
@@ -2936,7 +2936,7 @@ snapshots:
 
   '@floating-ui/utils@0.2.13': {}
 
-  '@henjicc/ai-sdk@0.24.0':
+  '@henjicc/ai-sdk@0.26.1':
     dependencies:
       '@ai-sdk/anthropic': 3.0.103(zod@4.4.3)
       '@ai-sdk/google': 3.0.102(zod@4.4.3)

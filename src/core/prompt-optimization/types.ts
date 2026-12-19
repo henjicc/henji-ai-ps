@@ -1,14 +1,20 @@
 export const PROMPT_OPTIMIZATION_PROVIDER_IDS = [
+  "none",
   "auto",
+  "apimart",
+  "kie",
   "volcengine",
   "bailian",
+  "fal",
+  "grsai",
+  "modelscope",
   "deepseek",
+  "google-ai-studio",
   "bigmodel",
   "siliconflow",
   "mimo",
   "minimax",
   "kimi",
-  "google-ai-studio",
   "groq",
   "custom",
 ] as const;
@@ -18,16 +24,28 @@ export type PromptOptimizationProviderId =
 
 export type ConcreteLlmProviderId = Exclude<
   PromptOptimizationProviderId,
-  "auto"
+  "none" | "auto"
 >;
+
+export const PROMPT_OPTIMIZATION_REASONING_EFFORTS = [
+  "off",
+  "low",
+  "medium",
+  "high",
+] as const;
+
+export type PromptOptimizationReasoningEffort =
+  (typeof PROMPT_OPTIMIZATION_REASONING_EFFORTS)[number];
 
 export interface PromptOptimizationConfig {
   providerId: PromptOptimizationProviderId;
   modelId: string;
-  /** Optional override URL (required for `custom`, optional workspace URL for `bailian`). */
+  /** Optional override URL (required for `custom`, optional for `bailian` / `apimart` / `grsai`). */
   baseUrl: string;
   /** Attach downscaled canvas / reference thumbnails when the active LLM supports vision. */
   includeVisualContext: boolean;
+  /** Reasoning effort sent to thinking-capable LLMs (`medium` by default). */
+  reasoningEffort: PromptOptimizationReasoningEffort;
 }
 
 export type PromptGuideId =

@@ -13,7 +13,10 @@ import {
   X,
 } from "lucide-react";
 import { getAvailableLanguages, t, type LangCode } from "../../i18n";
-import type { ConcreteLlmProviderId } from "../../core/prompt-optimization";
+import type {
+  ConcreteLlmProviderId,
+  PromptOptimizationReasoningEffort,
+} from "../../core/prompt-optimization";
 import type {
   ComfyImportResult,
   ComfySyncResult,
@@ -35,10 +38,35 @@ import {
   PsInput,
   PsModelSelect,
   PsProviderIcon,
+  PsSegmented,
   PsSelect,
   PsSwitch,
 } from "../components/ui";
 import { ComfyPreflightCard } from "../components/ComfyPreflightCard";
+
+const LLM_PROVIDER_RECOMMEND_ORDER: readonly string[] = [
+  "deepseek",
+  "google-ai-studio",
+  "apimart",
+  "kie",
+  "grsai",
+  "bigmodel",
+  "mimo",
+  "siliconflow",
+  "modelscope",
+  "fal",
+  "volcengine",
+  "bailian",
+  "minimax",
+  "groq",
+  "kimi",
+  "custom",
+];
+
+function providerRecommendRank(providerId: string): number {
+  const idx = LLM_PROVIDER_RECOMMEND_ORDER.indexOf(providerId);
+  return idx >= 0 ? idx : LLM_PROVIDER_RECOMMEND_ORDER.length;
+}
 
 export type SettingsTab = "providers" | "defaults" | "general";
 export type ProviderFilter = "all" | "image" | "llm" | "local";
@@ -672,7 +700,7 @@ export function SettingsPanelView({
     const seen = new Set<string>();
     const hasLoadedKeys = unified !== null;
 
-    // 1. Cloud image & dual providers (Volcengine & Bailian share one key + toggle)
+    // 1. Cloud image & dual providers (one shared key + toggle per provider)
     for (const imgProv of snapshot.providers) {
       const pid = imgProv.id.toLowerCase();
       seen.add(pid);
@@ -1022,24 +1050,50 @@ export function SettingsPanelView({
 
   const readyLlmOptions = useMemo(() => {
     const options: Array<{ value: string; label: string }> = [
-      { value: "auto", label: t("prompt_opt_provider_auto") },
+      { value: "none", label: t("prompt_opt_provider_none") },
     ];
+    const readyModels: Array<{
+      tier: number;
+      providerRank: number;
+      modelIndex: number;
+      value: string;
+      label: string;
+    }> = [];
     for (const p of unified?.llmProviders ?? []) {
       if (!p.enabled || !p.hasKey) continue;
       if (p.requiresBaseUrl && !p.baseUrl.trim()) continue;
-      for (const m of p.models) {
-        if (!m.enabled) continue;
-        const visionSuffix = m.supportsVision
-          ? ` [${t("settings_cap_vision")}]`
-          : "";
-        options.push({
+      const providerRank = providerRecommendRank(p.id);
+      p.models.forEach((m, modelIndex) => {
+        if (!m.enabled) return;
+        const tier =
+          m.recommended && m.supportsVision ? 0 : m.supportsVision ? 1 : 2;
+        const capTag =
+          m.recommended && m.supportsVision
+            ? ` [${t("settings_cap_recommended")} · ${t("settings_cap_vision")}]`
+            : m.supportsVision
+              ? ` [${t("settings_cap_vision")}]`
+              : "";
+        readyModels.push({
+          tier,
+          providerRank,
+          modelIndex,
           value: `${p.id}::${m.id}`,
-          label: `${m.label} · ${p.displayName}${visionSuffix}`,
+          label: `${m.label} · ${p.displayName}${capTag}`,
         });
-      }
+      });
     }
+    readyModels.sort(
+      (a, b) =>
+        a.tier - b.tier ||
+        a.providerRank - b.providerRank ||
+        a.modelIndex - b.modelIndex,
+    );
+    for (const item of readyModels) {
+      options.push({ value: item.value, label: item.label });
+    }
+    options.push({ value: "auto", label: t("prompt_opt_provider_auto") });
     const cfg = unified?.promptOptConfig ?? settings.promptOptimization.config;
-    if (cfg.providerId !== "auto" && cfg.modelId) {
+    if (cfg.providerId !== "none" && cfg.providerId !== "auto" && cfg.modelId) {
       const currentVal = `${cfg.providerId}::${cfg.modelId}`;
       if (!options.some((opt) => opt.value === currentVal)) {
         options.push({
@@ -1059,11 +1113,18 @@ export function SettingsPanelView({
 
   const activePolishSelection = useMemo(() => {
     const cfg = unified?.promptOptConfig ?? settings.promptOptimization.config;
-    if (cfg.providerId === "auto" || !cfg.modelId) return "auto";
+    if (cfg.providerId === "none") return "none";
+    if (cfg.providerId === "auto") return "auto";
+    if (!cfg.modelId) return "none";
     return `${cfg.providerId}::${cfg.modelId}`;
   }, [unified?.promptOptConfig, settings.promptOptimization.config]);
 
   const handlePolishModelSelect = async (value: string) => {
+    if (value === "none") {
+      await rpc("promptOpt.saveConfig", { providerId: "none", modelId: "" });
+      await loadUnifiedState();
+      return;
+    }
     if (value === "auto") {
       await rpc("promptOpt.saveConfig", { providerId: "auto", modelId: "" });
       await loadUnifiedState();
@@ -1078,6 +1139,20 @@ export function SettingsPanelView({
       providerId,
       modelId,
       baseUrl: providerBaseUrl,
+    });
+    await loadUnifiedState();
+  };
+
+  const handleApplyRecommendedPolish = async () => {
+    const rec =
+      unified?.promptOptRecommended ??
+      settings.promptOptimization.recommendedCandidate;
+    if (!rec) return;
+    await rpc("promptOpt.saveConfig", {
+      providerId: rec.providerId,
+      modelId: rec.modelId,
+      baseUrl: rec.baseUrl,
+      includeVisualContext: true,
     });
     await loadUnifiedState();
   };
@@ -1307,7 +1382,8 @@ export function SettingsPanelView({
                 />
               </div>
 
-              {llmProv &&
+              {activeMode === "llm" &&
+                llmProv &&
                 (llmProv.requiresBaseUrl || llmProv.optionalBaseUrl) && (
                   <div className="ps-field">
                     <span className="ps-label">
@@ -1409,7 +1485,11 @@ export function SettingsPanelView({
                     : t("settings_btn_enable_all")}
                 </PsButton>
               ) : (
-                llmProv && (
+                llmProv &&
+                (llmProv.supportsModelDiscovery ||
+                  Boolean(
+                    (baseUrls[llmProv.id] ?? llmProv.baseUrl).trim(),
+                  )) && (
                   <PsButton
                     variant="secondary"
                     size="sm"
@@ -1534,6 +1614,12 @@ export function SettingsPanelView({
     providerName: settings.promptOptimization.effectiveProviderName,
     modelId: settings.promptOptimization.effectiveModelId,
   };
+  const recommendedPolish =
+    unified?.promptOptRecommended ??
+    settings.promptOptimization.recommendedCandidate ??
+    null;
+  const activePolishConfig =
+    unified?.promptOptConfig ?? settings.promptOptimization.config;
 
   return (
     <div className="ps-shell">
@@ -1695,6 +1781,49 @@ export function SettingsPanelView({
               />
             </div>
 
+            {activePolishSelection === "none" && (
+              <div className="ps-status-row" role="status">
+                {recommendedPolish ? (
+                  <>
+                    <span className="ps-status-row-left warn">
+                      <span className="ps-status-dot warn" />
+                      <span>
+                        {t("prompt_opt_recommended_pick", {
+                          provider: recommendedPolish.providerName,
+                          model: recommendedPolish.modelLabel,
+                        })}
+                      </span>
+                    </span>
+                    <PsButton
+                      variant="primary"
+                      size="sm"
+                      onClick={() => void handleApplyRecommendedPolish()}
+                    >
+                      {t("prompt_opt_btn_use_recommended")}
+                    </PsButton>
+                  </>
+                ) : (
+                  <>
+                    <span className="ps-status-row-left warn">
+                      <span className="ps-status-dot warn" />
+                      <span>{t("prompt_opt_status_unconfigured")}</span>
+                    </span>
+                    <PsButton
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => {
+                        setSettingsTab("providers");
+                        setSelectedProviderId(null);
+                        setProviderFilter("llm");
+                      }}
+                    >
+                      {t("settings_go_configure")}
+                    </PsButton>
+                  </>
+                )}
+              </div>
+            )}
+
             {activePolishSelection === "auto" && (
               <div className="ps-status-row" role="status">
                 {resolvedPolish.ready &&
@@ -1732,11 +1861,29 @@ export function SettingsPanelView({
             )}
 
             <div className="ps-field">
+              <span className="ps-label">
+                {t("prompt_opt_label_reasoning")}
+              </span>
+              <PsSegmented
+                value={activePolishConfig.reasoningEffort ?? "medium"}
+                options={[
+                  { value: "off", label: t("prompt_opt_reasoning_off") },
+                  { value: "low", label: t("prompt_opt_reasoning_low") },
+                  { value: "medium", label: t("prompt_opt_reasoning_medium") },
+                  { value: "high", label: t("prompt_opt_reasoning_high") },
+                ]}
+                onChange={(value) => {
+                  const effort = value as PromptOptimizationReasoningEffort;
+                  void rpc("promptOpt.saveConfig", {
+                    reasoningEffort: effort,
+                  }).then(() => loadUnifiedState());
+                }}
+              />
+            </div>
+
+            <div className="ps-field">
               <PsCheckbox
-                checked={
-                  (unified?.promptOptConfig ?? settings.promptOptimization.config)
-                    .includeVisualContext
-                }
+                checked={activePolishConfig.includeVisualContext}
                 onChange={(checked) => {
                   void rpc("promptOpt.saveConfig", {
                     includeVisualContext: checked,

@@ -41,6 +41,7 @@ export function AiGenApp() {
     "edit",
   );
   const [showSettings, setShowSettings] = useState(false);
+  const [showPromptOptSetupModal, setShowPromptOptSetupModal] = useState(false);
   const [settingsInitialTab, setSettingsInitialTab] =
     useState<SettingsTab>("providers");
   const [settingsInitialFilter, setSettingsInitialFilter] =
@@ -91,12 +92,28 @@ export function AiGenApp() {
       initialTab: SettingsTab = "providers",
       initialFilter: ProviderFilter = "all",
     ) => {
+      setShowPromptOptSetupModal(false);
       setSettingsInitialTab(initialTab);
       setSettingsInitialFilter(initialFilter);
       setShowSettings(true);
     },
     [],
   );
+
+  const handleRequirePromptOptSetup = useCallback(() => {
+    setShowPromptOptSetupModal(true);
+  }, []);
+
+  useEffect(() => {
+    if (!showPromptOptSetupModal) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setShowPromptOptSetupModal(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [showPromptOptSetupModal]);
 
   const handleUseAsReference = useCallback(
     (url: string, name?: string) => {
@@ -243,7 +260,7 @@ export function AiGenApp() {
                 pendingRef?.target === "edit" ? pendingRef : null
               }
               onConsumePendingRef={handleConsumePendingRef}
-              onOpenPromptOptSettings={() => openSettingsAt("providers", "llm")}
+              onRequirePromptOptSetup={handleRequirePromptOptSetup}
               miniDock={miniDock}
             />
           </div>
@@ -262,7 +279,7 @@ export function AiGenApp() {
                 pendingRef?.target === "generate" ? pendingRef : null
               }
               onConsumePendingRef={handleConsumePendingRef}
-              onOpenPromptOptSettings={() => openSettingsAt("providers", "llm")}
+              onRequirePromptOptSetup={handleRequirePromptOptSetup}
               miniDock={miniDock}
             />
           </div>
@@ -307,6 +324,48 @@ export function AiGenApp() {
 
       {snapshot.eraseState.adjustingSelection && (
         <EraseSelectionAdjustOverlay busy={snapshot.eraseState.busy} />
+      )}
+
+      {showPromptOptSetupModal && (
+        <div
+          className="ps-dialog-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="prompt-opt-setup-title"
+          onClick={() => setShowPromptOptSetupModal(false)}
+        >
+          <div
+            className="ps-dialog-card"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="ps-dialog-title" id="prompt-opt-setup-title">
+              {t("prompt_opt_setup_title")}
+            </div>
+            <div className="ps-dialog-body">{t("prompt_opt_setup_desc")}</div>
+            <div className="ps-dialog-actions">
+              <PsButton
+                variant="secondary"
+                size="sm"
+                onClick={() => setShowPromptOptSetupModal(false)}
+              >
+                {t("btn_cancel")}
+              </PsButton>
+              <PsButton
+                variant="primary"
+                size="sm"
+                onClick={() => {
+                  if (snapshot.settings.promptOptimization.recommendedCandidate) {
+                    openSettingsAt("defaults", "all");
+                  } else {
+                    openSettingsAt("providers", "llm");
+                  }
+                }}
+              >
+                {t("prompt_opt_setup_action")}
+              </PsButton>
+            </div>
+          </div>
+        </div>
       )}
 
       <PsToastHost />

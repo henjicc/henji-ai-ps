@@ -2,9 +2,11 @@ import { uxp } from "../../globals";
 import type { ComfyServerConfig } from "../../core/types/comfyui";
 import {
   PROMPT_OPTIMIZATION_PROVIDER_IDS,
+  PROMPT_OPTIMIZATION_REASONING_EFFORTS,
   type ConcreteLlmProviderId,
   type PromptOptimizationConfig,
   type PromptOptimizationProviderId,
+  type PromptOptimizationReasoningEffort,
 } from "../../core/prompt-optimization";
 import { sanitizeLogValue } from "../ai-sdk/logger";
 
@@ -506,20 +508,33 @@ export function setShowPriceEstimate(enabled: boolean): void {
 const PROMPT_OPTIMIZATION_CONFIG_KEY = "prompt_optimization_config";
 
 export const DEFAULT_PROMPT_OPTIMIZATION_CONFIG: PromptOptimizationConfig = {
-  providerId: "auto",
+  providerId: "none",
   modelId: "",
   baseUrl: "",
   includeVisualContext: true,
+  reasoningEffort: "medium",
 };
 
 const VALID_PROMPT_OPT_PROVIDERS = new Set<string>(
   PROMPT_OPTIMIZATION_PROVIDER_IDS,
 );
 
+const VALID_PROMPT_OPT_REASONING_EFFORTS = new Set<string>(
+  PROMPT_OPTIMIZATION_REASONING_EFFORTS,
+);
+
 function isPromptOptimizationProviderId(
   value: unknown,
 ): value is PromptOptimizationProviderId {
   return typeof value === "string" && VALID_PROMPT_OPT_PROVIDERS.has(value);
+}
+
+function isPromptOptimizationReasoningEffort(
+  value: unknown,
+): value is PromptOptimizationReasoningEffort {
+  return (
+    typeof value === "string" && VALID_PROMPT_OPT_REASONING_EFFORTS.has(value)
+  );
 }
 
 export function normalizeLlmBaseUrl(raw: string): string | null {
@@ -563,6 +578,12 @@ function isStoredPromptOptimizationConfig(
   ) {
     return false;
   }
+  if (
+    value.reasoningEffort !== undefined &&
+    !isPromptOptimizationReasoningEffort(value.reasoningEffort)
+  ) {
+    return false;
+  }
   return true;
 }
 
@@ -579,6 +600,9 @@ export function getPromptOptimizationConfig(): PromptOptimizationConfig {
     includeVisualContext:
       stored.includeVisualContext ??
       DEFAULT_PROMPT_OPTIMIZATION_CONFIG.includeVisualContext,
+    reasoningEffort:
+      stored.reasoningEffort ??
+      DEFAULT_PROMPT_OPTIMIZATION_CONFIG.reasoningEffort,
   };
 }
 
@@ -605,18 +629,32 @@ export function savePromptOptimizationConfig(
     patch.includeVisualContext !== undefined
       ? Boolean(patch.includeVisualContext)
       : current.includeVisualContext;
+  const reasoningEffort =
+    patch.reasoningEffort !== undefined &&
+    isPromptOptimizationReasoningEffort(patch.reasoningEffort)
+      ? patch.reasoningEffort
+      : current.reasoningEffort;
   const next: PromptOptimizationConfig = {
     providerId,
     modelId,
     baseUrl,
     includeVisualContext,
+    reasoningEffort,
   };
   local().setItem(PROMPT_OPTIMIZATION_CONFIG_KEY, JSON.stringify(next));
   return next;
 }
 
 export const KEY_REUSABLE_LLM_PROVIDERS: ReadonlySet<ConcreteLlmProviderId> =
-  new Set<ConcreteLlmProviderId>(["volcengine", "bailian"]);
+  new Set<ConcreteLlmProviderId>([
+    "apimart",
+    "kie",
+    "volcengine",
+    "bailian",
+    "fal",
+    "grsai",
+    "modelscope",
+  ]);
 
 export async function saveLlmApiKey(
   providerId: string,

@@ -7,6 +7,7 @@ import {
   type LlmChatMessageDto,
   type LlmChatRequestDto,
   type LlmContentPart,
+  type LlmReasoningConfig,
   type RuntimeContext,
   type Transport,
 } from "@henjicc/ai-sdk/llm/streaming";
@@ -17,6 +18,7 @@ import {
   type PromptGuideId,
   type PromptModelStyleId,
   type PromptOptimizationConfig,
+  type PromptOptimizationReasoningEffort,
   type PromptOptimizationTargetContext,
 } from "../../core/prompt-optimization";
 import {
@@ -40,6 +42,8 @@ export interface PromptOptRecommendedModel {
   id: string;
   label: string;
   supportsVision: boolean;
+  /** Low-cost, vision-capable Flash/Lite tier recommended for prompt polish. */
+  recommended?: boolean;
 }
 
 export interface PromptOptProviderPresetSummary {
@@ -52,6 +56,7 @@ export interface PromptOptProviderPresetSummary {
   supportsKeyReuse: boolean;
   requiresBaseUrl: boolean;
   optionalBaseUrl: boolean;
+  supportsModelDiscovery: boolean;
 }
 
 export type PromptOptResolutionFailureReason =
@@ -109,6 +114,7 @@ export interface ManagedLlmModelSummary {
   id: string;
   label: string;
   supportsVision: boolean;
+  recommended: boolean;
   enabled: boolean;
   removable: boolean;
 }
@@ -123,9 +129,20 @@ export interface ManagedLlmProviderSummary {
   baseUrlPlaceholder: string;
   requiresBaseUrl: boolean;
   optionalBaseUrl: boolean;
+  supportsModelDiscovery: boolean;
   apiKeyUrl: string;
   isDual: boolean;
   models: ManagedLlmModelSummary[];
+}
+
+export interface RecommendedPromptOptCandidate {
+  providerId: ConcreteLlmProviderId;
+  providerName: string;
+  modelId: string;
+  modelLabel: string;
+  supportsVision: boolean;
+  recommended: boolean;
+  baseUrl: string;
 }
 
 export interface OptimizePromptRunInput {
@@ -159,16 +176,102 @@ interface CuratedProviderSpec {
   discoveryProtocol: LlmApiProtocol;
   requiresBaseUrl?: boolean;
   optionalBaseUrl?: boolean;
+  supportsModelDiscovery?: boolean;
 }
 
 /**
- * Curated LLM provider catalog aligned with `@henjicc/ai-sdk@0.24.0` without
+ * Curated LLM provider catalog aligned with `@henjicc/ai-sdk@0.26.1` without
  * importing the full `@henjicc/ai-sdk/llm` barrel (which pulls non-UXP AI SDK
- * adapters). Actual request formatting, reasoning translation, endpoint
- * resolution, SSE streaming, and model discovery all delegate to
- * `@henjicc/ai-sdk/llm/streaming`.
+ * adapters). Actual request formatting, reasoning translation, multi-origin
+ * failover (APIMart / Grsai), SSE streaming, and model discovery all delegate
+ * to `@henjicc/ai-sdk/llm/streaming`.
+ *
+ * Note: `runLlmChatStream` supports OpenAI Chat Completions, OpenAI Responses,
+ * and Google Gemini (not `anthropic-messages`), so `claude-*` models on APIMart
+ * and KIE are intentionally excluded here.
  */
 const CURATED_PROVIDERS: readonly CuratedProviderSpec[] = [
+  {
+    id: "apimart",
+    displayName: "APIMart",
+    defaultModelId: "deepseek-v4.1-flash",
+    recommendedModels: [
+      {
+        id: "deepseek-v4.1-flash",
+        label: "DeepSeek V4.1 Flash",
+        supportsVision: true,
+        recommended: true,
+      },
+      {
+        id: "gpt-6-luna",
+        label: "GPT-6 Luna",
+        supportsVision: true,
+        recommended: true,
+      },
+      {
+        id: "gemini-3.8-flash",
+        label: "Gemini 3.8 Flash",
+        supportsVision: true,
+        recommended: true,
+      },
+      {
+        id: "gpt-6.1-terra",
+        label: "GPT-6.1 Terra",
+        supportsVision: true,
+      },
+      {
+        id: "gemini-4-hydrogen",
+        label: "Gemini 4 Hydrogen",
+        supportsVision: true,
+      },
+      {
+        id: "qwen4-max",
+        label: "Qwen4-Max",
+        supportsVision: true,
+      },
+    ],
+    apiKeyUrl: "https://apimart.ai/register?aff=cGPOZd",
+    baseUrlPlaceholder: "https://api.apimart.ai/v1",
+    discoveryProtocol: "openai-compatible",
+    optionalBaseUrl: true,
+  },
+  {
+    id: "kie",
+    displayName: "KIE",
+    defaultModelId: "deepseek-v4-1-flash",
+    recommendedModels: [
+      {
+        id: "deepseek-v4-1-flash",
+        label: "DeepSeek V4.1 Flash",
+        supportsVision: true,
+        recommended: true,
+      },
+      {
+        id: "gemini-3-8-flash",
+        label: "Gemini 3.8 Flash",
+        supportsVision: true,
+        recommended: true,
+      },
+      {
+        id: "gpt-6-1-terra",
+        label: "GPT-6.1 Terra",
+        supportsVision: true,
+      },
+      {
+        id: "gemini-4-hydrogen",
+        label: "Gemini 4 Hydrogen",
+        supportsVision: true,
+      },
+      {
+        id: "gpt-6-2-sol",
+        label: "GPT-6.2 Sol",
+        supportsVision: true,
+      },
+    ],
+    apiKeyUrl: "https://kie.ai?ref=eef20ef0b0595cad227d45b29c635f6c",
+    baseUrlPlaceholder: "https://api.kie.ai",
+    discoveryProtocol: "openai-responses",
+  },
   {
     id: "volcengine",
     displayName: "火山引擎（豆包）",
@@ -178,20 +281,29 @@ const CURATED_PROVIDERS: readonly CuratedProviderSpec[] = [
         id: "doubao-seed-2-1-lite-260915",
         label: "Doubao-Seed-2.1-Lite",
         supportsVision: true,
+        recommended: true,
       },
       {
         id: "doubao-seed-2-0-mini-260428",
         label: "Doubao-Seed-2.0-Mini",
         supportsVision: true,
+        recommended: true,
       },
       {
-        id: "doubao-seed-2-1-turbo-260628",
-        label: "Doubao-Seed-2.1-Turbo",
-        supportsVision: true,
-      },
-      {
-        id: "deepseek-v4-1-flash-261017",
+        id: "deepseek-v4-1-flash-261214",
         label: "DeepSeek V4.1 Flash (方舟)",
+        supportsVision: true,
+        recommended: true,
+      },
+      {
+        id: "glm-5-3-flash-260828",
+        label: "GLM-5.3-Flash (方舟)",
+        supportsVision: true,
+        recommended: true,
+      },
+      {
+        id: "doubao-seed-2-2-turbo-261215",
+        label: "Doubao-Seed-2.2-Turbo",
         supportsVision: true,
       },
       {
@@ -213,20 +325,29 @@ const CURATED_PROVIDERS: readonly CuratedProviderSpec[] = [
         id: "qwen3.8-flash",
         label: "Qwen3.8-Flash",
         supportsVision: true,
+        recommended: true,
       },
       {
         id: "qwen4-35b-a3b",
         label: "Qwen4-35B-A3B",
         supportsVision: true,
-      },
-      {
-        id: "qwen3.8-omni-flash",
-        label: "Qwen3.8-Omni-Flash",
-        supportsVision: true,
+        recommended: true,
       },
       {
         id: "deepseek-v4.1-flash",
         label: "DeepSeek V4.1 Flash (百炼)",
+        supportsVision: true,
+        recommended: true,
+      },
+      {
+        id: "MiniMax/MiniMax-M3.1-Flash",
+        label: "MiniMax-M3.1-Flash (百炼)",
+        supportsVision: true,
+        recommended: true,
+      },
+      {
+        id: "qwen3.8-omni-flash",
+        label: "Qwen3.8-Omni-Flash",
         supportsVision: true,
       },
       {
@@ -241,6 +362,118 @@ const CURATED_PROVIDERS: readonly CuratedProviderSpec[] = [
     optionalBaseUrl: true,
   },
   {
+    id: "grsai",
+    displayName: "Grsai",
+    defaultModelId: "gemini-3.5-flash-lite",
+    recommendedModels: [
+      {
+        id: "gemini-3.5-flash-lite",
+        label: "Gemini 3.5 Flash-Lite",
+        supportsVision: true,
+        recommended: true,
+      },
+      {
+        id: "gemini-3.8-flash",
+        label: "Gemini 3.8 Flash",
+        supportsVision: true,
+        recommended: true,
+      },
+      {
+        id: "gemini-3.1-flash-lite",
+        label: "Gemini 3.1 Flash-Lite",
+        supportsVision: true,
+        recommended: true,
+      },
+      {
+        id: "gpt-6.2-sol",
+        label: "GPT-6.2 Sol",
+        supportsVision: true,
+      },
+    ],
+    apiKeyUrl: "https://grsai.com/zh/dashboard/api-keys",
+    baseUrlPlaceholder: "https://grsaiapi.com/v1",
+    discoveryProtocol: "openai-compatible",
+    optionalBaseUrl: true,
+    supportsModelDiscovery: false,
+  },
+  {
+    id: "modelscope",
+    displayName: "魔搭（ModelScope）",
+    defaultModelId: "deepseek-ai/DeepSeek-V4.1-Flash-1214",
+    recommendedModels: [
+      {
+        id: "deepseek-ai/DeepSeek-V4.1-Flash-1214",
+        label: "DeepSeek V4.1 Flash",
+        supportsVision: true,
+        recommended: true,
+      },
+      {
+        id: "Qwen/Qwen4-35B-A3B",
+        label: "Qwen4-35B-A3B",
+        supportsVision: true,
+        recommended: true,
+      },
+      {
+        id: "Qwen/Qwen3.8-27B",
+        label: "Qwen3.8-27B",
+        supportsVision: true,
+        recommended: true,
+      },
+      {
+        id: "MiniMax/MiniMax-M3",
+        label: "MiniMax-M3",
+        supportsVision: true,
+      },
+      {
+        id: "moonshotai/Kimi-K3.1-Pro",
+        label: "Kimi K3.1 Pro",
+        supportsVision: true,
+      },
+    ],
+    apiKeyUrl: "https://modelscope.cn/my/myaccesstoken",
+    baseUrlPlaceholder: "https://api-inference.modelscope.cn/v1",
+    discoveryProtocol: "openai-compatible",
+  },
+  {
+    id: "fal",
+    displayName: "fal",
+    defaultModelId: "deepseek/deepseek-v4.1-flash",
+    recommendedModels: [
+      {
+        id: "deepseek/deepseek-v4.1-flash",
+        label: "DeepSeek V4.1 Flash",
+        supportsVision: true,
+        recommended: true,
+      },
+      {
+        id: "google/gemini-3.8-flash",
+        label: "Gemini 3.8 Flash",
+        supportsVision: true,
+        recommended: true,
+      },
+      {
+        id: "openai/gpt-6-luna",
+        label: "GPT-6 Luna",
+        supportsVision: true,
+        recommended: true,
+      },
+      {
+        id: "minimax/minimax-m3",
+        label: "MiniMax-M3",
+        supportsVision: true,
+      },
+      {
+        id: "openai/gpt-6-sol",
+        label: "GPT-6 Sol",
+        supportsVision: true,
+      },
+    ],
+    apiKeyUrl: "https://fal.ai/dashboard/keys",
+    baseUrlPlaceholder: "https://fal.run/openrouter/router/openai/v1",
+    discoveryProtocol: "openai-compatible",
+    supportsModelDiscovery: false,
+  },
+  {
     id: "deepseek",
     displayName: "DeepSeek",
     defaultModelId: "deepseek-flash",
@@ -249,6 +482,7 @@ const CURATED_PROVIDERS: readonly CuratedProviderSpec[] = [
         id: "deepseek-flash",
         label: "DeepSeek V4.1 Flash",
         supportsVision: true,
+        recommended: true,
       },
       {
         id: "deepseek-v4-pro",
@@ -261,6 +495,43 @@ const CURATED_PROVIDERS: readonly CuratedProviderSpec[] = [
     discoveryProtocol: "openai-compatible",
   },
   {
+    id: "google-ai-studio",
+    displayName: "Google AI Studio（Gemini）",
+    defaultModelId: "gemini-3.5-flash-lite",
+    recommendedModels: [
+      {
+        id: "gemini-3.5-flash-lite",
+        label: "Gemini 3.5 Flash-Lite",
+        supportsVision: true,
+        recommended: true,
+      },
+      {
+        id: "gemini-3.8-flash",
+        label: "Gemini 3.8 Flash",
+        supportsVision: true,
+        recommended: true,
+      },
+      {
+        id: "gemini-4-hydrogen",
+        label: "Gemini 4 Hydrogen",
+        supportsVision: true,
+      },
+      {
+        id: "gemini-helium",
+        label: "Gemini Helium",
+        supportsVision: true,
+      },
+      {
+        id: "gemini-4-neon",
+        label: "Gemini 4 Neon",
+        supportsVision: true,
+      },
+    ],
+    apiKeyUrl: "https://aistudio.google.com/apikey",
+    baseUrlPlaceholder: "https://generativelanguage.googleapis.com/v1beta",
+    discoveryProtocol: "google-gemini",
+  },
+  {
     id: "bigmodel",
     displayName: "智谱 GLM",
     defaultModelId: "glm-5.3-flash",
@@ -269,6 +540,13 @@ const CURATED_PROVIDERS: readonly CuratedProviderSpec[] = [
         id: "glm-5.3-flash",
         label: "GLM-5.3-Flash",
         supportsVision: true,
+        recommended: true,
+      },
+      {
+        id: "glm-5.3-flashx",
+        label: "GLM-5.3-FlashX",
+        supportsVision: true,
+        recommended: true,
       },
       {
         id: "glm-5v-turbo",
@@ -276,14 +554,14 @@ const CURATED_PROVIDERS: readonly CuratedProviderSpec[] = [
         supportsVision: true,
       },
       {
-        id: "glm-5.3",
-        label: "GLM-5.3",
-        supportsVision: false,
-      },
-      {
         id: "glm-5.4",
         label: "GLM-5.4",
         supportsVision: true,
+      },
+      {
+        id: "glm-5.3",
+        label: "GLM-5.3",
+        supportsVision: false,
       },
     ],
     apiKeyUrl: "https://bigmodel.cn/usercenter/proj-mgmt/apikeys",
@@ -299,16 +577,19 @@ const CURATED_PROVIDERS: readonly CuratedProviderSpec[] = [
         id: "deepseek-ai/DeepSeek-V4.1-Flash",
         label: "DeepSeek-V4.1-Flash",
         supportsVision: true,
+        recommended: true,
       },
       {
         id: "zai-org/GLM-5.3-Flash",
         label: "GLM-5.3-Flash",
         supportsVision: true,
+        recommended: true,
       },
       {
         id: "Qwen/Qwen3.8-27B",
         label: "Qwen3.8-27B",
         supportsVision: true,
+        recommended: true,
       },
       {
         id: "deepseek-ai/DeepSeek-V4-Pro",
@@ -329,6 +610,7 @@ const CURATED_PROVIDERS: readonly CuratedProviderSpec[] = [
         id: "mimo-v2.6-flash",
         label: "MiMo-V2.6-Flash",
         supportsVision: true,
+        recommended: true,
       },
       {
         id: "mimo-v2.6-pro",
@@ -349,6 +631,13 @@ const CURATED_PROVIDERS: readonly CuratedProviderSpec[] = [
         id: "MiniMax-M3.1-Flash",
         label: "MiniMax-M3.1-Flash",
         supportsVision: true,
+        recommended: true,
+      },
+      {
+        id: "DeepSeek-Flash",
+        label: "DeepSeek V4.1 Flash",
+        supportsVision: true,
+        recommended: true,
       },
       {
         id: "MiniMax-M3",
@@ -391,36 +680,6 @@ const CURATED_PROVIDERS: readonly CuratedProviderSpec[] = [
     discoveryProtocol: "openai-compatible",
   },
   {
-    id: "google-ai-studio",
-    displayName: "Google AI Studio（Gemini）",
-    defaultModelId: "gemini-3.5-flash-lite",
-    recommendedModels: [
-      {
-        id: "gemini-3.5-flash-lite",
-        label: "Gemini 3.5 Flash-Lite",
-        supportsVision: true,
-      },
-      {
-        id: "gemini-3.8-flash",
-        label: "Gemini 3.8 Flash",
-        supportsVision: true,
-      },
-      {
-        id: "gemini-4-hydrogen",
-        label: "Gemini 4 Hydrogen",
-        supportsVision: true,
-      },
-      {
-        id: "gemini-4-neon",
-        label: "Gemini 4 Neon",
-        supportsVision: true,
-      },
-    ],
-    apiKeyUrl: "https://aistudio.google.com/apikey",
-    baseUrlPlaceholder: "https://generativelanguage.googleapis.com/v1beta",
-    discoveryProtocol: "google-gemini",
-  },
-  {
     id: "groq",
     displayName: "GroqCloud",
     defaultModelId: "qwen/qwen3.8-27b",
@@ -429,6 +688,7 @@ const CURATED_PROVIDERS: readonly CuratedProviderSpec[] = [
         id: "qwen/qwen3.8-27b",
         label: "Qwen3.8-27B",
         supportsVision: true,
+        recommended: true,
       },
       {
         id: "openai/gpt-oss-20b",
@@ -462,28 +722,55 @@ const CURATED_BY_ID = new Map<ConcreteLlmProviderId, CuratedProviderSpec>(
 );
 
 /**
- * Cost-first provider routing order in `auto` mode when multiple LLM providers
- * have keys configured: prefer low-cost Flash/Lite providers such as DeepSeek
- * V4.1 Flash before higher-cost tiers.
+ * Vision-first, cost-first provider priority when recommending models or
+ * resolving explicit `auto` mode: favors DeepSeek Flash, Gemini Flash, and
+ * other low-cost Flash/Lite tiers with image input support.
  */
-const AUTO_LLM_PROVIDER_ORDER: readonly ConcreteLlmProviderId[] = [
+export const AUTO_LLM_PROVIDER_ORDER: readonly ConcreteLlmProviderId[] = [
   "deepseek",
+  "google-ai-studio",
+  "apimart",
+  "kie",
+  "grsai",
   "bigmodel",
   "mimo",
   "siliconflow",
-  "minimax",
-  "google-ai-studio",
-  "groq",
-  "kimi",
+  "modelscope",
+  "fal",
   "volcengine",
   "bailian",
+  "minimax",
+  "groq",
+  "kimi",
   "custom",
+];
+
+const AUTO_REUSABLE_PROVIDER_ORDER: readonly ConcreteLlmProviderId[] = [
+  "apimart",
+  "kie",
+  "grsai",
+  "volcengine",
+  "bailian",
+  "modelscope",
+  "fal",
 ];
 
 export const DEFAULT_PROMPT_OPT_REASONING = {
   enabled: true,
   effort: "medium",
 } as const;
+
+export function resolvePromptOptReasoningConfig(
+  effort?: PromptOptimizationReasoningEffort,
+): LlmReasoningConfig {
+  if (effort === "off") {
+    return { enabled: false, effort: "medium" };
+  }
+  if (effort === "low" || effort === "medium" || effort === "high") {
+    return { enabled: true, effort };
+  }
+  return { ...DEFAULT_PROMPT_OPT_REASONING };
+}
 
 const DEFAULT_OPTIMIZE_TIMEOUT_MS = 60_000;
 const DEFAULT_OPTIMIZE_MAX_OUTPUT_TOKENS = 8_192;
@@ -600,6 +887,7 @@ export function getPromptOptimizationProviderPresets(): PromptOptProviderPresetS
     supportsKeyReuse: KEY_REUSABLE_LLM_PROVIDERS.has(spec.id),
     requiresBaseUrl: Boolean(spec.requiresBaseUrl),
     optionalBaseUrl: Boolean(spec.optionalBaseUrl),
+    supportsModelDiscovery: spec.supportsModelDiscovery !== false,
   }));
 }
 
@@ -617,6 +905,7 @@ function buildModelsForProvider(
       id: item.id,
       label: item.label,
       supportsVision: item.supportsVision,
+      recommended: Boolean(item.recommended),
       enabled: !disabledSet.has(llmModelStorageKey(spec.id, item.id)),
       removable: false,
     });
@@ -630,6 +919,7 @@ function buildModelsForProvider(
       id: custom.id.trim(),
       label: custom.label.trim() || custom.id.trim(),
       supportsVision: custom.supportsVision !== false,
+      recommended: false,
       enabled: !disabledSet.has(llmModelStorageKey(spec.id, custom.id)),
       removable: true,
     });
@@ -667,11 +957,53 @@ export async function listManagedLlmProviders(
         baseUrlPlaceholder: spec.baseUrlPlaceholder,
         requiresBaseUrl: Boolean(spec.requiresBaseUrl),
         optionalBaseUrl: Boolean(spec.optionalBaseUrl),
+        supportsModelDiscovery: spec.supportsModelDiscovery !== false,
         apiKeyUrl: spec.apiKeyUrl,
         isDual: KEY_REUSABLE_LLM_PROVIDERS.has(spec.id),
         models,
       };
     }),
+  );
+}
+
+/**
+ * Pick the best ready model across configured & enabled LLM providers:
+ * strictly prioritizes vision-capable recommended Flash/Lite models,
+ * then other vision-capable models, then text-only models.
+ */
+export function findRecommendedPromptOptCandidate(
+  providers: readonly ManagedLlmProviderSummary[],
+): RecommendedPromptOptCandidate | null {
+  const byId = new Map(providers.map((p) => [p.id, p]));
+  const ordered = AUTO_LLM_PROVIDER_ORDER.map((id) => byId.get(id)).filter(
+    (p): p is ManagedLlmProviderSummary =>
+      Boolean(p && p.enabled && p.hasKey && (!p.requiresBaseUrl || p.baseUrl.trim())),
+  );
+
+  const pickTier = (
+    predicate: (model: ManagedLlmModelSummary) => boolean,
+  ): RecommendedPromptOptCandidate | null => {
+    for (const p of ordered) {
+      const match = p.models.find((m) => m.enabled && predicate(m));
+      if (match) {
+        return {
+          providerId: p.id,
+          providerName: p.displayName,
+          modelId: match.id,
+          modelLabel: match.label,
+          supportsVision: match.supportsVision,
+          recommended: match.recommended,
+          baseUrl: p.baseUrl,
+        };
+      }
+    }
+    return null;
+  };
+
+  return (
+    pickTier((m) => m.recommended && m.supportsVision) ??
+    pickTier((m) => m.supportsVision) ??
+    pickTier(() => true)
   );
 }
 
@@ -716,7 +1048,7 @@ export async function resolveEffectivePromptOptimizationTarget(
 
   const pickPreferredEnabledModel = (
     spec: CuratedProviderSpec,
-  ): string | null => {
+  ): ManagedLlmModelSummary | null => {
     const models = buildModelsForProvider(
       spec,
       disabledSet,
@@ -725,11 +1057,25 @@ export async function resolveEffectivePromptOptimizationTarget(
     if (models.length === 0) return null;
     if (spec.defaultModelId) {
       const preferred = models.find(
+        (m) =>
+          m.id.toLowerCase() === spec.defaultModelId.toLowerCase() &&
+          m.supportsVision,
+      );
+      if (preferred) return preferred;
+    }
+    const recommendedVision = models.find(
+      (m) => m.recommended && m.supportsVision,
+    );
+    if (recommendedVision) return recommendedVision;
+    const anyVision = models.find((m) => m.supportsVision);
+    if (anyVision) return anyVision;
+    if (spec.defaultModelId) {
+      const defaultNonVision = models.find(
         (m) => m.id.toLowerCase() === spec.defaultModelId.toLowerCase(),
       );
-      if (preferred) return preferred.id;
+      if (defaultNonVision) return defaultNonVision;
     }
-    return (models.find((m) => m.supportsVision) ?? models[0]).id;
+    return models[0];
   };
 
   const buildResolved = (
@@ -759,8 +1105,13 @@ export async function resolveEffectivePromptOptimizationTarget(
     };
   };
 
+  if (config.providerId === "none") {
+    return { ok: false, reason: "not_configured" };
+  }
+
   if (config.providerId === "auto") {
-    // 1. Prefer low-cost Flash/Lite providers that have a dedicated LLM API key saved.
+    // 1. Prefer low-cost vision-capable Flash/Lite providers with a dedicated LLM key.
+    let dedicatedFallback: ResolvedPromptOptTarget | null = null;
     for (const providerId of AUTO_LLM_PROVIDER_ORDER) {
       const spec = CURATED_BY_ID.get(providerId);
       if (!spec || !checkLlmEnabled(spec.id)) continue;
@@ -769,50 +1120,56 @@ export async function resolveEffectivePromptOptimizationTarget(
       const effectiveBaseUrl = readBaseUrl(spec.id) || config.baseUrl.trim();
       if (spec.id === "custom") {
         const pickedCustom =
-          config.modelId.trim() || pickPreferredEnabledModel(spec);
+          config.modelId.trim() || pickPreferredEnabledModel(spec)?.id;
         if (effectiveBaseUrl && pickedCustom) {
-          return buildResolved(
+          const candidate = buildResolved(
             "custom",
             pickedCustom,
             effectiveBaseUrl,
             dedicated,
             "dedicated",
           );
+          if (candidate.supportsVision) return candidate;
+          if (!dedicatedFallback) dedicatedFallback = candidate;
         }
         continue;
       }
       const picked = pickPreferredEnabledModel(spec);
       if (!picked) continue;
-      return buildResolved(
+      const candidate = buildResolved(
         spec.id,
-        picked,
+        picked.id,
         spec.optionalBaseUrl && effectiveBaseUrl ? effectiveBaseUrl : undefined,
         dedicated,
         "dedicated",
       );
+      if (candidate.supportsVision) return candidate;
+      if (!dedicatedFallback) dedicatedFallback = candidate;
     }
 
-    // 2. Otherwise seamlessly reuse an existing enabled image-generation key (Volcengine / Bailian).
-    for (const reusableId of ["volcengine", "bailian"] as const) {
+    // 2. Otherwise reuse an existing enabled dual-provider key (vision-first, cost-first).
+    let reusedFallback: ResolvedPromptOptTarget | null = null;
+    for (const reusableId of AUTO_REUSABLE_PROVIDER_ORDER) {
       if (!checkMainEnabled(reusableId)) continue;
       const mainKey = (await readMain(reusableId))?.trim();
       if (!mainKey) continue;
-      const spec = CURATED_BY_ID.get(reusableId)!;
+      const spec = CURATED_BY_ID.get(reusableId);
+      if (!spec) continue;
       const picked = pickPreferredEnabledModel(spec);
       if (!picked) continue;
       const effectiveBaseUrl = readBaseUrl(reusableId) || config.baseUrl.trim();
-      return buildResolved(
+      const candidate = buildResolved(
         reusableId,
-        picked,
-        reusableId === "bailian" && effectiveBaseUrl
-          ? effectiveBaseUrl
-          : undefined,
+        picked.id,
+        spec.optionalBaseUrl && effectiveBaseUrl ? effectiveBaseUrl : undefined,
         mainKey,
         "reused",
       );
+      if (candidate.supportsVision) return candidate;
+      if (!reusedFallback) reusedFallback = candidate;
     }
 
-    return { ok: false, reason: "not_configured" };
+    return dedicatedFallback ?? reusedFallback ?? { ok: false, reason: "not_configured" };
   }
 
   const providerId = config.providerId;
@@ -829,7 +1186,7 @@ export async function resolveEffectivePromptOptimizationTarget(
 
   const modelId =
     config.modelId.trim() ||
-    pickPreferredEnabledModel(spec) ||
+    pickPreferredEnabledModel(spec)?.id ||
     spec.defaultModelId;
   if (!modelId) {
     return { ok: false, reason: "missing_model", providerId };
@@ -949,7 +1306,7 @@ export async function optimizePromptWithLlm(
       ...(resolved.apiProtocol ? { apiProtocol: resolved.apiProtocol } : {}),
       ...(resolved.baseUrl ? { baseUrl: resolved.baseUrl } : {}),
       messages,
-      reasoning: { ...DEFAULT_PROMPT_OPT_REASONING },
+      reasoning: resolvePromptOptReasoningConfig(config.reasoningEffort),
       temperature: 0.4,
       maxOutputTokens: DEFAULT_OPTIMIZE_MAX_OUTPUT_TOKENS,
     };
@@ -1053,10 +1410,25 @@ export async function discoverPromptOptimizationModels(
   }
 
   const runtime = createLlmRuntimeContext(apiKey, deps);
-  return discoverModels(args.providerId, effectiveBaseUrl, runtime, {
-    apiProtocol: spec.discoveryProtocol,
-    requireCredential: true,
-    activeOnly: true,
-    timeoutMs: 15_000,
-  });
+  const discovered = await discoverModels(
+    args.providerId,
+    effectiveBaseUrl,
+    runtime,
+    {
+      apiProtocol: spec.discoveryProtocol,
+      requireCredential: true,
+      activeOnly: true,
+      timeoutMs: 15_000,
+    },
+  );
+  // `runLlmChatStream` does not support `anthropic-messages`; exclude Claude
+  // entries discovered from official APIMart/KIE gateways so users cannot pick
+  // a model that would always fail with PROTOCOL_UNSUPPORTED.
+  if (
+    !effectiveBaseUrl &&
+    (args.providerId === "apimart" || args.providerId === "kie")
+  ) {
+    return discovered.filter((item) => !/^claude[-/]/i.test(item.modelId));
+  }
+  return discovered;
 }
