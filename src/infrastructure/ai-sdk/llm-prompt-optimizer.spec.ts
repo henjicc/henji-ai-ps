@@ -8,11 +8,13 @@ import {
   DEFAULT_PROMPT_OPT_REASONING,
   ensureStreamReadableResponse,
   findRecommendedPromptOptCandidate,
+  formatPromptOptimizationError,
   getPromptOptimizationProviderPresets,
   listManagedLlmProviders,
   optimizePromptWithLlm,
   resolveEffectivePromptOptimizationTarget,
 } from "./llm-prompt-optimizer";
+import { installUxpMultipartCompatibility } from "./uxp-multipart";
 import type {
   PromptOptimizationConfig,
   PromptOptimizationTargetContext,
@@ -528,5 +530,89 @@ describe("optimizePromptWithLlm", () => {
       "https://api.apib.ai/v1/images/generations",
     );
     resetApiMartEndpointPreference();
+  });
+
+  it("serializes UXP multipart FormData when APIMart LLM uploads visual reference images", async () => {
+    resetApiMartEndpointPreference();
+    class FilenameDroppingFormData {
+      private values = new Map<string, string | Blob>();
+      append(name: string, value: string | Blob) {
+        this.values.set(name, value);
+      }
+      get(name: string) {
+        return this.values.get(name) ?? null;
+      }
+    }
+    vi.stubGlobal("FormData", FilenameDroppingFormData);
+    try {
+      installUxpMultipartCompatibility();
+      let uploadContentType = "";
+      let uploadBody: BodyInit | null | undefined;
+      let chatPayload: Record<string, unknown> | null = null;
+      const fetcher = vi.fn(async (url: string, init?: RequestInit) => {
+        if (url.includes("/v1/uploads/images")) {
+          const headers = new Headers(init?.headers);
+          uploadContentType = headers.get("content-type") ?? "";
+          uploadBody = init?.body;
+          return new Response(
+            JSON.stringify({ url: "https://cdn.apimart.example/ref.png" }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        chatPayload = JSON.parse(String(init?.body ?? "{}")) as Record<
+          string,
+          unknown
+        >;
+        return makeSseResponse([
+          'data: {"choices":[{"delta":{"content":"Clean wall without AC unit"},"finish_reason":"stop"}]}\n\n',
+          "data: [DONE]\n\n",
+        ]);
+      });
+
+      const res = await optimizePromptWithLlm(
+        {
+          requestId: "req-apimart-uxp-upload",
+          prompt: "移除空调外机",
+          target: SAMPLE_TARGET,
+          visualImages: ["data:image/png;base64,iVBORw0KGgo="],
+          configOverride: {
+            providerId: "apimart",
+            modelId: "deepseek-v4.1-flash",
+            baseUrl: "",
+            includeVisualContext: true,
+            reasoningEffort: "medium",
+          },
+        },
+        {
+          fetcher,
+          readLlmCredential: async () => ({
+            apiKey: "am-test-key",
+            source: "reused",
+          }),
+        },
+      );
+
+      expect(res.optimizedPrompt).toBe("Clean wall without AC unit");
+      expect(res.usedVisualContext).toBe(true);
+      expect(uploadContentType).toMatch(/^multipart\/form-data; boundary=/);
+      expect(uploadBody).toBeInstanceOf(ArrayBuffer);
+      const uploadBodyText = new TextDecoder().decode(
+        uploadBody as ArrayBuffer,
+      );
+      expect(uploadBodyText).toMatch(/name="file"; filename="image_[^"]+\.png"/);
+      expect(JSON.stringify(chatPayload)).toContain(
+        "https://cdn.apimart.example/ref.png",
+      );
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("formats serialized SDK provider_error JSON into a readable message", () => {
+    const raw =
+      '[provider_error]{"code":"upload_failed","category":"unknown","status":null,"retryable":false,"retryAfterMs":null,"providerId":"apimart","modelId":"deepseek-v4.1-flash","requestId":"r1","message":"模型供应商请求失败"}';
+    expect(formatPromptOptimizationError(new Error(raw), "润色失败")).toBe(
+      "模型供应商请求失败（upload_failed）",
+    );
   });
 });

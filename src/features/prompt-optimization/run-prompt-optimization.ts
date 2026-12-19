@@ -4,6 +4,7 @@ import type { EditControls } from "../edit/use-cases/run-edit-generation";
 import { getManifestEntryById } from "../../infrastructure/ai-sdk/model-manifest";
 import {
   cancelPromptOptimization,
+  formatPromptOptimizationError,
   optimizePromptWithLlm,
   resolveEffectivePromptOptimizationTarget,
 } from "../../infrastructure/ai-sdk/llm-prompt-optimizer";
@@ -220,11 +221,10 @@ export async function runPromptOptimization(
         message: t("prompt_opt_cancelled"),
       };
     }
-    const rawMsg = error instanceof Error ? error.message : String(error);
     return {
       ok: false,
       code: "error",
-      message: rawMsg || t("prompt_opt_failed"),
+      message: formatPromptOptimizationError(error, t("prompt_opt_failed")),
     };
   }
 }

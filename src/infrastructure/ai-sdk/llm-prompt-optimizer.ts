@@ -1,6 +1,7 @@
 import {
   cancelLlmChatTask,
   discoverModels,
+  parseModelProviderError,
   runLlmChatStream,
   type DiscoveredModelItem,
   type LlmApiProtocol,
@@ -36,7 +37,7 @@ import {
   type StoredCustomLlmModel,
 } from "../storage";
 import { createRedactingLogger, type UxpLogSink } from "./logger";
-import type { UxpFetch } from "./runtime";
+import { createUxpTransport, type UxpFetch } from "./runtime";
 
 export interface PromptOptRecommendedModel {
   id: string;
@@ -844,25 +845,39 @@ export function ensureStreamReadableResponse(response: Response): Response {
 }
 
 function createLlmTransport(fetcher: UxpFetch): Transport {
+  // Reuse UXP multipart serialization so SDK LLM media preprocessors
+  // (APIMart / KIE / Fal / ModelScope) send valid FormData bodies when
+  // visual context thumbnails are attached in Photoshop.
+  const baseTransport = createUxpTransport(fetcher);
   return {
     async fetch(url, init) {
-      const response = await fetcher(url, init);
+      const response = await baseTransport.fetch(url, init);
       return ensureStreamReadableResponse(response);
     },
   };
 }
 
 function createLlmRuntimeContext(
+  providerId: ConcreteLlmProviderId,
   apiKey: string,
   deps?: PromptOptimizationRuntimeDeps,
 ): RuntimeContext {
   const fetcher: UxpFetch =
     deps?.fetcher ?? ((url, init) => globalThis.fetch(url, init));
+  const readMain = deps?.readMainApiKey ?? getApiKey;
   return {
     transport: createLlmTransport(fetcher),
     credentials: {
-      async get(_scope, _providerId) {
-        return apiKey || undefined;
+      async get(scope, requestedProviderId) {
+        const reqPid = requestedProviderId?.trim().toLowerCase();
+        if (scope === "llm" || !reqPid || reqPid === providerId) {
+          return apiKey || undefined;
+        }
+        try {
+          return (await readMain(reqPid))?.trim() || undefined;
+        } catch {
+          return undefined;
+        }
       },
     },
     media: {
@@ -874,6 +889,21 @@ function createLlmRuntimeContext(
     },
     logger: deps?.logSink ? createRedactingLogger(deps.logSink) : undefined,
   };
+}
+
+export function formatPromptOptimizationError(
+  error: unknown,
+  fallback: string,
+): string {
+  const raw = error instanceof Error ? error.message : String(error ?? "");
+  const parsed = parseModelProviderError(raw);
+  if (parsed) {
+    const detail = parsed.status
+      ? `HTTP ${parsed.status}`
+      : parsed.code || undefined;
+    return detail ? `${parsed.message}（${detail}）` : parsed.message;
+  }
+  return raw.trim() || fallback;
 }
 
 export function getPromptOptimizationProviderPresets(): PromptOptProviderPresetSummary[] {
@@ -1311,7 +1341,11 @@ export async function optimizePromptWithLlm(
       maxOutputTokens: DEFAULT_OPTIMIZE_MAX_OUTPUT_TOKENS,
     };
 
-    const runtime = createLlmRuntimeContext(resolved.apiKey, deps);
+    const runtime = createLlmRuntimeContext(
+      resolved.providerId,
+      resolved.apiKey,
+      deps,
+    );
     let accumulated = "";
     const outcome = await runLlmChatStream(
       request,
@@ -1409,7 +1443,7 @@ export async function discoverPromptOptimizationModels(
     );
   }
 
-  const runtime = createLlmRuntimeContext(apiKey, deps);
+  const runtime = createLlmRuntimeContext(args.providerId, apiKey, deps);
   const discovered = await discoverModels(
     args.providerId,
     effectiveBaseUrl,
