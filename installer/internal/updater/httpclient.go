@@ -16,8 +16,20 @@ const (
 	maxRedirects     = 5
 )
 
+func isPrivateOrLoopbackHost(host string) bool {
+	h := strings.Trim(strings.ToLower(strings.TrimSpace(host)), "[]")
+	if h == "" || h == "localhost" || strings.HasSuffix(h, ".localhost") {
+		return true
+	}
+	if ip := net.ParseIP(h); ip != nil {
+		return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified()
+	}
+	return false
+}
+
 // NewSafeHTTPClient builds an HTTP client with explicit User-Agent, strict redirect cap,
-// and HTTPS downgrade prevention. When allowProxy is false, it forces direct connection.
+// HTTPS downgrade prevention, and redirect protection against loopback/private IPs.
+// When allowProxy is false, it forces direct connection.
 func NewSafeHTTPClient(connectTimeout, responseHeaderTimeout time.Duration, allowProxy bool, userAgent string) *http.Client {
 	if userAgent == "" {
 		userAgent = DefaultUserAgent
@@ -47,6 +59,9 @@ func NewSafeHTTPClient(connectTimeout, responseHeaderTimeout time.Duration, allo
 			prev := via[len(via)-1]
 			if prev.URL.Scheme == "https" && req.URL.Scheme != "https" {
 				return errors.New("拒绝从 HTTPS 重定向降级至非 HTTPS")
+			}
+			if prev.URL.Scheme == "https" && isPrivateOrLoopbackHost(req.URL.Hostname()) {
+				return fmt.Errorf("拒绝从 HTTPS 重定向至内网或本机地址 (%s)", req.URL.Hostname())
 			}
 			return nil
 		},

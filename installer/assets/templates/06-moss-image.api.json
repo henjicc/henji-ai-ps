@@ -266,19 +266,19 @@
       ],
       "edit_format": "Moss-Image-Edit",
       "image_strength": 1,
-      "images.image_1": [
+      "images.image_0": [
         "15",
         0
       ],
-      "images.image_2": [
+      "images.image_1": [
         "15",
         1
       ],
-      "images.image_3": [
+      "images.image_2": [
         "15",
         2
       ],
-      "images.image_4": [
+      "images.image_3": [
         "15",
         3
       ]
@@ -301,19 +301,19 @@
       "prompt": "worst quality, bad anatomy, watermark, jpeg artifacts",
       "edit_format": "Moss-Image-Edit",
       "image_strength": 1,
-      "images.image_1": [
+      "images.image_0": [
         "15",
         0
       ],
-      "images.image_2": [
+      "images.image_1": [
         "15",
         1
       ],
-      "images.image_3": [
+      "images.image_2": [
         "15",
         2
       ],
-      "images.image_4": [
+      "images.image_3": [
         "15",
         3
       ]

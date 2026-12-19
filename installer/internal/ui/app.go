@@ -57,16 +57,20 @@ type WorkflowReadiness struct {
 }
 
 type App struct {
-	Win     *mygo.Window
-	DevCfg  devsource.Config
-	Payload psdeploy.PayloadSource
-	Prefs   userprefs.Prefs
-	NoPrefs bool
+	Win                     *mygo.Window
+	DevCfg                  devsource.Config
+	Payload                 psdeploy.PayloadSource
+	Prefs                   userprefs.Prefs
+	NoPrefs                 bool
+	ReleaseSingleInstance   func()
+	ReacquireSingleInstance func()
 
-	ActiveTab     *mui.Signal[string] // "ps" | "comfy" | "models"
-	QueueOpen     *mui.Signal[bool]
-	DevDialogOpen *mui.Signal[bool]
-	DropHot       *mui.Signal[bool]
+	ActiveTab      *mui.Signal[string] // "ps" | "comfy" | "models"
+	QueueOpen      *mui.Signal[bool]
+	DevDialogOpen  *mui.Signal[bool]
+	OnboardingOpen *mui.Signal[bool]
+	ComfyGuideOpen *mui.Signal[bool]
+	DropHot        *mui.Signal[bool]
 
 	// Module A: Photoshop Plugin
 	PsInstances     *mui.Signal[[]psdetect.PSInstance]
@@ -98,8 +102,11 @@ type App struct {
 	LocalWfStatus     *mui.Signal[map[string]bridge.LocalWorkflowStatus]
 	FuzzyConfirmed    map[string]map[string]string
 	FuzzyDraft        map[string]*mui.Signal[string]
-	ModelsBusy        *mui.Signal[bool]
-	Downloads         *mui.Signal[[]DownloadItem]
+	ModelsBusy          *mui.Signal[bool]
+	Downloads           *mui.Signal[[]DownloadItem]
+	SyncConflictOpen    *mui.Signal[bool]
+	SyncConflictWf      *mui.Signal[manifest.WorkflowSpec]
+	SyncConflictMatches *mui.Signal[[]matcher.SlotMatchResult]
 
 	// Updater state (signed manifest via domestic domain + mirror fallback)
 	PluginUpdate      *mui.Signal[*updater.CheckResult]
@@ -111,7 +118,9 @@ type App struct {
 	UpdateStatusText  *mui.Signal[string]
 	UpdateError       *mui.Signal[string]
 
-	mu sync.Mutex
+	skipAutoScan     bool
+	silentUpdateOnce sync.Once
+	mu               sync.Mutex
 }
 
 var mirrorLabels = []string{
@@ -148,10 +157,12 @@ func NewApp(devCfg devsource.Config, payload psdeploy.PayloadSource, skipAutoSca
 		Payload:           payload,
 		Prefs:             prefs,
 		NoPrefs:           skipAutoScan,
-		ActiveTab:         mui.NewSignal("ps"),
-		QueueOpen:         mui.NewSignal(false),
-		DevDialogOpen:     mui.NewSignal(false),
-		DropHot:           mui.NewSignal(false),
+		ActiveTab:           mui.NewSignal("ps"),
+		QueueOpen:           mui.NewSignal(false),
+		DevDialogOpen:       mui.NewSignal(false),
+		OnboardingOpen:      mui.NewSignal(!skipAutoScan && !prefs.OnboardingDismissed),
+		ComfyGuideOpen:      mui.NewSignal(false),
+		DropHot:             mui.NewSignal(false),
 		PsInstances:       mui.NewSignalFunc[[]psdetect.PSInstance](nil, nil),
 		PsPreflight:       mui.NewSignal(psdetect.PreflightEnv{WebView2Available: true}),
 		CleanCcx:          mui.NewSignal(true),
@@ -175,10 +186,13 @@ func NewApp(devCfg devsource.Config, payload psdeploy.PayloadSource, skipAutoSca
 		WorkflowReadiness: mui.NewSignalFunc[map[string]WorkflowReadiness](map[string]WorkflowReadiness{}, nil),
 		PublishedWfs:      mui.NewSignalFunc[map[string]bool](map[string]bool{}, nil),
 		LocalWfStatus:     mui.NewSignalFunc[map[string]bridge.LocalWorkflowStatus](map[string]bridge.LocalWorkflowStatus{}, nil),
-		FuzzyConfirmed:    map[string]map[string]string{},
-		FuzzyDraft:        map[string]*mui.Signal[string]{},
-		ModelsBusy:        mui.NewSignal(false),
-		Downloads:         mui.NewSignalFunc[[]DownloadItem](nil, nil),
+		FuzzyConfirmed:      prefs.ConfirmedModelsCopy(),
+		FuzzyDraft:          map[string]*mui.Signal[string]{},
+		ModelsBusy:          mui.NewSignal(false),
+		Downloads:           mui.NewSignalFunc[[]DownloadItem](nil, nil),
+		SyncConflictOpen:    mui.NewSignal(false),
+		SyncConflictWf:      mui.NewSignalFunc[manifest.WorkflowSpec](manifest.WorkflowSpec{}, nil),
+		SyncConflictMatches: mui.NewSignalFunc[[]matcher.SlotMatchResult](nil, nil),
 		PluginUpdate:      mui.NewSignal[*updater.CheckResult](nil),
 		NodeUpdate:        mui.NewSignal[*updater.CheckResult](nil),
 		UpdateDialogOpen:  mui.NewSignal(false),
@@ -187,12 +201,12 @@ func NewApp(devCfg devsource.Config, payload psdeploy.PayloadSource, skipAutoSca
 		UpdateProgressPct: mui.NewSignal(0),
 		UpdateStatusText:  mui.NewSignal(""),
 		UpdateError:       mui.NewSignal(""),
+		skipAutoScan:      skipAutoScan,
 	}
 
 	if !skipAutoScan {
 		app.RefreshPS()
 		app.AutoDetectComfy()
-		app.scheduleSilentUpdateCheck()
 	} else {
 		app.RefreshWorkflowMatches()
 	}
@@ -331,6 +345,12 @@ func (a *App) View() {
 	c := mui.Current()
 	c.SetTheme(BuildDarkTheme())
 
+	if !a.skipAutoScan {
+		a.silentUpdateOnce.Do(func() {
+			a.scheduleSilentUpdateCheck(c)
+		})
+	}
+
 	root := mui.Row().
 		Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(ColCanvas)).
 		OnFileDragOver(func(over bool) { a.DropHot.Set(over) }).
@@ -357,6 +377,9 @@ func (a *App) View() {
 
 	a.renderUninstallDialog(c)
 	a.renderDownloadQueueDialog(c)
+	a.renderSyncConflictDialog(c)
+	a.renderComfyGuideDialog(c)
+	a.renderOnboardingDialog(c)
 	a.renderDevSourceDialog(c)
 	a.renderUpdateDialog(c)
 	mui.ToastViewport(func(v mui.Element) {})
@@ -486,9 +509,15 @@ func (a *App) renderRail(c *mui.Context) {
 						Children(func() {
 							mui.Dynamic(func() {
 								res := a.PluginUpdate.Get()
+								nodeRes := a.NodeUpdate.Get()
 								if res != nil && res.HasUpdate {
 									renderDot(ColBrand)
 									mui.Text("v" + AppVersion + " · 有新版").Style(s.FontSize(11), s.TextColor(ColBrand))
+									return
+								}
+								if nodeRes != nil && nodeRes.HasUpdate {
+									renderDot(ColBrand)
+									mui.Text("v" + AppVersion + " · 节点有新版").Style(s.FontSize(11), s.TextColor(ColBrand))
 									return
 								}
 								mui.Text("v" + AppVersion).Style(StMeta)
@@ -504,6 +533,16 @@ func (a *App) renderRail(c *mui.Context) {
 							Children(func() {
 								renderDot(ColWarning)
 								mui.Text("开发源").Style(s.FontSize(11), s.TextColor(ColTextMuted))
+							})
+					} else {
+						mui.Row().Style(
+							s.Align(s.Center), s.Gap(4), s.Padding(2, 6), s.Radius(4),
+							s.Cursor(s.CursorPointer), s.Hover(s.Background(ColSubtleFill)),
+						).
+							Tooltip("查看新手使用引导与单文件说明").
+							OnClick(func() { a.OnboardingOpen.Set(true) }).
+							Children(func() {
+								mui.Text("引导").Style(StMeta)
 							})
 					}
 				})

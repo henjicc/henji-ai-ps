@@ -33,6 +33,20 @@ func TestAllThreeModulesRenderWithoutPanic(t *testing.T) {
 		t.Fatal("expected Module C header, curated official model names, and open-in-ComfyUI action")
 	}
 
+	app.ComfyGuideOpen.Set(true)
+	tester.Frame()
+	if !tester.HasText("自定义 ComfyUI 工作流接入指南") {
+		t.Fatal("expected ComfyUI authoring guide dialog to render")
+	}
+	app.ComfyGuideOpen.Set(false)
+
+	app.OnboardingOpen.Set(true)
+	tester.Frame()
+	if !tester.HasText("欢迎使用 痕迹 AI · Photoshop 版") || !tester.HasText("单文件免安装") {
+		t.Fatal("expected first-launch single-file onboarding dialog to render")
+	}
+	app.OnboardingOpen.Set(false)
+
 	if len(WindowIconPNG()) == 0 {
 		t.Fatal("expected rasterized window icon PNG")
 	}

@@ -3,6 +3,7 @@
 package psdetect
 
 import (
+	"context"
 	"errors"
 	"os"
 	"os/exec"
@@ -10,6 +11,7 @@ import (
 	"sort"
 	"strings"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -203,9 +205,11 @@ func resolveWindowsShortcut(lnkPath string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	escaped := strings.ReplaceAll(abs, "'", "''")
-	script := "$s = New-Object -ComObject WScript.Shell; $s.CreateShortcut('" + escaped + "').TargetPath"
-	cmd := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	const script = "$s = New-Object -ComObject WScript.Shell; $s.CreateShortcut($env:HENJI_LNK_PATH).TargetPath"
+	cmd := exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script)
+	cmd.Env = append(os.Environ(), "HENJI_LNK_PATH="+abs)
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	out, err := cmd.Output()
 	if err != nil {

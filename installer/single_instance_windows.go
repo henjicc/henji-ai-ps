@@ -3,7 +3,9 @@
 package main
 
 import (
+	"sync"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -29,7 +31,34 @@ func acquireSingleInstance(windowTitle string) (release func(), ok bool) {
 	return acquireNamedSingleInstance(singleInstanceMutexName, windowTitle)
 }
 
+// acquireSingleInstanceWithHandoff retries briefly when launched right after a
+// self-update so the exiting old process can finish releasing the mutex cleanly.
+func acquireSingleInstanceWithHandoff(windowTitle string, waitHandoff bool) (func(), bool) {
+	attempts := 1
+	if waitHandoff {
+		attempts = 30
+	}
+	for i := 0; i < attempts; i++ {
+		if rel, ok := acquireNamedSingleInstanceNoFocus(singleInstanceMutexName); ok {
+			return rel, true
+		}
+		if i < attempts-1 {
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
+	focusExistingWindow(windowTitle)
+	return nil, false
+}
+
 func acquireNamedSingleInstance(mutexName, windowTitle string) (func(), bool) {
+	if rel, ok := acquireNamedSingleInstanceNoFocus(mutexName); ok {
+		return rel, true
+	}
+	focusExistingWindow(windowTitle)
+	return nil, false
+}
+
+func acquireNamedSingleInstanceNoFocus(mutexName string) (func(), bool) {
 	namePtr, err := windows.UTF16PtrFromString(mutexName)
 	if err != nil {
 		return func() {}, true
@@ -39,14 +68,16 @@ func acquireNamedSingleInstance(mutexName, windowTitle string) (func(), bool) {
 		if handle != 0 {
 			_ = windows.CloseHandle(handle)
 		}
-		focusExistingWindow(windowTitle)
 		return nil, false
 	}
 	if err != nil {
 		return func() {}, true
 	}
+	var once sync.Once
 	return func() {
-		_ = windows.CloseHandle(handle)
+		once.Do(func() {
+			_ = windows.CloseHandle(handle)
+		})
 	}, true
 }
 

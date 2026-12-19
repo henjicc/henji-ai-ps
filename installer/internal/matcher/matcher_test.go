@@ -72,3 +72,150 @@ func TestThreeTierWorkflowMatching(t *testing.T) {
 		t.Fatalf("expected confirmed slot to become TierMatched, got %+v", resAfter[0])
 	}
 }
+
+func TestArchitectureSafeFuzzyMatchingPreventsCrossFamilyTraps(t *testing.T) {
+	m, err := manifest.Load(devsource.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	modelsDir := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(modelsDir, "text_encoders"), 0o755)
+	_ = os.MkdirAll(filepath.Join(modelsDir, "clip"), 0o755)
+	_ = os.MkdirAll(filepath.Join(modelsDir, "diffusion_models"), 0o755)
+	_ = os.MkdirAll(filepath.Join(modelsDir, "unet"), 0o755)
+	_ = os.MkdirAll(filepath.Join(modelsDir, "vae"), 0o755)
+	_ = os.MkdirAll(filepath.Join(modelsDir, "upscale_models"), 0o755)
+
+	// Populate classic cross-family traps:
+	// 1) qwen3vl_4b must NEVER match pure qwen3_4b_lumina_te (Z-Image Turbo), while qwen_3_4b MUST match it.
+	// 2) qwen_3_4b must NEVER match qwen3vl_4b_te (Krea 2).
+	// 3) qwen_3_8b must NEVER match qwen3vl_8b_te (Ideogram / Qwen 2.1).
+	// 4) qwen_image_edit_2511 must NEVER match qwen21_turbo_unet (2+1 must not match 2511).
+	// 5) flux2-vae must NEVER match flux2_vae_small.
+	// 6) .pth upscale models must be indexed.
+	_ = os.WriteFile(filepath.Join(modelsDir, "text_encoders", "qwen3vl_4b_int8_convrot.safetensors"), []byte("1"), 0o644)
+	_ = os.WriteFile(filepath.Join(modelsDir, "clip", "qwen_3_4b.safetensors"), []byte("1"), 0o644)
+	_ = os.WriteFile(filepath.Join(modelsDir, "clip", "qwen_3_8b_fp8mixed.safetensors"), []byte("1"), 0o644)
+	_ = os.WriteFile(filepath.Join(modelsDir, "unet", "qwen_image_edit_2511_fp8mixed.safetensors"), []byte("1"), 0o644)
+	_ = os.WriteFile(filepath.Join(modelsDir, "unet", "z_image_turbo_bf16.safetensors"), []byte("1"), 0o644)
+	_ = os.WriteFile(filepath.Join(modelsDir, "vae", "flux2-vae.safetensors"), []byte("1"), 0o644)
+	_ = os.WriteFile(filepath.Join(modelsDir, "upscale_models", "RealESRGAN_x4plus.pth"), []byte("1"), 0o644)
+
+	idx := IndexLocalModels(modelsDir, "")
+
+	// Z-Image Turbo text encoder (qwen3_4b_lumina_te): must match ONLY qwen_3_4b.safetensors, NOT qwen3vl_4b!
+	resZ := MatchSingleModel(manifest.ModelSlot{NodeID: "3", Field: "clip_name", ModelID: "qwen3_4b_lumina_te"}, m.Models["qwen3_4b_lumina_te"], idx["text_encoders"])
+	if resZ.Tier != TierFuzzy {
+		t.Fatalf("expected TierFuzzy for qwen3_4b_lumina_te, got tier=%d bound=%q cands=%v", resZ.Tier, resZ.BoundPath, resZ.Candidates)
+	}
+	if len(resZ.Candidates) != 1 || resZ.Candidates[0] != "qwen_3_4b.safetensors" {
+		t.Fatalf("qwen3_4b_lumina_te must match ONLY qwen_3_4b.safetensors, got %v", resZ.Candidates)
+	}
+
+	// Qwen3-VL-8B text encoder: must NOT match pure qwen_3_8b_fp8mixed.safetensors
+	resVL8 := MatchSingleModel(manifest.ModelSlot{NodeID: "4", Field: "clip_name", ModelID: "qwen3vl_8b_te"}, m.Models["qwen3vl_8b_te"], idx["text_encoders"])
+	if resVL8.Tier != TierMissing {
+		t.Fatalf("qwen3vl_8b_te must NOT match pure qwen_3_8b, got tier=%d cands=%v", resVL8.Tier, resVL8.Candidates)
+	}
+
+	// Qwen 2.1 UNET: must NOT match qwen_image_edit_2511
+	resQ21 := MatchSingleModel(manifest.ModelSlot{NodeID: "2", Field: "unet_name", ModelID: "qwen21_turbo_unet"}, m.Models["qwen21_turbo_unet"], idx["diffusion_models"])
+	if resQ21.Tier != TierMissing {
+		t.Fatalf("qwen21_turbo_unet must NOT match 2511, got tier=%d cands=%v", resQ21.Tier, resQ21.Candidates)
+	}
+
+	// Flux2 VAE Small: must NOT match standard flux2-vae
+	resF2S := MatchSingleModel(manifest.ModelSlot{NodeID: "4", Field: "vae_name", ModelID: "flux2_vae_small"}, m.Models["flux2_vae_small"], idx["vae"])
+	if resF2S.Tier != TierMissing {
+		t.Fatalf("flux2_vae_small must NOT match standard flux2-vae, got tier=%d cands=%v", resF2S.Tier, resF2S.Candidates)
+	}
+
+	// RealESRGAN .pth exact match
+	resUp := MatchSingleModel(manifest.ModelSlot{NodeID: "2", Field: "model_name", ModelID: "realesrgan_x4plus"}, m.Models["realesrgan_x4plus"], idx["upscale_models"])
+	if resUp.Tier != TierMatched || resUp.BoundPath != "RealESRGAN_x4plus.pth" {
+		t.Fatalf("expected .pth exact match for realesrgan_x4plus, got %+v", resUp)
+	}
+}
+
+func TestRound1TokenizationNoLeaksAndCommunityAliases(t *testing.T) {
+	m, err := manifest.Load(devsource.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	modelsDir := t.TempDir()
+	for _, d := range []string{"text_encoders", "diffusion_models", "vae", "upscale_models"} {
+		_ = os.MkdirAll(filepath.Join(modelsDir, d), 0o755)
+	}
+	// Cross-family traps that MUST NOT match:
+	for _, p := range []string{
+		"text_encoders/qwen2_vl_4b_fp8_e4m3fn.safetensors",
+		"text_encoders/qwen2_4b_fp8_e4m3fn.safetensors",
+		"text_encoders/qwen2.5_vl_8b_fp8_e4m3fn.safetensors",
+		"text_encoders/qwen3.5_4b_fp8.safetensors",
+		"text_encoders/qwen3.5_vl_8b_fp8.safetensors",
+		"text_encoders/qwen3_vl_0.8b_fp8.safetensors",
+		"text_encoders/qwen_3_1.4b_bf16.safetensors",
+		"text_encoders/qwen3_0.6b_vl_fp8.safetensors",
+		"vae/qwen21_vae_fp16.safetensors",
+		"vae/flux_2_ae.safetensors",
+		"vae/sd15_ae2.safetensors",
+		"vae/minimax_h3_video_vae_fp16.safetensors",
+	} {
+		_ = os.WriteFile(filepath.Join(modelsDir, p), []byte("1"), 0o644)
+	}
+
+	idx := IndexLocalModels(modelsDir, "")
+	mustMiss := []struct {
+		subdir  string
+		modelID string
+	}{
+		{"text_encoders", "qwen3vl_4b_te"},
+		{"text_encoders", "qwen3_4b_lumina_te"},
+		{"text_encoders", "qwen3vl_8b_te"},
+		{"text_encoders", "qwen_3_06b_te"},
+		{"vae", "qwen_image_vae"},
+		{"vae", "flux_ae_vae"},
+		{"vae", "minimax_h3_vae"},
+	}
+	for _, tc := range mustMiss {
+		res := MatchSingleModel(manifest.ModelSlot{NodeID: "1", ModelID: tc.modelID}, m.Models[tc.modelID], idx[tc.subdir])
+		if res.Tier != TierMissing {
+			t.Fatalf("trap leak for %s: got tier=%d bound=%q cands=%v", tc.modelID, res.Tier, res.BoundPath, res.Candidates)
+		}
+	}
+
+	// Legitimate community naming aliases that MUST match:
+	goodDir := t.TempDir()
+	for _, d := range []string{"text_encoders", "diffusion_models", "vae", "upscale_models"} {
+		_ = os.MkdirAll(filepath.Join(goodDir, d), 0o755)
+	}
+	for _, p := range []string{
+		"diffusion_models/krea-2-turbo-bf16.safetensors",
+		"vae/flux-2-vae.safetensors",
+		"vae/flux_2_vae_small.safetensors",
+		"text_encoders/qwen25vl_7b_fp8.safetensors",
+		"text_encoders/qwen35_9b_bf16.safetensors",
+		"upscale_models/4x_RealESRGAN.pth",
+	} {
+		_ = os.WriteFile(filepath.Join(goodDir, p), []byte("1"), 0o644)
+	}
+	goodIdx := IndexLocalModels(goodDir, "")
+	mustMatch := []struct {
+		subdir  string
+		modelID string
+	}{
+		{"diffusion_models", "krea2_turbo_unet"},
+		{"vae", "flux2_vae"},
+		{"vae", "flux2_vae_small"},
+		{"text_encoders", "qwen25vl_7b_te"},
+		{"text_encoders", "qwen35_9b_te"},
+		{"upscale_models", "realesrgan_x4plus"},
+	}
+	for _, tc := range mustMatch {
+		res := MatchSingleModel(manifest.ModelSlot{NodeID: "1", ModelID: tc.modelID}, m.Models[tc.modelID], goodIdx[tc.subdir])
+		if res.Tier == TierMissing {
+			t.Fatalf("expected community alias to match %s, got TierMissing", tc.modelID)
+		}
+	}
+}

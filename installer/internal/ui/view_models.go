@@ -15,6 +15,7 @@ import (
 	"github.com/henjicc/henji-ai-ps/installer/internal/downloader"
 	"github.com/henjicc/henji-ai-ps/installer/internal/manifest"
 	"github.com/henjicc/henji-ai-ps/installer/internal/matcher"
+	"github.com/henjicc/henji-ai-ps/installer/internal/userprefs"
 )
 
 func (a *App) renderModelsModule(c *mui.Context) {
@@ -23,6 +24,9 @@ func (a *App) renderModelsModule(c *mui.Context) {
 		mui.Select(a.MirrorChoice, mirrorLabels).
 			Style(s.Width(164), s.Height(28)).
 			Tooltip("优先下载镜像，失败时自动切换备用源")
+		mui.Button("搭建指南").Style(StBtnSecondary).
+			Tooltip("查看自定义工作流与 PS 联动的节点配置要点").
+			OnClick(func() { a.ComfyGuideOpen.Set(true) })
 		mui.Button("刷新").Style(StBtnSecondary).
 			Tooltip("重新扫描本机与外部挂载的模型权重").
 			OnClick(func() {
@@ -115,6 +119,8 @@ func (a *App) renderModelsModule(c *mui.Context) {
 					comfyInst := a.ComfyInstance.Get()
 					pubMap := a.PublishedWfs.Get()
 					localSt := a.LocalWfStatus.Get()[wf.ID]
+					_, _, bannerFuzzyCnt, bannerMissingBytes := summarizeSlots(matches)
+					bannerAllReady := comfyInst != nil && bannerFuzzyCnt == 0 && bannerMissingBytes == 0
 
 					if comfyInst == nil {
 						mui.Row().Style(StNoticeSubtle, s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
@@ -130,15 +136,24 @@ func (a *App) renderModelsModule(c *mui.Context) {
 										Tooltip("独立打开官方新版模板，不影响你的原工作流").
 										Disabled(a.ModelsBusy.Get()).
 										OnClick(func() { a.previewUpdatedTemplate(c, *wf, matches) })
+									updateTip := "先备份当前文件到 痕迹AI/备份/，再替换为官方新版"
+									if !bannerAllReady {
+										updateTip = "请先补齐或确认所有必选模型权重后再更新同步"
+									}
 									mui.Button("备份并更新").Style(StBtnSecondary).
-										Tooltip("先备份当前文件到 痕迹AI/备份/，再替换为官方新版").
-										Disabled(a.ModelsBusy.Get()).
+										Tooltip(updateTip).
+										Disabled(a.ModelsBusy.Get() || !bannerAllReady).
 										OnClick(func() { a.resetWorkflowToOfficial(c, *wf, matches) })
 								})
 							} else {
 								renderStatusInline(ColLink, fmt.Sprintf("官方模板可升级至 v%d", localSt.LatestVersion))
+								updateTip := "升级本地工作流并同步最新模板到 PS"
+								if !bannerAllReady {
+									updateTip = "请先补齐或确认所有必选模型权重后再更新同步"
+								}
 								mui.Button("更新模板").Style(StBtnSecondary).
-									Disabled(a.ModelsBusy.Get()).
+									Tooltip(updateTip).
+									Disabled(a.ModelsBusy.Get() || !bannerAllReady).
 									OnClick(func() { a.resetWorkflowToOfficial(c, *wf, matches) })
 							}
 						})
@@ -259,6 +274,9 @@ func (a *App) renderModelSlotCard(c *mui.Context, wf manifest.WorkflowSpec, sm m
 
 	switch sm.Tier {
 	case matcher.TierMatched:
+		isConfirmedReuse := a.FuzzyConfirmed[wf.ID] != nil &&
+			a.FuzzyConfirmed[wf.ID][slotKey] != "" &&
+			strings.EqualFold(a.FuzzyConfirmed[wf.ID][slotKey], sm.BoundPath)
 		mui.Column().Style(s.Of(StCard, s.Padding(10, 14), s.Gap(4))).Children(func() {
 			mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
 				mui.Row().Style(s.Align(s.Center), s.Gap(8), s.Grow(1), s.Width(0)).Children(func() {
@@ -266,10 +284,24 @@ func (a *App) renderModelSlotCard(c *mui.Context, wf manifest.WorkflowSpec, sm m
 					mui.Text(sm.Model.Role).Style(StMeta)
 					mui.Text(sm.Model.Filename).Style(s.FontSize(12), s.TextColor(ColText), s.NoWrap(true)).TooltipTruncated()
 				})
-				mui.Text("已就绪").Style(StMeta)
+				mui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
+					if isConfirmedReuse {
+						mui.Button("更换").Style(StBtnGhost).
+							Tooltip("重新选择其他本机权重或下载推荐量化版").
+							OnClick(func() {
+								delete(a.FuzzyConfirmed[wf.ID], slotKey)
+								if !a.NoPrefs {
+									a.Prefs.SetConfirmedModel(wf.ID, slotKey, "")
+									_ = userprefs.Save(a.Prefs)
+								}
+								a.RefreshWorkflowMatches()
+							})
+					}
+					mui.Text("已就绪").Style(StMeta)
+				})
 			})
 			if sm.BoundPath != "" && sm.BoundPath != sm.Model.Filename {
-				mui.Text(sm.BoundPath).Style(s.Of(StPath, s.Padding(0, 0, 0, 14))).TooltipTruncated()
+				mui.Text("已复用：" + sm.BoundPath).Style(s.Of(StPath, s.Padding(0, 0, 0, 14))).TooltipTruncated()
 			}
 		})
 
@@ -283,6 +315,18 @@ func (a *App) renderModelSlotCard(c *mui.Context, wf manifest.WorkflowSpec, sm m
 			}
 			draftSig = mui.NewSignal(initial)
 			a.FuzzyDraft[draftKey] = draftSig
+		} else if len(sm.Candidates) > 0 {
+			cur := draftSig.Peek()
+			stillValid := false
+			for _, cand := range sm.Candidates {
+				if cand == cur {
+					stillValid = true
+					break
+				}
+			}
+			if !stillValid {
+				draftSig.Set(sm.Candidates[0])
+			}
 		}
 		mui.Column().Style(s.Of(StCard, s.Padding(10, 14), s.Gap(8))).Children(func() {
 			mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
@@ -304,6 +348,10 @@ func (a *App) renderModelSlotCard(c *mui.Context, wf manifest.WorkflowSpec, sm m
 						a.FuzzyConfirmed[wf.ID] = map[string]string{}
 					}
 					a.FuzzyConfirmed[wf.ID][slotKey] = chosen
+					if !a.NoPrefs {
+						a.Prefs.SetConfirmedModel(wf.ID, slotKey, chosen)
+						_ = userprefs.Save(a.Prefs)
+					}
 					a.RefreshWorkflowMatches()
 					c.Toast("已绑定 " + filepath.Base(chosen))
 				})
@@ -398,6 +446,33 @@ func (a *App) enqueueAllMissing(c *mui.Context, wf manifest.WorkflowSpec, matche
 	}
 }
 
+func validateModelDestPath(modelsDir, subdir, filename string) (string, error) {
+	fn := strings.TrimSpace(filename)
+	if fn == "" || strings.ContainsAny(fn, `/\`) || strings.Contains(fn, "..") {
+		return "", fmt.Errorf("非法的模型文件名：%q", filename)
+	}
+	absBase, err := filepath.Abs(modelsDir)
+	if err != nil {
+		return "", err
+	}
+	destPath := filepath.Clean(filepath.Join(absBase, filepath.FromSlash(subdir), fn))
+	rel, err := filepath.Rel(absBase, destPath)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("拒绝越界模型保存路径：%s", destPath)
+	}
+	return destPath, nil
+}
+
+func openSafeHTTPURL(c *mui.Context, raw string) {
+	u := strings.TrimSpace(raw)
+	low := strings.ToLower(u)
+	if !strings.HasPrefix(low, "http://") && !strings.HasPrefix(low, "https://") {
+		c.Toast("无效的服务地址（仅支持 http:// 或 https://）")
+		return
+	}
+	c.OpenURL(u)
+}
+
 func (a *App) enqueueSingleModel(c *mui.Context, sm matcher.SlotMatchResult) {
 	inst := a.ComfyInstance.Peek()
 	if inst == nil {
@@ -412,9 +487,46 @@ func (a *App) enqueueSingleModel(c *mui.Context, sm matcher.SlotMatchResult) {
 		return
 	}
 
-	destPath := filepath.Join(inst.ModelsDir, sm.Model.Subdir, sm.Model.Filename)
+	destPath, err := validateModelDestPath(inst.ModelsDir, sm.Model.Subdir, sm.Model.Filename)
+	if err != nil {
+		c.Toast(err.Error())
+		return
+	}
+	normDest := strings.ToLower(filepath.Clean(destPath))
+
+	// Hold `a.mu` across check-and-insert so rapid double-clicks can never launch
+	// two concurrent workers racing on the same `.part` file.
 	ctx, cancel := context.WithCancel(context.Background())
 	dlID := fmt.Sprintf("dl-%d-%s", time.Now().UnixNano(), sm.Slot.ModelID)
+
+	a.mu.Lock()
+	existing := a.Downloads.Peek()
+	for i, it := range existing {
+		if strings.ToLower(filepath.Clean(it.DestPath)) == normDest {
+			if it.Status == downloader.StatusDownloading || it.Status == downloader.StatusVerifying || it.Status == downloader.StatusQueued {
+				a.mu.Unlock()
+				cancel()
+				a.QueueOpen.Set(true)
+				c.Toast(sm.Model.Filename + " 已在下载队列中")
+				return
+			}
+			if it.Status == downloader.StatusPaused || it.Status == downloader.StatusFailed {
+				list := append([]DownloadItem(nil), existing...)
+				list[i].Status = downloader.StatusDownloading
+				list[i].Error = ""
+				list[i].ActiveMirror = sources[0].Provider
+				list[i].Cancel = cancel
+				resumeID := list[i].ID
+				resumeModel := list[i].ModelSpec
+				resumeDest := list[i].DestPath
+				a.Downloads.Set(list)
+				a.mu.Unlock()
+				a.QueueOpen.Set(true)
+				a.startDownloadWorker(c, ctx, cancel, resumeID, resumeModel, sources, resumeDest)
+				return
+			}
+		}
+	}
 
 	entry := DownloadItem{
 		ID:           dlID,
@@ -429,15 +541,13 @@ func (a *App) enqueueSingleModel(c *mui.Context, sm matcher.SlotMatchResult) {
 		Status:       downloader.StatusDownloading,
 		Cancel:       cancel,
 	}
-
-	a.mu.Lock()
-	cur := append([]DownloadItem(nil), a.Downloads.Peek()...)
+	cur := append([]DownloadItem(nil), existing...)
 	cur = append([]DownloadItem{entry}, cur...)
 	a.Downloads.Set(cur)
 	a.mu.Unlock()
 
 	a.QueueOpen.Set(true)
-	a.startDownloadWorker(c, ctx, dlID, sm.Model, sources, destPath)
+	a.startDownloadWorker(c, ctx, cancel, dlID, sm.Model, sources, destPath)
 }
 
 func (a *App) resumeDownloadItem(c *mui.Context, item DownloadItem) {
@@ -447,25 +557,51 @@ func (a *App) resumeDownloadItem(c *mui.Context, item DownloadItem) {
 		c.Toast("暂无可用镜像地址")
 		return
 	}
+
+	normDest := strings.ToLower(filepath.Clean(item.DestPath))
 	ctx, cancel := context.WithCancel(context.Background())
-	a.updateDownloadItem(item.ID, func(it *DownloadItem) {
-		it.Status = downloader.StatusDownloading
-		it.Error = ""
-		it.ActiveMirror = sources[0].Provider
-		it.Cancel = cancel
-	})
-	a.startDownloadWorker(c, ctx, item.ID, item.ModelSpec, sources, item.DestPath)
+
+	a.mu.Lock()
+	list := append([]DownloadItem(nil), a.Downloads.Peek()...)
+	targetIdx := -1
+	for i, it := range list {
+		if strings.ToLower(filepath.Clean(it.DestPath)) == normDest &&
+			(it.Status == downloader.StatusDownloading || it.Status == downloader.StatusVerifying) {
+			a.mu.Unlock()
+			cancel()
+			c.Toast(item.Filename + " 正在下载中")
+			return
+		}
+		if it.ID == item.ID {
+			targetIdx = i
+		}
+	}
+	if targetIdx < 0 {
+		a.mu.Unlock()
+		cancel()
+		return
+	}
+	list[targetIdx].Status = downloader.StatusDownloading
+	list[targetIdx].Error = ""
+	list[targetIdx].ActiveMirror = sources[0].Provider
+	list[targetIdx].Cancel = cancel
+	a.Downloads.Set(list)
+	a.mu.Unlock()
+
+	a.startDownloadWorker(c, ctx, cancel, item.ID, item.ModelSpec, sources, item.DestPath)
 }
 
 func (a *App) startDownloadWorker(
 	c *mui.Context,
 	ctx context.Context,
+	cancel context.CancelFunc,
 	dlID string,
 	model manifest.ModelSpec,
 	sources []manifest.ResolvedMirrorURL,
 	destPath string,
 ) {
 	go func() {
+		defer cancel()
 		err := downloader.DownloadWithFallback(ctx, downloader.Request{
 			Sources:      sources,
 			DestPath:     destPath,
@@ -496,12 +632,14 @@ func (a *App) startDownloadWorker(
 				a.updateDownloadItem(dlID, func(it *DownloadItem) {
 					it.Status = st
 					it.Error = msg
+					it.Cancel = nil
 				})
 				return
 			}
 			a.updateDownloadItem(dlID, func(it *DownloadItem) {
 				it.Status = downloader.StatusDone
 				it.Error = ""
+				it.Cancel = nil
 			})
 			a.RefreshWorkflowMatches()
 			c.Toast("下载完成：" + model.Filename)
@@ -550,25 +688,39 @@ func (a *App) openWorkflowInComfyUI(c *mui.Context, wf manifest.WorkflowSpec, ma
 	bridgeReady := inst.BridgeAvailable
 	storeDir := inst.WorkflowStoreDir
 
-	// Protect user-modified local workflows: never overwrite their file or PS bridge copy.
+	// Protect user-modified local workflows: keep custom nodes/layout intact,
+	// while still patching any newly confirmed local model bindings so ComfyUI never
+	// opens with stale missing-model alerts.
 	status := bridge.InspectLocalWorkflow(storeDir, wf)
 	if status.Exists && status.UserModified {
-		if running && endpoint != "" {
-			if bridgeReady {
-				if a.PublishedWfs.Peek()[wf.ID] {
-					c.OpenURL(endpoint + "/?henjicc_open=" + url.QueryEscape(wf.ID))
-				} else {
-					relPath := "workflows/痕迹AI/" + filepath.Base(status.Path)
-					c.OpenURL(endpoint + "/?henjicc_open_path=" + url.QueryEscape(relPath))
+		a.ModelsBusy.Set(true)
+		go func() {
+			_, _, patchErr := bridge.PatchLocalWorkflowModels(context.Background(), storeDir, endpoint, running, bridgeReady, wf, matches)
+			c.Post(func() {
+				a.ModelsBusy.Set(false)
+				if patchErr != nil {
+					c.Toast("更新本地模型绑定失败：" + patchErr.Error())
+					return
 				}
-				c.Toast("已打开你的工作流「" + wf.Name + "」（保存后自动同步到 PS）")
-			} else {
-				c.OpenURL(endpoint)
-				c.Toast("请在左侧打开「痕迹AI/" + wf.Name + "」")
-			}
-		} else {
-			c.Toast("已保留你的本地工作流「痕迹AI/" + wf.Name + "」")
-		}
+				a.RefreshWorkflowMatches()
+				if running && endpoint != "" {
+					if bridgeReady {
+						if a.PublishedWfs.Peek()[wf.ID] {
+							openSafeHTTPURL(c, endpoint+"/?henjicc_open="+url.QueryEscape(wf.ID))
+						} else {
+							relPath := "workflows/痕迹AI/" + filepath.Base(status.Path)
+							openSafeHTTPURL(c, endpoint+"/?henjicc_open_path="+url.QueryEscape(relPath))
+						}
+						c.Toast("已打开你的工作流「" + wf.Name + "」（已应用最新模型绑定，保存即同步 PS）")
+					} else {
+						openSafeHTTPURL(c, endpoint)
+						c.Toast("请在左侧打开「痕迹AI/" + wf.Name + "」")
+					}
+				} else {
+					c.Toast("已保留你的本地工作流并更新模型绑定")
+				}
+			})
+		}()
 		return
 	}
 
@@ -603,10 +755,10 @@ func (a *App) openWorkflowInComfyUI(c *mui.Context, wf manifest.WorkflowSpec, ma
 			a.RefreshWorkflowMatches()
 			if running && endpoint != "" {
 				if bridgeReady && pubErr == nil {
-					c.OpenURL(endpoint + "/?henjicc_open=" + url.QueryEscape(wf.ID))
+					openSafeHTTPURL(c, endpoint+"/?henjicc_open="+url.QueryEscape(wf.ID))
 					c.Toast("已在 ComfyUI 中打开「" + wf.Name + "」（保存即同步到 PS）")
 				} else {
-					c.OpenURL(endpoint)
+					openSafeHTTPURL(c, endpoint)
 					c.Toast("已导出至左侧工作流「痕迹AI/" + wf.Name + "」")
 				}
 			} else {
@@ -644,10 +796,10 @@ func (a *App) previewUpdatedTemplate(c *mui.Context, wf manifest.WorkflowSpec, m
 			}
 			if running && endpoint != "" {
 				if bridgeReady {
-					c.OpenURL(endpoint + "/?henjicc_open_path=" + url.QueryEscape(relPath))
+					openSafeHTTPURL(c, endpoint+"/?henjicc_open_path="+url.QueryEscape(relPath))
 					c.Toast(fmt.Sprintf("已独立打开官方新版 v%d（不影响原工作流）", ver))
 				} else {
-					c.OpenURL(endpoint)
+					openSafeHTTPURL(c, endpoint)
 					c.Toast("已导出新版预览至「" + relPath + "」")
 				}
 			} else {
@@ -679,7 +831,15 @@ func (a *App) resetWorkflowToOfficial(c *mui.Context, wf manifest.WorkflowSpec, 
 	go func() {
 		backedUp := false
 		if status.Exists && status.UserModified {
-			if p, bErr := bridge.BackupLocalWorkflowFile(storeDir, wf.Name); bErr == nil && p != "" {
+			p, bErr := bridge.BackupLocalWorkflowFile(storeDir, wf.Name)
+			if bErr != nil {
+				c.Post(func() {
+					a.ModelsBusy.Set(false)
+					c.Toast("备份原工作流失败，已中止覆盖：" + bErr.Error())
+				})
+				return
+			}
+			if p != "" {
 				backedUp = true
 			}
 		}
@@ -721,7 +881,10 @@ func (a *App) publishWorkflowToBridge(c *mui.Context, wf manifest.WorkflowSpec, 
 	storeDir := inst.WorkflowStoreDir
 	status := bridge.InspectLocalWorkflow(storeDir, wf)
 	if status.Exists && status.UserModified {
-		c.Toast("检测到本地已修改，请在 ComfyUI 中按 Ctrl+S 保存自动同步到 PS")
+		// Offer an explicit, frictionless choice instead of blocking with a dead-end toast.
+		a.SyncConflictWf.Set(wf)
+		a.SyncConflictMatches.Set(append([]matcher.SlotMatchResult(nil), matches...))
+		a.SyncConflictOpen.Set(true)
 		return
 	}
 
@@ -756,9 +919,76 @@ func (a *App) publishWorkflowToBridge(c *mui.Context, wf manifest.WorkflowSpec, 
 				return
 			}
 			a.RefreshWorkflowMatches()
-			c.Toast("已同步「" + wf.Name + "」到 PS")
+			c.Toast(fmt.Sprintf("已同步「%s」至 PS（v%d）", wf.Name, wf.EffectiveTemplateVersion()))
 		})
 	}()
+}
+
+func (a *App) patchLocalModelsAndSync(c *mui.Context, wf manifest.WorkflowSpec, matches []matcher.SlotMatchResult) {
+	inst := a.ComfyInstance.Peek()
+	if inst == nil {
+		return
+	}
+	storeDir := inst.WorkflowStoreDir
+	endpoint := a.ComfyEndpoint.Peek()
+	running := inst.Running
+	bridgeReady := inst.BridgeAvailable
+
+	a.ModelsBusy.Set(true)
+	go func() {
+		patchedUI, patchedBridge, err := bridge.PatchLocalWorkflowModels(context.Background(), storeDir, endpoint, running, bridgeReady, wf, matches)
+		c.Post(func() {
+			a.ModelsBusy.Set(false)
+			if err != nil {
+				c.Toast("同步模型绑定失败：" + err.Error())
+				return
+			}
+			a.RefreshWorkflowMatches()
+			if patchedBridge {
+				c.Toast("已将最新模型绑定同步到「" + wf.Name + "」（保留你的自定义修改）")
+			} else if patchedUI {
+				c.Toast("已更新本地工作流模型绑定；请在 ComfyUI 中按 Ctrl+S 同步到 PS")
+			} else {
+				c.Toast("未找到可更新的本地工作流文件，请点击「备份并更新」重建")
+			}
+		})
+	}()
+}
+
+func (a *App) renderSyncConflictDialog(c *mui.Context) {
+	mui.Dialog(a.SyncConflictOpen, func(panel mui.Element) {
+		panel.Style(
+			s.Width(480), s.Padding(18), s.Gap(12),
+			s.Background(ColCard), s.BorderWidth(1), s.BorderColor(ColBorderStrong), s.Radius(8),
+		)
+
+		wf := a.SyncConflictWf.Get()
+		matches := a.SyncConflictMatches.Get()
+		ver := wf.EffectiveTemplateVersion()
+
+		mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
+			mui.Text("同步「" + wf.Name + "」").Style(StTitle)
+			mui.Button("取消").Style(StBtnSecondary).OnClick(func() { a.SyncConflictOpen.Set(false) })
+		})
+
+		mui.Text("检测到本地 ComfyUI 工作流与当前官方模板存在差异（可能是你在 ComfyUI 里改过节点，或仍是早期模板）。请选择同步方式：").Style(StMuted)
+
+		mui.Column().Style(StSubCard, s.Gap(6)).Children(func() {
+			mui.Text(fmt.Sprintf("· 备份并更新为官方新版 v%d（推荐）：原文件自动备份至 痕迹AI/备份/，同时写入最新分辨率控制与已选模型并同步 PS。", ver)).Style(s.FontSize(11), s.TextColor(ColText))
+			mui.Text("· 仅同步模型绑定：保留你在 ComfyUI 中的自定义连线，仅更新模型文件名并同步到 PS。").Style(s.FontSize(11), s.TextColor(ColTextMuted))
+		})
+
+		mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.End), s.Gap(8)).Children(func() {
+			mui.Button("仅同步模型绑定").Style(StBtnSecondary).OnClick(func() {
+				a.SyncConflictOpen.Set(false)
+				a.patchLocalModelsAndSync(c, wf, matches)
+			})
+			mui.PrimaryButton(fmt.Sprintf("备份并更新至 v%d", ver)).Style(StBtnPrimary).OnClick(func() {
+				a.SyncConflictOpen.Set(false)
+				a.resetWorkflowToOfficial(c, wf, matches)
+			})
+		})
+	})
 }
 
 func summarizeSlots(matches []matcher.SlotMatchResult) (readyReq, totalReq, fuzzyReq int, missingBytes int64) {

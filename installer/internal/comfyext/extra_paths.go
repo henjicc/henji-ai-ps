@@ -10,9 +10,13 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
+
+var extraPathsMu sync.Mutex
 
 const managedSectionPrefix = "henji_external_"
 
@@ -39,6 +43,8 @@ var standardSubdirKeys = []string{
 
 // ListMountedModelDirs parses ComfyUI's extra_model_paths.yaml and summarizes configured roots.
 func ListMountedModelDirs(yamlPath string) ([]MountedModelDir, error) {
+	extraPathsMu.Lock()
+	defer extraPathsMu.Unlock()
 	doc, err := readExtraPathsMap(yamlPath)
 	if err != nil {
 		return nil, err
@@ -66,6 +72,8 @@ func ListMountedModelDirs(yamlPath string) ([]MountedModelDir, error) {
 // MountModelDir appends/updates a zero-copy external model root in extra_model_paths.yaml
 // while preserving all existing user-authored YAML sections.
 func MountModelDir(yamlPath, dirPath string) (string, error) {
+	extraPathsMu.Lock()
+	defer extraPathsMu.Unlock()
 	cleaned := strings.TrimSpace(strings.Trim(dirPath, `"`))
 	if cleaned == "" {
 		return "", errors.New("模型目录为空")
@@ -110,6 +118,8 @@ func MountModelDir(yamlPath, dirPath string) (string, error) {
 
 // UnmountModelDir removes a henji-managed section from extra_model_paths.yaml.
 func UnmountModelDir(yamlPath, sectionKey string) error {
+	extraPathsMu.Lock()
+	defer extraPathsMu.Unlock()
 	if !strings.HasPrefix(sectionKey, managedSectionPrefix) {
 		return errors.New("仅允许移除由痕迹 AI 挂载的外部目录条目")
 	}
@@ -223,14 +233,23 @@ func readExtraPathsMap(yamlPath string) (map[string]map[string]any, error) {
 }
 
 func writeExtraPathsMap(yamlPath string, doc map[string]map[string]any) error {
-	if err := os.MkdirAll(filepath.Dir(yamlPath), 0o755); err != nil {
+	dir := filepath.Dir(yamlPath)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
 	out, err := yaml.Marshal(doc)
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(yamlPath, out, 0o644)
+	tmp := filepath.Join(dir, fmt.Sprintf(".extra_model_paths.%d.tmp", time.Now().UnixNano()))
+	if err := os.WriteFile(tmp, out, 0o644); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, yamlPath); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
 }
 
 func countWeightFiles(root string) int {
@@ -240,7 +259,7 @@ func countWeightFiles(root string) int {
 			return nil
 		}
 		ext := strings.ToLower(filepath.Ext(d.Name()))
-		if ext == ".safetensors" || ext == ".gguf" || ext == ".ckpt" || ext == ".pt" {
+		if ext == ".safetensors" || ext == ".gguf" || ext == ".ckpt" || ext == ".pt" || ext == ".pth" || ext == ".bin" {
 			count++
 		}
 		return nil

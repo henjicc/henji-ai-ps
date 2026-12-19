@@ -312,6 +312,12 @@ func downloadPartWithResume(
 
 	openFlags := os.O_CREATE | os.O_WRONLY
 	if resp.StatusCode == http.StatusPartialContent && offset > 0 {
+		cr := strings.TrimSpace(resp.Header.Get("Content-Range"))
+		expectedPrefix := fmt.Sprintf("bytes %d-", offset)
+		if !strings.HasPrefix(strings.ToLower(cr), expectedPrefix) {
+			_ = os.Remove(partPath)
+			return fmt.Errorf("断点响应头 Content-Range 不匹配 (%s)", cr)
+		}
 		openFlags |= os.O_APPEND
 	} else {
 		offset = 0
@@ -322,7 +328,12 @@ func downloadPartWithResume(
 	if err != nil {
 		return err
 	}
-	defer f.Close()
+	closed := false
+	defer func() {
+		if !closed {
+			_ = f.Close()
+		}
+	}()
 
 	buf := make([]byte, 64*1024)
 	written := offset
@@ -331,6 +342,9 @@ func downloadPartWithResume(
 		n, rerr := resp.Body.Read(buf)
 		if n > 0 {
 			if written+int64(n) > expectedSize {
+				_ = f.Close()
+				closed = true
+				_ = os.Remove(partPath)
 				return fmt.Errorf("响应超出预期大小 (%d bytes)", expectedSize)
 			}
 			if _, werr := f.Write(buf[:n]); werr != nil {
@@ -349,6 +363,10 @@ func downloadPartWithResume(
 			return rerr
 		}
 	}
+	if err := f.Sync(); err != nil {
+		return err
+	}
+	closed = true
 	return f.Close()
 }
 
@@ -357,7 +375,7 @@ func VerifyAndLaunchInstaller(exePath string, expectedSHA string) error {
 	if err := VerifyFileSHA256(exePath, expectedSHA); err != nil {
 		return fmt.Errorf("启动前二次完整性校验失败：%w", err)
 	}
-	cmd := exec.Command(exePath)
+	cmd := exec.Command(exePath, "--after-update")
 	cmd.Dir = filepath.Dir(exePath)
 	return cmd.Start()
 }

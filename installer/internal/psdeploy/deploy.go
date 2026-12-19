@@ -88,12 +88,11 @@ func InstallFromPayload(pluginsDir string, payload PayloadSource) error {
 	hadExisting := false
 	if _, err := os.Stat(targetDir); err == nil {
 		if err := os.Rename(targetDir, backupDir); err != nil {
-			if rmErr := os.RemoveAll(targetDir); rmErr != nil {
-				return fmt.Errorf("无法清理旧版插件目录（请先关闭占用文件的进程）：%w", rmErr)
-			}
-		} else {
-			hadExisting = true
+			// Never fall back to destructive RemoveAll when rename fails (usually Photoshop is still running),
+			// otherwise partial deletion would leave a broken installation without a rollback backup.
+			return fmt.Errorf("无法替换旧版插件目录（请先关闭 Photoshop 后再重试）：%w", err)
 		}
+		hadExisting = true
 	}
 
 	if err := os.Rename(stagingDir, targetDir); err != nil {
@@ -167,7 +166,60 @@ func CleanCcxConflict(psJSONPath string) error {
 		return err
 	}
 	_ = os.WriteFile(psJSONPath+".bak", raw, 0o644)
-	return os.WriteFile(psJSONPath, out, 0o644)
+	tmp, err := os.CreateTemp(filepath.Dir(psJSONPath), ".PS.json.*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	if _, err := tmp.Write(out); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := os.Rename(tmpPath, psJSONPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	return nil
+}
+
+// ValidatePlanActionPaths verifies every elevated deployment target points to a
+// legitimate Photoshop `Plug-ins` directory or Adobe UXP `PS.json` file.
+func ValidatePlanActionPaths(plan OpPlan) error {
+	for _, act := range plan.Actions {
+		switch act.Kind {
+		case "install", "uninstall":
+			clean := filepath.Clean(strings.TrimSpace(act.PluginsDir))
+			if !filepath.IsAbs(clean) {
+				return fmt.Errorf("拒绝非绝对路径插件目录：%s", act.PluginsDir)
+			}
+			base := strings.ToLower(filepath.Base(clean))
+			if base != "plug-ins" && base != "plugins" {
+				return fmt.Errorf("拒绝非 Photoshop Plug-ins 目标目录：%s", act.PluginsDir)
+			}
+		case "clean_ccx":
+			clean := filepath.Clean(strings.TrimSpace(act.CcxPath))
+			if !filepath.IsAbs(clean) || !strings.EqualFold(filepath.Base(clean), "PS.json") {
+				return fmt.Errorf("拒绝非法的 PS.json 路径：%s", act.CcxPath)
+			}
+			normLower := strings.ToLower(filepath.ToSlash(clean))
+			if !strings.Contains(normLower, "/uxp/pluginsinfo/") {
+				return fmt.Errorf("拒绝非 Adobe UXP PluginsInfo 目录下的 PS.json：%s", act.CcxPath)
+			}
+		default:
+			return fmt.Errorf("未知操作类型：%s", act.Kind)
+		}
+	}
+	return nil
 }
 
 // ExecutePlan runs a batch of PS deployment operations directly in the current process.
@@ -228,16 +280,25 @@ func validateStagedManifest(dir string) error {
 	return nil
 }
 
+const (
+	maxPluginZipEntries    = 5000
+	maxPluginSingleFile    = 32 * 1024 * 1024
+	maxPluginTotalExtract  = 128 * 1024 * 1024
+)
+
 func extractPluginZip(zipBytes []byte, destDir string) error {
 	zr, err := zip.NewReader(bytes.NewReader(zipBytes), int64(len(zipBytes)))
 	if err != nil {
 		return err
 	}
+	if len(zr.File) > maxPluginZipEntries {
+		return fmt.Errorf("插件包条目数超出上限 (%d)", maxPluginZipEntries)
+	}
 
 	// Detect optional single top-level wrapper folder containing manifest.json.
 	stripPrefix := ""
 	for _, f := range zr.File {
-		norm := strings.TrimPrefix(filepath.ToSlash(f.Name), "./")
+		norm := strings.TrimPrefix(strings.ReplaceAll(f.Name, "\\", "/"), "./")
 		if norm == "manifest.json" {
 			stripPrefix = ""
 			break
@@ -255,17 +316,28 @@ func extractPluginZip(zipBytes []byte, destDir string) error {
 		return err
 	}
 
+	var totalExtracted int64
 	for _, f := range zr.File {
-		norm := strings.TrimPrefix(filepath.ToSlash(f.Name), "./")
+		if f.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("检测到不允许的符号链接 ZIP 条目：%s", f.Name)
+		}
+		norm := strings.TrimPrefix(strings.ReplaceAll(f.Name, "\\", "/"), "./")
+		if strings.HasPrefix(norm, "/") || strings.Contains(norm, ":") {
+			return fmt.Errorf("检测到越界 ZIP 路径：%s", f.Name)
+		}
 		if stripPrefix != "" {
 			if !strings.HasPrefix(norm, stripPrefix) {
 				continue
 			}
 			norm = strings.TrimPrefix(norm, stripPrefix)
 		}
+		nativeRel := filepath.FromSlash(norm)
+		if norm != "" && (filepath.IsAbs(nativeRel) || filepath.VolumeName(nativeRel) != "") {
+			return fmt.Errorf("检测到越界 ZIP 路径：%s", f.Name)
+		}
 		if norm == "" || strings.HasSuffix(norm, "/") {
 			if norm != "" {
-				target := filepath.Join(absDest, filepath.FromSlash(norm))
+				target := filepath.Join(absDest, nativeRel)
 				if !isSubpath(absDest, target) {
 					return fmt.Errorf("检测到越界 ZIP 路径：%s", f.Name)
 				}
@@ -276,7 +348,7 @@ func extractPluginZip(zipBytes []byte, destDir string) error {
 			continue
 		}
 
-		target := filepath.Join(absDest, filepath.FromSlash(norm))
+		target := filepath.Join(absDest, nativeRel)
 		if !isSubpath(absDest, target) {
 			return fmt.Errorf("检测到越界 ZIP 路径：%s", f.Name)
 		}
@@ -292,7 +364,7 @@ func extractPluginZip(zipBytes []byte, destDir string) error {
 			_ = rc.Close()
 			return err
 		}
-		_, copyErr := io.Copy(out, rc)
+		n, copyErr := io.Copy(out, io.LimitReader(rc, maxPluginSingleFile+1))
 		closeOutErr := out.Close()
 		_ = rc.Close()
 		if copyErr != nil {
@@ -300,6 +372,13 @@ func extractPluginZip(zipBytes []byte, destDir string) error {
 		}
 		if closeOutErr != nil {
 			return closeOutErr
+		}
+		if n > maxPluginSingleFile {
+			return fmt.Errorf("插件包单文件超出 32 MB 上限：%s", f.Name)
+		}
+		totalExtracted += n
+		if totalExtracted > maxPluginTotalExtract {
+			return fmt.Errorf("插件包总解压体积超出 128 MB 上限")
 		}
 	}
 	return nil

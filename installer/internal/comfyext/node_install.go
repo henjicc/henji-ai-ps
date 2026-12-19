@@ -20,12 +20,17 @@ import (
 	"github.com/henjicc/henji-ai-ps/installer/internal/updater"
 )
 
-// DefaultReleaseArchiveURLs only uses official release/source endpoints (never third-party public proxies).
+// DefaultReleaseArchiveURLs only lists the official release artifact URL (never mutable branches or third-party proxies).
 // Signed domestic mirror URLs are resolved dynamically from the Ed25519-verified node manifest.
 var DefaultReleaseArchiveURLs = []string{
 	"https://github.com/henjicc/ComfyUI-Henjicc/releases/latest/download/ComfyUI-Henjicc.zip",
-	"https://github.com/henjicc/ComfyUI-Henjicc/archive/refs/heads/main.zip",
 }
+
+const (
+	maxNodeArchiveEntries    = 5000
+	maxNodeSingleFileBytes   = 32 * 1024 * 1024
+	maxNodeTotalExtractBytes = 128 * 1024 * 1024
+)
 
 // InstallNodeOptions configures safe installation/updating of ComfyUI-Henjicc ONLY.
 type InstallNodeOptions struct {
@@ -71,15 +76,20 @@ func InstallOrUpdateNode(ctx context.Context, opts InstallNodeOptions) error {
 		urls := append([]string(nil), opts.ReleaseURLs...)
 		expectedSHA := strings.TrimSpace(opts.ExpectedSHA256)
 		if len(urls) == 0 {
-			if checkRes, err := updater.CheckNodeUpdate(ctx, "", nil); err == nil && checkRes != nil && checkRes.Asset != nil && len(checkRes.Asset.URLs) > 0 {
-				urls = append(urls, checkRes.Asset.URLs...)
-				if expectedSHA == "" {
-					expectedSHA = strings.TrimSpace(checkRes.Asset.SHA256)
+			checkRes, cerr := updater.CheckNodeUpdate(ctx, "", nil)
+			if cerr != nil || checkRes == nil || checkRes.Asset == nil || len(checkRes.Asset.URLs) == 0 {
+				if cerr != nil {
+					return fmt.Errorf("无法获取经签名校验的 ComfyUI-Henjicc 节点清单（已阻止无校验回退）：%w", cerr)
 				}
+				return errors.New("节点签名清单中缺少可用下载地址（已阻止无校验回退）")
 			}
-			if len(urls) == 0 {
-				urls = DefaultReleaseArchiveURLs
+			urls = append(urls, checkRes.Asset.URLs...)
+			if expectedSHA == "" {
+				expectedSHA = strings.TrimSpace(checkRes.Asset.SHA256)
 			}
+		}
+		if expectedSHA == "" {
+			return errors.New("节点包缺少 SHA-256 校验值，已拒绝安装未校验压缩包")
 		}
 		zipBytes, err := downloadFirstArchive(ctx, urls, expectedSHA)
 		if err != nil {
@@ -98,12 +108,11 @@ func InstallOrUpdateNode(ctx context.Context, opts InstallNodeOptions) error {
 	hadOld := false
 	if _, err := os.Stat(targetDir); err == nil {
 		if err := os.Rename(targetDir, backupDir); err != nil {
-			if rmErr := os.RemoveAll(targetDir); rmErr != nil {
-				return fmt.Errorf("无法替换旧节点目录（请确认 ComfyUI 未占用文件）：%w", rmErr)
-			}
-		} else {
-			hadOld = true
+			// Never fall back to destructive RemoveAll when rename fails (usually file locked by running ComfyUI),
+			// otherwise partial deletion would corrupt the working installation without a rollback backup.
+			return fmt.Errorf("无法替换旧节点目录（请先关闭正在运行的 ComfyUI 再重试）：%w", err)
 		}
+		hadOld = true
 	}
 
 	if err := os.Rename(stagingDir, targetDir); err != nil {
@@ -124,6 +133,10 @@ func downloadFirstArchive(ctx context.Context, urls []string, expectedSHA string
 	for _, u := range urls {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
+		}
+		if err := updater.ValidateTrustedHTTPSURL(u); err != nil {
+			lastErr = fmt.Errorf("拒绝不可信的节点下载地址：%w", err)
+			continue
 		}
 		resp, err := updater.DoWithProxyFallback(
 			ctx,
@@ -173,9 +186,12 @@ func extractNodeArchive(zipBytes []byte, destDir string) error {
 	if err != nil {
 		return err
 	}
+	if len(zr.File) > maxNodeArchiveEntries {
+		return fmt.Errorf("压缩包条目数超出上限 (%d)", maxNodeArchiveEntries)
+	}
 	prefix := ""
 	for _, f := range zr.File {
-		norm := strings.TrimPrefix(filepath.ToSlash(f.Name), "./")
+		norm := strings.TrimPrefix(strings.ReplaceAll(f.Name, "\\", "/"), "./")
 		if strings.HasSuffix(norm, "/pyproject.toml") {
 			cand := strings.TrimSuffix(norm, "pyproject.toml")
 			if prefix == "" || len(cand) < len(prefix) {
@@ -187,8 +203,15 @@ func extractNodeArchive(zipBytes []byte, destDir string) error {
 	if err != nil {
 		return err
 	}
+	var totalExtracted int64
 	for _, f := range zr.File {
-		norm := strings.TrimPrefix(filepath.ToSlash(f.Name), "./")
+		if f.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("压缩包包含不允许的符号链接条目：%s", f.Name)
+		}
+		norm := strings.TrimPrefix(strings.ReplaceAll(f.Name, "\\", "/"), "./")
+		if strings.HasPrefix(norm, "/") || strings.Contains(norm, ":") {
+			return fmt.Errorf("越界压缩包路径：%s", f.Name)
+		}
 		if prefix != "" {
 			if !strings.HasPrefix(norm, prefix) {
 				continue
@@ -198,7 +221,11 @@ func extractNodeArchive(zipBytes []byte, destDir string) error {
 		if norm == "" || strings.HasPrefix(norm, ".git/") || strings.HasPrefix(norm, ".local") {
 			continue
 		}
-		target := filepath.Join(absDest, filepath.FromSlash(norm))
+		nativeRel := filepath.FromSlash(norm)
+		if filepath.IsAbs(nativeRel) || filepath.VolumeName(nativeRel) != "" {
+			return fmt.Errorf("越界压缩包路径：%s", f.Name)
+		}
+		target := filepath.Join(absDest, nativeRel)
 		rel, err := filepath.Rel(absDest, target)
 		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 			return fmt.Errorf("越界压缩包路径：%s", f.Name)
@@ -221,7 +248,7 @@ func extractNodeArchive(zipBytes []byte, destDir string) error {
 			_ = rc.Close()
 			return err
 		}
-		_, cerr := io.Copy(out, rc)
+		n, cerr := io.Copy(out, io.LimitReader(rc, maxNodeSingleFileBytes+1))
 		closeErr := out.Close()
 		_ = rc.Close()
 		if cerr != nil {
@@ -229,6 +256,13 @@ func extractNodeArchive(zipBytes []byte, destDir string) error {
 		}
 		if closeErr != nil {
 			return closeErr
+		}
+		if n > maxNodeSingleFileBytes {
+			return fmt.Errorf("压缩包单文件体积超出 32 MB 上限：%s", f.Name)
+		}
+		totalExtracted += n
+		if totalExtracted > maxNodeTotalExtractBytes {
+			return fmt.Errorf("压缩包总解压体积超出 128 MB 上限")
 		}
 	}
 	return nil

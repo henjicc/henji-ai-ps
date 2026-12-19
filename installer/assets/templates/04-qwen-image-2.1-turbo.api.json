@@ -362,11 +362,23 @@
       "title": "VAE Decode"
     }
   },
+  "33": {
+    "class_type": "SplitImageWithAlpha",
+    "inputs": {
+      "image": [
+        "21",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "Strip Qwen 2.1 VAE Alpha (RGBA -> RGB)"
+    }
+  },
   "22": {
     "class_type": "Ideogram46Snapback",
     "inputs": {
       "image": [
-        "21",
+        "33",
         0
       ],
       "reference": [
@@ -394,7 +406,7 @@
         2
       ],
       "on_false": [
-        "21",
+        "33",
         0
       ],
       "on_true": [

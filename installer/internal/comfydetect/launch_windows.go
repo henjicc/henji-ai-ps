@@ -3,12 +3,15 @@
 package comfydetect
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -21,39 +24,46 @@ var (
 
 // Launch starts ComfyUI using the detected or user-chosen launcher in an independent
 // process/console window so closing the installer never terminates ComfyUI.
+// Never invokes `cmd.exe /c start` so paths containing `&`, `|`, `^`, or `%VAR%`
+// cannot inject shell commands.
 func Launch(launcher LauncherCandidate) error {
-	target := strings.TrimSpace(launcher.Path)
-	if target == "" {
+	target := filepath.Clean(strings.TrimSpace(launcher.Path))
+	if target == "" || target == "." {
 		return errors.New("未指定 ComfyUI 启动入口")
 	}
-	workDir := strings.TrimSpace(launcher.WorkDir)
-	if workDir == "" {
+	st, err := os.Stat(target)
+	if err != nil || st.IsDir() {
+		return fmt.Errorf("ComfyUI 启动文件不存在：%s", target)
+	}
+	workDir := filepath.Clean(strings.TrimSpace(launcher.WorkDir))
+	if workDir == "" || workDir == "." {
 		workDir = filepath.Dir(target)
 	}
 
 	switch launcher.Kind {
 	case "script":
-		// Open user's .bat/.cmd in a fresh normal console window rooted at workDir.
-		cmd := exec.Command("cmd.exe", "/c", "start", "", "/D", workDir, target)
-		cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
-		return cmd.Start()
+		// Launch .bat/.cmd via ShellExecuteW directly (identical to Explorer double-click,
+		// without passing unescaped paths through `cmd.exe /c start`).
+		return shellOpen(target, "", workDir)
 
 	case "ps1":
 		shellExe := "powershell.exe"
 		if p, err := exec.LookPath("pwsh.exe"); err == nil && p != "" {
 			shellExe = p
 		}
-		cmd := exec.Command("cmd.exe", "/c", "start", "", "/D", workDir, shellExe, "-NoExit", "-ExecutionPolicy", "Bypass", "-File", target)
-		cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+		cmd := exec.Command(shellExe, "-NoExit", "-ExecutionPolicy", "Bypass", "-File", target)
+		cmd.Dir = workDir
+		cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NEW_CONSOLE}
 		return cmd.Start()
 
 	case "python":
-		args := []string{"/c", "start", "", "/D", workDir, target, "main.py"}
+		args := []string{"main.py"}
 		if strings.Contains(strings.ToLower(target), "python_embeded") {
 			args = append(args, "--windows-standalone-build")
 		}
-		cmd := exec.Command("cmd.exe", args...)
-		cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+		cmd := exec.Command(target, args...)
+		cmd.Dir = workDir
+		cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NEW_CONSOLE}
 		return cmd.Start()
 
 	default:
@@ -62,13 +72,17 @@ func Launch(launcher LauncherCandidate) error {
 	}
 }
 
-// OpenFolder opens dir in Windows Explorer.
+// OpenFolder opens dir in Windows Explorer after validating it is a real directory.
 func OpenFolder(dir string) error {
 	clean := filepath.Clean(strings.TrimSpace(dir))
-	if clean == "" {
+	if clean == "" || clean == "." {
 		return errors.New("目录为空")
 	}
-	return shellOpen("explorer.exe", clean, clean)
+	st, err := os.Stat(clean)
+	if err != nil || !st.IsDir() {
+		return fmt.Errorf("目标目录不存在：%s", clean)
+	}
+	return shellOpen(clean, "", "")
 }
 
 func resolveShortcut(lnkPath string) (string, error) {
@@ -76,9 +90,11 @@ func resolveShortcut(lnkPath string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	escaped := strings.ReplaceAll(abs, "'", "''")
-	script := "$s = New-Object -ComObject WScript.Shell; $s.CreateShortcut('" + escaped + "').TargetPath"
-	cmd := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	const script = "$s = New-Object -ComObject WScript.Shell; $s.CreateShortcut($env:HENJI_LNK_PATH).TargetPath"
+	cmd := exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script)
+	cmd.Env = append(os.Environ(), "HENJI_LNK_PATH="+abs)
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	out, err := cmd.Output()
 	if err != nil {

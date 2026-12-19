@@ -161,3 +161,149 @@ func TestBuildAndPublishAllElevenCuratedWorkflows(t *testing.T) {
 		t.Fatalf("expected 11 offline published files, got %d", len(published))
 	}
 }
+
+func TestCanonicalUIWorkflowHashIgnoresFrontendNoiseAndPatchesModels(t *testing.T) {
+	m, err := manifest.Load(devsource.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var zWf manifest.WorkflowSpec
+	for _, wf := range m.Workflows {
+		if wf.ID == "henji_z_image_turbo" {
+			zWf = wf
+			break
+		}
+	}
+	tmpl, err := manifest.LoadTemplateJSON(zWf, devsource.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	uiRaw, err := manifest.LoadUIWorkflowJSON(zWf, devsource.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkg, err := BuildWorkflowPackage(zWf, tmpl, uiRaw, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	uiWf := pkg["uiWorkflow"].(map[string]any)
+
+	baseDir := t.TempDir()
+	storeDir := filepath.Join(baseDir, "user", "default", "henjicc", "ps_workflows")
+	exportedPath, err := ExportUIWorkflowFile(storeDir, zWf.Name, uiWf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	RecordExportedTemplateState(storeDir, zWf, uiWf)
+	if err := PublishOffline(storeDir, pkg); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate ComfyUI frontend adding localized_name, widgets_values_named, order, and camera zoom.
+	rawBytes, _ := os.ReadFile(exportedPath)
+	var opened map[string]any
+	_ = json.Unmarshal(rawBytes, &opened)
+	nodes := opened["nodes"].([]any)
+	firstNode := nodes[0].(map[string]any)
+	firstNode["order"] = 99
+	firstNode["pos"] = []any{123, 456}
+	firstNode["widgets_values_named"] = map[string]any{"unet_name": "z_image_turbo_int8_convrot.safetensors"}
+	opened["extra"].(map[string]any)["ds"] = map[string]any{"scale": 1.25, "offset": []any{10, 20}}
+	mutatedRaw, _ := json.MarshalIndent(opened, "", "  ")
+	_ = os.WriteFile(exportedPath, mutatedRaw, 0o644)
+
+	st := InspectLocalWorkflow(storeDir, zWf)
+	if st.UserModified {
+		t.Fatalf("expected frontend-only metadata noise NOT to flag UserModified")
+	}
+
+	// Simulate genuine user edit (bypassing a node) -> UserModified must be true
+	firstNode["mode"] = 4
+	editedRaw, _ := json.MarshalIndent(opened, "", "  ")
+	_ = os.WriteFile(exportedPath, editedRaw, 0o644)
+	stEdited := InspectLocalWorkflow(storeDir, zWf)
+	if !stEdited.UserModified {
+		t.Fatalf("expected bypassing a node to flag UserModified")
+	}
+
+	// PatchLocalWorkflowModels must update model weights in both UI file & bridge pkg while preserving user edits.
+	matches := []matcher.SlotMatchResult{
+		{Slot: zWf.Slots[0], Model: m.Models[zWf.Slots[0].ModelID], Tier: matcher.TierMatched, BoundPath: "z_image_turbo_bf16.safetensors"},
+		{Slot: zWf.Slots[1], Model: m.Models[zWf.Slots[1].ModelID], Tier: matcher.TierMatched, BoundPath: "qwen_3_4b.safetensors"},
+	}
+	patchedUI, patchedBridge, err := PatchLocalWorkflowModels(context.Background(), storeDir, "", false, false, zWf, matches)
+	if err != nil || !patchedUI || !patchedBridge {
+		t.Fatalf("PatchLocalWorkflowModels failed: ui=%v bridge=%v err=%v", patchedUI, patchedBridge, err)
+	}
+	uiAfterBytes, _ := os.ReadFile(exportedPath)
+	if !strings.Contains(string(uiAfterBytes), "z_image_turbo_bf16.safetensors") || !strings.Contains(string(uiAfterBytes), "qwen_3_4b.safetensors") {
+		t.Fatalf("expected patched UI workflow to contain new bound models")
+	}
+	pkgAfterBytes, _ := os.ReadFile(filepath.Join(storeDir, zWf.ID+".json"))
+	if !strings.Contains(string(pkgAfterBytes), "z_image_turbo_bf16.safetensors") || !strings.Contains(string(pkgAfterBytes), "qwen_3_4b.safetensors") {
+		t.Fatalf("expected patched bridge package to contain new bound models")
+	}
+}
+
+func TestApplySlotBindingsSkipsMismatchedNodeClassTypeAndNormalizesEmptyWidgets(t *testing.T) {
+	uiWf := map[string]any{
+		"nodes": []any{
+			map[string]any{
+				"id":             float64(1),
+				"type":           "CLIPTextEncode",
+				"widgets_values": []any{"keep this prompt untouched"},
+			},
+			map[string]any{
+				"id":             float64(2),
+				"type":           "ComfySwitchNode",
+				"widgets_values": []any{float64(1)},
+			},
+			map[string]any{
+				"id":             float64(3),
+				"type":           "Reroute",
+				"widgets_values": []any{},
+			},
+		},
+	}
+	// Attempting to bind a UNETLoader slot to node #1 (which is actually CLIPTextEncode) must NOT overwrite the prompt!
+	matches := []matcher.SlotMatchResult{
+		{
+			Slot:      manifest.ModelSlot{NodeID: "1", ClassType: "UNETLoader", Field: "unet_name"},
+			Model:     manifest.ModelSpec{Filename: "z_image_turbo_int8_convrot.safetensors"},
+			Tier:      matcher.TierMatched,
+			BoundPath: "z_image_turbo_bf16.safetensors",
+		},
+	}
+	applySlotBindingsToUIWorkflow(uiWf, "test_wf", 1, matches, nil)
+	nodes := uiWf["nodes"].([]any)
+	promptNode := nodes[0].(map[string]any)
+	wv := promptNode["widgets_values"].([]any)
+	if wv[0].(string) != "keep this prompt untouched" {
+		t.Fatalf("mismatched node type had its widgets_values corrupted: %v", wv)
+	}
+
+	// Verify CanonicalUIWorkflowHash normalizes empty widgets_values and ComfySwitchNode bool/int.
+	uiWfAlt := map[string]any{
+		"nodes": []any{
+			map[string]any{
+				"id":             float64(1),
+				"type":           "CLIPTextEncode",
+				"widgets_values": []any{"keep this prompt untouched"},
+			},
+			map[string]any{
+				"id":             float64(2),
+				"type":           "ComfySwitchNode",
+				"widgets_values": []any{true},
+			},
+			map[string]any{
+				"id":   float64(3),
+				"type": "Reroute",
+			},
+		},
+	}
+	h1 := CanonicalUIWorkflowHash(uiWf)
+	h2 := CanonicalUIWorkflowHash(uiWfAlt)
+	if h1 != h2 {
+		t.Fatalf("expected CanonicalUIWorkflowHash to match across empty widgets_values & ComfySwitchNode bool/int: %s != %s", h1, h2)
+	}
+}

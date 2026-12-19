@@ -14,12 +14,16 @@ import (
 
 	"github.com/henjicc/henji-ai-ps/installer/internal/comfydetect"
 	"github.com/henjicc/henji-ai-ps/installer/internal/comfyext"
+	"github.com/henjicc/henji-ai-ps/installer/internal/updater"
 	"github.com/henjicc/henji-ai-ps/installer/internal/userprefs"
 )
 
 func (a *App) renderComfyModule(c *mui.Context) {
 	// 1. Unified 48px header — show folder actions only once connected (zero duplicate CTAs)
 	renderModuleHeader(c, "ComfyUI 接入", func() {
+		mui.Button("搭建指南").Style(StBtnSecondary).
+			Tooltip("查看自定义 ComfyUI 工作流与 PS 联动的 4 个关键要点").
+			OnClick(func() { a.ComfyGuideOpen.Set(true) })
 		mui.Dynamic(func() {
 			inst := a.ComfyInstance.Get()
 			if inst == nil {
@@ -156,7 +160,7 @@ func (a *App) renderComfyModule(c *mui.Context) {
 							} else {
 								renderStatusInline(ColWarning, "未安装")
 							}
-							if nodeUp := a.NodeUpdate.Get(); nodeUp != nil && nodeUp.HasUpdate && nodeUp.LatestVersion != "" {
+							if nodeUp := a.NodeUpdate.Get(); inst.HenjiccInstalled && nodeUp != nil && nodeUp.HasUpdate && nodeUp.LatestVersion != "" {
 								renderStatusInline(ColBrand, "新版 v"+nodeUp.LatestVersion)
 							}
 							if inst.HenjiccHasGit {
@@ -417,10 +421,17 @@ func (a *App) createOrOpenSandboxComfy(c *mui.Context) {
 			return
 		}
 		if _, err := os.Stat(filepath.Join(paths[0], "main.py")); err == nil {
-			inst := comfydetect.InspectWithPreference(paths[0], a.Prefs.EndpointFor(paths[0]), a.Prefs.LauncherFor(paths[0]))
+			selectedRoot := paths[0]
 			c.Post(func() {
-				a.SetComfyInstance(&inst, true)
-				c.Toast("已按正式目录接入")
+				savedEp := a.Prefs.EndpointFor(selectedRoot)
+				savedLauncher := a.Prefs.LauncherFor(selectedRoot)
+				go func() {
+					inst := comfydetect.InspectWithPreference(selectedRoot, savedEp, savedLauncher)
+					c.Post(func() {
+						a.SetComfyInstance(&inst, true)
+						c.Toast("已按正式目录接入")
+					})
+				}()
 			})
 			return
 		}
@@ -485,6 +496,14 @@ func (a *App) runInstallComfyNode(c *mui.Context, inst *comfydetect.ComfyInstanc
 			}
 			refreshed := comfydetect.InspectWithPreference(inst.RootDir, "", inst.SelectedLauncher)
 			a.SetComfyInstance(&refreshed, false)
+			if curUp := a.NodeUpdate.Peek(); curUp != nil && refreshed.HenjiccVersion != "" {
+				if cmp, cmpErr := updater.CompareSemver(refreshed.HenjiccVersion, curUp.LatestVersion); cmpErr == nil && cmp >= 0 {
+					updated := *curUp
+					updated.HasUpdate = false
+					updated.CurrentVersion = refreshed.HenjiccVersion
+					a.NodeUpdate.Set(&updated)
+				}
+			}
 			a.ComfyStatusMsg.Set("部署完成，重启 ComfyUI 后生效")
 			c.Toast("节点部署完成")
 		})

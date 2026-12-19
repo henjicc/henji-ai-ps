@@ -14,44 +14,42 @@ import (
 	"github.com/henjicc/henji-ai-ps/installer/internal/updater"
 )
 
-func (a *App) scheduleSilentUpdateCheck() {
+func (a *App) scheduleSilentUpdateCheck(c *mui.Context) {
+	if c == nil {
+		return
+	}
 	go func() {
 		time.Sleep(5 * time.Second)
-		a.runUpdateCheck(nil, true)
+		c.Post(func() {
+			a.runUpdateCheck(c, true)
+		})
 	}()
 }
 
 func (a *App) runUpdateCheck(c *mui.Context, silent bool) {
-	if a.UpdateChecking.Peek() {
+	if c == nil || a.UpdateChecking.Peek() {
 		return
 	}
-	post := func(fn func()) {
-		if c != nil {
-			c.Post(fn)
-			return
-		}
-		fn()
+	a.UpdateChecking.Set(true)
+	if !silent {
+		a.UpdateError.Set("")
 	}
-
-	post(func() {
-		a.UpdateChecking.Set(true)
-		if !silent {
-			a.UpdateError.Set("")
-		}
-	})
+	installedNodeVer := ""
+	if inst := a.ComfyInstance.Peek(); inst != nil && inst.HenjiccInstalled {
+		installedNodeVer = inst.HenjiccVersion
+	}
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 		defer cancel()
 
 		pluginRes, pluginErr := updater.CheckPluginUpdate(ctx, AppVersion, "", nil)
-		installedNodeVer := ""
-		if inst := a.ComfyInstance.Peek(); inst != nil {
-			installedNodeVer = inst.HenjiccVersion
+		var nodeRes *updater.CheckResult
+		if installedNodeVer != "" {
+			nodeRes, _ = updater.CheckNodeUpdate(ctx, installedNodeVer, nil)
 		}
-		nodeRes, _ := updater.CheckNodeUpdate(ctx, installedNodeVer, nil)
 
-		post(func() {
+		c.Post(func() {
 			a.UpdateChecking.Set(false)
 			if nodeRes != nil {
 				a.NodeUpdate.Set(nodeRes)
@@ -64,9 +62,11 @@ func (a *App) runUpdateCheck(c *mui.Context, silent bool) {
 			}
 			a.PluginUpdate.Set(pluginRes)
 			a.UpdateError.Set("")
-			if !silent && c != nil {
+			if !silent {
 				if pluginRes != nil && pluginRes.HasUpdate {
 					c.Toast("发现新版本 v" + pluginRes.LatestVersion)
+				} else if nodeRes != nil && nodeRes.HasUpdate {
+					c.Toast("发现 ComfyUI-Henjicc 节点新版 v" + nodeRes.LatestVersion)
 				} else {
 					c.Toast("当前已是最新版本")
 				}
@@ -122,7 +122,30 @@ func (a *App) runDownloadAndLaunchUpdate(c *mui.Context) {
 			return
 		}
 
+		// Gracefully pause/cancel any active model downloads so `.part` handles flush cleanly before handoff.
+		a.mu.Lock()
+		hadActiveDownloads := false
+		for _, it := range a.Downloads.Peek() {
+			if it.Cancel != nil {
+				it.Cancel()
+				hadActiveDownloads = true
+			}
+		}
+		a.mu.Unlock()
+		if hadActiveDownloads {
+			time.Sleep(250 * time.Millisecond)
+		}
+
+		// Release the single-instance mutex BEFORE launching the new EXE so the new process
+		// never collides with this process's lock and exits immediately.
+		if a.ReleaseSingleInstance != nil {
+			a.ReleaseSingleInstance()
+		}
+
 		if err := updater.VerifyAndLaunchInstaller(downloadedPath, asset.SHA256); err != nil {
+			if a.ReacquireSingleInstance != nil {
+				a.ReacquireSingleInstance()
+			}
 			c.Post(func() {
 				a.UpdateDownloading.Set(false)
 				a.UpdateStatusText.Set("")
@@ -170,28 +193,46 @@ func (a *App) renderUpdateDialog(c *mui.Context) {
 					return
 				}
 				if res.HasUpdate {
+					verTitle := "最新正式版"
+					if res.Channel == "beta" {
+						verTitle = "最新测试版"
+					}
 					mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
-						mui.Text("最新正式版").Style(StMuted)
+						mui.Text(verTitle).Style(StMuted)
 						renderStatusInline(ColBrand, "v"+res.LatestVersion)
 					})
 					if res.Entry != nil && strings.TrimSpace(res.Entry.Notes) != "" {
 						notes := strings.TrimSpace(res.Entry.Notes)
-						if len(notes) > 480 {
-							notes = notes[:480] + "…"
+						if runes := []rune(notes); len(runes) > 320 {
+							notes = string(runes[:320]) + "…"
 						}
 						mui.Text(notes).Style(StMeta)
 					}
 				} else {
-					renderStatusInline(ColSuccess, "已是最新版本 (v"+res.LatestVersion+")")
+					label := "已是最新版本 (v" + AppVersion + ")"
+					if res.LatestVersion != "" {
+						if cmp, cmpErr := updater.CompareSemver(AppVersion, res.LatestVersion); cmpErr == nil && cmp == 0 {
+							label = "已是最新版本 (v" + res.LatestVersion + ")"
+						}
+					}
+					renderStatusInline(ColSuccess, label)
 				}
 			})
 
 			mui.Dynamic(func() {
 				nodeRes := a.NodeUpdate.Get()
 				if nodeRes != nil && nodeRes.LatestVersion != "" {
-					mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
-						mui.Text("ComfyUI-Henjicc 最新版").Style(StMuted)
-						mui.Text("v" + nodeRes.LatestVersion).Style(StMeta)
+					mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
+						if nodeRes.HasUpdate {
+							renderStatusInline(ColBrand, fmt.Sprintf("ComfyUI 节点可更新：v%s → v%s", nodeRes.CurrentVersion, nodeRes.LatestVersion))
+							mui.Button("前往更新").Style(StBtnSecondary, s.Padding(3, 8), s.FontSize(11)).OnClick(func() {
+								a.UpdateDialogOpen.Set(false)
+								a.ActiveTab.Set("comfy")
+							})
+						} else {
+							mui.Text("ComfyUI-Henjicc 最新版").Style(StMuted)
+							mui.Text("v" + nodeRes.LatestVersion).Style(StMeta)
+						}
 					})
 				}
 			})

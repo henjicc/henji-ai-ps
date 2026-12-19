@@ -90,6 +90,8 @@
         ],
         "requiredTokens": [
           "qwen",
+          "3",
+          "vl",
           "4b"
         ],
         "preferredTokens": [
@@ -101,8 +103,10 @@
         "excludeTokens": [
           "lora",
           "vae",
+          "3.5",
           "8b",
           "7b",
+          "9b",
           "06b",
           "32b"
         ],
@@ -148,6 +152,7 @@
         ],
         "excludeTokens": [
           "2.1",
+          "21",
           "layered",
           "flux"
         ],
@@ -245,6 +250,8 @@
           "fp8"
         ],
         "excludeTokens": [
+          "vl",
+          "3.5",
           "4b",
           "7b",
           "8b",
@@ -328,7 +335,7 @@
         ],
         "requiredTokens": [
           "ideogram",
-          "4"
+          "4.6"
         ],
         "preferredTokens": [
           "int8",
@@ -377,6 +384,8 @@
         ],
         "requiredTokens": [
           "qwen",
+          "3",
+          "vl",
           "8b"
         ],
         "preferredTokens": [
@@ -391,8 +400,10 @@
           "lora",
           "magic",
           "vae",
+          "3.5",
           "4b",
           "7b",
+          "9b",
           "32b"
         ],
         "extensions": [
@@ -518,8 +529,7 @@
         ],
         "requiredTokens": [
           "qwen",
-          "2",
-          "1"
+          "2.1"
         ],
         "preferredTokens": [
           "turbo",
@@ -531,7 +541,9 @@
           "vae",
           "lora",
           "controlnet",
-          "layered"
+          "layered",
+          "2509",
+          "2511"
         ],
         "extensions": [
           ".safetensors",
@@ -569,8 +581,7 @@
         "requiredTokens": [
           "qwen",
           "vae",
-          "2",
-          "1"
+          "2.1"
         ],
         "preferredTokens": [
           "bf16",
@@ -706,18 +717,18 @@
         ],
         "requiredTokens": [
           "qwen",
+          "2.5",
+          "vl",
           "7b"
         ],
         "preferredTokens": [
-          "2",
-          "5",
-          "vl",
           "fp8",
           "bf16"
         ],
         "excludeTokens": [
           "4b",
           "8b",
+          "9b",
           "vae",
           "lora"
         ],
@@ -849,10 +860,10 @@
         ],
         "requiredTokens": [
           "qwen",
+          "3.5",
           "9b"
         ],
         "preferredTokens": [
-          "3.5",
           "w4a8",
           "int8",
           "bf16"
@@ -897,7 +908,8 @@
         ],
         "requiredTokens": [
           "flux2",
-          "vae"
+          "vae",
+          "small"
         ],
         "preferredTokens": [
           "small"
@@ -1093,6 +1105,7 @@
         ],
         "excludeTokens": [
           "audio",
+          "video",
           "lora"
         ],
         "extensions": [
@@ -1187,9 +1200,12 @@
         ],
         "excludeTokens": [
           "vl",
+          "3.5",
           "8b",
           "7b",
+          "9b",
           "06b",
+          "32b",
           "vae",
           "lora"
         ],
@@ -1235,9 +1251,14 @@
         "excludeTokens": [
           "qwen",
           "flux2",
+          "2",
           "ming",
           "minimax",
-          "wan"
+          "wan",
+          "vae",
+          "sd15",
+          "sdxl",
+          "anime"
         ],
         "extensions": [
           ".safetensors"
@@ -1622,7 +1643,7 @@
       ],
       "minComfyVersion": "0.49.0",
       "minVramGB": 12,
-      "nodeCount": 25,
+      "nodeCount": 26,
       "summary": "PS 日常修图、绿膜选区消除与多图融合；INT8 + 原生 KV 缓存 + 8 步 Turbo + Snapback。",
       "template": {
         "file": "templates/04-qwen-image-2.1-turbo.api.json",
@@ -1651,7 +1672,7 @@
           "optional": false
         }
       ],
-      "templateVersion": 4,
+      "templateVersion": 5,
       "resolution": {
         "maxMegapixels": 4.2,
         "maxSide": 4096,
@@ -1775,7 +1796,7 @@
           "optional": false
         }
       ],
-      "templateVersion": 4,
+      "templateVersion": 5,
       "resolution": {
         "maxMegapixels": 4,
         "maxSide": 2560,

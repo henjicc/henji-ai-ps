@@ -9,16 +9,28 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/henjicc/henji-ai-ps/installer/internal/manifest"
 	"github.com/henjicc/henji-ai-ps/installer/internal/matcher"
 )
+
+var validWorkflowIDRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$`)
+
+func validateWorkflowID(id string) error {
+	if !validWorkflowIDRe.MatchString(id) {
+		return fmt.Errorf("非法的工作流 ID：%q", id)
+	}
+	return nil
+}
 
 // BuildWorkflowPackage converts a curated API template (+ optional visual LiteGraph UI workflow)
 // and resolved local model bindings into a Henji Bridge v1 `HenjiWorkflowPackage`.
@@ -152,27 +164,38 @@ func applySlotBindingsToUIWorkflow(
 			if !ok {
 				continue
 			}
-			widgets, ok := nm["widgets_values"].([]any)
-			if !ok || len(widgets) == 0 {
-				continue
-			}
-			origVal := origBySlot[matcher.SlotKey(sm.Slot)]
-			replaced := false
-			for i, w := range widgets {
-				s, ok := w.(string)
-				if !ok {
+			// Enforce class_type match so patching never overwrites a user-replaced node
+			// or an unrelated subgraph node that happens to share the same numeric ID.
+			if sm.Slot.ClassType != "" {
+				if nodeType, _ := nm["type"].(string); nodeType != sm.Slot.ClassType {
 					continue
 				}
-				if (origVal != "" && s == origVal) || (sm.Model.Filename != "" && s == sm.Model.Filename) {
-					widgets[i] = sm.BoundPath
-					replaced = true
-					break
+			}
+			origVal := origBySlot[matcher.SlotKey(sm.Slot)]
+			if widgets, ok := nm["widgets_values"].([]any); ok && len(widgets) > 0 {
+				replaced := false
+				for i, w := range widgets {
+					s, ok := w.(string)
+					if !ok {
+						continue
+					}
+					if (origVal != "" && s == origVal) || (sm.Model.Filename != "" && s == sm.Model.Filename) {
+						widgets[i] = sm.BoundPath
+						replaced = true
+						break
+					}
+				}
+				// Fallback for standard single-file loader nodes whose model path is always widget index 0.
+				if !replaced {
+					if _, ok := widgets[0].(string); ok {
+						widgets[0] = sm.BoundPath
+					}
 				}
 			}
-			// Fallback for standard single-file loader nodes whose model path is always widget index 0.
-			if !replaced {
-				if _, ok := widgets[0].(string); ok {
-					widgets[0] = sm.BoundPath
+			// Also mirror into widgets_values_named (ComfyUI 0.49+ serialization) when present.
+			if named, ok := nm["widgets_values_named"].(map[string]any); ok && named != nil {
+				if _, exists := named[sm.Slot.Field]; exists {
+					named[sm.Slot.Field] = sm.BoundPath
 				}
 			}
 		}
@@ -247,8 +270,9 @@ type LocalWorkflowStatus struct {
 }
 
 type templateStateEntry struct {
-	Version int    `json:"version"`
-	Hash    string `json:"hash"`
+	Version    int    `json:"version"`
+	Hash       string `json:"hash"`
+	LegacyHash string `json:"legacyHash,omitempty"`
 }
 
 func templateStateFile(workflowStoreDir string) string {
@@ -292,10 +316,106 @@ func saveTemplateStateMap(workflowStoreDir string, state map[string]templateStat
 	}
 }
 
-// CanonicalUIWorkflowHash hashes only the structural graph fields (`nodes`, `links`,
-// `groups`, `definitions`), ignoring viewport camera pan/zoom (`extra.ds`) so merely
-// opening or panning a workflow in ComfyUI does not mark it as user-modified.
-func CanonicalUIWorkflowHash(uiWorkflow map[string]any) string {
+// normalizeUIWorkflowNodes strips ephemeral frontend metadata (camera, localized_name,
+// order, pos, size, properties, widgets_values_named) so opening/saving or nudging a
+// workflow in ComfyUI does not falsely mark an unmodified official template as user-edited.
+func normalizeUIWorkflowNodes(raw any) []map[string]any {
+	arr, ok := raw.([]any)
+	if !ok || len(arr) == 0 {
+		return nil
+	}
+	out := make([]map[string]any, 0, len(arr))
+	for _, entry := range arr {
+		nm, ok := entry.(map[string]any)
+		if !ok {
+			continue
+		}
+		item := map[string]any{
+			"id":   nm["id"],
+			"type": nm["type"],
+		}
+		if mode, exists := nm["mode"]; exists && mode != nil {
+			if f, ok := mode.(float64); !ok || f != 0 {
+				item["mode"] = mode
+			}
+		}
+		if wv, exists := nm["widgets_values"]; exists && wv != nil {
+			if arr, ok := wv.([]any); ok {
+				if len(arr) > 0 {
+					norm := make([]any, len(arr))
+					copy(norm, arr)
+					// ComfyUI frontend serializes ComfySwitchNode switch=0/1 as bool false/true on save.
+					if nodeType, _ := nm["type"].(string); nodeType == "ComfySwitchNode" {
+						if f, ok := norm[0].(float64); ok {
+							norm[0] = f != 0
+						}
+					}
+					item["widgets_values"] = norm
+				}
+			} else {
+				item["widgets_values"] = wv
+			}
+		}
+		out = append(out, item)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return fmt.Sprint(out[i]["id"]) < fmt.Sprint(out[j]["id"])
+	})
+	return out
+}
+
+func normalizeUIWorkflowLinks(raw any) []any {
+	arr, ok := raw.([]any)
+	if !ok || len(arr) == 0 {
+		return nil
+	}
+	out := make([]any, 0, len(arr))
+	for _, entry := range arr {
+		switch lk := entry.(type) {
+		case []any:
+			// [linkId, originId, originSlot, targetId, targetSlot, type] -> compare topology only
+			if len(lk) >= 5 {
+				out = append(out, []any{lk[1], lk[2], lk[3], lk[4]})
+			}
+		case map[string]any:
+			out = append(out, []any{lk["origin_id"], lk["origin_slot"], lk["target_id"], lk["target_slot"]})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return fmt.Sprint(out[i]) < fmt.Sprint(out[j])
+	})
+	return out
+}
+
+func normalizeUIWorkflowSubgraphs(raw any) []map[string]any {
+	defs, ok := raw.(map[string]any)
+	if !ok || defs == nil {
+		return nil
+	}
+	subs, ok := defs["subgraphs"].([]any)
+	if !ok || len(subs) == 0 {
+		return nil
+	}
+	out := make([]map[string]any, 0, len(subs))
+	for _, entry := range subs {
+		sub, ok := entry.(map[string]any)
+		if !ok {
+			continue
+		}
+		out = append(out, map[string]any{
+			"id":    sub["id"],
+			"nodes": normalizeUIWorkflowNodes(sub["nodes"]),
+			"links": normalizeUIWorkflowLinks(sub["links"]),
+		})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return fmt.Sprint(out[i]["id"]) < fmt.Sprint(out[j]["id"])
+	})
+	return out
+}
+
+// legacyUIWorkflowHash preserves compatibility with older `.henji-template-state.json` hashes.
+func legacyUIWorkflowHash(uiWorkflow map[string]any) string {
 	if uiWorkflow == nil {
 		return ""
 	}
@@ -313,16 +433,41 @@ func CanonicalUIWorkflowHash(uiWorkflow map[string]any) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// CanonicalUIWorkflowHash hashes only semantic graph structure (node id/type/mode/widgets,
+// link topology, and subgraph structure), ignoring ComfyUI frontend serialization noise
+// (`localized_name`, `widgets_values_named`, `order`, `pos`, `size`, `properties`, `extra.ds`).
+func CanonicalUIWorkflowHash(uiWorkflow map[string]any) string {
+	if uiWorkflow == nil {
+		return ""
+	}
+	structural := map[string]any{
+		"nodes":     normalizeUIWorkflowNodes(uiWorkflow["nodes"]),
+		"links":     normalizeUIWorkflowLinks(uiWorkflow["links"]),
+		"subgraphs": normalizeUIWorkflowSubgraphs(uiWorkflow["definitions"]),
+	}
+	raw, err := marshalNoEscape(structural)
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
+var templateStateMu sync.Mutex
+
 // RecordExportedTemplateState remembers the structural hash & version of the last
 // official template exported by the manager so future opens/updates never overwrite user edits.
 func RecordExportedTemplateState(workflowStoreDir string, wf manifest.WorkflowSpec, uiWorkflow map[string]any) {
 	if workflowStoreDir == "" || wf.ID == "" || uiWorkflow == nil {
 		return
 	}
+	templateStateMu.Lock()
+	defer templateStateMu.Unlock()
 	state := loadTemplateStateMap(workflowStoreDir)
 	state[wf.ID] = templateStateEntry{
-		Version: wf.EffectiveTemplateVersion(),
-		Hash:    CanonicalUIWorkflowHash(uiWorkflow),
+		Version:    wf.EffectiveTemplateVersion(),
+		Hash:       CanonicalUIWorkflowHash(uiWorkflow),
+		LegacyHash: legacyUIWorkflowHash(uiWorkflow),
 	}
 	saveTemplateStateMap(workflowStoreDir, state)
 }
@@ -359,13 +504,20 @@ func InspectLocalWorkflow(workflowStoreDir string, wf manifest.WorkflowSpec) Loc
 		}
 	}
 
+	templateStateMu.Lock()
 	state := loadTemplateStateMap(workflowStoreDir)
+	templateStateMu.Unlock()
 	rec, hasRec := state[wf.ID]
 	if status.InstalledVersion == 0 && hasRec && rec.Version > 0 {
 		status.InstalledVersion = rec.Version
 	}
 	if hasRec && rec.Hash != "" {
-		status.UserModified = CanonicalUIWorkflowHash(doc) != rec.Hash
+		curSemantic := CanonicalUIWorkflowHash(doc)
+		curLegacy := legacyUIWorkflowHash(doc)
+		matches := curSemantic == rec.Hash ||
+			curLegacy == rec.Hash ||
+			(rec.LegacyHash != "" && curLegacy == rec.LegacyHash)
+		status.UserModified = !matches
 	} else {
 		// Pre-existing file with no recorded baseline: conservatively treat as user-owned
 		// so opening or syncing never silently overwrites earlier edits.
@@ -373,6 +525,112 @@ func InspectLocalWorkflow(workflowStoreDir string, wf manifest.WorkflowSpec) Loc
 	}
 	status.UpdateAvailable = latest > status.InstalledVersion
 	return status
+}
+
+// PatchLocalWorkflowModels updates ONLY model loader fields in an existing user-customized
+// local UI workflow file and (if present) its published bridge package, preserving all
+// user-edited nodes, layout, and custom wiring.
+func PatchLocalWorkflowModels(
+	ctx context.Context,
+	storeDir string,
+	endpoint string,
+	running bool,
+	bridgeReady bool,
+	wf manifest.WorkflowSpec,
+	slotMatches []matcher.SlotMatchResult,
+) (patchedUI bool, patchedBridge bool, err error) {
+	if len(slotMatches) == 0 {
+		return false, false, nil
+	}
+
+	// 1. Patch local `<user/default>/workflows/痕迹AI/<Name>.json` if present.
+	if dir := UserWorkflowsDir(storeDir); dir != "" {
+		uiPath := filepath.Join(dir, sanitizeFilename(wf.Name)+".json")
+		raw, rerr := os.ReadFile(uiPath)
+		if rerr == nil {
+			var doc map[string]any
+			if uerr := json.Unmarshal(raw, &doc); uerr != nil || doc == nil {
+				return false, false, fmt.Errorf("解析本地工作流文件失败：%w", uerr)
+			}
+			applySlotBindingsToUIWorkflow(doc, wf.ID, 0, slotMatches, map[string]string{})
+			if _, expErr := ExportUIWorkflowFile(storeDir, wf.Name, doc); expErr != nil {
+				return false, false, expErr
+			}
+			patchedUI = true
+		} else if !os.IsNotExist(rerr) {
+			return false, false, rerr
+		}
+	}
+
+	// 2. Patch existing published bridge package `<storeDir>/<id>.json` if present and republish.
+	if err := validateWorkflowID(wf.ID); err != nil {
+		return patchedUI, false, err
+	}
+	pkgPath := filepath.Join(storeDir, wf.ID+".json")
+	rawPkg, rerr := os.ReadFile(pkgPath)
+	if rerr != nil {
+		if os.IsNotExist(rerr) {
+			return patchedUI, false, nil
+		}
+		return patchedUI, false, rerr
+	}
+	var pkg map[string]any
+	if uerr := json.Unmarshal(rawPkg, &pkg); uerr != nil || pkg == nil {
+		return patchedUI, false, uerr
+	}
+	promptRaw, ok := pkg["prompt"].(map[string]any)
+	if !ok || promptRaw == nil {
+		return patchedUI, false, nil
+	}
+	typedPrompt := make(map[string]map[string]any, len(promptRaw))
+	origBySlot := make(map[string]string, len(slotMatches))
+	for id, val := range promptRaw {
+		if nm, ok := val.(map[string]any); ok {
+			typedPrompt[id] = nm
+		}
+	}
+	for _, sm := range slotMatches {
+		if sm.BoundPath == "" {
+			continue
+		}
+		node := typedPrompt[sm.Slot.NodeID]
+		if node == nil {
+			continue
+		}
+		if ct, _ := node["class_type"].(string); sm.Slot.ClassType != "" && ct != "" && ct != sm.Slot.ClassType {
+			continue
+		}
+		inputs, ok := node["inputs"].(map[string]any)
+		if !ok {
+			continue
+		}
+		if prev, ok := inputs[sm.Slot.Field].(string); ok {
+			origBySlot[matcher.SlotKey(sm.Slot)] = prev
+		}
+		inputs[sm.Slot.Field] = sm.BoundPath
+	}
+	pkg["prompt"] = typedPrompt
+	if uiWf, ok := pkg["uiWorkflow"].(map[string]any); ok && uiWf != nil {
+		applySlotBindingsToUIWorkflow(uiWf, wf.ID, 0, slotMatches, origBySlot)
+	}
+	pkg["requirements"] = deriveRequirements(typedPrompt, wf, slotMatches)
+	if binding, ok := pkg["binding"]; ok {
+		if hash, herr := CanonicalContentHash(typedPrompt, binding); herr == nil {
+			pkg["contentHash"] = hash
+		}
+	}
+	pkg["updatedAt"] = time.Now().UTC().Format(time.RFC3339)
+
+	if running && bridgeReady && strings.TrimSpace(endpoint) != "" {
+		if perr := PublishOnline(ctx, endpoint, pkg); perr != nil {
+			return patchedUI, false, perr
+		}
+	} else {
+		if perr := PublishOffline(storeDir, pkg); perr != nil {
+			return patchedUI, false, perr
+		}
+	}
+	return patchedUI, true, nil
 }
 
 // ExportPreviewUIWorkflowFile saves an official updated template as a standalone side-by-side
@@ -486,6 +744,10 @@ func CanonicalContentHash(prompt any, binding any) (string, error) {
 // PublishOnline sends the workflow package to running ComfyUI via `POST /henjicc/ps/workflows`.
 func PublishOnline(ctx context.Context, endpoint string, pkg map[string]any) error {
 	ep := strings.TrimRight(strings.TrimSpace(endpoint), "/")
+	parsedEp, err := url.Parse(ep)
+	if err != nil || (parsedEp.Scheme != "http" && parsedEp.Scheme != "https") || parsedEp.Host == "" {
+		return fmt.Errorf("无效的 ComfyUI 服务地址：%q", endpoint)
+	}
 	body, err := marshalNoEscape(pkg)
 	if err != nil {
 		return err
@@ -495,7 +757,18 @@ func PublishOnline(ctx context.Context, endpoint string, pkg map[string]any) err
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	client := &http.Client{Timeout: 10 * time.Second}
+	client := &http.Client{
+		Timeout: 10 * time.Second,
+		CheckRedirect: func(r *http.Request, via []*http.Request) error {
+			if len(via) >= 3 {
+				return fmt.Errorf("重定向次数过多")
+			}
+			if !strings.EqualFold(r.URL.Host, parsedEp.Host) {
+				return fmt.Errorf("拒绝跨主机重定向至 %s", r.URL.Host)
+			}
+			return nil
+		},
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("连接 ComfyUI 发布接口失败：%w", err)
@@ -510,10 +783,13 @@ func PublishOnline(ctx context.Context, endpoint string, pkg map[string]any) err
 
 // PublishOffline atomically persists `<storeDir>/<id>.json`, bumping revision if already present.
 func PublishOffline(storeDir string, pkg map[string]any) error {
+	id, _ := pkg["id"].(string)
+	if err := validateWorkflowID(id); err != nil {
+		return err
+	}
 	if err := os.MkdirAll(storeDir, 0o755); err != nil {
 		return fmt.Errorf("创建工作流桥接目录失败：%w", err)
 	}
-	id, _ := pkg["id"].(string)
 	target := filepath.Join(storeDir, id+".json")
 
 	// Bump revision monotonically so PS plugin auto-sync immediately detects the update.

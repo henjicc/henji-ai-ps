@@ -1,3 +1,5 @@
+//go:build !embed_payload
+
 package devsource
 
 import (
@@ -33,5 +35,24 @@ func TestLoadFromEnvConfigFileAndOverrides(t *testing.T) {
 	}
 	if cfg.ManifestPath != filepath.Join(tmp, "manifest.json") {
 		t.Fatalf("unexpected ManifestPath: %s", cfg.ManifestPath)
+	}
+}
+
+func TestLoadRespectsExplicitDisabledFlag(t *testing.T) {
+	tmp := t.TempDir()
+	cfgPath := filepath.Join(tmp, "installer-dev.json")
+	content := `{
+		"enabled": false,
+		"pluginDistDir": "./dist",
+		"comfyNodeDir": "./node-repo"
+	}`
+	if err := os.WriteFile(cfgPath, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv(EnvDevConfig, cfgPath)
+	cfg := Load()
+	if cfg.Enabled {
+		t.Fatalf("expected Enabled=false when config explicitly sets enabled=false")
 	}
 }
