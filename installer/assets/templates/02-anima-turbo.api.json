@@ -2,11 +2,11 @@
   "1": {
     "class_type": "UNETLoader",
     "inputs": {
-      "unet_name": "anima-base-v1.0.safetensors",
+      "unet_name": "anima-turbo-v1.2.safetensors",
       "weight_dtype": "default"
     },
     "_meta": {
-      "title": "Load Anima 1.0 Model"
+      "title": "Load Anima 1.2 Turbo"
     }
   },
   "2": {
@@ -43,16 +43,15 @@
     }
   },
   "5": {
-    "class_type": "CLIPTextEncode",
+    "class_type": "ConditioningZeroOut",
     "inputs": {
-      "text": "worst quality, low quality, score_1, score_2, score_3, blurry, jpeg artifacts",
-      "clip": [
-        "2",
+      "conditioning": [
+        "4",
         0
       ]
     },
     "_meta": {
-      "title": "Negative Prompt"
+      "title": "Zero Negative (Turbo CFG=1)"
     }
   },
   "6": {
@@ -130,7 +129,7 @@
       ]
     },
     "_meta": {
-      "title": "Lazy Switch: Enable Depth Control When Layer Bound"
+      "title": "Lazy Switch: Optional Depth Control"
     }
   },
   "11": {
@@ -152,8 +151,8 @@
         0
       ],
       "seed": 42,
-      "steps": 30,
-      "cfg": 4.0,
+      "steps": 8,
+      "cfg": 1.0,
       "sampler_name": "euler",
       "scheduler": "simple",
       "positive": [
@@ -171,7 +170,7 @@
       "denoise": 1.0
     },
     "_meta": {
-      "title": "KSampler (Anima 1.0)"
+      "title": "KSampler (Anima 1.2 Turbo 8-Step)"
     }
   },
   "13": {
@@ -197,7 +196,7 @@
         "13",
         0
       ],
-      "layer_name": "Anima",
+      "layer_name": "Anima 1.2 Turbo",
       "output_mode": "generated_layer",
       "output_mode.blend_mode": "normal",
       "output_mode.opacity": 100,

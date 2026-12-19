@@ -64,6 +64,7 @@ type WorkflowSpec struct {
 
 type TemplateRef struct {
 	File   string `json:"file"`
+	UIFile string `json:"uiFile,omitempty"`
 	SHA256 string `json:"sha256,omitempty"`
 }
 
@@ -101,14 +102,27 @@ func Load(devCfg devsource.Config) (Manifest, error) {
 // LoadTemplateJSON loads the raw API Prompt JSON bytes for a workflow spec,
 // preferring devCfg.TemplatesDir when enabled.
 func LoadTemplateJSON(wf WorkflowSpec, devCfg devsource.Config) ([]byte, error) {
+	return loadTemplateAsset(wf.Template.File, devCfg)
+}
+
+// LoadUIWorkflowJSON loads the LiteGraph visual UI workflow JSON bytes for a workflow spec,
+// preferring devCfg.TemplatesDir when enabled. Returns (nil, nil) if uiFile is omitted.
+func LoadUIWorkflowJSON(wf WorkflowSpec, devCfg devsource.Config) ([]byte, error) {
+	if strings.TrimSpace(wf.Template.UIFile) == "" {
+		return nil, nil
+	}
+	return loadTemplateAsset(wf.Template.UIFile, devCfg)
+}
+
+func loadTemplateAsset(relPath string, devCfg devsource.Config) ([]byte, error) {
 	if devCfg.Enabled && strings.TrimSpace(devCfg.TemplatesDir) != "" {
-		base := filepath.Base(wf.Template.File)
+		base := filepath.Base(relPath)
 		localPath := filepath.Join(devCfg.TemplatesDir, base)
 		if raw, err := os.ReadFile(localPath); err == nil {
 			return raw, nil
 		}
 	}
-	return assets.FS.ReadFile(wf.Template.File)
+	return assets.FS.ReadFile(relPath)
 }
 
 // ResolveDownloadURLs returns ordered download URLs for model, starting with preferredMirror

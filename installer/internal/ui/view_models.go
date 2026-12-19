@@ -3,7 +3,9 @@ package ui
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"path/filepath"
+	"strings"
 	"time"
 
 	s "github.com/egoist/mygo/style"
@@ -31,16 +33,19 @@ func (a *App) renderModelsModule(c *mui.Context) {
 
 	// 2. Quiet master-detail split
 	mui.Row().Style(s.Width(s.Fill), s.Grow(1), s.Height(0)).Children(func() {
-		// Left Master Workflow List (flat quiet rows, no heavy card borders)
+		// Left Master Workflow List (11 official models with at-a-glance readiness)
 		mui.ScrollView().Style(
-			s.Width(220), s.Height(s.Fill),
+			s.Width(232), s.Height(s.Fill),
 			s.Background(ColHeaderFooter),
 			s.BorderWidth(0, 1, 0, 0), s.BorderColor(ColDivider),
 		).Children(func() {
-			mui.Column().Style(s.Width(s.Fill), s.Padding(10), s.Gap(4)).Children(func() {
+			mui.Column().Style(s.Width(s.Fill), s.Padding(10), s.Gap(3)).Children(func() {
 				mui.Dynamic(func() {
 					selID := a.SelectedWfID.Get()
 					pubMap := a.PublishedWfs.Get()
+					readinessMap := a.WorkflowReadiness.Get()
+					hasComfy := a.ComfyInstance.Get() != nil
+
 					for _, wf := range a.ManifestData.Workflows {
 						item := wf
 						active := item.ID == selID
@@ -48,11 +53,12 @@ func (a *App) renderModelsModule(c *mui.Context) {
 						if active {
 							rowBg = ColCard
 						}
+						r := readinessMap[item.ID]
 						mui.Column().
 							Style(
 								s.Width(s.Fill),
-								s.Padding(9, 10),
-								s.Gap(4),
+								s.Padding(8, 10),
+								s.Gap(3),
 								s.Radius(6),
 								s.Background(rowBg),
 								s.Cursor(s.CursorPointer),
@@ -67,13 +73,27 @@ func (a *App) renderModelsModule(c *mui.Context) {
 								if active {
 									titleCol = ColText
 								}
-								mui.Text(item.Name).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(titleCol))
-								mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
-									mui.Text(fmt.Sprintf("%dG 显存", item.MinVramGB)).Style(StMeta)
+								mui.Text(item.Name).
+									Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(titleCol), s.NoWrap(true)).
+									TooltipTruncated()
+
+								mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(6)).Children(func() {
+									subMeta := fmt.Sprintf("%dG", item.MinVramGB)
+									if len(item.Tags) > 0 {
+										subMeta = fmt.Sprintf("%s · %dG", item.Tags[0], item.MinVramGB)
+									}
+									mui.Text(subMeta).Style(StMeta)
+
 									if pubMap[item.ID] {
 										renderStatusInline(ColSuccess, "已同步")
-									} else if len(item.Tags) > 0 {
-										mui.Text(item.Tags[0]).Style(StMeta)
+									} else if hasComfy {
+										if r.TotalReq > 0 && r.MissingReq == 0 && r.FuzzyReq == 0 {
+											renderStatusInline(ColSuccess, "就绪")
+										} else if r.MissingReq == 0 && r.FuzzyReq > 0 {
+											renderStatusInline(ColWarning, "待确认")
+										} else if r.MissingReq > 0 {
+											mui.Text(fmt.Sprintf("缺 %d 项", r.MissingReq)).Style(StMeta)
+										}
 									}
 								})
 							})
@@ -102,12 +122,15 @@ func (a *App) renderModelsModule(c *mui.Context) {
 						})
 					}
 
-					// Borderless airy workflow heading
-					mui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-						mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
-							mui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
-								mui.Text(wf.Name).Style(StTitle)
+					// Borderless airy workflow heading with official full model name & concise spec tags
+					mui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
+						mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
+							mui.Row().Style(s.Align(s.Center), s.Gap(8), s.Grow(1), s.Width(0)).Children(func() {
+								mui.Text(wf.Name).Style(s.Of(StTitle, s.NoWrap(true))).TooltipTruncated()
 								mui.Text(fmt.Sprintf("≥ %d GB", wf.MinVramGB)).Style(StTagMuted)
+								if len(wf.Tags) > 1 {
+									mui.Text(wf.Tags[1]).Style(StTagMuted)
+								}
 							})
 							if pubMap[wf.ID] {
 								renderStatusInline(ColSuccess, "已同步到 PS")
@@ -134,7 +157,7 @@ func (a *App) renderModelsModule(c *mui.Context) {
 		})
 	})
 
-	// 3. Calm footer
+	// 3. Calm dual-exit footer (Download missing + Open in ComfyUI + Sync to PS)
 	mui.Row().Style(StModuleFooter).Children(func() {
 		mui.Text(func() string {
 			matches := a.SlotMatches.Get()
@@ -155,14 +178,33 @@ func (a *App) renderModelsModule(c *mui.Context) {
 			mui.Dynamic(func() {
 				wf := a.currentWorkflow()
 				matches := a.SlotMatches.Get()
-				comfyOK := a.ComfyInstance.Get() != nil
+				inst := a.ComfyInstance.Get()
+				comfyOK := inst != nil
+				busy := a.ModelsBusy.Get()
 				_, _, fuzzyCnt, missingBytes := summarizeSlots(matches)
 				allReady := comfyOK && wf != nil && fuzzyCnt == 0 && missingBytes == 0
 
 				if comfyOK && wf != nil && missingBytes > 0 {
 					mui.Button("下载缺失").Style(StBtnPillSecondary).
+						Disabled(busy).
 						OnClick(func() { a.enqueueAllMissing(c, *wf, matches) })
 				}
+
+				openTip := "导出可视化工作流并在 ComfyUI 中打开画布"
+				if inst != nil && !inst.Running {
+					openTip = "导出到 ComfyUI 工作流目录，启动后可在左侧列表直接打开"
+				} else if !comfyOK {
+					openTip = "请先接入 ComfyUI 目录"
+				}
+				mui.Button("在 ComfyUI 中打开").Style(StBtnPillSecondary).
+					Tooltip(openTip).
+					Disabled(!comfyOK || wf == nil || busy).
+					OnClick(func() {
+						if wf != nil {
+							a.openWorkflowInComfyUI(c, *wf, matches)
+						}
+					})
+
 				label := "同步到 PS"
 				if wf != nil && a.PublishedWfs.Get()[wf.ID] {
 					label = "重新同步"
@@ -173,7 +215,7 @@ func (a *App) renderModelsModule(c *mui.Context) {
 				}
 				mui.PrimaryButton(label).Style(StBtnPrimary).
 					Tooltip(syncTip).
-					Disabled(!allReady || a.ModelsBusy.Get()).
+					Disabled(!allReady || busy).
 					OnClick(func() {
 						if wf != nil {
 							a.publishWorkflowToBridge(c, *wf, matches)
@@ -194,7 +236,7 @@ func (a *App) renderModelSlotCard(c *mui.Context, wf manifest.WorkflowSpec, sm m
 				mui.Row().Style(s.Align(s.Center), s.Gap(8), s.Grow(1), s.Width(0)).Children(func() {
 					renderDot(ColSuccess)
 					mui.Text(sm.Model.Role).Style(StMeta)
-					mui.Text(sm.Model.Filename).Style(s.FontSize(12), s.TextColor(ColText), s.NoWrap(true))
+					mui.Text(sm.Model.Filename).Style(s.FontSize(12), s.TextColor(ColText), s.NoWrap(true)).TooltipTruncated()
 				})
 				mui.Text("已就绪").Style(StMeta)
 			})
@@ -248,7 +290,7 @@ func (a *App) renderModelSlotCard(c *mui.Context, wf manifest.WorkflowSpec, sm m
 			mui.Row().Style(s.Align(s.Center), s.Gap(8), s.Grow(1), s.Width(0)).Children(func() {
 				renderDot(ColTextSubtle)
 				mui.Text(sm.Model.Role).Style(StMeta)
-				mui.Text(sm.Model.Filename).Style(s.FontSize(12), s.TextColor(ColText), s.NoWrap(true))
+				mui.Text(sm.Model.Filename).Style(s.FontSize(12), s.TextColor(ColText), s.NoWrap(true)).TooltipTruncated()
 				if sm.Slot.Optional {
 					mui.Text("可选").Style(StTagMuted)
 				}
@@ -452,29 +494,108 @@ func (a *App) updateDownloadItem(id string, mutate func(*DownloadItem)) {
 	a.Downloads.Set(list)
 }
 
+func (a *App) buildCuratedPackage(wf manifest.WorkflowSpec, matches []matcher.SlotMatchResult) (map[string]any, map[string]any, error) {
+	tmpl, err := manifest.LoadTemplateJSON(wf, a.DevCfg)
+	if err != nil {
+		return nil, nil, fmt.Errorf("读取模板失败：%w", err)
+	}
+	uiRaw, err := manifest.LoadUIWorkflowJSON(wf, a.DevCfg)
+	if err != nil {
+		return nil, nil, fmt.Errorf("读取可视化工作流失败：%w", err)
+	}
+	pkg, err := bridge.BuildWorkflowPackage(wf, tmpl, uiRaw, matches)
+	if err != nil {
+		return nil, nil, err
+	}
+	uiWf, _ := pkg["uiWorkflow"].(map[string]any)
+	return pkg, uiWf, nil
+}
+
+func (a *App) openWorkflowInComfyUI(c *mui.Context, wf manifest.WorkflowSpec, matches []matcher.SlotMatchResult) {
+	inst := a.ComfyInstance.Peek()
+	if inst == nil {
+		return
+	}
+	pkg, uiWf, err := a.buildCuratedPackage(wf, matches)
+	if err != nil {
+		c.Toast(err.Error())
+		return
+	}
+
+	endpoint := strings.TrimRight(strings.TrimSpace(a.ComfyEndpoint.Peek()), "/")
+	running := inst.Running
+	bridgeReady := inst.BridgeAvailable
+	storeDir := inst.WorkflowStoreDir
+
+	a.ModelsBusy.Set(true)
+	go func() {
+		// 1. Always export a clean `.json` copy into `<user/default>/workflows/痕迹AI/` so it appears natively in ComfyUI's sidebar.
+		_, exportErr := bridge.ExportUIWorkflowFile(storeDir, wf.Name, uiWf)
+
+		// 2. Also ensure the bridge package has `uiWorkflow` stored so `?henjicc_open=<id>` can load it immediately.
+		var pubErr error
+		if running && bridgeReady {
+			pubErr = bridge.PublishOnline(context.Background(), endpoint, pkg)
+		} else {
+			pubErr = bridge.PublishOffline(storeDir, pkg)
+		}
+
+		c.Post(func() {
+			a.ModelsBusy.Set(false)
+			if exportErr != nil && pubErr != nil {
+				c.Toast("准备画布失败：" + exportErr.Error())
+				return
+			}
+			if pubErr == nil {
+				pub := make(map[string]bool)
+				for k, v := range a.PublishedWfs.Peek() {
+					pub[k] = v
+				}
+				pub[wf.ID] = true
+				a.PublishedWfs.Set(pub)
+			}
+			if running && endpoint != "" {
+				if bridgeReady && pubErr == nil {
+					c.OpenURL(endpoint + "/?henjicc_open=" + url.QueryEscape(wf.ID))
+					c.Toast("已在 ComfyUI 中打开「" + wf.Name + "」")
+				} else {
+					c.OpenURL(endpoint)
+					c.Toast("已导出至左侧工作流「痕迹AI/" + wf.Name + "」")
+				}
+			} else {
+				c.Toast("已保存至 ComfyUI 工作流目录「痕迹AI/" + wf.Name + "」")
+			}
+		})
+	}()
+}
+
 func (a *App) publishWorkflowToBridge(c *mui.Context, wf manifest.WorkflowSpec, matches []matcher.SlotMatchResult) {
 	inst := a.ComfyInstance.Peek()
 	if inst == nil {
 		return
 	}
-	tmpl, err := manifest.LoadTemplateJSON(wf, a.DevCfg)
+	pkg, uiWf, err := a.buildCuratedPackage(wf, matches)
 	if err != nil {
-		c.Toast("读取模板失败：" + err.Error())
-		return
-	}
-	pkg, err := bridge.BuildWorkflowPackage(wf, tmpl, matches)
-	if err != nil {
-		c.Toast("构建工作流失败：" + err.Error())
+		c.Toast(err.Error())
 		return
 	}
 
+	endpoint := a.ComfyEndpoint.Peek()
+	running := inst.Running
+	bridgeReady := inst.BridgeAvailable
+	storeDir := inst.WorkflowStoreDir
+
 	a.ModelsBusy.Set(true)
 	go func() {
+		// Best-effort export to native ComfyUI sidebar folder alongside PS bridge sync.
+		if uiWf != nil {
+			_, _ = bridge.ExportUIWorkflowFile(storeDir, wf.Name, uiWf)
+		}
 		var pubErr error
-		if inst.Running && inst.BridgeAvailable {
-			pubErr = bridge.PublishOnline(context.Background(), a.ComfyEndpoint.Peek(), pkg)
+		if running && bridgeReady {
+			pubErr = bridge.PublishOnline(context.Background(), endpoint, pkg)
 		} else {
-			pubErr = bridge.PublishOffline(inst.WorkflowStoreDir, pkg)
+			pubErr = bridge.PublishOffline(storeDir, pkg)
 		}
 		c.Post(func() {
 			a.ModelsBusy.Set(false)

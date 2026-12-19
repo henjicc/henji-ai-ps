@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/henjicc/henji-ai-ps/installer/internal/devsource"
@@ -14,16 +15,18 @@ import (
 	"github.com/henjicc/henji-ai-ps/installer/internal/matcher"
 )
 
-func TestBuildAndPublishAllFiveCuratedWorkflows(t *testing.T) {
+func TestBuildAndPublishAllElevenCuratedWorkflows(t *testing.T) {
 	m, err := manifest.Load(devsource.Config{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(m.Workflows) != 5 {
-		t.Fatalf("expected 5 curated workflows, got %d", len(m.Workflows))
+	if len(m.Workflows) != 11 {
+		t.Fatalf("expected 11 curated workflows, got %d", len(m.Workflows))
 	}
 
-	storeDir := t.TempDir()
+	baseDir := t.TempDir()
+	storeDir := filepath.Join(baseDir, "user", "default", "henjicc", "ps_workflows")
+
 	var receivedIDs []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/henjicc/ps/workflows" || r.Method != http.MethodPost {
@@ -47,6 +50,14 @@ func TestBuildAndPublishAllFiveCuratedWorkflows(t *testing.T) {
 		if err != nil {
 			t.Fatalf("LoadTemplateJSON(%s) failed: %v", wf.ID, err)
 		}
+		uiRaw, err := manifest.LoadUIWorkflowJSON(wf, devsource.Config{})
+		if err != nil {
+			t.Fatalf("LoadUIWorkflowJSON(%s) failed: %v", wf.ID, err)
+		}
+		if len(uiRaw) == 0 {
+			t.Fatalf("expected non-empty uiWorkflow JSON for %s", wf.ID)
+		}
+
 		var matches []matcher.SlotMatchResult
 		for _, slot := range wf.Slots {
 			spec := m.Models[slot.ModelID]
@@ -58,13 +69,42 @@ func TestBuildAndPublishAllFiveCuratedWorkflows(t *testing.T) {
 			})
 		}
 
-		pkg, err := BuildWorkflowPackage(wf, tmpl, matches)
+		pkg, err := BuildWorkflowPackage(wf, tmpl, uiRaw, matches)
 		if err != nil {
 			t.Fatalf("BuildWorkflowPackage(%s) failed: %v", wf.ID, err)
 		}
 		hash, _ := pkg["contentHash"].(string)
 		if len(hash) != 64 {
 			t.Fatalf("expected 64-hex contentHash for %s, got %q", wf.ID, hash)
+		}
+
+		// Verify seed binding exists for every workflow
+		binding, _ := pkg["binding"].(map[string]any)
+		inputs, _ := binding["inputs"].(map[string]any)
+		seeds, _ := inputs["seeds"].([]map[string]any)
+		if len(seeds) == 0 {
+			t.Fatalf("expected at least 1 randomized seed binding for %s", wf.ID)
+		}
+
+		// Verify uiWorkflow is populated and has substituted custom/ model paths
+		uiWf, ok := pkg["uiWorkflow"].(map[string]any)
+		if !ok || uiWf == nil {
+			t.Fatalf("expected uiWorkflow map on package for %s", wf.ID)
+		}
+		uiJSONBytes, _ := json.Marshal(uiWf)
+		for _, sm := range matches {
+			if !strings.Contains(string(uiJSONBytes), "custom/"+sm.Model.Filename) {
+				t.Fatalf("expected uiWorkflow for %s to contain bound model path custom/%s", wf.ID, sm.Model.Filename)
+			}
+		}
+
+		// Verify ExportUIWorkflowFile writes to user/default/workflows/痕迹AI/<Name>.json
+		exportedPath, err := ExportUIWorkflowFile(storeDir, wf.Name, uiWf)
+		if err != nil {
+			t.Fatalf("ExportUIWorkflowFile(%s) failed: %v", wf.ID, err)
+		}
+		if _, err := os.Stat(exportedPath); err != nil {
+			t.Fatalf("exported UI workflow file missing at %s: %v", exportedPath, err)
 		}
 
 		if err := PublishOffline(storeDir, pkg); err != nil {
@@ -88,11 +128,11 @@ func TestBuildAndPublishAllFiveCuratedWorkflows(t *testing.T) {
 		}
 	}
 
-	if len(receivedIDs) != 5 {
-		t.Fatalf("expected 5 online publications, got %d", len(receivedIDs))
+	if len(receivedIDs) != 11 {
+		t.Fatalf("expected 11 online publications, got %d", len(receivedIDs))
 	}
 	published := ListPublishedIDs(storeDir)
-	if len(published) != 5 {
-		t.Fatalf("expected 5 offline published files, got %d", len(published))
+	if len(published) != 11 {
+		t.Fatalf("expected 11 offline published files, got %d", len(published))
 	}
 }

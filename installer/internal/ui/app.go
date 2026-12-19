@@ -46,6 +46,13 @@ type DownloadItem struct {
 	Cancel       context.CancelFunc
 }
 
+type WorkflowReadiness struct {
+	ReadyReq   int
+	TotalReq   int
+	FuzzyReq   int
+	MissingReq int
+}
+
 type App struct {
 	Win     *mygo.Window
 	DevCfg  devsource.Config
@@ -79,15 +86,16 @@ type App struct {
 	AllowOverwriteGit *mui.Signal[bool]
 
 	// Module C: Workflows & Model Manager
-	ManifestData   manifest.Manifest
-	MirrorChoice   *mui.Signal[string]
-	SelectedWfID   *mui.Signal[string]
-	SlotMatches    *mui.Signal[[]matcher.SlotMatchResult]
-	PublishedWfs   *mui.Signal[map[string]bool]
-	FuzzyConfirmed map[string]map[string]string
-	FuzzyDraft     map[string]*mui.Signal[string]
-	ModelsBusy     *mui.Signal[bool]
-	Downloads      *mui.Signal[[]DownloadItem]
+	ManifestData      manifest.Manifest
+	MirrorChoice      *mui.Signal[string]
+	SelectedWfID      *mui.Signal[string]
+	SlotMatches       *mui.Signal[[]matcher.SlotMatchResult]
+	WorkflowReadiness *mui.Signal[map[string]WorkflowReadiness]
+	PublishedWfs      *mui.Signal[map[string]bool]
+	FuzzyConfirmed    map[string]map[string]string
+	FuzzyDraft        map[string]*mui.Signal[string]
+	ModelsBusy        *mui.Signal[bool]
+	Downloads         *mui.Signal[[]DownloadItem]
 
 	mu sync.Mutex
 }
@@ -150,6 +158,7 @@ func NewApp(devCfg devsource.Config, payload psdeploy.PayloadSource, skipAutoSca
 		MirrorChoice:      mui.NewSignal(mirrorLabels[0]),
 		SelectedWfID:      mui.NewSignal(firstWfID),
 		SlotMatches:       mui.NewSignalFunc[[]matcher.SlotMatchResult](nil, nil),
+		WorkflowReadiness: mui.NewSignalFunc[map[string]WorkflowReadiness](map[string]WorkflowReadiness{}, nil),
 		PublishedWfs:      mui.NewSignalFunc[map[string]bool](map[string]bool{}, nil),
 		FuzzyConfirmed:    map[string]map[string]string{},
 		FuzzyDraft:        map[string]*mui.Signal[string]{},
@@ -225,18 +234,50 @@ func launcherLabelForPath(launchers []comfydetect.LauncherCandidate, target stri
 }
 
 func (a *App) RefreshWorkflowMatches() {
-	wf := a.currentWorkflow()
-	if wf == nil {
+	if len(a.ManifestData.Workflows) == 0 {
 		a.SlotMatches.Set(nil)
+		a.WorkflowReadiness.Set(map[string]WorkflowReadiness{})
 		return
 	}
 	var localIndex map[string][]matcher.LocalWeight
 	if inst := a.ComfyInstance.Peek(); inst != nil {
 		localIndex = matcher.IndexLocalModels(inst.ModelsDir, inst.ExtraPathsFile)
 	}
-	confirmed := a.FuzzyConfirmed[wf.ID]
-	matches := matcher.MatchWorkflow(*wf, a.ManifestData, localIndex, confirmed)
-	a.SlotMatches.Set(matches)
+
+	selected := a.currentWorkflow()
+	selectedID := ""
+	if selected != nil {
+		selectedID = selected.ID
+	}
+
+	readinessMap := make(map[string]WorkflowReadiness, len(a.ManifestData.Workflows))
+	var selectedMatches []matcher.SlotMatchResult
+
+	for _, wf := range a.ManifestData.Workflows {
+		matches := matcher.MatchWorkflow(wf, a.ManifestData, localIndex, a.FuzzyConfirmed[wf.ID])
+		var r WorkflowReadiness
+		for _, sm := range matches {
+			if sm.Slot.Optional {
+				continue
+			}
+			r.TotalReq++
+			switch sm.Tier {
+			case matcher.TierMatched:
+				r.ReadyReq++
+			case matcher.TierFuzzy:
+				r.FuzzyReq++
+			case matcher.TierMissing:
+				r.MissingReq++
+			}
+		}
+		readinessMap[wf.ID] = r
+		if wf.ID == selectedID {
+			selectedMatches = matches
+		}
+	}
+
+	a.WorkflowReadiness.Set(readinessMap)
+	a.SlotMatches.Set(selectedMatches)
 }
 
 func (a *App) currentWorkflow() *manifest.WorkflowSpec {

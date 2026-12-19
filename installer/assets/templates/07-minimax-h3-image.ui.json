@@ -1,0 +1,1356 @@
+{
+  "id": "00000000-0000-0000-0000-000000000000",
+  "revision": 0,
+  "last_node_id": 19,
+  "last_link_id": 40,
+  "nodes": [
+    {
+      "id": 1,
+      "type": "HenjiccSuperLoader",
+      "pos": [
+        60,
+        80
+      ],
+      "size": [
+        340,
+        248
+      ],
+      "flags": {},
+      "order": 0,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "media",
+          "type": "HENJICC_MEDIA",
+          "links": [
+            1
+          ]
+        },
+        {
+          "name": "prompt",
+          "type": "STRING",
+          "links": [
+            10
+          ]
+        },
+        {
+          "name": "has_images",
+          "type": "BOOLEAN",
+          "links": [
+            3,
+            6
+          ]
+        },
+        {
+          "name": "first_last",
+          "type": "BOOLEAN",
+          "links": null
+        },
+        {
+          "name": "Preset size",
+          "type": "HENJICC_PRESET",
+          "links": null
+        },
+        {
+          "name": "Primary image",
+          "type": "IMAGE",
+          "links": null
+        },
+        {
+          "name": "Primary mask",
+          "type": "MASK",
+          "links": null
+        },
+        {
+          "name": "Has mask",
+          "type": "BOOLEAN",
+          "links": null
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "HenjiccSuperLoader"
+      },
+      "widgets_values": [
+        "{\"version\":1,\"profile\":\"general\",\"ref_format\":\"picture_1\",\"items\":[],\"prompt\":[]}"
+      ],
+      "title": "PS Super Input (MiniMax H3 T2I + 16-Ref Edit)"
+    },
+    {
+      "id": 2,
+      "type": "UNETLoader",
+      "pos": [
+        60,
+        376
+      ],
+      "size": [
+        340,
+        104
+      ],
+      "flags": {},
+      "order": 1,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "MODEL",
+          "type": "MODEL",
+          "links": [
+            30,
+            32
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "UNETLoader"
+      },
+      "widgets_values": [
+        "minimax_h3_image_pruned_w4a8.safetensors",
+        "default"
+      ],
+      "title": "Load MiniMax H3 Image (W4A8)"
+    },
+    {
+      "id": 3,
+      "type": "CLIPLoader",
+      "pos": [
+        60,
+        528
+      ],
+      "size": [
+        340,
+        128
+      ],
+      "flags": {},
+      "order": 2,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "CLIP",
+          "type": "CLIP",
+          "links": [
+            9
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "CLIPLoader"
+      },
+      "widgets_values": [
+        "qwen3vl_32b_minimax_h3_int8_convrot.safetensors",
+        "minimax",
+        "default"
+      ],
+      "title": "Load Qwen3-VL-32B MiniMax CLIP (INT8)"
+    },
+    {
+      "id": 4,
+      "type": "VAELoader",
+      "pos": [
+        60,
+        704
+      ],
+      "size": [
+        340,
+        90
+      ],
+      "flags": {},
+      "order": 3,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "VAE",
+          "type": "VAE",
+          "links": [
+            13,
+            39
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "VAELoader"
+      },
+      "widgets_values": [
+        "minimax_h3_image_vae_fp16.safetensors"
+      ],
+      "title": "Load MiniMax H3 VAE"
+    },
+    {
+      "id": 5,
+      "type": "HenjiccQwenReferenceList",
+      "pos": [
+        490,
+        80
+      ],
+      "size": [
+        290,
+        152
+      ],
+      "flags": {},
+      "order": 4,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "media",
+          "type": "HENJICC_MEDIA",
+          "link": 1
+        }
+      ],
+      "outputs": [
+        {
+          "name": "images",
+          "type": "IMAGE",
+          "links": [
+            2
+          ]
+        },
+        {
+          "name": "text_mode",
+          "type": "BOOLEAN",
+          "links": null
+        },
+        {
+          "name": "first_image",
+          "type": "IMAGE",
+          "links": null
+        },
+        {
+          "name": "prompt",
+          "type": "STRING",
+          "links": null
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "HenjiccQwenReferenceList"
+      },
+      "widgets_values": [
+        4.0,
+        "32",
+        false
+      ],
+      "title": "Prepare Reference Images (4MP / 32px)"
+    },
+    {
+      "id": 6,
+      "type": "HenjiccImageListToSlots",
+      "pos": [
+        890,
+        80
+      ],
+      "size": [
+        290,
+        440
+      ],
+      "flags": {},
+      "order": 5,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "images",
+          "type": "IMAGE",
+          "link": 2
+        }
+      ],
+      "outputs": [
+        {
+          "name": "image_1",
+          "type": "IMAGE",
+          "links": [
+            14
+          ]
+        },
+        {
+          "name": "image_2",
+          "type": "IMAGE",
+          "links": [
+            15
+          ]
+        },
+        {
+          "name": "image_3",
+          "type": "IMAGE",
+          "links": [
+            16
+          ]
+        },
+        {
+          "name": "image_4",
+          "type": "IMAGE",
+          "links": [
+            17
+          ]
+        },
+        {
+          "name": "image_5",
+          "type": "IMAGE",
+          "links": [
+            18
+          ]
+        },
+        {
+          "name": "image_6",
+          "type": "IMAGE",
+          "links": [
+            19
+          ]
+        },
+        {
+          "name": "image_7",
+          "type": "IMAGE",
+          "links": [
+            20
+          ]
+        },
+        {
+          "name": "image_8",
+          "type": "IMAGE",
+          "links": [
+            21
+          ]
+        },
+        {
+          "name": "image_9",
+          "type": "IMAGE",
+          "links": [
+            22
+          ]
+        },
+        {
+          "name": "image_10",
+          "type": "IMAGE",
+          "links": [
+            23
+          ]
+        },
+        {
+          "name": "image_11",
+          "type": "IMAGE",
+          "links": [
+            24
+          ]
+        },
+        {
+          "name": "image_12",
+          "type": "IMAGE",
+          "links": [
+            25
+          ]
+        },
+        {
+          "name": "image_13",
+          "type": "IMAGE",
+          "links": [
+            26
+          ]
+        },
+        {
+          "name": "image_14",
+          "type": "IMAGE",
+          "links": [
+            27
+          ]
+        },
+        {
+          "name": "image_15",
+          "type": "IMAGE",
+          "links": [
+            28
+          ]
+        },
+        {
+          "name": "image_16",
+          "type": "IMAGE",
+          "links": [
+            29
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "HenjiccImageListToSlots"
+      },
+      "widgets_values": [
+        true
+      ],
+      "title": "Unpack Up to 16 Reference Slots"
+    },
+    {
+      "id": 7,
+      "type": "PrimitiveInt",
+      "pos": [
+        60,
+        842
+      ],
+      "size": [
+        290,
+        90
+      ],
+      "flags": {},
+      "order": 6,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "INT",
+          "type": "INT",
+          "links": [
+            4
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "PrimitiveInt"
+      },
+      "widgets_values": [
+        2048,
+        "randomize"
+      ],
+      "title": "T2I Width (32px Grid)"
+    },
+    {
+      "id": 8,
+      "type": "PrimitiveInt",
+      "pos": [
+        60,
+        980
+      ],
+      "size": [
+        290,
+        90
+      ],
+      "flags": {},
+      "order": 7,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "INT",
+          "type": "INT",
+          "links": [
+            7
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "PrimitiveInt"
+      },
+      "widgets_values": [
+        2048,
+        "randomize"
+      ],
+      "title": "T2I Height (32px Grid)"
+    },
+    {
+      "id": 9,
+      "type": "PrimitiveInt",
+      "pos": [
+        60,
+        1118
+      ],
+      "size": [
+        290,
+        90
+      ],
+      "flags": {},
+      "order": 8,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "INT",
+          "type": "INT",
+          "links": [
+            5,
+            8
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "PrimitiveInt"
+      },
+      "widgets_values": [
+        0,
+        "randomize"
+      ],
+      "title": "Auto Size (0 = Match Picture 1)"
+    },
+    {
+      "id": 10,
+      "type": "ComfySwitchNode",
+      "pos": [
+        490,
+        280
+      ],
+      "size": [
+        290,
+        128
+      ],
+      "flags": {},
+      "order": 9,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "switch",
+          "type": "BOOLEAN",
+          "widget": {
+            "name": "switch"
+          },
+          "link": 3
+        },
+        {
+          "name": "on_false",
+          "type": "*",
+          "link": 4
+        },
+        {
+          "name": "on_true",
+          "type": "*",
+          "link": 5
+        }
+      ],
+      "outputs": [
+        {
+          "name": "output",
+          "type": "*",
+          "links": [
+            11
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "ComfySwitchNode"
+      },
+      "widgets_values": [
+        false
+      ],
+      "title": "Route Width (T2I vs Auto Edit)"
+    },
+    {
+      "id": 11,
+      "type": "ComfySwitchNode",
+      "pos": [
+        490,
+        456
+      ],
+      "size": [
+        290,
+        128
+      ],
+      "flags": {},
+      "order": 10,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "switch",
+          "type": "BOOLEAN",
+          "widget": {
+            "name": "switch"
+          },
+          "link": 6
+        },
+        {
+          "name": "on_false",
+          "type": "*",
+          "link": 7
+        },
+        {
+          "name": "on_true",
+          "type": "*",
+          "link": 8
+        }
+      ],
+      "outputs": [
+        {
+          "name": "output",
+          "type": "*",
+          "links": [
+            12
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "ComfySwitchNode"
+      },
+      "widgets_values": [
+        false
+      ],
+      "title": "Route Height (T2I vs Auto Edit)"
+    },
+    {
+      "id": 12,
+      "type": "MiniMaxH3ImageConditioning",
+      "pos": [
+        1290,
+        80
+      ],
+      "size": [
+        340,
+        560
+      ],
+      "flags": {},
+      "order": 11,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "clip",
+          "type": "CLIP",
+          "link": 9
+        },
+        {
+          "name": "prompt",
+          "type": "STRING",
+          "widget": {
+            "name": "prompt"
+          },
+          "link": 10
+        },
+        {
+          "name": "width",
+          "type": "INT",
+          "widget": {
+            "name": "width"
+          },
+          "link": 11
+        },
+        {
+          "name": "height",
+          "type": "INT",
+          "widget": {
+            "name": "height"
+          },
+          "link": 12
+        },
+        {
+          "name": "vae",
+          "type": "VAE",
+          "link": 13
+        },
+        {
+          "name": "images.image_1",
+          "type": "IMAGE",
+          "link": 14
+        },
+        {
+          "name": "images.image_2",
+          "type": "IMAGE",
+          "link": 15
+        },
+        {
+          "name": "images.image_3",
+          "type": "IMAGE",
+          "link": 16
+        },
+        {
+          "name": "images.image_4",
+          "type": "IMAGE",
+          "link": 17
+        },
+        {
+          "name": "images.image_5",
+          "type": "IMAGE",
+          "link": 18
+        },
+        {
+          "name": "images.image_6",
+          "type": "IMAGE",
+          "link": 19
+        },
+        {
+          "name": "images.image_7",
+          "type": "IMAGE",
+          "link": 20
+        },
+        {
+          "name": "images.image_8",
+          "type": "IMAGE",
+          "link": 21
+        },
+        {
+          "name": "images.image_9",
+          "type": "IMAGE",
+          "link": 22
+        },
+        {
+          "name": "images.image_10",
+          "type": "IMAGE",
+          "link": 23
+        },
+        {
+          "name": "images.image_11",
+          "type": "IMAGE",
+          "link": 24
+        },
+        {
+          "name": "images.image_12",
+          "type": "IMAGE",
+          "link": 25
+        },
+        {
+          "name": "images.image_13",
+          "type": "IMAGE",
+          "link": 26
+        },
+        {
+          "name": "images.image_14",
+          "type": "IMAGE",
+          "link": 27
+        },
+        {
+          "name": "images.image_15",
+          "type": "IMAGE",
+          "link": 28
+        },
+        {
+          "name": "images.image_16",
+          "type": "IMAGE",
+          "link": 29
+        }
+      ],
+      "outputs": [
+        {
+          "name": "positive",
+          "type": "CONDITIONING",
+          "links": [
+            31
+          ]
+        },
+        {
+          "name": "LATENT",
+          "type": "LATENT",
+          "links": [
+            37
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "MiniMaxH3ImageConditioning"
+      },
+      "widgets_values": [
+        "",
+        0,
+        0
+      ],
+      "title": "MiniMax H3 Image Conditioning (Auto T2I / 16-Ref Edit)"
+    },
+    {
+      "id": 13,
+      "type": "BasicGuider",
+      "pos": [
+        1720,
+        80
+      ],
+      "size": [
+        290,
+        104
+      ],
+      "flags": {},
+      "order": 12,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "link": 30
+        },
+        {
+          "name": "conditioning",
+          "type": "CONDITIONING",
+          "link": 31
+        }
+      ],
+      "outputs": [
+        {
+          "name": "GUIDER",
+          "type": "GUIDER",
+          "links": [
+            34
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "BasicGuider"
+      },
+      "widgets_values": [],
+      "title": "Basic Guider (Native CFG=1)"
+    },
+    {
+      "id": 14,
+      "type": "BasicScheduler",
+      "pos": [
+        490,
+        632
+      ],
+      "size": [
+        290,
+        152
+      ],
+      "flags": {},
+      "order": 13,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "link": 32
+        }
+      ],
+      "outputs": [
+        {
+          "name": "SIGMAS",
+          "type": "SIGMAS",
+          "links": [
+            36
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "BasicScheduler"
+      },
+      "widgets_values": [
+        "simple",
+        6,
+        1.0
+      ],
+      "title": "Native 6-Step PDD Scheduler"
+    },
+    {
+      "id": 15,
+      "type": "SamplerLCM",
+      "pos": [
+        60,
+        1256
+      ],
+      "size": [
+        290,
+        128
+      ],
+      "flags": {},
+      "order": 14,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "SAMPLER",
+          "type": "SAMPLER",
+          "links": [
+            35
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "SamplerLCM"
+      },
+      "widgets_values": [
+        1.0,
+        1.0,
+        0.0
+      ],
+      "title": "SamplerLCM (Anti-Smudge Crisp Detail)"
+    },
+    {
+      "id": 16,
+      "type": "RandomNoise",
+      "pos": [
+        60,
+        1432
+      ],
+      "size": [
+        290,
+        90
+      ],
+      "flags": {},
+      "order": 15,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "NOISE",
+          "type": "NOISE",
+          "links": [
+            33
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "RandomNoise"
+      },
+      "widgets_values": [
+        42,
+        "randomize"
+      ],
+      "title": "Random Noise"
+    },
+    {
+      "id": 17,
+      "type": "SamplerCustomAdvanced",
+      "pos": [
+        2120,
+        80
+      ],
+      "size": [
+        290,
+        176
+      ],
+      "flags": {},
+      "order": 16,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "noise",
+          "type": "NOISE",
+          "link": 33
+        },
+        {
+          "name": "guider",
+          "type": "GUIDER",
+          "link": 34
+        },
+        {
+          "name": "sampler",
+          "type": "SAMPLER",
+          "link": 35
+        },
+        {
+          "name": "sigmas",
+          "type": "SIGMAS",
+          "link": 36
+        },
+        {
+          "name": "latent_image",
+          "type": "LATENT",
+          "link": 37
+        }
+      ],
+      "outputs": [
+        {
+          "name": "output",
+          "type": "LATENT",
+          "links": [
+            38
+          ]
+        },
+        {
+          "name": "denoised_output",
+          "type": "LATENT",
+          "links": null
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "SamplerCustomAdvanced"
+      },
+      "widgets_values": [],
+      "title": "Sampler Custom Advanced (MiniMax H3 6-Step)"
+    },
+    {
+      "id": 18,
+      "type": "VAEDecode",
+      "pos": [
+        2520,
+        80
+      ],
+      "size": [
+        290,
+        104
+      ],
+      "flags": {},
+      "order": 17,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "samples",
+          "type": "LATENT",
+          "link": 38
+        },
+        {
+          "name": "vae",
+          "type": "VAE",
+          "link": 39
+        }
+      ],
+      "outputs": [
+        {
+          "name": "IMAGE",
+          "type": "IMAGE",
+          "links": [
+            40
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "VAEDecode"
+      },
+      "widgets_values": [],
+      "title": "VAE Decode"
+    },
+    {
+      "id": 19,
+      "type": "HenjiccOutput",
+      "pos": [
+        2920,
+        80
+      ],
+      "size": [
+        290,
+        224
+      ],
+      "flags": {},
+      "order": 18,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "images",
+          "type": "IMAGE",
+          "link": 40
+        }
+      ],
+      "outputs": [],
+      "properties": {
+        "Node name for S&R": "HenjiccOutput"
+      },
+      "widgets_values": [
+        "edit_result",
+        "auto",
+        "normal",
+        100,
+        false,
+        "MiniMax H3 Image"
+      ],
+      "title": "PS Output (Edit / Generate)"
+    }
+  ],
+  "links": [
+    [
+      1,
+      1,
+      0,
+      5,
+      0,
+      "HENJICC_MEDIA"
+    ],
+    [
+      2,
+      5,
+      0,
+      6,
+      0,
+      "IMAGE"
+    ],
+    [
+      3,
+      1,
+      2,
+      10,
+      0,
+      "BOOLEAN"
+    ],
+    [
+      4,
+      7,
+      0,
+      10,
+      1,
+      "INT"
+    ],
+    [
+      5,
+      9,
+      0,
+      10,
+      2,
+      "INT"
+    ],
+    [
+      6,
+      1,
+      2,
+      11,
+      0,
+      "BOOLEAN"
+    ],
+    [
+      7,
+      8,
+      0,
+      11,
+      1,
+      "INT"
+    ],
+    [
+      8,
+      9,
+      0,
+      11,
+      2,
+      "INT"
+    ],
+    [
+      9,
+      3,
+      0,
+      12,
+      0,
+      "CLIP"
+    ],
+    [
+      10,
+      1,
+      1,
+      12,
+      1,
+      "STRING"
+    ],
+    [
+      11,
+      10,
+      0,
+      12,
+      2,
+      "INT"
+    ],
+    [
+      12,
+      11,
+      0,
+      12,
+      3,
+      "INT"
+    ],
+    [
+      13,
+      4,
+      0,
+      12,
+      4,
+      "VAE"
+    ],
+    [
+      14,
+      6,
+      0,
+      12,
+      5,
+      "IMAGE"
+    ],
+    [
+      15,
+      6,
+      1,
+      12,
+      6,
+      "IMAGE"
+    ],
+    [
+      16,
+      6,
+      2,
+      12,
+      7,
+      "IMAGE"
+    ],
+    [
+      17,
+      6,
+      3,
+      12,
+      8,
+      "IMAGE"
+    ],
+    [
+      18,
+      6,
+      4,
+      12,
+      9,
+      "IMAGE"
+    ],
+    [
+      19,
+      6,
+      5,
+      12,
+      10,
+      "IMAGE"
+    ],
+    [
+      20,
+      6,
+      6,
+      12,
+      11,
+      "IMAGE"
+    ],
+    [
+      21,
+      6,
+      7,
+      12,
+      12,
+      "IMAGE"
+    ],
+    [
+      22,
+      6,
+      8,
+      12,
+      13,
+      "IMAGE"
+    ],
+    [
+      23,
+      6,
+      9,
+      12,
+      14,
+      "IMAGE"
+    ],
+    [
+      24,
+      6,
+      10,
+      12,
+      15,
+      "IMAGE"
+    ],
+    [
+      25,
+      6,
+      11,
+      12,
+      16,
+      "IMAGE"
+    ],
+    [
+      26,
+      6,
+      12,
+      12,
+      17,
+      "IMAGE"
+    ],
+    [
+      27,
+      6,
+      13,
+      12,
+      18,
+      "IMAGE"
+    ],
+    [
+      28,
+      6,
+      14,
+      12,
+      19,
+      "IMAGE"
+    ],
+    [
+      29,
+      6,
+      15,
+      12,
+      20,
+      "IMAGE"
+    ],
+    [
+      30,
+      2,
+      0,
+      13,
+      0,
+      "MODEL"
+    ],
+    [
+      31,
+      12,
+      0,
+      13,
+      1,
+      "CONDITIONING"
+    ],
+    [
+      32,
+      2,
+      0,
+      14,
+      0,
+      "MODEL"
+    ],
+    [
+      33,
+      16,
+      0,
+      17,
+      0,
+      "NOISE"
+    ],
+    [
+      34,
+      13,
+      0,
+      17,
+      1,
+      "GUIDER"
+    ],
+    [
+      35,
+      15,
+      0,
+      17,
+      2,
+      "SAMPLER"
+    ],
+    [
+      36,
+      14,
+      0,
+      17,
+      3,
+      "SIGMAS"
+    ],
+    [
+      37,
+      12,
+      1,
+      17,
+      4,
+      "LATENT"
+    ],
+    [
+      38,
+      17,
+      0,
+      18,
+      0,
+      "LATENT"
+    ],
+    [
+      39,
+      4,
+      0,
+      18,
+      1,
+      "VAE"
+    ],
+    [
+      40,
+      18,
+      0,
+      19,
+      0,
+      "IMAGE"
+    ]
+  ],
+  "groups": [],
+  "config": {},
+  "extra": {
+    "ds": {
+      "scale": 0.75,
+      "offset": [
+        40,
+        40
+      ]
+    }
+  },
+  "version": 0.4
+}

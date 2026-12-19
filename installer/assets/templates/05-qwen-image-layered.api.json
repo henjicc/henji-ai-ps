@@ -25,18 +25,32 @@
   "3": {
     "class_type": "UNETLoader",
     "inputs": {
-      "unet_name": "qwen_image_layered_bf16.safetensors",
+      "unet_name": "qwen_image_layered_fp8mixed.safetensors",
       "weight_dtype": "default"
     },
     "_meta": {
-      "title": "Load Qwen-Image-Layered Model"
+      "title": "Load Qwen Image Layered (FP8 Mixed)"
     }
   },
   "4": {
-    "class_type": "ModelSamplingAuraFlow",
+    "class_type": "LoraLoaderModelOnly",
     "inputs": {
       "model": [
         "3",
+        0
+      ],
+      "lora_name": "Qwen-Image-Edit-2509-Lightning-8steps-V1.0-bf16.safetensors",
+      "strength_model": 1.0
+    },
+    "_meta": {
+      "title": "Load Qwen Lightning 8-Step LoRA"
+    }
+  },
+  "5": {
+    "class_type": "ModelSamplingAuraFlow",
+    "inputs": {
+      "model": [
+        "4",
         0
       ],
       "shift": 1.0
@@ -45,7 +59,7 @@
       "title": "AuraFlow Sampling (Shift=1)"
     }
   },
-  "5": {
+  "6": {
     "class_type": "CLIPLoader",
     "inputs": {
       "clip_name": "qwen_2.5_vl_7b_fp8_scaled.safetensors",
@@ -53,29 +67,16 @@
       "device": "default"
     },
     "_meta": {
-      "title": "Load Qwen2.5-VL-7B CLIP"
+      "title": "Load Qwen2.5-VL-7B (FP8)"
     }
   },
-  "6": {
+  "7": {
     "class_type": "VAELoader",
     "inputs": {
       "vae_name": "qwen_image_layered_vae.safetensors"
     },
     "_meta": {
-      "title": "Load Qwen-Image-Layered RGBA VAE"
-    }
-  },
-  "7": {
-    "class_type": "CLIPTextEncode",
-    "inputs": {
-      "text": "",
-      "clip": [
-        "5",
-        0
-      ]
-    },
-    "_meta": {
-      "title": "Optional Layer Decomposition Prompt"
+      "title": "Load Qwen Layered RGBA VAE"
     }
   },
   "8": {
@@ -83,15 +84,27 @@
     "inputs": {
       "text": "",
       "clip": [
-        "5",
+        "6",
         0
       ]
     },
     "_meta": {
-      "title": "Negative Prompt"
+      "title": "Optional Layer Decomposition Prompt"
     }
   },
   "9": {
+    "class_type": "ConditioningZeroOut",
+    "inputs": {
+      "conditioning": [
+        "8",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "Zero Negative (Lightning CFG=1)"
+    }
+  },
+  "10": {
     "class_type": "VAEEncode",
     "inputs": {
       "pixels": [
@@ -99,28 +112,12 @@
         0
       ],
       "vae": [
-        "6",
+        "7",
         0
       ]
     },
     "_meta": {
       "title": "Encode Source Image"
-    }
-  },
-  "10": {
-    "class_type": "ReferenceLatent",
-    "inputs": {
-      "conditioning": [
-        "7",
-        0
-      ],
-      "latent": [
-        "9",
-        0
-      ]
-    },
-    "_meta": {
-      "title": "Attach Reference Latent (Positive)"
     }
   },
   "11": {
@@ -131,7 +128,23 @@
         0
       ],
       "latent": [
+        "10",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "Attach Reference Latent (Positive)"
+    }
+  },
+  "12": {
+    "class_type": "ReferenceLatent",
+    "inputs": {
+      "conditioning": [
         "9",
+        0
+      ],
+      "latent": [
+        "10",
         0
       ]
     },
@@ -139,7 +152,7 @@
       "title": "Attach Reference Latent (Negative)"
     }
   },
-  "12": {
+  "13": {
     "class_type": "GetImageSize",
     "inputs": {
       "image": [
@@ -151,59 +164,59 @@
       "title": "Get Scaled Size"
     }
   },
-  "13": {
+  "14": {
     "class_type": "EmptyQwenImageLayeredLatentImage",
     "inputs": {
       "width": [
-        "12",
+        "13",
         0
       ],
       "height": [
-        "12",
+        "13",
         1
       ],
       "layers": 4,
       "batch_size": 1
     },
     "_meta": {
-      "title": "Empty Layered Latent (Layers Count)"
+      "title": "Empty Layered Latent (4 Layers)"
     }
   },
-  "14": {
+  "15": {
     "class_type": "KSampler",
     "inputs": {
       "model": [
-        "4",
+        "5",
         0
       ],
       "seed": 42,
-      "steps": 20,
-      "cfg": 2.5,
+      "steps": 8,
+      "cfg": 1.0,
       "sampler_name": "euler",
       "scheduler": "simple",
       "positive": [
-        "10",
-        0
-      ],
-      "negative": [
         "11",
         0
       ],
+      "negative": [
+        "12",
+        0
+      ],
       "latent_image": [
-        "13",
+        "14",
         0
       ],
       "denoise": 1.0
     },
     "_meta": {
-      "title": "KSampler (Qwen Layered)"
+      "title": "KSampler (Lightning 8-Step)"
     }
   },
-  "15": {
+  "16": {
     "class_type": "LatentCut",
     "inputs": {
       "samples": [
-        "14",
+        "15",
         0
       ],
       "dim": "t",
@@ -214,11 +227,11 @@
       "title": "Drop Composite Frame 0"
     }
   },
-  "16": {
+  "17": {
     "class_type": "LatentCutToBatch",
     "inputs": {
       "samples": [
-        "15",
+        "16",
         0
       ],
       "dim": "t",
@@ -228,15 +241,15 @@
       "title": "Split Layers to RGBA Batch"
     }
   },
-  "17": {
+  "18": {
     "class_type": "VAEDecode",
     "inputs": {
       "samples": [
-        "16",
+        "17",
         0
       ],
       "vae": [
-        "6",
+        "7",
         0
       ]
     },
@@ -244,14 +257,14 @@
       "title": "RGBA Layer Stack Decode"
     }
   },
-  "18": {
+  "19": {
     "class_type": "HenjiccOutput",
     "inputs": {
       "images": [
-        "17",
+        "18",
         0
       ],
-      "layer_name": "Qwen Layers",
+      "layer_name": "Qwen Image Layered",
       "output_mode": "layer_stack",
       "output_mode.layer_order": "bottom_to_top",
       "output_mode.layer_names": "",

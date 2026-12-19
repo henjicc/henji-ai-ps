@@ -29,8 +29,8 @@ func TestAllThreeModulesRenderWithoutPanic(t *testing.T) {
 
 	app.ActiveTab.Set("models")
 	tester.Frame()
-	if !tester.HasText("工作流与模型") || !tester.HasText("Krea 2 美学文生图") {
-		t.Fatal("expected Module C header and curated workflows")
+	if !tester.HasText("工作流与模型") || !tester.HasText("Krea 2 Turbo") || !tester.HasText("在 ComfyUI 中打开") {
+		t.Fatal("expected Module C header, curated official model names, and open-in-ComfyUI action")
 	}
 
 	if len(WindowIconPNG()) == 0 {

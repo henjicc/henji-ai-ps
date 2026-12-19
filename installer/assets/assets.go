@@ -2,5 +2,5 @@ package assets
 
 import "embed"
 
-//go:embed brand-mark.svg brand-tile.svg ps-tile.svg ps-nav.svg workflows-manifest.json templates/*.api.json
+//go:embed brand-mark.svg brand-tile.svg ps-tile.svg ps-nav.svg workflows-manifest.json templates/*.json
 var FS embed.FS

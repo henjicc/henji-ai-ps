@@ -18,7 +18,7 @@ func TestThreeTierWorkflowMatching(t *testing.T) {
 	modelsDir := t.TempDir()
 	// Tier 1 (cross-subdirectory exact match) for qwen3vl_4b & qwen_image_vae
 	_ = os.MkdirAll(filepath.Join(modelsDir, "text_encoders", "qwen"), 0o755)
-	_ = os.WriteFile(filepath.Join(modelsDir, "text_encoders", "qwen", "qwen3vl_4b_fp8_scaled.safetensors"), []byte("1"), 0o644)
+	_ = os.WriteFile(filepath.Join(modelsDir, "text_encoders", "qwen", "qwen3vl_4b_int8_convrot.safetensors"), []byte("1"), 0o644)
 	_ = os.MkdirAll(filepath.Join(modelsDir, "vae"), 0o755)
 	_ = os.WriteFile(filepath.Join(modelsDir, "vae", "qwen_image_vae.safetensors"), []byte("1"), 0o644)
 
@@ -54,7 +54,7 @@ func TestThreeTierWorkflowMatching(t *testing.T) {
 	}
 
 	// Slot 1 (qwen3vl_4b_te): Tier 1 cross-subdir auto-remap
-	if res[1].Tier != TierMatched || res[1].BoundPath != "qwen/qwen3vl_4b_fp8_scaled.safetensors" {
+	if res[1].Tier != TierMatched || res[1].BoundPath != "qwen/qwen3vl_4b_int8_convrot.safetensors" {
 		t.Fatalf("slot 1 unexpected: %+v", res[1])
 	}
 

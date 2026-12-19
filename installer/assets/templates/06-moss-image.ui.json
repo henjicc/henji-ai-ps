@@ -1,0 +1,1501 @@
+{
+  "id": "00000000-0000-0000-0000-000000000000",
+  "revision": 0,
+  "last_node_id": 23,
+  "last_link_id": 40,
+  "nodes": [
+    {
+      "id": 1,
+      "type": "HenjiccSuperLoader",
+      "pos": [
+        60,
+        80
+      ],
+      "size": [
+        340,
+        248
+      ],
+      "flags": {},
+      "order": 0,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "media",
+          "type": "HENJICC_MEDIA",
+          "links": [
+            13
+          ]
+        },
+        {
+          "name": "prompt",
+          "type": "STRING",
+          "links": [
+            3,
+            19
+          ]
+        },
+        {
+          "name": "has_images",
+          "type": "BOOLEAN",
+          "links": [
+            35
+          ]
+        },
+        {
+          "name": "first_last",
+          "type": "BOOLEAN",
+          "links": null
+        },
+        {
+          "name": "Preset size",
+          "type": "HENJICC_PRESET",
+          "links": null
+        },
+        {
+          "name": "Primary image",
+          "type": "IMAGE",
+          "links": null
+        },
+        {
+          "name": "Primary mask",
+          "type": "MASK",
+          "links": null
+        },
+        {
+          "name": "Has mask",
+          "type": "BOOLEAN",
+          "links": null
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "HenjiccSuperLoader"
+      },
+      "widgets_values": [
+        "{\"version\":1,\"profile\":\"general\",\"ref_format\":\"picture_1\",\"items\":[],\"prompt\":[]}"
+      ],
+      "title": "PS Super Input (MOSS T2I + Edit)"
+    },
+    {
+      "id": 2,
+      "type": "UNETLoader",
+      "pos": [
+        60,
+        376
+      ],
+      "size": [
+        340,
+        104
+      ],
+      "flags": {},
+      "order": 1,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "MODEL",
+          "type": "MODEL",
+          "links": [
+            1,
+            10
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "UNETLoader"
+      },
+      "widgets_values": [
+        "moss_image_sft_int8_convrot.safetensors",
+        "default"
+      ],
+      "title": "Load MOSS Image SFT (INT8)"
+    },
+    {
+      "id": 3,
+      "type": "CLIPLoader",
+      "pos": [
+        60,
+        528
+      ],
+      "size": [
+        340,
+        128
+      ],
+      "flags": {},
+      "order": 2,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "CLIP",
+          "type": "CLIP",
+          "links": [
+            4,
+            5,
+            18,
+            25
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "CLIPLoader"
+      },
+      "widgets_values": [
+        "qwen3.5_9b_w4a8_gptq.safetensors",
+        "moss_image",
+        "default"
+      ],
+      "title": "Load Qwen3.5-9B (W4A8 GPTQ)"
+    },
+    {
+      "id": 4,
+      "type": "VAELoader",
+      "pos": [
+        60,
+        704
+      ],
+      "size": [
+        340,
+        90
+      ],
+      "flags": {},
+      "order": 3,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "VAE",
+          "type": "VAE",
+          "links": [
+            24,
+            30,
+            39
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "VAELoader"
+      },
+      "widgets_values": [
+        "flux2-vae_small.safetensors"
+      ],
+      "title": "Load FLUX.2 Small VAE"
+    },
+    {
+      "id": 5,
+      "type": "SkipLayerGuidanceDiTSimple",
+      "pos": [
+        490,
+        256
+      ],
+      "size": [
+        290,
+        176
+      ],
+      "flags": {},
+      "order": 4,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "link": 1
+        }
+      ],
+      "outputs": [
+        {
+          "name": "MODEL",
+          "type": "MODEL",
+          "links": [
+            2
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "SkipLayerGuidanceDiTSimple"
+      },
+      "widgets_values": [
+        "",
+        "22",
+        0.0,
+        0.5
+      ],
+      "title": "T2I SkipLayer Guidance (Layer 22)"
+    },
+    {
+      "id": 6,
+      "type": "EasyCache",
+      "pos": [
+        920,
+        80
+      ],
+      "size": [
+        290,
+        176
+      ],
+      "flags": {},
+      "order": 5,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "link": 2
+        }
+      ],
+      "outputs": [
+        {
+          "name": "MODEL",
+          "type": "MODEL",
+          "links": [
+            6
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "EasyCache"
+      },
+      "widgets_values": [
+        0.2,
+        0.15,
+        0.95,
+        false
+      ],
+      "title": "T2I EasyCache (~2x Speedup)"
+    },
+    {
+      "id": 7,
+      "type": "CLIPTextEncode",
+      "pos": [
+        490,
+        480
+      ],
+      "size": [
+        340,
+        150
+      ],
+      "flags": {},
+      "order": 6,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "text",
+          "type": "STRING",
+          "widget": {
+            "name": "text"
+          },
+          "link": 3
+        },
+        {
+          "name": "clip",
+          "type": "CLIP",
+          "link": 4
+        }
+      ],
+      "outputs": [
+        {
+          "name": "CONDITIONING",
+          "type": "CONDITIONING",
+          "links": [
+            7
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "CLIPTextEncode"
+      },
+      "widgets_values": [
+        ""
+      ],
+      "title": "T2I Positive Prompt"
+    },
+    {
+      "id": 8,
+      "type": "CLIPTextEncode",
+      "pos": [
+        490,
+        678
+      ],
+      "size": [
+        340,
+        150
+      ],
+      "flags": {},
+      "order": 7,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "clip",
+          "type": "CLIP",
+          "link": 5
+        }
+      ],
+      "outputs": [
+        {
+          "name": "CONDITIONING",
+          "type": "CONDITIONING",
+          "links": [
+            8
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "CLIPTextEncode"
+      },
+      "widgets_values": [
+        "worst quality, bad anatomy, watermark, jpeg artifacts"
+      ],
+      "title": "T2I Negative Prompt"
+    },
+    {
+      "id": 9,
+      "type": "EmptyFlux2LatentImage",
+      "pos": [
+        60,
+        842
+      ],
+      "size": [
+        290,
+        128
+      ],
+      "flags": {},
+      "order": 8,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "LATENT",
+          "type": "LATENT",
+          "links": [
+            9
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "EmptyFlux2LatentImage"
+      },
+      "widgets_values": [
+        1024,
+        1024,
+        1
+      ],
+      "title": "T2I Canvas Size"
+    },
+    {
+      "id": 10,
+      "type": "KSampler",
+      "pos": [
+        1320,
+        80
+      ],
+      "size": [
+        290,
+        296
+      ],
+      "flags": {},
+      "order": 9,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "link": 6
+        },
+        {
+          "name": "positive",
+          "type": "CONDITIONING",
+          "link": 7
+        },
+        {
+          "name": "negative",
+          "type": "CONDITIONING",
+          "link": 8
+        },
+        {
+          "name": "latent_image",
+          "type": "LATENT",
+          "link": 9
+        }
+      ],
+      "outputs": [
+        {
+          "name": "LATENT",
+          "type": "LATENT",
+          "links": [
+            36
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "KSampler"
+      },
+      "widgets_values": [
+        42,
+        "randomize",
+        25,
+        2.5,
+        "er_sde",
+        "simple",
+        1.0
+      ],
+      "title": "KSampler (MOSS T2I 25-Step)"
+    },
+    {
+      "id": 11,
+      "type": "LoraLoaderModelOnly",
+      "pos": [
+        490,
+        80
+      ],
+      "size": [
+        340,
+        128
+      ],
+      "flags": {},
+      "order": 10,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "link": 10
+        }
+      ],
+      "outputs": [
+        {
+          "name": "MODEL",
+          "type": "MODEL",
+          "links": [
+            11
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "LoraLoaderModelOnly"
+      },
+      "widgets_values": [
+        "moss_image_edit_lora_rank_64_bf16.safetensors",
+        1.0
+      ],
+      "title": "Load MOSS Edit LoRA (Lazy)"
+    },
+    {
+      "id": 12,
+      "type": "SkipLayerGuidanceDiTSimple",
+      "pos": [
+        920,
+        304
+      ],
+      "size": [
+        290,
+        176
+      ],
+      "flags": {},
+      "order": 11,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "link": 11
+        }
+      ],
+      "outputs": [
+        {
+          "name": "MODEL",
+          "type": "MODEL",
+          "links": [
+            12
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "SkipLayerGuidanceDiTSimple"
+      },
+      "widgets_values": [
+        "",
+        "22",
+        0.0,
+        1.0
+      ],
+      "title": "Edit SkipLayer Guidance"
+    },
+    {
+      "id": 13,
+      "type": "EasyCache",
+      "pos": [
+        1320,
+        424
+      ],
+      "size": [
+        290,
+        176
+      ],
+      "flags": {},
+      "order": 12,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "link": 12
+        }
+      ],
+      "outputs": [
+        {
+          "name": "MODEL",
+          "type": "MODEL",
+          "links": [
+            31
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "EasyCache"
+      },
+      "widgets_values": [
+        0.2,
+        0.15,
+        0.95,
+        false
+      ],
+      "title": "Edit EasyCache (~2x Speedup)"
+    },
+    {
+      "id": 14,
+      "type": "HenjiccQwenReferenceList",
+      "pos": [
+        490,
+        876
+      ],
+      "size": [
+        290,
+        152
+      ],
+      "flags": {},
+      "order": 13,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "media",
+          "type": "HENJICC_MEDIA",
+          "link": 13
+        }
+      ],
+      "outputs": [
+        {
+          "name": "images",
+          "type": "IMAGE",
+          "links": [
+            14
+          ]
+        },
+        {
+          "name": "text_mode",
+          "type": "BOOLEAN",
+          "links": null
+        },
+        {
+          "name": "first_image",
+          "type": "IMAGE",
+          "links": null
+        },
+        {
+          "name": "prompt",
+          "type": "STRING",
+          "links": null
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "HenjiccQwenReferenceList"
+      },
+      "widgets_values": [
+        1.0,
+        "16",
+        false
+      ],
+      "title": "Scale Reference Images (~1MP)"
+    },
+    {
+      "id": 15,
+      "type": "HenjiccImageListToSlots",
+      "pos": [
+        920,
+        528
+      ],
+      "size": [
+        290,
+        440
+      ],
+      "flags": {},
+      "order": 14,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "images",
+          "type": "IMAGE",
+          "link": 14
+        }
+      ],
+      "outputs": [
+        {
+          "name": "image_1",
+          "type": "IMAGE",
+          "links": [
+            15,
+            20,
+            26
+          ]
+        },
+        {
+          "name": "image_2",
+          "type": "IMAGE",
+          "links": [
+            21,
+            27
+          ]
+        },
+        {
+          "name": "image_3",
+          "type": "IMAGE",
+          "links": [
+            22,
+            28
+          ]
+        },
+        {
+          "name": "image_4",
+          "type": "IMAGE",
+          "links": [
+            23,
+            29
+          ]
+        },
+        {
+          "name": "image_5",
+          "type": "IMAGE",
+          "links": null
+        },
+        {
+          "name": "image_6",
+          "type": "IMAGE",
+          "links": null
+        },
+        {
+          "name": "image_7",
+          "type": "IMAGE",
+          "links": null
+        },
+        {
+          "name": "image_8",
+          "type": "IMAGE",
+          "links": null
+        },
+        {
+          "name": "image_9",
+          "type": "IMAGE",
+          "links": null
+        },
+        {
+          "name": "image_10",
+          "type": "IMAGE",
+          "links": null
+        },
+        {
+          "name": "image_11",
+          "type": "IMAGE",
+          "links": null
+        },
+        {
+          "name": "image_12",
+          "type": "IMAGE",
+          "links": null
+        },
+        {
+          "name": "image_13",
+          "type": "IMAGE",
+          "links": null
+        },
+        {
+          "name": "image_14",
+          "type": "IMAGE",
+          "links": null
+        },
+        {
+          "name": "image_15",
+          "type": "IMAGE",
+          "links": null
+        },
+        {
+          "name": "image_16",
+          "type": "IMAGE",
+          "links": null
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "HenjiccImageListToSlots"
+      },
+      "widgets_values": [
+        true
+      ],
+      "title": "Unpack Edit Reference Slots"
+    },
+    {
+      "id": 16,
+      "type": "GetImageSize",
+      "pos": [
+        1320,
+        648
+      ],
+      "size": [
+        290,
+        128
+      ],
+      "flags": {},
+      "order": 15,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "image",
+          "type": "IMAGE",
+          "link": 15
+        }
+      ],
+      "outputs": [
+        {
+          "name": "width",
+          "type": "INT",
+          "links": [
+            16
+          ]
+        },
+        {
+          "name": "height",
+          "type": "INT",
+          "links": [
+            17
+          ]
+        },
+        {
+          "name": "batch_size",
+          "type": "INT",
+          "links": null
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "GetImageSize"
+      },
+      "widgets_values": [],
+      "title": "Get Source Image Size"
+    },
+    {
+      "id": 17,
+      "type": "EmptyFlux2LatentImage",
+      "pos": [
+        1750,
+        80
+      ],
+      "size": [
+        290,
+        128
+      ],
+      "flags": {},
+      "order": 16,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "width",
+          "type": "INT",
+          "widget": {
+            "name": "width"
+          },
+          "link": 16
+        },
+        {
+          "name": "height",
+          "type": "INT",
+          "widget": {
+            "name": "height"
+          },
+          "link": 17
+        }
+      ],
+      "outputs": [
+        {
+          "name": "LATENT",
+          "type": "LATENT",
+          "links": [
+            34
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "EmptyFlux2LatentImage"
+      },
+      "widgets_values": [
+        1024,
+        1024,
+        1
+      ],
+      "title": "Edit Output Latent"
+    },
+    {
+      "id": 18,
+      "type": "TextEncodeMOSSImageEdit",
+      "pos": [
+        1320,
+        824
+      ],
+      "size": [
+        340,
+        272
+      ],
+      "flags": {},
+      "order": 17,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "clip",
+          "type": "CLIP",
+          "link": 18
+        },
+        {
+          "name": "prompt",
+          "type": "STRING",
+          "widget": {
+            "name": "prompt"
+          },
+          "link": 19
+        },
+        {
+          "name": "images.image_1",
+          "type": "IMAGE",
+          "link": 20
+        },
+        {
+          "name": "images.image_2",
+          "type": "IMAGE",
+          "link": 21
+        },
+        {
+          "name": "images.image_3",
+          "type": "IMAGE",
+          "link": 22
+        },
+        {
+          "name": "images.image_4",
+          "type": "IMAGE",
+          "link": 23
+        },
+        {
+          "name": "vae",
+          "type": "VAE",
+          "link": 24
+        }
+      ],
+      "outputs": [
+        {
+          "name": "CONDITIONING",
+          "type": "CONDITIONING",
+          "links": [
+            32
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "TextEncodeMOSSImageEdit"
+      },
+      "widgets_values": [
+        "",
+        "Moss-Image-Edit",
+        1.0
+      ],
+      "title": "MOSS Edit Positive Encode"
+    },
+    {
+      "id": 19,
+      "type": "TextEncodeMOSSImageEdit",
+      "pos": [
+        1320,
+        1144
+      ],
+      "size": [
+        340,
+        272
+      ],
+      "flags": {},
+      "order": 18,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "clip",
+          "type": "CLIP",
+          "link": 25
+        },
+        {
+          "name": "images.image_1",
+          "type": "IMAGE",
+          "link": 26
+        },
+        {
+          "name": "images.image_2",
+          "type": "IMAGE",
+          "link": 27
+        },
+        {
+          "name": "images.image_3",
+          "type": "IMAGE",
+          "link": 28
+        },
+        {
+          "name": "images.image_4",
+          "type": "IMAGE",
+          "link": 29
+        },
+        {
+          "name": "vae",
+          "type": "VAE",
+          "link": 30
+        }
+      ],
+      "outputs": [
+        {
+          "name": "CONDITIONING",
+          "type": "CONDITIONING",
+          "links": [
+            33
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "TextEncodeMOSSImageEdit"
+      },
+      "widgets_values": [
+        "worst quality, bad anatomy, watermark, jpeg artifacts",
+        "Moss-Image-Edit",
+        1.0
+      ],
+      "title": "MOSS Edit Negative Encode"
+    },
+    {
+      "id": 20,
+      "type": "KSampler",
+      "pos": [
+        2150,
+        80
+      ],
+      "size": [
+        290,
+        296
+      ],
+      "flags": {},
+      "order": 19,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "link": 31
+        },
+        {
+          "name": "positive",
+          "type": "CONDITIONING",
+          "link": 32
+        },
+        {
+          "name": "negative",
+          "type": "CONDITIONING",
+          "link": 33
+        },
+        {
+          "name": "latent_image",
+          "type": "LATENT",
+          "link": 34
+        }
+      ],
+      "outputs": [
+        {
+          "name": "LATENT",
+          "type": "LATENT",
+          "links": [
+            37
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "KSampler"
+      },
+      "widgets_values": [
+        42,
+        "randomize",
+        25,
+        4.0,
+        "euler",
+        "normal",
+        1.0
+      ],
+      "title": "KSampler (MOSS Edit 25-Step)"
+    },
+    {
+      "id": 21,
+      "type": "ComfySwitchNode",
+      "pos": [
+        2550,
+        80
+      ],
+      "size": [
+        290,
+        128
+      ],
+      "flags": {},
+      "order": 20,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "switch",
+          "type": "BOOLEAN",
+          "widget": {
+            "name": "switch"
+          },
+          "link": 35
+        },
+        {
+          "name": "on_false",
+          "type": "*",
+          "link": 36
+        },
+        {
+          "name": "on_true",
+          "type": "*",
+          "link": 37
+        }
+      ],
+      "outputs": [
+        {
+          "name": "output",
+          "type": "*",
+          "links": [
+            38
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "ComfySwitchNode"
+      },
+      "widgets_values": [
+        false
+      ],
+      "title": "Lazy Switch: T2I vs Edit Branch"
+    },
+    {
+      "id": 22,
+      "type": "VAEDecode",
+      "pos": [
+        2950,
+        80
+      ],
+      "size": [
+        290,
+        104
+      ],
+      "flags": {},
+      "order": 21,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "samples",
+          "type": "LATENT",
+          "link": 38
+        },
+        {
+          "name": "vae",
+          "type": "VAE",
+          "link": 39
+        }
+      ],
+      "outputs": [
+        {
+          "name": "IMAGE",
+          "type": "IMAGE",
+          "links": [
+            40
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "VAEDecode"
+      },
+      "widgets_values": [],
+      "title": "VAE Decode"
+    },
+    {
+      "id": 23,
+      "type": "HenjiccOutput",
+      "pos": [
+        3350,
+        80
+      ],
+      "size": [
+        290,
+        224
+      ],
+      "flags": {},
+      "order": 22,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "images",
+          "type": "IMAGE",
+          "link": 40
+        }
+      ],
+      "outputs": [],
+      "properties": {
+        "Node name for S&R": "HenjiccOutput"
+      },
+      "widgets_values": [
+        "edit_result",
+        "auto",
+        "normal",
+        100,
+        false,
+        "MOSS Image"
+      ],
+      "title": "PS Output (Generate / Edit)"
+    }
+  ],
+  "links": [
+    [
+      1,
+      2,
+      0,
+      5,
+      0,
+      "MODEL"
+    ],
+    [
+      2,
+      5,
+      0,
+      6,
+      0,
+      "MODEL"
+    ],
+    [
+      3,
+      1,
+      1,
+      7,
+      0,
+      "STRING"
+    ],
+    [
+      4,
+      3,
+      0,
+      7,
+      1,
+      "CLIP"
+    ],
+    [
+      5,
+      3,
+      0,
+      8,
+      0,
+      "CLIP"
+    ],
+    [
+      6,
+      6,
+      0,
+      10,
+      0,
+      "MODEL"
+    ],
+    [
+      7,
+      7,
+      0,
+      10,
+      1,
+      "CONDITIONING"
+    ],
+    [
+      8,
+      8,
+      0,
+      10,
+      2,
+      "CONDITIONING"
+    ],
+    [
+      9,
+      9,
+      0,
+      10,
+      3,
+      "LATENT"
+    ],
+    [
+      10,
+      2,
+      0,
+      11,
+      0,
+      "MODEL"
+    ],
+    [
+      11,
+      11,
+      0,
+      12,
+      0,
+      "MODEL"
+    ],
+    [
+      12,
+      12,
+      0,
+      13,
+      0,
+      "MODEL"
+    ],
+    [
+      13,
+      1,
+      0,
+      14,
+      0,
+      "HENJICC_MEDIA"
+    ],
+    [
+      14,
+      14,
+      0,
+      15,
+      0,
+      "IMAGE"
+    ],
+    [
+      15,
+      15,
+      0,
+      16,
+      0,
+      "IMAGE"
+    ],
+    [
+      16,
+      16,
+      0,
+      17,
+      0,
+      "INT"
+    ],
+    [
+      17,
+      16,
+      1,
+      17,
+      1,
+      "INT"
+    ],
+    [
+      18,
+      3,
+      0,
+      18,
+      0,
+      "CLIP"
+    ],
+    [
+      19,
+      1,
+      1,
+      18,
+      1,
+      "STRING"
+    ],
+    [
+      20,
+      15,
+      0,
+      18,
+      2,
+      "IMAGE"
+    ],
+    [
+      21,
+      15,
+      1,
+      18,
+      3,
+      "IMAGE"
+    ],
+    [
+      22,
+      15,
+      2,
+      18,
+      4,
+      "IMAGE"
+    ],
+    [
+      23,
+      15,
+      3,
+      18,
+      5,
+      "IMAGE"
+    ],
+    [
+      24,
+      4,
+      0,
+      18,
+      6,
+      "VAE"
+    ],
+    [
+      25,
+      3,
+      0,
+      19,
+      0,
+      "CLIP"
+    ],
+    [
+      26,
+      15,
+      0,
+      19,
+      1,
+      "IMAGE"
+    ],
+    [
+      27,
+      15,
+      1,
+      19,
+      2,
+      "IMAGE"
+    ],
+    [
+      28,
+      15,
+      2,
+      19,
+      3,
+      "IMAGE"
+    ],
+    [
+      29,
+      15,
+      3,
+      19,
+      4,
+      "IMAGE"
+    ],
+    [
+      30,
+      4,
+      0,
+      19,
+      5,
+      "VAE"
+    ],
+    [
+      31,
+      13,
+      0,
+      20,
+      0,
+      "MODEL"
+    ],
+    [
+      32,
+      18,
+      0,
+      20,
+      1,
+      "CONDITIONING"
+    ],
+    [
+      33,
+      19,
+      0,
+      20,
+      2,
+      "CONDITIONING"
+    ],
+    [
+      34,
+      17,
+      0,
+      20,
+      3,
+      "LATENT"
+    ],
+    [
+      35,
+      1,
+      2,
+      21,
+      0,
+      "BOOLEAN"
+    ],
+    [
+      36,
+      10,
+      0,
+      21,
+      1,
+      "LATENT"
+    ],
+    [
+      37,
+      20,
+      0,
+      21,
+      2,
+      "LATENT"
+    ],
+    [
+      38,
+      21,
+      0,
+      22,
+      0,
+      "LATENT"
+    ],
+    [
+      39,
+      4,
+      0,
+      22,
+      1,
+      "VAE"
+    ],
+    [
+      40,
+      22,
+      0,
+      23,
+      0,
+      "IMAGE"
+    ]
+  ],
+  "groups": [],
+  "config": {},
+  "extra": {
+    "ds": {
+      "scale": 0.75,
+      "offset": [
+        40,
+        40
+      ]
+    }
+  },
+  "version": 0.4
+}

@@ -1,0 +1,403 @@
+{
+  "1": {
+    "class_type": "HenjiccSuperLoader",
+    "inputs": {
+      "media": "{\"version\":1,\"profile\":\"general\",\"ref_format\":\"picture_1\",\"items\":[],\"prompt\":[]}"
+    },
+    "_meta": {
+      "title": "PS Super Input (MOSS T2I + Edit)"
+    }
+  },
+  "2": {
+    "class_type": "UNETLoader",
+    "inputs": {
+      "unet_name": "moss_image_sft_int8_convrot.safetensors",
+      "weight_dtype": "default"
+    },
+    "_meta": {
+      "title": "Load MOSS Image SFT (INT8)"
+    }
+  },
+  "3": {
+    "class_type": "CLIPLoader",
+    "inputs": {
+      "clip_name": "qwen3.5_9b_w4a8_gptq.safetensors",
+      "type": "moss_image",
+      "device": "default"
+    },
+    "_meta": {
+      "title": "Load Qwen3.5-9B (W4A8 GPTQ)"
+    }
+  },
+  "4": {
+    "class_type": "VAELoader",
+    "inputs": {
+      "vae_name": "flux2-vae_small.safetensors"
+    },
+    "_meta": {
+      "title": "Load FLUX.2 Small VAE"
+    }
+  },
+  "5": {
+    "class_type": "SkipLayerGuidanceDiTSimple",
+    "inputs": {
+      "model": [
+        "2",
+        0
+      ],
+      "double_layers": "",
+      "single_layers": "22",
+      "start_percent": 0.0,
+      "end_percent": 0.5
+    },
+    "_meta": {
+      "title": "T2I SkipLayer Guidance (Layer 22)"
+    }
+  },
+  "6": {
+    "class_type": "EasyCache",
+    "inputs": {
+      "model": [
+        "5",
+        0
+      ],
+      "reuse_threshold": 0.2,
+      "start_percent": 0.15,
+      "end_percent": 0.95,
+      "verbose": false
+    },
+    "_meta": {
+      "title": "T2I EasyCache (~2x Speedup)"
+    }
+  },
+  "7": {
+    "class_type": "CLIPTextEncode",
+    "inputs": {
+      "text": [
+        "1",
+        1
+      ],
+      "clip": [
+        "3",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "T2I Positive Prompt"
+    }
+  },
+  "8": {
+    "class_type": "CLIPTextEncode",
+    "inputs": {
+      "text": "worst quality, bad anatomy, watermark, jpeg artifacts",
+      "clip": [
+        "3",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "T2I Negative Prompt"
+    }
+  },
+  "9": {
+    "class_type": "EmptyFlux2LatentImage",
+    "inputs": {
+      "width": 1024,
+      "height": 1024,
+      "batch_size": 1
+    },
+    "_meta": {
+      "title": "T2I Canvas Size"
+    }
+  },
+  "10": {
+    "class_type": "KSampler",
+    "inputs": {
+      "model": [
+        "6",
+        0
+      ],
+      "seed": 42,
+      "steps": 25,
+      "cfg": 2.5,
+      "sampler_name": "er_sde",
+      "scheduler": "simple",
+      "positive": [
+        "7",
+        0
+      ],
+      "negative": [
+        "8",
+        0
+      ],
+      "latent_image": [
+        "9",
+        0
+      ],
+      "denoise": 1.0
+    },
+    "_meta": {
+      "title": "KSampler (MOSS T2I 25-Step)"
+    }
+  },
+  "11": {
+    "class_type": "LoraLoaderModelOnly",
+    "inputs": {
+      "model": [
+        "2",
+        0
+      ],
+      "lora_name": "moss_image_edit_lora_rank_64_bf16.safetensors",
+      "strength_model": 1.0
+    },
+    "_meta": {
+      "title": "Load MOSS Edit LoRA (Lazy)"
+    }
+  },
+  "12": {
+    "class_type": "SkipLayerGuidanceDiTSimple",
+    "inputs": {
+      "model": [
+        "11",
+        0
+      ],
+      "double_layers": "",
+      "single_layers": "22",
+      "start_percent": 0.0,
+      "end_percent": 1.0
+    },
+    "_meta": {
+      "title": "Edit SkipLayer Guidance"
+    }
+  },
+  "13": {
+    "class_type": "EasyCache",
+    "inputs": {
+      "model": [
+        "12",
+        0
+      ],
+      "reuse_threshold": 0.2,
+      "start_percent": 0.15,
+      "end_percent": 0.95,
+      "verbose": false
+    },
+    "_meta": {
+      "title": "Edit EasyCache (~2x Speedup)"
+    }
+  },
+  "14": {
+    "class_type": "HenjiccQwenReferenceList",
+    "inputs": {
+      "media": [
+        "1",
+        0
+      ],
+      "reference_megapixels": 1.0,
+      "alignment": "16",
+      "output_alpha": false
+    },
+    "_meta": {
+      "title": "Scale Reference Images (~1MP)"
+    }
+  },
+  "15": {
+    "class_type": "HenjiccImageListToSlots",
+    "inputs": {
+      "images": [
+        "14",
+        0
+      ],
+      "strip_alpha": true
+    },
+    "_meta": {
+      "title": "Unpack Edit Reference Slots"
+    }
+  },
+  "16": {
+    "class_type": "GetImageSize",
+    "inputs": {
+      "image": [
+        "15",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "Get Source Image Size"
+    }
+  },
+  "17": {
+    "class_type": "EmptyFlux2LatentImage",
+    "inputs": {
+      "width": [
+        "16",
+        0
+      ],
+      "height": [
+        "16",
+        1
+      ],
+      "batch_size": 1
+    },
+    "_meta": {
+      "title": "Edit Output Latent"
+    }
+  },
+  "18": {
+    "class_type": "TextEncodeMOSSImageEdit",
+    "inputs": {
+      "clip": [
+        "3",
+        0
+      ],
+      "vae": [
+        "4",
+        0
+      ],
+      "prompt": [
+        "1",
+        1
+      ],
+      "edit_format": "Moss-Image-Edit",
+      "image_strength": 1.0,
+      "images.image_1": [
+        "15",
+        0
+      ],
+      "images.image_2": [
+        "15",
+        1
+      ],
+      "images.image_3": [
+        "15",
+        2
+      ],
+      "images.image_4": [
+        "15",
+        3
+      ]
+    },
+    "_meta": {
+      "title": "MOSS Edit Positive Encode"
+    }
+  },
+  "19": {
+    "class_type": "TextEncodeMOSSImageEdit",
+    "inputs": {
+      "clip": [
+        "3",
+        0
+      ],
+      "vae": [
+        "4",
+        0
+      ],
+      "prompt": "worst quality, bad anatomy, watermark, jpeg artifacts",
+      "edit_format": "Moss-Image-Edit",
+      "image_strength": 1.0,
+      "images.image_1": [
+        "15",
+        0
+      ],
+      "images.image_2": [
+        "15",
+        1
+      ],
+      "images.image_3": [
+        "15",
+        2
+      ],
+      "images.image_4": [
+        "15",
+        3
+      ]
+    },
+    "_meta": {
+      "title": "MOSS Edit Negative Encode"
+    }
+  },
+  "20": {
+    "class_type": "KSampler",
+    "inputs": {
+      "model": [
+        "13",
+        0
+      ],
+      "seed": 42,
+      "steps": 25,
+      "cfg": 4.0,
+      "sampler_name": "euler",
+      "scheduler": "normal",
+      "positive": [
+        "18",
+        0
+      ],
+      "negative": [
+        "19",
+        0
+      ],
+      "latent_image": [
+        "17",
+        0
+      ],
+      "denoise": 1.0
+    },
+    "_meta": {
+      "title": "KSampler (MOSS Edit 25-Step)"
+    }
+  },
+  "21": {
+    "class_type": "ComfySwitchNode",
+    "inputs": {
+      "switch": [
+        "1",
+        2
+      ],
+      "on_false": [
+        "10",
+        0
+      ],
+      "on_true": [
+        "20",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "Lazy Switch: T2I vs Edit Branch"
+    }
+  },
+  "22": {
+    "class_type": "VAEDecode",
+    "inputs": {
+      "samples": [
+        "21",
+        0
+      ],
+      "vae": [
+        "4",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "VAE Decode"
+    }
+  },
+  "23": {
+    "class_type": "HenjiccOutput",
+    "inputs": {
+      "images": [
+        "22",
+        0
+      ],
+      "layer_name": "MOSS Image",
+      "output_mode": "edit_result",
+      "output_mode.post_process": "auto",
+      "output_mode.blend_mode": "normal",
+      "output_mode.opacity": 100,
+      "output_mode.save_to_disk": false
+    },
+    "_meta": {
+      "title": "PS Output (Generate / Edit)"
+    }
+  }
+}

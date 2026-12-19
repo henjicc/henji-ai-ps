@@ -30,7 +30,7 @@ template_state: ready
 | SDK 宿主桥接               | [src/infrastructure/ai-sdk](../../src/infrastructure/ai-sdk/)                                        |
 | 自动检查与发布             | [check.yml](../../.github/workflows/check.yml)、[release.yml](../../.github/workflows/release.yml)   |
 | ComfyUI 双仓联动与桥接契约 | [comfyui-co-dev.md](comfyui-co-dev.md)、[src/infrastructure/comfyui](../../src/infrastructure/comfyui/) |
-| 桌面安装与模型管家（MyGo） | [installer](../../installer/)（独立 Go 1.27.3+ 模块，支持 `windows/amd64` 与 `windows/arm64`，`//go:embed` 打包插件与 5 套精选工作流模板） |
+| 桌面安装与模型管家（MyGo） | [installer](../../installer/)（独立 Go 1.27.3+ 模块，支持 `windows/amd64` 与 `windows/arm64`，`//go:embed` 打包插件与 11 套精选工作流 API+UI 模板） |
 | 私人内容门禁与开源合规     | [private-content.md](private-content.md)、[.githooks/pre-commit](../../.githooks/pre-commit)         |
 | 本机联调路径（不进 Git）   | `.local-data/dev-env.md`（由 `.gitignore` 忽略并受钩子保护，仅本机 AI 读取）                          |
 | 图片模型资料               | [docs/model-adaptation/README.md](../model-adaptation/README.md)                                     |

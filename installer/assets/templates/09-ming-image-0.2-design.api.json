@@ -1,0 +1,310 @@
+{
+  "1": {
+    "class_type": "HenjiccSuperLoader",
+    "inputs": {
+      "media": "{\"version\":1,\"profile\":\"general\",\"ref_format\":\"image1\",\"items\":[],\"prompt\":[]}"
+    },
+    "_meta": {
+      "title": "PS Super Input (Ming 0.2 T2I + Edit)"
+    }
+  },
+  "2": {
+    "class_type": "UNETLoader",
+    "inputs": {
+      "unet_name": "ming_image_0.2_design_int8_convrot.safetensors",
+      "weight_dtype": "default"
+    },
+    "_meta": {
+      "title": "Load Ming Image 0.2 Design (INT8)"
+    }
+  },
+  "3": {
+    "class_type": "ModelSamplingFlux",
+    "inputs": {
+      "model": [
+        "2",
+        0
+      ],
+      "max_shift": 1.15,
+      "base_shift": 0.5,
+      "width": 1536,
+      "height": 1536
+    },
+    "_meta": {
+      "title": "Flux Sampling Shift (1536)"
+    }
+  },
+  "4": {
+    "class_type": "CLIPLoader",
+    "inputs": {
+      "clip_name": "ming_image_0.2_ling_mini_2.0_w4a8.safetensors",
+      "type": "qwen_image",
+      "device": "default"
+    },
+    "_meta": {
+      "title": "Load Ling-Mini-2.0 CLIP (W4A8)"
+    }
+  },
+  "5": {
+    "class_type": "VAELoader",
+    "inputs": {
+      "vae_name": "ming_image_vae_bf16.safetensors"
+    },
+    "_meta": {
+      "title": "Load Ming Image VAE"
+    }
+  },
+  "6": {
+    "class_type": "HenjiccQwenReferenceList",
+    "inputs": {
+      "media": [
+        "1",
+        0
+      ],
+      "reference_megapixels": 1.5,
+      "alignment": "32",
+      "output_alpha": false
+    },
+    "_meta": {
+      "title": "Align Reference Images (32px Grid)"
+    }
+  },
+  "7": {
+    "class_type": "HenjiccImageListToSlots",
+    "inputs": {
+      "images": [
+        "6",
+        0
+      ],
+      "strip_alpha": true
+    },
+    "_meta": {
+      "title": "Unpack Up to 8 Reference Slots"
+    }
+  },
+  "8": {
+    "class_type": "TextEncodeMingImageEdit",
+    "inputs": {
+      "clip": [
+        "4",
+        0
+      ],
+      "vae": [
+        "5",
+        0
+      ],
+      "prompt": [
+        "1",
+        1
+      ],
+      "images.image_1": [
+        "7",
+        0
+      ],
+      "images.image_2": [
+        "7",
+        1
+      ],
+      "images.image_3": [
+        "7",
+        2
+      ],
+      "images.image_4": [
+        "7",
+        3
+      ],
+      "images.image_5": [
+        "7",
+        4
+      ],
+      "images.image_6": [
+        "7",
+        5
+      ],
+      "images.image_7": [
+        "7",
+        6
+      ],
+      "images.image_8": [
+        "7",
+        7
+      ]
+    },
+    "_meta": {
+      "title": "Text Encode Ming Image 0.2 (T2I / Edit)"
+    }
+  },
+  "9": {
+    "class_type": "EmptyLatentImage",
+    "inputs": {
+      "width": 1024,
+      "height": 1024,
+      "batch_size": 1
+    },
+    "_meta": {
+      "title": "T2I Canvas Size"
+    }
+  },
+  "10": {
+    "class_type": "GetImageSize",
+    "inputs": {
+      "image": [
+        "7",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "Get Source Canvas Size"
+    }
+  },
+  "11": {
+    "class_type": "EmptyLatentImage",
+    "inputs": {
+      "width": [
+        "10",
+        0
+      ],
+      "height": [
+        "10",
+        1
+      ],
+      "batch_size": 1
+    },
+    "_meta": {
+      "title": "Edit Canvas Size"
+    }
+  },
+  "12": {
+    "class_type": "ComfySwitchNode",
+    "inputs": {
+      "switch": [
+        "1",
+        2
+      ],
+      "on_false": [
+        "9",
+        0
+      ],
+      "on_true": [
+        "11",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "Route Latent (T2I vs Edit)"
+    }
+  },
+  "13": {
+    "class_type": "BasicGuider",
+    "inputs": {
+      "model": [
+        "3",
+        0
+      ],
+      "conditioning": [
+        "8",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "Basic Guider (CFG=1)"
+    }
+  },
+  "14": {
+    "class_type": "BasicScheduler",
+    "inputs": {
+      "model": [
+        "3",
+        0
+      ],
+      "scheduler": "simple",
+      "steps": 12,
+      "denoise": 1.0
+    },
+    "_meta": {
+      "title": "12-Step Scheduler"
+    }
+  },
+  "15": {
+    "class_type": "SamplerLCM",
+    "inputs": {
+      "s_noise": 1.02,
+      "s_noise_end": 1.0,
+      "noise_clip_std": 0.0
+    },
+    "_meta": {
+      "title": "SamplerLCM (Ming 0.2 Official)"
+    }
+  },
+  "16": {
+    "class_type": "RandomNoise",
+    "inputs": {
+      "noise_seed": 42
+    },
+    "_meta": {
+      "title": "Random Noise"
+    }
+  },
+  "17": {
+    "class_type": "SamplerCustomAdvanced",
+    "inputs": {
+      "noise": [
+        "16",
+        0
+      ],
+      "guider": [
+        "13",
+        0
+      ],
+      "sampler": [
+        "15",
+        0
+      ],
+      "sigmas": [
+        "14",
+        0
+      ],
+      "latent_image": [
+        "12",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "Sampler Custom Advanced (Ming 0.2 12-Step)"
+    }
+  },
+  "18": {
+    "class_type": "VAEDecode",
+    "inputs": {
+      "samples": [
+        "17",
+        0
+      ],
+      "vae": [
+        "5",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "VAE Decode"
+    }
+  },
+  "19": {
+    "class_type": "HenjiccOutput",
+    "inputs": {
+      "images": [
+        "18",
+        0
+      ],
+      "layer_name": "Ming Image 0.2 Design",
+      "output_mode": "edit_result",
+      "output_mode.post_process": "auto",
+      "output_mode.blend_mode": "normal",
+      "output_mode.opacity": 100,
+      "output_mode.save_to_disk": false
+    },
+    "_meta": {
+      "title": "PS Output (Design / Edit)"
+    }
+  }
+}

@@ -2,39 +2,52 @@
   "1": {
     "class_type": "UNETLoader",
     "inputs": {
-      "unet_name": "krea2_turbo_int8_convrot.safetensors",
+      "unet_name": "z_image_turbo_int8_convrot.safetensors",
       "weight_dtype": "default"
     },
     "_meta": {
-      "title": "Load Krea 2 Turbo Model"
+      "title": "Load Z-Image Turbo (INT8)"
     }
   },
   "2": {
-    "class_type": "CLIPLoader",
+    "class_type": "ModelSamplingAuraFlow",
     "inputs": {
-      "clip_name": "qwen3vl_4b_fp8_scaled.safetensors",
-      "type": "krea2",
-      "device": "default"
+      "model": [
+        "1",
+        0
+      ],
+      "shift": 3.0
     },
     "_meta": {
-      "title": "Load Krea 2 CLIP (Qwen3-VL-4B)"
+      "title": "AuraFlow Shift=3.0"
     }
   },
   "3": {
-    "class_type": "VAELoader",
+    "class_type": "CLIPLoader",
     "inputs": {
-      "vae_name": "qwen_image_vae.safetensors"
+      "clip_name": "qwen_3_4b_fp8_mixed.safetensors",
+      "type": "lumina2",
+      "device": "default"
     },
     "_meta": {
-      "title": "Load Qwen Image VAE"
+      "title": "Load Qwen3-4B CLIP (FP8)"
     }
   },
   "4": {
+    "class_type": "VAELoader",
+    "inputs": {
+      "vae_name": "ae.safetensors"
+    },
+    "_meta": {
+      "title": "Load FLUX AE VAE"
+    }
+  },
+  "5": {
     "class_type": "CLIPTextEncode",
     "inputs": {
-      "text": "Cinematic editorial portrait in a sunlit studio, soft golden rim light, natural film grain, sharp focus",
+      "text": "Candid natural light street photography in Shanghai after rain, reflections on wet cobblestones, cinematic color grading, crisp micro texture",
       "clip": [
-        "2",
+        "3",
         0
       ]
     },
@@ -42,20 +55,20 @@
       "title": "Positive Prompt"
     }
   },
-  "5": {
+  "6": {
     "class_type": "ConditioningZeroOut",
     "inputs": {
       "conditioning": [
-        "4",
+        "5",
         0
       ]
     },
     "_meta": {
-      "title": "Zero Negative Conditioning (Turbo CFG=1)"
+      "title": "Zero Negative (Turbo CFG=1)"
     }
   },
-  "6": {
-    "class_type": "EmptyLatentImage",
+  "7": {
+    "class_type": "EmptySD3LatentImage",
     "inputs": {
       "width": 1024,
       "height": 1024,
@@ -65,45 +78,45 @@
       "title": "Canvas Size"
     }
   },
-  "7": {
+  "8": {
     "class_type": "KSampler",
     "inputs": {
       "model": [
-        "1",
+        "2",
         0
       ],
       "seed": 42,
       "steps": 8,
       "cfg": 1.0,
-      "sampler_name": "euler",
+      "sampler_name": "res_multistep",
       "scheduler": "simple",
       "positive": [
-        "4",
-        0
-      ],
-      "negative": [
         "5",
         0
       ],
-      "latent_image": [
+      "negative": [
         "6",
+        0
+      ],
+      "latent_image": [
+        "7",
         0
       ],
       "denoise": 1.0
     },
     "_meta": {
-      "title": "KSampler (Krea 2 Turbo 8-Step)"
+      "title": "KSampler (Z-Image Turbo 8-Step)"
     }
   },
-  "8": {
+  "9": {
     "class_type": "VAEDecode",
     "inputs": {
       "samples": [
-        "7",
+        "8",
         0
       ],
       "vae": [
-        "3",
+        "4",
         0
       ]
     },
@@ -111,14 +124,14 @@
       "title": "VAE Decode"
     }
   },
-  "9": {
+  "10": {
     "class_type": "HenjiccOutput",
     "inputs": {
       "images": [
-        "8",
+        "9",
         0
       ],
-      "layer_name": "Krea 2",
+      "layer_name": "Z-Image Turbo",
       "output_mode": "generated_layer",
       "output_mode.blend_mode": "normal",
       "output_mode.opacity": 100,

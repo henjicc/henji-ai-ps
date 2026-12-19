@@ -407,7 +407,7 @@
         "23",
         0
       ],
-      "layer_name": "Qwen 2.1 Edit",
+      "layer_name": "Qwen Image 2.1 Turbo",
       "output_mode": "edit_result",
       "output_mode.post_process": "auto",
       "output_mode.blend_mode": "normal",
