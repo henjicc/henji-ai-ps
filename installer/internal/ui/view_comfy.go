@@ -15,14 +15,14 @@ import (
 )
 
 func (a *App) renderComfyModule(c *mui.Context) {
-	// 1. Clean single-line header
-	mui.Row().Style(StModuleHeader).Children(func() {
-		mui.Text("ComfyUI 接入").Style(StTitle)
-		mui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
-			mui.Button("沙箱测试").Style(StBtnSecondary).
-				Disabled(a.ComfyBusy).
-				OnClick(func() { a.createOrOpenSandboxComfy(c) })
-			mui.Button("选择目录").Style(StBtnSecondary).
+	// 1. Unified 48px header — only show directory switch once connected (no duplicate CTA)
+	renderModuleHeader(c, "ComfyUI 接入", func() {
+		mui.Dynamic(func() {
+			if a.ComfyInstance.Get() == nil {
+				return
+			}
+			mui.Button("切换目录").Style(StBtnSecondary).
+				Tooltip("切换到其他 ComfyUI 安装目录").
 				Disabled(a.ComfyBusy).
 				OnClick(func() { a.browseForComfyDir(c) })
 		})
@@ -35,15 +35,20 @@ func (a *App) renderComfyModule(c *mui.Context) {
 				inst := a.ComfyInstance.Get()
 				if inst == nil {
 					mui.Column().
-						Style(s.Of(StDropZone, s.Padding(36, 20), s.Align(s.Center), s.Gap(10))).
+						Style(s.Dynamic(func() s.Attr {
+							if a.DropHot.Get() {
+								return s.Of(StDropZoneHot, s.Padding(44, 24), s.Align(s.Center), s.Gap(10))
+							}
+							return s.Of(StDropZone, s.Padding(44, 24), s.Align(s.Center), s.Gap(10))
+						})).
 						Children(func() {
 							mui.Text("未检测到 ComfyUI").Style(StTitle)
 							mui.Text("拖入已有 ComfyUI 目录，或前往官网下载").Style(StMuted)
 							mui.Row().Style(s.Gap(8), s.Padding(6, 0, 0, 0)).Children(func() {
 								mui.PrimaryButton("选择目录").Style(StBtnPrimary).OnClick(func() { a.browseForComfyDir(c) })
-								mui.Button("官方下载").Style(StBtnPillSecondary).OnClick(func() {
-									c.OpenURL("https://www.comfy.org/download")
-								})
+								mui.Button("官方下载").Style(StBtnPillSecondary).
+									Tooltip("打开 ComfyUI 官网下载页面").
+									OnClick(func() { c.OpenURL("https://www.comfy.org/download") })
 							})
 						})
 					return
@@ -64,13 +69,16 @@ func (a *App) renderComfyModule(c *mui.Context) {
 									renderStatusInline(ColTextSubtle, "离线")
 								}
 							})
-							mui.Text(inst.RootDir).Style(StPath)
+							mui.Text(inst.RootDir).Style(StPath).TooltipTruncated()
 						})
-						mui.Button("刷新").Style(StBtnSecondary).Disabled(a.ComfyBusy).OnClick(func() {
-							refreshed := comfydetect.Inspect(inst.RootDir, a.ComfyEndpoint.Peek())
-							a.SetComfyInstance(&refreshed)
-							c.Toast("已刷新")
-						})
+						mui.Button("刷新").Style(StBtnSecondary).
+							Tooltip("重新读取 ComfyUI 版本与节点状态").
+							Disabled(a.ComfyBusy).
+							OnClick(func() {
+								refreshed := comfydetect.Inspect(inst.RootDir, a.ComfyEndpoint.Peek())
+								a.SetComfyInstance(&refreshed)
+								c.Toast("已刷新")
+							})
 					})
 
 					renderDivider()
@@ -99,7 +107,12 @@ func (a *App) renderComfyModule(c *mui.Context) {
 						if a.ComfyBusy.Get() {
 							btnLabel = "处理中…"
 						}
+						btnTip := "仅部署 ComfyUI-Henjicc 节点，不修改其他节点或环境"
+						if inst.HenjiccHasGit && !a.AllowOverwriteGit.Get() {
+							btnTip = "检测到 .git 开发仓已默认保护；如需覆盖请先勾选下方解锁"
+						}
 						mui.PrimaryButton(btnLabel).Style(StBtnPrimary).
+							Tooltip(btnTip).
 							Disabled(a.ComfyBusy.Get() || (inst.HenjiccHasGit && !a.AllowOverwriteGit.Get())).
 							OnClick(func() { a.runInstallComfyNode(c, inst) })
 					})
@@ -141,7 +154,9 @@ func (a *App) renderComfyModule(c *mui.Context) {
 				mui.Column().Style(StCard, s.Gap(10)).Children(func() {
 					mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
 						mui.Text("外部模型目录").Style(StSection)
-						mui.Button("+ 挂载").Style(StBtnSecondary).OnClick(func() { a.browseExtraModelDir(c, inst) })
+						mui.Button("+ 挂载").Style(StBtnSecondary).
+							Tooltip("写入 extra_model_paths.yaml 零拷贝复用已有权重，无需重复下载").
+							OnClick(func() { a.browseExtraModelDir(c, inst) })
 					})
 
 					dirs := a.ComfyMountedDirs.Get()
@@ -152,7 +167,7 @@ func (a *App) renderComfyModule(c *mui.Context) {
 							dirItem := d
 							mui.Row().Style(StSubCard, s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
 								mui.Column().Style(s.Gap(2), s.Grow(1), s.Width(0)).Children(func() {
-									mui.Text(dirItem.BasePath).Style(s.FontSize(12), s.TextColor(ColText), s.NoWrap(true))
+									mui.Text(dirItem.BasePath).Style(s.FontSize(12), s.TextColor(ColText), s.NoWrap(true)).TooltipTruncated()
 									mui.Text(fmt.Sprintf("%d 个权重文件", dirItem.ModelCount)).Style(StMeta)
 								})
 								if dirItem.Managed {
@@ -175,7 +190,7 @@ func (a *App) renderComfyModule(c *mui.Context) {
 		})
 	})
 
-	// 3. Calm footer
+	// 3. Calm footer — developer sandbox helper only appears in Dev Mode with explicit tooltip
 	mui.Row().Style(StModuleFooter).Children(func() {
 		mui.Text(func() string {
 			if msg := a.ComfyStatusMsg.Get(); msg != "" {
@@ -184,12 +199,20 @@ func (a *App) renderComfyModule(c *mui.Context) {
 			return "仅管理 ComfyUI-Henjicc，不改动宿主环境"
 		}).Style(StMeta)
 
-		mui.Dynamic(func() {
-			if a.ComfyInstance.Get() != nil {
-				mui.Button("配置工作流与模型 →").Style(StBtnPillSecondary).OnClick(func() {
-					a.ActiveTab.Set("models")
-				})
+		mui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+			if a.DevCfg.Enabled {
+				mui.Button("初始化模拟目录").Style(StBtnGhost).
+					Tooltip("开发调试用：在空白目录生成模拟 ComfyUI 结构，用于演练节点部署与工作流发布，不改动正式环境").
+					Disabled(a.ComfyBusy).
+					OnClick(func() { a.createOrOpenSandboxComfy(c) })
 			}
+			mui.Dynamic(func() {
+				if a.ComfyInstance.Get() != nil {
+					mui.Button("配置工作流与模型 →").Style(StBtnPillSecondary).OnClick(func() {
+						a.ActiveTab.Set("models")
+					})
+				}
+			})
 		})
 	})
 }
@@ -223,7 +246,7 @@ func (a *App) createOrOpenSandboxComfy(c *mui.Context) {
 	go func() {
 		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
 			Parent:    a.Win,
-			Title:     "选择空白目录初始化沙箱",
+			Title:     "选择空白目录初始化模拟 ComfyUI",
 			Directory: true,
 		})
 		if err != nil || len(paths) == 0 {
@@ -240,13 +263,13 @@ func (a *App) createOrOpenSandboxComfy(c *mui.Context) {
 		root, err := comfydetect.InitSandboxRoot(paths[0])
 		c.Post(func() {
 			if err != nil {
-				a.ComfyStatusMsg.Set("沙箱初始化失败：" + err.Error())
+				a.ComfyStatusMsg.Set("模拟目录初始化失败：" + err.Error())
 				return
 			}
 			inst := comfydetect.Inspect(root, a.ComfyEndpoint.Peek())
 			a.SetComfyInstance(&inst)
-			a.ComfyStatusMsg.Set("沙箱目录已就绪")
-			c.Toast("沙箱已就绪")
+			a.ComfyStatusMsg.Set("模拟 ComfyUI 目录已就绪（仅用于开发演练）")
+			c.Toast("模拟目录已就绪")
 		})
 	}()
 }

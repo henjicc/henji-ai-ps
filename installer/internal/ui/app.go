@@ -214,12 +214,12 @@ func (a *App) currentWorkflow() *manifest.WorkflowSpec {
 	return nil
 }
 
-// View builds the root 900x600 calm Photoshop-Edition MyGo Native UI.
+// View builds the root 900x600 full-height split-pane Photoshop-Edition MyGo UI.
 func (a *App) View() {
 	c := mui.Current()
 	c.SetTheme(BuildDarkTheme())
 
-	root := mui.Column().
+	root := mui.Row().
 		Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(ColCanvas)).
 		OnFileDragOver(func(over bool) { a.DropHot.Set(over) }).
 		OnFileDrop(func(files []string) {
@@ -228,20 +228,17 @@ func (a *App) View() {
 		})
 
 	root.Children(func() {
-		a.renderTitlebar(c)
-		mui.Row().Style(s.Width(s.Fill), s.Grow(1), s.Height(0)).Children(func() {
-			a.renderRail(c)
-			mui.Column().Style(s.Grow(1), s.Width(0), s.Height(s.Fill)).Children(func() {
-				mui.DynamicOn(a.ActiveTab.Get, func(tab string) {
-					switch tab {
-					case "comfy":
-						a.renderComfyModule(c)
-					case "models":
-						a.renderModelsModule(c)
-					default:
-						a.renderPSModule(c)
-					}
-				})
+		a.renderRail(c)
+		mui.Column().Style(s.Grow(1), s.Width(0), s.Height(s.Fill)).Children(func() {
+			mui.DynamicOn(a.ActiveTab.Get, func(tab string) {
+				switch tab {
+				case "comfy":
+					a.renderComfyModule(c)
+				case "models":
+					a.renderModelsModule(c)
+				default:
+					a.renderPSModule(c)
+				}
 			})
 		})
 	})
@@ -251,52 +248,36 @@ func (a *App) View() {
 	mui.ToastViewport(func(v mui.Element) {})
 }
 
-func (a *App) renderTitlebar(c *mui.Context) {
-	bar := c.TitleBar()
-	mui.Row().DragWindow().Style(s.Dynamic(func() s.Attr {
-		b := bar.Get()
-		h := max(b.Height, 34)
-		return s.Of(
-			StTitlebar,
-			s.Height(h),
-			s.Padding(0, b.Right+14, 0, b.Left+14),
-		)
-	})).Children(func() {
-		if svgBrandMark != nil {
-			mui.Icon(svgBrandMark).Style(s.Width(13), s.Height(13), s.TextColor(ColBrand))
-		}
-		mui.Text(AppTitle).Style(s.FontSize(12), s.TextColor(ColTextMuted))
-	})
-}
-
 func (a *App) renderRail(c *mui.Context) {
-	mui.Column().Style(StRail, s.Justify(s.SpaceBetween)).Children(func() {
-		mui.Column().Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
-			// Brand block clearly distinguishing Photoshop Edition
-			mui.Row().Style(
-				s.Width(s.Fill),
-				s.Padding(4, 4, 12, 4),
-				s.Align(s.Center),
-				s.Gap(10),
-				s.BorderWidth(0, 0, 1, 0),
-				s.BorderColor(ColDivider),
+	bar := c.TitleBar()
+	mui.Column().Style(StRail).Children(func() {
+		// Unified 48px draggable Brand Header (single brand block, flush with right header seam)
+		mui.Row().DragWindow().Style(s.Dynamic(func() s.Attr {
+			b := bar.Get()
+			h := max(b.Height, TopBarHeight)
+			return s.Of(
+				StRailBrandHeader,
+				s.Height(h),
+				s.Padding(0, 12, 0, b.Left+14),
+			)
+		})).Children(func() {
+			mui.Box().Style(
+				s.Width(26), s.Height(26), s.Radius(6),
+				s.Background(s.Hex("#111827")),
+				s.Align(s.Center), s.Justify(s.Center),
 			).Children(func() {
-				mui.Box().Style(
-					s.Width(30), s.Height(30), s.Radius(6),
-					s.Background(s.Hex("#111827")),
-					s.Align(s.Center), s.Justify(s.Center),
-				).Children(func() {
-					if svgBrandMark != nil {
-						mui.Icon(svgBrandMark).Style(s.Width(17), s.Height(17), s.TextColor(ColBrand))
-					}
-				})
-				mui.Column().Style(s.Gap(1), s.Grow(1), s.Width(0)).Children(func() {
-					mui.Text("痕迹 AI").Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(ColText))
-					mui.Text("Photoshop 版").Style(s.FontSize(11), s.TextColor(ColBrand))
-				})
+				if svgBrandMark != nil {
+					mui.Icon(svgBrandMark).Style(s.Width(15), s.Height(15), s.TextColor(ColBrand))
+				}
 			})
+			mui.Column().Style(s.Gap(1), s.Grow(1), s.Width(0)).Children(func() {
+				mui.Text("痕迹 AI").Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(ColText))
+				mui.Text("Photoshop 版").Style(s.FontSize(10), s.TextColor(ColBrand))
+			})
+		})
 
-			// 3 clean single-line module tabs
+		// Navigation + Bottom utility
+		mui.Column().Style(s.Width(s.Fill), s.Grow(1), s.Height(0), s.Padding(12), s.Justify(s.SpaceBetween)).Children(func() {
 			mui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
 				a.renderNavItem("ps", "Photoshop 插件", svgPS, func() (string, s.Color) {
 					list := a.PsInstances.Get()
@@ -346,38 +327,43 @@ func (a *App) renderRail(c *mui.Context) {
 					return fmt.Sprintf("%d", len(a.ManifestData.Workflows)), ColTextSubtle
 				})
 			})
-		})
 
-		// Calm bottom bar
-		mui.Column().Style(s.Width(s.Fill), s.Gap(8), s.Padding(12, 0, 0, 0), s.BorderWidth(1, 0, 0, 0), s.BorderColor(ColDivider)).Children(func() {
-			mui.Row().Style(
-				s.Width(s.Fill), s.Height(30), s.Padding(0, 10), s.Radius(6),
-				s.Background(ColCard), s.BorderWidth(1), s.BorderColor(ColBorder),
-				s.Align(s.Center), s.Justify(s.SpaceBetween), s.Cursor(s.CursorPointer),
-				s.Hover(s.Background(ColCardHover)),
-			).OnClick(func() {
-				a.QueueOpen.Set(true)
-			}).Children(func() {
-				mui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
-					mui.Icon(svgDownload).Style(s.Width(13), s.Height(13), s.TextColor(ColTextMuted))
-					mui.Text("下载队列").Style(StBody)
-				})
-				mui.Text(func() string {
-					dls := a.Downloads.Get()
-					for _, d := range dls {
-						if d.Status == downloader.StatusDownloading && d.TotalBytes > 0 {
-							return fmt.Sprintf("%d%%", int(d.BytesDone*100/d.TotalBytes))
+			// Calm bottom bar
+			mui.Column().Style(s.Width(s.Fill), s.Gap(8), s.Padding(12, 0, 0, 0), s.BorderWidth(1, 0, 0, 0), s.BorderColor(ColDivider)).Children(func() {
+				mui.Row().Style(
+					s.Width(s.Fill), s.Height(30), s.Padding(0, 10), s.Radius(6),
+					s.Background(ColCard), s.BorderWidth(1), s.BorderColor(ColBorder),
+					s.Align(s.Center), s.Justify(s.SpaceBetween), s.Cursor(s.CursorPointer),
+					s.Hover(s.Background(ColCardHover)),
+				).Tooltip("查看模型下载队列与断点续传").OnClick(func() {
+					a.QueueOpen.Set(true)
+				}).Children(func() {
+					mui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
+						mui.Icon(svgDownload).Style(s.Width(13), s.Height(13), s.TextColor(ColTextMuted))
+						mui.Text("下载队列").Style(StBody)
+					})
+					mui.Text(func() string {
+						dls := a.Downloads.Get()
+						for _, d := range dls {
+							if d.Status == downloader.StatusDownloading && d.TotalBytes > 0 {
+								return fmt.Sprintf("%d%%", int(d.BytesDone*100/d.TotalBytes))
+							}
 						}
-					}
-					return fmt.Sprintf("%d", len(dls))
-				}).Style(StMeta)
-			})
+						return fmt.Sprintf("%d", len(dls))
+					}).Style(StMeta)
+				})
 
-			mui.Row().Style(s.Width(s.Fill), s.Padding(0, 4), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
-				mui.Text("v" + AppVersion).Style(StMeta)
-				if a.DevCfg.Enabled {
-					renderStatusInline(ColWarning, "开发源")
-				}
+				mui.Row().Style(s.Width(s.Fill), s.Padding(0, 4), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
+					mui.Text("v" + AppVersion).Style(StMeta)
+					if a.DevCfg.Enabled {
+						mui.Row().Style(s.Align(s.Center), s.Gap(5)).
+							Tooltip("已启用本地开发源：插件与节点优先读取本机开发目录").
+							Children(func() {
+								renderDot(ColWarning)
+								mui.Text("开发源").Style(s.FontSize(11), s.TextColor(ColTextMuted))
+							})
+					}
+				})
 			})
 		})
 	})

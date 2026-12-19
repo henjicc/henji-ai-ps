@@ -13,14 +13,18 @@ import (
 )
 
 func (a *App) renderPSModule(c *mui.Context) {
-	// 1. Single-line clean header
-	mui.Row().Style(StModuleHeader).Children(func() {
-		mui.Text("Photoshop 插件").Style(StTitle)
-		mui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+	// 1. Unified 48px header — hide duplicate add/refresh buttons when empty state is shown
+	renderModuleHeader(c, "Photoshop 插件", func() {
+		mui.Dynamic(func() {
+			if len(a.PsInstances.Get()) == 0 {
+				return
+			}
 			mui.Button("+ 添加目录").Style(StBtnSecondary).
+				Tooltip("手动选择绿色版、便携版或自定义 Photoshop 目录").
 				Disabled(a.PsBusy).
 				OnClick(func() { a.browseForPSDir(c) })
 			mui.Button("刷新").Style(StBtnSecondary).
+				Tooltip("重新扫描本机 Photoshop 与运行状态").
 				Disabled(a.PsBusy).
 				OnClick(func() {
 					a.RefreshPS()
@@ -32,7 +36,6 @@ func (a *App) renderPSModule(c *mui.Context) {
 	// 2. Calm scrollable workspace
 	mui.ScrollView().Style(s.Width(s.Fill), s.Grow(1), s.Height(0)).Children(func() {
 		mui.Column().Style(StBodyPad).Children(func() {
-			// Actionable preflight items only
 			mui.Dynamic(func() {
 				env := a.PsPreflight.Get()
 				if !env.WebView2Available {
@@ -56,16 +59,15 @@ func (a *App) renderPSModule(c *mui.Context) {
 				})
 			})
 
-			// Instance list
 			mui.Dynamic(func() {
 				list := a.PsInstances.Get()
 				if len(list) == 0 {
 					mui.Column().
 						Style(s.Dynamic(func() s.Attr {
 							if a.DropHot.Get() {
-								return s.Of(StDropZoneHot, s.Padding(36, 20), s.Align(s.Center), s.Gap(10))
+								return s.Of(StDropZoneHot, s.Padding(44, 24), s.Align(s.Center), s.Gap(10))
 							}
-							return s.Of(StDropZone, s.Padding(36, 20), s.Align(s.Center), s.Gap(10))
+							return s.Of(StDropZone, s.Padding(44, 24), s.Align(s.Center), s.Gap(10))
 						})).
 						Children(func() {
 							mui.Text("未检测到 Photoshop").Style(StTitle)
@@ -178,12 +180,13 @@ func (a *App) renderPSCard(c *mui.Context, inst psdetect.PSInstance) {
 						renderStatusInline(ColWarning, "运行中")
 					}
 				})
-				mui.Text(inst.InstallDir).Style(StPath)
+				mui.Text(inst.InstallDir).Style(StPath).TooltipTruncated()
 			})
 		})
 
 		if inst.InstalledVersion != "" {
 			mui.Button("卸载").Style(StBtnDangerGhost).
+				Tooltip("仅移除插件文件，保留 API Key 与配置").
 				Disabled(a.PsBusy).
 				OnClick(func() {
 					a.UninstallTarget.Set(inst)

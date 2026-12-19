@@ -47,6 +47,7 @@ func main() {
 			MinHeight:       540,
 			BackgroundColor: "#19191F",
 			TitleBarStyle:   mygo.TitleBarHidden,
+			TitleBarHeight:  48,
 			Content:         mui.View(app.View),
 		})
 		win.SetWindowButtonsTheme(mygo.ThemeDark)

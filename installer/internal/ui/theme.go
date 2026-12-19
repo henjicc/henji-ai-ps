@@ -3,6 +3,7 @@ package ui
 import (
 	"bytes"
 	"image/png"
+	"time"
 
 	s "github.com/egoist/mygo/style"
 	mui "github.com/egoist/mygo/ui"
@@ -10,10 +11,15 @@ import (
 	installerAssets "github.com/henjicc/henji-ai-ps/installer/assets"
 )
 
+const (
+	// Unified top bar height shared by sidebar brand header, right module header,
+	// and native Windows titlebar buttons (- □ ×) so the horizontal seam aligns cleanly.
+	TopBarHeight = 48
+	FooterHeight = 50
+)
+
 // Calm, low-glare deep dark palette tailored for Photoshop Edition.
-// Avoids glaring near-white text and saturated full-card colored borders.
 var (
-	ColTitlebar      = s.Hex("#121215")
 	ColRail          = s.Hex("#141418")
 	ColHeaderFooter  = s.Hex("#16161B")
 	ColCanvas        = s.Hex("#19191F")
@@ -43,7 +49,6 @@ var (
 	ColDangerText  = s.Hex("#E58084")
 
 	ColSubtleFill = s.RGBA(255, 255, 255, 0.04)
-	ColHoverFill  = s.RGBA(255, 255, 255, 0.07)
 	ColDangerBg   = s.RGBA(220, 90, 94, 0.12)
 	ColPsTile     = s.Hex("#001E36")
 	ColPsText     = s.Hex("#31A8FF")
@@ -71,6 +76,7 @@ func BuildDarkTheme() *mui.Theme {
 	t.Radius = 6
 	t.FontSize = 12
 	t.Spacing = 4
+	t.TooltipDelay = 300 * time.Millisecond
 	return t
 }
 
@@ -83,29 +89,25 @@ var (
 	StMeta    = s.Of(s.FontSize(11), s.TextColor(ColTextSubtle))
 	StPath    = s.Of(s.FontSize(11), s.TextColor(ColTextSubtle), s.NoWrap(true))
 
-	StTitlebar = s.Of(
-		s.Width(s.Fill),
-		s.Height(34),
-		s.Padding(0, 14),
-		s.Align(s.Center),
-		s.Gap(8),
-		s.Background(ColTitlebar),
-		s.BorderWidth(0, 0, 1, 0),
-		s.BorderColor(ColDivider),
-	)
 	StRail = s.Of(
 		s.Width(196),
 		s.Height(s.Fill),
-		s.Padding(12),
-		s.Gap(12),
 		s.Background(ColRail),
 		s.BorderWidth(0, 1, 0, 0),
 		s.BorderColor(ColDivider),
 	)
-	StModuleHeader = s.Of(
+	StRailBrandHeader = s.Of(
 		s.Width(s.Fill),
-		s.Height(52),
-		s.Padding(0, 22),
+		s.Height(TopBarHeight),
+		s.Padding(0, 14),
+		s.Align(s.Center),
+		s.Gap(10),
+		s.BorderWidth(0, 0, 1, 0),
+		s.BorderColor(ColDivider),
+	)
+	StModuleHeaderBase = s.Of(
+		s.Width(s.Fill),
+		s.Height(TopBarHeight),
 		s.Align(s.Center),
 		s.Justify(s.SpaceBetween),
 		s.Gap(12),
@@ -115,7 +117,7 @@ var (
 	)
 	StModuleFooter = s.Of(
 		s.Width(s.Fill),
-		s.Height(52),
+		s.Height(FooterHeight),
 		s.Padding(0, 22),
 		s.Align(s.Center),
 		s.Justify(s.SpaceBetween),
@@ -172,7 +174,6 @@ var (
 		s.Background(ColCardSelected),
 		s.BorderColor(ColAccent),
 	)
-
 	StNoticeSubtle = s.Of(
 		s.Width(s.Fill),
 		s.Padding(9, 12),
@@ -207,6 +208,16 @@ var (
 		s.BorderColor(ColBorderStrong),
 		s.Cursor(s.CursorPointer),
 		s.Hover(s.Background(ColCardHover)),
+	)
+	StBtnGhost = s.Of(
+		s.Height(26),
+		s.Padding(0, 9),
+		s.Radius(5),
+		s.FontSize(11),
+		s.Background(s.Transparent),
+		s.TextColor(ColTextMuted),
+		s.Cursor(s.CursorPointer),
+		s.Hover(s.Background(ColSubtleFill), s.TextColor(ColText)),
 	)
 	StBtnPillSecondary = s.Of(
 		s.Height(30),
@@ -303,6 +314,27 @@ func WindowIconPNG() []byte {
 		return nil
 	}
 	return buf.Bytes()
+}
+
+// renderModuleHeader renders the unified 48px draggable top header on the right
+// workspace, automatically leaving clear space for the native OS window controls.
+func renderModuleHeader(c *mui.Context, title string, actions func()) {
+	bar := c.TitleBar()
+	mui.Row().DragWindow().Style(s.Dynamic(func() s.Attr {
+		b := bar.Get()
+		h := max(b.Height, TopBarHeight)
+		padRight := b.Right + 16
+		return s.Of(
+			StModuleHeaderBase,
+			s.Height(h),
+			s.Padding(0, padRight, 0, 22),
+		)
+	})).Children(func() {
+		mui.Text(title).Style(StTitle)
+		if actions != nil {
+			mui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(actions)
+		}
+	})
 }
 
 func renderDot(col s.Color) {

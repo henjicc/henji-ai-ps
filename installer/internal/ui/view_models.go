@@ -16,16 +16,17 @@ import (
 )
 
 func (a *App) renderModelsModule(c *mui.Context) {
-	// 1. Clean single-line header
-	mui.Row().Style(StModuleHeader).Children(func() {
-		mui.Text("工作流与模型").Style(StTitle)
-		mui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
-			mui.Select(a.MirrorChoice, mirrorLabels).Style(s.Width(164), s.Height(28))
-			mui.Button("刷新").Style(StBtnSecondary).OnClick(func() {
+	// 1. Unified 48px draggable header
+	renderModuleHeader(c, "工作流与模型", func() {
+		mui.Select(a.MirrorChoice, mirrorLabels).
+			Style(s.Width(164), s.Height(28)).
+			Tooltip("优先下载镜像，失败时自动切换备用源")
+		mui.Button("刷新").Style(StBtnSecondary).
+			Tooltip("重新扫描本机与外部挂载的模型权重").
+			OnClick(func() {
 				a.RefreshWorkflowMatches()
 				c.Toast("已重新核对权重")
 			})
-		})
 	})
 
 	// 2. Quiet master-detail split
@@ -166,7 +167,12 @@ func (a *App) renderModelsModule(c *mui.Context) {
 				if wf != nil && a.PublishedWfs.Get()[wf.ID] {
 					label = "重新同步"
 				}
+				syncTip := "将绑定好本机权重路径的工作流写入 PS 桥接"
+				if !allReady {
+					syncTip = "请先补齐或确认所有必选模型权重"
+				}
 				mui.PrimaryButton(label).Style(StBtnPrimary).
+					Tooltip(syncTip).
 					Disabled(!allReady || a.ModelsBusy.Get()).
 					OnClick(func() {
 						if wf != nil {
@@ -193,7 +199,7 @@ func (a *App) renderModelSlotCard(c *mui.Context, wf manifest.WorkflowSpec, sm m
 				mui.Text("已就绪").Style(StMeta)
 			})
 			if sm.BoundPath != "" && sm.BoundPath != sm.Model.Filename {
-				mui.Text(sm.BoundPath).Style(s.Of(StPath, s.Padding(0, 0, 0, 14)))
+				mui.Text(sm.BoundPath).Style(s.Of(StPath, s.Padding(0, 0, 0, 14))).TooltipTruncated()
 			}
 		})
 
