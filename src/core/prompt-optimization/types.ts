@@ -70,6 +70,8 @@ export interface PromptOptimizationTargetContext {
   /** Ordered mention tokens currently available in the prompt editor, e.g. `["@图1", "@图2"]`. */
   referenceLabels: readonly string[];
   hasCanvasSelection?: boolean;
+  /** True when the trailing reference label is an auto-attached red-box full-canvas context reference. */
+  includeFullCanvasRef?: boolean;
   uiLanguage: "zh" | "en";
 }
 

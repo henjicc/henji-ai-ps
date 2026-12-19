@@ -12,6 +12,12 @@ import {
   getDocumentSize,
   type SelectionBounds,
 } from "../../photoshop/queries/selection";
+import { captureFullCanvasReference } from "../../photoshop/queries/full-canvas-reference";
+import {
+  appendFullCanvasContextPrompt,
+  isPartialSelectionBounds,
+} from "../media/full-canvas-reference";
+import { getManifestEntryById } from "../../infrastructure/ai-sdk/model-manifest";
 import {
   captureComfyCanvasAndMask,
   captureComfyLayer,
@@ -80,6 +86,8 @@ export interface RunGenerationInput {
   snapRatio: boolean;
   /** Mask feather radius (used by ComfyUI Crop & Stitch capture plan). */
   feather?: number;
+  /** When true in Edit mode with a partial selection, attach red-box full canvas as last reference image. */
+  includeFullCanvasRef?: boolean;
   registrationQuality?: RegistrationQuality;
   /** Stable task identity used by the SDK for deduplication and cancellation. */
   requestId?: string;
@@ -399,12 +407,47 @@ export async function runGeneration(
     }
   }
 
+  let effectivePrompt = prompt;
+  let effectiveRefImages = refImages;
+  if (
+    isEditMode &&
+    input.includeFullCanvasRef &&
+    settings.refImagesEnabled &&
+    refImages.length < settings.maxRefImages
+  ) {
+    const docSizeForFull =
+      getDocumentSize(targetDocumentId) ?? targetDocumentSize ?? null;
+    if (docSizeForFull && isPartialSelectionBounds(bounds, docSizeForFull)) {
+      const fullMaxEdge = model.maxInputImageDimension
+        ? Math.min(1536, model.maxInputImageDimension)
+        : 1536;
+      const fullCanvasDataUrl = await captureFullCanvasReference(
+        bounds,
+        docSizeForFull,
+        fullMaxEdge,
+        targetDocumentId,
+        targetDocumentSize,
+      );
+      if (fullCanvasDataUrl) {
+        effectiveRefImages = [...refImages, fullCanvasDataUrl];
+        const fullCanvasImageIndex = effectiveRefImages.length + 1;
+        const forceEnglish =
+          getManifestEntryById(model.id)?.sdkModel.meta?.promptLanguage === "en";
+        effectivePrompt = appendFullCanvasContextPrompt(
+          prompt,
+          fullCanvasImageIndex,
+          { forceEnglish },
+        );
+      }
+    }
+  }
+
   const standardOptions: GenerateOptions = {
-    prompt,
+    prompt: effectivePrompt,
     width: adapted.width,
     height: adapted.height,
     selectionImage,
-    referenceImages: refImages,
+    referenceImages: effectiveRefImages,
     isEditMode,
     quantity,
     quantityPrefix,
@@ -433,7 +476,7 @@ export async function runGeneration(
       model,
       controls,
       isEditMode,
-      Boolean(selectionImage || refImages.length > 0),
+      Boolean(selectionImage || effectiveRefImages.length > 0),
     ),
     ...(resolvedAspectRatio ? { resolvedAspectRatio } : {}),
   });
@@ -584,19 +627,53 @@ async function runComfyUiGeneration(
     };
   }
 
+  let effectiveComfyPrompt = prompt;
+  let effectiveComfyRefImages = refImages;
+  const comfySettings = getEffectiveModelSettings(
+    model,
+    controls.channel,
+    isEditMode,
+  );
+  if (
+    isEditMode &&
+    input.includeFullCanvasRef &&
+    comfySettings.refImagesEnabled &&
+    refImages.length < comfySettings.maxRefImages &&
+    isPartialSelectionBounds(bounds, {
+      width: cropPlan.documentWidth,
+      height: cropPlan.documentHeight,
+    })
+  ) {
+    const fullCanvasDataUrl = await captureFullCanvasReference(
+      bounds,
+      { width: cropPlan.documentWidth, height: cropPlan.documentHeight },
+      1536,
+      input.targetDocumentId,
+      input.targetDocumentSize,
+    );
+    if (fullCanvasDataUrl) {
+      effectiveComfyRefImages = [...refImages, fullCanvasDataUrl];
+      const fullCanvasImageIndex = effectiveComfyRefImages.length + 1;
+      effectiveComfyPrompt = appendFullCanvasContextPrompt(
+        prompt,
+        fullCanvasImageIndex,
+      );
+    }
+  }
+
   const payload = model.createPayload({
-    prompt,
+    prompt: effectiveComfyPrompt,
     width: cropPlan.modelInputSize.width,
     height: cropPlan.modelInputSize.height,
     selectionImage: null,
-    referenceImages: refImages,
+    referenceImages: effectiveComfyRefImages,
     isEditMode,
     watermark: false,
     ...collectModelOptions(
       model,
       controls,
       isEditMode,
-      Boolean(sourceMedia || refImages.length > 0),
+      Boolean(sourceMedia || effectiveComfyRefImages.length > 0),
     ),
   });
 

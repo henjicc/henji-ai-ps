@@ -11,6 +11,7 @@ const {
   selectAll,
   clearSelection,
   captureRegistrationReference,
+  captureFullCanvasReference,
   captureComfyCanvasAndMask,
   captureComfyLayer,
 } = vi.hoisted(() => ({
@@ -23,6 +24,7 @@ const {
   selectAll: vi.fn(),
   clearSelection: vi.fn(),
   captureRegistrationReference: vi.fn(),
+  captureFullCanvasReference: vi.fn(),
   captureComfyCanvasAndMask: vi.fn(),
   captureComfyLayer: vi.fn(),
 }));
@@ -59,6 +61,10 @@ vi.mock("../../photoshop/commands/selection", () => ({
 
 vi.mock("../../photoshop/queries/registration", () => ({
   captureActiveRegistrationReference: captureRegistrationReference,
+}));
+
+vi.mock("../../photoshop/queries/full-canvas-reference", () => ({
+  captureFullCanvasReference,
 }));
 
 vi.mock("../../photoshop/queries/comfy-capture", async (importOriginal) => {
@@ -116,6 +122,7 @@ beforeEach(() => {
   selectAll.mockReset();
   clearSelection.mockReset();
   captureRegistrationReference.mockReset().mockResolvedValue(null);
+  captureFullCanvasReference.mockReset().mockResolvedValue(null);
   captureComfyCanvasAndMask.mockReset();
   captureComfyLayer.mockReset();
   resetComfyUiRuntimeForTests();
@@ -1098,5 +1105,114 @@ describe("runGeneration provider gate", () => {
         postProcess: "raw",
       },
     ]);
+  });
+
+  it("attaches red-box full-canvas reference last and appends framing note only to outgoing payload on partial Edit selections", async () => {
+    const model = MODELS.find((item) => item.id === "kie-nano-banana-2")!;
+    const partialBounds = {
+      left: 200,
+      top: 150,
+      right: 600,
+      bottom: 550,
+      width: 400,
+      height: 400,
+    };
+    getSelectionBounds.mockResolvedValue(partialBounds);
+    getDocumentSize.mockReturnValue({ width: 1600, height: 900 });
+    getSelectionCapture.mockResolvedValue({
+      base64: "https://images.fixture/selection-crop.jpg",
+      registrationReference: null,
+    });
+    captureFullCanvasReference.mockResolvedValue(
+      "https://images.fixture/full-canvas-redbox.jpg",
+    );
+
+    const capturedPayloads: Array<Record<string, unknown>> = [];
+    const sdkGenerationBridge = {
+      supports: () => true,
+      assertCanSubmit: async () => {},
+      generate: vi.fn(async (req: { payload: Record<string, unknown> }) => {
+        capturedPayloads.push(req.payload);
+        return ["https://images.fixture/result.png"];
+      }),
+    } as unknown as SdkGenerationBridge;
+
+    const result = await runGeneration({
+      model,
+      prompt: "把手里的杯子换成红苹果",
+      referenceImages: ["https://images.fixture/manual-ref.png"],
+      isEditMode: true,
+      snapRatio: false,
+      includeFullCanvasRef: true,
+      requestId: "task-full-canvas-ref",
+      targetDocumentId: 42,
+      sdkGenerationBridge,
+    });
+
+    expect(captureFullCanvasReference).toHaveBeenCalledWith(
+      partialBounds,
+      { width: 1600, height: 900 },
+      1536,
+      42,
+      undefined,
+    );
+    expect(capturedPayloads).toHaveLength(1);
+    const inputObj = (capturedPayloads[0].input ??
+      capturedPayloads[0]) as Record<string, unknown>;
+    const sentPrompt = String(inputObj.prompt ?? "");
+    expect(sentPrompt).toContain("把手里的杯子换成红苹果");
+    expect(sentPrompt).toContain("图3");
+    expect(sentPrompt).toContain("红框");
+    expect(sentPrompt).toContain("图1");
+    expect(capturedPayloads[0]._imagesToUpload).toEqual([
+      "https://images.fixture/selection-crop.jpg",
+      "https://images.fixture/manual-ref.png",
+      "https://images.fixture/full-canvas-redbox.jpg",
+    ]);
+    // User-facing returned prompt remains clean for Task Center history/reuse
+    expect(result.prompt).toBe("把手里的杯子换成红苹果");
+  });
+
+  it("skips full-canvas reference when selection already covers the full document", async () => {
+    const model = MODELS.find((item) => item.id === "kie-nano-banana-2")!;
+    getSelectionBounds.mockResolvedValue({
+      left: 0,
+      top: 0,
+      right: 1600,
+      bottom: 900,
+      width: 1600,
+      height: 900,
+    });
+    getDocumentSize.mockReturnValue({ width: 1600, height: 900 });
+    getSelectionCapture.mockResolvedValue({
+      base64: "https://images.fixture/full-doc.jpg",
+      registrationReference: null,
+    });
+
+    const capturedPayloads: Array<Record<string, unknown>> = [];
+    const sdkGenerationBridge = {
+      supports: () => true,
+      assertCanSubmit: async () => {},
+      generate: vi.fn(async (req: { payload: Record<string, unknown> }) => {
+        capturedPayloads.push(req.payload);
+        return ["https://images.fixture/result.png"];
+      }),
+    } as unknown as SdkGenerationBridge;
+
+    await runGeneration({
+      model,
+      prompt: "调成电影暖色调",
+      isEditMode: true,
+      snapRatio: false,
+      includeFullCanvasRef: true,
+      requestId: "task-full-canvas-skip",
+      sdkGenerationBridge,
+    });
+
+    expect(captureFullCanvasReference).not.toHaveBeenCalled();
+    expect(capturedPayloads).toHaveLength(1);
+    const inputObj = (capturedPayloads[0].input ??
+      capturedPayloads[0]) as Record<string, unknown>;
+    expect(String(inputObj.prompt ?? "")).toBe("调成电影暖色调");
   });
 });

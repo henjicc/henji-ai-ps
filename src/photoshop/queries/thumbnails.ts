@@ -6,15 +6,32 @@ import {
   STANDARD_SRGB_PROFILE,
   type DocumentLayerSummary,
 } from "./comfy-capture";
-import { encodePng } from "../../infrastructure/comfyui/png-encoder";
+import {
+  copyTypedPixelData,
+  restoreRgbToWhiteCanvas,
+  type RawImagingPixelRead,
+} from "./imaging-capture";
+import {
+  drawSelectionHighlightBox,
+  isPartialSelectionBounds,
+} from "../../core/media/full-canvas-reference";
+import { encodeJpeg } from "../../shared/utils/jpeg-encoder";
+import {
+  encodePng,
+  uint8ArrayToDataUrl,
+} from "../../infrastructure/comfyui/png-encoder";
 import { arrayBufferToBase64 } from "../../shared/utils";
 
 export interface ActiveCanvasPreview {
   documentId: number;
   hasSelection: boolean;
+  isPartialSelection?: boolean;
+  documentWidth?: number;
+  documentHeight?: number;
   width: number;
   height: number;
   thumbnailSrc: string;
+  fullCanvasThumbnailSrc?: string;
 }
 
 export interface DocumentLayerWithThumbnail extends DocumentLayerSummary {
@@ -70,6 +87,7 @@ function computeTargetSize(
  */
 export async function captureActiveCanvasThumbnail(
   maxEdge = 112,
+  options?: { includeFullCanvasPreview?: boolean; fullCanvasOnly?: boolean },
 ): Promise<ActiveCanvasPreview | null> {
   const doc = app.activeDocument;
   if (!doc || typeof imaging?.getPixels !== "function") return null;
@@ -85,6 +103,11 @@ export async function captureActiveCanvasThumbnail(
     const selResult = await readSelectionBounds(activeDoc.id);
     const sel = selResult.status === "bounds" ? selResult.bounds : null;
     const hasSelection = Boolean(sel && sel.width > 0 && sel.height > 0);
+    const isPartialSelection = Boolean(
+      hasSelection &&
+        sel &&
+        isPartialSelectionBounds(sel, { width: docW, height: docH }),
+    );
     const bounds =
       hasSelection && sel
         ? sel
@@ -96,44 +119,135 @@ export async function captureActiveCanvasThumbnail(
             width: docW,
             height: docH,
           };
-    const targetSize = computeTargetSize(bounds.width, bounds.height, maxEdge);
 
-    const result = await imaging.getPixels({
-      documentID: activeDoc.id,
-      sourceBounds: {
-        left: bounds.left,
-        top: bounds.top,
-        right: bounds.right,
-        bottom: bounds.bottom,
-      },
-      targetSize,
-      colorSpace: "RGB",
-      colorProfile: STANDARD_SRGB_PROFILE,
-      componentSize: 8,
-      applyAlpha: false,
-    });
+    let thumbnailSrc = "";
+    if (!options?.fullCanvasOnly) {
+      const targetSize = computeTargetSize(bounds.width, bounds.height, maxEdge);
+      const result = await imaging.getPixels({
+        documentID: activeDoc.id,
+        sourceBounds: {
+          left: bounds.left,
+          top: bounds.top,
+          right: bounds.right,
+          bottom: bounds.bottom,
+        },
+        targetSize,
+        colorSpace: "RGB",
+        colorProfile: STANDARD_SRGB_PROFILE,
+        componentSize: 8,
+        applyAlpha: false,
+      });
 
-    const imageData = result?.imageData;
-    if (!imageData) return;
-    try {
-      const raw = await imageData.getData({ chunky: true });
-      const dataUrl = encodeImageDataToDataUrl(
-        toUint8Array(raw),
-        imageData.width,
-        imageData.height,
-        imageData.components,
-      );
-      if (dataUrl) {
-        preview = {
-          documentId: activeDoc.id,
-          hasSelection,
-          width: Math.round(bounds.width),
-          height: Math.round(bounds.height),
-          thumbnailSrc: dataUrl,
-        };
+      const imageData = result?.imageData;
+      if (imageData) {
+        try {
+          const raw = await imageData.getData({ chunky: true });
+          const encoded = encodeImageDataToDataUrl(
+            toUint8Array(raw),
+            imageData.width,
+            imageData.height,
+            imageData.components,
+          );
+          if (encoded) thumbnailSrc = encoded;
+        } finally {
+          imageData.dispose?.();
+        }
       }
-    } finally {
-      imageData.dispose?.();
+    }
+
+    let fullCanvasThumbnailSrc: string | undefined;
+    if (
+      (options?.includeFullCanvasPreview || options?.fullCanvasOnly) &&
+      isPartialSelection &&
+      sel
+    ) {
+      const fullBounds = {
+        left: 0,
+        top: 0,
+        right: docW,
+        bottom: docH,
+        width: docW,
+        height: docH,
+      };
+      const fullTarget = computeTargetSize(docW, docH, maxEdge);
+      const fullResult = await imaging.getPixels({
+        documentID: activeDoc.id,
+        sourceBounds: { left: 0, top: 0, right: docW, bottom: docH },
+        targetSize: fullTarget,
+        colorSpace: "RGB",
+        colorProfile: STANDARD_SRGB_PROFILE,
+        componentSize: 8,
+        applyAlpha: true,
+      });
+      const fullImageData = fullResult?.imageData;
+      if (fullImageData) {
+        try {
+          if (fullImageData.width > 0 && fullImageData.height > 0) {
+            const raw = await fullImageData.getData({ chunky: true });
+            const pixelRead: RawImagingPixelRead = {
+              width: fullImageData.width,
+              height: fullImageData.height,
+              components: fullImageData.components,
+              data: copyTypedPixelData(raw),
+              sourceBounds: fullResult.sourceBounds ?? {
+                left: 0,
+                top: 0,
+                right: docW,
+                bottom: docH,
+              },
+              level: fullResult.level ?? 0,
+            };
+            const rgb = restoreRgbToWhiteCanvas(
+              pixelRead,
+              fullBounds,
+              fullTarget.width,
+              fullTarget.height,
+            );
+            const annotated = drawSelectionHighlightBox(
+              rgb,
+              fullTarget.width,
+              fullTarget.height,
+              3,
+              sel,
+              { width: docW, height: docH },
+            );
+            if (maxEdge > 256) {
+              const jpeg = encodeJpeg(
+                annotated,
+                fullTarget.width,
+                fullTarget.height,
+                88,
+                3,
+              );
+              fullCanvasThumbnailSrc = uint8ArrayToDataUrl(jpeg, "image/jpeg");
+            } else {
+              fullCanvasThumbnailSrc =
+                encodeImageDataToDataUrl(
+                  annotated,
+                  fullTarget.width,
+                  fullTarget.height,
+                  3,
+                ) ?? undefined;
+            }
+          }
+        } finally {
+          fullImageData.dispose?.();
+        }
+      }
+    }
+
+    if (thumbnailSrc || fullCanvasThumbnailSrc) {
+      preview = {
+        documentId: activeDoc.id,
+        hasSelection,
+        isPartialSelection,
+        documentWidth: docW,
+        documentHeight: docH,
+        width: Math.round(bounds.width),
+        height: Math.round(bounds.height),
+        thumbnailSrc,
+        ...(fullCanvasThumbnailSrc ? { fullCanvasThumbnailSrc } : {}),
+      };
     }
   });
 

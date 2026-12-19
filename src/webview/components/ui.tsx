@@ -939,16 +939,18 @@ export function PsToggleButton({
  * ========================================================================== */
 export function PsCheckbox({
   checked,
+  className = "",
   onChange,
   children,
 }: {
   checked: boolean;
+  className?: string;
   onChange: (checked: boolean) => void;
   children: ReactNode;
 }) {
   return (
     <label
-      className={`ps-checkbox${checked ? " checked" : ""}`}
+      className={`ps-checkbox${checked ? " checked" : ""}${className ? ` ${className}` : ""}`}
       onClick={(e) => {
         e.preventDefault();
         onChange(!checked);

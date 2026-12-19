@@ -5,6 +5,7 @@ import {
   useRef,
   useState,
   type DragEvent,
+  type ReactNode,
 } from "react";
 import { Crop, Plus, Trash2, X } from "lucide-react";
 import { t } from "../../i18n";
@@ -55,6 +56,8 @@ export function ReferenceImagesView({
   maxImages,
   indexOffset = 0,
   pinnedFirst,
+  pinnedLast,
+  headerAction,
   active = true,
   previewId,
   onPreviewIdChange,
@@ -66,6 +69,10 @@ export function ReferenceImagesView({
   indexOffset?: number;
   /** Optional non-deletable Slot 1 tile (active canvas / selection in Edit mode). */
   pinnedFirst?: PinnedFirstSlot | null;
+  /** Optional non-deletable trailing tile (e.g. red-box full-canvas context reference). */
+  pinnedLast?: PinnedFirstSlot | null;
+  /** Optional right-aligned header control (e.g. Full Canvas Ref toggle). */
+  headerAction?: ReactNode;
   active?: boolean;
   previewId?: string | null;
   onPreviewIdChange?: (id: string | null) => void;
@@ -75,11 +82,14 @@ export function ReferenceImagesView({
   const [dragIndex, setDragIndex] = useState<number | null>(null);
   const [dropIndex, setDropIndex] = useState<number | null>(null);
   const [localPreviewId, setLocalPreviewId] = useState<string | null>(null);
-  const [pinnedHdSrc, setPinnedHdSrc] = useState<string | null>(null);
-  const [loadingPinnedHd, setLoadingPinnedHd] = useState(false);
+  const [pinnedHdById, setPinnedHdById] = useState<Record<string, string>>({});
+  const [loadingPinnedId, setLoadingPinnedId] = useState<string | null>(null);
 
-  const canAdd = images.length < maxImages;
-  const overLimit = images.length > maxImages;
+  const reservedTrailing = pinnedLast ? 1 : 0;
+  const effectiveMaxUserImages = Math.max(0, maxImages - reservedTrailing);
+  const totalRefCount = images.length + reservedTrailing;
+  const canAdd = images.length < effectiveMaxUserImages;
+  const overLimit = totalRefCount > maxImages;
 
   const hasPinnedPreview = Boolean(pinnedFirst?.thumbnailSrc);
   const activePreviewId = previewId !== undefined ? previewId : localPreviewId;
@@ -90,15 +100,29 @@ export function ReferenceImagesView({
     if (pinnedFirst?.thumbnailSrc) {
       entries.push({
         id: pinnedFirst.id,
-        url: pinnedHdSrc || pinnedFirst.thumbnailSrc,
+        url: pinnedHdById[pinnedFirst.id] || pinnedFirst.thumbnailSrc,
         refIndex: null,
       });
     }
     images.forEach((item, idx) => {
       entries.push({ id: item.id, url: item.url, refIndex: idx });
     });
+    if (pinnedLast?.thumbnailSrc) {
+      entries.push({
+        id: pinnedLast.id,
+        url: pinnedHdById[pinnedLast.id] || pinnedLast.thumbnailSrc,
+        refIndex: null,
+      });
+    }
     return entries;
-  }, [images, pinnedFirst?.id, pinnedFirst?.thumbnailSrc, pinnedHdSrc]);
+  }, [
+    images,
+    pinnedFirst?.id,
+    pinnedFirst?.thumbnailSrc,
+    pinnedLast?.id,
+    pinnedLast?.thumbnailSrc,
+    pinnedHdById,
+  ]);
 
   const resolvedGalleryIndex =
     activePreviewId != null
@@ -119,36 +143,75 @@ export function ReferenceImagesView({
     [onPreviewIdChange],
   );
 
-  // Clear cached HD canvas image whenever canvas thumbnail changes or lightbox closes.
+  // Clear cached HD previews whenever their source canvas thumbnail changes.
   useEffect(() => {
-    setPinnedHdSrc(null);
-  }, [pinnedFirst?.thumbnailSrc]);
-
-  const viewingPinned =
-    hasPinnedPreview &&
-    resolvedGalleryIndex !== null &&
-    gallery[resolvedGalleryIndex]?.id === pinnedFirst?.id;
-
-  const loadHdPreviewRef = useRef(pinnedFirst?.loadHdPreview);
-  loadHdPreviewRef.current = pinnedFirst?.loadHdPreview;
+    if (!pinnedFirst?.id) return;
+    setPinnedHdById((prev) => {
+      if (!(pinnedFirst.id in prev)) return prev;
+      const next = { ...prev };
+      delete next[pinnedFirst.id];
+      return next;
+    });
+  }, [pinnedFirst?.id, pinnedFirst?.thumbnailSrc]);
 
   useEffect(() => {
-    const loader = loadHdPreviewRef.current;
-    if (!viewingPinned || pinnedHdSrc || !loader) return;
+    if (!pinnedLast?.id) return;
+    setPinnedHdById((prev) => {
+      if (!(pinnedLast.id in prev)) return prev;
+      const next = { ...prev };
+      delete next[pinnedLast.id];
+      return next;
+    });
+  }, [pinnedLast?.id, pinnedLast?.thumbnailSrc]);
+
+  const activePinnedSlot =
+    resolvedGalleryIndex !== null
+      ? (() => {
+          const currentId = gallery[resolvedGalleryIndex]?.id;
+          if (currentId && pinnedFirst && currentId === pinnedFirst.id) {
+            return pinnedFirst;
+          }
+          if (currentId && pinnedLast && currentId === pinnedLast.id) {
+            return pinnedLast;
+          }
+          return null;
+        })()
+      : null;
+
+  const pinnedLoadersRef = useRef<
+    Record<string, (() => Promise<string | null>) | undefined>
+  >({});
+  pinnedLoadersRef.current = {
+    ...(pinnedFirst ? { [pinnedFirst.id]: pinnedFirst.loadHdPreview } : {}),
+    ...(pinnedLast ? { [pinnedLast.id]: pinnedLast.loadHdPreview } : {}),
+  };
+
+  useEffect(() => {
+    const slotId = activePinnedSlot?.id;
+    const loader = slotId ? pinnedLoadersRef.current[slotId] : undefined;
+    if (!slotId || pinnedHdById[slotId] || !loader) return;
     let cancelled = false;
-    setLoadingPinnedHd(true);
+    setLoadingPinnedId(slotId);
     void loader()
       .then((hd) => {
-        if (!cancelled && hd) setPinnedHdSrc(hd);
+        if (!cancelled && hd) {
+          setPinnedHdById((prev) => ({ ...prev, [slotId]: hd }));
+        }
       })
       .catch(() => {})
       .finally(() => {
-        if (!cancelled) setLoadingPinnedHd(false);
+        if (!cancelled) {
+          setLoadingPinnedId((curr) => (curr === slotId ? null : curr));
+        }
       });
     return () => {
       cancelled = true;
     };
-  }, [viewingPinned, pinnedHdSrc, pinnedFirst?.thumbnailSrc]);
+  }, [
+    activePinnedSlot?.id,
+    activePinnedSlot?.thumbnailSrc,
+    pinnedHdById,
+  ]);
 
   const appendImageFiles = useCallback(
     async (files: File[]) => {
@@ -158,7 +221,7 @@ export function ReferenceImagesView({
         showToast(t("toast_svg_ref_not_supported"), "error");
       }
       if (imageFiles.length === 0) return;
-      const remaining = Math.max(0, maxImages - images.length);
+      const remaining = Math.max(0, effectiveMaxUserImages - images.length);
       if (remaining <= 0) {
         showToast(t("ref_limit_reached", { max: maxImages }), "error");
         return;
@@ -187,11 +250,11 @@ export function ReferenceImagesView({
         (item): item is ReferenceImageItem => item !== null,
       );
       if (valid.length > 0) {
-        onChange([...images, ...valid].slice(0, maxImages));
+        onChange([...images, ...valid].slice(0, effectiveMaxUserImages));
         showToast(t("toast_ref_added", { count: valid.length }), "success");
       }
     },
-    [images, maxImages, onChange],
+    [effectiveMaxUserImages, images, maxImages, onChange],
   );
 
   useEffect(() => {
@@ -220,14 +283,14 @@ export function ReferenceImagesView({
       return;
     }
     const added = await rpc<string[]>("refImages.pickFiles", {
-      remaining: maxImages - images.length,
+      remaining: effectiveMaxUserImages - images.length,
     });
     if (added && added.length > 0) {
       const items: ReferenceImageItem[] = added.map((url) => ({
         id: createRefImageId(),
         url,
       }));
-      onChange([...images, ...items].slice(0, maxImages));
+      onChange([...images, ...items].slice(0, effectiveMaxUserImages));
     }
   };
 
@@ -292,15 +355,16 @@ export function ReferenceImagesView({
       <div className="ps-field-header">
         <span className={`ps-label${overLimit ? " ps-label-danger" : ""}`}>
           {t("label_ref_images")}
-          {maxImages > 0 && images.length > 0
-            ? ` (${images.length}/${maxImages})`
+          {maxImages > 0 && totalRefCount > 0
+            ? ` (${totalRefCount}/${maxImages})`
             : ""}
         </span>
+        {headerAction}
       </div>
       {overLimit && (
         <div className="ps-feedback error">
           {t("error_too_many_ref_images", {
-            count: images.length,
+            count: totalRefCount,
             max: maxImages,
           })}
         </div>
@@ -388,6 +452,29 @@ export function ReferenceImagesView({
             </div>
           );
         })}
+        {pinnedLast && (
+          <div
+            className="ps-ref-item pinned pinned-context"
+            title={pinnedLast.title}
+            onClick={() => {
+              if (pinnedLast.thumbnailSrc) setActivePreviewId(pinnedLast.id);
+            }}
+          >
+            {pinnedLast.thumbnailSrc ? (
+              <img
+                src={pinnedLast.thumbnailSrc}
+                alt=""
+                className="ps-ref-thumb"
+                draggable={false}
+              />
+            ) : (
+              <div className="ps-ref-item-placeholder">
+                <Crop size={16} />
+              </div>
+            )}
+            <span className="ps-ref-index">{pinnedLast.badge}</span>
+          </div>
+        )}
         {canAdd && (
           <PsTooltip content={t("ref_add_from_files")}>
             <button
@@ -408,7 +495,9 @@ export function ReferenceImagesView({
         <PsLightbox
           images={gallery.map((entry) => entry.url)}
           index={resolvedGalleryIndex}
-          loading={viewingPinned && loadingPinnedHd}
+          loading={Boolean(
+            activePinnedSlot && loadingPinnedId === activePinnedSlot.id,
+          )}
           onIndexChange={(nextIdx) => {
             setActivePreviewId(gallery[nextIdx]?.id ?? null);
           }}

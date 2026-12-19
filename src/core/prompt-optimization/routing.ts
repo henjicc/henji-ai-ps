@@ -214,12 +214,21 @@ function buildReferenceSummary(
   if (target.referenceLabels.length === 0) {
     return "无参考图片";
   }
+  const hasTrailingFullCanvas = Boolean(
+    target.isEditMode &&
+      target.includeFullCanvasRef &&
+      target.referenceLabels.length >= 2,
+  );
+  const lastIdx = target.referenceLabels.length - 1;
   const items = target.referenceLabels.map((label, index) => {
     if (target.isEditMode && index === 0) {
       const scope = target.hasCanvasSelection
         ? "当前 Photoshop 选区画布"
         : "当前 Photoshop 画布";
       return `${label}（${scope}）`;
+    }
+    if (hasTrailingFullCanvas && index === lastIdx) {
+      return `${label}（全图参考，红框标注了图1在全图中的位置）`;
     }
     const refIndex = target.isEditMode ? index : index + 1;
     return `${label}（参考图 ${refIndex}）`;
@@ -256,12 +265,20 @@ export function buildPromptOptimizationPlan(
       ? "视觉辅助要求：本次消息附带了当前画布/参考图的缩略图（按上述引用标记顺序排列）。请结合图片里实际可见的主体、构图、服饰与光线条件进行精准润色，不要凭空编造与画面矛盾的细节。"
       : "";
 
+  const fullCanvasRule =
+    target.isEditMode &&
+    target.includeFullCanvasRef &&
+    target.referenceLabels.length >= 2
+      ? `全图参考规则：最后一张画面（${target.referenceLabels[target.referenceLabels.length - 1]}）是带红框定位标记的整幅原图参考，红框表示 ${target.referenceLabels[0]} 在全图中的位置。请结合全图的整体光线方向、环境色温、透视与服饰/背景上下文来润色局部编辑指令，使修改结果与周围画面自然衔接；但编辑对象和构图范围必须严格限定在 ${target.referenceLabels[0]} 局部区域内，切勿诱导模型缩回全图或重绘红框以外区域（插件发送时会自动附带防缩图技术说明，无需重复冗长的系统格式套话）。`
+      : "";
+
   const systemParts = [
     "你是 Photoshop AI 图像插件的提示词优化专家。请严格遵循下面的写作指南与目标模型偏好，将用户的原始想法改写为可直接提交给目标图像模型的最终提示词。",
     "保留用户明确指定的主体、数量、动作、文字、风格、参考标记和修改范围，不擅自改变原意；输入简短时按指南补足具象细节，不要向用户提问。",
     "输出格式硬性要求：只输出最终提示词正文，不要任何解释、前言、标题、Markdown 代码块、编号列表或多个候选方案，也不要给整段正文套外层引号。",
     languageRule,
     referenceRule,
+    fullCanvasRule,
     visualRule,
     COMMON_PROMPT_RULES,
     TASK_GUIDE_TEXTS[taskGuide],

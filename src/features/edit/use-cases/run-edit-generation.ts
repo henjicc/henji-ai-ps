@@ -20,6 +20,7 @@ export interface EditGenerationInput {
   referenceImages?: string[];
   controls?: EditControls;
   feather?: number;
+  includeFullCanvasRef?: boolean;
   isCancelled?: CancelCheck;
   registrationQuality?: RegistrationQuality;
   requestId?: string;

@@ -914,6 +914,21 @@ body,
   color: #ffffff;
 }
 
+.ps-checkbox-compact {
+  gap: 5px;
+  font-size: 11px;
+  color: var(--ps-text-muted);
+}
+
+.ps-checkbox-compact.checked {
+  color: var(--ps-text);
+}
+
+.ps-checkbox-compact .ps-checkbox-box {
+  width: 13px;
+  height: 13px;
+}
+
 /* Switch */
 .ps-switch {
   position: relative;
@@ -1163,6 +1178,10 @@ body,
 .ps-ref-item.pinned {
   border-color: rgba(20, 115, 230, 0.5);
   cursor: pointer;
+}
+
+.ps-ref-item.pinned.pinned-context {
+  border-color: rgba(255, 68, 68, 0.65);
 }
 
 .ps-ref-item-placeholder {

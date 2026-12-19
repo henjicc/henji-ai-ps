@@ -180,6 +180,25 @@ describe("prompt optimization routing", () => {
     );
     expect(sdxl.styleGuide).toBe("style-sdxl");
   });
+
+  it("explains the trailing red-box full-canvas context reference in edit mode", () => {
+    const plan = buildPromptOptimizationPlan(
+      "把桌面上的杯子换成陶瓷花瓶",
+      makeTarget({
+        isEditMode: true,
+        hasCanvasSelection: true,
+        includeFullCanvasRef: true,
+        referenceLabels: ["@图1", "@图2", "@图3"],
+      }),
+      { attachedImageCount: 3 },
+    );
+
+    expect(plan.userPrompt).toContain("@图1（当前 Photoshop 选区画布）");
+    expect(plan.userPrompt).toContain("@图2（参考图 1）");
+    expect(plan.userPrompt).toContain("@图3（全图参考，红框标注了图1在全图中的位置）");
+    expect(plan.systemPrompt).toContain("全图参考规则");
+    expect(plan.systemPrompt).toContain("@图3");
+  });
 });
 
 describe("cleanOptimizedPromptOutput", () => {

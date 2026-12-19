@@ -25,6 +25,7 @@ export interface RunPromptOptimizationInput {
   /** Downscaled reference image thumbnails (`data:image/...` or `https://...`). */
   referenceImages?: string[];
   hasCanvasSelection?: boolean;
+  includeFullCanvasRef?: boolean;
   uiLanguage: "zh" | "en";
 }
 
@@ -126,6 +127,7 @@ async function buildTargetContext(
     isTransparentOutput: detectTransparentFromControls(input.controls),
     referenceLabels: input.referenceLabels,
     hasCanvasSelection: input.hasCanvasSelection,
+    includeFullCanvasRef: input.includeFullCanvasRef,
     uiLanguage: input.uiLanguage,
   };
 }
@@ -169,18 +171,26 @@ export async function runPromptOptimization(
 
   const visualImages: string[] = [];
   if (config.includeVisualContext && resolution.supportsVision) {
+    let fullCanvasVisualSrc: string | undefined;
     if (input.isEditMode) {
-      const canvasThumb = await captureActiveCanvasThumbnail(512).catch(
-        () => null,
-      );
+      const canvasThumb = await captureActiveCanvasThumbnail(512, {
+        includeFullCanvasPreview: Boolean(input.includeFullCanvasRef),
+      }).catch(() => null);
       if (canvasThumb?.thumbnailSrc) {
         visualImages.push(canvasThumb.thumbnailSrc);
       }
+      if (input.includeFullCanvasRef && canvasThumb?.fullCanvasThumbnailSrc) {
+        fullCanvasVisualSrc = canvasThumb.fullCanvasThumbnailSrc;
+      }
     }
-    for (const ref of input.referenceImages ?? []) {
+    const maxUserRefs = input.isEditMode ? (fullCanvasVisualSrc ? 2 : 3) : 4;
+    for (const ref of (input.referenceImages ?? []).slice(0, maxUserRefs)) {
       if (typeof ref === "string" && ref.trim()) {
         visualImages.push(ref.trim());
       }
+    }
+    if (fullCanvasVisualSrc) {
+      visualImages.push(fullCanvasVisualSrc);
     }
   }
 

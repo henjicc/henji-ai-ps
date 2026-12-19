@@ -27,6 +27,7 @@ export function usePromptOptimization({
   refImages,
   refImagesEnabled,
   hasCanvasSelection,
+  includeFullCanvasRef,
   includeVisualContext,
   onReplacePrompt,
   onOpenSettings,
@@ -38,6 +39,7 @@ export function usePromptOptimization({
   refImages: readonly ReferenceImageItem[];
   refImagesEnabled: boolean;
   hasCanvasSelection?: boolean;
+  includeFullCanvasRef?: boolean;
   includeVisualContext: boolean;
   onReplacePrompt: (nextPromptWithMentions: string) => void;
   onOpenSettings?: () => void;
@@ -102,7 +104,7 @@ export function usePromptOptimization({
         const referenceLabels = promptReferences.map((item) => `@${item.label}`);
         let referenceImageThumbs: string[] | undefined;
         if (includeVisualContext && refImagesEnabled && refImages.length > 0) {
-          const limit = isEditMode ? 3 : 4;
+          const limit = isEditMode ? (includeFullCanvasRef ? 2 : 3) : 4;
           referenceImageThumbs = await Promise.all(
             refImages
               .slice(0, limit)
@@ -120,6 +122,7 @@ export function usePromptOptimization({
           referenceLabels,
           ...(referenceImageThumbs ? { referenceImages: referenceImageThumbs } : {}),
           hasCanvasSelection,
+          ...(includeFullCanvasRef ? { includeFullCanvasRef: true } : {}),
         };
 
         const result = await rpc<OptimizePromptRpcResult>(
@@ -156,6 +159,7 @@ export function usePromptOptimization({
     [
       controls,
       hasCanvasSelection,
+      includeFullCanvasRef,
       includeVisualContext,
       isEditMode,
       modelId,

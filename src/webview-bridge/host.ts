@@ -983,7 +983,12 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
       const maxEdge = Number.isFinite(requested)
         ? Math.max(64, Math.min(1600, Math.round(requested)))
         : 112;
-      return captureActiveCanvasThumbnail(maxEdge).catch(() => null);
+      const includeFullCanvasPreview = Boolean(args?.includeFullCanvasPreview);
+      const fullCanvasOnly = Boolean(args?.fullCanvasOnly);
+      return captureActiveCanvasThumbnail(maxEdge, {
+        includeFullCanvasPreview,
+        fullCanvasOnly,
+      }).catch(() => null);
     }
     case "models.toggleVisibility": {
       const ok = ModelManager.toggleModelVisibility(String(args?.modelId ?? ""));
@@ -1078,6 +1083,7 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
               : [],
             controls: input.controls,
             feather: input.feather,
+            includeFullCanvasRef: Boolean(input.includeFullCanvasRef),
             requestId: context.taskId,
             onPrepared: context.onPrepared,
             onPending: context.onPending,
@@ -1534,6 +1540,7 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
             )
           : undefined,
         hasCanvasSelection: Boolean(input?.hasCanvasSelection),
+        includeFullCanvasRef: Boolean(input?.includeFullCanvasRef),
         uiLanguage,
       });
     }

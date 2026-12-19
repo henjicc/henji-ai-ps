@@ -99,6 +99,7 @@ export const translations: Record<LangCode, Record<string, string>> = {
     // Edit Tab
     label_model: "模型",
     label_ref_images: "参考图",
+    label_full_canvas_ref: "全图参考",
     label_width: "宽度",
     label_height: "高度",
     label_prompt: "提示词",
@@ -442,6 +443,7 @@ export const translations: Record<LangCode, Record<string, string>> = {
     ref_add_from_files: "从本地添加参考图",
     ref_preview: "预览参考图",
     ref_limit_reached: "最多添加 {max} 张参考图",
+    ref_full_canvas_no_slot: "参考图已达上限（最多 {max} 张），请先移除 1 张后再开启全图参考",
     toast_ref_added: "已添加 {count} 张参考图",
     prompt_ref_image: "图{index}",
     prompt_ref_canvas_meta: "当前选区",
@@ -626,6 +628,7 @@ export const translations: Record<LangCode, Record<string, string>> = {
     // Edit Tab
     label_model: "Model",
     label_ref_images: "Reference Images",
+    label_full_canvas_ref: "Full Canvas Ref",
     label_width: "Width",
     label_height: "Height",
     label_prompt: "Prompt",
@@ -992,6 +995,7 @@ export const translations: Record<LangCode, Record<string, string>> = {
     ref_add_from_files: "Add reference images from files",
     ref_preview: "Preview reference image",
     ref_limit_reached: "Up to {max} reference images",
+    ref_full_canvas_no_slot: "Reference limit reached (max {max}). Remove 1 image before enabling Full Canvas Ref.",
     toast_ref_added: "Added {count} reference image(s)",
     prompt_ref_image: "Image {index}",
     prompt_ref_canvas_meta: "Active selection",

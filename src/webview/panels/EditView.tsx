@@ -26,6 +26,7 @@ import { t } from "../../i18n";
 import { isSvgUrlHint } from "../../core/media/svg-sanitize";
 import {
   PsButton,
+  PsCheckbox,
   PsModelSelect,
   PsSegmented,
   PsSliderField,
@@ -46,6 +47,7 @@ import type {
 import type { PendingAddRefImage } from "./AiGenApp";
 
 const CANVAS_SELECTION_REF_ID = "__canvas_selection__";
+const FULL_CANVAS_REF_ID = "__full_canvas_ref__";
 
 export function EditView({
   snapshot,
@@ -70,6 +72,7 @@ export function EditView({
   const [prompt, setPrompt] = useState("");
   const [promptSyncKey, setPromptSyncKey] = useState(0);
   const [refImages, setRefImages] = useState<ReferenceImageItem[]>([]);
+  const [includeFullCanvasRef, setIncludeFullCanvasRef] = useState(false);
   const [previewRefId, setPreviewRefId] = useState<string | null>(null);
   const [canvasPreview, setCanvasPreview] =
     useState<ActiveCanvasPreviewResult>(null);
@@ -98,13 +101,24 @@ export function EditView({
     };
   }, []);
 
+  const fullCanvasRefActive = Boolean(
+    includeFullCanvasRef &&
+      uiState?.refImagesEnabled &&
+      (uiState?.maxRefImages ?? 0) > 0 &&
+      refImages.length < (uiState?.maxRefImages ?? 0) &&
+      canvasPreview?.isPartialSelection,
+  );
+  const effectiveMaxUserRefs = fullCanvasRefActive
+    ? Math.max(0, (uiState?.maxRefImages ?? 0) - 1)
+    : (uiState?.maxRefImages ?? 0);
+
   useEffect(() => {
     if (!pendingRefImage || !uiState) return;
     if (isSvgUrlHint(pendingRefImage.url)) {
       showToast(t("toast_svg_ref_not_supported"), "error");
     } else if (!uiState.refImagesEnabled || uiState.maxRefImages <= 0) {
       showToast(t("toast_ref_not_supported"), "error");
-    } else if (refImagesRef.current.length >= uiState.maxRefImages) {
+    } else if (refImagesRef.current.length >= effectiveMaxUserRefs) {
       showToast(
         t("ref_limit_reached", { max: uiState.maxRefImages }),
         "error",
@@ -121,7 +135,7 @@ export function EditView({
       showToast(t("toast_ref_added_from_task"), "success");
     }
     onConsumePendingRef?.(pendingRefImage.seq);
-  }, [pendingRefImage, uiState, onConsumePendingRef]);
+  }, [effectiveMaxUserRefs, pendingRefImage, uiState, onConsumePendingRef]);
 
   useEffect(() => {
     if (!pendingApplyTask || pendingApplyTask.tabType !== "edit") return;
@@ -185,7 +199,7 @@ export function EditView({
       controls,
       isEditMode: true,
       hasImageInputs: true,
-      refImageCount: refImages.length,
+      refImageCount: refImages.length + (fullCanvasRefActive ? 1 : 0),
     })
       .then((resolved) => {
         if (!cancelled && resolved) setUiState(resolved);
@@ -199,6 +213,7 @@ export function EditView({
     modelId,
     controlsKey,
     refImages.length,
+    fullCanvasRefActive,
     snapshot.settings.language,
     snapshot.settings.showPriceEstimate,
   ]);
@@ -209,7 +224,9 @@ export function EditView({
     if (!active) return;
     let cancelled = false;
     const refreshPreview = () => {
-      void rpc<ActiveCanvasPreviewResult>("canvas.getPreview")
+      void rpc<ActiveCanvasPreviewResult>("canvas.getPreview", {
+        includeFullCanvasPreview: includeFullCanvasRef,
+      })
         .then((preview) => {
           if (!cancelled) setCanvasPreview(preview);
         })
@@ -221,7 +238,12 @@ export function EditView({
       cancelled = true;
       window.removeEventListener("focus", refreshPreview);
     };
-  }, [active, snapshot.activeDocumentId, snapshot.canvasRevision]);
+  }, [
+    active,
+    includeFullCanvasRef,
+    snapshot.activeDocumentId,
+    snapshot.canvasRevision,
+  ]);
 
   const patchControls = (patch: Partial<EditControls>) => {
     setControls((prev) => ({ ...prev, ...patch }));
@@ -252,12 +274,23 @@ export function EditView({
           kind: "image",
         });
       });
+      if (fullCanvasRefActive) {
+        items.push({
+          resourceId: FULL_CANVAS_REF_ID,
+          label: t("prompt_ref_image", { index: refImages.length + 2 }),
+          meta: t("label_full_canvas_ref"),
+          thumbnailSrc: canvasPreview?.fullCanvasThumbnailSrc,
+          kind: "canvas",
+        });
+      }
     }
     return items;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
+    canvasPreview?.fullCanvasThumbnailSrc,
     canvasPreview?.hasSelection,
     canvasPreview?.thumbnailSrc,
+    fullCanvasRefActive,
     refImages,
     uiState?.refImagesEnabled,
     snapshot.settings.language,
@@ -296,9 +329,12 @@ export function EditView({
           kind: "image",
         };
       }
-      const maxImages = uiState?.maxRefImages ?? 0;
+      const maxImages = effectiveMaxUserRefs;
       if (!uiState?.refImagesEnabled || current.length >= maxImages) {
-        showToast(t("ref_limit_reached", { max: maxImages }), "error");
+        showToast(
+          t("ref_limit_reached", { max: uiState?.maxRefImages ?? 0 }),
+          "error",
+        );
         return null;
       }
       const exported = await rpc<{ url: string; layerId: number } | null>(
@@ -323,7 +359,21 @@ export function EditView({
         kind: "image",
       };
     },
-    [uiState?.maxRefImages, uiState?.refImagesEnabled],
+    [effectiveMaxUserRefs, uiState?.maxRefImages, uiState?.refImagesEnabled],
+  );
+
+  const handleToggleFullCanvasRef = useCallback(
+    (next: boolean) => {
+      if (next && uiState && refImages.length >= uiState.maxRefImages) {
+        showToast(
+          t("ref_full_canvas_no_slot", { max: uiState.maxRefImages }),
+          "error",
+        );
+        return;
+      }
+      setIncludeFullCanvasRef(next);
+    },
+    [refImages.length, uiState],
   );
 
   const handleReplacePrompt = useCallback((nextText: string) => {
@@ -339,6 +389,7 @@ export function EditView({
     refImages,
     refImagesEnabled: Boolean(uiState?.refImagesEnabled),
     hasCanvasSelection: canvasPreview?.hasSelection,
+    includeFullCanvasRef: fullCanvasRefActive,
     includeVisualContext:
       snapshot.settings.promptOptimization.config.includeVisualContext,
     onReplacePrompt: handleReplacePrompt,
@@ -363,8 +414,24 @@ export function EditView({
       controls,
       maskMode,
       feather,
+      includeFullCanvasRef: Boolean(
+        includeFullCanvasRef &&
+          uiState?.refImagesEnabled &&
+          (uiState?.maxRefImages ?? 0) > 0 &&
+          refImages.length < (uiState?.maxRefImages ?? 0),
+      ),
     });
-  }, [controls, feather, maskMode, modelId, prompt, refImages, uiState?.refImagesEnabled]);
+  }, [
+    controls,
+    feather,
+    includeFullCanvasRef,
+    maskMode,
+    modelId,
+    prompt,
+    refImages,
+    uiState?.maxRefImages,
+    uiState?.refImagesEnabled,
+  ]);
 
   const handleGenerate = async () => {
     if (!modelId || preflightBusy) return;
@@ -446,6 +513,17 @@ export function EditView({
               images={refImages}
               maxImages={uiState.maxRefImages}
               indexOffset={1}
+              headerAction={
+                uiState.maxRefImages > 0 ? (
+                  <PsCheckbox
+                    className="ps-checkbox-compact"
+                    checked={includeFullCanvasRef}
+                    onChange={handleToggleFullCanvasRef}
+                  >
+                    {t("label_full_canvas_ref")}
+                  </PsCheckbox>
+                ) : null
+              }
               pinnedFirst={{
                 id: CANVAS_SELECTION_REF_ID,
                 thumbnailSrc: canvasPreview?.thumbnailSrc,
@@ -467,6 +545,28 @@ export function EditView({
                   return hd?.thumbnailSrc ?? null;
                 },
               }}
+              pinnedLast={
+                fullCanvasRefActive
+                  ? {
+                      id: FULL_CANVAS_REF_ID,
+                      thumbnailSrc: canvasPreview?.fullCanvasThumbnailSrc,
+                      badge: String(refImages.length + 2),
+                      title: `@${t("prompt_ref_image", { index: refImages.length + 2 })} · ${t("label_full_canvas_ref")}${
+                        canvasPreview?.documentWidth &&
+                        canvasPreview?.documentHeight
+                          ? ` (${canvasPreview.documentWidth}×${canvasPreview.documentHeight})`
+                          : ""
+                      }`,
+                      loadHdPreview: async () => {
+                        const hd = await rpc<ActiveCanvasPreviewResult>(
+                          "canvas.getPreview",
+                          { maxEdge: 1400, fullCanvasOnly: true },
+                        );
+                        return hd?.fullCanvasThumbnailSrc ?? null;
+                      },
+                    }
+                  : null
+              }
               active={active}
               previewId={previewRefId}
               onPreviewIdChange={setPreviewRefId}
@@ -491,7 +591,7 @@ export function EditView({
               references={promptReferences}
               canImportLayers={Boolean(
                 uiState?.refImagesEnabled &&
-                  refImages.length < (uiState?.maxRefImages ?? 0),
+                  refImages.length < effectiveMaxUserRefs,
               )}
               onLoadLayers={loadDocumentLayers}
               onSelectLayer={handleSelectLayerForMention}

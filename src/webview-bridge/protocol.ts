@@ -281,6 +281,7 @@ export interface EditGenerateRpcArgs {
   controls: EditControls;
   maskMode: MaskMode;
   feather: number;
+  includeFullCanvasRef?: boolean;
 }
 
 export interface GenerateRpcArgs {
@@ -368,6 +369,7 @@ export interface OptimizePromptRpcArgs {
   referenceLabels: string[];
   referenceImages?: string[];
   hasCanvasSelection?: boolean;
+  includeFullCanvasRef?: boolean;
 }
 
 export type OptimizePromptRpcResult =
