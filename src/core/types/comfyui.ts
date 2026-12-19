@@ -27,7 +27,8 @@ export type ComfyOutputRole =
   | "rgba_cutout"
   | "ps_mask"
   | "ps_selection"
-  | "layer_stack";
+  | "layer_stack"
+  | "svg_vector";
 
 export type ComfyBlendMode =
   | "normal"
@@ -67,6 +68,7 @@ export interface ComfyPromptInputBinding {
   nodeId: string;
   field: string;
   kind: "text" | "super_loader";
+  optional?: boolean;
 }
 
 export interface ComfyImageInputBinding {
@@ -214,6 +216,7 @@ export interface ComfyCapabilities {
   workflowSync: boolean;
   preflight: boolean;
   rawOutputTransfer: boolean;
+  svgOutput?: boolean;
   jobsApi: boolean;
 }
 
@@ -259,6 +262,8 @@ export interface ComfyOutputArtifact {
   blendMode?: ComfyBlendMode;
   opacity?: number;
   postProcess?: ComfyPostProcessMode;
+  format?: "png" | "svg";
+  hasAlpha?: boolean;
   width?: number;
   height?: number;
   /** Optional server-side temp/output coordinate for raw fast-path reads. */

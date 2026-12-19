@@ -1,6 +1,9 @@
 import { uxp } from "../../globals";
-import { base64ToArrayBuffer } from "../../shared/utils";
 import { readImageBytes } from "../network/read-image";
+import {
+  parseAnyDataUrl,
+  prepareMediaBytesForPlacement,
+} from "../../core/media/image-inspection";
 
 export async function createImageTempFile(extension: string) {
   const folder = await uxp.storage.localFileSystem.getTemporaryFolder();
@@ -45,14 +48,27 @@ function normalizeHttpOrigin(candidate: string): string | null {
   }
 }
 
-function isBase64DataUrl(url: string): boolean {
+const MAX_DATA_URL_HEADER_LEN = 512;
+
+function isSupportedDataUrl(url: string): boolean {
   if (!/^data:/i.test(url)) return false;
   const commaIndex = url.indexOf(",");
-  if (commaIndex < 5) return false;
+  if (commaIndex < 5 || commaIndex > MAX_DATA_URL_HEADER_LEN) return false;
   const meta = url.slice(5, commaIndex);
-  return meta
-    .split(";")
-    .some((part) => part.trim().toLowerCase() === "base64");
+  const rawParts = meta.split(";").map((part) => part.trim().toLowerCase());
+  const first = rawParts[0] ?? "";
+  const isFirstParam =
+    !first ||
+    first === "base64" ||
+    first === "utf8" ||
+    first === "utf-8" ||
+    first.startsWith("charset=");
+  const mime = isFirstParam ? "image/png" : first;
+  if (!mime.startsWith("image/") && mime !== "application/octet-stream") {
+    return false;
+  }
+  if (rawParts.includes("base64")) return true;
+  return mime === "image/svg+xml";
 }
 
 function isAllowedHttpUrl(
@@ -82,7 +98,7 @@ export function isAllowedLayerImageUrl(
   allowedHttpOrigins?: readonly string[],
 ): boolean {
   if (!url) return false;
-  if (isBase64DataUrl(url)) return true;
+  if (isSupportedDataUrl(url)) return true;
   if (/^https:\/\//i.test(url) || url.startsWith("blob:")) return true;
   return isAllowedHttpUrl(url, allowedHttpOrigins);
 }
@@ -94,12 +110,14 @@ export async function downloadLayerFile(
   options: LayerFileDownloadOptions = {},
 ) {
   if (isCancelled()) throw new Error("Cancelled");
-  let buffer: ArrayBuffer;
+  let rawBytes: Uint8Array;
+  let mimeHint: string | undefined;
   if (/^data:/i.test(url)) {
-    if (!isBase64DataUrl(url)) throw new Error("Invalid layer image URL");
-    const payload = url.slice(url.indexOf(",") + 1).trim();
-    if (!payload) throw new Error("Empty layer image");
-    buffer = base64ToArrayBuffer(payload);
+    if (!isSupportedDataUrl(url)) throw new Error("Invalid layer image URL");
+    const parsed = parseAnyDataUrl(url);
+    if (!parsed || !parsed.bytes.byteLength) throw new Error("Empty layer image");
+    rawBytes = parsed.bytes;
+    mimeHint = parsed.mimeType;
   } else {
     if (
       !/^https:\/\//i.test(url) &&
@@ -108,11 +126,41 @@ export async function downloadLayerFile(
     ) {
       throw new Error("Invalid layer image URL");
     }
-    buffer = (await readImageBytes(url, { isCancelled })).data;
+    const fetched = await readImageBytes(url, { isCancelled });
+    // Re-validate final redirect URL against origin policy to prevent 3xx SSRF bypasses.
+    if (
+      fetched.finalUrl &&
+      fetched.finalUrl !== url &&
+      !isAllowedLayerImageUrl(fetched.finalUrl, options.allowedHttpOrigins)
+    ) {
+      throw new Error("Invalid layer image URL");
+    }
+    rawBytes = new Uint8Array(fetched.data);
+    mimeHint = fetched.mimeType;
   }
   if (isCancelled()) throw new Error("Cancelled");
-  if (!buffer.byteLength) throw new Error("Empty layer image");
-  const file = await createImageTempFile(extension);
+  if (!rawBytes.byteLength) throw new Error("Empty layer image");
+
+  const { bytes: safeBytes, media } = prepareMediaBytesForPlacement(
+    rawBytes,
+    mimeHint ?? (extension.toLowerCase() === "svg" ? "image/svg+xml" : undefined),
+  );
+  const resolvedExtension = media.isVector
+    ? "svg"
+    : media.format !== "unknown"
+      ? media.extension
+      : extension.toLowerCase() === "svg"
+        ? "png"
+        : extension || "png";
+  const buffer =
+    safeBytes.byteOffset === 0 &&
+    safeBytes.byteLength === safeBytes.buffer.byteLength
+      ? safeBytes.buffer
+      : safeBytes.buffer.slice(
+          safeBytes.byteOffset,
+          safeBytes.byteOffset + safeBytes.byteLength,
+        );
+  const file = await createImageTempFile(resolvedExtension);
   try {
     await file.write(buffer, { format: uxp.storage.formats.binary });
     return file;

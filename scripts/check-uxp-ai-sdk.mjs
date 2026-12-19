@@ -252,13 +252,13 @@ async function main() {
       );
     }
 
-    assert.equal(report.generation.runtime.catalogSize, 92);
-    assert.equal(report.generation.runtime.packCount, 92);
+    assert.equal(report.generation.runtime.catalogSize, 96);
+    assert.equal(report.generation.runtime.packCount, 96);
     assert.deepEqual(
       [...report.generation.runtime.providerIds],
       ["apimart", "bailian", "fal", "grsai", "kie", "modelscope", "volcengine"],
     );
-    assert.equal(new Set(report.generation.runtime.modelIds).size, 92);
+    assert.equal(new Set(report.generation.runtime.modelIds).size, 96);
     assert.ok(
       report.generation.runtime.modelIds.every(
         (modelId) =>
@@ -303,7 +303,7 @@ async function main() {
       safeForNextStep: [
         "catalog full export",
         "runtime named adapter subset",
-        "Photoshop 92-model modular generation client",
+        "Photoshop 96-model modular generation client",
       ],
       auditOnly: ["runtime full namespace"],
       expectedBlocked: ["root client", "LLM barrel"],

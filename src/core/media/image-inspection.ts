@@ -1,0 +1,649 @@
+/**
+ * Pure TypeScript image/vector inspection and data-URL decoding helpers.
+ * Distinguishes genuinely transparent PNG/WebP/SVG images from opaque 4-channel
+ * RGBA exports (`A === 255` everywhere) so alignment and color correction only
+ * skip when real transparency or vector artwork is present.
+ */
+
+import { Unzlib } from "fflate";
+import { base64ToUint8Array } from "../../infrastructure/comfyui/png-encoder";
+import { isSvgBytes, MAX_SVG_BYTES, sanitizeSvgBytes } from "./svg-sanitize";
+
+const PNG_ALPHA_OPAQUE_THRESHOLD = 252;
+const MAX_PNG_INSPECT_PIXELS = 64_000_000;
+const MAX_PNG_INFLATE_BYTES = 64 * 1024 * 1024;
+const MAX_PNG_IDAT_BYTES = MAX_PNG_INFLATE_BYTES + 1024 * 1024;
+const PNG_UNZLIB_SLICE_BYTES = 16 * 1024;
+const MAX_DATA_URL_HEADER_LEN = 512;
+
+export type InspectedMediaFormat =
+  | "png"
+  | "jpeg"
+  | "webp"
+  | "gif"
+  | "svg"
+  | "unknown";
+
+export type InspectedMediaExtension = "png" | "jpg" | "webp" | "gif" | "svg";
+
+export interface InspectedImageMedia {
+  format: InspectedMediaFormat;
+  mimeType: string;
+  extension: InspectedMediaExtension;
+  isVector: boolean;
+  hasAlphaChannel: boolean;
+  /** True when the image is SVG or actually contains non-opaque pixels (alpha < 252). */
+  hasMeaningfulAlpha: boolean;
+  width?: number;
+  height?: number;
+}
+
+export interface DecodedDataUrl {
+  mimeType: string;
+  bytes: Uint8Array;
+}
+
+function readU32BE(bytes: Uint8Array, offset: number): number {
+  return (
+    ((bytes[offset] << 24) |
+      (bytes[offset + 1] << 16) |
+      (bytes[offset + 2] << 8) |
+      bytes[offset + 3]) >>>
+    0
+  );
+}
+
+function paethPredictor(a: number, b: number, c: number): number {
+  const p = a + b - c;
+  const pa = Math.abs(p - a);
+  const pb = Math.abs(p - b);
+  const pc = Math.abs(p - c);
+  if (pa <= pb && pa <= pc) return a;
+  if (pb <= pc) return b;
+  return c;
+}
+
+function inflateIdatBounded(
+  idatChunks: readonly Uint8Array[],
+  expectedInflated: number,
+): Uint8Array {
+  const out = new Uint8Array(expectedInflated);
+  let written = 0;
+  let overflow = false;
+  const stream = new Unzlib((chunk) => {
+    if (written + chunk.byteLength > expectedInflated) {
+      overflow = true;
+      throw new Error("PNG inflated payload exceeds expected scanline size");
+    }
+    out.set(chunk, written);
+    written += chunk.byteLength;
+  });
+
+  for (let c = 0; c < idatChunks.length; c += 1) {
+    const chunk = idatChunks[c];
+    const isLastChunk = c === idatChunks.length - 1;
+    for (let pos = 0; pos < chunk.byteLength; pos += PNG_UNZLIB_SLICE_BYTES) {
+      const end = Math.min(chunk.byteLength, pos + PNG_UNZLIB_SLICE_BYTES);
+      const isFinal = isLastChunk && end >= chunk.byteLength;
+      stream.push(chunk.subarray(pos, end), isFinal);
+      if (overflow) {
+        throw new Error("PNG inflated payload exceeds expected scanline size");
+      }
+    }
+  }
+  if (written < expectedInflated) {
+    throw new Error("Truncated PNG zlib stream");
+  }
+  return out;
+}
+
+function inspectPng(bytes: Uint8Array): {
+  width?: number;
+  height?: number;
+  hasAlphaChannel: boolean;
+  hasMeaningfulAlpha: boolean;
+} {
+  if (bytes.byteLength < 33) {
+    return { hasAlphaChannel: false, hasMeaningfulAlpha: false };
+  }
+
+  let width = 0;
+  let height = 0;
+  let bitDepth = 0;
+  let colorType = -1;
+  let interlace = 0;
+  let trnsChunk: Uint8Array | null = null;
+  const idatChunks: Uint8Array[] = [];
+  let totalIdatLen = 0;
+
+  let offset = 8;
+  while (offset + 12 <= bytes.byteLength) {
+    const length = readU32BE(bytes, offset);
+    const type = String.fromCharCode(
+      bytes[offset + 4],
+      bytes[offset + 5],
+      bytes[offset + 6],
+      bytes[offset + 7],
+    );
+    const dataStart = offset + 8;
+    const dataEnd = dataStart + length;
+    if (dataEnd + 4 > bytes.byteLength) break;
+
+    if (type === "IHDR" && length >= 13) {
+      width = readU32BE(bytes, dataStart);
+      height = readU32BE(bytes, dataStart + 4);
+      bitDepth = bytes[dataStart + 8];
+      colorType = bytes[dataStart + 9];
+      interlace = bytes[dataStart + 12];
+    } else if (type === "tRNS") {
+      trnsChunk = bytes.subarray(dataStart, dataEnd);
+    } else if (type === "IDAT") {
+      idatChunks.push(bytes.subarray(dataStart, dataEnd));
+      totalIdatLen += length;
+    } else if (type === "IEND") {
+      break;
+    }
+    offset = dataEnd + 4;
+  }
+
+  if (width <= 0 || height <= 0 || colorType === -1) {
+    return { hasAlphaChannel: false, hasMeaningfulAlpha: false };
+  }
+
+  // Indexed palette PNG with tRNS chunk
+  if (colorType === 3) {
+    if (!trnsChunk || trnsChunk.byteLength === 0) {
+      return { width, height, hasAlphaChannel: false, hasMeaningfulAlpha: false };
+    }
+    let hasTransparentEntry = false;
+    for (let i = 0; i < trnsChunk.byteLength; i += 1) {
+      if (trnsChunk[i] < PNG_ALPHA_OPAQUE_THRESHOLD) {
+        hasTransparentEntry = true;
+        break;
+      }
+    }
+    return {
+      width,
+      height,
+      hasAlphaChannel: true,
+      hasMeaningfulAlpha: hasTransparentEntry,
+    };
+  }
+
+  // Grayscale (0) or RGB (2): only transparent if tRNS chunk exists
+  if (colorType === 0 || colorType === 2) {
+    const hasTrns = Boolean(trnsChunk && trnsChunk.byteLength > 0);
+    return {
+      width,
+      height,
+      hasAlphaChannel: hasTrns,
+      hasMeaningfulAlpha: hasTrns,
+    };
+  }
+
+  // Grayscale+Alpha (4) or RGBA (6)
+  if (colorType !== 4 && colorType !== 6) {
+    return { width, height, hasAlphaChannel: false, hasMeaningfulAlpha: false };
+  }
+
+  // Interlaced or huge PNGs conservatively preserve alpha protection rather than risk OOM or corruption.
+  if (
+    interlace !== 0 ||
+    (bitDepth !== 8 && bitDepth !== 16) ||
+    width * height > MAX_PNG_INSPECT_PIXELS ||
+    totalIdatLen === 0
+  ) {
+    return { width, height, hasAlphaChannel: true, hasMeaningfulAlpha: true };
+  }
+
+  const samplesPerPixel = colorType === 6 ? 4 : 2;
+  const bytesPerSample = bitDepth === 16 ? 2 : 1;
+  const bpp = samplesPerPixel * bytesPerSample;
+  const rowBytes = width * bpp;
+  const expectedInflated = height * (rowBytes + 1);
+  if (
+    expectedInflated <= 0 ||
+    expectedInflated > MAX_PNG_INFLATE_BYTES ||
+    totalIdatLen > MAX_PNG_IDAT_BYTES
+  ) {
+    return { width, height, hasAlphaChannel: true, hasMeaningfulAlpha: true };
+  }
+
+  try {
+    const inflated = inflateIdatBounded(idatChunks, expectedInflated);
+
+    let prevRow = new Uint8Array(rowBytes);
+    let currRow = new Uint8Array(rowBytes);
+    const alphaOffsetInPixel = (samplesPerPixel - 1) * bytesPerSample;
+
+    for (let y = 0; y < height; y += 1) {
+      const scanStart = y * (rowBytes + 1);
+      const filterType = inflated[scanStart];
+
+      switch (filterType) {
+        case 0: // None
+          currRow.set(
+            inflated.subarray(scanStart + 1, scanStart + 1 + rowBytes),
+          );
+          break;
+        case 1: // Sub
+          for (let x = 0; x < rowBytes; x += 1) {
+            const left = x >= bpp ? currRow[x - bpp] : 0;
+            currRow[x] = (inflated[scanStart + 1 + x] + left) & 0xff;
+          }
+          break;
+        case 2: // Up
+          for (let x = 0; x < rowBytes; x += 1) {
+            currRow[x] = (inflated[scanStart + 1 + x] + prevRow[x]) & 0xff;
+          }
+          break;
+        case 3: // Average
+          for (let x = 0; x < rowBytes; x += 1) {
+            const left = x >= bpp ? currRow[x - bpp] : 0;
+            const up = prevRow[x];
+            currRow[x] =
+              (inflated[scanStart + 1 + x] + ((left + up) >>> 1)) & 0xff;
+          }
+          break;
+        case 4: // Paeth
+          for (let x = 0; x < rowBytes; x += 1) {
+            const left = x >= bpp ? currRow[x - bpp] : 0;
+            const up = prevRow[x];
+            const upLeft = x >= bpp ? prevRow[x - bpp] : 0;
+            currRow[x] =
+              (inflated[scanStart + 1 + x] + paethPredictor(left, up, upLeft)) &
+              0xff;
+          }
+          break;
+        default:
+          return {
+            width,
+            height,
+            hasAlphaChannel: true,
+            hasMeaningfulAlpha: true,
+          };
+      }
+
+      // Check high byte of alpha (identical for 8-bit and MSB of big-endian 16-bit).
+      for (let x = alphaOffsetInPixel; x < rowBytes; x += bpp) {
+        if (currRow[x] < PNG_ALPHA_OPAQUE_THRESHOLD) {
+          return {
+            width,
+            height,
+            hasAlphaChannel: true,
+            hasMeaningfulAlpha: true,
+          };
+        }
+      }
+
+      const swap = prevRow;
+      prevRow = currRow;
+      currRow = swap;
+    }
+
+    return { width, height, hasAlphaChannel: true, hasMeaningfulAlpha: false };
+  } catch {
+    // On decode errors, fail safe toward preserving transparency rather than running destructive ops.
+    return { width, height, hasAlphaChannel: true, hasMeaningfulAlpha: true };
+  }
+}
+
+function inspectWebp(bytes: Uint8Array): {
+  hasAlpha: boolean;
+  width?: number;
+  height?: number;
+} {
+  if (bytes.byteLength < 21) return { hasAlpha: false };
+  let hasAlpha = false;
+  let width: number | undefined;
+  let height: number | undefined;
+  let offset = 12;
+  while (offset + 8 <= bytes.byteLength) {
+    const fourcc = String.fromCharCode(
+      bytes[offset],
+      bytes[offset + 1],
+      bytes[offset + 2],
+      bytes[offset + 3],
+    );
+    const chunkSize =
+      (bytes[offset + 4] |
+        (bytes[offset + 5] << 8) |
+        (bytes[offset + 6] << 16) |
+        (bytes[offset + 7] << 24)) >>>
+      0;
+    const dataStart = offset + 8;
+    if (fourcc === "ALPH") {
+      hasAlpha = true;
+    } else if (fourcc === "VP8X" && dataStart + 10 <= bytes.byteLength) {
+      if ((bytes[dataStart] & 0x10) !== 0) hasAlpha = true;
+      width =
+        1 +
+        (bytes[dataStart + 4] |
+          (bytes[dataStart + 5] << 8) |
+          (bytes[dataStart + 6] << 16));
+      height =
+        1 +
+        (bytes[dataStart + 7] |
+          (bytes[dataStart + 8] << 8) |
+          (bytes[dataStart + 9] << 16));
+    } else if (fourcc === "VP8L" && dataStart + 5 <= bytes.byteLength) {
+      // Lossless WebP header: 1-byte signature 0x2F, then 14-bit width-1, 14-bit height-1, 1-bit alpha-is-used.
+      if (bytes[dataStart] === 0x2f) {
+        const bits =
+          (bytes[dataStart + 1] |
+            (bytes[dataStart + 2] << 8) |
+            (bytes[dataStart + 3] << 16) |
+            (bytes[dataStart + 4] << 24)) >>>
+          0;
+        if (width === undefined) width = (bits & 0x3fff) + 1;
+        if (height === undefined) height = ((bits >>> 14) & 0x3fff) + 1;
+        if ((bytes[dataStart + 4] & 0x10) !== 0) hasAlpha = true;
+      }
+    }
+    if (hasAlpha && width !== undefined && height !== undefined) break;
+    const padded = chunkSize + (chunkSize & 1);
+    if (padded === 0 && chunkSize === 0 && offset === dataStart) break;
+    offset = dataStart + padded;
+  }
+  return { hasAlpha, width, height };
+}
+
+function inspectGif(bytes: Uint8Array): {
+  width?: number;
+  height?: number;
+  hasMeaningfulAlpha: boolean;
+} {
+  if (bytes.byteLength < 13) return { hasMeaningfulAlpha: false };
+  const isGif89a =
+    bytes[3] === 0x38 && bytes[4] === 0x39 && bytes[5] === 0x61;
+  const width = bytes[6] | (bytes[7] << 8);
+  const height = bytes[8] | (bytes[9] << 8);
+  let pos = 13;
+  const packed = bytes[10];
+  if ((packed & 0x80) !== 0) {
+    pos += 3 * (1 << ((packed & 0x07) + 1));
+  }
+
+  const skipSubBlocks = (start: number): number => {
+    let p = start;
+    while (p < bytes.byteLength) {
+      const sz = bytes[p];
+      p += 1;
+      if (sz === 0) return p;
+      p += sz;
+    }
+    return bytes.byteLength + 1;
+  };
+
+  while (pos < bytes.byteLength) {
+    const marker = bytes[pos];
+    if (marker === 0x3b) {
+      return { width, height, hasMeaningfulAlpha: false };
+    }
+    if (marker === 0x21) {
+      if (pos + 2 >= bytes.byteLength) {
+        return { width, height, hasMeaningfulAlpha: isGif89a };
+      }
+      const label = bytes[pos + 1];
+      if (
+        label === 0xf9 &&
+        pos + 4 < bytes.byteLength &&
+        bytes[pos + 2] === 4 &&
+        (bytes[pos + 3] & 0x01) !== 0
+      ) {
+        return { width, height, hasMeaningfulAlpha: true };
+      }
+      pos = skipSubBlocks(pos + 2);
+      continue;
+    }
+    if (marker === 0x2c) {
+      if (pos + 10 >= bytes.byteLength) {
+        return { width, height, hasMeaningfulAlpha: isGif89a };
+      }
+      const imgPacked = bytes[pos + 9];
+      pos += 10;
+      if ((imgPacked & 0x80) !== 0) {
+        pos += 3 * (1 << ((imgPacked & 0x07) + 1));
+      }
+      pos += 1; // LZW minimum code size
+      pos = skipSubBlocks(pos);
+      continue;
+    }
+    return { width, height, hasMeaningfulAlpha: isGif89a };
+  }
+  return { width, height, hasMeaningfulAlpha: false };
+}
+
+/**
+ * Inspect raw image/vector bytes to determine format, safe extension, and
+ * whether meaningful alpha transparency or vector content is present.
+ */
+export function inspectImageBytes(
+  bytes: Uint8Array,
+  mimeHint?: string,
+): InspectedImageMedia {
+  if (
+    bytes.byteLength >= 8 &&
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47 &&
+    bytes[4] === 0x0d &&
+    bytes[5] === 0x0a &&
+    bytes[6] === 0x1a &&
+    bytes[7] === 0x0a
+  ) {
+    const png = inspectPng(bytes);
+    return {
+      format: "png",
+      mimeType: "image/png",
+      extension: "png",
+      isVector: false,
+      hasAlphaChannel: png.hasAlphaChannel,
+      hasMeaningfulAlpha: png.hasMeaningfulAlpha,
+      ...(png.width !== undefined ? { width: png.width } : {}),
+      ...(png.height !== undefined ? { height: png.height } : {}),
+    };
+  }
+
+  if (
+    bytes.byteLength >= 3 &&
+    bytes[0] === 0xff &&
+    bytes[1] === 0xd8 &&
+    bytes[2] === 0xff
+  ) {
+    return {
+      format: "jpeg",
+      mimeType: "image/jpeg",
+      extension: "jpg",
+      isVector: false,
+      hasAlphaChannel: false,
+      hasMeaningfulAlpha: false,
+    };
+  }
+
+  if (
+    bytes.byteLength >= 12 &&
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x45 &&
+    bytes[10] === 0x42 &&
+    bytes[11] === 0x50
+  ) {
+    const webp = inspectWebp(bytes);
+    return {
+      format: "webp",
+      mimeType: "image/webp",
+      extension: "webp",
+      isVector: false,
+      hasAlphaChannel: webp.hasAlpha,
+      hasMeaningfulAlpha: webp.hasAlpha,
+      ...(webp.width !== undefined ? { width: webp.width } : {}),
+      ...(webp.height !== undefined ? { height: webp.height } : {}),
+    };
+  }
+
+  if (
+    bytes.byteLength >= 6 &&
+    bytes[0] === 0x47 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46
+  ) {
+    const gif = inspectGif(bytes);
+    return {
+      format: "gif",
+      mimeType: "image/gif",
+      extension: "gif",
+      isVector: false,
+      hasAlphaChannel: true,
+      hasMeaningfulAlpha: gif.hasMeaningfulAlpha,
+      ...(gif.width ? { width: gif.width } : {}),
+      ...(gif.height ? { height: gif.height } : {}),
+    };
+  }
+
+  if (isSvgBytes(bytes) || mimeHint?.toLowerCase().includes("svg")) {
+    return {
+      format: "svg",
+      mimeType: "image/svg+xml",
+      extension: "svg",
+      isVector: true,
+      hasAlphaChannel: true,
+      hasMeaningfulAlpha: true,
+    };
+  }
+
+  return {
+    format: "unknown",
+    mimeType: mimeHint?.trim() || "image/png",
+    extension: "png",
+    isVector: false,
+    hasAlphaChannel: false,
+    hasMeaningfulAlpha: false,
+  };
+}
+
+/**
+ * Decode either a base64 `data:` URL or a URL-encoded/UTF-8 SVG `data:` URL.
+ */
+export function parseAnyDataUrl(input: string): DecodedDataUrl | null {
+  const trimmed = input.trim();
+  if (!/^data:/i.test(trimmed)) return null;
+  const commaIdx = trimmed.indexOf(",");
+  if (commaIdx < 5 || commaIdx > MAX_DATA_URL_HEADER_LEN) return null;
+
+  const meta = trimmed.slice(5, commaIdx);
+  const payload = trimmed.slice(commaIdx + 1);
+  const rawParts = meta.split(";").map((p) => p.trim());
+  const firstPart = (rawParts[0] ?? "").toLowerCase();
+  const isFirstParam =
+    !firstPart ||
+    firstPart === "base64" ||
+    firstPart === "utf8" ||
+    firstPart === "utf-8" ||
+    firstPart.startsWith("charset=");
+  const mimeType = isFirstParam ? "image/png" : firstPart;
+  if (
+    !mimeType.startsWith("image/") &&
+    mimeType !== "application/octet-stream"
+  ) {
+    return null;
+  }
+  const isBase64 = rawParts.some((p) => p.toLowerCase() === "base64");
+
+  if (isBase64) {
+    return {
+      mimeType,
+      bytes: base64ToUint8Array(
+        payload,
+        mimeType === "image/svg+xml" ? MAX_SVG_BYTES : undefined,
+      ),
+    };
+  }
+
+  // Only allow non-base64 UTF-8 / percent-encoded payloads for SVG data URLs.
+  if (mimeType === "image/svg+xml") {
+    if (payload.length > MAX_SVG_BYTES * 3) {
+      throw new Error(
+        `SVG exceeds maximum size limit (${MAX_SVG_BYTES / (1024 * 1024)} MB)`,
+      );
+    }
+    let decodedText: string;
+    try {
+      decodedText = decodeURIComponent(payload);
+    } catch {
+      // Tolerate unescaped '%' (e.g., width="100%") mixed with valid '%23' escapes.
+      decodedText = payload.replace(/(?:%[0-9A-Fa-f]{2})+/g, (seq) => {
+        try {
+          return decodeURIComponent(seq);
+        } catch {
+          return seq;
+        }
+      });
+    }
+    if (decodedText.length > MAX_SVG_BYTES) {
+      throw new Error(
+        `SVG exceeds maximum size limit (${MAX_SVG_BYTES / (1024 * 1024)} MB)`,
+      );
+    }
+    return {
+      mimeType,
+      bytes: new TextEncoder().encode(decodedText),
+    };
+  }
+
+  return null;
+}
+
+export function chooseFitModeForMedia(
+  media: Pick<
+    InspectedImageMedia,
+    "isVector" | "hasMeaningfulAlpha" | "width" | "height"
+  > | null | undefined,
+  region: { width: number; height: number },
+): "exact" | "contain" | "cover" {
+  if (!media || (!media.isVector && !media.hasMeaningfulAlpha)) {
+    return "cover";
+  }
+  if (
+    media.width &&
+    media.height &&
+    media.width > 0 &&
+    media.height > 0 &&
+    region.width > 0 &&
+    region.height > 0
+  ) {
+    const mediaAspect = media.width / media.height;
+    const regionAspect = region.width / region.height;
+    if (Math.abs(mediaAspect / regionAspect - 1) < 0.015) {
+      return "exact";
+    }
+  }
+  return "contain";
+}
+
+/**
+ * Inspect bytes and, if the payload is SVG, sanitize it in-place and return
+ * the safe sanitized bytes + normalized dimensions.
+ */
+export function prepareMediaBytesForPlacement(
+  rawBytes: Uint8Array,
+  mimeHint?: string,
+): { bytes: Uint8Array; media: InspectedImageMedia } {
+  const inspected = inspectImageBytes(rawBytes, mimeHint);
+  if (!inspected.isVector) {
+    return { bytes: rawBytes, media: inspected };
+  }
+  const sanitized = sanitizeSvgBytes(rawBytes);
+  return {
+    bytes: sanitized.bytes,
+    media: {
+      ...inspected,
+      width: sanitized.width,
+      height: sanitized.height,
+    },
+  };
+}

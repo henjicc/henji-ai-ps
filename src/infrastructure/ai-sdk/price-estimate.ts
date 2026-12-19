@@ -2,6 +2,7 @@ import type { Model } from "../../core/types";
 import type { LangCode } from "../../i18n";
 import type { EditControls } from "../../features/edit/use-cases/run-edit-generation";
 import { getEffectiveModelSettings } from "../../core/models/model-channel";
+import { collectModelOptions } from "../../core/models/model-ui-controls";
 import { getManifestEntryById } from "./model-manifest";
 
 /** Matches Henji-AI's default USD -> CNY display conversion rate. */
@@ -91,46 +92,51 @@ export async function estimateModelPrice(options: {
   );
   const entry = getManifestEntryById(model.id);
   const pricing = entry?.sdkModel.pricing;
-  if (!entry || !pricing || typeof pricing.calculator !== "function") {
+  const hasCalculator = typeof pricing?.calculator === "function";
+  const hasFixed =
+    typeof pricing?.fixed === "number" &&
+    Number.isFinite(pricing.fixed) &&
+    pricing.fixed >= 0;
+  if (!entry || !pricing || (!hasCalculator && !hasFixed)) {
     return null;
   }
 
   try {
-    const dummyRefCount = Math.max(
-      0,
-      Math.min(refImageCount, settings.maxRefImages ?? refImageCount),
-    );
-    const dummyRefs = Array.from(
-      { length: dummyRefCount },
-      (_, i) => `https://estimate.local/ref_${i}.png`,
-    );
-    const payload = model.createPayload({
-      prompt: "preview",
-      width: 1024,
-      height: 1024,
-      isEditMode,
-      selectionImage: isEditMode
-        ? "https://estimate.local/selection.png"
-        : undefined,
-      referenceImages: dummyRefs,
-      channel: settings.channel?.id,
-      resolution: controls.resolution,
-      qualityHigh: controls.qualityHigh,
-      qualitySelect: controls.qualitySelect,
-      quantity: controls.quantity,
-      steps: controls.steps,
-      maxSize: controls.maxSize,
-      negativePrompt: controls.negativePrompt,
-      autoSizeMode: controls.autoSizeMode,
-      optimizePrompt: controls.optimizePrompt,
-      googleSearch: controls.googleSearch,
-      modelParams: controls.modelParams,
-    });
+    let rawEstimate: number;
+    if (hasCalculator) {
+      const dummyRefCount = Math.max(
+        0,
+        Math.min(refImageCount, settings.maxRefImages ?? refImageCount),
+      );
+      const dummyRefs = Array.from(
+        { length: dummyRefCount },
+        (_, i) => `https://estimate.local/ref_${i}.png`,
+      );
+      const collected = collectModelOptions(
+        model,
+        controls,
+        isEditMode,
+        isEditMode || dummyRefCount > 0,
+      );
+      const payload = model.createPayload({
+        prompt: "preview",
+        width: 1024,
+        height: 1024,
+        isEditMode,
+        selectionImage: isEditMode
+          ? "https://estimate.local/selection.png"
+          : undefined,
+        referenceImages: dummyRefs,
+        ...collected,
+      });
 
-    const sdkParams = await entry.toSdkParams(payload);
-    const rawEstimate = pricing.calculator(
-      sdkParams as Parameters<typeof pricing.calculator>[0],
-    );
+      const sdkParams = await entry.toSdkParams(payload);
+      rawEstimate = pricing.calculator!(
+        sdkParams as Parameters<NonNullable<typeof pricing.calculator>>[0],
+      );
+    } else {
+      rawEstimate = pricing.fixed!;
+    }
     if (
       typeof rawEstimate !== "number" ||
       !Number.isFinite(rawEstimate) ||

@@ -1,4 +1,5 @@
 import { zlibSync } from "fflate";
+import { isSvgBytes } from "../../core/media/svg-sanitize";
 
 const PNG_SIGNATURE = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
 const MAX_DEFLATE_BLOCK = 65535;
@@ -339,28 +340,51 @@ export function uint8ArrayToDataUrl(
   return `data:${safeMime};base64,${uint8ArrayToBase64(bytes)}`;
 }
 
+const DEFAULT_MAX_BASE64_BYTES = 128 * 1024 * 1024;
+const MAX_DATA_URL_HEADER_LEN = 512;
+
 export function parseDataUrl(
   input: string,
+  maxBytes = DEFAULT_MAX_BASE64_BYTES,
 ): { mimeType: string; bytes: Uint8Array } | null {
-  const match = /^data:([^;,]+)?;base64,([\s\S]*)$/i.exec(input.trim());
+  const trimmed = input.trim();
+  if (!/^data:/i.test(trimmed)) return null;
+  const commaIdx = trimmed.indexOf(",");
+  if (commaIdx < 5 || commaIdx > MAX_DATA_URL_HEADER_LEN) return null;
+  const header = trimmed.slice(5, commaIdx);
+  const match = /^([^;,]+)?;base64$/i.exec(header);
   if (!match) return null;
   const mimeType = match[1]?.trim() || "image/png";
   return {
     mimeType,
-    bytes: base64ToUint8Array(match[2]),
+    bytes: base64ToUint8Array(trimmed.slice(commaIdx + 1), maxBytes),
   };
 }
 
 /**
  * Pure JS Base64 / data-URL decoder (no Node Buffer or atob assumptions).
  */
-export function base64ToUint8Array(base64OrDataUrl: string): Uint8Array {
+export function base64ToUint8Array(
+  base64OrDataUrl: string,
+  maxBytes = DEFAULT_MAX_BASE64_BYTES,
+): Uint8Array {
   const trimmed = base64OrDataUrl.trim();
-  const dataPrefixMatch = /^data:[^;,]*;base64,([\s\S]*)$/i.exec(trimmed);
-  const raw = (dataPrefixMatch ? dataPrefixMatch[1] : trimmed).replace(
-    /\s+/g,
-    "",
-  );
+  let body = trimmed;
+  if (/^data:/i.test(trimmed)) {
+    const commaIdx = trimmed.indexOf(",");
+    if (commaIdx >= 5 && commaIdx <= MAX_DATA_URL_HEADER_LEN) {
+      const header = trimmed.slice(5, commaIdx);
+      if (/^[^;,]*;base64$/i.test(header)) {
+        body = trimmed.slice(commaIdx + 1);
+      }
+    }
+  }
+  // Bound raw character length before stripping whitespace to avoid large intermediate copies.
+  const maxBodyChars = Math.ceil((maxBytes * 4) / 3) * 2 + 1024;
+  if (body.length > maxBodyChars) {
+    throw new Error(`Base64 payload exceeds maximum size (${maxBytes} bytes)`);
+  }
+  const raw = body.replace(/\s+/g, "");
   if (raw.length === 0) return new Uint8Array(0);
   if (raw.length % 4 === 1) {
     throw new Error("Invalid base64 input length");
@@ -372,7 +396,11 @@ export function base64ToUint8Array(base64OrDataUrl: string): Uint8Array {
 
   const effectiveLen = raw.length - padding;
   const paddedLen = Math.ceil(raw.length / 4) * 4;
-  const outputLen = Math.floor((paddedLen * 3) / 4) - padding - (paddedLen - raw.length);
+  const outputLen =
+    Math.floor((paddedLen * 3) / 4) - padding - (paddedLen - raw.length);
+  if (outputLen > maxBytes) {
+    throw new Error(`Base64 payload exceeds maximum size (${maxBytes} bytes)`);
+  }
   const out = new Uint8Array(Math.max(0, outputLen));
 
   let outIdx = 0;
@@ -438,6 +466,9 @@ export function detectImageMimeType(bytes: Uint8Array): string {
     bytes[2] === 0x46
   ) {
     return "image/gif";
+  }
+  if (isSvgBytes(bytes)) {
+    return "image/svg+xml";
   }
   return "image/png";
 }

@@ -137,4 +137,36 @@ describe("layer decomposition provider routing", () => {
       options.isCancelled,
     );
   });
+
+  it("synthesizes a bottom-to-top full-canvas LayerStack for flat-rgba models like Nano Banana 3", async () => {
+    mocks.generate.mockResolvedValueOnce({
+      status: "completed",
+      urls: [
+        "https://cdn.example.test/nb3-layer-0.png",
+        "https://cdn.example.test/nb3-layer-1.png",
+        "https://cdn.example.test/nb3-layer-2.png",
+      ],
+    });
+    const result = await runLayerDecomposition({
+      ...options,
+      modelId: "fal-nano-banana-3",
+      size: "2K",
+    });
+    expect(result.stack.kind).toBe("layer-stack");
+    expect(result.stack.outputs).toHaveLength(3);
+    expect(result.stack.outputs[0]).toMatchObject({
+      role: "base",
+      name: "底图",
+      zIndex: 0,
+      width: 0,
+      height: 0,
+      url: "https://cdn.example.test/nb3-layer-0.png",
+    });
+    expect(result.stack.outputs[2]).toMatchObject({
+      role: "content",
+      name: "图层 2",
+      zIndex: 2,
+      boundingBox: { normalized: [0, 0, 1000, 1000] },
+    });
+  });
 });

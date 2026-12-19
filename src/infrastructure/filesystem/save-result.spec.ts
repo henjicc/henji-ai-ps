@@ -32,12 +32,74 @@ describe("saving generated images", () => {
   it("does not write a file if the user dismisses the save dialog", async () => {
     vi.stubGlobal(
       "fetch",
-      vi.fn(async () => new Response(new Uint8Array([137, 80, 78, 71]))),
+      vi.fn(
+        async () =>
+          new Response(new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])),
+      ),
     );
     files.pick.mockResolvedValue(null);
     await expect(
       saveResultImage("https://image.test/output.png", "result"),
     ).resolves.toBe(false);
     expect(files.write).not.toHaveBeenCalled();
+  });
+
+  it("sanitizes and saves SVG outputs with a .svg extension", async () => {
+    const rawSvg =
+      '<svg viewBox="0 0 64 64" onload="alert(1)"><script>x()</script><circle cx="32" cy="32" r="20"/></svg>';
+    const dataUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(rawSvg)}`;
+    files.pick.mockResolvedValue({ write: files.write });
+    await expect(saveResultImage(dataUrl, "vector-logo")).resolves.toBe(true);
+    expect(files.pick).toHaveBeenCalledWith("vector-logo.svg", {
+      types: ["svg"],
+    });
+    const written = new TextDecoder().decode(
+      new Uint8Array(files.write.mock.calls[0][0]),
+    );
+    expect(written).not.toContain("<script");
+    expect(written).not.toContain("onload");
+    expect(written).toContain("<circle");
+  });
+
+  it("blocks file://, untrusted http://, and unsafe 3xx redirects when saving results", async () => {
+    const fetchMock = vi.fn(async () => new Response(new Uint8Array([1, 2, 3])));
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(
+      saveResultImage("file:///C:/Windows/win.ini", "secret"),
+    ).rejects.toThrow(/Unsupported image source URL/);
+    await expect(
+      saveResultImage("http://169.254.169.254/latest/meta-data", "ssrf"),
+    ).rejects.toThrow(/Unsupported image source URL/);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    // Allow explicitly configured ComfyUI http:// origin
+    const pngBytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(pngBytes)),
+    );
+    files.pick.mockResolvedValue({ write: files.write });
+    await expect(
+      saveResultImage("http://127.0.0.1:8188/view?filename=a.png", "comfy", {
+        allowedHttpOrigins: ["http://127.0.0.1:8188"],
+      }),
+    ).resolves.toBe(true);
+
+    // Reject 3xx redirect to untrusted origin
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        const res = new Response(pngBytes);
+        Object.defineProperty(res, "url", {
+          value: "http://169.254.169.254/redirected.png",
+        });
+        return res;
+      }),
+    );
+    await expect(
+      saveResultImage("https://image.test/redirect.png", "redir", {
+        allowedHttpOrigins: [],
+      }),
+    ).rejects.toThrow(/Unsupported image source URL/);
   });
 });

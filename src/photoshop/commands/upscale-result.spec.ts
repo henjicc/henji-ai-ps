@@ -153,6 +153,7 @@ describe("upscale output placement", () => {
     mocks.fs.createSessionToken = vi.fn(async () => "tok-upscale");
     mocks.batchPlay.mockReset().mockImplementation(async (cmds: Array<{ _obj: string }>) => {
       if (cmds[0]._obj === "placeEvent") {
+        mocks.target.layers = [...mocks.target.layers, placedLayer];
         mocks.target.activeLayers = [placedLayer];
         return [{}];
       }

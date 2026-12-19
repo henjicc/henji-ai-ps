@@ -1,9 +1,12 @@
+import { chooseFitModeForMedia } from "../../core/media/image-inspection";
 import {
   placeImageToSelection,
   replaceLayerContent,
   layerExists,
   applyPlacementMask,
+  fitLayerToRegion,
   type MaskMode,
+  type PlacedMediaInfo,
 } from "../../photoshop/commands/layer";
 import {
   applyCropStitchRevealMask,
@@ -65,6 +68,10 @@ const placementQueues = new Map<string, Promise<unknown>>();
 const inFlightPlacements = new Map<
   string,
   { key: string; promise: Promise<void> }
+>();
+const inFlightComfyPlacements = new Map<
+  string,
+  { key: string; promise: Promise<PlaceComfyOutputsResult> }
 >();
 
 function placementRequestKey(task: Task, url: string): string {
@@ -220,6 +227,7 @@ async function runEditAlignmentAndPhotometric(options: {
   registrationProfile: ReturnType<typeof resolveRegistrationQuality>;
   automaticMaskEnabled: boolean;
   feather: number;
+  isCancelled?: () => boolean;
 }): Promise<{
   registrationStatus: RegistrationPlacementStatus | null;
   registrationResult: RegistrationResult | null;
@@ -234,7 +242,12 @@ async function runEditAlignmentAndPhotometric(options: {
     registrationProfile,
     automaticMaskEnabled,
     feather,
+    isCancelled,
   } = options;
+  const checkCancelled = () => {
+    if (isCancelled?.()) throw new Error("Cancelled");
+  };
+  checkCancelled();
 
   let registrationStatus: RegistrationPlacementStatus | null =
     currentSettings.autoAlignmentEnabled ? "unavailable" : null;
@@ -289,6 +302,7 @@ async function runEditAlignmentAndPhotometric(options: {
     }
   }
 
+  checkCancelled();
   let automaticMask = null;
   if (automaticMaskEnabled && registrationResult) {
     try {
@@ -305,6 +319,7 @@ async function runEditAlignmentAndPhotometric(options: {
     }
   }
 
+  checkCancelled();
   if (currentSettings.colorCorrectionEnabled) {
     if (currentSettings.autoAlignmentEnabled) {
       const skipReason = !registrationResult
@@ -396,6 +411,7 @@ async function runEditAlignmentAndPhotometric(options: {
     }
   }
 
+  checkCancelled();
   let automaticMaskApplied = false;
   if (automaticMask) {
     try {
@@ -502,11 +518,18 @@ async function executeComfyResultPlacement(
       (artifact) =>
         artifact.role === "edit_result" &&
         artifact.postProcess !== "raw" &&
-        artifact.postProcess !== "pixel_exact",
+        artifact.postProcess !== "pixel_exact" &&
+        artifact.hasAlpha !== true &&
+        artifact.format !== "svg",
     );
   const shouldDeferRegionPlacement = Boolean(
     hasPostProcessEdit && currentSettings?.autoAlignmentEnabled,
   );
+
+  const stackTotal = comfyResult.outputs.filter(
+    (artifact) => artifact.role === "layer_stack",
+  ).length;
+  let stackCursor = 0;
 
   const items: ComfyPlaceOutputItem[] = [];
   for (let i = 0; i < comfyResult.outputs.length; i += 1) {
@@ -543,19 +566,34 @@ async function executeComfyResultPlacement(
       artifact.role === "edit_result"
         ? artifact.postProcess === "raw"
           ? "none"
-          : hasPostProcessEdit
-            ? "none"
-            : fallbackMaskMode
+          : artifact.hasAlpha === true || artifact.format === "svg"
+            ? fallbackMaskMode === "hidden"
+              ? "hidden"
+              : "none"
+            : hasPostProcessEdit
+              ? "none"
+              : fallbackMaskMode
         : undefined;
+
+    let resolvedLayerName =
+      artifact.layerName || comfyResult.workflowName || task.prompt || undefined;
+    if (artifact.role === "layer_stack") {
+      stackCursor += 1;
+      if (!artifact.layerName && stackTotal > 1) {
+        const baseName = comfyResult.workflowName || task.prompt || "Layer";
+        resolvedLayerName = `${baseName} ${stackCursor}`;
+      }
+    }
 
     items.push({
       role: artifact.role,
       imageUrl: url,
-      layerName:
-        artifact.layerName || comfyResult.workflowName || task.prompt || undefined,
+      layerName: resolvedLayerName,
       blendMode: artifact.blendMode,
       opacity: artifact.opacity,
       postProcess: artifact.postProcess,
+      hasAlpha: artifact.hasAlpha,
+      format: artifact.format,
       bounds,
       zIndex: i,
       ...(isSingleEditOutput && stillExists && layerId
@@ -576,6 +614,40 @@ async function executeComfyResultPlacement(
         const region =
           context.output.bounds ?? context.cropPlan?.cropBounds ?? alignBounds!;
 
+        const preserveTransparentOrVector = Boolean(
+          context.output.hasAlpha === true ||
+            context.output.format === "svg" ||
+            context.media?.hasMeaningfulAlpha ||
+            context.media?.isVector,
+        );
+        if (preserveTransparentOrVector) {
+          if (context.regionPlacementDeferred) {
+            const fitMode = chooseFitModeForMedia(context.media, region);
+            await fitLayerToRegion(
+              placedLayerId,
+              region,
+              context.documentId,
+              fitMode === "cover" ? "contain" : fitMode,
+            );
+          }
+          if (registrationResult == null) {
+            registrationStatus = null;
+          }
+          if (
+            fallbackMaskMode === "hidden" &&
+            context.output.maskMode !== "hidden"
+          ) {
+            await applyPlacementMask(
+              placedLayerId,
+              region,
+              feather,
+              "hidden",
+              context.documentId,
+            );
+          }
+          return;
+        }
+
         let automaticMaskApplied = false;
         if (
           context.output.postProcess !== "pixel_exact" &&
@@ -591,6 +663,7 @@ async function executeComfyResultPlacement(
             registrationProfile,
             automaticMaskEnabled,
             feather,
+            isCancelled: options.isCancelled,
           });
           registrationStatus = outcome.registrationStatus;
           registrationResult = outcome.registrationResult;
@@ -606,11 +679,17 @@ async function executeComfyResultPlacement(
                 activeCropPlan.selectionBounds,
                 activeCropPlan.cropBounds,
               ));
-          if (hasCropReveal && activeCropPlan && task.maskMode !== "none") {
+          if (
+            hasCropReveal &&
+            activeCropPlan &&
+            task.maskMode !== "none" &&
+            fallbackMaskMode !== "hidden"
+          ) {
             await applyCropStitchRevealMask(
               placedLayerId,
               activeCropPlan,
               context.documentId,
+              { manageHistory: false },
             );
           } else {
             await applyPlacementMask(
@@ -645,7 +724,10 @@ async function executeComfyResultPlacement(
     allowedHttpOrigins: getComfyAllowedHttpOrigins(),
     deferRegionPlacement: shouldDeferRegionPlacement,
     finalizeEditResult,
-    applyRevealMask: !hasPostProcessEdit && task.maskMode !== "none",
+    applyRevealMask:
+      !hasPostProcessEdit &&
+      task.maskMode !== "none" &&
+      fallbackMaskMode !== "hidden",
     isCancelled: options.isCancelled,
   });
 
@@ -680,11 +762,25 @@ export function placeComfyTaskResult(
   updatePlacement: (taskId: string, patch: PlacementPatch) => void,
   options: { selectedUrl?: string; isCancelled?: () => boolean } = {},
 ): Promise<PlaceComfyOutputsResult> {
+  const dedupeKey = !options.isCancelled
+    ? placementRequestKey(task, options.selectedUrl ?? task.resultUrls[0] ?? "")
+    : null;
+  if (dedupeKey !== null) {
+    const active = inFlightComfyPlacements.get(task.taskId);
+    if (active && active.key === dedupeKey) {
+      return active.promise;
+    }
+  }
+
   const previous = placementQueues.get(task.taskId) ?? Promise.resolve();
   const queued = previous
     .catch(() => undefined)
     .then(() => {
+      if (options.isCancelled?.()) throw new Error("Cancelled");
       const state = useTaskStore.getState?.();
+      if (state && !state.tasks[task.taskId]) {
+        throw new Error("Task was removed");
+      }
       const current = state?.tasks[task.taskId] ?? task;
       return executeComfyResultPlacement(
         current,
@@ -694,10 +790,19 @@ export function placeComfyTaskResult(
       );
     });
   const tracked = queued.finally(() => {
+    if (inFlightComfyPlacements.get(task.taskId)?.promise === tracked) {
+      inFlightComfyPlacements.delete(task.taskId);
+    }
     if (placementQueues.get(task.taskId) === tracked) {
       placementQueues.delete(task.taskId);
     }
   });
+  if (dedupeKey !== null) {
+    inFlightComfyPlacements.set(task.taskId, {
+      key: dedupeKey,
+      promise: tracked,
+    });
+  }
   placementQueues.set(task.taskId, tracked);
   return tracked;
 }
@@ -830,12 +935,42 @@ async function executeResultPlacement(
     ? "unavailable"
     : null;
   let registrationResult: RegistrationResult | null = null;
+  let inspectedMedia: PlacedMediaInfo | null = null;
   const finalizeAlignedPlacement =
     shouldPostProcess &&
     registrationReference &&
     task.selectionBounds &&
     currentSettings
       ? async (placedLayerId: number) => {
+          // Transparent cutouts and SVG vectors must bypass alignment/warp/color-correction
+          // so alpha edges, transparent padding, and vector Smart Objects remain untouched.
+          if (inspectedMedia?.hasMeaningfulAlpha || inspectedMedia?.isVector) {
+            if (shouldAutoAlign) {
+              const fitMode = chooseFitModeForMedia(
+                inspectedMedia,
+                task.selectionBounds!,
+              );
+              await fitLayerToRegion(
+                placedLayerId,
+                task.selectionBounds!,
+                task.documentId,
+                fitMode === "cover" ? "contain" : fitMode,
+              );
+            }
+            registrationStatus = null;
+            registrationResult = null;
+            if (fallbackMaskMode === "hidden") {
+              await applyPlacementMask(
+                placedLayerId,
+                task.selectionBounds!,
+                feather,
+                "hidden",
+                task.documentId,
+              );
+            }
+            return;
+          }
+
           const outcome = await runEditAlignmentAndPhotometric({
             documentId: task.documentId,
             placedLayerId,
@@ -860,6 +995,14 @@ async function executeResultPlacement(
         }
       : undefined;
 
+  const mediaHook = shouldPostProcess
+    ? {
+        onMediaInspected: (media: PlacedMediaInfo) => {
+          inspectedMedia = media;
+        },
+      }
+    : undefined;
+
   let newId: number | null;
   if (stillExists && layerId) {
     newId = await replaceLayerContent(
@@ -872,6 +1015,7 @@ async function executeResultPlacement(
       shouldPostProcess ? "none" : fallbackMaskMode,
       shouldAutoAlign,
       finalizeAlignedPlacement,
+      mediaHook,
     );
   } else {
     newId = await placeImageToSelection(
@@ -884,6 +1028,7 @@ async function executeResultPlacement(
       undefined,
       shouldAutoAlign,
       finalizeAlignedPlacement,
+      mediaHook,
     );
   }
   if (newId == null) {

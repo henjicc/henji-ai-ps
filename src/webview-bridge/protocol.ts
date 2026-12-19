@@ -116,6 +116,8 @@ export interface SerializedTask {
   errorMessage: string;
   /** Preview-safe URLs (blob: URLs resolved to data: URLs on host). */
   resultUrls: string[];
+  /** Per-result SVG flag resolved on host (covers opaque remote URLs and restored blobs). */
+  resultIsSvg?: boolean[];
   currentSelectedIndex: number;
   hasPlacedLayer: boolean;
   hasPendingPlacement: boolean;

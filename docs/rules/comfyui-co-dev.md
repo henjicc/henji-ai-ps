@@ -16,7 +16,7 @@
 1. **协议单一事实来源**：涉及以下变更时，必须同步检查并更新两仓，禁止只改一端留下协议漂移：
    - `/henjicc/ps/capabilities`、`blobs`、`workflows`、`preflight`、`output` 路径、请求头与 JSON Schema；
    - `HenjiccLayerInput` / `HenjiccOutput` 节点输入输出端口语义、类型约束与默认值；
-   - 工作流可同步性判定（仅放行图片/遮罩输出工作流；视频、音频、3D 模型工作流在两端一致拦截）；
+   - 工作流可同步性判定（仅放行图片/遮罩/SVG 矢量输出工作流；视频、音频、3D 模型工作流在两端一致拦截）；
    - 安全与鉴权边界（本机/局域网兼容 UXP 请求头并防跨站 CSRF；非局域网强制校验 `HENJICC_PS_TOKEN` Bearer 凭据，本仓凭据仅存 `uxp.storage.secureStorage`）。
 2. **不写死模型与配方**：本仓只按工作流包声明动态生成参数控件与输入槽位，不在代码中写死具体 ComfyUI 模型名、采样器组合或个人工作流配方。
 3. **跨仓分别提交与精准测试**：

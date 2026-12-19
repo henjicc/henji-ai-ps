@@ -49,7 +49,12 @@ export function restoreTrimmedFrame(
     height,
     Math.ceil(destinationTop + destinationHeight),
   );
-  if (destinationWidth <= 0 || destinationHeight <= 0) {
+  if (
+    destinationWidth <= 0 ||
+    destinationHeight <= 0 ||
+    read.frame.width <= 0 ||
+    read.frame.height <= 0
+  ) {
     return { width, height, data, components, validMask };
   }
   for (let y = top; y < bottom; y++) {
@@ -78,7 +83,14 @@ export function restoreTrimmedFrame(
         data[destinationOffset + component] =
           read.frame.data[sourceOffset + component];
       }
-      validMask[y * width + x] = 255;
+      // Exclude transparent/semi-transparent pixels from alignment and photometric fitting.
+      const isOpaque =
+        components === 4
+          ? read.frame.data[sourceOffset + 3] >= 250
+          : components === 2
+            ? read.frame.data[sourceOffset + 1] >= 250
+            : true;
+      validMask[y * width + x] = isOpaque ? 255 : 0;
     }
   }
   return { width, height, data, components, validMask };

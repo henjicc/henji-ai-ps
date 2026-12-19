@@ -369,6 +369,7 @@ describe("placeComfyOutputs", () => {
       null,
       true,
       expect.any(Function),
+      expect.objectContaining({ onMediaInspected: expect.any(Function) }),
     );
     expect(events).toEqual(["finalize:101", "putLayerMask"]);
     expect(mocks.createdLayers[0].opacity).toBe(90);
@@ -684,6 +685,71 @@ describe("placeComfyOutputs", () => {
       "selection",
       false,
       undefined,
+      expect.objectContaining({ onMediaInspected: expect.any(Function) }),
     );
+  });
+
+  it("places svg_vector outputs strictly as Vector Smart Objects via placeEvent without app.open raster fallback", async () => {
+    const svgDataUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(
+      '<svg viewBox="0 0 120 80"><rect width="120" height="80"/></svg>',
+    )}`;
+
+    // Without createSessionToken (placeEvent unavailable), must fail closed and NEVER rasterize via app.open
+    mocks.downloadLayerFile.mockResolvedValueOnce({
+      url: svgDataUrl,
+      nativePath: "/tmp/vector.svg",
+    });
+    await expect(
+      placeComfyOutputs({
+        documentId: 42,
+        cropPlan: sampleCropPlan,
+        outputs: [
+          {
+            role: "svg_vector",
+            imageUrl: svgDataUrl,
+            layerName: "Logo Vector",
+          },
+        ],
+      }),
+    ).rejects.toThrow(/placeEvent/i);
+    expect(mocks.appMock.open).not.toHaveBeenCalled();
+
+    // With createSessionToken available, places as Vector Smart Object via placeEvent without app.open
+    mocks.fs.createSessionToken = vi.fn(() => "svg-session-token");
+    mocks.batchPlay.mockImplementation(async (cmds: Array<Record<string, unknown>>) =>
+      cmds.map((cmd) => {
+        if (cmd._obj === "placeEvent") {
+          mocks.doc.layers = [...mocks.doc.layers, mocks.createdLayers[0]];
+          mocks.doc.activeLayers = [mocks.createdLayers[0]];
+        }
+        if (cmd._obj === "get") {
+          return {
+            smartObjectMore: {
+              size: { width: 120, height: 80 },
+              transform: [0, 0, 120, 0, 120, 80, 0, 80],
+            },
+          };
+        }
+        return {};
+      }),
+    );
+    mocks.downloadLayerFile.mockResolvedValueOnce({
+      url: svgDataUrl,
+      nativePath: "/tmp/vector.svg",
+    });
+    const res = await placeComfyOutputs({
+      documentId: 42,
+      cropPlan: sampleCropPlan,
+      outputs: [
+        {
+          role: "svg_vector",
+          imageUrl: svgDataUrl,
+          layerName: "Logo Vector",
+        },
+      ],
+    });
+    expect(res.primaryLayerId).toBe(101);
+    expect(res.placed).toEqual([{ index: 0, role: "svg_vector", layerId: 101 }]);
+    expect(mocks.appMock.open).not.toHaveBeenCalled();
   });
 });

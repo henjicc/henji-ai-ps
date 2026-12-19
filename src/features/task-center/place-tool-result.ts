@@ -4,6 +4,7 @@ import {
   type UpscaleDestination,
 } from "../../photoshop/commands/upscale-result";
 import { useTaskStore } from "../../store/task-store";
+import { LAYER_DECOMPOSITION_MODELS } from "../tools/layer-decomposition/models";
 import { placeComfyTaskResult } from "./place-result";
 import { ensureTaskAssets } from "./task-assets";
 
@@ -20,7 +21,12 @@ export interface PlaceToolResultOptions {
 const toolPlacementQueues = new Map<string, Promise<unknown>>();
 const activeToolPlacements = new Map<
   string,
-  { key: string; promise: Promise<ToolPlacementOutcome | undefined> }
+  {
+    key: string;
+    hasCustomCancel: boolean;
+    isCancelled?: () => boolean;
+    promise: Promise<ToolPlacementOutcome | undefined>;
+  }
 >();
 
 function normalizeOptions(
@@ -81,6 +87,12 @@ async function executeToolTaskPlacement(
 
   if (result.kind === "layer-decomposition") {
     if (!result.stack) throw new Error("Missing layer stack result");
+    const decompModel = LAYER_DECOMPOSITION_MODELS.find(
+      (item) => item.id === task.modelId,
+    );
+    const groupName = decompModel
+      ? `${decompModel.modelName} - 图层分离`
+      : undefined;
     await importLayerStack(
       {
         ...result.stack,
@@ -91,6 +103,7 @@ async function executeToolTaskPlacement(
       },
       { ...result.source, documentId: task.documentId },
       isCancelled,
+      groupName ? { groupName } : undefined,
     );
     if (isCancelled()) throw new Error("Cancelled");
     useTaskStore
@@ -129,8 +142,15 @@ export function placeToolTaskResult(
       ? existingTask.toolResult.destination
       : "default");
 
+  const hasCustomCancel = typeof options.isCancelled === "function";
   const active = activeToolPlacements.get(taskId);
-  if (active && active.key === resolvedKey) {
+  if (
+    active &&
+    active.key === resolvedKey &&
+    !hasCustomCancel &&
+    !active.hasCustomCancel &&
+    !active.isCancelled?.()
+  ) {
     return active.promise;
   }
 
@@ -148,7 +168,12 @@ export function placeToolTaskResult(
     }
   });
 
-  activeToolPlacements.set(taskId, { key: resolvedKey, promise: tracked });
+  activeToolPlacements.set(taskId, {
+    key: resolvedKey,
+    hasCustomCancel,
+    isCancelled: options.isCancelled,
+    promise: tracked,
+  });
   toolPlacementQueues.set(taskId, tracked);
   return tracked;
 }

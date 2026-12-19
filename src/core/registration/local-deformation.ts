@@ -720,7 +720,11 @@ export function localDeformationStructuralScore(
   if (reference.width !== moving.width || reference.height !== moving.height) {
     return -Infinity;
   }
-  return globalScore(toStructuralImage(reference), toStructuralImage(moving));
+  try {
+    return globalScore(toStructuralImage(reference), toStructuralImage(moving));
+  } catch {
+    return -Infinity;
+  }
 }
 
 export function scaleLocalDeformation(
@@ -761,8 +765,31 @@ export function estimateLocalDeformation(
   if (reference.width !== moving.width || reference.height !== moving.height) {
     throw new Error("local deformation frames must have the same dimensions");
   }
-  const referenceImage = toStructuralImage(reference);
-  const movingImage = toStructuralImage(moving);
+  let referenceImage: StructuralImage;
+  let movingImage: StructuralImage;
+  try {
+    referenceImage = toStructuralImage(reference);
+    movingImage = toStructuralImage(moving);
+  } catch {
+    return {
+      success: false,
+      columns: GRID_COLUMNS,
+      rows: GRID_ROWS,
+      points: [],
+      acceptedPoints: 0,
+      coverage: 0,
+      scoreBefore: 0,
+      scoreAfter: 0,
+      scoreGain: 0,
+      maxDisplacement: 0,
+      roughness: 0,
+      removedTranslationX: 0,
+      removedTranslationY: 0,
+      removedScaleX: 1,
+      removedScaleY: 1,
+      reason: "insufficient valid registration pixels",
+    };
+  }
   const minimumEdge = Math.min(reference.width, reference.height);
   const patchRadius = Math.max(16, Math.min(54, Math.round(minimumEdge / 12)));
   const searchRadius = Math.max(2, Math.min(6, Math.round(minimumEdge / 180)));

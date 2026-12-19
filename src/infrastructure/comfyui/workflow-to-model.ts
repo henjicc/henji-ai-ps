@@ -109,6 +109,7 @@ export function compileWorkflowToModel(
   const supportsEdit =
     modes.includes("edit") ||
     modes.includes("erase") ||
+    modes.includes("upscale") ||
     (modes.includes("tool") && Boolean(pkg.binding.inputs.sourceImage));
   const supportsGenerate =
     modes.includes("generate") ||
@@ -117,7 +118,9 @@ export function compileWorkflowToModel(
   const capabilities: ModelCapabilities = {
     edit: supportsEdit,
     generate: supportsGenerate,
-    promptOptional: !pkg.binding.inputs.prompt,
+    promptOptional:
+      !pkg.binding.inputs.prompt ||
+      Boolean(pkg.binding.inputs.prompt.optional),
     negative_prompt: Boolean(pkg.binding.inputs.negativePrompt),
     ref_images: totalMaxRefs > 0,
     ref_images_generate: totalMaxRefs > 0 && supportsGenerate,

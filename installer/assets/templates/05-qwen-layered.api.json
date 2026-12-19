@@ -253,6 +253,8 @@
       ],
       "layer_name": "Qwen Layers",
       "output_mode": "layer_stack",
+      "output_mode.layer_order": "bottom_to_top",
+      "output_mode.layer_names": "",
       "output_mode.blend_mode": "normal",
       "output_mode.opacity": 100,
       "output_mode.save_to_disk": false

@@ -8,6 +8,7 @@ import type { Task } from "../../store/task-store";
 const mocks = vi.hoisted(() => ({
   placeImageToSelection: vi.fn(),
   replaceLayerContent: vi.fn(),
+  fitLayerToRegion: vi.fn(),
   layerExists: vi.fn(),
   applyPlacementMask: vi.fn(),
   applyPhotometricAdjustment: vi.fn(),
@@ -44,6 +45,7 @@ vi.mock("../../photoshop/queries/registration", () => ({
 vi.mock("../../photoshop/commands/layer", () => ({
   placeImageToSelection: mocks.placeImageToSelection,
   replaceLayerContent: mocks.replaceLayerContent,
+  fitLayerToRegion: mocks.fitLayerToRegion,
   layerExists: mocks.layerExists,
   applyPlacementMask: mocks.applyPlacementMask,
 }));
@@ -188,7 +190,7 @@ describe("aligned result placement", () => {
       },
     );
     mocks.replaceLayerContent.mockImplementation(async (...args: unknown[]) => {
-      const finalizeBeforeCommit = args[9] as
+      const finalizeBeforeCommit = args[8] as
         | ((layerId: number) => Promise<void>)
         | undefined;
       await finalizeBeforeCommit?.(42);
@@ -211,6 +213,7 @@ describe("aligned result placement", () => {
       undefined,
       true,
       expect.any(Function),
+      expect.objectContaining({ onMediaInspected: expect.any(Function) }),
     );
     expect(mocks.autoAlignPlacedResult).toHaveBeenCalledWith(
       7,
@@ -545,6 +548,7 @@ describe("aligned result placement", () => {
       undefined,
       false,
       expect.any(Function),
+      expect.objectContaining({ onMediaInspected: expect.any(Function) }),
     );
     expect(mocks.autoAlignPlacedResult).not.toHaveBeenCalled();
     expect(mocks.captureStablePlacedLayerFrame).toHaveBeenCalledWith(
@@ -602,6 +606,7 @@ describe("aligned result placement", () => {
       "selection",
       undefined,
       false,
+      undefined,
       undefined,
     );
     expect(mocks.autoAlignPlacedResult).not.toHaveBeenCalled();
@@ -923,6 +928,7 @@ describe("aligned result placement", () => {
       88,
       expect.objectContaining({ revealMask: task.eraseMask }),
       7,
+      { manageHistory: false },
     );
     expect(updatePlacement).toHaveBeenLastCalledWith(
       "task-1",
@@ -931,5 +937,58 @@ describe("aligned result placement", () => {
         clearPendingPlacement: true,
       }),
     );
+  });
+
+  it("skips alignment, color correction, and selection mask when the returned image has meaningful transparency or is SVG", async () => {
+    mocks.placeImageToSelection.mockImplementationOnce(
+      async (
+        _url,
+        _bounds,
+        _name,
+        _feather,
+        _docId,
+        _maskMode,
+        _refLayer,
+        _deferRegion,
+        finalize,
+        hooks,
+      ) => {
+        hooks?.onMediaInspected?.({
+          format: "png",
+          mimeType: "image/png",
+          extension: "png",
+          isVector: false,
+          hasAlphaChannel: true,
+          hasMeaningfulAlpha: true,
+          width: 200,
+          height: 200,
+        });
+        await finalize?.(42);
+        return 42;
+      },
+    );
+    const updatePlacement = vi.fn();
+
+    await placeResultForTask(makeEditTask(), "result-transparent.png", updatePlacement);
+
+    expect(mocks.autoAlignPlacedResult).not.toHaveBeenCalled();
+    expect(mocks.applyPhotometricAdjustment).not.toHaveBeenCalled();
+    expect(mocks.applyPlacementMask).not.toHaveBeenCalled();
+    expect(mocks.fitLayerToRegion).toHaveBeenCalledWith(
+      42,
+      expect.objectContaining({ left: 10, top: 20, width: 100, height: 100 }),
+      7,
+      "exact",
+    );
+    expect(updatePlacement).toHaveBeenCalledWith("task-1", {
+      registrationStatus: null,
+      registrationResult: null,
+    });
+    expect(updatePlacement).toHaveBeenLastCalledWith("task-1", {
+      layerId: 42,
+      selectedUrl: "result-transparent.png",
+      clearPendingPlacement: true,
+      lastPlacementSettingsKey: "align:color",
+    });
   });
 });

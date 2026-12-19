@@ -464,6 +464,8 @@ function LayerDecompositionToolView({ snapshot }: { snapshot: HostSnapshot }) {
   const [hasRetry, setHasRetry] = useState(false);
   const [message, setMessage] = useState("");
 
+  const modelIdsKey = models.map((m) => m.id).join(",");
+
   useEffect(() => {
     void rpc<{ modelId: string; hasRetry: boolean }>("layerDecomp.getInit")
       .then((init) => {
@@ -471,9 +473,15 @@ function LayerDecompositionToolView({ snapshot }: { snapshot: HostSnapshot }) {
         setHasRetry(init.hasRetry);
       })
       .catch(() => {});
-  }, [models.length]);
+  }, [modelIdsKey]);
 
   const model = models.find((m) => m.id === modelId);
+
+  useEffect(() => {
+    if (model && size !== "auto" && !model.sizes.includes(size)) {
+      setSize("auto");
+    }
+  }, [model, size]);
 
   const run = async (retry: boolean) => {
     setMessage("");

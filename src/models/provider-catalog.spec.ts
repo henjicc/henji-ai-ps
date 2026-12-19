@@ -47,7 +47,7 @@ describe("provider model catalog", () => {
       expectedIds.every((id) => MODELS.some((model) => model.id === id)),
     ).toBe(true);
     expect(new Set(MODELS.map((model) => model.id)).size).toBe(MODELS.length);
-    expect(MODELS).toHaveLength(82);
+    expect(MODELS).toHaveLength(86);
   });
 
   it("binds every active generation model to exactly one SDK model", () => {
@@ -61,8 +61,8 @@ describe("provider model catalog", () => {
     expect(
       [...migratedIds].filter((id) => id.startsWith("apimart-")),
     ).toHaveLength(24);
-    expect([...migratedIds].filter((id) => id.startsWith("fal-"))).toHaveLength(21);
-    expect(migratedIds.size).toBe(82);
+    expect([...migratedIds].filter((id) => id.startsWith("fal-"))).toHaveLength(25);
+    expect(migratedIds.size).toBe(86);
     expect(MODELS.every((model) => migratedIds.has(model.id))).toBe(true);
     expect(MODELS.every((model) => !("generate" in model))).toBe(true);
     expect(MODELS.filter((model) => model.providerId === "kie")).toHaveLength(19);

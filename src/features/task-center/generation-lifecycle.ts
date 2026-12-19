@@ -15,6 +15,7 @@ import {
 import { sanitizeLogValue } from "../../infrastructure/ai-sdk/logger";
 import { persistTaskCheckpointImmediately } from "../../store/task-persistence";
 import { useTaskLiveStore } from "../../store/task-live-store";
+import { resolveLayerStackFromResult } from "../tools/layer-decomposition/models";
 import {
   useTaskStore,
   isTaskCancellationRequested,
@@ -158,16 +159,21 @@ export async function resumeGenerationTask(taskId: string): Promise<void> {
       ) {
         return;
       }
+      let resolvedLayerStack: ReturnType<
+        typeof resolveLayerStackFromResult
+      > = null;
       if (current.toolResult?.kind === "layer-decomposition") {
-        if (result.structuredOutput?.kind !== "layer-stack")
+        resolvedLayerStack = resolveLayerStackFromResult(task.modelId, result);
+        if (!resolvedLayerStack)
           throw new Error("Missing layer stack result");
         useTaskStore.getState().setToolResult(taskId, {
           ...current.toolResult,
-          stack: result.structuredOutput,
+          stack: resolvedLayerStack,
         });
       }
-      const urls =
-        result.structuredOutput?.kind === "layer-stack"
+      const urls = resolvedLayerStack
+        ? resolvedLayerStack.outputs.map((layer) => layer.url)
+        : result.structuredOutput?.kind === "layer-stack"
           ? result.structuredOutput.outputs.map((layer) => layer.url)
           : result.urls.map((url) => url.trim()).filter(Boolean);
       useTaskStore

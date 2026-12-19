@@ -239,18 +239,24 @@ export function estimateDenseOpticalFlow(
   }
 
   const { width, height } = reference;
-  const refGray = smoothGray(
-    normalizedLuminance(reference),
-    width,
-    height,
-    reference.validMask,
-  );
-  const movGray = smoothGray(
-    normalizedLuminance(moving),
-    width,
-    height,
-    moving.validMask,
-  );
+  let refGray: Float32Array;
+  let movGray: Float32Array;
+  try {
+    refGray = smoothGray(
+      normalizedLuminance(reference),
+      width,
+      height,
+      reference.validMask,
+    );
+    movGray = smoothGray(
+      normalizedLuminance(moving),
+      width,
+      height,
+      moving.validMask,
+    );
+  } catch {
+    return null;
+  }
 
   const aspect = width / height;
   const anchorCols = clamp(Math.round(width >= height ? 14 : 14 * aspect), 8, 14);
@@ -667,18 +673,85 @@ export function warpPixelsByOpticalFlow(
       const xs = [x0, x1, x2, x3];
       const dstOff = dstRow + x * channels;
 
-      for (let c = 0; c < channels; c++) {
-        let sum = 0;
-        for (let r = 0; r < 4; r++) {
-          const rowBase = ys[r] * width * channels + c;
-          const rowVal =
-            src[rowBase + xs[0] * channels] * wx[0] +
-            src[rowBase + xs[1] * channels] * wx[1] +
-            src[rowBase + xs[2] * channels] * wx[2] +
-            src[rowBase + xs[3] * channels] * wx[3];
-          sum += rowVal * wy[r];
+      if (channels === 4) {
+        // Check if the entire 4x4 neighborhood is opaque; only use negative-lobe
+        // Catmull-Rom on opaque interiors, falling back to non-negative premultiplied
+        // 2x2 bilinear near transparency so alpha edges never ring or spawn ghost pixels.
+        let allOpaque = true;
+        for (let r = 0; r < 4 && allOpaque; r++) {
+          const rowBase = ys[r] * width * 4;
+          for (let k = 0; k < 4; k++) {
+            if (src[rowBase + xs[k] * 4 + 3] < 255) {
+              allOpaque = false;
+              break;
+            }
+          }
         }
-        out[dstOff + c] = Math.round(clamp(sum, 0, 255));
+        if (allOpaque) {
+          for (let c = 0; c < 3; c++) {
+            let sum = 0;
+            for (let r = 0; r < 4; r++) {
+              const rowBase = ys[r] * width * 4 + c;
+              const rowVal =
+                src[rowBase + xs[0] * 4] * wx[0] +
+                src[rowBase + xs[1] * 4] * wx[1] +
+                src[rowBase + xs[2] * 4] * wx[2] +
+                src[rowBase + xs[3] * 4] * wx[3];
+              sum += rowVal * wy[r];
+            }
+            out[dstOff + c] = Math.round(clamp(sum, 0, 255));
+          }
+          out[dstOff + 3] = 255;
+        } else {
+          const fx = clamp(sx - ix, 0, 1);
+          const fy = clamp(sy - iy, 0, 1);
+          const invFx = 1 - fx;
+          const invFy = 1 - fy;
+          const w00 = invFx * invFy;
+          const w10 = fx * invFy;
+          const w01 = invFx * fy;
+          const w11 = fx * fy;
+          const i00 = (y1 * width + x1) * 4;
+          const i10 = (y1 * width + x2) * 4;
+          const i01 = (y2 * width + x1) * 4;
+          const i11 = (y2 * width + x2) * 4;
+          const a00 = src[i00 + 3];
+          const a10 = src[i10 + 3];
+          const a01 = src[i01 + 3];
+          const a11 = src[i11 + 3];
+          const alphaSum = a00 * w00 + a10 * w10 + a01 * w01 + a11 * w11;
+          if (alphaSum >= 0.5) {
+            const invAlpha = 1 / alphaSum;
+            for (let c = 0; c < 3; c++) {
+              const premult =
+                src[i00 + c] * a00 * w00 +
+                src[i10 + c] * a10 * w10 +
+                src[i01 + c] * a01 * w01 +
+                src[i11 + c] * a11 * w11;
+              out[dstOff + c] = Math.round(clamp(premult * invAlpha, 0, 255));
+            }
+            out[dstOff + 3] = Math.round(clamp(alphaSum, 0, 255));
+          } else {
+            out[dstOff] = 0;
+            out[dstOff + 1] = 0;
+            out[dstOff + 2] = 0;
+            out[dstOff + 3] = 0;
+          }
+        }
+      } else {
+        for (let c = 0; c < channels; c++) {
+          let sum = 0;
+          for (let r = 0; r < 4; r++) {
+            const rowBase = ys[r] * width * channels + c;
+            const rowVal =
+              src[rowBase + xs[0] * channels] * wx[0] +
+              src[rowBase + xs[1] * channels] * wx[1] +
+              src[rowBase + xs[2] * channels] * wx[2] +
+              src[rowBase + xs[3] * channels] * wx[3];
+            sum += rowVal * wy[r];
+          }
+          out[dstOff + c] = Math.round(clamp(sum, 0, 255));
+        }
       }
     }
   }

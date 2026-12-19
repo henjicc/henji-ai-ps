@@ -23,6 +23,10 @@ import {
   parseDataUrl,
   uint8ArrayToDataUrl,
 } from "./png-encoder";
+import {
+  isSvgBytes,
+  sanitizeSvgBytes,
+} from "../../core/media/svg-sanitize";
 
 export type ComfyClientErrorCode =
   | "invalid_url"
@@ -414,6 +418,7 @@ function toExactArrayBuffer(bytes: Uint8Array): ArrayBuffer {
 
 function extensionForMime(mimeType: string): string {
   const lower = mimeType.toLowerCase();
+  if (lower === "image/svg+xml") return "svg";
   if (lower === "image/jpeg" || lower === "image/jpg") return "jpg";
   if (lower === "image/webp") return "webp";
   return "png";
@@ -512,6 +517,7 @@ function normalizeCapabilitiesPayload(raw: Record<string, unknown>): ComfyCapabi
     workflowSync: bool("workflowSync", "workflow_sync", false),
     preflight: bool("preflight", "preflight", false),
     rawOutputTransfer: bool("rawOutputTransfer", "raw_output_transfer", false),
+    svgOutput: bool("svgOutput", "svg_output", false),
     jobsApi: bool("jobsApi", "jobs_api", false),
   };
 }
@@ -747,6 +753,7 @@ export class ComfyUiClient {
       workflowSync: false,
       preflight: false,
       rawOutputTransfer: false,
+      svgOutput: false,
       jobsApi: false,
     };
   }
@@ -1306,18 +1313,51 @@ export class ComfyUiClient {
     config: ComfyConnectionConfig,
     fileRef: ComfyRemoteFileRef,
     options: ComfyRequestOptions & {
-      raw?: boolean;
+      raw?: boolean | ComfyRawBlobFormat;
+      svg?: boolean;
       caps?: ComfyCapabilities;
     } = {},
   ): Promise<ComfyDownloadedOutput> {
+    const normalizedSubfolder = (fileRef.subfolder ?? "").replace(/\\/g, "/");
     const params = new URLSearchParams({
       filename: fileRef.filename,
-      subfolder: fileRef.subfolder ?? "",
+      subfolder: normalizedSubfolder,
       type: fileRef.type ?? "output",
     });
 
-    if (options.raw && options.caps?.rawOutputTransfer) {
-      params.set("format", "raw");
+    const isSvgRequest =
+      Boolean(options.svg) || fileRef.filename.toLowerCase().endsWith(".svg");
+
+    if (isSvgRequest && options.caps?.svgOutput) {
+      params.set("format", "svg");
+      const resp = await this.request(
+        config,
+        `/henjicc/ps/output?${params.toString()}`,
+        { method: "GET" },
+        options,
+      );
+      if (!resp.ok) {
+        throw new ComfyClientError(
+          "http_error",
+          `ComfyUI SVG output download failed (HTTP ${resp.status})`,
+          { status: resp.status },
+        );
+      }
+      const rawBytes = new Uint8Array(await resp.arrayBuffer());
+      const sanitized = sanitizeSvgBytes(rawBytes);
+      return {
+        bytes: sanitized.bytes,
+        mimeType: "image/svg+xml",
+        dataUrl: uint8ArrayToDataUrl(sanitized.bytes, "image/svg+xml"),
+        width: sanitized.width,
+        height: sanitized.height,
+      };
+    }
+
+    if (!isSvgRequest && options.raw && options.caps?.rawOutputTransfer) {
+      const requestedRawFormat =
+        typeof options.raw === "string" ? options.raw : "raw-rgba8";
+      params.set("format", requestedRawFormat);
       const resp = await this.request(
         config,
         `/henjicc/ps/output?${params.toString()}`,
@@ -1381,17 +1421,33 @@ export class ComfyUiClient {
       );
     }
 
-    const bytes = new Uint8Array(await resp.arrayBuffer());
+    const rawBytes = new Uint8Array(await resp.arrayBuffer());
     const contentType = resp.headers.get("content-type")?.split(";")[0]?.trim();
+    const looksSvg =
+      isSvgRequest ||
+      contentType?.toLowerCase() === "image/svg+xml" ||
+      isSvgBytes(rawBytes);
+
+    if (looksSvg) {
+      const sanitized = sanitizeSvgBytes(rawBytes);
+      return {
+        bytes: sanitized.bytes,
+        mimeType: "image/svg+xml",
+        dataUrl: uint8ArrayToDataUrl(sanitized.bytes, "image/svg+xml"),
+        width: sanitized.width,
+        height: sanitized.height,
+      };
+    }
+
     const mimeType =
       contentType && contentType.startsWith("image/")
         ? contentType
-        : detectImageMimeType(bytes);
+        : detectImageMimeType(rawBytes);
 
     return {
-      bytes,
+      bytes: rawBytes,
       mimeType,
-      dataUrl: uint8ArrayToDataUrl(bytes, mimeType),
+      dataUrl: uint8ArrayToDataUrl(rawBytes, mimeType),
     };
   }
 

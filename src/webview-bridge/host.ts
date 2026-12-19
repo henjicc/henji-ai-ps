@@ -90,6 +90,9 @@ import {
 } from "../infrastructure/storage";
 import { t, type LangCode } from "../i18n";
 import { arrayBufferToBase64 } from "../shared/utils";
+import { isSvgBytes, isSvgUrlHint } from "../core/media/svg-sanitize";
+import { prepareMediaBytesForPlacement } from "../core/media/image-inspection";
+import { uint8ArrayToBase64 } from "../infrastructure/comfyui/png-encoder";
 import { useAppStore } from "../store/app-store";
 import { useEraseStore } from "../store/erase-store";
 import { useHistoryHealth } from "../store/history-health";
@@ -166,6 +169,71 @@ const MIME_TYPES: Record<string, string> = {
   tif: "image/tiff",
   gif: "image/gif",
 };
+
+const VECTOR_ONLY_MODEL_IDS = new Set([
+  "fal-unlimited-svg",
+  "fal-recraft-vectorize-pro",
+  "fal-recraft-v4-1-vector",
+  "fal-ideogram-vector",
+]);
+
+function isTaskResultSvg(
+  task: Task,
+  index: number,
+  previewUrl: string,
+): boolean {
+  if (isSvgUrlHint(previewUrl) || isSvgUrlHint(task.resultUrls[index] ?? "")) {
+    return true;
+  }
+  if (task.toolResult?.kind === "comfyui-outputs") {
+    const matched = task.toolResult.outputs.some(
+      (output) =>
+        output.resultIndex === index &&
+        (output.role === "svg_vector" || output.format === "svg"),
+    );
+    if (matched) return true;
+  }
+  // Trust inspected raster bytes over model option hints once resolved to a concrete non-SVG data URL.
+  if (/^data:image\/(?!svg\+xml(?:[;,]|$))/i.test(previewUrl.trim())) {
+    return false;
+  }
+  if (VECTOR_ONLY_MODEL_IDS.has(task.modelId)) {
+    return true;
+  }
+  const modelParams = (
+    task.generationOptions as
+      | { modelParams?: Record<string, unknown> }
+      | undefined
+  )?.modelParams;
+  if (!modelParams) return false;
+  const isEdit = task.tabType === "edit";
+  switch (task.modelId) {
+    case "apimart-gpt-image-2-6":
+      return (
+        !isEdit &&
+        modelParams.gptChannel === "official" &&
+        modelParams.gptOutput === "svg"
+      );
+    case "fal-gpt-image-2-6":
+      return !isEdit && modelParams.gptOutput === "svg";
+    case "kie-gpt-image-2-6":
+      return (
+        modelParams.gptVariant !== "economy" && modelParams.gptOutput === "svg"
+      );
+    case "grsai-gpt-image-2-6":
+      return (
+        (modelParams.gptChannel === undefined ||
+          modelParams.gptChannel === "standard") &&
+        modelParams.gptOutput === "svg"
+      );
+    case "apimart-nano-banana-3":
+      return modelParams.nbChannel !== "ext" && modelParams.nbOutput === "svg";
+    case "fal-nano-banana-3":
+      return modelParams.nbOutput === "svg-layering";
+    default:
+      return false;
+  }
+}
 
 const isDevBuild = ["dev", "build"].includes(
   import.meta.env.VITE_BOLT_MODE || "",
@@ -303,8 +371,18 @@ async function resolvePreviewUrl(url: string): Promise<string> {
   try {
     const response = await fetch(url);
     const buffer = await response.arrayBuffer();
-    const mime = response.headers.get("content-type") || "image/png";
-    const dataUrl = `data:${mime};base64,${arrayBufferToBase64(buffer)}`;
+    const headerMime = response.headers.get("content-type")?.split(";")[0]?.trim();
+    const { bytes: safeBytes, media } = prepareMediaBytesForPlacement(
+      new Uint8Array(buffer),
+      headerMime,
+    );
+    const mime =
+      media.format !== "unknown" && media.mimeType.startsWith("image/")
+        ? media.mimeType
+        : headerMime && headerMime.startsWith("image/")
+          ? headerMime
+          : "image/png";
+    const dataUrl = `data:${mime};base64,${uint8ArrayToBase64(safeBytes)}`;
     if (blobUrlDataCache.size >= 60) {
       const firstKey = blobUrlDataCache.keys().next().value;
       if (firstKey) blobUrlDataCache.delete(firstKey);
@@ -319,6 +397,9 @@ async function resolvePreviewUrl(url: string): Promise<string> {
 async function serializeTask(task: Task): Promise<SerializedTask> {
   const previewUrls = await Promise.all(
     task.resultUrls.map((url) => resolvePreviewUrl(url)),
+  );
+  const resultIsSvg = previewUrls.map((previewUrl, index) =>
+    isTaskResultSvg(task, index, previewUrl),
   );
   const selectedIndex = task.currentSelectedUrl
     ? task.resultUrls.indexOf(task.currentSelectedUrl)
@@ -338,6 +419,7 @@ async function serializeTask(task: Task): Promise<SerializedTask> {
     completedAt: task.completedAt,
     errorMessage: task.errorMessage,
     resultUrls: previewUrls,
+    resultIsSvg,
     currentSelectedIndex: selectedIndex,
     hasPlacedLayer: task.lastPlacedLayerId != null,
     hasPendingPlacement: task.hasPendingPlacement,
@@ -734,7 +816,7 @@ async function resolveModelUiStateRpc(
     modelId: model.id,
     refImagesEnabled: Boolean(settings.refImagesEnabled),
     maxRefImages: settings.maxRefImages ?? 0,
-    promptOptional: Boolean(model.capabilities?.promptOptional),
+    promptOptional: Boolean(caps.promptOptional),
     capabilities: caps,
     paramLimits: model.paramLimits || {},
     channels,
@@ -830,6 +912,10 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
         true,
       );
       if (settings.refImagesEnabled) {
+        if (input.referenceImages.some((url) => isSvgUrlHint(url))) {
+          emitToast(t("toast_svg_ref_not_supported"), "error", "ai-gen-panel");
+          return null;
+        }
         const refCheck = validateReferenceImageCount(
           model,
           input.referenceImages.length,
@@ -912,6 +998,10 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
         false,
       );
       if (settings.refImagesEnabled) {
+        if (input.referenceImages.some((url) => isSvgUrlHint(url))) {
+          emitToast(t("toast_svg_ref_not_supported"), "error", "ai-gen-panel");
+          return null;
+        }
         const refCheck = validateReferenceImageCount(
           model,
           input.referenceImages.length,
@@ -981,20 +1071,39 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
       if (!picked) return [];
       const arr = Array.isArray(picked) ? picked : [picked];
       const results: string[] = [];
-      for (const file of arr.slice(0, remaining)) {
+      let rejectedSvg = false;
+      for (const file of arr) {
+        if (results.length >= remaining) break;
         try {
+          const ext =
+            (file as any).name.split(".").pop()?.toLowerCase() || "png";
+          if (ext === "svg") {
+            rejectedSvg = true;
+            continue;
+          }
           const data: any = await (file as any).read({
             format: formats.binary,
           });
           const raw = data.binary_data || data;
+          const bytes =
+            raw instanceof Uint8Array
+              ? raw
+              : raw instanceof ArrayBuffer
+                ? new Uint8Array(raw)
+                : null;
+          if (bytes && isSvgBytes(bytes)) {
+            rejectedSvg = true;
+            continue;
+          }
           const base64 = arrayBufferToBase64(raw);
-          const ext =
-            (file as any).name.split(".").pop()?.toLowerCase() || "png";
           const mime = MIME_TYPES[ext] || "image/png";
           results.push(`data:${mime};base64,${base64}`);
         } catch (e) {
           console.error(`[RefImage] read failed: ${(file as any).name}`, e);
         }
+      }
+      if (rejectedSvg) {
+        emitToast(t("toast_svg_ref_not_supported"), "error", "ai-gen-panel");
       }
       return results;
     }
@@ -1578,7 +1687,11 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
       const model = getLayerDecompositionModels().find(
         (m) => m.id === input.modelId,
       );
-      if (layerRunning || (!input.retry && !model)) {
+      if (
+        layerRunning ||
+        (input.retry && !lastLayerResult) ||
+        (!input.retry && !model)
+      ) {
         return { message: "", hasRetry: Boolean(lastLayerResult) };
       }
       layerRunning = true;
@@ -1636,7 +1749,10 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
           hasRetry: false,
         };
       } catch (error) {
-        if (!layerCancelled) {
+        const isCancelledError =
+          layerCancelled ||
+          (error instanceof Error && error.message === "Cancelled");
+        if (!isCancelledError) {
           console.error(
             "[LayerDecomposition]",
             sanitizeLogValue({
@@ -1647,7 +1763,7 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
           );
         }
         return {
-          message: layerCancelled
+          message: isCancelledError
             ? t("layer_decomposition_cancelled")
             : error instanceof Error
               ? `${t(`layer_decomposition_failed_${activeStage}`)} ${error.message}`

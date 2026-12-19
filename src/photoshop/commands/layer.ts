@@ -1,8 +1,19 @@
 import { app, action, fs, formats, imaging } from "../host";
 import { runInModal } from "../modal";
 import { assertBatchPlaySucceeded } from "../batch-play/result";
+import {
+  alignSmartObjectToFullBounds,
+  SmartObjectMetricsUnavailableError,
+  type SmartObjectFitMode,
+} from "./place-file-layer";
 import { readImageBytes } from "../../infrastructure/network/read-image";
 import { base64ToArrayBuffer } from "../../shared/utils";
+import {
+  chooseFitModeForMedia,
+  parseAnyDataUrl,
+  prepareMediaBytesForPlacement,
+  type InspectedImageMedia,
+} from "../../core/media/image-inspection";
 import { getLayerColor } from "../../infrastructure/storage";
 import { registrationPlacement } from "../../core/registration";
 import { t } from "../../i18n";
@@ -40,9 +51,12 @@ interface HistoryControl {
 type Region = Pick<SelectionBounds, "left" | "top" | "width" | "height">;
 export type MaskMode = "auto" | "selection" | "hidden" | "none";
 export type PlacedLayerFinalizer = (layerId: number) => Promise<void>;
+export type PlacedMediaInfo = InspectedImageMedia;
 export interface EraseRevealOptions {
   revealMask?: EraseRevealMask | null;
   requireRevealMask?: boolean;
+  onMediaInspected?: (media: PlacedMediaInfo) => void;
+  isCancelled?: () => boolean;
 }
 
 function getDocumentById(documentId?: number): PsDoc | null {
@@ -148,7 +162,12 @@ async function applySelectionMask(featherRadius?: number): Promise<void> {
     });
   }
 
-  commands.push(...buildMaskAndFeatherCommands(featherRadius));
+  commands.push(...buildMaskAndFeatherCommands(featherRadius), {
+    _obj: "set",
+    _target: [{ _ref: "channel", _property: "selection" }],
+    to: { _enum: "ordinal", _value: "none" },
+    _isCommand: true,
+  });
 
   const results = await action.batchPlay(commands, {
     synchronousExecution: true,
@@ -369,30 +388,50 @@ async function centerLayerToRegion(
   });
 }
 
-/** Scale a layer to cover a region, then center it. */
+/** Scale a layer to fit/cover a region, then center it. Prefers Smart Object
+ * full embedded canvas bounds (`smartObjectMore`) so transparent padding and
+ * vector artboards are preserved instead of stretched by trimmed `layer.bounds`. */
 async function resizeLayerToRegion(
-  layer: LayerBoundsLike,
+  doc: PsDoc,
+  layer: LayerNodeLike,
   region: Region,
+  fitMode: SmartObjectFitMode = "cover",
 ): Promise<void> {
+  if (typeof layer.id === "number") {
+    try {
+      await alignSmartObjectToFullBounds(doc, layer.id, region, { fitMode });
+      return;
+    } catch (error) {
+      if (!(error instanceof SmartObjectMetricsUnavailableError)) {
+        throw error;
+      }
+      // Fall back to layer.bounds only when smartObjectMore metrics are unavailable.
+    }
+  }
+
   const layerBounds = layer.bounds;
+  if (!layerBounds) return;
   const layerWidth = layerBounds.right - layerBounds.left;
   const layerHeight = layerBounds.bottom - layerBounds.top;
+  if (layerWidth <= 0 || layerHeight <= 0) {
+    // Fully transparent layer has zero trimmed bounds; avoid NaN/Infinity transforms.
+    return;
+  }
 
   console.log(
     `[Layer] Region: ${region.width}x${region.height}, Layer: ${layerWidth}x${layerHeight}`,
   );
 
-  const regionRatio = region.width / region.height;
-  const layerRatio = layerWidth / layerHeight;
+  const scaleX = (region.width / layerWidth) * 100;
+  const scaleY = (region.height / layerHeight) * 100;
+  const uniformScale =
+    fitMode === "contain"
+      ? Math.min(scaleX, scaleY)
+      : Math.max(scaleX, scaleY);
+  const widthPct = fitMode === "exact" ? scaleX : uniformScale;
+  const heightPct = fitMode === "exact" ? scaleY : uniformScale;
 
-  let scale: number;
-  if (regionRatio > layerRatio) {
-    scale = (region.width / layerWidth) * 100;
-  } else {
-    scale = (region.height / layerHeight) * 100;
-  }
-
-  console.log(`[Layer] Scaling by: ${scale.toFixed(2)}%`);
+  console.log(`[Layer] Scaling by: ${widthPct.toFixed(2)}%x${heightPct.toFixed(2)}%`);
 
   const results = await action.batchPlay(
     [
@@ -403,8 +442,8 @@ async function resizeLayerToRegion(
           _enum: "quadCenterState",
           _value: "QCSAverage",
         },
-        width: { _unit: "percentUnit", _value: scale },
-        height: { _unit: "percentUnit", _value: scale },
+        width: { _unit: "percentUnit", _value: widthPct },
+        height: { _unit: "percentUnit", _value: heightPct },
         interfaceIconFrameDimmed: {
           _enum: "interpolationType",
           _value: "bicubicSmoother",
@@ -419,7 +458,7 @@ async function resizeLayerToRegion(
     fallbackMessage: "Failed to resize placed layer",
   });
 
-  await centerLayerToRegion(layer, region);
+  await centerLayerToRegion(layer as LayerBoundsLike, region);
 }
 
 interface PlacementTransactionOptions {
@@ -434,6 +473,8 @@ interface PlacementTransactionOptions {
   requireRevealMask?: boolean;
   deferRegionPlacement: boolean;
   finalizeBeforeCommit?: PlacedLayerFinalizer;
+  onMediaInspected?: (media: PlacedMediaInfo) => void;
+  isCancelled?: () => boolean;
   replaceLayerId?: number;
 }
 
@@ -452,9 +493,14 @@ async function executeImagePlacement(
     requireRevealMask,
     deferRegionPlacement,
     finalizeBeforeCommit,
+    onMediaInspected,
+    isCancelled,
     replaceLayerId,
   } = options;
 
+  if (isCancelled?.()) {
+    throw new Error("Cancelled");
+  }
   if (!imageUrl) {
     throw new Error("placeImageToSelection received undefined imageUrl");
   }
@@ -471,69 +517,101 @@ async function executeImagePlacement(
     String(imageUrl).substring(0, 50) + "...",
   );
 
+  let rawBytes: Uint8Array;
+  let mimeHint: string | undefined;
+  if (/^https?:\/\//i.test(imageUrl) || imageUrl.startsWith("blob:")) {
+    const fetched = await readImageBytes(imageUrl, { isCancelled });
+    rawBytes = new Uint8Array(fetched.data);
+    mimeHint = fetched.mimeType;
+  } else if (/^data:/i.test(imageUrl)) {
+    const parsed = parseAnyDataUrl(imageUrl);
+    if (!parsed) {
+      throw new Error("Unsupported data URL image encoding");
+    }
+    rawBytes = parsed.bytes;
+    mimeHint = parsed.mimeType;
+  } else {
+    rawBytes = new Uint8Array(base64ToArrayBuffer(imageUrl));
+  }
+  if (isCancelled?.()) {
+    throw new Error("Cancelled");
+  }
+  if (!rawBytes.byteLength) {
+    throw new Error("Image source is empty");
+  }
+
+  const { bytes: safeBytes, media } = prepareMediaBytesForPlacement(
+    rawBytes,
+    mimeHint,
+  );
+  onMediaInspected?.(media);
+
   const tempFolder = await fs.getTemporaryFolder();
-  const tempFileName = `gen_${Date.now()}.png`;
+  const tempFileName = `gen_${Date.now()}_${Math.random().toString(36).slice(2, 8)}.${media.extension}`;
   const tempFile = await tempFolder.createFile(tempFileName, {
     overwrite: true,
   });
   let createdLayerId: number | null = null;
 
   try {
-    if (imageUrl.startsWith("http") || imageUrl.startsWith("blob:")) {
-      const { data: buffer } = await readImageBytes(imageUrl);
-      await tempFile.write(buffer, { format: formats.binary });
-    } else {
-      let b64 = imageUrl;
-      if (imageUrl.startsWith("data:")) {
-        b64 = imageUrl.split(",")[1];
-      }
-      const buffer = base64ToArrayBuffer(b64);
-      await tempFile.write(buffer, { format: formats.binary });
-    }
+    const binaryBuffer =
+      safeBytes.byteOffset === 0 &&
+      safeBytes.byteLength === safeBytes.buffer.byteLength
+        ? safeBytes.buffer
+        : safeBytes.buffer.slice(
+            safeBytes.byteOffset,
+            safeBytes.byteOffset + safeBytes.byteLength,
+          );
+    await tempFile.write(binaryBuffer, { format: formats.binary });
 
     await runInModal(
       t("progress_placing_generated_image"),
       async (executionContext) => {
         const doc = getDocumentById(targetDocumentId);
         if (!doc) throw new Error("No active document");
-        if (app.activeDocument?.id !== doc.id) {
-          app.activeDocument = doc;
-        }
-        if (app.activeDocument?.id !== doc.id) {
-          throw new Error("Failed to activate target document");
-        }
+        const previousActiveDoc = app.activeDocument;
 
-        const history = getHistoryControl(executionContext);
-        const docLayers = doc.layers as unknown as readonly LayerNodeLike[];
-        const oldLayerToReplace =
-          replaceLayerId != null
-            ? findLayerById(docLayers, replaceLayerId)
-            : null;
-        if (replaceLayerId != null && !oldLayerToReplace) {
-          console.warn(
-            `[replaceLayerContent] Layer with ID ${replaceLayerId} not found, creating new layer`,
-          );
-        } else if (oldLayerToReplace) {
-          console.log(
-            `[replaceLayerContent] Replacing layer: ${oldLayerToReplace.name} (ID: ${replaceLayerId})`,
-          );
-        }
-
-        const existingLayerIds = collectLayerIds(docLayers);
-        const previousActiveLayerIds = new Set(
-          (doc.activeLayers ?? [])
-            .map((layer) => layer?.id)
-            .filter((id): id is number => typeof id === "number"),
-        );
-
-        const suspensionID = await history.suspendHistory({
-          documentID: doc.id,
-          name: t("history_place_generated_image"),
-        });
+        let history: HistoryControl | null = null;
+        let suspensionID: number | null = null;
         let historyClosed = false;
-
         try {
-          const fileToken = fs.createSessionToken(tempFile);
+          if (app.activeDocument?.id !== doc.id) {
+            app.activeDocument = doc;
+          }
+          if (app.activeDocument?.id !== doc.id) {
+            throw new Error("Failed to activate target document");
+          }
+
+          history = getHistoryControl(executionContext);
+          const docLayers = doc.layers as unknown as readonly LayerNodeLike[];
+          const oldLayerToReplace =
+            replaceLayerId != null
+              ? findLayerById(docLayers, replaceLayerId)
+              : null;
+          if (replaceLayerId != null && !oldLayerToReplace) {
+            console.warn(
+              `[replaceLayerContent] Layer with ID ${replaceLayerId} not found, creating new layer`,
+            );
+          } else if (oldLayerToReplace) {
+            console.log(
+              `[replaceLayerContent] Replacing layer: ${oldLayerToReplace.name} (ID: ${replaceLayerId})`,
+            );
+          }
+
+          const existingLayerIds = collectLayerIds(docLayers);
+          const previousActiveLayerIds = new Set(
+            (doc.activeLayers ?? [])
+              .map((layer) => layer?.id)
+              .filter((id): id is number => typeof id === "number"),
+          );
+
+          if (isCancelled?.()) throw new Error("Cancelled");
+          suspensionID = await history.suspendHistory({
+            documentID: doc.id,
+            name: t("history_place_generated_image"),
+          });
+
+          const fileToken = await fs.createSessionToken(tempFile);
 
           const placeResults = await action.batchPlay(
             [
@@ -544,7 +622,13 @@ async function executeImagePlacement(
                   _enum: "quadCenterState",
                   _value: "QCSAverage",
                 },
+                offset: {
+                  _obj: "offset",
+                  horizontal: { _unit: "pixelsUnit", _value: 0 },
+                  vertical: { _unit: "pixelsUnit", _value: 0 },
+                },
                 _isCommand: true,
+                _options: { dialogOptions: "dontDisplay" },
               },
             ],
             { synchronousExecution: true },
@@ -610,8 +694,10 @@ async function executeImagePlacement(
 
           if (selectionBounds && !deferRegionPlacement) {
             await resizeLayerToRegion(
-              newLayer as LayerBoundsLike,
+              currentDoc,
+              newLayer,
               selectionBounds,
+              chooseFitModeForMedia(media, selectionBounds),
             );
           }
 
@@ -640,7 +726,11 @@ async function executeImagePlacement(
               throw new Error("Erase reveal mask is missing or corrupted");
             }
           } else if (maskMode === "selection") {
-            await applySelectionMask(featherRadius);
+            // Skip transparencyEnum selection mask on transparent cutouts and vector
+            // Smart Objects so soft alpha edges are never double-multiplied or eroded.
+            if (!media.hasMeaningfulAlpha && !media.isVector) {
+              await applySelectionMask(featherRadius);
+            }
           } else if (maskMode === "hidden") {
             await applyHiddenMask();
           }
@@ -676,11 +766,12 @@ async function executeImagePlacement(
             );
           }
 
+          if (isCancelled?.()) throw new Error("Cancelled");
           await history.resumeHistory(suspensionID, true);
           historyClosed = true;
         } catch (innerError) {
           createdLayerId = null;
-          if (!historyClosed) {
+          if (history && suspensionID !== null && !historyClosed) {
             try {
               await history.resumeHistory(suspensionID, false);
               historyClosed = true;
@@ -692,6 +783,14 @@ async function executeImagePlacement(
             }
           }
           throw innerError;
+        } finally {
+          if (
+            previousActiveDoc &&
+            previousActiveDoc.id !== doc.id &&
+            app.documents.find((d) => d.id === previousActiveDoc.id)
+          ) {
+            app.activeDocument = previousActiveDoc;
+          }
         }
       },
     );
@@ -742,6 +841,8 @@ export async function placeImageToSelection(
     revealFromLayerId,
     revealMask: revealOptions?.revealMask,
     requireRevealMask: revealOptions?.requireRevealMask,
+    onMediaInspected: revealOptions?.onMediaInspected,
+    isCancelled: revealOptions?.isCancelled,
     deferRegionPlacement,
     finalizeBeforeCommit,
   });
@@ -773,6 +874,8 @@ export async function replaceLayerContent(
     revealFromLayerId: revealOptions?.revealFromLayerId,
     revealMask: revealOptions?.revealMask,
     requireRevealMask: revealOptions?.requireRevealMask,
+    onMediaInspected: revealOptions?.onMediaInspected,
+    isCancelled: revealOptions?.isCancelled,
     deferRegionPlacement,
     finalizeBeforeCommit,
     replaceLayerId: layerId,
@@ -792,24 +895,39 @@ export function layerExists(
   );
 }
 
-/** Apply the legacy cover + center placement after native-size registration
+/** Apply cover/contain/exact placement after native-size registration
  * pixels have been captured. */
 export async function fitLayerToRegion(
   layerId: number,
   region: Region,
   targetDocumentId?: number,
+  fitMode: SmartObjectFitMode = "cover",
 ): Promise<void> {
-  const doc = getDocumentById(targetDocumentId);
-  if (!doc) throw new Error("Target document is not open");
   await runInModal("Fit Generated Image To Selection", async () => {
-    if (app.activeDocument?.id !== doc.id) app.activeDocument = doc;
-    await selectLayerById(layerId);
-    const layer = findLayerById(
-      doc.layers as unknown as readonly LayerNodeLike[],
-      layerId,
-    );
-    if (!layer) throw new Error("Placed layer is not available");
-    await resizeLayerToRegion(layer as LayerBoundsLike, region);
+    const doc = getDocumentById(targetDocumentId);
+    if (!doc) throw new Error("Target document is not open");
+    const previous = app.activeDocument;
+    try {
+      if (app.activeDocument?.id !== doc.id) app.activeDocument = doc;
+      if (app.activeDocument?.id !== doc.id) {
+        throw new Error("Failed to activate target document");
+      }
+      await selectLayerById(layerId);
+      const layer = findLayerById(
+        doc.layers as unknown as readonly LayerNodeLike[],
+        layerId,
+      );
+      if (!layer) throw new Error("Placed layer is not available");
+      await resizeLayerToRegion(doc, layer, region, fitMode);
+    } finally {
+      if (
+        previous &&
+        previous.id !== doc.id &&
+        app.documents.find((d) => d.id === previous.id)
+      ) {
+        app.activeDocument = previous;
+      }
+    }
   });
 }
 
@@ -856,42 +974,60 @@ export async function transformLayerByRegistration(
   );
 
   await runInModal("Auto Align Generated Image", async () => {
-    if (app.activeDocument?.id !== doc.id) app.activeDocument = doc;
-    await selectLayerById(layerId);
-    // Keep offset directly inside `_obj: "transform"` instead of issuing a
-    // separate `_obj: "move"`: Photoshop's `move` snaps offsets to integer
-    // pixels (±0.5px error wall), whereas Smart Object `transform` preserves
-    // floating-point sub-pixel translation accurately.
-    const results = await action.batchPlay(
-      [
-        {
-          _obj: "transform",
-          _target: [{ _ref: "layer", _id: layerId }],
-          freeTransformCenterState: {
-            _enum: "quadCenterState",
-            _value: "QCSAverage",
+    const activeDoc = getDocumentById(targetDocumentId);
+    if (!activeDoc) throw new Error("Target document is not open");
+    const previous = app.activeDocument;
+    try {
+      if (app.activeDocument?.id !== activeDoc.id) {
+        app.activeDocument = activeDoc;
+      }
+      if (app.activeDocument?.id !== activeDoc.id) {
+        throw new Error("Failed to activate target document");
+      }
+      await selectLayerById(layerId);
+      // Keep offset directly inside `_obj: "transform"` instead of issuing a
+      // separate `_obj: "move"`: Photoshop's `move` snaps offsets to integer
+      // pixels (±0.5px error wall), whereas Smart Object `transform` preserves
+      // floating-point sub-pixel translation accurately.
+      const results = await action.batchPlay(
+        [
+          {
+            _obj: "transform",
+            _target: [{ _ref: "layer", _id: layerId }],
+            freeTransformCenterState: {
+              _enum: "quadCenterState",
+              _value: "QCSAverage",
+            },
+            offset: {
+              _obj: "offset",
+              horizontal: { _unit: "pixelsUnit", _value: offsetX },
+              vertical: { _unit: "pixelsUnit", _value: offsetY },
+            },
+            width: { _unit: "percentUnit", _value: scaleX * 100 },
+            height: { _unit: "percentUnit", _value: scaleY * 100 },
+            angle: { _unit: "angleUnit", _value: angle },
+            interfaceIconFrameDimmed: {
+              _enum: "interpolationType",
+              _value: "bicubicSmoother",
+            },
+            _isCommand: true,
           },
-          offset: {
-            _obj: "offset",
-            horizontal: { _unit: "pixelsUnit", _value: offsetX },
-            vertical: { _unit: "pixelsUnit", _value: offsetY },
-          },
-          width: { _unit: "percentUnit", _value: scaleX * 100 },
-          height: { _unit: "percentUnit", _value: scaleY * 100 },
-          angle: { _unit: "angleUnit", _value: angle },
-          interfaceIconFrameDimmed: {
-            _enum: "interpolationType",
-            _value: "bicubicSmoother",
-          },
-          _isCommand: true,
-        },
-      ],
-      { synchronousExecution: true },
-    );
-    assertBatchPlaySucceeded(results, {
-      expectedCount: 1,
-      fallbackMessage: "Failed to apply registration transform",
-    });
+        ],
+        { synchronousExecution: true },
+      );
+      assertBatchPlaySucceeded(results, {
+        expectedCount: 1,
+        fallbackMessage: "Failed to apply registration transform",
+      });
+    } finally {
+      if (
+        previous &&
+        previous.id !== activeDoc.id &&
+        app.documents.find((d) => d.id === previous.id)
+      ) {
+        app.activeDocument = previous;
+      }
+    }
   });
 }
 
@@ -905,62 +1041,76 @@ export async function applyPlacementMask(
   targetDocumentId?: number,
 ): Promise<void> {
   if (maskMode === "none" || maskMode === "auto") return;
-  const doc = getDocumentById(targetDocumentId);
-  if (!doc) throw new Error("Target document is not open");
   await runInModal("Apply Generated Image Mask", async () => {
-    if (app.activeDocument?.id !== doc.id) app.activeDocument = doc;
-    await selectLayerById(layerId);
-    if (maskMode === "hidden") {
-      await applyHiddenMask();
-      return;
-    }
-    const commands: BatchPlayCommand[] = [
-      {
-        _obj: "set",
-        _target: [{ _ref: "channel", _property: "selection" }],
-        to: {
-          _obj: "rectangle",
-          top: { _unit: "pixelsUnit", _value: region.top },
-          left: { _unit: "pixelsUnit", _value: region.left },
-          bottom: {
-            _unit: "pixelsUnit",
-            _value: region.top + region.height,
-          },
-          right: {
-            _unit: "pixelsUnit",
-            _value: region.left + region.width,
-          },
-        },
-        _isCommand: true,
-      },
-      ...(featherRadius > 0
-        ? [
-            {
-              _obj: "contract",
-              by: {
-                _unit: "pixelsUnit",
-                _value: featherRadius * 2,
-              },
-              selectionModifyEffectAtCanvasBounds: false,
-              _isCommand: true,
+    const doc = getDocumentById(targetDocumentId);
+    if (!doc) throw new Error("Target document is not open");
+    const previous = app.activeDocument;
+    try {
+      if (app.activeDocument?.id !== doc.id) app.activeDocument = doc;
+      if (app.activeDocument?.id !== doc.id) {
+        throw new Error("Failed to activate target document");
+      }
+      await selectLayerById(layerId);
+      if (maskMode === "hidden") {
+        await applyHiddenMask();
+        return;
+      }
+      const commands: BatchPlayCommand[] = [
+        {
+          _obj: "set",
+          _target: [{ _ref: "channel", _property: "selection" }],
+          to: {
+            _obj: "rectangle",
+            top: { _unit: "pixelsUnit", _value: region.top },
+            left: { _unit: "pixelsUnit", _value: region.left },
+            bottom: {
+              _unit: "pixelsUnit",
+              _value: region.top + region.height,
             },
-          ]
-        : []),
-      ...buildMaskAndFeatherCommands(featherRadius),
-      {
-        _obj: "set",
-        _target: [{ _ref: "channel", _property: "selection" }],
-        to: { _enum: "ordinal", _value: "none" },
-        _isCommand: true,
-      },
-    ];
-    const results = await action.batchPlay(commands, {
-      synchronousExecution: true,
-    });
-    assertBatchPlaySucceeded(results, {
-      expectedCount: commands.length,
-      fallbackMessage: "Failed to apply generated image mask",
-    });
+            right: {
+              _unit: "pixelsUnit",
+              _value: region.left + region.width,
+            },
+          },
+          _isCommand: true,
+        },
+        ...(featherRadius > 0
+          ? [
+              {
+                _obj: "contract",
+                by: {
+                  _unit: "pixelsUnit",
+                  _value: featherRadius * 2,
+                },
+                selectionModifyEffectAtCanvasBounds: false,
+                _isCommand: true,
+              },
+            ]
+          : []),
+        ...buildMaskAndFeatherCommands(featherRadius),
+        {
+          _obj: "set",
+          _target: [{ _ref: "channel", _property: "selection" }],
+          to: { _enum: "ordinal", _value: "none" },
+          _isCommand: true,
+        },
+      ];
+      const results = await action.batchPlay(commands, {
+        synchronousExecution: true,
+      });
+      assertBatchPlaySucceeded(results, {
+        expectedCount: commands.length,
+        fallbackMessage: "Failed to apply generated image mask",
+      });
+    } finally {
+      if (
+        previous &&
+        previous.id !== doc.id &&
+        app.documents.find((d) => d.id === previous.id)
+      ) {
+        app.activeDocument = previous;
+      }
+    }
   });
 }
 
@@ -973,22 +1123,34 @@ export async function setLayerVisibility(
   visible: boolean,
   documentId?: number,
 ): Promise<boolean> {
-  const doc = getDocumentById(documentId);
-  if (!doc) return false;
   let updated = false;
   await runInModal(
     visible ? "Show Result Layer" : "Hide Result Layer",
     async () => {
-      if (app.activeDocument?.id !== doc.id) {
-        app.activeDocument = doc;
+      const doc = getDocumentById(documentId);
+      if (!doc) return;
+      const previous = app.activeDocument;
+      try {
+        if (app.activeDocument?.id !== doc.id) {
+          app.activeDocument = doc;
+        }
+        if (app.activeDocument?.id !== doc.id) return;
+        const target = findLayerById(
+          doc.layers as unknown as readonly LayerNodeLike[] | undefined,
+          layerId,
+        );
+        if (!target) return;
+        target.visible = visible;
+        updated = true;
+      } finally {
+        if (
+          previous &&
+          previous.id !== doc.id &&
+          app.documents.find((d) => d.id === previous.id)
+        ) {
+          app.activeDocument = previous;
+        }
       }
-      const target = findLayerById(
-        doc.layers as unknown as readonly LayerNodeLike[] | undefined,
-        layerId,
-      );
-      if (!target) return;
-      target.visible = visible;
-      updated = true;
     },
   );
   return updated;

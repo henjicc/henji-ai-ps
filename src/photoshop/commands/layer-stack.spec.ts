@@ -173,6 +173,7 @@ describe("Photoshop layer stack import", () => {
       .mockReset()
       .mockImplementation(async (url: string) => ({ url }));
     mocks.target.width = 2000;
+    mocks.target.layers = [{ id: 4 }];
     mocks.target.activeLayers = [];
     mocks.fs.createSessionToken = undefined;
     for (const layer of mocks.imported)
@@ -184,7 +185,9 @@ describe("Photoshop layer stack import", () => {
     mocks.batchPlay.mockReset().mockImplementation(async (cmds: unknown[]) => {
       const cmd = cmds[0] as { _obj: string };
       if (cmd._obj === "placeEvent") {
-        mocks.target.activeLayers = [mocks.imported[placedCount++]];
+        const nextLayer = mocks.imported[placedCount++];
+        mocks.target.layers = [...mocks.target.layers, nextLayer];
+        mocks.target.activeLayers = [nextLayer];
         return [{}];
       }
       if (cmd._obj === "get") {
@@ -271,6 +274,63 @@ describe("Photoshop layer stack import", () => {
     ).rejects.toThrow("Cancelled");
     expect(mocks.history.resumeHistory).toHaveBeenCalledWith(99, false);
     expect(mocks.open).toHaveBeenCalledOnce();
+  });
+
+  it("supports custom dynamic groupName and full-canvas flat RGBA stacks (width=0, height=0)", async () => {
+    const flatStack: LayerStack = {
+      version: 1,
+      kind: "layer-stack",
+      primary: {
+        version: 1,
+        sourceOutputIndex: 0,
+        zIndex: 0,
+        role: "base",
+        name: "底图",
+        url: "https://example.test/nb3-base.png",
+        width: 0,
+        height: 0,
+        format: "png",
+      },
+      outputs: [
+        {
+          version: 1,
+          sourceOutputIndex: 0,
+          zIndex: 0,
+          role: "base",
+          name: "底图",
+          url: "https://example.test/nb3-base.png",
+          width: 0,
+          height: 0,
+          format: "png",
+        },
+        {
+          version: 1,
+          sourceOutputIndex: 1,
+          zIndex: 1,
+          role: "content",
+          name: "图层 1",
+          url: "https://example.test/nb3-fg.png",
+          width: 0,
+          height: 0,
+          format: "png",
+          boundingBox: { normalized: [0, 0, 1000, 1000] },
+        },
+      ],
+      metadata: {
+        colorSpace: "srgb",
+        alphaMode: "straight",
+        compositeOperation: "source-over",
+        order: "bottom-to-top",
+      },
+    };
+    await expect(
+      importLayerStack(flatStack, source, undefined, {
+        groupName: "Nano Banana 3 - 图层分离",
+      }),
+    ).resolves.toBe(90);
+    expect(mocks.target.createLayerGroup).toHaveBeenCalledWith({
+      name: "Nano Banana 3 - 图层分离",
+    });
   });
 });
 

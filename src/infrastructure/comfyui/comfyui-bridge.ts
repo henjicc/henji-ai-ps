@@ -86,6 +86,8 @@ interface CollectedOutputItem {
   blendMode?: ComfyBlendMode;
   opacity?: number;
   postProcess?: ComfyPostProcessMode;
+  format?: "png" | "svg";
+  hasAlpha?: boolean;
   width?: number;
   height?: number;
   remoteFile: {
@@ -102,6 +104,7 @@ const VALID_ROLES = new Set<ComfyOutputRole>([
   "ps_mask",
   "ps_selection",
   "layer_stack",
+  "svg_vector",
 ]);
 
 const VALID_BLENDS = new Set<ComfyBlendMode>([
@@ -624,7 +627,10 @@ function parseStructuredHenjiccOutput(
       : "";
   if (!filename) return null;
 
-  const subfolder = typeof entry.subfolder === "string" ? entry.subfolder : "";
+  const subfolder =
+    typeof entry.subfolder === "string"
+      ? entry.subfolder.replace(/\\/g, "/")
+      : "";
   const type = normalizeRemoteType(entry.type);
 
   const rawRole = entry.role ?? entry.output_mode ?? bindingFallback?.role;
@@ -633,12 +639,13 @@ function parseStructuredHenjiccOutput(
       ? (rawRole as ComfyOutputRole)
       : "generated_layer";
 
-  const rawLayerName =
-    entry.layerName ?? entry.layer_name ?? bindingFallback?.layerName;
-  const layerName =
-    typeof rawLayerName === "string" && rawLayerName.trim()
-      ? rawLayerName.trim()
-      : undefined;
+  const layerName = [
+    entry.layerName,
+    entry.layer_name,
+    bindingFallback?.layerName,
+  ]
+    .find((v): v is string => typeof v === "string" && v.trim().length > 0)
+    ?.trim();
 
   const rawBlend =
     entry.blendMode ?? entry.blend_mode ?? bindingFallback?.blendMode;
@@ -669,6 +676,20 @@ function parseStructuredHenjiccOutput(
     typeof entry.height === "number" && entry.height > 0
       ? Math.round(entry.height)
       : undefined;
+  const format: "png" | "svg" | undefined =
+    entry.format === "svg" ||
+    role === "svg_vector" ||
+    filename.toLowerCase().endsWith(".svg")
+      ? "svg"
+      : entry.format === "png"
+        ? "png"
+        : undefined;
+  const hasAlpha =
+    typeof entry.hasAlpha === "boolean"
+      ? entry.hasAlpha
+      : format === "svg"
+        ? true
+        : undefined;
 
   return {
     nodeId,
@@ -677,6 +698,8 @@ function parseStructuredHenjiccOutput(
     ...(blendMode ? { blendMode } : {}),
     ...(opacity !== undefined ? { opacity } : {}),
     ...(postProcess ? { postProcess } : {}),
+    ...(format ? { format } : {}),
+    ...(hasAlpha !== undefined ? { hasAlpha } : {}),
     ...(width ? { width } : {}),
     ...(height ? { height } : {}),
     remoteFile: { filename, subfolder, type },
@@ -720,17 +743,25 @@ export function collectOutputsFromHistory(
 
   if (structured.length > 0) return structured;
 
-  // 2. Fallback: map declared `outputBindings` onto vanilla `images` / `gifs`
+  const collectNodeOutputFiles = (
+    nodeOut: Record<string, unknown>,
+  ): Array<{ filename?: unknown; subfolder?: unknown; type?: unknown }> => [
+    ...(Array.isArray(nodeOut.images) ? nodeOut.images : []),
+    ...(Array.isArray(nodeOut.gifs) ? nodeOut.gifs : []),
+    ...(Array.isArray(nodeOut.svgs) ? nodeOut.svgs : []),
+  ];
+
+  // 2. Fallback: map declared `outputBindings` onto vanilla `images` / `gifs` / `svgs`
   const mapped: CollectedOutputItem[] = [];
   for (const binding of outputBindings) {
     const nodeOut = historyOutputs[binding.nodeId];
     if (!nodeOut) continue;
-    const files = [
-      ...(Array.isArray(nodeOut.images) ? nodeOut.images : []),
-      ...(Array.isArray(nodeOut.gifs) ? nodeOut.gifs : []),
-    ];
+    const files = collectNodeOutputFiles(nodeOut as Record<string, unknown>);
     for (const file of files) {
       if (!file || typeof file.filename !== "string" || !file.filename) continue;
+      const isSvg =
+        binding.role === "svg_vector" ||
+        file.filename.toLowerCase().endsWith(".svg");
       mapped.push({
         nodeId: binding.nodeId,
         role: binding.role,
@@ -738,9 +769,13 @@ export function collectOutputsFromHistory(
         ...(binding.blendMode ? { blendMode: binding.blendMode } : {}),
         ...(binding.opacity !== undefined ? { opacity: binding.opacity } : {}),
         ...(binding.postProcess ? { postProcess: binding.postProcess } : {}),
+        ...(isSvg ? { format: "svg", hasAlpha: true } : {}),
         remoteFile: {
           filename: file.filename,
-          subfolder: file.subfolder ?? "",
+          subfolder:
+            typeof file.subfolder === "string"
+              ? file.subfolder.replace(/\\/g, "/")
+              : "",
           type: normalizeRemoteType(file.type),
         },
       });
@@ -749,23 +784,25 @@ export function collectOutputsFromHistory(
 
   if (mapped.length > 0) return mapped;
 
-  // 3. Final fallback: collect any `images` / `gifs` across all history output nodes
+  // 3. Final fallback: collect any `images` / `gifs` / `svgs` across all history output nodes
   const fallbackAll: CollectedOutputItem[] = [];
   for (const nodeId of Object.keys(historyOutputs).sort()) {
     const nodeOut = historyOutputs[nodeId];
     if (!nodeOut) continue;
-    const files = [
-      ...(Array.isArray(nodeOut.images) ? nodeOut.images : []),
-      ...(Array.isArray(nodeOut.gifs) ? nodeOut.gifs : []),
-    ];
+    const files = collectNodeOutputFiles(nodeOut as Record<string, unknown>);
     for (const file of files) {
       if (!file || typeof file.filename !== "string" || !file.filename) continue;
+      const isSvg = file.filename.toLowerCase().endsWith(".svg");
       fallbackAll.push({
         nodeId,
-        role: "generated_layer",
+        role: isSvg ? "svg_vector" : "generated_layer",
+        ...(isSvg ? { format: "svg", hasAlpha: true } : {}),
         remoteFile: {
           filename: file.filename,
-          subfolder: file.subfolder ?? "",
+          subfolder:
+            typeof file.subfolder === "string"
+              ? file.subfolder.replace(/\\/g, "/")
+              : "",
           type: normalizeRemoteType(file.type),
         },
       });
@@ -879,6 +916,7 @@ export class ComfyUiGenerationBridge {
     items: CollectedOutputItem[],
     isCancelled?: CancelCheck,
     onLiveUpdate?: (state: ComfyLiveTaskState) => void,
+    caps?: ComfyCapabilities,
   ): Promise<{ resultUrls: string[]; outputs: ComfyOutputArtifact[] }> {
     if (items.length === 0) {
       throw new ComfyClientError(
@@ -900,21 +938,46 @@ export class ComfyUiGenerationBridge {
         subfolder: item.remoteFile.subfolder,
         type: item.remoteFile.type,
       };
+      const isSvg =
+        item.role === "svg_vector" ||
+        item.format === "svg" ||
+        item.remoteFile.filename.toLowerCase().endsWith(".svg");
       const downloaded = await this.client.downloadOutput(config, fileRef, {
         isCancelled,
+        ...(isSvg ? { svg: true } : {}),
+        ...(caps ? { caps } : {}),
       });
+
+      const resolvedFormat: "png" | "svg" | undefined =
+        downloaded.mimeType === "image/svg+xml"
+          ? "svg"
+          : item.format;
+      const resolvedRole: ComfyOutputRole =
+        resolvedFormat === "svg" && item.role === "generated_layer"
+          ? "svg_vector"
+          : item.role;
 
       resultUrls.push(downloaded.dataUrl);
       outputs.push({
         nodeId: item.nodeId,
         resultIndex: i,
-        role: item.role,
+        role: resolvedRole,
         ...(item.layerName ? { layerName: item.layerName } : {}),
         ...(item.blendMode ? { blendMode: item.blendMode } : {}),
         ...(item.opacity !== undefined ? { opacity: item.opacity } : {}),
         ...(item.postProcess ? { postProcess: item.postProcess } : {}),
-        ...(item.width ? { width: item.width } : {}),
-        ...(item.height ? { height: item.height } : {}),
+        ...(resolvedFormat ? { format: resolvedFormat } : {}),
+        ...(item.hasAlpha !== undefined
+          ? { hasAlpha: item.hasAlpha }
+          : resolvedFormat === "svg"
+            ? { hasAlpha: true }
+            : {}),
+        ...(item.width ?? downloaded.width
+          ? { width: item.width ?? downloaded.width }
+          : {}),
+        ...(item.height ?? downloaded.height
+          ? { height: item.height ?? downloaded.height }
+          : {}),
         remoteFile: { ...item.remoteFile },
       });
     }
@@ -1135,6 +1198,7 @@ export class ComfyUiGenerationBridge {
       collected,
       isCancelled,
       onLiveUpdate,
+      caps,
     );
 
     return {
@@ -1149,7 +1213,13 @@ export class ComfyUiGenerationBridge {
    * Verifies endpoint/token fingerprint and NEVER resubmits `/prompt`.
    */
   async resume(request: ComfyResumeRequest): Promise<ComfyExecutionResult> {
-    const { checkpoint, config, isCancelled, onLiveUpdate } = request;
+    const {
+      checkpoint,
+      config,
+      capabilities,
+      isCancelled,
+      onLiveUpdate,
+    } = request;
     this.assertNotCancelled(isCancelled);
 
     if (checkpoint.engine !== "comfyui") {
@@ -1182,6 +1252,16 @@ export class ComfyUiGenerationBridge {
       );
     }
 
+    let caps = capabilities;
+    if (!caps) {
+      try {
+        caps = await this.client.probeCapabilities(config, { isCancelled });
+      } catch {
+        // Best-effort probe on cold restart; fall back gracefully if unavailable.
+        caps = undefined;
+      }
+    }
+
     const outputBindings = parseCheckpointOutputBindings(
       checkpoint.params?.outputs,
     );
@@ -1209,6 +1289,7 @@ export class ComfyUiGenerationBridge {
         collected,
         isCancelled,
         onLiveUpdate,
+        caps,
       );
       return { promptId, resultUrls, outputs };
     }
@@ -1234,6 +1315,7 @@ export class ComfyUiGenerationBridge {
           collected,
           isCancelled,
           onLiveUpdate,
+          caps,
         );
         return { promptId, resultUrls, outputs };
       }
@@ -1248,16 +1330,27 @@ export class ComfyUiGenerationBridge {
       phase: runningIds.has(promptId) ? "executing" : "queued",
     });
 
-    const completedHistory = await this.client.watchExecution(
-      config,
-      promptId,
-      clientId,
-      {
-        isCancelled,
-        timeoutMs: request.timeoutMs,
-        onState: onLiveUpdate,
-      },
-    );
+    let completedHistory: ComfyHistoryEntry;
+    try {
+      completedHistory = await this.client.watchExecution(
+        config,
+        promptId,
+        clientId,
+        {
+          isCancelled,
+          timeoutMs: request.timeoutMs,
+          onState: onLiveUpdate,
+        },
+      );
+    } catch (error) {
+      if (
+        isCancelled?.() ||
+        (error instanceof ComfyClientError && error.code === "cancelled")
+      ) {
+        await this.client.cancelPrompt(config, promptId, caps).catch(() => {});
+      }
+      throw error;
+    }
 
     const collected = collectOutputsFromHistory(
       completedHistory,
@@ -1268,6 +1361,7 @@ export class ComfyUiGenerationBridge {
       collected,
       isCancelled,
       onLiveUpdate,
+      caps,
     );
 
     return { promptId, resultUrls, outputs };

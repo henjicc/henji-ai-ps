@@ -53,6 +53,12 @@ export function getEffectiveModelSettings(
     ...model.capabilities,
     ...channel?.capabilities,
   };
+  const resolvedPromptOptional = isEditMode
+    ? (capabilities.promptOptionalEdit ?? capabilities.promptOptional)
+    : (capabilities.promptOptionalGenerate ?? capabilities.promptOptional);
+  if (resolvedPromptOptional !== undefined) {
+    capabilities.promptOptional = Boolean(resolvedPromptOptional);
+  }
   const refImagesEnabled = isEditMode
     ? Boolean(capabilities.ref_images)
     : Boolean(

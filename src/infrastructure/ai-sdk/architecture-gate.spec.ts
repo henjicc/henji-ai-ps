@@ -42,7 +42,7 @@ function assertExactCoverage(
 }
 
 describe("SDK-only product architecture gate", () => {
-  it("covers all 82 generation models and three erase tools and seven upscale models exactly once", () => {
+  it("covers all 86 generation models and three erase tools and seven upscale models exactly once", () => {
     const bindings = listSdkGenerationBindings();
     const generationIds = MODELS.map((model) => model.id);
     const eraseIds = ERASE_MODELS.map((model) => model.id);
@@ -61,9 +61,9 @@ describe("SDK-only product architecture gate", () => {
         bindings.map((binding) => binding.legacyModelId),
       ),
     ).not.toThrow();
-    expect(generationIds).toHaveLength(82);
+    expect(generationIds).toHaveLength(86);
     expect(eraseIds).toHaveLength(3);
-    expect(bindings).toHaveLength(92);
+    expect(bindings).toHaveLength(96);
     expect(() =>
       assertExactCoverage(generationIds, generationBindings),
     ).not.toThrow();
@@ -83,7 +83,9 @@ describe("SDK-only product architecture gate", () => {
     expect(SDK_LAYER_MODELS.map((item) => item.sdkModelId).sort()).toEqual([
       "apimart-seedream-5.0-pro",
       "apimart-seedream-5.5",
+      "fal-ai-nano-banana-3",
       "fal-ai-seedream-5.5",
+      "kie-nano-banana-3",
       "kie-seedream-5.0-flash",
       "kie-seedream-5.0-pro",
       "kie-seedream-5.5",

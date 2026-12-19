@@ -73,6 +73,10 @@ const GENERATION_IDS = [
   "fal-ai-ideogram-4.6",
   "fal-ai-krea-3",
   "fal-ai-recraft-v4.1-flash-v2",
+  "fal-ai-unlimited-svg",
+  "fal-ai-recraft-vectorize-pro",
+  "fal-ai-recraft-v4.1-vector",
+  "fal-ai-ideogram-vector",
   "grsai-gpt-image-2.6",
   "grsai-nano-banana-2.1",
   "grsai-nano-banana-3",
@@ -100,7 +104,7 @@ const ERASE_IDS = [
 ] as const;
 
 describe("Photoshop SDK application profile", () => {
-  it("discovers only the 82 selected image generation capabilities", () => {
+  it("discovers only the 86 selected image generation capabilities", () => {
     expect(PHOTOSHOP_GENERATION_CAPABILITIES.map((item) => item.id)).toEqual(
       GENERATION_IDS,
     );
@@ -134,7 +138,7 @@ describe("Photoshop SDK application profile", () => {
     }
   });
 
-  it("builds a modular client with only the 92 explicitly imported models", () => {
+  it("builds a modular client with only the 96 explicitly imported models", () => {
     const client = createPhotoshopGenerationClient(
       createUxpRuntimeContext({
         fetcher: async () => {
@@ -147,7 +151,7 @@ describe("Photoshop SDK application profile", () => {
       }),
     );
 
-    expect(PHOTOSHOP_SDK_PACKS).toHaveLength(92);
+    expect(PHOTOSHOP_SDK_PACKS).toHaveLength(96);
     expect(client.catalog.list().map((model) => model.meta.id)).toEqual([
       ...GENERATION_IDS,
       ...ERASE_IDS,

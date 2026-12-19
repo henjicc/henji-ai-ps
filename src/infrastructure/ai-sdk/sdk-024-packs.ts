@@ -15,7 +15,7 @@ import { pack as apimartWan27ImagePack } from "@henjicc/ai-sdk/models/apimart/wa
 import { pack as apimartHyImage35PreviewPack } from "@henjicc/ai-sdk/models/apimart/hy-image-3.5-preview";
 import { pack as apimartMuseImagePack } from "@henjicc/ai-sdk/models/apimart/muse-image";
 
-// Fal (12)
+// Fal (16)
 import { pack as falGptImage26Pack } from "@henjicc/ai-sdk/models/fal/gpt-image-2.6";
 import { pack as falNanoBanana21Pack } from "@henjicc/ai-sdk/models/fal/nano-banana-2.1";
 import { pack as falNanoBanana3Pack } from "@henjicc/ai-sdk/models/fal/nano-banana-3";
@@ -28,6 +28,10 @@ import { pack as falMaiImage27Pack } from "@henjicc/ai-sdk/models/fal/mai-image-
 import { pack as falIdeogram46Pack } from "@henjicc/ai-sdk/models/fal/ideogram-4.6";
 import { pack as falKrea3Pack } from "@henjicc/ai-sdk/models/fal/krea-3";
 import { pack as falRecraftV41FlashV2Pack } from "@henjicc/ai-sdk/models/fal/recraft-v4.1-flash-v2";
+import { pack as falUnlimitedSvgPack } from "@henjicc/ai-sdk/models/fal/unlimited-svg";
+import { pack as falRecraftVectorizeProPack } from "@henjicc/ai-sdk/models/fal/recraft-vectorize-pro";
+import { pack as falRecraftV41VectorPack } from "@henjicc/ai-sdk/models/fal/recraft-v4.1-vector";
+import { pack as falIdeogramVectorPack } from "@henjicc/ai-sdk/models/fal/ideogram-vector";
 
 // Grsai (3)
 import { pack as grsaiGptImage26Pack } from "@henjicc/ai-sdk/models/grsai/gpt-image-2.6";
@@ -83,6 +87,10 @@ export const SDK_024_PACK_MAP = {
   falIdeogram46Pack,
   falKrea3Pack,
   falRecraftV41FlashV2Pack,
+  falUnlimitedSvgPack,
+  falRecraftVectorizeProPack,
+  falRecraftV41VectorPack,
+  falIdeogramVectorPack,
   grsaiGptImage26Pack,
   grsaiNanoBanana21Pack,
   grsaiNanoBanana3Pack,
@@ -129,6 +137,10 @@ export const SDK_024_GENERATION_PACKS = [
   falIdeogram46Pack,
   falKrea3Pack,
   falRecraftV41FlashV2Pack,
+  falUnlimitedSvgPack,
+  falRecraftVectorizeProPack,
+  falRecraftV41VectorPack,
+  falIdeogramVectorPack,
   grsaiGptImage26Pack,
   grsaiNanoBanana21Pack,
   grsaiNanoBanana3Pack,

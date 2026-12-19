@@ -92,6 +92,9 @@ export interface ModelCapabilities {
   generate?: boolean;
   /** When true, submitting with an empty prompt is permitted (e.g. ComfyUI workflows without prompt inputs). */
   promptOptional?: boolean;
+  /** Mode-specific overrides for `promptOptional` resolved by `getEffectiveModelSettings`. */
+  promptOptionalEdit?: boolean;
+  promptOptionalGenerate?: boolean;
   [key: string]: boolean | number | undefined;
 }
 

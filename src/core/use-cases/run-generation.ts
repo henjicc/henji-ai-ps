@@ -35,7 +35,6 @@ import {
 } from "../registration";
 import {
   getEffectiveModelSettings,
-  resolveEffectiveResolution,
   validateReferenceImageCount,
 } from "../models/model-channel";
 import {
@@ -57,26 +56,10 @@ import {
 } from "../../infrastructure/comfyui";
 import { useTaskLiveStore } from "../../store/task-live-store";
 import {
-  initModelUiControlValues,
-  normalizeModelUiControlValues,
-  type ModelUiControlValues,
+  collectModelOptions,
+  type GenControls,
 } from "../models/model-ui-controls";
-
-/** Capability-driven control values collected from the panel UI. */
-export interface GenControls {
-  channel?: string;
-  optimizePrompt?: string;
-  autoSizeMode?: "2K" | "4K" | null;
-  resolution?: string;
-  qualityHigh?: boolean;
-  qualitySelect?: string;
-  negativePrompt?: string;
-  steps?: number;
-  maxSize?: number;
-  googleSearch?: boolean;
-  quantity?: number;
-  modelParams?: ModelUiControlValues;
-}
+export { collectModelOptions, type GenControls };
 
 export interface RunGenerationInput {
   onPrepared?: (
@@ -117,65 +100,6 @@ export interface GenerationResult {
   registrationReference: RegistrationFrame | null;
   comfyToolResult?: ComfyToolTaskResult;
   revealMask?: EraseRevealMask | null;
-}
-
-/** Build model-specific options from capabilities + UI control values. */
-export function collectModelOptions(
-  model: Model,
-  controls: GenControls,
-  isEditMode = false,
-  hasImageInputs = isEditMode,
-): Partial<GenerateOptions> {
-  const settings = getEffectiveModelSettings(
-    model,
-    controls.channel,
-    isEditMode,
-  );
-  const caps = settings.capabilities;
-  const defaults = settings.defaultParams;
-  const out: Partial<GenerateOptions> = {};
-
-  if (settings.channel) out.channel = settings.channel.id;
-
-  if (caps.optimize_prompt)
-    out.optimizePrompt = controls.optimizePrompt || "disabled";
-  if (caps.negative_prompt) out.negativePrompt = controls.negativePrompt || "";
-  if (caps.steps) out.steps = Number(controls.steps ?? 30);
-  if (caps.max_size_input) out.maxSize = Number(controls.maxSize ?? 2048);
-  if (caps.resolution) {
-    out.resolution =
-      resolveEffectiveResolution(settings, controls.resolution) ||
-      (defaults.resolution as string) ||
-      "2K";
-  }
-  if (caps.quality) out.quality = controls.qualityHigh ? "high" : "basic";
-  if (caps.quality_select) {
-    const requestedQuality = controls.qualitySelect;
-    const validQuality =
-      requestedQuality &&
-      (!settings.qualityOptions?.length ||
-        settings.qualityOptions.includes(requestedQuality))
-        ? requestedQuality
-        : (defaults.quality as string) ||
-          settings.qualityOptions?.[0] ||
-          "auto";
-    out.quality = validQuality;
-  }
-  if (caps.google_search) out.googleSearch = Boolean(controls.googleSearch);
-
-  if (model.uiControls?.length) {
-    const context = { isEditMode, hasImageInputs };
-    Object.assign(
-      out,
-      normalizeModelUiControlValues(
-        model,
-        controls.modelParams || initModelUiControlValues(model, context),
-        context,
-      ),
-    );
-  }
-
-  return out;
 }
 
 /**

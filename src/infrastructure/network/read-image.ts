@@ -46,7 +46,8 @@ export async function readImageBytes(
         throw new Error("Invalid image size");
       return {
         data,
-        mimeType: response.headers.get("content-type")?.split(";")[0],
+        mimeType: response.headers.get("content-type")?.split(";")[0]?.trim(),
+        finalUrl: response.url || url,
       };
     };
     return await Promise.race([download(), interrupted]);

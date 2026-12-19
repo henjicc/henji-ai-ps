@@ -91,7 +91,11 @@ export async function placeUpscaleResult(
           return { width: placed.nativeWidth, height: placed.nativeHeight };
         } catch (placeErr) {
           if (suspension !== undefined) {
-            await history.resumeHistory(suspension, false);
+            try {
+              await history.resumeHistory(suspension, false);
+            } catch {
+              // Preserve the original failure when rollback fails.
+            }
             suspension = undefined;
           }
           if (
@@ -166,11 +170,26 @@ export async function placeUpscaleResult(
         return dimensions;
       } finally {
         if (!success) {
-          if (suspension !== undefined)
-            await history.resumeHistory(suspension, false);
-          if (outputDocument) await outputDocument.closeWithoutSaving();
+          if (suspension !== undefined) {
+            try {
+              await history.resumeHistory(suspension, false);
+            } catch {
+              // Keep subsequent cleanup steps running.
+            }
+          }
+          if (outputDocument) {
+            try {
+              await outputDocument.closeWithoutSaving();
+            } catch {
+              // Keep closing the temp source document below.
+            }
+          }
         }
-        await image.closeWithoutSaving();
+        try {
+          await image.closeWithoutSaving();
+        } catch {
+          // Best-effort cleanup of opened temp image.
+        }
         const next = success ? (outputDocument ?? target) : previous;
         if (next && app.documents.find((doc) => doc.id === next.id))
           app.activeDocument = next;

@@ -8,6 +8,7 @@ import {
 } from "react";
 import { Crop, Plus, Trash2, X } from "lucide-react";
 import { t } from "../../i18n";
+import { isSvgUrlHint } from "../../core/media/svg-sanitize";
 import { rpc, showToast } from "../../webview-bridge/client";
 import type { ReferenceImageItem } from "./prompt-editor/types";
 import { PsButton, PsLightbox, PsTooltip } from "./ui";
@@ -28,7 +29,14 @@ export function createRefImageId(): string {
   return `ref_${++refIdCounter}_${Date.now().toString(36)}`;
 }
 
+function isSvgFile(file: File): boolean {
+  return (
+    file.type.toLowerCase() === "image/svg+xml" || /\.svg$/i.test(file.name)
+  );
+}
+
 function isImageFile(file: File): boolean {
+  if (isSvgFile(file)) return false;
   return file.type.startsWith("image/") || IMAGE_EXT_RE.test(file.name);
 }
 
@@ -144,7 +152,11 @@ export function ReferenceImagesView({
 
   const appendImageFiles = useCallback(
     async (files: File[]) => {
+      const hasSvg = files.some(isSvgFile);
       const imageFiles = files.filter(isImageFile);
+      if (hasSvg) {
+        showToast(t("toast_svg_ref_not_supported"), "error");
+      }
       if (imageFiles.length === 0) return;
       const remaining = Math.max(0, maxImages - images.length);
       if (remaining <= 0) {
@@ -152,10 +164,15 @@ export function ReferenceImagesView({
         return;
       }
       const picked = imageFiles.slice(0, remaining);
+      let skippedSvgUrl = false;
       const loaded = await Promise.all(
         picked.map(async (file): Promise<ReferenceImageItem | null> => {
           const url = await readFileAsDataUrl(file);
           if (!url) return null;
+          if (isSvgUrlHint(url)) {
+            skippedSvgUrl = true;
+            return null;
+          }
           return {
             id: createRefImageId(),
             url,
@@ -163,6 +180,9 @@ export function ReferenceImagesView({
           };
         }),
       );
+      if (skippedSvgUrl && !hasSvg) {
+        showToast(t("toast_svg_ref_not_supported"), "error");
+      }
       const valid = loaded.filter(
         (item): item is ReferenceImageItem => item !== null,
       );

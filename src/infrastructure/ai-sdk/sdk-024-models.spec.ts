@@ -32,15 +32,15 @@ function containsImageOrder(body: unknown, expected: readonly string[]): boolean
   return secondIdx > firstIdx;
 }
 
-describe("SDK 0.24.0 newly integrated 45 models (4.4)", () => {
+describe("SDK 0.24.0 newly integrated 47 models (4.4)", () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.restoreAllMocks();
   });
 
-  it("registers all 43 new generation/edit models with unique IDs and valid SDK builders for generate and edit modes", async () => {
-    expect(SDK_024_ENTRIES).toHaveLength(43);
-    expect(new Set(SDK_024_ENTRIES.map((e) => e.id)).size).toBe(43);
+  it("registers all 47 new generation/edit models with unique IDs and valid SDK builders for generate and edit modes", async () => {
+    expect(SDK_024_ENTRIES).toHaveLength(47);
+    expect(new Set(SDK_024_ENTRIES.map((e) => e.id)).size).toBe(47);
 
     for (const entry of SDK_024_ENTRIES) {
       const manifest = getManifestEntryById(entry.id);
@@ -168,11 +168,13 @@ describe("SDK 0.24.0 newly integrated 45 models (4.4)", () => {
     expect(flareRatios.length).toBeGreaterThan(economyRatios.length);
   });
 
-  it("discovers all 9 structured layer-decomposition models and builds layer-decomposition params cleanly", async () => {
+  it("discovers all 11 layer-decomposition models (9 structured + 2 flat-rgba) and builds layer-decomposition params cleanly", async () => {
     expect(SDK_LAYER_MODELS.map((item) => item.sdkModelId).sort()).toEqual([
       "apimart-seedream-5.0-pro",
       "apimart-seedream-5.5",
+      "fal-ai-nano-banana-3",
       "fal-ai-seedream-5.5",
+      "kie-nano-banana-3",
       "kie-seedream-5.0-flash",
       "kie-seedream-5.0-pro",
       "kie-seedream-5.5",
@@ -184,6 +186,8 @@ describe("SDK 0.24.0 newly integrated 45 models (4.4)", () => {
     for (const legacyId of [
       "apimart-seedream-5-5",
       "fal-seedream-5-5",
+      "fal-nano-banana-3",
+      "kie-nano-banana-3",
       "kie-seedream-5-5",
       "kie-seedream-5-0-flash",
       "volcengine-seedream-5-5",
@@ -340,5 +344,109 @@ describe("SDK 0.24.0 newly integrated 45 models (4.4)", () => {
         bridge.dispose();
       }
     }
+  });
+
+  it("handles vector models mode-aware prompt/refs/sizes and prevents stale SVG state from hiding raster controls", async () => {
+    const { getEffectiveModelSettings } = await import(
+      "../../core/models/model-channel"
+    );
+    const { getVisibleModelUiControls } = await import(
+      "../../core/models/model-ui-controls"
+    );
+
+    // Ideogram Vector: Edit mode is image-to-vector (prompt optional, no refs, no aspect_ratio)
+    // Generate mode is text-to-vector (prompt required, up to 4 style refs)
+    const ideogram = SDK_024_ENTRIES.find(
+      (item) => item.id === "fal-ideogram-vector",
+    )!.model;
+    const editSettings = getEffectiveModelSettings(ideogram, undefined, true);
+    const genSettings = getEffectiveModelSettings(ideogram, undefined, false);
+    expect(editSettings.capabilities.promptOptional).toBe(true);
+    expect(editSettings.refImagesEnabled).toBe(false);
+    expect(genSettings.capabilities.promptOptional).toBe(false);
+    expect(genSettings.refImagesEnabled).toBe(true);
+    expect(genSettings.maxRefImages).toBe(4);
+    expect(ideogram.capabilities.forceRatioLimit).toBe(false);
+
+    const ideogramEditPayload = ideogram.createPayload({
+      prompt: "",
+      width: 1024,
+      height: 1024,
+      isEditMode: true,
+      selectionImage: SEL_IMG,
+    });
+    expect(ideogramEditPayload._sdkParams?.falIdeogramVectorMode).toBe(
+      "image-to-vector",
+    );
+    expect(
+      ideogramEditPayload._sdkParams?.falIdeogramVectorAspectRatio,
+    ).toBeUndefined();
+
+    const ideogramGenPayload = ideogram.createPayload({
+      prompt: "minimal logo",
+      width: 1024,
+      height: 1024,
+      isEditMode: false,
+      referenceImages: [REF_IMG],
+    });
+    expect(ideogramGenPayload._sdkParams?.falIdeogramVectorMode).toBe(
+      "text-to-vector",
+    );
+
+    // Recraft V4.1 Vector respects explicit resolvedAspectRatio
+    const recraftVec = SDK_024_ENTRIES.find(
+      (item) => item.id === "fal-recraft-v4-1-vector",
+    )!.model;
+    const recraftPayload = recraftVec.createPayload({
+      prompt: "badge",
+      width: 1024,
+      height: 1024,
+      isEditMode: false,
+      resolvedAspectRatio: "16:9",
+    });
+    expect(recraftPayload._sdkParams?.falRecraftV41VectorSize).toBe(
+      "landscape_16_9",
+    );
+
+    // Recraft Vectorize Pro caps input capture to 4000px
+    const recraftVecPro = SDK_024_ENTRIES.find(
+      (item) => item.id === "fal-recraft-vectorize-pro",
+    )!.model;
+    expect(recraftVecPro.maxInputImageDimension).toBe(4000);
+
+    // APIMart Nano Banana 3 hides nbOutput in ext channel and clamps task to generate
+    const apimartNb3 = SDK_024_ENTRIES.find(
+      (item) => item.id === "apimart-nano-banana-3",
+    )!.model;
+    const nb3ExtControls = getVisibleModelUiControls(
+      apimartNb3,
+      "advanced",
+      { nbChannel: "ext", nbOutput: "svg", nbBackground: "auto" },
+      { isEditMode: false, hasImageInputs: false },
+    );
+    expect(nb3ExtControls.map((c) => c.id)).not.toContain("nbOutput");
+    expect(nb3ExtControls.map((c) => c.id)).toContain("nbBackground");
+    const nb3ExtPayload = apimartNb3.createPayload({
+      prompt: "icon",
+      width: 1024,
+      height: 1024,
+      isEditMode: false,
+      nbChannel: "ext",
+      nbOutput: "svg",
+    });
+    expect(nb3ExtPayload._sdkParams?.apimartNanoBanana3Task).toBe("generate");
+
+    // GPT Image 2.6: stale hidden gptOutput="svg" must NOT hide gptBackground in Edit mode
+    const falGpt = SDK_024_ENTRIES.find(
+      (item) => item.id === "fal-gpt-image-2-6",
+    )!.model;
+    const gptEditAdvanced = getVisibleModelUiControls(
+      falGpt,
+      "advanced",
+      { gptOutput: "svg", gptBackground: "auto", gptCount: 1 },
+      { isEditMode: true, hasImageInputs: true },
+    );
+    expect(gptEditAdvanced.map((c) => c.id)).toContain("gptBackground");
+    expect(gptEditAdvanced.map((c) => c.id)).toContain("gptCount");
   });
 });

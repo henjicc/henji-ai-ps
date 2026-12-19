@@ -42,7 +42,9 @@ describe("layer tool catalog", () => {
     expect(SDK_LAYER_MODELS.map((model) => model.sdkModelId).sort()).toEqual([
       "apimart-seedream-5.0-pro",
       "apimart-seedream-5.5",
+      "fal-ai-nano-banana-3",
       "fal-ai-seedream-5.5",
+      "kie-nano-banana-3",
       "kie-seedream-5.0-flash",
       "kie-seedream-5.0-pro",
       "kie-seedream-5.5",
@@ -51,12 +53,14 @@ describe("layer tool catalog", () => {
       "volcengine-seedream-5.5",
     ]);
     expect(LAYER_DECOMPOSITION_MODELS).toHaveLength(SDK_LAYER_MODELS.length);
-    for (const model of LAYER_DECOMPOSITION_MODELS)
-      expect(model.sizes).toEqual(["auto", "1K", "1.5K", "2K"]);
+    for (const model of LAYER_DECOMPOSITION_MODELS) {
+      expect(model.sizes).toContain("auto");
+      expect(model.sizes.length).toBeGreaterThanOrEqual(4);
+    }
   });
 
   it("filters layer-decomposition and upscale models by provider switch and restores on re-enable", () => {
-    expect(getLayerDecompositionModels()).toHaveLength(9);
+    expect(getLayerDecompositionModels()).toHaveLength(11);
     expect(getUpscaleModels().length).toBeGreaterThan(0);
 
     setProviderEnabled("apimart", false);

@@ -11,6 +11,7 @@ import {
   replaceLayerContent,
   type MaskMode,
   type PlacedLayerFinalizer,
+  type PlacedMediaInfo,
 } from "./layer";
 import {
   importCompositeLayerStack,
@@ -78,6 +79,8 @@ export interface ComfyPlaceOutputItem {
   opacity?: number;
   visible?: boolean;
   postProcess?: ComfyPostProcessMode;
+  hasAlpha?: boolean;
+  format?: "png" | "svg";
   bounds?: SelectionBounds;
   zIndex?: number;
   targetLayerId?: number;
@@ -90,6 +93,8 @@ export interface ComfyEditFinalizeContext {
   documentId: number;
   output: ComfyPlaceOutputItem;
   cropPlan: CropStitchPlan | null;
+  media?: PlacedMediaInfo | null;
+  regionPlacementDeferred?: boolean;
 }
 
 export interface PlaceComfyOutputsOptions {
@@ -184,11 +189,22 @@ function findLayerById(
 }
 
 function inferImageExtension(url: string): string {
+  if (/^data:image\/svg\+xml/i.test(url)) return "svg";
   if (/^data:image\/jpe?g/i.test(url)) return "jpg";
   if (/^data:image\/webp/i.test(url)) return "webp";
   if (/^data:image\/png/i.test(url)) return "png";
   try {
-    const pathname = new URL(url).pathname.toLowerCase();
+    const parsed = new URL(url);
+    const pathname = parsed.pathname.toLowerCase();
+    const filenameParam = (parsed.searchParams.get("filename") ?? "").toLowerCase();
+    const formatParam = (parsed.searchParams.get("format") ?? "").toLowerCase();
+    if (
+      pathname.endsWith(".svg") ||
+      filenameParam.endsWith(".svg") ||
+      formatParam === "svg"
+    ) {
+      return "svg";
+    }
     if (pathname.endsWith(".jpg") || pathname.endsWith(".jpeg")) return "jpg";
     if (pathname.endsWith(".webp")) return "webp";
   } catch {
@@ -644,35 +660,38 @@ async function applyCropStitchRevealMaskImpl(
     }
 
     const previous = app.activeDocument;
-    if (app.activeDocument?.id !== doc.id) {
-      app.activeDocument = doc;
-    }
-
     let history: HistoryControl | null = null;
     let suspensionID: number | null = null;
     let historyClosed = false;
 
-    if (options.manageHistory) {
-      history = getOptionalHistoryControl(context);
-      if (history) {
-        try {
-          suspensionID = await history.suspendHistory({
-            documentID: doc.id,
-            name: "Apply Crop & Stitch Reveal Mask",
-          });
-        } catch (error) {
-          const message =
-            error instanceof Error ? error.message : String(error);
-          if (/already suspended/i.test(message)) {
-            suspensionID = null;
-          } else {
-            throw error;
+    try {
+      if (app.activeDocument?.id !== doc.id) {
+        app.activeDocument = doc;
+      }
+      if (app.activeDocument?.id !== doc.id) {
+        throw new Error("Failed to activate target document");
+      }
+
+      if (options.manageHistory) {
+        history = getOptionalHistoryControl(context);
+        if (history) {
+          try {
+            suspensionID = await history.suspendHistory({
+              documentID: doc.id,
+              name: "Apply Crop & Stitch Reveal Mask",
+            });
+          } catch (error) {
+            const message =
+              error instanceof Error ? error.message : String(error);
+            if (/already suspended/i.test(message)) {
+              suspensionID = null;
+            } else {
+              throw error;
+            }
           }
         }
       }
-    }
 
-    try {
       await writeLayerMaskInsideModal({
         documentId: doc.id,
         layerId,
@@ -689,7 +708,11 @@ async function applyCropStitchRevealMaskImpl(
       }
     } catch (error) {
       if (history && suspensionID !== null && !historyClosed) {
-        await history.resumeHistory(suspensionID, false);
+        try {
+          await history.resumeHistory(suspensionID, false);
+        } catch {
+          // Preserve the original failure when rollback cannot run.
+        }
         historyClosed = true;
       }
       throw error;
@@ -702,15 +725,17 @@ async function applyCropStitchRevealMaskImpl(
 /**
  * Mask out Crop & Stitch context padding pixels on a placed layer using
  * `imaging.putLayerMask`, preserving feathered selection edges when `revealMask`
- * is present.
+ * is present. Pass `manageHistory: false` when called inside an already-suspended
+ * placement transaction (e.g. `finalizeEditResult`).
  */
 export async function applyCropStitchRevealMask(
   layerId: number,
   cropPlan: CropStitchPlan,
   documentId?: number,
+  options?: { manageHistory?: boolean },
 ): Promise<void> {
   await applyCropStitchRevealMaskImpl(layerId, cropPlan, documentId, {
-    manageHistory: true,
+    manageHistory: options?.manageHistory ?? true,
   });
 }
 
@@ -756,16 +781,32 @@ async function placeFileLayerInsideModal(options: {
   blendMode?: ComfyBlendMode;
   opacity?: number;
   visible?: boolean;
+  isVector?: boolean;
 }): Promise<number> {
-  const { target, file, bounds, layerName, blendMode, opacity, visible } =
-    options;
+  const {
+    target,
+    file,
+    bounds,
+    layerName,
+    blendMode,
+    opacity,
+    visible,
+    isVector = false,
+  } = options;
   const targetWidth = Math.max(1, Math.round(bounds.width));
   const targetHeight = Math.max(1, Math.round(bounds.height));
 
   if (canPlaceFileDirectly()) {
+    let topLayerBeforePlace: (typeof target.layers)[number] | undefined;
+    let placedLayer:
+      | Awaited<ReturnType<typeof placeFileAsSmartObjectLayer>>["layer"]
+      | null = null;
     try {
       app.activeDocument = target;
-      const topLayerBeforePlace = target.layers[0];
+      if (app.activeDocument?.id !== target.id) {
+        throw new Error("Failed to activate target document");
+      }
+      topLayerBeforePlace = target.layers[0];
       const placed = await placeFileAsSmartObjectLayer({
         target,
         file,
@@ -775,26 +816,39 @@ async function placeFileLayerInsideModal(options: {
           width: targetWidth,
           height: targetHeight,
         },
+        fitMode: isVector ? "contain" : "exact",
+        allowBoundsFallback: isVector,
       });
-      const imported = placed.layer;
-      if (topLayerBeforePlace && topLayerBeforePlace.id !== imported.id) {
-        await imported.move(
-          topLayerBeforePlace,
-          constants.ElementPlacement.PLACEBEFORE,
-        );
-      }
-      imported.name = layerName.slice(0, 200);
-      imported.blendMode = resolvePhotoshopBlendMode(blendMode);
-      imported.opacity =
-        opacity !== undefined ? Math.max(0, Math.min(100, opacity)) : 100;
-      imported.visible = visible ?? true;
-      return imported.id;
+      placedLayer = placed.layer;
     } catch (placeErr) {
+      if (isVector) {
+        throw placeErr;
+      }
       console.warn(
         "[comfy-place] placeEvent unavailable, falling back to app.open:",
         placeErr,
       );
     }
+    if (placedLayer) {
+      if (topLayerBeforePlace && topLayerBeforePlace.id !== placedLayer.id) {
+        await placedLayer.move(
+          topLayerBeforePlace,
+          constants.ElementPlacement.PLACEBEFORE,
+        );
+      }
+      placedLayer.name = layerName.slice(0, 200);
+      placedLayer.blendMode = resolvePhotoshopBlendMode(blendMode);
+      placedLayer.opacity =
+        opacity !== undefined ? Math.max(0, Math.min(100, opacity)) : 100;
+      placedLayer.visible = visible ?? true;
+      return placedLayer.id;
+    }
+  }
+
+  if (isVector) {
+    throw new Error(
+      "Photoshop placeEvent is required to place SVG vector layers without rasterization",
+    );
   }
 
   const image = await app.open(file);
@@ -856,9 +910,9 @@ async function placeFileLayerInsideModal(options: {
 }
 
 /**
- * Generalized multi-semantic ComfyUI output placement engine handling all 6
+ * Generalized multi-semantic ComfyUI output placement engine handling all 7
  * `ComfyOutputRole` semantics (`edit_result`, `generated_layer`, `rgba_cutout`,
- * `ps_mask`, `ps_selection`, `layer_stack`) including multi-output batches.
+ * `ps_mask`, `ps_selection`, `layer_stack`, `svg_vector`) including multi-output batches.
  */
 export async function placeComfyOutputs(
   options: PlaceComfyOutputsOptions,
@@ -936,6 +990,7 @@ export async function placeComfyOutputs(
         break;
       case "generated_layer":
       case "rgba_cutout":
+      case "svg_vector":
         if (!item.imageUrl) {
           throw new Error(`${item.role} output requires imageUrl`);
         }
@@ -973,14 +1028,21 @@ export async function placeComfyOutputs(
     number,
     Awaited<ReturnType<typeof downloadLayerFile>>
   >();
+  // Track top-level layers/groups committed by earlier stages so a failure in
+  // a later stage can best-effort clean them up instead of leaving partial results.
+  const createdStageLayerIds: number[] = [];
 
   try {
     for (const entry of modalLayerItems) {
       checkCancelled();
       const url = entry.item.imageUrl!;
+      const ext =
+        entry.item.role === "svg_vector" || entry.item.format === "svg"
+          ? "svg"
+          : inferImageExtension(url);
       const file = await downloadLayerFile(
         url,
-        inferImageExtension(url),
+        ext,
         isCancelled,
         { allowedHttpOrigins },
       );
@@ -999,12 +1061,23 @@ export async function placeComfyOutputs(
       const shouldApplyCropReveal =
         applyRevealMask &&
         cropPlan != null &&
+        item.maskMode !== "hidden" &&
+        item.postProcess !== "raw" &&
+        item.hasAlpha !== true &&
+        item.format !== "svg" &&
         (isValidEraseRevealMask(cropPlan.revealMask) ||
           isSubRegionOf(cropPlan.selectionBounds, cropPlan.cropBounds));
       const effectiveFeather = item.featherRadius ?? cropPlan?.featherRadius ?? 0;
       const maskMode: MaskMode =
-        item.maskMode ??
-        (shouldApplyCropReveal ? "none" : cropPlan ? "selection" : "none");
+        shouldApplyCropReveal && item.maskMode !== "hidden"
+          ? "none"
+          : (item.maskMode ?? (cropPlan ? "selection" : "none"));
+      const deferItemPlacement =
+        deferRegionPlacement &&
+        item.postProcess !== "raw" &&
+        item.postProcess !== "pixel_exact" &&
+        item.hasAlpha !== true &&
+        item.format !== "svg";
 
       const needsFinalizer = Boolean(
         finalizeEditResult ||
@@ -1014,6 +1087,7 @@ export async function placeComfyOutputs(
           item.visible !== undefined,
       );
 
+      let inspectedMedia: PlacedMediaInfo | null = null;
       const finalizeBeforeCommit: PlacedLayerFinalizer | undefined =
         needsFinalizer
           ? async (placedLayerId: number) => {
@@ -1022,9 +1096,20 @@ export async function placeComfyOutputs(
                   documentId: docId,
                   output: item,
                   cropPlan,
+                  media: inspectedMedia,
+                  regionPlacementDeferred: deferItemPlacement,
                 });
               }
-              if (shouldApplyCropReveal && cropPlan) {
+              if (
+                shouldApplyCropReveal &&
+                cropPlan &&
+                item.postProcess !== "raw" &&
+                item.hasAlpha !== true &&
+                item.format !== "svg" &&
+                item.maskMode !== "hidden" &&
+                !inspectedMedia?.isVector &&
+                !inspectedMedia?.hasMeaningfulAlpha
+              ) {
                 await applyCropStitchRevealMaskImpl(
                   placedLayerId,
                   cropPlan,
@@ -1043,6 +1128,13 @@ export async function placeComfyOutputs(
             }
           : undefined;
 
+      const mediaHook = {
+        onMediaInspected: (media: PlacedMediaInfo) => {
+          inspectedMedia = media;
+        },
+        isCancelled,
+      };
+
       const placedLayerId =
         item.replaceLayerId != null
           ? await replaceLayerContent(
@@ -1053,8 +1145,9 @@ export async function placeComfyOutputs(
               effectiveFeather,
               docId,
               maskMode,
-              deferRegionPlacement,
+              deferItemPlacement,
               finalizeBeforeCommit,
+              mediaHook,
             )
           : await placeImageToSelection(
               item.imageUrl!,
@@ -1064,12 +1157,16 @@ export async function placeComfyOutputs(
               docId,
               maskMode,
               null,
-              deferRegionPlacement,
+              deferItemPlacement,
               finalizeBeforeCommit,
+              mediaHook,
             );
 
       if (placedLayerId == null) {
         throw new Error("Failed to place ComfyUI edit_result layer");
+      }
+      if (item.replaceLayerId == null) {
+        createdStageLayerIds.push(placedLayerId);
       }
       preferredMaskTargetLayerId = placedLayerId;
       placed.push({
@@ -1086,6 +1183,7 @@ export async function placeComfyOutputs(
         ({ item }, stackIndex) => ({
           name: item.layerName || `Layer ${stackIndex + 1}`,
           url: item.imageUrl!,
+          format: item.format,
           zIndex: item.zIndex ?? stackIndex,
           blendMode: item.blendMode,
           opacity: item.opacity,
@@ -1102,6 +1200,7 @@ export async function placeComfyOutputs(
         allowedHttpOrigins,
         isCancelled,
       });
+      createdStageLayerIds.push(groupId);
       for (const { index, item } of stackItems) {
         placed.push({
           index,
@@ -1143,6 +1242,9 @@ export async function placeComfyOutputs(
           if (app.activeDocument?.id !== doc.id) {
             app.activeDocument = doc;
           }
+          if (app.activeDocument?.id !== doc.id) {
+            throw new Error("Failed to activate target document");
+          }
 
           // 3a. Create pixel/cutout layers first so paired `ps_mask` can attach cleanly.
           for (const { index, item } of modalLayerItems) {
@@ -1157,10 +1259,27 @@ export async function placeComfyOutputs(
               doc.width,
               doc.height,
             );
+            const fileIsSvg = Boolean(
+              (file as { name?: string }).name?.toLowerCase().endsWith(".svg"),
+            );
+            const isVector =
+              item.role === "svg_vector" ||
+              item.format === "svg" ||
+              fileIsSvg ||
+              (item.imageUrl ? inferImageExtension(item.imageUrl) === "svg" : false);
+            if (
+              item.role === "svg_vector" &&
+              (file as { name?: string }).name &&
+              !fileIsSvg
+            ) {
+              throw new Error("SVG output did not contain valid SVG vector data");
+            }
             const defaultName =
-              item.role === "rgba_cutout"
-                ? "ComfyUI Cutout"
-                : "ComfyUI Generated";
+              item.role === "svg_vector"
+                ? "ComfyUI Vector"
+                : item.role === "rgba_cutout"
+                  ? "ComfyUI Cutout"
+                  : "ComfyUI Generated";
             const layerId = await placeFileLayerInsideModal({
               target: doc,
               file,
@@ -1169,6 +1288,7 @@ export async function placeComfyOutputs(
               blendMode: item.blendMode,
               opacity: item.opacity,
               visible: item.visible,
+              isVector,
             });
             if (item.role === "rgba_cutout") {
               preferredMaskTargetLayerId = layerId;
@@ -1257,7 +1377,11 @@ export async function placeComfyOutputs(
           historyClosed = true;
         } catch (error) {
           if (!historyClosed) {
-            await history.resumeHistory(suspensionID, false);
+            try {
+              await history.resumeHistory(suspensionID, false);
+            } catch {
+              // Preserve original error if rollback fails.
+            }
             historyClosed = true;
           }
           throw error;
@@ -1279,6 +1403,40 @@ export async function placeComfyOutputs(
       placed,
       primaryLayerId,
     };
+  } catch (error) {
+    if (createdStageLayerIds.length > 0) {
+      try {
+        await runInModal("Cleanup Partial ComfyUI Placement", async () => {
+          const doc = findDocument(docId);
+          if (!doc) return;
+          const previous = app.activeDocument;
+          try {
+            if (app.activeDocument?.id !== doc.id) {
+              app.activeDocument = doc;
+            }
+            if (app.activeDocument?.id !== doc.id) return;
+            for (const id of createdStageLayerIds) {
+              const target = findLayerById(
+                doc.layers as unknown as ArrayLike<LayerNodeLike>,
+                id,
+              ) as (LayerNodeLike & { delete?: () => Promise<void> | void }) | null;
+              if (target && typeof target.delete === "function") {
+                try {
+                  await target.delete();
+                } catch {
+                  // Best-effort cleanup; keep original error intact.
+                }
+              }
+            }
+          } finally {
+            restoreActiveDocument(previous, doc.id);
+          }
+        });
+      } catch {
+        // Never mask the original placement error during best-effort cleanup.
+      }
+    }
+    throw error;
   } finally {
     for (const file of downloadedFiles.values()) {
       await removeImageTempFile(file);

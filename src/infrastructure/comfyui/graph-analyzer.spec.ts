@@ -748,4 +748,51 @@ describe("ComfyUI graph analyzer", () => {
       value: "anima-lllite-depth-1.safetensors",
     });
   });
+
+  it("detects HenjiccOutput svg_vector and vanilla SaveSVGNode and disables default cropStitch", () => {
+    const contractPrompt: ComfyApiPrompt = {
+      "1": {
+        class_type: "LoadImage",
+        inputs: { image: "in.png" },
+      },
+      "2": {
+        class_type: "HenjiccOutput",
+        inputs: {
+          svg: ["1", 0],
+          output_mode: "svg_vector",
+          layer_name: "Vector Out",
+        },
+      },
+    };
+    const contractPkg = analyzeComfyApiPrompt(contractPrompt, {
+      name: "SVG Contract",
+    });
+    expect(contractPkg.binding.outputs).toEqual([
+      expect.objectContaining({
+        nodeId: "2",
+        role: "svg_vector",
+        layerName: "Vector Out",
+      }),
+    ]);
+    expect(contractPkg.binding.cropStitch?.enabled).toBe(false);
+
+    const vanillaPrompt: ComfyApiPrompt = {
+      "1": { class_type: "LoadImage", inputs: { image: "in.png" } },
+      "2": {
+        class_type: "SaveSVGNode",
+        inputs: { svg: ["1", 0], filename_prefix: "svg/out" },
+      },
+    };
+    const vanillaPkg = analyzeComfyApiPrompt(vanillaPrompt, {
+      name: "Vanilla SaveSVG",
+    });
+    expect(vanillaPkg.binding.outputs).toEqual([
+      expect.objectContaining({
+        nodeId: "2",
+        role: "svg_vector",
+        postProcess: "pixel_exact",
+      }),
+    ]);
+    expect(vanillaPkg.binding.cropStitch?.enabled).toBe(false);
+  });
 });

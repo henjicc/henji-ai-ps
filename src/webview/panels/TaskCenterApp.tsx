@@ -22,6 +22,7 @@ import type {
 } from "../../webview-bridge/protocol";
 import { rpc, showToast } from "../../webview-bridge/client";
 import { PsButton, PsLightbox, PsSpinner } from "../components/ui";
+import { isSvgUrlHint } from "../../core/media/svg-sanitize";
 import type { TaskBadgeSummary } from "../utils/taskBadge";
 import {
   canBindTaskToCurrentDocument,
@@ -300,7 +301,7 @@ function TaskRowView({
                   variant="secondary"
                   size="sm"
                   disabled={
-                    task.toolResultKind === "comfyui-outputs" && !task.isOpen
+                    task.toolResultKind !== "upscale" && !task.isOpen
                   }
                   onClick={() =>
                     safeCall("tasks.placeToolResult", {
@@ -343,6 +344,10 @@ function TaskRowView({
                 const isBroken = !url || Boolean(brokenIndices[index]);
                 const isSelected =
                   task.isOpen && index === task.currentSelectedIndex;
+                const isSvg = Boolean(
+                  task.resultIsSvg?.[index] || (url && isSvgUrlHint(url)),
+                );
+                const thumbContain = useContainFit || isSvg;
                 return (
                   <div
                     className="ps-task-thumb-card"
@@ -358,7 +363,7 @@ function TaskRowView({
                           src={url}
                           alt={t("task_result_alt", { index: index + 1 })}
                           loading="lazy"
-                          className={`ps-task-thumb${useContainFit ? " contain" : ""}${isSelected ? " selected" : ""}`}
+                          className={`ps-task-thumb${thumbContain ? " contain" : ""}${isSelected ? " selected" : ""}`}
                           onError={() =>
                             setBrokenIndices((prev) => ({
                               ...prev,
@@ -405,19 +410,21 @@ function TaskRowView({
                     </div>
                     {!isBroken && (
                       <div className="ps-task-thumb-actions">
-                        <PsButton
-                          variant="quiet"
-                          className="ps-task-thumb-btn"
-                          title={t("task_use_as_ref")}
-                          onClick={() =>
-                            onUseAsReference(
-                              url,
-                              t("task_result_alt", { index: index + 1 }),
-                            )
-                          }
-                        >
-                          <ImagePlus size={12} />
-                        </PsButton>
+                        {!isSvg && (
+                          <PsButton
+                            variant="quiet"
+                            className="ps-task-thumb-btn"
+                            title={t("task_use_as_ref")}
+                            onClick={() =>
+                              onUseAsReference(
+                                url,
+                                t("task_result_alt", { index: index + 1 }),
+                              )
+                            }
+                          >
+                            <ImagePlus size={12} />
+                          </PsButton>
+                        )}
                         <PsButton
                           variant="quiet"
                           className="ps-task-thumb-btn"
@@ -705,7 +712,9 @@ export function TasksTabView({
                   </PsButton>
                 )
               )}
-              {previewTask.resultUrls[idx] && (
+              {previewTask.resultUrls[idx] &&
+                !previewTask.resultIsSvg?.[idx] &&
+                !isSvgUrlHint(previewTask.resultUrls[idx]) && (
                 <PsButton
                   variant="secondary"
                   size="sm"

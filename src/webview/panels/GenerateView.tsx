@@ -21,6 +21,7 @@ import {
   useHostBridge,
 } from "../../webview-bridge/client";
 import { t } from "../../i18n";
+import { isSvgUrlHint } from "../../core/media/svg-sanitize";
 import { PsButton, PsSelect } from "../components/ui";
 import {
   createRefImageId,
@@ -84,7 +85,9 @@ export function GenerateView({
 
   useEffect(() => {
     if (!pendingRefImage || !uiState) return;
-    if (!uiState.refImagesEnabled || uiState.maxRefImages <= 0) {
+    if (isSvgUrlHint(pendingRefImage.url)) {
+      showToast(t("toast_svg_ref_not_supported"), "error");
+    } else if (!uiState.refImagesEnabled || uiState.maxRefImages <= 0) {
       showToast(t("toast_ref_not_supported"), "error");
     } else if (refImagesRef.current.length >= uiState.maxRefImages) {
       showToast(

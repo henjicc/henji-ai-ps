@@ -372,7 +372,16 @@ async function verifyAndRefineAppliedTranslation(
     return null;
   }
 
-  const residual = refineResidualTranslation(reference, verification.frame);
+  let residual: ReturnType<typeof refineResidualTranslation>;
+  try {
+    residual = refineResidualTranslation(reference, verification.frame);
+  } catch {
+    result.diagnostics.postVerificationApplied = false;
+    result.diagnostics.postVerificationReason =
+      "insufficient valid registration pixels";
+    logPostVerification(result);
+    return verification.frame;
+  }
   const translationX = residual.transform.tx;
   const translationY = residual.transform.ty;
   const residualDocumentX = (translationX * bounds.width) / reference.width;
@@ -444,10 +453,29 @@ async function verifyAndRefineAppliedTranslation(
     return verification.frame;
   }
 
-  const finalResidual = refineResidualTranslation(
-    reference,
-    finalCapture.frame,
-  );
+  let finalResidual: ReturnType<typeof refineResidualTranslation>;
+  try {
+    finalResidual = refineResidualTranslation(reference, finalCapture.frame);
+  } catch {
+    await rollbackResidualTranslation(
+      documentId,
+      layerId,
+      bounds,
+      reference,
+      residual.transform,
+    );
+    result.diagnostics.postVerificationApplied = false;
+    result.diagnostics.postVerificationReason =
+      "insufficient valid registration pixels";
+    logPostVerification(result, {
+      captureStable: true,
+      scoreGain,
+      residualDocumentX,
+      residualDocumentY,
+      rolledBack: true,
+    });
+    return verification.frame;
+  }
   result.diagnostics.postVerificationFinalTranslationX =
     finalResidual.transform.tx;
   result.diagnostics.postVerificationFinalTranslationY =

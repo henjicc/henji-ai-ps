@@ -115,6 +115,7 @@ describe("ComfyUiClient", () => {
           preflight: true,
           raw_output_transfer: true,
           jobs_api: true,
+          svg_output: true,
         });
       }
       return new Response("Not Found", { status: 404 });
@@ -134,6 +135,7 @@ describe("ComfyUiClient", () => {
       preflight: true,
       rawOutputTransfer: true,
       jobsApi: true,
+      svgOutput: true,
     });
 
     const vanillaFetch = vi.fn<ComfyFetch>(async (url) => {
@@ -158,6 +160,7 @@ describe("ComfyUiClient", () => {
       preflight: false,
       rawOutputTransfer: false,
       jobsApi: false,
+      svgOutput: false,
     });
   });
 

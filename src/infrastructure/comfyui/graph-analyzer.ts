@@ -115,6 +115,7 @@ const VALID_OUTPUT_ROLES = new Set<ComfyOutputRole>([
   "ps_mask",
   "ps_selection",
   "layer_stack",
+  "svg_vector",
 ]);
 
 const VALID_BLEND_MODES = new Set<ComfyBlendMode>([
@@ -252,16 +253,25 @@ const LORA_NODE_CLASSES = new Set<string>([
   "LoraLoaderModelOnly",
 ]);
 
+const SVG_SAVE_OUTPUT_CLASSES = new Set<string>(["SaveSVGNode", "SaveSVG"]);
+const SVG_PREVIEW_OUTPUT_CLASSES = new Set<string>(["PreviewSVG"]);
+const SVG_OUTPUT_CLASSES = new Set<string>([
+  ...SVG_SAVE_OUTPUT_CLASSES,
+  ...SVG_PREVIEW_OUTPUT_CLASSES,
+]);
+
 const SAVE_OUTPUT_CLASSES = new Set<string>([
   "SaveImage",
   "SaveImageAdvanced",
   "SaveImageWebsocket",
   "ImageSave",
+  ...SVG_SAVE_OUTPUT_CLASSES,
 ]);
 
 const PREVIEW_OUTPUT_CLASSES = new Set<string>([
   "PreviewImage",
   "MaskPreview",
+  ...SVG_PREVIEW_OUTPUT_CLASSES,
 ]);
 
 const VIDEO_OUTPUT_CLASSES = new Set<string>([
@@ -1423,6 +1433,7 @@ function inferVanillaOutputs(
   // Exclude intermediate debug PreviewImage nodes when downstream save outputs exist,
   // or pass-through outputs that feed into another output node.
   const selectedIds = allOutputIds.filter((id) => {
+    if (overrides?.[id]) return true;
     // If this output node itself feeds another downstream output, it's intermediate.
     if (canReachAnyTarget(graph, id, allOutputSet, id)) {
       return false;
@@ -1453,6 +1464,14 @@ function inferVanillaOutputs(
         ...(override.blendMode ? { blendMode: override.blendMode } : {}),
         ...(override.opacity !== undefined ? { opacity: override.opacity } : {}),
         ...(override.postProcess ? { postProcess: override.postProcess } : {}),
+      };
+    }
+
+    if (SVG_OUTPUT_CLASSES.has(node.class_type)) {
+      return {
+        nodeId,
+        role: "svg_vector",
+        postProcess: "pixel_exact",
       };
     }
 
@@ -1823,7 +1842,7 @@ function parseContractOutputNode(
     override?.opacity ?? readDynamicComboValue(node.inputs, "opacity");
   const opacity =
     typeof rawOpacity === "number" && Number.isFinite(rawOpacity)
-      ? Math.max(0, Math.min(100, rawOpacity))
+      ? Math.max(0, Math.min(100, Math.round(rawOpacity)))
       : undefined;
 
   const rawPost =
@@ -2201,7 +2220,7 @@ export function analyzeComfyApiPrompt(
       node._meta?.title?.trim() ||
       `Layer ${nodeId}`;
     const required =
-      typeof node.inputs.required === "boolean" ? node.inputs.required : true;
+      typeof node.inputs.required === "boolean" ? node.inputs.required : false;
     registerLayer(nodeId, field, label, required);
   }
 
@@ -2321,11 +2340,28 @@ export function analyzeComfyApiPrompt(
     options.objectInfo,
   );
 
+  const disableDefaultCropStitch =
+    outputs.length > 0 &&
+    outputs.every((o) => o.role === "svg_vector" || o.role === "layer_stack");
+  if (inputs.prompt) {
+    const promptNode = graph.prompt[inputs.prompt.nodeId];
+    const rawText = promptNode?.inputs?.[inputs.prompt.field];
+    const isEmptyDefault =
+      typeof rawText === "string" && rawText.trim().length === 0;
+    const title = String(promptNode?._meta?.title ?? "");
+    const titleOptional = /\boptional\b|可选/i.test(title);
+    const allLayerStack =
+      outputs.length > 0 && outputs.every((o) => o.role === "layer_stack");
+    if (isEmptyDefault && (titleOptional || allLayerStack)) {
+      inputs.prompt = { ...inputs.prompt, optional: true };
+    }
+  }
   const cropStitch: ComfyCropStitchConfig = overrides?.cropStitch ?? {
     enabled:
-      category === "erase" ||
-      (category === "edit" && Boolean(inputs.mask || inputs.sourceImage)),
-    contextPaddingRatio: 0.25,
+      !disableDefaultCropStitch &&
+      (category === "erase" ||
+        (category === "edit" && Boolean(inputs.mask || inputs.sourceImage))),
+    contextPaddingRatio: 0.35,
     minPaddingPx: 64,
   };
 

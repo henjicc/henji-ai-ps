@@ -1,4 +1,4 @@
-import { action, app, core, constants, imaging } from "../host";
+import { action, app, constants, imaging } from "../host";
 import { runInModal } from "../modal";
 import { assertBatchPlaySucceeded } from "../batch-play/result";
 import {
@@ -86,6 +86,7 @@ export function resolvePhotoshopBlendMode(
 export interface CompositeLayerSpec {
   name: string;
   url: string;
+  format?: "png" | "svg";
   zIndex: number;
   blendMode?: ComfyBlendMode;
   opacity?: number;
@@ -104,11 +105,22 @@ export interface ImportCompositeLayerStackOptions {
 }
 
 function inferImageExtension(url: string): string {
+  if (/^data:image\/svg\+xml/i.test(url)) return "svg";
   if (/^data:image\/jpe?g/i.test(url)) return "jpg";
   if (/^data:image\/webp/i.test(url)) return "webp";
   if (/^data:image\/png/i.test(url)) return "png";
   try {
-    const pathname = new URL(url).pathname.toLowerCase();
+    const parsed = new URL(url);
+    const pathname = parsed.pathname.toLowerCase();
+    const filenameParam = (parsed.searchParams.get("filename") ?? "").toLowerCase();
+    const formatParam = (parsed.searchParams.get("format") ?? "").toLowerCase();
+    if (
+      pathname.endsWith(".svg") ||
+      filenameParam.endsWith(".svg") ||
+      formatParam === "svg"
+    ) {
+      return "svg";
+    }
     if (pathname.endsWith(".jpg") || pathname.endsWith(".jpeg")) return "jpg";
     if (pathname.endsWith(".webp")) return "webp";
   } catch {
@@ -119,6 +131,8 @@ function inferImageExtension(url: string): string {
 
 async function applyMaskToImportedLayer(
   documentId: number,
+  docWidth: number,
+  docHeight: number,
   layerId: number,
   maskData: { width: number; height: number; data: Uint8Array },
   targetBounds: { left: number; top: number; width: number; height: number },
@@ -138,15 +152,50 @@ async function applyMaskToImportedLayer(
     throw new Error("Photoshop Imaging API putLayerMask is unavailable");
   }
 
-  const width = Math.max(1, Math.round(targetBounds.width));
-  const height = Math.max(1, Math.round(targetBounds.height));
-  const pixels = resampleGrayscaleMask(
+  const rawLeft = Math.round(targetBounds.left);
+  const rawTop = Math.round(targetBounds.top);
+  const rawWidth = Math.max(1, Math.round(targetBounds.width));
+  const rawHeight = Math.max(1, Math.round(targetBounds.height));
+  const clampedLeft = Math.max(0, Math.min(docWidth, rawLeft));
+  const clampedTop = Math.max(0, Math.min(docHeight, rawTop));
+  const clampedRight = Math.max(
+    clampedLeft,
+    Math.min(docWidth, rawLeft + rawWidth),
+  );
+  const clampedBottom = Math.max(
+    clampedTop,
+    Math.min(docHeight, rawTop + rawHeight),
+  );
+  const width = clampedRight - clampedLeft;
+  const height = clampedBottom - clampedTop;
+  if (width <= 0 || height <= 0) {
+    return;
+  }
+
+  const fullPixels = resampleGrayscaleMask(
     maskData.data,
     maskData.width,
     maskData.height,
-    width,
-    height,
+    rawWidth,
+    rawHeight,
   );
+  let pixels: Uint8Array;
+  if (
+    clampedLeft === rawLeft &&
+    clampedTop === rawTop &&
+    width === rawWidth &&
+    height === rawHeight
+  ) {
+    pixels = fullPixels;
+  } else {
+    pixels = new Uint8Array(width * height);
+    const srcOffX = clampedLeft - rawLeft;
+    const srcOffY = clampedTop - rawTop;
+    for (let y = 0; y < height; y += 1) {
+      const srcStart = (srcOffY + y) * rawWidth + srcOffX;
+      pixels.set(fullPixels.subarray(srcStart, srcStart + width), y * width);
+    }
+  }
 
   const maskSetup = await action.batchPlay(
     [
@@ -187,8 +236,8 @@ async function applyMaskToImportedLayer(
       imageData,
       replace: false,
       targetBounds: {
-        left: Math.round(targetBounds.left),
-        top: Math.round(targetBounds.top),
+        left: clampedLeft,
+        top: clampedTop,
         width,
         height,
       },
@@ -199,6 +248,43 @@ async function applyMaskToImportedLayer(
   }
 }
 
+function requireHistoryControl(context: unknown): HistoryControl {
+  const hostControl = (
+    context as { hostControl?: Partial<HistoryControl> } | null
+  )?.hostControl;
+  if (
+    typeof hostControl?.suspendHistory !== "function" ||
+    typeof hostControl?.resumeHistory !== "function"
+  ) {
+    throw new Error("Photoshop history control is unavailable");
+  }
+  return hostControl as HistoryControl;
+}
+
+function hasNonEmptyBounds(
+  bounds:
+    | { left?: number; top?: number; right?: number; bottom?: number }
+    | null
+    | undefined,
+): bounds is { left: number; top: number; right?: number; bottom?: number } {
+  if (
+    !bounds ||
+    typeof bounds.left !== "number" ||
+    typeof bounds.top !== "number" ||
+    !Number.isFinite(bounds.left) ||
+    !Number.isFinite(bounds.top)
+  ) {
+    return false;
+  }
+  if (typeof bounds.right === "number" && bounds.right <= bounds.left) {
+    return false;
+  }
+  if (typeof bounds.bottom === "number" && bounds.bottom <= bounds.top) {
+    return false;
+  }
+  return true;
+}
+
 interface HistoryControl {
   suspendHistory(options: {
     documentID: number;
@@ -207,10 +293,15 @@ interface HistoryControl {
   resumeHistory(id: number, commit: boolean): Promise<void>;
 }
 
+export interface ImportLayerStackOptions {
+  groupName?: string;
+}
+
 export async function importLayerStack(
   stack: LayerStack,
   source: Omit<DocumentSnapshot, "image">,
   isCancelled: () => boolean = () => false,
+  options?: ImportLayerStackOptions,
 ): Promise<number> {
   if (
     stack.kind !== "layer-stack" ||
@@ -229,30 +320,32 @@ export async function importLayerStack(
   const checkCancelled = () => {
     if (isCancelled()) throw new Error("Cancelled");
   };
+  const resolvedGroupName =
+    options?.groupName?.trim().slice(0, 200) || "图层分离";
   try {
     for (const layer of outputs)
       files.push(await downloadLayerFile(layer.url, layer.format, isCancelled));
     checkCancelled();
-    return await core.executeAsModal(
-      async (context) => {
-        const target = app.documents.find(
-          (doc) => doc.id === source.documentId,
-        );
-        if (!target) throw new Error("原文档已关闭，无法导入图层");
-        if (target.width !== source.width || target.height !== source.height)
-          throw new Error("原文档尺寸已改变，无法按原位置导入图层");
-        const previous = app.activeDocument;
-        // Adobe's runtime uses a numeric suspension ID; bundled declarations still describe an object.
-        const history = context.hostControl as unknown as HistoryControl;
-        const suspension = await history.suspendHistory({
-          documentID: target.id,
-          name: "Seedream 图层分离",
-        });
-        try {
-          app.activeDocument = target;
+    return await runInModal(resolvedGroupName, async (context) => {
+      const target = app.documents.find((doc) => doc.id === source.documentId);
+      if (!target) throw new Error("原文档已关闭，无法导入图层");
+      if (target.width !== source.width || target.height !== source.height)
+        throw new Error("原文档尺寸已改变，无法按原位置导入图层");
+      const previous = app.activeDocument;
+      const history = requireHistoryControl(context);
+      const suspension = await history.suspendHistory({
+        documentID: target.id,
+        name: resolvedGroupName,
+      });
+      let historyClosed = false;
+      try {
+        app.activeDocument = target;
+        if (app.activeDocument?.id !== target.id) {
+          throw new Error("无法切换到目标文档");
+        }
           const topLayer = target.layers[0];
           const group = await target.createLayerGroup({
-            name: "Seedream 5.0 Pro - 图层分离",
+            name: resolvedGroupName,
           });
           if (!group) throw new Error("无法创建图层组");
           if (topLayer)
@@ -263,6 +356,7 @@ export async function importLayerStack(
             checkCancelled();
             const layer = outputs[index];
             const placement = placements[index];
+            const hasDeclaredNativeSize = layer.width > 0 && layer.height > 0;
             let imported: Awaited<ReturnType<typeof group.duplicate>> = null;
             let placedViaEvent = false;
 
@@ -277,11 +371,15 @@ export async function importLayerStack(
                     width: placement.width,
                     height: placement.height,
                   },
-                  expectedNativeSize: {
-                    width: layer.width,
-                    height: layer.height,
-                  },
-                  expectedNativeSizeErrorMessage: `图层 ${index} 的实际尺寸与返回数据不一致`,
+                  ...(hasDeclaredNativeSize
+                    ? {
+                        expectedNativeSize: {
+                          width: layer.width,
+                          height: layer.height,
+                        },
+                        expectedNativeSizeErrorMessage: `图层 ${index} 的实际尺寸与返回数据不一致`,
+                      }
+                    : {}),
                 });
                 imported = placed.layer;
                 placedViaEvent = true;
@@ -318,7 +416,10 @@ export async function importLayerStack(
 
             const image = await app.open(files[index]);
             try {
-              if (image.width !== layer.width || image.height !== layer.height)
+              if (
+                hasDeclaredNativeSize &&
+                (image.width !== layer.width || image.height !== layer.height)
+              )
                 throw new Error(`图层 ${index} 的实际尺寸与返回数据不一致`);
               await image.resizeImage(placement.width, placement.height);
               const original = image.layers[0];
@@ -344,10 +445,16 @@ export async function importLayerStack(
                 );
               // Align by the resized image canvas, retaining transparent padding inside each PNG.
               const bounds = imported.bounds;
-              await imported.translate(
-                placement.left + originalBounds.left - bounds.left,
-                placement.top + originalBounds.top - bounds.top,
-              );
+              if (
+                hasNonEmptyBounds(originalBounds) &&
+                hasNonEmptyBounds(bounds)
+              ) {
+                const dx = placement.left + originalBounds.left - bounds.left;
+                const dy = placement.top + originalBounds.top - bounds.top;
+                if (dx !== 0 || dy !== 0) {
+                  await imported.translate(dx, dy);
+                }
+              }
               previousLayer = imported;
             } finally {
               await image.closeWithoutSaving();
@@ -355,17 +462,23 @@ export async function importLayerStack(
           }
           checkCancelled();
           await history.resumeHistory(suspension, true);
+          historyClosed = true;
           return group.id;
         } catch (error) {
-          await history.resumeHistory(suspension, false);
+          if (!historyClosed) {
+            try {
+              await history.resumeHistory(suspension, false);
+            } catch {
+              // Preserve the original error if history rollback fails.
+            }
+            historyClosed = true;
+          }
           throw error;
         } finally {
           if (previous && app.documents.find((doc) => doc.id === previous.id))
             app.activeDocument = previous;
         }
-      },
-      { commandName: "Import Seedream Layers" },
-    );
+      });
   } finally {
     for (const file of files) await removeImageTempFile(file);
   }
@@ -404,7 +517,7 @@ export async function importCompositeLayerStack(
       files.push(
         await downloadLayerFile(
           layer.url,
-          inferImageExtension(layer.url),
+          layer.format === "svg" ? "svg" : inferImageExtension(layer.url),
           isCancelled,
           { allowedHttpOrigins },
         ),
@@ -426,7 +539,7 @@ export async function importCompositeLayerStack(
       }
 
       const previous = app.activeDocument;
-      const history = context.hostControl as unknown as HistoryControl;
+      const history = requireHistoryControl(context);
       const suspension = await history.suspendHistory({
         documentID: target.id,
         name: groupName?.slice(0, 200) || "ComfyUI 图层组",
@@ -435,6 +548,9 @@ export async function importCompositeLayerStack(
 
       try {
         app.activeDocument = target;
+        if (app.activeDocument?.id !== target.id) {
+          throw new Error("无法切换到目标文档");
+        }
         const topLayer = target.layers[0];
         const group = await target.createLayerGroup({
           name: groupName?.slice(0, 200) || "ComfyUI Layers",
@@ -460,6 +576,12 @@ export async function importCompositeLayerStack(
           const targetWidth = Math.max(1, Math.round(placementBounds.width));
           const targetHeight = Math.max(1, Math.round(placementBounds.height));
 
+          const layerExt = inferImageExtension(layerSpec.url);
+          const downloadedFile = files[index] as { name?: string };
+          const isVectorLayer =
+            layerSpec.format === "svg" ||
+            layerExt === "svg" ||
+            Boolean(downloadedFile?.name?.toLowerCase().endsWith(".svg"));
           let imported: Awaited<ReturnType<typeof group.duplicate>> = null;
           let placedViaEvent = false;
           if (canPlaceFileDirectly()) {
@@ -473,15 +595,25 @@ export async function importCompositeLayerStack(
                   width: targetWidth,
                   height: targetHeight,
                 },
+                fitMode: isVectorLayer ? "contain" : "exact",
+                allowBoundsFallback: isVectorLayer,
               });
               imported = placed.layer;
               placedViaEvent = true;
             } catch (placeErr) {
+              if (isVectorLayer) {
+                throw placeErr;
+              }
               console.warn(
                 `[layer-stack] placeEvent unavailable for composite layer ${index}, falling back to app.open:`,
                 placeErr,
               );
             }
+          }
+          if (!placedViaEvent && isVectorLayer) {
+            throw new Error(
+              "Photoshop placeEvent is required to place SVG vector layers without rasterization",
+            );
           }
 
           if (placedViaEvent && imported) {
@@ -505,6 +637,8 @@ export async function importCompositeLayerStack(
             if (layerSpec.maskData) {
               await applyMaskToImportedLayer(
                 target.id,
+                target.width,
+                target.height,
                 imported.id,
                 layerSpec.maskData,
                 {
@@ -550,14 +684,28 @@ export async function importCompositeLayerStack(
             }
 
             const importedBounds = imported.bounds;
-            await imported.translate(
-              placementBounds.left + originalBounds.left - importedBounds.left,
-              placementBounds.top + originalBounds.top - importedBounds.top,
-            );
+            if (
+              hasNonEmptyBounds(originalBounds) &&
+              hasNonEmptyBounds(importedBounds)
+            ) {
+              const dx =
+                placementBounds.left +
+                originalBounds.left -
+                importedBounds.left;
+              const dy =
+                placementBounds.top +
+                originalBounds.top -
+                importedBounds.top;
+              if (dx !== 0 || dy !== 0) {
+                await imported.translate(dx, dy);
+              }
+            }
 
             if (layerSpec.maskData) {
               await applyMaskToImportedLayer(
                 target.id,
+                target.width,
+                target.height,
                 imported.id,
                 layerSpec.maskData,
                 {
@@ -581,7 +729,11 @@ export async function importCompositeLayerStack(
         return group.id;
       } catch (error) {
         if (!historyClosed) {
-          await history.resumeHistory(suspension, false);
+          try {
+            await history.resumeHistory(suspension, false);
+          } catch {
+            // Preserve the original error if history rollback fails.
+          }
           historyClosed = true;
         }
         throw error;

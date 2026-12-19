@@ -10,6 +10,11 @@ import {
 } from "../tools/erase/geometry";
 import type { Task } from "./task-store";
 import { base64ToArrayBuffer } from "../shared/utils";
+import { isSvgBytes, sanitizeSvgBytes } from "../core/media/svg-sanitize";
+import {
+  parseAnyDataUrl,
+  prepareMediaBytesForPlacement,
+} from "../core/media/image-inspection";
 import { uxp } from "../globals";
 import { readImageBytes } from "../infrastructure/network/read-image";
 import { reportHistoryIssue, useHistoryHealth } from "./history-health";
@@ -253,11 +258,21 @@ async function getFile(
 function parseDataUrl(
   url: string,
 ): { mimeType: string; data: ArrayBuffer } | null {
-  const match = /^data:([^;,]+)?;base64,(.+)$/s.exec(url);
-  if (!match) return null;
+  const parsed = parseAnyDataUrl(url);
+  if (!parsed) return null;
+  let bytes = parsed.bytes;
+  let mimeType = parsed.mimeType;
+  if (mimeType === "image/svg+xml" || isSvgBytes(bytes)) {
+    const sanitized = sanitizeSvgBytes(bytes);
+    bytes = sanitized.bytes;
+    mimeType = "image/svg+xml";
+  }
   return {
-    mimeType: match[1] || "image/png",
-    data: base64ToArrayBuffer(match[2]),
+    mimeType,
+    data: bytes.buffer.slice(
+      bytes.byteOffset,
+      bytes.byteOffset + bytes.byteLength,
+    ) as ArrayBuffer,
   };
 }
 
@@ -281,27 +296,60 @@ function detectImageMime(data: Uint8Array): string {
   ) {
     return "image/webp";
   }
+  if (isSvgBytes(data)) {
+    return "image/svg+xml";
+  }
   return "image/png";
 }
 
 function decodeInlineImageSource(
   url: string,
 ): { data: ArrayBuffer; mimeType: string } {
-  const inline = parseDataUrl(url);
+  const trimmed = url.trim();
+  const inline = parseDataUrl(trimmed);
   if (inline) return inline;
-  return { data: base64ToArrayBuffer(url), mimeType: "image/png" };
+  if (/^data:/i.test(trimmed)) {
+    throw new Error("Unsupported inline data URL encoding");
+  }
+  const rawBytes = new Uint8Array(base64ToArrayBuffer(trimmed));
+  const { bytes: safeBytes, media } = prepareMediaBytesForPlacement(rawBytes);
+  return {
+    data: (safeBytes.byteOffset === 0 &&
+    safeBytes.byteLength === safeBytes.buffer.byteLength
+      ? safeBytes.buffer
+      : safeBytes.buffer.slice(
+          safeBytes.byteOffset,
+          safeBytes.byteOffset + safeBytes.byteLength,
+        )) as ArrayBuffer,
+    mimeType:
+      media.format !== "unknown" && media.mimeType.startsWith("image/")
+        ? media.mimeType
+        : "image/png",
+  };
 }
 
 async function downloadRemoteImage(
   url: string,
 ): Promise<{ data: ArrayBuffer; mimeType: string }> {
   const { data, mimeType: headerMime } = await readImageBytes(url);
+  const bytes = new Uint8Array(data);
+  const resolvedMime =
+    headerMime && headerMime.startsWith("image/")
+      ? headerMime.toLowerCase()
+      : detectImageMime(bytes);
+  if (resolvedMime === "image/svg+xml" || isSvgBytes(bytes)) {
+    const sanitized = sanitizeSvgBytes(bytes);
+    return {
+      data: sanitized.bytes.buffer.slice(
+        sanitized.bytes.byteOffset,
+        sanitized.bytes.byteOffset + sanitized.bytes.byteLength,
+      ) as ArrayBuffer,
+      mimeType: "image/svg+xml",
+    };
+  }
   return {
     data,
-    mimeType:
-      headerMime && headerMime.startsWith("image/")
-        ? headerMime
-        : detectImageMime(new Uint8Array(data)),
+    mimeType: resolvedMime,
   };
 }
 
@@ -910,6 +958,7 @@ const VALID_COMFY_ROLES = new Set<ComfyOutputRole>([
   "ps_mask",
   "ps_selection",
   "layer_stack",
+  "svg_vector",
 ]);
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -948,6 +997,16 @@ function isValidComfyArtifact(value: unknown): value is ComfyOutputArtifact {
     typeof value.role !== "string" ||
     !VALID_COMFY_ROLES.has(value.role as ComfyOutputRole)
   ) {
+    return false;
+  }
+  if (
+    value.format !== undefined &&
+    value.format !== "png" &&
+    value.format !== "svg"
+  ) {
+    return false;
+  }
+  if (value.hasAlpha !== undefined && typeof value.hasAlpha !== "boolean") {
     return false;
   }
   if (value.remoteFile !== undefined) {
@@ -1129,8 +1188,38 @@ async function restoreResultUrl(
     invalidAssets.add(result.fileName);
     throw new Error("Cached image is empty or unreadable");
   }
-  const mimeType = result.mimeType || detectImageMime(new Uint8Array(raw));
-  return URL.createObjectURL(new Blob([raw], { type: mimeType }));
+  const hintedMime =
+    typeof result.mimeType === "string" &&
+    result.mimeType.trim().toLowerCase().startsWith("image/")
+      ? result.mimeType.trim().toLowerCase()
+      : undefined;
+  let safeBytes: Uint8Array;
+  let resolvedMime: string;
+  try {
+    const prepared = prepareMediaBytesForPlacement(
+      new Uint8Array(raw),
+      hintedMime,
+    );
+    safeBytes = prepared.bytes;
+    resolvedMime =
+      prepared.media.format !== "unknown" &&
+      prepared.media.mimeType.startsWith("image/")
+        ? prepared.media.mimeType
+        : hintedMime || detectImageMime(safeBytes);
+  } catch (error) {
+    invalidAssets.add(result.fileName);
+    throw error;
+  }
+  const safeBuffer = (
+    safeBytes.byteOffset === 0 &&
+    safeBytes.byteLength === safeBytes.buffer.byteLength
+      ? safeBytes.buffer
+      : safeBytes.buffer.slice(
+          safeBytes.byteOffset,
+          safeBytes.byteOffset + safeBytes.byteLength,
+        )
+  ) as ArrayBuffer;
+  return URL.createObjectURL(new Blob([safeBuffer], { type: resolvedMime }));
 }
 
 export async function loadPersistedTaskHistory(

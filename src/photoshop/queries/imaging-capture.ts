@@ -232,10 +232,20 @@ function bilinearPlaceIntoCanvas(
     ((actualBottom - actualTop) / requested.height) * targetHeight;
   if (dstWidth <= 0 || dstHeight <= 0) return;
 
-  const xStart = Math.max(0, Math.floor(dstLeft));
-  const yStart = Math.max(0, Math.floor(dstTop));
-  const xEnd = Math.min(targetWidth, Math.ceil(dstLeft + dstWidth));
-  const yEnd = Math.min(targetHeight, Math.ceil(dstTop + dstHeight));
+  const dstRight = dstLeft + dstWidth;
+  const dstBottom = dstTop + dstHeight;
+  let xStart = Math.max(0, Math.floor(dstLeft + 0.5));
+  let yStart = Math.max(0, Math.floor(dstTop + 0.5));
+  let xEnd = Math.min(targetWidth, Math.ceil(dstRight - 0.5));
+  let yEnd = Math.min(targetHeight, Math.ceil(dstBottom - 0.5));
+  if (xStart >= xEnd) {
+    xStart = Math.max(0, Math.min(targetWidth - 1, Math.floor(dstLeft)));
+    xEnd = Math.min(targetWidth, xStart + 1);
+  }
+  if (yStart >= yEnd) {
+    yStart = Math.max(0, Math.min(targetHeight - 1, Math.floor(dstTop)));
+    yEnd = Math.min(targetHeight, yStart + 1);
+  }
   const maxSrcX = srcWidth - 1;
   const maxSrcY = srcHeight - 1;
 
@@ -265,13 +275,51 @@ function bilinearPlaceIntoCanvas(
       const i11 = (y1 * srcWidth + x1) * srcChannels;
       const dst = (y * targetWidth + x) * outChannels;
 
-      for (let c = 0; c < srcChannels; c += 1) {
-        const top = src[i00 + c] * invFx + src[i10 + c] * fx;
-        const bot = src[i01 + c] * invFx + src[i11 + c] * fx;
-        out[dst + c] = Math.round(top * invFy + bot * fy);
-      }
-      if (outChannels === 4 && srcChannels === 3) {
-        out[dst + 3] = 255;
+      if (srcChannels === 4) {
+        // Interpolate RGBA in premultiplied-alpha space so transparent RGB=(0,0,0)
+        // never bleeds dark halos into anti-aliased edges.
+        const w00 = invFx * invFy;
+        const w10 = fx * invFy;
+        const w01 = invFx * fy;
+        const w11 = fx * fy;
+        const a00 = src[i00 + 3];
+        const a10 = src[i10 + 3];
+        const a01 = src[i01 + 3];
+        const a11 = src[i11 + 3];
+        const alpha = a00 * w00 + a10 * w10 + a01 * w01 + a11 * w11;
+        if (alpha >= 0.5) {
+          const invAlpha = 1 / alpha;
+          for (let c = 0; c < 3; c += 1) {
+            const premult =
+              src[i00 + c] * a00 * w00 +
+              src[i10 + c] * a10 * w10 +
+              src[i01 + c] * a01 * w01 +
+              src[i11 + c] * a11 * w11;
+            out[dst + c] = Math.max(
+              0,
+              Math.min(255, Math.round(premult * invAlpha)),
+            );
+          }
+          if (outChannels === 4) {
+            out[dst + 3] = Math.max(0, Math.min(255, Math.round(alpha)));
+          }
+        } else {
+          out[dst] = 0;
+          out[dst + 1] = 0;
+          out[dst + 2] = 0;
+          if (outChannels === 4) {
+            out[dst + 3] = 0;
+          }
+        }
+      } else {
+        for (let c = 0; c < srcChannels; c += 1) {
+          const top = src[i00 + c] * invFx + src[i10 + c] * fx;
+          const bot = src[i01 + c] * invFx + src[i11 + c] * fx;
+          out[dst + c] = Math.round(top * invFy + bot * fy);
+        }
+        if (outChannels === 4 && srcChannels === 3) {
+          out[dst + 3] = 255;
+        }
       }
     }
   }

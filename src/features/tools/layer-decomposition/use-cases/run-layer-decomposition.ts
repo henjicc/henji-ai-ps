@@ -10,7 +10,10 @@ import type {
   DocumentSnapshot,
   LayerStack,
 } from "../../../../core/types/layer-stack";
-import { LAYER_DECOMPOSITION_MODELS } from "../models";
+import {
+  LAYER_DECOMPOSITION_MODELS,
+  resolveLayerStackFromResult,
+} from "../models";
 import type { GenerationCheckpoint } from "../../../../core/types/generation-checkpoint";
 
 export interface DecompositionResult {
@@ -75,14 +78,13 @@ export async function runLayerDecomposition(options: {
     isCancelled: options.isCancelled,
   });
   check();
-  if (
-    !result.structuredOutput ||
-    result.structuredOutput.kind !== "layer-stack"
-  )
+  const stack = resolveLayerStackFromResult(model.id, result);
+  if (!stack) {
     throw new Error("供应商未返回独立图层数据，无法导入");
+  }
   const { documentId, width, height, inputWidth, inputHeight } = snapshot;
   return {
-    stack: result.structuredOutput,
+    stack,
     source: { documentId, width, height, inputWidth, inputHeight },
   };
 }
@@ -90,6 +92,12 @@ export async function runLayerDecomposition(options: {
 export async function placeDecompositionResult(
   result: DecompositionResult,
   isCancelled: () => boolean,
+  groupName?: string,
 ) {
-  return importLayerStack(result.stack, result.source, isCancelled);
+  return importLayerStack(
+    result.stack,
+    result.source,
+    isCancelled,
+    groupName ? { groupName } : undefined,
+  );
 }

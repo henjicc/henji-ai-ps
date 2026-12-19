@@ -60,8 +60,10 @@ const mocks = vi.hoisted(() => {
     documents: [document] as Array<typeof document>,
     activeDocument: document as typeof document | null,
   };
+  const createFile = vi.fn(async () => tempFile);
   return {
     tempFile,
+    createFile,
     oldLayer,
     otherLayer,
     newLayer,
@@ -87,7 +89,7 @@ vi.mock("../host", () => ({
   },
   fs: {
     getTemporaryFolder: vi.fn(async () => ({
-      createFile: vi.fn(async () => mocks.tempFile),
+      createFile: mocks.createFile,
     })),
     createSessionToken: vi.fn(() => "temp-token"),
   },
@@ -165,7 +167,7 @@ describe("generated layer placement failure safety", () => {
     vi.unstubAllGlobals();
   });
 
-  it("propagates download failures and still deletes the temporary file", async () => {
+  it("propagates download failures before creating temporary files or mutating Photoshop", async () => {
     vi.stubGlobal(
       "fetch",
       vi.fn(async () => new Response("failed", { status: 503 })),
@@ -181,7 +183,7 @@ describe("generated layer placement failure safety", () => {
         "none",
       ),
     ).rejects.toThrow("Failed to read image source (503)");
-    expect(mocks.tempFile.delete).toHaveBeenCalledOnce();
+    expect(mocks.createFile).not.toHaveBeenCalled();
     expect(mocks.executeAsModal).not.toHaveBeenCalled();
   });
 
@@ -709,5 +711,55 @@ describe("generated layer placement failure safety", () => {
       _unit: "percentUnit",
       _value: expect.closeTo(99.6, 10),
     });
+  });
+
+  it("writes sanitized .svg temp files and skips transparencyEnum selection mask for SVG vectors", async () => {
+    const dirtySvg =
+      '<svg viewBox="0 0 200 100" onload="evil()"><script>bad()</script><rect width="200" height="100" fill="#123456"/></svg>';
+    const dataUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(dirtySvg)}`;
+    const inspected = vi.fn();
+
+    await placeImageToSelection(
+      dataUrl,
+      { left: 0, top: 0, width: 200, height: 100 },
+      "Vector Logo",
+      0,
+      42,
+      "selection",
+      null,
+      false,
+      undefined,
+      { onMediaInspected: inspected },
+    );
+
+    expect(mocks.createFile).toHaveBeenCalledWith(
+      expect.stringMatching(/^gen_\d+_[a-z0-9]+\.svg$/),
+      { overwrite: true },
+    );
+    const writtenBuf = mocks.tempFile.write.mock.calls[0][0] as ArrayBuffer;
+    const writtenSvg = new TextDecoder().decode(new Uint8Array(writtenBuf));
+    expect(writtenSvg).not.toContain("<script");
+    expect(writtenSvg).not.toContain("onload");
+    expect(writtenSvg).toContain("<rect");
+    expect(inspected).toHaveBeenCalledWith(
+      expect.objectContaining({
+        format: "svg",
+        isVector: true,
+        hasMeaningfulAlpha: true,
+      }),
+    );
+
+    const allCommands = mocks.batchPlay.mock.calls.flatMap(
+      (call) => call[0] as Array<Record<string, unknown>>,
+    );
+    expect(
+      allCommands.some(
+        (cmd) =>
+          cmd._obj === "make" &&
+          (cmd.using as Record<string, unknown> | undefined)?._value ===
+            "revealSelection",
+      ),
+    ).toBe(false);
+    expect(mocks.tempFile.delete).toHaveBeenCalledOnce();
   });
 });

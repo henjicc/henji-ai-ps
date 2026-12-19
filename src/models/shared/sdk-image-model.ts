@@ -68,6 +68,8 @@ export interface SdkImageModelConfig {
   ) => Promise<string[]>;
   /** Optional capability overrides. */
   readonly capabilities?: Partial<ModelCapabilities>;
+  /** Optional max pixel edge for selection capture input images. */
+  readonly maxInputImageDimension?: number;
 }
 
 function readDropdownValues(
@@ -236,6 +238,9 @@ export function createSdkImageModel(config: SdkImageModelConfig): Model {
     ...(resolutionOptions.length > 0 ? { resolutionOptions } : {}),
     ...(Object.keys(defaultParams).length > 0 ? { defaultParams } : {}),
     ...(config.uiControls?.length ? { uiControls: config.uiControls } : {}),
+    ...(config.maxInputImageDimension
+      ? { maxInputImageDimension: config.maxInputImageDimension }
+      : {}),
     createPayload(options) {
       const sdkParams = buildSdkParams(options);
       const images = Array.isArray(sdkParams.uploadedFilePaths)

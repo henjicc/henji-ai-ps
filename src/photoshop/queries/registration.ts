@@ -81,9 +81,12 @@ async function readPixels(
     colorSpace: "RGB",
     colorProfile: "sRGB IEC61966-2.1",
     componentSize: 8,
-    applyAlpha: true,
+    applyAlpha: false,
   });
   try {
+    if (result.imageData.width <= 0 || result.imageData.height <= 0) {
+      return null;
+    }
     const raw = await result.imageData.getData({ chunky: true });
     if (!(raw instanceof Uint8Array)) return null;
     return {

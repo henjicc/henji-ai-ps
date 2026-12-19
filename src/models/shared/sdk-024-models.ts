@@ -3,6 +3,7 @@ import type { GenerateOptions, Model, ModelUiControl } from "../../core/types";
 import type { SdkGenerationParams } from "../../infrastructure/ai-sdk/generation-bindings/shared";
 import { resolveSdkSupportedRatios } from "../../infrastructure/ai-sdk/sdk-ratio-preflight";
 import { SDK_024_PACK_MAP } from "../../infrastructure/ai-sdk/sdk-024-packs";
+import { closestRatio } from "./provider-model";
 import { createSdkImageModel, type SdkImageModelConfig } from "./sdk-image-model";
 
 const p = SDK_024_PACK_MAP;
@@ -43,6 +44,48 @@ function backgroundControl(
     })),
     ...(visibleWhen ? { visibleWhen } : {}),
   };
+}
+
+function outputFormatControl(
+  id: string,
+  svgValue: string,
+  rasterValue: string,
+  visibleWhen?: ModelUiControl["visibleWhen"],
+): ModelUiControl {
+  return {
+    id,
+    labelKey: "label_output_format",
+    type: "segments",
+    placement: "advanced",
+    defaultValue: rasterValue,
+    options: [
+      { value: rasterValue, labelKey: "option_output_image" },
+      { value: svgValue, labelKey: "option_output_svg" },
+    ],
+    ...(visibleWhen ? { visibleWhen } : {}),
+  };
+}
+
+const RECRAFT_VECTOR_RATIOS: string[] = ["1:1", "4:3", "3:4", "16:9", "9:16"];
+const RECRAFT_VECTOR_RATIO_TO_SIZE: Record<string, string> = {
+  "1:1": "square_hd",
+  "4:3": "landscape_4_3",
+  "3:4": "portrait_4_3",
+  "16:9": "landscape_16_9",
+  "9:16": "portrait_16_9",
+};
+
+function mapOptionsToRecraftVectorSize(options: GenerateOptions): string {
+  const explicit = options.resolvedAspectRatio;
+  if (explicit && RECRAFT_VECTOR_RATIO_TO_SIZE[explicit]) {
+    return RECRAFT_VECTOR_RATIO_TO_SIZE[explicit];
+  }
+  const nearest = closestRatio(
+    options.width,
+    options.height,
+    RECRAFT_VECTOR_RATIOS,
+  );
+  return RECRAFT_VECTOR_RATIO_TO_SIZE[nearest] ?? "square_hd";
 }
 
 function builderRatioResolver(ratioParamId: string) {
@@ -112,7 +155,19 @@ const apimartGpt26Controls: readonly ModelUiControl[] = [
       },
     ],
   },
-  backgroundControl("gptBackground", (v) => v.gptChannel === "official"),
+  backgroundControl(
+    "gptBackground",
+    (v, ctx) =>
+      v.gptChannel === "official" &&
+      (ctx.isEditMode || ctx.hasImageInputs || v.gptOutput !== "svg"),
+  ),
+  outputFormatControl(
+    "gptOutput",
+    "svg",
+    "image",
+    (v, ctx) =>
+      v.gptChannel === "official" && !ctx.isEditMode && !ctx.hasImageInputs,
+  ),
   {
     id: "gptCount",
     labelKey: "label_gpt_count",
@@ -122,7 +177,9 @@ const apimartGpt26Controls: readonly ModelUiControl[] = [
     min: 1,
     max: 4,
     step: 1,
-    visibleWhen: (v) => v.gptChannel === "official",
+    visibleWhen: (v, ctx) =>
+      v.gptChannel === "official" &&
+      (ctx.isEditMode || ctx.hasImageInputs || v.gptOutput !== "svg"),
   },
 ];
 
@@ -161,7 +218,16 @@ const falGpt26Controls: readonly ModelUiControl[] = [
       "max",
     ]),
   },
-  backgroundControl("gptBackground"),
+  backgroundControl(
+    "gptBackground",
+    (v, ctx) => ctx.isEditMode || ctx.hasImageInputs || v.gptOutput !== "svg",
+  ),
+  outputFormatControl(
+    "gptOutput",
+    "svg",
+    "image",
+    (_v, ctx) => !ctx.isEditMode && !ctx.hasImageInputs,
+  ),
   {
     id: "gptCount",
     labelKey: "label_gpt_count",
@@ -171,6 +237,8 @@ const falGpt26Controls: readonly ModelUiControl[] = [
     min: 1,
     max: 10,
     step: 1,
+    visibleWhen: (v, ctx) =>
+      ctx.isEditMode || ctx.hasImageInputs || v.gptOutput !== "svg",
   },
 ];
 
@@ -215,7 +283,16 @@ const kieGpt26Controls: readonly ModelUiControl[] = [
     ]),
     visibleWhen: (v) => v.gptVariant !== "economy",
   },
-  backgroundControl("gptBackground"),
+  backgroundControl(
+    "gptBackground",
+    (v) => v.gptVariant === "economy" || v.gptOutput !== "svg",
+  ),
+  outputFormatControl(
+    "gptOutput",
+    "svg",
+    "image",
+    (v) => v.gptVariant !== "economy",
+  ),
 ];
 
 const grsaiGpt26Controls: readonly ModelUiControl[] = [
@@ -228,6 +305,12 @@ const grsaiGpt26Controls: readonly ModelUiControl[] = [
     options: qualityOptionList(["auto", "low", "medium", "high"]),
     visibleWhen: (v) => v.gptChannel !== "standard",
   },
+  outputFormatControl(
+    "gptOutput",
+    "svg",
+    "image",
+    (v) => v.gptChannel === "standard",
+  ),
   {
     id: "gptChannel",
     labelKey: "label_channel",
@@ -271,14 +354,24 @@ const DEFINITIONS: readonly SdkImageModelConfig[] = [
     ratioParamId: "gpt26AspectRatio",
     supportedRatios: GPT26_EXT_RATIOS,
     resolutionParamId: "gpt26Resolution",
-    fixedSdkParams: { gpt26Output: "image", gpt26Complexity: "high" },
+    fixedSdkParams: { gpt26Complexity: "high" },
     uiControls: apimartGpt26Controls,
     uiControlParamMap: {
       gptChannel: "gpt26Channel",
       gptVariant: "gpt26Variant",
       gptQuality: "gpt26Quality",
       gptBackground: "gpt26Background",
+      gptOutput: "gpt26Output",
       gptCount: "gpt26Count",
+    },
+    refineSdkParams: (sdkParams) => {
+      const hasImages =
+        Array.isArray(sdkParams.uploadedFilePaths) &&
+        sdkParams.uploadedFilePaths.length > 0;
+      if (sdkParams.gpt26Channel !== "official" || hasImages) {
+        return { ...sdkParams, gpt26Output: "image" };
+      }
+      return sdkParams;
     },
     resolveSupportedRatios: builderRatioResolver("gpt26AspectRatio"),
   },
@@ -326,7 +419,6 @@ const DEFINITIONS: readonly SdkImageModelConfig[] = [
     ratioParamId: "apimartNanoBanana3AspectRatio",
     resolutionParamId: "apimartNanoBanana3Resolution",
     fallbackMaxTotalImages: 14,
-    fixedSdkParams: { apimartNanoBanana3Task: "generate" },
     uiControls: [
       {
         id: "nbChannel",
@@ -347,11 +439,27 @@ const DEFINITIONS: readonly SdkImageModelConfig[] = [
           },
         ],
       },
-      backgroundControl("nbBackground"),
+      backgroundControl(
+        "nbBackground",
+        (v) => v.nbChannel === "ext" || v.nbOutput !== "svg",
+      ),
+      outputFormatControl(
+        "nbOutput",
+        "svg",
+        "generate",
+        (v) => v.nbChannel !== "ext",
+      ),
     ],
     uiControlParamMap: {
       nbChannel: "apimartNanoBanana3Channel",
       nbBackground: "apimartNanoBanana3Background",
+      nbOutput: "apimartNanoBanana3Task",
+    },
+    refineSdkParams: (sdkParams) => {
+      if (sdkParams.apimartNanoBanana3Channel === "ext") {
+        return { ...sdkParams, apimartNanoBanana3Task: "generate" };
+      }
+      return sdkParams;
     },
   },
   {
@@ -492,7 +600,7 @@ const DEFINITIONS: readonly SdkImageModelConfig[] = [
     ratioParamId: "apimartMuseImageAspectRatio",
   },
 
-  // ===== Fal (12) =====
+  // ===== Fal (16) =====
   {
     id: "fal-gpt-image-2-6",
     name: "GPT Image 2.6",
@@ -502,7 +610,6 @@ const DEFINITIONS: readonly SdkImageModelConfig[] = [
     ratioParamId: "falGptImage26AspectRatio",
     resolutionParamId: "falGptImage26Resolution",
     fixedSdkParams: {
-      falGptImage26Output: "image",
       falGptImage26ReasoningEffort: "high",
       falGptImage26Mask: [],
     },
@@ -511,7 +618,17 @@ const DEFINITIONS: readonly SdkImageModelConfig[] = [
       gptVariant: "falGptImage26Variant",
       gptQuality: "falGptImage26Quality",
       gptBackground: "falGptImage26Background",
+      gptOutput: "falGptImage26Output",
       gptCount: "falGptImage26Count",
+    },
+    refineSdkParams: (sdkParams) => {
+      const hasImages =
+        Array.isArray(sdkParams.uploadedFilePaths) &&
+        sdkParams.uploadedFilePaths.length > 0;
+      if (hasImages) {
+        return { ...sdkParams, falGptImage26Output: "image" };
+      }
+      return sdkParams;
     },
   },
   {
@@ -543,15 +660,23 @@ const DEFINITIONS: readonly SdkImageModelConfig[] = [
     resolutionParamId: "falNanoBanana3Resolution",
     fallbackMaxTotalImages: 14,
     fixedSdkParams: {
-      falNanoBanana3Mode: "generate",
       falNanoBanana3NumImages: 1,
       falNanoBanana3Thinking: "medium",
       falNanoBanana3WebSearch: false,
       falNanoBanana3ImageSearch: false,
       falNanoBanana3Pdf: [],
     },
-    uiControls: [backgroundControl("nbBackground")],
-    uiControlParamMap: { nbBackground: "falNanoBanana3Background" },
+    uiControls: [
+      backgroundControl(
+        "nbBackground",
+        (v) => v.nbOutput !== "svg-layering",
+      ),
+      outputFormatControl("nbOutput", "svg-layering", "generate"),
+    ],
+    uiControlParamMap: {
+      nbBackground: "falNanoBanana3Background",
+      nbOutput: "falNanoBanana3Mode",
+    },
   },
   {
     id: "fal-seedream-5-5",
@@ -672,6 +797,157 @@ const DEFINITIONS: readonly SdkImageModelConfig[] = [
     edit: false,
     generate: true,
   },
+  {
+    id: "fal-unlimited-svg",
+    name: "Unlimited SVG",
+    pack: p.falUnlimitedSvgPack,
+    sortFamily: "Unlimited SVG",
+    sortVersion: "1",
+    edit: true,
+    generate: false,
+    capabilities: {
+      promptOptional: true,
+      ref_images: false,
+      maxRefImages: 0,
+    },
+    fixedSdkParams: {
+      falUnlimitedSvgMaxTokens: 30720,
+      falUnlimitedSvgTemperature: 0.5,
+    },
+  },
+  {
+    id: "fal-recraft-vectorize-pro",
+    name: "Recraft Vectorize Pro",
+    pack: p.falRecraftVectorizeProPack,
+    sortFamily: "Recraft",
+    sortVersion: "4.0",
+    edit: true,
+    generate: false,
+    maxInputImageDimension: 4000,
+    capabilities: {
+      promptOptional: true,
+      ref_images: false,
+      maxRefImages: 0,
+    },
+    uiControls: [
+      {
+        id: "vectorStacking",
+        labelKey: "label_vector_stacking",
+        type: "segments",
+        placement: "primary",
+        defaultValue: "hierarchical",
+        options: [
+          {
+            value: "hierarchical",
+            labelKey: "option_stacking_hierarchical",
+          },
+          { value: "cut_out", labelKey: "option_stacking_cut_out" },
+        ],
+      },
+    ],
+    uiControlParamMap: {
+      vectorStacking: "falRecraftVectorizeStacking",
+    },
+  },
+  {
+    id: "fal-recraft-v4-1-vector",
+    name: "Recraft V4.1 Vector",
+    pack: p.falRecraftV41VectorPack,
+    sortFamily: "Recraft",
+    sortVersion: "4.1",
+    edit: false,
+    generate: true,
+    supportedRatios: ["1:1", "4:3", "3:4", "16:9", "9:16"],
+    uiControls: [
+      {
+        id: "vectorTier",
+        labelKey: "label_vector_tier",
+        type: "segments",
+        placement: "primary",
+        defaultValue: "standard",
+        options: [
+          { value: "standard", labelKey: "option_tier_standard" },
+          { value: "pro", labelKey: "option_tier_pro" },
+        ],
+      },
+    ],
+    uiControlParamMap: {
+      vectorTier: "falRecraftV41VectorTier",
+    },
+    refineSdkParams: (sdkParams, options) => ({
+      ...sdkParams,
+      falRecraftV41VectorSize: mapOptionsToRecraftVectorSize(options),
+    }),
+  },
+  {
+    id: "fal-ideogram-vector",
+    name: "Ideogram Vector",
+    pack: p.falIdeogramVectorPack,
+    sortFamily: "Ideogram",
+    sortVersion: "4.5",
+    ratioParamId: "falIdeogramVectorAspectRatio",
+    edit: true,
+    generate: true,
+    capabilities: {
+      promptOptionalEdit: true,
+      promptOptionalGenerate: false,
+      forceRatioLimit: false,
+      ref_images: false,
+      maxRefImages: 0,
+      ref_images_generate: true,
+      maxRefImagesGenerate: 4,
+    },
+    fixedSdkParams: {
+      falIdeogramVectorNumImages: 1,
+    },
+    uiControls: [
+      {
+        id: "vectorQuality",
+        labelKey: "label_quality",
+        type: "picker",
+        placement: "primary",
+        defaultValue: "medium",
+        options: qualityOptionList(["low", "medium", "high"]),
+        visibleWhen: (_v, ctx) => !ctx.isEditMode,
+      },
+      {
+        id: "vectorStyle",
+        labelKey: "label_vector_style",
+        type: "segments",
+        placement: "primary",
+        defaultValue: "default",
+        options: [
+          { value: "default", labelKey: "option_style_default" },
+          { value: "simple", labelKey: "option_style_simple" },
+        ],
+        visibleWhen: (_v, ctx) => ctx.isEditMode,
+      },
+    ],
+    uiControlParamMap: {
+      vectorQuality: "falIdeogramVectorQuality",
+      vectorStyle: "falIdeogramVectorizeStyle",
+    },
+    refineSdkParams: (sdkParams, options) => {
+      if (options.isEditMode) {
+        const next: Record<string, unknown> = {
+          ...sdkParams,
+          falIdeogramVectorMode: "image-to-vector",
+        };
+        delete next.falIdeogramVectorAspectRatio;
+        if (
+          Array.isArray(next.uploadedFilePaths) &&
+          next.uploadedFilePaths.length > 1
+        ) {
+          next.uploadedFilePaths = next.uploadedFilePaths.slice(0, 1);
+        }
+        return next;
+      }
+      return {
+        ...sdkParams,
+        falIdeogramVectorMode: "text-to-vector",
+      };
+    },
+  },
 
   // ===== Grsai (3) =====
   {
@@ -683,11 +959,18 @@ const DEFINITIONS: readonly SdkImageModelConfig[] = [
     ratioParamId: "grsaiGpt26AspectRatio",
     resolutionParamId: "grsaiGpt26Resolution",
     fallbackMaxTotalImages: 16,
-    fixedSdkParams: { grsaiGpt26Output: "image", grsaiGpt26Transparent: false },
+    fixedSdkParams: { grsaiGpt26Transparent: false },
     uiControls: grsaiGpt26Controls,
     uiControlParamMap: {
       gptChannel: "grsaiGpt26Channel",
       gptQuality: "grsaiGpt26Quality",
+      gptOutput: "grsaiGpt26Output",
+    },
+    refineSdkParams: (sdkParams) => {
+      if (sdkParams.grsaiGpt26Channel !== "standard") {
+        return { ...sdkParams, grsaiGpt26Output: "image" };
+      }
+      return sdkParams;
     },
   },
   {
@@ -720,7 +1003,6 @@ const DEFINITIONS: readonly SdkImageModelConfig[] = [
     ratioParamId: "kieGpt26AspectRatio",
     resolutionParamId: "kieGpt26Resolution",
     fixedSdkParams: {
-      kieGpt26Output: "image",
       kieGpt26Complexity: "high",
       kieGpt26Mask: [],
     },
@@ -729,6 +1011,13 @@ const DEFINITIONS: readonly SdkImageModelConfig[] = [
       gptVariant: "kieGpt26Variant",
       gptQuality: "kieGpt26Quality",
       gptBackground: "kieGpt26Background",
+      gptOutput: "kieGpt26Output",
+    },
+    refineSdkParams: (sdkParams) => {
+      if (sdkParams.kieGpt26Variant === "economy") {
+        return { ...sdkParams, kieGpt26Output: "image" };
+      }
+      return sdkParams;
     },
     resolveSupportedRatios: builderRatioResolver("kieGpt26AspectRatio"),
   },

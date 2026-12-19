@@ -1166,6 +1166,9 @@ export function decodePngToGrayscale(pngBytes: Uint8Array): ComfyGrayscaleImage 
   if (width <= 0 || height <= 0 || idatChunks.length === 0) {
     throw new Error("Invalid PNG: missing IHDR or IDAT");
   }
+  if (width > 16384 || height > 16384) {
+    throw new Error(`PNG mask dimensions exceed limit: ${width}x${height}`);
+  }
   if (interlace !== 0) {
     throw new Error("Interlaced PNG masks are not supported");
   }
@@ -1186,6 +1189,18 @@ export function decodePngToGrayscale(pngBytes: Uint8Array): ComfyGrayscaleImage 
     throw new Error(`Unsupported PNG color type: ${colorType}`);
   }
 
+  const rowBytes = Math.ceil((width * samplesPerPixel * bitDepth) / 8);
+  const bpp = Math.max(1, Math.ceil((samplesPerPixel * bitDepth) / 8));
+  const expectedInflated = height * (rowBytes + 1);
+  const MAX_MASK_INFLATE_BYTES = 64 * 1024 * 1024;
+  if (
+    expectedInflated <= 0 ||
+    expectedInflated > MAX_MASK_INFLATE_BYTES ||
+    totalIdatLen > MAX_MASK_INFLATE_BYTES + 1024 * 1024
+  ) {
+    throw new Error("PNG mask exceeds maximum decode size limit");
+  }
+
   const zlibBuf = new Uint8Array(totalIdatLen);
   let zOffset = 0;
   for (const chunk of idatChunks) {
@@ -1193,9 +1208,7 @@ export function decodePngToGrayscale(pngBytes: Uint8Array): ComfyGrayscaleImage 
     zOffset += chunk.length;
   }
 
-  const rowBytes = Math.ceil((width * samplesPerPixel * bitDepth) / 8);
-  const bpp = Math.max(1, Math.ceil((samplesPerPixel * bitDepth) / 8));
-  const inflated = inflateZlib(zlibBuf, height * (rowBytes + 1));
+  const inflated = inflateZlib(zlibBuf, expectedInflated);
 
   const unfilt = new Uint8Array(height * rowBytes);
   for (let y = 0; y < height; y += 1) {
@@ -1326,7 +1339,7 @@ export async function resolveComfyGrayscaleBuffer(options: {
         const downloaded = await getDefaultComfyUiClient().downloadOutput(
           config,
           remoteFile,
-          { raw: true, caps, isCancelled },
+          { raw: "raw-gray8", caps, isCancelled },
         );
         if (downloaded.rawFormat && downloaded.width && downloaded.height) {
           const gray = rawBufferToGrayscale(
