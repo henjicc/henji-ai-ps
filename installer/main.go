@@ -45,10 +45,14 @@ func main() {
 			Height:          600,
 			MinWidth:        820,
 			MinHeight:       540,
-			BackgroundColor: "#18181C",
+			BackgroundColor: "#19191F",
 			TitleBarStyle:   mygo.TitleBarHidden,
 			Content:         mui.View(app.View),
 		})
+		win.SetWindowButtonsTheme(mygo.ThemeDark)
+		if iconPNG := ui.WindowIconPNG(); len(iconPNG) > 0 {
+			_ = win.SetIcon(iconPNG)
+		}
 		app.Win = win
 	})
 

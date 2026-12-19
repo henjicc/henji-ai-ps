@@ -25,7 +25,7 @@ import (
 
 const (
 	AppVersion = "1.0.1"
-	AppTitle   = "痕迹 AI（Photoshop 版）· 安装与模型管家"
+	AppTitle   = "痕迹 AI · Photoshop 版"
 )
 
 type DownloadItem struct {
@@ -50,20 +50,19 @@ type App struct {
 	DevCfg  devsource.Config
 	Payload psdeploy.PayloadSource
 
-	// Navigation & global overlays
 	ActiveTab *mui.Signal[string] // "ps" | "comfy" | "models"
 	QueueOpen *mui.Signal[bool]
 	DropHot   *mui.Signal[bool]
 
 	// Module A: Photoshop Plugin
-	PsInstances      *mui.Signal[[]psdetect.PSInstance]
-	PsPreflight      *mui.Signal[psdetect.PreflightEnv]
-	CleanCcx         *mui.Signal[bool]
-	PsBusy           *mui.Signal[bool]
-	PsStatusMessage  *mui.Signal[string]
-	PsInstallDone    *mui.Signal[bool]
-	UninstallOpen    *mui.Signal[bool]
-	UninstallTarget  *mui.Signal[psdetect.PSInstance]
+	PsInstances     *mui.Signal[[]psdetect.PSInstance]
+	PsPreflight     *mui.Signal[psdetect.PreflightEnv]
+	CleanCcx        *mui.Signal[bool]
+	PsBusy          *mui.Signal[bool]
+	PsStatusMessage *mui.Signal[string]
+	PsInstallDone   *mui.Signal[bool]
+	UninstallOpen   *mui.Signal[bool]
+	UninstallTarget *mui.Signal[psdetect.PSInstance]
 
 	// Module B: ComfyUI Connection & Extension
 	ComfyInstance     *mui.Signal[*comfydetect.ComfyInstance]
@@ -74,21 +73,21 @@ type App struct {
 	AllowOverwriteGit *mui.Signal[bool]
 
 	// Module C: Workflows & Model Manager
-	ManifestData      manifest.Manifest
-	MirrorChoice      *mui.Signal[string] // "魔搭 ModelScope（推荐）" | "HF-Mirror 国内镜像" | "Hugging Face 官方"
-	SelectedWfID      *mui.Signal[string]
-	SlotMatches       *mui.Signal[[]matcher.SlotMatchResult]
-	PublishedWfs      *mui.Signal[map[string]bool]
-	FuzzyConfirmed    map[string]map[string]string // wfID -> slotKey -> boundPath
-	FuzzyDraft        map[string]*mui.Signal[string]
-	ModelsBusy        *mui.Signal[bool]
-	Downloads         *mui.Signal[[]DownloadItem]
+	ManifestData   manifest.Manifest
+	MirrorChoice   *mui.Signal[string]
+	SelectedWfID   *mui.Signal[string]
+	SlotMatches    *mui.Signal[[]matcher.SlotMatchResult]
+	PublishedWfs   *mui.Signal[map[string]bool]
+	FuzzyConfirmed map[string]map[string]string
+	FuzzyDraft     map[string]*mui.Signal[string]
+	ModelsBusy     *mui.Signal[bool]
+	Downloads      *mui.Signal[[]DownloadItem]
 
 	mu sync.Mutex
 }
 
 var mirrorLabels = []string{
-	"魔搭 ModelScope (推荐)",
+	"魔搭 ModelScope",
 	"HF-Mirror 国内镜像",
 	"Hugging Face 官方",
 }
@@ -215,7 +214,7 @@ func (a *App) currentWorkflow() *manifest.WorkflowSpec {
 	return nil
 }
 
-// View builds the root 900×600 standardized Photoshop-Edition MyGo Native UI.
+// View builds the root 900x600 calm Photoshop-Edition MyGo Native UI.
 func (a *App) View() {
 	c := mui.Current()
 	c.SetTheme(BuildDarkTheme())
@@ -247,7 +246,6 @@ func (a *App) View() {
 		})
 	})
 
-	// Modal dialogs
 	a.renderUninstallDialog(c)
 	a.renderDownloadQueueDialog(c)
 	mui.ToastViewport(func(v mui.Element) {})
@@ -257,7 +255,7 @@ func (a *App) renderTitlebar(c *mui.Context) {
 	bar := c.TitleBar()
 	mui.Row().DragWindow().Style(s.Dynamic(func() s.Attr {
 		b := bar.Get()
-		h := max(b.Height, 36)
+		h := max(b.Height, 34)
 		return s.Of(
 			StTitlebar,
 			s.Height(h),
@@ -265,17 +263,16 @@ func (a *App) renderTitlebar(c *mui.Context) {
 		)
 	})).Children(func() {
 		if svgBrandMark != nil {
-			mui.Icon(svgBrandMark).Style(s.Width(14), s.Height(14), s.TextColor(ColBrand))
+			mui.Icon(svgBrandMark).Style(s.Width(13), s.Height(13), s.TextColor(ColBrand))
 		}
-		mui.Text(AppTitle).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(ColTextMuted))
+		mui.Text(AppTitle).Style(s.FontSize(12), s.TextColor(ColTextMuted))
 	})
 }
 
 func (a *App) renderRail(c *mui.Context) {
 	mui.Column().Style(StRail, s.Justify(s.SpaceBetween)).Children(func() {
-		// Upper brand block + 3 modules
 		mui.Column().Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
-			// Brand Identity Block (Explicitly marks Photoshop Edition!)
+			// Brand block clearly distinguishing Photoshop Edition
 			mui.Row().Style(
 				s.Width(s.Fill),
 				s.Padding(4, 4, 12, 4),
@@ -285,23 +282,22 @@ func (a *App) renderRail(c *mui.Context) {
 				s.BorderColor(ColDivider),
 			).Children(func() {
 				mui.Box().Style(
-					s.Width(32), s.Height(32), s.Radius(6),
-					s.Background(s.Hex("#0D1522")),
-					s.BorderWidth(1), s.BorderColor(s.RGBA(9, 168, 247, 0.38)),
+					s.Width(30), s.Height(30), s.Radius(6),
+					s.Background(s.Hex("#111827")),
 					s.Align(s.Center), s.Justify(s.Center),
 				).Children(func() {
 					if svgBrandMark != nil {
-						mui.Icon(svgBrandMark).Style(s.Width(18), s.Height(18), s.TextColor(ColBrand))
+						mui.Icon(svgBrandMark).Style(s.Width(17), s.Height(17), s.TextColor(ColBrand))
 					}
 				})
-				mui.Column().Style(s.Gap(2), s.Grow(1), s.Width(0)).Children(func() {
+				mui.Column().Style(s.Gap(1), s.Grow(1), s.Width(0)).Children(func() {
 					mui.Text("痕迹 AI").Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(ColText))
-					mui.Text("Photoshop 版 · v"+AppVersion).Style(s.FontSize(11), s.TextColor(ColBrand))
+					mui.Text("Photoshop 版").Style(s.FontSize(11), s.TextColor(ColBrand))
 				})
 			})
 
-			// 3 Core Modules
-			mui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+			// 3 clean single-line module tabs
+			mui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
 				a.renderNavItem("ps", "Photoshop 插件", svgPS, func() (string, s.Color) {
 					list := a.PsInstances.Get()
 					installed, compat := 0, 0
@@ -314,65 +310,48 @@ func (a *App) renderRail(c *mui.Context) {
 						}
 					}
 					if installed > 0 {
-						return fmt.Sprintf("已装 %d/%d", installed, compat), ColSuccess
+						return fmt.Sprintf("%d/%d", installed, compat), ColSuccess
 					}
 					if compat > 0 {
-						return fmt.Sprintf("已发现 %d 个", compat), ColLink
+						return fmt.Sprintf("%d", compat), ColTextSubtle
 					}
-					return "待定位目录", ColTextSubtle
+					return "", ColTextSubtle
 				})
 
 				a.renderNavItem("comfy", "ComfyUI 接入", svgComfy, func() (string, s.Color) {
 					inst := a.ComfyInstance.Get()
 					if inst == nil {
-						return "可选 · 未接入", ColTextSubtle
+						return "", ColTextSubtle
 					}
 					if inst.HenjiccHasGit {
-						return "Git 仓已保护", ColWarningText
+						return "Git", ColWarning
 					}
 					if inst.HenjiccInstalled {
-						if inst.HenjiccVersion != "" {
-							return "节点 v" + inst.HenjiccVersion, ColSuccess
-						}
-						return "节点已就绪", ColSuccess
+						return "就绪", ColSuccess
 					}
-					return "待安装节点", ColLink
+					return "待装", ColLink
 				})
 
 				a.renderNavItem("models", "工作流与模型", svgModels, func() (string, s.Color) {
 					dls := a.Downloads.Get()
-					active := 0
 					for _, d := range dls {
-						if d.Status == downloader.StatusDownloading || d.Status == downloader.StatusQueued {
-							active++
+						if d.Status == downloader.StatusDownloading {
+							return "下载中", ColLink
 						}
-					}
-					if active > 0 {
-						return fmt.Sprintf("下载中 %d 项", active), ColLink
 					}
 					pub := len(a.PublishedWfs.Get())
 					if pub > 0 {
-						return fmt.Sprintf("已同步 %d/%d", pub, len(a.ManifestData.Workflows)), ColSuccess
+						return fmt.Sprintf("%d/%d", pub, len(a.ManifestData.Workflows)), ColSuccess
 					}
-					return fmt.Sprintf("精选 %d 套模板", len(a.ManifestData.Workflows)), ColTextSubtle
+					return fmt.Sprintf("%d", len(a.ManifestData.Workflows)), ColTextSubtle
 				})
 			})
 		})
 
-		// Bottom utility section: Dev source tag + Download Queue trigger
+		// Calm bottom bar
 		mui.Column().Style(s.Width(s.Fill), s.Gap(8), s.Padding(12, 0, 0, 0), s.BorderWidth(1, 0, 0, 0), s.BorderColor(ColDivider)).Children(func() {
-			if a.DevCfg.Enabled {
-				mui.Row().Style(
-					s.Width(s.Fill), s.Padding(6, 10), s.Radius(6),
-					s.Background(ColWarningBg), s.BorderWidth(1), s.BorderColor(ColWarningBorder),
-					s.Align(s.Center), s.Gap(6),
-				).Children(func() {
-					mui.Text("本地开发源已启用").Style(s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(ColWarningText))
-				})
-			}
-
 			mui.Row().Style(
-				s.Width(s.Fill), s.Height(32), s.Padding(0, 10), s.Radius(6),
+				s.Width(s.Fill), s.Height(30), s.Padding(0, 10), s.Radius(6),
 				s.Background(ColCard), s.BorderWidth(1), s.BorderColor(ColBorder),
 				s.Align(s.Center), s.Justify(s.SpaceBetween), s.Cursor(s.CursorPointer),
 				s.Hover(s.Background(ColCardHover)),
@@ -380,7 +359,7 @@ func (a *App) renderRail(c *mui.Context) {
 				a.QueueOpen.Set(true)
 			}).Children(func() {
 				mui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
-					mui.Icon(svgDownload).Style(s.Width(13), s.Height(13), s.TextColor(ColLink))
+					mui.Icon(svgDownload).Style(s.Width(13), s.Height(13), s.TextColor(ColTextMuted))
 					mui.Text("下载队列").Style(StBody)
 				})
 				mui.Text(func() string {
@@ -391,14 +370,21 @@ func (a *App) renderRail(c *mui.Context) {
 						}
 					}
 					return fmt.Sprintf("%d", len(dls))
-				}).Style(s.FontSize(11), s.TextColor(ColTextMuted))
+				}).Style(StMeta)
+			})
+
+			mui.Row().Style(s.Width(s.Fill), s.Padding(0, 4), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
+				mui.Text("v" + AppVersion).Style(StMeta)
+				if a.DevCfg.Enabled {
+					renderStatusInline(ColWarning, "开发源")
+				}
 			})
 		})
 	})
 }
 
-func (a *App) renderNavItem(id, title string, ic *mui.SVG, statusFn func() (string, s.Color)) {
-	mui.Column().
+func (a *App) renderNavItem(id, title string, ic *mui.SVG, badgeFn func() (string, s.Color)) {
+	mui.Row().
 		Style(s.Dynamic(func() s.Attr {
 			if a.ActiveTab.Get() == id {
 				return StNavItemActive
@@ -414,13 +400,18 @@ func (a *App) renderNavItem(id, title string, ic *mui.SVG, statusFn func() (stri
 					}
 					return ColTextMuted
 				}))
-				mui.Text(title).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(ColText))
+				mui.Text(title).Style(s.FontSize(12), s.TextColor(func() s.Color {
+					if a.ActiveTab.Get() == id {
+						return ColText
+					}
+					return ColTextMuted
+				}))
 			})
 			mui.Text(func() string {
-				txt, _ := statusFn()
+				txt, _ := badgeFn()
 				return txt
-			}).Style(s.Padding(0, 0, 0, 22), s.FontSize(11), s.TextColor(func() s.Color {
-				_, col := statusFn()
+			}).Style(s.FontSize(11), s.TextColor(func() s.Color {
+				_, col := badgeFn()
 				return col
 			}))
 		})
@@ -444,13 +435,13 @@ func (a *App) handleDroppedFiles(c *mui.Context, files []string) {
 				if inst := a.ComfyInstance.Peek(); inst != nil {
 					if _, err := comfyext.MountModelDir(inst.ExtraPathsFile, f); err == nil {
 						a.SetComfyInstance(inst)
-						c.Toast("已零拷贝挂载模型目录：" + filepath.Base(f))
+						c.Toast("已挂载目录：" + filepath.Base(f))
 						return
 					}
 				}
 			}
 		}
-		c.Toast("未识别为 ComfyUI 目录或有效模型文件夹")
+		c.Toast("未识别为 ComfyUI 或模型目录")
 	default:
 		added := 0
 		for _, f := range files {
@@ -462,9 +453,9 @@ func (a *App) handleDroppedFiles(c *mui.Context, files []string) {
 			added++
 		}
 		if added > 0 {
-			c.Toast(fmt.Sprintf("已识别并添加 %d 个 Photoshop 实例", added))
+			c.Toast(fmt.Sprintf("已添加 %d 个 Photoshop", added))
 		} else {
-			c.Toast("未在拖入路径中检测到有效 Photoshop.exe（支持便携版与快捷方式）")
+			c.Toast("未检测到有效 Photoshop.exe")
 		}
 	}
 }
@@ -484,7 +475,7 @@ func (a *App) upsertPSInstance(inst psdetect.PSInstance) {
 
 func formatBytesGB(b int64) string {
 	if b <= 0 {
-		return "未知大小"
+		return ""
 	}
 	gb := float64(b) / (1024 * 1024 * 1024)
 	if gb >= 1.0 {
