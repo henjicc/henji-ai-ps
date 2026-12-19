@@ -202,6 +202,18 @@ func (a *App) renderComfyModule(c *mui.Context) {
 					})
 					mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
 						mui.TextInput(a.ComfyEndpoint).Placeholder("http://127.0.0.1:8188").Style(s.Grow(1), s.Width(0), s.Height(28))
+						mui.Button("打开网页").Style(StBtnSecondary).
+							Tooltip("在浏览器中打开 ComfyUI 网页界面").
+							Disabled(func() bool {
+								ep := strings.TrimSpace(a.ComfyEndpoint.Get())
+								return !strings.HasPrefix(ep, "http://") && !strings.HasPrefix(ep, "https://")
+							}).
+							OnClick(func() {
+								ep := strings.TrimSpace(a.ComfyEndpoint.Peek())
+								if ep != "" {
+									c.OpenURL(ep)
+								}
+							})
 						mui.Button("测试连接").Style(StBtnSecondary).OnClick(func() {
 							ep := strings.TrimSpace(a.ComfyEndpoint.Peek())
 							if !a.NoPrefs && ep != "" {
