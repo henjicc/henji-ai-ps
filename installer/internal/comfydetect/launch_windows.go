@@ -71,6 +71,26 @@ func OpenFolder(dir string) error {
 	return shellOpen("explorer.exe", clean, clean)
 }
 
+func resolveShortcut(lnkPath string) (string, error) {
+	abs, err := filepath.Abs(lnkPath)
+	if err != nil {
+		return "", err
+	}
+	escaped := strings.ReplaceAll(abs, "'", "''")
+	script := "$s = New-Object -ComObject WScript.Shell; $s.CreateShortcut('" + escaped + "').TargetPath"
+	cmd := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script)
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	out, err := cmd.Output()
+	if err != nil {
+		return "", err
+	}
+	target := strings.TrimSpace(string(out))
+	if target == "" {
+		return "", errors.New("快捷方式目标为空")
+	}
+	return target, nil
+}
+
 func shellOpen(file, params, dir string) error {
 	verbPtr, _ := windows.UTF16PtrFromString("open")
 	filePtr, err := windows.UTF16PtrFromString(file)

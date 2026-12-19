@@ -47,17 +47,35 @@ type ComfyInstance struct {
 	SelectedLauncher string              `json:"selectedLauncher,omitempty"`
 }
 
-// ResolveComfyRoot normalizes an arbitrary folder or launcher path into the
-// ComfyUI root directory containing `main.py` or `custom_nodes/`.
+// ResolveComfyRoot normalizes an arbitrary folder, executable, or `.lnk` shortcut
+// into the persistent ComfyUI root directory. For official ComfyUI Desktop, program
+// paths (`ComfyUI.exe` / `resources/ComfyUI`) automatically redirect to the user's
+// persistent `basePath` from `%APPDATA%/ComfyUI/config.json`.
 func ResolveComfyRoot(inputPath string) (string, bool) {
 	cleaned := strings.TrimSpace(strings.Trim(inputPath, `"`))
 	if cleaned == "" {
 		return "", false
 	}
+	if strings.EqualFold(filepath.Ext(cleaned), ".lnk") {
+		if target, err := resolveShortcut(cleaned); err == nil && target != "" {
+			cleaned = target
+		}
+	}
 	st, err := os.Stat(cleaned)
 	if err != nil {
 		return "", false
 	}
+
+	// Official ComfyUI Desktop: redirect program dir / ComfyUI.exe to persistent basePath.
+	if isDesktopProgramPath(cleaned) {
+		if desk, ok := DetectDesktop(); ok && desk.BasePath != "" && dirExists(desk.BasePath) {
+			if abs, err := filepath.Abs(desk.BasePath); err == nil {
+				return abs, true
+			}
+			return desk.BasePath, true
+		}
+	}
+
 	dir := cleaned
 	if !st.IsDir() {
 		dir = filepath.Dir(cleaned)
@@ -70,6 +88,15 @@ func ResolveComfyRoot(inputPath string) (string, bool) {
 	}
 	for _, cand := range candidates {
 		if isComfyRoot(cand) {
+			// If candidate is Desktop's bundled resources/ComfyUI, still prefer persistent basePath.
+			if isDesktopProgramPath(cand) {
+				if desk, ok := DetectDesktop(); ok && desk.BasePath != "" && dirExists(desk.BasePath) {
+					if abs, err := filepath.Abs(desk.BasePath); err == nil {
+						return abs, true
+					}
+					return desk.BasePath, true
+				}
+			}
 			abs, err := filepath.Abs(cand)
 			if err == nil {
 				return abs, true
@@ -127,6 +154,13 @@ func InspectWithPreference(rootDir, explicitEndpoint, preferredLauncher string) 
 	wfStore := filepath.Join(absRoot, "user", "default", "henjicc", "ps_workflows")
 	henjiccDir := filepath.Join(customNodes, HenjiccNodeDirName)
 
+	desk, hasDesk := DetectDesktop()
+	isDesktop := hasDesk && ((desk.BasePath != "" && samePath(desk.BasePath, absRoot)) || (desk.CoreDir != "" && samePath(desk.CoreDir, absRoot)))
+	if isDesktop && desk.ExtraModelsYAML != "" {
+		// Official ComfyUI Desktop passes --extra-model-paths-config "%APPDATA%\ComfyUI\extra_models_config.yaml".
+		extraPaths = desk.ExtraModelsYAML
+	}
+
 	henjiccInstalled := dirExists(henjiccDir)
 	henjiccHasGit := pathExists(filepath.Join(henjiccDir, ".git"))
 	henjiccVer := ""
@@ -135,6 +169,9 @@ func InspectWithPreference(rootDir, explicitEndpoint, preferredLauncher string) 
 	}
 
 	comfyVer := readComfyVersion(absRoot)
+	if comfyVer == "" && isDesktop && desk.CoreDir != "" {
+		comfyVer = readComfyVersion(desk.CoreDir)
+	}
 	launchers := DiscoverLaunchers(absRoot)
 
 	// Merge saved custom launcher if user chose one outside automatic scan.
@@ -202,21 +239,28 @@ func InspectWithPreference(rootDir, explicitEndpoint, preferredLauncher string) 
 			}
 		}
 		if !running {
-			// Try selected launcher's parsed port first, then other launchers.
-			if candEP := endpointFromLaunchers(launchers, selectedLauncher); candEP != "" {
-				r, b, v := ProbeEndpoint(candEP)
-				if r || trimmedExplicit == "" {
-					ep = candEP
-					epSource = "启动脚本"
-					running, bridgeOK, liveVer = r, b, v
+			// Desktop: prefer comfy.settings.json LaunchArgs / Desktop default port (8000).
+			if isDesktop {
+				deskEP := FormatEndpoint(desk.Host, desk.Port)
+				if deskEP != "" {
+					r, b, v := ProbeEndpoint(deskEP)
+					if r || trimmedExplicit == "" {
+						ep = deskEP
+						epSource = "桌面配置"
+						running, bridgeOK, liveVer = r, b, v
+					}
 				}
 			}
-		}
-		if !running && ep == "" {
-			if cfgBase, cfgPort := ReadComfyDesktopConfig(); cfgPort > 0 && samePath(cfgBase, absRoot) {
-				ep = FormatEndpoint("127.0.0.1", cfgPort)
-				epSource = "桌面配置"
-				running, bridgeOK, liveVer = ProbeEndpoint(ep)
+			// Non-desktop or fallback: try selected launcher's parsed port first, then other launchers.
+			if !running && ep == "" {
+				if candEP := endpointFromLaunchers(launchers, selectedLauncher); candEP != "" {
+					r, b, v := ProbeEndpoint(candEP)
+					if r || trimmedExplicit == "" {
+						ep = candEP
+						epSource = "启动脚本"
+						running, bridgeOK, liveVer = r, b, v
+					}
+				}
 			}
 		}
 		if ep == "" {
@@ -230,9 +274,14 @@ func InspectWithPreference(rootDir, explicitEndpoint, preferredLauncher string) 
 		comfyVer = liveVer
 	}
 
+	kind := inferComfyKind(absRoot)
+	if isDesktop {
+		kind = "ComfyUI Desktop"
+	}
+
 	return ComfyInstance{
 		RootDir:          absRoot,
-		Kind:             inferComfyKind(absRoot),
+		Kind:             kind,
 		Version:          comfyVer,
 		CustomNodesDir:   customNodes,
 		ModelsDir:        modelsDir,
@@ -295,8 +344,8 @@ func DiscoverCommon(preferredRoot string) []ComfyInstance {
 	}
 
 	// Priority 3: Official ComfyUI Desktop config.json basePath.
-	if cfgBase, _ := ReadComfyDesktopConfig(); cfgBase != "" {
-		addRoot(cfgBase)
+	if desk, ok := DetectDesktop(); ok && desk.BasePath != "" {
+		addRoot(desk.BasePath)
 	}
 
 	// Priority 4: Common installation directories.

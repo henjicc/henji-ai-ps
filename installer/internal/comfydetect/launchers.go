@@ -1,7 +1,6 @@
 package comfydetect
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -144,18 +143,16 @@ func DiscoverLaunchers(rootDir string) []LauncherCandidate {
 	}
 
 	// Check standard ComfyUI Desktop executable if rootDir is a Desktop basePath.
-	if desktopExe := findComfyDesktopExe(); desktopExe != "" {
-		if cfgBase, cfgPort := ReadComfyDesktopConfig(); cfgBase != "" && samePath(cfgBase, absRoot) {
-			if cfgPort == 0 {
-				cfgPort = 8000
-			}
+	if desk, ok := DetectDesktop(); ok && desk.ExePath != "" {
+		if (desk.BasePath != "" && samePath(desk.BasePath, absRoot)) || (desk.CoreDir != "" && samePath(desk.CoreDir, absRoot)) {
 			add(LauncherCandidate{
 				Label:   "ComfyUI Desktop",
-				Path:    desktopExe,
-				WorkDir: filepath.Dir(desktopExe),
+				Path:    desk.ExePath,
+				WorkDir: filepath.Dir(desk.ExePath),
 				Kind:    "exe",
-				Port:    cfgPort,
-				Score:   65,
+				Port:    desk.Port,
+				Host:    desk.Host,
+				Score:   75,
 			})
 		}
 	}
@@ -295,38 +292,6 @@ func detectLauncherConfigPort(dir string) int {
 		}
 	}
 	return 0
-}
-
-// ReadComfyDesktopConfig reads the official ComfyUI Desktop config.json if present.
-func ReadComfyDesktopConfig() (basePath string, port int) {
-	appData := os.Getenv("APPDATA")
-	if appData == "" {
-		return "", 0
-	}
-	raw, err := os.ReadFile(filepath.Join(appData, "ComfyUI", "config.json"))
-	if err != nil {
-		return "", 0
-	}
-	var cfg map[string]any
-	if json.Unmarshal(raw, &cfg) != nil {
-		return "", 0
-	}
-	if bp, ok := cfg["basePath"].(string); ok {
-		basePath = strings.TrimSpace(bp)
-	}
-	if sa, ok := cfg["serverArgs"].(map[string]any); ok {
-		if p, ok := sa["port"].(float64); ok && int(p) > 0 {
-			port = int(p)
-		}
-	}
-	if port == 0 {
-		if m := jsonPortRe.FindStringSubmatch(string(raw)); len(m) >= 2 {
-			if p, err := strconv.Atoi(m[1]); err == nil && p >= 1024 && p <= 65535 {
-				port = p
-			}
-		}
-	}
-	return basePath, port
 }
 
 func findComfyDesktopExe() string {

@@ -54,7 +54,7 @@ func (a *App) renderComfyModule(c *mui.Context) {
 						})).
 						Children(func() {
 							mui.Text("未检测到 ComfyUI").Style(StTitle)
-							mui.Text("拖入已有 ComfyUI 目录，或前往官网下载").Style(StMuted)
+							mui.Text("拖入 ComfyUI 目录、官方桌面客户端快捷方式 (.lnk)，或前往官网下载").Style(StMuted)
 							mui.Row().Style(s.Gap(8), s.Padding(6, 0, 0, 0)).Children(func() {
 								mui.PrimaryButton("选择目录").Style(StBtnPrimary).OnClick(func() { a.browseForComfyDir(c) })
 								mui.Button("官方下载").Style(StBtnPillSecondary).
