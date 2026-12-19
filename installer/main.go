@@ -33,6 +33,12 @@ func main() {
 		os.Exit(runProbeComfy(*probeComfyPath))
 	}
 
+	releaseLock, ok := acquireSingleInstance(ui.AppTitle)
+	if !ok {
+		os.Exit(0)
+	}
+	defer releaseLock()
+
 	devCfg := devsource.Load()
 	payload := psdeploy.PayloadSource{
 		ZipBytes: embeddedPluginZip(),
