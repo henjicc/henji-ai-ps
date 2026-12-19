@@ -897,15 +897,139 @@ function extractQueuePromptIds(entries: unknown[][]): Set<string> {
   return ids;
 }
 
+const HEAVY_MODEL_INPUT_FIELDS = new Set([
+  "ckpt_name",
+  "unet_name",
+  "clip_name",
+  "clip_name1",
+  "clip_name2",
+  "clip_name3",
+]);
+
+const HEAVY_MODEL_CLASS_PATTERN =
+  /(?:unet|checkpoint|diffusion|gguf|nunchaku|clip|text.?encode)/i;
+
+export interface ComfyExecutedWorkflowSignature {
+  workflowId: string;
+  heavyModels: Set<string>;
+}
+
+function normalizeModelBasename(rawPath: string): string {
+  const cleaned = rawPath.trim().replace(/\\/g, "/");
+  if (!cleaned) return "";
+  const slash = cleaned.lastIndexOf("/");
+  return (slash >= 0 ? cleaned.slice(slash + 1) : cleaned).toLowerCase();
+}
+
+/**
+ * Extracts normalized basenames of multi-GB diffusion / LLM encoder weights
+ * from a resolved ComfyUI prompt. Intentionally excludes small VAEs (~250MB)
+ * and LoRAs so switching between unrelated large models (e.g. Krea 2 -> Anima)
+ * still unloads VRAM cleanly while shared heavy weights (e.g. Qwen 2.1 <-> Cutout
+ * / Ideogram 4.6, Z-Image <-> 2K Upscaler) stay hot in ComfyUI Smart Memory.
+ */
+export function extractHeavyModelWeights(prompt: ComfyApiPrompt): Set<string> {
+  const weights = new Set<string>();
+  for (const node of Object.values(prompt)) {
+    if (!node || typeof node !== "object" || !node.inputs) continue;
+    const isHeavyClass = HEAVY_MODEL_CLASS_PATTERN.test(node.class_type ?? "");
+    for (const [field, value] of Object.entries(node.inputs)) {
+      if (typeof value !== "string" || !value.trim()) continue;
+      if (
+        HEAVY_MODEL_INPUT_FIELDS.has(field) ||
+        (field === "model_name" && isHeavyClass)
+      ) {
+        const base = normalizeModelBasename(value);
+        if (base) weights.add(base);
+      }
+    }
+  }
+  return weights;
+}
+
+export function shouldFreeVramOnWorkflowSwitch(
+  previous: ComfyExecutedWorkflowSignature | undefined,
+  next: ComfyExecutedWorkflowSignature,
+): boolean {
+  if (!previous || previous.heavyModels.size === 0) {
+    return false;
+  }
+  if (
+    previous.workflowId === next.workflowId &&
+    previous.heavyModels.size === next.heavyModels.size &&
+    Array.from(previous.heavyModels).every((m) => next.heavyModels.has(m))
+  ) {
+    return false;
+  }
+  for (const model of next.heavyModels) {
+    if (previous.heavyModels.has(model)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function resolveEffectivePromptModels(
+  workflow: HenjiWorkflowPackage,
+  modelOverrides?: Record<string, string>,
+  preflight?: ComfyPreflightResult,
+): ComfyApiPrompt {
+  const hasOverrides =
+    modelOverrides !== undefined && Object.keys(modelOverrides).length > 0;
+  const remaps = preflight?.pathRemaps;
+  const hasRemaps = remaps !== undefined && Object.keys(remaps).length > 0;
+  if (!hasOverrides && !hasRemaps) {
+    return workflow.prompt;
+  }
+  const cloned = JSON.parse(JSON.stringify(workflow.prompt)) as ComfyApiPrompt;
+  for (const node of Object.values(cloned)) {
+    for (const [field, value] of Object.entries(node.inputs)) {
+      if (typeof value !== "string") continue;
+      let resolved = value;
+      if (hasOverrides) {
+        const key = comfyModelOverrideKey(node.class_type, field, resolved);
+        if (modelOverrides[key]) {
+          resolved = modelOverrides[key];
+        }
+      }
+      if (hasRemaps && remaps[resolved] !== undefined) {
+        resolved = remaps[resolved];
+      }
+      node.inputs[field] = resolved;
+    }
+  }
+  return cloned;
+}
+
+const DEFAULT_FREE_SETTLE_MS = 120;
+
 export class ComfyUiGenerationBridge {
   private readonly client: ComfyUiClient;
+  private readonly freeSettleMs: number;
+  private readonly lastExecutedByEndpoint = new Map<
+    string,
+    ComfyExecutedWorkflowSignature
+  >();
 
-  constructor(options: { client?: ComfyUiClient } = {}) {
+  constructor(options: { client?: ComfyUiClient; freeSettleMs?: number } = {}) {
     this.client = options.client ?? new ComfyUiClient();
+    this.freeSettleMs = options.freeSettleMs ?? DEFAULT_FREE_SETTLE_MS;
   }
 
   getClient(): ComfyUiClient {
     return this.client;
+  }
+
+  clearEndpointExecutionHistory(baseUrl?: string): void {
+    if (!baseUrl) {
+      this.lastExecutedByEndpoint.clear();
+      return;
+    }
+    try {
+      this.lastExecutedByEndpoint.delete(normalizeComfyBaseUrl(baseUrl));
+    } catch {
+      // Ignore malformed URLs during cleanup.
+    }
   }
 
   private assertNotCancelled(isCancelled?: CancelCheck): void {
@@ -1018,6 +1142,46 @@ export class ComfyUiGenerationBridge {
     }
 
     this.assertNotCancelled(isCancelled);
+
+    // Smart VRAM unload on workflow switch: only free before loading when the
+    // new workflow shares ZERO heavy diffusion/CLIP weights with the previous
+    // run on this ComfyUI endpoint and the server queue is currently idle.
+    const normalizedUrl = normalizeComfyBaseUrl(config.baseUrl);
+    const nextSignature: ComfyExecutedWorkflowSignature = {
+      workflowId: workflow.id,
+      heavyModels: extractHeavyModelWeights(
+        resolveEffectivePromptModels(workflow, request.modelOverrides, preflight),
+      ),
+    };
+    const prevSignature = this.lastExecutedByEndpoint.get(normalizedUrl);
+    let freedAtMs: number | null = null;
+    if (shouldFreeVramOnWorkflowSwitch(prevSignature, nextSignature)) {
+      try {
+        const queue = await this.client.getQueue(config, { isCancelled });
+        const serverIdle =
+          queue.queue_running.length === 0 && queue.queue_pending.length === 0;
+        if (serverIdle) {
+          // Issue /free before media uploads so ComfyUI's worker loop processes
+          // unload_all_models() + cache reset before the new /prompt arrives.
+          await this.client.freeMemory(config, {
+            unloadModels: true,
+            freeMemory: true,
+            isCancelled,
+          });
+          freedAtMs = Date.now();
+        }
+      } catch (err) {
+        if (err instanceof ComfyClientError && err.code === "cancelled") {
+          throw err;
+        }
+        console.warn(
+          "[ComfyUiBridge] Smart VRAM free before workflow switch skipped:",
+          sanitizeLogValue(err),
+        );
+      }
+    }
+
+    this.assertNotCancelled(isCancelled);
     onLiveUpdate?.({ phase: "uploading" });
 
     const { inputs } = workflow.binding;
@@ -1119,6 +1283,14 @@ export class ComfyUiGenerationBridge {
       seedGenerator: request.seedGenerator,
     });
 
+    if (freedAtMs !== null && this.freeSettleMs > 0) {
+      const remaining = this.freeSettleMs - (Date.now() - freedAtMs);
+      if (remaining > 0) {
+        await new Promise((resolve) => setTimeout(resolve, remaining));
+      }
+      this.assertNotCancelled(isCancelled);
+    }
+
     const clientId = `henjicc_${request.requestId.replace(/[^a-zA-Z0-9_-]/g, "_")}_${Date.now().toString(36)}`;
     const submitted = await this.client.submitPrompt(
       config,
@@ -1127,7 +1299,8 @@ export class ComfyUiGenerationBridge {
       { isCancelled },
     );
 
-    const normalizedUrl = normalizeComfyBaseUrl(config.baseUrl);
+    this.lastExecutedByEndpoint.set(normalizedUrl, nextSignature);
+
     const credentialFingerprint = computeComfyEndpointFingerprint(
       normalizedUrl,
       config.token,

@@ -338,6 +338,19 @@ export async function testComfyUiConnection(
   return caps;
 }
 
+export async function freeComfyUiMemory(
+  overrideConfig?: ComfyConnectionConfig,
+): Promise<void> {
+  const config = overrideConfig ?? (await getComfyConnectionConfig());
+  await getDefaultComfyUiClient().freeMemory(config, {
+    unloadModels: true,
+    freeMemory: true,
+  });
+  getDefaultComfyUiGenerationBridge().clearEndpointExecutionHistory(
+    config.baseUrl,
+  );
+}
+
 export async function syncRemoteComfyWorkflowsIfChanged(
   overrideConfig?: ComfyConnectionConfig,
   options: { force?: boolean; minIntervalMs?: number } = {},

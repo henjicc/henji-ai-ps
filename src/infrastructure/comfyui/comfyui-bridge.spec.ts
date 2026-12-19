@@ -13,6 +13,8 @@ import {
   collectOutputsFromHistory,
   ComfyUiGenerationBridge,
   compileRuntimePrompt,
+  extractHeavyModelWeights,
+  shouldFreeVramOnWorkflowSwitch,
 } from "./comfyui-bridge";
 import { analyzeComfyApiPrompt } from "./graph-analyzer";
 import { computeComfyEndpointFingerprint } from "./hash";
@@ -809,5 +811,116 @@ describe("ComfyUiGenerationBridge", () => {
       resetComfyUiRuntimeForTests();
       uxp.storage = prevStorage;
     }
+  });
+
+  it("auto-frees VRAM before disjoint workflow switches while preserving shared heavy models and busy queues", async () => {
+    const qwen21 = analyzeComfyApiPrompt(
+      {
+        "1": { class_type: "UNETLoader", inputs: { unet_name: "qwen_2.1_int8.safetensors" } },
+        "2": { class_type: "CLIPLoader", inputs: { clip_name: "sub/qwen3vl_8b_int8.safetensors" } },
+        "3": { class_type: "VAELoader", inputs: { vae_name: "qwen_image_vae.safetensors" } },
+        "4": { class_type: "HenjiccOutput", inputs: { images: ["1", 0], output_mode: "generated_layer" } },
+      },
+      { id: "wf_qwen21", name: "Qwen 2.1" },
+    );
+    const ideogram = analyzeComfyApiPrompt(
+      {
+        "1": { class_type: "UNETLoader", inputs: { unet_name: "ideogram_4.6_int8.safetensors" } },
+        "2": { class_type: "CLIPLoader", inputs: { clip_name: "qwen3vl_8b_int8.safetensors" } },
+        "3": { class_type: "HenjiccOutput", inputs: { images: ["1", 0], output_mode: "generated_layer" } },
+      },
+      { id: "wf_ideogram", name: "Ideogram 4.6" },
+    );
+    const anima = analyzeComfyApiPrompt(
+      {
+        "1": { class_type: "UNETLoader", inputs: { unet_name: "anima_turbo.safetensors" } },
+        "2": { class_type: "CLIPLoader", inputs: { clip_name: "qwen_3_06b.safetensors" } },
+        "3": { class_type: "VAELoader", inputs: { vae_name: "qwen_image_vae.safetensors" } },
+        "4": { class_type: "HenjiccOutput", inputs: { images: ["1", 0], output_mode: "generated_layer" } },
+      },
+      { id: "wf_anima", name: "Anima 1.2" },
+    );
+
+    const qSig = { workflowId: qwen21.id, heavyModels: extractHeavyModelWeights(qwen21.prompt) };
+    const iSig = { workflowId: ideogram.id, heavyModels: extractHeavyModelWeights(ideogram.prompt) };
+    const aSig = { workflowId: anima.id, heavyModels: extractHeavyModelWeights(anima.prompt) };
+
+    // Shared 8B CLIP across different subdirs keeps VRAM hot; tiny shared VAE does not block unload
+    expect(shouldFreeVramOnWorkflowSwitch(qSig, iSig)).toBe(false);
+    expect(shouldFreeVramOnWorkflowSwitch(qSig, aSig)).toBe(true);
+    expect(shouldFreeVramOnWorkflowSwitch(undefined, qSig)).toBe(false);
+
+    const tinyPng = encodePng(new Uint8Array([255, 0, 0, 255]), 1, 1, 4);
+    const callOrder: string[] = [];
+    let queueRunning: unknown[][] = [];
+    let runSeq = 0;
+
+    const client = new ComfyUiClient({
+      pollIntervalMs: 1,
+      fetchImpl: async (url, init) => {
+        const u = String(url);
+        if (u.endsWith("/queue")) {
+          return new Response(
+            JSON.stringify({ queue_running: queueRunning, queue_pending: [] }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        if (u.endsWith("/free") && init?.method === "POST") {
+          callOrder.push(`free:${String(init.body)}`);
+          return new Response("", { status: 200 });
+        }
+        if (u.endsWith("/prompt") && init?.method === "POST") {
+          runSeq += 1;
+          callOrder.push(`prompt:${runSeq}`);
+          return new Response(JSON.stringify({ prompt_id: `p_${runSeq}` }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        if (u.includes("/history/")) {
+          const pid = u.split("/history/")[1];
+          return new Response(
+            JSON.stringify({
+              [pid]: {
+                status: { completed: true, status_str: "success" },
+                outputs: {
+                  "4": { images: [{ filename: "out.png", subfolder: "", type: "output" }] },
+                  "3": { images: [{ filename: "out.png", subfolder: "", type: "output" }] },
+                },
+              },
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        if (u.includes("/view")) {
+          return new Response(tinyPng.slice().buffer, {
+            status: 200,
+            headers: { "Content-Type": "image/png" },
+          });
+        }
+        return new Response("not found", { status: 404 });
+      },
+    });
+
+    const bridge = new ComfyUiGenerationBridge({ client, freeSettleMs: 0 });
+    const cfg = { baseUrl: "http://127.0.0.1:8188" };
+
+    // 1. First run (Qwen 2.1): no /free
+    await bridge.execute({ workflow: qwen21, payload: { prompt: "a" }, requestId: "r1", config: cfg, capabilities: VANILLA_CAPS });
+    // 2. Switch to Ideogram 4.6 (shares qwen3vl_8b): no /free
+    await bridge.execute({ workflow: ideogram, payload: { prompt: "b" }, requestId: "r2", config: cfg, capabilities: VANILLA_CAPS });
+    // 3. Switch to Anima 1.2 (disjoint heavy models, server idle): calls /free BEFORE /prompt
+    await bridge.execute({ workflow: anima, payload: { prompt: "c" }, requestId: "r3", config: cfg, capabilities: VANILLA_CAPS });
+    // 4. Switch back to Qwen 2.1 while server queue is busy: skips /free safely
+    queueRunning = [[0, "other_job"]];
+    await bridge.execute({ workflow: qwen21, payload: { prompt: "d" }, requestId: "r4", config: cfg, capabilities: VANILLA_CAPS });
+
+    expect(callOrder).toEqual([
+      "prompt:1",
+      "prompt:2",
+      'free:{"unload_models":true,"free_memory":true}',
+      "prompt:3",
+      "prompt:4",
+    ]);
   });
 });

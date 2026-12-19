@@ -49,6 +49,7 @@ import {
 } from "../core/prompt-optimization";
 import {
   deleteComfyWorkflow,
+  freeComfyUiMemory,
   listComfyWorkflowRecords,
   openAndImportLocalComfyWorkflowJson,
   runComfyWorkflowPreflight,
@@ -1638,6 +1639,20 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
       });
       scheduleSnapshotBroadcast();
       return { records: serializeComfyRecords(records), syncedCount };
+    }
+    case "comfy.freeMemory": {
+      const rawUrl = typeof args?.baseUrl === "string" ? args.baseUrl.trim() : "";
+      const rawToken = typeof args?.token === "string" ? args.token.trim() : "";
+      if (rawUrl) {
+        const saved = saveComfyUiConfig({ baseUrl: rawUrl });
+        await freeComfyUiMemory({
+          baseUrl: saved.baseUrl,
+          token: rawToken || undefined,
+        });
+      } else {
+        await freeComfyUiMemory();
+      }
+      return { ok: true };
     }
     case "comfy.autoSync": {
       const force = Boolean(args?.force);

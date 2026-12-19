@@ -1309,6 +1309,38 @@ export class ComfyUiClient {
     return { cancelled: false, method: "not_found" };
   }
 
+  /**
+   * Requests ComfyUI to unload loaded models and clear node execution caches (`POST /free`).
+   */
+  async freeMemory(
+    config: ComfyConnectionConfig,
+    options: ComfyRequestOptions & {
+      unloadModels?: boolean;
+      freeMemory?: boolean;
+    } = {},
+  ): Promise<void> {
+    const resp = await this.request(
+      config,
+      "/free",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          unload_models: options.unloadModels ?? true,
+          free_memory: options.freeMemory ?? true,
+        }),
+      },
+      { ...options, timeoutMs: options.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS },
+    );
+    if (!resp.ok) {
+      throw new ComfyClientError(
+        "http_error",
+        `ComfyUI /free failed (HTTP ${resp.status})`,
+        { status: resp.status },
+      );
+    }
+  }
+
   async downloadOutput(
     config: ComfyConnectionConfig,
     fileRef: ComfyRemoteFileRef,

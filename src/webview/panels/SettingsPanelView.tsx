@@ -284,6 +284,25 @@ function ComfyDetailView({
     }
   };
 
+  const handleFreeMemory = async () => {
+    setFeedback(null);
+    setBusyAction("free");
+    try {
+      await rpc("comfy.freeMemory", { baseUrl, token });
+      setFeedback({
+        kind: "info",
+        text: t("comfy_status_vram_freed"),
+      });
+    } catch (error) {
+      setFeedback({
+        kind: "error",
+        text: error instanceof Error ? error.message : String(error),
+      });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
   const handleToggleWorkflow = async (workflowId: string, next: boolean) => {
     setFeedback(null);
     try {
@@ -437,6 +456,14 @@ function ComfyDetailView({
             onClick={() => void handleImport()}
           >
             {t("comfy_btn_import")}
+          </PsButton>
+          <PsButton
+            variant="secondary"
+            size="sm"
+            disabled={isBusy}
+            onClick={() => void handleFreeMemory()}
+          >
+            {t("comfy_btn_free_vram")}
           </PsButton>
         </div>
 
