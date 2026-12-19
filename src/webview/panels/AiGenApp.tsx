@@ -291,7 +291,11 @@ export function AiGenApp() {
               flexDirection: "column",
             }}
           >
-            <ToolsView snapshot={snapshot} miniDock={miniDock} />
+            <ToolsView
+              snapshot={snapshot}
+              onRequirePromptOptSetup={handleRequirePromptOptSetup}
+              miniDock={miniDock}
+            />
           </div>
           <div
             style={{

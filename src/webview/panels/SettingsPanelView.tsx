@@ -1527,7 +1527,7 @@ export function SettingsPanelView({
                 </div>
                 <PsButton
                   variant="primary"
-                  size="sm"
+                  size="md"
                   disabled={!customModelDraft.trim()}
                   onClick={() => void handleAddCustomModel(llmProv.id)}
                 >
@@ -1995,12 +1995,12 @@ export function SettingsPanelView({
                     }}
                   />
                 </div>
-                <PsButton variant="primary" size="sm" onClick={addRatio}>
+                <PsButton variant="primary" size="md" onClick={addRatio}>
                   {t("btn_add")}
                 </PsButton>
                 <PsButton
                   variant="secondary"
-                  size="sm"
+                  size="md"
                   onClick={() => void rpc("settings.resetRatioPresets")}
                 >
                   {t("btn_reset")}

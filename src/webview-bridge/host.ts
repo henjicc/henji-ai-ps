@@ -36,7 +36,12 @@ import {
 } from "../infrastructure/ai-sdk/upscale-models";
 import { sanitizeLogValue } from "../infrastructure/ai-sdk/logger";
 import { warmProviderEndpointIfConfigured } from "../infrastructure/ai-sdk/endpoint-warmup";
-import { estimateModelPrice } from "../infrastructure/ai-sdk/price-estimate";
+import {
+  estimateErasePrice,
+  estimateLayerDecompositionPrice,
+  estimateModelPrice,
+  estimateUpscalePrice,
+} from "../infrastructure/ai-sdk/price-estimate";
 import {
   discoverPromptOptimizationModels,
   findRecommendedPromptOptCandidate,
@@ -182,6 +187,7 @@ import type {
   SerializedTask,
   SerializedUpscaleParam,
   ToastTone,
+  ToolPriceEstimateArgs,
   UnifiedSettingsStateResult,
   UpscaleRunArgs,
   WebViewToHostMessage,
@@ -1577,6 +1583,7 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
           modelId: String(input?.modelId ?? ""),
           prompt: String(input?.prompt ?? ""),
           isEditMode: Boolean(input?.isEditMode),
+          isLayerDecomposition: Boolean(input?.isLayerDecomposition),
           controls: input?.controls,
           referenceLabels: Array.isArray(input?.referenceLabels)
             ? input.referenceLabels.filter(
@@ -1948,6 +1955,46 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
       } catch {
         return null;
       }
+    }
+
+    case "tools.estimatePrice": {
+      if (!getShowPriceEstimate()) return null;
+      const input = args as ToolPriceEstimateArgs | undefined;
+      if (!input || !input.modelId) return null;
+      const language = useAppStore.getState().language;
+      if (input.kind === "erase") {
+        return estimateErasePrice({
+          modelId: input.modelId,
+          options: input.options,
+          language,
+        });
+      }
+      if (input.kind === "layer-decomposition") {
+        return estimateLayerDecompositionPrice({
+          modelId: input.modelId,
+          size: input.size,
+          language,
+        });
+      }
+      if (input.kind === "upscale") {
+        let inputMegapixels: number | undefined;
+        try {
+          const doc = app.activeDocument;
+          if (doc && typeof doc.width === "number" && typeof doc.height === "number") {
+            const mp = (doc.width * doc.height) / 1_000_000;
+            if (Number.isFinite(mp) && mp > 0) inputMegapixels = mp;
+          }
+        } catch {
+          // Ignore unavailable active document; estimateUpscalePrice falls back to 1 MP.
+        }
+        return estimateUpscalePrice({
+          modelId: input.modelId,
+          params: input.params,
+          language,
+          inputMegapixels,
+        });
+      }
+      return null;
     }
 
     case "upscale.getInit": {

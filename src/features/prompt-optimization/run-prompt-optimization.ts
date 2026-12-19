@@ -21,6 +21,7 @@ export interface RunPromptOptimizationInput {
   modelId: string;
   prompt: string;
   isEditMode: boolean;
+  isLayerDecomposition?: boolean;
   controls?: EditControls;
   referenceLabels: string[];
   /** Downscaled reference image thumbnails (`data:image/...` or `https://...`). */
@@ -126,7 +127,10 @@ async function buildTargetContext(
     comfyModelRefs: comfyPkg?.requirements.modelRefs.map((ref) => ref.value),
     activeControlSummary: summarizeActiveControls(input.controls),
     isVectorOutput: detectVectorFromControls(input.modelId, input.controls),
-    isTransparentOutput: detectTransparentFromControls(input.controls),
+    isTransparentOutput: Boolean(
+      input.isLayerDecomposition ||
+        detectTransparentFromControls(input.controls),
+    ),
     referenceLabels: input.referenceLabels,
     hasCanvasSelection: input.hasCanvasSelection,
     includeFullCanvasRef: input.includeFullCanvasRef,

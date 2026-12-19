@@ -341,6 +341,23 @@ export type LayerDecompRunArgs = {
   retry: boolean;
 };
 
+export type ToolPriceEstimateArgs =
+  | {
+      kind: "erase";
+      modelId: string;
+      options?: Record<string, string>;
+    }
+  | {
+      kind: "upscale";
+      modelId: string;
+      params?: Record<string, string | number | boolean>;
+    }
+  | {
+      kind: "layer-decomposition";
+      modelId: string;
+      size: string;
+    };
+
 export interface SerializedPromptOptProviderPreset {
   id: ConcreteLlmProviderId;
   displayName: string;
@@ -376,6 +393,7 @@ export interface OptimizePromptRpcArgs {
   modelId: string;
   prompt: string;
   isEditMode: boolean;
+  isLayerDecomposition?: boolean;
   controls?: EditControls;
   referenceLabels: string[];
   referenceImages?: string[];

@@ -75,6 +75,7 @@ export const translations: Record<LangCode, Record<string, string>> = {
     upscale_empty_result: "未获得可用的放大图片",
     tool_layer_decomposition: "图层分离",
     layer_decomposition_prompt: "分离要求（可选）",
+    placeholder_layer_decomposition_prompt: "描述希望拆分的图层要求（可选）...",
     layer_decomposition_capture: "正在读取文档…",
     layer_decomposition_generate: "正在分离图层…",
     layer_decomposition_import: "正在导入图层…",
@@ -619,6 +620,8 @@ export const translations: Record<LangCode, Record<string, string>> = {
     upscale_empty_result: "No usable upscale image was returned",
     tool_layer_decomposition: "Layer Decomposition",
     layer_decomposition_prompt: "Decomposition prompt (optional)",
+    placeholder_layer_decomposition_prompt:
+      "Describe desired layer separation (optional)...",
     layer_decomposition_capture: "Reading document...",
     layer_decomposition_generate: "Separating layers...",
     layer_decomposition_import: "Importing layers...",

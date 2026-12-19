@@ -1,30 +1,67 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Save, Trash2 } from "lucide-react";
 import type { SaveTarget, ToolParamDef } from "../../core/types/tool";
+import type { EditControls } from "../../features/edit/use-cases/run-edit-generation";
 import type { UpscaleDestination } from "../../photoshop/commands/upscale-result";
 import type {
   HostSnapshot,
+  ResolvedModelPriceEstimate,
   SerializedUpscaleParam,
 } from "../../webview-bridge/protocol";
 import { rpc, showToast, useHostBridge } from "../../webview-bridge/client";
 import { debounce } from "../../shared/utils";
 import { t } from "../../i18n";
+import { PromptEditor } from "../components/prompt-editor/PromptEditor";
+import type {
+  PromptReferenceItem,
+  ReferenceImageItem,
+} from "../components/prompt-editor/types";
 import {
   PsButton,
   PsCheckbox,
   PsInput,
   PsModelSelect,
+  PsSegmented,
   PsSelect,
   PsSliderField,
-  PsTextarea,
 } from "../components/ui";
+import { usePromptOptimization } from "../hooks/usePromptOptimization";
+import { shouldUseSegmentedControl } from "../utils/controlLayout";
 
 const MAX_ADJUST = 500;
 const SIZE_SLIDER_MAX = MAX_ADJUST * 2;
+const EMPTY_PROMPT_REFS: readonly PromptReferenceItem[] = [];
+const EMPTY_REF_IMAGES: readonly ReferenceImageItem[] = [];
+const EMPTY_CONTROLS: EditControls = {};
 
 function normalizeOptions(def: ToolParamDef) {
   return (def.options || []).map((o) =>
     typeof o === "string" ? { value: o, label: o } : o,
+  );
+}
+
+function ToolPanelShell({
+  toolSelector,
+  children,
+  miniDock,
+  footer,
+}: {
+  toolSelector: ReactNode;
+  children: ReactNode;
+  miniDock?: ReactNode;
+  footer?: ReactNode;
+}) {
+  return (
+    <div className="ps-shell">
+      <div className="ps-scroll">
+        <div className="ps-panel-body">
+          {toolSelector}
+          {children}
+        </div>
+      </div>
+      {miniDock}
+      {footer ? <div className="ps-footer">{footer}</div> : null}
+    </div>
   );
 }
 
@@ -42,14 +79,18 @@ export function EraseDrawingOverlay({ busy }: { busy: boolean }) {
 
   return (
     <div className="ps-shell">
-      <div className="ps-panel-body" style={{ flex: 1 }}>
-        <div className="ps-label ps-label-strong">
-          {t("title_erase_drawing")}
+      <div className="ps-scroll">
+        <div className="ps-panel-body">
+          <div className="ps-label ps-label-strong">
+            {t("title_erase_drawing")}
+          </div>
+          <p className="ps-hint" style={{ fontSize: "12px" }}>
+            {t("erase_drawing_hint")}
+          </p>
         </div>
-        <p className="ps-hint" style={{ fontSize: "12px", flex: 1 }}>
-          {t("erase_drawing_hint")}
-        </p>
-        <div style={{ display: "flex", gap: "10px" }}>
+      </div>
+      <div className="ps-footer">
+        <div className="ps-footer-row">
           <PsButton
             variant="secondary"
             size="lg"
@@ -106,38 +147,40 @@ export function EraseSelectionAdjustOverlay({ busy }: { busy: boolean }) {
 
   return (
     <div className="ps-shell">
-      <div className="ps-panel-body" style={{ flex: 1 }}>
-        <div className="ps-label ps-label-strong">
-          {t("title_erase_adjust_selection")}
+      <div className="ps-scroll">
+        <div className="ps-panel-body">
+          <div className="ps-label ps-label-strong">
+            {t("title_erase_adjust_selection")}
+          </div>
+          <p className="ps-hint" style={{ fontSize: "12px" }}>
+            {t("erase_adjust_selection_hint")}
+          </p>
+
+          <PsSliderField
+            label={t("label_selection_size")}
+            min={0}
+            max={SIZE_SLIDER_MAX}
+            value={size + MAX_ADJUST}
+            defaultValue={MAX_ADJUST}
+            formatValue={(v) => {
+              const delta = v - MAX_ADJUST;
+              return delta > 0 ? `+${delta}` : String(delta);
+            }}
+            onChange={(v) => update({ size: v - MAX_ADJUST })}
+          />
+
+          <PsSliderField
+            label={t("label_selection_smooth")}
+            min={0}
+            max={MAX_ADJUST}
+            value={smooth}
+            defaultValue={0}
+            onChange={(v) => update({ smooth: v })}
+          />
         </div>
-        <p className="ps-hint" style={{ fontSize: "12px" }}>
-          {t("erase_adjust_selection_hint")}
-        </p>
-
-        <PsSliderField
-          label={t("label_selection_size")}
-          min={0}
-          max={SIZE_SLIDER_MAX}
-          value={size + MAX_ADJUST}
-          defaultValue={MAX_ADJUST}
-          formatValue={(v) => {
-            const delta = v - MAX_ADJUST;
-            return delta > 0 ? `+${delta}` : String(delta);
-          }}
-          onChange={(v) => update({ size: v - MAX_ADJUST })}
-        />
-
-        <PsSliderField
-          label={t("label_selection_smooth")}
-          min={0}
-          max={MAX_ADJUST}
-          value={smooth}
-          defaultValue={0}
-          onChange={(v) => update({ smooth: v })}
-        />
-
-        <div style={{ flex: 1 }} />
-        <div style={{ display: "flex", gap: "10px" }}>
+      </div>
+      <div className="ps-footer">
+        <div className="ps-footer-row">
           <PsButton
             variant="secondary"
             size="lg"
@@ -165,7 +208,15 @@ export function EraseSelectionAdjustOverlay({ busy }: { busy: boolean }) {
 /* ==========================================================================
  * Custom Tool Panels
  * ========================================================================== */
-function ImageEraseToolView({ snapshot }: { snapshot: HostSnapshot }) {
+function ImageEraseToolView({
+  snapshot,
+  toolSelector,
+  miniDock,
+}: {
+  snapshot: HostSnapshot;
+  toolSelector: ReactNode;
+  miniDock?: ReactNode;
+}) {
   const models = snapshot.eraseModels;
   const saved = snapshot.settings.eraseModelId;
   const fallbackId =
@@ -175,6 +226,8 @@ function ImageEraseToolView({ snapshot }: { snapshot: HostSnapshot }) {
 
   const [modelId, setModelId] = useState(fallbackId);
   const [optionValues, setOptionValues] = useState<Record<string, string>>({});
+  const [priceEstimate, setPriceEstimate] =
+    useState<ResolvedModelPriceEstimate | null>(null);
   const [starting, setStarting] = useState(false);
   const [openingSelection, setOpeningSelection] = useState(false);
 
@@ -194,6 +247,36 @@ function ImageEraseToolView({ snapshot }: { snapshot: HostSnapshot }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [modelId]);
 
+  const optionsKey = JSON.stringify(optionValues);
+
+  useEffect(() => {
+    if (!modelId || !snapshot.settings.showPriceEstimate) {
+      setPriceEstimate(null);
+      return;
+    }
+    let cancelled = false;
+    void rpc<ResolvedModelPriceEstimate | null>("tools.estimatePrice", {
+      kind: "erase",
+      modelId,
+      options: optionValues,
+    })
+      .then((estimate) => {
+        if (!cancelled) setPriceEstimate(estimate ?? null);
+      })
+      .catch(() => {
+        if (!cancelled) setPriceEstimate(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    modelId,
+    optionsKey,
+    snapshot.settings.language,
+    snapshot.settings.showPriceEstimate,
+  ]);
+
   const runMode = async (mode: "draw" | "selection") => {
     if (!modelId) return;
     if (mode === "draw") setStarting(true);
@@ -212,7 +295,35 @@ function ImageEraseToolView({ snapshot }: { snapshot: HostSnapshot }) {
   };
 
   return (
-    <div className="ps-stack">
+    <ToolPanelShell
+      toolSelector={toolSelector}
+      miniDock={miniDock}
+      footer={
+        <>
+          <PsButton
+            variant="primary"
+            size="lg"
+            fullWidth
+            disabled={starting || !modelId}
+            onClick={() => void runMode("draw")}
+          >
+            <span>{t("btn_start_draw_mask")}</span>
+            {priceEstimate && (
+              <span className="ps-btn-price-pill">{priceEstimate.text}</span>
+            )}
+          </PsButton>
+          <PsButton
+            variant="secondary"
+            size="md"
+            fullWidth
+            disabled={openingSelection || !modelId}
+            onClick={() => void runMode("selection")}
+          >
+            {t("btn_use_existing_selection")}
+          </PsButton>
+        </>
+      }
+    >
       <div className="ps-field">
         <span className="ps-label">{t("label_erase_model")}</span>
         <PsModelSelect
@@ -229,47 +340,48 @@ function ImageEraseToolView({ snapshot }: { snapshot: HostSnapshot }) {
         )}
       </div>
 
-      {model?.options.map((opt) => (
-        <div className="ps-field" key={opt.id}>
-          <span className="ps-label">{t(opt.labelKey)}</span>
-          <PsSelect
-            value={optionValues[opt.id] ?? opt.default}
-            options={opt.choices.map((c) => ({
-              value: c.value,
-              label: t(c.labelKey),
-            }))}
-            onChange={(v) =>
-              setOptionValues((prev) => ({ ...prev, [opt.id]: v }))
-            }
-          />
-        </div>
-      ))}
-
-      <div style={{ display: "flex", gap: "8px" }}>
-        <PsButton
-          variant="primary"
-          size="lg"
-          fullWidth
-          disabled={starting || !modelId}
-          onClick={() => void runMode("draw")}
-        >
-          {t("btn_start_draw_mask")}
-        </PsButton>
-        <PsButton
-          variant="secondary"
-          size="lg"
-          fullWidth
-          disabled={openingSelection || !modelId}
-          onClick={() => void runMode("selection")}
-        >
-          {t("btn_use_existing_selection")}
-        </PsButton>
-      </div>
-    </div>
+      {model?.options.map((opt) => {
+        const mappedOptions = opt.choices.map((c) => ({
+          value: c.value,
+          label: t(c.labelKey),
+        }));
+        const useSegmented = shouldUseSegmentedControl(mappedOptions);
+        return (
+          <div className="ps-field" key={opt.id}>
+            <span className="ps-label">{t(opt.labelKey)}</span>
+            {useSegmented ? (
+              <PsSegmented
+                value={optionValues[opt.id] ?? opt.default}
+                options={mappedOptions}
+                onChange={(v) =>
+                  setOptionValues((prev) => ({ ...prev, [opt.id]: v }))
+                }
+              />
+            ) : (
+              <PsSelect
+                value={optionValues[opt.id] ?? opt.default}
+                options={mappedOptions}
+                onChange={(v) =>
+                  setOptionValues((prev) => ({ ...prev, [opt.id]: v }))
+                }
+              />
+            )}
+          </div>
+        );
+      })}
+    </ToolPanelShell>
   );
 }
 
-function ImageUpscaleToolView({ snapshot }: { snapshot: HostSnapshot }) {
+function ImageUpscaleToolView({
+  snapshot,
+  toolSelector,
+  miniDock,
+}: {
+  snapshot: HostSnapshot;
+  toolSelector: ReactNode;
+  miniDock?: ReactNode;
+}) {
   const stage = useHostBridge((s) => s.upscaleStage);
   const models = snapshot.upscaleModels;
   const [modelId, setModelId] = useState("");
@@ -281,6 +393,8 @@ function ImageUpscaleToolView({ snapshot }: { snapshot: HostSnapshot }) {
   const [visibleParams, setVisibleParams] = useState<SerializedUpscaleParam[]>(
     [],
   );
+  const [priceEstimate, setPriceEstimate] =
+    useState<ResolvedModelPriceEstimate | null>(null);
   const [message, setMessage] = useState("");
 
   useEffect(() => {
@@ -298,6 +412,38 @@ function ImageUpscaleToolView({ snapshot }: { snapshot: HostSnapshot }) {
       })
       .catch(() => {});
   }, [models.length, snapshot.settings.language]);
+
+  const paramsKey = JSON.stringify(params);
+
+  useEffect(() => {
+    if (!modelId || !snapshot.settings.showPriceEstimate) {
+      setPriceEstimate(null);
+      return;
+    }
+    let cancelled = false;
+    void rpc<ResolvedModelPriceEstimate | null>("tools.estimatePrice", {
+      kind: "upscale",
+      modelId,
+      params,
+    })
+      .then((estimate) => {
+        if (!cancelled) setPriceEstimate(estimate ?? null);
+      })
+      .catch(() => {
+        if (!cancelled) setPriceEstimate(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    modelId,
+    paramsKey,
+    snapshot.activeDocumentId,
+    snapshot.canvasRevision,
+    snapshot.settings.language,
+    snapshot.settings.showPriceEstimate,
+  ]);
 
   const handleModelChange = async (id: string) => {
     if (stage) return;
@@ -334,7 +480,52 @@ function ImageUpscaleToolView({ snapshot }: { snapshot: HostSnapshot }) {
   };
 
   return (
-    <div className="ps-stack">
+    <ToolPanelShell
+      toolSelector={toolSelector}
+      miniDock={miniDock}
+      footer={
+        <>
+          <PsButton
+            variant="primary"
+            size="lg"
+            fullWidth
+            disabled={Boolean(stage) || !modelId}
+            onClick={() => void run(false)}
+          >
+            {stage ? (
+              t(`upscale_${stage}`)
+            ) : (
+              <>
+                <span>{t("tool_upscale")}</span>
+                {priceEstimate && (
+                  <span className="ps-btn-price-pill">{priceEstimate.text}</span>
+                )}
+              </>
+            )}
+          </PsButton>
+          {stage && (
+            <PsButton
+              variant="secondary"
+              size="md"
+              fullWidth
+              onClick={() => void rpc("upscale.cancel")}
+            >
+              {t("btn_cancel")}
+            </PsButton>
+          )}
+          {!stage && snapshot.upscaleLastResult && (
+            <PsButton
+              variant="secondary"
+              size="md"
+              fullWidth
+              onClick={() => void run(true)}
+            >
+              {t("upscale_reuse")} · {snapshot.upscaleLastResult.sourceName}
+            </PsButton>
+          )}
+        </>
+      }
+    >
       <div className="ps-field">
         <span className="ps-label">{t("label_model")}</span>
         <PsModelSelect
@@ -374,25 +565,43 @@ function ImageUpscaleToolView({ snapshot }: { snapshot: HostSnapshot }) {
             />
           );
         }
+        const mappedOptions =
+          param.type === "dropdown" && param.options
+            ? param.options.map((o) => ({
+                value: String(o.value),
+                label: o.label,
+              }))
+            : [];
+        const useSegmented = shouldUseSegmentedControl(mappedOptions);
         return (
           <div className="ps-field" key={param.id}>
             <span className="ps-label">{param.label}</span>
-            {param.type === "dropdown" && param.options && (
-              <PsSelect
-                value={String(params[param.id])}
-                options={param.options.map((o) => ({
-                  value: String(o.value),
-                  label: o.label,
-                }))}
-                disabled={Boolean(stage)}
-                onChange={(v) =>
-                  patchParam(
-                    param.id,
-                    param.isNumericDropdown ? Number(v) : v,
-                  )
-                }
-              />
-            )}
+            {mappedOptions.length > 0 &&
+              (useSegmented ? (
+                <PsSegmented
+                  value={String(params[param.id])}
+                  options={mappedOptions}
+                  disabled={Boolean(stage)}
+                  onChange={(v) =>
+                    patchParam(
+                      param.id,
+                      param.isNumericDropdown ? Number(v) : v,
+                    )
+                  }
+                />
+              ) : (
+                <PsSelect
+                  value={String(params[param.id])}
+                  options={mappedOptions}
+                  disabled={Boolean(stage)}
+                  onChange={(v) =>
+                    patchParam(
+                      param.id,
+                      param.isNumericDropdown ? Number(v) : v,
+                    )
+                  }
+                />
+              ))}
           </div>
         );
       })}
@@ -414,51 +623,34 @@ function ImageUpscaleToolView({ snapshot }: { snapshot: HostSnapshot }) {
         />
       </div>
 
-      <PsButton
-        variant="primary"
-        size="lg"
-        fullWidth
-        disabled={Boolean(stage) || !modelId}
-        onClick={() => void run(false)}
-      >
-        {stage ? t(`upscale_${stage}`) : t("tool_upscale")}
-      </PsButton>
-
-      {stage && (
-        <PsButton
-          variant="secondary"
-          fullWidth
-          onClick={() => void rpc("upscale.cancel")}
-        >
-          {t("btn_cancel")}
-        </PsButton>
-      )}
-
-      {!stage && snapshot.upscaleLastResult && (
-        <PsButton
-          variant="secondary"
-          fullWidth
-          onClick={() => void run(true)}
-        >
-          {t("upscale_reuse")} · {snapshot.upscaleLastResult.sourceName}
-        </PsButton>
-      )}
-
       {message && (
         <div className="ps-feedback" role="status">
           {message}
         </div>
       )}
-    </div>
+    </ToolPanelShell>
   );
 }
 
-function LayerDecompositionToolView({ snapshot }: { snapshot: HostSnapshot }) {
+function LayerDecompositionToolView({
+  snapshot,
+  toolSelector,
+  onRequirePromptOptSetup,
+  miniDock,
+}: {
+  snapshot: HostSnapshot;
+  toolSelector: ReactNode;
+  onRequirePromptOptSetup?: () => void;
+  miniDock?: ReactNode;
+}) {
   const stage = useHostBridge((s) => s.layerStage);
   const models = snapshot.layerModels;
   const [modelId, setModelId] = useState("");
   const [size, setSize] = useState("auto");
   const [prompt, setPrompt] = useState("");
+  const [promptSyncKey, setPromptSyncKey] = useState(0);
+  const [priceEstimate, setPriceEstimate] =
+    useState<ResolvedModelPriceEstimate | null>(null);
   const [hasRetry, setHasRetry] = useState(false);
   const [message, setMessage] = useState("");
 
@@ -481,6 +673,53 @@ function LayerDecompositionToolView({ snapshot }: { snapshot: HostSnapshot }) {
     }
   }, [model, size]);
 
+  useEffect(() => {
+    if (!modelId || !snapshot.settings.showPriceEstimate) {
+      setPriceEstimate(null);
+      return;
+    }
+    let cancelled = false;
+    void rpc<ResolvedModelPriceEstimate | null>("tools.estimatePrice", {
+      kind: "layer-decomposition",
+      modelId,
+      size,
+    })
+      .then((estimate) => {
+        if (!cancelled) setPriceEstimate(estimate ?? null);
+      })
+      .catch(() => {
+        if (!cancelled) setPriceEstimate(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    modelId,
+    size,
+    snapshot.settings.language,
+    snapshot.settings.showPriceEstimate,
+  ]);
+
+  const handleReplacePrompt = useCallback((nextText: string) => {
+    setPrompt(nextText);
+    setPromptSyncKey((k) => k + 1);
+  }, []);
+
+  const promptOpt = usePromptOptimization({
+    modelId,
+    isEditMode: true,
+    isLayerDecomposition: true,
+    controls: EMPTY_CONTROLS,
+    promptReferences: EMPTY_PROMPT_REFS,
+    refImages: EMPTY_REF_IMAGES,
+    refImagesEnabled: false,
+    includeVisualContext:
+      snapshot.settings.promptOptimization.config.includeVisualContext,
+    isConfigured: snapshot.settings.promptOptimization.ready,
+    onReplacePrompt: handleReplacePrompt,
+    onRequireConfigure: onRequirePromptOptSetup,
+  });
+
   const run = async (retry: boolean) => {
     setMessage("");
     const res = await rpc<{ message: string; hasRetry: boolean }>(
@@ -494,8 +733,65 @@ function LayerDecompositionToolView({ snapshot }: { snapshot: HostSnapshot }) {
     }
   };
 
+  const resolutionOptions = useMemo(
+    () => [
+      { value: "auto", label: t("option_background_auto") },
+      ...(model?.sizes.filter((v) => v !== "auto") ?? []).map((v) => ({
+        value: v,
+        label: v,
+      })),
+    ],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [model?.sizes, snapshot.settings.language],
+  );
+
   return (
-    <div className="ps-stack">
+    <ToolPanelShell
+      toolSelector={toolSelector}
+      miniDock={miniDock}
+      footer={
+        <>
+          <PsButton
+            variant="primary"
+            size="lg"
+            fullWidth
+            disabled={Boolean(stage) || !modelId}
+            onClick={() => void run(false)}
+          >
+            {stage ? (
+              t(`layer_decomposition_${stage}`)
+            ) : (
+              <>
+                <span>{t("tool_layer_decomposition")}</span>
+                {priceEstimate && (
+                  <span className="ps-btn-price-pill">{priceEstimate.text}</span>
+                )}
+              </>
+            )}
+          </PsButton>
+          {stage && (
+            <PsButton
+              variant="secondary"
+              size="md"
+              fullWidth
+              onClick={() => void rpc("layerDecomp.cancel")}
+            >
+              {t("btn_cancel")}
+            </PsButton>
+          )}
+          {!stage && hasRetry && (
+            <PsButton
+              variant="secondary"
+              size="md"
+              fullWidth
+              onClick={() => void run(true)}
+            >
+              {t("layer_decomposition_retry")}
+            </PsButton>
+          )}
+        </>
+      }
+    >
       <div className="ps-field">
         <span className="ps-label">{t("label_model")}</span>
         <PsModelSelect
@@ -515,15 +811,9 @@ function LayerDecompositionToolView({ snapshot }: { snapshot: HostSnapshot }) {
 
       <div className="ps-field">
         <span className="ps-label">{t("label_resolution")}</span>
-        <PsSelect
+        <PsSegmented
           value={size}
-          options={[
-            { value: "auto", label: t("option_background_auto") },
-            ...(model?.sizes.filter((v) => v !== "auto") ?? []).map((v) => ({
-              value: v,
-              label: v,
-            })),
-          ]}
+          options={resolutionOptions}
           disabled={Boolean(stage)}
           onChange={setSize}
         />
@@ -531,47 +821,37 @@ function LayerDecompositionToolView({ snapshot }: { snapshot: HostSnapshot }) {
 
       <div className="ps-field">
         <span className="ps-label">{t("layer_decomposition_prompt")}</span>
-        <PsTextarea value={prompt} onChange={setPrompt} rows={2} />
+        <PromptEditor
+          value={prompt}
+          externalSyncKey={promptSyncKey}
+          placeholder={t("placeholder_layer_decomposition_prompt")}
+          references={EMPTY_PROMPT_REFS}
+          onChange={(next, meta) => {
+            setPrompt(next);
+            if (meta?.source === "user") {
+              promptOpt.clearRevert();
+            }
+          }}
+          onSubmit={() => {
+            if (!stage && modelId) void run(false);
+          }}
+          onOptimize={(textWithMentions) =>
+            void promptOpt.handleOptimize(textWithMentions)
+          }
+          optimizing={promptOpt.optimizing}
+          streamPreview={promptOpt.streamPreview}
+          onCancelOptimize={promptOpt.handleCancelOptimize}
+          canRevertOptimize={promptOpt.canRevertOptimize}
+          onRevertOptimize={promptOpt.handleRevertOptimize}
+        />
       </div>
-
-      <PsButton
-        variant="primary"
-        size="lg"
-        fullWidth
-        disabled={Boolean(stage) || !modelId}
-        onClick={() => void run(false)}
-      >
-        {stage
-          ? t(`layer_decomposition_${stage}`)
-          : t("tool_layer_decomposition")}
-      </PsButton>
-
-      {stage && (
-        <PsButton
-          variant="secondary"
-          fullWidth
-          onClick={() => void rpc("layerDecomp.cancel")}
-        >
-          {t("btn_cancel")}
-        </PsButton>
-      )}
-
-      {!stage && hasRetry && (
-        <PsButton
-          variant="secondary"
-          fullWidth
-          onClick={() => void run(true)}
-        >
-          {t("layer_decomposition_retry")}
-        </PsButton>
-      )}
 
       {message && (
         <div className="ps-feedback" role="status">
           {message}
         </div>
       )}
-    </div>
+    </ToolPanelShell>
   );
 }
 
@@ -580,9 +860,11 @@ function LayerDecompositionToolView({ snapshot }: { snapshot: HostSnapshot }) {
  * ========================================================================== */
 export function ToolsView({
   snapshot,
+  onRequirePromptOptSetup,
   miniDock,
 }: {
   snapshot: HostSnapshot;
+  onRequirePromptOptSetup?: () => void;
   miniDock?: ReactNode;
 }) {
   const tools = snapshot.tools;
@@ -667,16 +949,26 @@ export function ToolsView({
         />
       );
     }
+    const selectOptions = def.type === "select" ? normalizeOptions(def) : [];
+    const useSegmented =
+      def.type === "select" && shouldUseSegmentedControl(selectOptions);
     return (
       <div className="ps-field" key={def.id}>
         {def.label && <span className="ps-label">{def.label}</span>}
-        {def.type === "select" && (
-          <PsSelect
-            value={String(value ?? "")}
-            options={normalizeOptions(def)}
-            onChange={(v) => patchParam(def.id, v)}
-          />
-        )}
+        {def.type === "select" &&
+          (useSegmented ? (
+            <PsSegmented
+              value={String(value ?? "")}
+              options={selectOptions}
+              onChange={(v) => patchParam(def.id, v)}
+            />
+          ) : (
+            <PsSelect
+              value={String(value ?? "")}
+              options={selectOptions}
+              onChange={(v) => patchParam(def.id, v)}
+            />
+          ))}
         {(def.type === "textfield" || def.type === "number") && (
           <PsInput
             value={String(value ?? "")}
@@ -740,42 +1032,65 @@ export function ToolsView({
     );
   };
 
-  return (
-    <div className="ps-shell">
-      <div className="ps-scroll">
-        <div className="ps-panel-body">
-          <div className="ps-field">
-            <span className="ps-label">{t("label_tool_select")}</span>
-            <PsSelect
-              value={toolId}
-              options={tools.map((tl) => ({ value: tl.id, label: tl.name }))}
-              onChange={setToolId}
-            />
-          </div>
-
-          {tool?.id === "image-erase" && <ImageEraseToolView snapshot={snapshot} />}
-          {tool?.id === "image-upscale" && (
-            <ImageUpscaleToolView snapshot={snapshot} />
-          )}
-          {tool?.id === "layer-decomposition" && (
-            <LayerDecompositionToolView snapshot={snapshot} />
-          )}
-          {tool && !tool.custom && tool.parameters.map(renderParam)}
-
-          {tool && !tool.custom && !tool.hideRunButton && (
-            <PsButton
-              variant="primary"
-              size="lg"
-              fullWidth
-              disabled={running}
-              onClick={() => void handleRun()}
-            >
-              {running ? t("btn_running") : t("btn_run_tool")}
-            </PsButton>
-          )}
-        </div>
-      </div>
-      {miniDock}
+  const toolSelector = (
+    <div className="ps-field">
+      <span className="ps-label">{t("label_tool_select")}</span>
+      <PsSelect
+        value={toolId}
+        options={tools.map((tl) => ({ value: tl.id, label: tl.name }))}
+        onChange={setToolId}
+      />
     </div>
+  );
+
+  if (tool?.id === "image-erase") {
+    return (
+      <ImageEraseToolView
+        snapshot={snapshot}
+        toolSelector={toolSelector}
+        miniDock={miniDock}
+      />
+    );
+  }
+  if (tool?.id === "image-upscale") {
+    return (
+      <ImageUpscaleToolView
+        snapshot={snapshot}
+        toolSelector={toolSelector}
+        miniDock={miniDock}
+      />
+    );
+  }
+  if (tool?.id === "layer-decomposition") {
+    return (
+      <LayerDecompositionToolView
+        snapshot={snapshot}
+        toolSelector={toolSelector}
+        onRequirePromptOptSetup={onRequirePromptOptSetup}
+        miniDock={miniDock}
+      />
+    );
+  }
+
+  return (
+    <ToolPanelShell
+      toolSelector={toolSelector}
+      miniDock={miniDock}
+      footer={
+        tool && !tool.custom && !tool.hideRunButton ? (
+          <PsButton
+            variant="primary"
+            size="lg"
+            fullWidth
+            disabled={running}
+            onClick={() => void handleRun()}
+          >
+            {running ? t("btn_running") : t("btn_run_tool")}
+          </PsButton>
+        ) : undefined
+      }
+    >
+      {tool && !tool.custom && tool.parameters.map(renderParam)}
+    </ToolPanelShell>
   );
 }

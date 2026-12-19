@@ -176,15 +176,15 @@ body,
 
 /* Custom Photoshop-style thin scrollbars */
 ::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 5px;
+  height: 5px;
 }
 ::-webkit-scrollbar-track {
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
   background: var(--ps-scrollbar);
-  border-radius: 3px;
+  border-radius: 999px;
 }
 ::-webkit-scrollbar-thumb:hover {
   background: var(--ps-scrollbar-hover);
@@ -342,10 +342,19 @@ body,
 }
 
 .ps-footer {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
   padding: 9px 12px 11px;
   border-top: 1px solid var(--ps-divider);
   flex-shrink: 0;
   background: var(--ps-bg);
+}
+
+.ps-footer-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 
 .ps-divider {
@@ -498,6 +507,24 @@ body,
 .ps-textarea:focus {
   border-color: var(--ps-accent);
   box-shadow: 0 0 0 1px var(--ps-accent);
+}
+
+.ps-textarea::-webkit-scrollbar {
+  width: 4px;
+  height: 4px;
+}
+
+.ps-textarea::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.ps-textarea::-webkit-scrollbar-thumb {
+  background: var(--ps-scrollbar);
+  border-radius: 999px;
+}
+
+.ps-textarea::-webkit-scrollbar-thumb:hover {
+  background: var(--ps-scrollbar-hover);
 }
 
 /* Custom Photoshop Dropdown (PsSelect) */

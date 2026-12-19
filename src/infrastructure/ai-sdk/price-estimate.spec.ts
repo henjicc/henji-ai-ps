@@ -1,7 +1,16 @@
 import { describe, expect, it } from "vitest";
 import { MODELS } from "../../models";
+import { ERASE_MODELS } from "../../models/erase";
+import { LAYER_DECOMPOSITION_MODELS } from "../../features/tools/layer-decomposition/models";
 import { initControls } from "../../core/models/init-controls";
-import { estimateModelPrice, formatCurrencyAmount } from "./price-estimate";
+import { UPSCALE_MODELS, upscaleDefaults } from "./upscale-models";
+import {
+  estimateErasePrice,
+  estimateLayerDecompositionPrice,
+  estimateModelPrice,
+  estimateUpscalePrice,
+  formatCurrencyAmount,
+} from "./price-estimate";
 
 describe("formatCurrencyAmount", () => {
   it("converts USD to CNY in zh and caps decimals to at most 2", () => {
@@ -85,5 +94,74 @@ describe("estimateModelPrice", () => {
         language: "zh",
       }),
     ).resolves.toBeNull();
+  });
+});
+
+describe("tool model price estimates", () => {
+  it("estimates every erase model and reflects mode changes", () => {
+    for (const model of ERASE_MODELS) {
+      const est = estimateErasePrice({ modelId: model.id, language: "zh" });
+      expect(est?.text).toMatch(/^≈ ¥\d+(\.\d{1,2})?$/);
+    }
+
+    const express = estimateErasePrice({
+      modelId: "fal-finegrain-eraser",
+      options: { mode: "express" },
+      language: "en",
+    });
+    const premium = estimateErasePrice({
+      modelId: "fal-finegrain-eraser",
+      options: { mode: "premium" },
+      language: "en",
+    });
+    expect(express?.text).toBe("≈ $0.04");
+    expect(premium?.text).toBe("≈ $0.22");
+  });
+
+  it("estimates every upscale model using document megapixels", () => {
+    for (const model of UPSCALE_MODELS) {
+      const defaults = upscaleDefaults(model.id) as Record<
+        string,
+        string | number | boolean
+      >;
+      const est = estimateUpscalePrice({
+        modelId: model.id,
+        params: defaults,
+        inputMegapixels: 2,
+        language: "zh",
+      });
+      expect(est?.text).toBeTruthy();
+      expect(est?.text).toMatch(/^(≈ |< )?¥\d+(\.\d{1,2})?$/);
+    }
+  });
+
+  it("estimates every layer decomposition model including per-layer fallback for dynamic counts", () => {
+    for (const model of LAYER_DECOMPOSITION_MODELS) {
+      const estZh = estimateLayerDecompositionPrice({
+        modelId: model.id,
+        size: "auto",
+        language: "zh",
+      });
+      const estEn = estimateLayerDecompositionPrice({
+        modelId: model.id,
+        size: "auto",
+        language: "en",
+      });
+      expect(estZh?.text).toMatch(/^≈ ¥\d+(\.\d{1,2})?(\/层)?$/);
+      expect(estEn?.text).toMatch(/^≈ \$\d+(\.\d{1,2})?(\/layer)?$/);
+    }
+
+    const seedream55Zh = estimateLayerDecompositionPrice({
+      modelId: "kie-seedream-5-5",
+      size: "auto",
+      language: "zh",
+    });
+    const seedream55En = estimateLayerDecompositionPrice({
+      modelId: "kie-seedream-5-5",
+      size: "auto",
+      language: "en",
+    });
+    expect(seedream55Zh?.text).toMatch(/^≈ ¥\d+(\.\d{1,2})?\/层$/);
+    expect(seedream55En?.text).toMatch(/^≈ \$\d+(\.\d{1,2})?\/layer$/);
   });
 });

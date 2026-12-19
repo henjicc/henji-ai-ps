@@ -38,6 +38,7 @@ const EMPTY_STREAM_PREVIEW: PromptOptimizationStreamPreview = {
 export function usePromptOptimization({
   modelId,
   isEditMode,
+  isLayerDecomposition,
   controls,
   promptReferences,
   refImages,
@@ -51,6 +52,7 @@ export function usePromptOptimization({
 }: {
   modelId: string;
   isEditMode: boolean;
+  isLayerDecomposition?: boolean;
   controls: EditControls;
   promptReferences: readonly PromptReferenceItem[];
   refImages: readonly ReferenceImageItem[];
@@ -166,6 +168,7 @@ export function usePromptOptimization({
           modelId,
           prompt: trimmed,
           isEditMode,
+          ...(isLayerDecomposition ? { isLayerDecomposition: true } : {}),
           controls,
           referenceLabels,
           ...(referenceImageThumbs ? { referenceImages: referenceImageThumbs } : {}),
@@ -215,6 +218,7 @@ export function usePromptOptimization({
       includeVisualContext,
       isConfigured,
       isEditMode,
+      isLayerDecomposition,
       modelId,
       onReplacePrompt,
       onRequireConfigure,
