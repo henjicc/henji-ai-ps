@@ -355,10 +355,11 @@ func (a *App) renderRail(c *mui.Context) {
 			mui.Box().Style(
 				s.Width(26), s.Height(26), s.Radius(6),
 				s.Background(s.Hex("#111827")),
+				s.BorderWidth(1), s.BorderColor(s.RGBA(255, 255, 255, 0.15)),
 				s.Align(s.Center), s.Justify(s.Center),
 			).Children(func() {
 				if svgBrandMark != nil {
-					mui.Icon(svgBrandMark).Style(s.Width(15), s.Height(15), s.TextColor(ColBrand))
+					mui.Icon(svgBrandMark).Style(s.Width(14), s.Height(16), s.TextColor(ColBrand))
 				}
 			})
 			mui.Column().Style(s.Gap(1), s.Grow(1), s.Width(0)).Children(func() {

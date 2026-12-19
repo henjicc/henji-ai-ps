@@ -1,0 +1,72 @@
+package main
+
+import (
+	"bytes"
+	"encoding/binary"
+	"image/png"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestBuildWinresSysoAllArches(t *testing.T) {
+	cfg := mygoConfig{
+		Name:       "痕迹 AI（Photoshop 版）安装器",
+		Slug:       "henji-ai-ps-installer",
+		Identifier: "com.henjicc.henji-ai-ps.installer",
+		Version:    "1.0.1",
+		Copyright:  "© 2026 henjicc",
+		Publisher:  "henjicc",
+	}
+
+	for arch, expectedMachine := range map[string]uint16{
+		"amd64": 0x8664,
+		"arm64": 0xAA64,
+	} {
+		raw, err := buildWinresSyso(cfg, arch)
+		if err != nil {
+			t.Fatalf("buildWinresSyso(%s): %v", arch, err)
+		}
+		if len(raw) < 1024 {
+			t.Fatalf("buildWinresSyso(%s): unexpectedly small %d bytes", arch, len(raw))
+		}
+		gotMachine := binary.LittleEndian.Uint16(raw[0:2])
+		if gotMachine != expectedMachine {
+			t.Fatalf("arch %s machine = 0x%x, want 0x%x", arch, gotMachine, expectedMachine)
+		}
+		if string(raw[20:25]) != ".rsrc" {
+			t.Fatalf("arch %s missing .rsrc section header", arch)
+		}
+	}
+}
+
+func TestGeneratePSIconsProducesExpectedDimensions(t *testing.T) {
+	dir := t.TempDir()
+	if err := generatePSIcons(dir); err != nil {
+		t.Fatalf("generatePSIcons: %v", err)
+	}
+	expected := map[string][2]int{
+		"dark.png":           {23, 23},
+		"dark@1x.png":        {23, 23},
+		"dark@2x.png":        {46, 46},
+		"light.png":          {23, 23},
+		"light@1x.png":       {23, 23},
+		"light@2x.png":       {46, 46},
+		"plugin-icon.png":    {48, 48},
+		"plugin-icon@1x.png": {48, 48},
+		"plugin-icon@2x.png": {96, 96},
+	}
+	for name, dims := range expected {
+		data, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatalf("missing %s: %v", name, err)
+		}
+		cfg, err := png.DecodeConfig(bytes.NewReader(data))
+		if err != nil {
+			t.Fatalf("decode %s: %v", name, err)
+		}
+		if cfg.Width != dims[0] || cfg.Height != dims[1] {
+			t.Fatalf("%s size = %dx%d, want %dx%d", name, cfg.Width, cfg.Height, dims[0], dims[1])
+		}
+	}
+}

@@ -31,6 +31,7 @@ ccx
 zip
 installer/build/
 installer/payload/
+installer/rsrc_windows_*.syso
 
 src/hybrid/win/.vs
 

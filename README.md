@@ -1,3 +1,7 @@
+<p align="left">
+  <img src="./installer/assets/brand-tile.svg" alt="痕迹 AI" width="64" height="64" />
+</p>
+
 # Photoshop AI Image Generator Plugin (UXP)
 
 Photoshop 扩展，集成了 AI 图片生成能力，支持直接在 Photoshop 内部进行文生图、参考图生图以及选区内容回填。

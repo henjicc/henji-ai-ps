@@ -49,8 +49,12 @@ jobs:
         run: |
           mkdir -p payload build
           cp ../zip/*.zip payload/plugin.zip
+          go run ./cmd/gen-winres -arch amd64 -out rsrc_windows_amd64.syso
           CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -tags embed_payload -ldflags="-s -w -H=windowsgui" -o build/henji-ai-ps-installer-windows-amd64.exe .
+          rm -f rsrc_windows_amd64.syso
+          go run ./cmd/gen-winres -arch arm64 -out rsrc_windows_arm64.syso
           CGO_ENABLED=0 GOOS=windows GOARCH=arm64 go build -tags embed_payload -ldflags="-s -w -H=windowsgui" -o build/henji-ai-ps-installer-windows-arm64.exe .
+          rm -f rsrc_windows_arm64.syso
 
       - name: Create Release
         uses: softprops/action-gh-release@v2

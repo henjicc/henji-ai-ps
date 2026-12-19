@@ -32,3 +32,10 @@
 - 展示层表达数据和意图，业务规则与宿主调用经正式边界，不另建平行状态源。
 - 控件提供可理解标签、键盘路径、焦点和一致的加载、禁用、失败反馈；异步取消、卸载和切换后防止旧结果覆盖当前状态。
 - 局部文案只验证相关布局与资源；运行时验证按 [testing.md](testing.md) 默认交给用户，不以编译替代。
+
+## 品牌图标规范
+
+- 矢量单一事实来源：[brand-mark.svg](../../installer/assets/brand-mark.svg)（`760×880` 纯标志）与 [brand-tile.svg](../../installer/assets/brand-tile.svg)（`1024×1024` 圆角应用徽标：深底 `#111827` + 品牌蓝 `#09A8F7` + 极轻微纯白内缩描边 `rgba(255,255,255,0.15)`，不加渐变或玻璃高光）。
+- **独立应用 / 列表 / 徽标**：PS 插件列表（`public/icons/plugin-icon*.png`）、安装器左栏 / 窗口 / 任务栏 / `.exe` 图标及 `README.md` 顶标统一使用上述深底蓝标微描边风格。
+- **宿主工具栏停靠位**：PS 面板停靠图标贴合原生工具栏单色，`dark*.png`（`darkest`/`dark`）为 `#EAEAEA`，`light*.png`（`medium`/`light`/`lightest`）为 `#3E3E3E`。
+- 调整品牌矢量后，在 `installer/` 目录执行 `go run ./cmd/gen-winres -skip-syso -ps-icons ../public/icons` 同步重生成 PS 全部 9 枚 PNG；编译 Windows `.exe` 前运行 `go run ./cmd/gen-winres -arch <amd64|arm64>` 注入 PE 图标资源（临时 `.syso` 不入 Git）。
