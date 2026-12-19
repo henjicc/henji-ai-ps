@@ -10,6 +10,20 @@ import (
 	"github.com/henjicc/henji-ai-ps/installer/internal/comfydetect"
 )
 
+func TestDefaultReleaseArchiveURLsExcludeThirdPartyProxies(t *testing.T) {
+	if len(DefaultReleaseArchiveURLs) == 0 {
+		t.Fatal("expected non-empty fallback release URLs")
+	}
+	for _, u := range DefaultReleaseArchiveURLs {
+		if strings.Contains(u, "ghfast") || strings.Contains(u, "ghproxy") {
+			t.Fatalf("third-party proxy URL must not be hardcoded: %s", u)
+		}
+		if !strings.HasPrefix(u, "https://github.com/henjicc/ComfyUI-Henjicc/") {
+			t.Fatalf("unexpected fallback archive URL: %s", u)
+		}
+	}
+}
+
 func TestGitProtectionAndLocalNodeInstall(t *testing.T) {
 	sandbox := t.TempDir()
 	root, err := comfydetect.InitSandboxRoot(sandbox)

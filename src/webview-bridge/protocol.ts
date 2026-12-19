@@ -236,8 +236,28 @@ export interface HostSettingsSnapshot {
   };
 }
 
+export interface SerializedUpdateState {
+  currentVersion: string;
+  latestVersion: string | null;
+  hasUpdate: boolean;
+  hasActiveUpdate: boolean;
+  ignoredVersion: string | null;
+  notes: string;
+  downloadUrl: string;
+  releaseUrl: string;
+  checkedAt: number | null;
+  comfyNode: {
+    installedVersion: string | null;
+    latestVersion: string;
+    hasUpdate: boolean;
+    releaseUrl: string;
+  } | null;
+}
+
 export interface HostSnapshot {
   isDev: boolean;
+  pluginVersion: string;
+  updateState: SerializedUpdateState;
   settings: HostSettingsSnapshot;
   providers: SerializedProviderInfo[];
   allModels: SerializedModelSummary[];
@@ -328,6 +348,7 @@ export type ComfyTelemetryResult = ComfySystemTelemetry | null;
 
 export interface ComfyTestResult {
   bridgeAvailable: boolean;
+  nodeVersion?: string;
   comfyuiVersion?: string;
 }
 

@@ -3,66 +3,287 @@ name: Build and Release
 on:
   push:
     tags:
-      - "v*"
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      publish_from_run_id:
+        description: "复用已构建成功的 Release Run ID 直接发布（留空则仅试跑构建并上传产物）"
+        required: false
+        type: string
+        default: ""
+      release_tag:
+        description: "复用产物发布时对应的已推送标签（如 v1.0.2）"
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.event_name }}-${{ inputs.release_tag || github.ref_name }}
+  cancel-in-progress: false
 
 jobs:
-  check:
-    uses: ./.github/workflows/check.yml
-
-  release:
-    needs: check
+  verify-version:
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
-
+    timeout-minutes: 5
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ inputs.release_tag || '' }}
 
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+      - name: Private content check
+        run: bash .githooks/pre-commit --all
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
-          cache: "pnpm"
+
+      - name: Verify version files and CHANGELOG
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PUBLISH_FROM_RUN_ID: ${{ inputs.publish_from_run_id }}
+          RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
+        run: |
+          if [ "$EVENT_NAME" = "push" ] || [ -n "$PUBLISH_FROM_RUN_ID" ]; then
+            test -n "$RELEASE_TAG"
+            node scripts/verify-release-version.mjs "$RELEASE_TAG"
+          else
+            node scripts/verify-release-version.mjs
+          fi
+
+  check:
+    if: ${{ inputs.publish_from_run_id == '' }}
+    needs: verify-version
+    uses: ./.github/workflows/check.yml
+
+  build:
+    if: ${{ inputs.publish_from_run_id == '' }}
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa # v4
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: pnpm
           cache-dependency-path: pnpm-lock.yaml
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Build CCX package
-        run: pnpm ccx
+      - name: Build CCX and ZIP packages
+        run: |
+          pnpm ccx
+          pnpm zip
 
-      - name: Build ZIP payload for installer
-        run: pnpm zip
-
-      - name: Setup Go
-        uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: "1.27.3"
           cache-dependency-path: installer/go.sum
 
-      - name: Build Windows installers (amd64 & arm64)
-        working-directory: installer
+      - name: Build Windows installers and normalize ASCII release assets
         run: |
-          mkdir -p payload build
-          cp ../zip/*.zip payload/plugin.zip
+          set -euo pipefail
+          version="$(node -p "require('./package.json').version")"
+          mkdir -p release-assets installer/payload installer/build
+
+          ccx_file="$(find ccx -maxdepth 1 -name '*.ccx' -print -quit)"
+          zip_file="$(find zip -maxdepth 1 -name '*.zip' -print -quit)"
+          test -n "$ccx_file"
+          test -n "$zip_file"
+
+          cp "$ccx_file" "release-assets/HenjiAI-PS_${version}.ccx"
+          cp "$zip_file" "release-assets/HenjiAI-PS_${version}.zip"
+          cp "$zip_file" "installer/payload/plugin.zip"
+
+          cd installer
+          ldflags="-s -w -H=windowsgui -X github.com/henjicc/henji-ai-ps/installer/internal/ui.AppVersion=${version}"
+
           go run ./cmd/gen-winres -arch amd64 -out rsrc_windows_amd64.syso
-          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -tags embed_payload -ldflags="-s -w -H=windowsgui" -o build/henji-ai-ps-installer-windows-amd64.exe .
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -tags embed_payload -ldflags="$ldflags" -o "../release-assets/HenjiAI-PS_${version}_windows-x64-installer.exe" .
           rm -f rsrc_windows_amd64.syso
+
           go run ./cmd/gen-winres -arch arm64 -out rsrc_windows_arm64.syso
-          CGO_ENABLED=0 GOOS=windows GOARCH=arm64 go build -tags embed_payload -ldflags="-s -w -H=windowsgui" -o build/henji-ai-ps-installer-windows-arm64.exe .
+          CGO_ENABLED=0 GOOS=windows GOARCH=arm64 go build -tags embed_payload -ldflags="$ldflags" -o "../release-assets/HenjiAI-PS_${version}_windows-arm64-installer.exe" .
           rm -f rsrc_windows_arm64.syso
 
-      - name: Create Release
-        uses: softprops/action-gh-release@v2
+          ls -lh ../release-assets
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          files: |
-            ccx/*.ccx
-            zip/*.zip
-            installer/build/*.exe
-          generate_release_notes: true
+          name: henji-ai-ps-release-assets
+          path: release-assets/*
+          if-no-files-found: error
+
+  publish:
+    if: >-
+      always() && (
+        (github.event_name == 'push' && needs.build.result == 'success') ||
+        (github.event_name == 'workflow_dispatch' && inputs.publish_from_run_id != '' && needs.verify-version.result == 'success')
+      )
+    needs: [verify-version, build]
+    permissions:
+      contents: write
+      actions: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ inputs.release_tag || '' }}
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+
+      - name: Verify reused build run
+        if: ${{ inputs.publish_from_run_id != '' }}
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SOURCE_RUN_ID: ${{ inputs.publish_from_run_id }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          test -n "$RELEASE_TAG"
+          tag_sha="$(git rev-parse HEAD)"
+          run_info="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${SOURCE_RUN_ID}" --jq '[.path, .status, .conclusion, .head_sha] | @tsv')"
+          IFS=$'\t' read -r run_path run_status run_conclusion run_sha <<< "$run_info"
+          test "$run_path" = ".github/workflows/release.yml"
+          test "$run_status" = "completed"
+          test "$run_conclusion" = "success"
+          test "$run_sha" = "$tag_sha"
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: henji-ai-ps-release-assets
+          path: release-assets
+          run-id: ${{ inputs.publish_from_run_id || github.run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Prepare release notes
+        env:
+          CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
+        run: node scripts/release-notes.mjs "$RUNNER_TEMP/release-notes.md"
+
+      - name: Publish GitHub Release atomically
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          assets=(release-assets/HenjiAI-PS_*)
+          test "${#assets[@]}" -eq 4
+          (cd release-assets && sha256sum HenjiAI-PS_* > SHA256SUMS.txt)
+          upload_assets=("${assets[@]}" release-assets/SHA256SUMS.txt)
+
+          version="$(node -p "require('./package.json').version")"
+          current_latest_tag="$(gh release view --json tagName -q .tagName 2>/dev/null || true)"
+          eval "$(VERSION="$version" CURRENT_LATEST_TAG="$current_latest_tag" node --input-type=module -e '
+            import { STABLE_ALIAS_FILENAMES, isPrerelease, shouldAdvanceStableLatest } from "./scripts/updater-manifest.mjs";
+            const version = process.env.VERSION;
+            const currentStable = (process.env.CURRENT_LATEST_TAG || "").replace(/^v/i, "") || null;
+            console.log(`is_prerelease=${isPrerelease(version) ? "true" : "false"}`);
+            console.log(`should_mark_latest=${shouldAdvanceStableLatest(version, currentStable) ? "true" : "false"}`);
+            console.log(`x64_alias=${JSON.stringify(STABLE_ALIAS_FILENAMES["windows-x86_64"])}`);
+            console.log(`arm64_alias=${JSON.stringify(STABLE_ALIAS_FILENAMES["windows-aarch64"])}`);
+            console.log(`ccx_alias=${JSON.stringify(STABLE_ALIAS_FILENAMES.ccx)}`);
+            console.log(`zip_alias=${JSON.stringify(STABLE_ALIAS_FILENAMES.zip)}`);
+          ')"
+
+          if [[ "$is_prerelease" == "true" ]]; then
+            release_flags=(--prerelease --latest=false)
+          else
+            alias_dir="$RUNNER_TEMP/alias-assets"
+            rm -rf "$alias_dir"
+            mkdir -p "$alias_dir"
+            cp "release-assets/HenjiAI-PS_${version}_windows-x64-installer.exe" "$alias_dir/$x64_alias"
+            cp "release-assets/HenjiAI-PS_${version}_windows-arm64-installer.exe" "$alias_dir/$arm64_alias"
+            cp "release-assets/HenjiAI-PS_${version}.ccx" "$alias_dir/$ccx_alias"
+            cp "release-assets/HenjiAI-PS_${version}.zip" "$alias_dir/$zip_alias"
+            (cd "$alias_dir" && sha256sum "$x64_alias" "$arm64_alias" "$ccx_alias" "$zip_alias") >> release-assets/SHA256SUMS.txt
+            upload_assets+=("$alias_dir/$x64_alias" "$alias_dir/$arm64_alias" "$alias_dir/$ccx_alias" "$alias_dir/$zip_alias")
+            if [[ "$should_mark_latest" == "true" ]]; then
+              release_flags=(--latest)
+            else
+              release_flags=(--latest=false)
+            fi
+          fi
+
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" "${upload_assets[@]}" --clobber
+          else
+            gh release create "$RELEASE_TAG" "${upload_assets[@]}" \
+              --title "痕迹AI · Photoshop 版 v$version" \
+              --notes-file "$RUNNER_TEMP/release-notes.md" \
+              --draft
+          fi
+          gh release edit "$RELEASE_TAG" \
+            --draft=false \
+            --title "痕迹AI · Photoshop 版 v$version" \
+            --notes-file "$RUNNER_TEMP/release-notes.md" \
+            "${release_flags[@]}"
+
+      - name: Publish signed update manifest and optional CNB mirror
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
+          UPDATER_SIGNING_PRIVATE_KEY: ${{ secrets.UPDATER_SIGNING_PRIVATE_KEY }}
+        run: node scripts/publish-update-mirror.mjs release-assets "$RUNNER_TEMP/release-notes.md"
+
+      - name: Sync signed update manifest to domestic origin
+        shell: bash
+        env:
+          ECS_HOST: ${{ secrets.ECS_HOST }}
+          ECS_USER: ${{ secrets.ECS_USER }}
+          ECS_SSH_KEY: ${{ secrets.ECS_SSH_KEY }}
+          ECS_SSH_KNOWN_HOSTS: ${{ secrets.ECS_SSH_KNOWN_HOSTS }}
+          ECS_REMOTE_DIR: ${{ secrets.ECS_REMOTE_DIR }}
+        run: |
+          set -euo pipefail
+          missing=()
+          for var in ECS_HOST ECS_USER ECS_SSH_KEY ECS_SSH_KNOWN_HOSTS ECS_REMOTE_DIR; do
+            if [ -z "${!var}" ]; then
+              missing+=("$var")
+            fi
+          done
+          if [ "${#missing[@]}" -eq 5 ]; then
+            echo "::notice::未配置源站部署 Secrets，跳过自有域名更新清单同步"
+            exit 0
+          fi
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::error::缺少必填源站部署 Secrets：${missing[*]}"
+            exit 1
+          fi
+
+          remote_dir="$(printf '%s' "$ECS_REMOTE_DIR" | tr -d '\r\n')"
+          if [[ "$remote_dir" =~ ^/+$ ]] || [[ "$remote_dir" == *".."* ]] || [[ "$remote_dir" =~ [[:space:]] ]]; then
+            echo "::error::ECS_REMOTE_DIR 配置不安全"
+            exit 1
+          fi
+          remote_dir="${remote_dir%/}/"
+
+          manifest_stage="$RUNNER_TEMP/site-manifest"
+          rm -rf "$manifest_stage"
+          mkdir -p "$manifest_stage"
+          cp release-assets/update.json "$manifest_stage/update.json"
+          if [ -f release-assets/latest.js ]; then
+            cp release-assets/latest.js "$manifest_stage/latest.js"
+          fi
+
+          umask 077
+          ssh_dir="$(mktemp -d)"
+          trap 'rm -rf "$ssh_dir"' EXIT
+          printf '%s\n' "$ECS_SSH_KEY" | tr -d '\r' > "$ssh_dir/deploy_key"
+          printf '%s\n' "$ECS_SSH_KNOWN_HOSTS" | tr -d '\r' > "$ssh_dir/known_hosts"
+
+          # 不使用 --delete，避免同步更新清单时删除官网静态页面与 comfyui-update.json
+          rsync -rlpzc --omit-dir-times --delay-updates --chmod=D755,F644 \
+            -e "ssh -i $ssh_dir/deploy_key -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$ssh_dir/known_hosts -o ConnectTimeout=20 -o ServerAliveInterval=15" \
+            "$manifest_stage/" "${ECS_USER}@${ECS_HOST}:${remote_dir}"

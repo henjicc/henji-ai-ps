@@ -612,6 +612,10 @@ export function SettingsPanelView({
   );
   const [newRatio, setNewRatio] = useState("");
   const [focusApiKeyNonce, setFocusApiKeyNonce] = useState(0);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateFeedback, setUpdateFeedback] = useState<FeedbackMessage | null>(
+    null,
+  );
 
   const apiKeyInputRef = useRef<HTMLInputElement | null>(null);
   const savedKeysRef = useRef<Record<string, string>>({});
@@ -2060,6 +2064,171 @@ export function SettingsPanelView({
                     })
                   }
                 />
+              </div>
+            )}
+          </div>
+
+          <div className="ps-inspector-hd">
+            <span>{t("settings_section_about_update")}</span>
+          </div>
+          <div className="ps-inspector-block">
+            <div
+              className="ps-status-row"
+              style={{ justifyContent: "space-between" }}
+            >
+              <span className="ps-label" style={{ margin: 0 }}>
+                {t("update_current_version")} · v{snapshot.pluginVersion}
+              </span>
+              <div style={{ display: "flex", gap: "6px" }}>
+                <PsButton
+                  variant="secondary"
+                  size="sm"
+                  disabled={checkingUpdate}
+                  onClick={() => {
+                    setCheckingUpdate(true);
+                    setUpdateFeedback(null);
+                    void rpc<{ hasUpdate: boolean; latestVersion: string }>(
+                      "update.check",
+                      { silent: false, force: true },
+                    )
+                      .then((res) => {
+                        if (res?.hasUpdate) {
+                          setUpdateFeedback({
+                            kind: "info",
+                            text: t("update_status_available", {
+                              version: res.latestVersion,
+                            }),
+                          });
+                        } else {
+                          setUpdateFeedback({
+                            kind: "info",
+                            text: t("update_status_latest"),
+                          });
+                        }
+                      })
+                      .catch((error) => {
+                        setUpdateFeedback({
+                          kind: "error",
+                          text: t("update_status_failed", {
+                            reason:
+                              error instanceof Error
+                                ? error.message
+                                : String(error),
+                          }),
+                        });
+                      })
+                      .finally(() => setCheckingUpdate(false));
+                  }}
+                >
+                  {checkingUpdate
+                    ? t("update_btn_checking")
+                    : t("update_btn_check")}
+                </PsButton>
+                <PsButton
+                  variant="secondary"
+                  size="sm"
+                  onClick={() =>
+                    void rpc("app.openExternal", {
+                      url: "https://henjihenji.com/t/henji-ai-ps/",
+                    })
+                  }
+                >
+                  {t("update_btn_website")}
+                </PsButton>
+              </div>
+            </div>
+
+            {snapshot.updateState?.hasUpdate &&
+              snapshot.updateState.latestVersion && (
+                <div className="ps-field" style={{ gap: "6px" }}>
+                  <div className="ps-status-row" role="status">
+                    <span className="ps-status-row-left ready">
+                      <span className="ps-status-dot ready" />
+                      <span>
+                        {t("update_status_available", {
+                          version: snapshot.updateState.latestVersion,
+                        })}
+                      </span>
+                    </span>
+                  </div>
+                  {snapshot.updateState.notes.trim() && (
+                    <div
+                      className="ps-hint"
+                      style={{
+                        whiteSpace: "pre-line",
+                        maxHeight: "96px",
+                        overflowY: "auto",
+                      }}
+                    >
+                      {snapshot.updateState.notes.trim().slice(0, 360)}
+                    </div>
+                  )}
+                  <div style={{ display: "flex", gap: "6px" }}>
+                    <PsButton
+                      variant="primary"
+                      size="sm"
+                      onClick={() =>
+                        void rpc("app.openExternal", {
+                          url: snapshot.updateState.downloadUrl,
+                        })
+                      }
+                    >
+                      {t("update_btn_download")}
+                    </PsButton>
+                    {snapshot.updateState.ignoredVersion !==
+                      snapshot.updateState.latestVersion && (
+                      <PsButton
+                        variant="secondary"
+                        size="sm"
+                        onClick={() =>
+                          void rpc("update.ignoreVersion", {
+                            version: snapshot.updateState.latestVersion,
+                          })
+                        }
+                      >
+                        {t("update_btn_ignore")}
+                      </PsButton>
+                    )}
+                  </div>
+                </div>
+              )}
+
+            {snapshot.updateState?.comfyNode?.hasUpdate && (
+              <div
+                className="ps-status-row"
+                style={{ justifyContent: "space-between" }}
+              >
+                <span className="ps-status-row-left warn">
+                  <span className="ps-status-dot warn" />
+                  <span>
+                    {t("update_node_available", {
+                      version: snapshot.updateState.comfyNode.latestVersion,
+                    })}
+                  </span>
+                </span>
+                <PsButton
+                  variant="secondary"
+                  size="sm"
+                  onClick={() =>
+                    void rpc("app.openExternal", {
+                      url: "https://henjihenji.com/t/henji-ai-ps/#comfyui",
+                    })
+                  }
+                >
+                  {t("update_btn_download")}
+                </PsButton>
+              </div>
+            )}
+
+            {updateFeedback && (
+              <div
+                className={
+                  updateFeedback.kind === "error"
+                    ? "ps-hint ps-hint-error"
+                    : "ps-hint"
+                }
+              >
+                {updateFeedback.text}
               </div>
             )}
           </div>

@@ -961,3 +961,45 @@ export function removeCustomLlmModel(
   setLlmModelEnabled(providerId, modelId, true);
   return next;
 }
+
+const UPDATE_IGNORED_VERSION_KEY = "henji_update_ignored_version";
+const UPDATE_LAST_CHECK_AT_KEY = "henji_update_last_check_at";
+
+export function getIgnoredUpdateVersion(): string | null {
+  try {
+    const raw = local().getItem(UPDATE_IGNORED_VERSION_KEY);
+    return raw && raw.trim() ? raw.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+export function setIgnoredUpdateVersion(version: string | null): void {
+  try {
+    if (!version || !version.trim()) {
+      local().removeItem(UPDATE_IGNORED_VERSION_KEY);
+    } else {
+      local().setItem(UPDATE_IGNORED_VERSION_KEY, version.trim());
+    }
+  } catch {
+    // Best-effort persistence for optional updater preferences.
+  }
+}
+
+export function getLastUpdateCheckAt(): number {
+  try {
+    const raw = local().getItem(UPDATE_LAST_CHECK_AT_KEY);
+    const num = Number(raw);
+    return Number.isFinite(num) && num > 0 ? num : 0;
+  } catch {
+    return 0;
+  }
+}
+
+export function setLastUpdateCheckAt(timestampMs: number): void {
+  try {
+    local().setItem(UPDATE_LAST_CHECK_AT_KEY, String(Math.floor(timestampMs)));
+  } catch {
+    // Best-effort persistence for optional updater preferences.
+  }
+}

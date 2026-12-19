@@ -156,6 +156,9 @@ func (a *App) renderComfyModule(c *mui.Context) {
 							} else {
 								renderStatusInline(ColWarning, "未安装")
 							}
+							if nodeUp := a.NodeUpdate.Get(); nodeUp != nil && nodeUp.HasUpdate && nodeUp.LatestVersion != "" {
+								renderStatusInline(ColBrand, "新版 v"+nodeUp.LatestVersion)
+							}
 							if inst.HenjiccHasGit {
 								renderStatusInline(ColWarning, "Git 已保护")
 							}
@@ -464,6 +467,9 @@ func (a *App) runInstallComfyNode(c *mui.Context, inst *comfydetect.ComfyInstanc
 	}
 	if a.DevCfg.Enabled && a.DevCfg.ComfyNodeDir != "" {
 		opts.LocalSourceDir = a.DevCfg.ComfyNodeDir
+	} else if nodeUp := a.NodeUpdate.Peek(); nodeUp != nil && nodeUp.Asset != nil && len(nodeUp.Asset.URLs) > 0 {
+		opts.ReleaseURLs = nodeUp.Asset.URLs
+		opts.ExpectedSHA256 = nodeUp.Asset.SHA256
 	}
 	a.ComfyBusy.Set(true)
 	a.ComfyStatusMsg.Set("正在部署节点…")

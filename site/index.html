@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="zh-CN" data-tone="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>痕迹 AI · Photoshop 版 &amp; ComfyUI-Henjicc — 云端大模型 × 本地工作流一体化创作套件</title>
+    <meta
+      name="description"
+      content="痕迹 AI（Photoshop 版）是开源免费的 Photoshop UXP AI 生图与修图插件，集成选区感知局部精修、多云端模型直连、流式提示词润色、Windows 一键桌面安装器与 11 套精选加速工作流，并与配套 ComfyUI-Henjicc 节点深度双向联动。"
+    />
+    <link rel="canonical" href="https://henjihenji.com/t/henji-ai-ps/" />
+    <link rel="alternate" type="text/plain" href="/t/henji-ai-ps/llms.txt" title="LLMs.txt" />
+    <meta property="og:type" content="website" />
+    <meta property="og:locale" content="zh_CN" />
+    <meta property="og:locale:alternate" content="en_US" />
+    <meta property="og:site_name" content="痕迹 AI · Photoshop 版" />
+    <meta property="og:title" content="痕迹 AI · Photoshop 版 &amp; ComfyUI-Henjicc — 云端大模型 × 本地工作流一体化创作套件" />
+    <meta
+      property="og:description"
+      content="开源免费的 Photoshop UXP AI 插件、Windows 一键安装与模型管家，以及配套 ComfyUI-Henjicc 12 节点双向桥接生态。"
+    />
+    <meta property="og:url" content="https://henjihenji.com/t/henji-ai-ps/" />
+    <meta name="twitter:card" content="summary" />
+    <meta name="twitter:title" content="痕迹 AI · Photoshop 版 &amp; ComfyUI-Henjicc" />
+    <meta
+      name="twitter:description"
+      content="把云端顶尖生图模型与 ComfyUI 本地工作流直接融进 Photoshop 画布，开源免费，自带密钥与本地算力零抽成。"
+    />
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1024 1024'%3E%3Crect x='12' y='12' width='1000' height='1000' rx='192' fill='%23111827' stroke='%23FFFFFF' stroke-opacity='0.15' stroke-width='24'/%3E%3Cpath fill='%2309A8F7' d='M315.45 673.46L372.17 730.18H602.83L544.65 672H396.27L373.64 649.36V374.64L396.27 352H544.65L602.83 293.82H372.17L315.45 350.54ZM330 832H766.36L708.18 773.82H354.1L271.82 691.54V332.46L354.1 250.18H708.18L766.36 192H330L213.64 308.36V715.64ZM664.55 730.18H746.83L528.65 512L746.83 293.82H664.55L446.36 512Z'/%3E%3C/svg%3E"
+    />
+    <script>
+      try {
+        var t = window.localStorage.getItem("henjiPsSiteTone");
+        if (t === "dark" || t === "light") document.documentElement.dataset.tone = t;
+      } catch (e) {}
+    </script>
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "WebSite",
+            "@id": "https://henjihenji.com/t/henji-ai-ps/#website",
+            "name": "痕迹 AI · Photoshop 版 & ComfyUI-Henjicc 官网",
+            "url": "https://henjihenji.com/t/henji-ai-ps/",
+            "inLanguage": ["zh-CN", "en"]
+          },
+          {
+            "@type": "SoftwareApplication",
+            "@id": "https://henjihenji.com/t/henji-ai-ps/#software",
+            "name": "痕迹 AI · Photoshop 版 (Henji AI for Photoshop)",
+            "alternateName": ["痕迹AI", "Henji AI PS", "henji-ai-ps"],
+            "description": "开源免费的 Photoshop UXP AI 图像生成与修图插件，集成选区感知局部精修、多云端模型直连、流式提示词润色、专业修图工具箱、ComfyUI 双向工作流联动及 Windows 桌面一键安装与模型管家。",
+            "applicationCategory": "DesignApplication",
+            "operatingSystem": "Windows 10, Windows 11 (x64 / ARM64), macOS (Adobe Photoshop 26.0+)",
+            "softwareVersion": "%HENJI_PS_VERSION%",
+            "url": "https://henjihenji.com/t/henji-ai-ps/",
+            "downloadUrl": "https://henjihenji.com/t/henji-ai-ps/#download",
+            "codeRepository": "https://github.com/henjicc/henji-ai-ps",
+            "license": "https://www.gnu.org/licenses/gpl-3.0.html",
+            "isAccessibleForFree": true,
+            "offers": {
+              "@type": "Offer",
+              "price": "0",
+              "priceCurrency": "CNY"
+            },
+            "author": {
+              "@type": "Person",
+              "name": "痕继痕迹",
+              "url": "https://henjihenji.com/"
+            },
+            "featureList": [
+              "选区感知局部编辑：全图红框上下文参考、四层自动对齐、三阶校色与无损 sRGB 色彩标记",
+              "多云端顶尖模型直连（自带 API Key 零抽成，支持多厂商渠道与流式 AI 提示词润色）",
+              "专业修图工具箱：AI 消除画笔、智能超分放大、图层拆层与 SVG 矢量置入",
+              "Henji Bridge v1：与 ComfyUI 本地工作流双向无缝联动，支持显存自适应 K 档分辨率与自动释放显存",
+              "Windows 一键桌面安装器与本地模型管家：内置 11 套 2026 主流量化加速工作流与魔搭优先断点续传",
+              "内置 Ed25519 签名更新检测，国内自有加速域名优先检查、多源镜像容错回退"
+            ]
+          },
+          {
+            "@type": "SoftwareApplication",
+            "@id": "https://henjihenji.com/t/henji-ai-ps/#comfyui-node",
+            "name": "ComfyUI-Henjicc",
+            "alternateName": ["ComfyUI 痕继痕迹节点包", "comfyui-henjicc"],
+            "description": "面向 ComfyUI V3 协议的图片、视频与音频自定义节点套件，提供 Henji Bridge v1 Photoshop 双向桥接、多媒体超级输入、本地资源库与原生 LoadImage 增强、16 槽参考图分配、尺寸画板、Qwen3-VL / Qwen2.5-Omni 本地提示词助手与 MiniMax H3 音画辅助。",
+            "applicationCategory": "DeveloperApplication",
+            "operatingSystem": "Windows, macOS, Linux (ComfyUI V3, Python 3.10+)",
+            "url": "https://henjihenji.com/t/henji-ai-ps/#comfyui",
+            "codeRepository": "https://github.com/henjicc/ComfyUI-Henjicc",
+            "license": "https://opensource.org/licenses/MIT",
+            "isAccessibleForFree": true,
+            "offers": {
+              "@type": "Offer",
+              "price": "0",
+              "priceCurrency": "CNY"
+            }
+          },
+          {
+            "@type": "FAQPage",
+            "@id": "https://henjihenji.com/t/henji-ai-ps/#faq",
+            "mainEntity": [
+              {
+                "@type": "Question",
+                "name": "痕迹 AI（Photoshop 版）和 ComfyUI-Henjicc 免费开源吗？",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "是的。Photoshop 插件与桌面安装器以 GPL-3.0 协议开源，ComfyUI-Henjicc 自定义节点包以 MIT 协议开源。软件本身无订阅费、无点数抽成，可使用自有云端 API Key 或本机 ComfyUI 算力。"
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "支持哪些版本的 Photoshop 和操作系统？",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "需要 Adobe Photoshop 26.0.0 及以上版本（基于 UXP 5 / WebView 本地渲染）。Windows 10/11（x64 与 ARM64）推荐使用桌面一键安装器（支持官方版与绿色便携版），macOS 及手动用户可下载通用 .ccx 或 .zip 安装。"
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "没有独立显卡、不装 ComfyUI 也能用吗？",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "完全可以。插件本身内置多个云端生图、修图与提示词润色渠道，填入对应服务商的 API Key 即可直接在 Photoshop 中使用；拥有本机显卡或局域网 ComfyUI 时，可随时开启本地工作流联动实现零 API 成本出图。"
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "ComfyUI-Henjicc 可以脱离 Photoshop 单独在 ComfyUI 里使用吗？",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "可以。ComfyUI-Henjicc 是独立的 ComfyUI V3 节点包，包含超级输入、本地资源库、16 槽多图分配、尺寸画板、本地提示词助手及 MiniMax H3 音画辅助等 12 个节点，脱离 Photoshop 也能独立运行，同时内置 Henji Bridge v1 随时与 Photoshop 插件打通。"
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "桌面安装器会破坏我现有的 ComfyUI 环境或重复下载模型吗？",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "不会。安装器仅管理 ComfyUI-Henjicc 单个节点目录（检测到 .git 开发仓自动加锁保护），绝不改动 PyTorch、ComfyUI 内核或其他插件；并支持通过 extra_model_paths.yaml 零拷贝挂载你已有的模型文件夹，自动智能匹配复用现有权重。"
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "我的 API Key 和画布数据安全吗？",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "所有云端 API Key 与远程 ComfyUI 鉴权 Token 均保存在 Photoshop UXP 加密存储（secureStorage）中，直接从本机请求你选择的模型服务商或本地 ComfyUI，不经过任何作者中转服务器。软件更新检查采用 Ed25519 公钥签名与双次 SHA-256 完整性校验。"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

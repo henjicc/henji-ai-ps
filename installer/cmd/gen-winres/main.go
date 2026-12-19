@@ -21,7 +21,9 @@ import (
 	installerAssets "github.com/henjicc/henji-ai-ps/installer/assets"
 )
 
-var windowsIconSizes = []int{16, 24, 32, 48, 64, 128, 256}
+// Place 256px first so Windows shells/frameworks that pick the first ICO entry stay crisp on HiDPI,
+// followed by exact taskbar scaling steps (100%–200% DPI).
+var windowsIconSizes = []int{256, 128, 96, 72, 64, 48, 36, 32, 24, 16}
 
 type mygoConfig struct {
 	Name       string `json:"name"`

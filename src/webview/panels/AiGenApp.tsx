@@ -154,6 +154,13 @@ export function AiGenApp() {
     snapshot?.settings.comfyConfig.baseUrl,
   ]);
 
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      void rpc("update.check", { silent: true }).catch(() => {});
+    }, 8000);
+    return () => clearTimeout(timer);
+  }, []);
+
   if (!snapshot) {
     return <div className="ps-shell" />;
   }
@@ -235,13 +242,37 @@ export function AiGenApp() {
             )}
           </button>
           <div className="ps-tab-spacer" />
-          <PsButton
-            variant="quiet"
-            title={t("title_settings")}
-            onClick={() => openSettingsAt("providers", "all")}
-          >
-            <Settings size={15} />
-          </PsButton>
+          <span style={{ position: "relative", display: "inline-flex" }}>
+            <PsButton
+              variant="quiet"
+              title={t("title_settings")}
+              onClick={() =>
+                openSettingsAt(
+                  snapshot.updateState?.hasActiveUpdate
+                    ? "general"
+                    : "providers",
+                  "all",
+                )
+              }
+            >
+              <Settings size={15} />
+            </PsButton>
+            {snapshot.updateState?.hasActiveUpdate && (
+              <span
+                aria-hidden
+                style={{
+                  position: "absolute",
+                  top: "3px",
+                  right: "3px",
+                  width: "6px",
+                  height: "6px",
+                  borderRadius: "50%",
+                  background: "#09A8F7",
+                  pointerEvents: "none",
+                }}
+              />
+            )}
+          </span>
         </div>
 
         <div style={{ flex: 1, minHeight: 0, position: "relative" }}>

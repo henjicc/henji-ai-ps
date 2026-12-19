@@ -510,10 +510,14 @@ function normalizeCapabilitiesPayload(raw: Record<string, unknown>): ComfyCapabi
     return typeof val === "boolean" ? val : fallback;
   };
   const proto = raw.protocolVersion ?? raw.protocol_version;
+  const nodeVersion = raw.nodeVersion ?? raw.node_version;
   const version = raw.comfyuiVersion ?? raw.comfyui_version;
   return {
     bridgeAvailable: bool("bridgeAvailable", "bridge_available", true),
     protocolVersion: typeof proto === "number" && Number.isFinite(proto) ? proto : 1,
+    ...(typeof nodeVersion === "string" && nodeVersion.trim()
+      ? { nodeVersion: nodeVersion.trim() }
+      : {}),
     ...(typeof version === "string" && version.trim()
       ? { comfyuiVersion: version.trim() }
       : {}),

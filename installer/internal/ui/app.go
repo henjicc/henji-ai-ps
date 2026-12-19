@@ -21,13 +21,16 @@ import (
 	"github.com/henjicc/henji-ai-ps/installer/internal/matcher"
 	"github.com/henjicc/henji-ai-ps/installer/internal/psdeploy"
 	"github.com/henjicc/henji-ai-ps/installer/internal/psdetect"
+	"github.com/henjicc/henji-ai-ps/installer/internal/updater"
 	"github.com/henjicc/henji-ai-ps/installer/internal/userprefs"
 )
 
 const (
-	AppVersion = "1.0.1"
-	AppTitle   = "痕迹 AI · Photoshop 版"
+	AppTitle = "痕迹 AI · Photoshop 版"
 )
+
+// AppVersion defaults to the repository version and can be overridden via -ldflags on release builds.
+var AppVersion = "1.0.1"
 
 type DownloadItem struct {
 	ID           string
@@ -98,6 +101,16 @@ type App struct {
 	ModelsBusy        *mui.Signal[bool]
 	Downloads         *mui.Signal[[]DownloadItem]
 
+	// Updater state (signed manifest via domestic domain + mirror fallback)
+	PluginUpdate      *mui.Signal[*updater.CheckResult]
+	NodeUpdate        *mui.Signal[*updater.CheckResult]
+	UpdateDialogOpen  *mui.Signal[bool]
+	UpdateChecking    *mui.Signal[bool]
+	UpdateDownloading *mui.Signal[bool]
+	UpdateProgressPct *mui.Signal[int]
+	UpdateStatusText  *mui.Signal[string]
+	UpdateError       *mui.Signal[string]
+
 	mu sync.Mutex
 }
 
@@ -166,11 +179,20 @@ func NewApp(devCfg devsource.Config, payload psdeploy.PayloadSource, skipAutoSca
 		FuzzyDraft:        map[string]*mui.Signal[string]{},
 		ModelsBusy:        mui.NewSignal(false),
 		Downloads:         mui.NewSignalFunc[[]DownloadItem](nil, nil),
+		PluginUpdate:      mui.NewSignal[*updater.CheckResult](nil),
+		NodeUpdate:        mui.NewSignal[*updater.CheckResult](nil),
+		UpdateDialogOpen:  mui.NewSignal(false),
+		UpdateChecking:    mui.NewSignal(false),
+		UpdateDownloading: mui.NewSignal(false),
+		UpdateProgressPct: mui.NewSignal(0),
+		UpdateStatusText:  mui.NewSignal(""),
+		UpdateError:       mui.NewSignal(""),
 	}
 
 	if !skipAutoScan {
 		app.RefreshPS()
 		app.AutoDetectComfy()
+		app.scheduleSilentUpdateCheck()
 	} else {
 		app.RefreshWorkflowMatches()
 	}
@@ -336,6 +358,7 @@ func (a *App) View() {
 	a.renderUninstallDialog(c)
 	a.renderDownloadQueueDialog(c)
 	a.renderDevSourceDialog(c)
+	a.renderUpdateDialog(c)
 	mui.ToastViewport(func(v mui.Element) {})
 }
 
@@ -449,7 +472,28 @@ func (a *App) renderRail(c *mui.Context) {
 				})
 
 				mui.Row().Style(s.Width(s.Fill), s.Padding(0, 4), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
-					mui.Text("v" + AppVersion).Style(StMeta)
+					mui.Row().Style(
+						s.Align(s.Center), s.Gap(5), s.Padding(2, 6), s.Radius(4),
+						s.Cursor(s.CursorPointer), s.Hover(s.Background(ColSubtleFill)),
+					).
+						Tooltip("点击检查软件与节点更新").
+						OnClick(func() {
+							a.UpdateDialogOpen.Set(true)
+							if a.PluginUpdate.Peek() == nil && !a.UpdateChecking.Peek() {
+								a.runUpdateCheck(c, false)
+							}
+						}).
+						Children(func() {
+							mui.Dynamic(func() {
+								res := a.PluginUpdate.Get()
+								if res != nil && res.HasUpdate {
+									renderDot(ColBrand)
+									mui.Text("v" + AppVersion + " · 有新版").Style(s.FontSize(11), s.TextColor(ColBrand))
+									return
+								}
+								mui.Text("v" + AppVersion).Style(StMeta)
+							})
+						})
 					if a.DevCfg.Enabled {
 						mui.Row().Style(
 							s.Align(s.Center), s.Gap(5), s.Padding(2, 6), s.Radius(4),

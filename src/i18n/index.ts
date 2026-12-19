@@ -545,6 +545,18 @@ export const translations: Record<LangCode, Record<string, string>> = {
     prompt_opt_setup_action: "前往配置",
     prompt_opt_streaming_placeholder: "正在润色提示词…",
 
+    settings_section_about_update: "版本与更新",
+    update_current_version: "当前版本",
+    update_btn_check: "检查更新",
+    update_btn_checking: "检查中…",
+    update_btn_website: "官网",
+    update_btn_download: "前往更新",
+    update_btn_ignore: "忽略此版本",
+    update_status_latest: "当前已是最新版本",
+    update_status_available: "发现新版本 v{version}",
+    update_status_failed: "检查更新失败：{reason}",
+    update_node_available: "ComfyUI-Henjicc 有新版 v{version}",
+
     btn_close: "关闭",
   },
 
@@ -1121,6 +1133,18 @@ export const translations: Record<LangCode, Record<string, string>> = {
       "Select a prompt polish model and configure its API key in Settings first. Vision-capable, cost-effective Flash models (such as DeepSeek Flash or Gemini Flash) with Medium or High thinking are recommended.",
     prompt_opt_setup_action: "Configure",
     prompt_opt_streaming_placeholder: "Polishing prompt…",
+
+    settings_section_about_update: "Version & Updates",
+    update_current_version: "Current version",
+    update_btn_check: "Check for updates",
+    update_btn_checking: "Checking…",
+    update_btn_website: "Website",
+    update_btn_download: "Get update",
+    update_btn_ignore: "Skip version",
+    update_status_latest: "You're up to date",
+    update_status_available: "Update available: v{version}",
+    update_status_failed: "Update check failed: {reason}",
+    update_node_available: "ComfyUI-Henjicc update available: v{version}",
 
     btn_close: "Close",
   },

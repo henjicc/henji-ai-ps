@@ -9,6 +9,12 @@ import (
 	"testing"
 )
 
+func TestWindowsIconSizesPut256First(t *testing.T) {
+	if len(windowsIconSizes) == 0 || windowsIconSizes[0] != 256 {
+		t.Fatalf("windowsIconSizes[0] = %v, want 256 first to prevent blurry taskbar icons", windowsIconSizes)
+	}
+}
+
 func TestBuildWinresSysoAllArches(t *testing.T) {
 	cfg := mygoConfig{
 		Name:       "痕迹 AI（Photoshop 版）安装器",

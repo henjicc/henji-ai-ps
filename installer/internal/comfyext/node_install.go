@@ -4,6 +4,8 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -15,11 +17,13 @@ import (
 	"time"
 
 	"github.com/henjicc/henji-ai-ps/installer/internal/comfydetect"
+	"github.com/henjicc/henji-ai-ps/installer/internal/updater"
 )
 
-// DefaultReleaseArchiveURLs provides China-friendly mirrors followed by official GitHub source archive.
+// DefaultReleaseArchiveURLs only uses official release/source endpoints (never third-party public proxies).
+// Signed domestic mirror URLs are resolved dynamically from the Ed25519-verified node manifest.
 var DefaultReleaseArchiveURLs = []string{
-	"https://ghfast.top/https://github.com/henjicc/ComfyUI-Henjicc/archive/refs/heads/main.zip",
+	"https://github.com/henjicc/ComfyUI-Henjicc/releases/latest/download/ComfyUI-Henjicc.zip",
 	"https://github.com/henjicc/ComfyUI-Henjicc/archive/refs/heads/main.zip",
 }
 
@@ -28,6 +32,7 @@ type InstallNodeOptions struct {
 	ComfyRoot         string
 	LocalSourceDir    string
 	ReleaseURLs       []string
+	ExpectedSHA256    string
 	AllowOverwriteGit bool
 }
 
@@ -63,11 +68,20 @@ func InstallOrUpdateNode(ctx context.Context, opts InstallNodeOptions) error {
 			return fmt.Errorf("从本地开发仓复制 ComfyUI-Henjicc 失败：%w", err)
 		}
 	} else {
-		urls := opts.ReleaseURLs
+		urls := append([]string(nil), opts.ReleaseURLs...)
+		expectedSHA := strings.TrimSpace(opts.ExpectedSHA256)
 		if len(urls) == 0 {
-			urls = DefaultReleaseArchiveURLs
+			if checkRes, err := updater.CheckNodeUpdate(ctx, "", nil); err == nil && checkRes != nil && checkRes.Asset != nil && len(checkRes.Asset.URLs) > 0 {
+				urls = append(urls, checkRes.Asset.URLs...)
+				if expectedSHA == "" {
+					expectedSHA = strings.TrimSpace(checkRes.Asset.SHA256)
+				}
+			}
+			if len(urls) == 0 {
+				urls = DefaultReleaseArchiveURLs
+			}
 		}
-		zipBytes, err := downloadFirstArchive(ctx, urls)
+		zipBytes, err := downloadFirstArchive(ctx, urls, expectedSHA)
 		if err != nil {
 			return fmt.Errorf("下载 ComfyUI-Henjicc 压缩包失败：%w", err)
 		}
@@ -105,21 +119,26 @@ func InstallOrUpdateNode(ctx context.Context, opts InstallNodeOptions) error {
 	return nil
 }
 
-func downloadFirstArchive(ctx context.Context, urls []string) ([]byte, error) {
-	client := &http.Client{Timeout: 60 * time.Second}
+func downloadFirstArchive(ctx context.Context, urls []string, expectedSHA string) ([]byte, error) {
 	var lastErr error
 	for _, u := range urls {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		resp, err := updater.DoWithProxyFallback(
+			ctx,
+			http.MethodGet,
+			u,
+			nil,
+			10*time.Second,
+			45*time.Second,
+			updater.DefaultUserAgent,
+		)
 		if err != nil {
 			lastErr = err
 			continue
 		}
-		resp, err := client.Do(req)
-		if err != nil {
-			lastErr = err
-			continue
-		}
-		data, rerr := io.ReadAll(io.LimitReader(resp.Body, 64*1024*1024))
+		data, rerr := io.ReadAll(io.LimitReader(resp.Body, 64*1024*1024+1))
 		_ = resp.Body.Close()
 		if rerr != nil {
 			lastErr = rerr
@@ -128,6 +147,18 @@ func downloadFirstArchive(ctx context.Context, urls []string) ([]byte, error) {
 		if resp.StatusCode != http.StatusOK {
 			lastErr = fmt.Errorf("HTTP %d from %s", resp.StatusCode, u)
 			continue
+		}
+		if len(data) > 64*1024*1024 {
+			lastErr = fmt.Errorf("节点包体积超过 64 MB 上限：%s", u)
+			continue
+		}
+		if expectedSHA != "" {
+			sum := sha256.Sum256(data)
+			actual := hex.EncodeToString(sum[:])
+			if !strings.EqualFold(actual, expectedSHA) {
+				lastErr = fmt.Errorf("节点包 SHA-256 校验失败（来源 %s）", u)
+				continue
+			}
 		}
 		return data, nil
 	}
@@ -205,11 +236,11 @@ func extractNodeArchive(zipBytes []byte, destDir string) error {
 
 func copyNodeTreeSkippingGit(srcDir, dstDir string) error {
 	skipTop := map[string]bool{
-		".git":        true,
-		".local":      true,
-		".local-data": true,
-		".worktrees":  true,
-		"__pycache__": true,
+		".git":          true,
+		".local":        true,
+		".local-data":   true,
+		".worktrees":    true,
+		"__pycache__":   true,
 		".pytest_cache": true,
 	}
 	return filepath.WalkDir(srcDir, func(path string, d fs.DirEntry, err error) error {

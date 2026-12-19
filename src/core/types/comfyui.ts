@@ -225,6 +225,7 @@ export interface ComfyServerConfig {
 export interface ComfyCapabilities {
   bridgeAvailable: boolean;
   protocolVersion: number;
+  nodeVersion?: string;
   comfyuiVersion?: string;
   rawBlobTransfer: boolean;
   workflowSync: boolean;

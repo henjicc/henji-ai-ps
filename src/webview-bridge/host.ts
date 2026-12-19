@@ -1,3 +1,4 @@
+import { version as PLUGIN_VERSION } from "../../package.json";
 import { uxp } from "../globals";
 import { app, fs, formats } from "../photoshop/host";
 import { createRatioSelection } from "../photoshop/commands/selection";
@@ -69,6 +70,13 @@ import {
   type ComfyWorkflowRecord,
 } from "../infrastructure/comfyui";
 import {
+  SILENT_CHECK_INTERVAL_MS,
+  SITE_BASE_URL,
+  SITE_DOWNLOAD_URL,
+  checkForPluginAndNodeUpdates,
+  type UpdateCheckResult,
+} from "../infrastructure/updater";
+import {
   addCustomLlmModels,
   getApiKey,
   getAutoAlignmentEnabled,
@@ -80,6 +88,8 @@ import {
   getDefaultPresets,
   getEditMaskMode,
   getEraseModelId,
+  getIgnoredUpdateVersion,
+  getLastUpdateCheckAt,
   getLlmApiKey,
   getPromptOptimizationConfig,
   getProviderConfig,
@@ -110,6 +120,8 @@ import {
   setDefaultGenModel,
   setEditMaskMode,
   setEraseModelId,
+  setIgnoredUpdateVersion,
+  setLastUpdateCheckAt,
   setLlmModelEnabled,
   setLlmProviderBaseUrl,
   setLlmProviderEnabled,
@@ -200,6 +212,9 @@ import type {
 export interface UxpWebViewElement extends HTMLElement {
   postMessage: (message: unknown) => void;
 }
+
+let latestUpdateResult: UpdateCheckResult | null = null;
+let lastKnownComfyNodeVersion: string | null = null;
 
 const MIME_TYPES: Record<string, string> = {
   png: "image/png",
@@ -692,8 +707,29 @@ export async function buildHostSnapshot(): Promise<HostSnapshot> {
   const promptOptRecommended =
     findRecommendedPromptOptCandidate(managedLlmProviders);
 
+  const ignoredVersion = getIgnoredUpdateVersion();
+  const hasUpdate = Boolean(latestUpdateResult?.hasUpdate);
+  const hasActiveUpdate = Boolean(
+    hasUpdate &&
+      latestUpdateResult?.latestVersion &&
+      latestUpdateResult.latestVersion !== ignoredVersion,
+  );
+
   return {
     isDev: isDevBuild,
+    pluginVersion: PLUGIN_VERSION,
+    updateState: {
+      currentVersion: PLUGIN_VERSION,
+      latestVersion: latestUpdateResult?.latestVersion ?? null,
+      hasUpdate,
+      hasActiveUpdate,
+      ignoredVersion,
+      notes: latestUpdateResult?.notes ?? "",
+      downloadUrl: latestUpdateResult?.downloadUrl ?? SITE_DOWNLOAD_URL,
+      releaseUrl: latestUpdateResult?.releaseUrl ?? `${SITE_BASE_URL}/`,
+      checkedAt: latestUpdateResult?.checkedAt ?? (getLastUpdateCheckAt() || null),
+      comfyNode: latestUpdateResult?.comfyNode ?? null,
+    },
     settings: {
       language,
       adjustRatio: isAdjustRatioEnabled(),
@@ -1004,6 +1040,39 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
       const lang = args?.lang as LangCode;
       useAppStore.getState().setLanguage(lang);
       setSavedLanguage(lang);
+      return null;
+    }
+    case "update.check": {
+      const silent = Boolean(args?.silent);
+      const force = Boolean(args?.force);
+      const now = Date.now();
+      if (silent && !force) {
+        const lastAt = getLastUpdateCheckAt();
+        if (lastAt > 0 && now - lastAt < SILENT_CHECK_INTERVAL_MS) {
+          return latestUpdateResult;
+        }
+      }
+      try {
+        const res = await checkForPluginAndNodeUpdates({
+          currentVersion: PLUGIN_VERSION,
+          installedNodeVersion: lastKnownComfyNodeVersion,
+        });
+        latestUpdateResult = res;
+        setLastUpdateCheckAt(res.checkedAt);
+        scheduleSnapshotBroadcast();
+        return res;
+      } catch (error) {
+        if (silent) return null;
+        throw error;
+      }
+    }
+    case "update.ignoreVersion": {
+      const ver =
+        typeof args?.version === "string" && args.version.trim()
+          ? args.version.trim()
+          : null;
+      setIgnoredUpdateVersion(ver);
+      scheduleSnapshotBroadcast();
       return null;
     }
 
@@ -1738,9 +1807,13 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
         baseUrl: saved.baseUrl,
         token: String(args?.token ?? "").trim() || undefined,
       });
+      if (caps.nodeVersion && caps.nodeVersion !== "unknown") {
+        lastKnownComfyNodeVersion = caps.nodeVersion;
+      }
       scheduleSnapshotBroadcast();
       return {
         bridgeAvailable: caps.bridgeAvailable,
+        nodeVersion: caps.nodeVersion,
         comfyuiVersion: caps.comfyuiVersion,
       };
     }

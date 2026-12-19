@@ -1,0 +1,181 @@
+import crypto from "node:crypto";
+import { describe, expect, it } from "vitest";
+import {
+  UPDATER_KEY_ID,
+  buildSiteLatestScript,
+  compareSemver,
+  isPrerelease,
+  mergeReleaseIntoManifest,
+  selectCnbReleasesToPrune,
+  shouldAdvanceStableLatest,
+  signManifestPayload,
+  verifySignedManifest,
+} from "./updater-manifest.mjs";
+import {
+  buildReleaseNotes,
+  extractReleaseNotes,
+  extractReleaseNotesBody,
+} from "./release-notes.mjs";
+import {
+  extractGoAppVersion,
+  verifyReleaseVersion,
+  versionFromTag,
+} from "./verify-release-version.mjs";
+
+const SAMPLE_CHANGELOG = `# 更新日志
+
+## [1.1.0-beta.2] - 2026-12-22
+
+- 新增预览版实验功能。
+
+## [1.0.1] - 2026-12-20
+
+### 核心插件
+
+- 支持本地 ComfyUI 工作流双向同步。
+- 新增 Ed25519 签名更新检测。
+
+## [1.0.0] - 2026-12-01
+
+- 首次发布。
+`;
+
+describe("SemVer 2.0 comparison and latest guard", () => {
+  it.each([
+    ["1.0.1", "1.0.0", 1],
+    ["2.0.0-beta.10", "2.0.0-beta.2", 1],
+    ["2.0.0", "2.0.0-beta.99", 1],
+    ["1.2.3-alpha.1", "1.2.3-beta.1", -1],
+    ["1.2.3-alpha", "1.2.3-alpha.1", -1],
+    ["1.0.1", "1.0.1", 0],
+  ])("compareSemver(%s, %s) === %i", (a, b, expected) => {
+    expect(compareSemver(a, b)).toBe(expected);
+  });
+
+  it("protects stable latest from prereleases and older patch lines", () => {
+    expect(isPrerelease("1.2.0-beta.1")).toBe(true);
+    expect(isPrerelease("1.2.0")).toBe(false);
+    expect(shouldAdvanceStableLatest("2.0.0-beta.1", "1.0.1")).toBe(false);
+    expect(shouldAdvanceStableLatest("1.0.2", "1.1.0")).toBe(false);
+    expect(shouldAdvanceStableLatest("1.1.1", "1.1.0")).toBe(true);
+    expect(shouldAdvanceStableLatest("1.0.0", null)).toBe(true);
+  });
+});
+
+describe("CHANGELOG extraction and multi-file version verification", () => {
+  it("extracts full multi-line section without single-line truncation", () => {
+    const full = extractReleaseNotes(SAMPLE_CHANGELOG, "1.0.1");
+    expect(full).toContain("## [1.0.1] - 2026-12-20");
+    expect(full).toContain("支持本地 ComfyUI 工作流双向同步");
+    expect(full).toContain("新增 Ed25519 签名更新检测");
+    expect(full).not.toContain("首次发布");
+
+    const body = extractReleaseNotesBody(SAMPLE_CHANGELOG, "1.0.1");
+    expect(body.startsWith("### 核心插件")).toBe(true);
+
+    const rendered = buildReleaseNotes(SAMPLE_CHANGELOG, "1.0.1", { includeCnb: true });
+    expect(rendered).toContain("https://henjihenji.com/t/henji-ai-ps/");
+    expect(rendered).toContain("HenjiAI-PS_1.0.1_windows-x64-installer.exe");
+    expect(rendered).toContain("HenjiAI-PS_1.0.1.ccx");
+  });
+
+  it.each([
+    "## [1.0.2] - 2026-12-21\n\n<!-- only comment -->\n",
+    "## [1.0.2] - 2026-12-21\n\n### 新增\n\n- 待补充\n",
+    "## [1.0.2] - 2026-12-21\n\nTODO\n---\n",
+  ])("rejects empty or placeholder changelog section", (badLog) => {
+    expect(() => extractReleaseNotes(badLog, "1.0.2")).toThrow(/实质内容/);
+  });
+
+  it("verifies tag, multi-file versions, and Go AppVersion extraction", () => {
+    expect(versionFromTag("v1.0.1")).toBe("1.0.1");
+    expect(() => versionFromTag("1.0.1")).toThrow(/发布 tag/);
+    expect(extractGoAppVersion('var AppVersion = "1.0.1"\n')).toBe("1.0.1");
+
+    expect(
+      verifyReleaseVersion(
+        "v1.0.1",
+        {
+          "package.json": "1.0.1",
+          "installer/mygo.json": "1.0.1",
+          "installer/internal/ui/app.go": "1.0.1",
+        },
+        SAMPLE_CHANGELOG,
+      ),
+    ).toBe("1.0.1");
+
+    expect(() =>
+      verifyReleaseVersion(
+        "v1.0.1",
+        {
+          "package.json": "1.0.1",
+          "installer/mygo.json": "1.0.0",
+        },
+        SAMPLE_CHANGELOG,
+      ),
+    ).toThrow(/installer\/mygo\.json 是 1\.0\.0/);
+  });
+});
+
+describe("Ed25519 manifest signing, JSONP escaping, and CNB pruning", () => {
+  it("signs and verifies raw payload string and rejects tampered payload", () => {
+    const { publicKey, privateKey } = crypto.generateKeyPairSync("ed25519");
+    const privPem = privateKey.export({ type: "pkcs8", format: "pem" }).toString();
+    const spki = publicKey.export({ type: "spki", format: "der" });
+    const pubB64 = spki.subarray(spki.length - 32).toString("base64");
+
+    const entry = {
+      version: "1.0.1",
+      tag: "v1.0.1",
+      pubDate: "2026-12-20T00:00:00.000Z",
+      prerelease: false,
+      notes: "- </script><script>alert(1)</script>",
+      releaseUrl: "https://github.com/henjicc/henji-ai-ps/releases/tag/v1.0.1",
+      assets: {
+        "windows-x86_64": {
+          filename: "HenjiAI-PS_1.0.1_windows-x64-installer.exe",
+          sizeBytes: 1234,
+          sha256: "a".repeat(64),
+          urls: [
+            "https://cnb.cool/henjicc/henji-ai-ps/-/releases/download/v1.0.1/HenjiAI-PS_1.0.1_windows-x64-installer.exe",
+            "https://github.com/henjicc/henji-ai-ps/releases/download/v1.0.1/HenjiAI-PS_1.0.1_windows-x64-installer.exe",
+          ],
+        },
+      },
+    };
+    const merged = mergeReleaseIntoManifest(null, entry, "2026-12-20T00:00:00.000Z");
+    const envelope = signManifestPayload(merged, privPem, UPDATER_KEY_ID);
+
+    const verified = verifySignedManifest(envelope, pubB64, UPDATER_KEY_ID);
+    expect(verified.channels.stable.version).toBe("1.0.1");
+
+    const tampered = { ...envelope, payload: envelope.payload.replace("1.0.1", "9.9.9") };
+    expect(() => verifySignedManifest(tampered, pubB64, UPDATER_KEY_ID)).toThrow(/签名验证失败/);
+
+    const latestJs = buildSiteLatestScript(merged);
+    expect(latestJs).toContain("__henjiAiPsLatestRelease");
+    expect(latestJs).not.toContain("</script>");
+  });
+
+  it("keeps update-manifest, latest, referenced tags, and recent 2 stable + 2 beta on CNB prune", () => {
+    const releases = [
+      { id: "m", tag_name: "update-manifest", prerelease: true },
+      { id: "l", tag_name: "latest", prerelease: false },
+      { id: "manual", tag_name: "demo-archive", prerelease: false },
+      { id: "s1", tag_name: "v1.0.0", prerelease: false },
+      { id: "s2", tag_name: "v1.1.0", prerelease: false },
+      { id: "s3", tag_name: "v1.2.0", prerelease: false },
+      { id: "b1", tag_name: "v1.3.0-beta.1", prerelease: true },
+      { id: "b2", tag_name: "v1.3.0-beta.2", prerelease: true },
+      { id: "b3", tag_name: "v1.3.0-beta.10", prerelease: true },
+    ];
+    const manifest = {
+      channels: {
+        stable: { tag: "v1.2.0" },
+        beta: { tag: "v1.3.0-beta.10" },
+      },
+    };
+    const pruned = selectCnbReleasesToPrune(releases, manifest, { keepStable: 2, keepBeta: 2 });
+    expect(pruned.map((r) => r.tag_name).sort()).toEqual(["v1.0.0", "v1.3.0-beta.1"]);
+  });
+});

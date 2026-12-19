@@ -7,6 +7,7 @@ export default tseslint.config(
   {
     ignores: [
       "dist/**",
+      "site/dist/**",
       "public/webview-ui/**",
       ".uxp-smoke/**",
       "ccx/**",
@@ -41,7 +42,11 @@ export default tseslint.config(
     },
   },
   {
-    files: ["scripts/**/*.{js,mjs,cjs}", ".claude/hooks/**/*.{js,mjs,cjs}"],
+    files: [
+      "scripts/**/*.{js,mjs,cjs}",
+      "site/scripts/**/*.{js,mjs,cjs}",
+      ".claude/hooks/**/*.{js,mjs,cjs}",
+    ],
     languageOptions: {
       globals: globals.node,
     },

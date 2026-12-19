@@ -9,17 +9,51 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   check:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
       - name: Private content check
         run: bash .githooks/pre-commit --all
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+
+      - uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa # v4
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
           cache: pnpm
+
+      - name: Verify version files and CHANGELOG
+        run: node scripts/verify-release-version.mjs
+
       - run: pnpm install --frozen-lockfile
-      - run: pnpm check
+
+      - name: Run full plugin checks
+        run: pnpm check
+
+      - name: Typecheck and build product site
+        run: |
+          pnpm site:typecheck
+          pnpm site:build
+
+  check-installer:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: "1.27.3"
+          cache-dependency-path: installer/go.sum
+
+      - name: Run installer unit tests
+        working-directory: installer
+        run: go test ./internal/... ./cmd/...
