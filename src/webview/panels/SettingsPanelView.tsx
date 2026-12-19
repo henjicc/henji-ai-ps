@@ -1,10 +1,19 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { ExternalLink, RefreshCw, X } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  Code2,
+  Cpu,
+  ExternalLink,
+  Plus,
+  RefreshCw,
+  Search,
+  Trash2,
+  X,
+} from "lucide-react";
 import { getAvailableLanguages, t, type LangCode } from "../../i18n";
-import type {
-  ConcreteLlmProviderId,
-  PromptOptimizationProviderId,
-} from "../../core/prompt-optimization";
+import type { ConcreteLlmProviderId } from "../../core/prompt-optimization";
 import type {
   ComfyImportResult,
   ComfySyncResult,
@@ -12,26 +21,48 @@ import type {
   DiscoverLlmModelsRpcResult,
   HostSnapshot,
   PreflightRpcResult,
-  PromptOptSettingsStateResult,
   SerializedComfyWorkflowRecord,
+  SerializedManagedLlmModel,
+  SerializedManagedLlmProvider,
+  SerializedModelSummary,
+  SerializedProviderInfo,
+  UnifiedSettingsStateResult,
 } from "../../webview-bridge/protocol";
 import { rpc } from "../../webview-bridge/client";
 import {
   PsButton,
   PsCheckbox,
-  PsDivider,
   PsInput,
   PsModelSelect,
+  PsProviderIcon,
   PsSelect,
   PsSwitch,
 } from "../components/ui";
 import { ComfyPreflightCard } from "../components/ComfyPreflightCard";
 
-export type SettingsTab = "general" | "models" | "comfyui" | "promptOpt";
+export type SettingsTab = "providers" | "defaults" | "general";
+export type ProviderFilter = "all" | "image" | "llm" | "local";
 
 interface FeedbackMessage {
   kind: "info" | "error";
   text: string;
+}
+
+interface UnifiedProviderEntry {
+  id: string;
+  name: string;
+  group: "cloud" | "local" | "llm";
+  hasImage: boolean;
+  hasLlm: boolean;
+  isLocal: boolean;
+  isCustom: boolean;
+  enabled: boolean;
+  hasKey: boolean;
+  apiKeyUrl: string;
+  imageProvider?: SerializedProviderInfo;
+  llmProvider?: SerializedManagedLlmProvider;
+  imageModels: SerializedModelSummary[];
+  llmModels: SerializedManagedLlmModel[];
 }
 
 function formatPreflightSummary(result: PreflightRpcResult): FeedbackMessage {
@@ -56,11 +87,45 @@ function formatPreflightSummary(result: PreflightRpcResult): FeedbackMessage {
   return { kind: "error", text: parts.join(" · ") };
 }
 
-function ComfyUiTabView({ snapshot }: { snapshot: HostSnapshot }) {
-  const [enabled, setEnabled] = useState(snapshot.settings.comfyConfig.enabled);
+function ProviderGlyph({ providerId }: { providerId: string }) {
+  if (providerId === "comfyui") {
+    return (
+      <span className="ps-prop-icon">
+        <Cpu size={14} />
+      </span>
+    );
+  }
+  if (providerId === "custom") {
+    return (
+      <span className="ps-prop-icon">
+        <Code2 size={14} />
+      </span>
+    );
+  }
+  return (
+    <span className="ps-prop-icon">
+      <PsProviderIcon providerId={providerId} size={15} />
+    </span>
+  );
+}
+
+function ComfyDetailView({
+  snapshot,
+  initialToken,
+  initialRecords,
+  onRecordsChange,
+  onTokenSaved,
+}: {
+  snapshot: HostSnapshot;
+  initialToken: string;
+  initialRecords: SerializedComfyWorkflowRecord[];
+  onRecordsChange: (records: SerializedComfyWorkflowRecord[]) => void;
+  onTokenSaved: (token: string) => void;
+}) {
   const [baseUrl, setBaseUrl] = useState(snapshot.settings.comfyConfig.baseUrl);
-  const [token, setToken] = useState("");
-  const [records, setRecords] = useState<SerializedComfyWorkflowRecord[]>([]);
+  const [token, setToken] = useState(initialToken);
+  const [records, setRecords] =
+    useState<SerializedComfyWorkflowRecord[]>(initialRecords);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<FeedbackMessage | null>(null);
   const [preflightById, setPreflightById] = useState<
@@ -70,64 +135,41 @@ function ComfyUiTabView({ snapshot }: { snapshot: HostSnapshot }) {
     Record<string, PreflightRpcResult | undefined>
   >({});
 
-  const savedTokenRef = useRef("");
+  const savedTokenRef = useRef(initialToken);
   const tokenSeqRef = useRef(0);
-  const initialComfyEnabledRef = useRef(snapshot.settings.comfyConfig.enabled);
-  const initialComfyUrlRef = useRef(snapshot.settings.comfyConfig.baseUrl);
+  const initialEnabledRef = useRef(snapshot.settings.comfyConfig.enabled);
+  const initialUrlRef = useRef(snapshot.settings.comfyConfig.baseUrl);
 
   useEffect(() => {
-    setEnabled(snapshot.settings.comfyConfig.enabled);
     setBaseUrl(snapshot.settings.comfyConfig.baseUrl);
-  }, [
-    snapshot.settings.comfyConfig.enabled,
-    snapshot.settings.comfyConfig.baseUrl,
-  ]);
+  }, [snapshot.settings.comfyConfig.baseUrl]);
 
   useEffect(() => {
+    setRecords(initialRecords);
+  }, [initialRecords]);
+
+  useEffect(() => {
+    setToken(initialToken);
+    savedTokenRef.current = initialToken;
+  }, [initialToken]);
+
+  useEffect(() => {
+    if (!initialEnabledRef.current || !initialUrlRef.current.trim()) return;
     let active = true;
-    void rpc<{ token: string; records: SerializedComfyWorkflowRecord[] }>(
-      "comfy.getState",
+    void rpc<{ changed: boolean; records: SerializedComfyWorkflowRecord[] }>(
+      "comfy.autoSync",
     )
       .then((res) => {
-        if (!active) return;
-        savedTokenRef.current = res.token;
-        setToken(res.token);
+        if (!active || !res?.changed) return;
         setRecords(res.records);
-        if (initialComfyEnabledRef.current && initialComfyUrlRef.current.trim()) {
-          void rpc<{ changed: boolean; records: SerializedComfyWorkflowRecord[] }>(
-            "comfy.autoSync",
-          )
-            .then((syncRes) => {
-              if (!active || !syncRes?.changed) return;
-              setRecords(syncRes.records);
-            })
-            .catch(() => {});
-        }
+        onRecordsChange(res.records);
       })
-      .catch((error) => {
-        if (!active) return;
-        setFeedback({
-          kind: "error",
-          text: error instanceof Error ? error.message : String(error),
-        });
-      });
+      .catch(() => {});
     return () => {
       active = false;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-
-  const handleToggleEnabled = async (next: boolean) => {
-    setFeedback(null);
-    setEnabled(next);
-    try {
-      await rpc("comfy.saveConfig", { enabled: next });
-    } catch (error) {
-      setFeedback({
-        kind: "error",
-        text: error instanceof Error ? error.message : String(error),
-      });
-    }
-  };
 
   const handleBaseUrlBlur = async () => {
     try {
@@ -152,7 +194,9 @@ function ComfyUiTabView({ snapshot }: { snapshot: HostSnapshot }) {
     try {
       await rpc("comfy.saveToken", { token: nextValue });
       if (tokenSeqRef.current === seq) {
-        savedTokenRef.current = nextValue.trim();
+        const trimmed = nextValue.trim();
+        savedTokenRef.current = trimmed;
+        onTokenSaved(trimmed);
       }
     } catch {
       if (tokenSeqRef.current === seq) {
@@ -182,6 +226,7 @@ function ComfyUiTabView({ snapshot }: { snapshot: HostSnapshot }) {
         records: SerializedComfyWorkflowRecord[];
       }>("comfy.getState");
       setRecords(refreshed.records);
+      onRecordsChange(refreshed.records);
     } catch (error) {
       setFeedback({
         kind: "error",
@@ -201,6 +246,7 @@ function ComfyUiTabView({ snapshot }: { snapshot: HostSnapshot }) {
         token,
       });
       setRecords(res.records);
+      onRecordsChange(res.records);
       setFeedback({
         kind: "info",
         text: t("comfy_status_synced", { count: res.syncedCount }),
@@ -221,6 +267,7 @@ function ComfyUiTabView({ snapshot }: { snapshot: HostSnapshot }) {
     try {
       const res = await rpc<ComfyImportResult>("comfy.importJson");
       setRecords(res.records);
+      onRecordsChange(res.records);
       if (res.importedName) {
         setFeedback({
           kind: "info",
@@ -245,6 +292,7 @@ function ComfyUiTabView({ snapshot }: { snapshot: HostSnapshot }) {
         { workflowId, enabled: next },
       );
       setRecords(nextRecords);
+      onRecordsChange(nextRecords);
     } catch (error) {
       setFeedback({
         kind: "error",
@@ -270,10 +318,7 @@ function ComfyUiTabView({ snapshot }: { snapshot: HostSnapshot }) {
         [workflowId]: result.ok ? undefined : result,
       }));
     } catch (error) {
-      setPreflightResultById((prev) => ({
-        ...prev,
-        [workflowId]: undefined,
-      }));
+      setPreflightResultById((prev) => ({ ...prev, [workflowId]: undefined }));
       setPreflightById((prev) => ({
         ...prev,
         [workflowId]: {
@@ -327,6 +372,7 @@ function ComfyUiTabView({ snapshot }: { snapshot: HostSnapshot }) {
         { workflowId },
       );
       setRecords(nextRecords);
+      onRecordsChange(nextRecords);
       setPreflightById((prev) => {
         const next = { ...prev };
         delete next[workflowId];
@@ -341,394 +387,577 @@ function ComfyUiTabView({ snapshot }: { snapshot: HostSnapshot }) {
   };
 
   const isBusy = busyAction !== null;
+  const enabledCount = records.filter((r) => r.enabled).length;
 
   return (
-    <div className="ps-panel-body">
-      <div className="ps-list-card">
-        <span style={{ fontWeight: 500 }}>{t("comfy_enable")}</span>
-        <PsSwitch
-          checked={enabled}
-          onChange={(v) => void handleToggleEnabled(v)}
-        />
-      </div>
-
-      <div className="ps-field">
-        <span className="ps-label">{t("comfy_server_url")}</span>
-        <PsInput
-          value={baseUrl}
-          placeholder="http://127.0.0.1:8188"
-          onChange={setBaseUrl}
-          onBlur={() => void handleBaseUrlBlur()}
-        />
-      </div>
-
-      <div className="ps-field">
-        <span className="ps-label">{t("comfy_token")}</span>
-        <PsInput
-          value={token}
-          password
-          showToggle
-          placeholder={t("comfy_placeholder_token")}
-          onChange={(v) => void handleTokenChange(v)}
-        />
-      </div>
-
-      <div style={{ display: "flex", flexWrap: "wrap", gap: "8px" }}>
-        <PsButton
-          variant="secondary"
-          disabled={isBusy}
-          onClick={() => void handleTest()}
-        >
-          {t("comfy_btn_test")}
-        </PsButton>
-        <PsButton
-          variant="secondary"
-          disabled={isBusy}
-          onClick={() => void handleSync()}
-        >
-          {t("comfy_btn_sync")}
-        </PsButton>
-        <PsButton
-          variant="secondary"
-          disabled={isBusy}
-          onClick={() => void handleImport()}
-        >
-          {t("comfy_btn_import")}
-        </PsButton>
-      </div>
-
-      {feedback && (
-        <div className={`ps-feedback ${feedback.kind}`} role="status">
-          {feedback.text}
+    <div className="ps-scroll">
+      <div className="ps-inspector-block">
+        <div className="ps-field">
+          <span className="ps-label">{t("comfy_server_url")}</span>
+          <PsInput
+            value={baseUrl}
+            placeholder="http://127.0.0.1:8188"
+            onChange={setBaseUrl}
+            onBlur={() => void handleBaseUrlBlur()}
+          />
         </div>
-      )}
 
-      <PsDivider />
+        <div className="ps-field">
+          <span className="ps-label">{t("comfy_token")}</span>
+          <PsInput
+            value={token}
+            password
+            showToggle
+            placeholder={t("comfy_placeholder_token")}
+            onChange={(v) => void handleTokenChange(v)}
+          />
+        </div>
 
-      <div className="ps-stack" style={{ gap: "8px" }}>
-        <span className="ps-label ps-label-strong">
-          {t("comfy_workflows_title")}
-        </span>
-        {records.length === 0 ? (
-          <p className="ps-hint">{t("comfy_workflows_empty")}</p>
-        ) : (
-          records.map((record) => {
-            const preflight = preflightById[record.id];
-            return (
-              <div
-                key={record.id}
-                className="ps-list-card"
-                style={{ flexDirection: "column", alignItems: "stretch", gap: "8px" }}
-              >
-                <div
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    gap: "8px",
-                  }}
-                >
-                  <div style={{ minWidth: 0 }}>
-                    <div
-                      style={{
-                        fontWeight: 500,
-                        overflow: "hidden",
-                        textOverflow: "ellipsis",
-                        whiteSpace: "nowrap",
-                      }}
-                    >
-                      {record.name}
-                    </div>
-                    <div className="ps-hint">
-                      {record.category} ·{" "}
-                      {record.source === "synced"
-                        ? t("comfy_source_synced")
-                        : t("comfy_source_imported")}
-                    </div>
-                  </div>
-                  <PsSwitch
-                    checked={record.enabled}
-                    onChange={(next) => void handleToggleWorkflow(record.id, next)}
-                  />
-                </div>
-                <div style={{ display: "flex", gap: "6px" }}>
-                  <PsButton
-                    variant="secondary"
-                    size="sm"
-                    disabled={isBusy}
-                    onClick={() => void handlePreflight(record.id)}
-                  >
-                    {t("comfy_btn_preflight")}
-                  </PsButton>
-                  <PsButton
-                    variant="secondary"
-                    size="sm"
-                    disabled={isBusy}
-                    onClick={() => void handleDelete(record.id)}
-                  >
-                    {t("btn_delete")}
-                  </PsButton>
-                </div>
-                {preflightResultById[record.id] ? (
-                  <ComfyPreflightCard
-                    result={preflightResultById[record.id]!}
-                    submitLabel={t("comfy_preflight_apply_save")}
-                    busy={isBusy}
-                    onApply={(overrides) =>
-                      handleApplyOverrides(record.id, overrides)
-                    }
-                    onDismiss={() =>
-                      setPreflightResultById((prev) => ({
-                        ...prev,
-                        [record.id]: undefined,
-                      }))
-                    }
-                  />
-                ) : (
-                  preflight && (
-                    <div className={`ps-feedback ${preflight.kind}`}>
-                      {preflight.text}
-                    </div>
-                  )
-                )}
-              </div>
-            );
-          })
+        <div style={{ display: "flex", flexWrap: "wrap", gap: "6px" }}>
+          <PsButton
+            variant="secondary"
+            size="sm"
+            disabled={isBusy}
+            onClick={() => void handleTest()}
+          >
+            {t("comfy_btn_test")}
+          </PsButton>
+          <PsButton
+            variant="secondary"
+            size="sm"
+            disabled={isBusy}
+            onClick={() => void handleSync()}
+          >
+            {t("comfy_btn_sync")}
+          </PsButton>
+          <PsButton
+            variant="secondary"
+            size="sm"
+            disabled={isBusy}
+            onClick={() => void handleImport()}
+          >
+            {t("comfy_btn_import")}
+          </PsButton>
+        </div>
+
+        {feedback && (
+          <div className={`ps-feedback ${feedback.kind}`} role="status">
+            {feedback.text}
+          </div>
         )}
       </div>
+
+      <div className="ps-inspector-hd">
+        <span>{t("comfy_workflows_title")}</span>
+        <span className="ps-accordion-count">
+          {enabledCount}/{records.length}
+        </span>
+      </div>
+
+      {records.length === 0 ? (
+        <div className="ps-prop-empty">{t("comfy_workflows_empty")}</div>
+      ) : (
+        records.map((record) => {
+          const preflight = preflightById[record.id];
+          return (
+            <div key={record.id} className="ps-prop-wf-row">
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: "8px",
+                }}
+              >
+                <div style={{ minWidth: 0 }}>
+                  <div className="ps-prop-model-name">{record.name}</div>
+                  <div className="ps-hint">
+                    {record.category} ·{" "}
+                    {record.source === "synced"
+                      ? t("comfy_source_synced")
+                      : t("comfy_source_imported")}
+                  </div>
+                </div>
+                <PsSwitch
+                  checked={record.enabled}
+                  onChange={(next) => void handleToggleWorkflow(record.id, next)}
+                />
+              </div>
+              <div style={{ display: "flex", gap: "6px" }}>
+                <PsButton
+                  variant="secondary"
+                  size="sm"
+                  disabled={isBusy}
+                  onClick={() => void handlePreflight(record.id)}
+                >
+                  {t("comfy_btn_preflight")}
+                </PsButton>
+                <PsButton
+                  variant="secondary"
+                  size="sm"
+                  disabled={isBusy}
+                  onClick={() => void handleDelete(record.id)}
+                >
+                  {t("btn_delete")}
+                </PsButton>
+              </div>
+              {preflightResultById[record.id] ? (
+                <ComfyPreflightCard
+                  result={preflightResultById[record.id]!}
+                  submitLabel={t("comfy_preflight_apply_save")}
+                  busy={isBusy}
+                  onApply={(overrides) =>
+                    handleApplyOverrides(record.id, overrides)
+                  }
+                  onDismiss={() =>
+                    setPreflightResultById((prev) => ({
+                      ...prev,
+                      [record.id]: undefined,
+                    }))
+                  }
+                />
+              ) : (
+                preflight && (
+                  <div className={`ps-feedback ${preflight.kind}`}>
+                    {preflight.text}
+                  </div>
+                )
+              )}
+            </div>
+          );
+        })
+      )}
     </div>
   );
 }
 
-function PromptOptTabView({ snapshot }: { snapshot: HostSnapshot }) {
-  const [state, setState] = useState<PromptOptSettingsStateResult | null>(null);
-  const [providerId, setProviderId] = useState<PromptOptimizationProviderId>(
-    snapshot.settings.promptOptimization.config.providerId,
+export function SettingsPanelView({
+  snapshot,
+  initialTab = "providers",
+  initialProviderFilter = "all",
+  onClose,
+}: {
+  snapshot: HostSnapshot;
+  initialTab?: SettingsTab;
+  initialProviderFilter?: ProviderFilter;
+  onClose: () => void;
+}) {
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>(initialTab);
+  const [providerFilter, setProviderFilter] = useState<ProviderFilter>(
+    initialProviderFilter,
   );
-  const [modelId, setModelId] = useState(
-    snapshot.settings.promptOptimization.config.modelId,
+  const [providerSearch, setProviderSearch] = useState("");
+  const [selectedProviderId, setSelectedProviderId] = useState<string | null>(
+    null,
   );
-  const [baseUrl, setBaseUrl] = useState(
-    snapshot.settings.promptOptimization.config.baseUrl,
+  const [detailSubTab, setDetailSubTab] = useState<"image" | "llm">("image");
+  const [detailModelSearch, setDetailModelSearch] = useState("");
+  const [collapsedGroups, setCollapsedGroups] = useState<
+    Record<string, boolean>
+  >({});
+
+  const [unified, setUnified] = useState<UnifiedSettingsStateResult | null>(
+    null,
   );
-  const [includeVisualContext, setIncludeVisualContext] = useState(
-    snapshot.settings.promptOptimization.config.includeVisualContext,
-  );
-  const [dedicatedKeys, setDedicatedKeys] = useState<Record<string, string>>(
-    {},
-  );
+  const [keys, setKeys] = useState<Record<string, string>>({});
+  const [baseUrls, setBaseUrls] = useState<Record<string, string>>({});
   const [discoveredByProvider, setDiscoveredByProvider] = useState<
     Record<string, Array<{ id: string; label: string }>>
   >({});
+  const [customModelDraft, setCustomModelDraft] = useState("");
   const [fetchingModels, setFetchingModels] = useState(false);
-  const [feedback, setFeedback] = useState<FeedbackMessage | null>(null);
+  const [detailFeedback, setDetailFeedback] = useState<FeedbackMessage | null>(
+    null,
+  );
+  const [newRatio, setNewRatio] = useState("");
 
   const savedKeysRef = useRef<Record<string, string>>({});
   const keySeqRef = useRef<Record<string, number>>({});
 
-  const refreshState = async (isActive?: () => boolean) => {
-    try {
-      const loaded = await rpc<PromptOptSettingsStateResult>(
-        "promptOpt.getState",
-      );
-      if (isActive && !isActive()) return;
-      setState(loaded);
-      setProviderId(loaded.config.providerId);
-      setModelId(loaded.config.modelId);
-      setBaseUrl(loaded.config.baseUrl);
-      setIncludeVisualContext(loaded.config.includeVisualContext);
-      savedKeysRef.current = { ...loaded.dedicatedKeys };
-      setDedicatedKeys(loaded.dedicatedKeys);
-    } catch (error) {
-      if (isActive && !isActive()) return;
-      setFeedback({
-        kind: "error",
-        text: error instanceof Error ? error.message : String(error),
-      });
-    }
-  };
+  useEffect(() => {
+    setSettingsTab(initialTab);
+    setSelectedProviderId(null);
+  }, [initialTab]);
+
+  useEffect(() => {
+    setProviderFilter(initialProviderFilter);
+  }, [initialProviderFilter]);
+
+  const loadUnifiedState = useCallback(
+    async (options?: {
+      isActive?: () => boolean;
+      syncKeys?: boolean;
+      syncBaseUrls?: boolean;
+    }) => {
+      try {
+        const loaded = await rpc<UnifiedSettingsStateResult>(
+          "settings.getUnifiedState",
+        );
+        if (options?.isActive && !options.isActive()) return;
+        setUnified(loaded);
+        if (options?.syncKeys !== false) {
+          savedKeysRef.current = { ...loaded.providerKeys };
+          setKeys(loaded.providerKeys);
+        }
+        if (options?.syncBaseUrls !== false) {
+          const urls: Record<string, string> = {};
+          for (const p of loaded.llmProviders) {
+            urls[p.id] = p.baseUrl;
+          }
+          setBaseUrls(urls);
+        }
+      } catch {
+        // Ignore transient disconnect errors during reload.
+      }
+    },
+    [],
+  );
 
   useEffect(() => {
     let active = true;
-    void refreshState(() => active);
+    void loadUnifiedState({ isActive: () => active });
     return () => {
       active = false;
     };
-  }, []);
+  }, [loadUnifiedState]);
 
-  const presets = useMemo(() => state?.presets ?? [], [state?.presets]);
-  const activePreset = useMemo(
-    () =>
-      providerId === "auto"
-        ? null
-        : (presets.find((item) => item.id === providerId) ?? null),
-    [presets, providerId],
-  );
+  const allImageModels = unified?.allImageModels ?? snapshot.allModels;
 
-  const providerOptions = useMemo(
-    () => [
-      { value: "auto", label: t("prompt_opt_provider_auto") },
-      ...presets.map((preset) => ({
-        value: preset.id,
-        label: preset.displayName,
-      })),
-    ],
-    [presets],
-  );
+  const providerEntries = useMemo<UnifiedProviderEntry[]>(() => {
+    const imageModelsByProvider = new Map<string, SerializedModelSummary[]>();
+    for (const model of allImageModels) {
+      const pid = model.providerId.toLowerCase();
+      if (pid === "comfyui") continue;
+      const list = imageModelsByProvider.get(pid) ?? [];
+      list.push(model);
+      imageModelsByProvider.set(pid, list);
+    }
 
-  const modelOptions = useMemo(() => {
-    if (!activePreset) return [];
+    const llmById = new Map<string, SerializedManagedLlmProvider>(
+      (unified?.llmProviders ?? []).map((p) => [p.id, p]),
+    );
+
+    const entries: UnifiedProviderEntry[] = [];
     const seen = new Set<string>();
-    const options: Array<{ value: string; label: string }> = [];
-    for (const item of activePreset.recommendedModels) {
-      if (seen.has(item.id)) continue;
-      seen.add(item.id);
-      options.push({ value: item.id, label: item.label });
-    }
-    for (const item of discoveredByProvider[activePreset.id] ?? []) {
-      if (seen.has(item.id)) continue;
-      seen.add(item.id);
-      options.push({ value: item.id, label: item.label });
-    }
-    const trimmed = modelId.trim();
-    if (trimmed && !seen.has(trimmed)) {
-      options.unshift({ value: trimmed, label: trimmed });
-    }
-    return options;
-  }, [activePreset, discoveredByProvider, modelId]);
 
-  const handleProviderChange = async (next: string) => {
-    const nextProvider = next as PromptOptimizationProviderId;
-    const nextPreset =
-      nextProvider === "auto"
-        ? null
-        : (presets.find((item) => item.id === nextProvider) ?? null);
-    const nextModel = nextPreset?.defaultModelId ?? "";
-    const nextBaseUrl =
-      nextPreset && (nextPreset.requiresBaseUrl || nextPreset.optionalBaseUrl)
-        ? baseUrl
-        : "";
-    setFeedback(null);
-    setProviderId(nextProvider);
-    setModelId(nextModel);
-    if (!nextPreset?.requiresBaseUrl && !nextPreset?.optionalBaseUrl) {
-      setBaseUrl("");
-    }
-    try {
-      await rpc("promptOpt.saveConfig", {
-        providerId: nextProvider,
-        modelId: nextModel,
-        baseUrl: nextBaseUrl,
+    // 1. Cloud image & dual providers (Volcengine & Bailian share one key + toggle)
+    for (const imgProv of snapshot.providers) {
+      const pid = imgProv.id.toLowerCase();
+      seen.add(pid);
+      const llmProv = llmById.get(pid);
+      const keyStr = (keys[pid] ?? "").trim();
+      entries.push({
+        id: pid,
+        name: t(imgProv.labelKey),
+        group: "cloud",
+        hasImage: true,
+        hasLlm: Boolean(llmProv),
+        isLocal: false,
+        isCustom: false,
+        enabled: imgProv.enabled,
+        hasKey: Boolean(keyStr || llmProv?.hasKey),
+        apiKeyUrl: imgProv.apiKeyUrl,
+        imageProvider: imgProv,
+        llmProvider: llmProv,
+        imageModels: imageModelsByProvider.get(pid) ?? [],
+        llmModels: llmProv?.models ?? [],
       });
-      await refreshState();
+    }
+
+    // 2. Local ComfyUI engine
+    entries.push({
+      id: "comfyui",
+      name: "ComfyUI",
+      group: "local",
+      hasImage: true,
+      hasLlm: false,
+      isLocal: true,
+      isCustom: false,
+      enabled: snapshot.settings.comfyConfig.enabled,
+      hasKey: false,
+      apiKeyUrl: "",
+      imageModels: [],
+      llmModels: [],
+    });
+
+    // 3. Dedicated LLM providers for prompt polish
+    for (const llmProv of unified?.llmProviders ?? []) {
+      if (seen.has(llmProv.id)) continue;
+      const keyStr = (keys[llmProv.id] ?? "").trim();
+      entries.push({
+        id: llmProv.id,
+        name: llmProv.displayName,
+        group: "llm",
+        hasImage: false,
+        hasLlm: true,
+        isLocal: false,
+        isCustom: llmProv.id === "custom",
+        enabled: llmProv.enabled,
+        hasKey: Boolean(keyStr || llmProv.hasKey),
+        apiKeyUrl: llmProv.apiKeyUrl,
+        llmProvider: llmProv,
+        imageModels: [],
+        llmModels: llmProv.models,
+      });
+    }
+
+    return entries;
+  }, [
+    allImageModels,
+    keys,
+    snapshot.providers,
+    snapshot.settings.comfyConfig.enabled,
+    unified?.llmProviders,
+  ]);
+
+  const filteredProviders = useMemo(() => {
+    const q = providerSearch.trim().toLowerCase();
+    return providerEntries.filter((entry) => {
+      if (providerFilter === "image" && !entry.hasImage) return false;
+      if (providerFilter === "llm" && !entry.hasLlm) return false;
+      if (providerFilter === "local" && !entry.isLocal) return false;
+      if (!q) return true;
+      if (
+        entry.name.toLowerCase().includes(q) ||
+        entry.id.toLowerCase().includes(q)
+      ) {
+        return true;
+      }
+      if (
+        entry.imageModels.some(
+          (m) =>
+            m.name.toLowerCase().includes(q) || m.id.toLowerCase().includes(q),
+        )
+      ) {
+        return true;
+      }
+      if (
+        entry.llmModels.some(
+          (m) =>
+            m.label.toLowerCase().includes(q) || m.id.toLowerCase().includes(q),
+        )
+      ) {
+        return true;
+      }
+      if (
+        entry.isLocal &&
+        (unified?.comfyRecords ?? []).some((r) =>
+          r.name.toLowerCase().includes(q),
+        )
+      ) {
+        return true;
+      }
+      return false;
+    });
+  }, [providerEntries, providerFilter, providerSearch, unified?.comfyRecords]);
+
+  const selectedProvider = useMemo(
+    () =>
+      selectedProviderId
+        ? (providerEntries.find((e) => e.id === selectedProviderId) ?? null)
+        : null,
+    [providerEntries, selectedProviderId],
+  );
+
+  const openProviderDetail = (entry: UnifiedProviderEntry) => {
+    setSelectedProviderId(entry.id);
+    setDetailModelSearch("");
+    setDetailFeedback(null);
+    setCustomModelDraft("");
+    if (entry.hasImage && entry.hasLlm) {
+      setDetailSubTab(providerFilter === "llm" ? "llm" : "image");
+    } else if (entry.hasLlm) {
+      setDetailSubTab("llm");
+    } else {
+      setDetailSubTab("image");
+    }
+  };
+
+  const handleToggleProviderEnabled = async (
+    entry: UnifiedProviderEntry,
+    next: boolean,
+  ) => {
+    setDetailFeedback(null);
+    try {
+      if (entry.isLocal) {
+        await rpc("comfy.saveConfig", { enabled: next });
+      } else if (entry.imageProvider) {
+        await rpc("models.setProviderEnabled", {
+          providerId: entry.id,
+          enabled: next,
+        });
+      } else if (entry.llmProvider) {
+        await rpc("settings.setLlmProviderEnabled", {
+          providerId: entry.id,
+          enabled: next,
+        });
+      }
+      await loadUnifiedState();
     } catch (error) {
-      setFeedback({
+      setDetailFeedback({
         kind: "error",
         text: error instanceof Error ? error.message : String(error),
       });
     }
   };
 
-  const handleModelChange = async (nextModel: string) => {
-    setModelId(nextModel);
-    setFeedback(null);
-    try {
-      await rpc("promptOpt.saveConfig", { modelId: nextModel });
-      await refreshState();
-    } catch (error) {
-      setFeedback({
-        kind: "error",
-        text: error instanceof Error ? error.message : String(error),
-      });
-    }
-  };
-
-  const handleBaseUrlBlur = async () => {
-    setFeedback(null);
-    try {
-      await rpc("promptOpt.saveConfig", { baseUrl });
-      await refreshState();
-    } catch (error) {
-      setFeedback({
-        kind: "error",
-        text: error instanceof Error ? error.message : String(error),
-      });
-    }
-  };
-
-  const handleKeyChange = async (
-    targetProvider: ConcreteLlmProviderId,
+  const handleProviderKeyChange = async (
+    providerId: string,
     nextValue: string,
   ) => {
-    const seq = (keySeqRef.current[targetProvider] ?? 0) + 1;
-    keySeqRef.current[targetProvider] = seq;
-    setFeedback(null);
-    setDedicatedKeys((prev) => ({ ...prev, [targetProvider]: nextValue }));
+    const seq = (keySeqRef.current[providerId] ?? 0) + 1;
+    keySeqRef.current[providerId] = seq;
+    setDetailFeedback(null);
+    setKeys((prev) => ({ ...prev, [providerId]: nextValue }));
     try {
-      await rpc("promptOpt.saveApiKey", {
-        providerId: targetProvider,
+      await rpc("settings.saveProviderApiKey", {
+        providerId,
         value: nextValue,
       });
-      if (keySeqRef.current[targetProvider] === seq) {
-        savedKeysRef.current[targetProvider] = nextValue.trim();
-        await refreshState();
+      if (keySeqRef.current[providerId] === seq) {
+        savedKeysRef.current[providerId] = nextValue.trim();
+        await loadUnifiedState({ syncKeys: false, syncBaseUrls: false });
       }
     } catch {
-      if (keySeqRef.current[targetProvider] === seq) {
-        setDedicatedKeys((prev) => ({
+      if (keySeqRef.current[providerId] === seq) {
+        setKeys((prev) => ({
           ...prev,
-          [targetProvider]: savedKeysRef.current[targetProvider] ?? "",
+          [providerId]: savedKeysRef.current[providerId] ?? "",
         }));
-        setFeedback({ kind: "error", text: t("error_save_failed") });
+        setDetailFeedback({ kind: "error", text: t("error_save_failed") });
       }
     }
   };
 
-  const handleVisualToggle = async (next: boolean) => {
-    setIncludeVisualContext(next);
+  const handleBaseUrlBlur = async (providerId: ConcreteLlmProviderId) => {
+    setDetailFeedback(null);
     try {
-      await rpc("promptOpt.saveConfig", { includeVisualContext: next });
+      const saved = await rpc<{ baseUrl: string }>(
+        "settings.saveLlmProviderBaseUrl",
+        {
+          providerId,
+          baseUrl: baseUrls[providerId] ?? "",
+        },
+      );
+      setBaseUrls((prev) => ({ ...prev, [providerId]: saved.baseUrl }));
+      await loadUnifiedState();
     } catch (error) {
-      setFeedback({
+      setDetailFeedback({
         kind: "error",
         text: error instanceof Error ? error.message : String(error),
       });
     }
   };
 
-  const handleFetchModels = async () => {
-    if (!activePreset || fetchingModels) return;
-    setFeedback(null);
+  const handleToggleImageModel = async (modelId: string) => {
+    await rpc("models.toggleVisibility", { modelId });
+    await loadUnifiedState();
+  };
+
+  const handleBatchImageModels = async (
+    providerId: string,
+    visible: boolean,
+  ) => {
+    await rpc("models.setProviderModelsVisibility", { providerId, visible });
+    await loadUnifiedState();
+  };
+
+  const handleToggleLlmModel = async (
+    providerId: ConcreteLlmProviderId,
+    model: { id: string; label: string; isDiscoveredOnly?: boolean },
+    nextEnabled: boolean,
+  ) => {
+    setDetailFeedback(null);
+    try {
+      if (model.isDiscoveredOnly && nextEnabled) {
+        await rpc("settings.addLlmModels", {
+          providerId,
+          models: [{ id: model.id, label: model.label, supportsVision: true }],
+        });
+      }
+      await rpc("settings.setLlmModelEnabled", {
+        providerId,
+        modelId: model.id,
+        enabled: nextEnabled,
+      });
+      await loadUnifiedState();
+    } catch (error) {
+      setDetailFeedback({
+        kind: "error",
+        text: error instanceof Error ? error.message : String(error),
+      });
+    }
+  };
+
+  const handleAddCustomModel = async (providerId: ConcreteLlmProviderId) => {
+    const id = customModelDraft.trim();
+    if (!id) return;
+    setDetailFeedback(null);
+    try {
+      await rpc("settings.addLlmModels", {
+        providerId,
+        models: [{ id, label: id, supportsVision: true }],
+      });
+      setCustomModelDraft("");
+      await loadUnifiedState();
+    } catch (error) {
+      setDetailFeedback({
+        kind: "error",
+        text: error instanceof Error ? error.message : String(error),
+      });
+    }
+  };
+
+  const handleRemoveCustomModel = async (
+    providerId: ConcreteLlmProviderId,
+    modelId: string,
+  ) => {
+    setDetailFeedback(null);
+    try {
+      await rpc("settings.removeLlmModel", { providerId, modelId });
+      await loadUnifiedState();
+    } catch (error) {
+      setDetailFeedback({
+        kind: "error",
+        text: error instanceof Error ? error.message : String(error),
+      });
+    }
+  };
+
+  const handleFetchLlmModels = async (llmProvider: SerializedManagedLlmProvider) => {
+    if (fetchingModels) return;
+    setDetailFeedback(null);
     setFetchingModels(true);
     try {
-      if (activePreset.requiresBaseUrl || activePreset.optionalBaseUrl) {
-        await rpc("promptOpt.saveConfig", { baseUrl });
+      const currentBaseUrl = baseUrls[llmProvider.id] ?? llmProvider.baseUrl;
+      if (llmProvider.requiresBaseUrl || llmProvider.optionalBaseUrl) {
+        await rpc("settings.saveLlmProviderBaseUrl", {
+          providerId: llmProvider.id,
+          baseUrl: currentBaseUrl,
+        });
       }
       const res = await rpc<DiscoverLlmModelsRpcResult>(
         "promptOpt.discoverModels",
         {
-          providerId: activePreset.id,
+          providerId: llmProvider.id,
           baseUrl:
-            activePreset.requiresBaseUrl || activePreset.optionalBaseUrl
-              ? baseUrl
+            llmProvider.requiresBaseUrl || llmProvider.optionalBaseUrl
+              ? currentBaseUrl
               : undefined,
-          apiKey: dedicatedKeys[activePreset.id] ?? "",
+          apiKey: keys[llmProvider.id] ?? "",
         },
         30_000,
       );
       setDiscoveredByProvider((prev) => ({
         ...prev,
-        [activePreset.id]: res.models,
+        [llmProvider.id]: res.models,
       }));
-      if (activePreset.id === "custom" && !modelId.trim() && res.models[0]) {
-        await handleModelChange(res.models[0].id);
-      }
-      setFeedback({
+      setDetailFeedback({
         kind: "info",
         text: t("prompt_opt_models_fetched", { count: res.models.length }),
       });
     } catch (error) {
-      setFeedback({
+      setDetailFeedback({
         kind: "error",
         text: error instanceof Error ? error.message : String(error),
       });
@@ -737,213 +966,69 @@ function PromptOptTabView({ snapshot }: { snapshot: HostSnapshot }) {
     }
   };
 
-  const canReuseMainKey = Boolean(
-    activePreset &&
-      activePreset.supportsKeyReuse &&
-      state?.reusableMainKeyProviders.includes(activePreset.id),
-  );
+  const { settings } = snapshot;
 
-  return (
-    <div className="ps-panel-body">
-      <div className="ps-field">
-        <span className="ps-label">{t("prompt_opt_label_provider")}</span>
-        <PsSelect
-          value={providerId}
-          options={providerOptions}
-          onChange={(value) => void handleProviderChange(value)}
-        />
-      </div>
-
-      {providerId === "auto" && state && (
-        state.ready && state.effectiveProviderName && state.effectiveModelId ? (
-          <div className="ps-feedback info" role="status">
-            {t("prompt_opt_status_active", {
-              provider: state.effectiveProviderName,
-              model: state.effectiveModelId,
-            })}
-            {state.effectiveKeySource === "reused"
-              ? t("prompt_opt_status_reused_suffix")
-              : ""}
-          </div>
-        ) : (
-          <p className="ps-hint">{t("prompt_opt_status_unconfigured")}</p>
-        )
-      )}
-
-      {activePreset && (
-        <>
-          <div className="ps-field">
-            <div className="ps-field-header">
-              <span className="ps-label">
-                {t("prompt_opt_label_api_key")}
-                {activePreset.apiKeyUrl && (
-                  <button
-                    type="button"
-                    className="ps-link-icon"
-                    aria-label={activePreset.displayName}
-                    onClick={() =>
-                      void rpc("app.openExternal", {
-                        url: activePreset.apiKeyUrl,
-                      })
-                    }
-                  >
-                    <ExternalLink size={11} />
-                  </button>
-                )}
-              </span>
-            </div>
-            <PsInput
-              value={dedicatedKeys[activePreset.id] ?? ""}
-              password
-              showToggle
-              placeholder={
-                canReuseMainKey
-                  ? t("prompt_opt_placeholder_reuse_key")
-                  : t("placeholder_api_key")
-              }
-              onChange={(value) => void handleKeyChange(activePreset.id, value)}
-            />
-          </div>
-
-          {(activePreset.requiresBaseUrl || activePreset.optionalBaseUrl) && (
-            <div className="ps-field">
-              <span className="ps-label">{t("prompt_opt_label_base_url")}</span>
-              <PsInput
-                value={baseUrl}
-                placeholder={activePreset.baseUrlPlaceholder}
-                onChange={setBaseUrl}
-                onBlur={() => void handleBaseUrlBlur()}
-              />
-            </div>
-          )}
-
-          <div className="ps-field">
-            <span className="ps-label">{t("prompt_opt_label_model")}</span>
-            <div style={{ display: "flex", gap: "6px", alignItems: "center" }}>
-              <div style={{ flex: 1, minWidth: 0 }}>
-                {activePreset.id === "custom" ? (
-                  modelOptions.length > 0 ? (
-                    <PsSelect
-                      value={modelId}
-                      options={modelOptions}
-                      onChange={(value) => void handleModelChange(value)}
-                    />
-                  ) : (
-                    <PsInput
-                      value={modelId}
-                      placeholder={t("prompt_opt_placeholder_model_id")}
-                      onChange={setModelId}
-                      onBlur={() => void handleModelChange(modelId)}
-                    />
-                  )
-                ) : (
-                  <PsSelect
-                    value={modelId || activePreset.defaultModelId}
-                    options={modelOptions}
-                    onChange={(value) => void handleModelChange(value)}
-                  />
-                )}
-              </div>
-              <PsButton
-                variant="secondary"
-                disabled={fetchingModels}
-                onClick={() => void handleFetchModels()}
-              >
-                <RefreshCw size={12} />
-                {t("prompt_opt_btn_fetch_models")}
-              </PsButton>
-            </div>
-            {activePreset.id === "custom" && modelOptions.length > 0 && (
-              <div style={{ marginTop: "6px" }}>
-                <PsInput
-                  value={modelId}
-                  placeholder={t("prompt_opt_placeholder_model_id")}
-                  onChange={setModelId}
-                  onBlur={() => void handleModelChange(modelId)}
-                />
-              </div>
-            )}
-          </div>
-        </>
-      )}
-
-      <PsDivider />
-
-      <div className="ps-field">
-        <PsCheckbox
-          checked={includeVisualContext}
-          onChange={(checked) => void handleVisualToggle(checked)}
-        >
-          {t("prompt_opt_checkbox_visual")}
-        </PsCheckbox>
-      </div>
-
-      {feedback && (
-        <div className={`ps-feedback ${feedback.kind}`} role="status">
-          {feedback.text}
-        </div>
-      )}
-    </div>
-  );
-}
-
-export function SettingsPanelView({
-  snapshot,
-  initialTab = "general",
-  onClose,
-}: {
-  snapshot: HostSnapshot;
-  initialTab?: SettingsTab;
-  onClose: () => void;
-}) {
-  const [settingsTab, setSettingsTab] = useState<SettingsTab>(initialTab);
-
-  useEffect(() => {
-    setSettingsTab(initialTab);
-  }, [initialTab]);
-  const [keys, setKeys] = useState<Record<string, string>>({});
-  const savedKeysRef = useRef<Record<string, string>>({});
-  const saveSeqRef = useRef<Record<string, number>>({});
-  const [saveError, setSaveError] = useState("");
-  const [newRatio, setNewRatio] = useState("");
-
-  useEffect(() => {
-    let active = true;
-    void rpc<Record<string, string>>("settings.getApiKeys")
-      .then((loaded) => {
-        if (!active) return;
-        savedKeysRef.current = { ...loaded };
-        setKeys(loaded);
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-    };
-  }, []);
-
-  const handleKeyChange = async (providerId: string, value: string) => {
-    const seq = (saveSeqRef.current[providerId] ?? 0) + 1;
-    saveSeqRef.current[providerId] = seq;
-    setSaveError("");
-    setKeys((prev) => ({ ...prev, [providerId]: value }));
-    try {
-      await rpc("settings.saveApiKey", { providerId, value });
-      if (saveSeqRef.current[providerId] === seq) {
-        savedKeysRef.current[providerId] = value.trim();
-      }
-    } catch {
-      if (saveSeqRef.current[providerId] === seq) {
-        setKeys((prev) => ({
-          ...prev,
-          [providerId]: savedKeysRef.current[providerId] ?? "",
-        }));
-        setSaveError(t("error_save_failed"));
+  const readyLlmOptions = useMemo(() => {
+    const options: Array<{ value: string; label: string }> = [
+      { value: "auto", label: t("prompt_opt_provider_auto") },
+    ];
+    for (const p of unified?.llmProviders ?? []) {
+      if (!p.enabled || !p.hasKey) continue;
+      if (p.requiresBaseUrl && !p.baseUrl.trim()) continue;
+      for (const m of p.models) {
+        if (!m.enabled) continue;
+        const visionSuffix = m.supportsVision
+          ? ` [${t("settings_cap_vision")}]`
+          : "";
+        options.push({
+          value: `${p.id}::${m.id}`,
+          label: `${m.label} · ${p.displayName}${visionSuffix}`,
+        });
       }
     }
-  };
+    const cfg = unified?.promptOptConfig ?? settings.promptOptimization.config;
+    if (cfg.providerId !== "auto" && cfg.modelId) {
+      const currentVal = `${cfg.providerId}::${cfg.modelId}`;
+      if (!options.some((opt) => opt.value === currentVal)) {
+        options.push({
+          value: currentVal,
+          label: `${cfg.modelId} · ${cfg.providerId}`,
+        });
+      }
+    }
+    return options;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    unified?.llmProviders,
+    unified?.promptOptConfig,
+    settings.promptOptimization.config,
+    settings.language,
+  ]);
 
-  const enabledProviders = snapshot.providers.filter((p) => p.enabled);
-  const { settings } = snapshot;
+  const activePolishSelection = useMemo(() => {
+    const cfg = unified?.promptOptConfig ?? settings.promptOptimization.config;
+    if (cfg.providerId === "auto" || !cfg.modelId) return "auto";
+    return `${cfg.providerId}::${cfg.modelId}`;
+  }, [unified?.promptOptConfig, settings.promptOptimization.config]);
+
+  const handlePolishModelSelect = async (value: string) => {
+    if (value === "auto") {
+      await rpc("promptOpt.saveConfig", { providerId: "auto", modelId: "" });
+      await loadUnifiedState();
+      return;
+    }
+    const sep = value.indexOf("::");
+    if (sep <= 0) return;
+    const providerId = value.slice(0, sep) as ConcreteLlmProviderId;
+    const modelId = value.slice(sep + 2);
+    const providerBaseUrl = baseUrls[providerId] ?? "";
+    await rpc("promptOpt.saveConfig", {
+      providerId,
+      modelId,
+      baseUrl: providerBaseUrl,
+    });
+    await loadUnifiedState();
+  };
 
   const addRatio = () => {
     const val = newRatio.trim();
@@ -960,9 +1045,547 @@ export function SettingsPanelView({
     });
   };
 
+  const renderProviderStatus = (
+    entry: UnifiedProviderEntry,
+  ): { dotClass: string; text: string } => {
+    if (!entry.enabled) {
+      return { dotClass: "", text: t("settings_status_disabled") };
+    }
+    if (entry.isLocal) {
+      const enabledWfs = (unified?.comfyRecords ?? []).filter(
+        (r) => r.enabled,
+      ).length;
+      return enabledWfs > 0
+        ? {
+            dotClass: "ready",
+            text: t("settings_status_local_ready", { count: enabledWfs }),
+          }
+        : { dotClass: "", text: t("settings_status_local_empty") };
+    }
+    if (entry.hasKey) {
+      const parts: string[] = [];
+      if (entry.hasImage) {
+        const on = entry.imageModels.filter((m) => !m.hidden).length;
+        parts.push(`${on} ${t("settings_cap_image")}`);
+      }
+      if (entry.hasLlm) {
+        const on = entry.llmModels.filter((m) => m.enabled).length;
+        parts.push(`${on} ${t("settings_cap_llm")}`);
+      }
+      return {
+        dotClass: "ready",
+        text:
+          parts.length > 0
+            ? `${t("settings_status_key_ready")} · ${parts.join(" / ")}`
+            : t("settings_status_key_ready"),
+      };
+    }
+    return { dotClass: "", text: t("settings_status_key_missing") };
+  };
+
+  const renderProviderCapabilities = (entry: UnifiedProviderEntry): string => {
+    const caps: string[] = [];
+    if (entry.isLocal) caps.push(t("settings_cap_local"));
+    if (entry.hasImage) caps.push(t("settings_cap_image"));
+    if (entry.hasLlm) caps.push(t("settings_cap_llm"));
+    return caps.join(" · ");
+  };
+
+  const renderProviderGroup = (
+    groupKey: "cloud" | "local" | "llm",
+    title: string,
+    items: UnifiedProviderEntry[],
+  ) => {
+    if (items.length === 0) return null;
+    const isCollapsed = Boolean(collapsedGroups[groupKey]);
+    return (
+      <div key={groupKey}>
+        <button
+          type="button"
+          className="ps-accordion-hd"
+          aria-expanded={!isCollapsed}
+          onClick={() =>
+            setCollapsedGroups((prev) => ({
+              ...prev,
+              [groupKey]: !prev[groupKey],
+            }))
+          }
+        >
+          <span className="ps-accordion-hd-left">
+            <span
+              className={`ps-accordion-chevron${isCollapsed ? " collapsed" : ""}`}
+            >
+              <ChevronDown size={12} />
+            </span>
+            <span>{title}</span>
+          </span>
+          <span className="ps-accordion-count">{items.length}</span>
+        </button>
+        {!isCollapsed &&
+          items.map((entry) => {
+            const status = renderProviderStatus(entry);
+            return (
+              <div
+                key={entry.id}
+                className={`ps-prop-row${entry.enabled ? "" : " disabled"}`}
+                role="button"
+                tabIndex={0}
+                onClick={() => openProviderDetail(entry)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    openProviderDetail(entry);
+                  }
+                }}
+              >
+                <ProviderGlyph providerId={entry.id} />
+                <div className="ps-prop-main">
+                  <div className="ps-prop-title-line">
+                    <span className="ps-prop-name">{entry.name}</span>
+                    <span className="ps-prop-cap">
+                      {renderProviderCapabilities(entry)}
+                    </span>
+                  </div>
+                  <div className="ps-prop-meta-line">
+                    <span
+                      className={`ps-status-dot${status.dotClass ? ` ${status.dotClass}` : ""}`}
+                    />
+                    <span className="ps-prop-meta-text">{status.text}</span>
+                  </div>
+                </div>
+                <div onClick={(e) => e.stopPropagation()}>
+                  <PsSwitch
+                    checked={entry.enabled}
+                    onChange={(next) =>
+                      void handleToggleProviderEnabled(entry, next)
+                    }
+                  />
+                </div>
+                <span className="ps-prop-chevron">
+                  <ChevronRight size={13} />
+                </span>
+              </div>
+            );
+          })}
+      </div>
+    );
+  };
+
+  // =========================================================================
+  // Drill-down Provider Detail View
+  // =========================================================================
+  if (settingsTab === "providers" && selectedProvider) {
+    const isDual = selectedProvider.hasImage && selectedProvider.hasLlm;
+    const activeMode: "image" | "llm" = isDual
+      ? detailSubTab
+      : selectedProvider.hasImage
+        ? "image"
+        : "llm";
+    const llmProv = selectedProvider.llmProvider;
+    const modelQuery = detailModelSearch.trim().toLowerCase();
+
+    const filteredImageModels = selectedProvider.imageModels.filter(
+      (m) =>
+        !modelQuery ||
+        m.name.toLowerCase().includes(modelQuery) ||
+        m.id.toLowerCase().includes(modelQuery),
+    );
+    const enabledImageCount = selectedProvider.imageModels.filter(
+      (m) => !m.hidden,
+    ).length;
+    const allImageVisible =
+      selectedProvider.imageModels.length > 0 &&
+      enabledImageCount === selectedProvider.imageModels.length;
+
+    const mergedLlmModels: Array<{
+      id: string;
+      label: string;
+      supportsVision: boolean;
+      enabled: boolean;
+      removable: boolean;
+      isDiscoveredOnly?: boolean;
+    }> = [];
+    if (llmProv) {
+      const seen = new Set<string>();
+      for (const m of llmProv.models) {
+        seen.add(m.id.toLowerCase());
+        mergedLlmModels.push(m);
+      }
+      for (const d of discoveredByProvider[llmProv.id] ?? []) {
+        if (seen.has(d.id.toLowerCase())) continue;
+        seen.add(d.id.toLowerCase());
+        mergedLlmModels.push({
+          id: d.id,
+          label: d.label,
+          supportsVision: true,
+          enabled: false,
+          removable: false,
+          isDiscoveredOnly: true,
+        });
+      }
+    }
+
+    const filteredLlmModels = mergedLlmModels.filter(
+      (m) =>
+        !modelQuery ||
+        m.label.toLowerCase().includes(modelQuery) ||
+        m.id.toLowerCase().includes(modelQuery),
+    );
+    const enabledLlmCount = (llmProv?.models ?? []).filter(
+      (m) => m.enabled,
+    ).length;
+
+    return (
+      <div className="ps-shell">
+        <div className="ps-detail-bar">
+          <button
+            type="button"
+            className="ps-detail-back"
+            onClick={() => {
+              setSelectedProviderId(null);
+              setDetailFeedback(null);
+            }}
+          >
+            <ChevronLeft size={14} />
+            <span>{t("settings_back")}</span>
+          </button>
+          <div className="ps-detail-title">
+            <ProviderGlyph providerId={selectedProvider.id} />
+            <span className="ps-detail-title-text">
+              {selectedProvider.name}
+            </span>
+          </div>
+          <PsSwitch
+            checked={selectedProvider.enabled}
+            onChange={(next) =>
+              void handleToggleProviderEnabled(selectedProvider, next)
+            }
+          />
+        </div>
+
+        {selectedProvider.isLocal ? (
+          <ComfyDetailView
+            snapshot={snapshot}
+            initialToken={unified?.comfyToken ?? ""}
+            initialRecords={unified?.comfyRecords ?? []}
+            onRecordsChange={(records) =>
+              setUnified((prev) =>
+                prev ? { ...prev, comfyRecords: records } : prev,
+              )
+            }
+            onTokenSaved={(token) =>
+              setUnified((prev) =>
+                prev ? { ...prev, comfyToken: token } : prev,
+              )
+            }
+          />
+        ) : (
+          <div className="ps-scroll">
+            {/* Unified Credential & Endpoint Inspector Block */}
+            <div className="ps-inspector-block">
+              <div className="ps-field">
+                <div className="ps-field-header">
+                  <span className="ps-label ps-label-strong">
+                    {t("prompt_opt_label_api_key")}
+                    {isDual && (
+                      <span className="ps-hint">
+                        · {t("settings_shared_key_badge")}
+                      </span>
+                    )}
+                    {selectedProvider.apiKeyUrl && (
+                      <button
+                        type="button"
+                        className="ps-link-icon"
+                        aria-label={selectedProvider.name}
+                        onClick={() =>
+                          void rpc("app.openExternal", {
+                            url: selectedProvider.apiKeyUrl,
+                          })
+                        }
+                      >
+                        <ExternalLink size={11} />
+                      </button>
+                    )}
+                  </span>
+                </div>
+                <PsInput
+                  value={keys[selectedProvider.id] ?? ""}
+                  password
+                  showToggle
+                  placeholder={t("placeholder_api_key")}
+                  onChange={(value) =>
+                    void handleProviderKeyChange(selectedProvider.id, value)
+                  }
+                />
+              </div>
+
+              {llmProv &&
+                (llmProv.requiresBaseUrl || llmProv.optionalBaseUrl) && (
+                  <div className="ps-field">
+                    <span className="ps-label">
+                      {t("prompt_opt_label_base_url")}
+                    </span>
+                    <PsInput
+                      value={baseUrls[llmProv.id] ?? llmProv.baseUrl}
+                      placeholder={llmProv.baseUrlPlaceholder}
+                      onChange={(value) =>
+                        setBaseUrls((prev) => ({
+                          ...prev,
+                          [llmProv.id]: value,
+                        }))
+                      }
+                      onBlur={() => void handleBaseUrlBlur(llmProv.id)}
+                    />
+                  </div>
+                )}
+
+              {detailFeedback && (
+                <div
+                  className={`ps-feedback ${detailFeedback.kind}`}
+                  role="status"
+                >
+                  {detailFeedback.text}
+                </div>
+              )}
+            </div>
+
+            {/* Capability Sub-Tabs (Dual Providers) or Section Header */}
+            {isDual ? (
+              <div className="ps-subtab-strip tinted">
+                <button
+                  type="button"
+                  className={`ps-subtab${activeMode === "image" ? " active" : ""}`}
+                  onClick={() => {
+                    setDetailSubTab("image");
+                    setDetailModelSearch("");
+                  }}
+                >
+                  {t("settings_subtab_image_models", {
+                    enabled: enabledImageCount,
+                    total: selectedProvider.imageModels.length,
+                  })}
+                </button>
+                <button
+                  type="button"
+                  className={`ps-subtab${activeMode === "llm" ? " active" : ""}`}
+                  onClick={() => {
+                    setDetailSubTab("llm");
+                    setDetailModelSearch("");
+                  }}
+                >
+                  {t("settings_subtab_llm_models", {
+                    enabled: enabledLlmCount,
+                    total: llmProv?.models.length ?? 0,
+                  })}
+                </button>
+              </div>
+            ) : (
+              <div className="ps-inspector-hd">
+                <span>
+                  {activeMode === "image"
+                    ? t("settings_section_image_models")
+                    : t("settings_section_llm_models")}
+                </span>
+                <span className="ps-accordion-count">
+                  {activeMode === "image"
+                    ? `${enabledImageCount}/${selectedProvider.imageModels.length}`
+                    : `${enabledLlmCount}/${llmProv?.models.length ?? 0}`}
+                </span>
+              </div>
+            )}
+
+            {/* Model Filter + Batch / Fetch Bar */}
+            <div className="ps-settings-search-strip">
+              <div className="ps-search-box">
+                <Search size={12} />
+                <input
+                  value={detailModelSearch}
+                  placeholder={t("settings_search_models")}
+                  onChange={(e) => setDetailModelSearch(e.target.value)}
+                />
+              </div>
+              {activeMode === "image" ? (
+                <PsButton
+                  variant="secondary"
+                  size="sm"
+                  disabled={selectedProvider.imageModels.length === 0}
+                  onClick={() =>
+                    void handleBatchImageModels(
+                      selectedProvider.id,
+                      !allImageVisible,
+                    )
+                  }
+                >
+                  {allImageVisible
+                    ? t("settings_btn_disable_all")
+                    : t("settings_btn_enable_all")}
+                </PsButton>
+              ) : (
+                llmProv && (
+                  <PsButton
+                    variant="secondary"
+                    size="sm"
+                    disabled={fetchingModels}
+                    onClick={() => void handleFetchLlmModels(llmProv)}
+                  >
+                    <RefreshCw size={11} />
+                    {t("prompt_opt_btn_fetch_models")}
+                  </PsButton>
+                )
+              )}
+            </div>
+
+            {/* Manual Add Model Input for Custom OpenAI-Compatible Provider */}
+            {activeMode === "llm" && llmProv?.id === "custom" && (
+              <div
+                style={{
+                  display: "flex",
+                  gap: "6px",
+                  padding: "4px 10px 8px",
+                  borderBottom: "1px solid var(--ps-divider)",
+                }}
+              >
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <PsInput
+                    value={customModelDraft}
+                    placeholder={t("settings_placeholder_add_model")}
+                    onChange={setCustomModelDraft}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        void handleAddCustomModel(llmProv.id);
+                      }
+                    }}
+                  />
+                </div>
+                <PsButton
+                  variant="primary"
+                  size="sm"
+                  disabled={!customModelDraft.trim()}
+                  onClick={() => void handleAddCustomModel(llmProv.id)}
+                >
+                  {t("btn_add")}
+                </PsButton>
+              </div>
+            )}
+
+            {/* Model Rows */}
+            {activeMode === "image" ? (
+              filteredImageModels.length === 0 ? (
+                <div className="ps-prop-empty">{t("settings_empty_models")}</div>
+              ) : (
+                filteredImageModels.map((model) => {
+                  const caps: string[] = [];
+                  if (model.editEnabled) caps.push(t("settings_cap_edit"));
+                  if (model.generateEnabled)
+                    caps.push(t("settings_cap_generate"));
+                  return (
+                    <div className="ps-prop-model-row" key={model.id}>
+                      <div className="ps-prop-model-main">
+                        <div className="ps-prop-model-title">
+                          <span className="ps-prop-model-name">
+                            {model.name}
+                          </span>
+                          {caps.length > 0 && (
+                            <span className="ps-hint">{caps.join(" / ")}</span>
+                          )}
+                        </div>
+                        <div className="ps-prop-model-id">{model.id}</div>
+                      </div>
+                      <PsSwitch
+                        checked={!model.hidden}
+                        onChange={() => void handleToggleImageModel(model.id)}
+                      />
+                    </div>
+                  );
+                })
+              )
+            ) : filteredLlmModels.length === 0 ? (
+              <div className="ps-prop-empty">
+                {llmProv?.id === "custom"
+                  ? t("settings_empty_custom_models")
+                  : t("settings_empty_models")}
+              </div>
+            ) : (
+              filteredLlmModels.map((model) => (
+                <div className="ps-prop-model-row" key={model.id}>
+                  <div className="ps-prop-model-main">
+                    <div className="ps-prop-model-title">
+                      <span className="ps-prop-model-name">{model.label}</span>
+                      <span className="ps-hint">
+                        {model.supportsVision
+                          ? t("settings_cap_vision")
+                          : t("settings_cap_text")}
+                      </span>
+                    </div>
+                    <div className="ps-prop-model-id">{model.id}</div>
+                  </div>
+                  <div
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: "6px",
+                    }}
+                  >
+                    {model.removable && llmProv && (
+                      <button
+                        type="button"
+                        className="ps-btn ps-btn-quiet ps-btn-danger-icon"
+                        aria-label={t("btn_delete")}
+                        onClick={() =>
+                          void handleRemoveCustomModel(llmProv.id, model.id)
+                        }
+                      >
+                        <Trash2 size={12} />
+                      </button>
+                    )}
+                    {llmProv && (
+                      <PsSwitch
+                        checked={model.enabled}
+                        onChange={(next) =>
+                          void handleToggleLlmModel(llmProv.id, model, next)
+                        }
+                      />
+                    )}
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  // =========================================================================
+  // Top-Level 3-Tab Settings Center (Providers | Defaults | General)
+  // =========================================================================
+  const cloudItems = filteredProviders.filter((e) => e.group === "cloud");
+  const localItems = filteredProviders.filter((e) => e.group === "local");
+  const llmItems = filteredProviders.filter((e) => e.group === "llm");
+
+  const resolvedPolish = unified?.promptOptResolved ?? {
+    ready: settings.promptOptimization.ready,
+    providerName: settings.promptOptimization.effectiveProviderName,
+    modelId: settings.promptOptimization.effectiveModelId,
+  };
+
   return (
     <div className="ps-shell">
       <div className="ps-tab-bar">
+        <button
+          type="button"
+          className={`ps-tab${settingsTab === "providers" ? " active" : ""}`}
+          onClick={() => setSettingsTab("providers")}
+        >
+          {t("tab_settings_providers")}
+        </button>
+        <button
+          type="button"
+          className={`ps-tab${settingsTab === "defaults" ? " active" : ""}`}
+          onClick={() => setSettingsTab("defaults")}
+        >
+          {t("tab_settings_defaults")}
+        </button>
         <button
           type="button"
           className={`ps-tab${settingsTab === "general" ? " active" : ""}`}
@@ -970,72 +1593,204 @@ export function SettingsPanelView({
         >
           {t("tab_settings_general")}
         </button>
-        <button
-          type="button"
-          className={`ps-tab${settingsTab === "models" ? " active" : ""}`}
-          onClick={() => setSettingsTab("models")}
-        >
-          {t("tab_settings_models")}
-        </button>
-        <button
-          type="button"
-          className={`ps-tab${settingsTab === "comfyui" ? " active" : ""}`}
-          onClick={() => setSettingsTab("comfyui")}
-        >
-          {t("tab_settings_comfyui")}
-        </button>
-        <button
-          type="button"
-          className={`ps-tab${settingsTab === "promptOpt" ? " active" : ""}`}
-          onClick={() => setSettingsTab("promptOpt")}
-        >
-          {t("tab_settings_prompt_opt")}
-        </button>
         <div className="ps-tab-spacer" />
-        <PsButton variant="quiet" title={t("btn_close")} onClick={onClose}>
+        <button
+          type="button"
+          className="ps-btn ps-btn-quiet"
+          aria-label={t("btn_close")}
+          onClick={onClose}
+        >
           <X size={15} />
-        </PsButton>
+        </button>
       </div>
 
-      <div className="ps-scroll">
-        {settingsTab === "general" && (
-          <div className="ps-panel-body">
-            <span className="ps-label ps-label-strong">
-              {t("label_api_keys")}
-            </span>
-            {saveError && (
-              <div className="ps-feedback error" role="alert">
-                {saveError}
+      {/* Tab 1: Unified Providers (Properties / Camera Raw Inspector Style) */}
+      {settingsTab === "providers" && (
+        <>
+          <div className="ps-settings-search-strip">
+            <div className="ps-search-box">
+              <Search size={12} />
+              <input
+                value={providerSearch}
+                placeholder={t("settings_search_providers")}
+                onChange={(e) => setProviderSearch(e.target.value)}
+              />
+            </div>
+            <button
+              type="button"
+              className="ps-icon-action-btn"
+              aria-label={t("settings_custom_add_provider")}
+              onClick={() => {
+                const customEntry = providerEntries.find(
+                  (e) => e.id === "custom",
+                );
+                if (customEntry) openProviderDetail(customEntry);
+              }}
+            >
+              <Plus size={13} />
+            </button>
+          </div>
+
+          <div className="ps-subtab-strip">
+            {(
+              [
+                ["all", "settings_filter_all"],
+                ["image", "settings_filter_image"],
+                ["llm", "settings_filter_llm"],
+                ["local", "settings_filter_local"],
+              ] as const
+            ).map(([filterKey, labelKey]) => (
+              <button
+                key={filterKey}
+                type="button"
+                className={`ps-subtab${providerFilter === filterKey ? " active" : ""}`}
+                onClick={() => setProviderFilter(filterKey)}
+              >
+                {t(labelKey)}
+              </button>
+            ))}
+          </div>
+
+          <div className="ps-scroll">
+            {renderProviderGroup(
+              "cloud",
+              t("settings_group_cloud_image"),
+              cloudItems,
+            )}
+            {renderProviderGroup(
+              "local",
+              t("settings_group_local"),
+              localItems,
+            )}
+            {renderProviderGroup("llm", t("settings_group_llm"), llmItems)}
+            {filteredProviders.length === 0 && (
+              <div className="ps-prop-empty">
+                {t("settings_empty_providers")}
               </div>
             )}
-            {enabledProviders.map((p) => (
-              <div className="ps-field" key={p.id}>
-                <div className="ps-field-header">
-                  <span className="ps-label">
-                    {t("label_provider_api_key", { provider: t(p.labelKey) })}
-                    <button
-                      type="button"
-                      className="ps-link-icon"
-                      onClick={() =>
-                        void rpc("app.openExternal", { url: p.apiKeyUrl })
-                      }
-                    >
-                      <ExternalLink size={11} />
-                    </button>
+          </div>
+        </>
+      )}
+
+      {/* Tab 2: Defaults & Prompt Polish */}
+      {settingsTab === "defaults" && (
+        <div className="ps-scroll">
+          <div className="ps-inspector-hd">
+            <span>{t("label_default_models")}</span>
+          </div>
+          <div className="ps-inspector-block">
+            <div className="ps-field">
+              <span className="ps-label">{t("label_default_edit_model")}</span>
+              <PsModelSelect
+                value={settings.defaultEditModelId}
+                models={snapshot.visibleEditModels}
+                onChange={(modelId) =>
+                  void rpc("models.setDefaultEdit", { modelId })
+                }
+              />
+            </div>
+            <div className="ps-field">
+              <span className="ps-label">{t("label_default_gen_model")}</span>
+              <PsModelSelect
+                value={settings.defaultGenModelId}
+                models={snapshot.visibleGenModels}
+                onChange={(modelId) =>
+                  void rpc("models.setDefaultGen", { modelId })
+                }
+              />
+            </div>
+            {snapshot.visibleEditModels.length === 0 &&
+              snapshot.visibleGenModels.length === 0 && (
+                <p className="ps-hint">{t("info_no_available_models")}</p>
+              )}
+          </div>
+
+          <div className="ps-inspector-hd">
+            <span>{t("settings_section_prompt_polish")}</span>
+            <button
+              type="button"
+              className="ps-inspector-link"
+              onClick={() => {
+                setSettingsTab("providers");
+                setSelectedProviderId(null);
+                setProviderFilter("llm");
+              }}
+            >
+              {t("settings_manage_providers")}
+            </button>
+          </div>
+          <div className="ps-inspector-block">
+            <div className="ps-field">
+              <span className="ps-label">{t("prompt_opt_label_model")}</span>
+              <PsSelect
+                value={activePolishSelection}
+                options={readyLlmOptions}
+                onChange={(value) => void handlePolishModelSelect(value)}
+              />
+            </div>
+
+            {activePolishSelection === "auto" && (
+              <div className="ps-status-row" role="status">
+                {resolvedPolish.ready &&
+                resolvedPolish.providerName &&
+                resolvedPolish.modelId ? (
+                  <span className="ps-status-row-left ready">
+                    <span className="ps-status-dot ready" />
+                    <span>
+                      {t("prompt_opt_status_active", {
+                        provider: resolvedPolish.providerName,
+                        model: resolvedPolish.modelId,
+                      })}
+                    </span>
                   </span>
-                </div>
-                <PsInput
-                  value={keys[p.id] ?? ""}
-                  password
-                  showToggle
-                  placeholder={t("placeholder_api_key")}
-                  onChange={(v) => void handleKeyChange(p.id, v)}
-                />
+                ) : (
+                  <>
+                    <span className="ps-status-row-left warn">
+                      <span className="ps-status-dot warn" />
+                      <span>{t("prompt_opt_status_unconfigured")}</span>
+                    </span>
+                    <PsButton
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => {
+                        setSettingsTab("providers");
+                        setSelectedProviderId(null);
+                        setProviderFilter("llm");
+                      }}
+                    >
+                      {t("settings_go_configure")}
+                    </PsButton>
+                  </>
+                )}
               </div>
-            ))}
+            )}
 
-            <PsDivider />
+            <div className="ps-field">
+              <PsCheckbox
+                checked={
+                  (unified?.promptOptConfig ?? settings.promptOptimization.config)
+                    .includeVisualContext
+                }
+                onChange={(checked) => {
+                  void rpc("promptOpt.saveConfig", {
+                    includeVisualContext: checked,
+                  }).then(() => loadUnifiedState());
+                }}
+              >
+                {t("prompt_opt_checkbox_visual")}
+              </PsCheckbox>
+            </div>
+          </div>
+        </div>
+      )}
 
+      {/* Tab 3: Clean Photoshop General Preferences */}
+      {settingsTab === "general" && (
+        <div className="ps-scroll">
+          <div className="ps-inspector-hd">
+            <span>{t("settings_section_appearance")}</span>
+          </div>
+          <div className="ps-inspector-block">
             <div className="ps-field">
               <span className="ps-label">{t("label_language")}</span>
               <PsSelect
@@ -1052,6 +1807,22 @@ export function SettingsPanelView({
 
             <div className="ps-field">
               <PsCheckbox
+                checked={settings.showPriceEstimate}
+                onChange={(enabled) =>
+                  void rpc("settings.setShowPriceEstimate", { enabled })
+                }
+              >
+                {t("checkbox_show_price_estimate")}
+              </PsCheckbox>
+            </div>
+          </div>
+
+          <div className="ps-inspector-hd">
+            <span>{t("settings_section_canvas_placement")}</span>
+          </div>
+          <div className="ps-inspector-block">
+            <div className="ps-field">
+              <PsCheckbox
                 checked={settings.adjustRatio}
                 onChange={(enabled) =>
                   void rpc("settings.setAdjustRatio", { enabled })
@@ -1064,20 +1835,74 @@ export function SettingsPanelView({
 
             <div className="ps-field">
               <PsCheckbox
-                checked={settings.showPriceEstimate}
+                checked={settings.autoAlignment}
                 onChange={(enabled) =>
-                  void rpc("settings.setShowPriceEstimate", { enabled })
+                  void rpc("settings.setAutoAlignment", { enabled })
                 }
               >
-                {t("checkbox_show_price_estimate")}
+                {t("checkbox_auto_alignment")}
               </PsCheckbox>
+              <p className="ps-hint">{t("info_auto_alignment")}</p>
             </div>
 
-            <PsDivider />
+            <div className="ps-field">
+              <PsCheckbox
+                checked={settings.colorCorrection}
+                onChange={(enabled) =>
+                  void rpc("settings.setColorCorrection", { enabled })
+                }
+              >
+                {t("checkbox_color_correction")}
+              </PsCheckbox>
+              <p className="ps-hint">{t("info_color_correction")}</p>
+            </div>
 
-            <span className="ps-label ps-label-strong">
-              {t("label_task_history")}
-            </span>
+            <div className="ps-field">
+              <span className="ps-label">{t("label_ratio_presets")}</span>
+              <div className="ps-chip-list">
+                {settings.ratioPresets.map((r) => (
+                  <span className="ps-chip" key={r}>
+                    {r}
+                    <button
+                      type="button"
+                      className="ps-chip-x"
+                      aria-label={t("btn_delete")}
+                      onClick={() => deleteRatio(r)}
+                    >
+                      <X size={11} />
+                    </button>
+                  </span>
+                ))}
+              </div>
+              <div style={{ display: "flex", gap: "6px", marginTop: "4px" }}>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <PsInput
+                    value={newRatio}
+                    placeholder={t("placeholder_new_ratio")}
+                    onChange={setNewRatio}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") addRatio();
+                    }}
+                  />
+                </div>
+                <PsButton variant="primary" size="sm" onClick={addRatio}>
+                  {t("btn_add")}
+                </PsButton>
+                <PsButton
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => void rpc("settings.resetRatioPresets")}
+                >
+                  {t("btn_reset")}
+                </PsButton>
+              </div>
+            </div>
+          </div>
+
+          <div className="ps-inspector-hd">
+            <span>{t("settings_section_tasks_cache")}</span>
+          </div>
+          <div className="ps-inspector-block">
             <div className="ps-field">
               <span className="ps-label">
                 {t("history_cache_usage", {
@@ -1138,168 +1963,9 @@ export function SettingsPanelView({
                 <p className="ps-hint">{t("info_task_history_retention")}</p>
               </div>
             )}
-
-            <PsDivider />
-
-            <span className="ps-label ps-label-strong">
-              {t("label_placement_settings")}
-            </span>
-            <div className="ps-field">
-              <PsCheckbox
-                checked={settings.autoAlignment}
-                onChange={(enabled) =>
-                  void rpc("settings.setAutoAlignment", { enabled })
-                }
-              >
-                {t("checkbox_auto_alignment")}
-              </PsCheckbox>
-              <p className="ps-hint">{t("info_auto_alignment")}</p>
-            </div>
-            <div className="ps-field">
-              <PsCheckbox
-                checked={settings.colorCorrection}
-                onChange={(enabled) =>
-                  void rpc("settings.setColorCorrection", { enabled })
-                }
-              >
-                {t("checkbox_color_correction")}
-              </PsCheckbox>
-              <p className="ps-hint">{t("info_color_correction")}</p>
-            </div>
-
-            <PsDivider />
-
-            <div className="ps-field">
-              <span className="ps-label ps-label-strong">
-                {t("label_ratio_presets")}
-              </span>
-              <div className="ps-chip-list">
-                {settings.ratioPresets.map((r) => (
-                  <span className="ps-chip" key={r}>
-                    {r}
-                    <button
-                      type="button"
-                      className="ps-chip-x"
-                      onClick={() => deleteRatio(r)}
-                    >
-                      <X size={11} />
-                    </button>
-                  </span>
-                ))}
-              </div>
-              <div style={{ display: "flex", gap: "6px", marginTop: "4px" }}>
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <PsInput
-                    value={newRatio}
-                    placeholder={t("placeholder_new_ratio")}
-                    onChange={setNewRatio}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter") addRatio();
-                    }}
-                  />
-                </div>
-                <PsButton variant="primary" onClick={addRatio}>
-                  {t("btn_add")}
-                </PsButton>
-                <PsButton
-                  variant="secondary"
-                  onClick={() => void rpc("settings.resetRatioPresets")}
-                >
-                  {t("btn_reset")}
-                </PsButton>
-              </div>
-            </div>
           </div>
-        )}
-
-        {settingsTab === "models" && (
-          <div className="ps-panel-body">
-            <div className="ps-stack" style={{ gap: "8px" }}>
-              <span className="ps-label ps-label-strong">
-                {t("label_provider_management")}
-              </span>
-              <p className="ps-hint">{t("info_provider_management")}</p>
-              {snapshot.providers.map((provider) => (
-                <div className="ps-list-card" key={provider.id}>
-                  <span style={{ fontWeight: 500 }}>{t(provider.labelKey)}</span>
-                  <PsSwitch
-                    checked={provider.enabled}
-                    onChange={(enabled) =>
-                      void rpc("models.setProviderEnabled", {
-                        providerId: provider.id,
-                        enabled,
-                      })
-                    }
-                  />
-                </div>
-              ))}
-            </div>
-
-            <PsDivider />
-
-            <div className="ps-stack" style={{ gap: "10px" }}>
-              <span className="ps-label ps-label-strong">
-                {t("label_default_models")}
-              </span>
-              <div className="ps-field">
-                <span className="ps-label">{t("label_default_edit_model")}</span>
-                <PsModelSelect
-                  value={settings.defaultEditModelId}
-                  models={snapshot.visibleEditModels}
-                  onChange={(modelId) =>
-                    void rpc("models.setDefaultEdit", { modelId })
-                  }
-                />
-              </div>
-              <div className="ps-field">
-                <span className="ps-label">{t("label_default_gen_model")}</span>
-                <PsModelSelect
-                  value={settings.defaultGenModelId}
-                  models={snapshot.visibleGenModels}
-                  onChange={(modelId) =>
-                    void rpc("models.setDefaultGen", { modelId })
-                  }
-                />
-              </div>
-              {snapshot.visibleEditModels.length === 0 &&
-                snapshot.visibleGenModels.length === 0 && (
-                  <p className="ps-hint">{t("info_no_available_models")}</p>
-                )}
-            </div>
-
-            <PsDivider />
-
-            <div className="ps-stack" style={{ gap: "8px" }}>
-              <span className="ps-label ps-label-strong">
-                {t("label_model_visibility")}
-              </span>
-              <p className="ps-hint">{t("info_model_visibility")}</p>
-              {snapshot.allModels.map((model) => (
-                <div className="ps-list-card" key={model.id}>
-                  <div style={{ minWidth: 0 }}>
-                    <div style={{ fontWeight: 500 }}>{model.name}</div>
-                    <div className="ps-hint">{model.provider}</div>
-                  </div>
-                  <PsSwitch
-                    checked={!model.hidden}
-                    onChange={() =>
-                      void rpc("models.toggleVisibility", { modelId: model.id })
-                    }
-                  />
-                </div>
-              ))}
-              {snapshot.allModels.length === 0 && (
-                <p className="ps-hint">{t("info_no_available_models")}</p>
-              )}
-            </div>
-          </div>
-        )}
-
-        {settingsTab === "comfyui" && <ComfyUiTabView snapshot={snapshot} />}
-        {settingsTab === "promptOpt" && (
-          <PromptOptTabView snapshot={snapshot} />
-        )}
-      </div>
+        </div>
+      )}
     </div>
   );
 }

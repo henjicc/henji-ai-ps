@@ -397,3 +397,42 @@ export interface DiscoverLlmModelsRpcResult {
     label: string;
   }>;
 }
+
+export interface SerializedManagedLlmModel {
+  id: string;
+  label: string;
+  supportsVision: boolean;
+  enabled: boolean;
+  removable: boolean;
+}
+
+export interface SerializedManagedLlmProvider {
+  id: ConcreteLlmProviderId;
+  displayName: string;
+  enabled: boolean;
+  hasKey: boolean;
+  keySource: "dedicated" | "reused" | "none";
+  baseUrl: string;
+  baseUrlPlaceholder: string;
+  requiresBaseUrl: boolean;
+  optionalBaseUrl: boolean;
+  apiKeyUrl: string;
+  isDual: boolean;
+  models: SerializedManagedLlmModel[];
+}
+
+export interface UnifiedSettingsStateResult {
+  providerKeys: Record<string, string>;
+  allImageModels: SerializedModelSummary[];
+  comfyToken: string;
+  comfyRecords: SerializedComfyWorkflowRecord[];
+  llmProviders: SerializedManagedLlmProvider[];
+  promptOptConfig: PromptOptimizationConfig;
+  promptOptResolved: {
+    ready: boolean;
+    providerId?: ConcreteLlmProviderId;
+    providerName?: string;
+    modelId?: string;
+    keySource?: "dedicated" | "reused";
+  };
+}

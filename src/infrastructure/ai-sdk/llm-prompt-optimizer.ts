@@ -21,11 +21,17 @@ import {
 } from "../../core/prompt-optimization";
 import {
   getApiKey,
+  getCustomLlmModels,
+  getDisabledLlmModels,
   getEffectiveLlmApiKey,
   getLlmApiKey,
+  getLlmProviderBaseUrl,
   getPromptOptimizationConfig,
+  isLlmProviderEnabled,
   isProviderEnabled,
   KEY_REUSABLE_LLM_PROVIDERS,
+  llmModelStorageKey,
+  type StoredCustomLlmModel,
 } from "../storage";
 import { createRedactingLogger, type UxpLogSink } from "./logger";
 import type { UxpFetch } from "./runtime";
@@ -90,7 +96,36 @@ export interface PromptOptimizationRuntimeDeps {
   readDedicatedLlmKey?: (providerId: string) => Promise<string | null>;
   readMainApiKey?: (providerId: string) => Promise<string | null>;
   isMainProviderEnabled?: (providerId: string) => boolean;
+  isLlmProviderEnabled?: (providerId: ConcreteLlmProviderId) => boolean;
+  readProviderBaseUrl?: (providerId: ConcreteLlmProviderId) => string;
+  readDisabledModels?: () => string[];
+  readCustomModels?: (
+    providerId: ConcreteLlmProviderId,
+  ) => StoredCustomLlmModel[];
   logSink?: UxpLogSink;
+}
+
+export interface ManagedLlmModelSummary {
+  id: string;
+  label: string;
+  supportsVision: boolean;
+  enabled: boolean;
+  removable: boolean;
+}
+
+export interface ManagedLlmProviderSummary {
+  id: ConcreteLlmProviderId;
+  displayName: string;
+  enabled: boolean;
+  hasKey: boolean;
+  keySource: "dedicated" | "reused" | "none";
+  baseUrl: string;
+  baseUrlPlaceholder: string;
+  requiresBaseUrl: boolean;
+  optionalBaseUrl: boolean;
+  apiKeyUrl: string;
+  isDual: boolean;
+  models: ManagedLlmModelSummary[];
 }
 
 export interface OptimizePromptRunInput {
@@ -543,6 +578,77 @@ export function getPromptOptimizationProviderPresets(): PromptOptProviderPresetS
   }));
 }
 
+function buildModelsForProvider(
+  spec: CuratedProviderSpec,
+  disabledSet: ReadonlySet<string>,
+  customModels: readonly StoredCustomLlmModel[],
+): ManagedLlmModelSummary[] {
+  const seen = new Set<string>();
+  const models: ManagedLlmModelSummary[] = [];
+
+  for (const item of spec.recommendedModels) {
+    seen.add(item.id.toLowerCase());
+    models.push({
+      id: item.id,
+      label: item.label,
+      supportsVision: item.supportsVision,
+      enabled: !disabledSet.has(llmModelStorageKey(spec.id, item.id)),
+      removable: false,
+    });
+  }
+
+  for (const custom of customModels) {
+    const key = custom.id.trim().toLowerCase();
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    models.push({
+      id: custom.id.trim(),
+      label: custom.label.trim() || custom.id.trim(),
+      supportsVision: custom.supportsVision !== false,
+      enabled: !disabledSet.has(llmModelStorageKey(spec.id, custom.id)),
+      removable: true,
+    });
+  }
+
+  return models;
+}
+
+export async function listManagedLlmProviders(
+  deps?: PromptOptimizationRuntimeDeps,
+): Promise<ManagedLlmProviderSummary[]> {
+  const readEffective = deps?.readLlmCredential ?? getEffectiveLlmApiKey;
+  const checkLlmEnabled = deps?.isLlmProviderEnabled ?? isLlmProviderEnabled;
+  const readBaseUrl = deps?.readProviderBaseUrl ?? getLlmProviderBaseUrl;
+  const readDisabled = deps?.readDisabledModels ?? getDisabledLlmModels;
+  const readCustom = deps?.readCustomModels ?? getCustomLlmModels;
+  const disabledSet = new Set(readDisabled());
+
+  return Promise.all(
+    CURATED_PROVIDERS.map(async (spec) => {
+      const cred = await readEffective(spec.id);
+      const models = buildModelsForProvider(
+        spec,
+        disabledSet,
+        readCustom(spec.id),
+      );
+      return {
+        id: spec.id,
+        displayName: spec.displayName,
+        enabled: checkLlmEnabled(spec.id),
+        hasKey: Boolean(cred.apiKey),
+        keySource: cred.source,
+        baseUrl: readBaseUrl(spec.id),
+        baseUrlPlaceholder: spec.baseUrlPlaceholder,
+        requiresBaseUrl: Boolean(spec.requiresBaseUrl),
+        optionalBaseUrl: Boolean(spec.optionalBaseUrl),
+        apiKeyUrl: spec.apiKeyUrl,
+        isDual: KEY_REUSABLE_LLM_PROVIDERS.has(spec.id),
+        models,
+      };
+    }),
+  );
+}
+
 export async function resolveEffectivePromptOptimizationTarget(
   config: PromptOptimizationConfig = getPromptOptimizationConfig(),
   deps?: PromptOptimizationRuntimeDeps,
@@ -551,6 +657,48 @@ export async function resolveEffectivePromptOptimizationTarget(
   const readDedicated = deps?.readDedicatedLlmKey ?? getLlmApiKey;
   const readMain = deps?.readMainApiKey ?? getApiKey;
   const checkMainEnabled = deps?.isMainProviderEnabled ?? isProviderEnabled;
+  const safeCall = <T>(fn: () => T, fallback: T): T => {
+    try {
+      return fn();
+    } catch {
+      return fallback;
+    }
+  };
+  const checkLlmEnabled =
+    deps?.isLlmProviderEnabled ??
+    ((pid: ConcreteLlmProviderId) =>
+      KEY_REUSABLE_LLM_PROVIDERS.has(pid)
+        ? safeCall(() => checkMainEnabled(pid), true)
+        : safeCall(() => isLlmProviderEnabled(pid), true));
+  const readBaseUrl =
+    deps?.readProviderBaseUrl ??
+    ((pid: ConcreteLlmProviderId) => {
+      if (config.providerId === pid && config.baseUrl.trim()) {
+        return config.baseUrl.trim();
+      }
+      return safeCall(() => getLlmProviderBaseUrl(pid), "");
+    });
+  const disabledSet = new Set(
+    deps?.readDisabledModels
+      ? deps.readDisabledModels()
+      : safeCall(() => getDisabledLlmModels(), []),
+  );
+  const readCustom =
+    deps?.readCustomModels ??
+    ((pid: ConcreteLlmProviderId) =>
+      safeCall(() => getCustomLlmModels(pid), []));
+
+  const pickPreferredEnabledModel = (
+    spec: CuratedProviderSpec,
+  ): string | null => {
+    const models = buildModelsForProvider(
+      spec,
+      disabledSet,
+      readCustom(spec.id),
+    ).filter((m) => m.enabled);
+    if (models.length === 0) return null;
+    return (models.find((m) => m.supportsVision) ?? models[0]).id;
+  };
 
   const buildResolved = (
     providerId: ConcreteLlmProviderId,
@@ -580,44 +728,51 @@ export async function resolveEffectivePromptOptimizationTarget(
   };
 
   if (config.providerId === "auto") {
-    // 1. Prefer any provider with a dedicated LLM API key saved.
+    // 1. Prefer any enabled provider with a dedicated LLM API key saved.
     for (const spec of CURATED_PROVIDERS) {
+      if (!checkLlmEnabled(spec.id)) continue;
       const dedicated = (await readDedicated(spec.id))?.trim();
       if (!dedicated) continue;
+      const effectiveBaseUrl = readBaseUrl(spec.id) || config.baseUrl.trim();
       if (spec.id === "custom") {
-        if (config.baseUrl.trim() && config.modelId.trim()) {
+        const pickedCustom =
+          config.modelId.trim() || pickPreferredEnabledModel(spec);
+        if (effectiveBaseUrl && pickedCustom) {
           return buildResolved(
             "custom",
-            config.modelId.trim(),
-            config.baseUrl.trim(),
+            pickedCustom,
+            effectiveBaseUrl,
             dedicated,
             "dedicated",
           );
         }
         continue;
       }
+      const picked = pickPreferredEnabledModel(spec);
+      if (!picked) continue;
       return buildResolved(
         spec.id,
-        spec.defaultModelId,
-        spec.id === "bailian" && config.baseUrl.trim()
-          ? config.baseUrl.trim()
-          : undefined,
+        picked,
+        spec.optionalBaseUrl && effectiveBaseUrl ? effectiveBaseUrl : undefined,
         dedicated,
         "dedicated",
       );
     }
 
-    // 2. Otherwise seamlessly reuse an existing image-generation key (Volcengine / Bailian).
+    // 2. Otherwise seamlessly reuse an existing enabled image-generation key (Volcengine / Bailian).
     for (const reusableId of ["volcengine", "bailian"] as const) {
       if (!checkMainEnabled(reusableId)) continue;
       const mainKey = (await readMain(reusableId))?.trim();
       if (!mainKey) continue;
       const spec = CURATED_BY_ID.get(reusableId)!;
+      const picked = pickPreferredEnabledModel(spec);
+      if (!picked) continue;
+      const effectiveBaseUrl = readBaseUrl(reusableId) || config.baseUrl.trim();
       return buildResolved(
         reusableId,
-        spec.defaultModelId,
-        reusableId === "bailian" && config.baseUrl.trim()
-          ? config.baseUrl.trim()
+        picked,
+        reusableId === "bailian" && effectiveBaseUrl
+          ? effectiveBaseUrl
           : undefined,
         mainKey,
         "reused",
@@ -633,12 +788,16 @@ export async function resolveEffectivePromptOptimizationTarget(
     return { ok: false, reason: "not_configured" };
   }
 
-  const effectiveBaseUrl = config.baseUrl.trim() || undefined;
+  const effectiveBaseUrl =
+    (config.baseUrl.trim() || readBaseUrl(providerId)).trim() || undefined;
   if (spec.requiresBaseUrl && !effectiveBaseUrl) {
     return { ok: false, reason: "missing_base_url", providerId };
   }
 
-  const modelId = config.modelId.trim() || spec.defaultModelId;
+  const modelId =
+    config.modelId.trim() ||
+    pickPreferredEnabledModel(spec) ||
+    spec.defaultModelId;
   if (!modelId) {
     return { ok: false, reason: "missing_model", providerId };
   }

@@ -270,6 +270,32 @@ class ModelManagerClass {
     return true;
   }
 
+  /** Batch show/hide every registered model belonging to a specific provider. */
+  setProviderModelsVisibility(providerId: string, visible: boolean): boolean {
+    const pid = providerId.trim().toLowerCase();
+    const all = this.getAllRegisteredModels();
+    const targetIds = all
+      .filter((model) => (model.providerId || model.provider).toLowerCase() === pid)
+      .map((model) => model.id);
+    if (targetIds.length === 0) return false;
+
+    const targetSet = new Set(targetIds);
+    const hidden = new Set(this.getHiddenModelIds());
+    if (visible) {
+      for (const id of targetIds) hidden.delete(id);
+    } else {
+      for (const id of targetIds) hidden.add(id);
+      if (hidden.size >= all.length) {
+        return false;
+      }
+    }
+
+    setHiddenModels([...hidden].filter((id) => !targetSet.has(id) || !visible));
+    this.reconcileDefaultModels();
+    this.notifyListeners();
+    return true;
+  }
+
   getDefaultModelForTab(tabName: "edit" | "generate"): Model | undefined {
     const id = tabName === "edit" ? getDefaultEditModel() : getDefaultGenModel();
     const visible = this.getVisibleModels().filter((model) =>

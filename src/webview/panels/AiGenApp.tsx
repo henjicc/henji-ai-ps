@@ -19,6 +19,7 @@ import {
 } from "./ToolsView";
 import {
   SettingsPanelView,
+  type ProviderFilter,
   type SettingsTab,
 } from "./SettingsPanelView";
 import { TaskMiniDockView, TasksTabView } from "./TaskCenterApp";
@@ -41,7 +42,9 @@ export function AiGenApp() {
   );
   const [showSettings, setShowSettings] = useState(false);
   const [settingsInitialTab, setSettingsInitialTab] =
-    useState<SettingsTab>("general");
+    useState<SettingsTab>("providers");
+  const [settingsInitialFilter, setSettingsInitialFilter] =
+    useState<ProviderFilter>("all");
   const [attention, setAttention] = useState<TaskAttentionState>(
     INITIAL_TASK_ATTENTION,
   );
@@ -83,10 +86,17 @@ export function AiGenApp() {
     }
   };
 
-  const openSettingsAt = useCallback((initialTab: SettingsTab = "general") => {
-    setSettingsInitialTab(initialTab);
-    setShowSettings(true);
-  }, []);
+  const openSettingsAt = useCallback(
+    (
+      initialTab: SettingsTab = "providers",
+      initialFilter: ProviderFilter = "all",
+    ) => {
+      setSettingsInitialTab(initialTab);
+      setSettingsInitialFilter(initialFilter);
+      setShowSettings(true);
+    },
+    [],
+  );
 
   const handleUseAsReference = useCallback(
     (url: string, name?: string) => {
@@ -211,7 +221,7 @@ export function AiGenApp() {
           <PsButton
             variant="quiet"
             title={t("title_settings")}
-            onClick={() => openSettingsAt("general")}
+            onClick={() => openSettingsAt("providers", "all")}
           >
             <Settings size={15} />
           </PsButton>
@@ -233,7 +243,7 @@ export function AiGenApp() {
                 pendingRef?.target === "edit" ? pendingRef : null
               }
               onConsumePendingRef={handleConsumePendingRef}
-              onOpenPromptOptSettings={() => openSettingsAt("promptOpt")}
+              onOpenPromptOptSettings={() => openSettingsAt("providers", "llm")}
               miniDock={miniDock}
             />
           </div>
@@ -252,7 +262,7 @@ export function AiGenApp() {
                 pendingRef?.target === "generate" ? pendingRef : null
               }
               onConsumePendingRef={handleConsumePendingRef}
-              onOpenPromptOptSettings={() => openSettingsAt("promptOpt")}
+              onOpenPromptOptSettings={() => openSettingsAt("providers", "llm")}
               miniDock={miniDock}
             />
           </div>
@@ -286,6 +296,7 @@ export function AiGenApp() {
         <SettingsPanelView
           snapshot={snapshot}
           initialTab={settingsInitialTab}
+          initialProviderFilter={settingsInitialFilter}
           onClose={() => setShowSettings(false)}
         />
       )}

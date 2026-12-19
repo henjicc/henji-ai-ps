@@ -34,14 +34,27 @@ vi.mock("../../globals", () => ({
 }));
 
 import {
+  addCustomLlmModels,
   getApiKey,
+  getCustomLlmModels,
   getDefaultEditModel,
   getDefaultGenModel,
   getHiddenModels,
+  getLlmApiKey,
+  getLlmProviderBaseUrl,
   getProviderConfig,
   getProviders,
+  getUnifiedProviderApiKey,
+  isLlmModelEnabled,
+  isLlmProviderEnabled,
   isProviderEnabled,
+  removeCustomLlmModel,
   saveApiKey,
+  saveLlmApiKey,
+  saveUnifiedProviderApiKey,
+  setLlmModelEnabled,
+  setLlmProviderBaseUrl,
+  setLlmProviderEnabled,
   setProviderEnabled,
 } from "./index";
 
@@ -156,5 +169,42 @@ describe("provider settings", () => {
     const logged = errorSpy.mock.calls.flat().map(String).join(" ");
     expect(logged).not.toContain("sk-secret-123456");
     errorSpy.mockRestore();
+  });
+
+  it("unifies API keys and enabled state for dual image+LLM providers and manages custom LLM models", async () => {
+    secureItems.clear();
+
+    // Legacy dedicated LLM key migrates smoothly until overwritten via unified save
+    await saveLlmApiKey("volcengine", "legacy-llm-key");
+    expect(await getUnifiedProviderApiKey("volcengine")).toBe("legacy-llm-key");
+
+    await saveUnifiedProviderApiKey("volcengine", "shared-ark-key");
+    expect(await getApiKey("volcengine")).toBe("shared-ark-key");
+    expect(await getLlmApiKey("volcengine")).toBeNull();
+    expect(await getUnifiedProviderApiKey("volcengine")).toBe("shared-ark-key");
+
+    // Dual provider toggle stays synchronized across image and LLM layers
+    setLlmProviderEnabled("volcengine", false);
+    expect(isProviderEnabled("volcengine")).toBe(false);
+    expect(isLlmProviderEnabled("volcengine")).toBe(false);
+
+    // Pure LLM provider toggles, base URLs, and custom model list
+    setLlmProviderEnabled("deepseek", false);
+    expect(isLlmProviderEnabled("deepseek")).toBe(false);
+
+    expect(setLlmProviderBaseUrl("custom", "https://example.com/v1/")).toBe(
+      "https://example.com/v1",
+    );
+    expect(getLlmProviderBaseUrl("custom")).toBe("https://example.com/v1");
+    expect(() => setLlmProviderBaseUrl("custom", "ftp://bad.host")).toThrow();
+
+    addCustomLlmModels("custom", [
+      { id: "gpt-4o-mini", label: "GPT-4o Mini", supportsVision: true },
+    ]);
+    expect(getCustomLlmModels("custom")).toHaveLength(1);
+    setLlmModelEnabled("custom", "gpt-4o-mini", false);
+    expect(isLlmModelEnabled("custom", "gpt-4o-mini")).toBe(false);
+    removeCustomLlmModel("custom", "gpt-4o-mini");
+    expect(getCustomLlmModels("custom")).toHaveLength(0);
   });
 });

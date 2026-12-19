@@ -39,6 +39,7 @@ import { estimateModelPrice } from "../infrastructure/ai-sdk/price-estimate";
 import {
   discoverPromptOptimizationModels,
   getPromptOptimizationProviderPresets,
+  listManagedLlmProviders,
   resolveEffectivePromptOptimizationTarget,
 } from "../infrastructure/ai-sdk/llm-prompt-optimizer";
 import type { ConcreteLlmProviderId } from "../core/prompt-optimization";
@@ -56,6 +57,7 @@ import {
   type ComfyWorkflowRecord,
 } from "../infrastructure/comfyui";
 import {
+  addCustomLlmModels,
   getApiKey,
   getAutoAlignmentEnabled,
   getColorCorrectionEnabled,
@@ -75,9 +77,11 @@ import {
   getTaskHistoryPersistenceEnabled,
   getTaskHistoryRetentionHours,
   getToolParams,
+  getUnifiedProviderApiKey,
   isAdjustRatioEnabled,
   isProviderEnabled,
   KEY_REUSABLE_LLM_PROVIDERS,
+  removeCustomLlmModel,
   saveApiKey,
   saveComfyUiConfig,
   saveComfyUiToken,
@@ -85,6 +89,7 @@ import {
   savePromptOptimizationConfig,
   saveRatioPresets,
   saveToolParams,
+  saveUnifiedProviderApiKey,
   setAdjustRatioEnabled,
   setAutoAlignmentEnabled,
   setColorCorrectionEnabled,
@@ -92,6 +97,9 @@ import {
   setDefaultGenModel,
   setEditMaskMode,
   setEraseModelId,
+  setLlmModelEnabled,
+  setLlmProviderBaseUrl,
+  setLlmProviderEnabled,
   setProviderEnabled,
   setSavedLanguage,
   setShowPriceEstimate,
@@ -167,6 +175,7 @@ import type {
   SerializedTask,
   SerializedUpscaleParam,
   ToastTone,
+  UnifiedSettingsStateResult,
   UpscaleRunArgs,
   WebViewToHostMessage,
 } from "./protocol";
@@ -940,6 +949,14 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
       scheduleSnapshotBroadcast();
       return { ok };
     }
+    case "models.setProviderModelsVisibility": {
+      const ok = ModelManager.setProviderModelsVisibility(
+        String(args?.providerId ?? ""),
+        Boolean(args?.visible),
+      );
+      scheduleSnapshotBroadcast();
+      return { ok };
+    }
     case "models.setDefaultEdit": {
       setDefaultEditModel(String(args?.modelId ?? ""));
       scheduleSnapshotBroadcast();
@@ -1208,6 +1225,133 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
       await saveApiKey(String(args?.providerId ?? ""), String(args?.value ?? ""));
       scheduleSnapshotBroadcast();
       return null;
+    }
+
+    case "settings.getUnifiedState": {
+      const imageProviders = getProviders();
+      const providerLabelById = new Map(
+        imageProviders.map((p) => [p.id, t(p.labelKey)]),
+      );
+      const [llmProviders, comfyToken, comfyRecords] = await Promise.all([
+        listManagedLlmProviders(),
+        getComfyUiToken(),
+        listComfyWorkflowRecords(),
+      ]);
+
+      const allProviderIds = new Set<string>([
+        ...imageProviders.map((p) => p.id),
+        ...llmProviders.map((p) => p.id),
+      ]);
+      const providerKeys: Record<string, string> = {};
+      await Promise.all(
+        [...allProviderIds].map(async (pid) => {
+          providerKeys[pid] = await getUnifiedProviderApiKey(pid);
+        }),
+      );
+
+      const allImageModels = ModelManager.getAllModels()
+        .filter((m) => (m.providerId || m.provider).toLowerCase() !== "comfyui")
+        .map((m) => {
+          const pid = (m.providerId || m.provider).toLowerCase();
+          return {
+            id: m.id,
+            name: m.name,
+            provider: providerLabelById.get(pid) || m.provider,
+            providerId: pid,
+            hidden: ModelManager.isModelHidden(m.id),
+            editEnabled: m.capabilities.edit !== false,
+            generateEnabled: m.capabilities.generate !== false,
+            promptOptional: Boolean(m.capabilities.promptOptional),
+            hasChannels: Boolean(m.channels && m.channels.length > 1),
+          };
+        });
+
+      const promptOptConfig = getPromptOptimizationConfig();
+      const resolved = await resolveEffectivePromptOptimizationTarget(
+        promptOptConfig,
+      );
+
+      const result: UnifiedSettingsStateResult = {
+        providerKeys,
+        allImageModels,
+        comfyToken,
+        comfyRecords: serializeComfyRecords(comfyRecords),
+        llmProviders,
+        promptOptConfig,
+        promptOptResolved: {
+          ready: resolved.ok,
+          ...(resolved.ok
+            ? {
+                providerId: resolved.providerId,
+                providerName: resolved.providerName,
+                modelId: resolved.modelId,
+                keySource: resolved.keySource,
+              }
+            : {}),
+        },
+      };
+      return result;
+    }
+    case "settings.saveProviderApiKey": {
+      await saveUnifiedProviderApiKey(
+        String(args?.providerId ?? ""),
+        String(args?.value ?? ""),
+      );
+      scheduleSnapshotBroadcast();
+      return null;
+    }
+    case "settings.setLlmProviderEnabled": {
+      const pid = String(args?.providerId ?? "") as ConcreteLlmProviderId;
+      setLlmProviderEnabled(pid, Boolean(args?.enabled));
+      if (KEY_REUSABLE_LLM_PROVIDERS.has(pid)) {
+        ModelManager.handleProviderAvailabilityChange();
+      }
+      scheduleSnapshotBroadcast();
+      return null;
+    }
+    case "settings.saveLlmProviderBaseUrl": {
+      const pid = String(args?.providerId ?? "") as ConcreteLlmProviderId;
+      const saved = setLlmProviderBaseUrl(pid, String(args?.baseUrl ?? ""));
+      scheduleSnapshotBroadcast();
+      return { baseUrl: saved };
+    }
+    case "settings.setLlmModelEnabled": {
+      setLlmModelEnabled(
+        String(args?.providerId ?? "") as ConcreteLlmProviderId,
+        String(args?.modelId ?? ""),
+        Boolean(args?.enabled),
+      );
+      scheduleSnapshotBroadcast();
+      return null;
+    }
+    case "settings.addLlmModels": {
+      const pid = String(args?.providerId ?? "") as ConcreteLlmProviderId;
+      const rawModels: unknown[] = Array.isArray(args?.models)
+        ? (args.models as unknown[])
+        : [];
+      const sanitized = rawModels
+        .filter(
+          (
+            item: unknown,
+          ): item is { id: string; label?: string; supportsVision?: boolean } =>
+            typeof item === "object" &&
+            item !== null &&
+            typeof (item as { id?: unknown }).id === "string",
+        )
+        .map((item) => ({
+          id: item.id,
+          label: item.label ?? item.id,
+          supportsVision: item.supportsVision,
+        }));
+      const saved = addCustomLlmModels(pid, sanitized);
+      scheduleSnapshotBroadcast();
+      return saved;
+    }
+    case "settings.removeLlmModel": {
+      const pid = String(args?.providerId ?? "") as ConcreteLlmProviderId;
+      const saved = removeCustomLlmModel(pid, String(args?.modelId ?? ""));
+      scheduleSnapshotBroadcast();
+      return saved;
     }
 
     case "promptOpt.getState": {

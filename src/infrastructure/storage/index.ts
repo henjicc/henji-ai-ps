@@ -656,15 +656,270 @@ export async function getLlmApiKey(providerId: string): Promise<string | null> {
 export async function getEffectiveLlmApiKey(
   providerId: ConcreteLlmProviderId,
 ): Promise<{ apiKey: string | null; source: "dedicated" | "reused" | "none" }> {
+  if (KEY_REUSABLE_LLM_PROVIDERS.has(providerId)) {
+    const shared = (await getApiKey(providerId))?.trim();
+    if (shared) {
+      return { apiKey: shared, source: "reused" };
+    }
+    const legacyDedicated = (await getLlmApiKey(providerId))?.trim();
+    if (legacyDedicated) {
+      return { apiKey: legacyDedicated, source: "dedicated" };
+    }
+    return { apiKey: null, source: "none" };
+  }
   const dedicated = (await getLlmApiKey(providerId))?.trim();
   if (dedicated) {
     return { apiKey: dedicated, source: "dedicated" };
   }
-  if (KEY_REUSABLE_LLM_PROVIDERS.has(providerId)) {
-    const reused = (await getApiKey(providerId))?.trim();
-    if (reused) {
-      return { apiKey: reused, source: "reused" };
-    }
-  }
   return { apiKey: null, source: "none" };
+}
+
+/**
+ * Read a provider's unified API key (dual image+LLM providers share the single
+ * main key slot while transparently migrating any legacy dedicated LLM key).
+ */
+export async function getUnifiedProviderApiKey(
+  providerId: string,
+): Promise<string> {
+  const pid = providerId.trim().toLowerCase();
+  if (!pid) return "";
+  if (KEY_REUSABLE_LLM_PROVIDERS.has(pid as ConcreteLlmProviderId)) {
+    const main = (await getApiKey(pid))?.trim();
+    if (main) return main;
+    return (await getLlmApiKey(pid))?.trim() ?? "";
+  }
+  if (getProviderConfig(pid)) {
+    return (await getApiKey(pid))?.trim() ?? "";
+  }
+  return (await getLlmApiKey(pid))?.trim() ?? "";
+}
+
+/**
+ * Persist a provider's unified API key into secureStorage. For dual providers
+ * (volcengine / bailian), writes to the shared key slot and clears any legacy
+ * duplicate LLM key so one key governs both image and prompt-polish calls.
+ */
+export async function saveUnifiedProviderApiKey(
+  providerId: string,
+  key: string,
+): Promise<void> {
+  const pid = providerId.trim().toLowerCase();
+  if (!pid) return;
+  if (KEY_REUSABLE_LLM_PROVIDERS.has(pid as ConcreteLlmProviderId)) {
+    await saveApiKey(pid, key);
+    await saveLlmApiKey(pid, "");
+    return;
+  }
+  if (getProviderConfig(pid)) {
+    await saveApiKey(pid, key);
+    return;
+  }
+  await saveLlmApiKey(pid, key);
+}
+
+export function isLlmProviderEnabled(providerId: ConcreteLlmProviderId): boolean {
+  if (KEY_REUSABLE_LLM_PROVIDERS.has(providerId)) {
+    return isProviderEnabled(providerId);
+  }
+  const saved = local().getItem(`llm_provider_enabled_${providerId}`);
+  return saved === null ? true : saved === "true";
+}
+
+export function setLlmProviderEnabled(
+  providerId: ConcreteLlmProviderId,
+  enabled: boolean,
+): void {
+  if (KEY_REUSABLE_LLM_PROVIDERS.has(providerId)) {
+    setProviderEnabled(providerId, enabled);
+    return;
+  }
+  local().setItem(`llm_provider_enabled_${providerId}`, String(enabled));
+}
+
+const LLM_PROVIDER_BASE_URLS_KEY = "llm_provider_base_urls";
+
+function isStringRecord(value: unknown): value is Record<string, string> {
+  return (
+    isRecord(value) &&
+    Object.values(value).every((item) => typeof item === "string")
+  );
+}
+
+export function getLlmProviderBaseUrl(
+  providerId: ConcreteLlmProviderId,
+): string {
+  const map = readValidatedJson<Record<string, string>>(
+    LLM_PROVIDER_BASE_URLS_KEY,
+    isStringRecord,
+    () => ({}),
+  );
+  const direct = map[providerId];
+  if (typeof direct === "string") {
+    return normalizeLlmBaseUrl(direct) ?? "";
+  }
+  const legacyCfg = getPromptOptimizationConfig();
+  if (legacyCfg.providerId === providerId && legacyCfg.baseUrl) {
+    return legacyCfg.baseUrl;
+  }
+  return "";
+}
+
+export function setLlmProviderBaseUrl(
+  providerId: ConcreteLlmProviderId,
+  rawBaseUrl: string,
+): string {
+  const normalized = normalizeLlmBaseUrl(rawBaseUrl);
+  if (normalized === null) {
+    throw new Error(`Invalid LLM Base URL: ${rawBaseUrl}`);
+  }
+  const map = readValidatedJson<Record<string, string>>(
+    LLM_PROVIDER_BASE_URLS_KEY,
+    isStringRecord,
+    () => ({}),
+  );
+  if (normalized) {
+    map[providerId] = normalized;
+  } else {
+    delete map[providerId];
+  }
+  local().setItem(LLM_PROVIDER_BASE_URLS_KEY, JSON.stringify(map));
+
+  const cfg = getPromptOptimizationConfig();
+  if (cfg.providerId === providerId) {
+    savePromptOptimizationConfig({ baseUrl: normalized });
+  }
+  return normalized;
+}
+
+const LLM_DISABLED_MODELS_KEY = "llm_disabled_models";
+
+export function llmModelStorageKey(
+  providerId: ConcreteLlmProviderId,
+  modelId: string,
+): string {
+  return `${providerId}::${modelId.trim()}`;
+}
+
+export function getDisabledLlmModels(): string[] {
+  return readValidatedJson(LLM_DISABLED_MODELS_KEY, isStringArray, () => []);
+}
+
+export function isLlmModelEnabled(
+  providerId: ConcreteLlmProviderId,
+  modelId: string,
+): boolean {
+  const key = llmModelStorageKey(providerId, modelId);
+  return !getDisabledLlmModels().includes(key);
+}
+
+export function setLlmModelEnabled(
+  providerId: ConcreteLlmProviderId,
+  modelId: string,
+  enabled: boolean,
+): void {
+  const key = llmModelStorageKey(providerId, modelId);
+  const current = new Set(getDisabledLlmModels());
+  if (enabled) {
+    current.delete(key);
+  } else {
+    current.add(key);
+  }
+  local().setItem(LLM_DISABLED_MODELS_KEY, JSON.stringify([...current]));
+}
+
+export interface StoredCustomLlmModel {
+  id: string;
+  label: string;
+  supportsVision?: boolean;
+}
+
+const LLM_CUSTOM_MODELS_KEY = "llm_custom_models";
+
+function isStoredCustomLlmModelsMap(
+  value: unknown,
+): value is Record<string, StoredCustomLlmModel[]> {
+  if (!isRecord(value)) return false;
+  return Object.values(value).every(
+    (entry) =>
+      Array.isArray(entry) &&
+      entry.every(
+        (item) =>
+          isRecord(item) &&
+          typeof item.id === "string" &&
+          item.id.trim().length > 0 &&
+          typeof item.label === "string",
+      ),
+  );
+}
+
+export function getCustomLlmModels(
+  providerId: ConcreteLlmProviderId,
+): StoredCustomLlmModel[] {
+  const map = readValidatedJson<Record<string, StoredCustomLlmModel[]>>(
+    LLM_CUSTOM_MODELS_KEY,
+    isStoredCustomLlmModelsMap,
+    () => ({}),
+  );
+  const list = map[providerId] ?? [];
+  // Migrate any legacy single custom modelId into the provider's model list.
+  const legacyCfg = getPromptOptimizationConfig();
+  if (
+    providerId === "custom" &&
+    legacyCfg.providerId === "custom" &&
+    legacyCfg.modelId &&
+    !list.some((item) => item.id === legacyCfg.modelId)
+  ) {
+    return [
+      { id: legacyCfg.modelId, label: legacyCfg.modelId, supportsVision: true },
+      ...list,
+    ];
+  }
+  return list;
+}
+
+export function addCustomLlmModels(
+  providerId: ConcreteLlmProviderId,
+  additions: readonly StoredCustomLlmModel[],
+): StoredCustomLlmModel[] {
+  const map = readValidatedJson<Record<string, StoredCustomLlmModel[]>>(
+    LLM_CUSTOM_MODELS_KEY,
+    isStoredCustomLlmModelsMap,
+    () => ({}),
+  );
+  const existing = [...(map[providerId] ?? [])];
+  const seen = new Set(existing.map((item) => item.id.toLowerCase()));
+  for (const item of additions) {
+    const id = item.id.trim();
+    if (!id || seen.has(id.toLowerCase())) continue;
+    seen.add(id.toLowerCase());
+    existing.push({
+      id,
+      label: item.label.trim() || id,
+      ...(item.supportsVision !== undefined
+        ? { supportsVision: item.supportsVision }
+        : {}),
+    });
+  }
+  map[providerId] = existing;
+  local().setItem(LLM_CUSTOM_MODELS_KEY, JSON.stringify(map));
+  return existing;
+}
+
+export function removeCustomLlmModel(
+  providerId: ConcreteLlmProviderId,
+  modelId: string,
+): StoredCustomLlmModel[] {
+  const map = readValidatedJson<Record<string, StoredCustomLlmModel[]>>(
+    LLM_CUSTOM_MODELS_KEY,
+    isStoredCustomLlmModelsMap,
+    () => ({}),
+  );
+  const target = modelId.trim().toLowerCase();
+  const next = (map[providerId] ?? []).filter(
+    (item) => item.id.toLowerCase() !== target,
+  );
+  map[providerId] = next;
+  local().setItem(LLM_CUSTOM_MODELS_KEY, JSON.stringify(map));
+  setLlmModelEnabled(providerId, modelId, true);
+  return next;
 }

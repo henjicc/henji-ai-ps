@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   cancelPromptOptimization,
   ensureStreamReadableResponse,
+  listManagedLlmProviders,
   optimizePromptWithLlm,
   resolveEffectivePromptOptimizationTarget,
 } from "./llm-prompt-optimizer";
@@ -135,6 +136,67 @@ describe("resolveEffectivePromptOptimizationTarget", () => {
       reason: "missing_model",
       providerId: "custom",
     });
+  });
+
+  it("skips disabled LLM providers and disabled models in auto mode", async () => {
+    const autoConfig: PromptOptimizationConfig = {
+      providerId: "auto",
+      modelId: "",
+      baseUrl: "",
+      includeVisualContext: true,
+    };
+
+    const resolved = await resolveEffectivePromptOptimizationTarget(autoConfig, {
+      readDedicatedLlmKey: async (pid) =>
+        pid === "deepseek" ? "ds-key" : pid === "bigmodel" ? "bm-key" : null,
+      readMainApiKey: async () => null,
+      isLlmProviderEnabled: (pid) => pid !== "deepseek",
+      readDisabledModels: () => ["bigmodel::glm-5.3-flash"],
+      readCustomModels: () => [],
+      readProviderBaseUrl: () => "",
+    });
+
+    expect(resolved.ok).toBe(true);
+    if (resolved.ok) {
+      expect(resolved.providerId).toBe("bigmodel");
+      expect(resolved.modelId).toBe("glm-5v-turbo");
+    }
+  });
+
+  it("lists managed LLM providers merging preset and custom models with enabled state", async () => {
+    const list = await listManagedLlmProviders({
+      readLlmCredential: async (pid) =>
+        pid === "custom"
+          ? { apiKey: "custom-key", source: "dedicated" }
+          : { apiKey: null, source: "none" },
+      isLlmProviderEnabled: (pid) => pid !== "groq",
+      readProviderBaseUrl: (pid) =>
+        pid === "custom" ? "https://example.com/v1" : "",
+      readDisabledModels: () => ["deepseek::deepseek-v4-pro"],
+      readCustomModels: (pid) =>
+        pid === "custom"
+          ? [{ id: "gpt-4o-mini", label: "GPT-4o Mini", supportsVision: true }]
+          : [],
+    });
+
+    const custom = list.find((item) => item.id === "custom");
+    expect(custom?.hasKey).toBe(true);
+    expect(custom?.baseUrl).toBe("https://example.com/v1");
+    expect(custom?.models).toEqual([
+      {
+        id: "gpt-4o-mini",
+        label: "GPT-4o Mini",
+        supportsVision: true,
+        enabled: true,
+        removable: true,
+      },
+    ]);
+
+    const deepseek = list.find((item) => item.id === "deepseek");
+    expect(
+      deepseek?.models.find((m) => m.id === "deepseek-v4-pro")?.enabled,
+    ).toBe(false);
+    expect(list.find((item) => item.id === "groq")?.enabled).toBe(false);
   });
 });
 
