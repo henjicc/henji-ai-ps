@@ -55,26 +55,38 @@ function verifyLosslessRoundtrip(
   expect(detectImageMimeType(png)).toBe("image/png");
 
   const chunks = parsePngChunks(png);
-  expect(chunks.map((c) => c.type)).toEqual(["IHDR", "IDAT", "IEND"]);
+  const expectedTypes =
+    channels === 1
+      ? ["IHDR", "IDAT", "IEND"]
+      : ["IHDR", "sRGB", "IDAT", "IEND"];
+  expect(chunks.map((c) => c.type)).toEqual(expectedTypes);
   for (const chunk of chunks) {
     expect(chunk.storedCrc).toBe(chunk.computedCrc);
   }
+  if (channels !== 1) {
+    const srgbChunk = chunks.find((c) => c.type === "sRGB")!;
+    expect(Array.from(srgbChunk.data)).toEqual([0]);
+  }
+
+  const ihdrChunk = chunks.find((c) => c.type === "IHDR")!;
+  const idatChunk = chunks.find((c) => c.type === "IDAT")!;
+  const iendChunk = chunks.find((c) => c.type === "IEND")!;
 
   const ihdr = new DataView(
-    chunks[0].data.buffer,
-    chunks[0].data.byteOffset,
-    chunks[0].data.byteLength,
+    ihdrChunk.data.buffer,
+    ihdrChunk.data.byteOffset,
+    ihdrChunk.data.byteLength,
   );
   expect(ihdr.getUint32(0, false)).toBe(width);
   expect(ihdr.getUint32(4, false)).toBe(height);
-  expect(chunks[0].data[8]).toBe(8);
-  expect(chunks[0].data[9]).toBe(channels === 1 ? 0 : channels === 3 ? 2 : 6);
-  expect(chunks[0].data[10]).toBe(0);
-  expect(chunks[0].data[11]).toBe(0);
-  expect(chunks[0].data[12]).toBe(0);
+  expect(ihdrChunk.data[8]).toBe(8);
+  expect(ihdrChunk.data[9]).toBe(channels === 1 ? 0 : channels === 3 ? 2 : 6);
+  expect(ihdrChunk.data[10]).toBe(0);
+  expect(ihdrChunk.data[11]).toBe(0);
+  expect(ihdrChunk.data[12]).toBe(0);
 
   // Decompress zlib IDAT with Node's standard zlib (validates zlib header, deflate blocks, and Adler-32!)
-  const inflated = new Uint8Array(inflateSync(chunks[1].data));
+  const inflated = new Uint8Array(inflateSync(idatChunk.data));
   const rowStride = width * channels;
   expect(inflated.byteLength).toBe(height * (rowStride + 1));
 
@@ -89,7 +101,7 @@ function verifyLosslessRoundtrip(
     expect(rowSlice).toEqual(expectedSlice);
   }
 
-  expect(chunks[2].data.byteLength).toBe(0);
+  expect(iendChunk.data.byteLength).toBe(0);
 }
 
 describe("pure TS PNG encoder & base64 helpers", () => {
@@ -186,13 +198,18 @@ describe("pure TS PNG encoder & base64 helpers", () => {
       expect(compressed.byteLength).toBeLessThan(stored.byteLength);
 
       const chunks = parsePngChunks(compressed);
-      expect(chunks.map((c) => c.type)).toEqual(["IHDR", "IDAT", "IEND"]);
+      expect(chunks.map((c) => c.type)).toEqual(
+        channels === 1
+          ? ["IHDR", "IDAT", "IEND"]
+          : ["IHDR", "sRGB", "IDAT", "IEND"],
+      );
       for (const chunk of chunks) {
         expect(chunk.storedCrc).toBe(chunk.computedCrc);
       }
 
       // Unfilter Sub scanlines after zlib decompression and verify bit-exact equality
-      const inflated = new Uint8Array(inflateSync(chunks[1].data));
+      const idatChunk = chunks.find((c) => c.type === "IDAT")!;
+      const inflated = new Uint8Array(inflateSync(idatChunk.data));
       const rowStride = width * channels;
       const restored = new Uint8Array(width * height * channels);
       for (let y = 0; y < height; y += 1) {

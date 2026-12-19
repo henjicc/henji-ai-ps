@@ -1,4 +1,4 @@
-import { app, core, action, fs, formats, imaging } from "../host";
+import { app, core, action, constants, fs, formats, imaging } from "../host";
 import { assertBatchPlaySucceeded } from "../batch-play/result";
 import {
   assertDocumentMatchesSnapshot,
@@ -752,6 +752,30 @@ async function captureFromStencilLayer(
             });
           }
           await doc.flatten();
+          try {
+            if (typeof (doc as any).changeMode === "function" && constants?.ChangeMode?.RGB !== undefined) {
+              await (doc as any).changeMode(constants.ChangeMode.RGB);
+            }
+            if (constants?.BitsPerChannelType?.EIGHT !== undefined && "bitsPerChannel" in (doc as any)) {
+              (doc as any).bitsPerChannel = constants.BitsPerChannelType.EIGHT;
+            }
+            if (
+              typeof (doc as any).convertProfile === "function" &&
+              constants?.Intent?.RELATIVECOLORIMETRIC !== undefined
+            ) {
+              await (doc as any).convertProfile(
+                STANDARD_SRGB_PROFILE,
+                constants.Intent.RELATIVECOLORIMETRIC,
+                true,
+                true,
+              );
+            }
+          } catch (profileErr) {
+            console.warn(
+              "[Erase] Legacy sRGB conversion skipped:",
+              profileErr,
+            );
+          }
           await saveCompositeToFile(imageFile, "jpg");
 
           if (suspensionID !== null && hostControl) {

@@ -26,6 +26,24 @@ export function crc32(bytes: Uint8Array, start = 0, length = bytes.length - star
   return (crc ^ 0xffffffff) >>> 0;
 }
 
+// 13-byte PNG `sRGB` chunk (rendering intent 0 = Perceptual) for RGB/RGBA outputs.
+// Omitted for 1-channel grayscale masks so Photoshop treats them as neutral grayscale.
+const PNG_SRGB_CHUNK = (() => {
+  const chunk = new Uint8Array(13);
+  chunk[3] = 1;
+  chunk[4] = 0x73; // 's'
+  chunk[5] = 0x52; // 'R'
+  chunk[6] = 0x47; // 'G'
+  chunk[7] = 0x42; // 'B'
+  chunk[8] = 0x00; // Perceptual
+  const checksum = crc32(chunk, 4, 5);
+  chunk[9] = (checksum >>> 24) & 0xff;
+  chunk[10] = (checksum >>> 16) & 0xff;
+  chunk[11] = (checksum >>> 8) & 0xff;
+  chunk[12] = checksum & 0xff;
+  return chunk;
+})();
+
 function writeU32BE(out: Uint8Array, offset: number, value: number): void {
   out[offset] = (value >>> 24) & 0xff;
   out[offset + 1] = (value >>> 16) & 0xff;
@@ -90,7 +108,9 @@ export function encodePng(
   const blockCount = Math.max(1, Math.ceil(rawLen / MAX_DEFLATE_BLOCK));
   const zlibLen = 2 + rawLen + blockCount * 5 + 4;
 
-  const totalLen = 8 + (12 + 13) + (12 + zlibLen) + 12;
+  const includeSrgb = channels === 3 || channels === 4;
+  const srgbLen = includeSrgb ? PNG_SRGB_CHUNK.byteLength : 0;
+  const totalLen = 8 + (12 + 13) + srgbLen + (12 + zlibLen) + 12;
   const out = new Uint8Array(totalLen);
   let pos = 0;
 
@@ -111,6 +131,12 @@ export function encodePng(
   pos += 13;
   writeU32BE(out, pos, crc32(out, ihdrTypeStart, 4 + 13));
   pos += 4;
+
+  // 2b. sRGB chunk for RGB/RGBA outputs so wide-gamut Photoshop documents preserve colors
+  if (includeSrgb) {
+    out.set(PNG_SRGB_CHUNK, pos);
+    pos += srgbLen;
+  }
 
   // 3. IDAT chunk (zlib header + stored deflate blocks + Adler-32)
   const idatTypeStart = pos + 4;
@@ -241,7 +267,9 @@ export function encodeCompressedPng(
   }
 
   const compressed = zlibSync(filtered, { level });
-  const totalLen = 8 + (12 + 13) + (12 + compressed.byteLength) + 12;
+  const includeSrgb = channels === 3 || channels === 4;
+  const srgbLen = includeSrgb ? PNG_SRGB_CHUNK.byteLength : 0;
+  const totalLen = 8 + (12 + 13) + srgbLen + (12 + compressed.byteLength) + 12;
   const out = new Uint8Array(totalLen);
   let pos = 0;
 
@@ -260,6 +288,11 @@ export function encodeCompressedPng(
   pos += 13;
   writeU32BE(out, pos, crc32(out, ihdrTypeStart, 4 + 13));
   pos += 4;
+
+  if (includeSrgb) {
+    out.set(PNG_SRGB_CHUNK, pos);
+    pos += srgbLen;
+  }
 
   const idatTypeStart = pos + 4;
   pos = writeChunkHeader(out, pos, "IDAT", compressed.byteLength);

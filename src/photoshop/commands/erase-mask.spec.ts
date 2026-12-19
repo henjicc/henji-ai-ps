@@ -60,6 +60,9 @@ const mocks = vi.hoisted(() => {
     crop: vi.fn(async () => undefined),
     resizeImage: vi.fn(async () => undefined),
     flatten: vi.fn(async () => undefined),
+    changeMode: vi.fn(async () => undefined),
+    convertProfile: vi.fn(async () => undefined),
+    bitsPerChannel: 8,
   };
   const documentB = {
     id: 8,
@@ -104,6 +107,11 @@ vi.mock("../host", () => ({
   app: mocks.appMock,
   core: { executeAsModal: mocks.executeAsModal },
   action: { batchPlay: mocks.batchPlay },
+  constants: {
+    ChangeMode: { RGB: "RGB" },
+    BitsPerChannelType: { EIGHT: 8 },
+    Intent: { RELATIVECOLORIMETRIC: "relativeColorimetric" },
+  },
   imaging: mocks.imaging,
   fs: {
     getTemporaryFolder: vi.fn(async () => ({

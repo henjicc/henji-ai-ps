@@ -7,6 +7,7 @@
 
 import { Unzlib } from "fflate";
 import { base64ToUint8Array } from "../../infrastructure/comfyui/png-encoder";
+import { ensureSrgbColorTag } from "./srgb-tagging";
 import { isSvgBytes, MAX_SVG_BYTES, sanitizeSvgBytes } from "./svg-sanitize";
 
 const PNG_ALPHA_OPAQUE_THRESHOLD = 252;
@@ -626,8 +627,10 @@ export function chooseFitModeForMedia(
 }
 
 /**
- * Inspect bytes and, if the payload is SVG, sanitize it in-place and return
- * the safe sanitized bytes + normalized dimensions.
+ * Inspect bytes and prepare them safely for Photoshop placement:
+ * - SVG payloads are sanitized in-place with normalized dimensions.
+ * - Untagged raster PNG/JPEG/WebP payloads receive a lossless sRGB color tag
+ *   so wide-gamut / CMYK documents perform accurate ACE color conversion.
  */
 export function prepareMediaBytesForPlacement(
   rawBytes: Uint8Array,
@@ -635,7 +638,10 @@ export function prepareMediaBytesForPlacement(
 ): { bytes: Uint8Array; media: InspectedImageMedia } {
   const inspected = inspectImageBytes(rawBytes, mimeHint);
   if (!inspected.isVector) {
-    return { bytes: rawBytes, media: inspected };
+    return {
+      bytes: ensureSrgbColorTag(rawBytes, inspected.format),
+      media: inspected,
+    };
   }
   const sanitized = sanitizeSvgBytes(rawBytes);
   return {

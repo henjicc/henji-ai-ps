@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { encodePng } from "../../infrastructure/comfyui/png-encoder";
+import { encodeJpeg } from "../../shared/utils/jpeg-encoder";
 import {
   chooseFitModeForMedia,
   inspectImageBytes,
@@ -148,5 +149,15 @@ describe("image-inspection", () => {
     expect(mixed).not.toBeNull();
     expect(new TextDecoder().decode(mixed!.bytes)).toContain('fill="#ff0000"');
     expect(new TextDecoder().decode(mixed!.bytes)).toContain('width="100%"');
+  });
+
+  it("tags untagged JPEG placement bytes with sRGB ICC profile without re-encoding", () => {
+    const rawJpeg = encodeJpeg(new Uint8Array(8 * 8 * 3).fill(128), 8, 8, 90, 3);
+    const prepared = prepareMediaBytesForPlacement(rawJpeg, "image/jpeg");
+    expect(prepared.media.format).toBe("jpeg");
+    expect(prepared.bytes.byteLength).toBeGreaterThan(rawJpeg.byteLength);
+    expect(
+      new TextDecoder("latin1").decode(prepared.bytes.subarray(0, 64)),
+    ).toContain("ICC_PROFILE");
   });
 });
