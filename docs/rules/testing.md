@@ -55,6 +55,7 @@
 - 构建成功或热更新连接数不等于 Photoshop 面板加载成功；宿主是否生效需单独验证。不得自动启动、停止或重载用户的 Photoshop / UXP Developer Tool。
 - `pnpm dev`、`pnpm build`、`pnpm ccx`、`pnpm zip` 共用 `dist`，禁止手改生成文件。不要为普通验证随意打包；必须验证打包时，结束后立即执行 `pnpm build`，或恢复已确认的 `pnpm dev` 调试方式，并明确告知 `dist` 曾被临时覆盖。恢复构建时也必须避免并发写入。
 - 纯规则、文档、注释、只改测试且不影响运行环境，或没有长期服务时跳过。涉及真实数据、费用或额外权限时按既有授权边界处理。
+- **桌面安装与模型管家（`installer/`）改动后自动重启**：每次修改 `installer/` 的 Go 代码、UI、图标或内置工作流模板并验证通过后，**直接主动执行**「结束旧 `henji-ai-ps-installer-*` 进程 → 重新编译 `installer/build/henji-ai-ps-installer-windows-amd64.exe` → 通过 `desktop-commander` MCP（切到 `installer/` 工作目录）拉起最新单实例窗口」，不再在回复里反问用户“要不要帮你启动”。严禁同时保留多个安装器窗口，也严禁用内置 `run_command` 拉起 GUI 窗口。
 
 最终回复按实际情况简述构建或监听是否更新、是否需要用户重载，以及尚未验证的宿主行为。纯文档任务说明无需启动或重启即可，不强制输出固定服务状态模板。
 
