@@ -10,6 +10,7 @@ import (
 	"github.com/egoist/mygo"
 	mui "github.com/egoist/mygo/ui"
 
+	"github.com/henjicc/henji-ai-ps/installer/internal/comfydetect"
 	"github.com/henjicc/henji-ai-ps/installer/internal/devsource"
 	"github.com/henjicc/henji-ai-ps/installer/internal/psdeploy"
 	"github.com/henjicc/henji-ai-ps/installer/internal/psdetect"
@@ -19,6 +20,7 @@ import (
 func main() {
 	applyOpsPath := flag.String("apply-ps-ops", "", "internal elevated PS deployment plan JSON")
 	probePSPath := flag.String("probe-ps", "", "probe a Photoshop path or portable folder and print JSON")
+	probeComfyPath := flag.String("probe-comfy", "", "probe a ComfyUI path (or 'auto') and print JSON")
 	flag.Parse()
 
 	if *applyOpsPath != "" {
@@ -26,6 +28,9 @@ func main() {
 	}
 	if *probePSPath != "" {
 		os.Exit(runProbePS(*probePSPath))
+	}
+	if *probeComfyPath != "" {
+		os.Exit(runProbeComfy(*probeComfyPath))
 	}
 
 	devCfg := devsource.Load()
@@ -102,5 +107,21 @@ func runProbePS(target string) int {
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetIndent("", "  ")
 	_ = enc.Encode(inst)
+	return 0
+}
+
+func runProbeComfy(target string) int {
+	enc := json.NewEncoder(os.Stdout)
+	enc.SetIndent("", "  ")
+	if target == "auto" {
+		_ = enc.Encode(comfydetect.DiscoverCommon(""))
+		return 0
+	}
+	root, ok := comfydetect.ResolveComfyRoot(target)
+	if !ok {
+		fmt.Fprintf(os.Stderr, "probe comfy failed: not a ComfyUI directory\n")
+		return 1
+	}
+	_ = enc.Encode(comfydetect.Inspect(root, ""))
 	return 0
 }

@@ -15,22 +15,36 @@ const (
 	DefaultEndpoint    = "http://127.0.0.1:8188"
 )
 
+// RunningComfy describes a live ComfyUI process discovered from the OS process table.
+type RunningComfy struct {
+	PID             uint32 `json:"pid"`
+	RootDir         string `json:"rootDir"`
+	Endpoint        string `json:"endpoint"`
+	Port            int    `json:"port"`
+	CommandLine     string `json:"commandLine"`
+	BridgeAvailable bool   `json:"bridgeAvailable"`
+	LiveVersion     string `json:"liveVersion,omitempty"`
+}
+
 // ComfyInstance represents a discovered or user-selected ComfyUI installation.
 type ComfyInstance struct {
-	RootDir          string `json:"rootDir"`
-	Kind             string `json:"kind"`
-	Version          string `json:"version"`
-	CustomNodesDir   string `json:"customNodesDir"`
-	ModelsDir        string `json:"modelsDir"`
-	ExtraPathsFile   string `json:"extraPathsFile"`
-	WorkflowStoreDir string `json:"workflowStoreDir"`
-	HenjiccDir       string `json:"henjiccDir"`
-	HenjiccInstalled bool   `json:"henjiccInstalled"`
-	HenjiccVersion   string `json:"henjiccVersion"`
-	HenjiccHasGit    bool   `json:"henjiccHasGit"`
-	Endpoint         string `json:"endpoint"`
-	Running          bool   `json:"running"`
-	BridgeAvailable  bool   `json:"bridgeAvailable"`
+	RootDir          string              `json:"rootDir"`
+	Kind             string              `json:"kind"`
+	Version          string              `json:"version"`
+	CustomNodesDir   string              `json:"customNodesDir"`
+	ModelsDir        string              `json:"modelsDir"`
+	ExtraPathsFile   string              `json:"extraPathsFile"`
+	WorkflowStoreDir string              `json:"workflowStoreDir"`
+	HenjiccDir       string              `json:"henjiccDir"`
+	HenjiccInstalled bool                `json:"henjiccInstalled"`
+	HenjiccVersion   string              `json:"henjiccVersion"`
+	HenjiccHasGit    bool                `json:"henjiccHasGit"`
+	Endpoint         string              `json:"endpoint"`
+	EndpointSource   string              `json:"endpointSource,omitempty"` // "运行进程" | "启动脚本" | "桌面配置" | "手动配置" | "默认"
+	Running          bool                `json:"running"`
+	BridgeAvailable  bool                `json:"bridgeAvailable"`
+	Launchers        []LauncherCandidate `json:"launchers,omitempty"`
+	SelectedLauncher string              `json:"selectedLauncher,omitempty"`
 }
 
 // ResolveComfyRoot normalizes an arbitrary folder or launcher path into the
@@ -94,15 +108,17 @@ func InitSandboxRoot(dir string) (string, error) {
 }
 
 // Inspect reads directory layout, ComfyUI version, ComfyUI-Henjicc state (.git
-// protection included), and probes endpoint connectivity.
-func Inspect(rootDir, endpoint string) ComfyInstance {
+// protection included), discovered launchers, and resolves the live or configured endpoint.
+// Pass explicitEndpoint="" to allow automatic detection from live processes & launch scripts.
+func Inspect(rootDir, explicitEndpoint string) ComfyInstance {
+	return InspectWithPreference(rootDir, explicitEndpoint, "")
+}
+
+// InspectWithPreference inspects rootDir while honoring an optional saved launcher path.
+func InspectWithPreference(rootDir, explicitEndpoint, preferredLauncher string) ComfyInstance {
 	absRoot, err := filepath.Abs(rootDir)
 	if err != nil {
 		absRoot = rootDir
-	}
-	ep := strings.TrimRight(strings.TrimSpace(endpoint), "/")
-	if ep == "" {
-		ep = DefaultEndpoint
 	}
 
 	customNodes := filepath.Join(absRoot, "custom_nodes")
@@ -119,7 +135,97 @@ func Inspect(rootDir, endpoint string) ComfyInstance {
 	}
 
 	comfyVer := readComfyVersion(absRoot)
-	running, bridgeOK, liveVer := ProbeEndpoint(ep)
+	launchers := DiscoverLaunchers(absRoot)
+
+	// Merge saved custom launcher if user chose one outside automatic scan.
+	selectedLauncher := ""
+	if pref := strings.TrimSpace(preferredLauncher); pref != "" && fileExists(pref) {
+		foundInList := false
+		for _, l := range launchers {
+			if samePath(l.Path, pref) {
+				selectedLauncher = l.Path
+				foundInList = true
+				break
+			}
+		}
+		if !foundInList {
+			custom := BuildCustomLauncher(pref)
+			launchers = append([]LauncherCandidate{custom}, launchers...)
+			selectedLauncher = custom.Path
+		}
+	}
+	if selectedLauncher == "" && len(launchers) > 0 {
+		selectedLauncher = launchers[0].Path
+	}
+
+	// Resolve endpoint in priority order:
+	// 1. Live running ComfyUI process whose root matches absRoot
+	// 2. Explicit user-supplied endpoint (when testing or saved manually)
+	// 3. Port parsed from selected / highest-ranked launcher script
+	// 4. Desktop config.json port if absRoot matches Desktop basePath
+	// 5. Fallback default http://127.0.0.1:8188
+	var (
+		ep             string
+		epSource       string
+		running        bool
+		bridgeOK       bool
+		liveVer        string
+		matchedProcess bool
+	)
+
+	trimmedExplicit := strings.TrimRight(strings.TrimSpace(explicitEndpoint), "/")
+
+	for _, proc := range DiscoverRunning() {
+		if samePath(proc.RootDir, absRoot) {
+			matchedProcess = true
+			if proc.Endpoint != "" {
+				ep = proc.Endpoint
+				epSource = "运行进程"
+				running, bridgeOK, liveVer = ProbeEndpoint(ep)
+				if !running && proc.BridgeAvailable {
+					running = true
+					bridgeOK = true
+					liveVer = proc.LiveVersion
+				}
+			}
+			break
+		}
+	}
+
+	if !matchedProcess || !running {
+		if trimmedExplicit != "" {
+			r, b, v := ProbeEndpoint(trimmedExplicit)
+			if r || ep == "" {
+				ep = trimmedExplicit
+				epSource = "手动配置"
+				running, bridgeOK, liveVer = r, b, v
+			}
+		}
+		if !running {
+			// Try selected launcher's parsed port first, then other launchers.
+			if candEP := endpointFromLaunchers(launchers, selectedLauncher); candEP != "" {
+				r, b, v := ProbeEndpoint(candEP)
+				if r || trimmedExplicit == "" {
+					ep = candEP
+					epSource = "启动脚本"
+					running, bridgeOK, liveVer = r, b, v
+				}
+			}
+		}
+		if !running && ep == "" {
+			if cfgBase, cfgPort := ReadComfyDesktopConfig(); cfgPort > 0 && samePath(cfgBase, absRoot) {
+				ep = FormatEndpoint("127.0.0.1", cfgPort)
+				epSource = "桌面配置"
+				running, bridgeOK, liveVer = ProbeEndpoint(ep)
+			}
+		}
+		if ep == "" {
+			ep = DefaultEndpoint
+			epSource = "默认"
+			running, bridgeOK, liveVer = ProbeEndpoint(ep)
+		}
+	}
+
 	if comfyVer == "" && liveVer != "" {
 		comfyVer = liveVer
 	}
@@ -137,13 +243,63 @@ func Inspect(rootDir, endpoint string) ComfyInstance {
 		HenjiccVersion:   henjiccVer,
 		HenjiccHasGit:    henjiccHasGit,
 		Endpoint:         ep,
+		EndpointSource:   epSource,
 		Running:          running,
 		BridgeAvailable:  bridgeOK,
+		Launchers:        launchers,
+		SelectedLauncher: selectedLauncher,
 	}
 }
 
-// DiscoverCommon checks standard desktop/portable/user ComfyUI installation directories.
-func DiscoverCommon(endpoint string) []ComfyInstance {
+func endpointFromLaunchers(launchers []LauncherCandidate, selectedPath string) string {
+	for _, l := range launchers {
+		if selectedPath != "" && samePath(l.Path, selectedPath) && l.Port > 0 {
+			return FormatEndpoint(l.Host, l.Port)
+		}
+	}
+	for _, l := range launchers {
+		if l.Port > 0 {
+			return FormatEndpoint(l.Host, l.Port)
+		}
+	}
+	return ""
+}
+
+// DiscoverCommon checks live running ComfyUI processes first, then Desktop config.json,
+// then standard desktop/portable/user ComfyUI installation directories.
+func DiscoverCommon(preferredRoot string) []ComfyInstance {
+	seen := make(map[string]bool)
+	var out []ComfyInstance
+
+	addRoot := func(raw string) {
+		root, ok := ResolveComfyRoot(raw)
+		if !ok {
+			return
+		}
+		key := strings.ToLower(filepath.Clean(root))
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		out = append(out, Inspect(root, ""))
+	}
+
+	// Priority 1: Live running ComfyUI instances on any drive/port.
+	for _, proc := range DiscoverRunning() {
+		addRoot(proc.RootDir)
+	}
+
+	// Priority 2: User's previously selected root (if still valid).
+	if strings.TrimSpace(preferredRoot) != "" {
+		addRoot(preferredRoot)
+	}
+
+	// Priority 3: Official ComfyUI Desktop config.json basePath.
+	if cfgBase, _ := ReadComfyDesktopConfig(); cfgBase != "" {
+		addRoot(cfgBase)
+	}
+
+	// Priority 4: Common installation directories.
 	var rawPaths []string
 	if localApp := os.Getenv("LOCALAPPDATA"); localApp != "" {
 		rawPaths = append(rawPaths,
@@ -163,20 +319,8 @@ func DiscoverCommon(endpoint string) []ComfyInstance {
 		`D:\ComfyUI`,
 		`D:\ComfyUI_windows_portable`,
 	)
-
-	seen := make(map[string]bool)
-	var out []ComfyInstance
 	for _, p := range rawPaths {
-		root, ok := ResolveComfyRoot(p)
-		if !ok {
-			continue
-		}
-		key := strings.ToLower(filepath.Clean(root))
-		if seen[key] {
-			continue
-		}
-		seen[key] = true
-		out = append(out, Inspect(root, endpoint))
+		addRoot(p)
 	}
 	return out
 }
@@ -187,7 +331,7 @@ func ProbeEndpoint(endpoint string) (running bool, bridgeAvailable bool, comfyVe
 	if ep == "" {
 		return false, false, ""
 	}
-	client := &http.Client{Timeout: 1500 * time.Millisecond}
+	client := &http.Client{Timeout: 1200 * time.Millisecond}
 
 	if resp, err := client.Get(ep + "/henjicc/ps/capabilities"); err == nil {
 		defer resp.Body.Close()
@@ -225,7 +369,6 @@ func isComfyRoot(dir string) bool {
 	if fileExists(filepath.Join(dir, "main.py")) && (dirExists(filepath.Join(dir, "comfy")) || dirExists(filepath.Join(dir, "custom_nodes"))) {
 		return true
 	}
-	// Sandbox or minimal custom ComfyUI dir with both custom_nodes and models.
 	return dirExists(filepath.Join(dir, "custom_nodes")) && dirExists(filepath.Join(dir, "models"))
 }
 
@@ -233,7 +376,7 @@ func inferComfyKind(root string) string {
 	low := strings.ToLower(filepath.ToSlash(root))
 	switch {
 	case strings.Contains(low, "sandbox") || !fileExists(filepath.Join(root, "main.py")):
-		return "沙箱测试目录"
+		return "模拟测试目录"
 	case strings.Contains(low, "comfyorgcomfyui-electron") || strings.Contains(low, "/resources/comfyui"):
 		return "ComfyUI Desktop"
 	case dirExists(filepath.Join(filepath.Dir(root), "python_embeded")):

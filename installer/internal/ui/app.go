@@ -21,6 +21,7 @@ import (
 	"github.com/henjicc/henji-ai-ps/installer/internal/matcher"
 	"github.com/henjicc/henji-ai-ps/installer/internal/psdeploy"
 	"github.com/henjicc/henji-ai-ps/installer/internal/psdetect"
+	"github.com/henjicc/henji-ai-ps/installer/internal/userprefs"
 )
 
 const (
@@ -49,10 +50,13 @@ type App struct {
 	Win     *mygo.Window
 	DevCfg  devsource.Config
 	Payload psdeploy.PayloadSource
+	Prefs   userprefs.Prefs
+	NoPrefs bool
 
-	ActiveTab *mui.Signal[string] // "ps" | "comfy" | "models"
-	QueueOpen *mui.Signal[bool]
-	DropHot   *mui.Signal[bool]
+	ActiveTab     *mui.Signal[string] // "ps" | "comfy" | "models"
+	QueueOpen     *mui.Signal[bool]
+	DevDialogOpen *mui.Signal[bool]
+	DropHot       *mui.Signal[bool]
 
 	// Module A: Photoshop Plugin
 	PsInstances     *mui.Signal[[]psdetect.PSInstance]
@@ -67,8 +71,10 @@ type App struct {
 	// Module B: ComfyUI Connection & Extension
 	ComfyInstance     *mui.Signal[*comfydetect.ComfyInstance]
 	ComfyEndpoint     *mui.Signal[string]
+	ComfyLauncherPick *mui.Signal[string]
 	ComfyMountedDirs  *mui.Signal[[]comfyext.MountedModelDir]
 	ComfyBusy         *mui.Signal[bool]
+	ComfyLaunching    *mui.Signal[bool]
 	ComfyStatusMsg    *mui.Signal[string]
 	AllowOverwriteGit *mui.Signal[bool]
 
@@ -110,11 +116,19 @@ func NewApp(devCfg devsource.Config, payload psdeploy.PayloadSource, skipAutoSca
 		firstWfID = m.Workflows[0].ID
 	}
 
+	var prefs userprefs.Prefs
+	if !skipAutoScan {
+		prefs = userprefs.Load()
+	}
+
 	app := &App{
 		DevCfg:            devCfg,
 		Payload:           payload,
+		Prefs:             prefs,
+		NoPrefs:           skipAutoScan,
 		ActiveTab:         mui.NewSignal("ps"),
 		QueueOpen:         mui.NewSignal(false),
+		DevDialogOpen:     mui.NewSignal(false),
 		DropHot:           mui.NewSignal(false),
 		PsInstances:       mui.NewSignalFunc[[]psdetect.PSInstance](nil, nil),
 		PsPreflight:       mui.NewSignal(psdetect.PreflightEnv{WebView2Available: true}),
@@ -126,8 +140,10 @@ func NewApp(devCfg devsource.Config, payload psdeploy.PayloadSource, skipAutoSca
 		UninstallTarget:   mui.NewSignal(psdetect.PSInstance{}),
 		ComfyInstance:     mui.NewSignal[*comfydetect.ComfyInstance](nil),
 		ComfyEndpoint:     mui.NewSignal(comfydetect.DefaultEndpoint),
+		ComfyLauncherPick: mui.NewSignal(""),
 		ComfyMountedDirs:  mui.NewSignalFunc[[]comfyext.MountedModelDir](nil, nil),
 		ComfyBusy:         mui.NewSignal(false),
+		ComfyLaunching:    mui.NewSignal(false),
 		ComfyStatusMsg:    mui.NewSignal(""),
 		AllowOverwriteGit: mui.NewSignal(false),
 		ManifestData:      m,
@@ -158,32 +174,54 @@ func (a *App) RefreshPS() {
 }
 
 func (a *App) AutoDetectComfy() {
-	found := comfydetect.DiscoverCommon(a.ComfyEndpoint.Peek())
+	found := comfydetect.DiscoverCommon(a.Prefs.ComfyRoot)
 	if len(found) > 0 {
-		inst := found[0]
-		a.SetComfyInstance(&inst)
+		root := found[0].RootDir
+		inst := comfydetect.InspectWithPreference(root, a.Prefs.EndpointFor(root), a.Prefs.LauncherFor(root))
+		a.SetComfyInstance(&inst, false)
 		return
 	}
 	a.RefreshWorkflowMatches()
 }
 
-func (a *App) SetComfyInstance(inst *comfydetect.ComfyInstance) {
+func (a *App) SetComfyInstance(inst *comfydetect.ComfyInstance, persist bool) {
 	a.ComfyInstance.Set(inst)
 	if inst != nil {
 		if inst.Endpoint != "" {
 			a.ComfyEndpoint.Set(inst.Endpoint)
 		}
+		a.ComfyLauncherPick.Set(launcherLabelForPath(inst.Launchers, inst.SelectedLauncher))
 		if dirs, err := comfyext.ListMountedModelDirs(inst.ExtraPathsFile); err == nil {
 			a.ComfyMountedDirs.Set(dirs)
 		} else {
 			a.ComfyMountedDirs.Set(nil)
 		}
 		a.PublishedWfs.Set(bridge.ListPublishedIDs(inst.WorkflowStoreDir))
+		if persist && !a.NoPrefs {
+			a.Prefs.ComfyRoot = inst.RootDir
+			if inst.SelectedLauncher != "" {
+				a.Prefs.SetLauncherFor(inst.RootDir, inst.SelectedLauncher)
+			}
+			_ = userprefs.Save(a.Prefs)
+		}
 	} else {
+		a.ComfyLauncherPick.Set("")
 		a.ComfyMountedDirs.Set(nil)
 		a.PublishedWfs.Set(map[string]bool{})
 	}
 	a.RefreshWorkflowMatches()
+}
+
+func launcherLabelForPath(launchers []comfydetect.LauncherCandidate, target string) string {
+	for _, l := range launchers {
+		if strings.EqualFold(filepath.Clean(l.Path), filepath.Clean(target)) {
+			return l.Label
+		}
+	}
+	if len(launchers) > 0 {
+		return launchers[0].Label
+	}
+	return ""
 }
 
 func (a *App) RefreshWorkflowMatches() {
@@ -245,13 +283,14 @@ func (a *App) View() {
 
 	a.renderUninstallDialog(c)
 	a.renderDownloadQueueDialog(c)
+	a.renderDevSourceDialog(c)
 	mui.ToastViewport(func(v mui.Element) {})
 }
 
 func (a *App) renderRail(c *mui.Context) {
 	bar := c.TitleBar()
 	mui.Column().Style(StRail).Children(func() {
-		// Unified 48px draggable Brand Header (single brand block, flush with right header seam)
+		// Unified 48px draggable Brand Header
 		mui.Row().DragWindow().Style(s.Dynamic(func() s.Attr {
 			b := bar.Get()
 			h := max(b.Height, TopBarHeight)
@@ -303,6 +342,9 @@ func (a *App) renderRail(c *mui.Context) {
 					inst := a.ComfyInstance.Get()
 					if inst == nil {
 						return "", ColTextSubtle
+					}
+					if inst.Running && inst.BridgeAvailable {
+						return "运行中", ColSuccess
 					}
 					if inst.HenjiccHasGit {
 						return "Git", ColWarning
@@ -356,8 +398,12 @@ func (a *App) renderRail(c *mui.Context) {
 				mui.Row().Style(s.Width(s.Fill), s.Padding(0, 4), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
 					mui.Text("v" + AppVersion).Style(StMeta)
 					if a.DevCfg.Enabled {
-						mui.Row().Style(s.Align(s.Center), s.Gap(5)).
-							Tooltip("已启用本地开发源：插件与节点优先读取本机开发目录").
+						mui.Row().Style(
+							s.Align(s.Center), s.Gap(5), s.Padding(2, 6), s.Radius(4),
+							s.Cursor(s.CursorPointer), s.Hover(s.Background(ColSubtleFill)),
+						).
+							Tooltip("点击查看本地开发源配置或初始化模拟 ComfyUI 目录").
+							OnClick(func() { a.DevDialogOpen.Set(true) }).
 							Children(func() {
 								renderDot(ColWarning)
 								mui.Text("开发源").Style(s.FontSize(11), s.TextColor(ColTextMuted))
@@ -365,6 +411,45 @@ func (a *App) renderRail(c *mui.Context) {
 					}
 				})
 			})
+		})
+	})
+}
+
+func (a *App) renderDevSourceDialog(c *mui.Context) {
+	if !a.DevCfg.Enabled {
+		return
+	}
+	mui.Dialog(a.DevDialogOpen, func(panel mui.Element) {
+		panel.Style(
+			s.Width(440), s.Padding(18), s.Gap(12),
+			s.Background(ColCard), s.BorderWidth(1), s.BorderColor(ColBorderStrong), s.Radius(8),
+		)
+		mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
+			mui.Text("本地开发源").Style(StTitle)
+			mui.Button("关闭").Style(StBtnSecondary).OnClick(func() { a.DevDialogOpen.Set(false) })
+		})
+
+		mui.Column().Style(StSubCard, s.Gap(6)).Children(func() {
+			if a.DevCfg.PluginDistDir != "" {
+				mui.Text("PS 插件源：" + a.DevCfg.PluginDistDir).Style(StPath).TooltipTruncated()
+			}
+			if a.DevCfg.ComfyNodeDir != "" {
+				mui.Text("ComfyUI 节点源：" + a.DevCfg.ComfyNodeDir).Style(StPath).TooltipTruncated()
+			}
+			if a.DevCfg.ManifestPath != "" {
+				mui.Text("工作流清单：" + a.DevCfg.ManifestPath).Style(StPath).TooltipTruncated()
+			}
+		})
+
+		mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
+			mui.Text("仅开发者可见，正式版不显示此入口").Style(StMeta)
+			mui.Button("初始化 ComfyUI 模拟目录").Style(StBtnSecondary).
+				Tooltip("在空白目录生成模拟 ComfyUI 结构，安全演练节点部署与工作流发布").
+				OnClick(func() {
+					a.DevDialogOpen.Set(false)
+					a.ActiveTab.Set("comfy")
+					a.createOrOpenSandboxComfy(c)
+				})
 		})
 	})
 }
@@ -412,15 +497,15 @@ func (a *App) handleDroppedFiles(c *mui.Context, files []string) {
 	case "comfy":
 		for _, f := range files {
 			if root, ok := comfydetect.ResolveComfyRoot(f); ok {
-				inst := comfydetect.Inspect(root, a.ComfyEndpoint.Peek())
-				a.SetComfyInstance(&inst)
+				inst := comfydetect.InspectWithPreference(root, a.Prefs.EndpointFor(root), a.Prefs.LauncherFor(root))
+				a.SetComfyInstance(&inst, true)
 				c.Toast("已接入 ComfyUI：" + filepath.Base(root))
 				return
 			}
 			if st, err := os.Stat(f); err == nil && st.IsDir() {
 				if inst := a.ComfyInstance.Peek(); inst != nil {
 					if _, err := comfyext.MountModelDir(inst.ExtraPathsFile, f); err == nil {
-						a.SetComfyInstance(inst)
+						a.SetComfyInstance(inst, false)
 						c.Toast("已挂载目录：" + filepath.Base(f))
 						return
 					}

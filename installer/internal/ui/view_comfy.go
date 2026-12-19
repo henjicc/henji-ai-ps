@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
+	"time"
 
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
@@ -12,15 +14,24 @@ import (
 
 	"github.com/henjicc/henji-ai-ps/installer/internal/comfydetect"
 	"github.com/henjicc/henji-ai-ps/installer/internal/comfyext"
+	"github.com/henjicc/henji-ai-ps/installer/internal/userprefs"
 )
 
 func (a *App) renderComfyModule(c *mui.Context) {
-	// 1. Unified 48px header — only show directory switch once connected (no duplicate CTA)
+	// 1. Unified 48px header — show folder actions only once connected (zero duplicate CTAs)
 	renderModuleHeader(c, "ComfyUI 接入", func() {
 		mui.Dynamic(func() {
-			if a.ComfyInstance.Get() == nil {
+			inst := a.ComfyInstance.Get()
+			if inst == nil {
 				return
 			}
+			mui.Button("打开目录").Style(StBtnSecondary).
+				Tooltip("在资源管理器中打开 ComfyUI 目录").
+				OnClick(func() {
+					if err := comfydetect.OpenFolder(inst.RootDir); err != nil {
+						c.Toast("无法打开目录：" + err.Error())
+					}
+				})
 			mui.Button("切换目录").Style(StBtnSecondary).
 				Tooltip("切换到其他 ComfyUI 安装目录").
 				Disabled(a.ComfyBusy).
@@ -54,7 +65,7 @@ func (a *App) renderComfyModule(c *mui.Context) {
 					return
 				}
 
-				// Card 1: ComfyUI & ComfyUI-Henjicc Node
+				// Card 1: ComfyUI Info + Launch Entry + ComfyUI-Henjicc Node
 				mui.Column().Style(StCard, s.Gap(12)).Children(func() {
 					mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(12)).Children(func() {
 						mui.Column().Style(s.Gap(3), s.Grow(1), s.Width(0)).Children(func() {
@@ -65,6 +76,8 @@ func (a *App) renderComfyModule(c *mui.Context) {
 								}
 								if inst.Running {
 									renderStatusInline(ColSuccess, "运行中")
+								} else if a.ComfyLaunching.Get() {
+									renderStatusInline(ColLink, "启动中…")
 								} else {
 									renderStatusInline(ColTextSubtle, "离线")
 								}
@@ -72,17 +85,65 @@ func (a *App) renderComfyModule(c *mui.Context) {
 							mui.Text(inst.RootDir).Style(StPath).TooltipTruncated()
 						})
 						mui.Button("刷新").Style(StBtnSecondary).
-							Tooltip("重新读取 ComfyUI 版本与节点状态").
+							Tooltip("重新探测 ComfyUI 进程、端口与节点状态").
 							Disabled(a.ComfyBusy).
 							OnClick(func() {
-								refreshed := comfydetect.Inspect(inst.RootDir, a.ComfyEndpoint.Peek())
-								a.SetComfyInstance(&refreshed)
+								refreshed := comfydetect.InspectWithPreference(inst.RootDir, "", a.Prefs.LauncherFor(inst.RootDir))
+								a.SetComfyInstance(&refreshed, false)
 								c.Toast("已刷新")
 							})
 					})
 
 					renderDivider()
 
+					// Launcher row: shows detected/chosen startup script or exe, supports switching, custom pick, and 1-click launch
+					mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
+						mui.Row().Style(s.Align(s.Center), s.Gap(8), s.Grow(1), s.Width(0)).Children(func() {
+							mui.Text("启动方式").Style(StMeta)
+							if len(inst.Launchers) > 1 {
+								labels := make([]string, 0, len(inst.Launchers))
+								for _, l := range inst.Launchers {
+									labels = append(labels, l.Label)
+								}
+								sel := mui.Select(a.ComfyLauncherPick, labels).
+									Style(s.Width(220), s.Height(28)).
+									Tooltip("切换该目录下的启动脚本或启动器")
+								sel.OnChange(func() {
+									a.onSelectComfyLauncher(inst, a.ComfyLauncherPick.Peek())
+								})
+							} else if len(inst.Launchers) == 1 {
+								mui.Text(inst.Launchers[0].Label).Style(s.FontSize(12), s.TextColor(ColText), s.NoWrap(true)).Tooltip(inst.Launchers[0].Path)
+							} else {
+								mui.Text("未自动识别启动脚本").Style(StMuted)
+							}
+						})
+
+						mui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
+							mui.Button("指定…").Style(StBtnGhost).
+								Tooltip("手动指定 .bat / .ps1 / .exe / .lnk 启动文件").
+								Disabled(a.ComfyLaunching).
+								OnClick(func() { a.browseCustomLauncher(c, inst) })
+
+							if !inst.Running {
+								launchLabel := "启动 ComfyUI"
+								if a.ComfyLaunching.Get() {
+									launchLabel = "启动中…"
+								}
+								launchTip := "在独立控制台拉起 ComfyUI，关闭安装器不影响运行"
+								if len(inst.Launchers) == 0 {
+									launchTip = "选择该 ComfyUI 的启动脚本或启动器并运行"
+								}
+								mui.Button(launchLabel).Style(StBtnSecondary).
+									Tooltip(launchTip).
+									Disabled(a.ComfyLaunching).
+									OnClick(func() { a.launchComfy(c, inst) })
+							}
+						})
+					})
+
+					renderDivider()
+
+					// ComfyUI-Henjicc node status & action
 					mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(12)).Children(func() {
 						mui.Row().Style(s.Align(s.Center), s.Gap(8), s.Grow(1), s.Width(0)).Children(func() {
 							mui.Text("ComfyUI-Henjicc").Style(StBody)
@@ -122,10 +183,15 @@ func (a *App) renderComfyModule(c *mui.Context) {
 					}
 				})
 
-				// Card 2: Bridge Endpoint
+				// Card 2: Bridge Endpoint (auto-read from running process / launch script / config)
 				mui.Column().Style(StCard, s.Gap(10)).Children(func() {
 					mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
-						mui.Text("服务地址").Style(StSection)
+						mui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+							mui.Text("服务地址").Style(StSection)
+							if inst.EndpointSource != "" && inst.EndpointSource != "默认" {
+								mui.Text("来源：" + inst.EndpointSource).Style(StMeta)
+							}
+						})
 						if inst.BridgeAvailable {
 							renderStatusInline(ColSuccess, "Bridge 就绪")
 						} else if inst.Running {
@@ -137,8 +203,13 @@ func (a *App) renderComfyModule(c *mui.Context) {
 					mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
 						mui.TextInput(a.ComfyEndpoint).Placeholder("http://127.0.0.1:8188").Style(s.Grow(1), s.Width(0), s.Height(28))
 						mui.Button("测试连接").Style(StBtnSecondary).OnClick(func() {
-							refreshed := comfydetect.Inspect(inst.RootDir, a.ComfyEndpoint.Peek())
-							a.SetComfyInstance(&refreshed)
+							ep := strings.TrimSpace(a.ComfyEndpoint.Peek())
+							if !a.NoPrefs && ep != "" {
+								a.Prefs.SetEndpointFor(inst.RootDir, ep)
+								_ = userprefs.Save(a.Prefs)
+							}
+							refreshed := comfydetect.InspectWithPreference(inst.RootDir, ep, inst.SelectedLauncher)
+							a.SetComfyInstance(&refreshed, false)
 							if refreshed.BridgeAvailable {
 								c.Toast("连接成功")
 							} else if refreshed.Running {
@@ -176,7 +247,7 @@ func (a *App) renderComfyModule(c *mui.Context) {
 											c.Toast("移除失败：" + err.Error())
 											return
 										}
-										a.SetComfyInstance(inst)
+										a.SetComfyInstance(inst, false)
 										c.Toast("已移除")
 									})
 								} else {
@@ -190,7 +261,7 @@ func (a *App) renderComfyModule(c *mui.Context) {
 		})
 	})
 
-	// 3. Calm footer — developer sandbox helper only appears in Dev Mode with explicit tooltip
+	// 3. Clean footer (zero dev-only clutter in main UI!)
 	mui.Row().Style(StModuleFooter).Children(func() {
 		mui.Text(func() string {
 			if msg := a.ComfyStatusMsg.Get(); msg != "" {
@@ -199,22 +270,100 @@ func (a *App) renderComfyModule(c *mui.Context) {
 			return "仅管理 ComfyUI-Henjicc，不改动宿主环境"
 		}).Style(StMeta)
 
-		mui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
-			if a.DevCfg.Enabled {
-				mui.Button("初始化模拟目录").Style(StBtnGhost).
-					Tooltip("开发调试用：在空白目录生成模拟 ComfyUI 结构，用于演练节点部署与工作流发布，不改动正式环境").
-					Disabled(a.ComfyBusy).
-					OnClick(func() { a.createOrOpenSandboxComfy(c) })
+		mui.Dynamic(func() {
+			if a.ComfyInstance.Get() != nil {
+				mui.Button("配置工作流与模型 →").Style(StBtnPillSecondary).OnClick(func() {
+					a.ActiveTab.Set("models")
+				})
 			}
-			mui.Dynamic(func() {
-				if a.ComfyInstance.Get() != nil {
-					mui.Button("配置工作流与模型 →").Style(StBtnPillSecondary).OnClick(func() {
-						a.ActiveTab.Set("models")
-					})
-				}
-			})
 		})
 	})
+}
+
+func (a *App) onSelectComfyLauncher(inst *comfydetect.ComfyInstance, label string) {
+	if inst == nil {
+		return
+	}
+	for _, l := range inst.Launchers {
+		if l.Label == label {
+			updated := comfydetect.InspectWithPreference(inst.RootDir, "", l.Path)
+			a.SetComfyInstance(&updated, true)
+			return
+		}
+	}
+}
+
+func (a *App) browseCustomLauncher(c *mui.Context, inst *comfydetect.ComfyInstance) {
+	go func() {
+		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+			Parent:      a.Win,
+			Title:       "选择 ComfyUI 启动脚本或启动器 (.bat / .ps1 / .exe / .lnk)",
+			DefaultPath: inst.RootDir,
+			Filters: []mygo.FileFilter{
+				{Name: "启动文件", Extensions: []string{"bat", "cmd", "ps1", "exe", "lnk"}},
+			},
+		})
+		if err != nil || len(paths) == 0 {
+			return
+		}
+		picked := paths[0]
+		c.Post(func() {
+			refreshed := comfydetect.InspectWithPreference(inst.RootDir, "", picked)
+			a.SetComfyInstance(&refreshed, true)
+			c.Toast("已设置启动方式：" + filepath.Base(picked))
+		})
+	}()
+}
+
+func (a *App) launchComfy(c *mui.Context, inst *comfydetect.ComfyInstance) {
+	var chosen *comfydetect.LauncherCandidate
+	for i := range inst.Launchers {
+		if strings.EqualFold(filepath.Clean(inst.Launchers[i].Path), filepath.Clean(inst.SelectedLauncher)) {
+			chosen = &inst.Launchers[i]
+			break
+		}
+	}
+	if chosen == nil && len(inst.Launchers) > 0 {
+		chosen = &inst.Launchers[0]
+	}
+	if chosen == nil {
+		// No launcher detected yet: open file picker so user can choose their launch script/exe.
+		a.browseCustomLauncher(c, inst)
+		return
+	}
+
+	if err := comfydetect.Launch(*chosen); err != nil {
+		a.ComfyStatusMsg.Set("启动失败：" + err.Error())
+		c.Toast("启动失败")
+		return
+	}
+
+	a.ComfyLaunching.Set(true)
+	a.ComfyStatusMsg.Set("已拉起 " + chosen.Label + "，正在等待服务就绪…")
+	c.Toast("已拉起 " + chosen.Label)
+
+	rootDir := inst.RootDir
+	launcherPath := chosen.Path
+	go func() {
+		deadline := time.Now().Add(90 * time.Second)
+		for time.Now().Before(deadline) {
+			time.Sleep(2 * time.Second)
+			refreshed := comfydetect.InspectWithPreference(rootDir, "", launcherPath)
+			if refreshed.Running {
+				c.Post(func() {
+					a.ComfyLaunching.Set(false)
+					a.ComfyStatusMsg.Set("")
+					a.SetComfyInstance(&refreshed, true)
+					c.Toast("ComfyUI 已启动并连接")
+				})
+				return
+			}
+		}
+		c.Post(func() {
+			a.ComfyLaunching.Set(false)
+			a.ComfyStatusMsg.Set("已启动外部窗口，如仍在加载模型稍后点击「刷新」即可")
+		})
+	}()
 }
 
 func (a *App) browseForComfyDir(c *mui.Context) {
@@ -234,8 +383,8 @@ func (a *App) browseForComfyDir(c *mui.Context) {
 				c.Toast("未识别为 ComfyUI 目录")
 				return
 			}
-			inst := comfydetect.Inspect(root, a.ComfyEndpoint.Peek())
-			a.SetComfyInstance(&inst)
+			inst := comfydetect.InspectWithPreference(root, a.Prefs.EndpointFor(root), a.Prefs.LauncherFor(root))
+			a.SetComfyInstance(&inst, true)
 			a.ComfyStatusMsg.Set("")
 			c.Toast("已接入 " + filepath.Base(root))
 		})
@@ -253,9 +402,9 @@ func (a *App) createOrOpenSandboxComfy(c *mui.Context) {
 			return
 		}
 		if _, err := os.Stat(filepath.Join(paths[0], "main.py")); err == nil {
-			inst := comfydetect.Inspect(paths[0], a.ComfyEndpoint.Peek())
+			inst := comfydetect.InspectWithPreference(paths[0], a.Prefs.EndpointFor(paths[0]), a.Prefs.LauncherFor(paths[0]))
 			c.Post(func() {
-				a.SetComfyInstance(&inst)
+				a.SetComfyInstance(&inst, true)
 				c.Toast("已按正式目录接入")
 			})
 			return
@@ -266,8 +415,8 @@ func (a *App) createOrOpenSandboxComfy(c *mui.Context) {
 				a.ComfyStatusMsg.Set("模拟目录初始化失败：" + err.Error())
 				return
 			}
-			inst := comfydetect.Inspect(root, a.ComfyEndpoint.Peek())
-			a.SetComfyInstance(&inst)
+			inst := comfydetect.Inspect(root, "")
+			a.SetComfyInstance(&inst, false)
 			a.ComfyStatusMsg.Set("模拟 ComfyUI 目录已就绪（仅用于开发演练）")
 			c.Toast("模拟目录已就绪")
 		})
@@ -290,7 +439,7 @@ func (a *App) browseExtraModelDir(c *mui.Context, inst *comfydetect.ComfyInstanc
 				a.ComfyStatusMsg.Set("挂载失败：" + merr.Error())
 				return
 			}
-			a.SetComfyInstance(inst)
+			a.SetComfyInstance(inst, false)
 			c.Toast("已挂载 " + filepath.Base(paths[0]))
 		})
 	}()
@@ -316,8 +465,8 @@ func (a *App) runInstallComfyNode(c *mui.Context, inst *comfydetect.ComfyInstanc
 				c.Toast("安装失败")
 				return
 			}
-			refreshed := comfydetect.Inspect(inst.RootDir, a.ComfyEndpoint.Peek())
-			a.SetComfyInstance(&refreshed)
+			refreshed := comfydetect.InspectWithPreference(inst.RootDir, "", inst.SelectedLauncher)
+			a.SetComfyInstance(&refreshed, false)
 			a.ComfyStatusMsg.Set("部署完成，重启 ComfyUI 后生效")
 			c.Toast("节点部署完成")
 		})
