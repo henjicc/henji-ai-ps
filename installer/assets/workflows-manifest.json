@@ -1442,7 +1442,7 @@
       "minComfyVersion": "0.49.0",
       "minVramGB": 12,
       "nodeCount": 9,
-      "summary": "摄影质感与艺术美学文生图；全 INT8 量化，8 步极速出图。",
+      "summary": "摄影质感与艺术美学文生图；全 INT8 量化，8 步极速出图。建议使用英文提示词（不支持画面中文文字）。",
       "template": {
         "file": "templates/01-krea2-turbo.api.json",
         "uiFile": "templates/01-krea2-turbo.ui.json"
@@ -1485,7 +1485,7 @@
       "minComfyVersion": "0.49.0",
       "minVramGB": 6,
       "nodeCount": 14,
-      "summary": "2B 轻量动漫与插画模型；内置 8 步官方蒸馏加速，支持可选深度图层控制。",
+      "summary": "2B 轻量动漫与插画模型；内置 8 步官方蒸馏加速，支持可选深度图层控制。建议使用英文提示词或 Danbooru 标签。",
       "template": {
         "file": "templates/02-anima-turbo.api.json",
         "uiFile": "templates/02-anima-turbo.ui.json"
