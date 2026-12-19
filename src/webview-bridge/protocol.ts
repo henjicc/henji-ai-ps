@@ -156,12 +156,15 @@ export interface SerializedUpscaleParam {
 export interface SerializedUpscaleModel {
   id: string;
   name: string;
+  provider: string;
+  providerId: string;
 }
 
 export interface SerializedEraseModel {
   id: string;
   name: string;
   provider: string;
+  providerId: string;
   options: Array<{
     id: string;
     labelKey: string;
@@ -173,6 +176,8 @@ export interface SerializedEraseModel {
 export interface SerializedLayerModel {
   id: string;
   name: string;
+  provider: string;
+  providerId: string;
   sizes: string[];
 }
 

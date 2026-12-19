@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   collectOptionGroups,
   filterSelectOptions,
+  packGroupPillsToRows,
   reconcileGroupFilterOnValueChange,
   resolveEffectiveGroupKey,
   type SelectFilterOption,
@@ -54,5 +55,52 @@ describe("selectFilter", () => {
     expect(filterSelectOptions(OPTIONS, "", "flux").map((o) => o.value)).toEqual([
       "fal-flux",
     ]);
+  });
+
+  it("packs group filter pills to fill trailing row gaps while preserving order when items fit", () => {
+    const pills = [
+      { key: "apimart", width: 58 },
+      { key: "kie", width: 34 },
+      { key: "volcengine", width: 58 },
+      { key: "bailian", width: 69 },
+      { key: "fal", width: 28 },
+      { key: "grsai", width: 42 },
+      { key: "comfyui", width: 58 },
+    ];
+
+    // Wide enough for bailian on row 1 -> keeps 100% canonical order
+    expect(packGroupPillsToRows(38, pills, 280, 4)).toEqual([
+      "apimart",
+      "kie",
+      "volcengine",
+      "bailian",
+      "fal",
+      "grsai",
+      "comfyui",
+    ]);
+
+    // Narrower row where bailian (69px) misses the 64px tail gap -> pulls fal (28px) into row 1
+    expect(packGroupPillsToRows(38, pills, 264, 4)).toEqual([
+      "apimart",
+      "kie",
+      "volcengine",
+      "fal",
+      "bailian",
+      "grsai",
+      "comfyui",
+    ]);
+
+    // Single oversized pill terminates cleanly without infinite loop
+    expect(
+      packGroupPillsToRows(
+        40,
+        [
+          { key: "huge", width: 200 },
+          { key: "tiny", width: 30 },
+        ],
+        100,
+        4,
+      ),
+    ).toEqual(["tiny", "huge"]);
   });
 });

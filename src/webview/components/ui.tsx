@@ -44,6 +44,7 @@ import {
   collectOptionGroups,
   filterSelectOptions,
   optionGroupKey,
+  packGroupPillsToRows,
   reconcileGroupFilterOnValueChange,
   resolveEffectiveGroupKey,
 } from "../utils/selectFilter";
@@ -253,12 +254,16 @@ export function PsSelect({
 }) {
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const groupBarRef = useRef<HTMLDivElement>(null);
+  const allPillRef = useRef<HTMLButtonElement>(null);
+  const groupPillRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
   const listRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const prevValueRef = useRef(value);
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [activeGroup, setActiveGroup] = useState("");
+  const [packedGroupKeys, setPackedGroupKeys] = useState<string[] | null>(null);
   const [menuStyle, setMenuStyle] = useState<CSSProperties>({});
 
   const selected = options.find((o) => o.value === value);
@@ -268,7 +273,23 @@ export function PsSelect({
     () => collectOptionGroups(options),
     [options],
   );
+  const availableGroupsSig = useMemo(
+    () => availableGroups.map((g) => `${g.key}:${g.label}`).join("|"),
+    [availableGroups],
+  );
 
+  const orderedGroups = useMemo(() => {
+    if (!packedGroupKeys || packedGroupKeys.length !== availableGroups.length) {
+      return availableGroups;
+    }
+    const byKey = new Map(availableGroups.map((g) => [g.key, g]));
+    const mapped = packedGroupKeys
+      .map((key) => byKey.get(key))
+      .filter((g): g is (typeof availableGroups)[number] => Boolean(g));
+    return mapped.length === availableGroups.length ? mapped : availableGroups;
+  }, [availableGroups, packedGroupKeys]);
+
+  const allLabel = t("option_all");
   const showGroupFilter = Boolean(groupFilterable && availableGroups.length > 1);
   const effectiveGroup = resolveEffectiveGroupKey(activeGroup, availableGroups);
 
@@ -331,6 +352,45 @@ export function PsSelect({
     });
   }, [open, options.length, showSearch, showGroupFilter]);
 
+  useLayoutEffect(() => {
+    if (!open || !showGroupFilter || typeof menuStyle.width !== "number") {
+      return;
+    }
+    const bar = groupBarRef.current;
+    const allBtn = allPillRef.current;
+    if (!bar || !allBtn) return;
+
+    const styles = window.getComputedStyle(bar);
+    const padLeft = parseFloat(styles.paddingLeft) || 0;
+    const padRight = parseFloat(styles.paddingRight) || 0;
+    const gap = parseFloat(styles.columnGap || styles.gap) || 4;
+    // Leave a 1px safety margin so Windows fractional DPI scaling cannot wrap a packed pill.
+    const innerWidth = Math.floor(bar.clientWidth - padLeft - padRight) - 1;
+    if (innerWidth <= 0) return;
+
+    const allWidth = Math.ceil(allBtn.getBoundingClientRect().width);
+    const measured = availableGroups.map((group) => {
+      const el = groupPillRefs.current.get(group.key);
+      return {
+        key: group.key,
+        width: el ? Math.ceil(el.getBoundingClientRect().width) : 0,
+      };
+    });
+    if (measured.some((item) => item.width <= 0)) return;
+
+    const nextKeys = packGroupPillsToRows(allWidth, measured, innerWidth, gap);
+    setPackedGroupKeys((prev) =>
+      prev && prev.join("|") === nextKeys.join("|") ? prev : nextKeys,
+    );
+  }, [
+    open,
+    showGroupFilter,
+    menuStyle.width,
+    availableGroups,
+    availableGroupsSig,
+    allLabel,
+  ]);
+
   // Center the currently selected option inside the dropdown list on open or
   // group switch so its highlight & checkmark are immediately visible; reset
   // to top when typing a search query or when selected item isn't in this filter.
@@ -356,7 +416,7 @@ export function PsSelect({
     } else {
       list.scrollTop = 0;
     }
-  }, [open, effectiveGroup, query, menuStyle.maxHeight]);
+  }, [open, effectiveGroup, query, menuStyle.maxHeight, packedGroupKeys]);
 
   useEffect(() => {
     if (!open) {
@@ -434,8 +494,13 @@ export function PsSelect({
             style={menuStyle}
           >
             {showGroupFilter && (
-              <div className="ps-select-group-bar" role="tablist">
+              <div
+                ref={groupBarRef}
+                className="ps-select-group-bar"
+                role="tablist"
+              >
                 <button
+                  ref={allPillRef}
                   type="button"
                   role="tab"
                   aria-selected={effectiveGroup === ""}
@@ -445,11 +510,15 @@ export function PsSelect({
                     setActiveGroup("");
                   }}
                 >
-                  {t("option_all")}
+                  {allLabel}
                 </button>
-                {availableGroups.map((group) => (
+                {orderedGroups.map((group) => (
                   <button
                     key={group.key}
+                    ref={(el) => {
+                      if (el) groupPillRefs.current.set(group.key, el);
+                      else groupPillRefs.current.delete(group.key);
+                    }}
                     type="button"
                     role="tab"
                     aria-selected={effectiveGroup === group.key}
@@ -498,9 +567,23 @@ export function PsSelect({
                 <div className="ps-select-empty">{t("empty_search_results")}</div>
               ) : (
                 groupedSections.map((section) => (
-                  <div key={section.groupKey || "__default__"}>
+                  <div
+                    key={section.groupKey || "__default__"}
+                    className={
+                      section.group ? "ps-select-group" : undefined
+                    }
+                  >
                     {section.group && (
-                      <div className="ps-select-group-label">{section.group}</div>
+                      <div className="ps-select-group-header">
+                        <div className="ps-select-group-label">
+                          <span className="ps-select-group-name">
+                            {section.group}
+                          </span>
+                          <span className="ps-select-group-count">
+                            {section.items.length}
+                          </span>
+                        </div>
+                      </div>
                     )}
                     {section.items.map((opt) => {
                       const isSelected = opt.value === value;
@@ -531,6 +614,56 @@ export function PsSelect({
           document.body,
         )}
     </>
+  );
+}
+
+export interface PsModelSelectItem {
+  id: string;
+  name: string;
+  provider: string;
+  providerId: string;
+}
+
+/**
+ * Unified model picker shared by Edit, Generate, Tools (Layer Decomposition,
+ * Upscale, Erase), and Settings so provider filtering, search, and section
+ * grouping stay consistent across the entire plugin.
+ */
+export function PsModelSelect({
+  value,
+  models,
+  onChange,
+  disabled,
+  placeholder,
+}: {
+  value: string;
+  models: readonly PsModelSelectItem[];
+  onChange: (value: string) => void;
+  disabled?: boolean;
+  placeholder?: string;
+}) {
+  const options = useMemo<PsSelectOption[]>(
+    () =>
+      models.map((m) => ({
+        value: m.id,
+        label: m.name,
+        triggerLabel: `${m.provider} - ${m.name}`,
+        group: m.provider,
+        groupKey: m.providerId,
+      })),
+    [models],
+  );
+
+  return (
+    <PsSelect
+      value={value}
+      options={options}
+      searchable
+      groupFilterable
+      disabled={disabled ?? models.length === 0}
+      placeholder={placeholder}
+      onChange={onChange}
+    />
   );
 }
 

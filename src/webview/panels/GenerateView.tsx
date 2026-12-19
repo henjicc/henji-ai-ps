@@ -22,7 +22,7 @@ import {
 } from "../../webview-bridge/client";
 import { t } from "../../i18n";
 import { isSvgUrlHint } from "../../core/media/svg-sanitize";
-import { PsButton, PsSelect } from "../components/ui";
+import { PsButton, PsModelSelect } from "../components/ui";
 import {
   createRefImageId,
   ReferenceImagesView,
@@ -379,19 +379,10 @@ export function GenerateView({
         <div className="ps-panel-body">
           <div className="ps-field">
             <span className="ps-label">{t("label_model")}</span>
-            <PsSelect
+            <PsModelSelect
               value={modelId}
-              searchable
-              groupFilterable
-              options={models.map((m) => ({
-                value: m.id,
-                label: m.name,
-                triggerLabel: `${m.provider} - ${m.name}`,
-                group: m.provider,
-                groupKey: m.providerId,
-              }))}
+              models={models}
               onChange={setModelId}
-              disabled={models.length === 0}
             />
             {models.length === 0 && (
               <p className="ps-hint">{t("info_no_available_models")}</p>

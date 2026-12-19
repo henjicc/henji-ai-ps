@@ -13,6 +13,7 @@ import {
   PsButton,
   PsCheckbox,
   PsInput,
+  PsModelSelect,
   PsSelect,
   PsSliderField,
   PsTextarea,
@@ -214,12 +215,9 @@ function ImageEraseToolView({ snapshot }: { snapshot: HostSnapshot }) {
     <div className="ps-stack">
       <div className="ps-field">
         <span className="ps-label">{t("label_erase_model")}</span>
-        <PsSelect
+        <PsModelSelect
           value={modelId}
-          options={models.map((m) => ({
-            value: m.id,
-            label: `${m.provider} - ${m.name}`,
-          }))}
+          models={models}
           disabled={models.length === 0}
           onChange={(v) => {
             setModelId(v);
@@ -338,10 +336,10 @@ function ImageUpscaleToolView({ snapshot }: { snapshot: HostSnapshot }) {
   return (
     <div className="ps-stack">
       <div className="ps-field">
-        <span className="ps-label">{t("label_model")} · Fal</span>
-        <PsSelect
+        <span className="ps-label">{t("label_model")}</span>
+        <PsModelSelect
           value={modelId}
-          options={models.map((m) => ({ value: m.id, label: m.name }))}
+          models={models}
           disabled={Boolean(stage) || models.length === 0}
           onChange={(id) => void handleModelChange(id)}
         />
@@ -500,9 +498,9 @@ function LayerDecompositionToolView({ snapshot }: { snapshot: HostSnapshot }) {
     <div className="ps-stack">
       <div className="ps-field">
         <span className="ps-label">{t("label_model")}</span>
-        <PsSelect
+        <PsModelSelect
           value={modelId}
-          options={models.map((m) => ({ value: m.id, label: m.name }))}
+          models={models}
           disabled={Boolean(stage) || models.length === 0}
           onChange={(id) => {
             setModelId(id);

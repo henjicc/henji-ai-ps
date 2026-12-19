@@ -74,3 +74,46 @@ export function filterSelectOptions<T extends SelectFilterOption>(
       (o.group?.toLowerCase().includes(q) ?? false),
   );
 }
+
+/**
+ * Greedily pack provider filter pills into rows after the pinned "All" pill so
+ * a single wide label (e.g. "阿里云百炼") does not leave an awkward trailing gap
+ * on the first row when a shorter subsequent pill fits cleanly. Preserves
+ * canonical order whenever the next item already fits.
+ */
+export function packGroupPillsToRows(
+  allPillWidth: number,
+  groups: ReadonlyArray<{ key: string; width: number }>,
+  containerWidth: number,
+  gap: number,
+): string[] {
+  if (groups.length <= 1 || containerWidth <= 0) {
+    return groups.map((g) => g.key);
+  }
+  const remaining = [...groups];
+  const result: string[] = [];
+  let rowUsed = Math.max(0, allPillWidth);
+  let rowHasItem = allPillWidth > 0;
+
+  while (remaining.length > 0) {
+    const fitIndex = remaining.findIndex((item) => {
+      const needed = (rowHasItem ? gap : 0) + item.width;
+      return rowUsed + needed <= containerWidth;
+    });
+    if (fitIndex !== -1) {
+      const [picked] = remaining.splice(fitIndex, 1);
+      rowUsed += (rowHasItem ? gap : 0) + picked.width;
+      rowHasItem = true;
+      result.push(picked.key);
+    } else if (rowHasItem) {
+      rowUsed = 0;
+      rowHasItem = false;
+    } else {
+      const [picked] = remaining.splice(0, 1);
+      result.push(picked.key);
+      rowUsed = 0;
+      rowHasItem = false;
+    }
+  }
+  return result;
+}

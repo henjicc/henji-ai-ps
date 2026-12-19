@@ -631,26 +631,54 @@ export async function buildHostSnapshot(): Promise<HostSnapshot> {
         }
       : null,
     tools,
-    upscaleModels: getUpscaleModels().map((m) => ({ id: m.id, name: m.name })),
-    eraseModels: getEraseModels().map((m) => ({
-      id: m.id,
-      name: m.name,
-      provider: m.provider,
-      options: (m.options ?? []).map((opt) => ({
-        id: opt.id,
-        labelKey: opt.labelKey,
-        default: opt.default,
-        choices: opt.choices.map((c) => ({
-          value: c.value,
-          labelKey: c.labelKey,
+    upscaleModels: getUpscaleModels().map((m) => {
+      const providerId = m.providerId.toLowerCase();
+      return {
+        id: m.id,
+        name: m.name,
+        provider: providerLabelById.get(providerId) || m.providerId,
+        providerId,
+      };
+    }),
+    eraseModels: getEraseModels().map((m) => {
+      const providerId = (m.providerId || m.provider).toLowerCase();
+      return {
+        id: m.id,
+        name: m.name,
+        provider: providerLabelById.get(providerId) || m.provider,
+        providerId,
+        options: (m.options ?? []).map((opt) => ({
+          id: opt.id,
+          labelKey: opt.labelKey,
+          default: opt.default,
+          choices: opt.choices.map((c) => ({
+            value: c.value,
+            labelKey: c.labelKey,
+          })),
         })),
-      })),
-    })),
-    layerModels: getLayerDecompositionModels().map((m) => ({
-      id: m.id,
-      name: m.name,
-      sizes: [...m.sizes],
-    })),
+      };
+    }),
+    layerModels: (() => {
+      const modelOrderById = new Map(allModels.map((m, idx) => [m.id, idx]));
+      const providerOrderById = new Map(providers.map((p, idx) => [p.id, idx]));
+      return [...getLayerDecompositionModels()]
+        .sort((a, b) => {
+          const pa = providerOrderById.get(a.providerId) ?? 999;
+          const pb = providerOrderById.get(b.providerId) ?? 999;
+          if (pa !== pb) return pa - pb;
+          return (
+            (modelOrderById.get(a.id) ?? 9999) -
+            (modelOrderById.get(b.id) ?? 9999)
+          );
+        })
+        .map((m) => ({
+          id: m.id,
+          name: m.modelName,
+          provider: providerLabelById.get(m.providerId) || m.providerName,
+          providerId: m.providerId,
+          sizes: [...m.sizes],
+        }));
+    })(),
   };
 }
 

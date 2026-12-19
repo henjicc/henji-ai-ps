@@ -15,6 +15,7 @@ import {
   PsCheckbox,
   PsDivider,
   PsInput,
+  PsModelSelect,
   PsSelect,
   PsSwitch,
 } from "../components/ui";
@@ -836,18 +837,9 @@ export function SettingsPanelView({
               </span>
               <div className="ps-field">
                 <span className="ps-label">{t("label_default_edit_model")}</span>
-                <PsSelect
+                <PsModelSelect
                   value={settings.defaultEditModelId}
-                  searchable
-                  groupFilterable
-                  options={snapshot.visibleEditModels.map((m) => ({
-                    value: m.id,
-                    label: m.name,
-                    triggerLabel: `${m.provider} - ${m.name}`,
-                    group: m.provider,
-                    groupKey: m.providerId,
-                  }))}
-                  disabled={snapshot.visibleEditModels.length === 0}
+                  models={snapshot.visibleEditModels}
                   onChange={(modelId) =>
                     void rpc("models.setDefaultEdit", { modelId })
                   }
@@ -855,18 +847,9 @@ export function SettingsPanelView({
               </div>
               <div className="ps-field">
                 <span className="ps-label">{t("label_default_gen_model")}</span>
-                <PsSelect
+                <PsModelSelect
                   value={settings.defaultGenModelId}
-                  searchable
-                  groupFilterable
-                  options={snapshot.visibleGenModels.map((m) => ({
-                    value: m.id,
-                    label: m.name,
-                    triggerLabel: `${m.provider} - ${m.name}`,
-                    group: m.provider,
-                    groupKey: m.providerId,
-                  }))}
-                  disabled={snapshot.visibleGenModels.length === 0}
+                  models={snapshot.visibleGenModels}
                   onChange={(modelId) =>
                     void rpc("models.setDefaultGen", { modelId })
                   }
