@@ -7,6 +7,7 @@ import {
   cancelPromptOptimization,
   DEFAULT_PROMPT_OPT_REASONING,
   ensureStreamReadableResponse,
+  fetchSseViaXhr,
   findRecommendedPromptOptCandidate,
   formatPromptOptimizationError,
   getPromptOptimizationProviderPresets,
@@ -614,5 +615,129 @@ describe("optimizePromptWithLlm", () => {
     expect(formatPromptOptimizationError(new Error(raw), "润色失败")).toBe(
       "模型供应商请求失败（upload_failed）",
     );
+  });
+
+  it("recovers complete prompt when SSE gateway emits data: [DONE] without finish_reason, while rejecting dropped streams", async () => {
+    const reasoningUpdates: string[] = [];
+    const contentUpdates: string[] = [];
+    const doneWithoutFinish = await optimizePromptWithLlm(
+      {
+        requestId: "req-done-no-finish",
+        prompt: "空调外机去掉",
+        target: SAMPLE_TARGET,
+        onReasoningToken: (_delta, acc) => reasoningUpdates.push(acc),
+        onToken: (_delta, acc) => contentUpdates.push(acc),
+        configOverride: {
+          providerId: "apimart",
+          modelId: "deepseek-v4.1-flash",
+          baseUrl: "",
+          includeVisualContext: false,
+          reasoningEffort: "medium",
+        },
+      },
+      {
+        fetcher: vi.fn(async () =>
+          makeSseResponse([
+            'data: {"choices":[{"delta":{"reasoning_content":"先分析墙面纹理"}}]}\n\n',
+            'data: {"choices":[{"delta":{"content":"Remove the outdoor AC unit cleanly"}}]}\n\n',
+            "data: [DONE]\n",
+          ]),
+        ),
+        readLlmCredential: async () => ({
+          apiKey: "am-test-key",
+          source: "reused",
+        }),
+      },
+    );
+
+    expect(doneWithoutFinish.optimizedPrompt).toBe(
+      "Remove the outdoor AC unit cleanly",
+    );
+    expect(reasoningUpdates).toEqual(["先分析墙面纹理"]);
+    expect(contentUpdates).toEqual(["Remove the outdoor AC unit cleanly"]);
+
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      await expect(
+        optimizePromptWithLlm(
+          {
+            requestId: "req-dropped-midstream",
+            prompt: "空调外机去掉",
+            target: SAMPLE_TARGET,
+            configOverride: {
+              providerId: "apimart",
+              modelId: "deepseek-v4.1-flash",
+              baseUrl: "",
+              includeVisualContext: false,
+              reasoningEffort: "medium",
+            },
+          },
+          {
+            fetcher: vi.fn(async () =>
+              makeSseResponse([
+                'data: {"choices":[{"delta":{"content":"Partial..."}}]}\n\n',
+              ]),
+            ),
+            readLlmCredential: async () => ({
+              apiKey: "am-test-key",
+              source: "reused",
+            }),
+          },
+        ),
+      ).rejects.toThrow(/STREAM_INCOMPLETE/);
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it("streams incremental SSE chunks via XHR readyState 3 and flushes trailing separator on EOF", async () => {
+    class MockStreamingXhr {
+      readyState = 0;
+      status = 0;
+      statusText = "";
+      responseText = "";
+      onreadystatechange: (() => void) | null = null;
+      onprogress: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      ontimeout: (() => void) | null = null;
+      open() {}
+      setRequestHeader() {}
+      getAllResponseHeaders() {
+        return "content-type: text/event-stream\r\n";
+      }
+      abort() {}
+      send() {
+        queueMicrotask(() => {
+          this.status = 200;
+          this.readyState = 2;
+          this.onreadystatechange?.();
+          this.readyState = 3;
+          this.responseText = 'data: {"a":1}\n\n';
+          this.onprogress?.();
+          queueMicrotask(() => {
+            this.responseText += 'data: [DONE]';
+            this.readyState = 4;
+            this.onreadystatechange?.();
+          });
+        });
+      }
+    }
+    vi.stubGlobal("XMLHttpRequest", MockStreamingXhr);
+    try {
+      const resp = await fetchSseViaXhr("https://api.example/v1/chat", {
+        method: "POST",
+        headers: { Accept: "text/event-stream" },
+      });
+      const reader = resp.body!.getReader();
+      const chunks: string[] = [];
+      for (;;) {
+        const next = await reader.read();
+        if (next.done) break;
+        chunks.push(new TextDecoder().decode(next.value));
+      }
+      expect(chunks.join("")).toBe('data: {"a":1}\n\ndata: [DONE]\n\n');
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

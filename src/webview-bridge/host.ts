@@ -1541,28 +1541,88 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
     }
     case "promptOpt.optimize": {
       const input = args as OptimizePromptRpcArgs;
+      const requestId = String(input?.requestId ?? `po_${Date.now()}`);
       const uiLanguage =
         useAppStore.getState().language === "en" ? "en" : "zh";
-      return runPromptOptimization({
-        requestId: String(input?.requestId ?? `po_${Date.now()}`),
-        modelId: String(input?.modelId ?? ""),
-        prompt: String(input?.prompt ?? ""),
-        isEditMode: Boolean(input?.isEditMode),
-        controls: input?.controls,
-        referenceLabels: Array.isArray(input?.referenceLabels)
-          ? input.referenceLabels.filter(
-              (item): item is string => typeof item === "string",
-            )
-          : [],
-        referenceImages: Array.isArray(input?.referenceImages)
-          ? input.referenceImages.filter(
-              (item): item is string => typeof item === "string",
-            )
-          : undefined,
-        hasCanvasSelection: Boolean(input?.hasCanvasSelection),
-        includeFullCanvasRef: Boolean(input?.includeFullCanvasRef),
-        uiLanguage,
+      let lastPushAt = 0;
+      let trailingTimer: ReturnType<typeof setTimeout> | null = null;
+      let latestState = { reasoning: "", content: "" };
+
+      const pushDelta = () => {
+        lastPushAt = Date.now();
+        broadcast({
+          kind: "prompt-opt-stream",
+          payload: {
+            requestId,
+            phase: "delta",
+            reasoning: latestState.reasoning,
+            content: latestState.content,
+          },
+        });
+      };
+
+      broadcast({
+        kind: "prompt-opt-stream",
+        payload: {
+          requestId,
+          phase: "started",
+          reasoning: "",
+          content: "",
+        },
       });
+
+      try {
+        return await runPromptOptimization({
+          requestId,
+          modelId: String(input?.modelId ?? ""),
+          prompt: String(input?.prompt ?? ""),
+          isEditMode: Boolean(input?.isEditMode),
+          controls: input?.controls,
+          referenceLabels: Array.isArray(input?.referenceLabels)
+            ? input.referenceLabels.filter(
+                (item): item is string => typeof item === "string",
+              )
+            : [],
+          referenceImages: Array.isArray(input?.referenceImages)
+            ? input.referenceImages.filter(
+                (item): item is string => typeof item === "string",
+              )
+            : undefined,
+          hasCanvasSelection: Boolean(input?.hasCanvasSelection),
+          includeFullCanvasRef: Boolean(input?.includeFullCanvasRef),
+          uiLanguage,
+          onStream: (state) => {
+            latestState = state;
+            const elapsed = Date.now() - lastPushAt;
+            if (elapsed >= 40) {
+              if (trailingTimer !== null) {
+                clearTimeout(trailingTimer);
+                trailingTimer = null;
+              }
+              pushDelta();
+            } else if (trailingTimer === null) {
+              trailingTimer = setTimeout(() => {
+                trailingTimer = null;
+                pushDelta();
+              }, 40 - elapsed);
+            }
+          },
+        });
+      } finally {
+        if (trailingTimer !== null) {
+          clearTimeout(trailingTimer);
+          trailingTimer = null;
+        }
+        broadcast({
+          kind: "prompt-opt-stream",
+          payload: {
+            requestId,
+            phase: "done",
+            reasoning: latestState.reasoning,
+            content: latestState.content,
+          },
+        });
+      }
     }
     case "promptOpt.cancel": {
       const requestId = String(args?.requestId ?? "");

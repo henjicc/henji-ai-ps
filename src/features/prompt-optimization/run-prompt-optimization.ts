@@ -28,6 +28,7 @@ export interface RunPromptOptimizationInput {
   hasCanvasSelection?: boolean;
   includeFullCanvasRef?: boolean;
   uiLanguage: "zh" | "en";
+  onStream?: (state: { reasoning: string; content: string }) => void;
 }
 
 export type RunPromptOptimizationResult =
@@ -198,12 +199,22 @@ export async function runPromptOptimization(
   const target = await buildTargetContext(input);
 
   try {
+    let latestReasoning = "";
+    let latestContent = "";
     const result = await optimizePromptWithLlm({
       requestId: input.requestId,
       prompt: trimmed,
       target,
       visualImages,
       configOverride: config,
+      onReasoningToken: (_delta, accumulated) => {
+        latestReasoning = accumulated;
+        input.onStream?.({ reasoning: latestReasoning, content: latestContent });
+      },
+      onToken: (_delta, accumulated) => {
+        latestContent = accumulated;
+        input.onStream?.({ reasoning: latestReasoning, content: latestContent });
+      },
     });
     return {
       ok: true,

@@ -4,7 +4,11 @@ import type {
   OptimizePromptRpcArgs,
   OptimizePromptRpcResult,
 } from "../../webview-bridge/protocol";
-import { rpc, showToast } from "../../webview-bridge/client";
+import {
+  rpc,
+  showToast,
+  subscribePromptOptStream,
+} from "../../webview-bridge/client";
 import { t } from "../../i18n";
 import type {
   PromptReferenceItem,
@@ -18,6 +22,18 @@ const CONFIG_ERROR_CODES = new Set([
   "missing_base_url",
   "missing_model",
 ]);
+
+export interface PromptOptimizationStreamPreview {
+  active: boolean;
+  reasoning: string;
+  content: string;
+}
+
+const EMPTY_STREAM_PREVIEW: PromptOptimizationStreamPreview = {
+  active: false,
+  reasoning: "",
+  content: "",
+};
 
 export function usePromptOptimization({
   modelId,
@@ -48,14 +64,39 @@ export function usePromptOptimization({
 }) {
   const [optimizing, setOptimizing] = useState(false);
   const [revertPrompt, setRevertPrompt] = useState<string | null>(null);
+  const [streamPreview, setStreamPreview] =
+    useState<PromptOptimizationStreamPreview>(EMPTY_STREAM_PREVIEW);
   const seqRef = useRef(0);
   const activeRequestIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    return subscribePromptOptStream((payload) => {
+      if (!activeRequestIdRef.current) return;
+      if (payload.requestId !== activeRequestIdRef.current) return;
+      if (payload.phase === "done") {
+        setStreamPreview((prev) => ({
+          active: false,
+          reasoning: payload.reasoning || prev.reasoning,
+          content: payload.content || prev.content,
+        }));
+        return;
+      }
+      setStreamPreview({
+        active: true,
+        reasoning: payload.reasoning,
+        content: payload.content,
+      });
+    });
+  }, []);
 
   const cancelActive = useCallback(() => {
     seqRef.current += 1;
     const reqId = activeRequestIdRef.current;
     activeRequestIdRef.current = null;
     setOptimizing(false);
+    setStreamPreview((prev) =>
+      prev.active ? { ...prev, active: false } : prev,
+    );
     if (reqId) {
       void rpc("promptOpt.cancel", { requestId: reqId }).catch(() => {});
     }
@@ -105,6 +146,7 @@ export function usePromptOptimization({
       const requestId = `po_${Date.now()}_${seq}`;
       activeRequestIdRef.current = requestId;
       setOptimizing(true);
+      setStreamPreview({ active: true, reasoning: "", content: "" });
 
       try {
         const referenceLabels = promptReferences.map((item) => `@${item.label}`);
@@ -160,6 +202,9 @@ export function usePromptOptimization({
         if (seqRef.current === seq) {
           activeRequestIdRef.current = null;
           setOptimizing(false);
+          setStreamPreview((prev) =>
+            prev.active ? { ...prev, active: false } : prev,
+          );
         }
       }
     },
@@ -181,6 +226,7 @@ export function usePromptOptimization({
 
   return {
     optimizing,
+    streamPreview,
     canRevertOptimize: revertPrompt !== null,
     handleOptimize,
     handleCancelOptimize: cancelActive,

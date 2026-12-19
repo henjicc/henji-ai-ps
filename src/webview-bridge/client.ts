@@ -5,6 +5,7 @@ import type {
   HostSnapshot,
   HostToWebViewMessage,
   PanelId,
+  PromptOptStreamPayload,
   PsThemePayload,
   ToastTone,
   WebViewToHostMessage,
@@ -96,6 +97,18 @@ let callCounter = 0;
 let initialized = false;
 let currentPanelId: PanelId = "ai-gen-panel";
 
+type PromptOptStreamListener = (payload: PromptOptStreamPayload) => void;
+const promptOptStreamListeners = new Set<PromptOptStreamListener>();
+
+export function subscribePromptOptStream(
+  listener: PromptOptStreamListener,
+): () => void {
+  promptOptStreamListeners.add(listener);
+  return () => {
+    promptOptStreamListeners.delete(listener);
+  };
+}
+
 function postToHost(message: WebViewToHostMessage): void {
   if (window.uxpHost && typeof window.uxpHost.postMessage === "function") {
     window.uxpHost.postMessage(message);
@@ -171,6 +184,13 @@ export function initWebViewBridge(panelId: PanelId): void {
 
     if (msg.kind === "apply-task-params") {
       useHostBridge.setState({ pendingApplyTask: msg.payload });
+      return;
+    }
+
+    if (msg.kind === "prompt-opt-stream") {
+      for (const listener of promptOptStreamListeners) {
+        listener(msg.payload);
+      }
       return;
     }
 

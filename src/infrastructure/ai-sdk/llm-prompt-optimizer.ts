@@ -38,6 +38,7 @@ import {
 } from "../storage";
 import { createRedactingLogger, type UxpLogSink } from "./logger";
 import { createUxpTransport, type UxpFetch } from "./runtime";
+import { uxp } from "../../globals";
 
 export interface PromptOptRecommendedModel {
   id: string;
@@ -154,6 +155,7 @@ export interface OptimizePromptRunInput {
   visualImages?: readonly string[];
   configOverride?: PromptOptimizationConfig;
   onToken?: (delta: string, accumulated: string) => void;
+  onReasoningToken?: (delta: string, accumulated: string) => void;
 }
 
 export interface OptimizePromptRunResult {
@@ -800,6 +802,384 @@ function ensureAbortSignalThrowIfAborted(): void {
   }
 }
 
+interface SseObservation {
+  status: number;
+  contentType: string;
+  bytesReceived: number;
+  chunkCount: number;
+  sawDone: boolean;
+}
+
+function encodeUtf8Bytes(text: string): Uint8Array {
+  if (typeof TextEncoder === "function") {
+    return new TextEncoder().encode(text);
+  }
+  const encoded = encodeURIComponent(text);
+  const bytes: number[] = [];
+  for (let i = 0; i < encoded.length; i++) {
+    if (encoded[i] === "%") {
+      bytes.push(parseInt(encoded.slice(i + 1, i + 3), 16));
+      i += 2;
+    } else {
+      bytes.push(encoded.charCodeAt(i));
+    }
+  }
+  return new Uint8Array(bytes);
+}
+
+function hasTrailingSseSeparator(bytes: Uint8Array): boolean {
+  const len = bytes.length;
+  if (len < 2) return false;
+  const last = bytes[len - 1];
+  const prev = bytes[len - 2];
+  if (last === 0x0a && prev === 0x0a) return true;
+  if (last === 0x0d && prev === 0x0d) return true;
+  if (
+    len >= 4 &&
+    bytes[len - 4] === 0x0d &&
+    bytes[len - 3] === 0x0a &&
+    bytes[len - 2] === 0x0d &&
+    bytes[len - 1] === 0x0a
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function appendTrailingSseSeparator(bytes: Uint8Array): Uint8Array {
+  if (bytes.length === 0 || hasTrailingSseSeparator(bytes)) {
+    return bytes;
+  }
+  const next = new Uint8Array(bytes.length + 2);
+  next.set(bytes);
+  next[bytes.length] = 0x0a;
+  next[bytes.length + 1] = 0x0a;
+  return next;
+}
+
+function parseRawResponseHeaders(rawHeaders: string): Headers {
+  const headers = new Headers();
+  for (const line of rawHeaders.split(/\r?\n/)) {
+    const sep = line.indexOf(":");
+    if (sep <= 0) continue;
+    const key = line.slice(0, sep).trim();
+    const val = line.slice(sep + 1).trim();
+    if (key) {
+      try {
+        headers.append(key, val);
+      } catch {
+        // Ignore malformed host response headers.
+      }
+    }
+  }
+  return headers;
+}
+
+function isSseRequest(init?: RequestInit): boolean {
+  if (!init?.headers) return false;
+  try {
+    const accept = new Headers(init.headers).get("accept") ?? "";
+    return accept.toLowerCase().includes("text/event-stream");
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Stream an SSE HTTP request over `XMLHttpRequest` so Photoshop UXP delivers
+ * incremental chunks (`readyState === 3`) as tokens arrive rather than waiting
+ * for `fetch().arrayBuffer()` to buffer the entire response until EOF.
+ */
+export function fetchSseViaXhr(
+  url: string,
+  init?: RequestInit,
+): Promise<Response> {
+  return new Promise<Response>((resolve, reject) => {
+    const signal = init?.signal;
+    if (signal?.aborted) {
+      const err = new Error("Aborted");
+      err.name = "AbortError";
+      reject(err);
+      return;
+    }
+
+    const xhr = new XMLHttpRequest();
+    xhr.open((init?.method ?? "GET").toUpperCase(), url, true);
+
+    if (init?.headers) {
+      new Headers(init.headers).forEach((value, key) => {
+        try {
+          xhr.setRequestHeader(key, value);
+        } catch {
+          // Ignore forbidden XHR headers.
+        }
+      });
+    }
+
+    const queue: Uint8Array[] = [];
+    let waiter:
+      | {
+          resolve: (res: ReadableStreamReadResult<Uint8Array>) => void;
+          reject: (err: unknown) => void;
+        }
+      | null = null;
+    let streamDone = false;
+    let streamError: unknown = null;
+    let settledOuter = false;
+    let textCursor = 0;
+    let lastObservedText = "";
+
+    const wakeWaiter = () => {
+      if (!waiter) return;
+      if (queue.length > 0) {
+        const current = waiter;
+        waiter = null;
+        current.resolve({ done: false, value: queue.shift()! });
+      } else if (streamError !== null) {
+        const current = waiter;
+        waiter = null;
+        current.reject(streamError);
+      } else if (streamDone) {
+        const current = waiter;
+        waiter = null;
+        current.resolve({ done: true, value: undefined });
+      }
+    };
+
+    const pushTextDelta = (isFinal: boolean) => {
+      let fullText = "";
+      try {
+        fullText = typeof xhr.responseText === "string" ? xhr.responseText : "";
+      } catch {
+        return;
+      }
+      lastObservedText = fullText;
+      if (fullText.length > textCursor) {
+        const delta = fullText.slice(textCursor);
+        textCursor = fullText.length;
+        queue.push(encodeUtf8Bytes(delta));
+      }
+      if (
+        isFinal &&
+        fullText.length > 0 &&
+        !/(?:\r\n|\r|\n){2}$/.test(fullText)
+      ) {
+        queue.push(new Uint8Array([0x0a, 0x0a]));
+      }
+      wakeWaiter();
+    };
+
+    const cleanupSignal = () => {
+      signal?.removeEventListener("abort", onAbort);
+    };
+
+    const failAll = (err: unknown) => {
+      cleanupSignal();
+      streamError = err;
+      streamDone = true;
+      if (!settledOuter) {
+        settledOuter = true;
+        reject(err);
+      }
+      wakeWaiter();
+    };
+
+    const onAbort = () => {
+      const err = new Error("Aborted");
+      err.name = "AbortError";
+      try {
+        xhr.abort();
+      } catch {
+        // Ignore abort races.
+      }
+      failAll(err);
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+
+    const resolveStreamingResponse = () => {
+      if (settledOuter) return;
+      settledOuter = true;
+      const status = xhr.status || 200;
+      const statusText = xhr.statusText || "";
+      const headers = parseRawResponseHeaders(xhr.getAllResponseHeaders() || "");
+
+      const body = {
+        getReader() {
+          return {
+            read(): Promise<ReadableStreamReadResult<Uint8Array>> {
+              if (queue.length > 0) {
+                return Promise.resolve({ done: false, value: queue.shift()! });
+              }
+              if (streamError !== null) {
+                return Promise.reject(streamError);
+              }
+              if (streamDone) {
+                return Promise.resolve({ done: true, value: undefined });
+              }
+              return new Promise((res, rej) => {
+                waiter = { resolve: res, reject: rej };
+              });
+            },
+            async cancel(): Promise<void> {
+              streamDone = true;
+              cleanupSignal();
+              try {
+                xhr.abort();
+              } catch {
+                // Ignore cancel abort errors.
+              }
+              wakeWaiter();
+            },
+            releaseLock(): void {
+              // no-op
+            },
+          };
+        },
+      };
+
+      const readFullText = (): string =>
+        lastObservedText ||
+        (typeof xhr.responseText === "string" ? xhr.responseText : "");
+
+      const synthetic = {
+        ok: status >= 200 && status < 300,
+        status,
+        statusText,
+        headers,
+        body,
+        async text(): Promise<string> {
+          return readFullText();
+        },
+        async arrayBuffer(): Promise<ArrayBuffer> {
+          const bytes = encodeUtf8Bytes(readFullText());
+          const copy = new ArrayBuffer(bytes.byteLength);
+          new Uint8Array(copy).set(bytes);
+          return copy;
+        },
+        async json(): Promise<unknown> {
+          return JSON.parse(readFullText());
+        },
+      } as unknown as Response;
+
+      resolve(synthetic);
+    };
+
+    xhr.onprogress = () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        resolveStreamingResponse();
+        pushTextDelta(false);
+      }
+    };
+
+    xhr.onreadystatechange = () => {
+      if (xhr.readyState === 2 || xhr.readyState === 3) {
+        if (xhr.status >= 200 && xhr.status < 300) {
+          resolveStreamingResponse();
+          if (xhr.readyState === 3) {
+            pushTextDelta(false);
+          }
+        }
+        return;
+      }
+      if (xhr.readyState === 4) {
+        cleanupSignal();
+        if (signal?.aborted) return;
+        if (xhr.status === 0) {
+          failAll(new TypeError("XHR network error"));
+          return;
+        }
+        pushTextDelta(true);
+        streamDone = true;
+        resolveStreamingResponse();
+        wakeWaiter();
+      }
+    };
+
+    xhr.onerror = () => {
+      if (signal?.aborted) return;
+      failAll(new TypeError("XHR network error"));
+    };
+
+    xhr.ontimeout = () => {
+      if (signal?.aborted) return;
+      failAll(new TypeError("XHR timeout"));
+    };
+
+    try {
+      xhr.send((init?.body ?? null) as XMLHttpRequestBodyInit | null);
+    } catch (error) {
+      failAll(error);
+    }
+  });
+}
+
+function attachSseObserver(
+  response: Response,
+  observation?: SseObservation,
+): Response {
+  if (!observation) return response;
+  observation.status = response.status;
+  try {
+    observation.contentType = response.headers?.get("content-type") ?? "";
+  } catch {
+    observation.contentType = "";
+  }
+  const body = response.body as
+    | { getReader?: () => ReadableStreamDefaultReader<Uint8Array> }
+    | null
+    | undefined;
+  if (!body || typeof body.getReader !== "function") {
+    return response;
+  }
+
+  let tailAscii = "";
+  const wrappedBody = {
+    getReader() {
+      const inner = body.getReader!();
+      return {
+        async read(): Promise<ReadableStreamReadResult<Uint8Array>> {
+          const result = await inner.read();
+          if (!result.done && result.value) {
+            observation.chunkCount += 1;
+            observation.bytesReceived += result.value.byteLength;
+            // Scan ASCII markers (`data: [DONE]`) across chunk boundaries without logging content.
+            const bytes = result.value;
+            let ascii = "";
+            for (let i = 0; i < bytes.length; i++) {
+              const b = bytes[i];
+              ascii += b < 0x80 ? String.fromCharCode(b) : " ";
+            }
+            const combined = tailAscii + ascii;
+            if (/data:\s*\[DONE\]/.test(combined)) {
+              observation.sawDone = true;
+            }
+            tailAscii = combined.slice(-64);
+          }
+          return result;
+        },
+        cancel(reason?: unknown): Promise<void> {
+          return typeof inner.cancel === "function"
+            ? inner.cancel(reason)
+            : Promise.resolve();
+        },
+        releaseLock(): void {
+          if (typeof inner.releaseLock === "function") {
+            inner.releaseLock();
+          }
+        },
+      };
+    },
+  };
+
+  return new Proxy(response, {
+    get(target, prop, receiver) {
+      if (prop === "body") return wrappedBody;
+      const value = Reflect.get(target, prop, receiver);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+}
+
 /**
  * Ensure `response.body.getReader()` is available even on UXP `fetch` builds
  * that return a Response without a standard Web Streams `ReadableStream`.
@@ -823,7 +1203,12 @@ export function ensureStreamReadableResponse(response: Response): Response {
           }
           consumed = true;
           const buffer = await response.arrayBuffer();
-          return { done: false, value: new Uint8Array(buffer) };
+          const raw = new Uint8Array(buffer);
+          const contentType = response.headers?.get("content-type") ?? "";
+          const value = contentType.toLowerCase().includes("text/event-stream")
+            ? appendTrailingSseSeparator(raw)
+            : raw;
+          return { done: false, value };
         },
         async cancel(): Promise<void> {
           consumed = true;
@@ -844,15 +1229,23 @@ export function ensureStreamReadableResponse(response: Response): Response {
   });
 }
 
-function createLlmTransport(fetcher: UxpFetch): Transport {
+function createLlmTransport(
+  fetcher: UxpFetch,
+  options?: { useUxpXhrSse?: boolean; sseObservation?: SseObservation },
+): Transport {
   // Reuse UXP multipart serialization so SDK LLM media preprocessors
   // (APIMart / KIE / Fal / ModelScope) send valid FormData bodies when
   // visual context thumbnails are attached in Photoshop.
   const baseTransport = createUxpTransport(fetcher);
   return {
     async fetch(url, init) {
-      const response = await baseTransport.fetch(url, init);
-      return ensureStreamReadableResponse(response);
+      const sse = isSseRequest(init);
+      const response =
+        sse && options?.useUxpXhrSse && typeof XMLHttpRequest === "function"
+          ? await fetchSseViaXhr(url, init)
+          : await baseTransport.fetch(url, init);
+      const readable = ensureStreamReadableResponse(response);
+      return sse ? attachSseObserver(readable, options?.sseObservation) : readable;
     },
   };
 }
@@ -861,12 +1254,15 @@ function createLlmRuntimeContext(
   providerId: ConcreteLlmProviderId,
   apiKey: string,
   deps?: PromptOptimizationRuntimeDeps,
+  sseObservation?: SseObservation,
 ): RuntimeContext {
+  const useUxpXhrSse =
+    !deps?.fetcher && uxp?.host?.name?.toLowerCase() === "photoshop";
   const fetcher: UxpFetch =
     deps?.fetcher ?? ((url, init) => globalThis.fetch(url, init));
   const readMain = deps?.readMainApiKey ?? getApiKey;
   return {
-    transport: createLlmTransport(fetcher),
+    transport: createLlmTransport(fetcher, { useUxpXhrSse, sseObservation }),
     credentials: {
       async get(scope, requestedProviderId) {
         const reqPid = requestedProviderId?.trim().toLowerCase();
@@ -1341,31 +1737,72 @@ export async function optimizePromptWithLlm(
       maxOutputTokens: DEFAULT_OPTIMIZE_MAX_OUTPUT_TOKENS,
     };
 
+    const sseObservation: SseObservation = {
+      status: 0,
+      contentType: "",
+      bytesReceived: 0,
+      chunkCount: 0,
+      sawDone: false,
+    };
     const runtime = createLlmRuntimeContext(
       resolved.providerId,
       resolved.apiKey,
       deps,
+      sseObservation,
     );
     let accumulated = "";
-    const outcome = await runLlmChatStream(
-      request,
-      `${sdkTaskId}${attemptSuffix}`,
-      (event) => {
-        if (event.type === "Token" && event.data) {
-          accumulated += event.data;
-          input.onToken?.(event.data, accumulated);
-        }
-      },
-      runtime,
-      undefined,
-      {
-        signal: controller.signal,
-        timeoutMs: DEFAULT_OPTIMIZE_TIMEOUT_MS,
-      },
-    );
+    let accumulatedReasoning = "";
+    try {
+      const outcome = await runLlmChatStream(
+        request,
+        `${sdkTaskId}${attemptSuffix}`,
+        (event) => {
+          if (event.type === "ReasoningToken" && event.data) {
+            accumulatedReasoning += event.data;
+            input.onReasoningToken?.(event.data, accumulatedReasoning);
+          } else if (event.type === "Token" && event.data) {
+            accumulated += event.data;
+            input.onToken?.(event.data, accumulated);
+          }
+        },
+        runtime,
+        undefined,
+        {
+          signal: controller.signal,
+          timeoutMs: DEFAULT_OPTIMIZE_TIMEOUT_MS,
+        },
+      );
 
-    const finalRaw = outcome.output || accumulated;
-    return { text: cleanOptimizedPromptOutput(finalRaw), plan };
+      const finalRaw = outcome.output || accumulated;
+      return { text: cleanOptimizedPromptOutput(finalRaw), plan };
+    } catch (error) {
+      const rawMsg = error instanceof Error ? error.message : String(error ?? "");
+      const parsed = parseModelProviderError(rawMsg);
+      const isStreamIncomplete =
+        parsed?.code === "STREAM_INCOMPLETE" ||
+        rawMsg.includes("STREAM_INCOMPLETE");
+      if (isStreamIncomplete) {
+        const recovered = cleanOptimizedPromptOutput(accumulated);
+        // Some aggregator gateways (e.g. DeepSeek relays) emit all content and
+        // terminate cleanly with `data: [DONE]` without populating `finish_reason`.
+        // Recover only when `[DONE]` was explicitly received and output is non-empty.
+        if (sseObservation.sawDone && recovered) {
+          return { text: recovered, plan };
+        }
+        console.warn("[PromptOpt] stream incomplete:", {
+          providerId: resolved.providerId,
+          modelId: resolved.modelId,
+          status: sseObservation.status,
+          contentType: sseObservation.contentType,
+          bytesReceived: sseObservation.bytesReceived,
+          chunkCount: sseObservation.chunkCount,
+          sawDone: sseObservation.sawDone,
+          reasoningChars: accumulatedReasoning.length,
+          contentChars: accumulated.length,
+        });
+      }
+      throw error;
+    }
   };
 
   try {

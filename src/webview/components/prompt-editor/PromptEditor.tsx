@@ -19,6 +19,7 @@ import {
   Image as ImageIcon,
   Layers,
   RotateCcw,
+  Square,
   WandSparkles,
 } from "lucide-react";
 import { t } from "../../../i18n";
@@ -229,6 +230,7 @@ export function PromptEditor({
   onSubmit,
   onOptimize,
   optimizing = false,
+  streamPreview,
   onCancelOptimize,
   canRevertOptimize = false,
   onRevertOptimize,
@@ -247,6 +249,11 @@ export function PromptEditor({
   onSubmit?: () => void;
   onOptimize?: (promptWithMentions: string) => void;
   optimizing?: boolean;
+  streamPreview?: {
+    active: boolean;
+    reasoning: string;
+    content: string;
+  };
   onCancelOptimize?: () => void;
   canRevertOptimize?: boolean;
   onRevertOptimize?: () => void;
@@ -510,6 +517,48 @@ export function PromptEditor({
   }, [editor, externalSyncKey, value, references, registry]);
 
   const hasActions = Boolean(onOptimize);
+  const isStreamActive = Boolean(optimizing || streamPreview?.active);
+  const [overlayVisible, setOverlayVisible] = useState(false);
+  const [overlayClosing, setOverlayClosing] = useState(false);
+  const streamScrollRef = useRef<HTMLDivElement | null>(null);
+  const closeTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (isStreamActive) {
+      if (closeTimerRef.current !== null) {
+        window.clearTimeout(closeTimerRef.current);
+        closeTimerRef.current = null;
+      }
+      setOverlayVisible(true);
+      setOverlayClosing(false);
+      return;
+    }
+    if (!overlayVisible) return;
+    setOverlayClosing(true);
+    closeTimerRef.current = window.setTimeout(() => {
+      closeTimerRef.current = null;
+      setOverlayVisible(false);
+      setOverlayClosing(false);
+    }, 220);
+  }, [isStreamActive, overlayVisible]);
+
+  useEffect(() => {
+    return () => {
+      if (closeTimerRef.current !== null) {
+        window.clearTimeout(closeTimerRef.current);
+      }
+    };
+  }, []);
+
+  const streamReasoning = streamPreview?.reasoning ?? "";
+  const streamContent = streamPreview?.content ?? "";
+  const hasStreamText = Boolean(streamReasoning || streamContent);
+
+  useEffect(() => {
+    const el = streamScrollRef.current;
+    if (!el || !overlayVisible) return;
+    el.scrollTop = el.scrollHeight;
+  }, [overlayVisible, streamReasoning, streamContent]);
 
   const handleWandClick = () => {
     if (optimizing) {
@@ -531,6 +580,35 @@ export function PromptEditor({
       <div className="ps-prompt-scroll">
         <EditorContent editor={editor} />
       </div>
+      {overlayVisible && (
+        <div
+          className={`ps-prompt-stream-overlay${overlayClosing ? " is-closing" : ""}`}
+          aria-live="polite"
+        >
+          <div ref={streamScrollRef} className="ps-prompt-stream-scroll">
+            {hasStreamText ? (
+              <>
+                {streamReasoning && (
+                  <span className="ps-prompt-stream-reasoning">
+                    {streamReasoning}
+                  </span>
+                )}
+                {streamReasoning && streamContent ? "\n\n" : null}
+                {streamContent && (
+                  <span className="ps-prompt-stream-content">
+                    {streamContent}
+                  </span>
+                )}
+              </>
+            ) : (
+              <span className="ps-prompt-stream-placeholder">
+                <PsSpinner size={12} strokeWidth={1.7} />
+                <span>{t("prompt_opt_streaming_placeholder")}</span>
+              </span>
+            )}
+          </div>
+        </div>
+      )}
       {hasActions && (
         <div className="ps-prompt-actions">
           {canRevertOptimize && !optimizing && (
@@ -563,7 +641,14 @@ export function PromptEditor({
             }}
           >
             {optimizing ? (
-              <PsSpinner size={12} strokeWidth={1.6} />
+              <>
+                <span className="ps-wand-spinner">
+                  <PsSpinner size={13} strokeWidth={1.8} />
+                </span>
+                <span className="ps-wand-stop">
+                  <Square size={9} fill="currentColor" />
+                </span>
+              </>
             ) : (
               <WandSparkles size={13} />
             )}

@@ -266,6 +266,13 @@ export type WebViewToHostMessage =
   | { kind: "ready"; panelId: PanelId }
   | { kind: "rpc-req"; panelId: PanelId; id: string; method: string; args?: unknown };
 
+export interface PromptOptStreamPayload {
+  requestId: string;
+  phase: "started" | "delta" | "done";
+  reasoning: string;
+  content: string;
+}
+
 export type HostToWebViewMessage =
   | { kind: "theme"; payload: PsThemePayload }
   | { kind: "snapshot"; payload: HostSnapshot }
@@ -273,7 +280,8 @@ export type HostToWebViewMessage =
   | { kind: "rpc-res"; id: string; ok: false; error: string }
   | { kind: "tool-stage"; tool: "upscale" | "layer"; stage: string; message?: string }
   | { kind: "toast"; tone: ToastTone; message: string }
-  | { kind: "apply-task-params"; payload: ApplyTaskParamsPayload };
+  | { kind: "apply-task-params"; payload: ApplyTaskParamsPayload }
+  | { kind: "prompt-opt-stream"; payload: PromptOptStreamPayload };
 
 export interface EditGenerateRpcArgs {
   modelId: string;

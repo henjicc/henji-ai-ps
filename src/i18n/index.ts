@@ -535,6 +535,7 @@ export const translations: Record<LangCode, Record<string, string>> = {
     prompt_opt_setup_desc:
       "请先在设置中选择润色模型并填写对应密钥。建议优先选择支持识图的高性价比 Flash 模型（如 DeepSeek Flash、Gemini Flash），思考强度默认「中」或「高」。",
     prompt_opt_setup_action: "前往配置",
+    prompt_opt_streaming_placeholder: "正在润色提示词…",
 
     btn_close: "关闭",
   },
@@ -1102,6 +1103,7 @@ export const translations: Record<LangCode, Record<string, string>> = {
     prompt_opt_setup_desc:
       "Select a prompt polish model and configure its API key in Settings first. Vision-capable, cost-effective Flash models (such as DeepSeek Flash or Gemini Flash) with Medium or High thinking are recommended.",
     prompt_opt_setup_action: "Configure",
+    prompt_opt_streaming_placeholder: "Polishing prompt…",
 
     btn_close: "Close",
   },

@@ -485,6 +485,7 @@ export function GenerateView({
                 void promptOpt.handleOptimize(textWithMentions)
               }
               optimizing={promptOpt.optimizing}
+              streamPreview={promptOpt.streamPreview}
               onCancelOptimize={promptOpt.handleCancelOptimize}
               canRevertOptimize={promptOpt.canRevertOptimize}
               onRevertOptimize={promptOpt.handleRevertOptimize}
