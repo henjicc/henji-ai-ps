@@ -1,6 +1,7 @@
 import "./webview-bridge/host.css";
 
 import { initUXP } from "./api/uxp";
+import { warmConfiguredProviderEndpoints } from "./infrastructure/ai-sdk";
 import { hydrateComfyUiWorkflows } from "./infrastructure/comfyui";
 import { initLanguageFromHost } from "./i18n";
 import { getSavedLanguage } from "./infrastructure/storage";
@@ -37,6 +38,7 @@ function mount() {
 
   initUXP();
   void hydrateComfyUiWorkflows();
+  void warmConfiguredProviderEndpoints();
 
   attachWebViewHost("ai-gen-panel", aiGenWebView);
 

@@ -39,3 +39,10 @@ export {
   type ProviderResumeCheckOptions,
   type ProviderSubmissionCheckOptions,
 } from "./provider-policy";
+export {
+  resetProviderEndpointWarmupState,
+  warmConfiguredProviderEndpoints,
+  warmProviderEndpointIfConfigured,
+  type EndpointWarmupDependencies,
+  type WarmableProviderId,
+} from "./endpoint-warmup";

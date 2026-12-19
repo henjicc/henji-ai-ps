@@ -471,12 +471,6 @@ function ComfyDetailView({
               >
                 <div style={{ minWidth: 0 }}>
                   <div className="ps-prop-model-name">{record.name}</div>
-                  <div className="ps-hint">
-                    {record.category} ·{" "}
-                    {record.source === "synced"
-                      ? t("comfy_source_synced")
-                      : t("comfy_source_imported")}
-                  </div>
                 </div>
                 <PsSwitch
                   checked={record.enabled}
@@ -1045,52 +1039,6 @@ export function SettingsPanelView({
     });
   };
 
-  const renderProviderStatus = (
-    entry: UnifiedProviderEntry,
-  ): { dotClass: string; text: string } => {
-    if (!entry.enabled) {
-      return { dotClass: "", text: t("settings_status_disabled") };
-    }
-    if (entry.isLocal) {
-      const enabledWfs = (unified?.comfyRecords ?? []).filter(
-        (r) => r.enabled,
-      ).length;
-      return enabledWfs > 0
-        ? {
-            dotClass: "ready",
-            text: t("settings_status_local_ready", { count: enabledWfs }),
-          }
-        : { dotClass: "", text: t("settings_status_local_empty") };
-    }
-    if (entry.hasKey) {
-      const parts: string[] = [];
-      if (entry.hasImage) {
-        const on = entry.imageModels.filter((m) => !m.hidden).length;
-        parts.push(`${on} ${t("settings_cap_image")}`);
-      }
-      if (entry.hasLlm) {
-        const on = entry.llmModels.filter((m) => m.enabled).length;
-        parts.push(`${on} ${t("settings_cap_llm")}`);
-      }
-      return {
-        dotClass: "ready",
-        text:
-          parts.length > 0
-            ? `${t("settings_status_key_ready")} · ${parts.join(" / ")}`
-            : t("settings_status_key_ready"),
-      };
-    }
-    return { dotClass: "", text: t("settings_status_key_missing") };
-  };
-
-  const renderProviderCapabilities = (entry: UnifiedProviderEntry): string => {
-    const caps: string[] = [];
-    if (entry.isLocal) caps.push(t("settings_cap_local"));
-    if (entry.hasImage) caps.push(t("settings_cap_image"));
-    if (entry.hasLlm) caps.push(t("settings_cap_llm"));
-    return caps.join(" · ");
-  };
-
   const renderProviderGroup = (
     groupKey: "cloud" | "local" | "llm",
     title: string,
@@ -1122,51 +1070,37 @@ export function SettingsPanelView({
           <span className="ps-accordion-count">{items.length}</span>
         </button>
         {!isCollapsed &&
-          items.map((entry) => {
-            const status = renderProviderStatus(entry);
-            return (
-              <div
-                key={entry.id}
-                className={`ps-prop-row${entry.enabled ? "" : " disabled"}`}
-                role="button"
-                tabIndex={0}
-                onClick={() => openProviderDetail(entry)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" || e.key === " ") {
-                    e.preventDefault();
-                    openProviderDetail(entry);
-                  }
-                }}
-              >
-                <ProviderGlyph providerId={entry.id} />
-                <div className="ps-prop-main">
-                  <div className="ps-prop-title-line">
-                    <span className="ps-prop-name">{entry.name}</span>
-                    <span className="ps-prop-cap">
-                      {renderProviderCapabilities(entry)}
-                    </span>
-                  </div>
-                  <div className="ps-prop-meta-line">
-                    <span
-                      className={`ps-status-dot${status.dotClass ? ` ${status.dotClass}` : ""}`}
-                    />
-                    <span className="ps-prop-meta-text">{status.text}</span>
-                  </div>
-                </div>
-                <div onClick={(e) => e.stopPropagation()}>
-                  <PsSwitch
-                    checked={entry.enabled}
-                    onChange={(next) =>
-                      void handleToggleProviderEnabled(entry, next)
-                    }
-                  />
-                </div>
-                <span className="ps-prop-chevron">
-                  <ChevronRight size={13} />
-                </span>
+          items.map((entry) => (
+            <div
+              key={entry.id}
+              className={`ps-prop-row${entry.enabled ? "" : " disabled"}`}
+              role="button"
+              tabIndex={0}
+              onClick={() => openProviderDetail(entry)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  openProviderDetail(entry);
+                }
+              }}
+            >
+              <ProviderGlyph providerId={entry.id} />
+              <div className="ps-prop-main">
+                <span className="ps-prop-name">{entry.name}</span>
               </div>
-            );
-          })}
+              <div onClick={(e) => e.stopPropagation()}>
+                <PsSwitch
+                  checked={entry.enabled}
+                  onChange={(next) =>
+                    void handleToggleProviderEnabled(entry, next)
+                  }
+                />
+              </div>
+              <span className="ps-prop-chevron">
+                <ChevronRight size={13} />
+              </span>
+            </div>
+          ))}
       </div>
     );
   };
@@ -1287,11 +1221,6 @@ export function SettingsPanelView({
                 <div className="ps-field-header">
                   <span className="ps-label ps-label-strong">
                     {t("prompt_opt_label_api_key")}
-                    {isDual && (
-                      <span className="ps-hint">
-                        · {t("settings_shared_key_badge")}
-                      </span>
-                    )}
                     {selectedProvider.apiKeyUrl && (
                       <button
                         type="button"
@@ -1473,31 +1402,17 @@ export function SettingsPanelView({
               filteredImageModels.length === 0 ? (
                 <div className="ps-prop-empty">{t("settings_empty_models")}</div>
               ) : (
-                filteredImageModels.map((model) => {
-                  const caps: string[] = [];
-                  if (model.editEnabled) caps.push(t("settings_cap_edit"));
-                  if (model.generateEnabled)
-                    caps.push(t("settings_cap_generate"));
-                  return (
-                    <div className="ps-prop-model-row" key={model.id}>
-                      <div className="ps-prop-model-main">
-                        <div className="ps-prop-model-title">
-                          <span className="ps-prop-model-name">
-                            {model.name}
-                          </span>
-                          {caps.length > 0 && (
-                            <span className="ps-hint">{caps.join(" / ")}</span>
-                          )}
-                        </div>
-                        <div className="ps-prop-model-id">{model.id}</div>
-                      </div>
-                      <PsSwitch
-                        checked={!model.hidden}
-                        onChange={() => void handleToggleImageModel(model.id)}
-                      />
+                filteredImageModels.map((model) => (
+                  <div className="ps-prop-model-row" key={model.id}>
+                    <div className="ps-prop-model-main">
+                      <span className="ps-prop-model-name">{model.name}</span>
                     </div>
-                  );
-                })
+                    <PsSwitch
+                      checked={!model.hidden}
+                      onChange={() => void handleToggleImageModel(model.id)}
+                    />
+                  </div>
+                ))
               )
             ) : filteredLlmModels.length === 0 ? (
               <div className="ps-prop-empty">
@@ -1509,15 +1424,7 @@ export function SettingsPanelView({
               filteredLlmModels.map((model) => (
                 <div className="ps-prop-model-row" key={model.id}>
                   <div className="ps-prop-model-main">
-                    <div className="ps-prop-model-title">
-                      <span className="ps-prop-model-name">{model.label}</span>
-                      <span className="ps-hint">
-                        {model.supportsVision
-                          ? t("settings_cap_vision")
-                          : t("settings_cap_text")}
-                      </span>
-                    </div>
-                    <div className="ps-prop-model-id">{model.id}</div>
+                    <span className="ps-prop-model-name">{model.label}</span>
                   </div>
                   <div
                     style={{
@@ -1830,7 +1737,6 @@ export function SettingsPanelView({
               >
                 {t("checkbox_adjust_ratio")}
               </PsCheckbox>
-              <p className="ps-hint">{t("info_ratio_lock")}</p>
             </div>
 
             <div className="ps-field">
@@ -1842,7 +1748,6 @@ export function SettingsPanelView({
               >
                 {t("checkbox_auto_alignment")}
               </PsCheckbox>
-              <p className="ps-hint">{t("info_auto_alignment")}</p>
             </div>
 
             <div className="ps-field">
@@ -1854,7 +1759,6 @@ export function SettingsPanelView({
               >
                 {t("checkbox_color_correction")}
               </PsCheckbox>
-              <p className="ps-hint">{t("info_color_correction")}</p>
             </div>
 
             <div className="ps-field">
@@ -1923,7 +1827,6 @@ export function SettingsPanelView({
                   })
                 }
               />
-              <p className="ps-hint">{t("history_cache_limit_hint")}</p>
             </div>
 
             <div className="ps-field">
@@ -1935,7 +1838,6 @@ export function SettingsPanelView({
               >
                 {t("checkbox_persist_task_history")}
               </PsCheckbox>
-              <p className="ps-hint">{t("info_persist_task_history")}</p>
             </div>
 
             {settings.persistTaskHistory && (
@@ -1960,7 +1862,6 @@ export function SettingsPanelView({
                     })
                   }
                 />
-                <p className="ps-hint">{t("info_task_history_retention")}</p>
               </div>
             )}
           </div>

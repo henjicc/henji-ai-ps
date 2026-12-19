@@ -35,6 +35,7 @@ import {
   visibleUpscaleParams,
 } from "../infrastructure/ai-sdk/upscale-models";
 import { sanitizeLogValue } from "../infrastructure/ai-sdk/logger";
+import { warmProviderEndpointIfConfigured } from "../infrastructure/ai-sdk/endpoint-warmup";
 import { estimateModelPrice } from "../infrastructure/ai-sdk/price-estimate";
 import {
   discoverPromptOptimizationModels,
@@ -968,9 +969,14 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
       return null;
     }
     case "models.setProviderEnabled": {
-      setProviderEnabled(String(args?.providerId ?? ""), Boolean(args?.enabled));
+      const pid = String(args?.providerId ?? "");
+      const enabled = Boolean(args?.enabled);
+      setProviderEnabled(pid, enabled);
       ModelManager.handleProviderAvailabilityChange();
       scheduleSnapshotBroadcast();
+      if (enabled) {
+        void warmProviderEndpointIfConfigured(pid);
+      }
       return null;
     }
 
@@ -1222,8 +1228,13 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
       return keys;
     }
     case "settings.saveApiKey": {
-      await saveApiKey(String(args?.providerId ?? ""), String(args?.value ?? ""));
+      const pid = String(args?.providerId ?? "");
+      const value = String(args?.value ?? "");
+      await saveApiKey(pid, value);
       scheduleSnapshotBroadcast();
+      if (value.trim()) {
+        void warmProviderEndpointIfConfigured(pid);
+      }
       return null;
     }
 
@@ -1293,11 +1304,13 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
       return result;
     }
     case "settings.saveProviderApiKey": {
-      await saveUnifiedProviderApiKey(
-        String(args?.providerId ?? ""),
-        String(args?.value ?? ""),
-      );
+      const pid = String(args?.providerId ?? "");
+      const value = String(args?.value ?? "");
+      await saveUnifiedProviderApiKey(pid, value);
       scheduleSnapshotBroadcast();
+      if (value.trim()) {
+        void warmProviderEndpointIfConfigured(pid);
+      }
       return null;
     }
     case "settings.setLlmProviderEnabled": {
