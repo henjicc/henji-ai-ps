@@ -516,6 +516,17 @@ export function PromptEditor({
     }
   }, [editor, externalSyncKey, value, references, registry]);
 
+  // Lock editor read-only while prompt polishing is in progress so the user
+  // cannot mutate the underlying prompt before the stream finishes or cancels.
+  useEffect(() => {
+    if (!editor || editor.isDestroyed) return;
+    editor.setEditable(!optimizing);
+    if (optimizing) {
+      editor.commands.blur();
+      setPopup(INITIAL_POPUP);
+    }
+  }, [editor, optimizing]);
+
   const hasActions = Boolean(onOptimize);
   const isStreamActive = Boolean(optimizing || streamPreview?.active);
   const [overlayVisible, setOverlayVisible] = useState(false);
@@ -610,49 +621,62 @@ export function PromptEditor({
         </div>
       )}
       {hasActions && (
-        <div className="ps-prompt-actions">
-          {canRevertOptimize && !optimizing && (
+        <div
+          className="ps-prompt-actions"
+          onMouseDown={(e) => {
+            if (!optimizing && e.target === e.currentTarget) {
+              e.preventDefault();
+              editor?.commands.focus("end");
+            }
+          }}
+        >
+          {optimizing ? (
             <button
               type="button"
-              className="ps-prompt-action-btn"
-              aria-label={t("btn_revert_prompt")}
+              className="ps-prompt-action-btn ps-prompt-stop-btn"
+              aria-label={t("btn_cancel_optimize_prompt")}
               onMouseDown={(e) => e.preventDefault()}
               onClick={(e) => {
+                e.stopPropagation();
                 if (e.detail > 0) e.currentTarget.blur();
-                onRevertOptimize?.();
+                onCancelOptimize?.();
               }}
             >
-              <RotateCcw size={13} />
+              <Square size={9} fill="currentColor" />
             </button>
+          ) : (
+            <>
+              {canRevertOptimize && (
+                <button
+                  type="button"
+                  className="ps-prompt-action-btn"
+                  aria-label={t("btn_revert_prompt")}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (e.detail > 0) e.currentTarget.blur();
+                    onRevertOptimize?.();
+                  }}
+                >
+                  <RotateCcw size={13} />
+                </button>
+              )}
+              <button
+                type="button"
+                className="ps-prompt-action-btn ps-prompt-wand-btn"
+                aria-label={t("btn_optimize_prompt")}
+                disabled={!value.trim()}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (e.detail > 0) e.currentTarget.blur();
+                  handleWandClick();
+                }}
+              >
+                <WandSparkles size={13} />
+              </button>
+            </>
           )}
-          <button
-            type="button"
-            className={`ps-prompt-action-btn ps-prompt-wand-btn${optimizing ? " busy" : ""}`}
-            aria-label={
-              optimizing
-                ? t("btn_cancel_optimize_prompt")
-                : t("btn_optimize_prompt")
-            }
-            disabled={!optimizing && !value.trim()}
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={(e) => {
-              if (e.detail > 0) e.currentTarget.blur();
-              handleWandClick();
-            }}
-          >
-            {optimizing ? (
-              <>
-                <span className="ps-wand-spinner">
-                  <PsSpinner size={13} strokeWidth={1.8} />
-                </span>
-                <span className="ps-wand-stop">
-                  <Square size={9} fill="currentColor" />
-                </span>
-              </>
-            ) : (
-              <WandSparkles size={13} />
-            )}
-          </button>
         </div>
       )}
       <SuggestionPopup state={popup} />
