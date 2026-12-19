@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -48,6 +49,7 @@ import {
   reconcileGroupFilterOnValueChange,
   resolveEffectiveGroupKey,
 } from "../utils/selectFilter";
+import { renderProviderIconSvg } from "../utils/providerIcon";
 
 /** Release DOM button focus after mouse clicks so PS shortcuts stay responsive. */
 function blurOnMouseClick(event: ReactMouseEvent<HTMLElement>): void {
@@ -218,6 +220,33 @@ export function PsTooltip({
   );
 }
 
+export function PsProviderIcon({
+  providerId,
+  size = 14,
+}: {
+  providerId?: string;
+  size?: number;
+}) {
+  const idPrefix = useId();
+  const psTheme = useHostBridge((s) => s.theme?.theme);
+  const svg = useMemo(
+    () =>
+      providerId
+        ? renderProviderIconSvg(providerId, { psTheme, size, idPrefix })
+        : null,
+    [providerId, psTheme, size, idPrefix],
+  );
+  if (!svg) return null;
+  return (
+    <span
+      className="ps-provider-icon"
+      style={{ width: size, height: size }}
+      aria-hidden="true"
+      dangerouslySetInnerHTML={{ __html: svg }}
+    />
+  );
+}
+
 /* ==========================================================================
  * PsSelect — Authentic Photoshop dropdown with grouping & quick search
  * ========================================================================== */
@@ -241,6 +270,7 @@ export function PsSelect({
   searchable,
   searchPlaceholder,
   groupFilterable,
+  renderGroupIcon,
 }: {
   value: string;
   options: PsSelectOption[];
@@ -251,6 +281,8 @@ export function PsSelect({
   searchPlaceholder?: string;
   /** Show top provider/group quick-filter pills when >1 groups exist. */
   groupFilterable?: boolean;
+  /** Optional icon renderer for group headers and the selected trigger value. */
+  renderGroupIcon?: (groupKey: string) => ReactNode;
 }) {
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -466,6 +498,15 @@ export function PsSelect({
     };
   }, [open, showSearch]);
 
+  const selectedGroupKey = selected ? optionGroupKey(selected) : "";
+  const triggerIcon =
+    selectedGroupKey && renderGroupIcon
+      ? renderGroupIcon(selectedGroupKey)
+      : null;
+  const hasGroupHeaders =
+    filteredOptions.length > 0 &&
+    groupedSections.some((section) => Boolean(section.group));
+
   return (
     <>
       <button
@@ -480,8 +521,11 @@ export function PsSelect({
           setOpen((o) => !o);
         }}
       >
-        <span className="ps-select-value">
-          {selected?.triggerLabel ?? selected?.label ?? placeholder ?? value ?? ""}
+        <span className="ps-select-trigger-main">
+          {triggerIcon}
+          <span className="ps-select-value">
+            {selected?.triggerLabel ?? selected?.label ?? placeholder ?? value ?? ""}
+          </span>
         </span>
         <ChevronDown size={14} className="ps-select-chevron" />
       </button>
@@ -562,52 +606,66 @@ export function PsSelect({
                 )}
               </div>
             )}
-            <div ref={listRef} className="ps-select-list">
+            <div
+              ref={listRef}
+              className={`ps-select-list${hasGroupHeaders ? " has-groups" : ""}`}
+            >
               {filteredOptions.length === 0 ? (
                 <div className="ps-select-empty">{t("empty_search_results")}</div>
               ) : (
-                groupedSections.map((section) => (
-                  <div
-                    key={section.groupKey || "__default__"}
-                    className={
-                      section.group ? "ps-select-group" : undefined
-                    }
-                  >
-                    {section.group && (
-                      <div className="ps-select-group-header">
-                        <div className="ps-select-group-label">
-                          <span className="ps-select-group-name">
-                            {section.group}
-                          </span>
-                          <span className="ps-select-group-count">
-                            {section.items.length}
-                          </span>
-                        </div>
+                groupedSections.map((section) => {
+                  const optionButtons = section.items.map((opt) => {
+                    const isSelected = opt.value === value;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        role="option"
+                        aria-selected={isSelected}
+                        className={`ps-select-option${isSelected ? " selected" : ""}`}
+                        onClick={() => {
+                          onChange(opt.value);
+                          setOpen(false);
+                        }}
+                      >
+                        <span className="ps-select-option-label">
+                          {opt.label}
+                        </span>
+                        {isSelected && <Check size={13} />}
+                      </button>
+                    );
+                  });
+
+                  if (!section.group) {
+                    return (
+                      <div
+                        key={section.groupKey || "__default__"}
+                        className={
+                          hasGroupHeaders ? "ps-select-group-items" : undefined
+                        }
+                      >
+                        {optionButtons}
                       </div>
-                    )}
-                    {section.items.map((opt) => {
-                      const isSelected = opt.value === value;
-                      return (
-                        <button
-                          key={opt.value}
-                          type="button"
-                          role="option"
-                          aria-selected={isSelected}
-                          className={`ps-select-option${isSelected ? " selected" : ""}`}
-                          onClick={() => {
-                            onChange(opt.value);
-                            setOpen(false);
-                          }}
-                        >
-                          <span className="ps-select-option-label">
-                            {opt.label}
-                          </span>
-                          {isSelected && <Check size={13} />}
-                        </button>
-                      );
-                    })}
-                  </div>
-                ))
+                    );
+                  }
+
+                  return (
+                    <div
+                      key={section.groupKey || "__default__"}
+                      className="ps-select-group"
+                    >
+                      <div className="ps-select-group-header">
+                        {renderGroupIcon?.(section.groupKey)}
+                        <span className="ps-select-group-name">
+                          {section.group}
+                        </span>
+                      </div>
+                      <div className="ps-select-group-items">
+                        {optionButtons}
+                      </div>
+                    </div>
+                  );
+                })
               )}
             </div>
           </div>,
@@ -622,6 +680,10 @@ export interface PsModelSelectItem {
   name: string;
   provider: string;
   providerId: string;
+}
+
+function renderModelProviderIcon(providerId: string): ReactNode {
+  return <PsProviderIcon providerId={providerId} size={14} />;
 }
 
 /**
@@ -660,6 +722,7 @@ export function PsModelSelect({
       options={options}
       searchable
       groupFilterable
+      renderGroupIcon={renderModelProviderIcon}
       disabled={disabled ?? models.length === 0}
       placeholder={placeholder}
       onChange={onChange}
