@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
+  STABLE_ALIAS_FILENAMES,
   UPDATER_KEY_ID,
   buildSiteLatestScript,
   compareSemver,
@@ -12,7 +13,7 @@ import {
   signManifestPayload,
   verifySignedManifest,
 } from "./updater-manifest.mjs";
-import { loadExistingManifestPayload } from "./publish-update-mirror.mjs";
+import { loadExistingManifestPayload, resolvePlatformKey } from "./publish-update-mirror.mjs";
 import {
   buildReleaseNotes,
   extractReleaseNotes,
@@ -78,7 +79,16 @@ describe("CHANGELOG extraction and multi-file version verification", () => {
     const rendered = buildReleaseNotes(SAMPLE_CHANGELOG, "1.0.1", { includeCnb: true });
     expect(rendered).toContain("https://henjihenji.com/t/henji-ai-ps/");
     expect(rendered).toContain("HenjiAI-PS_1.0.1_windows-x64-installer.exe");
+    expect(rendered).toContain("HenjiAI-PS_1.0.1_macos-arm64.dmg");
+    expect(rendered).toContain("HenjiAI-PS_1.0.1_macos-x64.dmg");
     expect(rendered).toContain("HenjiAI-PS_1.0.1.ccx");
+  });
+
+  it("maps macOS DMG release assets and stable aliases cleanly", () => {
+    expect(resolvePlatformKey("HenjiAI-PS_1.0.1_macos-arm64.dmg", "1.0.1")).toBe("darwin-aarch64");
+    expect(resolvePlatformKey("HenjiAI-PS_1.0.1_macos-x64.dmg", "1.0.1")).toBe("darwin-x86_64");
+    expect(STABLE_ALIAS_FILENAMES["darwin-aarch64"]).toBe("HenjiAI-PS-macos-arm64.dmg");
+    expect(STABLE_ALIAS_FILENAMES["darwin-x86_64"]).toBe("HenjiAI-PS-macos-x64.dmg");
   });
 
   it.each([
@@ -143,6 +153,24 @@ describe("Ed25519 manifest signing, JSONP escaping, and CNB pruning", () => {
             "https://github.com/henjicc/henji-ai-ps/releases/download/v1.0.1/HenjiAI-PS_1.0.1_windows-x64-installer.exe",
           ],
         },
+        "darwin-aarch64": {
+          filename: "HenjiAI-PS_1.0.1_macos-arm64.dmg",
+          sizeBytes: 5678,
+          sha256: "b".repeat(64),
+          urls: [
+            "https://cnb.cool/henjicc/henji-ai-ps/-/releases/download/v1.0.1/HenjiAI-PS_1.0.1_macos-arm64.dmg",
+            "https://github.com/henjicc/henji-ai-ps/releases/download/v1.0.1/HenjiAI-PS_1.0.1_macos-arm64.dmg",
+          ],
+        },
+        "darwin-x86_64": {
+          filename: "HenjiAI-PS_1.0.1_macos-x64.dmg",
+          sizeBytes: 5679,
+          sha256: "c".repeat(64),
+          urls: [
+            "https://cnb.cool/henjicc/henji-ai-ps/-/releases/download/v1.0.1/HenjiAI-PS_1.0.1_macos-x64.dmg",
+            "https://github.com/henjicc/henji-ai-ps/releases/download/v1.0.1/HenjiAI-PS_1.0.1_macos-x64.dmg",
+          ],
+        },
       },
     };
     const merged = mergeReleaseIntoManifest(null, entry, "2026-12-20T00:00:00.000Z");
@@ -156,6 +184,10 @@ describe("Ed25519 manifest signing, JSONP escaping, and CNB pruning", () => {
 
     const latestJs = buildSiteLatestScript(merged);
     expect(latestJs).toContain("__henjiAiPsLatestRelease");
+    expect(latestJs).toContain('"macosArm64"');
+    expect(latestJs).toContain("HenjiAI-PS_1.0.1_macos-arm64.dmg");
+    expect(latestJs).toContain('"macosX64"');
+    expect(latestJs).toContain("HenjiAI-PS_1.0.1_macos-x64.dmg");
     expect(latestJs).not.toContain("</script>");
   });
 

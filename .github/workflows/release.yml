@@ -142,13 +142,170 @@ jobs:
           path: release-assets/*
           if-no-files-found: error
 
+  build-macos:
+    if: ${{ inputs.publish_from_run_id == '' }}
+    needs: [verify-version, build]
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: "1.27.3"
+          cache-dependency-path: installer/go.sum
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: henji-ai-ps-release-assets
+          path: release-assets-in
+
+      - name: Configure optional Apple signing and notarization
+        env:
+          APPLE_CERTIFICATE_P12_BASE64: ${{ secrets.APPLE_CERTIFICATE_P12_BASE64 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_NOTARY_APPLE_ID: ${{ secrets.APPLE_NOTARY_APPLE_ID }}
+          APPLE_NOTARY_TEAM_ID: ${{ secrets.APPLE_NOTARY_TEAM_ID }}
+          APPLE_NOTARY_APP_PASSWORD: ${{ secrets.APPLE_NOTARY_APP_PASSWORD }}
+        run: |
+          set -euo pipefail
+          sign_missing=()
+          for var in APPLE_CERTIFICATE_P12_BASE64 APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY; do
+            if [ -z "${!var}" ]; then
+              sign_missing+=("$var")
+            fi
+          done
+
+          if [ "${#sign_missing[@]}" -eq 3 ]; then
+            echo "::notice::未配置 Apple 开发者签名 Secrets，将使用 ad-hoc 签名打包 macOS DMG"
+            echo "MACOS_SIGN_IDENTITY=-" >> "$GITHUB_ENV"
+            echo "MACOS_NOTARY_PROFILE=" >> "$GITHUB_ENV"
+            echo "MACOS_KEYCHAIN_PATH=" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          if [ "${#sign_missing[@]}" -gt 0 ]; then
+            echo "::error::Apple 开发者签名 Secrets 配置不完整，缺少：${sign_missing[*]}"
+            exit 1
+          fi
+
+          umask 077
+          keychain_path="$RUNNER_TEMP/henji-apple-signing.keychain-db"
+          keychain_pass="$(openssl rand -hex 24)"
+          cert_path="$RUNNER_TEMP/apple-signing.p12"
+          printf '%s' "$APPLE_CERTIFICATE_P12_BASE64" | base64 --decode > "$cert_path"
+
+          security create-keychain -p "$keychain_pass" "$keychain_path"
+          security set-keychain-settings -lut 21600 "$keychain_path"
+          security unlock-keychain -p "$keychain_pass" "$keychain_path"
+          security import "$cert_path" -P "$APPLE_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$keychain_path"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_pass" "$keychain_path"
+          security list-keychains -d user -s "$keychain_path" login.keychain-db
+          rm -f "$cert_path"
+
+          echo "MACOS_SIGN_IDENTITY=$APPLE_SIGNING_IDENTITY" >> "$GITHUB_ENV"
+          echo "MACOS_KEYCHAIN_PATH=$keychain_path" >> "$GITHUB_ENV"
+
+          notary_missing=()
+          for var in APPLE_NOTARY_APPLE_ID APPLE_NOTARY_TEAM_ID APPLE_NOTARY_APP_PASSWORD; do
+            if [ -z "${!var}" ]; then
+              notary_missing+=("$var")
+            fi
+          done
+          if [ "${#notary_missing[@]}" -eq 3 ]; then
+            echo "::notice::未配置 Apple 公证 Secrets，已启用 Developer ID 签名但跳过 notarization"
+            echo "MACOS_NOTARY_PROFILE=" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          if [ "${#notary_missing[@]}" -gt 0 ]; then
+            echo "::error::Apple 公证 Secrets 配置不完整，缺少：${notary_missing[*]}"
+            exit 1
+          fi
+
+          xcrun notarytool store-credentials "henji-notary" \
+            --apple-id "$APPLE_NOTARY_APPLE_ID" \
+            --team-id "$APPLE_NOTARY_TEAM_ID" \
+            --password "$APPLE_NOTARY_APP_PASSWORD" \
+            --keychain "$keychain_path"
+          echo "MACOS_NOTARY_PROFILE=henji-notary" >> "$GITHUB_ENV"
+
+      - name: Build, package, and verify macOS DMG installers
+        run: |
+          set -euo pipefail
+          version="$(node -p "require('./package.json').version")"
+          mkdir -p release-assets-macos installer/payload "$RUNNER_TEMP/macos-bin"
+
+          ccx_file="release-assets-in/HenjiAI-PS_${version}.ccx"
+          test -f "$ccx_file"
+          cp "$ccx_file" "installer/payload/plugin.zip"
+          unzip -tq installer/payload/plugin.zip
+          unzip -p installer/payload/plugin.zip manifest.json | EXPECTED_VERSION="$version" node -e '
+            const fs = require("node:fs");
+            const manifest = JSON.parse(fs.readFileSync(0, "utf8"));
+            if (manifest.id !== "com.henjicc.henji-ai-ps") {
+              throw new Error(`installer/payload/plugin.zip 插件 ID 不匹配：${manifest.id}`);
+            }
+            if (manifest.version !== process.env.EXPECTED_VERSION) {
+              throw new Error(`installer/payload/plugin.zip 版本号不匹配：${manifest.version}`);
+            }
+          '
+
+          cd installer
+          ldflags="-s -w -X github.com/henjicc/henji-ai-ps/installer/internal/ui.AppVersion=${version}"
+          notary_flags=()
+          if [ -n "${MACOS_NOTARY_PROFILE:-}" ]; then
+            notary_flags+=(-notary-profile "$MACOS_NOTARY_PROFILE")
+            if [ -n "${MACOS_KEYCHAIN_PATH:-}" ]; then
+              notary_flags+=(-notary-keychain "$MACOS_KEYCHAIN_PATH")
+            fi
+          fi
+
+          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -tags embed_payload -ldflags="$ldflags" -o "$RUNNER_TEMP/macos-bin/HenjiAI-PS-arm64" .
+          go run ./cmd/pack-macos \
+            -binary "$RUNNER_TEMP/macos-bin/HenjiAI-PS-arm64" \
+            -arch arm64 \
+            -version "$version" \
+            -sign-identity "${MACOS_SIGN_IDENTITY:--}" \
+            "${notary_flags[@]}" \
+            -out-dmg "../release-assets-macos/HenjiAI-PS_${version}_macos-arm64.dmg" \
+            -verify
+
+          CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -tags embed_payload -ldflags="$ldflags" -o "$RUNNER_TEMP/macos-bin/HenjiAI-PS-amd64" .
+          go run ./cmd/pack-macos \
+            -binary "$RUNNER_TEMP/macos-bin/HenjiAI-PS-amd64" \
+            -arch amd64 \
+            -version "$version" \
+            -sign-identity "${MACOS_SIGN_IDENTITY:--}" \
+            "${notary_flags[@]}" \
+            -out-dmg "../release-assets-macos/HenjiAI-PS_${version}_macos-x64.dmg" \
+            -verify
+
+          ls -lh ../release-assets-macos
+
+      - name: Clean up temporary Apple keychain
+        if: always()
+        run: |
+          if [ -n "${MACOS_KEYCHAIN_PATH:-}" ] && [ -f "$MACOS_KEYCHAIN_PATH" ]; then
+            security delete-keychain "$MACOS_KEYCHAIN_PATH" || rm -f "$MACOS_KEYCHAIN_PATH"
+          fi
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: henji-ai-ps-macos-assets
+          path: release-assets-macos/*
+          if-no-files-found: error
+
   publish:
     if: >-
       !cancelled() && (
-        (github.event_name == 'push' && needs.verify-version.result == 'success' && needs.check.result == 'success' && needs.build.result == 'success') ||
+        (github.event_name == 'push' && needs.verify-version.result == 'success' && needs.check.result == 'success' && needs.build.result == 'success' && needs.build-macos.result == 'success') ||
         (github.event_name == 'workflow_dispatch' && inputs.publish_from_run_id != '' && needs.verify-version.result == 'success')
       )
-    needs: [verify-version, check, build]
+    needs: [verify-version, check, build, build-macos]
     permissions:
       contents: write
       actions: read
@@ -187,6 +344,13 @@ jobs:
           run-id: ${{ inputs.publish_from_run_id || github.run_id }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: henji-ai-ps-macos-assets
+          path: release-assets
+          run-id: ${{ inputs.publish_from_run_id || github.run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
       - name: Prepare release notes
         env:
           CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
@@ -200,7 +364,7 @@ jobs:
           set -euo pipefail
           shopt -s nullglob
           assets=(release-assets/HenjiAI-PS_*)
-          test "${#assets[@]}" -eq 4
+          test "${#assets[@]}" -eq 6
           (cd release-assets && sha256sum HenjiAI-PS_* > SHA256SUMS.txt)
           upload_assets=("${assets[@]}" release-assets/SHA256SUMS.txt)
 
@@ -214,6 +378,8 @@ jobs:
             console.log(`should_mark_latest=${shouldAdvanceStableLatest(version, currentStable) ? "true" : "false"}`);
             console.log(`x64_alias=${JSON.stringify(STABLE_ALIAS_FILENAMES["windows-x86_64"])}`);
             console.log(`arm64_alias=${JSON.stringify(STABLE_ALIAS_FILENAMES["windows-aarch64"])}`);
+            console.log(`macos_arm64_alias=${JSON.stringify(STABLE_ALIAS_FILENAMES["darwin-aarch64"])}`);
+            console.log(`macos_x64_alias=${JSON.stringify(STABLE_ALIAS_FILENAMES["darwin-x86_64"])}`);
             console.log(`ccx_alias=${JSON.stringify(STABLE_ALIAS_FILENAMES.ccx)}`);
             console.log(`zip_alias=${JSON.stringify(STABLE_ALIAS_FILENAMES.zip)}`);
           ')"
@@ -226,10 +392,12 @@ jobs:
             mkdir -p "$alias_dir"
             cp "release-assets/HenjiAI-PS_${version}_windows-x64-installer.exe" "$alias_dir/$x64_alias"
             cp "release-assets/HenjiAI-PS_${version}_windows-arm64-installer.exe" "$alias_dir/$arm64_alias"
+            cp "release-assets/HenjiAI-PS_${version}_macos-arm64.dmg" "$alias_dir/$macos_arm64_alias"
+            cp "release-assets/HenjiAI-PS_${version}_macos-x64.dmg" "$alias_dir/$macos_x64_alias"
             cp "release-assets/HenjiAI-PS_${version}.ccx" "$alias_dir/$ccx_alias"
             cp "release-assets/HenjiAI-PS_${version}.zip" "$alias_dir/$zip_alias"
-            (cd "$alias_dir" && sha256sum "$x64_alias" "$arm64_alias" "$ccx_alias" "$zip_alias") >> release-assets/SHA256SUMS.txt
-            upload_assets+=("$alias_dir/$x64_alias" "$alias_dir/$arm64_alias" "$alias_dir/$ccx_alias" "$alias_dir/$zip_alias")
+            (cd "$alias_dir" && sha256sum "$x64_alias" "$arm64_alias" "$macos_arm64_alias" "$macos_x64_alias" "$ccx_alias" "$zip_alias") >> release-assets/SHA256SUMS.txt
+            upload_assets+=("$alias_dir/$x64_alias" "$alias_dir/$arm64_alias" "$alias_dir/$macos_arm64_alias" "$alias_dir/$macos_x64_alias" "$alias_dir/$ccx_alias" "$alias_dir/$zip_alias")
             if [[ "$should_mark_latest" == "true" ]]; then
               release_flags=(--latest)
             else

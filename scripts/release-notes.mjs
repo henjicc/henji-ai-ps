@@ -59,6 +59,14 @@ export function buildReleaseDownloadsSection(version, { includeCnb = true } = {}
       filename: `HenjiAI-PS_${version}_windows-arm64-installer.exe`,
     },
     {
+      label: "macOS 安装与管理工具（Apple Silicon / M 芯片，`.dmg`）",
+      filename: `HenjiAI-PS_${version}_macos-arm64.dmg`,
+    },
+    {
+      label: "macOS 安装与管理工具（Intel 芯片，`.dmg`）",
+      filename: `HenjiAI-PS_${version}_macos-x64.dmg`,
+    },
+    {
       label: "Photoshop 通用插件包（`.ccx`，支持 macOS / Windows）",
       filename: `HenjiAI-PS_${version}.ccx`,
     },
@@ -90,7 +98,7 @@ export function buildReleaseDownloadsSection(version, { includeCnb = true } = {}
     ...header,
     ...rows,
     "",
-    "> 提示：所有安装包均提供 `SHA256SUMS.txt` 完整性校验；Windows 推荐使用一键安装器自动识别 Photoshop 与 ComfyUI，macOS 请下载 `.ccx` 通过 Creative Cloud 安装。",
+    "> 提示：所有安装包均提供 `SHA256SUMS.txt` 完整性校验；Windows 与 macOS 均推荐使用桌面安装与管理工具一键识别 Photoshop 与 ComfyUI 并支持自动更新，也可下载 `.ccx` 通过 Creative Cloud 手动安装。",
   ].join("\n");
 }
 

@@ -16,6 +16,8 @@ export const LATEST_TAG = "latest";
 export const STABLE_ALIAS_FILENAMES = Object.freeze({
   "windows-x86_64": "HenjiAI-PS-windows-x64-installer.exe",
   "windows-aarch64": "HenjiAI-PS-windows-arm64-installer.exe",
+  "darwin-aarch64": "HenjiAI-PS-macos-arm64.dmg",
+  "darwin-x86_64": "HenjiAI-PS-macos-x64.dmg",
   ccx: "HenjiAI-PS.ccx",
   zip: "HenjiAI-PS.zip",
 });
@@ -286,6 +288,8 @@ export function buildSiteLatestScript(
     links: {
       windowsX64: pickLink("windows-x86_64"),
       windowsArm64: pickLink("windows-aarch64"),
+      macosArm64: pickLink("darwin-aarch64"),
+      macosX64: pickLink("darwin-x86_64"),
       ccx: pickLink("ccx"),
       zip: pickLink("zip"),
     },
