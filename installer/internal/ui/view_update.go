@@ -6,11 +6,15 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	s "github.com/egoist/mygo/style"
 	mui "github.com/egoist/mygo/ui"
 
+	"github.com/henjicc/henji-ai-ps/installer/internal/comfydetect"
+	"github.com/henjicc/henji-ai-ps/installer/internal/diagnostics"
+	"github.com/henjicc/henji-ai-ps/installer/internal/psdetect"
 	"github.com/henjicc/henji-ai-ps/installer/internal/updater"
 )
 
@@ -22,6 +26,67 @@ const (
 	AboutGitHubURL   = "https://github.com/henjicc/henji-ai-ps"
 	AboutBilibiliURL = "https://space.bilibili.com/39337803"
 )
+
+// Configurable intervals for background update polling (overridable in tests).
+var (
+	updateInitialCheckDelay  = 1500 * time.Millisecond
+	updatePeriodicCheckIntvl = 5 * time.Minute
+	diagnosticsCopying       atomic.Bool
+)
+
+func (a *App) runCopyDiagnostics(c *mui.Context) {
+	if c == nil || !diagnosticsCopying.CompareAndSwap(false, true) {
+		return
+	}
+
+	psInsts := append([]psdetect.PSInstance(nil), a.PsInstances.Peek()...)
+	psPre := a.PsPreflight.Peek()
+	var comfyCopy *comfydetect.ComfyInstance
+	if cur := a.ComfyInstance.Peek(); cur != nil {
+		cp := *cur
+		comfyCopy = &cp
+	}
+	var pluginUpdCopy *updater.CheckResult
+	if cur := a.PluginUpdate.Peek(); cur != nil {
+		cp := *cur
+		pluginUpdCopy = &cp
+	}
+	var nodeUpdCopy *updater.CheckResult
+	if cur := a.NodeUpdate.Peek(); cur != nil {
+		cp := *cur
+		nodeUpdCopy = &cp
+	}
+
+	in := diagnostics.SnapshotInput{
+		AppVersion:       AppVersion,
+		Platform:         updater.CurrentInstallerPlatformKey(),
+		PSInstances:      psInsts,
+		PsPreflight:      psPre,
+		ComfyInstance:    comfyCopy,
+		ComfyEndpoint:    a.ComfyEndpoint.Peek(),
+		MountedDirsCount: len(a.ComfyMountedDirs.Peek()),
+		PluginUpdate:     pluginUpdCopy,
+		NodeUpdate:       nodeUpdCopy,
+		UpdateError:      a.UpdateError.Peek(),
+	}
+
+	go func() {
+		defer diagnosticsCopying.Store(false)
+		ctx, cancel := context.WithTimeout(context.Background(), 2500*time.Millisecond)
+		defer cancel()
+
+		report := diagnostics.BuildReport(ctx, in)
+		c.Post(func() {
+			c.WriteClipboardThen(report, func(err error) {
+				if err != nil {
+					c.Toast("复制失败：" + err.Error())
+					return
+				}
+				c.Toast("已复制环境诊断信息")
+			})
+		})
+	}()
+}
 
 func (a *App) openExternalURL(c *mui.Context, u string) {
 	if a.openURL != nil {
@@ -37,20 +102,78 @@ func (a *App) scheduleSilentUpdateCheck(c *mui.Context) {
 	if c == nil {
 		return
 	}
-	delay := 5 * time.Second
-	if a.AfterUpdate {
-		delay = 300 * time.Millisecond
-	}
+	ctx, cancel := context.WithCancel(context.Background())
+	mui.OnCleanup(cancel)
+
+	delay := updateInitialCheckDelay
+	interval := updatePeriodicCheckIntvl
 	go func() {
-		time.Sleep(delay)
+		if delay > 0 {
+			timer := time.NewTimer(delay)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
+		}
 		c.Post(func() {
+			if ctx.Err() != nil {
+				return
+			}
 			a.runUpdateCheck(c, true)
 		})
+
+		if interval <= 0 {
+			return
+		}
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				c.Post(func() {
+					if ctx.Err() != nil || a.UpdateChecking.Peek() || a.UpdateDownloading.Peek() {
+						return
+					}
+					a.runUpdateCheck(c, true)
+				})
+			}
+		}
 	}()
 }
 
+func (a *App) maybeShowUpdateFloatingCard() {
+	if a.UpdateDialogOpen.Peek() || a.UpdateDownloading.Peek() {
+		return
+	}
+	pluginRes := a.PluginUpdate.Peek()
+	nodeRes := a.NodeUpdate.Peek()
+	pluginNew := pluginRes != nil && pluginRes.HasUpdate &&
+		strings.TrimSpace(pluginRes.LatestVersion) != "" &&
+		pluginRes.LatestVersion != a.DismissedPluginVer
+	nodeNew := nodeRes != nil && nodeRes.HasUpdate &&
+		strings.TrimSpace(nodeRes.LatestVersion) != "" &&
+		nodeRes.LatestVersion != a.DismissedNodeVer
+	if pluginNew || nodeNew {
+		a.UpdateToastOpen.Set(true)
+	}
+}
+
+func (a *App) dismissUpdateFloatingCard() {
+	if pluginRes := a.PluginUpdate.Peek(); pluginRes != nil && pluginRes.HasUpdate && strings.TrimSpace(pluginRes.LatestVersion) != "" {
+		a.DismissedPluginVer = pluginRes.LatestVersion
+	}
+	if nodeRes := a.NodeUpdate.Peek(); nodeRes != nil && nodeRes.HasUpdate && strings.TrimSpace(nodeRes.LatestVersion) != "" {
+		a.DismissedNodeVer = nodeRes.LatestVersion
+	}
+	a.UpdateToastOpen.Set(false)
+}
+
 func (a *App) runUpdateCheck(c *mui.Context, silent bool) {
-	if c == nil || a.UpdateChecking.Peek() {
+	if c == nil || a.UpdateChecking.Peek() || a.UpdateDownloading.Peek() {
 		return
 	}
 	a.UpdateChecking.Set(true)
@@ -93,19 +216,23 @@ func (a *App) runUpdateCheck(c *mui.Context, silent bool) {
 			if pluginErr != nil {
 				if !silent {
 					a.UpdateError.Set(pluginErr.Error())
+				} else {
+					a.maybeShowUpdateFloatingCard()
 				}
 				return
 			}
 			a.PluginUpdate.Set(pluginRes)
 			a.UpdateError.Set("")
-			if !silent {
-				if pluginRes != nil && pluginRes.HasUpdate {
-					c.Toast("发现新版本 v" + pluginRes.LatestVersion)
-				} else if nodeRes != nil && nodeRes.HasUpdate {
-					c.Toast("发现 ComfyUI-Henjicc 节点新版 v" + nodeRes.LatestVersion)
-				} else {
-					c.Toast("当前已是最新版本")
-				}
+			if silent {
+				a.maybeShowUpdateFloatingCard()
+				return
+			}
+			if pluginRes != nil && pluginRes.HasUpdate {
+				c.Toast("发现新版本 v" + pluginRes.LatestVersion)
+			} else if nodeRes != nil && nodeRes.HasUpdate {
+				c.Toast("发现 ComfyUI-Henjicc 节点新版 v" + nodeRes.LatestVersion)
+			} else {
+				c.Toast("当前已是最新版本")
 			}
 		})
 	}()
@@ -212,12 +339,89 @@ func (a *App) runDownloadAndLaunchUpdate(c *mui.Context) {
 	}()
 }
 
+func (a *App) renderUpdateFloatingCard(c *mui.Context) {
+	mui.Show(a.UpdateToastOpen, func() {
+		mui.Overlay(func() {
+			mui.Column().Style(
+				s.Position(s.Absolute),
+				s.Left(14),
+				s.Bottom(14),
+				s.Width(252),
+				s.Padding(11, 13),
+				s.Gap(10),
+				s.Radius(8),
+				s.Background(s.Hex("#1E222D")),
+				s.BorderWidth(1),
+				s.BorderColor(ColCardSelBorder),
+				s.Shadow(floatingCardShadows),
+				stFloatingCardAnim,
+			).Children(func() {
+				mui.Dynamic(func() {
+					pluginRes := a.PluginUpdate.Get()
+					nodeRes := a.NodeUpdate.Get()
+					hasPluginUpdate := pluginRes != nil && pluginRes.HasUpdate && strings.TrimSpace(pluginRes.LatestVersion) != ""
+					hasNodeUpdate := nodeRes != nil && nodeRes.HasUpdate && strings.TrimSpace(nodeRes.LatestVersion) != ""
+					if !hasPluginUpdate && !hasNodeUpdate {
+						return
+					}
+
+					title := "发现新版本"
+					if hasPluginUpdate {
+						title = "发现新版本 v" + pluginRes.LatestVersion
+					} else if hasNodeUpdate {
+						title = "节点有新版 v" + nodeRes.LatestVersion
+					}
+
+					mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(6)).Children(func() {
+						mui.Row().Style(s.Align(s.Center), s.Gap(6), s.Grow(1), s.Width(0)).Children(func() {
+							renderDot(ColBrand)
+							mui.Text(title).Style(
+								s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(ColText), s.NoWrap(true),
+							).TooltipTruncated()
+						})
+						mui.Button("×").
+							Style(StBtnGhost, s.Height(20), s.Padding(0, 6), s.FontSize(13)).
+							Tooltip("本次不再提醒此版本").
+							OnClick(func() { a.dismissUpdateFloatingCard() })
+					})
+
+					mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.End), s.Gap(6)).Children(func() {
+						mui.Button("查看详情").Style(StBtnCardSecondary).OnClick(func() {
+							a.UpdateToastOpen.Set(false)
+							a.UpdateDialogOpen.Set(true)
+						})
+						mui.PrimaryButton("立即更新").Style(StBtnCardPrimary).OnClick(func() {
+							a.UpdateToastOpen.Set(false)
+							if hasPluginUpdate {
+								a.UpdateDialogOpen.Set(true)
+								if pluginRes.Asset != nil {
+									a.runDownloadAndLaunchUpdate(c)
+								} else {
+									a.openExternalURL(c, updater.SiteBaseURL+"/#download")
+								}
+								return
+							}
+							a.ActiveTab.Set("comfy")
+							inst := a.ComfyInstance.Peek()
+							if inst == nil {
+								return
+							}
+							if inst.HenjiccHasGit && !a.AllowOverwriteGit.Peek() {
+								c.Toast("检测到 .git 保护，请先解锁后再更新节点")
+								return
+							}
+							a.runInstallComfyNode(c, inst)
+						})
+					})
+				})
+			})
+		})
+	})
+}
+
 func (a *App) renderUpdateDialog(c *mui.Context) {
-	mui.Dialog(a.UpdateDialogOpen, func(panel mui.Element) {
-		panel.Style(
-			s.Width(460), s.Padding(18), s.Gap(12),
-			s.Background(ColCard), s.BorderWidth(1), s.BorderColor(ColBorderStrong), s.Radius(8),
-		)
+	AnimatedDialog(a.UpdateDialogOpen, func(panel mui.Element) {
+		panel.Style(s.Width(460))
 
 		mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
 			mui.Text("关于与更新").Style(StTitle)
@@ -313,20 +517,38 @@ func (a *App) renderUpdateDialog(c *mui.Context) {
 			})
 
 			mui.Dynamic(func() {
-				downloading := a.UpdateDownloading.Get()
-				pct := a.UpdateProgressPct.Get()
 				if st := a.UpdateStatusText.Get(); st != "" {
 					mui.Text(st).Style(StBody)
 				}
-				if downloading {
-					progress := float64(pct) / 100.0
-					if progress < 0 {
-						progress = 0
-					} else if progress > 1 {
-						progress = 1
-					}
-					mui.ProgressBar(progress).Style(s.Width(s.Fill), s.Height(4))
-				}
+			})
+			mui.Show(a.UpdateDownloading, func() {
+				mui.Box().Style(
+					s.Width(s.Fill),
+					s.Height(5),
+					s.Radius(3),
+					s.Background(ColInput),
+					s.BorderWidth(1),
+					s.BorderColor(ColBorder),
+					s.Overflow(s.Clip),
+				).Children(func() {
+					mui.Box().Style(
+						s.Height(s.Fill),
+						s.Radius(3),
+						s.Background(ColAccent),
+						s.Width(func() s.Length {
+							pct := a.UpdateProgressPct.Get()
+							if pct < 0 {
+								pct = 0
+							} else if pct > 100 {
+								pct = 100
+							}
+							return s.Percent(float32(pct))
+						}),
+						mui.Animate(trProgressFill),
+					)
+				})
+			})
+			mui.Dynamic(func() {
 				if errText := a.UpdateError.Get(); errText != "" {
 					mui.Text(errText).Style(s.FontSize(11), s.TextColor(ColDangerText))
 				}
@@ -334,9 +556,23 @@ func (a *App) renderUpdateDialog(c *mui.Context) {
 		})
 
 		mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
-			mui.Button("重新引导").Style(StBtnGhost).
-				Tooltip("从头重新体验安装器新手引导流程").
-				OnClick(func() { a.replayOnboarding() })
+			mui.Row().Style(s.Align(s.Center), s.Gap(4)).Children(func() {
+				mui.Button("重新引导").Style(StBtnGhost).
+					Tooltip("从头重新体验安装器新手引导流程").
+					OnClick(func() { a.replayOnboarding() })
+
+				mui.ButtonBase().
+					Label("复制诊断").
+					Style(StBtnGhost, s.Gap(4)).
+					Tooltip("复制脱敏的硬件与环境诊断信息，便于排查问题").
+					OnClick(func() { a.runCopyDiagnostics(c) }).
+					Children(func() {
+						if svgCopy != nil {
+							mui.Icon(svgCopy).Style(s.Width(11), s.Height(11))
+						}
+						mui.Text("复制诊断").Style(s.NoWrap(true), s.MaxLines(1))
+					})
+			})
 
 			mui.Row().Style(s.Gap(8)).Children(func() {
 				mui.Button(func() string {

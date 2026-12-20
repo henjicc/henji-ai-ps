@@ -1,4 +1,34 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const { localItems } = vi.hoisted(() => ({
+  localItems: new Map<string, string>(),
+}));
+
+vi.mock("../../globals", () => ({
+  uxp: {
+    storage: {
+      localStorage: {
+        getItem: (key: string) => localItems.get(key) ?? null,
+        setItem: (key: string, value: string) => localItems.set(key, value),
+        removeItem: (key: string) => localItems.delete(key),
+      },
+      secureStorage: {
+        getItem: vi.fn(async () => null),
+        setItem: vi.fn(async () => undefined),
+        removeItem: vi.fn(async () => undefined),
+      },
+    },
+  },
+  os: {},
+}));
+
+import {
+  classifyComfyEndpointKind,
+  configureComfyUiRuntimeForTests,
+  getLastComfyTelemetrySnapshot,
+  resetComfyUiRuntimeForTests,
+} from "../comfyui/runtime";
+import { saveComfyUiConfig } from "../storage";
 import {
   clearDiagnostics,
   DIAGNOSTIC_RING_CAPACITY,
@@ -11,6 +41,8 @@ import {
 describe("diagnostic ring buffer", () => {
   beforeEach(() => {
     clearDiagnostics();
+    localItems.clear();
+    resetComfyUiRuntimeForTests();
   });
 
   it("retains only the latest 100 events in chronological order", () => {
@@ -124,5 +156,142 @@ describe("diagnostic ring buffer", () => {
     );
     expect(String(entry.detail?.longNote).length).toBeLessThanOrEqual(160);
     expect(entry.detail?.safeMetric).toBe(12.34);
+  });
+
+  it("attaches sanitized ComfyUI telemetry snapshot without leaking baseUrl, IP, paths, or tokens", () => {
+    const GIB = 1024 ** 3;
+    expect(classifyComfyEndpointKind("http://127.0.0.1:8188")).toBe("loopback");
+    expect(classifyComfyEndpointKind("http://localhost:8188")).toBe("loopback");
+    expect(classifyComfyEndpointKind("http://192.168.10.20:8188")).toBe("lan");
+    expect(classifyComfyEndpointKind("http://10.0.0.5:8188")).toBe("lan");
+    expect(classifyComfyEndpointKind("https://gpu.example.com/comfy")).toBe(
+      "remote",
+    );
+
+    const lanUrl = "http://192.168.10.20:8188";
+    saveComfyUiConfig({ enabled: true, baseUrl: lanUrl });
+    const capturedMs = Date.parse("2026-01-15T12:00:00.000Z");
+    configureComfyUiRuntimeForTests({
+      capabilities: {
+        baseUrl: lanUrl,
+        caps: {
+          bridgeAvailable: true,
+          protocolVersion: 1,
+          nodeVersion: "0.5.0",
+          comfyuiVersion: "0.3.18",
+          rawBlobTransfer: true,
+          workflowSync: true,
+          preflight: true,
+          rawOutputTransfer: true,
+          svgOutput: true,
+          jobsApi: true,
+          telemetry: true,
+        },
+      },
+      telemetry: {
+        baseUrl: lanUrl,
+        at: capturedMs,
+        data: {
+          gpuName: "Test Unified GPU",
+          gpuUtil: 47,
+          vramUsedBytes: 20 * GIB,
+          vramTotalBytes: 32 * GIB,
+          vramDedicatedUsedBytes: 20 * GIB,
+          vramDedicatedTotalBytes: 32 * GIB,
+          vramSharedUsedBytes: 1.5 * GIB,
+          vramSharedTotalBytes: 15.3 * GIB,
+          ramUsedBytes: 20.2 * GIB,
+          ramTotalBytes: 30.7 * GIB,
+          physicalRamTotalBytes: 64 * GIB,
+          unifiedMemory: true,
+          telemetrySource: "dxgi+pdh",
+        },
+      },
+    });
+
+    const snapshot = getLastComfyTelemetrySnapshot(capturedMs + 420);
+    expect(snapshot.enabled).toBe(true);
+    expect(snapshot.endpointKind).toBe("lan");
+    expect(snapshot.capturedAt).toBe("2026-01-15T12:00:00.000Z");
+    expect(snapshot.ageMs).toBe(420);
+    expect(JSON.stringify(snapshot)).not.toContain("192.168.10.20");
+    expect(JSON.stringify(snapshot)).not.toContain("8188");
+    expect("baseUrl" in snapshot).toBe(false);
+
+    const report = formatDiagnosticReport({
+      pluginVersion: "0.9.3",
+      psVersion: "26.2.0",
+      uxpVersion: "8.0.1",
+      platform: "win32",
+      arch: "arm64",
+      settings: {
+        autoAlignment: true,
+        colorCorrection: true,
+        editMaskMode: "selection",
+      },
+      comfyui: snapshot,
+    });
+
+    expect(report).toContain(
+      "comfyui: enabled=true endpoint=lan bridge=true proto=1 node=0.5.0 comfy=0.3.18 telemetry=true",
+    );
+    expect(report).toContain(
+      'comfyTelemetry: gpu="Test Unified GPU" src=dxgi+pdh unified=true gpuUtil=47% vram=20.0/32.0GiB vramDed=20.0/32.0GiB vramShr=1.5/15.3GiB ram=20.2/30.7GiB physRam=64.0GiB ageMs=420',
+    );
+    expect(report).not.toContain("192.168.10.20");
+    expect(report).not.toContain("8188");
+
+    // Adversarial meta input: invalid endpointKind, injected URL/path/token must never leak.
+    const fakeKey = `sk-${"a1b2c3d4e5f6g7h8i9j0"}`;
+    const adversarialReport = formatDiagnosticReport({
+      pluginVersion: "0.9.3",
+      settings: {
+        autoAlignment: true,
+        colorCorrection: true,
+        editMaskMode: "selection",
+      },
+      comfyui: {
+        enabled: true,
+        endpointKind: "http://10.1.2.3:9999" as unknown as "lan",
+        telemetry: {
+          gpuName:
+            `GPU C:\\Users\\demo\\secret.txt https://10.1.2.3:9999/api?token=secret123 ${fakeKey}`,
+        },
+        ...({ baseUrl: "http://10.1.2.3:9999", token: "tok_secret_999" } as Record<
+          string,
+          unknown
+        >),
+      },
+    });
+    expect(adversarialReport).toContain("comfyui: enabled=true endpoint=unknown");
+    expect(adversarialReport).not.toContain("10.1.2.3");
+    expect(adversarialReport).not.toContain("secret.txt");
+    expect(adversarialReport).not.toContain("secret123");
+    expect(adversarialReport).not.toContain("tok_secret_999");
+    expect(adversarialReport).not.toContain(fakeKey);
+
+    // Enabled without telemetry renders unavailable; disabled omits comfyTelemetry.
+    const unavailableReport = formatDiagnosticReport({
+      pluginVersion: "0.9.3",
+      settings: {
+        autoAlignment: false,
+        colorCorrection: false,
+        editMaskMode: "none",
+      },
+      comfyui: { enabled: true, endpointKind: "loopback" },
+    });
+    expect(unavailableReport).toContain("comfyTelemetry: unavailable");
+
+    const disabledReport = formatDiagnosticReport({
+      pluginVersion: "0.9.3",
+      settings: {
+        autoAlignment: false,
+        colorCorrection: false,
+        editMaskMode: "none",
+      },
+      comfyui: { enabled: false, endpointKind: "loopback" },
+    });
+    expect(disabledReport).toContain("comfyui: enabled=false endpoint=loopback");
+    expect(disabledReport).not.toContain("comfyTelemetry:");
   });
 });

@@ -304,4 +304,35 @@ describe("model UI controls", () => {
     }
     setLanguage("zh");
   });
+
+  it("prevents stale hidden SVG output state from hiding raster controls or leaking into bitmap payloads", () => {
+    const falGpt = MODELS.find((m) => m.id === "fal-gpt-image-2-6")!;
+    const gptEditAdvanced = getVisibleModelUiControls(
+      falGpt,
+      "advanced",
+      { gptOutput: "svg", gptBackground: "auto", gptCount: 1 },
+      { isEditMode: true, hasImageInputs: true },
+    ).map((c) => c.id);
+    expect(gptEditAdvanced).toContain("gptBackground");
+    expect(gptEditAdvanced).toContain("gptCount");
+
+    const apimartNb3 = MODELS.find((m) => m.id === "apimart-nano-banana-3")!;
+    const nb3ExtControls = getVisibleModelUiControls(
+      apimartNb3,
+      "advanced",
+      { nbChannel: "ext", nbOutput: "svg", nbBackground: "auto" },
+      GENERATE_CONTEXT,
+    ).map((c) => c.id);
+    expect(nb3ExtControls).not.toContain("nbOutput");
+    expect(nb3ExtControls).toContain("nbBackground");
+    const nb3ExtPayload = apimartNb3.createPayload({
+      prompt: "icon",
+      width: 1024,
+      height: 1024,
+      isEditMode: false,
+      nbChannel: "ext",
+      nbOutput: "svg",
+    });
+    expect(nb3ExtPayload._sdkParams?.apimartNanoBanana3Task).toBe("generate");
+  });
 });

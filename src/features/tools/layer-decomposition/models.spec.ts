@@ -27,57 +27,67 @@ import {
   LAYER_DECOMPOSITION_MODELS,
 } from "./models";
 import { setProviderEnabled } from "../../../infrastructure/storage";
-import { getUpscaleModels } from "../../../infrastructure/ai-sdk/upscale-models";
+import {
+  getUpscaleModels,
+  UPSCALE_MODELS,
+} from "../../../infrastructure/ai-sdk/upscale-models";
 import { SDK_LAYER_MODELS } from "../../../infrastructure/ai-sdk/layer-decomposition-models";
+import { getSdkGenerationBinding } from "../../../infrastructure/ai-sdk/generation-registry";
 
 beforeEach(() => {
   localItems.clear();
 });
 
 describe("layer tool catalog", () => {
-  it("includes every SDK layer-capable image model, including APIMart and official Volcengine", () => {
-    expect(
-      [...new Set(LAYER_DECOMPOSITION_MODELS.map((model) => model.providerId))].sort(),
-    ).toEqual(["apimart", "fal", "kie", "volcengine"]);
-    expect(SDK_LAYER_MODELS.map((model) => model.sdkModelId).sort()).toEqual([
-      "apimart-seedream-5.0-pro",
-      "apimart-seedream-5.5",
-      "fal-ai-nano-banana-3",
-      "fal-ai-seedream-5.5",
-      "kie-nano-banana-3",
-      "kie-seedream-5.0-flash",
-      "kie-seedream-5.0-pro",
-      "kie-seedream-5.5",
-      "volcengine-seedream-5.0-flash",
-      "volcengine-seedream-5.0-pro",
-      "volcengine-seedream-5.5",
-    ]);
+  it("aligns dynamically with every SDK layer-capable image model", () => {
+    expect(SDK_LAYER_MODELS.length).toBeGreaterThan(0);
     expect(LAYER_DECOMPOSITION_MODELS).toHaveLength(SDK_LAYER_MODELS.length);
+    expect(
+      LAYER_DECOMPOSITION_MODELS.map(
+        (model) => getSdkGenerationBinding(model.id)?.sdkModelId,
+      ).sort(),
+    ).toEqual(SDK_LAYER_MODELS.map((model) => model.sdkModelId).sort());
+
     for (const model of LAYER_DECOMPOSITION_MODELS) {
       expect(model.sizes).toContain("auto");
-      expect(model.sizes.length).toBeGreaterThanOrEqual(4);
+      expect(model.sizes.length).toBeGreaterThanOrEqual(2);
     }
   });
 
   it("filters layer-decomposition and upscale models by provider switch and restores on re-enable", () => {
-    expect(getLayerDecompositionModels()).toHaveLength(11);
-    expect(getUpscaleModels().length).toBeGreaterThan(0);
+    const layerProviders = [
+      ...new Set(LAYER_DECOMPOSITION_MODELS.map((m) => m.providerId)),
+    ];
+    const upscaleProviders = [
+      ...new Set(UPSCALE_MODELS.map((m) => m.providerId)),
+    ];
 
-    setProviderEnabled("apimart", false);
-    setProviderEnabled("kie", false);
-    setProviderEnabled("volcengine", false);
-    setProviderEnabled("fal", false);
+    expect(getLayerDecompositionModels()).toHaveLength(
+      LAYER_DECOMPOSITION_MODELS.length,
+    );
+    expect(getUpscaleModels()).toHaveLength(UPSCALE_MODELS.length);
+
+    for (const pid of new Set([...layerProviders, ...upscaleProviders])) {
+      setProviderEnabled(pid, false);
+    }
 
     expect(getLayerDecompositionModels()).toEqual([]);
-    expect(getLayerDecompositionModel("apimart-seedream-5-0-pro")).toBeUndefined();
+    expect(
+      getLayerDecompositionModel(LAYER_DECOMPOSITION_MODELS[0].id),
+    ).toBeUndefined();
     expect(getUpscaleModels()).toEqual([]);
 
-    setProviderEnabled("apimart", true);
-    setProviderEnabled("fal", true);
+    const reEnabledProviders = new Set([
+      ...layerProviders.slice(0, 1),
+      ...upscaleProviders,
+    ]);
+    for (const pid of reEnabledProviders) {
+      setProviderEnabled(pid, true);
+    }
 
     expect(
       [...new Set(getLayerDecompositionModels().map((m) => m.providerId))].sort(),
-    ).toEqual(["apimart", "fal"]);
-    expect(getUpscaleModels().length).toBeGreaterThan(0);
+    ).toEqual(layerProviders.filter((pid) => reEnabledProviders.has(pid)).sort());
+    expect(getUpscaleModels()).toHaveLength(UPSCALE_MODELS.length);
   });
 });

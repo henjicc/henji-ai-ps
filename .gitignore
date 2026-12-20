@@ -40,7 +40,6 @@ scripts/mac-sign.sh
 public/webview-ui/*
 
 .demos
-.uxp-smoke
 
 # 本机三层目录（按删除代价划分，永不进仓库；见 AGENTS.md、docs/rules/git-workflow.md、docs/rules/private-content.md）
 # 活工作区：统一存放 git worktree，禁止直接删目录，须走安全清理流程

@@ -55,6 +55,7 @@ import type { PendingAddRefImage } from "./AiGenApp";
 
 const CANVAS_SELECTION_REF_ID = "__canvas_selection__";
 const FULL_CANVAS_REF_ID = "__full_canvas_ref__";
+const PREVIEW_RETRY_DELAYS_MS = [300, 700, 1500] as const;
 
 export function EditView({
   snapshot,
@@ -100,6 +101,7 @@ export function EditView({
     result: PreflightRpcResult;
   } | null>(null);
   const queuedTimerRef = useRef<number | null>(null);
+  const previewRequestSeqRef = useRef(0);
   const skipInitForModelRef = useRef<string | null>(null);
   const refImagesRef = useRef(refImages);
   refImagesRef.current = refImages;
@@ -245,22 +247,55 @@ export function EditView({
   // Refresh active canvas/selection thumbnail whenever Edit tab is visible
   // and document/selection/layer state changes or the panel regains focus.
   useEffect(() => {
+    const activeDocumentId = snapshot.activeDocumentId;
+    if (activeDocumentId == null) {
+      setCanvasPreview(null);
+      return;
+    }
+    setCanvasPreview((prev) =>
+      prev && prev.documentId !== activeDocumentId ? null : prev,
+    );
     if (!active) return;
+
     let cancelled = false;
-    const refreshPreview = () => {
+    let retryTimer: number | null = null;
+
+    const clearRetryTimer = () => {
+      if (retryTimer !== null) {
+        window.clearTimeout(retryTimer);
+        retryTimer = null;
+      }
+    };
+
+    const refreshPreview = (attempt = 0) => {
+      clearRetryTimer();
+      const seq = ++previewRequestSeqRef.current;
       void rpc<ActiveCanvasPreviewResult>("canvas.getPreview", {
         includeFullCanvasPreview: includeFullCanvasRef,
       })
         .then((preview) => {
-          if (!cancelled) setCanvasPreview(preview);
+          if (cancelled || seq !== previewRequestSeqRef.current) return;
+          setCanvasPreview(preview);
         })
-        .catch(() => {});
+        .catch(() => {
+          if (cancelled || seq !== previewRequestSeqRef.current) return;
+          // Preserve the current same-document thumbnail while Photoshop's modal lock is busy.
+          if (attempt < PREVIEW_RETRY_DELAYS_MS.length) {
+            retryTimer = window.setTimeout(() => {
+              retryTimer = null;
+              if (!cancelled) refreshPreview(attempt + 1);
+            }, PREVIEW_RETRY_DELAYS_MS[attempt]);
+          }
+        });
     };
-    refreshPreview();
-    window.addEventListener("focus", refreshPreview);
+
+    const handleFocus = () => refreshPreview(0);
+    refreshPreview(0);
+    window.addEventListener("focus", handleFocus);
     return () => {
       cancelled = true;
-      window.removeEventListener("focus", refreshPreview);
+      clearRetryTimer();
+      window.removeEventListener("focus", handleFocus);
     };
   }, [
     active,

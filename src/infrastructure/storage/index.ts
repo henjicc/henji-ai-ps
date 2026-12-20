@@ -1,5 +1,8 @@
 import { uxp } from "../../globals";
-import type { ComfyServerConfig } from "../../core/types/comfyui";
+import type {
+  ComfyServerConfig,
+  ComfyServerConfigState,
+} from "../../core/types/comfyui";
 import {
   PROMPT_OPTIMIZATION_PROVIDER_IDS,
   PROMPT_OPTIMIZATION_REASONING_EFFORTS,
@@ -417,7 +420,7 @@ export function setEraseModelId(id: string): void {
 const COMFYUI_CONFIG_KEY = "comfyui_config";
 export const DEFAULT_COMFYUI_BASE_URL = "http://127.0.0.1:8188";
 
-function normalizeStoredComfyBaseUrl(raw: string): string | null {
+export function normalizeStoredComfyBaseUrl(raw: string): string | null {
   const trimmed = raw.trim();
   if (!trimmed) return null;
   try {
@@ -435,9 +438,18 @@ function normalizeStoredComfyBaseUrl(raw: string): string | null {
   }
 }
 
-function isStoredComfyConfig(
-  value: unknown,
-): value is { enabled: boolean; baseUrl: string } {
+function readOptionalTimestampMs(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value > 0
+    ? Math.floor(value)
+    : undefined;
+}
+
+type StoredComfyConfigRecord = Record<string, unknown> & {
+  enabled: boolean;
+  baseUrl: string;
+};
+
+function isStoredComfyConfig(value: unknown): value is StoredComfyConfigRecord {
   return (
     isRecord(value) &&
     typeof value.enabled === "boolean" &&
@@ -446,8 +458,20 @@ function isStoredComfyConfig(
   );
 }
 
-export function getComfyUiConfig(): ComfyServerConfig {
-  const stored = readValidatedJson(
+/**
+ * Returns true when `comfyui_config` has previously been written to localStorage,
+ * distinguishing pure first-run state (`null`) from persisted configurations.
+ */
+export function hasStoredComfyUiConfig(): boolean {
+  try {
+    return local().getItem(COMFYUI_CONFIG_KEY) !== null;
+  } catch {
+    return false;
+  }
+}
+
+export function getComfyUiConfigState(): ComfyServerConfigState {
+  const stored = readValidatedJson<StoredComfyConfigRecord>(
     COMFYUI_CONFIG_KEY,
     isStoredComfyConfig,
     () => ({
@@ -455,19 +479,37 @@ export function getComfyUiConfig(): ComfyServerConfig {
       baseUrl: DEFAULT_COMFYUI_BASE_URL,
     }),
   );
+  const enabledByUser =
+    typeof stored.enabledByUser === "boolean" ? stored.enabledByUser : undefined;
+  const enabledUpdatedAt = readOptionalTimestampMs(stored.enabledUpdatedAt);
+  const endpointUpdatedAt = readOptionalTimestampMs(stored.endpointUpdatedAt);
+  const appliedAutoEnableAt = readOptionalTimestampMs(
+    stored.appliedAutoEnableAt,
+  );
   return {
     enabled: stored.enabled,
     baseUrl:
       normalizeStoredComfyBaseUrl(stored.baseUrl) ?? DEFAULT_COMFYUI_BASE_URL,
+    ...(enabledByUser !== undefined ? { enabledByUser } : {}),
+    ...(enabledUpdatedAt !== undefined ? { enabledUpdatedAt } : {}),
+    ...(endpointUpdatedAt !== undefined ? { endpointUpdatedAt } : {}),
+    ...(appliedAutoEnableAt !== undefined ? { appliedAutoEnableAt } : {}),
   };
 }
 
-export function saveComfyUiConfig(
-  config: Partial<ComfyServerConfig>,
-): ComfyServerConfig {
-  const current = getComfyUiConfig();
+export function saveComfyUiConfigState(
+  config: Partial<ComfyServerConfigState>,
+  options: {
+    byUser?: boolean;
+    now?: number;
+    touchEndpointUpdatedAt?: boolean;
+  } = {},
+): ComfyServerConfigState {
+  const current = getComfyUiConfigState();
+  const now = Math.floor(options.now ?? Date.now());
   const enabled =
     config.enabled !== undefined ? Boolean(config.enabled) : current.enabled;
+
   let baseUrl = current.baseUrl;
   if (config.baseUrl !== undefined) {
     const trimmed = config.baseUrl.trim();
@@ -481,9 +523,63 @@ export function saveComfyUiConfig(
       baseUrl = normalized;
     }
   }
-  const next: ComfyServerConfig = { enabled, baseUrl };
+
+  const enabledByUser =
+    config.enabledByUser !== undefined
+      ? Boolean(config.enabledByUser)
+      : options.byUser && config.enabled !== undefined
+        ? true
+        : current.enabledByUser;
+
+  const enabledUpdatedAt =
+    config.enabledUpdatedAt !== undefined
+      ? readOptionalTimestampMs(config.enabledUpdatedAt)
+      : options.byUser && config.enabled !== undefined
+        ? now
+        : current.enabledUpdatedAt;
+
+  const baseUrlChanged =
+    config.baseUrl !== undefined && baseUrl !== current.baseUrl;
+  const endpointUpdatedAt =
+    config.endpointUpdatedAt !== undefined
+      ? readOptionalTimestampMs(config.endpointUpdatedAt)
+      : baseUrlChanged && options.touchEndpointUpdatedAt !== false
+        ? now
+        : current.endpointUpdatedAt;
+
+  const appliedAutoEnableAt =
+    config.appliedAutoEnableAt !== undefined
+      ? readOptionalTimestampMs(config.appliedAutoEnableAt)
+      : current.appliedAutoEnableAt;
+
+  const next: ComfyServerConfigState = {
+    enabled,
+    baseUrl,
+    ...(enabledByUser !== undefined ? { enabledByUser } : {}),
+    ...(enabledUpdatedAt !== undefined ? { enabledUpdatedAt } : {}),
+    ...(endpointUpdatedAt !== undefined ? { endpointUpdatedAt } : {}),
+    ...(appliedAutoEnableAt !== undefined ? { appliedAutoEnableAt } : {}),
+  };
   local().setItem(COMFYUI_CONFIG_KEY, JSON.stringify(next));
   return next;
+}
+
+export function getComfyUiConfig(): ComfyServerConfig {
+  const state = getComfyUiConfigState();
+  return {
+    enabled: state.enabled,
+    baseUrl: state.baseUrl,
+  };
+}
+
+export function saveComfyUiConfig(
+  config: Partial<ComfyServerConfig>,
+): ComfyServerConfig {
+  const saved = saveComfyUiConfigState(config);
+  return {
+    enabled: saved.enabled,
+    baseUrl: saved.baseUrl,
+  };
 }
 
 export async function getComfyUiToken(): Promise<string> {

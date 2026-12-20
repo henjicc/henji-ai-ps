@@ -307,17 +307,18 @@ export function AiGenApp() {
     setPendingRef((prev) => (prev?.seq === seq ? null : prev));
   }, []);
 
+  const hasSnapshot = snapshot !== null;
+  const comfyEnabled = snapshot?.settings.comfyConfig.enabled ?? false;
+  const comfyBaseUrl = snapshot?.settings.comfyConfig.baseUrl ?? "";
+
   useEffect(() => {
-    if (
-      !snapshot?.settings.comfyConfig.enabled ||
-      !snapshot.settings.comfyConfig.baseUrl.trim()
-    ) {
-      return;
-    }
+    if (!hasSnapshot) return;
     const triggerAutoSync = () => {
       void rpc("comfy.autoSync").catch(() => {});
     };
-    triggerAutoSync();
+    if (comfyEnabled && comfyBaseUrl.trim()) {
+      triggerAutoSync();
+    }
     const handleVisibility = () => {
       if (!document.hidden) triggerAutoSync();
     };
@@ -327,10 +328,7 @@ export function AiGenApp() {
       window.removeEventListener("focus", triggerAutoSync);
       document.removeEventListener("visibilitychange", handleVisibility);
     };
-  }, [
-    snapshot?.settings.comfyConfig.enabled,
-    snapshot?.settings.comfyConfig.baseUrl,
-  ]);
+  }, [hasSnapshot, comfyEnabled, comfyBaseUrl]);
 
   useEffect(() => {
     const timer = setTimeout(() => {

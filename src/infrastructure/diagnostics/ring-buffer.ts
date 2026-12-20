@@ -1,3 +1,4 @@
+import type { ComfySystemTelemetry } from "../../core/types/comfyui";
 import { sanitizeLogValue } from "../ai-sdk/logger";
 
 export type DiagnosticCategory =
@@ -24,6 +25,31 @@ export interface DiagnosticDocumentSummary {
   artboardCount?: number;
 }
 
+export type DiagnosticComfyEndpointKind = "loopback" | "lan" | "remote";
+
+export interface DiagnosticComfyCapabilities {
+  bridgeAvailable: boolean;
+  protocolVersion: number;
+  nodeVersion?: string;
+  comfyuiVersion?: string;
+  rawBlobTransfer?: boolean;
+  workflowSync?: boolean;
+  preflight?: boolean;
+  rawOutputTransfer?: boolean;
+  svgOutput?: boolean;
+  jobsApi?: boolean;
+  telemetry?: boolean;
+}
+
+export interface DiagnosticComfySummary {
+  enabled: boolean;
+  endpointKind?: DiagnosticComfyEndpointKind;
+  capabilities?: DiagnosticComfyCapabilities;
+  telemetry?: ComfySystemTelemetry;
+  capturedAt?: string;
+  ageMs?: number;
+}
+
 export interface DiagnosticReportMeta {
   pluginVersion: string;
   psVersion?: string;
@@ -37,6 +63,7 @@ export interface DiagnosticReportMeta {
     adjustRatio?: boolean;
   };
   document?: DiagnosticDocumentSummary;
+  comfyui?: DiagnosticComfySummary;
 }
 
 export const DIAGNOSTIC_RING_CAPACITY = 100;
@@ -228,6 +255,181 @@ function formatDocumentLine(doc: DiagnosticDocumentSummary | undefined): string 
   return parts.length > 0 ? parts.join(" ") : "open";
 }
 
+const DIAGNOSTIC_GIB = 1024 * 1024 * 1024;
+const VALID_COMFY_ENDPOINT_KINDS = new Set<DiagnosticComfyEndpointKind>([
+  "loopback",
+  "lan",
+  "remote",
+]);
+const INLINE_HTTP_URL_PATTERN = /\bhttps?:\/\/[^\s"'`]+/gi;
+
+function scrubComfyText(value: unknown): string {
+  if (typeof value !== "string") return "";
+  const firstPass = sanitizeLogValue(value);
+  const cleaned = scrubString(String(firstPass ?? ""));
+  return cleaned.replace(INLINE_HTTP_URL_PATTERN, "[URL_REDACTED]").replace(/"/g, "'");
+}
+
+function formatDiagGiB(bytes: unknown): string | undefined {
+  if (typeof bytes !== "number" || !Number.isFinite(bytes) || bytes < 0) {
+    return undefined;
+  }
+  return `${(bytes / DIAGNOSTIC_GIB).toFixed(1)}GiB`;
+}
+
+function formatDiagPairGiB(
+  used: unknown,
+  total: unknown,
+  allowZeroTotal = false,
+): string | undefined {
+  const usedStr =
+    typeof used === "number" && Number.isFinite(used) && used >= 0
+      ? (used / DIAGNOSTIC_GIB).toFixed(1)
+      : undefined;
+  const totalStr =
+    typeof total === "number" &&
+    Number.isFinite(total) &&
+    (allowZeroTotal ? total >= 0 : total > 0)
+      ? (total / DIAGNOSTIC_GIB).toFixed(1)
+      : undefined;
+  if (usedStr !== undefined && totalStr !== undefined) {
+    return `${usedStr}/${totalStr}GiB`;
+  }
+  if (totalStr !== undefined) return `?/${totalStr}GiB`;
+  if (usedStr !== undefined) return `${usedStr}GiB`;
+  return undefined;
+}
+
+function formatComfyLines(comfy: DiagnosticComfySummary | undefined): string[] {
+  if (!comfy) return [];
+
+  const endpointKind =
+    comfy.endpointKind && VALID_COMFY_ENDPOINT_KINDS.has(comfy.endpointKind)
+      ? comfy.endpointKind
+      : "unknown";
+  const statusParts: string[] = [
+    `enabled=${Boolean(comfy.enabled)}`,
+    `endpoint=${endpointKind}`,
+  ];
+
+  const caps = comfy.capabilities;
+  if (caps) {
+    statusParts.push(`bridge=${Boolean(caps.bridgeAvailable)}`);
+    if (
+      typeof caps.protocolVersion === "number" &&
+      Number.isFinite(caps.protocolVersion)
+    ) {
+      statusParts.push(`proto=${Math.round(caps.protocolVersion)}`);
+    }
+    const nodeVer = scrubComfyText(caps.nodeVersion);
+    if (nodeVer) statusParts.push(`node=${nodeVer}`);
+    const comfyVer = scrubComfyText(caps.comfyuiVersion);
+    if (comfyVer) statusParts.push(`comfy=${comfyVer}`);
+    if (caps.telemetry !== undefined) {
+      statusParts.push(`telemetry=${Boolean(caps.telemetry)}`);
+    }
+    if (caps.preflight !== undefined) {
+      statusParts.push(`preflight=${Boolean(caps.preflight)}`);
+    }
+    if (caps.rawBlobTransfer !== undefined) {
+      statusParts.push(`rawBlob=${Boolean(caps.rawBlobTransfer)}`);
+    }
+    if (caps.rawOutputTransfer !== undefined) {
+      statusParts.push(`rawOut=${Boolean(caps.rawOutputTransfer)}`);
+    }
+    if (caps.workflowSync !== undefined) {
+      statusParts.push(`sync=${Boolean(caps.workflowSync)}`);
+    }
+    if (caps.jobsApi !== undefined) {
+      statusParts.push(`jobs=${Boolean(caps.jobsApi)}`);
+    }
+    if (caps.svgOutput !== undefined) {
+      statusParts.push(`svg=${Boolean(caps.svgOutput)}`);
+    }
+  }
+
+  const out: string[] = [`comfyui: ${statusParts.join(" ")}`];
+
+  const tel = comfy.telemetry;
+  if (tel) {
+    const telParts: string[] = [];
+    const gpuName = scrubComfyText(tel.gpuName);
+    if (gpuName) telParts.push(`gpu="${gpuName}"`);
+    const src = scrubComfyText(tel.telemetrySource);
+    if (src) telParts.push(`src=${src}`);
+    if (typeof tel.unifiedMemory === "boolean") {
+      telParts.push(`unified=${tel.unifiedMemory}`);
+    }
+    if (typeof tel.gpuUtil === "number" && Number.isFinite(tel.gpuUtil)) {
+      telParts.push(`gpuUtil=${Math.round(tel.gpuUtil)}%`);
+    }
+    if (typeof tel.gpuTemp === "number" && Number.isFinite(tel.gpuTemp)) {
+      telParts.push(`gpuTemp=${Math.round(tel.gpuTemp)}C`);
+    }
+    const vramPair = formatDiagPairGiB(tel.vramUsedBytes, tel.vramTotalBytes);
+    if (vramPair) telParts.push(`vram=${vramPair}`);
+    const vramReserved =
+      typeof tel.vramReservedBytes === "number" && tel.vramReservedBytes > 0
+        ? formatDiagGiB(tel.vramReservedBytes)
+        : undefined;
+    if (vramReserved) telParts.push(`vramReserved=${vramReserved}`);
+    const vramDedPair = formatDiagPairGiB(
+      tel.vramDedicatedUsedBytes,
+      tel.vramDedicatedTotalBytes,
+      true,
+    );
+    if (vramDedPair) telParts.push(`vramDed=${vramDedPair}`);
+    const vramShrPair = formatDiagPairGiB(
+      tel.vramSharedUsedBytes,
+      tel.vramSharedTotalBytes,
+      true,
+    );
+    if (vramShrPair) telParts.push(`vramShr=${vramShrPair}`);
+    const ramPair = formatDiagPairGiB(tel.ramUsedBytes, tel.ramTotalBytes);
+    if (ramPair) telParts.push(`ram=${ramPair}`);
+    const physRam =
+      typeof tel.physicalRamTotalBytes === "number" &&
+      tel.physicalRamTotalBytes > 0
+        ? formatDiagGiB(tel.physicalRamTotalBytes)
+        : undefined;
+    if (physRam) telParts.push(`physRam=${physRam}`);
+    if (typeof tel.cpuUtil === "number" && Number.isFinite(tel.cpuUtil)) {
+      telParts.push(`cpuUtil=${Math.round(tel.cpuUtil)}%`);
+    }
+    if (
+      (typeof tel.queueRunning === "number" &&
+        Number.isFinite(tel.queueRunning)) ||
+      (typeof tel.queuePending === "number" &&
+        Number.isFinite(tel.queuePending))
+    ) {
+      const running =
+        typeof tel.queueRunning === "number" &&
+        Number.isFinite(tel.queueRunning)
+          ? Math.max(0, Math.round(tel.queueRunning))
+          : 0;
+      const pending =
+        typeof tel.queuePending === "number" &&
+        Number.isFinite(tel.queuePending)
+          ? Math.max(0, Math.round(tel.queuePending))
+          : 0;
+      telParts.push(`queue=${running}/${pending}`);
+    }
+    if (typeof comfy.ageMs === "number" && Number.isFinite(comfy.ageMs)) {
+      telParts.push(`ageMs=${Math.max(0, Math.round(comfy.ageMs))}`);
+    }
+    const capturedAt = scrubComfyText(comfy.capturedAt);
+    if (capturedAt) telParts.push(`capturedAt=${capturedAt}`);
+
+    if (telParts.length > 0) {
+      out.push(`comfyTelemetry: ${telParts.join(" ")}`);
+    }
+  } else if (comfy.enabled) {
+    out.push("comfyTelemetry: unavailable");
+  }
+
+  return out;
+}
+
 export function formatDiagnosticReport(meta: DiagnosticReportMeta): string {
   const entries = getDiagnosticEntries();
   const platformParts = [
@@ -252,6 +454,7 @@ export function formatDiagnosticReport(meta: DiagnosticReportMeta): string {
     `platform: ${platformParts.length > 0 ? platformParts.join("/") : "unknown"}`,
     `settings: ${settingsParts.join(" ")}`,
     `document: ${formatDocumentLine(meta.document)}`,
+    ...formatComfyLines(meta.comfyui),
     `events: ${entries.length}`,
   ];
 

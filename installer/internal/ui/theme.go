@@ -164,6 +164,7 @@ var (
 		s.Background(ColCard),
 		s.BorderWidth(1),
 		s.BorderColor(ColBorder),
+		mui.Animate(trSurface),
 	)
 	StCardSelected = s.Of(
 		StCard,
@@ -192,6 +193,7 @@ var (
 		s.BorderWidth(1),
 		s.BorderStyle(s.Dashed),
 		s.BorderColor(ColBorderStrong),
+		mui.Animate(trSurface),
 	)
 	StDropZoneHot = s.Of(
 		StDropZone,
@@ -219,6 +221,13 @@ var (
 		s.Cursor(s.CursorPointer),
 		s.Hover(s.Background(ColAccentHover)),
 		s.Pressed(s.Background(ColAccentPressed)),
+		s.Disabled(
+			s.Background(s.Hex("#2B2C36")),
+			s.TextColor(ColTextSubtle),
+			s.Opacity(0.45),
+			s.Cursor(s.CursorDefault),
+		),
+		mui.Animate(trControl),
 	)
 	StBtnSecondary = s.Of(
 		s.Height(28),
@@ -232,6 +241,14 @@ var (
 		s.BorderColor(ColBorderStrong),
 		s.Cursor(s.CursorPointer),
 		s.Hover(s.Background(ColCardHover)),
+		s.Disabled(
+			s.Background(ColCard),
+			s.BorderColor(ColBorder),
+			s.TextColor(ColTextSubtle),
+			s.Opacity(0.4),
+			s.Cursor(s.CursorDefault),
+		),
+		mui.Animate(trControl),
 	)
 	StBtnGhost = s.Of(
 		s.Height(26),
@@ -242,6 +259,13 @@ var (
 		s.TextColor(ColTextMuted),
 		s.Cursor(s.CursorPointer),
 		s.Hover(s.Background(ColSubtleFill), s.TextColor(ColText)),
+		s.Disabled(
+			s.Background(s.Transparent),
+			s.TextColor(ColTextSubtle),
+			s.Opacity(0.4),
+			s.Cursor(s.CursorDefault),
+		),
+		mui.Animate(trControl),
 	)
 	StBtnPillSecondary = s.Of(
 		s.Height(30),
@@ -255,6 +279,14 @@ var (
 		s.BorderColor(ColBorderStrong),
 		s.Cursor(s.CursorPointer),
 		s.Hover(s.Background(ColCardHover)),
+		s.Disabled(
+			s.Background(ColCard),
+			s.BorderColor(ColBorder),
+			s.TextColor(ColTextSubtle),
+			s.Opacity(0.4),
+			s.Cursor(s.CursorDefault),
+		),
+		mui.Animate(trControl),
 	)
 	StBtnCardPrimary = s.Of(
 		s.Height(26),
@@ -267,6 +299,13 @@ var (
 		s.Cursor(s.CursorPointer),
 		s.Hover(s.Background(ColAccentHover)),
 		s.Pressed(s.Background(ColAccentPressed)),
+		s.Disabled(
+			s.Background(s.Hex("#2B2C36")),
+			s.TextColor(ColTextSubtle),
+			s.Opacity(0.45),
+			s.Cursor(s.CursorDefault),
+		),
+		mui.Animate(trControl),
 	)
 	StBtnCardSecondary = s.Of(
 		s.Height(26),
@@ -280,6 +319,14 @@ var (
 		s.BorderColor(ColBorderStrong),
 		s.Cursor(s.CursorPointer),
 		s.Hover(s.Background(ColCardHover)),
+		s.Disabled(
+			s.Background(ColCard),
+			s.BorderColor(ColBorder),
+			s.TextColor(ColTextSubtle),
+			s.Opacity(0.4),
+			s.Cursor(s.CursorDefault),
+		),
+		mui.Animate(trControl),
 	)
 	StBtnCardDangerSecondary = s.Of(
 		s.Height(26),
@@ -293,6 +340,14 @@ var (
 		s.BorderColor(ColBorderStrong),
 		s.Cursor(s.CursorPointer),
 		s.Hover(s.Background(ColDangerBg), s.BorderColor(s.RGBA(220, 90, 94, 0.4)), s.TextColor(ColDangerText)),
+		s.Disabled(
+			s.Background(ColCard),
+			s.BorderColor(ColBorder),
+			s.TextColor(ColTextSubtle),
+			s.Opacity(0.4),
+			s.Cursor(s.CursorDefault),
+		),
+		mui.Animate(trControl),
 	)
 	StBtnDangerGhost = s.Of(
 		s.Height(26),
@@ -303,6 +358,13 @@ var (
 		s.TextColor(ColTextMuted),
 		s.Cursor(s.CursorPointer),
 		s.Hover(s.Background(ColDangerBg), s.TextColor(ColDangerText)),
+		s.Disabled(
+			s.Background(s.Transparent),
+			s.TextColor(ColTextSubtle),
+			s.Opacity(0.4),
+			s.Cursor(s.CursorDefault),
+		),
+		mui.Animate(trControl),
 	)
 	StBtnDangerSolid = s.Of(
 		s.Height(30),
@@ -315,6 +377,13 @@ var (
 		s.Cursor(s.CursorPointer),
 		s.Hover(s.Background(ColDangerHover)),
 		s.Pressed(s.Background(ColDangerPressed)),
+		s.Disabled(
+			s.Background(s.Hex("#362629")),
+			s.TextColor(ColTextSubtle),
+			s.Opacity(0.45),
+			s.Cursor(s.CursorDefault),
+		),
+		mui.Animate(trControl),
 	)
 
 	StNavItem = s.Of(
@@ -328,6 +397,7 @@ var (
 		s.Background(s.Transparent),
 		s.Cursor(s.CursorPointer),
 		s.Hover(s.Background(ColSubtleFill)),
+		mui.Animate(trControl),
 	)
 	StNavItemActive = s.Of(
 		StNavItem,
@@ -336,7 +406,7 @@ var (
 
 	StRailUtilCard = s.Of(
 		s.Width(s.Fill),
-		s.Height(30),
+		s.Height(28),
 		s.Padding(0, 10),
 		s.Radius(6),
 		s.Background(ColCard),
@@ -347,6 +417,7 @@ var (
 		s.Gap(6),
 		s.Cursor(s.CursorPointer),
 		s.Hover(s.Background(ColCardHover)),
+		mui.Animate(trControl),
 	)
 	StRailUtilCardHighlight = s.Of(
 		StRailUtilCard,
@@ -364,6 +435,7 @@ var (
 		s.BorderColor(ColBorder),
 		s.Cursor(s.CursorPointer),
 		s.Hover(s.Background(ColCardHover), s.BorderColor(ColBorderStrong)),
+		mui.Animate(trControl),
 	)
 
 	StTagMuted = s.Of(s.Padding(1, 6), s.Radius(4), s.FontSize(11), s.Background(ColSubtleFill), s.TextColor(ColTextMuted))
@@ -392,6 +464,7 @@ var (
 		s.Cursor(s.CursorPointer),
 		s.Hover(s.Background(ColAccentHover)),
 		s.Pressed(s.Background(ColAccentPressed)),
+		mui.Animate(trControl),
 	)
 	StCoachBtnSecondary = s.Of(
 		s.Height(24),
@@ -405,6 +478,7 @@ var (
 		s.BorderColor(s.RGBA(93, 169, 246, 0.35)),
 		s.Cursor(s.CursorPointer),
 		s.Hover(s.Background(s.RGBA(255, 255, 255, 0.11))),
+		mui.Animate(trControl),
 	)
 	StCoachBtnGhost = s.Of(
 		s.Height(24),
@@ -416,6 +490,7 @@ var (
 		s.TextColor(ColTextMuted),
 		s.Cursor(s.CursorPointer),
 		s.Hover(s.Background(ColSubtleFill), s.TextColor(ColCoachText)),
+		mui.Animate(trControl),
 	)
 )
 

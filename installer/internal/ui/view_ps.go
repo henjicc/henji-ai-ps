@@ -105,8 +105,7 @@ func (a *App) renderPSModule(c *mui.Context) {
 		})
 	})
 
-	// 2. Post-update banner (only shown after OTA restart) + Scrollable workspace
-	a.renderPostUpdateBanner(c)
+	// 2. Scrollable workspace
 	mui.ScrollView().Style(s.Width(s.Fill), s.Grow(1), s.Height(0)).Children(func() {
 		mui.Column().Style(StBodyPad).Children(func() {
 			mui.Dynamic(func() {
@@ -129,7 +128,7 @@ func (a *App) renderPSModule(c *mui.Context) {
 			mui.Show(func() bool {
 				return (a.PsRestartNotice.Get() != "" || a.PsInstallDone.Get()) && len(a.PsInstances.Get()) > 0
 			}, func() {
-				mui.Row().Style(StNoticeSubtle, s.BorderColor(s.RGBA(67, 185, 107, 0.35)), s.Align(s.Center)).Children(func() {
+				mui.Row().Style(StNoticeSubtle, s.BorderColor(s.RGBA(67, 185, 107, 0.35)), s.Align(s.Center), stBannerAnim).Children(func() {
 					mui.Row().Style(s.Align(s.Center), s.Gap(5)).Children(func() {
 						renderDot(ColSuccess)
 						mui.Text(func() string {
@@ -384,15 +383,7 @@ func (a *App) renderPSCard(c *mui.Context, inst psdetect.PSInstance, isCoachTarg
 }
 
 func (a *App) buildPSCardContextMenu(c *mui.Context, m *mui.Menu, inst psdetect.PSInstance) {
-	m.Style(
-		s.Background(ColCard),
-		s.BorderWidth(1),
-		s.BorderColor(ColBorderStrong),
-		s.Radius(8),
-		s.Padding(4),
-	)
-	m.ItemStyle(s.Radius(5), s.Padding(6, 10), s.FontSize(12))
-	m.SeparatorStyle(s.Background(ColDivider), s.Margin(4, 6))
+	styleContextMenu(m)
 
 	busy := a.PsBusy.Get()
 	installed := isPSPluginInstalled(inst)
@@ -444,8 +435,8 @@ func (a *App) openUninstallConfirm(inst psdetect.PSInstance) {
 }
 
 func (a *App) renderUninstallDialog(c *mui.Context) {
-	mui.Dialog(a.UninstallOpen, func(panel mui.Element) {
-		panel.Style(s.Width(360), s.Padding(18), s.Gap(12), s.Background(ColCard), s.BorderWidth(1), s.BorderColor(ColBorderStrong), s.Radius(8))
+	AnimatedDialog(a.UninstallOpen, func(panel mui.Element) {
+		panel.Style(s.Width(360))
 		mui.Text("卸载 Photoshop 插件").Style(StTitle)
 		mui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
 			mui.Text(func() string {

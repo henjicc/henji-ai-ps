@@ -77,6 +77,7 @@ const comfyAuthoringMarkdown = `# 痕迹 AI（Photoshop 插件）ComfyUI 工作�
 
 func (a *App) replayOnboarding() {
 	a.UpdateDialogOpen.Set(false)
+	a.UpdateToastOpen.Set(false)
 	a.DevDialogOpen.Set(false)
 	a.ComfyGuideOpen.Set(false)
 	a.OnboardingStep.Set(0)
@@ -116,7 +117,8 @@ func (a *App) coachmarkStepActive(step int) bool {
 		a.QueueOpen.Get() ||
 		a.DevDialogOpen.Get() ||
 		a.UninstallOpen.Get() ||
-		a.SyncConflictOpen.Get() {
+		a.SyncConflictOpen.Get() ||
+		a.OfflineOpenDialogOpen.Get() {
 		return false
 	}
 	return true
@@ -152,6 +154,7 @@ func (a *App) attachCoachmark(c *mui.Context, step int, anchor, arrowAnchor mui.
 					s.BorderWidth(1.5),
 					s.BorderColor(ColCoachBorder),
 					s.Shadow(coachBubbleShadows),
+					coachmarkMotionAttr(place.Side),
 				).
 				OverlayShortcut(0, mui.KeyEscape, func() {
 					a.OnboardingStep.Set(0)
@@ -348,11 +351,8 @@ func (a *App) renderOnboardingDialog(c *mui.Context) {
 			_ = userprefs.Save(a.Prefs)
 		}
 	})
-	mui.Dialog(a.OnboardingOpen, func(panel mui.Element) {
-		panel.Style(
-			s.Width(484), s.Padding(22), s.Gap(18),
-			s.Background(ColCard), s.BorderWidth(1), s.BorderColor(ColBorderStrong), s.Radius(8),
-		)
+	AnimatedDialog(a.OnboardingOpen, func(panel mui.Element) {
+		panel.Style(s.Width(484), s.Padding(22), s.Gap(18))
 
 		// Header: multi-color brand tile via mui.Image + title + quiet close.
 		mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
@@ -428,6 +428,7 @@ func renderOnboardFlowTile(ic *mui.SVG, title, caption string, onClick func()) {
 		s.Background(ColInput), s.BorderWidth(1), s.BorderColor(ColBorder),
 		s.Cursor(s.CursorPointer),
 		s.Hover(s.Background(ColCardSelected), s.BorderColor(ColCardSelBorder)),
+		mui.Animate(trControl),
 	).OnClick(onClick).Children(func() {
 		if ic != nil {
 			mui.Image(ic).Style(s.Width(40), s.Height(40))
@@ -440,11 +441,8 @@ func renderOnboardFlowTile(ic *mui.SVG, title, caption string, onClick func()) {
 }
 
 func (a *App) renderComfyGuideDialog(c *mui.Context) {
-	mui.Dialog(a.ComfyGuideOpen, func(panel mui.Element) {
-		panel.Style(
-			s.Width(580), s.Padding(20), s.Gap(14),
-			s.Background(ColCard), s.BorderWidth(1), s.BorderColor(ColBorderStrong), s.Radius(8),
-		)
+	AnimatedDialog(a.ComfyGuideOpen, func(panel mui.Element) {
+		panel.Style(s.Width(580), s.Padding(20), s.Gap(14))
 
 		// Header with official ComfyUI tile icon.
 		mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {

@@ -11,10 +11,10 @@ The active codebase is the TypeScript/React rewrite under `src/` (Bolt UXP + Vit
 
 ## Start Here
 
-- Read `docs/rules/architecture.md` for layer boundaries, SDK fault attribution, and model contracts.
+- Read `docs/rules/architecture.md` and `docs/rules/testing.md` for layer boundaries, SDK fault attribution, model contracts, and targeted testing rules.
 - Inspect `src/infrastructure/ai-sdk/model-packs.ts` and `src/infrastructure/ai-sdk/model-manifest.ts` for the single authoritative on-demand SDK pack & binding registration.
 - Inspect `src/models/shared/sdk-image-model.ts` for the declarative SDK-driven image model factory (`createSdkImageModel`) and `createDirectSdkBinding`.
-- Inspect `src/infrastructure/ai-sdk/architecture-gate.spec.ts` and `scripts/check-uxp-ai-sdk.mjs` for exact model count and UXP bundle safety gates.
+- Inspect `src/infrastructure/ai-sdk/architecture-gate.spec.ts` for the dynamic 1:1 pack-to-model coverage invariant and UXP architecture boundary checks.
 
 ## Workflow
 
@@ -35,6 +35,6 @@ The active codebase is the TypeScript/React rewrite under `src/` (Bolt UXP + Vit
    - Keep `resolution` as a primary always-visible control whenever the active model/channel supports independent resolution selection.
 
 4. Re-check UI, gates, and tests after editing.
-   - Update independent expected ID lists and counts in `src/infrastructure/ai-sdk/architecture-gate.spec.ts`, `application-profile.spec.ts`, `src/models/provider-catalog.spec.ts`, `scripts/check-uxp-ai-sdk.mjs`, and `smoke/uxp/entry.ts`.
-   - Run `pnpm check` under Node 22.x (`typecheck`, `typecheck:uxp-smoke`, `lint`, `test`, `build`, `check:uxp-sdk`, `check:uxp-smoke`).
+   - Rely on dynamic 1:1 contract invariants (no missing, extra, or duplicate model/pack bindings) rather than hardcoding model totals, ID lists, or per-model upstream HTTP body snapshots; only add minimal targeted unit tests for host mapping boundaries, capability edges, or real bug regressions.
+   - Under Node 22.x, run only targeted checks directly affected by the change: `pnpm typecheck`, `pnpm lint`, specific test files (≤ 5, e.g. `pnpm test src/infrastructure/ai-sdk/architecture-gate.spec.ts`), and `pnpm build` when bundle behavior changes. Never run full `pnpm check`, unparameterized `pnpm test`, or add throwaway smoke scripts/panels during routine edits.
    - Leave Photoshop/UXP runtime verification and real API calls to the user by default.

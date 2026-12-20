@@ -173,6 +173,7 @@ func (a *SetupApp) actionLabel(busy bool) string {
 func (a *SetupApp) View() {
 	c := mui.Current()
 	c.SetTheme(BuildDarkTheme())
+	applyGlobalMotion(c)
 
 	bar := c.TitleBar()
 	mui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(ColCanvas)).Children(func() {
@@ -206,7 +207,7 @@ func (a *SetupApp) View() {
 				})
 				mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
 					mui.TextInput(a.InstallDir).
-						Style(s.Grow(1), s.Width(0), s.Height(30)).
+						Style(s.Grow(1), s.Width(0), s.Height(30), mui.Animate(trControl)).
 						Disabled(a.Busy)
 					mui.Button("浏览…").
 						Style(StBtnSecondary, s.Height(30)).
@@ -409,6 +410,7 @@ func NewUninstallApp(opts UninstallAppOptions) *UninstallApp {
 func (u *UninstallApp) View() {
 	c := mui.Current()
 	c.SetTheme(BuildDarkTheme())
+	applyGlobalMotion(c)
 
 	bar := c.TitleBar()
 	mui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(ColCanvas)).Children(func() {

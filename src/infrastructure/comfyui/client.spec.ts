@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { HENJI_BRIDGE_HEADERS } from "../../core/types/comfyui";
+import { setLanguage } from "../../i18n";
+import { buildComfyTelemetryCells } from "../../webview/components/ComfyTelemetryStrip";
 import { encodeUtf8, sha256Hex } from "./hash";
 import { encodePng } from "./png-encoder";
 import {
@@ -552,5 +554,159 @@ describe("ComfyUiClient", () => {
     const decodingState = states.find((s) => s.stage === "decoding");
     expect(samplingState).toMatchObject({ step: 4, maxSteps: 8 });
     expect(decodingState?.progress).toBeGreaterThan(samplingState?.progress ?? 0);
+  });
+
+  it("passes through unified memory telemetry fields and cleans gpuName uniformly", async () => {
+    const GIB = 1024 ** 3;
+    const fetchMock = vi.fn<ComfyFetch>(async (url) => {
+      if (String(url).endsWith("/henjicc/ps/telemetry")) {
+        return jsonResponse({
+          gpuName: "cuda:0 Test Unified GPU : cudaMallocAsync",
+          gpuUtil: 47,
+          vramUsedBytes: 20 * GIB,
+          vramTotalBytes: 32 * GIB,
+          vramDedicatedUsedBytes: 20 * GIB,
+          vramDedicatedTotalBytes: 32 * GIB,
+          vramSharedUsedBytes: 1.5 * GIB,
+          vramSharedTotalBytes: 15.3 * GIB,
+          ramUsedBytes: 20.2 * GIB,
+          ramTotalBytes: 30.7 * GIB,
+          physicalRamTotalBytes: 64 * GIB,
+          unifiedMemory: true,
+          telemetrySource: "dxgi+pdh",
+        });
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    const client = new ComfyUiClient({ fetchImpl: fetchMock });
+    const tel = await client.fetchSystemTelemetry(
+      { baseUrl: "http://127.0.0.1:8188" },
+      {
+        bridgeAvailable: true,
+        protocolVersion: 1,
+        rawBlobTransfer: true,
+        workflowSync: true,
+        preflight: true,
+        rawOutputTransfer: true,
+        jobsApi: true,
+        telemetry: true,
+      },
+    );
+
+    expect(tel).toMatchObject({
+      gpuName: "Test Unified GPU",
+      gpuUtil: 47,
+      unifiedMemory: true,
+      vramDedicatedTotalBytes: 32 * GIB,
+      vramDedicatedUsedBytes: 20 * GIB,
+      vramSharedTotalBytes: 15.3 * GIB,
+      vramSharedUsedBytes: 1.5 * GIB,
+      physicalRamTotalBytes: 64 * GIB,
+      telemetrySource: "dxgi+pdh",
+    });
+  });
+
+  it("renders telemetry cells accurately across discrete, dedicated-UMA, shared-spill, and pure-shared unified layouts", () => {
+    const GIB = 1024 ** 3;
+    setLanguage("zh");
+
+    // 1. Discrete GPU
+    const discreteCells = buildComfyTelemetryCells({
+      unifiedMemory: false,
+      gpuUtil: 47,
+      vramDedicatedTotalBytes: 24 * GIB,
+      vramDedicatedUsedBytes: 12.4 * GIB,
+      vramTotalBytes: 24 * GIB,
+      vramUsedBytes: 12.4 * GIB,
+      ramTotalBytes: 64 * GIB,
+      ramUsedBytes: 18.2 * GIB,
+    });
+    expect(discreteCells.map((c) => [c.key, c.value, c.tone])).toEqual([
+      ["gpu", "47%", "normal"],
+      ["vram", "12.4/24G", "normal"],
+      ["ram", "18.2/64G", "normal"],
+    ]);
+
+    // 2. Unified memory + dedicated VRAM carve-out (no double-counting; warns on >= 1 GiB shared spill)
+    const umaCarveoutCalm = buildComfyTelemetryCells({
+      unifiedMemory: true,
+      gpuUtil: 47,
+      vramDedicatedTotalBytes: 32 * GIB,
+      vramDedicatedUsedBytes: 20 * GIB,
+      vramTotalBytes: 32 * GIB,
+      vramUsedBytes: 20 * GIB,
+      vramSharedTotalBytes: 15.3 * GIB,
+      vramSharedUsedBytes: 0.4 * GIB,
+      ramTotalBytes: 30.7 * GIB,
+      ramUsedBytes: 20.2 * GIB,
+      physicalRamTotalBytes: 64 * GIB,
+    });
+    expect(umaCarveoutCalm.map((c) => [c.key, c.value, c.tone])).toEqual([
+      ["gpu", "47%", "normal"],
+      ["vram", "20.0/32G", "normal"],
+      ["ram", "20.2/30.7G", "normal"],
+    ]);
+
+    const umaCarveoutSpill = buildComfyTelemetryCells({
+      unifiedMemory: true,
+      gpuUtil: 47,
+      vramDedicatedTotalBytes: 32 * GIB,
+      vramDedicatedUsedBytes: 20 * GIB,
+      vramTotalBytes: 32 * GIB,
+      vramUsedBytes: 20 * GIB,
+      vramSharedTotalBytes: 15.3 * GIB,
+      vramSharedUsedBytes: 1.5 * GIB,
+      ramTotalBytes: 30.7 * GIB,
+      ramUsedBytes: 20.2 * GIB,
+    });
+    expect(umaCarveoutSpill.find((c) => c.key === "vram")).toMatchObject({
+      value: "20.0/32G",
+      tone: "warn",
+    });
+
+    const umaCarveoutHeavySpill = buildComfyTelemetryCells({
+      unifiedMemory: true,
+      vramDedicatedTotalBytes: 32 * GIB,
+      vramDedicatedUsedBytes: 22 * GIB,
+      vramSharedTotalBytes: 16 * GIB,
+      vramSharedUsedBytes: 9 * GIB,
+      ramTotalBytes: 30.7 * GIB,
+      ramUsedBytes: 24 * GIB,
+    });
+    expect(umaCarveoutHeavySpill.find((c) => c.key === "vram")?.tone).toBe(
+      "danger",
+    );
+
+    // 3a. Unified memory pure shared pool (Apple Silicon MPS style: no dedicated partition)
+    const mpsCells = buildComfyTelemetryCells({
+      unifiedMemory: true,
+      gpuUtil: 47,
+      vramTotalBytes: 48 * GIB,
+      vramUsedBytes: 12 * GIB,
+      ramTotalBytes: 64 * GIB,
+      ramUsedBytes: 20.2 * GIB,
+    });
+    expect(mpsCells.map((c) => [c.key, c.value])).toEqual([
+      ["gpu", "47%"],
+      ["unified", "20.2/64G"],
+    ]);
+
+    // 3b. Pure shared pool inferred from vramDedicatedTotalBytes === 0 & vramTotal ≈ ramTotal
+    setLanguage("en");
+    const zeroDedCells = buildComfyTelemetryCells({
+      vramDedicatedTotalBytes: 0,
+      vramTotalBytes: 64 * GIB,
+      vramUsedBytes: 20.2 * GIB,
+      ramTotalBytes: 64 * GIB,
+      ramUsedBytes: 20.2 * GIB,
+    });
+    expect(zeroDedCells).toHaveLength(1);
+    expect(zeroDedCells[0]).toMatchObject({
+      key: "unified",
+      label: "Unified",
+      value: "20.2/64G",
+    });
+    setLanguage("zh");
   });
 });

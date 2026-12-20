@@ -35,7 +35,7 @@ WebView React 界面 (src/webview/)
 - `core/types`、`core/media`（透明通道与图片格式检测、纯 TS 严格 SVG 净化）、`core/models`（参数 schema + 模型注册表/排序/可见性/默认/过滤）、`core/use-cases`（无 DOM、无 React 的生成编排）。
 - `models/<provider>/<model>.ts` + `models/index.ts`：模型定义与注册（扩展点）。
 - `infrastructure/ai-sdk/`：单一显式模型清单（`model-packs.ts`、`model-manifest.ts`）、UXP 网络/媒体兼容、SDK 生命周期与按需能力发现；供应商协议、上传、轮询与解析由 `@henjicc/ai-sdk` 负责，本仓不复制供应商实现，也不导入 SDK 整包目录。
-- `infrastructure/comfyui/`：独立于 SDK 的本地/远程 ComfyUI 引擎边界（Henji Bridge v1 协议、纯 TS 无损 PNG 编码器、智能图拓扑分析器、HTTP/WS 客户端、工作流本地仓库、`workflow-to-model` 动态编译器与 `ComfyUiGenerationBridge`）；不修改静态 86 个 SDK `MODELS` 与 96 个 SDK pack 门禁。
+- `infrastructure/comfyui/`：独立于 SDK 的本地/远程 ComfyUI 引擎边界（Henji Bridge v1 协议、纯 TS 无损 PNG 编码器、智能图拓扑分析器、HTTP/WS 客户端、工作流本地仓库、`workflow-to-model` 动态编译器与 `ComfyUiGenerationBridge`）；不破坏静态 SDK `MODELS` 与 SDK pack 之间的动态 1:1 覆盖不变量。
 - `photoshop/queries|commands|batch-play|modal`：PS 读/写操作（含 `comfy-capture.ts` Imaging 采图/Crop&Stitch/多图层捕获与 `comfy-place.ts`/`layer-stack.ts` 多语义落图）、descriptor 集中、executeAsModal 封装。
 - 存储、文件系统和网络适配放 `infrastructure/` 对应模块；SDK 日志入口为 `infrastructure/ai-sdk/logger.ts`，不为目录对称新增 logging 层。
 - `store/`：Zustand（当前模型、任务状态、跨文档任务，及非持久化瞬态 `task-live-store.ts` 用于高频 WS 进度与去噪预览，避免触发历史写盘）。

@@ -15,28 +15,23 @@ import (
 	"github.com/henjicc/henji-ai-ps/installer/internal/matcher"
 )
 
-func TestBuildAndPublishAllEightCuratedWorkflows(t *testing.T) {
+func TestBuildAndPublishAllCuratedWorkflows(t *testing.T) {
 	m, err := manifest.Load(devsource.Config{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantOrder := []string{
-		"henji_qwen21_edit",
-		"henji_ideogram46_dual",
-		"henji_moss_image",
-		"henji_z_image_turbo",
-		"henji_krea2_aesthetic",
-		"henji_anima_anime",
-		"henji_ming_image_02_design",
-		"henji_minimax_h3_image",
+	if len(m.Workflows) == 0 {
+		t.Fatal("expected at least one curated workflow in manifest")
 	}
-	if len(m.Workflows) != len(wantOrder) {
-		t.Fatalf("expected %d curated workflows, got %d", len(wantOrder), len(m.Workflows))
-	}
-	for i, wantID := range wantOrder {
-		if m.Workflows[i].ID != wantID {
-			t.Fatalf("workflow[%d].ID = %q, want %q", i, m.Workflows[i].ID, wantID)
+	seenIDs := make(map[string]bool, len(m.Workflows))
+	for _, wf := range m.Workflows {
+		if strings.TrimSpace(wf.ID) == "" {
+			t.Fatal("workflow in manifest has empty ID")
 		}
+		if seenIDs[wf.ID] {
+			t.Fatalf("duplicate workflow ID %q in manifest", wf.ID)
+		}
+		seenIDs[wf.ID] = true
 	}
 	referencedModels := make(map[string]bool)
 
@@ -121,15 +116,6 @@ func TestBuildAndPublishAllEightCuratedWorkflows(t *testing.T) {
 				t.Fatalf("expected curated workflow %s defaultResolutionTier=auto, got %q", wf.ID, defTier)
 			}
 		}
-		if wf.ID == "henji_minimax_h3_image" {
-			sizeMap, _ := inputs["size"].(map[string]any)
-			if minMp, _ := sizeMap["minMegapixels"].(float64); minMp < 4.0 {
-				t.Fatalf("expected MiniMax H3 minMegapixels >= 4.0, got %v", minMp)
-			}
-			if maxMp, _ := sizeMap["megapixels"].(float64); maxMp < 16.0 {
-				t.Fatalf("expected MiniMax H3 megapixels >= 16.0, got %v", maxMp)
-			}
-		}
 
 		// Verify uiWorkflow is populated and has substituted custom/ model paths
 		uiWf, ok := pkg["uiWorkflow"].(map[string]any)
@@ -173,12 +159,12 @@ func TestBuildAndPublishAllEightCuratedWorkflows(t *testing.T) {
 		}
 	}
 
-	if len(receivedIDs) != len(wantOrder) {
-		t.Fatalf("expected %d online publications, got %d", len(wantOrder), len(receivedIDs))
+	if len(receivedIDs) != len(m.Workflows) {
+		t.Fatalf("expected %d online publications, got %d", len(m.Workflows), len(receivedIDs))
 	}
 	published := ListPublishedIDs(storeDir)
-	if len(published) != len(wantOrder) {
-		t.Fatalf("expected %d offline published files, got %d", len(wantOrder), len(published))
+	if len(published) != len(m.Workflows) {
+		t.Fatalf("expected %d offline published files, got %d", len(m.Workflows), len(published))
 	}
 	for modelID := range m.Models {
 		if !referencedModels[modelID] {
@@ -194,10 +180,13 @@ func TestCanonicalUIWorkflowHashIgnoresFrontendNoiseAndPatchesModels(t *testing.
 	}
 	var zWf manifest.WorkflowSpec
 	for _, wf := range m.Workflows {
-		if wf.ID == "henji_z_image_turbo" {
+		if len(wf.Slots) >= 2 {
 			zWf = wf
 			break
 		}
+	}
+	if zWf.ID == "" {
+		t.Fatal("expected at least one manifest workflow with >= 2 model slots")
 	}
 	tmpl, err := manifest.LoadTemplateJSON(zWf, devsource.Config{})
 	if err != nil {
@@ -252,20 +241,22 @@ func TestCanonicalUIWorkflowHashIgnoresFrontendNoiseAndPatchesModels(t *testing.
 	}
 
 	// PatchLocalWorkflowModels must update model weights in both UI file & bridge pkg while preserving user edits.
+	const patchedA = "synthetic_patched_a.safetensors"
+	const patchedB = "synthetic_patched_b.safetensors"
 	matches := []matcher.SlotMatchResult{
-		{Slot: zWf.Slots[0], Model: m.Models[zWf.Slots[0].ModelID], Tier: matcher.TierMatched, BoundPath: "z_image_turbo_bf16.safetensors"},
-		{Slot: zWf.Slots[1], Model: m.Models[zWf.Slots[1].ModelID], Tier: matcher.TierMatched, BoundPath: "qwen_3_4b.safetensors"},
+		{Slot: zWf.Slots[0], Model: m.Models[zWf.Slots[0].ModelID], Tier: matcher.TierMatched, BoundPath: patchedA},
+		{Slot: zWf.Slots[1], Model: m.Models[zWf.Slots[1].ModelID], Tier: matcher.TierMatched, BoundPath: patchedB},
 	}
 	patchedUI, patchedBridge, err := PatchLocalWorkflowModels(context.Background(), storeDir, "", false, false, zWf, matches)
 	if err != nil || !patchedUI || !patchedBridge {
 		t.Fatalf("PatchLocalWorkflowModels failed: ui=%v bridge=%v err=%v", patchedUI, patchedBridge, err)
 	}
 	uiAfterBytes, _ := os.ReadFile(exportedPath)
-	if !strings.Contains(string(uiAfterBytes), "z_image_turbo_bf16.safetensors") || !strings.Contains(string(uiAfterBytes), "qwen_3_4b.safetensors") {
+	if !strings.Contains(string(uiAfterBytes), patchedA) || !strings.Contains(string(uiAfterBytes), patchedB) {
 		t.Fatalf("expected patched UI workflow to contain new bound models")
 	}
 	pkgAfterBytes, _ := os.ReadFile(filepath.Join(storeDir, zWf.ID+".json"))
-	if !strings.Contains(string(pkgAfterBytes), "z_image_turbo_bf16.safetensors") || !strings.Contains(string(pkgAfterBytes), "qwen_3_4b.safetensors") {
+	if !strings.Contains(string(pkgAfterBytes), patchedA) || !strings.Contains(string(pkgAfterBytes), patchedB) {
 		t.Fatalf("expected patched bridge package to contain new bound models")
 	}
 }

@@ -20,7 +20,7 @@ func TestBuildWinresSysoAllArches(t *testing.T) {
 		Name:       "痕迹 AI（Photoshop 版）安装器",
 		Slug:       "henji-ai-ps-installer",
 		Identifier: "com.henjicc.henji-ai-ps.installer",
-		Version:    "0.1.3",
+		Version:    "1.2.3",
 		Copyright:  "© 2026 痕继痕迹 (henjicc)",
 		Publisher:  "痕继痕迹 (henjicc)",
 	}

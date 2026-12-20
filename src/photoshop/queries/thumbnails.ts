@@ -13,11 +13,13 @@ import {
   type DocumentLayerSummary,
 } from "./comfy-capture";
 import {
-  copyTypedPixelData,
+  isStrictlyDownscaling,
+  MAX_UNSCALED_FALLBACK_PIXELS,
   normalizePixelBufferToUint8,
+  readCompositePixelsResilient,
   restorePixelsToTransparentCanvas,
   restoreRgbToWhiteCanvas,
-  type RawImagingPixelRead,
+  type NormalizedImagingPixelRead,
 } from "./imaging-capture";
 import {
   drawSelectionHighlightBox,
@@ -56,15 +58,6 @@ export interface DocumentLayerWithThumbnail extends DocumentLayerSummary {
   artboardHeight?: number;
 }
 
-function toUint8Array(raw: unknown): Uint8Array {
-  if (raw instanceof Uint8Array) return raw;
-  if (ArrayBuffer.isView(raw)) {
-    return new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
-  }
-  if (raw instanceof ArrayBuffer) return new Uint8Array(raw);
-  return new Uint8Array(0);
-}
-
 function encodeImageDataToDataUrl(
   bytes: Uint8Array,
   width: number,
@@ -98,25 +91,103 @@ function computeTargetSize(
   };
 }
 
+async function readLayerThumbnailPixelsResilient(
+  documentId: number,
+  layerId: number,
+  docSize: { width: number; height: number },
+  targetSize: { width: number; height: number },
+): Promise<Omit<NormalizedImagingPixelRead, "strategy"> | null> {
+  if (typeof imaging?.getPixels !== "function") return null;
+
+  const downscale = isStrictlyDownscaling(docSize, targetSize);
+  const canReadUnscaled =
+    docSize.width * docSize.height <= MAX_UNSCALED_FALLBACK_PIXELS;
+
+  const attempts: Array<{
+    useTargetSize: boolean;
+    componentSize?: 8;
+  }> = [{ useTargetSize: downscale, componentSize: 8 }];
+
+  if (downscale && canReadUnscaled) {
+    attempts.push({ useTargetSize: false, componentSize: 8 });
+  }
+  attempts.push({
+    useTargetSize: canReadUnscaled ? false : downscale,
+    componentSize: undefined,
+  });
+
+  let lastError: unknown;
+  for (const attempt of attempts) {
+    try {
+      const result = await imaging.getPixels({
+        documentID: documentId,
+        layerID: layerId,
+        ...(attempt.useTargetSize ? { targetSize } : {}),
+        colorSpace: "RGB",
+        colorProfile: STANDARD_SRGB_PROFILE,
+        ...(attempt.componentSize !== undefined
+          ? { componentSize: attempt.componentSize }
+          : {}),
+        applyAlpha: false,
+      });
+      const imageData = result?.imageData;
+      if (!imageData) return null;
+      try {
+        if (imageData.width <= 0 || imageData.height <= 0) return null;
+        const raw = await imageData.getData({
+          chunky: true,
+          fullRange: true,
+        });
+        const normalized = normalizePixelBufferToUint8(raw);
+        if (!normalized) return null;
+        return {
+          width: imageData.width,
+          height: imageData.height,
+          components: imageData.components,
+          data: normalized.data,
+          sourceType: normalized.sourceType,
+          sourceBounds: result.sourceBounds ?? {
+            left: 0,
+            top: 0,
+            right: imageData.width,
+            bottom: imageData.height,
+          },
+          level: result.level ?? 0,
+        };
+      } finally {
+        try {
+          await imageData.dispose?.();
+        } catch {
+          // Ignore dispose errors on thumbnail cleanup.
+        }
+      }
+    } catch (error) {
+      lastError = error;
+    }
+  }
+
+  throw lastError;
+}
+
 /**
  * Capture a fast, in-memory thumbnail of the active Photoshop selection (or
  * the full merged canvas when no selection is active). Never writes temp files
  * or mutates document history.
  */
 export async function captureActiveCanvasThumbnail(
-  maxEdge = 112,
+  maxEdge = 160,
   options?: { includeFullCanvasPreview?: boolean; fullCanvasOnly?: boolean },
 ): Promise<ActiveCanvasPreview | null> {
   const doc = app.activeDocument;
   if (!doc || typeof imaging?.getPixels !== "function") return null;
 
-  const docW = Math.max(1, Math.round(Number(doc.width) || 1));
-  const docH = Math.max(1, Math.round(Number(doc.height) || 1));
-
   let preview: ActiveCanvasPreview | null = null;
   await runInModal("Capture Canvas Thumbnail", async () => {
     const activeDoc = app.activeDocument;
-    if (!activeDoc || activeDoc.id !== doc.id) return;
+    if (!activeDoc) return;
+
+    const docW = Math.max(1, Math.round(Number(activeDoc.width) || 1));
+    const docH = Math.max(1, Math.round(Number(activeDoc.height) || 1));
 
     const selResult = await readSelectionBounds(activeDoc.id);
     const sel = selResult.status === "bounds" ? selResult.bounds : null;
@@ -168,64 +239,31 @@ export async function captureActiveCanvasThumbnail(
     let thumbnailSrc = "";
     if (!options?.fullCanvasOnly) {
       const targetSize = computeTargetSize(bounds.width, bounds.height, maxEdge);
-      const result = await imaging.getPixels({
-        documentID: activeDoc.id,
-        sourceBounds: {
-          left: bounds.left,
-          top: bounds.top,
-          right: bounds.right,
-          bottom: bounds.bottom,
-        },
+      const pixelRead = await readCompositePixelsResilient(
+        activeDoc.id,
+        bounds,
         targetSize,
-        colorSpace: "RGB",
-        colorProfile: STANDARD_SRGB_PROFILE,
-        componentSize: 8,
-        applyAlpha: false,
-      });
-
-      const imageData = result?.imageData;
-      if (imageData) {
-        try {
-          if (imageData.width > 0 && imageData.height > 0) {
-            const raw = await imageData.getData({
-              chunky: true,
-              fullRange: true,
-            });
-            const pixelRead: RawImagingPixelRead = {
-              width: imageData.width,
-              height: imageData.height,
-              components: imageData.components,
-              data: copyTypedPixelData(raw),
-              sourceBounds: result.sourceBounds ?? {
-                left: bounds.left,
-                top: bounds.top,
-                right: bounds.right,
-                bottom: bounds.bottom,
-              },
-              level: result.level ?? 0,
-            };
-            const restored = restorePixelsToTransparentCanvas(
-              pixelRead,
-              bounds,
-              targetSize.width,
-              targetSize.height,
-            );
-            const encoded = encodeImageDataToDataUrl(
-              restored.data,
-              targetSize.width,
-              targetSize.height,
-              restored.channels,
-            );
-            if (encoded) thumbnailSrc = encoded;
-          }
-        } finally {
-          try {
-            await imageData.dispose?.();
-          } catch {
-            // Preserve original capture outcome.
-          }
-        }
-      }
+        {
+          applyAlpha: false,
+          diagnosticTarget: "canvas-thumbnail",
+        },
+      );
+      // Even when Photoshop returns an empty buffer for a fully transparent canvas
+      // (`pixelRead === null` without error), encode a valid transparent PNG so
+      // Slot 1 does not degrade to a placeholder crop icon.
+      const restored = restorePixelsToTransparentCanvas(
+        pixelRead,
+        bounds,
+        targetSize.width,
+        targetSize.height,
+      );
+      const encoded = encodeImageDataToDataUrl(
+        restored.data,
+        targetSize.width,
+        targetSize.height,
+        restored.channels,
+      );
+      if (encoded) thumbnailSrc = encoded;
     }
 
     let fullCanvasThumbnailSrc: string | undefined;
@@ -240,81 +278,46 @@ export async function captureActiveCanvasThumbnail(
         scopeBounds.height,
         maxEdge,
       );
-      const fullResult = await imaging.getPixels({
-        documentID: activeDoc.id,
-        sourceBounds: {
-          left: scopeBounds.left,
-          top: scopeBounds.top,
-          right: scopeBounds.right,
-          bottom: scopeBounds.bottom,
+      const pixelRead = await readCompositePixelsResilient(
+        activeDoc.id,
+        fullBounds,
+        fullTarget,
+        {
+          applyAlpha: true,
+          diagnosticTarget: "canvas-full-thumbnail",
         },
-        targetSize: fullTarget,
-        colorSpace: "RGB",
-        colorProfile: STANDARD_SRGB_PROFILE,
-        componentSize: 8,
-        applyAlpha: true,
-      });
-      const fullImageData = fullResult?.imageData;
-      if (fullImageData) {
-        try {
-          if (fullImageData.width > 0 && fullImageData.height > 0) {
-            const raw = await fullImageData.getData({
-              chunky: true,
-              fullRange: true,
-            });
-            const pixelRead: RawImagingPixelRead = {
-              width: fullImageData.width,
-              height: fullImageData.height,
-              components: fullImageData.components,
-              data: copyTypedPixelData(raw),
-              sourceBounds: fullResult.sourceBounds ?? {
-                left: scopeBounds.left,
-                top: scopeBounds.top,
-                right: scopeBounds.right,
-                bottom: scopeBounds.bottom,
-              },
-              level: fullResult.level ?? 0,
-            };
-            const rgb = restoreRgbToWhiteCanvas(
-              pixelRead,
-              fullBounds,
-              fullTarget.width,
-              fullTarget.height,
-            );
-            const annotated = drawSelectionHighlightBox(
-              rgb,
-              fullTarget.width,
-              fullTarget.height,
-              3,
-              relativeSel,
-              { width: scopeBounds.width, height: scopeBounds.height },
-            );
-            if (maxEdge > 256) {
-              const jpeg = encodeJpeg(
-                annotated,
-                fullTarget.width,
-                fullTarget.height,
-                88,
-                3,
-              );
-              fullCanvasThumbnailSrc = uint8ArrayToDataUrl(jpeg, "image/jpeg");
-            } else {
-              fullCanvasThumbnailSrc =
-                encodeImageDataToDataUrl(
-                  annotated,
-                  fullTarget.width,
-                  fullTarget.height,
-                  3,
-                ) ?? undefined;
-            }
-          }
-        } finally {
-          try {
-            await fullImageData.dispose?.();
-          } catch {
-            // Preserve original capture outcome.
-          }
-        }
+      );
+      const rgb = restoreRgbToWhiteCanvas(
+        pixelRead,
+        fullBounds,
+        fullTarget.width,
+        fullTarget.height,
+      );
+      const annotated = drawSelectionHighlightBox(
+        rgb,
+        fullTarget.width,
+        fullTarget.height,
+        3,
+        relativeSel,
+        { width: scopeBounds.width, height: scopeBounds.height },
+      );
+      if (maxEdge > 256) {
+        const jpeg = encodeJpeg(
+          annotated,
+          fullTarget.width,
+          fullTarget.height,
+          88,
+          3,
+        );
+        fullCanvasThumbnailSrc = uint8ArrayToDataUrl(jpeg, "image/jpeg");
+      } else {
+        fullCanvasThumbnailSrc =
+          encodeImageDataToDataUrl(
+            annotated,
+            fullTarget.width,
+            fullTarget.height,
+            3,
+          ) ?? undefined;
       }
     }
 
@@ -403,57 +406,28 @@ export async function listDocumentLayersWithThumbnails(
             clampedAb.height,
             maxEdge,
           );
-          const result = await imaging.getPixels({
-            documentID: activeDoc.id,
-            sourceBounds: {
-              left: clampedAb.left,
-              top: clampedAb.top,
-              right: clampedAb.right,
-              bottom: clampedAb.bottom,
+          const pixelRead = await readCompositePixelsResilient(
+            activeDoc.id,
+            clampedAb,
+            abTarget,
+            {
+              applyAlpha: false,
+              diagnosticTarget: "artboard-thumbnail",
             },
-            targetSize: abTarget,
-            colorSpace: "RGB",
-            colorProfile: STANDARD_SRGB_PROFILE,
-            componentSize: 8,
-            applyAlpha: false,
-          });
-          const imageData = result?.imageData;
-          if (!imageData) continue;
-          try {
-            if (imageData.width > 0 && imageData.height > 0) {
-              const raw = await imageData.getData({
-                chunky: true,
-                fullRange: true,
-              });
-              const pixelRead: RawImagingPixelRead = {
-                width: imageData.width,
-                height: imageData.height,
-                components: imageData.components,
-                data: copyTypedPixelData(raw),
-                sourceBounds: result.sourceBounds ?? clampedAb,
-                level: result.level ?? 0,
-              };
-              const restored = restorePixelsToTransparentCanvas(
-                pixelRead,
-                clampedAb,
-                abTarget.width,
-                abTarget.height,
-              );
-              const dataUrl = encodeImageDataToDataUrl(
-                restored.data,
-                abTarget.width,
-                abTarget.height,
-                restored.channels,
-              );
-              if (dataUrl) thumbById.set(ab.id, dataUrl);
-            }
-          } finally {
-            try {
-              await imageData.dispose?.();
-            } catch {
-              // Ignore dispose errors on thumbnail cleanup.
-            }
-          }
+          );
+          const restored = restorePixelsToTransparentCanvas(
+            pixelRead,
+            clampedAb,
+            abTarget.width,
+            abTarget.height,
+          );
+          const dataUrl = encodeImageDataToDataUrl(
+            restored.data,
+            abTarget.width,
+            abTarget.height,
+            restored.channels,
+          );
+          if (dataUrl) thumbById.set(ab.id, dataUrl);
         } catch {
           // Graceful fallback to icon.
         }
@@ -461,38 +435,44 @@ export async function listDocumentLayersWithThumbnails(
 
       for (const layer of candidates) {
         try {
-          const result = await imaging.getPixels({
-            documentID: activeDoc.id,
-            layerID: layer.id,
+          const layerRead = await readLayerThumbnailPixelsResilient(
+            activeDoc.id,
+            layer.id,
+            { width: docW, height: docH },
             targetSize,
-            colorSpace: "RGB",
-            colorProfile: STANDARD_SRGB_PROFILE,
-            componentSize: 8,
-            applyAlpha: false,
-          });
-          const imageData = result?.imageData;
-          if (!imageData) continue;
-          try {
-            const raw = await imageData.getData({
-              chunky: true,
-              fullRange: true,
-            });
-            const normalized = normalizePixelBufferToUint8(raw);
-            const dataUrl = encodeImageDataToDataUrl(
-              normalized ? normalized.data : toUint8Array(raw),
-              imageData.width,
-              imageData.height,
-              imageData.components,
-            );
-            if (dataUrl) {
-              thumbById.set(layer.id, dataUrl);
-            }
-          } finally {
-            try {
-              await imageData.dispose?.();
-            } catch {
-              // Ignore dispose errors on thumbnail cleanup.
-            }
+          );
+          if (!layerRead) continue;
+          const layerThumbSize = computeTargetSize(
+            layerRead.width,
+            layerRead.height,
+            maxEdge,
+          );
+          const layerFrameBounds = {
+            left: 0,
+            top: 0,
+            right: layerRead.width,
+            bottom: layerRead.height,
+            width: layerRead.width,
+            height: layerRead.height,
+          };
+          const restored = restorePixelsToTransparentCanvas(
+            {
+              ...layerRead,
+              sourceBounds: layerFrameBounds,
+              level: 0,
+            },
+            layerFrameBounds,
+            layerThumbSize.width,
+            layerThumbSize.height,
+          );
+          const dataUrl = encodeImageDataToDataUrl(
+            restored.data,
+            layerThumbSize.width,
+            layerThumbSize.height,
+            restored.channels,
+          );
+          if (dataUrl) {
+            thumbById.set(layer.id, dataUrl);
           }
         } catch {
           // Adjustment / empty / unsupported layers gracefully fall back to icon.
@@ -549,48 +529,25 @@ export async function captureArtboardAsDataUrl(
   if (!clampedAb) return null;
 
   const targetSize = computeTargetSize(clampedAb.width, clampedAb.height, maxEdge);
-  let pixelRead: RawImagingPixelRead | null = null;
+  let pixelRead: NormalizedImagingPixelRead | null = null;
+  let captured = false;
 
   await runInModal("Export Artboard Reference", async () => {
     const activeDoc = app.documents.find((candidate) => candidate.id === doc.id);
     if (!activeDoc) return;
-    const result = await imaging.getPixels({
-      documentID: activeDoc.id,
-      sourceBounds: {
-        left: clampedAb.left,
-        top: clampedAb.top,
-        right: clampedAb.right,
-        bottom: clampedAb.bottom,
-      },
+    pixelRead = await readCompositePixelsResilient(
+      activeDoc.id,
+      clampedAb,
       targetSize,
-      colorSpace: "RGB",
-      colorProfile: STANDARD_SRGB_PROFILE,
-      componentSize: 8,
-      applyAlpha: true,
-    });
-    const imageData = result?.imageData;
-    if (!imageData) return;
-    try {
-      if (imageData.width <= 0 || imageData.height <= 0) return;
-      const raw = await imageData.getData({ chunky: true, fullRange: true });
-      pixelRead = {
-        width: imageData.width,
-        height: imageData.height,
-        components: imageData.components,
-        data: copyTypedPixelData(raw),
-        sourceBounds: result.sourceBounds ?? clampedAb,
-        level: result.level ?? 0,
-      };
-    } finally {
-      try {
-        await imageData.dispose?.();
-      } catch {
-        // Ignore dispose errors on artboard reference cleanup.
-      }
-    }
+      {
+        applyAlpha: true,
+        diagnosticTarget: "artboard-reference",
+      },
+    );
+    captured = true;
   });
 
-  if (!pixelRead) return null;
+  if (!captured) return null;
   const rgb = restoreRgbToWhiteCanvas(
     pixelRead,
     clampedAb,

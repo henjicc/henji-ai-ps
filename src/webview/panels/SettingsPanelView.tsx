@@ -904,7 +904,7 @@ export function SettingsPanelView({
     }
     try {
       if (entry.isLocal) {
-        await rpc("comfy.saveConfig", { enabled: next });
+        await rpc("comfy.saveConfig", { enabled: next, byUser: true });
       } else if (entry.imageProvider) {
         await rpc("models.setProviderEnabled", {
           providerId: entry.id,

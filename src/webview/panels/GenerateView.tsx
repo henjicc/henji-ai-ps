@@ -45,6 +45,7 @@ import type {
 import type { PendingAddRefImage } from "./AiGenApp";
 
 const FOLLOW_SELECTION = "__follow__";
+const PREVIEW_RETRY_DELAYS_MS = [300, 700, 1500] as const;
 
 export function GenerateView({
   snapshot,
@@ -85,6 +86,7 @@ export function GenerateView({
     result: PreflightRpcResult;
   } | null>(null);
   const queuedTimerRef = useRef<number | null>(null);
+  const previewRequestSeqRef = useRef(0);
   const skipInitForModelRef = useRef<string | null>(null);
   const refImagesRef = useRef(refImages);
   refImagesRef.current = refImages;
@@ -228,20 +230,53 @@ export function GenerateView({
   }, [snapshot.activeDocumentId]);
 
   useEffect(() => {
+    const activeDocumentId = snapshot.activeDocumentId;
+    if (activeDocumentId == null) {
+      setCanvasPreview(null);
+      return;
+    }
+    setCanvasPreview((prev) =>
+      prev && prev.documentId !== activeDocumentId ? null : prev,
+    );
     if (!active) return;
+
     let cancelled = false;
-    const refresh = () => {
+    let retryTimer: number | null = null;
+
+    const clearRetryTimer = () => {
+      if (retryTimer !== null) {
+        window.clearTimeout(retryTimer);
+        retryTimer = null;
+      }
+    };
+
+    const refresh = (attempt = 0) => {
+      clearRetryTimer();
+      const seq = ++previewRequestSeqRef.current;
       void rpc<ActiveCanvasPreviewResult>("canvas.getPreview", { maxEdge: 64 })
         .then((preview) => {
-          if (!cancelled) setCanvasPreview(preview);
+          if (cancelled || seq !== previewRequestSeqRef.current) return;
+          setCanvasPreview(preview);
         })
-        .catch(() => {});
+        .catch(() => {
+          if (cancelled || seq !== previewRequestSeqRef.current) return;
+          // Preserve the current same-document state while Photoshop's modal lock is busy.
+          if (attempt < PREVIEW_RETRY_DELAYS_MS.length) {
+            retryTimer = window.setTimeout(() => {
+              retryTimer = null;
+              if (!cancelled) refresh(attempt + 1);
+            }, PREVIEW_RETRY_DELAYS_MS[attempt]);
+          }
+        });
     };
-    refresh();
-    window.addEventListener("focus", refresh);
+
+    const handleFocus = () => refresh(0);
+    refresh(0);
+    window.addEventListener("focus", handleFocus);
     return () => {
       cancelled = true;
-      window.removeEventListener("focus", refresh);
+      clearRetryTimer();
+      window.removeEventListener("focus", handleFocus);
     };
   }, [active, snapshot.activeDocumentId, snapshot.canvasRevision]);
 

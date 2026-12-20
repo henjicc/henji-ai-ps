@@ -2119,6 +2119,18 @@ export class ComfyUiClient {
     const timeoutMs = options.timeoutMs ?? 2_500;
     const readNumber = (val: unknown): number | undefined =>
       typeof val === "number" && Number.isFinite(val) ? val : undefined;
+    const readBoolean = (val: unknown): boolean | undefined =>
+      typeof val === "boolean" ? val : undefined;
+    const readString = (val: unknown): string | undefined =>
+      typeof val === "string" && val.trim() ? val.trim() : undefined;
+    const cleanGpuName = (val: unknown): string | undefined => {
+      if (typeof val !== "string") return undefined;
+      const cleaned = val
+        .replace(/^cuda:\d+\s+/i, "")
+        .replace(/\s*:\s*cudaMallocAsync$/i, "")
+        .trim();
+      return cleaned || undefined;
+    };
 
     if (caps?.telemetry) {
       try {
@@ -2134,8 +2146,19 @@ export class ComfyUiClient {
             "/henjicc/ps/telemetry",
           );
           if (isPlainObject(data)) {
+            const unifiedMemory = readBoolean(data.unifiedMemory);
+            const vramDedicatedTotalBytes = readNumber(
+              data.vramDedicatedTotalBytes,
+            );
+            const vramDedicatedUsedBytes = readNumber(
+              data.vramDedicatedUsedBytes,
+            );
+            const vramSharedTotalBytes = readNumber(data.vramSharedTotalBytes);
+            const vramSharedUsedBytes = readNumber(data.vramSharedUsedBytes);
+            const physicalRamTotalBytes = readNumber(data.physicalRamTotalBytes);
+            const telemetrySource = readString(data.telemetrySource);
             return {
-              gpuName: typeof data.gpuName === "string" ? data.gpuName : undefined,
+              gpuName: cleanGpuName(data.gpuName),
               gpuUtil: readNumber(data.gpuUtil),
               gpuTemp: readNumber(data.gpuTemp),
               vramUsedBytes: readNumber(data.vramUsedBytes),
@@ -2146,6 +2169,23 @@ export class ComfyUiClient {
               cpuUtil: readNumber(data.cpuUtil),
               queueRunning: readNumber(data.queueRunning),
               queuePending: readNumber(data.queuePending),
+              ...(unifiedMemory !== undefined ? { unifiedMemory } : {}),
+              ...(vramDedicatedTotalBytes !== undefined
+                ? { vramDedicatedTotalBytes }
+                : {}),
+              ...(vramDedicatedUsedBytes !== undefined
+                ? { vramDedicatedUsedBytes }
+                : {}),
+              ...(vramSharedTotalBytes !== undefined
+                ? { vramSharedTotalBytes }
+                : {}),
+              ...(vramSharedUsedBytes !== undefined
+                ? { vramSharedUsedBytes }
+                : {}),
+              ...(physicalRamTotalBytes !== undefined
+                ? { physicalRamTotalBytes }
+                : {}),
+              ...(telemetrySource ? { telemetrySource } : {}),
             };
           }
         }
@@ -2177,14 +2217,7 @@ export class ComfyUiClient {
 
     const devices = Array.isArray(raw.devices) ? raw.devices : [];
     const primaryDev = devices.find(isPlainObject);
-    const rawName =
-      typeof primaryDev?.name === "string" ? primaryDev.name : undefined;
-    const gpuName = rawName
-      ? rawName
-          .replace(/^cuda:\d+\s+/i, "")
-          .replace(/\s*:\s*cudaMallocAsync$/i, "")
-          .trim()
-      : undefined;
+    const gpuName = cleanGpuName(primaryDev?.name);
     const vramTotal = readNumber(primaryDev?.vram_total);
     const vramFree = readNumber(primaryDev?.vram_free);
     const vramUsed =
@@ -2198,6 +2231,7 @@ export class ComfyUiClient {
       ...(vramTotal !== undefined ? { vramTotalBytes: vramTotal } : {}),
       ...(ramUsed !== undefined ? { ramUsedBytes: ramUsed } : {}),
       ...(ramTotal !== undefined ? { ramTotalBytes: ramTotal } : {}),
+      telemetrySource: "system_stats",
     };
   }
 }

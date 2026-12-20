@@ -13,7 +13,17 @@ import {
 import { t } from "../../i18n";
 import { sanitizeLogValue } from "../ai-sdk/logger";
 import { readImageBytes } from "../network/read-image";
-import { getComfyUiConfig, getComfyUiToken } from "../storage";
+import {
+  getComfyUiConfig,
+  getComfyUiToken,
+  hasStoredComfyUiConfig,
+} from "../storage";
+import {
+  probeLocalComfyAutoEnable,
+  resetSharedComfySyncForTests,
+  syncComfyConfigFromSharedFile,
+  type SyncComfySharedResult,
+} from "./shared-sync";
 import {
   ComfyUiClient,
   normalizeComfyBaseUrl,
@@ -40,6 +50,31 @@ export interface ComfyGrayscaleImage {
   width: number;
   height: number;
   data: Uint8Array;
+}
+
+export type ComfyEndpointKind = "loopback" | "lan" | "remote";
+
+export interface ComfyCapabilitiesDiagnosticSnapshot {
+  bridgeAvailable: boolean;
+  protocolVersion: number;
+  nodeVersion?: string;
+  comfyuiVersion?: string;
+  rawBlobTransfer: boolean;
+  workflowSync: boolean;
+  preflight: boolean;
+  rawOutputTransfer: boolean;
+  svgOutput?: boolean;
+  jobsApi: boolean;
+  telemetry?: boolean;
+}
+
+export interface ComfyTelemetryDiagnosticSnapshot {
+  enabled: boolean;
+  endpointKind: ComfyEndpointKind;
+  capabilities?: ComfyCapabilitiesDiagnosticSnapshot;
+  telemetry?: ComfySystemTelemetry;
+  capturedAt?: string;
+  ageMs?: number;
 }
 
 interface RuntimePickerFile {
@@ -114,6 +149,7 @@ export function configureComfyUiRuntimeForTests(overrides: {
   records?: ComfyWorkflowRecord[];
   objectInfo?: Record<string, unknown>;
   capabilities?: { baseUrl: string; caps: ComfyCapabilities } | null;
+  telemetry?: { baseUrl: string; at: number; data: ComfySystemTelemetry } | null;
 }): void {
   if ("client" in overrides) defaultClient = overrides.client ?? null;
   if ("repository" in overrides)
@@ -125,6 +161,7 @@ export function configureComfyUiRuntimeForTests(overrides: {
     objectInfoCache = { ...(overrides.objectInfo ?? {}) };
   if ("capabilities" in overrides)
     cachedCapabilities = overrides.capabilities ?? null;
+  if ("telemetry" in overrides) cachedTelemetry = overrides.telemetry ?? null;
 }
 
 export function resetComfyUiRuntimeForTests(): void {
@@ -137,6 +174,7 @@ export function resetComfyUiRuntimeForTests(): void {
   cachedTelemetry = null;
   lastAutoSyncAttemptAt = 0;
   autoSyncInFlight = null;
+  resetSharedComfySyncForTests();
   ModelManager.clearDynamicModels("comfyui");
 }
 
@@ -229,24 +267,62 @@ export function syncComfyModelsToManager(): Model[] {
 }
 
 /**
- * Boot-time hydration: reads locally persisted workflows from disk only (ZERO
- * network calls) and registers enabled workflows into `ModelManager`.
+ * Boot-time hydration: reconciles the installer/plugin shared sync file,
+ * reads locally persisted workflows from disk, registers enabled workflows into
+ * `ModelManager`, and triggers silent remote sync or one-shot localhost probe
+ * when applicable.
  */
 export async function hydrateComfyUiWorkflows(): Promise<ComfyWorkflowRecord[]> {
+  let sharedSync: SyncComfySharedResult | null = null;
   try {
-    const records = await getDefaultComfyWorkflowRepository().list();
+    sharedSync = await syncComfyConfigFromSharedFile();
+  } catch {
+    sharedSync = null;
+  }
+
+  let records: ComfyWorkflowRecord[] = [];
+  try {
+    records = await getDefaultComfyWorkflowRepository().list();
     workflowRecordsCache = records;
-    syncComfyModelsToManager();
-    return records;
   } catch (error) {
     console.warn(
       "[ComfyUI] Local workflow hydration failed:",
       sanitizeLogValue(error),
     );
     workflowRecordsCache = [];
-    syncComfyModelsToManager();
-    return [];
   }
+
+  syncComfyModelsToManager();
+
+  const shouldRefreshRemote = Boolean(
+    sharedSync &&
+      (sharedSync.autoEnabled ||
+        (sharedSync.endpointChanged && sharedSync.config.enabled)),
+  );
+  if (sharedSync && (sharedSync.enabledChanged || sharedSync.endpointChanged)) {
+    ModelManager.handleProviderAvailabilityChange();
+  }
+  if (shouldRefreshRemote) {
+    void syncRemoteComfyWorkflowsIfChanged(undefined, { force: true }).catch(
+      () => {},
+    );
+  } else if (!sharedSync?.found && !hasStoredComfyUiConfig()) {
+    void probeLocalComfyAutoEnable({
+      client: getDefaultComfyUiClient(),
+      sharedFileFound: false,
+      onAutoEnabled: async () => {
+        syncComfyModelsToManager();
+        ModelManager.handleProviderAvailabilityChange();
+        try {
+          await syncRemoteComfyWorkflowsIfChanged(undefined, { force: true });
+        } catch {
+          // Best-effort silent refresh after localhost fallback probe.
+        }
+      },
+    }).catch(() => {});
+  }
+
+  return records;
 }
 
 export function getCachedComfyWorkflowRecords(): ComfyWorkflowRecord[] {
@@ -359,8 +435,166 @@ export async function freeComfyUiMemory(
   );
 }
 
+export function classifyComfyEndpointKind(baseUrl: string): ComfyEndpointKind {
+  try {
+    const rawHost = new URL(baseUrl.trim()).hostname.toLowerCase();
+    const host = rawHost.replace(/^\[|\]$/g, "");
+    if (
+      host === "localhost" ||
+      host.endsWith(".localhost") ||
+      host === "::1" ||
+      host === "0:0:0:0:0:0:0:1" ||
+      host === "0.0.0.0" ||
+      /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host)
+    ) {
+      return "loopback";
+    }
+    if (
+      host.endsWith(".local") ||
+      /^10\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host) ||
+      /^192\.168\.\d{1,3}\.\d{1,3}$/.test(host) ||
+      /^169\.254\.\d{1,3}\.\d{1,3}$/.test(host) ||
+      /^fe80:/i.test(host) ||
+      /^f[cd][0-9a-f]{2}:/i.test(host)
+    ) {
+      return "lan";
+    }
+    const m172 = /^172\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/.exec(host);
+    if (m172) {
+      const octet = Number(m172[1]);
+      if (octet >= 16 && octet <= 31) return "lan";
+    }
+    return "remote";
+  } catch {
+    return "remote";
+  }
+}
+
+function pickTelemetrySnapshot(
+  raw: ComfySystemTelemetry,
+): ComfySystemTelemetry {
+  const num = (val: unknown): number | undefined =>
+    typeof val === "number" && Number.isFinite(val) ? val : undefined;
+  const str = (val: unknown): string | undefined =>
+    typeof val === "string" && val.trim() ? val.trim() : undefined;
+
+  const gpuName = str(raw.gpuName);
+  const telemetrySource = str(raw.telemetrySource);
+  const gpuUtil = num(raw.gpuUtil);
+  const gpuTemp = num(raw.gpuTemp);
+  const vramUsedBytes = num(raw.vramUsedBytes);
+  const vramTotalBytes = num(raw.vramTotalBytes);
+  const vramReservedBytes = num(raw.vramReservedBytes);
+  const vramDedicatedTotalBytes = num(raw.vramDedicatedTotalBytes);
+  const vramDedicatedUsedBytes = num(raw.vramDedicatedUsedBytes);
+  const vramSharedTotalBytes = num(raw.vramSharedTotalBytes);
+  const vramSharedUsedBytes = num(raw.vramSharedUsedBytes);
+  const ramUsedBytes = num(raw.ramUsedBytes);
+  const ramTotalBytes = num(raw.ramTotalBytes);
+  const physicalRamTotalBytes = num(raw.physicalRamTotalBytes);
+  const cpuUtil = num(raw.cpuUtil);
+  const queueRunning = num(raw.queueRunning);
+  const queuePending = num(raw.queuePending);
+
+  return {
+    ...(gpuName ? { gpuName } : {}),
+    ...(gpuUtil !== undefined ? { gpuUtil } : {}),
+    ...(gpuTemp !== undefined ? { gpuTemp } : {}),
+    ...(vramUsedBytes !== undefined ? { vramUsedBytes } : {}),
+    ...(vramTotalBytes !== undefined ? { vramTotalBytes } : {}),
+    ...(vramReservedBytes !== undefined ? { vramReservedBytes } : {}),
+    ...(vramDedicatedTotalBytes !== undefined
+      ? { vramDedicatedTotalBytes }
+      : {}),
+    ...(vramDedicatedUsedBytes !== undefined ? { vramDedicatedUsedBytes } : {}),
+    ...(vramSharedTotalBytes !== undefined ? { vramSharedTotalBytes } : {}),
+    ...(vramSharedUsedBytes !== undefined ? { vramSharedUsedBytes } : {}),
+    ...(ramUsedBytes !== undefined ? { ramUsedBytes } : {}),
+    ...(ramTotalBytes !== undefined ? { ramTotalBytes } : {}),
+    ...(physicalRamTotalBytes !== undefined ? { physicalRamTotalBytes } : {}),
+    ...(typeof raw.unifiedMemory === "boolean"
+      ? { unifiedMemory: raw.unifiedMemory }
+      : {}),
+    ...(cpuUtil !== undefined ? { cpuUtil } : {}),
+    ...(queueRunning !== undefined ? { queueRunning } : {}),
+    ...(queuePending !== undefined ? { queuePending } : {}),
+    ...(telemetrySource ? { telemetrySource } : {}),
+  };
+}
+
+/**
+ * Returns a privacy-safe diagnostic snapshot of the ComfyUI connection state,
+ * negotiated capabilities, and latest cached telemetry. Never exposes `baseUrl`,
+ * IP addresses, hostnames, ports, or tokens.
+ */
+export function getLastComfyTelemetrySnapshot(
+  nowMs: number = Date.now(),
+): ComfyTelemetryDiagnosticSnapshot {
+  let enabled = false;
+  let rawBaseUrl = "";
+  try {
+    const cfg = getComfyUiConfig();
+    enabled = Boolean(cfg.enabled);
+    rawBaseUrl = cfg.baseUrl ?? "";
+  } catch {
+    return { enabled: false, endpointKind: "remote" };
+  }
+
+  const endpointKind = classifyComfyEndpointKind(rawBaseUrl);
+  const normalizedUrl = normalizeComfyBaseUrlSafe(rawBaseUrl);
+
+  const caps = normalizedUrl ? getCachedComfyCapabilities(normalizedUrl) : null;
+  const capabilities: ComfyCapabilitiesDiagnosticSnapshot | undefined = caps
+    ? {
+        bridgeAvailable: Boolean(caps.bridgeAvailable),
+        protocolVersion: Number.isFinite(caps.protocolVersion)
+          ? caps.protocolVersion
+          : 0,
+        ...(typeof caps.nodeVersion === "string" && caps.nodeVersion.trim()
+          ? { nodeVersion: caps.nodeVersion.trim() }
+          : {}),
+        ...(typeof caps.comfyuiVersion === "string" &&
+        caps.comfyuiVersion.trim()
+          ? { comfyuiVersion: caps.comfyuiVersion.trim() }
+          : {}),
+        rawBlobTransfer: Boolean(caps.rawBlobTransfer),
+        workflowSync: Boolean(caps.workflowSync),
+        preflight: Boolean(caps.preflight),
+        rawOutputTransfer: Boolean(caps.rawOutputTransfer),
+        ...(typeof caps.svgOutput === "boolean"
+          ? { svgOutput: caps.svgOutput }
+          : {}),
+        jobsApi: Boolean(caps.jobsApi),
+        ...(typeof caps.telemetry === "boolean"
+          ? { telemetry: caps.telemetry }
+          : {}),
+      }
+    : undefined;
+
+  const matchedTelemetry =
+    normalizedUrl &&
+    cachedTelemetry &&
+    cachedTelemetry.baseUrl === normalizedUrl
+      ? cachedTelemetry
+      : null;
+
+  return {
+    enabled,
+    endpointKind,
+    ...(capabilities ? { capabilities } : {}),
+    ...(matchedTelemetry
+      ? {
+          telemetry: pickTelemetrySnapshot(matchedTelemetry.data),
+          capturedAt: new Date(matchedTelemetry.at).toISOString(),
+          ageMs: Math.max(0, Math.round(nowMs - matchedTelemetry.at)),
+        }
+      : {}),
+  };
+}
+
 export async function fetchComfyUiTelemetry(
   overrideConfig?: ComfyConnectionConfig,
+  options: { timeoutMs?: number } = {},
 ): Promise<ComfySystemTelemetry | null> {
   const cfg = getComfyUiConfig();
   if (!overrideConfig && (!cfg.enabled || !cfg.baseUrl.trim())) {
@@ -370,19 +604,36 @@ export async function fetchComfyUiTelemetry(
   const normalizedUrl = normalizeComfyBaseUrlSafe(config.baseUrl);
   if (!normalizedUrl) return null;
 
+  const explicitTimeout =
+    typeof options.timeoutMs === "number" &&
+    Number.isFinite(options.timeoutMs) &&
+    options.timeoutMs > 0
+      ? Math.round(options.timeoutMs)
+      : undefined;
+  const deadline =
+    explicitTimeout !== undefined ? Date.now() + explicitTimeout : undefined;
+  const remainingTimeoutMs = () =>
+    deadline !== undefined ? Math.max(0, deadline - Date.now()) : 2_500;
+
   const client = getDefaultComfyUiClient();
   let caps = getCachedComfyCapabilities(normalizedUrl);
   if (!caps) {
+    const probeTimeout = remainingTimeoutMs();
+    if (probeTimeout <= 0) return null;
     try {
-      caps = await client.probeCapabilities(config, { timeoutMs: 2_500 });
+      caps = await client.probeCapabilities(config, {
+        timeoutMs: probeTimeout,
+      });
       cachedCapabilities = { baseUrl: normalizedUrl, caps };
     } catch {
       return null;
     }
   }
+  const telemetryTimeout = remainingTimeoutMs();
+  if (telemetryTimeout <= 0) return null;
   try {
     const data = await client.fetchSystemTelemetry(config, caps, {
-      timeoutMs: 2_500,
+      timeoutMs: telemetryTimeout,
     });
     if (data) {
       cachedTelemetry = { baseUrl: normalizedUrl, at: Date.now(), data };

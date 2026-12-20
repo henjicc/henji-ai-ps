@@ -9,6 +9,13 @@
 - **底层拦截位置**：[scripts/run-tests.mjs](../../scripts/run-tests.mjs)（`pnpm test` 入口）、[.agents/hooks.json](../../.agents/hooks.json)（Antigravity PreToolUse 钩子）与 [.claude/settings.json](../../.claude/settings.json)（Claude Code PreToolUse 钩子）共用 [verify-command-guard.cjs](../../scripts/lib/verify-command-guard.cjs) 强制拦截。
 - **唯一放行条件**：CI 环境（`CI=1` / `CI=true`）自动放行；本地仅在确属 L3 且用户明确要求全量验证时，显式传 `HENJI_ALLOW_FULL_TEST=1` 放行。
 
+## 禁止过度测试与冗余冒烟脚本
+
+1. **禁建一次性冒烟目录与冗余脚本**：禁止新增一次性冒烟目录、专用冒烟面板或多遍构建探测脚本（如 `smoke/`、`scripts/check-uxp-*`）；CI `pnpm check` 保持最小集（`typecheck + lint + test + build`）。
+2. **禁锁增长总数与易变常量**：禁止硬编码模型总数、工作流总数/顺序、当前版本号、界面逐字文案、SVG 色值或 UI 像素坐标；目录与注册完整性一律通过动态 1:1 映射不变量校验（无缺失、无冗余、无重复）。
+3. **禁替上游依赖写快照与穷举**：禁止替上游依赖（如 `@henjicc/ai-sdk`）编写逐模型 HTTP body 快照或大规模笛卡尔积穷举；本仓单测只覆盖适配桥接边界、序列化兼容、错误归属与任务状态机。
+4. **遵循「最少必要单测」**：每次改动只写保护核心契约、安全边界或真实 Bug 防复发的最小必要测试；不为几行纯工具函数、类型系统已保证的字段或简单文案调整编写镜像测试。
+
 ## 按风险选最小充分证据
 
 | 级别 | 行为变化                                                     | 验证范围                                           |
@@ -16,7 +23,7 @@
 | L0   | 不改变运行行为的文档、规则、注释                             | 格式、路径、引用及指令一致性；不跑无关构建         |
 | L1   | 局部低风险逻辑、样式、文案                                   | 最近的相关测试或静态检查，以及受影响的可见行为     |
 | L2   | 公共契约、共享状态、权限、持久化、I/O、并发                  | 直接和相关测试、受影响工程检查、对应失败与边界场景 |
-| L3   | 影响面无法界定的重构、核心依赖或基础设施变化、发布、用户要求 | 项目约定的全量检查、构建和必要冒烟 / 端到端验证    |
+| L3   | 影响面无法界定的重构、核心依赖或基础设施变化、发布、用户要求 | 项目约定的全量检查、构建和必要端到端 / 实机验证    |
 
 在完整切片首次可验证时执行相关检查；失败先定位，不用更大测试集掩盖。相关验证通过且边界清晰后进入交付，只有新增改动、失败或风险证据才复跑或扩大范围。不要重复执行已被其他命令包含的检查。
 
@@ -43,9 +50,9 @@
 
 ## 项目检查入口
 
-- 实际脚本以 [package.json](../../package.json) 为准：精准单测 `pnpm test <具体测试文件...>`（最多 5 个，无参数默认拦截）、`pnpm typecheck`、`pnpm lint`、`pnpm build`、`pnpm site:typecheck`、`pnpm site:build`、`pnpm release:verify`；全量 `pnpm check` 仅供 CI 或用户明确要求时加 `HENJI_ALLOW_FULL_TEST=1` 执行，日常禁止随手触发。
+- 实际脚本以 [package.json](../../package.json) 为准：精准单测 `pnpm test <具体测试文件...>`（最多 5 个，无参数默认拦截）、`pnpm typecheck`、`pnpm lint`、`pnpm build`、`pnpm site:typecheck`、`pnpm site:build`、`pnpm release:verify`；全量 `pnpm check`（`typecheck + lint + test + build`）仅供 CI 或用户明确要求时加 `HENJI_ALLOW_FULL_TEST=1` 执行，日常禁止随手触发。
 - Bug 修复在可行时补充根因回归测试；低风险可逆文案不为删除字符串专门添加镜像实现的测试。
-- UXP / Photoshop 运行时验证默认交给用户；报告具体待验证场景，不声称宿主已验证。专用 smoke 的 load / reload 也属于宿主操作，不因有脚本就默认执行。
+- UXP / Photoshop 运行时验证默认交给用户；报告具体待验证场景，不声称宿主已验证。
 - 只改规则或文档按 L0 验证，不运行无关测试、构建或打包。
 
 ## 开发监听与共享产物

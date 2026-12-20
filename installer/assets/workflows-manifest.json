@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "manifestRevision": "2026.12.6",
+  "manifestRevision": "2026.12.7",
   "minBridgeVersion": "0.1.1",
   "mirrorOrder": [
     "modelscope",
@@ -1233,8 +1233,8 @@
       ],
       "minComfyVersion": "0.49.0",
       "minVramGB": 12,
-      "nodeCount": 26,
-      "summary": "PS 日常修图、绿膜选区消除与多图融合；INT8 + 原生 KV 缓存 + 8 步 Turbo + Snapback。",
+      "nodeCount": 21,
+      "summary": "PS 日常修图、局部编辑与多图融合；INT8 + 原生 KV 缓存 + 8 步 Turbo + Snapback。",
       "template": {
         "file": "templates/04-qwen-image-2.1-turbo.api.json",
         "uiFile": "templates/04-qwen-image-2.1-turbo.ui.json"
@@ -1262,7 +1262,7 @@
           "optional": false
         }
       ],
-      "templateVersion": 5,
+      "templateVersion": 6,
       "resolution": {
         "maxMegapixels": 4.2,
         "maxSide": 4096,

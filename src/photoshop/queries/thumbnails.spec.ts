@@ -1,0 +1,184 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const mocks = vi.hoisted(() => {
+  const doc = {
+    id: 42,
+    width: 1600,
+    height: 800,
+    layers: [] as unknown[],
+    activeLayers: [] as unknown[],
+  };
+  const appMock = {
+    documents: [doc] as Array<typeof doc>,
+    activeDocument: doc as typeof doc | null,
+  };
+  return {
+    doc,
+    appMock,
+    batchPlay: vi.fn(),
+    getPixels: vi.fn(),
+    executeAsModal: vi.fn(),
+  };
+});
+
+vi.mock("../host", () => ({
+  app: mocks.appMock,
+  core: { executeAsModal: mocks.executeAsModal },
+  action: { batchPlay: mocks.batchPlay },
+  imaging: { getPixels: mocks.getPixels },
+  constants: {},
+}));
+
+import { captureActiveCanvasThumbnail } from "./thumbnails";
+
+function readPngDimensions(dataUrl: string): { width: number; height: number } {
+  const prefix = "data:image/png;base64,";
+  expect(dataUrl.startsWith(prefix)).toBe(true);
+  const bytes = Buffer.from(dataUrl.slice(prefix.length), "base64");
+  // PNG signature (8 bytes) + IHDR length/type (8 bytes) => width at 16..19, height at 20..23
+  expect(Array.from(bytes.subarray(0, 8))).toEqual([
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+  ]);
+  return {
+    width: bytes.readUInt32BE(16),
+    height: bytes.readUInt32BE(20),
+  };
+}
+
+describe("captureActiveCanvasThumbnail", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.doc.id = 42;
+    mocks.doc.width = 1600;
+    mocks.doc.height = 800;
+    mocks.doc.layers = [];
+    mocks.doc.activeLayers = [];
+    mocks.appMock.documents = [mocks.doc];
+    mocks.appMock.activeDocument = mocks.doc;
+    mocks.batchPlay.mockResolvedValue([{}]);
+    mocks.executeAsModal.mockImplementation(async (fn) => fn({}));
+  });
+
+  it("returns a full-canvas thumbnail at 160px default maxEdge when no selection is active", async () => {
+    const dispose = vi.fn(async () => undefined);
+    const rgb = new Uint8Array(160 * 80 * 3).fill(128);
+    mocks.getPixels.mockResolvedValueOnce({
+      imageData: {
+        width: 160,
+        height: 80,
+        components: 3,
+        getData: vi.fn(async () => rgb),
+        dispose,
+      },
+      sourceBounds: { left: 0, top: 0, right: 1600, bottom: 800 },
+      level: 0,
+    });
+
+    const preview = await captureActiveCanvasThumbnail();
+
+    expect(preview).not.toBeNull();
+    expect(preview).toMatchObject({
+      documentId: 42,
+      hasSelection: false,
+      isPartialSelection: false,
+      width: 1600,
+      height: 800,
+    });
+    expect(readPngDimensions(preview!.thumbnailSrc)).toEqual({
+      width: 160,
+      height: 80,
+    });
+    expect(mocks.getPixels).toHaveBeenCalledWith(
+      expect.objectContaining({
+        documentID: 42,
+        targetSize: { width: 160, height: 80 },
+        componentSize: 8,
+        applyAlpha: false,
+      }),
+    );
+    expect(dispose).toHaveBeenCalledOnce();
+  });
+
+  it("falls back to native 16-bit read when 8-bit getPixels rejects with -32005", async () => {
+    mocks.doc.width = 200;
+    mocks.doc.height = 100;
+    const dispose = vi.fn(async () => undefined);
+    const raw16 = new Uint16Array(200 * 100 * 3).fill(32768);
+    const getData = vi.fn(async () => raw16);
+
+    mocks.getPixels
+      .mockRejectedValueOnce(new Error("getPixels error -32005"))
+      .mockRejectedValueOnce(new Error("getPixels error -32005"))
+      .mockResolvedValueOnce({
+        imageData: {
+          width: 200,
+          height: 100,
+          components: 3,
+          getData,
+          dispose,
+        },
+        sourceBounds: { left: 0, top: 0, right: 200, bottom: 100 },
+        level: 0,
+      });
+
+    const preview = await captureActiveCanvasThumbnail();
+
+    expect(preview).not.toBeNull();
+    expect(preview!.hasSelection).toBe(false);
+    expect(readPngDimensions(preview!.thumbnailSrc)).toEqual({
+      width: 160,
+      height: 80,
+    });
+    expect(mocks.getPixels).toHaveBeenCalledTimes(3);
+    const thirdCall = mocks.getPixels.mock.calls[2][0] as Record<
+      string,
+      unknown
+    >;
+    expect(thirdCall.componentSize).toBeUndefined();
+    expect(thirdCall.targetSize).toBeUndefined();
+    expect(getData).toHaveBeenCalledWith({ chunky: true, fullRange: true });
+    expect(dispose).toHaveBeenCalledOnce();
+  });
+
+  it("encodes a valid transparent PNG instead of returning null for a fully transparent canvas", async () => {
+    const dispose = vi.fn(async () => undefined);
+    mocks.getPixels.mockResolvedValueOnce({
+      imageData: {
+        width: 0,
+        height: 0,
+        components: 4,
+        getData: vi.fn(),
+        dispose,
+      },
+      sourceBounds: { left: 0, top: 0, right: 0, bottom: 0 },
+      level: 0,
+    });
+
+    const preview = await captureActiveCanvasThumbnail();
+
+    expect(preview).not.toBeNull();
+    expect(preview).toMatchObject({
+      documentId: 42,
+      hasSelection: false,
+      width: 1600,
+      height: 800,
+    });
+    expect(readPngDimensions(preview!.thumbnailSrc)).toEqual({
+      width: 160,
+      height: 80,
+    });
+    expect(dispose).toHaveBeenCalledOnce();
+  });
+
+  it("returns null when no document is open and propagates modal-busy errors", async () => {
+    mocks.appMock.activeDocument = null;
+    await expect(captureActiveCanvasThumbnail()).resolves.toBeNull();
+    expect(mocks.executeAsModal).not.toHaveBeenCalled();
+
+    mocks.appMock.activeDocument = mocks.doc;
+    mocks.executeAsModal.mockRejectedValueOnce(new Error("Modal state busy"));
+    await expect(captureActiveCanvasThumbnail()).rejects.toThrow(
+      "Modal state busy",
+    );
+  });
+});

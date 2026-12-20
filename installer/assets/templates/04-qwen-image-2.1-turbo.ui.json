@@ -50,23 +50,14 @@
           "label": "主遮罩",
           "type": "MASK",
           "links": [
-            16,
             23
-          ]
-        },
-        {
-          "name": "has_mask",
-          "label": "含有遮罩",
-          "type": "BOOLEAN",
-          "links": [
-            17
           ]
         }
       ],
       "properties": {
         "Node name for S&R": "HenjiccSuperLoader"
       },
-      "title": "超级输入 · Qwen 2.1 双模式与绿膜消除",
+      "title": "超级输入 · Qwen 2.1 双模式",
       "widgets_values": [
         "{\"version\":1,\"profile\":\"qwen\",\"items\":[],\"prompt\":[]}"
       ]
@@ -550,7 +541,7 @@
       ],
       "size": [
         340,
-        300
+        260
       ],
       "flags": {},
       "order": 13,
@@ -570,16 +561,6 @@
           "name": "has_images",
           "type": "BOOLEAN",
           "link": 15
-        },
-        {
-          "name": "primary_mask",
-          "type": "MASK",
-          "link": 16
-        },
-        {
-          "name": "has_mask",
-          "type": "BOOLEAN",
-          "link": 17
         },
         {
           "name": "t2i_latent",
@@ -627,7 +608,7 @@
           ]
         }
       ],
-      "title": "多图参考、绿膜消除与条件编码",
+      "title": "多图参考与条件编码",
       "properties": {}
     },
     {
@@ -861,27 +842,11 @@
       "BOOLEAN"
     ],
     [
-      16,
-      1,
-      3,
-      30,
-      3,
-      "MASK"
-    ],
-    [
-      17,
-      1,
-      4,
-      30,
-      4,
-      "BOOLEAN"
-    ],
-    [
       18,
       14,
       0,
       30,
-      5,
+      3,
       "LATENT"
     ],
     [
@@ -889,7 +854,7 @@
       4,
       0,
       30,
-      6,
+      4,
       "CLIP"
     ],
     [
@@ -897,7 +862,7 @@
       5,
       0,
       30,
-      7,
+      5,
       "VAE"
     ],
     [
@@ -978,7 +943,7 @@
     },
     {
       "id": 3,
-      "title": "③ 多图绿膜编码与 8 步采样",
+      "title": "③ 多图编码与 8 步采样",
       "bounding": [
         746,
         54,
@@ -1020,27 +985,27 @@
         "id": "5a36cab8-97a1-51be-9830-2ac26d91fc98",
         "version": 1,
         "state": {
-          "lastGroupId": 3,
+          "lastGroupId": 2,
           "lastNodeId": 15,
           "lastLinkId": 33,
           "lastRerouteId": 0
         },
         "revision": 0,
         "config": {},
-        "name": "多图参考、绿膜消除与条件编码",
+        "name": "多图参考与条件编码",
         "inputNode": {
           "id": -10,
           "bounding": [
             -170,
             120,
             160,
-            236
+            188
           ]
         },
         "outputNode": {
           "id": -20,
           "bounding": [
-            2710,
+            1640,
             120,
             140,
             140
@@ -1087,32 +1052,6 @@
             ]
           },
           {
-            "id": "b5a8e00d-7ee5-5e60-9c02-0e037151bbb9",
-            "name": "primary_mask",
-            "type": "MASK",
-            "linkIds": [
-              10
-            ],
-            "localized_name": "primary_mask",
-            "pos": [
-              -30,
-              210
-            ]
-          },
-          {
-            "id": "65d47aa8-2925-537e-84af-e2b71571bab3",
-            "name": "has_mask",
-            "type": "BOOLEAN",
-            "linkIds": [
-              11
-            ],
-            "localized_name": "has_mask",
-            "pos": [
-              -30,
-              232
-            ]
-          },
-          {
             "id": "4f342698-94c7-50ba-95ba-8fad73bf9c31",
             "name": "t2i_latent",
             "type": "LATENT",
@@ -1122,7 +1061,7 @@
             "localized_name": "t2i_latent",
             "pos": [
               -30,
-              254
+              210
             ]
           },
           {
@@ -1135,7 +1074,7 @@
             "localized_name": "clip",
             "pos": [
               -30,
-              276
+              232
             ]
           },
           {
@@ -1148,7 +1087,7 @@
             "localized_name": "vae",
             "pos": [
               -30,
-              298
+              254
             ]
           }
         ],
@@ -1162,7 +1101,7 @@
             ],
             "localized_name": "positive",
             "pos": [
-              2734,
+              1664,
               144
             ]
           },
@@ -1175,7 +1114,7 @@
             ],
             "localized_name": "negative",
             "pos": [
-              2734,
+              1664,
               166
             ]
           },
@@ -1188,7 +1127,7 @@
             ],
             "localized_name": "latent",
             "pos": [
-              2734,
+              1664,
               188
             ]
           },
@@ -1201,7 +1140,7 @@
             ],
             "localized_name": "aligned_ref",
             "pos": [
-              2734,
+              1664,
               210
             ]
           }
@@ -1289,10 +1228,7 @@
                 "name": "image_1",
                 "type": "IMAGE",
                 "links": [
-                  3,
-                  6,
-                  8,
-                  12,
+                  17,
                   33
                 ]
               },
@@ -1399,254 +1335,10 @@
             ]
           },
           {
-            "id": 8,
-            "type": "GetImageSize",
-            "pos": [
-              800,
-              120
-            ],
-            "size": [
-              260,
-              88
-            ],
-            "flags": {},
-            "order": 2,
-            "mode": 0,
-            "inputs": [
-              {
-                "name": "image",
-                "type": "IMAGE",
-                "link": 3
-              }
-            ],
-            "outputs": [
-              {
-                "name": "width",
-                "type": "INT",
-                "links": [
-                  4
-                ]
-              },
-              {
-                "name": "height",
-                "type": "INT",
-                "links": [
-                  5
-                ]
-              },
-              {
-                "name": "batch_size",
-                "type": "INT",
-                "links": null
-              }
-            ],
-            "properties": {
-              "Node name for S&R": "GetImageSize"
-            },
-            "title": "读取对齐后尺寸"
-          },
-          {
-            "id": 9,
-            "type": "EmptyImage",
-            "pos": [
-              800,
-              280
-            ],
-            "size": [
-              260,
-              114
-            ],
-            "flags": {},
-            "order": 3,
-            "mode": 0,
-            "inputs": [
-              {
-                "name": "width",
-                "type": "INT",
-                "widget": {
-                  "name": "width"
-                },
-                "link": 4
-              },
-              {
-                "name": "height",
-                "type": "INT",
-                "widget": {
-                  "name": "height"
-                },
-                "link": 5
-              }
-            ],
-            "outputs": [
-              {
-                "name": "IMAGE",
-                "type": "IMAGE",
-                "links": [
-                  7
-                ]
-              }
-            ],
-            "properties": {
-              "Node name for S&R": "EmptyImage"
-            },
-            "title": "生成纯绿图层 (#00FF00)",
-            "widgets_values": [
-              512,
-              512,
-              1,
-              65280
-            ]
-          },
-          {
-            "id": 10,
-            "type": "ImageBlend",
-            "pos": [
-              1140,
-              120
-            ],
-            "size": [
-              280,
-              110
-            ],
-            "flags": {},
-            "order": 4,
-            "mode": 0,
-            "inputs": [
-              {
-                "name": "image1",
-                "type": "IMAGE",
-                "link": 6
-              },
-              {
-                "name": "image2",
-                "type": "IMAGE",
-                "link": 7
-              }
-            ],
-            "outputs": [
-              {
-                "name": "IMAGE",
-                "type": "IMAGE",
-                "links": [
-                  9
-                ]
-              }
-            ],
-            "properties": {
-              "Node name for S&R": "ImageBlend"
-            },
-            "title": "叠加 45% 半透明绿膜",
-            "widgets_values": [
-              0.45,
-              "normal"
-            ]
-          },
-          {
-            "id": 11,
-            "type": "ImageCompositeMasked",
-            "pos": [
-              1140,
-              300
-            ],
-            "size": [
-              280,
-              150
-            ],
-            "flags": {},
-            "order": 5,
-            "mode": 0,
-            "inputs": [
-              {
-                "name": "destination",
-                "type": "IMAGE",
-                "link": 8
-              },
-              {
-                "name": "source",
-                "type": "IMAGE",
-                "link": 9
-              },
-              {
-                "name": "mask",
-                "type": "MASK",
-                "link": 10
-              }
-            ],
-            "outputs": [
-              {
-                "name": "IMAGE",
-                "type": "IMAGE",
-                "links": [
-                  13
-                ]
-              }
-            ],
-            "properties": {
-              "Node name for S&R": "ImageCompositeMasked"
-            },
-            "title": "仅在 PS 选区蒙版内合成绿膜",
-            "widgets_values": [
-              0,
-              0,
-              true
-            ]
-          },
-          {
-            "id": 12,
-            "type": "ComfySwitchNode",
-            "pos": [
-              1500,
-              160
-            ],
-            "size": [
-              280,
-              96
-            ],
-            "flags": {},
-            "order": 6,
-            "mode": 0,
-            "inputs": [
-              {
-                "name": "switch",
-                "type": "BOOLEAN",
-                "widget": {
-                  "name": "switch"
-                },
-                "link": 11
-              },
-              {
-                "name": "on_false",
-                "type": "*",
-                "link": 12
-              },
-              {
-                "name": "on_true",
-                "type": "*",
-                "link": 13
-              }
-            ],
-            "outputs": [
-              {
-                "name": "output",
-                "type": "*",
-                "links": [
-                  17
-                ]
-              }
-            ],
-            "properties": {
-              "Node name for S&R": "ComfySwitchNode"
-            },
-            "title": "有选区时启用绿膜",
-            "widgets_values": [
-              0
-            ]
-          },
-          {
             "id": 13,
             "type": "TextEncodeQwenImage21",
             "pos": [
-              1870,
+              800,
               120
             ],
             "size": [
@@ -1654,7 +1346,7 @@
               420
             ],
             "flags": {},
-            "order": 7,
+            "order": 2,
             "mode": 0,
             "inputs": [
               {
@@ -1763,7 +1455,7 @@
             "id": 15,
             "type": "ComfySwitchNode",
             "pos": [
-              2310,
+              1240,
               240
             ],
             "size": [
@@ -1771,7 +1463,7 @@
               96
             ],
             "flags": {},
-            "order": 8,
+            "order": 3,
             "mode": 0,
             "inputs": [
               {
@@ -1827,22 +1519,9 @@
           },
           {
             "id": 2,
-            "title": "2. 原生 PS 选区绿膜局部消除",
+            "title": "2. 条件编码与双模式路由",
             "bounding": [
               766,
-              34,
-              1048,
-              448
-            ],
-            "color": "#244234",
-            "font_size": 20,
-            "flags": {}
-          },
-          {
-            "id": 3,
-            "title": "3. 条件编码与双模式路由",
-            "bounding": [
-              1836,
               34,
               798,
               538
@@ -1870,97 +1549,9 @@
             "type": "IMAGE"
           },
           {
-            "id": 3,
-            "origin_id": 7,
-            "origin_slot": 0,
-            "target_id": 8,
-            "target_slot": 0,
-            "type": "IMAGE"
-          },
-          {
-            "id": 4,
-            "origin_id": 8,
-            "origin_slot": 0,
-            "target_id": 9,
-            "target_slot": 0,
-            "type": "INT"
-          },
-          {
-            "id": 5,
-            "origin_id": 8,
-            "origin_slot": 1,
-            "target_id": 9,
-            "target_slot": 1,
-            "type": "INT"
-          },
-          {
-            "id": 6,
-            "origin_id": 7,
-            "origin_slot": 0,
-            "target_id": 10,
-            "target_slot": 0,
-            "type": "IMAGE"
-          },
-          {
-            "id": 7,
-            "origin_id": 9,
-            "origin_slot": 0,
-            "target_id": 10,
-            "target_slot": 1,
-            "type": "IMAGE"
-          },
-          {
-            "id": 8,
-            "origin_id": 7,
-            "origin_slot": 0,
-            "target_id": 11,
-            "target_slot": 0,
-            "type": "IMAGE"
-          },
-          {
-            "id": 9,
-            "origin_id": 10,
-            "origin_slot": 0,
-            "target_id": 11,
-            "target_slot": 1,
-            "type": "IMAGE"
-          },
-          {
-            "id": 10,
-            "origin_id": -10,
-            "origin_slot": 3,
-            "target_id": 11,
-            "target_slot": 2,
-            "type": "MASK"
-          },
-          {
-            "id": 11,
-            "origin_id": -10,
-            "origin_slot": 4,
-            "target_id": 12,
-            "target_slot": 0,
-            "type": "BOOLEAN"
-          },
-          {
-            "id": 12,
-            "origin_id": 7,
-            "origin_slot": 0,
-            "target_id": 12,
-            "target_slot": 1,
-            "type": "IMAGE"
-          },
-          {
-            "id": 13,
-            "origin_id": 11,
-            "origin_slot": 0,
-            "target_id": 12,
-            "target_slot": 2,
-            "type": "IMAGE"
-          },
-          {
             "id": 14,
             "origin_id": -10,
-            "origin_slot": 6,
+            "origin_slot": 4,
             "target_id": 13,
             "target_slot": 0,
             "type": "CLIP"
@@ -1976,14 +1567,14 @@
           {
             "id": 16,
             "origin_id": -10,
-            "origin_slot": 7,
+            "origin_slot": 5,
             "target_id": 13,
             "target_slot": 12,
             "type": "VAE"
           },
           {
             "id": 17,
-            "origin_id": 12,
+            "origin_id": 7,
             "origin_slot": 0,
             "target_id": 13,
             "target_slot": 2,
@@ -2072,7 +1663,7 @@
           {
             "id": 28,
             "origin_id": -10,
-            "origin_slot": 5,
+            "origin_slot": 3,
             "target_id": 15,
             "target_slot": 1,
             "type": "LATENT"

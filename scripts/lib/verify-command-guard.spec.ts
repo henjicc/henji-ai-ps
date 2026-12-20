@@ -42,11 +42,10 @@ describe("verify-command-guard (photoshop-ai-image)", () => {
   it("allows targeted test files, non-test checks, and explicit CI / override runs", () => {
     const allowed = [
       "pnpm test src/webview-bridge/client.spec.ts",
-      "pnpm test -- src/webview-bridge/client.spec.ts src/core/models/init-controls.spec.ts",
+      "pnpm test -- src/webview-bridge/client.spec.ts src/core/models/model-ui-controls.spec.ts",
       "pnpm vitest run src/infrastructure/ai-sdk/price-estimate.spec.ts",
       "vitest run -t 'converts USD' src/infrastructure/ai-sdk/price-estimate.spec.ts",
       "pnpm typecheck && pnpm lint",
-      "pnpm check:uxp-sdk",
       "HENJI_ALLOW_FULL_TEST=1 pnpm test",
       "$env:HENJI_ALLOW_FULL_TEST='1'; pnpm test",
       "CI=1 pnpm check",

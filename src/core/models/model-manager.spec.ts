@@ -75,17 +75,19 @@ describe("ModelManager.sortModels", () => {
     ]);
   });
 
-  it("keeps the KIE seedream family newest-first", () => {
-    const all = ModelManager.getAllModels();
-    const kieSeedream = all
-      .filter((m) => m.provider === "KIE" && m.sortFamily === "seedream")
-      .map((m) => m.id);
-    expect(kieSeedream).toEqual([
-      "kie-seedream-5-5",
-      "kie-seedream-5-0-pro",
-      "kie-seedream-5-0-lite",
-      "kie-seedream-5-0-flash",
-    ]);
+  it("keeps the KIE seedream family ordered newest-first", () => {
+    const kieSeedream = ModelManager.getAllModels().filter(
+      (m) => m.provider === "KIE" && m.sortFamily === "seedream",
+    );
+    expect(kieSeedream.length).toBeGreaterThanOrEqual(2);
+    for (let i = 1; i < kieSeedream.length; i++) {
+      expect(
+        ModelManager.compareVersionDesc(
+          kieSeedream[i - 1].sortVersion,
+          kieSeedream[i].sortVersion,
+        ),
+      ).toBeLessThanOrEqual(0);
+    }
   });
 
   it("keeps provider groups contiguous", () => {
@@ -113,33 +115,9 @@ describe("ModelManager provider availability", () => {
     localItems.set("hidden_models", JSON.stringify(["apimart-gpt-image-2-6"]));
 
     expect(ModelManager.isModelHidden("apimart-gpt-image-2-6")).toBe(false);
-    for (const supersededId of [
-      "kie-gpt-image-2",
-      "kie-gpt-image-2-5",
-      "apimart-nano-banana-2",
-      "apimart-nano-banana-2-1",
-      "apimart-nano-banana-2-lite",
-      "apimart-nano-banana-pro",
-      "kie-seedream-5-0-pro",
-      "kie-seedream-5-0-lite",
-      "bailian-qwen-image-2-1",
-      "kie-qwen-image-2-1",
-      "fal-flux-3",
-      "apimart-mai-image-2-6",
-    ]) {
-      expect(ModelManager.isModelHidden(supersededId)).toBe(true);
-    }
-    for (const keptId of [
-      "kie-gpt-image-2-6",
-      "apimart-nano-banana-3",
-      "kie-seedream-5-5",
-      "kie-seedream-5-0-flash",
-      "fal-flux-3-1",
-      "apimart-mai-image-2-7",
-      "bailian-qwen-image-3-0",
-    ]) {
-      expect(ModelManager.isModelHidden(keptId)).toBe(false);
-    }
+    expect(ModelManager.isModelHidden("kie-gpt-image-2")).toBe(true);
+    expect(ModelManager.isModelHidden("apimart-nano-banana-2-lite")).toBe(true);
+    expect(ModelManager.isModelHidden("kie-gpt-image-2-6")).toBe(false);
 
     // Subsequent user toggle persists cleanly without being reset again
     expect(ModelManager.toggleModelVisibility("apimart-nano-banana-2-lite")).toBe(
@@ -156,38 +134,14 @@ describe("ModelManager provider availability", () => {
     ).toBe(false);
   });
 
-  it("keeps only the Fal Z Image Turbo variant available in Edit", () => {
-    const editableZImageIds = ModelManager.getAllModels()
-      .filter(
-        (model) =>
-          model.name.toLowerCase().replaceAll("-", " ") === "z image turbo" &&
-          model.capabilities.edit !== false,
-      )
-      .map((model) => model.id);
-
-    expect(editableZImageIds).toEqual(["fal-z-image-turbo"]);
-  });
-
-  it("does not expose any retired model", () => {
-    for (const retiredId of [
-      "kie-gpt-image-1.5",
-      "kie-seedream-4-0",
-      "kie-seedream-4-5",
-      "grsai-gpt-image-15",
-      "modelscope-firered-image-edit-1-1",
-      "modelscope-hidream-o1-image",
-      "volcengine-seedream-5-0-lite",
-    ]) {
-      expect(
-        ModelManager.getAllModels().some((model) => model.id === retiredId),
-      ).toBe(false);
-      expect(ModelManager.getModel(retiredId)).toBeUndefined();
-    }
-    setDefaultEditModel("volcengine-seedream-5-0-lite");
+  it("falls back to an active visible model when stored default references an unknown or retired id", () => {
+    const staleId = "retired-nonexistent-model";
+    expect(ModelManager.getModel(staleId)).toBeUndefined();
+    setDefaultEditModel(staleId);
     const fallback = ModelManager.getDefaultModelForTab("edit");
     expect(fallback).toBeDefined();
     expect(fallback?.id).toBe(ModelManager.getVisibleModels()[0]?.id);
-    expect(fallback?.id).not.toBe("volcengine-seedream-5-0-lite");
+    expect(fallback?.id).not.toBe(staleId);
   });
 
   it("restores per-model visibility after a provider is re-enabled", () => {

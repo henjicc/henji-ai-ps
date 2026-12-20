@@ -9,7 +9,6 @@ export default tseslint.config(
       "dist/**",
       "site/dist/**",
       "public/webview-ui/**",
-      ".uxp-smoke/**",
       "ccx/**",
       "zip/**",
       "node_modules/**",

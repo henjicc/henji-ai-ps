@@ -91,12 +91,19 @@ afterEach(() => {
 });
 
 describe("SDK generation registry", () => {
-  it("maps all 19 SDK-covered KIE generation models", () => {
+  it("resolves KIE SDK bindings and transforms payload params", () => {
+    const kieBindings = listSdkGenerationBindings().filter((binding) =>
+      binding.legacyModelId.startsWith("kie-"),
+    );
+    expect(kieBindings.length).toBeGreaterThan(0);
     expect(
-      listSdkGenerationBindings().filter((binding) =>
-        binding.legacyModelId.startsWith("kie-"),
+      kieBindings.every(
+        (binding) =>
+          Boolean(binding.sdkModelId) &&
+          typeof binding.toSdkParams === "function",
       ),
-    ).toHaveLength(19);
+    ).toBe(true);
+
     const binding = getSdkGenerationBinding("kie-z-image-turbo");
     expect(binding?.sdkModelId).toBe("kie-z-image");
     expect(
@@ -104,10 +111,7 @@ describe("SDK generation registry", () => {
         input: { prompt: "hello", aspect_ratio: "4:3" },
       }),
     ).toEqual({ prompt: "hello", kieZImageAspectRatio: "4:3" });
-    expect(getSdkGenerationBinding("kie-nano-banana-pro")?.sdkModelId).toBe(
-      "kie-nano-banana-pro",
-    );
-    expect(getSdkGenerationBinding("kie-gpt-image-1.5")).toBeUndefined();
+    expect(getSdkGenerationBinding("nonexistent-model")).toBeUndefined();
   });
 });
 
@@ -704,228 +708,182 @@ describe("Task-scoped credential isolation and disabled-provider resume policy (
   });
 });
 
-describe("Cross-provider continuePolling baseline (2.1)", () => {
-  it("resumes all five async providers with minimal params and zero POST/upload calls", async () => {
-    vi.useFakeTimers();
-    const globalFetch = vi
-      .spyOn(globalThis, "fetch")
-      .mockRejectedValue(new Error("global network must stay disabled"));
-
-    const cases: Array<{
-      label: string;
-      legacyModelId: string;
-      sdkModelId: string;
-      providerId: string;
-      taskId: string;
-      params: Record<string, string | string[]>;
-      expectedGets: number;
-      expectedUrlPart: string;
-      responses: Array<() => Response>;
-      expectedUrls: string[];
-    }> = [
-      {
-        label: "kie",
-        legacyModelId: "kie-z-image-turbo",
-        sdkModelId: "kie-z-image",
-        providerId: "kie",
-        taskId: "kie-saved-1",
-        params: {},
-        expectedGets: 1,
-        expectedUrlPart: "recordInfo?taskId=kie-saved-1",
-        responses: [
-          () =>
-            jsonResponse({
-              code: 200,
-              data: {
-                state: "success",
-                resultJson: JSON.stringify({
-                  resultUrls: [
-                    "https://result.example/kie-1.png",
-                    "https://result.example/kie-2.png",
-                  ],
-                }),
-              },
-            }),
-        ],
-        expectedUrls: [
-          "https://result.example/kie-1.png",
-          "https://result.example/kie-2.png",
-        ],
-      },
-      {
-        label: "apimart",
-        legacyModelId: "apimart-z-image-turbo",
-        sdkModelId: "apimart-z-image-turbo",
-        providerId: "apimart",
-        taskId: "ap-saved-1",
-        params: {},
-        expectedGets: 1,
-        expectedUrlPart: "/v1/tasks/ap-saved-1",
-        responses: [
-          () =>
-            jsonResponse({
-              data: {
-                status: "completed",
-                result: {
-                  images: [
-                    {
-                      url: [
-                        "https://result.example/ap-1.png",
-                        "https://result.example/ap-2.png",
-                      ],
-                    },
-                  ],
-                },
-              },
-            }),
-        ],
-        expectedUrls: [
-          "https://result.example/ap-1.png",
-          "https://result.example/ap-2.png",
-        ],
-      },
-      {
-        label: "fal-status-url",
-        legacyModelId: "fal-z-image-turbo",
-        sdkModelId: "fal-ai-z-image-turbo",
-        providerId: "fal",
-        taskId:
-          "https://queue.fal.run/fal-ai/z-image/turbo/requests/fal-saved-1/status",
-        params: {},
-        expectedGets: 2,
-        expectedUrlPart: "fal-ai/z-image/turbo/requests/fal-saved-1/status",
-        responses: [
-          () =>
-            jsonResponse({
-              status: "COMPLETED",
-              response_url:
-                "https://queue.fal.run/fal-ai/z-image/turbo/requests/fal-saved-1",
-            }),
-          () =>
-            jsonResponse({
-              images: [
-                { url: "https://result.example/fal-1.png" },
-                { url: "https://result.example/fal-2.png" },
-              ],
-            }),
-        ],
-        expectedUrls: [
-          "https://result.example/fal-1.png",
-          "https://result.example/fal-2.png",
-        ],
-      },
-      {
-        label: "fal-bare-request-id",
-        legacyModelId: "fal-z-image-turbo",
-        sdkModelId: "fal-ai-z-image-turbo",
-        providerId: "fal",
-        taskId: "fal-bare-2",
-        params: { uploadedFilePaths: ["sentinel"] },
-        expectedGets: 2,
-        expectedUrlPart: "fal-ai/z-image/requests/fal-bare-2/status",
-        responses: [
-          () =>
-            jsonResponse({
-              status: "COMPLETED",
-              response_url:
-                "https://queue.fal.run/fal-ai/z-image/requests/fal-bare-2",
-            }),
-          () =>
-            jsonResponse({
-              images: [{ url: "https://result.example/fal-edit.png" }],
-            }),
-        ],
-        expectedUrls: ["https://result.example/fal-edit.png"],
-      },
-      {
-        label: "grsai",
-        legacyModelId: "grsai-nano-banana-2",
-        sdkModelId: "grsai-nano-banana-2",
-        providerId: "grsai",
-        taskId: "grsai-saved-1",
-        params: {},
-        expectedGets: 1,
-        expectedUrlPart: "/v1/api/result?id=grsai-saved-1",
-        responses: [
-          () =>
-            jsonResponse({
-              id: "grsai-saved-1",
-              status: "succeeded",
-              results: [
-                { url: "https://result.example/grsai-1.png" },
-                { url: "https://result.example/grsai-2.png" },
-              ],
-            }),
-        ],
-        expectedUrls: [
-          "https://result.example/grsai-1.png",
-          "https://result.example/grsai-2.png",
-        ],
-      },
-      {
-        label: "modelscope",
-        legacyModelId: "modelscope-z-image-turbo",
-        sdkModelId: "Tongyi-MAI/Z-Image-Turbo",
-        providerId: "modelscope",
-        taskId: "ms-saved-1",
-        params: {},
-        expectedGets: 1,
-        expectedUrlPart: "/v1/tasks/ms-saved-1",
-        responses: [
-          () =>
-            jsonResponse({
-              task_status: "SUCCEED",
-              output_images: [
-                "https://result.example/ms-1.png",
-                "https://result.example/ms-2.png",
-              ],
-            }),
-        ],
-        expectedUrls: [
-          "https://result.example/ms-1.png",
-          "https://result.example/ms-2.png",
-        ],
-      },
-    ];
-
-    for (const c of cases) {
+describe("Cross-provider continuePolling and Fal queue URL guard", () => {
+  it.each([
+    {
+      label: "apimart",
+      legacyModelId: "apimart-z-image-turbo",
+      sdkModelId: "apimart-z-image-turbo",
+      providerId: "apimart",
+      taskId: "ap-saved-1",
+      params: {} as Record<string, string | string[]>,
+      expectedUrlPart: "/v1/tasks/ap-saved-1",
+      responses: [
+        () =>
+          jsonResponse({
+            data: {
+              status: "completed",
+              result: { images: [{ url: ["https://result.example/ap-1.png"] }] },
+            },
+          }),
+      ],
+      expectedUrls: ["https://result.example/ap-1.png"],
+    },
+    {
+      label: "fal-status-url",
+      legacyModelId: "fal-z-image-turbo",
+      sdkModelId: "fal-ai-z-image-turbo",
+      providerId: "fal",
+      taskId: "https://queue.fal.run/fal-ai/z-image/turbo/requests/fal-1/status",
+      params: {} as Record<string, string | string[]>,
+      expectedUrlPart: "fal-ai/z-image/turbo/requests/fal-1/status",
+      responses: [
+        () =>
+          jsonResponse({
+            status: "COMPLETED",
+            response_url: "https://queue.fal.run/fal-ai/z-image/turbo/requests/fal-1",
+          }),
+        () => jsonResponse({ images: [{ url: "https://result.example/fal-1.png" }] }),
+      ],
+      expectedUrls: ["https://result.example/fal-1.png"],
+    },
+    {
+      label: "fal-bare-request-id",
+      legacyModelId: "fal-z-image-turbo",
+      sdkModelId: "fal-ai-z-image-turbo",
+      providerId: "fal",
+      taskId: "fal-bare-2",
+      params: { uploadedFilePaths: ["sentinel"] } as Record<string, string | string[]>,
+      expectedUrlPart: "fal-ai/z-image/requests/fal-bare-2/status",
+      responses: [
+        () =>
+          jsonResponse({
+            status: "COMPLETED",
+            response_url: "https://queue.fal.run/fal-ai/z-image/requests/fal-bare-2",
+          }),
+        () => jsonResponse({ images: [{ url: "https://result.example/fal-edit.png" }] }),
+      ],
+      expectedUrls: ["https://result.example/fal-edit.png"],
+    },
+    {
+      label: "grsai",
+      legacyModelId: "grsai-nano-banana-2",
+      sdkModelId: "grsai-nano-banana-2",
+      providerId: "grsai",
+      taskId: "grsai-saved-1",
+      params: {} as Record<string, string | string[]>,
+      expectedUrlPart: "/v1/api/result?id=grsai-saved-1",
+      responses: [
+        () =>
+          jsonResponse({
+            id: "grsai-saved-1",
+            status: "succeeded",
+            results: [{ url: "https://result.example/grsai-1.png" }],
+          }),
+      ],
+      expectedUrls: ["https://result.example/grsai-1.png"],
+    },
+    {
+      label: "modelscope",
+      legacyModelId: "modelscope-z-image-turbo",
+      sdkModelId: "Tongyi-MAI/Z-Image-Turbo",
+      providerId: "modelscope",
+      taskId: "ms-saved-1",
+      params: {} as Record<string, string | string[]>,
+      expectedUrlPart: "/v1/tasks/ms-saved-1",
+      responses: [
+        () =>
+          jsonResponse({
+            task_status: "SUCCEED",
+            output_images: ["https://result.example/ms-1.png"],
+          }),
+      ],
+      expectedUrls: ["https://result.example/ms-1.png"],
+    },
+  ])(
+    "resumes $label via GET-only continuePolling without POST or media upload",
+    async (c) => {
+      vi.useFakeTimers();
+      const globalFetch = vi
+        .spyOn(globalThis, "fetch")
+        .mockRejectedValue(new Error("global network must stay disabled"));
       const transport = new ScriptedTransport(c.responses);
-      const runtime = createUxpRuntimeContext({
-        fetcher: transport.fetch,
-        readGenerationCredential: async (pid) =>
-          pid === c.providerId ? `key-${c.providerId}` : null,
-        readEncodedMedia: async () => {
-          throw new Error("resume must never read media");
-        },
-      });
       const bridge = new SdkGenerationBridge({
-        client: createPhotoshopGenerationClient(runtime),
+        client: createPhotoshopGenerationClient(
+          createUxpRuntimeContext({
+            fetcher: transport.fetch,
+            readGenerationCredential: async (pid) =>
+              pid === c.providerId ? `key-${c.providerId}` : null,
+            readEncodedMedia: async () => {
+              throw new Error("resume must never read media");
+            },
+          }),
+        ),
       });
       try {
         const pending = bridge.generate({
           legacyModelId: c.legacyModelId,
           payload: {},
           requestId: `resume-${c.label}`,
-          resume: {
-            sdkModelId: c.sdkModelId,
-            taskId: c.taskId,
-            params: c.params,
-          },
+          resume: { sdkModelId: c.sdkModelId, taskId: c.taskId, params: c.params },
         });
         await vi.advanceTimersByTimeAsync(0);
         await vi.advanceTimersByTimeAsync(3_500);
         await expect(pending).resolves.toEqual(c.expectedUrls);
-        expect(transport.calls).toHaveLength(c.expectedGets);
+        expect(transport.calls).toHaveLength(c.responses.length);
         expect(
           transport.calls.every((call) => (call.init?.method ?? "GET") === "GET"),
         ).toBe(true);
         expect(transport.calls[0].url).toContain(c.expectedUrlPart);
+        expect(globalFetch).not.toHaveBeenCalled();
+      } finally {
+        bridge.dispose();
+      }
+    },
+  );
+
+  it("rejects Fal queue status_url without an app prefix or outside queue.fal.run", async () => {
+    for (const badStatusUrl of [
+      "https://queue.fal.run/requests/task/status",
+      "https://evil.example/fal-ai/app/requests/task/status",
+    ]) {
+      const transport = new ScriptedTransport([
+        (_url, init) => {
+          if ((init?.method ?? "GET") === "POST") {
+            return jsonResponse({ request_id: "task", status_url: badStatusUrl });
+          }
+          throw new Error("poll must not be called for invalid status_url");
+        },
+      ]);
+      const bridge = new SdkGenerationBridge({
+        client: createPhotoshopGenerationClient(
+          createUxpRuntimeContext({
+            fetcher: transport.fetch,
+            readGenerationCredential: async (pid) =>
+              pid === "fal" ? "fixture-fal-key" : null,
+            readEncodedMedia: async () => {
+              throw new Error("media not expected");
+            },
+          }),
+        ),
+      });
+      try {
+        await expect(
+          bridge.generate({
+            legacyModelId: "fal-z-image-turbo",
+            payload: {
+              prompt: "fixture prompt",
+              _aspectRatio: "1:1",
+              image_size: "square_hd",
+            },
+            requestId: "fal-invalid-status-url",
+          }),
+        ).rejects.toMatchObject({ code: "invalid_endpoint" });
+        expect(transport.calls).toHaveLength(1);
       } finally {
         bridge.dispose();
       }
     }
-
-    expect(globalFetch).not.toHaveBeenCalled();
   });
 
   it.each([

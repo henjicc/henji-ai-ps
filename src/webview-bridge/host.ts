@@ -74,13 +74,16 @@ import {
   openAndImportLocalComfyWorkflowJson,
   runComfyWorkflowPreflight,
   saveComfyWorkflowModelOverrides,
+  syncComfyConfigFromSharedFile,
   syncComfyModelsToManager,
   syncRemoteComfyWorkflows,
   syncRemoteComfyWorkflowsIfChanged,
   testComfyUiConnection,
   toggleComfyWorkflowEnabled,
+  writeSharedComfyEndpoint,
   type ComfyWorkflowRecord,
 } from "../infrastructure/comfyui";
+import { getLastComfyTelemetrySnapshot } from "../infrastructure/comfyui/runtime";
 import {
   SILENT_CHECK_INTERVAL_MS,
   SITE_BASE_URL,
@@ -94,6 +97,7 @@ import {
   getAutoAlignmentEnabled,
   getColorCorrectionEnabled,
   getComfyUiConfig,
+  getComfyUiConfigState,
   getComfyUiToken,
   getDefaultEditModel,
   getDefaultGenModel,
@@ -119,7 +123,7 @@ import {
   KEY_REUSABLE_LLM_PROVIDERS,
   removeCustomLlmModel,
   saveApiKey,
-  saveComfyUiConfig,
+  saveComfyUiConfigState,
   saveComfyUiToken,
   saveLlmApiKey,
   savePromptOptimizationConfig,
@@ -1122,6 +1126,57 @@ export function isAllowedExternalUrl(raw: string): string | null {
   return allowedHosts.has(host) ? parsed.toString() : null;
 }
 
+async function syncComfySharedConfigBeforeRead(options?: {
+  force?: boolean;
+  triggerBackgroundWorkflowSync?: boolean;
+}): Promise<{
+  enabledChanged: boolean;
+  endpointChanged: boolean;
+  enabled: boolean;
+}> {
+  const res = await syncComfyConfigFromSharedFile({ force: options?.force });
+  if (res.enabledChanged || res.endpointChanged) {
+    syncComfyModelsToManager();
+    ModelManager.handleProviderAvailabilityChange();
+    scheduleSnapshotBroadcast();
+    if (
+      options?.triggerBackgroundWorkflowSync &&
+      (res.autoEnabled || (res.endpointChanged && res.config.enabled))
+    ) {
+      void syncRemoteComfyWorkflowsIfChanged(undefined, { force: true }).catch(
+        () => {},
+      );
+    }
+  }
+  return {
+    enabledChanged: res.enabledChanged,
+    endpointChanged: res.endpointChanged,
+    enabled: res.config.enabled,
+  };
+}
+
+function saveComfyConfigFromHost(
+  patch: { enabled?: boolean; baseUrl?: string },
+  options?: { byUser?: boolean },
+): { enabled: boolean; baseUrl: string } {
+  const prev = getComfyUiConfigState();
+  const now = Date.now();
+  const saved = saveComfyUiConfigState(patch, {
+    byUser: options?.byUser,
+    now,
+  });
+  if (patch.baseUrl !== undefined && saved.baseUrl !== prev.baseUrl) {
+    void writeSharedComfyEndpoint(
+      saved.baseUrl,
+      saved.endpointUpdatedAt ?? now,
+    );
+  }
+  return {
+    enabled: saved.enabled,
+    baseUrl: saved.baseUrl,
+  };
+}
+
 async function handleRpc(method: string, args: any): Promise<unknown> {
   switch (method) {
     case "app.openExternal": {
@@ -1214,16 +1269,17 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
       return listDocumentLayersWithThumbnails().catch(() => []);
     }
     case "canvas.getPreview": {
+      if (!app.activeDocument) return null;
       const requested = Number(args?.maxEdge);
       const maxEdge = Number.isFinite(requested)
         ? Math.max(64, Math.min(1600, Math.round(requested)))
-        : 112;
+        : 160;
       const includeFullCanvasPreview = Boolean(args?.includeFullCanvasPreview);
       const fullCanvasOnly = Boolean(args?.fullCanvasOnly);
       return captureActiveCanvasThumbnail(maxEdge, {
         includeFullCanvasPreview,
         fullCanvasOnly,
-      }).catch(() => null);
+      });
     }
     case "models.toggleVisibility": {
       const ok = ModelManager.toggleModelVisibility(String(args?.modelId ?? ""));
@@ -1331,54 +1387,61 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
       const editArtboardCtx = await queryArtboardContext(
         pinnedEditDoc?.documentId,
       ).catch(() => null);
-      await runGenerationTask({
-        tabType: "edit",
-        modelId: model.id,
-        prompt: input.prompt,
-        generationOptions: { ...input.controls },
-        feather: input.feather,
-        maskMode: input.maskMode,
-        outputDestination: input.outputDestination,
-        outputAspectRatio: input.outputAspectRatio,
-        sourceArtboardId: editArtboardCtx?.activeArtboard?.id ?? null,
-        documentContext: pinnedEditDoc ?? undefined,
-        registrationQuality: "precise",
-        execute: (context) =>
-          runEditGeneration({
-            model,
-            prompt: input.prompt,
-            referenceImages: settings.refImagesEnabled ? refreshedRefs : [],
-            controls: input.controls,
-            feather: input.feather,
-            includeFullCanvasRef: Boolean(input.includeFullCanvasRef),
-            outputDestination: input.outputDestination,
-            outputAspectRatio: input.outputAspectRatio,
-            requestId: context.taskId,
-            onPrepared: context.onPrepared,
-            onPending: context.onPending,
-            onToolResult: context.onToolResult,
-            targetDocumentId: context.targetDocument.documentId,
-            targetDocumentSize:
-              context.targetDocument.width !== undefined &&
-              context.targetDocument.height !== undefined
-                ? {
-                    width: context.targetDocument.width,
-                    height: context.targetDocument.height,
-                  }
-                : undefined,
-            registrationQuality: "precise",
-            isCancelled: context.isCancelled,
-          }),
-        onNoDocument: async () => {
-          emitToast(t("error_no_doc"), "error", "ai-gen-panel");
-        },
-        onGenerationError: async (msg) => {
-          emitToast(`${t("error_generate_failed")}: ${msg}`, "error");
-        },
-        onPlacementError: async (msg) => {
-          emitToast(`${t("error_place_failed")}: ${msg}`, "error");
-        },
-      });
+      try {
+        await runGenerationTask({
+          tabType: "edit",
+          modelId: model.id,
+          prompt: input.prompt,
+          generationOptions: { ...input.controls },
+          feather: input.feather,
+          maskMode: input.maskMode,
+          outputDestination: input.outputDestination,
+          outputAspectRatio: input.outputAspectRatio,
+          sourceArtboardId: editArtboardCtx?.activeArtboard?.id ?? null,
+          documentContext: pinnedEditDoc ?? undefined,
+          registrationQuality: "precise",
+          execute: (context) =>
+            runEditGeneration({
+              model,
+              prompt: input.prompt,
+              referenceImages: settings.refImagesEnabled ? refreshedRefs : [],
+              controls: input.controls,
+              feather: input.feather,
+              includeFullCanvasRef: Boolean(input.includeFullCanvasRef),
+              outputDestination: input.outputDestination,
+              outputAspectRatio: input.outputAspectRatio,
+              requestId: context.taskId,
+              onPrepared: (bounds, reference, eraseMask) => {
+                context.onPrepared(bounds, reference, eraseMask);
+                notifyCanvasStateChanged();
+              },
+              onPending: context.onPending,
+              onToolResult: context.onToolResult,
+              targetDocumentId: context.targetDocument.documentId,
+              targetDocumentSize:
+                context.targetDocument.width !== undefined &&
+                context.targetDocument.height !== undefined
+                  ? {
+                      width: context.targetDocument.width,
+                      height: context.targetDocument.height,
+                    }
+                  : undefined,
+              registrationQuality: "precise",
+              isCancelled: context.isCancelled,
+            }),
+          onNoDocument: async () => {
+            emitToast(t("error_no_doc"), "error", "ai-gen-panel");
+          },
+          onGenerationError: async (msg) => {
+            emitToast(`${t("error_generate_failed")}: ${msg}`, "error");
+          },
+          onPlacementError: async (msg) => {
+            emitToast(`${t("error_place_failed")}: ${msg}`, "error");
+          },
+        });
+      } finally {
+        notifyCanvasStateChanged();
+      }
       return null;
     }
 
@@ -1452,51 +1515,57 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
       const genArtboardCtx = await queryArtboardContext(
         pinnedGenDoc?.documentId,
       ).catch(() => null);
-      await runGenerationTask({
-        tabType: "generate",
-        modelId: model.id,
-        prompt: input.prompt,
-        generationOptions: { ...input.controls },
-        feather: 0,
-        maskMode: "selection",
-        outputDestination: input.outputDestination,
-        outputAspectRatio: input.outputAspectRatio,
-        sourceArtboardId: genArtboardCtx?.activeArtboard?.id ?? null,
-        documentContext: pinnedGenDoc ?? undefined,
-        execute: (context) =>
-          runGenerateGeneration({
-            model,
-            prompt: input.prompt,
-            referenceImages: settings.refImagesEnabled ? refreshedGenRefs : [],
-            controls: input.controls,
-            requestId: context.taskId,
-            onPrepared: context.onPrepared,
-            onPending: context.onPending,
-            onToolResult: context.onToolResult,
-            targetDocumentId: context.targetDocument.documentId,
-            targetDocumentSize:
-              context.targetDocument.width !== undefined &&
-              context.targetDocument.height !== undefined
-                ? {
-                    width: context.targetDocument.width,
-                    height: context.targetDocument.height,
-                  }
-                : undefined,
-            followSelection: input.followSelection,
-            outputDestination: input.outputDestination,
-            outputAspectRatio: input.outputAspectRatio,
-            isCancelled: context.isCancelled,
-          }),
-        onNoDocument: async () => {
-          emitToast(t("error_no_doc"), "error", "ai-gen-panel");
-        },
-        onGenerationError: async (msg) => {
-          emitToast(`${t("error_generate_failed")}: ${msg}`, "error");
-        },
-        onPlacementError: async (msg) => {
-          emitToast(`${t("error_place_failed")}: ${msg}`, "error");
-        },
-      });
+      try {
+        await runGenerationTask({
+          tabType: "generate",
+          modelId: model.id,
+          prompt: input.prompt,
+          generationOptions: { ...input.controls },
+          feather: 0,
+          maskMode: "selection",
+          outputDestination: input.outputDestination,
+          outputAspectRatio: input.outputAspectRatio,
+          sourceArtboardId: genArtboardCtx?.activeArtboard?.id ?? null,
+          documentContext: pinnedGenDoc ?? undefined,
+          execute: (context) =>
+            runGenerateGeneration({
+              model,
+              prompt: input.prompt,
+              referenceImages: settings.refImagesEnabled
+                ? refreshedGenRefs
+                : [],
+              controls: input.controls,
+              requestId: context.taskId,
+              onPrepared: context.onPrepared,
+              onPending: context.onPending,
+              onToolResult: context.onToolResult,
+              targetDocumentId: context.targetDocument.documentId,
+              targetDocumentSize:
+                context.targetDocument.width !== undefined &&
+                context.targetDocument.height !== undefined
+                  ? {
+                      width: context.targetDocument.width,
+                      height: context.targetDocument.height,
+                    }
+                  : undefined,
+              followSelection: input.followSelection,
+              outputDestination: input.outputDestination,
+              outputAspectRatio: input.outputAspectRatio,
+              isCancelled: context.isCancelled,
+            }),
+          onNoDocument: async () => {
+            emitToast(t("error_no_doc"), "error", "ai-gen-panel");
+          },
+          onGenerationError: async (msg) => {
+            emitToast(`${t("error_generate_failed")}: ${msg}`, "error");
+          },
+          onPlacementError: async (msg) => {
+            emitToast(`${t("error_place_failed")}: ${msg}`, "error");
+          },
+        });
+      } finally {
+        notifyCanvasStateChanged();
+      }
       return null;
     }
 
@@ -1624,6 +1693,9 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
     }
 
     case "settings.getUnifiedState": {
+      await syncComfySharedConfigBeforeRead({
+        triggerBackgroundWorkflowSync: true,
+      });
       const imageProviders = getProviders();
       const providerLabelById = new Map(
         imageProviders.map((p) => [p.id, t(p.labelKey)]),
@@ -1999,6 +2071,9 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
     }
 
     case "comfy.getState": {
+      await syncComfySharedConfigBeforeRead({
+        triggerBackgroundWorkflowSync: true,
+      });
       const [token, records] = await Promise.all([
         getComfyUiToken(),
         listComfyWorkflowRecords(),
@@ -2006,8 +2081,19 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
       return { token, records: serializeComfyRecords(records) };
     }
     case "comfy.saveConfig": {
-      const saved = saveComfyUiConfig(args ?? {});
-      if ("enabled" in (args ?? {})) {
+      const patch: { enabled?: boolean; baseUrl?: string } = {};
+      if (args && typeof args === "object") {
+        if ("enabled" in args && args.enabled !== undefined) {
+          patch.enabled = Boolean(args.enabled);
+        }
+        if ("baseUrl" in args && typeof args.baseUrl === "string") {
+          patch.baseUrl = args.baseUrl;
+        }
+      }
+      const saved = saveComfyConfigFromHost(patch, {
+        byUser: Boolean(args?.byUser),
+      });
+      if ("enabled" in patch) {
         syncComfyModelsToManager();
       }
       scheduleSnapshotBroadcast();
@@ -2018,7 +2104,9 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
       return null;
     }
     case "comfy.testConnection": {
-      const saved = saveComfyUiConfig({ baseUrl: String(args?.baseUrl ?? "") });
+      const saved = saveComfyConfigFromHost({
+        baseUrl: String(args?.baseUrl ?? ""),
+      });
       const caps = await testComfyUiConnection({
         baseUrl: saved.baseUrl,
         token: String(args?.token ?? "").trim() || undefined,
@@ -2034,7 +2122,9 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
       };
     }
     case "comfy.syncWorkflows": {
-      const saved = saveComfyUiConfig({ baseUrl: String(args?.baseUrl ?? "") });
+      const saved = saveComfyConfigFromHost({
+        baseUrl: String(args?.baseUrl ?? ""),
+      });
       const { records, syncedCount } = await syncRemoteComfyWorkflows({
         baseUrl: saved.baseUrl,
         token: String(args?.token ?? "").trim() || undefined,
@@ -2050,7 +2140,7 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
       const rawUrl = typeof args?.baseUrl === "string" ? args.baseUrl.trim() : "";
       const rawToken = typeof args?.token === "string" ? args.token.trim() : "";
       if (rawUrl) {
-        const saved = saveComfyUiConfig({ baseUrl: rawUrl });
+        const saved = saveComfyConfigFromHost({ baseUrl: rawUrl });
         await freeComfyUiMemory({
           baseUrl: saved.baseUrl,
           token: rawToken || undefined,
@@ -2065,16 +2155,19 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
     }
     case "comfy.autoSync": {
       const force = Boolean(args?.force);
-      const res = await syncRemoteComfyWorkflowsIfChanged(undefined, { force });
+      const shared = await syncComfySharedConfigBeforeRead({ force });
+      const res = await syncRemoteComfyWorkflowsIfChanged(undefined, {
+        force: force || shared.enabledChanged || shared.endpointChanged,
+      });
       const cachedCaps = getCachedComfyCapabilities(getComfyUiConfig().baseUrl);
       if (cachedCaps?.nodeVersion && cachedCaps.nodeVersion !== "unknown") {
         lastKnownComfyNodeVersion = cachedCaps.nodeVersion;
       }
-      if (res.changed) {
+      if (res.changed || shared.enabledChanged || shared.endpointChanged) {
         scheduleSnapshotBroadcast();
       }
       return {
-        changed: res.changed,
+        changed: res.changed || shared.enabledChanged || shared.endpointChanged,
         records: serializeComfyRecords(res.records),
         syncedCount: res.syncedCount,
       };
@@ -2100,7 +2193,7 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
       const rawUrl = typeof args?.baseUrl === "string" ? args.baseUrl.trim() : "";
       const rawToken = typeof args?.token === "string" ? args.token.trim() : "";
       if (rawUrl) {
-        const saved = saveComfyUiConfig({ baseUrl: rawUrl });
+        const saved = saveComfyConfigFromHost({ baseUrl: rawUrl });
         return runComfyWorkflowPreflight(String(args?.workflowId ?? ""), {
           baseUrl: saved.baseUrl,
           token: rawToken || undefined,
@@ -2135,19 +2228,23 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
       const idx = Number(args?.urlIndex ?? 0);
       const url = task.resultUrls[idx];
       if (!url) return null;
-      const placed = await placeResultToNewArtboard(
-        task,
-        url,
-        useTaskStore.getState().updatePlacement,
-      );
-      if (placed.exceedsPsdWarning) {
-        emitToast(t("toast_artboard_psd_limit_warn"), "info", "ai-gen-panel");
+      try {
+        const placed = await placeResultToNewArtboard(
+          task,
+          url,
+          useTaskStore.getState().updatePlacement,
+        );
+        if (placed.exceedsPsdWarning) {
+          emitToast(t("toast_artboard_psd_limit_warn"), "info", "ai-gen-panel");
+        }
+        return {
+          artboardId: placed.artboardId,
+          artboardName: placed.artboardName,
+          exceedsPsdWarning: placed.exceedsPsdWarning,
+        };
+      } finally {
+        notifyCanvasStateChanged();
       }
-      return {
-        artboardId: placed.artboardId,
-        artboardName: placed.artboardName,
-        exceedsPsdWarning: placed.exceedsPsdWarning,
-      };
     }
     case "tasks.spreadToArtboards": {
       const taskId = String(args?.taskId ?? "");
@@ -2155,21 +2252,25 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
       await ensureTaskAssets(taskId);
       const task = useTaskStore.getState().tasks[taskId];
       if (!task) return null;
-      const placedList = await spreadAllResultsToArtboards(
-        task,
-        useTaskStore.getState().updatePlacement,
-      );
-      const anyWarning = placedList.some((p) => p.exceedsPsdWarning);
-      if (anyWarning) {
-        emitToast(t("toast_artboard_psd_limit_warn"), "info", "ai-gen-panel");
-      } else if (placedList.length > 0) {
-        emitToast(
-          t("toast_artboard_spread_done", { count: placedList.length }),
-          "success",
-          "ai-gen-panel",
+      try {
+        const placedList = await spreadAllResultsToArtboards(
+          task,
+          useTaskStore.getState().updatePlacement,
         );
+        const anyWarning = placedList.some((p) => p.exceedsPsdWarning);
+        if (anyWarning) {
+          emitToast(t("toast_artboard_psd_limit_warn"), "info", "ai-gen-panel");
+        } else if (placedList.length > 0) {
+          emitToast(
+            t("toast_artboard_spread_done", { count: placedList.length }),
+            "success",
+            "ai-gen-panel",
+          );
+        }
+        return { count: placedList.length, exceedsPsdWarning: anyWarning };
+      } finally {
+        notifyCanvasStateChanged();
       }
-      return { count: placedList.length, exceedsPsdWarning: anyWarning };
     }
     case "tasks.placeResult": {
       const taskId = String(args?.taskId ?? "");
@@ -2180,19 +2281,27 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
       const idx = Number(args?.urlIndex ?? 0);
       const url = task.resultUrls[idx];
       if (!url) return null;
-      await placeResultForTask(
-        task,
-        url,
-        useTaskStore.getState().updatePlacement,
-      );
-      return null;
+      try {
+        await placeResultForTask(
+          task,
+          url,
+          useTaskStore.getState().updatePlacement,
+        );
+        return null;
+      } finally {
+        notifyCanvasStateChanged();
+      }
     }
     case "tasks.placeToolResult": {
-      await placeToolTaskResult(
-        String(args?.taskId ?? ""),
-        args?.destination as UpscaleDestination | undefined,
-      );
-      return null;
+      try {
+        await placeToolTaskResult(
+          String(args?.taskId ?? ""),
+          args?.destination as UpscaleDestination | undefined,
+        );
+        return null;
+      } finally {
+        notifyCanvasStateChanged();
+      }
     }
     case "tasks.saveResult": {
       await saveTaskResult(String(args?.taskId ?? ""), Number(args?.index ?? 0));
@@ -2749,6 +2858,25 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
       )
         ? savedMask
         : "selection";
+      let comfySnapshot = getLastComfyTelemetrySnapshot();
+      if (comfySnapshot.enabled && !comfySnapshot.telemetry) {
+        let probeTimer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          await Promise.race([
+            fetchComfyUiTelemetry(undefined, { timeoutMs: 1_200 }).catch(
+              () => null,
+            ),
+            new Promise<null>((resolve) => {
+              probeTimer = setTimeout(() => resolve(null), 1_200);
+            }),
+          ]);
+          comfySnapshot = getLastComfyTelemetrySnapshot();
+        } catch {
+          // Best-effort short probe; never block or fail diagnostic log copy.
+        } finally {
+          if (probeTimer !== undefined) clearTimeout(probeTimer);
+        }
+      }
       const count = getDiagnosticCount();
       const report = formatDiagnosticReport({
         pluginVersion: PLUGIN_VERSION,
@@ -2763,6 +2891,7 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
           adjustRatio: isAdjustRatioEnabled(),
         },
         document: docSummary,
+        comfyui: comfySnapshot,
       });
       await copyText(report);
       return { count };

@@ -222,6 +222,17 @@ export interface ComfyServerConfig {
   hasToken?: boolean;
 }
 
+export interface ComfyServerConfigState extends ComfyServerConfig {
+  /** True once the user has explicitly toggled ComfyUI in the Photoshop UI. */
+  enabledByUser?: boolean;
+  /** Timestamp (ms) when the user explicitly toggled ComfyUI in the UI. */
+  enabledUpdatedAt?: number;
+  /** Timestamp (ms) when baseUrl was last updated locally or from shared sync. */
+  endpointUpdatedAt?: number;
+  /** Latest installer autoEnableAt timestamp (ms) already processed locally. */
+  appliedAutoEnableAt?: number;
+}
+
 export interface ComfyCapabilities {
   bridgeAvailable: boolean;
   protocolVersion: number;
@@ -348,4 +359,11 @@ export interface ComfySystemTelemetry {
   cpuUtil?: number;
   queueRunning?: number;
   queuePending?: number;
+  unifiedMemory?: boolean;
+  vramDedicatedTotalBytes?: number;
+  vramDedicatedUsedBytes?: number;
+  vramSharedTotalBytes?: number;
+  vramSharedUsedBytes?: number;
+  physicalRamTotalBytes?: number;
+  telemetrySource?: string;
 }

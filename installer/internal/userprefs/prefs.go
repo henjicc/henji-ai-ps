@@ -21,6 +21,7 @@ type Prefs struct {
 	ConfirmedModels     map[string]map[string]string `json:"confirmedModels,omitempty"`
 	CustomPSDirs        []string                     `json:"customPsDirs,omitempty"`
 	OnboardingDismissed bool                         `json:"onboardingDismissed,omitempty"`
+	ComfySyncSeenAt     int64                        `json:"comfySyncSeenAt,omitempty"`
 }
 
 func prefsPath() (string, error) {

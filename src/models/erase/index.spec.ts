@@ -22,29 +22,35 @@ vi.mock("../../globals", () => ({
 }));
 
 import { setProviderEnabled } from "../../infrastructure/storage";
-import { getEraseModel, getEraseModels } from "./index";
+import { ERASE_MODELS, getEraseModel, getEraseModels } from "./index";
 
 describe("erase model provider filtering", () => {
   beforeEach(() => {
     localItems.clear();
   });
 
-  it("exposes exactly the three SDK-backed Fal erase models", () => {
-    expect(getEraseModels()).toHaveLength(3);
-    expect(getEraseModels().map((model) => model.id)).toEqual([
-      "fal-flux-pro-erase",
-      "fal-bria-eraser",
-      "fal-finegrain-eraser",
-    ]);
-    expect(getEraseModels().every((model) => !("submit" in model))).toBe(true);
+  it("exposes every registered SDK-backed erase model with unique ids and no legacy submit", () => {
+    const models = getEraseModels();
+    expect(models.length).toBeGreaterThan(0);
+    expect(models.map((m) => m.id)).toEqual(ERASE_MODELS.map((m) => m.id));
+    expect(new Set(models.map((m) => m.id)).size).toBe(models.length);
+    expect(models.every((model) => !("submit" in model))).toBe(true);
   });
 
-  it("hides every FAL erase model when FAL is disabled", () => {
-    expect(getEraseModels().length).toBeGreaterThan(0);
-
-    setProviderEnabled("fal", false);
+  it("hides erase models when their providers are disabled and restores on re-enable", () => {
+    const providerIds = [
+      ...new Set(ERASE_MODELS.map((m) => m.providerId || m.provider)),
+    ];
+    for (const pid of providerIds) {
+      setProviderEnabled(pid, false);
+    }
 
     expect(getEraseModels()).toEqual([]);
-    expect(getEraseModel("fal-flux-pro-erase")).toBeUndefined();
+    expect(getEraseModel(ERASE_MODELS[0].id)).toBeUndefined();
+
+    for (const pid of providerIds) {
+      setProviderEnabled(pid, true);
+    }
+    expect(getEraseModels()).toHaveLength(ERASE_MODELS.length);
   });
 });

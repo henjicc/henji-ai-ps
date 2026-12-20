@@ -5,7 +5,7 @@
       "media": "{\"version\":1,\"profile\":\"qwen\",\"items\":[],\"prompt\":[]}"
     },
     "_meta": {
-      "title": "PS Super Input (Qwen 2.1 T2I + Edit + Mask)"
+      "title": "PS Super Input (Qwen 2.1 T2I + Edit)"
     }
   },
   "2": {
@@ -80,97 +80,6 @@
       "title": "Unpack Reference Slots (1-10)"
     }
   },
-  "8": {
-    "class_type": "GetImageSize",
-    "inputs": {
-      "image": [
-        "7",
-        0
-      ]
-    },
-    "_meta": {
-      "title": "Green Overlay: Get Aligned Size"
-    }
-  },
-  "9": {
-    "class_type": "EmptyImage",
-    "inputs": {
-      "width": [
-        "8",
-        0
-      ],
-      "height": [
-        "8",
-        1
-      ],
-      "batch_size": 1,
-      "color": 65280
-    },
-    "_meta": {
-      "title": "Green Overlay: Pure Green (#00FF00)"
-    }
-  },
-  "10": {
-    "class_type": "ImageBlend",
-    "inputs": {
-      "image1": [
-        "7",
-        0
-      ],
-      "image2": [
-        "9",
-        0
-      ],
-      "blend_factor": 0.45,
-      "blend_mode": "normal"
-    },
-    "_meta": {
-      "title": "Green Overlay: Translucent Tint (45%)"
-    }
-  },
-  "11": {
-    "class_type": "ImageCompositeMasked",
-    "inputs": {
-      "destination": [
-        "7",
-        0
-      ],
-      "source": [
-        "10",
-        0
-      ],
-      "x": 0,
-      "y": 0,
-      "resize_source": true,
-      "mask": [
-        "1",
-        6
-      ]
-    },
-    "_meta": {
-      "title": "Green Overlay: Composite Inside PS Selection"
-    }
-  },
-  "12": {
-    "class_type": "ComfySwitchNode",
-    "inputs": {
-      "switch": [
-        "1",
-        7
-      ],
-      "on_false": [
-        "7",
-        0
-      ],
-      "on_true": [
-        "11",
-        0
-      ]
-    },
-    "_meta": {
-      "title": "Lazy Switch: Apply Green Mask Only When Mask Present"
-    }
-  },
   "13": {
     "class_type": "TextEncodeQwenImage21",
     "inputs": {
@@ -189,7 +98,7 @@
       ],
       "resolution": 0,
       "images.image_1": [
-        "12",
+        "7",
         0
       ],
       "images.image_2": [
