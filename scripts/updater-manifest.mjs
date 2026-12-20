@@ -21,6 +21,70 @@ export const STABLE_ALIAS_FILENAMES = Object.freeze({
 });
 
 const SEMVER_RE = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/;
+const SHA256_HEX_RE = /^[0-9a-fA-F]{64}$/;
+
+function isValidHttpsUrl(rawUrl) {
+  if (typeof rawUrl !== "string") return false;
+  try {
+    const parsed = new URL(rawUrl.trim());
+    return parsed.protocol === "https:" && Boolean(parsed.hostname);
+  } catch {
+    return false;
+  }
+}
+
+export function isValidAssetSpec(asset) {
+  if (!asset || typeof asset !== "object" || Array.isArray(asset)) return false;
+  if (typeof asset.filename !== "string" || !asset.filename.trim()) return false;
+  if (typeof asset.sizeBytes !== "number" || !Number.isFinite(asset.sizeBytes) || asset.sizeBytes <= 0) {
+    return false;
+  }
+  if (typeof asset.sha256 !== "string" || !SHA256_HEX_RE.test(asset.sha256.trim())) {
+    return false;
+  }
+  if (!Array.isArray(asset.urls) || asset.urls.length === 0) return false;
+  return asset.urls.every((url) => isValidHttpsUrl(url));
+}
+
+export function hasValidAssets(entry) {
+  if (!entry || typeof entry !== "object") return false;
+  if (typeof entry.version !== "string" || !entry.version.trim()) return false;
+  if (!entry.assets || typeof entry.assets !== "object" || Array.isArray(entry.assets)) {
+    return false;
+  }
+  return Object.values(entry.assets).some((asset) => isValidAssetSpec(asset));
+}
+
+/**
+ * 清洗历史清单中的空壳占位通道（如 `assets: {}` 或无有效可下载资产的条目），
+ * 防止未发布完成的占位版本号参与后续防降级比较或阻止首次正式版覆盖。
+ */
+export function sanitizeManifestPayload(payload) {
+  if (!payload || typeof payload !== "object") return null;
+  const channels = payload.channels && typeof payload.channels === "object" ? payload.channels : {};
+  return {
+    ...payload,
+    channels: {
+      stable: hasValidAssets(channels.stable) ? channels.stable : null,
+      beta: hasValidAssets(channels.beta) ? channels.beta : null,
+    },
+  };
+}
+
+export function selectPreferredManifestPayload(payloads) {
+  if (!Array.isArray(payloads) || payloads.length === 0) return null;
+  const sanitized = payloads.map((payload) => sanitizeManifestPayload(payload)).filter(Boolean);
+  if (sanitized.length === 0) return null;
+  const hasAnyChannel = (payload) =>
+    Boolean(payload?.channels?.stable || payload?.channels?.beta);
+  sanitized.sort((a, b) => {
+    const aValid = hasAnyChannel(a) ? 1 : 0;
+    const bValid = hasAnyChannel(b) ? 1 : 0;
+    if (aValid !== bValid) return bValid - aValid;
+    return (Date.parse(b.generatedAt || "") || 0) - (Date.parse(a.generatedAt || "") || 0);
+  });
+  return sanitized[0];
+}
 
 export function parseSemver(version) {
   const match = SEMVER_RE.exec(String(version ?? "").trim());
@@ -101,10 +165,8 @@ export function mergeReleaseIntoManifest(
   releaseEntry,
   generatedAt = new Date().toISOString(),
 ) {
-  const prevChannels =
-    previousPayload?.channels && typeof previousPayload.channels === "object"
-      ? previousPayload.channels
-      : {};
+  const sanitizedPrev = sanitizeManifestPayload(previousPayload);
+  const prevChannels = sanitizedPrev?.channels ?? {};
   const nextChannels = {
     stable: prevChannels.stable ?? null,
     beta: prevChannels.beta ?? null,
@@ -193,7 +255,7 @@ export function buildSiteLatestScript(
   { githubRepo = GITHUB_REPO, cnbRepo = CNB_REPO } = {},
 ) {
   const stable = manifestPayload?.channels?.stable;
-  if (!stable || typeof stable.version !== "string" || !stable.assets || typeof stable.assets !== "object") {
+  if (!hasValidAssets(stable)) {
     return null;
   }
   const version = stable.version.trim();

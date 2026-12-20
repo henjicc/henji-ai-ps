@@ -152,3 +152,211 @@ func TestDownloadVerifiedAssetFallbackAndCacheReuse(t *testing.T) {
 		t.Fatal("stale .part file should not exist after completion")
 	}
 }
+
+func serveSignedTestManifest(t *testing.T, payload ManifestPayload) (string, string) {
+	t.Helper()
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubB64 := base64.StdEncoding.EncodeToString(pub)
+	payloadBytes, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sig := ed25519.Sign(priv, payloadBytes)
+	env := SignedEnvelope{
+		FormatVersion: FormatVersion,
+		KeyID:         KeyID,
+		Payload:       string(payloadBytes),
+		Signature:     base64.StdEncoding.EncodeToString(sig),
+	}
+	raw, err := json.Marshal(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(raw)
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL + "/update.json", pubB64
+}
+
+func makeValidInstallerAsset(version string) AssetSpec {
+	return AssetSpec{
+		Filename:  "HenjiAI-PS_" + version + "_windows-x64-installer.exe",
+		SizeBytes: 1024 * 1024,
+		SHA256:    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+		URLs: []string{
+			"https://github.com/henjicc/henji-ai-ps/releases/download/v" + version + "/HenjiAI-PS_" + version + "_windows-x64-installer.exe",
+		},
+	}
+}
+
+func TestCheckPluginUpdateRejectsEmptyAndInvalidPlaceholderAssets(t *testing.T) {
+	// 1. High-version stub manifest with empty assets: {} must NOT trigger HasUpdate for v0.1.0.
+	emptyURL, emptyPub := serveSignedTestManifest(t, ManifestPayload{
+		FormatVersion: FormatVersion,
+		GeneratedAt:   "2026-12-20T00:00:00Z",
+		Channels: ManifestChannels{
+			Stable: &ReleaseEntry{
+				Version: "1.0.1",
+				Tag:     "v1.0.1",
+				Notes:   "- 空壳占位",
+				Assets:  map[string]AssetSpec{},
+			},
+			Beta: &ReleaseEntry{
+				Version: "1.0.1",
+				Tag:     "v1.0.1",
+				Notes:   "- 空壳占位",
+				Assets:  map[string]AssetSpec{},
+			},
+		},
+	})
+	res, err := checkPluginUpdateWithKey(context.Background(), "0.1.0", "stable", []string{emptyURL}, emptyPub, KeyID)
+	if err != nil {
+		t.Fatalf("checkPluginUpdateWithKey(empty assets) err: %v", err)
+	}
+	if res.HasUpdate {
+		t.Fatalf("expected HasUpdate=false for empty-assets placeholder 1.0.1, got true (latest=%s)", res.LatestVersion)
+	}
+	if res.LatestVersion != "0.1.0" || res.Entry != nil || res.Asset != nil {
+		t.Fatalf("expected fallback to current version with nil entry/asset, got %+v", res)
+	}
+
+	// 2. Stub manifest whose assets have invalid URL/SHA-256 must also return HasUpdate=false.
+	invalidURL, invalidPub := serveSignedTestManifest(t, ManifestPayload{
+		FormatVersion: FormatVersion,
+		GeneratedAt:   "2026-12-20T00:00:00Z",
+		Channels: ManifestChannels{
+			Stable: &ReleaseEntry{
+				Version: "1.0.1",
+				Tag:     "v1.0.1",
+				Assets: map[string]AssetSpec{
+					CurrentInstallerPlatformKey(): {
+						Filename:  "HenjiAI-PS_1.0.1_windows-x64-installer.exe",
+						SizeBytes: 1024,
+						SHA256:    "not-a-sha256",
+						URLs:      []string{"http://untrusted.example.com/file.exe"},
+					},
+				},
+			},
+		},
+	})
+	res, err = checkPluginUpdateWithKey(context.Background(), "0.1.0", "stable", []string{invalidURL}, invalidPub, KeyID)
+	if err != nil {
+		t.Fatalf("checkPluginUpdateWithKey(invalid assets) err: %v", err)
+	}
+	if res.HasUpdate {
+		t.Fatalf("expected HasUpdate=false for invalid assets, got true")
+	}
+
+	// 3. Real release 0.1.1 with valid platform asset triggers HasUpdate=true for v0.1.0.
+	realAsset := makeValidInstallerAsset("0.1.1")
+	realURL, realPub := serveSignedTestManifest(t, ManifestPayload{
+		FormatVersion: FormatVersion,
+		GeneratedAt:   "2026-12-20T00:00:00Z",
+		Channels: ManifestChannels{
+			Stable: &ReleaseEntry{
+				Version: "0.1.1",
+				Tag:     "v0.1.1",
+				Notes:   "- 正式版本更新",
+				Assets: map[string]AssetSpec{
+					CurrentInstallerPlatformKey(): realAsset,
+				},
+			},
+		},
+	})
+	res, err = checkPluginUpdateWithKey(context.Background(), "0.1.0", "stable", []string{realURL}, realPub, KeyID)
+	if err != nil {
+		t.Fatalf("checkPluginUpdateWithKey(real 0.1.1) err: %v", err)
+	}
+	if !res.HasUpdate || res.LatestVersion != "0.1.1" || res.Asset == nil {
+		t.Fatalf("expected HasUpdate=true with matched asset for real 0.1.1, got %+v", res)
+	}
+
+	// 4. In beta channel, a higher-version empty stable stub must NOT shadow a valid beta release.
+	betaAsset := makeValidInstallerAsset("0.2.0-beta.1")
+	mixedURL, mixedPub := serveSignedTestManifest(t, ManifestPayload{
+		FormatVersion: FormatVersion,
+		GeneratedAt:   "2026-12-20T00:00:00Z",
+		Channels: ManifestChannels{
+			Stable: &ReleaseEntry{
+				Version: "1.0.1",
+				Tag:     "v1.0.1",
+				Assets:  map[string]AssetSpec{},
+			},
+			Beta: &ReleaseEntry{
+				Version:    "0.2.0-beta.1",
+				Tag:        "v0.2.0-beta.1",
+				Prerelease: true,
+				Assets: map[string]AssetSpec{
+					CurrentInstallerPlatformKey(): betaAsset,
+				},
+			},
+		},
+	})
+	res, err = checkPluginUpdateWithKey(context.Background(), "0.1.0-beta.1", "beta", []string{mixedURL}, mixedPub, KeyID)
+	if err != nil {
+		t.Fatalf("checkPluginUpdateWithKey(beta with empty stable stub) err: %v", err)
+	}
+	if !res.HasUpdate || res.LatestVersion != "0.2.0-beta.1" || res.Asset == nil {
+		t.Fatalf("expected valid beta 0.2.0-beta.1 not shadowed by empty stable stub, got %+v", res)
+	}
+}
+
+func TestCheckNodeUpdateRequiresValidZipAsset(t *testing.T) {
+	// Empty assets stub must return HasUpdate=false even when installedVersion is empty.
+	emptyURL, emptyPub := serveSignedTestManifest(t, ManifestPayload{
+		FormatVersion: FormatVersion,
+		Component:     "comfyui-henjicc",
+		GeneratedAt:   "2026-12-20T00:00:00Z",
+		Channels: ManifestChannels{
+			Stable: &ReleaseEntry{
+				Version: "1.0.1",
+				Tag:     "v1.0.1",
+				Assets:  map[string]AssetSpec{},
+			},
+		},
+	})
+	for _, installed := range []string{"", "0.1.0"} {
+		res, err := checkNodeUpdateWithKey(context.Background(), installed, []string{emptyURL}, emptyPub, KeyID)
+		if err != nil {
+			t.Fatalf("checkNodeUpdateWithKey(empty, installed=%q) err: %v", installed, err)
+		}
+		if res.HasUpdate || res.Asset != nil {
+			t.Fatalf("expected HasUpdate=false and Asset=nil for empty node stub (installed=%q), got %+v", installed, res)
+		}
+	}
+
+	// Valid node zip asset reports HasUpdate=true for 0.1.0 -> 0.1.1.
+	realURL, realPub := serveSignedTestManifest(t, ManifestPayload{
+		FormatVersion: FormatVersion,
+		Component:     "comfyui-henjicc",
+		GeneratedAt:   "2026-12-20T00:00:00Z",
+		Channels: ManifestChannels{
+			Stable: &ReleaseEntry{
+				Version: "0.1.1",
+				Tag:     "v0.1.1",
+				Assets: map[string]AssetSpec{
+					"zip": {
+						Filename:  "ComfyUI-Henjicc_0.1.1.zip",
+						SizeBytes: 20480,
+						SHA256:    "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+						URLs: []string{
+							"https://github.com/henjicc/ComfyUI-Henjicc/releases/download/v0.1.1/ComfyUI-Henjicc_0.1.1.zip",
+						},
+					},
+				},
+			},
+		},
+	})
+	res, err := checkNodeUpdateWithKey(context.Background(), "0.1.0", []string{realURL}, realPub, KeyID)
+	if err != nil {
+		t.Fatalf("checkNodeUpdateWithKey(real 0.1.1) err: %v", err)
+	}
+	if !res.HasUpdate || res.LatestVersion != "0.1.1" || res.Asset == nil {
+		t.Fatalf("expected HasUpdate=true with zip asset for 0.1.1, got %+v", res)
+	}
+}

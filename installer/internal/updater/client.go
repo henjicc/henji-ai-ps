@@ -91,7 +91,85 @@ func FetchSignedManifest(ctx context.Context, urls []string, publicKeyB64, keyID
 	return nil, "", fmt.Errorf("检查更新失败：%s", strings.Join(errs, "；"))
 }
 
+func expectedExtForPluginAsset(key string) string {
+	switch key {
+	case "windows-x86_64", "windows-aarch64":
+		return ".exe"
+	case "ccx":
+		return ".ccx"
+	case "zip":
+		return ".zip"
+	default:
+		return ""
+	}
+}
+
+func hasValidPluginReleaseAssets(entry *ReleaseEntry) bool {
+	if entry == nil || strings.TrimSpace(entry.Version) == "" || len(entry.Assets) == 0 {
+		return false
+	}
+	platformKey := CurrentInstallerPlatformKey()
+	if spec, ok := entry.Assets[platformKey]; ok {
+		if ValidateAssetSpec(spec, ".exe") == nil {
+			return true
+		}
+	}
+	for key, spec := range entry.Assets {
+		if ValidateAssetSpec(spec, expectedExtForPluginAsset(key)) == nil {
+			return true
+		}
+	}
+	return false
+}
+
+func findValidNodeZipAsset(entry *ReleaseEntry) *AssetSpec {
+	if entry == nil || strings.TrimSpace(entry.Version) == "" || len(entry.Assets) == 0 {
+		return nil
+	}
+	for _, key := range []string{"zip", "node-zip"} {
+		if spec, ok := entry.Assets[key]; ok {
+			if ValidateAssetSpec(spec, ".zip") == nil {
+				cp := spec
+				return &cp
+			}
+		}
+	}
+	return nil
+}
+
+// pickValidCandidateForChannel filters out placeholder entries whose assets are empty or invalid
+// before applying channel precedence, so a high-version empty stub can never trigger a false
+// update or shadow a valid channel entry.
+func pickValidCandidateForChannel(
+	payload *ManifestPayload,
+	channel string,
+	isValid func(*ReleaseEntry) bool,
+) *ReleaseEntry {
+	if payload == nil {
+		return nil
+	}
+	filtered := *payload
+	if !isValid(filtered.Channels.Stable) {
+		filtered.Channels.Stable = nil
+	}
+	if !isValid(filtered.Channels.Beta) {
+		filtered.Channels.Beta = nil
+	}
+	return PickCandidateForChannel(&filtered, channel)
+}
+
 func CheckPluginUpdate(ctx context.Context, currentVersion string, channel string, customURLs []string) (*CheckResult, error) {
+	return checkPluginUpdateWithKey(ctx, currentVersion, channel, customURLs, PublicKeyBase64, KeyID)
+}
+
+func checkPluginUpdateWithKey(
+	ctx context.Context,
+	currentVersion string,
+	channel string,
+	customURLs []string,
+	publicKeyB64 string,
+	keyID string,
+) (*CheckResult, error) {
 	if channel == "" {
 		if IsPrerelease(currentVersion) {
 			channel = "beta"
@@ -103,11 +181,11 @@ func CheckPluginUpdate(ctx context.Context, currentVersion string, channel strin
 	if len(urls) == 0 {
 		urls = DefaultPluginManifestURLs
 	}
-	payload, src, err := FetchSignedManifest(ctx, urls, PublicKeyBase64, KeyID, DefaultUserAgent+"/"+currentVersion)
+	payload, src, err := FetchSignedManifest(ctx, urls, publicKeyB64, keyID, DefaultUserAgent+"/"+currentVersion)
 	if err != nil {
 		return nil, err
 	}
-	entry := PickCandidateForChannel(payload, channel)
+	entry := pickValidCandidateForChannel(payload, channel, hasValidPluginReleaseAssets)
 	if entry == nil {
 		return &CheckResult{
 			CurrentVersion: currentVersion,
@@ -142,15 +220,27 @@ func CheckPluginUpdate(ctx context.Context, currentVersion string, channel strin
 }
 
 func CheckNodeUpdate(ctx context.Context, installedVersion string, customURLs []string) (*CheckResult, error) {
+	return checkNodeUpdateWithKey(ctx, installedVersion, customURLs, PublicKeyBase64, KeyID)
+}
+
+func checkNodeUpdateWithKey(
+	ctx context.Context,
+	installedVersion string,
+	customURLs []string,
+	publicKeyB64 string,
+	keyID string,
+) (*CheckResult, error) {
 	urls := customURLs
 	if len(urls) == 0 {
 		urls = DefaultNodeManifestURLs
 	}
-	payload, src, err := FetchSignedManifest(ctx, urls, PublicKeyBase64, KeyID, DefaultUserAgent)
+	payload, src, err := FetchSignedManifest(ctx, urls, publicKeyB64, keyID, DefaultUserAgent)
 	if err != nil {
 		return nil, err
 	}
-	entry := PickCandidateForChannel(payload, "stable")
+	entry := pickValidCandidateForChannel(payload, "stable", func(e *ReleaseEntry) bool {
+		return findValidNodeZipAsset(e) != nil
+	})
 	if entry == nil {
 		return &CheckResult{
 			CurrentVersion: installedVersion,
@@ -160,12 +250,15 @@ func CheckNodeUpdate(ctx context.Context, installedVersion string, customURLs []
 			SourceURL:      src,
 		}, nil
 	}
-	var zipAsset *AssetSpec
-	if spec, ok := entry.Assets["zip"]; ok {
-		if err := ValidateAssetSpec(spec, ".zip"); err == nil {
-			cp := spec
-			zipAsset = &cp
-		}
+	zipAsset := findValidNodeZipAsset(entry)
+	if zipAsset == nil {
+		return &CheckResult{
+			CurrentVersion: installedVersion,
+			LatestVersion:  installedVersion,
+			HasUpdate:      false,
+			Channel:        "stable",
+			SourceURL:      src,
+		}, nil
 	}
 	hasUpdate := false
 	if strings.TrimSpace(installedVersion) == "" {

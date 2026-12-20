@@ -4,6 +4,7 @@ import {
   UPDATER_KEY_ID,
   buildSiteLatestScript,
   compareSemver,
+  hasValidAssets,
   isPrerelease,
   mergeReleaseIntoManifest,
   selectCnbReleasesToPrune,
@@ -11,6 +12,7 @@ import {
   signManifestPayload,
   verifySignedManifest,
 } from "./updater-manifest.mjs";
+import { loadExistingManifestPayload } from "./publish-update-mirror.mjs";
 import {
   buildReleaseNotes,
   extractReleaseNotes,
@@ -177,5 +179,135 @@ describe("Ed25519 manifest signing, JSONP escaping, and CNB pruning", () => {
     };
     const pruned = selectCnbReleasesToPrune(releases, manifest, { keepStable: 2, keepBeta: 2 });
     expect(pruned.map((r) => r.tag_name).sort()).toEqual(["v1.0.0", "v1.3.0-beta.1"]);
+  });
+
+  it("overrides empty-assets placeholder 1.0.1 with real 0.1.0 while keeping downgrade guard for real 1.0.1", async () => {
+    const emptyStubPayload = {
+      formatVersion: 1,
+      generatedAt: "2026-12-20T00:00:00.000Z",
+      channels: {
+        stable: {
+          version: "1.0.1",
+          tag: "v1.0.1",
+          pubDate: "2026-12-20T00:00:00.000Z",
+          prerelease: false,
+          notes: "- 预置空壳清单",
+          releaseUrl: "https://github.com/henjicc/henji-ai-ps/releases/tag/v1.0.1",
+          assets: {},
+        },
+        beta: {
+          version: "1.0.1",
+          tag: "v1.0.1",
+          pubDate: "2026-12-20T00:00:00.000Z",
+          prerelease: false,
+          notes: "- 预置空壳清单",
+          releaseUrl: "https://github.com/henjicc/henji-ai-ps/releases/tag/v1.0.1",
+          assets: {},
+        },
+      },
+    };
+
+    const makeRealEntry = (version) => ({
+      version,
+      tag: `v${version}`,
+      pubDate: "2026-12-21T00:00:00.000Z",
+      prerelease: false,
+      notes: `- 正式发布 v${version}`,
+      releaseUrl: `https://github.com/henjicc/henji-ai-ps/releases/tag/v${version}`,
+      assets: {
+        "windows-x86_64": {
+          filename: `HenjiAI-PS_${version}_windows-x64-installer.exe`,
+          sizeBytes: 1024 * 1024,
+          sha256: "a".repeat(64),
+          urls: [
+            `https://cnb.cool/henjicc/henji-ai-ps/-/releases/download/v${version}/HenjiAI-PS_${version}_windows-x64-installer.exe`,
+            `https://github.com/henjicc/henji-ai-ps/releases/download/v${version}/HenjiAI-PS_${version}_windows-x64-installer.exe`,
+          ],
+        },
+      },
+    });
+
+    // Empty placeholder has no valid assets and must not generate a fake latest.js.
+    expect(hasValidAssets(emptyStubPayload.channels.stable)).toBe(false);
+    expect(buildSiteLatestScript(emptyStubPayload)).toBeNull();
+
+    // Real 0.1.0 cleanly overrides empty placeholder 1.0.1 in both stable and beta channels.
+    const real010 = makeRealEntry("0.1.0");
+    const overridden = mergeReleaseIntoManifest(
+      emptyStubPayload,
+      real010,
+      "2026-12-21T00:00:00.000Z",
+    );
+    expect(overridden.channels.stable.version).toBe("0.1.0");
+    expect(overridden.channels.beta.version).toBe("0.1.0");
+    const latestJs = buildSiteLatestScript(overridden);
+    expect(latestJs).toContain('"version":"0.1.0"');
+
+    // Real 1.0.1 with valid assets keeps downgrade protection when 0.1.0 is merged.
+    const real101Payload = {
+      formatVersion: 1,
+      generatedAt: "2026-12-20T00:00:00.000Z",
+      channels: {
+        stable: makeRealEntry("1.0.1"),
+        beta: makeRealEntry("1.0.1"),
+      },
+    };
+    expect(hasValidAssets(real101Payload.channels.stable)).toBe(true);
+    const guarded = mergeReleaseIntoManifest(
+      real101Payload,
+      real010,
+      "2026-12-21T00:00:00.000Z",
+    );
+    expect(guarded.channels.stable.version).toBe("1.0.1");
+    expect(guarded.channels.beta.version).toBe("1.0.1");
+
+    // loadExistingManifestPayload sanitizes an online empty stub and prefers a valid mirror when present.
+    const { publicKey, privateKey } = crypto.generateKeyPairSync("ed25519");
+    const privPem = privateKey.export({ type: "pkcs8", format: "pem" }).toString();
+    const spki = publicKey.export({ type: "spki", format: "der" });
+    const pubB64 = spki.subarray(spki.length - 32).toString("base64");
+
+    const signedStub = signManifestPayload(
+      { ...emptyStubPayload, generatedAt: "2026-12-22T00:00:00.000Z" },
+      privPem,
+      UPDATER_KEY_ID,
+    );
+    const loadedStubOnly = await loadExistingManifestPayload({
+      publicKeyBase64: pubB64,
+      candidates: ["https://henjihenji.com/t/henji-ai-ps/update.json"],
+      fetchImpl: async () => new Response(JSON.stringify(signedStub), { status: 200 }),
+    });
+    expect(loadedStubOnly.channels.stable).toBeNull();
+    expect(loadedStubOnly.channels.beta).toBeNull();
+    expect(shouldAdvanceStableLatest("0.1.0", loadedStubOnly.channels.stable?.version || null)).toBe(
+      true,
+    );
+
+    const signedReal009 = signManifestPayload(
+      {
+        formatVersion: 1,
+        generatedAt: "2026-12-19T00:00:00.000Z",
+        channels: {
+          stable: makeRealEntry("0.0.9"),
+          beta: null,
+        },
+      },
+      privPem,
+      UPDATER_KEY_ID,
+    );
+    const loadedPreferValid = await loadExistingManifestPayload({
+      publicKeyBase64: pubB64,
+      candidates: [
+        "https://henjihenji.com/t/henji-ai-ps/update.json",
+        "https://github.com/henjicc/henji-ai-ps/releases/download/update-manifest/update.json",
+      ],
+      fetchImpl: async (url) => {
+        if (String(url).includes("henjihenji.com")) {
+          return new Response(JSON.stringify(signedStub), { status: 200 });
+        }
+        return new Response(JSON.stringify(signedReal009), { status: 200 });
+      },
+    });
+    expect(loadedPreferValid.channels.stable?.version).toBe("0.0.9");
   });
 });

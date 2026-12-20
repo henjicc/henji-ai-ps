@@ -26,6 +26,8 @@ export const DEFAULT_NODE_MANIFEST_URLS: readonly string[] = [
 
 const SEMVER_RE =
   /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/;
+const SHA256_HEX_RE = /^[0-9a-fA-F]{64}$/;
+const SAFE_FILENAME_RE = /^[A-Za-z0-9._-]+$/;
 
 const TRUSTED_HOSTS = new Set([
   "henjihenji.com",
@@ -218,15 +220,98 @@ export function verifySignedManifestEnvelope(
   return parsed;
 }
 
+export function isValidManifestAsset(
+  asset: unknown,
+  requiredExt: string = "",
+): asset is ManifestAsset {
+  if (!asset || typeof asset !== "object" || Array.isArray(asset)) {
+    return false;
+  }
+  const candidate = asset as Partial<ManifestAsset>;
+  if (
+    typeof candidate.filename !== "string" ||
+    !SAFE_FILENAME_RE.test(candidate.filename) ||
+    candidate.filename.includes("..")
+  ) {
+    return false;
+  }
+  if (
+    requiredExt &&
+    !candidate.filename.toLowerCase().endsWith(requiredExt.toLowerCase())
+  ) {
+    return false;
+  }
+  if (
+    typeof candidate.sizeBytes !== "number" ||
+    !Number.isFinite(candidate.sizeBytes) ||
+    candidate.sizeBytes <= 0
+  ) {
+    return false;
+  }
+  if (
+    typeof candidate.sha256 !== "string" ||
+    !SHA256_HEX_RE.test(candidate.sha256.trim())
+  ) {
+    return false;
+  }
+  if (!Array.isArray(candidate.urls) || candidate.urls.length === 0) {
+    return false;
+  }
+  return candidate.urls.every(
+    (url) => typeof url === "string" && isTrustedUpdateUrl(url),
+  );
+}
+
+export function hasValidReleaseAssets(
+  entry: ManifestReleaseEntry | null | undefined,
+): entry is ManifestReleaseEntry {
+  if (!entry || typeof entry !== "object") return false;
+  if (typeof entry.version !== "string" || !entry.version.trim()) return false;
+  if (
+    !entry.assets ||
+    typeof entry.assets !== "object" ||
+    Array.isArray(entry.assets)
+  ) {
+    return false;
+  }
+  return Object.values(entry.assets).some((asset) =>
+    isValidManifestAsset(asset),
+  );
+}
+
+function hasValidNodeZipAsset(
+  entry: ManifestReleaseEntry | null | undefined,
+): entry is ManifestReleaseEntry {
+  if (!entry || typeof entry !== "object") return false;
+  if (typeof entry.version !== "string" || !entry.version.trim()) return false;
+  if (
+    !entry.assets ||
+    typeof entry.assets !== "object" ||
+    Array.isArray(entry.assets)
+  ) {
+    return false;
+  }
+  for (const key of ["zip", "node-zip"] as const) {
+    if (isValidManifestAsset(entry.assets[key], ".zip")) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function pickCandidateForChannel(
   payload: ManifestPayload,
   channel: "stable" | "beta",
 ): ManifestReleaseEntry | null {
+  const s = hasValidReleaseAssets(payload.channels?.stable)
+    ? payload.channels.stable
+    : null;
   if (channel !== "beta") {
-    return payload.channels.stable ?? null;
+    return s;
   }
-  const s = payload.channels.stable ?? null;
-  const b = payload.channels.beta ?? null;
+  const b = hasValidReleaseAssets(payload.channels?.beta)
+    ? payload.channels.beta
+    : null;
   if (!s) return b;
   if (!b) return s;
   try {
@@ -346,7 +431,13 @@ export async function checkForPluginAndNodeUpdates(options: {
         keyId: options.keyId,
         fetchImpl: options.fetchImpl,
       });
-      const nodeCandidate = pickCandidateForChannel(nodeRes.payload, "stable");
+      const rawNodeCandidate = pickCandidateForChannel(
+        nodeRes.payload,
+        "stable",
+      );
+      const nodeCandidate = hasValidNodeZipAsset(rawNodeCandidate)
+        ? rawNodeCandidate
+        : null;
       if (nodeCandidate) {
         const nodeHasUpdate =
           compareSemver(nodeCandidate.version, options.installedNodeVersion) >

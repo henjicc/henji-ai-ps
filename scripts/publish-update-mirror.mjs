@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 
 import { extractReleaseNotesBody } from "./release-notes.mjs";
 import {
@@ -13,11 +14,15 @@ import {
   SITE_BASE_URL,
   SITE_LATEST_FILENAME,
   STABLE_ALIAS_FILENAMES,
+  UPDATER_KEY_ID,
+  UPDATER_PUBLIC_KEY_BASE64,
   buildAssetUrls,
   buildSiteLatestScript,
+  hasValidAssets,
   isPrerelease,
   mergeReleaseIntoManifest,
   selectCnbReleasesToPrune,
+  selectPreferredManifestPayload,
   shouldAdvanceStableLatest,
   signManifestPayload,
   verifySignedManifest,
@@ -52,12 +57,16 @@ function resolvePlatformKey(filename, version) {
   return null;
 }
 
-async function loadExistingManifestPayload() {
-  const candidates = [
+export async function loadExistingManifestPayload({
+  fetchImpl = fetch,
+  publicKeyBase64 = UPDATER_PUBLIC_KEY_BASE64,
+  keyId = UPDATER_KEY_ID,
+  candidates = [
     `${SITE_BASE_URL}/${MANIFEST_FILENAME}`,
     `https://github.com/${GITHUB_REPO}/releases/download/${MANIFEST_TAG}/${MANIFEST_FILENAME}`,
     `https://cnb.cool/${CNB_REPO}/-/releases/download/${MANIFEST_TAG}/${MANIFEST_FILENAME}`,
-  ];
+  ],
+} = {}) {
   let notFoundCount = 0;
   const failures = [];
   const validPayloads = [];
@@ -65,7 +74,7 @@ async function loadExistingManifestPayload() {
   for (const url of candidates) {
     let res;
     try {
-      res = await fetch(url, {
+      res = await fetchImpl(url, {
         headers: { "User-Agent": "HenjiAI-PS-Release-Publisher" },
         redirect: "follow",
         signal: AbortSignal.timeout(30_000),
@@ -84,17 +93,14 @@ async function loadExistingManifestPayload() {
     }
     try {
       const envelope = await res.json();
-      validPayloads.push(verifySignedManifest(envelope));
+      validPayloads.push(verifySignedManifest(envelope, publicKeyBase64, keyId));
     } catch (error) {
       failures.push(`${url}: ${error.message}`);
     }
   }
 
   if (validPayloads.length > 0) {
-    validPayloads.sort(
-      (a, b) => (Date.parse(b.generatedAt || "") || 0) - (Date.parse(a.generatedAt || "") || 0),
-    );
-    return validPayloads[0];
+    return selectPreferredManifestPayload(validPayloads);
   }
 
   // 仅当全部来源均明确返回 404（首次发布尚未建立清单）才允许从空清单起步，防止误清空另一通道。
@@ -394,7 +400,9 @@ async function main() {
     fs.writeFileSync(siteLatestFile, siteLatestScript, "utf8");
   }
 
-  const previousStableVersion = previousPayload?.channels?.stable?.version || null;
+  const previousStableVersion = hasValidAssets(previousPayload?.channels?.stable)
+    ? previousPayload.channels.stable.version
+    : null;
   const updateLatestAlias = shouldAdvanceStableLatest(version, previousStableVersion);
 
   if (cnbToken) {
@@ -420,7 +428,9 @@ async function main() {
   console.log(`更新镜像与清单发布完成：${tag}（${prerelease ? "beta" : "stable"}）`);
 }
 
-main().catch((error) => {
-  console.error(error);
-  process.exit(1);
-});
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+  main().catch((error) => {
+    console.error(error);
+    process.exit(1);
+  });
+}
