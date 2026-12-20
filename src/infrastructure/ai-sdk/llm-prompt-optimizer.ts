@@ -1775,7 +1775,12 @@ export async function optimizePromptWithLlm(
       );
 
       const finalRaw = outcome.output || accumulated;
-      return { text: cleanOptimizedPromptOutput(finalRaw), plan };
+      return {
+        text: cleanOptimizedPromptOutput(finalRaw, {
+          expectJson: plan.expectJson,
+        }),
+        plan,
+      };
     } catch (error) {
       const rawMsg = error instanceof Error ? error.message : String(error ?? "");
       const parsed = parseModelProviderError(rawMsg);
@@ -1783,7 +1788,9 @@ export async function optimizePromptWithLlm(
         parsed?.code === "STREAM_INCOMPLETE" ||
         rawMsg.includes("STREAM_INCOMPLETE");
       if (isStreamIncomplete) {
-        const recovered = cleanOptimizedPromptOutput(accumulated);
+        const recovered = cleanOptimizedPromptOutput(accumulated, {
+          expectJson: plan.expectJson,
+        });
         // Some aggregator gateways (e.g. DeepSeek relays) emit all content and
         // terminate cleanly with `data: [DONE]` without populating `finish_reason`.
         // Recover only when `[DONE]` was explicitly received and output is non-empty.

@@ -68,6 +68,52 @@ export type PromptModelStyleId =
   | "style-midjourney"
   | "style-sdxl";
 
+export type PromptOptimizationIntent =
+  | "precise_control"
+  | "creative_concept"
+  | "targeted_edit"
+  | "multi_ref_composition";
+
+export type PromptRewriteStrength =
+  | "light_polish"
+  | "guided_expansion"
+  | "structured_brief"
+  | "minimal_diff"
+  | "slot_bound";
+
+export type BuiltinPromptEnhancerKind =
+  | "ideogram-magic-prompt"
+  | "generic-enhancer";
+
+export type PromptModelProfileId =
+  | "ideogram-4-6"
+  | "krea-photo"
+  | "z-image-turbo"
+  | "anima-anime"
+  | "ming-design"
+  | "qwen-image"
+  | "moss-image"
+  | "minimax-h3"
+  | "flux-klein"
+  | "flux-modern"
+  | "midjourney"
+  | "sdxl"
+  | "vector-svg"
+  | "relight-upscale"
+  | "modern-bilingual";
+
+export interface ModelPromptProfile {
+  id: PromptModelProfileId;
+  legacyStyleGuide?: PromptModelStyleId;
+  forceEnglish: boolean;
+  supportsNegativePromptDefault: boolean;
+  maxPromptWords?: number;
+  maxPromptTokens?: number;
+  forbiddenSyntax: readonly string[];
+  guidanceLines: readonly string[];
+  builtinEnhancerGuidance?: readonly string[];
+}
+
 export interface PromptOptimizationTargetContext {
   modelId: string;
   modelName: string;
@@ -81,6 +127,15 @@ export interface PromptOptimizationTargetContext {
   comfyCategory?: string;
   comfyOutputRoles?: readonly string[];
   comfyModelRefs?: readonly string[];
+  comfyNodeClasses?: readonly string[];
+  comfyActiveRewriters?: readonly string[];
+  comfyActiveLayoutNodes?: readonly string[];
+  hasBuiltinPromptEnhancer?: boolean;
+  builtinEnhancerKind?: BuiltinPromptEnhancerKind;
+  supportsNegativePrompt?: boolean;
+  maxPromptWords?: number;
+  maxPromptTokens?: number;
+  selectedVariant?: string;
   activeControlSummary?: string;
   isVectorOutput?: boolean;
   isTransparentOutput?: boolean;
@@ -100,4 +155,13 @@ export interface PromptOptimizationPlan {
   forceEnglish: boolean;
   systemPrompt: string;
   userPrompt: string;
+  intent: PromptOptimizationIntent;
+  rewriteStrength: PromptRewriteStrength;
+  profileId: PromptModelProfileId;
+  hasBuiltinPromptEnhancer: boolean;
+  builtinEnhancerKind?: BuiltinPromptEnhancerKind;
+  supportsNegativePrompt: boolean;
+  maxPromptWords?: number;
+  maxPromptTokens?: number;
+  expectJson: boolean;
 }

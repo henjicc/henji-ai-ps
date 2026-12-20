@@ -1,5 +1,10 @@
+import { getEffectiveModelSettings } from "../../core/models/model-channel";
 import { ModelManager } from "../../core/models/model-manager";
-import type { PromptOptimizationTargetContext } from "../../core/prompt-optimization";
+import {
+  detectActiveComfyPromptEnhancers,
+  type BuiltinPromptEnhancerKind,
+  type PromptOptimizationTargetContext,
+} from "../../core/prompt-optimization";
 import type { EditControls } from "../edit/use-cases/run-edit-generation";
 import { getManifestEntryById } from "../../infrastructure/ai-sdk/model-manifest";
 import {
@@ -59,10 +64,11 @@ function detectVectorFromControls(
   controls?: EditControls,
 ): boolean {
   const params = controls?.modelParams;
-  if (!params) return false;
-  if (params.gptOutput === "svg") return true;
-  if (params.nbOutput === "svg" || params.nbOutput === "svg-layering") {
-    return true;
+  if (params) {
+    if (params.gptOutput === "svg") return true;
+    if (params.nbOutput === "svg" || params.nbOutput === "svg-layering") {
+      return true;
+    }
   }
   return modelId.toLowerCase().includes("vector");
 }
@@ -72,9 +78,69 @@ function detectTransparentFromControls(controls?: EditControls): boolean {
   if (!params) return false;
   return (
     params.background === "transparent" ||
+    params.gptBackground === "transparent" ||
+    params.nbBackground === "transparent" ||
+    params.seedreamBackground === "transparent" ||
     params.transparent_background === true ||
     params.output_transparent === true
   );
+}
+
+function detectSelectedVariant(
+  controls?: EditControls,
+  defaultParams?: Record<string, unknown>,
+): string | undefined {
+  const params = controls?.modelParams;
+  const raw =
+    params?.fluxVariant ??
+    params?.midjourneyVersion ??
+    defaultParams?.fluxVariant ??
+    defaultParams?.midjourneyVersion;
+  return typeof raw === "string" && raw.trim() ? raw.trim() : undefined;
+}
+
+function detectCloudBuiltinPromptEnhancer(
+  modelId: string,
+  canonicalModelId?: string,
+): {
+  hasBuiltinPromptEnhancer: boolean;
+  builtinEnhancerKind?: BuiltinPromptEnhancerKind;
+} {
+  const normalizedId = modelId.trim().toLowerCase();
+  const normalizedCanonical = canonicalModelId?.trim().toLowerCase() ?? "";
+
+  // FLUX.2 [klein] officially has no prompt upsampling and requires rich narrative expansion.
+  if (
+    normalizedId.includes("flux-3-klein") ||
+    normalizedId.includes("flux_3_klein") ||
+    normalizedCanonical.includes("flux-3-klein")
+  ) {
+    return { hasBuiltinPromptEnhancer: false };
+  }
+
+  if (
+    normalizedId === "fal-ideogram-4-6" ||
+    normalizedCanonical === "ideogram-4.6"
+  ) {
+    return {
+      hasBuiltinPromptEnhancer: true,
+      builtinEnhancerKind: "ideogram-magic-prompt",
+    };
+  }
+
+  if (
+    normalizedId === "apimart-minimax-h3-image" ||
+    normalizedId === "fal-minimax-h3-image" ||
+    normalizedId === "kie-minimax-h3-image" ||
+    normalizedCanonical === "minimax-h3-image"
+  ) {
+    return {
+      hasBuiltinPromptEnhancer: true,
+      builtinEnhancerKind: "generic-enhancer",
+    };
+  }
+
+  return { hasBuiltinPromptEnhancer: false };
 }
 
 function summarizeActiveControls(controls?: EditControls): string | undefined {
@@ -90,6 +156,11 @@ function summarizeActiveControls(controls?: EditControls): string | undefined {
         key === "gptOutput" ||
         key === "nbOutput" ||
         key === "background" ||
+        key === "gptBackground" ||
+        key === "nbBackground" ||
+        key === "seedreamBackground" ||
+        key === "fluxVariant" ||
+        key === "midjourneyVersion" ||
         key === "style" ||
         key === "rendering_speed"
       ) {
@@ -100,17 +171,28 @@ function summarizeActiveControls(controls?: EditControls): string | undefined {
   return parts.length > 0 ? parts.join(", ") : undefined;
 }
 
-async function buildTargetContext(
+export async function buildPromptOptimizationTargetContext(
   input: RunPromptOptimizationInput,
 ): Promise<PromptOptimizationTargetContext> {
-  const model = ModelManager.getModel(input.modelId);
+  const model =
+    ModelManager.getModel(input.modelId) ??
+    ModelManager.getAllModels().find((m) => m.id === input.modelId);
   const manifestEntry = getManifestEntryById(input.modelId);
   const sdkMeta = manifestEntry?.sdkModel.meta;
+  const effectiveSettings = model
+    ? getEffectiveModelSettings(model, input.controls?.channel, input.isEditMode)
+    : undefined;
 
   const comfyWorkflowId = extractComfyWorkflowId(input.modelId);
   const comfyPkg = comfyWorkflowId
     ? getComfyWorkflowPackage(comfyWorkflowId)
     : undefined;
+  const comfyAnalysis = comfyPkg
+    ? detectActiveComfyPromptEnhancers(comfyPkg)
+    : undefined;
+  const cloudEnhancer = comfyPkg
+    ? undefined
+    : detectCloudBuiltinPromptEnhancer(input.modelId, sdkMeta?.canonicalModelId);
 
   return {
     modelId: input.modelId,
@@ -125,6 +207,24 @@ async function buildTargetContext(
     comfyCategory: comfyPkg?.category,
     comfyOutputRoles: comfyPkg?.binding.outputs.map((o) => o.role),
     comfyModelRefs: comfyPkg?.requirements.modelRefs.map((ref) => ref.value),
+    comfyNodeClasses: comfyAnalysis?.nodeClasses,
+    comfyActiveRewriters: comfyAnalysis?.activeRewriters,
+    comfyActiveLayoutNodes: comfyAnalysis?.activeLayoutNodes,
+    hasBuiltinPromptEnhancer: comfyAnalysis
+      ? comfyAnalysis.hasBuiltinPromptEnhancer
+      : cloudEnhancer?.hasBuiltinPromptEnhancer,
+    builtinEnhancerKind: comfyAnalysis
+      ? comfyAnalysis.builtinEnhancerKind
+      : cloudEnhancer?.builtinEnhancerKind,
+    supportsNegativePrompt: comfyAnalysis
+      ? comfyAnalysis.hasEffectiveNegativePrompt
+      : effectiveSettings
+        ? Boolean(effectiveSettings.capabilities.negative_prompt)
+        : undefined,
+    selectedVariant: detectSelectedVariant(
+      input.controls,
+      effectiveSettings?.defaultParams,
+    ),
     activeControlSummary: summarizeActiveControls(input.controls),
     isVectorOutput: detectVectorFromControls(input.modelId, input.controls),
     isTransparentOutput: Boolean(
@@ -200,7 +300,7 @@ export async function runPromptOptimization(
     }
   }
 
-  const target = await buildTargetContext(input);
+  const target = await buildPromptOptimizationTargetContext(input);
 
   try {
     let latestReasoning = "";
