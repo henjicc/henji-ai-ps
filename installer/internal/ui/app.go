@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 
@@ -119,6 +120,12 @@ type App struct {
 	UpdateStatusText  *mui.Signal[string]
 	UpdateError       *mui.Signal[string]
 
+	customPSDirs     []string
+	discoverPS       func() []psdetect.PSInstance
+	inspectPreflight func() psdetect.PreflightEnv
+	discoverComfy    func(string) []comfydetect.ComfyInstance
+	inspectComfy     func(rootDir, explicitEndpoint, preferredLauncher string) comfydetect.ComfyInstance
+
 	skipAutoScan     bool
 	silentUpdateOnce sync.Once
 	mu               sync.Mutex
@@ -173,7 +180,7 @@ func NewApp(devCfg devsource.Config, payload psdeploy.PayloadSource, skipAutoSca
 		PsInstallDone:     mui.NewSignal(false),
 		UninstallOpen:     mui.NewSignal(false),
 		UninstallTarget:   mui.NewSignal(psdetect.PSInstance{}),
-		ComfyInstance:     mui.NewSignal[*comfydetect.ComfyInstance](nil),
+		ComfyInstance:     mui.NewSignalFunc[*comfydetect.ComfyInstance](nil, nil),
 		ComfyEndpoint:     mui.NewSignal(comfydetect.DefaultEndpoint),
 		ComfyLauncherPick: mui.NewSignal(""),
 		ComfyMountedDirs:  mui.NewSignalFunc[[]comfyext.MountedModelDir](nil, nil),
@@ -203,6 +210,7 @@ func NewApp(devCfg devsource.Config, payload psdeploy.PayloadSource, skipAutoSca
 		UpdateProgressPct: mui.NewSignal(0),
 		UpdateStatusText:  mui.NewSignal(""),
 		UpdateError:       mui.NewSignal(""),
+		customPSDirs:      prefs.CustomPSDirsCopy(),
 		skipAutoScan:      skipAutoScan,
 	}
 
@@ -215,22 +223,238 @@ func NewApp(devCfg devsource.Config, payload psdeploy.PayloadSource, skipAutoSca
 	return app
 }
 
+func cleanPSDir(dir string) string {
+	trimmed := strings.TrimSpace(dir)
+	if trimmed == "" {
+		return ""
+	}
+	if abs, err := filepath.Abs(trimmed); err == nil {
+		return abs
+	}
+	return filepath.Clean(trimmed)
+}
+
+func normalizePSPathKey(p string) string {
+	return strings.ToLower(cleanPSDir(p))
+}
+
+func samePathFold(a, b string) bool {
+	na := normalizePSPathKey(a)
+	nb := normalizePSPathKey(b)
+	return na != "" && na == nb
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if trimmed := strings.TrimSpace(v); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
+}
+
+func sortPSInstances(list []psdetect.PSInstance) {
+	sort.SliceStable(list, func(i, j int) bool {
+		if list[i].Compatible != list[j].Compatible {
+			return list[i].Compatible
+		}
+		if list[i].Major != list[j].Major {
+			return list[i].Major > list[j].Major
+		}
+		if list[i].Minor != list[j].Minor {
+			return list[i].Minor > list[j].Minor
+		}
+		return strings.ToLower(list[i].ExePath) < strings.ToLower(list[j].ExePath)
+	})
+}
+
+func (a *App) rememberCustomPSDir(dir string) {
+	cleaned := cleanPSDir(dir)
+	if cleaned == "" {
+		return
+	}
+	key := strings.ToLower(cleaned)
+	existsMem := false
+	for _, existing := range a.customPSDirs {
+		if normalizePSPathKey(existing) == key {
+			existsMem = true
+			break
+		}
+	}
+	if !existsMem {
+		a.customPSDirs = append(a.customPSDirs, cleaned)
+	}
+	addedPref := a.Prefs.AddCustomPSDir(cleaned)
+	if addedPref && !a.NoPrefs {
+		_ = userprefs.Save(a.Prefs)
+	}
+}
+
+func (a *App) collectCustomPSDirs(prevList []psdetect.PSInstance) []string {
+	seen := make(map[string]bool)
+	var out []string
+	add := func(dir string) {
+		cleaned := cleanPSDir(dir)
+		if cleaned == "" {
+			return
+		}
+		key := strings.ToLower(cleaned)
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		out = append(out, cleaned)
+	}
+	for _, d := range a.customPSDirs {
+		add(d)
+	}
+	for _, d := range a.Prefs.CustomPSDirs {
+		add(d)
+	}
+	for _, inst := range prevList {
+		add(inst.InstallDir)
+	}
+	return out
+}
+
 func (a *App) RefreshPS() {
-	instances := psdetect.DiscoverAll()
-	env := psdetect.InspectPreflight()
-	a.PsInstances.Set(instances)
+	prevList := a.PsInstances.Peek()
+	prevSelectedByID := make(map[string]bool, len(prevList))
+	prevSelectedByDir := make(map[string]bool, len(prevList))
+	prevKindByDir := make(map[string]string, len(prevList))
+	for _, prev := range prevList {
+		if idKey := strings.ToLower(strings.TrimSpace(prev.ID)); idKey != "" {
+			prevSelectedByID[idKey] = prev.Selected
+		}
+		if dirKey := normalizePSPathKey(prev.InstallDir); dirKey != "" {
+			prevSelectedByDir[dirKey] = prev.Selected
+			prevKindByDir[dirKey] = prev.Kind
+		}
+	}
+
+	discoverFn := a.discoverPS
+	if discoverFn == nil {
+		discoverFn = psdetect.DiscoverAll
+	}
+	preflightFn := a.inspectPreflight
+	if preflightFn == nil {
+		preflightFn = psdetect.InspectPreflight
+	}
+
+	discovered := discoverFn()
+	customCandidates := a.collectCustomPSDirs(prevList)
+	merged := make([]psdetect.PSInstance, 0, len(discovered)+len(customCandidates))
+	seenID := make(map[string]bool, len(discovered)+len(customCandidates))
+	seenDir := make(map[string]bool, len(discovered)+len(customCandidates))
+
+	applyPrevState := func(inst *psdetect.PSInstance) {
+		idKey := strings.ToLower(strings.TrimSpace(inst.ID))
+		dirKey := normalizePSPathKey(inst.InstallDir)
+		if !inst.Compatible {
+			inst.Selected = false
+		} else if sel, ok := prevSelectedByID[idKey]; ok {
+			inst.Selected = sel
+		} else if sel, ok := prevSelectedByDir[dirKey]; ok {
+			inst.Selected = sel
+		}
+		if prevKind := prevKindByDir[dirKey]; prevKind == "便携版 (PortableApps)" && inst.Kind == "绿色 / 自定义版" {
+			inst.Kind = prevKind
+		}
+	}
+
+	addMerged := func(inst psdetect.PSInstance) {
+		idKey := strings.ToLower(strings.TrimSpace(inst.ID))
+		dirKey := normalizePSPathKey(inst.InstallDir)
+		if (idKey != "" && seenID[idKey]) || (dirKey != "" && seenDir[dirKey]) {
+			return
+		}
+		applyPrevState(&inst)
+		if idKey != "" {
+			seenID[idKey] = true
+		}
+		if dirKey != "" {
+			seenDir[dirKey] = true
+		}
+		merged = append(merged, inst)
+	}
+
+	for _, inst := range discovered {
+		addMerged(inst)
+	}
+
+	// Re-probe all custom, persisted, and previously-visible PS directories so
+	// manually selected portable installations stay in place across install/uninstall/refresh.
+	for _, dir := range customCandidates {
+		if dirKey := normalizePSPathKey(dir); dirKey != "" && seenDir[dirKey] {
+			continue
+		}
+		inst, err := psdetect.AddFromPath(dir)
+		if err != nil {
+			continue
+		}
+		addMerged(inst)
+	}
+
+	sortPSInstances(merged)
+
+	env := preflightFn()
+	a.PsInstances.Set(merged)
 	a.PsPreflight.Set(env)
 }
 
 func (a *App) AutoDetectComfy() {
-	found := comfydetect.DiscoverCommon(a.Prefs.ComfyRoot)
+	if cur := a.ComfyInstance.Peek(); cur != nil && strings.TrimSpace(cur.RootDir) != "" {
+		a.RefreshComfy()
+		return
+	}
+	if prefRoot := strings.TrimSpace(a.Prefs.ComfyRoot); prefRoot != "" {
+		if resolved, ok := comfydetect.ResolveComfyRoot(prefRoot); ok {
+			a.refreshComfyRoot(resolved, a.Prefs.EndpointFor(resolved), a.Prefs.LauncherFor(resolved), false)
+			return
+		}
+	}
+	discoverFn := a.discoverComfy
+	if discoverFn == nil {
+		discoverFn = comfydetect.DiscoverCommon
+	}
+	found := discoverFn(a.Prefs.ComfyRoot)
 	if len(found) > 0 {
 		root := found[0].RootDir
-		inst := comfydetect.InspectWithPreference(root, a.Prefs.EndpointFor(root), a.Prefs.LauncherFor(root))
-		a.SetComfyInstance(&inst, false)
+		a.refreshComfyRoot(root, a.Prefs.EndpointFor(root), a.Prefs.LauncherFor(root), false)
 		return
 	}
 	a.RefreshWorkflowMatches()
+}
+
+// RefreshComfy re-inspects the currently connected ComfyUI directory in place,
+// preserving the selected root and preferences without ever resetting ComfyInstance to nil.
+func (a *App) RefreshComfy() *comfydetect.ComfyInstance {
+	cur := a.ComfyInstance.Peek()
+	if cur == nil || strings.TrimSpace(cur.RootDir) == "" {
+		a.AutoDetectComfy()
+		return a.ComfyInstance.Peek()
+	}
+	root := cur.RootDir
+	return a.refreshComfyRoot(
+		root,
+		a.Prefs.EndpointFor(root),
+		firstNonEmpty(a.Prefs.LauncherFor(root), cur.SelectedLauncher),
+		false,
+	)
+}
+
+func (a *App) refreshComfyRoot(rootDir, explicitEndpoint, preferredLauncher string, persist bool) *comfydetect.ComfyInstance {
+	rootDir = strings.TrimSpace(rootDir)
+	if rootDir == "" {
+		return nil
+	}
+	inspectFn := a.inspectComfy
+	if inspectFn == nil {
+		inspectFn = comfydetect.InspectWithPreference
+	}
+	refreshed := inspectFn(rootDir, explicitEndpoint, preferredLauncher)
+	a.SetComfyInstance(&refreshed, persist)
+	return &refreshed
 }
 
 func (a *App) SetComfyInstance(inst *comfydetect.ComfyInstance, persist bool) {
@@ -246,12 +470,14 @@ func (a *App) SetComfyInstance(inst *comfydetect.ComfyInstance, persist bool) {
 			a.ComfyMountedDirs.Set(nil)
 		}
 		a.PublishedWfs.Set(bridge.ListPublishedIDs(inst.WorkflowStoreDir))
-		if persist && !a.NoPrefs {
+		if persist {
 			a.Prefs.ComfyRoot = inst.RootDir
 			if inst.SelectedLauncher != "" {
 				a.Prefs.SetLauncherFor(inst.RootDir, inst.SelectedLauncher)
 			}
-			_ = userprefs.Save(a.Prefs)
+			if !a.NoPrefs {
+				_ = userprefs.Save(a.Prefs)
+			}
 		}
 	} else {
 		a.ComfyLauncherPick.Set("")
@@ -650,8 +876,8 @@ func (a *App) handleDroppedFiles(c *mui.Context, files []string) {
 	case "comfy":
 		for _, f := range files {
 			if root, ok := comfydetect.ResolveComfyRoot(f); ok {
-				inst := comfydetect.InspectWithPreference(root, a.Prefs.EndpointFor(root), a.Prefs.LauncherFor(root))
-				a.SetComfyInstance(&inst, true)
+				a.refreshComfyRoot(root, a.Prefs.EndpointFor(root), a.Prefs.LauncherFor(root), true)
+				a.ComfyStatusMsg.Set("")
 				c.Toast("已接入 ComfyUI：" + filepath.Base(root))
 				return
 			}
@@ -677,6 +903,7 @@ func (a *App) handleDroppedFiles(c *mui.Context, files []string) {
 			added++
 		}
 		if added > 0 {
+			a.PsStatusMessage.Set("")
 			c.Toast(fmt.Sprintf("已添加 %d 个 Photoshop", added))
 		} else {
 			c.Toast("未检测到有效 Photoshop.exe")
@@ -685,9 +912,13 @@ func (a *App) handleDroppedFiles(c *mui.Context, files []string) {
 }
 
 func (a *App) upsertPSInstance(inst psdetect.PSInstance) {
+	a.rememberCustomPSDir(inst.InstallDir)
+
 	list := append([]psdetect.PSInstance(nil), a.PsInstances.Peek()...)
+	instDirKey := normalizePSPathKey(inst.InstallDir)
 	for i := range list {
-		if strings.EqualFold(list[i].ID, inst.ID) {
+		if strings.EqualFold(list[i].ID, inst.ID) ||
+			(instDirKey != "" && normalizePSPathKey(list[i].InstallDir) == instDirKey) {
 			list[i] = inst
 			a.PsInstances.Set(list)
 			return

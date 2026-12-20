@@ -2,6 +2,10 @@ package ui
 
 import (
 	"image/color"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -11,6 +15,7 @@ import (
 	"github.com/henjicc/henji-ai-ps/installer/internal/devsource"
 	"github.com/henjicc/henji-ai-ps/installer/internal/psdeploy"
 	"github.com/henjicc/henji-ai-ps/installer/internal/psdetect"
+	"github.com/henjicc/henji-ai-ps/installer/internal/userprefs"
 )
 
 func TestAllThreeModulesRenderWithoutPanic(t *testing.T) {
@@ -295,5 +300,243 @@ func TestVectorAssetsSupportedAndMulticolor(t *testing.T) {
 		if !strings.Contains(comfyAuthoringMarkdown, required) {
 			t.Fatalf("comfyAuthoringMarkdown missing %q", required)
 		}
+	}
+}
+
+func makeSyntheticPSDir(t *testing.T, base, folderName string) string {
+	t.Helper()
+	dir := filepath.Join(base, folderName)
+	if err := os.MkdirAll(filepath.Join(dir, "Plug-ins"), 0o755); err != nil {
+		t.Fatalf("mkdir synthetic PS dir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "Photoshop.exe"), []byte("fake-ps-binary"), 0o644); err != nil {
+		t.Fatalf("write synthetic Photoshop.exe: %v", err)
+	}
+	return dir
+}
+
+func writeSyntheticPSPluginManifest(t *testing.T, psDir, version string) {
+	t.Helper()
+	pluginDir := filepath.Join(psDir, "Plug-ins", psdetect.PluginFolderName)
+	if err := os.MkdirAll(pluginDir, 0o755); err != nil {
+		t.Fatalf("mkdir synthetic plugin dir: %v", err)
+	}
+	body := `{"id":"` + psdetect.PluginID + `","version":"` + version + `"}`
+	if err := os.WriteFile(filepath.Join(pluginDir, "manifest.json"), []byte(body), 0o644); err != nil {
+		t.Fatalf("write synthetic plugin manifest: %v", err)
+	}
+}
+
+func TestRefreshPSPreservesCustomDirSelectionAndInstalledState(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("APPDATA", tmp)
+	t.Setenv("XDG_CONFIG_HOME", tmp)
+
+	psDir := makeSyntheticPSDir(t, tmp, "Adobe Photoshop 2026")
+	psDir2 := makeSyntheticPSDir(t, tmp, "Adobe Photoshop 2025")
+
+	app := NewApp(devsource.Config{}, psdeploy.PayloadSource{}, true)
+	app.NoPrefs = false
+	app.discoverPS = func() []psdetect.PSInstance { return nil }
+	app.inspectPreflight = func() psdetect.PreflightEnv { return psdetect.PreflightEnv{WebView2Available: true} }
+
+	inst1, err := psdetect.AddFromPath(psDir)
+	if err != nil {
+		t.Fatalf("AddFromPath(psDir) failed: %v", err)
+	}
+	inst2, err := psdetect.AddFromPath(psDir2)
+	if err != nil {
+		t.Fatalf("AddFromPath(psDir2) failed: %v", err)
+	}
+	app.upsertPSInstance(inst1)
+	app.upsertPSInstance(inst2)
+	app.setPSSelected(inst2.ID, false)
+
+	tester := mui.NewTester(app.View, 900, 600)
+	defer tester.Close()
+	tester.Frame()
+
+	if tester.HasText("未检测到 Photoshop") {
+		t.Fatal("expected manually added portable Photoshop cards to render")
+	}
+
+	// Simulate successful install to psDir followed by RefreshPS (just like runPSInstall does).
+	writeSyntheticPSPluginManifest(t, psDir, "1.0.1")
+	app.RefreshPS()
+	app.PsInstallDone.Set(true)
+	tester.Frame()
+
+	got := app.PsInstances.Peek()
+	if len(got) != 2 {
+		t.Fatalf("expected 2 custom PS instances preserved after RefreshPS, got %d: %+v", len(got), got)
+	}
+	if tester.HasText("未检测到 Photoshop") {
+		t.Fatal("UI regressed to empty state '未检测到 Photoshop' after install + RefreshPS")
+	}
+	if !tester.HasText("已装 v1.0.1") || !tester.HasText("卸载") {
+		t.Fatal("expected card to update in place with '已装 v1.0.1' and '卸载' button")
+	}
+
+	var found1, found2 *psdetect.PSInstance
+	for i := range got {
+		if samePathFold(got[i].InstallDir, psDir) {
+			found1 = &got[i]
+		} else if samePathFold(got[i].InstallDir, psDir2) {
+			found2 = &got[i]
+		}
+	}
+	if found1 == nil || !found1.Selected || found1.InstalledVersion != "1.0.1" {
+		t.Fatalf("expected psDir card kept selected with InstalledVersion=1.0.1, got %+v", found1)
+	}
+	if found2 == nil || found2.Selected || found2.InstalledVersion != "" {
+		t.Fatalf("expected psDir2 card kept unchecked with empty InstalledVersion, got %+v", found2)
+	}
+
+	// Simulate uninstall: plugin manifest removed, RefreshPS must keep the card in place.
+	if err := os.RemoveAll(filepath.Join(psDir, "Plug-ins", psdetect.PluginFolderName)); err != nil {
+		t.Fatalf("remove plugin folder: %v", err)
+	}
+	app.PsInstallDone.Set(false)
+	app.RefreshPS()
+	tester.Frame()
+
+	got = app.PsInstances.Peek()
+	if len(got) != 2 {
+		t.Fatalf("expected custom PS cards preserved after uninstall RefreshPS, got %d", len(got))
+	}
+	if tester.HasText("已装 v1.0.1") || tester.HasText("未检测到 Photoshop") {
+		t.Fatal("expected card to remain visible without installed version badge after uninstall")
+	}
+
+	// Deduplication: if system scan also reports psDir, RefreshPS must not produce duplicates.
+	app.discoverPS = func() []psdetect.PSInstance {
+		dup, derr := psdetect.AddFromPath(psDir)
+		if derr != nil {
+			t.Fatalf("AddFromPath dup: %v", derr)
+		}
+		return []psdetect.PSInstance{dup}
+	}
+	app.RefreshPS()
+	if len(app.PsInstances.Peek()) != 2 {
+		t.Fatalf("expected deduplicated 2 PS instances when discoverPS overlaps custom dir, got %d", len(app.PsInstances.Peek()))
+	}
+
+	// Simulated restart: fresh App loads persisted CustomPSDirs and recovers both portable dirs.
+	app.discoverPS = func() []psdetect.PSInstance { return nil }
+	restarted := NewApp(devsource.Config{}, psdeploy.PayloadSource{}, true)
+	restarted.Prefs = userprefs.Load()
+	restarted.customPSDirs = restarted.Prefs.CustomPSDirsCopy()
+	restarted.discoverPS = func() []psdetect.PSInstance { return nil }
+	restarted.inspectPreflight = func() psdetect.PreflightEnv { return psdetect.PreflightEnv{WebView2Available: true} }
+	restarted.RefreshPS()
+	if len(restarted.PsInstances.Peek()) != 2 {
+		t.Fatalf("expected restarted app to recover 2 persisted custom PS dirs, got %d", len(restarted.PsInstances.Peek()))
+	}
+
+	// If a custom directory is genuinely removed from disk, RefreshPS skips it cleanly.
+	if err := os.RemoveAll(psDir2); err != nil {
+		t.Fatalf("remove psDir2: %v", err)
+	}
+	restarted.RefreshPS()
+	if len(restarted.PsInstances.Peek()) != 1 || !samePathFold(restarted.PsInstances.Peek()[0].InstallDir, psDir) {
+		t.Fatalf("expected only existing custom PS dir to remain, got %+v", restarted.PsInstances.Peek())
+	}
+	if untracked := tester.Untracked(); len(untracked) > 0 {
+		t.Fatalf("unexpected untracked signal reads in PS refresh test: %v", untracked)
+	}
+}
+
+func TestComfyInPlaceRefreshAndRestartRecovery(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("APPDATA", tmp)
+	t.Setenv("XDG_CONFIG_HOME", tmp)
+
+	comfyRoot := filepath.Join(tmp, "CustomComfy")
+	for _, sub := range []string{"custom_nodes", "models"} {
+		if err := os.MkdirAll(filepath.Join(comfyRoot, sub), 0o755); err != nil {
+			t.Fatalf("mkdir comfy sub %s: %v", sub, err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(comfyRoot, "main.py"), []byte("# synthetic comfy\n"), 0o644); err != nil {
+		t.Fatalf("write main.py: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(comfyRoot, "comfyui_version.py"), []byte("__version__ = \"0.49.0\"\n"), 0o644); err != nil {
+		t.Fatalf("write comfyui_version.py: %v", err)
+	}
+
+	// Local mock endpoint avoids waiting on real network timeouts and verifies custom endpoint retention.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/system_stats" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"system":{"comfyui_version":"0.49.0"}}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	app := NewApp(devsource.Config{}, psdeploy.PayloadSource{}, true)
+	app.NoPrefs = false
+	app.discoverComfy = func(string) []comfydetect.ComfyInstance { return nil }
+	app.Prefs.SetEndpointFor(comfyRoot, srv.URL)
+	app.refreshComfyRoot(comfyRoot, srv.URL, "", true)
+	app.ActiveTab.Set("comfy")
+
+	tester := mui.NewTester(app.View, 900, 600)
+	defer tester.Close()
+	tester.Frame()
+
+	if tester.HasText("未检测到 ComfyUI") {
+		t.Fatal("expected connected custom ComfyUI view, got empty state")
+	}
+	if !tester.HasText("安装节点") {
+		t.Fatal("expected initial '安装节点' CTA before node deployment")
+	}
+
+	// Simulate ComfyUI-Henjicc node installation + in-place refresh.
+	nodeDir := filepath.Join(comfyRoot, "custom_nodes", comfydetect.HenjiccNodeDirName)
+	if err := os.MkdirAll(nodeDir, 0o755); err != nil {
+		t.Fatalf("mkdir nodeDir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(nodeDir, "pyproject.toml"), []byte("[project]\nversion = \"2.1.0\"\n"), 0o644); err != nil {
+		t.Fatalf("write pyproject.toml: %v", err)
+	}
+
+	refreshed := app.RefreshComfy()
+	tester.Frame()
+	if refreshed == nil || !samePathFold(refreshed.RootDir, comfyRoot) {
+		t.Fatalf("expected RefreshComfy to keep custom root %q, got %+v", comfyRoot, refreshed)
+	}
+	if !refreshed.HenjiccInstalled || refreshed.HenjiccVersion != "2.1.0" {
+		t.Fatalf("expected HenjiccInstalled=true v2.1.0 after RefreshComfy, got %+v", refreshed)
+	}
+	if refreshed.Endpoint != srv.URL {
+		t.Fatalf("expected saved custom endpoint %q preserved after RefreshComfy, got %q", srv.URL, refreshed.Endpoint)
+	}
+	if tester.HasText("未检测到 ComfyUI") || !tester.HasText("v2.1.0") || !tester.HasText("更新节点") {
+		t.Fatal("expected ComfyUI card to update in place to v2.1.0 and '更新节点'")
+	}
+
+	// Calling AutoDetectComfy while already connected must keep current ComfyInstance in place.
+	app.AutoDetectComfy()
+	if cur := app.ComfyInstance.Peek(); cur == nil || !samePathFold(cur.RootDir, comfyRoot) {
+		t.Fatalf("expected AutoDetectComfy not to clear connected ComfyInstance, got %+v", cur)
+	}
+
+	// Simulated restart: fresh App loads Prefs.ComfyRoot and restores custom ComfyUI cleanly.
+	restarted := NewApp(devsource.Config{}, psdeploy.PayloadSource{}, true)
+	restarted.Prefs = userprefs.Load()
+	restarted.discoverComfy = func(string) []comfydetect.ComfyInstance { return nil }
+	restarted.AutoDetectComfy()
+
+	recovered := restarted.ComfyInstance.Peek()
+	if recovered == nil || !samePathFold(recovered.RootDir, comfyRoot) {
+		t.Fatalf("expected restarted app to recover ComfyRoot %q from prefs, got %+v", comfyRoot, recovered)
+	}
+	if !recovered.HenjiccInstalled || recovered.HenjiccVersion != "2.1.0" || recovered.Endpoint != srv.URL {
+		t.Fatalf("expected recovered ComfyUI state with node v2.1.0 and endpoint %q, got %+v", srv.URL, recovered)
+	}
+	if untracked := tester.Untracked(); len(untracked) > 0 {
+		t.Fatalf("unexpected untracked signal reads in ComfyUI refresh test: %v", untracked)
 	}
 }

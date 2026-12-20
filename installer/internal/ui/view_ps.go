@@ -2,7 +2,6 @@ package ui
 
 import (
 	"fmt"
-	"path/filepath"
 
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
@@ -53,8 +52,8 @@ func (a *App) renderPSModule(c *mui.Context) {
 				}
 			})
 
-			mui.Show(a.PsInstallDone, func() {
-				mui.Row().Style(StNoticeSubtle, s.Align(s.Center)).Children(func() {
+			mui.Show(func() bool { return a.PsInstallDone.Get() && len(a.PsInstances.Get()) > 0 }, func() {
+				mui.Row().Style(StNoticeSubtle, s.BorderColor(s.RGBA(67, 185, 107, 0.35)), s.Align(s.Center)).Children(func() {
 					renderStatusInline(ColSuccess, "安装完成，重启 Photoshop → 增效工具 → 痕迹AI")
 				})
 			})
@@ -265,6 +264,7 @@ func (a *App) setPSSelected(id string, selected bool) {
 		}
 	}
 	a.PsInstances.Set(list)
+	a.PsStatusMessage.Set("")
 }
 
 func (a *App) selectedPSStats() (count int, needsAdmin bool) {
@@ -297,7 +297,7 @@ func (a *App) browseForPSDir(c *mui.Context) {
 				return
 			}
 			a.upsertPSInstance(inst)
-			a.PsStatusMessage.Set("已添加 " + filepath.Base(inst.InstallDir))
+			a.PsStatusMessage.Set("")
 			c.Toast("已添加 " + inst.Name)
 		})
 	}()
@@ -356,6 +356,7 @@ func (a *App) runPSUninstall(c *mui.Context, target psdetect.PSInstance) {
 		Actions: []psdeploy.OpAction{{Kind: "uninstall", PluginsDir: target.PluginsDir}},
 	}
 	a.PsBusy.Set(true)
+	a.PsInstallDone.Set(false)
 	a.PsStatusMessage.Set("正在卸载…")
 	go func() {
 		_, err := psdeploy.ExecutePlanWithElevation(plan, psdeploy.PayloadSource{}, target.NeedsAdmin)
@@ -366,7 +367,7 @@ func (a *App) runPSUninstall(c *mui.Context, target psdetect.PSInstance) {
 				return
 			}
 			a.RefreshPS()
-			a.PsStatusMessage.Set("已卸载")
+			a.PsStatusMessage.Set("")
 			c.Toast("已卸载")
 		})
 	}()

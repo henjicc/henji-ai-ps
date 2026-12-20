@@ -12,13 +12,14 @@ import (
 const appConfigDirName = "HenjiAI-PS-Installer"
 
 // Prefs stores lightweight local user preferences in the OS user config directory
-// (e.g. %APPDATA%\HenjiAI-PS-Installer\prefs.json) so chosen ComfyUI paths, ports,
-// preferred launch scripts, confirmed model bindings, and onboarding state persist across runs.
+// (e.g. %APPDATA%\HenjiAI-PS-Installer\prefs.json) so chosen Photoshop/ComfyUI paths,
+// ports, preferred launch scripts, confirmed model bindings, and onboarding state persist across runs.
 type Prefs struct {
 	ComfyRoot           string                       `json:"comfyRoot,omitempty"`
 	ComfyEndpoints      map[string]string            `json:"comfyEndpoints,omitempty"`
 	ComfyLaunchers      map[string]string            `json:"comfyLaunchers,omitempty"`
 	ConfirmedModels     map[string]map[string]string `json:"confirmedModels,omitempty"`
+	CustomPSDirs        []string                     `json:"customPsDirs,omitempty"`
 	OnboardingDismissed bool                         `json:"onboardingDismissed,omitempty"`
 }
 
@@ -30,12 +31,43 @@ func prefsPath() (string, error) {
 	return filepath.Join(base, appConfigDirName, "prefs.json"), nil
 }
 
-func normalizeKey(root string) string {
-	abs, err := filepath.Abs(strings.TrimSpace(root))
-	if err != nil {
-		abs = filepath.Clean(strings.TrimSpace(root))
+func cleanPathValue(dir string) string {
+	trimmed := strings.TrimSpace(dir)
+	if trimmed == "" {
+		return ""
 	}
-	return strings.ToLower(abs)
+	if abs, err := filepath.Abs(trimmed); err == nil {
+		return abs
+	}
+	return filepath.Clean(trimmed)
+}
+
+func normalizeKey(root string) string {
+	return strings.ToLower(cleanPathValue(root))
+}
+
+func dedupeDirs(dirs []string) []string {
+	if len(dirs) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(dirs))
+	out := make([]string, 0, len(dirs))
+	for _, raw := range dirs {
+		cleaned := cleanPathValue(raw)
+		if cleaned == "" {
+			continue
+		}
+		key := strings.ToLower(cleaned)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, cleaned)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 // Load reads saved preferences or returns an empty initialized Prefs struct.
@@ -63,6 +95,7 @@ func Load() Prefs {
 	if p.ConfirmedModels == nil {
 		p.ConfirmedModels = map[string]map[string]string{}
 	}
+	p.CustomPSDirs = dedupeDirs(p.CustomPSDirs)
 	return p
 }
 
@@ -76,6 +109,7 @@ func Save(p Prefs) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
+	p.CustomPSDirs = dedupeDirs(p.CustomPSDirs)
 	raw, err := json.MarshalIndent(p, "", "  ")
 	if err != nil {
 		return err
@@ -168,4 +202,63 @@ func (p *Prefs) SetConfirmedModel(workflowID, slotKey, boundPath string) {
 		p.ConfirmedModels[workflowID] = map[string]string{}
 	}
 	p.ConfirmedModels[workflowID][slotKey] = trimmed
+}
+
+// AddCustomPSDir records a user-selected Photoshop directory if not already present
+// (case-insensitive normalized path deduplication). Returns true when a new entry is added.
+func (p *Prefs) AddCustomPSDir(dir string) bool {
+	if p == nil {
+		return false
+	}
+	cleaned := cleanPathValue(dir)
+	if cleaned == "" {
+		return false
+	}
+	key := strings.ToLower(cleaned)
+	for _, existing := range p.CustomPSDirs {
+		if normalizeKey(existing) == key {
+			return false
+		}
+	}
+	p.CustomPSDirs = append(p.CustomPSDirs, cleaned)
+	return true
+}
+
+// RemoveCustomPSDir removes a user-selected Photoshop directory matching dir
+// (case-insensitive normalized path comparison). Returns true when an entry is removed.
+func (p *Prefs) RemoveCustomPSDir(dir string) bool {
+	if p == nil || len(p.CustomPSDirs) == 0 {
+		return false
+	}
+	cleaned := cleanPathValue(dir)
+	if cleaned == "" {
+		return false
+	}
+	key := strings.ToLower(cleaned)
+	out := make([]string, 0, len(p.CustomPSDirs))
+	removed := false
+	for _, existing := range p.CustomPSDirs {
+		if normalizeKey(existing) == key {
+			removed = true
+			continue
+		}
+		out = append(out, existing)
+	}
+	if !removed {
+		return false
+	}
+	if len(out) == 0 {
+		p.CustomPSDirs = nil
+	} else {
+		p.CustomPSDirs = out
+	}
+	return true
+}
+
+// CustomPSDirsCopy returns a deduplicated copy of saved custom Photoshop directories.
+func (p *Prefs) CustomPSDirsCopy() []string {
+	if p == nil {
+		return nil
+	}
+	return dedupeDirs(p.CustomPSDirs)
 }

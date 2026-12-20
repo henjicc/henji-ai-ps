@@ -126,8 +126,7 @@ func (a *App) renderComfyModule(c *mui.Context) {
 							Tooltip("重新探测 ComfyUI 进程、端口与节点状态").
 							Disabled(a.ComfyBusy).
 							OnClick(func() {
-								refreshed := comfydetect.InspectWithPreference(inst.RootDir, "", a.Prefs.LauncherFor(inst.RootDir))
-								a.SetComfyInstance(&refreshed, false)
+								a.RefreshComfy()
 								c.Toast("已刷新")
 							})
 					})
@@ -273,15 +272,16 @@ func (a *App) renderComfyModule(c *mui.Context) {
 							})
 						mui.Button("测试连接").Style(StBtnSecondary).OnClick(func() {
 							ep := strings.TrimSpace(a.ComfyEndpoint.Peek())
-							if !a.NoPrefs && ep != "" {
+							if ep != "" {
 								a.Prefs.SetEndpointFor(inst.RootDir, ep)
-								_ = userprefs.Save(a.Prefs)
+								if !a.NoPrefs {
+									_ = userprefs.Save(a.Prefs)
+								}
 							}
-							refreshed := comfydetect.InspectWithPreference(inst.RootDir, ep, inst.SelectedLauncher)
-							a.SetComfyInstance(&refreshed, false)
-							if refreshed.BridgeAvailable {
+							refreshed := a.refreshComfyRoot(inst.RootDir, ep, firstNonEmpty(a.Prefs.LauncherFor(inst.RootDir), inst.SelectedLauncher), false)
+							if refreshed != nil && refreshed.BridgeAvailable {
 								c.Toast("连接成功")
-							} else if refreshed.Running {
+							} else if refreshed != nil && refreshed.Running {
 								c.Toast("请先安装节点并重启 ComfyUI")
 							} else {
 								c.Toast("服务未响应（可离线配置）")
@@ -316,7 +316,9 @@ func (a *App) renderComfyModule(c *mui.Context) {
 											c.Toast("移除失败：" + err.Error())
 											return
 										}
-										a.SetComfyInstance(inst, false)
+										if cur := a.ComfyInstance.Peek(); cur != nil && samePathFold(cur.RootDir, inst.RootDir) {
+											a.SetComfyInstance(cur, false)
+										}
 										c.Toast("已移除")
 									})
 								} else {
@@ -358,19 +360,19 @@ func (a *App) onSelectComfyLauncher(inst *comfydetect.ComfyInstance, label strin
 	}
 	for _, l := range inst.Launchers {
 		if l.Label == label {
-			updated := comfydetect.InspectWithPreference(inst.RootDir, "", l.Path)
-			a.SetComfyInstance(&updated, true)
+			a.refreshComfyRoot(inst.RootDir, "", l.Path, true)
 			return
 		}
 	}
 }
 
 func (a *App) browseCustomLauncher(c *mui.Context, inst *comfydetect.ComfyInstance) {
+	rootDir := inst.RootDir
 	go func() {
 		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
 			Parent:      a.Win,
 			Title:       "选择 ComfyUI 启动脚本或启动器 (.bat / .ps1 / .exe / .lnk)",
-			DefaultPath: inst.RootDir,
+			DefaultPath: rootDir,
 			Filters: []mygo.FileFilter{
 				{Name: "启动文件", Extensions: []string{"bat", "cmd", "ps1", "exe", "lnk"}},
 			},
@@ -380,8 +382,10 @@ func (a *App) browseCustomLauncher(c *mui.Context, inst *comfydetect.ComfyInstan
 		}
 		picked := paths[0]
 		c.Post(func() {
-			refreshed := comfydetect.InspectWithPreference(inst.RootDir, "", picked)
-			a.SetComfyInstance(&refreshed, true)
+			if cur := a.ComfyInstance.Peek(); cur == nil || !samePathFold(cur.RootDir, rootDir) {
+				return
+			}
+			a.refreshComfyRoot(rootDir, "", picked, true)
 			c.Toast("已设置启动方式：" + filepath.Base(picked))
 		})
 	}()
@@ -416,14 +420,18 @@ func (a *App) launchComfy(c *mui.Context, inst *comfydetect.ComfyInstance) {
 
 	rootDir := inst.RootDir
 	launcherPath := chosen.Path
+	savedEP := a.Prefs.EndpointFor(rootDir)
 	go func() {
 		deadline := time.Now().Add(90 * time.Second)
 		for time.Now().Before(deadline) {
 			time.Sleep(2 * time.Second)
-			refreshed := comfydetect.InspectWithPreference(rootDir, "", launcherPath)
+			refreshed := comfydetect.InspectWithPreference(rootDir, savedEP, launcherPath)
 			if refreshed.Running {
 				c.Post(func() {
 					a.ComfyLaunching.Set(false)
+					if cur := a.ComfyInstance.Peek(); cur != nil && !samePathFold(cur.RootDir, rootDir) {
+						return
+					}
 					a.ComfyStatusMsg.Set("")
 					a.SetComfyInstance(&refreshed, true)
 					c.Toast("ComfyUI 已启动并连接")
@@ -455,8 +463,7 @@ func (a *App) browseForComfyDir(c *mui.Context) {
 				c.Toast("未识别为 ComfyUI 目录")
 				return
 			}
-			inst := comfydetect.InspectWithPreference(root, a.Prefs.EndpointFor(root), a.Prefs.LauncherFor(root))
-			a.SetComfyInstance(&inst, true)
+			a.refreshComfyRoot(root, a.Prefs.EndpointFor(root), a.Prefs.LauncherFor(root), true)
 			a.ComfyStatusMsg.Set("")
 			c.Toast("已接入 " + filepath.Base(root))
 		})
@@ -503,6 +510,8 @@ func (a *App) createOrOpenSandboxComfy(c *mui.Context) {
 }
 
 func (a *App) browseExtraModelDir(c *mui.Context, inst *comfydetect.ComfyInstance) {
+	rootDir := inst.RootDir
+	extraPathsFile := inst.ExtraPathsFile
 	go func() {
 		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
 			Parent:    a.Win,
@@ -512,21 +521,28 @@ func (a *App) browseExtraModelDir(c *mui.Context, inst *comfydetect.ComfyInstanc
 		if err != nil || len(paths) == 0 {
 			return
 		}
-		_, merr := comfyext.MountModelDir(inst.ExtraPathsFile, paths[0])
+		_, merr := comfyext.MountModelDir(extraPathsFile, paths[0])
 		c.Post(func() {
 			if merr != nil {
 				a.ComfyStatusMsg.Set("挂载失败：" + merr.Error())
 				return
 			}
-			a.SetComfyInstance(inst, false)
+			if cur := a.ComfyInstance.Peek(); cur != nil && samePathFold(cur.RootDir, rootDir) {
+				a.SetComfyInstance(cur, false)
+			}
 			c.Toast("已挂载 " + filepath.Base(paths[0]))
 		})
 	}()
 }
 
 func (a *App) runInstallComfyNode(c *mui.Context, inst *comfydetect.ComfyInstance) {
+	if inst == nil || strings.TrimSpace(inst.RootDir) == "" {
+		return
+	}
+	rootDir := inst.RootDir
+	selectedLauncher := inst.SelectedLauncher
 	opts := comfyext.InstallNodeOptions{
-		ComfyRoot:         inst.RootDir,
+		ComfyRoot:         rootDir,
 		AllowOverwriteGit: a.AllowOverwriteGit.Peek(),
 	}
 	if a.DevCfg.Enabled && a.DevCfg.ComfyNodeDir != "" {
@@ -547,9 +563,13 @@ func (a *App) runInstallComfyNode(c *mui.Context, inst *comfydetect.ComfyInstanc
 				c.Toast("安装失败")
 				return
 			}
-			refreshed := comfydetect.InspectWithPreference(inst.RootDir, "", inst.SelectedLauncher)
-			a.SetComfyInstance(&refreshed, false)
-			if curUp := a.NodeUpdate.Peek(); curUp != nil && refreshed.HenjiccVersion != "" {
+			refreshed := a.refreshComfyRoot(
+				rootDir,
+				a.Prefs.EndpointFor(rootDir),
+				firstNonEmpty(a.Prefs.LauncherFor(rootDir), selectedLauncher),
+				false,
+			)
+			if curUp := a.NodeUpdate.Peek(); curUp != nil && refreshed != nil && refreshed.HenjiccVersion != "" {
 				if cmp, cmpErr := updater.CompareSemver(refreshed.HenjiccVersion, curUp.LatestVersion); cmpErr == nil && cmp >= 0 {
 					updated := *curUp
 					updated.HasUpdate = false
