@@ -272,13 +272,15 @@ var (
 )
 
 var (
-	svgBrandMark *mui.SVG
-	svgBrandTile *mui.SVG
-	svgPSTile    *mui.SVG
-	svgPS        *mui.SVG
-	svgComfy     *mui.SVG
-	svgModels    *mui.SVG
-	svgDownload  *mui.SVG
+	svgBrandMark         *mui.SVG
+	svgBrandTile         *mui.SVG
+	svgPSTile            *mui.SVG
+	svgPS                *mui.SVG
+	svgComfy             *mui.SVG
+	svgModels            *mui.SVG
+	svgDownload          *mui.SVG
+	svgOnboardDualEngine *mui.SVG
+	svgOnboardPortable   *mui.SVG
 )
 
 func init() {
@@ -297,6 +299,8 @@ func init() {
 	svgComfy = strokeIcon(`<rect x="3" y="4" width="7" height="6" rx="1.5"/><rect x="14" y="14" width="7" height="6" rx="1.5"/><rect x="14" y="4" width="7" height="6" rx="1.5"/><path d="M10 7h4M10 7c2 0 2 10 4 10"/>`)
 	svgModels = strokeIcon(`<path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/>`)
 	svgDownload = strokeIcon(`<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>`)
+	svgOnboardDualEngine = mui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 44 44"><rect x="3" y="3" width="38" height="38" rx="9" fill="#131B26" stroke="#263B52" stroke-width="1.2"/><path d="M13 20.5h7.8a2.7 2.7 0 0 0 .3-5.4 4.1 4.1 0 0 0-7.7-1.1 3.1 3.1 0 0 0-.4 6.5Z" fill="none" stroke="#5DA9F6" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/><rect x="21.5" y="23.5" width="11" height="8" rx="2" fill="#0E2A3F" stroke="#09A8F7" stroke-width="1.5"/><circle cx="25" cy="27.5" r="1.2" fill="#09A8F7"/><circle cx="29" cy="27.5" r="1.2" fill="#43B96B"/><path d="M16 23.5v2.5a2 2 0 0 0 2 2h1.5" fill="none" stroke="#4D5C70" stroke-width="1.4" stroke-linecap="round"/></svg>`))
+	svgOnboardPortable = mui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 44 44"><rect x="3" y="3" width="38" height="38" rx="9" fill="#181C24" stroke="#2D3342" stroke-width="1.2"/><path d="M15.5 12.5h9l5 5v14a2 2 0 0 1-2 2h-12a2 2 0 0 1-2-2v-17a2 2 0 0 1 2-2Z" fill="#11151D" stroke="#8E9BB0" stroke-width="1.5" stroke-linejoin="round"/><path d="M24.5 12.5v5h5" fill="none" stroke="#8E9BB0" stroke-width="1.5" stroke-linejoin="round"/><path d="M19 25.5a3.6 3.6 0 0 1 6.2-1.8M25 27.5a3.6 3.6 0 0 1-6.2 1.8" fill="none" stroke="#09A8F7" stroke-width="1.6" stroke-linecap="round"/></svg>`))
 }
 
 func strokeIcon(shapes string) *mui.SVG {

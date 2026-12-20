@@ -31,64 +31,92 @@ func (a *App) renderOnboardingDialog(c *mui.Context) {
 	})
 	mui.Dialog(a.OnboardingOpen, func(panel mui.Element) {
 		panel.Style(
-			s.Width(520), s.Padding(20), s.Gap(14),
+			s.Width(484), s.Padding(22), s.Gap(18),
 			s.Background(ColCard), s.BorderWidth(1), s.BorderColor(ColBorderStrong), s.Radius(8),
 		)
 
+		// Header: Brand icon + title + portable tag + quiet close (no verbose paragraph).
 		mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
-			mui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
-				mui.Text("欢迎使用 痕迹 AI · Photoshop 版").Style(StTitle)
+			mui.Row().Style(s.Align(s.Center), s.Gap(9)).Children(func() {
+				if svgBrandTile != nil {
+					mui.Icon(svgBrandTile).Style(s.Width(26), s.Height(26))
+				}
+				mui.Text("痕迹 AI · Photoshop 版").Style(StTitle)
 				mui.Text("单文件免安装").Style(StTagMuted)
 			})
-			mui.Button("跳过").Style(StBtnGhost).OnClick(func() {
+			mui.Button("×").Style(StBtnGhost, s.FontSize(14), s.Padding(0, 7)).OnClick(func() {
 				a.dismissOnboarding("")
 			})
 		})
 
-		mui.Text("本工具为单文件便携管理器，无需安装即可直接使用；日后升级、卸载插件或管理本地模型时，再次双击打开即可。").Style(StMuted)
-
-		mui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
-			renderGuideStepCard(
-				"1",
-				"安装 Photoshop 插件（必选）",
-				"自动识别正版、便携版与多版本 Photoshop，支持一键部署、覆盖更新与干净卸载。",
-			)
-			renderGuideStepCard(
-				"2",
-				"按需选择生图方式",
-				"仅用云端 API：装好插件即可关闭本工具，打开 PS 按引导填写 API 密钥即可生图。\n需要本地免费生图：切到「ComfyUI 接入」连接已有 ComfyUI 并部署桥接节点。",
-			)
-			renderGuideStepCard(
-				"3",
-				"工作流与模型管家（可选）",
-				"自动核对并复用已有权重（不重复占空间），支持魔搭 / 国内镜像断点续传，同步后在 PS 内开箱即用。",
-			)
-		})
-
-		platformNote := "提示：Windows 统一通过本单文件工具安装、更新与卸载插件；macOS 用户可在官网下载通用 .ccx 安装包并通过 Creative Cloud 安装。"
-		if runtime.GOOS == "darwin" {
-			platformNote = "macOS 提示：推荐在官网下载通用 .ccx 安装包双击经 Creative Cloud 部署；如通过命令行运行本地管理工具遇系统拦截，请在「隐私与安全性」点击“仍要打开”。"
+		isMac := runtime.GOOS == "darwin"
+		tile3Title := "单文件管理"
+		tile3Sub := "更新 · 卸载"
+		if isMac {
+			tile3Title = "macOS · .ccx"
+			tile3Sub = "官网下载安装"
 		}
-		mui.Row().Style(StSubCard, s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
-			mui.Text(platformNote).Style(s.FontSize(11), s.TextColor(ColTextMuted), s.Grow(1), s.Width(0))
-			mui.Button("官网说明").Style(StBtnGhost).OnClick(func() {
-				c.OpenURL(updater.SiteBaseURL + "/#download")
+
+		// Three-step horizontal icon flow (Scheme A).
+		mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+			renderOnboardFlowTile(svgPSTile, "安装插件", "自动识别 PS", func() {
+				a.dismissOnboarding("ps")
+			})
+			mui.Text("›").Style(s.FontSize(16), s.TextColor(ColTextSubtle))
+			renderOnboardFlowTile(svgOnboardDualEngine, "云端或本地", "API · ComfyUI", func() {
+				a.dismissOnboarding("comfy")
+			})
+			mui.Text("›").Style(s.FontSize(16), s.TextColor(ColTextSubtle))
+			renderOnboardFlowTile(svgOnboardPortable, tile3Title, tile3Sub, func() {
+				if isMac {
+					c.OpenURL(updater.SiteBaseURL + "/#download")
+					return
+				}
+				a.dismissOnboarding("ps")
+				c.Toast("随时双击本工具即可更新或卸载插件")
 			})
 		})
 
-		mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
-			mui.Button("查看 ComfyUI 搭建指南").Style(StBtnGhost).OnClick(func() {
-				a.dismissOnboarding("")
-				a.ComfyGuideOpen.Set(true)
-			})
-			mui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
-				mui.Button("去接 ComfyUI").Style(StBtnSecondary).OnClick(func() {
-					a.dismissOnboarding("comfy")
+		// Quiet bottom bar separated by a hairline divider.
+		mui.Row().Style(
+			s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8),
+			s.Padding(12, 0, 0, 0), s.BorderWidth(1, 0, 0, 0), s.BorderColor(ColDivider),
+		).Children(func() {
+			mui.Row().Style(s.Align(s.Center), s.Gap(4)).Children(func() {
+				macLabel := "macOS 版"
+				if isMac {
+					macLabel = "下载 .ccx"
+				}
+				mui.Button(macLabel).Style(StBtnGhost).OnClick(func() {
+					c.OpenURL(updater.SiteBaseURL + "/#download")
 				})
-				mui.PrimaryButton("开始安装 PS 插件").Style(StBtnPrimary).OnClick(func() {
-					a.dismissOnboarding("ps")
+				mui.Text("·").Style(s.FontSize(11), s.TextColor(ColBorderStrong))
+				mui.Button("ComfyUI 指南").Style(StBtnGhost).OnClick(func() {
+					a.dismissOnboarding("")
+					a.ComfyGuideOpen.Set(true)
 				})
 			})
+			mui.PrimaryButton("开始安装").Style(StBtnPrimary).OnClick(func() {
+				a.dismissOnboarding("ps")
+			})
+		})
+	})
+}
+
+func renderOnboardFlowTile(ic *mui.SVG, title, caption string, onClick func()) {
+	mui.Column().Style(
+		s.Grow(1), s.Width(0), s.Padding(15, 10), s.Gap(10),
+		s.Align(s.Center), s.Radius(8),
+		s.Background(ColInput), s.BorderWidth(1), s.BorderColor(ColBorder),
+		s.Cursor(s.CursorPointer),
+		s.Hover(s.Background(ColCardSelected), s.BorderColor(ColCardSelBorder)),
+	).OnClick(onClick).Children(func() {
+		if ic != nil {
+			mui.Icon(ic).Style(s.Width(40), s.Height(40))
+		}
+		mui.Column().Style(s.Align(s.Center), s.Gap(3)).Children(func() {
+			mui.Text(title).Style(StSection)
+			mui.Text(caption).Style(s.FontSize(11), s.TextColor(ColTextMuted))
 		})
 	})
 }

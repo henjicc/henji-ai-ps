@@ -42,8 +42,8 @@ func TestAllThreeModulesRenderWithoutPanic(t *testing.T) {
 
 	app.OnboardingOpen.Set(true)
 	tester.Frame()
-	if !tester.HasText("欢迎使用 痕迹 AI · Photoshop 版") || !tester.HasText("单文件免安装") {
-		t.Fatal("expected first-launch single-file onboarding dialog to render")
+	if !tester.HasText("痕迹 AI · Photoshop 版") || !tester.HasText("单文件免安装") || !tester.HasText("安装插件") || !tester.HasText("云端或本地") || !tester.HasText("开始安装") {
+		t.Fatal("expected first-launch single-file onboarding dialog (Scheme A) to render")
 	}
 	app.OnboardingOpen.Set(false)
 

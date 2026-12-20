@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Cloud, Cpu, Download, Settings } from "lucide-react";
+import { ChevronRight, Settings } from "lucide-react";
 import { t } from "../../i18n";
 import { rpc, useHostBridge } from "../../webview-bridge/client";
 import { PsButton, PsSpinner, PsToastHost } from "../components/ui";
@@ -61,6 +61,7 @@ export function AiGenApp() {
   useEffect(() => {
     if (!pendingApplyTask) return;
     setShowSettings(false);
+    setManualOnboardingOpen(false);
     setTab(pendingApplyTask.tabType);
     setLastEditorTab(pendingApplyTask.tabType);
   }, [pendingApplyTask]);
@@ -69,7 +70,15 @@ export function AiGenApp() {
   const overlayOpen = Boolean(
     showSettings || eraseState?.active || eraseState?.adjustingSelection,
   );
-  const viewingTasksTab = !overlayOpen && tab === "tasks";
+  const showOnboardingView = Boolean(
+    snapshot &&
+      !overlayOpen &&
+      (manualOnboardingOpen ||
+        (!localOnboardingDismissed &&
+          !snapshot.onboardingDismissed &&
+          !snapshot.hasAnyConfiguredEngine)),
+  );
+  const viewingTasksTab = !overlayOpen && !showOnboardingView && tab === "tasks";
 
   useEffect(() => {
     if (!snapshot) return;
@@ -83,7 +92,16 @@ export function AiGenApp() {
     [attention, snapshot?.tasks],
   );
 
+  const handleDismissOnboarding = useCallback(() => {
+    setManualOnboardingOpen(false);
+    setLocalOnboardingDismissed(true);
+    void rpc("onboarding.dismiss").catch(() => {});
+  }, []);
+
   const selectTab = (next: MainTab) => {
+    if (showOnboardingView) {
+      handleDismissOnboarding();
+    }
     setTab(next);
     if (next === "edit" || next === "generate") {
       setLastEditorTab(next);
@@ -110,33 +128,16 @@ export function AiGenApp() {
     setShowPromptOptSetupModal(true);
   }, []);
 
-  const handleDismissOnboarding = useCallback(() => {
-    setManualOnboardingOpen(false);
-    setLocalOnboardingDismissed(true);
-    void rpc("onboarding.dismiss").catch(() => {});
-  }, []);
-
   const handleOpenOnboardingFromSettings = useCallback(() => {
     setShowSettings(false);
     setManualOnboardingOpen(true);
   }, []);
 
-  const showOnboardingModal = Boolean(
-    snapshot &&
-      !showSettings &&
-      !eraseState?.active &&
-      !eraseState?.adjustingSelection &&
-      (manualOnboardingOpen ||
-        (!localOnboardingDismissed &&
-          !snapshot.onboardingDismissed &&
-          !snapshot.hasAnyConfiguredEngine)),
-  );
-
   const latestUpdateVersion = snapshot?.updateState?.latestVersion ?? null;
   const showUpdatePopupModal = Boolean(
     snapshot &&
       !showSettings &&
-      !showOnboardingModal &&
+      !showOnboardingView &&
       !showPromptOptSetupModal &&
       !eraseState?.active &&
       !eraseState?.adjustingSelection &&
@@ -146,7 +147,7 @@ export function AiGenApp() {
   );
 
   useEffect(() => {
-    if (!showPromptOptSetupModal && !showOnboardingModal && !showUpdatePopupModal) {
+    if (!showPromptOptSetupModal && !showOnboardingView && !showUpdatePopupModal) {
       return;
     }
     const onKeyDown = (event: KeyboardEvent) => {
@@ -156,14 +157,14 @@ export function AiGenApp() {
       if (showPromptOptSetupModal) setShowPromptOptSetupModal(false);
       else if (showUpdatePopupModal)
         setSnoozedUpdateVersion(latestUpdateVersion);
-      else if (showOnboardingModal) handleDismissOnboarding();
+      else if (showOnboardingView) handleDismissOnboarding();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
     handleDismissOnboarding,
     latestUpdateVersion,
-    showOnboardingModal,
+    showOnboardingView,
     showPromptOptSetupModal,
     showUpdatePopupModal,
   ]);
@@ -339,7 +340,7 @@ export function AiGenApp() {
           >
             <EditView
               snapshot={snapshot}
-              active={!overlayOpen && tab === "edit"}
+              active={!overlayOpen && !showOnboardingView && tab === "edit"}
               pendingRefImage={
                 pendingRef?.target === "edit" ? pendingRef : null
               }
@@ -358,7 +359,7 @@ export function AiGenApp() {
           >
             <GenerateView
               snapshot={snapshot}
-              active={!overlayOpen && tab === "generate"}
+              active={!overlayOpen && !showOnboardingView && tab === "generate"}
               pendingRefImage={
                 pendingRef?.target === "generate" ? pendingRef : null
               }
@@ -377,7 +378,7 @@ export function AiGenApp() {
           >
             <ToolsView
               snapshot={snapshot}
-              active={!overlayOpen && tab === "tools"}
+              active={!overlayOpen && !showOnboardingView && tab === "tools"}
               onRequirePromptOptSetup={handleRequirePromptOptSetup}
               miniDock={miniDock}
             />
@@ -395,6 +396,160 @@ export function AiGenApp() {
               onUseAsReference={handleUseAsReference}
             />
           </div>
+
+          {showOnboardingView && (
+            <div className="ps-onboarding-empty">
+              <div className="ps-onboarding-hero">
+                <div className="ps-onboarding-brand" aria-hidden>
+                  <svg viewBox="0 0 760 880" width={24} height={24}>
+                    <path
+                      fill="#09A8F7"
+                      d="M140,662 L218,740 L535,740 L455,660 L251,660 L220,629 L220,251 L251,220 L455,220 L535,140 L218,140 L140,218 Z M160,880 L760,880 L680,800 L193,800 L80,687 L80,193 L193,80 L680,80 L760,0 L160,0 L0,160 L0,720 Z M620,740 L733,740 L433,440 L733,140 L620,140 L320,440 Z"
+                    />
+                  </svg>
+                </div>
+                <div>
+                  <div className="ps-onboarding-title">
+                    {t("onboarding_title")}
+                  </div>
+                  <div className="ps-onboarding-sub">
+                    {t("onboarding_subtitle")}
+                  </div>
+                </div>
+              </div>
+
+              <div className="ps-onboarding-entries">
+                <button
+                  type="button"
+                  className="ps-onboarding-entry is-accent"
+                  onClick={() => {
+                    handleDismissOnboarding();
+                    openSettingsAt("providers", "image");
+                  }}
+                >
+                  <span className="ps-onboarding-icon-tile cloud" aria-hidden>
+                    <svg viewBox="0 0 28 28" width={22} height={22}>
+                      <path
+                        d="M8.5 19.5h11a4 4 0 0 0 .5-7.95 5.8 5.8 0 0 0-11.05-1.55 4.5 4.5 0 0 0-.45 9.5Z"
+                        fill="none"
+                        stroke="#3B9EFF"
+                        strokeWidth="1.9"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                      <path
+                        d="M14.2 12.2l-1.5 3h2.4l-1.3 2.8"
+                        fill="none"
+                        stroke="#09A8F7"
+                        strokeWidth="1.6"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                    </svg>
+                  </span>
+                  <span className="ps-onboarding-entry-text">
+                    <span className="ps-onboarding-entry-title">
+                      {t("onboarding_cloud_title")}
+                    </span>
+                    <span className="ps-onboarding-entry-desc">
+                      {t("onboarding_cloud_desc")}
+                    </span>
+                  </span>
+                  <ChevronRight
+                    size={14}
+                    className="ps-onboarding-entry-arrow"
+                  />
+                </button>
+
+                <button
+                  type="button"
+                  className="ps-onboarding-entry"
+                  onClick={() => {
+                    handleDismissOnboarding();
+                    openSettingsAt("providers", "local");
+                  }}
+                >
+                  <span className="ps-onboarding-icon-tile comfy" aria-hidden>
+                    <svg viewBox="0 0 28 28" width={22} height={22}>
+                      <rect
+                        x="4.5"
+                        y="6.5"
+                        width="7.5"
+                        height="5.8"
+                        rx="1.6"
+                        fill="none"
+                        stroke="#09A8F7"
+                        strokeWidth="1.7"
+                      />
+                      <rect
+                        x="4.5"
+                        y="15.7"
+                        width="7.5"
+                        height="5.8"
+                        rx="1.6"
+                        fill="none"
+                        stroke="#5DA9F6"
+                        strokeWidth="1.7"
+                      />
+                      <rect
+                        x="16.2"
+                        y="10.8"
+                        width="7.3"
+                        height="6.4"
+                        rx="1.8"
+                        fill="none"
+                        stroke="#45C867"
+                        strokeWidth="1.7"
+                      />
+                      <path
+                        d="M12 9.4 C14.2 9.4 14.2 13 16.2 13 M12 18.6 C14.2 18.6 14.2 15 16.2 15"
+                        fill="none"
+                        stroke="#8CA0B5"
+                        strokeWidth="1.5"
+                        strokeLinecap="round"
+                      />
+                    </svg>
+                  </span>
+                  <span className="ps-onboarding-entry-text">
+                    <span className="ps-onboarding-entry-title">
+                      {t("onboarding_local_title")}
+                    </span>
+                    <span className="ps-onboarding-entry-desc">
+                      {t("onboarding_local_desc")}
+                    </span>
+                  </span>
+                  <ChevronRight
+                    size={14}
+                    className="ps-onboarding-entry-arrow"
+                  />
+                </button>
+              </div>
+
+              <div className="ps-onboarding-footer">
+                <button
+                  type="button"
+                  className="ps-onboarding-link"
+                  onClick={() =>
+                    void rpc("app.openExternal", {
+                      url: snapshot.updateState.downloadUrl,
+                    }).catch(() => {})
+                  }
+                >
+                  {t("onboarding_installer_action")}
+                </button>
+                <span className="ps-onboarding-sep" aria-hidden>
+                  ·
+                </span>
+                <button
+                  type="button"
+                  className="ps-onboarding-link"
+                  onClick={handleDismissOnboarding}
+                >
+                  {t("onboarding_btn_later")}
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       </div>
 
@@ -452,91 +607,6 @@ export function AiGenApp() {
                 }}
               >
                 {t("prompt_opt_setup_action")}
-              </PsButton>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {showOnboardingModal && (
-        <div
-          className="ps-dialog-backdrop"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="onboarding-dialog-title"
-          onClick={handleDismissOnboarding}
-        >
-          <div
-            className="ps-dialog-card"
-            onClick={(event) => event.stopPropagation()}
-          >
-            <div className="ps-dialog-title" id="onboarding-dialog-title">
-              {t("onboarding_title")}
-            </div>
-            <div className="ps-dialog-body">{t("onboarding_subtitle")}</div>
-            <div className="ps-onboarding-list">
-              <div className="ps-onboarding-card">
-                <div className="ps-onboarding-card-title">
-                  <Cloud size={13} />
-                  <span>{t("onboarding_cloud_title")}</span>
-                </div>
-                <div className="ps-onboarding-card-desc">
-                  {t("onboarding_cloud_desc")}
-                </div>
-                <div className="ps-onboarding-card-actions">
-                  <PsButton
-                    variant="primary"
-                    size="sm"
-                    onClick={() => {
-                      handleDismissOnboarding();
-                      openSettingsAt("providers", "image");
-                    }}
-                  >
-                    {t("onboarding_cloud_action")}
-                  </PsButton>
-                </div>
-              </div>
-              <div className="ps-onboarding-card">
-                <div className="ps-onboarding-card-title">
-                  <Cpu size={13} />
-                  <span>{t("onboarding_local_title")}</span>
-                </div>
-                <div className="ps-onboarding-card-desc">
-                  {t("onboarding_local_desc")}
-                </div>
-                <div className="ps-onboarding-card-actions">
-                  <PsButton
-                    variant="secondary"
-                    size="sm"
-                    onClick={() => {
-                      handleDismissOnboarding();
-                      openSettingsAt("providers", "local");
-                    }}
-                  >
-                    {t("onboarding_local_action")}
-                  </PsButton>
-                  <PsButton
-                    variant="ghost"
-                    size="sm"
-                    onClick={() =>
-                      void rpc("app.openExternal", {
-                        url: snapshot.updateState.downloadUrl,
-                      }).catch(() => {})
-                    }
-                  >
-                    <Download size={12} />
-                    {t("onboarding_installer_action")}
-                  </PsButton>
-                </div>
-              </div>
-            </div>
-            <div className="ps-dialog-actions">
-              <PsButton
-                variant="secondary"
-                size="sm"
-                onClick={handleDismissOnboarding}
-              >
-                {t("onboarding_btn_later")}
               </PsButton>
             </div>
           </div>
