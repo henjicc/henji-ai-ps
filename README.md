@@ -23,7 +23,7 @@
 - **多云端模型直连 · 零抽成**：自带 API Key 直连主流云端生图、修图与润色大模型，未配置密钥的服务商自动收纳；内置附带参考画面的流式 AI 提示词润色。
 - **专业修图工具箱**：集成 AI 消除画笔、智能超分放大与一键图层拆层，全链路保留透明通道（RGBA）并支持净化后的 SVG 矢量图形直接置入。
 - **ComfyUI 本地工作流双向联动（Henji Bridge v1）**：搭配开源配套节点 [ComfyUI-Henjicc](https://github.com/henjicc/ComfyUI-Henjicc)，在 ComfyUI 中保存的图像/遮罩/SVG 工作流自动同步至 Photoshop 面板，支持硬件显存遥测自适应 K 档分辨率、生成前缺模型中文预检与自动释放显存。
-- **Windows 一键桌面安装器与本地模型管家**：自动扫描官方与绿色便携版 Photoshop 一键部署插件；自动识别 ComfyUI 目录并零拷贝挂载已有权重，内置 11 套 2026 主流量化加速工作流与魔搭 ModelScope 优先断点续传。
+- **Windows 一键桌面安装器与本地模型管家**：支持一键原地自动更新，自动扫描官方与绿色便携版 Photoshop 一键部署插件；自动识别 ComfyUI 目录并零拷贝挂载已有权重，内置 11 套 2026 主流量化加速工作流与魔搭 ModelScope 优先断点续传。
 - **隐私安全与签名更新**：所有 API Key 与远程 ComfyUI 凭据仅存于 UXP 加密存储（`secureStorage`）；插件与安装器更新经 `https://henjihenji.com/t/henji-ai-ps/update.json`（国内加速）与 GitHub/CNB 回退检查，采用 Ed25519 验签与 SHA-256 校验。
 
 ## 下载与安装

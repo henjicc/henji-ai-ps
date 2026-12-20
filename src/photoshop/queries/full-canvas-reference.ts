@@ -154,7 +154,7 @@ export async function captureFullCanvasReference(
         if (!imageData) return;
         try {
           if (imageData.width <= 0 || imageData.height <= 0) return;
-          const raw = await imageData.getData({ chunky: true });
+          const raw = await imageData.getData({ chunky: true, fullRange: true });
           setPixelRead({
             width: imageData.width,
             height: imageData.height,

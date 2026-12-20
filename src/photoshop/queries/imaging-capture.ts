@@ -1,9 +1,14 @@
 /**
- * Shared non-destructive pixel normalization and trimmed-bounds restoration
- * helpers for Photoshop Imaging API (`imaging.getPixels`) captures.
+ * Shared non-destructive pixel normalization, resilient Imaging API pixel reads,
+ * and trimmed-bounds restoration helpers for Photoshop (`imaging.getPixels`).
  */
 
+import * as host from "../host";
+import { recordDiagnostic } from "../../infrastructure/diagnostics/ring-buffer";
+
 export const STANDARD_SRGB_PROFILE = "sRGB IEC61966-2.1";
+export const MAX_UNSCALED_FALLBACK_PIXELS = 25_000_000;
+const MAX_LAYER_STRATEGY_CACHE_SIZE = 64;
 
 export interface CaptureBoundsRect {
   left: number;
@@ -21,6 +26,107 @@ export interface RawImagingPixelRead {
   data: Uint8Array | Uint16Array | Float32Array;
   sourceBounds: { left: number; top: number; right: number; bottom: number };
   level: number;
+}
+
+export type CompositePixelReadStrategy =
+  | "direct"
+  | "direct_no_target_size"
+  | "direct_native_depth";
+
+export type LayerPixelReadStrategy =
+  | CompositePixelReadStrategy
+  | "isolated_composite";
+
+export interface NormalizedImagingPixelRead extends RawImagingPixelRead {
+  data: Uint8Array;
+  sourceType: string;
+  strategy: LayerPixelReadStrategy;
+}
+
+export interface ResilientCompositeReadOptions {
+  applyAlpha?: boolean;
+  maxUnscaledPixels?: number;
+  diagnosticTarget?: string;
+}
+
+export interface ResilientLayerReadOptions {
+  applyAlpha?: boolean;
+  executionContext?: unknown;
+  maxUnscaledPixels?: number;
+}
+
+interface LayerNodeLike {
+  id: number;
+  kind?: unknown;
+  visible?: boolean;
+  layers?: ArrayLike<LayerNodeLike> | null;
+}
+
+interface HostHistoryControlLike {
+  suspendHistory(options: {
+    documentID: number;
+    name: string;
+  }): Promise<unknown>;
+  resumeHistory(suspensionID: unknown, commit: boolean): Promise<void>;
+}
+
+const LAYER_STRATEGY_ORDER: readonly LayerPixelReadStrategy[] = [
+  "direct",
+  "direct_no_target_size",
+  "direct_native_depth",
+  "isolated_composite",
+];
+
+// Lightweight LRU cache keyed by `${documentId}:${layerId}` so repeated reads of
+// a 16-bit Smart Object skip failing front tiers after the first fallback.
+const layerStrategyCache = new Map<string, LayerPixelReadStrategy>();
+
+function getRememberedLayerStrategy(
+  key: string,
+): LayerPixelReadStrategy | undefined {
+  const existing = layerStrategyCache.get(key);
+  if (!existing) return undefined;
+  layerStrategyCache.delete(key);
+  layerStrategyCache.set(key, existing);
+  return existing;
+}
+
+function rememberLayerStrategy(
+  key: string,
+  strategy: LayerPixelReadStrategy,
+): void {
+  if (layerStrategyCache.has(key)) {
+    layerStrategyCache.delete(key);
+  } else if (layerStrategyCache.size >= MAX_LAYER_STRATEGY_CACHE_SIZE) {
+    const oldestKey = layerStrategyCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      layerStrategyCache.delete(oldestKey);
+    }
+  }
+  layerStrategyCache.set(key, strategy);
+}
+
+/** Clear cached per-layer Imaging API fallback strategies (primarily for tests). */
+export function clearLayerPixelStrategyCache(): void {
+  layerStrategyCache.clear();
+}
+
+/**
+ * Only pass `targetSize` to `imaging.getPixels` when strictly downscaling
+ * without upscaling either axis (avoids Photoshop -32005 on 1:1 or upscaled requests).
+ */
+export function isStrictlyDownscaling(
+  bounds: { width: number; height: number },
+  targetSize?: { width: number; height: number } | null,
+): targetSize is { width: number; height: number } {
+  if (!targetSize) return false;
+  return (
+    targetSize.width > 0 &&
+    targetSize.height > 0 &&
+    targetSize.width <= bounds.width &&
+    targetSize.height <= bounds.height &&
+    (targetSize.width < bounds.width || targetSize.height < bounds.height)
+  );
 }
 
 /**
@@ -553,4 +659,476 @@ export function restorePixelsToTransparentCanvas(
     requested,
   );
   return { data: out, channels: outChannels };
+}
+
+function toLayerArray(
+  collection: ArrayLike<LayerNodeLike> | null | undefined,
+): LayerNodeLike[] {
+  if (!collection || typeof collection.length !== "number") return [];
+  const items: LayerNodeLike[] = [];
+  for (let i = 0; i < collection.length; i += 1) {
+    const item = collection[i];
+    if (item) items.push(item);
+  }
+  return items;
+}
+
+function isGroupLayer(layer: LayerNodeLike): boolean {
+  if (String(layer.kind ?? "").toLowerCase() === "group") return true;
+  return layer.layers != null && typeof layer.layers.length === "number";
+}
+
+function findLayerWithAncestors(
+  layers: ArrayLike<LayerNodeLike> | null | undefined,
+  targetId: number,
+  ancestors: number[] = [],
+): { layer: LayerNodeLike; ancestorIds: Set<number> } | null {
+  for (const layer of toLayerArray(layers)) {
+    if (layer.id === targetId) {
+      return { layer, ancestorIds: new Set(ancestors) };
+    }
+    if (isGroupLayer(layer)) {
+      const found = findLayerWithAncestors(layer.layers, targetId, [
+        ...ancestors,
+        layer.id,
+      ]);
+      if (found) return found;
+    }
+  }
+  return null;
+}
+
+function isolateLayerVisibilityTracked(
+  layers: ArrayLike<LayerNodeLike> | null | undefined,
+  targetId: number,
+  ancestorIds: Set<number>,
+  appliedChanges: Array<{ layer: LayerNodeLike; prevVisible: boolean }>,
+): void {
+  for (const layer of toLayerArray(layers)) {
+    if (layer.id === targetId) {
+      const prevVisible = Boolean(layer.visible);
+      if (!prevVisible) {
+        layer.visible = true;
+        appliedChanges.push({ layer, prevVisible });
+      }
+      // Keep child visibilities inside a target group untouched.
+      continue;
+    }
+    if (ancestorIds.has(layer.id)) {
+      const prevVisible = Boolean(layer.visible);
+      if (!prevVisible) {
+        layer.visible = true;
+        appliedChanges.push({ layer, prevVisible });
+      }
+      isolateLayerVisibilityTracked(
+        layer.layers,
+        targetId,
+        ancestorIds,
+        appliedChanges,
+      );
+      continue;
+    }
+    const prevVisible = Boolean(layer.visible);
+    if (prevVisible) {
+      layer.visible = false;
+      appliedChanges.push({ layer, prevVisible });
+    }
+  }
+}
+
+function extractHostControl(
+  executionContext: unknown,
+): HostHistoryControlLike | null {
+  const hostControl = (
+    executionContext as
+      | { hostControl?: Partial<HostHistoryControlLike> }
+      | undefined
+  )?.hostControl;
+  if (
+    !hostControl ||
+    typeof hostControl.suspendHistory !== "function" ||
+    typeof hostControl.resumeHistory !== "function"
+  ) {
+    return null;
+  }
+  return hostControl as HostHistoryControlLike;
+}
+
+function findTargetDocument(documentId: number) {
+  const docs = host.app?.documents;
+  if (Array.isArray(docs)) {
+    const found = docs.find((candidate) => candidate.id === documentId);
+    if (found) return found;
+  }
+  return host.app?.activeDocument?.id === documentId
+    ? host.app.activeDocument
+    : null;
+}
+
+async function readSingleImagingPixels(
+  options: Parameters<typeof host.imaging.getPixels>[0],
+  fallbackSourceBounds: {
+    left: number;
+    top: number;
+    right: number;
+    bottom: number;
+  },
+): Promise<Omit<NormalizedImagingPixelRead, "strategy"> | null> {
+  if (typeof host.imaging?.getPixels !== "function") return null;
+  const result = await host.imaging.getPixels(options);
+  try {
+    const imageData = result?.imageData;
+    if (!imageData || imageData.width <= 0 || imageData.height <= 0) {
+      recordDiagnostic("capture", "read_pixels_empty", {
+        width: imageData?.width ?? 0,
+        height: imageData?.height ?? 0,
+      });
+      return null;
+    }
+    // Always request fullRange: true so 16-bit documents return [0..65535]
+    // instead of Photoshop's legacy [0..32768] half-range.
+    const raw = await imageData.getData({ chunky: true, fullRange: true });
+    const normalized = normalizePixelBufferToUint8(raw);
+    if (!normalized) {
+      recordDiagnostic("capture", "read_pixels_unsupported_buffer", {
+        rawType: Object.prototype.toString.call(raw),
+      });
+      return null;
+    }
+    if (normalized.sourceType !== "Uint8Array") {
+      recordDiagnostic("capture", "read_pixels_normalized", {
+        sourceType: normalized.sourceType,
+        components: imageData.components,
+        size: `${imageData.width}x${imageData.height}`,
+      });
+    }
+    return {
+      width: imageData.width,
+      height: imageData.height,
+      components: imageData.components,
+      data: normalized.data,
+      sourceType: normalized.sourceType,
+      sourceBounds: result.sourceBounds ?? fallbackSourceBounds,
+      level: result.level ?? 0,
+    };
+  } finally {
+    await result?.imageData?.dispose?.();
+  }
+}
+
+/**
+ * Read composite document pixels (no `layerID`) with progressive fallback:
+ * 1. Direct sRGB 8-bit (`targetSize` only when strictly downscaling)
+ * 2. Omit `targetSize` when bounds <= 25MP and `targetSize` was passed
+ * 3. Omit `componentSize` (native 16/32-bit read normalized via `fullRange: true`)
+ */
+export async function readCompositePixelsResilient(
+  documentId: number,
+  clampedBounds: CaptureBoundsRect,
+  targetSize?: { width: number; height: number } | null,
+  options: ResilientCompositeReadOptions = {},
+): Promise<NormalizedImagingPixelRead | null> {
+  if (typeof host.imaging?.getPixels !== "function") return null;
+  const applyAlpha = options.applyAlpha ?? false;
+  const maxUnscaledPixels =
+    options.maxUnscaledPixels ?? MAX_UNSCALED_FALLBACK_PIXELS;
+  const sourceBounds = {
+    left: clampedBounds.left,
+    top: clampedBounds.top,
+    right: clampedBounds.right,
+    bottom: clampedBounds.bottom,
+  };
+  const downscale = isStrictlyDownscaling(clampedBounds, targetSize);
+  const canReadUnscaled =
+    clampedBounds.width * clampedBounds.height <= maxUnscaledPixels;
+
+  const attempts: Array<{
+    strategy: CompositePixelReadStrategy;
+    useTargetSize: boolean;
+    componentSize?: 8;
+  }> = [
+    {
+      strategy: "direct",
+      useTargetSize: downscale,
+      componentSize: 8,
+    },
+  ];
+  if (downscale && canReadUnscaled) {
+    attempts.push({
+      strategy: "direct_no_target_size",
+      useTargetSize: false,
+      componentSize: 8,
+    });
+  }
+  attempts.push({
+    strategy: "direct_native_depth",
+    useTargetSize: canReadUnscaled ? false : downscale,
+    componentSize: undefined,
+  });
+
+  let primaryError: unknown;
+  let lastError: unknown;
+
+  for (const attempt of attempts) {
+    try {
+      const read = await readSingleImagingPixels(
+        {
+          documentID: documentId,
+          sourceBounds,
+          ...(attempt.useTargetSize && targetSize ? { targetSize } : {}),
+          colorSpace: "RGB",
+          colorProfile: STANDARD_SRGB_PROFILE,
+          ...(attempt.componentSize !== undefined
+            ? { componentSize: attempt.componentSize }
+            : {}),
+          applyAlpha,
+        },
+        sourceBounds,
+      );
+      if (
+        attempt.strategy !== "direct" &&
+        primaryError !== undefined &&
+        options.diagnosticTarget
+      ) {
+        recordDiagnostic("capture", "read_pixels_fallback", {
+          target: options.diagnosticTarget,
+          strategy: attempt.strategy,
+          primaryError,
+        });
+      }
+      return read ? { ...read, strategy: attempt.strategy } : null;
+    } catch (error) {
+      if (primaryError === undefined) primaryError = error;
+      lastError = error;
+    }
+  }
+
+  throw lastError;
+}
+
+async function readIsolatedLayerComposite(
+  documentId: number,
+  layerId: number,
+  clampedBounds: CaptureBoundsRect,
+  targetSize: { width: number; height: number } | null | undefined,
+  options: ResilientLayerReadOptions,
+  priorError: unknown,
+): Promise<NormalizedImagingPixelRead | null> {
+  const doc = findTargetDocument(documentId);
+  if (!doc) {
+    throw priorError ?? new Error("Target document is not open");
+  }
+  const match = findLayerWithAncestors(
+    doc.layers as unknown as ArrayLike<LayerNodeLike>,
+    layerId,
+  );
+  if (!match) {
+    throw (
+      priorError ??
+      new Error(`Layer ${layerId} not found in document ${documentId}`)
+    );
+  }
+
+  const hostControl = extractHostControl(options.executionContext);
+  let suspensionID: unknown = null;
+  if (hostControl) {
+    try {
+      suspensionID = await hostControl.suspendHistory({
+        documentID: doc.id,
+        name: "Read Layer Pixels",
+      });
+    } catch {
+      // Caller (e.g. executeImagePlacement) already holds an active history suspension.
+      suspensionID = null;
+    }
+  }
+
+  const previousActiveDoc = host.app?.activeDocument;
+  let switchedActiveDoc = false;
+  if (host.app && host.app.activeDocument?.id !== doc.id) {
+    try {
+      host.app.activeDocument = doc;
+      switchedActiveDoc = true;
+    } catch {
+      // Proceed even if activeDocument cannot be switched.
+    }
+  }
+
+  const appliedChanges: Array<{ layer: LayerNodeLike; prevVisible: boolean }> =
+    [];
+  try {
+    isolateLayerVisibilityTracked(
+      doc.layers as unknown as ArrayLike<LayerNodeLike>,
+      layerId,
+      match.ancestorIds,
+      appliedChanges,
+    );
+    const read = await readCompositePixelsResilient(
+      documentId,
+      clampedBounds,
+      targetSize,
+      {
+        applyAlpha: options.applyAlpha ?? false,
+        maxUnscaledPixels: options.maxUnscaledPixels,
+      },
+    );
+    return read ? { ...read, strategy: "isolated_composite" } : null;
+  } finally {
+    // Always restore modified layer visibilities in strict reverse order first.
+    for (let i = appliedChanges.length - 1; i >= 0; i -= 1) {
+      try {
+        appliedChanges[i].layer.visible = appliedChanges[i].prevVisible;
+      } catch {
+        // Best-effort restore each layer even if one throws.
+      }
+    }
+    if (suspensionID !== null && hostControl) {
+      try {
+        await hostControl.resumeHistory(suspensionID, false);
+      } catch {
+        // Ignore resume errors when outer scope owns history.
+      }
+    }
+    if (
+      switchedActiveDoc &&
+      previousActiveDoc &&
+      previousActiveDoc.id !== doc.id &&
+      host.app?.documents?.find((candidate) => candidate.id === previousActiveDoc.id)
+    ) {
+      try {
+        host.app.activeDocument = previousActiveDoc;
+      } catch {
+        // Best-effort active document restore.
+      }
+    }
+  }
+}
+
+/**
+ * 4-tier adaptive layer pixel reader for Photoshop 16/32-bit documents and Smart Objects:
+ * - Tier 0 (`direct`): fast path, passing `targetSize` only when strictly downscaling
+ * - Tier 1 (`direct_no_target_size`): omit `targetSize` when bounds <= 25MP
+ * - Tier 2 (`direct_native_depth`): omit `targetSize` & `componentSize`, normalize 16/32-bit via `fullRange: true`
+ * - Tier 3 (`isolated_composite`): isolate target layer & ancestor visibility, read composite without `layerID`,
+ *   and strictly restore visibility in reverse order (safe inside an already-suspended history transaction).
+ *
+ * Remembers the winning fallback tier per `(documentId, layerId)` to avoid repeating failing calls.
+ */
+export async function readLayerPixelsResilient(
+  documentId: number,
+  layerId: number,
+  clampedBounds: CaptureBoundsRect,
+  targetSize?: { width: number; height: number } | null,
+  options: ResilientLayerReadOptions = {},
+): Promise<NormalizedImagingPixelRead | null> {
+  if (typeof host.imaging?.getPixels !== "function") return null;
+  const applyAlpha = options.applyAlpha ?? false;
+  const maxUnscaledPixels =
+    options.maxUnscaledPixels ?? MAX_UNSCALED_FALLBACK_PIXELS;
+  const sourceBounds = {
+    left: clampedBounds.left,
+    top: clampedBounds.top,
+    right: clampedBounds.right,
+    bottom: clampedBounds.bottom,
+  };
+  const downscale = isStrictlyDownscaling(clampedBounds, targetSize);
+  const canReadUnscaled =
+    clampedBounds.width * clampedBounds.height <= maxUnscaledPixels;
+
+  const cacheKey = `${documentId}:${layerId}`;
+  const remembered = getRememberedLayerStrategy(cacheKey);
+  const startIndex = remembered ? LAYER_STRATEGY_ORDER.indexOf(remembered) : 0;
+
+  let primaryError: unknown;
+  let lastError: unknown;
+  let triedUnscaled8Bit = false;
+
+  for (
+    let tierIndex = Math.max(0, startIndex);
+    tierIndex < LAYER_STRATEGY_ORDER.length;
+    tierIndex += 1
+  ) {
+    const strategy = LAYER_STRATEGY_ORDER[tierIndex];
+
+    if (strategy === "direct_no_target_size") {
+      if (!canReadUnscaled || triedUnscaled8Bit) {
+        continue;
+      }
+    }
+
+    try {
+      let read: NormalizedImagingPixelRead | null = null;
+      if (strategy === "direct") {
+        if (!downscale) triedUnscaled8Bit = true;
+        const raw = await readSingleImagingPixels(
+          {
+            documentID: documentId,
+            layerID: layerId,
+            sourceBounds,
+            ...(downscale && targetSize ? { targetSize } : {}),
+            colorSpace: "RGB",
+            colorProfile: STANDARD_SRGB_PROFILE,
+            componentSize: 8,
+            applyAlpha,
+          },
+          sourceBounds,
+        );
+        read = raw ? { ...raw, strategy } : null;
+      } else if (strategy === "direct_no_target_size") {
+        triedUnscaled8Bit = true;
+        const raw = await readSingleImagingPixels(
+          {
+            documentID: documentId,
+            layerID: layerId,
+            sourceBounds,
+            colorSpace: "RGB",
+            colorProfile: STANDARD_SRGB_PROFILE,
+            componentSize: 8,
+            applyAlpha,
+          },
+          sourceBounds,
+        );
+        read = raw ? { ...raw, strategy } : null;
+      } else if (strategy === "direct_native_depth") {
+        const useTargetSize = canReadUnscaled ? false : downscale;
+        const raw = await readSingleImagingPixels(
+          {
+            documentID: documentId,
+            layerID: layerId,
+            sourceBounds,
+            ...(useTargetSize && targetSize ? { targetSize } : {}),
+            colorSpace: "RGB",
+            colorProfile: STANDARD_SRGB_PROFILE,
+            applyAlpha,
+          },
+          sourceBounds,
+        );
+        read = raw ? { ...raw, strategy } : null;
+      } else {
+        read = await readIsolatedLayerComposite(
+          documentId,
+          layerId,
+          clampedBounds,
+          targetSize,
+          options,
+          lastError,
+        );
+      }
+
+      if (strategy !== "direct" && strategy !== remembered) {
+        rememberLayerStrategy(cacheKey, strategy);
+        recordDiagnostic("capture", "read_pixels_fallback", {
+          target: "layer",
+          strategy,
+          primaryError,
+        });
+      }
+      return read;
+    } catch (error) {
+      if (primaryError === undefined) primaryError = error;
+      lastError = error;
+    }
+  }
+
+  throw lastError;
 }

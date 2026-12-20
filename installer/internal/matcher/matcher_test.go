@@ -219,3 +219,50 @@ func TestRound1TokenizationNoLeaksAndCommunityAliases(t *testing.T) {
 		}
 	}
 }
+
+
+func TestIndexLocalModelsWithExtraMatchesSharedDesktopWeights(t *testing.T) {
+	m, err := manifest.Load(devsource.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Instance models dir is completely empty; all weights reside in ComfyUI-Shared/models.
+	emptyModelsDir := t.TempDir()
+	sharedModelsDir := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(sharedModelsDir, "diffusion_models"), 0o755)
+	_ = os.MkdirAll(filepath.Join(sharedModelsDir, "clip"), 0o755) // alias of text_encoders
+	_ = os.MkdirAll(filepath.Join(sharedModelsDir, "vae"), 0o755)
+
+	// Exact weight for krea2_turbo_unet (Tier 1) + fuzzy weight via clip alias + exact VAE.
+	kreaSpec := m.Models["krea2_turbo_unet"]
+	_ = os.WriteFile(filepath.Join(sharedModelsDir, "diffusion_models", kreaSpec.Filename), []byte("1"), 0o644)
+	_ = os.WriteFile(filepath.Join(sharedModelsDir, "clip", "qwen3vl_4b_fp8.safetensors"), []byte("1"), 0o644)
+	_ = os.WriteFile(filepath.Join(sharedModelsDir, "vae", "qwen_image_vae.safetensors"), []byte("1"), 0o644)
+
+	idx := IndexLocalModelsWithExtra(emptyModelsDir, "", []string{sharedModelsDir})
+
+	var kreaWf manifest.WorkflowSpec
+	for _, wf := range m.Workflows {
+		if wf.ID == "henji_krea2_aesthetic" {
+			kreaWf = wf
+		}
+	}
+	if kreaWf.ID == "" {
+		t.Fatal("missing henji_krea2_aesthetic workflow")
+	}
+
+	res := MatchWorkflow(kreaWf, m, idx, nil)
+	if len(res) != 3 {
+		t.Fatalf("expected 3 slots, got %d", len(res))
+	}
+	if res[0].Tier != TierMatched || res[0].BoundPath != kreaSpec.Filename {
+		t.Fatalf("slot 0 (shared diffusion_models) = %+v, want TierMatched %q", res[0], kreaSpec.Filename)
+	}
+	if res[1].Tier != TierFuzzy || len(res[1].Candidates) != 1 || res[1].Candidates[0] != "qwen3vl_4b_fp8.safetensors" {
+		t.Fatalf("slot 1 (shared clip->text_encoders alias) = %+v, want TierFuzzy [qwen3vl_4b_fp8.safetensors]", res[1])
+	}
+	if res[2].Tier != TierMatched || res[2].BoundPath != "qwen_image_vae.safetensors" {
+		t.Fatalf("slot 2 (shared vae) = %+v, want TierMatched qwen_image_vae.safetensors", res[2])
+	}
+}

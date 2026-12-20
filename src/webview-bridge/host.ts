@@ -1074,9 +1074,10 @@ const STATIC_ALLOWED_EXTERNAL_HOSTS = new Set([
   "objects.githubusercontent.com",
   "release-assets.githubusercontent.com",
   "cnb.cool",
+  "space.bilibili.com",
 ]);
 
-function isAllowedExternalUrl(raw: string): string | null {
+export function isAllowedExternalUrl(raw: string): string | null {
   const trimmed = raw.trim();
   if (!trimmed || /[\r\n\0]/.test(trimmed)) return null;
   let parsed: URL;

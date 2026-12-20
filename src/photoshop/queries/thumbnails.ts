@@ -14,6 +14,7 @@ import {
 } from "./comfy-capture";
 import {
   copyTypedPixelData,
+  normalizePixelBufferToUint8,
   restorePixelsToTransparentCanvas,
   restoreRgbToWhiteCanvas,
   type RawImagingPixelRead,
@@ -186,7 +187,10 @@ export async function captureActiveCanvasThumbnail(
       if (imageData) {
         try {
           if (imageData.width > 0 && imageData.height > 0) {
-            const raw = await imageData.getData({ chunky: true });
+            const raw = await imageData.getData({
+              chunky: true,
+              fullRange: true,
+            });
             const pixelRead: RawImagingPixelRead = {
               width: imageData.width,
               height: imageData.height,
@@ -254,7 +258,10 @@ export async function captureActiveCanvasThumbnail(
       if (fullImageData) {
         try {
           if (fullImageData.width > 0 && fullImageData.height > 0) {
-            const raw = await fullImageData.getData({ chunky: true });
+            const raw = await fullImageData.getData({
+              chunky: true,
+              fullRange: true,
+            });
             const pixelRead: RawImagingPixelRead = {
               width: fullImageData.width,
               height: fullImageData.height,
@@ -414,7 +421,10 @@ export async function listDocumentLayersWithThumbnails(
           if (!imageData) continue;
           try {
             if (imageData.width > 0 && imageData.height > 0) {
-              const raw = await imageData.getData({ chunky: true });
+              const raw = await imageData.getData({
+                chunky: true,
+                fullRange: true,
+              });
               const pixelRead: RawImagingPixelRead = {
                 width: imageData.width,
                 height: imageData.height,
@@ -463,9 +473,13 @@ export async function listDocumentLayersWithThumbnails(
           const imageData = result?.imageData;
           if (!imageData) continue;
           try {
-            const raw = await imageData.getData({ chunky: true });
+            const raw = await imageData.getData({
+              chunky: true,
+              fullRange: true,
+            });
+            const normalized = normalizePixelBufferToUint8(raw);
             const dataUrl = encodeImageDataToDataUrl(
-              toUint8Array(raw),
+              normalized ? normalized.data : toUint8Array(raw),
               imageData.width,
               imageData.height,
               imageData.components,
@@ -558,7 +572,7 @@ export async function captureArtboardAsDataUrl(
     if (!imageData) return;
     try {
       if (imageData.width <= 0 || imageData.height <= 0) return;
-      const raw = await imageData.getData({ chunky: true });
+      const raw = await imageData.getData({ chunky: true, fullRange: true });
       pixelRead = {
         width: imageData.width,
         height: imageData.height,

@@ -395,7 +395,10 @@ export async function quickExportLayersToPngBase64(
                 fallbackIndices.push(item.index);
                 continue;
               }
-              const raw = await imageData.getData({ chunky: true });
+              const raw = await imageData.getData({
+                chunky: true,
+                fullRange: true,
+              });
               directReads.set(item.index, {
                 width: imageData.width,
                 height: imageData.height,

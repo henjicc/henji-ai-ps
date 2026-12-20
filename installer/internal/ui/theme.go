@@ -45,8 +45,10 @@ var (
 	ColSuccess     = s.Hex("#43B96B")
 	ColWarning     = s.Hex("#D69A38")
 	ColWarningText = s.Hex("#DFB161")
-	ColDanger      = s.Hex("#DC5A5E")
-	ColDangerText  = s.Hex("#E58084")
+	ColDanger        = s.Hex("#DC5A5E")
+	ColDangerHover   = s.Hex("#E4686C")
+	ColDangerPressed = s.Hex("#C3494D")
+	ColDangerText    = s.Hex("#E58084")
 
 	ColSubtleFill = s.RGBA(255, 255, 255, 0.04)
 	ColDangerBg   = s.RGBA(220, 90, 94, 0.12)
@@ -254,6 +256,44 @@ var (
 		s.Cursor(s.CursorPointer),
 		s.Hover(s.Background(ColCardHover)),
 	)
+	StBtnCardPrimary = s.Of(
+		s.Height(26),
+		s.Padding(0, 11),
+		s.Radius(5),
+		s.FontSize(12),
+		s.FontWeight(s.Medium),
+		s.Background(ColAccent),
+		s.TextColor(s.Hex("#F5F7FA")),
+		s.Cursor(s.CursorPointer),
+		s.Hover(s.Background(ColAccentHover)),
+		s.Pressed(s.Background(ColAccentPressed)),
+	)
+	StBtnCardSecondary = s.Of(
+		s.Height(26),
+		s.Padding(0, 10),
+		s.Radius(5),
+		s.FontSize(12),
+		s.FontWeight(s.Medium),
+		s.Background(ColCard),
+		s.TextColor(ColText),
+		s.BorderWidth(1),
+		s.BorderColor(ColBorderStrong),
+		s.Cursor(s.CursorPointer),
+		s.Hover(s.Background(ColCardHover)),
+	)
+	StBtnCardDangerSecondary = s.Of(
+		s.Height(26),
+		s.Padding(0, 10),
+		s.Radius(5),
+		s.FontSize(12),
+		s.FontWeight(s.Medium),
+		s.Background(ColCard),
+		s.TextColor(ColTextMuted),
+		s.BorderWidth(1),
+		s.BorderColor(ColBorderStrong),
+		s.Cursor(s.CursorPointer),
+		s.Hover(s.Background(ColDangerBg), s.BorderColor(s.RGBA(220, 90, 94, 0.4)), s.TextColor(ColDangerText)),
+	)
 	StBtnDangerGhost = s.Of(
 		s.Height(26),
 		s.Padding(0, 9),
@@ -273,6 +313,8 @@ var (
 		s.Background(ColDanger),
 		s.TextColor(s.Hex("#FFFFFF")),
 		s.Cursor(s.CursorPointer),
+		s.Hover(s.Background(ColDangerHover)),
+		s.Pressed(s.Background(ColDangerPressed)),
 	)
 
 	StNavItem = s.Of(
@@ -290,6 +332,38 @@ var (
 	StNavItemActive = s.Of(
 		StNavItem,
 		s.Background(ColCard),
+	)
+
+	StRailUtilCard = s.Of(
+		s.Width(s.Fill),
+		s.Height(30),
+		s.Padding(0, 10),
+		s.Radius(6),
+		s.Background(ColCard),
+		s.BorderWidth(1),
+		s.BorderColor(ColBorder),
+		s.Align(s.Center),
+		s.Justify(s.SpaceBetween),
+		s.Gap(6),
+		s.Cursor(s.CursorPointer),
+		s.Hover(s.Background(ColCardHover)),
+	)
+	StRailUtilCardHighlight = s.Of(
+		StRailUtilCard,
+		s.Background(ColCardSelected),
+		s.BorderColor(ColCardSelBorder),
+	)
+	StAboutLinkBtn = s.Of(
+		s.Height(24),
+		s.Padding(0, 9),
+		s.Radius(5),
+		s.FontSize(11),
+		s.Background(ColCard),
+		s.TextColor(ColLink),
+		s.BorderWidth(1),
+		s.BorderColor(ColBorder),
+		s.Cursor(s.CursorPointer),
+		s.Hover(s.Background(ColCardHover), s.BorderColor(ColBorderStrong)),
 	)
 
 	StTagMuted = s.Of(s.Padding(1, 6), s.Radius(4), s.FontSize(11), s.Background(ColSubtleFill), s.TextColor(ColTextMuted))
@@ -354,7 +428,9 @@ var (
 	svgComfyTile         *mui.SVG
 	svgModels            *mui.SVG
 	svgDownload          *mui.SVG
+	svgInfo              *mui.SVG
 	svgCopy              *mui.SVG
+	svgCheckCircle       *mui.SVG
 	svgOnboardDualEngine *mui.SVG
 	svgOnboardPortable   *mui.SVG
 )
@@ -379,7 +455,9 @@ func init() {
 	svgComfyTile = mui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 44 44"><rect x="2" y="2" width="40" height="40" rx="10" fill="#111C28" stroke="#244666" stroke-width="1.4"/><g transform="translate(11.6 10.6) scale(0.95)"><path fill-rule="evenodd" fill="#09A8F7" d="` + comfyMarkPath + `"/></g></svg>`))
 	svgModels = strokeIcon(`<path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/>`)
 	svgDownload = strokeIcon(`<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>`)
+	svgInfo = strokeIcon(`<circle cx="12" cy="12" r="9"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/>`)
 	svgCopy = strokeIcon(`<rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>`)
+	svgCheckCircle = mui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="#173425" stroke="#43B96B" stroke-width="1.3"/><path d="M5 8.2 L7.1 10.3 L11.2 5.9" fill="none" stroke="#43B96B" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>`))
 	svgOnboardDualEngine = mui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 44 44"><rect x="2" y="2" width="40" height="40" rx="10" fill="#121B26" stroke="#244361" stroke-width="1.4"/><path d="M10.5 19.5h8.2a2.8 2.8 0 0 0 .3-5.6 4.2 4.2 0 0 0-7.9-1.1 3.2 3.2 0 0 0-.6 6.7Z" fill="none" stroke="#5DA9F6" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><g transform="translate(21.2 19.8) scale(0.56)"><path fill-rule="evenodd" fill="#09A8F7" d="` + comfyMarkPath + `"/></g><path d="M13.5 23v2.8a2.2 2.2 0 0 0 2.2 2.2h2.3" fill="none" stroke="#4D6682" stroke-width="1.5" stroke-linecap="round"/></svg>`))
 	svgOnboardPortable = mui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 44 44"><rect x="2" y="2" width="40" height="40" rx="10" fill="#171B24" stroke="#2D3546" stroke-width="1.4"/><path d="M15 11.5h9.5l5.5 5.5v14.5a2 2 0 0 1-2 2H15a2 2 0 0 1-2-2v-18a2 2 0 0 1 2-2Z" fill="#10141C" stroke="#8E9BB0" stroke-width="1.6" stroke-linejoin="round"/><path d="M24.5 11.5v5.5H30" fill="none" stroke="#8E9BB0" stroke-width="1.6" stroke-linejoin="round"/><path d="M18.6 25.6a3.8 3.8 0 0 1 6.6-1.9M25.4 27.6a3.8 3.8 0 0 1-6.6 1.9" fill="none" stroke="#09A8F7" stroke-width="1.8" stroke-linecap="round"/></svg>`))
 }

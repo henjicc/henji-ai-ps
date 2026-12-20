@@ -21,6 +21,7 @@ import {
 } from "../index";
 import {
   attachWebViewHost,
+  isAllowedExternalUrl,
   type UxpWebViewElement,
   type WebViewHostCallbacks,
 } from "./host";
@@ -502,5 +503,22 @@ describe("UXP native WebView host fallback & retry", () => {
     expect(dom.retryBtn.textContent).toBe("Retry");
 
     controller.dispose();
+  });
+
+  it("allows author, repository, and Bilibili HTTPS URLs in external allowlist while blocking others", () => {
+    expect(isAllowedExternalUrl("https://www.henjihenji.com/")).toBe(
+      "https://www.henjihenji.com/",
+    );
+    expect(isAllowedExternalUrl("https://henjihenji.com/t/henji-ai-ps/")).toBe(
+      "https://henjihenji.com/t/henji-ai-ps/",
+    );
+    expect(isAllowedExternalUrl("https://github.com/henjicc/henji-ai-ps")).toBe(
+      "https://github.com/henjicc/henji-ai-ps",
+    );
+    expect(isAllowedExternalUrl("https://space.bilibili.com/39337803")).toBe(
+      "https://space.bilibili.com/39337803",
+    );
+    expect(isAllowedExternalUrl("http://space.bilibili.com/39337803")).toBeNull();
+    expect(isAllowedExternalUrl("https://evil.example.com/")).toBeNull();
   });
 });

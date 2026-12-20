@@ -43,9 +43,22 @@ func (a *App) renderComfyModule(c *mui.Context) {
 		})
 	})
 
-	// 2. Scrollable body (with Step 3 floating coachmark attached to ComfyUI card / node action)
+	// 2. Post-update banner (only shown after OTA restart) + Scrollable body
+	a.renderPostUpdateBanner(c)
 	mui.ScrollView().Style(s.Width(s.Fill), s.Grow(1), s.Height(0)).Children(func() {
 		mui.Column().Style(StBodyPad).Children(func() {
+			mui.Show(func() bool {
+				return a.ComfyRestartNotice.Get() != "" && a.ComfyInstance.Get() != nil
+			}, func() {
+				mui.Row().Style(StNoticeSubtle, s.BorderColor(s.RGBA(67, 185, 107, 0.35)), s.Align(s.Center)).Children(func() {
+					mui.Row().Style(s.Align(s.Center), s.Gap(5)).Children(func() {
+						renderDot(ColSuccess)
+						mui.Text(func() string {
+							return a.ComfyRestartNotice.Get()
+						}).Style(s.FontSize(11), s.TextColor(ColTextMuted))
+					})
+				})
+			})
 			mui.Dynamic(func() {
 				inst := a.ComfyInstance.Get()
 				if inst == nil {
@@ -322,7 +335,11 @@ func (a *App) renderComfyModule(c *mui.Context) {
 										c.Toast("已移除")
 									})
 								} else {
-									mui.Text("原有配置").Style(StMeta)
+									sourceLabel := dirItem.Source
+									if sourceLabel == "" {
+										sourceLabel = "原有配置"
+									}
+									mui.Text(sourceLabel).Style(StMeta)
 								}
 							})
 						}
@@ -552,6 +569,7 @@ func (a *App) runInstallComfyNode(c *mui.Context, inst *comfydetect.ComfyInstanc
 		opts.ExpectedSHA256 = nodeUp.Asset.SHA256
 	}
 	a.ComfyBusy.Set(true)
+	a.ComfyRestartNotice.Set("")
 	a.ComfyStatusMsg.Set("正在部署节点…")
 
 	go func() {
@@ -577,7 +595,15 @@ func (a *App) runInstallComfyNode(c *mui.Context, inst *comfydetect.ComfyInstanc
 					a.NodeUpdate.Set(&updated)
 				}
 			}
-			a.ComfyStatusMsg.Set("部署完成，重启 ComfyUI 后生效")
+			comfyRunning := false
+			if refreshed != nil {
+				comfyRunning = refreshed.Running
+			} else if inst != nil {
+				comfyRunning = inst.Running
+			}
+			notice := BuildRestartNotice(false, false, true, comfyRunning)
+			a.ComfyRestartNotice.Set(notice)
+			a.ComfyStatusMsg.Set(notice)
 			c.Toast("节点部署完成")
 		})
 	}()

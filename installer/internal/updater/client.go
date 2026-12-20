@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -470,5 +471,31 @@ func VerifyAndLaunchInstaller(exePath string, expectedSHA string) error {
 	}
 	cmd := exec.Command(exePath, "--after-update")
 	cmd.Dir = filepath.Dir(exePath)
+	return cmd.Start()
+}
+
+func buildOTAUpdateArgs(targetExe string, parentPID int, fromVersion string) []string {
+	return []string{
+		"--apply-ota-update",
+		"--target", targetExe,
+		"--parent-pid", strconv.Itoa(parentPID),
+		"--from-version", fromVersion,
+	}
+}
+
+// VerifyAndLaunchOTAUpdate re-verifies SHA-256 right before spawning the downloaded binary
+// in headless in-place OTA apply mode (`--apply-ota-update`) with hidden window attributes.
+func VerifyAndLaunchOTAUpdate(exePath, expectedSHA, targetExe, fromVersion string) error {
+	if err := VerifyFileSHA256(exePath, expectedSHA); err != nil {
+		return fmt.Errorf("启动前二次完整性校验失败：%w", err)
+	}
+	trimmedTarget := strings.TrimSpace(targetExe)
+	if trimmedTarget == "" {
+		return errors.New("缺少原地更新目标程序路径")
+	}
+	args := buildOTAUpdateArgs(trimmedTarget, os.Getpid(), strings.TrimSpace(fromVersion))
+	cmd := exec.Command(exePath, args...)
+	cmd.Dir = filepath.Dir(exePath)
+	configureHiddenOTACmd(cmd)
 	return cmd.Start()
 }

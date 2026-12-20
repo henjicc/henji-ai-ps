@@ -113,51 +113,6 @@ func looksLikeComfyProcess(exeName, cmdLine string) bool {
 	return true
 }
 
-func inferComfyRootFromProcess(cmdLine, cwd string) string {
-	tokens := splitCommandTokens(cmdLine)
-	// ComfyUI Desktop runs bundled resources/ComfyUI/main.py with --user-directory "<basePath>/user".
-	// Prefer the persistent user basePath over the auto-updated resources/ComfyUI directory.
-	for i := 0; i < len(tokens); i++ {
-		tok := strings.Trim(tokens[i], `"'`)
-		lowTok := strings.ToLower(tok)
-		if (lowTok == "--user-directory" || lowTok == "--output-directory" || lowTok == "--input-directory") && i+1 < len(tokens) {
-			val := strings.Trim(tokens[i+1], `"'`)
-			parent := filepath.Dir(filepath.Clean(val))
-			if root, ok := ResolveComfyRoot(parent); ok {
-				return root
-			}
-		}
-		if strings.HasPrefix(lowTok, "--user-directory=") {
-			val := strings.Trim(tok[len("--user-directory="):], `"'`)
-			parent := filepath.Dir(filepath.Clean(val))
-			if root, ok := ResolveComfyRoot(parent); ok {
-				return root
-			}
-		}
-	}
-
-	for _, tok := range tokens {
-		clean := strings.Trim(tok, `"'`)
-		low := strings.ToLower(filepath.ToSlash(clean))
-		if low == "main.py" || strings.HasSuffix(low, "/main.py") {
-			candidate := clean
-			if !filepath.IsAbs(candidate) && cwd != "" {
-				candidate = filepath.Join(cwd, candidate)
-			}
-			dir := filepath.Dir(candidate)
-			if root, ok := ResolveComfyRoot(dir); ok {
-				return root
-			}
-		}
-	}
-	if cwd != "" {
-		if root, ok := ResolveComfyRoot(cwd); ok {
-			return root
-		}
-	}
-	return ""
-}
-
 func candidatePortsForPID(socketPorts []int, cmdLine, exeName string) []int {
 	var out []int
 	seen := make(map[int]bool)

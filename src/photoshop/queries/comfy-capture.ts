@@ -503,7 +503,7 @@ async function readStandardizedPixels(
       };
     }
 
-    const raw = await imageData.getData({ chunky: true });
+    const raw = await imageData.getData({ chunky: true, fullRange: true });
     const bytes = toUint8Array(raw);
     const channels = resolveChannelCount(imageData.components);
     const sourceBounds = result.sourceBounds ?? {

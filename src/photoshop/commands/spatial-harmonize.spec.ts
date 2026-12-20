@@ -9,7 +9,12 @@ const mocks = vi.hoisted(() => {
   const tempFolder = {
     createFile: vi.fn().mockResolvedValue(tempFile),
   };
-  const doc = { id: 7, width: 200, height: 200 };
+  const doc: {
+    id: number;
+    width: number;
+    height: number;
+    layers?: Array<{ id: number; visible: boolean }>;
+  } = { id: 7, width: 200, height: 200, layers: undefined };
   return {
     doc,
     tempFile,
@@ -47,6 +52,7 @@ vi.mock("./layer", () => ({
   fitLayerToRegion: mocks.fitLayerToRegion,
 }));
 
+import { clearLayerPixelStrategyCache } from "../queries/imaging-capture";
 import { applySpatialHarmonizationToSmartObject } from "./spatial-harmonize";
 
 function makeAcceptedField(): SpatialColorField {
@@ -73,16 +79,21 @@ function makeAcceptedField(): SpatialColorField {
 }
 
 describe("applySpatialHarmonizationToSmartObject", () => {
+  let getDataMock: ReturnType<typeof vi.fn>;
+
   beforeEach(() => {
     vi.clearAllMocks();
+    clearLayerPixelStrategyCache();
+    mocks.doc.layers = undefined;
     const pixels = new Uint8Array(16 * 16 * 3).fill(120);
     const dispose = vi.fn().mockResolvedValue(undefined);
+    getDataMock = vi.fn().mockResolvedValue(pixels);
     mocks.getPixels.mockResolvedValue({
       imageData: {
         width: 16,
         height: 16,
         components: 3,
-        getData: vi.fn().mockResolvedValue(pixels),
+        getData: getDataMock,
         dispose,
       },
       sourceBounds: { left: 10, top: 20, right: 26, bottom: 36 },
@@ -91,7 +102,7 @@ describe("applySpatialHarmonizationToSmartObject", () => {
     mocks.batchPlay.mockResolvedValue([{}, {}, {}]);
   });
 
-  it("harmonizes Smart Object pixels, replaces contents synchronously, realigns 1:1, and cleans temp file", async () => {
+  it("harmonizes Smart Object pixels, omits redundant 1:1 targetSize, uses fullRange: true, replaces contents synchronously, realigns 1:1, and cleans temp file", async () => {
     const applied = await applySpatialHarmonizationToSmartObject({
       documentId: 7,
       layerId: 42,
@@ -108,6 +119,8 @@ describe("applySpatialHarmonizationToSmartObject", () => {
         applyAlpha: false,
       }),
     );
+    expect(mocks.getPixels.mock.calls[0][0]).not.toHaveProperty("targetSize");
+    expect(getDataMock).toHaveBeenCalledWith({ chunky: true, fullRange: true });
     expect(mocks.tempFile.write).toHaveBeenCalledTimes(1);
     const [writtenPng] = mocks.tempFile.write.mock.calls[0];
     expect(writtenPng).toBeInstanceOf(ArrayBuffer);
@@ -152,5 +165,42 @@ describe("applySpatialHarmonizationToSmartObject", () => {
     expect(applied).toBe(false);
     expect(mocks.getPixels).not.toHaveBeenCalled();
     expect(mocks.batchPlay).not.toHaveBeenCalled();
+  });
+
+  it("falls back to native depth / isolated composite on 16-bit Smart Object -32005 error without redundant targetSize", async () => {
+    const targetLayer = { id: 42, visible: true };
+    const bgLayer = { id: 1, visible: true };
+    mocks.doc.layers = [targetLayer, bgLayer];
+
+    const pixels16 = new Uint16Array(16 * 16 * 3).fill(32768);
+    mocks.getPixels
+      .mockRejectedValueOnce(new Error("(-32005) 8-bit direct read failed"))
+      .mockResolvedValueOnce({
+        imageData: {
+          width: 16,
+          height: 16,
+          components: 3,
+          getData: vi.fn().mockResolvedValue(pixels16),
+          dispose: vi.fn().mockResolvedValue(undefined),
+        },
+        sourceBounds: { left: 10, top: 20, right: 26, bottom: 36 },
+        level: 0,
+      });
+
+    const applied = await applySpatialHarmonizationToSmartObject({
+      documentId: 7,
+      layerId: 42,
+      bounds: { left: 10, top: 20, right: 26, bottom: 36, width: 16, height: 16 },
+      field: makeAcceptedField(),
+      globalModel: null,
+    });
+
+    expect(applied).toBe(true);
+    // 1:1 skipped Tier 1 and jumped straight from Tier 0 to Tier 2 (omitting componentSize).
+    expect(mocks.getPixels).toHaveBeenCalledTimes(2);
+    expect(mocks.getPixels.mock.calls[0][0]).not.toHaveProperty("targetSize");
+    expect(mocks.getPixels.mock.calls[1][0]).not.toHaveProperty("targetSize");
+    expect(mocks.getPixels.mock.calls[1][0]).not.toHaveProperty("componentSize");
+    expect(mocks.batchPlay).toHaveBeenCalledOnce();
   });
 });

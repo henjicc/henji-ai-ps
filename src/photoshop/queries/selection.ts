@@ -14,10 +14,10 @@ import {
 } from "../../core/registration";
 import { encodeJpeg } from "../../shared/utils/jpeg-encoder";
 import { uint8ArrayToDataUrl } from "../../infrastructure/comfyui/png-encoder";
+import { recordDiagnostic } from "../../infrastructure/diagnostics/ring-buffer";
 import {
-  copyTypedPixelData,
   DocumentIdentityError,
-  normalizePixelBufferToUint8,
+  readCompositePixelsResilient,
   restoreRgbToWhiteCanvas,
   STANDARD_SRGB_PROFILE,
   type RawImagingPixelRead,
@@ -144,32 +144,12 @@ async function captureSelectionViaImaging(
 
       // Read composite pixels directly without mutating document bounds,
       // layer stack, active tab, or history (eliminates canvas flicker/zoom jump).
-      const result = await imaging.getPixels({
-        documentID: doc.id,
-        sourceBounds: { left, top, right, bottom },
+      pixelRead = await readCompositePixelsResilient(
+        doc.id,
+        clampedBounds,
         targetSize,
-        colorSpace: "RGB",
-        colorProfile: STANDARD_SRGB_PROFILE,
-        componentSize: 8,
-        applyAlpha: true,
-      });
-
-      const imageData = result?.imageData;
-      if (!imageData) return;
-      try {
-        if (imageData.width <= 0 || imageData.height <= 0) return;
-        const raw = await imageData.getData({ chunky: true });
-        pixelRead = {
-          width: imageData.width,
-          height: imageData.height,
-          components: imageData.components,
-          data: copyTypedPixelData(raw),
-          sourceBounds: result.sourceBounds ?? { left, top, right, bottom },
-          level: result.level ?? 0,
-        };
-      } finally {
-        await imageData.dispose?.();
-      }
+        { applyAlpha: true, diagnosticTarget: "selection" },
+      );
     },
     { commandName: "Get Selection Image" },
   );
@@ -211,41 +191,35 @@ async function captureCroppedRegistrationFrame(
   if (typeof imaging?.getPixels !== "function") return null;
   const doc = findDocument(documentId);
   if (!doc) return null;
+  const fullBounds: SelectionBounds = {
+    left: 0,
+    top: 0,
+    right: doc.width,
+    bottom: doc.height,
+    width: doc.width,
+    height: doc.height,
+  };
   const scale = Math.min(1, maxEdge / Math.max(doc.width, doc.height));
   const targetSize = {
     width: Math.max(32, Math.round(doc.width * scale)),
     height: Math.max(32, Math.round(doc.height * scale)),
   };
-  const result = await imaging.getPixels({
-    documentID: doc.id,
-    sourceBounds: {
-      left: 0,
-      top: 0,
-      right: doc.width,
-      bottom: doc.height,
-    },
+  const read = await readCompositePixelsResilient(
+    doc.id,
+    fullBounds,
     targetSize,
-    colorSpace: "RGB",
-    colorProfile: STANDARD_SRGB_PROFILE,
-    componentSize: 8,
-    applyAlpha: true,
-  });
-  try {
-    if (!result?.imageData || result.imageData.width <= 0 || result.imageData.height <= 0) {
-      return null;
-    }
-    const raw = await result.imageData.getData({ chunky: true });
-    const normalized = normalizePixelBufferToUint8(raw);
-    if (!normalized) return null;
-    return {
-      width: result.imageData.width,
-      height: result.imageData.height,
-      data: normalized.data,
-      components: result.imageData.components,
-    };
-  } finally {
-    await result?.imageData?.dispose?.();
-  }
+    { applyAlpha: true },
+  );
+  if (!read) return null;
+  return resizeRegistrationFrameToMaxEdge(
+    {
+      width: read.width,
+      height: read.height,
+      data: read.data,
+      components: read.components,
+    },
+    maxEdge,
+  );
 }
 
 /** Return active document pixel dimensions, or null when no document is open. */
@@ -628,6 +602,7 @@ export async function getSelectionCapture(
       if (error instanceof DocumentIdentityError) {
         throw new Error(error.message);
       }
+      recordDiagnostic("capture", "selection_imaging_fallback", { error });
       console.warn(
         "[selection] Imaging API capture unavailable, falling back to legacy crop:",
         error,

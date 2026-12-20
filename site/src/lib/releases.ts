@@ -2,6 +2,9 @@ export interface AssetLinks {
   primaryUrl: string;
   cnbUrl: string | null;
   githubUrl: string;
+  filename?: string | null;
+  sha256?: string | null;
+  sizeBytes?: number | null;
 }
 
 export interface PluginDownloadLinks {
@@ -14,6 +17,9 @@ export interface PluginDownloadLinks {
 export interface LatestPluginReleaseInfo {
   version: string;
   pubDate: string | null;
+  channel: "stable" | "beta";
+  notes: string | null;
+  releaseUrl: string | null;
   links: PluginDownloadLinks;
 }
 
@@ -26,6 +32,7 @@ export interface LatestComfyReleaseInfo {
 const PS_REPO = "henjicc/henji-ai-ps";
 const COMFY_REPO = "henjicc/ComfyUI-Henjicc";
 const SITE_ORIGIN_PREFIX = "https://henjihenji.com/t/henji-ai-ps";
+const EXPECTED_UPDATER_KEY_ID = "henjicc-henji-ai-ps-updater-v1";
 
 const CNB_PS_PREFIX = `https://cnb.cool/${PS_REPO}/-/releases/download/`;
 const GH_PS_PREFIX = `https://github.com/${PS_REPO}/releases/download/`;
@@ -36,6 +43,8 @@ const GH_COMFY_PREFIX = `https://github.com/${COMFY_REPO}/releases/download/`;
 const GH_COMFY_LATEST = `https://github.com/${COMFY_REPO}/releases/latest/download/`;
 
 const LATEST_SCRIPT_TIMEOUT_MS = 6_000;
+const MANIFEST_FETCH_TIMEOUT_MS = 4_500;
+const SHA256_RE = /^[a-f0-9]{64}$/i;
 
 export const REPO_LINKS = {
   authorHome: "https://henjihenji.com/",
@@ -45,6 +54,7 @@ export const REPO_LINKS = {
   psGithub: `https://github.com/${PS_REPO}`,
   psReleases: `https://github.com/${PS_REPO}/releases`,
   psChangelog: `https://github.com/${PS_REPO}/blob/main/CHANGELOG.md`,
+  psLicense: `https://github.com/${PS_REPO}/blob/main/LICENSE`,
   psIssues: `https://github.com/${PS_REPO}/issues`,
   comfyGithub: `https://github.com/${COMFY_REPO}`,
   comfyReleases: `https://github.com/${COMFY_REPO}/releases`,
@@ -56,28 +66,32 @@ export const REPO_LINKS = {
 export const FALLBACK_PLUGIN_VERSION =
   typeof __HENJI_PS_FALLBACK_VERSION__ === "string"
     ? __HENJI_PS_FALLBACK_VERSION__
-    : "1.0.1";
+    : "0.1.1";
 
 export const FALLBACK_PLUGIN_LINKS: PluginDownloadLinks = {
   windowsX64: {
     primaryUrl: `${GH_PS_LATEST}HenjiAI-PS-windows-x64-installer.exe`,
     cnbUrl: null,
     githubUrl: `${GH_PS_LATEST}HenjiAI-PS-windows-x64-installer.exe`,
+    filename: "HenjiAI-PS-windows-x64-installer.exe",
   },
   windowsArm64: {
     primaryUrl: `${GH_PS_LATEST}HenjiAI-PS-windows-arm64-installer.exe`,
     cnbUrl: null,
     githubUrl: `${GH_PS_LATEST}HenjiAI-PS-windows-arm64-installer.exe`,
+    filename: "HenjiAI-PS-windows-arm64-installer.exe",
   },
   ccx: {
     primaryUrl: `${GH_PS_LATEST}HenjiAI-PS.ccx`,
     cnbUrl: null,
     githubUrl: `${GH_PS_LATEST}HenjiAI-PS.ccx`,
+    filename: "HenjiAI-PS.ccx",
   },
   zip: {
     primaryUrl: `${GH_PS_LATEST}HenjiAI-PS.zip`,
     cnbUrl: null,
     githubUrl: `${GH_PS_LATEST}HenjiAI-PS.zip`,
+    filename: "HenjiAI-PS.zip",
   },
 };
 
@@ -85,6 +99,7 @@ export const FALLBACK_COMFY_LINK: AssetLinks = {
   primaryUrl: `${GH_COMFY_LATEST}ComfyUI-Henjicc.zip`,
   cnbUrl: null,
   githubUrl: `${GH_COMFY_LATEST}ComfyUI-Henjicc.zip`,
+  filename: "ComfyUI-Henjicc.zip",
 };
 
 function normalizeVersion(value: unknown): string | null {
@@ -99,6 +114,18 @@ function safePrefix(url: unknown, prefixes: readonly string[]): string | null {
   return prefixes.some((p) => trimmed.startsWith(p)) ? trimmed : null;
 }
 
+function safeSha256(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim().toLowerCase();
+  return SHA256_RE.test(trimmed) ? trimmed : null;
+}
+
+function safePositiveBytes(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) && value > 0
+    ? Math.round(value)
+    : null;
+}
+
 function parseAssetLinks(
   raw: unknown,
   fallback: AssetLinks,
@@ -106,12 +133,57 @@ function parseAssetLinks(
   ghPrefixes: readonly string[],
 ): AssetLinks {
   if (!raw || typeof raw !== "object") return fallback;
-  const rec = raw as { primaryUrl?: unknown; cnbUrl?: unknown; githubUrl?: unknown };
+  const rec = raw as {
+    primaryUrl?: unknown;
+    cnbUrl?: unknown;
+    githubUrl?: unknown;
+    filename?: unknown;
+    sha256?: unknown;
+    sizeBytes?: unknown;
+  };
   const cnbUrl = safePrefix(rec.cnbUrl, [cnbPrefix]);
   const githubUrl = safePrefix(rec.githubUrl, ghPrefixes) ?? fallback.githubUrl;
   const primaryUrl =
     safePrefix(rec.primaryUrl, [cnbPrefix, ...ghPrefixes]) ?? cnbUrl ?? githubUrl;
-  return { primaryUrl, cnbUrl, githubUrl };
+  return {
+    primaryUrl,
+    cnbUrl,
+    githubUrl,
+    filename: typeof rec.filename === "string" && rec.filename.trim() ? rec.filename.trim() : fallback.filename ?? null,
+    sha256: safeSha256(rec.sha256),
+    sizeBytes: safePositiveBytes(rec.sizeBytes),
+  };
+}
+
+function parseManifestAsset(
+  raw: unknown,
+  fallback: AssetLinks,
+  cnbPrefix: string,
+  ghPrefixes: readonly string[],
+): AssetLinks {
+  if (!raw || typeof raw !== "object") return fallback;
+  const rec = raw as {
+    filename?: unknown;
+    sizeBytes?: unknown;
+    sha256?: unknown;
+    urls?: unknown;
+  };
+  const urls = Array.isArray(rec.urls) ? rec.urls : [];
+  let cnbUrl: string | null = null;
+  let githubUrl: string | null = null;
+  for (const item of urls) {
+    if (!cnbUrl) cnbUrl = safePrefix(item, [cnbPrefix]);
+    if (!githubUrl) githubUrl = safePrefix(item, ghPrefixes);
+  }
+  const resolvedGithub = githubUrl ?? fallback.githubUrl;
+  return {
+    primaryUrl: cnbUrl ?? resolvedGithub,
+    cnbUrl,
+    githubUrl: resolvedGithub,
+    filename: typeof rec.filename === "string" && rec.filename.trim() ? rec.filename.trim() : fallback.filename ?? null,
+    sha256: safeSha256(rec.sha256),
+    sizeBytes: safePositiveBytes(rec.sizeBytes),
+  };
 }
 
 function parsePluginLatest(raw: unknown): LatestPluginReleaseInfo | null {
@@ -119,19 +191,85 @@ function parsePluginLatest(raw: unknown): LatestPluginReleaseInfo | null {
   const rec = raw as {
     version?: unknown;
     pubDate?: unknown;
+    prerelease?: unknown;
+    notes?: unknown;
+    releaseUrl?: unknown;
     links?: Record<string, unknown>;
   };
   const version = normalizeVersion(rec.version);
   if (!version || !rec.links || typeof rec.links !== "object") return null;
   const ghPrefixes = [GH_PS_PREFIX, GH_PS_LATEST];
+  const isBeta = rec.prerelease === true || version.includes("-");
+  const releaseUrl = safePrefix(rec.releaseUrl, [`https://github.com/${PS_REPO}/releases`]);
   return {
     version,
     pubDate: typeof rec.pubDate === "string" ? rec.pubDate : null,
+    channel: isBeta ? "beta" : "stable",
+    notes: typeof rec.notes === "string" && rec.notes.trim() ? rec.notes.trim() : null,
+    releaseUrl,
     links: {
       windowsX64: parseAssetLinks(rec.links.windowsX64, FALLBACK_PLUGIN_LINKS.windowsX64, CNB_PS_PREFIX, ghPrefixes),
       windowsArm64: parseAssetLinks(rec.links.windowsArm64, FALLBACK_PLUGIN_LINKS.windowsArm64, CNB_PS_PREFIX, ghPrefixes),
       ccx: parseAssetLinks(rec.links.ccx, FALLBACK_PLUGIN_LINKS.ccx, CNB_PS_PREFIX, ghPrefixes),
       zip: parseAssetLinks(rec.links.zip, FALLBACK_PLUGIN_LINKS.zip, CNB_PS_PREFIX, ghPrefixes),
+    },
+  };
+}
+
+function parsePluginUpdateManifest(raw: unknown): LatestPluginReleaseInfo | null {
+  if (!raw || typeof raw !== "object") return null;
+  const envelope = raw as {
+    formatVersion?: unknown;
+    keyId?: unknown;
+    payload?: unknown;
+  };
+  if (
+    envelope.formatVersion !== 1 ||
+    envelope.keyId !== EXPECTED_UPDATER_KEY_ID ||
+    typeof envelope.payload !== "string"
+  ) {
+    return null;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(envelope.payload);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== "object") return null;
+  const channels = (parsed as { channels?: { stable?: unknown; beta?: unknown } }).channels;
+  if (!channels || typeof channels !== "object") return null;
+
+  // Prefer stable; gracefully fall back to beta preview when no stable release is published yet.
+  const stableEntry = channels.stable && typeof channels.stable === "object" ? channels.stable : null;
+  const betaEntry = channels.beta && typeof channels.beta === "object" ? channels.beta : null;
+  const entry = (stableEntry ?? betaEntry) as {
+    version?: unknown;
+    pubDate?: unknown;
+    prerelease?: unknown;
+    notes?: unknown;
+    releaseUrl?: unknown;
+    assets?: Record<string, unknown>;
+  } | null;
+  if (!entry) return null;
+
+  const version = normalizeVersion(entry.version);
+  if (!version || !entry.assets || typeof entry.assets !== "object") return null;
+
+  const ghPrefixes = [GH_PS_PREFIX, GH_PS_LATEST];
+  const isBeta = !stableEntry || entry.prerelease === true || version.includes("-");
+  const releaseUrl = safePrefix(entry.releaseUrl, [`https://github.com/${PS_REPO}/releases`]);
+  return {
+    version,
+    pubDate: typeof entry.pubDate === "string" ? entry.pubDate : null,
+    channel: isBeta ? "beta" : "stable",
+    notes: typeof entry.notes === "string" && entry.notes.trim() ? entry.notes.trim() : null,
+    releaseUrl,
+    links: {
+      windowsX64: parseManifestAsset(entry.assets["windows-x86_64"], FALLBACK_PLUGIN_LINKS.windowsX64, CNB_PS_PREFIX, ghPrefixes),
+      windowsArm64: parseManifestAsset(entry.assets["windows-aarch64"], FALLBACK_PLUGIN_LINKS.windowsArm64, CNB_PS_PREFIX, ghPrefixes),
+      ccx: parseManifestAsset(entry.assets.ccx, FALLBACK_PLUGIN_LINKS.ccx, CNB_PS_PREFIX, ghPrefixes),
+      zip: parseManifestAsset(entry.assets.zip, FALLBACK_PLUGIN_LINKS.zip, CNB_PS_PREFIX, ghPrefixes),
     },
   };
 }
@@ -152,6 +290,37 @@ declare global {
   interface Window {
     __henjiAiPsLatestRelease?: (payload: unknown) => void;
     __henjiComfyLatestRelease?: (payload: unknown) => void;
+  }
+}
+
+function isProductionSiteOrigin(): boolean {
+  if (typeof window === "undefined") return false;
+  const host = window.location.hostname.toLowerCase();
+  return host === "henjihenji.com" || host === "www.henjihenji.com";
+}
+
+async function fetchSameOriginManifest(signal?: AbortSignal): Promise<LatestPluginReleaseInfo | null> {
+  if (!isProductionSiteOrigin() || typeof fetch !== "function" || signal?.aborted) {
+    return null;
+  }
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), MANIFEST_FETCH_TIMEOUT_MS);
+  const onParentAbort = () => controller.abort();
+  signal?.addEventListener("abort", onParentAbort, { once: true });
+
+  try {
+    const res = await fetch(`./update.json?t=${Math.floor(Date.now() / 60_000)}`, {
+      headers: { Accept: "application/json" },
+      signal: controller.signal,
+    });
+    if (!res.ok) return null;
+    const raw: unknown = await res.json();
+    return parsePluginUpdateManifest(raw);
+  } catch {
+    return null;
+  } finally {
+    window.clearTimeout(timer);
+    signal?.removeEventListener("abort", onParentAbort);
   }
 }
 
@@ -212,7 +381,12 @@ function loadJsonp<T>(
   })();
 }
 
-export function fetchLatestPluginRelease(signal?: AbortSignal): Promise<LatestPluginReleaseInfo | null> {
+export async function fetchLatestPluginRelease(
+  signal?: AbortSignal,
+): Promise<LatestPluginReleaseInfo | null> {
+  const fromManifest = await fetchSameOriginManifest(signal);
+  if (fromManifest) return fromManifest;
+
   return loadJsonp(
     [
       `${SITE_ORIGIN_PREFIX}/latest.js`,
@@ -224,7 +398,9 @@ export function fetchLatestPluginRelease(signal?: AbortSignal): Promise<LatestPl
   );
 }
 
-export function fetchLatestComfyRelease(signal?: AbortSignal): Promise<LatestComfyReleaseInfo | null> {
+export function fetchLatestComfyRelease(
+  signal?: AbortSignal,
+): Promise<LatestComfyReleaseInfo | null> {
   return loadJsonp(
     [
       `${SITE_ORIGIN_PREFIX}/comfyui-latest.js`,
@@ -241,4 +417,12 @@ export function detectVisitorPlatform(): "mac" | "win" {
   const ua = navigator.userAgent || "";
   if (/Mac/i.test(ua) && !/iPhone|iPad/i.test(ua)) return "mac";
   return "win";
+}
+
+export function formatBytes(bytes: number | null | undefined): string | null {
+  if (!bytes || bytes <= 0) return null;
+  if (bytes >= 1024 * 1024) {
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  }
+  return `${Math.max(1, Math.round(bytes / 1024))} KB`;
 }

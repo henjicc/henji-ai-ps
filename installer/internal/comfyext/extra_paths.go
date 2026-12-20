@@ -20,11 +20,13 @@ var extraPathsMu sync.Mutex
 
 const managedSectionPrefix = "henji_external_"
 
-// MountedModelDir represents an external model directory referenced in extra_model_paths.yaml.
+// MountedModelDir represents an external or shared model directory referenced in
+// extra_model_paths.yaml or Comfy Desktop shared model configuration.
 type MountedModelDir struct {
 	Key        string `json:"key"`
 	BasePath   string `json:"basePath"`
 	Managed    bool   `json:"managed"`
+	Source     string `json:"source,omitempty"`
 	ModelCount int    `json:"modelCount"`
 }
 
@@ -134,9 +136,75 @@ func UnmountModelDir(yamlPath, sectionKey string) error {
 	return writeExtraPathsMap(yamlPath, doc)
 }
 
+// MergeReadOnlyModelDirs appends read-only external/shared model directories
+// (such as Comfy Desktop 2.0 shared models) to an existing mounted list without
+// duplicating identical paths. Merged entries always have Managed=false and a
+// non-managed key so they cannot be accidentally unmounted.
+func MergeReadOnlyModelDirs(existing []MountedModelDir, extraDirs []string, sourceLabel string) []MountedModelDir {
+	out := append([]MountedModelDir(nil), existing...)
+	if len(extraDirs) == 0 {
+		return out
+	}
+	if strings.TrimSpace(sourceLabel) == "" {
+		sourceLabel = "桌面共享"
+	}
+
+	normKey := func(p string) string {
+		trimmed := strings.TrimSpace(p)
+		if trimmed == "" {
+			return ""
+		}
+		if abs, err := filepath.Abs(trimmed); err == nil {
+			trimmed = abs
+		}
+		return strings.ToLower(filepath.Clean(trimmed))
+	}
+
+	seen := make(map[string]bool, len(out))
+	for _, item := range out {
+		if k := normKey(item.BasePath); k != "" {
+			seen[k] = true
+		}
+	}
+
+	for _, raw := range extraDirs {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			continue
+		}
+		absDir := trimmed
+		if abs, err := filepath.Abs(trimmed); err == nil {
+			absDir = filepath.Clean(abs)
+		} else {
+			absDir = filepath.Clean(trimmed)
+		}
+		k := strings.ToLower(absDir)
+		if seen[k] {
+			continue
+		}
+		seen[k] = true
+		sum := sha1.Sum([]byte(k))
+		out = append(out, MountedModelDir{
+			Key:        "desktop_shared_" + hex.EncodeToString(sum[:4]),
+			BasePath:   absDir,
+			Managed:    false,
+			Source:     sourceLabel,
+			ModelCount: countWeightFiles(absDir),
+		})
+	}
+	return out
+}
+
 // ResolveAllModelRoots merges ComfyUI's own `models/<subdir>` with every path
 // declared in `extra_model_paths.yaml` (preserving category aliases like unet/diffusion_models).
 func ResolveAllModelRoots(comfyModelsDir, yamlPath string) map[string][]string {
+	return ResolveAllModelRootsWithExtra(comfyModelsDir, yamlPath, nil)
+}
+
+// ResolveAllModelRootsWithExtra merges ComfyUI's own `models/<subdir>`, any additional
+// root model directories (such as Comfy Desktop 2.0 `ComfyUI-Shared/models`), and
+// every path declared in `extra_model_paths.yaml`, cross-linking canonical category aliases.
+func ResolveAllModelRootsWithExtra(comfyModelsDir, yamlPath string, extraModelDirs []string) map[string][]string {
 	roots := make(map[string][]string)
 	seen := make(map[string]map[string]bool)
 
@@ -161,6 +229,16 @@ func ResolveAllModelRoots(comfyModelsDir, yamlPath string) map[string][]string {
 	if comfyModelsDir != "" {
 		for _, sub := range standardSubdirKeys {
 			add(sub, filepath.Join(comfyModelsDir, sub))
+		}
+	}
+
+	for _, extraRoot := range extraModelDirs {
+		extraRoot = strings.TrimSpace(extraRoot)
+		if extraRoot == "" {
+			continue
+		}
+		for _, sub := range standardSubdirKeys {
+			add(sub, filepath.Join(extraRoot, sub))
 		}
 	}
 

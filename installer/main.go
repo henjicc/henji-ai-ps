@@ -9,10 +9,12 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/egoist/mygo"
 	mui "github.com/egoist/mygo/ui"
 
+	"github.com/henjicc/henji-ai-ps/installer/internal/appinstall"
 	"github.com/henjicc/henji-ai-ps/installer/internal/comfydetect"
 	"github.com/henjicc/henji-ai-ps/installer/internal/devsource"
 	"github.com/henjicc/henji-ai-ps/installer/internal/psdeploy"
@@ -24,9 +26,24 @@ func main() {
 	applyOpsPath := flag.String("apply-ps-ops", "", "internal elevated PS deployment plan JSON")
 	probePSPath := flag.String("probe-ps", "", "probe a Photoshop path or portable folder and print JSON")
 	probeComfyPath := flag.String("probe-comfy", "", "probe a ComfyUI path (or 'auto') and print JSON")
-	afterUpdate := flag.Bool("after-update", false, "wait briefly for previous installer instance to release mutex")
+
+	forceSetup := flag.Bool("setup", false, "open the installation/upgrade wizard")
+	forceManage := flag.Bool("manage", false, "open the main manager window directly")
+	afterInstall := flag.Bool("after-install", false, "launched immediately after installation completes")
+	afterUpdate := flag.Bool("after-update", false, "launched immediately after an in-place OTA update")
+	updatedFrom := flag.String("updated-from", "", "previous version before OTA update")
+	cleanupExe := flag.String("cleanup-exe", "", "cached update installer executable to delete after startup")
+
+	applyOTAUpdate := flag.Bool("apply-ota-update", false, "internal headless in-place OTA binary applier")
+	otaTarget := flag.String("target", "", "target executable path for --apply-ota-update")
+	parentPID := flag.Int("parent-pid", 0, "parent PID to wait for during --apply-ota-update")
+	fromVersion := flag.String("from-version", "", "previous version passed to --apply-ota-update")
+
+	uninstallApp := flag.Bool("uninstall-app", false, "uninstall the application cleanly")
+	quiet := flag.Bool("quiet", false, "run --uninstall-app headlessly without UI")
 	flag.Parse()
 
+	// 1. Headless subcommands: never claim single-instance mutex or create GUI windows.
 	if *applyOpsPath != "" {
 		os.Exit(runElevatedOps(*applyOpsPath))
 	}
@@ -36,9 +53,159 @@ func main() {
 	if *probeComfyPath != "" {
 		os.Exit(runProbeComfy(*probeComfyPath))
 	}
+	if *applyOTAUpdate {
+		os.Exit(runApplyOTAUpdate(*otaTarget, *parentPID, *fromVersion))
+	}
 
+	// 2. Application uninstaller (--uninstall-app [--quiet]): uses SetupMutex.
+	if *uninstallApp {
+		runUninstallFlow(*quiet)
+		return
+	}
+
+	// 3. Route between Installation/Upgrade Wizard (ModeSetup) and Main Manager (ModeMain).
+	devCfg := devsource.Load()
+	selfExe, _ := os.Executable()
+	rec, _ := appinstall.ReadInstallRecord()
+	mode := appinstall.DetectRunMode(appinstall.RunModeInput{
+		ForceSetup:        *forceSetup,
+		ForceManage:       *forceManage,
+		AfterInstall:      *afterInstall,
+		AfterUpdate:       *afterUpdate,
+		DevEnabled:        devCfg.Enabled,
+		SelfExe:           selfExe,
+		DefaultInstallDir: appinstall.DefaultInstallDir(),
+		Record:            rec,
+	})
+
+	if mode == appinstall.ModeSetup {
+		runSetupWizard(rec)
+		return
+	}
+
+	runMainManager(devCfg, selfExe, *afterInstall, *afterUpdate, *updatedFrom, *cleanupExe)
+}
+
+func runApplyOTAUpdate(targetExe string, parentPID int, fromVersion string) int {
+	if err := appinstall.ApplyOTAUpdate(targetExe, parentPID, fromVersion, ui.AppVersion); err != nil {
+		fmt.Fprintf(os.Stderr, "apply OTA update failed: %v\n", err)
+		return 1
+	}
+	return 0
+}
+
+func runUninstallFlow(quiet bool) {
 	var lockMu sync.Mutex
-	releaseLock, ok := acquireSingleInstanceWithHandoff(ui.AppTitle, *afterUpdate)
+	releaseSetupLock, ok := acquireSetupSingleInstance(ui.UninstallWindowTitle)
+	if !ok {
+		os.Exit(0)
+	}
+	releaseCurrentSetupLock := func() {
+		lockMu.Lock()
+		defer lockMu.Unlock()
+		if releaseSetupLock != nil {
+			releaseSetupLock()
+			releaseSetupLock = nil
+		}
+	}
+	defer releaseCurrentSetupLock()
+
+	requestCloseMain := func(timeout time.Duration) bool {
+		return RequestRunningAppClose(ui.AppTitle, timeout)
+	}
+
+	if quiet {
+		if err := appinstall.UninstallApp(appinstall.UninstallOptions{
+			RemovePrefs:     false,
+			RequestCloseApp: requestCloseMain,
+		}); err != nil {
+			fmt.Fprintf(os.Stderr, "quiet uninstall failed: %v\n", err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
+
+	uninstallUI := ui.NewUninstallApp(ui.UninstallAppOptions{
+		AppVersion:       ui.AppVersion,
+		RequestCloseApp:  requestCloseMain,
+		ReleaseSetupLock: releaseCurrentSetupLock,
+	})
+
+	mygo.App.WhenReady(func() {
+		win := mygo.NewWindow(mygo.WindowOptions{
+			Title:           ui.UninstallWindowTitle,
+			Width:           460,
+			Height:          280,
+			DisableResize:   true,
+			DisableMaximize: true,
+			BackgroundColor: "#19191F",
+			TitleBarStyle:   mygo.TitleBarHidden,
+			TitleBarHeight:  44,
+			Content:         mui.View(uninstallUI.View),
+		})
+		win.SetWindowButtonsTheme(mygo.ThemeDark)
+		if iconPNG := ui.WindowIconPNG(); len(iconPNG) > 0 {
+			_ = win.SetIcon(iconPNG)
+		}
+		uninstallUI.Win = win
+	})
+
+	if err := mygo.App.Run(); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func runSetupWizard(existingRecord *appinstall.InstallRecord) {
+	var lockMu sync.Mutex
+	releaseSetupLock, ok := acquireSetupSingleInstance(ui.SetupWindowTitle)
+	if !ok {
+		os.Exit(0)
+	}
+	releaseCurrentSetupLock := func() {
+		lockMu.Lock()
+		defer lockMu.Unlock()
+		if releaseSetupLock != nil {
+			releaseSetupLock()
+			releaseSetupLock = nil
+		}
+	}
+	defer releaseCurrentSetupLock()
+
+	setupUI := ui.NewSetupApp(ui.SetupAppOptions{
+		AppVersion:       ui.AppVersion,
+		ExistingRecord:   existingRecord,
+		DefaultDir:       appinstall.DefaultInstallDir(),
+		RequestCloseApp:  func(timeout time.Duration) bool { return RequestRunningAppClose(ui.AppTitle, timeout) },
+		ReleaseSetupLock: releaseCurrentSetupLock,
+	})
+
+	mygo.App.WhenReady(func() {
+		win := mygo.NewWindow(mygo.WindowOptions{
+			Title:           ui.SetupWindowTitle,
+			Width:           520,
+			Height:          380,
+			DisableResize:   true,
+			DisableMaximize: true,
+			BackgroundColor: "#19191F",
+			TitleBarStyle:   mygo.TitleBarHidden,
+			TitleBarHeight:  44,
+			Content:         mui.View(setupUI.View),
+		})
+		win.SetWindowButtonsTheme(mygo.ThemeDark)
+		if iconPNG := ui.WindowIconPNG(); len(iconPNG) > 0 {
+			_ = win.SetIcon(iconPNG)
+		}
+		setupUI.Win = win
+	})
+
+	if err := mygo.App.Run(); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func runMainManager(devCfg devsource.Config, selfExe string, afterInstall, afterUpdate bool, updatedFrom, cleanupExe string) {
+	var lockMu sync.Mutex
+	releaseLock, ok := acquireSingleInstanceWithHandoff(ui.AppTitle, afterUpdate || afterInstall)
 	if !ok {
 		os.Exit(0)
 	}
@@ -61,7 +228,9 @@ func main() {
 	}
 	defer releaseCurrentLock()
 
-	devCfg := devsource.Load()
+	go appinstall.EnsureInstallRecordIfDefault(selfExe, ui.AppVersion)
+	go appinstall.CleanupAfterStartup(cleanupExe)
+
 	payload := psdeploy.PayloadSource{
 		ZipBytes: embeddedPluginZip(),
 	}
@@ -72,6 +241,9 @@ func main() {
 	app := ui.NewApp(devCfg, payload, false)
 	app.ReleaseSingleInstance = releaseCurrentLock
 	app.ReacquireSingleInstance = reacquireCurrentLock
+	if afterUpdate {
+		app.SetPostUpdateState(updatedFrom)
+	}
 
 	mygo.App.WhenReady(func() {
 		win := mygo.NewWindow(mygo.WindowOptions{

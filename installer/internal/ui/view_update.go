@@ -14,12 +14,35 @@ import (
 	"github.com/henjicc/henji-ai-ps/installer/internal/updater"
 )
 
+const (
+	AboutAuthorName  = "痕继痕迹 (henjicc)"
+	AboutLicenseName = "GPL-3.0"
+	AboutProductURL  = updater.SiteBaseURL + "/"
+	AboutAuthorURL   = "https://www.henjihenji.com/"
+	AboutGitHubURL   = "https://github.com/henjicc/henji-ai-ps"
+	AboutBilibiliURL = "https://space.bilibili.com/39337803"
+)
+
+func (a *App) openExternalURL(c *mui.Context, u string) {
+	if a.openURL != nil {
+		a.openURL(u)
+		return
+	}
+	if c != nil {
+		c.OpenURL(u)
+	}
+}
+
 func (a *App) scheduleSilentUpdateCheck(c *mui.Context) {
 	if c == nil {
 		return
 	}
+	delay := 5 * time.Second
+	if a.AfterUpdate {
+		delay = 300 * time.Millisecond
+	}
 	go func() {
-		time.Sleep(5 * time.Second)
+		time.Sleep(delay)
 		c.Post(func() {
 			a.runUpdateCheck(c, true)
 		})
@@ -39,14 +62,27 @@ func (a *App) runUpdateCheck(c *mui.Context, silent bool) {
 		installedNodeVer = inst.HenjiccVersion
 	}
 
+	checkPluginFn := a.checkPluginUpdate
+	if checkPluginFn == nil {
+		checkPluginFn = func(ctx context.Context, currentVersion string) (*updater.CheckResult, error) {
+			return updater.CheckPluginUpdate(ctx, currentVersion, "", nil)
+		}
+	}
+	checkNodeFn := a.checkNodeUpdate
+	if checkNodeFn == nil {
+		checkNodeFn = func(ctx context.Context, installedVersion string) (*updater.CheckResult, error) {
+			return updater.CheckNodeUpdate(ctx, installedVersion, nil)
+		}
+	}
+
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 		defer cancel()
 
-		pluginRes, pluginErr := updater.CheckPluginUpdate(ctx, AppVersion, "", nil)
+		pluginRes, pluginErr := checkPluginFn(ctx, AppVersion)
 		var nodeRes *updater.CheckResult
 		if installedNodeVer != "" {
-			nodeRes, _ = updater.CheckNodeUpdate(ctx, installedNodeVer, nil)
+			nodeRes, _ = checkNodeFn(ctx, installedNodeVer)
 		}
 
 		c.Post(func() {
@@ -84,7 +120,7 @@ func (a *App) runDownloadAndLaunchUpdate(c *mui.Context) {
 	a.UpdateDownloading.Set(true)
 	a.UpdateProgressPct.Set(0)
 	a.UpdateError.Set("")
-	a.UpdateStatusText.Set("正在下载新版安装器…")
+	a.UpdateStatusText.Set("正在下载更新…")
 
 	go func() {
 		cacheRoot, err := os.UserCacheDir()
@@ -103,12 +139,12 @@ func (a *App) runDownloadAndLaunchUpdate(c *mui.Context) {
 					a.UpdateStatusText.Set("正在校验完整性…")
 				case "ready":
 					a.UpdateProgressPct.Set(100)
-					a.UpdateStatusText.Set("校验通过，准备启动…")
+					a.UpdateStatusText.Set("正在应用更新并自动重启…")
 				default:
 					if p.TotalBytes > 0 {
 						pct := int(p.BytesDone * 100 / p.TotalBytes)
 						a.UpdateProgressPct.Set(pct)
-						a.UpdateStatusText.Set(fmt.Sprintf("正在下载… %d%%", pct))
+						a.UpdateStatusText.Set(fmt.Sprintf("正在下载更新… %d%%", pct))
 					}
 				}
 			})
@@ -136,13 +172,27 @@ func (a *App) runDownloadAndLaunchUpdate(c *mui.Context) {
 			time.Sleep(250 * time.Millisecond)
 		}
 
-		// Release the single-instance mutex BEFORE launching the new EXE so the new process
-		// never collides with this process's lock and exits immediately.
+		selfExe, err := os.Executable()
+		if err != nil || strings.TrimSpace(selfExe) == "" {
+			c.Post(func() {
+				a.UpdateDownloading.Set(false)
+				a.UpdateStatusText.Set("")
+				a.UpdateError.Set("无法定位当前程序路径，请重试")
+			})
+			return
+		}
+
+		c.Post(func() {
+			a.UpdateStatusText.Set("正在应用更新并自动重启…")
+		})
+
+		// Release AppMutex BEFORE spawning the headless OTA applier so the relaunched
+		// updated process never collides with this process's single-instance lock.
 		if a.ReleaseSingleInstance != nil {
 			a.ReleaseSingleInstance()
 		}
 
-		if err := updater.VerifyAndLaunchInstaller(downloadedPath, asset.SHA256); err != nil {
+		if err := updater.VerifyAndLaunchOTAUpdate(downloadedPath, asset.SHA256, selfExe, AppVersion); err != nil {
 			if a.ReacquireSingleInstance != nil {
 				a.ReacquireSingleInstance()
 			}
@@ -156,7 +206,7 @@ func (a *App) runDownloadAndLaunchUpdate(c *mui.Context) {
 
 		c.Post(func() {
 			a.UpdateDownloading.Set(false)
-			a.UpdateStatusText.Set("已启动新版安装器")
+			a.UpdateStatusText.Set("正在应用更新并自动重启…")
 			os.Exit(0)
 		})
 	}()
@@ -170,25 +220,50 @@ func (a *App) renderUpdateDialog(c *mui.Context) {
 		)
 
 		mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
-			mui.Text("版本与更新").Style(StTitle)
+			mui.Text("关于与更新").Style(StTitle)
 			mui.Button("关闭").Style(StBtnSecondary).Disabled(a.UpdateDownloading).OnClick(func() {
 				a.UpdateDialogOpen.Set(false)
 			})
 		})
 
-		mui.Column().Style(StSubCard, s.Gap(8)).Children(func() {
-			mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
-				mui.Text("当前安装器版本").Style(StMuted)
-				mui.Text("v" + AppVersion).Style(StBody)
+		// Compact brand & author metadata card
+		mui.Column().Style(StSubCard, s.Padding(12, 14), s.Gap(10)).Children(func() {
+			mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(10)).Children(func() {
+				if svgBrandTile != nil {
+					mui.Image(svgBrandTile).Style(s.Width(28), s.Height(28))
+				}
+				mui.Column().Style(s.Grow(1), s.Width(0), s.Gap(2)).Children(func() {
+					mui.Text(AppTitle).Style(StSection, s.NoWrap(true))
+					mui.Text(fmt.Sprintf("v%s · %s · %s", AppVersion, AboutLicenseName, AboutAuthorName)).
+						Style(s.FontSize(11), s.TextColor(ColTextMuted), s.NoWrap(true))
+				})
 			})
 
+			mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
+				mui.Button("产品官网").Style(StAboutLinkBtn).OnClick(func() {
+					a.openExternalURL(c, AboutProductURL)
+				})
+				mui.Button("作者主页").Style(StAboutLinkBtn).OnClick(func() {
+					a.openExternalURL(c, AboutAuthorURL)
+				})
+				mui.Button("GitHub").Style(StAboutLinkBtn).OnClick(func() {
+					a.openExternalURL(c, AboutGitHubURL)
+				})
+				mui.Button("B站").Style(StAboutLinkBtn).OnClick(func() {
+					a.openExternalURL(c, AboutBilibiliURL)
+				})
+			})
+		})
+
+		// Update status, release notes, node update notice, progress bar & error state
+		mui.Column().Style(StSubCard, s.Gap(8)).Children(func() {
 			mui.Dynamic(func() {
 				res := a.PluginUpdate.Get()
 				if res == nil {
 					if a.UpdateChecking.Get() {
 						mui.Text("正在检查更新…").Style(StMeta)
-					} else {
-						mui.Text("点击下方按钮检查最新版本").Style(StMeta)
+					} else if a.UpdateError.Get() == "" {
+						mui.Text("点击下方「检查更新」获取最新版本").Style(StMeta)
 					}
 					return
 				}
@@ -238,8 +313,19 @@ func (a *App) renderUpdateDialog(c *mui.Context) {
 			})
 
 			mui.Dynamic(func() {
+				downloading := a.UpdateDownloading.Get()
+				pct := a.UpdateProgressPct.Get()
 				if st := a.UpdateStatusText.Get(); st != "" {
 					mui.Text(st).Style(StBody)
+				}
+				if downloading {
+					progress := float64(pct) / 100.0
+					if progress < 0 {
+						progress = 0
+					} else if progress > 1 {
+						progress = 1
+					}
+					mui.ProgressBar(progress).Style(s.Width(s.Fill), s.Height(4))
 				}
 				if errText := a.UpdateError.Get(); errText != "" {
 					mui.Text(errText).Style(s.FontSize(11), s.TextColor(ColDangerText))
@@ -248,21 +334,19 @@ func (a *App) renderUpdateDialog(c *mui.Context) {
 		})
 
 		mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
-			mui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
-				mui.Button("访问官网").Style(StBtnSecondary).OnClick(func() {
-					c.OpenURL(updater.SiteBaseURL + "/")
-				})
-				mui.Button("重新引导").Style(StBtnGhost).
-					Tooltip("从头重新体验安装器新手引导流程").
-					OnClick(func() { a.replayOnboarding() })
-			})
+			mui.Button("重新引导").Style(StBtnGhost).
+				Tooltip("从头重新体验安装器新手引导流程").
+				OnClick(func() { a.replayOnboarding() })
 
 			mui.Row().Style(s.Gap(8)).Children(func() {
 				mui.Button(func() string {
 					if a.UpdateChecking.Get() {
 						return "检查中…"
 					}
-					return "重新检查"
+					if a.PluginUpdate.Get() != nil {
+						return "重新检查"
+					}
+					return "检查更新"
 				}).Style(StBtnSecondary).
 					Disabled(func() bool { return a.UpdateChecking.Get() || a.UpdateDownloading.Get() }).
 					OnClick(func() { a.runUpdateCheck(c, false) })
@@ -277,13 +361,13 @@ func (a *App) renderUpdateDialog(c *mui.Context) {
 							if a.UpdateDownloading.Get() {
 								return fmt.Sprintf("下载中 %d%%", a.UpdateProgressPct.Get())
 							}
-							return "下载并更新"
+							return "立即更新"
 						}).Style(StBtnPrimary).
 							Disabled(a.UpdateDownloading).
 							OnClick(func() { a.runDownloadAndLaunchUpdate(c) })
 					} else {
 						mui.PrimaryButton("前往下载").Style(StBtnPrimary).OnClick(func() {
-							c.OpenURL(updater.SiteBaseURL + "/#download")
+							a.openExternalURL(c, updater.SiteBaseURL+"/#download")
 						})
 					}
 				})

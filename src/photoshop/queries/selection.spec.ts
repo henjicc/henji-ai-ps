@@ -76,6 +76,10 @@ vi.mock("../host", () => ({
   imaging: mocks.imaging,
 }));
 
+import {
+  clearDiagnostics,
+  getDiagnosticEntries,
+} from "../../infrastructure/diagnostics/ring-buffer";
 import { setSelection } from "../commands/selection";
 import {
   getSelectionBounds,
@@ -85,6 +89,7 @@ import {
 
 describe("selection document identity", () => {
   beforeEach(() => {
+    clearDiagnostics();
     mocks.app.documents = [mocks.targetDocument, mocks.otherDocument];
     mocks.app.activeDocument = mocks.otherDocument;
     mocks.targetDocument.layers = [{ isBackgroundLayer: true }];
@@ -264,12 +269,13 @@ describe("selection document identity", () => {
       trimmed[i * 3 + 1] = 40;
       trimmed[i * 3 + 2] = 220;
     }
+    const getData = vi.fn(async () => trimmed);
     mocks.imaging.getPixels!.mockResolvedValueOnce({
       imageData: {
         width: 20,
         height: 20,
         components: 3,
-        getData: vi.fn(async () => trimmed),
+        getData,
         dispose,
       },
       sourceBounds: { left: 20, top: 20, right: 40, bottom: 40 },
@@ -285,6 +291,8 @@ describe("selection document identity", () => {
     );
 
     expect(capture.base64).toMatch(/^data:image\/jpeg;base64,/);
+    expect(mocks.imaging.getPixels!.mock.calls[0][0]).not.toHaveProperty("targetSize");
+    expect(getData).toHaveBeenCalledWith({ chunky: true, fullRange: true });
     const ref = capture.registrationReference!;
     expect(ref.width).toBe(40);
     expect(ref.height).toBe(40);
@@ -347,8 +355,59 @@ describe("selection document identity", () => {
     expect(mocks.hostControl.resumeHistory).toHaveBeenCalledWith(101, false);
   });
 
-  it("falls back to legacy crop when Imaging API throws on an unsupported mode and survives mergeVisible unavailable error", async () => {
-    mocks.imaging.getPixels!.mockRejectedValueOnce(
+  it("retries without targetSize and at native 16-bit depth before falling back to legacy crop", async () => {
+    const dispose = vi.fn(async () => {});
+    const pixels16 = new Uint16Array(80 * 40 * 3);
+    for (let i = 0; i < 80 * 40; i += 1) {
+      pixels16[i * 3] = 65535;
+      pixels16[i * 3 + 1] = 32768;
+      pixels16[i * 3 + 2] = 0;
+    }
+    const getData = vi.fn(async (opts?: { chunky?: boolean; fullRange?: boolean }) =>
+      opts?.fullRange ? pixels16 : new Uint16Array(80 * 40 * 3).fill(16384),
+    );
+    mocks.imaging.getPixels!
+      .mockRejectedValueOnce(new Error("(-32005) targetSize rejected"))
+      .mockRejectedValueOnce(new Error("(-32005) componentSize:8 rejected"))
+      .mockResolvedValueOnce({
+        imageData: {
+          width: 80,
+          height: 40,
+          components: 3,
+          getData,
+          dispose,
+        },
+        sourceBounds: { left: 10, top: 20, right: 90, bottom: 60 },
+        level: 0,
+      });
+
+    const capture = await getSelectionCapture(
+      40,
+      1024,
+      42,
+      { width: 800, height: 600 },
+      { left: 10, top: 20, right: 90, bottom: 60, width: 80, height: 40 },
+    );
+
+    expect(capture.base64).toMatch(/^data:image\/jpeg;base64,/);
+    expect([
+      capture.registrationReference!.data[0],
+      capture.registrationReference!.data[1],
+      capture.registrationReference!.data[2],
+    ]).toEqual([255, 128, 0]);
+    expect(mocks.imaging.getPixels).toHaveBeenCalledTimes(3);
+    expect(mocks.imaging.getPixels!.mock.calls[1][0]).not.toHaveProperty("targetSize");
+    expect(mocks.imaging.getPixels!.mock.calls[2][0]).not.toHaveProperty("componentSize");
+    expect(mocks.targetDocument.crop).not.toHaveBeenCalled();
+    expect(
+      getDiagnosticEntries().some(
+        (entry) => entry.event === "selection_imaging_fallback",
+      ),
+    ).toBe(false);
+  });
+
+  it("falls back to legacy crop and logs selection_imaging_fallback when all Imaging API tiers reject and survives mergeVisible unavailable error", async () => {
+    mocks.imaging.getPixels!.mockRejectedValue(
       new Error("Unsupported color mode CMYK"),
     );
     mocks.targetDocument.layers = [
@@ -376,5 +435,10 @@ describe("selection document identity", () => {
     const capture = await getSelectionCapture(undefined, 1024, 42);
     expect(capture.base64).toMatch(/^data:image\/jpeg;base64,/);
     expect(mocks.targetDocument.flatten).toHaveBeenCalledOnce();
+    const fallbackEvents = getDiagnosticEntries().filter(
+      (entry) => entry.event === "selection_imaging_fallback",
+    );
+    expect(fallbackEvents).toHaveLength(1);
+    expect(fallbackEvents[0].detail?.error).toBeDefined();
   });
 });

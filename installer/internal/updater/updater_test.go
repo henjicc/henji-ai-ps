@@ -360,3 +360,41 @@ func TestCheckNodeUpdateRequiresValidZipAsset(t *testing.T) {
 		t.Fatalf("expected HasUpdate=true with zip asset for 0.1.1, got %+v", res)
 	}
 }
+
+func TestVerifyAndLaunchOTAUpdateValidationAndArgs(t *testing.T) {
+	dir := t.TempDir()
+	fakeExe := filepath.Join(dir, "HenjiAI-PS_0.2.0_windows-x64-installer.exe")
+	content := []byte("ota-payload-bytes")
+	if err := os.WriteFile(fakeExe, content, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(content)
+	goodSHA := hex.EncodeToString(sum[:])
+
+	// Wrong SHA-256 must fail before spawning anything.
+	if err := VerifyAndLaunchOTAUpdate(fakeExe, "0000000000000000000000000000000000000000000000000000000000000000", filepath.Join(dir, "HenjiAI-PS.exe"), "0.1.0"); err == nil {
+		t.Fatal("expected SHA-256 mismatch to be rejected before launch")
+	}
+
+	// Empty targetExe must fail even when SHA matches.
+	if err := VerifyAndLaunchOTAUpdate(fakeExe, goodSHA, "   ", "0.1.0"); err == nil {
+		t.Fatal("expected empty targetExe to be rejected before launch")
+	}
+
+	// Verify exact headless CLI args constructed for OTA handoff.
+	args := buildOTAUpdateArgs(`C:\Users\Demo\AppData\Local\HenjiAI-PS\HenjiAI-PS.exe`, 4242, "0.1.0")
+	want := []string{
+		"--apply-ota-update",
+		"--target", `C:\Users\Demo\AppData\Local\HenjiAI-PS\HenjiAI-PS.exe`,
+		"--parent-pid", "4242",
+		"--from-version", "0.1.0",
+	}
+	if len(args) != len(want) {
+		t.Fatalf("args len = %d, want %d: %v", len(args), len(want), args)
+	}
+	for i := range want {
+		if args[i] != want[i] {
+			t.Fatalf("args[%d] = %q, want %q", i, args[i], want[i])
+		}
+	}
+}

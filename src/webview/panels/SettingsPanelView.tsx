@@ -44,6 +44,22 @@ import {
 } from "../components/ui";
 import { ComfyPreflightCard } from "../components/ComfyPreflightCard";
 
+const ABOUT_EXTERNAL_LINKS = [
+  { labelKey: "about_link_homepage", url: "https://www.henjihenji.com/" },
+  {
+    labelKey: "about_link_github",
+    url: "https://github.com/henjicc/henji-ai-ps",
+  },
+  {
+    labelKey: "about_link_bilibili",
+    url: "https://space.bilibili.com/39337803",
+  },
+] as const;
+
+function openExternalUrl(url: string): void {
+  void rpc("app.openExternal", { url });
+}
+
 const LLM_PROVIDER_RECOMMEND_ORDER: readonly string[] = [
   "deepseek",
   "google-ai-studio",
@@ -2189,9 +2205,7 @@ export function SettingsPanelView({
                   variant="secondary"
                   size="sm"
                   onClick={() =>
-                    void rpc("app.openExternal", {
-                      url: "https://henjihenji.com/t/henji-ai-ps/",
-                    })
+                    openExternalUrl("https://henjihenji.com/t/henji-ai-ps/")
                   }
                 >
                   {t("update_btn_website")}
@@ -2330,6 +2344,54 @@ export function SettingsPanelView({
                 {updateFeedback.text}
               </div>
             )}
+
+            <div
+              className="ps-status-row"
+              style={{
+                borderTop: "1px solid var(--ps-divider)",
+                paddingTop: "8px",
+              }}
+            >
+              <span className="ps-hint">{t("about_author_license")}</span>
+              <span
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  flexWrap: "wrap",
+                  gap: "5px",
+                }}
+              >
+                {ABOUT_EXTERNAL_LINKS.map((item, index) => (
+                  <span
+                    key={item.labelKey}
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: "5px",
+                    }}
+                  >
+                    {index > 0 && (
+                      <span
+                        aria-hidden="true"
+                        style={{
+                          color: "var(--ps-text-subtle)",
+                          opacity: 0.6,
+                        }}
+                      >
+                        ·
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      className="ps-inspector-link"
+                      onClick={() => openExternalUrl(item.url)}
+                    >
+                      {t(item.labelKey)}
+                    </button>
+                  </span>
+                ))}
+              </span>
+            </div>
           </div>
         </div>
       )}

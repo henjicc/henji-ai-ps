@@ -35,7 +35,13 @@ type SlotMatchResult struct {
 
 // IndexLocalModels scans ComfyUI's `models/` and `extra_model_paths.yaml` into a per-category weight index.
 func IndexLocalModels(comfyModelsDir, extraPathsFile string) map[string][]LocalWeight {
-	rootsByCat := comfyext.ResolveAllModelRoots(comfyModelsDir, extraPathsFile)
+	return IndexLocalModelsWithExtra(comfyModelsDir, extraPathsFile, nil)
+}
+
+// IndexLocalModelsWithExtra scans ComfyUI's `models/`, `extra_model_paths.yaml`, and
+// additional model roots (such as Comfy Desktop 2.0 shared model directories) into a per-category weight index.
+func IndexLocalModelsWithExtra(comfyModelsDir, extraPathsFile string, extraModelDirs []string) map[string][]LocalWeight {
+	rootsByCat := comfyext.ResolveAllModelRootsWithExtra(comfyModelsDir, extraPathsFile, extraModelDirs)
 	index := make(map[string][]LocalWeight)
 
 	for cat, dirs := range rootsByCat {

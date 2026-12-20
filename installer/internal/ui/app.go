@@ -31,7 +31,7 @@ const (
 )
 
 // AppVersion defaults to the repository version and can be overridden via -ldflags on release builds.
-var AppVersion = "1.0.1"
+var AppVersion = "0.1.1"
 
 type DownloadItem struct {
 	ID           string
@@ -81,18 +81,20 @@ type App struct {
 	PsBusy          *mui.Signal[bool]
 	PsStatusMessage *mui.Signal[string]
 	PsInstallDone   *mui.Signal[bool]
+	PsRestartNotice *mui.Signal[string]
 	UninstallOpen   *mui.Signal[bool]
 	UninstallTarget *mui.Signal[psdetect.PSInstance]
 
 	// Module B: ComfyUI Connection & Extension
-	ComfyInstance     *mui.Signal[*comfydetect.ComfyInstance]
-	ComfyEndpoint     *mui.Signal[string]
-	ComfyLauncherPick *mui.Signal[string]
-	ComfyMountedDirs  *mui.Signal[[]comfyext.MountedModelDir]
-	ComfyBusy         *mui.Signal[bool]
-	ComfyLaunching    *mui.Signal[bool]
-	ComfyStatusMsg    *mui.Signal[string]
-	AllowOverwriteGit *mui.Signal[bool]
+	ComfyInstance      *mui.Signal[*comfydetect.ComfyInstance]
+	ComfyEndpoint      *mui.Signal[string]
+	ComfyLauncherPick  *mui.Signal[string]
+	ComfyMountedDirs   *mui.Signal[[]comfyext.MountedModelDir]
+	ComfyBusy          *mui.Signal[bool]
+	ComfyLaunching     *mui.Signal[bool]
+	ComfyStatusMsg     *mui.Signal[string]
+	ComfyRestartNotice *mui.Signal[string]
+	AllowOverwriteGit  *mui.Signal[bool]
 
 	// Module C: Workflows & Model Manager
 	ManifestData      manifest.Manifest
@@ -111,20 +113,29 @@ type App struct {
 	SyncConflictMatches *mui.Signal[[]matcher.SlotMatchResult]
 
 	// Updater state (signed manifest via domestic domain + mirror fallback)
-	PluginUpdate      *mui.Signal[*updater.CheckResult]
-	NodeUpdate        *mui.Signal[*updater.CheckResult]
-	UpdateDialogOpen  *mui.Signal[bool]
-	UpdateChecking    *mui.Signal[bool]
-	UpdateDownloading *mui.Signal[bool]
-	UpdateProgressPct *mui.Signal[int]
-	UpdateStatusText  *mui.Signal[string]
-	UpdateError       *mui.Signal[string]
+	AfterUpdate          bool
+	UpdatedFrom          string
+	PostUpdateBannerOpen *mui.Signal[bool]
+	PluginUpdate         *mui.Signal[*updater.CheckResult]
+	NodeUpdate           *mui.Signal[*updater.CheckResult]
+	UpdateDialogOpen     *mui.Signal[bool]
+	UpdateChecking       *mui.Signal[bool]
+	UpdateDownloading    *mui.Signal[bool]
+	UpdateProgressPct    *mui.Signal[int]
+	UpdateStatusText     *mui.Signal[string]
+	UpdateError          *mui.Signal[string]
 
-	customPSDirs     []string
-	discoverPS       func() []psdetect.PSInstance
-	inspectPreflight func() psdetect.PreflightEnv
-	discoverComfy    func(string) []comfydetect.ComfyInstance
-	inspectComfy     func(rootDir, explicitEndpoint, preferredLauncher string) comfydetect.ComfyInstance
+	customPSDirs      []string
+	discoverPS        func() []psdetect.PSInstance
+	inspectPreflight  func() psdetect.PreflightEnv
+	executePSPlan     func(plan psdeploy.OpPlan, payload psdeploy.PayloadSource, requireAdmin bool) ([]psdeploy.OpResult, error)
+	openFolder        func(dir string) error
+	openURL           func(url string)
+	discoverComfy     func(string) []comfydetect.ComfyInstance
+	inspectComfy      func(rootDir, explicitEndpoint, preferredLauncher string) comfydetect.ComfyInstance
+	downloadModel     func(ctx context.Context, req downloader.Request) error
+	checkPluginUpdate func(ctx context.Context, currentVersion string) (*updater.CheckResult, error)
+	checkNodeUpdate   func(ctx context.Context, installedVersion string) (*updater.CheckResult, error)
 
 	skipAutoScan     bool
 	silentUpdateOnce sync.Once
@@ -175,35 +186,38 @@ func NewApp(devCfg devsource.Config, payload psdeploy.PayloadSource, skipAutoSca
 		PsInstances:       mui.NewSignalFunc[[]psdetect.PSInstance](nil, nil),
 		PsPreflight:       mui.NewSignal(psdetect.PreflightEnv{WebView2Available: true}),
 		CleanCcx:          mui.NewSignal(true),
-		PsBusy:            mui.NewSignal(false),
-		PsStatusMessage:   mui.NewSignal(""),
-		PsInstallDone:     mui.NewSignal(false),
-		UninstallOpen:     mui.NewSignal(false),
-		UninstallTarget:   mui.NewSignal(psdetect.PSInstance{}),
-		ComfyInstance:     mui.NewSignalFunc[*comfydetect.ComfyInstance](nil, nil),
-		ComfyEndpoint:     mui.NewSignal(comfydetect.DefaultEndpoint),
-		ComfyLauncherPick: mui.NewSignal(""),
-		ComfyMountedDirs:  mui.NewSignalFunc[[]comfyext.MountedModelDir](nil, nil),
-		ComfyBusy:         mui.NewSignal(false),
-		ComfyLaunching:    mui.NewSignal(false),
-		ComfyStatusMsg:    mui.NewSignal(""),
-		AllowOverwriteGit: mui.NewSignal(false),
-		ManifestData:      m,
-		MirrorChoice:      mui.NewSignal(mirrorLabels[0]),
-		SelectedWfID:      mui.NewSignal(firstWfID),
-		SlotMatches:       mui.NewSignalFunc[[]matcher.SlotMatchResult](nil, nil),
-		WorkflowReadiness: mui.NewSignalFunc[map[string]WorkflowReadiness](map[string]WorkflowReadiness{}, nil),
-		PublishedWfs:      mui.NewSignalFunc[map[string]bool](map[string]bool{}, nil),
-		LocalWfStatus:     mui.NewSignalFunc[map[string]bridge.LocalWorkflowStatus](map[string]bridge.LocalWorkflowStatus{}, nil),
-		FuzzyConfirmed:      prefs.ConfirmedModelsCopy(),
-		FuzzyDraft:          map[string]*mui.Signal[string]{},
-		ModelsBusy:          mui.NewSignal(false),
-		Downloads:           mui.NewSignalFunc[[]DownloadItem](nil, nil),
-		SyncConflictOpen:    mui.NewSignal(false),
-		SyncConflictWf:      mui.NewSignalFunc[manifest.WorkflowSpec](manifest.WorkflowSpec{}, nil),
-		SyncConflictMatches: mui.NewSignalFunc[[]matcher.SlotMatchResult](nil, nil),
-		PluginUpdate:      mui.NewSignal[*updater.CheckResult](nil),
-		NodeUpdate:        mui.NewSignal[*updater.CheckResult](nil),
+		PsBusy:               mui.NewSignal(false),
+		PsStatusMessage:      mui.NewSignal(""),
+		PsInstallDone:        mui.NewSignal(false),
+		PsRestartNotice:      mui.NewSignal(""),
+		UninstallOpen:        mui.NewSignal(false),
+		UninstallTarget:      mui.NewSignal(psdetect.PSInstance{}),
+		ComfyInstance:        mui.NewSignalFunc[*comfydetect.ComfyInstance](nil, nil),
+		ComfyEndpoint:        mui.NewSignal(comfydetect.DefaultEndpoint),
+		ComfyLauncherPick:    mui.NewSignal(""),
+		ComfyMountedDirs:     mui.NewSignalFunc[[]comfyext.MountedModelDir](nil, nil),
+		ComfyBusy:            mui.NewSignal(false),
+		ComfyLaunching:       mui.NewSignal(false),
+		ComfyStatusMsg:       mui.NewSignal(""),
+		ComfyRestartNotice:   mui.NewSignal(""),
+		AllowOverwriteGit:    mui.NewSignal(false),
+		ManifestData:         m,
+		MirrorChoice:         mui.NewSignal(mirrorLabels[0]),
+		SelectedWfID:         mui.NewSignal(firstWfID),
+		SlotMatches:          mui.NewSignalFunc[[]matcher.SlotMatchResult](nil, nil),
+		WorkflowReadiness:    mui.NewSignalFunc[map[string]WorkflowReadiness](map[string]WorkflowReadiness{}, nil),
+		PublishedWfs:         mui.NewSignalFunc[map[string]bool](map[string]bool{}, nil),
+		LocalWfStatus:        mui.NewSignalFunc[map[string]bridge.LocalWorkflowStatus](map[string]bridge.LocalWorkflowStatus{}, nil),
+		FuzzyConfirmed:       prefs.ConfirmedModelsCopy(),
+		FuzzyDraft:           map[string]*mui.Signal[string]{},
+		ModelsBusy:           mui.NewSignal(false),
+		Downloads:            mui.NewSignalFunc[[]DownloadItem](nil, nil),
+		SyncConflictOpen:     mui.NewSignal(false),
+		SyncConflictWf:       mui.NewSignalFunc[manifest.WorkflowSpec](manifest.WorkflowSpec{}, nil),
+		SyncConflictMatches:  mui.NewSignalFunc[[]matcher.SlotMatchResult](nil, nil),
+		PostUpdateBannerOpen: mui.NewSignal(false),
+		PluginUpdate:         mui.NewSignal[*updater.CheckResult](nil),
+		NodeUpdate:           mui.NewSignal[*updater.CheckResult](nil),
 		UpdateDialogOpen:  mui.NewSignal(false),
 		UpdateChecking:    mui.NewSignal(false),
 		UpdateDownloading: mui.NewSignal(false),
@@ -221,6 +235,118 @@ func NewApp(devCfg devsource.Config, payload psdeploy.PayloadSource, skipAutoSca
 		app.RefreshWorkflowMatches()
 	}
 	return app
+}
+
+// BuildRestartNotice builds a precise single-component or combined post-update restart notice.
+// Updating only PS never mentions ComfyUI; updating only ComfyUI-Henjicc never mentions Photoshop.
+func BuildRestartNotice(psUpdated, psRunning, comfyUpdated, comfyRunning bool) string {
+	switch {
+	case psUpdated && comfyUpdated:
+		switch {
+		case psRunning && comfyRunning:
+			return "PS 插件与 ComfyUI-Henjicc 节点已更新，请分别重启 Photoshop 与 ComfyUI 使新版生效"
+		case psRunning && !comfyRunning:
+			return "PS 插件与 ComfyUI-Henjicc 节点已更新，请重启 Photoshop，启动 ComfyUI 即可生效"
+		case !psRunning && comfyRunning:
+			return "PS 插件与 ComfyUI-Henjicc 节点已更新，请重启 ComfyUI，启动 Photoshop 即可生效"
+		default:
+			return "PS 插件与 ComfyUI-Henjicc 节点已就绪，启动 Photoshop 与 ComfyUI 即可使用"
+		}
+	case psUpdated:
+		if psRunning {
+			return "PS 插件已更新，请重启 Photoshop 使新版生效（增效工具 → 痕迹AI）"
+		}
+		return "PS 插件已就绪，启动 Photoshop 即可使用（增效工具 → 痕迹AI）"
+	case comfyUpdated:
+		if comfyRunning {
+			return "ComfyUI-Henjicc 节点已更新，请重启 ComfyUI 使新版生效"
+		}
+		return "ComfyUI-Henjicc 节点已部署，启动 ComfyUI 即可生效"
+	default:
+		return ""
+	}
+}
+
+// SetPostUpdateState marks that this launch arrived right after an in-place OTA update.
+func (a *App) SetPostUpdateState(fromVersion string) {
+	a.AfterUpdate = true
+	a.UpdatedFrom = strings.TrimSpace(fromVersion)
+	a.PostUpdateBannerOpen.Set(true)
+	a.OnboardingOpen.Set(false)
+}
+
+func (a *App) hasOutdatedPSPlugin() bool {
+	for _, inst := range a.PsInstances.Get() {
+		if isPSPluginOutdated(inst) {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *App) hasOutdatedComfyNode() bool {
+	inst := a.ComfyInstance.Get()
+	nodeUp := a.NodeUpdate.Get()
+	return inst != nil && inst.HenjiccInstalled && nodeUp != nil && nodeUp.HasUpdate
+}
+
+func (a *App) selectOutdatedPSInstances() {
+	list := append([]psdetect.PSInstance(nil), a.PsInstances.Peek()...)
+	changed := false
+	for i := range list {
+		if isPSPluginOutdated(list[i]) && !list[i].Selected {
+			list[i].Selected = true
+			changed = true
+		}
+	}
+	if changed {
+		a.PsInstances.Set(list)
+	}
+}
+
+func (a *App) renderPostUpdateBanner(c *mui.Context) {
+	mui.Show(func() bool {
+		return a.PostUpdateBannerOpen.Get()
+	}, func() {
+		mui.Row().Style(
+			s.Width(s.Fill),
+			s.Padding(7, 22),
+			s.Align(s.Center),
+			s.Justify(s.SpaceBetween),
+			s.Gap(10),
+			s.Background(ColCardSelected),
+			s.BorderWidth(0, 0, 1, 0),
+			s.BorderColor(ColCardSelBorder),
+		).Children(func() {
+			mui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
+				renderDot(ColSuccess)
+				mui.Text("已更新至 v" + AppVersion).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(ColText))
+			})
+			mui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
+				mui.Dynamic(func() {
+					if a.hasOutdatedPSPlugin() {
+						mui.Button("更新 PS 插件").
+							Style(StBtnSecondary, s.Height(24), s.Padding(0, 9), s.FontSize(11)).
+							OnClick(func() {
+								a.selectOutdatedPSInstances()
+								a.ActiveTab.Set("ps")
+							})
+					}
+					if a.hasOutdatedComfyNode() {
+						mui.Button("更新 ComfyUI 节点").
+							Style(StBtnSecondary, s.Height(24), s.Padding(0, 9), s.FontSize(11)).
+							OnClick(func() {
+								a.ActiveTab.Set("comfy")
+							})
+					}
+				})
+				mui.Button("×").
+					Style(StBtnGhost, s.Height(22), s.Padding(0, 6), s.FontSize(13)).
+					Tooltip("关闭提示").
+					OnClick(func() { a.PostUpdateBannerOpen.Set(false) })
+			})
+		})
+	})
 }
 
 func cleanPSDir(dir string) string {
@@ -318,17 +444,26 @@ func (a *App) collectCustomPSDirs(prevList []psdetect.PSInstance) []string {
 }
 
 func (a *App) RefreshPS() {
+	type prevPSState struct {
+		selected    bool
+		needsAction bool
+		kind        string
+	}
+
 	prevList := a.PsInstances.Peek()
-	prevSelectedByID := make(map[string]bool, len(prevList))
-	prevSelectedByDir := make(map[string]bool, len(prevList))
-	prevKindByDir := make(map[string]string, len(prevList))
+	prevByID := make(map[string]prevPSState, len(prevList))
+	prevByDir := make(map[string]prevPSState, len(prevList))
 	for _, prev := range prevList {
+		st := prevPSState{
+			selected:    prev.Selected,
+			needsAction: psNeedsInstallOrUpdate(prev),
+			kind:        prev.Kind,
+		}
 		if idKey := strings.ToLower(strings.TrimSpace(prev.ID)); idKey != "" {
-			prevSelectedByID[idKey] = prev.Selected
+			prevByID[idKey] = st
 		}
 		if dirKey := normalizePSPathKey(prev.InstallDir); dirKey != "" {
-			prevSelectedByDir[dirKey] = prev.Selected
-			prevKindByDir[dirKey] = prev.Kind
+			prevByDir[dirKey] = st
 		}
 	}
 
@@ -350,15 +485,26 @@ func (a *App) RefreshPS() {
 	applyPrevState := func(inst *psdetect.PSInstance) {
 		idKey := strings.ToLower(strings.TrimSpace(inst.ID))
 		dirKey := normalizePSPathKey(inst.InstallDir)
+		nowNeedsAction := psNeedsInstallOrUpdate(*inst)
+
+		prev, hasPrev := prevByID[idKey]
+		if !hasPrev && dirKey != "" {
+			prev, hasPrev = prevByDir[dirKey]
+		}
+
 		if !inst.Compatible {
 			inst.Selected = false
-		} else if sel, ok := prevSelectedByID[idKey]; ok {
-			inst.Selected = sel
-		} else if sel, ok := prevSelectedByDir[dirKey]; ok {
-			inst.Selected = sel
-		}
-		if prevKind := prevKindByDir[dirKey]; prevKind == "便携版 (PortableApps)" && inst.Kind == "绿色 / 自定义版" {
-			inst.Kind = prevKind
+		} else if hasPrev {
+			if prev.needsAction == nowNeedsAction {
+				inst.Selected = prev.selected && nowNeedsAction
+			} else {
+				inst.Selected = nowNeedsAction
+			}
+			if prev.kind == "便携版 (PortableApps)" && inst.Kind == "绿色 / 自定义版" {
+				inst.Kind = prev.kind
+			}
+		} else {
+			inst.Selected = nowNeedsAction
 		}
 	}
 
@@ -458,17 +604,22 @@ func (a *App) refreshComfyRoot(rootDir, explicitEndpoint, preferredLauncher stri
 }
 
 func (a *App) SetComfyInstance(inst *comfydetect.ComfyInstance, persist bool) {
+	prev := a.ComfyInstance.Peek()
+	if prev != nil && (inst == nil || !samePathFold(prev.RootDir, inst.RootDir)) {
+		a.ComfyRestartNotice.Set("")
+	}
 	a.ComfyInstance.Set(inst)
 	if inst != nil {
 		if inst.Endpoint != "" {
 			a.ComfyEndpoint.Set(inst.Endpoint)
 		}
 		a.ComfyLauncherPick.Set(launcherLabelForPath(inst.Launchers, inst.SelectedLauncher))
-		if dirs, err := comfyext.ListMountedModelDirs(inst.ExtraPathsFile); err == nil {
-			a.ComfyMountedDirs.Set(dirs)
-		} else {
-			a.ComfyMountedDirs.Set(nil)
+		dirs, err := comfyext.ListMountedModelDirs(inst.ExtraPathsFile)
+		if err != nil {
+			dirs = nil
 		}
+		dirs = comfyext.MergeReadOnlyModelDirs(dirs, inst.SharedModelsDirs, "桌面共享")
+		a.ComfyMountedDirs.Set(dirs)
 		a.PublishedWfs.Set(bridge.ListPublishedIDs(inst.WorkflowStoreDir))
 		if persist {
 			a.Prefs.ComfyRoot = inst.RootDir
@@ -510,7 +661,7 @@ func (a *App) RefreshWorkflowMatches() {
 	var localIndex map[string][]matcher.LocalWeight
 	inst := a.ComfyInstance.Peek()
 	if inst != nil {
-		localIndex = matcher.IndexLocalModels(inst.ModelsDir, inst.ExtraPathsFile)
+		localIndex = matcher.IndexLocalModelsWithExtra(inst.ModelsDir, inst.ExtraPathsFile, inst.SharedModelsDirs)
 		a.PublishedWfs.Set(bridge.ListPublishedIDs(inst.WorkflowStoreDir))
 	}
 
@@ -645,7 +796,7 @@ func (a *App) renderRail(c *mui.Context) {
 		// Navigation + Bottom utility
 		mui.Column().Style(s.Width(s.Fill), s.Grow(1), s.Height(0), s.Padding(12), s.Justify(s.SpaceBetween)).Children(func() {
 			mui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-				a.renderNavItem("ps", "Photoshop 插件", svgPS, func() (string, s.Color) {
+				a.renderNavItem("ps", "Photoshop 插件", svgPS, true, func() (string, s.Color) {
 					list := a.PsInstances.Get()
 					installed, compat := 0, 0
 					for _, inst := range list {
@@ -665,7 +816,7 @@ func (a *App) renderRail(c *mui.Context) {
 					return "", ColTextSubtle
 				})
 
-				a.renderNavItem("comfy", "ComfyUI 接入", svgComfy, func() (string, s.Color) {
+				a.renderNavItem("comfy", "ComfyUI 接入", svgComfy, false, func() (string, s.Color) {
 					inst := a.ComfyInstance.Get()
 					if inst == nil {
 						return "", ColTextSubtle
@@ -682,7 +833,7 @@ func (a *App) renderRail(c *mui.Context) {
 					return "待装", ColLink
 				})
 
-				a.renderNavItem("models", "工作流与模型", svgModels, func() (string, s.Color) {
+				a.renderNavItem("models", "工作流与模型", svgModels, false, func() (string, s.Color) {
 					dls := a.Downloads.Get()
 					for _, d := range dls {
 						if d.Status == downloader.StatusDownloading {
@@ -699,58 +850,75 @@ func (a *App) renderRail(c *mui.Context) {
 
 			// Calm bottom bar
 			mui.Column().Style(s.Width(s.Fill), s.Gap(8), s.Padding(12, 0, 0, 0), s.BorderWidth(1, 0, 0, 0), s.BorderColor(ColDivider)).Children(func() {
-				mui.Row().Style(
-					s.Width(s.Fill), s.Height(30), s.Padding(0, 10), s.Radius(6),
-					s.Background(ColCard), s.BorderWidth(1), s.BorderColor(ColBorder),
-					s.Align(s.Center), s.Justify(s.SpaceBetween), s.Cursor(s.CursorPointer),
-					s.Hover(s.Background(ColCardHover)),
-				).Tooltip("查看模型下载队列与断点续传").OnClick(func() {
-					a.QueueOpen.Set(true)
-				}).Children(func() {
-					mui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
-						mui.Icon(svgDownload).Style(s.Width(13), s.Height(13), s.TextColor(ColTextMuted))
-						mui.Text("下载队列").Style(StBody)
-					})
-					mui.Text(func() string {
-						dls := a.Downloads.Get()
-						for _, d := range dls {
-							if d.Status == downloader.StatusDownloading && d.TotalBytes > 0 {
-								return fmt.Sprintf("%d%%", int(d.BytesDone*100/d.TotalBytes))
+				mui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+					mui.Row().Style(StRailUtilCard).Tooltip("查看模型下载队列与断点续传").OnClick(func() {
+						a.QueueOpen.Set(true)
+					}).Children(func() {
+						mui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
+							mui.Icon(svgDownload).Style(s.Width(13), s.Height(13), s.TextColor(ColTextMuted))
+							mui.Text("下载队列").Style(StBody, s.NoWrap(true))
+						})
+						mui.Text(func() string {
+							dls := a.Downloads.Get()
+							for _, d := range dls {
+								if d.Status == downloader.StatusDownloading && d.TotalBytes > 0 {
+									return fmt.Sprintf("%d%%", int(d.BytesDone*100/d.TotalBytes))
+								}
 							}
+							return fmt.Sprintf("%d", len(dls))
+						}).Style(StMeta, s.NoWrap(true))
+					})
+
+					mui.Row().Style(s.Dynamic(func() s.Attr {
+						res := a.PluginUpdate.Get()
+						nodeRes := a.NodeUpdate.Get()
+						if (res != nil && res.HasUpdate) || (nodeRes != nil && nodeRes.HasUpdate) {
+							return StRailUtilCardHighlight
 						}
-						return fmt.Sprintf("%d", len(dls))
-					}).Style(StMeta)
+						return StRailUtilCard
+					})).Tooltip("查看版本信息、开源协议与检查更新").OnClick(func() {
+						a.UpdateDialogOpen.Set(true)
+						if a.PluginUpdate.Peek() == nil && !a.UpdateChecking.Peek() {
+							a.runUpdateCheck(c, false)
+						}
+					}).Children(func() {
+						mui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
+							if svgInfo != nil {
+								mui.Icon(svgInfo).Style(s.Width(13), s.Height(13), s.TextColor(func() s.Color {
+									res := a.PluginUpdate.Get()
+									nodeRes := a.NodeUpdate.Get()
+									if (res != nil && res.HasUpdate) || (nodeRes != nil && nodeRes.HasUpdate) {
+										return ColBrand
+									}
+									return ColTextMuted
+								}))
+							}
+							mui.Text("关于与更新").Style(StBody, s.NoWrap(true))
+						})
+						mui.Dynamic(func() {
+							res := a.PluginUpdate.Get()
+							nodeRes := a.NodeUpdate.Get()
+							if res != nil && res.HasUpdate {
+								mui.Row().Style(s.Align(s.Center), s.Gap(4)).Children(func() {
+									renderDot(ColBrand)
+									mui.Text("有新版").Style(s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(ColBrand), s.NoWrap(true))
+								})
+								return
+							}
+							if nodeRes != nil && nodeRes.HasUpdate {
+								mui.Row().Style(s.Align(s.Center), s.Gap(4)).Children(func() {
+									renderDot(ColBrand)
+									mui.Text("节点新版").Style(s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(ColBrand), s.NoWrap(true))
+								})
+								return
+							}
+							mui.Text("v" + AppVersion).Style(StMeta, s.NoWrap(true))
+						})
+					})
 				})
 
 				mui.Row().Style(s.Width(s.Fill), s.Padding(0, 4), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
-					mui.Row().Style(
-						s.Align(s.Center), s.Gap(5), s.Padding(2, 6), s.Radius(4),
-						s.Cursor(s.CursorPointer), s.Hover(s.Background(ColSubtleFill)),
-					).
-						Tooltip("点击检查软件与节点更新").
-						OnClick(func() {
-							a.UpdateDialogOpen.Set(true)
-							if a.PluginUpdate.Peek() == nil && !a.UpdateChecking.Peek() {
-								a.runUpdateCheck(c, false)
-							}
-						}).
-						Children(func() {
-							mui.Dynamic(func() {
-								res := a.PluginUpdate.Get()
-								nodeRes := a.NodeUpdate.Get()
-								if res != nil && res.HasUpdate {
-									renderDot(ColBrand)
-									mui.Text("v" + AppVersion + " · 有新版").Style(s.FontSize(11), s.TextColor(ColBrand))
-									return
-								}
-								if nodeRes != nil && nodeRes.HasUpdate {
-									renderDot(ColBrand)
-									mui.Text("v" + AppVersion + " · 节点有新版").Style(s.FontSize(11), s.TextColor(ColBrand))
-									return
-								}
-								mui.Text("v" + AppVersion).Style(StMeta)
-							})
-						})
+					mui.Text("痕继痕迹").Style(StMeta, s.Padding(2, 4))
 					mui.Row().Style(s.Align(s.Center), s.Gap(2)).Children(func() {
 						if a.DevCfg.Enabled {
 							mui.Row().Style(
@@ -819,7 +987,7 @@ func (a *App) renderDevSourceDialog(c *mui.Context) {
 	})
 }
 
-func (a *App) renderNavItem(id, title string, ic *mui.SVG, badgeFn func() (string, s.Color)) {
+func (a *App) renderNavItem(id, title string, ic *mui.SVG, multicolor bool, badgeFn func() (string, s.Color)) {
 	mui.Row().
 		Style(s.Dynamic(func() s.Attr {
 			if a.ActiveTab.Get() == id {
@@ -844,12 +1012,21 @@ func (a *App) renderNavItem(id, title string, ic *mui.SVG, badgeFn func() (strin
 		}).
 		Children(func() {
 			mui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
-				mui.Icon(ic).Style(s.Width(14), s.Height(14), s.TextColor(func() s.Color {
-					if a.ActiveTab.Get() == id {
-						return ColBrand
+				mui.Box().Style(s.Width(16), s.Height(16), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+					if ic == nil {
+						return
 					}
-					return ColTextMuted
-				}))
+					if multicolor {
+						mui.Image(ic).Style(s.Width(16), s.Height(16))
+						return
+					}
+					mui.Icon(ic).Style(s.Width(14), s.Height(14), s.TextColor(func() s.Color {
+						if a.ActiveTab.Get() == id {
+							return ColBrand
+						}
+						return ColTextMuted
+					}))
+				})
 				mui.Text(title).Style(s.FontSize(12), s.TextColor(func() s.Color {
 					if a.ActiveTab.Get() == id {
 						return ColText
@@ -913,6 +1090,7 @@ func (a *App) handleDroppedFiles(c *mui.Context, files []string) {
 
 func (a *App) upsertPSInstance(inst psdetect.PSInstance) {
 	a.rememberCustomPSDir(inst.InstallDir)
+	inst.Selected = psNeedsInstallOrUpdate(inst)
 
 	list := append([]psdetect.PSInstance(nil), a.PsInstances.Peek()...)
 	instDirKey := normalizePSPathKey(inst.InstallDir)

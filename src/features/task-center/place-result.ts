@@ -521,7 +521,15 @@ async function runEditAlignmentAndPhotometric(options: {
             ? finalAlignedFrame
             : null;
         let skipReason: string | null = null;
-        if (!colorFrame) {
+        if (
+          !colorFrame &&
+          currentSettings.autoAlignmentEnabled &&
+          registrationStatus === "unavailable"
+        ) {
+          // Alignment already attempted captureStablePlacedLayerFrame on the exact
+          // same placedLayerId + bounds and got unavailable; avoid a redundant retry round.
+          skipReason = "capture-unavailable";
+        } else if (!colorFrame) {
           const capture = await captureStablePlacedLayerFrame(
             documentId,
             placedLayerId,

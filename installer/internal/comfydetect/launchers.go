@@ -142,23 +142,41 @@ func DiscoverLaunchers(rootDir string) []LauncherCandidate {
 		}
 	}
 
-	// Check standard ComfyUI Desktop executable if rootDir is a Desktop basePath.
-	if desk, ok := DetectDesktop(); ok && desk.ExePath != "" {
-		if (desk.BasePath != "" && samePath(desk.BasePath, absRoot)) || (desk.CoreDir != "" && samePath(desk.CoreDir, absRoot)) {
-			add(LauncherCandidate{
-				Label:   "ComfyUI Desktop",
-				Path:    desk.ExePath,
-				WorkDir: filepath.Dir(desk.ExePath),
-				Kind:    "exe",
-				Port:    desk.Port,
-				Host:    desk.Host,
-				Score:   75,
-			})
+	// Check official Comfy Desktop 2.0 executable first (highest priority, score 80).
+	v2Info, v2Inst, isDesktopV2 := matchDesktopV2(absRoot)
+	if isDesktopV2 && v2Info.ExePath != "" && fileExists(v2Info.ExePath) {
+		add(LauncherCandidate{
+			Label:   "Comfy Desktop",
+			Path:    v2Info.ExePath,
+			WorkDir: filepath.Dir(v2Info.ExePath),
+			Kind:    "exe",
+			Port:    v2Inst.Port,
+			Host:    v2Inst.Host,
+			Score:   80,
+		})
+	} else if !isDesktopV2 {
+		// Check legacy ComfyUI Desktop v1 executable if rootDir is a Desktop v1 basePath.
+		if desk, ok := DetectDesktop(); ok && desk.ExePath != "" {
+			if (desk.BasePath != "" && samePath(desk.BasePath, absRoot)) || (desk.CoreDir != "" && samePath(desk.CoreDir, absRoot)) {
+				add(LauncherCandidate{
+					Label:   "ComfyUI Desktop",
+					Path:    desk.ExePath,
+					WorkDir: filepath.Dir(desk.ExePath),
+					Kind:    "exe",
+					Port:    desk.Port,
+					Host:    desk.Host,
+					Score:   75,
+				})
+			}
 		}
 	}
 
 	// Fallback direct Python launch (embedded portable or local venv) if main.py exists.
-	if fileExists(filepath.Join(absRoot, "main.py")) {
+	mainDir := absRoot
+	if !fileExists(filepath.Join(mainDir, "main.py")) && isDesktopV2 && v2Inst.CoreDir != "" && fileExists(filepath.Join(v2Inst.CoreDir, "main.py")) {
+		mainDir = v2Inst.CoreDir
+	}
+	if fileExists(filepath.Join(mainDir, "main.py")) {
 		pyCandidates := []struct {
 			label string
 			path  string
@@ -166,14 +184,31 @@ func DiscoverLaunchers(rootDir string) []LauncherCandidate {
 		}{
 			{label: "便携内置 Python (main.py)", path: filepath.Join(parentDir, "python_embeded", "python.exe"), score: 25},
 			{label: "本地 .venv Python (main.py)", path: filepath.Join(absRoot, ".venv", "Scripts", "python.exe"), score: 22},
+			{label: "本地 .venv Python (main.py)", path: filepath.Join(parentDir, ".venv", "Scripts", "python.exe"), score: 21},
 			{label: "本地 venv Python (main.py)", path: filepath.Join(absRoot, "venv", "Scripts", "python.exe"), score: 20},
+		}
+		if isDesktopV2 {
+			if v2Inst.CoreDir != "" && !samePath(v2Inst.CoreDir, absRoot) {
+				pyCandidates = append(pyCandidates, struct {
+					label string
+					path  string
+					score int
+				}{label: "本地 .venv Python (main.py)", path: filepath.Join(v2Inst.CoreDir, ".venv", "Scripts", "python.exe"), score: 22})
+			}
+			if v2Inst.InstallPath != "" && !samePath(v2Inst.InstallPath, parentDir) && !samePath(v2Inst.InstallPath, absRoot) {
+				pyCandidates = append(pyCandidates, struct {
+					label string
+					path  string
+					score int
+				}{label: "本地 .venv Python (main.py)", path: filepath.Join(v2Inst.InstallPath, ".venv", "Scripts", "python.exe"), score: 21})
+			}
 		}
 		for _, pc := range pyCandidates {
 			if fileExists(pc.path) {
 				add(LauncherCandidate{
 					Label:   pc.label,
 					Path:    pc.path,
-					WorkDir: absRoot,
+					WorkDir: mainDir,
 					Kind:    "python",
 					Score:   pc.score,
 				})

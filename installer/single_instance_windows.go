@@ -11,7 +11,10 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-const singleInstanceMutexName = "Local\\HenjiAIPhotoshopInstallerMutex"
+const (
+	appSingleInstanceMutexName   = "Local\\HenjiAIPhotoshopInstallerMutex"
+	setupSingleInstanceMutexName = "Local\\HenjiAIPhotoshopSetupMutex"
+)
 
 var (
 	user32SI                = syscall.NewLazyDLL("user32.dll")
@@ -19,27 +22,39 @@ var (
 	procShowWindow          = user32SI.NewProc("ShowWindow")
 	procSetForegroundWindow = user32SI.NewProc("SetForegroundWindow")
 	procIsIconic            = user32SI.NewProc("IsIconic")
+	procPostMessageW        = user32SI.NewProc("PostMessageW")
 )
 
-const swRestore = 9
+const (
+	swRestore = 9
+	wmClose   = 0x0010
+)
 
-// acquireSingleInstance claims a per-session Windows named mutex so only one
-// GUI window of the installer can run at a time (regardless of executable name).
-// If another instance is already open, it restores and focuses that window and
-// returns (nil, false).
+// acquireSingleInstance claims the main manager single-instance mutex.
 func acquireSingleInstance(windowTitle string) (release func(), ok bool) {
-	return acquireNamedSingleInstance(singleInstanceMutexName, windowTitle)
+	return acquireNamedSingleInstance(appSingleInstanceMutexName, windowTitle)
 }
 
-// acquireSingleInstanceWithHandoff retries briefly when launched right after a
-// self-update so the exiting old process can finish releasing the mutex cleanly.
+// acquireSingleInstanceWithHandoff retries briefly when launched right after an
+// install or OTA update so the exiting old process can release AppMutex cleanly.
 func acquireSingleInstanceWithHandoff(windowTitle string, waitHandoff bool) (func(), bool) {
+	return acquireNamedSingleInstanceWithHandoff(appSingleInstanceMutexName, windowTitle, waitHandoff)
+}
+
+// acquireSetupSingleInstance claims the dedicated Setup/Uninstall wizard mutex so
+// the setup or uninstall wizard can run alongside a running main manager window
+// and gracefully ask it to close before replacing files.
+func acquireSetupSingleInstance(windowTitle string) (func(), bool) {
+	return acquireNamedSingleInstance(setupSingleInstanceMutexName, windowTitle)
+}
+
+func acquireNamedSingleInstanceWithHandoff(mutexName, windowTitle string, waitHandoff bool) (func(), bool) {
 	attempts := 1
 	if waitHandoff {
 		attempts = 30
 	}
 	for i := 0; i < attempts; i++ {
-		if rel, ok := acquireNamedSingleInstanceNoFocus(singleInstanceMutexName); ok {
+		if rel, ok := acquireNamedSingleInstanceNoFocus(mutexName); ok {
 			return rel, true
 		}
 		if i < attempts-1 {
@@ -81,15 +96,58 @@ func acquireNamedSingleInstanceNoFocus(mutexName string) (func(), bool) {
 	}, true
 }
 
-func focusExistingWindow(windowTitle string) {
+// RequestRunningAppClose politely asks a running main manager window to close via WM_CLOSE
+// and polls until AppMutex becomes acquirable (releasing it immediately once confirmed).
+// Returns true if no main app is running or it exited cleanly before timeout; never force-kills.
+func RequestRunningAppClose(windowTitle string, timeout time.Duration) bool {
+	return requestNamedAppClose(appSingleInstanceMutexName, windowTitle, timeout)
+}
+
+func requestNamedAppClose(mutexName, windowTitle string, timeout time.Duration) bool {
+	if rel, ok := acquireNamedSingleInstanceNoFocus(mutexName); ok {
+		rel()
+		return true
+	}
+
+	postedClose := false
+	deadline := time.Now().Add(timeout)
+	for {
+		if !postedClose && windowTitle != "" {
+			if hwnd := findWindowByTitle(windowTitle); hwnd != 0 {
+				_, _, _ = procPostMessageW.Call(hwnd, wmClose, 0, 0)
+				postedClose = true
+			}
+		}
+		if rel, ok := acquireNamedSingleInstanceNoFocus(mutexName); ok {
+			rel()
+			return true
+		}
+		if time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if rel, ok := acquireNamedSingleInstanceNoFocus(mutexName); ok {
+		rel()
+		return true
+	}
+	return false
+}
+
+func findWindowByTitle(windowTitle string) uintptr {
 	if windowTitle == "" {
-		return
+		return 0
 	}
 	titlePtr, err := syscall.UTF16PtrFromString(windowTitle)
 	if err != nil {
-		return
+		return 0
 	}
 	hwnd, _, _ := procFindWindowW.Call(0, uintptr(unsafe.Pointer(titlePtr)))
+	return hwnd
+}
+
+func focusExistingWindow(windowTitle string) {
+	hwnd := findWindowByTitle(windowTitle)
 	if hwnd == 0 {
 		return
 	}

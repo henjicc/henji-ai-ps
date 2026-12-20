@@ -98,7 +98,7 @@ async function captureUpscaleSourceViaImaging(
     if (!imageData) return;
     try {
       if (imageData.width <= 0 || imageData.height <= 0) return;
-      const raw = await imageData.getData({ chunky: true });
+      const raw = await imageData.getData({ chunky: true, fullRange: true });
       pixelRead = {
         width: imageData.width,
         height: imageData.height,

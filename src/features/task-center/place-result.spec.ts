@@ -909,6 +909,22 @@ describe("aligned result placement", () => {
       false,
     );
   });
+
+  it("skips redundant color recapture when alignment capture was already unavailable for the same layer and bounds", async () => {
+    mocks.autoAlignPlacedResult.mockResolvedValue(null);
+    const updatePlacement = vi.fn();
+
+    await placeResultForTask(makeEditTask(), "result-url", updatePlacement);
+
+    expect(mocks.autoAlignPlacedResult).toHaveBeenCalledOnce();
+    expect(mocks.captureStablePlacedLayerFrame).not.toHaveBeenCalled();
+    expect(mocks.fitPhotometricModel).not.toHaveBeenCalled();
+    expect(mocks.applyPhotometricAdjustment).not.toHaveBeenCalled();
+    expect(updatePlacement).toHaveBeenNthCalledWith(1, "task-1", {
+      registrationStatus: "unavailable",
+      registrationResult: null,
+    });
+  });
   it("deduplicates concurrent identical placements while still allowing candidate switching (3.2)", async () => {
     let releaseFirst: ((id: number) => void) | undefined;
     mocks.placeImageToSelection.mockReset().mockImplementationOnce(

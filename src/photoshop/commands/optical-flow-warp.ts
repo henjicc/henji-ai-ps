@@ -6,10 +6,8 @@ import { encodeCompressedPng } from "../../infrastructure/comfyui/png-encoder";
 import { assertBatchPlaySucceeded } from "../batch-play/result";
 import { action, app, formats, fs, imaging } from "../host";
 import {
-  copyTypedPixelData,
+  readLayerPixelsResilient,
   restorePixelsToTransparentCanvas,
-  STANDARD_SRGB_PROFILE,
-  type RawImagingPixelRead,
 } from "../queries/imaging-capture";
 import type { SelectionBounds } from "../queries/selection";
 import { fitLayerToRegion } from "./layer";
@@ -57,35 +55,14 @@ export async function applyOpticalFlowWarpToSmartObject(options: {
   }
 
   const clampedBounds = { left, top, right, bottom, width, height };
-  const result = await imaging.getPixels({
-    documentID: doc.id,
-    layerID: layerId,
-    sourceBounds: { left, top, right, bottom },
-    targetSize: { width, height },
-    colorSpace: "RGB",
-    colorProfile: STANDARD_SRGB_PROFILE,
-    componentSize: 8,
-    applyAlpha: false,
-  });
-
-  const imageData = result?.imageData;
-  if (!imageData) return false;
-
-  let pixelRead: RawImagingPixelRead | null = null;
-  try {
-    if (imageData.width <= 0 || imageData.height <= 0) return false;
-    const raw = await imageData.getData({ chunky: true });
-    pixelRead = {
-      width: imageData.width,
-      height: imageData.height,
-      components: imageData.components,
-      data: copyTypedPixelData(raw),
-      sourceBounds: result.sourceBounds ?? { left, top, right, bottom },
-      level: result.level ?? 0,
-    };
-  } finally {
-    await imageData.dispose?.();
-  }
+  const pixelRead = await readLayerPixelsResilient(
+    doc.id,
+    layerId,
+    clampedBounds,
+    undefined,
+    { applyAlpha: false },
+  );
+  if (!pixelRead) return false;
 
   const restored = restorePixelsToTransparentCanvas(
     pixelRead,

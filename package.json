@@ -1,8 +1,19 @@
 {
   "name": "henji-ai-ps",
-  "version": "1.0.1",
+  "version": "0.1.1",
   "private": true,
-  "author": "henjicc",
+  "author": {
+    "name": "痕继痕迹 (henjicc)",
+    "url": "https://www.henjihenji.com/"
+  },
+  "homepage": "https://henjihenji.com/t/henji-ai-ps/",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/henjicc/henji-ai-ps.git"
+  },
+  "bugs": {
+    "url": "https://github.com/henjicc/henji-ai-ps/issues"
+  },
   "license": "GPL-3.0-only",
   "type": "module",
   "scripts": {

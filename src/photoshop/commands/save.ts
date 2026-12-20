@@ -355,7 +355,10 @@ export async function quickSaveArtboards(
             if (imageData) {
               try {
                 if (imageData.width > 0 && imageData.height > 0) {
-                  const raw = await imageData.getData({ chunky: true });
+                  const raw = await imageData.getData({
+                    chunky: true,
+                    fullRange: true,
+                  });
                   pixelRead = {
                     width: imageData.width,
                     height: imageData.height,

@@ -106,3 +106,85 @@ func TestExtraModelPathsRoundTripPreservesUserSections(t *testing.T) {
 		t.Fatalf("expected user section preserved after unmount, got %+v", after)
 	}
 }
+
+
+func TestResolveAllModelRootsWithExtraAndAliasCrossLink(t *testing.T) {
+	tmp := t.TempDir()
+	ownModels := filepath.Join(tmp, "inst", "models")
+	sharedModels := filepath.Join(tmp, "ComfyUI-Shared", "models")
+	yamlPath := filepath.Join(tmp, "extra_model_paths.yaml")
+
+	roots := ResolveAllModelRootsWithExtra(ownModels, yamlPath, []string{sharedModels, sharedModels})
+
+	contains := func(list []string, target string) bool {
+		cleanTarget := strings.ToLower(filepath.Clean(target))
+		for _, item := range list {
+			if strings.ToLower(filepath.Clean(item)) == cleanTarget {
+				return true
+			}
+		}
+		return false
+	}
+
+	// Shared standard subdirs and cross-linked aliases (diffusion_models <-> unet, text_encoders <-> clip).
+	if !contains(roots["diffusion_models"], filepath.Join(sharedModels, "diffusion_models")) {
+		t.Fatalf("expected shared diffusion_models in %v", roots["diffusion_models"])
+	}
+	if !contains(roots["diffusion_models"], filepath.Join(sharedModels, "unet")) {
+		t.Fatalf("expected shared unet alias in diffusion_models: %v", roots["diffusion_models"])
+	}
+	if !contains(roots["unet"], filepath.Join(sharedModels, "diffusion_models")) {
+		t.Fatalf("expected shared diffusion_models alias in unet: %v", roots["unet"])
+	}
+	if !contains(roots["text_encoders"], filepath.Join(sharedModels, "clip")) {
+		t.Fatalf("expected shared clip alias in text_encoders: %v", roots["text_encoders"])
+	}
+	if !contains(roots["clip"], filepath.Join(sharedModels, "text_encoders")) {
+		t.Fatalf("expected shared text_encoders alias in clip: %v", roots["clip"])
+	}
+}
+
+func TestMergeReadOnlyModelDirsDeduplicatesAndProtectsUnmount(t *testing.T) {
+	tmp := t.TempDir()
+	yamlPath := filepath.Join(tmp, "extra_model_paths.yaml")
+	mountedDir := filepath.Join(tmp, "mounted_models")
+	sharedDir := filepath.Join(tmp, "ComfyUI-Shared", "models")
+	_ = os.MkdirAll(filepath.Join(mountedDir, "vae"), 0o755)
+	_ = os.MkdirAll(filepath.Join(sharedDir, "diffusion_models"), 0o755)
+	_ = os.WriteFile(filepath.Join(sharedDir, "diffusion_models", "demo_weight.safetensors"), []byte("x"), 0o644)
+
+	if _, err := MountModelDir(yamlPath, mountedDir); err != nil {
+		t.Fatalf("MountModelDir: %v", err)
+	}
+	existing, err := ListMountedModelDirs(yamlPath)
+	if err != nil {
+		t.Fatalf("ListMountedModelDirs: %v", err)
+	}
+
+	merged := MergeReadOnlyModelDirs(existing, []string{mountedDir, sharedDir, sharedDir}, "桌面共享")
+	if len(merged) != 2 {
+		t.Fatalf("expected 2 deduplicated entries (mounted + shared), got %d: %+v", len(merged), merged)
+	}
+
+	var sharedEntry *MountedModelDir
+	for i := range merged {
+		if strings.EqualFold(filepath.Clean(merged[i].BasePath), filepath.Clean(sharedDir)) {
+			sharedEntry = &merged[i]
+		}
+	}
+	if sharedEntry == nil {
+		t.Fatalf("missing sharedDir entry in %+v", merged)
+	}
+	if sharedEntry.Managed {
+		t.Fatalf("shared directory must be read-only (Managed=false), got %+v", sharedEntry)
+	}
+	if sharedEntry.Source != "桌面共享" {
+		t.Fatalf("shared directory Source = %q, want 桌面共享", sharedEntry.Source)
+	}
+	if sharedEntry.ModelCount != 1 {
+		t.Fatalf("shared directory ModelCount = %d, want 1", sharedEntry.ModelCount)
+	}
+	if err := UnmountModelDir(yamlPath, sharedEntry.Key); err == nil {
+		t.Fatalf("UnmountModelDir must refuse read-only shared entry key %q", sharedEntry.Key)
+	}
+}

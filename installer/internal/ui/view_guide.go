@@ -123,6 +123,9 @@ func (a *App) coachmarkStepActive(step int) bool {
 }
 
 func (a *App) attachCoachmark(c *mui.Context, step int, anchor, arrowAnchor mui.Element, place mui.Placement) {
+	if !anchor.Valid() {
+		return
+	}
 	if place.EdgeMargin == 0 {
 		place.EdgeMargin = 12
 	}
@@ -222,7 +225,7 @@ func (a *App) attachCoachmark(c *mui.Context, step int, anchor, arrowAnchor mui.
 					})
 					mui.PrimaryButton("完成引导").Style(StCoachBtnPrimary).OnClick(func() {
 						a.OnboardingStep.Set(0)
-						c.Toast("引导已完成，可在左下角「引导」或版本号内随时重放")
+						c.Toast("引导已完成，可在左下角「引导」或「关于与更新」内随时重放")
 					})
 				}
 			})
@@ -351,14 +354,13 @@ func (a *App) renderOnboardingDialog(c *mui.Context) {
 			s.Background(ColCard), s.BorderWidth(1), s.BorderColor(ColBorderStrong), s.Radius(8),
 		)
 
-		// Header: multi-color brand tile via mui.Image + title + portable tag + quiet close.
+		// Header: multi-color brand tile via mui.Image + title + quiet close.
 		mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
 			mui.Row().Style(s.Align(s.Center), s.Gap(9)).Children(func() {
 				if svgBrandTile != nil {
 					mui.Image(svgBrandTile).Style(s.Width(26), s.Height(26))
 				}
 				mui.Text("痕迹 AI · Photoshop 版").Style(StTitle)
-				mui.Text("单文件免安装").Style(StTagMuted)
 			})
 			mui.Button("×").Style(StBtnGhost, s.FontSize(14), s.Padding(0, 7)).OnClick(func() {
 				a.dismissOnboarding("")
@@ -366,8 +368,8 @@ func (a *App) renderOnboardingDialog(c *mui.Context) {
 		})
 
 		isMac := runtime.GOOS == "darwin"
-		tile3Title := "单文件管理"
-		tile3Sub := "更新 · 卸载"
+		tile3Title := "一键自动更新"
+		tile3Sub := "原地升级 · 插件管理"
 		if isMac {
 			tile3Title = "macOS · .ccx"
 			tile3Sub = "官网下载安装"
@@ -389,7 +391,7 @@ func (a *App) renderOnboardingDialog(c *mui.Context) {
 					return
 				}
 				a.startGuidedStep(1)
-				c.Toast("随时双击本工具即可更新或卸载插件")
+				c.Toast("可在左下角「关于与更新」检查更新，随时原地升级或管理插件")
 			})
 		})
 

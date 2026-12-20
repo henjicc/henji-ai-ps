@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -12,6 +13,7 @@ import (
 	mui "github.com/egoist/mygo/ui"
 
 	"github.com/henjicc/henji-ai-ps/installer/internal/bridge"
+	"github.com/henjicc/henji-ai-ps/installer/internal/comfydetect"
 	"github.com/henjicc/henji-ai-ps/installer/internal/downloader"
 	"github.com/henjicc/henji-ai-ps/installer/internal/manifest"
 	"github.com/henjicc/henji-ai-ps/installer/internal/matcher"
@@ -35,7 +37,8 @@ func (a *App) renderModelsModule(c *mui.Context) {
 			})
 	})
 
-	// 2. Master-detail split workspace (with Step 4 floating coachmark on footer CTA)
+	// 2. Post-update banner (only shown after OTA restart) + Master-detail split workspace
+	a.renderPostUpdateBanner(c)
 	mui.Row().Style(s.Width(s.Fill), s.Grow(1), s.Height(0)).Children(func() {
 		// Left Master Workflow List (11 official models with at-a-glance readiness)
 		mui.ScrollView().Style(
@@ -191,7 +194,12 @@ func (a *App) renderModelsModule(c *mui.Context) {
 
 					readyReq, totalReq, _, _ := summarizeSlots(matches)
 					mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
-						mui.Text("模型权重").Style(StSection)
+						mui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+							mui.Text("模型权重").Style(StSection)
+							if dlRoot, isShared := resolveDownloadModelsRoot(comfyInst); isShared {
+								mui.Text("存入共享目录").Style(StTagMuted).Tooltip("新下载权重将保存至：" + dlRoot)
+							}
+						})
 						mui.Text(fmt.Sprintf("%d/%d 就绪", readyReq, totalReq)).Style(StMeta)
 					})
 
@@ -490,6 +498,39 @@ func openSafeHTTPURL(c *mui.Context, raw string) {
 	c.OpenURL(u)
 }
 
+func resolveDownloadModelsRoot(inst *comfydetect.ComfyInstance) (string, bool) {
+	if inst == nil {
+		return "", false
+	}
+	fallback := strings.TrimSpace(inst.ModelsDir)
+	preferred := strings.TrimSpace(inst.DownloadModelsDir)
+	if preferred == "" || samePathFold(preferred, fallback) {
+		return fallback, false
+	}
+	if !isAccessibleDownloadRoot(preferred) {
+		return fallback, false
+	}
+	return preferred, true
+}
+
+func isAccessibleDownloadRoot(dir string) bool {
+	cleaned := filepath.Clean(strings.TrimSpace(dir))
+	if cleaned == "" || cleaned == "." {
+		return false
+	}
+	if st, err := os.Stat(cleaned); err == nil {
+		return st.IsDir()
+	} else if !os.IsNotExist(err) {
+		return false
+	}
+	parent := filepath.Dir(cleaned)
+	if parent == "" || parent == cleaned {
+		return false
+	}
+	st, err := os.Stat(parent)
+	return err == nil && st.IsDir()
+}
+
 func (a *App) enqueueSingleModel(c *mui.Context, sm matcher.SlotMatchResult) {
 	inst := a.ComfyInstance.Peek()
 	if inst == nil {
@@ -504,7 +545,8 @@ func (a *App) enqueueSingleModel(c *mui.Context, sm matcher.SlotMatchResult) {
 		return
 	}
 
-	destPath, err := validateModelDestPath(inst.ModelsDir, sm.Model.Subdir, sm.Model.Filename)
+	targetModelsDir, _ := resolveDownloadModelsRoot(inst)
+	destPath, err := validateModelDestPath(targetModelsDir, sm.Model.Subdir, sm.Model.Filename)
 	if err != nil {
 		c.Toast(err.Error())
 		return
@@ -619,7 +661,11 @@ func (a *App) startDownloadWorker(
 ) {
 	go func() {
 		defer cancel()
-		err := downloader.DownloadWithFallback(ctx, downloader.Request{
+		dlFn := a.downloadModel
+		if dlFn == nil {
+			dlFn = downloader.DownloadWithFallback
+		}
+		err := dlFn(ctx, downloader.Request{
 			Sources:      sources,
 			DestPath:     destPath,
 			ExpectedSize: model.SizeBytes,

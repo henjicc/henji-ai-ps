@@ -7,8 +7,9 @@ import {
 } from "../../core/registration";
 import { recordDiagnostic } from "../../infrastructure/diagnostics/ring-buffer";
 import {
-  normalizePixelBufferToUint8,
-  STANDARD_SRGB_PROFILE,
+  readCompositePixelsResilient,
+  readLayerPixelsResilient,
+  type NormalizedImagingPixelRead,
 } from "./imaging-capture";
 import type { SelectionBounds } from "./selection";
 import { runInModal } from "../modal";
@@ -16,6 +17,7 @@ import { runInModal } from "../modal";
 const PLACED_FRAME_SETTLE_MS = 120;
 const PLACED_FRAME_MAX_BACKOFF_MS = 480;
 const PLACED_FRAME_MAX_ATTEMPTS = 6;
+const PLACED_FRAME_MAX_ERROR_ATTEMPTS = 2;
 
 export interface StableRegistrationFrame {
   frame: RegistrationFrame;
@@ -109,64 +111,17 @@ function targetSize(bounds: SelectionBounds, maxEdge: number) {
   };
 }
 
-type RegistrationPixelReadOptions = Omit<
-  Parameters<typeof imaging.getPixels>[0],
-  "sourceBounds"
-> & {
-  sourceBounds: { left: number; top: number; right: number; bottom: number };
-};
-
-async function readPixels(
-  options: RegistrationPixelReadOptions,
-): Promise<TrimmedPixelFrame | null> {
-  if (!supportsRegistrationPixels()) return null;
-  const result = await imaging.getPixels({
-    ...options,
-    colorSpace: "RGB",
-    colorProfile: STANDARD_SRGB_PROFILE,
-    componentSize: 8,
-    applyAlpha: false,
-  });
-  try {
-    if (
-      !result?.imageData ||
-      result.imageData.width <= 0 ||
-      result.imageData.height <= 0
-    ) {
-      recordDiagnostic("capture", "read_pixels_empty", {
-        width: result?.imageData?.width ?? 0,
-        height: result?.imageData?.height ?? 0,
-      });
-      return null;
-    }
-    const raw = await result.imageData.getData({ chunky: true });
-    const normalized = normalizePixelBufferToUint8(raw);
-    if (!normalized) {
-      recordDiagnostic("capture", "read_pixels_unsupported_buffer", {
-        rawType: Object.prototype.toString.call(raw),
-      });
-      return null;
-    }
-    if (normalized.sourceType !== "Uint8Array") {
-      recordDiagnostic("capture", "read_pixels_normalized", {
-        sourceType: normalized.sourceType,
-        components: result.imageData.components,
-        size: `${result.imageData.width}x${result.imageData.height}`,
-      });
-    }
-    return {
-      frame: {
-        width: result.imageData.width,
-        height: result.imageData.height,
-        data: normalized.data,
-        components: result.imageData.components,
-      },
-      sourceBounds: result.sourceBounds ?? options.sourceBounds,
-      level: result.level ?? 0,
-    };
-  } finally {
-    await result?.imageData?.dispose?.();
-  }
+function toTrimmedPixelFrame(read: NormalizedImagingPixelRead): TrimmedPixelFrame {
+  return {
+    frame: {
+      width: read.width,
+      height: read.height,
+      data: read.data,
+      components: read.components,
+    },
+    sourceBounds: read.sourceBounds,
+    level: read.level,
+  };
 }
 
 /** Capture the pre-generation composite inside the final selection bounds. */
@@ -176,6 +131,7 @@ export async function captureRegistrationReference(
   maxEdge = REGISTRATION_FRAME_MAX_EDGE,
 ): Promise<RegistrationFrame | null> {
   try {
+    if (!supportsRegistrationPixels()) return null;
     const clamped = clampBoundsToDocument(documentId, bounds);
     if (!clamped) {
       recordDiagnostic("capture", "bounds_out_of_doc", {
@@ -186,19 +142,18 @@ export async function captureRegistrationReference(
     }
     const size = targetSize(clamped, maxEdge);
     const read = await runInModal("Capture Registration Reference", () =>
-      readPixels({
-        documentID: documentId,
-        sourceBounds: {
-          left: clamped.left,
-          top: clamped.top,
-          right: clamped.right,
-          bottom: clamped.bottom,
-        },
-        targetSize: size,
+      readCompositePixelsResilient(documentId, clamped, size, {
+        applyAlpha: false,
+        diagnosticTarget: "reference",
       }),
     );
     return read
-      ? restoreTrimmedFrame(read, clamped, size.width, size.height)
+      ? restoreTrimmedFrame(
+          toTrimmedPixelFrame(read),
+          clamped,
+          size.width,
+          size.height,
+        )
       : null;
   } catch (error) {
     recordDiagnostic("capture", "read_pixels_error", {
@@ -231,6 +186,59 @@ export async function capturePlacedLayerFrame(
   return captureLayerFrameInBounds(documentId, layerId, bounds, width, height);
 }
 
+type LayerFrameCaptureOutcome =
+  | { status: "ok"; frame: RegistrationFrame }
+  | { status: "empty" }
+  | { status: "error"; error: unknown };
+
+async function captureLayerFrameInBoundsDetailed(
+  documentId: number,
+  layerId: number,
+  bounds: SelectionBounds,
+  width: number,
+  height: number,
+): Promise<LayerFrameCaptureOutcome> {
+  try {
+    if (!supportsRegistrationPixels()) return { status: "empty" };
+    const clamped = clampBoundsToDocument(documentId, bounds);
+    if (!clamped) {
+      recordDiagnostic("capture", "bounds_out_of_doc", {
+        target: "layer",
+        bounds: `${bounds.left},${bounds.top},${bounds.width}x${bounds.height}`,
+      });
+      return { status: "empty" };
+    }
+    const read = await runInModal(
+      "Capture Registration Layer",
+      (executionContext) =>
+        readLayerPixelsResilient(
+          documentId,
+          layerId,
+          clamped,
+          { width, height },
+          { applyAlpha: false, executionContext },
+        ),
+    );
+    if (!read) return { status: "empty" };
+    return {
+      status: "ok",
+      frame: restoreTrimmedFrame(
+        toTrimmedPixelFrame(read),
+        clamped,
+        width,
+        height,
+      ),
+    };
+  } catch (error) {
+    recordDiagnostic("capture", "read_pixels_error", {
+      target: "layer",
+      error,
+    });
+    console.warn("[Registration] Placed layer capture unavailable:", error);
+    return { status: "error", error };
+  }
+}
+
 /** Capture a freshly placed smart object only after consecutive Imaging API
  * reads agree. Place/transform batchPlay may finish before its render cache is
  * ready; the registration lab naturally avoids this race because it runs later. */
@@ -245,8 +253,13 @@ export async function captureStablePlacedLayerFrame(
   let previous: RegistrationFrame | null = null;
   let difference = Infinity;
   let nullCount = 0;
+  let errorCount = 0;
+  let consecutiveErrors = 0;
+  let attemptsRun = 0;
+  let fastStopped = false;
 
   for (let attempt = 1; attempt <= PLACED_FRAME_MAX_ATTEMPTS; attempt++) {
+    attemptsRun = attempt;
     const delayMs =
       attempt === 1
         ? PLACED_FRAME_SETTLE_MS
@@ -255,17 +268,31 @@ export async function captureStablePlacedLayerFrame(
             PLACED_FRAME_SETTLE_MS * (attempt - 1),
           );
     await wait(delayMs);
-    const current = await capturePlacedLayerFrame(
+    const outcome = await captureLayerFrameInBoundsDetailed(
       documentId,
       layerId,
       bounds,
       width,
       height,
     );
-    if (!current) {
+    if (outcome.status === "error") {
+      errorCount += 1;
+      consecutiveErrors += 1;
+      nullCount += 1;
+      // Stop quickly when every fallback tier rejects with a deterministic API
+      // error instead of burning all 6 backoff attempts (~1.8s).
+      if (consecutiveErrors >= PLACED_FRAME_MAX_ERROR_ATTEMPTS) {
+        fastStopped = true;
+        break;
+      }
+      continue;
+    }
+    consecutiveErrors = 0;
+    if (outcome.status === "empty") {
       nullCount += 1;
       continue;
     }
+    const current = outcome.frame;
     if (!previous) {
       previous = current;
       continue;
@@ -278,6 +305,7 @@ export async function captureStablePlacedLayerFrame(
         diff: Number(difference.toFixed(3)),
         returnedSize: `${current.width}x${current.height}`,
         ...(nullCount > 0 ? { nullCount } : {}),
+        ...(errorCount > 0 ? { errorCount } : {}),
         ms: Date.now() - startedAt,
       });
       return {
@@ -292,26 +320,30 @@ export async function captureStablePlacedLayerFrame(
 
   if (!previous) {
     recordDiagnostic("capture", "placed_frame", {
-      attempts: PLACED_FRAME_MAX_ATTEMPTS,
+      attempts: attemptsRun,
       stable: false,
       returnedSize: null,
       nullCount,
+      ...(errorCount > 0 ? { errorCount } : {}),
+      ...(fastStopped ? { fastStopped: true } : {}),
       ms: Date.now() - startedAt,
     });
     return null;
   }
 
   recordDiagnostic("capture", "placed_frame", {
-    attempts: PLACED_FRAME_MAX_ATTEMPTS,
+    attempts: attemptsRun,
     stable: false,
     diff: Number.isFinite(difference) ? Number(difference.toFixed(3)) : null,
     returnedSize: `${previous.width}x${previous.height}`,
     ...(nullCount > 0 ? { nullCount } : {}),
+    ...(errorCount > 0 ? { errorCount } : {}),
+    ...(fastStopped ? { fastStopped: true } : {}),
     ms: Date.now() - startedAt,
   });
   return {
     frame: previous,
-    attempts: PLACED_FRAME_MAX_ATTEMPTS,
+    attempts: attemptsRun,
     stable: false,
     sampledDifference: difference,
   };
@@ -326,38 +358,14 @@ export async function captureLayerFrameInBounds(
   width: number,
   height: number,
 ): Promise<RegistrationFrame | null> {
-  try {
-    const clamped = clampBoundsToDocument(documentId, bounds);
-    if (!clamped) {
-      recordDiagnostic("capture", "bounds_out_of_doc", {
-        target: "layer",
-        bounds: `${bounds.left},${bounds.top},${bounds.width}x${bounds.height}`,
-      });
-      return null;
-    }
-    const read = await runInModal("Capture Registration Layer", () =>
-      readPixels({
-        documentID: documentId,
-        layerID: layerId,
-        sourceBounds: {
-          left: clamped.left,
-          top: clamped.top,
-          right: clamped.right,
-          bottom: clamped.bottom,
-        },
-        targetSize: { width, height },
-      }),
-    );
-    if (!read) return null;
-    return restoreTrimmedFrame(read, clamped, width, height);
-  } catch (error) {
-    recordDiagnostic("capture", "read_pixels_error", {
-      target: "layer",
-      error,
-    });
-    console.warn("[Registration] Placed layer capture unavailable:", error);
-    return null;
-  }
+  const outcome = await captureLayerFrameInBoundsDetailed(
+    documentId,
+    layerId,
+    bounds,
+    width,
+    height,
+  );
+  return outcome.status === "ok" ? outcome.frame : null;
 }
 
 export async function captureLayerFrameAtMaxEdge(

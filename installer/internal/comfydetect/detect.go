@@ -15,6 +15,10 @@ const (
 	DefaultEndpoint    = "http://127.0.0.1:8188"
 )
 
+// Package-level shortcut resolver hook so unit tests can stub `.lnk` resolution
+// without invoking PowerShell.
+var resolveShortcutFn = resolveShortcut
+
 // RunningComfy describes a live ComfyUI process discovered from the OS process table.
 type RunningComfy struct {
 	PID             uint32 `json:"pid"`
@@ -28,57 +32,99 @@ type RunningComfy struct {
 
 // ComfyInstance represents a discovered or user-selected ComfyUI installation.
 type ComfyInstance struct {
-	RootDir          string              `json:"rootDir"`
-	Kind             string              `json:"kind"`
-	Version          string              `json:"version"`
-	CustomNodesDir   string              `json:"customNodesDir"`
-	ModelsDir        string              `json:"modelsDir"`
-	ExtraPathsFile   string              `json:"extraPathsFile"`
-	WorkflowStoreDir string              `json:"workflowStoreDir"`
-	HenjiccDir       string              `json:"henjiccDir"`
-	HenjiccInstalled bool                `json:"henjiccInstalled"`
-	HenjiccVersion   string              `json:"henjiccVersion"`
-	HenjiccHasGit    bool                `json:"henjiccHasGit"`
-	Endpoint         string              `json:"endpoint"`
-	EndpointSource   string              `json:"endpointSource,omitempty"` // "运行进程" | "启动脚本" | "桌面配置" | "手动配置" | "默认"
-	Running          bool                `json:"running"`
-	BridgeAvailable  bool                `json:"bridgeAvailable"`
-	Launchers        []LauncherCandidate `json:"launchers,omitempty"`
-	SelectedLauncher string              `json:"selectedLauncher,omitempty"`
+	RootDir            string              `json:"rootDir"`
+	Kind               string              `json:"kind"`
+	Version            string              `json:"version"`
+	CustomNodesDir     string              `json:"customNodesDir"`
+	ModelsDir          string              `json:"modelsDir"`
+	DownloadModelsDir  string              `json:"downloadModelsDir,omitempty"`
+	SharedModelsDirs   []string            `json:"sharedModelsDirs,omitempty"`
+	DesktopInstallName string              `json:"desktopInstallName,omitempty"`
+	ExtraPathsFile     string              `json:"extraPathsFile"`
+	WorkflowStoreDir   string              `json:"workflowStoreDir"`
+	HenjiccDir         string              `json:"henjiccDir"`
+	HenjiccInstalled   bool                `json:"henjiccInstalled"`
+	HenjiccVersion     string              `json:"henjiccVersion"`
+	HenjiccHasGit      bool                `json:"henjiccHasGit"`
+	Endpoint           string              `json:"endpoint"`
+	EndpointSource     string              `json:"endpointSource,omitempty"` // "运行进程" | "启动脚本" | "桌面配置" | "手动配置" | "默认"
+	Running            bool                `json:"running"`
+	BridgeAvailable    bool                `json:"bridgeAvailable"`
+	Launchers          []LauncherCandidate `json:"launchers,omitempty"`
+	SelectedLauncher   string              `json:"selectedLauncher,omitempty"`
 }
 
 // ResolveComfyRoot normalizes an arbitrary folder, executable, or `.lnk` shortcut
-// into the persistent ComfyUI root directory. For official ComfyUI Desktop, program
-// paths (`ComfyUI.exe` / `resources/ComfyUI`) automatically redirect to the user's
-// persistent `basePath` from `%APPDATA%/ComfyUI/config.json`.
+// into the persistent ComfyUI root directory. For official Comfy Desktop 2.0 and
+// ComfyUI Desktop v1, program paths, shortcuts, container directories, and adopted
+// instance directories automatically redirect to the active persistent root.
 func ResolveComfyRoot(inputPath string) (string, bool) {
 	cleaned := strings.TrimSpace(strings.Trim(inputPath, `"`))
 	if cleaned == "" {
 		return "", false
 	}
+
+	v2, hasV2 := DetectDesktopV2()
+
 	if strings.EqualFold(filepath.Ext(cleaned), ".lnk") {
-		if target, err := resolveShortcut(cleaned); err == nil && target != "" {
-			cleaned = target
+		origBase := strings.ToLower(filepath.Base(cleaned))
+		if target, err := resolveShortcutFn(cleaned); err == nil && strings.TrimSpace(target) != "" {
+			cleaned = strings.TrimSpace(target)
+		} else if origBase == "comfy desktop.lnk" || origBase == "comfy.lnk" {
+			if root, ok := firstValidDesktopV2Root(v2); ok {
+				return root, true
+			}
 		}
 	}
+
 	st, err := os.Stat(cleaned)
 	if err != nil {
 		return "", false
 	}
 
-	// Official ComfyUI Desktop: redirect program dir / ComfyUI.exe to persistent basePath.
+	// Official Comfy Desktop 2.0: redirect program dir / Comfy Desktop.exe to most recent local instance.
+	if isDesktopV2ProgramPath(cleaned, v2) {
+		if root, ok := firstValidDesktopV2Root(v2); ok {
+			return root, true
+		}
+	}
+
+	// Official ComfyUI Desktop v1: redirect program dir / ComfyUI.exe to persistent basePath.
 	if isDesktopProgramPath(cleaned) {
 		if desk, ok := DetectDesktop(); ok && desk.BasePath != "" && dirExists(desk.BasePath) {
-			if abs, err := filepath.Abs(desk.BasePath); err == nil {
-				return abs, true
-			}
-			return desk.BasePath, true
+			return cleanAbs(desk.BasePath), true
 		}
 	}
 
 	dir := cleaned
 	if !st.IsDir() {
 		dir = filepath.Dir(cleaned)
+	}
+	absDir := cleanAbs(dir)
+
+	// Official Comfy Desktop 2.0 adopted instances: redirect installPath / CoreDir to adoptedBaseDir.
+	if hasV2 {
+		if root, ok := redirectAdoptedDesktopV2(absDir, v2); ok {
+			return root, true
+		}
+	}
+
+	// Official Comfy Desktop 2.0 container directories (`Comfy-Desktop` / `ComfyUI-Installs`):
+	// prefer most recent matching instance from installations.json, else first subdir with ComfyUI/main.py.
+	if !isComfyRoot(absDir) && isDesktopV2ContainerDir(absDir, v2) {
+		if hasV2 {
+			for _, inst := range v2.Installs {
+				if !dirExists(inst.RootDir) {
+					continue
+				}
+				if isPathUnder(inst.InstallPath, absDir) || isPathUnder(inst.RootDir, absDir) || isPathUnder(inst.CoreDir, absDir) {
+					return cleanAbs(inst.RootDir), true
+				}
+			}
+		}
+		if root, ok := scanFirstInstallInContainer(absDir); ok {
+			return root, true
+		}
 	}
 
 	candidates := []string{
@@ -88,23 +134,172 @@ func ResolveComfyRoot(inputPath string) (string, bool) {
 	}
 	for _, cand := range candidates {
 		if isComfyRoot(cand) {
-			// If candidate is Desktop's bundled resources/ComfyUI, still prefer persistent basePath.
-			if isDesktopProgramPath(cand) {
-				if desk, ok := DetectDesktop(); ok && desk.BasePath != "" && dirExists(desk.BasePath) {
-					if abs, err := filepath.Abs(desk.BasePath); err == nil {
-						return abs, true
-					}
-					return desk.BasePath, true
+			if hasV2 {
+				if root, ok := redirectAdoptedDesktopV2(cleanAbs(cand), v2); ok {
+					return root, true
 				}
 			}
-			abs, err := filepath.Abs(cand)
-			if err == nil {
-				return abs, true
+			// If candidate is Desktop v1's bundled resources/ComfyUI, still prefer persistent basePath.
+			if isDesktopProgramPath(cand) {
+				if desk, ok := DetectDesktop(); ok && desk.BasePath != "" && dirExists(desk.BasePath) {
+					return cleanAbs(desk.BasePath), true
+				}
 			}
-			return cand, true
+			return cleanAbs(cand), true
 		}
 	}
 	return "", false
+}
+
+func firstValidDesktopV2Root(v2 DesktopV2Info) (string, bool) {
+	for _, inst := range v2.Installs {
+		if inst.RootDir != "" && dirExists(inst.RootDir) {
+			return cleanAbs(inst.RootDir), true
+		}
+	}
+	return "", false
+}
+
+func redirectAdoptedDesktopV2(absDir string, v2 DesktopV2Info) (string, bool) {
+	for _, inst := range v2.Installs {
+		if !inst.Adopted || inst.AdoptedBaseDir == "" || !dirExists(inst.AdoptedBaseDir) {
+			continue
+		}
+		if (inst.InstallPath != "" && samePath(absDir, inst.InstallPath)) ||
+			(inst.CoreDir != "" && samePath(absDir, inst.CoreDir)) ||
+			samePath(absDir, inst.RootDir) {
+			return cleanAbs(inst.AdoptedBaseDir), true
+		}
+	}
+	return "", false
+}
+
+func isDesktopV2ContainerDir(absDir string, v2 DesktopV2Info) bool {
+	if strings.EqualFold(filepath.Base(absDir), "ComfyUI-Installs") {
+		return true
+	}
+	if dirExists(filepath.Join(absDir, "ComfyUI-Installs")) {
+		return true
+	}
+	if v2.DataRoot != "" && samePath(absDir, v2.DataRoot) {
+		return true
+	}
+	if v2.InstallDir != "" && samePath(absDir, v2.InstallDir) {
+		return true
+	}
+	return false
+}
+
+func scanFirstInstallInContainer(containerDir string) (string, bool) {
+	scanBase := containerDir
+	if sub := filepath.Join(containerDir, "ComfyUI-Installs"); dirExists(sub) {
+		scanBase = sub
+	}
+	entries, err := os.ReadDir(scanBase)
+	if err != nil {
+		return "", false
+	}
+	for _, ent := range entries {
+		if !ent.IsDir() {
+			continue
+		}
+		instDir := filepath.Join(scanBase, ent.Name())
+		comfySub := filepath.Join(instDir, "ComfyUI")
+		if fileExists(filepath.Join(comfySub, "main.py")) {
+			return cleanAbs(comfySub), true
+		}
+		if fileExists(filepath.Join(instDir, "main.py")) && isComfyRoot(instDir) {
+			return cleanAbs(instDir), true
+		}
+	}
+	return "", false
+}
+
+// inferComfyRootFromProcess extracts the ComfyUI root directory from a process
+// command line and working directory in strict priority order:
+// Pass 1: --base-directory (highest) and --user-directory (supports `=value` and space forms).
+//
+//	Never treats --input-directory / --output-directory as ComfyUI root because
+//	Comfy Desktop 2.0 points them to ComfyUI-Shared/input|output.
+//
+// Pass 2: main.py script argument (resolving relative paths like `ComfyUI\main.py` against cwd).
+// Pass 3: process cwd fallback.
+func inferComfyRootFromProcess(cmdLine, cwd string) string {
+	tokens := splitCommandTokens(cmdLine)
+	resolveAgainstCWD := func(p string) string {
+		cleaned := strings.TrimSpace(strings.Trim(p, `"'`))
+		if cleaned == "" {
+			return ""
+		}
+		if !isAbsAnyPath(cleaned) && strings.TrimSpace(cwd) != "" {
+			slash := strings.ReplaceAll(filepath.ToSlash(cleaned), `\`, "/")
+			return filepath.Join(cwd, filepath.FromSlash(slash))
+		}
+		return cleaned
+	}
+
+	// Pass 1a: --base-directory directly names the persistent ComfyUI base directory.
+	for i := 0; i < len(tokens); i++ {
+		tok := strings.Trim(tokens[i], `"'`)
+		lowTok := strings.ToLower(tok)
+		if lowTok == "--base-directory" && i+1 < len(tokens) {
+			val := resolveAgainstCWD(tokens[i+1])
+			if root, ok := ResolveComfyRoot(val); ok {
+				return root
+			}
+			i++
+		} else if strings.HasPrefix(lowTok, "--base-directory=") {
+			val := resolveAgainstCWD(tok[len("--base-directory="):])
+			if root, ok := ResolveComfyRoot(val); ok {
+				return root
+			}
+		}
+	}
+
+	// Pass 1b: --user-directory points to `<basePath>/user`.
+	for i := 0; i < len(tokens); i++ {
+		tok := strings.Trim(tokens[i], `"'`)
+		lowTok := strings.ToLower(tok)
+		if lowTok == "--user-directory" && i+1 < len(tokens) {
+			val := resolveAgainstCWD(tokens[i+1])
+			parent := filepath.Dir(filepath.Clean(val))
+			if root, ok := ResolveComfyRoot(parent); ok {
+				return root
+			}
+			i++
+		} else if strings.HasPrefix(lowTok, "--user-directory=") {
+			val := resolveAgainstCWD(tok[len("--user-directory="):])
+			parent := filepath.Dir(filepath.Clean(val))
+			if root, ok := ResolveComfyRoot(parent); ok {
+				return root
+			}
+		}
+	}
+
+	// Pass 2: main.py argument (relative paths joined with cwd).
+	for _, tok := range tokens {
+		clean := strings.Trim(tok, `"'`)
+		slash := strings.ReplaceAll(filepath.ToSlash(clean), `\`, "/")
+		low := strings.ToLower(slash)
+		if low == "main.py" || strings.HasSuffix(low, "/main.py") {
+			candidate := clean
+			if !isAbsAnyPath(candidate) && strings.TrimSpace(cwd) != "" {
+				candidate = filepath.Join(cwd, filepath.FromSlash(slash))
+			}
+			dir := filepath.Dir(candidate)
+			if root, ok := ResolveComfyRoot(dir); ok {
+				return root
+			}
+		}
+	}
+
+	// Pass 3: cwd fallback.
+	if strings.TrimSpace(cwd) != "" {
+		if root, ok := ResolveComfyRoot(cwd); ok {
+			return root
+		}
+	}
+	return ""
 }
 
 // InitSandboxRoot initializes a minimal isolated ComfyUI test directory so
@@ -150,15 +345,40 @@ func InspectWithPreference(rootDir, explicitEndpoint, preferredLauncher string) 
 
 	customNodes := filepath.Join(absRoot, "custom_nodes")
 	modelsDir := filepath.Join(absRoot, "models")
+	downloadModelsDir := modelsDir
+	var sharedModelsDirs []string
+	desktopInstallName := ""
 	extraPaths := filepath.Join(absRoot, "extra_model_paths.yaml")
 	wfStore := filepath.Join(absRoot, "user", "default", "henjicc", "ps_workflows")
 	henjiccDir := filepath.Join(customNodes, HenjiccNodeDirName)
 
-	desk, hasDesk := DetectDesktop()
-	isDesktop := hasDesk && ((desk.BasePath != "" && samePath(desk.BasePath, absRoot)) || (desk.CoreDir != "" && samePath(desk.CoreDir, absRoot)))
-	if isDesktop && desk.ExtraModelsYAML != "" {
-		// Official ComfyUI Desktop passes --extra-model-paths-config "%APPDATA%\ComfyUI\extra_models_config.yaml".
-		extraPaths = desk.ExtraModelsYAML
+	_, v2Inst, isDesktopV2 := matchDesktopV2(absRoot)
+	var desk DesktopInfo
+	var isDesktopV1 bool
+
+	if isDesktopV2 {
+		// Never touch Comfy Desktop's auto-overwritten `instance-model-paths/*.yaml`
+		// or `shared_model_paths.yaml`; user mounts always go to `<CoreDir>/extra_model_paths.yaml`.
+		coreDir := v2Inst.CoreDir
+		if coreDir == "" {
+			coreDir = absRoot
+		}
+		extraPaths = filepath.Join(coreDir, "extra_model_paths.yaml")
+		if v2Inst.DownloadModelsDir != "" {
+			downloadModelsDir = v2Inst.DownloadModelsDir
+		}
+		if len(v2Inst.SharedModelsDirs) > 0 {
+			sharedModelsDirs = append([]string(nil), v2Inst.SharedModelsDirs...)
+		}
+		desktopInstallName = v2Inst.Name
+	} else {
+		var hasDesk bool
+		desk, hasDesk = DetectDesktop()
+		isDesktopV1 = hasDesk && ((desk.BasePath != "" && samePath(desk.BasePath, absRoot)) || (desk.CoreDir != "" && samePath(desk.CoreDir, absRoot)))
+		if isDesktopV1 && desk.ExtraModelsYAML != "" {
+			// Official ComfyUI Desktop v1 passes --extra-model-paths-config "%APPDATA%\ComfyUI\extra_models_config.yaml".
+			extraPaths = desk.ExtraModelsYAML
+		}
 	}
 
 	henjiccInstalled := dirExists(henjiccDir)
@@ -169,7 +389,10 @@ func InspectWithPreference(rootDir, explicitEndpoint, preferredLauncher string) 
 	}
 
 	comfyVer := readComfyVersion(absRoot)
-	if comfyVer == "" && isDesktop && desk.CoreDir != "" {
+	if comfyVer == "" && isDesktopV2 && v2Inst.CoreDir != "" {
+		comfyVer = readComfyVersion(v2Inst.CoreDir)
+	}
+	if comfyVer == "" && isDesktopV1 && desk.CoreDir != "" {
 		comfyVer = readComfyVersion(desk.CoreDir)
 	}
 	launchers := DiscoverLaunchers(absRoot)
@@ -198,8 +421,8 @@ func InspectWithPreference(rootDir, explicitEndpoint, preferredLauncher string) 
 	// Resolve endpoint in priority order:
 	// 1. Live running ComfyUI process whose root matches absRoot
 	// 2. Explicit user-supplied endpoint (when testing or saved manually)
-	// 3. Port parsed from selected / highest-ranked launcher script
-	// 4. Desktop config.json port if absRoot matches Desktop basePath
+	// 3. Desktop config (v2 launchArgs / comfy.settings.json / default 8188; v1 default 8000)
+	// 4. Port parsed from selected / highest-ranked launcher script
 	// 5. Fallback default http://127.0.0.1:8188
 	var (
 		ep             string
@@ -213,7 +436,7 @@ func InspectWithPreference(rootDir, explicitEndpoint, preferredLauncher string) 
 	trimmedExplicit := strings.TrimRight(strings.TrimSpace(explicitEndpoint), "/")
 
 	for _, proc := range DiscoverRunning() {
-		if samePath(proc.RootDir, absRoot) {
+		if samePath(proc.RootDir, absRoot) || (isDesktopV2 && v2Inst.CoreDir != "" && samePath(proc.RootDir, v2Inst.CoreDir)) {
 			matchedProcess = true
 			if proc.Endpoint != "" {
 				ep = proc.Endpoint
@@ -239,8 +462,18 @@ func InspectWithPreference(rootDir, explicitEndpoint, preferredLauncher string) 
 			}
 		}
 		if !running {
-			// Desktop: prefer comfy.settings.json LaunchArgs / Desktop default port (8000).
-			if isDesktop {
+			if isDesktopV2 {
+				v2EP := FormatEndpoint(v2Inst.Host, v2Inst.Port)
+				if v2EP != "" {
+					r, b, v := ProbeEndpoint(v2EP)
+					if r || trimmedExplicit == "" {
+						ep = v2EP
+						epSource = "桌面配置"
+						running, bridgeOK, liveVer = r, b, v
+					}
+				}
+			} else if isDesktopV1 {
+				// Desktop v1: prefer comfy.settings.json LaunchArgs / Desktop v1 default port (8000).
 				deskEP := FormatEndpoint(desk.Host, desk.Port)
 				if deskEP != "" {
 					r, b, v := ProbeEndpoint(deskEP)
@@ -275,28 +508,33 @@ func InspectWithPreference(rootDir, explicitEndpoint, preferredLauncher string) 
 	}
 
 	kind := inferComfyKind(absRoot)
-	if isDesktop {
+	if isDesktopV2 {
+		kind = "Comfy Desktop"
+	} else if isDesktopV1 {
 		kind = "ComfyUI Desktop"
 	}
 
 	return ComfyInstance{
-		RootDir:          absRoot,
-		Kind:             kind,
-		Version:          comfyVer,
-		CustomNodesDir:   customNodes,
-		ModelsDir:        modelsDir,
-		ExtraPathsFile:   extraPaths,
-		WorkflowStoreDir: wfStore,
-		HenjiccDir:       henjiccDir,
-		HenjiccInstalled: henjiccInstalled,
-		HenjiccVersion:   henjiccVer,
-		HenjiccHasGit:    henjiccHasGit,
-		Endpoint:         ep,
-		EndpointSource:   epSource,
-		Running:          running,
-		BridgeAvailable:  bridgeOK,
-		Launchers:        launchers,
-		SelectedLauncher: selectedLauncher,
+		RootDir:            absRoot,
+		Kind:               kind,
+		Version:            comfyVer,
+		CustomNodesDir:     customNodes,
+		ModelsDir:          modelsDir,
+		DownloadModelsDir:  downloadModelsDir,
+		SharedModelsDirs:   sharedModelsDirs,
+		DesktopInstallName: desktopInstallName,
+		ExtraPathsFile:     extraPaths,
+		WorkflowStoreDir:   wfStore,
+		HenjiccDir:         henjiccDir,
+		HenjiccInstalled:   henjiccInstalled,
+		HenjiccVersion:     henjiccVer,
+		HenjiccHasGit:      henjiccHasGit,
+		Endpoint:           ep,
+		EndpointSource:     epSource,
+		Running:            running,
+		BridgeAvailable:    bridgeOK,
+		Launchers:          launchers,
+		SelectedLauncher:   selectedLauncher,
 	}
 }
 
@@ -314,8 +552,8 @@ func endpointFromLaunchers(launchers []LauncherCandidate, selectedPath string) s
 	return ""
 }
 
-// DiscoverCommon checks live running ComfyUI processes first, then Desktop config.json,
-// then standard desktop/portable/user ComfyUI installation directories.
+// DiscoverCommon checks live running ComfyUI processes first, then preferredRoot,
+// then Comfy Desktop 2.0 instances, then ComfyUI Desktop v1, then common installation folders.
 func DiscoverCommon(preferredRoot string) []ComfyInstance {
 	seen := make(map[string]bool)
 	var out []ComfyInstance
@@ -343,12 +581,21 @@ func DiscoverCommon(preferredRoot string) []ComfyInstance {
 		addRoot(preferredRoot)
 	}
 
-	// Priority 3: Official ComfyUI Desktop config.json basePath.
+	// Priority 3: Official Comfy Desktop 2.0 instances (installations.json sorted + ComfyUI-Installs fallback).
+	if v2, ok := DetectDesktopV2(); ok {
+		for _, inst := range v2.Installs {
+			if inst.RootDir != "" {
+				addRoot(inst.RootDir)
+			}
+		}
+	}
+
+	// Priority 4: Official ComfyUI Desktop v1 config.json basePath.
 	if desk, ok := DetectDesktop(); ok && desk.BasePath != "" {
 		addRoot(desk.BasePath)
 	}
 
-	// Priority 4: Common installation directories.
+	// Priority 5: Common installation directories.
 	var rawPaths []string
 	if localApp := os.Getenv("LOCALAPPDATA"); localApp != "" {
 		rawPaths = append(rawPaths,
@@ -422,8 +669,10 @@ func isComfyRoot(dir string) bool {
 }
 
 func inferComfyKind(root string) string {
-	low := strings.ToLower(filepath.ToSlash(root))
+	low := strings.ToLower(strings.ReplaceAll(filepath.ToSlash(root), `\`, "/"))
 	switch {
+	case hasDesktopV2Structure(root):
+		return "Comfy Desktop"
 	case strings.Contains(low, "sandbox") || !fileExists(filepath.Join(root, "main.py")):
 		return "模拟测试目录"
 	case strings.Contains(low, "comfyorgcomfyui-electron") || strings.Contains(low, "/resources/comfyui"):
