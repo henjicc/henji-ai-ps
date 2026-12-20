@@ -1,6 +1,8 @@
 package ui
 
 import (
+	"image/color"
+	"strings"
 	"testing"
 
 	mui "github.com/egoist/mygo/ui"
@@ -35,8 +37,8 @@ func TestAllThreeModulesRenderWithoutPanic(t *testing.T) {
 
 	app.ComfyGuideOpen.Set(true)
 	tester.Frame()
-	if !tester.HasText("自定义 ComfyUI 工作流接入指南") {
-		t.Fatal("expected ComfyUI authoring guide dialog to render")
+	if !tester.HasText("ComfyUI 工作流接入指南") || !tester.HasText("复制 AI 指南 (MD)") {
+		t.Fatal("expected visual ComfyUI authoring guide dialog with Markdown copy button to render")
 	}
 	app.ComfyGuideOpen.Set(false)
 
@@ -49,5 +51,62 @@ func TestAllThreeModulesRenderWithoutPanic(t *testing.T) {
 
 	if len(WindowIconPNG()) == 0 {
 		t.Fatal("expected rasterized window icon PNG")
+	}
+}
+
+func TestVectorAssetsSupportedAndMulticolor(t *testing.T) {
+	allSVGs := map[string]*mui.SVG{
+		"svgBrandMark":         svgBrandMark,
+		"svgBrandTile":         svgBrandTile,
+		"svgPSTile":            svgPSTile,
+		"svgPS":                svgPS,
+		"svgComfy":             svgComfy,
+		"svgComfyTile":         svgComfyTile,
+		"svgModels":            svgModels,
+		"svgDownload":          svgDownload,
+		"svgCopy":              svgCopy,
+		"svgOnboardDualEngine": svgOnboardDualEngine,
+		"svgOnboardPortable":   svgOnboardPortable,
+	}
+	for name, svg := range allSVGs {
+		if svg == nil {
+			t.Fatalf("%s is nil", name)
+		}
+		if unsup := svg.Unsupported(); len(unsup) > 0 {
+			t.Fatalf("%s uses unsupported SVG features: %v", name, unsup)
+		}
+	}
+
+	colorTiles := map[string]*mui.SVG{
+		"svgBrandTile":         svgBrandTile,
+		"svgPSTile":            svgPSTile,
+		"svgComfyTile":         svgComfyTile,
+		"svgOnboardDualEngine": svgOnboardDualEngine,
+		"svgOnboardPortable":   svgOnboardPortable,
+	}
+	for name, svg := range colorTiles {
+		img := svg.Image(64, 64, nil)
+		if img == nil {
+			t.Fatalf("%s rasterized to nil", name)
+		}
+		distinct := map[color.RGBA]struct{}{}
+		b := img.Bounds()
+		for y := b.Min.Y; y < b.Max.Y; y++ {
+			for x := b.Min.X; x < b.Max.X; x++ {
+				px := img.RGBAAt(x, y)
+				if px.A > 200 {
+					distinct[color.RGBA{R: px.R / 16, G: px.G / 16, B: px.B / 16, A: 255}] = struct{}{}
+				}
+			}
+		}
+		if len(distinct) < 2 {
+			t.Fatalf("%s rendered as flat monochrome (%d distinct bucket); multi-color artwork broken", name, len(distinct))
+		}
+	}
+
+	for _, required := range []string{"HenjiccSuperLoader", "HenjiccResolutionBoard", "HenjiccOutput", "output_mode", "Ctrl+S"} {
+		if !strings.Contains(comfyAuthoringMarkdown, required) {
+			t.Fatalf("comfyAuthoringMarkdown missing %q", required)
+		}
 	}
 }

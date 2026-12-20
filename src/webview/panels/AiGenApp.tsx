@@ -470,44 +470,14 @@ export function AiGenApp() {
                   }}
                 >
                   <span className="ps-onboarding-icon-tile comfy" aria-hidden>
-                    <svg viewBox="0 0 28 28" width={22} height={22}>
-                      <rect
-                        x="4.5"
-                        y="6.5"
-                        width="7.5"
-                        height="5.8"
-                        rx="1.6"
-                        fill="none"
-                        stroke="#09A8F7"
-                        strokeWidth="1.7"
-                      />
-                      <rect
-                        x="4.5"
-                        y="15.7"
-                        width="7.5"
-                        height="5.8"
-                        rx="1.6"
-                        fill="none"
-                        stroke="#5DA9F6"
-                        strokeWidth="1.7"
-                      />
-                      <rect
-                        x="16.2"
-                        y="10.8"
-                        width="7.3"
-                        height="6.4"
-                        rx="1.8"
-                        fill="none"
-                        stroke="#45C867"
-                        strokeWidth="1.7"
-                      />
-                      <path
-                        d="M12 9.4 C14.2 9.4 14.2 13 16.2 13 M12 18.6 C14.2 18.6 14.2 15 16.2 15"
-                        fill="none"
-                        stroke="#8CA0B5"
-                        strokeWidth="1.5"
-                        strokeLinecap="round"
-                      />
+                    <svg viewBox="0 0 24 24" width={20} height={20} fillRule="evenodd">
+                      <g transform="translate(2.929 2.344) scale(0.8046)">
+                        <path
+                          fillRule="evenodd"
+                          fill="currentColor"
+                          d="M5.485 23.76c-.568 0-1.026-.207-1.325-.598-.307-.402-.387-.964-.22-1.54l.672-2.315a.605.605 0 00-.1-.536.622.622 0 00-.494-.243H2.085c-.568 0-1.026-.207-1.325-.598-.307-.403-.387-.964-.22-1.54l2.31-7.917.255-.87c.343-1.18 1.592-2.14 2.786-2.14h2.313c.276 0 .519-.18.595-.442l.764-2.633C9.906 1.208 11.155.249 12.35.249l4.945-.008h3.62c.568 0 1.027.206 1.325.597.307.402.387.964.22 1.54l-1.035 3.566c-.343 1.178-1.593 2.137-2.787 2.137l-4.956.01H11.37a.618.618 0 00-.594.441l-1.928 6.604a.605.605 0 00.1.537c.118.153.3.243.495.243l3.275-.006h3.61c.568 0 1.026.206 1.325.598.307.402.387.964.22 1.54l-1.036 3.565c-.342 1.179-1.592 2.138-2.786 2.138l-4.957.01h-3.61z"
+                        />
+                      </g>
                     </svg>
                   </span>
                   <span className="ps-onboarding-entry-text">

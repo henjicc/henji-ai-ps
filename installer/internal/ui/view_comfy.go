@@ -57,6 +57,9 @@ func (a *App) renderComfyModule(c *mui.Context) {
 							return s.Of(StDropZone, s.Padding(44, 24), s.Align(s.Center), s.Gap(10))
 						})).
 						Children(func() {
+							if svgComfyTile != nil {
+								mui.Image(svgComfyTile).Style(s.Width(40), s.Height(40))
+							}
 							mui.Text("未检测到 ComfyUI").Style(StTitle)
 							mui.Text("拖入 ComfyUI 目录、官方桌面客户端快捷方式 (.lnk)，或前往官网下载").Style(StMuted)
 							mui.Row().Style(s.Gap(8), s.Padding(6, 0, 0, 0)).Children(func() {
@@ -72,21 +75,26 @@ func (a *App) renderComfyModule(c *mui.Context) {
 				// Card 1: ComfyUI Info + Launch Entry + ComfyUI-Henjicc Node
 				mui.Column().Style(StCard, s.Gap(12)).Children(func() {
 					mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(12)).Children(func() {
-						mui.Column().Style(s.Gap(3), s.Grow(1), s.Width(0)).Children(func() {
-							mui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
-								mui.Text(inst.Kind).Style(StSection)
-								if inst.Version != "" {
-									mui.Text("v" + inst.Version).Style(StMeta)
-								}
-								if inst.Running {
-									renderStatusInline(ColSuccess, "运行中")
-								} else if a.ComfyLaunching.Get() {
-									renderStatusInline(ColLink, "启动中…")
-								} else {
-									renderStatusInline(ColTextSubtle, "离线")
-								}
+						mui.Row().Style(s.Align(s.Center), s.Gap(12), s.Grow(1), s.Width(0)).Children(func() {
+							if svgComfyTile != nil {
+								mui.Image(svgComfyTile).Style(s.Width(30), s.Height(30))
+							}
+							mui.Column().Style(s.Gap(3), s.Grow(1), s.Width(0)).Children(func() {
+								mui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+									mui.Text(inst.Kind).Style(StSection)
+									if inst.Version != "" {
+										mui.Text("v" + inst.Version).Style(StMeta)
+									}
+									if inst.Running {
+										renderStatusInline(ColSuccess, "运行中")
+									} else if a.ComfyLaunching.Get() {
+										renderStatusInline(ColLink, "启动中…")
+									} else {
+										renderStatusInline(ColTextSubtle, "离线")
+									}
+								})
+								mui.Text(inst.RootDir).Style(StPath).TooltipTruncated()
 							})
-							mui.Text(inst.RootDir).Style(StPath).TooltipTruncated()
 						})
 						mui.Button("刷新").Style(StBtnSecondary).
 							Tooltip("重新探测 ComfyUI 进程、端口与节点状态").

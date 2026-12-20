@@ -48,6 +48,7 @@
   --ps-onboard-cloud-border: #3c5f87;
   --ps-onboard-comfy-bg: #263932;
   --ps-onboard-comfy-border: #396654;
+  --ps-onboard-comfy-fg: #34d399;
   color-scheme: dark;
 }
 
@@ -82,6 +83,7 @@
   --ps-onboard-cloud-border: #2d4d70;
   --ps-onboard-comfy-bg: #1a2b25;
   --ps-onboard-comfy-border: #295243;
+  --ps-onboard-comfy-fg: #34d399;
   color-scheme: dark;
 }
 
@@ -119,6 +121,7 @@
   --ps-onboard-cloud-border: #9ac0eb;
   --ps-onboard-comfy-bg: #d8efe5;
   --ps-onboard-comfy-border: #8ec9b0;
+  --ps-onboard-comfy-fg: #137a45;
   color-scheme: light;
 }
 
@@ -156,6 +159,7 @@
   --ps-onboard-cloud-border: #a9cdf2;
   --ps-onboard-comfy-bg: #e2f5ec;
   --ps-onboard-comfy-border: #9bd4bc;
+  --ps-onboard-comfy-fg: #137a45;
   color-scheme: light;
 }
 
@@ -3225,6 +3229,7 @@ body,
 .ps-onboarding-icon-tile.comfy {
   background: var(--ps-onboard-comfy-bg);
   border: 1px solid var(--ps-onboard-comfy-border);
+  color: var(--ps-onboard-comfy-fg);
 }
 
 .ps-onboarding-entry-text {

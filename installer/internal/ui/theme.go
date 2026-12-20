@@ -277,11 +277,16 @@ var (
 	svgPSTile            *mui.SVG
 	svgPS                *mui.SVG
 	svgComfy             *mui.SVG
+	svgComfyTile         *mui.SVG
 	svgModels            *mui.SVG
 	svgDownload          *mui.SVG
+	svgCopy              *mui.SVG
 	svgOnboardDualEngine *mui.SVG
 	svgOnboardPortable   *mui.SVG
 )
+
+// Official ComfyUI ribbon mark path (viewBox 0 0 24 24, translated & scaled cleanly).
+const comfyMarkPath = `M5.485 23.76c-.568 0-1.026-.207-1.325-.598-.307-.402-.387-.964-.22-1.54l.672-2.315a.605.605 0 00-.1-.536.622.622 0 00-.494-.243H2.085c-.568 0-1.026-.207-1.325-.598-.307-.403-.387-.964-.22-1.54l2.31-7.917.255-.87c.343-1.18 1.592-2.14 2.786-2.14h2.313c.276 0 .519-.18.595-.442l.764-2.633C9.906 1.208 11.155.249 12.35.249l4.945-.008h3.62c.568 0 1.027.206 1.325.597.307.402.387.964.22 1.54l-1.035 3.566c-.343 1.178-1.593 2.137-2.787 2.137l-4.956.01H11.37a.618.618 0 00-.594.441l-1.928 6.604a.605.605 0 00.1.537c.118.153.3.243.495.243l3.275-.006h3.61c.568 0 1.026.206 1.325.598.307.402.387.964.22 1.54l-1.036 3.565c-.342 1.179-1.592 2.138-2.786 2.138l-4.957.01h-3.61z`
 
 func init() {
 	if raw, err := installerAssets.FS.ReadFile("brand-mark.svg"); err == nil {
@@ -296,11 +301,13 @@ func init() {
 	if raw, err := installerAssets.FS.ReadFile("ps-nav.svg"); err == nil {
 		svgPS = mui.MustParseSVG(raw)
 	}
-	svgComfy = strokeIcon(`<rect x="3" y="4" width="7" height="6" rx="1.5"/><rect x="14" y="14" width="7" height="6" rx="1.5"/><rect x="14" y="4" width="7" height="6" rx="1.5"/><path d="M10 7h4M10 7c2 0 2 10 4 10"/>`)
+	svgComfy = mui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill-rule="evenodd"><g transform="translate(2.929 2.344) scale(0.8046)"><path fill-rule="evenodd" fill="currentColor" d="` + comfyMarkPath + `"/></g></svg>`))
+	svgComfyTile = mui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 44 44"><rect x="2" y="2" width="40" height="40" rx="10" fill="#111C28" stroke="#244666" stroke-width="1.4"/><g transform="translate(11.6 10.6) scale(0.95)"><path fill-rule="evenodd" fill="#09A8F7" d="` + comfyMarkPath + `"/></g></svg>`))
 	svgModels = strokeIcon(`<path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/>`)
 	svgDownload = strokeIcon(`<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>`)
-	svgOnboardDualEngine = mui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 44 44"><rect x="3" y="3" width="38" height="38" rx="9" fill="#131B26" stroke="#263B52" stroke-width="1.2"/><path d="M13 20.5h7.8a2.7 2.7 0 0 0 .3-5.4 4.1 4.1 0 0 0-7.7-1.1 3.1 3.1 0 0 0-.4 6.5Z" fill="none" stroke="#5DA9F6" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/><rect x="21.5" y="23.5" width="11" height="8" rx="2" fill="#0E2A3F" stroke="#09A8F7" stroke-width="1.5"/><circle cx="25" cy="27.5" r="1.2" fill="#09A8F7"/><circle cx="29" cy="27.5" r="1.2" fill="#43B96B"/><path d="M16 23.5v2.5a2 2 0 0 0 2 2h1.5" fill="none" stroke="#4D5C70" stroke-width="1.4" stroke-linecap="round"/></svg>`))
-	svgOnboardPortable = mui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 44 44"><rect x="3" y="3" width="38" height="38" rx="9" fill="#181C24" stroke="#2D3342" stroke-width="1.2"/><path d="M15.5 12.5h9l5 5v14a2 2 0 0 1-2 2h-12a2 2 0 0 1-2-2v-17a2 2 0 0 1 2-2Z" fill="#11151D" stroke="#8E9BB0" stroke-width="1.5" stroke-linejoin="round"/><path d="M24.5 12.5v5h5" fill="none" stroke="#8E9BB0" stroke-width="1.5" stroke-linejoin="round"/><path d="M19 25.5a3.6 3.6 0 0 1 6.2-1.8M25 27.5a3.6 3.6 0 0 1-6.2 1.8" fill="none" stroke="#09A8F7" stroke-width="1.6" stroke-linecap="round"/></svg>`))
+	svgCopy = strokeIcon(`<rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>`)
+	svgOnboardDualEngine = mui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 44 44"><rect x="2" y="2" width="40" height="40" rx="10" fill="#121B26" stroke="#244361" stroke-width="1.4"/><path d="M10.5 19.5h8.2a2.8 2.8 0 0 0 .3-5.6 4.2 4.2 0 0 0-7.9-1.1 3.2 3.2 0 0 0-.6 6.7Z" fill="none" stroke="#5DA9F6" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><g transform="translate(21.2 19.8) scale(0.56)"><path fill-rule="evenodd" fill="#09A8F7" d="` + comfyMarkPath + `"/></g><path d="M13.5 23v2.8a2.2 2.2 0 0 0 2.2 2.2h2.3" fill="none" stroke="#4D6682" stroke-width="1.5" stroke-linecap="round"/></svg>`))
+	svgOnboardPortable = mui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 44 44"><rect x="2" y="2" width="40" height="40" rx="10" fill="#171B24" stroke="#2D3546" stroke-width="1.4"/><path d="M15 11.5h9.5l5.5 5.5v14.5a2 2 0 0 1-2 2H15a2 2 0 0 1-2-2v-18a2 2 0 0 1 2-2Z" fill="#10141C" stroke="#8E9BB0" stroke-width="1.6" stroke-linejoin="round"/><path d="M24.5 11.5v5.5H30" fill="none" stroke="#8E9BB0" stroke-width="1.6" stroke-linejoin="round"/><path d="M18.6 25.6a3.8 3.8 0 0 1 6.6-1.9M25.4 27.6a3.8 3.8 0 0 1-6.6 1.9" fill="none" stroke="#09A8F7" stroke-width="1.8" stroke-linecap="round"/></svg>`))
 }
 
 func strokeIcon(shapes string) *mui.SVG {
