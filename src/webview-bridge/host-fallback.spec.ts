@@ -1,0 +1,506 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("../photoshop/host", () => ({
+  app: { documents: [], activeDocument: null },
+  core: { executeAsModal: vi.fn() },
+  action: {
+    batchPlay: vi.fn(),
+    addNotificationListener: vi.fn(),
+    removeNotificationListener: vi.fn(),
+  },
+  constants: {},
+  imaging: {},
+  fs: {},
+  formats: {},
+}));
+
+import { setLanguage, t, translations } from "../i18n";
+import {
+  createWebViewPanelController,
+  WEBVIEW_BOOT_TIMEOUT_MS,
+} from "../index";
+import {
+  attachWebViewHost,
+  type UxpWebViewElement,
+  type WebViewHostCallbacks,
+} from "./host";
+
+type Listener = (event?: unknown) => void;
+
+class FakeElement {
+  tagName: string;
+  id = "";
+  hidden = false;
+  disabled = false;
+  textContent: string | null = "";
+  parentNode: FakeElement | null = null;
+  children: FakeElement[] = [];
+  style: Record<string, string> = {};
+  attrs = new Map<string, string>();
+  listeners = new Map<string, Set<Listener>>();
+  posted: unknown[] = [];
+
+  constructor(tagName: string) {
+    this.tagName = tagName.toLowerCase();
+  }
+
+  getAttribute(name: string): string | null {
+    return this.attrs.get(name) ?? null;
+  }
+
+  setAttribute(name: string, value: string): void {
+    this.attrs.set(name, value);
+    if (name === "id") this.id = value;
+  }
+
+  appendChild(child: FakeElement): FakeElement {
+    child.parentNode = this;
+    this.children.push(child);
+    return child;
+  }
+
+  insertBefore(child: FakeElement, ref: FakeElement | null): FakeElement {
+    child.parentNode = this;
+    if (!ref) {
+      this.children.push(child);
+      return child;
+    }
+    const idx = this.children.indexOf(ref);
+    if (idx === -1) {
+      this.children.push(child);
+    } else {
+      this.children.splice(idx, 0, child);
+    }
+    return child;
+  }
+
+  removeChild(child: FakeElement): FakeElement {
+    const idx = this.children.indexOf(child);
+    if (idx !== -1) {
+      this.children.splice(idx, 1);
+    }
+    child.parentNode = null;
+    return child;
+  }
+
+  addEventListener(type: string, listener: Listener): void {
+    const set = this.listeners.get(type) ?? new Set<Listener>();
+    set.add(listener);
+    this.listeners.set(type, set);
+  }
+
+  removeEventListener(type: string, listener: Listener): void {
+    this.listeners.get(type)?.delete(listener);
+  }
+
+  dispatch(type: string, event?: unknown): void {
+    for (const listener of [...(this.listeners.get(type) ?? [])]) {
+      listener(event);
+    }
+  }
+
+  postMessage(message: unknown): void {
+    this.posted.push(message);
+  }
+}
+
+function createFakeHostDom() {
+  const panel = new FakeElement("uxp-panel");
+  const webview = new FakeElement("webview");
+  webview.id = "wv-ai-gen-panel";
+  webview.setAttribute("src", "plugin:/webview-ui/ai-gen-panel.html");
+  webview.setAttribute("width", "100%");
+  webview.setAttribute("height", "100%");
+  webview.setAttribute("uxpAllowInspector", "true");
+  webview.setAttribute(
+    "style",
+    "display: block; width: 100%; height: 100%; flex: 1; border: 0;",
+  );
+  webview.style.display = "block";
+
+  const fallbackEl = new FakeElement("div");
+  fallbackEl.id = "wv-fallback-ai-gen";
+  fallbackEl.hidden = true;
+  fallbackEl.style.display = "none";
+
+  const titleEl = new FakeElement("div");
+  const stepCcEl = new FakeElement("div");
+  const stepRuntimeEl = new FakeElement("div");
+  const stepRestartEl = new FakeElement("div");
+  const retryBtn = new FakeElement("button");
+  retryBtn.id = "wv-retry-ai-gen";
+
+  panel.appendChild(webview);
+  panel.appendChild(fallbackEl);
+
+  const windowListeners = new Map<string, Set<Listener>>();
+  const store = new Map<string, string>();
+  const fakeWindow = {
+    localStorage: {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, value: string) => store.set(key, value),
+      removeItem: (key: string) => store.delete(key),
+    },
+    addEventListener(type: string, cb: Listener) {
+      const set = windowListeners.get(type) ?? new Set<Listener>();
+      set.add(cb);
+      windowListeners.set(type, set);
+    },
+    removeEventListener(type: string, cb: Listener) {
+      windowListeners.get(type)?.delete(cb);
+    },
+    dispatch(type: string, event?: unknown) {
+      for (const cb of [...(windowListeners.get(type) ?? [])]) {
+        cb(event);
+      }
+    },
+  };
+
+  const fakeDocument = {
+    documentElement: new FakeElement("html"),
+    body: new FakeElement("body"),
+    createElement(tag: string) {
+      return new FakeElement(tag);
+    },
+  };
+
+  return {
+    panel,
+    webview,
+    fallbackEl,
+    titleEl,
+    stepCcEl,
+    stepRuntimeEl,
+    stepRestartEl,
+    retryBtn,
+    fakeWindow,
+    fakeDocument,
+  };
+}
+
+describe("UXP native WebView host fallback & retry", () => {
+  const origWindow = globalThis.window;
+  const origDocument = globalThis.document;
+  const origGetComputedStyle = globalThis.getComputedStyle;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    setLanguage("zh");
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    globalThis.getComputedStyle = (() => ({
+      getPropertyValue: () => "",
+    })) as unknown as typeof getComputedStyle;
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    if (origWindow === undefined) {
+      // @ts-expect-error restoring test global
+      delete globalThis.window;
+    } else {
+      globalThis.window = origWindow;
+    }
+    if (origDocument === undefined) {
+      // @ts-expect-error restoring test global
+      delete globalThis.document;
+    } else {
+      globalThis.document = origDocument;
+    }
+    if (origGetComputedStyle === undefined) {
+      // @ts-expect-error restoring test global
+      delete globalThis.getComputedStyle;
+    } else {
+      globalThis.getComputedStyle = origGetComputedStyle;
+    }
+  });
+
+  it("keeps zh and en i18n keys 100% in sync including fallback keys", () => {
+    const zhKeys = Object.keys(translations.zh).sort();
+    const enKeys = Object.keys(translations.en).sort();
+    expect(zhKeys).toEqual(enKeys);
+
+    for (const key of [
+      "webview_fallback_title",
+      "webview_fallback_step_cc",
+      "webview_fallback_step_runtime",
+      "webview_fallback_step_restart",
+      "webview_fallback_retry",
+    ]) {
+      expect(translations.zh[key]).toBeTruthy();
+      expect(translations.en[key]).toBeTruthy();
+    }
+  });
+
+  it("attachWebViewHost invokes onReady and onLoadError and stops after detach", async () => {
+    const { webview, fakeWindow, fakeDocument } = createFakeHostDom();
+    globalThis.window = fakeWindow as unknown as Window & typeof globalThis;
+    globalThis.document = fakeDocument as unknown as Document;
+
+    const onReady = vi.fn();
+    const onLoadError = vi.fn();
+
+    const detach = attachWebViewHost(
+      "ai-gen-panel",
+      webview as unknown as UxpWebViewElement,
+      { onReady, onLoadError },
+    );
+
+    webview.dispatch("message", {
+      message: { kind: "ready", panelId: "ai-gen-panel" },
+    });
+    expect(onReady).toHaveBeenCalledTimes(1);
+
+    fakeWindow.dispatch("message", {
+      origin: "",
+      source: webview,
+      data: { kind: "ready", panelId: "ai-gen-panel" },
+    });
+    expect(onReady).toHaveBeenCalledTimes(2);
+
+    webview.dispatch("loaderror", { message: "WebView2 create failed" });
+    expect(onLoadError).toHaveBeenCalledWith("WebView2 create failed");
+
+    detach();
+
+    // Events after detach must not invoke callbacks.
+    webview.dispatch("message", {
+      message: { kind: "ready", panelId: "ai-gen-panel" },
+    });
+    webview.dispatch("loaderror", { message: "late error" });
+    expect(onReady).toHaveBeenCalledTimes(2);
+    expect(onLoadError).toHaveBeenCalledTimes(1);
+
+    // A replaced webview must ignore zombie window messages from the detached old webview.
+    const nextWebView = new FakeElement("webview");
+    const nextOnReady = vi.fn();
+    const detachNext = attachWebViewHost(
+      "ai-gen-panel",
+      nextWebView as unknown as UxpWebViewElement,
+      { onReady: nextOnReady },
+    );
+    fakeWindow.dispatch("message", {
+      origin: "",
+      source: webview,
+      data: { kind: "ready", panelId: "ai-gen-panel" },
+    });
+    expect(nextOnReady).not.toHaveBeenCalled();
+
+    detachNext();
+    await Promise.resolve();
+  });
+
+  it("stays ready without flashing fallback when ready arrives before 5s timeout", () => {
+    const dom = createFakeHostDom();
+    let capturedCallbacks: WebViewHostCallbacks | undefined;
+    const detach = vi.fn();
+
+    const controller = createWebViewPanelController({
+      panelId: "ai-gen-panel",
+      webview: dom.webview as unknown as UxpWebViewElement,
+      elements: {
+        fallbackEl: dom.fallbackEl as unknown as HTMLElement,
+        retryBtn: dom.retryBtn as unknown as HTMLButtonElement,
+        titleEl: dom.titleEl as unknown as HTMLElement,
+        stepCcEl: dom.stepCcEl as unknown as HTMLElement,
+        stepRuntimeEl: dom.stepRuntimeEl as unknown as HTMLElement,
+        stepRestartEl: dom.stepRestartEl as unknown as HTMLElement,
+      },
+      doc: dom.fakeDocument as unknown as Document,
+      attach: (_id, _wv, cb) => {
+        capturedCallbacks = cb;
+        return detach;
+      },
+      translate: (key) => t(key),
+      subscribeLanguage: () => () => {},
+    });
+
+    expect(controller.getStatus()).toBe("booting");
+    expect(dom.fallbackEl.hidden).toBe(true);
+    expect(dom.webview.style.display).toBe("block");
+
+    vi.advanceTimersByTime(1500);
+    capturedCallbacks?.onReady?.();
+
+    expect(controller.getStatus()).toBe("ready");
+    expect(dom.fallbackEl.hidden).toBe(true);
+    expect(dom.webview.style.display).toBe("block");
+
+    // Advancing past 5s timeout and firing late loaderror must not revert a ready panel.
+    vi.advanceTimersByTime(WEBVIEW_BOOT_TIMEOUT_MS + 1000);
+    capturedCallbacks?.onLoadError?.("late subresource error");
+    expect(controller.getStatus()).toBe("ready");
+    expect(dom.fallbackEl.hidden).toBe(true);
+    expect(dom.webview.style.display).toBe("block");
+
+    controller.dispose();
+    expect(detach).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows localized fallback on 5s timeout and recreates webview on retry without race", () => {
+    const dom = createFakeHostDom();
+    setLanguage("en");
+
+    const attachedWebViews: FakeElement[] = [];
+    const callbacksList: WebViewHostCallbacks[] = [];
+    const detachSpies: ReturnType<typeof vi.fn>[] = [];
+
+    const controller = createWebViewPanelController({
+      panelId: "ai-gen-panel",
+      webview: dom.webview as unknown as UxpWebViewElement,
+      elements: {
+        fallbackEl: dom.fallbackEl as unknown as HTMLElement,
+        retryBtn: dom.retryBtn as unknown as HTMLButtonElement,
+        titleEl: dom.titleEl as unknown as HTMLElement,
+        stepCcEl: dom.stepCcEl as unknown as HTMLElement,
+        stepRuntimeEl: dom.stepRuntimeEl as unknown as HTMLElement,
+        stepRestartEl: dom.stepRestartEl as unknown as HTMLElement,
+      },
+      doc: dom.fakeDocument as unknown as Document,
+      attach: (_id, wv, cb) => {
+        attachedWebViews.push(wv as unknown as FakeElement);
+        callbacksList.push(cb ?? {});
+        const d = vi.fn();
+        detachSpies.push(d);
+        return d;
+      },
+      translate: (key) => t(key),
+      subscribeLanguage: () => () => {},
+    });
+
+    // Not failed yet at 4999ms.
+    vi.advanceTimersByTime(WEBVIEW_BOOT_TIMEOUT_MS - 1);
+    expect(controller.getStatus()).toBe("booting");
+    expect(dom.fallbackEl.hidden).toBe(true);
+
+    // Fails at 5000ms: hides webview to avoid airspace overlap and shows localized fallback.
+    vi.advanceTimersByTime(1);
+    expect(controller.getStatus()).toBe("failed");
+    expect(dom.webview.style.display).toBe("none");
+    expect(dom.fallbackEl.hidden).toBe(false);
+    expect(dom.fallbackEl.style.display).toBe("flex");
+    expect(dom.titleEl.textContent).toBe("Interface not ready");
+    expect(dom.retryBtn.textContent).toBe("Retry");
+    expect(dom.retryBtn.disabled).toBe(false);
+
+    // Click Retry twice rapidly: only one recreate & attach should run.
+    dom.retryBtn.dispatch("click");
+    dom.retryBtn.dispatch("click");
+
+    expect(detachSpies[0]).toHaveBeenCalledTimes(1);
+    expect(attachedWebViews).toHaveLength(2);
+    const recreated = attachedWebViews[1];
+    expect(recreated).not.toBe(dom.webview);
+    expect(dom.panel.children[0]).toBe(recreated);
+    expect(dom.panel.children[1]).toBe(dom.fallbackEl);
+    expect(recreated.id).toBe("wv-ai-gen-panel");
+    expect(recreated.getAttribute("src")).toBe(
+      "plugin:/webview-ui/ai-gen-panel.html",
+    );
+    expect(recreated.getAttribute("uxpAllowInspector")).toBe("true");
+    expect(recreated.style.display).toBe("block");
+    expect(dom.fallbackEl.hidden).toBe(true);
+    expect(dom.retryBtn.disabled).toBe(true);
+    expect(controller.getStatus()).toBe("booting");
+
+    // Stale callbacks from the detached first webview must be ignored.
+    callbacksList[0].onLoadError?.("stale");
+    callbacksList[0].onReady?.();
+    expect(controller.getStatus()).toBe("booting");
+
+    // New webview succeeds before its 5s timer.
+    callbacksList[1].onReady?.();
+    expect(controller.getStatus()).toBe("ready");
+    expect(recreated.style.display).toBe("block");
+    expect(dom.fallbackEl.hidden).toBe(true);
+
+    // Cleanup removes click listener and detaches active webview.
+    controller.dispose();
+    expect(detachSpies[1]).toHaveBeenCalledTimes(1);
+    expect(dom.retryBtn.listeners.get("click")?.size ?? 0).toBe(0);
+  });
+
+  it("clears boot timer and listeners on dispose while booting", () => {
+    const dom = createFakeHostDom();
+    const detach = vi.fn();
+    const unsubLang = vi.fn();
+
+    const controller = createWebViewPanelController({
+      panelId: "ai-gen-panel",
+      webview: dom.webview as unknown as UxpWebViewElement,
+      elements: {
+        fallbackEl: dom.fallbackEl as unknown as HTMLElement,
+        retryBtn: dom.retryBtn as unknown as HTMLButtonElement,
+        titleEl: dom.titleEl as unknown as HTMLElement,
+        stepCcEl: dom.stepCcEl as unknown as HTMLElement,
+        stepRuntimeEl: dom.stepRuntimeEl as unknown as HTMLElement,
+        stepRestartEl: dom.stepRestartEl as unknown as HTMLElement,
+      },
+      doc: dom.fakeDocument as unknown as Document,
+      attach: () => detach,
+      translate: (key) => t(key),
+      subscribeLanguage: () => unsubLang,
+    });
+
+    controller.dispose();
+    vi.advanceTimersByTime(WEBVIEW_BOOT_TIMEOUT_MS + 5000);
+
+    expect(detach).toHaveBeenCalledTimes(1);
+    expect(unsubLang).toHaveBeenCalledTimes(1);
+    expect(controller.getStatus()).toBe("booting");
+    expect(dom.fallbackEl.hidden).toBe(true);
+  });
+
+  it("shows fallback immediately on loaderror during booting and updates copy on language switch", () => {
+    const dom = createFakeHostDom();
+    let capturedCallbacks: WebViewHostCallbacks | undefined;
+    const langListeners = new Set<() => void>();
+    const detach = vi.fn();
+
+    const controller = createWebViewPanelController({
+      panelId: "ai-gen-panel",
+      webview: dom.webview as unknown as UxpWebViewElement,
+      elements: {
+        fallbackEl: dom.fallbackEl as unknown as HTMLElement,
+        retryBtn: dom.retryBtn as unknown as HTMLButtonElement,
+        titleEl: dom.titleEl as unknown as HTMLElement,
+        stepCcEl: dom.stepCcEl as unknown as HTMLElement,
+        stepRuntimeEl: dom.stepRuntimeEl as unknown as HTMLElement,
+        stepRestartEl: dom.stepRestartEl as unknown as HTMLElement,
+      },
+      doc: dom.fakeDocument as unknown as Document,
+      attach: (_id, _wv, cb) => {
+        capturedCallbacks = cb;
+        return detach;
+      },
+      translate: (key) => t(key),
+      subscribeLanguage: (listener) => {
+        langListeners.add(listener);
+        return () => {
+          langListeners.delete(listener);
+        };
+      },
+    });
+
+    capturedCallbacks?.onLoadError?.("createWebView failed");
+    expect(controller.getStatus()).toBe("failed");
+    expect(dom.webview.style.display).toBe("none");
+    expect(dom.fallbackEl.hidden).toBe(false);
+    expect(dom.titleEl.textContent).toBe("界面组件未就绪");
+    expect(dom.stepCcEl.textContent).toBe("确认已登录 Creative Cloud");
+    expect(dom.stepRuntimeEl.textContent).toBe("检查 Edge WebView2 运行库");
+    expect(dom.stepRestartEl.textContent).toBe("重启 Photoshop 后再试");
+    expect(dom.retryBtn.textContent).toBe("重试");
+
+    setLanguage("en");
+    for (const notify of langListeners) {
+      notify();
+    }
+    expect(dom.titleEl.textContent).toBe("Interface not ready");
+    expect(dom.retryBtn.textContent).toBe("Retry");
+
+    controller.dispose();
+  });
+});

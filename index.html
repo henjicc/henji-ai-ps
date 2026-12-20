@@ -21,6 +21,54 @@
         uxpAllowInspector="true"
         style="display: block; width: 100%; height: 100%; flex: 1; border: 0;"
       ></webview>
+      <div
+        id="wv-fallback-ai-gen"
+        class="host-fallback"
+        role="alert"
+        hidden
+        style="display: none;"
+      >
+        <div class="host-fallback-card">
+          <div class="host-fallback-header">
+            <div class="host-fallback-icon" aria-hidden="true">!</div>
+            <div id="wv-fallback-title" class="host-fallback-title">
+              界面组件未就绪
+            </div>
+          </div>
+          <div class="host-fallback-list" role="list">
+            <div class="host-fallback-item" role="listitem">
+              <div class="host-fallback-index" aria-hidden="true">1.</div>
+              <div id="wv-fallback-step-1" class="host-fallback-text">
+                确认已登录 Creative Cloud
+              </div>
+            </div>
+            <div class="host-fallback-item" role="listitem">
+              <div class="host-fallback-index" aria-hidden="true">2.</div>
+              <div id="wv-fallback-step-2" class="host-fallback-text">
+                检查 Edge WebView2 运行库
+              </div>
+            </div>
+            <div
+              class="host-fallback-item host-fallback-item-last"
+              role="listitem"
+            >
+              <div class="host-fallback-index" aria-hidden="true">3.</div>
+              <div id="wv-fallback-step-3" class="host-fallback-text">
+                重启 Photoshop 后再试
+              </div>
+            </div>
+          </div>
+          <div class="host-fallback-actions">
+            <button
+              id="wv-retry-ai-gen"
+              type="button"
+              class="host-fallback-btn"
+            >
+              重试
+            </button>
+          </div>
+        </div>
+      </div>
     </uxp-panel>
     <script type="module" src="/src/index.tsx"></script>
   </body>

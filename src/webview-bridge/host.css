@@ -8,6 +8,7 @@ body {
   overflow: hidden;
   background-color: var(--uxp-host-background-color);
   color: var(--uxp-host-text-color);
+  font-size: var(--uxp-host-font-size, 12px);
 }
 
 uxp-panel {
@@ -19,4 +20,136 @@ uxp-panel {
   margin: 0;
   padding: 0;
   overflow: hidden;
+  background-color: var(--uxp-host-background-color);
+  color: var(--uxp-host-text-color);
+}
+
+/* Pure UXP native fallback shown when <webview> fails to initialize or times out. */
+.host-fallback {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  flex: 1;
+  width: 100%;
+  height: 100%;
+  padding: 20px 16px;
+  box-sizing: border-box;
+  overflow-y: auto;
+  background-color: var(--uxp-host-background-color);
+  color: var(--uxp-host-text-color);
+  font-size: var(--uxp-host-font-size, 12px);
+}
+
+.host-fallback[hidden] {
+  display: none;
+}
+
+.host-fallback-card {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-width: 248px;
+  padding: 16px;
+  box-sizing: border-box;
+  border: 1px solid var(--uxp-host-border-color);
+  border-radius: 6px;
+  background-color: var(--uxp-host-background-color);
+}
+
+.host-fallback-header {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  margin-top: 0;
+  margin-bottom: 12px;
+}
+
+.host-fallback-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 18px;
+  height: 18px;
+  margin-right: 8px;
+  border-radius: 9px;
+  background-color: #d98218;
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.host-fallback-title {
+  flex: 1;
+  color: var(--uxp-host-text-color);
+  font-size: var(--uxp-host-font-size, 12px);
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.host-fallback-list {
+  display: flex;
+  flex-direction: column;
+  margin-top: 0;
+  margin-bottom: 16px;
+}
+
+.host-fallback-item {
+  display: flex;
+  flex-direction: row;
+  align-items: flex-start;
+  margin-top: 0;
+  margin-bottom: 8px;
+  color: var(--uxp-host-text-color);
+  opacity: 0.85;
+  font-size: var(--uxp-host-font-size, 12px);
+  line-height: 1.45;
+}
+
+.host-fallback-item-last {
+  margin-bottom: 0;
+}
+
+.host-fallback-index {
+  flex-shrink: 0;
+  width: 16px;
+  margin-right: 4px;
+  font-weight: 600;
+}
+
+.host-fallback-text {
+  flex: 1;
+}
+
+.host-fallback-actions {
+  display: flex;
+  flex-direction: row;
+  margin-top: 0;
+  margin-bottom: 0;
+}
+
+.host-fallback-btn {
+  width: 100%;
+  padding: 6px 14px;
+  margin: 0;
+  box-sizing: border-box;
+  border: 1px solid var(--uxp-host-border-color);
+  border-radius: 4px;
+  background-color: var(--uxp-host-widget-background-color, transparent);
+  color: var(--uxp-host-text-color);
+  font-size: var(--uxp-host-font-size, 12px);
+  font-weight: 500;
+  text-align: center;
+  cursor: pointer;
+}
+
+.host-fallback-btn:hover {
+  background-color: var(--uxp-host-background-color-hover);
+}
+
+.host-fallback-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
 }

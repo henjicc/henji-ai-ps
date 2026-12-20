@@ -228,6 +228,11 @@ export interface UxpWebViewElement extends HTMLElement {
   postMessage: (message: unknown) => void;
 }
 
+export interface WebViewHostCallbacks {
+  onReady?: () => void;
+  onLoadError?: (reason?: string) => void;
+}
+
 let latestUpdateResult: UpdateCheckResult | null = null;
 let lastKnownComfyNodeVersion: string | null = null;
 
@@ -312,11 +317,16 @@ const isDevBuild = ["dev", "build"].includes(
 );
 
 const connectedWebViews = new Map<PanelId, UxpWebViewElement>();
+const webViewCallbacks = new Map<
+  PanelId,
+  { webview: UxpWebViewElement; callbacks: WebViewHostCallbacks }
+>();
+const detachedWebViewSources = new WeakSet<object>();
 const blobUrlDataCache = new Map<string, string>();
 const handledRpcIds = new Set<string>();
 let pushScheduled = false;
 let subscribersBound = false;
-let windowMessageBound = false;
+let boundWindow: Window | null = null;
 
 let upscaleRunning = false;
 let upscaleCancelled = false;
@@ -2692,6 +2702,25 @@ function pushInitialStateTo(webview: UxpWebViewElement): void {
     );
 }
 
+function extractLoadErrorReason(event: unknown): string | undefined {
+  if (typeof event === "string") {
+    const trimmed = event.trim();
+    return trimmed || undefined;
+  }
+  if (!event || typeof event !== "object") return undefined;
+  const record = event as Record<string, unknown>;
+  for (const key of ["message", "error", "reason", "description"]) {
+    const value = record[key];
+    if (typeof value === "string" && value.trim()) {
+      return value.trim();
+    }
+  }
+  if (typeof record.code === "number" || typeof record.code === "string") {
+    return `code ${record.code}`;
+  }
+  return undefined;
+}
+
 function dispatchWebViewMessage(
   fallbackPanelId: PanelId | null,
   rawMsg: unknown,
@@ -2705,6 +2734,10 @@ function dispatchWebViewMessage(
   if (!webview) return;
 
   if (msg.kind === "ready") {
+    const entry = targetPanelId ? webViewCallbacks.get(targetPanelId) : null;
+    if (entry && entry.webview === webview) {
+      entry.callbacks.onReady?.();
+    }
     pushInitialStateTo(webview);
     return;
   }
@@ -2732,9 +2765,17 @@ function dispatchWebViewMessage(
 }
 
 function ensureWindowMessageListener(): void {
-  if (windowMessageBound) return;
-  windowMessageBound = true;
+  if (typeof window === "undefined" || boundWindow === window) return;
+  boundWindow = window;
   window.addEventListener("message", (event: any) => {
+    // Ignore zombie messages emitted by an already detached/replaced WebView.
+    if (
+      event?.source != null &&
+      typeof event.source === "object" &&
+      detachedWebViewSources.has(event.source)
+    ) {
+      return;
+    }
     // Allow messages directly from a registered local WebView handle; otherwise reject
     // explicit remote HTTP(S) origins while keeping UXP's varied local origins
     // (empty, "null", plugin:, uxp:, file:, or plugin-id virtual hosts) compatible across OSes.
@@ -2762,22 +2803,39 @@ function ensureWindowMessageListener(): void {
 export function attachWebViewHost(
   panelId: PanelId,
   webview: UxpWebViewElement,
+  callbacks?: WebViewHostCallbacks,
 ): () => void {
   ensureStoreSubscriptions();
   ensureWindowMessageListener();
   setArtboardPsdWarningListener(() => {
     emitToast(t("toast_artboard_psd_limit_warn"), "info", "ai-gen-panel");
   });
+  detachedWebViewSources.delete(webview);
+  const initialContentWin = (webview as any)?.contentWindow;
+  if (initialContentWin && typeof initialContentWin === "object") {
+    detachedWebViewSources.delete(initialContentWin);
+  }
   connectedWebViews.set(panelId, webview);
+  if (callbacks) {
+    webViewCallbacks.set(panelId, { webview, callbacks });
+  } else {
+    webViewCallbacks.delete(panelId);
+  }
+
+  let detached = false;
 
   const onLoadStop = () => {
+    if (detached || connectedWebViews.get(panelId) !== webview) return;
     console.log(`[WebViewBridge] loadstop: ${panelId}`);
     pushInitialStateTo(webview);
   };
   const onLoadError = (event: any) => {
+    if (detached || connectedWebViews.get(panelId) !== webview) return;
     console.error(`[WebViewBridge] loaderror (${panelId}):`, event);
+    callbacks?.onLoadError?.(extractLoadErrorReason(event));
   };
   const handleMessage = (event: any) => {
+    if (detached || connectedWebViews.get(panelId) !== webview) return;
     dispatchWebViewMessage(panelId, event?.message ?? event?.data);
   };
 
@@ -2787,14 +2845,28 @@ export function attachWebViewHost(
 
   // Also attempt an initial push in case the static <webview> finished loading
   // before the host script attached.
-  setTimeout(() => pushInitialStateTo(webview), 150);
+  const initialPushTimer = setTimeout(() => {
+    if (detached || connectedWebViews.get(panelId) !== webview) return;
+    pushInitialStateTo(webview);
+  }, 150);
 
   return () => {
+    if (detached) return;
+    detached = true;
+    clearTimeout(initialPushTimer);
     webview.removeEventListener("message", handleMessage);
     webview.removeEventListener("loadstop", onLoadStop);
     webview.removeEventListener("loaderror", onLoadError);
+    detachedWebViewSources.add(webview);
+    const contentWin = (webview as any)?.contentWindow;
+    if (contentWin && typeof contentWin === "object") {
+      detachedWebViewSources.add(contentWin);
+    }
     if (connectedWebViews.get(panelId) === webview) {
       connectedWebViews.delete(panelId);
+    }
+    if (webViewCallbacks.get(panelId)?.webview === webview) {
+      webViewCallbacks.delete(panelId);
     }
   };
 }

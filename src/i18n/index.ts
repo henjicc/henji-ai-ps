@@ -30,6 +30,11 @@ export const translations: Record<LangCode, Record<string, string>> = {
     panel_error_hint:
       "可以尝试恢复此面板。若再次出错，请复制下方诊断信息反馈。",
     panel_error_retry: "恢复面板",
+    webview_fallback_title: "界面组件未就绪",
+    webview_fallback_step_cc: "确认已登录 Creative Cloud",
+    webview_fallback_step_runtime: "检查 Edge WebView2 运行库",
+    webview_fallback_step_restart: "重启 Photoshop 后再试",
+    webview_fallback_retry: "重试",
     tool_upscale: "AI 放大",
     upscale_destination: "结果放置方式",
     upscale_new_document: "新文档（保留放大尺寸）",
@@ -641,6 +646,11 @@ export const translations: Record<LangCode, Record<string, string>> = {
     panel_error_hint:
       "Try restoring this panel. If it fails again, copy the diagnostics below for support.",
     panel_error_retry: "Restore panel",
+    webview_fallback_title: "Interface not ready",
+    webview_fallback_step_cc: "Sign in to Creative Cloud",
+    webview_fallback_step_runtime: "Check Edge WebView2 Runtime",
+    webview_fallback_step_restart: "Restart Photoshop and retry",
+    webview_fallback_retry: "Retry",
     tool_upscale: "AI Upscale",
     upscale_destination: "Output destination",
     upscale_new_document: "New document (full resolution)",
