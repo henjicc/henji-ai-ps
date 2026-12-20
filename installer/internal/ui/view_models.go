@@ -35,7 +35,8 @@ func (a *App) renderModelsModule(c *mui.Context) {
 			})
 	})
 
-	// 2. Quiet master-detail split
+	// 2. Active guided step bar (only visible during onboarding walkthrough) & master-detail split
+	a.renderOnboardingStepBar(c)
 	mui.Row().Style(s.Width(s.Fill), s.Grow(1), s.Height(0)).Children(func() {
 		// Left Master Workflow List (11 official models with at-a-glance readiness)
 		mui.ScrollView().Style(

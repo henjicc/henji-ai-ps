@@ -248,8 +248,13 @@ func (a *App) renderUpdateDialog(c *mui.Context) {
 		})
 
 		mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
-			mui.Button("访问官网").Style(StBtnSecondary).OnClick(func() {
-				c.OpenURL(updater.SiteBaseURL + "/")
+			mui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
+				mui.Button("访问官网").Style(StBtnSecondary).OnClick(func() {
+					c.OpenURL(updater.SiteBaseURL + "/")
+				})
+				mui.Button("重新引导").Style(StBtnGhost).
+					Tooltip("从头重新体验安装器新手引导流程").
+					OnClick(func() { a.replayOnboarding() })
 			})
 
 			mui.Row().Style(s.Gap(8)).Children(func() {

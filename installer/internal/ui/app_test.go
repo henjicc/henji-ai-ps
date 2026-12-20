@@ -47,7 +47,22 @@ func TestAllThreeModulesRenderWithoutPanic(t *testing.T) {
 	if !tester.HasText("痕迹 AI · Photoshop 版") || !tester.HasText("单文件免安装") || !tester.HasText("安装插件") || !tester.HasText("云端或本地") || !tester.HasText("开始安装") {
 		t.Fatal("expected first-launch single-file onboarding dialog (Scheme A) to render")
 	}
-	app.OnboardingOpen.Set(false)
+	app.startGuidedStep(1)
+	tester.Frame()
+	if !tester.HasText("引导 1/3") {
+		t.Fatal("expected active step 1 onboarding bar")
+	}
+	app.startGuidedStep(2)
+	tester.Frame()
+	if !tester.HasText("引导 2/3") {
+		t.Fatal("expected active step 2 onboarding bar")
+	}
+	app.startGuidedStep(3)
+	tester.Frame()
+	if !tester.HasText("引导 3/3") {
+		t.Fatal("expected active step 3 onboarding bar")
+	}
+	app.OnboardingStep.Set(0)
 
 	if len(WindowIconPNG()) == 0 {
 		t.Fatal("expected rasterized window icon PNG")

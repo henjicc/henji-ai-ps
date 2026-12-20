@@ -43,7 +43,8 @@ func (a *App) renderComfyModule(c *mui.Context) {
 		})
 	})
 
-	// 2. Calm scrollable body
+	// 2. Active guided step bar (only visible during onboarding walkthrough) & scrollable body
+	a.renderOnboardingStepBar(c)
 	mui.ScrollView().Style(s.Width(s.Fill), s.Grow(1), s.Height(0)).Children(func() {
 		mui.Column().Style(StBodyPad).Children(func() {
 			mui.Dynamic(func() {

@@ -40,6 +40,7 @@ import {
   PsSegmented,
   PsSelect,
   PsSwitch,
+  PsTooltip,
 } from "../components/ui";
 import { ComfyPreflightCard } from "../components/ComfyPreflightCard";
 
@@ -576,12 +577,14 @@ export function SettingsPanelView({
   snapshot,
   initialTab = "providers",
   initialProviderFilter = "all",
+  onboardingGuideMode = null,
   onClose,
   onOpenOnboarding,
 }: {
   snapshot: HostSnapshot;
   initialTab?: SettingsTab;
   initialProviderFilter?: ProviderFilter;
+  onboardingGuideMode?: "cloud" | "local" | null;
   onClose: () => void;
   onOpenOnboarding?: () => void;
 }) {
@@ -591,7 +594,7 @@ export function SettingsPanelView({
   );
   const [providerSearch, setProviderSearch] = useState("");
   const [selectedProviderId, setSelectedProviderId] = useState<string | null>(
-    null,
+    onboardingGuideMode === "local" ? "comfyui" : null,
   );
   const [detailSubTab, setDetailSubTab] = useState<"image" | "llm">("image");
   const [detailModelSearch, setDetailModelSearch] = useState("");
@@ -1236,6 +1239,31 @@ export function SettingsPanelView({
     );
   };
 
+  const onboardingGuideBanner = onboardingGuideMode ? (
+    <div className="ps-onboarding-guide-bar">
+      <div className="ps-onboarding-guide-bar-left">
+        <span className="ps-onboarding-guide-pill">
+          {t("onboarding_guide_badge")}
+        </span>
+        <span className="ps-onboarding-guide-text">
+          {onboardingGuideMode === "local"
+            ? t("onboarding_guide_local")
+            : t("onboarding_guide_cloud")}
+        </span>
+      </div>
+      <div className="ps-onboarding-guide-actions">
+        {onOpenOnboarding && (
+          <PsButton variant="ghost" size="sm" onClick={onOpenOnboarding}>
+            {t("onboarding_guide_back")}
+          </PsButton>
+        )}
+        <PsButton variant="primary" size="sm" onClick={onClose}>
+          {t("onboarding_guide_done")}
+        </PsButton>
+      </div>
+    </div>
+  ) : null;
+
   // =========================================================================
   // Drill-down Provider Detail View
   // =========================================================================
@@ -1327,6 +1355,7 @@ export function SettingsPanelView({
             }
           />
         </div>
+        {onboardingGuideBanner}
 
         {selectedProvider.isLocal ? (
           <ComfyDetailView
@@ -1653,6 +1682,7 @@ export function SettingsPanelView({
           <X size={15} />
         </button>
       </div>
+      {onboardingGuideBanner}
 
       {/* Tab 1: Unified Providers (Properties / Camera Raw Inspector Style) */}
       {settingsTab === "providers" && (
@@ -2078,9 +2108,21 @@ export function SettingsPanelView({
               className="ps-status-row"
               style={{ justifyContent: "space-between" }}
             >
-              <span className="ps-label" style={{ margin: 0 }}>
-                {t("update_current_version")} · v{snapshot.pluginVersion}
-              </span>
+              {onOpenOnboarding ? (
+                <PsTooltip content={t("onboarding_version_tip")}>
+                  <button
+                    type="button"
+                    className="ps-version-replay-btn"
+                    onClick={onOpenOnboarding}
+                  >
+                    {t("update_current_version")} · v{snapshot.pluginVersion}
+                  </button>
+                </PsTooltip>
+              ) : (
+                <span className="ps-label" style={{ margin: 0 }}>
+                  {t("update_current_version")} · v{snapshot.pluginVersion}
+                </span>
+              )}
               <div style={{ display: "flex", flexWrap: "wrap", gap: "6px" }}>
                 <PsButton
                   variant="secondary"

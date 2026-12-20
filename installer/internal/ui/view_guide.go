@@ -72,6 +72,93 @@ const comfyAuthoringMarkdown = `# 痕迹 AI（Photoshop 插件）ComfyUI 工作�
 2. 此后每次在 ComfyUI 按 ` + "`Ctrl+S`" + ` 保存都会自动同步，切回 Photoshop 即可直接使用。
 `
 
+func (a *App) replayOnboarding() {
+	a.UpdateDialogOpen.Set(false)
+	a.DevDialogOpen.Set(false)
+	a.ComfyGuideOpen.Set(false)
+	a.OnboardingStep.Set(0)
+	a.ActiveTab.Set("ps")
+	a.OnboardingOpen.Set(true)
+}
+
+func (a *App) startGuidedStep(step int) {
+	a.OnboardingOpen.Set(false)
+	if !a.NoPrefs && !a.Prefs.OnboardingDismissed {
+		a.Prefs.OnboardingDismissed = true
+		_ = userprefs.Save(a.Prefs)
+	}
+	a.OnboardingStep.Set(step)
+	switch step {
+	case 1:
+		a.ActiveTab.Set("ps")
+	case 2:
+		a.ActiveTab.Set("comfy")
+	case 3:
+		a.ActiveTab.Set("models")
+	}
+}
+
+func (a *App) renderOnboardingStepBar(c *mui.Context) {
+	mui.Dynamic(func() {
+		step := a.OnboardingStep.Get()
+		if step <= 0 {
+			return
+		}
+		var badge, text string
+		switch step {
+		case 1:
+			badge = "引导 1/3"
+			text = "勾选 Photoshop 版本，点击右下角「一键安装」"
+		case 2:
+			badge = "引导 2/3"
+			text = "确认 ComfyUI 目录并安装桥接节点（仅用云端 API 可跳过）"
+		default:
+			badge = "引导 3/3"
+			text = "同步就绪工作流，完成后打开 Photoshop 即可创作"
+		}
+
+		mui.Row().Style(
+			s.Width(s.Fill), s.Padding(7, 22), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10),
+			s.Background(ColCardSelected), s.BorderWidth(0, 0, 1, 0), s.BorderColor(ColCardSelBorder),
+		).Children(func() {
+			mui.Row().Style(s.Align(s.Center), s.Gap(8), s.Grow(1), s.Width(0)).Children(func() {
+				mui.Text(badge).Style(
+					s.Padding(1, 6), s.Radius(4), s.FontSize(11), s.FontWeight(s.Semibold),
+					s.Background(ColAccent), s.TextColor(s.Hex("#F5F7FA")),
+				)
+				mui.Text(text).Style(s.FontSize(12), s.TextColor(ColText), s.NoWrap(true))
+			})
+			mui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
+				switch step {
+				case 1:
+					mui.Button("仅用云端，完成").Style(StBtnGhost).OnClick(func() {
+						a.OnboardingStep.Set(0)
+						c.Toast("引导已完成，打开 Photoshop 填入 API 密钥即可出图")
+					})
+					mui.Button("下一步：ComfyUI ›").Style(StBtnSecondary, s.Height(24), s.FontSize(11), s.Padding(0, 10)).OnClick(func() {
+						a.startGuidedStep(2)
+					})
+				case 2:
+					mui.Button("上一步").Style(StBtnGhost).OnClick(func() {
+						a.startGuidedStep(1)
+					})
+					mui.Button("下一步：模型同步 ›").Style(StBtnSecondary, s.Height(24), s.FontSize(11), s.Padding(0, 10)).OnClick(func() {
+						a.startGuidedStep(3)
+					})
+				default:
+					mui.Button("上一步").Style(StBtnGhost).OnClick(func() {
+						a.startGuidedStep(2)
+					})
+					mui.Button("完成引导").Style(StBtnSecondary, s.Height(24), s.FontSize(11), s.Padding(0, 10)).OnClick(func() {
+						a.OnboardingStep.Set(0)
+						c.Toast("引导已完成，可在左下角「引导」或版本号内随时重放")
+					})
+				}
+			})
+		})
+	})
+}
+
 func (a *App) dismissOnboarding(targetTab string) {
 	a.OnboardingOpen.Set(false)
 	if !a.NoPrefs && !a.Prefs.OnboardingDismissed {
@@ -122,11 +209,11 @@ func (a *App) renderOnboardingDialog(c *mui.Context) {
 		// Three-step horizontal icon flow (Scheme A).
 		mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
 			renderOnboardFlowTile(svgPSTile, "安装插件", "自动识别 PS", func() {
-				a.dismissOnboarding("ps")
+				a.startGuidedStep(1)
 			})
 			mui.Text("›").Style(s.FontSize(16), s.TextColor(ColTextSubtle))
 			renderOnboardFlowTile(svgOnboardDualEngine, "云端或本地", "API · ComfyUI", func() {
-				a.dismissOnboarding("comfy")
+				a.startGuidedStep(2)
 			})
 			mui.Text("›").Style(s.FontSize(16), s.TextColor(ColTextSubtle))
 			renderOnboardFlowTile(svgOnboardPortable, tile3Title, tile3Sub, func() {
@@ -134,7 +221,7 @@ func (a *App) renderOnboardingDialog(c *mui.Context) {
 					c.OpenURL(updater.SiteBaseURL + "/#download")
 					return
 				}
-				a.dismissOnboarding("ps")
+				a.startGuidedStep(1)
 				c.Toast("随时双击本工具即可更新或卸载插件")
 			})
 		})
@@ -159,7 +246,7 @@ func (a *App) renderOnboardingDialog(c *mui.Context) {
 				})
 			})
 			mui.PrimaryButton("开始安装").Style(StBtnPrimary).OnClick(func() {
-				a.dismissOnboarding("ps")
+				a.startGuidedStep(1)
 			})
 		})
 	})

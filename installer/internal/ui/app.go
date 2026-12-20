@@ -69,6 +69,7 @@ type App struct {
 	QueueOpen      *mui.Signal[bool]
 	DevDialogOpen  *mui.Signal[bool]
 	OnboardingOpen *mui.Signal[bool]
+	OnboardingStep *mui.Signal[int] // 0 = off, 1 = PS, 2 = ComfyUI, 3 = Models
 	ComfyGuideOpen *mui.Signal[bool]
 	DropHot        *mui.Signal[bool]
 
@@ -161,6 +162,7 @@ func NewApp(devCfg devsource.Config, payload psdeploy.PayloadSource, skipAutoSca
 		QueueOpen:           mui.NewSignal(false),
 		DevDialogOpen:       mui.NewSignal(false),
 		OnboardingOpen:      mui.NewSignal(!skipAutoScan && !prefs.OnboardingDismissed),
+		OnboardingStep:      mui.NewSignal(0),
 		ComfyGuideOpen:      mui.NewSignal(false),
 		DropHot:             mui.NewSignal(false),
 		PsInstances:       mui.NewSignalFunc[[]psdetect.PSInstance](nil, nil),
@@ -523,28 +525,29 @@ func (a *App) renderRail(c *mui.Context) {
 								mui.Text("v" + AppVersion).Style(StMeta)
 							})
 						})
-					if a.DevCfg.Enabled {
-						mui.Row().Style(
-							s.Align(s.Center), s.Gap(5), s.Padding(2, 6), s.Radius(4),
-							s.Cursor(s.CursorPointer), s.Hover(s.Background(ColSubtleFill)),
-						).
-							Tooltip("点击查看本地开发源配置或初始化模拟 ComfyUI 目录").
-							OnClick(func() { a.DevDialogOpen.Set(true) }).
-							Children(func() {
-								renderDot(ColWarning)
-								mui.Text("开发源").Style(s.FontSize(11), s.TextColor(ColTextMuted))
-							})
-					} else {
+					mui.Row().Style(s.Align(s.Center), s.Gap(2)).Children(func() {
+						if a.DevCfg.Enabled {
+							mui.Row().Style(
+								s.Align(s.Center), s.Gap(4), s.Padding(2, 5), s.Radius(4),
+								s.Cursor(s.CursorPointer), s.Hover(s.Background(ColSubtleFill)),
+							).
+								Tooltip("本地开发源配置与模拟目录").
+								OnClick(func() { a.DevDialogOpen.Set(true) }).
+								Children(func() {
+									renderDot(ColWarning)
+									mui.Text("开发").Style(s.FontSize(11), s.TextColor(ColTextMuted))
+								})
+						}
 						mui.Row().Style(
 							s.Align(s.Center), s.Gap(4), s.Padding(2, 6), s.Radius(4),
 							s.Cursor(s.CursorPointer), s.Hover(s.Background(ColSubtleFill)),
 						).
-							Tooltip("查看新手使用引导与单文件说明").
-							OnClick(func() { a.OnboardingOpen.Set(true) }).
+							Tooltip("重新体验完整新手引导流程").
+							OnClick(func() { a.replayOnboarding() }).
 							Children(func() {
 								mui.Text("引导").Style(StMeta)
 							})
-					}
+					})
 				})
 			})
 		})
@@ -598,7 +601,19 @@ func (a *App) renderNavItem(id, title string, ic *mui.SVG, badgeFn func() (strin
 			}
 			return StNavItem
 		})).
-		OnClick(func() { a.ActiveTab.Set(id) }).
+		OnClick(func() {
+			a.ActiveTab.Set(id)
+			if a.OnboardingStep.Peek() > 0 {
+				switch id {
+				case "ps":
+					a.OnboardingStep.Set(1)
+				case "comfy":
+					a.OnboardingStep.Set(2)
+				case "models":
+					a.OnboardingStep.Set(3)
+				}
+			}
+		}).
 		Children(func() {
 			mui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
 				mui.Icon(ic).Style(s.Width(14), s.Height(14), s.TextColor(func() s.Color {

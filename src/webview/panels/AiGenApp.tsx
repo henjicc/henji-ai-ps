@@ -52,6 +52,9 @@ export function AiGenApp() {
     useState<SettingsTab>("providers");
   const [settingsInitialFilter, setSettingsInitialFilter] =
     useState<ProviderFilter>("all");
+  const [onboardingGuideMode, setOnboardingGuideMode] = useState<
+    "cloud" | "local" | null
+  >(null);
   const [attention, setAttention] = useState<TaskAttentionState>(
     INITIAL_TASK_ATTENTION,
   );
@@ -115,10 +118,12 @@ export function AiGenApp() {
     (
       initialTab: SettingsTab = "providers",
       initialFilter: ProviderFilter = "all",
+      guideMode: "cloud" | "local" | null = null,
     ) => {
       setShowPromptOptSetupModal(false);
       setSettingsInitialTab(initialTab);
       setSettingsInitialFilter(initialFilter);
+      setOnboardingGuideMode(guideMode);
       setShowSettings(true);
     },
     [],
@@ -130,6 +135,7 @@ export function AiGenApp() {
 
   const handleOpenOnboardingFromSettings = useCallback(() => {
     setShowSettings(false);
+    setOnboardingGuideMode(null);
     setManualOnboardingOpen(true);
   }, []);
 
@@ -424,7 +430,7 @@ export function AiGenApp() {
                   className="ps-onboarding-entry is-accent"
                   onClick={() => {
                     handleDismissOnboarding();
-                    openSettingsAt("providers", "image");
+                    openSettingsAt("providers", "image", "cloud");
                   }}
                 >
                   <span className="ps-onboarding-icon-tile cloud" aria-hidden>
@@ -466,7 +472,7 @@ export function AiGenApp() {
                   className="ps-onboarding-entry"
                   onClick={() => {
                     handleDismissOnboarding();
-                    openSettingsAt("providers", "local");
+                    openSettingsAt("providers", "local", "local");
                   }}
                 >
                   <span className="ps-onboarding-icon-tile comfy" aria-hidden>
@@ -528,7 +534,11 @@ export function AiGenApp() {
           snapshot={snapshot}
           initialTab={settingsInitialTab}
           initialProviderFilter={settingsInitialFilter}
-          onClose={() => setShowSettings(false)}
+          onboardingGuideMode={onboardingGuideMode}
+          onClose={() => {
+            setShowSettings(false);
+            setOnboardingGuideMode(null);
+          }}
           onOpenOnboarding={handleOpenOnboardingFromSettings}
         />
       )}
