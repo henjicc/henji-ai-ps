@@ -221,15 +221,15 @@ export const COMFY_NODES: readonly ComfyNodeItem[] = [
 export const FAQ_ITEMS: readonly FaqItem[] = [
   {
     qZh: "支持哪些版本的 Photoshop 和系统？",
-    aZh: "要求 Adobe Photoshop 26.0.0 及以上（UXP 5）。Windows 10/11（x64 / ARM64）推荐使用 Windows 通用离线安装包（自动适配本机架构并原生安装，支持原地自动更新，兼容正版与绿色便携版 Photoshop），macOS 双击 .ccx 通过 Creative Cloud 安装。",
+    aZh: "要求 Adobe Photoshop 26.0.0 及以上（UXP 5）。Windows 10/11（x64 / ARM64）推荐使用通用离线安装包（自动适配本机架构并原生安装），macOS Apple Silicon（M 系列芯片）推荐使用 .dmg 桌面安装与模型管家，均支持原地自动更新与 ComfyUI 一键接入；也可下载通用 .ccx 通过 Creative Cloud 安装。",
     qEn: "Which Photoshop versions and operating systems are supported?",
-    aEn: "Requires Adobe Photoshop 26.0.0+ (UXP 5). Windows 10/11 (x64 & ARM64) users can use the universal offline installer (automatically installs the native x64 or ARM64 build with in-place auto-update; supports official & portable Photoshop), while macOS users double-click the .ccx package.",
+    aEn: "Requires Adobe Photoshop 26.0.0+ (UXP 5). Windows 10/11 (x64 & ARM64) users can use the universal offline installer, and macOS Apple Silicon (M-series) users can install via the .dmg desktop installer & model manager—both support in-place auto-updates and one-click ComfyUI setup. A universal .ccx package is also available.",
   },
   {
     qZh: "没有独立显卡、不装 ComfyUI 也能用吗？",
-    aZh: "可以。插件直连多家云端生图、局部编辑与提示词润色服务商，填入自己的 API Key 即可在 Photoshop 内使用；本地 ComfyUI 为可选免费扩展。",
+    aZh: "可以。插件直连多家云端生图、局部精修、扩图、消除与提示词润色服务商，填入自己的 API Key 即可在 Photoshop 内使用；本地 ComfyUI 为可选免费扩展。",
     qEn: "Can I use it without a dedicated GPU or ComfyUI?",
-    aEn: "Yes. Connect your own API keys for cloud image generation, inpainting, and streaming prompt polish right away. Local ComfyUI is completely optional.",
+    aEn: "Yes. Connect your own API keys for cloud image generation, inpainting, outpainting, erase, and streaming prompt polish right away. Local ComfyUI is completely optional.",
   },
   {
     qZh: "安装器会改动我现有的 ComfyUI 环境或重复下载模型吗？",
@@ -239,9 +239,9 @@ export const FAQ_ITEMS: readonly FaqItem[] = [
   },
   {
     qZh: "API Key 与更新包如何保障安全？",
-    aZh: "密钥仅存于 Photoshop UXP 加密存储（secureStorage），请求直连你选择的服务商或本机 ComfyUI，不经作者中转；更新清单采用 Ed25519 公钥验签，安装包附带 SHA-256 校验。",
+    aZh: "密钥仅存于本机 Photoshop 插件私有安全存储，请求直连你选择的服务商或本机 ComfyUI，不经作者中转；更新清单采用 Ed25519 公钥验签，安装包附带 SHA-256 校验。",
     qEn: "How are API keys and updates secured?",
-    aEn: "API keys live strictly in UXP secureStorage with direct requests to your chosen provider or local ComfyUI. Updates are verified with Ed25519 signed manifests and SHA-256 checksums.",
+    aEn: "API keys stay strictly in local Photoshop plugin storage with direct requests to your chosen provider or local ComfyUI. Updates are verified with Ed25519 signed manifests and SHA-256 checksums.",
   },
 ];
 

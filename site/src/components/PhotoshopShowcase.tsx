@@ -333,27 +333,18 @@ export function PhotoshopShowcase({ locale }: { locale: SiteLocale }) {
             </span>
           </div>
 
-          {/* Exact Real 4 Tabs: 编辑 | 生成 | 工具 | 任务 +1 | ⚙ */}
+          {/* Exact Real 3 Tabs: 创作 | 工具 | 任务 +1 | ⚙ */}
           <div className="uxp-tab-bar">
             <button
               type="button"
-              className={activeTab === "edit" ? "uxp-tab is-active" : "uxp-tab"}
-              onClick={() => {
-                setMode("edit");
-                setDest("current");
-              }}
+              className="uxp-tab is-active"
+              onClick={() =>
+                setMode((prev) =>
+                  prev === "edit" ? "generate" : prev === "generate" ? "comfy" : "edit",
+                )
+              }
             >
-              {pickText(locale, "编辑", "Edit")}
-            </button>
-            <button
-              type="button"
-              className={activeTab === "generate" ? "uxp-tab is-active" : "uxp-tab"}
-              onClick={() => {
-                setMode("generate");
-                setDest("new");
-              }}
-            >
-              {pickText(locale, "生成", "Gen")}
+              {pickText(locale, "创作", "Create")}
             </button>
             <span className="uxp-tab uxp-tab-static">{pickText(locale, "工具", "Tools")}</span>
             <span className="uxp-tab uxp-tab-static">

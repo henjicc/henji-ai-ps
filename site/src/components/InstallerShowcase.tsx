@@ -25,7 +25,7 @@ export function InstallerShowcase({
   return (
     <div
       className="mygo-window"
-      aria-label={pickText(locale, "痕迹 AI Windows 桌面安装器界面还原", "Henji AI Windows desktop installer interface")}
+      aria-label={pickText(locale, "痕迹 AI 桌面安装与模型管家界面还原", "Henji AI desktop installer and model manager interface")}
     >
       {/* Left Rail (#141418, exact installer/internal/ui/theme.go) */}
       <aside className="mygo-rail">

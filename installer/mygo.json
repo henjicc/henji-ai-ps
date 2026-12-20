@@ -10,5 +10,11 @@
   "windows": {
     "displayName": "痕迹 AI（Photoshop 版）安装器",
     "installDirName": "HenjiAI-PS"
+  },
+  "macos": {
+    "displayName": "痕迹 AI（Photoshop 版）",
+    "bundleName": "HenjiAI-PS.app",
+    "executableName": "HenjiAI-PS",
+    "minimumSystemVersion": "13.0"
   }
 }

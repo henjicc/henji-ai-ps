@@ -53,6 +53,7 @@ export function resolvePlatformKey(filename, version) {
   if (rest === "_windows-installer.exe") return "windows-universal";
   if (rest === "_windows-x64-installer.exe") return "windows-x86_64";
   if (rest === "_windows-arm64-installer.exe") return "windows-aarch64";
+  if (rest === "_macos-arm64.dmg") return "darwin-aarch64";
   if (rest === ".ccx") return "ccx";
   if (rest === ".zip") return "zip";
   return null;
@@ -375,6 +376,7 @@ async function main() {
     "windows-universal",
     "windows-x86_64",
     "windows-aarch64",
+    "darwin-aarch64",
     "ccx",
     "zip",
   ]) {

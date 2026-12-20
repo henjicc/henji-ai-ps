@@ -316,7 +316,7 @@ export function App() {
   const pluginLinks = pluginLatest?.links ?? FALLBACK_PLUGIN_LINKS;
   const comfyZipLinks = comfyLatest?.zip ?? FALLBACK_COMFY_LINK;
   const winUniversalSize = formatBytes(pluginLinks.windowsUniversal.sizeBytes);
-  const ccxSize = formatBytes(pluginLinks.ccx.sizeBytes);
+  const macosArm64Size = formatBytes(pluginLinks.macosArm64.sizeBytes);
 
   const chapterLabels = [
     pickText(locale, "概览", "Overview"),
@@ -450,10 +450,10 @@ export function App() {
                 </a>
                 <a
                   className={visitorOs === "mac" ? "btn btn-primary" : "btn btn-secondary"}
-                  href={pluginLinks.ccx.primaryUrl}
+                  href={pluginLinks.macosArm64.primaryUrl}
                 >
                   <AppleIcon size={15} />
-                  <span>{pickText(locale, "下载 macOS (.ccx)", "Download for macOS")}</span>
+                  <span>{pickText(locale, "下载 macOS (Apple Silicon)", "macOS (Apple Silicon)")}</span>
                 </a>
               </div>
             </div>
@@ -595,30 +595,43 @@ export function App() {
                     <span className="dl-os-ic"><AppleIcon size={20} /></span>
                     <div className="dl-card-info">
                       <h3>macOS</h3>
-                      <span>{pickText(locale, "Apple Silicon · Intel 通用包", "Apple Silicon & Intel (.ccx)")}</span>
+                      <span>{pickText(locale, "Apple Silicon (M 系列) · 安装与模型管家 (.dmg)", "Apple Silicon (M-Series) · Installer & Manager (.dmg)")}</span>
                     </div>
                   </div>
                   <div className="dl-card-foot">
                     <a
                       className={visitorOs === "mac" ? "btn btn-primary btn-full" : "btn btn-secondary btn-full"}
-                      href={pluginLinks.ccx.primaryUrl}
+                      href={pluginLinks.macosArm64.primaryUrl}
                     >
                       <Download size={14} />
                       <span>
-                        {pluginLinks.ccx.cnbUrl
-                          ? pickText(locale, "下载 .ccx（国内高速）", "Download .ccx (Mirror)")
-                          : pickText(locale, "下载 macOS 通用包 (.ccx)", "Download Universal .ccx")}
+                        {pluginLinks.macosArm64.cnbUrl
+                          ? pickText(locale, "下载 Apple Silicon（国内高速）", "Apple Silicon .dmg (Mirror)")
+                          : pickText(locale, "下载 macOS 安装包 (.dmg)", "Download macOS (.dmg)")}
                       </span>
-                      {ccxSize && <em className="btn-size">{ccxSize}</em>}
+                      {macosArm64Size && <em className="btn-size">{macosArm64Size}</em>}
                     </a>
                     <div className="dl-links-row">
+                      <a href={pluginLinks.ccx.primaryUrl}>{pickText(locale, "通用 .ccx", "Universal .ccx")}</a>
                       <a href={pluginLinks.zip.primaryUrl}>{pickText(locale, "手动 .zip", "Manual .zip")}</a>
-                      {pluginLinks.ccx.cnbUrl && (
-                        <a href={pluginLinks.ccx.githubUrl} target="_blank" rel="noreferrer">
+                      {pluginLinks.macosArm64.cnbUrl && (
+                        <a href={pluginLinks.macosArm64.githubUrl} target="_blank" rel="noreferrer">
                           GitHub
                         </a>
                       )}
                       <a href={comfyZipLinks.primaryUrl}>{pickText(locale, "ComfyUI 节点", "ComfyUI ZIP")}</a>
+                    </div>
+                    <div className="dl-mac-tip">
+                      <span>{pickText(locale, "首次打开提示：", "First launch:")}</span>
+                      <button
+                        type="button"
+                        className="dl-mac-cmd"
+                        onClick={() => handleCopy("mac-xattr", "xattr -cr /Applications/HenjiAI-PS.app")}
+                        title={pickText(locale, "复制终端放行命令（或右键应用选择打开）", "Copy Terminal command (or right-click → Open)")}
+                      >
+                        <code>xattr -cr /Applications/HenjiAI-PS.app</code>
+                        {copiedKey === "mac-xattr" ? <Check size={11} /> : <Copy size={11} />}
+                      </button>
                     </div>
                   </div>
                 </article>
@@ -773,10 +786,15 @@ export function App() {
                           pickText(locale, "Windows 通用安装包 (.exe)", "Windows Universal (.exe)"),
                           pluginLinks.windowsUniversal.sha256,
                         ],
+                        [
+                          "mac-arm64",
+                          pickText(locale, "macOS Apple Silicon (.dmg)", "macOS Apple Silicon (.dmg)"),
+                          pluginLinks.macosArm64.sha256,
+                        ],
                         ["win-x64", "Windows x64 (.exe)", pluginLinks.windowsX64.sha256],
                         ["win-arm64", "Windows ARM64 (.exe)", pluginLinks.windowsArm64.sha256],
-                        ["ccx", "macOS / Universal (.ccx)", pluginLinks.ccx.sha256],
-                        ["zip", "Manual Package (.zip)", pluginLinks.zip.sha256],
+                        ["ccx", pickText(locale, "Photoshop 通用包 (.ccx)", "Photoshop Universal (.ccx)"), pluginLinks.ccx.sha256],
+                        ["zip", pickText(locale, "手动部署包 (.zip)", "Manual Package (.zip)"), pluginLinks.zip.sha256],
                       ] as const
                     ).map(([key, label, hash]) => (
                       <div key={key} className="modal-sha-row">

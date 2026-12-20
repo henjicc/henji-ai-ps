@@ -11,31 +11,28 @@ import {
   type PromptOptimizationProviderId,
   type PromptOptimizationReasoningEffort,
 } from "../../core/prompt-optimization";
-import { sanitizeLogValue } from "../ai-sdk/logger";
 import { resolveProviderPortalUrl } from "../ai-sdk/provider-portal-url";
 import type { MaskMode } from "../../photoshop/commands/layer";
+import {
+  getCredential,
+  removeCredential,
+  setCredential,
+} from "./credential-store";
 
-// Runtime shapes for uxp.storage.{secureStorage,localStorage}. The bundled UXP
-// types model these on separate modules/globals, so we narrow via a cast while
-// keeping the exact runtime access path the original plugin used.
-interface SecureStorageRuntime {
-  setItem(key: string, value: Uint8Array): Promise<void>;
-  getItem(key: string): Promise<Uint8Array | null>;
-  removeItem(key: string): Promise<void>;
-}
+// Runtime shape for uxp.storage.localStorage. The bundled UXP types model this
+// on separate modules/globals, so we narrow via a cast while keeping the exact
+// runtime access path the plugin uses.
 interface LocalStorageRuntime {
   getItem(key: string): string | null;
   setItem(key: string, value: string): void;
   removeItem(key: string): void;
 }
 interface UxpStorageRuntime {
-  secureStorage: SecureStorageRuntime;
   localStorage: LocalStorageRuntime;
 }
 
 // Host storage accessors (resolved lazily so this module is import-safe).
 const storageRuntime = () => uxp.storage as unknown as UxpStorageRuntime;
-const secure = () => storageRuntime().secureStorage;
 const local = () => storageRuntime().localStorage;
 
 function readValidatedJson<T>(
@@ -185,30 +182,15 @@ export async function saveApiKey(
   const pid = providerId.toLowerCase();
   const k = key.trim();
   if (k.length > 0) {
-    const data = new Uint8Array(k.length);
-    for (let i = 0; i < k.length; i++) {
-      data[i] = k.charCodeAt(i);
-    }
-    await secure().setItem(`api_key_${pid}`, data);
+    await setCredential(`api_key_${pid}`, k);
   } else {
-    await secure().removeItem(`api_key_${pid}`);
+    await removeCredential(`api_key_${pid}`);
   }
 }
 
 export async function getApiKey(providerId: string): Promise<string | null> {
-  try {
-    const pid = providerId.toLowerCase();
-    const uintArray = await secure().getItem(`api_key_${pid}`);
-    if (!uintArray) return null;
-    let str = "";
-    for (let i = 0; i < uintArray.length; i++) {
-      str += String.fromCharCode(uintArray[i]);
-    }
-    return str;
-  } catch (e) {
-    console.error("Failed to get API key:", sanitizeLogValue(e));
-    return null;
-  }
+  const pid = providerId.toLowerCase();
+  return getCredential(`api_key_${pid}`);
 }
 
 const DEFAULT_RATIOS = [
@@ -763,31 +745,16 @@ export async function saveLlmApiKey(
   if (!pid) return;
   const k = key.trim();
   if (k.length > 0) {
-    const data = new Uint8Array(k.length);
-    for (let i = 0; i < k.length; i++) {
-      data[i] = k.charCodeAt(i);
-    }
-    await secure().setItem(`llm_api_key_${pid}`, data);
+    await setCredential(`llm_api_key_${pid}`, k);
   } else {
-    await secure().removeItem(`llm_api_key_${pid}`);
+    await removeCredential(`llm_api_key_${pid}`);
   }
 }
 
 export async function getLlmApiKey(providerId: string): Promise<string | null> {
-  try {
-    const pid = providerId.trim().toLowerCase();
-    if (!pid) return null;
-    const uintArray = await secure().getItem(`llm_api_key_${pid}`);
-    if (!uintArray) return null;
-    let str = "";
-    for (let i = 0; i < uintArray.length; i++) {
-      str += String.fromCharCode(uintArray[i]);
-    }
-    return str;
-  } catch (e) {
-    console.error("Failed to get LLM API key:", sanitizeLogValue(e));
-    return null;
-  }
+  const pid = providerId.trim().toLowerCase();
+  if (!pid) return null;
+  return getCredential(`llm_api_key_${pid}`);
 }
 
 export async function getEffectiveLlmApiKey(

@@ -1,0 +1,187 @@
+//go:build darwin
+
+package main
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"golang.org/x/sys/unix"
+)
+
+const (
+	appSingleInstanceLockName   = "app.lock"
+	setupSingleInstanceLockName = "setup.lock"
+)
+
+// acquireSingleInstance claims the main manager single-instance lock.
+func acquireSingleInstance(windowTitle string) (release func(), ok bool) {
+	return acquireNamedSingleInstance(appSingleInstanceLockName, windowTitle)
+}
+
+// acquireSingleInstanceWithHandoff retries briefly when launched right after an
+// install or OTA update so the exiting old process can release app.lock cleanly.
+func acquireSingleInstanceWithHandoff(windowTitle string, waitHandoff bool) (func(), bool) {
+	return acquireNamedSingleInstanceWithHandoff(appSingleInstanceLockName, windowTitle, waitHandoff)
+}
+
+// acquireSetupSingleInstance claims the dedicated Setup/Uninstall wizard lock so
+// the setup or uninstall wizard can run alongside a running main manager window
+// and gracefully ask it to close before replacing files.
+func acquireSetupSingleInstance(windowTitle string) (func(), bool) {
+	return acquireNamedSingleInstance(setupSingleInstanceLockName, windowTitle)
+}
+
+func singleInstanceLockPath(lockName string) string {
+	base, err := os.UserCacheDir()
+	if err != nil || strings.TrimSpace(base) == "" {
+		base = os.TempDir()
+	}
+	return filepath.Join(base, "HenjiAI-PS-Installer", "locks", lockName)
+}
+
+func acquireNamedSingleInstanceWithHandoff(lockName, windowTitle string, waitHandoff bool) (func(), bool) {
+	attempts := 1
+	if waitHandoff {
+		attempts = 30
+	}
+	for i := 0; i < attempts; i++ {
+		if rel, _, ok := acquireNamedSingleInstanceNoFocus(lockName); ok {
+			return rel, true
+		}
+		if i < attempts-1 {
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
+	if rel, holderPID, ok := acquireNamedSingleInstanceNoFocus(lockName); ok {
+		return rel, true
+	} else {
+		focusExistingWindow(holderPID, windowTitle)
+	}
+	return nil, false
+}
+
+func acquireNamedSingleInstance(lockName, windowTitle string) (func(), bool) {
+	rel, holderPID, ok := acquireNamedSingleInstanceNoFocus(lockName)
+	if ok {
+		return rel, true
+	}
+	focusExistingWindow(holderPID, windowTitle)
+	return nil, false
+}
+
+func acquireNamedSingleInstanceNoFocus(lockName string) (release func(), holderPID int, ok bool) {
+	lockPath := singleInstanceLockPath(lockName)
+	if err := os.MkdirAll(filepath.Dir(lockPath), 0o700); err != nil {
+		return func() {}, 0, true
+	}
+	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return func() {}, 0, true
+	}
+	if err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		pid := readLockFilePID(lockPath)
+		_ = f.Close()
+		if err == unix.EWOULDBLOCK || err == unix.EAGAIN {
+			return nil, pid, false
+		}
+		return func() {}, 0, true
+	}
+
+	_ = f.Truncate(0)
+	_, _ = f.Seek(0, 0)
+	_, _ = f.WriteString(fmt.Sprintf("%d\n", os.Getpid()))
+	_ = f.Sync()
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			_ = unix.Flock(int(f.Fd()), unix.LOCK_UN)
+			_ = f.Close()
+		})
+	}, 0, true
+}
+
+func readLockFilePID(lockPath string) int {
+	raw, err := os.ReadFile(lockPath)
+	if err != nil {
+		return 0
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+	if err != nil || pid <= 0 {
+		return 0
+	}
+	return pid
+}
+
+// RequestRunningAppClose politely asks a running main manager process to exit via SIGTERM
+// and polls until app.lock becomes acquirable (releasing it immediately once confirmed).
+// Returns true if no main app is running or it exited cleanly before timeout; never SIGKILLs.
+func RequestRunningAppClose(windowTitle string, timeout time.Duration) bool {
+	return requestNamedAppClose(appSingleInstanceLockName, windowTitle, timeout)
+}
+
+func requestNamedAppClose(lockName, _ string, timeout time.Duration) bool {
+	if rel, _, ok := acquireNamedSingleInstanceNoFocus(lockName); ok {
+		rel()
+		return true
+	}
+
+	sentTerm := false
+	deadline := time.Now().Add(timeout)
+	for {
+		if !sentTerm {
+			pid := readLockFilePID(singleInstanceLockPath(lockName))
+			if pid > 0 && pid != os.Getpid() {
+				_ = syscall.Kill(pid, syscall.SIGTERM)
+				sentTerm = true
+			}
+		}
+		if rel, _, ok := acquireNamedSingleInstanceNoFocus(lockName); ok {
+			rel()
+			return true
+		}
+		if time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if rel, _, ok := acquireNamedSingleInstanceNoFocus(lockName); ok {
+		rel()
+		return true
+	}
+	return false
+}
+
+func focusExistingWindow(pid int, _ string) {
+	if pid <= 0 || pid == os.Getpid() {
+		return
+	}
+	// When packaged as a macOS .app bundle, `/usr/bin/open <bundle.app>` activates the
+	// already-running instance via LaunchServices with zero Accessibility/Automation TCC prompts.
+	exe, err := os.Executable()
+	if err != nil {
+		return
+	}
+	cur := filepath.Clean(exe)
+	for cur != "" {
+		if strings.HasSuffix(strings.ToLower(cur), ".app") {
+			if st, statErr := os.Stat(cur); statErr == nil && st.IsDir() {
+				_ = exec.Command("/usr/bin/open", cur).Start()
+				return
+			}
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			break
+		}
+		cur = parent
+	}
+}

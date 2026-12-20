@@ -19,40 +19,43 @@
 
 ## 核心特性
 
-- **选区感知局部精修**：自动同步当前选区尺寸，支持全图红框参考、四层自动对齐、三阶色彩矫正与无损 sRGB 色彩标记，生成结果自然回填新图层。
-- **多云端模型直连 · 零抽成**：自带 API Key 直连主流云端生图、修图与润色大模型，未配置密钥的服务商自动收纳；内置附带参考画面的流式 AI 提示词润色。
-- **专业修图工具箱**：集成 AI 消除画笔、智能超分放大与一键图层拆层，全链路保留透明通道（RGBA）并支持净化后的 SVG 矢量图形直接置入。
+- **统一「创作」面板 · 选区与多画板感知**：将文生图、多图参考与选区局部精修融为一体，支持 `@` 引用选区/参考图/画板/图层、全图红框上下文参考、原分辨率内存烘焙加速四层自动对齐与三阶色彩矫正，以及无损 sRGB 色彩标记，结果自然回填新图层。
+- **多云端模型直连与智能提示词润色**：自带 API Key 直连主流云端生图、修图与润色大模型，未配置密钥的服务商自动收纳；内置附带参考画面的流式 AI 提示词润色，零中间抽成。
+- **专业修图工具箱**：集成 **AI 扩图**（支持裁剪外拉与自适应高清分条）、**AI 消除**、**智能超分放大** 与 **一键图层拆分**，全链路保留透明通道（RGBA）并支持净化后的 SVG 矢量图形直接置入。
 - **ComfyUI 本地工作流双向联动（Henji Bridge v1）**：搭配开源配套节点 [ComfyUI-Henjicc](https://github.com/henjicc/ComfyUI-Henjicc)，在 ComfyUI 中保存的图像/遮罩/SVG 工作流自动同步至 Photoshop 面板，支持硬件显存遥测自适应 K 档分辨率、生成前缺模型中文预检与自动释放显存。
-- **Windows 一键桌面安装器与本地模型管家**：支持一键原地自动更新，自动扫描官方与绿色便携版 Photoshop 一键部署插件；自动识别 ComfyUI 目录并零拷贝挂载已有权重，内置 8 套 2026 主流量化加速工作流与魔搭 ModelScope 优先断点续传。
-- **隐私安全与签名更新**：所有 API Key 与远程 ComfyUI 凭据仅存于 UXP 加密存储（`secureStorage`）；插件与安装器更新经 `https://henjihenji.com/t/henji-ai-ps/update.json`（国内加速）与 GitHub/CNB 回退检查，采用 Ed25519 验签与 SHA-256 校验。
+- **Windows & macOS（Apple Silicon）桌面安装与模型管家**：Windows 提供离线双架构合一包（自动适配 x64 / ARM64），macOS 提供 Apple Silicon（M 系列芯片）标准 `.dmg` 安装包；支持一键原地自动更新、自动识别官方与便携版 Photoshop 一键部署，自动识别 ComfyUI 目录并零拷贝挂载已有权重，内置 8 套主流量化加速工作流与魔搭 ModelScope 优先断点续传。
+- **隐私安全与签名更新**：所有 API Key 与远程 ComfyUI 凭据仅存于本机 Photoshop 插件私有安全存储（Windows 为 UXP 加密存储，macOS 为插件私有 `PluginData` 沙盒），请求直连服务商或本机 ComfyUI；更新清单经 `https://henjihenji.com/t/henji-ai-ps/update.json` 检查、CNB 国内直链优先下载并支持 GitHub 回退，采用 Ed25519 验签与 SHA-256 校验。
 
 ## 下载与安装
 
-访问 [产品官网](https://henjihenji.com/t/henji-ai-ps/#download) 自动匹配当前系统，或直接使用永久固定直链下载最新稳定版：
+访问 [产品官网](https://henjihenji.com/t/henji-ai-ps/#download) 自动匹配当前系统并优先走国内高速镜像，或使用下方 GitHub 永久固定直链下载最新稳定版：
 
 | 平台与形态 | 固定直链下载（永久指向最新正式版） | 说明 |
 | --- | --- | --- |
-| **Windows x64 一键安装器（推荐）** | [HenjiAI-PS-windows-x64-installer.exe](https://github.com/henjicc/henji-ai-ps/releases/latest/download/HenjiAI-PS-windows-x64-installer.exe) | 自动部署 PS 插件 + ComfyUI 节点 + 8 套加速工作流与模型管家 |
-| **Windows ARM64 一键安装器** | [HenjiAI-PS-windows-arm64-installer.exe](https://github.com/henjicc/henji-ai-ps/releases/latest/download/HenjiAI-PS-windows-arm64-installer.exe) | 适用于 Windows ARM64 设备 |
-| **macOS / Windows 通用 `.ccx`** | [HenjiAI-PS.ccx](https://github.com/henjicc/henji-ai-ps/releases/latest/download/HenjiAI-PS.ccx) | 双击经 Creative Cloud 安装（支持 Apple Silicon & Intel Mac） |
-| **手动部署 `.zip`** | [HenjiAI-PS.zip](https://github.com/henjicc/henji-ai-ps/releases/latest/download/HenjiAI-PS.zip) | 解压至 Photoshop `Plug-ins` 目录手动加载 |
+| **Windows 通用离线安装包（推荐）** | [HenjiAI-PS-windows-installer.exe](https://github.com/henjicc/henji-ai-ps/releases/latest/download/HenjiAI-PS-windows-installer.exe) | 自动适配 x64 / ARM64，一键部署 PS 插件 + ComfyUI 节点与模型管家 |
+| **macOS Apple Silicon（推荐，`.dmg`）** | [HenjiAI-PS-macos-arm64.dmg](https://github.com/henjicc/henji-ai-ps/releases/latest/download/HenjiAI-PS-macos-arm64.dmg) | 适用于 M 系列芯片 Mac，含一键部署 PS 插件 + ComfyUI 模型管家与自动更新 |
+| Windows 单架构安装器（x64） | [HenjiAI-PS-windows-x64-installer.exe](https://github.com/henjicc/henji-ai-ps/releases/latest/download/HenjiAI-PS-windows-x64-installer.exe) | Windows x64 原生单架构安装包 |
+| Windows 单架构安装器（ARM64） | [HenjiAI-PS-windows-arm64-installer.exe](https://github.com/henjicc/henji-ai-ps/releases/latest/download/HenjiAI-PS-windows-arm64-installer.exe) | Windows ARM64 原生单架构安装包 |
+| Photoshop 通用插件包（`.ccx`） | [HenjiAI-PS.ccx](https://github.com/henjicc/henji-ai-ps/releases/latest/download/HenjiAI-PS.ccx) | 双击经 Creative Cloud 安装（支持 macOS / Windows） |
+| 手动部署压缩包（`.zip`） | [HenjiAI-PS.zip](https://github.com/henjicc/henji-ai-ps/releases/latest/download/HenjiAI-PS.zip) | 解压至 Photoshop `Plug-ins` 目录手动加载 |
 
+> macOS 首次打开提示：将 `HenjiAI-PS.app` 拖入「应用程序」后若系统提示未签名或无法打开，可右键应用选择「打开」，或在终端执行 `xattr -cr /Applications/HenjiAI-PS.app`。
 > 完整历史归档、测试版与 `SHA256SUMS.txt` 校验文件见 [GitHub Releases](https://github.com/henjicc/henji-ai-ps/releases)；变更记录见 [CHANGELOG.md](./CHANGELOG.md)。
 
 ## 快速上手
 
-1. **安装插件**：Windows 运行一键安装器勾选检测到的 Photoshop 实例并点击安装；macOS 双击 `.ccx` 通过 Creative Cloud 安装。
+1. **安装插件**：Windows 运行通用离线安装包、macOS（Apple Silicon）挂载 `.dmg` 并拖入应用程序后打开，勾选检测到的 Photoshop 实例点击安装（也可双击 `.ccx` 通过 Creative Cloud 安装）。
 2. **打开面板**：重启 Photoshop，点击顶部菜单 **增效工具 → 痕迹AI**。
 3. **配置渠道（二选一或同时启用）**：
    - **云端模型**：点击面板右上角 **设置 (⚙️) → 服务商**，填入任意所用渠道的 API Key（自动安全保存）。
-   - **本地 ComfyUI**：在桌面安装器接入本机 ComfyUI 并部署 [ComfyUI-Henjicc](https://github.com/henjicc/ComfyUI-Henjicc)，或在插件设置填入 ComfyUI 服务地址并同步工作流。
+   - **本地 ComfyUI**：在桌面安装与模型管家接入本机 ComfyUI 并部署 [ComfyUI-Henjicc](https://github.com/henjicc/ComfyUI-Henjicc)，或在插件设置填入 ComfyUI 服务地址并同步工作流。
 
 ## 系统要求
 
 | 项目 | 最低要求 | 推荐配置 |
 | --- | --- | --- |
 | Adobe Photoshop | `26.0.0`（UXP Manifest v5 / WebView 本地渲染） | 最新稳定版 |
-| 操作系统 | Windows 10/11（x64 / ARM64）或 macOS | Windows 11 / macOS（Apple Silicon） |
+| 操作系统 | Windows 10/11（x64 / ARM64）或 macOS 13+ | Windows 11 / macOS Apple Silicon（M 系列芯片） |
 | 本地 ComfyUI（可选） | ComfyUI V3（`comfy_api.latest`）、Python ≥ 3.10 | 搭配 [ComfyUI-Henjicc](https://github.com/henjicc/ComfyUI-Henjicc) 与桌面模型管家 |
 
 ## 配套 ComfyUI 自定义节点套件
@@ -70,8 +73,8 @@
 pnpm install                          # 安装前端与插件依赖
 pnpm dev                              # 插件热更新构建（配合 UXP Developer Tool 加载 dist/）
 pnpm build                            # 可调试构建（保留 inline sourcemap）
-pnpm ccx                              # 打包压缩版 .ccx
-pnpm zip                              # 打包压缩版 .zip（供桌面安装器内嵌）
+pnpm ccx                              # 打包压缩版 .ccx（同时作为桌面安装器内嵌载荷）
+pnpm zip                              # 打包压缩版 .zip（手动部署压缩包）
 pnpm typecheck && pnpm lint           # 类型与静态检查
 pnpm test src/path/to/target.spec.ts  # 精准单测（单次最多 5 个文件）
 pnpm release:verify                   # 校验全部版本文件与 CHANGELOG.md 一致性
@@ -86,7 +89,7 @@ pnpm site:typecheck && pnpm site:build # 类型检查并静态预渲染构建官
 <details>
 <summary>没有独立显卡、不安装 ComfyUI 可以使用吗？</summary>
 
-完全可以。插件本身支持直连多个云端生图、编辑、消除、放大、拆层与提示词润色服务商，仅填 API Key 即可工作；本地 ComfyUI 为可选增强能力。
+完全可以。插件本身支持直连多个云端生图、精修、扩图、消除、放大、拆层与提示词润色服务商，仅填 API Key 即可工作；本地 ComfyUI 为可选增强能力。
 </details>
 
 <details>
@@ -98,7 +101,7 @@ pnpm site:typecheck && pnpm site:build # 类型检查并静态预渲染构建官
 <details>
 <summary>API Key 保存在哪里？会上传到第三方服务器吗？</summary>
 
-所有密钥与 ComfyUI 远程 Token 均保存在 Photoshop UXP 加密存储（`secureStorage`）中，仅直接发送给你选择的模型服务商或本地 ComfyUI，不经过任何作者中转服务器。
+所有密钥与 ComfyUI 远程 Token 均保存在本机 Photoshop 插件私有安全存储（Windows 使用 UXP 加密存储 `secureStorage`，macOS 使用插件私有 `PluginData` 沙盒）中，仅直接发送给你选择的模型服务商或本地 ComfyUI，不经过任何作者中转服务器。
 </details>
 
 ## 许可证与致谢

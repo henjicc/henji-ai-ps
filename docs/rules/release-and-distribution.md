@@ -35,13 +35,13 @@
 | `pnpm dev` / dev | 构建监听与调试 | 不压缩，inline sourcemap |
 | `pnpm build` / build | 一次性可调试构建 | 不压缩，inline sourcemap |
 | `pnpm ccx` / package、`pnpm zip` / zip | 发布打包 | terser 压缩，无 sourcemap |
-| `installer` Release 构建 | Windows x64 / ARM64 桌面安装器 | `-tags embed_payload -ldflags="-s -w -H=windowsgui"` 嵌入 ZIP 与 256px 首位多尺寸 PE 图标 |
+| `installer` Release 构建 | Windows 通用/单架构与 macOS ARM64 安装器 | Windows：`-tags embed_payload -ldflags="-s -w -H=windowsgui"` 嵌入 `.ccx` 载荷与多尺寸 PE 图标并打包通用离线包；macOS：`GOOS=darwin GOARCH=arm64` 经 `pack-macos -verify` 生成 `.dmg` |
 
 - 不手改 `dist`，不把调试产物当作发布包；打包检查按 [`testing.md`](testing.md) 协调共享 `dist` 目录，结束后恢复可调试产物。
 - 混淆、UXP Hybrid C++ 均不在当前实施范围；压缩不作为秘密保护机制，密钥仍遵守 [`security.md`](security.md)。
-- 产物文件名一律纯 ASCII：
-  - 带版本号归档包：`HenjiAI-PS_<ver>_windows-x64-installer.exe`、`HenjiAI-PS_<ver>_windows-arm64-installer.exe`、`HenjiAI-PS_<ver>.ccx`、`HenjiAI-PS_<ver>.zip`
-  - 稳定版无版本号固定别名包：`HenjiAI-PS-windows-x64-installer.exe`、`HenjiAI-PS-windows-arm64-installer.exe`、`HenjiAI-PS.ccx`、`HenjiAI-PS.zip`
+- 产物文件名一律纯 ASCII（6 项版本资产 + 6 项固定别名 + `SHA256SUMS.txt`，共 13 个 Release 资产；macOS 仅分发 Apple Silicon ARM64）：
+  - 带版本号归档包：`HenjiAI-PS_<ver>_windows-installer.exe`、`HenjiAI-PS_<ver>_windows-x64-installer.exe`、`HenjiAI-PS_<ver>_windows-arm64-installer.exe`、`HenjiAI-PS_<ver>_macos-arm64.dmg`、`HenjiAI-PS_<ver>.ccx`、`HenjiAI-PS_<ver>.zip`
+  - 稳定版无版本号固定别名包：`HenjiAI-PS-windows-installer.exe`、`HenjiAI-PS-windows-x64-installer.exe`、`HenjiAI-PS-windows-arm64-installer.exe`、`HenjiAI-PS-macos-arm64.dmg`、`HenjiAI-PS.ccx`、`HenjiAI-PS.zip`
   - 完整性校验清单：`SHA256SUMS.txt`
 
 ## 更新检测、国内分发与对外门面

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { AtSign, Crop, Image as ImageIcon, Layers, LayoutGrid, Scan, Sparkles } from "lucide-react";
+import { AtSign, Crop, Image as ImageIcon, Layers, LayoutGrid, Maximize2, Scan, Sparkles } from "lucide-react";
 import type { SiteLocale } from "../i18n/locale";
 import { pickText } from "../data/catalog";
 import { ScreenshotSlot } from "./ScreenshotSlot";
@@ -10,8 +10,9 @@ export function CanvasEditScene({ locale }: { locale: SiteLocale }) {
 
   const highlights = [
     { icon: AtSign, label: pickText(locale, "@ 引用选区与图层", "@ Mention Layers") },
-    { icon: Scan, label: pickText(locale, "红框对齐校色", "Red-Box Align") },
-    { icon: Layers, label: pickText(locale, "多画板与 RGBA", "Artboards & RGBA") },
+    { icon: Scan, label: pickText(locale, "红框对齐与校色加速", "Fast Align & Color Match") },
+    { icon: Maximize2, label: pickText(locale, "扩图 · 消除 · 放大 · 拆层", "Outpaint · Erase · Upscale · Layers") },
+    { icon: Layers, label: pickText(locale, "多画板与透明通道", "Artboards & RGBA") },
   ];
 
   return (

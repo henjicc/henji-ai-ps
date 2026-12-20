@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -34,10 +33,26 @@ type DownloadProgress struct {
 }
 
 func CurrentInstallerPlatformKey() string {
-	if runtime.GOARCH == "arm64" {
-		return "windows-aarch64"
+	switch runtime.GOOS {
+	case "darwin":
+		if runtime.GOARCH == "arm64" {
+			return "darwin-aarch64"
+		}
+		return "darwin-x86_64"
+	default:
+		if runtime.GOARCH == "arm64" {
+			return "windows-aarch64"
+		}
+		return "windows-x86_64"
 	}
-	return "windows-x86_64"
+}
+
+func ExpectedInstallerExt() string {
+	ext := expectedExtForPluginAsset(CurrentInstallerPlatformKey())
+	if ext != "" {
+		return ext
+	}
+	return ".exe"
 }
 
 func FetchSignedManifest(ctx context.Context, urls []string, publicKeyB64, keyID, userAgent string) (*ManifestPayload, string, error) {
@@ -94,8 +109,10 @@ func FetchSignedManifest(ctx context.Context, urls []string, publicKeyB64, keyID
 
 func expectedExtForPluginAsset(key string) string {
 	switch key {
-	case "windows-x86_64", "windows-aarch64":
+	case "windows-universal", "windows-x86_64", "windows-aarch64":
 		return ".exe"
+	case "darwin-aarch64", "darwin-x86_64":
+		return ".dmg"
 	case "ccx":
 		return ".ccx"
 	case "zip":
@@ -111,7 +128,7 @@ func hasValidPluginReleaseAssets(entry *ReleaseEntry) bool {
 	}
 	platformKey := CurrentInstallerPlatformKey()
 	if spec, ok := entry.Assets[platformKey]; ok {
-		if ValidateAssetSpec(spec, ".exe") == nil {
+		if ValidateAssetSpec(spec, expectedExtForPluginAsset(platformKey)) == nil {
 			return true
 		}
 	}
@@ -200,7 +217,7 @@ func checkPluginUpdateWithKey(
 	platformKey := CurrentInstallerPlatformKey()
 	var matchedAsset *AssetSpec
 	if spec, ok := entry.Assets[platformKey]; ok {
-		if err := ValidateAssetSpec(spec, ".exe"); err == nil {
+		if err := ValidateAssetSpec(spec, expectedExtForPluginAsset(platformKey)); err == nil {
 			cp := spec
 			matchedAsset = &cp
 		}
@@ -464,14 +481,12 @@ func downloadPartWithResume(
 	return f.Close()
 }
 
-// VerifyAndLaunchInstaller re-verifies SHA-256 right before spawning the downloaded installer binary.
-func VerifyAndLaunchInstaller(exePath string, expectedSHA string) error {
-	if err := VerifyFileSHA256(exePath, expectedSHA); err != nil {
+// VerifyAndLaunchInstaller re-verifies SHA-256 right before spawning or opening the downloaded installer.
+func VerifyAndLaunchInstaller(packagePath string, expectedSHA string) error {
+	if err := VerifyFileSHA256(packagePath, expectedSHA); err != nil {
 		return fmt.Errorf("启动前二次完整性校验失败：%w", err)
 	}
-	cmd := exec.Command(exePath, "--after-update")
-	cmd.Dir = filepath.Dir(exePath)
-	return cmd.Start()
+	return launchInstallerPlatform(packagePath)
 }
 
 func buildOTAUpdateArgs(targetExe string, parentPID int, fromVersion string) []string {
@@ -483,19 +498,24 @@ func buildOTAUpdateArgs(targetExe string, parentPID int, fromVersion string) []s
 	}
 }
 
-// VerifyAndLaunchOTAUpdate re-verifies SHA-256 right before spawning the downloaded binary
-// in headless in-place OTA apply mode (`--apply-ota-update`) with hidden window attributes.
-func VerifyAndLaunchOTAUpdate(exePath, expectedSHA, targetExe, fromVersion string) error {
-	if err := VerifyFileSHA256(exePath, expectedSHA); err != nil {
+func buildMacOTAUpdateArgs(packagePath, targetExe string, parentPID int, fromVersion string) []string {
+	return []string{
+		"--apply-ota-update",
+		"--ota-package", packagePath,
+		"--target", targetExe,
+		"--parent-pid", strconv.Itoa(parentPID),
+		"--from-version", fromVersion,
+	}
+}
+
+// VerifyAndLaunchOTAUpdate re-verifies SHA-256 right before spawning headless in-place OTA apply mode.
+func VerifyAndLaunchOTAUpdate(packagePath, expectedSHA, targetExe, fromVersion string) error {
+	if err := VerifyFileSHA256(packagePath, expectedSHA); err != nil {
 		return fmt.Errorf("启动前二次完整性校验失败：%w", err)
 	}
 	trimmedTarget := strings.TrimSpace(targetExe)
 	if trimmedTarget == "" {
 		return errors.New("缺少原地更新目标程序路径")
 	}
-	args := buildOTAUpdateArgs(trimmedTarget, os.Getpid(), strings.TrimSpace(fromVersion))
-	cmd := exec.Command(exePath, args...)
-	cmd.Dir = filepath.Dir(exePath)
-	configureHiddenOTACmd(cmd)
-	return cmd.Start()
+	return launchOTAUpdatePlatform(packagePath, trimmedTarget, strings.TrimSpace(fromVersion))
 }

@@ -7,6 +7,11 @@ import {
   clearSyncedComfyUiWorkflows,
   type ClearSyncedWorkflowsResult,
 } from "../comfyui/workflow-repository";
+import {
+  clearMacOsCredentialStore,
+  isMacOsHost,
+  type CredentialStoreDeps,
+} from "./credential-store";
 import { getProviders, KEY_REUSABLE_LLM_PROVIDERS } from "./index";
 
 export const PLUGIN_RESET_FILE_NAME = "plugin-reset.json";
@@ -101,6 +106,7 @@ export interface RuntimeResetEntry {
 }
 
 export interface ApplyPluginResetOptions {
+  platform?: string;
   readResetFileText?: () => Promise<string | null>;
   localStorage?: LocalStorageLike;
   secureStorage?: SecureStorageLike;
@@ -126,7 +132,7 @@ export interface ApplyPluginResetResult {
 }
 
 const NOT_FOUND_ERROR_RE =
-  /not found|couldn['’]?t (?:be )?found|could not (?:be )?found|couldn['’]?t find|could not find|cannot find|unable to find|missing entry|no such file|does not exist|doesn['’]?t exist|no entry|找不到/i;
+  /not found|couldn['’]?t (?:be )?found|could not (?:be )?found|couldn['’]?t find|could not find|cannot find|unable to find|missing entry|no such file|does not exist|doesn['’]?t exist|no entry|errsecitemnotfound|-25300|找不到/i;
 
 let inFlightDefaultReset: Promise<ApplyPluginResetResult> | null = null;
 
@@ -145,6 +151,7 @@ function isNotFoundError(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error);
   return (
     code === "ENOENT" ||
+    code === "-25300" ||
     name === "NotFoundError" ||
     NOT_FOUND_ERROR_RE.test(message)
   );
@@ -597,7 +604,6 @@ async function runPendingPluginReset(
   }
 
   const local = options.localStorage ?? getRuntimeLocalStorage();
-  const secure = options.secureStorage ?? getRuntimeSecureStorage();
   const lastResetAt = readLastResetAt(local);
 
   if (cmd.requestedAt <= lastResetAt) {
@@ -663,7 +669,28 @@ async function runPendingPluginReset(
 
   let apiKeysCoreOk = true;
   if (cmd.scopes.apiKeys) {
-    apiKeysCoreOk = await clearSecureStorageApiKeys(secure, warnings);
+    if (isMacOsHost(options.platform) && !options.secureStorage) {
+      try {
+        apiKeysCoreOk = await clearMacOsCredentialStore({
+          getDataFolder: options.getDataFolder
+            ? (options.getDataFolder as unknown as CredentialStoreDeps["getDataFolder"])
+            : undefined,
+        });
+        if (!apiKeysCoreOk) {
+          warnings.push("macOS local credential store unavailable");
+        }
+      } catch (error) {
+        apiKeysCoreOk = false;
+        warnings.push("clearMacOsCredentialStore failed");
+        console.warn(
+          "[PluginReset] failed to clear macOS local credential store:",
+          sanitizeLogValue(error),
+        );
+      }
+    } else {
+      const secure = options.secureStorage ?? getRuntimeSecureStorage();
+      apiKeysCoreOk = await clearSecureStorageApiKeys(secure, warnings);
+    }
   }
 
   const coreOk = localCoreOk && apiKeysCoreOk;

@@ -258,7 +258,7 @@ func (a *App) runDownloadAndLaunchUpdate(c *mui.Context) {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
 		defer cancel()
 
-		downloadedPath, err := updater.DownloadVerifiedAsset(ctx, asset, ".exe", destDir, false, func(p updater.DownloadProgress) {
+		downloadedPath, err := updater.DownloadVerifiedAsset(ctx, asset, updater.ExpectedInstallerExt(), destDir, false, func(p updater.DownloadProgress) {
 			c.Post(func() {
 				switch p.Stage {
 				case "verifying":

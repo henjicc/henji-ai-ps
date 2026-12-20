@@ -15,7 +15,7 @@ type LauncherCandidate struct {
 	Label   string `json:"label"`
 	Path    string `json:"path"`
 	WorkDir string `json:"workDir"`
-	Kind    string `json:"kind"` // "script" | "ps1" | "exe" | "lnk" | "python"
+	Kind    string `json:"kind"` // "script" | "ps1" | "sh" | "app" | "exe" | "lnk" | "python"
 	Port    int    `json:"port,omitempty"`
 	Host    string `json:"host,omitempty"`
 	Score   int    `json:"-"`
@@ -86,16 +86,32 @@ func DiscoverLaunchers(rootDir string) []LauncherCandidate {
 			continue
 		}
 		for _, e := range entries {
-			if e.IsDir() {
-				continue
-			}
 			name := e.Name()
 			lowName := strings.ToLower(name)
 			ext := strings.ToLower(filepath.Ext(name))
 			fullPath := filepath.Join(sd.dir, name)
 
+			if e.IsDir() {
+				if ext == ".app" && (lowName == "comfy desktop.app" || lowName == "comfyui.app") {
+					score := 50 + sd.baseBias
+					port := detectLauncherConfigPort(sd.dir)
+					if port == 0 && lowName == "comfyui.app" {
+						port = DefaultDesktopPort
+					}
+					add(LauncherCandidate{
+						Label:   strings.TrimSuffix(name, ".app"),
+						Path:    fullPath,
+						WorkDir: sd.dir,
+						Kind:    "app",
+						Port:    port,
+						Score:   score,
+					})
+				}
+				continue
+			}
+
 			switch ext {
-			case ".bat", ".cmd", ".ps1":
+			case ".bat", ".cmd", ".ps1", ".sh", ".command":
 				raw := readSmallFile(fullPath, 32*1024)
 				if !scriptLaunchesComfy(raw) {
 					continue
@@ -106,8 +122,11 @@ func DiscoverLaunchers(rootDir string) []LauncherCandidate {
 					score += 5
 				}
 				kind := "script"
-				if ext == ".ps1" {
+				switch ext {
+				case ".ps1":
 					kind = "ps1"
+				case ".sh", ".command":
+					kind = "sh"
 				}
 				add(LauncherCandidate{
 					Label:   name,
@@ -145,11 +164,19 @@ func DiscoverLaunchers(rootDir string) []LauncherCandidate {
 	// Check official Comfy Desktop 2.0 executable first (highest priority, score 80).
 	v2Info, v2Inst, isDesktopV2 := matchDesktopV2(absRoot)
 	if isDesktopV2 && v2Info.ExePath != "" && fileExists(v2Info.ExePath) {
+		kind := "exe"
+		launchPath := v2Info.ExePath
+		workDir := filepath.Dir(v2Info.ExePath)
+		if appBundle := findEnclosingAppBundle(v2Info.ExePath); appBundle != "" {
+			kind = "app"
+			launchPath = appBundle
+			workDir = filepath.Dir(appBundle)
+		}
 		add(LauncherCandidate{
 			Label:   "Comfy Desktop",
-			Path:    v2Info.ExePath,
-			WorkDir: filepath.Dir(v2Info.ExePath),
-			Kind:    "exe",
+			Path:    launchPath,
+			WorkDir: workDir,
+			Kind:    kind,
 			Port:    v2Inst.Port,
 			Host:    v2Inst.Host,
 			Score:   80,
@@ -158,11 +185,19 @@ func DiscoverLaunchers(rootDir string) []LauncherCandidate {
 		// Check legacy ComfyUI Desktop v1 executable if rootDir is a Desktop v1 basePath.
 		if desk, ok := DetectDesktop(); ok && desk.ExePath != "" {
 			if (desk.BasePath != "" && samePath(desk.BasePath, absRoot)) || (desk.CoreDir != "" && samePath(desk.CoreDir, absRoot)) {
+				kind := "exe"
+				launchPath := desk.ExePath
+				workDir := filepath.Dir(desk.ExePath)
+				if appBundle := findEnclosingAppBundle(desk.ExePath); appBundle != "" {
+					kind = "app"
+					launchPath = appBundle
+					workDir = filepath.Dir(appBundle)
+				}
 				add(LauncherCandidate{
 					Label:   "ComfyUI Desktop",
-					Path:    desk.ExePath,
-					WorkDir: filepath.Dir(desk.ExePath),
-					Kind:    "exe",
+					Path:    launchPath,
+					WorkDir: workDir,
+					Kind:    kind,
 					Port:    desk.Port,
 					Host:    desk.Host,
 					Score:   75,
@@ -171,36 +206,44 @@ func DiscoverLaunchers(rootDir string) []LauncherCandidate {
 		}
 	}
 
-	// Fallback direct Python launch (embedded portable or local venv) if main.py exists.
+	// Fallback direct Python launch (embedded portable, standalone-env, or local venv) if main.py exists.
 	mainDir := absRoot
 	if !fileExists(filepath.Join(mainDir, "main.py")) && isDesktopV2 && v2Inst.CoreDir != "" && fileExists(filepath.Join(v2Inst.CoreDir, "main.py")) {
 		mainDir = v2Inst.CoreDir
 	}
 	if fileExists(filepath.Join(mainDir, "main.py")) {
-		pyCandidates := []struct {
+		type pyCand struct {
 			label string
 			path  string
 			score int
-		}{
+		}
+		pyCandidates := []pyCand{
 			{label: "便携内置 Python (main.py)", path: filepath.Join(parentDir, "python_embeded", "python.exe"), score: 25},
+			{label: "独立环境 Python (main.py)", path: filepath.Join(parentDir, "standalone-env", "bin", "python3"), score: 24},
+			{label: "独立环境 Python (main.py)", path: filepath.Join(parentDir, "standalone-env", "bin", "python"), score: 23},
 			{label: "本地 .venv Python (main.py)", path: filepath.Join(absRoot, ".venv", "Scripts", "python.exe"), score: 22},
+			{label: "本地 .venv Python (main.py)", path: filepath.Join(absRoot, ".venv", "bin", "python3"), score: 22},
+			{label: "本地 .venv Python (main.py)", path: filepath.Join(absRoot, ".venv", "bin", "python"), score: 21},
 			{label: "本地 .venv Python (main.py)", path: filepath.Join(parentDir, ".venv", "Scripts", "python.exe"), score: 21},
+			{label: "本地 .venv Python (main.py)", path: filepath.Join(parentDir, ".venv", "bin", "python3"), score: 21},
+			{label: "本地 .venv Python (main.py)", path: filepath.Join(parentDir, ".venv", "bin", "python"), score: 20},
 			{label: "本地 venv Python (main.py)", path: filepath.Join(absRoot, "venv", "Scripts", "python.exe"), score: 20},
+			{label: "本地 venv Python (main.py)", path: filepath.Join(absRoot, "venv", "bin", "python3"), score: 20},
+			{label: "本地 venv Python (main.py)", path: filepath.Join(parentDir, "venv", "bin", "python3"), score: 19},
 		}
 		if isDesktopV2 {
 			if v2Inst.CoreDir != "" && !samePath(v2Inst.CoreDir, absRoot) {
-				pyCandidates = append(pyCandidates, struct {
-					label string
-					path  string
-					score int
-				}{label: "本地 .venv Python (main.py)", path: filepath.Join(v2Inst.CoreDir, ".venv", "Scripts", "python.exe"), score: 22})
+				pyCandidates = append(pyCandidates,
+					pyCand{label: "本地 .venv Python (main.py)", path: filepath.Join(v2Inst.CoreDir, ".venv", "Scripts", "python.exe"), score: 22},
+					pyCand{label: "本地 .venv Python (main.py)", path: filepath.Join(v2Inst.CoreDir, ".venv", "bin", "python3"), score: 22},
+				)
 			}
 			if v2Inst.InstallPath != "" && !samePath(v2Inst.InstallPath, parentDir) && !samePath(v2Inst.InstallPath, absRoot) {
-				pyCandidates = append(pyCandidates, struct {
-					label string
-					path  string
-					score int
-				}{label: "本地 .venv Python (main.py)", path: filepath.Join(v2Inst.InstallPath, ".venv", "Scripts", "python.exe"), score: 21})
+				pyCandidates = append(pyCandidates,
+					pyCand{label: "独立环境 Python (main.py)", path: filepath.Join(v2Inst.InstallPath, "standalone-env", "bin", "python3"), score: 24},
+					pyCand{label: "本地 .venv Python (main.py)", path: filepath.Join(v2Inst.InstallPath, ".venv", "Scripts", "python.exe"), score: 21},
+					pyCand{label: "本地 .venv Python (main.py)", path: filepath.Join(v2Inst.InstallPath, ".venv", "bin", "python3"), score: 21},
+				)
 			}
 		}
 		for _, pc := range pyCandidates {
@@ -225,7 +268,7 @@ func DiscoverLaunchers(rootDir string) []LauncherCandidate {
 	return found
 }
 
-// BuildCustomLauncher wraps a user-picked .bat/.cmd/.ps1/.exe/.lnk path as a LauncherCandidate.
+// BuildCustomLauncher wraps a user-picked .bat/.cmd/.ps1/.sh/.command/.app/.exe/.lnk path as a LauncherCandidate.
 func BuildCustomLauncher(path string) LauncherCandidate {
 	clean := filepath.Clean(strings.TrimSpace(path))
 	ext := strings.ToLower(filepath.Ext(clean))
@@ -239,6 +282,11 @@ func BuildCustomLauncher(path string) LauncherCandidate {
 	case ".ps1":
 		kind = "ps1"
 		host, port = ParseEndpointFromCommand(readSmallFile(clean, 32*1024))
+	case ".sh", ".command":
+		kind = "sh"
+		host, port = ParseEndpointFromCommand(readSmallFile(clean, 32*1024))
+	case ".app":
+		kind = "app"
 	case ".lnk":
 		kind = "lnk"
 	}
@@ -330,13 +378,17 @@ func detectLauncherConfigPort(dir string) int {
 }
 
 func findComfyDesktopExe() string {
-	localApp := os.Getenv("LOCALAPPDATA")
-	if localApp == "" {
-		return ""
+	var candidates []string
+	if localApp := os.Getenv("LOCALAPPDATA"); localApp != "" {
+		candidates = append(candidates,
+			filepath.Join(localApp, "Programs", "@comfyorgcomfyui-electron", "ComfyUI.exe"),
+			filepath.Join(localApp, "Programs", "ComfyUI", "ComfyUI.exe"),
+		)
 	}
-	candidates := []string{
-		filepath.Join(localApp, "Programs", "@comfyorgcomfyui-electron", "ComfyUI.exe"),
-		filepath.Join(localApp, "Programs", "ComfyUI", "ComfyUI.exe"),
+	for _, appsDir := range macAppSearchDirsFn() {
+		candidates = append(candidates,
+			filepath.Join(appsDir, "ComfyUI.app", "Contents", "MacOS", "ComfyUI"),
+		)
 	}
 	for _, p := range candidates {
 		if fileExists(p) {

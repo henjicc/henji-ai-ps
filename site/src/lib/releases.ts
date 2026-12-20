@@ -11,6 +11,7 @@ export interface PluginDownloadLinks {
   readonly windowsUniversal: AssetLinks;
   readonly windowsX64: AssetLinks;
   readonly windowsArm64: AssetLinks;
+  readonly macosArm64: AssetLinks;
   readonly ccx: AssetLinks;
   readonly zip: AssetLinks;
 }
@@ -87,6 +88,12 @@ export const FALLBACK_PLUGIN_LINKS: PluginDownloadLinks = {
     cnbUrl: null,
     githubUrl: `${GH_PS_LATEST}HenjiAI-PS-windows-arm64-installer.exe`,
     filename: "HenjiAI-PS-windows-arm64-installer.exe",
+  },
+  macosArm64: {
+    primaryUrl: `${GH_PS_LATEST}HenjiAI-PS-macos-arm64.dmg`,
+    cnbUrl: null,
+    githubUrl: `${GH_PS_LATEST}HenjiAI-PS-macos-arm64.dmg`,
+    filename: "HenjiAI-PS-macos-arm64.dmg",
   },
   ccx: {
     primaryUrl: `${GH_PS_LATEST}HenjiAI-PS.ccx`,
@@ -223,6 +230,7 @@ function parsePluginLatest(raw: unknown): LatestPluginReleaseInfo | null {
       ),
       windowsX64: parseAssetLinks(rec.links.windowsX64, FALLBACK_PLUGIN_LINKS.windowsX64, CNB_PS_PREFIX, ghPrefixes),
       windowsArm64: parseAssetLinks(rec.links.windowsArm64, FALLBACK_PLUGIN_LINKS.windowsArm64, CNB_PS_PREFIX, ghPrefixes),
+      macosArm64: parseAssetLinks(rec.links.macosArm64, FALLBACK_PLUGIN_LINKS.macosArm64, CNB_PS_PREFIX, ghPrefixes),
       ccx: parseAssetLinks(rec.links.ccx, FALLBACK_PLUGIN_LINKS.ccx, CNB_PS_PREFIX, ghPrefixes),
       zip: parseAssetLinks(rec.links.zip, FALLBACK_PLUGIN_LINKS.zip, CNB_PS_PREFIX, ghPrefixes),
     },
@@ -287,6 +295,7 @@ function parsePluginUpdateManifest(raw: unknown): LatestPluginReleaseInfo | null
       ),
       windowsX64: parseManifestAsset(entry.assets["windows-x86_64"], FALLBACK_PLUGIN_LINKS.windowsX64, CNB_PS_PREFIX, ghPrefixes),
       windowsArm64: parseManifestAsset(entry.assets["windows-aarch64"], FALLBACK_PLUGIN_LINKS.windowsArm64, CNB_PS_PREFIX, ghPrefixes),
+      macosArm64: parseManifestAsset(entry.assets["darwin-aarch64"], FALLBACK_PLUGIN_LINKS.macosArm64, CNB_PS_PREFIX, ghPrefixes),
       ccx: parseManifestAsset(entry.assets.ccx, FALLBACK_PLUGIN_LINKS.ccx, CNB_PS_PREFIX, ghPrefixes),
       zip: parseManifestAsset(entry.assets.zip, FALLBACK_PLUGIN_LINKS.zip, CNB_PS_PREFIX, ghPrefixes),
     },
@@ -434,7 +443,10 @@ export function fetchLatestComfyRelease(
 export function detectVisitorPlatform(): "mac" | "win" {
   if (typeof navigator === "undefined") return "win";
   const ua = navigator.userAgent || "";
-  if (/Mac/i.test(ua) && !/iPhone|iPad/i.test(ua)) return "mac";
+  const platform = navigator.platform || "";
+  if ((/Mac/i.test(ua) || /Mac/i.test(platform)) && !/iPhone|iPad|iPod/i.test(ua)) {
+    return "mac";
+  }
   return "win";
 }
 

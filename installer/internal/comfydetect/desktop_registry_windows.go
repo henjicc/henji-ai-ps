@@ -70,3 +70,7 @@ func readRegString(k registry.Key, name string) string {
 	}
 	return strings.TrimSpace(val)
 }
+
+func defaultMacAppSearchDirs() []string {
+	return nil
+}

@@ -1,4 +1,4 @@
-//go:build !windows
+//go:build !windows && !darwin
 
 package appinstall
 
@@ -6,6 +6,10 @@ import (
 	"errors"
 	"os"
 )
+
+func defaultInstallDirOS() string {
+	return ""
+}
 
 func localAppDataDir() string {
 	if dir, err := os.UserCacheDir(); err == nil {
@@ -47,7 +51,11 @@ func InstallOrUpgrade(_ InstallOptions) (*InstallResult, error) {
 }
 
 func ApplyOTAUpdate(_ string, _ int, _, _ string) error {
-	return errors.New("仅 Windows 支持原地 OTA 更新")
+	return errors.New("当前平台暂不支持原地 OTA 更新")
+}
+
+func ApplyOTAUpdateWithPackage(_, _ string, _ int, _, _ string) error {
+	return errors.New("当前平台暂不支持原地 OTA 更新")
 }
 
 func UninstallApp(_ UninstallOptions) error {

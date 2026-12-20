@@ -6,7 +6,7 @@
     <title>痕迹 AI · Photoshop 版 — 云端大模型与 ComfyUI，原生融入 Photoshop</title>
     <meta
       name="description"
-      content="痕迹 AI（Photoshop 版）是开源免费的 Adobe Photoshop UXP AI 插件，支持选区精修、多画板生成、多云端服务商与提示词润色、本地 ComfyUI-Henjicc 双向联动与 Windows 桌面安装器。"
+      content="痕迹 AI（Photoshop 版）是开源免费的 Adobe Photoshop UXP AI 插件，提供统一创作面板、扩图/消除/放大/图层拆分工具箱、流式提示词润色、本地 ComfyUI-Henjicc 双向联动与 Windows / macOS Apple Silicon 桌面安装与模型管家。"
     />
     <link rel="canonical" href="https://henjihenji.com/t/henji-ai-ps/" />
     <link rel="alternate" type="text/plain" href="/t/henji-ai-ps/llms.txt" title="LLMs.txt" />
@@ -17,7 +17,7 @@
     <meta property="og:title" content="痕迹 AI · Photoshop 版 — 云端大模型与 ComfyUI，原生融入 Photoshop" />
     <meta
       property="og:description"
-      content="开源免费的 Photoshop UXP AI 插件，集成选区精修、多云端模型直连、本地 ComfyUI-Henjicc 双向联动与 Windows 一键桌面安装器。"
+      content="开源免费的 Photoshop UXP AI 插件，集成统一创作面板、扩图/消除/放大/拆层工具箱、本地 ComfyUI-Henjicc 双向联动与 Windows / macOS Apple Silicon 桌面安装器。"
     />
     <meta property="og:url" content="https://henjihenji.com/t/henji-ai-ps/" />
     <meta name="twitter:card" content="summary" />
@@ -53,9 +53,9 @@
             "@id": "https://henjihenji.com/t/henji-ai-ps/#software",
             "name": "痕迹 AI · Photoshop 版 (Henji AI for Photoshop)",
             "alternateName": ["痕迹AI", "Henji AI PS", "henji-ai-ps"],
-            "description": "开源免费的 Photoshop UXP AI 图像生成与修图插件，集成选区感知局部精修、多云端模型直连、流式提示词润色、专业修图工具箱、ComfyUI 双向工作流联动及 Windows 桌面一键安装与模型管家。",
+            "description": "开源免费的 Photoshop UXP AI 图像生成与修图插件，集成统一创作面板、扩图/消除/放大/图层拆分工具箱、高速自动对齐与校色、多云端模型直连、流式提示词润色、ComfyUI 双向工作流联动及 Windows / macOS Apple Silicon 桌面安装与模型管家。",
             "applicationCategory": "DesignApplication",
-            "operatingSystem": "Windows 10, Windows 11 (x64 / ARM64), macOS (Adobe Photoshop 26.0+)",
+            "operatingSystem": "Windows 10, Windows 11 (x64 / ARM64), macOS Apple Silicon (Adobe Photoshop 26.0+)",
             "softwareVersion": "%HENJI_PS_VERSION%",
             "url": "https://henjihenji.com/t/henji-ai-ps/",
             "downloadUrl": "https://henjihenji.com/t/henji-ai-ps/#download",
@@ -73,12 +73,12 @@
               "url": "https://henjihenji.com/"
             },
             "featureList": [
-              "选区感知局部编辑：全图红框上下文参考、四层自动对齐、三阶校色与无损 sRGB 色彩标记",
-              "多云端顶尖模型直连（自带 API Key 零抽成，支持多厂商渠道与流式 AI 提示词润色）",
-              "专业修图工具箱：AI 消除画笔、智能超分放大、图层拆层与 SVG 矢量置入",
+              "统一创作面板：融合文生图、多图参考与选区局部精修，支持全图红框上下文、原分辨率内存烘焙四层自动对齐与三阶校色",
+              "多云端顶尖模型直连（自带 API Key 零抽成，支持多厂商渠道与带参考画面的流式 AI 提示词润色）",
+              "专业修图工具箱：AI 扩图（裁剪外拉与自适应高清分条）、AI 消除画笔、智能超分放大、一键图层拆分与 SVG 矢量置入",
               "Henji Bridge v1：与 ComfyUI 本地工作流双向无缝联动，支持显存自适应 K 档分辨率与自动释放显存",
-              "Windows 一键桌面安装器与本地模型管家：支持原地自动更新，内置 8 套 2026 主流量化加速工作流与魔搭优先断点续传",
-              "内置 Ed25519 签名更新检测，国内自有加速域名优先检查、多源镜像容错回退"
+              "Windows 通用离线安装包与 macOS Apple Silicon (.dmg) 桌面安装与模型管家：支持原地自动更新，内置 8 套主流量化加速工作流与魔搭优先断点续传",
+              "内置 Ed25519 签名更新检测，国内自有加速域名优先检查、CNB 直链与 GitHub 容错回退"
             ]
           },
           {
@@ -116,7 +116,7 @@
                 "name": "支持哪些版本的 Photoshop 和操作系统？",
                 "acceptedAnswer": {
                   "@type": "Answer",
-                  "text": "需要 Adobe Photoshop 26.0.0 及以上版本（基于 UXP 5 / WebView 本地渲染）。Windows 10/11（x64 与 ARM64）推荐使用 Windows 桌面安装器（支持原地自动更新，兼容官方版与绿色便携版 Photoshop），macOS 及手动用户可下载通用 .ccx 或 .zip 安装。"
+                  "text": "需要 Adobe Photoshop 26.0.0 及以上版本（基于 UXP 5 / WebView 本地渲染）。Windows 10/11（x64 / ARM64）推荐使用通用离线安装包，macOS Apple Silicon（M 系列芯片）推荐使用 .dmg 桌面安装与模型管家，均支持原地自动更新与 ComfyUI 一键接入；也可下载通用 .ccx 或 .zip 手动安装。"
                 }
               },
               {
@@ -148,7 +148,7 @@
                 "name": "我的 API Key 和画布数据安全吗？",
                 "acceptedAnswer": {
                   "@type": "Answer",
-                  "text": "所有云端 API Key 与远程 ComfyUI 鉴权 Token 均保存在 Photoshop UXP 加密存储（secureStorage）中，直接从本机请求你选择的模型服务商或本地 ComfyUI，不经过任何作者中转服务器。软件更新检查采用 Ed25519 公钥签名与双次 SHA-256 完整性校验。"
+                  "text": "所有云端 API Key 与远程 ComfyUI 鉴权 Token 均保存在本机 Photoshop 插件私有安全存储中，直接从本机请求你选择的模型服务商或本地 ComfyUI，不经过任何作者中转服务器。软件更新检查采用 Ed25519 公钥签名与双次 SHA-256 完整性校验。"
                 }
               }
             ]

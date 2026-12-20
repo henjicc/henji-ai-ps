@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"os"
+	"runtime"
 	"strings"
 	"time"
 
@@ -96,8 +97,8 @@ func NewSetupApp(opts SetupAppOptions) *SetupApp {
 		initDir = appinstall.DefaultInstallDir()
 	}
 
-	desktopChecked := true
-	startChecked := true
+	desktopChecked := runtime.GOOS != "darwin"
+	startChecked := runtime.GOOS != "darwin"
 	if kind != SetupFresh {
 		if opts.HasDesktopLnk != nil {
 			desktopChecked = *opts.HasDesktopLnk
@@ -177,14 +178,15 @@ func (a *SetupApp) View() {
 
 	bar := c.TitleBar()
 	mui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(ColCanvas)).Children(func() {
-		// Compact draggable header aligned with native Windows window buttons
+		// Compact draggable header aligned with native OS window buttons
 		mui.Row().DragWindow().Style(s.Dynamic(func() s.Attr {
 			b := bar.Get()
 			h := max(b.Height, 44)
+			padLeft := max(b.Left+12, 20)
 			return s.Of(
 				StModuleHeaderBase,
 				s.Height(h),
-				s.Padding(0, b.Right+16, 0, 20),
+				s.Padding(0, b.Right+16, 0, padLeft),
 				s.Justify(s.Start),
 				s.Gap(10),
 			)
@@ -219,7 +221,9 @@ func (a *SetupApp) View() {
 			// Compact shortcut checkboxes
 			mui.Row().Style(StCard, s.Align(s.Center), s.Gap(24), s.Padding(12, 14)).Children(func() {
 				mui.Checkbox(a.CreateDesktop, "桌面快捷方式").Disabled(a.Busy)
-				mui.Checkbox(a.CreateStartMenu, "开始菜单快捷方式").Disabled(a.Busy)
+				if runtime.GOOS != "darwin" {
+					mui.Checkbox(a.CreateStartMenu, "开始菜单快捷方式").Disabled(a.Busy)
+				}
 			})
 
 			// Single concise status or error feedback line
@@ -418,10 +422,11 @@ func (u *UninstallApp) View() {
 		mui.Row().DragWindow().Style(s.Dynamic(func() s.Attr {
 			b := bar.Get()
 			h := max(b.Height, 44)
+			padLeft := max(b.Left+12, 20)
 			return s.Of(
 				StModuleHeaderBase,
 				s.Height(h),
-				s.Padding(0, b.Right+16, 0, 20),
+				s.Padding(0, b.Right+16, 0, padLeft),
 				s.Justify(s.Start),
 				s.Gap(10),
 			)

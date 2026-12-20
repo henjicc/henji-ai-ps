@@ -35,6 +35,7 @@ func main() {
 	cleanupExe := flag.String("cleanup-exe", "", "cached update installer executable to delete after startup")
 
 	applyOTAUpdate := flag.Bool("apply-ota-update", false, "internal headless in-place OTA binary applier")
+	otaPackage := flag.String("ota-package", "", "downloaded OTA package (.dmg) path for macOS --apply-ota-update")
 	otaTarget := flag.String("target", "", "target executable path for --apply-ota-update")
 	parentPID := flag.Int("parent-pid", 0, "parent PID to wait for during --apply-ota-update")
 	fromVersion := flag.String("from-version", "", "previous version passed to --apply-ota-update")
@@ -54,7 +55,7 @@ func main() {
 		os.Exit(runProbeComfy(*probeComfyPath))
 	}
 	if *applyOTAUpdate {
-		os.Exit(runApplyOTAUpdate(*otaTarget, *parentPID, *fromVersion))
+		os.Exit(runApplyOTAUpdate(*otaTarget, *otaPackage, *parentPID, *fromVersion))
 	}
 
 	// 2. Application uninstaller (--uninstall-app [--quiet]): uses SetupMutex.
@@ -86,8 +87,14 @@ func main() {
 	runMainManager(devCfg, selfExe, *afterInstall, *afterUpdate, *updatedFrom, *cleanupExe)
 }
 
-func runApplyOTAUpdate(targetExe string, parentPID int, fromVersion string) int {
-	if err := appinstall.ApplyOTAUpdate(targetExe, parentPID, fromVersion, ui.AppVersion); err != nil {
+func runApplyOTAUpdate(targetExe, packagePath string, parentPID int, fromVersion string) int {
+	var err error
+	if strings.TrimSpace(packagePath) != "" {
+		err = appinstall.ApplyOTAUpdateWithPackage(targetExe, packagePath, parentPID, fromVersion, ui.AppVersion)
+	} else {
+		err = appinstall.ApplyOTAUpdate(targetExe, parentPID, fromVersion, ui.AppVersion)
+	}
+	if err != nil {
 		fmt.Fprintf(os.Stderr, "apply OTA update failed: %v\n", err)
 		return 1
 	}
@@ -297,7 +304,20 @@ func isElevatedPlanPathAllowed(planPath string) bool {
 		}
 	}
 	normGP := strings.ToLower(filepath.ToSlash(filepath.Clean(grandParent)))
-	return strings.HasSuffix(normGP, "/appdata/local/temp") || strings.HasSuffix(normGP, "/windows/temp")
+	if strings.HasSuffix(normGP, "/appdata/local/temp") || strings.HasSuffix(normGP, "/windows/temp") {
+		return true
+	}
+	// On macOS, elevated root runs with a different $TMPDIR than the invoking user's
+	// /var/folders/<2chars>/<hash>/T/ (or /private/var/folders/.../T or /tmp).
+	if normGP == "/tmp" || normGP == "/private/tmp" {
+		return true
+	}
+	trimmed := strings.TrimPrefix(normGP, "/private")
+	if strings.HasPrefix(trimmed, "/var/folders/") && strings.HasSuffix(trimmed, "/t") {
+		parts := strings.Split(strings.Trim(trimmed, "/"), "/")
+		return len(parts) == 5 && parts[0] == "var" && parts[1] == "folders" && parts[4] == "t"
+	}
+	return false
 }
 
 func runElevatedOps(planPath string) int {

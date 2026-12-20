@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -29,8 +30,12 @@ func (a *App) renderComfyModule(c *mui.Context) {
 			if inst == nil {
 				return
 			}
+			openDirTip := "在资源管理器中打开 ComfyUI 目录"
+			if runtime.GOOS == "darwin" {
+				openDirTip = "在访达中打开 ComfyUI 目录"
+			}
 			mui.Button("打开目录").Style(StBtnSecondary).
-				Tooltip("在资源管理器中打开 ComfyUI 目录").
+				Tooltip(openDirTip).
 				OnClick(func() {
 					if err := comfydetect.OpenFolder(inst.RootDir); err != nil {
 						c.Toast("无法打开目录：" + err.Error())
@@ -78,7 +83,11 @@ func (a *App) renderComfyModule(c *mui.Context) {
 								mui.Image(svgComfyTile).Style(s.Width(40), s.Height(40))
 							}
 							mui.Text("未检测到 ComfyUI").Style(StTitle)
-							mui.Text("拖入 ComfyUI 目录、官方桌面客户端快捷方式 (.lnk)，或前往官网下载").Style(StMuted)
+							if runtime.GOOS == "darwin" {
+								mui.Text("拖入 ComfyUI 目录、Comfy Desktop.app，或前往官网下载").Style(StMuted)
+							} else {
+								mui.Text("拖入 ComfyUI 目录、官方桌面客户端快捷方式 (.lnk)，或前往官网下载").Style(StMuted)
+							}
 							mui.Row().Style(s.Gap(8), s.Padding(6, 0, 0, 0)).Children(func() {
 								selectWrap = mui.Box().
 									Style(s.Dynamic(func() s.Attr {
@@ -168,8 +177,12 @@ func (a *App) renderComfyModule(c *mui.Context) {
 						})
 
 						mui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
+							pickTip := "手动指定 .bat / .ps1 / .exe / .lnk 启动文件"
+							if runtime.GOOS == "darwin" {
+								pickTip = "手动指定 .app / .sh / .command 启动文件"
+							}
 							mui.Button("指定…").Style(StBtnGhost).
-								Tooltip("手动指定 .bat / .ps1 / .exe / .lnk 启动文件").
+								Tooltip(pickTip).
 								Disabled(a.ComfyLaunching).
 								OnClick(func() { a.browseCustomLauncher(c, inst) })
 
@@ -179,6 +192,9 @@ func (a *App) renderComfyModule(c *mui.Context) {
 									launchLabel = "启动中…"
 								}
 								launchTip := "在独立控制台拉起 ComfyUI，关闭安装器不影响运行"
+								if runtime.GOOS == "darwin" {
+									launchTip = "在独立应用或终端拉起 ComfyUI，关闭安装器不影响运行"
+								}
 								if len(inst.Launchers) == 0 {
 									launchTip = "选择该 ComfyUI 的启动脚本或启动器并运行"
 								}
@@ -431,14 +447,21 @@ func (a *App) onSelectComfyLauncher(inst *comfydetect.ComfyInstance, label strin
 func (a *App) browseCustomLauncher(c *mui.Context, inst *comfydetect.ComfyInstance) {
 	rootDir := inst.RootDir
 	go func() {
-		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+		opts := mygo.OpenDialogOptions{
 			Parent:      a.Win,
 			Title:       "选择 ComfyUI 启动脚本或启动器 (.bat / .ps1 / .exe / .lnk)",
 			DefaultPath: rootDir,
 			Filters: []mygo.FileFilter{
 				{Name: "启动文件", Extensions: []string{"bat", "cmd", "ps1", "exe", "lnk"}},
 			},
-		})
+		}
+		if runtime.GOOS == "darwin" {
+			opts.Title = "选择 ComfyUI 启动脚本或应用 (.app / .sh / .command)"
+			opts.Filters = []mygo.FileFilter{
+				{Name: "启动文件", Extensions: []string{"app", "sh", "command"}},
+			}
+		}
+		paths, err := mygo.Dialog.Open(opts)
 		if err != nil || len(paths) == 0 {
 			return
 		}
@@ -555,11 +578,16 @@ func (a *App) launchComfyWithCandidate(c *mui.Context, inst *comfydetect.ComfyIn
 
 func (a *App) browseForComfyDir(c *mui.Context) {
 	go func() {
-		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+		opts := mygo.OpenDialogOptions{
 			Parent:    a.Win,
 			Title:     "选择 ComfyUI 目录",
 			Directory: true,
-		})
+		}
+		if runtime.GOOS == "darwin" {
+			opts.Title = "选择 ComfyUI 目录或 Comfy Desktop.app"
+			opts.TreatPackagesAsDirectories = true
+		}
+		paths, err := mygo.Dialog.Open(opts)
 		if err != nil || len(paths) == 0 {
 			return
 		}

@@ -2493,6 +2493,40 @@ button {
   color: var(--brand);
 }
 
+.dl-mac-tip {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--text-subtle);
+  padding-top: 2px;
+}
+
+.dl-mac-cmd {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  background: var(--surface-inset);
+  color: var(--text-muted);
+  font-size: 10.5px;
+  cursor: pointer;
+  transition: border-color 140ms ease, color 140ms ease;
+}
+
+.dl-mac-cmd:hover {
+  border-color: var(--brand-border);
+  color: var(--text);
+}
+
+.dl-mac-cmd code {
+  font-family: var(--font-mono);
+}
+
 .dl-util-row {
   display: flex;
   flex-wrap: wrap;

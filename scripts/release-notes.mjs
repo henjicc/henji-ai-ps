@@ -55,6 +55,10 @@ export function buildReleaseDownloadsSection(version, { includeCnb = true } = {}
       filename: `HenjiAI-PS_${version}_windows-installer.exe`,
     },
     {
+      label: "**macOS Apple Silicon（推荐 · M 系列芯片，`.dmg`，含模型管家）**",
+      filename: `HenjiAI-PS_${version}_macos-arm64.dmg`,
+    },
+    {
       label: "Windows 单架构安装器（x64）",
       filename: `HenjiAI-PS_${version}_windows-x64-installer.exe`,
     },
@@ -94,7 +98,8 @@ export function buildReleaseDownloadsSection(version, { includeCnb = true } = {}
     ...header,
     ...rows,
     "",
-    "> 提示：所有安装包均提供 `SHA256SUMS.txt` 完整性校验；Windows 推荐下载通用离线安装包（自动适配 x64 / ARM64 并原生安装，自动识别 Photoshop 与 ComfyUI），macOS 请下载 `.ccx` 通过 Creative Cloud 安装。",
+    "> 提示：所有安装包均提供 `SHA256SUMS.txt` 完整性校验；Windows 通用离线安装包与 macOS Apple Silicon（`.dmg`）均支持一键部署 Photoshop 与 ComfyUI 并原地自动更新，也可下载 `.ccx` 通过 Creative Cloud 手动安装。",
+    "> macOS 首次打开提示：拖入「应用程序」后若系统拦截未签名应用，可右键选择「打开」，或在终端执行 `xattr -cr /Applications/HenjiAI-PS.app`。",
   ].join("\n");
 }
 

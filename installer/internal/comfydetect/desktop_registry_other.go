@@ -1,4 +1,4 @@
-//go:build !windows
+//go:build !windows && !darwin
 
 package comfydetect
 
@@ -7,5 +7,9 @@ func readComfyProtocolCommandOS() string {
 }
 
 func readDesktopUninstallEntriesOS() []desktopUninstallEntry {
+	return nil
+}
+
+func defaultMacAppSearchDirs() []string {
 	return nil
 }

@@ -212,6 +212,7 @@ func TestPSUninstallRequiresConfirmation(t *testing.T) {
 func TestPSSelectionFooterAndCustomDirRefresh(t *testing.T) {
 	withAppVersion(t, "1.1.0")
 	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
 	t.Setenv("APPDATA", tmp)
 	t.Setenv("XDG_CONFIG_HOME", tmp)
 
@@ -630,6 +631,7 @@ func TestModelsSyncGatesAndOfflineOpenConfirmDialog(t *testing.T) {
 
 func TestComfySyncAutoDetectNeverWritesAndAdoptsPSLoopback(t *testing.T) {
 	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
 	t.Setenv("APPDATA", tmp)
 	t.Setenv("XDG_CONFIG_HOME", tmp)
 
@@ -733,6 +735,7 @@ func TestComfySyncAutoDetectNeverWritesAndAdoptsPSLoopback(t *testing.T) {
 
 func TestComfySyncWritesOnTestConnectionAndWorkflowPublish(t *testing.T) {
 	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
 	t.Setenv("APPDATA", tmp)
 	t.Setenv("XDG_CONFIG_HOME", tmp)
 
@@ -949,8 +952,11 @@ func TestResetDialogFlowAndManagerMemoryReset(t *testing.T) {
 	if got := resetPSWarningNotice(true, false, "windows"); got != "" {
 		t.Fatalf("expected no warning on Windows when PS offline, got %q", got)
 	}
-	if got := resetPSWarningNotice(true, false, "darwin"); got != "重启 Photoshop 后生效" {
-		t.Fatalf("unexpected non-Windows warning: %q", got)
+	if got := resetPSWarningNotice(true, false, "darwin"); got != "" {
+		t.Fatalf("expected no warning on macOS when PS offline, got %q", got)
+	}
+	if got := resetPSWarningNotice(true, false, "linux"); got != "重启 Photoshop 后生效" {
+		t.Fatalf("unexpected non-scanning OS warning: %q", got)
 	}
 	if got := buildResetToast(false, true); got != "已重置管理器数据" {
 		t.Fatalf("unexpected manager-only toast: %q", got)

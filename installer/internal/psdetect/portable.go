@@ -11,8 +11,9 @@ import (
 )
 
 // ResolveCandidatePath resolves an arbitrary user-supplied path (outer portable
-// folder, PortableApps launcher `.exe`, `.lnk` shortcut, `Photoshop.exe`, or PS
-// installation directory) into the real `Photoshop.exe` path and edition kind.
+// folder, PortableApps launcher `.exe`, `.lnk` shortcut, `Photoshop.exe`, macOS
+// `Adobe Photoshop *.app` bundle, or PS installation directory) into the real
+// Photoshop executable path and edition kind.
 func ResolveCandidatePath(inputPath string) (exePath string, kind string, err error) {
 	cleaned := strings.TrimSpace(strings.Trim(inputPath, `"`))
 	if cleaned == "" {
@@ -30,6 +31,13 @@ func ResolveCandidatePath(inputPath string) (exePath string, kind string, err er
 	info, err := os.Stat(cleaned)
 	if err != nil {
 		return "", "", fmt.Errorf("路径不存在：%w", err)
+	}
+
+	// Direct macOS `.app` bundle or a file inside a `.app` bundle.
+	if appBundle := findEnclosingAppBundle(cleaned); appBundle != "" {
+		if exe, ok := resolveMacAppExecutable(appBundle); ok {
+			return exe, inferKindFromPath(exe), nil
+		}
 	}
 
 	// Direct Photoshop.exe
@@ -57,7 +65,14 @@ func ResolveCandidatePath(inputPath string) (exePath string, kind string, err er
 			if !ent.IsDir() {
 				continue
 			}
-			if resolved, ok := resolvePortableAppsDir(filepath.Join(cleaned, ent.Name())); ok {
+			subPath := filepath.Join(cleaned, ent.Name())
+			if strings.HasSuffix(strings.ToLower(ent.Name()), ".app") {
+				if exe, ok := resolveMacAppExecutable(subPath); ok {
+					return exe, inferKindFromPath(exe), nil
+				}
+				continue
+			}
+			if resolved, ok := resolvePortableAppsDir(subPath); ok {
 				return resolved, "便携版 (PortableApps)", nil
 			}
 		}
@@ -69,12 +84,12 @@ func ResolveCandidatePath(inputPath string) (exePath string, kind string, err er
 		return directExe, inferKindFromPath(directExe), nil
 	}
 
-	// 3. Bounded BFS (depth <= 4) for exact Photoshop.exe (ignoring portable launchers & decoy folders)
+	// 3. Bounded BFS (depth <= 4) for exact Photoshop.exe or macOS Photoshop .app bundle
 	if found := findPhotoshopExeBounded(cleaned, 4); found != "" {
 		return found, inferKindFromPath(found), nil
 	}
 
-	return "", "", errors.New("未在该目录中找到有效的 Photoshop.exe")
+	return "", "", errors.New("未在该目录中找到有效的 Photoshop 程序")
 }
 
 // resolvePortableAppsDir checks for `<dir>/App/AppInfo/Launcher/*Portable.ini`
@@ -165,6 +180,14 @@ func findPhotoshopExeBounded(root string, maxDepth int) string {
 				}
 				continue
 			}
+			full := filepath.Join(cur.path, name)
+			if strings.HasSuffix(strings.ToLower(name), ".app") {
+				if exe, ok := resolveMacAppExecutable(full); ok {
+					return exe
+				}
+				// Never descend inside unrelated .app bundles.
+				continue
+			}
 			if cur.depth >= maxDepth {
 				continue
 			}
@@ -172,7 +195,7 @@ func findPhotoshopExeBounded(root string, maxDepth int) string {
 				continue
 			}
 			queue = append(queue, node{
-				path:  filepath.Join(cur.path, name),
+				path:  full,
 				depth: cur.depth + 1,
 			})
 		}
@@ -185,39 +208,92 @@ func inferKindFromPath(exePath string) string {
 	if strings.Contains(low, "/app/program files/adobe/") || strings.Contains(low, "portable") {
 		return "便携版 (PortableApps)"
 	}
-	if strings.HasPrefix(low, "c:/program files/adobe/") {
+	if strings.HasPrefix(low, "c:/program files/adobe/") ||
+		strings.HasPrefix(low, "/applications/") {
 		return "系统安装"
+	}
+	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
+		userApps := strings.ToLower(filepath.ToSlash(filepath.Join(home, "Applications"))) + "/"
+		if strings.HasPrefix(low, userApps) {
+			return "系统安装"
+		}
 	}
 	return "绿色 / 自定义版"
 }
 
-// BuildInstance inspects a resolved `Photoshop.exe` path and builds a complete PSInstance.
+// BuildInstance inspects a resolved Photoshop executable path (Windows `Photoshop.exe`
+// or macOS `*.app/Contents/MacOS/...`) and builds a complete PSInstance.
 func BuildInstance(exePath, kind string, runningExePaths map[string]bool) (PSInstance, error) {
 	absExe, err := filepath.Abs(exePath)
 	if err != nil {
 		absExe = exePath
 	}
-	installDir := filepath.Dir(absExe)
-	pluginsDir := filepath.Join(installDir, "Plug-ins")
 
-	ver, verr := ReadPEVersion(absExe)
-	verStr := ""
-	major, minor := 0, 0
-	displayName := filepath.Base(installDir)
+	var (
+		installDir  string
+		pluginsDir  string
+		verStr      string
+		major       int
+		minor       int
+		displayName string
+	)
 
-	if verr == nil && ver.Major > 0 {
-		major = ver.Major
-		minor = ver.Minor
-		verStr = ver.String()
-		if ver.ProductName != "" && strings.Contains(strings.ToLower(ver.ProductName), "photoshop") {
-			displayName = ver.ProductName
+	if appBundle := findEnclosingAppBundle(absExe); appBundle != "" {
+		parent := filepath.Dir(appBundle)
+		if isMacApplicationsRoot(parent) {
+			// Standalone .app placed directly inside /Applications or ~/Applications.
+			installDir = appBundle
+			pluginsDir = filepath.Join(appBundle, "Contents", "Plug-ins")
+		} else {
+			// Standard Adobe macOS layout: /Applications/Adobe Photoshop <Year>/Adobe Photoshop <Year>.app + Plug-ins.
+			installDir = parent
+			pluginsDir = filepath.Join(parent, "Plug-ins")
+		}
+		displayName = strings.TrimSuffix(filepath.Base(appBundle), filepath.Ext(appBundle))
+
+		if plist, perr := readMacAppPlist(appBundle); perr == nil {
+			if plist.BundleDisplayName != "" && strings.Contains(strings.ToLower(plist.BundleDisplayName), "photoshop") {
+				displayName = plist.BundleDisplayName
+			} else if plist.BundleName != "" && strings.Contains(strings.ToLower(plist.BundleName), "photoshop") {
+				displayName = plist.BundleName
+			}
+			if maj, min, full, ok := parseVersionString(plist.ShortVersionString); ok {
+				major, minor, verStr = maj, min, full
+			} else if maj, min, full, ok := parseVersionString(plist.BundleVersion); ok {
+				major, minor, verStr = maj, min, full
+			}
+		}
+		if major == 0 {
+			for _, hint := range []string{appBundle, installDir} {
+				if m := folderYearOrVersionRe.FindStringSubmatch(hint); len(m) >= 2 {
+					if y, ok := parseFolderMajor(m[1]); ok {
+						major = y
+						verStr = fmt.Sprintf("%d.0", major)
+						break
+					}
+				}
+			}
 		}
 	} else {
-		// Fallback to directory name heuristic if PE version block is unavailable (e.g. stripped synthetic test).
-		if m := folderYearOrVersionRe.FindStringSubmatch(installDir); len(m) >= 2 {
-			if y, ok := parseFolderMajor(m[1]); ok {
-				major = y
-				verStr = fmt.Sprintf("%d.0", major)
+		installDir = filepath.Dir(absExe)
+		pluginsDir = filepath.Join(installDir, "Plug-ins")
+		displayName = filepath.Base(installDir)
+
+		ver, verr := ReadPEVersion(absExe)
+		if verr == nil && ver.Major > 0 {
+			major = ver.Major
+			minor = ver.Minor
+			verStr = ver.String()
+			if ver.ProductName != "" && strings.Contains(strings.ToLower(ver.ProductName), "photoshop") {
+				displayName = ver.ProductName
+			}
+		} else {
+			// Fallback to directory name heuristic if PE version block is unavailable (e.g. stripped synthetic test).
+			if m := folderYearOrVersionRe.FindStringSubmatch(installDir); len(m) >= 2 {
+				if y, ok := parseFolderMajor(m[1]); ok {
+					major = y
+					verStr = fmt.Sprintf("%d.0", major)
+				}
 			}
 		}
 	}
