@@ -66,7 +66,7 @@ export const REPO_LINKS = {
 export const FALLBACK_PLUGIN_VERSION =
   typeof __HENJI_PS_FALLBACK_VERSION__ === "string"
     ? __HENJI_PS_FALLBACK_VERSION__
-    : "0.1.6";
+    : "0.1.7";
 
 export const FALLBACK_PLUGIN_LINKS: PluginDownloadLinks = {
   windowsX64: {
