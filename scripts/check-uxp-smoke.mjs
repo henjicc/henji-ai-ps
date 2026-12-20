@@ -145,13 +145,10 @@ assert.ok(
   !production.includes("smoke-abort"),
   "LLM smoke fixture leaked into production bundle",
 );
+// The production plugin officially ships BigModel/GLM prompt optimization via
+// @henjicc/ai-sdk/llm/streaming, but the generation-only smoke bundle must stay isolated from LLM providers.
 const unselectedBigModelSignature =
   /glm-5\.3-flash|bigmodel-global|open\.bigmodel\.cn|api\.z\.ai/i;
-assert.doesNotMatch(
-  production,
-  unselectedBigModelSignature,
-  "unselected BigModel support leaked into the production bundle",
-);
 assert.doesNotMatch(
   smoke,
   unselectedBigModelSignature,
