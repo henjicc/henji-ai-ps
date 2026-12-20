@@ -49,6 +49,17 @@
   --ps-onboard-comfy-bg: #263932;
   --ps-onboard-comfy-border: #396654;
   --ps-onboard-comfy-fg: #34d399;
+  --ps-tour-scrim: rgba(0, 0, 0, 0.3);
+  --ps-tour-ring: #09a8f7;
+  --ps-tour-glow: rgba(9, 168, 247, 0.24);
+  --ps-tour-glow-outer: rgba(9, 168, 247, 0.2);
+  --ps-tour-bubble-bg: #2a2d32;
+  --ps-tour-bubble-border: rgba(9, 168, 247, 0.56);
+  --ps-tour-bubble-shadow:
+    0 10px 26px rgba(0, 0, 0, 0.52),
+    0 0 0 1px rgba(0, 0, 0, 0.22);
+  --ps-tour-step-bg: rgba(9, 168, 247, 0.18);
+  --ps-tour-step-fg: #67cbff;
   color-scheme: dark;
 }
 
@@ -84,6 +95,17 @@
   --ps-onboard-comfy-bg: #1a2b25;
   --ps-onboard-comfy-border: #295243;
   --ps-onboard-comfy-fg: #34d399;
+  --ps-tour-scrim: rgba(0, 0, 0, 0.38);
+  --ps-tour-ring: #09a8f7;
+  --ps-tour-glow: rgba(9, 168, 247, 0.26);
+  --ps-tour-glow-outer: rgba(9, 168, 247, 0.22);
+  --ps-tour-bubble-bg: #1e2126;
+  --ps-tour-bubble-border: rgba(9, 168, 247, 0.58);
+  --ps-tour-bubble-shadow:
+    0 10px 28px rgba(0, 0, 0, 0.64),
+    0 0 0 1px rgba(0, 0, 0, 0.32);
+  --ps-tour-step-bg: rgba(9, 168, 247, 0.2);
+  --ps-tour-step-fg: #67cbff;
   color-scheme: dark;
 }
 
@@ -122,6 +144,17 @@
   --ps-onboard-comfy-bg: #d8efe5;
   --ps-onboard-comfy-border: #8ec9b0;
   --ps-onboard-comfy-fg: #137a45;
+  --ps-tour-scrim: rgba(0, 0, 0, 0.2);
+  --ps-tour-ring: #0a84d6;
+  --ps-tour-glow: rgba(10, 132, 214, 0.24);
+  --ps-tour-glow-outer: rgba(10, 132, 214, 0.18);
+  --ps-tour-bubble-bg: #f5f7fa;
+  --ps-tour-bubble-border: rgba(10, 132, 214, 0.55);
+  --ps-tour-bubble-shadow:
+    0 8px 22px rgba(0, 0, 0, 0.24),
+    0 1px 3px rgba(0, 0, 0, 0.12);
+  --ps-tour-step-bg: rgba(10, 132, 214, 0.14);
+  --ps-tour-step-fg: #0968b0;
   color-scheme: light;
 }
 
@@ -160,6 +193,17 @@
   --ps-onboard-comfy-bg: #e2f5ec;
   --ps-onboard-comfy-border: #9bd4bc;
   --ps-onboard-comfy-fg: #137a45;
+  --ps-tour-scrim: rgba(15, 23, 42, 0.14);
+  --ps-tour-ring: #0a84d6;
+  --ps-tour-glow: rgba(10, 132, 214, 0.22);
+  --ps-tour-glow-outer: rgba(10, 132, 214, 0.16);
+  --ps-tour-bubble-bg: #ffffff;
+  --ps-tour-bubble-border: rgba(10, 132, 214, 0.52);
+  --ps-tour-bubble-shadow:
+    0 8px 22px rgba(15, 23, 42, 0.18),
+    0 1px 3px rgba(15, 23, 42, 0.08);
+  --ps-tour-step-bg: rgba(10, 132, 214, 0.12);
+  --ps-tour-step-fg: #0968b0;
   color-scheme: light;
 }
 
@@ -3290,48 +3334,171 @@ body,
   user-select: none;
 }
 
-.ps-onboarding-guide-bar {
+/* Spotlight Coachmark Bubble Tour */
+.ps-tour-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 9000;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.ps-tour-spotlight {
+  position: fixed;
+  pointer-events: none;
+  border-radius: 6px;
+  border: 1.5px solid var(--ps-tour-ring);
+  box-shadow:
+    0 0 0 3px var(--ps-tour-glow),
+    0 0 12px 1px var(--ps-tour-glow-outer),
+    0 0 0 9999px var(--ps-tour-scrim);
+  opacity: 0;
+  transition: opacity 160ms ease;
+}
+
+.ps-tour-spotlight.is-ready {
+  opacity: 1;
+}
+
+.ps-tour-spotlight.is-gliding {
+  transition:
+    top 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    left 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    width 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    height 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 160ms ease;
+}
+
+.ps-tour-fallback-scrim {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  background: var(--ps-tour-scrim);
+  opacity: 0;
+  transition: opacity 160ms ease;
+}
+
+.ps-tour-fallback-scrim.is-ready {
+  opacity: 1;
+}
+
+.ps-tour-bubble {
+  position: fixed;
+  pointer-events: auto;
+  width: min(264px, calc(100vw - 20px));
+  padding: 10px 11px;
+  border-radius: 7px;
+  border: 1px solid var(--ps-tour-bubble-border);
+  background: var(--ps-tour-bubble-bg);
+  color: var(--ps-text);
+  box-shadow: var(--ps-tour-bubble-shadow);
+  opacity: 0;
+  transform: scale(0.97);
+  transition:
+    opacity 160ms ease,
+    transform 160ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.ps-tour-bubble.is-ready {
+  opacity: 1;
+  transform: scale(1);
+}
+
+.ps-tour-bubble.is-gliding {
+  transition:
+    top 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    left 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 160ms ease,
+    transform 160ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.ps-tour-arrow {
+  position: absolute;
+  width: 9px;
+  height: 9px;
+  background: var(--ps-tour-bubble-bg);
+  transform: translateX(-50%) rotate(45deg);
+  pointer-events: none;
+}
+
+.ps-tour-arrow.is-gliding {
+  transition: left 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.ps-tour-bubble[data-placement="bottom"] .ps-tour-arrow {
+  top: -5px;
+  border-left: 1px solid var(--ps-tour-bubble-border);
+  border-top: 1px solid var(--ps-tour-bubble-border);
+}
+
+.ps-tour-bubble[data-placement="top"] .ps-tour-arrow {
+  bottom: -5px;
+  border-right: 1px solid var(--ps-tour-bubble-border);
+  border-bottom: 1px solid var(--ps-tour-bubble-border);
+}
+
+.ps-tour-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 6px 10px;
-  background: var(--ps-accent-soft);
-  border-bottom: 1px solid rgba(20, 115, 230, 0.35);
-  flex-shrink: 0;
 }
 
-.ps-onboarding-guide-bar-left {
-  display: flex;
+.ps-tour-step {
+  display: inline-flex;
   align-items: center;
-  gap: 6px;
-  min-width: 0;
-  flex: 1;
-}
-
-.ps-onboarding-guide-pill {
-  padding: 1px 5px;
-  border-radius: 3px;
-  background: var(--ps-accent);
-  color: #f5f7fa;
+  height: 18px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: var(--ps-tour-step-bg);
+  color: var(--ps-tour-step-fg);
   font-size: 10px;
   font-weight: 600;
-  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
 }
 
-.ps-onboarding-guide-text {
-  font-size: 11px;
+.ps-tour-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--ps-text-subtle);
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
+}
+
+.ps-tour-close:hover {
+  background: var(--ps-card-bg-hover);
   color: var(--ps-text);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
-.ps-onboarding-guide-actions {
+.ps-tour-close:focus-visible {
+  outline: 1px solid var(--ps-tour-ring);
+  outline-offset: 1px;
+}
+
+.ps-tour-body {
+  margin-top: 7px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--ps-text);
+  word-break: break-word;
+}
+
+.ps-tour-footer {
+  margin-top: 10px;
   display: flex;
   align-items: center;
-  gap: 4px;
-  flex-shrink: 0;
+  justify-content: space-between;
+  gap: 8px;
 }
 
 .ps-version-replay-btn {

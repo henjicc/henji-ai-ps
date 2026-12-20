@@ -69,7 +69,7 @@ type App struct {
 	QueueOpen      *mui.Signal[bool]
 	DevDialogOpen  *mui.Signal[bool]
 	OnboardingOpen *mui.Signal[bool]
-	OnboardingStep *mui.Signal[int] // 0 = off, 1 = PS, 2 = ComfyUI, 3 = Models
+	OnboardingStep *mui.Signal[int] // 0 = off, 1 = PS select, 2 = PS install, 3 = ComfyUI, 4 = Models
 	ComfyGuideOpen *mui.Signal[bool]
 	DropHot        *mui.Signal[bool]
 
@@ -603,14 +603,16 @@ func (a *App) renderNavItem(id, title string, ic *mui.SVG, badgeFn func() (strin
 		})).
 		OnClick(func() {
 			a.ActiveTab.Set(id)
-			if a.OnboardingStep.Peek() > 0 {
+			if cur := a.OnboardingStep.Peek(); cur > 0 {
 				switch id {
 				case "ps":
-					a.OnboardingStep.Set(1)
+					if cur != 1 && cur != 2 {
+						a.OnboardingStep.Set(1)
+					}
 				case "comfy":
-					a.OnboardingStep.Set(2)
-				case "models":
 					a.OnboardingStep.Set(3)
+				case "models":
+					a.OnboardingStep.Set(4)
 				}
 			}
 		}).

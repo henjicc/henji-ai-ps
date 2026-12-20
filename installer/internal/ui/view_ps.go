@@ -33,8 +33,7 @@ func (a *App) renderPSModule(c *mui.Context) {
 		})
 	})
 
-	// 2. Active guided step bar (only visible during onboarding walkthrough) & workspace
-	a.renderOnboardingStepBar(c)
+	// 2. Scrollable workspace (with Step 1 floating coachmark attached to active PS target)
 	mui.ScrollView().Style(s.Width(s.Fill), s.Grow(1), s.Height(0)).Children(func() {
 		mui.Column().Style(StBodyPad).Children(func() {
 			mui.Dynamic(func() {
@@ -63,12 +62,16 @@ func (a *App) renderPSModule(c *mui.Context) {
 			mui.Dynamic(func() {
 				list := a.PsInstances.Get()
 				if len(list) == 0 {
-					mui.Column().
+					emptyZone := mui.Column().
 						Style(s.Dynamic(func() s.Attr {
+							base := StDropZone
 							if a.DropHot.Get() {
-								return s.Of(StDropZoneHot, s.Padding(44, 24), s.Align(s.Center), s.Gap(10))
+								base = StDropZoneHot
 							}
-							return s.Of(StDropZone, s.Padding(44, 24), s.Align(s.Center), s.Gap(10))
+							if a.coachmarkStepActive(1) {
+								return s.Of(base, StCoachCardHighlight, s.Padding(44, 24), s.Align(s.Center), s.Gap(10))
+							}
+							return s.Of(base, s.Padding(44, 24), s.Align(s.Center), s.Gap(10))
 						})).
 						Children(func() {
 							mui.Text("未检测到 Photoshop").Style(StTitle)
@@ -78,14 +81,35 @@ func (a *App) renderPSModule(c *mui.Context) {
 								mui.Button("重新扫描").Style(StBtnPillSecondary).OnClick(func() { a.RefreshPS() })
 							})
 						})
+					a.attachCoachmark(c, 1, emptyZone, emptyZone, mui.Placement{
+						Side: mui.SideBottom, Align: s.Center, Offset: 12, EdgeMargin: 12,
+					})
 					return
 				}
 
+				targetIdx := 0
+				for idx := range list {
+					if list[idx].Compatible {
+						targetIdx = idx
+						break
+					}
+				}
+
+				var targetCard, targetCheck mui.Element
 				mui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
 					for idx := range list {
-						a.renderPSCard(c, list[idx])
+						cardEl, checkEl := a.renderPSCard(c, list[idx], idx == targetIdx)
+						if idx == targetIdx {
+							targetCard = cardEl
+							targetCheck = checkEl
+						}
 					}
 				})
+				if targetCard.Valid() {
+					a.attachCoachmark(c, 1, targetCard, targetCheck, mui.Placement{
+						Side: mui.SideBottom, Align: s.Start, Offset: 12, EdgeMargin: 12,
+					})
+				}
 
 				mui.Row().
 					Style(s.Dynamic(func() s.Attr {
@@ -117,25 +141,37 @@ func (a *App) renderPSModule(c *mui.Context) {
 			return fmt.Sprintf("已选 %d 项", cnt)
 		}).Style(StMeta)
 
-		mui.PrimaryButton(func() string {
-			if a.PsBusy.Get() {
-				return "安装中…"
-			}
-			cnt, _ := a.selectedPSStats()
-			if cnt == 0 {
-				return "一键安装"
-			}
-			return fmt.Sprintf("一键安装 (%d)", cnt)
-		}).Style(StBtnPrimary).
-			Disabled(func() bool {
-				cnt, _ := a.selectedPSStats()
-				return a.PsBusy.Get() || cnt == 0
-			}).
-			OnClick(func() { a.runPSInstall(c) })
+		installWrap := mui.Box().
+			Style(s.Dynamic(func() s.Attr {
+				if a.coachmarkStepActive(2) {
+					return StCoachBtnWrapActive
+				}
+				return StCoachBtnWrap
+			})).
+			Children(func() {
+				mui.PrimaryButton(func() string {
+					if a.PsBusy.Get() {
+						return "安装中…"
+					}
+					cnt, _ := a.selectedPSStats()
+					if cnt == 0 {
+						return "一键安装"
+					}
+					return fmt.Sprintf("一键安装 (%d)", cnt)
+				}).Style(StBtnPrimary).
+					Disabled(func() bool {
+						cnt, _ := a.selectedPSStats()
+						return a.PsBusy.Get() || cnt == 0
+					}).
+					OnClick(func() { a.runPSInstall(c) })
+			})
+		a.attachCoachmark(c, 2, installWrap, installWrap, mui.Placement{
+			Side: mui.SideTop, Align: s.End, Offset: 14, EdgeMargin: 12,
+		})
 	})
 }
 
-func (a *App) renderPSCard(c *mui.Context, inst psdetect.PSInstance) {
+func (a *App) renderPSCard(c *mui.Context, inst psdetect.PSInstance, isCoachTarget bool) (mui.Element, mui.Element) {
 	checkedSig := mui.NewSignal(inst.Selected)
 
 	cardStyle := StCard
@@ -145,12 +181,20 @@ func (a *App) renderPSCard(c *mui.Context, inst psdetect.PSInstance) {
 		cardStyle = StCardSelected
 	}
 
-	mui.Row().Style(cardStyle, s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(12)).Children(func() {
+	var checkEl mui.Element
+	cardEl := mui.Row().Style(s.Dynamic(func() s.Attr {
+		base := s.Of(cardStyle, s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(12))
+		if isCoachTarget && a.coachmarkStepActive(1) {
+			return s.Of(base, StCoachCardHighlight)
+		}
+		return base
+	})).Children(func() {
 		mui.Row().Style(s.Align(s.Center), s.Gap(12), s.Grow(1), s.Width(0)).Children(func() {
 			cb := mui.Checkbox(checkedSig, "").Disabled(!inst.Compatible)
 			cb.OnChange(func() {
 				a.setPSSelected(inst.ID, checkedSig.Peek())
 			})
+			checkEl = cb
 
 			if svgPSTile != nil {
 				mui.Image(svgPSTile).Style(s.Width(30), s.Height(30))
@@ -191,6 +235,7 @@ func (a *App) renderPSCard(c *mui.Context, inst psdetect.PSInstance) {
 				})
 		}
 	})
+	return cardEl, checkEl
 }
 
 func (a *App) renderUninstallDialog(c *mui.Context) {

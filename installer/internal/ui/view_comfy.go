@@ -43,19 +43,23 @@ func (a *App) renderComfyModule(c *mui.Context) {
 		})
 	})
 
-	// 2. Active guided step bar (only visible during onboarding walkthrough) & scrollable body
-	a.renderOnboardingStepBar(c)
+	// 2. Scrollable body (with Step 3 floating coachmark attached to ComfyUI card / node action)
 	mui.ScrollView().Style(s.Width(s.Fill), s.Grow(1), s.Height(0)).Children(func() {
 		mui.Column().Style(StBodyPad).Children(func() {
 			mui.Dynamic(func() {
 				inst := a.ComfyInstance.Get()
 				if inst == nil {
+					var selectWrap mui.Element
 					mui.Column().
 						Style(s.Dynamic(func() s.Attr {
+							base := StDropZone
 							if a.DropHot.Get() {
-								return s.Of(StDropZoneHot, s.Padding(44, 24), s.Align(s.Center), s.Gap(10))
+								base = StDropZoneHot
 							}
-							return s.Of(StDropZone, s.Padding(44, 24), s.Align(s.Center), s.Gap(10))
+							if a.coachmarkStepActive(3) {
+								return s.Of(base, StCoachCardHighlight, s.Padding(44, 24), s.Align(s.Center), s.Gap(10))
+							}
+							return s.Of(base, s.Padding(44, 24), s.Align(s.Center), s.Gap(10))
 						})).
 						Children(func() {
 							if svgComfyTile != nil {
@@ -64,17 +68,38 @@ func (a *App) renderComfyModule(c *mui.Context) {
 							mui.Text("未检测到 ComfyUI").Style(StTitle)
 							mui.Text("拖入 ComfyUI 目录、官方桌面客户端快捷方式 (.lnk)，或前往官网下载").Style(StMuted)
 							mui.Row().Style(s.Gap(8), s.Padding(6, 0, 0, 0)).Children(func() {
-								mui.PrimaryButton("选择目录").Style(StBtnPrimary).OnClick(func() { a.browseForComfyDir(c) })
+								selectWrap = mui.Box().
+									Style(s.Dynamic(func() s.Attr {
+										if a.coachmarkStepActive(3) {
+											return StCoachBtnWrapActive
+										}
+										return StCoachBtnWrap
+									})).
+									Children(func() {
+										mui.PrimaryButton("选择目录").Style(StBtnPrimary).OnClick(func() { a.browseForComfyDir(c) })
+									})
 								mui.Button("官方下载").Style(StBtnPillSecondary).
 									Tooltip("打开 ComfyUI 官网下载页面").
 									OnClick(func() { c.OpenURL("https://www.comfy.org/download") })
 							})
 						})
+					if selectWrap.Valid() {
+						a.attachCoachmark(c, 3, selectWrap, selectWrap, mui.Placement{
+							Side: mui.SideBottom, Align: s.Center, Offset: 14, EdgeMargin: 12,
+						})
+					}
 					return
 				}
 
 				// Card 1: ComfyUI Info + Launch Entry + ComfyUI-Henjicc Node
-				mui.Column().Style(StCard, s.Gap(12)).Children(func() {
+				var nodeBtnWrap mui.Element
+				card1 := mui.Column().Style(s.Dynamic(func() s.Attr {
+					base := s.Of(StCard, s.Gap(12))
+					if a.coachmarkStepActive(3) {
+						return s.Of(base, StCoachCardHighlight)
+					}
+					return base
+				})).Children(func() {
 					mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(12)).Children(func() {
 						mui.Row().Style(s.Align(s.Center), s.Gap(12), s.Grow(1), s.Width(0)).Children(func() {
 							if svgComfyTile != nil {
@@ -188,16 +213,32 @@ func (a *App) renderComfyModule(c *mui.Context) {
 						if inst.HenjiccHasGit && !a.AllowOverwriteGit.Get() {
 							btnTip = "检测到 .git 开发仓已默认保护；如需覆盖请先勾选下方解锁"
 						}
-						mui.PrimaryButton(btnLabel).Style(StBtnPrimary).
-							Tooltip(btnTip).
-							Disabled(a.ComfyBusy.Get() || (inst.HenjiccHasGit && !a.AllowOverwriteGit.Get())).
-							OnClick(func() { a.runInstallComfyNode(c, inst) })
+						nodeBtnWrap = mui.Box().
+							Style(s.Dynamic(func() s.Attr {
+								if a.coachmarkStepActive(3) {
+									return StCoachBtnWrapActive
+								}
+								return StCoachBtnWrap
+							})).
+							Children(func() {
+								mui.PrimaryButton(btnLabel).Style(StBtnPrimary).
+									Tooltip(btnTip).
+									Disabled(a.ComfyBusy.Get() || (inst.HenjiccHasGit && !a.AllowOverwriteGit.Get())).
+									OnClick(func() { a.runInstallComfyNode(c, inst) })
+							})
 					})
 
 					if inst.HenjiccHasGit {
 						mui.Checkbox(a.AllowOverwriteGit, "解除 .git 保护，允许覆盖更新")
 					}
 				})
+				if nodeBtnWrap.Valid() && card1.Valid() {
+					// Anchor below Card 1's glowing border so the beak never crosses the card border
+					// or overlaps the optional .git unlock checkbox, while horizontally aiming at the CTA.
+					a.attachCoachmark(c, 3, card1, nodeBtnWrap, mui.Placement{
+						Side: mui.SideBottom, Align: s.End, Offset: 12, EdgeMargin: 12,
+					})
+				}
 
 				// Card 2: Bridge Endpoint (auto-read from running process / launch script / config)
 				mui.Column().Style(StCard, s.Gap(10)).Children(func() {
@@ -302,6 +343,9 @@ func (a *App) renderComfyModule(c *mui.Context) {
 			if a.ComfyInstance.Get() != nil {
 				mui.Button("配置工作流与模型 →").Style(StBtnPillSecondary).OnClick(func() {
 					a.ActiveTab.Set("models")
+					if a.OnboardingStep.Peek() > 0 {
+						a.OnboardingStep.Set(4)
+					}
 				})
 			}
 		})

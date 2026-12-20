@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"fmt"
 	"runtime"
 
 	s "github.com/egoist/mygo/style"
@@ -9,6 +10,8 @@ import (
 	"github.com/henjicc/henji-ai-ps/installer/internal/updater"
 	"github.com/henjicc/henji-ai-ps/installer/internal/userprefs"
 )
+
+const totalOnboardingSteps = 4
 
 // comfyAuthoringMarkdown is copied verbatim to clipboard so users can paste it alongside
 // any ComfyUI workflow JSON into their preferred AI assistant to adapt it for Henji AI PS.
@@ -87,69 +90,137 @@ func (a *App) startGuidedStep(step int) {
 		a.Prefs.OnboardingDismissed = true
 		_ = userprefs.Save(a.Prefs)
 	}
-	a.OnboardingStep.Set(step)
 	switch step {
-	case 1:
+	case 1, 2:
 		a.ActiveTab.Set("ps")
-	case 2:
-		a.ActiveTab.Set("comfy")
+		a.OnboardingStep.Set(step)
 	case 3:
+		a.ActiveTab.Set("comfy")
+		a.OnboardingStep.Set(3)
+	case 4:
 		a.ActiveTab.Set("models")
+		a.OnboardingStep.Set(4)
+	default:
+		a.OnboardingStep.Set(0)
 	}
 }
 
-func (a *App) renderOnboardingStepBar(c *mui.Context) {
-	mui.Dynamic(func() {
-		step := a.OnboardingStep.Get()
-		if step <= 0 {
-			return
-		}
-		var badge, text string
-		switch step {
-		case 1:
-			badge = "引导 1/3"
-			text = "勾选 Photoshop 版本，点击右下角「一键安装」"
-		case 2:
-			badge = "引导 2/3"
-			text = "确认 ComfyUI 目录并安装桥接节点（仅用云端 API 可跳过）"
-		default:
-			badge = "引导 3/3"
-			text = "同步就绪工作流，完成后打开 Photoshop 即可创作"
-		}
+func (a *App) coachmarkStepActive(step int) bool {
+	if a.OnboardingStep.Get() != step {
+		return false
+	}
+	// Pause floating coachmark while any modal dialog is open to avoid layer contention.
+	if a.OnboardingOpen.Get() ||
+		a.ComfyGuideOpen.Get() ||
+		a.UpdateDialogOpen.Get() ||
+		a.QueueOpen.Get() ||
+		a.DevDialogOpen.Get() ||
+		a.UninstallOpen.Get() ||
+		a.SyncConflictOpen.Get() {
+		return false
+	}
+	return true
+}
 
-		mui.Row().Style(
-			s.Width(s.Fill), s.Padding(7, 22), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10),
-			s.Background(ColCardSelected), s.BorderWidth(0, 0, 1, 0), s.BorderColor(ColCardSelBorder),
-		).Children(func() {
-			mui.Row().Style(s.Align(s.Center), s.Gap(8), s.Grow(1), s.Width(0)).Children(func() {
-				mui.Text(badge).Style(
-					s.Padding(1, 6), s.Radius(4), s.FontSize(11), s.FontWeight(s.Semibold),
-					s.Background(ColAccent), s.TextColor(s.Hex("#F5F7FA")),
-				)
-				mui.Text(text).Style(s.FontSize(12), s.TextColor(ColText), s.NoWrap(true))
+func (a *App) attachCoachmark(c *mui.Context, step int, anchor, arrowAnchor mui.Element, place mui.Placement) {
+	if place.EdgeMargin == 0 {
+		place.EdgeMargin = 12
+	}
+	if place.Offset == 0 {
+		place.Offset = 12
+	}
+	if !arrowAnchor.Valid() {
+		arrowAnchor = anchor
+	}
+	mui.Show(func() bool { return a.coachmarkStepActive(step) }, func() {
+		mui.AttachTo(anchor, place, func(panel mui.Element) {
+			bubbleW := float32(332)
+			if step == 2 {
+				bubbleW = 348
+			}
+			panel.
+				Label(fmt.Sprintf("引导 %d/%d", step, totalOnboardingSteps)).
+				Style(
+					s.Width(bubbleW),
+					s.Padding(11, 13),
+					s.Gap(9),
+					s.Radius(10),
+					s.Background(ColCoachBg),
+					s.BorderWidth(1.5),
+					s.BorderColor(ColCoachBorder),
+					s.Shadow(coachBubbleShadows),
+				).
+				OverlayShortcut(0, mui.KeyEscape, func() {
+					a.OnboardingStep.Set(0)
+				}).
+				DrawOver(func(p *mui.Painter, r mui.Rect) {
+					drawCoachmarkBeak(p, r, panel.AttachedPlacement().Side, place.Side, arrowAnchor)
+				})
+
+			// Top bar: step progress dots + step fraction + quiet dismiss button
+			mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
+				mui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+					mui.Row().Style(s.Align(s.Center), s.Gap(4)).Children(func() {
+						for i := 1; i <= totalOnboardingSteps; i++ {
+							switch {
+							case i == step:
+								mui.Box().Style(s.Width(14), s.Height(5), s.Radius(3), s.Background(ColBrand))
+							case i < step:
+								mui.Box().Style(s.Width(5), s.Height(5), s.Radius(3), s.Background(ColCoachDotDone))
+							default:
+								mui.Box().Style(s.Width(5), s.Height(5), s.Radius(3), s.Background(ColCoachDotIdle))
+							}
+						}
+					})
+					mui.Text(fmt.Sprintf("%d/%d", step, totalOnboardingSteps)).Style(
+						s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(ColBrand),
+					)
+				})
+				mui.Button("×").Style(StCoachBtnGhost, s.Height(20), s.Padding(0, 6), s.FontSize(13)).
+					Tooltip("退出引导").
+					OnClick(func() { a.OnboardingStep.Set(0) })
 			})
-			mui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
+
+			// Concise single-sentence guidance copy (≤ 24 chars)
+			mui.Text(coachmarkCopy(step)).Style(
+				s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(ColCoachText),
+			)
+
+			// Step navigation controls
+			mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(6), s.Padding(2, 0, 0, 0)).Children(func() {
 				switch step {
 				case 1:
-					mui.Button("仅用云端，完成").Style(StBtnGhost).OnClick(func() {
+					mui.Button("跳过").Style(StCoachBtnGhost).OnClick(func() {
 						a.OnboardingStep.Set(0)
-						c.Toast("引导已完成，打开 Photoshop 填入 API 密钥即可出图")
 					})
-					mui.Button("下一步：ComfyUI ›").Style(StBtnSecondary, s.Height(24), s.FontSize(11), s.Padding(0, 10)).OnClick(func() {
+					mui.PrimaryButton("下一步 ›").Style(StCoachBtnPrimary).OnClick(func() {
 						a.startGuidedStep(2)
 					})
 				case 2:
-					mui.Button("上一步").Style(StBtnGhost).OnClick(func() {
+					mui.Button("上一步").Style(StCoachBtnGhost).OnClick(func() {
 						a.startGuidedStep(1)
 					})
-					mui.Button("下一步：模型同步 ›").Style(StBtnSecondary, s.Height(24), s.FontSize(11), s.Padding(0, 10)).OnClick(func() {
-						a.startGuidedStep(3)
+					mui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
+						mui.Button("仅用云端，完成").Style(StCoachBtnSecondary).OnClick(func() {
+							a.OnboardingStep.Set(0)
+							c.Toast("引导已完成，打开 Photoshop 填入 API 密钥即可出图")
+						})
+						mui.PrimaryButton("去接 ComfyUI ›").Style(StCoachBtnPrimary).OnClick(func() {
+							a.startGuidedStep(3)
+						})
 					})
-				default:
-					mui.Button("上一步").Style(StBtnGhost).OnClick(func() {
+				case 3:
+					mui.Button("上一步").Style(StCoachBtnGhost).OnClick(func() {
 						a.startGuidedStep(2)
 					})
-					mui.Button("完成引导").Style(StBtnSecondary, s.Height(24), s.FontSize(11), s.Padding(0, 10)).OnClick(func() {
+					mui.PrimaryButton("下一步 ›").Style(StCoachBtnPrimary).OnClick(func() {
+						a.startGuidedStep(4)
+					})
+				default:
+					mui.Button("上一步").Style(StCoachBtnGhost).OnClick(func() {
+						a.startGuidedStep(3)
+					})
+					mui.PrimaryButton("完成引导").Style(StCoachBtnPrimary).OnClick(func() {
 						a.OnboardingStep.Set(0)
 						c.Toast("引导已完成，可在左下角「引导」或版本号内随时重放")
 					})
@@ -157,6 +228,102 @@ func (a *App) renderOnboardingStepBar(c *mui.Context) {
 			})
 		})
 	})
+}
+
+func coachmarkCopy(step int) string {
+	switch step {
+	case 1:
+		return "勾选要安装的 Photoshop，绿色版可直接拖入"
+	case 2:
+		return "点此一键安装；仅用云端 API 装完即可去 PS"
+	case 3:
+		return "确认 ComfyUI 目录并安装桥接节点"
+	default:
+		return "复用本地权重或镜像下载，同步后 PS 开箱即用"
+	}
+}
+
+// drawCoachmarkBeak paints a seamless vector pointer triangle on the bubble edge
+// facing its anchor, tracking the resolved AttachTo side and anchor center.
+func drawCoachmarkBeak(p *mui.Painter, r mui.Rect, actualSide, fallbackSide mui.Side, arrowAnchor mui.Element) {
+	side := actualSide
+	if side == 0 {
+		side = fallbackSide
+	}
+	if side == 0 {
+		side = mui.SideBottom
+	}
+
+	const (
+		halfW     float32 = 7.0
+		tipH      float32 = 7.5
+		overlap   float32 = 1.8 // covers the bubble's straight border segment underneath the triangle base
+		borderW   float32 = 1.5
+		cornerPad float32 = 20.0
+	)
+
+	target := arrowAnchor.Bounds()
+	var ax, ay float32
+	if !target.Empty() {
+		ax = target.X + target.W/2
+		ay = target.Y + target.H/2
+	} else {
+		ax = r.X + r.W/2
+		ay = r.Y + r.H/2
+	}
+
+	clamp := func(v, lo, hi float32) float32 {
+		if hi < lo {
+			return (lo + hi) / 2
+		}
+		if v < lo {
+			return lo
+		}
+		if v > hi {
+			return hi
+		}
+		return v
+	}
+
+	var fillPath, strokePath mui.Path
+	switch side {
+	case mui.SideTop:
+		// Bubble sits above target -> beak points DOWN (▼).
+		cx := clamp(ax, r.X+cornerPad, r.X+r.W-cornerPad)
+		baseY := r.Y + r.H - overlap
+		edgeY := r.Y + r.H - borderW/2
+		tipY := r.Y + r.H + tipH
+		fillPath.MoveTo(cx-halfW, baseY).LineTo(cx+halfW, baseY).LineTo(cx, tipY).Close()
+		strokePath.MoveTo(cx-halfW, edgeY).LineTo(cx, tipY).LineTo(cx+halfW, edgeY)
+	case mui.SideBottom:
+		// Bubble sits below target -> beak points UP (▲).
+		cx := clamp(ax, r.X+cornerPad, r.X+r.W-cornerPad)
+		baseY := r.Y + overlap
+		edgeY := r.Y + borderW/2
+		tipY := r.Y - tipH
+		fillPath.MoveTo(cx-halfW, baseY).LineTo(cx+halfW, baseY).LineTo(cx, tipY).Close()
+		strokePath.MoveTo(cx-halfW, edgeY).LineTo(cx, tipY).LineTo(cx+halfW, edgeY)
+	case mui.SideLeft:
+		// Bubble sits left of target -> beak points RIGHT (▶).
+		cy := clamp(ay, r.Y+cornerPad, r.Y+r.H-cornerPad)
+		baseX := r.X + r.W - overlap
+		edgeX := r.X + r.W - borderW/2
+		tipX := r.X + r.W + tipH
+		fillPath.MoveTo(baseX, cy-halfW).LineTo(baseX, cy+halfW).LineTo(tipX, cy).Close()
+		strokePath.MoveTo(edgeX, cy-halfW).LineTo(tipX, cy).LineTo(edgeX, cy+halfW)
+	default: // mui.SideRight
+		// Bubble sits right of target -> beak points LEFT (◀).
+		cy := clamp(ay, r.Y+cornerPad, r.Y+r.H-cornerPad)
+		baseX := r.X + overlap
+		edgeX := r.X + borderW/2
+		tipX := r.X - tipH
+		fillPath.MoveTo(baseX, cy-halfW).LineTo(baseX, cy+halfW).LineTo(tipX, cy).Close()
+		strokePath.MoveTo(edgeX, cy-halfW).LineTo(tipX, cy).LineTo(edgeX, cy+halfW)
+	}
+
+	strokePath.Join(mui.RoundJoin).Cap(mui.RoundCap)
+	p.FillPath(&fillPath, ColCoachBg)
+	p.StrokePath(&strokePath, borderW, ColCoachBorder)
 }
 
 func (a *App) dismissOnboarding(targetTab string) {
@@ -213,7 +380,7 @@ func (a *App) renderOnboardingDialog(c *mui.Context) {
 			})
 			mui.Text("›").Style(s.FontSize(16), s.TextColor(ColTextSubtle))
 			renderOnboardFlowTile(svgOnboardDualEngine, "云端或本地", "API · ComfyUI", func() {
-				a.startGuidedStep(2)
+				a.startGuidedStep(3)
 			})
 			mui.Text("›").Style(s.FontSize(16), s.TextColor(ColTextSubtle))
 			renderOnboardFlowTile(svgOnboardPortable, tile3Title, tile3Sub, func() {

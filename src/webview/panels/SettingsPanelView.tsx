@@ -136,12 +136,14 @@ function ComfyDetailView({
   initialRecords,
   onRecordsChange,
   onTokenSaved,
+  onTestSuccess,
 }: {
   snapshot: HostSnapshot;
   initialToken: string;
   initialRecords: SerializedComfyWorkflowRecord[];
   onRecordsChange: (records: SerializedComfyWorkflowRecord[]) => void;
   onTokenSaved: (token: string) => void;
+  onTestSuccess?: () => void;
 }) {
   const [baseUrl, setBaseUrl] = useState(snapshot.settings.comfyConfig.baseUrl);
   const [token, setToken] = useState(initialToken);
@@ -248,6 +250,7 @@ function ComfyDetailView({
       }>("comfy.getState");
       setRecords(refreshed.records);
       onRecordsChange(refreshed.records);
+      onTestSuccess?.();
     } catch (error) {
       setFeedback({
         kind: "error",
@@ -432,7 +435,7 @@ function ComfyDetailView({
   return (
     <div className="ps-scroll">
       <div className="ps-inspector-block">
-        <div className="ps-field">
+        <div className="ps-field" data-tour-target="comfy-server-url">
           <span className="ps-label">{t("comfy_server_url")}</span>
           <PsInput
             value={baseUrl}
@@ -458,6 +461,7 @@ function ComfyDetailView({
             variant="secondary"
             size="sm"
             disabled={isBusy}
+            tourTarget="comfy-test-btn"
             onClick={() => void handleTest()}
           >
             {t("comfy_btn_test")}
@@ -466,6 +470,7 @@ function ComfyDetailView({
             variant="secondary"
             size="sm"
             disabled={isBusy}
+            tourTarget="comfy-sync-btn"
             onClick={() => void handleSync()}
           >
             {t("comfy_btn_sync")}
@@ -577,16 +582,24 @@ export function SettingsPanelView({
   snapshot,
   initialTab = "providers",
   initialProviderFilter = "all",
-  onboardingGuideMode = null,
+  initialSelectedProviderId = null,
+  navigationNonce = 0,
   onClose,
   onOpenOnboarding,
+  onSelectedProviderChange,
+  onComfyTestSuccess,
+  onSettingsTabUserSwitch,
 }: {
   snapshot: HostSnapshot;
   initialTab?: SettingsTab;
   initialProviderFilter?: ProviderFilter;
-  onboardingGuideMode?: "cloud" | "local" | null;
+  initialSelectedProviderId?: string | null;
+  navigationNonce?: number;
   onClose: () => void;
   onOpenOnboarding?: () => void;
+  onSelectedProviderChange?: (providerId: string | null) => void;
+  onComfyTestSuccess?: () => void;
+  onSettingsTabUserSwitch?: (tab: SettingsTab) => void;
 }) {
   const [settingsTab, setSettingsTab] = useState<SettingsTab>(initialTab);
   const [providerFilter, setProviderFilter] = useState<ProviderFilter>(
@@ -594,7 +607,7 @@ export function SettingsPanelView({
   );
   const [providerSearch, setProviderSearch] = useState("");
   const [selectedProviderId, setSelectedProviderId] = useState<string | null>(
-    onboardingGuideMode === "local" ? "comfyui" : null,
+    initialSelectedProviderId,
   );
   const [detailSubTab, setDetailSubTab] = useState<"image" | "llm">("image");
   const [detailModelSearch, setDetailModelSearch] = useState("");
@@ -625,6 +638,7 @@ export function SettingsPanelView({
   const apiKeyInputRef = useRef<HTMLInputElement | null>(null);
   const savedKeysRef = useRef<Record<string, string>>({});
   const keySeqRef = useRef<Record<string, number>>({});
+  const isFirstNavRef = useRef(true);
 
   useEffect(() => {
     if (!selectedProviderId || focusApiKeyNonce === 0) return;
@@ -635,13 +649,24 @@ export function SettingsPanelView({
   }, [selectedProviderId, focusApiKeyNonce]);
 
   useEffect(() => {
+    if (isFirstNavRef.current) {
+      isFirstNavRef.current = false;
+      return;
+    }
     setSettingsTab(initialTab);
-    setSelectedProviderId(null);
-  }, [initialTab]);
-
-  useEffect(() => {
     setProviderFilter(initialProviderFilter);
-  }, [initialProviderFilter]);
+    setSelectedProviderId(initialSelectedProviderId);
+    if (initialTab === "providers" && !initialSelectedProviderId) {
+      setCollapsedGroups((prev) =>
+        prev.cloud ? { ...prev, cloud: false } : prev,
+      );
+    }
+  }, [
+    initialTab,
+    initialProviderFilter,
+    initialSelectedProviderId,
+    navigationNonce,
+  ]);
 
   const loadUnifiedState = useCallback(
     async (options?: {
@@ -827,6 +852,7 @@ export function SettingsPanelView({
     options?: { focusApiKey?: boolean },
   ) => {
     setSelectedProviderId(entry.id);
+    onSelectedProviderChange?.(entry.id);
     setDetailModelSearch("");
     setDetailFeedback(null);
     setCustomModelDraft("");
@@ -1204,10 +1230,15 @@ export function SettingsPanelView({
           <span className="ps-accordion-count">{items.length}</span>
         </button>
         {!isCollapsed &&
-          items.map((entry) => (
+          items.map((entry, idx) => (
             <div
               key={entry.id}
               className={`ps-prop-row${entry.enabled ? "" : " disabled"}`}
+              data-tour-target={
+                groupKey === "cloud" && idx === 0
+                  ? "cloud-first-provider"
+                  : undefined
+              }
               role="button"
               tabIndex={0}
               onClick={() => openProviderDetail(entry)}
@@ -1238,31 +1269,6 @@ export function SettingsPanelView({
       </div>
     );
   };
-
-  const onboardingGuideBanner = onboardingGuideMode ? (
-    <div className="ps-onboarding-guide-bar">
-      <div className="ps-onboarding-guide-bar-left">
-        <span className="ps-onboarding-guide-pill">
-          {t("onboarding_guide_badge")}
-        </span>
-        <span className="ps-onboarding-guide-text">
-          {onboardingGuideMode === "local"
-            ? t("onboarding_guide_local")
-            : t("onboarding_guide_cloud")}
-        </span>
-      </div>
-      <div className="ps-onboarding-guide-actions">
-        {onOpenOnboarding && (
-          <PsButton variant="ghost" size="sm" onClick={onOpenOnboarding}>
-            {t("onboarding_guide_back")}
-          </PsButton>
-        )}
-        <PsButton variant="primary" size="sm" onClick={onClose}>
-          {t("onboarding_guide_done")}
-        </PsButton>
-      </div>
-    </div>
-  ) : null;
 
   // =========================================================================
   // Drill-down Provider Detail View
@@ -1336,6 +1342,7 @@ export function SettingsPanelView({
             className="ps-detail-back"
             onClick={() => {
               setSelectedProviderId(null);
+              onSelectedProviderChange?.(null);
               setDetailFeedback(null);
             }}
           >
@@ -1355,7 +1362,6 @@ export function SettingsPanelView({
             }
           />
         </div>
-        {onboardingGuideBanner}
 
         {selectedProvider.isLocal ? (
           <ComfyDetailView
@@ -1372,12 +1378,13 @@ export function SettingsPanelView({
                 prev ? { ...prev, comfyToken: token } : prev,
               )
             }
+            onTestSuccess={onComfyTestSuccess}
           />
         ) : (
           <div className="ps-scroll">
             {/* Unified Credential & Endpoint Inspector Block */}
             <div className="ps-inspector-block">
-              <div className="ps-field">
+              <div className="ps-field" data-tour-target="provider-api-key">
                 <div className="ps-field-header">
                   <span className="ps-label ps-label-strong">
                     {t("prompt_opt_label_api_key")}
@@ -1654,21 +1661,30 @@ export function SettingsPanelView({
         <button
           type="button"
           className={`ps-tab${settingsTab === "providers" ? " active" : ""}`}
-          onClick={() => setSettingsTab("providers")}
+          onClick={() => {
+            setSettingsTab("providers");
+            onSettingsTabUserSwitch?.("providers");
+          }}
         >
           {t("tab_settings_providers")}
         </button>
         <button
           type="button"
           className={`ps-tab${settingsTab === "defaults" ? " active" : ""}`}
-          onClick={() => setSettingsTab("defaults")}
+          onClick={() => {
+            setSettingsTab("defaults");
+            onSettingsTabUserSwitch?.("defaults");
+          }}
         >
           {t("tab_settings_defaults")}
         </button>
         <button
           type="button"
           className={`ps-tab${settingsTab === "general" ? " active" : ""}`}
-          onClick={() => setSettingsTab("general")}
+          onClick={() => {
+            setSettingsTab("general");
+            onSettingsTabUserSwitch?.("general");
+          }}
         >
           {t("tab_settings_general")}
         </button>
@@ -1677,12 +1693,12 @@ export function SettingsPanelView({
           type="button"
           className="ps-btn ps-btn-quiet"
           aria-label={t("btn_close")}
+          data-tour-target="settings-close"
           onClick={onClose}
         >
           <X size={15} />
         </button>
       </div>
-      {onboardingGuideBanner}
 
       {/* Tab 1: Unified Providers (Properties / Camera Raw Inspector Style) */}
       {settingsTab === "providers" && (
@@ -1731,7 +1747,7 @@ export function SettingsPanelView({
             ))}
           </div>
 
-          <div className="ps-scroll">
+          <div className="ps-scroll" data-tour-target="settings-providers-scroll">
             {renderProviderGroup(
               "cloud",
               t("settings_group_cloud_image"),

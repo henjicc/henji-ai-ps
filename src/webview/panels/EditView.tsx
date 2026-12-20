@@ -608,6 +608,7 @@ export function EditView({
               value={modelId}
               models={models}
               onChange={setModelId}
+              tourTarget={active ? "main-model-select" : undefined}
             />
             {models.length === 0 && (
               <p className="ps-hint">{t("info_no_available_models")}</p>
@@ -827,6 +828,7 @@ export function EditView({
           size="lg"
           fullWidth
           disabled={!modelId || preflightBusy}
+          tourTarget={active ? "main-generate-btn" : undefined}
           onClick={() => void handleGenerate()}
         >
           {queuedFlash ? (

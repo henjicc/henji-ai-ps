@@ -271,6 +271,7 @@ export function PsSelect({
   searchPlaceholder,
   groupFilterable,
   renderGroupIcon,
+  tourTarget,
 }: {
   value: string;
   options: PsSelectOption[];
@@ -283,6 +284,7 @@ export function PsSelect({
   groupFilterable?: boolean;
   /** Optional icon renderer for dropdown group headers. */
   renderGroupIcon?: (groupKey: string) => ReactNode;
+  tourTarget?: string;
 }) {
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -511,6 +513,7 @@ export function PsSelect({
         className={`ps-select-trigger${open ? " open" : ""}`}
         aria-haspopup="listbox"
         aria-expanded={open}
+        data-tour-target={tourTarget}
         onClick={(e) => {
           blurOnMouseClick(e);
           setOpen((o) => !o);
@@ -689,12 +692,14 @@ export function PsModelSelect({
   onChange,
   disabled,
   placeholder,
+  tourTarget,
 }: {
   value: string;
   models: readonly PsModelSelectItem[];
   onChange: (value: string) => void;
   disabled?: boolean;
   placeholder?: string;
+  tourTarget?: string;
 }) {
   const options = useMemo<PsSelectOption[]>(
     () =>
@@ -717,6 +722,7 @@ export function PsModelSelect({
       renderGroupIcon={renderModelProviderIcon}
       disabled={disabled ?? models.length === 0}
       placeholder={placeholder}
+      tourTarget={tourTarget}
       onChange={onChange}
     />
   );
@@ -828,6 +834,7 @@ export function PsButton({
   fullWidth,
   disabled,
   title,
+  tourTarget,
   className = "",
   onClick,
   children,
@@ -837,6 +844,7 @@ export function PsButton({
   fullWidth?: boolean;
   disabled?: boolean;
   title?: string;
+  tourTarget?: string;
   className?: string;
   onClick?: () => void;
   children: ReactNode;
@@ -857,6 +865,7 @@ export function PsButton({
       className={classes}
       disabled={disabled}
       aria-label={title}
+      data-tour-target={tourTarget}
       onClick={(e) => {
         blurOnMouseClick(e);
         onClick?.();

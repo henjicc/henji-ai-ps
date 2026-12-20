@@ -4,6 +4,10 @@ import { t } from "../../i18n";
 import { rpc, useHostBridge } from "../../webview-bridge/client";
 import { PsButton, PsSpinner, PsToastHost } from "../components/ui";
 import {
+  OnboardingCoachmark,
+  type CoachmarkPreferredPlacement,
+} from "../components/OnboardingCoachmark";
+import {
   clearTaskAttention,
   computeTaskBadgeSummary,
   INITIAL_TASK_ATTENTION,
@@ -25,6 +29,12 @@ import {
 import { TaskMiniDockView, TasksTabView } from "./TaskCenterApp";
 
 type MainTab = "edit" | "generate" | "tools" | "tasks";
+type OnboardingTourFlow = "cloud" | "local";
+
+interface OnboardingTourState {
+  flow: OnboardingTourFlow;
+  step: 0 | 1 | 2;
+}
 
 export interface PendingAddRefImage {
   seq: number;
@@ -52,9 +62,14 @@ export function AiGenApp() {
     useState<SettingsTab>("providers");
   const [settingsInitialFilter, setSettingsInitialFilter] =
     useState<ProviderFilter>("all");
-  const [onboardingGuideMode, setOnboardingGuideMode] = useState<
-    "cloud" | "local" | null
+  const [settingsInitialProviderId, setSettingsInitialProviderId] = useState<
+    string | null
   >(null);
+  const [settingsSelectedProviderId, setSettingsSelectedProviderId] = useState<
+    string | null
+  >(null);
+  const [settingsNavNonce, setSettingsNavNonce] = useState(0);
+  const [tour, setTour] = useState<OnboardingTourState | null>(null);
   const [attention, setAttention] = useState<TaskAttentionState>(
     INITIAL_TASK_ATTENTION,
   );
@@ -64,6 +79,8 @@ export function AiGenApp() {
   useEffect(() => {
     if (!pendingApplyTask) return;
     setShowSettings(false);
+    setSettingsSelectedProviderId(null);
+    setTour(null);
     setManualOnboardingOpen(false);
     setTab(pendingApplyTask.tabType);
     setLastEditorTab(pendingApplyTask.tabType);
@@ -105,6 +122,9 @@ export function AiGenApp() {
     if (showOnboardingView) {
       handleDismissOnboarding();
     }
+    if (tour && next !== "edit" && next !== "generate") {
+      setTour(null);
+    }
     setTab(next);
     if (next === "edit" || next === "generate") {
       setLastEditorTab(next);
@@ -118,12 +138,16 @@ export function AiGenApp() {
     (
       initialTab: SettingsTab = "providers",
       initialFilter: ProviderFilter = "all",
-      guideMode: "cloud" | "local" | null = null,
+      tourFlow: OnboardingTourFlow | null = null,
     ) => {
+      const targetProviderId = tourFlow === "local" ? "comfyui" : null;
       setShowPromptOptSetupModal(false);
       setSettingsInitialTab(initialTab);
       setSettingsInitialFilter(initialFilter);
-      setOnboardingGuideMode(guideMode);
+      setSettingsInitialProviderId(targetProviderId);
+      setSettingsSelectedProviderId(targetProviderId);
+      setSettingsNavNonce((n) => n + 1);
+      setTour(tourFlow ? { flow: tourFlow, step: 0 } : null);
       setShowSettings(true);
     },
     [],
@@ -135,8 +159,101 @@ export function AiGenApp() {
 
   const handleOpenOnboardingFromSettings = useCallback(() => {
     setShowSettings(false);
-    setOnboardingGuideMode(null);
+    setSettingsSelectedProviderId(null);
+    setTour(null);
     setManualOnboardingOpen(true);
+  }, []);
+
+  const handleSettingsClose = useCallback(() => {
+    setShowSettings(false);
+    setSettingsSelectedProviderId(null);
+    if (tour && tour.step === 1) {
+      setTab("edit");
+      setLastEditorTab("edit");
+      setTour({ flow: tour.flow, step: 2 });
+    } else if (tour) {
+      setTour(null);
+    }
+  }, [tour]);
+
+  const handleSettingsSelectedProviderChange = useCallback(
+    (providerId: string | null) => {
+      setSettingsSelectedProviderId(providerId);
+      if (providerId && providerId !== "comfyui") {
+        setTour((prev) =>
+          prev && prev.flow === "cloud" && prev.step === 0
+            ? { flow: "cloud", step: 1 }
+            : prev,
+        );
+      }
+    },
+    [],
+  );
+
+  const handleComfyTestSuccess = useCallback(() => {
+    setTour((prev) =>
+      prev && prev.flow === "local" && prev.step === 0
+        ? { flow: "local", step: 1 }
+        : prev,
+    );
+  }, []);
+
+  const handleSettingsTabUserSwitch = useCallback((nextTab: SettingsTab) => {
+    if (nextTab !== "providers") {
+      setTour(null);
+    }
+  }, []);
+
+  const handleTourPrev = useCallback(() => {
+    if (!tour) return;
+    if (tour.step === 0) {
+      setShowSettings(false);
+      setSettingsSelectedProviderId(null);
+      setTour(null);
+      setManualOnboardingOpen(true);
+      return;
+    }
+    const isLocal = tour.flow === "local";
+    const targetProviderId = isLocal ? "comfyui" : null;
+    setSettingsInitialTab("providers");
+    setSettingsInitialFilter(isLocal ? "local" : "image");
+    setSettingsInitialProviderId(targetProviderId);
+    setSettingsSelectedProviderId(targetProviderId);
+    setSettingsNavNonce((n) => n + 1);
+    setShowSettings(true);
+    setTour({
+      flow: tour.flow,
+      step: tour.step === 2 ? 1 : 0,
+    });
+  }, [tour]);
+
+  const handleTourNext = useCallback(() => {
+    if (!tour) return;
+    if (tour.step === 0) {
+      if (tour.flow === "local" && settingsSelectedProviderId !== "comfyui") {
+        setSettingsInitialTab("providers");
+        setSettingsInitialFilter("local");
+        setSettingsInitialProviderId("comfyui");
+        setSettingsSelectedProviderId("comfyui");
+        setSettingsNavNonce((n) => n + 1);
+        setShowSettings(true);
+      }
+      setTour({ flow: tour.flow, step: 1 });
+      return;
+    }
+    if (tour.step === 1) {
+      setShowSettings(false);
+      setSettingsSelectedProviderId(null);
+      setTab("edit");
+      setLastEditorTab("edit");
+      setTour({ flow: tour.flow, step: 2 });
+      return;
+    }
+    setTour(null);
+  }, [settingsSelectedProviderId, tour]);
+
+  const handleTourClose = useCallback(() => {
+    setTour(null);
   }, []);
 
   const latestUpdateVersion = snapshot?.updateState?.latestVersion ?? null;
@@ -144,6 +261,7 @@ export function AiGenApp() {
     snapshot &&
       !showSettings &&
       !showOnboardingView &&
+      !tour &&
       !showPromptOptSetupModal &&
       !eraseState?.active &&
       !eraseState?.adjustingSelection &&
@@ -233,6 +351,116 @@ export function AiGenApp() {
         onDismiss={() => setAttention(clearTaskAttention)}
       />
     ) : null;
+
+  const activeCoachmark: {
+    stepKey: string;
+    stepIndex: number;
+    totalSteps: number;
+    targets: readonly string[];
+    message: string;
+    prevLabel: string;
+    nextLabel: string;
+    preferredPlacement: CoachmarkPreferredPlacement;
+  } | null = (() => {
+    if (
+      !tour ||
+      showOnboardingView ||
+      showPromptOptSetupModal ||
+      eraseState?.active ||
+      eraseState?.adjustingSelection
+    ) {
+      return null;
+    }
+
+    if (tour.flow === "cloud") {
+      if (tour.step === 0) {
+        return {
+          stepKey: "cloud-0",
+          stepIndex: 0,
+          totalSteps: 3,
+          targets: ["cloud-first-provider", "settings-providers-scroll"],
+          message: t("onboarding_tour_cloud_1"),
+          prevLabel: t("onboarding_tour_back_guide"),
+          nextLabel: t("onboarding_tour_next"),
+          preferredPlacement: "bottom",
+        };
+      }
+      if (tour.step === 1) {
+        const inCloudDetail = Boolean(
+          showSettings &&
+            settingsSelectedProviderId &&
+            settingsSelectedProviderId !== "comfyui",
+        );
+        if (inCloudDetail) {
+          return {
+            stepKey: "cloud-1-detail",
+            stepIndex: 1,
+            totalSteps: 3,
+            targets: ["provider-api-key"],
+            message: t("onboarding_tour_cloud_2_detail"),
+            prevLabel: t("onboarding_tour_prev"),
+            nextLabel: t("onboarding_tour_next"),
+            preferredPlacement: "bottom",
+          };
+        }
+        return {
+          stepKey: "cloud-1-close",
+          stepIndex: 1,
+          totalSteps: 3,
+          targets: ["settings-close"],
+          message: t("onboarding_tour_cloud_2_close"),
+          prevLabel: t("onboarding_tour_prev"),
+          nextLabel: t("onboarding_tour_next"),
+          preferredPlacement: "bottom",
+        };
+      }
+      return {
+        stepKey: "cloud-2",
+        stepIndex: 2,
+        totalSteps: 3,
+        targets: ["main-generate-btn", "main-model-select"],
+        message: t("onboarding_tour_cloud_3"),
+        prevLabel: t("onboarding_tour_prev"),
+        nextLabel: t("onboarding_tour_done"),
+        preferredPlacement: "top",
+      };
+    }
+
+    if (tour.step === 0) {
+      return {
+        stepKey: "local-0",
+        stepIndex: 0,
+        totalSteps: 3,
+        targets: ["comfy-test-btn", "comfy-server-url", "settings-close"],
+        message: t("onboarding_tour_local_1"),
+        prevLabel: t("onboarding_tour_back_guide"),
+        nextLabel: t("onboarding_tour_next"),
+        preferredPlacement: "bottom",
+      };
+    }
+    if (tour.step === 1) {
+      return {
+        stepKey: "local-1",
+        stepIndex: 1,
+        totalSteps: 3,
+        targets: ["comfy-sync-btn", "settings-close"],
+        message: t("onboarding_tour_local_2"),
+        prevLabel: t("onboarding_tour_prev"),
+        nextLabel: t("onboarding_tour_next"),
+        preferredPlacement: "bottom",
+      };
+    }
+    return {
+      stepKey: "local-2",
+      stepIndex: 2,
+      totalSteps: 3,
+      targets: ["main-model-select", "main-generate-btn"],
+      message: t("onboarding_tour_local_3"),
+      prevLabel: t("onboarding_tour_prev"),
+      nextLabel: t("onboarding_tour_done"),
+      preferredPlacement: "bottom",
+    };
+  })();
 
   return (
     <div className="ps-shell">
@@ -534,12 +762,13 @@ export function AiGenApp() {
           snapshot={snapshot}
           initialTab={settingsInitialTab}
           initialProviderFilter={settingsInitialFilter}
-          onboardingGuideMode={onboardingGuideMode}
-          onClose={() => {
-            setShowSettings(false);
-            setOnboardingGuideMode(null);
-          }}
+          initialSelectedProviderId={settingsInitialProviderId}
+          navigationNonce={settingsNavNonce}
+          onClose={handleSettingsClose}
           onOpenOnboarding={handleOpenOnboardingFromSettings}
+          onSelectedProviderChange={handleSettingsSelectedProviderChange}
+          onComfyTestSuccess={handleComfyTestSuccess}
+          onSettingsTabUserSwitch={handleSettingsTabUserSwitch}
         />
       )}
 
@@ -655,6 +884,22 @@ export function AiGenApp() {
             </div>
           </div>
         </div>
+      )}
+
+      {activeCoachmark && (
+        <OnboardingCoachmark
+          stepKey={activeCoachmark.stepKey}
+          stepIndex={activeCoachmark.stepIndex}
+          totalSteps={activeCoachmark.totalSteps}
+          targets={activeCoachmark.targets}
+          message={activeCoachmark.message}
+          prevLabel={activeCoachmark.prevLabel}
+          nextLabel={activeCoachmark.nextLabel}
+          preferredPlacement={activeCoachmark.preferredPlacement}
+          onPrev={handleTourPrev}
+          onNext={handleTourNext}
+          onClose={handleTourClose}
+        />
       )}
 
       <PsToastHost />

@@ -35,8 +35,7 @@ func (a *App) renderModelsModule(c *mui.Context) {
 			})
 	})
 
-	// 2. Active guided step bar (only visible during onboarding walkthrough) & master-detail split
-	a.renderOnboardingStepBar(c)
+	// 2. Master-detail split workspace (with Step 4 floating coachmark on footer CTA)
 	mui.Row().Style(s.Width(s.Fill), s.Grow(1), s.Height(0)).Children(func() {
 		// Left Master Workflow List (11 official models with at-a-glance readiness)
 		mui.ScrollView().Style(
@@ -126,7 +125,12 @@ func (a *App) renderModelsModule(c *mui.Context) {
 					if comfyInst == nil {
 						mui.Row().Style(StNoticeSubtle, s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
 							renderStatusInline(ColWarning, "请先接入 ComfyUI 目录")
-							mui.Button("去接入").Style(StBtnSecondary).OnClick(func() { a.ActiveTab.Set("comfy") })
+							mui.Button("去接入").Style(StBtnSecondary).OnClick(func() {
+								a.ActiveTab.Set("comfy")
+								if a.OnboardingStep.Peek() > 0 {
+									a.OnboardingStep.Set(3)
+								}
+							})
 						})
 					} else if localSt.UpdateAvailable {
 						mui.Row().Style(StNoticeSubtle, s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
@@ -257,14 +261,26 @@ func (a *App) renderModelsModule(c *mui.Context) {
 				if !allReady {
 					syncTip = "请先补齐或确认所有必选模型权重"
 				}
-				mui.PrimaryButton(label).Style(StBtnPrimary).
-					Tooltip(syncTip).
-					Disabled(!allReady || busy).
-					OnClick(func() {
-						if wf != nil {
-							a.publishWorkflowToBridge(c, *wf, matches)
+				syncBtnWrap := mui.Box().
+					Style(s.Dynamic(func() s.Attr {
+						if a.coachmarkStepActive(4) {
+							return StCoachBtnWrapActive
 						}
+						return StCoachBtnWrap
+					})).
+					Children(func() {
+						mui.PrimaryButton(label).Style(StBtnPrimary).
+							Tooltip(syncTip).
+							Disabled(!allReady || busy).
+							OnClick(func() {
+								if wf != nil {
+									a.publishWorkflowToBridge(c, *wf, matches)
+								}
+							})
 					})
+				a.attachCoachmark(c, 4, syncBtnWrap, syncBtnWrap, mui.Placement{
+					Side: mui.SideTop, Align: s.End, Offset: 14, EdgeMargin: 12,
+				})
 			})
 		})
 	})

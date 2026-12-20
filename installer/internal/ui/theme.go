@@ -50,6 +50,30 @@ var (
 
 	ColSubtleFill = s.RGBA(255, 255, 255, 0.04)
 	ColDangerBg   = s.RGBA(220, 90, 94, 0.12)
+
+	// Coachmark spotlight bubble palette (high-contrast slate-navy over dark PS canvas).
+	ColCoachBg      = s.Hex("#1A2332")
+	ColCoachBorder  = s.Hex("#1D8DF2")
+	ColCoachText    = s.Hex("#EFF4FB")
+	ColCoachDotIdle = s.Hex("#36455E")
+	ColCoachDotDone = s.Hex("#2768A8")
+)
+
+var (
+	coachBubbleShadows = []s.BoxShadow{
+		{Y: 10, Blur: 28, Spread: 0, Color: s.RGBA(0, 0, 0, 0.52)},
+		{Y: 0, Blur: 14, Spread: 0, Color: s.RGBA(9, 168, 247, 0.20)},
+	}
+	coachCardHighlightShadows = []s.BoxShadow{
+		{Blur: 18, Spread: 1, Color: s.RGBA(9, 168, 247, 0.30)},
+		{Blur: 0, Spread: 1.5, Color: s.RGBA(9, 168, 247, 0.45)},
+		{Blur: 12, Spread: 0, Color: s.RGBA(9, 168, 247, 0.10), Inset: true},
+	}
+	coachBtnHighlightShadows = []s.BoxShadow{
+		{Blur: 16, Spread: 4, Color: s.RGBA(9, 168, 247, 0.46)},
+		{Blur: 0, Spread: 3.5, Color: ColBrand},
+		{Blur: 0, Spread: 1.5, Color: ColHeaderFooter},
+	}
 )
 
 // BuildDarkTheme builds the calm low-glare dark MyGo theme.
@@ -269,6 +293,56 @@ var (
 	)
 
 	StTagMuted = s.Of(s.Padding(1, 6), s.Radius(4), s.FontSize(11), s.Background(ColSubtleFill), s.TextColor(ColTextMuted))
+
+	// Coachmark spotlight & floating bubble button styles.
+	StCoachCardHighlight = s.Of(
+		s.BorderWidth(1.5),
+		s.BorderColor(ColBrand),
+		s.Shadow(coachCardHighlightShadows),
+	)
+	StCoachBtnWrap = s.Of(
+		s.Radius(15),
+	)
+	StCoachBtnWrapActive = s.Of(
+		s.Radius(15),
+		s.Shadow(coachBtnHighlightShadows),
+	)
+	StCoachBtnPrimary = s.Of(
+		s.Height(24),
+		s.Padding(0, 11),
+		s.Radius(12),
+		s.FontSize(11),
+		s.FontWeight(s.Medium),
+		s.Background(ColAccent),
+		s.TextColor(s.Hex("#F5F7FA")),
+		s.Cursor(s.CursorPointer),
+		s.Hover(s.Background(ColAccentHover)),
+		s.Pressed(s.Background(ColAccentPressed)),
+	)
+	StCoachBtnSecondary = s.Of(
+		s.Height(24),
+		s.Padding(0, 9),
+		s.Radius(12),
+		s.FontSize(11),
+		s.FontWeight(s.Medium),
+		s.Background(s.RGBA(255, 255, 255, 0.06)),
+		s.TextColor(ColCoachText),
+		s.BorderWidth(1),
+		s.BorderColor(s.RGBA(93, 169, 246, 0.35)),
+		s.Cursor(s.CursorPointer),
+		s.Hover(s.Background(s.RGBA(255, 255, 255, 0.11))),
+	)
+	StCoachBtnGhost = s.Of(
+		s.Height(24),
+		s.Padding(0, 8),
+		s.Radius(5),
+		s.FontSize(11),
+		s.BorderWidth(0),
+		s.Background(s.Transparent),
+		s.TextColor(ColTextMuted),
+		s.Cursor(s.CursorPointer),
+		s.Hover(s.Background(ColSubtleFill), s.TextColor(ColCoachText)),
+	)
 )
 
 var (
