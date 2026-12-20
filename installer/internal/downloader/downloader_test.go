@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -644,5 +645,59 @@ func TestManagerDeduplicatesDestAndIgnoresLateProgressAfterPause(t *testing.T) {
 	}
 	if list[0].BytesDone != 512 {
 		t.Fatalf("expected stale post-pause progress bytes (768) ignored, got %d", list[0].BytesDone)
+	}
+}
+
+func TestManagerWaitIdleAcrossQueuedHandoff(t *testing.T) {
+	firstStarted := make(chan struct{}, 1)
+	releaseFirst := make(chan struct{})
+	var calls atomic.Int32
+
+	mgr := NewManager(ManagerOptions{
+		MaxConcurrent: 1,
+		DownloadFunc: func(_ context.Context, _ Request) error {
+			if calls.Add(1) == 1 {
+				firstStarted <- struct{}{}
+				<-releaseFirst
+			}
+			return errors.New("simulated failure")
+		},
+	})
+
+	dir := t.TempDir()
+	mgr.Enqueue(TaskSpec{
+		ModelID:      "m1",
+		Filename:     "m1.safetensors",
+		DestPath:     filepath.Join(dir, "m1.safetensors"),
+		ExpectedSize: 1024,
+		Sources:      []manifest.ResolvedMirrorURL{{Provider: "modelscope", URL: "https://example.com/m1.safetensors"}},
+	})
+	mgr.Enqueue(TaskSpec{
+		ModelID:      "m2",
+		Filename:     "m2.safetensors",
+		DestPath:     filepath.Join(dir, "m2.safetensors"),
+		ExpectedSize: 1024,
+		Sources:      []manifest.ResolvedMirrorURL{{Provider: "modelscope", URL: "https://example.com/m2.safetensors"}},
+	})
+
+	<-firstStarted
+	waitDone := make(chan bool, 1)
+	go func() {
+		waitDone <- mgr.WaitIdle(2 * time.Second)
+	}()
+	// Ensure WaitIdle has captured idleCh before task 1 hands off to queued task 2.
+	time.Sleep(20 * time.Millisecond)
+	close(releaseFirst)
+
+	select {
+	case ok := <-waitDone:
+		if !ok {
+			t.Fatal("WaitIdle timed out across queued task handoff")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("WaitIdle goroutine hung across queued task handoff")
+	}
+	if calls.Load() != 2 {
+		t.Fatalf("expected both queued tasks to execute, got %d", calls.Load())
 	}
 }

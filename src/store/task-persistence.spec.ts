@@ -746,7 +746,19 @@ describe("task history persistence", () => {
       ).read(),
     );
     expect(folder.entries.has("erase-1_erase_mask.bin")).toBe(true);
-    expect(rawIndex).not.toContain("192");
+    const parsedIndex = JSON.parse(rawIndex) as {
+      tasks: Array<{ eraseMask?: Record<string, unknown> }>;
+    };
+    expect(parsedIndex.tasks[0]?.eraseMask).toEqual({
+      width: 2,
+      height: 2,
+      bounds: { left: 4, top: 8, width: 2, height: 2 },
+      documentWidth: 100,
+      documentHeight: 80,
+      expandPixels: 4,
+      dataFileName: "erase-1_erase_mask.bin",
+    });
+    expect(parsedIndex.tasks[0]?.eraseMask).not.toHaveProperty("data");
     expect(rawCheckpoint).not.toContain("erase_mask");
 
     // Lazy restore defers reading the mask file until loadDeferredHistoryAssets.

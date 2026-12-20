@@ -180,22 +180,24 @@ jobs:
           APPLE_NOTARY_APP_PASSWORD: ${{ secrets.APPLE_NOTARY_APP_PASSWORD }}
         run: |
           set -euo pipefail
-          sign_missing=()
+          sign_missing=""
+          sign_missing_count=0
           for var in APPLE_CERTIFICATE_P12_BASE64 APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY; do
-            if [ -z "${!var}" ]; then
-              sign_missing+=("$var")
+            if [ -z "${!var:-}" ]; then
+              sign_missing="${sign_missing:+${sign_missing} }${var}"
+              sign_missing_count=$((sign_missing_count + 1))
             fi
           done
 
-          if [ "${#sign_missing[@]}" -eq 3 ]; then
+          if [ "$sign_missing_count" -eq 3 ]; then
             echo "::notice::未配置 Apple 开发者签名 Secrets，将使用 ad-hoc 签名打包 macOS DMG"
             echo "MACOS_SIGN_IDENTITY=-" >> "$GITHUB_ENV"
             echo "MACOS_NOTARY_PROFILE=" >> "$GITHUB_ENV"
             echo "MACOS_KEYCHAIN_PATH=" >> "$GITHUB_ENV"
             exit 0
           fi
-          if [ "${#sign_missing[@]}" -gt 0 ]; then
-            echo "::error::Apple 开发者签名 Secrets 配置不完整，缺少：${sign_missing[*]}"
+          if [ "$sign_missing_count" -gt 0 ]; then
+            echo "::error::Apple 开发者签名 Secrets 配置不完整，缺少：${sign_missing}"
             exit 1
           fi
 
@@ -216,19 +218,21 @@ jobs:
           echo "MACOS_SIGN_IDENTITY=$APPLE_SIGNING_IDENTITY" >> "$GITHUB_ENV"
           echo "MACOS_KEYCHAIN_PATH=$keychain_path" >> "$GITHUB_ENV"
 
-          notary_missing=()
+          notary_missing=""
+          notary_missing_count=0
           for var in APPLE_NOTARY_APPLE_ID APPLE_NOTARY_TEAM_ID APPLE_NOTARY_APP_PASSWORD; do
-            if [ -z "${!var}" ]; then
-              notary_missing+=("$var")
+            if [ -z "${!var:-}" ]; then
+              notary_missing="${notary_missing:+${notary_missing} }${var}"
+              notary_missing_count=$((notary_missing_count + 1))
             fi
           done
-          if [ "${#notary_missing[@]}" -eq 3 ]; then
+          if [ "$notary_missing_count" -eq 3 ]; then
             echo "::notice::未配置 Apple 公证 Secrets，已启用 Developer ID 签名但跳过 notarization"
             echo "MACOS_NOTARY_PROFILE=" >> "$GITHUB_ENV"
             exit 0
           fi
-          if [ "${#notary_missing[@]}" -gt 0 ]; then
-            echo "::error::Apple 公证 Secrets 配置不完整，缺少：${notary_missing[*]}"
+          if [ "$notary_missing_count" -gt 0 ]; then
+            echo "::error::Apple 公证 Secrets 配置不完整，缺少：${notary_missing}"
             exit 1
           fi
 
@@ -262,23 +266,26 @@ jobs:
 
           cd installer
           ldflags="-s -w -X github.com/henjicc/henji-ai-ps/installer/internal/ui.AppVersion=${version}"
-          notary_flags=()
+          # macOS 默认 /bin/bash 为 3.2，set -u 下展开空数组会报 unbound variable，因此统一组装非空参数数组
+          pack_args=(
+            -binary "$RUNNER_TEMP/macos-bin/HenjiAI-PS-arm64"
+            -arch arm64
+            -version "$version"
+            -sign-identity "${MACOS_SIGN_IDENTITY:--}"
+          )
           if [ -n "${MACOS_NOTARY_PROFILE:-}" ]; then
-            notary_flags+=(-notary-profile "$MACOS_NOTARY_PROFILE")
+            pack_args+=(-notary-profile "$MACOS_NOTARY_PROFILE")
             if [ -n "${MACOS_KEYCHAIN_PATH:-}" ]; then
-              notary_flags+=(-notary-keychain "$MACOS_KEYCHAIN_PATH")
+              pack_args+=(-notary-keychain "$MACOS_KEYCHAIN_PATH")
             fi
           fi
+          pack_args+=(
+            -out-dmg "../release-assets-macos/HenjiAI-PS_${version}_macos-arm64.dmg"
+            -verify
+          )
 
           CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -tags embed_payload -ldflags="$ldflags" -o "$RUNNER_TEMP/macos-bin/HenjiAI-PS-arm64" .
-          go run ./cmd/pack-macos \
-            -binary "$RUNNER_TEMP/macos-bin/HenjiAI-PS-arm64" \
-            -arch arm64 \
-            -version "$version" \
-            -sign-identity "${MACOS_SIGN_IDENTITY:--}" \
-            "${notary_flags[@]}" \
-            -out-dmg "../release-assets-macos/HenjiAI-PS_${version}_macos-arm64.dmg" \
-            -verify
+          go run ./cmd/pack-macos "${pack_args[@]}"
 
           ls -lh ../release-assets-macos
 

@@ -93,6 +93,7 @@ type Manager struct {
 	nextID        uint64
 	closingByDest map[string]chan struct{}
 	idleCh        chan struct{}
+	idleClosed    bool
 }
 
 func NewManager(opts ManagerOptions) *Manager {
@@ -110,6 +111,7 @@ func NewManager(opts ManagerOptions) *Manager {
 		onComplete:    opts.OnComplete,
 		closingByDest: make(map[string]chan struct{}),
 		idleCh:        idle,
+		idleClosed:    true,
 	}
 }
 
@@ -478,8 +480,11 @@ func (m *Manager) dispatchLocked() {
 }
 
 func (m *Manager) startTaskLocked(task *managedTask) {
-	if m.activeCount == 0 {
+	// Only allocate a fresh idleCh when previously idle; otherwise preserve the active
+	// channel across queued worker handoffs so existing WaitIdle callers are not orphaned.
+	if m.idleClosed {
 		m.idleCh = make(chan struct{})
+		m.idleClosed = false
 	}
 	m.activeCount++
 	m.nextGen++
@@ -626,8 +631,9 @@ func (m *Manager) runWorker(
 	if m.activeCount != prevActive {
 		notifyChange = true
 	}
-	if m.activeCount == 0 {
+	if m.activeCount == 0 && !m.idleClosed {
 		close(m.idleCh)
+		m.idleClosed = true
 	}
 	if notifyChange {
 		snaps = m.snapshotLocked()
