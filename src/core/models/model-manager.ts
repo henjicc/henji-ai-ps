@@ -4,10 +4,8 @@ import type { ParamSchema } from "./param-schema";
 import {
   getHiddenModels,
   setHiddenModels,
-  getDefaultEditModel,
-  getDefaultGenModel,
-  setDefaultEditModel,
-  setDefaultGenModel,
+  getDefaultModel,
+  setDefaultModel,
   getProviders,
   isProviderEnabled,
 } from "../../infrastructure/storage";
@@ -229,9 +227,12 @@ class ModelManagerClass {
       : undefined;
   }
 
-  /** First visible model, or undefined when every provider/model is hidden. */
+  /** Return the saved default model if still visible, else the first visible model. */
   getDefaultModel(): Model | undefined {
-    return this.getVisibleModels()[0];
+    const id = getDefaultModel();
+    const visible = this.getVisibleModels();
+    const model = visible.find((m) => m.id === id);
+    return model || visible[0];
   }
 
   getModelsForEnabledProviders(): Model[] {
@@ -269,7 +270,7 @@ class ModelManagerClass {
     }
 
     setHiddenModels(newHidden);
-    this.reconcileDefaultModels();
+    this.reconcileDefaultModel();
     this.notifyListeners();
     return true;
   }
@@ -304,32 +305,19 @@ class ModelManagerClass {
     }
 
     setHiddenModels([...hidden].filter((id) => !targetSet.has(id) || !visible));
-    this.reconcileDefaultModels();
+    this.reconcileDefaultModel();
     this.notifyListeners();
     return true;
   }
 
-  getDefaultModelForTab(tabName: "edit" | "generate"): Model | undefined {
-    const id = tabName === "edit" ? getDefaultEditModel() : getDefaultGenModel();
-    const visible = this.getVisibleModels().filter((model) =>
-      tabName === "edit"
-        ? model.capabilities.edit !== false
-        : model.capabilities.generate !== false,
-    );
-    const model = visible.find((m) => m.id === id);
-    return model || visible[0];
-  }
-
-  reconcileDefaultModels(): void {
-    const editModel = this.getDefaultModelForTab("edit");
-    const genModel = this.getDefaultModelForTab("generate");
-    setDefaultEditModel(editModel?.id ?? null);
-    setDefaultGenModel(genModel?.id ?? null);
+  reconcileDefaultModel(): void {
+    const model = this.getDefaultModel();
+    setDefaultModel(model?.id ?? null);
   }
 
   handleProviderAvailabilityChange(): void {
-    // Keep persisted default model IDs intact so re-enabling a provider restores
-    // the user's original preference; getDefaultModelForTab falls back dynamically.
+    // Keep persisted default model ID intact so re-enabling a provider restores
+    // the user's original preference; getDefaultModel falls back dynamically.
     this.notifyListeners();
   }
 

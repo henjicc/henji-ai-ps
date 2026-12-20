@@ -36,6 +36,12 @@ export interface ActiveCanvasPreview {
   documentId: number;
   hasSelection: boolean;
   isPartialSelection?: boolean;
+  selectionBounds?: {
+    left: number;
+    top: number;
+    right: number;
+    bottom: number;
+  } | null;
   documentWidth?: number;
   documentHeight?: number;
   isArtboardDocument?: boolean;
@@ -326,6 +332,15 @@ export async function captureActiveCanvasThumbnail(
         documentId: activeDoc.id,
         hasSelection,
         isPartialSelection,
+        selectionBounds:
+          hasSelection && sel
+            ? {
+                left: Math.round(sel.left),
+                top: Math.round(sel.top),
+                right: Math.round(sel.right),
+                bottom: Math.round(sel.bottom),
+              }
+            : null,
         documentWidth: scopeBounds.width,
         documentHeight: scopeBounds.height,
         isArtboardDocument: Boolean(scope?.isArtboardDocument),

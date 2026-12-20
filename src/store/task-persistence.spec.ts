@@ -113,7 +113,8 @@ function makeTask(taskId: string, patch: Partial<Task> = {}): Task {
     taskId,
     documentId: 1,
     documentName: "Document.psd",
-    tabType: "edit",
+    tabType: "create",
+    attachCanvas: true,
     modelId: "model",
     prompt: "prompt",
     status: "completed",
@@ -653,14 +654,19 @@ describe("task history persistence", () => {
     await clearPersistedTaskHistory();
   });
 
-  it("safely cleans up unrecognized legacy v1 dev history folder without crashing (3.1)", async () => {
-    const legacy = await dataFolder.createFolder("task-history-v1");
-    const oldFile = await legacy.createFile("history.json");
-    await oldFile.write(JSON.stringify({ version: 1, tasks: [] }));
+  it("safely cleans up unrecognized legacy v1 and v2 dev history folders without crashing (3.1)", async () => {
+    const legacyV1 = await dataFolder.createFolder("task-history-v1");
+    const oldFile1 = await legacyV1.createFile("history.json");
+    await oldFile1.write(JSON.stringify({ version: 1, tasks: [] }));
+
+    const legacyV2 = await dataFolder.createFolder("task-history-v2");
+    const oldFile2 = await legacyV2.createFile("history.json");
+    await oldFile2.write(JSON.stringify({ version: 2, tasks: [] }));
 
     const restored = await loadPersistedTaskHistory();
     expect(restored).toEqual({});
     expect(dataFolder.entries.has("task-history-v1")).toBe(false);
+    expect(dataFolder.entries.has("task-history-v2")).toBe(false);
     await clearPersistedTaskHistory();
   });
 
@@ -1034,6 +1040,7 @@ describe("task history persistence", () => {
 
     // Lazy startup restore keeps heavy selectionMask & referenceImages deferred
     const lazyRestored = await loadPersistedTaskHistory({ lazyAssets: true });
+    expect(lazyRestored[task.taskId].attachCanvas).toBe(true);
     expect(lazyRestored[task.taskId].hadUserSelection).toBe(true);
     expect(lazyRestored[task.taskId].includeFullCanvasRef).toBe(true);
     expect(lazyRestored[task.taskId].followSelection).toBe(false);

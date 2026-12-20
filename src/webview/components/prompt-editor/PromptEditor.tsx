@@ -34,6 +34,7 @@ import {
 } from "./serialize";
 import { buildMentionSuggestions } from "./suggestions";
 import type {
+  PromptAttachCanvasAction,
   PromptLayerSuggestionItem,
   PromptReferenceItem,
   PromptSuggestionEntry,
@@ -101,6 +102,10 @@ function SuggestionPopup({ state }: { state: SuggestionPopupState }) {
 
   if (!state.open) return null;
 
+  const attachItems = state.items.filter(
+    (e): e is Extract<PromptSuggestionEntry, { kind: "attach-canvas" }> =>
+      e.kind === "attach-canvas",
+  );
   const refItems = state.items.filter(
     (e): e is Extract<PromptSuggestionEntry, { kind: "reference" }> =>
       e.kind === "reference",
@@ -133,11 +138,44 @@ function SuggestionPopup({ state }: { state: SuggestionPopupState }) {
           </div>
         ) : (
           <>
-            {refItems.length > 0 && (
+            {(attachItems.length > 0 || refItems.length > 0) && (
               <div>
                 <div className="ps-select-group-label">
                   {t("prompt_mention_group_refs")}
                 </div>
+                {attachItems.map((entry) => {
+                  flatIdx += 1;
+                  const idx = flatIdx;
+                  const active = idx === state.selectedIndex;
+                  const { action } = entry;
+                  return (
+                    <button
+                      key="attach-canvas"
+                      type="button"
+                      role="option"
+                      aria-selected={active}
+                      className={`ps-mention-option${active ? " active" : ""}`}
+                      onClick={() => state.selectItem(entry)}
+                    >
+                      {action.thumbnailSrc ? (
+                        <img
+                          src={action.thumbnailSrc}
+                          alt=""
+                          className="ps-mention-thumb"
+                          draggable={false}
+                        />
+                      ) : (
+                        <span className="ps-mention-icon">
+                          <Crop size={13} />
+                        </span>
+                      )}
+                      <span className="ps-mention-label">{action.label}</span>
+                      {action.meta && (
+                        <span className="ps-mention-meta">{action.meta}</span>
+                      )}
+                    </button>
+                  );
+                })}
                 {refItems.map((entry) => {
                   flatIdx += 1;
                   const idx = flatIdx;
@@ -288,6 +326,9 @@ export function PromptEditor({
   externalSyncKey = 0,
   placeholder,
   references,
+  mentionsEnabled = true,
+  attachCanvasAction = null,
+  onAttachCanvas,
   canImportLayers = false,
   onLoadLayers,
   onSelectLayer,
@@ -305,6 +346,9 @@ export function PromptEditor({
   externalSyncKey?: number;
   placeholder?: string;
   references: readonly PromptReferenceItem[];
+  mentionsEnabled?: boolean;
+  attachCanvasAction?: PromptAttachCanvasAction | null;
+  onAttachCanvas?: () => PromptReferenceItem | null;
   canImportLayers?: boolean;
   onLoadLayers?: () => Promise<PromptLayerSuggestionItem[]>;
   onSelectLayer?: (
@@ -332,6 +376,9 @@ export function PromptEditor({
   onSubmitRef.current = onSubmit;
   placeholderRef.current = placeholder ?? "";
 
+  registry.mentionsEnabled = mentionsEnabled;
+  registry.attachCanvasAction = attachCanvasAction;
+  registry.onAttachCanvas = onAttachCanvas;
   registry.canImportLayers = canImportLayers;
   registry.loadLayers = onLoadLayers;
   registry.importLayer = onSelectLayer;
@@ -365,7 +412,9 @@ export function PromptEditor({
           char: "@",
           allowedPrefixes: null,
           allowSpaces: false,
+          allow: () => registry.mentionsEnabled,
           items: async ({ query }) => {
+            if (!registry.mentionsEnabled) return [];
             const refs = registry.getReferences();
             let layers: PromptLayerSuggestionItem[] = [];
             if (registry.canImportLayers && registry.loadLayers) {
@@ -386,6 +435,7 @@ export function PromptEditor({
               references: refs,
               layers,
               canImportLayers: registry.canImportLayers,
+              attachCanvasAction: registry.attachCanvasAction ?? null,
             });
           },
           command: ({
@@ -398,6 +448,29 @@ export function PromptEditor({
             props: PromptSuggestionEntry;
           }) => {
             if (!ed) return;
+            if (props.kind === "attach-canvas") {
+              const attached = registry.onAttachCanvas?.();
+              if (!attached) {
+                ed.chain().focus().deleteRange(range).run();
+                return;
+              }
+              registry.upsertReference(attached);
+              ed.chain()
+                .focus()
+                .insertContentAt(range, [
+                  {
+                    type: "mediaReference",
+                    attrs: {
+                      resourceId: attached.resourceId,
+                      fallbackLabel: attached.label,
+                      kind: attached.kind,
+                    },
+                  },
+                  { type: "text", text: " " },
+                ])
+                .run();
+              return;
+            }
             if (props.kind === "reference") {
               ed.chain()
                 .focus()
@@ -581,6 +654,13 @@ export function PromptEditor({
       onChangeRef.current(normalized, { source: "sync" });
     }
   }, [editor, externalSyncKey, value, references, registry]);
+
+  // Close any open mention popup immediately if mentions are disabled (e.g. pure-generation model).
+  useEffect(() => {
+    if (!mentionsEnabled) {
+      setPopup(INITIAL_POPUP);
+    }
+  }, [mentionsEnabled]);
 
   // Lock editor read-only while prompt polishing is in progress so the user
   // cannot mutate the underlying prompt before the stream finishes or cancels.

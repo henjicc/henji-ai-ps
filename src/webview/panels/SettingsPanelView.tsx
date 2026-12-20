@@ -1868,33 +1868,24 @@ export function SettingsPanelView({
       {settingsTab === "defaults" && (
         <div className="ps-scroll">
           <div className="ps-inspector-hd">
-            <span>{t("label_default_models")}</span>
+            <span>{t("label_default_model")}</span>
           </div>
           <div className="ps-inspector-block">
             <div className="ps-field">
-              <span className="ps-label">{t("label_default_edit_model")}</span>
+              <span className="ps-label">
+                {t("label_default_create_model")}
+              </span>
               <PsModelSelect
-                value={settings.defaultEditModelId}
-                models={snapshot.visibleEditModels}
+                value={settings.defaultModelId ?? ""}
+                models={snapshot.visibleModels}
                 onChange={(modelId) =>
-                  void rpc("models.setDefaultEdit", { modelId })
+                  void rpc("models.setDefault", { modelId })
                 }
               />
             </div>
-            <div className="ps-field">
-              <span className="ps-label">{t("label_default_gen_model")}</span>
-              <PsModelSelect
-                value={settings.defaultGenModelId}
-                models={snapshot.visibleGenModels}
-                onChange={(modelId) =>
-                  void rpc("models.setDefaultGen", { modelId })
-                }
-              />
-            </div>
-            {snapshot.visibleEditModels.length === 0 &&
-              snapshot.visibleGenModels.length === 0 && (
-                <p className="ps-hint">{t("info_no_available_models")}</p>
-              )}
+            {snapshot.visibleModels.length === 0 && (
+              <p className="ps-hint">{t("info_no_available_models")}</p>
+            )}
           </div>
 
           <div className="ps-inspector-hd">

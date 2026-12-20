@@ -15,7 +15,7 @@ function makeTask(
     taskId,
     documentId: 1,
     documentName: "doc.psd",
-    tabType: "edit",
+    tabType: "create",
     modelId: "apimart-gpt-image-26",
     prompt: "test",
     status,

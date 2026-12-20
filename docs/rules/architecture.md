@@ -31,7 +31,7 @@ WebView React 界面 (src/webview/)
 
 - `webview/`：WebView 面板根入口、Photoshop 4 主题样式（`styles/ps-theme.css`）、通用控件（`components/ui.tsx`）及各面板视图（`panels/`）。
 - `webview-bridge/`：宿主与 WebView 之间的类型化协议（`protocol.ts`）、WebView 客户端桥（`client.ts`）及 UXP 宿主桥接与 RPC 分发（`host.ts`）。
-- `features/<feature>/`：按功能纵切（edit / generate / tools / task-center）的业务编排与 use-case。
+- `features/<feature>/`：按功能纵切（create / tools / task-center / prompt-optimization）的业务编排与 use-case。
 - `core/types`、`core/media`（透明通道与图片格式检测、纯 TS 严格 SVG 净化）、`core/models`（参数 schema + 模型注册表/排序/可见性/默认/过滤）、`core/use-cases`（无 DOM、无 React 的生成编排）。
 - `models/<provider>/<model>.ts` + `models/index.ts`：模型定义与注册（扩展点）。
 - `infrastructure/ai-sdk/`：单一显式模型清单（`model-packs.ts`、`model-manifest.ts`）、UXP 网络/媒体兼容、SDK 生命周期与按需能力发现；供应商协议、上传、轮询与解析由 `@henjicc/ai-sdk` 负责，本仓不复制供应商实现，也不导入 SDK 整包目录。
@@ -47,9 +47,9 @@ WebView React 界面 (src/webview/)
 
 - 面板层参数命名 `camelCase`；`createPayload()` 输出扁平语义载荷或直接产出 `_sdkParams`，不再伪造供应商 HTTP 协议壳再做二次逆向转换。
 - 内部 helper 字段（如 `_imagesToUpload`、`_uploadTargetField`）不得泄漏到最终 HTTP 请求体。
-- Edit 模式有 `selectionImage`（+ 可选 `referenceImages`）；Generate 模式无 `selectionImage`。仅 Edit 支持参考图时设 `ref_images: true` 且 `ref_images_generate: false`。
-- 能力（`capabilities`）驱动 Edit/Generate 两个 Tab 的 UI 控件显示，含义以真实行为为准（`quality` / `quality_ui` / `resolution` 不可互换）。
-- 供应商或模型专属参数通过模型的 `uiControls` 数据声明控件类型、一级/高级位置、默认值、范围和条件；两个 Tab 共享通用渲染与收集链路，禁止在 React 组件中按模型 ID 散落硬编码分支。
+- 挂载画布/选区时（编辑态，`attachCanvas: true`）有 `selectionImage`（+ 可选 `referenceImages`）；未挂载画布时（生成态，`attachCanvas: false`）无 `selectionImage`。仅编辑态支持参考图时设 `ref_images: true` 且 `ref_images_generate: false`。
+- 能力（`capabilities`）驱动创作 Tab（编辑态 / 生成态）的 UI 控件显示，含义以真实行为为准（`quality` / `quality_ui` / `resolution` 不可互换）。
+- 供应商或模型专属参数通过模型的 `uiControls` 数据声明控件类型、一级/高级位置、默认值、范围和条件；创作 Tab 在挂载与未挂载画布状态下共享通用渲染与收集链路，禁止在 React 组件中按模型 ID 散落硬编码分支。
 - `resolution` 直接决定输出尺寸，属于一级参数：当前有效渠道支持时必须常驻显示，不得收进“更多选项”或其他折叠区域。渠道不支持独立分辨率时才隐藏，并由渠道自身提供固定规格。
 
 ## SDK 故障归属与模型适配
@@ -62,7 +62,7 @@ WebView React 界面 (src/webview/)
 
 ## 任务与结果
 
-- 编辑、生成、擦除、放大、图层分离及 ComfyUI 工作流统一进入任务中心。生成成功与结果导入是不同阶段；导入失败保留生成结果，重试导入不得重新调用生成接口。
+- 创作（含编辑态与生成态）、擦除、放大、图层分离及 ComfyUI 工作流统一进入任务中心。生成成功与结果导入是不同阶段；导入失败保留生成结果，重试导入不得重新调用生成接口。
 - 支持异步任务的请求保存查询检查点（`checkpoint.engine` 区分 `"sdk"` 与 `"comfyui"`，缺省 `"sdk"` 向后兼容），恢复仅查询远端状态（SDK 调用 `continuePolling`、ComfyUI 查询 `/history` 与 `/queue`）。未拿到检查点的中断请求显示状态未知，不自动重新提交。
 - 动态 ComfyUI 工作流经 `ModelManager.setDynamicModels("comfyui", ...)` 注入运行期模型列表，与静态 `MODELS` 隔离；远程 ComfyUI 鉴权凭据统一走 `uxp.storage.secureStorage`，不得落明文 `localStorage` 或日志。
 - 历史索引保存上一份有效备份；图片与查询参数放在独立文件中。启动仅加载任务信息，历史图片和配准数据按需读取。结果缓存上限控制新增图片写入，不自动删除待处理结果。

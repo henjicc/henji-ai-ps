@@ -158,6 +158,7 @@ export function collectModelOptions(
     model,
     controls.channel,
     isEditMode,
+    hasImageInputs,
   );
   const caps = settings.capabilities;
   const defaults = settings.defaultParams;

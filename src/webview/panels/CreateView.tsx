@@ -7,12 +7,13 @@ import {
   type ReactNode,
 } from "react";
 import { Check } from "lucide-react";
-import type { EditControls } from "../../features/edit/use-cases/run-edit-generation";
-import type { MaskMode } from "../../photoshop/commands/layer";
 import type {
   ActiveCanvasPreviewResult,
+  CreateControls,
+  CreateRunRpcArgs,
   HostSnapshot,
   LayerThumbnailListResult,
+  MaskMode,
   PreflightRpcResult,
   ResolvedModelUiState,
 } from "../../webview-bridge/protocol";
@@ -26,7 +27,7 @@ import { t } from "../../i18n";
 import { isSvgUrlHint } from "../../core/media/svg-sanitize";
 import {
   EDIT_RATIO_SAME,
-  resolveEditOutputDestination,
+  resolveCreateOutputDestination,
   type OutputDestination,
 } from "../../core/types/artboard";
 import {
@@ -40,6 +41,8 @@ import {
 import {
   createRefImageId,
   ReferenceImagesView,
+  type LeadingRefAction,
+  type PinnedFirstSlot,
 } from "../components/ReferenceImagesView";
 import { ModelControlsView } from "../components/ModelControlsView";
 import { ComfyPreflightCard } from "../components/ComfyPreflightCard";
@@ -47,17 +50,24 @@ import { ComfyTelemetryStrip } from "../components/ComfyTelemetryStrip";
 import { PromptEditor } from "../components/prompt-editor/PromptEditor";
 import { usePromptOptimization } from "../hooks/usePromptOptimization";
 import type {
+  PromptAttachCanvasAction,
   PromptLayerSuggestionItem,
   PromptReferenceItem,
   ReferenceImageItem,
 } from "../components/prompt-editor/types";
+import {
+  buildSelectionKey,
+  deriveCanvasAttached,
+  reconcileDetachedSelectionKey,
+} from "../utils/createCanvasState";
 import type { PendingAddRefImage } from "./AiGenApp";
 
 const CANVAS_SELECTION_REF_ID = "__canvas_selection__";
 const FULL_CANVAS_REF_ID = "__full_canvas_ref__";
+const AUTO_RATIO = EDIT_RATIO_SAME;
 const PREVIEW_RETRY_DELAYS_MS = [300, 700, 1500] as const;
 
-export function EditView({
+export function CreateView({
   snapshot,
   active,
   pendingRefImage,
@@ -72,8 +82,8 @@ export function EditView({
   onRequirePromptOptSetup?: () => void;
   miniDock?: ReactNode;
 }) {
-  const models = snapshot.visibleEditModels;
-  const defaultId = snapshot.settings.defaultEditModelId;
+  const models = snapshot.visibleModels;
+  const defaultId = snapshot.settings.defaultModelId ?? "";
   const pendingApplyTask = useHostBridge((s) => s.pendingApplyTask);
 
   const [modelId, setModelId] = useState<string>(defaultId);
@@ -84,15 +94,19 @@ export function EditView({
   const [previewRefId, setPreviewRefId] = useState<string | null>(null);
   const [canvasPreview, setCanvasPreview] =
     useState<ActiveCanvasPreviewResult>(null);
+  const [detachedSelectionKey, setDetachedSelectionKey] = useState<
+    string | null
+  >(null);
+  const [manualCanvasAttached, setManualCanvasAttached] = useState(false);
   const [maskMode, setMaskMode] = useState<MaskMode>(
-    snapshot.settings.editMaskMode,
+    snapshot.settings.maskMode,
   );
   const [feather, setFeather] = useState(25);
-  const [outputRatio, setOutputRatio] = useState<string>(EDIT_RATIO_SAME);
+  const [outputRatio, setOutputRatio] = useState<string>(AUTO_RATIO);
   const [destOverride, setDestOverride] = useState<OutputDestination | null>(
     null,
   );
-  const [controls, setControls] = useState<EditControls>({});
+  const [controls, setControls] = useState<CreateControls>({});
   const [uiState, setUiState] = useState<ResolvedModelUiState | null>(null);
   const [queuedFlash, setQueuedFlash] = useState(false);
   const [preflightBusy, setPreflightBusy] = useState(false);
@@ -100,10 +114,15 @@ export function EditView({
     workflowId: string;
     result: PreflightRpcResult;
   } | null>(null);
+
   const queuedTimerRef = useRef<number | null>(null);
   const previewRequestSeqRef = useRef(0);
   const skipInitForModelRef = useRef<string | null>(null);
-  const skipDestResetForDocRef = useRef<number | null>(null);
+  const skipDocResetForDocRef = useRef<number | null>(null);
+  const pendingForceDetachRef = useRef<{
+    docId: number | null;
+    expiresAt: number;
+  } | null>(null);
   const refImagesRef = useRef(refImages);
   refImagesRef.current = refImages;
 
@@ -115,22 +134,108 @@ export function EditView({
     };
   }, []);
 
+  const selectedModel = useMemo(
+    () => models.find((m) => m.id === modelId) ?? null,
+    [models, modelId],
+  );
+  const modelEditEnabled = Boolean(selectedModel?.editEnabled);
+  const modelGenerateEnabled = Boolean(selectedModel?.generateEnabled);
+
+  const selectionKey = buildSelectionKey(canvasPreview);
+  const hasSelection = Boolean(canvasPreview?.hasSelection);
+
+  const isCanvasAttached = selectedModel
+    ? deriveCanvasAttached({
+        editEnabled: modelEditEnabled,
+        generateEnabled: modelGenerateEnabled,
+        selectionKey,
+        detachedSelectionKey,
+        manualCanvasAttached,
+      })
+    : false;
+  const isCanvasAttachedRef = useRef(isCanvasAttached);
+  isCanvasAttachedRef.current = isCanvasAttached;
+
+  const effectiveIsEditMode = isCanvasAttached;
+  const uiStateMatchesModel = Boolean(uiState && uiState.modelId === modelId);
+  const refImagesAllowed = uiStateMatchesModel
+    ? Boolean(uiState?.refImagesEnabled)
+    : Boolean(
+        selectedModel &&
+          (effectiveIsEditMode
+            ? selectedModel.refImagesEnabled
+            : selectedModel.refImagesGenerateEnabled),
+      );
+  const maxRefImages = uiStateMatchesModel
+    ? (uiState?.maxRefImages ?? 0)
+    : selectedModel
+      ? effectiveIsEditMode
+        ? selectedModel.maxRefImages
+        : selectedModel.maxRefImagesGenerate
+      : 0;
+  const hasImageInputs =
+    effectiveIsEditMode || (refImagesAllowed && refImages.length > 0);
+
+  const showReferenceArea = Boolean(
+    selectedModel && (modelEditEnabled || uiState?.refImagesEnabled),
+  );
+  const canShowFullCanvasToggle = Boolean(
+    canvasPreview?.isPartialSelection &&
+      isCanvasAttached &&
+      uiState?.refImagesEnabled &&
+      (uiState?.maxRefImages ?? 0) >= 1,
+  );
   const fullCanvasRefActive = Boolean(
     includeFullCanvasRef &&
-      uiState?.refImagesEnabled &&
-      (uiState?.maxRefImages ?? 0) > 0 &&
-      refImages.length < (uiState?.maxRefImages ?? 0) &&
-      canvasPreview?.isPartialSelection,
+      canShowFullCanvasToggle &&
+      refImages.length < (uiState?.maxRefImages ?? 0),
   );
   const effectiveMaxUserRefs = fullCanvasRefActive
     ? Math.max(0, (uiState?.maxRefImages ?? 0) - 1)
-    : (uiState?.maxRefImages ?? 0);
+    : uiState?.refImagesEnabled
+      ? (uiState?.maxRefImages ?? 0)
+      : 0;
+
+  // Keep latest derived flags in refs so `models.initControls` only fires on `modelId` change.
+  const initInputsRef = useRef({
+    effectiveIsEditMode,
+    hasImageInputs,
+  });
+  initInputsRef.current = { effectiveIsEditMode, hasImageInputs };
+
+  // Reconcile detached selection signature when selection bounds appear/change/clear.
+  useEffect(() => {
+    if (selectionKey === null) {
+      setDetachedSelectionKey(null);
+      return;
+    }
+    const pendingDetach = pendingForceDetachRef.current;
+    if (pendingDetach) {
+      pendingForceDetachRef.current = null;
+      if (
+        Date.now() <= pendingDetach.expiresAt &&
+        (pendingDetach.docId == null ||
+          canvasPreview?.documentId === pendingDetach.docId)
+      ) {
+        setDetachedSelectionKey(selectionKey);
+        setManualCanvasAttached(false);
+        return;
+      }
+    }
+    setDetachedSelectionKey((prev) =>
+      reconcileDetachedSelectionKey(prev, selectionKey),
+    );
+  }, [selectionKey, canvasPreview?.documentId]);
 
   useEffect(() => {
-    if (!pendingRefImage || !uiState) return;
+    if (!pendingRefImage || !uiState || uiState.modelId !== modelId) return;
     if (isSvgUrlHint(pendingRefImage.url)) {
       showToast(t("toast_svg_ref_not_supported"), "error");
-    } else if (!uiState.refImagesEnabled || uiState.maxRefImages <= 0) {
+    } else if (
+      !modelEditEnabled ||
+      !uiState.refImagesEnabled ||
+      uiState.maxRefImages <= 0
+    ) {
       showToast(t("toast_ref_not_supported"), "error");
     } else if (refImagesRef.current.length >= effectiveMaxUserRefs) {
       showToast(
@@ -149,10 +254,17 @@ export function EditView({
       showToast(t("toast_ref_added_from_task"), "success");
     }
     onConsumePendingRef?.(pendingRefImage.seq);
-  }, [effectiveMaxUserRefs, pendingRefImage, uiState, onConsumePendingRef]);
+  }, [
+    effectiveMaxUserRefs,
+    modelEditEnabled,
+    modelId,
+    onConsumePendingRef,
+    pendingRefImage,
+    uiState,
+  ]);
 
   useEffect(() => {
-    if (!pendingApplyTask || pendingApplyTask.tabType !== "edit") return;
+    if (!pendingApplyTask || pendingApplyTask.tabType !== "create") return;
     if (pendingApplyTask.modelId !== modelId) {
       skipInitForModelRef.current = pendingApplyTask.modelId;
     }
@@ -160,17 +272,40 @@ export function EditView({
     setPrompt(pendingApplyTask.prompt);
     setPromptSyncKey((k) => k + 1);
     setControls(pendingApplyTask.controls || {});
-    setOutputRatio(
-      pendingApplyTask.outputAspectRatio?.trim()
-        ? pendingApplyTask.outputAspectRatio.trim()
-        : EDIT_RATIO_SAME,
-    );
+    if (pendingApplyTask.followSelection === true) {
+      setOutputRatio(AUTO_RATIO);
+    } else if (pendingApplyTask.outputAspectRatio?.trim()) {
+      setOutputRatio(pendingApplyTask.outputAspectRatio.trim());
+    } else {
+      setOutputRatio(AUTO_RATIO);
+    }
     setDestOverride(pendingApplyTask.outputDestination ?? null);
     if (
       pendingApplyTask.targetDocumentId != null &&
       pendingApplyTask.targetDocumentId !== snapshot.activeDocumentId
     ) {
-      skipDestResetForDocRef.current = pendingApplyTask.targetDocumentId;
+      skipDocResetForDocRef.current = pendingApplyTask.targetDocumentId;
+    }
+    if (pendingApplyTask.attachCanvas) {
+      pendingForceDetachRef.current = null;
+      setDetachedSelectionKey(null);
+      setManualCanvasAttached(true);
+    } else {
+      setManualCanvasAttached(false);
+      const targetDocId =
+        pendingApplyTask.targetDocumentId ?? snapshot.activeDocumentId ?? null;
+      if (
+        selectionKey !== null &&
+        (targetDocId == null || canvasPreview?.documentId === targetDocId)
+      ) {
+        setDetachedSelectionKey(selectionKey);
+      } else {
+        setDetachedSelectionKey(null);
+      }
+      pendingForceDetachRef.current = {
+        docId: targetDocId,
+        expiresAt: Date.now() + 1500,
+      };
     }
     setIncludeFullCanvasRef(Boolean(pendingApplyTask.includeFullCanvasRef));
     if (pendingApplyTask.maskMode) setMaskMode(pendingApplyTask.maskMode);
@@ -204,14 +339,17 @@ export function EditView({
 
   useEffect(() => {
     if (
-      skipDestResetForDocRef.current != null &&
-      skipDestResetForDocRef.current === snapshot.activeDocumentId
+      skipDocResetForDocRef.current != null &&
+      skipDocResetForDocRef.current === snapshot.activeDocumentId
     ) {
-      skipDestResetForDocRef.current = null;
+      skipDocResetForDocRef.current = null;
       return;
     }
-    skipDestResetForDocRef.current = null;
+    skipDocResetForDocRef.current = null;
+    pendingForceDetachRef.current = null;
     setDestOverride(null);
+    setDetachedSelectionKey(null);
+    setManualCanvasAttached(false);
   }, [snapshot.activeDocumentId]);
 
   useEffect(() => {
@@ -224,10 +362,18 @@ export function EditView({
       skipInitForModelRef.current = null;
       return;
     }
-    setOutputRatio(EDIT_RATIO_SAME);
+    setOutputRatio(AUTO_RATIO);
     setDestOverride(null);
     let cancelled = false;
-    void rpc<EditControls>("models.initControls", { modelId, isEditMode: true })
+    const {
+      effectiveIsEditMode: initEditMode,
+      hasImageInputs: initHasImageInputs,
+    } = initInputsRef.current;
+    void rpc<CreateControls>("models.initControls", {
+      modelId,
+      isEditMode: initEditMode,
+      hasImageInputs: initHasImageInputs,
+    })
       .then((initial) => {
         if (!cancelled) setControls(initial || {});
       })
@@ -237,6 +383,7 @@ export function EditView({
     };
   }, [modelId]);
 
+  const ratioPresetsKey = snapshot.settings.ratioPresets.join(",");
   const controlsKey = JSON.stringify({
     channel: controls.channel,
     resolution: controls.resolution,
@@ -252,19 +399,21 @@ export function EditView({
     void rpc<ResolvedModelUiState | null>("models.resolveUiState", {
       modelId,
       controls,
-      isEditMode: true,
-      hasImageInputs: true,
+      isEditMode: effectiveIsEditMode,
+      hasImageInputs,
       refImageCount: refImages.length + (fullCanvasRefActive ? 1 : 0),
     })
       .then((resolved) => {
-        if (!cancelled && resolved) {
-          setUiState(resolved);
-          setOutputRatio((prev) =>
-            prev === EDIT_RATIO_SAME || resolved.supportedRatios.includes(prev)
-              ? prev
-              : EDIT_RATIO_SAME,
-          );
-        }
+        if (cancelled || !resolved) return;
+        setUiState(resolved);
+        const validRatios = effectiveIsEditMode
+          ? resolved.supportedRatios
+          : resolved.supportedRatios.length > 0
+            ? resolved.supportedRatios
+            : snapshot.settings.ratioPresets;
+        setOutputRatio((prev) =>
+          prev === AUTO_RATIO || validRatios.includes(prev) ? prev : AUTO_RATIO,
+        );
       })
       .catch(() => {});
     return () => {
@@ -274,13 +423,19 @@ export function EditView({
   }, [
     modelId,
     controlsKey,
+    effectiveIsEditMode,
+    hasImageInputs,
     refImages.length,
     fullCanvasRefActive,
     snapshot.settings.language,
     snapshot.settings.showPriceEstimate,
+    ratioPresetsKey,
   ]);
 
-  // Refresh active canvas/selection thumbnail whenever Edit tab is visible
+  const needCanvasThumb = modelEditEnabled;
+  const needFullCanvasThumb = Boolean(isCanvasAttached && includeFullCanvasRef);
+
+  // Refresh active canvas/selection thumbnail whenever Create tab is visible
   // and document/selection/layer state changes or the panel regains focus.
   useEffect(() => {
     const activeDocumentId = snapshot.activeDocumentId;
@@ -306,9 +461,12 @@ export function EditView({
     const refreshPreview = (attempt = 0) => {
       clearRetryTimer();
       const seq = ++previewRequestSeqRef.current;
-      void rpc<ActiveCanvasPreviewResult>("canvas.getPreview", {
-        includeFullCanvasPreview: includeFullCanvasRef,
-      })
+      void rpc<ActiveCanvasPreviewResult>(
+        "canvas.getPreview",
+        needCanvasThumb
+          ? { includeFullCanvasPreview: needFullCanvasThumb }
+          : { maxEdge: 64 },
+      )
         .then((preview) => {
           if (cancelled || seq !== previewRequestSeqRef.current) return;
           setCanvasPreview(preview);
@@ -335,41 +493,77 @@ export function EditView({
     };
   }, [
     active,
-    includeFullCanvasRef,
+    needCanvasThumb,
+    needFullCanvasThumb,
     snapshot.activeDocumentId,
     snapshot.canvasRevision,
   ]);
 
-  const patchControls = (patch: Partial<EditControls>) => {
+  const patchControls = (patch: Partial<CreateControls>) => {
     setControls((prev) => ({ ...prev, ...patch }));
   };
 
-  const effectiveDestination = resolveEditOutputDestination({
-    selectedRatio: outputRatio,
+  const ratioOptions = effectiveIsEditMode
+    ? (uiState?.supportedRatios ?? [])
+    : uiState && uiState.supportedRatios.length > 0
+      ? uiState.supportedRatios
+      : snapshot.settings.ratioPresets;
+
+  const isExplicitRatio = outputRatio !== AUTO_RATIO;
+  const effectiveFollowSelection =
+    !isCanvasAttached && !isExplicitRatio && hasSelection;
+
+  const effectiveDestination = resolveCreateOutputDestination({
+    attachCanvas: isCanvasAttached,
+    selectedRatio: isExplicitRatio ? outputRatio : EDIT_RATIO_SAME,
     sourceWidth: canvasPreview?.width,
     sourceHeight: canvasPreview?.height,
+    followSelection: effectiveFollowSelection,
+    hasSelection,
     manualOverride: destOverride,
   });
 
-  // In Edit mode, Image 1 is the active selection/canvas and reference images start at Image 2.
+  const handleAttachCanvas = useCallback(() => {
+    pendingForceDetachRef.current = null;
+    if (selectionKey !== null) {
+      setDetachedSelectionKey(null);
+    } else {
+      setManualCanvasAttached(true);
+    }
+  }, [selectionKey]);
+
+  const handleDetachCanvas = useCallback(() => {
+    pendingForceDetachRef.current = null;
+    if (selectionKey !== null) {
+      setDetachedSelectionKey(selectionKey);
+    }
+    setManualCanvasAttached(false);
+  }, [selectionKey]);
+
+  const indexOffset = isCanvasAttached ? 1 : 0;
+
+  // Ordered prompt references: Image 1 is canvas/selection when attached,
+  // followed by user reference images (and red-box full canvas if enabled).
   const promptReferences = useMemo<PromptReferenceItem[]>(() => {
-    const canvasMeta = canvasPreview?.hasSelection
-      ? t("prompt_ref_canvas_meta")
-      : canvasPreview?.activeArtboardName || t("prompt_ref_canvas_full");
-    const items: PromptReferenceItem[] = [
-      {
+    if (!modelEditEnabled) return [];
+    const items: PromptReferenceItem[] = [];
+    if (isCanvasAttached) {
+      const canvasMeta = canvasPreview?.hasSelection
+        ? t("prompt_ref_canvas_meta")
+        : canvasPreview?.activeArtboardName || t("prompt_ref_canvas_full");
+      items.push({
         resourceId: CANVAS_SELECTION_REF_ID,
         label: t("prompt_ref_image", { index: 1 }),
         meta: canvasMeta,
         thumbnailSrc: canvasPreview?.thumbnailSrc,
         kind: "canvas",
-      },
-    ];
-    if (uiState?.refImagesEnabled) {
+      });
+    }
+    if (refImagesAllowed) {
       refImages.forEach((img, index) => {
         items.push({
           resourceId: img.id,
-          label: t("prompt_ref_image", { index: index + 2 }),
+          label: t("prompt_ref_image", { index: index + 1 + indexOffset }),
           meta: img.name,
           thumbnailSrc: img.url,
           sourceLayerId: img.layerId,
@@ -380,7 +574,9 @@ export function EditView({
       if (fullCanvasRefActive) {
         items.push({
           resourceId: FULL_CANVAS_REF_ID,
-          label: t("prompt_ref_image", { index: refImages.length + 2 }),
+          label: t("prompt_ref_image", {
+            index: refImages.length + 1 + indexOffset,
+          }),
           meta: t("label_full_canvas_ref"),
           thumbnailSrc: canvasPreview?.fullCanvasThumbnailSrc,
           kind: "canvas",
@@ -395,10 +591,60 @@ export function EditView({
     canvasPreview?.hasSelection,
     canvasPreview?.thumbnailSrc,
     fullCanvasRefActive,
+    indexOffset,
+    isCanvasAttached,
+    modelEditEnabled,
     refImages,
-    uiState?.refImagesEnabled,
+    refImagesAllowed,
     snapshot.settings.language,
   ]);
+
+  const attachCanvasAction = useMemo<PromptAttachCanvasAction | null>(() => {
+    if (
+      !modelEditEnabled ||
+      isCanvasAttached ||
+      snapshot.activeDocumentId == null
+    ) {
+      return null;
+    }
+    return {
+      label: hasSelection
+        ? t("prompt_ref_canvas_meta")
+        : t("prompt_ref_canvas_full"),
+      meta: `@${t("prompt_ref_image", { index: 1 })}`,
+      thumbnailSrc: canvasPreview?.thumbnailSrc,
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    canvasPreview?.thumbnailSrc,
+    hasSelection,
+    isCanvasAttached,
+    modelEditEnabled,
+    snapshot.activeDocumentId,
+    snapshot.settings.language,
+  ]);
+
+  const handleAttachCanvasFromMention =
+    useCallback((): PromptReferenceItem | null => {
+      if (!modelEditEnabled) return null;
+      handleAttachCanvas();
+      const canvasMeta = canvasPreview?.hasSelection
+        ? t("prompt_ref_canvas_meta")
+        : canvasPreview?.activeArtboardName || t("prompt_ref_canvas_full");
+      return {
+        resourceId: CANVAS_SELECTION_REF_ID,
+        label: t("prompt_ref_image", { index: 1 }),
+        meta: canvasMeta,
+        thumbnailSrc: canvasPreview?.thumbnailSrc,
+        kind: "canvas",
+      };
+    }, [
+      canvasPreview?.activeArtboardName,
+      canvasPreview?.hasSelection,
+      canvasPreview?.thumbnailSrc,
+      handleAttachCanvas,
+      modelEditEnabled,
+    ]);
 
   const loadDocumentLayers = useCallback(async (): Promise<
     PromptLayerSuggestionItem[]
@@ -424,6 +670,7 @@ export function EditView({
       layer: PromptLayerSuggestionItem,
     ): Promise<PromptReferenceItem | null> => {
       const current = refImagesRef.current;
+      const offset = isCanvasAttachedRef.current ? 1 : 0;
       const existingIdx = layer.isArtboard
         ? current.findIndex(
             (item) =>
@@ -438,7 +685,7 @@ export function EditView({
         const existing = current[existingIdx];
         return {
           resourceId: existing.id,
-          label: t("prompt_ref_image", { index: existingIdx + 2 }),
+          label: t("prompt_ref_image", { index: existingIdx + 1 + offset }),
           meta: existing.name,
           thumbnailSrc: existing.url,
           sourceLayerId: existing.layerId,
@@ -446,8 +693,8 @@ export function EditView({
           kind: "image",
         };
       }
-      const maxImages = effectiveMaxUserRefs;
-      if (!uiState?.refImagesEnabled || current.length >= maxImages) {
+      const maxAllowed = effectiveMaxUserRefs;
+      if (!uiState?.refImagesEnabled || current.length >= maxAllowed) {
         showToast(
           t("ref_limit_reached", { max: uiState?.maxRefImages ?? 0 }),
           "error",
@@ -480,11 +727,12 @@ export function EditView({
             layerId: layer.layerId,
           };
       const latest = refImagesRef.current;
-      const next = [...latest, created].slice(0, maxImages);
+      const next = [...latest, created].slice(0, maxAllowed);
       setRefImages(next);
+      const latestOffset = isCanvasAttachedRef.current ? 1 : 0;
       return {
         resourceId: created.id,
-        label: t("prompt_ref_image", { index: next.length + 1 }),
+        label: t("prompt_ref_image", { index: next.length + latestOffset }),
         meta: created.name,
         thumbnailSrc: created.url,
         sourceLayerId: created.layerId,
@@ -521,12 +769,12 @@ export function EditView({
 
   const promptOpt = usePromptOptimization({
     modelId,
-    isEditMode: true,
+    isEditMode: effectiveIsEditMode,
     controls,
     promptReferences,
     refImages,
-    refImagesEnabled: Boolean(uiState?.refImagesEnabled),
-    hasCanvasSelection: canvasPreview?.hasSelection,
+    refImagesEnabled: Boolean(modelEditEnabled && uiState?.refImagesEnabled),
+    hasCanvasSelection: Boolean(isCanvasAttached && canvasPreview?.hasSelection),
     includeFullCanvasRef: fullCanvasRefActive,
     includeVisualContext:
       snapshot.settings.promptOptimization.config.includeVisualContext,
@@ -535,7 +783,11 @@ export function EditView({
     onRequireConfigure: onRequirePromptOptSetup,
   });
 
-  const dispatchEditGenerate = useCallback(() => {
+  const showMaskControls =
+    effectiveDestination !== "new-artboard" &&
+    (isCanvasAttached || hasSelection);
+
+  const dispatchCreateRun = useCallback(() => {
     setQueuedFlash(true);
     if (queuedTimerRef.current !== null) {
       window.clearTimeout(queuedTimerRef.current);
@@ -544,7 +796,10 @@ export function EditView({
       queuedTimerRef.current = null;
       setQueuedFlash(false);
     }, 750);
-    const artboardRefs = uiState?.refImagesEnabled
+    const submitRefsEnabled = Boolean(
+      modelEditEnabled && uiState?.refImagesEnabled,
+    );
+    const artboardRefs = submitRefsEnabled
       ? refImages
           .map((img, index) =>
             img.artboardId != null
@@ -567,7 +822,7 @@ export function EditView({
             } => slot !== null,
           )
       : [];
-    const referenceImageMeta = uiState?.refImagesEnabled
+    const referenceImageMeta = submitRefsEnabled
       ? refImages.map((img) => ({
           ...(img.name ? { name: img.name } : {}),
           ...(img.layerId != null ? { layerId: img.layerId } : {}),
@@ -577,38 +832,39 @@ export function EditView({
             : {}),
         }))
       : [];
-    void rpc("edit.generate", {
+    const payload: CreateRunRpcArgs = {
       modelId,
       prompt,
-      referenceImages: uiState?.refImagesEnabled
+      attachCanvas: effectiveIsEditMode,
+      referenceImages: submitRefsEnabled
         ? refImages.map((img) => img.url)
         : [],
       ...(referenceImageMeta.length > 0 ? { referenceImageMeta } : {}),
       ...(artboardRefs.length > 0 ? { artboardRefs } : {}),
       controls,
-      maskMode,
-      feather,
+      maskMode: showMaskControls ? maskMode : "none",
+      feather: showMaskControls ? feather : 0,
+      followSelection: effectiveFollowSelection,
+      includeFullCanvasRef: effectiveIsEditMode ? fullCanvasRefActive : false,
       outputDestination: effectiveDestination,
-      outputAspectRatio:
-        outputRatio !== EDIT_RATIO_SAME ? outputRatio : undefined,
-      includeFullCanvasRef: Boolean(
-        includeFullCanvasRef &&
-          uiState?.refImagesEnabled &&
-          (uiState?.maxRefImages ?? 0) > 0 &&
-          refImages.length < (uiState?.maxRefImages ?? 0),
-      ),
-    });
+      outputAspectRatio: isExplicitRatio ? outputRatio : undefined,
+    };
+    void rpc("create.run", payload);
   }, [
     controls,
     effectiveDestination,
+    effectiveFollowSelection,
+    effectiveIsEditMode,
     feather,
-    includeFullCanvasRef,
+    fullCanvasRefActive,
+    isExplicitRatio,
     maskMode,
+    modelEditEnabled,
     modelId,
     outputRatio,
     prompt,
     refImages,
-    uiState?.maxRefImages,
+    showMaskControls,
     uiState?.refImagesEnabled,
   ]);
 
@@ -636,7 +892,7 @@ export function EditView({
         setPreflightBusy(false);
       }
     }
-    dispatchEditGenerate();
+    dispatchCreateRun();
   };
 
   const handleApplyPreflightOverrides = async (
@@ -660,7 +916,7 @@ export function EditView({
         return;
       }
       setPreflightBlock(null);
-      dispatchEditGenerate();
+      dispatchCreateRun();
     } catch (error) {
       showToast(
         error instanceof Error ? error.message : String(error),
@@ -680,6 +936,79 @@ export function EditView({
       (modelId.startsWith("comfyui:") || hasRunningComfyTask),
   );
 
+  const pinnedFirstSlot: PinnedFirstSlot | null = isCanvasAttached
+    ? {
+        id: CANVAS_SELECTION_REF_ID,
+        thumbnailSrc: canvasPreview?.thumbnailSrc,
+        badge: "1",
+        title: `@${t("prompt_ref_image", { index: 1 })} · ${
+          hasSelection
+            ? t("prompt_ref_canvas_meta")
+            : canvasPreview?.activeArtboardName || t("prompt_ref_canvas_full")
+        }${
+          canvasPreview
+            ? ` (${canvasPreview.width}×${canvasPreview.height})`
+            : ""
+        }`,
+        loadHdPreview: async () => {
+          const hd = await rpc<ActiveCanvasPreviewResult>("canvas.getPreview", {
+            maxEdge: 1400,
+          });
+          return hd?.thumbnailSrc ?? null;
+        },
+        ...(modelGenerateEnabled
+          ? {
+              onRemove: handleDetachCanvas,
+              removeLabel: hasSelection
+                ? t("ref_detach_selection_label")
+                : t("ref_detach_canvas_label"),
+            }
+          : {}),
+      }
+    : null;
+
+  const leadingCanvasAction: LeadingRefAction | null =
+    !isCanvasAttached && modelEditEnabled
+      ? {
+          label: hasSelection
+            ? t("ref_btn_selection_short")
+            : t("ref_btn_canvas_short"),
+          tooltip: hasSelection
+            ? t("ref_attach_selection_tip", {
+                ref: t("prompt_ref_image", { index: 1 }),
+              })
+            : t("ref_attach_canvas_tip", {
+                ref: t("prompt_ref_image", { index: 1 }),
+              }),
+          onClick: handleAttachCanvas,
+        }
+      : null;
+
+  const pinnedLastSlot: PinnedFirstSlot | null = fullCanvasRefActive
+    ? {
+        id: FULL_CANVAS_REF_ID,
+        thumbnailSrc: canvasPreview?.fullCanvasThumbnailSrc,
+        badge: String(refImages.length + 2),
+        title: `@${t("prompt_ref_image", { index: refImages.length + 2 })} · ${t("label_full_canvas_ref")}${
+          canvasPreview?.documentWidth && canvasPreview?.documentHeight
+            ? ` (${canvasPreview.documentWidth}×${canvasPreview.documentHeight})`
+            : ""
+        }`,
+        loadHdPreview: async () => {
+          const hd = await rpc<ActiveCanvasPreviewResult>("canvas.getPreview", {
+            maxEdge: 1400,
+            fullCanvasOnly: true,
+          });
+          return hd?.fullCanvasThumbnailSrc ?? null;
+        },
+      }
+    : null;
+
+  const firstRatioLabel =
+    !isCanvasAttached && hasSelection
+      ? t("btn_follow_selection")
+      : t("option_ratio_same");
+
   return (
     <div className="ps-shell">
       <div className="ps-scroll">
@@ -697,13 +1026,14 @@ export function EditView({
             )}
           </div>
 
-          {uiState?.refImagesEnabled && (
+          {showReferenceArea && (
             <ReferenceImagesView
-              images={refImages}
-              maxImages={uiState.maxRefImages}
-              indexOffset={1}
+              images={refImagesAllowed ? refImages : []}
+              maxImages={refImagesAllowed ? maxRefImages : 0}
+              indexOffset={indexOffset}
+              leadingAction={leadingCanvasAction}
               headerAction={
-                uiState.maxRefImages > 0 ? (
+                canShowFullCanvasToggle ? (
                   <PsCheckbox
                     className="ps-checkbox-compact"
                     checked={includeFullCanvasRef}
@@ -713,50 +1043,8 @@ export function EditView({
                   </PsCheckbox>
                 ) : null
               }
-              pinnedFirst={{
-                id: CANVAS_SELECTION_REF_ID,
-                thumbnailSrc: canvasPreview?.thumbnailSrc,
-                badge: "1",
-                title: `@${t("prompt_ref_image", { index: 1 })} · ${
-                  canvasPreview?.hasSelection
-                    ? t("prompt_ref_canvas_meta")
-                    : canvasPreview?.activeArtboardName ||
-                      t("prompt_ref_canvas_full")
-                }${
-                  canvasPreview
-                    ? ` (${canvasPreview.width}×${canvasPreview.height})`
-                    : ""
-                }`,
-                loadHdPreview: async () => {
-                  const hd = await rpc<ActiveCanvasPreviewResult>(
-                    "canvas.getPreview",
-                    { maxEdge: 1400 },
-                  );
-                  return hd?.thumbnailSrc ?? null;
-                },
-              }}
-              pinnedLast={
-                fullCanvasRefActive
-                  ? {
-                      id: FULL_CANVAS_REF_ID,
-                      thumbnailSrc: canvasPreview?.fullCanvasThumbnailSrc,
-                      badge: String(refImages.length + 2),
-                      title: `@${t("prompt_ref_image", { index: refImages.length + 2 })} · ${t("label_full_canvas_ref")}${
-                        canvasPreview?.documentWidth &&
-                        canvasPreview?.documentHeight
-                          ? ` (${canvasPreview.documentWidth}×${canvasPreview.documentHeight})`
-                          : ""
-                      }`,
-                      loadHdPreview: async () => {
-                        const hd = await rpc<ActiveCanvasPreviewResult>(
-                          "canvas.getPreview",
-                          { maxEdge: 1400, fullCanvasOnly: true },
-                        );
-                        return hd?.fullCanvasThumbnailSrc ?? null;
-                      },
-                    }
-                  : null
-              }
+              pinnedFirst={pinnedFirstSlot}
+              pinnedLast={pinnedLastSlot}
               active={active}
               previewId={previewRefId}
               onPreviewIdChange={setPreviewRefId}
@@ -779,8 +1067,12 @@ export function EditView({
                   : t("placeholder_prompt")
               }
               references={promptReferences}
+              mentionsEnabled={modelEditEnabled}
+              attachCanvasAction={attachCanvasAction}
+              onAttachCanvas={handleAttachCanvasFromMention}
               canImportLayers={Boolean(
-                uiState?.refImagesEnabled &&
+                modelEditEnabled &&
+                  uiState?.refImagesEnabled &&
                   refImages.length < effectiveMaxUserRefs,
               )}
               onLoadLayers={loadDocumentLayers}
@@ -812,14 +1104,14 @@ export function EditView({
             />
           )}
 
-          {uiState && uiState.supportedRatios.length > 0 && (
+          {ratioOptions.length > 0 && (
             <div className="ps-field">
               <span className="ps-label">{t("label_output_ratio")}</span>
               <PsSelect
                 value={outputRatio}
                 options={[
-                  { value: EDIT_RATIO_SAME, label: t("option_ratio_same") },
-                  ...uiState.supportedRatios.map((ratio) => ({
+                  { value: AUTO_RATIO, label: firstRatioLabel },
+                  ...ratioOptions.map((ratio) => ({
                     value: ratio,
                     label: ratio,
                   })),
@@ -827,6 +1119,22 @@ export function EditView({
                 onChange={(nextRatio) => {
                   setOutputRatio(nextRatio);
                   setDestOverride(null);
+                  if (!isCanvasAttached && nextRatio !== AUTO_RATIO) {
+                    const nextDest = resolveCreateOutputDestination({
+                      attachCanvas: false,
+                      selectedRatio: nextRatio,
+                      sourceWidth: canvasPreview?.width,
+                      sourceHeight: canvasPreview?.height,
+                      followSelection: false,
+                      hasSelection,
+                      manualOverride: null,
+                    });
+                    if (nextDest === "current") {
+                      void rpc("create.createRatioSelection", {
+                        ratio: nextRatio,
+                      });
+                    }
+                  }
                 }}
               />
             </div>
@@ -845,11 +1153,23 @@ export function EditView({
                 },
                 { value: "new-artboard", label: t("dest_new_artboard") },
               ]}
-              onChange={(value) => setDestOverride(value as OutputDestination)}
+              onChange={(value) => {
+                const nextDest = value as OutputDestination;
+                setDestOverride(nextDest);
+                if (
+                  !isCanvasAttached &&
+                  nextDest === "current" &&
+                  isExplicitRatio
+                ) {
+                  void rpc("create.createRatioSelection", {
+                    ratio: outputRatio,
+                  });
+                }
+              }}
             />
           </div>
 
-          {effectiveDestination !== "new-artboard" && (
+          {showMaskControls && (
             <>
               <div className="ps-field">
                 <span className="ps-label">{t("label_mask_mode")}</span>
@@ -867,7 +1187,7 @@ export function EditView({
                   onChange={(value) => {
                     const next = value as MaskMode;
                     setMaskMode(next);
-                    void rpc("edit.setMaskMode", { mode: next });
+                    void rpc("settings.setMaskMode", { mode: next });
                   }}
                 />
               </div>

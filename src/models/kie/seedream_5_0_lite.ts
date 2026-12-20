@@ -48,7 +48,7 @@ const model: Model = {
     feather: false,
     optimize_prompt: false,
     ref_images: true,
-    ref_images_generate: false,
+    ref_images_generate: true,
     maxRefImages: 13,
     maxRefImagesGenerate: 14,
     resolution: true,
@@ -68,9 +68,11 @@ const model: Model = {
     const { prompt, width, height, isEditMode, resolution } = options;
 
     const aspectRatio = findClosestRatio(width, height);
+    const imagesToUpload = collectInputImages(options, 14);
+    const hasImages = imagesToUpload.length > 0;
 
     const payload: Record<string, unknown> = {
-      model: isEditMode
+      model: hasImages
         ? "seedream/5-lite-image-to-image"
         : "seedream/5-lite-text-to-image",
       input: {
@@ -85,13 +87,10 @@ const model: Model = {
       },
     };
 
-    if (isEditMode) {
-      const imagesToUpload = collectInputImages(options, 14);
-      if (imagesToUpload.length > 0) {
-        payload._imagesToUpload = imagesToUpload;
-        payload._uploadTargetField = "image_urls";
-        (payload.input as Record<string, unknown>).image_urls = [];
-      }
+    if (hasImages) {
+      payload._imagesToUpload = imagesToUpload;
+      payload._uploadTargetField = "image_urls";
+      (payload.input as Record<string, unknown>).image_urls = [];
     }
 
     const imageCount = Array.isArray(payload._imagesToUpload)

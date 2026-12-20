@@ -21,6 +21,16 @@ export interface PinnedFirstSlot {
   badge: string;
   /** Optional lazy HD loader invoked when opening the lightbox on this slot. */
   loadHdPreview?: () => Promise<string | null>;
+  /** Optional remove/detach callback; omitted for edit-only models where Slot 1 is locked. */
+  onRemove?: () => void;
+  /** Accessible label for the detach button. */
+  removeLabel?: string;
+}
+
+export interface LeadingRefAction {
+  label: string;
+  tooltip: string;
+  onClick: () => void;
 }
 
 const IMAGE_EXT_RE = /\.(png|jpe?g|webp|bmp|gif|tiff?)$/i;
@@ -55,6 +65,7 @@ export function ReferenceImagesView({
   images,
   maxImages,
   indexOffset = 0,
+  leadingAction,
   pinnedFirst,
   pinnedLast,
   headerAction,
@@ -65,9 +76,11 @@ export function ReferenceImagesView({
 }: {
   images: ReferenceImageItem[];
   maxImages: number;
-  /** 1 in Edit mode (canvas selection occupies Image 1), 0 in Generate mode. */
+  /** 1 when active canvas/selection occupies Image 1, 0 otherwise. */
   indexOffset?: number;
-  /** Optional non-deletable Slot 1 tile (active canvas / selection in Edit mode). */
+  /** Optional compact Slot 1 action tile shown when canvas/selection is detached. */
+  leadingAction?: LeadingRefAction | null;
+  /** Optional Slot 1 tile (active canvas / selection when attached). */
   pinnedFirst?: PinnedFirstSlot | null;
   /** Optional non-deletable trailing tile (e.g. red-box full-canvas context reference). */
   pinnedLast?: PinnedFirstSlot | null;
@@ -221,6 +234,10 @@ export function ReferenceImagesView({
         showToast(t("toast_svg_ref_not_supported"), "error");
       }
       if (imageFiles.length === 0) return;
+      if (maxImages <= 0) {
+        showToast(t("toast_ref_not_supported"), "error");
+        return;
+      }
       const remaining = Math.max(0, effectiveMaxUserImages - images.length);
       if (remaining <= 0) {
         showToast(t("ref_limit_reached", { max: maxImages }), "error");
@@ -278,6 +295,10 @@ export function ReferenceImagesView({
   }, [active, appendImageFiles]);
 
   const addFromFiles = async () => {
+    if (maxImages <= 0) {
+      showToast(t("toast_ref_not_supported"), "error");
+      return;
+    }
     if (!canAdd) {
       showToast(t("ref_limit_reached", { max: maxImages }), "error");
       return;
@@ -375,28 +396,62 @@ export function ReferenceImagesView({
         onDragLeave={handleGridDragLeave}
         onDrop={handleGridDrop}
       >
+        {!pinnedFirst && leadingAction && (
+          <PsTooltip content={leadingAction.tooltip}>
+            <button
+              type="button"
+              className="ps-ref-add ps-ref-attach-btn"
+              aria-label={leadingAction.tooltip}
+              onClick={(e) => {
+                if (e.detail > 0) e.currentTarget.blur();
+                leadingAction.onClick();
+              }}
+            >
+              <Plus size={15} className="ps-ref-add-icon" />
+              <span className="ps-ref-add-label">{leadingAction.label}</span>
+            </button>
+          </PsTooltip>
+        )}
         {pinnedFirst && (
-          <div
-            className="ps-ref-item pinned"
-            title={pinnedFirst.title}
-            onClick={() => {
-              if (pinnedFirst.thumbnailSrc) setActivePreviewId(pinnedFirst.id);
-            }}
-          >
-            {pinnedFirst.thumbnailSrc ? (
-              <img
-                src={pinnedFirst.thumbnailSrc}
-                alt=""
-                className="ps-ref-thumb"
-                draggable={false}
-              />
-            ) : (
-              <div className="ps-ref-item-placeholder">
-                <Crop size={16} />
-              </div>
-            )}
-            <span className="ps-ref-index">{pinnedFirst.badge}</span>
-          </div>
+          <PsTooltip content={pinnedFirst.title}>
+            <div
+              className="ps-ref-item pinned"
+              aria-label={pinnedFirst.title}
+              onClick={() => {
+                if (pinnedFirst.thumbnailSrc) setActivePreviewId(pinnedFirst.id);
+              }}
+            >
+              {pinnedFirst.thumbnailSrc ? (
+                <img
+                  src={pinnedFirst.thumbnailSrc}
+                  alt=""
+                  className="ps-ref-thumb"
+                  draggable={false}
+                />
+              ) : (
+                <div className="ps-ref-item-placeholder">
+                  <Crop size={16} />
+                </div>
+              )}
+              <span className="ps-ref-index">{pinnedFirst.badge}</span>
+              {pinnedFirst.onRemove && (
+                <button
+                  type="button"
+                  className="ps-ref-remove"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (activePreviewId === pinnedFirst.id) {
+                      setActivePreviewId(null);
+                    }
+                    pinnedFirst.onRemove?.();
+                  }}
+                  aria-label={pinnedFirst.removeLabel ?? t("btn_delete")}
+                >
+                  <X size={11} />
+                </button>
+              )}
+            </div>
+          </PsTooltip>
         )}
         {images.map((item, index) => {
           const displayNum = index + 1 + indexOffset;
@@ -454,39 +509,43 @@ export function ReferenceImagesView({
           );
         })}
         {pinnedLast && (
-          <div
-            className="ps-ref-item pinned pinned-context"
-            title={pinnedLast.title}
-            onClick={() => {
-              if (pinnedLast.thumbnailSrc) setActivePreviewId(pinnedLast.id);
-            }}
-          >
-            {pinnedLast.thumbnailSrc ? (
-              <img
-                src={pinnedLast.thumbnailSrc}
-                alt=""
-                className="ps-ref-thumb"
-                draggable={false}
-              />
-            ) : (
-              <div className="ps-ref-item-placeholder">
-                <Crop size={16} />
-              </div>
-            )}
-            <span className="ps-ref-index">{pinnedLast.badge}</span>
-          </div>
+          <PsTooltip content={pinnedLast.title}>
+            <div
+              className="ps-ref-item pinned pinned-context"
+              aria-label={pinnedLast.title}
+              onClick={() => {
+                if (pinnedLast.thumbnailSrc) setActivePreviewId(pinnedLast.id);
+              }}
+            >
+              {pinnedLast.thumbnailSrc ? (
+                <img
+                  src={pinnedLast.thumbnailSrc}
+                  alt=""
+                  className="ps-ref-thumb"
+                  draggable={false}
+                />
+              ) : (
+                <div className="ps-ref-item-placeholder">
+                  <Crop size={16} />
+                </div>
+              )}
+              <span className="ps-ref-index">{pinnedLast.badge}</span>
+            </div>
+          </PsTooltip>
         )}
         {canAdd && (
           <PsTooltip content={t("ref_add_from_files")}>
             <button
               type="button"
               className="ps-ref-add"
+              aria-label={t("ref_add_from_files")}
               onClick={(e) => {
                 if (e.detail > 0) e.currentTarget.blur();
                 void addFromFiles();
               }}
             >
-              <Plus size={18} />
+              <Plus size={15} className="ps-ref-add-icon" />
+              <span className="ps-ref-add-label">{t("ref_btn_add_short")}</span>
             </button>
           </PsTooltip>
         )}

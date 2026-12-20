@@ -30,11 +30,11 @@ import { ModelManager } from "./model-manager";
 import {
   getComfyUiConfig,
   getComfyUiToken,
-  getDefaultEditModel,
+  getDefaultModel,
   isProviderEnabled,
   saveComfyUiConfig,
   saveComfyUiToken,
-  setDefaultEditModel,
+  setDefaultModel,
   setHiddenModels,
   setProviderEnabled,
 } from "../../infrastructure/storage";
@@ -102,13 +102,8 @@ describe("ModelManager.sortModels", () => {
 });
 
 describe("ModelManager provider availability", () => {
-  it("defaults both tabs to the KIE GPT Image 2.6 model", () => {
-    expect(ModelManager.getDefaultModelForTab("edit")?.id).toBe(
-      "kie-gpt-image-2-6",
-    );
-    expect(ModelManager.getDefaultModelForTab("generate")?.id).toBe(
-      "kie-gpt-image-2-6",
-    );
+  it("defaults to the KIE GPT Image 2.6 model", () => {
+    expect(ModelManager.getDefaultModel()?.id).toBe("kie-gpt-image-2-6");
   });
 
   it("hides superseded legacy versions by default and resets stale local hidden_models once", () => {
@@ -178,8 +173,8 @@ describe("ModelManager provider availability", () => {
   it("falls back to an active visible model when stored default references an unknown or retired id", () => {
     const staleId = "retired-nonexistent-model";
     expect(ModelManager.getModel(staleId)).toBeUndefined();
-    setDefaultEditModel(staleId);
-    const fallback = ModelManager.getDefaultModelForTab("edit");
+    setDefaultModel(staleId);
+    const fallback = ModelManager.getDefaultModel();
     expect(fallback).toBeDefined();
     expect(fallback?.id).toBe(ModelManager.getVisibleModels()[0]?.id);
     expect(fallback?.id).not.toBe(staleId);
@@ -208,17 +203,17 @@ describe("ModelManager provider availability", () => {
 
   it("falls back from a disabled provider, blocks stale model ids, and restores preference on re-enable", () => {
     setProviderEnabled("modelscope", true);
-    setDefaultEditModel("modelscope-firered-image-edit-1-1");
-    expect(getDefaultEditModel()).toBe("modelscope-z-image-turbo");
+    setDefaultModel("modelscope-firered-image-edit-1-1");
+    expect(getDefaultModel()).toBe("modelscope-z-image-turbo");
 
     setProviderEnabled("fal", true);
-    setDefaultEditModel("fal-z-image-turbo");
+    setDefaultModel("fal-z-image-turbo");
 
     setProviderEnabled("fal", false);
     setProviderEnabled("modelscope", false);
     ModelManager.handleProviderAvailabilityChange();
 
-    expect(ModelManager.getDefaultModelForTab("edit")?.id).not.toContain("fal");
+    expect(ModelManager.getDefaultModel()?.id).not.toContain("fal");
     expect(
       ModelManager.getModel("modelscope-firered-image-edit-1-1"),
     ).toBeUndefined();
@@ -226,9 +221,7 @@ describe("ModelManager provider availability", () => {
 
     setProviderEnabled("fal", true);
     ModelManager.handleProviderAvailabilityChange();
-    expect(ModelManager.getDefaultModelForTab("edit")?.id).toBe(
-      "fal-z-image-turbo",
-    );
+    expect(ModelManager.getDefaultModel()?.id).toBe("fal-z-image-turbo");
   });
 });
 

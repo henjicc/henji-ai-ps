@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ChevronDown, ChevronRight, RefreshCw } from "lucide-react";
-import type { EditControls } from "../../features/edit/use-cases/run-edit-generation";
 import type { ModelUiControlValue } from "../../core/types";
 import type {
+  CreateControls,
   LayerListResult,
   ResolvedModelUiState,
   ResolvedUiControl,
@@ -237,8 +237,8 @@ export function ModelControlsView({
   onChange,
 }: {
   uiState: ResolvedModelUiState;
-  controls: EditControls;
-  onChange: (patch: Partial<EditControls>) => void;
+  controls: CreateControls;
+  onChange: (patch: Partial<CreateControls>) => void;
 }) {
   const [open, setOpen] = useState(false);
   const caps = uiState.capabilities;
@@ -318,7 +318,7 @@ export function ModelControlsView({
               label: r === "auto" ? t("option_background_auto") : r,
             }))}
             onChange={(v) =>
-              onChange({ resolution: v as EditControls["resolution"] })
+              onChange({ resolution: v as CreateControls["resolution"] })
             }
           />
         </div>

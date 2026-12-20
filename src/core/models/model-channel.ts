@@ -29,21 +29,59 @@ export interface ReferenceImageValidation {
   excess: number;
 }
 
+function channelSupportsImageInputs(
+  model: Model,
+  channel: ModelChannel,
+  isEditMode: boolean,
+): boolean {
+  const merged: ModelCapabilities = {
+    ...model.capabilities,
+    ...channel.capabilities,
+  };
+  if (isEditMode) {
+    return merged.edit !== false;
+  }
+  const refGen =
+    merged.ref_images_generate !== undefined
+      ? merged.ref_images_generate
+      : merged.ref_images;
+  const maxRef = merged.maxRefImagesGenerate ?? merged.maxRefImages ?? 8;
+  return Boolean(refGen) && maxRef > 0;
+}
+
 export function getAvailableModelChannels(
   model: Model,
   isEditMode: boolean,
+  hasImageInputs = isEditMode,
 ): ModelChannel[] {
-  return (model.channels || []).filter(
-    (channel) => !isEditMode || channel.capabilities?.edit !== false,
-  );
+  const channels = model.channels || [];
+  if (isEditMode) {
+    return channels.filter((channel) =>
+      channelSupportsImageInputs(model, channel, true),
+    );
+  }
+  if (hasImageInputs) {
+    const imageCapable = channels.filter((channel) =>
+      channelSupportsImageInputs(model, channel, false),
+    );
+    if (imageCapable.length > 0) {
+      return imageCapable;
+    }
+  }
+  return channels;
 }
 
 export function getEffectiveModelSettings(
   model: Model,
   channelId?: string,
   isEditMode = false,
+  hasImageInputs = isEditMode,
 ): EffectiveModelSettings {
-  const availableChannels = getAvailableModelChannels(model, isEditMode);
+  const availableChannels = getAvailableModelChannels(
+    model,
+    isEditMode,
+    hasImageInputs,
+  );
   const channel =
     availableChannels.find((item) => item.id === channelId) ||
     availableChannels.find((item) => item.id === model.defaultChannel) ||
@@ -126,8 +164,13 @@ export function validateReferenceImageCount(
   isEditMode: boolean,
   channelId?: string,
 ): ReferenceImageValidation {
-  const settings = getEffectiveModelSettings(model, channelId, isEditMode);
   const count = Math.max(0, referenceCount);
+  const settings = getEffectiveModelSettings(
+    model,
+    channelId,
+    isEditMode,
+    isEditMode || count > 0,
+  );
   const maxAllowed = settings.maxRefImages;
   const excess = Math.max(0, count - maxAllowed);
   return {

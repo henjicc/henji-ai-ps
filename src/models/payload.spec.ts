@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import kieNanoBanana2 from "./kie/nano_banana_2";
 import kieNanoBanana2Lite from "./kie/nano_banana_2_lite";
+import kieGptImage2 from "./kie/gpt_image_2";
 import kieSeedream50Pro from "./kie/seedream_5_0_pro";
 import kieSeedream50Lite from "./kie/seedream_5_0_lite";
 import kieGrokImagine20 from "./kie/grok_imagine_2_0";
@@ -99,6 +100,36 @@ describe("KIE Seedream 5.0 Pro createPayload", () => {
       "R8",
     ]);
     expect(editPayload._uploadTargetField).toBe("image_urls");
+
+    // External reference images in detached generate mode also route to image-to-image.
+    const refGenPayload = kieSeedream50Pro.createPayload(
+      base({ isEditMode: false, referenceImages: ["R1", "R2"] }),
+    );
+    expect(refGenPayload.model).toBe("seedream/5-pro-image-to-image");
+    expect(refGenPayload._imagesToUpload).toEqual(["R1", "R2"]);
+    expect(refGenPayload._uploadTargetField).toBe("image_urls");
+    expect(kieSeedream50Pro.capabilities.ref_images_generate).toBe(true);
+    expect(kieSeedream50Pro.capabilities.maxRefImagesGenerate).toBe(10);
+  });
+});
+
+describe("KIE GPT Image 2 & Seedream 5.0 Lite external reference generation", () => {
+  it("preserves external reference images when isEditMode is false", () => {
+    expect(kieGptImage2.capabilities.ref_images_generate).toBe(true);
+    expect(kieGptImage2.capabilities.maxRefImagesGenerate).toBe(16);
+    const gptPayload = kieGptImage2.createPayload(
+      base({ isEditMode: false, referenceImages: ["R1"] }),
+    );
+    expect(gptPayload._imagesToUpload).toEqual(["R1"]);
+
+    expect(kieSeedream50Lite.capabilities.ref_images_generate).toBe(true);
+    expect(kieSeedream50Lite.capabilities.maxRefImagesGenerate).toBe(14);
+    const litePayload = kieSeedream50Lite.createPayload(
+      base({ isEditMode: false, referenceImages: ["R1"] }),
+    );
+    expect(litePayload.model).toBe("seedream/5-lite-image-to-image");
+    expect(litePayload._imagesToUpload).toEqual(["R1"]);
+    expect(litePayload._uploadTargetField).toBe("image_urls");
   });
 });
 

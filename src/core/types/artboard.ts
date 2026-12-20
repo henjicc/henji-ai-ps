@@ -108,49 +108,72 @@ export function isCrossAspectRatio(
   return relDiff > 0.05;
 }
 
-/**
- * Smart default output destination for Edit tab:
- * - User manual choice always wins (including selecting "new-artboard" while a
- *   local selection marquee is active for local extraction).
- * - Otherwise cross-aspect-ratio defaults to "new-artboard", while same-ratio
- *   defaults to "current".
- */
-export function resolveEditOutputDestination(options: {
+export interface ResolveCreateOutputDestinationOptions {
+  attachCanvas: boolean;
   selectedRatio?: string | null;
   sourceWidth?: number | null;
   sourceHeight?: number | null;
+  followSelection?: boolean;
+  hasSelection?: boolean;
   manualOverride?: OutputDestination | null;
-}): OutputDestination {
-  if (options.manualOverride === "current" || options.manualOverride === "new-artboard") {
-    return options.manualOverride;
-  }
-  return isCrossAspectRatio(
-    options.selectedRatio,
-    options.sourceWidth,
-    options.sourceHeight,
-  )
-    ? "new-artboard"
-    : "current";
 }
 
 /**
- * Smart default output destination for Generate tab:
+ * Unified smart default output destination for the merged Create panel:
  * - User manual choice always wins.
- * - "follow" (follow selection/canvas) defaults to "current".
- * - Explicit aspect ratio without local selection defaults to "new-artboard".
+ * - `attachCanvas === true`: same/auto ratio defaults to `"current"`, explicit
+ *   cross-ratio defaults to `"new-artboard"`.
+ * - `attachCanvas === false`: `followSelection`, or an active selection whose
+ *   aspect ratio isn't overridden by a mismatched fixed ratio, defaults to
+ *   `"current"`; an explicit ratio without a selection (or mismatching the
+ *   selection) defaults to `"new-artboard"`; otherwise `"current"`.
  */
-export function resolveGenerateOutputDestination(options: {
-  followSelection: boolean;
-  hasSelection?: boolean;
-  manualOverride?: OutputDestination | null;
-}): OutputDestination {
-  if (options.manualOverride === "current" || options.manualOverride === "new-artboard") {
+export function resolveCreateOutputDestination(
+  options: ResolveCreateOutputDestinationOptions,
+): OutputDestination {
+  if (
+    options.manualOverride === "current" ||
+    options.manualOverride === "new-artboard"
+  ) {
     return options.manualOverride;
   }
-  if (options.followSelection || options.hasSelection) {
+  if (options.attachCanvas) {
+    return isCrossAspectRatio(
+      options.selectedRatio,
+      options.sourceWidth,
+      options.sourceHeight,
+    )
+      ? "new-artboard"
+      : "current";
+  }
+  if (options.followSelection) {
     return "current";
   }
-  return "new-artboard";
+  const hasExplicitRatio = parseAspectRatioValue(options.selectedRatio) !== null;
+  if (!hasExplicitRatio) {
+    return "current";
+  }
+  if (!options.hasSelection) {
+    return "new-artboard";
+  }
+  const hasSourceDims =
+    typeof options.sourceWidth === "number" &&
+    typeof options.sourceHeight === "number" &&
+    Number.isFinite(options.sourceWidth) &&
+    Number.isFinite(options.sourceHeight) &&
+    options.sourceWidth > 0 &&
+    options.sourceHeight > 0;
+  if (
+    hasSourceDims &&
+    isCrossAspectRatio(
+      options.selectedRatio,
+      options.sourceWidth,
+      options.sourceHeight,
+    )
+  ) {
+    return "new-artboard";
+  }
+  return "current";
 }
 
 /**

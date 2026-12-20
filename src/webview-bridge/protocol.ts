@@ -23,11 +23,13 @@ import type {
   DocumentLayerWithThumbnail,
 } from "../photoshop/queries/thumbnails";
 import type { TaskStatus, TabType } from "../store/task-store";
-import type { EditControls } from "../features/edit/use-cases/run-edit-generation";
+import type { CreateControls } from "../features/create/use-cases/run-create-generation";
 import type {
   ArtboardDocumentContext,
   OutputDestination,
 } from "../core/types/artboard";
+
+export type { CreateControls, MaskMode };
 
 export type PanelId = "ai-gen-panel";
 
@@ -55,6 +57,10 @@ export interface SerializedModelSummary {
   defaultHidden?: boolean;
   editEnabled: boolean;
   generateEnabled: boolean;
+  refImagesEnabled: boolean;
+  refImagesGenerateEnabled: boolean;
+  maxRefImages: number;
+  maxRefImagesGenerate: number;
   promptOptional: boolean;
   hasChannels: boolean;
 }
@@ -129,6 +135,7 @@ export interface SerializedTask {
   documentId: number;
   documentName: string;
   tabType: TabType;
+  attachCanvas?: boolean;
   modelId: string;
   prompt: string;
   status: TaskStatus;
@@ -226,9 +233,8 @@ export interface HostSettingsSnapshot {
   taskHistoryRetentionHours: number;
   taskHistoryCacheLimitMb: number;
   ratioPresets: string[];
-  editMaskMode: MaskMode;
-  defaultEditModelId: string;
-  defaultGenModelId: string;
+  maskMode: MaskMode;
+  defaultModelId: string | null;
   eraseModelId: string | null;
   comfyConfig: {
     enabled: boolean;
@@ -270,8 +276,7 @@ export interface HostSnapshot {
   settings: HostSettingsSnapshot;
   providers: SerializedProviderInfo[];
   allModels: SerializedModelSummary[];
-  visibleEditModels: SerializedModelSummary[];
-  visibleGenModels: SerializedModelSummary[];
+  visibleModels: SerializedModelSummary[];
   tasks: SerializedTask[];
   activeDocumentId: number | null;
   canvasRevision: number;
@@ -309,10 +314,11 @@ export interface SerializedTaskReferenceImage extends TaskReferenceImageMeta {
 
 export interface ApplyTaskParamsPayload {
   seq: number;
-  tabType: "edit" | "generate";
+  tabType: "create";
+  attachCanvas: boolean;
   modelId: string;
   prompt: string;
-  controls: EditControls;
+  controls: CreateControls;
   maskMode?: MaskMode;
   feather?: number;
   outputAspectRatio?: string;
@@ -350,37 +356,33 @@ export interface CrossArtboardRefSlot {
   artboardDocumentId?: number;
 }
 
-export interface EditGenerateRpcArgs {
+export interface CreateRunRpcArgs {
   modelId: string;
   prompt: string;
+  attachCanvas: boolean;
   referenceImages: string[];
   referenceImageMeta?: TaskReferenceImageMeta[];
   artboardRefs?: CrossArtboardRefSlot[];
-  controls: EditControls;
-  maskMode: MaskMode;
-  feather: number;
+  controls: CreateControls;
+  maskMode?: MaskMode;
+  feather?: number;
+  followSelection?: boolean;
   includeFullCanvasRef?: boolean;
-  outputDestination?: OutputDestination;
-  outputAspectRatio?: string;
-}
-
-export interface GenerateRpcArgs {
-  modelId: string;
-  prompt: string;
-  referenceImages: string[];
-  referenceImageMeta?: TaskReferenceImageMeta[];
-  artboardRefs?: CrossArtboardRefSlot[];
-  controls: EditControls;
-  followSelection: boolean;
   outputDestination?: OutputDestination;
   outputAspectRatio?: string;
 }
 
 export type ArtboardContextResult = ArtboardDocumentContext;
 
+export interface InitModelControlsArgs {
+  modelId: string;
+  isEditMode: boolean;
+  hasImageInputs?: boolean;
+}
+
 export interface ResolveModelUiArgs {
   modelId: string;
-  controls: EditControls;
+  controls: CreateControls;
   isEditMode: boolean;
   hasImageInputs: boolean;
   refImageCount?: number;
@@ -474,7 +476,7 @@ export interface OptimizePromptRpcArgs {
   prompt: string;
   isEditMode: boolean;
   isLayerDecomposition?: boolean;
-  controls?: EditControls;
+  controls?: CreateControls;
   referenceLabels: string[];
   referenceImages?: string[];
   hasCanvasSelection?: boolean;

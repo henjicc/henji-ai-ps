@@ -188,7 +188,12 @@ export async function resolveEffectiveRatios(
   isEditMode: boolean,
   hasImageInputs: boolean,
 ): Promise<string[] | undefined> {
-  const settings = getEffectiveModelSettings(model, controls.channel, isEditMode);
+  const settings = getEffectiveModelSettings(
+    model,
+    controls.channel,
+    isEditMode,
+    hasImageInputs,
+  );
   if (!model.resolveSupportedRatios) {
     return settings.supportedRatios;
   }
@@ -246,10 +251,13 @@ export async function runGeneration(
     input.outputAspectRatio,
   );
   const controls = input.controls || {};
+  const refImages = input.referenceImages || [];
+  const hasImageInputs = isEditMode || refImages.length > 0;
   const settings = getEffectiveModelSettings(
     model,
     controls.channel,
     isEditMode,
+    hasImageInputs,
   );
   const caps = settings.capabilities;
   const providerKey = model.providerId || model.provider;
@@ -263,7 +271,6 @@ export async function runGeneration(
     throw new Error(t("error_no_prompt"));
   }
 
-  const refImages = input.referenceImages || [];
   const refValidation = validateReferenceImageCount(
     model,
     refImages.length,
@@ -917,6 +924,7 @@ async function runComfyUiGeneration(
     model,
     controls.channel,
     isEditMode,
+    isEditMode || refImages.length > 0,
   );
   if (
     isEditMode &&

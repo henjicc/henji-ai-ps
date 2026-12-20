@@ -63,5 +63,21 @@ describe("Grsai model channels", () => {
       getEffectiveModelSettings(apimartGrokImagine20, undefined, true).channel
         ?.id,
     ).toBe("official");
+
+    // Detached generation WITH external image inputs also filters out maxImages: 0 channels.
+    expect(
+      getAvailableModelChannels(apimartGrokImagine20, false, true).map(
+        (ch) => ch.id,
+      ),
+    ).toEqual(["official"]);
+    const withRefs = getEffectiveModelSettings(
+      apimartGrokImagine20,
+      "standard",
+      false,
+      true,
+    );
+    expect(withRefs.channel?.id).toBe("official");
+    expect(withRefs.refImagesEnabled).toBe(true);
+    expect(withRefs.maxRefImages).toBe(3);
   });
 });

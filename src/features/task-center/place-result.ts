@@ -81,7 +81,7 @@ function resolveArtboardBaseName(task: Task): string {
   if (cleanPrompt) {
     return cleanPrompt.length > 20 ? cleanPrompt.slice(0, 20) : cleanPrompt;
   }
-  return task.tabType === "edit"
+  return task.attachCanvas
     ? t("artboard_default_edit")
     : t("artboard_default_gen");
 }
@@ -117,10 +117,9 @@ const inFlightComfyPlacements = new Map<
 >();
 
 function placementRequestKey(task: Task, url: string): string {
-  const settingsKey =
-    task.tabType === "edit"
-      ? placementSettingsKey(getCurrentPlacementSettings())
-      : "";
+  const settingsKey = task.attachCanvas
+    ? placementSettingsKey(getCurrentPlacementSettings())
+    : "";
   return `${url}\u0000${settingsKey}`;
 }
 
@@ -686,8 +685,9 @@ async function executeComfyResultPlacement(
     };
   }
 
-  const currentSettings =
-    task.tabType === "edit" ? getCurrentPlacementSettings() : null;
+  const currentSettings = task.attachCanvas
+    ? getCurrentPlacementSettings()
+    : null;
   const currentSettingsKey = currentSettings
     ? placementSettingsKey(currentSettings)
     : null;
@@ -740,7 +740,7 @@ async function executeComfyResultPlacement(
     : null;
   const alignBounds = fullCropPlan?.cropBounds ?? task.selectionBounds;
   const canPostProcess = Boolean(
-    task.tabType === "edit" &&
+    task.attachCanvas &&
       registrationReference &&
       alignBounds &&
       currentSettings &&
@@ -988,7 +988,7 @@ async function executeComfyResultPlacement(
     clearPendingPlacement: true,
     lastPlacementSettingsKey: currentSettingsKey,
     ...(!shouldDeferRegionPlacement &&
-    task.tabType === "edit" &&
+    task.attachCanvas &&
     (task.registrationStatus !== null || task.registrationResult !== null)
       ? { registrationStatus: null, registrationResult: null }
       : {}),
@@ -1116,8 +1116,9 @@ async function executeResultPlacement(
 
   const layerId = task.lastPlacedLayerId;
   const stillExists = layerId ? layerExists(layerId, task.documentId) : false;
-  const currentSettings =
-    task.tabType === "edit" ? getCurrentPlacementSettings() : null;
+  const currentSettings = task.attachCanvas
+    ? getCurrentPlacementSettings()
+    : null;
   const currentSettingsKey = currentSettings
     ? placementSettingsKey(currentSettings)
     : null;
@@ -1199,7 +1200,7 @@ async function executeResultPlacement(
     task.maskMode === "auto" ? "selection" : task.maskMode;
   const automaticMaskEnabled = task.maskMode === "auto";
   const shouldPostProcess = Boolean(
-    task.tabType === "edit" &&
+    task.attachCanvas &&
       task.registrationReference &&
       task.selectionBounds &&
       currentSettings &&
@@ -1210,7 +1211,7 @@ async function executeResultPlacement(
     shouldPostProcess && currentSettings?.autoAlignmentEnabled,
   );
   if (
-    task.tabType === "edit" &&
+    task.attachCanvas &&
     !shouldPostProcess &&
     currentSettings &&
     (currentSettings.autoAlignmentEnabled ||
@@ -1360,7 +1361,7 @@ async function executeResultPlacement(
     clearPendingPlacement: true,
     lastPlacementSettingsKey: currentSettingsKey,
     ...(!shouldAutoAlign &&
-    task.tabType === "edit" &&
+    task.attachCanvas &&
     (task.registrationStatus !== null || task.registrationResult !== null)
       ? { registrationStatus: null, registrationResult: null }
       : {}),

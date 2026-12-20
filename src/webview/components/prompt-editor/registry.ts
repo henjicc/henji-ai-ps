@@ -1,4 +1,5 @@
 import type {
+  PromptAttachCanvasAction,
   PromptLayerSuggestionItem,
   PromptReferenceItem,
 } from "./types";
@@ -11,6 +12,9 @@ export class PromptReferenceRegistry {
   private version = 0;
   private listeners = new Set<Listener>();
 
+  mentionsEnabled = true;
+  attachCanvasAction?: PromptAttachCanvasAction | null;
+  onAttachCanvas?: () => PromptReferenceItem | null;
   canImportLayers = false;
   loadLayers?: () => Promise<PromptLayerSuggestionItem[]>;
   importLayer?: (

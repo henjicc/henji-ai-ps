@@ -13,6 +13,7 @@ import {
 } from "../../core/prompt-optimization";
 import { sanitizeLogValue } from "../ai-sdk/logger";
 import { resolveProviderPortalUrl } from "../ai-sdk/provider-portal-url";
+import type { MaskMode } from "../../photoshop/commands/layer";
 
 // Runtime shapes for uxp.storage.{secureStorage,localStorage}. The bundled UXP
 // types model these on separate modules/globals, so we narrow via a cast while
@@ -319,27 +320,15 @@ function getMigratedDefaultModel(storageKey: string): string {
   return replacement;
 }
 
-export function getDefaultEditModel(): string {
-  return getMigratedDefaultModel("default_edit_model");
+export function getDefaultModel(): string {
+  return getMigratedDefaultModel("default_model");
 }
 
-export function setDefaultEditModel(id: string | null): void {
+export function setDefaultModel(id: string | null): void {
   if (id) {
-    local().setItem("default_edit_model", id);
+    local().setItem("default_model", id);
   } else {
-    local().removeItem("default_edit_model");
-  }
-}
-
-export function getDefaultGenModel(): string {
-  return getMigratedDefaultModel("default_gen_model");
-}
-
-export function setDefaultGenModel(id: string | null): void {
-  if (id) {
-    local().setItem("default_gen_model", id);
-  } else {
-    local().removeItem("default_gen_model");
+    local().removeItem("default_model");
   }
 }
 
@@ -354,12 +343,25 @@ export function saveToolParams(
   local().setItem(`tool_params_${toolId}`, JSON.stringify(params));
 }
 
-export function getEditMaskMode(): string {
-  return local().getItem("edit_mask_mode") || "selection";
+const VALID_MASK_MODES = new Set<MaskMode>([
+  "auto",
+  "selection",
+  "hidden",
+  "none",
+]);
+
+export function getMaskMode(): MaskMode {
+  const saved = local().getItem("create_mask_mode");
+  return saved && VALID_MASK_MODES.has(saved as MaskMode)
+    ? (saved as MaskMode)
+    : "selection";
 }
 
-export function setEditMaskMode(mode: string): void {
-  local().setItem("edit_mask_mode", mode);
+export function setMaskMode(mode: MaskMode | string): void {
+  const normalized: MaskMode = VALID_MASK_MODES.has(mode as MaskMode)
+    ? (mode as MaskMode)
+    : "selection";
+  local().setItem("create_mask_mode", normalized);
 }
 
 export function getAutoAlignmentEnabled(): boolean {

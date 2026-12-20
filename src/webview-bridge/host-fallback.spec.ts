@@ -582,7 +582,8 @@ describe("UXP native WebView host fallback & retry", () => {
           documentName: "Poster.psd",
           documentWidth: 1000,
           documentHeight: 800,
-          tabType: "edit",
+          tabType: "create",
+          attachCanvas: true,
           modelId: firstModel.id,
           prompt: "change hat color",
           generationOptions: { resolution: "2K" },
@@ -660,7 +661,8 @@ describe("UXP native WebView host fallback & retry", () => {
           Boolean(m && typeof m === "object" && (m as { kind?: string }).kind === "apply-task-params"),
       );
       expect(applyMsg?.payload).toMatchObject({
-        tabType: "edit",
+        tabType: "create",
+        attachCanvas: true,
         modelId: firstModel.id,
         prompt: "change hat color",
         outputAspectRatio: "16:9",

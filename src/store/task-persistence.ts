@@ -29,11 +29,11 @@ import {
   getTaskHistoryCacheLimitMb,
 } from "../infrastructure/storage";
 
-export const HISTORY_FOLDER_NAME = "task-history-v2";
-const LEGACY_HISTORY_FOLDER_NAME = "task-history-v1";
+export const HISTORY_FOLDER_NAME = "task-history-v3";
+const LEGACY_HISTORY_FOLDER_NAMES = ["task-history-v1", "task-history-v2"];
 const HISTORY_INDEX_NAME = "history.json";
 const HISTORY_BACKUP_NAME = "history.backup.json";
-const HISTORY_SCHEMA_VERSION = 2;
+const HISTORY_SCHEMA_VERSION = 3;
 const PERSIST_DEBOUNCE_MS = 300;
 
 type RestoreState = "loading" | "ready" | "failed";
@@ -255,12 +255,14 @@ async function findEntry(
 async function cleanupLegacyDevHistoryFolder(): Promise<void> {
   try {
     const dataFolder = await fileSystem().getDataFolder();
-    const entry = await findEntry(dataFolder, LEGACY_HISTORY_FOLDER_NAME);
-    if (!entry) return;
-    if (entry.isFolder) {
-      await deleteFolderRecursively(entry as RuntimeFolder);
-    } else {
-      await entry.delete();
+    for (const legacyName of LEGACY_HISTORY_FOLDER_NAMES) {
+      const entry = await findEntry(dataFolder, legacyName);
+      if (!entry) continue;
+      if (entry.isFolder) {
+        await deleteFolderRecursively(entry as RuntimeFolder);
+      } else {
+        await entry.delete();
+      }
     }
   } catch (error) {
     if (!isNotFoundError(error)) {
@@ -1679,6 +1681,9 @@ export async function loadPersistedTaskHistory(
           !persisted.results.every(
             (result) => result && typeof result.originalUrl === "string",
           ) ||
+          !["create", "erase", "upscale", "layer-decomposition"].includes(
+            persisted.task.tabType,
+          ) ||
           !["running", "completed", "failed", "cancelled"].includes(
             persisted.task.status,
           ) ||
@@ -1762,6 +1767,9 @@ export async function loadPersistedTaskHistory(
         }
         restored[persisted.task.taskId] = {
           ...persisted.task,
+          ...(typeof persisted.task.attachCanvas === "boolean"
+            ? { attachCanvas: persisted.task.attachCanvas }
+            : { attachCanvas: undefined }),
           originalSelectionBounds: isValidSelectionBounds(
             persisted.task.originalSelectionBounds,
           )

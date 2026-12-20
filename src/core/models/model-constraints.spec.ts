@@ -175,5 +175,10 @@ describe("model constraints and reference limits", () => {
     expect(ext.maxRefImages).toBe(0);
     expect(official.refImagesEnabled).toBe(true);
     expect(official.maxRefImages).toBeGreaterThan(0);
+    expect(validateReferenceImageCount(grok, 1, false, "standard")).toMatchObject({
+      valid: true,
+      enabled: true,
+      maxAllowed: 3,
+    });
   });
 });

@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Save, Trash2 } from "lucide-react";
 import type { SaveTarget, ToolParamDef } from "../../core/types/tool";
-import type { EditControls } from "../../features/edit/use-cases/run-edit-generation";
 import type { UpscaleDestination } from "../../photoshop/commands/upscale-result";
 import type {
   ArtboardContextResult,
+  CreateControls,
   HostSnapshot,
   ResolvedModelPriceEstimate,
   SerializedUpscaleParam,
@@ -33,7 +33,7 @@ const MAX_ADJUST = 500;
 const SIZE_SLIDER_MAX = MAX_ADJUST * 2;
 const EMPTY_PROMPT_REFS: readonly PromptReferenceItem[] = [];
 const EMPTY_REF_IMAGES: readonly ReferenceImageItem[] = [];
-const EMPTY_CONTROLS: EditControls = {};
+const EMPTY_CONTROLS: CreateControls = {};
 
 function normalizeOptions(def: ToolParamDef) {
   return (def.options || []).map((o) =>

@@ -64,7 +64,8 @@ describe("runGenerationTask unified lifecycle (3.2)", () => {
     });
 
     const outcome = await runGenerationTask({
-      tabType: "edit",
+      tabType: "create",
+      attachCanvas: true,
       modelId: "kie-z-image-turbo",
       prompt: "recolor",
       feather: 10,
@@ -82,6 +83,8 @@ describe("runGenerationTask unified lifecycle (3.2)", () => {
 
     const task = useTaskStore.getState().tasks[outcome.taskId!];
     expect(task.status).toBe("completed");
+    expect(task.tabType).toBe("create");
+    expect(task.attachCanvas).toBe(true);
     expect(task.hasPendingPlacement).toBe(true);
     expect(task.resultUrls).toEqual(["https://result.example/edit.png"]);
 
@@ -97,7 +100,8 @@ describe("runGenerationTask unified lifecycle (3.2)", () => {
       | undefined;
 
     const pending = runGenerationTask({
-      tabType: "generate",
+      tabType: "create",
+      attachCanvas: false,
       modelId: "kie-z-image-turbo",
       prompt: "landscape",
       feather: 0,
@@ -143,7 +147,8 @@ describe("runGenerationTask unified lifecycle (3.2)", () => {
     };
 
     const outcome = await runGenerationTask({
-      tabType: "edit",
+      tabType: "create",
+      attachCanvas: true,
       modelId: "comfyui:cutout-v1",
       prompt: "",
       feather: 0,

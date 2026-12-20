@@ -1,4 +1,5 @@
 import type {
+  PromptAttachCanvasAction,
   PromptLayerSuggestionItem,
   PromptReferenceItem,
   PromptSuggestionEntry,
@@ -7,25 +8,36 @@ import type {
 const DEFAULT_MAX_LAYERS = 12;
 
 /**
- * Build `@` mention suggestions combining active reference slots and unadded
- * Photoshop layers. Layers already imported into `references` (matched by
- * `sourceLayerId`) are excluded from the Photoshop layer section so each image
- * appears once and reuses its assigned `@图N` slot.
+ * Build `@` mention suggestions combining an optional quick attach-canvas
+ * action, active reference slots, and unadded Photoshop layers. Layers already
+ * imported into `references` (matched by `sourceLayerId`) are excluded from the
+ * Photoshop layer section so each image appears once and reuses its assigned
+ * `@图N` slot.
  */
 export function buildMentionSuggestions({
   query,
   references,
   layers,
   canImportLayers,
+  attachCanvasAction = null,
   maxLayerEntries = DEFAULT_MAX_LAYERS,
 }: {
   query: string;
   references: readonly PromptReferenceItem[];
   layers: readonly PromptLayerSuggestionItem[];
   canImportLayers: boolean;
+  attachCanvasAction?: PromptAttachCanvasAction | null;
   maxLayerEntries?: number;
 }): PromptSuggestionEntry[] {
   const q = query.trim().toLowerCase();
+
+  const attachEntries: PromptSuggestionEntry[] =
+    attachCanvasAction &&
+    (!q ||
+      attachCanvasAction.label.toLowerCase().includes(q) ||
+      (attachCanvasAction.meta?.toLowerCase().includes(q) ?? false))
+      ? [{ kind: "attach-canvas", action: attachCanvasAction }]
+      : [];
 
   const refEntries: PromptSuggestionEntry[] = references
     .filter((item) => {
@@ -38,7 +50,7 @@ export function buildMentionSuggestions({
     .map((item) => ({ kind: "reference", item }));
 
   if (!canImportLayers) {
-    return refEntries;
+    return [...attachEntries, ...refEntries];
   }
 
   const importedLayerIds = new Set<number>();
@@ -76,5 +88,5 @@ export function buildMentionSuggestions({
     .slice(0, maxLayerEntries)
     .map((layer) => ({ kind: "layer", layer }));
 
-  return [...refEntries, ...artboardEntries, ...layerEntries];
+  return [...attachEntries, ...refEntries, ...artboardEntries, ...layerEntries];
 }

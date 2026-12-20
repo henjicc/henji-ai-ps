@@ -36,7 +36,9 @@ describe("buildMentionSuggestions", () => {
       entries.map((e) =>
         e.kind === "reference"
           ? `ref:${e.item.label}`
-          : `layer:${e.layer.layerId}`,
+          : e.kind === "attach-canvas"
+            ? `attach:${e.action.label}`
+            : `layer:${e.layer.layerId}`,
       ),
     ).toEqual(["ref:图1", "ref:图2", "layer:2"]);
   });
@@ -104,5 +106,42 @@ describe("buildMentionSuggestions", () => {
 
     expect(entries).toHaveLength(1);
     expect(entries[0].kind).toBe("reference");
+  });
+
+  it("prepends attachCanvasAction at the top and filters it by query", () => {
+    const refs: PromptReferenceItem[] = [
+      { resourceId: "ref_1", label: "图1", kind: "image" },
+    ];
+    const action = { label: "当前选区", meta: "@图1" };
+
+    const allEntries = buildMentionSuggestions({
+      query: "",
+      references: refs,
+      layers: LAYERS,
+      canImportLayers: false,
+      attachCanvasAction: action,
+    });
+    expect(allEntries.map((e) => e.kind)).toEqual([
+      "attach-canvas",
+      "reference",
+    ]);
+
+    const filteredByLabel = buildMentionSuggestions({
+      query: "选区",
+      references: refs,
+      layers: LAYERS,
+      canImportLayers: false,
+      attachCanvasAction: action,
+    });
+    expect(filteredByLabel).toEqual([{ kind: "attach-canvas", action }]);
+
+    const filteredMiss = buildMentionSuggestions({
+      query: "nomatch",
+      references: refs,
+      layers: LAYERS,
+      canImportLayers: false,
+      attachCanvasAction: action,
+    });
+    expect(filteredMiss).toEqual([]);
   });
 });

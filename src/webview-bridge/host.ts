@@ -106,14 +106,13 @@ import {
   getComfyUiConfig,
   getComfyUiConfigState,
   getComfyUiToken,
-  getDefaultEditModel,
-  getDefaultGenModel,
+  getDefaultModel,
   getDefaultPresets,
-  getEditMaskMode,
   getEraseModelId,
   getIgnoredUpdateVersion,
   getLastUpdateCheckAt,
   getLlmApiKey,
+  getMaskMode,
   getPromptOptimizationConfig,
   getProviderConfig,
   getProviders,
@@ -140,15 +139,14 @@ import {
   setAdjustRatioEnabled,
   setAutoAlignmentEnabled,
   setColorCorrectionEnabled,
-  setDefaultEditModel,
-  setDefaultGenModel,
-  setEditMaskMode,
+  setDefaultModel,
   setEraseModelId,
   setIgnoredUpdateVersion,
   setLastUpdateCheckAt,
   setLlmModelEnabled,
   setLlmProviderBaseUrl,
   setLlmProviderEnabled,
+  setMaskMode,
   setOnboardingDismissed,
   setProviderEnabled,
   setSavedLanguage,
@@ -170,6 +168,7 @@ import {
   getCurrentDocumentContext,
   getTasksSorted,
   initializeTaskHistoryPersistence,
+  TAB_CREATE,
   TASK_STATUS_RUNNING,
   useTaskStore,
   type StoredTaskReferenceImage,
@@ -180,8 +179,12 @@ import { persistTaskHistoryImmediately } from "../store/task-persistence";
 import { useUpscaleStore } from "../store/upscale-store";
 import { ToolManager } from "../tools";
 import { initControls } from "../core/models/init-controls";
-import { runEditGeneration } from "../features/edit/use-cases/run-edit-generation";
-import { runGenerateGeneration } from "../features/generate/use-cases/run-generate-generation";
+import type { Model } from "../core/types";
+import {
+  resolveEffectiveEditMode,
+  runCreateGeneration,
+  type CreateControls,
+} from "../features/create/use-cases/run-create-generation";
 import {
   isArtboardCompatibleComfyTask,
   placeResultForTask,
@@ -217,10 +220,9 @@ import {
   runPromptOptimization,
 } from "../features/prompt-optimization/run-prompt-optimization";
 import type {
+  CreateRunRpcArgs,
   CrossArtboardRefSlot,
   DiscoverLlmModelsRpcResult,
-  EditGenerateRpcArgs,
-  GenerateRpcArgs,
   HostSnapshot,
   HostToWebViewMessage,
   LayerDecompRunArgs,
@@ -232,6 +234,7 @@ import type {
   ResolvedModelUiState,
   ResolveModelUiArgs,
   SerializedComfyWorkflowRecord,
+  SerializedModelSummary,
   SerializedTask,
   SerializedTaskReferenceImage,
   SerializedUpscaleParam,
@@ -304,7 +307,7 @@ function isTaskResultSvg(
       | undefined
   )?.modelParams;
   if (!modelParams) return false;
-  const isEdit = task.tabType === "edit";
+  const isEdit = Boolean(task.attachCanvas);
   switch (task.modelId) {
     case "apimart-gpt-image-2-6":
       return (
@@ -535,6 +538,9 @@ async function serializeTask(task: Task): Promise<SerializedTask> {
     documentId: task.documentId,
     documentName: task.documentName,
     tabType: task.tabType,
+    ...(typeof task.attachCanvas === "boolean"
+      ? { attachCanvas: task.attachCanvas }
+      : {}),
     modelId: task.modelId,
     prompt: task.prompt,
     status: task.status,
@@ -642,6 +648,46 @@ function buildUpscaleVisibleParams(
   return result;
 }
 
+function serializeModelSummary(
+  m: Model,
+  providerLabelById: Map<string, string>,
+  normalizeProviderId = false,
+): SerializedModelSummary {
+  const rawProviderId = m.providerId || m.provider;
+  const providerId = normalizeProviderId
+    ? rawProviderId.toLowerCase()
+    : rawProviderId;
+  const caps = m.capabilities;
+  const refImagesEnabled = Boolean(caps.ref_images);
+  const refImagesGenerateEnabled = Boolean(
+    caps.ref_images_generate !== undefined
+      ? caps.ref_images_generate
+      : caps.ref_images,
+  );
+  const rawMaxRef = caps.maxRefImages;
+  const rawMaxRefGen = caps.maxRefImagesGenerate ?? caps.maxRefImages;
+  return {
+    id: m.id,
+    name: m.name,
+    provider: providerLabelById.get(providerId) || m.provider,
+    providerId,
+    hidden: ModelManager.isModelHidden(m.id),
+    defaultHidden: ModelManager.isModelDefaultHidden(m.id),
+    editEnabled: caps.edit !== false,
+    generateEnabled: caps.generate !== false,
+    refImagesEnabled,
+    refImagesGenerateEnabled,
+    maxRefImages: refImagesEnabled
+      ? Math.max(0, typeof rawMaxRef === "number" ? rawMaxRef : 8)
+      : 0,
+    maxRefImagesGenerate: refImagesGenerateEnabled
+      ? Math.max(0, typeof rawMaxRefGen === "number" ? rawMaxRefGen : 8)
+      : 0,
+    promptOptional: Boolean(caps.promptOptional),
+    hasChannels: Boolean(m.channels && m.channels.length > 1),
+  };
+}
+
 export async function buildHostSnapshot(): Promise<HostSnapshot> {
   const language = useAppStore.getState().language;
   const taskState = useTaskStore.getState();
@@ -684,49 +730,18 @@ export async function buildHostSnapshot(): Promise<HostSnapshot> {
       const pid = (m.providerId || m.provider).toLowerCase();
       return enabledProviderIds.has(pid);
     })
-    .map((m) => {
-      const providerId = m.providerId || m.provider;
-      return {
-        id: m.id,
-        name: m.name,
-        provider: providerLabelById.get(providerId) || m.provider,
-        providerId,
-        hidden: ModelManager.isModelHidden(m.id),
-        defaultHidden: ModelManager.isModelDefaultHidden(m.id),
-        editEnabled: m.capabilities.edit !== false,
-        generateEnabled: m.capabilities.generate !== false,
-        promptOptional: Boolean(m.capabilities.promptOptional),
-        hasChannels: Boolean(m.channels && m.channels.length > 1),
-      };
-    });
+    .map((m) => serializeModelSummary(m, providerLabelById));
   const visibleModels = allModels.filter((m) => !m.hidden);
-  const visibleEditModels = visibleModels.filter((m) => m.editEnabled);
-  const visibleGenModels = visibleModels.filter((m) => m.generateEnabled);
 
-  const savedMaskMode = getEditMaskMode();
-  const editMaskMode: MaskMode = ["auto", "selection", "hidden", "none"].includes(
-    savedMaskMode,
-  )
-    ? (savedMaskMode as MaskMode)
-    : "selection";
-
-  const preferredEdit = ModelManager.getDefaultModelForTab("edit");
-  const preferredGen = ModelManager.getDefaultModelForTab("generate");
-  const savedDefaultEdit = getDefaultEditModel();
-  const savedDefaultGen = getDefaultGenModel();
-  const defaultEditModelId =
-    savedDefaultEdit && visibleEditModels.some((m) => m.id === savedDefaultEdit)
-      ? savedDefaultEdit
-      : preferredEdit &&
-          visibleEditModels.some((m) => m.id === preferredEdit.id)
-        ? preferredEdit.id
-        : (visibleEditModels[0]?.id ?? "");
-  const defaultGenModelId =
-    savedDefaultGen && visibleGenModels.some((m) => m.id === savedDefaultGen)
-      ? savedDefaultGen
-      : preferredGen && visibleGenModels.some((m) => m.id === preferredGen.id)
-        ? preferredGen.id
-        : (visibleGenModels[0]?.id ?? "");
+  const maskMode = getMaskMode();
+  const preferredModel = ModelManager.getDefaultModel();
+  const savedDefaultModel = getDefaultModel();
+  const defaultModelId: string | null =
+    savedDefaultModel && visibleModels.some((m) => m.id === savedDefaultModel)
+      ? savedDefaultModel
+      : preferredModel && visibleModels.some((m) => m.id === preferredModel.id)
+        ? preferredModel.id
+        : (visibleModels[0]?.id ?? null);
 
   const sortedTasks = getTasksSorted(taskState.tasks);
   const serializedTasks = await Promise.all(sortedTasks.map(serializeTask));
@@ -795,9 +810,8 @@ export async function buildHostSnapshot(): Promise<HostSnapshot> {
       taskHistoryRetentionHours: getTaskHistoryRetentionHours(),
       taskHistoryCacheLimitMb: getTaskHistoryCacheLimitMb(),
       ratioPresets: getRatioPresets(),
-      editMaskMode,
-      defaultEditModelId,
-      defaultGenModelId,
+      maskMode,
+      defaultModelId,
       eraseModelId: getEraseModelId(),
       comfyConfig: {
         enabled: comfyCfg.enabled,
@@ -817,8 +831,7 @@ export async function buildHostSnapshot(): Promise<HostSnapshot> {
     },
     providers,
     allModels,
-    visibleEditModels,
-    visibleGenModels,
+    visibleModels,
     tasks: serializedTasks,
     activeDocumentId: taskState.activeDocumentId,
     canvasRevision,
@@ -941,14 +954,17 @@ async function resolveModelUiStateRpc(
     model,
     args.controls.channel,
     args.isEditMode,
+    args.hasImageInputs,
   );
-  const channels = getAvailableModelChannels(model, args.isEditMode).map(
-    (ch) => ({
-      id: ch.id,
-      label: t(ch.labelKey),
-      tooltip: ch.tooltipKey ? t(ch.tooltipKey) : undefined,
-    }),
-  );
+  const channels = getAvailableModelChannels(
+    model,
+    args.isEditMode,
+    args.hasImageInputs,
+  ).map((ch) => ({
+    id: ch.id,
+    label: t(ch.labelKey),
+    tooltip: ch.tooltipKey ? t(ch.tooltipKey) : undefined,
+  }));
 
   const context = {
     isEditMode: args.isEditMode,
@@ -1048,7 +1064,7 @@ async function resolveModelUiStateRpc(
         controls: {
           ...args.controls,
           channel: settings.channel?.id,
-          resolution: effectiveResolution as EditGenerateRpcArgs["controls"]["resolution"],
+          resolution: effectiveResolution as CreateControls["resolution"],
           modelParams: normalizedModelParams,
         },
         isEditMode: args.isEditMode,
@@ -1290,7 +1306,12 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
 
     case "models.initControls": {
       const model = ModelManager.getModel(String(args?.modelId ?? ""));
-      return model ? initControls(model, Boolean(args?.isEditMode)) : {};
+      const isEditMode = Boolean(args?.isEditMode);
+      const hasImageInputs =
+        args?.hasImageInputs !== undefined
+          ? Boolean(args.hasImageInputs)
+          : isEditMode;
+      return model ? initControls(model, isEditMode, hasImageInputs) : {};
     }
     case "models.resolveUiState": {
       return resolveModelUiStateRpc(args as ResolveModelUiArgs);
@@ -1333,13 +1354,12 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
       scheduleSnapshotBroadcast();
       return { ok };
     }
-    case "models.setDefaultEdit": {
-      setDefaultEditModel(String(args?.modelId ?? ""));
-      scheduleSnapshotBroadcast();
-      return null;
-    }
-    case "models.setDefaultGen": {
-      setDefaultGenModel(String(args?.modelId ?? ""));
+    case "models.setDefault": {
+      const rawModelId =
+        typeof args?.modelId === "string" && args.modelId.trim()
+          ? args.modelId.trim()
+          : null;
+      setDefaultModel(rawModelId);
       scheduleSnapshotBroadcast();
       return null;
     }
@@ -1359,29 +1379,46 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
       return null;
     }
 
-    case "edit.setMaskMode": {
-      setEditMaskMode(String(args?.mode ?? "selection"));
+    case "settings.setMaskMode": {
+      setMaskMode(String(args?.mode ?? "selection"));
       scheduleSnapshotBroadcast();
       return null;
     }
-    case "edit.generate": {
-      const input = args as EditGenerateRpcArgs;
+    case "create.createRatioSelection": {
+      try {
+        await createRatioSelection(String(args?.ratio ?? ""));
+      } catch (e) {
+        console.warn("[CreatePanel] Failed to create ratio selection:", e);
+      }
+      return null;
+    }
+    case "create.run": {
+      const input = args as CreateRunRpcArgs;
       const model = ModelManager.getModel(input.modelId);
       if (!model) return null;
+      const effectiveIsEditMode = resolveEffectiveEditMode(
+        model,
+        Boolean(input.attachCanvas),
+      );
+      const rawRefImages = Array.isArray(input.referenceImages)
+        ? input.referenceImages
+        : [];
+      const hasImageInputs = effectiveIsEditMode || rawRefImages.length > 0;
       const settings = getEffectiveModelSettings(
         model,
         input.controls.channel,
-        true,
+        effectiveIsEditMode,
+        hasImageInputs,
       );
       if (settings.refImagesEnabled) {
-        if (input.referenceImages.some((url) => isSvgUrlHint(url))) {
+        if (rawRefImages.some((url) => isSvgUrlHint(url))) {
           emitToast(t("toast_svg_ref_not_supported"), "error", "ai-gen-panel");
           return null;
         }
         const refCheck = validateReferenceImageCount(
           model,
-          input.referenceImages.length,
-          true,
+          rawRefImages.length,
+          effectiveIsEditMode,
           input.controls.channel,
         );
         if (!refCheck.valid) {
@@ -1396,14 +1433,14 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
           return null;
         }
       }
-      const pinnedEditDoc = getCurrentDocumentContext();
-      const refreshedRefs = [...input.referenceImages];
+      const pinnedDoc = getCurrentDocumentContext();
+      const refreshedRefs = [...rawRefImages];
       if (
         settings.refImagesEnabled &&
         Array.isArray(input.artboardRefs) &&
         input.artboardRefs.length > 0
       ) {
-        const docId = pinnedEditDoc?.documentId ?? app.activeDocument?.id;
+        const docId = pinnedDoc?.documentId ?? app.activeDocument?.id;
         for (const slot of input.artboardRefs) {
           if (
             typeof slot?.index === "number" &&
@@ -1423,31 +1460,51 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
           }
         }
       }
-      const editArtboardCtx = await queryArtboardContext(
-        pinnedEditDoc?.documentId,
+      const artboardCtx = await queryArtboardContext(
+        pinnedDoc?.documentId,
       ).catch(() => null);
-      const storedEditRefs = settings.refImagesEnabled
+      const storedRefs = settings.refImagesEnabled
         ? buildStoredTaskReferenceImages(
             refreshedRefs,
             input.referenceImageMeta,
             input.artboardRefs,
           )
         : [];
+      const resolvedMaskMode: MaskMode =
+        input.maskMode &&
+        (["auto", "selection", "hidden", "none"] as const).includes(
+          input.maskMode,
+        )
+          ? input.maskMode
+          : getMaskMode();
+      const resolvedFeather = Number.isFinite(input.feather)
+        ? Math.max(0, Number(input.feather))
+        : 0;
+      const resolvedControls: CreateControls = {
+        ...input.controls,
+        ...(settings.channel ? { channel: settings.channel.id } : {}),
+      };
       try {
         await runGenerationTask({
-          tabType: "edit",
+          tabType: TAB_CREATE,
+          attachCanvas: effectiveIsEditMode,
           modelId: model.id,
           prompt: input.prompt,
-          generationOptions: { ...input.controls },
-          feather: input.feather,
-          maskMode: input.maskMode,
+          generationOptions: { ...resolvedControls },
+          feather: resolvedFeather,
+          maskMode: resolvedMaskMode,
           outputDestination: input.outputDestination,
           outputAspectRatio: input.outputAspectRatio,
-          sourceArtboardId: editArtboardCtx?.activeArtboard?.id ?? null,
-          includeFullCanvasRef: Boolean(input.includeFullCanvasRef),
-          referenceImages: storedEditRefs,
-          documentContext: pinnedEditDoc ?? undefined,
-          registrationQuality: "precise",
+          sourceArtboardId: artboardCtx?.activeArtboard?.id ?? null,
+          includeFullCanvasRef: effectiveIsEditMode
+            ? Boolean(input.includeFullCanvasRef)
+            : false,
+          followSelection: effectiveIsEditMode
+            ? false
+            : Boolean(input.followSelection),
+          referenceImages: storedRefs,
+          documentContext: pinnedDoc ?? undefined,
+          registrationQuality: effectiveIsEditMode ? "precise" : undefined,
           execute: (context) => {
             const onPrepared = Object.assign(
               (
@@ -1460,17 +1517,24 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
               },
               { onSelectionSnapshot: context.onSelectionSnapshot },
             );
-            return runEditGeneration({
+            return runCreateGeneration({
               model,
               prompt: input.prompt,
+              attachCanvas: effectiveIsEditMode,
               referenceImages: settings.refImagesEnabled ? refreshedRefs : [],
-              controls: input.controls,
-              feather: input.feather,
-              includeFullCanvasRef: Boolean(input.includeFullCanvasRef),
+              controls: resolvedControls,
+              feather: resolvedFeather,
+              includeFullCanvasRef: effectiveIsEditMode
+                ? Boolean(input.includeFullCanvasRef)
+                : false,
+              followSelection: effectiveIsEditMode
+                ? false
+                : Boolean(input.followSelection),
               outputDestination: input.outputDestination,
               outputAspectRatio: input.outputAspectRatio,
               requestId: context.taskId,
               onPrepared,
+              onSelectionSnapshot: context.onSelectionSnapshot,
               onPending: context.onPending,
               onToolResult: context.onToolResult,
               targetDocumentId: context.targetDocument.documentId,
@@ -1482,143 +1546,10 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
                       height: context.targetDocument.height,
                     }
                   : undefined,
-              registrationQuality: "precise",
+              registrationQuality: effectiveIsEditMode ? "precise" : undefined,
               isCancelled: context.isCancelled,
             });
           },
-          onNoDocument: async () => {
-            emitToast(t("error_no_doc"), "error", "ai-gen-panel");
-          },
-          onGenerationError: async (msg) => {
-            emitToast(`${t("error_generate_failed")}: ${msg}`, "error");
-          },
-          onPlacementError: async (msg) => {
-            emitToast(`${t("error_place_failed")}: ${msg}`, "error");
-          },
-        });
-      } finally {
-        notifyCanvasStateChanged();
-      }
-      return null;
-    }
-
-    case "generate.createRatioSelection": {
-      try {
-        await createRatioSelection(String(args?.ratio ?? ""));
-      } catch (e) {
-        console.warn("[GenTab] Failed to create ratio selection:", e);
-      }
-      return null;
-    }
-    case "generate.run": {
-      const input = args as GenerateRpcArgs;
-      const model = ModelManager.getModel(input.modelId);
-      if (!model) return null;
-      const settings = getEffectiveModelSettings(
-        model,
-        input.controls.channel,
-        false,
-      );
-      if (settings.refImagesEnabled) {
-        if (input.referenceImages.some((url) => isSvgUrlHint(url))) {
-          emitToast(t("toast_svg_ref_not_supported"), "error", "ai-gen-panel");
-          return null;
-        }
-        const refCheck = validateReferenceImageCount(
-          model,
-          input.referenceImages.length,
-          false,
-          input.controls.channel,
-        );
-        if (!refCheck.valid) {
-          emitToast(
-            t("error_too_many_ref_images", {
-              count: refCheck.count,
-              max: refCheck.maxAllowed,
-            }),
-            "error",
-            "ai-gen-panel",
-          );
-          return null;
-        }
-      }
-      const pinnedGenDoc = getCurrentDocumentContext();
-      const refreshedGenRefs = [...input.referenceImages];
-      if (
-        settings.refImagesEnabled &&
-        Array.isArray(input.artboardRefs) &&
-        input.artboardRefs.length > 0
-      ) {
-        const docId = pinnedGenDoc?.documentId ?? app.activeDocument?.id;
-        for (const slot of input.artboardRefs) {
-          if (
-            typeof slot?.index === "number" &&
-            slot.index >= 0 &&
-            slot.index < refreshedGenRefs.length &&
-            Number.isFinite(slot.artboardId) &&
-            (slot.artboardDocumentId == null || slot.artboardDocumentId === docId)
-          ) {
-            const fresh = await captureArtboardAsDataUrl(
-              slot.artboardId,
-              2048,
-              docId,
-            ).catch(() => null);
-            if (fresh?.url) {
-              refreshedGenRefs[slot.index] = fresh.url;
-            }
-          }
-        }
-      }
-      const genArtboardCtx = await queryArtboardContext(
-        pinnedGenDoc?.documentId,
-      ).catch(() => null);
-      const storedGenRefs = settings.refImagesEnabled
-        ? buildStoredTaskReferenceImages(
-            refreshedGenRefs,
-            input.referenceImageMeta,
-            input.artboardRefs,
-          )
-        : [];
-      try {
-        await runGenerationTask({
-          tabType: "generate",
-          modelId: model.id,
-          prompt: input.prompt,
-          generationOptions: { ...input.controls },
-          feather: 0,
-          maskMode: "selection",
-          outputDestination: input.outputDestination,
-          outputAspectRatio: input.outputAspectRatio,
-          sourceArtboardId: genArtboardCtx?.activeArtboard?.id ?? null,
-          followSelection: Boolean(input.followSelection),
-          referenceImages: storedGenRefs,
-          documentContext: pinnedGenDoc ?? undefined,
-          execute: (context) =>
-            runGenerateGeneration({
-              model,
-              prompt: input.prompt,
-              referenceImages: settings.refImagesEnabled
-                ? refreshedGenRefs
-                : [],
-              controls: input.controls,
-              requestId: context.taskId,
-              onPrepared: context.onPrepared,
-              onPending: context.onPending,
-              onToolResult: context.onToolResult,
-              targetDocumentId: context.targetDocument.documentId,
-              targetDocumentSize:
-                context.targetDocument.width !== undefined &&
-                context.targetDocument.height !== undefined
-                  ? {
-                      width: context.targetDocument.width,
-                      height: context.targetDocument.height,
-                    }
-                  : undefined,
-              followSelection: input.followSelection,
-              outputDestination: input.outputDestination,
-              outputAspectRatio: input.outputAspectRatio,
-              isCancelled: context.isCancelled,
-            }),
           onNoDocument: async () => {
             emitToast(t("error_no_doc"), "error", "ai-gen-panel");
           },
@@ -1785,21 +1716,7 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
 
       const allImageModels = ModelManager.getAllModels()
         .filter((m) => (m.providerId || m.provider).toLowerCase() !== "comfyui")
-        .map((m) => {
-          const pid = (m.providerId || m.provider).toLowerCase();
-          return {
-            id: m.id,
-            name: m.name,
-            provider: providerLabelById.get(pid) || m.provider,
-            providerId: pid,
-            hidden: ModelManager.isModelHidden(m.id),
-            defaultHidden: ModelManager.isModelDefaultHidden(m.id),
-            editEnabled: m.capabilities.edit !== false,
-            generateEnabled: m.capabilities.generate !== false,
-            promptOptional: Boolean(m.capabilities.promptOptional),
-            hasChannels: Boolean(m.channels && m.channels.length > 1),
-          };
-        });
+        .map((m) => serializeModelSummary(m, providerLabelById, true));
 
       const promptOptConfig = getPromptOptimizationConfig();
       const resolved = await resolveEffectivePromptOptimizationTarget(
@@ -2382,10 +2299,9 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
     case "tasks.applyParameters": {
       const taskId = String(args?.taskId ?? "");
       let task = useTaskStore.getState().tasks[taskId];
-      if (!task || (task.tabType !== "edit" && task.tabType !== "generate")) {
+      if (!task || task.tabType !== TAB_CREATE) {
         return { applied: false, selectionRestored: false, layerHidden: false };
       }
-      const tabType = task.tabType;
       const model = ModelManager.getModel(task.modelId);
       if (!model) {
         emitToast(t("toast_model_unavailable"), "error", "ai-gen-panel");
@@ -2515,10 +2431,11 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
         kind: "apply-task-params",
         payload: {
           seq: ++applyTaskSeq,
-          tabType,
+          tabType: TAB_CREATE,
+          attachCanvas: Boolean(task.attachCanvas),
           modelId: task.modelId,
           prompt: task.prompt,
-          controls: (task.generationOptions ?? {}) as EditGenerateRpcArgs["controls"],
+          controls: (task.generationOptions ?? {}) as CreateControls,
           maskMode: task.maskMode,
           feather: task.feather,
           outputAspectRatio: task.outputAspectRatio,
@@ -3054,12 +2971,7 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
           artboardCount: abCtx?.artboards?.length ?? 0,
         };
       }
-      const savedMask = getEditMaskMode();
-      const editMaskMode = ["auto", "selection", "hidden", "none"].includes(
-        savedMask,
-      )
-        ? savedMask
-        : "selection";
+      const maskMode = getMaskMode();
       let comfySnapshot = getLastComfyTelemetrySnapshot();
       if (comfySnapshot.enabled && !comfySnapshot.telemetry) {
         let probeTimer: ReturnType<typeof setTimeout> | undefined;
@@ -3089,7 +3001,7 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
         settings: {
           autoAlignment: getAutoAlignmentEnabled(),
           colorCorrection: getColorCorrectionEnabled(),
-          editMaskMode,
+          editMaskMode: maskMode,
           adjustRatio: isAdjustRatioEnabled(),
         },
         document: docSummary,

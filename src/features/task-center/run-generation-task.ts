@@ -52,7 +52,8 @@ export interface GenerationTaskOutput {
 }
 
 export interface RunGenerationTaskOptions {
-  tabType: Extract<TabType, "edit" | "generate" | "erase">;
+  tabType: Extract<TabType, "create" | "erase">;
+  attachCanvas?: boolean;
   modelId: string;
   prompt: string;
   generationOptions?: Record<string, unknown>;
@@ -83,7 +84,7 @@ export interface RunGenerationTaskResult {
 }
 
 /**
- * Shared generation task lifecycle orchestrator for Edit, Generate, and Erase.
+ * Shared generation task lifecycle orchestrator for Create and Erase.
  * Separates input capture, remote acceptance (checkpoint), generation completion,
  * and safe host placement so panels stay thin and paid results are never lost.
  */
@@ -103,6 +104,7 @@ export async function runGenerationTask(
     documentId: ctx.documentId,
     documentName: ctx.documentName,
     tabType: options.tabType,
+    attachCanvas: options.attachCanvas,
     generationOptions: options.generationOptions,
     modelId: options.modelId,
     prompt: options.prompt,

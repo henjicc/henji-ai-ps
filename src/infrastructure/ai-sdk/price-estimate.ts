@@ -1,8 +1,10 @@
 import type { Model } from "../../core/types";
 import type { LangCode } from "../../i18n";
-import type { EditControls } from "../../features/edit/use-cases/run-edit-generation";
 import { getEffectiveModelSettings } from "../../core/models/model-channel";
-import { collectModelOptions } from "../../core/models/model-ui-controls";
+import {
+  collectModelOptions,
+  type GenControls,
+} from "../../core/models/model-ui-controls";
 import {
   layerDecompositionParams,
   SDK_LAYER_MODELS,
@@ -179,7 +181,7 @@ function applyMegapixelMediaContext(
  */
 export async function estimateModelPrice(options: {
   model: Model;
-  controls: EditControls;
+  controls: GenControls;
   isEditMode: boolean;
   refImageCount: number;
   language?: LangCode;
@@ -195,6 +197,7 @@ export async function estimateModelPrice(options: {
     model,
     controls.channel,
     isEditMode,
+    isEditMode || refImageCount > 0,
   );
   const entry = getManifestEntryById(model.id);
   const pricing = entry?.sdkModel.pricing as PricingMetadataLike | undefined;

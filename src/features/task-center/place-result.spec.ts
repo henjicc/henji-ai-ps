@@ -130,7 +130,8 @@ function makeEditTask(): Task {
     taskId: "task-1",
     documentId: 7,
     documentName: "Document.psd",
-    tabType: "edit",
+    tabType: "create",
+    attachCanvas: true,
     modelId: "model",
     prompt: "prompt",
     status: "completed",
@@ -375,7 +376,7 @@ describe("aligned result placement", () => {
 
   it("serializes concurrent placement attempts for the same task", async () => {
     const task = makeEditTask();
-    task.tabType = "generate";
+    task.attachCanvas = false;
     task.registrationReference = null;
     let finishPlacement: ((layerId: number) => void) | undefined;
     let markPlacementStarted: (() => void) | undefined;
@@ -662,7 +663,7 @@ describe("aligned result placement", () => {
 
   it("keeps previous selection on replacement failure and allows retrying without regenerating", async () => {
     const task = makeEditTask();
-    task.tabType = "generate";
+    task.attachCanvas = false;
     task.registrationReference = null;
     task.resultUrls = ["url-1", "url-2"];
     task.lastPlacedLayerId = 21;
@@ -1230,5 +1231,31 @@ describe("aligned result placement", () => {
     expect(updatePlacement).toHaveBeenLastCalledWith("task-1", {
       clearPendingPlacement: true,
     });
+  });
+
+  it("never triggers alignment or color correction for create tasks with attachCanvas=false while preserving maskMode and feather", async () => {
+    const task = makeEditTask();
+    task.tabType = "create";
+    task.attachCanvas = false;
+    task.maskMode = "selection";
+    task.feather = 14;
+    const updatePlacement = vi.fn();
+
+    await placeResultForTask(task, "result-gen.png", updatePlacement);
+
+    expect(mocks.placeImageToSelection).toHaveBeenCalledWith(
+      "result-gen.png",
+      task.selectionBounds,
+      "prompt",
+      14,
+      7,
+      "selection",
+      undefined,
+      false,
+      undefined,
+      undefined,
+    );
+    expect(mocks.autoAlignPlacedResult).not.toHaveBeenCalled();
+    expect(mocks.applyPhotometricAdjustment).not.toHaveBeenCalled();
   });
 });

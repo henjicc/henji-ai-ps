@@ -97,12 +97,11 @@ export const translations: Record<LangCode, Record<string, string>> = {
     option_background_opaque: "不透明",
     option_background_transparent: "透明",
     // Tabs
-    tab_edit: "编辑",
-    tab_generate: "生成",
+    tab_create: "创作",
     tab_tools: "工具",
     tab_tasks: "任务",
 
-    // Edit Tab
+    // Create Tab
     label_model: "模型",
     label_ref_images: "参考图",
     label_full_canvas_ref: "全图参考",
@@ -270,9 +269,6 @@ export const translations: Record<LangCode, Record<string, string>> = {
     info_mj_repeat_speed: "省钱模式仅支持 1 批；切换到快速或极速后可增加批次。",
     label_fal: "fal",
 
-    // Generate Tab (placeholder)
-    msg_generate_wip: "🚧 文生图功能开发中...",
-
     // Tools Tab
     msg_tools_wip: "🛠️ 工具功能开发中...",
     label_tool_select: "选择工具",
@@ -332,9 +328,8 @@ export const translations: Record<LangCode, Record<string, string>> = {
     // Model Manager Panel
     title_model_manager: "模型管理",
     info_no_available_models: "暂无可用模型，请在服务商中开启。",
-    label_default_models: "默认模型",
-    label_default_edit_model: "编辑 Tab",
-    label_default_gen_model: "生成 Tab",
+    label_default_model: "默认模型",
+    label_default_create_model: "创作模型",
     info_model_manager_tip: "设置更改后，主面板将在下次打开时生效",
     // Quick Save Tool
     tool_quick_save_name: "快速保存",
@@ -460,6 +455,13 @@ export const translations: Record<LangCode, Record<string, string>> = {
     lightbox_zoom_reset: "适应窗口",
     btn_place_to_canvas: "置入画布",
     ref_add_from_files: "从本地添加参考图",
+    ref_btn_canvas_short: "画布",
+    ref_btn_selection_short: "选区",
+    ref_btn_add_short: "参考图",
+    ref_attach_canvas_tip: "添加当前画布 (@{ref})",
+    ref_attach_selection_tip: "重新挂载当前选区 (@{ref})",
+    ref_detach_canvas_label: "移除当前画布",
+    ref_detach_selection_label: "移除当前选区",
     ref_preview: "预览参考图",
     ref_limit_reached: "最多添加 {max} 张参考图",
     ref_full_canvas_no_slot: "参考图已达上限（最多 {max} 张），请先移除 1 张后再开启全图参考",
@@ -728,12 +730,11 @@ export const translations: Record<LangCode, Record<string, string>> = {
     option_background_opaque: "Opaque",
     option_background_transparent: "Transparent",
     // Tabs
-    tab_edit: "Edit",
-    tab_generate: "Generate",
+    tab_create: "Create",
     tab_tools: "Tools",
     tab_tasks: "Tasks",
 
-    // Edit Tab
+    // Create Tab
     label_model: "Model",
     label_ref_images: "Reference Images",
     label_full_canvas_ref: "Full Canvas Ref",
@@ -908,9 +909,6 @@ export const translations: Record<LangCode, Record<string, string>> = {
       "Economy mode supports one batch. Switch to Fast or Turbo for multiple batches.",
     label_fal: "fal",
 
-    // Generate Tab (placeholder)
-    msg_generate_wip: "🚧 Text-to-image coming soon...",
-
     // Tools Tab
     msg_tools_wip: "🛠️ Tools coming soon...",
     label_tool_select: "Select Tool",
@@ -982,9 +980,8 @@ export const translations: Record<LangCode, Record<string, string>> = {
     title_model_manager: "Model Manager",
     info_no_available_models:
       "No models are available. Enable a provider in Providers.",
-    label_default_models: "Default Models",
-    label_default_edit_model: "Edit Tab",
-    label_default_gen_model: "Generate Tab",
+    label_default_model: "Default Model",
+    label_default_create_model: "Create Model",
     info_model_manager_tip:
       "Changes will take effect when the main panel is reopened",
     // Quick Save Tool
@@ -1115,6 +1112,13 @@ export const translations: Record<LangCode, Record<string, string>> = {
     lightbox_zoom_reset: "Fit to view",
     btn_place_to_canvas: "Place on canvas",
     ref_add_from_files: "Add reference images from files",
+    ref_btn_canvas_short: "Canvas",
+    ref_btn_selection_short: "Selection",
+    ref_btn_add_short: "Ref",
+    ref_attach_canvas_tip: "Attach current canvas (@{ref})",
+    ref_attach_selection_tip: "Re-attach active selection (@{ref})",
+    ref_detach_canvas_label: "Detach current canvas",
+    ref_detach_selection_label: "Detach active selection",
     ref_preview: "Preview reference image",
     ref_limit_reached: "Up to {max} reference images",
     ref_full_canvas_no_slot: "Reference limit reached (max {max}). Remove 1 image before enabling Full Canvas Ref.",

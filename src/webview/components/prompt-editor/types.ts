@@ -31,7 +31,14 @@ export interface PromptLayerSuggestionItem {
   artboardHeight?: number;
 }
 
+export interface PromptAttachCanvasAction {
+  label: string;
+  meta?: string;
+  thumbnailSrc?: string;
+}
+
 export type PromptSuggestionEntry =
+  | { kind: "attach-canvas"; action: PromptAttachCanvasAction }
   | { kind: "reference"; item: PromptReferenceItem }
   | { kind: "artboard"; layer: PromptLayerSuggestionItem }
   | { kind: "layer"; layer: PromptLayerSuggestionItem };

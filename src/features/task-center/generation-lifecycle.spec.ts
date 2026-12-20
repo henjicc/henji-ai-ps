@@ -66,7 +66,8 @@ describe("generation lifecycle checkpoint & terminal-state protection (3.1)", ()
     const task = useTaskStore.getState().createTask({
       documentId: 1,
       documentName: "Doc.psd",
-      tabType: "edit",
+      tabType: "create",
+      attachCanvas: true,
       modelId: "kie-z-image-turbo",
       prompt: "sunset",
       feather: 0,
@@ -95,7 +96,8 @@ describe("generation lifecycle checkpoint & terminal-state protection (3.1)", ()
     const task = useTaskStore.getState().createTask({
       documentId: 1,
       documentName: "Doc.psd",
-      tabType: "generate",
+      tabType: "create",
+      attachCanvas: false,
       modelId: "kie-z-image-turbo",
       prompt: "city",
       feather: 0,
@@ -146,7 +148,8 @@ describe("generation lifecycle checkpoint & terminal-state protection (3.1)", ()
     const task = useTaskStore.getState().createTask({
       documentId: 1,
       documentName: "Doc.psd",
-      tabType: "edit",
+      tabType: "create",
+      attachCanvas: true,
       modelId: "comfyui:inpaint-v1",
       prompt: "fix sky",
       feather: 10,

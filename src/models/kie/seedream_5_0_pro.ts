@@ -43,8 +43,9 @@ const model: Model = {
     feather: false,
     optimize_prompt: false,
     ref_images: true,
-    ref_images_generate: false,
+    ref_images_generate: true,
     maxRefImages: 9,
+    maxRefImagesGenerate: 10,
     resolution: true,
     forceRatioLimit: true,
     useModelRatios: true,
@@ -60,11 +61,13 @@ const model: Model = {
   },
 
   createPayload: (options) => {
-    const { prompt, width, height, isEditMode, resolution } = options;
+    const { prompt, width, height, resolution } = options;
     const aspectRatio = findClosestRatio(width, height);
+    const imagesToUpload = collectInputImages(options, 10);
+    const hasImages = imagesToUpload.length > 0;
 
     const payload: Record<string, unknown> = {
-      model: isEditMode
+      model: hasImages
         ? "seedream/5-pro-image-to-image"
         : "seedream/5-pro-text-to-image",
       input: {
@@ -74,14 +77,10 @@ const model: Model = {
       },
     };
 
-    if (isEditMode) {
-      const imagesToUpload = collectInputImages(options, 10);
-
-      if (imagesToUpload.length > 0) {
-        payload._imagesToUpload = imagesToUpload;
-        payload._uploadTargetField = "image_urls";
-        (payload.input as Record<string, unknown>).image_urls = [];
-      }
+    if (hasImages) {
+      payload._imagesToUpload = imagesToUpload;
+      payload._uploadTargetField = "image_urls";
+      (payload.input as Record<string, unknown>).image_urls = [];
     }
 
     return payload;

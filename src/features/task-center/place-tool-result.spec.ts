@@ -259,7 +259,8 @@ describe("placeToolTaskResult unified mutex import (3.2)", () => {
     seedTask(
       makeToolTask({
         taskId: "comfy-1",
-        tabType: "edit",
+        tabType: "create",
+        attachCanvas: true,
         modelId: "comfyui:cutout",
         resultUrls: ["data:image/png;base64,CUTOUT"],
         toolResult: {

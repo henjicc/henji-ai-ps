@@ -19,6 +19,7 @@ export async function copyTaskParameters(taskId: string) {
       {
         model: task.modelId,
         mode: task.tabType,
+        attachCanvas: task.attachCanvas,
         prompt: task.prompt,
         parameters: task.generationOptions ?? {},
         selection: task.originalSelectionBounds ?? task.selectionBounds,

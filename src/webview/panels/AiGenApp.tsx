@@ -14,8 +14,7 @@ import {
   reconcileTaskAttention,
   type TaskAttentionState,
 } from "../utils/taskBadge";
-import { EditView } from "./EditView";
-import { GenerateView } from "./GenerateView";
+import { CreateView } from "./CreateView";
 import {
   EraseDrawingOverlay,
   EraseSelectionAdjustOverlay,
@@ -28,7 +27,7 @@ import {
 } from "./SettingsPanelView";
 import { TaskMiniDockView, TasksTabView } from "./TaskCenterApp";
 
-type MainTab = "edit" | "generate" | "tools" | "tasks";
+type MainTab = "create" | "tools" | "tasks";
 type OnboardingTourFlow = "cloud" | "local";
 
 interface OnboardingTourState {
@@ -38,7 +37,6 @@ interface OnboardingTourState {
 
 export interface PendingAddRefImage {
   seq: number;
-  target: "edit" | "generate";
   url: string;
   name?: string;
 }
@@ -46,10 +44,7 @@ export interface PendingAddRefImage {
 export function AiGenApp() {
   const snapshot = useHostBridge((s) => s.snapshot);
   const pendingApplyTask = useHostBridge((s) => s.pendingApplyTask);
-  const [tab, setTab] = useState<MainTab>("edit");
-  const [lastEditorTab, setLastEditorTab] = useState<"edit" | "generate">(
-    "edit",
-  );
+  const [tab, setTab] = useState<MainTab>("create");
   const [showSettings, setShowSettings] = useState(false);
   const [showPromptOptSetupModal, setShowPromptOptSetupModal] = useState(false);
   const [manualOnboardingOpen, setManualOnboardingOpen] = useState(false);
@@ -82,8 +77,7 @@ export function AiGenApp() {
     setSettingsSelectedProviderId(null);
     setTour(null);
     setManualOnboardingOpen(false);
-    setTab(pendingApplyTask.tabType);
-    setLastEditorTab(pendingApplyTask.tabType);
+    setTab("create");
   }, [pendingApplyTask]);
 
   const eraseState = snapshot?.eraseState;
@@ -122,13 +116,10 @@ export function AiGenApp() {
     if (showOnboardingView) {
       handleDismissOnboarding();
     }
-    if (tour && next !== "edit" && next !== "generate") {
+    if (tour && next !== "create") {
       setTour(null);
     }
     setTab(next);
-    if (next === "edit" || next === "generate") {
-      setLastEditorTab(next);
-    }
     if (next === "tasks") {
       setAttention(clearTaskAttention);
     }
@@ -168,8 +159,7 @@ export function AiGenApp() {
     setShowSettings(false);
     setSettingsSelectedProviderId(null);
     if (tour && tour.step === 1) {
-      setTab("edit");
-      setLastEditorTab("edit");
+      setTab("create");
       setTour({ flow: tour.flow, step: 2 });
     } else if (tour) {
       setTour(null);
@@ -244,8 +234,7 @@ export function AiGenApp() {
     if (tour.step === 1) {
       setShowSettings(false);
       setSettingsSelectedProviderId(null);
-      setTab("edit");
-      setLastEditorTab("edit");
+      setTab("create");
       setTour({ flow: tour.flow, step: 2 });
       return;
     }
@@ -293,15 +282,12 @@ export function AiGenApp() {
     showUpdatePopupModal,
   ]);
 
-  const handleUseAsReference = useCallback(
-    (url: string, name?: string) => {
-      const seq = ++refSeqRef.current;
-      setPendingRef({ seq, target: lastEditorTab, url, name });
-      setShowSettings(false);
-      setTab(lastEditorTab);
-    },
-    [lastEditorTab],
-  );
+  const handleUseAsReference = useCallback((url: string, name?: string) => {
+    const seq = ++refSeqRef.current;
+    setPendingRef({ seq, url, name });
+    setShowSettings(false);
+    setTab("create");
+  }, []);
 
   const handleConsumePendingRef = useCallback((seq: number) => {
     setPendingRef((prev) => (prev?.seq === seq ? null : prev));
@@ -469,23 +455,13 @@ export function AiGenApp() {
         <div className="ps-tab-bar">
           <button
             type="button"
-            className={`ps-tab${tab === "edit" ? " active" : ""}`}
+            className={`ps-tab${tab === "create" ? " active" : ""}`}
             onClick={(e) => {
               if (e.detail > 0) e.currentTarget.blur();
-              selectTab("edit");
+              selectTab("create");
             }}
           >
-            {t("tab_edit")}
-          </button>
-          <button
-            type="button"
-            className={`ps-tab${tab === "generate" ? " active" : ""}`}
-            onClick={(e) => {
-              if (e.detail > 0) e.currentTarget.blur();
-              selectTab("generate");
-            }}
-          >
-            {t("tab_generate")}
+            {t("tab_create")}
           </button>
           <button
             type="button"
@@ -566,35 +542,14 @@ export function AiGenApp() {
             style={{
               position: "absolute",
               inset: 0,
-              display: tab === "edit" ? "flex" : "none",
+              display: tab === "create" ? "flex" : "none",
               flexDirection: "column",
             }}
           >
-            <EditView
+            <CreateView
               snapshot={snapshot}
-              active={!overlayOpen && !showOnboardingView && tab === "edit"}
-              pendingRefImage={
-                pendingRef?.target === "edit" ? pendingRef : null
-              }
-              onConsumePendingRef={handleConsumePendingRef}
-              onRequirePromptOptSetup={handleRequirePromptOptSetup}
-              miniDock={miniDock}
-            />
-          </div>
-          <div
-            style={{
-              position: "absolute",
-              inset: 0,
-              display: tab === "generate" ? "flex" : "none",
-              flexDirection: "column",
-            }}
-          >
-            <GenerateView
-              snapshot={snapshot}
-              active={!overlayOpen && !showOnboardingView && tab === "generate"}
-              pendingRefImage={
-                pendingRef?.target === "generate" ? pendingRef : null
-              }
+              active={!overlayOpen && !showOnboardingView && tab === "create"}
+              pendingRefImage={pendingRef}
               onConsumePendingRef={handleConsumePendingRef}
               onRequirePromptOptSetup={handleRequirePromptOptSetup}
               miniDock={miniDock}

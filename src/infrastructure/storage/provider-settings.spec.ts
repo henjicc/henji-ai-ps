@@ -37,11 +37,11 @@ import {
   addCustomLlmModels,
   getApiKey,
   getCustomLlmModels,
-  getDefaultEditModel,
-  getDefaultGenModel,
+  getDefaultModel,
   getHiddenModels,
   getLlmApiKey,
   getLlmProviderBaseUrl,
+  getMaskMode,
   getPromptOptimizationConfig,
   getProviderConfig,
   getProviders,
@@ -54,9 +54,11 @@ import {
   saveLlmApiKey,
   savePromptOptimizationConfig,
   saveUnifiedProviderApiKey,
+  setDefaultModel,
   setLlmModelEnabled,
   setLlmProviderBaseUrl,
   setLlmProviderEnabled,
+  setMaskMode,
   setProviderEnabled,
 } from "./index";
 
@@ -86,16 +88,26 @@ describe("provider settings", () => {
     );
   });
 
-  it("defaults both tabs to KIE GPT Image 2.6", () => {
-    expect(getDefaultEditModel()).toBe("kie-gpt-image-2-6");
-    expect(getDefaultGenModel()).toBe("kie-gpt-image-2-6");
+  it("defaults the unified model to KIE GPT Image 2.6 and persists mask mode", () => {
+    expect(getDefaultModel()).toBe("kie-gpt-image-2-6");
+    expect(getMaskMode()).toBe("selection");
+
+    setMaskMode("auto");
+    expect(getMaskMode()).toBe("auto");
+    expect(localItems.get("create_mask_mode")).toBe("auto");
+
+    setMaskMode("invalid-mode");
+    expect(getMaskMode()).toBe("selection");
   });
 
   it("preserves saved model choices when the initial default changes", () => {
-    localItems.set("default_edit_model", "apimart-gpt-image-2");
-    localItems.set("default_gen_model", "kie-gpt-image-2");
-    expect(getDefaultEditModel()).toBe("apimart-gpt-image-2");
-    expect(getDefaultGenModel()).toBe("kie-gpt-image-2");
+    setDefaultModel("apimart-gpt-image-2");
+    expect(getDefaultModel()).toBe("apimart-gpt-image-2");
+    expect(localItems.get("default_model")).toBe("apimart-gpt-image-2");
+
+    setDefaultModel(null);
+    expect(localItems.has("default_model")).toBe(false);
+    expect(getDefaultModel()).toBe("kie-gpt-image-2-6");
   });
 
   it.each([
@@ -106,13 +118,10 @@ describe("provider settings", () => {
     ["modelscope-firered-image-edit-1-1", "modelscope-z-image-turbo"],
     ["modelscope-hidream-o1-image", "modelscope-z-image-turbo"],
   ])("migrates retired default model %s to %s", (retiredId, replacementId) => {
-    localItems.set("default_edit_model", retiredId);
-    localItems.set("default_gen_model", retiredId);
+    localItems.set("default_model", retiredId);
 
-    expect(getDefaultEditModel()).toBe(replacementId);
-    expect(getDefaultGenModel()).toBe(replacementId);
-    expect(localItems.get("default_edit_model")).toBe(replacementId);
-    expect(localItems.get("default_gen_model")).toBe(replacementId);
+    expect(getDefaultModel()).toBe(replacementId);
+    expect(localItems.get("default_model")).toBe(replacementId);
   });
 
   it("removes every retired id from persisted hidden models", () => {

@@ -5,7 +5,7 @@ import {
   type BuiltinPromptEnhancerKind,
   type PromptOptimizationTargetContext,
 } from "../../core/prompt-optimization";
-import type { EditControls } from "../edit/use-cases/run-edit-generation";
+import type { GenControls } from "../../core/models/model-ui-controls";
 import { getManifestEntryById } from "../../infrastructure/ai-sdk/model-manifest";
 import {
   cancelPromptOptimization,
@@ -27,7 +27,7 @@ export interface RunPromptOptimizationInput {
   prompt: string;
   isEditMode: boolean;
   isLayerDecomposition?: boolean;
-  controls?: EditControls;
+  controls?: GenControls;
   referenceLabels: string[];
   /** Downscaled reference image thumbnails (`data:image/...` or `https://...`). */
   referenceImages?: string[];
@@ -61,7 +61,7 @@ export type RunPromptOptimizationResult =
 
 function detectVectorFromControls(
   modelId: string,
-  controls?: EditControls,
+  controls?: GenControls,
 ): boolean {
   const params = controls?.modelParams;
   if (params) {
@@ -73,7 +73,7 @@ function detectVectorFromControls(
   return modelId.toLowerCase().includes("vector");
 }
 
-function detectTransparentFromControls(controls?: EditControls): boolean {
+function detectTransparentFromControls(controls?: GenControls): boolean {
   const params = controls?.modelParams;
   if (!params) return false;
   return (
@@ -87,7 +87,7 @@ function detectTransparentFromControls(controls?: EditControls): boolean {
 }
 
 function detectSelectedVariant(
-  controls?: EditControls,
+  controls?: GenControls,
   defaultParams?: Record<string, unknown>,
 ): string | undefined {
   const params = controls?.modelParams;
@@ -143,7 +143,7 @@ function detectCloudBuiltinPromptEnhancer(
   return { hasBuiltinPromptEnhancer: false };
 }
 
-function summarizeActiveControls(controls?: EditControls): string | undefined {
+function summarizeActiveControls(controls?: GenControls): string | undefined {
   if (!controls) return undefined;
   const parts: string[] = [];
   if (controls.channel) parts.push(`channel=${controls.channel}`);
@@ -180,7 +180,12 @@ export async function buildPromptOptimizationTargetContext(
   const manifestEntry = getManifestEntryById(input.modelId);
   const sdkMeta = manifestEntry?.sdkModel.meta;
   const effectiveSettings = model
-    ? getEffectiveModelSettings(model, input.controls?.channel, input.isEditMode)
+    ? getEffectiveModelSettings(
+        model,
+        input.controls?.channel,
+        input.isEditMode,
+        input.isEditMode || Boolean(input.referenceImages?.length),
+      )
     : undefined;
 
   const comfyWorkflowId = extractComfyWorkflowId(input.modelId);

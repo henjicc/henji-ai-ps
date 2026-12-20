@@ -41,12 +41,10 @@ export {
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
-export const TAB_EDIT = "edit";
-export const TAB_GENERATE = "generate";
+export const TAB_CREATE = "create";
 export const TAB_ERASE = "erase";
 export type TabType =
-  | "edit"
-  | "generate"
+  | "create"
   | "erase"
   | "upscale"
   | "layer-decomposition";
@@ -82,6 +80,8 @@ export interface Task extends DocumentIdentity {
   documentId: number;
   documentName: string;
   tabType: TabType;
+  /** Whether the active canvas/selection was attached as an image input source. */
+  attachCanvas?: boolean;
   modelId: string;
   prompt: string;
   status: TaskStatus;
@@ -144,6 +144,7 @@ interface CreateTaskInput {
   documentId: number;
   documentName: string;
   tabType: TabType;
+  attachCanvas?: boolean;
   modelId: string;
   prompt: string;
   feather: number;
@@ -498,6 +499,7 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
         app.documents.find((doc) => doc.id === documentId),
       ),
       tabType: input.tabType,
+      attachCanvas: input.attachCanvas,
       modelId: input.modelId,
       generationOptions: input.generationOptions,
       prompt: input.prompt,

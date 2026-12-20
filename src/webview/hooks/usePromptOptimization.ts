@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { EditControls } from "../../features/edit/use-cases/run-edit-generation";
 import type {
+  CreateControls,
   OptimizePromptRpcArgs,
   OptimizePromptRpcResult,
 } from "../../webview-bridge/protocol";
@@ -53,7 +53,7 @@ export function usePromptOptimization({
   modelId: string;
   isEditMode: boolean;
   isLayerDecomposition?: boolean;
-  controls: EditControls;
+  controls: CreateControls;
   promptReferences: readonly PromptReferenceItem[];
   refImages: readonly ReferenceImageItem[];
   refImagesEnabled: boolean;

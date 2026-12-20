@@ -81,6 +81,7 @@ describe("captureActiveCanvasThumbnail", () => {
       documentId: 42,
       hasSelection: false,
       isPartialSelection: false,
+      selectionBounds: null,
       width: 1600,
       height: 800,
     });
@@ -179,5 +180,41 @@ describe("captureActiveCanvasThumbnail", () => {
     await expect(captureActiveCanvasThumbnail()).rejects.toThrow(
       "Modal state busy",
     );
+  });
+
+  it("includes rounded selectionBounds when an active selection exists without extra PS calls", async () => {
+    mocks.batchPlay.mockResolvedValueOnce([
+      {
+        selection: {
+          left: { _value: 100.4 },
+          top: { _value: 50.6 },
+          right: { _value: 420.2 },
+          bottom: { _value: 210.8 },
+        },
+      },
+    ]);
+    const dispose = vi.fn(async () => undefined);
+    const rgb = new Uint8Array(160 * 80 * 3).fill(200);
+    mocks.getPixels.mockResolvedValueOnce({
+      imageData: {
+        width: 160,
+        height: 80,
+        components: 3,
+        getData: vi.fn(async () => rgb),
+        dispose,
+      },
+      sourceBounds: { left: 100, top: 50, right: 420, bottom: 211 },
+      level: 0,
+    });
+
+    const preview = await captureActiveCanvasThumbnail();
+
+    expect(preview).not.toBeNull();
+    expect(preview).toMatchObject({
+      hasSelection: true,
+      isPartialSelection: true,
+      selectionBounds: { left: 100, top: 51, right: 420, bottom: 211 },
+    });
+    expect(mocks.batchPlay).toHaveBeenCalledTimes(1);
   });
 });

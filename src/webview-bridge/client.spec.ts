@@ -146,7 +146,8 @@ describe("webview-bridge client", () => {
       kind: "apply-task-params",
       payload: {
         seq: 7,
-        tabType: "edit",
+        tabType: "create",
+        attachCanvas: true,
         modelId: "apimart-gpt-image-26",
         prompt: "studio lighting",
         controls: { resolution: "2K" },

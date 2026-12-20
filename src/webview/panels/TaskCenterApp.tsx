@@ -233,7 +233,7 @@ function TaskRowView({
         </div>
         {timeLabel && <span className="ps-task-time">{timeLabel}</span>}
         <div className="ps-task-actions">
-          {(task.tabType === "edit" || task.tabType === "generate") && (
+          {task.tabType === "create" && (
             <PsButton
               variant="quiet"
               className="ps-task-icon-btn"

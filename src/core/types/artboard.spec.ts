@@ -7,8 +7,7 @@ import {
   formatRatioTag,
   isCrossAspectRatio,
   parseAspectRatioValue,
-  resolveEditOutputDestination,
-  resolveGenerateOutputDestination,
+  resolveCreateOutputDestination,
   type ArtboardBounds,
 } from "./artboard";
 
@@ -33,28 +32,41 @@ describe("artboard pure helpers", () => {
     expect(isCrossAspectRatio("1:1", 1920, 1080)).toBe(true);
   });
 
-  it("routes edit output destination smartly while honoring manual overrides", () => {
+  it("routes canvas-attached output destination smartly while honoring manual overrides", () => {
     // Same ratio defaults to current artboard/canvas.
     expect(
-      resolveEditOutputDestination({
+      resolveCreateOutputDestination({
+        attachCanvas: true,
         selectedRatio: EDIT_RATIO_SAME,
         sourceWidth: 1024,
         sourceHeight: 1024,
       }),
     ).toBe("current");
 
+    // Matching explicit ratio defaults to current.
+    expect(
+      resolveCreateOutputDestination({
+        attachCanvas: true,
+        selectedRatio: "16:9",
+        sourceWidth: 1920,
+        sourceHeight: 1080,
+      }),
+    ).toBe("current");
+
     // Cross-ratio auto-switches to new-artboard.
     expect(
-      resolveEditOutputDestination({
+      resolveCreateOutputDestination({
+        attachCanvas: true,
         selectedRatio: "9:16",
         sourceWidth: 1920,
         sourceHeight: 1080,
       }),
     ).toBe("new-artboard");
 
-    // Manual override always wins (e.g. local selection extraction to new-artboard, or forcing current).
+    // Manual override always wins.
     expect(
-      resolveEditOutputDestination({
+      resolveCreateOutputDestination({
+        attachCanvas: true,
         selectedRatio: EDIT_RATIO_SAME,
         sourceWidth: 1024,
         sourceHeight: 1024,
@@ -62,7 +74,8 @@ describe("artboard pure helpers", () => {
       }),
     ).toBe("new-artboard");
     expect(
-      resolveEditOutputDestination({
+      resolveCreateOutputDestination({
+        attachCanvas: true,
         selectedRatio: "9:16",
         sourceWidth: 1920,
         sourceHeight: 1080,
@@ -71,35 +84,67 @@ describe("artboard pure helpers", () => {
     ).toBe("current");
   });
 
-  it("routes generate output destination based on selection & ratio", () => {
+  it("routes detached (pure generate) output destination based on selection & ratio", () => {
     expect(
-      resolveGenerateOutputDestination({
+      resolveCreateOutputDestination({
+        attachCanvas: false,
         followSelection: true,
         hasSelection: false,
+        selectedRatio: "16:9",
       }),
     ).toBe("current");
 
-    // Explicit ratio with NO active marquee defaults to new-artboard (no canvas scribbling).
+    // Explicit ratio with NO active marquee defaults to new-artboard.
     expect(
-      resolveGenerateOutputDestination({
+      resolveCreateOutputDestination({
+        attachCanvas: false,
         followSelection: false,
         hasSelection: false,
+        selectedRatio: "16:9",
       }),
     ).toBe("new-artboard");
 
-    // Explicit ratio WITH active marquee defaults to current.
+    // Auto / unspecified ratio without selection falls back to current.
     expect(
-      resolveGenerateOutputDestination({
+      resolveCreateOutputDestination({
+        attachCanvas: false,
         followSelection: false,
-        hasSelection: true,
+        hasSelection: false,
+        selectedRatio: EDIT_RATIO_SAME,
       }),
     ).toBe("current");
 
-    // Manual override wins.
+    // Explicit ratio WITH matching active marquee defaults to current.
     expect(
-      resolveGenerateOutputDestination({
+      resolveCreateOutputDestination({
+        attachCanvas: false,
         followSelection: false,
         hasSelection: true,
+        selectedRatio: "16:9",
+        sourceWidth: 1920,
+        sourceHeight: 1080,
+      }),
+    ).toBe("current");
+
+    // Explicit mismatched fixed ratio WITH active marquee switches to new-artboard.
+    expect(
+      resolveCreateOutputDestination({
+        attachCanvas: false,
+        followSelection: false,
+        hasSelection: true,
+        selectedRatio: "9:16",
+        sourceWidth: 1920,
+        sourceHeight: 1080,
+      }),
+    ).toBe("new-artboard");
+
+    // Manual override wins.
+    expect(
+      resolveCreateOutputDestination({
+        attachCanvas: false,
+        followSelection: false,
+        hasSelection: true,
+        selectedRatio: "16:9",
         manualOverride: "new-artboard",
       }),
     ).toBe("new-artboard");
