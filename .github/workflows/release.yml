@@ -100,7 +100,28 @@ jobs:
 
           cp "$ccx_file" "release-assets/HenjiAI-PS_${version}.ccx"
           cp "$zip_file" "release-assets/HenjiAI-PS_${version}.zip"
-          cp "$zip_file" "installer/payload/plugin.zip"
+          # 安装器内嵌载荷必须使用平铺插件包（.ccx 为标准 ZIP，根目录即 manifest.json）；
+          # pnpm zip 生成的 .zip 仅是外层包装包（含 *.ccx 与 readme.txt），不能直接供安装器解压。
+          cp "$ccx_file" "installer/payload/plugin.zip"
+
+          unzip -tq installer/payload/plugin.zip
+          payload_entries="$(unzip -Z1 installer/payload/plugin.zip)"
+          for required_entry in "manifest.json" "index.html" "webview-ui/ai-gen-panel.html"; do
+            if ! grep -Fxq "$required_entry" <<< "$payload_entries"; then
+              echo "::error::installer/payload/plugin.zip 缺少必需条目：${required_entry}"
+              exit 1
+            fi
+          done
+          unzip -p installer/payload/plugin.zip manifest.json | EXPECTED_VERSION="$version" node -e '
+            const fs = require("node:fs");
+            const manifest = JSON.parse(fs.readFileSync(0, "utf8"));
+            if (manifest.id !== "com.henjicc.henji-ai-ps") {
+              throw new Error(`installer/payload/plugin.zip 插件 ID 不匹配：${manifest.id}`);
+            }
+            if (manifest.version !== process.env.EXPECTED_VERSION) {
+              throw new Error(`installer/payload/plugin.zip 版本号不匹配：${manifest.version}`);
+            }
+          '
 
           cd installer
           ldflags="-s -w -H=windowsgui -X github.com/henjicc/henji-ai-ps/installer/internal/ui.AppVersion=${version}"

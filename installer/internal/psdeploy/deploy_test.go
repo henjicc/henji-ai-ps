@@ -86,3 +86,75 @@ func TestInstallUpgradeUninstallAndCleanCcx(t *testing.T) {
 		t.Fatal("expected unrelated plugin preserved")
 	}
 }
+
+func buildCustomZip(t *testing.T, files map[string]string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for name, body := range files {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write([]byte(body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestInstallFromCcxFlatZipAndRejectWrapperZip(t *testing.T) {
+	cases := []struct {
+		name     string
+		manifest string
+		version  string
+	}{
+		{
+			name:     "ccx single-object host",
+			manifest: `{"id":"com.henjicc.henji-ai-ps","version":"1.0.1","manifestVersion":5,"host":{"app":"PS","minVersion":"26.0.0","apiVersion":2}}`,
+			version:  "1.0.1",
+		},
+		{
+			name:     "dist array host",
+			manifest: `{"id":"com.henjicc.henji-ai-ps","version":"1.0.2","manifestVersion":5,"host":[{"app":"PS","minVersion":"26.0.0","apiVersion":2}]}`,
+			version:  "1.0.2",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			pluginsDir := filepath.Join(t.TempDir(), "Plug-ins")
+			ccxZip := buildCustomZip(t, map[string]string{
+				"manifest.json":                tc.manifest,
+				"index.html":                   `<html></html>`,
+				"assets/index.js":              `console.log("ok");`,
+				"icons/dark.png":               "png",
+				"webview-ui/ai-gen-panel.html": `<html><body>panel</body></html>`,
+			})
+			if err := InstallFromPayload(pluginsDir, PayloadSource{ZipBytes: ccxZip}); err != nil {
+				t.Fatalf("install failed: %v", err)
+			}
+			if got := psdetect.ReadInstalledPluginVersion(pluginsDir); got != tc.version {
+				t.Fatalf("got version %q, want %q", got, tc.version)
+			}
+			webviewPanel := filepath.Join(pluginsDir, psdetect.PluginFolderName, "webview-ui", "ai-gen-panel.html")
+			if _, err := os.Stat(webviewPanel); err != nil {
+				t.Fatalf("expected extracted webview panel html: %v", err)
+			}
+		})
+	}
+
+	t.Run("reject outer wrapper zip without manifest", func(t *testing.T) {
+		pluginsDir := filepath.Join(t.TempDir(), "Plug-ins")
+		wrapperZip := buildCustomZip(t, map[string]string{
+			"com.henjicc.henji-ai-ps_PS.ccx": "nested-ccx",
+			"readme.txt":                     "sample readme",
+		})
+		if err := InstallFromPayload(pluginsDir, PayloadSource{ZipBytes: wrapperZip}); err == nil {
+			t.Fatal("expected wrapper zip without manifest.json to fail")
+		}
+	})
+}
