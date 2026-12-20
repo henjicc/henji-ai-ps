@@ -634,6 +634,10 @@ export interface OutpaintRunRpcResult {
   errorMessage?: string;
 }
 
+export interface OutpaintCancelRpcResult {
+  cancelled: boolean;
+}
+
 export interface SerializedPromptOptProviderPreset {
   id: ConcreteLlmProviderId;
   displayName: string;

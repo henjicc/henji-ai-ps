@@ -653,7 +653,7 @@ describe("aligned result placement", () => {
       undefined,
       false,
       undefined,
-      undefined,
+      expect.objectContaining({ isCancelled: expect.any(Function) }),
     );
     expect(mocks.autoAlignPlacedResult).not.toHaveBeenCalled();
     expect(mocks.captureStablePlacedLayerFrame).not.toHaveBeenCalled();
@@ -785,7 +785,11 @@ describe("aligned result placement", () => {
       null,
       false,
       undefined,
-      { revealMask: eraseMask, requireRevealMask: true },
+      expect.objectContaining({
+        revealMask: eraseMask,
+        requireRevealMask: true,
+        isCancelled: expect.any(Function),
+      }),
     );
     expect(updatePlacement).toHaveBeenCalledWith("task-1", {
       layerId: 61,
@@ -1297,9 +1301,35 @@ describe("aligned result placement", () => {
       undefined,
       false,
       undefined,
-      undefined,
+      expect.objectContaining({ isCancelled: expect.any(Function) }),
     );
     expect(mocks.autoAlignPlacedResult).not.toHaveBeenCalled();
     expect(mocks.applyPhotometricAdjustment).not.toHaveBeenCalled();
+  });
+
+  it("propagates task-removal cancellation into placement so clearing a task mid-placement aborts commit", async () => {
+    const task = makeEditTask();
+    const storeTasks: Record<string, Task> = { [task.taskId]: task };
+    mocks.getTaskStoreState.mockImplementation(() => ({ tasks: storeTasks }));
+
+    let observedCancelledDuringPlace = false;
+    mocks.placeImageToSelection.mockReset().mockImplementationOnce(
+      async (...args: unknown[]) => {
+        const opts = args[9] as { isCancelled?: () => boolean } | undefined;
+        expect(opts?.isCancelled?.()).toBe(false);
+        // Simulate user clearing the task while placement is in progress.
+        delete storeTasks[task.taskId];
+        observedCancelledDuringPlace = Boolean(opts?.isCancelled?.());
+        if (observedCancelledDuringPlace) throw new Error("Cancelled");
+        return 99;
+      },
+    );
+
+    const updatePlacement = vi.fn();
+    await expect(
+      placeResultForTask(task, "result-url", updatePlacement),
+    ).rejects.toThrow("Cancelled");
+    expect(observedCancelledDuringPlace).toBe(true);
+    expect(updatePlacement).not.toHaveBeenCalled();
   });
 });

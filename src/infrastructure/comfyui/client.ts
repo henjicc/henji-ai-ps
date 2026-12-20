@@ -159,7 +159,12 @@ export interface ComfyQueueSnapshot {
 
 export interface ComfyCancelResult {
   cancelled: boolean;
-  method: "jobs_api" | "queue_delete" | "interrupt" | "not_found";
+  method:
+    | "bridge_cancel"
+    | "jobs_api"
+    | "queue_delete"
+    | "interrupt"
+    | "not_found";
 }
 
 export interface ComfyBinaryPreviewFrame {
@@ -216,12 +221,32 @@ export interface ComfyUiClientOptions {
 }
 
 const DEFAULT_PROBE_TIMEOUT_MS = 5_000;
+const DEFAULT_CANCEL_TIMEOUT_MS = 5_000;
+const DEFAULT_SUBMIT_PROMPT_TIMEOUT_MS = 15_000;
 const DEFAULT_REQUEST_TIMEOUT_MS = 60_000;
 const DEFAULT_WATCH_TIMEOUT_MS = 15 * 60 * 1_000;
 const DEFAULT_POLL_INTERVAL_MS = 1_500;
 const DEFAULT_PREVIEW_THROTTLE_MS = 250;
 const DEFAULT_MAX_RECONNECTS = 5;
 const CANCEL_CHECK_INTERVAL_MS = 100;
+
+function generatePromptUuid(): string {
+  if (typeof globalThis.crypto?.randomUUID === "function") {
+    return globalThis.crypto.randomUUID().toLowerCase();
+  }
+  const bytes = new Uint8Array(16);
+  if (typeof globalThis.crypto?.getRandomValues === "function") {
+    globalThis.crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < 16; i += 1) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -512,6 +537,7 @@ function normalizeCapabilitiesPayload(raw: Record<string, unknown>): ComfyCapabi
   const proto = raw.protocolVersion ?? raw.protocol_version;
   const nodeVersion = raw.nodeVersion ?? raw.node_version;
   const version = raw.comfyuiVersion ?? raw.comfyui_version;
+  const rawJobCancel = raw.jobCancel ?? raw.job_cancel;
   return {
     bridgeAvailable: bool("bridgeAvailable", "bridge_available", true),
     protocolVersion: typeof proto === "number" && Number.isFinite(proto) ? proto : 1,
@@ -527,6 +553,7 @@ function normalizeCapabilitiesPayload(raw: Record<string, unknown>): ComfyCapabi
     rawOutputTransfer: bool("rawOutputTransfer", "raw_output_transfer", false),
     svgOutput: bool("svgOutput", "svg_output", false),
     jobsApi: bool("jobsApi", "jobs_api", false),
+    ...(typeof rawJobCancel === "boolean" ? { jobCancel: rawJobCancel } : {}),
     telemetry: bool("telemetry", "telemetry", false),
   };
 }
@@ -1220,59 +1247,156 @@ export class ComfyUiClient {
     };
   }
 
+  private async tryParseOptionalJson(response: Response): Promise<unknown> {
+    try {
+      const text = await response.text();
+      if (!text.trim()) return undefined;
+      return JSON.parse(text) as unknown;
+    } catch {
+      return undefined;
+    }
+  }
+
+  private async cancelPromptSafely(
+    config: ComfyConnectionConfig,
+    promptId: string,
+    caps: ComfyCapabilities | undefined,
+    logMessage: string,
+  ): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        this.cancelPrompt(config, promptId, caps, {
+          timeoutMs: DEFAULT_CANCEL_TIMEOUT_MS,
+        }),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, DEFAULT_CANCEL_TIMEOUT_MS);
+        }),
+      ]);
+    } catch (error) {
+      this.logWarn(logMessage, { promptId, error });
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  }
+
   async submitPrompt(
     config: ComfyConnectionConfig,
     prompt: ComfyApiPrompt,
     clientId: string,
-    options: ComfyRequestOptions = {},
+    options: ComfyRequestOptions & {
+      promptId?: string;
+      caps?: ComfyCapabilities;
+    } = {},
   ): Promise<ComfySubmitPromptResult> {
-    const resp = await this.request(
-      config,
-      "/prompt",
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ prompt, client_id: clientId }),
-      },
-      options,
-    );
-
-    const parsed = await this.parseJsonResponse<unknown>(resp, "/prompt");
-    if (!isPlainObject(parsed)) {
-      throw new ComfyClientError(
-        "protocol_error",
-        `Unexpected /prompt response (HTTP ${resp.status})`,
-        { status: resp.status },
-      );
+    if (options.isCancelled?.()) {
+      throw new ComfyClientError("cancelled", "ComfyUI request cancelled");
     }
 
-    const nodeErrors = isPlainObject(parsed.node_errors)
-      ? parsed.node_errors
-      : undefined;
-    const hasNodeErrors =
-      nodeErrors !== undefined && Object.keys(nodeErrors).length > 0;
+    const requestedPromptId = options.promptId?.trim() || generatePromptUuid();
+    const submitTimeoutMs =
+      options.timeoutMs ?? DEFAULT_SUBMIT_PROMPT_TIMEOUT_MS;
 
-    if (!resp.ok || parsed.error || hasNodeErrors) {
-      throw new ComfyClientError(
-        "node_errors",
-        formatNodeErrors(parsed.error, nodeErrors),
-        { status: resp.status, nodeErrors },
+    try {
+      // Do not pass `isCancelled` into the in-flight POST /prompt read: aborting
+      // mid-flight drops the server-assigned prompt_id and leaves a zombie job
+      // running on ComfyUI. Keep a bounded timeout instead and cancel explicitly
+      // once the server confirms acceptance (or fall back to requestedPromptId).
+      const resp = await this.request(
+        config,
+        "/prompt",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            prompt,
+            client_id: clientId,
+            prompt_id: requestedPromptId,
+          }),
+        },
+        { timeoutMs: submitTimeoutMs },
       );
-    }
 
-    if (typeof parsed.prompt_id !== "string" || !parsed.prompt_id.trim()) {
-      throw new ComfyClientError(
-        "protocol_error",
-        "ComfyUI /prompt succeeded without returning prompt_id",
-        { status: resp.status },
-      );
-    }
+      const parsed = await this.parseJsonResponse<unknown>(resp, "/prompt");
+      if (!isPlainObject(parsed)) {
+        throw new ComfyClientError(
+          "protocol_error",
+          `Unexpected /prompt response (HTTP ${resp.status})`,
+          { status: resp.status },
+        );
+      }
 
-    return {
-      promptId: parsed.prompt_id,
-      number: typeof parsed.number === "number" ? parsed.number : undefined,
-      nodeErrors,
-    };
+      const nodeErrors = isPlainObject(parsed.node_errors)
+        ? parsed.node_errors
+        : undefined;
+      const hasNodeErrors =
+        nodeErrors !== undefined && Object.keys(nodeErrors).length > 0;
+
+      if (!resp.ok || parsed.error || hasNodeErrors) {
+        if (options.isCancelled?.()) {
+          if (resp.status >= 500) {
+            await this.cancelPromptSafely(
+              config,
+              requestedPromptId,
+              options.caps,
+              "ComfyUI fallback cancel after /prompt 5xx failed",
+            );
+          }
+          throw new ComfyClientError("cancelled", "ComfyUI request cancelled");
+        }
+        throw new ComfyClientError(
+          "node_errors",
+          formatNodeErrors(parsed.error, nodeErrors),
+          { status: resp.status, nodeErrors },
+        );
+      }
+
+      if (typeof parsed.prompt_id !== "string" || !parsed.prompt_id.trim()) {
+        throw new ComfyClientError(
+          "protocol_error",
+          "ComfyUI /prompt succeeded without returning prompt_id",
+          { status: resp.status },
+        );
+      }
+
+      const confirmedPromptId = parsed.prompt_id.trim();
+      if (options.isCancelled?.()) {
+        await this.cancelPromptSafely(
+          config,
+          confirmedPromptId,
+          options.caps,
+          "ComfyUI cancel after in-flight /prompt accept failed",
+        );
+        throw new ComfyClientError("cancelled", "ComfyUI request cancelled");
+      }
+
+      return {
+        promptId: confirmedPromptId,
+        number: typeof parsed.number === "number" ? parsed.number : undefined,
+        nodeErrors,
+      };
+    } catch (error) {
+      if (error instanceof ComfyClientError && error.code === "cancelled") {
+        throw error;
+      }
+      if (options.isCancelled?.()) {
+        const notEnqueued =
+          error instanceof ComfyClientError &&
+          (error.code === "unauthorized" || error.code === "node_errors");
+        if (!notEnqueued) {
+          await this.cancelPromptSafely(
+            config,
+            requestedPromptId,
+            options.caps,
+            "ComfyUI fallback cancel after in-flight /prompt error failed",
+          );
+        }
+        throw new ComfyClientError("cancelled", "ComfyUI request cancelled", {
+          cause: error,
+        });
+      }
+      throw error;
+    }
   }
 
   async getHistory(
@@ -1338,6 +1462,10 @@ export class ComfyUiClient {
 
   /**
    * Safely cancels a prompt without blindly interrupting another user's running job.
+   * Priority:
+   * 1. Henji Bridge atomic cancel (`POST /henjicc/ps/jobs/{promptId}/cancel`, 404 degrades)
+   * 2. ComfyUI Jobs API (`POST /api/jobs/{promptId}/cancel`)
+   * 3. Vanilla `/queue` delete + TOCTOU re-check + targeted `/interrupt`
    */
   async cancelPrompt(
     config: ComfyConnectionConfig,
@@ -1345,22 +1473,50 @@ export class ComfyUiClient {
     caps?: ComfyCapabilities,
     options: ComfyRequestOptions = {},
   ): Promise<ComfyCancelResult> {
+    const reqOpts: ComfyRequestOptions = {
+      ...options,
+      timeoutMs: options.timeoutMs ?? DEFAULT_CANCEL_TIMEOUT_MS,
+    };
+    const encodedId = encodeURIComponent(promptId);
+
+    if (caps?.bridgeAvailable && caps?.jobCancel !== false) {
+      const bridgeResp = await this.request(
+        config,
+        `/henjicc/ps/jobs/${encodedId}/cancel`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: "{}",
+        },
+        reqOpts,
+      );
+      if (bridgeResp.ok) {
+        const parsed = await this.tryParseOptionalJson(bridgeResp);
+        if (isPlainObject(parsed) && typeof parsed.cancelled === "boolean") {
+          return { cancelled: parsed.cancelled, method: "bridge_cancel" };
+        }
+        return { cancelled: true, method: "bridge_cancel" };
+      }
+      // 404/405/5xx degrades gracefully to the next tier below.
+    }
+
     if (caps?.jobsApi) {
       const resp = await this.request(
         config,
-        `/api/jobs/${encodeURIComponent(promptId)}/cancel`,
+        `/api/jobs/${encodedId}/cancel`,
         { method: "POST" },
-        { ...options, timeoutMs: options.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS },
+        reqOpts,
       );
       if (resp.ok) {
+        const parsed = await this.tryParseOptionalJson(resp);
+        if (isPlainObject(parsed) && typeof parsed.cancelled === "boolean") {
+          return { cancelled: parsed.cancelled, method: "jobs_api" };
+        }
         return { cancelled: true, method: "jobs_api" };
       }
     }
 
-    const queue = await this.getQueue(config, {
-      ...options,
-      timeoutMs: options.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS,
-    });
+    const queue = await this.getQueue(config, reqOpts);
 
     const isPending = queue.queue_pending.some(
       (entry) => extractQueuePromptId(entry) === promptId,
@@ -1374,8 +1530,36 @@ export class ComfyUiClient {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ delete: [promptId] }),
         },
-        { ...options, timeoutMs: options.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS },
+        reqOpts,
       );
+
+      // Re-check /queue to close the pending -> running TOCTOU race: if the worker
+      // dequeued this prompt just before POST /queue delete took effect, interrupt it now.
+      try {
+        const recheckQueue = await this.getQueue(config, reqOpts);
+        const promotedToRunning = recheckQueue.queue_running.some(
+          (entry) => extractQueuePromptId(entry) === promptId,
+        );
+        if (promotedToRunning) {
+          const intResp = await this.request(
+            config,
+            "/interrupt",
+            {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ prompt_id: promptId }),
+            },
+            reqOpts,
+          );
+          return { cancelled: intResp.ok, method: "interrupt" };
+        }
+      } catch (error) {
+        this.logWarn("ComfyUI /queue TOCTOU re-check failed after delete", {
+          promptId,
+          error,
+        });
+      }
+
       return { cancelled: delResp.ok, method: "queue_delete" };
     }
 
@@ -1391,7 +1575,7 @@ export class ComfyUiClient {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ prompt_id: promptId }),
         },
-        { ...options, timeoutMs: options.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS },
+        reqOpts,
       );
       return { cancelled: intResp.ok, method: "interrupt" };
     }
@@ -2189,7 +2373,10 @@ export class ComfyUiClient {
             };
           }
         }
-      } catch {
+      } catch (error) {
+        if (error instanceof ComfyClientError && error.code === "cancelled") {
+          throw error;
+        }
         // Fall through to vanilla /system_stats below.
       }
     }

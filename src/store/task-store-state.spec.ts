@@ -114,6 +114,65 @@ describe("task state transitions", () => {
     expect(useTaskStore.getState().tasks.task.errorMessage).toBe("");
   });
 
+  it("ignores late checkpoint writes on non-running tasks and clears only ComfyUI checkpoints on cancelTask", () => {
+    // 1. Late onPending after cancel must NOT write a checkpoint
+    setOnlyTask(makeTask("late-cp"));
+    useTaskStore.getState().cancelTask("late-cp");
+    useTaskStore.getState().checkpointTask("late-cp", {
+      engine: "comfyui",
+      sdkModelId: "comfyui:wf_1",
+      taskId: "prompt-late",
+      params: {},
+      providerId: "comfyui",
+    });
+    expect(useTaskStore.getState().tasks["late-cp"].checkpoint).toBeUndefined();
+
+    // 2. Cancelling a ComfyUI task clears its checkpoint (already interrupted on server)
+    setOnlyTask(
+      makeTask("comfy-task", {
+        checkpoint: {
+          engine: "comfyui",
+          sdkModelId: "comfyui:wf_1",
+          taskId: "prompt-active",
+          params: {},
+          providerId: "comfyui",
+        },
+      }),
+    );
+    useTaskStore.getState().cancelTask("comfy-task");
+    expect(useTaskStore.getState().tasks["comfy-task"].status).toBe(
+      TASK_STATUS_CANCELLED,
+    );
+    expect(
+      useTaskStore.getState().tasks["comfy-task"].checkpoint,
+    ).toBeUndefined();
+
+    // 3. Cancelling a paid cloud SDK task preserves its checkpoint so user can still recover paid outputs
+    const cloudCheckpoint = {
+      engine: "sdk" as const,
+      sdkModelId: "fal-ai/flux",
+      taskId: "remote-paid-job-1",
+      params: { requestId: "remote-paid-job-1" },
+      providerId: "fal",
+    };
+    setOnlyTask(
+      makeTask("cloud-task", {
+        checkpoint: cloudCheckpoint,
+      }),
+    );
+    useTaskStore.getState().cancelTask("cloud-task");
+    expect(useTaskStore.getState().tasks["cloud-task"].status).toBe(
+      TASK_STATUS_CANCELLED,
+    );
+    expect(useTaskStore.getState().tasks["cloud-task"].checkpoint).toEqual(
+      cloudCheckpoint,
+    );
+
+    releaseTaskCancellationRequest("late-cp");
+    releaseTaskCancellationRequest("comfy-task");
+    releaseTaskCancellationRequest("cloud-task");
+  });
+
   it("does not transition an already completed task", () => {
     setOnlyTask(
       makeTask("task", {

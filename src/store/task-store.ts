@@ -450,7 +450,7 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
   },
   checkpointTask: (taskId, checkpoint) => {
     const task = get().tasks[taskId];
-    if (!task || task.status === TASK_STATUS_COMPLETED) return;
+    if (!task || task.status !== TASK_STATUS_RUNNING) return;
     set({ tasks: { ...get().tasks, [taskId]: { ...task, checkpoint } } });
     scheduleTaskHistoryMaintenance(get().tasks);
   },
@@ -627,12 +627,15 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
       );
       sessions[task.documentId] = { ...session };
     }
+    const nextCheckpoint =
+      task.checkpoint?.engine === "comfyui" ? undefined : task.checkpoint;
     set({
       tasks: {
         ...get().tasks,
         [taskId]: {
           ...task,
           status: TASK_STATUS_CANCELLED,
+          checkpoint: nextCheckpoint,
           completedAt: Date.now(),
         },
       },

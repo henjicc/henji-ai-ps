@@ -131,6 +131,12 @@ export interface GenerationResult {
   selectionSnapshot?: SelectionSnapshot;
 }
 
+function throwIfCancelled(isCancelled?: CancelCheck): void {
+  if (isCancelled?.()) {
+    throw new Error("Cancelled");
+  }
+}
+
 function emitSelectionSnapshot(
   input: RunGenerationInput,
   snapshot: SelectionSnapshot,
@@ -298,7 +304,9 @@ export async function runGeneration(
       `Registered Photoshop model has no SDK binding: ${model.id}`,
     );
   }
+  throwIfCancelled(isCancelled);
   await sdkBridge.assertCanSubmit?.(model.id);
+  throwIfCancelled(isCancelled);
 
   const preflightRatios = await model.resolveSupportedRatios?.({
     prompt,
@@ -314,6 +322,7 @@ export async function runGeneration(
       isEditMode || refImages.length > 0,
     ),
   });
+  throwIfCancelled(isCancelled);
 
   const targetDocumentId = input.targetDocumentId;
   const targetDocumentSize = input.targetDocumentSize;
@@ -322,6 +331,7 @@ export async function runGeneration(
       ? getSelectionBounds(targetDocumentId, targetDocumentSize)
       : getSelectionBounds(targetDocumentId);
   let bounds = await readBounds();
+  throwIfCancelled(isCancelled);
   const hasUserSelection = bounds !== null;
   // Capture the original user selection mask/bounds BEFORE snapRatio modifies the selection.
   const originalSelectionBounds =
@@ -334,6 +344,7 @@ export async function runGeneration(
           targetDocumentSize,
         )
       : null;
+  throwIfCancelled(isCancelled);
   const selectionSnapshot: SelectionSnapshot = {
     hadUserSelection: hasUserSelection,
     originalSelectionBounds,
@@ -344,6 +355,7 @@ export async function runGeneration(
       ? resolveScopeBoundsForSelection(targetDocumentId, bounds)
       : resolveActiveScopeBounds(targetDocumentId)
   ).catch(() => null);
+  throwIfCancelled(isCancelled);
   const activeArtboardBounds =
     scopeInfo?.isArtboardDocument && scopeInfo.activeArtboard
       ? scopeInfo.bounds
@@ -443,6 +455,7 @@ export async function runGeneration(
       }
 
       if (hasUserSelection) {
+        throwIfCancelled(isCancelled);
         if (targetDocumentSize) {
           await setSelection(
             newTop,
@@ -461,7 +474,9 @@ export async function runGeneration(
             targetDocumentId,
           );
         }
+        throwIfCancelled(isCancelled);
         const reread = await readBounds();
+        throwIfCancelled(isCancelled);
         if (!reread) {
           throw new Error(t("error_capture_selection_failed"));
         }
@@ -489,6 +504,7 @@ export async function runGeneration(
   }
 
   if (isEditMode) {
+    throwIfCancelled(isCancelled);
     const registrationProfile = resolveRegistrationQuality(
       input.registrationQuality,
     );
@@ -508,15 +524,18 @@ export async function runGeneration(
         throw new Error(t("error_capture_selection_failed"));
       }
     } catch (selErr) {
+      throwIfCancelled(isCancelled);
       console.error("Selection capture failed:", selErr);
       throw new Error(t("error_capture_selection_failed"));
     }
+    throwIfCancelled(isCancelled);
     if (!isNewArtboardTarget && !registrationReference) {
       registrationReference = await captureActiveRegistrationReference(
         bounds,
         registrationProfile.frameMaxEdge,
         targetDocumentId,
       );
+      throwIfCancelled(isCancelled);
     }
   }
 
@@ -602,6 +621,7 @@ export async function runGeneration(
       fullScope &&
       isPartialSelectionInScope(bounds, fullScope)
     ) {
+      throwIfCancelled(isCancelled);
       const fullMaxEdge = model.maxInputImageDimension
         ? Math.min(1536, model.maxInputImageDimension)
         : 1536;
@@ -621,6 +641,7 @@ export async function runGeneration(
             targetDocumentId,
             targetDocumentSize,
           );
+      throwIfCancelled(isCancelled);
       if (fullCanvasDataUrl) {
         effectiveRefImages = [...refImages, fullCanvasDataUrl];
         const fullCanvasImageIndex = effectiveRefImages.length + 1;
@@ -677,6 +698,7 @@ export async function runGeneration(
   if (!isProviderEnabled(providerKey)) {
     throw new Error(t("error_provider_disabled") + ` (${model.provider})`);
   }
+  throwIfCancelled(isCancelled);
   recordDiagnostic("capture", "generation_prepared", {
     mode: isEditMode ? "edit" : "generate",
     modelId: model.id,
@@ -721,6 +743,7 @@ async function runComfyUiGeneration(
   providerKey: string,
 ): Promise<GenerationResult> {
   const { model, isEditMode, isCancelled } = input;
+  throwIfCancelled(isCancelled);
   const isNewArtboardTarget = input.outputDestination === "new-artboard";
   const explicitOutputRatio = resolveExplicitOutputRatio(
     input.outputAspectRatio,
@@ -728,6 +751,7 @@ async function runComfyUiGeneration(
   const scopeInfo = await resolveActiveScopeBounds(
     input.targetDocumentId,
   ).catch(() => null);
+  throwIfCancelled(isCancelled);
   const activeArtboardBounds =
     scopeInfo?.isArtboardDocument && scopeInfo.activeArtboard
       ? scopeInfo.bounds
@@ -736,11 +760,13 @@ async function runComfyUiGeneration(
   const pkg = workflowId
     ? await resolveComfyWorkflowPackage(workflowId)
     : undefined;
+  throwIfCancelled(isCancelled);
   if (!pkg) {
     throw new Error(t("comfy_error_workflow_not_found"));
   }
 
   const connConfig = await getComfyConnectionConfig();
+  throwIfCancelled(isCancelled);
   const collectedPreCapture = collectModelOptions(
     model,
     controls,
@@ -779,6 +805,7 @@ async function runComfyUiGeneration(
   let maskMedia: ComfyUploadMedia | undefined;
 
   const modelOverrides = getComfyWorkflowModelOverrides(pkg.id);
+  throwIfCancelled(isCancelled);
   const preCaptureContext =
     pkg.category !== "upscale" && !input.comfyUiGenerationBridge
       ? await resolveComfyPreCaptureContext(pkg, connConfig, {
@@ -786,6 +813,7 @@ async function runComfyUiGeneration(
           modelOverrides,
         })
       : { preflight: undefined, telemetry: null };
+  throwIfCancelled(isCancelled);
 
   const effectiveSizeConstraint = resolveEffectiveComfySizeConstraint(pkg, {
     telemetry: preCaptureContext.telemetry,
@@ -795,6 +823,7 @@ async function runComfyUiGeneration(
   });
 
   if (needsCanvasCapture) {
+    throwIfCancelled(isCancelled);
     const registrationProfile = resolveRegistrationQuality(
       input.registrationQuality,
     );
@@ -809,6 +838,7 @@ async function runComfyUiGeneration(
       featherRadius: input.feather ?? 0,
       scopeBounds: activeArtboardBounds ?? undefined,
     });
+    throwIfCancelled(isCancelled);
     bounds = capture.cropPlan.cropBounds;
     cropPlan = capture.cropPlan;
     if (explicitOutputRatio) {
@@ -864,6 +894,7 @@ async function runComfyUiGeneration(
     const selectionBounds = targetDocumentSize
       ? await getSelectionBounds(targetDocumentId, targetDocumentSize)
       : await getSelectionBounds(targetDocumentId);
+    throwIfCancelled(isCancelled);
     hadUserSelection = selectionBounds !== null;
     originalSelectionBounds = selectionBounds ? { ...selectionBounds } : null;
     selectionMask = selectionBounds
@@ -873,6 +904,7 @@ async function runComfyUiGeneration(
           targetDocumentSize,
         )
       : null;
+    throwIfCancelled(isCancelled);
     const docSize = getDocumentSize(targetDocumentId) ?? targetDocumentSize;
     if (!docSize) {
       throw new Error(
@@ -949,6 +981,7 @@ async function runComfyUiGeneration(
         },
       )
     ) {
+      throwIfCancelled(isCancelled);
       const fullCanvasDataUrl = fullCanvasScope
         ? await captureFullCanvasReference(
             bounds,
@@ -965,6 +998,7 @@ async function runComfyUiGeneration(
             input.targetDocumentId,
             input.targetDocumentSize,
           );
+      throwIfCancelled(isCancelled);
       if (fullCanvasDataUrl) {
         effectiveComfyRefImages = [...refImages, fullCanvasDataUrl];
         const fullCanvasImageIndex = effectiveComfyRefImages.length + 1;
@@ -999,6 +1033,7 @@ async function runComfyUiGeneration(
       ? (payload._comfyLayerBindings as Record<string, string>)
       : {};
   for (const layerSpec of pkg.binding.inputs.layers ?? []) {
+    throwIfCancelled(isCancelled);
     const rawId = layerBindings[layerSpec.id];
     if (!rawId) continue;
     const parsedLayerId = Number(rawId);
@@ -1009,6 +1044,7 @@ async function runComfyUiGeneration(
       cropBounds: bounds,
       targetSize: cropPlan.modelInputSize,
     });
+    throwIfCancelled(isCancelled);
     if (!captured) {
       if (layerSpec.required) {
         throw new Error(
@@ -1026,6 +1062,7 @@ async function runComfyUiGeneration(
     };
   }
 
+  throwIfCancelled(isCancelled);
   if (!isProviderEnabled(providerKey)) {
     throw new Error(t("error_provider_disabled") + ` (${model.provider})`);
   }

@@ -22,6 +22,7 @@ import { encodePng } from "./png-encoder";
 import {
   configureComfyUiRuntimeForTests,
   resetComfyUiRuntimeForTests,
+  resolveComfyPreCaptureContext,
   runComfyWorkflowPreflight,
   saveComfyWorkflowModelOverrides,
   syncRemoteComfyWorkflowsIfChanged,
@@ -922,5 +923,74 @@ describe("ComfyUiGenerationBridge", () => {
       "prompt:3",
       "prompt:4",
     ]);
+  });
+
+  it("skips onPending and awaits server cancel when cancelled during /prompt or watchExecution, and propagates cancellation in resolveComfyPreCaptureContext", async () => {
+    const pkg = analyzeComfyApiPrompt(
+      {
+        "1": { class_type: "CLIPTextEncode", inputs: { text: "base" } },
+        "2": { class_type: "HenjiccOutput", inputs: { images: ["1", 0], output_mode: "generated_layer" } },
+      },
+      { id: "wf_cancel_test", name: "Cancel Flow" },
+    );
+
+    // 1. Cancelled in-flight during POST /prompt: skips onPending and awaits cancelPrompt before rejecting
+    let cancelledInSubmit = false;
+    let cancelCompleted = false;
+    const onPendingSpy = vi.fn(async () => undefined);
+    const submitClient = new ComfyUiClient({
+      fetchImpl: async (url) => {
+        const pathname = new URL(String(url)).pathname;
+        if (pathname === "/prompt") {
+          cancelledInSubmit = true;
+          return jsonResponse({ prompt_id: "prompt-inflight-cancel", number: 1 });
+        }
+        if (pathname === "/henjicc/ps/jobs/prompt-inflight-cancel/cancel") {
+          await new Promise((r) => setTimeout(r, 20));
+          cancelCompleted = true;
+          return jsonResponse({ cancelled: true });
+        }
+        return new Response("Not Found", { status: 404 });
+      },
+    });
+    const bridge = new ComfyUiGenerationBridge({ client: submitClient, freeSettleMs: 0 });
+    await expect(
+      bridge.execute({
+        workflow: pkg,
+        payload: { prompt: "test" },
+        requestId: "req-cancel-inflight",
+        config: { baseUrl: "http://127.0.0.1:8188" },
+        capabilities: { ...VANILLA_CAPS, bridgeAvailable: true, jobCancel: true },
+        isCancelled: () => cancelledInSubmit,
+        onPending: onPendingSpy,
+      }),
+    ).rejects.toMatchObject({ code: "cancelled" });
+    expect(onPendingSpy).not.toHaveBeenCalled();
+    expect(cancelCompleted).toBe(true);
+
+    // 2. resolveComfyPreCaptureContext propagates ComfyClientError("cancelled") instead of swallowing it
+    let preCaptureCancelled = false;
+    const preCaptureClient = new ComfyUiClient({
+      fetchImpl: async (url) => {
+        const pathname = new URL(String(url)).pathname;
+        if (pathname === "/henjicc/ps/capabilities") {
+          preCaptureCancelled = true;
+          throw new ComfyClientError("cancelled", "ComfyUI request cancelled");
+        }
+        return new Response("Not Found", { status: 404 });
+      },
+    });
+    try {
+      configureComfyUiRuntimeForTests({ client: preCaptureClient });
+      await expect(
+        resolveComfyPreCaptureContext(
+          pkg,
+          { baseUrl: "http://127.0.0.1:8188" },
+          { isCancelled: () => preCaptureCancelled },
+        ),
+      ).rejects.toMatchObject({ code: "cancelled" });
+    } finally {
+      resetComfyUiRuntimeForTests();
+    }
   });
 });

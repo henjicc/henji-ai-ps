@@ -1028,6 +1028,7 @@ function resolveEffectivePromptModels(
 }
 
 const DEFAULT_FREE_SETTLE_MS = 120;
+const DEFAULT_CANCEL_TIMEOUT_MS = 5_000;
 
 export class ComfyUiGenerationBridge {
   private readonly client: ComfyUiClient;
@@ -1061,6 +1062,29 @@ export class ComfyUiGenerationBridge {
   private assertNotCancelled(isCancelled?: CancelCheck): void {
     if (isCancelled?.()) {
       throw new ComfyClientError("cancelled", "ComfyUI task cancelled");
+    }
+  }
+
+  private async cancelServerPromptSafely(
+    config: ComfyConnectionConfig,
+    promptId: string,
+    caps: ComfyCapabilities | undefined,
+    logLabel: string,
+  ): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        this.client.cancelPrompt(config, promptId, caps, {
+          timeoutMs: DEFAULT_CANCEL_TIMEOUT_MS,
+        }),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, DEFAULT_CANCEL_TIMEOUT_MS);
+        }),
+      ]);
+    } catch (err) {
+      console.warn(`[ComfyUiBridge] ${logLabel}`, sanitizeLogValue(err));
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
     }
   }
 
@@ -1322,8 +1346,18 @@ export class ComfyUiGenerationBridge {
       config,
       compiledPrompt,
       clientId,
-      { isCancelled },
+      { isCancelled, caps },
     );
+
+    if (isCancelled?.()) {
+      await this.cancelServerPromptSafely(
+        config,
+        submitted.promptId,
+        caps,
+        "cancelPrompt after accept failed",
+      );
+      throw new ComfyClientError("cancelled", "ComfyUI task cancelled");
+    }
 
     this.lastExecutedByEndpoint.set(normalizedUrl, nextSignature);
 
@@ -1350,14 +1384,12 @@ export class ComfyUiGenerationBridge {
     await request.onPending?.(checkpoint);
 
     if (isCancelled?.()) {
-      void this.client
-        .cancelPrompt(config, submitted.promptId, caps)
-        .catch((err) =>
-          console.warn(
-            "[ComfyUiBridge] cancelPrompt after accept failed",
-            sanitizeLogValue(err),
-          ),
-        );
+      await this.cancelServerPromptSafely(
+        config,
+        submitted.promptId,
+        caps,
+        "cancelPrompt after onPending failed",
+      );
       throw new ComfyClientError("cancelled", "ComfyUI task cancelled");
     }
 
@@ -1380,14 +1412,12 @@ export class ComfyUiGenerationBridge {
         (error instanceof ComfyClientError && error.code === "cancelled") ||
         isCancelled?.()
       ) {
-        void this.client
-          .cancelPrompt(config, submitted.promptId, caps)
-          .catch((err) =>
-            console.warn(
-              "[ComfyUiBridge] server cancel failed",
-              sanitizeLogValue(err),
-            ),
-          );
+        await this.cancelServerPromptSafely(
+          config,
+          submitted.promptId,
+          caps,
+          "server cancel failed",
+        );
       }
       throw error;
     }
@@ -1552,7 +1582,12 @@ export class ComfyUiGenerationBridge {
         isCancelled?.() ||
         (error instanceof ComfyClientError && error.code === "cancelled")
       ) {
-        await this.client.cancelPrompt(config, promptId, caps).catch(() => {});
+        await this.cancelServerPromptSafely(
+          config,
+          promptId,
+          caps,
+          "resume server cancel failed",
+        );
       }
       throw error;
     }

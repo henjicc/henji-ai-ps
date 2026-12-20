@@ -264,6 +264,7 @@ export function OutpaintToolView({
   );
   const [cropActionBusy, setCropActionBusy] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
 
   const stateReqSeqRef = useRef(0);
   const planReqSeqRef = useRef(0);
@@ -583,6 +584,12 @@ export function OutpaintToolView({
   const isBusy = submitting || cropActionBusy || cropState.busy;
   const showRunningSpinner = submitting || (cropState.busy && !cropActionBusy);
 
+  useEffect(() => {
+    if (!showRunningSpinner) {
+      setCancelling(false);
+    }
+  }, [showRunningSpinner]);
+
   const handleSelectPreset = (nextPreset: OutpaintPresetId) => {
     if (!canvas || isBusy) return;
     setPresetId(nextPreset);
@@ -701,6 +708,17 @@ export function OutpaintToolView({
       showToast(e instanceof Error ? e.message : String(e), "error");
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleCancelRun = async () => {
+    if (cancelling) return;
+    setCancelling(true);
+    try {
+      await rpc("outpaint.cancel");
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : String(e), "error");
+      setCancelling(false);
     }
   };
 
@@ -1039,6 +1057,17 @@ export function OutpaintToolView({
             </>
           )}
         </PsButton>
+        {showRunningSpinner && (
+          <PsButton
+            variant="secondary"
+            size="md"
+            fullWidth
+            disabled={cancelling}
+            onClick={() => void handleCancelRun()}
+          >
+            {t("btn_cancel")}
+          </PsButton>
+        )}
       </div>
     </div>
   );

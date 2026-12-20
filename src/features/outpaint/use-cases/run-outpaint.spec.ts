@@ -196,6 +196,7 @@ function createMockSdkBridge(
     legacyModelId: string;
     payload: Record<string, unknown>;
     requestId: string;
+    isCancelled?: () => boolean;
   }) => Promise<string[]>,
 ): SdkGenerationBridge {
   return {
@@ -1003,5 +1004,112 @@ describe("runOutpaintGeneration", () => {
     expect(mappedX).toBeCloseTo(offX + origW / 2, 0);
     expect(mappedY).toBeCloseTo(offY + origH / 2, 0);
     expect(withValidCoverage.diagnostics.scale).toBeCloseTo(1, 1);
+  });
+
+  it("cancels sibling strips immediately via stageAborted when one strip in a concurrent stage fails", async () => {
+    const origW = 2000;
+    const origH = 1600;
+    // Left + right simultaneous expansion schedules 2 concurrent strips in Stage 0.
+    const expansion = { left: 600, right: 600, top: 0, bottom: 0 };
+    const targetW = origW + expansion.left + expansion.right;
+    const targetH = origH;
+
+    hoisted.queryOutpaintCanvasContext.mockResolvedValue({
+      documentId: 101,
+      documentName: "ConcurrentStrips.psd",
+      width: origW,
+      height: origH,
+      resolution: 72,
+      isArtboard: false,
+      activeArtboardId: null,
+      activeArtboardName: null,
+      activeArtboardRect: null,
+      workingWidth: origW,
+      workingHeight: origH,
+      historyCount: 1,
+    });
+    hoisted.expandCanvasForOutpaint.mockResolvedValue({
+      documentId: 101,
+      isArtboard: false,
+      artboardId: null,
+      previousBounds: {
+        left: 0,
+        top: 0,
+        right: origW,
+        bottom: origH,
+        width: origW,
+        height: origH,
+      },
+      expandedBounds: {
+        left: 0,
+        top: 0,
+        right: targetW,
+        bottom: targetH,
+        width: targetW,
+        height: targetH,
+      },
+      originalRectInExpanded: {
+        left: expansion.left,
+        top: 0,
+        right: expansion.left + origW,
+        bottom: origH,
+        width: origW,
+        height: origH,
+      },
+      expansion,
+      expanded: true,
+    });
+    hoisted.readCompositePixelsResilient.mockImplementation(
+      async (
+        _docId: number,
+        bounds: { left: number; top: number; right: number; bottom: number },
+        targetSize: { width: number; height: number },
+      ) => ({
+        width: targetSize.width,
+        height: targetSize.height,
+        components: 3,
+        data: new Uint8Array(targetSize.width * targetSize.height * 3).fill(120),
+        sourceType: "Uint8Array",
+        sourceBounds: { ...bounds },
+        level: 0,
+        strategy: "direct",
+      }),
+    );
+
+    let siblingObservedCancel = false;
+    let callCount = 0;
+    const sdkBridge = createMockSdkBridge(async (req) => {
+      const idx = ++callCount;
+      if (idx === 1) {
+        // First strip fails quickly
+        await new Promise((r) => setTimeout(r, 10));
+        throw new Error("Upstream strip failed");
+      }
+      // Second sibling polls `isCancelled` and must observe stageAborted promptly!
+      for (let attempt = 0; attempt < 40; attempt += 1) {
+        if (req.isCancelled?.()) {
+          siblingObservedCancel = true;
+          throw new Error("Cancelled");
+        }
+        await new Promise((r) => setTimeout(r, 5));
+      }
+      throw new Error("Sibling never observed stageAborted");
+    });
+
+    await expect(
+      runOutpaintGeneration({
+        modelId: "kie-gpt-image-2-6",
+        mode: "strip",
+        controls: { resolution: "1K" },
+        expansion,
+        sdkGenerationBridge: sdkBridge,
+      }),
+    ).rejects.toThrow("Upstream strip failed");
+
+    expect(callCount).toBeGreaterThanOrEqual(2);
+    expect(siblingObservedCancel).toBe(true);
+    const tasks = Object.values(useTaskStore.getState().tasks);
+    expect(tasks[0]?.status).toBe("failed");
+    expect(tasks[0]?.errorMessage).toBe("Upstream strip failed");
   });
 });

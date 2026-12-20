@@ -196,8 +196,10 @@ import {
   getCurrentDocumentContext,
   getTasksSorted,
   initializeTaskHistoryPersistence,
+  isTaskCancellationRequested,
   TAB_CREATE,
   TAB_OUTPAINT,
+  TASK_STATUS_CANCELLED,
   TASK_STATUS_RUNNING,
   useTaskStore,
   type StoredTaskReferenceImage,
@@ -262,6 +264,7 @@ import type {
   LayerDecompRunArgs,
   OptimizePromptRpcArgs,
   OutpaintCancelCropResult,
+  OutpaintCancelRpcResult,
   OutpaintPlanPreview,
   OutpaintPlanRpcArgs,
   OutpaintRunRpcArgs,
@@ -498,12 +501,39 @@ let boundWindow: Window | null = null;
 
 let upscaleRunning = false;
 let upscaleCancelled = false;
+let activeUpscaleTaskId: string | null = null;
 let layerRunning = false;
 let layerCancelled = false;
+let activeLayerTaskId: string | null = null;
+let outpaintRunning = false;
+let outpaintCancelled = false;
+let activeOutpaintTaskId: string | null = null;
 let lastLayerResult: (DecompositionResult & { taskId: string }) | null = null;
 let applyTaskSeq = 0;
 let canvasRevision = 0;
 let canvasRevisionTimer: ReturnType<typeof setTimeout> | null = null;
+
+function isCancellationError(
+  error: unknown,
+  options: {
+    flag?: boolean;
+    taskId?: string | null;
+  } = {},
+): boolean {
+  if (options.flag) return true;
+  if (options.taskId) {
+    if (isTaskCancellationRequested(options.taskId)) return true;
+    const task = useTaskStore.getState().tasks[options.taskId];
+    if (task?.status === TASK_STATUS_CANCELLED) return true;
+  }
+  if (error && typeof error === "object") {
+    const code = (error as { code?: unknown }).code;
+    if (code === "cancelled") return true;
+    const message = (error as { message?: unknown }).message;
+    if (message === "Cancelled") return true;
+  }
+  return false;
+}
 
 /** Trailing debounce telling visible WebView panels to refresh canvas preview. */
 export function notifyCanvasStateChanged(): void {
@@ -3018,6 +3048,9 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
     }
     case "upscale.cancel": {
       upscaleCancelled = true;
+      if (activeUpscaleTaskId) {
+        useTaskStore.getState().cancelTask(activeUpscaleTaskId);
+      }
       return null;
     }
     case "upscale.run": {
@@ -3029,6 +3062,7 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
       }
       upscaleRunning = true;
       upscaleCancelled = false;
+      activeUpscaleTaskId = input.reuse ? (existing?.taskId ?? null) : null;
       let activeStage = input.reuse ? "import" : "capture";
       const emitStage = (stage: string) => {
         activeStage = stage;
@@ -3045,8 +3079,9 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
                 modelId: model!.id,
                 prompt: model!.name,
                 isCancelled: () => upscaleCancelled,
-                generate: (context) =>
-                  runUpscale({
+                generate: (context) => {
+                  activeUpscaleTaskId = context.requestId;
+                  return runUpscale({
                     modelId: model!.id,
                     params: input.params,
                     requestId: context.requestId,
@@ -3061,7 +3096,8 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
                         destination: input.destination,
                         name: model!.name,
                       }),
-                  }),
+                  });
+                },
                 result: (out) => ({
                   urls: [out.url],
                   metadata: {
@@ -3074,10 +3110,12 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
               });
         useUpscaleStore.getState().setResult(output);
         if (!output.taskId) throw new Error("Missing upscale task ID");
+        activeUpscaleTaskId = output.taskId;
         emitStage("import");
         const placed = await placeToolTaskResult(output.taskId, {
           destination: input.destination,
-          isCancelled: () => upscaleCancelled,
+          isCancelled: () =>
+            upscaleCancelled || isTaskCancellationRequested(output.taskId!),
         });
         const message =
           placed?.kind === "upscale"
@@ -3092,7 +3130,11 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
             : "";
         return { message };
       } catch (error) {
-        if (!upscaleCancelled) {
+        const cancelled = isCancellationError(error, {
+          flag: upscaleCancelled,
+          taskId: activeUpscaleTaskId,
+        });
+        if (!cancelled) {
           console.error(
             "[Upscale]",
             sanitizeLogValue({
@@ -3103,12 +3145,13 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
           );
         }
         return {
-          message: upscaleCancelled
+          message: cancelled
             ? t("upscale_cancelled")
             : `${t(`upscale_failed_${activeStage}`)} ${error instanceof Error ? error.message : String(error)}`,
         };
       } finally {
         upscaleRunning = false;
+        activeUpscaleTaskId = null;
         emitStage("");
       }
     }
@@ -3361,6 +3404,27 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
         useOutpaintStore.getState().setBusy(false);
       }
     }
+    case "outpaint.cancel": {
+      outpaintCancelled = true;
+      const store = useTaskStore.getState();
+      let cancelled = outpaintRunning;
+      if (activeOutpaintTaskId) {
+        store.cancelTask(activeOutpaintTaskId);
+        cancelled = true;
+      } else {
+        for (const task of Object.values(store.tasks)) {
+          if (
+            task.tabType === TAB_OUTPAINT &&
+            task.status === TASK_STATUS_RUNNING
+          ) {
+            store.cancelTask(task.taskId);
+            cancelled = true;
+          }
+        }
+      }
+      const result: OutpaintCancelRpcResult = { cancelled };
+      return result;
+    }
     case "outpaint.run": {
       const input = args as OutpaintRunRpcArgs;
       if (input?.modelId) {
@@ -3370,6 +3434,9 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
         });
         useOutpaintStore.getState().setModelId(input.modelId);
       }
+      outpaintRunning = true;
+      outpaintCancelled = false;
+      activeOutpaintTaskId = null;
       useOutpaintStore.getState().setBusy(true);
       try {
         const runRes = await runOutpaintGeneration({
@@ -3383,6 +3450,13 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
           documentId: input?.documentId,
           featherWidth: input?.featherWidth,
           language: useAppStore.getState().language === "en" ? "en" : "zh",
+          isCancelled: () => outpaintCancelled,
+          onTaskCreated: (taskId) => {
+            activeOutpaintTaskId = taskId;
+            if (outpaintCancelled) {
+              useTaskStore.getState().cancelTask(taskId);
+            }
+          },
         });
         const result: OutpaintRunRpcResult = {
           taskId: runRes.taskId,
@@ -3394,6 +3468,21 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
         };
         return result;
       } catch (error) {
+        if (
+          isCancellationError(error, {
+            flag: outpaintCancelled,
+            taskId: activeOutpaintTaskId,
+          })
+        ) {
+          const cancelled: OutpaintRunRpcResult = {
+            taskId: activeOutpaintTaskId,
+            status: "cancelled",
+            placedLayerIds: [],
+            effectiveMode: "whole",
+            totalCalls: 0,
+          };
+          return cancelled;
+        }
         const msg = error instanceof Error ? error.message : String(error);
         emitToast(`${t("error_generate_failed")}: ${msg}`, "error");
         const failed: OutpaintRunRpcResult = {
@@ -3406,6 +3495,8 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
         };
         return failed;
       } finally {
+        outpaintRunning = false;
+        activeOutpaintTaskId = null;
         useOutpaintStore.getState().setBusy(false);
         notifyCanvasStateChanged();
         scheduleSnapshotBroadcast();
@@ -3431,6 +3522,9 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
     }
     case "layerDecomp.cancel": {
       layerCancelled = true;
+      if (activeLayerTaskId) {
+        useTaskStore.getState().cancelTask(activeLayerTaskId);
+      }
       return null;
     }
     case "layerDecomp.run": {
@@ -3447,6 +3541,7 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
       }
       layerRunning = true;
       layerCancelled = false;
+      activeLayerTaskId = input.retry ? (lastLayerResult?.taskId ?? null) : null;
       let activeStage = input.retry ? "import" : "capture";
       const emitStage = (stage: string) => {
         activeStage = stage;
@@ -3464,8 +3559,9 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
                 modelId: model!.id,
                 prompt: input.prompt || t("tool_layer_decomposition"),
                 isCancelled: () => layerCancelled,
-                generate: (context) =>
-                  runLayerDecomposition({
+                generate: (context) => {
+                  activeLayerTaskId = context.requestId;
+                  return runLayerDecomposition({
                     modelId: model!.id,
                     size: input.size,
                     prompt: input.prompt,
@@ -3479,16 +3575,19 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
                         kind: "layer-decomposition",
                         source,
                       }),
-                  }),
+                  });
+                },
                 result: (out) => ({
                   urls: out.stack.outputs.map((layer) => layer.url),
                   metadata: { kind: "layer-decomposition", ...out },
                 }),
               });
         lastLayerResult = output;
+        activeLayerTaskId = output.taskId;
         emitStage("import");
         const placed = await placeToolTaskResult(output.taskId, {
-          isCancelled: () => layerCancelled,
+          isCancelled: () =>
+            layerCancelled || isTaskCancellationRequested(output.taskId),
         });
         lastLayerResult = null;
         const count =
@@ -3500,9 +3599,10 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
           hasRetry: false,
         };
       } catch (error) {
-        const isCancelledError =
-          layerCancelled ||
-          (error instanceof Error && error.message === "Cancelled");
+        const isCancelledError = isCancellationError(error, {
+          flag: layerCancelled,
+          taskId: activeLayerTaskId,
+        });
         if (!isCancelledError) {
           console.error(
             "[LayerDecomposition]",
@@ -3523,6 +3623,7 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
         };
       } finally {
         layerRunning = false;
+        activeLayerTaskId = null;
         emitStage("");
       }
     }

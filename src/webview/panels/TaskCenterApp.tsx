@@ -952,6 +952,7 @@ export function TaskMiniDockView({
   if (summary.badgeKind === "none") return null;
 
   if (summary.badgeKind === "running" && summary.primaryRunningTask) {
+    const runningTaskId = summary.primaryRunningTask.taskId;
     const progress = computeLiveProgress(summary.primaryRunningTask, now);
     const comfyLabel = formatComfyLiveStageLabel(summary.primaryRunningTask);
     const stageText =
@@ -987,6 +988,31 @@ export function TaskMiniDockView({
           <span className="ps-mini-dock-text">{stageText}</span>
           <span className="ps-mini-dock-link">{t("task_mini_view")}</span>
         </button>
+        {summary.runningCount === 1 && (
+          <PsTooltip
+            content={t("btn_cancel_generate")}
+            style={{ flexShrink: 0 }}
+          >
+            <button
+              type="button"
+              className="ps-mini-dock-close ps-btn-danger-icon"
+              aria-label={t("btn_cancel_generate")}
+              onClick={(e) => {
+                e.stopPropagation();
+                if (e.detail > 0) e.currentTarget.blur();
+                void rpc("tasks.dismiss", { taskId: runningTaskId }).catch(
+                  (error) =>
+                    showToast(
+                      error instanceof Error ? error.message : String(error),
+                      "error",
+                    ),
+                );
+              }}
+            >
+              <X size={12} />
+            </button>
+          </PsTooltip>
+        )}
       </div>
     );
   }

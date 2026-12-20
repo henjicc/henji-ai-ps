@@ -117,6 +117,7 @@ describe("ComfyUiClient", () => {
           preflight: true,
           raw_output_transfer: true,
           jobs_api: true,
+          job_cancel: true,
           svg_output: true,
         });
       }
@@ -137,6 +138,7 @@ describe("ComfyUiClient", () => {
       preflight: true,
       rawOutputTransfer: true,
       jobsApi: true,
+      jobCancel: true,
       svgOutput: true,
       telemetry: false,
     });
@@ -284,6 +286,232 @@ describe("ComfyUiClient", () => {
     );
     expect(r3).toEqual({ cancelled: true, method: "interrupt" });
     expect(calls.some((c) => c.path === "/interrupt")).toBe(true);
+  });
+
+  it("prioritizes bridge cancel, degrades on 404, parses JSON cancelled, and closes pending->running TOCTOU without killing other jobs", async () => {
+    const bridgeCaps = {
+      bridgeAvailable: true,
+      protocolVersion: 1,
+      rawBlobTransfer: true,
+      workflowSync: true,
+      preflight: true,
+      rawOutputTransfer: true,
+      jobsApi: true,
+      jobCancel: true,
+    };
+
+    // 1. Bridge cancel priority + Bearer auth header + respects JSON `cancelled` boolean
+    const authHeaders: string[] = [];
+    let bridgeCancelledFlag = true;
+    const bridgeClient = new ComfyUiClient({
+      fetchImpl: vi.fn<ComfyFetch>(async (url, init) => {
+        const path = new URL(String(url)).pathname;
+        authHeaders.push(`${path}:${new Headers(init?.headers).get("Authorization") ?? ""}`);
+        if (path === "/henjicc/ps/jobs/job-1/cancel") {
+          return jsonResponse({ cancelled: bridgeCancelledFlag });
+        }
+        throw new Error(`Unexpected fallback call: ${path}`);
+      }),
+    });
+
+    const b1 = await bridgeClient.cancelPrompt(
+      { baseUrl: "http://127.0.0.1:8188", token: "bridge-tok" },
+      "job-1",
+      bridgeCaps,
+    );
+    expect(b1).toEqual({ cancelled: true, method: "bridge_cancel" });
+    expect(authHeaders[0]).toBe("/henjicc/ps/jobs/job-1/cancel:Bearer bridge-tok");
+
+    bridgeCancelledFlag = false;
+    const b2 = await bridgeClient.cancelPrompt(
+      { baseUrl: "http://127.0.0.1:8188", token: "bridge-tok" },
+      "job-1",
+      bridgeCaps,
+    );
+    expect(b2).toEqual({ cancelled: false, method: "bridge_cancel" });
+
+    // 2. Bridge 404 -> degrades to /api/jobs/{id}/cancel and parses JSON `cancelled`
+    const degradedPaths: string[] = [];
+    const jobsFallbackClient = new ComfyUiClient({
+      fetchImpl: vi.fn<ComfyFetch>(async (url) => {
+        const path = new URL(String(url)).pathname;
+        degradedPaths.push(path);
+        if (path === "/henjicc/ps/jobs/job-2/cancel") {
+          return new Response("Not Found", { status: 404 });
+        }
+        if (path === "/api/jobs/job-2/cancel") {
+          return jsonResponse({ cancelled: false });
+        }
+        throw new Error(`Unexpected path: ${path}`);
+      }),
+    });
+    const j1 = await jobsFallbackClient.cancelPrompt(
+      { baseUrl: "http://127.0.0.1:8188" },
+      "job-2",
+      bridgeCaps,
+    );
+    expect(j1).toEqual({ cancelled: false, method: "jobs_api" });
+    expect(degradedPaths).toEqual([
+      "/henjicc/ps/jobs/job-2/cancel",
+      "/api/jobs/job-2/cancel",
+    ]);
+
+    // 3. Bridge 404 + Jobs API 404 -> native /queue delete + TOCTOU re-check sees promotion to queue_running -> /interrupt
+    const toctouCalls: Array<{ method: string; path: string; body?: string }> = [];
+    let getQueueCount = 0;
+    const toctouClient = new ComfyUiClient({
+      fetchImpl: vi.fn<ComfyFetch>(async (url, init) => {
+        const path = new URL(String(url)).pathname;
+        const method = init?.method ?? "GET";
+        const body = typeof init?.body === "string" ? init.body : undefined;
+        toctouCalls.push({ method, path, body });
+        if (path === "/henjicc/ps/jobs/race-job/cancel" || path === "/api/jobs/race-job/cancel") {
+          return new Response("Not Found", { status: 404 });
+        }
+        if (path === "/queue" && method === "GET") {
+          getQueueCount += 1;
+          if (getQueueCount === 1) {
+            return jsonResponse({
+              queue_running: [[1, "other-job"]],
+              queue_pending: [[2, "race-job"]],
+            });
+          }
+          // Between GET /queue and POST /queue delete, race-job got dequeued into queue_running!
+          return jsonResponse({
+            queue_running: [[2, "race-job"]],
+            queue_pending: [],
+          });
+        }
+        return jsonResponse({});
+      }),
+    });
+
+    const t1 = await toctouClient.cancelPrompt(
+      { baseUrl: "http://127.0.0.1:8188" },
+      "race-job",
+      bridgeCaps,
+    );
+    expect(t1).toEqual({ cancelled: true, method: "interrupt" });
+    expect(toctouCalls.map((c) => `${c.method} ${c.path}`)).toEqual([
+      "POST /henjicc/ps/jobs/race-job/cancel",
+      "POST /api/jobs/race-job/cancel",
+      "GET /queue",
+      "POST /queue",
+      "GET /queue",
+      "POST /interrupt",
+    ]);
+    expect(toctouCalls[toctouCalls.length - 1].body).toBe(
+      JSON.stringify({ prompt_id: "race-job" }),
+    );
+  });
+
+  it("closes POST /prompt in-flight zombie window using server-confirmed prompt_id or pre-generated UUID fallback", async () => {
+    const UUID_V4_RE =
+      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
+    // Case A: Cancelled while POST /prompt is in flight -> waits for response, cancels server-confirmed prompt_id
+    let cancelledA = false;
+    let sentUuidA = "";
+    const cancelledIdsA: string[] = [];
+    const clientA = new ComfyUiClient({
+      fetchImpl: vi.fn<ComfyFetch>(async (url, init) => {
+        const path = new URL(String(url)).pathname;
+        if (path === "/prompt") {
+          const parsed = JSON.parse(String(init?.body ?? "{}")) as {
+            prompt_id?: string;
+          };
+          sentUuidA = parsed.prompt_id ?? "";
+          // Simulate user cancelling while POST /prompt is still in flight
+          cancelledA = true;
+          await new Promise((r) => setTimeout(r, 15));
+          // Must NOT have aborted the request signal on cancel!
+          expect(init?.signal?.aborted).toBe(false);
+          return jsonResponse({ prompt_id: "server-confirmed-id-a", number: 1 });
+        }
+        if (path.startsWith("/henjicc/ps/jobs/") && path.endsWith("/cancel")) {
+          const id = decodeURIComponent(
+            path.replace("/henjicc/ps/jobs/", "").replace("/cancel", ""),
+          );
+          cancelledIdsA.push(id);
+          return jsonResponse({ cancelled: true });
+        }
+        return new Response("Not Found", { status: 404 });
+      }),
+    });
+
+    await expect(
+      clientA.submitPrompt(
+        { baseUrl: "http://127.0.0.1:8188" },
+        { "1": { class_type: "SaveImage", inputs: {} } },
+        "cli-a",
+        {
+          isCancelled: () => cancelledA,
+          caps: {
+            bridgeAvailable: true,
+            protocolVersion: 1,
+            rawBlobTransfer: true,
+            workflowSync: true,
+            preflight: true,
+            rawOutputTransfer: true,
+            jobsApi: false,
+            jobCancel: true,
+          },
+        },
+      ),
+    ).rejects.toMatchObject({ code: "cancelled" });
+
+    expect(sentUuidA).toMatch(UUID_V4_RE);
+    expect(cancelledIdsA).toEqual(["server-confirmed-id-a"]);
+
+    // Case B: Cancelled while POST /prompt fails/disconnects -> falls back to pre-generated UUID prompt_id
+    let cancelledB = false;
+    let sentUuidB = "";
+    const cancelledIdsB: string[] = [];
+    const clientB = new ComfyUiClient({
+      fetchImpl: vi.fn<ComfyFetch>(async (url, init) => {
+        const path = new URL(String(url)).pathname;
+        if (path === "/prompt") {
+          const parsed = JSON.parse(String(init?.body ?? "{}")) as {
+            prompt_id?: string;
+          };
+          sentUuidB = parsed.prompt_id ?? "";
+          cancelledB = true;
+          throw new Error("socket hang up");
+        }
+        if (path.startsWith("/henjicc/ps/jobs/") && path.endsWith("/cancel")) {
+          const id = decodeURIComponent(
+            path.replace("/henjicc/ps/jobs/", "").replace("/cancel", ""),
+          );
+          cancelledIdsB.push(id);
+          return jsonResponse({ cancelled: true });
+        }
+        return new Response("Not Found", { status: 404 });
+      }),
+    });
+
+    await expect(
+      clientB.submitPrompt(
+        { baseUrl: "http://127.0.0.1:8188" },
+        { "1": { class_type: "SaveImage", inputs: {} } },
+        "cli-b",
+        {
+          isCancelled: () => cancelledB,
+          caps: {
+            bridgeAvailable: true,
+            protocolVersion: 1,
+            rawBlobTransfer: true,
+            workflowSync: true,
+            preflight: true,
+            rawOutputTransfer: true,
+            jobsApi: false,
+            jobCancel: true,
+          },
+        },
+      ),
+    ).rejects.toMatchObject({ code: "cancelled" });
+
+    expect(sentUuidB).toMatch(UUID_V4_RE);
+    expect(cancelledIdsB).toEqual([sentUuidB]);
   });
 
   it("parses binary preview frames for event 1 (legacy) and event 4 (with metadata)", () => {

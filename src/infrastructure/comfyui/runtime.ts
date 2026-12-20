@@ -25,6 +25,7 @@ import {
   type SyncComfySharedResult,
 } from "./shared-sync";
 import {
+  ComfyClientError,
   ComfyUiClient,
   normalizeComfyBaseUrl,
   type ComfyConnectionConfig,
@@ -65,6 +66,7 @@ export interface ComfyCapabilitiesDiagnosticSnapshot {
   rawOutputTransfer: boolean;
   svgOutput?: boolean;
   jobsApi: boolean;
+  jobCancel?: boolean;
   telemetry?: boolean;
 }
 
@@ -565,6 +567,9 @@ export function getLastComfyTelemetrySnapshot(
           ? { svgOutput: caps.svgOutput }
           : {}),
         jobsApi: Boolean(caps.jobsApi),
+        ...(typeof caps.jobCancel === "boolean"
+          ? { jobCancel: caps.jobCancel }
+          : {}),
         ...(typeof caps.telemetry === "boolean"
           ? { telemetry: caps.telemetry }
           : {}),
@@ -594,13 +599,19 @@ export function getLastComfyTelemetrySnapshot(
 
 export async function fetchComfyUiTelemetry(
   overrideConfig?: ComfyConnectionConfig,
-  options: { timeoutMs?: number } = {},
+  options: { timeoutMs?: number; isCancelled?: CancelCheck } = {},
 ): Promise<ComfySystemTelemetry | null> {
+  if (options.isCancelled?.()) {
+    throw new ComfyClientError("cancelled", "ComfyUI request cancelled");
+  }
   const cfg = getComfyUiConfig();
   if (!overrideConfig && (!cfg.enabled || !cfg.baseUrl.trim())) {
     return null;
   }
   const config = overrideConfig ?? (await getComfyConnectionConfig());
+  if (options.isCancelled?.()) {
+    throw new ComfyClientError("cancelled", "ComfyUI request cancelled");
+  }
   const normalizedUrl = normalizeComfyBaseUrlSafe(config.baseUrl);
   if (!normalizedUrl) return null;
 
@@ -623,9 +634,20 @@ export async function fetchComfyUiTelemetry(
     try {
       caps = await client.probeCapabilities(config, {
         timeoutMs: probeTimeout,
+        isCancelled: options.isCancelled,
       });
       cachedCapabilities = { baseUrl: normalizedUrl, caps };
-    } catch {
+    } catch (error) {
+      if (
+        (error instanceof ComfyClientError && error.code === "cancelled") ||
+        options.isCancelled?.()
+      ) {
+        throw error instanceof ComfyClientError && error.code === "cancelled"
+          ? error
+          : new ComfyClientError("cancelled", "ComfyUI request cancelled", {
+              cause: error,
+            });
+      }
       return null;
     }
   }
@@ -634,12 +656,23 @@ export async function fetchComfyUiTelemetry(
   try {
     const data = await client.fetchSystemTelemetry(config, caps, {
       timeoutMs: telemetryTimeout,
+      isCancelled: options.isCancelled,
     });
     if (data) {
       cachedTelemetry = { baseUrl: normalizedUrl, at: Date.now(), data };
     }
     return data;
-  } catch {
+  } catch (error) {
+    if (
+      (error instanceof ComfyClientError && error.code === "cancelled") ||
+      options.isCancelled?.()
+    ) {
+      throw error instanceof ComfyClientError && error.code === "cancelled"
+        ? error
+        : new ComfyClientError("cancelled", "ComfyUI request cancelled", {
+            cause: error,
+          });
+    }
     return null;
   }
 }
@@ -647,7 +680,8 @@ export async function fetchComfyUiTelemetry(
 /**
  * Best-effort pre-capture probe used before canvas sizing so the plugin can
  * derive a GPU VRAM + real model-weight resolution ceiling without duplicating
- * `/henjicc/ps/preflight` during execution. Never throws on network errors.
+ * `/henjicc/ps/preflight` during execution. Propagates cancellation while
+ * never throwing on transient network errors.
  */
 export async function resolveComfyPreCaptureContext(
   pkg: HenjiWorkflowPackage,
@@ -657,6 +691,9 @@ export async function resolveComfyPreCaptureContext(
   preflight?: ComfyPreflightResult;
   telemetry: ComfySystemTelemetry | null;
 }> {
+  if (options.isCancelled?.()) {
+    throw new ComfyClientError("cancelled", "ComfyUI request cancelled");
+  }
   const normalizedUrl = normalizeComfyBaseUrlSafe(config.baseUrl);
   if (!normalizedUrl) {
     return { telemetry: null };
@@ -671,7 +708,17 @@ export async function resolveComfyPreCaptureContext(
         isCancelled: options.isCancelled,
       });
       cachedCapabilities = { baseUrl: normalizedUrl, caps };
-    } catch {
+    } catch (error) {
+      if (
+        (error instanceof ComfyClientError && error.code === "cancelled") ||
+        options.isCancelled?.()
+      ) {
+        throw error instanceof ComfyClientError && error.code === "cancelled"
+          ? error
+          : new ComfyClientError("cancelled", "ComfyUI request cancelled", {
+              cause: error,
+            });
+      }
       return { telemetry: null };
     }
   }
@@ -698,14 +745,31 @@ export async function resolveComfyPreCaptureContext(
         return { preflight, telemetry: freshTelemetry };
       }
       const telemetry =
-        freshTelemetry ?? (await fetchComfyUiTelemetry(config));
+        freshTelemetry ??
+        (await fetchComfyUiTelemetry(config, {
+          isCancelled: options.isCancelled,
+        }));
       return { preflight, telemetry };
-    } catch {
+    } catch (error) {
+      if (
+        (error instanceof ComfyClientError && error.code === "cancelled") ||
+        options.isCancelled?.()
+      ) {
+        throw error instanceof ComfyClientError && error.code === "cancelled"
+          ? error
+          : new ComfyClientError("cancelled", "ComfyUI request cancelled", {
+              cause: error,
+            });
+      }
       // Fall back to telemetry-only below if preflight failed transiently.
     }
   }
 
-  const telemetry = freshTelemetry ?? (await fetchComfyUiTelemetry(config));
+  const telemetry =
+    freshTelemetry ??
+    (await fetchComfyUiTelemetry(config, {
+      isCancelled: options.isCancelled,
+    }));
   return { telemetry };
 }
 

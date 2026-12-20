@@ -244,6 +244,7 @@ export interface ComfyCapabilities {
   rawOutputTransfer: boolean;
   svgOutput?: boolean;
   jobsApi: boolean;
+  jobCancel?: boolean;
   telemetry?: boolean;
 }
 

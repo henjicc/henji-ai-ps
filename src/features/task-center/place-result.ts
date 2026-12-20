@@ -1410,6 +1410,13 @@ async function executeComfyResultPlacement(
   return placedResult;
 }
 
+function createTaskRemovedCancelCheck(taskId: string): () => boolean {
+  return () => {
+    const state = useTaskStore.getState?.();
+    return Boolean(state && !state.tasks[taskId]);
+  };
+}
+
 /**
  * Serialized multi-semantic placement entry for ComfyUI tasks, shared by
  * auto-placement and Task Center tool placement.
@@ -1419,6 +1426,9 @@ export function placeComfyTaskResult(
   updatePlacement: (taskId: string, patch: PlacementPatch) => void,
   options: { selectedUrl?: string; isCancelled?: () => boolean } = {},
 ): Promise<PlaceComfyOutputsResult> {
+  const isTaskRemoved = createTaskRemovedCancelCheck(task.taskId);
+  const isCancelled = (): boolean =>
+    Boolean(options.isCancelled?.() || isTaskRemoved());
   const dedupeKey = !options.isCancelled
     ? placementRequestKey(task, options.selectedUrl ?? task.resultUrls[0] ?? "")
     : null;
@@ -1443,7 +1453,7 @@ export function placeComfyTaskResult(
         current,
         options.selectedUrl,
         updatePlacement,
-        { isCancelled: options.isCancelled, skipIfUnchanged: false },
+        { isCancelled, skipIfUnchanged: false },
       );
     });
   const tracked = queued.finally(() => {
@@ -1473,7 +1483,10 @@ async function executeResultPlacement(
   task: Task,
   url: string,
   updatePlacement: (taskId: string, patch: PlacementPatch) => void,
+  options: { isCancelled?: () => boolean } = {},
 ): Promise<void> {
+  const isCancelled = options.isCancelled;
+  if (isCancelled?.()) throw new Error("Cancelled");
   if (!task.isOpen) throw new Error("Please associate this task with an open document first");
 
   if (
@@ -1505,6 +1518,7 @@ async function executeResultPlacement(
         task.toolResult?.kind === "comfyui-outputs"
           ? getComfyAllowedHttpOrigins()
           : undefined,
+      isCancelled,
     });
     if (placed.exceedsPsdWarning) {
       artboardWarningListener?.();
@@ -1522,6 +1536,7 @@ async function executeResultPlacement(
 
   if (task.toolResult?.kind === "comfyui-outputs") {
     await executeComfyResultPlacement(task, url, updatePlacement, {
+      isCancelled,
       skipIfUnchanged: true,
     });
     return;
@@ -1576,6 +1591,7 @@ async function executeResultPlacement(
               revealFromLayerId,
               revealMask,
               requireRevealMask: true,
+              isCancelled,
             },
           )
         : await placeImageToSelection(
@@ -1591,6 +1607,7 @@ async function executeResultPlacement(
             {
               revealMask,
               requireRevealMask: true,
+              isCancelled,
             },
           );
     if (newId == null) {
@@ -1700,6 +1717,7 @@ async function executeResultPlacement(
             return;
           }
 
+          if (isCancelled?.()) throw new Error("Cancelled");
           const executionContext = modalContext?.executionContext;
           const captureOptions: RegistrationCaptureOptions = {
             inModal: true,
@@ -1718,6 +1736,7 @@ async function executeResultPlacement(
                   automaticMaskEnabled,
                   feather,
                   executionContext,
+                  isCancelled,
                 })
               : await runEditAlignmentAndPhotometric({
                   documentId: task.documentId,
@@ -1731,6 +1750,7 @@ async function executeResultPlacement(
                   captureOptions,
                   fallbackReason: prePlacementPlan?.fallbackReason,
                   preDecodeMs: prePlacementPlan?.timing.decodeMs,
+                  isCancelled,
                 });
           registrationStatus = outcome.registrationStatus;
           registrationResult = outcome.registrationResult;
@@ -1772,6 +1792,7 @@ async function executeResultPlacement(
             inspectedMedia = media;
           },
           prepareBeforeModal: async (payload: PreparedPlacementMedia) => {
+            if (isCancelled?.()) throw new Error("Cancelled");
             if (payload.media.hasMeaningfulAlpha || payload.media.isVector) {
               return;
             }
@@ -1788,6 +1809,7 @@ async function executeResultPlacement(
                 automaticMaskEnabled,
                 featherRadius: feather,
                 registrationProfile,
+                isCancelled,
               });
               if (
                 prePlacementPlan.mode === "in_memory" &&
@@ -1818,6 +1840,14 @@ async function executeResultPlacement(
         }
       : undefined;
 
+  const placementOptions =
+    mediaHook || isCancelled
+      ? {
+          ...(mediaHook ?? {}),
+          ...(isCancelled ? { isCancelled } : {}),
+        }
+      : undefined;
+
   let newId: number | null;
   if (stillExists && layerId) {
     newId = await replaceLayerContent(
@@ -1830,7 +1860,7 @@ async function executeResultPlacement(
       shouldPostProcess ? "none" : fallbackMaskMode,
       shouldAutoAlign,
       finalizeAlignedPlacement,
-      mediaHook,
+      placementOptions,
     );
   } else {
     newId = await placeImageToSelection(
@@ -1843,7 +1873,7 @@ async function executeResultPlacement(
       undefined,
       shouldAutoAlign,
       finalizeAlignedPlacement,
-      mediaHook,
+      placementOptions,
     );
   }
   if (newId == null) {
@@ -1888,7 +1918,9 @@ export function placeResultForTask(
     const state = useTaskStore.getState?.();
     if (state && !state.tasks[task.taskId]) return;
     const current = state?.tasks[task.taskId] ?? task;
-    return executeResultPlacement(current, url, updatePlacement);
+    return executeResultPlacement(current, url, updatePlacement, {
+      isCancelled: createTaskRemovedCancelCheck(task.taskId),
+    });
   });
   const tracked = queued.finally(() => {
     if (inFlightPlacements.get(task.taskId)?.promise === tracked) {
@@ -1924,7 +1956,18 @@ export async function autoPlaceIfActive(taskId: string): Promise<void> {
   );
   if (otherRunning) return;
 
-  await placeResultForTask(task, task.resultUrls[0], store.updatePlacement);
+  try {
+    await placeResultForTask(task, task.resultUrls[0], store.updatePlacement);
+  } catch (error) {
+    if (
+      !useTaskStore.getState().tasks[taskId] &&
+      error instanceof Error &&
+      error.message === "Cancelled"
+    ) {
+      return;
+    }
+    throw error;
+  }
 }
 
 /**
@@ -1964,6 +2007,7 @@ export function placeResultToNewArtboard(
           current.toolResult?.kind === "comfyui-outputs"
             ? getComfyAllowedHttpOrigins()
             : undefined,
+        isCancelled: createTaskRemovedCancelCheck(task.taskId),
       });
       // Do NOT overwrite the task's primary `lastPlacedLayerId` / `lastPlacedArtboardId`
       // so future thumbnail switches never delete or overwrite independent artboards spun off here.
@@ -2026,6 +2070,7 @@ export function spreadAllResultsToArtboards(
           current.toolResult?.kind === "comfyui-outputs"
             ? getComfyAllowedHttpOrigins()
             : undefined,
+        isCancelled: createTaskRemovedCancelCheck(task.taskId),
       });
       const placed = spread.results;
       if (placed.length > 0) {

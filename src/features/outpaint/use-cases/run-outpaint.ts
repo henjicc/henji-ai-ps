@@ -64,6 +64,7 @@ import {
 } from "../../../infrastructure/ai-sdk";
 import { getManifestEntryById } from "../../../infrastructure/ai-sdk/model-manifest";
 import {
+  ComfyClientError,
   extractComfyWorkflowId,
   getCachedComfyCapabilities,
   getComfyConnectionConfig,
@@ -169,6 +170,7 @@ export interface RunOutpaintGenerationInput {
   language?: "zh" | "en";
   isCancelled?: CancelCheck;
   onProgress?: (progress: number, stage?: string) => void;
+  onTaskCreated?: (taskId: string) => void;
   /** Test / host lifecycle injection seams. */
   sdkGenerationBridge?: SdkGenerationBridge;
   comfyUiGenerationBridge?: ComfyUiGenerationBridge;
@@ -824,6 +826,9 @@ async function placeOutpaintStripResult(options: {
 export async function runOutpaintGeneration(
   input: RunOutpaintGenerationInput,
 ): Promise<RunOutpaintGenerationResult> {
+  if (input.isCancelled?.()) {
+    throw new Error("Cancelled");
+  }
   const expansion = sanitizeExpansion(input.expansion);
   if (
     expansion.top + expansion.right + expansion.bottom + expansion.left <=
@@ -876,6 +881,9 @@ export async function runOutpaintGeneration(
   }
 
   const canvasCtx = await queryOutpaintCanvasContext(input.documentId);
+  if (input.isCancelled?.()) {
+    throw new Error("Cancelled");
+  }
   if (!canvasCtx) {
     throw new Error(t("error_no_doc"));
   }
@@ -933,8 +941,13 @@ export async function runOutpaintGeneration(
     throw new Error("Outpaint plan has no executable stages");
   }
 
-  // Pre-resolve ComfyUI workflow package before mutating canvas or creating a task.
-  let comfyRuntime: ComfyPreparedRuntime | null = null;
+  // Pre-validate ComfyUI workflow package locally before creating a task, while
+  // deferring network preflight/telemetry until after the cancellable task probe exists.
+  let pendingComfySetup: {
+    pkg: HenjiWorkflowPackage;
+    connConfig: ComfyConnectionConfig;
+    modelOverrides?: Record<string, string>;
+  } | null = null;
   if (targetModel.isComfyUi && targetModel.editModel) {
     const workflowId = extractComfyWorkflowId(targetModel.id);
     const pkg = workflowId
@@ -944,27 +957,11 @@ export async function runOutpaintGeneration(
       throw new Error(t("comfy_error_workflow_not_found"));
     }
     const connConfig = await getComfyConnectionConfig();
+    if (input.isCancelled?.()) {
+      throw new Error("Cancelled");
+    }
     const modelOverrides = getComfyWorkflowModelOverrides(pkg.id);
-    const preCaptureContext = !input.comfyUiGenerationBridge
-      ? await resolveComfyPreCaptureContext(pkg, connConfig, {
-          isCancelled: input.isCancelled,
-          modelOverrides,
-        })
-      : { preflight: undefined, telemetry: null };
-    const effectiveSizeConstraint = resolveEffectiveComfySizeConstraint(pkg, {
-      telemetry: preCaptureContext.telemetry,
-      preflightBudget: preCaptureContext.preflight?.vramBudget,
-      isEditMode: true,
-      selectedTier: controls.resolution,
-    });
-    comfyRuntime = {
-      pkg,
-      connConfig,
-      modelOverrides,
-      preflight: preCaptureContext.preflight,
-      effectiveSizeConstraint,
-      capabilities: getCachedComfyCapabilities(connConfig.baseUrl) ?? undefined,
-    };
+    pendingComfySetup = { pkg, connConfig, modelOverrides };
   }
 
   const trimmedPrompt = (input.prompt ?? "").trim();
@@ -990,6 +987,7 @@ export async function runOutpaintGeneration(
   }
 
   const taskId = createdTask.taskId;
+  input.onTaskCreated?.(taskId);
   const isCancelled = (): boolean =>
     Boolean(input.isCancelled?.() || isTaskCancellationRequested(taskId));
   const checkCancelled = () => {
@@ -1007,10 +1005,37 @@ export async function runOutpaintGeneration(
 
   const placedLayerIds: number[] = [];
   const allResultUrls: string[] = [];
+  let comfyRuntime: ComfyPreparedRuntime | null = null;
 
   try {
     checkCancelled();
     reportProgress(4, "prepare");
+
+    if (pendingComfySetup) {
+      const { pkg, connConfig, modelOverrides } = pendingComfySetup;
+      const preCaptureContext = !input.comfyUiGenerationBridge
+        ? await resolveComfyPreCaptureContext(pkg, connConfig, {
+            isCancelled,
+            modelOverrides,
+          })
+        : { preflight: undefined, telemetry: null };
+      checkCancelled();
+      const effectiveSizeConstraint = resolveEffectiveComfySizeConstraint(pkg, {
+        telemetry: preCaptureContext.telemetry,
+        preflightBudget: preCaptureContext.preflight?.vramBudget,
+        isEditMode: true,
+        selectedTier: controls.resolution,
+      });
+      comfyRuntime = {
+        pkg,
+        connConfig,
+        modelOverrides,
+        preflight: preCaptureContext.preflight,
+        effectiveSizeConstraint,
+        capabilities:
+          getCachedComfyCapabilities(connConfig.baseUrl) ?? undefined,
+      };
+    }
 
     // 1. Expand canvas once if using preset/manual mode; skip when already expanded by Crop Tool.
     if (!alreadyExpanded) {
@@ -1123,6 +1148,7 @@ export async function runOutpaintGeneration(
             docValidRect,
             { width: sizing.sentWidth, height: sizing.sentHeight },
           );
+          checkCancelled();
           const cleanRgb = rgbaToRgb(
             cleanRgba,
             sizing.sentWidth,
@@ -1219,6 +1245,7 @@ export async function runOutpaintGeneration(
           docRegion,
           captureSize,
         );
+        checkCancelled();
         const sx = captureSize.width / Math.max(1, job.region.width);
         const sy = captureSize.height / Math.max(1, job.region.height);
         const scaledValidRect = makeOutpaintRect(
@@ -1274,6 +1301,7 @@ export async function runOutpaintGeneration(
             undefined,
             canvasCtx.isArtboard ? expandedBounds : undefined,
           );
+          checkCancelled();
           if (fullCanvasRef) {
             referenceImages.push(fullCanvasRef);
             effectivePrompt = appendFullCanvasContextPrompt(
@@ -1341,9 +1369,13 @@ export async function runOutpaintGeneration(
       reportProgress(stageStartPct + stageSpanPct * 0.25, "generate");
 
       // 2b. Run all model generations in this stage concurrently.
-      const generatedUrls = await Promise.all(
-        preparedJobs.map(async (prepared) => {
-          checkCancelled();
+      // When any sibling strip fails, flip `stageAborted` immediately so remaining
+      // strips cancel their in-flight ComfyUI / cloud requests instead of running as zombies.
+      let stageAborted = false;
+      const stripIsCancelled = (): boolean => isCancelled() || stageAborted;
+      const stagePromises = preparedJobs.map(async (prepared) => {
+        try {
+          if (stripIsCancelled()) throw new Error("Cancelled");
           const jobRequestId = `${taskId}:${prepared.job.id}`;
 
           if (targetModel.isNativeOutpaint && prepared.nativePayload) {
@@ -1361,7 +1393,7 @@ export async function runOutpaintGeneration(
               legacyModelId: FAL_OUTPAINT_MODEL_ID,
               payload,
               requestId: jobRequestId,
-              isCancelled,
+              isCancelled: stripIsCancelled,
             });
             if (!urls || urls.length === 0) {
               throw new Error(t("error_no_images"));
@@ -1394,7 +1426,7 @@ export async function runOutpaintGeneration(
               preflight: comfyRuntime.preflight,
               runPreflight: !comfyRuntime.preflight,
               capabilities: comfyRuntime.capabilities,
-              isCancelled,
+              isCancelled: stripIsCancelled,
               onLiveUpdate: (liveState) => {
                 useTaskLiveStore.getState().setLiveState(taskId, liveState);
               },
@@ -1459,7 +1491,7 @@ export async function runOutpaintGeneration(
               legacyModelId: editModel.id,
               payload,
               requestId: jobRequestId,
-              isCancelled,
+              isCancelled: stripIsCancelled,
             });
             if (!urls || urls.length === 0) {
               throw new Error(t("error_no_images"));
@@ -1468,8 +1500,30 @@ export async function runOutpaintGeneration(
           }
 
           throw new Error("Unsupported outpaint execution branch");
-        }),
-      );
+        } catch (stripError) {
+          stageAborted = true;
+          throw stripError;
+        }
+      });
+
+      let generatedUrls: string[];
+      try {
+        generatedUrls = await Promise.all(stagePromises);
+      } catch (stageError) {
+        stageAborted = true;
+        let settleTimer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          await Promise.race([
+            Promise.allSettled(stagePromises),
+            new Promise<void>((resolve) => {
+              settleTimer = setTimeout(resolve, 6_000);
+            }),
+          ]);
+        } finally {
+          if (settleTimer !== undefined) clearTimeout(settleTimer);
+        }
+        throw stageError;
+      }
 
       checkCancelled();
       reportProgress(stageStartPct + stageSpanPct * 0.72, "place");
@@ -1533,7 +1587,11 @@ export async function runOutpaintGeneration(
       resultUrls: allResultUrls,
     };
   } catch (error) {
-    if (isCancelled() || (error instanceof Error && error.message === "Cancelled")) {
+    if (
+      isCancelled() ||
+      (error instanceof Error && error.message === "Cancelled") ||
+      (error instanceof ComfyClientError && error.code === "cancelled")
+    ) {
       useTaskStore.getState().cancelTask(taskId);
       return {
         taskId,
