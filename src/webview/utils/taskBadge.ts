@@ -1,5 +1,49 @@
-import type { TaskStatus } from "../../store/task-store";
+import type { TabType, TaskStatus } from "../../store/task-store";
 import type { SerializedTask } from "../../webview-bridge/protocol";
+
+export type TaskTypeBadgeIcon = "expand" | "eraser" | "upscale" | "layers";
+
+export interface TaskTypeBadgeInfo {
+  tabType: Exclude<TabType, "create">;
+  labelKey: string;
+  icon: TaskTypeBadgeIcon;
+}
+
+/**
+ * Resolve concise badge metadata (i18n label key + semantic icon) for tool tasks
+ * shown in Task Center rows and live status indicators. Create tasks omit a tag.
+ */
+export function getTaskTypeBadge(tabType: TabType): TaskTypeBadgeInfo | null {
+  switch (tabType) {
+    case "outpaint":
+      return {
+        tabType: "outpaint",
+        labelKey: "task_type_outpaint",
+        icon: "expand",
+      };
+    case "erase":
+      return {
+        tabType: "erase",
+        labelKey: "task_type_erase",
+        icon: "eraser",
+      };
+    case "upscale":
+      return {
+        tabType: "upscale",
+        labelKey: "task_type_upscale",
+        icon: "upscale",
+      };
+    case "layer-decomposition":
+      return {
+        tabType: "layer-decomposition",
+        labelKey: "task_type_layer_decomposition",
+        icon: "layers",
+      };
+    case "create":
+    default:
+      return null;
+  }
+}
 
 export interface TaskAttentionState {
   initialized: boolean;

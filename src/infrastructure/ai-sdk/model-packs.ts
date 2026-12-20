@@ -43,6 +43,11 @@ import { pack as falFinegrainEraserPack } from "@henjicc/ai-sdk/tool-models/fal/
 import { pack as falFluxProErasePack } from "@henjicc/ai-sdk/tool-models/fal/flux-pro-erase";
 import { PHOTOSHOP_UPSCALE_PACKS } from "./upscale-models";
 import { SDK_024_GENERATION_PACKS } from "./sdk-024-packs";
+import { falOutpaintPack } from "../../models/outpaint/fal-image-apps-v2-outpaint";
+
+export const PHOTOSHOP_OUTPAINT_PACKS = [
+  falOutpaintPack,
+] as const satisfies readonly GenerationPack[];
 
 /**
  * Single authoritative list of explicitly imported on-demand SDK packs.
@@ -102,6 +107,7 @@ export const PHOTOSHOP_SDK_PACKS = [
   ...PHOTOSHOP_GENERATION_PACKS,
   ...PHOTOSHOP_ERASE_PACKS,
   ...PHOTOSHOP_UPSCALE_PACKS,
+  ...PHOTOSHOP_OUTPAINT_PACKS,
 ] as const satisfies readonly GenerationPack[];
 
 const packBySdkModelId = new Map<string, GenerationPack>(

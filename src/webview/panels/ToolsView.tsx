@@ -28,6 +28,7 @@ import {
 } from "../components/ui";
 import { usePromptOptimization } from "../hooks/usePromptOptimization";
 import { shouldUseSegmentedControl } from "../utils/controlLayout";
+import { OutpaintToolView } from "./OutpaintToolView";
 
 const MAX_ADJUST = 500;
 const SIZE_SLIDER_MAX = MAX_ADJUST * 2;
@@ -1085,6 +1086,16 @@ export function ToolsView({
     return (
       <ImageEraseToolView
         snapshot={snapshot}
+        toolSelector={toolSelector}
+        miniDock={miniDock}
+      />
+    );
+  }
+  if (tool?.id === "outpaint") {
+    return (
+      <OutpaintToolView
+        snapshot={snapshot}
+        active={active}
         toolSelector={toolSelector}
         miniDock={miniDock}
       />

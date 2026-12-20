@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 
 import { MODELS } from "../../models";
 import { ERASE_MODELS } from "../../models/erase";
+import { OUTPAINT_NATIVE_MODELS } from "../../models/outpaint";
 import { PHOTOSHOP_SDK_PACKS } from "./application-profile";
 import { UPSCALE_MODELS } from "./upscale-models";
 import { listSdkGenerationBindings } from "./generation-registry";
@@ -40,19 +41,21 @@ function assertExactCoverage(
 }
 
 describe("SDK-only product architecture gate", () => {
-  it("covers every generation, erase, and upscale model with a 1:1 SDK binding", () => {
+  it("covers every generation, erase, upscale, and outpaint model with a 1:1 SDK binding", () => {
     const bindings = listSdkGenerationBindings();
     const generationIds = MODELS.map((model) => model.id);
     const eraseIds = ERASE_MODELS.map((model) => model.id);
     const upscaleIds = UPSCALE_MODELS.map((model) => model.id);
+    const outpaintIds = OUTPAINT_NATIVE_MODELS.map((model) => model.id);
 
     expect(generationIds.length).toBeGreaterThan(0);
     expect(eraseIds.length).toBeGreaterThan(0);
     expect(upscaleIds.length).toBeGreaterThan(0);
+    expect(outpaintIds.length).toBeGreaterThan(0);
 
     expect(() =>
       assertExactCoverage(
-        [...generationIds, ...eraseIds, ...upscaleIds],
+        [...generationIds, ...eraseIds, ...upscaleIds, ...outpaintIds],
         bindings.map((binding) => binding.legacyModelId),
       ),
     ).not.toThrow();
@@ -69,6 +72,9 @@ describe("SDK-only product architecture gate", () => {
 
     expect(MODELS.every((model) => !("generate" in model))).toBe(true);
     expect(ERASE_MODELS.every((model) => !("submit" in model))).toBe(true);
+    expect(OUTPAINT_NATIVE_MODELS.every((model) => !("generate" in model))).toBe(
+      true,
+    );
     expect(() =>
       assertExactCoverage(generationIds, generationIds.slice(1)),
     ).toThrow(`missing=${generationIds[0]}`);

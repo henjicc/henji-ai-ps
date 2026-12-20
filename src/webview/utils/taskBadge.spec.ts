@@ -3,6 +3,7 @@ import type { SerializedTask } from "../../webview-bridge/protocol";
 import {
   clearTaskAttention,
   computeTaskBadgeSummary,
+  getTaskTypeBadge,
   INITIAL_TASK_ATTENTION,
   reconcileTaskAttention,
 } from "./taskBadge";
@@ -10,12 +11,13 @@ import {
 function makeTask(
   taskId: string,
   status: SerializedTask["status"],
+  tabType: SerializedTask["tabType"] = "create",
 ): SerializedTask {
   return {
     taskId,
     documentId: 1,
     documentName: "doc.psd",
-    tabType: "create",
+    tabType,
     modelId: "apimart-gpt-image-26",
     prompt: "test",
     status,
@@ -103,5 +105,36 @@ describe("taskBadge attention state", () => {
     const s3 = reconcileTaskAttention(s2, [], false);
     expect(s3.unreadCompletedIds).toEqual([]);
     expect(s3.latestHighlightId).toBeNull();
+  });
+
+  it("resolves task type badge metadata for outpaint and tool tabs and tracks outpaint attention", () => {
+    expect(getTaskTypeBadge("outpaint")).toEqual({
+      tabType: "outpaint",
+      labelKey: "task_type_outpaint",
+      icon: "expand",
+    });
+    expect(getTaskTypeBadge("erase")).toEqual({
+      tabType: "erase",
+      labelKey: "task_type_erase",
+      icon: "eraser",
+    });
+    expect(getTaskTypeBadge("upscale")?.labelKey).toBe("task_type_upscale");
+    expect(getTaskTypeBadge("layer-decomposition")?.labelKey).toBe(
+      "task_type_layer_decomposition",
+    );
+    expect(getTaskTypeBadge("create")).toBeNull();
+
+    const s0 = reconcileTaskAttention(INITIAL_TASK_ATTENTION, [], false);
+    const running = [makeTask("op-1", "running", "outpaint")];
+    const s1 = reconcileTaskAttention(s0, running, false);
+    const runningSummary = computeTaskBadgeSummary(s1, running);
+    expect(runningSummary.badgeKind).toBe("running");
+    expect(runningSummary.primaryRunningTask?.tabType).toBe("outpaint");
+
+    const completed = [makeTask("op-1", "completed", "outpaint")];
+    const s2 = reconcileTaskAttention(s1, completed, false);
+    const doneSummary = computeTaskBadgeSummary(s2, completed);
+    expect(doneSummary.badgeKind).toBe("completed");
+    expect(doneSummary.highlightTask?.tabType).toBe("outpaint");
   });
 });

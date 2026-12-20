@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { pack as kieGptImage2Pack } from "@henjicc/ai-sdk/models/kie/gpt-image-2";
 import { MODELS } from "../../models";
 import { ERASE_MODELS } from "../../models/erase";
+import { OUTPAINT_NATIVE_MODELS } from "../../models/outpaint";
 import { createSdkImageModel } from "../../models/shared/sdk-image-model";
 import {
   buildPhotoshopSdkManifest,
@@ -25,6 +26,9 @@ describe("Photoshop SDK manifest", () => {
     expect(
       PHOTOSHOP_SDK_MANIFEST.filter((entry) => entry.usage === "upscale"),
     ).toHaveLength(UPSCALE_MODELS.length);
+    expect(
+      PHOTOSHOP_SDK_MANIFEST.filter((entry) => entry.usage === "outpaint"),
+    ).toHaveLength(OUTPAINT_NATIVE_MODELS.length);
 
     for (const entry of PHOTOSHOP_SDK_MANIFEST) {
       expect(getManifestEntryById(entry.id)?.sdkModelId).toBe(

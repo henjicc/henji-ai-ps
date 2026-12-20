@@ -28,8 +28,35 @@ import type {
   ArtboardDocumentContext,
   OutputDestination,
 } from "../core/types/artboard";
+import type {
+  CropExpansionErrorReason,
+  OutpaintAnchor,
+  OutpaintExpansion,
+  OutpaintMode,
+  OutpaintPresetId,
+  OutpaintRect,
+} from "../core/outpaint";
+import type { OutpaintCanvasContext } from "../photoshop/commands/outpaint-crop";
+import type {
+  OutpaintCropBaseline,
+  OutpaintDetectedExpansion,
+  OutpaintSizingMode,
+} from "../store/outpaint-store";
 
-export type { CreateControls, MaskMode };
+export type {
+  CreateControls,
+  CropExpansionErrorReason,
+  MaskMode,
+  OutpaintAnchor,
+  OutpaintCanvasContext,
+  OutpaintCropBaseline,
+  OutpaintDetectedExpansion,
+  OutpaintExpansion,
+  OutpaintMode,
+  OutpaintPresetId,
+  OutpaintRect,
+  OutpaintSizingMode,
+};
 
 export type PanelId = "ai-gen-panel";
 
@@ -289,6 +316,14 @@ export interface HostSnapshot {
     adjustingSelection: boolean;
     busy: boolean;
   };
+  outpaintState: {
+    isCropSessionActive: boolean;
+    cropSessionDocId: number | null;
+    cropCommitted: boolean;
+    cropError: string | null;
+    detectedExpansion: OutpaintDetectedExpansion | null;
+    busy: boolean;
+  };
   upscaleLastResult: {
     taskId?: string;
     sourceName: string;
@@ -378,6 +413,7 @@ export type HostToWebViewMessage =
   | { kind: "toast"; tone: ToastTone; message: string }
   | { kind: "apply-task-params"; payload: ApplyTaskParamsPayload }
   | { kind: "prompt-opt-stream"; payload: PromptOptStreamPayload }
+  | { kind: "outpaint-state-changed"; payload: OutpaintStateResult }
   | ({
       kind: "host-decode-image-req";
       id: string;
@@ -471,7 +507,132 @@ export type ToolPriceEstimateArgs =
       kind: "layer-decomposition";
       modelId: string;
       size: string;
+    }
+  | {
+      kind: "outpaint";
+      modelId: string;
+      targetWidth?: number;
+      targetHeight?: number;
+      totalCalls?: number;
+      controls?: CreateControls;
     };
+
+export interface SerializedOutpaintModelSummary {
+  id: string;
+  name: string;
+  provider: string;
+  providerId: string;
+  kind: "native-outpaint" | "edit-model" | "comfyui-workflow";
+  isNativeOutpaint: boolean;
+  isComfyUi: boolean;
+  promptOptional: boolean;
+  maxEdge: number;
+  minRatio: number;
+  maxRatio: number;
+  maxSideExpand?: number;
+  supportsFullCanvasRef: boolean;
+  hasChannels: boolean;
+}
+
+export interface SerializedOutpaintStoreState {
+  sizingMode: OutpaintSizingMode;
+  executionMode: OutpaintMode;
+  presetId: OutpaintPresetId | null;
+  anchor: OutpaintAnchor;
+  manualExpansion: OutpaintExpansion;
+  modelId: string | null;
+  prompt: string;
+  isCropSessionActive: boolean;
+  cropSessionDocId: number | null;
+  cropBaseline: OutpaintCropBaseline | null;
+  cropCommitted: boolean;
+  cropError: string | null;
+  detectedExpansion: OutpaintDetectedExpansion | null;
+  busy: boolean;
+}
+
+export interface OutpaintGetStateRpcArgs {
+  documentId?: number;
+}
+
+export interface OutpaintStateResult {
+  canvas: OutpaintCanvasContext | null;
+  models: SerializedOutpaintModelSummary[];
+  defaultModelId: string | null;
+  state: SerializedOutpaintStoreState;
+}
+
+export interface OutpaintPlanRpcArgs {
+  mode?: OutpaintMode;
+  presetId?: OutpaintPresetId | null;
+  anchor?: OutpaintAnchor;
+  expansion?: Partial<OutpaintExpansion> | null;
+  modelId: string;
+  controls?: CreateControls;
+  origWidth?: number;
+  origHeight?: number;
+  documentId?: number;
+}
+
+export interface OutpaintPlanPreview {
+  origWidth: number;
+  origHeight: number;
+  targetWidth: number;
+  targetHeight: number;
+  effectiveMode: "whole" | "strip";
+  totalCalls: number;
+  stageCount: number;
+  estimatedUpscaleFactor: number;
+  priceEstimate: ResolvedModelPriceEstimate | null;
+  priceEstimateText: string | null;
+  expansion: OutpaintExpansion;
+  originalRectInTarget: OutpaintRect;
+  reason: string;
+  willScaleForNativeLimit?: boolean;
+}
+
+export interface OutpaintStartCropRpcArgs {
+  documentId?: number;
+}
+
+export interface OutpaintStartCropResult {
+  documentId: number;
+  prevWidth: number;
+  prevHeight: number;
+  resolution: number;
+  isArtboard: boolean;
+  activeArtboardId: number | null;
+  activeArtboardRect: OutpaintRect | null;
+}
+
+export interface OutpaintCancelCropRpcArgs {
+  revertCropHistory?: boolean;
+}
+
+export interface OutpaintCancelCropResult {
+  revertedHistory: boolean;
+}
+
+export interface OutpaintRunRpcArgs {
+  modelId: string;
+  mode?: OutpaintMode;
+  expansion: OutpaintExpansion;
+  originalRect?: OutpaintRect | null;
+  alreadyExpandedByCrop?: boolean;
+  prompt?: string;
+  controls?: CreateControls;
+  documentId?: number;
+  featherWidth?: number;
+}
+
+export interface OutpaintRunRpcResult {
+  taskId: string | null;
+  status: "completed" | "failed" | "cancelled";
+  placedLayerIds: number[];
+  effectiveMode: "whole" | "strip";
+  totalCalls: number;
+  errorMessage?: string;
+}
 
 export interface SerializedPromptOptProviderPreset {
   id: ConcreteLlmProviderId;

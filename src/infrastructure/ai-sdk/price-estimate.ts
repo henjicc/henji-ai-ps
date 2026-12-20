@@ -1,5 +1,7 @@
 import type { Model } from "../../core/types";
 import type { LangCode } from "../../i18n";
+import { ModelManager } from "../../core/models/model-manager";
+import { initControls } from "../../core/models/init-controls";
 import { getEffectiveModelSettings } from "../../core/models/model-channel";
 import {
   collectModelOptions,
@@ -174,25 +176,13 @@ function applyMegapixelMediaContext(
   }
 }
 
-/**
- * Compute an offline live price estimate for an SDK-backed model using the
- * exact `pricing.calculator` embedded in its `@henjicc/ai-sdk` pack.
- * Displays CNY (`¥`) in Chinese UI and USD (`$`) in English UI, at most 2 decimals.
- */
-export async function estimateModelPrice(options: {
+async function computeRawModelPrice(options: {
   model: Model;
   controls: GenControls;
   isEditMode: boolean;
   refImageCount: number;
-  language?: LangCode;
-}): Promise<ModelPriceEstimate | null> {
-  const {
-    model,
-    controls,
-    isEditMode,
-    refImageCount,
-    language = "zh",
-  } = options;
+}): Promise<{ rawEstimate: number; pricing: PricingMetadataLike } | null> {
+  const { model, controls, isEditMode, refImageCount } = options;
   const settings = getEffectiveModelSettings(
     model,
     controls.channel,
@@ -240,10 +230,117 @@ export async function estimateModelPrice(options: {
     } else {
       rawEstimate = pricing.fixed!;
     }
-    return formatPricingEstimate(rawEstimate, pricing, language);
+    return { rawEstimate, pricing };
   } catch {
     return null;
   }
+}
+
+/**
+ * Compute an offline live price estimate for an SDK-backed model using the
+ * exact `pricing.calculator` embedded in its `@henjicc/ai-sdk` pack.
+ * Displays CNY (`¥`) in Chinese UI and USD (`$`) in English UI, at most 2 decimals.
+ */
+export async function estimateModelPrice(options: {
+  model: Model;
+  controls: GenControls;
+  isEditMode: boolean;
+  refImageCount: number;
+  language?: LangCode;
+}): Promise<ModelPriceEstimate | null> {
+  const { language = "zh", ...rest } = options;
+  const computed = await computeRawModelPrice(rest);
+  if (!computed) return null;
+  return formatPricingEstimate(computed.rawEstimate, computed.pricing, language);
+}
+
+/**
+ * Compute an offline live price estimate for Outpaint:
+ * - Native outpaint models (e.g. `fal-image-apps-v2-outpaint`): target megapixels × `$0.035/MP` (× calls).
+ * - General cloud edit models: single edit-mode estimate × `totalCalls`.
+ * - Local ComfyUI workflows or zero-call plans: returns `null`.
+ */
+export async function estimateOutpaintPrice(options: {
+  modelId: string;
+  targetWidth?: number;
+  targetHeight?: number;
+  totalCalls?: number;
+  controls?: GenControls;
+  model?: Model;
+  language?: LangCode;
+}): Promise<ModelPriceEstimate | null> {
+  const {
+    modelId,
+    targetWidth,
+    targetHeight,
+    totalCalls,
+    controls,
+    language = "zh",
+  } = options;
+  if (totalCalls !== undefined && totalCalls <= 0) {
+    return null;
+  }
+  const calls =
+    typeof totalCalls === "number" && Number.isFinite(totalCalls)
+      ? Math.max(1, Math.round(totalCalls))
+      : 1;
+
+  const entry = getManifestEntryById(modelId);
+  if (entry?.usage === "outpaint") {
+    const pricing = entry.sdkModel.pricing as PricingMetadataLike | undefined;
+    const { hasCalculator, hasFixed } = readPricingFixedOrCalc(pricing);
+    if (!pricing || (!hasCalculator && !hasFixed)) return null;
+    try {
+      const unitRate = hasCalculator ? pricing.calculator!({}) : pricing.fixed!;
+      const hasTargetDims =
+        typeof targetWidth === "number" &&
+        typeof targetHeight === "number" &&
+        Number.isFinite(targetWidth) &&
+        Number.isFinite(targetHeight) &&
+        targetWidth > 0 &&
+        targetHeight > 0;
+      if (hasTargetDims) {
+        const targetMp = (targetWidth * targetHeight) / 1_000_000;
+        return formatPricingEstimate(
+          unitRate * targetMp * calls,
+          pricing,
+          language,
+          { unitSuffixOverride: "" },
+        );
+      }
+      return formatPricingEstimate(unitRate * calls, pricing, language);
+    } catch {
+      return null;
+    }
+  }
+
+  const model =
+    options.model ??
+    ModelManager.getModel(modelId) ??
+    ModelManager.getAllModels().find((m) => m.id === modelId);
+  if (!model) return null;
+  if ((model.providerId || model.provider).toLowerCase() === "comfyui") {
+    return null;
+  }
+
+  const defaultControls = initControls(model, true, true);
+  const effectiveControls: GenControls = {
+    ...defaultControls,
+    ...(controls ?? {}),
+  };
+  const computed = await computeRawModelPrice({
+    model,
+    controls: effectiveControls,
+    isEditMode: true,
+    refImageCount: 0,
+  });
+  if (!computed) return null;
+  return formatPricingEstimate(
+    computed.rawEstimate * calls,
+    computed.pricing,
+    language,
+    { unitSuffixOverride: "" },
+  );
 }
 
 /** Compute an offline live price estimate for an AI Erase tool model. */

@@ -1681,9 +1681,13 @@ export async function loadPersistedTaskHistory(
           !persisted.results.every(
             (result) => result && typeof result.originalUrl === "string",
           ) ||
-          !["create", "erase", "upscale", "layer-decomposition"].includes(
-            persisted.task.tabType,
-          ) ||
+          ![
+            "create",
+            "erase",
+            "upscale",
+            "layer-decomposition",
+            "outpaint",
+          ].includes(persisted.task.tabType) ||
           !["running", "completed", "failed", "cancelled"].includes(
             persisted.task.status,
           ) ||

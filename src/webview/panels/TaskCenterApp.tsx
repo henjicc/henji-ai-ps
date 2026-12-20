@@ -1,12 +1,16 @@
 import { useEffect, useRef, useState } from "react";
 import {
   ArrowLeftRight,
+  ArrowUpRight,
   Copy,
   CornerUpLeft,
   Download,
+  Eraser,
+  Expand,
   FileImage,
   ImageOff,
   ImagePlus,
+  Layers,
   LayoutGrid,
   Link2,
   ListChecks,
@@ -17,7 +21,7 @@ import {
 } from "lucide-react";
 import { t } from "../../i18n";
 import { taskErrorHint } from "../../features/task-center/task-error";
-import type { TaskStatus } from "../../store/task-store";
+import type { TabType, TaskStatus } from "../../store/task-store";
 import type {
   HostSnapshot,
   SerializedTask,
@@ -26,7 +30,11 @@ import { rpc, showToast } from "../../webview-bridge/client";
 import { PsButton, PsLightbox, PsSpinner, PsTooltip } from "../components/ui";
 import { ComfyTelemetryStrip } from "../components/ComfyTelemetryStrip";
 import { isSvgUrlHint } from "../../core/media/svg-sanitize";
-import type { TaskBadgeSummary } from "../utils/taskBadge";
+import {
+  getTaskTypeBadge,
+  type TaskBadgeSummary,
+  type TaskTypeBadgeIcon,
+} from "../utils/taskBadge";
 import {
   canBindTaskToCurrentDocument,
   formatTaskTimestamp,
@@ -39,6 +47,30 @@ const STATUS_KEY: Record<TaskStatus, string> = {
   failed: "task_status_failed",
   cancelled: "task_status_cancelled",
 };
+
+function renderTaskTypeIcon(icon: TaskTypeBadgeIcon) {
+  switch (icon) {
+    case "expand":
+      return <Expand size={10} aria-hidden="true" />;
+    case "eraser":
+      return <Eraser size={10} aria-hidden="true" />;
+    case "upscale":
+      return <ArrowUpRight size={10} aria-hidden="true" />;
+    case "layers":
+      return <Layers size={10} aria-hidden="true" />;
+  }
+}
+
+function TaskTypeBadge({ tabType }: { tabType: TabType }) {
+  const badge = getTaskTypeBadge(tabType);
+  if (!badge) return null;
+  return (
+    <span className={`ps-task-type-badge ${badge.tabType}`}>
+      {renderTaskTypeIcon(badge.icon)}
+      <span>{t(badge.labelKey)}</span>
+    </span>
+  );
+}
 
 /** Tracks background asset hydration state across tab switches & snapshot refreshes. */
 const autoLoadStatus = new Map<string, "loading" | "error">();
@@ -224,6 +256,7 @@ function TaskRowView({
             className={`ps-task-dot ${task.status}`}
             aria-hidden="true"
           />
+          <TaskTypeBadge tabType={task.tabType} />
           <span className={`ps-task-status-${task.status}`}>
             {t(STATUS_KEY[task.status])}
           </span>
@@ -928,7 +961,9 @@ export function TaskMiniDockView({
             t(
               summary.primaryRunningTask.stage === "capture"
                 ? "task_stage_capture"
-                : "task_stage_generate",
+                : summary.primaryRunningTask.tabType === "outpaint"
+                  ? "outpaint_btn_running"
+                  : "task_stage_generate",
             )
           } ${progress}%`
         : `${t("task_summary_running", { count: summary.runningCount })} ${progress}%`;

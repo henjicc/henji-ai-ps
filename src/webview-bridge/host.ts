@@ -41,7 +41,25 @@ import {
   resolveModelUiControlOptions,
 } from "../core/models/model-ui-controls";
 import { resolveEffectiveRatios } from "../core/use-cases/run-generation";
+import {
+  computeExpansionFromCropDescriptor,
+  computeExpansionFromPreset,
+  makeOutpaintRect,
+  planOutpaintExecution,
+  type CropExpansionErrorReason,
+  type OutpaintAnchor,
+  type OutpaintExpansion,
+  type OutpaintMode,
+  type OutpaintPresetId,
+} from "../core/outpaint";
 import { getEraseModels } from "../models/erase";
+import { getOutpaintSelectableModels } from "../models/outpaint";
+import {
+  cancelOutpaintCropSession,
+  queryOutpaintCanvasContext,
+  startOutpaintCropSession,
+  type OutpaintCropCommittedEvent,
+} from "../photoshop/commands/outpaint-crop";
 import {
   getUpscaleModels,
   upscaleDefaults,
@@ -59,6 +77,7 @@ import {
   estimateErasePrice,
   estimateLayerDecompositionPrice,
   estimateModelPrice,
+  estimateOutpaintPrice,
   estimateUpscalePrice,
 } from "../infrastructure/ai-sdk/price-estimate";
 import {
@@ -170,6 +189,7 @@ import {
 } from "../infrastructure/comfyui/png-encoder";
 import { useAppStore } from "../store/app-store";
 import { useEraseStore } from "../store/erase-store";
+import { useOutpaintStore } from "../store/outpaint-store";
 import { useHistoryHealth } from "../store/history-health";
 import {
   activateDocument,
@@ -177,6 +197,7 @@ import {
   getTasksSorted,
   initializeTaskHistoryPersistence,
   TAB_CREATE,
+  TAB_OUTPAINT,
   TASK_STATUS_RUNNING,
   useTaskStore,
   type StoredTaskReferenceImage,
@@ -224,6 +245,11 @@ import {
   type DecompositionResult,
 } from "../features/tools/layer-decomposition/use-cases/run-layer-decomposition";
 import {
+  computeFalNativeOutpaintSizing,
+  resolveOutpaintModelSpec,
+  runOutpaintGeneration,
+} from "../features/outpaint/use-cases/run-outpaint";
+import {
   cancelPromptOptimizationRequest,
   runPromptOptimization,
 } from "../features/prompt-optimization/run-prompt-optimization";
@@ -235,6 +261,13 @@ import type {
   HostToWebViewMessage,
   LayerDecompRunArgs,
   OptimizePromptRpcArgs,
+  OutpaintCancelCropResult,
+  OutpaintPlanPreview,
+  OutpaintPlanRpcArgs,
+  OutpaintRunRpcArgs,
+  OutpaintRunRpcResult,
+  OutpaintStartCropResult,
+  OutpaintStateResult,
   PanelId,
   PromptOptSettingsStateResult,
   PsThemeName,
@@ -243,6 +276,8 @@ import type {
   ResolveModelUiArgs,
   SerializedComfyWorkflowRecord,
   SerializedModelSummary,
+  SerializedOutpaintModelSummary,
+  SerializedOutpaintStoreState,
   SerializedTask,
   SerializedTaskReferenceImage,
   SerializedUpscaleParam,
@@ -672,6 +707,7 @@ async function serializeTask(task: Task): Promise<SerializedTask> {
     toolResultKind: task.toolResult?.kind ?? null,
     canPlaceToArtboard:
       task.tabType !== "erase" &&
+      task.tabType !== TAB_OUTPAINT &&
       (task.toolResult?.kind == null || isArtboardCompatibleComfyTask(task)),
   };
 }
@@ -801,6 +837,7 @@ export async function buildHostSnapshot(): Promise<HostSnapshot> {
   const language = useAppStore.getState().language;
   const taskState = useTaskStore.getState();
   const eraseState = useEraseStore.getState();
+  const outpaintState = useOutpaintStore.getState();
   const upscaleResult = useUpscaleStore.getState().result;
   const historyHealth = useHistoryHealth.getState();
 
@@ -953,6 +990,14 @@ export async function buildHostSnapshot(): Promise<HostSnapshot> {
       adjustingSelection: eraseState.adjustingSelection,
       busy: eraseState.busy,
     },
+    outpaintState: {
+      isCropSessionActive: outpaintState.isCropSessionActive,
+      cropSessionDocId: outpaintState.cropSessionDocId,
+      cropCommitted: outpaintState.cropCommitted,
+      cropError: outpaintState.cropError,
+      detectedExpansion: outpaintState.detectedExpansion,
+      busy: outpaintState.busy,
+    },
     upscaleLastResult: upscaleResult
       ? {
           taskId: upscaleResult.taskId,
@@ -1040,6 +1085,7 @@ function ensureStoreSubscriptions(): void {
   useTaskStore.subscribe(() => scheduleSnapshotBroadcast());
   useTaskLiveStore.subscribe(() => scheduleSnapshotBroadcast());
   useEraseStore.subscribe(() => scheduleSnapshotBroadcast());
+  useOutpaintStore.subscribe(() => scheduleSnapshotBroadcast());
   useUpscaleStore.subscribe(() => scheduleSnapshotBroadcast());
   useHistoryHealth.subscribe(() => scheduleSnapshotBroadcast());
   ModelManager.addListener(() => scheduleSnapshotBroadcast());
@@ -1333,6 +1379,192 @@ function buildStoredTaskReferenceImages(
       ...(artboardDocumentId != null ? { artboardDocumentId } : {}),
     };
   });
+}
+
+function serializeOutpaintStoreState(): SerializedOutpaintStoreState {
+  const s = useOutpaintStore.getState();
+  return {
+    sizingMode: s.sizingMode,
+    executionMode: s.executionMode,
+    presetId: s.presetId,
+    anchor: s.anchor,
+    manualExpansion: { ...s.manualExpansion },
+    modelId: s.modelId,
+    prompt: s.prompt,
+    isCropSessionActive: s.isCropSessionActive,
+    cropSessionDocId: s.cropSessionDocId,
+    cropBaseline: s.cropBaseline ? { ...s.cropBaseline } : null,
+    cropCommitted: s.cropCommitted,
+    cropError: s.cropError,
+    detectedExpansion: s.detectedExpansion ? { ...s.detectedExpansion } : null,
+    busy: s.busy,
+  };
+}
+
+async function listSerializedOutpaintModels(): Promise<
+  SerializedOutpaintModelSummary[]
+> {
+  const rawProviders = getProviders();
+  const keyFlags = await Promise.all(
+    rawProviders.map(async (p) => {
+      const key = await getUnifiedProviderApiKey(p.id);
+      return [p.id, Boolean(key.trim())] as const;
+    }),
+  );
+  const enabledProviderIds = new Set<string>();
+  const providerLabelById = new Map<string, string>();
+  for (let i = 0; i < rawProviders.length; i += 1) {
+    const p = rawProviders[i];
+    const hasKey = keyFlags[i][1];
+    providerLabelById.set(p.id, t(p.labelKey));
+    if (hasKey && isProviderEnabled(p.id)) {
+      enabledProviderIds.add(p.id);
+    }
+  }
+  if (getComfyUiConfig().enabled) {
+    enabledProviderIds.add("comfyui");
+    providerLabelById.set("comfyui", "ComfyUI");
+  }
+
+  return getOutpaintSelectableModels({ enabledProviderIds }).map((item) => {
+    const spec = resolveOutpaintModelSpec(item);
+    return {
+      id: item.id,
+      name: item.name,
+      provider: providerLabelById.get(item.providerId) || item.provider,
+      providerId: item.providerId,
+      kind: item.kind,
+      isNativeOutpaint: item.isNativeOutpaint,
+      isComfyUi: item.isComfyUi,
+      promptOptional: item.promptOptional,
+      maxEdge: spec.maxEdge,
+      minRatio: spec.minRatio,
+      maxRatio: spec.maxRatio,
+      ...(spec.maxSideExpand !== undefined
+        ? { maxSideExpand: spec.maxSideExpand }
+        : {}),
+      supportsFullCanvasRef: spec.supportsFullCanvasRef,
+      hasChannels: spec.hasChannels,
+    };
+  });
+}
+
+async function buildOutpaintStateResult(
+  documentId?: number,
+): Promise<OutpaintStateResult> {
+  const [canvas, models] = await Promise.all([
+    queryOutpaintCanvasContext(documentId).catch(() => null),
+    listSerializedOutpaintModels(),
+  ]);
+  const savedModelId = getToolParams("outpaint").modelId;
+  const storeModelId = useOutpaintStore.getState().modelId;
+  const defaultModelId =
+    typeof savedModelId === "string" &&
+    models.some((m) => m.id === savedModelId)
+      ? savedModelId
+      : storeModelId && models.some((m) => m.id === storeModelId)
+        ? storeModelId
+        : (models[0]?.id ?? null);
+
+  return {
+    canvas,
+    models,
+    defaultModelId,
+    state: serializeOutpaintStoreState(),
+  };
+}
+
+function formatOutpaintCropError(
+  reason: CropExpansionErrorReason,
+  language: LangCode,
+): string {
+  const isEn = language === "en";
+  switch (reason) {
+    case "rotated_crop_unsupported":
+      return isEn
+        ? "Rotated crop expansion is not supported. Undo and drag outward at 0°."
+        : "暂不支持带旋转角度的裁剪扩图，请撤销后保持 0° 水平拉出画布";
+    case "no_expansion":
+      return isEn
+        ? "No outward expansion detected. Drag the crop box outside the canvas border and confirm."
+        : "未检测到向外扩展区域，请将裁剪框拖出原画布边界后再确认";
+    case "unsupported_unit":
+    case "invalid_input":
+    default:
+      return isEn
+        ? "Could not read crop expansion bounds. Retry or switch to preset/manual expansion."
+        : "无法解析裁剪扩展范围，请重试或改用预设/手动数值扩图";
+  }
+}
+
+async function handleOutpaintCropCommitted(
+  event: OutpaintCropCommittedEvent,
+): Promise<void> {
+  const lang = useAppStore.getState().language;
+  const store = useOutpaintStore.getState();
+
+  if (event.to) {
+    const parsed = computeExpansionFromCropDescriptor(
+      event.prevWidth,
+      event.prevHeight,
+      event.resolution,
+      event.to,
+      event.angleDeg,
+    );
+    if (parsed.ok) {
+      store.recordCropCommitted({
+        ...parsed.expansion,
+        source: "crop",
+        originalRect: parsed.originalRectInTarget,
+        keptSourceRect: parsed.keptSourceRect,
+        hasCrop: parsed.hasCrop,
+      });
+    } else {
+      store.setCropError(formatOutpaintCropError(parsed.reason, lang));
+    }
+  } else if (
+    typeof event.angleDeg === "number" &&
+    Math.abs(event.angleDeg) > 0.01
+  ) {
+    store.setCropError(
+      formatOutpaintCropError("rotated_crop_unsupported", lang),
+    );
+  } else {
+    const dw = Math.max(0, Math.round(event.nextWidth - event.prevWidth));
+    const dh = Math.max(0, Math.round(event.nextHeight - event.prevHeight));
+    if (dw <= 0 && dh <= 0) {
+      store.setCropError(formatOutpaintCropError("no_expansion", lang));
+    } else {
+      const left = Math.floor(dw / 2);
+      const right = dw - left;
+      const top = Math.floor(dh / 2);
+      const bottom = dh - top;
+      store.recordCropCommitted({
+        top,
+        right,
+        bottom,
+        left,
+        source: "crop",
+        originalRect: makeOutpaintRect(
+          left,
+          top,
+          left + event.prevWidth,
+          top + event.prevHeight,
+        ),
+        keptSourceRect: makeOutpaintRect(0, 0, event.prevWidth, event.prevHeight),
+        hasCrop: false,
+      });
+    }
+  }
+
+  notifyCanvasStateChanged();
+  scheduleSnapshotBroadcast();
+  const payload = await buildOutpaintStateResult(event.documentId).catch(
+    () => null,
+  );
+  if (payload) {
+    broadcast({ kind: "outpaint-state-changed", payload });
+  }
 }
 
 async function handleRpc(method: string, args: any): Promise<unknown> {
@@ -2709,6 +2941,16 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
           inputMegapixels,
         });
       }
+      if (input.kind === "outpaint") {
+        return estimateOutpaintPrice({
+          modelId: input.modelId,
+          targetWidth: input.targetWidth,
+          targetHeight: input.targetHeight,
+          totalCalls: input.totalCalls,
+          controls: input.controls,
+          language,
+        });
+      }
       return null;
     }
 
@@ -2924,6 +3166,250 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
     case "erase.cancelSelectionAdjust": {
       await cancelSelectionAdjustment();
       return null;
+    }
+
+    case "outpaint.getState": {
+      const docId =
+        typeof args?.documentId === "number" ? args.documentId : undefined;
+      return buildOutpaintStateResult(docId);
+    }
+    case "outpaint.plan": {
+      const input = (args ?? {}) as OutpaintPlanRpcArgs;
+      const canvas = await queryOutpaintCanvasContext(
+        typeof input.documentId === "number" ? input.documentId : undefined,
+      ).catch(() => null);
+      const store = useOutpaintStore.getState();
+
+      let origW =
+        typeof input.origWidth === "number" &&
+        Number.isFinite(input.origWidth) &&
+        input.origWidth > 0
+          ? Math.round(input.origWidth)
+          : 0;
+      let origH =
+        typeof input.origHeight === "number" &&
+        Number.isFinite(input.origHeight) &&
+        input.origHeight > 0
+          ? Math.round(input.origHeight)
+          : 0;
+
+      if (
+        (origW <= 0 || origH <= 0) &&
+        !input.presetId &&
+        store.cropCommitted &&
+        store.detectedExpansion?.source === "crop" &&
+        store.detectedExpansion.originalRect &&
+        (!canvas || store.cropSessionDocId === canvas.documentId)
+      ) {
+        origW = store.detectedExpansion.originalRect.width;
+        origH = store.detectedExpansion.originalRect.height;
+      } else if ((origW <= 0 || origH <= 0) && canvas) {
+        origW = canvas.workingWidth;
+        origH = canvas.workingHeight;
+      }
+
+      if (origW <= 0 || origH <= 0) {
+        return null;
+      }
+
+      let expansion: OutpaintExpansion;
+      if (input.presetId) {
+        expansion = computeExpansionFromPreset(
+          origW,
+          origH,
+          input.presetId as OutpaintPresetId,
+          (input.anchor ?? "center") as OutpaintAnchor,
+        );
+      } else if (input.expansion) {
+        const clean = (v: unknown) => {
+          const n = Number(v);
+          return Number.isFinite(n) ? Math.max(0, Math.round(n)) : 0;
+        };
+        expansion = {
+          top: clean(input.expansion.top),
+          right: clean(input.expansion.right),
+          bottom: clean(input.expansion.bottom),
+          left: clean(input.expansion.left),
+        };
+      } else if (store.detectedExpansion) {
+        expansion = {
+          top: store.detectedExpansion.top,
+          right: store.detectedExpansion.right,
+          bottom: store.detectedExpansion.bottom,
+          left: store.detectedExpansion.left,
+        };
+      } else {
+        expansion = { top: 0, right: 0, bottom: 0, left: 0 };
+      }
+
+      const modelId = String(input.modelId ?? "");
+      const selectable = getOutpaintSelectableModels({ includeHidden: true }).find(
+        (m) => m.id === modelId,
+      );
+      const spec = selectable
+        ? resolveOutpaintModelSpec(selectable, input.controls)
+        : undefined;
+      const requestedMode: OutpaintMode = selectable?.isNativeOutpaint
+        ? "whole"
+        : (input.mode ?? "auto");
+
+      const plan = planOutpaintExecution({
+        origW,
+        origH,
+        expansion,
+        mode: requestedMode,
+        modelMaxEdge: spec?.maxEdge,
+        modelMinRatio: spec?.minRatio,
+        modelMaxRatio: spec?.maxRatio,
+      });
+
+      const language = useAppStore.getState().language;
+      const priceEstimate =
+        getShowPriceEstimate() && modelId && plan.totalCalls > 0
+          ? await estimateOutpaintPrice({
+              modelId,
+              targetWidth: plan.targetWidth,
+              targetHeight: plan.targetHeight,
+              totalCalls: plan.totalCalls,
+              controls: input.controls,
+              model: selectable?.editModel,
+              language,
+            })
+          : null;
+
+      const willScaleForNativeLimit = selectable?.isNativeOutpaint
+        ? computeFalNativeOutpaintSizing(origW, origH, expansion).scaledForLimit
+        : undefined;
+
+      const preview: OutpaintPlanPreview = {
+        origWidth: origW,
+        origHeight: origH,
+        targetWidth: plan.targetWidth,
+        targetHeight: plan.targetHeight,
+        effectiveMode: plan.effectiveMode,
+        totalCalls: plan.totalCalls,
+        stageCount: plan.stages.length,
+        estimatedUpscaleFactor: Number(plan.estimatedUpscaleFactor.toFixed(2)),
+        priceEstimate,
+        priceEstimateText: priceEstimate?.text ?? null,
+        expansion,
+        originalRectInTarget: plan.originalRectInTarget,
+        reason: plan.reason,
+        ...(willScaleForNativeLimit !== undefined
+          ? { willScaleForNativeLimit }
+          : {}),
+      };
+      return preview;
+    }
+    case "outpaint.startCrop": {
+      const docId =
+        typeof args?.documentId === "number" ? args.documentId : undefined;
+      const handle = await startOutpaintCropSession(
+        handleOutpaintCropCommitted,
+        { documentId: docId },
+      );
+      useOutpaintStore.getState().startCropSession({
+        documentId: handle.documentId,
+        baseline: {
+          width: handle.prevWidth,
+          height: handle.prevHeight,
+          resolution: handle.resolution,
+          isArtboard: handle.isArtboard,
+          artboardId: handle.activeArtboardId ?? undefined,
+          artboardRect: handle.activeArtboardRect,
+          historyCount: handle.historyCount,
+          prevToolId: handle.prevToolId,
+        },
+      });
+      scheduleSnapshotBroadcast();
+      const latest = await buildOutpaintStateResult(handle.documentId).catch(
+        () => null,
+      );
+      if (latest) {
+        broadcast({ kind: "outpaint-state-changed", payload: latest });
+      }
+      const result: OutpaintStartCropResult = {
+        documentId: handle.documentId,
+        prevWidth: handle.prevWidth,
+        prevHeight: handle.prevHeight,
+        resolution: handle.resolution,
+        isArtboard: handle.isArtboard,
+        activeArtboardId: handle.activeArtboardId,
+        activeArtboardRect: handle.activeArtboardRect,
+      };
+      return result;
+    }
+    case "outpaint.cancelCrop": {
+      const store = useOutpaintStore.getState();
+      const prevToolId = store.cropBaseline?.prevToolId ?? null;
+      store.setBusy(true);
+      try {
+        const { revertedHistory } = await cancelOutpaintCropSession({
+          revertCropHistory: Boolean(args?.revertCropHistory),
+          prevToolId,
+        });
+        useOutpaintStore.getState().cancelCropSession();
+        notifyCanvasStateChanged();
+        scheduleSnapshotBroadcast();
+        const latest = await buildOutpaintStateResult().catch(() => null);
+        if (latest) {
+          broadcast({ kind: "outpaint-state-changed", payload: latest });
+        }
+        const result: OutpaintCancelCropResult = { revertedHistory };
+        return result;
+      } finally {
+        useOutpaintStore.getState().setBusy(false);
+      }
+    }
+    case "outpaint.run": {
+      const input = args as OutpaintRunRpcArgs;
+      if (input?.modelId) {
+        saveToolParams("outpaint", {
+          ...getToolParams("outpaint"),
+          modelId: input.modelId,
+        });
+        useOutpaintStore.getState().setModelId(input.modelId);
+      }
+      useOutpaintStore.getState().setBusy(true);
+      try {
+        const runRes = await runOutpaintGeneration({
+          modelId: String(input?.modelId ?? ""),
+          mode: input?.mode,
+          expansion: input?.expansion ?? { top: 0, right: 0, bottom: 0, left: 0 },
+          originalRect: input?.originalRect,
+          alreadyExpandedByCrop: Boolean(input?.alreadyExpandedByCrop),
+          prompt: input?.prompt,
+          controls: input?.controls,
+          documentId: input?.documentId,
+          featherWidth: input?.featherWidth,
+          language: useAppStore.getState().language === "en" ? "en" : "zh",
+        });
+        const result: OutpaintRunRpcResult = {
+          taskId: runRes.taskId,
+          status: runRes.status,
+          placedLayerIds: runRes.placedLayerIds,
+          effectiveMode: runRes.plan.effectiveMode,
+          totalCalls: runRes.plan.totalCalls,
+          ...(runRes.errorMessage ? { errorMessage: runRes.errorMessage } : {}),
+        };
+        return result;
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error);
+        emitToast(`${t("error_generate_failed")}: ${msg}`, "error");
+        const failed: OutpaintRunRpcResult = {
+          taskId: null,
+          status: "failed",
+          placedLayerIds: [],
+          effectiveMode: "whole",
+          totalCalls: 0,
+          errorMessage: msg,
+        };
+        return failed;
+      } finally {
+        useOutpaintStore.getState().setBusy(false);
+        notifyCanvasStateChanged();
+        scheduleSnapshotBroadcast();
+      }
     }
 
     case "layerDecomp.getInit": {

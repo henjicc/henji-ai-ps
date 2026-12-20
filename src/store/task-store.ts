@@ -43,11 +43,13 @@ export {
 
 export const TAB_CREATE = "create";
 export const TAB_ERASE = "erase";
+export const TAB_OUTPAINT = "outpaint";
 export type TabType =
   | "create"
   | "erase"
   | "upscale"
-  | "layer-decomposition";
+  | "layer-decomposition"
+  | "outpaint";
 
 export const TASK_STATUS_RUNNING = "running";
 export const TASK_STATUS_COMPLETED = "completed";
@@ -309,7 +311,8 @@ export function bindTasksToOpenDocuments(
       );
       const allowArtboardGrowth =
         task.outputDestination === "new-artboard" ||
-        task.sourceArtboardId != null;
+        task.sourceArtboardId != null ||
+        task.tabType === TAB_OUTPAINT;
       const samePath = task.documentPath
         ? documents.filter(
             (document) =>
@@ -754,7 +757,8 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
       throw new Error("Cannot move a running task");
     const allowArtboardGrowth =
       task.outputDestination === "new-artboard" ||
-      task.sourceArtboardId != null;
+      task.sourceArtboardId != null ||
+      task.tabType === TAB_OUTPAINT;
     if (
       !allowArtboardGrowth &&
       ((task.documentWidth !== undefined &&

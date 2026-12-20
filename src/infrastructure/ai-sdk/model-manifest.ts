@@ -10,6 +10,7 @@ import { MODELSCOPE_GENERATION_BINDINGS } from "./generation-bindings/modelscope
 import { BAILIAN_GENERATION_BINDINGS } from "./generation-bindings/bailian";
 import { VOLCENGINE_GENERATION_BINDINGS } from "./generation-bindings/volcengine";
 import { UPSCALE_GENERATION_BINDINGS } from "./generation-bindings/upscale";
+import { falOutpaintGenerationBinding } from "../../models/outpaint/fal-image-apps-v2-outpaint";
 import { SDK_024_ENTRIES } from "../../models/shared/sdk-024-models";
 import {
   uploadedFilePaths,
@@ -22,11 +23,16 @@ import {
   getSdkPackByModelId,
   PHOTOSHOP_ERASE_PACKS,
   PHOTOSHOP_GENERATION_PACKS,
+  PHOTOSHOP_OUTPAINT_PACKS,
   PHOTOSHOP_SDK_PACKS,
 } from "./model-packs";
 import { PHOTOSHOP_UPSCALE_PACKS } from "./upscale-models";
 
-export type PhotoshopModelUsage = "generation" | "erase" | "upscale";
+export type PhotoshopModelUsage =
+  | "generation"
+  | "erase"
+  | "upscale"
+  | "outpaint";
 export type SdkCatalogModel = GenerationPack["models"][number];
 
 export interface PhotoshopSdkManifestEntry {
@@ -88,11 +94,15 @@ const eraseSdkIds = new Set(
 const upscaleSdkIds = new Set(
   PHOTOSHOP_UPSCALE_PACKS.map((pack) => pack.models[0].meta.id),
 );
+const outpaintSdkIds = new Set(
+  PHOTOSHOP_OUTPAINT_PACKS.map((pack) => pack.models[0].meta.id),
+);
 
 function resolveUsage(sdkModelId: string): PhotoshopModelUsage {
   if (generationSdkIds.has(sdkModelId)) return "generation";
   if (eraseSdkIds.has(sdkModelId)) return "erase";
   if (upscaleSdkIds.has(sdkModelId)) return "upscale";
+  if (outpaintSdkIds.has(sdkModelId)) return "outpaint";
   throw new Error(`SDK model is not assigned to a Photoshop usage: ${sdkModelId}`);
 }
 
@@ -170,6 +180,7 @@ const ALL_BINDINGS: readonly SdkGenerationBinding[] = [
   ...SDK_024_ENTRIES.map((entry) => createDirectSdkBinding(entry.id, entry.pack)),
   ...ERASE_GENERATION_BINDINGS,
   ...UPSCALE_GENERATION_BINDINGS,
+  falOutpaintGenerationBinding,
 ];
 
 /** Single validated source of truth connecting product IDs, SDK packs, usage, and parameter bindings. */
