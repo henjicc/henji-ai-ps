@@ -1376,4 +1376,64 @@ describe("resolveEffectiveComfySizeConstraint (VRAM+RAM safety guard & K-tiers)"
     expect(upscaleConstraint?.megapixels).toBeUndefined();
     expect(upscaleConstraint?.maxSide).toBeUndefined();
   });
+
+  it("computes selectionSnapshot.isPartialSelection accurately for partial, empty, and full-canvas selections", async () => {
+    const model = MODELS.find((item) => item.id === "apimart-gpt-image-2")!;
+    const bridge = {
+      supports: vi.fn(() => true),
+      assertCanSubmit: vi.fn(async () => undefined),
+      generate: vi.fn(async () => ["https://result.example/out.png"]),
+    } as unknown as SdkGenerationBridge;
+    getDocumentSize.mockReturnValue({ width: 1600, height: 900 });
+
+    // Partial selection
+    getSelectionBounds.mockResolvedValueOnce({
+      left: 100,
+      top: 50,
+      right: 700,
+      bottom: 500,
+      width: 600,
+      height: 450,
+    });
+    const partialRes = await runGeneration({
+      model,
+      prompt: "partial",
+      isEditMode: false,
+      snapRatio: false,
+      sdkGenerationBridge: bridge,
+    });
+    expect(partialRes.selectionSnapshot?.hadUserSelection).toBe(true);
+    expect(partialRes.selectionSnapshot?.isPartialSelection).toBe(true);
+
+    // No selection
+    getSelectionBounds.mockResolvedValueOnce(null);
+    const emptyRes = await runGeneration({
+      model,
+      prompt: "empty",
+      isEditMode: false,
+      snapRatio: false,
+      sdkGenerationBridge: bridge,
+    });
+    expect(emptyRes.selectionSnapshot?.hadUserSelection).toBe(false);
+    expect(emptyRes.selectionSnapshot?.isPartialSelection).toBe(false);
+
+    // Full-canvas selection (1px edge tolerance)
+    getSelectionBounds.mockResolvedValueOnce({
+      left: 1,
+      top: 1,
+      right: 1599,
+      bottom: 899,
+      width: 1598,
+      height: 898,
+    });
+    const fullRes = await runGeneration({
+      model,
+      prompt: "full",
+      isEditMode: false,
+      snapRatio: false,
+      sdkGenerationBridge: bridge,
+    });
+    expect(fullRes.selectionSnapshot?.hadUserSelection).toBe(true);
+    expect(fullRes.selectionSnapshot?.isPartialSelection).toBe(false);
+  });
 });

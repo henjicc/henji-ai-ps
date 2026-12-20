@@ -1774,6 +1774,9 @@ export async function loadPersistedTaskHistory(
           ...(typeof persisted.task.attachCanvas === "boolean"
             ? { attachCanvas: persisted.task.attachCanvas }
             : { attachCanvas: undefined }),
+          ...(typeof persisted.task.isPartialSelection === "boolean"
+            ? { isPartialSelection: persisted.task.isPartialSelection }
+            : { isPartialSelection: undefined }),
           originalSelectionBounds: isValidSelectionBounds(
             persisted.task.originalSelectionBounds,
           )

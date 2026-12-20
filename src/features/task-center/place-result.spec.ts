@@ -114,8 +114,10 @@ vi.mock("../../store/task-store", () => ({
 }));
 
 import {
+  isStrictPartialSelection,
   placeResultForTask,
   placeResultToNewArtboard,
+  resolveEffectiveMaskMode,
   spreadAllResultsToArtboards,
 } from "./place-result";
 
@@ -287,87 +289,108 @@ describe("aligned result placement", () => {
     });
   });
 
-  it("uses the automatic change mask instead of replacing it with the ordinary selection mask", async () => {
+  it("resolves auto mask mode from partial-selection geometry and keeps explicit modes unchanged", () => {
+    expect(resolveEffectiveMaskMode("auto", true)).toBe("selection");
+    expect(resolveEffectiveMaskMode("auto", false)).toBe("none");
+    expect(resolveEffectiveMaskMode("selection", false)).toBe("selection");
+    expect(resolveEffectiveMaskMode("hidden", false)).toBe("hidden");
+    expect(resolveEffectiveMaskMode("none", true)).toBe("none");
+
+    const doc = { left: 0, top: 0, right: 1000, bottom: 800 };
+    expect(isStrictPartialSelection(false, { left: 100, top: 100, right: 500, bottom: 500 }, doc)).toBe(false);
+    expect(isStrictPartialSelection(true, { left: 0, top: 0, right: 1000, bottom: 800 }, doc)).toBe(false);
+    expect(isStrictPartialSelection(true, { left: 1, top: 1, right: 999, bottom: 799 }, doc)).toBe(false);
+    expect(isStrictPartialSelection(true, { left: 2, top: 0, right: 1000, bottom: 800 }, doc)).toBe(true);
+    expect(isStrictPartialSelection(true, { left: 100, top: 100, right: 500, bottom: 500 }, doc)).toBe(true);
+
+    const artboard = { left: 1200, top: 100, right: 2200, bottom: 900 };
+    expect(isStrictPartialSelection(true, { left: 1201, top: 101, right: 2199, bottom: 899 }, artboard)).toBe(false);
+    expect(isStrictPartialSelection(true, { left: 1300, top: 200, right: 1800, bottom: 700 }, artboard)).toBe(true);
+  });
+
+  it("uses selection mask with feather in auto mode for partial selections without invoking pixel-diff auto masking", async () => {
     const task = makeEditTask();
     task.maskMode = "auto";
-    mocks.detectVerifiedSelectiveComposite.mockResolvedValue({
-      applied: true,
-      mask: {},
-    });
-    mocks.applyVerifiedSelectiveCompositeMask.mockResolvedValue(true);
+    task.documentWidth = 1000;
+    task.documentHeight = 800;
+    task.hadUserSelection = true;
+    task.isPartialSelection = true;
 
     await placeResultForTask(task, "result-url", vi.fn());
 
-    expect(mocks.detectVerifiedSelectiveComposite).toHaveBeenCalledWith(
-      7,
-      42,
-      expect.any(Object),
-      reference,
-      registrationResult,
-      8,
-      expect.objectContaining({
-        captureOptions: { inModal: true },
-      }),
-    );
-    expect(mocks.applyVerifiedSelectiveCompositeMask).toHaveBeenCalledWith(
-      42,
-      expect.any(Object),
-      expect.objectContaining({ applied: true }),
-      7,
-      8,
-    );
-    expect(
-      mocks.applyPhotometricAdjustment.mock.invocationCallOrder[0],
-    ).toBeLessThan(
-      mocks.applyVerifiedSelectiveCompositeMask.mock.invocationCallOrder[0],
-    );
-    expect(mocks.applyPlacementMask).not.toHaveBeenCalled();
+    expect(mocks.detectVerifiedSelectiveComposite).not.toHaveBeenCalled();
+    expect(mocks.applyVerifiedSelectiveCompositeMask).not.toHaveBeenCalled();
     expect(mocks.autoAlignPlacedResult).toHaveBeenCalledWith(
       7,
       42,
       expect.any(Object),
       reference,
-      expect.objectContaining({ automaticMaskEnabled: true }),
+      expect.objectContaining({ automaticMaskEnabled: false }),
+    );
+    expect(mocks.applyPlacementMask).toHaveBeenCalledWith(
+      42,
+      expect.any(Object),
+      8,
+      "selection",
+      7,
     );
   });
 
-  it("falls back to the ordinary selection mask when automatic masking is rejected", async () => {
+  it("skips mask creation and zeroes feather in auto mode when no selection was made", async () => {
     const task = makeEditTask();
     task.maskMode = "auto";
+    task.hadUserSelection = false;
+    task.isPartialSelection = false;
 
     await placeResultForTask(task, "result-url", vi.fn());
 
-    expect(mocks.detectVerifiedSelectiveComposite).toHaveBeenCalled();
-    expect(mocks.applyPlacementMask).toHaveBeenCalledWith(
-      42,
+    expect(mocks.detectVerifiedSelectiveComposite).not.toHaveBeenCalled();
+    expect(mocks.applyVerifiedSelectiveCompositeMask).not.toHaveBeenCalled();
+    expect(mocks.applyPlacementMask).not.toHaveBeenCalled();
+    expect(mocks.placeImageToSelection).toHaveBeenCalledWith(
+      "result-url",
       expect.any(Object),
-      8,
-      "selection",
+      "prompt",
+      0,
       7,
+      "none",
+      undefined,
+      true,
+      expect.any(Function),
+      expect.objectContaining({ onMediaInspected: expect.any(Function) }),
     );
   });
 
-  it("falls back to the ordinary selection mask when automatic mask writing fails", async () => {
+  it("skips mask creation in auto mode when selection covers the full canvas within 1px tolerance", async () => {
     const task = makeEditTask();
     task.maskMode = "auto";
-    mocks.detectVerifiedSelectiveComposite.mockResolvedValue({
-      applied: true,
-      mask: {},
-    });
-    mocks.applyVerifiedSelectiveCompositeMask.mockRejectedValue(
-      new Error("mask write failed"),
-    );
+    task.documentWidth = 1000;
+    task.documentHeight = 800;
+    task.hadUserSelection = true;
+    task.selectionBounds = {
+      left: 1,
+      top: 1,
+      right: 999,
+      bottom: 799,
+      width: 998,
+      height: 798,
+    };
 
-    await expect(
-      placeResultForTask(task, "result-url", vi.fn()),
-    ).resolves.toBeUndefined();
+    await placeResultForTask(task, "result-url", vi.fn());
 
-    expect(mocks.applyPlacementMask).toHaveBeenCalledWith(
-      42,
+    expect(mocks.detectVerifiedSelectiveComposite).not.toHaveBeenCalled();
+    expect(mocks.applyPlacementMask).not.toHaveBeenCalled();
+    expect(mocks.placeImageToSelection).toHaveBeenCalledWith(
+      "result-url",
       expect.any(Object),
-      8,
-      "selection",
+      "prompt",
+      0,
       7,
+      "none",
+      undefined,
+      true,
+      expect.any(Function),
+      expect.objectContaining({ onMediaInspected: expect.any(Function) }),
     );
   });
 
@@ -1117,6 +1140,82 @@ describe("aligned result placement", () => {
       expect.objectContaining({
         layerId: 88,
         clearPendingPlacement: true,
+      }),
+    );
+  });
+
+  it("skips ComfyUI reveal and placement masks in auto mode for full-canvas selections", async () => {
+    const task = makeEditTask();
+    task.modelId = "comfyui:full-canvas-edit";
+    task.maskMode = "auto";
+    task.feather = 20;
+    task.documentWidth = 200;
+    task.documentHeight = 200;
+    task.hadUserSelection = true;
+    task.isPartialSelection = false;
+    const fullBounds = {
+      left: 0,
+      top: 0,
+      right: 200,
+      bottom: 200,
+      width: 200,
+      height: 200,
+    };
+    task.selectionBounds = fullBounds;
+    task.eraseMask = {
+      width: 2,
+      height: 2,
+      bounds: { left: 0, top: 0, width: 200, height: 200 },
+      documentWidth: 200,
+      documentHeight: 200,
+      expandPixels: 0,
+      data: new Uint8Array([255, 255, 255, 255]),
+    };
+    task.toolResult = {
+      kind: "comfyui-outputs",
+      workflowId: "full-canvas-edit",
+      workflowName: "Full Canvas Edit",
+      source: { documentId: 7, width: 200, height: 200 },
+      cropPlan: {
+        documentWidth: 200,
+        documentHeight: 200,
+        selectionBounds: fullBounds,
+        cropBounds: fullBounds,
+        modelInputSize: { width: 200, height: 200 },
+        featherRadius: 20,
+        maskExpandPixels: 0,
+      },
+      outputs: [
+        {
+          nodeId: "9",
+          resultIndex: 0,
+          role: "edit_result",
+          layerName: "Edited",
+        },
+      ],
+    };
+
+    mocks.placeComfyOutputs.mockImplementationOnce(async (opts) => {
+      await opts.finalizeEditResult?.(89, {
+        documentId: 7,
+        output: opts.outputs[0],
+        cropPlan: opts.cropPlan,
+      });
+      return {
+        documentId: 7,
+        placed: [{ index: 0, role: "edit_result", layerId: 89 }],
+        primaryLayerId: 89,
+      };
+    });
+
+    await placeResultForTask(task, task.resultUrls[0], vi.fn());
+
+    expect(mocks.applyCropStitchRevealMask).not.toHaveBeenCalled();
+    expect(mocks.applyPlacementMask).not.toHaveBeenCalled();
+    expect(mocks.placeComfyOutputs).toHaveBeenCalledWith(
+      expect.objectContaining({
+        applyRevealMask: false,
+        outputs: [expect.objectContaining({ featherRadius: 0 })],
       }),
     );
   });

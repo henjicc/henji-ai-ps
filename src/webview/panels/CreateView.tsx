@@ -1176,7 +1176,11 @@ export function CreateView({
                 <PsSegmented
                   value={maskMode}
                   options={[
-                    { value: "auto", label: t("label_create_auto_mask") },
+                    {
+                      value: "auto",
+                      label: t("label_create_auto_mask"),
+                      tooltip: t("tooltip_create_auto_mask"),
+                    },
                     {
                       value: "selection",
                       label: t("label_create_result_mask"),
@@ -1192,7 +1196,9 @@ export function CreateView({
                 />
               </div>
 
-              {(maskMode === "selection" || maskMode === "auto") && (
+              {(maskMode === "selection" ||
+                (maskMode === "auto" &&
+                  Boolean(canvasPreview?.isPartialSelection))) && (
                 <PsSliderField
                   label={t("label_feather")}
                   min={0}

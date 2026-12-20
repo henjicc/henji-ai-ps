@@ -66,12 +66,91 @@ import {
   getCurrentPlacementSettings,
   placementSettingsKey,
 } from "./placement-settings";
+import {
+  isStrictPartialSelection,
+  resolveEffectiveMaskMode,
+  type EffectiveMaskMode,
+} from "../../core/mask-mode";
 
 type PlacementSettings = ReturnType<typeof getCurrentPlacementSettings>;
-import {
-  applyVerifiedSelectiveCompositeMask,
-  detectVerifiedSelectiveComposite,
-} from "./selective-composite";
+
+export {
+  isStrictPartialSelection,
+  resolveEffectiveMaskMode,
+  type EffectiveMaskMode,
+};
+
+/**
+ * Determine whether a task was initiated with a partial user selection
+ * strictly smaller than its container (active artboard or full document,
+ * `<= 1px` edge tolerance). Prefers the explicit `task.isPartialSelection`
+ * snapshot captured during generation to avoid extra Photoshop queries.
+ */
+export function resolveTaskIsPartialSelection(
+  task: Pick<
+    Task,
+    | "isPartialSelection"
+    | "hadUserSelection"
+    | "originalSelectionBounds"
+    | "selectionBounds"
+    | "documentWidth"
+    | "documentHeight"
+    | "toolResult"
+  >,
+): boolean {
+  if (typeof task.isPartialSelection === "boolean") {
+    return task.isPartialSelection;
+  }
+  if (task.hadUserSelection === false) {
+    return false;
+  }
+
+  const comfyPlan =
+    task.toolResult?.kind === "comfyui-outputs"
+      ? task.toolResult.cropPlan
+      : undefined;
+  const candidateBounds =
+    task.originalSelectionBounds ??
+    comfyPlan?.selectionBounds ??
+    task.selectionBounds;
+  if (!candidateBounds) {
+    return false;
+  }
+
+  const docW =
+    task.documentWidth ??
+    comfyPlan?.documentWidth ??
+    (task.toolResult?.kind === "comfyui-outputs"
+      ? task.toolResult.source.width
+      : undefined);
+  const docH =
+    task.documentHeight ??
+    comfyPlan?.documentHeight ??
+    (task.toolResult?.kind === "comfyui-outputs"
+      ? task.toolResult.source.height
+      : undefined);
+
+  if (
+    typeof docW === "number" &&
+    Number.isFinite(docW) &&
+    docW > 0 &&
+    typeof docH === "number" &&
+    Number.isFinite(docH) &&
+    docH > 0
+  ) {
+    return isStrictPartialSelection(true, candidateBounds, {
+      left: 0,
+      top: 0,
+      right: docW,
+      bottom: docH,
+    });
+  }
+
+  if (task.hadUserSelection === true) {
+    return true;
+  }
+  return candidateBounds.left > 1 || candidateBounds.top > 1;
+}
 import { isValidEraseRevealMask } from "../../tools/erase/geometry";
 import {
   getComfyAllowedHttpOrigins,
@@ -422,14 +501,11 @@ async function applyPrePlacementPlanToLayer(options: {
   bounds: SelectionBounds;
   registrationReference: RegistrationFrame;
   currentSettings: PlacementSettings;
-  automaticMaskEnabled: boolean;
-  feather: number;
   executionContext?: unknown;
   isCancelled?: () => boolean;
 }): Promise<{
   registrationStatus: RegistrationPlacementStatus | null;
   registrationResult: RegistrationResult | null;
-  automaticMaskApplied: boolean;
 }> {
   const {
     plan,
@@ -438,8 +514,6 @@ async function applyPrePlacementPlanToLayer(options: {
     bounds,
     registrationReference,
     currentSettings,
-    automaticMaskEnabled,
-    feather,
     executionContext,
     isCancelled,
   } = options;
@@ -559,24 +633,6 @@ async function applyPrePlacementPlanToLayer(options: {
   }
 
   checkCancelled();
-  let automaticMaskApplied = false;
-  if (automaticMaskEnabled && plan.selectiveComposite?.applied) {
-    try {
-      automaticMaskApplied = await applyVerifiedSelectiveCompositeMask(
-        placedLayerId,
-        bounds,
-        plan.selectiveComposite,
-        documentId,
-        feather,
-      );
-    } catch (error) {
-      console.warn(
-        "[Registration] Automatic mask write failed; using selection mask:",
-        error,
-      );
-    }
-  }
-
   const psApplyMs = Date.now() - psApplyStart;
   recordDiagnostic("align", "pipeline_timing", {
     mode: "in_memory",
@@ -599,7 +655,6 @@ async function applyPrePlacementPlanToLayer(options: {
   return {
     registrationStatus,
     registrationResult,
-    automaticMaskApplied,
   };
 }
 
@@ -610,8 +665,6 @@ async function runEditAlignmentAndPhotometric(options: {
   registrationReference: RegistrationFrame;
   currentSettings: PlacementSettings;
   registrationProfile: ReturnType<typeof resolveRegistrationQuality>;
-  automaticMaskEnabled: boolean;
-  feather: number;
   captureOptions?: RegistrationCaptureOptions;
   fallbackReason?: string;
   preDecodeMs?: number;
@@ -619,7 +672,6 @@ async function runEditAlignmentAndPhotometric(options: {
 }): Promise<{
   registrationStatus: RegistrationPlacementStatus | null;
   registrationResult: RegistrationResult | null;
-  automaticMaskApplied: boolean;
 }> {
   const {
     documentId,
@@ -628,8 +680,6 @@ async function runEditAlignmentAndPhotometric(options: {
     registrationReference,
     currentSettings,
     registrationProfile,
-    automaticMaskEnabled,
-    feather,
     captureOptions,
     fallbackReason,
     preDecodeMs = 0,
@@ -652,7 +702,7 @@ async function runEditAlignmentAndPhotometric(options: {
   };
   let photometricMs = 0;
   let spatialMs = 0;
-  let autoMaskMs = 0;
+  const autoMaskMs = 0;
   let psApplyMs = 0;
 
   let registrationStatus: RegistrationPlacementStatus | null =
@@ -666,7 +716,6 @@ async function runEditAlignmentAndPhotometric(options: {
     reference: `${registrationReference.width}x${registrationReference.height}`,
     enabled: [
       currentSettings.autoAlignmentEnabled ? "auto-alignment" : null,
-      automaticMaskEnabled ? "automatic-mask" : null,
       currentSettings.colorCorrectionEnabled ? "color-correction" : null,
     ].filter(Boolean),
     rotationEnabled: REGISTRATION_ROTATION_ENABLED,
@@ -683,7 +732,7 @@ async function runEditAlignmentAndPhotometric(options: {
           forceApplyResult: false,
           verifyAfterApply: true,
           localDeformationEnabled: true,
-          automaticMaskEnabled,
+          automaticMaskEnabled: false,
           photometricScope: "auto",
           onFinalFrame: (frame) => {
             finalAlignedFrame = frame;
@@ -740,42 +789,6 @@ async function runEditAlignmentAndPhotometric(options: {
         error,
       });
     }
-  }
-
-  checkCancelled();
-  let automaticMask = null;
-  if (automaticMaskEnabled && registrationResult) {
-    const autoMaskStart = Date.now();
-    try {
-      const selectiveOptions =
-        finalAlignedFrame || captureOptions
-          ? {
-              ...(finalAlignedFrame ? { alignedFrame: finalAlignedFrame } : {}),
-              ...(captureOptions ? { captureOptions } : {}),
-            }
-          : undefined;
-      automaticMask = selectiveOptions
-        ? await detectVerifiedSelectiveComposite(
-            documentId,
-            placedLayerId,
-            bounds,
-            registrationReference,
-            registrationResult,
-            feather,
-            selectiveOptions,
-          )
-        : await detectVerifiedSelectiveComposite(
-            documentId,
-            placedLayerId,
-            bounds,
-            registrationReference,
-            registrationResult,
-            feather,
-          );
-    } catch (error) {
-      console.warn("[Registration] Selective composite unavailable:", error);
-    }
-    autoMaskMs = Date.now() - autoMaskStart;
   }
 
   checkCancelled();
@@ -966,26 +979,6 @@ async function runEditAlignmentAndPhotometric(options: {
   }
 
   checkCancelled();
-  let automaticMaskApplied = false;
-  if (automaticMask) {
-    const maskWriteStart = Date.now();
-    try {
-      automaticMaskApplied = await applyVerifiedSelectiveCompositeMask(
-        placedLayerId,
-        bounds,
-        automaticMask,
-        documentId,
-        feather,
-      );
-    } catch (error) {
-      console.warn(
-        "[Registration] Automatic mask write failed; using selection mask:",
-        error,
-      );
-    }
-    psApplyMs += Date.now() - maskWriteStart;
-  }
-
   recordDiagnostic("align", "pipeline_timing", {
     mode: "ps_fallback",
     preBaked: false,
@@ -1009,7 +1002,6 @@ async function runEditAlignmentAndPhotometric(options: {
   return {
     registrationStatus,
     registrationResult,
-    automaticMaskApplied,
   };
 }
 
@@ -1134,13 +1126,12 @@ async function executeComfyResultPlacement(
       }
     : null;
 
-  const feather =
-    task.maskMode === "selection" || task.maskMode === "auto"
-      ? task.feather
-      : 0;
-  const fallbackMaskMode: MaskMode =
-    task.maskMode === "auto" ? "selection" : task.maskMode;
-  const automaticMaskEnabled = task.maskMode === "auto";
+  const isPartialSelection = resolveTaskIsPartialSelection(task);
+  const effectiveMaskMode = resolveEffectiveMaskMode(
+    task.maskMode,
+    isPartialSelection,
+  );
+  const feather = effectiveMaskMode === "selection" ? task.feather : 0;
   const registrationProfile = resolveRegistrationQuality(
     FORMAL_REGISTRATION_QUALITY,
   );
@@ -1214,12 +1205,12 @@ async function executeComfyResultPlacement(
         ? artifact.postProcess === "raw"
           ? "none"
           : artifact.hasAlpha === true || artifact.format === "svg"
-            ? fallbackMaskMode === "hidden"
+            ? effectiveMaskMode === "hidden"
               ? "hidden"
               : "none"
             : hasPostProcessEdit
               ? "none"
-              : fallbackMaskMode
+              : effectiveMaskMode
         : undefined;
 
     let resolvedLayerName =
@@ -1290,7 +1281,7 @@ async function executeComfyResultPlacement(
             registrationStatus = null;
           }
           if (
-            fallbackMaskMode === "hidden" &&
+            effectiveMaskMode === "hidden" &&
             context.output.maskMode !== "hidden"
           ) {
             await applyPlacementMask(
@@ -1304,7 +1295,6 @@ async function executeComfyResultPlacement(
           return;
         }
 
-        let automaticMaskApplied = false;
         if (
           context.output.postProcess !== "pixel_exact" &&
           registrationReference &&
@@ -1317,46 +1307,40 @@ async function executeComfyResultPlacement(
             registrationReference,
             currentSettings,
             registrationProfile,
-            automaticMaskEnabled,
-            feather,
             captureOptions: { inModal: true },
             isCancelled: options.isCancelled,
           });
           registrationStatus = outcome.registrationStatus;
           registrationResult = outcome.registrationResult;
-          automaticMaskApplied = outcome.automaticMaskApplied;
         }
 
-        if (!automaticMaskApplied) {
-          const activeCropPlan = context.cropPlan;
-          const hasCropReveal =
-            activeCropPlan != null &&
-            (isValidEraseRevealMask(activeCropPlan.revealMask) ||
-              isSubRegionOf(
-                activeCropPlan.selectionBounds,
-                activeCropPlan.cropBounds,
-              ));
-          if (
-            hasCropReveal &&
-            activeCropPlan &&
-            task.maskMode !== "none" &&
-            fallbackMaskMode !== "hidden"
-          ) {
-            await applyCropStitchRevealMask(
-              placedLayerId,
-              activeCropPlan,
-              context.documentId,
-              { manageHistory: false },
-            );
-          } else {
-            await applyPlacementMask(
-              placedLayerId,
-              region,
-              feather,
-              fallbackMaskMode,
-              context.documentId,
-            );
-          }
+        const activeCropPlan = context.cropPlan;
+        const hasCropReveal =
+          activeCropPlan != null &&
+          (isValidEraseRevealMask(activeCropPlan.revealMask) ||
+            isSubRegionOf(
+              activeCropPlan.selectionBounds,
+              activeCropPlan.cropBounds,
+            ));
+        if (
+          hasCropReveal &&
+          activeCropPlan &&
+          effectiveMaskMode === "selection"
+        ) {
+          await applyCropStitchRevealMask(
+            placedLayerId,
+            activeCropPlan,
+            context.documentId,
+            { manageHistory: false },
+          );
+        } else if (effectiveMaskMode !== "none") {
+          await applyPlacementMask(
+            placedLayerId,
+            region,
+            feather,
+            effectiveMaskMode,
+            context.documentId,
+          );
         }
       }
     : undefined;
@@ -1382,9 +1366,7 @@ async function executeComfyResultPlacement(
     deferRegionPlacement: shouldDeferRegionPlacement,
     finalizeEditResult,
     applyRevealMask:
-      !hasPostProcessEdit &&
-      task.maskMode !== "none" &&
-      fallbackMaskMode !== "hidden",
+      !hasPostProcessEdit && effectiveMaskMode === "selection",
     isCancelled: options.isCancelled,
   });
 
@@ -1622,13 +1604,12 @@ async function executeResultPlacement(
     return;
   }
 
-  const feather =
-    task.maskMode === "selection" || task.maskMode === "auto"
-      ? task.feather
-      : 0;
-  const fallbackMaskMode =
-    task.maskMode === "auto" ? "selection" : task.maskMode;
-  const automaticMaskEnabled = task.maskMode === "auto";
+  const isPartialSelection = resolveTaskIsPartialSelection(task);
+  const effectiveMaskMode = resolveEffectiveMaskMode(
+    task.maskMode,
+    isPartialSelection,
+  );
+  const feather = effectiveMaskMode === "selection" ? task.feather : 0;
   const shouldPostProcess = Boolean(
     task.attachCanvas &&
       task.registrationReference &&
@@ -1704,7 +1685,7 @@ async function executeResultPlacement(
             }
             registrationStatus = null;
             registrationResult = null;
-            if (fallbackMaskMode === "hidden") {
+            if (effectiveMaskMode === "hidden") {
               await applyPlacementMask(
                 placedLayerId,
                 task.selectionBounds!,
@@ -1733,8 +1714,6 @@ async function executeResultPlacement(
                   bounds: task.selectionBounds!,
                   registrationReference,
                   currentSettings,
-                  automaticMaskEnabled,
-                  feather,
                   executionContext,
                   isCancelled,
                 })
@@ -1745,8 +1724,6 @@ async function executeResultPlacement(
                   registrationReference,
                   currentSettings,
                   registrationProfile,
-                  automaticMaskEnabled,
-                  feather,
                   captureOptions,
                   fallbackReason: prePlacementPlan?.fallbackReason,
                   preDecodeMs: prePlacementPlan?.timing.decodeMs,
@@ -1754,22 +1731,15 @@ async function executeResultPlacement(
                 });
           registrationStatus = outcome.registrationStatus;
           registrationResult = outcome.registrationResult;
-          if (outcome.automaticMaskApplied) {
-            modalContext?.markSelectionCleared();
-          } else {
+          if (effectiveMaskMode !== "none") {
             await applyPlacementMask(
               placedLayerId,
               task.selectionBounds!,
               feather,
-              fallbackMaskMode,
+              effectiveMaskMode,
               task.documentId,
             );
-            if (
-              fallbackMaskMode === "selection" ||
-              fallbackMaskMode === "hidden"
-            ) {
-              modalContext?.markSelectionCleared();
-            }
+            modalContext?.markSelectionCleared();
           }
         }
       : undefined;
@@ -1806,7 +1776,7 @@ async function executeResultPlacement(
                 registrationReference,
                 autoAlignmentEnabled: currentSettings.autoAlignmentEnabled,
                 colorCorrectionEnabled: currentSettings.colorCorrectionEnabled,
-                automaticMaskEnabled,
+                automaticMaskEnabled: false,
                 featherRadius: feather,
                 registrationProfile,
                 isCancelled,
@@ -1857,7 +1827,7 @@ async function executeResultPlacement(
       task.prompt,
       feather,
       task.documentId,
-      shouldPostProcess ? "none" : fallbackMaskMode,
+      shouldPostProcess ? "none" : effectiveMaskMode,
       shouldAutoAlign,
       finalizeAlignedPlacement,
       placementOptions,
@@ -1869,7 +1839,7 @@ async function executeResultPlacement(
       task.prompt,
       feather,
       task.documentId,
-      shouldPostProcess ? "none" : fallbackMaskMode,
+      shouldPostProcess ? "none" : effectiveMaskMode,
       undefined,
       shouldAutoAlign,
       finalizeAlignedPlacement,

@@ -12,6 +12,7 @@ import type {
   SelectionMask,
   SelectionSnapshot,
 } from "../photoshop/queries/selection";
+import { DEFAULT_MASK_MODE } from "../core/mask-mode";
 import type { MaskMode } from "../photoshop/commands/layer";
 import type { EraseRevealMask } from "../tools/erase/geometry";
 import type {
@@ -98,6 +99,8 @@ export interface Task extends DocumentIdentity {
   originalSelectionBounds?: SelectionBounds | null;
   /** Whether the user had an active selection when starting the task (false = full canvas/artboard). */
   hadUserSelection?: boolean;
+  /** Whether the user selection was strictly smaller than the active canvas/artboard (<= 1px tolerance). */
+  isPartialSelection?: boolean;
   /** Independent 8-bit grayscale mask for non-rectangular/feathered selection restore (never reuses `eraseMask`). */
   selectionMask?: SelectionMask | null;
   /** Edit mode: whether full-canvas red-box context reference was enabled. */
@@ -150,7 +153,8 @@ interface CreateTaskInput {
   modelId: string;
   prompt: string;
   feather: number;
-  maskMode: MaskMode;
+  maskMode?: MaskMode;
+  isPartialSelection?: boolean;
   estimatedSeconds?: number;
   eraseStencilLayerId?: number | null;
   registrationQuality?: RegistrationQuality;
@@ -425,6 +429,9 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
         [taskId]: {
           ...task,
           hadUserSelection: snapshot.hadUserSelection,
+          ...(typeof snapshot.isPartialSelection === "boolean"
+            ? { isPartialSelection: snapshot.isPartialSelection }
+            : {}),
           originalSelectionBounds: snapshot.originalSelectionBounds,
           selectionMask: snapshot.selectionMask,
         },
@@ -516,6 +523,7 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
       selectionBounds: null,
       originalSelectionBounds: null,
       hadUserSelection: undefined,
+      isPartialSelection: input.isPartialSelection,
       selectionMask: null,
       includeFullCanvasRef: input.includeFullCanvasRef,
       followSelection: input.followSelection,
@@ -523,7 +531,7 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
         ? input.referenceImages.map((ref) => ({ ...ref }))
         : undefined,
       feather: Number.isFinite(input.feather) ? input.feather : 0,
-      maskMode: input.maskMode || "selection",
+      maskMode: input.maskMode || DEFAULT_MASK_MODE,
       lastPlacedLayerId: null,
       lastPlacedArtboardId: null,
       outputDestination: input.outputDestination,

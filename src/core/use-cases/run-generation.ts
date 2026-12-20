@@ -29,6 +29,7 @@ import {
   appendFullCanvasContextPrompt,
   isPartialSelectionBounds,
 } from "../media/full-canvas-reference";
+import { isStrictPartialSelection } from "../mask-mode";
 import { getManifestEntryById } from "../../infrastructure/ai-sdk/model-manifest";
 import {
   captureComfyCanvasAndMask,
@@ -345,11 +346,6 @@ export async function runGeneration(
         )
       : null;
   throwIfCancelled(isCancelled);
-  const selectionSnapshot: SelectionSnapshot = {
-    hadUserSelection: hasUserSelection,
-    originalSelectionBounds,
-    selectionMask,
-  };
   const scopeInfo = await (
     hasUserSelection
       ? resolveScopeBoundsForSelection(targetDocumentId, bounds)
@@ -360,6 +356,7 @@ export async function runGeneration(
     scopeInfo?.isArtboardDocument && scopeInfo.activeArtboard
       ? scopeInfo.bounds
       : null;
+  let docSizeForScope: { width: number; height: number } | null = null;
   if (!bounds) {
     const docSize = getDocumentSize(targetDocumentId);
     if (!docSize) {
@@ -374,6 +371,7 @@ export async function runGeneration(
     ) {
       throw new Error("Target document dimensions changed");
     }
+    docSizeForScope = docSize;
     bounds = activeArtboardBounds ?? {
       left: 0,
       top: 0,
@@ -382,7 +380,31 @@ export async function runGeneration(
       width: docSize.width,
       height: docSize.height,
     };
+  } else if (!activeArtboardBounds) {
+    docSizeForScope =
+      getDocumentSize(targetDocumentId) ?? targetDocumentSize ?? null;
   }
+  const containerBounds = activeArtboardBounds
+    ? activeArtboardBounds
+    : docSizeForScope
+      ? {
+          left: 0,
+          top: 0,
+          right: docSizeForScope.width,
+          bottom: docSizeForScope.height,
+        }
+      : null;
+  const isPartialSelection = isStrictPartialSelection(
+    hasUserSelection,
+    originalSelectionBounds,
+    containerBounds,
+  );
+  const selectionSnapshot: SelectionSnapshot = {
+    hadUserSelection: hasUserSelection,
+    isPartialSelection,
+    originalSelectionBounds,
+    selectionMask,
+  };
 
   const rawWidth = Math.max(1, bounds.width);
   const rawHeight = Math.max(1, bounds.height);
@@ -950,6 +972,28 @@ async function runComfyUiGeneration(
     };
   }
 
+  const comfySelectionScope =
+    hadUserSelection && originalSelectionBounds && scopeInfo?.isArtboardDocument
+      ? (
+          await resolveScopeBoundsForSelection(
+            input.targetDocumentId,
+            originalSelectionBounds,
+          ).catch(() => null)
+        )?.bounds ?? activeArtboardBounds
+      : activeArtboardBounds;
+  throwIfCancelled(isCancelled);
+  const comfyContainerBounds = comfySelectionScope ?? {
+    left: 0,
+    top: 0,
+    right: cropPlan.documentWidth,
+    bottom: cropPlan.documentHeight,
+  };
+  const isPartialSelection = isStrictPartialSelection(
+    hadUserSelection,
+    originalSelectionBounds,
+    comfyContainerBounds,
+  );
+
   let effectiveComfyPrompt = prompt;
   let effectiveComfyRefImages = refImages;
   const comfySettings = getEffectiveModelSettings(
@@ -964,14 +1008,7 @@ async function runComfyUiGeneration(
     comfySettings.refImagesEnabled &&
     refImages.length < comfySettings.maxRefImages
   ) {
-    const fullCanvasScope = scopeInfo?.isArtboardDocument
-      ? (
-          await resolveScopeBoundsForSelection(
-            input.targetDocumentId,
-            bounds,
-          ).catch(() => null)
-        )?.bounds ?? activeArtboardBounds
-      : activeArtboardBounds;
+    const fullCanvasScope = comfySelectionScope;
     if (
       isPartialSelectionInScope(
         bounds,
@@ -1079,6 +1116,7 @@ async function runComfyUiGeneration(
   });
   const selectionSnapshot: SelectionSnapshot = {
     hadUserSelection,
+    isPartialSelection,
     originalSelectionBounds,
     selectionMask,
   };

@@ -1751,7 +1751,7 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
     }
 
     case "settings.setMaskMode": {
-      setMaskMode(String(args?.mode ?? "selection"));
+      setMaskMode(String(args?.mode ?? "auto"));
       scheduleSnapshotBroadcast();
       return null;
     }

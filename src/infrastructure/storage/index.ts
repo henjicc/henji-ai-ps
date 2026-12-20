@@ -12,6 +12,7 @@ import {
   type PromptOptimizationReasoningEffort,
 } from "../../core/prompt-optimization";
 import { resolveProviderPortalUrl } from "../ai-sdk/provider-portal-url";
+import { DEFAULT_MASK_MODE } from "../../core/mask-mode";
 import type { MaskMode } from "../../photoshop/commands/layer";
 import {
   getCredential,
@@ -336,13 +337,13 @@ export function getMaskMode(): MaskMode {
   const saved = local().getItem("create_mask_mode");
   return saved && VALID_MASK_MODES.has(saved as MaskMode)
     ? (saved as MaskMode)
-    : "selection";
+    : DEFAULT_MASK_MODE;
 }
 
 export function setMaskMode(mode: MaskMode | string): void {
   const normalized: MaskMode = VALID_MASK_MODES.has(mode as MaskMode)
     ? (mode as MaskMode)
-    : "selection";
+    : DEFAULT_MASK_MODE;
   local().setItem("create_mask_mode", normalized);
 }
 

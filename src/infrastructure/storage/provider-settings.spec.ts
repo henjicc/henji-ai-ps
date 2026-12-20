@@ -90,14 +90,15 @@ describe("provider settings", () => {
 
   it("defaults the unified model to KIE GPT Image 2.6 and persists mask mode", () => {
     expect(getDefaultModel()).toBe("kie-gpt-image-2-6");
-    expect(getMaskMode()).toBe("selection");
-
-    setMaskMode("auto");
     expect(getMaskMode()).toBe("auto");
-    expect(localItems.get("create_mask_mode")).toBe("auto");
+
+    setMaskMode("selection");
+    expect(getMaskMode()).toBe("selection");
+    expect(localItems.get("create_mask_mode")).toBe("selection");
 
     setMaskMode("invalid-mode");
-    expect(getMaskMode()).toBe("selection");
+    expect(getMaskMode()).toBe("auto");
+    expect(localItems.get("create_mask_mode")).toBe("auto");
   });
 
   it("preserves saved model choices when the initial default changes", () => {

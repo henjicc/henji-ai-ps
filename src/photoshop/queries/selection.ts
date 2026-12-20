@@ -45,6 +45,7 @@ export interface SelectionMask {
 
 export interface SelectionSnapshot {
   hadUserSelection: boolean;
+  isPartialSelection?: boolean;
   originalSelectionBounds: SelectionBounds | null;
   selectionMask: SelectionMask | null;
 }

@@ -115,6 +115,7 @@ export const translations: Record<LangCode, Record<string, string>> = {
     label_feather: "蒙版羽化",
     label_mask_mode: "创建蒙版",
     label_create_auto_mask: "自动",
+    tooltip_create_auto_mask: "有局部选区时自动创建并羽化蒙版，全画布时跳过",
     label_create_result_mask: "显示",
     label_create_hidden_mask: "隐藏",
     label_no_mask: "无",
@@ -795,6 +796,8 @@ export const translations: Record<LangCode, Record<string, string>> = {
     label_feather: "Mask Feather",
     label_mask_mode: "Create Mask",
     label_create_auto_mask: "Auto",
+    tooltip_create_auto_mask:
+      "Mask & feather partial selections; skip on full canvas",
     label_create_result_mask: "Show",
     label_create_hidden_mask: "Hide",
     label_no_mask: "None",

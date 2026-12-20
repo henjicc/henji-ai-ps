@@ -1270,4 +1270,116 @@ describe("pre-placement in-memory pipeline & fused Smart Object write", () => {
       }),
     );
   });
+
+  it("handles auto mask mode consistently in the in-memory pre-placement path for partial vs full-canvas selections", async () => {
+    const w = 192;
+    const h = 192;
+    const refRgba = makeSyntheticTexture(w, h);
+    const refFrame = makeReferenceFrame(w, h, refRgba);
+    const movRgba = makeSyntheticTexture(w, h, (mx, my) => ({
+      sx: mx + 1.5,
+      sy: my - 1.5,
+    }));
+    const pngBytes = encodePng(movRgba, w, h, 4);
+    const media = inspectImageBytes(pngBytes, "image/png");
+
+    const wireInMemoryPlacement = (markSelectionCleared: ReturnType<typeof vi.fn>) => {
+      mocks.placeImageToSelection.mockImplementationOnce(async (...args: unknown[]) => {
+        const finalizeBeforeCommit = args[8] as
+          | ((layerId: number) => Promise<void>)
+          | undefined;
+        const revealOptions = args[9] as
+          | {
+              onMediaInspected?: (m: InspectedImageMedia) => void;
+              prepareBeforeModal?: (payload: {
+                bytes: Uint8Array;
+                media: InspectedImageMedia;
+                documentMode?: unknown;
+                documentBounds?: { width: number; height: number } | null;
+              }) => Promise<void>;
+              onModalEntered?: (ctx: {
+                executionContext: unknown;
+                markSelectionCleared: () => void;
+              }) => void;
+            }
+          | undefined;
+        revealOptions?.onMediaInspected?.(media);
+        await revealOptions?.prepareBeforeModal?.({
+          bytes: pngBytes,
+          media,
+          documentMode: "RGBColorMode",
+          documentBounds: { width: w, height: h },
+        });
+        revealOptions?.onModalEntered?.({
+          executionContext: { hostControl: {} },
+          markSelectionCleared,
+        });
+        await finalizeBeforeCommit?.(42);
+        return 42;
+      });
+    };
+
+    // 1. Full-canvas selection (within 1px tolerance) + auto -> no mask, feather = 0
+    const fullClearSpy = vi.fn();
+    wireInMemoryPlacement(fullClearSpy);
+    const fullTask: Task = {
+      taskId: "task-inmem-auto-full",
+      documentId: 7,
+      documentName: "Full.psd",
+      documentWidth: w,
+      documentHeight: h,
+      tabType: "create",
+      attachCanvas: true,
+      modelId: "model",
+      prompt: "auto full",
+      status: "completed",
+      progress: 100,
+      estimatedSeconds: 60,
+      createdAt: 1,
+      completedAt: 2,
+      errorMessage: "",
+      resultUrls: ["data:image/png;base64,FULL"],
+      selectionBounds: { left: 1, top: 1, right: w - 1, bottom: h - 1, width: w - 2, height: h - 2 },
+      hadUserSelection: true,
+      isPartialSelection: false,
+      feather: 18,
+      maskMode: "auto",
+      lastPlacedLayerId: null,
+      currentSelectedUrl: null,
+      hasPendingPlacement: true,
+      isOpen: true,
+      eraseStencilLayerId: null,
+      registrationReference: refFrame,
+      registrationQuality: "precise",
+      registrationStatus: "pending",
+      registrationResult: null,
+      lastPlacementSettingsKey: null,
+    };
+    await placeResultForTask(fullTask, fullTask.resultUrls[0], vi.fn());
+    expect(mocks.applyPlacementMask).not.toHaveBeenCalled();
+    expect(fullClearSpy).not.toHaveBeenCalled();
+
+    // 2. Partial selection + auto -> selection mask with user feather
+    const partialClearSpy = vi.fn();
+    wireInMemoryPlacement(partialClearSpy);
+    const partialBounds = { left: 20, top: 20, right: 140, bottom: 140, width: 120, height: 120 };
+    const partialTask: Task = {
+      ...fullTask,
+      taskId: "task-inmem-auto-partial",
+      selectionBounds: partialBounds,
+      hadUserSelection: true,
+      isPartialSelection: true,
+      feather: 18,
+      maskMode: "auto",
+    };
+    await placeResultForTask(partialTask, partialTask.resultUrls[0], vi.fn());
+    expect(mocks.applyPlacementMask).toHaveBeenCalledWith(
+      42,
+      partialBounds,
+      18,
+      "selection",
+      7,
+    );
+    expect(partialClearSpy).toHaveBeenCalledTimes(1);
+  });
 });

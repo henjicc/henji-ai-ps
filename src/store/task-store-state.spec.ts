@@ -83,6 +83,37 @@ describe("task state transitions", () => {
     useTaskStore.setState({ tasks: {}, sessions: {}, activeDocumentId: null });
   });
 
+  it("defaults task maskMode to auto and records partial-selection snapshots", () => {
+    const created = useTaskStore.getState().createTask({
+      documentId: 1,
+      documentName: "Doc.psd",
+      tabType: "create",
+      attachCanvas: true,
+      modelId: "model",
+      prompt: "prompt",
+      feather: 25,
+    });
+    expect(created).not.toBeNull();
+    expect(created!.maskMode).toBe("auto");
+
+    useTaskStore.getState().setSelectionSnapshot(created!.taskId, {
+      hadUserSelection: true,
+      isPartialSelection: true,
+      originalSelectionBounds: {
+        left: 100,
+        top: 100,
+        right: 400,
+        bottom: 400,
+        width: 300,
+        height: 300,
+      },
+      selectionMask: null,
+    });
+    const updated = useTaskStore.getState().tasks[created!.taskId];
+    expect(updated.hadUserSelection).toBe(true);
+    expect(updated.isPartialSelection).toBe(true);
+  });
+
   it("keeps cancellation observable after the task row is cleared", () => {
     setOnlyTask(makeTask("task"));
 

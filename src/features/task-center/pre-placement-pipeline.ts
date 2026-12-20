@@ -93,7 +93,7 @@ export interface PrePlacementPipelineInput {
   registrationReference: RegistrationFrame;
   autoAlignmentEnabled: boolean;
   colorCorrectionEnabled: boolean;
-  automaticMaskEnabled: boolean;
+  automaticMaskEnabled?: boolean;
   featherRadius: number;
   registrationProfile: ReturnType<typeof resolveRegistrationQuality>;
   isCancelled?: () => boolean;
@@ -707,7 +707,7 @@ export async function runPrePlacementPipeline(
     registrationReference,
     autoAlignmentEnabled,
     colorCorrectionEnabled,
-    automaticMaskEnabled,
+    automaticMaskEnabled = false,
     featherRadius,
     registrationProfile,
     isCancelled,

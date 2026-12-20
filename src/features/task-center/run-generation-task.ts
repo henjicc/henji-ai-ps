@@ -162,7 +162,11 @@ export async function runGenerationTask(
         .getState()
         .setToolResult(created.taskId, output.comfyToolResult);
     }
-    if (output.selectionSnapshot && current.hadUserSelection === undefined) {
+    if (
+      output.selectionSnapshot &&
+      (current.hadUserSelection === undefined ||
+        current.isPartialSelection === undefined)
+    ) {
       useTaskStore
         .getState()
         .setSelectionSnapshot(created.taskId, output.selectionSnapshot);
