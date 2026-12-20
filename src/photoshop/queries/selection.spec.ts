@@ -43,8 +43,16 @@ const mocks = vi.hoisted(() => {
     suspendHistory: vi.fn(async () => 101),
     resumeHistory: vi.fn(async () => {}),
   };
-  const imaging: { getPixels?: ReturnType<typeof vi.fn> } = {
+  const imaging: {
+    getPixels?: ReturnType<typeof vi.fn>;
+    getSelection?: ReturnType<typeof vi.fn>;
+    createImageDataFromBuffer?: ReturnType<typeof vi.fn>;
+    putSelection?: ReturnType<typeof vi.fn>;
+  } = {
     getPixels: vi.fn(),
+    getSelection: vi.fn(),
+    createImageDataFromBuffer: vi.fn(),
+    putSelection: vi.fn(),
   };
   return {
     app,
@@ -80,8 +88,9 @@ import {
   clearDiagnostics,
   getDiagnosticEntries,
 } from "../../infrastructure/diagnostics/ring-buffer";
-import { setSelection } from "../commands/selection";
+import { restoreSelection, setSelection } from "../commands/selection";
 import {
+  captureSelectionMaskSnapshot,
   getSelectionBounds,
   getSelectionCapture,
   readSelectionBounds,
@@ -102,6 +111,9 @@ describe("selection document identity", () => {
     mocks.hostControl.suspendHistory.mockClear();
     mocks.hostControl.resumeHistory.mockClear();
     mocks.imaging.getPixels = vi.fn();
+    mocks.imaging.getSelection = vi.fn();
+    mocks.imaging.createImageDataFromBuffer = vi.fn();
+    mocks.imaging.putSelection = vi.fn();
   });
 
   it("queries selection bounds by document ID without following the active tab", async () => {
@@ -355,7 +367,7 @@ describe("selection document identity", () => {
     expect(mocks.hostControl.resumeHistory).toHaveBeenCalledWith(101, false);
   });
 
-  it("retries without targetSize and at native 16-bit depth before falling back to legacy crop", async () => {
+  it("retries direct_target_native_depth, without targetSize, and at native 16-bit depth before falling back to legacy crop", async () => {
     const dispose = vi.fn(async () => {});
     const pixels16 = new Uint16Array(80 * 40 * 3);
     for (let i = 0; i < 80 * 40; i += 1) {
@@ -367,7 +379,8 @@ describe("selection document identity", () => {
       opts?.fullRange ? pixels16 : new Uint16Array(80 * 40 * 3).fill(16384),
     );
     mocks.imaging.getPixels!
-      .mockRejectedValueOnce(new Error("(-32005) targetSize rejected"))
+      .mockRejectedValueOnce(new Error("(-32005) targetSize + 8-bit rejected"))
+      .mockRejectedValueOnce(new Error("(-32005) targetSize native depth rejected"))
       .mockRejectedValueOnce(new Error("(-32005) componentSize:8 rejected"))
       .mockResolvedValueOnce({
         imageData: {
@@ -395,9 +408,13 @@ describe("selection document identity", () => {
       capture.registrationReference!.data[1],
       capture.registrationReference!.data[2],
     ]).toEqual([255, 128, 0]);
-    expect(mocks.imaging.getPixels).toHaveBeenCalledTimes(3);
-    expect(mocks.imaging.getPixels!.mock.calls[1][0]).not.toHaveProperty("targetSize");
-    expect(mocks.imaging.getPixels!.mock.calls[2][0]).not.toHaveProperty("componentSize");
+    expect(mocks.imaging.getPixels).toHaveBeenCalledTimes(4);
+    expect(mocks.imaging.getPixels!.mock.calls[1][0]).toHaveProperty("targetSize");
+    expect(mocks.imaging.getPixels!.mock.calls[1][0]).not.toHaveProperty("componentSize");
+    expect(mocks.imaging.getPixels!.mock.calls[2][0]).not.toHaveProperty("targetSize");
+    expect(mocks.imaging.getPixels!.mock.calls[2][0]).toMatchObject({ componentSize: 8 });
+    expect(mocks.imaging.getPixels!.mock.calls[3][0]).not.toHaveProperty("targetSize");
+    expect(mocks.imaging.getPixels!.mock.calls[3][0]).not.toHaveProperty("componentSize");
     expect(mocks.targetDocument.crop).not.toHaveBeenCalled();
     expect(
       getDiagnosticEntries().some(
@@ -440,5 +457,127 @@ describe("selection document identity", () => {
     );
     expect(fallbackEvents).toHaveLength(1);
     expect(fallbackEvents[0].detail?.error).toBeDefined();
+  });
+
+  it("returns null for pure rectangular selection masks and retains 8-bit grayscale masks for feathered/non-rectangular shapes", async () => {
+    const bounds = {
+      left: 10,
+      top: 20,
+      right: 14,
+      bottom: 24,
+      width: 4,
+      height: 4,
+    };
+
+    // 1. All pixels 255 covering bounds -> pure rectangle -> returns null (zero extra memory).
+    const rectDispose = vi.fn(async () => {});
+    mocks.imaging.getSelection!.mockResolvedValueOnce({
+      imageData: {
+        width: 4,
+        height: 4,
+        components: 1,
+        getData: vi.fn(async () => new Uint8Array(16).fill(255)),
+        dispose: rectDispose,
+      },
+      sourceBounds: { left: 10, top: 20, right: 14, bottom: 24 },
+    });
+    await expect(
+      captureSelectionMaskSnapshot(bounds, 42, { width: 800, height: 600 }),
+    ).resolves.toBeNull();
+    expect(rectDispose).toHaveBeenCalledOnce();
+
+    // 2. Feathered / non-rectangular mask -> preserves 8-bit grayscale buffer and bounds.
+    const featheredDispose = vi.fn(async () => {});
+    const feathered = new Uint8Array(16).fill(255);
+    feathered[0] = 0;
+    feathered[1] = 128;
+    mocks.imaging.getSelection!.mockResolvedValueOnce({
+      imageData: {
+        width: 4,
+        height: 4,
+        components: 1,
+        getData: vi.fn(async () => feathered),
+        dispose: featheredDispose,
+      },
+      sourceBounds: { left: 10, top: 20, right: 14, bottom: 24 },
+    });
+    const mask = await captureSelectionMaskSnapshot(bounds, 42, {
+      width: 800,
+      height: 600,
+    });
+    expect(mask).not.toBeNull();
+    expect(mask?.width).toBe(4);
+    expect(mask?.height).toBe(4);
+    expect(mask?.bounds).toEqual(bounds);
+    expect(mask?.data[0]).toBe(0);
+    expect(mask?.data[1]).toBe(128);
+    expect(mask?.data[15]).toBe(255);
+    expect(featheredDispose).toHaveBeenCalledOnce();
+  });
+
+  it("restoreSelection uses imaging.putSelection for selectionMask and falls back to setSelection for rectangular bounds", async () => {
+    const bounds = {
+      left: 10,
+      top: 20,
+      right: 14,
+      bottom: 24,
+      width: 4,
+      height: 4,
+    };
+
+    // 1. With selectionMask -> imaging.createImageDataFromBuffer + imaging.putSelection + dispose
+    const dispose = vi.fn(async () => {});
+    mocks.imaging.createImageDataFromBuffer!.mockResolvedValueOnce({
+      dispose,
+    });
+    mocks.imaging.putSelection!.mockResolvedValueOnce(undefined);
+
+    const maskData = new Uint8Array(16).fill(255);
+    maskData[0] = 0;
+    maskData[5] = 128;
+    await restoreSelection(
+      bounds,
+      { width: 4, height: 4, bounds, data: maskData },
+      42,
+      { width: 800, height: 600 },
+    );
+
+    expect(mocks.imaging.createImageDataFromBuffer).toHaveBeenCalledWith(
+      maskData,
+      expect.objectContaining({
+        width: 4,
+        height: 4,
+        components: 1,
+        colorSpace: "Grayscale",
+      }),
+    );
+    expect(mocks.imaging.putSelection).toHaveBeenCalledWith(
+      expect.objectContaining({
+        documentID: 42,
+        replace: true,
+        targetBounds: { left: 10, top: 20, width: 4, height: 4 },
+      }),
+    );
+    expect(dispose).toHaveBeenCalledOnce();
+    expect(mocks.batchPlay).not.toHaveBeenCalled();
+
+    // 2. Without selectionMask -> rectangular setSelection via batchPlay
+    mocks.batchPlay.mockResolvedValueOnce([{}]);
+    await restoreSelection(bounds, null, 42, { width: 800, height: 600 });
+    expect(mocks.batchPlay).toHaveBeenCalledWith(
+      [
+        expect.objectContaining({
+          _obj: "set",
+          to: expect.objectContaining({
+            _obj: "rectangle",
+            top: { _unit: "pixelsUnit", _value: 20 },
+            left: { _unit: "pixelsUnit", _value: 10 },
+            bottom: { _unit: "pixelsUnit", _value: 24 },
+            right: { _unit: "pixelsUnit", _value: 14 },
+          }),
+        }),
+      ],
+      {},
+    );
   });
 });

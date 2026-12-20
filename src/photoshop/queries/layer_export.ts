@@ -10,6 +10,7 @@ import {
   normalizeToAlphaPreservingPixels,
   STANDARD_SRGB_PROFILE,
 } from "./imaging-capture";
+import { recordDiagnostic } from "../../infrastructure/diagnostics/ring-buffer";
 import {
   encodeCompressedPng,
   uint8ArrayToBase64,
@@ -376,40 +377,62 @@ export async function quickExportLayersToPngBase64(
         );
         for (const item of directCandidates) {
           if (!hasLayerId(doc.layers, item.layerId)) continue;
-          try {
+          const readDirectLayer = async (
+            withComponentSize: boolean,
+          ): Promise<DirectLayerPixelRead | null> => {
             const res = await imaging.getPixels({
               documentID: doc.id,
               layerID: item.layerId,
               colorSpace: "RGB",
               colorProfile: STANDARD_SRGB_PROFILE,
-              componentSize: 8,
+              ...(withComponentSize ? { componentSize: 8 } : {}),
               applyAlpha: false,
             });
             const imageData = res?.imageData;
-            if (!imageData) {
-              fallbackIndices.push(item.index);
-              continue;
-            }
+            if (!imageData) return null;
             try {
               if (imageData.width <= 0 || imageData.height <= 0) {
-                fallbackIndices.push(item.index);
-                continue;
+                return null;
               }
               const raw = await imageData.getData({
                 chunky: true,
                 fullRange: true,
               });
-              directReads.set(item.index, {
+              return {
                 width: imageData.width,
                 height: imageData.height,
                 components: imageData.components,
                 data: copyTypedPixelData(raw),
-              });
+              };
             } finally {
               await imageData.dispose?.();
             }
-          } catch {
-            // Smart object / effect / unsupported layer falls back to Quick Export.
+          };
+
+          let read: DirectLayerPixelRead | null = null;
+          let primaryError: unknown;
+          try {
+            read = await readDirectLayer(true);
+          } catch (err) {
+            primaryError = err;
+            try {
+              read = await readDirectLayer(false);
+              if (read) {
+                recordDiagnostic("capture", "read_pixels_fallback", {
+                  target: "layer-export",
+                  strategy: "direct_native_depth",
+                  primaryError,
+                });
+              }
+            } catch {
+              // Smart object / effect / unsupported layer falls back to Quick Export.
+              read = null;
+            }
+          }
+
+          if (read) {
+            directReads.set(item.index, read);
+          } else {
             fallbackIndices.push(item.index);
           }
         }

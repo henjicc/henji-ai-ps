@@ -4,7 +4,10 @@ import type { OutputDestination } from "../../core/types/artboard";
 import type { ToolTaskResult } from "../../core/types/tool-task-result";
 import type { MaskMode } from "../../photoshop/commands/layer";
 import type { DocumentTargetSnapshot } from "../../photoshop/queries/document-identity";
-import type { SelectionBounds } from "../../photoshop/queries/selection";
+import type {
+  SelectionBounds,
+  SelectionSnapshot,
+} from "../../photoshop/queries/selection";
 import type { EraseRevealMask } from "../../tools/erase/geometry";
 import { t } from "../../i18n";
 import {
@@ -14,6 +17,7 @@ import {
   TASK_STATUS_COMPLETED,
   TASK_STATUS_RUNNING,
   useTaskStore,
+  type StoredTaskReferenceImage,
   type TabType,
 } from "../../store/task-store";
 import { taskGenerationCallbacks } from "./generation-lifecycle";
@@ -23,11 +27,10 @@ export interface GenerationTaskExecutionContext {
   taskId: string;
   targetDocument: DocumentTargetSnapshot;
   isCancelled: () => boolean;
-  onPrepared: (
-    bounds: SelectionBounds,
-    reference: RegistrationFrame | null,
-    eraseMask?: EraseRevealMask | null,
-  ) => void;
+  onPrepared: ReturnType<typeof taskGenerationCallbacks>["onPrepared"];
+  onSelectionSnapshot: ReturnType<
+    typeof taskGenerationCallbacks
+  >["onSelectionSnapshot"];
   onPending: ReturnType<typeof taskGenerationCallbacks>["onPending"];
   onToolResult: (result: ToolTaskResult) => void;
 }
@@ -45,6 +48,7 @@ export interface GenerationTaskOutput {
   registrationReference?: RegistrationFrame | null;
   comfyToolResult?: ComfyToolTaskResult;
   revealMask?: EraseRevealMask | null;
+  selectionSnapshot?: SelectionSnapshot;
 }
 
 export interface RunGenerationTaskOptions {
@@ -59,6 +63,9 @@ export interface RunGenerationTaskOptions {
   outputDestination?: OutputDestination;
   outputAspectRatio?: string;
   sourceArtboardId?: number | null;
+  includeFullCanvasRef?: boolean;
+  followSelection?: boolean;
+  referenceImages?: StoredTaskReferenceImage[];
   documentContext?: PinnedGenerationDocumentContext;
   autoPlace?: boolean;
   execute: (
@@ -106,6 +113,9 @@ export async function runGenerationTask(
     outputDestination: options.outputDestination,
     outputAspectRatio: options.outputAspectRatio,
     sourceArtboardId: options.sourceArtboardId,
+    includeFullCanvasRef: options.includeFullCanvasRef,
+    followSelection: options.followSelection,
+    referenceImages: options.referenceImages,
   });
   if (!created) {
     return { taskId: null, status: "failed", placed: false };
@@ -135,6 +145,7 @@ export async function runGenerationTask(
       targetDocument,
       isCancelled,
       onPrepared: callbacks.onPrepared,
+      onSelectionSnapshot: callbacks.onSelectionSnapshot,
       onPending: callbacks.onPending,
       onToolResult: (result) => {
         useTaskStore.getState().setToolResult(created.taskId, result);
@@ -148,6 +159,11 @@ export async function runGenerationTask(
       useTaskStore
         .getState()
         .setToolResult(created.taskId, output.comfyToolResult);
+    }
+    if (output.selectionSnapshot && current.hadUserSelection === undefined) {
+      useTaskStore
+        .getState()
+        .setSelectionSnapshot(created.taskId, output.selectionSnapshot);
     }
     if (output.revealMask && !current.eraseMask) {
       useTaskStore

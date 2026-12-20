@@ -124,6 +124,47 @@ describe("ModelManager provider availability", () => {
       true,
     );
     expect(ModelManager.isModelHidden("apimart-nano-banana-2-lite")).toBe(false);
+    // Static defaultHidden classification remains unchanged when user toggles visibility
+    expect(ModelManager.isModelDefaultHidden("apimart-nano-banana-2-lite")).toBe(
+      true,
+    );
+    expect(ModelManager.isModelDefaultHidden("kie-gpt-image-2-6")).toBe(false);
+  });
+
+  it("scopes setProviderModelsVisibility atomically when modelIds subset is provided", () => {
+    const kieModels = ModelManager.getAllModels().filter(
+      (m) => (m.providerId || m.provider).toLowerCase() === "kie",
+    );
+    const primaryIds = kieModels
+      .filter((m) => !ModelManager.isModelDefaultHidden(m.id))
+      .map((m) => m.id);
+    const legacyIds = kieModels
+      .filter((m) => ModelManager.isModelDefaultHidden(m.id))
+      .map((m) => m.id);
+    expect(primaryIds.length).toBeGreaterThan(0);
+    expect(legacyIds.length).toBeGreaterThan(0);
+
+    // Disable only primary KIE models, then re-enable them: legacy models must stay hidden
+    expect(ModelManager.setProviderModelsVisibility("kie", false, primaryIds)).toBe(
+      true,
+    );
+    expect(primaryIds.every((id) => ModelManager.isModelHidden(id))).toBe(true);
+    expect(legacyIds.every((id) => ModelManager.isModelHidden(id))).toBe(true);
+
+    expect(ModelManager.setProviderModelsVisibility("kie", true, primaryIds)).toBe(
+      true,
+    );
+    expect(primaryIds.every((id) => !ModelManager.isModelHidden(id))).toBe(true);
+    expect(legacyIds.every((id) => ModelManager.isModelHidden(id))).toBe(true);
+
+    // Empty subset or cross-provider IDs must be safe no-ops
+    expect(ModelManager.setProviderModelsVisibility("kie", true, [])).toBe(false);
+    expect(
+      ModelManager.setProviderModelsVisibility("kie", true, [
+        "apimart-nano-banana-2-lite",
+      ]),
+    ).toBe(false);
+    expect(ModelManager.isModelHidden("apimart-nano-banana-2-lite")).toBe(true);
   });
 
   it("defaults ModelScope off", () => {

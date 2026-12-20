@@ -752,4 +752,51 @@ describe("placeComfyOutputs", () => {
     expect(res.placed).toEqual([{ index: 0, role: "svg_vector", layerId: 101 }]);
     expect(mocks.appMock.open).not.toHaveBeenCalled();
   });
+
+  it("clears marching ants after current-canvas layer placement but preserves selection when ps_selection output is present", async () => {
+    const hasDeselectCommand = () =>
+      mocks.batchPlay.mock.calls
+        .flatMap((call) => call[0] as Array<Record<string, unknown>>)
+        .some(
+          (cmd) =>
+            cmd._obj === "set" &&
+            Array.isArray(cmd._target) &&
+            (cmd._target[0] as Record<string, unknown>)?._property ===
+              "selection" &&
+            (cmd.to as Record<string, unknown>)?._value === "none",
+        );
+
+    // 1. Standard layer output (generated_layer) clears marching ants
+    mocks.fs.createSessionToken = undefined;
+    await placeComfyOutputs({
+      documentId: 42,
+      cropPlan: sampleCropPlan,
+      outputs: [
+        {
+          role: "generated_layer",
+          imageUrl: "data:image/png;base64,iVBORw0KGgo=",
+          layerName: "Generated Layer",
+        },
+      ],
+    });
+    expect(hasDeselectCommand()).toBe(true);
+
+    // 2. Explicit ps_selection output must NOT clear the newly written selection
+    mocks.batchPlay.mockClear();
+    await placeComfyOutputs({
+      documentId: 42,
+      cropPlan: sampleCropPlan,
+      outputs: [
+        {
+          role: "ps_selection",
+          maskBuffer: {
+            width: 2,
+            height: 2,
+            data: new Uint8Array([0, 255, 255, 0]),
+          },
+        },
+      ],
+    });
+    expect(hasDeselectCommand()).toBe(false);
+  });
 });

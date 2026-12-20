@@ -60,7 +60,7 @@ func (a *App) renderModelsModule(c *mui.Context) {
 							rowBg = ColCard
 						}
 						r := readinessMap[item.ID]
-						mui.Column().
+						rowEl := mui.Column().
 							Style(
 								s.Width(s.Fill),
 								s.Padding(8, 10),
@@ -74,8 +74,11 @@ func (a *App) renderModelsModule(c *mui.Context) {
 							OnClick(func() {
 								a.SelectedWfID.Set(item.ID)
 								a.RefreshWorkflowMatches()
-							}).
-							Children(func() {
+							})
+						rowEl.PopoverMenu(func(m *mui.Menu) {
+							a.buildWorkflowContextMenu(c, m, item)
+						})
+						rowEl.Children(func() {
 								titleCol := ColTextMuted
 								if active {
 									titleCol = ColText
@@ -113,6 +116,7 @@ func (a *App) renderModelsModule(c *mui.Context) {
 		mui.ScrollView().Style(s.Grow(1), s.Width(0), s.Height(s.Fill)).Children(func() {
 			mui.Column().Style(s.Width(s.Fill), s.Padding(18, 22), s.Gap(14)).Children(func() {
 				mui.Dynamic(func() {
+					_ = a.SelectedWfID.Get()
 					wf := a.currentWorkflow()
 					if wf == nil {
 						mui.Text("暂无工作流模板").Style(StMuted)
@@ -150,11 +154,11 @@ func (a *App) renderModelsModule(c *mui.Context) {
 										Tooltip("独立打开官方新版模板，不影响你的原工作流").
 										Disabled(a.ModelsBusy.Get()).
 										OnClick(func() { a.previewUpdatedTemplate(c, *wf, matches) })
-									updateTip := "先备份当前文件到 痕迹AI/备份/，再替换为官方新版"
+									updateTip := "先备份当前文件到 痕迹AI/备份/，再替换为官方新版并同步到 PS"
 									if !bannerAllReady && bannerGateTip != "" {
 										updateTip = bannerGateTip
 									}
-									mui.Button("备份并更新").Style(StBtnSecondary).
+									mui.Button("备份并更新同步").Style(StBtnSecondary).
 										Tooltip(updateTip).
 										Disabled(a.ModelsBusy.Get() || !bannerAllReady).
 										OnClick(func() { a.resetWorkflowToOfficial(c, *wf, matches) })
@@ -165,7 +169,7 @@ func (a *App) renderModelsModule(c *mui.Context) {
 								if !bannerAllReady && bannerGateTip != "" {
 									updateTip = bannerGateTip
 								}
-								mui.Button("更新模板").Style(StBtnSecondary).
+								mui.Button("更新并同步").Style(StBtnSecondary).
 									Tooltip(updateTip).
 									Disabled(a.ModelsBusy.Get() || !bannerAllReady).
 									OnClick(func() { a.resetWorkflowToOfficial(c, *wf, matches) })
@@ -219,11 +223,16 @@ func (a *App) renderModelsModule(c *mui.Context) {
 		})
 	})
 
-	// 3. Calm dual-exit footer (Download missing + Open in ComfyUI + Sync to PS)
-	mui.Row().Style(StModuleFooter).Children(func() {
+	// 3. Calm dual-exit footer (Download missing + Open in ComfyUI + Sync/Update to PS)
+	footerEl := mui.Row().Style(StModuleFooter)
+	footerEl.Children(func() {
 		mui.Text(func() string {
+			_ = a.SelectedWfID.Get()
+			wf := a.currentWorkflow()
 			matches := a.SlotMatches.Get()
 			inst := a.ComfyInstance.Get()
+			pubMap := a.PublishedWfs.Get()
+			localMap := a.LocalWfStatus.Get()
 			_, _, fuzzyCnt, missingBytes := summarizeSlots(matches)
 			if inst == nil {
 				return "接入 ComfyUI 后自动核对本机权重"
@@ -237,19 +246,30 @@ func (a *App) renderModelsModule(c *mui.Context) {
 			if !inst.HenjiccInstalled {
 				return "请先安装 ComfyUI-Henjicc 节点"
 			}
+			if wf != nil && pubMap[wf.ID] && !localMap[wf.ID].UpdateAvailable {
+				return "已同步到 PS · 右键左侧列表可重新同步"
+			}
 			return "权重与节点已就绪"
 		}).Style(StMeta)
 
 		mui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
 			mui.Dynamic(func() {
+				_ = a.SelectedWfID.Get()
 				wf := a.currentWorkflow()
 				matches := a.SlotMatches.Get()
 				inst := a.ComfyInstance.Get()
+				pubMap := a.PublishedWfs.Get()
+				localMap := a.LocalWfStatus.Get()
 				comfyOK := inst != nil
 				nodeOK := comfyOK && inst.HenjiccInstalled
 				busy := a.ModelsBusy.Get()
 				_, _, fuzzyCnt, missingBytes := summarizeSlots(matches)
 				allReady := comfyOK && nodeOK && wf != nil && fuzzyCnt == 0 && missingBytes == 0
+				published := wf != nil && pubMap[wf.ID]
+				var localSt bridge.LocalWorkflowStatus
+				if wf != nil {
+					localSt = localMap[wf.ID]
+				}
 
 				if comfyOK && wf != nil && missingBytes > 0 {
 					mui.PrimaryButton("下载缺失").Style(StBtnPrimary).
@@ -268,32 +288,54 @@ func (a *App) renderModelsModule(c *mui.Context) {
 					Tooltip(openTip).
 					Disabled(!comfyOK || wf == nil || busy).
 					OnClick(func() {
-						if wf == nil || inst == nil {
+						if wf == nil {
 							return
 						}
-						if !inst.Running {
-							a.OfflineOpenWf.Set(*wf)
-							a.OfflineOpenMatches.Set(append([]matcher.SlotMatchResult(nil), matches...))
-							a.OfflineOpenDialogOpen.Set(true)
-							return
-						}
-						a.openWorkflowInComfyUI(c, *wf, matches, false)
+						a.triggerOpenWorkflowInComfyUI(c, *wf, matches)
 					})
 
-				label := "同步到 PS"
-				if wf != nil && a.PublishedWfs.Get()[wf.ID] {
-					label = "重新同步"
+				var primaryLabel string
+				var primaryTip string
+				var primaryAction func()
+				switch {
+				case localSt.UpdateAvailable && !localSt.UserModified:
+					primaryLabel = "更新并同步"
+					primaryTip = "升级本地工作流并同步最新官方模板到 PS"
+					primaryAction = func() {
+						if wf != nil {
+							a.resetWorkflowToOfficial(c, *wf, matches)
+						}
+					}
+				case !published:
+					primaryLabel = "同步到 PS"
+					primaryTip = "将绑定好本机权重路径的工作流写入 PS 桥接"
+					primaryAction = func() {
+						if wf != nil {
+							a.publishWorkflowToBridge(c, *wf, matches)
+						}
+					}
 				}
-				syncTip := "将绑定好本机权重路径的工作流写入 PS 桥接"
+
+				if primaryLabel == "" {
+					a.attachCoachmark(c, 4, footerEl, footerEl, mui.Placement{
+						Side: mui.SideTop, Align: s.End, Offset: 12, EdgeMargin: 12,
+					})
+					return
+				}
+
 				switch {
 				case !comfyOK:
-					syncTip = "请先接入 ComfyUI 目录"
+					primaryTip = "请先接入 ComfyUI 目录"
 				case !nodeOK:
-					syncTip = "请先安装 ComfyUI-Henjicc 节点"
+					primaryTip = "请先安装 ComfyUI-Henjicc 节点"
 				case fuzzyCnt > 0 || missingBytes > 0:
-					syncTip = "请先补齐或确认必选模型权重"
+					primaryTip = "请先补齐或确认必选模型权重"
 				case !inst.Running || !inst.BridgeAvailable:
-					syncTip = "离线写入工作流，启动 ComfyUI 与 Photoshop 后自动生效"
+					if localSt.UpdateAvailable && !localSt.UserModified {
+						primaryTip = "升级本地模板并离线写入 PS 桥接，启动 ComfyUI 与 Photoshop 后自动生效"
+					} else {
+						primaryTip = "离线写入工作流，启动 ComfyUI 与 Photoshop 后自动生效"
+					}
 				}
 				syncBtnWrap := mui.Box().
 					Style(s.Dynamic(func() s.Attr {
@@ -303,14 +345,10 @@ func (a *App) renderModelsModule(c *mui.Context) {
 						return StCoachBtnWrap
 					})).
 					Children(func() {
-						mui.PrimaryButton(label).Style(StBtnPrimary).
-							Tooltip(syncTip).
+						mui.PrimaryButton(primaryLabel).Style(StBtnPrimary).
+							Tooltip(primaryTip).
 							Disabled(!allReady || busy).
-							OnClick(func() {
-								if wf != nil {
-									a.publishWorkflowToBridge(c, *wf, matches)
-								}
-							})
+							OnClick(primaryAction)
 					})
 				a.attachCoachmark(c, 4, syncBtnWrap, syncBtnWrap, mui.Placement{
 					Side: mui.SideTop, Align: s.End, Offset: 14, EdgeMargin: 12,
@@ -318,6 +356,55 @@ func (a *App) renderModelsModule(c *mui.Context) {
 			})
 		})
 	})
+}
+
+func (a *App) buildWorkflowContextMenu(c *mui.Context, m *mui.Menu, wf manifest.WorkflowSpec) {
+	styleContextMenu(m)
+
+	inst := a.ComfyInstance.Get()
+	comfyOK := inst != nil
+	nodeOK := comfyOK && inst.HenjiccInstalled
+	busy := a.ModelsBusy.Get()
+	published := a.PublishedWfs.Get()[wf.ID]
+	r, hasReadiness := a.WorkflowReadiness.Get()[wf.ID]
+	weightsReady := hasReadiness && r.MissingReq == 0 && r.FuzzyReq == 0
+	canSync := comfyOK && nodeOK && weightsReady && !busy
+
+	m.Item("在 ComfyUI 中打开").Disabled(!comfyOK || busy).OnClick(func() {
+		a.SelectedWfID.Set(wf.ID)
+		a.RefreshWorkflowMatches()
+		a.triggerOpenWorkflowInComfyUI(c, wf, a.SlotMatches.Peek())
+	})
+
+	syncLabel := "同步到 PS"
+	if published {
+		syncLabel = "重新同步到 PS"
+	}
+	m.Item(syncLabel).Disabled(!canSync).OnClick(func() {
+		a.SelectedWfID.Set(wf.ID)
+		a.RefreshWorkflowMatches()
+		matches := a.SlotMatches.Peek()
+		_, _, fuzzyCnt, missingBytes := summarizeSlots(matches)
+		if fuzzyCnt > 0 || missingBytes > 0 {
+			c.Toast("请先补齐或确认必选模型权重")
+			return
+		}
+		a.publishWorkflowToBridge(c, wf, matches)
+	})
+}
+
+func (a *App) triggerOpenWorkflowInComfyUI(c *mui.Context, wf manifest.WorkflowSpec, matches []matcher.SlotMatchResult) {
+	inst := a.ComfyInstance.Peek()
+	if inst == nil {
+		return
+	}
+	if !inst.Running {
+		a.OfflineOpenWf.Set(wf)
+		a.OfflineOpenMatches.Set(append([]matcher.SlotMatchResult(nil), matches...))
+		a.OfflineOpenDialogOpen.Set(true)
+		return
+	}
+	a.openWorkflowInComfyUI(c, wf, matches, false)
 }
 
 func (a *App) renderModelSlotCard(c *mui.Context, wf manifest.WorkflowSpec, sm matcher.SlotMatchResult, hasComfy bool) {
@@ -1031,9 +1118,9 @@ func (a *App) resetWorkflowToOfficial(c *mui.Context, wf manifest.WorkflowSpec, 
 			} else {
 				a.persistAndSyncComfyEndpoint(rootDir, endpoint, true)
 				if backedUp {
-					c.Toast(fmt.Sprintf("已备份原文件并更新至官方 v%d", ver))
+					c.Toast(fmt.Sprintf("已备份原文件、更新至官方 v%d 并同步到 PS", ver))
 				} else {
-					c.Toast(fmt.Sprintf("已更新为官方模板 v%d", ver))
+					c.Toast(fmt.Sprintf("已更新至官方 v%d 并同步到 PS", ver))
 				}
 			}
 			a.RefreshWorkflowMatches()
@@ -1128,7 +1215,7 @@ func (a *App) patchLocalModelsAndSync(c *mui.Context, wf manifest.WorkflowSpec, 
 			} else if patchedUI {
 				c.Toast("已更新本地工作流模型绑定；请在 ComfyUI 中按 Ctrl+S 同步到 PS")
 			} else {
-				c.Toast("未找到可更新的本地工作流文件，请点击「备份并更新」重建")
+				c.Toast("未找到可更新的本地工作流文件，请点击「备份并更新同步」重建")
 			}
 		})
 	}()

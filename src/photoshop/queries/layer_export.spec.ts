@@ -101,6 +101,48 @@ describe("reference layer export document isolation (1.2)", () => {
     );
   });
 
+  it("retries direct raster export without componentSize on 16-bit -32005 before falling back to Quick Export", async () => {
+    const dispose = vi.fn(async () => undefined);
+    const rgba16 = new Uint16Array(8 * 6 * 4).fill(65535);
+    const getData = vi.fn(async () => rgba16);
+    mocks.batchPlay.mockResolvedValueOnce([{ layerKind: 1 }]);
+    mocks.imaging.getPixels = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("getPixels (-32005)"))
+      .mockResolvedValueOnce({
+        imageData: {
+          width: 8,
+          height: 6,
+          components: 4,
+          getData,
+          dispose,
+        },
+      });
+
+    const result = await quickExportLayersToPngBase64([5], {
+      documentId: 1,
+      width: 1000,
+      height: 1000,
+    });
+
+    expect(result[0]).toMatch(/^data:image\/png;base64,/);
+    expect(mocks.imaging.getPixels).toHaveBeenCalledTimes(2);
+    expect(mocks.imaging.getPixels.mock.calls[0][0]).toMatchObject({
+      componentSize: 8,
+    });
+    expect(mocks.imaging.getPixels.mock.calls[1][0]).not.toHaveProperty(
+      "componentSize",
+    );
+    expect(getData).toHaveBeenCalledWith({ chunky: true, fullRange: true });
+    expect(dispose).toHaveBeenCalledOnce();
+    expect(mocks.batchPlay).not.toHaveBeenCalledWith(
+      expect.arrayContaining([
+        expect.objectContaining({ _obj: "exportSelectionAsFileTypePressed" }),
+      ]),
+      expect.anything(),
+    );
+  });
+
   it("falls back to Quick Export for masked or smart-object layers so masks and effects stay WYSIWYG", async () => {
     mocks.imaging.getPixels = vi.fn();
     mocks.batchPlay

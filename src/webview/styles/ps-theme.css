@@ -2750,6 +2750,16 @@ body,
   background: var(--ps-surface-hover);
 }
 
+.ps-accordion-hd:focus-visible {
+  outline: 1px solid var(--ps-accent);
+  outline-offset: -1px;
+}
+
+.ps-settings-search-strip + .ps-model-subgroup > .ps-accordion-hd {
+  margin-top: 4px;
+  border-top: 1px solid var(--ps-border);
+}
+
 .ps-accordion-hd-left {
   display: inline-flex;
   align-items: center;

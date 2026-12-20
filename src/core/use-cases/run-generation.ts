@@ -6,11 +6,14 @@ import type {
 import type { GenerationCheckpoint } from "../types/generation-checkpoint";
 import type { ToolTaskResult } from "../types/tool-task-result";
 import type { EraseRevealMask } from "../../tools/erase/geometry";
+import * as selectionQueries from "../../photoshop/queries/selection";
 import {
   getSelectionBounds,
   getSelectionCapture,
   getDocumentSize,
   type SelectionBounds,
+  type SelectionMask,
+  type SelectionSnapshot,
 } from "../../photoshop/queries/selection";
 import { captureFullCanvasReference } from "../../photoshop/queries/full-canvas-reference";
 import {
@@ -85,6 +88,7 @@ export interface RunGenerationInput {
     reference: RegistrationFrame | null,
     eraseMask?: EraseRevealMask | null,
   ) => void;
+  onSelectionSnapshot?: (snapshot: SelectionSnapshot) => void;
   onPending?: (checkpoint: GenerationCheckpoint) => Promise<void>;
   onToolResult?: (result: ToolTaskResult) => void;
   model: Model;
@@ -124,6 +128,53 @@ export interface GenerationResult {
   registrationReference: RegistrationFrame | null;
   comfyToolResult?: ComfyToolTaskResult;
   revealMask?: EraseRevealMask | null;
+  selectionSnapshot?: SelectionSnapshot;
+}
+
+function emitSelectionSnapshot(
+  input: RunGenerationInput,
+  snapshot: SelectionSnapshot,
+): void {
+  if (input.onSelectionSnapshot) {
+    input.onSelectionSnapshot(snapshot);
+    return;
+  }
+  const attached = (
+    input.onPrepared as
+      | (RunGenerationInput["onPrepared"] & {
+          onSelectionSnapshot?: (s: SelectionSnapshot) => void;
+        })
+      | undefined
+  )?.onSelectionSnapshot;
+  attached?.(snapshot);
+}
+
+async function tryCaptureSelectionMaskSnapshot(
+  bounds: SelectionBounds,
+  documentId?: number,
+  expectedSize?: { width: number; height: number },
+): Promise<SelectionMask | null> {
+  let fn: typeof selectionQueries.captureSelectionMaskSnapshot | undefined;
+  try {
+    fn = selectionQueries.captureSelectionMaskSnapshot;
+  } catch {
+    return null;
+  }
+  if (typeof fn !== "function") return null;
+  return fn(bounds, documentId, expectedSize).catch(() => null);
+}
+
+function trySelectionMaskFromGrayscaleMask(
+  source: Parameters<typeof selectionQueries.selectionMaskFromGrayscaleMask>[0],
+  requestedBounds?: SelectionBounds,
+): SelectionMask | null {
+  let fn: typeof selectionQueries.selectionMaskFromGrayscaleMask | undefined;
+  try {
+    fn = selectionQueries.selectionMaskFromGrayscaleMask;
+  } catch {
+    return null;
+  }
+  return typeof fn === "function" ? fn(source, requestedBounds) : null;
 }
 
 /**
@@ -265,6 +316,22 @@ export async function runGeneration(
       : getSelectionBounds(targetDocumentId);
   let bounds = await readBounds();
   const hasUserSelection = bounds !== null;
+  // Capture the original user selection mask/bounds BEFORE snapRatio modifies the selection.
+  const originalSelectionBounds =
+    hasUserSelection && bounds ? { ...bounds } : null;
+  const selectionMask: SelectionMask | null =
+    hasUserSelection && bounds
+      ? await tryCaptureSelectionMaskSnapshot(
+          bounds,
+          targetDocumentId,
+          targetDocumentSize,
+        )
+      : null;
+  const selectionSnapshot: SelectionSnapshot = {
+    hadUserSelection: hasUserSelection,
+    originalSelectionBounds,
+    selectionMask,
+  };
   const scopeInfo = await (
     hasUserSelection
       ? resolveScopeBoundsForSelection(targetDocumentId, bounds)
@@ -614,6 +681,7 @@ export async function runGeneration(
       ? `${registrationReference.width}x${registrationReference.height}`
       : null,
   });
+  emitSelectionSnapshot(input, selectionSnapshot);
   input.onPrepared?.(bounds, registrationReference);
   const resultUrls = await sdkBridge.generate({
     legacyModelId: model.id,
@@ -627,7 +695,13 @@ export async function runGeneration(
     throw new Error(t("error_no_images"));
   }
 
-  return { resultUrls, bounds, prompt, registrationReference };
+  return {
+    resultUrls,
+    bounds,
+    prompt,
+    registrationReference,
+    selectionSnapshot,
+  };
 }
 
 export { resolveEffectiveComfySizeConstraint };
@@ -691,6 +765,9 @@ async function runComfyUiGeneration(
   let cropPlan: CropStitchPlan;
   let registrationReference: RegistrationFrame | null = null;
   let revealMask: EraseRevealMask | null = null;
+  let hadUserSelection = false;
+  let originalSelectionBounds: SelectionBounds | null = null;
+  let selectionMask: SelectionMask | null = null;
   let sourceMedia: ComfyUploadMedia | undefined;
   let maskMedia: ComfyUploadMedia | undefined;
 
@@ -747,6 +824,17 @@ async function runComfyUiGeneration(
       ? null
       : capture.registrationReference;
     revealMask = capture.cropPlan.revealMask ?? null;
+    hadUserSelection = Boolean(capture.cropPlan.revealMask);
+    originalSelectionBounds = hadUserSelection
+      ? { ...capture.cropPlan.selectionBounds }
+      : null;
+    selectionMask =
+      hadUserSelection && capture.cropPlan.revealMask
+        ? trySelectionMaskFromGrayscaleMask(
+            capture.cropPlan.revealMask,
+            capture.cropPlan.selectionBounds,
+          )
+        : null;
     sourceMedia = {
       kind: "raw",
       pixels: capture.image.data,
@@ -769,6 +857,15 @@ async function runComfyUiGeneration(
     const selectionBounds = targetDocumentSize
       ? await getSelectionBounds(targetDocumentId, targetDocumentSize)
       : await getSelectionBounds(targetDocumentId);
+    hadUserSelection = selectionBounds !== null;
+    originalSelectionBounds = selectionBounds ? { ...selectionBounds } : null;
+    selectionMask = selectionBounds
+      ? await tryCaptureSelectionMaskSnapshot(
+          selectionBounds,
+          targetDocumentId,
+          targetDocumentSize,
+        )
+      : null;
     const docSize = getDocumentSize(targetDocumentId) ?? targetDocumentSize;
     if (!docSize) {
       throw new Error(
@@ -935,6 +1032,12 @@ async function runComfyUiGeneration(
       ? `${registrationReference.width}x${registrationReference.height}`
       : null,
   });
+  const selectionSnapshot: SelectionSnapshot = {
+    hadUserSelection,
+    originalSelectionBounds,
+    selectionMask,
+  };
+  emitSelectionSnapshot(input, selectionSnapshot);
   input.onPrepared?.(bounds, registrationReference, revealMask);
 
   const { revealMask: _omitReveal, ...serializableCropPlan } = cropPlan;
@@ -1010,5 +1113,6 @@ async function runComfyUiGeneration(
     registrationReference,
     comfyToolResult,
     revealMask,
+    selectionSnapshot,
   };
 }

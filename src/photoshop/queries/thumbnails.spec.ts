@@ -99,20 +99,19 @@ describe("captureActiveCanvasThumbnail", () => {
     expect(dispose).toHaveBeenCalledOnce();
   });
 
-  it("falls back to native 16-bit read when 8-bit getPixels rejects with -32005", async () => {
+  it("falls back to scaled native 16-bit read (direct_target_native_depth) when 8-bit getPixels rejects with -32005", async () => {
     mocks.doc.width = 200;
     mocks.doc.height = 100;
     const dispose = vi.fn(async () => undefined);
-    const raw16 = new Uint16Array(200 * 100 * 3).fill(32768);
+    const raw16 = new Uint16Array(160 * 80 * 3).fill(32768);
     const getData = vi.fn(async () => raw16);
 
     mocks.getPixels
       .mockRejectedValueOnce(new Error("getPixels error -32005"))
-      .mockRejectedValueOnce(new Error("getPixels error -32005"))
       .mockResolvedValueOnce({
         imageData: {
-          width: 200,
-          height: 100,
+          width: 160,
+          height: 80,
           components: 3,
           getData,
           dispose,
@@ -129,13 +128,13 @@ describe("captureActiveCanvasThumbnail", () => {
       width: 160,
       height: 80,
     });
-    expect(mocks.getPixels).toHaveBeenCalledTimes(3);
-    const thirdCall = mocks.getPixels.mock.calls[2][0] as Record<
+    expect(mocks.getPixels).toHaveBeenCalledTimes(2);
+    const secondCall = mocks.getPixels.mock.calls[1][0] as Record<
       string,
       unknown
     >;
-    expect(thirdCall.componentSize).toBeUndefined();
-    expect(thirdCall.targetSize).toBeUndefined();
+    expect(secondCall.componentSize).toBeUndefined();
+    expect(secondCall.targetSize).toEqual({ width: 160, height: 80 });
     expect(getData).toHaveBeenCalledWith({ chunky: true, fullRange: true });
     expect(dispose).toHaveBeenCalledOnce();
   });

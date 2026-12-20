@@ -106,6 +106,7 @@ import {
   selectPersistableTaskHistory,
 } from "./task-persistence";
 import { useHistoryHealth } from "./history-health";
+import { encodePng, uint8ArrayToDataUrl } from "../infrastructure/comfyui/png-encoder";
 
 function makeTask(taskId: string, patch: Partial<Task> = {}): Task {
   return {
@@ -974,6 +975,91 @@ describe("task history persistence", () => {
       "https://result.example/mislabeled.png",
     ]);
     warnSpy.mockRestore();
+
+    await clearPersistedTaskHistory();
+  });
+
+  it("persists selectionMask and referenceImages as independent .bin assets without leaking base64 into history.json, lazily hydrates them, and cleans them up on GC", async () => {
+    const refPngBytes = encodePng(
+      new Uint8Array([255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 0]),
+      2,
+      2,
+      3,
+    );
+    const refDataUrl = uint8ArrayToDataUrl(refPngBytes, "image/png");
+    const selMaskData = new Uint8Array([0, 64, 192, 255]);
+    const selBounds = {
+      left: 10,
+      top: 20,
+      right: 12,
+      bottom: 22,
+      width: 2,
+      height: 2,
+    };
+
+    const task = makeTask("restore-assets-task", {
+      registrationReference: null,
+      hadUserSelection: true,
+      originalSelectionBounds: selBounds,
+      includeFullCanvasRef: true,
+      followSelection: false,
+      selectionMask: {
+        width: 2,
+        height: 2,
+        bounds: selBounds,
+        data: selMaskData,
+      },
+      referenceImages: [
+        {
+          url: refDataUrl,
+          name: "Layer Ref",
+          layerId: 12,
+          artboardId: 3,
+          artboardDocumentId: 1,
+        },
+      ],
+    });
+
+    await persistTaskHistoryImmediately({ [task.taskId]: task });
+
+    const folder = (await dataFolder.getEntry(
+      HISTORY_FOLDER_NAME,
+    )) as MemoryFolder;
+    const indexFile = (await folder.getEntry("history.json")) as MemoryFile;
+    const indexText = String(indexFile.content);
+    // Must never embed base64 reference data inside history.json
+    expect(indexText).not.toContain("data:image/png;base64");
+    expect(folder.entries.has("restore-assets-task_sel_mask.bin")).toBe(true);
+    expect(folder.entries.has("restore-assets-task_ref_0.bin")).toBe(true);
+
+    // Lazy startup restore keeps heavy selectionMask & referenceImages deferred
+    const lazyRestored = await loadPersistedTaskHistory({ lazyAssets: true });
+    expect(lazyRestored[task.taskId].hadUserSelection).toBe(true);
+    expect(lazyRestored[task.taskId].includeFullCanvasRef).toBe(true);
+    expect(lazyRestored[task.taskId].followSelection).toBe(false);
+    expect(lazyRestored[task.taskId].originalSelectionBounds).toEqual(selBounds);
+    expect(lazyRestored[task.taskId].selectionMask).toBeNull();
+    expect(lazyRestored[task.taskId].referenceImages).toBeUndefined();
+
+    // Deferred hydration restores exact selectionMask bytes and referenceImages metadata
+    const hydrated = await loadDeferredHistoryAssets(task.taskId);
+    expect(hydrated.selectionMask?.data).toEqual(selMaskData);
+    expect(hydrated.selectionMask?.bounds).toEqual(selBounds);
+    expect(hydrated.referenceImages).toEqual([
+      {
+        url: "blob:restored-result",
+        name: "Layer Ref",
+        layerId: 12,
+        artboardId: 3,
+        artboardDocumentId: 1,
+      },
+    ]);
+
+    // Clearing the task triggers GC after backup rotation, removing both .bin assets
+    await persistTaskHistoryImmediately({});
+    await persistTaskHistoryImmediately({});
+    expect(folder.entries.has("restore-assets-task_sel_mask.bin")).toBe(false);
+    expect(folder.entries.has("restore-assets-task_ref_0.bin")).toBe(false);
 
     await clearPersistedTaskHistory();
   });

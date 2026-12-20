@@ -52,6 +52,7 @@ import {
   projectRevealMaskToCrop,
   STANDARD_SRGB_PROFILE,
 } from "./comfy-capture";
+import { clearLayerPixelStrategyCache } from "./imaging-capture";
 
 function makeImageData(
   width: number,
@@ -418,12 +419,12 @@ describe("captureComfyCanvasAndMask", () => {
     );
     expect(failingSel.dispose).toHaveBeenCalledOnce();
 
-    // 2. getPixels getData failure
+    // 2. getPixels getData failure across all fallback tiers
     mocks.batchPlay.mockResolvedValueOnce([{}]);
     const failingPx = makeImageData(64, 64, 4, async () => {
       throw new Error("pixels getData boom");
     });
-    mocks.getPixels.mockResolvedValueOnce({
+    mocks.getPixels.mockResolvedValue({
       imageData: failingPx.imageData,
       sourceBounds: { left: 0, top: 0, right: 1000, bottom: 800 },
       level: 0,
@@ -432,7 +433,148 @@ describe("captureComfyCanvasAndMask", () => {
     await expect(captureComfyCanvasAndMask({ documentId: 10 })).rejects.toThrow(
       "pixels getData boom",
     );
-    expect(failingPx.dispose).toHaveBeenCalledOnce();
+    expect(failingPx.dispose).toHaveBeenCalledTimes(
+      mocks.getPixels.mock.calls.length,
+    );
+  });
+
+  it("omits targetSize when 32px rounding upscales or matches 1:1 and falls back to native 16-bit depth on -32005", async () => {
+    // 1000x800 rounded to multipleOf=32 -> 992x800 or 1024x800 (1008x800 for multipleOf=16):
+    // upscaled width must NEVER pass targetSize to imaging.getPixels.
+    mocks.doc.width = 1008;
+    mocks.doc.height = 800;
+    mocks.batchPlay.mockResolvedValueOnce([{}]);
+
+    const pixels16 = new Uint16Array(1008 * 800 * 3);
+    for (let i = 0; i < 1008 * 800; i += 1) {
+      pixels16[i * 3] = 65535;
+      pixels16[i * 3 + 1] = 32768;
+      pixels16[i * 3 + 2] = 0;
+    }
+    const dispose = vi.fn(async () => undefined);
+    const getData = vi.fn(async () => pixels16);
+    mocks.getPixels
+      .mockRejectedValueOnce(new Error("getPixels failed (-32005)"))
+      .mockResolvedValueOnce({
+        imageData: {
+          width: 1008,
+          height: 800,
+          components: 3,
+          getData,
+          dispose,
+        },
+        sourceBounds: { left: 0, top: 0, right: 1008, bottom: 800 },
+        level: 0,
+      });
+
+    const result = await captureComfyCanvasAndMask({
+      documentId: 10,
+      sizeConstraint: { multipleOf: 32 },
+    });
+
+    expect(result.image.width).toBe(1024);
+    expect(result.image.height).toBe(800);
+    expect(mocks.getPixels).toHaveBeenCalledTimes(2);
+    expect(mocks.getPixels.mock.calls[0][0]).not.toHaveProperty("targetSize");
+    expect(mocks.getPixels.mock.calls[0][0]).toMatchObject({ componentSize: 8 });
+    expect(mocks.getPixels.mock.calls[1][0]).not.toHaveProperty("targetSize");
+    expect(mocks.getPixels.mock.calls[1][0]).not.toHaveProperty("componentSize");
+    expect(getData).toHaveBeenCalledWith({ chunky: true, fullRange: true });
+    expect(Array.from(result.image.data.subarray(0, 3))).toEqual([255, 128, 0]);
+    expect(dispose).toHaveBeenCalledOnce();
+  });
+
+  it("uses direct_target_native_depth first when downscaling 24MP+ 16-bit documents fails on componentSize: 8", async () => {
+    mocks.doc.width = 6000;
+    mocks.doc.height = 4000;
+    mocks.batchPlay.mockResolvedValueOnce([{}]);
+
+    const scaled16 = new Uint16Array(64 * 48 * 3);
+    for (let i = 0; i < 64 * 48; i += 1) {
+      scaled16[i * 3] = 65535;
+      scaled16[i * 3 + 1] = 0;
+      scaled16[i * 3 + 2] = 32768;
+    }
+    const dispose = vi.fn(async () => undefined);
+    mocks.getPixels
+      .mockRejectedValueOnce(new Error("getPixels failed (-32005)"))
+      .mockResolvedValueOnce({
+        imageData: {
+          width: 64,
+          height: 48,
+          components: 3,
+          getData: vi.fn(async () => scaled16),
+          dispose,
+        },
+        sourceBounds: { left: 0, top: 0, right: 6000, bottom: 4000 },
+        level: 0,
+      });
+
+    const result = await captureComfyCanvasAndMask({
+      documentId: 10,
+      sizeConstraint: { multipleOf: 16, maxSide: 64 },
+    });
+
+    expect(mocks.getPixels).toHaveBeenCalledTimes(2);
+    expect(mocks.getPixels.mock.calls[0][0]).toMatchObject({
+      targetSize: { width: 64, height: 48 },
+      componentSize: 8,
+    });
+    expect(mocks.getPixels.mock.calls[1][0]).toMatchObject({
+      targetSize: { width: 64, height: 48 },
+    });
+    expect(mocks.getPixels.mock.calls[1][0]).not.toHaveProperty("componentSize");
+    expect(Array.from(result.image.data.subarray(0, 3))).toEqual([255, 0, 128]);
+    expect(dispose).toHaveBeenCalledOnce();
+  });
+
+  it("retries getSelection without targetSize and downsamples in JS when scaled selection read fails", async () => {
+    mocks.doc.width = 4000;
+    mocks.doc.height = 3000;
+    mocks.batchPlay.mockResolvedValueOnce([
+      {
+        selection: {
+          left: { _value: 0 },
+          top: { _value: 0 },
+          right: { _value: 4000 },
+          bottom: { _value: 3000 },
+        },
+      },
+    ]);
+
+    // Simulate oversized (> 4MP) selection whose scaled getSelection throws -32005;
+    // unscaled retry returns a compact buffer (e.g. 2048x2049 > 4MP -> JS downsampled).
+    const unscaledW = 2048;
+    const unscaledH = 2049;
+    const selPixels = new Uint8Array(unscaledW * unscaledH).fill(255);
+    const selObj = makeImageData(unscaledW, unscaledH, 1, selPixels);
+    mocks.getSelection
+      .mockRejectedValueOnce(new Error("getSelection (-32005)"))
+      .mockResolvedValueOnce({
+        imageData: selObj.imageData,
+        sourceBounds: { left: 0, top: 0, right: 4000, bottom: 3000 },
+      });
+
+    const pxObj = makeImageData(64, 48, 3, new Uint8Array(64 * 48 * 3).fill(90));
+    mocks.getPixels.mockResolvedValueOnce({
+      imageData: pxObj.imageData,
+      sourceBounds: { left: 0, top: 0, right: 4000, bottom: 3000 },
+      level: 0,
+    });
+
+    const result = await captureComfyCanvasAndMask({
+      documentId: 10,
+      sizeConstraint: { multipleOf: 16, maxSide: 64 },
+      captureMask: true,
+    });
+
+    expect(mocks.getSelection).toHaveBeenCalledTimes(2);
+    expect(mocks.getSelection.mock.calls[0][0]).toHaveProperty("targetSize");
+    expect(mocks.getSelection.mock.calls[1][0]).not.toHaveProperty("targetSize");
+    expect(selObj.dispose).toHaveBeenCalledOnce();
+    const maskMeta = result.cropPlan.revealMask!;
+    expect(maskMeta.width * maskMeta.height).toBeLessThanOrEqual(4_194_304);
+    expect(result.mask!.data.every((v) => v === 255)).toBe(true);
   });
 
   it("fails closed when target document dimensions changed", async () => {
@@ -449,6 +591,7 @@ describe("captureComfyCanvasAndMask", () => {
 describe("captureComfyLayer", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    clearLayerPixelStrategyCache();
     mocks.doc.width = 1000;
     mocks.doc.height = 800;
     mocks.appMock.documents = [mocks.doc];
@@ -539,23 +682,24 @@ describe("captureComfyLayer", () => {
     const fallbackPixels = new Uint8Array(16 * 16 * 4).fill(99);
     const fallbackObj = makeImageData(16, 16, 4, fallbackPixels);
 
-    mocks.getPixels
-      .mockRejectedValueOnce(new Error("Layer is a group"))
-      .mockImplementationOnce(async () => {
-        capturedVisibilitySnapshot = {
-          parent: parentGroup.visible,
-          target: targetGroup.visible,
-          childVisible: childVisible.visible,
-          childHidden: childHidden.visible,
-          sibling: parentGroup.layers[1].visible,
-          bg: bgLayer.visible,
-        };
-        return {
-          imageData: fallbackObj.imageData,
-          sourceBounds: { left: 0, top: 0, right: 16, bottom: 16 },
-          level: 0,
-        };
-      });
+    mocks.getPixels.mockImplementation(async (opts: Record<string, unknown>) => {
+      if ("layerID" in opts) {
+        throw new Error("Layer is a group");
+      }
+      capturedVisibilitySnapshot = {
+        parent: parentGroup.visible,
+        target: targetGroup.visible,
+        childVisible: childVisible.visible,
+        childHidden: childHidden.visible,
+        sibling: parentGroup.layers[1].visible,
+        bg: bgLayer.visible,
+      };
+      return {
+        imageData: fallbackObj.imageData,
+        sourceBounds: { left: 0, top: 0, right: 16, bottom: 16 },
+        level: 0,
+      };
+    });
 
     const result = await captureComfyLayer({
       documentId: 10,
@@ -580,6 +724,11 @@ describe("captureComfyLayer", () => {
       sibling: false,
       bg: false,
     });
+    // Visibility strictly restored even before history resume
+    expect(parentGroup.visible).toBe(false);
+    expect(targetGroup.visible).toBe(false);
+    expect(parentGroup.layers[1].visible).toBe(true);
+    expect(bgLayer.visible).toBe(true);
     expect(fallbackObj.dispose).toHaveBeenCalledOnce();
     expect(mocks.history.suspendHistory).toHaveBeenCalledOnce();
     expect(mocks.history.resumeHistory).toHaveBeenCalledWith(77, false);
@@ -593,13 +742,16 @@ describe("captureComfyLayer", () => {
       throw new Error("fallback getData failed");
     });
 
-    mocks.getPixels
-      .mockRejectedValueOnce(new Error("unsupported direct read"))
-      .mockResolvedValueOnce({
+    mocks.getPixels.mockImplementation(async (opts: Record<string, unknown>) => {
+      if ("layerID" in opts) {
+        throw new Error("unsupported direct read");
+      }
+      return {
         imageData: failingFallback.imageData,
         sourceBounds: { left: 0, top: 0, right: 16, bottom: 16 },
         level: 0,
-      });
+      };
+    });
 
     await expect(
       captureComfyLayer({
@@ -617,7 +769,7 @@ describe("captureComfyLayer", () => {
       }),
     ).rejects.toThrow("fallback getData failed");
 
-    expect(failingFallback.dispose).toHaveBeenCalledOnce();
+    expect(failingFallback.dispose).toHaveBeenCalled();
     expect(mocks.history.resumeHistory).toHaveBeenCalledWith(77, false);
   });
 });

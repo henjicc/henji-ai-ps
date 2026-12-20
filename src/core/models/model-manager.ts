@@ -253,6 +253,10 @@ class ModelManagerClass {
     return this.getHiddenModelIds().includes(id);
   }
 
+  isModelDefaultHidden(id: string): boolean {
+    return ModelManagerClass.DEFAULT_HIDDEN_MODEL_IDS.has(id);
+  }
+
   /** Toggle visibility; returns false if it would hide every model. */
   toggleModelVisibility(id: string): boolean {
     const hidden = this.getHiddenModelIds();
@@ -270,12 +274,21 @@ class ModelManagerClass {
     return true;
   }
 
-  /** Batch show/hide every registered model belonging to a specific provider. */
-  setProviderModelsVisibility(providerId: string, visible: boolean): boolean {
+  /** Batch show/hide registered models of a provider (optionally scoped to `modelIds`). */
+  setProviderModelsVisibility(
+    providerId: string,
+    visible: boolean,
+    modelIds?: readonly string[],
+  ): boolean {
     const pid = providerId.trim().toLowerCase();
     const all = this.getAllRegisteredModels();
+    const scopedIds = modelIds !== undefined ? new Set(modelIds) : null;
     const targetIds = all
-      .filter((model) => (model.providerId || model.provider).toLowerCase() === pid)
+      .filter(
+        (model) =>
+          (model.providerId || model.provider).toLowerCase() === pid &&
+          (scopedIds === null || scopedIds.has(model.id)),
+      )
       .map((model) => model.id);
     if (targetIds.length === 0) return false;
 

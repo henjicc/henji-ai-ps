@@ -6,8 +6,8 @@ import {
   type DocumentTargetSnapshot,
 } from "./document-identity";
 import {
-  copyTypedPixelData,
   DocumentIdentityError,
+  readCompositePixelsResilient,
   restoreRgbToWhiteCanvas,
   STANDARD_SRGB_PROFILE,
   type RawImagingPixelRead,
@@ -92,48 +92,12 @@ async function captureDocumentCompositeViaImaging(
         throw new DocumentIdentityError(err);
       }
 
-      // Only pass targetSize when downscaling; upscaling tiny canvases is handled
-      // cleanly in restoreRgbToWhiteCanvas so Photoshop doesn't reject targetSize > source.
-      const isDownscaling =
-        inputWidth < captureBounds.width || inputHeight < captureBounds.height;
-      const result = await imaging.getPixels({
-        documentID: documentId,
-        sourceBounds: {
-          left: captureBounds.left,
-          top: captureBounds.top,
-          right: captureBounds.right,
-          bottom: captureBounds.bottom,
-        },
-        ...(isDownscaling
-          ? { targetSize: { width: inputWidth, height: inputHeight } }
-          : {}),
-        colorSpace: "RGB",
-        colorProfile: STANDARD_SRGB_PROFILE,
-        componentSize: 8,
-        applyAlpha: true,
-      });
-
-      const imageData = result?.imageData;
-      if (!imageData) return;
-      try {
-        if (imageData.width <= 0 || imageData.height <= 0) return;
-        const raw = await imageData.getData({ chunky: true, fullRange: true });
-        pixelRead = {
-          width: imageData.width,
-          height: imageData.height,
-          components: imageData.components,
-          data: copyTypedPixelData(raw),
-          sourceBounds: result.sourceBounds ?? {
-            left: captureBounds.left,
-            top: captureBounds.top,
-            right: captureBounds.right,
-            bottom: captureBounds.bottom,
-          },
-          level: result.level ?? 0,
-        };
-      } finally {
-        await imageData.dispose?.();
-      }
+      pixelRead = await readCompositePixelsResilient(
+        documentId,
+        captureBounds,
+        { width: inputWidth, height: inputHeight },
+        { applyAlpha: true, diagnosticTarget: "document-composite" },
+      );
     },
     { commandName: "Capture Document Composite" },
   );

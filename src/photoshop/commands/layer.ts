@@ -330,6 +330,24 @@ async function activateBrushWithWhiteForeground(): Promise<void> {
   }
 }
 
+async function deselectSelectionInModal(): Promise<void> {
+  try {
+    await action.batchPlay(
+      [
+        {
+          _obj: "set",
+          _target: [{ _ref: "channel", _property: "selection" }],
+          to: { _enum: "ordinal", _value: "none" },
+          _isCommand: true,
+        },
+      ],
+      { synchronousExecution: true },
+    );
+  } catch {
+    // Best-effort marching-ants cleanup; never fail a completed placement.
+  }
+}
+
 async function applyHiddenMask(): Promise<void> {
   const results = await action.batchPlay(
     [
@@ -348,6 +366,7 @@ async function applyHiddenMask(): Promise<void> {
     fallbackMessage: "Failed to apply hidden mask",
   });
 
+  await deselectSelectionInModal();
   await activateBrushWithWhiteForeground();
 }
 
@@ -749,6 +768,7 @@ async function executeImagePlacement(
             );
           }
 
+          let selectionCleared = false;
           if (
             revealFromLayerId != null ||
             revealMask != null ||
@@ -764,12 +784,14 @@ async function executeImagePlacement(
                 sourceLayer,
                 featherRadius,
               );
+              selectionCleared = true;
             } else if (revealMask != null) {
               await applyRevealMaskFromData(
                 currentDoc,
                 revealMask,
                 featherRadius,
               );
+              selectionCleared = true;
             } else {
               throw new Error("Erase reveal mask is missing or corrupted");
             }
@@ -778,13 +800,21 @@ async function executeImagePlacement(
             // Smart Objects so soft alpha edges are never double-multiplied or eroded.
             if (!media.hasMeaningfulAlpha && !media.isVector) {
               await applySelectionMask(featherRadius);
+              selectionCleared = true;
             }
           } else if (maskMode === "hidden") {
             await applyHiddenMask();
+            selectionCleared = true;
           }
 
           if (finalizeBeforeCommit) {
             await finalizeBeforeCommit(createdLayerId);
+          }
+
+          // Clear marching ants consistently after current-canvas placement
+          // (covering auto, hidden, none, alpha/vector skips, and finalized edits).
+          if (!selectionCleared || finalizeBeforeCommit) {
+            await deselectSelectionInModal();
           }
 
           const layersBeforeDelete =
@@ -969,6 +999,20 @@ export function layerExists(
     findLayerById(doc.layers as unknown as readonly LayerNodeLike[], layerId) !=
     null
   );
+}
+
+/** Whether a layer with the given id exists in the (target) document and is currently visible. */
+export function isLayerVisible(
+  layerId: number,
+  targetDocumentId?: number,
+): boolean {
+  const doc = getDocumentById(targetDocumentId);
+  if (!doc || !layerId) return false;
+  const layer = findLayerById(
+    doc.layers as unknown as readonly LayerNodeLike[],
+    layerId,
+  );
+  return Boolean(layer && layer.visible !== false);
 }
 
 /** Apply cover/contain/exact placement after native-size registration

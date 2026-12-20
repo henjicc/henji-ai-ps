@@ -627,6 +627,10 @@ export function SettingsPanelView({
   );
   const [detailSubTab, setDetailSubTab] = useState<"image" | "llm">("image");
   const [detailModelSearch, setDetailModelSearch] = useState("");
+  const [expandedOtherModelsProviderId, setExpandedOtherModelsProviderId] =
+    useState<string | null>(null);
+  const [searchCollapsedOtherModels, setSearchCollapsedOtherModels] =
+    useState(false);
   const [collapsedGroups, setCollapsedGroups] = useState<
     Record<string, boolean>
   >({});
@@ -656,6 +660,15 @@ export function SettingsPanelView({
   const savedKeysRef = useRef<Record<string, string>>({});
   const keySeqRef = useRef<Record<string, number>>({});
   const isFirstNavRef = useRef(true);
+
+  useEffect(() => {
+    setExpandedOtherModelsProviderId(null);
+    setSearchCollapsedOtherModels(false);
+  }, [selectedProviderId]);
+
+  useEffect(() => {
+    setSearchCollapsedOtherModels(false);
+  }, [detailModelSearch]);
 
   useEffect(() => {
     if (!selectedProviderId || focusApiKeyNonce === 0) return;
@@ -981,8 +994,14 @@ export function SettingsPanelView({
   const handleBatchImageModels = async (
     providerId: string,
     visible: boolean,
+    modelIds: string[],
   ) => {
-    await rpc("models.setProviderModelsVisibility", { providerId, visible });
+    if (modelIds.length === 0) return;
+    await rpc("models.setProviderModelsVisibility", {
+      providerId,
+      visible,
+      modelIds,
+    });
     await loadUnifiedState();
   };
 
@@ -1306,12 +1325,43 @@ export function SettingsPanelView({
         m.name.toLowerCase().includes(modelQuery) ||
         m.id.toLowerCase().includes(modelQuery),
     );
+    const hasPrimaryInProvider = selectedProvider.imageModels.some(
+      (m) => !m.defaultHidden,
+    );
+    const primaryImageModels = hasPrimaryInProvider
+      ? filteredImageModels.filter((m) => !m.defaultHidden)
+      : filteredImageModels;
+    const otherImageModels = hasPrimaryInProvider
+      ? filteredImageModels.filter((m) => Boolean(m.defaultHidden))
+      : [];
+    const hasModelSearch = modelQuery.length > 0;
+    const isOtherModelsOpen = hasModelSearch
+      ? !searchCollapsedOtherModels
+      : expandedOtherModelsProviderId === selectedProvider.id;
+    const enabledOtherImageCount = otherImageModels.filter(
+      (m) => !m.hidden,
+    ).length;
+    const visibleImageModels =
+      otherImageModels.length > 0 && isOtherModelsOpen
+        ? [...primaryImageModels, ...otherImageModels]
+        : primaryImageModels;
     const enabledImageCount = selectedProvider.imageModels.filter(
       (m) => !m.hidden,
     ).length;
-    const allImageVisible =
-      selectedProvider.imageModels.length > 0 &&
-      enabledImageCount === selectedProvider.imageModels.length;
+    const allVisibleImagesEnabled =
+      visibleImageModels.length > 0 &&
+      visibleImageModels.every((m) => !m.hidden);
+    const renderImageModelRow = (model: SerializedModelSummary) => (
+      <div className="ps-prop-model-row" key={model.id}>
+        <div className="ps-prop-model-main">
+          <span className="ps-prop-model-name">{model.name}</span>
+        </div>
+        <PsSwitch
+          checked={!model.hidden}
+          onChange={() => void handleToggleImageModel(model.id)}
+        />
+      </div>
+    );
 
     const mergedLlmModels: Array<{
       id: string;
@@ -1523,15 +1573,16 @@ export function SettingsPanelView({
                 <PsButton
                   variant="secondary"
                   size="sm"
-                  disabled={selectedProvider.imageModels.length === 0}
+                  disabled={visibleImageModels.length === 0}
                   onClick={() =>
                     void handleBatchImageModels(
                       selectedProvider.id,
-                      !allImageVisible,
+                      !allVisibleImagesEnabled,
+                      visibleImageModels.map((m) => m.id),
                     )
                   }
                 >
-                  {allImageVisible
+                  {allVisibleImagesEnabled
                     ? t("settings_btn_disable_all")
                     : t("settings_btn_enable_all")}
                 </PsButton>
@@ -1592,17 +1643,45 @@ export function SettingsPanelView({
               filteredImageModels.length === 0 ? (
                 <div className="ps-prop-empty">{t("settings_empty_models")}</div>
               ) : (
-                filteredImageModels.map((model) => (
-                  <div className="ps-prop-model-row" key={model.id}>
-                    <div className="ps-prop-model-main">
-                      <span className="ps-prop-model-name">{model.name}</span>
+                <>
+                  {primaryImageModels.map(renderImageModelRow)}
+                  {otherImageModels.length > 0 && (
+                    <div className="ps-model-subgroup">
+                      <button
+                        type="button"
+                        className="ps-accordion-hd"
+                        aria-expanded={isOtherModelsOpen}
+                        onClick={() => {
+                          if (hasModelSearch) {
+                            setSearchCollapsedOtherModels((prev) => !prev);
+                          } else {
+                            setExpandedOtherModelsProviderId((prev) =>
+                              prev === selectedProvider.id
+                                ? null
+                                : selectedProvider.id,
+                            );
+                          }
+                        }}
+                      >
+                        <span className="ps-accordion-hd-left">
+                          <span
+                            className={`ps-accordion-chevron${isOtherModelsOpen ? "" : " collapsed"}`}
+                          >
+                            <ChevronDown size={12} />
+                          </span>
+                          <span>{t("settings_group_other_models")}</span>
+                        </span>
+                        <span className="ps-accordion-count">
+                          {enabledOtherImageCount > 0
+                            ? `${enabledOtherImageCount}/${otherImageModels.length}`
+                            : otherImageModels.length}
+                        </span>
+                      </button>
+                      {isOtherModelsOpen &&
+                        otherImageModels.map(renderImageModelRow)}
                     </div>
-                    <PsSwitch
-                      checked={!model.hidden}
-                      onChange={() => void handleToggleImageModel(model.id)}
-                    />
-                  </div>
-                ))
+                  )}
+                </>
               )
             ) : filteredLlmModels.length === 0 ? (
               <div className="ps-prop-empty">

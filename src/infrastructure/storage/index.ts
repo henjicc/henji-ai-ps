@@ -12,6 +12,7 @@ import {
   type PromptOptimizationReasoningEffort,
 } from "../../core/prompt-optimization";
 import { sanitizeLogValue } from "../ai-sdk/logger";
+import { resolveProviderPortalUrl } from "../ai-sdk/provider-portal-url";
 
 // Runtime shapes for uxp.storage.{secureStorage,localStorage}. The bundled UXP
 // types model these on separate modules/globals, so we narrow via a cast while
@@ -81,7 +82,7 @@ const PROVIDERS: Record<string, ProviderConfig> = {
     name: "魔搭 (ModelScope)",
     labelKey: "label_modelscope",
     endpoint: "https://api-inference.modelscope.cn",
-    apiKeyUrl: "https://modelscope.cn/my/myaccesstoken",
+    apiKeyUrl: resolveProviderPortalUrl("modelscope"),
     defaultEnabled: false,
     userVisible: true,
   },
@@ -90,7 +91,7 @@ const PROVIDERS: Record<string, ProviderConfig> = {
     name: "KIE",
     labelKey: "label_kie",
     endpoint: "https://api.kie.ai",
-    apiKeyUrl: "https://kie.ai?ref=eef20ef0b0595cad227d45b29c635f6c",
+    apiKeyUrl: resolveProviderPortalUrl("kie"),
     defaultEnabled: true,
     userVisible: true,
   },
@@ -99,7 +100,7 @@ const PROVIDERS: Record<string, ProviderConfig> = {
     name: "Grsai",
     labelKey: "label_grsai",
     endpoint: "https://grsai.dakka.com.cn",
-    apiKeyUrl: "https://grsai.com/zh/dashboard/api-keys",
+    apiKeyUrl: resolveProviderPortalUrl("grsai"),
     defaultEnabled: true,
     userVisible: true,
   },
@@ -108,7 +109,7 @@ const PROVIDERS: Record<string, ProviderConfig> = {
     name: "fal",
     labelKey: "label_fal",
     endpoint: "https://fal.run",
-    apiKeyUrl: "https://fal.ai/dashboard/keys",
+    apiKeyUrl: resolveProviderPortalUrl("fal"),
     defaultEnabled: true,
     userVisible: true,
   },
@@ -117,7 +118,7 @@ const PROVIDERS: Record<string, ProviderConfig> = {
     name: "APIMart",
     labelKey: "label_apimart",
     endpoint: "https://api.apimart.ai",
-    apiKeyUrl: "https://apimart.ai/register?aff=cGPOZd",
+    apiKeyUrl: resolveProviderPortalUrl("apimart"),
     defaultEnabled: true,
     userVisible: true,
   },
@@ -126,7 +127,7 @@ const PROVIDERS: Record<string, ProviderConfig> = {
     name: "阿里云百炼",
     labelKey: "label_bailian",
     endpoint: "https://dashscope.aliyuncs.com",
-    apiKeyUrl: "https://bailian.console.aliyun.com/?apiKey=1#/api-key",
+    apiKeyUrl: resolveProviderPortalUrl("bailian"),
     defaultEnabled: true,
     userVisible: true,
   },
@@ -135,7 +136,7 @@ const PROVIDERS: Record<string, ProviderConfig> = {
     name: "火山引擎",
     labelKey: "label_volcengine",
     endpoint: "https://ark.cn-beijing.volces.com",
-    apiKeyUrl: "https://console.volcengine.com/ark/region:cn-beijing/apiKey",
+    apiKeyUrl: resolveProviderPortalUrl("volcengine"),
     defaultEnabled: true,
     userVisible: true,
   },

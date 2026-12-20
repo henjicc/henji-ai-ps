@@ -103,6 +103,7 @@ export function EditView({
   const queuedTimerRef = useRef<number | null>(null);
   const previewRequestSeqRef = useRef(0);
   const skipInitForModelRef = useRef<string | null>(null);
+  const skipDestResetForDocRef = useRef<number | null>(null);
   const refImagesRef = useRef(refImages);
   refImagesRef.current = refImages;
 
@@ -159,9 +160,36 @@ export function EditView({
     setPrompt(pendingApplyTask.prompt);
     setPromptSyncKey((k) => k + 1);
     setControls(pendingApplyTask.controls || {});
+    setOutputRatio(
+      pendingApplyTask.outputAspectRatio?.trim()
+        ? pendingApplyTask.outputAspectRatio.trim()
+        : EDIT_RATIO_SAME,
+    );
+    setDestOverride(pendingApplyTask.outputDestination ?? null);
+    if (
+      pendingApplyTask.targetDocumentId != null &&
+      pendingApplyTask.targetDocumentId !== snapshot.activeDocumentId
+    ) {
+      skipDestResetForDocRef.current = pendingApplyTask.targetDocumentId;
+    }
+    setIncludeFullCanvasRef(Boolean(pendingApplyTask.includeFullCanvasRef));
     if (pendingApplyTask.maskMode) setMaskMode(pendingApplyTask.maskMode);
     if (typeof pendingApplyTask.feather === "number") {
       setFeather(pendingApplyTask.feather);
+    }
+    if (Array.isArray(pendingApplyTask.referenceImages)) {
+      setRefImages(
+        pendingApplyTask.referenceImages.map((img) => ({
+          id: createRefImageId(),
+          url: img.url,
+          ...(img.name ? { name: img.name } : {}),
+          ...(img.layerId != null ? { layerId: img.layerId } : {}),
+          ...(img.artboardId != null ? { artboardId: img.artboardId } : {}),
+          ...(img.artboardDocumentId != null
+            ? { artboardDocumentId: img.artboardDocumentId }
+            : {}),
+        })),
+      );
     }
     clearPendingApplyTask(pendingApplyTask.seq);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -175,13 +203,19 @@ export function EditView({
   }, [defaultId, isSelectedAvailable, modelId]);
 
   useEffect(() => {
+    if (
+      skipDestResetForDocRef.current != null &&
+      skipDestResetForDocRef.current === snapshot.activeDocumentId
+    ) {
+      skipDestResetForDocRef.current = null;
+      return;
+    }
+    skipDestResetForDocRef.current = null;
     setDestOverride(null);
   }, [snapshot.activeDocumentId]);
 
   useEffect(() => {
     setPreflightBlock(null);
-    setOutputRatio(EDIT_RATIO_SAME);
-    setDestOverride(null);
     if (!modelId) {
       setUiState(null);
       return;
@@ -190,6 +224,8 @@ export function EditView({
       skipInitForModelRef.current = null;
       return;
     }
+    setOutputRatio(EDIT_RATIO_SAME);
+    setDestOverride(null);
     let cancelled = false;
     void rpc<EditControls>("models.initControls", { modelId, isEditMode: true })
       .then((initial) => {
@@ -531,12 +567,23 @@ export function EditView({
             } => slot !== null,
           )
       : [];
+    const referenceImageMeta = uiState?.refImagesEnabled
+      ? refImages.map((img) => ({
+          ...(img.name ? { name: img.name } : {}),
+          ...(img.layerId != null ? { layerId: img.layerId } : {}),
+          ...(img.artboardId != null ? { artboardId: img.artboardId } : {}),
+          ...(img.artboardDocumentId != null
+            ? { artboardDocumentId: img.artboardDocumentId }
+            : {}),
+        }))
+      : [];
     void rpc("edit.generate", {
       modelId,
       prompt,
       referenceImages: uiState?.refImagesEnabled
         ? refImages.map((img) => img.url)
         : [],
+      ...(referenceImageMeta.length > 0 ? { referenceImageMeta } : {}),
       ...(artboardRefs.length > 0 ? { artboardRefs } : {}),
       controls,
       maskMode,

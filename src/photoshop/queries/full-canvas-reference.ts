@@ -5,12 +5,12 @@ import {
 } from "./document-identity";
 import { clampBoundsToDocumentPixels } from "./artboards";
 import {
-  copyTypedPixelData,
   DocumentIdentityError,
+  readCompositePixelsResilient,
   restoreRgbToWhiteCanvas,
-  STANDARD_SRGB_PROFILE,
   type RawImagingPixelRead,
 } from "./imaging-capture";
+import { recordDiagnostic } from "../../infrastructure/diagnostics/ring-buffer";
 import type { SelectionBounds } from "./selection";
 import {
   drawSelectionHighlightBox,
@@ -135,41 +135,17 @@ export async function captureFullCanvasReference(
           effectiveMaxEdge,
         );
 
-        const result = await imaging.getPixels({
-          documentID: doc.id,
-          sourceBounds: {
-            left: captureRect.left,
-            top: captureRect.top,
-            right: captureRect.right,
-            bottom: captureRect.bottom,
-          },
+        const read = await readCompositePixelsResilient(
+          doc.id,
+          captureRect,
           targetSize,
-          colorSpace: "RGB",
-          colorProfile: STANDARD_SRGB_PROFILE,
-          componentSize: 8,
-          applyAlpha: true,
-        });
-
-        const imageData = result?.imageData;
-        if (!imageData) return;
-        try {
-          if (imageData.width <= 0 || imageData.height <= 0) return;
-          const raw = await imageData.getData({ chunky: true, fullRange: true });
-          setPixelRead({
-            width: imageData.width,
-            height: imageData.height,
-            components: imageData.components,
-            data: copyTypedPixelData(raw),
-            sourceBounds: result.sourceBounds ?? {
-              left: captureRect.left,
-              top: captureRect.top,
-              right: captureRect.right,
-              bottom: captureRect.bottom,
-            },
-            level: result.level ?? 0,
-          });
-        } finally {
-          await imageData.dispose?.();
+          {
+            applyAlpha: true,
+            diagnosticTarget: "full-canvas-reference",
+          },
+        );
+        if (read) {
+          setPixelRead(read);
         }
       },
       { commandName: "Capture Full Canvas Reference" },
@@ -178,6 +154,7 @@ export async function captureFullCanvasReference(
     if (error instanceof DocumentIdentityError) {
       throw new Error(error.message);
     }
+    recordDiagnostic("capture", "full_canvas_reference_failed", { error });
     console.warn("[full-canvas-ref] Failed to capture full canvas:", error);
     return null;
   }

@@ -5,6 +5,7 @@
 
 import * as host from "../host";
 import { recordDiagnostic } from "../../infrastructure/diagnostics/ring-buffer";
+import { clampToMaxPixels } from "../../shared/utils/size";
 
 export const STANDARD_SRGB_PROFILE = "sRGB IEC61966-2.1";
 export const MAX_UNSCALED_FALLBACK_PIXELS = 25_000_000;
@@ -30,8 +31,22 @@ export interface RawImagingPixelRead {
 
 export type CompositePixelReadStrategy =
   | "direct"
+  | "direct_target_native_depth"
   | "direct_no_target_size"
   | "direct_native_depth";
+
+export interface NormalizedSelectionPixelRead {
+  width: number;
+  height: number;
+  data: Uint8Array;
+  sourceBounds: { left: number; top: number; right: number; bottom: number };
+}
+
+export interface ResilientSelectionReadOptions {
+  maxPixels?: number;
+  maxUnscaledPixels?: number;
+  diagnosticTarget?: string;
+}
 
 export type LayerPixelReadStrategy =
   | CompositePixelReadStrategy
@@ -817,10 +832,174 @@ async function readSingleImagingPixels(
 }
 
 /**
+ * Bilinearly resample a single-channel 8-bit grayscale mask buffer.
+ */
+export function resampleGrayscaleBilinear(
+  src: Uint8Array,
+  srcWidth: number,
+  srcHeight: number,
+  dstWidth: number,
+  dstHeight: number,
+): Uint8Array {
+  if (srcWidth === dstWidth && srcHeight === dstHeight) {
+    return src;
+  }
+  const out = new Uint8Array(dstWidth * dstHeight);
+  if (srcWidth <= 0 || srcHeight <= 0 || dstWidth <= 0 || dstHeight <= 0) {
+    return out;
+  }
+  const maxSrcX = srcWidth - 1;
+  const maxSrcY = srcHeight - 1;
+  for (let y = 0; y < dstHeight; y += 1) {
+    const v = Math.max(
+      0,
+      Math.min(maxSrcY, ((y + 0.5) / dstHeight) * srcHeight - 0.5),
+    );
+    const y0 = Math.floor(v);
+    const y1 = Math.min(maxSrcY, y0 + 1);
+    const fy = v - y0;
+    const invFy = 1 - fy;
+    const row0 = y0 * srcWidth;
+    const row1 = y1 * srcWidth;
+    const dstRow = y * dstWidth;
+    for (let x = 0; x < dstWidth; x += 1) {
+      const u = Math.max(
+        0,
+        Math.min(maxSrcX, ((x + 0.5) / dstWidth) * srcWidth - 0.5),
+      );
+      const x0 = Math.floor(u);
+      const x1 = Math.min(maxSrcX, x0 + 1);
+      const fx = u - x0;
+      const top = src[row0 + x0] * (1 - fx) + src[row0 + x1] * fx;
+      const bot = src[row1 + x0] * (1 - fx) + src[row1 + x1] * fx;
+      out[dstRow + x] = Math.round(top * invFy + bot * fy);
+    }
+  }
+  return out;
+}
+
+function extractFirstGrayscaleChannel(
+  data: Uint8Array,
+  pixelCount: number,
+  components: number,
+): Uint8Array {
+  const step = Math.max(1, components);
+  if (step === 1 && data.length >= pixelCount) {
+    return data.length === pixelCount ? data : data.subarray(0, pixelCount);
+  }
+  const out = new Uint8Array(pixelCount);
+  for (let i = 0; i < pixelCount; i += 1) {
+    out[i] = data[i * step] ?? 0;
+  }
+  return out;
+}
+
+/**
+ * Read active selection pixels via `imaging.getSelection`, automatically
+ * retrying without `targetSize` (when selection area <= 25MP) and downsampling
+ * in JS if Photoshop rejects `targetSize` (e.g. -32005 on 16-bit documents).
+ */
+export async function readSelectionPixelsResilient(
+  documentId: number,
+  sourceBounds: { left: number; top: number; right: number; bottom: number },
+  targetSize?: { width: number; height: number } | null,
+  options: ResilientSelectionReadOptions = {},
+): Promise<NormalizedSelectionPixelRead | null> {
+  if (typeof host.imaging?.getSelection !== "function") return null;
+  const boundsWidth = Math.max(0, sourceBounds.right - sourceBounds.left);
+  const boundsHeight = Math.max(0, sourceBounds.bottom - sourceBounds.top);
+  const maxUnscaledPixels =
+    options.maxUnscaledPixels ?? MAX_UNSCALED_FALLBACK_PIXELS;
+  const downscale = isStrictlyDownscaling(
+    { width: boundsWidth, height: boundsHeight },
+    targetSize,
+  );
+  const canFallbackUnscaled =
+    downscale && boundsWidth * boundsHeight <= maxUnscaledPixels;
+
+  const readOnce = async (
+    useTargetSize: boolean,
+  ): Promise<NormalizedSelectionPixelRead | null> => {
+    const selectionResult = await host.imaging.getSelection({
+      documentID: documentId,
+      sourceBounds,
+      ...(useTargetSize && targetSize ? { targetSize } : {}),
+    });
+    try {
+      const imageData = selectionResult?.imageData;
+      if (!imageData || imageData.width <= 0 || imageData.height <= 0) {
+        return null;
+      }
+      const raw = await imageData.getData({ chunky: true, fullRange: true });
+      const normalized = normalizePixelBufferToUint8(raw);
+      if (!normalized) return null;
+      const pixelCount = imageData.width * imageData.height;
+      const data = extractFirstGrayscaleChannel(
+        normalized.data,
+        pixelCount,
+        imageData.components ?? 1,
+      );
+      return {
+        width: imageData.width,
+        height: imageData.height,
+        data,
+        sourceBounds: selectionResult.sourceBounds ?? sourceBounds,
+      };
+    } finally {
+      await selectionResult?.imageData?.dispose?.();
+    }
+  };
+
+  try {
+    return await readOnce(downscale);
+  } catch (primaryError) {
+    if (!canFallbackUnscaled) {
+      throw primaryError;
+    }
+    const fallback = await readOnce(false);
+    if (options.diagnosticTarget) {
+      recordDiagnostic("capture", "read_selection_fallback", {
+        target: options.diagnosticTarget,
+        strategy: "direct_no_target_size",
+        primaryError,
+      });
+    }
+    if (!fallback) return null;
+    if (
+      options.maxPixels &&
+      fallback.width * fallback.height > options.maxPixels
+    ) {
+      const clamped = clampToMaxPixels(
+        fallback.width,
+        fallback.height,
+        options.maxPixels,
+      );
+      if (clamped.width !== fallback.width || clamped.height !== fallback.height) {
+        return {
+          ...fallback,
+          width: clamped.width,
+          height: clamped.height,
+          data: resampleGrayscaleBilinear(
+            fallback.data,
+            fallback.width,
+            fallback.height,
+            clamped.width,
+            clamped.height,
+          ),
+        };
+      }
+    }
+    return fallback;
+  }
+}
+
+/**
  * Read composite document pixels (no `layerID`) with progressive fallback:
  * 1. Direct sRGB 8-bit (`targetSize` only when strictly downscaling)
- * 2. Omit `targetSize` when bounds <= 25MP and `targetSize` was passed
- * 3. Omit `componentSize` (native 16/32-bit read normalized via `fullRange: true`)
+ * 2. When downscaling: keep `targetSize`, omit `componentSize` (native 16/32-bit
+ *    downscaled read normalized via `fullRange: true` — fast & low memory on 24–61MP RAW)
+ * 3. When downscaling and bounds <= 25MP: omit `targetSize` (8-bit)
+ * 4. Omit both `targetSize` & `componentSize` (native depth; skipped when downscaling > 25MP)
  */
 export async function readCompositePixelsResilient(
   documentId: number,
@@ -853,18 +1032,31 @@ export async function readCompositePixelsResilient(
       componentSize: 8,
     },
   ];
-  if (downscale && canReadUnscaled) {
+  if (downscale) {
     attempts.push({
-      strategy: "direct_no_target_size",
+      strategy: "direct_target_native_depth",
+      useTargetSize: true,
+      componentSize: undefined,
+    });
+    if (canReadUnscaled) {
+      attempts.push({
+        strategy: "direct_no_target_size",
+        useTargetSize: false,
+        componentSize: 8,
+      });
+      attempts.push({
+        strategy: "direct_native_depth",
+        useTargetSize: false,
+        componentSize: undefined,
+      });
+    }
+  } else {
+    attempts.push({
+      strategy: "direct_native_depth",
       useTargetSize: false,
-      componentSize: 8,
+      componentSize: undefined,
     });
   }
-  attempts.push({
-    strategy: "direct_native_depth",
-    useTargetSize: canReadUnscaled ? false : downscale,
-    componentSize: undefined,
-  });
 
   let primaryError: unknown;
   let lastError: unknown;

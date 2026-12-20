@@ -7,7 +7,11 @@ import {
   readDocumentIdentity,
   type DocumentIdentity,
 } from "../photoshop/queries/document-identity";
-import type { SelectionBounds } from "../photoshop/queries/selection";
+import type {
+  SelectionBounds,
+  SelectionMask,
+  SelectionSnapshot,
+} from "../photoshop/queries/selection";
 import type { MaskMode } from "../photoshop/commands/layer";
 import type { EraseRevealMask } from "../tools/erase/geometry";
 import type {
@@ -59,6 +63,14 @@ export type RegistrationPlacementStatus =
   | "unavailable"
   | "error";
 
+export interface StoredTaskReferenceImage {
+  url: string;
+  name?: string;
+  layerId?: number;
+  artboardId?: number;
+  artboardDocumentId?: number;
+}
+
 export interface Task extends DocumentIdentity {
   stage?: "capture" | "generate";
   generationOptions?: Record<string, unknown>;
@@ -80,6 +92,18 @@ export interface Task extends DocumentIdentity {
   errorMessage: string;
   resultUrls: string[];
   selectionBounds: SelectionBounds | null;
+  /** Original user selection bounds captured before ratio-snapping or Crop&Stitch padding. */
+  originalSelectionBounds?: SelectionBounds | null;
+  /** Whether the user had an active selection when starting the task (false = full canvas/artboard). */
+  hadUserSelection?: boolean;
+  /** Independent 8-bit grayscale mask for non-rectangular/feathered selection restore (never reuses `eraseMask`). */
+  selectionMask?: SelectionMask | null;
+  /** Edit mode: whether full-canvas red-box context reference was enabled. */
+  includeFullCanvasRef?: boolean;
+  /** Generate mode: whether "Follow Selection" ratio mode was active. */
+  followSelection?: boolean;
+  /** User-attached reference images (binary payloads persisted as independent `*_ref_<idx>.bin` assets). */
+  referenceImages?: StoredTaskReferenceImage[];
   feather: number;
   maskMode: MaskMode;
   lastPlacedLayerId: number | null;
@@ -130,6 +154,9 @@ interface CreateTaskInput {
   outputDestination?: OutputDestination;
   outputAspectRatio?: string;
   sourceArtboardId?: number | null;
+  includeFullCanvasRef?: boolean;
+  followSelection?: boolean;
+  referenceImages?: StoredTaskReferenceImage[];
 }
 
 interface TaskStoreState {
@@ -138,9 +165,14 @@ interface TaskStoreState {
     assets: Pick<
       Task,
       "resultUrls" | "currentSelectedUrl" | "registrationReference"
-    > & { eraseMask?: EraseRevealMask | null },
+    > & {
+      eraseMask?: EraseRevealMask | null;
+      selectionMask?: SelectionMask | null;
+      referenceImages?: StoredTaskReferenceImage[];
+    },
   ) => void;
   setToolResult: (taskId: string, result: ToolTaskResult) => void;
+  setSelectionSnapshot: (taskId: string, snapshot: SelectionSnapshot) => void;
   prepareTask: (
     taskId: string,
     bounds: SelectionBounds | null,
@@ -209,6 +241,9 @@ function docName(doc: any): string {
 function revokeTaskResultUrls(task: Task): void {
   task.resultUrls.forEach((url) => {
     if (url.startsWith("blob:")) URL.revokeObjectURL(url);
+  });
+  task.referenceImages?.forEach((ref) => {
+    if (ref.url.startsWith("blob:")) URL.revokeObjectURL(ref.url);
   });
 }
 
@@ -377,6 +412,22 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
     scheduleTaskHistoryMaintenance(get().tasks);
   },
 
+  setSelectionSnapshot: (taskId, snapshot) => {
+    const task = get().tasks[taskId];
+    if (!task || task.status !== TASK_STATUS_RUNNING) return;
+    set({
+      tasks: {
+        ...get().tasks,
+        [taskId]: {
+          ...task,
+          hadUserSelection: snapshot.hadUserSelection,
+          originalSelectionBounds: snapshot.originalSelectionBounds,
+          selectionMask: snapshot.selectionMask,
+        },
+      },
+    });
+  },
+
   prepareTask: (taskId, bounds, reference, eraseMask) => {
     const task = get().tasks[taskId];
     if (!task || task.status !== TASK_STATUS_RUNNING) return;
@@ -458,6 +509,14 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
       errorMessage: "",
       resultUrls: [],
       selectionBounds: null,
+      originalSelectionBounds: null,
+      hadUserSelection: undefined,
+      selectionMask: null,
+      includeFullCanvasRef: input.includeFullCanvasRef,
+      followSelection: input.followSelection,
+      referenceImages: input.referenceImages
+        ? input.referenceImages.map((ref) => ({ ...ref }))
+        : undefined,
       feather: Number.isFinite(input.feather) ? input.feather : 0,
       maskMode: input.maskMode || "selection",
       lastPlacedLayerId: null,

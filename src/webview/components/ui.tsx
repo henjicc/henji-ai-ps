@@ -72,10 +72,12 @@ export function PsTooltip({
   content,
   children,
   fullWidth,
+  style,
 }: {
   content?: string;
   children: ReactNode;
   fullWidth?: boolean;
+  style?: CSSProperties;
 }) {
   const triggerRef = useRef<HTMLDivElement>(null);
   const bubbleRef = useRef<HTMLDivElement>(null);
@@ -191,6 +193,7 @@ export function PsTooltip({
     <div
       ref={triggerRef}
       className={`ps-tooltip-wrap${fullWidth ? " full" : ""}`}
+      style={style}
       onMouseEnter={handleOpen}
       onMouseLeave={() => handleClose(false)}
       onPointerDown={() => handleClose(true)}
@@ -834,6 +837,7 @@ export function PsButton({
   fullWidth,
   disabled,
   title,
+  tooltip,
   tourTarget,
   className = "",
   onClick,
@@ -844,6 +848,7 @@ export function PsButton({
   fullWidth?: boolean;
   disabled?: boolean;
   title?: string;
+  tooltip?: string;
   tourTarget?: string;
   className?: string;
   onClick?: () => void;
@@ -859,12 +864,12 @@ export function PsButton({
     .filter(Boolean)
     .join(" ");
 
-  return (
+  const button = (
     <button
       type="button"
       className={classes}
       disabled={disabled}
-      aria-label={title}
+      aria-label={title ?? tooltip}
       data-tour-target={tourTarget}
       onClick={(e) => {
         blurOnMouseClick(e);
@@ -874,6 +879,15 @@ export function PsButton({
       {children}
     </button>
   );
+
+  if (tooltip) {
+    return (
+      <PsTooltip content={tooltip} fullWidth={fullWidth}>
+        {button}
+      </PsTooltip>
+    );
+  }
+  return button;
 }
 
 /* ==========================================================================

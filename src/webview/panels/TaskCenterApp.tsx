@@ -23,7 +23,7 @@ import type {
   SerializedTask,
 } from "../../webview-bridge/protocol";
 import { rpc, showToast } from "../../webview-bridge/client";
-import { PsButton, PsLightbox, PsSpinner } from "../components/ui";
+import { PsButton, PsLightbox, PsSpinner, PsTooltip } from "../components/ui";
 import { ComfyTelemetryStrip } from "../components/ComfyTelemetryStrip";
 import { isSvgUrlHint } from "../../core/media/svg-sanitize";
 import type { TaskBadgeSummary } from "../utils/taskBadge";
@@ -237,7 +237,7 @@ function TaskRowView({
             <PsButton
               variant="quiet"
               className="ps-task-icon-btn"
-              title={t("task_apply_parameters")}
+              tooltip={t("task_apply_parameters")}
               onClick={() =>
                 safeCall("tasks.applyParameters", { taskId: task.taskId })
               }
@@ -248,7 +248,7 @@ function TaskRowView({
           <PsButton
             variant="quiet"
             className="ps-task-icon-btn"
-            title={t("task_copy_parameters")}
+            tooltip={t("task_copy_parameters")}
             onClick={() =>
               safeCall("tasks.copyParameters", { taskId: task.taskId })
             }
@@ -259,7 +259,7 @@ function TaskRowView({
             <PsButton
               variant="quiet"
               className="ps-task-icon-btn"
-              title={t("btn_switch_document")}
+              tooltip={t("btn_switch_document")}
               onClick={() =>
                 safeCall(
                   "tasks.switchDocument",
@@ -276,7 +276,7 @@ function TaskRowView({
             className={`ps-task-icon-btn${
               task.status === "running" ? " ps-btn-danger-icon" : ""
             }`}
-            title={
+            tooltip={
               task.status === "running"
                 ? t("btn_cancel_generate")
                 : t("btn_clear_task")
@@ -482,55 +482,67 @@ function TaskRowView({
                         />
                       )}
                       {!isBroken && (
-                        <button
-                          type="button"
-                          className="ps-task-thumb-zoom"
-                          aria-label={t("task_preview_result")}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onOpenPreview(task, index);
+                        <PsTooltip
+                          content={t("task_preview_result")}
+                          style={{
+                            position: "absolute",
+                            right: 3,
+                            bottom: 3,
+                            width: 18,
+                            height: 18,
                           }}
                         >
-                          <Maximize2 size={10} />
-                        </button>
+                          <button
+                            type="button"
+                            className="ps-task-thumb-zoom"
+                            style={{ right: 0, bottom: 0 }}
+                            aria-label={t("task_preview_result")}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onOpenPreview(task, index);
+                            }}
+                          >
+                            <Maximize2 size={10} />
+                          </button>
+                        </PsTooltip>
                       )}
                     </div>
                     {!isBroken && (
                       <div className="ps-task-thumb-actions">
                         {task.isOpen && task.canPlaceToArtboard && (
-                            <PsButton
-                              variant="quiet"
-                              className="ps-task-thumb-btn"
-                              disabled={artboardBusy}
-                              title={t("task_place_new_artboard")}
-                              onClick={() => {
-                                if (artboardBusy) return;
-                                setArtboardBusy(true);
-                                void rpc("tasks.placeToNewArtboard", {
-                                  taskId: task.taskId,
-                                  urlIndex: index,
+                          <PsButton
+                            variant="quiet"
+                            className="ps-task-thumb-btn"
+                            disabled={artboardBusy}
+                            tooltip={t("task_place_new_artboard")}
+                            onClick={() => {
+                              if (artboardBusy) return;
+                              setArtboardBusy(true);
+                              void rpc("tasks.placeToNewArtboard", {
+                                taskId: task.taskId,
+                                urlIndex: index,
+                              })
+                                .catch((error) => {
+                                  const msg =
+                                    error instanceof Error
+                                      ? error.message
+                                      : String(error);
+                                  showToast(
+                                    `${t("error_place_failed")}: ${msg}`,
+                                    "error",
+                                  );
                                 })
-                                  .catch((error) => {
-                                    const msg =
-                                      error instanceof Error
-                                        ? error.message
-                                        : String(error);
-                                    showToast(
-                                      `${t("error_place_failed")}: ${msg}`,
-                                      "error",
-                                    );
-                                  })
-                                  .finally(() => setArtboardBusy(false));
-                              }}
-                            >
-                              <SquarePlus size={12} />
-                            </PsButton>
-                          )}
+                                .finally(() => setArtboardBusy(false));
+                            }}
+                          >
+                            <SquarePlus size={12} />
+                          </PsButton>
+                        )}
                         {!isSvg && (
                           <PsButton
                             variant="quiet"
                             className="ps-task-thumb-btn"
-                            title={t("task_use_as_ref")}
+                            tooltip={t("task_use_as_ref")}
                             onClick={() =>
                               onUseAsReference(
                                 url,
@@ -544,7 +556,7 @@ function TaskRowView({
                         <PsButton
                           variant="quiet"
                           className="ps-task-thumb-btn"
-                          title={t("task_save_result")}
+                          tooltip={t("task_save_result")}
                           onClick={() =>
                             safeCall("tasks.saveResult", {
                               taskId: task.taskId,

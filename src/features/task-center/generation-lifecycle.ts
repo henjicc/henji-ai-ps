@@ -2,7 +2,10 @@ import type { GenerationCheckpoint } from "../../core/types/generation-checkpoin
 import type { ComfyToolTaskResult } from "../../core/types/comfyui";
 import { ensureTaskAssets } from "./task-assets";
 import type { RegistrationFrame } from "../../core/registration";
-import type { SelectionBounds } from "../../photoshop/queries/selection";
+import type {
+  SelectionBounds,
+  SelectionSnapshot,
+} from "../../photoshop/queries/selection";
 import type { EraseRevealMask } from "../../tools/erase/geometry";
 import { getDefaultSdkGenerationBridge } from "../../infrastructure/ai-sdk/generation-client";
 import {
@@ -27,14 +30,22 @@ import {
 const activeResumes = new Set<string>();
 
 export function taskGenerationCallbacks(taskId: string) {
-  return {
-    onPrepared(
+  const onSelectionSnapshot = (snapshot: SelectionSnapshot) => {
+    useTaskStore.getState().setSelectionSnapshot(taskId, snapshot);
+  };
+  const onPrepared = Object.assign(
+    (
       bounds: SelectionBounds,
       reference: RegistrationFrame | null,
       eraseMask?: EraseRevealMask | null,
-    ) {
+    ) => {
       useTaskStore.getState().prepareTask(taskId, bounds, reference, eraseMask);
     },
+    { onSelectionSnapshot },
+  );
+  return {
+    onPrepared,
+    onSelectionSnapshot,
     async onPending(checkpoint: GenerationCheckpoint) {
       useTaskStore.getState().checkpointTask(taskId, checkpoint);
       // A disk error must not discard a remotely accepted, potentially paid task.

@@ -1,12 +1,19 @@
 import { version as PLUGIN_VERSION } from "../../package.json";
 import { os, uxp } from "../globals";
 import { app, fs, formats } from "../photoshop/host";
-import { createRatioSelection } from "../photoshop/commands/selection";
+import {
+  createRatioSelection,
+  restoreSelection,
+} from "../photoshop/commands/selection";
 import {
   applySelectionAdjustment,
   deleteLayerIfExists,
 } from "../photoshop/commands/erase-mask";
-import type { MaskMode } from "../photoshop/commands/layer";
+import {
+  isLayerVisible,
+  setLayerVisibility,
+  type MaskMode,
+} from "../photoshop/commands/layer";
 import type { UpscaleDestination } from "../photoshop/commands/upscale-result";
 import { quickExportLayersToPngBase64 } from "../photoshop/queries/layer_export";
 import { listDocumentLayers } from "../photoshop/queries/comfy-capture";
@@ -165,6 +172,7 @@ import {
   initializeTaskHistoryPersistence,
   TASK_STATUS_RUNNING,
   useTaskStore,
+  type StoredTaskReferenceImage,
   type Task,
 } from "../store/task-store";
 import { useTaskLiveStore } from "../store/task-live-store";
@@ -209,6 +217,7 @@ import {
   runPromptOptimization,
 } from "../features/prompt-optimization/run-prompt-optimization";
 import type {
+  CrossArtboardRefSlot,
   DiscoverLlmModelsRpcResult,
   EditGenerateRpcArgs,
   GenerateRpcArgs,
@@ -224,7 +233,9 @@ import type {
   ResolveModelUiArgs,
   SerializedComfyWorkflowRecord,
   SerializedTask,
+  SerializedTaskReferenceImage,
   SerializedUpscaleParam,
+  TaskReferenceImageMeta,
   ToastTone,
   ToolPriceEstimateArgs,
   UnifiedSettingsStateResult,
@@ -681,6 +692,7 @@ export async function buildHostSnapshot(): Promise<HostSnapshot> {
         provider: providerLabelById.get(providerId) || m.provider,
         providerId,
         hidden: ModelManager.isModelHidden(m.id),
+        defaultHidden: ModelManager.isModelDefaultHidden(m.id),
         editEnabled: m.capabilities.edit !== false,
         generateEnabled: m.capabilities.generate !== false,
         promptOptional: Boolean(m.capabilities.promptOptional),
@@ -1177,6 +1189,27 @@ function saveComfyConfigFromHost(
   };
 }
 
+function buildStoredTaskReferenceImages(
+  urls: readonly string[],
+  metaList?: readonly TaskReferenceImageMeta[],
+  artboardRefs?: readonly CrossArtboardRefSlot[],
+): StoredTaskReferenceImage[] {
+  return urls.map((url, idx) => {
+    const meta = metaList?.[idx];
+    const artboardSlot = artboardRefs?.find((slot) => slot.index === idx);
+    const artboardId = meta?.artboardId ?? artboardSlot?.artboardId;
+    const artboardDocumentId =
+      meta?.artboardDocumentId ?? artboardSlot?.artboardDocumentId;
+    return {
+      url,
+      ...(meta?.name ? { name: meta.name } : {}),
+      ...(meta?.layerId != null ? { layerId: meta.layerId } : {}),
+      ...(artboardId != null ? { artboardId } : {}),
+      ...(artboardDocumentId != null ? { artboardDocumentId } : {}),
+    };
+  });
+}
+
 async function handleRpc(method: string, args: any): Promise<unknown> {
   switch (method) {
     case "app.openExternal": {
@@ -1287,9 +1320,15 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
       return { ok };
     }
     case "models.setProviderModelsVisibility": {
+      const modelIds = Array.isArray(args?.modelIds)
+        ? args.modelIds.filter(
+            (id: unknown): id is string => typeof id === "string",
+          )
+        : undefined;
       const ok = ModelManager.setProviderModelsVisibility(
         String(args?.providerId ?? ""),
         Boolean(args?.visible),
+        modelIds,
       );
       scheduleSnapshotBroadcast();
       return { ok };
@@ -1387,6 +1426,13 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
       const editArtboardCtx = await queryArtboardContext(
         pinnedEditDoc?.documentId,
       ).catch(() => null);
+      const storedEditRefs = settings.refImagesEnabled
+        ? buildStoredTaskReferenceImages(
+            refreshedRefs,
+            input.referenceImageMeta,
+            input.artboardRefs,
+          )
+        : [];
       try {
         await runGenerationTask({
           tabType: "edit",
@@ -1398,10 +1444,23 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
           outputDestination: input.outputDestination,
           outputAspectRatio: input.outputAspectRatio,
           sourceArtboardId: editArtboardCtx?.activeArtboard?.id ?? null,
+          includeFullCanvasRef: Boolean(input.includeFullCanvasRef),
+          referenceImages: storedEditRefs,
           documentContext: pinnedEditDoc ?? undefined,
           registrationQuality: "precise",
-          execute: (context) =>
-            runEditGeneration({
+          execute: (context) => {
+            const onPrepared = Object.assign(
+              (
+                bounds: Parameters<typeof context.onPrepared>[0],
+                reference: Parameters<typeof context.onPrepared>[1],
+                eraseMask?: Parameters<typeof context.onPrepared>[2],
+              ) => {
+                context.onPrepared(bounds, reference, eraseMask);
+                notifyCanvasStateChanged();
+              },
+              { onSelectionSnapshot: context.onSelectionSnapshot },
+            );
+            return runEditGeneration({
               model,
               prompt: input.prompt,
               referenceImages: settings.refImagesEnabled ? refreshedRefs : [],
@@ -1411,10 +1470,7 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
               outputDestination: input.outputDestination,
               outputAspectRatio: input.outputAspectRatio,
               requestId: context.taskId,
-              onPrepared: (bounds, reference, eraseMask) => {
-                context.onPrepared(bounds, reference, eraseMask);
-                notifyCanvasStateChanged();
-              },
+              onPrepared,
               onPending: context.onPending,
               onToolResult: context.onToolResult,
               targetDocumentId: context.targetDocument.documentId,
@@ -1428,7 +1484,8 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
                   : undefined,
               registrationQuality: "precise",
               isCancelled: context.isCancelled,
-            }),
+            });
+          },
           onNoDocument: async () => {
             emitToast(t("error_no_doc"), "error", "ai-gen-panel");
           },
@@ -1515,6 +1572,13 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
       const genArtboardCtx = await queryArtboardContext(
         pinnedGenDoc?.documentId,
       ).catch(() => null);
+      const storedGenRefs = settings.refImagesEnabled
+        ? buildStoredTaskReferenceImages(
+            refreshedGenRefs,
+            input.referenceImageMeta,
+            input.artboardRefs,
+          )
+        : [];
       try {
         await runGenerationTask({
           tabType: "generate",
@@ -1526,6 +1590,8 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
           outputDestination: input.outputDestination,
           outputAspectRatio: input.outputAspectRatio,
           sourceArtboardId: genArtboardCtx?.activeArtboard?.id ?? null,
+          followSelection: Boolean(input.followSelection),
+          referenceImages: storedGenRefs,
           documentContext: pinnedGenDoc ?? undefined,
           execute: (context) =>
             runGenerateGeneration({
@@ -1727,6 +1793,7 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
             provider: providerLabelById.get(pid) || m.provider,
             providerId: pid,
             hidden: ModelManager.isModelHidden(m.id),
+            defaultHidden: ModelManager.isModelDefaultHidden(m.id),
             editEnabled: m.capabilities.edit !== false,
             generateEnabled: m.capabilities.generate !== false,
             promptOptional: Boolean(m.capabilities.promptOptional),
@@ -2313,33 +2380,168 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
       return null;
     }
     case "tasks.applyParameters": {
-      const task = useTaskStore.getState().tasks[String(args?.taskId ?? "")];
+      const taskId = String(args?.taskId ?? "");
+      let task = useTaskStore.getState().tasks[taskId];
       if (!task || (task.tabType !== "edit" && task.tabType !== "generate")) {
-        return { applied: false };
+        return { applied: false, selectionRestored: false, layerHidden: false };
       }
+      const tabType = task.tabType;
       const model = ModelManager.getModel(task.modelId);
       if (!model) {
         emitToast(t("toast_model_unavailable"), "error", "ai-gen-panel");
-        return { applied: false };
+        return { applied: false, selectionRestored: false, layerHidden: false };
       }
       const aiGenWebView = connectedWebViews.get("ai-gen-panel");
       if (!aiGenWebView) {
-        return { applied: false };
+        return { applied: false, selectionRestored: false, layerHidden: false };
       }
+
+      if (task.deferredHistory) {
+        try {
+          task = await ensureTaskAssets(taskId);
+        } catch (error) {
+          console.warn(
+            "[WebViewBridge] Failed to load deferred task assets on apply:",
+            error,
+          );
+          task = useTaskStore.getState().tasks[taskId] ?? task;
+        }
+      }
+
+      let selectionRestored = false;
+      let layerHidden = false;
+      const targetDoc = task.isOpen
+        ? (app.documents.find((candidate) => candidate.id === task.documentId) ??
+            null)
+        : null;
+      if (targetDoc) {
+        const allowArtboardGrowth =
+          task.outputDestination === "new-artboard" ||
+          task.sourceArtboardId != null;
+        const expectedSize =
+          !allowArtboardGrowth &&
+          task.documentWidth !== undefined &&
+          task.documentHeight !== undefined
+            ? { width: task.documentWidth, height: task.documentHeight }
+            : undefined;
+        const sizeMatches =
+          !expectedSize ||
+          (targetDoc.width === expectedSize.width &&
+            targetDoc.height === expectedSize.height);
+
+        if (sizeMatches) {
+          if (app.activeDocument?.id !== targetDoc.id) {
+            try {
+              await activateDocument(targetDoc.id);
+              useTaskStore.getState().refreshActiveDocument();
+            } catch (error) {
+              console.warn(
+                "[WebViewBridge] Failed to activate target document on apply:",
+                error,
+              );
+            }
+          }
+
+          const restoreBounds =
+            task.originalSelectionBounds ?? task.selectionBounds;
+          if (task.hadUserSelection && restoreBounds) {
+            try {
+              await restoreSelection(
+                restoreBounds,
+                task.selectionMask ?? null,
+                targetDoc.id,
+                expectedSize,
+              );
+              selectionRestored = true;
+            } catch (error) {
+              console.warn(
+                "[WebViewBridge] Failed to restore selection on apply:",
+                error,
+              );
+            }
+          }
+
+          // Anti-stacking: temporarily hide visible current-canvas result layer (never delete)
+          // so Reference Slot 1 refreshes to the clean original canvas selection.
+          if (
+            task.lastPlacedLayerId != null &&
+            task.outputDestination !== "new-artboard" &&
+            task.lastPlacedArtboardId == null &&
+            isLayerVisible(task.lastPlacedLayerId, targetDoc.id)
+          ) {
+            try {
+              layerHidden = await setLayerVisibility(
+                task.lastPlacedLayerId,
+                false,
+                targetDoc.id,
+              );
+            } catch (error) {
+              console.warn(
+                "[WebViewBridge] Failed to hide result layer on apply:",
+                error,
+              );
+            }
+          }
+
+          if (selectionRestored || layerHidden) {
+            notifyCanvasStateChanged();
+          }
+        }
+      }
+
+      let resolvedRefImages: SerializedTaskReferenceImage[] | undefined;
+      if (Array.isArray(task.referenceImages)) {
+        const resolved = await Promise.all(
+          task.referenceImages.map(async (ref) => {
+            const url = await resolvePreviewUrl(ref.url);
+            if (!url) return null;
+            return {
+              url,
+              ...(ref.name ? { name: ref.name } : {}),
+              ...(ref.layerId != null ? { layerId: ref.layerId } : {}),
+              ...(ref.artboardId != null ? { artboardId: ref.artboardId } : {}),
+              ...(ref.artboardDocumentId != null
+                ? { artboardDocumentId: ref.artboardDocumentId }
+                : {}),
+            };
+          }),
+        );
+        resolvedRefImages = resolved.filter(
+          (item): item is SerializedTaskReferenceImage => item !== null,
+        );
+      }
+
       sendTo(aiGenWebView, {
         kind: "apply-task-params",
         payload: {
           seq: ++applyTaskSeq,
-          tabType: task.tabType,
+          tabType,
           modelId: task.modelId,
           prompt: task.prompt,
           controls: (task.generationOptions ?? {}) as EditGenerateRpcArgs["controls"],
           maskMode: task.maskMode,
           feather: task.feather,
+          outputAspectRatio: task.outputAspectRatio,
+          outputDestination: task.outputDestination,
+          followSelection: task.followSelection,
+          includeFullCanvasRef: task.includeFullCanvasRef,
+          ...(resolvedRefImages !== undefined
+            ? { referenceImages: resolvedRefImages }
+            : {}),
+          ...(targetDoc ? { targetDocumentId: targetDoc.id } : {}),
         },
       });
-      emitToast(t("toast_parameters_applied"), "success");
-      return { applied: true };
+
+      const toastKey =
+        selectionRestored && layerHidden
+          ? "toast_parameters_selection_hidden_applied"
+          : selectionRestored
+            ? "toast_parameters_selection_applied"
+            : layerHidden
+              ? "toast_parameters_hidden_applied"
+              : "toast_parameters_applied";
+      emitToast(t(toastKey), "success");
+      return { applied: true, selectionRestored, layerHidden };
     }
     case "tasks.resume": {
       await resumeGenerationTask(String(args?.taskId ?? ""));

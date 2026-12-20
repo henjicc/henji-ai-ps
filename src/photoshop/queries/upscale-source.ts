@@ -5,8 +5,8 @@ import {
   type DocumentTargetSnapshot,
 } from "./document-identity";
 import {
-  copyTypedPixelData,
   DocumentIdentityError,
+  readCompositePixelsResilient,
   restorePixelsToTransparentCanvas,
   STANDARD_SRGB_PROFILE,
   type RawImagingPixelRead,
@@ -80,41 +80,12 @@ async function captureUpscaleSourceViaImaging(
       throw new DocumentIdentityError(err);
     }
 
-    const result = await imaging.getPixels({
-      documentID: snapshot.documentId,
-      sourceBounds: {
-        left: captureBounds.left,
-        top: captureBounds.top,
-        right: captureBounds.right,
-        bottom: captureBounds.bottom,
-      },
-      colorSpace: "RGB",
-      colorProfile: STANDARD_SRGB_PROFILE,
-      componentSize: 8,
-      applyAlpha: false,
-    });
-
-    const imageData = result?.imageData;
-    if (!imageData) return;
-    try {
-      if (imageData.width <= 0 || imageData.height <= 0) return;
-      const raw = await imageData.getData({ chunky: true, fullRange: true });
-      pixelRead = {
-        width: imageData.width,
-        height: imageData.height,
-        components: imageData.components,
-        data: copyTypedPixelData(raw),
-        sourceBounds: result.sourceBounds ?? {
-          left: captureBounds.left,
-          top: captureBounds.top,
-          right: captureBounds.right,
-          bottom: captureBounds.bottom,
-        },
-        level: result.level ?? 0,
-      };
-    } finally {
-      await imageData.dispose?.();
-    }
+    pixelRead = await readCompositePixelsResilient(
+      snapshot.documentId,
+      captureBounds,
+      undefined,
+      { applyAlpha: false, diagnosticTarget: "upscale-source" },
+    );
   });
 
   if (isCancelled()) throw new DocumentIdentityError("Cancelled");

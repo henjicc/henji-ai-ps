@@ -24,6 +24,7 @@ import {
 } from "./imaging-capture";
 
 const SELECTION_MAX_PIXELS = 36_000_000;
+const SELECTION_MASK_MAX_PIXELS = 4_194_304;
 const SELECTION_JPEG_QUALITY = 92;
 
 export interface SelectionBounds {
@@ -35,10 +36,154 @@ export interface SelectionBounds {
   height: number;
 }
 
+export interface SelectionMask {
+  width: number;
+  height: number;
+  bounds: SelectionBounds;
+  data: Uint8Array;
+}
+
+export interface SelectionSnapshot {
+  hadUserSelection: boolean;
+  originalSelectionBounds: SelectionBounds | null;
+  selectionMask: SelectionMask | null;
+}
+
 export type SelectionReadResult =
   | { status: "bounds"; bounds: SelectionBounds }
   | { status: "none" }
   | { status: "error"; message: string };
+
+export function isValidSelectionMask(mask: unknown): mask is SelectionMask {
+  if (!mask || typeof mask !== "object") return false;
+  const candidate = mask as Partial<SelectionMask>;
+  if (
+    !Number.isInteger(candidate.width) ||
+    !Number.isInteger(candidate.height) ||
+    (candidate.width ?? 0) <= 0 ||
+    (candidate.height ?? 0) <= 0
+  ) {
+    return false;
+  }
+  const bounds = candidate.bounds;
+  if (
+    !bounds ||
+    typeof bounds !== "object" ||
+    !Number.isFinite(bounds.left) ||
+    !Number.isFinite(bounds.top) ||
+    !Number.isFinite(bounds.right) ||
+    !Number.isFinite(bounds.bottom) ||
+    !Number.isFinite(bounds.width) ||
+    !Number.isFinite(bounds.height) ||
+    bounds.width <= 0 ||
+    bounds.height <= 0 ||
+    bounds.right <= bounds.left ||
+    bounds.bottom <= bounds.top
+  ) {
+    return false;
+  }
+  if (
+    !(candidate.data instanceof Uint8Array) ||
+    candidate.data.length !== candidate.width! * candidate.height!
+  ) {
+    return false;
+  }
+  for (let i = 0; i < candidate.data.length; i++) {
+    if (candidate.data[i] > 0) return true;
+  }
+  return false;
+}
+
+function extractSelectionGrayscaleChannel(
+  raw: Uint8Array | Uint16Array | Float32Array,
+  pixelCount: number,
+  components: number,
+): Uint8Array {
+  const step = Math.max(1, components);
+  const out = new Uint8Array(pixelCount);
+  if (raw instanceof Uint8Array) {
+    if (step === 1 && raw.length >= pixelCount) {
+      out.set(raw.subarray(0, pixelCount));
+      return out;
+    }
+    for (let i = 0; i < pixelCount; i++) {
+      out[i] = raw[i * step] ?? 0;
+    }
+    return out;
+  }
+  if (raw instanceof Uint16Array) {
+    for (let i = 0; i < pixelCount; i++) {
+      out[i] = Math.round(((raw[i * step] ?? 0) * 255) / 65535);
+    }
+    return out;
+  }
+  for (let i = 0; i < pixelCount; i++) {
+    const v = raw[i * step] ?? 0;
+    out[i] = Math.max(0, Math.min(255, Math.round(v * 255)));
+  }
+  return out;
+}
+
+/**
+ * Convert a captured 8-bit grayscale mask into an independent `SelectionMask`,
+ * returning `null` when it represents a pure opaque rectangle covering
+ * `requestedBounds` (so callers avoid storing redundant mask bytes).
+ */
+export function selectionMaskFromGrayscaleMask(
+  source: {
+    width: number;
+    height: number;
+    bounds: { left: number; top: number; width: number; height: number };
+    data: Uint8Array;
+  },
+  requestedBounds?: SelectionBounds,
+): SelectionMask | null {
+  if (
+    !Number.isInteger(source.width) ||
+    !Number.isInteger(source.height) ||
+    source.width <= 0 ||
+    source.height <= 0 ||
+    !(source.data instanceof Uint8Array) ||
+    source.data.length !== source.width * source.height
+  ) {
+    return null;
+  }
+
+  let allOpaque = true;
+  let hasNonZero = false;
+  for (let i = 0; i < source.data.length; i++) {
+    const v = source.data[i];
+    if (v !== 255) allOpaque = false;
+    if (v > 0) hasNonZero = true;
+    if (!allOpaque && hasNonZero) break;
+  }
+  if (!hasNonZero) return null;
+
+  const left = source.bounds.left;
+  const top = source.bounds.top;
+  const width = source.bounds.width;
+  const height = source.bounds.height;
+  const right = left + width;
+  const bottom = top + height;
+  if (width <= 0 || height <= 0) return null;
+
+  const coversRequested =
+    !requestedBounds ||
+    (left <= requestedBounds.left &&
+      top <= requestedBounds.top &&
+      right >= requestedBounds.right &&
+      bottom >= requestedBounds.bottom);
+  if (allOpaque && coversRequested) {
+    return null;
+  }
+
+  return {
+    width: source.width,
+    height: source.height,
+    bounds: { left, top, right, bottom, width, height },
+    data: new Uint8Array(source.data),
+  };
+}
 
 export interface SelectionCapture {
   base64: string | null;
@@ -617,6 +762,109 @@ export async function getSelectionCapture(
     documentId,
     expectedSize,
   );
+}
+
+/**
+ * Capture an 8-bit grayscale snapshot of the active selection BEFORE any
+ * ratio-snapping modifies it. Pure rectangular selections (all pixels === 255
+ * across the requested bounds) return `null` so no redundant mask bytes are kept.
+ */
+export async function captureSelectionMaskSnapshot(
+  bounds: SelectionBounds,
+  documentId?: number,
+  expectedSize?: { width: number; height: number },
+): Promise<SelectionMask | null> {
+  if (typeof imaging?.getSelection !== "function") return null;
+
+  let captured: SelectionMask | null = null;
+  await core.executeAsModal(
+    async () => {
+      const target: DocumentTargetSnapshot | undefined = documentId
+        ? { documentId, ...expectedSize }
+        : expectedSize && app.activeDocument
+          ? { documentId: app.activeDocument.id, ...expectedSize }
+          : undefined;
+      const doc = assertDocumentMatchesSnapshot(
+        findDocument(target?.documentId),
+        target,
+      );
+
+      const left = Math.max(0, Math.min(doc.width, Math.floor(bounds.left)));
+      const top = Math.max(0, Math.min(doc.height, Math.floor(bounds.top)));
+      const right = Math.max(left, Math.min(doc.width, Math.ceil(bounds.right)));
+      const bottom = Math.max(
+        top,
+        Math.min(doc.height, Math.ceil(bounds.bottom)),
+      );
+      if (right <= left || bottom <= top) return;
+
+      const clampedBounds: SelectionBounds = {
+        left,
+        top,
+        right,
+        bottom,
+        width: right - left,
+        height: bottom - top,
+      };
+      const pixelArea = clampedBounds.width * clampedBounds.height;
+      const targetSize =
+        pixelArea > SELECTION_MASK_MAX_PIXELS
+          ? (() => {
+              const scale = Math.sqrt(SELECTION_MASK_MAX_PIXELS / pixelArea);
+              return {
+                width: Math.max(1, Math.floor(clampedBounds.width * scale)),
+                height: Math.max(1, Math.floor(clampedBounds.height * scale)),
+              };
+            })()
+          : undefined;
+
+      const selectionResult = await imaging.getSelection({
+        documentID: doc.id,
+        sourceBounds: { left, top, right, bottom },
+        ...(targetSize ? { targetSize } : {}),
+      });
+
+      try {
+        const imageData = selectionResult?.imageData;
+        if (!imageData || imageData.width <= 0 || imageData.height <= 0) {
+          return;
+        }
+        const raw = await imageData.getData({ chunky: true, fullRange: true });
+        const pixelCount = imageData.width * imageData.height;
+        const data = extractSelectionGrayscaleChannel(
+          raw,
+          pixelCount,
+          imageData.components ?? 1,
+        );
+        const sb = selectionResult.sourceBounds;
+        const sbLeft = Math.max(0, Math.floor(sb?.left ?? left));
+        const sbTop = Math.max(0, Math.floor(sb?.top ?? top));
+        const sbRight = Math.min(doc.width, Math.ceil(sb?.right ?? right));
+        const sbBottom = Math.min(doc.height, Math.ceil(sb?.bottom ?? bottom));
+        if (sbRight <= sbLeft || sbBottom <= sbTop) return;
+
+        captured = selectionMaskFromGrayscaleMask(
+          {
+            width: imageData.width,
+            height: imageData.height,
+            bounds: {
+              left: sbLeft,
+              top: sbTop,
+              width: sbRight - sbLeft,
+              height: sbBottom - sbTop,
+            },
+            data,
+          },
+          clampedBounds,
+        );
+      } finally {
+        await selectionResult?.imageData?.dispose?.();
+      }
+    },
+    { commandName: "Capture Selection Mask" },
+  );
+
+  return captured;
 }
 
 /** Capture only the encoded selection for callers that do not need alignment. */

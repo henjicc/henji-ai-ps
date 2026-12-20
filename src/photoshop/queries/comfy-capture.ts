@@ -12,9 +12,16 @@ import {
 import {
   REGISTRATION_FRAME_MAX_EDGE,
   resizeRegistrationFrameToMaxEdge,
-  restoreTrimmedFrame,
   type RegistrationFrame,
 } from "../../core/registration";
+import {
+  readCompositePixelsResilient,
+  readLayerPixelsResilient,
+  readSelectionPixelsResilient,
+  restorePixelsToTransparentCanvas,
+  STANDARD_SRGB_PROFILE,
+  type NormalizedImagingPixelRead,
+} from "./imaging-capture";
 import {
   computeExpandedRegion,
   type EraseRevealMask,
@@ -27,7 +34,7 @@ import type {
   CropStitchPlan,
 } from "../../core/types/comfyui";
 
-export const STANDARD_SRGB_PROFILE = "sRGB IEC61966-2.1";
+export { STANDARD_SRGB_PROFILE };
 const MAX_SELECTION_MASK_PIXELS = 4_194_304;
 const DEFAULT_SIZE_MULTIPLE = 16;
 
@@ -95,14 +102,6 @@ interface LayerNodeLike {
   layers?: ArrayLike<LayerNodeLike> | null;
 }
 
-interface HistoryControl {
-  suspendHistory(options: {
-    documentID: number;
-    name: string;
-  }): Promise<number>;
-  resumeHistory(suspensionID: number, commit: boolean): Promise<void>;
-}
-
 /**
  * Normalize Photoshop color profile names by stripping the 32-bit Linear suffix
  * (`(Linear RGB Profile)`) that Photoshop appends on 32bpc documents.
@@ -141,33 +140,6 @@ function isGroupLayer(layer: LayerNodeLike): boolean {
     return true;
   }
   return layer.layers != null && typeof layer.layers.length === "number";
-}
-
-function getHistoryControl(executionContext: unknown): HistoryControl {
-  const hostControl = (
-    executionContext as { hostControl?: Partial<HistoryControl> } | undefined
-  )?.hostControl;
-  if (
-    !hostControl ||
-    typeof hostControl.suspendHistory !== "function" ||
-    typeof hostControl.resumeHistory !== "function"
-  ) {
-    throw new Error("Photoshop history control is unavailable");
-  }
-  return hostControl as HistoryControl;
-}
-
-function restoreActiveDocument(
-  previous: typeof app.activeDocument | null | undefined,
-  currentId: number,
-): void {
-  if (
-    previous &&
-    previous.id !== currentId &&
-    app.documents?.find((candidate) => candidate.id === previous.id)
-  ) {
-    app.activeDocument = previous;
-  }
 }
 
 /**
@@ -387,171 +359,30 @@ export function computeComfyModelSize(
   };
 }
 
-function toUint8Array(
-  raw: Uint8Array | Uint16Array | Float32Array,
-): Uint8Array {
-  if (raw instanceof Uint8Array) {
-    return new Uint8Array(raw);
-  }
-  const out = new Uint8Array(raw.length);
-  if (raw instanceof Uint16Array) {
-    for (let i = 0; i < raw.length; i++) {
-      out[i] = Math.round((raw[i] * 255) / 65535);
-    }
-    return out;
-  }
-  for (let i = 0; i < raw.length; i++) {
-    out[i] = Math.max(0, Math.min(255, Math.round(raw[i] * 255)));
-  }
-  return out;
-}
-
-function extractGrayscaleChannel(
-  raw: Uint8Array | Uint16Array | Float32Array,
-  pixelCount: number,
-  components: number,
-): Uint8Array {
-  const step = Math.max(1, components);
-  const out = new Uint8Array(pixelCount);
-  if (raw instanceof Uint8Array) {
-    if (step === 1 && raw.length >= pixelCount) {
-      out.set(raw.subarray(0, pixelCount));
-      return out;
-    }
-    for (let i = 0; i < pixelCount; i++) {
-      out[i] = raw[i * step] ?? 0;
-    }
-    return out;
-  }
-  if (raw instanceof Uint16Array) {
-    for (let i = 0; i < pixelCount; i++) {
-      out[i] = Math.round(((raw[i * step] ?? 0) * 255) / 65535);
-    }
-    return out;
-  }
-  for (let i = 0; i < pixelCount; i++) {
-    const v = raw[i * step] ?? 0;
-    out[i] = Math.max(0, Math.min(255, Math.round(v * 255)));
-  }
-  return out;
-}
-
 function formatForChannels(channels: 1 | 3 | 4): ComfyRawBlobFormat {
   if (channels === 4) return "raw-rgba8";
   if (channels === 3) return "raw-rgb8";
   return "raw-gray8";
 }
 
-function resolveChannelCount(components: number): 1 | 3 | 4 {
-  if (components === 4) return 4;
-  if (components === 1) return 1;
-  return 3;
-}
-
-function boundsMatchExactly(
-  actual: { left: number; top: number; right: number; bottom: number },
-  requested: SelectionBounds,
-): boolean {
-  return (
-    Math.abs(actual.left - requested.left) < 1e-3 &&
-    Math.abs(actual.top - requested.top) < 1e-3 &&
-    Math.abs(actual.right - requested.right) < 1e-3 &&
-    Math.abs(actual.bottom - requested.bottom) < 1e-3
-  );
-}
-
-/**
- * Read pixels from Photoshop Imaging API standardized to 8-bit sRGB, restore
- * trimmed/pyramid bounds to `targetSize` aligned to `requestedBounds`, and
- * guarantee `imageData.dispose()` in `finally`.
- */
-async function readStandardizedPixels(
-  options: Parameters<typeof imaging.getPixels>[0],
+function toCapturedPixelBuffer(
+  read: NormalizedImagingPixelRead | null,
   requestedBounds: SelectionBounds,
   targetSize: { width: number; height: number },
-): Promise<CapturedPixelBuffer> {
-  if (typeof imaging?.getPixels !== "function") {
-    throw new Error("Photoshop Imaging API getPixels is unavailable");
-  }
-  const result = await imaging.getPixels({
-    ...options,
-    sourceBounds: {
-      left: requestedBounds.left,
-      top: requestedBounds.top,
-      right: requestedBounds.right,
-      bottom: requestedBounds.bottom,
-    },
-    targetSize: {
-      width: targetSize.width,
-      height: targetSize.height,
-    },
-    colorSpace: "RGB",
-    colorProfile: STANDARD_SRGB_PROFILE,
-    componentSize: 8,
-    applyAlpha: false,
-  });
-
-  try {
-    const imageData = result?.imageData;
-    if (!imageData || imageData.width <= 0 || imageData.height <= 0) {
-      return {
-        width: targetSize.width,
-        height: targetSize.height,
-        channels: 4,
-        format: "raw-rgba8",
-        data: new Uint8Array(targetSize.width * targetSize.height * 4),
-      };
-    }
-
-    const raw = await imageData.getData({ chunky: true, fullRange: true });
-    const bytes = toUint8Array(raw);
-    const channels = resolveChannelCount(imageData.components);
-    const sourceBounds = result.sourceBounds ?? {
-      left: requestedBounds.left,
-      top: requestedBounds.top,
-      right: requestedBounds.right,
-      bottom: requestedBounds.bottom,
-    };
-    const level = result.level ?? 0;
-
-    let finalData: Uint8Array;
-    if (
-      level === 0 &&
-      imageData.width === targetSize.width &&
-      imageData.height === targetSize.height &&
-      boundsMatchExactly(sourceBounds, requestedBounds) &&
-      bytes.length === targetSize.width * targetSize.height * channels
-    ) {
-      finalData = bytes;
-    } else {
-      const restored = restoreTrimmedFrame(
-        {
-          frame: {
-            width: imageData.width,
-            height: imageData.height,
-            data: bytes,
-            components: channels,
-          },
-          sourceBounds,
-          level,
-        },
-        requestedBounds,
-        targetSize.width,
-        targetSize.height,
-      );
-      finalData = restored.data;
-    }
-
-    return {
-      width: targetSize.width,
-      height: targetSize.height,
-      channels,
-      format: formatForChannels(channels),
-      data: finalData,
-    };
-  } finally {
-    await result?.imageData?.dispose?.();
-  }
+): CapturedPixelBuffer {
+  const { data, channels } = restorePixelsToTransparentCanvas(
+    read,
+    requestedBounds,
+    targetSize.width,
+    targetSize.height,
+  );
+  return {
+    width: targetSize.width,
+    height: targetSize.height,
+    channels,
+    format: formatForChannels(channels),
+    data,
+  };
 }
 
 async function captureSelectionRevealMask(
@@ -569,62 +400,51 @@ async function captureSelectionRevealMask(
     selectionBounds.height,
     MAX_SELECTION_MASK_PIXELS,
   );
-  const scaled =
-    target.width !== selectionBounds.width ||
-    target.height !== selectionBounds.height;
 
-  const selectionResult = await imaging.getSelection({
-    documentID: documentId,
-    sourceBounds: {
+  const read = await readSelectionPixelsResilient(
+    documentId,
+    {
       left: selectionBounds.left,
       top: selectionBounds.top,
       right: selectionBounds.right,
       bottom: selectionBounds.bottom,
     },
-    ...(scaled ? { targetSize: target } : {}),
-  });
-
-  try {
-    const imageData = selectionResult?.imageData;
-    if (!imageData || imageData.width <= 0 || imageData.height <= 0) {
-      throw new Error("Active selection returned empty pixel data");
-    }
-    const raw = await imageData.getData({ chunky: true, fullRange: true });
-    const pixelCount = imageData.width * imageData.height;
-    const data = extractGrayscaleChannel(
-      raw,
-      pixelCount,
-      imageData.components ?? 1,
-    );
-    const sb = selectionResult.sourceBounds;
-    const sbLeft = Math.max(0, Math.floor(sb?.left ?? selectionBounds.left));
-    const sbTop = Math.max(0, Math.floor(sb?.top ?? selectionBounds.top));
-    const sbRight = Math.min(
-      docWidth,
-      Math.ceil(sb?.right ?? selectionBounds.right),
-    );
-    const sbBottom = Math.min(
-      docHeight,
-      Math.ceil(sb?.bottom ?? selectionBounds.bottom),
-    );
-    const bounds: Rect = {
-      left: sbLeft,
-      top: sbTop,
-      width: Math.max(1, sbRight - sbLeft),
-      height: Math.max(1, sbBottom - sbTop),
-    };
-    return {
-      width: imageData.width,
-      height: imageData.height,
-      bounds,
-      documentWidth: docWidth,
-      documentHeight: docHeight,
-      expandPixels: 0,
-      data,
-    };
-  } finally {
-    await selectionResult?.imageData?.dispose?.();
+    target,
+    {
+      maxPixels: MAX_SELECTION_MASK_PIXELS,
+      diagnosticTarget: "comfy-selection",
+    },
+  );
+  if (!read) {
+    throw new Error("Active selection returned empty pixel data");
   }
+
+  const sb = read.sourceBounds;
+  const sbLeft = Math.max(0, Math.floor(sb?.left ?? selectionBounds.left));
+  const sbTop = Math.max(0, Math.floor(sb?.top ?? selectionBounds.top));
+  const sbRight = Math.min(
+    docWidth,
+    Math.ceil(sb?.right ?? selectionBounds.right),
+  );
+  const sbBottom = Math.min(
+    docHeight,
+    Math.ceil(sb?.bottom ?? selectionBounds.bottom),
+  );
+  const bounds: Rect = {
+    left: sbLeft,
+    top: sbTop,
+    width: Math.max(1, sbRight - sbLeft),
+    height: Math.max(1, sbBottom - sbTop),
+  };
+  return {
+    width: read.width,
+    height: read.height,
+    bounds,
+    documentWidth: docWidth,
+    documentHeight: docHeight,
+    expandPixels: 0,
+    data: read.data,
+  };
 }
 
 /**
@@ -888,11 +708,16 @@ export async function captureComfyCanvasAndMask(
     }
 
     const modelInputSize = computeComfyModelSize(cropBounds, sizeConstraint);
-    const image = await readStandardizedPixels(
-      { documentID: docId },
+    if (typeof imaging?.getPixels !== "function") {
+      throw new Error("Photoshop Imaging API getPixels is unavailable");
+    }
+    const pixelRead = await readCompositePixelsResilient(
+      docId,
       cropBounds,
       modelInputSize,
+      { applyAlpha: false, diagnosticTarget: "comfy-canvas" },
     );
+    const image = toCapturedPixelBuffer(pixelRead, cropBounds, modelInputSize);
 
     const registrationReference = captureRegistration
       ? buildRegistrationFrameFromCaptured(image, registrationMaxEdge)
@@ -934,51 +759,24 @@ export async function captureComfyCanvasAndMask(
   });
 }
 
-function findLayerWithAncestors(
+function findLayerById(
   layers: ArrayLike<LayerNodeLike> | null | undefined,
   targetId: number,
-  ancestors: number[] = [],
-): { layer: LayerNodeLike; ancestorIds: Set<number> } | null {
+): LayerNodeLike | null {
   for (const layer of toLayerArray(layers)) {
-    if (layer.id === targetId) {
-      return { layer, ancestorIds: new Set(ancestors) };
-    }
+    if (layer.id === targetId) return layer;
     if (isGroupLayer(layer)) {
-      const found = findLayerWithAncestors(layer.layers, targetId, [
-        ...ancestors,
-        layer.id,
-      ]);
+      const found = findLayerById(layer.layers, targetId);
       if (found) return found;
     }
   }
   return null;
 }
 
-function isolateLayerVisibility(
-  layers: ArrayLike<LayerNodeLike> | null | undefined,
-  targetId: number,
-  ancestorIds: Set<number>,
-): void {
-  for (const layer of toLayerArray(layers)) {
-    if (layer.id === targetId) {
-      layer.visible = true;
-      // Preserve child visibilities inside a target group so it renders naturally.
-      continue;
-    }
-    if (ancestorIds.has(layer.id)) {
-      layer.visible = true;
-      isolateLayerVisibility(layer.layers, targetId, ancestorIds);
-      continue;
-    }
-    layer.visible = false;
-  }
-}
-
 /**
  * Capture a specific layer aligned to `cropBounds` at `targetSize`.
- * Uses `imaging.getPixels({ layerID })` as the primary fast path, and falls back
- * to history-suspended visibility isolation for groups, smart objects, vector,
- * adjustment, or effect layers when direct layer pixel reads fail.
+ * Delegates to the shared 4-tier `readLayerPixelsResilient` reader (direct,
+ * unscaled, native 16/32-bit depth, and history-suspended visibility isolation).
  */
 export async function captureComfyLayer(
   options: CaptureComfyLayerOptions,
@@ -989,51 +787,22 @@ export async function captureComfyLayer(
     const doc = findDocument(documentId);
     if (!doc) return null;
 
-    const match = findLayerWithAncestors(
-      doc.layers as unknown as ArrayLike<LayerNodeLike>,
+    if (
+      !findLayerById(doc.layers as unknown as ArrayLike<LayerNodeLike>, layerId)
+    ) {
+      return null;
+    }
+    if (typeof imaging?.getPixels !== "function") {
+      throw new Error("Photoshop Imaging API getPixels is unavailable");
+    }
+
+    const read = await readLayerPixelsResilient(
+      doc.id,
       layerId,
+      cropBounds,
+      targetSize,
+      { applyAlpha: false, executionContext },
     );
-    if (!match) return null;
-
-    try {
-      return await readStandardizedPixels(
-        { documentID: doc.id, layerID: layerId },
-        cropBounds,
-        targetSize,
-      );
-    } catch {
-      // Fallback for groups, smart objects, vector, adjustment, or effect layers
-      // where Photoshop rejects direct `imaging.getPixels({ layerID })`.
-    }
-
-    const history = getHistoryControl(executionContext);
-    const previous = app.activeDocument;
-    if (app.activeDocument?.id !== doc.id) {
-      app.activeDocument = doc;
-    }
-
-    const suspensionID = await history.suspendHistory({
-      documentID: doc.id,
-      name: "Capture ComfyUI Layer",
-    });
-
-    try {
-      isolateLayerVisibility(
-        doc.layers as unknown as ArrayLike<LayerNodeLike>,
-        layerId,
-        match.ancestorIds,
-      );
-      return await readStandardizedPixels(
-        { documentID: doc.id },
-        cropBounds,
-        targetSize,
-      );
-    } finally {
-      try {
-        await history.resumeHistory(suspensionID, false);
-      } finally {
-        restoreActiveDocument(previous, doc.id);
-      }
-    }
+    return toCapturedPixelBuffer(read, cropBounds, targetSize);
   });
 }

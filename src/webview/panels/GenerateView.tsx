@@ -88,6 +88,7 @@ export function GenerateView({
   const queuedTimerRef = useRef<number | null>(null);
   const previewRequestSeqRef = useRef(0);
   const skipInitForModelRef = useRef<string | null>(null);
+  const skipDestResetForDocRef = useRef<number | null>(null);
   const refImagesRef = useRef(refImages);
   refImagesRef.current = refImages;
 
@@ -133,6 +134,34 @@ export function GenerateView({
     setPrompt(pendingApplyTask.prompt);
     setPromptSyncKey((k) => k + 1);
     setControls(pendingApplyTask.controls || {});
+    if (pendingApplyTask.followSelection === true) {
+      setRatioMode(FOLLOW_SELECTION);
+    } else if (pendingApplyTask.outputAspectRatio?.trim()) {
+      setRatioMode(pendingApplyTask.outputAspectRatio.trim());
+    } else {
+      setRatioMode(FOLLOW_SELECTION);
+    }
+    setDestOverride(pendingApplyTask.outputDestination ?? null);
+    if (
+      pendingApplyTask.targetDocumentId != null &&
+      pendingApplyTask.targetDocumentId !== snapshot.activeDocumentId
+    ) {
+      skipDestResetForDocRef.current = pendingApplyTask.targetDocumentId;
+    }
+    if (Array.isArray(pendingApplyTask.referenceImages)) {
+      setRefImages(
+        pendingApplyTask.referenceImages.map((img) => ({
+          id: createRefImageId(),
+          url: img.url,
+          ...(img.name ? { name: img.name } : {}),
+          ...(img.layerId != null ? { layerId: img.layerId } : {}),
+          ...(img.artboardId != null ? { artboardId: img.artboardId } : {}),
+          ...(img.artboardDocumentId != null
+            ? { artboardDocumentId: img.artboardDocumentId }
+            : {}),
+        })),
+      );
+    }
     clearPendingApplyTask(pendingApplyTask.seq);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pendingApplyTask]);
@@ -226,6 +255,14 @@ export function GenerateView({
   };
 
   useEffect(() => {
+    if (
+      skipDestResetForDocRef.current != null &&
+      skipDestResetForDocRef.current === snapshot.activeDocumentId
+    ) {
+      skipDestResetForDocRef.current = null;
+      return;
+    }
+    skipDestResetForDocRef.current = null;
     setDestOverride(null);
   }, [snapshot.activeDocumentId]);
 
@@ -465,12 +502,23 @@ export function GenerateView({
             } => slot !== null,
           )
       : [];
+    const referenceImageMeta = uiState?.refImagesEnabled
+      ? refImages.map((img) => ({
+          ...(img.name ? { name: img.name } : {}),
+          ...(img.layerId != null ? { layerId: img.layerId } : {}),
+          ...(img.artboardId != null ? { artboardId: img.artboardId } : {}),
+          ...(img.artboardDocumentId != null
+            ? { artboardDocumentId: img.artboardDocumentId }
+            : {}),
+        }))
+      : [];
     void rpc("generate.run", {
       modelId,
       prompt,
       referenceImages: uiState?.refImagesEnabled
         ? refImages.map((img) => img.url)
         : [],
+      ...(referenceImageMeta.length > 0 ? { referenceImageMeta } : {}),
       ...(artboardRefs.length > 0 ? { artboardRefs } : {}),
       controls,
       followSelection: ratioMode === FOLLOW_SELECTION,

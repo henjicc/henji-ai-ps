@@ -8,7 +8,8 @@ import {
   isValidEraseRevealMask,
   type EraseRevealMask,
 } from "../tools/erase/geometry";
-import type { Task } from "./task-store";
+import type { SelectionMask } from "../photoshop/queries/selection";
+import type { StoredTaskReferenceImage, Task } from "./task-store";
 import { base64ToArrayBuffer } from "../shared/utils";
 import { isSvgBytes, sanitizeSvgBytes } from "../core/media/svg-sanitize";
 import {
@@ -91,12 +92,38 @@ interface PersistedEraseMask {
   dataFileName: string;
 }
 
+interface PersistedSelectionMask {
+  width: number;
+  height: number;
+  bounds: {
+    left: number;
+    top: number;
+    right: number;
+    bottom: number;
+    width: number;
+    height: number;
+  };
+  dataFileName: string;
+}
+
+interface PersistedReferenceImage {
+  originalUrl: string;
+  fileName?: string;
+  mimeType?: string;
+  name?: string;
+  layerId?: number;
+  artboardId?: number;
+  artboardDocumentId?: number;
+}
+
 type PersistedTaskData = Omit<
   Task,
   | "resultUrls"
   | "currentSelectedUrl"
   | "registrationReference"
   | "eraseMask"
+  | "selectionMask"
+  | "referenceImages"
   | "checkpoint"
   | "deferredHistory"
 >;
@@ -108,6 +135,8 @@ interface PersistedTask {
   selectedResultIndex: number;
   registrationReference?: PersistedFrame;
   eraseMask?: PersistedEraseMask;
+  selectionMask?: PersistedSelectionMask;
+  referenceImages?: PersistedReferenceImage[];
 }
 
 interface PersistedHistory {
@@ -161,7 +190,9 @@ function historyAssetNames(history: PersistedHistory | null): string[] {
       entry.registrationReference?.dataFileName,
       entry.registrationReference?.validMaskFileName,
       entry.eraseMask?.dataFileName,
+      entry.selectionMask?.dataFileName,
       ...entry.results.map((result) => result?.fileName),
+      ...(entry.referenceImages ?? []).map((ref) => ref?.fileName),
     ].filter((name): name is string => typeof name === "string");
   });
 }
@@ -492,6 +523,137 @@ async function persistEraseMask(
   };
 }
 
+function isValidPersistedSelectionMask(mask: unknown): mask is SelectionMask {
+  if (!mask || typeof mask !== "object") return false;
+  const candidate = mask as Partial<SelectionMask>;
+  if (
+    !Number.isInteger(candidate.width) ||
+    !Number.isInteger(candidate.height) ||
+    (candidate.width ?? 0) <= 0 ||
+    (candidate.height ?? 0) <= 0
+  ) {
+    return false;
+  }
+  const b = candidate.bounds;
+  if (
+    !b ||
+    typeof b !== "object" ||
+    !Number.isFinite(b.left) ||
+    !Number.isFinite(b.top) ||
+    !Number.isFinite(b.right) ||
+    !Number.isFinite(b.bottom) ||
+    !Number.isFinite(b.width) ||
+    !Number.isFinite(b.height) ||
+    b.width <= 0 ||
+    b.height <= 0 ||
+    b.right <= b.left ||
+    b.bottom <= b.top
+  ) {
+    return false;
+  }
+  if (
+    !(candidate.data instanceof Uint8Array) ||
+    candidate.data.length !== candidate.width! * candidate.height!
+  ) {
+    return false;
+  }
+  for (let i = 0; i < candidate.data.length; i++) {
+    if (candidate.data[i] > 0) return true;
+  }
+  return false;
+}
+
+async function persistSelectionMask(
+  folder: RuntimeFolder,
+  existingNames: Set<string>,
+  task: Task,
+  mask: SelectionMask,
+  budget: { remaining: number },
+): Promise<PersistedSelectionMask> {
+  if (!isValidPersistedSelectionMask(mask)) {
+    throw new Error("Invalid selection mask payload");
+  }
+  const dataFileName = `${safeAssetPrefix(task.taskId)}_sel_mask.bin`;
+  if (!existingNames.has(dataFileName)) {
+    if (mask.data.byteLength > budget.remaining) {
+      throw new Error("Result cache limit reached");
+    }
+    const file = await folder.createFile(dataFileName, { overwrite: true });
+    await file.write(copyArrayBuffer(mask.data), {
+      format: storageFormats().binary,
+    });
+    existingNames.add(dataFileName);
+    invalidAssets.delete(dataFileName);
+    budget.remaining -= mask.data.byteLength;
+  }
+  return {
+    width: mask.width,
+    height: mask.height,
+    bounds: {
+      left: mask.bounds.left,
+      top: mask.bounds.top,
+      right: mask.bounds.right,
+      bottom: mask.bounds.bottom,
+      width: mask.bounds.width,
+      height: mask.bounds.height,
+    },
+    dataFileName,
+  };
+}
+
+function buildReferenceImageMeta(
+  ref: Pick<
+    StoredTaskReferenceImage,
+    "name" | "layerId" | "artboardId" | "artboardDocumentId"
+  >,
+) {
+  return {
+    ...(ref.name ? { name: ref.name } : {}),
+    ...(ref.layerId != null ? { layerId: ref.layerId } : {}),
+    ...(ref.artboardId != null ? { artboardId: ref.artboardId } : {}),
+    ...(ref.artboardDocumentId != null
+      ? { artboardDocumentId: ref.artboardDocumentId }
+      : {}),
+  };
+}
+
+async function persistInlineReferenceImage(
+  folder: RuntimeFolder,
+  existingNames: Set<string>,
+  task: Task,
+  ref: StoredTaskReferenceImage,
+  index: number,
+  budget: { remaining: number },
+  previousRef?: PersistedReferenceImage,
+): Promise<PersistedReferenceImage> {
+  const fileName = `${safeAssetPrefix(task.taskId)}_ref_${index}.bin`;
+  const meta = buildReferenceImageMeta(ref);
+  if (existingNames.has(fileName) && previousRef?.fileName === fileName) {
+    return {
+      originalUrl: "",
+      fileName,
+      mimeType: previousRef.mimeType,
+      ...meta,
+    };
+  }
+  if (budget.remaining <= 0) throw new Error("Result cache limit reached");
+  const image = decodeInlineImageSource(ref.url);
+  if (image.data.byteLength > budget.remaining) {
+    throw new Error("Result cache limit reached");
+  }
+  const file = await folder.createFile(fileName, { overwrite: true });
+  await file.write(image.data, { format: storageFormats().binary });
+  existingNames.add(fileName);
+  invalidAssets.delete(fileName);
+  budget.remaining -= image.data.byteLength;
+  return {
+    originalUrl: "",
+    fileName,
+    mimeType: image.mimeType,
+    ...meta,
+  };
+}
+
 /**
  * Phase 1 (fast path): commit checkpoints, task metadata, local frames, and
  * inline data URLs without awaiting any remote network image downloads.
@@ -688,6 +850,107 @@ async function commitIndexNow(
       }
     }
 
+    // 5. Independent selection mask for non-rectangular/feathered selection restore.
+    let selectionMask: PersistedSelectionMask | undefined =
+      deferred?.selectionMask;
+    if (selectionMask) {
+      keepNames.add(selectionMask.dataFileName);
+    }
+    if (task.selectionMask) {
+      try {
+        selectionMask = await persistSelectionMask(
+          folder,
+          existingNames,
+          task,
+          task.selectionMask,
+          budget,
+        );
+        keepNames.add(selectionMask.dataFileName);
+      } catch (error) {
+        partial = true;
+        console.warn("[TaskHistory] selection mask cache failed", error);
+      }
+    }
+
+    // 6. User-attached reference images (binary payloads stored outside history.json).
+    let referenceImages: PersistedReferenceImage[] | undefined;
+    if (deferred) {
+      if (Array.isArray(deferred.referenceImages)) {
+        referenceImages = deferred.referenceImages.map((prev) => {
+          if (prev?.fileName) keepNames.add(prev.fileName);
+          return { ...prev };
+        });
+      }
+    } else if (Array.isArray(task.referenceImages)) {
+      referenceImages = [];
+      for (let index = 0; index < task.referenceImages.length; index++) {
+        const ref = task.referenceImages[index];
+        const prevRef = previousTask?.referenceImages?.[index];
+        const meta = buildReferenceImageMeta(ref);
+        if (ref.url.startsWith("blob:")) {
+          if (prevRef?.fileName && existingNames.has(prevRef.fileName)) {
+            referenceImages.push({
+              originalUrl: prevRef.originalUrl ?? "",
+              fileName: prevRef.fileName,
+              mimeType: prevRef.mimeType,
+              ...meta,
+            });
+            keepNames.add(prevRef.fileName);
+          } else {
+            referenceImages.push({
+              originalUrl: prevRef?.originalUrl ?? "",
+              ...meta,
+            });
+          }
+          continue;
+        }
+        if (/^https?:/i.test(ref.url)) {
+          const expectedFileName = `${safeAssetPrefix(task.taskId)}_ref_${index}.bin`;
+          if (
+            prevRef?.fileName === expectedFileName &&
+            prevRef.originalUrl === ref.url &&
+            existingNames.has(expectedFileName)
+          ) {
+            referenceImages.push({
+              originalUrl: ref.url,
+              fileName: expectedFileName,
+              mimeType: prevRef.mimeType,
+              ...meta,
+            });
+            keepNames.add(expectedFileName);
+          } else {
+            referenceImages.push({ originalUrl: ref.url, ...meta });
+          }
+          continue;
+        }
+        if (ref.url) {
+          try {
+            const persisted = await persistInlineReferenceImage(
+              folder,
+              existingNames,
+              task,
+              ref,
+              index,
+              budget,
+              prevRef,
+            );
+            referenceImages.push(persisted);
+            if (persisted.fileName) keepNames.add(persisted.fileName);
+          } catch (error) {
+            partial = true;
+            console.warn("[TaskHistory] reference image cache failed", {
+              taskId: task.taskId,
+              index,
+              error: error instanceof Error ? error.message : String(error),
+            });
+            referenceImages.push({ originalUrl: "", ...meta });
+          }
+        } else {
+          referenceImages.push({ originalUrl: "", ...meta });
+        }
+      }
+    }
+
     const selectedResultIndex = deferred
       ? deferred.selectedResultIndex
       : task.currentSelectedUrl
@@ -698,6 +961,8 @@ async function commitIndexNow(
       currentSelectedUrl: _selected,
       registrationReference: _reference,
       eraseMask: _eraseMask,
+      selectionMask: _selectionMask,
+      referenceImages: _referenceImages,
       checkpoint: _checkpoint,
       deferredHistory: _deferred,
       ...taskData
@@ -710,6 +975,8 @@ async function commitIndexNow(
       selectedResultIndex,
       registrationReference,
       eraseMask,
+      selectionMask,
+      ...(referenceImages !== undefined ? { referenceImages } : {}),
     });
   }
 
@@ -740,6 +1007,12 @@ async function commitIndexNow(
     }
     if (entry.eraseMask?.dataFileName) {
       keepNames.add(entry.eraseMask.dataFileName);
+    }
+    if (entry.selectionMask?.dataFileName) {
+      keepNames.add(entry.selectionMask.dataFileName);
+    }
+    for (const ref of entry.referenceImages ?? []) {
+      if (ref?.fileName) keepNames.add(ref.fileName);
     }
   }
   const indexFile = await folder.createFile(HISTORY_INDEX_NAME, {
@@ -1182,6 +1455,66 @@ async function restoreEraseMask(
   return candidate;
 }
 
+async function restoreSelectionMask(
+  folder: RuntimeFolder,
+  persisted: PersistedSelectionMask,
+): Promise<SelectionMask> {
+  const dataFile = await getFile(folder, persisted.dataFileName);
+  if (!dataFile) {
+    invalidAssets.add(persisted.dataFileName);
+    throw new Error("Cached selection mask file is missing");
+  }
+  const raw = await dataFile
+    .read({ format: storageFormats().binary })
+    .catch((error) => {
+      invalidAssets.add(persisted.dataFileName);
+      throw error;
+    });
+  if (!(raw instanceof ArrayBuffer)) {
+    invalidAssets.add(persisted.dataFileName);
+    throw new Error("Cached selection mask is unreadable");
+  }
+  const candidate: SelectionMask = {
+    width: persisted.width,
+    height: persisted.height,
+    bounds: persisted.bounds,
+    data: new Uint8Array(raw),
+  };
+  if (!isValidPersistedSelectionMask(candidate)) {
+    invalidAssets.add(persisted.dataFileName);
+    throw new Error("Invalid cached selection mask");
+  }
+  return candidate;
+}
+
+async function restoreReferenceImages(
+  folder: RuntimeFolder,
+  persistedRefs: PersistedReferenceImage[] | undefined,
+  onPartial?: (error: unknown) => void,
+): Promise<StoredTaskReferenceImage[] | undefined> {
+  if (!Array.isArray(persistedRefs)) return undefined;
+  const restored: StoredTaskReferenceImage[] = [];
+  for (const ref of persistedRefs) {
+    if (!ref || typeof ref.originalUrl !== "string") {
+      onPartial?.(new Error("Invalid persisted reference image entry"));
+      continue;
+    }
+    let url = "";
+    try {
+      url = await restoreResultUrl(folder, ref);
+    } catch (error) {
+      onPartial?.(error);
+      url = ref.originalUrl || "";
+    }
+    if (!url) continue;
+    restored.push({
+      url,
+      ...buildReferenceImageMeta(ref),
+    });
+  }
+  return restored;
+}
+
 async function restoreResultUrl(
   folder: RuntimeFolder,
   result: PersistedResult,
@@ -1387,6 +1720,33 @@ export async function loadPersistedTaskHistory(
                 },
               )
             : null;
+        const selectionMask =
+          !options.lazyAssets && persisted.selectionMask
+            ? await restoreSelectionMask(folder, persisted.selectionMask).catch(
+                (error) => {
+                  partial = true;
+                  console.warn(
+                    "[TaskHistory] selection mask restore failed",
+                    error,
+                  );
+                  return null;
+                },
+              )
+            : null;
+        const referenceImages =
+          !options.lazyAssets && Array.isArray(persisted.referenceImages)
+            ? await restoreReferenceImages(
+                folder,
+                persisted.referenceImages,
+                (error) => {
+                  partial = true;
+                  console.warn(
+                    "[TaskHistory] reference image restore failed",
+                    error,
+                  );
+                },
+              )
+            : undefined;
         let restoredToolResult = persisted.task.toolResult;
         if (
           restoredToolResult &&
@@ -1402,6 +1762,11 @@ export async function loadPersistedTaskHistory(
         }
         restored[persisted.task.taskId] = {
           ...persisted.task,
+          originalSelectionBounds: isValidSelectionBounds(
+            persisted.task.originalSelectionBounds,
+          )
+            ? persisted.task.originalSelectionBounds
+            : null,
           toolResult: restoredToolResult,
           checkpoint,
           deferredHistory: options.lazyAssets === true,
@@ -1418,6 +1783,8 @@ export async function loadPersistedTaskHistory(
             resultUrls[persisted.selectedResultIndex] ?? resultUrls[0] ?? null,
           registrationReference,
           eraseMask,
+          selectionMask,
+          ...(referenceImages !== undefined ? { referenceImages } : {}),
           lastPlacedLayerId: null,
           lastPlacedArtboardId: null,
           eraseStencilLayerId: null,
@@ -1454,7 +1821,12 @@ export async function loadDeferredHistoryAssets(
 ): Promise<
   Pick<
     Task,
-    "resultUrls" | "currentSelectedUrl" | "registrationReference" | "eraseMask"
+    | "resultUrls"
+    | "currentSelectedUrl"
+    | "registrationReference"
+    | "eraseMask"
+    | "selectionMask"
+    | "referenceImages"
   >
 > {
   return enqueueHistoryIo(async () => {
@@ -1487,12 +1859,33 @@ export async function loadDeferredHistoryAssets(
           return null;
         })
       : null;
+    const selectionMask = persisted.selectionMask
+      ? await restoreSelectionMask(folder, persisted.selectionMask).catch(
+          (error) => {
+            reportHistoryIssue("partial");
+            console.warn("[TaskHistory] selection mask unavailable", error);
+            return null;
+          },
+        )
+      : null;
+    const referenceImages = Array.isArray(persisted.referenceImages)
+      ? await restoreReferenceImages(
+          folder,
+          persisted.referenceImages,
+          (error) => {
+            reportHistoryIssue("partial");
+            console.warn("[TaskHistory] reference image unavailable", error);
+          },
+        )
+      : undefined;
     return {
       resultUrls,
       currentSelectedUrl:
         resultUrls[persisted.selectedResultIndex] ?? resultUrls[0] ?? null,
       registrationReference,
       eraseMask,
+      selectionMask,
+      ...(referenceImages !== undefined ? { referenceImages } : {}),
     };
   });
 }

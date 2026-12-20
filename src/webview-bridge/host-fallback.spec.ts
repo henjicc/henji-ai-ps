@@ -1,20 +1,38 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+const hostMocks = vi.hoisted(() => ({
+  app: {
+    documents: [] as Array<Record<string, unknown>>,
+    activeDocument: null as Record<string, unknown> | null,
+  },
+  executeAsModal: vi.fn(async (cb: () => Promise<void>) => cb()),
+  batchPlay: vi.fn(async () => [{}]),
+  createImageDataFromBuffer: vi.fn(async () => ({
+    dispose: vi.fn(async () => undefined),
+  })),
+  putSelection: vi.fn(async () => undefined),
+}));
+
 vi.mock("../photoshop/host", () => ({
-  app: { documents: [], activeDocument: null },
-  core: { executeAsModal: vi.fn() },
+  app: hostMocks.app,
+  core: { executeAsModal: hostMocks.executeAsModal },
   action: {
-    batchPlay: vi.fn(),
+    batchPlay: hostMocks.batchPlay,
     addNotificationListener: vi.fn(),
     removeNotificationListener: vi.fn(),
   },
   constants: {},
-  imaging: {},
+  imaging: {
+    createImageDataFromBuffer: hostMocks.createImageDataFromBuffer,
+    putSelection: hostMocks.putSelection,
+  },
   fs: {},
   formats: {},
 }));
 
 import { setLanguage, t, translations } from "../i18n";
+import { ModelManager } from "../core/models/model-manager";
+import { useTaskStore } from "../store/task-store";
 import {
   createWebViewPanelController,
   WEBVIEW_BOOT_TIMEOUT_MS,
@@ -520,5 +538,169 @@ describe("UXP native WebView host fallback & retry", () => {
     );
     expect(isAllowedExternalUrl("http://space.bilibili.com/39337803")).toBeNull();
     expect(isAllowedExternalUrl("https://evil.example.com/")).toBeNull();
+  });
+
+  it("tasks.applyParameters restores non-rectangular selection, hides visible result layer without deleting it, and pushes full payload", async () => {
+    const { webview, fakeWindow, fakeDocument } = createFakeHostDom();
+    globalThis.window = fakeWindow as unknown as Window & typeof globalThis;
+    globalThis.document = fakeDocument as unknown as Document;
+
+    const resultLayer = { id: 88, name: "AI Edit Result", visible: true };
+    const doc = {
+      id: 101,
+      name: "Poster.psd",
+      width: 1000,
+      height: 800,
+      layers: [resultLayer],
+    };
+    hostMocks.app.documents = [doc];
+    hostMocks.app.activeDocument = doc;
+    hostMocks.batchPlay.mockClear();
+    hostMocks.createImageDataFromBuffer.mockClear();
+    hostMocks.putSelection.mockClear();
+
+    const firstModel = ModelManager.getAllModels()[0];
+    expect(firstModel).toBeDefined();
+    vi.spyOn(ModelManager, "getModel").mockReturnValue(firstModel);
+    const selBounds = {
+      left: 50,
+      top: 60,
+      right: 54,
+      bottom: 64,
+      width: 4,
+      height: 4,
+    };
+    const maskData = new Uint8Array(16).fill(255);
+    maskData[0] = 0;
+    maskData[1] = 128;
+
+    useTaskStore.setState({
+      tasks: {
+        "apply-task-1": {
+          taskId: "apply-task-1",
+          documentId: 101,
+          documentName: "Poster.psd",
+          documentWidth: 1000,
+          documentHeight: 800,
+          tabType: "edit",
+          modelId: firstModel.id,
+          prompt: "change hat color",
+          generationOptions: { resolution: "2K" },
+          status: "completed",
+          progress: 100,
+          estimatedSeconds: 30,
+          createdAt: 1,
+          completedAt: 2,
+          errorMessage: "",
+          resultUrls: ["https://result.example/a.png"],
+          selectionBounds: selBounds,
+          originalSelectionBounds: selBounds,
+          hadUserSelection: true,
+          selectionMask: {
+            width: 4,
+            height: 4,
+            bounds: selBounds,
+            data: maskData,
+          },
+          includeFullCanvasRef: true,
+          outputDestination: "current",
+          outputAspectRatio: "16:9",
+          referenceImages: [
+            { url: "https://ref.example/hat.png", name: "Hat Layer", layerId: 5 },
+          ],
+          feather: 12,
+          maskMode: "auto",
+          lastPlacedLayerId: 88,
+          lastPlacedArtboardId: null,
+          currentSelectedUrl: "https://result.example/a.png",
+          hasPendingPlacement: false,
+          isOpen: true,
+          eraseStencilLayerId: null,
+          registrationReference: null,
+          registrationQuality: "precise",
+          registrationStatus: null,
+          registrationResult: null,
+          lastPlacementSettingsKey: null,
+        },
+      },
+      sessions: {},
+      activeDocumentId: 101,
+    });
+
+    const detach = attachWebViewHost(
+      "ai-gen-panel",
+      webview as unknown as UxpWebViewElement,
+    );
+    try {
+      webview.dispatch("message", {
+        message: {
+          kind: "rpc-req",
+          panelId: "ai-gen-panel",
+          id: "rpc-apply-1",
+          method: "tasks.applyParameters",
+          args: { taskId: "apply-task-1" },
+        },
+      });
+      await vi.advanceTimersByTimeAsync(10);
+
+      // Selection restored via imaging.putSelection (non-rectangular mask)
+      expect(hostMocks.putSelection).toHaveBeenCalledWith(
+        expect.objectContaining({
+          documentID: 101,
+          replace: true,
+          targetBounds: { left: 50, top: 60, width: 4, height: 4 },
+        }),
+      );
+      // Visible current-canvas result layer temporarily hidden (not deleted)
+      expect(resultLayer.visible).toBe(false);
+      expect(doc.layers).toContain(resultLayer);
+
+      const applyMsg = webview.posted.find(
+        (m): m is { kind: string; payload: Record<string, unknown> } =>
+          Boolean(m && typeof m === "object" && (m as { kind?: string }).kind === "apply-task-params"),
+      );
+      expect(applyMsg?.payload).toMatchObject({
+        tabType: "edit",
+        modelId: firstModel.id,
+        prompt: "change hat color",
+        outputAspectRatio: "16:9",
+        outputDestination: "current",
+        includeFullCanvasRef: true,
+        feather: 12,
+        maskMode: "auto",
+        referenceImages: [
+          { url: "https://ref.example/hat.png", name: "Hat Layer", layerId: 5 },
+        ],
+      });
+
+      const rpcRes = webview.posted.find(
+        (m): m is { kind: string; id: string; ok: boolean; result: Record<string, unknown> } =>
+          Boolean(
+            m &&
+              typeof m === "object" &&
+              (m as { kind?: string; id?: string }).kind === "rpc-res" &&
+              (m as { id?: string }).id === "rpc-apply-1",
+          ),
+      );
+      expect(rpcRes?.ok).toBe(true);
+      expect(rpcRes?.result).toEqual({
+        applied: true,
+        selectionRestored: true,
+        layerHidden: true,
+      });
+
+      const toastMsg = webview.posted.find(
+        (m): m is { kind: string; message: string } =>
+          Boolean(m && typeof m === "object" && (m as { kind?: string }).kind === "toast"),
+      );
+      expect(toastMsg?.message).toBe(
+        translations.zh.toast_parameters_selection_hidden_applied,
+      );
+    } finally {
+      detach();
+      hostMocks.app.documents = [];
+      hostMocks.app.activeDocument = null;
+      useTaskStore.setState({ tasks: {}, sessions: {}, activeDocumentId: null });
+    }
   });
 });

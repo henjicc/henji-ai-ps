@@ -555,6 +555,45 @@ async function writeSelectionInsideModal(options: {
   }
 }
 
+async function deselectSelectionInModal(): Promise<void> {
+  try {
+    await action.batchPlay(
+      [
+        {
+          _obj: "set",
+          _target: [{ _ref: "channel", _property: "selection" }],
+          to: { _enum: "ordinal", _value: "none" },
+          _isCommand: true,
+        },
+      ],
+      { synchronousExecution: true },
+    );
+  } catch {
+    // Best-effort marching-ants cleanup; never fail a completed placement.
+  }
+}
+
+async function clearSelectionBestEffort(documentId: number): Promise<void> {
+  try {
+    await runInModal("Clear Selection After Placement", async () => {
+      const doc = findDocument(documentId);
+      if (!doc) return;
+      const previous = app.activeDocument;
+      try {
+        if (app.activeDocument?.id !== doc.id) {
+          app.activeDocument = doc;
+        }
+        if (app.activeDocument?.id !== doc.id) return;
+        await deselectSelectionInModal();
+      } finally {
+        restoreActiveDocument(previous, doc.id);
+      }
+    });
+  } catch {
+    // Best-effort marching-ants cleanup; never fail a completed placement.
+  }
+}
+
 async function applyCropStitchRevealMaskImpl(
   layerId: number,
   cropPlan: CropStitchPlan,
@@ -703,6 +742,8 @@ async function applyCropStitchRevealMaskImpl(
         recreateHideAllIfPresent: true,
         commandName: "Apply Crop & Stitch Reveal Mask",
       });
+
+      await deselectSelectionInModal();
 
       if (history && suspensionID !== null) {
         await history.resumeHistory(suspensionID, true);
@@ -1384,6 +1425,10 @@ export async function placeComfyOutputs(
           }
 
           checkCancelled();
+          // Clear marching ants once current-canvas layer/mask outputs finish unless the workflow explicitly wrote a ps_selection.
+          if (modalSelectionItems.length === 0) {
+            await deselectSelectionInModal();
+          }
           await history.resumeHistory(suspensionID, true);
           historyClosed = true;
         } catch (error) {
@@ -1400,6 +1445,10 @@ export async function placeComfyOutputs(
           restoreActiveDocument(previous, doc.id);
         }
       });
+    }
+
+    if (!hasDirectModalWork && stackItems.length > 0 && modalSelectionItems.length === 0) {
+      await clearSelectionBestEffort(docId);
     }
 
     placed.sort((a, b) => a.index - b.index);

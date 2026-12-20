@@ -113,6 +113,7 @@ vi.mock("../../core/registration", () => ({
 vi.mock("../../i18n", () => ({ t: (key: string) => key }));
 
 import {
+  isLayerVisible,
   placeImageToSelection,
   replaceLayerContent,
   transformLayerByRegistration,
@@ -879,5 +880,58 @@ describe("generated layer placement failure safety", () => {
     ).rejects.toThrow(/HTML/i);
     expect(mocks.createFile).not.toHaveBeenCalled();
     expect(mocks.executeAsModal).not.toHaveBeenCalled();
+  });
+
+  it("clears marching ants consistently on current-canvas placement for none and hidden mask modes, and reports layer visibility", async () => {
+    const png = encodePng(new Uint8Array([10, 20, 30]), 1, 1, 3);
+    const pngBuffer = png.buffer.slice(
+      png.byteOffset,
+      png.byteOffset + png.byteLength,
+    ) as ArrayBuffer;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(pngBuffer, { status: 200 })),
+    );
+
+    const hasDeselectCommand = () =>
+      mocks.batchPlay.mock.calls
+        .flatMap((call) => call[0] as Array<Record<string, unknown>>)
+        .some(
+          (cmd) =>
+            cmd._obj === "set" &&
+            Array.isArray(cmd._target) &&
+            (cmd._target[0] as Record<string, unknown>)?._property ===
+              "selection" &&
+            (cmd.to as Record<string, unknown>)?._value === "none",
+        );
+
+    await placeImageToSelection(
+      "https://cdn.example/none-mode.png",
+      null,
+      "None Mode",
+      0,
+      42,
+      "none",
+    );
+    expect(hasDeselectCommand()).toBe(true);
+
+    mocks.batchPlay.mockClear();
+    mocks.document.layers = [mocks.otherLayer, mocks.oldLayer];
+    mocks.document.activeLayers = [mocks.oldLayer];
+    await placeImageToSelection(
+      "https://cdn.example/hidden-mode.png",
+      null,
+      "Hidden Mode",
+      0,
+      42,
+      "hidden",
+    );
+    expect(hasDeselectCommand()).toBe(true);
+
+    expect(isLayerVisible(7, 42)).toBe(true);
+    (mocks.oldLayer as { visible?: boolean }).visible = false;
+    expect(isLayerVisible(7, 42)).toBe(false);
+    (mocks.oldLayer as { visible?: boolean }).visible = true;
+    expect(isLayerVisible(999, 42)).toBe(false);
   });
 });

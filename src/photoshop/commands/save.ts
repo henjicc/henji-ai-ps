@@ -6,10 +6,9 @@ import {
   queryArtboardContext,
 } from "../queries/artboards";
 import {
-  copyTypedPixelData,
+  readCompositePixelsResilient,
   restorePixelsToTransparentCanvas,
   restoreRgbToWhiteCanvas,
-  STANDARD_SRGB_PROFILE,
   type RawImagingPixelRead,
 } from "../queries/imaging-capture";
 import { encodeJpeg } from "../../shared/utils/jpeg-encoder";
@@ -338,40 +337,15 @@ export async function quickSaveArtboards(
             }
             clampedBounds = safeBounds;
 
-            const result = await imaging.getPixels({
-              documentID: targetDocument.id,
-              sourceBounds: {
-                left: safeBounds.left,
-                top: safeBounds.top,
-                right: safeBounds.right,
-                bottom: safeBounds.bottom,
+            pixelRead = await readCompositePixelsResilient(
+              targetDocument.id,
+              safeBounds,
+              undefined,
+              {
+                applyAlpha: format === "jpg",
+                diagnosticTarget: "quick-save-artboard",
               },
-              colorSpace: "RGB",
-              colorProfile: STANDARD_SRGB_PROFILE,
-              componentSize: 8,
-              applyAlpha: format === "jpg",
-            });
-            const imageData = result?.imageData;
-            if (imageData) {
-              try {
-                if (imageData.width > 0 && imageData.height > 0) {
-                  const raw = await imageData.getData({
-                    chunky: true,
-                    fullRange: true,
-                  });
-                  pixelRead = {
-                    width: imageData.width,
-                    height: imageData.height,
-                    components: imageData.components,
-                    data: copyTypedPixelData(raw),
-                    sourceBounds: result.sourceBounds ?? safeBounds,
-                    level: result.level ?? 0,
-                  };
-                }
-              } finally {
-                await imageData.dispose?.();
-              }
-            }
+            );
           },
           { commandName: "Quick Save Artboards" },
         );

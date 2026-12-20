@@ -10,6 +10,7 @@ import (
 
 	mui "github.com/egoist/mygo/ui"
 
+	"github.com/henjicc/henji-ai-ps/installer/internal/bridge"
 	"github.com/henjicc/henji-ai-ps/installer/internal/comfydetect"
 	"github.com/henjicc/henji-ai-ps/installer/internal/devsource"
 	"github.com/henjicc/henji-ai-ps/installer/internal/downloader"
@@ -555,6 +556,70 @@ func TestModelsSyncGatesAndOfflineOpenConfirmDialog(t *testing.T) {
 	tester.Advance(200 * time.Millisecond)
 	if app.OfflineOpenDialogOpen.Peek() {
 		t.Fatal("expected confirmation dialog to close on cancel")
+	}
+
+	// Case 4: already published & no template update -> hide bottom-right resync primary CTA,
+	// keep coachmark step 4 safe on footer fallback, and expose resync in left-list context menu.
+	app.PublishedWfs.Set(map[string]bool{wf.ID: true})
+	app.LocalWfStatus.Set(map[string]bridge.LocalWorkflowStatus{
+		wf.ID: {Exists: true, InstalledVersion: wf.EffectiveTemplateVersion(), LatestVersion: wf.EffectiveTemplateVersion()},
+	})
+	tester.Frame()
+	if _, hasResync := tester.AccessByRole(mui.RoleButton, "重新同步"); hasResync {
+		t.Fatal("expected bottom-right resync button hidden when published with no template update")
+	}
+	if _, hasSync := tester.AccessByRole(mui.RoleButton, "同步到 PS"); hasSync {
+		t.Fatal("expected bottom-right sync button hidden when published with no template update")
+	}
+	if _, hasOpen := tester.AccessByRole(mui.RoleButton, "在 ComfyUI 中打开"); !hasOpen {
+		t.Fatal("expected Open in ComfyUI button to remain visible")
+	}
+	app.OnboardingStep.Set(4)
+	tester.Advance(200 * time.Millisecond)
+	app.OnboardingStep.Set(0)
+	tester.Advance(200 * time.Millisecond)
+
+	if err := tester.RightClick(wf.Name); err != nil {
+		t.Fatalf("right-click workflow list item: %v", err)
+	}
+	tester.Advance(150 * time.Millisecond)
+	if item, ok := tester.AccessByRole(mui.RoleMenuItem, "在 ComfyUI 中打开"); !ok || item.Disabled {
+		t.Fatalf("expected enabled Open in ComfyUI context menu item, ok=%v disabled=%v", ok, item.Disabled)
+	}
+	if item, ok := tester.AccessByRole(mui.RoleMenuItem, "重新同步到 PS"); !ok || item.Disabled {
+		t.Fatalf("expected enabled 重新同步到 PS context menu item, ok=%v disabled=%v", ok, item.Disabled)
+	}
+	tester.Key(0, mui.KeyEscape)
+	tester.Advance(150 * time.Millisecond)
+
+	// Case 5: template update available -> renders enabled "更新并同步" (and "备份并更新同步" when user-modified).
+	app.LocalWfStatus.Set(map[string]bridge.LocalWorkflowStatus{
+		wf.ID: {
+			Exists:           true,
+			InstalledVersion: 1,
+			LatestVersion:    wf.EffectiveTemplateVersion() + 1,
+			UpdateAvailable:  true,
+		},
+	})
+	tester.Frame()
+	if btn, ok := tester.AccessByRole(mui.RoleButton, "更新并同步"); !ok || btn.Disabled {
+		t.Fatalf("expected enabled 更新并同步 button when template update is available, ok=%v disabled=%v", ok, btn.Disabled)
+	}
+	app.LocalWfStatus.Set(map[string]bridge.LocalWorkflowStatus{
+		wf.ID: {
+			Exists:           true,
+			InstalledVersion: 1,
+			LatestVersion:    wf.EffectiveTemplateVersion() + 1,
+			UserModified:     true,
+			UpdateAvailable:  true,
+		},
+	})
+	tester.Frame()
+	if btn, ok := tester.AccessByRole(mui.RoleButton, "备份并更新同步"); !ok || btn.Disabled {
+		t.Fatalf("expected enabled 备份并更新同步 button when user-modified template has update, ok=%v disabled=%v", ok, btn.Disabled)
+	}
+	if _, hasDirectUpdate := tester.AccessByRole(mui.RoleButton, "更新并同步"); hasDirectUpdate {
+		t.Fatal("expected direct 更新并同步 button hidden when user modified local workflow")
 	}
 	assertNoUntracked(t, tester)
 }

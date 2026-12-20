@@ -52,6 +52,7 @@ export interface SerializedModelSummary {
   provider: string;
   providerId: string;
   hidden: boolean;
+  defaultHidden?: boolean;
   editEnabled: boolean;
   generateEnabled: boolean;
   promptOptional: boolean;
@@ -295,6 +296,17 @@ export interface HostSnapshot {
 
 export type ToastTone = "info" | "success" | "error";
 
+export interface TaskReferenceImageMeta {
+  name?: string;
+  layerId?: number;
+  artboardId?: number;
+  artboardDocumentId?: number;
+}
+
+export interface SerializedTaskReferenceImage extends TaskReferenceImageMeta {
+  url: string;
+}
+
 export interface ApplyTaskParamsPayload {
   seq: number;
   tabType: "edit" | "generate";
@@ -303,6 +315,12 @@ export interface ApplyTaskParamsPayload {
   controls: EditControls;
   maskMode?: MaskMode;
   feather?: number;
+  outputAspectRatio?: string;
+  outputDestination?: OutputDestination;
+  followSelection?: boolean;
+  includeFullCanvasRef?: boolean;
+  referenceImages?: SerializedTaskReferenceImage[];
+  targetDocumentId?: number;
 }
 
 export type WebViewToHostMessage =
@@ -336,6 +354,7 @@ export interface EditGenerateRpcArgs {
   modelId: string;
   prompt: string;
   referenceImages: string[];
+  referenceImageMeta?: TaskReferenceImageMeta[];
   artboardRefs?: CrossArtboardRefSlot[];
   controls: EditControls;
   maskMode: MaskMode;
@@ -349,6 +368,7 @@ export interface GenerateRpcArgs {
   modelId: string;
   prompt: string;
   referenceImages: string[];
+  referenceImageMeta?: TaskReferenceImageMeta[];
   artboardRefs?: CrossArtboardRefSlot[];
   controls: EditControls;
   followSelection: boolean;

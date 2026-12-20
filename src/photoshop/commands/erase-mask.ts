@@ -13,8 +13,9 @@ import {
   uint8ArrayToDataUrl,
 } from "../../infrastructure/comfyui/png-encoder";
 import {
-  copyTypedPixelData,
   DocumentIdentityError,
+  readCompositePixelsResilient,
+  readSelectionPixelsResilient,
   restoreRgbToWhiteCanvas,
   STANDARD_SRGB_PROFILE,
   type RawImagingPixelRead,
@@ -273,36 +274,6 @@ export interface CaptureEraseResult {
   revealMask: EraseRevealMask;
 }
 
-function extractGrayscaleChannel(
-  raw: Uint8Array | Uint16Array | Float32Array,
-  pixelCount: number,
-  components: number,
-): Uint8Array {
-  const step = Math.max(1, components);
-  const out = new Uint8Array(pixelCount);
-  if (raw instanceof Uint8Array) {
-    if (step === 1 && raw.length >= pixelCount) {
-      out.set(raw.subarray(0, pixelCount));
-      return out;
-    }
-    for (let i = 0; i < pixelCount; i++) {
-      out[i] = raw[i * step] ?? 0;
-    }
-    return out;
-  }
-  if (raw instanceof Uint16Array) {
-    for (let i = 0; i < pixelCount; i++) {
-      out[i] = Math.round(((raw[i * step] ?? 0) * 255) / 65535);
-    }
-    return out;
-  }
-  for (let i = 0; i < pixelCount; i++) {
-    const v = raw[i * step] ?? 0;
-    out[i] = Math.max(0, Math.min(255, Math.round(v * 255)));
-  }
-  return out;
-}
-
 /**
  * Capture the stencil layer's exact 8-bit grayscale transparency in full document
  * coordinates BEFORE cropping or downscaling for the remote provider.
@@ -332,51 +303,41 @@ async function captureRevealMaskFromStencil(
     captureHeight,
     MAX_ERASE_MASK_PIXELS,
   );
-  const scaled =
-    target.width !== captureWidth || target.height !== captureHeight;
 
   await doc.selection.load(stencilLayer);
-  const selectionResult = await imaging.getSelection({
-    documentID: doc.id,
-    sourceBounds: { left, top, right, bottom },
-    ...(scaled ? { targetSize: target } : {}),
-  });
-  let revealMask: EraseRevealMask;
-  try {
-    const imageData = selectionResult?.imageData;
-    if (!imageData || imageData.width <= 0 || imageData.height <= 0) {
-      throw new Error("erase_no_paint");
-    }
-    const raw = await imageData.getData({ chunky: true, fullRange: true });
-    const pixelCount = imageData.width * imageData.height;
-    const data = extractGrayscaleChannel(
-      raw,
-      pixelCount,
-      imageData.components ?? 1,
-    );
-    const sb = selectionResult.sourceBounds;
-    const sbLeft = Math.max(0, Math.floor(sb?.left ?? left));
-    const sbTop = Math.max(0, Math.floor(sb?.top ?? top));
-    const sbRight = Math.min(docWidth, Math.ceil(sb?.right ?? right));
-    const sbBottom = Math.min(docHeight, Math.ceil(sb?.bottom ?? bottom));
-    const bounds: Rect = {
-      left: sbLeft,
-      top: sbTop,
-      width: sbRight - sbLeft,
-      height: sbBottom - sbTop,
-    };
-    revealMask = {
-      width: imageData.width,
-      height: imageData.height,
-      bounds,
-      documentWidth: docWidth,
-      documentHeight: docHeight,
-      expandPixels: computeEraseExpandPixels(bbox.width, bbox.height),
-      data,
-    };
-  } finally {
-    await selectionResult?.imageData?.dispose?.();
+  const read = await readSelectionPixelsResilient(
+    doc.id,
+    { left, top, right, bottom },
+    target,
+    {
+      maxPixels: MAX_ERASE_MASK_PIXELS,
+      diagnosticTarget: "erase-selection",
+    },
+  );
+  if (!read) {
+    throw new Error("erase_no_paint");
   }
+
+  const sb = read.sourceBounds;
+  const sbLeft = Math.max(0, Math.floor(sb?.left ?? left));
+  const sbTop = Math.max(0, Math.floor(sb?.top ?? top));
+  const sbRight = Math.min(docWidth, Math.ceil(sb?.right ?? right));
+  const sbBottom = Math.min(docHeight, Math.ceil(sb?.bottom ?? bottom));
+  const bounds: Rect = {
+    left: sbLeft,
+    top: sbTop,
+    width: sbRight - sbLeft,
+    height: sbBottom - sbTop,
+  };
+  const revealMask: EraseRevealMask = {
+    width: read.width,
+    height: read.height,
+    bounds,
+    documentWidth: docWidth,
+    documentHeight: docHeight,
+    expandPixels: computeEraseExpandPixels(bbox.width, bbox.height),
+    data: read.data,
+  };
 
   if (!isValidEraseRevealMask(revealMask)) {
     throw new Error("erase_no_paint");
@@ -573,46 +534,15 @@ async function captureFromStencilLayer(
               initialStencilLayer.visible = false;
             }
 
-            const result = await imaging.getPixels({
-              documentID: doc.id,
-              sourceBounds: {
-                left: regionBounds.left,
-                top: regionBounds.top,
-                right: regionBounds.right,
-                bottom: regionBounds.bottom,
+            pixelRead = await readCompositePixelsResilient(
+              doc.id,
+              regionBounds,
+              clamped,
+              {
+                applyAlpha: true,
+                diagnosticTarget: "erase-source",
               },
-              targetSize: clamped,
-              colorSpace: "RGB",
-              colorProfile: STANDARD_SRGB_PROFILE,
-              componentSize: 8,
-              applyAlpha: true,
-            });
-            const imageData = result?.imageData;
-            if (imageData) {
-              try {
-                if (imageData.width > 0 && imageData.height > 0) {
-                  const raw = await imageData.getData({
-                    chunky: true,
-                    fullRange: true,
-                  });
-                  pixelRead = {
-                    width: imageData.width,
-                    height: imageData.height,
-                    components: imageData.components,
-                    data: copyTypedPixelData(raw),
-                    sourceBounds: result.sourceBounds ?? {
-                      left: regionBounds.left,
-                      top: regionBounds.top,
-                      right: regionBounds.right,
-                      bottom: regionBounds.bottom,
-                    },
-                    level: result.level ?? 0,
-                  };
-                }
-              } finally {
-                await imageData.dispose?.();
-              }
-            }
+            );
           } finally {
             if (suspensionID !== null && hostControl) {
               await hostControl.resumeHistory(suspensionID, false);

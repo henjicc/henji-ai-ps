@@ -151,6 +151,20 @@ export async function applyAutomaticChangeMask(
             { synchronousExecution: true },
           );
         }
+        // Clear marching ants consistently once the automatic change mask is placed on current canvas.
+        await action
+          .batchPlay(
+            [
+              {
+                _obj: "set",
+                _target: [{ _ref: "channel", _property: "selection" }],
+                to: { _enum: "ordinal", _value: "none" },
+                _isCommand: true,
+              },
+            ],
+            { synchronousExecution: true },
+          )
+          .catch(() => {});
       },
       { commandName: "Apply Automatic Change Mask" },
     );
