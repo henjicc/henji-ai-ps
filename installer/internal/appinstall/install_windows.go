@@ -75,6 +75,10 @@ const (
 	vtblPFSave = 6
 )
 
+func defaultInstallDirOS() string {
+	return ""
+}
+
 func localAppDataDir() string {
 	if p, err := windows.KnownFolderPath(windows.FOLDERID_LocalAppData, 0); err == nil && strings.TrimSpace(p) != "" {
 		return p
@@ -443,6 +447,10 @@ func InstallOrUpgrade(opts InstallOptions) (*InstallResult, error) {
 //  4. Refreshes HKCU registry & existing shortcuts when updating an installed location;
 //  5. Relaunches the updated binary with `--after-update --updated-from <from> --cleanup-exe <self>`.
 func ApplyOTAUpdate(targetExe string, parentPID int, fromVersion, appVersion string) error {
+	return ApplyOTAUpdateWithPackage(targetExe, "", parentPID, fromVersion, appVersion)
+}
+
+func ApplyOTAUpdateWithPackage(targetExe, _ string, parentPID int, fromVersion, appVersion string) error {
 	parentHandle, parentExe := openParentForWaitAndQuery(parentPID)
 	if parentHandle != 0 {
 		defer windows.CloseHandle(parentHandle)

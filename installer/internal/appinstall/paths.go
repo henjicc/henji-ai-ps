@@ -17,8 +17,12 @@ import (
 const (
 	InstallDirName     = "HenjiAI-PS"
 	ExeName            = "HenjiAI-PS.exe"
+	MacExeName         = "HenjiAI-PS"
+	AppBundleName      = "HenjiAI-PS.app"
+	MacBundleID        = "com.henjicc.henji-ai-ps.installer"
 	AppDisplayName     = "痕迹 AI（Photoshop 版）"
 	ShortcutFileName   = "痕迹 AI（Photoshop 版）.lnk"
+	MacShortcutName    = "痕迹 AI（Photoshop 版）.app"
 	Publisher          = "痕继痕迹 (henjicc)"
 	UninstallRegSubkey = `Software\Microsoft\Windows\CurrentVersion\Uninstall\com.henjicc.henji-ai-ps.installer`
 	URLInfoAbout       = "https://henjihenji.com/t/henji-ai-ps/"
@@ -95,8 +99,12 @@ type OTATargetCheckInput struct {
 	SystemDirs        []string
 }
 
-// DefaultInstallDir returns %LocalAppData%\HenjiAI-PS (per-user, no UAC required).
+// DefaultInstallDir returns the default installation directory for the current OS
+// (%LocalAppData%\HenjiAI-PS on Windows; /Applications or ~/Applications on macOS).
 func DefaultInstallDir() string {
+	if custom := defaultInstallDirOS(); strings.TrimSpace(custom) != "" {
+		return custom
+	}
 	base := localAppDataDir()
 	if strings.TrimSpace(base) == "" {
 		if cacheDir, err := os.UserCacheDir(); err == nil && strings.TrimSpace(cacheDir) != "" {
@@ -183,6 +191,11 @@ func NormalizeInstallDir(rawDir string) (resolved string, adjusted bool, err err
 		if fileExists(filepath.Join(clean, ExeName)) {
 			return clean, false, nil
 		}
+		if runtime.GOOS == "darwin" {
+			if isMacApplicationsDir(clean) || dirExists(filepath.Join(clean, AppBundleName)) || fileExists(filepath.Join(clean, MacExeName)) {
+				return clean, false, nil
+			}
+		}
 		entries, readErr := os.ReadDir(clean)
 		if readErr != nil {
 			return "", false, fmt.Errorf("无法读取目标目录：%w", readErr)
@@ -212,18 +225,73 @@ func DetectRunMode(in RunModeInput) RunMode {
 		return ModeMain
 	}
 	if in.Record != nil && strings.TrimSpace(in.Record.InstallLocation) != "" {
-		installedExe := filepath.Join(strings.TrimSpace(in.Record.InstallLocation), ExeName)
-		if samePathFold(in.SelfExe, installedExe) {
+		loc := strings.TrimSpace(in.Record.InstallLocation)
+		if matchesInstalledExe(in.SelfExe, loc) {
 			return ModeMain
 		}
 	}
 	if strings.TrimSpace(in.DefaultInstallDir) != "" {
-		defaultExe := filepath.Join(strings.TrimSpace(in.DefaultInstallDir), ExeName)
-		if samePathFold(in.SelfExe, defaultExe) {
+		if matchesInstalledExe(in.SelfExe, strings.TrimSpace(in.DefaultInstallDir)) {
 			return ModeMain
 		}
 	}
+	if isMacInstalledAppExe(in.SelfExe) {
+		return ModeMain
+	}
 	return ModeSetup
+}
+
+func matchesInstalledExe(selfExe, installDir string) bool {
+	if strings.TrimSpace(selfExe) == "" || strings.TrimSpace(installDir) == "" {
+		return false
+	}
+	if samePathFold(selfExe, filepath.Join(installDir, ExeName)) {
+		return true
+	}
+	if samePathFold(selfExe, filepath.Join(installDir, MacExeName)) {
+		return true
+	}
+	if samePathFold(selfExe, filepath.Join(installDir, AppBundleName, "Contents", "MacOS", MacExeName)) {
+		return true
+	}
+	if strings.HasSuffix(strings.ToLower(installDir), ".app") {
+		if samePathFold(selfExe, filepath.Join(installDir, "Contents", "MacOS", MacExeName)) {
+			return true
+		}
+	}
+	return false
+}
+
+func isMacInstalledAppExe(selfExe string) bool {
+	clean := filepath.ToSlash(filepath.Clean(strings.TrimSpace(selfExe)))
+	low := strings.ToLower(clean)
+	if !strings.HasSuffix(low, "/"+strings.ToLower(AppBundleName)+"/contents/macos/"+strings.ToLower(MacExeName)) {
+		return false
+	}
+	if strings.HasPrefix(low, "/applications/") {
+		return true
+	}
+	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
+		userApps := strings.ToLower(filepath.ToSlash(filepath.Join(home, "Applications"))) + "/"
+		if strings.HasPrefix(low, userApps) {
+			return true
+		}
+	}
+	return false
+}
+
+func isMacApplicationsDir(dir string) bool {
+	clean := strings.TrimRight(filepath.ToSlash(filepath.Clean(strings.TrimSpace(dir))), "/")
+	if strings.EqualFold(clean, "/Applications") {
+		return true
+	}
+	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
+		userApps := strings.TrimRight(filepath.ToSlash(filepath.Join(home, "Applications")), "/")
+		if strings.EqualFold(clean, userApps) {
+			return true
+		}
+	}
+	return false
 }
 
 // DefaultSystemDirs returns protected OS/program directories that OTA replacement must never touch.
@@ -239,6 +307,14 @@ func DefaultSystemDirs() []string {
 		`C:\Windows\SysWOW64`,
 		`C:\Program Files`,
 		`C:\Program Files (x86)`,
+		"/System",
+		"/usr",
+		"/bin",
+		"/sbin",
+		"/Library",
+		"/etc",
+		"/private/etc",
+		"/dev",
 	}
 	if winRoot := strings.TrimSpace(os.Getenv("SystemRoot")); winRoot != "" {
 		raw = append(raw, filepath.Join(winRoot, "System32"), filepath.Join(winRoot, "SysWOW64"))
@@ -270,8 +346,8 @@ func ValidateOTATarget(in OTATargetCheckInput) error {
 		return fmt.Errorf("OTA 目标必须为本地绝对路径：%q", raw)
 	}
 	cleanTarget := filepath.Clean(raw)
-	if !strings.EqualFold(filepath.Ext(cleanTarget), ".exe") {
-		return fmt.Errorf("OTA 目标必须为 .exe 文件：%q", cleanTarget)
+	if !isAllowedOTATargetFile(cleanTarget) {
+		return fmt.Errorf("OTA 目标必须为可执行程序文件：%q", cleanTarget)
 	}
 	if IsDriveRoot(filepath.Dir(cleanTarget)) {
 		// Files directly in a drive root like C:\foo.exe are also disallowed unless matching explicit boundary;
@@ -471,7 +547,7 @@ func cleanupAfterStartupWithDirs(selfExe, cleanupExe, updateCacheDir string) {
 			continue
 		}
 		ext := strings.ToLower(filepath.Ext(ent.Name()))
-		if ext != ".exe" && ext != ".part" && ext != ".old" && ext != ".new" {
+		if ext != ".exe" && ext != ".dmg" && ext != ".part" && ext != ".old" && ext != ".new" {
 			continue
 		}
 		full := filepath.Join(cleanCacheDir, ent.Name())
@@ -482,22 +558,29 @@ func cleanupAfterStartupWithDirs(selfExe, cleanupExe, updateCacheDir string) {
 	}
 }
 
-// EnsureInstallRecordIfDefault silently repairs a missing HKCU Uninstall entry when
+// EnsureInstallRecordIfDefault silently repairs a missing install record when
 // the app is already running from the default installation location.
 func EnsureInstallRecordIfDefault(selfExe, appVersion string) {
 	if strings.TrimSpace(selfExe) == "" || strings.TrimSpace(appVersion) == "" {
 		return
 	}
 	defaultDir := DefaultInstallDir()
-	defaultExe := filepath.Join(defaultDir, ExeName)
-	if !samePathFold(selfExe, defaultExe) {
+	installDir := ""
+	switch {
+	case matchesInstalledExe(selfExe, defaultDir):
+		installDir = defaultDir
+	case isMacInstalledAppExe(selfExe):
+		if appBundle := findEnclosingAppBundle(selfExe); appBundle != "" {
+			installDir = filepath.Dir(appBundle)
+		}
+	default:
 		return
 	}
 	rec, err := ReadInstallRecord()
 	if err == nil && rec != nil && strings.TrimSpace(rec.InstallLocation) != "" {
 		return
 	}
-	_ = WriteInstallRecord(defaultDir, appVersion)
+	_ = WriteInstallRecord(installDir, appVersion)
 }
 
 // LaunchInstalledApp starts exePath with args in its own directory without waiting for exit.
@@ -505,6 +588,18 @@ func LaunchInstalledApp(exePath string, args []string) error {
 	cleanExe := cleanPathAbs(exePath)
 	if cleanExe == "" {
 		return errors.New("启动路径为空")
+	}
+	if runtime.GOOS == "darwin" {
+		if appBundle := findEnclosingAppBundle(cleanExe); appBundle != "" && fileExists(filepath.Join(appBundle, "Contents", "Info.plist")) {
+			openArgs := []string{"-n", appBundle}
+			if len(args) > 0 {
+				openArgs = append(openArgs, "--args")
+				openArgs = append(openArgs, args...)
+			}
+			if err := exec.Command("/usr/bin/open", openArgs...).Start(); err == nil {
+				return nil
+			}
+		}
 	}
 	cmd := exec.Command(cleanExe, args...)
 	cmd.Dir = filepath.Dir(cleanExe)
@@ -595,6 +690,44 @@ func fileExists(path string) bool {
 	return err == nil && !fi.IsDir()
 }
 
+func dirExists(path string) bool {
+	fi, err := os.Stat(path)
+	return err == nil && fi.IsDir()
+}
+
+func findEnclosingAppBundle(p string) string {
+	cur := filepath.Clean(strings.TrimSpace(p))
+	for cur != "" {
+		if strings.HasSuffix(strings.ToLower(cur), ".app") {
+			if dirExists(cur) {
+				return cur
+			}
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			break
+		}
+		cur = parent
+	}
+	return ""
+}
+
+func isAllowedOTATargetFile(cleanTarget string) bool {
+	if strings.EqualFold(filepath.Ext(cleanTarget), ".exe") {
+		return true
+	}
+	if runtime.GOOS == "darwin" {
+		if strings.EqualFold(filepath.Base(cleanTarget), MacExeName) {
+			return true
+		}
+		slash := strings.ToLower(filepath.ToSlash(cleanTarget))
+		if strings.Contains(slash, ".app/contents/macos/") && filepath.Ext(cleanTarget) == "" {
+			return true
+		}
+	}
+	return false
+}
+
 func cleanPathAbs(p string) string {
 	trimmed := strings.TrimSpace(p)
 	if trimmed == "" {
@@ -657,9 +790,12 @@ func isAbsoluteLocalPath(p string) bool {
 func hasSymlinkComponent(target string) bool {
 	cur := filepath.Clean(target)
 	for {
-		if fi, err := os.Lstat(cur); err == nil {
-			if fi.Mode()&os.ModeSymlink != 0 {
-				return true
+		skipSystemRootLink := runtime.GOOS == "darwin" && (cur == "/var" || cur == "/tmp" || cur == "/etc")
+		if !skipSystemRootLink {
+			if fi, err := os.Lstat(cur); err == nil {
+				if fi.Mode()&os.ModeSymlink != 0 {
+					return true
+				}
 			}
 		}
 		parent := filepath.Dir(cur)

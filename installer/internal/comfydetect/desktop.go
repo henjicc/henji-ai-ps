@@ -31,11 +31,12 @@ type desktopUninstallEntry struct {
 	UninstallString string
 }
 
-// Package-level hooks allow unit tests to stub OS registry queries deterministically
-// without reading the host machine's real Windows Registry.
+// Package-level hooks allow unit tests to stub OS registry / macOS app bundle queries
+// deterministically without reading the host machine's real installation state.
 var (
 	readComfyProtocolCommand    = readComfyProtocolCommandOS
 	readDesktopUninstallEntries = readDesktopUninstallEntriesOS
+	macAppSearchDirsFn          = defaultMacAppSearchDirs
 )
 
 // DesktopInfo describes an official ComfyUI Desktop (Electron v1) installation,
@@ -144,9 +145,17 @@ func DetectDesktop() (DesktopInfo, bool) {
 	if exe := findComfyDesktopExe(); exe != "" {
 		info.ExePath = exe
 		info.AppDir = filepath.Dir(exe)
-		core := filepath.Join(info.AppDir, "resources", "ComfyUI")
-		if dirExists(core) {
-			info.CoreDir = core
+		if appBundle := findEnclosingAppBundle(exe); appBundle != "" {
+			info.AppDir = appBundle
+			core := filepath.Join(appBundle, "Contents", "Resources", "ComfyUI")
+			if dirExists(core) {
+				info.CoreDir = core
+			}
+		} else {
+			core := filepath.Join(info.AppDir, "resources", "ComfyUI")
+			if dirExists(core) {
+				info.CoreDir = core
+			}
 		}
 	}
 
@@ -184,7 +193,11 @@ func DetectDesktopV2() (DesktopV2Info, bool) {
 
 	if exe := findComfyDesktopV2Exe(); exe != "" {
 		info.ExePath = cleanAbs(exe)
-		info.AppDir = filepath.Dir(info.ExePath)
+		if appBundle := findEnclosingAppBundle(info.ExePath); appBundle != "" {
+			info.AppDir = appBundle
+		} else {
+			info.AppDir = filepath.Dir(info.ExePath)
+		}
 	}
 
 	var settings desktopV2Settings
@@ -718,13 +731,19 @@ func findComfyDesktopV2Exe() string {
 		}
 	}
 
-	// Priority 3: Standard default installation folders.
+	// Priority 3: Standard default installation folders (Windows & macOS .app bundles).
 	var fallbacks []string
 	if localApp := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); localApp != "" {
 		fallbacks = append(fallbacks, filepath.Join(localApp, "Programs", "Comfy Desktop", "Comfy Desktop.exe"))
 	}
 	if progFiles := strings.TrimSpace(os.Getenv("ProgramFiles")); progFiles != "" {
 		fallbacks = append(fallbacks, filepath.Join(progFiles, "Comfy Desktop", "Comfy Desktop.exe"))
+	}
+	for _, appsDir := range macAppSearchDirsFn() {
+		fallbacks = append(fallbacks,
+			filepath.Join(appsDir, "Comfy Desktop.app", "Contents", "MacOS", "Comfy Desktop"),
+			filepath.Join(appsDir, "Comfy.app", "Contents", "MacOS", "Comfy"),
+		)
 	}
 	for _, p := range fallbacks {
 		if isValidDesktopV2Exe(p) {
@@ -815,7 +834,13 @@ func isDesktopV1ProgramDir(dir string) bool {
 	if strings.Contains(low, "comfyorgcomfyui-electron") || strings.Contains(low, "/resources/comfyui") {
 		return true
 	}
-	return dirExists(filepath.Join(dir, "resources", "ComfyUI"))
+	if appBundle := findEnclosingAppBundle(dir); appBundle != "" {
+		if dirExists(filepath.Join(appBundle, "Contents", "Resources", "ComfyUI")) {
+			return true
+		}
+	}
+	return dirExists(filepath.Join(dir, "resources", "ComfyUI")) ||
+		dirExists(filepath.Join(dir, "Contents", "Resources", "ComfyUI"))
 }
 
 func isDesktopV2ProgramPath(p string, v2 DesktopV2Info) bool {
@@ -830,11 +855,20 @@ func isDesktopV2ProgramPath(p string, v2 DesktopV2Info) bool {
 	if isDesktopV1ProgramDir(dir) {
 		return false
 	}
+	if appBundle := findEnclosingAppBundle(cleaned); appBundle != "" {
+		lowBundle := strings.ToLower(filepath.Base(appBundle))
+		if lowBundle == "comfy desktop.app" || lowBundle == "comfy.app" {
+			return true
+		}
+		if v2.AppDir != "" && samePath(appBundle, v2.AppDir) {
+			return true
+		}
+	}
 	if v2.ExePath != "" && (samePath(cleaned, v2.ExePath) || samePath(cleaned, filepath.Dir(v2.ExePath))) {
 		return true
 	}
 	lowBase := strings.ToLower(filepath.Base(cleaned))
-	if lowBase == "comfy desktop.exe" || lowBase == "comfy.exe" {
+	if lowBase == "comfy desktop.exe" || lowBase == "comfy.exe" || lowBase == "comfy desktop" {
 		return true
 	}
 	if dirExists(cleaned) && (fileExists(filepath.Join(cleaned, "Comfy Desktop.exe")) || fileExists(filepath.Join(cleaned, "Comfy.exe"))) {
@@ -1201,15 +1235,42 @@ func desktopConfigDir() string {
 
 func isDesktopProgramPath(p string) bool {
 	low := strings.ToLower(strings.ReplaceAll(filepath.ToSlash(filepath.Clean(p)), `\`, "/"))
-	if strings.HasSuffix(low, "/comfyui.exe") || strings.Contains(low, "comfyorgcomfyui-electron") || strings.Contains(low, "/resources/comfyui") {
+	if strings.HasSuffix(low, "/comfyui.exe") ||
+		strings.HasSuffix(low, "/comfyui.app") ||
+		strings.Contains(low, "/comfyui.app/") ||
+		strings.Contains(low, "comfyorgcomfyui-electron") ||
+		strings.Contains(low, "/resources/comfyui") {
 		return true
 	}
-	// Check if this folder directly contains ComfyUI.exe + resources/ComfyUI.
+	// Check if this folder directly contains ComfyUI.exe + resources/ComfyUI or macOS bundle structure.
 	dir := p
 	if st, err := os.Stat(p); err == nil && !st.IsDir() {
 		dir = filepath.Dir(p)
 	}
-	return fileExists(filepath.Join(dir, "ComfyUI.exe")) && dirExists(filepath.Join(dir, "resources", "ComfyUI"))
+	if fileExists(filepath.Join(dir, "ComfyUI.exe")) && dirExists(filepath.Join(dir, "resources", "ComfyUI")) {
+		return true
+	}
+	if appBundle := findEnclosingAppBundle(p); appBundle != "" {
+		return dirExists(filepath.Join(appBundle, "Contents", "Resources", "ComfyUI"))
+	}
+	return false
+}
+
+func findEnclosingAppBundle(p string) string {
+	cur := filepath.Clean(strings.TrimSpace(p))
+	for cur != "" {
+		if strings.HasSuffix(strings.ToLower(cur), ".app") {
+			if dirExists(cur) {
+				return cur
+			}
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			break
+		}
+		cur = parent
+	}
+	return ""
 }
 
 func parseAnyPort(v any) int {

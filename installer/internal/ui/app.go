@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -836,29 +837,36 @@ func (a *App) View() {
 func (a *App) renderRail(c *mui.Context) {
 	bar := c.TitleBar()
 	mui.Column().Style(StRail).Children(func() {
-		// Unified 48px draggable Brand Header
-		mui.Row().DragWindow().Style(s.Dynamic(func() s.Attr {
+		// Unified 48px draggable header. When macOS traffic lights occupy the top-left (b.Left > 0),
+		// keep the top strip clean for native window buttons and place the brand lockup right below.
+		mui.Dynamic(func() {
 			b := bar.Get()
 			h := max(b.Height, TopBarHeight)
-			return s.Of(
+			if b.Left > 0 {
+				mui.Row().DragWindow().Style(
+					s.Width(s.Fill),
+					s.Height(h),
+					s.Padding(0, 12, 0, b.Left+8),
+					s.Align(s.Center),
+				)
+				mui.Row().Style(
+					s.Width(s.Fill),
+					s.Padding(2, 14, 12, 14),
+					s.Align(s.Center),
+					s.Gap(10),
+					s.BorderWidth(0, 0, 1, 0),
+					s.BorderColor(ColDivider),
+				).Children(func() {
+					renderBrandLockup()
+				})
+				return
+			}
+			mui.Row().DragWindow().Style(
 				StRailBrandHeader,
 				s.Height(h),
-				s.Padding(0, 12, 0, b.Left+14),
-			)
-		})).Children(func() {
-			mui.Box().Style(
-				s.Width(26), s.Height(26), s.Radius(6),
-				s.Background(s.Hex("#111827")),
-				s.BorderWidth(1), s.BorderColor(s.RGBA(255, 255, 255, 0.15)),
-				s.Align(s.Center), s.Justify(s.Center),
+				s.Padding(0, 12, 0, 14),
 			).Children(func() {
-				if svgBrandMark != nil {
-					mui.Icon(svgBrandMark).Style(s.Width(14), s.Height(16), s.TextColor(ColBrand))
-				}
-			})
-			mui.Column().Style(s.Gap(1), s.Grow(1), s.Width(0)).Children(func() {
-				mui.Text("痕迹 AI").Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(ColText))
-				mui.Text("Photoshop 版").Style(s.FontSize(10), s.TextColor(ColBrand))
+				renderBrandLockup()
 			})
 		})
 
@@ -1154,9 +1162,30 @@ func (a *App) handleDroppedFiles(c *mui.Context, files []string) {
 			a.PsStatusMessage.Set("")
 			c.Toast(fmt.Sprintf("已添加 %d 个 Photoshop", added))
 		} else {
-			c.Toast("未检测到有效 Photoshop.exe")
+			if runtime.GOOS == "darwin" {
+				c.Toast("未检测到有效 Photoshop 应用")
+			} else {
+				c.Toast("未检测到有效 Photoshop.exe")
+			}
 		}
 	}
+}
+
+func renderBrandLockup() {
+	mui.Box().Style(
+		s.Width(26), s.Height(26), s.Radius(6),
+		s.Background(s.Hex("#111827")),
+		s.BorderWidth(1), s.BorderColor(s.RGBA(255, 255, 255, 0.15)),
+		s.Align(s.Center), s.Justify(s.Center),
+	).Children(func() {
+		if svgBrandMark != nil {
+			mui.Icon(svgBrandMark).Style(s.Width(14), s.Height(16), s.TextColor(ColBrand))
+		}
+	})
+	mui.Column().Style(s.Gap(1), s.Grow(1), s.Width(0)).Children(func() {
+		mui.Text("痕迹 AI").Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(ColText))
+		mui.Text("Photoshop 版").Style(s.FontSize(10), s.TextColor(ColBrand))
+	})
 }
 
 func (a *App) upsertPSInstance(inst psdetect.PSInstance) {

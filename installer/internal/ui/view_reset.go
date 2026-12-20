@@ -51,9 +51,9 @@ func (a *App) psRunningForResetPeek() bool {
 	if a.anyPSRunningPeek() {
 		return true
 	}
-	// Non-Windows builds do not scan running Photoshop processes; assume conservative
-	// running state when discovery is empty so external UXP cache deletion is skipped.
-	return runtime.GOOS != "windows" && len(a.PsInstances.Peek()) == 0
+	// Platforms without running Photoshop process scanning assume conservative running
+	// state when discovery is empty so external UXP cache deletion is skipped.
+	return runtime.GOOS != "windows" && runtime.GOOS != "darwin" && len(a.PsInstances.Peek()) == 0
 }
 
 func resetPSWarningNotice(pluginSelected, psRunning bool, goos string) string {
@@ -63,7 +63,7 @@ func resetPSWarningNotice(pluginSelected, psRunning bool, goos string) string {
 	if psRunning {
 		return "检测到 Photoshop 正在运行，重启后生效"
 	}
-	if goos != "windows" {
+	if goos != "windows" && goos != "darwin" {
 		return "重启 Photoshop 后生效"
 	}
 	return ""

@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -184,12 +185,20 @@ func serveSignedTestManifest(t *testing.T, payload ManifestPayload) (string, str
 }
 
 func makeValidInstallerAsset(version string) AssetSpec {
+	filename := "HenjiAI-PS_" + version + "_windows-x64-installer.exe"
+	if runtime.GOOS == "darwin" {
+		if runtime.GOARCH == "arm64" {
+			filename = "HenjiAI-PS_" + version + "_macos-arm64.dmg"
+		} else {
+			filename = "HenjiAI-PS_" + version + "_macos-x64.dmg"
+		}
+	}
 	return AssetSpec{
-		Filename:  "HenjiAI-PS_" + version + "_windows-x64-installer.exe",
+		Filename:  filename,
 		SizeBytes: 1024 * 1024,
 		SHA256:    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 		URLs: []string{
-			"https://github.com/henjicc/henji-ai-ps/releases/download/v" + version + "/HenjiAI-PS_" + version + "_windows-x64-installer.exe",
+			"https://github.com/henjicc/henji-ai-ps/releases/download/v" + version + "/" + filename,
 		},
 	}
 }

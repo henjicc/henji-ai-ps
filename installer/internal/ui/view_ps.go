@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"runtime"
 	"strings"
 
 	"github.com/egoist/mygo"
@@ -157,7 +158,11 @@ func (a *App) renderPSModule(c *mui.Context) {
 						})).
 						Children(func() {
 							mui.Text("未检测到 Photoshop").Style(StTitle)
-							mui.Text("拖入安装目录、便携版或桌面快捷方式 (.lnk)").Style(StMuted)
+							if runtime.GOOS == "darwin" {
+								mui.Text("拖入 Adobe Photoshop 安装目录或 .app 应用").Style(StMuted)
+							} else {
+								mui.Text("拖入安装目录、便携版或桌面快捷方式 (.lnk)").Style(StMuted)
+							}
 							mui.Row().Style(s.Gap(8), s.Padding(6, 0, 0, 0)).Children(func() {
 								mui.PrimaryButton("选择目录").Style(StBtnPrimary).OnClick(func() { a.browseForPSDir(c) })
 								mui.Button("重新扫描").Style(StBtnPillSecondary).OnClick(func() { a.RefreshPS() })
@@ -201,7 +206,11 @@ func (a *App) renderPSModule(c *mui.Context) {
 						return s.Of(StDropZone, s.Align(s.Center), s.Justify(s.Center))
 					})).
 					Children(func() {
-						mui.Text("拖入绿色版 / 便携版目录或桌面快捷方式 (.lnk)").Style(StMeta)
+						if runtime.GOOS == "darwin" {
+							mui.Text("拖入自定义 Photoshop 安装目录或 .app 应用").Style(StMeta)
+						} else {
+							mui.Text("拖入绿色版 / 便携版目录或桌面快捷方式 (.lnk)").Style(StMeta)
+						}
 					})
 			})
 		})
@@ -514,11 +523,17 @@ func (a *App) openPSFolder(c *mui.Context, dir string) {
 
 func (a *App) browseForPSDir(c *mui.Context) {
 	go func() {
-		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+		opts := mygo.OpenDialogOptions{
 			Parent:    a.Win,
 			Title:     "选择 Photoshop 安装目录或便携版目录",
 			Directory: true,
-		})
+		}
+		if runtime.GOOS == "darwin" {
+			opts.Title = "选择 Photoshop 安装目录或 .app 应用"
+			opts.DefaultPath = "/Applications"
+			opts.TreatPackagesAsDirectories = true
+		}
+		paths, err := mygo.Dialog.Open(opts)
 		if err != nil || len(paths) == 0 {
 			return
 		}
@@ -526,7 +541,11 @@ func (a *App) browseForPSDir(c *mui.Context) {
 		c.Post(func() {
 			if err != nil {
 				a.PsStatusMessage.Set("添加失败：" + err.Error())
-				c.Toast("未找到有效 Photoshop.exe")
+				if runtime.GOOS == "darwin" {
+					c.Toast("未找到有效 Photoshop 应用")
+				} else {
+					c.Toast("未找到有效 Photoshop.exe")
+				}
 				return
 			}
 			a.upsertPSInstance(inst)

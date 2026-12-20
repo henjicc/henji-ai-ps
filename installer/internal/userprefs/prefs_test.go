@@ -9,6 +9,7 @@ import (
 
 func TestPrefsRoundTrip(t *testing.T) {
 	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
 	t.Setenv("APPDATA", tmp)
 	t.Setenv("XDG_CONFIG_HOME", tmp)
 
@@ -43,6 +44,7 @@ func TestPrefsRoundTrip(t *testing.T) {
 
 func TestCustomPSDirsDedupeAndIdempotentAddRemove(t *testing.T) {
 	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
 	t.Setenv("APPDATA", tmp)
 	t.Setenv("XDG_CONFIG_HOME", tmp)
 

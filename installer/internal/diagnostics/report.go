@@ -33,6 +33,7 @@ const (
 // HostProbe holds strictly non-identifying hardware & OS telemetry probed locally.
 type HostProbe struct {
 	WindowsBuild     string
+	MacOSVersion     string
 	PhysicalRAMBytes uint64
 	OSRAMTotalBytes  uint64
 	OSRAMAvailBytes  uint64
@@ -137,6 +138,9 @@ func BuildReport(ctx context.Context, in SnapshotInput) string {
 	fmt.Fprintf(&b, "- os/arch: %s/%s\n", runtime.GOOS, runtime.GOARCH)
 	fmt.Fprintf(&b, "- platformKey: %s\n", platformKey)
 	fmt.Fprintf(&b, "- windowsBuild: %s\n", winBuild)
+	if macVer := SanitizeText(probe.MacOSVersion); macVer != "" {
+		fmt.Fprintf(&b, "- macosVersion: %s\n", macVer)
+	}
 	fmt.Fprintf(&b, "- physicalRamGiB: %s\n", formatGiBOrNA(probe.PhysicalRAMBytes))
 	fmt.Fprintf(&b, "- osRamTotalGiB: %s\n", formatGiBOrNA(probe.OSRAMTotalBytes))
 	fmt.Fprintf(&b, "- osRamAvailGiB: %s\n", formatGiBOrNA(probe.OSRAMAvailBytes))

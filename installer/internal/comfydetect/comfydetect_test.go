@@ -17,6 +17,7 @@ func isolateDesktopEnv(t *testing.T) (tmp, appData, localAppData, userProfile, p
 	userProfile = filepath.Join(tmp, "Home")
 	programFiles = filepath.Join(tmp, "ProgramFiles")
 
+	t.Setenv("HOME", userProfile)
 	t.Setenv("APPDATA", appData)
 	t.Setenv("LOCALAPPDATA", localAppData)
 	t.Setenv("USERPROFILE", userProfile)
@@ -25,13 +26,16 @@ func isolateDesktopEnv(t *testing.T) (tmp, appData, localAppData, userProfile, p
 	origProto := readComfyProtocolCommand
 	origUninst := readDesktopUninstallEntries
 	origLnk := resolveShortcutFn
+	origMacApps := macAppSearchDirsFn
 	readComfyProtocolCommand = func() string { return "" }
 	readDesktopUninstallEntries = func() []desktopUninstallEntry { return nil }
 	resolveShortcutFn = func(string) (string, error) { return "", os.ErrNotExist }
+	macAppSearchDirsFn = func() []string { return nil }
 	t.Cleanup(func() {
 		readComfyProtocolCommand = origProto
 		readDesktopUninstallEntries = origUninst
 		resolveShortcutFn = origLnk
+		macAppSearchDirsFn = origMacApps
 	})
 	return tmp, appData, localAppData, userProfile, programFiles
 }

@@ -9,6 +9,7 @@ import (
 func setupSyncTestEnv(t *testing.T, clock *int64) string {
 	t.Helper()
 	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
 	t.Setenv("APPDATA", tmp)
 	t.Setenv("XDG_CONFIG_HOME", tmp)
 	origNow := comfySyncNow

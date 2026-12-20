@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"time"
 )
@@ -131,6 +132,7 @@ func ResolveComfyRoot(inputPath string) (string, bool) {
 		dir,
 		filepath.Join(dir, "ComfyUI"),
 		filepath.Join(dir, "resources", "ComfyUI"),
+		filepath.Join(dir, "Contents", "Resources", "ComfyUI"),
 	}
 	for _, cand := range candidates {
 		if isComfyRoot(cand) {
@@ -399,7 +401,7 @@ func InspectWithPreference(rootDir, explicitEndpoint, preferredLauncher string) 
 
 	// Merge saved custom launcher if user chose one outside automatic scan.
 	selectedLauncher := ""
-	if pref := strings.TrimSpace(preferredLauncher); pref != "" && fileExists(pref) {
+	if pref := strings.TrimSpace(preferredLauncher); pref != "" && launcherPathExists(pref) {
 		foundInList := false
 		for _, l := range launchers {
 			if samePath(l.Path, pref) {
@@ -605,16 +607,19 @@ func DiscoverCommon(preferredRoot string) []ComfyInstance {
 	}
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
 		rawPaths = append(rawPaths,
+			filepath.Join(home, "ComfyUI-Installs"),
 			filepath.Join(home, "Documents", "ComfyUI"),
 			filepath.Join(home, "ComfyUI"),
 		)
 	}
-	rawPaths = append(rawPaths,
-		`C:\ComfyUI`,
-		`C:\ComfyUI_windows_portable`,
-		`D:\ComfyUI`,
-		`D:\ComfyUI_windows_portable`,
-	)
+	if runtime.GOOS == "windows" {
+		rawPaths = append(rawPaths,
+			`C:\ComfyUI`,
+			`C:\ComfyUI_windows_portable`,
+			`D:\ComfyUI`,
+			`D:\ComfyUI_windows_portable`,
+		)
+	}
 	for _, p := range rawPaths {
 		addRoot(p)
 	}
@@ -722,4 +727,11 @@ func fileExists(p string) bool {
 func pathExists(p string) bool {
 	_, err := os.Stat(p)
 	return err == nil
+}
+
+func launcherPathExists(p string) bool {
+	if fileExists(p) {
+		return true
+	}
+	return strings.HasSuffix(strings.ToLower(strings.TrimSpace(p)), ".app") && dirExists(p)
 }

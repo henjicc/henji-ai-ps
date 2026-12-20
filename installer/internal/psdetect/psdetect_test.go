@@ -86,3 +86,71 @@ func TestCcxConflictAndInstalledManifestDetection(t *testing.T) {
 		t.Fatalf("got version %q, want 1.0.1", got)
 	}
 }
+
+func TestResolveMacPhotoshopAppBundle(t *testing.T) {
+	root := t.TempDir()
+	psOuter := filepath.Join(root, "Adobe Photoshop 2026")
+	appBundle := filepath.Join(psOuter, "Adobe Photoshop 2026.app")
+	macOSDir := filepath.Join(appBundle, "Contents", "MacOS")
+	pluginsDir := filepath.Join(psOuter, "Plug-ins")
+	uninstBundle := filepath.Join(psOuter, "Uninstall Adobe Photoshop 2026.app", "Contents", "MacOS")
+
+	for _, d := range []string{macOSDir, pluginsDir, uninstBundle} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	plistXML := `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleIdentifier</key>
+	<string>com.adobe.Photoshop</string>
+	<key>CFBundleDisplayName</key>
+	<string>Adobe Photoshop 2026</string>
+	<key>CFBundleExecutable</key>
+	<string>Adobe Photoshop 2026</string>
+	<key>CFBundleShortVersionString</key>
+	<string>27.1.0</string>
+	<key>CFBundleVersion</key>
+	<string>27.1.0.42</string>
+</dict>
+</plist>`
+	if err := os.WriteFile(filepath.Join(appBundle, "Contents", "Info.plist"), []byte(plistXML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	realExe := filepath.Join(macOSDir, "Adobe Photoshop 2026")
+	if err := os.WriteFile(realExe, []byte("fake-mach-o"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(uninstBundle, "Uninstall"), []byte("uninst"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, in := range []string{root, psOuter, appBundle, realExe} {
+		exe, kind, err := ResolveCandidatePath(in)
+		if err != nil {
+			t.Fatalf("ResolveCandidatePath(%q) failed: %v", in, err)
+		}
+		if filepath.Clean(exe) != filepath.Clean(realExe) {
+			t.Fatalf("input %q resolved to %q, want %q", in, exe, realExe)
+		}
+		inst, err := BuildInstance(exe, kind, map[string]bool{})
+		if err != nil {
+			t.Fatalf("BuildInstance(%q) failed: %v", exe, err)
+		}
+		if !inst.Compatible || inst.Major != 27 || inst.Minor != 1 || inst.Version != "27.1.0" {
+			t.Fatalf("unexpected PS version metadata: %+v", inst)
+		}
+		if inst.Name != "Adobe Photoshop 2026" {
+			t.Fatalf("Name = %q, want Adobe Photoshop 2026", inst.Name)
+		}
+		if filepath.Clean(inst.InstallDir) != filepath.Clean(psOuter) {
+			t.Fatalf("InstallDir = %q, want %q", inst.InstallDir, psOuter)
+		}
+		if filepath.Clean(inst.PluginsDir) != filepath.Clean(pluginsDir) {
+			t.Fatalf("PluginsDir = %q, want %q", inst.PluginsDir, pluginsDir)
+		}
+	}
+}
