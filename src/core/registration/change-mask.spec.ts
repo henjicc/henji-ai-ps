@@ -177,4 +177,66 @@ describe("automatic change mask", () => {
     expect(unchanged.moving.validMask?.[2 * 12 + 3]).toBe(0);
     expect(unchanged.moving.validMask?.[2 * 12 + 4]).toBe(255);
   });
+
+  it("downsamples large (>512px) frames to analysisMaxEdge and restores full-resolution mask", () => {
+    const width = 768;
+    const height = 1024;
+    const reference = makeFrame(width, height);
+    const shiftX = 6;
+    const shiftY = -4;
+    const movingData = new Uint8Array(reference.data.length);
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const rx = Math.max(0, Math.min(width - 1, x + shiftX));
+        const ry = Math.max(0, Math.min(height - 1, y + shiftY));
+        const srcOff = (ry * width + rx) * 3;
+        const dstOff = (y * width + x) * 3;
+        movingData[dstOff] = reference.data[srcOff];
+        movingData[dstOff + 1] = reference.data[srcOff + 1];
+        movingData[dstOff + 2] = reference.data[srcOff + 2];
+      }
+    }
+    // Coherent edited block in moving coordinates (~6% of frame area).
+    for (let y = 320; y < 560; y++) {
+      for (let x = 240; x < 440; x++) {
+        const off = (y * width + x) * 3;
+        movingData[off] = 245;
+        movingData[off + 1] = 25;
+        movingData[off + 2] = 40;
+      }
+    }
+    const moving: RegistrationFrame = { ...reference, data: movingData };
+    const transform = { a: 1, b: 0, tx: shiftX, ty: shiftY };
+
+    const downsampled = detectChangeMask(reference, moving, transform);
+    const fullRes = detectChangeMask(reference, moving, transform, {
+      analysisMaxEdge: 0,
+    });
+
+    expect(downsampled.width).toBe(width);
+    expect(downsampled.height).toBe(height);
+    expect(downsampled.data.length).toBe(width * height);
+    expect(downsampled.diagnostics.width).toBe(width);
+    expect(downsampled.diagnostics.height).toBe(height);
+    expect(downsampled.diagnostics.reliable).toBe(true);
+    expect(downsampled.diagnostics.selectedRegions).toBeGreaterThanOrEqual(1);
+    expect(
+      Math.abs(
+        downsampled.diagnostics.maskFraction - fullRes.diagnostics.maskFraction,
+      ),
+    ).toBeLessThan(0.03);
+    // Reference center of edited block: (340 + shiftX, 440 + shiftY) = (346, 436).
+    expect(downsampled.data[436 * width + 346]).toBeGreaterThan(200);
+    expect(downsampled.data[32 * width + 32]).toBe(0);
+
+    const unchanged = createUnchangedRegistrationFrames(
+      reference,
+      moving,
+      transform,
+      downsampled,
+    );
+    expect(unchanged.reference.validMask?.[436 * width + 346]).toBe(0);
+    expect(unchanged.reference.validMask?.[32 * width + 32]).toBe(255);
+    expect(unchanged.moving.validMask?.[440 * width + 340]).toBe(0);
+  });
 });

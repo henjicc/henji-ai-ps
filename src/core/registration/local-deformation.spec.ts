@@ -246,6 +246,77 @@ describe("local deformation alignment", () => {
     });
     expect(scoreAfter).toBeGreaterThan(scoreBefore);
   });
+
+  it("analyzes >512px frames at 512px and restores full-resolution Bezier controls", () => {
+    const width = 768;
+    const height = 1024;
+    const reference = pattern(width, height);
+    const movingData = new Uint8Array(reference.data.length);
+    for (let y = 0; y < height; y++) {
+      const v = y / (height - 1);
+      for (let x = 0; x < width; x++) {
+        const u = x / (width - 1);
+        const dx = 1.6 * Math.sin(v * Math.PI) + 0.8 * Math.cos(u * Math.PI);
+        const dy = -1.4 * Math.sin(u * Math.PI * 2);
+        const off = (y * width + x) * 3;
+        for (let c = 0; c < 3; c++) {
+          movingData[off + c] = bilinearSample(reference, x + dx, y + dy, c);
+        }
+      }
+    }
+    const moving: RegistrationFrame = { ...reference, data: movingData };
+    const refStruct = buildStructuralImage(reference);
+    const movStruct = buildStructuralImage(moving);
+
+    const result = estimateLocalDeformation(reference, moving, {
+      referenceStructural: refStruct,
+      movingStructural: movStruct,
+    });
+
+    expect(result.success, result.reason).toBe(true);
+    expect(result.bezierControls).toHaveLength(16);
+    expect(result.maxDisplacement).toBeGreaterThan(0.5);
+    expect(result.scoreAfter).toBeGreaterThan(result.scoreBefore);
+
+    const warped = warpFrameByLocalDeformation(moving, result, 1);
+    const fullResBefore = localDeformationStructuralScore(reference, moving, {
+      referenceStructural: refStruct,
+      movingStructural: movStruct,
+    });
+    const fullResAfter = localDeformationStructuralScore(reference, warped, {
+      referenceStructural: refStruct,
+    });
+    expect(result.scoreBefore).toBeCloseTo(fullResBefore, 6);
+    expect(fullResAfter).toBeGreaterThan(fullResBefore);
+  });
+
+  it("early-exits without fitting Bezier controls when anchor displacements are sub-0.2px", () => {
+    const width = 240;
+    const height = 180;
+    const reference = pattern(width, height);
+    const movingData = new Uint8Array(reference.data.length);
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const off = (y * width + x) * 3;
+        for (let c = 0; c < 3; c++) {
+          movingData[off + c] = bilinearSample(
+            reference,
+            x + 0.1,
+            y - 0.08,
+            c,
+          );
+        }
+      }
+    }
+    const result = estimateLocalDeformation(reference, {
+      ...reference,
+      data: movingData,
+    });
+
+    expect(result.success).toBe(false);
+    expect(result.bezierControls).toBeUndefined();
+    expect(result.reason).toMatch(/insufficient|negligible/);
+  });
 });
 
 function bilinearSample(

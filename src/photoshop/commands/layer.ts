@@ -64,6 +64,10 @@ export interface PreparedPlacementMedia {
   documentMode?: unknown;
   documentBounds?: { width: number; height: number } | null;
 }
+export interface PreparedPlacementOverride {
+  overrideBytes?: Uint8Array;
+  overrideExtension?: string;
+}
 export interface PlacedLayerModalContext {
   executionContext: unknown;
   markSelectionCleared: () => void;
@@ -72,10 +76,14 @@ export interface EraseRevealOptions {
   revealMask?: EraseRevealMask | null;
   requireRevealMask?: boolean;
   onMediaInspected?: (media: PlacedMediaInfo) => void;
-  /** Runs outside `executeAsModal` after image bytes are downloaded and inspected. */
+  /** Runs outside `executeAsModal` after image bytes are downloaded and inspected.
+   * May optionally return pre-baked replacement bytes/extension to place directly. */
   prepareBeforeModal?: (
     payload: PreparedPlacementMedia,
-  ) => Promise<void> | void;
+  ) =>
+    | Promise<PreparedPlacementOverride | void>
+    | PreparedPlacementOverride
+    | void;
   /** Runs inside `executeAsModal` right before `finalizeBeforeCommit`. */
   onModalEntered?: (context: PlacedLayerModalContext) => void;
   isCancelled?: () => boolean;
@@ -561,7 +569,10 @@ interface PlacementTransactionOptions {
   onMediaInspected?: (media: PlacedMediaInfo) => void;
   prepareBeforeModal?: (
     payload: PreparedPlacementMedia,
-  ) => Promise<void> | void;
+  ) =>
+    | Promise<PreparedPlacementOverride | void>
+    | PreparedPlacementOverride
+    | void;
   onModalEntered?: (context: PlacedLayerModalContext) => void;
   isCancelled?: () => boolean;
   replaceLayerId?: number;
@@ -652,9 +663,11 @@ async function executeImagePlacement(
     throw new Error(corruptReason);
   }
   onMediaInspected?.(media);
+  let bytesToWrite = safeBytes;
+  let extensionToWrite: string = media.extension;
   if (prepareBeforeModal) {
     const preview = readTargetDocumentPreview(targetDocumentId);
-    await prepareBeforeModal({
+    const preparedOverride = await prepareBeforeModal({
       bytes: safeBytes,
       media,
       documentMode: preview.documentMode,
@@ -663,10 +676,26 @@ async function executeImagePlacement(
     if (isCancelled?.()) {
       throw new Error("Cancelled");
     }
+    if (
+      preparedOverride &&
+      preparedOverride.overrideBytes &&
+      preparedOverride.overrideBytes.byteLength > 0
+    ) {
+      bytesToWrite = preparedOverride.overrideBytes;
+      if (preparedOverride.overrideExtension) {
+        const sanitizedExt = preparedOverride.overrideExtension
+          .replace(/^\.+/, "")
+          .replace(/[^a-zA-Z0-9]/g, "")
+          .toLowerCase();
+        if (sanitizedExt) {
+          extensionToWrite = sanitizedExt;
+        }
+      }
+    }
   }
 
   const tempFolder = await fs.getTemporaryFolder();
-  const tempFileName = `gen_${Date.now()}_${Math.random().toString(36).slice(2, 8)}.${media.extension}`;
+  const tempFileName = `gen_${Date.now()}_${Math.random().toString(36).slice(2, 8)}.${extensionToWrite}`;
   const tempFile = await tempFolder.createFile(tempFileName, {
     overwrite: true,
   });
@@ -674,12 +703,12 @@ async function executeImagePlacement(
 
   try {
     const binaryBuffer =
-      safeBytes.byteOffset === 0 &&
-      safeBytes.byteLength === safeBytes.buffer.byteLength
-        ? safeBytes.buffer
-        : safeBytes.buffer.slice(
-            safeBytes.byteOffset,
-            safeBytes.byteOffset + safeBytes.byteLength,
+      bytesToWrite.byteOffset === 0 &&
+      bytesToWrite.byteLength === bytesToWrite.buffer.byteLength
+        ? bytesToWrite.buffer
+        : bytesToWrite.buffer.slice(
+            bytesToWrite.byteOffset,
+            bytesToWrite.byteOffset + bytesToWrite.byteLength,
           );
     await tempFile.write(binaryBuffer, { format: formats.binary });
 

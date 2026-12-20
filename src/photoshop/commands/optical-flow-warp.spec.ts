@@ -202,6 +202,84 @@ describe("applyOpticalFlowWarpToSmartObject", () => {
     expect(bgVisibleDuringRead).toBe(false);
     expect(bgLayer.visible).toBe(true);
     expect(targetLayer.visible).toBe(true);
-    expect(mocks.batchPlay).toHaveBeenCalledOnce();
+    const replaceCalls = mocks.batchPlay.mock.calls.filter((call) =>
+      Array.isArray(call[0]) &&
+      call[0].some(
+        (cmd: { _obj?: string }) => cmd._obj === "placedLayerReplaceContents",
+      ),
+    );
+    expect(replaceCalls).toHaveLength(1);
+  });
+
+  it("clamps fallback read resolution to native Smart Object size, strips opaque alpha to 3-channel RGB, and writes level-1 compressed PNG", async () => {
+    mocks.doc.width = 4000;
+    mocks.doc.height = 5000;
+    const nativeW = 768;
+    const nativeH = 1024;
+    const selW = 2984;
+    const selH = 3979;
+
+    mocks.batchPlay
+      .mockResolvedValueOnce([
+        {
+          smartObjectMore: {
+            size: { width: nativeW, height: nativeH },
+            transform: [0, 0, selW, 0, selW, selH, 0, selH],
+          },
+        },
+      ])
+      .mockResolvedValueOnce([{}, {}, {}]);
+
+    // Simulate Photoshop returning fully opaque 4-channel RGBA at clamped targetSize.
+    const rgba = new Uint8Array(nativeW * nativeH * 4);
+    for (let i = 0; i < nativeW * nativeH; i += 1) {
+      rgba[i * 4] = (i * 3) & 0xff;
+      rgba[i * 4 + 1] = (i >> 2) & 0xff;
+      rgba[i * 4 + 2] = 140;
+      rgba[i * 4 + 3] = 255;
+    }
+    mocks.getPixels.mockResolvedValueOnce({
+      imageData: {
+        width: nativeW,
+        height: nativeH,
+        components: 4,
+        getData: vi.fn().mockResolvedValue(rgba),
+        dispose: vi.fn().mockResolvedValue(undefined),
+      },
+      sourceBounds: { left: 0, top: 0, right: selW, bottom: selH },
+      level: 0,
+    });
+
+    const applied = await applyOpticalFlowWarpToSmartObject({
+      documentId: 7,
+      layerId: 42,
+      bounds: { left: 0, top: 0, right: selW, bottom: selH, width: selW, height: selH },
+      field: makeAcceptedFlowField(),
+    });
+
+    expect(applied).toBe(true);
+    expect(mocks.getPixels).toHaveBeenCalledWith(
+      expect.objectContaining({
+        targetSize: { width: nativeW, height: nativeH },
+      }),
+    );
+    const writtenBuf = mocks.tempFile.write.mock.calls[0][0] as ArrayBuffer;
+    const png = new Uint8Array(writtenBuf);
+    // IHDR starts at byte 16: width(4), height(4), bitDepth(1), colorType(1).
+    const ihdrW =
+      ((png[16] << 24) | (png[17] << 16) | (png[18] << 8) | png[19]) >>> 0;
+    const ihdrH =
+      ((png[20] << 24) | (png[21] << 16) | (png[22] << 8) | png[23]) >>> 0;
+    const colorType = png[25];
+    expect(ihdrW).toBe(nativeW);
+    expect(ihdrH).toBe(nativeH);
+    expect(colorType).toBe(2); // 3-channel RGB (opaque alpha stripped)
+    // Compressed PNG must be far smaller than raw uncompressed 768x1024x3 (2.36MB) or 2984x3979x4 (47.5MB).
+    expect(png.byteLength).toBeLessThan(nativeW * nativeH * 3);
+    expect(mocks.alignSmartObjectToFullBounds).toHaveBeenCalledWith(
+      mocks.doc,
+      42,
+      { left: 0, top: 0, width: selW, height: selH },
+    );
   });
 });

@@ -2,6 +2,7 @@ import { normalizedLuminance } from "./normalized-luminance";
 import {
   buildStructuralImage,
   localDeformationStructuralScore,
+  type StructuralImage,
 } from "./local-deformation";
 import type { PhotometricModel } from "./photometric";
 import {
@@ -9,6 +10,12 @@ import {
   type CompiledPhotometricTransform,
 } from "./photometric-curves";
 import {
+  SPATIAL_BILATERAL_INV_SIGMA_SQ,
+  SPATIAL_CHROMA_LUMA_SCALE,
+  SPATIAL_CHROMA_MIN_LIMIT,
+  SPATIAL_DARK_ATTEN_INV_SPAN,
+  SPATIAL_DARK_ATTEN_MIN,
+  SPATIAL_DARK_ATTEN_OFFSET,
   applySpatialFieldToPixels,
   type SpatialColorField,
 } from "./spatial-harmonization";
@@ -287,6 +294,15 @@ function warpFrameForValidation(
   return { width, height, components, data: out, validMask: outMask };
 }
 
+export interface DenseOpticalFlowOptions {
+  /** Precomputed structural image of the reference frame (avoids recomputing Sobel). */
+  referenceStructural?: StructuralImage;
+  /** Precomputed structural image of the moving frame (avoids recomputing Sobel). */
+  movingStructural?: StructuralImage;
+  /** Precomputed baseline structural score between reference and moving. */
+  currentScore?: number;
+}
+
 /** Estimate a smooth, guaranteed-diffeomorphic dense harmonic optical-flow field
  * on unchanged regions after global alignment + 4x4 Bezier warp. Only activates
  * when genuine mid-frequency local distortion remains (>= 0.35px) and passes
@@ -294,6 +310,7 @@ function warpFrameForValidation(
 export function estimateDenseOpticalFlow(
   reference: RegistrationFrame,
   moving: RegistrationFrame,
+  options?: DenseOpticalFlowOptions,
 ): DenseOpticalFlowField | null {
   if (
     reference.width !== moving.width ||
@@ -640,17 +657,40 @@ export function estimateDenseOpticalFlow(
   const heldOutErrorBefore = Math.sqrt(errBeforeSq / Math.max(1, heldOut.length));
   const heldOutErrorAfter = Math.sqrt(errAfterSq / Math.max(1, heldOut.length));
 
-  let refStructural;
-  try {
-    refStructural = buildStructuralImage(reference);
-  } catch {
-    refStructural = undefined;
+  let refStructural: StructuralImage | undefined =
+    options?.referenceStructural &&
+    options.referenceStructural.width === width &&
+    options.referenceStructural.height === height
+      ? options.referenceStructural
+      : undefined;
+  const movStructural: StructuralImage | undefined =
+    options?.movingStructural &&
+    options.movingStructural.width === width &&
+    options.movingStructural.height === height
+      ? options.movingStructural
+      : undefined;
+  const hasExternalScore =
+    options?.currentScore !== undefined && Number.isFinite(options.currentScore);
+
+  if (!refStructural) {
+    try {
+      refStructural = buildStructuralImage(reference);
+    } catch {
+      refStructural = undefined;
+    }
   }
-  const scoreBefore = localDeformationStructuralScore(
-    reference,
-    moving,
-    refStructural ? { referenceStructural: refStructural } : undefined,
-  );
+  const scoreBefore = hasExternalScore
+    ? options!.currentScore!
+    : localDeformationStructuralScore(
+        reference,
+        moving,
+        refStructural || movStructural
+          ? {
+              ...(refStructural ? { referenceStructural: refStructural } : {}),
+              ...(movStructural ? { movingStructural: movStructural } : {}),
+            }
+          : undefined,
+      );
   let scoreAfter = scoreBefore;
   let rejectionReason: string | undefined;
 
@@ -761,22 +801,27 @@ function runOpticalFlowPass(
   const sMaxGx = sgw - 1;
   const sMaxGy = sgh - 1;
   const sDeltas = spatialField ? spatialField.deltas : null;
-  const sx0Off = hasSpatial ? new Int32Array(width) : null;
-  const sx1Off = hasSpatial ? new Int32Array(width) : null;
+  const sCellLuma = spatialField?.cellLuma ?? null;
+  const sx0Idx = hasSpatial ? new Int32Array(width) : null;
+  const sx1Idx = hasSpatial ? new Int32Array(width) : null;
   const sfxArr = hasSpatial ? new Float32Array(width) : null;
-  const rowDeltas = hasSpatial ? new Float32Array(sgw * 3) : null;
-  if (hasSpatial && sx0Off && sx1Off && sfxArr) {
+  const rowDeltas = hasSpatial && !sCellLuma ? new Float32Array(sgw * 3) : null;
+  if (hasSpatial && sx0Idx && sx1Idx && sfxArr) {
     for (let x = 0; x < width; x++) {
       let gx = ((x + 0.5) * invW) * sgw - 0.5;
       if (gx < 0) gx = 0;
       else if (gx > sMaxGx) gx = sMaxGx;
       const gx0 = gx | 0;
       const gx1 = gx0 < sMaxGx ? gx0 + 1 : sMaxGx;
-      sx0Off[x] = gx0 * 3;
-      sx1Off[x] = gx1 * 3;
+      sx0Idx[x] = gx0;
+      sx1Idx[x] = gx1;
       sfxArr[x] = gx - gx0;
     }
   }
+  let curSR0Cell = 0;
+  let curSR1Cell = 0;
+  let curSFy = 0;
+  let curInvSFy = 1;
 
   const lut0 = compiled ? compiled.luts[0] : null;
   const lut1 = compiled ? compiled.luts[1] : null;
@@ -827,14 +872,89 @@ function runOpticalFlowPass(
     let g = gIn < 0 ? 0 : gIn > 255 ? 255 : gIn;
     let b = bIn < 0 ? 0 : bIn > 255 ? 255 : bIn;
 
-    if (hasSpatial && sx0Off && sx1Off && sfxArr && rowDeltas) {
-      const so0 = sx0Off[x];
-      const so1 = sx1Off[x];
+    if (hasSpatial && sx0Idx && sx1Idx && sfxArr && sDeltas) {
+      const sx0 = sx0Idx[x];
+      const sx1 = sx1Idx[x];
       const sfx = sfxArr[x];
       const invSfx = 1 - sfx;
-      const dr = rowDeltas[so0] * invSfx + rowDeltas[so1] * sfx;
-      const dg = rowDeltas[so0 + 1] * invSfx + rowDeltas[so1 + 1] * sfx;
-      const db = rowDeltas[so0 + 2] * invSfx + rowDeltas[so1 + 2] * sfx;
+
+      const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+      let darkAtten = (luma - SPATIAL_DARK_ATTEN_OFFSET) * SPATIAL_DARK_ATTEN_INV_SPAN;
+      if (darkAtten < SPATIAL_DARK_ATTEN_MIN) darkAtten = SPATIAL_DARK_ATTEN_MIN;
+      else if (darkAtten > 1) darkAtten = 1;
+
+      let rawDr: number;
+      let rawDg: number;
+      let rawDb: number;
+      if (sCellLuma) {
+        const c00 = curSR0Cell + sx0;
+        const c10 = curSR0Cell + sx1;
+        const c01 = curSR1Cell + sx0;
+        const c11 = curSR1Cell + sx1;
+        const d00 = luma - sCellLuma[c00];
+        const t00 = d00 * d00 * SPATIAL_BILATERAL_INV_SIGMA_SQ;
+        const w00 = (invSfx * curInvSFy) / (1 + t00 * (1 + t00));
+        const d10 = luma - sCellLuma[c10];
+        const t10 = d10 * d10 * SPATIAL_BILATERAL_INV_SIGMA_SQ;
+        const w10 = (sfx * curInvSFy) / (1 + t10 * (1 + t10));
+        const d01 = luma - sCellLuma[c01];
+        const t01 = d01 * d01 * SPATIAL_BILATERAL_INV_SIGMA_SQ;
+        const w01 = (invSfx * curSFy) / (1 + t01 * (1 + t01));
+        const d11 = luma - sCellLuma[c11];
+        const t11 = d11 * d11 * SPATIAL_BILATERAL_INV_SIGMA_SQ;
+        const w11 = (sfx * curSFy) / (1 + t11 * (1 + t11));
+        const wSum = w00 + w10 + w01 + w11;
+        const invW = wSum > 1e-8 ? 1 / wSum : 0;
+        const i00 = c00 * 3;
+        const i10 = c10 * 3;
+        const i01 = c01 * 3;
+        const i11 = c11 * 3;
+        rawDr =
+          (sDeltas[i00] * w00 +
+            sDeltas[i10] * w10 +
+            sDeltas[i01] * w01 +
+            sDeltas[i11] * w11) *
+          invW;
+        rawDg =
+          (sDeltas[i00 + 1] * w00 +
+            sDeltas[i10 + 1] * w10 +
+            sDeltas[i01 + 1] * w01 +
+            sDeltas[i11 + 1] * w11) *
+          invW;
+        rawDb =
+          (sDeltas[i00 + 2] * w00 +
+            sDeltas[i10 + 2] * w10 +
+            sDeltas[i01 + 2] * w01 +
+            sDeltas[i11 + 2] * w11) *
+          invW;
+      } else {
+        const so0 = sx0 * 3;
+        const so1 = sx1 * 3;
+        rawDr = rowDeltas![so0] * invSfx + rowDeltas![so1] * sfx;
+        rawDg = rowDeltas![so0 + 1] * invSfx + rowDeltas![so1 + 1] * sfx;
+        rawDb = rowDeltas![so0 + 2] * invSfx + rowDeltas![so1 + 2] * sfx;
+      }
+
+      let dr = rawDr * darkAtten;
+      let dg = rawDg * darkAtten;
+      let db = rawDb * darkAtten;
+
+      const meanD = (dr + dg + db) * (1 / 3);
+      const lumaChroma = luma * SPATIAL_CHROMA_LUMA_SCALE;
+      const maxChroma =
+        lumaChroma > SPATIAL_CHROMA_MIN_LIMIT ? lumaChroma : SPATIAL_CHROMA_MIN_LIMIT;
+      let cr = dr - meanD;
+      let cg = dg - meanD;
+      let cb = db - meanD;
+      if (cr > maxChroma) cr = maxChroma;
+      else if (cr < -maxChroma) cr = -maxChroma;
+      if (cg > maxChroma) cg = maxChroma;
+      else if (cg < -maxChroma) cg = -maxChroma;
+      if (cb > maxChroma) cb = maxChroma;
+      else if (cb < -maxChroma) cb = -maxChroma;
+      dr = meanD + cr;
+      dg = meanD + cg;
+      db = meanD + cb;
 
       if (lut0 && lut1 && lut2 && invLut0 && invLut1 && invLut2) {
         let gr = sampleFloatLut(lut0, r);
@@ -920,18 +1040,23 @@ function runOpticalFlowPass(
       rowDisp[i] = disp[fRow0 + i] * invFfy + disp[fRow1 + i] * ffy;
     }
 
-    if (hasSpatial && sDeltas && rowDeltas) {
+    if (hasSpatial && sDeltas) {
       let sgy = ((y + 0.5) * invH) * sgh - 0.5;
       if (sgy < 0) sgy = 0;
       else if (sgy > sMaxGy) sgy = sMaxGy;
       const sgy0 = sgy | 0;
       const sgy1 = sgy0 < sMaxGy ? sgy0 + 1 : sMaxGy;
-      const sfy = sgy - sgy0;
-      const invSfy = 1 - sfy;
-      const sRow0 = sgy0 * sgw * 3;
-      const sRow1 = sgy1 * sgw * 3;
-      for (let i = 0; i < sgw * 3; i++) {
-        rowDeltas[i] = sDeltas[sRow0 + i] * invSfy + sDeltas[sRow1 + i] * sfy;
+      curSFy = sgy - sgy0;
+      curInvSFy = 1 - curSFy;
+      curSR0Cell = sgy0 * sgw;
+      curSR1Cell = sgy1 * sgw;
+      if (rowDeltas) {
+        const sRow0 = curSR0Cell * 3;
+        const sRow1 = curSR1Cell * 3;
+        for (let i = 0; i < sgw * 3; i++) {
+          rowDeltas[i] =
+            sDeltas[sRow0 + i] * curInvSFy + sDeltas[sRow1 + i] * curSFy;
+        }
       }
     }
 
@@ -1150,6 +1275,920 @@ export function applyOpticalFlowAndSpatialHarmonization(
     channels,
     opticalFlow!,
     spatialField,
+    compiled,
+  );
+}
+
+/** Affine coordinate map between native-resolution source pixels and normalized
+ * alignment-field coordinates (u, v) in [0, 1]^2. */
+export interface SourceToFieldAffine {
+  /** Forward map from source pixel center (sx + 0.5, sy + 0.5) to field u, v:
+   *  u = uAx * (sx + 0.5) + uAy * (sy + 0.5) + uB
+   *  v = vAx * (sx + 0.5) + vAy * (sy + 0.5) + vB */
+  uAx: number;
+  uAy: number;
+  uB: number;
+  vAx: number;
+  vAy: number;
+  vB: number;
+  /** Inverse linear Jacobian mapping normalized field displacements
+   *  (du = fdx / fieldW, dv = fdy / fieldH) back to source pixel offsets (dsx, dsy). */
+  invSxDu: number;
+  invSxDv: number;
+  invSyDu: number;
+  invSyDv: number;
+}
+
+/** Fast direct-mapped spatial harmonization pass (no Catmull-Rom resampling)
+ * when only a SpatialColorField is active. Out-of-field pixels smoothly clamp
+ * to the field border without hard seams. */
+function applySpatialFieldMapped(
+  src: Uint8Array,
+  width: number,
+  height: number,
+  channels: 3 | 4,
+  mapping: SourceToFieldAffine,
+  spatialField: SpatialColorField,
+  compiled: CompiledPhotometricTransform | null,
+): Uint8Array {
+  const out = new Uint8Array(src.length);
+  const sgw = spatialField.gridWidth;
+  const sgh = spatialField.gridHeight;
+  const sMaxGx = sgw - 1;
+  const sMaxGy = sgh - 1;
+  const deltas = spatialField.deltas;
+  const cellLuma = spatialField.cellLuma ?? null;
+  const hasAlpha = channels === 4;
+  const rowStride = width * channels;
+
+  const uAx = mapping.uAx;
+  const uAy = mapping.uAy;
+  const uB = mapping.uB;
+  const vAx = mapping.vAx;
+  const vAy = mapping.vAy;
+  const vB = mapping.vB;
+  const gxStepX = uAx * sgw;
+  const gyStepX = vAx * sgh;
+
+  if (!compiled) {
+    for (let y = 0; y < height; y++) {
+      const cy = y + 0.5;
+      const gxRow = (uAy * cy + uB + uAx * 0.5) * sgw - 0.5;
+      const gyRow = (vAy * cy + vB + vAx * 0.5) * sgh - 0.5;
+      const rowOff = y * rowStride;
+      for (let x = 0; x < width; x++) {
+        const off = rowOff + x * channels;
+        if (hasAlpha) {
+          const a = src[off + 3];
+          out[off + 3] = a;
+          if (a === 0) {
+            out[off] = src[off];
+            out[off + 1] = src[off + 1];
+            out[off + 2] = src[off + 2];
+            continue;
+          }
+        }
+        let gx = gxRow + x * gxStepX;
+        if (gx < 0) gx = 0;
+        else if (gx > sMaxGx) gx = sMaxGx;
+        let gy = gyRow + x * gyStepX;
+        if (gy < 0) gy = 0;
+        else if (gy > sMaxGy) gy = sMaxGy;
+
+        const x0 = gx | 0;
+        const y0 = gy | 0;
+        const x1 = x0 < sMaxGx ? x0 + 1 : sMaxGx;
+        const y1 = y0 < sMaxGy ? y0 + 1 : sMaxGy;
+        const fx = gx - x0;
+        const fy = gy - y0;
+        const invFx = 1 - fx;
+        const invFy = 1 - fy;
+        let w00 = invFx * invFy;
+        let w10 = fx * invFy;
+        let w01 = invFx * fy;
+        let w11 = fx * fy;
+        const r0Cell = y0 * sgw;
+        const r1Cell = y1 * sgw;
+        const c00 = r0Cell + x0;
+        const c10 = r0Cell + x1;
+        const c01 = r1Cell + x0;
+        const c11 = r1Cell + x1;
+        const i00 = c00 * 3;
+        const i10 = c10 * 3;
+        const i01 = c01 * 3;
+        const i11 = c11 * 3;
+
+        const r = src[off];
+        const g = src[off + 1];
+        const b = src[off + 2];
+        const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+        if (cellLuma) {
+          const d00 = luma - cellLuma[c00];
+          const t00 = d00 * d00 * SPATIAL_BILATERAL_INV_SIGMA_SQ;
+          w00 /= 1 + t00 * (1 + t00);
+          const d10 = luma - cellLuma[c10];
+          const t10 = d10 * d10 * SPATIAL_BILATERAL_INV_SIGMA_SQ;
+          w10 /= 1 + t10 * (1 + t10);
+          const d01 = luma - cellLuma[c01];
+          const t01 = d01 * d01 * SPATIAL_BILATERAL_INV_SIGMA_SQ;
+          w01 /= 1 + t01 * (1 + t01);
+          const d11 = luma - cellLuma[c11];
+          const t11 = d11 * d11 * SPATIAL_BILATERAL_INV_SIGMA_SQ;
+          w11 /= 1 + t11 * (1 + t11);
+          const wSum = w00 + w10 + w01 + w11;
+          if (wSum > 1e-8) {
+            const invW = 1 / wSum;
+            w00 *= invW;
+            w10 *= invW;
+            w01 *= invW;
+            w11 *= invW;
+          }
+        }
+        let darkAtten =
+          (luma - SPATIAL_DARK_ATTEN_OFFSET) * SPATIAL_DARK_ATTEN_INV_SPAN;
+        if (darkAtten < SPATIAL_DARK_ATTEN_MIN) darkAtten = SPATIAL_DARK_ATTEN_MIN;
+        else if (darkAtten > 1) darkAtten = 1;
+
+        let dr =
+          (deltas[i00] * w00 +
+            deltas[i10] * w10 +
+            deltas[i01] * w01 +
+            deltas[i11] * w11) *
+          darkAtten;
+        let dg =
+          (deltas[i00 + 1] * w00 +
+            deltas[i10 + 1] * w10 +
+            deltas[i01 + 1] * w01 +
+            deltas[i11 + 1] * w11) *
+          darkAtten;
+        let db =
+          (deltas[i00 + 2] * w00 +
+            deltas[i10 + 2] * w10 +
+            deltas[i01 + 2] * w01 +
+            deltas[i11 + 2] * w11) *
+          darkAtten;
+
+        const meanD = (dr + dg + db) * (1 / 3);
+        const lumaChroma = luma * SPATIAL_CHROMA_LUMA_SCALE;
+        const maxChroma =
+          lumaChroma > SPATIAL_CHROMA_MIN_LIMIT
+            ? lumaChroma
+            : SPATIAL_CHROMA_MIN_LIMIT;
+        let cr = dr - meanD;
+        let cg = dg - meanD;
+        let cb = db - meanD;
+        if (cr > maxChroma) cr = maxChroma;
+        else if (cr < -maxChroma) cr = -maxChroma;
+        if (cg > maxChroma) cg = maxChroma;
+        else if (cg < -maxChroma) cg = -maxChroma;
+        if (cb > maxChroma) cb = maxChroma;
+        else if (cb < -maxChroma) cb = -maxChroma;
+        dr = meanD + cr;
+        dg = meanD + cg;
+        db = meanD + cb;
+
+        const nr = r + dr;
+        const ng = g + dg;
+        const nb = b + db;
+        out[off] = nr <= 0 ? 0 : nr >= 255 ? 255 : Math.round(nr);
+        out[off + 1] = ng <= 0 ? 0 : ng >= 255 ? 255 : Math.round(ng);
+        out[off + 2] = nb <= 0 ? 0 : nb >= 255 ? 255 : Math.round(nb);
+      }
+    }
+    return out;
+  }
+
+  const lut0 = compiled.luts[0];
+  const lut1 = compiled.luts[1];
+  const lut2 = compiled.luts[2];
+  const invLut0 = compiled.inverseLuts[0];
+  const invLut1 = compiled.inverseLuts[1];
+  const invLut2 = compiled.inverseLuts[2];
+  const colorMatrix = compiled.colorMatrix;
+  const inverseMatrix = compiled.inverseMatrix;
+
+  const m00 = colorMatrix ? colorMatrix.rows[0][0] : 0;
+  const m01 = colorMatrix ? colorMatrix.rows[0][1] : 0;
+  const m02 = colorMatrix ? colorMatrix.rows[0][2] : 0;
+  const m10 = colorMatrix ? colorMatrix.rows[1][0] : 0;
+  const m11 = colorMatrix ? colorMatrix.rows[1][1] : 0;
+  const m12 = colorMatrix ? colorMatrix.rows[1][2] : 0;
+  const m20 = colorMatrix ? colorMatrix.rows[2][0] : 0;
+  const m21 = colorMatrix ? colorMatrix.rows[2][1] : 0;
+  const m22 = colorMatrix ? colorMatrix.rows[2][2] : 0;
+  const mo0 = colorMatrix ? colorMatrix.offsets[0] : 0;
+  const mo1 = colorMatrix ? colorMatrix.offsets[1] : 0;
+  const mo2 = colorMatrix ? colorMatrix.offsets[2] : 0;
+
+  const im00 = inverseMatrix ? inverseMatrix.rows[0][0] : 0;
+  const im01 = inverseMatrix ? inverseMatrix.rows[0][1] : 0;
+  const im02 = inverseMatrix ? inverseMatrix.rows[0][2] : 0;
+  const im10 = inverseMatrix ? inverseMatrix.rows[1][0] : 0;
+  const im11 = inverseMatrix ? inverseMatrix.rows[1][1] : 0;
+  const im12 = inverseMatrix ? inverseMatrix.rows[1][2] : 0;
+  const im20 = inverseMatrix ? inverseMatrix.rows[2][0] : 0;
+  const im21 = inverseMatrix ? inverseMatrix.rows[2][1] : 0;
+  const im22 = inverseMatrix ? inverseMatrix.rows[2][2] : 0;
+  const imo0 = inverseMatrix ? inverseMatrix.offsets[0] : 0;
+  const imo1 = inverseMatrix ? inverseMatrix.offsets[1] : 0;
+  const imo2 = inverseMatrix ? inverseMatrix.offsets[2] : 0;
+
+  for (let y = 0; y < height; y++) {
+    const cy = y + 0.5;
+    const gxRow = (uAy * cy + uB + uAx * 0.5) * sgw - 0.5;
+    const gyRow = (vAy * cy + vB + vAx * 0.5) * sgh - 0.5;
+    const rowOff = y * rowStride;
+    for (let x = 0; x < width; x++) {
+      const off = rowOff + x * channels;
+      if (hasAlpha) {
+        const a = src[off + 3];
+        out[off + 3] = a;
+        if (a === 0) {
+          out[off] = src[off];
+          out[off + 1] = src[off + 1];
+          out[off + 2] = src[off + 2];
+          continue;
+        }
+      }
+      let gx = gxRow + x * gxStepX;
+      if (gx < 0) gx = 0;
+      else if (gx > sMaxGx) gx = sMaxGx;
+      let gy = gyRow + x * gyStepX;
+      if (gy < 0) gy = 0;
+      else if (gy > sMaxGy) gy = sMaxGy;
+
+      const x0 = gx | 0;
+      const y0 = gy | 0;
+      const x1 = x0 < sMaxGx ? x0 + 1 : sMaxGx;
+      const y1 = y0 < sMaxGy ? y0 + 1 : sMaxGy;
+      const fx = gx - x0;
+      const fy = gy - y0;
+      const invFx = 1 - fx;
+      const invFy = 1 - fy;
+      let w00 = invFx * invFy;
+      let w10 = fx * invFy;
+      let w01 = invFx * fy;
+      let w11 = fx * fy;
+      const r0Cell = y0 * sgw;
+      const r1Cell = y1 * sgw;
+      const c00 = r0Cell + x0;
+      const c10 = r0Cell + x1;
+      const c01 = r1Cell + x0;
+      const c11 = r1Cell + x1;
+      const i00 = c00 * 3;
+      const i10 = c10 * 3;
+      const i01 = c01 * 3;
+      const i11 = c11 * 3;
+
+      const r = src[off];
+      const g = src[off + 1];
+      const b = src[off + 2];
+      const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+      if (cellLuma) {
+        const d00 = luma - cellLuma[c00];
+        const t00 = d00 * d00 * SPATIAL_BILATERAL_INV_SIGMA_SQ;
+        w00 /= 1 + t00 * (1 + t00);
+        const d10 = luma - cellLuma[c10];
+        const t10 = d10 * d10 * SPATIAL_BILATERAL_INV_SIGMA_SQ;
+        w10 /= 1 + t10 * (1 + t10);
+        const d01 = luma - cellLuma[c01];
+        const t01 = d01 * d01 * SPATIAL_BILATERAL_INV_SIGMA_SQ;
+        w01 /= 1 + t01 * (1 + t01);
+        const d11 = luma - cellLuma[c11];
+        const t11 = d11 * d11 * SPATIAL_BILATERAL_INV_SIGMA_SQ;
+        w11 /= 1 + t11 * (1 + t11);
+        const wSum = w00 + w10 + w01 + w11;
+        if (wSum > 1e-8) {
+          const invW = 1 / wSum;
+          w00 *= invW;
+          w10 *= invW;
+          w01 *= invW;
+          w11 *= invW;
+        }
+      }
+      let darkAtten =
+        (luma - SPATIAL_DARK_ATTEN_OFFSET) * SPATIAL_DARK_ATTEN_INV_SPAN;
+      if (darkAtten < SPATIAL_DARK_ATTEN_MIN) darkAtten = SPATIAL_DARK_ATTEN_MIN;
+      else if (darkAtten > 1) darkAtten = 1;
+
+      let dr =
+        (deltas[i00] * w00 +
+          deltas[i10] * w10 +
+          deltas[i01] * w01 +
+          deltas[i11] * w11) *
+        darkAtten;
+      let dg =
+        (deltas[i00 + 1] * w00 +
+          deltas[i10 + 1] * w10 +
+          deltas[i01 + 1] * w01 +
+          deltas[i11 + 1] * w11) *
+        darkAtten;
+      let db =
+        (deltas[i00 + 2] * w00 +
+          deltas[i10 + 2] * w10 +
+          deltas[i01 + 2] * w01 +
+          deltas[i11 + 2] * w11) *
+        darkAtten;
+
+      const meanD = (dr + dg + db) * (1 / 3);
+      const lumaChroma = luma * SPATIAL_CHROMA_LUMA_SCALE;
+      const maxChroma =
+        lumaChroma > SPATIAL_CHROMA_MIN_LIMIT
+          ? lumaChroma
+          : SPATIAL_CHROMA_MIN_LIMIT;
+      let cr = dr - meanD;
+      let cg = dg - meanD;
+      let cb = db - meanD;
+      if (cr > maxChroma) cr = maxChroma;
+      else if (cr < -maxChroma) cr = -maxChroma;
+      if (cg > maxChroma) cg = maxChroma;
+      else if (cg < -maxChroma) cg = -maxChroma;
+      if (cb > maxChroma) cb = maxChroma;
+      else if (cb < -maxChroma) cb = -maxChroma;
+      dr = meanD + cr;
+      dg = meanD + cg;
+      db = meanD + cb;
+
+      let gr = lut0[r];
+      let gg = lut1[g];
+      let gb = lut2[b];
+      if (colorMatrix) {
+        const mcr = gr;
+        const mcg = gg;
+        const mcb = gb;
+        const tr = m00 * mcr + m01 * mcg + m02 * mcb + mo0;
+        const tg = m10 * mcr + m11 * mcg + m12 * mcb + mo1;
+        const tb = m20 * mcr + m21 * mcg + m22 * mcb + mo2;
+        gr = tr < 0 ? 0 : tr > 255 ? 255 : tr;
+        gg = tg < 0 ? 0 : tg > 255 ? 255 : tg;
+        gb = tb < 0 ? 0 : tb > 255 ? 255 : tb;
+      }
+
+      let mr = gr + dr;
+      let mg = gg + dg;
+      let mb = gb + db;
+      mr = mr < 0 ? 0 : mr > 255 ? 255 : mr;
+      mg = mg < 0 ? 0 : mg > 255 ? 255 : mg;
+      mb = mb < 0 ? 0 : mb > 255 ? 255 : mb;
+
+      if (inverseMatrix) {
+        const ar = mr;
+        const ag = mg;
+        const ab = mb;
+        const xr = im00 * ar + im01 * ag + im02 * ab + imo0;
+        const xg = im10 * ar + im11 * ag + im12 * ab + imo1;
+        const xb = im20 * ar + im21 * ag + im22 * ab + imo2;
+        mr = xr < 0 ? 0 : xr > 255 ? 255 : xr;
+        mg = xg < 0 ? 0 : xg > 255 ? 255 : xg;
+        mb = xb < 0 ? 0 : xb > 255 ? 255 : xb;
+      }
+
+      const loR = mr | 0;
+      const ir =
+        loR >= 255
+          ? invLut0[255]
+          : invLut0[loR] + (invLut0[loR + 1] - invLut0[loR]) * (mr - loR);
+      const loG = mg | 0;
+      const ig =
+        loG >= 255
+          ? invLut1[255]
+          : invLut1[loG] + (invLut1[loG + 1] - invLut1[loG]) * (mg - loG);
+      const loB = mb | 0;
+      const ib =
+        loB >= 255
+          ? invLut2[255]
+          : invLut2[loB] + (invLut2[loB + 1] - invLut2[loB]) * (mb - loB);
+
+      let stepR = ir - r;
+      if (stepR < -MAX_SPATIAL_PRECOMP_STEP) stepR = -MAX_SPATIAL_PRECOMP_STEP;
+      else if (stepR > MAX_SPATIAL_PRECOMP_STEP) stepR = MAX_SPATIAL_PRECOMP_STEP;
+      let stepG = ig - g;
+      if (stepG < -MAX_SPATIAL_PRECOMP_STEP) stepG = -MAX_SPATIAL_PRECOMP_STEP;
+      else if (stepG > MAX_SPATIAL_PRECOMP_STEP) stepG = MAX_SPATIAL_PRECOMP_STEP;
+      let stepB = ib - b;
+      if (stepB < -MAX_SPATIAL_PRECOMP_STEP) stepB = -MAX_SPATIAL_PRECOMP_STEP;
+      else if (stepB > MAX_SPATIAL_PRECOMP_STEP) stepB = MAX_SPATIAL_PRECOMP_STEP;
+
+      const outR = r + stepR;
+      const outG = g + stepG;
+      const outB = b + stepB;
+      out[off] = outR <= 0 ? 0 : outR >= 255 ? 255 : Math.round(outR);
+      out[off + 1] = outG <= 0 ? 0 : outG >= 255 ? 255 : Math.round(outG);
+      out[off + 2] = outB <= 0 ? 0 : outB >= 255 ? 255 : Math.round(outB);
+    }
+  }
+  return out;
+}
+
+/** Single-pass Catmull-Rom optical-flow warp + optional spatial harmonization
+ * evaluated through an arbitrary SourceToFieldAffine coordinate mapping. */
+function runMappedOpticalFlowPass(
+  src: Uint8Array,
+  width: number,
+  height: number,
+  channels: 3 | 4,
+  mapping: SourceToFieldAffine,
+  field: DenseOpticalFlowField,
+  spatialField: SpatialColorField | null,
+  compiled: CompiledPhotometricTransform | null,
+): Uint8Array {
+  const out = new Uint8Array(src.length);
+  const maxX = width - 1;
+  const maxY = height - 1;
+  const rowStride = width * channels;
+
+  const fgw = field.gridWidth;
+  const fgh = field.gridHeight;
+  const fMaxGx = fgw - 1;
+  const fMaxGy = fgh - 1;
+  const fRowStride = fgw * 2;
+  const disp = field.displacements;
+
+  const uAx = mapping.uAx;
+  const uAy = mapping.uAy;
+  const uB = mapping.uB;
+  const vAx = mapping.vAx;
+  const vAy = mapping.vAy;
+  const vB = mapping.vB;
+
+  const fgxStepX = uAx * fMaxGx;
+  const fgyStepX = vAx * fMaxGy;
+
+  const invFrameW = 1 / Math.max(1, field.frameWidth);
+  const invFrameH = 1 / Math.max(1, field.frameHeight);
+  const kSxFx = mapping.invSxDu * invFrameW;
+  const kSxFy = mapping.invSxDv * invFrameH;
+  const kSyFx = mapping.invSyDu * invFrameW;
+  const kSyFy = mapping.invSyDv * invFrameH;
+
+  const hasSpatial = Boolean(spatialField?.accepted);
+  const sgw = spatialField ? spatialField.gridWidth : 0;
+  const sgh = spatialField ? spatialField.gridHeight : 0;
+  const sMaxGx = sgw - 1;
+  const sMaxGy = sgh - 1;
+  const sDeltas = spatialField ? spatialField.deltas : null;
+  const sCellLuma = spatialField?.cellLuma ?? null;
+  const sgxStepX = uAx * sgw;
+  const sgyStepX = vAx * sgh;
+
+  const lut0 = compiled ? compiled.luts[0] : null;
+  const lut1 = compiled ? compiled.luts[1] : null;
+  const lut2 = compiled ? compiled.luts[2] : null;
+  const invLut0 = compiled ? compiled.inverseLuts[0] : null;
+  const invLut1 = compiled ? compiled.inverseLuts[1] : null;
+  const invLut2 = compiled ? compiled.inverseLuts[2] : null;
+  const colorMatrix = compiled ? compiled.colorMatrix : null;
+  const inverseMatrix = compiled ? compiled.inverseMatrix : null;
+
+  const m00 = colorMatrix ? colorMatrix.rows[0][0] : 0;
+  const m01 = colorMatrix ? colorMatrix.rows[0][1] : 0;
+  const m02 = colorMatrix ? colorMatrix.rows[0][2] : 0;
+  const m10 = colorMatrix ? colorMatrix.rows[1][0] : 0;
+  const m11 = colorMatrix ? colorMatrix.rows[1][1] : 0;
+  const m12 = colorMatrix ? colorMatrix.rows[1][2] : 0;
+  const m20 = colorMatrix ? colorMatrix.rows[2][0] : 0;
+  const m21 = colorMatrix ? colorMatrix.rows[2][1] : 0;
+  const m22 = colorMatrix ? colorMatrix.rows[2][2] : 0;
+  const mo0 = colorMatrix ? colorMatrix.offsets[0] : 0;
+  const mo1 = colorMatrix ? colorMatrix.offsets[1] : 0;
+  const mo2 = colorMatrix ? colorMatrix.offsets[2] : 0;
+
+  const im00 = inverseMatrix ? inverseMatrix.rows[0][0] : 0;
+  const im01 = inverseMatrix ? inverseMatrix.rows[0][1] : 0;
+  const im02 = inverseMatrix ? inverseMatrix.rows[0][2] : 0;
+  const im10 = inverseMatrix ? inverseMatrix.rows[1][0] : 0;
+  const im11 = inverseMatrix ? inverseMatrix.rows[1][1] : 0;
+  const im12 = inverseMatrix ? inverseMatrix.rows[1][2] : 0;
+  const im20 = inverseMatrix ? inverseMatrix.rows[2][0] : 0;
+  const im21 = inverseMatrix ? inverseMatrix.rows[2][1] : 0;
+  const im22 = inverseMatrix ? inverseMatrix.rows[2][2] : 0;
+  const imo0 = inverseMatrix ? inverseMatrix.offsets[0] : 0;
+  const imo1 = inverseMatrix ? inverseMatrix.offsets[1] : 0;
+  const imo2 = inverseMatrix ? inverseMatrix.offsets[2] : 0;
+
+  const opaqueFastPath = channels === 3 || isAllAlpha255(src);
+
+  const writePixel = (
+    dstOff: number,
+    sgxIn: number,
+    sgyIn: number,
+    rIn: number,
+    gIn: number,
+    bIn: number,
+    aOut: number,
+  ) => {
+    let r = rIn < 0 ? 0 : rIn > 255 ? 255 : rIn;
+    let g = gIn < 0 ? 0 : gIn > 255 ? 255 : gIn;
+    let b = bIn < 0 ? 0 : bIn > 255 ? 255 : bIn;
+
+    if (hasSpatial && sDeltas) {
+      let sgx = sgxIn;
+      if (sgx < 0) sgx = 0;
+      else if (sgx > sMaxGx) sgx = sMaxGx;
+      let sgy = sgyIn;
+      if (sgy < 0) sgy = 0;
+      else if (sgy > sMaxGy) sgy = sMaxGy;
+
+      const sx0 = sgx | 0;
+      const sy0 = sgy | 0;
+      const sx1 = sx0 < sMaxGx ? sx0 + 1 : sMaxGx;
+      const sy1 = sy0 < sMaxGy ? sy0 + 1 : sMaxGy;
+      const sfx = sgx - sx0;
+      const sfy = sgy - sy0;
+      const invSfx = 1 - sfx;
+      const invSfy = 1 - sfy;
+      let sw00 = invSfx * invSfy;
+      let sw10 = sfx * invSfy;
+      let sw01 = invSfx * sfy;
+      let sw11 = sfx * sfy;
+      const sr0Cell = sy0 * sgw;
+      const sr1Cell = sy1 * sgw;
+      const sc00 = sr0Cell + sx0;
+      const sc10 = sr0Cell + sx1;
+      const sc01 = sr1Cell + sx0;
+      const sc11 = sr1Cell + sx1;
+      const si00 = sc00 * 3;
+      const si10 = sc10 * 3;
+      const si01 = sc01 * 3;
+      const si11 = sc11 * 3;
+
+      const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+      if (sCellLuma) {
+        const d00 = luma - sCellLuma[sc00];
+        const t00 = d00 * d00 * SPATIAL_BILATERAL_INV_SIGMA_SQ;
+        sw00 /= 1 + t00 * (1 + t00);
+        const d10 = luma - sCellLuma[sc10];
+        const t10 = d10 * d10 * SPATIAL_BILATERAL_INV_SIGMA_SQ;
+        sw10 /= 1 + t10 * (1 + t10);
+        const d01 = luma - sCellLuma[sc01];
+        const t01 = d01 * d01 * SPATIAL_BILATERAL_INV_SIGMA_SQ;
+        sw01 /= 1 + t01 * (1 + t01);
+        const d11 = luma - sCellLuma[sc11];
+        const t11 = d11 * d11 * SPATIAL_BILATERAL_INV_SIGMA_SQ;
+        sw11 /= 1 + t11 * (1 + t11);
+        const swSum = sw00 + sw10 + sw01 + sw11;
+        if (swSum > 1e-8) {
+          const invSw = 1 / swSum;
+          sw00 *= invSw;
+          sw10 *= invSw;
+          sw01 *= invSw;
+          sw11 *= invSw;
+        }
+      }
+      let darkAtten =
+        (luma - SPATIAL_DARK_ATTEN_OFFSET) * SPATIAL_DARK_ATTEN_INV_SPAN;
+      if (darkAtten < SPATIAL_DARK_ATTEN_MIN) darkAtten = SPATIAL_DARK_ATTEN_MIN;
+      else if (darkAtten > 1) darkAtten = 1;
+
+      let dr =
+        (sDeltas[si00] * sw00 +
+          sDeltas[si10] * sw10 +
+          sDeltas[si01] * sw01 +
+          sDeltas[si11] * sw11) *
+        darkAtten;
+      let dg =
+        (sDeltas[si00 + 1] * sw00 +
+          sDeltas[si10 + 1] * sw10 +
+          sDeltas[si01 + 1] * sw01 +
+          sDeltas[si11 + 1] * sw11) *
+        darkAtten;
+      let db =
+        (sDeltas[si00 + 2] * sw00 +
+          sDeltas[si10 + 2] * sw10 +
+          sDeltas[si01 + 2] * sw01 +
+          sDeltas[si11 + 2] * sw11) *
+        darkAtten;
+
+      const meanD = (dr + dg + db) * (1 / 3);
+      const lumaChroma = luma * SPATIAL_CHROMA_LUMA_SCALE;
+      const maxChroma =
+        lumaChroma > SPATIAL_CHROMA_MIN_LIMIT
+          ? lumaChroma
+          : SPATIAL_CHROMA_MIN_LIMIT;
+      let cr = dr - meanD;
+      let cg = dg - meanD;
+      let cb = db - meanD;
+      if (cr > maxChroma) cr = maxChroma;
+      else if (cr < -maxChroma) cr = -maxChroma;
+      if (cg > maxChroma) cg = maxChroma;
+      else if (cg < -maxChroma) cg = -maxChroma;
+      if (cb > maxChroma) cb = maxChroma;
+      else if (cb < -maxChroma) cb = -maxChroma;
+      dr = meanD + cr;
+      dg = meanD + cg;
+      db = meanD + cb;
+
+      if (lut0 && lut1 && lut2 && invLut0 && invLut1 && invLut2) {
+        let gr = sampleFloatLut(lut0, r);
+        let gg = sampleFloatLut(lut1, g);
+        let gb = sampleFloatLut(lut2, b);
+        if (colorMatrix) {
+          const mcr = gr;
+          const mcg = gg;
+          const mcb = gb;
+          const tr = m00 * mcr + m01 * mcg + m02 * mcb + mo0;
+          const tg = m10 * mcr + m11 * mcg + m12 * mcb + mo1;
+          const tb = m20 * mcr + m21 * mcg + m22 * mcb + mo2;
+          gr = tr < 0 ? 0 : tr > 255 ? 255 : tr;
+          gg = tg < 0 ? 0 : tg > 255 ? 255 : tg;
+          gb = tb < 0 ? 0 : tb > 255 ? 255 : tb;
+        }
+        let mr = gr + dr;
+        let mg = gg + dg;
+        let mb = gb + db;
+        mr = mr < 0 ? 0 : mr > 255 ? 255 : mr;
+        mg = mg < 0 ? 0 : mg > 255 ? 255 : mg;
+        mb = mb < 0 ? 0 : mb > 255 ? 255 : mb;
+        if (inverseMatrix) {
+          const ar = mr;
+          const ag = mg;
+          const ab = mb;
+          const xr = im00 * ar + im01 * ag + im02 * ab + imo0;
+          const xg = im10 * ar + im11 * ag + im12 * ab + imo1;
+          const xb = im20 * ar + im21 * ag + im22 * ab + imo2;
+          mr = xr < 0 ? 0 : xr > 255 ? 255 : xr;
+          mg = xg < 0 ? 0 : xg > 255 ? 255 : xg;
+          mb = xb < 0 ? 0 : xb > 255 ? 255 : xb;
+        }
+        const ir = sampleFloatLut(invLut0, mr);
+        const ig = sampleFloatLut(invLut1, mg);
+        const ib = sampleFloatLut(invLut2, mb);
+
+        let stepR = ir - r;
+        if (stepR < -MAX_SPATIAL_PRECOMP_STEP) stepR = -MAX_SPATIAL_PRECOMP_STEP;
+        else if (stepR > MAX_SPATIAL_PRECOMP_STEP) stepR = MAX_SPATIAL_PRECOMP_STEP;
+        let stepG = ig - g;
+        if (stepG < -MAX_SPATIAL_PRECOMP_STEP) stepG = -MAX_SPATIAL_PRECOMP_STEP;
+        else if (stepG > MAX_SPATIAL_PRECOMP_STEP) stepG = MAX_SPATIAL_PRECOMP_STEP;
+        let stepB = ib - b;
+        if (stepB < -MAX_SPATIAL_PRECOMP_STEP) stepB = -MAX_SPATIAL_PRECOMP_STEP;
+        else if (stepB > MAX_SPATIAL_PRECOMP_STEP) stepB = MAX_SPATIAL_PRECOMP_STEP;
+
+        r = r + stepR;
+        g = g + stepG;
+        b = b + stepB;
+      } else {
+        r += dr;
+        g += dg;
+        b += db;
+      }
+      if (r < 0) r = 0;
+      else if (r > 255) r = 255;
+      if (g < 0) g = 0;
+      else if (g > 255) g = 255;
+      if (b < 0) b = 0;
+      else if (b > 255) b = 255;
+    }
+
+    out[dstOff] = Math.round(r);
+    out[dstOff + 1] = Math.round(g);
+    out[dstOff + 2] = Math.round(b);
+    if (channels === 4) {
+      out[dstOff + 3] = aOut;
+    }
+  };
+
+  for (let y = 0; y < height; y++) {
+    const cy = y + 0.5;
+    const baseU = uAy * cy + uB + uAx * 0.5;
+    const baseV = vAy * cy + vB + vAx * 0.5;
+    const fgxRow = baseU * fMaxGx;
+    const fgyRow = baseV * fMaxGy;
+    const sgxRow = hasSpatial ? baseU * sgw - 0.5 : 0;
+    const sgyRow = hasSpatial ? baseV * sgh - 0.5 : 0;
+
+    const dstRow = y * rowStride;
+    for (let x = 0; x < width; x++) {
+      let fgx = fgxRow + x * fgxStepX;
+      if (fgx < 0) fgx = 0;
+      else if (fgx > fMaxGx) fgx = fMaxGx;
+      let fgy = fgyRow + x * fgyStepX;
+      if (fgy < 0) fgy = 0;
+      else if (fgy > fMaxGy) fgy = fMaxGy;
+
+      const fx0 = fgx | 0;
+      const fy0 = fgy | 0;
+      const fx1 = fx0 < fMaxGx ? fx0 + 1 : fMaxGx;
+      const fy1 = fy0 < fMaxGy ? fy0 + 1 : fMaxGy;
+      const ffx = fgx - fx0;
+      const ffy = fgy - fy0;
+      const invFfx = 1 - ffx;
+      const invFfy = 1 - ffy;
+      const fw00 = invFfx * invFfy;
+      const fw10 = ffx * invFfy;
+      const fw01 = invFfx * ffy;
+      const fw11 = ffx * ffy;
+      const fr0 = fy0 * fRowStride;
+      const fr1 = fy1 * fRowStride;
+      const fi00 = fr0 + fx0 * 2;
+      const fi10 = fr0 + fx1 * 2;
+      const fi01 = fr1 + fx0 * 2;
+      const fi11 = fr1 + fx1 * 2;
+
+      const fdx =
+        disp[fi00] * fw00 +
+        disp[fi10] * fw10 +
+        disp[fi01] * fw01 +
+        disp[fi11] * fw11;
+      const fdy =
+        disp[fi00 + 1] * fw00 +
+        disp[fi10 + 1] * fw10 +
+        disp[fi01 + 1] * fw01 +
+        disp[fi11 + 1] * fw11;
+
+      const dsx = kSxFx * fdx + kSxFy * fdy;
+      const dsy = kSyFx * fdx + kSyFy * fdy;
+
+      let sx = x - dsx;
+      if (sx < 0) sx = 0;
+      else if (sx > maxX) sx = maxX;
+      let sy = y - dsy;
+      if (sy < 0) sy = 0;
+      else if (sy > maxY) sy = maxY;
+
+      const ix = sx | 0;
+      const iy = sy | 0;
+      const tx = sx - ix;
+      const ty = sy - iy;
+      const tx2 = tx * tx;
+      const tx3 = tx2 * tx;
+      const wx0 = -0.5 * tx + tx2 - 0.5 * tx3;
+      const wx1 = 1 - 2.5 * tx2 + 1.5 * tx3;
+      const wx2 = 0.5 * tx + 2 * tx2 - 1.5 * tx3;
+      const wx3 = -0.5 * tx2 + 0.5 * tx3;
+
+      const ty2 = ty * ty;
+      const ty3 = ty2 * ty;
+      const wy0 = -0.5 * ty + ty2 - 0.5 * ty3;
+      const wy1 = 1 - 2.5 * ty2 + 1.5 * ty3;
+      const wy2 = 0.5 * ty + 2 * ty2 - 1.5 * ty3;
+      const wy3 = -0.5 * ty2 + 0.5 * ty3;
+
+      const c0 = (ix > 0 ? ix - 1 : 0) * channels;
+      const c1 = ix * channels;
+      const c2 = (ix < maxX ? ix + 1 : maxX) * channels;
+      const c3 = (ix + 2 <= maxX ? ix + 2 : maxX) * channels;
+      const r0 = (iy > 0 ? iy - 1 : 0) * rowStride;
+      const r1 = iy * rowStride;
+      const r2 = (iy < maxY ? iy + 1 : maxY) * rowStride;
+      const r3 = (iy + 2 <= maxY ? iy + 2 : maxY) * rowStride;
+
+      const dstOff = dstRow + x * channels;
+      const sgx = hasSpatial ? sgxRow + x * sgxStepX : 0;
+      const sgy = hasSpatial ? sgyRow + x * sgyStepX : 0;
+
+      let useBicubic = opaqueFastPath;
+      if (!useBicubic) {
+        useBicubic =
+          src[r0 + c0 + 3] === 255 &&
+          src[r0 + c1 + 3] === 255 &&
+          src[r0 + c2 + 3] === 255 &&
+          src[r0 + c3 + 3] === 255 &&
+          src[r1 + c0 + 3] === 255 &&
+          src[r1 + c1 + 3] === 255 &&
+          src[r1 + c2 + 3] === 255 &&
+          src[r1 + c3 + 3] === 255 &&
+          src[r2 + c0 + 3] === 255 &&
+          src[r2 + c1 + 3] === 255 &&
+          src[r2 + c2 + 3] === 255 &&
+          src[r2 + c3 + 3] === 255 &&
+          src[r3 + c0 + 3] === 255 &&
+          src[r3 + c1 + 3] === 255 &&
+          src[r3 + c2 + 3] === 255 &&
+          src[r3 + c3 + 3] === 255;
+      }
+
+      if (useBicubic) {
+        const p00 = r0 + c0;
+        const p01 = r0 + c1;
+        const p02 = r0 + c2;
+        const p03 = r0 + c3;
+        const p10 = r1 + c0;
+        const p11 = r1 + c1;
+        const p12 = r1 + c2;
+        const p13 = r1 + c3;
+        const p20 = r2 + c0;
+        const p21 = r2 + c1;
+        const p22 = r2 + c2;
+        const p23 = r2 + c3;
+        const p30 = r3 + c0;
+        const p31 = r3 + c1;
+        const p32 = r3 + c2;
+        const p33 = r3 + c3;
+
+        const sumR =
+          (src[p00] * wx0 + src[p01] * wx1 + src[p02] * wx2 + src[p03] * wx3) * wy0 +
+          (src[p10] * wx0 + src[p11] * wx1 + src[p12] * wx2 + src[p13] * wx3) * wy1 +
+          (src[p20] * wx0 + src[p21] * wx1 + src[p22] * wx2 + src[p23] * wx3) * wy2 +
+          (src[p30] * wx0 + src[p31] * wx1 + src[p32] * wx2 + src[p33] * wx3) * wy3;
+        const sumG =
+          (src[p00 + 1] * wx0 + src[p01 + 1] * wx1 + src[p02 + 1] * wx2 + src[p03 + 1] * wx3) * wy0 +
+          (src[p10 + 1] * wx0 + src[p11 + 1] * wx1 + src[p12 + 1] * wx2 + src[p13 + 1] * wx3) * wy1 +
+          (src[p20 + 1] * wx0 + src[p21 + 1] * wx1 + src[p22 + 1] * wx2 + src[p23 + 1] * wx3) * wy2 +
+          (src[p30 + 1] * wx0 + src[p31 + 1] * wx1 + src[p32 + 1] * wx2 + src[p33 + 1] * wx3) * wy3;
+        const sumB =
+          (src[p00 + 2] * wx0 + src[p01 + 2] * wx1 + src[p02 + 2] * wx2 + src[p03 + 2] * wx3) * wy0 +
+          (src[p10 + 2] * wx0 + src[p11 + 2] * wx1 + src[p12 + 2] * wx2 + src[p13 + 2] * wx3) * wy1 +
+          (src[p20 + 2] * wx0 + src[p21 + 2] * wx1 + src[p22 + 2] * wx2 + src[p23 + 2] * wx3) * wy2 +
+          (src[p30 + 2] * wx0 + src[p31 + 2] * wx1 + src[p32 + 2] * wx2 + src[p33 + 2] * wx3) * wy3;
+
+        writePixel(dstOff, sgx, sgy, sumR, sumG, sumB, 255);
+      } else {
+        const invTx = 1 - tx;
+        const invTy = 1 - ty;
+        const w00 = invTx * invTy;
+        const w10 = tx * invTy;
+        const w01 = invTx * ty;
+        const w11 = tx * ty;
+        const i00 = r1 + c1;
+        const i10 = r1 + c2;
+        const i01 = r2 + c1;
+        const i11 = r2 + c2;
+        const a00 = src[i00 + 3];
+        const a10 = src[i10 + 3];
+        const a01 = src[i01 + 3];
+        const a11 = src[i11 + 3];
+        const alphaSum = a00 * w00 + a10 * w10 + a01 * w01 + a11 * w11;
+        if (alphaSum >= 0.5) {
+          const invAlpha = 1 / alphaSum;
+          const wa00 = a00 * w00;
+          const wa10 = a10 * w10;
+          const wa01 = a01 * w01;
+          const wa11 = a11 * w11;
+          const rVal =
+            (src[i00] * wa00 +
+              src[i10] * wa10 +
+              src[i01] * wa01 +
+              src[i11] * wa11) *
+            invAlpha;
+          const gVal =
+            (src[i00 + 1] * wa00 +
+              src[i10 + 1] * wa10 +
+              src[i01 + 1] * wa01 +
+              src[i11 + 1] * wa11) *
+            invAlpha;
+          const bVal =
+            (src[i00 + 2] * wa00 +
+              src[i10 + 2] * wa10 +
+              src[i01 + 2] * wa01 +
+              src[i11 + 2] * wa11) *
+            invAlpha;
+          const aOut = alphaSum >= 255 ? 255 : Math.round(alphaSum);
+          writePixel(dstOff, sgx, sgy, rVal, gVal, bVal, aOut);
+        } else {
+          out[dstOff] = 0;
+          out[dstOff + 1] = 0;
+          out[dstOff + 2] = 0;
+          out[dstOff + 3] = 0;
+        }
+      }
+    }
+  }
+  return out;
+}
+
+/** Bake dense optical flow and/or spatial harmonization directly onto the
+ * native-resolution source buffer prior to Photoshop `placeEvent`, mapping
+ * source pixel centers through `SourceToFieldAffine` into the alignment field
+ * domain. Uses a fast direct-mapped path when no optical flow is active. */
+export function applyOpticalFlowAndSpatialHarmonizationMapped(
+  src: Uint8Array,
+  width: number,
+  height: number,
+  channels: 3 | 4,
+  mapping: SourceToFieldAffine,
+  opticalFlow: DenseOpticalFlowField | null,
+  spatialField: SpatialColorField | null,
+  globalModel: PhotometricModel | null,
+): Uint8Array {
+  const hasFlow = Boolean(opticalFlow?.accepted);
+  const hasSpatial = Boolean(spatialField?.accepted);
+  if (width <= 0 || height <= 0 || (!hasFlow && !hasSpatial)) {
+    return new Uint8Array(src);
+  }
+  const compiled =
+    hasSpatial && globalModel?.accepted
+      ? compilePhotometricTransform(globalModel)
+      : null;
+  if (!hasFlow && hasSpatial) {
+    return applySpatialFieldMapped(
+      src,
+      width,
+      height,
+      channels,
+      mapping,
+      spatialField!,
+      compiled,
+    );
+  }
+  return runMappedOpticalFlowPass(
+    src,
+    width,
+    height,
+    channels,
+    mapping,
+    opticalFlow!,
+    hasSpatial ? spatialField : null,
     compiled,
   );
 }

@@ -28,9 +28,18 @@ interface GradientField {
   derivatives?: GradientDerivatives;
 }
 
+export interface PrecomputedRefinementGray {
+  refGray: Float32Array;
+  movGray: Float32Array;
+}
+
 interface RefinementPyramid {
   width: number;
   height: number;
+  refGray: Float32Array;
+  movGray: Float32Array;
+  refValidMask?: Uint8Array;
+  movValidMask?: Uint8Array;
   fineRef: GradientField;
   fineMov: GradientField;
   coarseRef?: GradientField;
@@ -252,12 +261,19 @@ function ensureDerivatives(field: GradientField): GradientDerivatives {
 function buildRefinementPyramid(
   referenceFrame: RegistrationFrame,
   movingFrame: RegistrationFrame,
-  includeCoarse: boolean,
+  precomputedGray?: PrecomputedRefinementGray,
 ): RefinementPyramid {
   const width = referenceFrame.width;
   const height = referenceFrame.height;
-  const refGray = normalizedLuminance(referenceFrame);
-  const movGray = normalizedLuminance(movingFrame);
+  const expectedCount = width * height;
+  const refGray =
+    precomputedGray && precomputedGray.refGray.length === expectedCount
+      ? precomputedGray.refGray
+      : normalizedLuminance(referenceFrame);
+  const movGray =
+    precomputedGray && precomputedGray.movGray.length === expectedCount
+      ? precomputedGray.movGray
+      : normalizedLuminance(movingFrame);
   const fineRef = buildGradientField(
     refGray,
     width,
@@ -270,34 +286,50 @@ function buildRefinementPyramid(
     height,
     movingFrame.validMask,
   );
-  if (!includeCoarse || width < 160 || height < 160) {
-    return { width, height, fineRef, fineMov };
+  return {
+    width,
+    height,
+    refGray,
+    movGray,
+    refValidMask: referenceFrame.validMask,
+    movValidMask: movingFrame.validMask,
+    fineRef,
+    fineMov,
+  };
+}
+
+function ensureCoarsePyramid(
+  pyramid: RefinementPyramid,
+): { coarseRef: GradientField; coarseMov: GradientField } | null {
+  if (pyramid.width < 160 || pyramid.height < 160) return null;
+  if (pyramid.coarseRef && pyramid.coarseMov) {
+    return { coarseRef: pyramid.coarseRef, coarseMov: pyramid.coarseMov };
   }
   const coarseRefGray = downsampleGray(
-    refGray,
-    width,
-    height,
-    referenceFrame.validMask,
+    pyramid.refGray,
+    pyramid.width,
+    pyramid.height,
+    pyramid.refValidMask,
   );
   const coarseMovGray = downsampleGray(
-    movGray,
-    width,
-    height,
-    movingFrame.validMask,
+    pyramid.movGray,
+    pyramid.width,
+    pyramid.height,
+    pyramid.movValidMask,
   );
-  const coarseRef = buildGradientField(
+  pyramid.coarseRef = buildGradientField(
     coarseRefGray.gray,
     coarseRefGray.width,
     coarseRefGray.height,
     coarseRefGray.validMask,
   );
-  const coarseMov = buildGradientField(
+  pyramid.coarseMov = buildGradientField(
     coarseMovGray.gray,
     coarseMovGray.width,
     coarseMovGray.height,
     coarseMovGray.validMask,
   );
-  return { width, height, fineRef, fineMov, coarseRef, coarseMov };
+  return { coarseRef: pyramid.coarseRef, coarseMov: pyramid.coarseMov };
 }
 
 function downsampleGray(
@@ -598,7 +630,14 @@ function runGaussNewtonLevel(
   maxTranslation: number,
   maxLogScale: number,
   convergenceThreshold = 0.015,
-): { parameters: CenteredParameters; score: number; iterations: number; converged: boolean } {
+  initialScore?: number,
+): {
+  parameters: CenteredParameters;
+  score: number;
+  iterations: number;
+  converged: boolean;
+  lastMoveNorm: number;
+} {
   const width = reference.width;
   const height = reference.height;
   const centerX = width / 2;
@@ -630,22 +669,22 @@ function runGaussNewtonLevel(
 
   let params = { ...current };
   let transform = fromCentered(params, width, height);
-  let bestScore = structuralScore(reference, moving, transform, stride);
+  let bestScore =
+    initialScore !== undefined
+      ? initialScore
+      : structuralScore(reference, moving, transform, stride);
   let damping = 1e-2;
   let iterations = 0;
   let converged = false;
+  let lastMoveNorm = 0;
 
   const cutoff = 0.45;
   const cutoffSq = cutoff * cutoff;
   const invCutoffSq = 1 / cutoffSq;
   const H = new Float64Array(paramDim * paramDim);
   const g = new Float64Array(paramDim);
-  const jx = new Float64Array(paramDim);
-  const jy = new Float64Array(paramDim);
 
   for (let iter = 0; iter < maxIterations; iter++) {
-    H.fill(0);
-    g.fill(0);
     const invSx = Math.exp(-params.logScaleX);
     const invSy = Math.exp(-params.logScaleY);
 
@@ -663,6 +702,23 @@ function runGaussNewtonLevel(
     const ttx = transform.tx;
     const tty = transform.ty;
 
+    // Scalar accumulators keep the small 2x2..4x4 normal equations in registers.
+    let g0 = 0;
+    let g1 = 0;
+    let g2 = 0;
+    let g3 = 0;
+    let h00 = 0;
+    let h01 = 0;
+    let h02 = 0;
+    let h03 = 0;
+    let h11 = 0;
+    let h12 = 0;
+    let h13 = 0;
+    let h22 = 0;
+    let h23 = 0;
+    let h33 = 0;
+    const dMxdDx = -invSx;
+    const dMydDy = -invSy;
     let sampleCount = 0;
 
     for (let y = 3; y < height - 3; y += stride) {
@@ -759,44 +815,95 @@ function runGaussNewtonLevel(
 
         // Inverse warp (rotation=0): mx = centerX + invSx * (x - centerX - dx)
         // => d(mx)/d(dx) = -invSx, d(mx)/d(logScaleX) = -(mx - centerX)
-        const dMxdDx = -invSx;
-        const dMydDy = -invSy;
-        jx[0] = dGxdMx * dMxdDx;
-        jy[0] = dGydMx * dMxdDx;
-        jx[1] = dGxdMy * dMydDy;
-        jy[1] = dGydMy * dMydDy;
+        const jx0 = dGxdMx * dMxdDx;
+        const jy0 = dGydMx * dMxdDx;
+        const jx1 = dGxdMy * dMydDy;
+        const jy1 = dGydMy * dMydDy;
+        const w0x = w * jx0;
+        const w0y = w * jy0;
+        const w1x = w * jx1;
+        const w1y = w * jy1;
 
-        if (mode === "similarity") {
+        g0 -= w0x * ex + w0y * ey;
+        g1 -= w1x * ex + w1y * ey;
+        h00 += w0x * jx0 + w0y * jy0;
+        h01 += w0x * jx1 + w0y * jy1;
+        h11 += w1x * jx1 + w1y * jy1;
+
+        if (paramDim === 3) {
           const rx = mx - centerX;
           const ry = my - centerY;
-          jx[2] = -(dGxdMx * rx + dGxdMy * ry);
-          jy[2] = -(dGydMx * rx + dGydMy * ry);
-        } else if (mode === "anisotropic") {
+          const jx2 = -(dGxdMx * rx + dGxdMy * ry);
+          const jy2 = -(dGydMx * rx + dGydMy * ry);
+          const w2x = w * jx2;
+          const w2y = w * jy2;
+          g2 -= w2x * ex + w2y * ey;
+          h02 += w0x * jx2 + w0y * jy2;
+          h12 += w1x * jx2 + w1y * jy2;
+          h22 += w2x * jx2 + w2y * jy2;
+        } else if (paramDim === 4) {
           const rx = mx - centerX;
           const ry = my - centerY;
-          jx[2] = -dGxdMx * rx;
-          jy[2] = -dGydMx * rx;
-          jx[3] = -dGxdMy * ry;
-          jy[3] = -dGydMy * ry;
-        }
-
-        for (let r = 0; r < paramDim; r++) {
-          const wrx = w * jx[r];
-          const wry = w * jy[r];
-          g[r] -= wrx * ex + wry * ey;
-          for (let c = r; c < paramDim; c++) {
-            H[r * paramDim + c] += wrx * jx[c] + wry * jy[c];
-          }
+          const jx2 = -dGxdMx * rx;
+          const jy2 = -dGydMx * rx;
+          const jx3 = -dGxdMy * ry;
+          const jy3 = -dGydMy * ry;
+          const w2x = w * jx2;
+          const w2y = w * jy2;
+          const w3x = w * jx3;
+          const w3y = w * jy3;
+          g2 -= w2x * ex + w2y * ey;
+          g3 -= w3x * ex + w3y * ey;
+          h02 += w0x * jx2 + w0y * jy2;
+          h03 += w0x * jx3 + w0y * jy3;
+          h12 += w1x * jx2 + w1y * jy2;
+          h13 += w1x * jx3 + w1y * jy3;
+          h22 += w2x * jx2 + w2y * jy2;
+          h23 += w2x * jx3 + w2y * jy3;
+          h33 += w3x * jx3 + w3y * jy3;
         }
         sampleCount++;
       }
     }
 
     if (sampleCount < 80) break;
-    for (let r = 0; r < paramDim; r++) {
-      for (let c = 0; c < r; c++) {
-        H[r * paramDim + c] = H[c * paramDim + r];
-      }
+    g[0] = g0;
+    g[1] = g1;
+    if (paramDim === 2) {
+      H[0] = h00;
+      H[1] = h01;
+      H[2] = h01;
+      H[3] = h11;
+    } else if (paramDim === 3) {
+      g[2] = g2;
+      H[0] = h00;
+      H[1] = h01;
+      H[2] = h02;
+      H[3] = h01;
+      H[4] = h11;
+      H[5] = h12;
+      H[6] = h02;
+      H[7] = h12;
+      H[8] = h22;
+    } else {
+      g[2] = g2;
+      g[3] = g3;
+      H[0] = h00;
+      H[1] = h01;
+      H[2] = h02;
+      H[3] = h03;
+      H[4] = h01;
+      H[5] = h11;
+      H[6] = h12;
+      H[7] = h13;
+      H[8] = h02;
+      H[9] = h12;
+      H[10] = h22;
+      H[11] = h23;
+      H[12] = h03;
+      H[13] = h13;
+      H[14] = h23;
+      H[15] = h33;
     }
 
     let acceptedStep = false;
@@ -837,18 +944,24 @@ function runGaussNewtonLevel(
         maxTranslation,
         maxLogScale,
       );
+      const moveNorm = Math.hypot(
+        candidate.dx - params.dx,
+        candidate.dy - params.dy,
+        (candidate.logScaleX - params.logScaleX) * width * 0.5,
+        (candidate.logScaleY - params.logScaleY) * height * 0.5,
+      );
+      // Higher damping only shrinks the step further; bail out on sub-0.0001px moves.
+      if (moveNorm < 1e-4 || (trial > 0 && moveNorm < 5e-4)) {
+        converged = true;
+        break;
+      }
       const candTransform = fromCentered(candidate, width, height);
       const candScore = structuralScore(reference, moving, candTransform, stride);
       if (candScore > bestScore + 1e-6) {
-        const moveNorm = Math.hypot(
-          candidate.dx - params.dx,
-          candidate.dy - params.dy,
-          (candidate.logScaleX - params.logScaleX) * width * 0.5,
-          (candidate.logScaleY - params.logScaleY) * height * 0.5,
-        );
         params = candidate;
         transform = candTransform;
         bestScore = candScore;
+        lastMoveNorm = moveNorm;
         damping = Math.max(1e-4, damping * 0.35);
         acceptedStep = true;
         if (moveNorm < convergenceThreshold) {
@@ -865,7 +978,20 @@ function runGaussNewtonLevel(
     }
   }
 
-  return { parameters: params, score: bestScore, iterations, converged };
+  return {
+    parameters: params,
+    score: bestScore,
+    iterations,
+    converged,
+    lastMoveNorm,
+  };
+}
+
+interface RefinementBudget {
+  coarseMaxIterations?: number;
+  fineMaxIterations?: number;
+  skipPolish?: boolean;
+  initialScore?: number;
 }
 
 /** Multi-scale joint Gauss-Newton refinement within a deliberately safe basin.
@@ -878,16 +1004,20 @@ function refineStructuralTransform(
   allowAnisotropic = false,
   schedule: RegistrationRefinementSchedule = PRECISE_REFINEMENT,
   sharedPyramid?: RefinementPyramid,
+  budget?: RefinementBudget,
 ): SimilarityRefinementResult {
   const translationOnly = schedule.translationOnlyFromLevel === 0;
   const pyramid =
-    sharedPyramid ??
-    buildRefinementPyramid(referenceFrame, movingFrame, !translationOnly);
-  const { width, height, fineRef, fineMov, coarseRef, coarseMov } = pyramid;
+    sharedPyramid ?? buildRefinementPyramid(referenceFrame, movingFrame);
+  const { width, height, fineRef, fineMov } = pyramid;
 
   const initialParams = toCentered(initial, width, height);
-  const scoreBefore = structuralScore(fineRef, fineMov, initial, 2);
+  const scoreBefore =
+    budget?.initialScore !== undefined
+      ? budget.initialScore
+      : structuralScore(fineRef, fineMov, initial, 2);
   let params = { ...initialParams };
+  let currentScoreAtStride2 = scoreBefore;
   let totalIterations = 0;
 
   const mode: "translation" | "similarity" | "anisotropic" = translationOnly
@@ -897,41 +1027,49 @@ function refineStructuralTransform(
       : "similarity";
   const maxTranslation = translationOnly ? 3 : 4;
   const maxLogScale = translationOnly ? 0 : 0.016;
+  const coarseMaxIterations = budget?.coarseMaxIterations ?? 10;
+  const fineMaxIterations = budget?.fineMaxIterations ?? 14;
 
-  // Coarse 0.5x pyramid level widens capture basin when frame is large enough.
-  if (!translationOnly && coarseRef && coarseMov) {
-    const scaleX = coarseRef.width / width;
-    const scaleY = coarseRef.height / height;
-    const coarseInit: CenteredParameters = {
-      ...initialParams,
-      dx: initialParams.dx * scaleX,
-      dy: initialParams.dy * scaleY,
-    };
-    const coarseRes = runGaussNewtonLevel(
-      coarseRef,
-      coarseMov,
-      coarseInit,
-      coarseInit,
-      mode,
-      2,
-      10,
-      maxTranslation * Math.max(scaleX, scaleY),
-      maxLogScale,
-    );
-    totalIterations += coarseRes.iterations;
-    const lifted: CenteredParameters = {
-      ...coarseRes.parameters,
-      dx: coarseRes.parameters.dx / scaleX,
-      dy: coarseRes.parameters.dy / scaleY,
-    };
-    const liftedScore = structuralScore(
-      fineRef,
-      fineMov,
-      fromCentered(lifted, width, height),
-      2,
-    );
-    if (liftedScore > scoreBefore) {
-      params = lifted;
+  // Coarse 0.5x pyramid level widens capture basin when frame is large enough
+  // and the initial transform is not already near pixel-locked.
+  if (!translationOnly && coarseMaxIterations > 0 && scoreBefore < 0.96) {
+    const coarse = ensureCoarsePyramid(pyramid);
+    if (coarse) {
+      const { coarseRef, coarseMov } = coarse;
+      const scaleX = coarseRef.width / width;
+      const scaleY = coarseRef.height / height;
+      const coarseInit: CenteredParameters = {
+        ...initialParams,
+        dx: initialParams.dx * scaleX,
+        dy: initialParams.dy * scaleY,
+      };
+      const coarseRes = runGaussNewtonLevel(
+        coarseRef,
+        coarseMov,
+        coarseInit,
+        coarseInit,
+        mode,
+        2,
+        coarseMaxIterations,
+        maxTranslation * Math.max(scaleX, scaleY),
+        maxLogScale,
+      );
+      totalIterations += coarseRes.iterations;
+      const lifted: CenteredParameters = {
+        ...coarseRes.parameters,
+        dx: coarseRes.parameters.dx / scaleX,
+        dy: coarseRes.parameters.dy / scaleY,
+      };
+      const liftedScore = structuralScore(
+        fineRef,
+        fineMov,
+        fromCentered(lifted, width, height),
+        2,
+      );
+      if (liftedScore > scoreBefore) {
+        params = lifted;
+        currentScoreAtStride2 = liftedScore;
+      }
     }
   }
 
@@ -941,6 +1079,7 @@ function refineStructuralTransform(
     Math.min(2, schedule.scoreStrides[schedule.scoreStrides.length - 1] ?? 2),
   );
   let converged: boolean;
+  let finalScoreAtFineStride: number | undefined;
   if (translationOnly && fineStride === 1) {
     // Run fast stride=2 convergence (< 0.05px) first, then cap stride=1
     // full-resolution polish to at most 2 iterations for identical sub-pixel precision.
@@ -955,6 +1094,7 @@ function refineStructuralTransform(
       maxTranslation,
       0,
       0.05,
+      currentScoreAtStride2,
     );
     totalIterations += fastRes.iterations;
     params = fastRes.parameters;
@@ -982,16 +1122,29 @@ function refineStructuralTransform(
       params,
       mode,
       fineStride,
-      14,
+      fineMaxIterations,
       maxTranslation,
       maxLogScale,
+      0.015,
+      fineStride === 2 ? currentScoreAtStride2 : undefined,
     );
     totalIterations += fineRes.iterations;
     params = fineRes.parameters;
+    finalScoreAtFineStride = fineRes.score;
 
-    // Final translation polish when requested on high-precision schedules.
+    // Skip final translation polish when the joint pass already converged cleanly
+    // below sub-pixel tolerance with low residual.
     converged = fineRes.converged;
-    if (!translationOnly && schedule.translationSteps.length >= 6) {
+    const alreadySettled =
+      fineRes.converged &&
+      fineRes.lastMoveNorm < 0.015 &&
+      fineRes.score >= 0.65;
+    if (
+      !translationOnly &&
+      !budget?.skipPolish &&
+      !alreadySettled &&
+      schedule.translationSteps.length >= 6
+    ) {
       const polishRes = runGaussNewtonLevel(
         fineRef,
         fineMov,
@@ -1002,17 +1155,23 @@ function refineStructuralTransform(
         6,
         maxTranslation,
         maxLogScale,
+        0.015,
+        fineRes.score,
       );
       totalIterations += polishRes.iterations;
       if (polishRes.score > fineRes.score) {
         params = polishRes.parameters;
+        finalScoreAtFineStride = polishRes.score;
       }
       converged = converged || polishRes.converged;
     }
   }
 
   const finalTransform = fromCentered(params, width, height);
-  const finalScore = structuralScore(fineRef, fineMov, finalTransform, 2);
+  const finalScore =
+    fineStride === 2 && finalScoreAtFineStride !== undefined
+      ? finalScoreAtFineStride
+      : structuralScore(fineRef, fineMov, finalTransform, 2);
   return {
     transform: finalScore > scoreBefore ? finalTransform : initial,
     scoreBefore,
@@ -1062,11 +1221,12 @@ export function refineTransformCandidates(
   anisotropicInitial: SimilarityTransform | null,
   enableAnisotropic: boolean,
   schedule: RegistrationRefinementSchedule = PRECISE_REFINEMENT,
+  precomputedGray?: PrecomputedRefinementGray,
 ): TransformRefinementCandidates {
   const sharedPyramid = buildRefinementPyramid(
     referenceFrame,
     movingFrame,
-    schedule.translationOnlyFromLevel !== 0,
+    precomputedGray,
   );
   const similarity = refineStructuralTransform(
     referenceFrame,
@@ -1077,6 +1237,41 @@ export function refineTransformCandidates(
     sharedPyramid,
   );
   if (!enableAnisotropic) return { similarity };
+
+  // When similarity is already pixel-locked without a feature anisotropic seed,
+  // avoid running redundant 4-DoF pyramid iterations.
+  if (!anisotropicInitial && similarity.converged && similarity.scoreAfter >= 0.985) {
+    return {
+      similarity,
+      anisotropic: {
+        transform: similarity.transform,
+        scoreBefore: similarity.scoreAfter,
+        scoreAfter: similarity.scoreAfter,
+        iterations: 0,
+        converged: true,
+      },
+    };
+  }
+
+  const tightAnisotropicBudget: RefinementBudget | undefined =
+    !anisotropicInitial && similarity.converged && similarity.scoreAfter >= 0.96
+      ? {
+          coarseMaxIterations: 0,
+          fineMaxIterations: 6,
+          skipPolish: true,
+          initialScore: similarity.scoreAfter,
+        }
+      : !anisotropicInitial && similarity.converged
+        ? {
+            coarseMaxIterations: 4,
+            fineMaxIterations: 8,
+            skipPolish: true,
+            initialScore: similarity.scoreAfter,
+          }
+        : !anisotropicInitial
+          ? { initialScore: similarity.scoreAfter }
+          : undefined;
+
   return {
     similarity,
     anisotropic: refineStructuralTransform(
@@ -1086,6 +1281,7 @@ export function refineTransformCandidates(
       true,
       schedule,
       sharedPyramid,
+      tightAnisotropicBudget,
     ),
   };
 }

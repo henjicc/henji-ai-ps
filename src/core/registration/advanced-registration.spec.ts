@@ -11,7 +11,19 @@ import {
 import {
   applySpatialFieldToPixels,
   fitSpatialColorField,
+  type SpatialColorField,
 } from "./spatial-harmonization";
+import {
+  applyOpticalFlowAndSpatialHarmonization,
+  applyOpticalFlowAndSpatialHarmonizationMapped,
+  estimateDenseOpticalFlow,
+  type DenseOpticalFlowField,
+  type SourceToFieldAffine,
+} from "./dense-optical-flow";
+import {
+  buildStructuralImage,
+  localDeformationStructuralScore,
+} from "./local-deformation";
 import {
   refineResidualTranslation,
   refineSimilarityTransform,
@@ -794,5 +806,430 @@ describe("advanced registration refinement", () => {
     expect(placement.offsetY).toBeCloseTo(expectedY, 10);
     expect(placement.scaleX).toBeCloseTo(scaleX, 10);
     expect(placement.scaleY).toBeCloseTo(scaleY, 10);
+  });
+
+  it("matches unmapped optical flow and spatial harmonization under identity SourceToFieldAffine for RGB and RGBA", () => {
+    const width = 128;
+    const height = 96;
+    const baseFrame = texture(width, height);
+    const rgbaSrc = new Uint8Array(width * height * 4);
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const sOff = (y * width + x) * 3;
+        const dOff = (y * width + x) * 4;
+        rgbaSrc[dOff] = baseFrame.data[sOff];
+        rgbaSrc[dOff + 1] = baseFrame.data[sOff + 1];
+        rgbaSrc[dOff + 2] = baseFrame.data[sOff + 2];
+        rgbaSrc[dOff + 3] = x < 6 && y < 6 ? 0 : x < 12 && y < 12 ? 128 : 255;
+      }
+    }
+
+    const fgw = 12;
+    const fgh = 10;
+    const disp = new Float32Array(fgw * fgh * 2);
+    for (let gy = 0; gy < fgh; gy++) {
+      const v = gy / (fgh - 1);
+      for (let gx = 0; gx < fgw; gx++) {
+        const u = gx / (fgw - 1);
+        const idx = (gy * fgw + gx) * 2;
+        disp[idx] = 1.6 * Math.sin(u * Math.PI * 2) * Math.sin(v * Math.PI);
+        disp[idx + 1] = 1.3 * Math.sin(v * Math.PI * 2) * Math.sin(u * Math.PI);
+      }
+    }
+    const flowField: DenseOpticalFlowField = {
+      gridWidth: fgw,
+      gridHeight: fgh,
+      frameWidth: width,
+      frameHeight: height,
+      displacements: disp,
+      accepted: true,
+      acceptedAnchors: 40,
+      anchoredFraction: 0.9,
+      anchoredSides: 4,
+      maxDisplacement: 1.6,
+      minJacobianDet: 0.92,
+      scoreBefore: 0.85,
+      scoreAfter: 0.92,
+      heldOutErrorBefore: 1.1,
+      heldOutErrorAfter: 0.2,
+    };
+
+    const sgw = 12;
+    const sgh = 10;
+    const deltas = new Float32Array(sgw * sgh * 3);
+    for (let gy = 0; gy < sgh; gy++) {
+      const ny = (gy + 0.5) / sgh - 0.5;
+      for (let gx = 0; gx < sgw; gx++) {
+        const nx = (gx + 0.5) / sgw - 0.5;
+        const idx = (gy * sgw + gx) * 3;
+        deltas[idx] = 10 * nx - 6 * ny;
+        deltas[idx + 1] = 7 * nx + 5 * ny;
+        deltas[idx + 2] = -9 * nx + 4 * ny;
+      }
+    }
+    const spatialField: SpatialColorField = {
+      gridWidth: sgw,
+      gridHeight: sgh,
+      deltas,
+      accepted: true,
+      baselineRmse: 8,
+      rmse: 1.5,
+      baselineSeamRmse: 9,
+      seamRmse: 1.5,
+      maxAbsDelta: 10,
+      anchoredFraction: 0.95,
+      anchoredSides: 4,
+      validationSamples: 200,
+    };
+
+    const globalModel = fitPhotometricModel(
+      {
+        ...baseFrame,
+        data: baseFrame.data.map((v, idx) =>
+          Math.max(
+            0,
+            Math.min(
+              255,
+              Math.round(v * (idx % 3 === 0 ? 1.06 : idx % 3 === 1 ? 0.96 : 1.03) + 5),
+            ),
+          ),
+        ),
+      },
+      baseFrame,
+      { a: 1, b: 0, tx: 0, ty: 0 },
+    );
+    expect(globalModel?.accepted).toBe(true);
+
+    const identityMapping: SourceToFieldAffine = {
+      uAx: 1 / width,
+      uAy: 0,
+      uB: 0,
+      vAx: 0,
+      vAy: 1 / height,
+      vB: 0,
+      invSxDu: width,
+      invSxDv: 0,
+      invSyDu: 0,
+      invSyDv: height,
+    };
+
+    // 1. Spatial-only fast path (RGBA + RGB)
+    const unmappedSpatialRgba = applyOpticalFlowAndSpatialHarmonization(
+      rgbaSrc,
+      width,
+      height,
+      4,
+      null,
+      spatialField,
+      globalModel,
+    );
+    const mappedSpatialRgba = applyOpticalFlowAndSpatialHarmonizationMapped(
+      rgbaSrc,
+      width,
+      height,
+      4,
+      identityMapping,
+      null,
+      spatialField,
+      globalModel,
+    );
+    let maxSpatialDiff = 0;
+    for (let i = 0; i < rgbaSrc.length; i++) {
+      maxSpatialDiff = Math.max(
+        maxSpatialDiff,
+        Math.abs(unmappedSpatialRgba[i] - mappedSpatialRgba[i]),
+      );
+    }
+    expect(maxSpatialDiff).toBeLessThanOrEqual(1);
+
+    // 2. Fused optical flow + spatial + global model (RGBA + RGB)
+    for (const [buf, ch] of [
+      [baseFrame.data, 3] as const,
+      [rgbaSrc, 4] as const,
+    ]) {
+      const unmapped = applyOpticalFlowAndSpatialHarmonization(
+        buf,
+        width,
+        height,
+        ch,
+        flowField,
+        spatialField,
+        globalModel,
+      );
+      const mapped = applyOpticalFlowAndSpatialHarmonizationMapped(
+        buf,
+        width,
+        height,
+        ch,
+        identityMapping,
+        flowField,
+        spatialField,
+        globalModel,
+      );
+      let maxDiff = 0;
+      for (let i = 0; i < buf.length; i++) {
+        maxDiff = Math.max(maxDiff, Math.abs(unmapped[i] - mapped[i]));
+      }
+      expect(maxDiff).toBeLessThanOrEqual(1);
+    }
+  });
+
+  it("produces numerically equivalent results under a non-identity affine map (scale + shift + rotation) and clamps out-of-field borders smoothly", () => {
+    const srcW = 120;
+    const srcH = 96;
+    const dstW = 150;
+    const dstH = 120;
+
+    // Smooth colorful source texture so resampling order differences stay small.
+    const src = new Uint8Array(srcW * srcH * 3);
+    for (let y = 0; y < srcH; y++) {
+      for (let x = 0; x < srcW; x++) {
+        const off = (y * srcW + x) * 3;
+        src[off] = Math.round(135 + 45 * Math.sin(x * 0.08) + 25 * Math.cos(y * 0.09));
+        src[off + 1] = Math.round(130 + 40 * Math.cos(x * 0.07 + y * 0.05));
+        src[off + 2] = Math.round(140 + 42 * Math.sin(y * 0.08 - x * 0.04));
+      }
+    }
+
+    // Forward affine mapping source pixel center (sx + 0.5, sy + 0.5) -> canvas pixel center (dx + 0.5, dy + 0.5):
+    // anisotropic scale + slight 2.5 deg rotation + negative offset so left/top source pixels lie outside [0, 1]^2.
+    const angle = (2.5 * Math.PI) / 180;
+    const cos = Math.cos(angle);
+    const sin = Math.sin(angle);
+    const scaleX = 1.32;
+    const scaleY = 1.24;
+    const a11 = cos * scaleX;
+    const a12 = -sin * scaleY;
+    const a21 = sin * scaleX;
+    const a22 = cos * scaleY;
+    const tx = -8;
+    const ty = -6;
+
+    // Normalized field coordinates (u, v) = (dx / dstW, dy / dstH).
+    const uAx = a11 / dstW;
+    const uAy = a12 / dstW;
+    const uB = tx / dstW;
+    const vAx = a21 / dstH;
+    const vAy = a22 / dstH;
+    const vB = ty / dstH;
+    const det = uAx * vAy - uAy * vAx;
+    const mapping: SourceToFieldAffine = {
+      uAx,
+      uAy,
+      uB,
+      vAx,
+      vAy,
+      vB,
+      invSxDu: vAy / det,
+      invSxDv: -uAy / det,
+      invSyDu: -vAx / det,
+      invSyDv: uAx / det,
+    };
+
+    const fgw = 12;
+    const fgh = 10;
+    const disp = new Float32Array(fgw * fgh * 2);
+    for (let gy = 0; gy < fgh; gy++) {
+      const v = gy / (fgh - 1);
+      for (let gx = 0; gx < fgw; gx++) {
+        const u = gx / (fgw - 1);
+        const idx = (gy * fgw + gx) * 2;
+        disp[idx] = 1.8 * Math.sin(u * Math.PI) * Math.cos((v - 0.5) * Math.PI);
+        disp[idx + 1] = 1.5 * Math.sin(v * Math.PI) * Math.cos((u - 0.5) * Math.PI);
+      }
+    }
+    const flowField: DenseOpticalFlowField = {
+      gridWidth: fgw,
+      gridHeight: fgh,
+      frameWidth: dstW,
+      frameHeight: dstH,
+      displacements: disp,
+      accepted: true,
+      acceptedAnchors: 40,
+      anchoredFraction: 0.9,
+      anchoredSides: 4,
+      maxDisplacement: 1.8,
+      minJacobianDet: 0.94,
+      scoreBefore: 0.85,
+      scoreAfter: 0.92,
+      heldOutErrorBefore: 1.0,
+      heldOutErrorAfter: 0.15,
+    };
+
+    const sgw = 12;
+    const sgh = 10;
+    const deltas = new Float32Array(sgw * sgh * 3);
+    for (let gy = 0; gy < sgh; gy++) {
+      const ny = (gy + 0.5) / sgh - 0.5;
+      for (let gx = 0; gx < sgw; gx++) {
+        const nx = (gx + 0.5) / sgw - 0.5;
+        const idx = (gy * sgw + gx) * 3;
+        deltas[idx] = 12 * nx - 7 * ny;
+        deltas[idx + 1] = 8 * nx + 6 * ny;
+        deltas[idx + 2] = -10 * nx + 5 * ny;
+      }
+    }
+    const spatialField: SpatialColorField = {
+      gridWidth: sgw,
+      gridHeight: sgh,
+      deltas,
+      accepted: true,
+      baselineRmse: 8,
+      rmse: 1.2,
+      baselineSeamRmse: 9,
+      seamRmse: 1.3,
+      maxAbsDelta: 12,
+      anchoredFraction: 0.95,
+      anchoredSides: 4,
+      validationSamples: 200,
+    };
+
+    // Place a source buffer into the dstW x dstH canvas using exact inverse of the affine transform.
+    const placeToCanvas = (srcBuf: Uint8Array): Uint8Array => {
+      const canvas = new Uint8Array(dstW * dstH * 3);
+      const detA = a11 * a22 - a12 * a21;
+      for (let dy = 0; dy < dstH; dy++) {
+        const py = dy + 0.5 - ty;
+        for (let dx = 0; dx < dstW; dx++) {
+          const px = dx + 0.5 - tx;
+          const sx = (a22 * px - a12 * py) / detA - 0.5;
+          const sy = (-a21 * px + a11 * py) / detA - 0.5;
+          const cx = Math.max(0, Math.min(srcW - 1.001, sx));
+          const cy = Math.max(0, Math.min(srcH - 1.001, sy));
+          const x0 = Math.floor(cx);
+          const y0 = Math.floor(cy);
+          const x1 = Math.min(srcW - 1, x0 + 1);
+          const y1 = Math.min(srcH - 1, y0 + 1);
+          const fx = cx - x0;
+          const fy = cy - y0;
+          const o00 = (y0 * srcW + x0) * 3;
+          const o10 = (y0 * srcW + x1) * 3;
+          const o01 = (y1 * srcW + x0) * 3;
+          const o11 = (y1 * srcW + x1) * 3;
+          const dstOff = (dy * dstW + dx) * 3;
+          for (let c = 0; c < 3; c++) {
+            const top = srcBuf[o00 + c] * (1 - fx) + srcBuf[o10 + c] * fx;
+            const bot = srcBuf[o01 + c] * (1 - fx) + srcBuf[o11 + c] * fx;
+            canvas[dstOff + c] = Math.round(top * (1 - fy) + bot * fy);
+          }
+        }
+      }
+      return canvas;
+    };
+
+    const placedRaw = placeToCanvas(src);
+
+    // Case A: Spatial-only fast path baked at native resolution vs applied on placed canvas.
+    const bakedSpatial = applyOpticalFlowAndSpatialHarmonizationMapped(
+      src,
+      srcW,
+      srcH,
+      3,
+      mapping,
+      null,
+      spatialField,
+      null,
+    );
+    const placedAfterBakedSpatial = placeToCanvas(bakedSpatial);
+    const placedThenSpatial = applyOpticalFlowAndSpatialHarmonization(
+      placedRaw,
+      dstW,
+      dstH,
+      3,
+      null,
+      spatialField,
+      null,
+    );
+
+    // Case B: Combined optical flow + spatial baked at native resolution vs applied on placed canvas.
+    const bakedBoth = applyOpticalFlowAndSpatialHarmonizationMapped(
+      src,
+      srcW,
+      srcH,
+      3,
+      mapping,
+      flowField,
+      spatialField,
+      null,
+    );
+    const placedAfterBakedBoth = placeToCanvas(bakedBoth);
+    const placedThenBoth = applyOpticalFlowAndSpatialHarmonization(
+      placedRaw,
+      dstW,
+      dstH,
+      3,
+      flowField,
+      spatialField,
+      null,
+    );
+
+    let spatialSq = 0;
+    let bothSq = 0;
+    let count = 0;
+    for (let y = 12; y < dstH - 12; y++) {
+      for (let x = 12; x < dstW - 12; x++) {
+        const off = (y * dstW + x) * 3;
+        for (let c = 0; c < 3; c++) {
+          const ds = placedAfterBakedSpatial[off + c] - placedThenSpatial[off + c];
+          const db = placedAfterBakedBoth[off + c] - placedThenBoth[off + c];
+          spatialSq += ds * ds;
+          bothSq += db * db;
+          count++;
+        }
+      }
+    }
+    expect(Math.sqrt(spatialSq / count)).toBeLessThan(1.2);
+    expect(Math.sqrt(bothSq / count)).toBeLessThan(2.0);
+
+    // Out-of-field source pixels (where u < 0 at x = 0..5) must continue smoothly across u = 0 without a seam jump.
+    const midY = Math.floor(srcH / 2);
+    let maxBorderJump = 0;
+    for (let x = 1; x < 14; x++) {
+      const prevOff = (midY * srcW + (x - 1)) * 3;
+      const curOff = (midY * srcW + x) * 3;
+      for (let c = 0; c < 3; c++) {
+        const rawStep = Math.abs(src[curOff + c] - src[prevOff + c]);
+        const bakedStep = Math.abs(bakedSpatial[curOff + c] - bakedSpatial[prevOff + c]);
+        maxBorderJump = Math.max(maxBorderJump, Math.abs(bakedStep - rawStep));
+      }
+    }
+    expect(maxBorderJump).toBeLessThanOrEqual(2);
+  });
+
+  it("reuses precomputed structural images and baseline score in estimateDenseOpticalFlow with identical results", () => {
+    const width = 160;
+    const height = 120;
+    const reference = texture(width, height);
+    const movingData = new Uint8Array(reference.data.length);
+    for (let y = 0; y < height; y++) {
+      const v = y / (height - 1);
+      for (let x = 0; x < width; x++) {
+        const u = x / (width - 1);
+        const dx = 1.5 * Math.sin(u * Math.PI * 2) * Math.sin(v * Math.PI);
+        const dy = 1.2 * Math.sin(v * Math.PI * 2) * Math.sin(u * Math.PI);
+        const off = (y * width + x) * 3;
+        for (let c = 0; c < 3; c++) {
+          movingData[off + c] = Math.round(
+            bilinearChannel(reference, x + dx, y + dy, c),
+          );
+        }
+      }
+    }
+    const moving: RegistrationFrame = { ...reference, data: movingData };
+    const refStructural = buildStructuralImage(reference);
+    const movStructural = buildStructuralImage(moving);
+    const currentScore = localDeformationStructuralScore(reference, moving, {
+      referenceStructural: refStructural,
+      movingStructural: movStructural,
+    });
+
+    const baseline = estimateDenseOpticalFlow(reference, moving);
+    const reused = estimateDenseOpticalFlow(reference, moving, {
+      referenceStructural: refStructural,
+      movingStructural: movStructural,
+      currentScore,
+    });
+    expect(baseline).not.toBeNull();
+    expect(reused).toEqual(baseline);
   });
 });

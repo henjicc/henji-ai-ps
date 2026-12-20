@@ -695,7 +695,21 @@ export async function applyVerifiedDenseOpticalFlow(
     return currentFrame;
   }
 
-  const field = estimateDenseOpticalFlow(evaluationReference, evaluationMoving);
+  const flowPrecomputed =
+    refStructural || movStructural || Number.isFinite(currentScore)
+      ? {
+          ...(refStructural ? { referenceStructural: refStructural } : {}),
+          ...(movStructural ? { movingStructural: movStructural } : {}),
+          ...(Number.isFinite(currentScore) ? { currentScore } : {}),
+        }
+      : undefined;
+  const field = flowPrecomputed
+    ? estimateDenseOpticalFlow(
+        evaluationReference,
+        evaluationMoving,
+        flowPrecomputed,
+      )
+    : estimateDenseOpticalFlow(evaluationReference, evaluationMoving);
   if (!field) {
     result.diagnostics.opticalFlowApplied = false;
     result.diagnostics.opticalFlowReason = "optical-flow estimation unavailable";

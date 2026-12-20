@@ -5,7 +5,7 @@ import {
   buildAffineCurvePoints,
   buildCurveLut,
   determinant3x3,
-  oklabSquaredDistanceFromRgb,
+  oklabDiffFromRgbInto,
   rgbToOklabInto,
   sampleLut,
   sanitizeCurvePoints,
@@ -57,12 +57,20 @@ export interface FastAffinePhotometricOptions {
   maxSamples?: number;
 }
 
+interface ToneBandMetrics {
+  count: number;
+  rmse: number;
+  oklabRmse: number;
+}
+
 interface EvaluationMetrics {
   rmse: number;
   oklabRmse: number;
   seamRmse: number;
   count: number;
   clipping: number;
+  bands: [ToneBandMetrics, ToneBandMetrics, ToneBandMetrics];
+  shadowChromaBias: number;
 }
 
 export interface PhotometricModel {
@@ -96,13 +104,95 @@ export interface PhotometricModel {
   samples: number;
 }
 
-const MAX_SAMPLES = 60_000;
+const MAX_SAMPLES = 16_000;
 const MIN_VALIDATION_SAMPLES = 96;
 const MAX_EXCLUDED_FRACTION = 0.68;
 const LUMINANCE_WEIGHTS = [0.299, 0.587, 0.114] as const;
 const CURVE_MAX_DEVIATION = 52;
 const CURVE_MIN_SLOPE = 0.42;
 const CURVE_MAX_SLOPE = 1.78;
+const LUMA_STRAT_BINS = 8;
+const LUMA_STRAT_MIN_SCALE = 0.35;
+const LUMA_STRAT_MAX_SCALE = 5.0;
+const SHADOW_LUMA_MAX = 85;
+const MIDTONE_LUMA_MAX = 170;
+const MIN_TONE_BAND_SAMPLES = 32;
+const MAX_BAND_OKLAB_REGRESSION_ABS = 0.35;
+const MAX_BAND_OKLAB_REGRESSION_REL = 0.15;
+const MAX_SHADOW_CHROMA_BIAS_REGRESSION = 0.6;
+const CURVE_WORST_BAND_PRIORITY_GAIN = 0.35;
+
+function sampleLuma(rgb: readonly [number, number, number]): number {
+  return (
+    rgb[0] * LUMINANCE_WEIGHTS[0] +
+    rgb[1] * LUMINANCE_WEIGHTS[1] +
+    rgb[2] * LUMINANCE_WEIGHTS[2]
+  );
+}
+
+function lumaToBin(luma: number): number {
+  const bin = Math.floor((luma / 256) * LUMA_STRAT_BINS);
+  return bin < 0 ? 0 : bin >= LUMA_STRAT_BINS ? LUMA_STRAT_BINS - 1 : bin;
+}
+
+/** Compute 8-bin luminance stratification weights so a dominant flat highlight
+ * (e.g., 85% blue sky) cannot drown out textured shadow regions (e.g., 15% dark
+ * buildings), plus the raw shadow weight fraction for dark-support regularization. */
+function computeLumaStratification(
+  active: readonly ColorSample[],
+  weights?: Float64Array,
+): { scales: Float64Array; rawShadowFrac: number; totalWeight: number } {
+  const binTotals = new Float64Array(LUMA_STRAT_BINS);
+  const binCounts = new Int32Array(LUMA_STRAT_BINS);
+  let totalWeight = 0;
+  let shadowWeight = 0;
+
+  for (let i = 0; i < active.length; i++) {
+    const sample = active[i];
+    const baseW = weights ? weights[i] : sample.weight;
+    if (baseW <= 0) continue;
+    const w = baseW * sample.priorWeight;
+    if (w <= 0) continue;
+    const luma = sampleLuma(sample.moving);
+    const bin = lumaToBin(luma);
+    binTotals[bin] += w;
+    binCounts[bin]++;
+    totalWeight += w;
+    if (luma < SHADOW_LUMA_MAX) {
+      shadowWeight += w;
+    }
+  }
+
+  const scales = new Float64Array(LUMA_STRAT_BINS);
+  scales.fill(1);
+  if (totalWeight <= 1e-6) {
+    return { scales, rawShadowFrac: 0, totalWeight: 0 };
+  }
+
+  let populatedBins = 0;
+  const minPopWeight = totalWeight * 0.005;
+  for (let b = 0; b < LUMA_STRAT_BINS; b++) {
+    if (binCounts[b] >= 4 && binTotals[b] >= minPopWeight) {
+      populatedBins++;
+    }
+  }
+  const meanBinWeight = totalWeight / Math.max(1, populatedBins);
+  for (let b = 0; b < LUMA_STRAT_BINS; b++) {
+    if (binCounts[b] >= 4 && binTotals[b] >= minPopWeight) {
+      scales[b] = clamp(
+        meanBinWeight / binTotals[b],
+        LUMA_STRAT_MIN_SCALE,
+        LUMA_STRAT_MAX_SCALE,
+      );
+    }
+  }
+
+  return {
+    scales,
+    rawShadowFrac: shadowWeight / totalWeight,
+    totalWeight,
+  };
+}
 
 function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
@@ -326,23 +416,45 @@ function solveLinearSystem(matrix: Float64Array, rhs: Float64Array, n: number): 
   return x;
 }
 
+interface SolvedAffineChannel {
+  gain: number;
+  bias: number;
+  sx: number;
+  sxx: number;
+  sxy: number;
+  darkPriorRisk: number;
+}
+
 function solveAffine(
-  samples: ColorSample[],
+  active: readonly ColorSample[],
   channel: number | null,
-): { gain: number; bias: number } {
+  lumaScales: Float64Array,
+  rawShadowFrac: number,
+): SolvedAffineChannel {
   let sw = 0;
   let sx = 0;
   let sy = 0;
   let sxx = 0;
   let sxy = 0;
-  for (const sample of samples) {
-    if (sample.validation || sample.excluded || sample.weight <= 0) continue;
-    const weight = sample.weight * sample.priorWeight;
+  for (let i = 0; i < active.length; i++) {
+    const sample = active[i];
+    if (sample.weight <= 0) continue;
+    const bin = lumaToBin(sampleLuma(sample.moving));
+    const weight = sample.weight * sample.priorWeight * lumaScales[bin];
     if (weight <= 0) continue;
-    const channels = channel === null ? [0, 1, 2] : [channel];
-    for (const current of channels) {
-      const x = sample.moving[current];
-      const y = sample.reference[current];
+    if (channel === null) {
+      for (let current = 0; current < 3; current++) {
+        const x = sample.moving[current];
+        const y = sample.reference[current];
+        sw += weight;
+        sx += weight * x;
+        sy += weight * y;
+        sxx += weight * x * x;
+        sxy += weight * x * y;
+      }
+    } else {
+      const x = sample.moving[channel];
+      const y = sample.reference[channel];
       sw += weight;
       sx += weight * x;
       sy += weight * y;
@@ -350,12 +462,73 @@ function solveAffine(
       sxy += weight * x * y;
     }
   }
-  const denominator = sw * sxx - sx * sx;
-  if (sw <= 0 || Math.abs(denominator) < 1e-6) return { gain: 1, bias: 0 };
+  if (sw <= 1e-6) {
+    return { gain: 1, bias: 0, sx: 0, sxx: 0, sxy: 0, darkPriorRisk: 0 };
+  }
+
+  // Gentle black-point prior when shadows are sparse or highlights dominate,
+  // preventing high-leverage (gain > 1, bias << 0) extrapolation into dark grays.
+  const meanX = sx / sw;
+  const lowSupportDeficit = clamp((0.2 - rawShadowFrac) / 0.2, 0, 1);
+  const highMeanFactor = clamp((meanX - 135) / 65, 0, 1);
+  const darkPriorRisk = Math.max(
+    lowSupportDeficit,
+    highMeanFactor * (1 - clamp(rawShadowFrac / 0.35, 0, 1)),
+  );
+  const zeroPrior =
+    sw *
+    (channel === null
+      ? 0.0002 + 0.01 * darkPriorRisk
+      : 0.0005 + 0.04 * darkPriorRisk);
+  const swReg = sw + zeroPrior;
+  const denominator = swReg * sxx - sx * sx;
+  if (Math.abs(denominator) < 1e-6) {
+    return { gain: 1, bias: 0, sx, sxx, sxy, darkPriorRisk };
+  }
   return {
-    gain: clamp((sw * sxy - sx * sy) / denominator, 0.65, 1.5),
+    gain: clamp((swReg * sxy - sx * sy) / denominator, 0.65, 1.5),
     bias: clamp((sy * sxx - sx * sxy) / denominator, -48, 48),
+    sx,
+    sxx,
+    sxy,
+    darkPriorRisk,
   };
+}
+
+function solveRgbAffine(
+  active: readonly ColorSample[],
+  lumaScales: Float64Array,
+  rawShadowFrac: number,
+): { gains: [number, number, number]; biases: [number, number, number] } {
+  const f0 = solveAffine(active, 0, lumaScales, rawShadowFrac);
+  const f1 = solveAffine(active, 1, lumaScales, rawShadowFrac);
+  const f2 = solveAffine(active, 2, lumaScales, rawShadowFrac);
+  const fits = [f0, f1, f2] as const;
+
+  const meanBias = (f0.bias + f1.bias + f2.bias) / 3;
+  const risk = Math.max(f0.darkPriorRisk, f1.darkPriorRisk, f2.darkPriorRisk);
+  // Constrain per-channel intercept spread |bias_c - meanBias| when shadow
+  // support is weak so neutral dark areas are not pushed green/yellow.
+  const maxBiasSpread = 22 - 17 * risk;
+
+  const gains: [number, number, number] = [f0.gain, f1.gain, f2.gain];
+  const biases: [number, number, number] = [f0.bias, f1.bias, f2.bias];
+  for (let c = 0; c < 3; c++) {
+    const f = fits[c];
+    const dev = f.bias - meanBias;
+    if (Math.abs(dev) > maxBiasSpread) {
+      const clampedBias = clamp(
+        meanBias + clamp(dev, -maxBiasSpread, maxBiasSpread),
+        -48,
+        48,
+      );
+      biases[c] = clampedBias;
+      if (f.sxx > 1e-6) {
+        gains[c] = clamp((f.sxy - clampedBias * f.sx) / f.sxx, 0.65, 1.5);
+      }
+    }
+  }
+  return { gains, biases };
 }
 
 function solveSubsetAffine(
@@ -574,14 +747,15 @@ function fitAffineCandidate(
   updateWeights();
 
   for (let iteration = 0; iteration < 5; iteration++) {
+    const { scales, rawShadowFrac } = computeLumaStratification(active);
     if (kind === "luminance") {
-      const fit = solveAffine(samples, null);
+      const fit = solveAffine(active, null, scales, rawShadowFrac);
       gains = [fit.gain, fit.gain, fit.gain];
       biases = [fit.bias, fit.bias, fit.bias];
     } else {
-      const fits = [0, 1, 2].map((channel) => solveAffine(samples, channel));
-      gains = fits.map((fit) => fit.gain) as [number, number, number];
-      biases = fits.map((fit) => fit.bias) as [number, number, number];
+      const fit = solveRgbAffine(active, scales, rawShadowFrac);
+      gains = fit.gains;
+      biases = fit.biases;
     }
     updateWeights();
   }
@@ -636,107 +810,171 @@ function projectMonotoneCurve(
   );
 }
 
+interface MonotoneCurveFitOptions {
+  /** Include Pass-0 excluded samples (used when breaking Pass-0 linear false exclusion). */
+  ignoreExcluded?: boolean;
+  /** Optional per-active-sample initial robust weights (length matches active training set). */
+  initialWeights?: Float64Array;
+}
+
 /** Fit a smooth 9-knot monotone non-linear tone curve per R/G/B channel using
- * tone-stratified, low-gradient & seam-weighted Tikhonov-regularized least squares. */
+ * tone-stratified, low-gradient & seam-weighted Tikhonov-regularized least squares.
+ * Anchors unobserved shadow/highlight tails to the shared luminance affine prior
+ * decayed toward identity, rather than a potentially extrapolated per-channel line. */
 function fitMonotoneCurveCandidate(
   samples: ColorSample[],
-  affinePrior: AffineCandidate,
+  luminancePrior: AffineCandidate,
+  options?: MonotoneCurveFitOptions,
 ): [CurvePoint[], CurvePoint[], CurvePoint[]] | null {
+  const ignoreExcluded = Boolean(options?.ignoreExcluded);
   const active = samples.filter(
-    (sample) => !sample.validation && !sample.excluded && sample.weight > 0,
+    (sample) => !sample.validation && (ignoreExcluded || !sample.excluded),
   );
-  if (active.length < 48) return null;
+  const nActive = active.length;
+  if (nActive < 48) return null;
 
   const knots = PHOTOMETRIC_CURVE_KNOTS;
   const kCount = knots.length;
-  const binCount = 8;
-  const binTotals = new Float64Array(binCount);
-  let totalPriorWeight = 0;
-  for (const sample of active) {
-    const lum =
-      sample.moving[0] * LUMINANCE_WEIGHTS[0] +
-      sample.moving[1] * LUMINANCE_WEIGHTS[1] +
-      sample.moving[2] * LUMINANCE_WEIGHTS[2];
-    const bin = Math.min(binCount - 1, Math.max(0, Math.floor((lum / 256) * binCount)));
-    const w = sample.weight * sample.priorWeight;
-    binTotals[bin] += w;
-    totalPriorWeight += w;
-  }
-  if (totalPriorWeight <= 1e-6) return null;
-  const meanBin = totalPriorWeight / binCount;
-  const binScales = new Float64Array(binCount);
-  for (let b = 0; b < binCount; b++) {
-    binScales[b] =
-      binTotals[b] > 1e-6
-        ? clamp(meanBin / binTotals[b], 0.5, 2.5)
-        : 1;
+
+  const lumGain =
+    luminancePrior.gains[0] * LUMINANCE_WEIGHTS[0] +
+    luminancePrior.gains[1] * LUMINANCE_WEIGHTS[1] +
+    luminancePrior.gains[2] * LUMINANCE_WEIGHTS[2];
+  const lumBias =
+    luminancePrior.biases[0] * LUMINANCE_WEIGHTS[0] +
+    luminancePrior.biases[1] * LUMINANCE_WEIGHTS[1] +
+    luminancePrior.biases[2] * LUMINANCE_WEIGHTS[2];
+
+  // Shared neutral anchor decayed smoothly toward identity at shadow/highlight tails.
+  const neutralKnotPriors = new Float64Array(kCount);
+  for (let j = 0; j < kCount; j++) {
+    const k = knots[j];
+    const lumMapped = clamp(lumGain * k + lumBias, 0, 255);
+    const kNorm = k / 255;
+    const tailBlend = Math.min(1, Math.min(kNorm, 1 - kNorm) / 0.25);
+    neutralKnotPriors[j] = k + tailBlend * (lumMapped - k);
   }
 
-  const curves: CurvePoint[][] = [];
-  for (let channel = 0; channel < 3; channel++) {
-    const mat = new Float64Array(kCount * kCount);
-    const rhs = new Float64Array(kCount);
-    let weightSum = 0;
+  const weights = new Float64Array(nActive);
+  if (options?.initialWeights && options.initialWeights.length === nActive) {
+    weights.set(options.initialWeights);
+  } else {
+    weights.fill(1);
+  }
 
-    for (const sample of active) {
-      const lum =
-        sample.moving[0] * LUMINANCE_WEIGHTS[0] +
-        sample.moving[1] * LUMINANCE_WEIGHTS[1] +
-        sample.moving[2] * LUMINANCE_WEIGHTS[2];
-      const bin = Math.min(binCount - 1, Math.max(0, Math.floor((lum / 256) * binCount)));
-      const w = sample.weight * sample.priorWeight * binScales[bin];
-      if (w <= 0) continue;
-      weightSum += w;
+  const residualsBuf = new Float64Array(nActive);
+  const scratchBuf = new Float64Array(nActive);
+  const k25 = Math.min(nActive - 1, Math.max(0, Math.floor((nActive - 1) * 0.25)));
 
-      const x = clamp(sample.moving[channel], 0, 255);
-      const y = sample.reference[channel];
-      let seg = 0;
-      while (seg < kCount - 2 && x > knots[seg + 1]) seg++;
-      const span = knots[seg + 1] - knots[seg];
-      const t = clamp((x - knots[seg]) / span, 0, 1);
-      const phi0 = 1 - t;
-      const phi1 = t;
+  const solvePass = (): [CurvePoint[], CurvePoint[], CurvePoint[]] | null => {
+    const { scales: binScales, totalWeight } = computeLumaStratification(
+      active,
+      weights,
+    );
+    if (totalWeight <= 1e-6) return null;
 
-      mat[seg * kCount + seg] += w * phi0 * phi0;
-      mat[seg * kCount + (seg + 1)] += w * phi0 * phi1;
-      mat[(seg + 1) * kCount + seg] += w * phi1 * phi0;
-      mat[(seg + 1) * kCount + (seg + 1)] += w * phi1 * phi1;
-      rhs[seg] += w * phi0 * y;
-      rhs[seg + 1] += w * phi1 * y;
-    }
-    if (weightSum <= 1e-6) return null;
+    const curves: CurvePoint[][] = [];
+    for (let channel = 0; channel < 3; channel++) {
+      const mat = new Float64Array(kCount * kCount);
+      const rhs = new Float64Array(kCount);
+      let weightSum = 0;
 
-    // Second-difference smoothness penalty: prevents oscillation or banding.
-    const lambdaSmooth = weightSum * 0.014;
-    for (let j = 1; j < kCount - 1; j++) {
-      const coeffs: [number, number][] = [
-        [j - 1, 1],
-        [j, -2],
-        [j + 1, 1],
-      ];
-      for (const [rIdx, rVal] of coeffs) {
-        for (const [cIdx, cVal] of coeffs) {
-          mat[rIdx * kCount + cIdx] += lambdaSmooth * rVal * cVal;
+      for (let i = 0; i < nActive; i++) {
+        const sample = active[i];
+        const baseW = weights[i];
+        if (baseW <= 0) continue;
+        const bin = lumaToBin(sampleLuma(sample.moving));
+        const w = baseW * sample.priorWeight * binScales[bin];
+        if (w <= 0) continue;
+        weightSum += w;
+
+        const x = clamp(sample.moving[channel], 0, 255);
+        const y = sample.reference[channel];
+        let seg = 0;
+        while (seg < kCount - 2 && x > knots[seg + 1]) seg++;
+        const span = knots[seg + 1] - knots[seg];
+        const t = clamp((x - knots[seg]) / span, 0, 1);
+        const phi0 = 1 - t;
+        const phi1 = t;
+
+        mat[seg * kCount + seg] += w * phi0 * phi0;
+        mat[seg * kCount + (seg + 1)] += w * phi0 * phi1;
+        mat[(seg + 1) * kCount + seg] += w * phi1 * phi0;
+        mat[(seg + 1) * kCount + (seg + 1)] += w * phi1 * phi1;
+        rhs[seg] += w * phi0 * y;
+        rhs[seg + 1] += w * phi1 * y;
+      }
+      if (weightSum <= 1e-6) return null;
+
+      // Second-difference smoothness penalty: prevents oscillation or banding.
+      const lambdaSmooth = weightSum * 0.014;
+      for (let j = 1; j < kCount - 1; j++) {
+        const coeffs: [number, number][] = [
+          [j - 1, 1],
+          [j, -2],
+          [j + 1, 1],
+        ];
+        for (const [rIdx, rVal] of coeffs) {
+          for (const [cIdx, cVal] of coeffs) {
+            mat[rIdx * kCount + cIdx] += lambdaSmooth * rVal * cVal;
+          }
         }
       }
+
+      // Anchor unobserved tails toward the neutral luminance-to-identity prior.
+      const lambdaAnchor = weightSum * 0.0022;
+      for (let j = 0; j < kCount; j++) {
+        const priorVal = neutralKnotPriors[j];
+        mat[j * kCount + j] += lambdaAnchor;
+        rhs[j] += lambdaAnchor * priorVal;
+      }
+
+      const solved = solveLinearSystem(mat, rhs, kCount);
+      if (!solved) return null;
+      curves.push(projectMonotoneCurve(solved, knots));
     }
 
-    // Gentle anchor toward the robust affine prior for unobserved shadow/highlight tails.
-    const lambdaAnchor = weightSum * 0.0022;
-    const gain = affinePrior.gains[channel];
-    const bias = affinePrior.biases[channel];
-    for (let j = 0; j < kCount; j++) {
-      const priorVal = clamp(gain * knots[j] + bias, 0, 255);
-      mat[j * kCount + j] += lambdaAnchor;
-      rhs[j] += lambdaAnchor * priorVal;
-    }
+    return curves as [CurvePoint[], CurvePoint[], CurvePoint[]];
+  };
 
-    const solved = solveLinearSystem(mat, rhs, kCount);
-    if (!solved) return null;
-    curves.push(projectMonotoneCurve(solved, knots));
+  let curves = solvePass();
+  if (!curves) return null;
+
+  // One self-consistent IRLS refinement pass using the curve's own residuals so
+  // isolated outliers are downweighted without discarding dark regions rejected by linear RGB.
+  const lut0 = buildCurveLut(curves[0]);
+  const lut1 = buildCurveLut(curves[1]);
+  const lut2 = buildCurveLut(curves[2]);
+  const inv3 = 1 / 3;
+  for (let i = 0; i < nActive; i++) {
+    const s = active[i];
+    const e0 = s.reference[0] - sampleLut(lut0, s.moving[0]);
+    const e1 = s.reference[1] - sampleLut(lut1, s.moving[1]);
+    const e2 = s.reference[2] - sampleLut(lut2, s.moving[2]);
+    const err = Math.sqrt((e0 * e0 + e1 * e1 + e2 * e2) * inv3);
+    residualsBuf[i] = err;
+    scratchBuf[i] = err;
+  }
+  const q25 = quickselect(scratchBuf, k25, 0, nActive - 1);
+  const cutoff = Math.max(10, q25 * 3.5);
+  let posCount = 0;
+  for (let i = 0; i < nActive; i++) {
+    const err = residualsBuf[i];
+    if (err >= cutoff) {
+      weights[i] = 0;
+    } else {
+      const ratio = err / cutoff;
+      const t = 1 - ratio * ratio;
+      weights[i] = t * t;
+      if (weights[i] > 0) posCount++;
+    }
+  }
+  if (posCount >= 48) {
+    const refined = solvePass();
+    if (refined) curves = refined;
   }
 
-  return curves as [CurvePoint[], CurvePoint[], CurvePoint[]];
+  return curves;
 }
 
 /** Fit a ridge-regularized 3x3 + offset color matrix on curve-corrected samples
@@ -746,16 +984,52 @@ function fitColorMatrixCandidate(
   stage1Luts: [Float32Array, Float32Array, Float32Array],
 ): PhotometricColorMatrix | null {
   const active = samples.filter(
-    (sample) => !sample.validation && !sample.excluded && sample.weight > 0,
+    (sample) => !sample.validation && !sample.excluded,
   );
-  if (active.length < 64) return null;
+  const nActive = active.length;
+  if (nActive < 64) return null;
+
+  // Derive robust weights from Stage 1 residuals rather than stale affine weights.
+  const residualsBuf = new Float64Array(nActive);
+  const scratchBuf = new Float64Array(nActive);
+  const weights = new Float64Array(nActive);
+  const inv3 = 1 / 3;
+  for (let i = 0; i < nActive; i++) {
+    const s = active[i];
+    const e0 = s.reference[0] - sampleLut(stage1Luts[0], s.moving[0]);
+    const e1 = s.reference[1] - sampleLut(stage1Luts[1], s.moving[1]);
+    const e2 = s.reference[2] - sampleLut(stage1Luts[2], s.moving[2]);
+    const err = Math.sqrt((e0 * e0 + e1 * e1 + e2 * e2) * inv3);
+    residualsBuf[i] = err;
+    scratchBuf[i] = err;
+  }
+  const k25 = Math.min(nActive - 1, Math.max(0, Math.floor((nActive - 1) * 0.25)));
+  const q25 = quickselect(scratchBuf, k25, 0, nActive - 1);
+  const cutoff = Math.max(12, q25 * 4.0);
+  let posCount = 0;
+  for (let i = 0; i < nActive; i++) {
+    const err = residualsBuf[i];
+    if (err < cutoff) {
+      const ratio = err / cutoff;
+      const t = 1 - ratio * ratio;
+      weights[i] = t * t;
+      posCount++;
+    }
+  }
+  if (posCount < 64) return null;
+
+  const { scales: binScales } = computeLumaStratification(active, weights);
 
   const baseMat = new Float64Array(16);
   const rhsList = [new Float64Array(4), new Float64Array(4), new Float64Array(4)];
   let totalWeight = 0;
 
-  for (const sample of active) {
-    const w = sample.weight * sample.priorWeight;
+  for (let i = 0; i < nActive; i++) {
+    const sample = active[i];
+    const baseW = weights[i];
+    if (baseW <= 0) continue;
+    const bin = lumaToBin(sampleLuma(sample.moving));
+    const w = baseW * sample.priorWeight * binScales[bin];
     if (w <= 0) continue;
     totalWeight += w;
     const u0 = sampleLut(stage1Luts[0], sample.moving[0]) / 255;
@@ -1472,12 +1746,19 @@ function evaluateMapping(
   matrix: PhotometricColorMatrix | null,
   refOklabCache: Float32Array,
   validationSamples: readonly ColorSample[],
+  validationBands: Uint8Array,
 ): EvaluationMetrics {
   let squared = 0;
   let oklabSq = 0;
   let seamSq = 0;
   let seamCount = 0;
   let clipped = 0;
+  const bandCounts = [0, 0, 0];
+  const bandSrgbSq = [0, 0, 0];
+  const bandOklabSq = [0, 0, 0];
+  let shadowSumDa = 0;
+  let shadowSumDb = 0;
+  const diffOut = new Float64Array(3);
   const count = validationSamples.length;
   const lut0 = luts[0];
   const lut1 = luts[1];
@@ -1528,27 +1809,103 @@ function evaluateMapping(
     }
 
     const labOff = idx * 3;
-    oklabSq += oklabSquaredDistanceFromRgb(
+    const labDistSq = oklabDiffFromRgbInto(
       refOklabCache[labOff],
       refOklabCache[labOff + 1],
       refOklabCache[labOff + 2],
       p0,
       p1,
       p2,
+      diffOut,
     );
+    oklabSq += labDistSq;
+
+    const band = validationBands[idx];
+    bandCounts[band]++;
+    bandSrgbSq[band] += errSq;
+    bandOklabSq[band] += labDistSq;
+    if (band === 0) {
+      shadowSumDa += diffOut[1];
+      shadowSumDb += diffOut[2];
+    }
 
     if (m0 > 2 && m0 < 253 && (raw0 <= 0.5 || raw0 >= 254.5)) clipped++;
     if (m1 > 2 && m1 < 253 && (raw1 <= 0.5 || raw1 >= 254.5)) clipped++;
     if (m2 > 2 && m2 < 253 && (raw2 <= 0.5 || raw2 >= 254.5)) clipped++;
   }
   void samples;
+
+  const bands: [ToneBandMetrics, ToneBandMetrics, ToneBandMetrics] = [
+    {
+      count: bandCounts[0],
+      rmse: Math.sqrt(bandSrgbSq[0] / Math.max(1, bandCounts[0])),
+      oklabRmse: Math.sqrt(bandOklabSq[0] / Math.max(1, bandCounts[0])),
+    },
+    {
+      count: bandCounts[1],
+      rmse: Math.sqrt(bandSrgbSq[1] / Math.max(1, bandCounts[1])),
+      oklabRmse: Math.sqrt(bandOklabSq[1] / Math.max(1, bandCounts[1])),
+    },
+    {
+      count: bandCounts[2],
+      rmse: Math.sqrt(bandSrgbSq[2] / Math.max(1, bandCounts[2])),
+      oklabRmse: Math.sqrt(bandOklabSq[2] / Math.max(1, bandCounts[2])),
+    },
+  ];
+  const shadowChromaBias =
+    bandCounts[0] > 0
+      ? Math.hypot(shadowSumDa / bandCounts[0], shadowSumDb / bandCounts[0])
+      : 0;
+
   return {
     rmse: Math.sqrt(squared / Math.max(1, count)),
     oklabRmse: Math.sqrt(oklabSq / Math.max(1, count)),
     seamRmse: Math.sqrt(seamSq / Math.max(1, seamCount)),
     count,
     clipping: clipped / Math.max(1, count * 3),
+    bands,
+    shadowChromaBias,
   };
+}
+
+/** Reject any candidate that worsens any valid luminance band (Shadow / Midtone /
+ * Highlight) or introduces a systematic chromatic cast in shadows. */
+function passesToneBandGate(
+  candidate: EvaluationMetrics,
+  identity: EvaluationMetrics,
+): boolean {
+  for (let b = 0; b < 3; b++) {
+    const idBand = identity.bands[b];
+    if (idBand.count < MIN_TONE_BAND_SAMPLES) continue;
+    const candBand = candidate.bands[b];
+    const diff = candBand.oklabRmse - idBand.oklabRmse;
+    const rel = diff / Math.max(0.5, idBand.oklabRmse);
+    if (
+      diff > MAX_BAND_OKLAB_REGRESSION_ABS &&
+      rel > MAX_BAND_OKLAB_REGRESSION_REL
+    ) {
+      return false;
+    }
+  }
+  if (
+    identity.bands[0].count >= MIN_TONE_BAND_SAMPLES &&
+    candidate.shadowChromaBias - identity.shadowChromaBias >
+      MAX_SHADOW_CHROMA_BIAS_REGRESSION
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function worstValidBandOklabRmse(metrics: EvaluationMetrics): number {
+  let worst = 0;
+  for (let b = 0; b < 3; b++) {
+    if (metrics.bands[b].count < MIN_TONE_BAND_SAMPLES) continue;
+    if (metrics.bands[b].oklabRmse > worst) {
+      worst = metrics.bands[b].oklabRmse;
+    }
+  }
+  return worst;
 }
 
 function saturation(rgb: [number, number, number]): number {
@@ -1580,8 +1937,10 @@ export function fitPhotometricModel(
 
   // The first robust color fit exists only to discover edited pixels. Those
   // pixels are then hard-excluded; they never participate in the final fit.
-  // On pass 2, evaluate against a smooth non-linear curve when available so
-  // genuine gamma/S-curve tone shifts in shadows/highlights aren't misread as edits.
+  // On pass 2, refit a preliminary smooth monotone curve across ALL training
+  // samples (ignoring Pass 0's exclusions) using min(identity, lum, rgb) robust
+  // residuals so shadows wrongly excluded by Pass 0's linear RGB extrapolation
+  // are rescued while genuine local edits stay excluded.
   let iterations = 0;
   for (let iteration = 0; iteration < 2; iteration++) {
     iterations++;
@@ -1594,22 +1953,72 @@ export function fitPhotometricModel(
     let residualFn = (sample: ColorSample) =>
       residual(sample, initial.gains, initial.biases);
     if (iteration >= 1 && scope !== "luminance") {
-      const prelimCurves = fitMonotoneCurveCandidate(samples, initial);
-      if (prelimCurves) {
-        const prelimLuts: [Float32Array, Float32Array, Float32Array] = [
-          buildCurveLut(prelimCurves[0]),
-          buildCurveLut(prelimCurves[1]),
-          buildCurveLut(prelimCurves[2]),
-        ];
-        residualFn = (sample: ColorSample) => {
-          const e0 =
-            sample.reference[0] - sampleLut(prelimLuts[0], sample.moving[0]);
-          const e1 =
-            sample.reference[1] - sampleLut(prelimLuts[1], sample.moving[1]);
-          const e2 =
-            sample.reference[2] - sampleLut(prelimLuts[2], sample.moving[2]);
-          return Math.sqrt((e0 * e0 + e1 * e1 + e2 * e2) / 3);
-        };
+      const lumInitial = fitAffineCandidate(
+        samples,
+        "luminance",
+        reference.width,
+        reference.height,
+      );
+      const trainSamples = samples.filter((sample) => !sample.validation);
+      const nTrain = trainSamples.length;
+      if (nTrain >= 48) {
+        const minErrs = new Float64Array(nTrain);
+        const errScratch = new Float64Array(nTrain);
+        const inv3 = 1 / 3;
+        for (let i = 0; i < nTrain; i++) {
+          const s = trainSamples[i];
+          const e0 = s.reference[0] - s.moving[0];
+          const e1 = s.reference[1] - s.moving[1];
+          const e2 = s.reference[2] - s.moving[2];
+          const idErr = Math.sqrt((e0 * e0 + e1 * e1 + e2 * e2) * inv3);
+          const lumErr = residual(s, lumInitial.gains, lumInitial.biases);
+          const rgbErr = residual(s, initial.gains, initial.biases);
+          const bestErr = Math.min(idErr, lumErr, rgbErr);
+          minErrs[i] = bestErr;
+          errScratch[i] = bestErr;
+        }
+        const k25 = Math.min(
+          nTrain - 1,
+          Math.max(0, Math.floor((nTrain - 1) * 0.25)),
+        );
+        const q25 = quickselect(errScratch, k25, 0, nTrain - 1);
+        const cutoff = Math.max(16, q25 * 4.5);
+        const prelimWeights = new Float64Array(nTrain);
+        let posCount = 0;
+        for (let i = 0; i < nTrain; i++) {
+          const err = minErrs[i];
+          if (err < cutoff) {
+            const ratio = err / cutoff;
+            const t = 1 - ratio * ratio;
+            prelimWeights[i] = t * t;
+            posCount++;
+          }
+        }
+        if (posCount >= 48) {
+          const prelimCurves = fitMonotoneCurveCandidate(samples, lumInitial, {
+            ignoreExcluded: true,
+            initialWeights: prelimWeights,
+          });
+          if (prelimCurves && !curveReachesSafetyLimit(prelimCurves)) {
+            const prelimLuts: [Float32Array, Float32Array, Float32Array] = [
+              buildCurveLut(prelimCurves[0]),
+              buildCurveLut(prelimCurves[1]),
+              buildCurveLut(prelimCurves[2]),
+            ];
+            residualFn = (sample: ColorSample) => {
+              const e0 =
+                sample.reference[0] -
+                sampleLut(prelimLuts[0], sample.moving[0]);
+              const e1 =
+                sample.reference[1] -
+                sampleLut(prelimLuts[1], sample.moving[1]);
+              const e2 =
+                sample.reference[2] -
+                sampleLut(prelimLuts[2], sample.moving[2]);
+              return Math.sqrt((e0 * e0 + e1 * e1 + e2 * e2) * inv3);
+            };
+          }
+        }
       }
     }
     if (
@@ -1644,9 +2053,13 @@ export function fitPhotometricModel(
     (sample) => sample.validation && !sample.excluded,
   );
   const refOklabCache = new Float32Array(validationSamples.length * 3);
+  const validationBands = new Uint8Array(validationSamples.length);
   for (let i = 0; i < validationSamples.length; i++) {
     const ref = validationSamples[i].reference;
     rgbToOklabInto(ref[0], ref[1], ref[2], refOklabCache, i * 3);
+    const refLuma = sampleLuma(ref);
+    validationBands[i] =
+      refLuma < SHADOW_LUMA_MAX ? 0 : refLuma < MIDTONE_LUMA_MAX ? 1 : 2;
   }
 
   const idLuts = identityLuts();
@@ -1659,6 +2072,7 @@ export function fitPhotometricModel(
     null,
     refOklabCache,
     validationSamples,
+    validationBands,
   );
   const luminanceEvaluation = evaluateMapping(
     samples,
@@ -1666,6 +2080,7 @@ export function fitPhotometricModel(
     null,
     refOklabCache,
     validationSamples,
+    validationBands,
   );
   const colorEvaluation = evaluateMapping(
     samples,
@@ -1673,32 +2088,96 @@ export function fitPhotometricModel(
     null,
     refOklabCache,
     validationSamples,
+    validationBands,
   );
 
-  let selectedKind: PhotometricModelKind = "luminance";
-  let selectedAffine: AffineCandidate = luminance;
-  let selectedLuts = lumLuts;
-  let selectedEvaluation = luminanceEvaluation;
-  let selectedCurves: [CurvePoint[], CurvePoint[], CurvePoint[]] | undefined;
+  const lumPassesGate = passesToneBandGate(
+    luminanceEvaluation,
+    identityEvaluation,
+  );
+  const rgbPassesGate = passesToneBandGate(
+    colorEvaluation,
+    identityEvaluation,
+  );
 
-  if (scope === "color") {
-    selectedKind = "rgb";
-    selectedAffine = color;
-    selectedLuts = rgbLuts;
-    selectedEvaluation = colorEvaluation;
-  } else if (scope === "auto") {
-    const colorMustGain = Math.max(0.35, identityEvaluation.rmse * 0.03);
-    if (colorEvaluation.rmse + colorMustGain < luminanceEvaluation.rmse) {
+  const identityAffine: AffineCandidate = {
+    kind: "luminance",
+    gains: [1, 1, 1],
+    biases: [0, 0, 0],
+  };
+
+  let selectedKind: PhotometricModelKind = "identity";
+  let selectedAffine: AffineCandidate = identityAffine;
+  let selectedLuts = idLuts;
+  let selectedEvaluation = identityEvaluation;
+  let selectedCurves: [CurvePoint[], CurvePoint[], CurvePoint[]] | undefined;
+  let toneBandRejected = false;
+
+  if (scope === "luminance") {
+    if (lumPassesGate) {
+      selectedKind = "luminance";
+      selectedAffine = luminance;
+      selectedLuts = lumLuts;
+      selectedEvaluation = luminanceEvaluation;
+    } else {
+      toneBandRejected = true;
+    }
+  } else if (scope === "color") {
+    if (rgbPassesGate) {
       selectedKind = "rgb";
       selectedAffine = color;
       selectedLuts = rgbLuts;
       selectedEvaluation = colorEvaluation;
+    } else if (lumPassesGate) {
+      selectedKind = "luminance";
+      selectedAffine = luminance;
+      selectedLuts = lumLuts;
+      selectedEvaluation = luminanceEvaluation;
+    } else {
+      toneBandRejected = true;
+    }
+  } else {
+    const colorMustGain = Math.max(0.35, identityEvaluation.rmse * 0.03);
+    if (rgbPassesGate && lumPassesGate) {
+      if (colorEvaluation.rmse + colorMustGain < luminanceEvaluation.rmse) {
+        selectedKind = "rgb";
+        selectedAffine = color;
+        selectedLuts = rgbLuts;
+        selectedEvaluation = colorEvaluation;
+      } else {
+        selectedKind = "luminance";
+        selectedAffine = luminance;
+        selectedLuts = lumLuts;
+        selectedEvaluation = luminanceEvaluation;
+      }
+    } else if (rgbPassesGate) {
+      selectedKind = "rgb";
+      selectedAffine = color;
+      selectedLuts = rgbLuts;
+      selectedEvaluation = colorEvaluation;
+    } else if (lumPassesGate) {
+      selectedKind = "luminance";
+      selectedAffine = luminance;
+      selectedLuts = lumLuts;
+      selectedEvaluation = luminanceEvaluation;
+    } else {
+      toneBandRejected = true;
     }
   }
 
-  // Stage 1B: Non-linear monotone 9-knot curve upgrade (beats linear on gamma/S-curve/split-tone).
-  if (scope !== "luminance" && excludedFraction <= MAX_EXCLUDED_FRACTION) {
-    const curveCandidate = fitMonotoneCurveCandidate(samples, color);
+  // Stage 1B: Non-linear monotone 9-knot curve upgrade (beats linear on gamma/S-curve/split-tone,
+  // and can win outright when linear rgb is vetoed by the tone-band shadow gate).
+  // Never bypass an already saturated global luminance safety limit with a clamped curve.
+  const luminanceHitLimit =
+    luminance.gains[0] <= 0.6501 ||
+    luminance.gains[0] >= 1.4999 ||
+    Math.abs(luminance.biases[0]) >= 47.99;
+  if (
+    scope !== "luminance" &&
+    excludedFraction <= MAX_EXCLUDED_FRACTION &&
+    !luminanceHitLimit
+  ) {
+    const curveCandidate = fitMonotoneCurveCandidate(samples, luminance);
     if (curveCandidate && !curveReachesSafetyLimit(curveCandidate)) {
       const curveLuts: [Float32Array, Float32Array, Float32Array] = [
         buildCurveLut(curveCandidate[0]),
@@ -1711,18 +2190,35 @@ export function fitPhotometricModel(
         null,
         refOklabCache,
         validationSamples,
+        validationBands,
       );
-      const curveMustGain = Math.max(0.25, identityEvaluation.rmse * 0.025);
-      if (
+      const curvePassesGate =
         curveEvaluation.clipping <= 0.03 &&
-        curveEvaluation.rmse + curveMustGain < selectedEvaluation.rmse &&
-        curveEvaluation.oklabRmse <= selectedEvaluation.oklabRmse + 0.05
-      ) {
-        selectedKind = "curve";
-        selectedAffine = color;
-        selectedLuts = curveLuts;
-        selectedEvaluation = curveEvaluation;
-        selectedCurves = curveCandidate;
+        passesToneBandGate(curveEvaluation, identityEvaluation);
+      if (curvePassesGate) {
+        const curveMustGain = Math.max(0.25, identityEvaluation.rmse * 0.025);
+        const selectedWorstBand = worstValidBandOklabRmse(selectedEvaluation);
+        const curveWorstBand = worstValidBandOklabRmse(curveEvaluation);
+        const beatsByWorstBand =
+          selectedKind !== "identity" &&
+          selectedWorstBand - curveWorstBand >= CURVE_WORST_BAND_PRIORITY_GAIN &&
+          curveEvaluation.rmse <= selectedEvaluation.rmse + 0.15 &&
+          curveEvaluation.oklabRmse <= selectedEvaluation.oklabRmse + 0.05;
+        const beatsOverall =
+          curveEvaluation.rmse + curveMustGain < selectedEvaluation.rmse &&
+          curveEvaluation.oklabRmse <= selectedEvaluation.oklabRmse + 0.05;
+        const winsStandalone =
+          selectedKind === "identity" &&
+          curveEvaluation.rmse < identityEvaluation.rmse;
+
+        if (winsStandalone || beatsOverall || beatsByWorstBand) {
+          selectedKind = "curve";
+          selectedAffine = color;
+          selectedLuts = curveLuts;
+          selectedEvaluation = curveEvaluation;
+          selectedCurves = curveCandidate;
+          toneBandRejected = false;
+        }
       }
     }
   }
@@ -1730,7 +2226,9 @@ export function fitPhotometricModel(
   // Stage 2: Optional 3x3 cross-channel matrix (Channel Mixer Smart Filter) for
   // saturation attenuation and hue cross-talk that 1D curves cannot fix.
   let selectedMatrix: PhotometricColorMatrix | undefined;
-  const stage1Improved = selectedEvaluation.rmse < identityEvaluation.rmse - 0.2;
+  const stage1Improved =
+    selectedKind !== "identity" &&
+    selectedEvaluation.rmse < identityEvaluation.rmse - 0.2;
   const matrixInputLuts = stage1Improved ? selectedLuts : idLuts;
   const matrixBaselineEval = stage1Improved
     ? selectedEvaluation
@@ -1745,6 +2243,7 @@ export function fitPhotometricModel(
         matrixCandidate,
         refOklabCache,
         validationSamples,
+        validationBands,
       );
       const rmseGain = matrixBaselineEval.rmse - matrixEvaluation.rmse;
       const oklabGain =
@@ -1756,6 +2255,7 @@ export function fitPhotometricModel(
         oklabGain >= Math.max(0.12, matrixBaselineEval.oklabRmse * 0.05);
       if (
         matrixEvaluation.clipping <= 0.03 &&
+        passesToneBandGate(matrixEvaluation, identityEvaluation) &&
         (strongRmseGain || strongPerceptualGain)
       ) {
         selectedMatrix = matrixCandidate;
@@ -1764,6 +2264,7 @@ export function fitPhotometricModel(
           selectedCurves = undefined;
         }
         selectedEvaluation = matrixEvaluation;
+        toneBandRejected = false;
       }
     }
   }
@@ -1799,6 +2300,8 @@ export function fitPhotometricModel(
     rejectionReason = "changed area is too large";
   } else if (selectedEvaluation.count < MIN_VALIDATION_SAMPLES) {
     rejectionReason = "insufficient unchanged validation samples";
+  } else if (selectedKind === "identity" && !selectedMatrix && toneBandRejected) {
+    rejectionReason = "correction degraded a tone band";
   } else if (reachedSafetyLimit) {
     rejectionReason = "correction reached safety limits";
   } else if (selectedEvaluation.rmse > 24) {

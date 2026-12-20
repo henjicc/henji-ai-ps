@@ -66,6 +66,10 @@ export interface RegistrationOptions {
   /** Estimate photometric color model during registration (default true).
    * Pass false when the caller fits photometric correction later on post-aligned frames. */
   computePhotometric?: boolean;
+  /** When true and `reference.validMask` is present, compute coverage against
+   * valid-mask area and anisotropic feature spread against the valid-mask
+   * bounding box (prevents large-span outpaint from failing `minCoverage`). */
+  useValidMaskCoverage?: boolean;
   featureMaxEdge: number;
   refinementSchedule: RegistrationRefinementSchedule;
   maxRotationDegrees: number;

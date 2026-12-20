@@ -21,6 +21,10 @@ export interface ChangeMaskOptions {
   minRelativeRegionEnergy: number;
   minChangedFraction: number;
   maxChangedFraction: number;
+  /** Downsample frames whose longest edge exceeds this bound before mask
+   * analysis, then bilinearly upsample the mask back to input dimensions.
+   * Set to 0 or Infinity to analyze at full input resolution. */
+  analysisMaxEdge?: number;
 }
 
 export interface ChangeMaskDiagnostics {
@@ -78,6 +82,7 @@ export const DEFAULT_CHANGE_MASK_OPTIONS: ChangeMaskOptions = {
   minRelativeRegionEnergy: 0.12,
   minChangedFraction: 0.0002,
   maxChangedFraction: 0.65,
+  analysisMaxEdge: 512,
 };
 
 /** Convert a reference-space change mask into validity masks for both image
@@ -113,25 +118,46 @@ export function createUnchangedRegistrationFrames(
   const movingMask = new Uint8Array(moving.width * moving.height);
   const c = transform.c ?? -transform.b;
   const d = transform.d ?? transform.a;
-  for (let y = 0; y < moving.height; y++) {
-    for (let x = 0; x < moving.width; x++) {
-      const index = y * moving.width + x;
-      if (moving.validMask && !moving.validMask[index]) continue;
-      const referenceX = Math.round(transform.a * x + c * y + transform.tx);
-      const referenceY = Math.round(transform.b * x + d * y + transform.ty);
-      if (
-        referenceX < 0 ||
-        referenceY < 0 ||
-        referenceX >= reference.width ||
-        referenceY >= reference.height
-      ) {
-        continue;
+  const isIdentity =
+    transform.a === 1 &&
+    transform.b === 0 &&
+    c === 0 &&
+    d === 1 &&
+    transform.tx === 0 &&
+    transform.ty === 0;
+  if (isIdentity) {
+    if (!moving.validMask && !reference.validMask) {
+      movingMask.set(referenceMask);
+    } else {
+      const movMask = moving.validMask;
+      const maskData = changeMask.data;
+      for (let index = 0; index < movingMask.length; index++) {
+        if ((!movMask || movMask[index] !== 0) && maskData[index] <= revealThreshold) {
+          movingMask[index] = 255;
+        }
       }
-      if (
-        changeMask.data[referenceY * reference.width + referenceX] <=
-        revealThreshold
-      ) {
-        movingMask[index] = 255;
+    }
+  } else {
+    for (let y = 0; y < moving.height; y++) {
+      for (let x = 0; x < moving.width; x++) {
+        const index = y * moving.width + x;
+        if (moving.validMask && !moving.validMask[index]) continue;
+        const referenceX = Math.round(transform.a * x + c * y + transform.tx);
+        const referenceY = Math.round(transform.b * x + d * y + transform.ty);
+        if (
+          referenceX < 0 ||
+          referenceY < 0 ||
+          referenceX >= reference.width ||
+          referenceY >= reference.height
+        ) {
+          continue;
+        }
+        if (
+          changeMask.data[referenceY * reference.width + referenceX] <=
+          revealThreshold
+        ) {
+          movingMask[index] = 255;
+        }
       }
     }
   }
@@ -261,30 +287,39 @@ function boxBlur(
 ): Uint8Array {
   if (radius <= 0) return new Uint8Array(source);
   const integralWidth = width + 1;
-  const integral = new Float64Array((width + 1) * (height + 1));
+  const integralLen = (width + 1) * (height + 1);
+  // Int32 holds exact sums up to ~8.4M 8-bit pixels at half the memory bandwidth.
+  const integral =
+    width * height <= 4_000_000
+      ? new Int32Array(integralLen)
+      : new Float64Array(integralLen);
   for (let y = 0; y < height; y++) {
     let rowSum = 0;
+    const srcRow = y * width;
+    const prevIntRow = y * integralWidth;
+    const currIntRow = prevIntRow + integralWidth;
     for (let x = 0; x < width; x++) {
-      rowSum += source[y * width + x];
-      integral[(y + 1) * integralWidth + x + 1] =
-        integral[y * integralWidth + x + 1] + rowSum;
+      rowSum += source[srcRow + x];
+      integral[currIntRow + x + 1] = integral[prevIntRow + x + 1] + rowSum;
     }
   }
   const output = new Uint8Array(source.length);
   for (let y = 0; y < height; y++) {
     const top = Math.max(0, y - radius);
     const bottom = Math.min(height - 1, y + radius);
+    const topIntRow = top * integralWidth;
+    const botIntRow = (bottom + 1) * integralWidth;
+    const hSpan = bottom - top + 1;
+    const outRow = y * width;
     for (let x = 0; x < width; x++) {
       const left = Math.max(0, x - radius);
       const right = Math.min(width - 1, x + radius);
       const sum =
-        integral[(bottom + 1) * integralWidth + right + 1] -
-        integral[top * integralWidth + right + 1] -
-        integral[(bottom + 1) * integralWidth + left] +
-        integral[top * integralWidth + left];
-      output[y * width + x] = Math.round(
-        sum / ((right - left + 1) * (bottom - top + 1)),
-      );
+        integral[botIntRow + right + 1] -
+        integral[topIntRow + right + 1] -
+        integral[botIntRow + left] +
+        integral[topIntRow + left];
+      output[outRow + x] = Math.round(sum / ((right - left + 1) * hSpan));
     }
   }
   return output;
@@ -319,16 +354,17 @@ function filterComponents(
     visited[start] = 1;
     while (head < tail) {
       const index = queue[head++];
-      const x = index % width;
-      const y = Math.floor(index / width);
+      const y = (index / width) | 0;
+      const x = index - y * width;
       for (let oy = -1; oy <= 1; oy++) {
         const nextY = y + oy;
         if (nextY < 0 || nextY >= height) continue;
+        const nextRow = nextY * width;
         for (let ox = -1; ox <= 1; ox++) {
           if (ox === 0 && oy === 0) continue;
           const nextX = x + ox;
           if (nextX < 0 || nextX >= width) continue;
-          const next = nextY * width + nextX;
+          const next = nextRow + nextX;
           if (source[next] && !visited[next]) {
             visited[next] = 1;
             queue[tail++] = next;
@@ -346,8 +382,8 @@ function filterComponents(
     for (let i = 0; i < tail; i++) {
       const index = queue[i];
       output[index] = 255;
-      const x = index % width;
-      const y = Math.floor(index / width);
+      const y = (index / width) | 0;
+      const x = index - y * width;
       if (x <= 1 || y <= 1 || x >= width - 2 || y >= height - 2) {
         borderPixels++;
       }
@@ -357,7 +393,7 @@ function filterComponents(
 }
 
 interface RegionComponent {
-  pixels: number[];
+  pixels: Int32Array;
   area: number;
   energy: number;
   borderPixels: number;
@@ -390,20 +426,22 @@ function selectSignificantRegions(
     visited[start] = 1;
     while (head < tail) {
       const index = queue[head++];
-      energy += Math.max(0, residualMap[index] - threshold);
-      const x = index % width;
-      const y = Math.floor(index / width);
+      const diff = residualMap[index] - threshold;
+      if (diff > 0) energy += diff;
+      const y = (index / width) | 0;
+      const x = index - y * width;
       if (x <= 1 || y <= 1 || x >= width - 2 || y >= height - 2) {
         borderPixels++;
       }
       for (let oy = -1; oy <= 1; oy++) {
         const nextY = y + oy;
         if (nextY < 0 || nextY >= height) continue;
+        const nextRow = nextY * width;
         for (let ox = -1; ox <= 1; ox++) {
           if (ox === 0 && oy === 0) continue;
           const nextX = x + ox;
           if (nextX < 0 || nextX >= width) continue;
-          const next = nextY * width + nextX;
+          const next = nextRow + nextX;
           if (source[next] && !visited[next]) {
             visited[next] = 1;
             queue[tail++] = next;
@@ -413,7 +451,7 @@ function selectSignificantRegions(
     }
     if (tail >= minArea && energy > 0) {
       components.push({
-        pixels: Array.from(queue.subarray(0, tail)),
+        pixels: queue.slice(0, tail),
         area: tail,
         energy,
         borderPixels,
@@ -431,7 +469,8 @@ function selectSignificantRegions(
     .slice(0, Math.max(1, Math.round(maxRegions)));
   const data = new Uint8Array(source.length);
   for (const component of selected) {
-    for (const index of component.pixels) data[index] = 255;
+    const pixels = component.pixels;
+    for (let i = 0; i < pixels.length; i++) data[pixels[i]] = 255;
   }
   return { data, candidates: components.length, selected };
 }
@@ -461,8 +500,8 @@ function fillHoles(
   }
   while (head < tail) {
     const index = queue[head++];
-    const x = index % width;
-    const y = Math.floor(index / width);
+    const y = (index / width) | 0;
+    const x = index - y * width;
     if (x > 0) enqueue(index - 1);
     if (x + 1 < width) enqueue(index + 1);
     if (y > 0) enqueue(index - width);
@@ -479,6 +518,257 @@ function fillHoles(
   return { data, filledPixels };
 }
 
+/** Fast 2x box-average or precomputed-table bilinear frame downsampler for
+ * region-level change detection. */
+function downsampleFrame(
+  source: RegistrationFrame,
+  targetW: number,
+  targetH: number,
+): RegistrationFrame {
+  const { width: srcW, height: srcH, components: comp, data: srcData, validMask: srcMask } = source;
+  const outData = new Uint8Array(targetW * targetH * comp);
+  const outMask = srcMask ? new Uint8Array(targetW * targetH) : undefined;
+
+  if (srcW === targetW * 2 && srcH === targetH * 2) {
+    if (!srcMask && comp === 3) {
+      const rowStride = srcW * 3;
+      let dstOff = 0;
+      for (let y = 0; y < targetH; y++) {
+        let o0 = y * 2 * rowStride;
+        let o1 = o0 + rowStride;
+        for (let x = 0; x < targetW; x++) {
+          outData[dstOff] =
+            (srcData[o0] + srcData[o0 + 3] + srcData[o1] + srcData[o1 + 3] + 2) >> 2;
+          outData[dstOff + 1] =
+            (srcData[o0 + 1] + srcData[o0 + 4] + srcData[o1 + 1] + srcData[o1 + 4] + 2) >> 2;
+          outData[dstOff + 2] =
+            (srcData[o0 + 2] + srcData[o0 + 5] + srcData[o1 + 2] + srcData[o1 + 5] + 2) >> 2;
+          dstOff += 3;
+          o0 += 6;
+          o1 += 6;
+        }
+      }
+      return { width: targetW, height: targetH, components: comp, data: outData };
+    }
+    for (let y = 0; y < targetH; y++) {
+      const sy = y * 2;
+      const row0 = sy * srcW;
+      const row1 = row0 + srcW;
+      const dstRow = y * targetW;
+      for (let x = 0; x < targetW; x++) {
+        const sx = x * 2;
+        const i00 = row0 + sx;
+        const i10 = i00 + 1;
+        const i01 = row1 + sx;
+        const i11 = i01 + 1;
+        const v00 = !srcMask || srcMask[i00] !== 0;
+        const v10 = !srcMask || srcMask[i10] !== 0;
+        const v01 = !srcMask || srcMask[i01] !== 0;
+        const v11 = !srcMask || srcMask[i11] !== 0;
+        const cnt = (v00 ? 1 : 0) + (v10 ? 1 : 0) + (v01 ? 1 : 0) + (v11 ? 1 : 0);
+        const dstIdx = dstRow + x;
+        if (cnt === 0) continue;
+        const dstOff = dstIdx * comp;
+        const o00 = i00 * comp;
+        const o10 = i10 * comp;
+        const o01 = i01 * comp;
+        const o11 = i11 * comp;
+        if (cnt === 4) {
+          for (let c = 0; c < comp; c++) {
+            outData[dstOff + c] =
+              (srcData[o00 + c] + srcData[o10 + c] + srcData[o01 + c] + srcData[o11 + c] + 2) >> 2;
+          }
+          if (outMask) outMask[dstIdx] = 255;
+        } else {
+          for (let c = 0; c < comp; c++) {
+            const sum =
+              (v00 ? srcData[o00 + c] : 0) +
+              (v10 ? srcData[o10 + c] : 0) +
+              (v01 ? srcData[o01 + c] : 0) +
+              (v11 ? srcData[o11 + c] : 0);
+            outData[dstOff + c] = Math.round(sum / cnt);
+          }
+          if (outMask && cnt >= 3) outMask[dstIdx] = 255;
+        }
+      }
+    }
+    return {
+      width: targetW,
+      height: targetH,
+      components: comp,
+      data: outData,
+      ...(outMask ? { validMask: outMask } : {}),
+    };
+  }
+
+  const invScaleX = srcW / targetW;
+  const invScaleY = srcH / targetH;
+  const maxSrcX = srcW - 1;
+  const maxSrcY = srcH - 1;
+  const x0Arr = new Int32Array(targetW);
+  const x1Arr = new Int32Array(targetW);
+  const fxArr = new Float32Array(targetW);
+  const maskXArr = outMask ? new Int32Array(targetW) : undefined;
+  for (let x = 0; x < targetW; x++) {
+    const sx = clamp((x + 0.5) * invScaleX - 0.5, 0, maxSrcX);
+    const x0 = Math.floor(sx);
+    x0Arr[x] = x0;
+    x1Arr[x] = x0 < maxSrcX ? x0 + 1 : maxSrcX;
+    fxArr[x] = sx - x0;
+    if (maskXArr) maskXArr[x] = Math.round(sx);
+  }
+  for (let y = 0; y < targetH; y++) {
+    const sy = clamp((y + 0.5) * invScaleY - 0.5, 0, maxSrcY);
+    const y0 = Math.floor(sy);
+    const y1 = y0 < maxSrcY ? y0 + 1 : maxSrcY;
+    const fy = sy - y0;
+    const invFy = 1 - fy;
+    const row0 = y0 * srcW;
+    const row1 = y1 * srcW;
+    const dstRow = y * targetW;
+    const maskRow = outMask ? Math.round(sy) * srcW : 0;
+    for (let x = 0; x < targetW; x++) {
+      const x0 = x0Arr[x];
+      const x1 = x1Arr[x];
+      const fx = fxArr[x];
+      const invFx = 1 - fx;
+      const w00 = invFx * invFy;
+      const w10 = fx * invFy;
+      const w01 = invFx * fy;
+      const w11 = fx * fy;
+      const o00 = (row0 + x0) * comp;
+      const o10 = (row0 + x1) * comp;
+      const o01 = (row1 + x0) * comp;
+      const o11 = (row1 + x1) * comp;
+      const dstIdx = dstRow + x;
+      const dstOff = dstIdx * comp;
+      if (comp === 3) {
+        outData[dstOff] =
+          (srcData[o00] * w00 +
+            srcData[o10] * w10 +
+            srcData[o01] * w01 +
+            srcData[o11] * w11 +
+            0.5) |
+          0;
+        outData[dstOff + 1] =
+          (srcData[o00 + 1] * w00 +
+            srcData[o10 + 1] * w10 +
+            srcData[o01 + 1] * w01 +
+            srcData[o11 + 1] * w11 +
+            0.5) |
+          0;
+        outData[dstOff + 2] =
+          (srcData[o00 + 2] * w00 +
+            srcData[o10 + 2] * w10 +
+            srcData[o01 + 2] * w01 +
+            srcData[o11 + 2] * w11 +
+            0.5) |
+          0;
+      } else {
+        for (let c = 0; c < comp; c++) {
+          outData[dstOff + c] =
+            (srcData[o00 + c] * w00 +
+              srcData[o10 + c] * w10 +
+              srcData[o01 + c] * w01 +
+              srcData[o11 + c] * w11 +
+              0.5) |
+            0;
+        }
+      }
+      if (outMask && srcMask && maskXArr) {
+        outMask[dstIdx] = srcMask[maskRow + maskXArr[x]];
+      }
+    }
+  }
+  return {
+    width: targetW,
+    height: targetH,
+    components: comp,
+    data: outData,
+    ...(outMask ? { validMask: outMask } : {}),
+  };
+}
+
+/** Exact pixel-center coordinate conversion for possibly slightly non-uniform
+ * integer-rounded downsampling factors (scaleX, scaleY). */
+function scaleTransformToSpace(
+  transform: SimilarityTransform,
+  scaleX: number,
+  scaleY: number,
+): SimilarityTransform {
+  const a = transform.a;
+  const b = transform.b;
+  const c = transform.c ?? -b;
+  const d = transform.d ?? a;
+  if (
+    a === 1 &&
+    b === 0 &&
+    c === 0 &&
+    d === 1 &&
+    transform.tx === 0 &&
+    transform.ty === 0
+  ) {
+    return { a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0 };
+  }
+  return {
+    a,
+    b: b * (scaleY / scaleX),
+    c: c * (scaleX / scaleY),
+    d,
+    tx:
+      scaleX * transform.tx +
+      0.5 * ((scaleX - 1) * (1 - a) - c * scaleX * (1 - 1 / scaleY)),
+    ty:
+      scaleY * transform.ty +
+      0.5 * ((scaleY - 1) * (1 - d) - b * scaleY * (1 - 1 / scaleX)),
+  };
+}
+
+function upsampleMask(
+  source: Uint8Array,
+  srcW: number,
+  srcH: number,
+  dstW: number,
+  dstH: number,
+): Uint8Array {
+  const output = new Uint8Array(dstW * dstH);
+  const scaleX = srcW / dstW;
+  const scaleY = srcH / dstH;
+  const maxSrcX = srcW - 1;
+  const maxSrcY = srcH - 1;
+  const x0Arr = new Int32Array(dstW);
+  const x1Arr = new Int32Array(dstW);
+  const fxArr = new Float32Array(dstW);
+  for (let x = 0; x < dstW; x++) {
+    const sx = clamp((x + 0.5) * scaleX - 0.5, 0, maxSrcX);
+    const x0 = Math.floor(sx);
+    x0Arr[x] = x0;
+    x1Arr[x] = x0 < maxSrcX ? x0 + 1 : maxSrcX;
+    fxArr[x] = sx - x0;
+  }
+  for (let y = 0; y < dstH; y++) {
+    const sy = clamp((y + 0.5) * scaleY - 0.5, 0, maxSrcY);
+    const y0 = Math.floor(sy);
+    const y1 = y0 < maxSrcY ? y0 + 1 : maxSrcY;
+    const fy = sy - y0;
+    const invFy = 1 - fy;
+    const row0 = y0 * srcW;
+    const row1 = y1 * srcW;
+    const dstRow = y * dstW;
+    for (let x = 0; x < dstW; x++) {
+      const x0 = x0Arr[x];
+      const x1 = x1Arr[x];
+      const fx = fxArr[x];
+      const invFx = 1 - fx;
+      const top = source[row0 + x0] * invFx + source[row0 + x1] * fx;
+      const bottom = source[row1 + x0] * invFx + source[row1 + x1] * fx;
+      const val = (top * invFy + bottom * fy + 0.5) | 0;
+      output[dstRow + x] = val > 255 ? 255 : val;
+    }
+  }
+  return output;
+}
+
 export function detectChangeMask(
   reference: RegistrationFrame,
   moving: RegistrationFrame,
@@ -489,6 +779,91 @@ export function detectChangeMask(
     throw new Error("change-mask frames must have the same dimensions");
   }
   const options = { ...DEFAULT_CHANGE_MASK_OPTIONS, ...inputOptions };
+  const width = reference.width;
+  const height = reference.height;
+  const maxEdge = Math.max(width, height);
+  const analysisMaxEdge = options.analysisMaxEdge;
+  if (
+    analysisMaxEdge !== undefined &&
+    Number.isFinite(analysisMaxEdge) &&
+    analysisMaxEdge > 0 &&
+    maxEdge > analysisMaxEdge
+  ) {
+    const scale = analysisMaxEdge / maxEdge;
+    const smallW = Math.max(32, Math.round(width * scale));
+    const smallH = Math.max(32, Math.round(height * scale));
+    const scaleX = smallW / width;
+    const scaleY = smallH / height;
+    const avgScale = (scaleX + scaleY) * 0.5;
+    const areaScale = scaleX * scaleY;
+    const invAreaScale = (width * height) / (smallW * smallH);
+
+    const smallRef = downsampleFrame(reference, smallW, smallH);
+    const smallMov = downsampleFrame(moving, smallW, smallH);
+    const scaledTransform = scaleTransformToSpace(transform, scaleX, scaleY);
+    const scaledOptions: ChangeMaskOptions = {
+      ...options,
+      expandRadius:
+        options.expandRadius > 0
+          ? Math.max(1, Math.round(options.expandRadius * avgScale))
+          : 0,
+      featherRadius:
+        options.featherRadius > 0
+          ? Math.max(1, Math.round(options.featherRadius * avgScale))
+          : 0,
+      minComponentPixels: Math.max(
+        1,
+        Math.round(options.minComponentPixels * areaScale),
+      ),
+      groupRadius:
+        options.groupRadius !== undefined && Number.isFinite(options.groupRadius)
+          ? Math.max(1, Math.round(options.groupRadius * avgScale))
+          : undefined,
+      analysisMaxEdge: undefined,
+    };
+    const smallResult = detectChangeMaskCore(
+      smallRef,
+      smallMov,
+      scaledTransform,
+      scaledOptions,
+      Math.max(64, Math.round(256 * areaScale)),
+    );
+    const smallDiag = smallResult.diagnostics;
+    const data =
+      smallDiag.maskPixels === 0
+        ? new Uint8Array(width * height)
+        : upsampleMask(smallResult.data, smallW, smallH, width, height);
+    return {
+      width,
+      height,
+      data,
+      diagnostics: {
+        ...smallDiag,
+        width,
+        height,
+        validPixels: Math.round(smallDiag.validPixels * invAreaScale),
+        groupRadius: Math.max(1, Math.round(smallDiag.groupRadius / avgScale)),
+        rawChangedPixels: Math.round(smallDiag.rawChangedPixels * invAreaScale),
+        maskPixels: Math.round(smallDiag.maskPixels * invAreaScale),
+        strongSeedPixels: Math.round(smallDiag.strongSeedPixels * invAreaScale),
+        regionAreas: smallDiag.regionAreas.map((area) =>
+          Math.round(area * invAreaScale),
+        ),
+        filledHolePixels: Math.round(smallDiag.filledHolePixels * invAreaScale),
+        largestComponent: Math.round(smallDiag.largestComponent * invAreaScale),
+      },
+    };
+  }
+  return detectChangeMaskCore(reference, moving, transform, options, 256);
+}
+
+function detectChangeMaskCore(
+  reference: RegistrationFrame,
+  moving: RegistrationFrame,
+  transform: SimilarityTransform,
+  options: ChangeMaskOptions,
+  minValidPixels: number,
+): ChangeMaskResult {
   const width = reference.width;
   const height = reference.height;
   const pixelCount = width * height;
@@ -770,7 +1145,7 @@ export function detectChangeMask(
   const borderFraction = selectedBorderPixels / Math.max(1, selectedArea);
   let fallbackReason: string | undefined;
   if (!photometric) fallbackReason = "photometric-model-unavailable";
-  else if (validPixels < 256) fallbackReason = "insufficient-valid-pixels";
+  else if (validPixels < minValidPixels) fallbackReason = "insufficient-valid-pixels";
   else if (regions.selected.length === 0)
     fallbackReason = "no-coherent-change-region";
   else if (rawChangedFraction < options.minChangedFraction)

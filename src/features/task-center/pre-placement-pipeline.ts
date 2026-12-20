@@ -4,10 +4,13 @@ import {
 } from "../../core/media/image-inspection";
 import {
   clampRegionToDocument,
+  computePlacedRect,
   decodeImageToRgba,
   renderSourceToReferenceFrame,
+  type InMemoryFitMode,
 } from "../../core/media/in-memory-frame";
 import {
+  applyOpticalFlowAndSpatialHarmonizationMapped,
   estimateDenseOpticalFlow,
   estimateLocalDeformation,
   fitPhotometricModel,
@@ -25,13 +28,16 @@ import {
   type RegistrationOptions,
   type RegistrationResult,
   type SimilarityTransform,
+  type SourceToFieldAffine,
   type SpatialColorField,
 } from "../../core/registration";
 import type { resolveRegistrationQuality } from "../../core/registration";
 import type { SelectionBounds } from "../../photoshop/queries/selection";
+import { encodeCompressedPng } from "../../infrastructure/comfyui/png-encoder";
 import { recordDiagnostic } from "../../infrastructure/diagnostics/ring-buffer";
 import {
   getOrAnalyzeAlignedFrame,
+  tryBuildStructuralImage,
   warpFrameByOpticalFlowInMemory,
   type AlignmentStageTiming,
   type FrameAnalysisCacheRef,
@@ -45,6 +51,11 @@ import {
 
 const IDENTITY_TRANSFORM: SimilarityTransform = { a: 1, b: 0, tx: 0, ty: 0 };
 const CHANGE_AWARE_REFINEMENT_THRESHOLD = 0.01;
+const PASS2_SKIP_MIN_CONFIDENCE = 0.94;
+const PASS2_SKIP_MIN_INLIER_RATIO = 0.7;
+const PASS2_SKIP_MAX_CHANGED_FRACTION = 0.2;
+const ANALYSIS_SHARED_MAX_EDGE = 512;
+const MAX_PREBAKE_PIXELS = 16_000_000;
 const MIN_UNCHANGED_FRACTION = 0.3;
 const EARLY_EXIT_STRUCTURAL_SCORE = 0.97;
 const MAX_LOCAL_DOCUMENT_DISPLACEMENT = 14;
@@ -52,6 +63,11 @@ const MAX_OPTICAL_FLOW_DOCUMENT_DISPLACEMENT = 12;
 const MIN_LOCAL_ACTUAL_SCORE_GAIN = 0.0005;
 const BASELINE_ROLLBACK_TOLERANCE = 0.002;
 const WARP_TRIAL_SCALES = [1, 0.5, -0.5] as const;
+
+const yieldToUi = (): Promise<void> =>
+  new Promise<void>((resolve) => {
+    setTimeout(resolve, 0);
+  });
 
 export interface PrePlacementTiming {
   decodeMs: number;
@@ -64,6 +80,7 @@ export interface PrePlacementTiming {
   photometricMs: number;
   spatialMs: number;
   autoMaskMs: number;
+  bakeMs: number;
   precomputeTotalMs: number;
 }
 
@@ -94,6 +111,9 @@ export interface InMemoryPrePlacementPlan {
   colorSkipReason: string | null;
   colorMode: string;
   selectiveComposite: SelectiveCompositeResult | null;
+  preBakedSmartObject: boolean;
+  overrideBytes?: Uint8Array;
+  overrideExtension?: string;
   timing: PrePlacementTiming;
 }
 
@@ -119,6 +139,7 @@ function emptyTiming(): PrePlacementTiming {
     photometricMs: 0,
     spatialMs: 0,
     autoMaskMs: 0,
+    bakeMs: 0,
     precomputeTotalMs: 0,
   };
 }
@@ -365,6 +386,305 @@ function logInMemoryGlobalRegistration(result: RegistrationResult): void {
 }
 
 /**
+ * Derive the exact affine map from native-resolution source pixel centers
+ * `(sx + 0.5, sy + 0.5)` to normalized alignment-field coordinates `(u, v)`
+ * in `[0, 1]^2` over `clampedBounds`, composing `computePlacedRect` (`fitMode`),
+ * document clamping, and optional global registration transform.
+ */
+export function buildSourceToFieldAffine(options: {
+  sourceSize: { width: number; height: number };
+  targetRegion: Pick<SelectionBounds, "left" | "top" | "right" | "bottom">;
+  clampedBounds: { left: number; top: number; width: number; height: number };
+  fitMode: InMemoryFitMode;
+  frameSize: { width: number; height: number };
+  globalTransform?: SimilarityTransform | null;
+}): SourceToFieldAffine {
+  const {
+    sourceSize,
+    targetRegion,
+    clampedBounds,
+    fitMode,
+    frameSize,
+    globalTransform,
+  } = options;
+  const srcW = Math.max(1, sourceSize.width);
+  const srcH = Math.max(1, sourceSize.height);
+  const clampedW = Math.max(1, clampedBounds.width);
+  const clampedH = Math.max(1, clampedBounds.height);
+  const refW = Math.max(1, frameSize.width);
+  const refH = Math.max(1, frameSize.height);
+
+  const placed = computePlacedRect(
+    { width: srcW, height: srcH },
+    targetRegion,
+    fitMode,
+  );
+  const sU = placed.width / (srcW * clampedW);
+  const oU = (placed.left - clampedBounds.left) / clampedW;
+  const sV = placed.height / (srcH * clampedH);
+  const oV = (placed.top - clampedBounds.top) / clampedH;
+
+  const t = globalTransform ?? IDENTITY_TRANSFORM;
+  const { a, b, c, d } = transformComponents(t);
+  const tx = t.tx;
+  const ty = t.ty;
+  const aspectHOverW = refH / refW;
+  const aspectWOverH = refW / refH;
+
+  const uAx = a * sU;
+  const uAy = c * aspectHOverW * sV;
+  const uB = a * oU + c * aspectHOverW * oV + (tx + 0.5 * (1 - a - c)) / refW;
+
+  const vAx = b * aspectWOverH * sU;
+  const vAy = d * sV;
+  const vB = b * aspectWOverH * oU + d * oV + (ty + 0.5 * (1 - b - d)) / refH;
+
+  const det = uAx * vAy - uAy * vAx;
+  const invDet = Math.abs(det) > 1e-12 ? 1 / det : 0;
+  return {
+    uAx,
+    uAy,
+    uB,
+    vAx,
+    vAy,
+    vB,
+    invSxDu: vAy * invDet,
+    invSxDv: -uAy * invDet,
+    invSyDu: -vAx * invDet,
+    invSyDv: uAx * invDet,
+  };
+}
+
+/** Fast area-weighted box downsampler for RegistrationFrame with zero phase
+ * shift on both 2:1 and non-integer scale ratios. Keeps a validMask output
+ * pixel valid only when every contributing source pixel is valid. */
+function downsampleRegistrationFrameBox(
+  frame: RegistrationFrame,
+  maxEdge = ANALYSIS_SHARED_MAX_EDGE,
+): RegistrationFrame {
+  const { width: srcW, height: srcH, components, data, validMask } = frame;
+  const longEdge = Math.max(srcW, srcH);
+  if (longEdge <= maxEdge || srcW <= 0 || srcH <= 0) {
+    return frame;
+  }
+  const scale = maxEdge / longEdge;
+  const dstW = Math.min(srcW, Math.max(1, Math.round(srcW * scale)));
+  const dstH = Math.min(srcH, Math.max(1, Math.round(srcH * scale)));
+  if (dstW >= srcW && dstH >= srcH) {
+    return frame;
+  }
+
+  const out = new Uint8Array(dstW * dstH * components);
+  const outMask = validMask ? new Uint8Array(dstW * dstH) : undefined;
+  const ratioX = srcW / dstW;
+  const ratioY = srcH / dstH;
+
+  const ixStartArr = new Int32Array(dstW);
+  const ixEndArr = new Int32Array(dstW);
+  const u0Arr = new Float32Array(dstW);
+  const u1Arr = new Float32Array(dstW);
+  for (let x = 0; x < dstW; x += 1) {
+    const u0 = x * ratioX;
+    const u1 = (x + 1) * ratioX;
+    u0Arr[x] = u0;
+    u1Arr[x] = u1;
+    ixStartArr[x] = Math.floor(u0);
+    ixEndArr[x] = Math.min(srcW - 1, Math.ceil(u1) - 1);
+  }
+
+  const isRgbOrRgba = components === 3 || components === 4;
+  for (let y = 0; y < dstH; y += 1) {
+    const v0 = y * ratioY;
+    const v1 = (y + 1) * ratioY;
+    const iyStart = Math.floor(v0);
+    const iyEnd = Math.min(srcH - 1, Math.ceil(v1) - 1);
+    const dstRow = y * dstW;
+
+    for (let x = 0; x < dstW; x += 1) {
+      const u0 = u0Arr[x];
+      const u1 = u1Arr[x];
+      const ixStart = ixStartArr[x];
+      const ixEnd = ixEndArr[x];
+      const dstPixel = dstRow + x;
+      const dstOff = dstPixel * components;
+
+      if (isRgbOrRgba) {
+        let rSum = 0;
+        let gSum = 0;
+        let bSum = 0;
+        let aSum = 0;
+        let wSum = 0;
+        let allValid = true;
+        for (let iy = iyStart; iy <= iyEnd; iy += 1) {
+          const wy = Math.min(iy + 1, v1) - Math.max(iy, v0);
+          const rowPixel = iy * srcW;
+          for (let ix = ixStart; ix <= ixEnd; ix += 1) {
+            const p = rowPixel + ix;
+            if (validMask && !validMask[p]) {
+              allValid = false;
+              continue;
+            }
+            const wx = Math.min(ix + 1, u1) - Math.max(ix, u0);
+            const w = wx * wy;
+            const o = p * components;
+            rSum += data[o] * w;
+            gSum += data[o + 1] * w;
+            bSum += data[o + 2] * w;
+            if (components === 4) aSum += data[o + 3] * w;
+            wSum += w;
+          }
+        }
+        if (wSum > 0) {
+          const invW = 1 / wSum;
+          out[dstOff] = Math.round(rSum * invW);
+          out[dstOff + 1] = Math.round(gSum * invW);
+          out[dstOff + 2] = Math.round(bSum * invW);
+          if (components === 4) out[dstOff + 3] = Math.round(aSum * invW);
+          if (outMask && allValid) {
+            outMask[dstPixel] = 255;
+          }
+        }
+      } else {
+        let allValid = true;
+        for (let c = 0; c < components; c += 1) {
+          let sum = 0;
+          let wSum = 0;
+          for (let iy = iyStart; iy <= iyEnd; iy += 1) {
+            const wy = Math.min(iy + 1, v1) - Math.max(iy, v0);
+            const rowPixel = iy * srcW;
+            for (let ix = ixStart; ix <= ixEnd; ix += 1) {
+              const p = rowPixel + ix;
+              if (validMask && !validMask[p]) {
+                allValid = false;
+                continue;
+              }
+              const wx = Math.min(ix + 1, u1) - Math.max(ix, u0);
+              const w = wx * wy;
+              sum += data[p * components + c] * w;
+              wSum += w;
+            }
+          }
+          if (wSum > 0) {
+            out[dstOff + c] = Math.round(sum / wSum);
+          }
+        }
+        if (outMask && allValid) {
+          outMask[dstPixel] = 255;
+        }
+      }
+    }
+  }
+
+  return {
+    width: dstW,
+    height: dstH,
+    components,
+    data: out,
+    validMask: outMask,
+  };
+}
+
+function downsampleValidMaskStrict(
+  mask: Uint8Array,
+  srcW: number,
+  srcH: number,
+  dstW: number,
+  dstH: number,
+  baseMask?: Uint8Array,
+): Uint8Array {
+  if (srcW === dstW && srcH === dstH) {
+    if (!baseMask) return mask;
+    const combined = new Uint8Array(mask.length);
+    for (let i = 0; i < combined.length; i += 1) {
+      if (mask[i] && baseMask[i]) combined[i] = 255;
+    }
+    return combined;
+  }
+  const out = new Uint8Array(dstW * dstH);
+  const ratioX = srcW / dstW;
+  const ratioY = srcH / dstH;
+  const ixStartArr = new Int32Array(dstW);
+  const ixEndArr = new Int32Array(dstW);
+  for (let x = 0; x < dstW; x += 1) {
+    ixStartArr[x] = Math.floor(x * ratioX);
+    ixEndArr[x] = Math.min(srcW - 1, Math.ceil((x + 1) * ratioX) - 1);
+  }
+  for (let y = 0; y < dstH; y += 1) {
+    const iyStart = Math.floor(y * ratioY);
+    const iyEnd = Math.min(srcH - 1, Math.ceil((y + 1) * ratioY) - 1);
+    const dstRow = y * dstW;
+    for (let x = 0; x < dstW; x += 1) {
+      const dstPixel = dstRow + x;
+      if (baseMask && !baseMask[dstPixel]) continue;
+      const ixStart = ixStartArr[x];
+      const ixEnd = ixEndArr[x];
+      let allValid = true;
+      outer: for (let iy = iyStart; iy <= iyEnd; iy += 1) {
+        const rowPixel = iy * srcW;
+        for (let ix = ixStart; ix <= ixEnd; ix += 1) {
+          if (!mask[rowPixel + ix]) {
+            allValid = false;
+            break outer;
+          }
+        }
+      }
+      if (allValid) out[dstPixel] = 255;
+    }
+  }
+  return out;
+}
+
+function scaleOpticalFlowFieldToFrame(
+  field: DenseOpticalFlowField,
+  targetWidth: number,
+  targetHeight: number,
+): DenseOpticalFlowField {
+  if (field.frameWidth === targetWidth && field.frameHeight === targetHeight) {
+    return field;
+  }
+  const scaleX = targetWidth / Math.max(1, field.frameWidth);
+  const scaleY = targetHeight / Math.max(1, field.frameHeight);
+  const displacements = new Float32Array(field.displacements.length);
+  let maxDisplacement = 0;
+  for (let i = 0; i < field.displacements.length; i += 2) {
+    const dx = field.displacements[i] * scaleX;
+    const dy = field.displacements[i + 1] * scaleY;
+    displacements[i] = dx;
+    displacements[i + 1] = dy;
+    const mag = Math.hypot(dx, dy);
+    if (mag > maxDisplacement) maxDisplacement = mag;
+  }
+  return {
+    ...field,
+    frameWidth: targetWidth,
+    frameHeight: targetHeight,
+    displacements,
+    maxDisplacement,
+  };
+}
+
+function stripOpaqueAlpha(
+  pixels: Uint8Array,
+  channels: 3 | 4,
+): { data: Uint8Array; channels: 3 | 4 } {
+  if (channels === 3) {
+    return { data: pixels, channels: 3 };
+  }
+  for (let i = 3; i < pixels.byteLength; i += 4) {
+    if (pixels[i] !== 255) {
+      return { data: pixels, channels: 4 };
+    }
+  }
+  const rgb = new Uint8Array((pixels.byteLength >>> 2) * 3);
+  for (let src = 0, dst = 0; src < pixels.byteLength; src += 4, dst += 3) {
+    rgb[dst] = pixels[src];
+    rgb[dst + 1] = pixels[src + 1];
+    rgb[dst + 2] = pixels[src + 2];
+  }
+  return { data: rgb, channels: 3 };
+}
+
+/**
  * Pure in-memory pre-placement alignment, local deformation, dense optical flow,
  * photometric, spatial harmonization, and automatic change-mask planner.
  *
@@ -495,7 +815,20 @@ export async function runPrePlacementPipeline(
   let alignedFrame: RegistrationFrame = baselineFrame;
   let colorInputFrame: RegistrationFrame = baselineFrame;
 
+  let sharedSmallRef: RegistrationFrame | null = null;
+  let sharedSmallAligned: RegistrationFrame | null = null;
+  const getSharedSmallRef = (): RegistrationFrame => {
+    if (!sharedSmallRef) {
+      sharedSmallRef = downsampleRegistrationFrameBox(
+        registrationReference,
+        ANALYSIS_SHARED_MAX_EDGE,
+      );
+    }
+    return sharedSmallRef;
+  };
+
   if (autoAlignmentEnabled) {
+    await yieldToUi();
     checkCancelled();
     const regOptions: Partial<RegistrationOptions> = {
       forceApplyResult: false,
@@ -514,21 +847,41 @@ export async function runPrePlacementPipeline(
     result.diagnostics.captureAttempts = 0;
     result.diagnostics.captureStable = true;
     result.diagnostics.captureDifference = 0;
+    let globalComputeMs = Date.now() - globalStart;
 
     let reusableChangeMask = null;
+    const highConfidenceSkipPass2 =
+      !automaticMaskEnabled &&
+      !result.diagnostics.forced &&
+      Number.isFinite(result.confidence) &&
+      result.confidence >= PASS2_SKIP_MIN_CONFIDENCE &&
+      Number.isFinite(result.diagnostics.inlierRatio) &&
+      result.diagnostics.inlierRatio >= PASS2_SKIP_MIN_INLIER_RATIO &&
+      Number.isFinite(result.diagnostics.changedFraction) &&
+      result.diagnostics.changedFraction < PASS2_SKIP_MAX_CHANGED_FRACTION;
+    if (result.success && highConfidenceSkipPass2) {
+      result.diagnostics.changeAwareRefinementApplied = false;
+      result.diagnostics.changeAwareRefinementReason =
+        "pass1-high-confidence-early-exit";
+    }
     const shouldRunChangeAwareRefinement =
       result.success &&
+      !highConfidenceSkipPass2 &&
       (automaticMaskEnabled ||
         (Number.isFinite(result.diagnostics.changedFraction) &&
           result.diagnostics.changedFraction >=
             CHANGE_AWARE_REFINEMENT_THRESHOLD));
     if (shouldRunChangeAwareRefinement) {
+      await yieldToUi();
+      checkCancelled();
+      const pass2Start = Date.now();
       const refinement = refineRegistrationUsingUnchangedRegions(
         registrationReference,
         baselineFrame,
         result,
         regOptions,
       );
+      globalComputeMs += Date.now() - pass2Start;
       result = refinement.result;
       Object.assign(result.diagnostics, {
         captureAttempts: 0,
@@ -546,7 +899,7 @@ export async function runPrePlacementPipeline(
         reusableChangeMask = refinement.preliminaryMask;
       }
     }
-    timing.globalMs = Date.now() - globalStart;
+    timing.globalMs = globalComputeMs;
     logInMemoryGlobalRegistration(result);
     registrationResult = result;
 
@@ -562,7 +915,9 @@ export async function runPrePlacementPipeline(
 
       // Step 3: Pure in-memory Layer 2 local 4x4 Bezier deformation + [1, 0.5, -0.5] trials
       if (!result.diagnostics.forced) {
+        await yieldToUi();
         checkCancelled();
+        const localChangeMaskBefore = stageTiming.changeMaskMs;
         const localStart = Date.now();
         const analysis = getOrAnalyzeAlignedFrame(
           registrationReference,
@@ -705,7 +1060,12 @@ export async function runPrePlacementPipeline(
             }
           }
         }
-        timing.localDeformMs = Date.now() - localStart;
+        const localChangeMaskDelta =
+          stageTiming.changeMaskMs - localChangeMaskBefore;
+        timing.localDeformMs = Math.max(
+          0,
+          Date.now() - localStart - localChangeMaskDelta,
+        );
         recordDiagnostic("align", "local_warp", {
           mode: "in_memory",
           applied: result.diagnostics.localDeformationApplied ?? false,
@@ -720,7 +1080,9 @@ export async function runPrePlacementPipeline(
         });
 
         // Step 4: Pure in-memory baseline safety rollback check
+        await yieldToUi();
         checkCancelled();
+        const rbChangeMaskBefore = stageTiming.changeMaskMs;
         const rollbackStart = Date.now();
         const rollbackAnalysis = getOrAnalyzeAlignedFrame(
           registrationReference,
@@ -764,7 +1126,11 @@ export async function runPrePlacementPipeline(
               referenceStructural: rbRefStructural,
             })
           : localDeformationStructuralScore(rbRef, evalBaseline);
-        timing.rollbackMs = Date.now() - rollbackStart;
+        const rbChangeMaskDelta = stageTiming.changeMaskMs - rbChangeMaskBefore;
+        timing.rollbackMs = Math.max(
+          0,
+          Date.now() - rollbackStart - rbChangeMaskDelta,
+        );
 
         if (
           Number.isFinite(alignedScore) &&
@@ -791,9 +1157,11 @@ export async function runPrePlacementPipeline(
           });
         }
 
-        // Step 5: Pure in-memory Layer 4 dense optical flow decision
+        // Step 5: Pure in-memory Layer 4 dense optical flow decision on shared 512px pair
         if (result.success) {
+          await yieldToUi();
           checkCancelled();
+          const flowChangeMaskBefore = stageTiming.changeMaskMs;
           const flowStart = Date.now();
           const flowAnalysis = getOrAnalyzeAlignedFrame(
             registrationReference,
@@ -841,10 +1209,127 @@ export async function runPrePlacementPipeline(
             result.diagnostics.opticalFlowReason =
               "aligned render already meets structural precision";
           } else {
-            const field = estimateDenseOpticalFlow(
-              flowAnalysis.evalReference,
-              flowAnalysis.evalMoving,
+            const smallRef = getSharedSmallRef();
+            sharedSmallAligned = downsampleRegistrationFrameBox(
+              alignedFrame,
+              ANALYSIS_SHARED_MAX_EDGE,
             );
+            const sameResolution =
+              smallRef.width === flowAnalysis.evalReference.width &&
+              smallRef.height === flowAnalysis.evalReference.height;
+
+            let rawField: DenseOpticalFlowField | null;
+            if (sameResolution) {
+              const flowOptions =
+                flowAnalysis.evalRefStructural ||
+                flowAnalysis.evalMovStructural ||
+                Number.isFinite(currentScore)
+                  ? {
+                      ...(flowAnalysis.evalRefStructural
+                        ? { referenceStructural: flowAnalysis.evalRefStructural }
+                        : {}),
+                      ...(flowAnalysis.evalMovStructural
+                        ? { movingStructural: flowAnalysis.evalMovStructural }
+                        : {}),
+                      ...(Number.isFinite(currentScore)
+                        ? { currentScore }
+                        : {}),
+                    }
+                  : undefined;
+              rawField = flowOptions
+                ? estimateDenseOpticalFlow(
+                    flowAnalysis.evalReference,
+                    flowAnalysis.evalMoving,
+                    flowOptions,
+                  )
+                : estimateDenseOpticalFlow(
+                    flowAnalysis.evalReference,
+                    flowAnalysis.evalMoving,
+                  );
+            } else {
+              const smallEvalRef: RegistrationFrame =
+                flowAnalysis.evalReference.validMask
+                  ? {
+                      ...smallRef,
+                      validMask: downsampleValidMaskStrict(
+                        flowAnalysis.evalReference.validMask,
+                        flowAnalysis.evalReference.width,
+                        flowAnalysis.evalReference.height,
+                        smallRef.width,
+                        smallRef.height,
+                        smallRef.validMask,
+                      ),
+                    }
+                  : smallRef;
+              const smallEvalMov: RegistrationFrame =
+                flowAnalysis.evalMoving.validMask
+                  ? {
+                      ...sharedSmallAligned,
+                      validMask: downsampleValidMaskStrict(
+                        flowAnalysis.evalMoving.validMask,
+                        flowAnalysis.evalMoving.width,
+                        flowAnalysis.evalMoving.height,
+                        sharedSmallAligned.width,
+                        sharedSmallAligned.height,
+                        sharedSmallAligned.validMask,
+                      ),
+                    }
+                  : sharedSmallAligned;
+              const smallRefStruct = tryBuildStructuralImage(smallEvalRef);
+              const smallMovStruct = tryBuildStructuralImage(smallEvalMov);
+              const smallBoth =
+                smallRefStruct || smallMovStruct
+                  ? {
+                      ...(smallRefStruct
+                        ? { referenceStructural: smallRefStruct }
+                        : {}),
+                      ...(smallMovStruct
+                        ? { movingStructural: smallMovStruct }
+                        : {}),
+                    }
+                  : undefined;
+              const smallScoreBefore = smallBoth
+                ? localDeformationStructuralScore(
+                    smallEvalRef,
+                    combineEvaluationMask(smallEvalMov, smallEvalRef),
+                    smallBoth,
+                  )
+                : undefined;
+              const smallFlowOptions =
+                smallRefStruct ||
+                smallMovStruct ||
+                (smallScoreBefore !== undefined &&
+                  Number.isFinite(smallScoreBefore))
+                  ? {
+                      ...(smallRefStruct
+                        ? { referenceStructural: smallRefStruct }
+                        : {}),
+                      ...(smallMovStruct
+                        ? { movingStructural: smallMovStruct }
+                        : {}),
+                      ...(smallScoreBefore !== undefined &&
+                      Number.isFinite(smallScoreBefore)
+                        ? { currentScore: smallScoreBefore }
+                        : {}),
+                    }
+                  : undefined;
+              rawField = smallFlowOptions
+                ? estimateDenseOpticalFlow(
+                    smallEvalRef,
+                    smallEvalMov,
+                    smallFlowOptions,
+                  )
+                : estimateDenseOpticalFlow(smallEvalRef, smallEvalMov);
+            }
+
+            const field = rawField
+              ? scaleOpticalFlowFieldToFrame(
+                  rawField,
+                  registrationReference.width,
+                  registrationReference.height,
+                )
+              : null;
+
             if (!field) {
               result.diagnostics.opticalFlowApplied = false;
               result.diagnostics.opticalFlowReason =
@@ -872,14 +1357,25 @@ export async function runPrePlacementPipeline(
                   "optical-flow displacement exceeds document-space safety limit";
               } else {
                 opticalFlowField = field;
-                colorInputFrame = warpFrameByOpticalFlowInMemory(
-                  alignedFrame,
+                if (automaticMaskEnabled) {
+                  colorInputFrame = warpFrameByOpticalFlowInMemory(
+                    alignedFrame,
+                    field,
+                  );
+                }
+                sharedSmallAligned = warpFrameByOpticalFlowInMemory(
+                  sharedSmallAligned,
                   field,
                 );
               }
             }
           }
-          timing.opticalFlowMs = Date.now() - flowStart;
+          const flowChangeMaskDelta =
+            stageTiming.changeMaskMs - flowChangeMaskBefore;
+          timing.opticalFlowMs = Math.max(
+            0,
+            Date.now() - flowStart - flowChangeMaskDelta,
+          );
         }
       }
       if (!opticalFlowField) {
@@ -895,6 +1391,7 @@ export async function runPrePlacementPipeline(
   // Step 6a: Automatic selective composite change mask
   let selectiveComposite: SelectiveCompositeResult | null = null;
   if (automaticMaskEnabled && registrationResult) {
+    await yieldToUi();
     checkCancelled();
     const autoMaskStart = Date.now();
     if (!registrationResult.success || registrationResult.diagnostics.forced) {
@@ -915,7 +1412,7 @@ export async function runPrePlacementPipeline(
     timing.autoMaskMs = Date.now() - autoMaskStart;
   }
 
-  // Step 6b: Shared `prepareSmoothedFrame` -> Stage 1+2 Global Photometric + Stage 3a Spatial Harmonization
+  // Step 6b: Shared 512px `prepareSmoothedFrame` -> Stage 1+2 Global Photometric + Stage 3a Spatial Harmonization
   let photometric: PhotometricModel | null = null;
   let spatialField: SpatialColorField | null = null;
   let colorSkipReason: string | null = null;
@@ -928,6 +1425,7 @@ export async function runPrePlacementPipeline(
         : "rejected_fallback";
 
   if (colorCorrectionEnabled) {
+    await yieldToUi();
     checkCancelled();
     if (
       autoAlignmentEnabled &&
@@ -937,13 +1435,20 @@ export async function runPrePlacementPipeline(
       colorSkipReason = "forced-geometry-is-not-safe-for-color-fitting";
     } else {
       const photoStart = Date.now();
+      const colorRef = getSharedSmallRef();
+      const colorMov =
+        sharedSmallAligned ??
+        downsampleRegistrationFrameBox(
+          colorInputFrame,
+          ANALYSIS_SHARED_MAX_EDGE,
+        );
       const prepared: PreparedSmoothedFramePair = {
-        refPrepared: prepareSmoothedFrame(registrationReference),
-        movPrepared: prepareSmoothedFrame(colorInputFrame),
+        refPrepared: prepareSmoothedFrame(colorRef),
+        movPrepared: prepareSmoothedFrame(colorMov),
       };
       photometric = fitPhotometricModel(
-        registrationReference,
-        colorInputFrame,
+        colorRef,
+        colorMov,
         IDENTITY_TRANSFORM,
         "auto",
         prepared,
@@ -951,14 +1456,134 @@ export async function runPrePlacementPipeline(
       timing.photometricMs = Date.now() - photoStart;
       attachPhotometricDiagnostics(registrationResult, photometric);
 
+      await yieldToUi();
+      checkCancelled();
       const spatialStart = Date.now();
       spatialField = fitSpatialColorField(
-        registrationReference,
-        colorInputFrame,
+        colorRef,
+        colorMov,
         photometric,
         prepared,
       );
       timing.spatialMs = Date.now() - spatialStart;
+    }
+  }
+
+  // Step 7: Native-resolution pure in-memory pre-place baking when optical flow
+  // and/or spatial harmonization hit without a Photoshop customEnvelopeWarp.
+  let preBakedSmartObject = false;
+  let overrideBytes: Uint8Array | undefined;
+  let overrideExtension: string | undefined;
+
+  const acceptedOpticalFlow = Boolean(opticalFlowField?.accepted);
+  const acceptedSpatialField = Boolean(
+    colorCorrectionEnabled && !colorSkipReason && spatialField?.accepted,
+  );
+  const acceptedLocalDeformation = Boolean(
+    localDeformation && localDeformationScale != null,
+  );
+
+  if (
+    (acceptedOpticalFlow || acceptedSpatialField) &&
+    !acceptedLocalDeformation
+  ) {
+    await yieldToUi();
+    checkCancelled();
+
+    const nativeW =
+      (decoded.sourceWidth && decoded.sourceWidth > 0
+        ? decoded.sourceWidth
+        : undefined) ??
+      (media.width && media.width > 0 ? media.width : undefined) ??
+      decoded.width;
+    const nativeH =
+      (decoded.sourceHeight && decoded.sourceHeight > 0
+        ? decoded.sourceHeight
+        : undefined) ??
+      (media.height && media.height > 0 ? media.height : undefined) ??
+      decoded.height;
+
+    if (nativeW > 0 && nativeH > 0 && nativeW * nativeH <= MAX_PREBAKE_PIXELS) {
+      let bakeComputeMs = 0;
+      let nativeDecoded: typeof decoded | null = null;
+      const bakeDecodeStart = Date.now();
+      if (nativeW <= decoded.width && nativeH <= decoded.height) {
+        nativeDecoded = decoded;
+      } else {
+        try {
+          const full = await decodeImageToRgba(imageBytes, media.mimeType);
+          if (
+            full &&
+            full.width > 0 &&
+            full.height > 0 &&
+            full.width * full.height <= MAX_PREBAKE_PIXELS &&
+            full.width >= decoded.width &&
+            full.height >= decoded.height &&
+            (!decoded.sourceWidth || full.width === decoded.sourceWidth) &&
+            (!decoded.sourceHeight || full.height === decoded.sourceHeight)
+          ) {
+            nativeDecoded = full;
+          }
+        } catch {
+          nativeDecoded = null;
+        }
+      }
+      bakeComputeMs += Date.now() - bakeDecodeStart;
+
+      if (nativeDecoded) {
+        checkCancelled();
+        const bakePixelStart = Date.now();
+        const mapping = buildSourceToFieldAffine({
+          sourceSize: {
+            width: nativeDecoded.width,
+            height: nativeDecoded.height,
+          },
+          targetRegion,
+          clampedBounds: clamped,
+          fitMode,
+          frameSize: {
+            width: registrationReference.width,
+            height: registrationReference.height,
+          },
+          globalTransform:
+            applyGlobalTransform && registrationResult?.success
+              ? registrationResult.transform
+              : null,
+        });
+        const det = mapping.uAx * mapping.vAy - mapping.uAy * mapping.vAx;
+        if (Number.isFinite(det) && Math.abs(det) > 1e-12) {
+          const compactInput = stripOpaqueAlpha(nativeDecoded.rgba, 4);
+          const bakedPixels = applyOpticalFlowAndSpatialHarmonizationMapped(
+            compactInput.data,
+            nativeDecoded.width,
+            nativeDecoded.height,
+            compactInput.channels,
+            mapping,
+            acceptedOpticalFlow ? opticalFlowField : null,
+            acceptedSpatialField ? spatialField : null,
+            acceptedSpatialField ? photometric : null,
+          );
+          bakeComputeMs += Date.now() - bakePixelStart;
+
+          await yieldToUi();
+          checkCancelled();
+
+          const encodeStart = Date.now();
+          const encoded = encodeCompressedPng(
+            bakedPixels,
+            nativeDecoded.width,
+            nativeDecoded.height,
+            compactInput.channels,
+            1,
+          );
+          bakeComputeMs += Date.now() - encodeStart;
+
+          preBakedSmartObject = true;
+          overrideBytes = encoded;
+          overrideExtension = "png";
+        }
+      }
+      timing.bakeMs = bakeComputeMs;
     }
   }
 
@@ -975,6 +1600,9 @@ export async function runPrePlacementPipeline(
     colorSkipReason,
     colorMode,
     selectiveComposite,
+    preBakedSmartObject,
+    overrideBytes,
+    overrideExtension,
     timing,
   };
 }

@@ -494,4 +494,35 @@ describe("robust image registration", () => {
     expect(withoutPhoto.model).toBe(withPhoto.model);
     expect(withoutPhoto.transform).toEqual(withPhoto.transform);
   });
+
+  it("aligns a 768x1024 near-exact isotropic frame accurately without false anisotropy", () => {
+    const width = 768;
+    const height = 1024;
+    const expected: SimilarityTransform = { a: 1, b: 0, tx: 4, ty: -3 };
+    const reference = makeReference(width, height);
+    const movingData = new Uint8Array(reference.data.length);
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const sx = x + expected.tx;
+        const sy = y + expected.ty;
+        if (sx < 0 || sy < 0 || sx >= width || sy >= height) continue;
+        const srcOff = (sy * width + sx) * 3;
+        const dstOff = (y * width + x) * 3;
+        movingData[dstOff] = reference.data[srcOff];
+        movingData[dstOff + 1] = reference.data[srcOff + 1];
+        movingData[dstOff + 2] = reference.data[srcOff + 2];
+      }
+    }
+    const moving: RegistrationFrame = { ...reference, data: movingData };
+    const result = registerImages(reference, moving, {
+      computePhotometric: false,
+    });
+
+    expect(result.success, JSON.stringify(result.diagnostics)).toBe(true);
+    expect(result.diagnostics.anisotropicAccepted).toBe(false);
+    expect(result.diagnostics.refinementScoreAfter).toBeGreaterThan(0.95);
+    expect(result.diagnostics.translationX).toBeCloseTo(expected.tx, 1);
+    expect(result.diagnostics.translationY).toBeCloseTo(expected.ty, 1);
+    expect(result.confidence).toBeGreaterThan(0.75);
+  });
 });

@@ -1,11 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  applyOpticalFlowAndSpatialHarmonization,
+  applyOpticalFlowAndSpatialHarmonizationMapped,
   resolveRegistrationQuality,
   type DenseOpticalFlowField,
   type PhotometricModel,
   type RegistrationFrame,
   type SpatialColorField,
 } from "../../core/registration";
+import { renderSourceToReferenceFrame } from "../../core/media/in-memory-frame";
 import { decodePngToRgba } from "../../core/media/png-decoder";
 import {
   inspectImageBytes,
@@ -121,6 +124,7 @@ vi.mock("../../store/task-store", () => ({
 import { clearLayerPixelStrategyCache } from "../../photoshop/queries/imaging-capture";
 import { applyOpticalFlowAndSpatialHarmonizationToSmartObject } from "../../photoshop/commands/optical-flow-warp";
 import {
+  buildSourceToFieldAffine,
   isRgbDocumentMode,
   runPrePlacementPipeline,
   warpFrameByGlobalTransform,
@@ -531,7 +535,7 @@ describe("pre-placement in-memory pipeline & fused Smart Object write", () => {
     );
   });
 
-  it("fuses accepted optical flow and spatial harmonization into a single full-res read, uncompressed sRGB PNG write, and single Smart Object replace", async () => {
+  it("fuses accepted optical flow and spatial harmonization into a single read, level-1 compressed sRGB PNG write, and single Smart Object replace", async () => {
     const w = 16;
     const h = 16;
     const srcPixels = new Uint8Array(w * h * 3);
@@ -617,26 +621,31 @@ describe("pre-placement in-memory pipeline & fused Smart Object write", () => {
     });
 
     expect(applied).toBe(true);
-    // Strictly ONE full-resolution read, ONE temp PNG write, ONE Smart Object replace!
+    // Strictly ONE pixel read, ONE temp PNG write, ONE Smart Object replace!
     expect(mocks.getPixels).toHaveBeenCalledTimes(1);
     expect(mocks.tempFile.write).toHaveBeenCalledTimes(1);
-    expect(mocks.batchPlay).toHaveBeenCalledTimes(1);
+    const replaceCalls = mocks.batchPlay.mock.calls.filter((call) =>
+      Array.isArray(call[0]) &&
+      call[0].some(
+        (cmd: { _obj?: string }) => cmd._obj === "placedLayerReplaceContents",
+      ),
+    );
+    expect(replaceCalls).toHaveLength(1);
     expect(mocks.alignSmartObjectToFullBounds).toHaveBeenCalledTimes(1);
     expect(mocks.tempFile.delete).toHaveBeenCalledTimes(1);
 
-    // Inspect written PNG bytes: sRGB chunk present + uncompressed stored DEFLATE block (BTYPE=00).
+    // Inspect written PNG bytes: sRGB chunk present + compressed DEFLATE stream (BTYPE != 00).
     const writtenBuf = mocks.tempFile.write.mock.calls[0][0] as ArrayBuffer;
     const pngBytes = new Uint8Array(writtenBuf);
     const chunks = parsePngChunks(pngBytes);
     expect(chunks.some((c) => c.type === "sRGB")).toBe(true);
+    const ihdr = chunks.find((c) => c.type === "IHDR");
+    expect(ihdr?.data[9]).toBe(2); // 3-channel RGB
     const idat = chunks.find((c) => c.type === "IDAT");
     expect(idat).toBeDefined();
-    // Zlib header 0x78 0x01 + first DEFLATE block header has BTYPE=00 (bits 1..2 == 0).
-    expect(idat!.data[0]).toBe(0x78);
-    expect(idat!.data[1]).toBe(0x01);
-    expect((idat!.data[2] & 0x06)).toBe(0x00);
+    expect(idat!.data[2] & 0x06).not.toBe(0x00);
 
-    // Verify the uncompressed PNG decodes cleanly and reflects both warp + spatial delta.
+    // Verify the compressed PNG decodes cleanly and reflects both warp + spatial delta.
     const decoded = decodePngToRgba(pngBytes);
     expect(decoded).not.toBeNull();
     expect(decoded!.width).toBe(w);
@@ -646,27 +655,29 @@ describe("pre-placement in-memory pipeline & fused Smart Object write", () => {
     expect(decoded!.rgba[centerOff + 2]).toBe(124); // B was constant 120 + delta(+4) = 124
   });
 
-  it("triggers only one fused Smart Object replacement inside placeResultForTask when both optical flow and spatial harmonization hit", async () => {
-    const w = 192;
-    const h = 192;
-    mocks.doc.width = w;
-    mocks.doc.height = h;
-    const refRgba = makeSyntheticTexture(w, h);
-    const refFrame = makeReferenceFrame(w, h, refRgba);
+  it("falls back safely to a single clamped PS Smart Object replacement when localDeformation is also active", async () => {
+    const srcW = 192;
+    const srcH = 192;
+    const selW = 1920;
+    const selH = 1920;
+    mocks.doc.width = 2400;
+    mocks.doc.height = 2400;
+    const refRgba = makeSyntheticTexture(srcW, srcH);
+    const refFrame = makeReferenceFrame(srcW, srcH, refRgba);
 
-    // Combine a mid-frequency sinusoidal local wave (triggers dense optical flow)
+    // Combine a mid-frequency sinusoidal local wave (triggers 4x4 localDeformation + optical flow)
     // with a smooth left-to-right warm-to-cool lighting gradient (triggers spatial harmonization).
     const movRgba = makeSyntheticTexture(
-      w,
-      h,
+      srcW,
+      srcH,
       (mx, my) => {
-        const dx = Math.sin((my / h) * Math.PI * 3) * 2.2;
-        const dy = Math.sin((mx / w) * Math.PI * 3) * 2.0;
+        const dx = Math.sin((my / srcH) * Math.PI * 3) * 2.2;
+        const dy = Math.sin((mx / srcW) * Math.PI * 3) * 2.0;
         return { sx: mx + dx, sy: my + dy };
       },
       (r, g, b, x, y) => {
-        const nx = x / (w - 1) - 0.5;
-        const ny = y / (h - 1) - 0.5;
+        const nx = x / (srcW - 1) - 0.5;
+        const ny = y / (srcH - 1) - 0.5;
         return [
           clampByte(r - 12 * nx - 6 * ny),
           clampByte(g + 5 * ny),
@@ -674,22 +685,34 @@ describe("pre-placement in-memory pipeline & fused Smart Object write", () => {
         ];
       },
     );
-    const pngBytes = encodePng(movRgba, w, h, 4);
+    const pngBytes = encodePng(movRgba, srcW, srcH, 4);
     const media = inspectImageBytes(pngBytes, "image/png");
 
-    // Mock full-res Smart Object pixel read for the single fused update.
+    // Mock smartObjectMore returning native 192x192 inside 1920x1920 selection, then replace success.
+    mocks.batchPlay
+      .mockResolvedValueOnce([
+        {
+          smartObjectMore: {
+            size: { width: srcW, height: srcH },
+            transform: [0, 0, selW, 0, selW, selH, 0, selH],
+          },
+        },
+      ])
+      .mockResolvedValueOnce([{}, {}, {}]);
+
     mocks.getPixels.mockResolvedValue({
       imageData: {
-        width: w,
-        height: h,
+        width: srcW,
+        height: srcH,
         components: 4,
         getData: vi.fn().mockResolvedValue(new Uint8Array(movRgba)),
         dispose: vi.fn().mockResolvedValue(undefined),
       },
-      sourceBounds: { left: 0, top: 0, right: w, bottom: h },
+      sourceBounds: { left: 0, top: 0, right: selW, bottom: selH },
       level: 0,
     });
 
+    let returnedOverride: unknown = "unset";
     mocks.placeImageToSelection.mockImplementationOnce(async (...args: unknown[]) => {
       const finalizeBeforeCommit = args[8] as ((layerId: number) => Promise<void>) | undefined;
       const revealOptions = args[9] as
@@ -700,7 +723,7 @@ describe("pre-placement in-memory pipeline & fused Smart Object write", () => {
               media: InspectedImageMedia;
               documentMode?: unknown;
               documentBounds?: { width: number; height: number } | null;
-            }) => Promise<void>;
+            }) => Promise<unknown>;
             onModalEntered?: (ctx: {
               executionContext: unknown;
               markSelectionCleared: () => void;
@@ -708,11 +731,11 @@ describe("pre-placement in-memory pipeline & fused Smart Object write", () => {
           }
         | undefined;
       revealOptions?.onMediaInspected?.(media);
-      await revealOptions?.prepareBeforeModal?.({
+      returnedOverride = await revealOptions?.prepareBeforeModal?.({
         bytes: pngBytes,
         media,
         documentMode: "RGBColorMode",
-        documentBounds: { width: w, height: h },
+        documentBounds: { width: 2400, height: 2400 },
       });
       revealOptions?.onModalEntered?.({
         executionContext: { hostControl: {} },
@@ -726,12 +749,12 @@ describe("pre-placement in-memory pipeline & fused Smart Object write", () => {
       taskId: "task-fused-inmem",
       documentId: 7,
       documentName: "RawPhoto.dng",
-      documentWidth: w,
-      documentHeight: h,
+      documentWidth: 2400,
+      documentHeight: 2400,
       tabType: "create",
       attachCanvas: true,
       modelId: "model",
-      prompt: "fused flow + spatial",
+      prompt: "fused flow + spatial + localDeform fallback",
       status: "completed",
       progress: 100,
       estimatedSeconds: 60,
@@ -739,7 +762,7 @@ describe("pre-placement in-memory pipeline & fused Smart Object write", () => {
       completedAt: 2,
       errorMessage: "",
       resultUrls: ["data:image/png;base64,FUSED"],
-      selectionBounds: { left: 0, top: 0, right: w, bottom: h, width: w, height: h },
+      selectionBounds: { left: 0, top: 0, right: selW, bottom: selH, width: selW, height: selH },
       feather: 4,
       maskMode: "selection",
       lastPlacedLayerId: null,
@@ -758,22 +781,391 @@ describe("pre-placement in-memory pipeline & fused Smart Object write", () => {
     await placeResultForTask(task, task.resultUrls[0], updatePlacement);
 
     expect(mocks.captureStablePlacedLayerFrame).not.toHaveBeenCalled();
+    // Because localDeformation is active, pre-baking must defer to Photoshop's clamped replacement path.
+    expect(returnedOverride).toBeUndefined();
+    expect(mocks.applySmartObjectLocalWarp).toHaveBeenCalledTimes(1);
+
     const regPatch = updatePlacement.mock.calls.find(
       (call) => call[1]?.registrationResult != null,
     )?.[1]?.registrationResult;
-    expect(regPatch?.diagnostics?.opticalFlowApplied).toBe(true);
+    expect(regPatch?.diagnostics?.localDeformationApplied).toBe(true);
     expect(regPatch?.diagnostics?.spatialHarmonizationApplied).toBe(true);
-    // Both optical flow AND spatial harmonization applied in ONE full-res read + ONE Smart Object replace!
+
+    // Fallback path must clamp getPixels targetSize to native 192x192 (NOT 1920x1920!).
     expect(mocks.getPixels).toHaveBeenCalledTimes(1);
-    expect(mocks.batchPlay).toHaveBeenCalledTimes(1);
+    expect(mocks.getPixels).toHaveBeenCalledWith(
+      expect.objectContaining({
+        targetSize: { width: srcW, height: srcH },
+      }),
+    );
+    const replaceCalls = mocks.batchPlay.mock.calls.filter((call) =>
+      Array.isArray(call[0]) &&
+      call[0].some(
+        (cmd: { _obj?: string }) => cmd._obj === "placedLayerReplaceContents",
+      ),
+    );
+    expect(replaceCalls).toHaveLength(1);
     expect(mocks.tempFile.write).toHaveBeenCalledTimes(1);
-    const writtenBuf = mocks.tempFile.write.mock.calls[0][0] as ArrayBuffer;
-    const writtenPng = new Uint8Array(writtenBuf);
-    const idat = parsePngChunks(writtenPng).find((c) => c.type === "IDAT");
-    expect(idat).toBeDefined();
-    expect(idat!.data[0]).toBe(0x78);
-    expect(idat!.data[1]).toBe(0x01);
-    expect(idat!.data[2] & 0x06).toBe(0x00);
+    const writtenPng = new Uint8Array(mocks.tempFile.write.mock.calls[0][0] as ArrayBuffer);
+    const chunks = parsePngChunks(writtenPng);
+    const ihdr = chunks.find((c) => c.type === "IHDR")!;
+    const ihdrW =
+      ((ihdr.data[0] << 24) | (ihdr.data[1] << 16) | (ihdr.data[2] << 8) | ihdr.data[3]) >>> 0;
+    const ihdrH =
+      ((ihdr.data[4] << 24) | (ihdr.data[5] << 16) | (ihdr.data[6] << 8) | ihdr.data[7]) >>> 0;
+    expect(ihdrW).toBe(srcW);
+    expect(ihdrH).toBe(srcH);
+    expect(ihdr.data[9]).toBe(2); // opaque alpha stripped to 3-channel RGB
+    const idat = chunks.find((c) => c.type === "IDAT")!;
+    expect(idat.data[2] & 0x06).not.toBe(0x00); // level-1 compressed DEFLATE
+  });
+
+  it("pre-bakes a 768x1024 source for a 2984x3979 selection purely in memory as a 3-channel compressed PNG with zero PS Smart Object replacement", async () => {
+    const srcW = 768;
+    const srcH = 1024;
+    const docW = 4000;
+    const docH = 5000;
+    const bounds = {
+      left: 200,
+      top: 300,
+      right: 200 + 2984,
+      bottom: 300 + 3979,
+      width: 2984,
+      height: 3979,
+    };
+    mocks.doc.width = docW;
+    mocks.doc.height = docH;
+
+    const refRgba = makeSyntheticTexture(srcW, srcH);
+    const refFrame = makeReferenceFrame(srcW, srcH, refRgba);
+    // Pure smooth spatial lighting gradient + global tone shift (no local geometric distortion)
+    // so spatial harmonization hits without localDeformation.
+    const movRgba = makeSyntheticTexture(
+      srcW,
+      srcH,
+      undefined,
+      (r, g, b, x, y) => {
+        const nx = x / (srcW - 1) - 0.5;
+        const ny = y / (srcH - 1) - 0.5;
+        return [
+          clampByte(r * 0.86 + 18 - 14 * nx - 6 * ny),
+          clampByte(g * 0.93 + 8 + 5 * ny),
+          clampByte(b * 1.07 - 12 + 14 * nx - 4 * ny),
+        ];
+      },
+    );
+    const pngBytes = encodePng(movRgba, srcW, srcH, 4);
+    const media = inspectImageBytes(pngBytes, "image/png");
+
+    const overrideBox: {
+      value?: { overrideBytes?: Uint8Array; overrideExtension?: string } | void;
+    } = {};
+    mocks.placeImageToSelection.mockImplementationOnce(async (...args: unknown[]) => {
+      const finalizeBeforeCommit = args[8] as ((layerId: number) => Promise<void>) | undefined;
+      const revealOptions = args[9] as
+        | {
+            onMediaInspected?: (m: InspectedImageMedia) => void;
+            prepareBeforeModal?: (payload: {
+              bytes: Uint8Array;
+              media: InspectedImageMedia;
+              documentMode?: unknown;
+              documentBounds?: { width: number; height: number } | null;
+            }) => Promise<{ overrideBytes?: Uint8Array; overrideExtension?: string } | void>;
+            onModalEntered?: (ctx: {
+              executionContext: unknown;
+              markSelectionCleared: () => void;
+            }) => void;
+          }
+        | undefined;
+      revealOptions?.onMediaInspected?.(media);
+      overrideBox.value = await revealOptions?.prepareBeforeModal?.({
+        bytes: pngBytes,
+        media,
+        documentMode: "RGBColorMode",
+        documentBounds: { width: docW, height: docH },
+      });
+      revealOptions?.onModalEntered?.({
+        executionContext: { hostControl: {} },
+        markSelectionCleared: vi.fn(),
+      });
+      await finalizeBeforeCommit?.(42);
+      return 42;
+    });
+
+    const task: Task = {
+      taskId: "task-prebake-768x1024",
+      documentId: 7,
+      documentName: "BigCanvas.psd",
+      documentWidth: docW,
+      documentHeight: docH,
+      tabType: "create",
+      attachCanvas: true,
+      modelId: "model",
+      prompt: "pre-bake spatial 768x1024",
+      status: "completed",
+      progress: 100,
+      estimatedSeconds: 60,
+      createdAt: 1,
+      completedAt: 2,
+      errorMessage: "",
+      resultUrls: ["data:image/png;base64,PREBAKE"],
+      selectionBounds: bounds,
+      feather: 8,
+      maskMode: "selection",
+      lastPlacedLayerId: null,
+      currentSelectedUrl: null,
+      hasPendingPlacement: true,
+      isOpen: true,
+      eraseStencilLayerId: null,
+      registrationReference: refFrame,
+      registrationQuality: "precise",
+      registrationStatus: "pending",
+      registrationResult: null,
+      lastPlacementSettingsKey: null,
+    };
+
+    const updatePlacement = vi.fn();
+    await placeResultForTask(task, task.resultUrls[0], updatePlacement);
+
+    // Pre-bake returned a native 768x1024 3-channel compressed sRGB PNG override!
+    const returnedOverride = overrideBox.value;
+    expect(returnedOverride).toBeDefined();
+    expect(returnedOverride && returnedOverride.overrideExtension).toBe("png");
+    const bakedPng = returnedOverride!.overrideBytes!;
+    expect(bakedPng).toBeInstanceOf(Uint8Array);
+    expect(bakedPng.byteLength).toBeGreaterThan(1000);
+    expect(bakedPng.byteLength).toBeLessThan(srcW * srcH * 3);
+
+    const chunks = parsePngChunks(bakedPng);
+    expect(chunks.some((c) => c.type === "sRGB")).toBe(true);
+    const ihdr = chunks.find((c) => c.type === "IHDR")!;
+    const ihdrW =
+      ((ihdr.data[0] << 24) | (ihdr.data[1] << 16) | (ihdr.data[2] << 8) | ihdr.data[3]) >>> 0;
+    const ihdrH =
+      ((ihdr.data[4] << 24) | (ihdr.data[5] << 16) | (ihdr.data[6] << 8) | ihdr.data[7]) >>> 0;
+    expect(ihdrW).toBe(srcW);
+    expect(ihdrH).toBe(srcH);
+    expect(ihdr.data[9]).toBe(2); // 3-channel RGB
+    const idat = chunks.find((c) => c.type === "IDAT")!;
+    expect(idat.data[2] & 0x06).not.toBe(0x00); // compressed DEFLATE
+    const decodedBaked = decodePngToRgba(bakedPng);
+    expect(decodedBaked?.width).toBe(srcW);
+    expect(decodedBaked?.height).toBe(srcH);
+
+    // Zero PS full-res read / temp PNG / placedLayerReplaceContents!
+    expect(mocks.getPixels).not.toHaveBeenCalled();
+    expect(mocks.batchPlay).not.toHaveBeenCalled();
+    expect(mocks.tempFile.write).not.toHaveBeenCalled();
+    // Native PS global Curves / Channel Mixer Smart Filters still attached!
+    expect(mocks.applyPhotometricAdjustment).toHaveBeenCalledTimes(1);
+
+    const spatialDiag = getDiagnosticEntries().find(
+      (entry) => entry.cat === "color" && entry.event === "spatial",
+    );
+    expect(spatialDiag?.detail).toEqual(
+      expect.objectContaining({
+        applied: true,
+        preBaked: true,
+      }),
+    );
+    const timingDiag = getDiagnosticEntries().find(
+      (entry) => entry.cat === "align" && entry.event === "pipeline_timing",
+    );
+    expect(timingDiag?.detail).toEqual(
+      expect.objectContaining({
+        mode: "in_memory",
+        preBaked: true,
+        bakeMs: expect.any(Number),
+      }),
+    );
+  });
+
+  it("maps SourceToFieldAffine with zero drift under non-identity translation, anisotropic scale, and cover fit", () => {
+    const srcW = 160;
+    const srcH = 240;
+    const docBounds = { width: 1200, height: 1200 };
+    const targetRegion = {
+      left: 120,
+      top: 80,
+      right: 920,
+      bottom: 880,
+      width: 800,
+      height: 800,
+    };
+    const clampedBounds = {
+      left: 120,
+      top: 80,
+      width: 800,
+      height: 800,
+    };
+    const frameSize = { width: 200, height: 200 };
+    const globalTransform = {
+      a: 1.04,
+      b: 0,
+      c: 0,
+      d: 0.97,
+      tx: 6.5,
+      ty: -4.2,
+    };
+
+    const mapping = buildSourceToFieldAffine({
+      sourceSize: { width: srcW, height: srcH },
+      targetRegion,
+      clampedBounds,
+      fitMode: "cover",
+      frameSize,
+      globalTransform,
+    });
+
+    // Analytical check: for aligned-frame pixel (fx, fy), inverse-transform through
+    // globalTransform -> baseline -> source pixel center (cx, cy), then forward-map
+    // via SourceToFieldAffine and verify (u, v) equals ((fx + 0.5)/refW, (fy + 0.5)/refH).
+    // Cover fit scales 160x240 to 800x1200 centered on [120..920, 80..880] -> placed = [120..920, -120..1080].
+    const samplePoints = [
+      [30, 45],
+      [100, 100],
+      [165, 140],
+      [72, 158],
+    ] as const;
+    for (const [fx, fy] of samplePoints) {
+      const bx = (fx - globalTransform.tx) / globalTransform.a;
+      const by = (fy - globalTransform.ty) / globalTransform.d;
+      const uBase = (bx + 0.5) / frameSize.width;
+      const vBase = (by + 0.5) / frameSize.height;
+      const docX = clampedBounds.left + uBase * clampedBounds.width;
+      const docY = clampedBounds.top + vBase * clampedBounds.height;
+      const cx = ((docX - 120) / 800) * srcW;
+      const cy = ((docY - -120) / 1200) * srcH;
+
+      const uMapped = mapping.uAx * cx + mapping.uAy * cy + mapping.uB;
+      const vMapped = mapping.vAx * cx + mapping.vAy * cy + mapping.vB;
+      expect(uMapped).toBeCloseTo((fx + 0.5) / frameSize.width, 10);
+      expect(vMapped).toBeCloseTo((fy + 0.5) / frameSize.height, 10);
+
+      // Verify inverse Jacobian maps field displacement (du, dv) back to exact source delta (dsx, dsy).
+      const du = 0.015;
+      const dv = -0.01;
+      const dsx = mapping.invSxDu * du + mapping.invSxDv * dv;
+      const dsy = mapping.invSyDu * du + mapping.invSyDv * dv;
+      const uShifted = mapping.uAx * (cx - dsx) + mapping.uAy * (cy - dsy) + mapping.uB;
+      const vShifted = mapping.vAx * (cx - dsx) + mapping.vAy * (cy - dsy) + mapping.vB;
+      expect(uShifted).toBeCloseTo(uMapped - du, 10);
+      expect(vShifted).toBeCloseTo(vMapped - dv, 10);
+    }
+
+    // Pixel-level equivalence check: baking spatial + optical flow onto native source BEFORE
+    // cover-fit + global transform must match applying them AFTER cover-fit + global transform.
+    const smoothSrc = new Uint8Array(srcW * srcH * 4);
+    for (let y = 0; y < srcH; y += 1) {
+      for (let x = 0; x < srcW; x += 1) {
+        const off = (y * srcW + x) * 4;
+        smoothSrc[off] = clampByte(70 + (x / srcW) * 110);
+        smoothSrc[off + 1] = clampByte(75 + (y / srcH) * 100);
+        smoothSrc[off + 2] = clampByte(115 + 25 * Math.sin((x + y) * 0.04));
+        smoothSrc[off + 3] = 255;
+      }
+    }
+    const spatialDeltas = new Float32Array(6 * 6 * 3);
+    for (let gy = 0; gy < 6; gy += 1) {
+      for (let gx = 0; gx < 6; gx += 1) {
+        const idx = (gy * 6 + gx) * 3;
+        spatialDeltas[idx] = -10 + gx * 4;
+        spatialDeltas[idx + 1] = 8 - gy * 3;
+        spatialDeltas[idx + 2] = 6 - gx * 2 + gy * 2;
+      }
+    }
+    const spatialField: SpatialColorField = {
+      gridWidth: 6,
+      gridHeight: 6,
+      deltas: spatialDeltas,
+      accepted: true,
+      baselineRmse: 6,
+      rmse: 1.5,
+      baselineSeamRmse: 6,
+      seamRmse: 1.5,
+      maxAbsDelta: 12,
+      anchoredFraction: 0.9,
+      anchoredSides: 4,
+      validationSamples: 200,
+    };
+    const flowDisp = new Float32Array(6 * 6 * 2);
+    for (let i = 0; i < flowDisp.length; i += 2) {
+      flowDisp[i] = 2.0;
+      flowDisp[i + 1] = -1.5;
+    }
+    const flowField: DenseOpticalFlowField = {
+      gridWidth: 6,
+      gridHeight: 6,
+      frameWidth: frameSize.width,
+      frameHeight: frameSize.height,
+      displacements: flowDisp,
+      accepted: true,
+      acceptedAnchors: 40,
+      anchoredFraction: 0.9,
+      anchoredSides: 4,
+      maxDisplacement: 2.5,
+      minJacobianDet: 1.0,
+      scoreBefore: 0.9,
+      scoreAfter: 0.96,
+      heldOutErrorBefore: 1.5,
+      heldOutErrorAfter: 0.2,
+    };
+
+    // Path A: Pre-bake on native source -> cover-fit -> global transform.
+    const bakedNative = applyOpticalFlowAndSpatialHarmonizationMapped(
+      smoothSrc,
+      srcW,
+      srcH,
+      4,
+      mapping,
+      flowField,
+      spatialField,
+      null,
+    );
+    const bakedBaseline = renderSourceToReferenceFrame(
+      { width: srcW, height: srcH, rgba: bakedNative },
+      targetRegion,
+      docBounds,
+      frameSize,
+      "cover",
+    )!;
+    const pathA = warpFrameByGlobalTransform(bakedBaseline, globalTransform);
+
+    // Path B: Cover-fit -> global transform -> apply flow + spatial directly in aligned space.
+    const origBaseline = renderSourceToReferenceFrame(
+      { width: srcW, height: srcH, rgba: smoothSrc },
+      targetRegion,
+      docBounds,
+      frameSize,
+      "cover",
+    )!;
+    const alignedOrig = warpFrameByGlobalTransform(origBaseline, globalTransform);
+    const pathBData = applyOpticalFlowAndSpatialHarmonization(
+      alignedOrig.data,
+      frameSize.width,
+      frameSize.height,
+      4,
+      flowField,
+      spatialField,
+      null,
+    );
+
+    let maxAbsDiff = 0;
+    let sumAbsDiff = 0;
+    let count = 0;
+    for (let y = 24; y < frameSize.height - 24; y += 1) {
+      for (let x = 24; x < frameSize.width - 24; x += 1) {
+        const off = (y * frameSize.width + x) * 4;
+        for (let c = 0; c < 3; c += 1) {
+          const diff = Math.abs(pathA.data[off + c] - pathBData[off + c]);
+          if (diff > maxAbsDiff) maxAbsDiff = diff;
+          sumAbsDiff += diff;
+          count += 1;
+        }
+      }
+    }
+    expect(sumAbsDiff / count).toBeLessThan(0.8);
+    expect(maxAbsDiff).toBeLessThanOrEqual(2);
   });
 
   it("seamlessly falls back to the optimized Photoshop sampling path on CMYK documents", async () => {

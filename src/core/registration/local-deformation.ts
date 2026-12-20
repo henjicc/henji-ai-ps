@@ -62,6 +62,9 @@ const MIN_LOCAL_GAIN = 0.0005;
 const MIN_TEXTURE = 0.018;
 const MIN_GLOBAL_GAIN = 0.00075;
 const MIN_VALID_PATCH_FRACTION = 0.5;
+const LOCAL_DEFORMATION_ANALYSIS_MAX_EDGE = 512;
+const EARLY_EXIT_MEDIAN_DISPLACEMENT = 0.2;
+const EARLY_EXIT_MAX_DISPLACEMENT = 0.45;
 
 /** Cubic Bernstein basis polynomials for Photoshop's 4x4 customEnvelopeWarp. */
 export function bernstein3(t: number): [number, number, number, number] {
@@ -554,7 +557,7 @@ function searchLocalTranslation(
   radius: number,
   searchRadius: number,
 ): Omit<LocalDeformationPoint, "u" | "v"> {
-  const baseStride = radius >= 36 ? 2 : 1;
+  const baseStride = radius >= 24 ? 2 : 1;
   const zero = patchScore(
     reference,
     moving,
@@ -581,8 +584,8 @@ function searchLocalTranslation(
     };
   }
 
-  // Stage 1: Coarse 2px step scan with 2x pixel stride (stride=4 for 1024px frames).
-  const coarseStride = baseStride * 2;
+  // Stage 1: Coarse 2px step scan with larger pixel stride (3-4 for larger patches).
+  const coarseStride = radius >= 36 ? 4 : radius >= 24 ? 3 : 2;
   const evenRadius = searchRadius % 2 === 0 ? searchRadius : searchRadius - 1;
   let coarseDx = 0;
   let coarseDy = 0;
@@ -1425,6 +1428,180 @@ export function scaleLocalDeformation(
   };
 }
 
+function downsampleFrameForLocalDeformation(
+  source: RegistrationFrame,
+  targetW: number,
+  targetH: number,
+): RegistrationFrame {
+  const {
+    width: srcW,
+    height: srcH,
+    components: comp,
+    data: srcData,
+    validMask: srcMask,
+  } = source;
+  const outData = new Uint8Array(targetW * targetH * comp);
+  const outMask = srcMask ? new Uint8Array(targetW * targetH) : undefined;
+
+  if (srcW === targetW * 2 && srcH === targetH * 2) {
+    if (!srcMask && comp === 3) {
+      const rowStride = srcW * 3;
+      let dstOff = 0;
+      for (let y = 0; y < targetH; y++) {
+        let o0 = y * 2 * rowStride;
+        let o1 = o0 + rowStride;
+        for (let x = 0; x < targetW; x++) {
+          outData[dstOff] =
+            (srcData[o0] + srcData[o0 + 3] + srcData[o1] + srcData[o1 + 3] + 2) >> 2;
+          outData[dstOff + 1] =
+            (srcData[o0 + 1] + srcData[o0 + 4] + srcData[o1 + 1] + srcData[o1 + 4] + 2) >> 2;
+          outData[dstOff + 2] =
+            (srcData[o0 + 2] + srcData[o0 + 5] + srcData[o1 + 2] + srcData[o1 + 5] + 2) >> 2;
+          dstOff += 3;
+          o0 += 6;
+          o1 += 6;
+        }
+      }
+      return { width: targetW, height: targetH, components: comp, data: outData };
+    }
+    for (let y = 0; y < targetH; y++) {
+      const row0 = y * 2 * srcW;
+      const row1 = row0 + srcW;
+      const dstRow = y * targetW;
+      for (let x = 0; x < targetW; x++) {
+        const sx = x * 2;
+        const i00 = row0 + sx;
+        const i10 = i00 + 1;
+        const i01 = row1 + sx;
+        const i11 = i01 + 1;
+        const v00 = !srcMask || srcMask[i00] !== 0;
+        const v10 = !srcMask || srcMask[i10] !== 0;
+        const v01 = !srcMask || srcMask[i01] !== 0;
+        const v11 = !srcMask || srcMask[i11] !== 0;
+        const cnt = (v00 ? 1 : 0) + (v10 ? 1 : 0) + (v01 ? 1 : 0) + (v11 ? 1 : 0);
+        const dstIdx = dstRow + x;
+        if (cnt === 0) continue;
+        const dstOff = dstIdx * comp;
+        const o00 = i00 * comp;
+        const o10 = i10 * comp;
+        const o01 = i01 * comp;
+        const o11 = i11 * comp;
+        if (cnt === 4) {
+          for (let c = 0; c < comp; c++) {
+            outData[dstOff + c] =
+              (srcData[o00 + c] + srcData[o10 + c] + srcData[o01 + c] + srcData[o11 + c] + 2) >> 2;
+          }
+          if (outMask) outMask[dstIdx] = 255;
+        } else {
+          for (let c = 0; c < comp; c++) {
+            const sum =
+              (v00 ? srcData[o00 + c] : 0) +
+              (v10 ? srcData[o10 + c] : 0) +
+              (v01 ? srcData[o01 + c] : 0) +
+              (v11 ? srcData[o11 + c] : 0);
+            outData[dstOff + c] = Math.round(sum / cnt);
+          }
+          if (outMask && cnt >= 3) outMask[dstIdx] = 255;
+        }
+      }
+    }
+    return {
+      width: targetW,
+      height: targetH,
+      components: comp,
+      data: outData,
+      ...(outMask ? { validMask: outMask } : {}),
+    };
+  }
+
+  const invScaleX = srcW / targetW;
+  const invScaleY = srcH / targetH;
+  const maxSrcX = srcW - 1;
+  const maxSrcY = srcH - 1;
+  const x0Arr = new Int32Array(targetW);
+  const x1Arr = new Int32Array(targetW);
+  const fxArr = new Float32Array(targetW);
+  const maskXArr = outMask ? new Int32Array(targetW) : undefined;
+  for (let x = 0; x < targetW; x++) {
+    const sx = Math.max(0, Math.min(maxSrcX, (x + 0.5) * invScaleX - 0.5));
+    const x0 = Math.floor(sx);
+    x0Arr[x] = x0;
+    x1Arr[x] = x0 < maxSrcX ? x0 + 1 : maxSrcX;
+    fxArr[x] = sx - x0;
+    if (maskXArr) maskXArr[x] = Math.round(sx);
+  }
+  for (let y = 0; y < targetH; y++) {
+    const sy = Math.max(0, Math.min(maxSrcY, (y + 0.5) * invScaleY - 0.5));
+    const y0 = Math.floor(sy);
+    const y1 = y0 < maxSrcY ? y0 + 1 : maxSrcY;
+    const fy = sy - y0;
+    const invFy = 1 - fy;
+    const row0 = y0 * srcW;
+    const row1 = y1 * srcW;
+    const dstRow = y * targetW;
+    const maskRow = outMask ? Math.round(sy) * srcW : 0;
+    for (let x = 0; x < targetW; x++) {
+      const x0 = x0Arr[x];
+      const x1 = x1Arr[x];
+      const fx = fxArr[x];
+      const invFx = 1 - fx;
+      const w00 = invFx * invFy;
+      const w10 = fx * invFy;
+      const w01 = invFx * fy;
+      const w11 = fx * fy;
+      const o00 = (row0 + x0) * comp;
+      const o10 = (row0 + x1) * comp;
+      const o01 = (row1 + x0) * comp;
+      const o11 = (row1 + x1) * comp;
+      const dstIdx = dstRow + x;
+      const dstOff = dstIdx * comp;
+      if (comp === 3) {
+        outData[dstOff] =
+          (srcData[o00] * w00 +
+            srcData[o10] * w10 +
+            srcData[o01] * w01 +
+            srcData[o11] * w11 +
+            0.5) |
+          0;
+        outData[dstOff + 1] =
+          (srcData[o00 + 1] * w00 +
+            srcData[o10 + 1] * w10 +
+            srcData[o01 + 1] * w01 +
+            srcData[o11 + 1] * w11 +
+            0.5) |
+          0;
+        outData[dstOff + 2] =
+          (srcData[o00 + 2] * w00 +
+            srcData[o10 + 2] * w10 +
+            srcData[o01 + 2] * w01 +
+            srcData[o11 + 2] * w11 +
+            0.5) |
+          0;
+      } else {
+        for (let c = 0; c < comp; c++) {
+          outData[dstOff + c] =
+            (srcData[o00 + c] * w00 +
+              srcData[o10 + c] * w10 +
+              srcData[o01 + c] * w01 +
+              srcData[o11 + c] * w11 +
+              0.5) |
+            0;
+        }
+      }
+      if (outMask && srcMask && maskXArr) {
+        outMask[dstIdx] = srcMask[maskRow + maskXArr[x]];
+      }
+    }
+  }
+  return {
+    width: targetW,
+    height: targetH,
+    components: comp,
+    data: outData,
+    ...(outMask ? { validMask: outMask } : {}),
+  };
+}
+
 export function estimateLocalDeformation(
   reference: RegistrationFrame,
   moving: RegistrationFrame,
@@ -1433,17 +1610,66 @@ export function estimateLocalDeformation(
   if (reference.width !== moving.width || reference.height !== moving.height) {
     throw new Error("local deformation frames must have the same dimensions");
   }
-  let referenceImage: StructuralImage;
-  let movingImage: StructuralImage;
+  const origW = reference.width;
+  const origH = reference.height;
+  const maxEdge = Math.max(origW, origH);
+  const needsDownsample = maxEdge > LOCAL_DEFORMATION_ANALYSIS_MAX_EDGE;
+
+  const origMinEdge = Math.min(origW, origH);
+  const origPatchRadius = Math.max(
+    16,
+    Math.min(54, Math.round(origMinEdge / 12)),
+  );
+  const origSearchRadius = Math.max(
+    2,
+    Math.min(6, Math.round(origMinEdge / 180)),
+  );
+
+  let workRefImage: StructuralImage;
+  let workMovImage: StructuralImage;
+  let workW = origW;
+  let workH = origH;
+  let invScaleX = 1;
+  let invScaleY = 1;
+  let patchRadius = origPatchRadius;
+  let searchRadius = origSearchRadius;
+
   try {
-    referenceImage = resolveStructuralImage(
-      reference,
-      precomputed?.referenceStructural,
-    );
-    movingImage = resolveStructuralImage(
-      moving,
-      precomputed?.movingStructural,
-    );
+    if (needsDownsample) {
+      const scale = LOCAL_DEFORMATION_ANALYSIS_MAX_EDGE / maxEdge;
+      workW = Math.max(32, Math.round(origW * scale));
+      workH = Math.max(32, Math.round(origH * scale));
+      const scaleX = workW / origW;
+      const scaleY = workH / origH;
+      invScaleX = origW / workW;
+      invScaleY = origH / workH;
+      const avgScale = (scaleX + scaleY) * 0.5;
+      patchRadius = Math.max(
+        16,
+        Math.min(54, Math.round(origPatchRadius * avgScale)),
+      );
+      searchRadius = Math.max(
+        2,
+        Math.min(6, Math.ceil(origSearchRadius * avgScale)),
+      );
+      const workRef = downsampleFrameForLocalDeformation(
+        reference,
+        workW,
+        workH,
+      );
+      const workMov = downsampleFrameForLocalDeformation(moving, workW, workH);
+      workRefImage = buildStructuralImage(workRef);
+      workMovImage = buildStructuralImage(workMov);
+    } else {
+      workRefImage = resolveStructuralImage(
+        reference,
+        precomputed?.referenceStructural,
+      );
+      workMovImage = resolveStructuralImage(
+        moving,
+        precomputed?.movingStructural,
+      );
+    }
   } catch {
     return {
       success: false,
@@ -1464,42 +1690,38 @@ export function estimateLocalDeformation(
       reason: "insufficient valid registration pixels",
     };
   }
-  const minimumEdge = Math.min(reference.width, reference.height);
-  const patchRadius = Math.max(16, Math.min(54, Math.round(minimumEdge / 12)));
-  const searchRadius = Math.max(2, Math.min(6, Math.round(minimumEdge / 180)));
+
   // Keep border patches close to the selection seams while leaving room for search.
-  const marginX = Math.min(
-    patchRadius + searchRadius + 2,
-    reference.width * 0.14,
-  );
-  const marginY = Math.min(
-    patchRadius + searchRadius + 2,
-    reference.height * 0.14,
-  );
+  const marginX = Math.min(patchRadius + searchRadius + 2, workW * 0.14);
+  const marginY = Math.min(patchRadius + searchRadius + 2, workH * 0.14);
   const points: LocalDeformationPoint[] = [];
   for (let row = 0; row < GRID_ROWS; row++) {
     const vRatio = row / (GRID_ROWS - 1);
-    const centerY = Math.round(
-      marginY + vRatio * (reference.height - 1 - marginY * 2),
-    );
-    const trueV = centerY / Math.max(1, reference.height - 1);
+    const centerY = Math.round(marginY + vRatio * (workH - 1 - marginY * 2));
+    const origCenterY = (centerY + 0.5) * invScaleY - 0.5;
+    const trueV = Math.max(0, Math.min(1, origCenterY / Math.max(1, origH - 1)));
     for (let column = 0; column < GRID_COLUMNS; column++) {
       const uRatio = column / (GRID_COLUMNS - 1);
-      const centerX = Math.round(
-        marginX + uRatio * (reference.width - 1 - marginX * 2),
+      const centerX = Math.round(marginX + uRatio * (workW - 1 - marginX * 2));
+      const origCenterX = (centerX + 0.5) * invScaleX - 0.5;
+      const trueU = Math.max(
+        0,
+        Math.min(1, origCenterX / Math.max(1, origW - 1)),
       );
-      const trueU = centerX / Math.max(1, reference.width - 1);
+      const local = searchLocalTranslation(
+        workRefImage,
+        workMovImage,
+        centerX,
+        centerY,
+        patchRadius,
+        searchRadius,
+      );
       points.push({
+        ...local,
         u: trueU,
         v: trueV,
-        ...searchLocalTranslation(
-          referenceImage,
-          movingImage,
-          centerX,
-          centerY,
-          patchRadius,
-          searchRadius,
-        ),
+        dx: local.dx * invScaleX,
+        dy: local.dy * invScaleY,
       });
     }
   }
@@ -1521,9 +1743,8 @@ export function estimateLocalDeformation(
     }
   }
 
-  const removedGlobal = removeGlobalComponent(points);
-
-  const acceptedPoints = points.filter((point) => point.accepted).length;
+  const validAnchors = points.filter((point) => point.accepted);
+  const acceptedPoints = validAnchors.length;
   const acceptedRows = new Set<number>();
   const acceptedColumns = new Set<number>();
   points.forEach((point, index) => {
@@ -1533,6 +1754,93 @@ export function estimateLocalDeformation(
   });
   const coverage =
     (acceptedRows.size / GRID_ROWS) * (acceptedColumns.size / GRID_COLUMNS);
+
+  // Use full-res precomputed structural images for global scoring when available
+  // so scoreBefore matches outer warp-trial scores evaluated at full resolution.
+  const hasFullResPrecomputed =
+    needsDownsample &&
+    precomputed?.referenceStructural?.width === origW &&
+    precomputed?.referenceStructural?.height === origH &&
+    precomputed?.movingStructural?.width === origW &&
+    precomputed?.movingStructural?.height === origH;
+  const evalRefImage = hasFullResPrecomputed
+    ? precomputed.referenceStructural!
+    : workRefImage;
+  const evalMovImage = hasFullResPrecomputed
+    ? precomputed.movingStructural!
+    : workMovImage;
+
+  const anchorMagnitudes = validAnchors.map((point) =>
+    Math.hypot(point.dx, point.dy),
+  );
+  const medianAnchorDisp = median(anchorMagnitudes);
+  const maxAnchorDisp = anchorMagnitudes.length
+    ? Math.max(...anchorMagnitudes)
+    : 0;
+
+  let earlyReason: string | undefined;
+  if (acceptedPoints < MIN_ACCEPTED_POINTS) {
+    earlyReason = "insufficient reliable local anchors";
+  } else if (coverage < 0.5) {
+    earlyReason = "local anchors do not cover enough of the frame";
+  } else if (
+    medianAnchorDisp < EARLY_EXIT_MEDIAN_DISPLACEMENT &&
+    maxAnchorDisp < EARLY_EXIT_MAX_DISPLACEMENT
+  ) {
+    earlyReason = "local deformation is negligible";
+  }
+  if (earlyReason) {
+    const scoreBefore = globalScore(evalRefImage, evalMovImage);
+    return {
+      success: false,
+      columns: GRID_COLUMNS,
+      rows: GRID_ROWS,
+      points,
+      acceptedPoints,
+      coverage,
+      scoreBefore,
+      scoreAfter: scoreBefore,
+      scoreGain: 0,
+      maxDisplacement: maxAnchorDisp,
+      roughness: 0,
+      removedTranslationX: 0,
+      removedTranslationY: 0,
+      removedScaleX: 0,
+      removedScaleY: 0,
+      reason: earlyReason,
+    };
+  }
+
+  const removedGlobal = removeGlobalComponent(points);
+
+  // Skip 16x16 Bezier solve and warp scoring when only negligible local residual
+  // remains after stripping global translation and scale.
+  const postMagnitudes = validAnchors.map((point) =>
+    Math.hypot(point.dx, point.dy),
+  );
+  const medianPostDisp = median(postMagnitudes);
+  const maxPostDisp = postMagnitudes.length ? Math.max(...postMagnitudes) : 0;
+  if (medianPostDisp < 0.12 && maxPostDisp < 0.25) {
+    const scoreBefore = globalScore(evalRefImage, evalMovImage);
+    return {
+      success: false,
+      columns: GRID_COLUMNS,
+      rows: GRID_ROWS,
+      points,
+      acceptedPoints,
+      coverage,
+      scoreBefore,
+      scoreAfter: scoreBefore,
+      scoreGain: 0,
+      maxDisplacement: maxPostDisp,
+      roughness: 0,
+      removedTranslationX: removedGlobal.translationX,
+      removedTranslationY: removedGlobal.translationY,
+      removedScaleX: removedGlobal.scaleX,
+      removedScaleY: removedGlobal.scaleY,
+      reason: "local deformation is negligible",
+    };
+  }
 
   const bezierControls = fitBezierControls(points);
   const evaluatedPoints = bezierControls
@@ -1546,15 +1854,22 @@ export function estimateLocalDeformation(
       })
     : points;
 
-  const scoreBefore = globalScore(referenceImage, movingImage);
+  const scoreBefore = globalScore(evalRefImage, evalMovImage);
+  const evalBezierControls =
+    bezierControls && needsDownsample && !hasFullResPrecomputed
+      ? bezierControls.map((ctrl) => ({
+          dx: ctrl.dx / invScaleX,
+          dy: ctrl.dy / invScaleY,
+        }))
+      : bezierControls;
   const provisional = {
     columns: GRID_COLUMNS,
     rows: GRID_ROWS,
     points: evaluatedPoints,
-    ...(bezierControls ? { bezierControls } : {}),
+    ...(evalBezierControls ? { bezierControls: evalBezierControls } : {}),
   };
   const scoreAfter = bezierControls
-    ? globalScore(referenceImage, movingImage, provisional)
+    ? globalScore(evalRefImage, evalMovImage, provisional)
     : scoreBefore;
   const scoreGain = scoreAfter - scoreBefore;
 
@@ -1591,13 +1906,9 @@ export function estimateLocalDeformation(
   const roughness = median(neighborDifferences);
 
   let reason: string | undefined;
-  if (acceptedPoints < MIN_ACCEPTED_POINTS)
-    reason = "insufficient reliable local anchors";
-  else if (coverage < 0.5)
-    reason = "local anchors do not cover enough of the frame";
-  else if (!bezierControls) reason = "failed to fit Bezier warp surface";
+  if (!bezierControls) reason = "failed to fit Bezier warp surface";
   else if (maxDisplacement < 0.08) reason = "local deformation is negligible";
-  else if (roughness > searchRadius * 0.75)
+  else if (roughness > origSearchRadius * 0.75)
     reason = "local residual field is not smooth";
   else if (scoreGain < MIN_GLOBAL_GAIN)
     reason = "predicted local warp improvement is too small";

@@ -4,7 +4,7 @@ import {
   type PhotometricModel,
   type SpatialColorField,
 } from "../../core/registration";
-import { encodePng } from "../../infrastructure/comfyui/png-encoder";
+import { encodeCompressedPng } from "../../infrastructure/comfyui/png-encoder";
 import { assertBatchPlaySucceeded } from "../batch-play/result";
 import { action, app, formats, fs, imaging } from "../host";
 import {
@@ -21,6 +21,124 @@ function documentById(documentId: number) {
   return app.documents.find((document) => document.id === documentId) ?? null;
 }
 
+function readNumeric(value: unknown): number | null {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (
+    value &&
+    typeof value === "object" &&
+    "_value" in value &&
+    typeof (value as { _value?: unknown })._value === "number" &&
+    Number.isFinite((value as { _value: number })._value)
+  ) {
+    return (value as { _value: number })._value;
+  }
+  return null;
+}
+
+function parseTransformQuad(
+  raw: unknown,
+): [number, number, number, number, number, number, number, number] | null {
+  if (!Array.isArray(raw) || raw.length < 8) return null;
+  const nums: number[] = [];
+  for (let i = 0; i < 8; i += 1) {
+    const val = readNumeric(raw[i]);
+    if (val === null) return null;
+    nums.push(val);
+  }
+  return nums as [
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+  ];
+}
+
+async function querySmartObjectQuadAndSize(
+  documentId: number,
+  layerId: number,
+): Promise<{
+  nativeWidth: number | null;
+  nativeHeight: number | null;
+  curW: number | null;
+  curH: number | null;
+} | null> {
+  if (typeof action?.batchPlay !== "function") return null;
+  try {
+    const infoRes = await action.batchPlay(
+      [
+        {
+          _obj: "get",
+          _target: [
+            { _property: "smartObjectMore" },
+            { _ref: "layer", _id: layerId },
+            { _ref: "document", _id: documentId },
+          ],
+          _options: { dialogOptions: "dontDisplay" },
+        },
+      ],
+      { synchronousExecution: true },
+    );
+    const smartObj = (
+      infoRes?.[0] as { smartObjectMore?: Record<string, unknown> } | undefined
+    )?.smartObjectMore;
+    if (!smartObj) return null;
+    const sizeObj = smartObj.size as
+      | { width?: unknown; height?: unknown }
+      | undefined;
+    const nativeWidth = readNumeric(sizeObj?.width);
+    const nativeHeight = readNumeric(sizeObj?.height);
+    const quad =
+      parseTransformQuad(smartObj.transform) ??
+      parseTransformQuad(smartObj.nonAffineTransform);
+    let curW: number | null = null;
+    let curH: number | null = null;
+    if (quad) {
+      const xs = [quad[0], quad[2], quad[4], quad[6]];
+      const ys = [quad[1], quad[3], quad[5], quad[7]];
+      const w = Math.max(...xs) - Math.min(...xs);
+      const h = Math.max(...ys) - Math.min(...ys);
+      if (Number.isFinite(w) && w > 0 && Number.isFinite(h) && h > 0) {
+        curW = w;
+        curH = h;
+      }
+    }
+    if (
+      (nativeWidth === null || nativeWidth <= 0) &&
+      (nativeHeight === null || nativeHeight <= 0)
+    ) {
+      return null;
+    }
+    return { nativeWidth, nativeHeight, curW, curH };
+  } catch {
+    return null;
+  }
+}
+
+function stripOpaqueAlpha(
+  pixels: Uint8Array,
+  channels: 3 | 4,
+): { data: Uint8Array; channels: 3 | 4 } {
+  if (channels === 3) {
+    return { data: pixels, channels: 3 };
+  }
+  for (let i = 3; i < pixels.byteLength; i += 4) {
+    if (pixels[i] !== 255) {
+      return { data: pixels, channels: 4 };
+    }
+  }
+  const rgb = new Uint8Array((pixels.byteLength >>> 2) * 3);
+  for (let src = 0, dst = 0; src < pixels.byteLength; src += 4, dst += 3) {
+    rgb[dst] = pixels[src];
+    rgb[dst + 1] = pixels[src + 1];
+    rgb[dst + 2] = pixels[src + 2];
+  }
+  return { data: rgb, channels: 3 };
+}
+
 export interface ApplyOpticalFlowAndSpatialOptions {
   documentId: number;
   layerId: number;
@@ -34,10 +152,12 @@ export interface ApplyOpticalFlowAndSpatialOptions {
 }
 
 /**
- * Single-pass full-resolution Smart Object pixel update applying accepted
- * Layer 4 dense optical flow and/or Stage 3a spatial harmonization in one read,
- * one fused pixel operator, one uncompressed lossless sRGB PNG encode, and one
- * `placedLayerReplaceContents` + `placedLayerResetTransforms` + 1:1 realignment.
+ * Single-pass Smart Object pixel update applying accepted Layer 4 dense optical
+ * flow and/or Stage 3a spatial harmonization in one read (clamped to the Smart
+ * Object's native visible resolution so upscaled layers never bloat PSD size),
+ * one fused pixel operator, one fast level-1 lossless sRGB PNG encode (3-channel
+ * RGB when fully opaque), and one `placedLayerReplaceContents` +
+ * `placedLayerResetTransforms` + 1:1 realignment.
  */
 export async function applyOpticalFlowAndSpatialHarmonizationToSmartObject(
   options: ApplyOpticalFlowAndSpatialOptions,
@@ -74,20 +194,54 @@ export async function applyOpticalFlowAndSpatialHarmonizationToSmartObject(
   const bottom = Math.max(top, Math.min(doc.height, Math.ceil(bounds.bottom)));
   const width = right - left;
   const height = bottom - top;
+  if (width <= 0 || height <= 0) {
+    return false;
+  }
+
+  // Clamp read resolution to the Smart Object's native pixel density within
+  // clampedBounds so a 768x1024 generation scaled onto a 3000x4000 selection
+  // stays ~1MB instead of inflating 15x into a 45MB embedded PNG.
+  const soMetrics = await querySmartObjectQuadAndSize(doc.id, layerId);
+  let readWidth = width;
+  let readHeight = height;
   if (
-    width <= 0 ||
-    height <= 0 ||
-    width * height > MAX_SMART_OBJECT_UPDATE_PIXELS
+    soMetrics &&
+    soMetrics.nativeWidth !== null &&
+    soMetrics.nativeWidth > 0 &&
+    soMetrics.nativeHeight !== null &&
+    soMetrics.nativeHeight > 0
   ) {
+    const visibleRatioX =
+      soMetrics.curW !== null && soMetrics.curW > 0
+        ? width / soMetrics.curW
+        : 1;
+    const visibleRatioY =
+      soMetrics.curH !== null && soMetrics.curH > 0
+        ? height / soMetrics.curH
+        : 1;
+    readWidth = Math.max(
+      1,
+      Math.min(width, Math.ceil(soMetrics.nativeWidth * visibleRatioX)),
+    );
+    readHeight = Math.max(
+      1,
+      Math.min(height, Math.ceil(soMetrics.nativeHeight * visibleRatioY)),
+    );
+  }
+  if (readWidth * readHeight > MAX_SMART_OBJECT_UPDATE_PIXELS) {
     return false;
   }
 
   const clampedBounds = { left, top, right, bottom, width, height };
+  const readTargetSize =
+    readWidth < width || readHeight < height
+      ? { width: readWidth, height: readHeight }
+      : undefined;
   const pixelRead = await readLayerPixelsResilient(
     doc.id,
     layerId,
     clampedBounds,
-    undefined,
+    readTargetSize,
     { applyAlpha: false, executionContext },
   );
   if (!pixelRead) return false;
@@ -95,22 +249,29 @@ export async function applyOpticalFlowAndSpatialHarmonizationToSmartObject(
   const restored = restorePixelsToTransparentCanvas(
     pixelRead,
     clampedBounds,
-    width,
-    height,
+    readWidth,
+    readHeight,
   );
+  const compact = stripOpaqueAlpha(restored.data, restored.channels);
   const processed = applyOpticalFlowAndSpatialHarmonization(
-    restored.data,
-    width,
-    height,
-    restored.channels,
+    compact.data,
+    readWidth,
+    readHeight,
+    compact.channels,
     hasFlow ? opticalFlow : null,
     hasSpatial ? spatialField : null,
     hasSpatial ? globalModel : null,
   );
 
-  // Uncompressed stored-DEFLATE PNG with sRGB chunk is bit-exact lossless and
-  // avoids 0.4–1.5s of pure-JS zlib compression on a short-lived local temp file.
-  const pngBytes = encodePng(processed, width, height, restored.channels);
+  // Level-1 Sub-filtered lossless sRGB PNG compresses ~10-30x smaller than raw
+  // stored DEFLATE in ~25-40ms, preventing multi-tens-of-MB Smart Object bloat.
+  const pngBytes = encodeCompressedPng(
+    processed,
+    readWidth,
+    readHeight,
+    compact.channels,
+    1,
+  );
 
   const prefix =
     tempFilePrefix ??

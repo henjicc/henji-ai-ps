@@ -7,6 +7,8 @@ import {
 import {
   applyCompiledPhotometric,
   compilePhotometricTransform,
+  oklabDiffFromRgbInto,
+  rgbToOklabInto,
 } from "./photometric-curves";
 import { quickselect } from "./quickselect";
 
@@ -15,6 +17,9 @@ export interface SpatialColorField {
   gridHeight: number;
   /** Row-major [dr, dg, db] per grid cell in post-global RGB space (0..255). */
   deltas: Float32Array;
+  /** Optional per-cell mean reference luminance (0..255) for edge-aware
+   * joint bilateral upsampling so bright-sky deltas never bleed across skylines. */
+  cellLuma?: Float32Array;
   accepted: boolean;
   rejectionReason?: string;
   baselineRmse: number;
@@ -32,6 +37,8 @@ interface SpatialSample {
   y: number;
   nx: number;
   ny: number;
+  ref: [number, number, number];
+  refLuma: number;
   delta: [number, number, number];
   flatWeight: number;
   isSeam: boolean;
@@ -39,13 +46,52 @@ interface SpatialSample {
   excluded: boolean;
 }
 
-const MAX_SPATIAL_SAMPLES = 48_000;
+const MAX_SPATIAL_SAMPLES = 12_000;
 const MIN_SPATIAL_VALIDATION_SAMPLES = 96;
 const MAX_SPATIAL_DELTA = 22;
 const MAX_PRECOMP_STEP = 24;
 const MIN_PEAK_DELTA = 1.5;
 const MIN_ANCHORED_FRACTION = 0.25;
 const MIN_ANCHORED_SIDES = 2;
+const SPATIAL_BILATERAL_LUMA_SIGMA = 45;
+export const SPATIAL_BILATERAL_INV_SIGMA_SQ =
+  1 / (SPATIAL_BILATERAL_LUMA_SIGMA * SPATIAL_BILATERAL_LUMA_SIGMA);
+const SHADOW_LUMA_MAX = 85;
+const MIN_SHADOW_VALIDATION_SAMPLES = 32;
+const MAX_SHADOW_RMSE_REGRESSION = 0.15;
+const MAX_SHADOW_CHROMA_BIAS_REGRESSION = 0.45;
+
+export const SPATIAL_DARK_ATTEN_OFFSET = 12;
+export const SPATIAL_DARK_ATTEN_INV_SPAN = 1 / 68;
+export const SPATIAL_DARK_ATTEN_MIN = 0.15;
+export const SPATIAL_CHROMA_MIN_LIMIT = 1.5;
+export const SPATIAL_CHROMA_LUMA_SCALE = 0.08;
+
+const SHELL_GAPS = [132, 57, 23, 10, 4, 1] as const;
+
+/** Zero-allocation in-place Shell sort keeping parallel (value, weight) arrays paired. */
+function sortValueWeightPairsInPlace(
+  values: Float32Array,
+  weights: Float32Array,
+  length: number,
+): void {
+  for (let g = 0; g < SHELL_GAPS.length; g++) {
+    const gap = SHELL_GAPS[g];
+    if (gap >= length) continue;
+    for (let i = gap; i < length; i++) {
+      const v = values[i];
+      const w = weights[i];
+      let j = i;
+      while (j >= gap && values[j - gap] > v) {
+        values[j] = values[j - gap];
+        weights[j] = weights[j - gap];
+        j -= gap;
+      }
+      values[j] = v;
+      weights[j] = w;
+    }
+  }
+}
 
 function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
@@ -238,7 +284,17 @@ function excludeEditedSpatialSamples(
     const d0 = s.delta[0] - (p00 * u + p01 * v + p02);
     const d1 = s.delta[1] - (p10 * u + p11 * v + p12);
     const d2 = s.delta[2] - (p20 * u + p21 * v + p22);
-    const err = Math.sqrt((d0 * d0 + d1 * d1 + d2 * d2) * inv3);
+    const planeErr = Math.sqrt((d0 * d0 + d1 * d1 + d2 * d2) * inv3);
+    // Unchanged regions with tiny raw residuals (e.g. unbiased dark buildings below
+    // a color-shifted bright sky) must not be misclassified as edited holes just
+    // because they deviate from the sky-dominated linear lighting plane.
+    const rawErr = Math.sqrt(
+      (s.delta[0] * s.delta[0] +
+        s.delta[1] * s.delta[1] +
+        s.delta[2] * s.delta[2]) *
+        inv3,
+    );
+    const err = planeErr < rawErr ? planeErr : rawErr;
     planeErrors[i] = err;
     scratchErrors[i] = err;
   }
@@ -297,12 +353,14 @@ function excludeEditedSpatialSamples(
   }
 }
 
-/** Bilinearly sample [dr, dg, db] from a solved coarse SpatialColorField at
+/** Bilinearly (or joint-bilaterally when `pixelLuma` and `field.cellLuma` are
+ * provided) sample [dr, dg, db] from a solved coarse SpatialColorField at
  * normalized coordinates (nx, ny) in [0, 1]. */
 export function sampleSpatialDelta(
-  field: Pick<SpatialColorField, "gridWidth" | "gridHeight" | "deltas">,
+  field: Pick<SpatialColorField, "gridWidth" | "gridHeight" | "deltas" | "cellLuma">,
   nx: number,
   ny: number,
+  pixelLuma?: number,
 ): [number, number, number] {
   const gx = clamp(nx * field.gridWidth - 0.5, 0, field.gridWidth - 1);
   const gy = clamp(ny * field.gridHeight - 0.5, 0, field.gridHeight - 1);
@@ -312,16 +370,50 @@ export function sampleSpatialDelta(
   const y1 = Math.min(field.gridHeight - 1, y0 + 1);
   const fx = gx - x0;
   const fy = gy - y0;
-  const i00 = (y0 * field.gridWidth + x0) * 3;
-  const i10 = (y0 * field.gridWidth + x1) * 3;
-  const i01 = (y1 * field.gridWidth + x0) * 3;
-  const i11 = (y1 * field.gridWidth + x1) * 3;
+  const invFx = 1 - fx;
+  const invFy = 1 - fy;
+  const c00 = y0 * field.gridWidth + x0;
+  const c10 = y0 * field.gridWidth + x1;
+  const c01 = y1 * field.gridWidth + x0;
+  const c11 = y1 * field.gridWidth + x1;
+  const i00 = c00 * 3;
+  const i10 = c10 * 3;
+  const i01 = c01 * 3;
+  const i11 = c11 * 3;
   const d = field.deltas;
+  const cl = field.cellLuma;
+  if (pixelLuma !== undefined && cl) {
+    const d00 = pixelLuma - cl[c00];
+    const t00 = d00 * d00 * SPATIAL_BILATERAL_INV_SIGMA_SQ;
+    const w00 = (invFx * invFy) / (1 + t00 * (1 + t00));
+
+    const d10 = pixelLuma - cl[c10];
+    const t10 = d10 * d10 * SPATIAL_BILATERAL_INV_SIGMA_SQ;
+    const w10 = (fx * invFy) / (1 + t10 * (1 + t10));
+
+    const d01 = pixelLuma - cl[c01];
+    const t01 = d01 * d01 * SPATIAL_BILATERAL_INV_SIGMA_SQ;
+    const w01 = (invFx * fy) / (1 + t01 * (1 + t01));
+
+    const d11 = pixelLuma - cl[c11];
+    const t11 = d11 * d11 * SPATIAL_BILATERAL_INV_SIGMA_SQ;
+    const w11 = (fx * fy) / (1 + t11 * (1 + t11));
+
+    const wSum = w00 + w10 + w01 + w11;
+    if (wSum > 1e-8) {
+      const invW = 1 / wSum;
+      return [
+        (d[i00] * w00 + d[i10] * w10 + d[i01] * w01 + d[i11] * w11) * invW,
+        (d[i00 + 1] * w00 + d[i10 + 1] * w10 + d[i01 + 1] * w01 + d[i11 + 1] * w11) * invW,
+        (d[i00 + 2] * w00 + d[i10 + 2] * w10 + d[i01 + 2] * w01 + d[i11 + 2] * w11) * invW,
+      ];
+    }
+  }
   const out: [number, number, number] = [0, 0, 0];
   for (let c = 0; c < 3; c++) {
-    const top = d[i00 + c] * (1 - fx) + d[i10 + c] * fx;
-    const bot = d[i01 + c] * (1 - fx) + d[i11 + c] * fx;
-    out[c] = top * (1 - fy) + bot * fy;
+    const top = d[i00 + c] * invFx + d[i10 + c] * fx;
+    const bot = d[i01 + c] * invFx + d[i11 + c] * fx;
+    out[c] = top * invFy + bot * fy;
   }
   return out;
 }
@@ -405,11 +497,14 @@ export function fitSpatialColorField(
       const gridX = Math.floor(x / step);
       const gridY = Math.floor(y / step);
       const hash = (gridX * 73856093) ^ (gridY * 19349663);
+      const refLuma = r0 * 0.299 + r1 * 0.587 + r2 * 0.114;
       samples.push({
         x,
         y,
         nx,
         ny,
+        ref: [r0, r1, r2],
+        refLuma,
         delta: [r0 - gOut[0], r1 - gOut[1], r2 - gOut[2]],
         flatWeight,
         isSeam: normEdgeDist < 0.2,
@@ -434,44 +529,228 @@ export function fitSpatialColorField(
     24,
   );
   const cellCount = gridWidth * gridHeight;
-  const buckets: Array<Array<{ d: [number, number, number]; w: number }>> =
-    Array.from({ length: cellCount }, () => []);
-
-  for (const s of samples) {
+  const cellCounts = new Int32Array(cellCount);
+  let trainCount = 0;
+  for (let i = 0; i < samples.length; i++) {
+    const s = samples[i];
     if (s.validation || s.excluded) continue;
     const cx = Math.min(gridWidth - 1, Math.floor(s.nx * gridWidth));
     const cy = Math.min(gridHeight - 1, Math.floor(s.ny * gridHeight));
-    buckets[cy * gridWidth + cx].push({ d: s.delta, w: s.flatWeight });
+    cellCounts[cy * gridWidth + cx]++;
+    trainCount++;
+  }
+
+  const cellOffsets = new Int32Array(cellCount + 1);
+  let maxCellLen = 0;
+  for (let i = 0; i < cellCount; i++) {
+    const c = cellCounts[i];
+    if (c > maxCellLen) maxCellLen = c;
+    cellOffsets[i + 1] = cellOffsets[i] + c;
+  }
+
+  const bucketD0 = new Float32Array(trainCount);
+  const bucketD1 = new Float32Array(trainCount);
+  const bucketD2 = new Float32Array(trainCount);
+  const bucketW = new Float32Array(trainCount);
+  const bucketLuma = new Float32Array(trainCount);
+  const cursor = new Int32Array(cellOffsets.subarray(0, cellCount));
+
+  for (let i = 0; i < samples.length; i++) {
+    const s = samples[i];
+    if (s.validation || s.excluded) continue;
+    const cx = Math.min(gridWidth - 1, Math.floor(s.nx * gridWidth));
+    const cy = Math.min(gridHeight - 1, Math.floor(s.ny * gridHeight));
+    const pos = cursor[cy * gridWidth + cx]++;
+    bucketD0[pos] = s.delta[0];
+    bucketD1[pos] = s.delta[1];
+    bucketD2[pos] = s.delta[2];
+    bucketW[pos] = s.flatWeight;
+    bucketLuma[pos] = s.refLuma;
   }
 
   const target = new Float32Array(cellCount * 3);
   const cellWeight = new Float32Array(cellCount);
+  const cellLuma = new Float32Array(cellCount);
+  const hasLuma = new Uint8Array(cellCount);
+  const sortV = new Float32Array(Math.max(1, maxCellLen));
+  const sortW = new Float32Array(Math.max(1, maxCellLen));
   let anchoredCells = 0;
+  let anchoredLumaSum = 0;
 
   for (let cy = 0; cy < gridHeight; cy++) {
     for (let cx = 0; cx < gridWidth; cx++) {
       const idx = cy * gridWidth + cx;
-      const list = buckets[idx];
-      if (list.length < 3) continue;
+      const startOff = cellOffsets[idx];
+      const len = cellCounts[idx];
+      if (len < 3) continue;
       anchoredCells++;
       const isBorderRing =
         cx < 2 || cx >= gridWidth - 2 || cy < 2 || cy >= gridHeight - 2;
       const borderScale = isBorderRing ? 2.0 : 1.0;
-      const densityScale = Math.min(1, list.length / 8);
+      const densityScale = Math.min(1, len / 8);
       cellWeight[idx] = borderScale * densityScale;
 
+      // Filter cross-edge cells (e.g. a cell straddling a skyline between bright sky
+      // and dark buildings) to their majority luminance mode so one side never contaminates the other.
+      for (let k = 0; k < len; k++) {
+        sortV[k] = bucketLuma[startOff + k];
+        sortW[k] = 1;
+      }
+      sortValueWeightPairsInPlace(sortV, sortW, len);
+      const medianLuma = sortV[len >> 1];
+      let keepCount = 0;
+      for (let k = 0; k < len; k++) {
+        if (Math.abs(bucketLuma[startOff + k] - medianLuma) <= SPATIAL_BILATERAL_LUMA_SIGMA) {
+          keepCount++;
+        }
+      }
+      const useFiltered = keepCount >= 3;
+      const effLen = useFiltered ? keepCount : len;
+
+      let lumaWSum = 0;
+      let lumaValSum = 0;
+      let lumaRawSum = 0;
+      for (let k = 0; k < len; k++) {
+        const p = startOff + k;
+        const lum = bucketLuma[p];
+        if (useFiltered && Math.abs(lum - medianLuma) > SPATIAL_BILATERAL_LUMA_SIGMA) {
+          continue;
+        }
+        const w = bucketW[p];
+        lumaWSum += w;
+        lumaValSum += lum * w;
+        lumaRawSum += lum;
+      }
+      const meanLuma = lumaWSum > 1e-6 ? lumaValSum / lumaWSum : lumaRawSum / effLen;
+      cellLuma[idx] = meanLuma;
+      hasLuma[idx] = 1;
+      anchoredLumaSum += meanLuma;
+
+      const trim = effLen >= 7 ? Math.floor(effLen * 0.15) : 0;
+      const endTrim = effLen - trim;
       for (let c = 0; c < 3; c++) {
-        const sorted = list
-          .map((item) => ({ v: item.d[c], w: item.w }))
-          .sort((a, b) => a.v - b.v);
-        const trim = sorted.length >= 7 ? Math.floor(sorted.length * 0.15) : 0;
+        const srcCh = c === 0 ? bucketD0 : c === 1 ? bucketD1 : bucketD2;
+        let outK = 0;
+        for (let k = 0; k < len; k++) {
+          const p = startOff + k;
+          if (
+            useFiltered &&
+            Math.abs(bucketLuma[p] - medianLuma) > SPATIAL_BILATERAL_LUMA_SIGMA
+          ) {
+            continue;
+          }
+          sortV[outK] = srcCh[p];
+          sortW[outK] = bucketW[p];
+          outK++;
+        }
+        sortValueWeightPairsInPlace(sortV, sortW, effLen);
         let wSum = 0;
         let vSum = 0;
-        for (let k = trim; k < sorted.length - trim; k++) {
-          wSum += sorted[k].w;
-          vSum += sorted[k].v * sorted[k].w;
+        for (let k = trim; k < endTrim; k++) {
+          const w = sortW[k];
+          wSum += w;
+          vSum += sortV[k] * w;
         }
         target[idx * 3 + c] = wSum > 1e-6 ? vSum / wSum : 0;
+      }
+    }
+  }
+
+  // Initialize unanchored hole cells' luminance from observed neighbors so
+  // bilateral diffusion weights stay well-defined across edited holes.
+  const fallbackLuma = anchoredCells > 0 ? anchoredLumaSum / anchoredCells : 128;
+  const filledLuma = new Uint8Array(hasLuma);
+  const nextLuma = new Float32Array(cellLuma);
+  const nextFilled = new Uint8Array(filledLuma);
+  const maxPropagate = gridWidth + gridHeight;
+  for (let stepIter = 0; stepIter < maxPropagate; stepIter++) {
+    let anyUnfilled = false;
+    let anyUpdated = false;
+    for (let cy = 0; cy < gridHeight; cy++) {
+      for (let cx = 0; cx < gridWidth; cx++) {
+        const idx = cy * gridWidth + cx;
+        if (filledLuma[idx]) continue;
+        anyUnfilled = true;
+        let sum = 0;
+        let cnt = 0;
+        if (cx > 0 && filledLuma[idx - 1]) {
+          sum += cellLuma[idx - 1];
+          cnt++;
+        }
+        if (cx + 1 < gridWidth && filledLuma[idx + 1]) {
+          sum += cellLuma[idx + 1];
+          cnt++;
+        }
+        if (cy > 0 && filledLuma[idx - gridWidth]) {
+          sum += cellLuma[idx - gridWidth];
+          cnt++;
+        }
+        if (cy + 1 < gridHeight && filledLuma[idx + gridWidth]) {
+          sum += cellLuma[idx + gridWidth];
+          cnt++;
+        }
+        if (cnt > 0) {
+          nextLuma[idx] = sum / cnt;
+          nextFilled[idx] = 1;
+          anyUpdated = true;
+        }
+      }
+    }
+    if (!anyUnfilled || !anyUpdated) break;
+    cellLuma.set(nextLuma);
+    filledLuma.set(nextFilled);
+  }
+  for (let i = 0; i < cellCount; i++) {
+    if (!filledLuma[i]) cellLuma[i] = fallbackLuma;
+  }
+  // Smooth hole cell luminance lightly while keeping observed cells fixed.
+  for (let smoothIter = 0; smoothIter < 2; smoothIter++) {
+    nextLuma.set(cellLuma);
+    for (let cy = 0; cy < gridHeight; cy++) {
+      for (let cx = 0; cx < gridWidth; cx++) {
+        const idx = cy * gridWidth + cx;
+        if (hasLuma[idx]) continue;
+        let sum = 0;
+        let cnt = 0;
+        if (cx > 0) {
+          sum += cellLuma[idx - 1];
+          cnt++;
+        }
+        if (cx + 1 < gridWidth) {
+          sum += cellLuma[idx + 1];
+          cnt++;
+        }
+        if (cy > 0) {
+          sum += cellLuma[idx - gridWidth];
+          cnt++;
+        }
+        if (cy + 1 < gridHeight) {
+          sum += cellLuma[idx + gridWidth];
+          cnt++;
+        }
+        if (cnt > 0) nextLuma[idx] = sum / cnt;
+      }
+    }
+    cellLuma.set(nextLuma);
+  }
+
+  // Precompute luminance-aware bilateral diffusion edge weights so bright-sky
+  // residuals cannot bleed across skylines into dark architectural shadows.
+  const invSigmaSq = 1 / (SPATIAL_BILATERAL_LUMA_SIGMA * SPATIAL_BILATERAL_LUMA_SIGMA);
+  const edgeH = new Float32Array(cellCount);
+  const edgeV = new Float32Array(cellCount);
+  for (let cy = 0; cy < gridHeight; cy++) {
+    const rowOff = cy * gridWidth;
+    for (let cx = 0; cx < gridWidth; cx++) {
+      const idx = rowOff + cx;
+      const lum = cellLuma[idx];
+      if (cx + 1 < gridWidth) {
+        const diff = lum - cellLuma[idx + 1];
+        edgeH[idx] = Math.exp(-(diff * diff) * invSigmaSq);
+      }
+      if (cy + 1 < gridHeight) {
+        const diff = lum - cellLuma[idx + gridWidth];
+        edgeV[idx] = Math.exp(-(diff * diff) * invSigmaSq);
       }
     }
   }
@@ -502,7 +781,8 @@ export function fitSpatialColorField(
     (side) => sideRatio(side) >= 0.25,
   ).length;
 
-  // Solve screened harmonic PDE: min sum W_p (S_p - T_p)^2 + lap sum (S_p - S_q)^2 + zero sum S_p^2
+  // Solve bilateral-weighted screened harmonic PDE:
+  // min sum W_p (S_p - T_p)^2 + lap sum w_pq (S_p - S_q)^2 + zero sum S_p^2
   const deltas = new Float32Array(target);
   const lambdaLap = 1.8;
   const lambdaZero = 0.025;
@@ -513,39 +793,43 @@ export function fitSpatialColorField(
       for (let cx = 0; cx < gridWidth; cx++) {
         const idx = cy * gridWidth + cx;
         const w = cellWeight[idx];
-        let neighbors = 0;
+        let neighborWeightSum = 0;
         let sum0 = 0;
         let sum1 = 0;
         let sum2 = 0;
         if (cx > 0) {
+          const ew = edgeH[idx - 1];
           const n = (idx - 1) * 3;
-          sum0 += deltas[n];
-          sum1 += deltas[n + 1];
-          sum2 += deltas[n + 2];
-          neighbors++;
+          sum0 += deltas[n] * ew;
+          sum1 += deltas[n + 1] * ew;
+          sum2 += deltas[n + 2] * ew;
+          neighborWeightSum += ew;
         }
         if (cx + 1 < gridWidth) {
+          const ew = edgeH[idx];
           const n = (idx + 1) * 3;
-          sum0 += deltas[n];
-          sum1 += deltas[n + 1];
-          sum2 += deltas[n + 2];
-          neighbors++;
+          sum0 += deltas[n] * ew;
+          sum1 += deltas[n + 1] * ew;
+          sum2 += deltas[n + 2] * ew;
+          neighborWeightSum += ew;
         }
         if (cy > 0) {
+          const ew = edgeV[idx - gridWidth];
           const n = (idx - gridWidth) * 3;
-          sum0 += deltas[n];
-          sum1 += deltas[n + 1];
-          sum2 += deltas[n + 2];
-          neighbors++;
+          sum0 += deltas[n] * ew;
+          sum1 += deltas[n + 1] * ew;
+          sum2 += deltas[n + 2] * ew;
+          neighborWeightSum += ew;
         }
         if (cy + 1 < gridHeight) {
+          const ew = edgeV[idx];
           const n = (idx + gridWidth) * 3;
-          sum0 += deltas[n];
-          sum1 += deltas[n + 1];
-          sum2 += deltas[n + 2];
-          neighbors++;
+          sum0 += deltas[n] * ew;
+          sum1 += deltas[n + 1] * ew;
+          sum2 += deltas[n + 2] * ew;
+          neighborWeightSum += ew;
         }
-        const denom = w + lambdaLap * neighbors + lambdaZero;
+        const denom = w + lambdaLap * neighborWeightSum + lambdaZero;
         const o = idx * 3;
         const gs0 = (w * target[o] + lambdaLap * sum0) / denom;
         const gs1 = (w * target[o + 1] + lambdaLap * sum1) / denom;
@@ -575,25 +859,55 @@ export function fitSpatialColorField(
     if (a > maxAbsDelta) maxAbsDelta = a;
   }
 
-  const fieldStub = { gridWidth, gridHeight, deltas };
+  const fieldStub = { gridWidth, gridHeight, deltas, cellLuma };
   let baseSq = 0;
   let afterSq = 0;
   let baseSeamSq = 0;
   let afterSeamSq = 0;
   let valCount = 0;
   let seamCount = 0;
+  let baseShadowSq = 0;
+  let afterShadowSq = 0;
+  let baseShadowSumDa = 0;
+  let baseShadowSumDb = 0;
+  let afterShadowSumDa = 0;
+  let afterShadowSumDb = 0;
+  let shadowValCount = 0;
+  const refLabTmp = new Float64Array(3);
+  const diffLabTmp = new Float64Array(3);
 
   for (const s of samples) {
     if (!s.validation || s.excluded) continue;
-    const pred = sampleSpatialDelta(fieldStub, s.nx, s.ny);
+    const baseR = clamp(s.ref[0] - s.delta[0], 0, 255);
+    const baseG = clamp(s.ref[1] - s.delta[1], 0, 255);
+    const baseB = clamp(s.ref[2] - s.delta[2], 0, 255);
+    const baseLuma = 0.299 * baseR + 0.587 * baseG + 0.114 * baseB;
+    const rawPred = sampleSpatialDelta(fieldStub, s.nx, s.ny, baseLuma);
+    const darkAtten = clamp(
+      (baseLuma - SPATIAL_DARK_ATTEN_OFFSET) * SPATIAL_DARK_ATTEN_INV_SPAN,
+      SPATIAL_DARK_ATTEN_MIN,
+      1,
+    );
+    let pr0 = rawPred[0] * darkAtten;
+    let pr1 = rawPred[1] * darkAtten;
+    let pr2 = rawPred[2] * darkAtten;
+    const meanP = (pr0 + pr1 + pr2) * (1 / 3);
+    const maxChroma = Math.max(
+      SPATIAL_CHROMA_MIN_LIMIT,
+      baseLuma * SPATIAL_CHROMA_LUMA_SCALE,
+    );
+    pr0 = meanP + clamp(pr0 - meanP, -maxChroma, maxChroma);
+    pr1 = meanP + clamp(pr1 - meanP, -maxChroma, maxChroma);
+    pr2 = meanP + clamp(pr2 - meanP, -maxChroma, maxChroma);
+
     const bSq =
       (s.delta[0] * s.delta[0] +
         s.delta[1] * s.delta[1] +
         s.delta[2] * s.delta[2]) /
       3;
-    const e0 = s.delta[0] - pred[0];
-    const e1 = s.delta[1] - pred[1];
-    const e2 = s.delta[2] - pred[2];
+    const e0 = s.delta[0] - pr0;
+    const e1 = s.delta[1] - pr1;
+    const e2 = s.delta[2] - pr2;
     const aSq = (e0 * e0 + e1 * e1 + e2 * e2) / 3;
     baseSq += bSq;
     afterSq += aSq;
@@ -603,17 +917,73 @@ export function fitSpatialColorField(
       afterSeamSq += aSq;
       seamCount++;
     }
+    if (s.refLuma < SHADOW_LUMA_MAX) {
+      baseShadowSq += bSq;
+      afterShadowSq += aSq;
+      shadowValCount++;
+      const rr = s.ref[0];
+      const rg = s.ref[1];
+      const rb = s.ref[2];
+      rgbToOklabInto(rr, rg, rb, refLabTmp, 0);
+      oklabDiffFromRgbInto(
+        refLabTmp[0],
+        refLabTmp[1],
+        refLabTmp[2],
+        baseR,
+        baseG,
+        baseB,
+        diffLabTmp,
+      );
+      baseShadowSumDa += diffLabTmp[1];
+      baseShadowSumDb += diffLabTmp[2];
+
+      const afterR = clamp(baseR + pr0, 0, 255);
+      const afterG = clamp(baseG + pr1, 0, 255);
+      const afterB = clamp(baseB + pr2, 0, 255);
+      oklabDiffFromRgbInto(
+        refLabTmp[0],
+        refLabTmp[1],
+        refLabTmp[2],
+        afterR,
+        afterG,
+        afterB,
+        diffLabTmp,
+      );
+      afterShadowSumDa += diffLabTmp[1];
+      afterShadowSumDb += diffLabTmp[2];
+    }
   }
 
   const baselineRmse = Math.sqrt(baseSq / Math.max(1, valCount));
   const rmse = Math.sqrt(afterSq / Math.max(1, valCount));
   const baselineSeamRmse = Math.sqrt(baseSeamSq / Math.max(1, seamCount));
   const seamRmse = Math.sqrt(afterSeamSq / Math.max(1, seamCount));
+  const baselineShadowRmse = Math.sqrt(baseShadowSq / Math.max(1, shadowValCount));
+  const shadowRmse = Math.sqrt(afterShadowSq / Math.max(1, shadowValCount));
+  const baselineShadowChromaBias =
+    shadowValCount > 0
+      ? Math.hypot(
+          baseShadowSumDa / shadowValCount,
+          baseShadowSumDb / shadowValCount,
+        )
+      : 0;
+  const shadowChromaBias =
+    shadowValCount > 0
+      ? Math.hypot(
+          afterShadowSumDa / shadowValCount,
+          afterShadowSumDb / shadowValCount,
+        )
+      : 0;
 
   const overallGain = baselineRmse - rmse;
   const overallRel = overallGain / Math.max(1, baselineRmse);
   const seamGain = baselineSeamRmse - seamRmse;
   const seamRel = seamGain / Math.max(1, baselineSeamRmse);
+  const shadowDegraded =
+    shadowValCount >= MIN_SHADOW_VALIDATION_SAMPLES &&
+    (shadowRmse > baselineShadowRmse + MAX_SHADOW_RMSE_REGRESSION ||
+      shadowChromaBias >
+        baselineShadowChromaBias + MAX_SHADOW_CHROMA_BIAS_REGRESSION);
 
   let rejectionReason: string | undefined;
   if (anchoredFraction < MIN_ANCHORED_FRACTION || anchoredSides < MIN_ANCHORED_SIDES) {
@@ -622,6 +992,8 @@ export function fitSpatialColorField(
     rejectionReason = "insufficient validation samples";
   } else if (maxAbsDelta < MIN_PEAK_DELTA) {
     rejectionReason = "spatial residual is negligible";
+  } else if (shadowDegraded) {
+    rejectionReason = "spatial field degraded shadow tone or chroma";
   } else if (rmse > baselineRmse - 0.1 || (seamCount >= 16 && seamRmse > baselineSeamRmse)) {
     rejectionReason = "spatial field did not improve validation error";
   } else if (
@@ -635,6 +1007,7 @@ export function fitSpatialColorField(
     gridWidth,
     gridHeight,
     deltas,
+    cellLuma,
     accepted: !rejectionReason,
     rejectionReason,
     baselineRmse,
@@ -670,12 +1043,13 @@ export function applySpatialFieldToPixels(
   const maxGx = gridWidth - 1;
   const maxGy = gridHeight - 1;
   const deltas = field.deltas;
+  const cellLuma = field.cellLuma ?? null;
   const invW = 1 / width;
   const invH = 1 / height;
 
   // Precompute 1D X grid indices and blend weights once across image width.
-  const x0OffArr = new Int32Array(width);
-  const x1OffArr = new Int32Array(width);
+  const x0IdxArr = new Int32Array(width);
+  const x1IdxArr = new Int32Array(width);
   const fxArr = new Float32Array(width);
   for (let x = 0; x < width; x++) {
     let gx = ((x + 0.5) * invW) * gridWidth - 0.5;
@@ -683,13 +1057,13 @@ export function applySpatialFieldToPixels(
     else if (gx > maxGx) gx = maxGx;
     const x0 = gx | 0;
     const x1 = x0 < maxGx ? x0 + 1 : maxGx;
-    x0OffArr[x] = x0 * 3;
-    x1OffArr[x] = x1 * 3;
+    x0IdxArr[x] = x0;
+    x1IdxArr[x] = x1;
     fxArr[x] = gx - x0;
   }
 
-  // Row-contracted 1D delta strip (gridWidth * 3 floats, fits in L1 cache).
-  const rowDeltas = new Float32Array(gridWidth * 3);
+  // Row-contracted 1D delta strip for non-bilateral fields without cellLuma.
+  const rowDeltas = cellLuma ? null : new Float32Array(gridWidth * 3);
   const hasAlpha = channels === 4;
 
   if (!compiled) {
@@ -701,26 +1075,109 @@ export function applySpatialFieldToPixels(
       const y1 = y0 < maxGy ? y0 + 1 : maxGy;
       const fy = gy - y0;
       const invFy = 1 - fy;
-      const r0Base = y0 * gridWidth * 3;
-      const r1Base = y1 * gridWidth * 3;
-      for (let i = 0; i < gridWidth * 3; i++) {
-        rowDeltas[i] = deltas[r0Base + i] * invFy + deltas[r1Base + i] * fy;
+      const r0Cell = y0 * gridWidth;
+      const r1Cell = y1 * gridWidth;
+      if (rowDeltas) {
+        const r0Base = r0Cell * 3;
+        const r1Base = r1Cell * 3;
+        for (let i = 0; i < gridWidth * 3; i++) {
+          rowDeltas[i] = deltas[r0Base + i] * invFy + deltas[r1Base + i] * fy;
+        }
       }
 
       const rowOff = y * width * channels;
       for (let x = 0; x < width; x++) {
         const off = rowOff + x * channels;
         if (hasAlpha && pixels[off + 3] === 0) continue;
-        const o0 = x0OffArr[x];
-        const o1 = x1OffArr[x];
+        const x0 = x0IdxArr[x];
+        const x1 = x1IdxArr[x];
         const fx = fxArr[x];
         const invFx = 1 - fx;
-        const dr = rowDeltas[o0] * invFx + rowDeltas[o1] * fx;
-        const dg = rowDeltas[o0 + 1] * invFx + rowDeltas[o1 + 1] * fx;
-        const db = rowDeltas[o0 + 2] * invFx + rowDeltas[o1 + 2] * fx;
-        const nr = pixels[off] + dr;
-        const ng = pixels[off + 1] + dg;
-        const nb = pixels[off + 2] + db;
+        const r = pixels[off];
+        const g = pixels[off + 1];
+        const b = pixels[off + 2];
+
+        const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+        let darkAtten = (luma - SPATIAL_DARK_ATTEN_OFFSET) * SPATIAL_DARK_ATTEN_INV_SPAN;
+        if (darkAtten < SPATIAL_DARK_ATTEN_MIN) darkAtten = SPATIAL_DARK_ATTEN_MIN;
+        else if (darkAtten > 1) darkAtten = 1;
+
+        let rawDr: number;
+        let rawDg: number;
+        let rawDb: number;
+        if (cellLuma) {
+          const c00 = r0Cell + x0;
+          const c10 = r0Cell + x1;
+          const c01 = r1Cell + x0;
+          const c11 = r1Cell + x1;
+          const d00 = luma - cellLuma[c00];
+          const t00 = d00 * d00 * SPATIAL_BILATERAL_INV_SIGMA_SQ;
+          const w00 = (invFx * invFy) / (1 + t00 * (1 + t00));
+          const d10 = luma - cellLuma[c10];
+          const t10 = d10 * d10 * SPATIAL_BILATERAL_INV_SIGMA_SQ;
+          const w10 = (fx * invFy) / (1 + t10 * (1 + t10));
+          const d01 = luma - cellLuma[c01];
+          const t01 = d01 * d01 * SPATIAL_BILATERAL_INV_SIGMA_SQ;
+          const w01 = (invFx * fy) / (1 + t01 * (1 + t01));
+          const d11 = luma - cellLuma[c11];
+          const t11 = d11 * d11 * SPATIAL_BILATERAL_INV_SIGMA_SQ;
+          const w11 = (fx * fy) / (1 + t11 * (1 + t11));
+          const wSum = w00 + w10 + w01 + w11;
+          const invW = wSum > 1e-8 ? 1 / wSum : 0;
+          const i00 = c00 * 3;
+          const i10 = c10 * 3;
+          const i01 = c01 * 3;
+          const i11 = c11 * 3;
+          rawDr =
+            (deltas[i00] * w00 +
+              deltas[i10] * w10 +
+              deltas[i01] * w01 +
+              deltas[i11] * w11) *
+            invW;
+          rawDg =
+            (deltas[i00 + 1] * w00 +
+              deltas[i10 + 1] * w10 +
+              deltas[i01 + 1] * w01 +
+              deltas[i11 + 1] * w11) *
+            invW;
+          rawDb =
+            (deltas[i00 + 2] * w00 +
+              deltas[i10 + 2] * w10 +
+              deltas[i01 + 2] * w01 +
+              deltas[i11 + 2] * w11) *
+            invW;
+        } else {
+          const o0 = x0 * 3;
+          const o1 = x1 * 3;
+          rawDr = rowDeltas![o0] * invFx + rowDeltas![o1] * fx;
+          rawDg = rowDeltas![o0 + 1] * invFx + rowDeltas![o1 + 1] * fx;
+          rawDb = rowDeltas![o0 + 2] * invFx + rowDeltas![o1 + 2] * fx;
+        }
+
+        let dr = rawDr * darkAtten;
+        let dg = rawDg * darkAtten;
+        let db = rawDb * darkAtten;
+
+        const meanD = (dr + dg + db) * (1 / 3);
+        const lumaChroma = luma * SPATIAL_CHROMA_LUMA_SCALE;
+        const maxChroma =
+          lumaChroma > SPATIAL_CHROMA_MIN_LIMIT ? lumaChroma : SPATIAL_CHROMA_MIN_LIMIT;
+        let cr = dr - meanD;
+        let cg = dg - meanD;
+        let cb = db - meanD;
+        if (cr > maxChroma) cr = maxChroma;
+        else if (cr < -maxChroma) cr = -maxChroma;
+        if (cg > maxChroma) cg = maxChroma;
+        else if (cg < -maxChroma) cg = -maxChroma;
+        if (cb > maxChroma) cb = maxChroma;
+        else if (cb < -maxChroma) cb = -maxChroma;
+        dr = meanD + cr;
+        dg = meanD + cg;
+        db = meanD + cb;
+
+        const nr = r + dr;
+        const ng = g + dg;
+        const nb = b + db;
         pixels[off] = nr <= 0 ? 0 : nr >= 255 ? 255 : Math.round(nr);
         pixels[off + 1] = ng <= 0 ? 0 : ng >= 255 ? 255 : Math.round(ng);
         pixels[off + 2] = nb <= 0 ? 0 : nb >= 255 ? 255 : Math.round(nb);
@@ -772,27 +1229,106 @@ export function applySpatialFieldToPixels(
     const y1 = y0 < maxGy ? y0 + 1 : maxGy;
     const fy = gy - y0;
     const invFy = 1 - fy;
-    const r0Base = y0 * gridWidth * 3;
-    const r1Base = y1 * gridWidth * 3;
-    for (let i = 0; i < gridWidth * 3; i++) {
-      rowDeltas[i] = deltas[r0Base + i] * invFy + deltas[r1Base + i] * fy;
+    const r0Cell = y0 * gridWidth;
+    const r1Cell = y1 * gridWidth;
+    if (rowDeltas) {
+      const r0Base = r0Cell * 3;
+      const r1Base = r1Cell * 3;
+      for (let i = 0; i < gridWidth * 3; i++) {
+        rowDeltas[i] = deltas[r0Base + i] * invFy + deltas[r1Base + i] * fy;
+      }
     }
 
     const rowOff = y * width * channels;
     for (let x = 0; x < width; x++) {
       const off = rowOff + x * channels;
       if (hasAlpha && pixels[off + 3] === 0) continue;
-      const o0 = x0OffArr[x];
-      const o1 = x1OffArr[x];
+      const x0 = x0IdxArr[x];
+      const x1 = x1IdxArr[x];
       const fx = fxArr[x];
       const invFx = 1 - fx;
-      const dr = rowDeltas[o0] * invFx + rowDeltas[o1] * fx;
-      const dg = rowDeltas[o0 + 1] * invFx + rowDeltas[o1 + 1] * fx;
-      const db = rowDeltas[o0 + 2] * invFx + rowDeltas[o1 + 2] * fx;
 
       const r = pixels[off];
       const g = pixels[off + 1];
       const b = pixels[off + 2];
+
+      const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+      let darkAtten = (luma - SPATIAL_DARK_ATTEN_OFFSET) * SPATIAL_DARK_ATTEN_INV_SPAN;
+      if (darkAtten < SPATIAL_DARK_ATTEN_MIN) darkAtten = SPATIAL_DARK_ATTEN_MIN;
+      else if (darkAtten > 1) darkAtten = 1;
+
+      let rawDr: number;
+      let rawDg: number;
+      let rawDb: number;
+      if (cellLuma) {
+        const c00 = r0Cell + x0;
+        const c10 = r0Cell + x1;
+        const c01 = r1Cell + x0;
+        const c11 = r1Cell + x1;
+        const d00 = luma - cellLuma[c00];
+        const t00 = d00 * d00 * SPATIAL_BILATERAL_INV_SIGMA_SQ;
+        const w00 = (invFx * invFy) / (1 + t00 * (1 + t00));
+        const d10 = luma - cellLuma[c10];
+        const t10 = d10 * d10 * SPATIAL_BILATERAL_INV_SIGMA_SQ;
+        const w10 = (fx * invFy) / (1 + t10 * (1 + t10));
+        const d01 = luma - cellLuma[c01];
+        const t01 = d01 * d01 * SPATIAL_BILATERAL_INV_SIGMA_SQ;
+        const w01 = (invFx * fy) / (1 + t01 * (1 + t01));
+        const d11 = luma - cellLuma[c11];
+        const t11 = d11 * d11 * SPATIAL_BILATERAL_INV_SIGMA_SQ;
+        const w11 = (fx * fy) / (1 + t11 * (1 + t11));
+        const wSum = w00 + w10 + w01 + w11;
+        const invW = wSum > 1e-8 ? 1 / wSum : 0;
+        const i00 = c00 * 3;
+        const i10 = c10 * 3;
+        const i01 = c01 * 3;
+        const i11 = c11 * 3;
+        rawDr =
+          (deltas[i00] * w00 +
+            deltas[i10] * w10 +
+            deltas[i01] * w01 +
+            deltas[i11] * w11) *
+          invW;
+        rawDg =
+          (deltas[i00 + 1] * w00 +
+            deltas[i10 + 1] * w10 +
+            deltas[i01 + 1] * w01 +
+            deltas[i11 + 1] * w11) *
+          invW;
+        rawDb =
+          (deltas[i00 + 2] * w00 +
+            deltas[i10 + 2] * w10 +
+            deltas[i01 + 2] * w01 +
+            deltas[i11 + 2] * w11) *
+          invW;
+      } else {
+        const o0 = x0 * 3;
+        const o1 = x1 * 3;
+        rawDr = rowDeltas![o0] * invFx + rowDeltas![o1] * fx;
+        rawDg = rowDeltas![o0 + 1] * invFx + rowDeltas![o1 + 1] * fx;
+        rawDb = rowDeltas![o0 + 2] * invFx + rowDeltas![o1 + 2] * fx;
+      }
+
+      let dr = rawDr * darkAtten;
+      let dg = rawDg * darkAtten;
+      let db = rawDb * darkAtten;
+
+      const meanD = (dr + dg + db) * (1 / 3);
+      const lumaChroma = luma * SPATIAL_CHROMA_LUMA_SCALE;
+      const maxChroma =
+        lumaChroma > SPATIAL_CHROMA_MIN_LIMIT ? lumaChroma : SPATIAL_CHROMA_MIN_LIMIT;
+      let cr = dr - meanD;
+      let cg = dg - meanD;
+      let cb = db - meanD;
+      if (cr > maxChroma) cr = maxChroma;
+      else if (cr < -maxChroma) cr = -maxChroma;
+      if (cg > maxChroma) cg = maxChroma;
+      else if (cg < -maxChroma) cg = -maxChroma;
+      if (cb > maxChroma) cb = maxChroma;
+      else if (cb < -maxChroma) cb = -maxChroma;
+      dr = meanD + cr;
+      dg = meanD + cg;
+      db = meanD + cb;
 
       // O(1) direct indexing into forward 256-entry LUTs for 8-bit integer channels.
       let gr = lut0[r];

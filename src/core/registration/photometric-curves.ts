@@ -409,6 +409,37 @@ export function rgbToOklabInto(
     (0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s) * 100;
 }
 
+/** Zero-allocation OKLab difference writing [dL, da, db] = pred - ref into
+ * `out[0..2]` and returning squared OKLab distance dL^2 + da^2 + db^2. */
+export function oklabDiffFromRgbInto(
+  refL: number,
+  refA: number,
+  refB: number,
+  r: number,
+  g: number,
+  b: number,
+  out: Float32Array | Float64Array,
+): number {
+  const lr = srgbChannelToLinear(r);
+  const lg = srgbChannelToLinear(g);
+  const lb = srgbChannelToLinear(b);
+
+  const l = Math.cbrt(0.4122214708 * lr + 0.5363325363 * lg + 0.0514459929 * lb);
+  const m = Math.cbrt(0.2119034982 * lr + 0.6806995451 * lg + 0.1073969566 * lb);
+  const s = Math.cbrt(0.0883024619 * lr + 0.2817188376 * lg + 0.6299787005 * lb);
+
+  const dL =
+    (0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s) * 100 - refL;
+  const da =
+    (1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s) * 100 - refA;
+  const db =
+    (0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s) * 100 - refB;
+  out[0] = dL;
+  out[1] = da;
+  out[2] = db;
+  return dL * dL + da * da + db * db;
+}
+
 /** Zero-allocation squared OKLab distance between cached reference (L, a, b)
  * and a predicted sRGB triplet. */
 export function oklabSquaredDistanceFromRgb(

@@ -201,6 +201,70 @@ describe("applySpatialHarmonizationToSmartObject", () => {
     expect(mocks.getPixels.mock.calls[0][0]).not.toHaveProperty("targetSize");
     expect(mocks.getPixels.mock.calls[1][0]).not.toHaveProperty("targetSize");
     expect(mocks.getPixels.mock.calls[1][0]).not.toHaveProperty("componentSize");
-    expect(mocks.batchPlay).toHaveBeenCalledOnce();
+    const replaceCalls = mocks.batchPlay.mock.calls.filter((call) =>
+      Array.isArray(call[0]) &&
+      call[0].some(
+        (cmd: { _obj?: string }) => cmd._obj === "placedLayerReplaceContents",
+      ),
+    );
+    expect(replaceCalls).toHaveLength(1);
+  });
+
+  it("clamps spatial harmonization fallback read to visible native Smart Object resolution and writes compact 3-channel PNG", async () => {
+    mocks.doc.width = 4000;
+    mocks.doc.height = 5000;
+    const selW = 2984;
+    const selH = 3979;
+    // Smart Object is 768x1024 cover-cropped wider (curW = 3200 > selW = 2984).
+    const expectedReadW = Math.ceil(768 * (selW / 3200));
+    const expectedReadH = 1024;
+
+    mocks.batchPlay
+      .mockResolvedValueOnce([
+        {
+          smartObjectMore: {
+            size: { width: 768, height: 1024 },
+            transform: [-108, 0, 3092, 0, 3092, selH, -108, selH],
+          },
+        },
+      ])
+      .mockResolvedValueOnce([{}, {}, {}]);
+
+    const opaqueRgba = new Uint8Array(expectedReadW * expectedReadH * 4).fill(255);
+    mocks.getPixels.mockResolvedValueOnce({
+      imageData: {
+        width: expectedReadW,
+        height: expectedReadH,
+        components: 4,
+        getData: vi.fn().mockResolvedValue(opaqueRgba),
+        dispose: vi.fn().mockResolvedValue(undefined),
+      },
+      sourceBounds: { left: 0, top: 0, right: selW, bottom: selH },
+      level: 0,
+    });
+
+    const applied = await applySpatialHarmonizationToSmartObject({
+      documentId: 7,
+      layerId: 42,
+      bounds: { left: 0, top: 0, right: selW, bottom: selH, width: selW, height: selH },
+      field: makeAcceptedField(),
+      globalModel: null,
+    });
+
+    expect(applied).toBe(true);
+    expect(mocks.getPixels).toHaveBeenCalledWith(
+      expect.objectContaining({
+        targetSize: { width: expectedReadW, height: expectedReadH },
+      }),
+    );
+    const png = new Uint8Array(mocks.tempFile.write.mock.calls[0][0] as ArrayBuffer);
+    const ihdrW =
+      ((png[16] << 24) | (png[17] << 16) | (png[18] << 8) | png[19]) >>> 0;
+    const ihdrH =
+      ((png[20] << 24) | (png[21] << 16) | (png[22] << 8) | png[23]) >>> 0;
+    expect(ihdrW).toBe(expectedReadW);
+    expect(ihdrH).toBe(expectedReadH);
+    expect(png[25]).toBe(2); // 3-channel RGB
+    expect(png.byteLength).toBeLessThan(expectedReadW * expectedReadH);
   });
 });

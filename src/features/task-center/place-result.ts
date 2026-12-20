@@ -203,6 +203,7 @@ async function applyFusedSmartObjectAndGlobalColor(options: {
   colorCorrectionEnabled: boolean;
   skipReason?: string | null;
   mode?: string;
+  preBakedSmartObject?: boolean;
   executionContext?: unknown;
 }): Promise<void> {
   const {
@@ -216,15 +217,19 @@ async function applyFusedSmartObjectAndGlobalColor(options: {
     colorCorrectionEnabled,
     skipReason,
     mode,
+    preBakedSmartObject = false,
     executionContext,
   } = options;
 
   const hasFlow = Boolean(opticalFlowField?.accepted);
   const canRunColor = colorCorrectionEnabled && !skipReason;
   const hasSpatial = Boolean(canRunColor && spatialField?.accepted);
+  const isPreBaked = Boolean(preBakedSmartObject && (hasFlow || hasSpatial));
 
   let fusedApplied = false;
-  if (hasFlow || hasSpatial) {
+  if (isPreBaked) {
+    fusedApplied = true;
+  } else if (hasFlow || hasSpatial) {
     try {
       if (hasFlow) {
         fusedApplied =
@@ -277,6 +282,7 @@ async function applyFusedSmartObjectAndGlobalColor(options: {
     }
     recordDiagnostic("align", "optical_flow", {
       applied: flowApplied,
+      preBaked: isPreBaked,
       fusedWithSpatial: hasSpatial,
       anchors: opticalFlowField.acceptedAnchors,
       maxDisp: roundedMetric(
@@ -328,6 +334,7 @@ async function applyFusedSmartObjectAndGlobalColor(options: {
     }
     recordDiagnostic("color", "spatial", {
       applied: spatialApplied,
+      preBaked: Boolean(hasSpatial && isPreBaked),
       fusedWithFlow: hasFlow,
       baselineRmse: roundedMetric(spatialField.baselineRmse),
       rmse: roundedMetric(spatialField.rmse),
@@ -338,6 +345,7 @@ async function applyFusedSmartObjectAndGlobalColor(options: {
     });
     console.log("[Registration] Spatial harmonization", {
       applied: spatialApplied,
+      preBaked: Boolean(hasSpatial && isPreBaked),
       grid: `${spatialField.gridWidth}x${spatialField.gridHeight}`,
       baselineRmse: Number(spatialField.baselineRmse.toFixed(3)),
       rmse: Number(spatialField.rmse.toFixed(3)),
@@ -524,6 +532,7 @@ async function applyPrePlacementPlanToLayer(options: {
     colorCorrectionEnabled: currentSettings.colorCorrectionEnabled,
     skipReason: plan.colorSkipReason,
     mode: plan.colorMode,
+    preBakedSmartObject: plan.preBakedSmartObject,
     executionContext,
   });
 
@@ -571,6 +580,7 @@ async function applyPrePlacementPlanToLayer(options: {
   const psApplyMs = Date.now() - psApplyStart;
   recordDiagnostic("align", "pipeline_timing", {
     mode: "in_memory",
+    preBaked: plan.preBakedSmartObject,
     decodeMs: plan.timing.decodeMs,
     renderMs: plan.timing.renderMs,
     globalMs: plan.timing.globalMs,
@@ -581,6 +591,7 @@ async function applyPrePlacementPlanToLayer(options: {
     photometricMs: plan.timing.photometricMs,
     spatialMs: plan.timing.spatialMs,
     autoMaskMs: plan.timing.autoMaskMs,
+    bakeMs: plan.timing.bakeMs,
     psApplyMs,
     totalMs: plan.timing.precomputeTotalMs + psApplyMs,
   });
@@ -977,6 +988,7 @@ async function runEditAlignmentAndPhotometric(options: {
 
   recordDiagnostic("align", "pipeline_timing", {
     mode: "ps_fallback",
+    preBaked: false,
     ...(fallbackReason ? { fallbackReason } : {}),
     decodeMs: preDecodeMs,
     captureMs: alignTiming.captureMs,
@@ -989,6 +1001,7 @@ async function runEditAlignmentAndPhotometric(options: {
     photometricMs,
     spatialMs,
     autoMaskMs,
+    bakeMs: 0,
     psApplyMs,
     totalMs: preDecodeMs + (Date.now() - totalStart),
   });
@@ -1776,6 +1789,17 @@ async function executeResultPlacement(
                 featherRadius: feather,
                 registrationProfile,
               });
+              if (
+                prePlacementPlan.mode === "in_memory" &&
+                prePlacementPlan.preBakedSmartObject &&
+                prePlacementPlan.overrideBytes
+              ) {
+                const overrideBytes = prePlacementPlan.overrideBytes;
+                const overrideExtension =
+                  prePlacementPlan.overrideExtension ?? "png";
+                prePlacementPlan.overrideBytes = undefined;
+                return { overrideBytes, overrideExtension };
+              }
             } catch (error) {
               if (error instanceof Error && error.message === "Cancelled") {
                 throw error;
