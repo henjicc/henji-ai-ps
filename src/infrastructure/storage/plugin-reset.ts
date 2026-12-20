@@ -126,7 +126,7 @@ export interface ApplyPluginResetResult {
 }
 
 const NOT_FOUND_ERROR_RE =
-  /not found|couldn['’]?t (?:be )?found|could not (?:be )?found|couldn['’]?t find|could not find|cannot find|unable to find|missing entry|no such file|does not exist|doesn['’]?t exist|no entry|找不到/i;
+  /not found|couldn['’]?t (?:be )?found|could not (?:be )?found|couldn['’]?t find|could not find|cannot find|unable to find|missing entry|no such file|does not exist|doesn['’]?t exist|no entry|errsecitemnotfound|-25300|找不到/i;
 
 let inFlightDefaultReset: Promise<ApplyPluginResetResult> | null = null;
 
@@ -145,6 +145,7 @@ function isNotFoundError(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error);
   return (
     code === "ENOENT" ||
+    code === "-25300" ||
     name === "NotFoundError" ||
     NOT_FOUND_ERROR_RE.test(message)
   );

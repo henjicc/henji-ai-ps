@@ -667,4 +667,35 @@ describe("startup plugin-reset.json self-cleanup", () => {
       [PLUGIN_LAST_RESET_AT_KEY]: "1766249000000",
     });
   });
+
+  it("treats macOS Keychain errSecItemNotFound (-25300) as benign not-found during apiKeys reset", async () => {
+    const local = createMapLocalStorage({ ui_language: "zh-CN" }, { withClear: true });
+    const removed: string[] = [];
+    const res = await applyPendingPluginResetIfNeeded({
+      readResetFileText: async () =>
+        JSON.stringify({
+          schemaVersion: 1,
+          requestedAt: 1766250000000,
+          scopes: { settingsAndCache: false, apiKeys: true },
+        }),
+      localStorage: local,
+      secureStorage: {
+        async removeItem(key: string) {
+          removed.push(key);
+          if (key === "api_key_kie") {
+            return;
+          }
+          const err = new Error("Keychain errSecItemNotFound (-25300)");
+          (err as Error & { code?: string }).code = "-25300";
+          throw err;
+        },
+      },
+    });
+    expect(res.applied).toBe(true);
+    expect(res.clearedApiKeys).toBe(true);
+    expect(res.warnings).toEqual([]);
+    expect(removed).toContain("api_key_kie");
+    expect(removed).toContain("api_key_comfyui");
+    expect(local.getItem(PLUGIN_LAST_RESET_AT_KEY)).toBe("1766250000000");
+  });
 });
