@@ -1,6 +1,7 @@
 import { uxp } from "../../globals";
 import { readImageBytes } from "../network/read-image";
 import {
+  detectCorruptOrNonImagePayload,
   parseAnyDataUrl,
   prepareMediaBytesForPlacement,
 } from "../../core/media/image-inspection";
@@ -145,6 +146,10 @@ export async function downloadLayerFile(
     rawBytes,
     mimeHint ?? (extension.toLowerCase() === "svg" ? "image/svg+xml" : undefined),
   );
+  const corruptReason = detectCorruptOrNonImagePayload(safeBytes, media);
+  if (corruptReason) {
+    throw new Error(corruptReason);
+  }
   const rawExt = extension.toLowerCase().trim();
   const safeFallbackExt =
     rawExt !== "svg" && /^[a-z0-9]{1,8}$/.test(rawExt) ? rawExt : "png";

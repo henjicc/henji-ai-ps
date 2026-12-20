@@ -138,13 +138,143 @@ export interface SanitizedSvgResult {
   height: number;
 }
 
+/**
+ * UTF-8 decoder safe in Photoshop UXP hosts where global `TextDecoder` is absent.
+ */
+export function decodeUtf8Bytes(bytes: Uint8Array, fatal = false): string {
+  if (typeof TextDecoder === "function") {
+    return new TextDecoder("utf-8", { fatal }).decode(bytes);
+  }
+  const chunks: string[] = [];
+  let out = "";
+  let i = 0;
+  const len = bytes.byteLength;
+  const pushCodePoint = (cp: number) => {
+    if (cp <= 0xffff) {
+      out += String.fromCharCode(cp);
+    } else {
+      const shifted = cp - 0x10000;
+      out += String.fromCharCode(
+        0xd800 | (shifted >> 10),
+        0xdc00 | (shifted & 0x3ff),
+      );
+    }
+    if (out.length >= 4096) {
+      chunks.push(out);
+      out = "";
+    }
+  };
+  while (i < len) {
+    const b0 = bytes[i];
+    if (b0 < 0x80) {
+      pushCodePoint(b0);
+      i += 1;
+    } else if ((b0 & 0xe0) === 0xc0) {
+      if (i + 1 >= len || (bytes[i + 1] & 0xc0) !== 0x80) {
+        if (fatal) throw new TypeError("Invalid UTF-8 sequence");
+        pushCodePoint(0xfffd);
+        i += 1;
+        continue;
+      }
+      const cp = ((b0 & 0x1f) << 6) | (bytes[i + 1] & 0x3f);
+      if (cp < 0x80) {
+        if (fatal) throw new TypeError("Overlong UTF-8 sequence");
+        pushCodePoint(0xfffd);
+      } else {
+        pushCodePoint(cp);
+      }
+      i += 2;
+    } else if ((b0 & 0xf0) === 0xe0) {
+      if (
+        i + 2 >= len ||
+        (bytes[i + 1] & 0xc0) !== 0x80 ||
+        (bytes[i + 2] & 0xc0) !== 0x80
+      ) {
+        if (fatal) throw new TypeError("Invalid UTF-8 sequence");
+        pushCodePoint(0xfffd);
+        i += 1;
+        continue;
+      }
+      const cp =
+        ((b0 & 0x0f) << 12) |
+        ((bytes[i + 1] & 0x3f) << 6) |
+        (bytes[i + 2] & 0x3f);
+      if (cp < 0x800 || (cp >= 0xd800 && cp <= 0xdfff)) {
+        if (fatal) throw new TypeError("Invalid UTF-8 code point");
+        pushCodePoint(0xfffd);
+      } else {
+        pushCodePoint(cp);
+      }
+      i += 3;
+    } else if ((b0 & 0xf8) === 0xf0) {
+      if (
+        i + 3 >= len ||
+        (bytes[i + 1] & 0xc0) !== 0x80 ||
+        (bytes[i + 2] & 0xc0) !== 0x80 ||
+        (bytes[i + 3] & 0xc0) !== 0x80
+      ) {
+        if (fatal) throw new TypeError("Invalid UTF-8 sequence");
+        pushCodePoint(0xfffd);
+        i += 1;
+        continue;
+      }
+      const cp =
+        ((b0 & 0x07) << 18) |
+        ((bytes[i + 1] & 0x3f) << 12) |
+        ((bytes[i + 2] & 0x3f) << 6) |
+        (bytes[i + 3] & 0x3f);
+      if (cp < 0x10000 || cp > 0x10ffff) {
+        if (fatal) throw new TypeError("Invalid UTF-8 code point");
+        pushCodePoint(0xfffd);
+      } else {
+        pushCodePoint(cp);
+      }
+      i += 4;
+    } else {
+      if (fatal) throw new TypeError("Invalid UTF-8 byte");
+      pushCodePoint(0xfffd);
+      i += 1;
+    }
+  }
+  if (out) chunks.push(out);
+  return chunks.join("");
+}
+
+/**
+ * UTF-8 encoder safe in Photoshop UXP hosts where global `TextEncoder` is absent.
+ */
+export function encodeUtf8String(text: string): Uint8Array {
+  if (typeof TextEncoder === "function") {
+    return new TextEncoder().encode(text);
+  }
+  const out: number[] = [];
+  for (let i = 0; i < text.length; ) {
+    const cp = text.codePointAt(i)!;
+    i += cp > 0xffff ? 2 : 1;
+    if (cp < 0x80) {
+      out.push(cp);
+    } else if (cp < 0x800) {
+      out.push(0xc0 | (cp >> 6), 0x80 | (cp & 0x3f));
+    } else if (cp < 0x10000) {
+      out.push(0xe0 | (cp >> 12), 0x80 | ((cp >> 6) & 0x3f), 0x80 | (cp & 0x3f));
+    } else {
+      out.push(
+        0xf0 | (cp >> 18),
+        0x80 | ((cp >> 12) & 0x3f),
+        0x80 | ((cp >> 6) & 0x3f),
+        0x80 | (cp & 0x3f),
+      );
+    }
+  }
+  return new Uint8Array(out);
+}
+
 function decodeUtf8Strict(bytes: Uint8Array): string {
-  const decoder = new TextDecoder("utf-8", { fatal: true });
-  return decoder.decode(bytes);
+  return decodeUtf8Bytes(bytes, true);
 }
 
 function encodeUtf8(text: string): Uint8Array {
-  return new TextEncoder().encode(text);
+  return encodeUtf8String(text);
 }
 
 function isValidXmlChar(code: number): boolean {
@@ -1006,9 +1136,7 @@ export function isSvgBytes(bytes: Uint8Array): boolean {
   for (let i = start; i < sampleLen; i += 1) {
     if (bytes[i] === 0) return false;
   }
-  const head = new TextDecoder("utf-8", { fatal: false }).decode(
-    bytes.subarray(start, sampleLen),
-  );
+  const head = decodeUtf8Bytes(bytes.subarray(start, sampleLen), false);
   let pos = 0;
   const len = head.length;
   while (pos < len) {

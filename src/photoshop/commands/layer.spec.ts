@@ -117,6 +117,7 @@ import {
   replaceLayerContent,
   transformLayerByRegistration,
 } from "./layer";
+import { encodePng } from "../../infrastructure/comfyui/png-encoder";
 
 describe("generated layer placement failure safety", () => {
   beforeEach(() => {
@@ -761,5 +762,119 @@ describe("generated layer placement failure safety", () => {
       ),
     ).toBe(false);
     expect(mocks.tempFile.delete).toHaveBeenCalledOnce();
+  });
+
+  it("writes intact PNG bytes when UXP ReadableStream yields ArrayBuffer chunks", async () => {
+    const png = encodePng(new Uint8Array([10, 20, 30, 40, 50, 60]), 2, 1, 3);
+    const chunks = [png.slice(0, 24).buffer, png.slice(24).buffer];
+    let idx = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => ({
+        ok: true,
+        url: "https://cdn.example/result.png",
+        headers: new Headers({ "content-type": "image/png" }),
+        body: {
+          getReader: () => ({
+            read: async () =>
+              idx < chunks.length
+                ? { done: false, value: chunks[idx++] }
+                : { done: true, value: undefined },
+            cancel: async () => undefined,
+            releaseLock: () => undefined,
+          }),
+        },
+      })),
+    );
+
+    await placeImageToSelection(
+      "https://cdn.example/result.png",
+      null,
+      "Streamed PNG",
+      0,
+      42,
+      "none",
+    );
+
+    expect(mocks.createFile).toHaveBeenCalledWith(
+      expect.stringMatching(/^gen_\d+_[a-z0-9]+\.png$/),
+      { overwrite: true },
+    );
+    const written = new Uint8Array(mocks.tempFile.write.mock.calls[0][0] as ArrayBuffer);
+    expect(Array.from(written.subarray(0, 8))).toEqual([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+    ]);
+    expect(written).toEqual(png);
+  });
+
+  it("uses magic-byte extension instead of a misleading .png URL or Content-Type", async () => {
+    const fakeJpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46]);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        new Response(fakeJpeg, {
+          status: 200,
+          headers: { "content-type": "image/png" },
+        }),
+      ),
+    );
+    await placeImageToSelection(
+      "https://cdn.example/actually-jpeg.png",
+      null,
+      "Mislabeled JPEG",
+      0,
+      42,
+      "none",
+    );
+    expect(mocks.createFile).toHaveBeenCalledWith(
+      expect.stringMatching(/^gen_\d+_[a-z0-9]+\.jpg$/),
+      { overwrite: true },
+    );
+  });
+
+  it("rejects all-zero or HTML error payloads before writing a temp .png file or invoking placeEvent", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        new Response(new Uint8Array(64), {
+          status: 200,
+          headers: { "content-type": "image/png" },
+        }),
+      ),
+    );
+    await expect(
+      placeImageToSelection(
+        "https://cdn.example/zeros.png",
+        null,
+        "Broken",
+        0,
+        42,
+        "none",
+      ),
+    ).rejects.toThrow(/all-zero/i);
+    expect(mocks.createFile).not.toHaveBeenCalled();
+    expect(mocks.executeAsModal).not.toHaveBeenCalled();
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        new Response("<html><body>Error</body></html>", {
+          status: 200,
+          headers: { "content-type": "image/png" },
+        }),
+      ),
+    );
+    await expect(
+      placeImageToSelection(
+        "https://cdn.example/html.png",
+        null,
+        "Broken HTML",
+        0,
+        42,
+        "none",
+      ),
+    ).rejects.toThrow(/HTML/i);
+    expect(mocks.createFile).not.toHaveBeenCalled();
+    expect(mocks.executeAsModal).not.toHaveBeenCalled();
   });
 });

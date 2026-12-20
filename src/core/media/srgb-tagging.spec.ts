@@ -224,6 +224,17 @@ describe("sRGB lossless color tagging", () => {
     const grayPng = encodePng(new Uint8Array([0, 128, 255, 64]), 2, 2, 1);
     expect(ensureSrgbTagForPng(grayPng)).toBe(grayPng);
     expect(listPngChunkTypes(grayPng)).toEqual(["IHDR", "IDAT", "IEND"]);
+
+    // Untagged RGB PNG with ancillary C2PA `caBX` chunk after IHDR gets cleanly tagged with valid CRCs
+    const withCabx = insertPngChunkAfterIhdr(
+      untagged,
+      "caBX",
+      new Uint8Array([0x00, 0x00, 0x00, 0x10, 0x6a, 0x75, 0x6d, 0x62, 0x63, 0x32, 0x70, 0x61]),
+    );
+    expect(listPngChunkTypes(withCabx)).toEqual(["IHDR", "caBX", "IDAT", "IEND"]);
+    const taggedCabx = ensureSrgbTagForPng(withCabx);
+    expect(listPngChunkTypes(taggedCabx)).toEqual(["IHDR", "sRGB", "caBX", "IDAT", "IEND"]);
+    expect(ensureSrgbTagForPng(taggedCabx)).toBe(taggedCabx);
   });
 
   it("embeds APP2 ICC_PROFILE into untagged 3-channel JPEGs while preserving JFIF order, existing ICC, and CMYK/truncated files", () => {

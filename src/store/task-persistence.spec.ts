@@ -936,4 +936,45 @@ describe("task history persistence", () => {
 
     await clearPersistedTaskHistory();
   });
+
+  it("prefers magic-byte MIME over mislabeled Content-Type and falls back to originalUrl when a cached .bin is all-zeroes", async () => {
+    const jpegBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46]);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        new Response(jpegBytes, {
+          status: 200,
+          headers: { "content-type": "image/png" },
+        }),
+      ),
+    );
+    const task = makeTask("mislabeled-task", {
+      resultUrls: ["https://result.example/mislabeled.png"],
+      currentSelectedUrl: "https://result.example/mislabeled.png",
+      registrationReference: null,
+    });
+    await persistTaskHistoryImmediately({ [task.taskId]: task });
+
+    const folder = (await dataFolder.getEntry(
+      HISTORY_FOLDER_NAME,
+    )) as MemoryFolder;
+    const indexFile = (await folder.getEntry("history.json")) as MemoryFile;
+    const saved = JSON.parse(String(indexFile.content));
+    expect(saved.tasks[0].results[0].mimeType).toBe("image/jpeg");
+
+    // Simulate a poisoned all-zero cached `.bin` written before the stream fix:
+    // restoring must invalidate the poisoned asset and fall back to originalUrl.
+    const binFile = (await folder.getEntry(
+      "mislabeled-task_result_0.bin",
+    )) as MemoryFile;
+    binFile.content = new ArrayBuffer(64);
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const restored = await loadPersistedTaskHistory();
+    expect(restored[task.taskId].resultUrls).toEqual([
+      "https://result.example/mislabeled.png",
+    ]);
+    warnSpy.mockRestore();
+
+    await clearPersistedTaskHistory();
+  });
 });

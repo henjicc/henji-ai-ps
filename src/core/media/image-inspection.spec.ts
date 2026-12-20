@@ -3,6 +3,7 @@ import { encodePng } from "../../infrastructure/comfyui/png-encoder";
 import { encodeJpeg } from "../../shared/utils/jpeg-encoder";
 import {
   chooseFitModeForMedia,
+  detectCorruptOrNonImagePayload,
   inspectImageBytes,
   parseAnyDataUrl,
   prepareMediaBytesForPlacement,
@@ -189,5 +190,91 @@ describe("image-inspection", () => {
     expect(svgInfo.isVector).toBe(true);
     expect(svgInfo.width).toBe(800);
     expect(svgInfo.height).toBe(600);
+  });
+
+  it("detects BMP, TIFF, AVIF, and HEIC from magic bytes even with a misleading image/png hint", () => {
+    // Synthetic 24-bit 16x8 BMP (BITMAPINFOHEADER size=40)
+    const bmp = new Uint8Array(54);
+    bmp[0] = 0x42; // 'B'
+    bmp[1] = 0x4d; // 'M'
+    bmp[14] = 40; // DIB header size
+    bmp[18] = 16; // width=16
+    bmp[22] = 8; // height=8
+    bmp[28] = 24; // 24bpp
+    const bmpInfo = inspectImageBytes(bmp, "image/png");
+    expect(bmpInfo.format).toBe("bmp");
+    expect(bmpInfo.extension).toBe("bmp");
+    expect(bmpInfo.mimeType).toBe("image/bmp");
+    expect(bmpInfo.width).toBe(16);
+    expect(bmpInfo.height).toBe(8);
+
+    // Little-endian & big-endian TIFF
+    expect(
+      inspectImageBytes(new Uint8Array([0x49, 0x49, 0x2a, 0x00, 8, 0, 0, 0]), "image/png"),
+    ).toMatchObject({ format: "tiff", extension: "tif", mimeType: "image/tiff" });
+    expect(
+      inspectImageBytes(new Uint8Array([0x4d, 0x4d, 0x00, 0x2a, 0, 0, 0, 8]), "image/png"),
+    ).toMatchObject({ format: "tiff", extension: "tif", mimeType: "image/tiff" });
+
+    // ISO BMFF AVIF (`ftypavif`) and HEIC (`ftypheic`)
+    const makeFtyp = (brand: string) => {
+      const buf = new Uint8Array(20);
+      buf[3] = 20;
+      buf.set([0x66, 0x74, 0x79, 0x70], 4); // "ftyp"
+      for (let i = 0; i < 4; i += 1) buf[8 + i] = brand.charCodeAt(i);
+      return buf;
+    };
+    expect(inspectImageBytes(makeFtyp("avif"), "image/png")).toMatchObject({
+      format: "avif",
+      extension: "avif",
+      mimeType: "image/avif",
+    });
+    expect(inspectImageBytes(makeFtyp("heic"), "image/png")).toMatchObject({
+      format: "heic",
+      extension: "heic",
+      mimeType: "image/heic",
+    });
+  });
+
+  it("flags all-zero buffers and HTML/JSON error bodies as corrupt/non-image while working without global TextDecoder/TextEncoder", () => {
+    const origDecoder = globalThis.TextDecoder;
+    const origEncoder = globalThis.TextEncoder;
+    try {
+      (globalThis as Record<string, unknown>).TextDecoder = undefined;
+      (globalThis as Record<string, unknown>).TextEncoder = undefined;
+
+      const zeros = new Uint8Array(64);
+      const zeroMedia = inspectImageBytes(zeros, "image/png");
+      expect(zeroMedia.format).toBe("unknown");
+      expect(detectCorruptOrNonImagePayload(zeros, zeroMedia)).toMatch(/all-zero/i);
+
+      const htmlBytes = Uint8Array.from(
+        Array.from("<!DOCTYPE html><html><body>502 Bad Gateway</body></html>").map(
+          (ch) => ch.charCodeAt(0),
+        ),
+      );
+      const htmlMedia = inspectImageBytes(htmlBytes, "image/png");
+      expect(htmlMedia.format).toBe("unknown");
+      expect(detectCorruptOrNonImagePayload(htmlBytes, htmlMedia)).toMatch(/HTML/i);
+
+      const jsonBytes = Uint8Array.from(
+        Array.from('{"error":"expired token"}').map((ch) => ch.charCodeAt(0)),
+      );
+      const jsonMedia = inspectImageBytes(jsonBytes, "image/png");
+      expect(detectCorruptOrNonImagePayload(jsonBytes, jsonMedia)).toMatch(/JSON/i);
+
+      // SVG inspection & sanitization still succeed without TextDecoder/TextEncoder
+      const svgText = '<svg viewBox="0 0 120 60"><rect width="120" height="60"/></svg>';
+      const svgUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgText)}`;
+      const parsed = parseAnyDataUrl(svgUrl);
+      expect(parsed).not.toBeNull();
+      const prepared = prepareMediaBytesForPlacement(parsed!.bytes, parsed!.mimeType);
+      expect(prepared.media.format).toBe("svg");
+      expect(prepared.media.width).toBe(120);
+      expect(prepared.media.height).toBe(60);
+    } finally {
+      (globalThis as Record<string, unknown>).TextDecoder = origDecoder;
+      (globalThis as Record<string, unknown>).TextEncoder = origEncoder;
+    }
   });
 });

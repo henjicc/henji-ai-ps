@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { encodePng } from "../comfyui/png-encoder";
 const files = vi.hoisted(() => ({ pick: vi.fn(), write: vi.fn() }));
 vi.mock("../../globals", () => ({
   uxp: {
@@ -101,5 +102,44 @@ describe("saving generated images", () => {
         allowedHttpOrigins: [],
       }),
     ).rejects.toThrow(/Unsupported image source URL/);
+  });
+
+  it("saves PNG streamed as raw ArrayBuffer chunks without triggering Unsupported image encoding", async () => {
+    const png = encodePng(new Uint8Array([255, 0, 0, 0, 255, 0]), 2, 1, 3);
+    const split = 20;
+    const chunks = [
+      png.slice(0, split).buffer,
+      png.slice(split).buffer,
+    ];
+    let idx = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => ({
+        ok: true,
+        url: "https://cdn.example/provider-output.png",
+        headers: new Headers({ "content-type": "image/png" }),
+        body: {
+          getReader: () => ({
+            read: async () =>
+              idx < chunks.length
+                ? { done: false, value: chunks[idx++] }
+                : { done: true, value: undefined },
+            cancel: async () => undefined,
+            releaseLock: () => undefined,
+          }),
+        },
+      })),
+    );
+    files.pick.mockResolvedValue({ write: files.write });
+
+    await expect(
+      saveResultImage("https://cdn.example/provider-output.png", "saved"),
+    ).resolves.toBe(true);
+    expect(files.pick).toHaveBeenCalledWith("saved.png", { types: ["png"] });
+    const written = new Uint8Array(files.write.mock.calls[0][0]);
+    expect(Array.from(written.subarray(0, 8))).toEqual([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+    ]);
+    expect(written).toEqual(png);
   });
 });

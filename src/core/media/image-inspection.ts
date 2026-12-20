@@ -8,7 +8,13 @@
 import { Unzlib } from "fflate";
 import { base64ToUint8Array } from "../../infrastructure/comfyui/png-encoder";
 import { ensureSrgbColorTag } from "./srgb-tagging";
-import { isSvgBytes, MAX_SVG_BYTES, sanitizeSvgBytes } from "./svg-sanitize";
+import {
+  decodeUtf8Bytes,
+  encodeUtf8String,
+  isSvgBytes,
+  MAX_SVG_BYTES,
+  sanitizeSvgBytes,
+} from "./svg-sanitize";
 
 const PNG_ALPHA_OPAQUE_THRESHOLD = 252;
 const MAX_PNG_INSPECT_PIXELS = 64_000_000;
@@ -22,10 +28,23 @@ export type InspectedMediaFormat =
   | "jpeg"
   | "webp"
   | "gif"
+  | "bmp"
+  | "tiff"
+  | "avif"
+  | "heic"
   | "svg"
   | "unknown";
 
-export type InspectedMediaExtension = "png" | "jpg" | "webp" | "gif" | "svg";
+export type InspectedMediaExtension =
+  | "png"
+  | "jpg"
+  | "webp"
+  | "gif"
+  | "bmp"
+  | "tif"
+  | "avif"
+  | "heic"
+  | "svg";
 
 export interface InspectedImageMedia {
   format: InspectedMediaFormat;
@@ -346,9 +365,7 @@ function inspectSvgQuickDimensions(bytes: Uint8Array): {
 } {
   try {
     const headLen = Math.min(bytes.byteLength, 4096);
-    const head = new TextDecoder("utf-8", { fatal: false }).decode(
-      bytes.subarray(0, headLen),
-    );
+    const head = decodeUtf8Bytes(bytes.subarray(0, headLen), false);
     const svgTagMatch = /<svg\b([^>]*)>/i.exec(head);
     if (!svgTagMatch) return {};
     const attrs = svgTagMatch[1];
@@ -529,6 +546,114 @@ function inspectGif(bytes: Uint8Array): {
   return { width, height, hasMeaningfulAlpha: false };
 }
 
+const VALID_BMP_DIB_HEADER_SIZES = new Set([12, 40, 52, 56, 108, 124]);
+
+function readU16LE(bytes: Uint8Array, offset: number): number {
+  return bytes[offset] | (bytes[offset + 1] << 8);
+}
+
+function readU32LE(bytes: Uint8Array, offset: number): number {
+  return (
+    (bytes[offset] |
+      (bytes[offset + 1] << 8) |
+      (bytes[offset + 2] << 16) |
+      (bytes[offset + 3] << 24)) >>>
+    0
+  );
+}
+
+function readI32LE(bytes: Uint8Array, offset: number): number {
+  return (
+    bytes[offset] |
+    (bytes[offset + 1] << 8) |
+    (bytes[offset + 2] << 16) |
+    (bytes[offset + 3] << 24)
+  );
+}
+
+function inspectBmp(bytes: Uint8Array): {
+  valid: boolean;
+  width?: number;
+  height?: number;
+  hasAlphaChannel: boolean;
+} {
+  if (bytes.byteLength < 26 || bytes[0] !== 0x42 || bytes[1] !== 0x4d) {
+    return { valid: false, hasAlphaChannel: false };
+  }
+  const dibSize = readU32LE(bytes, 14);
+  if (!VALID_BMP_DIB_HEADER_SIZES.has(dibSize)) {
+    return { valid: false, hasAlphaChannel: false };
+  }
+  if (dibSize === 12) {
+    const width = readU16LE(bytes, 18);
+    const height = readU16LE(bytes, 20);
+    return {
+      valid: width > 0 && height > 0,
+      ...(width > 0 ? { width } : {}),
+      ...(height > 0 ? { height } : {}),
+      hasAlphaChannel: false,
+    };
+  }
+  if (bytes.byteLength < 30) {
+    return { valid: false, hasAlphaChannel: false };
+  }
+  const width = Math.abs(readI32LE(bytes, 18));
+  const height = Math.abs(readI32LE(bytes, 22));
+  const bitCount = readU16LE(bytes, 28);
+  return {
+    valid: width > 0 && height > 0,
+    ...(width > 0 ? { width } : {}),
+    ...(height > 0 ? { height } : {}),
+    hasAlphaChannel: bitCount === 32,
+  };
+}
+
+function detectIsoBmffImageFormat(bytes: Uint8Array): "avif" | "heic" | null {
+  if (
+    bytes.byteLength < 12 ||
+    bytes[4] !== 0x66 || // 'f'
+    bytes[5] !== 0x74 || // 't'
+    bytes[6] !== 0x79 || // 'y'
+    bytes[7] !== 0x70 // 'p'
+  ) {
+    return null;
+  }
+  const boxSize = readU32BE(bytes, 0);
+  const end = Math.min(
+    bytes.byteLength,
+    boxSize >= 12 ? boxSize : bytes.byteLength,
+    128,
+  );
+  const readFourcc = (offset: number) =>
+    String.fromCharCode(
+      bytes[offset],
+      bytes[offset + 1],
+      bytes[offset + 2],
+      bytes[offset + 3],
+    );
+  const brands: string[] = [readFourcc(8)];
+  for (let off = 16; off + 4 <= end; off += 4) {
+    brands.push(readFourcc(off));
+  }
+  if (brands.some((b) => b === "avif" || b === "avis")) {
+    return "avif";
+  }
+  if (
+    brands.some(
+      (b) =>
+        b === "heic" ||
+        b === "heix" ||
+        b === "hevc" ||
+        b === "hevx" ||
+        b === "mif1" ||
+        b === "msf1",
+    )
+  ) {
+    return "heic";
+  }
+  return null;
+}
+
 /**
  * Inspect raw image/vector bytes to determine format, safe extension, and
  * whether meaningful alpha transparency or vector content is present.
@@ -623,6 +748,63 @@ export function inspectImageBytes(
     };
   }
 
+  if (
+    bytes.byteLength >= 8 &&
+    ((bytes[0] === 0x49 &&
+      bytes[1] === 0x49 &&
+      bytes[2] === 0x2a &&
+      bytes[3] === 0x00) ||
+      (bytes[0] === 0x4d &&
+        bytes[1] === 0x4d &&
+        bytes[2] === 0x00 &&
+        bytes[3] === 0x2a))
+  ) {
+    return {
+      format: "tiff",
+      mimeType: "image/tiff",
+      extension: "tif",
+      isVector: false,
+      hasAlphaChannel: false,
+      hasMeaningfulAlpha: false,
+    };
+  }
+
+  const bmp = inspectBmp(bytes);
+  if (bmp.valid) {
+    return {
+      format: "bmp",
+      mimeType: "image/bmp",
+      extension: "bmp",
+      isVector: false,
+      hasAlphaChannel: bmp.hasAlphaChannel,
+      hasMeaningfulAlpha: false,
+      ...(bmp.width !== undefined ? { width: bmp.width } : {}),
+      ...(bmp.height !== undefined ? { height: bmp.height } : {}),
+    };
+  }
+
+  const bmff = detectIsoBmffImageFormat(bytes);
+  if (bmff === "avif") {
+    return {
+      format: "avif",
+      mimeType: "image/avif",
+      extension: "avif",
+      isVector: false,
+      hasAlphaChannel: true,
+      hasMeaningfulAlpha: false,
+    };
+  }
+  if (bmff === "heic") {
+    return {
+      format: "heic",
+      mimeType: "image/heic",
+      extension: "heic",
+      isVector: false,
+      hasAlphaChannel: true,
+      hasMeaningfulAlpha: false,
+    };
+  }
+
   if (isSvgBytes(bytes) || mimeHint?.toLowerCase().includes("svg")) {
     const svgDims = inspectSvgQuickDimensions(bytes);
     return {
@@ -712,7 +894,7 @@ export function parseAnyDataUrl(input: string): DecodedDataUrl | null {
     }
     return {
       mimeType,
-      bytes: new TextEncoder().encode(decodedText),
+      bytes: encodeUtf8String(decodedText),
     };
   }
 
@@ -744,6 +926,52 @@ export function chooseFitModeForMedia(
     }
   }
   return "contain";
+}
+
+/**
+ * Detect obviously corrupted or non-image HTTP payloads (e.g., all-zero
+ * buffers from broken stream reads or 200 OK HTML/JSON error pages) before
+ * writing a misleading `.png` temp file for Photoshop `placeEvent`.
+ */
+export function detectCorruptOrNonImagePayload(
+  bytes: Uint8Array,
+  media: InspectedImageMedia,
+): string | null {
+  if (media.format !== "unknown" || bytes.byteLength === 0) {
+    return null;
+  }
+  if (bytes.byteLength >= 16) {
+    let allZero = true;
+    for (let i = 0; i < bytes.byteLength; i += 1) {
+      if (bytes[i] !== 0) {
+        allZero = false;
+        break;
+      }
+    }
+    if (allZero) {
+      return "Downloaded image payload is corrupted (all-zero buffer)";
+    }
+  }
+  const headLen = Math.min(bytes.byteLength, 256);
+  let hasNul = false;
+  for (let i = 0; i < headLen; i += 1) {
+    if (bytes[i] === 0) {
+      hasNul = true;
+      break;
+    }
+  }
+  if (!hasNul && bytes.byteLength >= 8) {
+    const trimmed = decodeUtf8Bytes(bytes.subarray(0, headLen), false)
+      .replace(/^\ufeff/, "")
+      .trimStart();
+    if (/^(?:<!doctype\s+html\b|<html\b|<head\b|<body\b)/i.test(trimmed)) {
+      return "Image source returned an HTML page instead of an image";
+    }
+    if (/^\{\s*"[^"]+"\s*:/.test(trimmed)) {
+      return "Image source returned JSON instead of an image";
+    }
+  }
+  return null;
 }
 
 /**

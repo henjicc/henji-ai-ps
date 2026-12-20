@@ -209,4 +209,44 @@ describe("layer downloads", () => {
 
     expect(file1.delete).toHaveBeenCalledOnce();
   });
+
+  it("overrides .png extension hint with magic-byte extension and rejects all-zero payloads", async () => {
+    const webp = new Uint8Array([
+      0x52, 0x49, 0x46, 0x46, 0x14, 0x00, 0x00, 0x00,
+      0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38, 0x20,
+    ]);
+    mocks.createFile.mockResolvedValue({
+      write: mocks.write,
+      delete: mocks.deleteFile,
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        new Response(webp, {
+          status: 200,
+          headers: { "content-type": "image/png" },
+        }),
+      ),
+    );
+    await downloadLayerFile("https://result.test/out.png", "png", () => false);
+    expect(mocks.createFile).toHaveBeenCalledWith(
+      expect.stringMatching(/\.webp$/),
+      { overwrite: false },
+    );
+
+    mocks.createFile.mockClear();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        new Response(new Uint8Array(64), {
+          status: 200,
+          headers: { "content-type": "image/png" },
+        }),
+      ),
+    );
+    await expect(
+      downloadLayerFile("https://result.test/zeros.png", "png", () => false),
+    ).rejects.toThrow(/all-zero/i);
+    expect(mocks.createFile).not.toHaveBeenCalled();
+  });
 });

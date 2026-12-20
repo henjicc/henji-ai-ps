@@ -14,6 +14,7 @@ import { getComfyAllowedHttpOrigins } from "../../infrastructure/comfyui";
 import { base64ToArrayBuffer } from "../../shared/utils";
 import {
   chooseFitModeForMedia,
+  detectCorruptOrNonImagePayload,
   parseAnyDataUrl,
   prepareMediaBytesForPlacement,
   type InspectedImageMedia,
@@ -559,6 +560,10 @@ async function executeImagePlacement(
     rawBytes,
     mimeHint,
   );
+  const corruptReason = detectCorruptOrNonImagePayload(safeBytes, media);
+  if (corruptReason) {
+    throw new Error(corruptReason);
+  }
   onMediaInspected?.(media);
 
   const tempFolder = await fs.getTemporaryFolder();

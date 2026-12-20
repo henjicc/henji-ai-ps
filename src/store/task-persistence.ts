@@ -12,6 +12,8 @@ import type { Task } from "./task-store";
 import { base64ToArrayBuffer } from "../shared/utils";
 import { isSvgBytes, sanitizeSvgBytes } from "../core/media/svg-sanitize";
 import {
+  detectCorruptOrNonImagePayload,
+  inspectImageBytes,
   parseAnyDataUrl,
   prepareMediaBytesForPlacement,
 } from "../core/media/image-inspection";
@@ -263,7 +265,9 @@ function parseDataUrl(
   const parsed = parseAnyDataUrl(url);
   if (!parsed) return null;
   let bytes = parsed.bytes;
-  let mimeType = parsed.mimeType;
+  const inspected = inspectImageBytes(bytes, parsed.mimeType);
+  let mimeType =
+    inspected.format !== "unknown" ? inspected.mimeType : parsed.mimeType;
   if (mimeType === "image/svg+xml" || isSvgBytes(bytes)) {
     const sanitized = sanitizeSvgBytes(bytes);
     bytes = sanitized.bytes;
@@ -278,28 +282,13 @@ function parseDataUrl(
   };
 }
 
-function detectImageMime(data: Uint8Array): string {
-  if (
-    data.length >= 8 &&
-    data[0] === 0x89 &&
-    data[1] === 0x50 &&
-    data[2] === 0x4e &&
-    data[3] === 0x47
-  ) {
-    return "image/png";
+function detectImageMime(data: Uint8Array, mimeHint?: string): string {
+  const inspected = inspectImageBytes(data, mimeHint);
+  if (inspected.format !== "unknown" && inspected.mimeType.startsWith("image/")) {
+    return inspected.mimeType;
   }
-  if (data.length >= 3 && data[0] === 0xff && data[1] === 0xd8) {
-    return "image/jpeg";
-  }
-  if (
-    data.length >= 12 &&
-    String.fromCharCode(...data.slice(0, 4)) === "RIFF" &&
-    String.fromCharCode(...data.slice(8, 12)) === "WEBP"
-  ) {
-    return "image/webp";
-  }
-  if (isSvgBytes(data)) {
-    return "image/svg+xml";
+  if (mimeHint && mimeHint.toLowerCase().startsWith("image/")) {
+    return mimeHint.toLowerCase();
   }
   return "image/png";
 }
@@ -346,10 +335,19 @@ async function downloadRemoteImage(
     throw new Error("Invalid redirected remote image URL");
   }
   const bytes = new Uint8Array(data);
+  const inspected = inspectImageBytes(bytes, headerMime);
+  const corruptReason = detectCorruptOrNonImagePayload(bytes, inspected);
+  if (corruptReason) {
+    throw new Error(corruptReason);
+  }
+  // Magic bytes always take precedence over HTTP Content-Type so mislabeled
+  // CDN responses (e.g. JPEG/WebP served as image/png) are cached accurately.
   const resolvedMime =
-    headerMime && headerMime.startsWith("image/")
-      ? headerMime.toLowerCase()
-      : detectImageMime(bytes);
+    inspected.format !== "unknown" && inspected.mimeType.startsWith("image/")
+      ? inspected.mimeType
+      : headerMime && headerMime.startsWith("image/")
+        ? headerMime.toLowerCase()
+        : "image/png";
   if (resolvedMime === "image/svg+xml" || isSvgBytes(bytes)) {
     const sanitized = sanitizeSvgBytes(bytes);
     return {
@@ -1213,6 +1211,13 @@ async function restoreResultUrl(
       new Uint8Array(raw),
       hintedMime,
     );
+    const corruptReason = detectCorruptOrNonImagePayload(
+      prepared.bytes,
+      prepared.media,
+    );
+    if (corruptReason) {
+      throw new Error(corruptReason);
+    }
     safeBytes = prepared.bytes;
     resolvedMime =
       prepared.media.format !== "unknown" &&

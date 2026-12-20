@@ -4,20 +4,114 @@ export interface ImageReadOptions {
   maxBytes?: number;
 }
 
+function isArrayBufferLike(value: unknown): value is ArrayBufferLike {
+  if (value instanceof ArrayBuffer) return true;
+  if (
+    typeof SharedArrayBuffer !== "undefined" &&
+    value instanceof SharedArrayBuffer
+  ) {
+    return true;
+  }
+  const tag = Object.prototype.toString.call(value);
+  return tag === "[object ArrayBuffer]" || tag === "[object SharedArrayBuffer]";
+}
+
+/**
+ * Normalize a stream chunk from Web/UXP `ReadableStreamDefaultReader.read()`
+ * into an owned `Uint8Array` copy.
+ *
+ * Adobe UXP `fetch()` stream readers can yield raw `ArrayBuffer`, `DataView`,
+ * or non-`Uint8Array` views, or reuse an internal backing buffer between reads.
+ * Passing an `ArrayBuffer` or `DataView` directly into `Uint8Array.prototype.set()`
+ * silently copies 0 bytes (producing an all-zero buffer with no exception).
+ */
+function toOwnedChunkBytes(value: unknown): Uint8Array | null {
+  if (value == null) return null;
+  if (value instanceof Uint8Array) {
+    return value.byteLength > 0 ? value.slice() : null;
+  }
+  if (ArrayBuffer.isView(value)) {
+    if (value.byteLength === 0) return null;
+    const copy = new Uint8Array(value.byteLength);
+    copy.set(new Uint8Array(value.buffer, value.byteOffset, value.byteLength));
+    return copy;
+  }
+  if (isArrayBufferLike(value)) {
+    if (value.byteLength === 0) return null;
+    const copy = new Uint8Array(value.byteLength);
+    copy.set(new Uint8Array(value));
+    return copy;
+  }
+  if (
+    typeof value === "object" &&
+    "binary_data" in value &&
+    (value as { binary_data?: unknown }).binary_data != null
+  ) {
+    return toOwnedChunkBytes((value as { binary_data: unknown }).binary_data);
+  }
+  throw new Error("Unexpected non-binary chunk in image response stream");
+}
+
+function toExactArrayBuffer(value: unknown): ArrayBuffer {
+  if (value instanceof ArrayBuffer) {
+    return value;
+  }
+  const bytes = toOwnedChunkBytes(value);
+  if (!bytes || bytes.byteLength === 0) {
+    return new ArrayBuffer(0);
+  }
+  return bytes.buffer as ArrayBuffer;
+}
+
+function parseContentLength(response: Response): number | null {
+  const raw = response.headers?.get?.("content-length");
+  if (raw == null || !/^\s*\d+\s*$/.test(raw)) return null;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
+}
+
+async function readViaArrayBuffer(
+  response: Response,
+  maxBytes: number,
+  isCancelled: () => boolean,
+): Promise<ArrayBuffer> {
+  const raw = await response.arrayBuffer();
+  if (isCancelled()) throw new Error("Cancelled");
+  const data = toExactArrayBuffer(raw);
+  if (!data.byteLength) {
+    throw new Error("Invalid image size");
+  }
+  if (data.byteLength > maxBytes) {
+    throw new Error("Image exceeds download size limit");
+  }
+  return data;
+}
+
 async function readBoundedResponseBuffer(
   response: Response,
   maxBytes: number,
   isCancelled: () => boolean,
-  controller?: AbortController,
+  controller: AbortController | undefined,
+  contentLength: number | null,
 ): Promise<ArrayBuffer> {
+  const hasContentEncoding = Boolean(
+    response.headers?.get?.("content-encoding")?.trim(),
+  );
+  // When Content-Length is known, bounded, and uncompressed, prefer native
+  // `response.arrayBuffer()` directly to avoid host ReadableStream quirks in UXP.
+  if (
+    contentLength !== null &&
+    contentLength > 0 &&
+    contentLength <= maxBytes &&
+    !hasContentEncoding &&
+    typeof response.arrayBuffer === "function"
+  ) {
+    return readViaArrayBuffer(response, maxBytes, isCancelled);
+  }
+
   const reader = response.body?.getReader?.();
   if (!reader) {
-    const data = await response.arrayBuffer();
-    if (isCancelled()) throw new Error("Cancelled");
-    if (!data.byteLength || data.byteLength > maxBytes) {
-      throw new Error("Invalid image size");
-    }
-    return data;
+    return readViaArrayBuffer(response, maxBytes, isCancelled);
   }
 
   const chunks: Uint8Array[] = [];
@@ -34,9 +128,19 @@ async function readBoundedResponseBuffer(
         throw new Error("Cancelled");
       }
       const { done, value } = await reader.read();
+      if (isCancelled()) {
+        controller?.abort();
+        try {
+          await reader.cancel();
+        } catch {
+          // ignore
+        }
+        throw new Error("Cancelled");
+      }
       if (done) break;
-      if (value && value.byteLength > 0) {
-        total += value.byteLength;
+      const chunk = toOwnedChunkBytes(value);
+      if (chunk && chunk.byteLength > 0) {
+        total += chunk.byteLength;
         if (total > maxBytes) {
           controller?.abort();
           try {
@@ -46,7 +150,7 @@ async function readBoundedResponseBuffer(
           }
           throw new Error("Image exceeds download size limit");
         }
-        chunks.push(value);
+        chunks.push(chunk);
       }
     }
   } finally {
@@ -59,6 +163,9 @@ async function readBoundedResponseBuffer(
 
   if (total <= 0) {
     throw new Error("Invalid image size");
+  }
+  if (chunks.length === 1) {
+    return chunks[0].buffer as ArrayBuffer;
   }
   const merged = new Uint8Array(total);
   let offset = 0;
@@ -101,7 +208,8 @@ export async function readImageBytes(
       );
       if (!response.ok)
         throw new Error(`Failed to read image source (${response.status})`);
-      if (Number(response.headers.get("content-length")) > maxBytes) {
+      const contentLength = parseContentLength(response);
+      if (contentLength !== null && contentLength > maxBytes) {
         controller?.abort();
         throw new Error("Image exceeds download size limit");
       }
@@ -110,6 +218,7 @@ export async function readImageBytes(
         maxBytes,
         isCancelled,
         controller,
+        contentLength,
       );
       return {
         data,
