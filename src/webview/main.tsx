@@ -2,8 +2,12 @@ import "./styles/ps-theme.css";
 import React, { Component, type ErrorInfo, type ReactNode } from "react";
 import ReactDOM from "react-dom/client";
 import { t } from "../i18n";
-import { initWebViewBridge } from "../webview-bridge/client";
+import {
+  initWebViewBridge,
+  registerHostImageDecoder,
+} from "../webview-bridge/client";
 import type { PanelId } from "../webview-bridge/protocol";
+import { decodeImageInWebView } from "./bridge/imageDecoder";
 import { PsButton } from "./components/ui";
 import { AiGenApp } from "./panels/AiGenApp";
 
@@ -52,6 +56,7 @@ class WebViewErrorBoundary extends Component<
 
 const panelId: PanelId = "ai-gen-panel";
 
+registerHostImageDecoder(decodeImageInWebView);
 initWebViewBridge(panelId);
 
 const rootEl = document.getElementById("webview-root");

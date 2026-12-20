@@ -1,5 +1,17 @@
 import { normalizedLuminance } from "./normalized-luminance";
-import { localDeformationStructuralScore } from "./local-deformation";
+import {
+  buildStructuralImage,
+  localDeformationStructuralScore,
+} from "./local-deformation";
+import type { PhotometricModel } from "./photometric";
+import {
+  compilePhotometricTransform,
+  type CompiledPhotometricTransform,
+} from "./photometric-curves";
+import {
+  applySpatialFieldToPixels,
+  type SpatialColorField,
+} from "./spatial-harmonization";
 import type { RegistrationFrame } from "./types";
 
 export interface DenseOpticalFlowField {
@@ -176,29 +188,86 @@ function warpFrameForValidation(
   const { width, height, components, data, validMask } = moving;
   const out = new Uint8Array(data.length);
   const outMask = validMask ? new Uint8Array(validMask.length) : undefined;
+  const gw = field.gridWidth;
+  const gh = field.gridHeight;
+  const maxGx = gw - 1;
+  const maxGy = gh - 1;
+  const disp = field.displacements;
+  const invW = 1 / width;
+  const invH = 1 / height;
+  const maxX = width - 1;
+  const maxY = height - 1;
+  const maxClampX = width - 1.001;
+  const maxClampY = height - 1.001;
+
+  const x0Off = new Int32Array(width);
+  const x1Off = new Int32Array(width);
+  const fxArr = new Float32Array(width);
+  for (let x = 0; x < width; x++) {
+    let gx = ((x + 0.5) * invW) * maxGx;
+    if (gx < 0) gx = 0;
+    else if (gx > maxGx) gx = maxGx;
+    const gx0 = gx | 0;
+    const gx1 = gx0 < maxGx ? gx0 + 1 : maxGx;
+    x0Off[x] = gx0 * 2;
+    x1Off[x] = gx1 * 2;
+    fxArr[x] = gx - gx0;
+  }
+  const rowDisp = new Float32Array(gw * 2);
+
   for (let y = 0; y < height; y++) {
-    const ny = (y + 0.5) / height;
+    let gy = ((y + 0.5) * invH) * maxGy;
+    if (gy < 0) gy = 0;
+    else if (gy > maxGy) gy = maxGy;
+    const gy0 = gy | 0;
+    const gy1 = gy0 < maxGy ? gy0 + 1 : maxGy;
+    const fyG = gy - gy0;
+    const invFyG = 1 - fyG;
+    const r0Base = gy0 * gw * 2;
+    const r1Base = gy1 * gw * 2;
+    for (let i = 0; i < gw * 2; i++) {
+      rowDisp[i] = disp[r0Base + i] * invFyG + disp[r1Base + i] * fyG;
+    }
+
+    const rowIdx = y * width;
     for (let x = 0; x < width; x++) {
-      const nx = (x + 0.5) / width;
-      const [dx, dy] = sampleOpticalFlowDisplacement(field, nx, ny);
-      const sx = clamp(x - dx, 0, width - 1.001);
-      const sy = clamp(y - dy, 0, height - 1.001);
-      const x0 = Math.floor(sx);
-      const y0 = Math.floor(sy);
-      const x1 = Math.min(width - 1, x0 + 1);
-      const y1 = Math.min(height - 1, y0 + 1);
+      const o0 = x0Off[x];
+      const o1 = x1Off[x];
+      const fxG = fxArr[x];
+      const invFxG = 1 - fxG;
+      const dx = rowDisp[o0] * invFxG + rowDisp[o1] * fxG;
+      const dy = rowDisp[o0 + 1] * invFxG + rowDisp[o1 + 1] * fxG;
+
+      let sx = x - dx;
+      if (sx < 0) sx = 0;
+      else if (sx > maxClampX) sx = maxClampX;
+      let sy = y - dy;
+      if (sy < 0) sy = 0;
+      else if (sy > maxClampY) sy = maxClampY;
+
+      const x0 = sx | 0;
+      const y0 = sy | 0;
+      const x1 = x0 < maxX ? x0 + 1 : maxX;
+      const y1 = y0 < maxY ? y0 + 1 : maxY;
       const fx = sx - x0;
       const fy = sy - y0;
-      const w00 = (1 - fx) * (1 - fy);
-      const w10 = fx * (1 - fy);
-      const w01 = (1 - fx) * fy;
+      const invFx = 1 - fx;
+      const invFy = 1 - fy;
+      const w00 = invFx * invFy;
+      const w10 = fx * invFy;
+      const w01 = invFx * fy;
       const w11 = fx * fy;
-      const idx = y * width + x;
+
+      const idx = rowIdx + x;
       const dstOff = idx * components;
-      const o00 = (y0 * width + x0) * components;
-      const o10 = (y0 * width + x1) * components;
-      const o01 = (y1 * width + x0) * components;
-      const o11 = (y1 * width + x1) * components;
+      const p00 = y0 * width + x0;
+      const p10 = y0 * width + x1;
+      const p01 = y1 * width + x0;
+      const p11 = y1 * width + x1;
+      const o00 = p00 * components;
+      const o10 = p10 * components;
+      const o01 = p01 * components;
+      const o11 = p11 * components;
       for (let c = 0; c < components; c++) {
         out[dstOff + c] = Math.round(
           data[o00 + c] * w00 +
@@ -209,10 +278,7 @@ function warpFrameForValidation(
       }
       if (outMask && validMask) {
         outMask[idx] =
-          validMask[y0 * width + x0] &&
-          validMask[y0 * width + x1] &&
-          validMask[y1 * width + x0] &&
-          validMask[y1 * width + x1]
+          validMask[p00] && validMask[p10] && validMask[p01] && validMask[p11]
             ? 255
             : 0;
       }
@@ -574,7 +640,17 @@ export function estimateDenseOpticalFlow(
   const heldOutErrorBefore = Math.sqrt(errBeforeSq / Math.max(1, heldOut.length));
   const heldOutErrorAfter = Math.sqrt(errAfterSq / Math.max(1, heldOut.length));
 
-  const scoreBefore = localDeformationStructuralScore(reference, moving);
+  let refStructural;
+  try {
+    refStructural = buildStructuralImage(reference);
+  } catch {
+    refStructural = undefined;
+  }
+  const scoreBefore = localDeformationStructuralScore(
+    reference,
+    moving,
+    refStructural ? { referenceStructural: refStructural } : undefined,
+  );
   let scoreAfter = scoreBefore;
   let rejectionReason: string | undefined;
 
@@ -594,7 +670,11 @@ export function estimateDenseOpticalFlow(
     rejectionReason = "held-out optical-flow validation did not improve enough";
   } else {
     const warped = warpFrameForValidation(moving, fieldStub);
-    scoreAfter = localDeformationStructuralScore(reference, warped);
+    scoreAfter = localDeformationStructuralScore(
+      reference,
+      warped,
+      refStructural ? { referenceStructural: refStructural } : undefined,
+    );
     if (!Number.isFinite(scoreAfter) || scoreAfter - scoreBefore < MIN_STRUCTURAL_GAIN) {
       rejectionReason = "optical-flow structural gain is too small";
     }
@@ -616,15 +696,400 @@ export function estimateDenseOpticalFlow(
   };
 }
 
-function catmullRomWeights(t: number): [number, number, number, number] {
-  const t2 = t * t;
-  const t3 = t2 * t;
-  return [
-    -0.5 * t + t2 - 0.5 * t3,
-    1 - 2.5 * t2 + 1.5 * t3,
-    0.5 * t + 2 * t2 - 1.5 * t3,
-    -0.5 * t2 + 0.5 * t3,
-  ];
+const MAX_SPATIAL_PRECOMP_STEP = 24;
+
+function isAllAlpha255(src: Uint8Array): boolean {
+  for (let i = 3; i < src.length; i += 4) {
+    if (src[i] < 255) return false;
+  }
+  return true;
+}
+
+function sampleFloatLut(lut: Float32Array, value: number): number {
+  if (value <= 0) return lut[0];
+  if (value >= 255) return lut[255];
+  const lo = value | 0;
+  return lut[lo] + (lut[lo + 1] - lut[lo]) * (value - lo);
+}
+
+/** Shared single-pass Catmull-Rom optical-flow warp with optional fused
+ * spatial harmonization G^-1(G(I) + delta) so callers avoid a second full-res
+ * buffer allocation and intermediate 8-bit quantization. */
+function runOpticalFlowPass(
+  src: Uint8Array,
+  width: number,
+  height: number,
+  channels: 3 | 4,
+  field: DenseOpticalFlowField,
+  spatialField: SpatialColorField | null,
+  compiled: CompiledPhotometricTransform | null,
+): Uint8Array {
+  const out = new Uint8Array(src.length);
+  const scaleX = width / Math.max(1, field.frameWidth);
+  const scaleY = height / Math.max(1, field.frameHeight);
+  const maxX = width - 1;
+  const maxY = height - 1;
+  const invW = 1 / width;
+  const invH = 1 / height;
+  const rowStride = width * channels;
+
+  // Precompute 1D X grid tables for optical-flow displacement field.
+  const fgw = field.gridWidth;
+  const fgh = field.gridHeight;
+  const fMaxGx = fgw - 1;
+  const fMaxGy = fgh - 1;
+  const disp = field.displacements;
+  const fx0Off = new Int32Array(width);
+  const fx1Off = new Int32Array(width);
+  const ffxArr = new Float32Array(width);
+  for (let x = 0; x < width; x++) {
+    let gx = ((x + 0.5) * invW) * fMaxGx;
+    if (gx < 0) gx = 0;
+    else if (gx > fMaxGx) gx = fMaxGx;
+    const gx0 = gx | 0;
+    const gx1 = gx0 < fMaxGx ? gx0 + 1 : fMaxGx;
+    fx0Off[x] = gx0 * 2;
+    fx1Off[x] = gx1 * 2;
+    ffxArr[x] = gx - gx0;
+  }
+  const rowDisp = new Float32Array(fgw * 2);
+
+  // Optional 1D X grid tables and row strip for fused spatial harmonization.
+  const hasSpatial = Boolean(spatialField?.accepted);
+  const sgw = spatialField ? spatialField.gridWidth : 0;
+  const sgh = spatialField ? spatialField.gridHeight : 0;
+  const sMaxGx = sgw - 1;
+  const sMaxGy = sgh - 1;
+  const sDeltas = spatialField ? spatialField.deltas : null;
+  const sx0Off = hasSpatial ? new Int32Array(width) : null;
+  const sx1Off = hasSpatial ? new Int32Array(width) : null;
+  const sfxArr = hasSpatial ? new Float32Array(width) : null;
+  const rowDeltas = hasSpatial ? new Float32Array(sgw * 3) : null;
+  if (hasSpatial && sx0Off && sx1Off && sfxArr) {
+    for (let x = 0; x < width; x++) {
+      let gx = ((x + 0.5) * invW) * sgw - 0.5;
+      if (gx < 0) gx = 0;
+      else if (gx > sMaxGx) gx = sMaxGx;
+      const gx0 = gx | 0;
+      const gx1 = gx0 < sMaxGx ? gx0 + 1 : sMaxGx;
+      sx0Off[x] = gx0 * 3;
+      sx1Off[x] = gx1 * 3;
+      sfxArr[x] = gx - gx0;
+    }
+  }
+
+  const lut0 = compiled ? compiled.luts[0] : null;
+  const lut1 = compiled ? compiled.luts[1] : null;
+  const lut2 = compiled ? compiled.luts[2] : null;
+  const invLut0 = compiled ? compiled.inverseLuts[0] : null;
+  const invLut1 = compiled ? compiled.inverseLuts[1] : null;
+  const invLut2 = compiled ? compiled.inverseLuts[2] : null;
+  const colorMatrix = compiled ? compiled.colorMatrix : null;
+  const inverseMatrix = compiled ? compiled.inverseMatrix : null;
+
+  const m00 = colorMatrix ? colorMatrix.rows[0][0] : 0;
+  const m01 = colorMatrix ? colorMatrix.rows[0][1] : 0;
+  const m02 = colorMatrix ? colorMatrix.rows[0][2] : 0;
+  const m10 = colorMatrix ? colorMatrix.rows[1][0] : 0;
+  const m11 = colorMatrix ? colorMatrix.rows[1][1] : 0;
+  const m12 = colorMatrix ? colorMatrix.rows[1][2] : 0;
+  const m20 = colorMatrix ? colorMatrix.rows[2][0] : 0;
+  const m21 = colorMatrix ? colorMatrix.rows[2][1] : 0;
+  const m22 = colorMatrix ? colorMatrix.rows[2][2] : 0;
+  const mo0 = colorMatrix ? colorMatrix.offsets[0] : 0;
+  const mo1 = colorMatrix ? colorMatrix.offsets[1] : 0;
+  const mo2 = colorMatrix ? colorMatrix.offsets[2] : 0;
+
+  const im00 = inverseMatrix ? inverseMatrix.rows[0][0] : 0;
+  const im01 = inverseMatrix ? inverseMatrix.rows[0][1] : 0;
+  const im02 = inverseMatrix ? inverseMatrix.rows[0][2] : 0;
+  const im10 = inverseMatrix ? inverseMatrix.rows[1][0] : 0;
+  const im11 = inverseMatrix ? inverseMatrix.rows[1][1] : 0;
+  const im12 = inverseMatrix ? inverseMatrix.rows[1][2] : 0;
+  const im20 = inverseMatrix ? inverseMatrix.rows[2][0] : 0;
+  const im21 = inverseMatrix ? inverseMatrix.rows[2][1] : 0;
+  const im22 = inverseMatrix ? inverseMatrix.rows[2][2] : 0;
+  const imo0 = inverseMatrix ? inverseMatrix.offsets[0] : 0;
+  const imo1 = inverseMatrix ? inverseMatrix.offsets[1] : 0;
+  const imo2 = inverseMatrix ? inverseMatrix.offsets[2] : 0;
+
+  const opaqueFastPath = channels === 3 || isAllAlpha255(src);
+
+  const writePixel = (
+    dstOff: number,
+    x: number,
+    rIn: number,
+    gIn: number,
+    bIn: number,
+    aOut: number,
+  ) => {
+    let r = rIn < 0 ? 0 : rIn > 255 ? 255 : rIn;
+    let g = gIn < 0 ? 0 : gIn > 255 ? 255 : gIn;
+    let b = bIn < 0 ? 0 : bIn > 255 ? 255 : bIn;
+
+    if (hasSpatial && sx0Off && sx1Off && sfxArr && rowDeltas) {
+      const so0 = sx0Off[x];
+      const so1 = sx1Off[x];
+      const sfx = sfxArr[x];
+      const invSfx = 1 - sfx;
+      const dr = rowDeltas[so0] * invSfx + rowDeltas[so1] * sfx;
+      const dg = rowDeltas[so0 + 1] * invSfx + rowDeltas[so1 + 1] * sfx;
+      const db = rowDeltas[so0 + 2] * invSfx + rowDeltas[so1 + 2] * sfx;
+
+      if (lut0 && lut1 && lut2 && invLut0 && invLut1 && invLut2) {
+        let gr = sampleFloatLut(lut0, r);
+        let gg = sampleFloatLut(lut1, g);
+        let gb = sampleFloatLut(lut2, b);
+        if (colorMatrix) {
+          const cr = gr;
+          const cg = gg;
+          const cb = gb;
+          const tr = m00 * cr + m01 * cg + m02 * cb + mo0;
+          const tg = m10 * cr + m11 * cg + m12 * cb + mo1;
+          const tb = m20 * cr + m21 * cg + m22 * cb + mo2;
+          gr = tr < 0 ? 0 : tr > 255 ? 255 : tr;
+          gg = tg < 0 ? 0 : tg > 255 ? 255 : tg;
+          gb = tb < 0 ? 0 : tb > 255 ? 255 : tb;
+        }
+        let mr = gr + dr;
+        let mg = gg + dg;
+        let mb = gb + db;
+        mr = mr < 0 ? 0 : mr > 255 ? 255 : mr;
+        mg = mg < 0 ? 0 : mg > 255 ? 255 : mg;
+        mb = mb < 0 ? 0 : mb > 255 ? 255 : mb;
+        if (inverseMatrix) {
+          const ar = mr;
+          const ag = mg;
+          const ab = mb;
+          const xr = im00 * ar + im01 * ag + im02 * ab + imo0;
+          const xg = im10 * ar + im11 * ag + im12 * ab + imo1;
+          const xb = im20 * ar + im21 * ag + im22 * ab + imo2;
+          mr = xr < 0 ? 0 : xr > 255 ? 255 : xr;
+          mg = xg < 0 ? 0 : xg > 255 ? 255 : xg;
+          mb = xb < 0 ? 0 : xb > 255 ? 255 : xb;
+        }
+        const ir = sampleFloatLut(invLut0, mr);
+        const ig = sampleFloatLut(invLut1, mg);
+        const ib = sampleFloatLut(invLut2, mb);
+
+        let stepR = ir - r;
+        if (stepR < -MAX_SPATIAL_PRECOMP_STEP) stepR = -MAX_SPATIAL_PRECOMP_STEP;
+        else if (stepR > MAX_SPATIAL_PRECOMP_STEP) stepR = MAX_SPATIAL_PRECOMP_STEP;
+        let stepG = ig - g;
+        if (stepG < -MAX_SPATIAL_PRECOMP_STEP) stepG = -MAX_SPATIAL_PRECOMP_STEP;
+        else if (stepG > MAX_SPATIAL_PRECOMP_STEP) stepG = MAX_SPATIAL_PRECOMP_STEP;
+        let stepB = ib - b;
+        if (stepB < -MAX_SPATIAL_PRECOMP_STEP) stepB = -MAX_SPATIAL_PRECOMP_STEP;
+        else if (stepB > MAX_SPATIAL_PRECOMP_STEP) stepB = MAX_SPATIAL_PRECOMP_STEP;
+
+        r = r + stepR;
+        g = g + stepG;
+        b = b + stepB;
+      } else {
+        r += dr;
+        g += dg;
+        b += db;
+      }
+      if (r < 0) r = 0;
+      else if (r > 255) r = 255;
+      if (g < 0) g = 0;
+      else if (g > 255) g = 255;
+      if (b < 0) b = 0;
+      else if (b > 255) b = 255;
+    }
+
+    out[dstOff] = Math.round(r);
+    out[dstOff + 1] = Math.round(g);
+    out[dstOff + 2] = Math.round(b);
+    if (channels === 4) {
+      out[dstOff + 3] = aOut;
+    }
+  };
+
+  for (let y = 0; y < height; y++) {
+    let fgy = ((y + 0.5) * invH) * fMaxGy;
+    if (fgy < 0) fgy = 0;
+    else if (fgy > fMaxGy) fgy = fMaxGy;
+    const fgy0 = fgy | 0;
+    const fgy1 = fgy0 < fMaxGy ? fgy0 + 1 : fMaxGy;
+    const ffy = fgy - fgy0;
+    const invFfy = 1 - ffy;
+    const fRow0 = fgy0 * fgw * 2;
+    const fRow1 = fgy1 * fgw * 2;
+    for (let i = 0; i < fgw * 2; i++) {
+      rowDisp[i] = disp[fRow0 + i] * invFfy + disp[fRow1 + i] * ffy;
+    }
+
+    if (hasSpatial && sDeltas && rowDeltas) {
+      let sgy = ((y + 0.5) * invH) * sgh - 0.5;
+      if (sgy < 0) sgy = 0;
+      else if (sgy > sMaxGy) sgy = sMaxGy;
+      const sgy0 = sgy | 0;
+      const sgy1 = sgy0 < sMaxGy ? sgy0 + 1 : sMaxGy;
+      const sfy = sgy - sgy0;
+      const invSfy = 1 - sfy;
+      const sRow0 = sgy0 * sgw * 3;
+      const sRow1 = sgy1 * sgw * 3;
+      for (let i = 0; i < sgw * 3; i++) {
+        rowDeltas[i] = sDeltas[sRow0 + i] * invSfy + sDeltas[sRow1 + i] * sfy;
+      }
+    }
+
+    const dstRow = y * rowStride;
+    for (let x = 0; x < width; x++) {
+      const fo0 = fx0Off[x];
+      const fo1 = fx1Off[x];
+      const ffx = ffxArr[x];
+      const invFfx = 1 - ffx;
+      const fdx = rowDisp[fo0] * invFfx + rowDisp[fo1] * ffx;
+      const fdy = rowDisp[fo0 + 1] * invFfx + rowDisp[fo1 + 1] * ffx;
+
+      let sx = x - fdx * scaleX;
+      if (sx < 0) sx = 0;
+      else if (sx > maxX) sx = maxX;
+      let sy = y - fdy * scaleY;
+      if (sy < 0) sy = 0;
+      else if (sy > maxY) sy = maxY;
+
+      const ix = sx | 0;
+      const iy = sy | 0;
+      const tx = sx - ix;
+      const ty = sy - iy;
+      const tx2 = tx * tx;
+      const tx3 = tx2 * tx;
+      const wx0 = -0.5 * tx + tx2 - 0.5 * tx3;
+      const wx1 = 1 - 2.5 * tx2 + 1.5 * tx3;
+      const wx2 = 0.5 * tx + 2 * tx2 - 1.5 * tx3;
+      const wx3 = -0.5 * tx2 + 0.5 * tx3;
+
+      const ty2 = ty * ty;
+      const ty3 = ty2 * ty;
+      const wy0 = -0.5 * ty + ty2 - 0.5 * ty3;
+      const wy1 = 1 - 2.5 * ty2 + 1.5 * ty3;
+      const wy2 = 0.5 * ty + 2 * ty2 - 1.5 * ty3;
+      const wy3 = -0.5 * ty2 + 0.5 * ty3;
+
+      const c0 = (ix > 0 ? ix - 1 : 0) * channels;
+      const c1 = ix * channels;
+      const c2 = (ix < maxX ? ix + 1 : maxX) * channels;
+      const c3 = (ix + 2 <= maxX ? ix + 2 : maxX) * channels;
+      const r0 = (iy > 0 ? iy - 1 : 0) * rowStride;
+      const r1 = iy * rowStride;
+      const r2 = (iy < maxY ? iy + 1 : maxY) * rowStride;
+      const r3 = (iy + 2 <= maxY ? iy + 2 : maxY) * rowStride;
+
+      const dstOff = dstRow + x * channels;
+
+      let useBicubic = opaqueFastPath;
+      if (!useBicubic) {
+        // Check 4x4 neighborhood alpha without allocating index arrays.
+        useBicubic =
+          src[r0 + c0 + 3] === 255 &&
+          src[r0 + c1 + 3] === 255 &&
+          src[r0 + c2 + 3] === 255 &&
+          src[r0 + c3 + 3] === 255 &&
+          src[r1 + c0 + 3] === 255 &&
+          src[r1 + c1 + 3] === 255 &&
+          src[r1 + c2 + 3] === 255 &&
+          src[r1 + c3 + 3] === 255 &&
+          src[r2 + c0 + 3] === 255 &&
+          src[r2 + c1 + 3] === 255 &&
+          src[r2 + c2 + 3] === 255 &&
+          src[r2 + c3 + 3] === 255 &&
+          src[r3 + c0 + 3] === 255 &&
+          src[r3 + c1 + 3] === 255 &&
+          src[r3 + c2 + 3] === 255 &&
+          src[r3 + c3 + 3] === 255;
+      }
+
+      if (useBicubic) {
+        const p00 = r0 + c0;
+        const p01 = r0 + c1;
+        const p02 = r0 + c2;
+        const p03 = r0 + c3;
+        const p10 = r1 + c0;
+        const p11 = r1 + c1;
+        const p12 = r1 + c2;
+        const p13 = r1 + c3;
+        const p20 = r2 + c0;
+        const p21 = r2 + c1;
+        const p22 = r2 + c2;
+        const p23 = r2 + c3;
+        const p30 = r3 + c0;
+        const p31 = r3 + c1;
+        const p32 = r3 + c2;
+        const p33 = r3 + c3;
+
+        const sumR =
+          (src[p00] * wx0 + src[p01] * wx1 + src[p02] * wx2 + src[p03] * wx3) * wy0 +
+          (src[p10] * wx0 + src[p11] * wx1 + src[p12] * wx2 + src[p13] * wx3) * wy1 +
+          (src[p20] * wx0 + src[p21] * wx1 + src[p22] * wx2 + src[p23] * wx3) * wy2 +
+          (src[p30] * wx0 + src[p31] * wx1 + src[p32] * wx2 + src[p33] * wx3) * wy3;
+        const sumG =
+          (src[p00 + 1] * wx0 + src[p01 + 1] * wx1 + src[p02 + 1] * wx2 + src[p03 + 1] * wx3) * wy0 +
+          (src[p10 + 1] * wx0 + src[p11 + 1] * wx1 + src[p12 + 1] * wx2 + src[p13 + 1] * wx3) * wy1 +
+          (src[p20 + 1] * wx0 + src[p21 + 1] * wx1 + src[p22 + 1] * wx2 + src[p23 + 1] * wx3) * wy2 +
+          (src[p30 + 1] * wx0 + src[p31 + 1] * wx1 + src[p32 + 1] * wx2 + src[p33 + 1] * wx3) * wy3;
+        const sumB =
+          (src[p00 + 2] * wx0 + src[p01 + 2] * wx1 + src[p02 + 2] * wx2 + src[p03 + 2] * wx3) * wy0 +
+          (src[p10 + 2] * wx0 + src[p11 + 2] * wx1 + src[p12 + 2] * wx2 + src[p13 + 2] * wx3) * wy1 +
+          (src[p20 + 2] * wx0 + src[p21 + 2] * wx1 + src[p22 + 2] * wx2 + src[p23 + 2] * wx3) * wy2 +
+          (src[p30 + 2] * wx0 + src[p31 + 2] * wx1 + src[p32 + 2] * wx2 + src[p33 + 2] * wx3) * wy3;
+
+        writePixel(dstOff, x, sumR, sumG, sumB, 255);
+      } else {
+        const invTx = 1 - tx;
+        const invTy = 1 - ty;
+        const w00 = invTx * invTy;
+        const w10 = tx * invTy;
+        const w01 = invTx * ty;
+        const w11 = tx * ty;
+        const i00 = r1 + c1;
+        const i10 = r1 + c2;
+        const i01 = r2 + c1;
+        const i11 = r2 + c2;
+        const a00 = src[i00 + 3];
+        const a10 = src[i10 + 3];
+        const a01 = src[i01 + 3];
+        const a11 = src[i11 + 3];
+        const alphaSum = a00 * w00 + a10 * w10 + a01 * w01 + a11 * w11;
+        if (alphaSum >= 0.5) {
+          const invAlpha = 1 / alphaSum;
+          const wa00 = a00 * w00;
+          const wa10 = a10 * w10;
+          const wa01 = a01 * w01;
+          const wa11 = a11 * w11;
+          const rVal =
+            (src[i00] * wa00 +
+              src[i10] * wa10 +
+              src[i01] * wa01 +
+              src[i11] * wa11) *
+            invAlpha;
+          const gVal =
+            (src[i00 + 1] * wa00 +
+              src[i10 + 1] * wa10 +
+              src[i01 + 1] * wa01 +
+              src[i11 + 1] * wa11) *
+            invAlpha;
+          const bVal =
+            (src[i00 + 2] * wa00 +
+              src[i10 + 2] * wa10 +
+              src[i01 + 2] * wa01 +
+              src[i11 + 2] * wa11) *
+            invAlpha;
+          const aOut =
+            alphaSum >= 255 ? 255 : Math.round(alphaSum);
+          writePixel(dstOff, x, rVal, gVal, bVal, aOut);
+        } else {
+          out[dstOff] = 0;
+          out[dstOff + 1] = 0;
+          out[dstOff + 2] = 0;
+          out[dstOff + 3] = 0;
+        }
+      }
+    }
+  }
+  return out;
 }
 
 /** Warp RGB or RGBA pixels by a validated DenseOpticalFlowField using crisp
@@ -636,124 +1101,55 @@ export function warpPixelsByOpticalFlow(
   channels: 3 | 4,
   field: DenseOpticalFlowField,
 ): Uint8Array {
-  const out = new Uint8Array(src.length);
   if (!field.accepted || width <= 0 || height <= 0) {
-    out.set(src);
+    return new Uint8Array(src);
+  }
+  return runOpticalFlowPass(src, width, height, channels, field, null, null);
+}
+
+/** Fused single-pass full-resolution operator that applies Catmull-Rom dense
+ * optical-flow resampling followed directly by spatial harmonization
+ * G^-1(G(I) + delta) without allocating an intermediate full-resolution pixel
+ * buffer or incurring intermediate 8-bit quantization error. */
+export function applyOpticalFlowAndSpatialHarmonization(
+  src: Uint8Array,
+  width: number,
+  height: number,
+  channels: 3 | 4,
+  opticalFlow: DenseOpticalFlowField | null,
+  spatialField: SpatialColorField | null,
+  globalModel: PhotometricModel | null,
+): Uint8Array {
+  const hasFlow = Boolean(opticalFlow?.accepted);
+  const hasSpatial = Boolean(spatialField?.accepted);
+  if (width <= 0 || height <= 0 || (!hasFlow && !hasSpatial)) {
+    return new Uint8Array(src);
+  }
+  if (hasFlow && !hasSpatial) {
+    return warpPixelsByOpticalFlow(src, width, height, channels, opticalFlow!);
+  }
+  if (!hasFlow && hasSpatial) {
+    const out = new Uint8Array(src);
+    applySpatialFieldToPixels(
+      out,
+      width,
+      height,
+      channels,
+      spatialField!,
+      globalModel,
+    );
     return out;
   }
-
-  const scaleX = width / Math.max(1, field.frameWidth);
-  const scaleY = height / Math.max(1, field.frameHeight);
-  const maxX = width - 1;
-  const maxY = height - 1;
-
-  for (let y = 0; y < height; y++) {
-    const ny = (y + 0.5) / height;
-    const dstRow = y * width * channels;
-    for (let x = 0; x < width; x++) {
-      const nx = (x + 0.5) / width;
-      const [fdx, fdy] = sampleOpticalFlowDisplacement(field, nx, ny);
-      const sx = clamp(x - fdx * scaleX, 0, maxX);
-      const sy = clamp(y - fdy * scaleY, 0, maxY);
-      const ix = Math.floor(sx);
-      const iy = Math.floor(sy);
-      const wx = catmullRomWeights(sx - ix);
-      const wy = catmullRomWeights(sy - iy);
-
-      const x0 = Math.max(0, ix - 1);
-      const x1 = clamp(ix, 0, maxX);
-      const x2 = Math.min(maxX, ix + 1);
-      const x3 = Math.min(maxX, ix + 2);
-      const y0 = Math.max(0, iy - 1);
-      const y1 = clamp(iy, 0, maxY);
-      const y2 = Math.min(maxY, iy + 1);
-      const y3 = Math.min(maxY, iy + 2);
-
-      const ys = [y0, y1, y2, y3];
-      const xs = [x0, x1, x2, x3];
-      const dstOff = dstRow + x * channels;
-
-      if (channels === 4) {
-        // Check if the entire 4x4 neighborhood is opaque; only use negative-lobe
-        // Catmull-Rom on opaque interiors, falling back to non-negative premultiplied
-        // 2x2 bilinear near transparency so alpha edges never ring or spawn ghost pixels.
-        let allOpaque = true;
-        for (let r = 0; r < 4 && allOpaque; r++) {
-          const rowBase = ys[r] * width * 4;
-          for (let k = 0; k < 4; k++) {
-            if (src[rowBase + xs[k] * 4 + 3] < 255) {
-              allOpaque = false;
-              break;
-            }
-          }
-        }
-        if (allOpaque) {
-          for (let c = 0; c < 3; c++) {
-            let sum = 0;
-            for (let r = 0; r < 4; r++) {
-              const rowBase = ys[r] * width * 4 + c;
-              const rowVal =
-                src[rowBase + xs[0] * 4] * wx[0] +
-                src[rowBase + xs[1] * 4] * wx[1] +
-                src[rowBase + xs[2] * 4] * wx[2] +
-                src[rowBase + xs[3] * 4] * wx[3];
-              sum += rowVal * wy[r];
-            }
-            out[dstOff + c] = Math.round(clamp(sum, 0, 255));
-          }
-          out[dstOff + 3] = 255;
-        } else {
-          const fx = clamp(sx - ix, 0, 1);
-          const fy = clamp(sy - iy, 0, 1);
-          const invFx = 1 - fx;
-          const invFy = 1 - fy;
-          const w00 = invFx * invFy;
-          const w10 = fx * invFy;
-          const w01 = invFx * fy;
-          const w11 = fx * fy;
-          const i00 = (y1 * width + x1) * 4;
-          const i10 = (y1 * width + x2) * 4;
-          const i01 = (y2 * width + x1) * 4;
-          const i11 = (y2 * width + x2) * 4;
-          const a00 = src[i00 + 3];
-          const a10 = src[i10 + 3];
-          const a01 = src[i01 + 3];
-          const a11 = src[i11 + 3];
-          const alphaSum = a00 * w00 + a10 * w10 + a01 * w01 + a11 * w11;
-          if (alphaSum >= 0.5) {
-            const invAlpha = 1 / alphaSum;
-            for (let c = 0; c < 3; c++) {
-              const premult =
-                src[i00 + c] * a00 * w00 +
-                src[i10 + c] * a10 * w10 +
-                src[i01 + c] * a01 * w01 +
-                src[i11 + c] * a11 * w11;
-              out[dstOff + c] = Math.round(clamp(premult * invAlpha, 0, 255));
-            }
-            out[dstOff + 3] = Math.round(clamp(alphaSum, 0, 255));
-          } else {
-            out[dstOff] = 0;
-            out[dstOff + 1] = 0;
-            out[dstOff + 2] = 0;
-            out[dstOff + 3] = 0;
-          }
-        }
-      } else {
-        for (let c = 0; c < channels; c++) {
-          let sum = 0;
-          for (let r = 0; r < 4; r++) {
-            const rowBase = ys[r] * width * channels + c;
-            const rowVal =
-              src[rowBase + xs[0] * channels] * wx[0] +
-              src[rowBase + xs[1] * channels] * wx[1] +
-              src[rowBase + xs[2] * channels] * wx[2] +
-              src[rowBase + xs[3] * channels] * wx[3];
-            sum += rowVal * wy[r];
-          }
-          out[dstOff + c] = Math.round(clamp(sum, 0, 255));
-        }
-      }
-    }
-  }
-  return out;
+  const compiled = globalModel?.accepted
+    ? compilePhotometricTransform(globalModel)
+    : null;
+  return runOpticalFlowPass(
+    src,
+    width,
+    height,
+    channels,
+    opticalFlow!,
+    spatialField,
+    compiled,
+  );
 }

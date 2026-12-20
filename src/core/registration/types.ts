@@ -63,6 +63,9 @@ export interface RegistrationOptions {
   forceApplyResult: boolean;
   /** Select how much of the validated photometric mapping may be exposed. */
   photometricScope: PhotometricCorrectionScope;
+  /** Estimate photometric color model during registration (default true).
+   * Pass false when the caller fits photometric correction later on post-aligned frames. */
+  computePhotometric?: boolean;
   featureMaxEdge: number;
   refinementSchedule: RegistrationRefinementSchedule;
   maxRotationDegrees: number;

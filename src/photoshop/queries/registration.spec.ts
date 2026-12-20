@@ -279,12 +279,13 @@ describe("registration Imaging API capture hardening", () => {
     expect(stable!.frame.data[0]).toBe(140);
   });
 
-  it("falls back Tier 0 (-32005) -> Tier 1 (omit targetSize) and passes fullRange: true", async () => {
+  it("falls back Tier 0 (-32005) -> Tier 1 (direct_target_native_depth) -> Tier 2 (direct_no_target_size) and passes fullRange: true", async () => {
     const getData = vi.fn().mockResolvedValue(new Uint8Array(4 * 4 * 3).fill(180));
     mocks.doc.width = 4;
     mocks.doc.height = 4;
     mocks.getPixels
       .mockRejectedValueOnce(new Error("getPixels failed (-32005)"))
+      .mockRejectedValueOnce(new Error("targetSize native depth failed (-32005)"))
       .mockResolvedValueOnce({
         imageData: {
           width: 4,
@@ -307,14 +308,21 @@ describe("registration Imaging API capture hardening", () => {
 
     expect(frame).not.toBeNull();
     expect(frame!.data[0]).toBe(180);
-    expect(mocks.getPixels).toHaveBeenCalledTimes(2);
+    expect(mocks.getPixels).toHaveBeenCalledTimes(3);
     expect(mocks.getPixels.mock.calls[0][0]).toMatchObject({
       layerID: 42,
       targetSize: { width: 2, height: 2 },
       componentSize: 8,
     });
-    expect(mocks.getPixels.mock.calls[1][0]).not.toHaveProperty("targetSize");
     expect(mocks.getPixels.mock.calls[1][0]).toMatchObject({
+      layerID: 42,
+      targetSize: { width: 2, height: 2 },
+      colorSpace: "RGB",
+      colorProfile: "sRGB IEC61966-2.1",
+    });
+    expect(mocks.getPixels.mock.calls[1][0]).not.toHaveProperty("componentSize");
+    expect(mocks.getPixels.mock.calls[2][0]).not.toHaveProperty("targetSize");
+    expect(mocks.getPixels.mock.calls[2][0]).toMatchObject({
       layerID: 42,
       componentSize: 8,
       colorSpace: "RGB",
@@ -332,7 +340,7 @@ describe("registration Imaging API capture hardening", () => {
     });
   });
 
-  it("falls back Tier 0 -> Tier 1 -> Tier 2 (native 16-bit depth) with fullRange: true preserving full brightness", async () => {
+  it("falls back Tier 0 -> Tier 1 -> Tier 2 -> Tier 3 (native 16-bit depth) with fullRange: true preserving full brightness", async () => {
     mocks.doc.width = 4;
     mocks.doc.height = 4;
     const getData = vi.fn(async (opts?: { chunky?: boolean; fullRange?: boolean }) => {
@@ -350,7 +358,8 @@ describe("registration Imaging API capture hardening", () => {
     });
 
     mocks.getPixels
-      .mockRejectedValueOnce(new Error("(-32005) targetSize rejected"))
+      .mockRejectedValueOnce(new Error("(-32005) targetSize + 8-bit rejected"))
+      .mockRejectedValueOnce(new Error("(-32005) targetSize native depth rejected"))
       .mockRejectedValueOnce(new Error("(-32005) componentSize:8 rejected"))
       .mockResolvedValueOnce({
         imageData: {
@@ -374,10 +383,10 @@ describe("registration Imaging API capture hardening", () => {
 
     expect(frame).not.toBeNull();
     expect([frame!.data[0], frame!.data[1], frame!.data[2]]).toEqual([255, 128, 0]);
-    expect(mocks.getPixels).toHaveBeenCalledTimes(3);
-    expect(mocks.getPixels.mock.calls[2][0]).not.toHaveProperty("targetSize");
-    expect(mocks.getPixels.mock.calls[2][0]).not.toHaveProperty("componentSize");
-    expect(mocks.getPixels.mock.calls[2][0]).toMatchObject({
+    expect(mocks.getPixels).toHaveBeenCalledTimes(4);
+    expect(mocks.getPixels.mock.calls[3][0]).not.toHaveProperty("targetSize");
+    expect(mocks.getPixels.mock.calls[3][0]).not.toHaveProperty("componentSize");
+    expect(mocks.getPixels.mock.calls[3][0]).toMatchObject({
       layerID: 42,
       colorSpace: "RGB",
       colorProfile: "sRGB IEC61966-2.1",
@@ -385,7 +394,7 @@ describe("registration Imaging API capture hardening", () => {
     expect(getData).toHaveBeenCalledWith({ chunky: true, fullRange: true });
   });
 
-  it("falls back to Tier 3 (isolated_composite without layerID), survives nested suspendHistory error, strictly restores visibility, and remembers the strategy", async () => {
+  it("falls back to Tier 4 (isolated_composite without layerID), survives nested suspendHistory error, strictly restores visibility, and remembers the strategy", async () => {
     const siblingInside: MockLayer = { id: 10, visible: true };
     const targetLayer: MockLayer = { id: 42, visible: false };
     const ancestorGroup: MockLayer = {
@@ -441,9 +450,9 @@ describe("registration Imaging API capture hardening", () => {
 
     expect(first).not.toBeNull();
     expect(first!.data[0]).toBe(210);
-    // Tier 0, Tier 1, Tier 2 all threw -> Tier 3 composite succeeded on call 4.
-    expect(mocks.getPixels).toHaveBeenCalledTimes(4);
-    expect(mocks.getPixels.mock.calls[3][0]).not.toHaveProperty("layerID");
+    // Tier 0..3 all threw -> Tier 4 composite succeeded on call 5.
+    expect(mocks.getPixels).toHaveBeenCalledTimes(5);
+    expect(mocks.getPixels.mock.calls[4][0]).not.toHaveProperty("layerID");
     // During Tier 3 read, only target and its ancestor group were visible.
     expect(visibilitySnapshots).toEqual([
       { 9: true, 10: false, 42: true, 2: false, 3: false },
@@ -567,5 +576,109 @@ describe("registration Imaging API capture hardening", () => {
     expect(mocks.getPixels.mock.calls[0][0]).toMatchObject({ componentSize: 8 });
     expect(mocks.getPixels.mock.calls[1][0]).not.toHaveProperty("targetSize");
     expect(mocks.getPixels.mock.calls[1][0]).not.toHaveProperty("componentSize");
+  });
+
+  it("uses progressive short backoff (20, 40, 80, 160, 320, 480ms) and skips nested executeAsModal when inModal is true", async () => {
+    vi.useFakeTimers();
+    const callTimestamps: number[] = [];
+    const stablePixels = new Uint8Array(2 * 2 * 3).fill(155);
+    const makeRead = (val: number) => ({
+      imageData: {
+        width: 2,
+        height: 2,
+        components: 3,
+        getData: vi.fn().mockResolvedValue(new Uint8Array(2 * 2 * 3).fill(val)),
+        dispose: vi.fn().mockResolvedValue(undefined),
+      },
+      sourceBounds: { left: 0, top: 0, right: 100, bottom: 80 },
+      level: 0,
+    });
+
+    // 6 distinct frames to observe all 6 backoff delays: 20, 40, 80, 160, 320, 480ms.
+    let idx = 0;
+    const vals = [10, 40, 80, 120, 160, 200];
+    mocks.getPixels.mockImplementation(async () => {
+      callTimestamps.push(Date.now());
+      return makeRead(vals[idx++] ?? 200);
+    });
+
+    const t0 = Date.now();
+    const promiseAll = captureStablePlacedLayerFrame(
+      7,
+      42,
+      { left: 0, top: 0, right: 100, bottom: 80, width: 100, height: 80 },
+      2,
+      2,
+      { inModal: true },
+    );
+    await vi.runAllTimersAsync();
+    const resAll = await promiseAll;
+
+    expect(resAll?.stable).toBe(false);
+    expect(resAll?.attempts).toBe(6);
+    expect(mocks.executeAsModal).not.toHaveBeenCalled();
+    const deltas = callTimestamps.map((ts, i) =>
+      i === 0 ? ts - t0 : ts - callTimestamps[i - 1],
+    );
+    expect(deltas).toEqual([20, 40, 80, 160, 320, 480]);
+
+    // Typical already-settled smart object stabilizes in 2 reads (20 + 40 = 60ms).
+    mocks.getPixels.mockReset().mockResolvedValue({
+      imageData: {
+        width: 2,
+        height: 2,
+        components: 3,
+        getData: vi.fn().mockResolvedValue(stablePixels),
+        dispose: vi.fn().mockResolvedValue(undefined),
+      },
+      sourceBounds: { left: 0, top: 0, right: 100, bottom: 80 },
+      level: 0,
+    });
+    const tFast = Date.now();
+    const fastPromise = captureStablePlacedLayerFrame(
+      7,
+      42,
+      { left: 0, top: 0, right: 100, bottom: 80, width: 100, height: 80 },
+      2,
+      2,
+      { inModal: true },
+    );
+    await vi.runAllTimersAsync();
+    const fast = await fastPromise;
+    expect(fast?.stable).toBe(true);
+    expect(fast?.attempts).toBe(2);
+    expect(Date.now() - tFast).toBe(60);
+    expect(mocks.executeAsModal).not.toHaveBeenCalled();
+
+    // captureRegistrationReference also respects inModal: true.
+    mocks.doc.width = 64;
+    mocks.doc.height = 64;
+    mocks.getPixels.mockResolvedValueOnce({
+      imageData: {
+        width: 64,
+        height: 64,
+        components: 4,
+        getData: vi.fn().mockResolvedValue(
+          (() => {
+            const rgba = new Uint8Array(64 * 64 * 4).fill(255);
+            rgba[3] = 0; // first pixel transparent
+            return rgba;
+          })(),
+        ),
+        dispose: vi.fn().mockResolvedValue(undefined),
+      },
+      sourceBounds: { left: 0, top: 0, right: 64, bottom: 64 },
+      level: 0,
+    });
+    const ref = await captureRegistrationReference(
+      7,
+      { left: 0, top: 0, right: 64, bottom: 64, width: 64, height: 64 },
+      1024,
+      { inModal: true },
+    );
+    expect(ref).not.toBeNull();
+    expect(ref!.validMask?.[0]).toBe(0);
+    expect(ref!.validMask?.[1]).toBe(255);
+    expect(mocks.executeAsModal).not.toHaveBeenCalled();
   });
 });

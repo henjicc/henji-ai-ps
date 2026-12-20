@@ -87,6 +87,7 @@ interface HostHistoryControlLike {
 
 const LAYER_STRATEGY_ORDER: readonly LayerPixelReadStrategy[] = [
   "direct",
+  "direct_target_native_depth",
   "direct_no_target_size",
   "direct_native_depth",
   "isolated_composite",
@@ -1197,11 +1198,14 @@ async function readIsolatedLayerComposite(
 }
 
 /**
- * 4-tier adaptive layer pixel reader for Photoshop 16/32-bit documents and Smart Objects:
+ * 5-tier adaptive layer pixel reader for Photoshop 16/32-bit documents and Smart Objects:
  * - Tier 0 (`direct`): fast path, passing `targetSize` only when strictly downscaling
- * - Tier 1 (`direct_no_target_size`): omit `targetSize` when bounds <= 25MP
- * - Tier 2 (`direct_native_depth`): omit `targetSize` & `componentSize`, normalize 16/32-bit via `fullRange: true`
- * - Tier 3 (`isolated_composite`): isolate target layer & ancestor visibility, read composite without `layerID`,
+ * - Tier 1 (`direct_target_native_depth`): when downscaling, keep `targetSize` and omit `componentSize`
+ *   (reads a downscaled 16/32-bit buffer and normalizes via `fullRange: true` — avoids 64MB full-res reads
+ *   and visibility-toggling composite fallbacks on 16-bit selections)
+ * - Tier 2 (`direct_no_target_size`): omit `targetSize` when bounds <= 25MP
+ * - Tier 3 (`direct_native_depth`): omit `targetSize` & `componentSize`, normalize 16/32-bit via `fullRange: true`
+ * - Tier 4 (`isolated_composite`): isolate target layer & ancestor visibility, read composite without `layerID`,
  *   and strictly restore visibility in reverse order (safe inside an already-suspended history transaction).
  *
  * Remembers the winning fallback tier per `(documentId, layerId)` to avoid repeating failing calls.
@@ -1234,6 +1238,7 @@ export async function readLayerPixelsResilient(
   let primaryError: unknown;
   let lastError: unknown;
   let triedUnscaled8Bit = false;
+  let triedTargetNativeDepth = false;
 
   for (
     let tierIndex = Math.max(0, startIndex);
@@ -1242,8 +1247,20 @@ export async function readLayerPixelsResilient(
   ) {
     const strategy = LAYER_STRATEGY_ORDER[tierIndex];
 
+    if (strategy === "direct_target_native_depth") {
+      if (!downscale || !targetSize) {
+        continue;
+      }
+    }
+
     if (strategy === "direct_no_target_size") {
       if (!canReadUnscaled || triedUnscaled8Bit) {
+        continue;
+      }
+    }
+
+    if (strategy === "direct_native_depth") {
+      if (!canReadUnscaled && downscale && triedTargetNativeDepth) {
         continue;
       }
     }
@@ -1261,6 +1278,21 @@ export async function readLayerPixelsResilient(
             colorSpace: "RGB",
             colorProfile: STANDARD_SRGB_PROFILE,
             componentSize: 8,
+            applyAlpha,
+          },
+          sourceBounds,
+        );
+        read = raw ? { ...raw, strategy } : null;
+      } else if (strategy === "direct_target_native_depth") {
+        triedTargetNativeDepth = true;
+        const raw = await readSingleImagingPixels(
+          {
+            documentID: documentId,
+            layerID: layerId,
+            sourceBounds,
+            ...(targetSize ? { targetSize } : {}),
+            colorSpace: "RGB",
+            colorProfile: STANDARD_SRGB_PROFILE,
             applyAlpha,
           },
           sourceBounds,

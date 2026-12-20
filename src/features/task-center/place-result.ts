@@ -5,9 +5,17 @@ import {
   layerExists,
   applyPlacementMask,
   fitLayerToRegion,
+  transformLayerByRegistration,
   type MaskMode,
+  type PlacedLayerModalContext,
   type PlacedMediaInfo,
+  type PreparedPlacementMedia,
 } from "../../photoshop/commands/layer";
+import {
+  applySmartObjectLocalWarp,
+  resetSmartObjectTransform,
+} from "../../photoshop/commands/local-warp";
+import { applyOpticalFlowAndSpatialHarmonizationToSmartObject } from "../../photoshop/commands/optical-flow-warp";
 import {
   applyCropStitchRevealMask,
   placeComfyOutputs,
@@ -26,16 +34,32 @@ import {
   REGISTRATION_ROTATION_ENABLED,
   fitPhotometricModel,
   fitSpatialColorField,
+  prepareSmoothedFrame,
   resolveRegistrationQuality,
   resizeRegistrationFrameToMaxEdge,
+  scaleLocalDeformation,
+  type DenseOpticalFlowField,
   type PhotometricModel,
+  type PreparedSmoothedFramePair,
   type RegistrationFrame,
   type RegistrationResult,
+  type SpatialColorField,
 } from "../../core/registration";
 import type { CropStitchPlan } from "../../core/types/comfyui";
-import { captureStablePlacedLayerFrame } from "../../photoshop/queries/registration";
+import {
+  captureStablePlacedLayerFrame,
+  type RegistrationCaptureOptions,
+} from "../../photoshop/queries/registration";
 import type { SelectionBounds } from "../../photoshop/queries/selection";
-import { autoAlignPlacedResult } from "./auto-align-result";
+import {
+  autoAlignPlacedResult,
+  type AlignmentStageTiming,
+} from "./auto-align-result";
+import {
+  runPrePlacementPipeline,
+  type InMemoryPrePlacementPlan,
+  type PrePlacementPlan,
+} from "./pre-placement-pipeline";
 import { applyPhotometricAdjustment } from "../../photoshop/commands/photometric";
 import { applySpatialHarmonizationToSmartObject } from "../../photoshop/commands/spatial-harmonize";
 import {
@@ -168,107 +192,160 @@ function attachPhotometricDiagnostics(
     photometric.baselineOklabRmse;
 }
 
-async function applyVerifiedColorCorrection(options: {
+async function applyFusedSmartObjectAndGlobalColor(options: {
   placedLayerId: number;
   documentId: number;
   bounds: SelectionBounds;
-  registrationReference: RegistrationFrame;
-  alignedFrame: RegistrationFrame | null;
+  opticalFlowField?: DenseOpticalFlowField | null;
+  spatialField?: SpatialColorField | null;
   photometric: PhotometricModel | null;
   registrationResult?: RegistrationResult | null;
+  colorCorrectionEnabled: boolean;
   skipReason?: string | null;
   mode?: string;
+  executionContext?: unknown;
 }): Promise<void> {
   const {
     placedLayerId,
     documentId,
     bounds,
-    registrationReference,
-    alignedFrame,
+    opticalFlowField = null,
+    spatialField = null,
     photometric,
     registrationResult,
+    colorCorrectionEnabled,
+    skipReason,
     mode,
+    executionContext,
   } = options;
 
-  if (options.skipReason) {
+  const hasFlow = Boolean(opticalFlowField?.accepted);
+  const canRunColor = colorCorrectionEnabled && !skipReason;
+  const hasSpatial = Boolean(canRunColor && spatialField?.accepted);
+
+  let fusedApplied = false;
+  if (hasFlow || hasSpatial) {
+    try {
+      if (hasFlow) {
+        fusedApplied =
+          await applyOpticalFlowAndSpatialHarmonizationToSmartObject({
+            documentId,
+            layerId: placedLayerId,
+            bounds,
+            opticalFlow: opticalFlowField,
+            spatialField: hasSpatial ? spatialField : null,
+            globalModel: hasSpatial ? photometric : null,
+            ...(executionContext !== undefined ? { executionContext } : {}),
+          });
+      } else if (hasSpatial && spatialField) {
+        fusedApplied = await applySpatialHarmonizationToSmartObject({
+          documentId,
+          layerId: placedLayerId,
+          bounds,
+          field: spatialField,
+          globalModel: photometric,
+          ...(executionContext !== undefined ? { executionContext } : {}),
+        });
+      }
+    } catch (error) {
+      if (hasFlow) {
+        if (registrationResult?.diagnostics) {
+          registrationResult.diagnostics.opticalFlowApplied = false;
+          registrationResult.diagnostics.opticalFlowReason =
+            error instanceof Error ? error.message : String(error);
+        }
+        recordDiagnostic("align", "optical_flow_error", { error });
+      }
+      if (hasSpatial) {
+        recordDiagnostic("color", "spatial_error", { error });
+        console.warn(
+          "[Registration] Spatial harmonization unavailable; continuing with global filters:",
+          error,
+        );
+      }
+    }
+  }
+
+  if (hasFlow && opticalFlowField) {
+    const flowApplied = fusedApplied;
+    if (registrationResult?.diagnostics) {
+      registrationResult.diagnostics.opticalFlowApplied = flowApplied;
+      registrationResult.diagnostics.opticalFlowReason = flowApplied
+        ? undefined
+        : (registrationResult.diagnostics.opticalFlowReason ??
+          "smart-object-optical-flow-skipped");
+    }
+    recordDiagnostic("align", "optical_flow", {
+      applied: flowApplied,
+      fusedWithSpatial: hasSpatial,
+      anchors: opticalFlowField.acceptedAnchors,
+      maxDisp: roundedMetric(
+        registrationResult?.diagnostics?.opticalFlowMaxDocumentDisplacement,
+        3,
+      ),
+      minJac: roundedMetric(opticalFlowField.minJacobianDet, 3),
+      reason: flowApplied
+        ? undefined
+        : registrationResult?.diagnostics?.opticalFlowReason,
+    });
+  }
+
+  if (!colorCorrectionEnabled) {
+    return;
+  }
+
+  if (skipReason) {
     recordDiagnostic("color", "skipped", {
       mode,
-      reason: options.skipReason,
+      reason: skipReason,
     });
     console.log("[Registration] Color correction", {
       applied: false,
-      reason: options.skipReason,
+      reason: skipReason,
     });
     return;
   }
 
-  // Stage 3a: Ultra-low-frequency harmonic spatial seam/illumination harmonization.
-  // Applied to the Smart Object contents BEFORE global Smart Filters (pre-compensated
-  // by G^-1) so global Curves + optional Channel Mixer remain editable on a single layer.
-  if (alignedFrame) {
-    try {
-      const spatialField = fitSpatialColorField(
-        registrationReference,
-        alignedFrame,
-        photometric,
-      );
-      if (spatialField) {
-        let spatialApplied = false;
-        if (spatialField.accepted) {
-          spatialApplied = await applySpatialHarmonizationToSmartObject({
-            documentId,
-            layerId: placedLayerId,
-            bounds,
-            field: spatialField,
-            globalModel: photometric,
-          });
-        }
-        const spatialReason = spatialApplied
-          ? undefined
-          : (spatialField.rejectionReason ?? "smart-object-update-skipped");
-        if (registrationResult?.diagnostics) {
-          registrationResult.diagnostics.spatialHarmonizationApplied =
-            spatialApplied;
-          registrationResult.diagnostics.spatialHarmonizationBaselineRmse =
-            spatialField.baselineRmse;
-          registrationResult.diagnostics.spatialHarmonizationRmse =
-            spatialField.rmse;
-          registrationResult.diagnostics.spatialHarmonizationBaselineSeamRmse =
-            spatialField.baselineSeamRmse;
-          registrationResult.diagnostics.spatialHarmonizationSeamRmse =
-            spatialField.seamRmse;
-          registrationResult.diagnostics.spatialHarmonizationMaxDelta =
-            spatialField.maxAbsDelta;
-          registrationResult.diagnostics.spatialHarmonizationReason =
-            spatialReason;
-        }
-        recordDiagnostic("color", "spatial", {
-          applied: spatialApplied,
-          baselineRmse: roundedMetric(spatialField.baselineRmse),
-          rmse: roundedMetric(spatialField.rmse),
-          baselineSeamRmse: roundedMetric(spatialField.baselineSeamRmse),
-          seamRmse: roundedMetric(spatialField.seamRmse),
-          maxAbsDelta: roundedMetric(spatialField.maxAbsDelta, 2),
-          reason: spatialReason,
-        });
-        console.log("[Registration] Spatial harmonization", {
-          applied: spatialApplied,
-          grid: `${spatialField.gridWidth}x${spatialField.gridHeight}`,
-          baselineRmse: Number(spatialField.baselineRmse.toFixed(3)),
-          rmse: Number(spatialField.rmse.toFixed(3)),
-          baselineSeamRmse: Number(spatialField.baselineSeamRmse.toFixed(3)),
-          seamRmse: Number(spatialField.seamRmse.toFixed(3)),
-          maxAbsDelta: Number(spatialField.maxAbsDelta.toFixed(2)),
-          reason: spatialApplied ? undefined : spatialField.rejectionReason,
-        });
-      }
-    } catch (error) {
-      recordDiagnostic("color", "spatial_error", { error });
-      console.warn(
-        "[Registration] Spatial harmonization unavailable; continuing with global filters:",
-        error,
-      );
+  if (spatialField) {
+    const spatialApplied = hasSpatial && fusedApplied;
+    const spatialReason = spatialApplied
+      ? undefined
+      : (spatialField.rejectionReason ?? "smart-object-update-skipped");
+    if (registrationResult?.diagnostics) {
+      registrationResult.diagnostics.spatialHarmonizationApplied =
+        spatialApplied;
+      registrationResult.diagnostics.spatialHarmonizationBaselineRmse =
+        spatialField.baselineRmse;
+      registrationResult.diagnostics.spatialHarmonizationRmse =
+        spatialField.rmse;
+      registrationResult.diagnostics.spatialHarmonizationBaselineSeamRmse =
+        spatialField.baselineSeamRmse;
+      registrationResult.diagnostics.spatialHarmonizationSeamRmse =
+        spatialField.seamRmse;
+      registrationResult.diagnostics.spatialHarmonizationMaxDelta =
+        spatialField.maxAbsDelta;
+      registrationResult.diagnostics.spatialHarmonizationReason = spatialReason;
     }
+    recordDiagnostic("color", "spatial", {
+      applied: spatialApplied,
+      fusedWithFlow: hasFlow,
+      baselineRmse: roundedMetric(spatialField.baselineRmse),
+      rmse: roundedMetric(spatialField.rmse),
+      baselineSeamRmse: roundedMetric(spatialField.baselineSeamRmse),
+      seamRmse: roundedMetric(spatialField.seamRmse),
+      maxAbsDelta: roundedMetric(spatialField.maxAbsDelta, 2),
+      reason: spatialReason,
+    });
+    console.log("[Registration] Spatial harmonization", {
+      applied: spatialApplied,
+      grid: `${spatialField.gridWidth}x${spatialField.gridHeight}`,
+      baselineRmse: Number(spatialField.baselineRmse.toFixed(3)),
+      rmse: Number(spatialField.rmse.toFixed(3)),
+      baselineSeamRmse: Number(spatialField.baselineSeamRmse.toFixed(3)),
+      seamRmse: Number(spatialField.seamRmse.toFixed(3)),
+      maxAbsDelta: Number(spatialField.maxAbsDelta.toFixed(2)),
+      reason: spatialApplied ? undefined : spatialField.rejectionReason,
+    });
   }
 
   const globalSkipReason = !photometric
@@ -330,6 +407,191 @@ async function applyVerifiedColorCorrection(options: {
   }
 }
 
+async function applyPrePlacementPlanToLayer(options: {
+  plan: InMemoryPrePlacementPlan;
+  documentId: number;
+  placedLayerId: number;
+  bounds: SelectionBounds;
+  registrationReference: RegistrationFrame;
+  currentSettings: PlacementSettings;
+  automaticMaskEnabled: boolean;
+  feather: number;
+  executionContext?: unknown;
+  isCancelled?: () => boolean;
+}): Promise<{
+  registrationStatus: RegistrationPlacementStatus | null;
+  registrationResult: RegistrationResult | null;
+  automaticMaskApplied: boolean;
+}> {
+  const {
+    plan,
+    documentId,
+    placedLayerId,
+    bounds,
+    registrationReference,
+    currentSettings,
+    automaticMaskEnabled,
+    feather,
+    executionContext,
+    isCancelled,
+  } = options;
+  const checkCancelled = () => {
+    if (isCancelled?.()) throw new Error("Cancelled");
+  };
+  checkCancelled();
+
+  const psApplyStart = Date.now();
+  const registrationResult = plan.registrationResult;
+  const registrationStatus: RegistrationPlacementStatus | null =
+    currentSettings.autoAlignmentEnabled
+      ? registrationResult
+        ? registrationResult.success
+          ? "applied"
+          : "rejected"
+        : "unavailable"
+      : null;
+
+  let activeFlowField = plan.opticalFlowField;
+
+  if (currentSettings.autoAlignmentEnabled) {
+    await fitLayerToRegion(placedLayerId, bounds, documentId);
+    if (plan.applyGlobalTransform && registrationResult?.success) {
+      await transformLayerByRegistration(
+        placedLayerId,
+        registrationResult.transform,
+        registrationReference,
+        bounds,
+        documentId,
+      );
+      if (plan.localDeformation && plan.localDeformationScale != null) {
+        try {
+          await applySmartObjectLocalWarp(
+            placedLayerId,
+            scaleLocalDeformation(
+              plan.localDeformation,
+              plan.localDeformationScale,
+            ),
+            registrationReference,
+            documentId,
+            bounds,
+          );
+        } catch (warpError) {
+          console.warn(
+            "[Registration] Precomputed local warp failed in Photoshop; restoring global alignment:",
+            warpError,
+          );
+          await resetSmartObjectTransform(placedLayerId, documentId);
+          await fitLayerToRegion(placedLayerId, bounds, documentId);
+          await transformLayerByRegistration(
+            placedLayerId,
+            registrationResult.transform,
+            registrationReference,
+            bounds,
+            documentId,
+          );
+          registrationResult.diagnostics.localDeformationApplied = false;
+          registrationResult.diagnostics.localDeformationReason =
+            warpError instanceof Error ? warpError.message : String(warpError);
+          if (activeFlowField) {
+            activeFlowField = null;
+            registrationResult.diagnostics.opticalFlowApplied = false;
+            registrationResult.diagnostics.opticalFlowReason =
+              "local-warp-apply-failed";
+          }
+        }
+      }
+    }
+    recordDiagnostic("align", "outcome", {
+      mode: "in_memory",
+      status: registrationStatus,
+      success: registrationResult?.success ?? false,
+      rollback:
+        registrationResult?.diagnostics?.baselineRollbackApplied ?? false,
+      hasFrame: true,
+      reason: registrationResult?.diagnostics?.reason,
+    });
+  }
+
+  checkCancelled();
+  await applyFusedSmartObjectAndGlobalColor({
+    placedLayerId,
+    documentId,
+    bounds,
+    opticalFlowField: activeFlowField,
+    spatialField: plan.spatialField,
+    photometric: plan.photometric,
+    registrationResult,
+    colorCorrectionEnabled: currentSettings.colorCorrectionEnabled,
+    skipReason: plan.colorSkipReason,
+    mode: plan.colorMode,
+    executionContext,
+  });
+
+  if (
+    currentSettings.autoAlignmentEnabled &&
+    !activeFlowField &&
+    registrationResult?.diagnostics &&
+    registrationResult.diagnostics.opticalFlowReason !== undefined
+  ) {
+    recordDiagnostic("align", "optical_flow", {
+      mode: "in_memory",
+      applied: false,
+      anchors: registrationResult.diagnostics.opticalFlowAnchors,
+      maxDisp: roundedMetric(
+        registrationResult.diagnostics.opticalFlowMaxDocumentDisplacement,
+        3,
+      ),
+      minJac: roundedMetric(
+        registrationResult.diagnostics.opticalFlowMinJacobianDet,
+        3,
+      ),
+      reason: registrationResult.diagnostics.opticalFlowReason,
+    });
+  }
+
+  checkCancelled();
+  let automaticMaskApplied = false;
+  if (automaticMaskEnabled && plan.selectiveComposite?.applied) {
+    try {
+      automaticMaskApplied = await applyVerifiedSelectiveCompositeMask(
+        placedLayerId,
+        bounds,
+        plan.selectiveComposite,
+        documentId,
+        feather,
+      );
+    } catch (error) {
+      console.warn(
+        "[Registration] Automatic mask write failed; using selection mask:",
+        error,
+      );
+    }
+  }
+
+  const psApplyMs = Date.now() - psApplyStart;
+  recordDiagnostic("align", "pipeline_timing", {
+    mode: "in_memory",
+    decodeMs: plan.timing.decodeMs,
+    renderMs: plan.timing.renderMs,
+    globalMs: plan.timing.globalMs,
+    changeMaskMs: plan.timing.changeMaskMs,
+    localDeformMs: plan.timing.localDeformMs,
+    rollbackMs: plan.timing.rollbackMs,
+    opticalFlowMs: plan.timing.opticalFlowMs,
+    photometricMs: plan.timing.photometricMs,
+    spatialMs: plan.timing.spatialMs,
+    autoMaskMs: plan.timing.autoMaskMs,
+    psApplyMs,
+    totalMs: plan.timing.precomputeTotalMs + psApplyMs,
+  });
+
+  return {
+    registrationStatus,
+    registrationResult,
+    automaticMaskApplied,
+  };
+}
+
 async function runEditAlignmentAndPhotometric(options: {
   documentId: number;
   placedLayerId: number;
@@ -339,6 +601,9 @@ async function runEditAlignmentAndPhotometric(options: {
   registrationProfile: ReturnType<typeof resolveRegistrationQuality>;
   automaticMaskEnabled: boolean;
   feather: number;
+  captureOptions?: RegistrationCaptureOptions;
+  fallbackReason?: string;
+  preDecodeMs?: number;
   isCancelled?: () => boolean;
 }): Promise<{
   registrationStatus: RegistrationPlacementStatus | null;
@@ -354,17 +619,36 @@ async function runEditAlignmentAndPhotometric(options: {
     registrationProfile,
     automaticMaskEnabled,
     feather,
+    captureOptions,
+    fallbackReason,
+    preDecodeMs = 0,
     isCancelled,
   } = options;
+  const totalStart = Date.now();
   const checkCancelled = () => {
     if (isCancelled?.()) throw new Error("Cancelled");
   };
   checkCancelled();
 
+  const alignTiming: AlignmentStageTiming = {
+    captureMs: 0,
+    globalMs: 0,
+    changeMaskMs: 0,
+    localDeformMs: 0,
+    postVerifyMs: 0,
+    rollbackMs: 0,
+    opticalFlowMs: 0,
+  };
+  let photometricMs = 0;
+  let spatialMs = 0;
+  let autoMaskMs = 0;
+  let psApplyMs = 0;
+
   let registrationStatus: RegistrationPlacementStatus | null =
     currentSettings.autoAlignmentEnabled ? "unavailable" : null;
   let registrationResult: RegistrationResult | null = null;
   let finalAlignedFrame: RegistrationFrame | null = null;
+  let deferredOpticalFlowField: DenseOpticalFlowField | null = null;
   let baselineReady = !currentSettings.autoAlignmentEnabled;
 
   console.log("[Registration] Placement settings", {
@@ -393,6 +677,12 @@ async function runEditAlignmentAndPhotometric(options: {
           onFinalFrame: (frame) => {
             finalAlignedFrame = frame;
           },
+          deferOpticalFlowApply: true,
+          onDeferredOpticalFlow: (field) => {
+            deferredOpticalFlowField = field;
+          },
+          ...(captureOptions ? { captureOptions } : {}),
+          timing: alignTiming,
           featureMaxEdge: registrationProfile.featureMaxEdge,
           maxKeypoints: registrationProfile.maxKeypoints,
           ransacIterations: registrationProfile.ransacIterations,
@@ -409,9 +699,11 @@ async function runEditAlignmentAndPhotometric(options: {
           : "rejected"
         : "unavailable";
       recordDiagnostic("align", "outcome", {
+        mode: "ps_fallback",
         status: registrationStatus,
         success: registrationResult?.success ?? false,
-        rollback: registrationResult?.diagnostics?.baselineRollbackApplied ?? false,
+        rollback:
+          registrationResult?.diagnostics?.baselineRollbackApplied ?? false,
         hasFrame: Boolean(finalAlignedFrame),
         reason: registrationResult?.diagnostics?.reason,
       });
@@ -442,69 +734,101 @@ async function runEditAlignmentAndPhotometric(options: {
   checkCancelled();
   let automaticMask = null;
   if (automaticMaskEnabled && registrationResult) {
+    const autoMaskStart = Date.now();
     try {
-      automaticMask = await detectVerifiedSelectiveComposite(
-        documentId,
-        placedLayerId,
-        bounds,
-        registrationReference,
-        registrationResult,
-        feather,
-      );
+      const selectiveOptions =
+        finalAlignedFrame || captureOptions
+          ? {
+              ...(finalAlignedFrame ? { alignedFrame: finalAlignedFrame } : {}),
+              ...(captureOptions ? { captureOptions } : {}),
+            }
+          : undefined;
+      automaticMask = selectiveOptions
+        ? await detectVerifiedSelectiveComposite(
+            documentId,
+            placedLayerId,
+            bounds,
+            registrationReference,
+            registrationResult,
+            feather,
+            selectiveOptions,
+          )
+        : await detectVerifiedSelectiveComposite(
+            documentId,
+            placedLayerId,
+            bounds,
+            registrationReference,
+            registrationResult,
+            feather,
+          );
     } catch (error) {
       console.warn("[Registration] Selective composite unavailable:", error);
     }
+    autoMaskMs = Date.now() - autoMaskStart;
   }
 
   checkCancelled();
   if (currentSettings.colorCorrectionEnabled) {
+    let colorFrame: RegistrationFrame | null = null;
+    let photometric: PhotometricModel | null = null;
+    let spatialField: SpatialColorField | null = null;
+    let skipReason: string | null = null;
+    let colorMode = "aligned";
+    let shouldApplyColor = true;
+
     if (currentSettings.autoAlignmentEnabled && registrationResult?.success) {
-      const skipReason = registrationResult.diagnostics.forced
+      colorMode = "aligned";
+      skipReason = registrationResult.diagnostics.forced
         ? "forced-geometry-is-not-safe-for-color-fitting"
         : registrationResult.diagnostics.captureStable === false
           ? "capture-unstable"
           : null;
-      const photometric = skipReason
-        ? null
-        : finalAlignedFrame
-          ? fitPhotometricModel(
+      colorFrame = skipReason ? null : finalAlignedFrame;
+      if (!skipReason) {
+        if (colorFrame) {
+          const photoStart = Date.now();
+          const prepared: PreparedSmoothedFramePair = {
+            refPrepared: prepareSmoothedFrame(registrationReference),
+            movPrepared: prepareSmoothedFrame(colorFrame),
+          };
+          photometric = fitPhotometricModel(
+            registrationReference,
+            colorFrame,
+            IDENTITY_TRANSFORM,
+            "auto",
+            prepared,
+          );
+          photometricMs = Date.now() - photoStart;
+          attachPhotometricDiagnostics(registrationResult, photometric);
+
+          const spatialStart = Date.now();
+          try {
+            spatialField = fitSpatialColorField(
               registrationReference,
-              finalAlignedFrame,
-              IDENTITY_TRANSFORM,
-              "auto",
-            )
-          : (registrationResult.photometric ?? null);
-      if (finalAlignedFrame) {
-        attachPhotometricDiagnostics(registrationResult, photometric);
+              colorFrame,
+              photometric,
+              prepared,
+            );
+          } catch (error) {
+            recordDiagnostic("color", "spatial_error", { error });
+            console.warn(
+              "[Registration] Spatial harmonization unavailable; continuing with global filters:",
+              error,
+            );
+          }
+          spatialMs = Date.now() - spatialStart;
+        } else {
+          photometric = registrationResult.photometric ?? null;
+        }
       }
-      await applyVerifiedColorCorrection({
-        placedLayerId,
-        documentId,
-        bounds,
-        registrationReference,
-        alignedFrame: finalAlignedFrame,
-        photometric,
-        registrationResult,
-        skipReason,
-        mode: "aligned",
-      });
     } else if (currentSettings.autoAlignmentEnabled && !baselineReady) {
-      await applyVerifiedColorCorrection({
-        placedLayerId,
-        documentId,
-        bounds,
-        registrationReference,
-        alignedFrame: null,
-        photometric: null,
-        registrationResult,
-        skipReason: "baseline-fit-failed",
-        mode: "error_fallback",
-      });
+      colorMode = "error_fallback";
+      skipReason = "baseline-fit-failed";
     } else {
       // Independent color correction path: used when auto alignment is disabled,
       // rolled back to the fitLayerToRegion baseline, rejected, or errored with
       // baseline recovery so geometry rejection never suppresses color matching.
-      const colorMode = !currentSettings.autoAlignmentEnabled
+      colorMode = !currentSettings.autoAlignmentEnabled
         ? "independent"
         : registrationResult?.diagnostics?.baselineRollbackApplied
           ? "rollback_fallback"
@@ -514,12 +838,11 @@ async function runEditAlignmentAndPhotometric(options: {
               ? "error_fallback"
               : "unavailable_fallback";
       try {
-        let colorFrame: RegistrationFrame | null =
+        colorFrame =
           finalAlignedFrame &&
           registrationResult?.diagnostics?.captureStable !== false
             ? finalAlignedFrame
             : null;
-        let skipReason: string | null = null;
         if (
           !colorFrame &&
           currentSettings.autoAlignmentEnabled &&
@@ -529,13 +852,24 @@ async function runEditAlignmentAndPhotometric(options: {
           // same placedLayerId + bounds and got unavailable; avoid a redundant retry round.
           skipReason = "capture-unavailable";
         } else if (!colorFrame) {
-          const capture = await captureStablePlacedLayerFrame(
-            documentId,
-            placedLayerId,
-            bounds,
-            registrationReference.width,
-            registrationReference.height,
-          );
+          const captureStart = Date.now();
+          const capture = captureOptions
+            ? await captureStablePlacedLayerFrame(
+                documentId,
+                placedLayerId,
+                bounds,
+                registrationReference.width,
+                registrationReference.height,
+                captureOptions,
+              )
+            : await captureStablePlacedLayerFrame(
+                documentId,
+                placedLayerId,
+                bounds,
+                registrationReference.width,
+                registrationReference.height,
+              );
+          alignTiming.captureMs += Date.now() - captureStart;
           if (!capture) {
             skipReason = "capture-unavailable";
           } else if (!capture.stable) {
@@ -544,28 +878,41 @@ async function runEditAlignmentAndPhotometric(options: {
             colorFrame = capture.frame;
           }
         }
-        const photometric =
-          !skipReason && colorFrame
-            ? fitPhotometricModel(
-                registrationReference,
-                colorFrame,
-                IDENTITY_TRANSFORM,
-                "auto",
-              )
-            : null;
-        attachPhotometricDiagnostics(registrationResult, photometric);
-        await applyVerifiedColorCorrection({
-          placedLayerId,
-          documentId,
-          bounds,
-          registrationReference,
-          alignedFrame: !skipReason ? colorFrame : null,
-          photometric,
-          registrationResult,
-          skipReason,
-          mode: colorMode,
-        });
+        if (!skipReason && colorFrame) {
+          const photoStart = Date.now();
+          const prepared: PreparedSmoothedFramePair = {
+            refPrepared: prepareSmoothedFrame(registrationReference),
+            movPrepared: prepareSmoothedFrame(colorFrame),
+          };
+          photometric = fitPhotometricModel(
+            registrationReference,
+            colorFrame,
+            IDENTITY_TRANSFORM,
+            "auto",
+            prepared,
+          );
+          photometricMs = Date.now() - photoStart;
+          attachPhotometricDiagnostics(registrationResult, photometric);
+
+          const spatialStart = Date.now();
+          try {
+            spatialField = fitSpatialColorField(
+              registrationReference,
+              colorFrame,
+              photometric,
+              prepared,
+            );
+          } catch (error) {
+            recordDiagnostic("color", "spatial_error", { error });
+            console.warn(
+              "[Registration] Spatial harmonization unavailable; continuing with global filters:",
+              error,
+            );
+          }
+          spatialMs = Date.now() - spatialStart;
+        }
       } catch (error) {
+        shouldApplyColor = false;
         recordDiagnostic("color", "capture_error", {
           mode: colorMode,
           error,
@@ -573,11 +920,44 @@ async function runEditAlignmentAndPhotometric(options: {
         console.warn("[Registration] Color correction capture failed:", error);
       }
     }
+
+    if (shouldApplyColor || deferredOpticalFlowField) {
+      const psStart = Date.now();
+      await applyFusedSmartObjectAndGlobalColor({
+        placedLayerId,
+        documentId,
+        bounds,
+        opticalFlowField: deferredOpticalFlowField,
+        spatialField,
+        photometric,
+        registrationResult,
+        colorCorrectionEnabled: shouldApplyColor,
+        skipReason,
+        mode: colorMode,
+        executionContext: captureOptions?.executionContext,
+      });
+      psApplyMs += Date.now() - psStart;
+    }
+  } else if (deferredOpticalFlowField) {
+    const psStart = Date.now();
+    await applyFusedSmartObjectAndGlobalColor({
+      placedLayerId,
+      documentId,
+      bounds,
+      opticalFlowField: deferredOpticalFlowField,
+      spatialField: null,
+      photometric: null,
+      registrationResult,
+      colorCorrectionEnabled: false,
+      executionContext: captureOptions?.executionContext,
+    });
+    psApplyMs += Date.now() - psStart;
   }
 
   checkCancelled();
   let automaticMaskApplied = false;
   if (automaticMask) {
+    const maskWriteStart = Date.now();
     try {
       automaticMaskApplied = await applyVerifiedSelectiveCompositeMask(
         placedLayerId,
@@ -592,7 +972,26 @@ async function runEditAlignmentAndPhotometric(options: {
         error,
       );
     }
+    psApplyMs += Date.now() - maskWriteStart;
   }
+
+  recordDiagnostic("align", "pipeline_timing", {
+    mode: "ps_fallback",
+    ...(fallbackReason ? { fallbackReason } : {}),
+    decodeMs: preDecodeMs,
+    captureMs: alignTiming.captureMs,
+    globalMs: alignTiming.globalMs,
+    changeMaskMs: alignTiming.changeMaskMs,
+    localDeformMs: alignTiming.localDeformMs,
+    postVerifyMs: alignTiming.postVerifyMs,
+    rollbackMs: alignTiming.rollbackMs,
+    opticalFlowMs: alignTiming.opticalFlowMs,
+    photometricMs,
+    spatialMs,
+    autoMaskMs,
+    psApplyMs,
+    totalMs: preDecodeMs + (Date.now() - totalStart),
+  });
 
   return {
     registrationStatus,
@@ -907,6 +1306,7 @@ async function executeComfyResultPlacement(
             registrationProfile,
             automaticMaskEnabled,
             feather,
+            captureOptions: { inModal: true },
             isCancelled: options.isCancelled,
           });
           registrationStatus = outcome.registrationStatus;
@@ -1242,6 +1642,8 @@ async function executeResultPlacement(
     : null;
   let registrationResult: RegistrationResult | null = null;
   let inspectedMedia: PlacedMediaInfo | null = null;
+  let prePlacementPlan: PrePlacementPlan | null = null;
+  let modalContext: PlacedLayerModalContext | null = null;
   const finalizeAlignedPlacement =
     shouldPostProcess &&
     registrationReference &&
@@ -1280,23 +1682,48 @@ async function executeResultPlacement(
                 "hidden",
                 task.documentId,
               );
+              modalContext?.markSelectionCleared();
             }
             return;
           }
 
-          const outcome = await runEditAlignmentAndPhotometric({
-            documentId: task.documentId,
-            placedLayerId,
-            bounds: task.selectionBounds!,
-            registrationReference,
-            currentSettings,
-            registrationProfile,
-            automaticMaskEnabled,
-            feather,
-          });
+          const executionContext = modalContext?.executionContext;
+          const captureOptions: RegistrationCaptureOptions = {
+            inModal: true,
+            ...(executionContext !== undefined ? { executionContext } : {}),
+          };
+
+          const outcome =
+            prePlacementPlan?.mode === "in_memory"
+              ? await applyPrePlacementPlanToLayer({
+                  plan: prePlacementPlan,
+                  documentId: task.documentId,
+                  placedLayerId,
+                  bounds: task.selectionBounds!,
+                  registrationReference,
+                  currentSettings,
+                  automaticMaskEnabled,
+                  feather,
+                  executionContext,
+                })
+              : await runEditAlignmentAndPhotometric({
+                  documentId: task.documentId,
+                  placedLayerId,
+                  bounds: task.selectionBounds!,
+                  registrationReference,
+                  currentSettings,
+                  registrationProfile,
+                  automaticMaskEnabled,
+                  feather,
+                  captureOptions,
+                  fallbackReason: prePlacementPlan?.fallbackReason,
+                  preDecodeMs: prePlacementPlan?.timing.decodeMs,
+                });
           registrationStatus = outcome.registrationStatus;
           registrationResult = outcome.registrationResult;
-          if (!outcome.automaticMaskApplied) {
+          if (outcome.automaticMaskApplied) {
+            modalContext?.markSelectionCleared();
+          } else {
             await applyPlacementMask(
               placedLayerId,
               task.selectionBounds!,
@@ -1304,17 +1731,68 @@ async function executeResultPlacement(
               fallbackMaskMode,
               task.documentId,
             );
+            if (
+              fallbackMaskMode === "selection" ||
+              fallbackMaskMode === "hidden"
+            ) {
+              modalContext?.markSelectionCleared();
+            }
           }
         }
       : undefined;
 
-  const mediaHook = shouldPostProcess
-    ? {
-        onMediaInspected: (media: PlacedMediaInfo) => {
-          inspectedMedia = media;
-        },
-      }
-    : undefined;
+  const fallbackDocBounds =
+    task.documentWidth &&
+    task.documentHeight &&
+    task.documentWidth > 0 &&
+    task.documentHeight > 0
+      ? { width: task.documentWidth, height: task.documentHeight }
+      : null;
+
+  const mediaHook =
+    shouldPostProcess &&
+    registrationReference &&
+    task.selectionBounds &&
+    currentSettings
+      ? {
+          onMediaInspected: (media: PlacedMediaInfo) => {
+            inspectedMedia = media;
+          },
+          prepareBeforeModal: async (payload: PreparedPlacementMedia) => {
+            if (payload.media.hasMeaningfulAlpha || payload.media.isVector) {
+              return;
+            }
+            try {
+              prePlacementPlan = await runPrePlacementPipeline({
+                imageBytes: payload.bytes,
+                media: payload.media,
+                documentMode: payload.documentMode,
+                documentBounds: payload.documentBounds ?? fallbackDocBounds,
+                targetRegion: task.selectionBounds!,
+                registrationReference,
+                autoAlignmentEnabled: currentSettings.autoAlignmentEnabled,
+                colorCorrectionEnabled: currentSettings.colorCorrectionEnabled,
+                automaticMaskEnabled,
+                featherRadius: feather,
+                registrationProfile,
+              });
+            } catch (error) {
+              if (error instanceof Error && error.message === "Cancelled") {
+                throw error;
+              }
+              recordDiagnostic("align", "precompute_error", { error });
+              console.warn(
+                "[Registration] Pre-placement in-memory pipeline failed; falling back to Photoshop sampling:",
+                error,
+              );
+              prePlacementPlan = null;
+            }
+          },
+          onModalEntered: (ctx: PlacedLayerModalContext) => {
+            modalContext = ctx;
+          },
+        }
+      : undefined;
 
   let newId: number | null;
   if (stillExists && layerId) {

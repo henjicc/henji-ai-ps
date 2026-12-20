@@ -4,10 +4,12 @@ import {
   clearPendingApplyTask,
   dismissToast,
   initWebViewBridge,
+  registerHostImageDecoder,
   rpc,
   showToast,
   useHostBridge,
 } from "./client";
+import { decodeImageInWebView } from "../webview/bridge/imageDecoder";
 
 function createFakeDomEnvironment() {
   const attrs = new Map<string, string>();
@@ -165,5 +167,127 @@ describe("webview-bridge client", () => {
       message: "Applied",
     });
     expect(useHostBridge.getState().toast?.message).toBe("Applied");
+
+    // Host -> WebView reverse image decode request (success & error handling)
+    const decoder = vi.fn(async () => ({
+      width: 2,
+      height: 2,
+      sourceWidth: 8,
+      sourceHeight: 8,
+      rgbaBase64: "AAAAAAAAAAAAAAAAAAAAAA==",
+    }));
+    registerHostImageDecoder(decoder);
+    fakeWindow.dispatchMessage({
+      kind: "host-decode-image-req",
+      id: "imgdec_1",
+      mimeType: "image/jpeg",
+      dataBase64: "/9j/",
+      maxEdge: 1024,
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(decoder).toHaveBeenCalledWith({
+      mimeType: "image/jpeg",
+      dataBase64: "/9j/",
+      maxEdge: 1024,
+    });
+    const okRes = posted.find(
+      (m): m is Record<string, unknown> =>
+        typeof m === "object" &&
+        m !== null &&
+        (m as { kind?: string; id?: string }).kind === "host-decode-image-res" &&
+        (m as { id?: string }).id === "imgdec_1",
+    );
+    expect(okRes).toEqual({
+      kind: "host-decode-image-res",
+      panelId: "ai-gen-panel",
+      id: "imgdec_1",
+      ok: true,
+      width: 2,
+      height: 2,
+      sourceWidth: 8,
+      sourceHeight: 8,
+      rgbaBase64: "AAAAAAAAAAAAAAAAAAAAAA==",
+    });
+
+    registerHostImageDecoder(null);
+    fakeWindow.dispatchMessage({
+      kind: "host-decode-image-req",
+      id: "imgdec_2",
+      mimeType: "image/webp",
+      dataBase64: "UklGRg==",
+    });
+    const failRes = posted.find(
+      (m): m is Record<string, unknown> =>
+        typeof m === "object" &&
+        m !== null &&
+        (m as { kind?: string; id?: string }).kind === "host-decode-image-res" &&
+        (m as { id?: string }).id === "imgdec_2",
+    );
+    expect(failRes).toMatchObject({
+      kind: "host-decode-image-res",
+      panelId: "ai-gen-panel",
+      id: "imgdec_2",
+      ok: false,
+    });
+  });
+
+  it("decodes via createImageBitmap + OffscreenCanvas with maxEdge scaling and closes bitmap", async () => {
+    const origCreateImageBitmap = globalThis.createImageBitmap;
+    const origOffscreenCanvas = globalThis.OffscreenCanvas;
+    const closeSpy = vi.fn();
+    const drawImageSpy = vi.fn();
+    const fakeRgba = new Uint8ClampedArray([
+      10, 20, 30, 255,
+      40, 50, 60, 255,
+    ]);
+
+    try {
+      globalThis.createImageBitmap = vi.fn(async () => ({
+        width: 400,
+        height: 200,
+        close: closeSpy,
+      })) as unknown as typeof createImageBitmap;
+
+      class FakeOffscreenCanvas {
+        width: number;
+        height: number;
+        constructor(width: number, height: number) {
+          this.width = width;
+          this.height = height;
+        }
+        getContext() {
+          return {
+            imageSmoothingEnabled: false,
+            imageSmoothingQuality: "low",
+            clearRect: vi.fn(),
+            drawImage: drawImageSpy,
+            getImageData: () => ({ data: fakeRgba }),
+          };
+        }
+      }
+      globalThis.OffscreenCanvas =
+        FakeOffscreenCanvas as unknown as typeof OffscreenCanvas;
+
+      const decoded = await decodeImageInWebView({
+        mimeType: "image/jpeg",
+        dataBase64: btoa("fake-jpeg"),
+        maxEdge: 2,
+      });
+
+      expect(decoded.width).toBe(2);
+      expect(decoded.height).toBe(1);
+      expect(decoded.sourceWidth).toBe(400);
+      expect(decoded.sourceHeight).toBe(200);
+      expect(drawImageSpy).toHaveBeenCalledWith(expect.anything(), 0, 0, 2, 1);
+      expect(closeSpy).toHaveBeenCalledOnce();
+      const raw = atob(decoded.rgbaBase64);
+      expect(Array.from(raw, (ch) => ch.charCodeAt(0))).toEqual([
+        10, 20, 30, 255,
+        40, 50, 60, 255,
+      ]);
+    } finally {
+      globalThis.createImageBitmap = origCreateImageBitmap;
+      globalThis.OffscreenCanvas = origOffscreenCanvas;
+    }
   });
 });

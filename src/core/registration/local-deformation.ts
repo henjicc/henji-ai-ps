@@ -40,13 +40,18 @@ export interface LocalDeformationResult {
   reason?: string;
 }
 
-interface StructuralImage {
+export interface StructuralImage {
   width: number;
   height: number;
   gx: Float32Array;
   gy: Float32Array;
   mag: Float32Array;
   validMask?: Uint8Array;
+}
+
+export interface LocalDeformationStructuralOptions {
+  referenceStructural?: StructuralImage;
+  movingStructural?: StructuralImage;
 }
 
 const GRID_COLUMNS = 4;
@@ -295,59 +300,89 @@ function smoothGray3x3(
 ): Float32Array {
   if (width < 6 || height < 6) return gray;
   const horiz = new Float32Array(width * height);
+  const out = new Float32Array(width * height);
+  if (!validMask) {
+    for (let y = 0; y < height; y++) {
+      const row = y * width;
+      horiz[row] = (gray[row] * 3 + gray[row + 1]) * 0.25;
+      for (let x = 1; x < width - 1; x++) {
+        const idx = row + x;
+        horiz[idx] = (gray[idx - 1] + gray[idx] * 2 + gray[idx + 1]) * 0.25;
+      }
+      const last = row + width - 1;
+      horiz[last] = (gray[last - 1] + gray[last] * 3) * 0.25;
+    }
+    for (let y = 0; y < height; y++) {
+      const row = y * width;
+      const uRow = (y > 0 ? y - 1 : 0) * width;
+      const dRow = (y + 1 < height ? y + 1 : y) * width;
+      for (let x = 0; x < width; x++) {
+        out[row + x] =
+          (horiz[uRow + x] + horiz[row + x] * 2 + horiz[dRow + x]) * 0.25;
+      }
+    }
+    return out;
+  }
   for (let y = 0; y < height; y++) {
     const row = y * width;
     for (let x = 0; x < width; x++) {
       const idx = row + x;
-      if (validMask && !validMask[idx]) continue;
+      if (!validMask[idx]) continue;
       const l = x > 0 ? idx - 1 : idx;
       const r = x + 1 < width ? idx + 1 : idx;
-      const wl = !validMask || validMask[l] ? 1 : 0;
-      const wr = !validMask || validMask[r] ? 1 : 0;
+      const wl = validMask[l] ? 1 : 0;
+      const wr = validMask[r] ? 1 : 0;
       horiz[idx] = (gray[l] * wl + gray[idx] * 2 + gray[r] * wr) / (wl + 2 + wr);
     }
   }
-  const out = new Float32Array(width * height);
   for (let y = 0; y < height; y++) {
     const yUp = y > 0 ? y - 1 : y;
     const yDn = y + 1 < height ? y + 1 : y;
+    const row = y * width;
+    const uRow = yUp * width;
+    const dRow = yDn * width;
     for (let x = 0; x < width; x++) {
-      const idx = y * width + x;
-      if (validMask && !validMask[idx]) continue;
-      const u = yUp * width + x;
-      const d = yDn * width + x;
-      const wu = !validMask || validMask[u] ? 1 : 0;
-      const wd = !validMask || validMask[d] ? 1 : 0;
+      const idx = row + x;
+      if (!validMask[idx]) continue;
+      const u = uRow + x;
+      const d = dRow + x;
+      const wu = validMask[u] ? 1 : 0;
+      const wd = validMask[d] ? 1 : 0;
       out[idx] = (horiz[u] * wu + horiz[idx] * 2 + horiz[d] * wd) / (wu + 2 + wd);
     }
   }
   return out;
 }
 
-function toStructuralImage(frame: RegistrationFrame): StructuralImage {
+/** Build a normalized signed 2D gradient representation that can be reused
+ * across repeated structural score evaluations and local deformation fits. */
+export function buildStructuralImage(frame: RegistrationFrame): StructuralImage {
+  const { width, height, validMask } = frame;
   const gray = smoothGray3x3(
     normalizedLuminance(frame),
-    frame.width,
-    frame.height,
-    frame.validMask,
+    width,
+    height,
+    validMask,
   );
-  const count = frame.width * frame.height;
+  const count = width * height;
   const gx = new Float32Array(count);
   const gy = new Float32Array(count);
   const mag = new Float32Array(count);
   let sqSum = 0;
   let validCount = 0;
-  for (let y = 1; y < frame.height - 1; y++) {
-    for (let x = 1; x < frame.width - 1; x++) {
-      const index = y * frame.width + x;
-      if (frame.validMask && !frame.validMask[index]) continue;
+  for (let y = 1; y < height - 1; y++) {
+    const row = y * width;
+    for (let x = 1; x < width - 1; x++) {
+      const index = row + x;
+      if (validMask && !validMask[index]) continue;
       const dx = (gray[index + 1] - gray[index - 1]) * 0.5;
-      const dy = (gray[index + frame.width] - gray[index - frame.width]) * 0.5;
-      const value = Math.hypot(dx, dy);
+      const dy = (gray[index + width] - gray[index - width]) * 0.5;
+      const mSq = dx * dx + dy * dy;
+      const value = Math.sqrt(mSq);
       gx[index] = dx;
       gy[index] = dy;
       mag[index] = value;
-      sqSum += value * value;
+      sqSum += mSq;
       validCount++;
     }
   }
@@ -355,69 +390,28 @@ function toStructuralImage(frame: RegistrationFrame): StructuralImage {
   // 6-sigma robust RMS normalizer keeps signed gradient vectors on the same [0, 1]
   // scale as legacy max-normalized gradients while staying immune to edit-edge spikes.
   const normalizer = Math.max(0.25, rms * 6.0);
+  const invNormalizer = 1 / normalizer;
   for (let index = 0; index < count; index++) {
     const m = mag[index];
     if (m <= 0) continue;
-    const scale = m > normalizer ? 1 / m : 1 / normalizer;
-    gx[index] *= scale;
-    gy[index] *= scale;
-    mag[index] = Math.min(1, m / normalizer);
+    if (m > normalizer) {
+      const scale = 1 / m;
+      gx[index] *= scale;
+      gy[index] *= scale;
+      mag[index] = 1;
+    } else {
+      gx[index] *= invNormalizer;
+      gy[index] *= invNormalizer;
+      mag[index] = m * invNormalizer;
+    }
   }
   return {
-    width: frame.width,
-    height: frame.height,
+    width,
+    height,
     gx,
     gy,
     mag,
-    validMask: frame.validMask,
-  };
-}
-
-function sampleStructural(
-  image: StructuralImage,
-  x: number,
-  y: number,
-): { gx: number; gy: number; mag: number } | null {
-  const x0 = Math.floor(x);
-  const y0 = Math.floor(y);
-  if (x0 < 0 || y0 < 0 || x0 + 1 >= image.width || y0 + 1 >= image.height) {
-    return null;
-  }
-  const i00 = y0 * image.width + x0;
-  const i10 = i00 + 1;
-  const i01 = i00 + image.width;
-  const i11 = i01 + 1;
-  if (
-    image.validMask &&
-    (!image.validMask[i00] ||
-      !image.validMask[i10] ||
-      !image.validMask[i01] ||
-      !image.validMask[i11])
-  ) {
-    return null;
-  }
-  const fx = x - x0;
-  const fy = y - y0;
-  const w00 = (1 - fx) * (1 - fy);
-  const w10 = fx * (1 - fy);
-  const w01 = (1 - fx) * fy;
-  const w11 = fx * fy;
-  return {
-    gx:
-      image.gx[i00] * w00 +
-      image.gx[i10] * w10 +
-      image.gx[i01] * w01 +
-      image.gx[i11] * w11,
-    gy:
-      image.gy[i00] * w00 +
-      image.gy[i10] * w10 +
-      image.gy[i01] * w01 +
-      image.gy[i11] * w11,
-    mag:
-      image.mag[i00] * w00 +
-      image.mag[i10] * w10 +
-      image.mag[i01] * w01 +
-      image.mag[i11] * w11,
+    validMask,
   };
 }
 
@@ -431,38 +425,108 @@ function patchScore(
   dy: number,
   stride: number,
 ): { score: number; texture: number; samples: number; validFraction: number } {
+  const refW = reference.width;
+  const refH = reference.height;
+  const movW = moving.width;
+  const movH = moving.height;
+  const maxMovX = movW - 1;
+  const maxMovY = movH - 1;
+  const refGx = reference.gx;
+  const refGy = reference.gy;
+  const refMag = reference.mag;
+  const refMask = reference.validMask;
+  const movGx = moving.gx;
+  const movGy = moving.gy;
+  const movMag = moving.mag;
+  const movMask = moving.validMask;
+
+  // Constant shift across all integer (x, y) inside the patch lets us hoist
+  // the bilinear weights outside the pixel loop and fast-path integer shifts.
+  const shiftX = Math.floor(-dx);
+  const shiftY = Math.floor(-dy);
+  const fx = -dx - shiftX;
+  const fy = -dy - shiftY;
+  const isIntegerShift = fx === 0 && fy === 0;
+  const invFx = 1 - fx;
+  const invFy = 1 - fy;
+  const w00 = invFx * invFy;
+  const w10 = fx * invFy;
+  const w01 = invFx * fy;
+  const w11 = fx * fy;
+
+  const yEnd = centerY + radius;
+  const xEnd = centerX + radius;
+  const xBegin = centerX - radius;
+  const yBegin = centerY - radius;
+
   let weightedError = 0;
   let weightSum = 0;
   let textureSum = 0;
   let samples = 0;
   let possibleSamples = 0;
-  for (let y = centerY - radius; y <= centerY + radius; y += stride) {
-    for (let x = centerX - radius; x <= centerX + radius; x += stride) {
-      const ix = Math.round(x);
-      const iy = Math.round(y);
+
+  for (let y = yBegin; y <= yEnd; y += stride) {
+    if (y < 1 || y >= refH - 1) continue;
+    const refRow = y * refW;
+    const y0 = y + shiftY;
+    const yInBounds = y0 >= 0 && y0 < maxMovY;
+    const movRow0 = y0 * movW;
+    const movRow1 = movRow0 + movW;
+    for (let x = xBegin; x <= xEnd; x += stride) {
+      if (x < 1 || x >= refW - 1) continue;
+      possibleSamples++;
+      if (!yInBounds) continue;
+      const index = refRow + x;
+      if (refMask && !refMask[index]) continue;
+      const x0 = x + shiftX;
+      if (x0 < 0 || x0 >= maxMovX) continue;
+      const i00 = movRow0 + x0;
+      const i10 = i00 + 1;
+      const i01 = movRow1 + x0;
+      const i11 = i01 + 1;
       if (
-        ix < 1 ||
-        iy < 1 ||
-        ix >= reference.width - 1 ||
-        iy >= reference.height - 1
+        movMask &&
+        (!movMask[i00] || !movMask[i10] || !movMask[i01] || !movMask[i11])
       ) {
         continue;
       }
-      possibleSamples++;
-      const index = iy * reference.width + ix;
-      if (reference.validMask && !reference.validMask[index]) continue;
-      const mov = sampleStructural(moving, x - dx, y - dy);
-      if (!mov) continue;
-      const residual = Math.hypot(
-        reference.gx[index] - mov.gx,
-        reference.gy[index] - mov.gy,
-      );
+
+      let mgx: number;
+      let mgy: number;
+      let mmag: number;
+      if (isIntegerShift) {
+        mgx = movGx[i00];
+        mgy = movGy[i00];
+        mmag = movMag[i00];
+      } else {
+        mgx =
+          movGx[i00] * w00 +
+          movGx[i10] * w10 +
+          movGx[i01] * w01 +
+          movGx[i11] * w11;
+        mgy =
+          movGy[i00] * w00 +
+          movGy[i10] * w10 +
+          movGy[i01] * w01 +
+          movGy[i11] * w11;
+        mmag =
+          movMag[i00] * w00 +
+          movMag[i10] * w10 +
+          movMag[i01] * w01 +
+          movMag[i11] * w11;
+      }
+
+      const ex = refGx[index] - mgx;
+      const ey = refGy[index] - mgy;
+      const resSq = ex * ex + ey * ey;
+      const residual = Math.sqrt(resSq);
       const robustWeight = residual <= 0.16 ? 1 : 0.16 / residual;
-      const structureWeight = 0.04 + Math.max(reference.mag[index], mov.mag);
+      const rMag = refMag[index];
+      const structureWeight = 0.04 + (rMag > mmag ? rMag : mmag);
       const weight = robustWeight * structureWeight;
-      weightedError += weight * residual * residual;
+      weightedError += weight * resSq;
       weightSum += weight;
-      textureSum += reference.mag[index];
+      textureSum += rMag;
       samples++;
     }
   }
@@ -490,7 +554,7 @@ function searchLocalTranslation(
   radius: number,
   searchRadius: number,
 ): Omit<LocalDeformationPoint, "u" | "v"> {
-  const stride = radius >= 36 ? 2 : 1;
+  const baseStride = radius >= 36 ? 2 : 1;
   const zero = patchScore(
     reference,
     moving,
@@ -499,43 +563,255 @@ function searchLocalTranslation(
     radius,
     0,
     0,
-    stride,
+    baseStride,
   );
-  let best = { dx: 0, dy: 0, score: zero.score };
-  const search = (step: number, range: number) => {
-    const originX = best.dx;
-    const originY = best.dy;
-    for (let dy = originY - range; dy <= originY + range + 1e-9; dy += step) {
-      for (let dx = originX - range; dx <= originX + range + 1e-9; dx += step) {
-        if (Math.abs(dx) > searchRadius || Math.abs(dy) > searchRadius)
-          continue;
-        const candidate = patchScore(
-          reference,
-          moving,
-          centerX,
-          centerY,
-          radius,
-          dx,
-          dy,
-          stride,
-        );
-        if (candidate.score > best.score)
-          best = { dx, dy, score: candidate.score };
+  if (
+    !Number.isFinite(zero.score) ||
+    zero.texture < MIN_TEXTURE ||
+    zero.validFraction < MIN_VALID_PATCH_FRACTION
+  ) {
+    return {
+      dx: 0,
+      dy: 0,
+      score: zero.score,
+      zeroScore: zero.score,
+      texture: zero.texture,
+      validFraction: zero.validFraction,
+      accepted: false,
+    };
+  }
+
+  // Stage 1: Coarse 2px step scan with 2x pixel stride (stride=4 for 1024px frames).
+  const coarseStride = baseStride * 2;
+  const evenRadius = searchRadius % 2 === 0 ? searchRadius : searchRadius - 1;
+  let coarseDx = 0;
+  let coarseDy = 0;
+  let coarseBestScore = -Infinity;
+  for (let dy = -evenRadius; dy <= evenRadius; dy += 2) {
+    for (let dx = -evenRadius; dx <= evenRadius; dx += 2) {
+      const s = patchScore(
+        reference,
+        moving,
+        centerX,
+        centerY,
+        radius,
+        dx,
+        dy,
+        coarseStride,
+      ).score;
+      if (s > coarseBestScore) {
+        coarseBestScore = s;
+        coarseDx = dx;
+        coarseDy = dy;
       }
     }
+  }
+
+  // Stage 2: Fine integer search at baseStride around the coarse peak with a
+  // cache so neighbors are never evaluated twice and are reused for parabolic fit.
+  const span = searchRadius * 2 + 1;
+  const intScores = new Float64Array(span * span);
+  intScores.fill(Number.NaN);
+  const intIdx = (dx: number, dy: number) =>
+    (dy + searchRadius) * span + (dx + searchRadius);
+  intScores[intIdx(0, 0)] = zero.score;
+
+  const evalInt = (dx: number, dy: number): number => {
+    if (Math.abs(dx) > searchRadius || Math.abs(dy) > searchRadius) {
+      return -Infinity;
+    }
+    const idx = intIdx(dx, dy);
+    const cached = intScores[idx];
+    if (!Number.isNaN(cached)) return cached;
+    const score = patchScore(
+      reference,
+      moving,
+      centerX,
+      centerY,
+      radius,
+      dx,
+      dy,
+      baseStride,
+    ).score;
+    intScores[idx] = score;
+    return score;
   };
-  search(1, searchRadius);
-  search(0.25, 0.75);
-  search(0.0625, 0.1875);
-  const gain = best.score - zero.score;
+
+  let bestDx = 0;
+  let bestDy = 0;
+  let bestScore = zero.score;
+  let searchCx = coarseDx;
+  let searchCy = coarseDy;
+  for (let pass = 0; pass < 3; pass++) {
+    let moved = false;
+    for (let dy = searchCy - 1; dy <= searchCy + 1; dy++) {
+      for (let dx = searchCx - 1; dx <= searchCx + 1; dx++) {
+        const s = evalInt(dx, dy);
+        if (s > bestScore) {
+          bestScore = s;
+          bestDx = dx;
+          bestDy = dy;
+          moved = true;
+        }
+      }
+    }
+    if (!moved || (bestDx === searchCx && bestDy === searchCy)) break;
+    searchCx = bestDx;
+    searchCy = bestDy;
+  }
+
+  // Stage 3: Parabolic sub-pixel jump from integer peak + 3-level shrinking
+  // compass refinement (0.25 -> 0.125 -> 0.0625) + final parabolic polish.
+  const clampShift = (v: number) =>
+    Math.max(-searchRadius, Math.min(searchRadius, v));
+  const evalSub = (dx: number, dy: number): number => {
+    if (Math.abs(dx) > searchRadius || Math.abs(dy) > searchRadius) {
+      return -Infinity;
+    }
+    return patchScore(
+      reference,
+      moving,
+      centerX,
+      centerY,
+      radius,
+      dx,
+      dy,
+      baseStride,
+    ).score;
+  };
+
+  const intPeakX = bestDx;
+  const intPeakY = bestDy;
+  const sL = evalInt(intPeakX - 1, intPeakY);
+  const sR = evalInt(intPeakX + 1, intPeakY);
+  const sU = evalInt(intPeakX, intPeakY - 1);
+  const sD = evalInt(intPeakX, intPeakY + 1);
+  let pDx = 0;
+  let pDy = 0;
+  if (Number.isFinite(sL) && Number.isFinite(sR)) {
+    const denX = sL - 2 * bestScore + sR;
+    if (denX < -1e-7) {
+      pDx = Math.max(-0.5, Math.min(0.5, (0.5 * (sL - sR)) / denX));
+    }
+  }
+  if (Number.isFinite(sU) && Number.isFinite(sD)) {
+    const denY = sU - 2 * bestScore + sD;
+    if (denY < -1e-7) {
+      pDy = Math.max(-0.5, Math.min(0.5, (0.5 * (sU - sD)) / denY));
+    }
+  }
+  if (pDx !== 0 || pDy !== 0) {
+    const candX = clampShift(intPeakX + pDx);
+    const candY = clampShift(intPeakY + pDy);
+    const sParab = evalSub(candX, candY);
+    if (sParab > bestScore) {
+      bestScore = sParab;
+      bestDx = candX;
+      bestDy = candY;
+    }
+  }
+
+  const steps = [0.25, 0.125, 0.0625];
+  for (let si = 0; si < steps.length; si++) {
+    const step = steps[si];
+    const originX = bestDx;
+    const originY = bestDy;
+    const sXm = evalSub(originX - step, originY);
+    const sXp = evalSub(originX + step, originY);
+    const sYm = evalSub(originX, originY - step);
+    const sYp = evalSub(originX, originY + step);
+
+    let nextX = originX;
+    let nextY = originY;
+    let nextScore = bestScore;
+    let stepX = 0;
+    let stepY = 0;
+
+    if (sXm > nextScore) {
+      nextScore = sXm;
+      nextX = originX - step;
+      nextY = originY;
+    }
+    if (sXp > nextScore) {
+      nextScore = sXp;
+      nextX = originX + step;
+      nextY = originY;
+    }
+    if (sXm > bestScore || sXp > bestScore) {
+      stepX = sXp >= sXm ? step : -step;
+    }
+
+    if (sYm > nextScore) {
+      nextScore = sYm;
+      nextX = originX;
+      nextY = originY - step;
+    }
+    if (sYp > nextScore) {
+      nextScore = sYp;
+      nextX = originX;
+      nextY = originY + step;
+    }
+    if (sYm > bestScore || sYp > bestScore) {
+      stepY = sYp >= sYm ? step : -step;
+    }
+
+    if (stepX !== 0 && stepY !== 0) {
+      const diagX = originX + stepX;
+      const diagY = originY + stepY;
+      const sDiag = evalSub(diagX, diagY);
+      if (sDiag > nextScore) {
+        nextScore = sDiag;
+        nextX = diagX;
+        nextY = diagY;
+      }
+    }
+
+    if (nextScore > bestScore) {
+      bestScore = nextScore;
+      bestDx = nextX;
+      bestDy = nextY;
+    } else if (si === steps.length - 1) {
+      // Peak sits strictly inside [-step, +step]; fit final 1D parabola for <0.01px polish.
+      let fineDx = 0;
+      let fineDy = 0;
+      if (Number.isFinite(sXm) && Number.isFinite(sXp)) {
+        const denX = sXm - 2 * bestScore + sXp;
+        if (denX < -1e-8) {
+          fineDx =
+            Math.max(-0.5, Math.min(0.5, (0.5 * (sXm - sXp)) / denX)) * step;
+        }
+      }
+      if (Number.isFinite(sYm) && Number.isFinite(sYp)) {
+        const denY = sYm - 2 * bestScore + sYp;
+        if (denY < -1e-8) {
+          fineDy =
+            Math.max(-0.5, Math.min(0.5, (0.5 * (sYm - sYp)) / denY)) * step;
+        }
+      }
+      if (fineDx !== 0 || fineDy !== 0) {
+        const candX = clampShift(originX + fineDx);
+        const candY = clampShift(originY + fineDy);
+        const sPolish = evalSub(candX, candY);
+        if (sPolish > bestScore) {
+          bestScore = sPolish;
+          bestDx = candX;
+          bestDy = candY;
+        }
+      }
+    }
+  }
+
+  const gain = bestScore - zero.score;
   return {
-    ...best,
+    dx: bestDx,
+    dy: bestDy,
+    score: bestScore,
     zeroScore: zero.score,
     texture: zero.texture,
     validFraction: zero.validFraction,
     accepted:
-      Number.isFinite(best.score) &&
-      best.score >= MIN_LOCAL_SCORE &&
+      Number.isFinite(bestScore) &&
+      bestScore >= MIN_LOCAL_SCORE &&
       gain >= MIN_LOCAL_GAIN &&
       zero.texture >= MIN_TEXTURE &&
       zero.validFraction >= MIN_VALID_PATCH_FRACTION,
@@ -673,38 +949,171 @@ function globalScore(
     "columns" | "rows" | "points" | "bezierControls"
   >,
 ): number {
-  const stride = Math.max(
-    2,
-    Math.floor(Math.max(reference.width, reference.height) / 600),
-  );
+  const refW = reference.width;
+  const refH = reference.height;
+  const movW = moving.width;
+  const movH = moving.height;
+  const maxMovX = movW - 1;
+  const maxMovY = movH - 1;
+  const refGx = reference.gx;
+  const refGy = reference.gy;
+  const refMag = reference.mag;
+  const refMask = reference.validMask;
+  const movGx = moving.gx;
+  const movGy = moving.gy;
+  const movMag = moving.mag;
+  const movMask = moving.validMask;
+
+  const stride = Math.max(2, Math.floor(Math.max(refW, refH) / 600));
+  const invSpanX = refW > 1 ? 1 / (refW - 1) : 0;
+  const invSpanY = refH > 1 ? 1 / (refH - 1) : 0;
+  const controls =
+    deformation?.bezierControls?.length === 16
+      ? deformation.bezierControls
+      : null;
+
   let weightedError = 0;
   let weightSum = 0;
   let samples = 0;
-  for (let y = 2; y < reference.height - 2; y += stride) {
-    for (let x = 2; x < reference.width - 2; x += stride) {
-      const index = y * reference.width + x;
-      if (reference.validMask && !reference.validMask[index]) continue;
-      const displacement = deformation
-        ? sampleLocalDeformation(
-            deformation,
-            x / (reference.width - 1),
-            y / (reference.height - 1),
-          )
-        : { dx: 0, dy: 0 };
-      const mov = sampleStructural(
-        moving,
-        x - displacement.dx,
-        y - displacement.dy,
-      );
-      if (!mov) continue;
-      const residual = Math.hypot(
-        reference.gx[index] - mov.gx,
-        reference.gy[index] - mov.gy,
-      );
+
+  for (let y = 2; y < refH - 2; y += stride) {
+    const refRow = y * refW;
+    let cx0 = 0;
+    let cx1 = 0;
+    let cx2 = 0;
+    let cx3 = 0;
+    let cy0 = 0;
+    let cy1 = 0;
+    let cy2 = 0;
+    let cy3 = 0;
+    const v = y * invSpanY;
+    if (controls) {
+      const sv = 1 - v;
+      const bv0 = sv * sv * sv;
+      const bv1 = 3 * sv * sv * v;
+      const bv2 = 3 * sv * v * v;
+      const bv3 = v * v * v;
+      cx0 =
+        bv0 * controls[0].dx +
+        bv1 * controls[4].dx +
+        bv2 * controls[8].dx +
+        bv3 * controls[12].dx;
+      cx1 =
+        bv0 * controls[1].dx +
+        bv1 * controls[5].dx +
+        bv2 * controls[9].dx +
+        bv3 * controls[13].dx;
+      cx2 =
+        bv0 * controls[2].dx +
+        bv1 * controls[6].dx +
+        bv2 * controls[10].dx +
+        bv3 * controls[14].dx;
+      cx3 =
+        bv0 * controls[3].dx +
+        bv1 * controls[7].dx +
+        bv2 * controls[11].dx +
+        bv3 * controls[15].dx;
+      cy0 =
+        bv0 * controls[0].dy +
+        bv1 * controls[4].dy +
+        bv2 * controls[8].dy +
+        bv3 * controls[12].dy;
+      cy1 =
+        bv0 * controls[1].dy +
+        bv1 * controls[5].dy +
+        bv2 * controls[9].dy +
+        bv3 * controls[13].dy;
+      cy2 =
+        bv0 * controls[2].dy +
+        bv1 * controls[6].dy +
+        bv2 * controls[10].dy +
+        bv3 * controls[14].dy;
+      cy3 =
+        bv0 * controls[3].dy +
+        bv1 * controls[7].dy +
+        bv2 * controls[11].dy +
+        bv3 * controls[15].dy;
+    }
+
+    for (let x = 2; x < refW - 2; x += stride) {
+      const index = refRow + x;
+      if (refMask && !refMask[index]) continue;
+      let mx: number;
+      let my: number;
+      if (controls) {
+        const u = x * invSpanX;
+        const su = 1 - u;
+        const bu0 = su * su * su;
+        const bu1 = 3 * su * su * u;
+        const bu2 = 3 * su * u * u;
+        const bu3 = u * u * u;
+        mx = x - (cx0 * bu0 + cx1 * bu1 + cx2 * bu2 + cx3 * bu3);
+        my = y - (cy0 * bu0 + cy1 * bu1 + cy2 * bu2 + cy3 * bu3);
+      } else if (deformation) {
+        const disp = sampleLocalDeformation(deformation, x * invSpanX, v);
+        mx = x - disp.dx;
+        my = y - disp.dy;
+      } else {
+        mx = x;
+        my = y;
+      }
+
+      const x0 = Math.floor(mx);
+      const y0 = Math.floor(my);
+      if (x0 < 0 || y0 < 0 || x0 >= maxMovX || y0 >= maxMovY) continue;
+      const i00 = y0 * movW + x0;
+      const i10 = i00 + 1;
+      const i01 = i00 + movW;
+      const i11 = i01 + 1;
+      if (
+        movMask &&
+        (!movMask[i00] || !movMask[i10] || !movMask[i01] || !movMask[i11])
+      ) {
+        continue;
+      }
+
+      let mgx: number;
+      let mgy: number;
+      let mmag: number;
+      if (!deformation) {
+        mgx = movGx[i00];
+        mgy = movGy[i00];
+        mmag = movMag[i00];
+      } else {
+        const fx = mx - x0;
+        const fy = my - y0;
+        const invFx = 1 - fx;
+        const invFy = 1 - fy;
+        const w00 = invFx * invFy;
+        const w10 = fx * invFy;
+        const w01 = invFx * fy;
+        const w11 = fx * fy;
+        mgx =
+          movGx[i00] * w00 +
+          movGx[i10] * w10 +
+          movGx[i01] * w01 +
+          movGx[i11] * w11;
+        mgy =
+          movGy[i00] * w00 +
+          movGy[i10] * w10 +
+          movGy[i01] * w01 +
+          movGy[i11] * w11;
+        mmag =
+          movMag[i00] * w00 +
+          movMag[i10] * w10 +
+          movMag[i01] * w01 +
+          movMag[i11] * w11;
+      }
+
+      const ex = refGx[index] - mgx;
+      const ey = refGy[index] - mgy;
+      const resSq = ex * ex + ey * ey;
+      const residual = Math.sqrt(resSq);
       const robustWeight = residual <= 0.16 ? 1 : 0.16 / residual;
-      const structureWeight = 0.04 + Math.max(reference.mag[index], mov.mag);
+      const rMag = refMag[index];
+      const structureWeight = 0.04 + (rMag > mmag ? rMag : mmag);
       const weight = robustWeight * structureWeight;
-      weightedError += weight * residual * residual;
+      weightedError += weight * resSq;
       weightSum += weight;
       samples++;
     }
@@ -713,18 +1122,276 @@ function globalScore(
   return 1 - Math.sqrt(weightedError / weightSum);
 }
 
+function resolveStructuralImage(
+  frame: RegistrationFrame,
+  candidate?: StructuralImage,
+): StructuralImage {
+  if (
+    candidate &&
+    candidate.width === frame.width &&
+    candidate.height === frame.height
+  ) {
+    return candidate;
+  }
+  return buildStructuralImage(frame);
+}
+
 export function localDeformationStructuralScore(
   reference: RegistrationFrame,
   moving: RegistrationFrame,
+  precomputed?: LocalDeformationStructuralOptions,
 ): number {
   if (reference.width !== moving.width || reference.height !== moving.height) {
     return -Infinity;
   }
   try {
-    return globalScore(toStructuralImage(reference), toStructuralImage(moving));
+    return globalScore(
+      resolveStructuralImage(reference, precomputed?.referenceStructural),
+      resolveStructuralImage(moving, precomputed?.movingStructural),
+    );
   } catch {
     return -Infinity;
   }
+}
+
+/** Warp an RGB/RGBA/gray RegistrationFrame in memory using the exact 4x4 Cubic
+ * Bernstein Bezier displacement field (scaled by `scale`) and bilinear resampling.
+ * Matches Photoshop's customEnvelopeWarp direction: output(x, y) samples
+ * input(x - dx * scale, y - dy * scale). */
+export function warpFrameByLocalDeformation(
+  frame: RegistrationFrame,
+  deformation: Pick<
+    LocalDeformationResult,
+    "columns" | "rows" | "points" | "bezierControls"
+  >,
+  scale = 1,
+): RegistrationFrame {
+  const { width, height, components, data, validMask } = frame;
+  const controls =
+    deformation.bezierControls?.length === 16
+      ? deformation.bezierControls
+      : null;
+  if (
+    width <= 0 ||
+    height <= 0 ||
+    scale === 0 ||
+    (!controls && deformation.points.length === 0)
+  ) {
+    return {
+      width,
+      height,
+      components,
+      data: new Uint8Array(data),
+      ...(validMask ? { validMask: new Uint8Array(validMask) } : {}),
+    };
+  }
+
+  const out = new Uint8Array(data.length);
+  const outMask = validMask ? new Uint8Array(validMask.length) : undefined;
+  const maxX = width - 1;
+  const maxY = height - 1;
+  const invSpanX = maxX > 0 ? 1 / maxX : 0;
+  const invSpanY = maxY > 0 ? 1 / maxY : 0;
+
+  let bu0: Float32Array | null = null;
+  let bu1: Float32Array | null = null;
+  let bu2: Float32Array | null = null;
+  let bu3: Float32Array | null = null;
+  if (controls) {
+    bu0 = new Float32Array(width);
+    bu1 = new Float32Array(width);
+    bu2 = new Float32Array(width);
+    bu3 = new Float32Array(width);
+    for (let x = 0; x < width; x++) {
+      const u = x * invSpanX;
+      const su = 1 - u;
+      bu0[x] = su * su * su;
+      bu1[x] = 3 * su * su * u;
+      bu2[x] = 3 * su * u * u;
+      bu3[x] = u * u * u;
+    }
+  }
+
+  for (let y = 0; y < height; y++) {
+    const v = y * invSpanY;
+    let cx0 = 0;
+    let cx1 = 0;
+    let cx2 = 0;
+    let cx3 = 0;
+    let cy0 = 0;
+    let cy1 = 0;
+    let cy2 = 0;
+    let cy3 = 0;
+    if (controls) {
+      const sv = 1 - v;
+      const bv0 = sv * sv * sv * scale;
+      const bv1 = 3 * sv * sv * v * scale;
+      const bv2 = 3 * sv * v * v * scale;
+      const bv3 = v * v * v * scale;
+      cx0 =
+        bv0 * controls[0].dx +
+        bv1 * controls[4].dx +
+        bv2 * controls[8].dx +
+        bv3 * controls[12].dx;
+      cx1 =
+        bv0 * controls[1].dx +
+        bv1 * controls[5].dx +
+        bv2 * controls[9].dx +
+        bv3 * controls[13].dx;
+      cx2 =
+        bv0 * controls[2].dx +
+        bv1 * controls[6].dx +
+        bv2 * controls[10].dx +
+        bv3 * controls[14].dx;
+      cx3 =
+        bv0 * controls[3].dx +
+        bv1 * controls[7].dx +
+        bv2 * controls[11].dx +
+        bv3 * controls[15].dx;
+      cy0 =
+        bv0 * controls[0].dy +
+        bv1 * controls[4].dy +
+        bv2 * controls[8].dy +
+        bv3 * controls[12].dy;
+      cy1 =
+        bv0 * controls[1].dy +
+        bv1 * controls[5].dy +
+        bv2 * controls[9].dy +
+        bv3 * controls[13].dy;
+      cy2 =
+        bv0 * controls[2].dy +
+        bv1 * controls[6].dy +
+        bv2 * controls[10].dy +
+        bv3 * controls[14].dy;
+      cy3 =
+        bv0 * controls[3].dy +
+        bv1 * controls[7].dy +
+        bv2 * controls[11].dy +
+        bv3 * controls[15].dy;
+    }
+
+    const rowIdx = y * width;
+    for (let x = 0; x < width; x++) {
+      let dx: number;
+      let dy: number;
+      if (bu0 && bu1 && bu2 && bu3) {
+        const b0 = bu0[x];
+        const b1 = bu1[x];
+        const b2 = bu2[x];
+        const b3 = bu3[x];
+        dx = cx0 * b0 + cx1 * b1 + cx2 * b2 + cx3 * b3;
+        dy = cy0 * b0 + cy1 * b1 + cy2 * b2 + cy3 * b3;
+      } else {
+        const disp = sampleLocalDeformation(deformation, x * invSpanX, v);
+        dx = disp.dx * scale;
+        dy = disp.dy * scale;
+      }
+
+      const rawSx = x - dx;
+      const rawSy = y - dy;
+      const inBounds =
+        rawSx >= 0 && rawSy >= 0 && rawSx <= maxX && rawSy <= maxY;
+      const sx = rawSx < 0 ? 0 : rawSx > maxX ? maxX : rawSx;
+      const sy = rawSy < 0 ? 0 : rawSy > maxY ? maxY : rawSy;
+      const x0 = Math.floor(sx);
+      const y0 = Math.floor(sy);
+      const x1 = x0 < maxX ? x0 + 1 : maxX;
+      const y1 = y0 < maxY ? y0 + 1 : maxY;
+      const fx = sx - x0;
+      const fy = sy - y0;
+      const invFx = 1 - fx;
+      const invFy = 1 - fy;
+      const w00 = invFx * invFy;
+      const w10 = fx * invFy;
+      const w01 = invFx * fy;
+      const w11 = fx * fy;
+
+      const idx = rowIdx + x;
+      const dstOff = idx * components;
+      const p00 = y0 * width + x0;
+      const p10 = y0 * width + x1;
+      const p01 = y1 * width + x0;
+      const p11 = y1 * width + x1;
+      const o00 = p00 * components;
+      const o10 = p10 * components;
+      const o01 = p01 * components;
+      const o11 = p11 * components;
+
+      if (components === 3) {
+        out[dstOff] = Math.round(
+          data[o00] * w00 +
+            data[o10] * w10 +
+            data[o01] * w01 +
+            data[o11] * w11,
+        );
+        out[dstOff + 1] = Math.round(
+          data[o00 + 1] * w00 +
+            data[o10 + 1] * w10 +
+            data[o01 + 1] * w01 +
+            data[o11 + 1] * w11,
+        );
+        out[dstOff + 2] = Math.round(
+          data[o00 + 2] * w00 +
+            data[o10 + 2] * w10 +
+            data[o01 + 2] * w01 +
+            data[o11 + 2] * w11,
+        );
+      } else if (components === 4) {
+        out[dstOff] = Math.round(
+          data[o00] * w00 +
+            data[o10] * w10 +
+            data[o01] * w01 +
+            data[o11] * w11,
+        );
+        out[dstOff + 1] = Math.round(
+          data[o00 + 1] * w00 +
+            data[o10 + 1] * w10 +
+            data[o01 + 1] * w01 +
+            data[o11 + 1] * w11,
+        );
+        out[dstOff + 2] = Math.round(
+          data[o00 + 2] * w00 +
+            data[o10 + 2] * w10 +
+            data[o01 + 2] * w01 +
+            data[o11 + 2] * w11,
+        );
+        out[dstOff + 3] = Math.round(
+          data[o00 + 3] * w00 +
+            data[o10 + 3] * w10 +
+            data[o01 + 3] * w01 +
+            data[o11 + 3] * w11,
+        );
+      } else {
+        for (let c = 0; c < components; c++) {
+          out[dstOff + c] = Math.round(
+            data[o00 + c] * w00 +
+              data[o10 + c] * w10 +
+              data[o01 + c] * w01 +
+              data[o11 + c] * w11,
+          );
+        }
+      }
+
+      if (outMask && validMask) {
+        outMask[idx] =
+          inBounds &&
+          validMask[p00] &&
+          validMask[p10] &&
+          validMask[p01] &&
+          validMask[p11]
+            ? 255
+            : 0;
+      }
+    }
+  }
+
+  return {
+    width,
+    height,
+    components,
+    data: out,
+    ...(outMask ? { validMask: outMask } : {}),
+  };
 }
 
 export function scaleLocalDeformation(
@@ -761,6 +1428,7 @@ export function scaleLocalDeformation(
 export function estimateLocalDeformation(
   reference: RegistrationFrame,
   moving: RegistrationFrame,
+  precomputed?: LocalDeformationStructuralOptions,
 ): LocalDeformationResult {
   if (reference.width !== moving.width || reference.height !== moving.height) {
     throw new Error("local deformation frames must have the same dimensions");
@@ -768,8 +1436,14 @@ export function estimateLocalDeformation(
   let referenceImage: StructuralImage;
   let movingImage: StructuralImage;
   try {
-    referenceImage = toStructuralImage(reference);
-    movingImage = toStructuralImage(moving);
+    referenceImage = resolveStructuralImage(
+      reference,
+      precomputed?.referenceStructural,
+    );
+    movingImage = resolveStructuralImage(
+      moving,
+      precomputed?.movingStructural,
+    );
   } catch {
     return {
       success: false,

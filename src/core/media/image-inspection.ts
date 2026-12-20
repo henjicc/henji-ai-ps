@@ -23,8 +23,13 @@ const PNG_TINY_IMAGE_ALPHA_RATIO = 0.05;
 const MAX_PNG_INSPECT_PIXELS = 64_000_000;
 const MAX_PNG_INFLATE_BYTES = 128 * 1024 * 1024;
 const MAX_PNG_IDAT_BYTES = MAX_PNG_INFLATE_BYTES + 1024 * 1024;
+const MAX_ICC_PROFILE_BYTES = 4 * 1024 * 1024;
 const PNG_UNZLIB_SLICE_BYTES = 16 * 1024;
 const MAX_DATA_URL_HEADER_LEN = 512;
+
+const JPEG_ICC_SIGNATURE = new Uint8Array([
+  0x49, 0x43, 0x43, 0x5f, 0x50, 0x52, 0x4f, 0x46, 0x49, 0x4c, 0x45, 0x00,
+]); // "ICC_PROFILE\0"
 
 export type InspectedMediaFormat =
   | "png"
@@ -57,9 +62,17 @@ export interface InspectedImageMedia {
   hasAlphaChannel: boolean;
   /** True when the image is SVG or actually contains non-opaque pixels (alpha < 252). */
   hasMeaningfulAlpha: boolean;
+  /**
+   * True when the image carries a non-sRGB embedded color profile (e.g. Adobe RGB,
+   * Display P3, ProPhoto, CMYK, unknown custom ICC, or non-sRGB PNG `cICP`), signaling
+   * in-memory pipelines to fall back to Photoshop's native ACE color engine.
+   */
+  hasNonSrgbIcc?: boolean;
   width?: number;
   height?: number;
 }
+
+export type ImageInspectionResult = InspectedImageMedia;
 
 export interface DecodedDataUrl {
   mimeType: string;
@@ -74,6 +87,201 @@ function readU32BE(bytes: Uint8Array, offset: number): number {
       bytes[offset + 3]) >>>
     0
   );
+}
+
+function readAsciiZ(bytes: Uint8Array, start: number, maxLen: number): string {
+  const end = Math.min(bytes.byteLength, start + Math.max(0, maxLen));
+  let out = "";
+  for (let i = start; i < end; i += 1) {
+    const code = bytes[i];
+    if (code === 0) break;
+    out += String.fromCharCode(code);
+  }
+  return out;
+}
+
+function readUtf16Be(bytes: Uint8Array, start: number, byteLen: number): string {
+  const end = Math.min(bytes.byteLength, start + Math.max(0, byteLen));
+  let out = "";
+  for (let i = start; i + 1 < end; i += 2) {
+    const code = (bytes[i] << 8) | bytes[i + 1];
+    if (code === 0) break;
+    out += String.fromCharCode(code);
+  }
+  return out;
+}
+
+const NON_SRGB_PROFILE_NAME_RE =
+  /\b(?:adobe|p3|display\s*p3|dci|prophoto|romm|rec\s*\.?\s*2020|bt\s*\.?\s*2020|wide\s*gamut|cmyk|gray|grey|linear|scrgb|hdr|pq|hlg|extended|aces|eci|colormatch|apple\s*rgb|lab)\b/i;
+
+const EXPLICIT_SRGB_PROFILE_NAME_RE =
+  /(?:(?:^|[^a-z])srgb(?:\s*v?\d|\s*2014|[^a-z]|$)|iec\s*61966[\s-]*2[\s.-]*1)/i;
+
+function isExplicitNonSrgbProfileName(name: string): boolean {
+  return NON_SRGB_PROFILE_NAME_RE.test(name);
+}
+
+function isSrgbProfileName(name: string): boolean {
+  const trimmed = name.trim();
+  if (!trimmed) return false;
+  if (isExplicitNonSrgbProfileName(trimmed)) return false;
+  return EXPLICIT_SRGB_PROFILE_NAME_RE.test(trimmed);
+}
+
+function extractIccProfileDescription(icc: Uint8Array): string | null {
+  if (icc.byteLength < 132) return null;
+  if (readAsciiZ(icc, 36, 4) !== "acsp") return null;
+  // Non-RGB color spaces (CMYK, GRAY, Lab, etc.) are never sRGB.
+  if (readAsciiZ(icc, 16, 4) !== "RGB ") return null;
+
+  const tagCount = Math.min(readU32BE(icc, 128), 512);
+  const tableEnd = 132 + tagCount * 12;
+  if (tableEnd > icc.byteLength) return null;
+
+  for (let i = 0; i < tagCount; i += 1) {
+    const entryOffset = 132 + i * 12;
+    const sig = readAsciiZ(icc, entryOffset, 4);
+    if (sig !== "desc") continue;
+
+    const tagOffset = readU32BE(icc, entryOffset + 4);
+    const tagSize = readU32BE(icc, entryOffset + 8);
+    if (tagSize < 12 || tagOffset + tagSize > icc.byteLength) return null;
+
+    const tagType = readAsciiZ(icc, tagOffset, 4);
+    if (tagType === "desc") {
+      const asciiLen = readU32BE(icc, tagOffset + 8);
+      const safeLen = Math.min(asciiLen, tagSize - 12);
+      return readAsciiZ(icc, tagOffset + 12, safeLen);
+    }
+    if (tagType === "mluc" && tagSize >= 16) {
+      const recordCount = Math.min(readU32BE(icc, tagOffset + 8), 32);
+      const recordSize = readU32BE(icc, tagOffset + 12);
+      if (recordSize < 12) return null;
+      let fallbackDesc: string | null = null;
+      for (let r = 0; r < recordCount; r += 1) {
+        const recOff = tagOffset + 16 + r * recordSize;
+        if (recOff + 12 > tagOffset + tagSize) break;
+        const lang = readAsciiZ(icc, recOff, 2).toLowerCase();
+        const strLen = readU32BE(icc, recOff + 4);
+        const strOff = readU32BE(icc, recOff + 8);
+        if (strOff + strLen > tagSize) continue;
+        const decoded = readUtf16Be(icc, tagOffset + strOff, strLen).trim();
+        if (!decoded) continue;
+        if (lang === "en") return decoded;
+        if (fallbackDesc === null) fallbackDesc = decoded;
+      }
+      return fallbackDesc;
+    }
+    if (tagType === "text") {
+      return readAsciiZ(icc, tagOffset + 8, tagSize - 8);
+    }
+    return null;
+  }
+  return null;
+}
+
+function isSrgbIccProfileBytes(icc: Uint8Array): boolean {
+  const desc = extractIccProfileDescription(icc);
+  if (!desc) return false;
+  return isSrgbProfileName(desc);
+}
+
+function inflateZlibBounded(
+  compressed: Uint8Array,
+  maxBytes: number,
+): Uint8Array | null {
+  if (compressed.byteLength === 0 || compressed.byteLength > maxBytes) {
+    return null;
+  }
+  try {
+    const chunks: Uint8Array[] = [];
+    let totalLen = 0;
+    let overflow = false;
+    const stream = new Unzlib((chunk) => {
+      totalLen += chunk.byteLength;
+      if (totalLen > maxBytes) {
+        overflow = true;
+        throw new Error("Inflated ICC profile exceeds size limit");
+      }
+      chunks.push(chunk.slice());
+    });
+    for (
+      let pos = 0;
+      pos < compressed.byteLength;
+      pos += PNG_UNZLIB_SLICE_BYTES
+    ) {
+      const end = Math.min(compressed.byteLength, pos + PNG_UNZLIB_SLICE_BYTES);
+      stream.push(compressed.subarray(pos, end), end >= compressed.byteLength);
+      if (overflow) return null;
+    }
+    if (totalLen === 0) return null;
+    const out = new Uint8Array(totalLen);
+    let offset = 0;
+    for (const part of chunks) {
+      out.set(part, offset);
+      offset += part.byteLength;
+    }
+    return out;
+  } catch {
+    return null;
+  }
+}
+
+function hasPrefixBytes(
+  buf: Uint8Array,
+  offset: number,
+  prefix: Uint8Array,
+): boolean {
+  if (offset + prefix.byteLength > buf.byteLength) return false;
+  for (let i = 0; i < prefix.byteLength; i += 1) {
+    if (buf[offset + i] !== prefix[i]) return false;
+  }
+  return true;
+}
+
+function inspectPngColorProfile(
+  iccpChunk: Uint8Array | null,
+  cicpChunk: Uint8Array | null,
+): boolean {
+  // PNG `cICP` (ISO/IEC 23091-2): sRGB is primaries=1 (BT.709), transfer=13 (sRGB), matrix=0 (RGB).
+  if (cicpChunk && cicpChunk.byteLength >= 3) {
+    if (
+      cicpChunk[0] !== 1 ||
+      cicpChunk[1] !== 13 ||
+      cicpChunk[2] !== 0
+    ) {
+      return true;
+    }
+  }
+  if (!iccpChunk) return false;
+
+  let nulIdx = -1;
+  const maxNameLen = Math.min(iccpChunk.byteLength, 80);
+  for (let i = 0; i < maxNameLen; i += 1) {
+    if (iccpChunk[i] === 0) {
+      nulIdx = i;
+      break;
+    }
+  }
+  if (nulIdx < 1 || nulIdx + 2 >= iccpChunk.byteLength) {
+    return true;
+  }
+  const profileName = readAsciiZ(iccpChunk, 0, nulIdx);
+  if (isExplicitNonSrgbProfileName(profileName)) {
+    return true;
+  }
+  const compressionMethod = iccpChunk[nulIdx + 1];
+  if (compressionMethod !== 0) {
+    return true;
+  }
+  const inflatedIcc = inflateZlibBounded(
+    iccpChunk.subarray(nulIdx + 2),
+    MAX_ICC_PROFILE_BYTES,
+  );
+  if (!inflatedIcc) {
+    return true;
+  }
+  return !isSrgbIccProfileBytes(inflatedIcc);
 }
 
 function paethPredictor(a: number, b: number, c: number): number {
@@ -125,9 +333,14 @@ function inspectPng(bytes: Uint8Array): {
   height?: number;
   hasAlphaChannel: boolean;
   hasMeaningfulAlpha: boolean;
+  hasNonSrgbIcc: boolean;
 } {
   if (bytes.byteLength < 33) {
-    return { hasAlphaChannel: false, hasMeaningfulAlpha: false };
+    return {
+      hasAlphaChannel: false,
+      hasMeaningfulAlpha: false,
+      hasNonSrgbIcc: false,
+    };
   }
 
   let width = 0;
@@ -136,6 +349,8 @@ function inspectPng(bytes: Uint8Array): {
   let colorType = -1;
   let interlace = 0;
   let trnsChunk: Uint8Array | null = null;
+  let iccpChunk: Uint8Array | null = null;
+  let cicpChunk: Uint8Array | null = null;
   const idatChunks: Uint8Array[] = [];
   let totalIdatLen = 0;
 
@@ -160,6 +375,10 @@ function inspectPng(bytes: Uint8Array): {
       interlace = bytes[dataStart + 12];
     } else if (type === "tRNS") {
       trnsChunk = bytes.subarray(dataStart, dataEnd);
+    } else if (type === "iCCP") {
+      iccpChunk = bytes.subarray(dataStart, dataEnd);
+    } else if (type === "cICP") {
+      cicpChunk = bytes.subarray(dataStart, dataEnd);
     } else if (type === "IDAT") {
       idatChunks.push(bytes.subarray(dataStart, dataEnd));
       totalIdatLen += length;
@@ -170,13 +389,25 @@ function inspectPng(bytes: Uint8Array): {
   }
 
   if (width <= 0 || height <= 0 || colorType === -1) {
-    return { hasAlphaChannel: false, hasMeaningfulAlpha: false };
+    return {
+      hasAlphaChannel: false,
+      hasMeaningfulAlpha: false,
+      hasNonSrgbIcc: false,
+    };
   }
+
+  const hasNonSrgbIcc = inspectPngColorProfile(iccpChunk, cicpChunk);
 
   // Indexed palette PNG with tRNS chunk
   if (colorType === 3) {
     if (!trnsChunk || trnsChunk.byteLength === 0) {
-      return { width, height, hasAlphaChannel: false, hasMeaningfulAlpha: false };
+      return {
+        width,
+        height,
+        hasAlphaChannel: false,
+        hasMeaningfulAlpha: false,
+        hasNonSrgbIcc,
+      };
     }
     let hasTransparentEntry = false;
     for (let i = 0; i < trnsChunk.byteLength; i += 1) {
@@ -190,6 +421,7 @@ function inspectPng(bytes: Uint8Array): {
       height,
       hasAlphaChannel: true,
       hasMeaningfulAlpha: hasTransparentEntry,
+      hasNonSrgbIcc,
     };
   }
 
@@ -201,12 +433,19 @@ function inspectPng(bytes: Uint8Array): {
       height,
       hasAlphaChannel: hasTrns,
       hasMeaningfulAlpha: hasTrns,
+      hasNonSrgbIcc,
     };
   }
 
   // Grayscale+Alpha (4) or RGBA (6)
   if (colorType !== 4 && colorType !== 6) {
-    return { width, height, hasAlphaChannel: false, hasMeaningfulAlpha: false };
+    return {
+      width,
+      height,
+      hasAlphaChannel: false,
+      hasMeaningfulAlpha: false,
+      hasNonSrgbIcc,
+    };
   }
 
   // Interlaced or huge PNGs conservatively preserve alpha protection rather than risk OOM or corruption.
@@ -216,7 +455,13 @@ function inspectPng(bytes: Uint8Array): {
     width * height > MAX_PNG_INSPECT_PIXELS ||
     totalIdatLen === 0
   ) {
-    return { width, height, hasAlphaChannel: true, hasMeaningfulAlpha: true };
+    return {
+      width,
+      height,
+      hasAlphaChannel: true,
+      hasMeaningfulAlpha: true,
+      hasNonSrgbIcc,
+    };
   }
 
   const samplesPerPixel = colorType === 6 ? 4 : 2;
@@ -229,7 +474,13 @@ function inspectPng(bytes: Uint8Array): {
     expectedInflated > MAX_PNG_INFLATE_BYTES ||
     totalIdatLen > MAX_PNG_IDAT_BYTES
   ) {
-    return { width, height, hasAlphaChannel: true, hasMeaningfulAlpha: true };
+    return {
+      width,
+      height,
+      hasAlphaChannel: true,
+      hasMeaningfulAlpha: true,
+      hasNonSrgbIcc,
+    };
   }
 
   try {
@@ -295,6 +546,7 @@ function inspectPng(bytes: Uint8Array): {
             height,
             hasAlphaChannel: true,
             hasMeaningfulAlpha: true,
+            hasNonSrgbIcc,
           };
       }
 
@@ -308,6 +560,7 @@ function inspectPng(bytes: Uint8Array): {
               height,
               hasAlphaChannel: true,
               hasMeaningfulAlpha: true,
+              hasNonSrgbIcc,
             };
           }
         }
@@ -318,20 +571,41 @@ function inspectPng(bytes: Uint8Array): {
       currRow = swap;
     }
 
-    return { width, height, hasAlphaChannel: true, hasMeaningfulAlpha: false };
+    return {
+      width,
+      height,
+      hasAlphaChannel: true,
+      hasMeaningfulAlpha: false,
+      hasNonSrgbIcc,
+    };
   } catch {
     // On decode errors, fail safe toward preserving transparency rather than running destructive ops.
-    return { width, height, hasAlphaChannel: true, hasMeaningfulAlpha: true };
+    return {
+      width,
+      height,
+      hasAlphaChannel: true,
+      hasMeaningfulAlpha: true,
+      hasNonSrgbIcc,
+    };
   }
 }
 
 function inspectJpeg(bytes: Uint8Array): {
   width?: number;
   height?: number;
+  hasNonSrgbIcc: boolean;
 } {
   if (bytes.byteLength < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) {
-    return {};
+    return { hasNonSrgbIcc: false };
   }
+  let width: number | undefined;
+  let height: number | undefined;
+  let sofComponents = -1;
+  let expectedIccChunks = 0;
+  let totalIccBytes = 0;
+  let malformedIcc = false;
+  const iccChunks = new Map<number, Uint8Array>();
+
   let offset = 2;
   while (offset + 4 <= bytes.byteLength) {
     // Skip any 0xFF padding bytes before marker.
@@ -347,7 +621,7 @@ function inspectJpeg(bytes: Uint8Array): {
 
     // Standalone markers with no length payload: TEM (0x01), RST0-7 (0xD0-0xD7), SOI (0xD8), EOI (0xD9).
     if (marker === 0xd9 || marker === 0xda) {
-      // EOI or SOS (entropy-coded scan starts; SOF always precedes SOS)
+      // EOI or SOS (entropy-coded scan starts; SOF and APP2 precede SOS)
       break;
     }
     if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd8)) {
@@ -357,23 +631,91 @@ function inspectJpeg(bytes: Uint8Array): {
     const segLen = (bytes[offset] << 8) | bytes[offset + 1];
     if (segLen < 2 || offset + segLen > bytes.byteLength) break;
 
+    const payloadStart = offset + 2;
+    const payloadEnd = offset + segLen;
+
+    // APP2 ICC_PROFILE segment(s)
+    if (
+      marker === 0xe2 &&
+      segLen >= 2 + JPEG_ICC_SIGNATURE.byteLength + 2 &&
+      hasPrefixBytes(bytes, payloadStart, JPEG_ICC_SIGNATURE)
+    ) {
+      const seqNo = bytes[payloadStart + JPEG_ICC_SIGNATURE.byteLength];
+      const total = bytes[payloadStart + JPEG_ICC_SIGNATURE.byteLength + 1];
+      const chunkStart = payloadStart + JPEG_ICC_SIGNATURE.byteLength + 2;
+      const chunk = bytes.subarray(chunkStart, payloadEnd);
+      if (seqNo < 1 || total < 1 || seqNo > total) {
+        malformedIcc = true;
+      } else {
+        if (expectedIccChunks === 0) {
+          expectedIccChunks = total;
+        } else if (expectedIccChunks !== total) {
+          malformedIcc = true;
+        }
+        if (!iccChunks.has(seqNo)) {
+          totalIccBytes += chunk.byteLength;
+          if (totalIccBytes > MAX_ICC_PROFILE_BYTES) {
+            malformedIcc = true;
+          } else {
+            iccChunks.set(seqNo, chunk);
+          }
+        }
+      }
+    }
+
     // SOF0..SOF3, SOF5..SOF7, SOF9..SOF11, SOF13..SOF15 (excludes DHT=0xC4, JPG=0xC8, DAC=0xCC).
     const isSof =
       (marker >= 0xc0 && marker <= 0xc3) ||
       (marker >= 0xc5 && marker <= 0xc7) ||
       (marker >= 0xc9 && marker <= 0xcb) ||
       (marker >= 0xcd && marker <= 0xcf);
-    if (isSof && segLen >= 7 && offset + 7 <= bytes.byteLength) {
-      const height = (bytes[offset + 3] << 8) | bytes[offset + 4];
-      const width = (bytes[offset + 5] << 8) | bytes[offset + 6];
-      if (width > 0 && height > 0) {
-        return { width, height };
+    if (isSof && width === undefined && segLen >= 7 && offset + 7 <= bytes.byteLength) {
+      const h = (bytes[offset + 3] << 8) | bytes[offset + 4];
+      const w = (bytes[offset + 5] << 8) | bytes[offset + 6];
+      if (w > 0 && h > 0) {
+        width = w;
+        height = h;
       }
-      return {};
+      if (segLen >= 8 && offset + 8 <= bytes.byteLength) {
+        sofComponents = bytes[offset + 7];
+      }
     }
-    offset += segLen;
+    offset = payloadEnd;
   }
-  return {};
+
+  let hasNonSrgbIcc = false;
+  if (malformedIcc) {
+    hasNonSrgbIcc = true;
+  } else if (expectedIccChunks > 0) {
+    if (iccChunks.size !== expectedIccChunks) {
+      hasNonSrgbIcc = true;
+    } else if (expectedIccChunks === 1) {
+      const single = iccChunks.get(1);
+      hasNonSrgbIcc = !single || !isSrgbIccProfileBytes(single);
+    } else {
+      const assembled = new Uint8Array(totalIccBytes);
+      let cursor = 0;
+      let complete = true;
+      for (let seq = 1; seq <= expectedIccChunks; seq += 1) {
+        const part = iccChunks.get(seq);
+        if (!part) {
+          complete = false;
+          break;
+        }
+        assembled.set(part, cursor);
+        cursor += part.byteLength;
+      }
+      hasNonSrgbIcc = !complete || !isSrgbIccProfileBytes(assembled);
+    }
+  } else if (sofComponents === 4) {
+    hasNonSrgbIcc = true;
+  }
+
+  return {
+    ...(width !== undefined ? { width } : {}),
+    ...(height !== undefined ? { height } : {}),
+    hasNonSrgbIcc,
+  };
 }
 
 function inspectSvgQuickDimensions(bytes: Uint8Array): {
@@ -426,11 +768,14 @@ function inspectSvgQuickDimensions(bytes: Uint8Array): {
 
 function inspectWebp(bytes: Uint8Array): {
   hasAlpha: boolean;
+  hasNonSrgbIcc: boolean;
   width?: number;
   height?: number;
 } {
-  if (bytes.byteLength < 21) return { hasAlpha: false };
+  if (bytes.byteLength < 21) return { hasAlpha: false, hasNonSrgbIcc: false };
   let hasAlpha = false;
+  let hasIccFlag = false;
+  let iccpChunk: Uint8Array | null = null;
   let width: number | undefined;
   let height: number | undefined;
   let offset = 12;
@@ -448,10 +793,18 @@ function inspectWebp(bytes: Uint8Array): {
         (bytes[offset + 7] << 24)) >>>
       0;
     const dataStart = offset + 8;
-    if (fourcc === "ALPH") {
+    if (fourcc === "ICCP") {
+      if (dataStart + chunkSize <= bytes.byteLength && chunkSize > 0) {
+        iccpChunk = bytes.subarray(dataStart, dataStart + chunkSize);
+      } else {
+        // Truncated ICCP chunk: fail safe to non-sRGB.
+        hasIccFlag = true;
+      }
+    } else if (fourcc === "ALPH") {
       hasAlpha = true;
     } else if (fourcc === "VP8X" && chunkSize >= 10 && dataStart + 10 <= bytes.byteLength) {
       if ((bytes[dataStart] & 0x10) !== 0) hasAlpha = true;
+      if ((bytes[dataStart] & 0x20) !== 0) hasIccFlag = true;
       width =
         1 +
         (bytes[dataStart + 4] |
@@ -489,12 +842,14 @@ function inspectWebp(bytes: Uint8Array): {
         if (height === undefined && rawH > 0) height = rawH;
       }
     }
-    if (hasAlpha && width !== undefined && height !== undefined) break;
     const padded = chunkSize + (chunkSize & 1);
     if (padded === 0 && chunkSize === 0 && offset === dataStart) break;
     offset = dataStart + padded;
   }
-  return { hasAlpha, width, height };
+  const hasNonSrgbIcc = iccpChunk
+    ? !isSrgbIccProfileBytes(iccpChunk)
+    : hasIccFlag;
+  return { hasAlpha, hasNonSrgbIcc, width, height };
 }
 
 function inspectGif(bytes: Uint8Array): {
@@ -698,6 +1053,7 @@ export function inspectImageBytes(
       isVector: false,
       hasAlphaChannel: png.hasAlphaChannel,
       hasMeaningfulAlpha: png.hasMeaningfulAlpha,
+      hasNonSrgbIcc: png.hasNonSrgbIcc,
       ...(png.width !== undefined ? { width: png.width } : {}),
       ...(png.height !== undefined ? { height: png.height } : {}),
     };
@@ -717,6 +1073,7 @@ export function inspectImageBytes(
       isVector: false,
       hasAlphaChannel: false,
       hasMeaningfulAlpha: false,
+      hasNonSrgbIcc: jpeg.hasNonSrgbIcc,
       ...(jpeg.width !== undefined ? { width: jpeg.width } : {}),
       ...(jpeg.height !== undefined ? { height: jpeg.height } : {}),
     };
@@ -743,6 +1100,7 @@ export function inspectImageBytes(
       // Header flags alone cannot verify transparent pixels without WebP decoding;
       // keep false so opaque WebP edit outputs still run alignment & color correction.
       hasMeaningfulAlpha: false,
+      hasNonSrgbIcc: webp.hasNonSrgbIcc,
       ...(webp.width !== undefined ? { width: webp.width } : {}),
       ...(webp.height !== undefined ? { height: webp.height } : {}),
     };

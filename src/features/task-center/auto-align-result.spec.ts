@@ -12,10 +12,12 @@ const mocks = vi.hoisted(() => ({
   refineResidualTranslation: vi.fn(),
   estimateLocalDeformation: vi.fn(),
   estimateDenseOpticalFlow: vi.fn(),
+  buildStructuralImage: vi.fn(),
   localDeformationStructuralScore: vi.fn(),
   detectChangeMask: vi.fn(),
   createUnchangedRegistrationFrames: vi.fn(),
   scaleLocalDeformation: vi.fn(),
+  warpPixelsByOpticalFlow: vi.fn(),
   applySmartObjectLocalWarp: vi.fn(),
   resetSmartObjectTransform: vi.fn(),
   applyOpticalFlowWarpToSmartObject: vi.fn(),
@@ -45,10 +47,12 @@ vi.mock("../../core/registration", () => ({
   refineResidualTranslation: mocks.refineResidualTranslation,
   estimateLocalDeformation: mocks.estimateLocalDeformation,
   estimateDenseOpticalFlow: mocks.estimateDenseOpticalFlow,
+  buildStructuralImage: mocks.buildStructuralImage,
   localDeformationStructuralScore: mocks.localDeformationStructuralScore,
   detectChangeMask: mocks.detectChangeMask,
   createUnchangedRegistrationFrames: mocks.createUnchangedRegistrationFrames,
   scaleLocalDeformation: mocks.scaleLocalDeformation,
+  warpPixelsByOpticalFlow: mocks.warpPixelsByOpticalFlow,
 }));
 
 vi.mock("./selective-composite", () => ({
@@ -107,6 +111,17 @@ describe("automatic result alignment", () => {
     mocks.resetSmartObjectTransform.mockResolvedValue(undefined);
     mocks.applyOpticalFlowWarpToSmartObject.mockResolvedValue(false);
     mocks.estimateDenseOpticalFlow.mockReturnValue(null);
+    mocks.buildStructuralImage.mockImplementation((f: RegistrationFrame) => ({
+      width: f.width,
+      height: f.height,
+      gx: new Float32Array(1),
+      gy: new Float32Array(1),
+      mag: new Float32Array(1),
+      validMask: f.validMask,
+    }));
+    mocks.warpPixelsByOpticalFlow.mockImplementation(
+      (data: Uint8Array) => new Uint8Array(data),
+    );
     mocks.localDeformationStructuralScore.mockReturnValue(0.92);
     mocks.detectChangeMask.mockReturnValue({
       width: reference.width,
@@ -178,7 +193,9 @@ describe("automatic result alignment", () => {
     expect(mocks.registerImages.mock.invocationCallOrder[0]).toBeLessThan(
       mocks.transformLayerByRegistration.mock.invocationCallOrder[0],
     );
-    expect(mocks.registerImages).toHaveBeenCalledWith(reference, reference, {});
+    expect(mocks.registerImages).toHaveBeenCalledWith(reference, reference, {
+      computePhotometric: false,
+    });
   });
 
   it("measures, applies, and verifies a safe residual translation", async () => {
@@ -222,7 +239,9 @@ describe("automatic result alignment", () => {
     );
     expect(result?.diagnostics.postVerificationApplied).toBe(true);
     expect(result?.diagnostics.postVerificationFinalTranslationX).toBe(0.03125);
-    expect(mocks.registerImages).toHaveBeenCalledWith(reference, reference, {});
+    expect(mocks.registerImages).toHaveBeenCalledWith(reference, reference, {
+      computePhotometric: false,
+    });
   });
 
   it("rolls back a micro-adjustment that does not improve the captured result", async () => {
@@ -372,6 +391,10 @@ describe("automatic result alignment", () => {
     expect(mocks.estimateLocalDeformation).toHaveBeenCalledWith(
       maskedReference,
       maskedMoving,
+      expect.objectContaining({
+        referenceStructural: expect.objectContaining({ width: 480, height: 640 }),
+        movingStructural: expect.objectContaining({ width: 480, height: 640 }),
+      }),
     );
     expect(result?.diagnostics.localDeformationMaskFraction).toBe(0.2);
     expect(result?.diagnostics.localDeformationRetainedFraction).toBe(0.8);
@@ -427,6 +450,9 @@ describe("automatic result alignment", () => {
     );
     // Reuses the baseline capture inside post-apply verification instead of recapturing.
     expect(mocks.captureStablePlacedLayerFrame).toHaveBeenCalledTimes(2);
+    // Shares the cached changeMask & structural score across LocalDeform, Rollback, and OpticalFlow.
+    expect(mocks.detectChangeMask).toHaveBeenCalledTimes(1);
+    expect(mocks.estimateDenseOpticalFlow).not.toHaveBeenCalled();
     expect(onFinalFrame).toHaveBeenCalledWith(reference);
   });
 

@@ -469,4 +469,29 @@ describe("robust image registration", () => {
     expect(result.success, JSON.stringify(result.diagnostics)).toBe(false);
     expect(result.model).toBe("identity");
   });
+
+  it("skips photometric estimation when computePhotometric is false without altering geometry", () => {
+    const width = 360;
+    const height = 240;
+    const expected: SimilarityTransform = { a: 0.98, b: 0, tx: 9, ty: -6 };
+    const reference = makeReference(width, height);
+    const moving = warpMoving(reference, expected);
+    const opts = {
+      minInliers: 10,
+      minCoverage: 0.06,
+      maxKeypoints: 600,
+    };
+
+    const withPhoto = registerImages(reference, moving, opts);
+    const withoutPhoto = registerImages(reference, moving, {
+      ...opts,
+      computePhotometric: false,
+    });
+
+    expect(withPhoto.photometric).not.toBeNull();
+    expect(withoutPhoto.photometric).toBeNull();
+    expect(withoutPhoto.success).toBe(withPhoto.success);
+    expect(withoutPhoto.model).toBe(withPhoto.model);
+    expect(withoutPhoto.transform).toEqual(withPhoto.transform);
+  });
 });

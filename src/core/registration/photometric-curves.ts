@@ -178,11 +178,11 @@ export function buildCurveLut(points: readonly CurvePoint[]): Float32Array {
 
 /** Evaluate a precomputed 256-entry LUT with linear sub-integer interpolation. */
 export function sampleLut(lut: Float32Array, value: number): number {
-  const clamped = clamp(value, 0, 255);
-  const lo = Math.floor(clamped);
-  const hi = Math.min(255, lo + 1);
-  const frac = clamped - lo;
-  return lut[lo] * (1 - frac) + lut[hi] * frac;
+  if (value <= 0) return lut[0];
+  if (value >= 255) return lut[255];
+  const lo = value | 0;
+  const frac = value - lo;
+  return lut[lo] + (lut[lo + 1] - lut[lo]) * frac;
 }
 
 /** Invert a monotone 256-entry curve LUT (for exact Stage 3a pre-compensation). */
@@ -360,11 +360,10 @@ const SRGB_TO_LINEAR = (() => {
 })();
 
 function srgbChannelToLinear(value: number): number {
-  const clamped = clamp(value, 0, 255);
-  const lo = Math.floor(clamped);
-  const hi = Math.min(255, lo + 1);
-  const frac = clamped - lo;
-  return SRGB_TO_LINEAR[lo] * (1 - frac) + SRGB_TO_LINEAR[hi] * frac;
+  if (value <= 0) return SRGB_TO_LINEAR[0];
+  if (value >= 255) return SRGB_TO_LINEAR[255];
+  const lo = value | 0;
+  return SRGB_TO_LINEAR[lo] + (SRGB_TO_LINEAR[lo + 1] - SRGB_TO_LINEAR[lo]) * (value - lo);
 }
 
 /** Perceptual OKLab coordinates scaled by 100 (1.0 ≈ subtle perceptual JND). */
@@ -385,6 +384,56 @@ export function rgbToOklab(
   const a = (1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s) * 100;
   const bv = (0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s) * 100;
   return [L, a, bv];
+}
+
+/** Zero-allocation OKLab conversion writing [L, a, b] into a flat typed array. */
+export function rgbToOklabInto(
+  r: number,
+  g: number,
+  b: number,
+  out: Float32Array | Float64Array,
+  offset: number,
+): void {
+  const lr = srgbChannelToLinear(r);
+  const lg = srgbChannelToLinear(g);
+  const lb = srgbChannelToLinear(b);
+
+  const l = Math.cbrt(0.4122214708 * lr + 0.5363325363 * lg + 0.0514459929 * lb);
+  const m = Math.cbrt(0.2119034982 * lr + 0.6806995451 * lg + 0.1073969566 * lb);
+  const s = Math.cbrt(0.0883024619 * lr + 0.2817188376 * lg + 0.6299787005 * lb);
+
+  out[offset] = (0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s) * 100;
+  out[offset + 1] =
+    (1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s) * 100;
+  out[offset + 2] =
+    (0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s) * 100;
+}
+
+/** Zero-allocation squared OKLab distance between cached reference (L, a, b)
+ * and a predicted sRGB triplet. */
+export function oklabSquaredDistanceFromRgb(
+  refL: number,
+  refA: number,
+  refB: number,
+  r: number,
+  g: number,
+  b: number,
+): number {
+  const lr = srgbChannelToLinear(r);
+  const lg = srgbChannelToLinear(g);
+  const lb = srgbChannelToLinear(b);
+
+  const l = Math.cbrt(0.4122214708 * lr + 0.5363325363 * lg + 0.0514459929 * lb);
+  const m = Math.cbrt(0.2119034982 * lr + 0.6806995451 * lg + 0.1073969566 * lb);
+  const s = Math.cbrt(0.0883024619 * lr + 0.2817188376 * lg + 0.6299787005 * lb);
+
+  const dL =
+    refL - (0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s) * 100;
+  const da =
+    refA - (1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s) * 100;
+  const db =
+    refB - (0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s) * 100;
+  return dL * dL + da * da + db * db;
 }
 
 export function oklabDistance(

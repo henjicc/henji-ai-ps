@@ -39,10 +39,13 @@ import {
 } from "../index";
 import {
   attachWebViewHost,
+  decodeImageFrameInWebView,
   isAllowedExternalUrl,
+  isWebViewImageDecoderReady,
   type UxpWebViewElement,
   type WebViewHostCallbacks,
 } from "./host";
+import { uint8ArrayToBase64 } from "../infrastructure/comfyui/png-encoder";
 
 type Listener = (event?: unknown) => void;
 
@@ -703,6 +706,115 @@ describe("UXP native WebView host fallback & retry", () => {
       hostMocks.app.documents = [];
       hostMocks.app.activeDocument = null;
       useTaskStore.setState({ tasks: {}, sessions: {}, activeDocumentId: null });
+    }
+  });
+
+  it("roundtrips decodeImageFrameInWebView after ready and resolves null safely on timeout, mismatch, or detach", async () => {
+    const { webview, fakeWindow, fakeDocument } = createFakeHostDom();
+    globalThis.window = fakeWindow as unknown as Window & typeof globalThis;
+    globalThis.document = fakeDocument as unknown as Document;
+
+    const sampleBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
+
+    // Not attached -> immediately returns null.
+    expect(isWebViewImageDecoderReady("ai-gen-panel")).toBe(false);
+    await expect(
+      decodeImageFrameInWebView(sampleBytes, "image/jpeg", 512),
+    ).resolves.toBeNull();
+
+    const detach = attachWebViewHost(
+      "ai-gen-panel",
+      webview as unknown as UxpWebViewElement,
+    );
+    try {
+      // Attached but before ready handshake -> returns null without hanging.
+      expect(isWebViewImageDecoderReady("ai-gen-panel")).toBe(false);
+      await expect(
+        decodeImageFrameInWebView(sampleBytes, "image/jpeg", 512),
+      ).resolves.toBeNull();
+
+      // Complete handshake.
+      webview.dispatch("message", {
+        message: { kind: "ready", panelId: "ai-gen-panel" },
+      });
+      expect(isWebViewImageDecoderReady("ai-gen-panel")).toBe(true);
+
+      // Successful roundtrip.
+      const pendingOk = decodeImageFrameInWebView(sampleBytes, "image/jpeg", 512, 2500);
+      const req = webview.posted.find(
+        (m): m is { kind: string; id: string; mimeType: string; maxEdge?: number } =>
+          Boolean(
+            m &&
+              typeof m === "object" &&
+              (m as { kind?: string }).kind === "host-decode-image-req",
+          ),
+      );
+      expect(req).toBeDefined();
+      expect(req!.mimeType).toBe("image/jpeg");
+      expect(req!.maxEdge).toBe(512);
+
+      const expectedRgba = new Uint8Array([
+        255, 0, 0, 255,
+        0, 255, 0, 255,
+      ]);
+      webview.dispatch("message", {
+        message: {
+          kind: "host-decode-image-res",
+          panelId: "ai-gen-panel",
+          id: req!.id,
+          ok: true,
+          width: 2,
+          height: 1,
+          sourceWidth: 1600,
+          sourceHeight: 800,
+          rgbaBase64: uint8ArrayToBase64(expectedRgba),
+        },
+      });
+      // Duplicate message (UXP dual window+webview delivery) is safely ignored.
+      webview.dispatch("message", {
+        message: {
+          kind: "host-decode-image-res",
+          panelId: "ai-gen-panel",
+          id: req!.id,
+          ok: true,
+          width: 2,
+          height: 1,
+          sourceWidth: 1600,
+          sourceHeight: 800,
+          rgbaBase64: uint8ArrayToBase64(expectedRgba),
+        },
+      });
+
+      const decoded = await pendingOk;
+      expect(decoded).not.toBeNull();
+      expect(decoded!.width).toBe(2);
+      expect(decoded!.height).toBe(1);
+      expect(decoded!.sourceWidth).toBe(1600);
+      expect(decoded!.sourceHeight).toBe(800);
+      expect(Array.from(decoded!.rgba)).toEqual(Array.from(expectedRgba));
+
+      // Timeout resolves null safely.
+      const pendingTimeout = decodeImageFrameInWebView(
+        sampleBytes,
+        "image/webp",
+        1024,
+        2500,
+      );
+      await vi.advanceTimersByTimeAsync(2500);
+      await expect(pendingTimeout).resolves.toBeNull();
+
+      // Detach cancels any in-flight decode immediately.
+      const pendingDetach = decodeImageFrameInWebView(
+        sampleBytes,
+        "image/jpeg",
+        1024,
+        2500,
+      );
+      detach();
+      await expect(pendingDetach).resolves.toBeNull();
+      expect(isWebViewImageDecoderReady("ai-gen-panel")).toBe(false);
+    } finally {
+      detach();
     }
   });
 });

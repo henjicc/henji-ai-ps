@@ -9,7 +9,10 @@ import {
   type RegistrationResult,
 } from "../../core/registration";
 import { applyAutomaticChangeMask } from "../../photoshop/commands/change-mask";
-import { captureStablePlacedLayerFrame } from "../../photoshop/queries/registration";
+import {
+  captureStablePlacedLayerFrame,
+  type RegistrationCaptureOptions,
+} from "../../photoshop/queries/registration";
 import type { SelectionBounds } from "../../photoshop/queries/selection";
 
 const MIN_UNCHANGED_FRACTION = 0.25;
@@ -96,6 +99,7 @@ export function refineRegistrationUsingUnchangedRegions(
   const candidate = registerImages(unchanged.reference, unchanged.moving, {
     ...options,
     forceApplyResult: false,
+    computePhotometric: false,
   });
   if (!candidate.success || candidate.diagnostics.forced) {
     diagnostics.reason = `unchanged-region registration rejected:${candidate.diagnostics.reason ?? "quality-thresholds"}`;
@@ -146,6 +150,68 @@ export interface SelectiveCompositeResult {
   captureStable?: boolean;
 }
 
+export interface DetectSelectiveCompositeOptions {
+  /** Reuse an already-aligned frame instead of recapturing via Imaging API. */
+  alignedFrame?: RegistrationFrame | null;
+  /** Reuse a precomputed selective-composite change mask directly. */
+  cachedMask?: ChangeMaskResult | null;
+  /** Forwarded to `captureStablePlacedLayerFrame` when fallback capture runs. */
+  captureOptions?: RegistrationCaptureOptions;
+}
+
+/** Compute the selective-composite change mask on a finalized aligned frame
+ * using document-scaled expansion so Photoshop's user mask feather remains true
+ * to document pixels regardless of registration quality. */
+export function computeSelectiveCompositeMask(
+  reference: RegistrationFrame,
+  alignedFrame: RegistrationFrame,
+  bounds: Pick<SelectionBounds, "width" | "height">,
+  featherRadius = 0,
+): ChangeMaskResult {
+  const documentToAnalysisScale = Math.min(
+    reference.width / Math.max(1, bounds.width),
+    reference.height / Math.max(1, bounds.height),
+  );
+  const analysisFeather = Math.max(
+    0,
+    Math.round(featherRadius * documentToAnalysisScale),
+  );
+  return detectChangeMask(
+    reference,
+    alignedFrame,
+    { a: 1, b: 0, tx: 0, ty: 0 },
+    {
+      expandRadius: Math.max(2, analysisFeather * 2),
+      featherRadius: 0,
+      groupRadiusRatio: 4 / 480,
+      maxRegions: 6,
+      minRelativeRegionEnergy: 0.08,
+    },
+  );
+}
+
+/** Validate a computed selective-composite change mask against reliability and
+ * confidence gates without mutating Photoshop. */
+export function evaluateSelectiveCompositeMask(
+  mask: ChangeMaskResult | null,
+  captureStable = true,
+): SelectiveCompositeResult {
+  let reason: string | undefined;
+  if (!mask) {
+    reason = "final mask is unavailable";
+  } else if (!mask.diagnostics.reliable) {
+    reason = mask.diagnostics.fallbackReason ?? "final mask is unreliable";
+  } else if (mask.diagnostics.confidence < 0.5) {
+    reason = "final mask confidence is too low";
+  }
+  return {
+    applied: Boolean(mask?.diagnostics.reliable && !reason),
+    mask,
+    reason,
+    captureStable,
+  };
+}
+
 /** Analyze the final rendered result before any photometric correction or
  * user-mask write. Keeping analysis separate lets the visible operation order
  * remain Smart Filter first, user mask last. */
@@ -156,6 +222,7 @@ export async function detectVerifiedSelectiveComposite(
   reference: RegistrationFrame,
   registration: RegistrationResult,
   featherRadius = 0,
+  options?: DetectSelectiveCompositeOptions,
 ): Promise<SelectiveCompositeResult> {
   let reason: string | undefined;
   let mask: ChangeMaskResult | null = null;
@@ -164,49 +231,52 @@ export async function detectVerifiedSelectiveComposite(
     reason = "registration is not safe for selective compositing";
   } else if (registration.diagnostics.captureStable === false) {
     reason = "baseline capture was unstable";
-  } else {
-    const capture = await captureStablePlacedLayerFrame(
-      documentId,
-      layerId,
+  } else if (options?.cachedMask) {
+    captureStable = true;
+    mask = options.cachedMask;
+    const evaluated = evaluateSelectiveCompositeMask(mask, true);
+    reason = evaluated.reason;
+  } else if (options?.alignedFrame) {
+    captureStable = true;
+    mask = computeSelectiveCompositeMask(
+      reference,
+      options.alignedFrame,
       bounds,
-      reference.width,
-      reference.height,
+      featherRadius,
     );
+    const evaluated = evaluateSelectiveCompositeMask(mask, true);
+    reason = evaluated.reason;
+  } else {
+    const capture = options?.captureOptions
+      ? await captureStablePlacedLayerFrame(
+          documentId,
+          layerId,
+          bounds,
+          reference.width,
+          reference.height,
+          options.captureOptions,
+        )
+      : await captureStablePlacedLayerFrame(
+          documentId,
+          layerId,
+          bounds,
+          reference.width,
+          reference.height,
+        );
     captureStable = capture?.stable ?? false;
     if (!capture) {
       reason = "final render capture unavailable";
     } else if (!capture.stable) {
       reason = "final render capture unstable";
     } else {
-      // The detected region must cover slight under-detection before the
-      // user-facing Photoshop mask feather softens its edge. Convert document
-      // pixels to the downsampled analysis frame so the UI value remains true
-      // to the document regardless of registration quality.
-      const documentToAnalysisScale = Math.min(
-        reference.width / Math.max(1, bounds.width),
-        reference.height / Math.max(1, bounds.height),
-      );
-      const analysisFeather = Math.max(
-        0,
-        Math.round(featherRadius * documentToAnalysisScale),
-      );
-      mask = detectChangeMask(
+      mask = computeSelectiveCompositeMask(
         reference,
         capture.frame,
-        { a: 1, b: 0, tx: 0, ty: 0 },
-        {
-          expandRadius: Math.max(2, analysisFeather * 2),
-          featherRadius: 0,
-          groupRadiusRatio: 4 / 480,
-          maxRegions: 6,
-          minRelativeRegionEnergy: 0.08,
-        },
+        bounds,
+        featherRadius,
       );
-      if (!mask.diagnostics.reliable) {
-        reason = mask.diagnostics.fallbackReason ?? "final mask is unreliable";
-      } else if (mask.diagnostics.confidence < 0.5) {
-        reason = "final mask confidence is too low";
-      }
+      const evaluated = evaluateSelectiveCompositeMask(mask, true);
+      reason = evaluated.reason;
     }
   }
   const applied = Boolean(mask?.diagnostics.reliable && !reason);

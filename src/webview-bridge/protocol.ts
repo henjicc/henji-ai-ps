@@ -329,9 +329,38 @@ export interface ApplyTaskParamsPayload {
   targetDocumentId?: number;
 }
 
+export interface HostDecodeImageRequestPayload {
+  mimeType: string;
+  /** Base64-encoded raw image bytes (PNG/JPEG/WebP/AVIF/GIF). */
+  dataBase64: string;
+  maxEdge?: number;
+}
+
+export interface HostDecodeImageSuccessPayload {
+  width: number;
+  height: number;
+  sourceWidth: number;
+  sourceHeight: number;
+  /** Base64-encoded chunky 8-bit RGBA (`width * height * 4` bytes). */
+  rgbaBase64: string;
+}
+
 export type WebViewToHostMessage =
   | { kind: "ready"; panelId: PanelId }
-  | { kind: "rpc-req"; panelId: PanelId; id: string; method: string; args?: unknown };
+  | { kind: "rpc-req"; panelId: PanelId; id: string; method: string; args?: unknown }
+  | ({
+      kind: "host-decode-image-res";
+      panelId: PanelId;
+      id: string;
+      ok: true;
+    } & HostDecodeImageSuccessPayload)
+  | {
+      kind: "host-decode-image-res";
+      panelId: PanelId;
+      id: string;
+      ok: false;
+      error: string;
+    };
 
 export interface PromptOptStreamPayload {
   requestId: string;
@@ -348,7 +377,11 @@ export type HostToWebViewMessage =
   | { kind: "tool-stage"; tool: "upscale" | "layer"; stage: string; message?: string }
   | { kind: "toast"; tone: ToastTone; message: string }
   | { kind: "apply-task-params"; payload: ApplyTaskParamsPayload }
-  | { kind: "prompt-opt-stream"; payload: PromptOptStreamPayload };
+  | { kind: "prompt-opt-stream"; payload: PromptOptStreamPayload }
+  | ({
+      kind: "host-decode-image-req";
+      id: string;
+    } & HostDecodeImageRequestPayload);
 
 export interface CrossArtboardRefSlot {
   index: number;

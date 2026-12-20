@@ -1,10 +1,14 @@
 import type { RegistrationFrame } from "./types";
-import { prepareSmoothedFrame, type PhotometricModel } from "./photometric";
 import {
-  applyCompiledInversePhotometric,
+  prepareSmoothedFrame,
+  type PhotometricModel,
+  type PreparedSmoothedFramePair,
+} from "./photometric";
+import {
   applyCompiledPhotometric,
   compilePhotometricTransform,
 } from "./photometric-curves";
+import { quickselect } from "./quickselect";
 
 export interface SpatialColorField {
   gridWidth: number;
@@ -45,15 +49,6 @@ const MIN_ANCHORED_SIDES = 2;
 
 function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
-}
-
-function quantile(sorted: readonly number[], q: number): number {
-  if (!sorted.length) return 0;
-  const idx = Math.min(
-    sorted.length - 1,
-    Math.max(0, Math.floor((sorted.length - 1) * q)),
-  );
-  return sorted[idx];
 }
 
 function solve3x3(mat: Float64Array, rhs: Float64Array): [number, number, number] | null {
@@ -117,6 +112,10 @@ function fitRobustResidualPlane(
     weights[i] = samples[i].validation ? 0 : samples[i].flatWeight;
   }
 
+  const resBuf = new Float32Array(samples.length);
+  const resScratch = new Float32Array(samples.length);
+  const inv3 = 1 / 3;
+
   for (let iter = 0; iter < 4; iter++) {
     const baseMat = new Float64Array(9);
     const rhsList = [new Float64Array(3), new Float64Array(3), new Float64Array(3)];
@@ -160,39 +159,49 @@ function fitRobustResidualPlane(
       }
     }
 
-    const res: number[] = [];
+    const p00 = planes[0][0];
+    const p01 = planes[0][1];
+    const p02 = planes[0][2];
+    const p10 = planes[1][0];
+    const p11 = planes[1][1];
+    const p12 = planes[1][2];
+    const p20 = planes[2][0];
+    const p21 = planes[2][1];
+    const p22 = planes[2][2];
+
+    let trainCount = 0;
     for (let i = 0; i < samples.length; i++) {
       if (samples[i].validation) continue;
       const s = samples[i];
       const u = s.nx - 0.5;
       const v = s.ny - 0.5;
-      let sq = 0;
-      for (let c = 0; c < 3; c++) {
-        const pred = planes[c][0] * u + planes[c][1] * v + planes[c][2];
-        const diff = s.delta[c] - pred;
-        sq += diff * diff;
-      }
-      res.push(Math.sqrt(sq / 3));
+      const d0 = s.delta[0] - (p00 * u + p01 * v + p02);
+      const d1 = s.delta[1] - (p10 * u + p11 * v + p12);
+      const d2 = s.delta[2] - (p20 * u + p21 * v + p22);
+      const err = Math.sqrt((d0 * d0 + d1 * d1 + d2 * d2) * inv3);
+      resBuf[i] = err;
+      resScratch[trainCount++] = err;
     }
-    res.sort((a, b) => a - b);
-    const cutoff = Math.max(10, quantile(res, 0.35) * 3.5);
+    const q35 =
+      trainCount > 0
+        ? quickselect(
+            resScratch,
+            Math.floor((trainCount - 1) * 0.35),
+            0,
+            trainCount - 1,
+          )
+        : 0;
+    const cutoff = Math.max(10, q35 * 3.5);
+    const invCutoff = 1 / cutoff;
     for (let i = 0; i < samples.length; i++) {
       if (samples[i].validation) continue;
-      const s = samples[i];
-      const u = s.nx - 0.5;
-      const v = s.ny - 0.5;
-      let sq = 0;
-      for (let c = 0; c < 3; c++) {
-        const pred = planes[c][0] * u + planes[c][1] * v + planes[c][2];
-        const diff = s.delta[c] - pred;
-        sq += diff * diff;
-      }
-      const err = Math.sqrt(sq / 3);
+      const err = resBuf[i];
       if (err >= cutoff) {
         weights[i] = 0;
       } else {
-        const ratio = err / cutoff;
-        weights[i] = s.flatWeight * (1 - ratio * ratio) * (1 - ratio * ratio);
+        const ratio = err * invCutoff;
+        const t = 1 - ratio * ratio;
+        weights[i] = samples[i].flatWeight * t * t;
       }
     }
   }
@@ -209,26 +218,36 @@ function excludeEditedSpatialSamples(
   step: number,
 ): void {
   const planes = fitRobustResidualPlane(samples);
-  const planeErrors = new Float32Array(samples.length);
-  const sortedErrors: number[] = [];
-  for (let i = 0; i < samples.length; i++) {
+  const n = samples.length;
+  const planeErrors = new Float32Array(n);
+  const scratchErrors = new Float32Array(n);
+  const inv3 = 1 / 3;
+  const p00 = planes[0][0];
+  const p01 = planes[0][1];
+  const p02 = planes[0][2];
+  const p10 = planes[1][0];
+  const p11 = planes[1][1];
+  const p12 = planes[1][2];
+  const p20 = planes[2][0];
+  const p21 = planes[2][1];
+  const p22 = planes[2][2];
+  for (let i = 0; i < n; i++) {
     const s = samples[i];
     const u = s.nx - 0.5;
     const v = s.ny - 0.5;
-    let sq = 0;
-    for (let c = 0; c < 3; c++) {
-      const pred = planes[c][0] * u + planes[c][1] * v + planes[c][2];
-      const diff = s.delta[c] - pred;
-      sq += diff * diff;
-    }
-    const err = Math.sqrt(sq / 3);
+    const d0 = s.delta[0] - (p00 * u + p01 * v + p02);
+    const d1 = s.delta[1] - (p10 * u + p11 * v + p12);
+    const d2 = s.delta[2] - (p20 * u + p21 * v + p22);
+    const err = Math.sqrt((d0 * d0 + d1 * d1 + d2 * d2) * inv3);
     planeErrors[i] = err;
-    sortedErrors.push(err);
+    scratchErrors[i] = err;
   }
-  sortedErrors.sort((a, b) => a - b);
-  const q10 = quantile(sortedErrors, 0.1);
-  const q20 = quantile(sortedErrors, 0.2);
-  const q28 = quantile(sortedErrors, 0.28);
+  const k10 = Math.min(n - 1, Math.max(0, Math.floor((n - 1) * 0.1)));
+  const k20 = Math.min(n - 1, Math.max(0, Math.floor((n - 1) * 0.2)));
+  const k28 = Math.min(n - 1, Math.max(0, Math.floor((n - 1) * 0.28)));
+  const q10 = n > 0 ? quickselect(scratchErrors, k10, 0, n - 1) : 0;
+  const q20 = n > 0 ? quickselect(scratchErrors, k20, k10, n - 1) : 0;
+  const q28 = n > 0 ? quickselect(scratchErrors, k28, k20, n - 1) : 0;
   const coreSpread = Math.max(0, q28 - q10);
   const threshold = Math.max(9, q20 + Math.max(5, coreSpread * 6));
 
@@ -314,6 +333,7 @@ export function fitSpatialColorField(
   reference: RegistrationFrame,
   moving: RegistrationFrame,
   globalModel: PhotometricModel | null,
+  prepared?: PreparedSmoothedFramePair,
 ): SpatialColorField | null {
   if (
     reference.width !== moving.width ||
@@ -324,8 +344,18 @@ export function fitSpatialColorField(
     return null;
   }
   const { width, height } = reference;
-  const refPrepared = prepareSmoothedFrame(reference);
-  const movPrepared = prepareSmoothedFrame(moving);
+  const refPrepared =
+    prepared?.refPrepared &&
+    prepared.refPrepared.width === width &&
+    prepared.refPrepared.height === height
+      ? prepared.refPrepared
+      : prepareSmoothedFrame(reference);
+  const movPrepared =
+    prepared?.movPrepared &&
+    prepared.movPrepared.width === width &&
+    prepared.movPrepared.height === height
+      ? prepared.movPrepared
+      : prepareSmoothedFrame(moving);
   const compiled = globalModel?.accepted
     ? compilePhotometricTransform(globalModel)
     : null;
@@ -635,40 +665,202 @@ export function applySpatialFieldToPixels(
     ? compilePhotometricTransform(globalModel)
     : null;
 
+  const gridWidth = field.gridWidth;
+  const gridHeight = field.gridHeight;
+  const maxGx = gridWidth - 1;
+  const maxGy = gridHeight - 1;
+  const deltas = field.deltas;
+  const invW = 1 / width;
+  const invH = 1 / height;
+
+  // Precompute 1D X grid indices and blend weights once across image width.
+  const x0OffArr = new Int32Array(width);
+  const x1OffArr = new Int32Array(width);
+  const fxArr = new Float32Array(width);
+  for (let x = 0; x < width; x++) {
+    let gx = ((x + 0.5) * invW) * gridWidth - 0.5;
+    if (gx < 0) gx = 0;
+    else if (gx > maxGx) gx = maxGx;
+    const x0 = gx | 0;
+    const x1 = x0 < maxGx ? x0 + 1 : maxGx;
+    x0OffArr[x] = x0 * 3;
+    x1OffArr[x] = x1 * 3;
+    fxArr[x] = gx - x0;
+  }
+
+  // Row-contracted 1D delta strip (gridWidth * 3 floats, fits in L1 cache).
+  const rowDeltas = new Float32Array(gridWidth * 3);
+  const hasAlpha = channels === 4;
+
+  if (!compiled) {
+    for (let y = 0; y < height; y++) {
+      let gy = ((y + 0.5) * invH) * gridHeight - 0.5;
+      if (gy < 0) gy = 0;
+      else if (gy > maxGy) gy = maxGy;
+      const y0 = gy | 0;
+      const y1 = y0 < maxGy ? y0 + 1 : maxGy;
+      const fy = gy - y0;
+      const invFy = 1 - fy;
+      const r0Base = y0 * gridWidth * 3;
+      const r1Base = y1 * gridWidth * 3;
+      for (let i = 0; i < gridWidth * 3; i++) {
+        rowDeltas[i] = deltas[r0Base + i] * invFy + deltas[r1Base + i] * fy;
+      }
+
+      const rowOff = y * width * channels;
+      for (let x = 0; x < width; x++) {
+        const off = rowOff + x * channels;
+        if (hasAlpha && pixels[off + 3] === 0) continue;
+        const o0 = x0OffArr[x];
+        const o1 = x1OffArr[x];
+        const fx = fxArr[x];
+        const invFx = 1 - fx;
+        const dr = rowDeltas[o0] * invFx + rowDeltas[o1] * fx;
+        const dg = rowDeltas[o0 + 1] * invFx + rowDeltas[o1 + 1] * fx;
+        const db = rowDeltas[o0 + 2] * invFx + rowDeltas[o1 + 2] * fx;
+        const nr = pixels[off] + dr;
+        const ng = pixels[off + 1] + dg;
+        const nb = pixels[off + 2] + db;
+        pixels[off] = nr <= 0 ? 0 : nr >= 255 ? 255 : Math.round(nr);
+        pixels[off + 1] = ng <= 0 ? 0 : ng >= 255 ? 255 : Math.round(ng);
+        pixels[off + 2] = nb <= 0 ? 0 : nb >= 255 ? 255 : Math.round(nb);
+      }
+    }
+    return;
+  }
+
+  const lut0 = compiled.luts[0];
+  const lut1 = compiled.luts[1];
+  const lut2 = compiled.luts[2];
+  const invLut0 = compiled.inverseLuts[0];
+  const invLut1 = compiled.inverseLuts[1];
+  const invLut2 = compiled.inverseLuts[2];
+  const colorMatrix = compiled.colorMatrix;
+  const inverseMatrix = compiled.inverseMatrix;
+
+  const m00 = colorMatrix ? colorMatrix.rows[0][0] : 0;
+  const m01 = colorMatrix ? colorMatrix.rows[0][1] : 0;
+  const m02 = colorMatrix ? colorMatrix.rows[0][2] : 0;
+  const m10 = colorMatrix ? colorMatrix.rows[1][0] : 0;
+  const m11 = colorMatrix ? colorMatrix.rows[1][1] : 0;
+  const m12 = colorMatrix ? colorMatrix.rows[1][2] : 0;
+  const m20 = colorMatrix ? colorMatrix.rows[2][0] : 0;
+  const m21 = colorMatrix ? colorMatrix.rows[2][1] : 0;
+  const m22 = colorMatrix ? colorMatrix.rows[2][2] : 0;
+  const mo0 = colorMatrix ? colorMatrix.offsets[0] : 0;
+  const mo1 = colorMatrix ? colorMatrix.offsets[1] : 0;
+  const mo2 = colorMatrix ? colorMatrix.offsets[2] : 0;
+
+  const im00 = inverseMatrix ? inverseMatrix.rows[0][0] : 0;
+  const im01 = inverseMatrix ? inverseMatrix.rows[0][1] : 0;
+  const im02 = inverseMatrix ? inverseMatrix.rows[0][2] : 0;
+  const im10 = inverseMatrix ? inverseMatrix.rows[1][0] : 0;
+  const im11 = inverseMatrix ? inverseMatrix.rows[1][1] : 0;
+  const im12 = inverseMatrix ? inverseMatrix.rows[1][2] : 0;
+  const im20 = inverseMatrix ? inverseMatrix.rows[2][0] : 0;
+  const im21 = inverseMatrix ? inverseMatrix.rows[2][1] : 0;
+  const im22 = inverseMatrix ? inverseMatrix.rows[2][2] : 0;
+  const imo0 = inverseMatrix ? inverseMatrix.offsets[0] : 0;
+  const imo1 = inverseMatrix ? inverseMatrix.offsets[1] : 0;
+  const imo2 = inverseMatrix ? inverseMatrix.offsets[2] : 0;
+
   for (let y = 0; y < height; y++) {
-    const ny = (y + 0.5) / height;
+    let gy = ((y + 0.5) * invH) * gridHeight - 0.5;
+    if (gy < 0) gy = 0;
+    else if (gy > maxGy) gy = maxGy;
+    const y0 = gy | 0;
+    const y1 = y0 < maxGy ? y0 + 1 : maxGy;
+    const fy = gy - y0;
+    const invFy = 1 - fy;
+    const r0Base = y0 * gridWidth * 3;
+    const r1Base = y1 * gridWidth * 3;
+    for (let i = 0; i < gridWidth * 3; i++) {
+      rowDeltas[i] = deltas[r0Base + i] * invFy + deltas[r1Base + i] * fy;
+    }
+
     const rowOff = y * width * channels;
     for (let x = 0; x < width; x++) {
       const off = rowOff + x * channels;
-      if (channels === 4 && pixels[off + 3] === 0) continue;
-      const nx = (x + 0.5) / width;
-      const [dr, dg, db] = sampleSpatialDelta(field, nx, ny);
+      if (hasAlpha && pixels[off + 3] === 0) continue;
+      const o0 = x0OffArr[x];
+      const o1 = x1OffArr[x];
+      const fx = fxArr[x];
+      const invFx = 1 - fx;
+      const dr = rowDeltas[o0] * invFx + rowDeltas[o1] * fx;
+      const dg = rowDeltas[o0 + 1] * invFx + rowDeltas[o1 + 1] * fx;
+      const db = rowDeltas[o0 + 2] * invFx + rowDeltas[o1 + 2] * fx;
+
       const r = pixels[off];
       const g = pixels[off + 1];
       const b = pixels[off + 2];
 
-      if (compiled) {
-        const [gr, gg, gb] = applyCompiledPhotometric(compiled, r, g, b);
-        const [ir, ig, ib] = applyCompiledInversePhotometric(
-          compiled,
-          clamp(gr + dr, 0, 255),
-          clamp(gg + dg, 0, 255),
-          clamp(gb + db, 0, 255),
-        );
-        pixels[off] = Math.round(
-          clamp(r + clamp(ir - r, -MAX_PRECOMP_STEP, MAX_PRECOMP_STEP), 0, 255),
-        );
-        pixels[off + 1] = Math.round(
-          clamp(g + clamp(ig - g, -MAX_PRECOMP_STEP, MAX_PRECOMP_STEP), 0, 255),
-        );
-        pixels[off + 2] = Math.round(
-          clamp(b + clamp(ib - b, -MAX_PRECOMP_STEP, MAX_PRECOMP_STEP), 0, 255),
-        );
-      } else {
-        pixels[off] = Math.round(clamp(r + dr, 0, 255));
-        pixels[off + 1] = Math.round(clamp(g + dg, 0, 255));
-        pixels[off + 2] = Math.round(clamp(b + db, 0, 255));
+      // O(1) direct indexing into forward 256-entry LUTs for 8-bit integer channels.
+      let gr = lut0[r];
+      let gg = lut1[g];
+      let gb = lut2[b];
+      if (colorMatrix) {
+        const cr = gr;
+        const cg = gg;
+        const cb = gb;
+        const tr = m00 * cr + m01 * cg + m02 * cb + mo0;
+        const tg = m10 * cr + m11 * cg + m12 * cb + mo1;
+        const tb = m20 * cr + m21 * cg + m22 * cb + mo2;
+        gr = tr < 0 ? 0 : tr > 255 ? 255 : tr;
+        gg = tg < 0 ? 0 : tg > 255 ? 255 : tg;
+        gb = tb < 0 ? 0 : tb > 255 ? 255 : tb;
       }
+
+      let mr = gr + dr;
+      let mg = gg + dg;
+      let mb = gb + db;
+      mr = mr < 0 ? 0 : mr > 255 ? 255 : mr;
+      mg = mg < 0 ? 0 : mg > 255 ? 255 : mg;
+      mb = mb < 0 ? 0 : mb > 255 ? 255 : mb;
+
+      if (inverseMatrix) {
+        const ar = mr;
+        const ag = mg;
+        const ab = mb;
+        const xr = im00 * ar + im01 * ag + im02 * ab + imo0;
+        const xg = im10 * ar + im11 * ag + im12 * ab + imo1;
+        const xb = im20 * ar + im21 * ag + im22 * ab + imo2;
+        mr = xr < 0 ? 0 : xr > 255 ? 255 : xr;
+        mg = xg < 0 ? 0 : xg > 255 ? 255 : xg;
+        mb = xb < 0 ? 0 : xb > 255 ? 255 : xb;
+      }
+
+      const loR = mr | 0;
+      const ir =
+        loR >= 255
+          ? invLut0[255]
+          : invLut0[loR] + (invLut0[loR + 1] - invLut0[loR]) * (mr - loR);
+      const loG = mg | 0;
+      const ig =
+        loG >= 255
+          ? invLut1[255]
+          : invLut1[loG] + (invLut1[loG + 1] - invLut1[loG]) * (mg - loG);
+      const loB = mb | 0;
+      const ib =
+        loB >= 255
+          ? invLut2[255]
+          : invLut2[loB] + (invLut2[loB + 1] - invLut2[loB]) * (mb - loB);
+
+      let stepR = ir - r;
+      if (stepR < -MAX_PRECOMP_STEP) stepR = -MAX_PRECOMP_STEP;
+      else if (stepR > MAX_PRECOMP_STEP) stepR = MAX_PRECOMP_STEP;
+      let stepG = ig - g;
+      if (stepG < -MAX_PRECOMP_STEP) stepG = -MAX_PRECOMP_STEP;
+      else if (stepG > MAX_PRECOMP_STEP) stepG = MAX_PRECOMP_STEP;
+      let stepB = ib - b;
+      if (stepB < -MAX_PRECOMP_STEP) stepB = -MAX_PRECOMP_STEP;
+      else if (stepB > MAX_PRECOMP_STEP) stepB = MAX_PRECOMP_STEP;
+
+      const outR = r + stepR;
+      const outG = g + stepG;
+      const outB = b + stepB;
+      pixels[off] = outR <= 0 ? 0 : outR >= 255 ? 255 : Math.round(outR);
+      pixels[off + 1] = outG <= 0 ? 0 : outG >= 255 ? 255 : Math.round(outG);
+      pixels[off + 2] = outB <= 0 ? 0 : outB >= 255 ? 255 : Math.round(outB);
     }
   }
 }

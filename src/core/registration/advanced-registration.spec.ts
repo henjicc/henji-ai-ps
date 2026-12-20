@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { fitPhotometricModel } from "./photometric";
+import {
+  fitFastAffinePhotometric,
+  fitPhotometricModel,
+  prepareSmoothedFrame,
+} from "./photometric";
 import {
   applyCompiledPhotometric,
   compilePhotometricTransform,
@@ -684,6 +688,42 @@ describe("advanced registration refinement", () => {
     const spatial = fitSpatialColorField(reference, reference, null);
     expect(spatial).not.toBeNull();
     expect(spatial!.accepted).toBe(false);
+  });
+
+  it("produces identical results when sharing precomputed PreparedSmoothedFramePair across global and spatial fits", () => {
+    const width = 160;
+    const height = 120;
+    const reference = texture(width, height);
+    const movingData = new Uint8Array(reference.data.length);
+    for (let y = 0; y < height; y++) {
+      const ny = y / (height - 1) - 0.5;
+      for (let x = 0; x < width; x++) {
+        const nx = x / (width - 1) - 0.5;
+        const off = (y * width + x) * 3;
+        movingData[off] = Math.max(0, Math.min(255, Math.round(reference.data[off] * 0.94 - 4 + nx * 16)));
+        movingData[off + 1] = Math.max(0, Math.min(255, Math.round(reference.data[off + 1] * 0.96 - 3 + ny * 12)));
+        movingData[off + 2] = Math.max(0, Math.min(255, Math.round(reference.data[off + 2] * 0.95 - 2 - nx * 14)));
+      }
+    }
+    const moving: RegistrationFrame = { ...reference, data: movingData };
+    const id = { a: 1, b: 0, tx: 0, ty: 0 };
+    const prepared = {
+      refPrepared: prepareSmoothedFrame(reference),
+      movPrepared: prepareSmoothedFrame(moving),
+    };
+
+    const unsharedGlobal = fitPhotometricModel(reference, moving, id, "auto");
+    const sharedGlobal = fitPhotometricModel(reference, moving, id, "auto", prepared);
+    expect(sharedGlobal).toEqual(unsharedGlobal);
+
+    const unsharedSpatial = fitSpatialColorField(reference, moving, unsharedGlobal);
+    const sharedSpatial = fitSpatialColorField(reference, moving, sharedGlobal, prepared);
+    expect(sharedSpatial).toEqual(unsharedSpatial);
+
+    const fastAffine = fitFastAffinePhotometric(reference, moving, { transform: id });
+    expect(fastAffine).not.toBeNull();
+    expect(fastAffine!.accepted).toBe(true);
+    expect(fastAffine!.gains[0]).toBeCloseTo(1 / 0.94, 1);
   });
 
   it("keeps transform geometry exact across feature and refinement resolutions", () => {

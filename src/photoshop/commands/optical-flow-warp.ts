@@ -1,8 +1,10 @@
 import {
-  warpPixelsByOpticalFlow,
+  applyOpticalFlowAndSpatialHarmonization,
   type DenseOpticalFlowField,
+  type PhotometricModel,
+  type SpatialColorField,
 } from "../../core/registration";
-import { encodeCompressedPng } from "../../infrastructure/comfyui/png-encoder";
+import { encodePng } from "../../infrastructure/comfyui/png-encoder";
 import { assertBatchPlaySucceeded } from "../batch-play/result";
 import { action, app, formats, fs, imaging } from "../host";
 import {
@@ -13,25 +15,47 @@ import type { SelectionBounds } from "../queries/selection";
 import { fitLayerToRegion } from "./layer";
 import { alignSmartObjectToFullBounds } from "./place-file-layer";
 
-const MAX_OPTICAL_FLOW_PIXELS = 16_000_000;
+const MAX_SMART_OBJECT_UPDATE_PIXELS = 16_000_000;
 
 function documentById(documentId: number) {
   return app.documents.find((document) => document.id === documentId) ?? null;
 }
 
-/**
- * Apply a validated diffeomorphic dense optical-flow warp to the aligned Smart
- * Object via Catmull-Rom bicubic resampling + lossless PNG `placedLayerReplaceContents`
- * + 1:1 `smartObjectMore` alignment (single clean Smart Object layer, zero temp tabs).
- */
-export async function applyOpticalFlowWarpToSmartObject(options: {
+export interface ApplyOpticalFlowAndSpatialOptions {
   documentId: number;
   layerId: number;
   bounds: SelectionBounds;
-  field: DenseOpticalFlowField;
-}): Promise<boolean> {
-  const { documentId, layerId, bounds, field } = options;
-  if (!field.accepted) return false;
+  opticalFlow?: DenseOpticalFlowField | null;
+  spatialField?: SpatialColorField | null;
+  globalModel?: PhotometricModel | null;
+  executionContext?: unknown;
+  tempFilePrefix?: string;
+  replaceFallbackMessage?: string;
+}
+
+/**
+ * Single-pass full-resolution Smart Object pixel update applying accepted
+ * Layer 4 dense optical flow and/or Stage 3a spatial harmonization in one read,
+ * one fused pixel operator, one uncompressed lossless sRGB PNG encode, and one
+ * `placedLayerReplaceContents` + `placedLayerResetTransforms` + 1:1 realignment.
+ */
+export async function applyOpticalFlowAndSpatialHarmonizationToSmartObject(
+  options: ApplyOpticalFlowAndSpatialOptions,
+): Promise<boolean> {
+  const {
+    documentId,
+    layerId,
+    bounds,
+    opticalFlow = null,
+    spatialField = null,
+    globalModel = null,
+    executionContext,
+    tempFilePrefix,
+    replaceFallbackMessage,
+  } = options;
+  const hasFlow = Boolean(opticalFlow?.accepted);
+  const hasSpatial = Boolean(spatialField?.accepted);
+  if (!hasFlow && !hasSpatial) return false;
   if (
     typeof imaging?.getPixels !== "function" ||
     typeof fs?.getTemporaryFolder !== "function" ||
@@ -50,7 +74,11 @@ export async function applyOpticalFlowWarpToSmartObject(options: {
   const bottom = Math.max(top, Math.min(doc.height, Math.ceil(bounds.bottom)));
   const width = right - left;
   const height = bottom - top;
-  if (width <= 0 || height <= 0 || width * height > MAX_OPTICAL_FLOW_PIXELS) {
+  if (
+    width <= 0 ||
+    height <= 0 ||
+    width * height > MAX_SMART_OBJECT_UPDATE_PIXELS
+  ) {
     return false;
   }
 
@@ -60,7 +88,7 @@ export async function applyOpticalFlowWarpToSmartObject(options: {
     layerId,
     clampedBounds,
     undefined,
-    { applyAlpha: false },
+    { applyAlpha: false, executionContext },
   );
   if (!pixelRead) return false;
 
@@ -70,26 +98,31 @@ export async function applyOpticalFlowWarpToSmartObject(options: {
     width,
     height,
   );
-  const warped = warpPixelsByOpticalFlow(
+  const processed = applyOpticalFlowAndSpatialHarmonization(
     restored.data,
     width,
     height,
     restored.channels,
-    field,
-  );
-  const pngBytes = encodeCompressedPng(
-    warped,
-    width,
-    height,
-    restored.channels,
-    1,
+    hasFlow ? opticalFlow : null,
+    hasSpatial ? spatialField : null,
+    hasSpatial ? globalModel : null,
   );
 
+  // Uncompressed stored-DEFLATE PNG with sRGB chunk is bit-exact lossless and
+  // avoids 0.4–1.5s of pure-JS zlib compression on a short-lived local temp file.
+  const pngBytes = encodePng(processed, width, height, restored.channels);
+
+  const prefix =
+    tempFilePrefix ??
+    (hasFlow && hasSpatial
+      ? "fused_align_harm"
+      : hasFlow
+        ? "optical_flow"
+        : "spatial_harm");
   const tempFolder = await fs.getTemporaryFolder();
-  const tempFile = await tempFolder.createFile(
-    `optical_flow_${Date.now()}.png`,
-    { overwrite: true },
-  );
+  const tempFile = await tempFolder.createFile(`${prefix}_${Date.now()}.png`, {
+    overwrite: true,
+  });
   try {
     const binaryBuffer =
       pngBytes.byteOffset === 0 &&
@@ -127,7 +160,12 @@ export async function applyOpticalFlowWarpToSmartObject(options: {
     assertBatchPlaySucceeded(replaceRes, {
       expectedCount: replaceCommands.length,
       fallbackMessage:
-        "Failed to replace Smart Object contents for optical-flow alignment",
+        replaceFallbackMessage ??
+        (hasFlow && hasSpatial
+          ? "Failed to replace Smart Object contents for optical-flow and spatial harmonization"
+          : hasFlow
+            ? "Failed to replace Smart Object contents for optical-flow alignment"
+            : "Failed to replace Smart Object contents for spatial harmonization"),
     });
 
     try {
@@ -147,9 +185,35 @@ export async function applyOpticalFlowWarpToSmartObject(options: {
       await tempFile.delete();
     } catch (cleanupErr) {
       console.warn(
-        "[Registration] Failed to delete optical-flow temp file:",
+        `[Registration] Failed to delete ${prefix} temp file:`,
         cleanupErr,
       );
     }
   }
+}
+
+/**
+ * Apply a validated diffeomorphic dense optical-flow warp to the aligned Smart
+ * Object via Catmull-Rom bicubic resampling + lossless PNG `placedLayerReplaceContents`
+ * + 1:1 `smartObjectMore` alignment (single clean Smart Object layer, zero temp tabs).
+ */
+export async function applyOpticalFlowWarpToSmartObject(options: {
+  documentId: number;
+  layerId: number;
+  bounds: SelectionBounds;
+  field: DenseOpticalFlowField;
+  executionContext?: unknown;
+}): Promise<boolean> {
+  return applyOpticalFlowAndSpatialHarmonizationToSmartObject({
+    documentId: options.documentId,
+    layerId: options.layerId,
+    bounds: options.bounds,
+    opticalFlow: options.field,
+    spatialField: null,
+    globalModel: null,
+    executionContext: options.executionContext,
+    tempFilePrefix: "optical_flow",
+    replaceFallbackMessage:
+      "Failed to replace Smart Object contents for optical-flow alignment",
+  });
 }

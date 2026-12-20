@@ -159,7 +159,15 @@ import { t, type LangCode } from "../i18n";
 import { arrayBufferToBase64 } from "../shared/utils";
 import { isSvgBytes, isSvgUrlHint } from "../core/media/svg-sanitize";
 import { prepareMediaBytesForPlacement } from "../core/media/image-inspection";
-import { uint8ArrayToBase64 } from "../infrastructure/comfyui/png-encoder";
+import {
+  decodeImageToRgba,
+  registerWebViewImageDecoder,
+} from "../core/media/in-memory-frame";
+import type { DecodedRgbaImage } from "../core/media/png-decoder";
+import {
+  base64ToUint8Array,
+  uint8ArrayToBase64,
+} from "../infrastructure/comfyui/png-encoder";
 import { useAppStore } from "../store/app-store";
 import { useEraseStore } from "../store/erase-store";
 import { useHistoryHealth } from "../store/history-health";
@@ -341,6 +349,7 @@ const isDevBuild = ["dev", "build"].includes(
 );
 
 const connectedWebViews = new Map<PanelId, UxpWebViewElement>();
+const readyWebViews = new Set<PanelId>();
 const webViewCallbacks = new Map<
   PanelId,
   { webview: UxpWebViewElement; callbacks: WebViewHostCallbacks }
@@ -348,6 +357,106 @@ const webViewCallbacks = new Map<
 const detachedWebViewSources = new WeakSet<object>();
 const blobUrlDataCache = new Map<string, string>();
 const handledRpcIds = new Set<string>();
+
+interface PendingImageDecode {
+  panelId: PanelId;
+  resolve: (value: DecodedRgbaImage | null) => void;
+  timer: ReturnType<typeof setTimeout>;
+}
+
+const DEFAULT_WEBVIEW_IMAGE_DECODE_TIMEOUT_MS = 2500;
+const MAX_WEBVIEW_IMAGE_DECODE_INPUT_BYTES = 64 * 1024 * 1024;
+const MAX_WEBVIEW_IMAGE_DECODE_OUTPUT_BYTES = 144 * 1024 * 1024;
+const pendingImageDecodes = new Map<string, PendingImageDecode>();
+let imageDecodeCounter = 0;
+
+function cancelPendingImageDecodesForPanel(panelId: PanelId): void {
+  for (const [id, pending] of pendingImageDecodes) {
+    if (pending.panelId !== panelId) continue;
+    clearTimeout(pending.timer);
+    pendingImageDecodes.delete(id);
+    pending.resolve(null);
+  }
+}
+
+export { decodeImageToRgba };
+export type { DecodedRgbaImage };
+
+/** Whether the target WebView panel is connected and has completed its handshake. */
+export function isWebViewImageDecoderReady(
+  panelId: PanelId = "ai-gen-panel",
+): boolean {
+  return connectedWebViews.has(panelId) && readyWebViews.has(panelId);
+}
+
+/**
+ * Ask the attached WebView to decode (and optionally downscale) an encoded
+ * raster image via browser-native `createImageBitmap` + 2D Canvas.
+ * Resolves to `null` safely when the WebView is not ready, errors, or times out.
+ */
+export function decodeImageFrameInWebView(
+  bytes: Uint8Array,
+  mimeType: string,
+  maxEdge?: number,
+  timeoutMs = DEFAULT_WEBVIEW_IMAGE_DECODE_TIMEOUT_MS,
+): Promise<DecodedRgbaImage | null> {
+  const panelId: PanelId = "ai-gen-panel";
+  const webview = connectedWebViews.get(panelId);
+  if (
+    !webview ||
+    !readyWebViews.has(panelId) ||
+    !bytes ||
+    bytes.byteLength === 0 ||
+    bytes.byteLength > MAX_WEBVIEW_IMAGE_DECODE_INPUT_BYTES
+  ) {
+    return Promise.resolve(null);
+  }
+
+  let dataBase64: string;
+  try {
+    dataBase64 = uint8ArrayToBase64(bytes);
+  } catch {
+    return Promise.resolve(null);
+  }
+
+  const id = `imgdec_${++imageDecodeCounter}_${Date.now()}`;
+  const effectiveTimeoutMs =
+    typeof timeoutMs === "number" && Number.isFinite(timeoutMs) && timeoutMs > 0
+      ? timeoutMs
+      : DEFAULT_WEBVIEW_IMAGE_DECODE_TIMEOUT_MS;
+
+  return new Promise<DecodedRgbaImage | null>((resolve) => {
+    const timer = setTimeout(() => {
+      pendingImageDecodes.delete(id);
+      resolve(null);
+    }, effectiveTimeoutMs);
+
+    pendingImageDecodes.set(id, { panelId, resolve, timer });
+
+    try {
+      webview.postMessage({
+        kind: "host-decode-image-req",
+        id,
+        mimeType: mimeType || "image/png",
+        dataBase64,
+        ...(typeof maxEdge === "number" &&
+        Number.isFinite(maxEdge) &&
+        maxEdge > 0
+          ? { maxEdge: Math.round(maxEdge) }
+          : {}),
+      } satisfies HostToWebViewMessage);
+    } catch {
+      clearTimeout(timer);
+      pendingImageDecodes.delete(id);
+      resolve(null);
+    }
+  });
+}
+
+registerWebViewImageDecoder({
+  isReady: () => isWebViewImageDecoderReady("ai-gen-panel"),
+  decode: decodeImageFrameInWebView,
+});
 let pushScheduled = false;
 let subscribersBound = false;
 let boundWindow: Window | null = null;
@@ -3057,11 +3166,62 @@ function dispatchWebViewMessage(
   if (!webview) return;
 
   if (msg.kind === "ready") {
+    if (targetPanelId) {
+      readyWebViews.add(targetPanelId);
+    }
     const entry = targetPanelId ? webViewCallbacks.get(targetPanelId) : null;
     if (entry && entry.webview === webview) {
       entry.callbacks.onReady?.();
     }
     pushInitialStateTo(webview);
+    return;
+  }
+
+  if (msg.kind === "host-decode-image-res") {
+    const pending = pendingImageDecodes.get(msg.id);
+    if (!pending) return;
+    clearTimeout(pending.timer);
+    pendingImageDecodes.delete(msg.id);
+    if (
+      !msg.ok ||
+      typeof msg.width !== "number" ||
+      typeof msg.height !== "number" ||
+      msg.width <= 0 ||
+      msg.height <= 0 ||
+      typeof msg.rgbaBase64 !== "string"
+    ) {
+      pending.resolve(null);
+      return;
+    }
+    try {
+      const expectedBytes = msg.width * msg.height * 4;
+      if (expectedBytes > MAX_WEBVIEW_IMAGE_DECODE_OUTPUT_BYTES) {
+        pending.resolve(null);
+        return;
+      }
+      const rgba = base64ToUint8Array(msg.rgbaBase64, expectedBytes);
+      if (rgba.byteLength !== expectedBytes) {
+        pending.resolve(null);
+        return;
+      }
+      const sourceWidth =
+        typeof msg.sourceWidth === "number" && msg.sourceWidth > 0
+          ? msg.sourceWidth
+          : msg.width;
+      const sourceHeight =
+        typeof msg.sourceHeight === "number" && msg.sourceHeight > 0
+          ? msg.sourceHeight
+          : msg.height;
+      pending.resolve({
+        width: msg.width,
+        height: msg.height,
+        rgba,
+        sourceWidth,
+        sourceHeight,
+      });
+    } catch {
+      pending.resolve(null);
+    }
     return;
   }
 
@@ -3138,6 +3298,10 @@ export function attachWebViewHost(
   if (initialContentWin && typeof initialContentWin === "object") {
     detachedWebViewSources.delete(initialContentWin);
   }
+  if (connectedWebViews.get(panelId) && connectedWebViews.get(panelId) !== webview) {
+    readyWebViews.delete(panelId);
+    cancelPendingImageDecodesForPanel(panelId);
+  }
   connectedWebViews.set(panelId, webview);
   if (callbacks) {
     webViewCallbacks.set(panelId, { webview, callbacks });
@@ -3187,6 +3351,8 @@ export function attachWebViewHost(
     }
     if (connectedWebViews.get(panelId) === webview) {
       connectedWebViews.delete(panelId);
+      readyWebViews.delete(panelId);
+      cancelPendingImageDecodesForPanel(panelId);
     }
     if (webViewCallbacks.get(panelId)?.webview === webview) {
       webViewCallbacks.delete(panelId);

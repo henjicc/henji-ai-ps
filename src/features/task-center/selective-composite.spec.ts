@@ -107,6 +107,7 @@ describe("selective compositing", () => {
     expect(refined.result.transform.tx).toBe(1.5);
     expect(mocks.registerImages).toHaveBeenCalledWith(frame, frame, {
       forceApplyResult: false,
+      computePhotometric: false,
     });
   });
 
@@ -184,5 +185,42 @@ describe("selective compositing", () => {
 
     expect(result.applied).toBe(true);
     expect(mocks.applyAutomaticChangeMask).not.toHaveBeenCalled();
+  });
+
+  it("reuses a pre-aligned frame or cached change mask without recapturing from Photoshop", async () => {
+    const bounds = {
+      left: 0,
+      top: 0,
+      right: 100,
+      bottom: 80,
+      width: 100,
+      height: 80,
+    };
+    const fromAligned = await detectVerifiedSelectiveComposite(
+      7,
+      42,
+      bounds,
+      frame,
+      initial,
+      0,
+      { alignedFrame: frame },
+    );
+    expect(fromAligned.applied).toBe(true);
+    expect(mocks.captureStablePlacedLayerFrame).not.toHaveBeenCalled();
+    expect(mocks.detectChangeMask).toHaveBeenCalledTimes(1);
+
+    mocks.detectChangeMask.mockClear();
+    const fromCached = await detectVerifiedSelectiveComposite(
+      7,
+      42,
+      bounds,
+      frame,
+      initial,
+      0,
+      { cachedMask: mask },
+    );
+    expect(fromCached.applied).toBe(true);
+    expect(mocks.captureStablePlacedLayerFrame).not.toHaveBeenCalled();
+    expect(mocks.detectChangeMask).not.toHaveBeenCalled();
   });
 });

@@ -9,8 +9,12 @@ const mocks = vi.hoisted(() => ({
   placeImageToSelection: vi.fn(),
   replaceLayerContent: vi.fn(),
   fitLayerToRegion: vi.fn(),
+  transformLayerByRegistration: vi.fn(),
   layerExists: vi.fn(),
   applyPlacementMask: vi.fn(),
+  applySmartObjectLocalWarp: vi.fn(),
+  resetSmartObjectTransform: vi.fn(),
+  applyOpticalFlowAndSpatialHarmonizationToSmartObject: vi.fn(),
   applyPhotometricAdjustment: vi.fn(),
   applySpatialHarmonizationToSmartObject: vi.fn(),
   autoAlignPlacedResult: vi.fn(),
@@ -48,8 +52,19 @@ vi.mock("../../photoshop/commands/layer", () => ({
   placeImageToSelection: mocks.placeImageToSelection,
   replaceLayerContent: mocks.replaceLayerContent,
   fitLayerToRegion: mocks.fitLayerToRegion,
+  transformLayerByRegistration: mocks.transformLayerByRegistration,
   layerExists: mocks.layerExists,
   applyPlacementMask: mocks.applyPlacementMask,
+}));
+
+vi.mock("../../photoshop/commands/local-warp", () => ({
+  applySmartObjectLocalWarp: mocks.applySmartObjectLocalWarp,
+  resetSmartObjectTransform: mocks.resetSmartObjectTransform,
+}));
+
+vi.mock("../../photoshop/commands/optical-flow-warp", () => ({
+  applyOpticalFlowAndSpatialHarmonizationToSmartObject:
+    mocks.applyOpticalFlowAndSpatialHarmonizationToSmartObject,
 }));
 
 vi.mock("../../photoshop/commands/comfy-place", () => ({
@@ -178,6 +193,9 @@ describe("aligned result placement", () => {
     });
     mocks.applyPhotometricAdjustment.mockResolvedValue(true);
     mocks.applySpatialHarmonizationToSmartObject.mockResolvedValue(true);
+    mocks.applyOpticalFlowAndSpatialHarmonizationToSmartObject.mockResolvedValue(
+      true,
+    );
     mocks.applyVerifiedSelectiveCompositeMask.mockResolvedValue(false);
     mocks.getCurrentPlacementSettings.mockReturnValue({
       autoAlignmentEnabled: true,
@@ -287,6 +305,9 @@ describe("aligned result placement", () => {
       reference,
       registrationResult,
       8,
+      expect.objectContaining({
+        captureOptions: { inModal: true },
+      }),
     );
     expect(mocks.applyVerifiedSelectiveCompositeMask).toHaveBeenCalledWith(
       42,
@@ -460,6 +481,10 @@ describe("aligned result placement", () => {
       alignedFrame,
       { a: 1, b: 0, tx: 0, ty: 0 },
       "auto",
+      expect.objectContaining({
+        refPrepared: expect.objectContaining({ width: 2, height: 2 }),
+        movPrepared: expect.objectContaining({ width: 2, height: 2 }),
+      }),
     );
     expect(mocks.applyPhotometricAdjustment).toHaveBeenCalledWith(
       42,
@@ -510,6 +535,10 @@ describe("aligned result placement", () => {
       reference,
       alignedFrame,
       registrationResult.photometric,
+      expect.objectContaining({
+        refPrepared: expect.objectContaining({ width: 2, height: 2 }),
+        movPrepared: expect.objectContaining({ width: 32, height: 32 }),
+      }),
     );
     expect(mocks.applySpatialHarmonizationToSmartObject).toHaveBeenCalledWith({
       documentId: 7,
@@ -569,12 +598,17 @@ describe("aligned result placement", () => {
       expect.any(Object),
       2,
       2,
+      { inModal: true },
     );
     expect(mocks.fitPhotometricModel).toHaveBeenCalledWith(
       reference,
       capturedFrame,
       { a: 1, b: 0, tx: 0, ty: 0 },
       "auto",
+      expect.objectContaining({
+        refPrepared: expect.objectContaining({ width: 2, height: 2 }),
+        movPrepared: expect.objectContaining({ width: 2, height: 2 }),
+      }),
     );
     expect(mocks.applyPhotometricAdjustment).toHaveBeenCalledWith(
       42,
@@ -797,6 +831,7 @@ describe("aligned result placement", () => {
       expect.any(Object),
       2,
       2,
+      { inModal: true },
     );
     expect(mocks.applyPhotometricAdjustment).toHaveBeenCalledWith(
       42,
@@ -856,6 +891,10 @@ describe("aligned result placement", () => {
       baselineFrame,
       { a: 1, b: 0, tx: 0, ty: 0 },
       "auto",
+      expect.objectContaining({
+        refPrepared: expect.objectContaining({ width: 2, height: 2 }),
+        movPrepared: expect.objectContaining({ width: 2, height: 2 }),
+      }),
     );
     expect(mocks.applyPhotometricAdjustment).toHaveBeenCalledWith(
       42,
@@ -896,12 +935,17 @@ describe("aligned result placement", () => {
       expect.any(Object),
       2,
       2,
+      { inModal: true },
     );
     expect(mocks.fitPhotometricModel).toHaveBeenCalledWith(
       reference,
       recapturedFrame,
       { a: 1, b: 0, tx: 0, ty: 0 },
       "auto",
+      expect.objectContaining({
+        refPrepared: expect.objectContaining({ width: 2, height: 2 }),
+        movPrepared: expect.objectContaining({ width: 2, height: 2 }),
+      }),
     );
     expect(mocks.applyPhotometricAdjustment).toHaveBeenCalledWith(
       42,

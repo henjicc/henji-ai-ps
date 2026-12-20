@@ -9,6 +9,7 @@ import { REGISTRATION_QUALITY_PROFILES } from "./quality-profiles";
 import { refineTransformCandidates } from "./refine-similarity";
 import { fitPhotometricModel } from "./photometric";
 import { normalizedLuminance } from "./normalized-luminance";
+import { quickselect } from "./quickselect";
 import {
   inverseTransformPoint,
   scaleTransformCoordinates,
@@ -59,6 +60,7 @@ export const DEFAULT_REGISTRATION_OPTIONS: RegistrationOptions = {
     REGISTRATION_QUALITY_PROFILES.precise.enableAnisotropicRefinement,
   forceApplyResult: false,
   photometricScope: "auto",
+  computePhotometric: true,
   featureMaxEdge: REGISTRATION_QUALITY_PROFILES.precise.featureMaxEdge,
   refinementSchedule: REGISTRATION_QUALITY_PROFILES.precise.refinementSchedule,
   maxRotationDegrees: 25,
@@ -145,26 +147,25 @@ function resizeGray(source: GrayImage, scale: number): GrayImage {
 }
 
 function isPatchValid(image: GrayImage, x: number, y: number): boolean {
-  if (!image.validMask) return true;
+  const mask = image.validMask;
+  if (!mask) return true;
+  const w = image.width;
+  const h = image.height;
   const radius = PATCH_RADIUS + 1;
-  const points = [
-    [x, y],
-    [x - radius, y - radius],
-    [x + radius, y - radius],
-    [x - radius, y + radius],
-    [x + radius, y + radius],
-  ];
-  return points.every(([px, py]) => {
-    const ix = Math.round(px);
-    const iy = Math.round(py);
-    return (
-      ix >= 0 &&
-      iy >= 0 &&
-      ix < image.width &&
-      iy < image.height &&
-      image.validMask![iy * image.width + ix] !== 0
-    );
-  });
+  const ix = Math.round(x);
+  const iy = Math.round(y);
+  const lx = ix - radius;
+  const rx = ix + radius;
+  const ty = iy - radius;
+  const by = iy + radius;
+  if (lx < 0 || ty < 0 || rx >= w || by >= h) return false;
+  return (
+    mask[iy * w + ix] !== 0 &&
+    mask[ty * w + lx] !== 0 &&
+    mask[ty * w + rx] !== 0 &&
+    mask[by * w + lx] !== 0 &&
+    mask[by * w + rx] !== 0
+  );
 }
 
 function sample(image: GrayImage, x: number, y: number): number {
@@ -214,29 +215,54 @@ function smoothGrayImage(image: GrayImage): GrayImage {
   const { width, height, data, validMask } = image;
   if (width < 6 || height < 6) return image;
   const horiz = new Float32Array(width * height);
+  const out = new Float32Array(width * height);
+  if (!validMask) {
+    for (let y = 0; y < height; y++) {
+      const row = y * width;
+      horiz[row] = (data[row] * 3 + data[row + 1]) * 0.25;
+      for (let x = 1; x < width - 1; x++) {
+        const idx = row + x;
+        horiz[idx] = (data[idx - 1] + data[idx] * 2 + data[idx + 1]) * 0.25;
+      }
+      const last = row + width - 1;
+      horiz[last] = (data[last - 1] + data[last] * 3) * 0.25;
+    }
+    for (let y = 0; y < height; y++) {
+      const row = y * width;
+      const uRow = (y > 0 ? y - 1 : 0) * width;
+      const dRow = (y + 1 < height ? y + 1 : y) * width;
+      for (let x = 0; x < width; x++) {
+        out[row + x] =
+          (horiz[uRow + x] + horiz[row + x] * 2 + horiz[dRow + x]) * 0.25;
+      }
+    }
+    return { width, height, data: out, validMask };
+  }
   for (let y = 0; y < height; y++) {
     const row = y * width;
     for (let x = 0; x < width; x++) {
       const idx = row + x;
-      if (validMask && !validMask[idx]) continue;
+      if (!validMask[idx]) continue;
       const l = x > 0 ? idx - 1 : idx;
       const r = x + 1 < width ? idx + 1 : idx;
-      const wl = !validMask || validMask[l] ? 1 : 0;
-      const wr = !validMask || validMask[r] ? 1 : 0;
+      const wl = validMask[l] ? 1 : 0;
+      const wr = validMask[r] ? 1 : 0;
       horiz[idx] = (data[l] * wl + data[idx] * 2 + data[r] * wr) / (wl + 2 + wr);
     }
   }
-  const out = new Float32Array(width * height);
   for (let y = 0; y < height; y++) {
     const yUp = y > 0 ? y - 1 : y;
     const yDn = y + 1 < height ? y + 1 : y;
+    const row = y * width;
+    const uRow = yUp * width;
+    const dRow = yDn * width;
     for (let x = 0; x < width; x++) {
-      const idx = y * width + x;
-      if (validMask && !validMask[idx]) continue;
-      const u = yUp * width + x;
-      const d = yDn * width + x;
-      const wu = !validMask || validMask[u] ? 1 : 0;
-      const wd = !validMask || validMask[d] ? 1 : 0;
+      const idx = row + x;
+      if (!validMask[idx]) continue;
+      const u = uRow + x;
+      const d = dRow + x;
+      const wu = validMask[u] ? 1 : 0;
+      const wd = validMask[d] ? 1 : 0;
       out[idx] = (horiz[u] * wu + horiz[idx] * 2 + horiz[d] * wd) / (wu + 2 + wd);
     }
   }
@@ -289,21 +315,25 @@ function detectLevel(
   const image = smoothGrayImage(rawImage);
   const margin = PATCH_RADIUS + 3;
   const candidates: Array<{ x: number; y: number; score: number }> = [];
-  const response = new Float32Array(image.width * image.height);
+  const w = image.width;
+  const h = image.height;
+  const data = image.data;
+  const mask = image.validMask;
+  const response = new Float32Array(w * h);
   let maxResponse = 0;
-  for (let y = margin; y < image.height - margin; y++) {
-    for (let x = margin; x < image.width - margin; x++) {
-      if (!isPatchValid(image, x, y)) continue;
+  for (let y = margin; y < h - margin; y++) {
+    const yRow = y * w;
+    for (let x = margin; x < w - margin; x++) {
+      if (mask && !isPatchValid(image, x, y)) continue;
       let sxx = 0;
       let syy = 0;
       let sxy = 0;
       for (let oy = -1; oy <= 1; oy++) {
-        const row = (y + oy) * image.width;
+        const row = (y + oy) * w;
         for (let ox = -1; ox <= 1; ox++) {
           const index = row + x + ox;
-          const gx = image.data[index + 1] - image.data[index - 1];
-          const gy =
-            image.data[index + image.width] - image.data[index - image.width];
+          const gx = data[index + 1] - data[index - 1];
+          const gy = data[index + w] - data[index - w];
           sxx += gx * gx;
           syy += gy * gy;
           sxy += gx * gy;
@@ -312,7 +342,7 @@ function detectLevel(
       const determinant = sxx * syy - sxy * sxy;
       const trace = sxx + syy;
       const score = determinant - 0.045 * trace * trace;
-      response[y * image.width + x] = score;
+      response[yRow + x] = score;
       if (score > maxResponse) maxResponse = score;
     }
   }
@@ -401,11 +431,12 @@ function popcount(value: number): number {
 }
 
 function hamming(a: Uint32Array, b: Uint32Array): number {
-  let distance = 0;
-  for (let i = 0; i < DESCRIPTOR_WORDS; i++) {
-    distance += popcount((a[i] ^ b[i]) >>> 0);
-  }
-  return distance;
+  return (
+    popcount((a[0] ^ b[0]) >>> 0) +
+    popcount((a[1] ^ b[1]) >>> 0) +
+    popcount((a[2] ^ b[2]) >>> 0) +
+    popcount((a[3] ^ b[3]) >>> 0)
+  );
 }
 
 function nearest(
@@ -719,35 +750,75 @@ export function estimateSimilarityRansac(
 } | null {
   const options = { ...DEFAULT_REGISTRATION_OPTIONS, ...inputOptions };
   if (matches.length < 2) return null;
-  let state = (matches.length * 2654435761) >>> 0;
+  const n = matches.length;
+  const movX = new Float64Array(n);
+  const movY = new Float64Array(n);
+  const refX = new Float64Array(n);
+  const refY = new Float64Array(n);
+  for (let i = 0; i < n; i++) {
+    movX[i] = matches[i].movingX;
+    movY[i] = matches[i].movingY;
+    refX[i] = matches[i].referenceX;
+    refY[i] = matches[i].referenceY;
+  }
+  const errorBuf = new Float64Array(n);
+  const thresholdSq = options.inlierThreshold * options.inlierThreshold;
+
+  let state = (n * 2654435761) >>> 0;
   const randomIndex = () => {
     state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
-    return state % matches.length;
+    return state % n;
   };
   let bestTransform: SimilarityTransform | null = null;
-  let bestInliers: PointMatch[] = [];
+  let bestInlierCount = 0;
   let bestMedian = Infinity;
   for (let iteration = 0; iteration < options.ransacIterations; iteration++) {
     const firstIndex = randomIndex();
     let secondIndex = randomIndex();
     if (secondIndex === firstIndex)
-      secondIndex = (secondIndex + 1) % matches.length;
+      secondIndex = (secondIndex + 1) % n;
     const candidate = fromPair(matches[firstIndex], matches[secondIndex]);
     if (!candidate || !isPlausible(candidate, options)) continue;
-    const inliers = matches.filter(
-      (match) => errorFor(candidate, match) <= options.inlierThreshold,
-    );
-    if (inliers.length < bestInliers.length) continue;
-    const candidateMedian = median(
-      inliers.map((match) => errorFor(candidate, match)),
-    );
-    if (inliers.length > bestInliers.length || candidateMedian < bestMedian) {
+    const a = candidate.a;
+    const b = candidate.b;
+    const tx = candidate.tx;
+    const ty = candidate.ty;
+    let count = 0;
+    for (let i = 0; i < n; i++) {
+      const mx = movX[i];
+      const my = movY[i];
+      const ex = a * mx - b * my + tx - refX[i];
+      const ey = b * mx + a * my + ty - refY[i];
+      const errSq = ex * ex + ey * ey;
+      if (errSq <= thresholdSq) {
+        errorBuf[count++] = Math.sqrt(errSq);
+      }
+    }
+    if (count < bestInlierCount) continue;
+    let candidateMedian: number;
+    if (count === 0) {
+      candidateMedian = Infinity;
+    } else {
+      const mid = count >> 1;
+      const hi = quickselect(errorBuf, mid, 0, count - 1);
+      if (count & 1) {
+        candidateMedian = hi;
+      } else {
+        const lo = quickselect(errorBuf, mid - 1, 0, mid - 1);
+        candidateMedian = (lo + hi) * 0.5;
+      }
+    }
+    if (count > bestInlierCount || candidateMedian < bestMedian) {
       bestTransform = candidate;
-      bestInliers = inliers;
+      bestInlierCount = count;
       bestMedian = candidateMedian;
     }
   }
-  if (!bestTransform || bestInliers.length < 2) return null;
+  if (!bestTransform || bestInlierCount < 2) return null;
+  const bestInliers = matches.filter(
+    (match) => errorFor(bestTransform!, match) <= options.inlierThreshold,
+  );
+  if (bestInliers.length < 2) return null;
   const fitted = refit(bestInliers);
   if (!fitted || !isPlausible(fitted, options)) return null;
   const inliers = matches.filter(
@@ -761,28 +832,33 @@ export function estimateSimilarityRansac(
   };
 }
 
-function signedGradients(image: GrayImage): {
+interface SignedGradientField {
   gx: Float32Array;
   gy: Float32Array;
-} {
-  const count = image.width * image.height;
+}
+
+function signedGradients(image: GrayImage): SignedGradientField {
+  const w = image.width;
+  const h = image.height;
+  const data = image.data;
+  const count = w * h;
   const gx = new Float32Array(count);
   const gy = new Float32Array(count);
-  let max = 0;
-  for (let y = 1; y < image.height - 1; y++) {
-    for (let x = 1; x < image.width - 1; x++) {
-      const index = y * image.width + x;
-      const dx = image.data[index + 1] - image.data[index - 1];
-      const dy =
-        image.data[index + image.width] - image.data[index - image.width];
+  let maxSq = 0;
+  for (let y = 1; y < h - 1; y++) {
+    const row = y * w;
+    for (let x = 1; x < w - 1; x++) {
+      const index = row + x;
+      const dx = data[index + 1] - data[index - 1];
+      const dy = data[index + w] - data[index - w];
       gx[index] = dx;
       gy[index] = dy;
-      const mag = Math.hypot(dx, dy);
-      if (mag > max) max = mag;
+      const magSq = dx * dx + dy * dy;
+      if (magSq > maxSq) maxSq = magSq;
     }
   }
-  if (max > 0) {
-    const inv = 1 / max;
+  if (maxSq > 0) {
+    const inv = 1 / Math.sqrt(maxSq);
     for (let i = 0; i < count; i++) {
       gx[i] *= inv;
       gy[i] *= inv;
@@ -795,46 +871,72 @@ function robustStructuralScore(
   reference: GrayImage,
   moving: GrayImage,
   transform: SimilarityTransform,
+  precomputedRefGrad?: SignedGradientField,
+  precomputedMovGrad?: SignedGradientField,
 ): { score: number; changedFraction: number } {
-  const refGrad = signedGradients(reference);
-  const movingGrad = signedGradients(moving);
-  const residuals: number[] = [];
-  for (let y = 4; y < reference.height - 4; y += 3) {
-    for (let x = 4; x < reference.width - 4; x += 3) {
-      const source = inverseTransformPoint(transform, x, y);
-      if (!source) return { score: 0, changedFraction: 1 };
-      const sx = source.x;
-      const sy = source.y;
-      if (sx < 1 || sy < 1 || sx >= moving.width - 1 || sy >= moving.height - 1)
-        continue;
+  const ta = transform.a;
+  const tb = transform.b;
+  const tc = transform.c ?? -tb;
+  const td = transform.d ?? ta;
+  const det = ta * td - tb * tc;
+  if (Math.abs(det) < 1e-8) return { score: 0, changedFraction: 1 };
+  const invDet = 1 / det;
+  const ia = td * invDet;
+  const ic = -tc * invDet;
+  const ib = -tb * invDet;
+  const id = ta * invDet;
+  const ttx = transform.tx;
+  const tty = transform.ty;
+
+  const refGrad = precomputedRefGrad ?? signedGradients(reference);
+  const movingGrad = precomputedMovGrad ?? signedGradients(moving);
+  const refW = reference.width;
+  const refH = reference.height;
+  const movW = moving.width;
+  const movH = moving.height;
+  const refMask = reference.validMask;
+  const movMask = moving.validMask;
+  const refGx = refGrad.gx;
+  const refGy = refGrad.gy;
+  const movGx = movingGrad.gx;
+  const movGy = movingGrad.gy;
+
+  const maxSamples =
+    Math.max(0, Math.ceil((refH - 8) / 3)) *
+    Math.max(0, Math.ceil((refW - 8) / 3));
+  const residuals = new Float32Array(maxSamples);
+  let count = 0;
+  let changedCount = 0;
+
+  for (let y = 4; y < refH - 4; y += 3) {
+    const refRow = y * refW;
+    const dyT = y - tty;
+    const baseSx = ic * dyT - ia * ttx;
+    const baseSy = id * dyT - ib * ttx;
+    for (let x = 4; x < refW - 4; x += 3) {
+      const sx = ia * x + baseSx;
+      const sy = ib * x + baseSy;
+      if (sx < 1 || sy < 1 || sx >= movW - 1 || sy >= movH - 1) continue;
+      const refIdx = refRow + x;
+      if (refMask && !refMask[refIdx]) continue;
       const movingX = Math.round(sx);
       const movingY = Math.round(sy);
-      if (
-        (reference.validMask &&
-          !reference.validMask[y * reference.width + x]) ||
-        (moving.validMask &&
-          !moving.validMask[movingY * moving.width + movingX])
-      ) {
-        continue;
-      }
-      const refIdx = y * reference.width + x;
-      const movIdx = movingY * moving.width + movingX;
-      residuals.push(
-        Math.hypot(
-          refGrad.gx[refIdx] - movingGrad.gx[movIdx],
-          refGrad.gy[refIdx] - movingGrad.gy[movIdx],
-        ),
-      );
+      const movIdx = movingY * movW + movingX;
+      if (movMask && !movMask[movIdx]) continue;
+      const ex = refGx[refIdx] - movGx[movIdx];
+      const ey = refGy[refIdx] - movGy[movIdx];
+      const res = Math.sqrt(ex * ex + ey * ey);
+      residuals[count++] = res;
+      if (res > 0.24) changedCount++;
     }
   }
-  if (residuals.length < 50) return { score: 0, changedFraction: 1 };
-  residuals.sort((a, b) => a - b);
-  const reliableCount = Math.max(1, Math.floor(residuals.length * 0.7));
+  if (count < 50) return { score: 0, changedFraction: 1 };
+  const reliableCount = Math.max(1, Math.floor(count * 0.7));
+  quickselect(residuals, reliableCount - 1, 0, count - 1);
   let sum = 0;
   for (let i = 0; i < reliableCount; i++) sum += residuals[i];
   const robustResidual = sum / reliableCount;
-  const changed =
-    residuals.filter((value) => value > 0.24).length / residuals.length;
+  const changed = changedCount / count;
   return {
     score: Math.max(0, Math.min(1, 1 - robustResidual / 0.26)),
     changedFraction: changed,
@@ -1246,6 +1348,20 @@ export function registerImages(
       ? estimateSimilarityRansac(matches, reference.width, reference.height, options)
       : null;
 
+  let cachedRefGrad: SignedGradientField | undefined;
+  let cachedMovGrad: SignedGradientField | undefined;
+  const scoreFeatureStructure = (candidateTransform: SimilarityTransform) => {
+    if (!cachedRefGrad) cachedRefGrad = signedGradients(reference);
+    if (!cachedMovGrad) cachedMovGrad = signedGradients(moving);
+    return robustStructuralScore(
+      reference,
+      moving,
+      candidateTransform,
+      cachedRefGrad,
+      cachedMovGrad,
+    );
+  };
+
   // Supplement BRIEF only when keypoints are genuinely sparse or narrowly
   // concentrated (e.g., smooth portraits or extreme low-corner frames), while
   // requiring strong structural agreement if BRIEF found no seed at all.
@@ -1271,8 +1387,7 @@ export function registerImages(
       if (mergedEstimate) {
         const seedlessVerified =
           estimate !== null ||
-          robustStructuralScore(reference, moving, mergedEstimate.transform)
-            .score >= 0.5;
+          scoreFeatureStructure(mergedEstimate.transform).score >= 0.5;
         if (
           seedlessVerified &&
           (!estimate ||
@@ -1315,13 +1430,9 @@ export function registerImages(
   const anisotropicMedian = median(
     anisotropicInliers.map((match) => errorFor(anisotropic!, match)),
   );
-  const similarityStructure = robustStructuralScore(
-    reference,
-    moving,
-    estimate.transform,
-  );
+  const similarityStructure = scoreFeatureStructure(estimate.transform);
   const anisotropicStructure = anisotropic
-    ? robustStructuralScore(reference, moving, anisotropic)
+    ? scoreFeatureStructure(anisotropic)
     : null;
   const useFeatureAnisotropicSeed =
     !!anisotropic &&
@@ -1377,9 +1488,7 @@ export function registerImages(
     similarityMedian = estimate.medianError;
     similarityCoverage = estimate.coverage;
   }
-  const similarityFinalStructure = robustStructuralScore(
-    reference,
-    moving,
+  const similarityFinalStructure = scoreFeatureStructure(
     similarityFeatureTransform,
   );
   const similarityFineScore = refinementAccepted
@@ -1419,9 +1528,7 @@ export function registerImages(
     const candidateCoverage =
       convexHullArea(candidateInliers) /
       Math.max(1, reference.width * reference.height);
-    const candidateStructural = robustStructuralScore(
-      reference,
-      moving,
+    const candidateStructural = scoreFeatureStructure(
       candidateFeatureTransform,
     );
     const candidateScales = transformScales(candidate);
@@ -1486,12 +1593,15 @@ export function registerImages(
     inliers,
     options,
   );
-  const photometric = fitPhotometricModel(
-    referenceFrame,
-    movingFrame,
-    transform,
-    options.photometricScope,
-  );
+  const photometric =
+    options.computePhotometric !== false
+      ? fitPhotometricModel(
+          referenceFrame,
+          movingFrame,
+          transform,
+          options.photometricScope,
+        )
+      : null;
   const inlierRatio = inliers.length / matches.length;
   const confidence = Math.max(
     0,

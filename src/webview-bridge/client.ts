@@ -2,6 +2,8 @@ import { create } from "zustand";
 import { setLanguage } from "../i18n";
 import type {
   ApplyTaskParamsPayload,
+  HostDecodeImageRequestPayload,
+  HostDecodeImageSuccessPayload,
   HostSnapshot,
   HostToWebViewMessage,
   PanelId,
@@ -100,6 +102,18 @@ let currentPanelId: PanelId = "ai-gen-panel";
 type PromptOptStreamListener = (payload: PromptOptStreamPayload) => void;
 const promptOptStreamListeners = new Set<PromptOptStreamListener>();
 
+export type HostDecodeImageHandler = (
+  request: HostDecodeImageRequestPayload,
+) => Promise<HostDecodeImageSuccessPayload>;
+
+let hostDecodeImageHandler: HostDecodeImageHandler | null = null;
+
+export function registerHostImageDecoder(
+  handler: HostDecodeImageHandler | null,
+): void {
+  hostDecodeImageHandler = handler;
+}
+
 export function subscribePromptOptStream(
   listener: PromptOptStreamListener,
 ): () => void {
@@ -191,6 +205,44 @@ export function initWebViewBridge(panelId: PanelId): void {
       for (const listener of promptOptStreamListeners) {
         listener(msg.payload);
       }
+      return;
+    }
+
+    if (msg.kind === "host-decode-image-req") {
+      const handler = hostDecodeImageHandler;
+      if (!handler) {
+        postToHost({
+          kind: "host-decode-image-res",
+          panelId: currentPanelId,
+          id: msg.id,
+          ok: false,
+          error: "WebView image decoder is not registered",
+        });
+        return;
+      }
+      void handler({
+        mimeType: msg.mimeType,
+        dataBase64: msg.dataBase64,
+        ...(msg.maxEdge !== undefined ? { maxEdge: msg.maxEdge } : {}),
+      })
+        .then((decoded) => {
+          postToHost({
+            kind: "host-decode-image-res",
+            panelId: currentPanelId,
+            id: msg.id,
+            ok: true,
+            ...decoded,
+          });
+        })
+        .catch((error) => {
+          postToHost({
+            kind: "host-decode-image-res",
+            panelId: currentPanelId,
+            id: msg.id,
+            ok: false,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        });
       return;
     }
 

@@ -1,9 +1,8 @@
 import {
-  createUnchangedRegistrationFrames,
-  detectChangeMask,
   localDeformationStructuralScore,
   registerImages,
   refineResidualTranslation,
+  type DenseOpticalFlowField,
   type RegistrationFrame,
   type RegistrationOptions,
   type RegistrationResult,
@@ -13,14 +12,22 @@ import {
   transformLayerByRegistration,
 } from "../../photoshop/commands/layer";
 import { resetSmartObjectTransform } from "../../photoshop/commands/local-warp";
-import { captureStablePlacedLayerFrame } from "../../photoshop/queries/registration";
+import {
+  captureStablePlacedLayerFrame,
+  type RegistrationCaptureOptions,
+} from "../../photoshop/queries/registration";
 import type { SelectionBounds } from "../../photoshop/queries/selection";
 import { recordDiagnostic } from "../../infrastructure/diagnostics/ring-buffer";
 import {
   applyVerifiedDenseOpticalFlow,
   applyVerifiedLocalDeformation,
+  getOrAnalyzeAlignedFrame,
+  type AlignmentStageTiming,
+  type FrameAnalysisCacheRef,
 } from "./local-deformation-alignment";
 import { refineRegistrationUsingUnchangedRegions } from "./selective-composite";
+
+export type { AlignmentStageTiming } from "./local-deformation-alignment";
 
 export interface AutoAlignPlacedResultOptions extends Partial<RegistrationOptions> {
   verifyAfterApply?: boolean;
@@ -28,6 +35,17 @@ export interface AutoAlignPlacedResultOptions extends Partial<RegistrationOption
   automaticMaskEnabled?: boolean;
   /** Receives the latest verified post-alignment frame for downstream color matching. */
   onFinalFrame?: (frame: RegistrationFrame) => void;
+  /**
+   * When true, dense optical flow is returned via `onDeferredOpticalFlow` and
+   * its warped analysis frame is forwarded via `onFinalFrame`, allowing the
+   * caller to fuse optical flow + spatial harmonization in one Smart Object write.
+   */
+  deferOpticalFlowApply?: boolean;
+  onDeferredOpticalFlow?: (field: DenseOpticalFlowField) => void;
+  /** Forwarded to `captureStablePlacedLayerFrame` (e.g. `{ inModal: true, executionContext }`). */
+  captureOptions?: RegistrationCaptureOptions;
+  /** Optional mutable timing accumulator for per-stage diagnostic telemetry. */
+  timing?: AlignmentStageTiming;
 }
 
 const CHANGE_AWARE_REFINEMENT_THRESHOLD = 0.01;
@@ -41,6 +59,36 @@ const POST_VERIFICATION_MIN_SCORE_GAIN = 0.0001;
 function rounded(value: number | undefined, digits = 4): number | undefined {
   if (!Number.isFinite(value)) return undefined;
   return Number(value!.toFixed(digits));
+}
+
+async function captureFrameTimed(
+  documentId: number,
+  layerId: number,
+  bounds: SelectionBounds,
+  width: number,
+  height: number,
+  captureOptions?: RegistrationCaptureOptions,
+  timing?: AlignmentStageTiming,
+) {
+  const startedAt = Date.now();
+  const captured = captureOptions
+    ? await captureStablePlacedLayerFrame(
+        documentId,
+        layerId,
+        bounds,
+        width,
+        height,
+        captureOptions,
+      )
+    : await captureStablePlacedLayerFrame(
+        documentId,
+        layerId,
+        bounds,
+        width,
+        height,
+      );
+  if (timing) timing.captureMs += Date.now() - startedAt;
+  return captured;
 }
 
 function logGlobalRegistration(result: RegistrationResult): void {
@@ -119,23 +167,35 @@ export async function autoAlignPlacedResult(
     localDeformationEnabled = false,
     automaticMaskEnabled = false,
     onFinalFrame,
+    deferOpticalFlowApply = false,
+    onDeferredOpticalFlow,
+    captureOptions,
+    timing,
     ...registrationOptions
   } = options;
+  const globalRegOptions: Partial<RegistrationOptions> = {
+    ...registrationOptions,
+    computePhotometric: false,
+  };
   let capture: Awaited<ReturnType<typeof captureStablePlacedLayerFrame>> = null;
   let result: RegistrationResult | null = null;
   // Establish the same document-space baseline used by Registration Lab.
   // Sampling the oversized native smart object can observe pixels outside the
   // target canvas and produces a different frame from the actual placement.
   await fitLayerToRegion(layerId, bounds, documentId);
-  capture = await captureStablePlacedLayerFrame(
+  capture = await captureFrameTimed(
     documentId,
     layerId,
     bounds,
     reference.width,
     reference.height,
+    captureOptions,
+    timing,
   );
   if (capture) {
-    result = registerImages(reference, capture.frame, registrationOptions);
+    const globalStart = Date.now();
+    result = registerImages(reference, capture.frame, globalRegOptions);
+    if (timing) timing.globalMs += Date.now() - globalStart;
   }
   if (!capture || !result) {
     return null;
@@ -149,12 +209,14 @@ export async function autoAlignPlacedResult(
       (Number.isFinite(result.diagnostics.changedFraction) &&
         result.diagnostics.changedFraction >= CHANGE_AWARE_REFINEMENT_THRESHOLD));
   if (shouldRunChangeAwareRefinement) {
+    const refineStart = Date.now();
     const refinement = refineRegistrationUsingUnchangedRegions(
       reference,
       capture.frame,
       result,
-      registrationOptions,
+      globalRegOptions,
     );
+    if (timing) timing.globalMs += Date.now() - refineStart;
     const captureDiagnostics = {
       captureAttempts: capture.attempts,
       captureStable: capture.stable,
@@ -193,6 +255,7 @@ export async function autoAlignPlacedResult(
       bounds,
       documentId,
     );
+    const analysisCache: FrameAnalysisCacheRef = { current: null };
     let latestFrame: RegistrationFrame | null = null;
     if (localDeformationEnabled) {
       latestFrame = await applyVerifiedLocalDeformation(
@@ -201,6 +264,7 @@ export async function autoAlignPlacedResult(
         bounds,
         reference,
         result,
+        { captureOptions, analysisCache, timing },
       );
       recordDiagnostic("align", "local_warp", {
         applied: result.diagnostics.localDeformationApplied ?? false,
@@ -215,6 +279,7 @@ export async function autoAlignPlacedResult(
       });
     }
     if (verifyAfterApply) {
+      const verifyStart = Date.now();
       const verifiedFrame = await verifyAndRefineAppliedTranslation(
         documentId,
         layerId,
@@ -222,7 +287,10 @@ export async function autoAlignPlacedResult(
         reference,
         result,
         latestFrame,
+        captureOptions,
+        timing,
       );
+      if (timing) timing.postVerifyMs += Date.now() - verifyStart;
       if (verifiedFrame) latestFrame = verifiedFrame;
     }
 
@@ -234,6 +302,7 @@ export async function autoAlignPlacedResult(
       !result.diagnostics.forced &&
       result.diagnostics.captureStable !== false
     ) {
+      const rollbackStart = Date.now();
       const rolledBack = await maybeRollbackToSelectionFitBaseline(
         documentId,
         layerId,
@@ -242,7 +311,10 @@ export async function autoAlignPlacedResult(
         capture.frame,
         latestFrame,
         result,
+        analysisCache,
+        timing,
       );
+      if (timing) timing.rollbackMs += Date.now() - rollbackStart;
       if (rolledBack) {
         onFinalFrame?.(capture.frame);
         return result;
@@ -250,6 +322,7 @@ export async function autoAlignPlacedResult(
     }
 
     if (localDeformationEnabled) {
+      let deferredFlow: DenseOpticalFlowField | null = null;
       const opticalFlowFrame = await applyVerifiedDenseOpticalFlow(
         documentId,
         layerId,
@@ -257,17 +330,29 @@ export async function autoAlignPlacedResult(
         reference,
         result,
         latestFrame,
+        {
+          captureOptions,
+          analysisCache,
+          deferApply: deferOpticalFlowApply,
+          onDeferredField: (field) => {
+            deferredFlow = field;
+            onDeferredOpticalFlow?.(field);
+          },
+          timing,
+        },
       );
-      recordDiagnostic("align", "optical_flow", {
-        applied: result.diagnostics.opticalFlowApplied ?? false,
-        anchors: result.diagnostics.opticalFlowAnchors,
-        maxDisp: rounded(
-          result.diagnostics.opticalFlowMaxDocumentDisplacement,
-          3,
-        ),
-        minJac: rounded(result.diagnostics.opticalFlowMinJacobianDet, 3),
-        reason: result.diagnostics.opticalFlowReason,
-      });
+      if (!deferredFlow) {
+        recordDiagnostic("align", "optical_flow", {
+          applied: result.diagnostics.opticalFlowApplied ?? false,
+          anchors: result.diagnostics.opticalFlowAnchors,
+          maxDisp: rounded(
+            result.diagnostics.opticalFlowMaxDocumentDisplacement,
+            3,
+          ),
+          minJac: rounded(result.diagnostics.opticalFlowMinJacobianDet, 3),
+          reason: result.diagnostics.opticalFlowReason,
+        });
+      }
       if (opticalFlowFrame) latestFrame = opticalFlowFrame;
     }
 
@@ -304,38 +389,49 @@ async function maybeRollbackToSelectionFitBaseline(
   baselineFrame: RegistrationFrame,
   alignedFrame: RegistrationFrame,
   result: RegistrationResult,
+  analysisCache?: FrameAnalysisCacheRef,
+  timing?: AlignmentStageTiming,
 ): Promise<boolean> {
-  let evalReference = reference;
-  let evalAligned = alignedFrame;
-  let evalBaseline = baselineFrame;
-  const mask = detectChangeMask(reference, alignedFrame, {
-    a: 1,
-    b: 0,
-    tx: 0,
-    ty: 0,
-  });
-  if (mask.diagnostics.reliable) {
-    const unchanged = createUnchangedRegistrationFrames(
-      reference,
-      alignedFrame,
-      { a: 1, b: 0, tx: 0, ty: 0 },
-      mask,
-    );
-    if (unchanged.retainedFraction >= BASELINE_ROLLBACK_MIN_UNCHANGED_FRACTION) {
-      evalReference = unchanged.reference;
-      evalAligned = unchanged.moving;
-      evalBaseline = applyMaskToFrame(baselineFrame, evalReference.validMask);
-    }
+  const analysis = getOrAnalyzeAlignedFrame(
+    reference,
+    alignedFrame,
+    BASELINE_ROLLBACK_MIN_UNCHANGED_FRACTION,
+    analysisCache,
+    timing,
+  );
+  const {
+    evalReference,
+    evalMoving: evalAligned,
+    evalRefStructural: refStructural,
+    evalMovStructural: movStructural,
+  } = analysis;
+  const evalBaseline = applyMaskToFrame(baselineFrame, evalReference.validMask);
+
+  let alignedScore = analysis.structuralScore;
+  if (alignedScore === undefined) {
+    const precomputedBoth =
+      refStructural || movStructural
+        ? {
+            ...(refStructural ? { referenceStructural: refStructural } : {}),
+            ...(movStructural ? { movingStructural: movStructural } : {}),
+          }
+        : undefined;
+    const maskedAligned = applyMaskToFrame(evalAligned, evalReference.validMask);
+    alignedScore = precomputedBoth
+      ? localDeformationStructuralScore(
+          evalReference,
+          maskedAligned,
+          precomputedBoth,
+        )
+      : localDeformationStructuralScore(evalReference, maskedAligned);
+    analysis.structuralScore = alignedScore;
   }
 
-  const alignedScore = localDeformationStructuralScore(
-    evalReference,
-    applyMaskToFrame(evalAligned, evalReference.validMask),
-  );
-  const baselineScore = localDeformationStructuralScore(
-    evalReference,
-    evalBaseline,
-  );
+  const baselineScore = refStructural
+    ? localDeformationStructuralScore(evalReference, evalBaseline, {
+        referenceStructural: refStructural,
+      })
+    : localDeformationStructuralScore(evalReference, evalBaseline);
   if (
     !Number.isFinite(alignedScore) ||
     !Number.isFinite(baselineScore) ||
@@ -377,6 +473,8 @@ async function verifyAndRefineAppliedTranslation(
   reference: RegistrationFrame,
   result: RegistrationResult,
   preCapturedFrame?: RegistrationFrame | null,
+  captureOptions?: RegistrationCaptureOptions,
+  timing?: AlignmentStageTiming,
 ): Promise<RegistrationFrame | null> {
   if (result.diagnostics.forced) {
     result.diagnostics.postVerificationApplied = false;
@@ -393,12 +491,14 @@ async function verifyAndRefineAppliedTranslation(
   }
   const verification = preCapturedFrame
     ? { frame: preCapturedFrame, attempts: 1, stable: true, sampledDifference: 0 }
-    : await captureStablePlacedLayerFrame(
+    : await captureFrameTimed(
         documentId,
         layerId,
         bounds,
         reference.width,
         reference.height,
+        captureOptions,
+        timing,
       );
   if (!verification) {
     result.diagnostics.postVerificationApplied = false;
@@ -469,12 +569,14 @@ async function verifyAndRefineAppliedTranslation(
     documentId,
   );
 
-  const finalCapture = await captureStablePlacedLayerFrame(
+  const finalCapture = await captureFrameTimed(
     documentId,
     layerId,
     bounds,
     reference.width,
     reference.height,
+    captureOptions,
+    timing,
   );
   if (!finalCapture || !finalCapture.stable) {
     await rollbackResidualTranslation(

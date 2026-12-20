@@ -58,11 +58,71 @@ type Region = Pick<SelectionBounds, "left" | "top" | "width" | "height">;
 export type MaskMode = "auto" | "selection" | "hidden" | "none";
 export type PlacedLayerFinalizer = (layerId: number) => Promise<void>;
 export type PlacedMediaInfo = InspectedImageMedia;
+export interface PreparedPlacementMedia {
+  bytes: Uint8Array;
+  media: PlacedMediaInfo;
+  documentMode?: unknown;
+  documentBounds?: { width: number; height: number } | null;
+}
+export interface PlacedLayerModalContext {
+  executionContext: unknown;
+  markSelectionCleared: () => void;
+}
 export interface EraseRevealOptions {
   revealMask?: EraseRevealMask | null;
   requireRevealMask?: boolean;
   onMediaInspected?: (media: PlacedMediaInfo) => void;
+  /** Runs outside `executeAsModal` after image bytes are downloaded and inspected. */
+  prepareBeforeModal?: (
+    payload: PreparedPlacementMedia,
+  ) => Promise<void> | void;
+  /** Runs inside `executeAsModal` right before `finalizeBeforeCommit`. */
+  onModalEntered?: (context: PlacedLayerModalContext) => void;
   isCancelled?: () => boolean;
+}
+
+let activeModalDepth = 0;
+
+async function runInModalOrCurrent<T>(
+  commandName: string,
+  operation: () => Promise<T>,
+): Promise<T> {
+  if (activeModalDepth > 0) {
+    return operation();
+  }
+  return runInModal(commandName, () => operation());
+}
+
+function readTargetDocumentPreview(documentId?: number): {
+  documentMode?: unknown;
+  documentBounds: { width: number; height: number } | null;
+} {
+  try {
+    const doc = getDocumentById(documentId);
+    if (!doc) return { documentBounds: null };
+    let documentMode: unknown;
+    try {
+      documentMode = (doc as { mode?: unknown }).mode;
+    } catch {
+      documentMode = undefined;
+    }
+    const width =
+      typeof doc.width === "number" && Number.isFinite(doc.width) && doc.width > 0
+        ? doc.width
+        : 0;
+    const height =
+      typeof doc.height === "number" &&
+      Number.isFinite(doc.height) &&
+      doc.height > 0
+        ? doc.height
+        : 0;
+    return {
+      documentMode,
+      documentBounds: width > 0 && height > 0 ? { width, height } : null,
+    };
+  } catch {
+    return { documentBounds: null };
+  }
 }
 
 function getDocumentById(documentId?: number): PsDoc | null {
@@ -499,6 +559,10 @@ interface PlacementTransactionOptions {
   deferRegionPlacement: boolean;
   finalizeBeforeCommit?: PlacedLayerFinalizer;
   onMediaInspected?: (media: PlacedMediaInfo) => void;
+  prepareBeforeModal?: (
+    payload: PreparedPlacementMedia,
+  ) => Promise<void> | void;
+  onModalEntered?: (context: PlacedLayerModalContext) => void;
   isCancelled?: () => boolean;
   replaceLayerId?: number;
 }
@@ -520,6 +584,8 @@ async function executeImagePlacement(
     deferRegionPlacement,
     finalizeBeforeCommit,
     onMediaInspected,
+    prepareBeforeModal,
+    onModalEntered,
     isCancelled,
     replaceLayerId,
   } = options;
@@ -586,6 +652,18 @@ async function executeImagePlacement(
     throw new Error(corruptReason);
   }
   onMediaInspected?.(media);
+  if (prepareBeforeModal) {
+    const preview = readTargetDocumentPreview(targetDocumentId);
+    await prepareBeforeModal({
+      bytes: safeBytes,
+      media,
+      documentMode: preview.documentMode,
+      documentBounds: preview.documentBounds,
+    });
+    if (isCancelled?.()) {
+      throw new Error("Cancelled");
+    }
+  }
 
   const tempFolder = await fs.getTemporaryFolder();
   const tempFileName = `gen_${Date.now()}_${Math.random().toString(36).slice(2, 8)}.${media.extension}`;
@@ -608,8 +686,12 @@ async function executeImagePlacement(
     await runInModal(
       t("progress_placing_generated_image"),
       async (executionContext) => {
+        activeModalDepth += 1;
         const doc = getDocumentById(targetDocumentId);
-        if (!doc) throw new Error("No active document");
+        if (!doc) {
+          activeModalDepth = Math.max(0, activeModalDepth - 1);
+          throw new Error("No active document");
+        }
         const previousActiveDoc = app.activeDocument;
 
         let history: HistoryControl | null = null;
@@ -808,12 +890,18 @@ async function executeImagePlacement(
           }
 
           if (finalizeBeforeCommit) {
+            onModalEntered?.({
+              executionContext,
+              markSelectionCleared: () => {
+                selectionCleared = true;
+              },
+            });
             await finalizeBeforeCommit(createdLayerId);
           }
 
           // Clear marching ants consistently after current-canvas placement
-          // (covering auto, hidden, none, alpha/vector skips, and finalized edits).
-          if (!selectionCleared || finalizeBeforeCommit) {
+          // whenever no mask operation (or finalizer) already cleared it.
+          if (!selectionCleared) {
             await deselectSelectionInModal();
           }
 
@@ -875,6 +963,7 @@ async function executeImagePlacement(
           }
           throw innerError;
         } finally {
+          activeModalDepth = Math.max(0, activeModalDepth - 1);
           if (
             previousActiveDoc &&
             previousActiveDoc.id !== doc.id &&
@@ -948,6 +1037,8 @@ export async function placeImageToSelection(
     revealMask: revealOptions?.revealMask,
     requireRevealMask: revealOptions?.requireRevealMask,
     onMediaInspected: revealOptions?.onMediaInspected,
+    prepareBeforeModal: revealOptions?.prepareBeforeModal,
+    onModalEntered: revealOptions?.onModalEntered,
     isCancelled: revealOptions?.isCancelled,
     deferRegionPlacement,
     finalizeBeforeCommit,
@@ -981,6 +1072,8 @@ export async function replaceLayerContent(
     revealMask: revealOptions?.revealMask,
     requireRevealMask: revealOptions?.requireRevealMask,
     onMediaInspected: revealOptions?.onMediaInspected,
+    prepareBeforeModal: revealOptions?.prepareBeforeModal,
+    onModalEntered: revealOptions?.onModalEntered,
     isCancelled: revealOptions?.isCancelled,
     deferRegionPlacement,
     finalizeBeforeCommit,
@@ -1023,7 +1116,7 @@ export async function fitLayerToRegion(
   targetDocumentId?: number,
   fitMode: SmartObjectFitMode = "cover",
 ): Promise<void> {
-  await runInModal("Fit Generated Image To Selection", async () => {
+  await runInModalOrCurrent("Fit Generated Image To Selection", async () => {
     const doc = getDocumentById(targetDocumentId);
     if (!doc) throw new Error("Target document is not open");
     const previous = app.activeDocument;
@@ -1093,7 +1186,7 @@ export async function transformLayerByRegistration(
     region,
   );
 
-  await runInModal("Auto Align Generated Image", async () => {
+  await runInModalOrCurrent("Auto Align Generated Image", async () => {
     const activeDoc = getDocumentById(targetDocumentId);
     if (!activeDoc) throw new Error("Target document is not open");
     const previous = app.activeDocument;
@@ -1163,7 +1256,7 @@ export async function applyPlacementMask(
   targetDocumentId?: number,
 ): Promise<void> {
   if (maskMode === "none" || maskMode === "auto") return;
-  await runInModal("Apply Generated Image Mask", async () => {
+  await runInModalOrCurrent("Apply Generated Image Mask", async () => {
     const doc = getDocumentById(targetDocumentId);
     if (!doc) throw new Error("Target document is not open");
     const previous = app.activeDocument;

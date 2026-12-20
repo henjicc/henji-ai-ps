@@ -1,9 +1,16 @@
 import { describe, expect, it } from "vitest";
+import { zlibSync } from "fflate";
 import {
+  crc32,
   encodeCompressedPng,
   encodePng,
 } from "../../infrastructure/comfyui/png-encoder";
 import { encodeJpeg } from "../../shared/utils/jpeg-encoder";
+import {
+  buildSrgbIccProfile,
+  ensureSrgbTagForJpeg,
+  ensureSrgbTagForWebp,
+} from "./srgb-tagging";
 import {
   chooseFitModeForMedia,
   detectCorruptOrNonImagePayload,
@@ -306,5 +313,215 @@ describe("image-inspection", () => {
       (globalThis as Record<string, unknown>).TextDecoder = origDecoder;
       (globalThis as Record<string, unknown>).TextEncoder = origEncoder;
     }
+  });
+
+  it("distinguishes sRGB vs non-sRGB ICC profiles across PNG, JPEG, and WebP", () => {
+    const buildTestIcc = (
+      desc: string,
+      opts: { colorSpace?: string; mluc?: boolean } = {},
+    ): Uint8Array => {
+      const colorSpace = opts.colorSpace ?? "RGB ";
+      let descTag: Uint8Array;
+      if (opts.mluc) {
+        const strBytes = new Uint8Array(desc.length * 2);
+        for (let i = 0; i < desc.length; i += 1) {
+          const code = desc.charCodeAt(i);
+          strBytes[i * 2] = (code >>> 8) & 0xff;
+          strBytes[i * 2 + 1] = code & 0xff;
+        }
+        descTag = new Uint8Array(28 + strBytes.byteLength);
+        descTag.set(Array.from("mluc").map((c) => c.charCodeAt(0)), 0);
+        descTag[11] = 1; // recordCount = 1
+        descTag[15] = 12; // recordSize = 12
+        descTag[16] = "e".charCodeAt(0);
+        descTag[17] = "n".charCodeAt(0);
+        descTag[18] = "U".charCodeAt(0);
+        descTag[19] = "S".charCodeAt(0);
+        descTag[22] = (strBytes.byteLength >>> 8) & 0xff;
+        descTag[23] = strBytes.byteLength & 0xff;
+        descTag[27] = 28; // strOffset relative to tag start
+        descTag.set(strBytes, 28);
+      } else {
+        const asciiLen = desc.length + 1;
+        descTag = new Uint8Array(12 + asciiLen);
+        descTag.set(Array.from("desc").map((c) => c.charCodeAt(0)), 0);
+        descTag[11] = asciiLen & 0xff;
+        for (let i = 0; i < desc.length; i += 1) {
+          descTag[12 + i] = desc.charCodeAt(i);
+        }
+      }
+
+      const tagOffset = 144;
+      const profile = new Uint8Array(tagOffset + ((descTag.byteLength + 3) & ~3));
+      profile[3] = profile.byteLength & 0xff;
+      for (let i = 0; i < 4; i += 1) {
+        profile[16 + i] = colorSpace.charCodeAt(i);
+        profile[36 + i] = "acsp".charCodeAt(i);
+      }
+      profile[131] = 1; // 1 tag
+      for (let i = 0; i < 4; i += 1) profile[132 + i] = "desc".charCodeAt(i);
+      profile[139] = tagOffset;
+      profile[142] = (descTag.byteLength >>> 8) & 0xff;
+      profile[143] = descTag.byteLength & 0xff;
+      profile.set(descTag, tagOffset);
+      return profile;
+    };
+
+    const insertPngChunk = (
+      png: Uint8Array,
+      type: string,
+      payload: Uint8Array,
+    ): Uint8Array => {
+      const ihdrLen =
+        ((png[8] << 24) | (png[9] << 16) | (png[10] << 8) | png[11]) >>> 0;
+      const ihdrEnd = 8 + 12 + ihdrLen;
+      const chunk = new Uint8Array(12 + payload.byteLength);
+      chunk[0] = (payload.byteLength >>> 24) & 0xff;
+      chunk[1] = (payload.byteLength >>> 16) & 0xff;
+      chunk[2] = (payload.byteLength >>> 8) & 0xff;
+      chunk[3] = payload.byteLength & 0xff;
+      for (let i = 0; i < 4; i += 1) chunk[4 + i] = type.charCodeAt(i);
+      chunk.set(payload, 8);
+      const c = crc32(chunk, 4, 4 + payload.byteLength);
+      chunk[8 + payload.byteLength] = (c >>> 24) & 0xff;
+      chunk[9 + payload.byteLength] = (c >>> 16) & 0xff;
+      chunk[10 + payload.byteLength] = (c >>> 8) & 0xff;
+      chunk[11 + payload.byteLength] = c & 0xff;
+      const out = new Uint8Array(png.byteLength + chunk.byteLength);
+      out.set(png.subarray(0, ihdrEnd), 0);
+      out.set(chunk, ihdrEnd);
+      out.set(png.subarray(ihdrEnd), ihdrEnd + chunk.byteLength);
+      return out;
+    };
+
+    const makeIccpPayload = (name: string, icc: Uint8Array): Uint8Array => {
+      const compressed = zlibSync(icc);
+      const out = new Uint8Array(name.length + 2 + compressed.byteLength);
+      for (let i = 0; i < name.length; i += 1) out[i] = name.charCodeAt(i);
+      out[name.length] = 0; // NUL
+      out[name.length + 1] = 0; // deflate
+      out.set(compressed, name.length + 2);
+      return out;
+    };
+
+    // PNG: untagged -> false, sRGB ICC (v2 & v4 mluc) -> false, Display P3 / Adobe RGB / Custom / cICP P3 -> true
+    const basePng = makePng(4, 4, () => [80, 120, 160, 255]);
+    expect(inspectImageBytes(basePng).hasNonSrgbIcc).toBe(false);
+
+    const pngSrgbV2 = insertPngChunk(
+      basePng,
+      "iCCP",
+      makeIccpPayload("ICC profile", buildSrgbIccProfile()),
+    );
+    expect(inspectImageBytes(pngSrgbV2).hasNonSrgbIcc).toBe(false);
+
+    const pngSrgbV4 = insertPngChunk(
+      basePng,
+      "iCCP",
+      makeIccpPayload("ICC", buildTestIcc("sRGB IEC61966-2.1", { mluc: true })),
+    );
+    expect(inspectImageBytes(pngSrgbV4).hasNonSrgbIcc).toBe(false);
+
+    const pngP3 = insertPngChunk(
+      basePng,
+      "iCCP",
+      makeIccpPayload("ICC profile", buildTestIcc("Display P3", { mluc: true })),
+    );
+    expect(inspectImageBytes(pngP3).hasNonSrgbIcc).toBe(true);
+
+    const pngAdobe = insertPngChunk(
+      basePng,
+      "iCCP",
+      makeIccpPayload("Adobe RGB (1998)", buildTestIcc("Adobe RGB (1998)")),
+    );
+    expect(inspectImageBytes(pngAdobe).hasNonSrgbIcc).toBe(true);
+
+    const pngCustom = insertPngChunk(
+      basePng,
+      "iCCP",
+      makeIccpPayload("Custom", buildTestIcc("Studio Camera Profile")),
+    );
+    expect(inspectImageBytes(pngCustom).hasNonSrgbIcc).toBe(true);
+
+    const pngCicpP3 = insertPngChunk(
+      basePng,
+      "cICP",
+      new Uint8Array([12, 13, 0, 1]),
+    );
+    expect(inspectImageBytes(pngCicpP3).hasNonSrgbIcc).toBe(true);
+
+    // JPEG: untagged & sRGB APP2 -> false; split multi-chunk Adobe RGB APP2 -> true
+    const rawJpeg = encodeJpeg(new Uint8Array(16 * 12 * 3).fill(110), 16, 12, 90, 3);
+    expect(inspectImageBytes(rawJpeg).hasNonSrgbIcc).toBe(false);
+    expect(inspectImageBytes(ensureSrgbTagForJpeg(rawJpeg)).hasNonSrgbIcc).toBe(false);
+
+    const p3Icc = buildTestIcc("Display P3");
+    const half = Math.floor(p3Icc.byteLength / 2);
+    const makeApp2 = (seq: number, total: number, data: Uint8Array) => {
+      const sig = Array.from("ICC_PROFILE\0").map((c) => c.charCodeAt(0));
+      const segLen = 2 + sig.length + 2 + data.byteLength;
+      const seg = new Uint8Array(2 + segLen);
+      seg[0] = 0xff;
+      seg[1] = 0xe2;
+      seg[2] = (segLen >>> 8) & 0xff;
+      seg[3] = segLen & 0xff;
+      seg.set(sig, 4);
+      seg[4 + sig.length] = seq;
+      seg[5 + sig.length] = total;
+      seg.set(data, 6 + sig.length);
+      return seg;
+    };
+    const app2a = makeApp2(1, 2, p3Icc.subarray(0, half));
+    const app2b = makeApp2(2, 2, p3Icc.subarray(half));
+    const jpegP3 = new Uint8Array(
+      rawJpeg.byteLength + app2a.byteLength + app2b.byteLength,
+    );
+    jpegP3.set(rawJpeg.subarray(0, 2), 0);
+    jpegP3.set(app2a, 2);
+    jpegP3.set(app2b, 2 + app2a.byteLength);
+    jpegP3.set(rawJpeg.subarray(2), 2 + app2a.byteLength + app2b.byteLength);
+    const jpegP3Info = inspectImageBytes(jpegP3);
+    expect(jpegP3Info.width).toBe(16);
+    expect(jpegP3Info.height).toBe(12);
+    expect(jpegP3Info.hasNonSrgbIcc).toBe(true);
+
+    // WebP: untagged & sRGB ICCP -> false; ProPhoto ICCP -> true
+    const simpleWebp = new Uint8Array(30);
+    simpleWebp.set(Array.from("RIFF").map((c) => c.charCodeAt(0)), 0);
+    simpleWebp[4] = 22;
+    simpleWebp.set(Array.from("WEBP").map((c) => c.charCodeAt(0)), 8);
+    simpleWebp.set(Array.from("VP8 ").map((c) => c.charCodeAt(0)), 12);
+    simpleWebp[16] = 10;
+    simpleWebp[23] = 0x9d;
+    simpleWebp[24] = 0x01;
+    simpleWebp[25] = 0x2a;
+    simpleWebp[26] = 64;
+    simpleWebp[28] = 48;
+    expect(inspectImageBytes(simpleWebp).hasNonSrgbIcc).toBe(false);
+    expect(inspectImageBytes(ensureSrgbTagForWebp(simpleWebp)).hasNonSrgbIcc).toBe(false);
+
+    const proPhotoIcc = buildTestIcc("ProPhoto RGB");
+    const iccpPad = proPhotoIcc.byteLength & 1;
+    const webpProPhoto = new Uint8Array(
+      12 + 18 + 8 + proPhotoIcc.byteLength + iccpPad,
+    );
+    webpProPhoto.set(Array.from("RIFF").map((c) => c.charCodeAt(0)), 0);
+    const riffSize = webpProPhoto.byteLength - 8;
+    webpProPhoto[4] = riffSize & 0xff;
+    webpProPhoto[5] = (riffSize >>> 8) & 0xff;
+    webpProPhoto.set(Array.from("WEBP").map((c) => c.charCodeAt(0)), 8);
+    webpProPhoto.set(Array.from("VP8X").map((c) => c.charCodeAt(0)), 12);
+    webpProPhoto[16] = 10;
+    webpProPhoto[20] = 0x20; // ICCP flag
+    webpProPhoto[24] = 63; // width - 1
+    webpProPhoto[27] = 47; // height - 1
+    webpProPhoto.set(Array.from("ICCP").map((c) => c.charCodeAt(0)), 30);
+    webpProPhoto[34] = proPhotoIcc.byteLength & 0xff;
+    webpProPhoto[35] = (proPhotoIcc.byteLength >>> 8) & 0xff;
+    webpProPhoto.set(proPhotoIcc, 38);
+    const webpInfo = inspectImageBytes(webpProPhoto);
+    expect(webpInfo.width).toBe(64);
+    expect(webpInfo.height).toBe(48);
+    expect(webpInfo.hasNonSrgbIcc).toBe(true);
   });
 });

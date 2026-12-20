@@ -1,12 +1,12 @@
 import type { RegistrationFrame, SimilarityTransform } from "./types";
-import { inverseTransformPoint } from "./transform";
+import { quickselect } from "./quickselect";
 import {
   PHOTOMETRIC_CURVE_KNOTS,
   buildAffineCurvePoints,
   buildCurveLut,
   determinant3x3,
-  oklabDistance,
-  rgbToOklab,
+  oklabSquaredDistanceFromRgb,
+  rgbToOklabInto,
   sampleLut,
   sanitizeCurvePoints,
   type CurvePoint,
@@ -34,13 +34,27 @@ interface AffineCandidate {
   biases: [number, number, number];
 }
 
-interface PreparedFrame {
+export interface PreparedSmoothedFrame {
   width: number;
   height: number;
   rgb: Float32Array;
   gradient: Float32Array;
   unclippedMask: Uint8Array;
   validMask?: Uint8Array;
+}
+
+export type PreparedFrame = PreparedSmoothedFrame;
+
+export interface PreparedSmoothedFramePair {
+  refPrepared: PreparedSmoothedFrame;
+  movPrepared: PreparedSmoothedFrame;
+}
+
+export interface FastAffinePhotometricOptions {
+  transform?: SimilarityTransform;
+  prepared?: PreparedSmoothedFramePair;
+  /** Target sample budget (defaults to 16_000 for fast change-mask estimation). */
+  maxSamples?: number;
 }
 
 interface EvaluationMetrics {
@@ -97,44 +111,50 @@ function clamp(value: number, min: number, max: number): number {
 /** Separable [1, 2, 1] Gaussian pre-smoothing + local gradient magnitude.
  * Removes high-frequency resampling/VAE micro-texture noise that otherwise
  * causes OLS regression dilution and false outlier inflation. */
-export function prepareSmoothedFrame(frame: RegistrationFrame): PreparedFrame {
-  const { width, height, validMask } = frame;
+export function prepareSmoothedFrame(
+  frame: RegistrationFrame,
+): PreparedSmoothedFrame {
+  const { width, height, validMask, data, components } = frame;
   const count = width * height;
   const src = new Float32Array(count * 3);
-  for (let i = 0; i < count; i++) {
-    const srcOff = i * frame.components;
-    const dstOff = i * 3;
-    if (frame.components >= 3) {
-      src[dstOff] = frame.data[srcOff];
-      src[dstOff + 1] = frame.data[srcOff + 1];
-      src[dstOff + 2] = frame.data[srcOff + 2];
-    } else {
-      const v = frame.data[srcOff];
+  const unclippedMask = new Uint8Array(count);
+
+  if (components >= 3) {
+    for (let i = 0; i < count; i++) {
+      const srcOff = i * components;
+      const dstOff = i * 3;
+      const r = data[srcOff];
+      const g = data[srcOff + 1];
+      const b = data[srcOff + 2];
+      src[dstOff] = r;
+      src[dstOff + 1] = g;
+      src[dstOff + 2] = b;
+      if (
+        (!validMask || validMask[i]) &&
+        r > 1 &&
+        r < 254 &&
+        g > 1 &&
+        g < 254 &&
+        b > 1 &&
+        b < 254
+      ) {
+        unclippedMask[i] = 1;
+      }
+    }
+  } else {
+    for (let i = 0; i < count; i++) {
+      const v = data[i * components];
+      const dstOff = i * 3;
       src[dstOff] = v;
       src[dstOff + 1] = v;
       src[dstOff + 2] = v;
+      if ((!validMask || validMask[i]) && v > 1 && v < 254) {
+        unclippedMask[i] = 1;
+      }
     }
   }
 
   let rgb = src;
-  // Track saturated/clipped pixels (<=1 or >=254) so 3x3 smoothing never blends
-  // clipped highlights/blacks into valid neighboring tones.
-  const unclippedMask = new Uint8Array(count);
-  for (let i = 0; i < count; i++) {
-    if (validMask && !validMask[i]) continue;
-    const o = i * 3;
-    if (
-      src[o] > 1 &&
-      src[o] < 254 &&
-      src[o + 1] > 1 &&
-      src[o + 1] < 254 &&
-      src[o + 2] > 1 &&
-      src[o + 2] < 254
-    ) {
-      unclippedMask[i] = 1;
-    }
-  }
-
   if (width >= 8 && height >= 8) {
     const horiz = new Float32Array(count * 3);
     for (let y = 0; y < height; y++) {
@@ -144,23 +164,30 @@ export function prepareSmoothedFrame(frame: RegistrationFrame): PreparedFrame {
         if (validMask && !validMask[idx]) continue;
         const left = x > 0 ? idx - 1 : idx;
         const right = x + 1 < width ? idx + 1 : idx;
-        const wL = unclippedMask[left] ? 1 : 0;
-        const wR = unclippedMask[right] ? 1 : 0;
-        const wC = unclippedMask[idx] ? 2 : 0;
+        const wL = unclippedMask[left];
+        const wR = unclippedMask[right];
+        const wC = unclippedMask[idx] << 1;
         const wSum = wL + wC + wR;
-        const oL = left * 3;
         const oC = idx * 3;
-        const oR = right * 3;
-        if (wSum <= 0) {
+        if (wSum === 4) {
+          const oL = left * 3;
+          const oR = right * 3;
+          horiz[oC] = (src[oL] + src[oC] * 2 + src[oR]) * 0.25;
+          horiz[oC + 1] = (src[oL + 1] + src[oC + 1] * 2 + src[oR + 1]) * 0.25;
+          horiz[oC + 2] = (src[oL + 2] + src[oC + 2] * 2 + src[oR + 2]) * 0.25;
+        } else if (wSum === 0) {
           horiz[oC] = src[oC];
           horiz[oC + 1] = src[oC + 1];
           horiz[oC + 2] = src[oC + 2];
         } else {
-          horiz[oC] = (src[oL] * wL + src[oC] * wC + src[oR] * wR) / wSum;
+          const invW = 1 / wSum;
+          const oL = left * 3;
+          const oR = right * 3;
+          horiz[oC] = (src[oL] * wL + src[oC] * wC + src[oR] * wR) * invW;
           horiz[oC + 1] =
-            (src[oL + 1] * wL + src[oC + 1] * wC + src[oR + 1] * wR) / wSum;
+            (src[oL + 1] * wL + src[oC + 1] * wC + src[oR + 1] * wR) * invW;
           horiz[oC + 2] =
-            (src[oL + 2] * wL + src[oC + 2] * wC + src[oR + 2] * wR) / wSum;
+            (src[oL + 2] * wL + src[oC + 2] * wC + src[oR + 2] * wR) * invW;
         }
       }
     }
@@ -169,30 +196,42 @@ export function prepareSmoothedFrame(frame: RegistrationFrame): PreparedFrame {
     for (let y = 0; y < height; y++) {
       const yUp = y > 0 ? y - 1 : y;
       const yDn = y + 1 < height ? y + 1 : y;
+      const row = y * width;
+      const upRow = yUp * width;
+      const dnRow = yDn * width;
       for (let x = 0; x < width; x++) {
-        const idx = y * width + x;
+        const idx = row + x;
         if (validMask && !validMask[idx]) continue;
-        const up = yUp * width + x;
-        const dn = yDn * width + x;
-        const wU = unclippedMask[up] ? 1 : 0;
-        const wD = unclippedMask[dn] ? 1 : 0;
-        const wC = unclippedMask[idx] ? 2 : 0;
+        const up = upRow + x;
+        const dn = dnRow + x;
+        const wU = unclippedMask[up];
+        const wD = unclippedMask[dn];
+        const wC = unclippedMask[idx] << 1;
         const wSum = wU + wC + wD;
-        const oU = up * 3;
         const oC = idx * 3;
-        const oD = dn * 3;
-        if (wSum <= 0) {
+        if (wSum === 4) {
+          const oU = up * 3;
+          const oD = dn * 3;
+          vert[oC] = (horiz[oU] + horiz[oC] * 2 + horiz[oD]) * 0.25;
+          vert[oC + 1] =
+            (horiz[oU + 1] + horiz[oC + 1] * 2 + horiz[oD + 1]) * 0.25;
+          vert[oC + 2] =
+            (horiz[oU + 2] + horiz[oC + 2] * 2 + horiz[oD + 2]) * 0.25;
+        } else if (wSum === 0) {
           vert[oC] = horiz[oC];
           vert[oC + 1] = horiz[oC + 1];
           vert[oC + 2] = horiz[oC + 2];
         } else {
-          vert[oC] = (horiz[oU] * wU + horiz[oC] * wC + horiz[oD] * wD) / wSum;
+          const invW = 1 / wSum;
+          const oU = up * 3;
+          const oD = dn * 3;
+          vert[oC] = (horiz[oU] * wU + horiz[oC] * wC + horiz[oD] * wD) * invW;
           vert[oC + 1] =
-            (horiz[oU + 1] * wU + horiz[oC + 1] * wC + horiz[oD + 1] * wD) /
-            wSum;
+            (horiz[oU + 1] * wU + horiz[oC + 1] * wC + horiz[oD + 1] * wD) *
+            invW;
           vert[oC + 2] =
-            (horiz[oU + 2] * wU + horiz[oC + 2] * wC + horiz[oD + 2] * wD) /
-            wSum;
+            (horiz[oU + 2] * wU + horiz[oC + 2] * wC + horiz[oD + 2] * wD) *
+            invW;
         }
       }
     }
@@ -200,77 +239,33 @@ export function prepareSmoothedFrame(frame: RegistrationFrame): PreparedFrame {
   }
 
   const gradient = new Float32Array(count);
+  const w3 = width * 3;
+  const inv3 = 1 / 3;
   for (let y = 1; y < height - 1; y++) {
     const row = y * width;
     for (let x = 1; x < width - 1; x++) {
       const idx = row + x;
       if (validMask && !validMask[idx]) continue;
-      const l = (idx - 1) * 3;
-      const r = (idx + 1) * 3;
-      const u = (idx - width) * 3;
-      const d = (idx + width) * 3;
-      let gSum = 0;
-      for (let c = 0; c < 3; c++) {
-        const dx = Math.abs(rgb[r + c] - rgb[l + c]) * 0.5;
-        const dy = Math.abs(rgb[d + c] - rgb[u + c]) * 0.5;
-        gSum += Math.hypot(dx, dy);
-      }
-      gradient[idx] = gSum / 3;
+      const c = idx * 3;
+      const l = c - 3;
+      const r = c + 3;
+      const u = c - w3;
+      const d = c + w3;
+      const dx0 = (rgb[r] - rgb[l]) * 0.5;
+      const dy0 = (rgb[d] - rgb[u]) * 0.5;
+      const dx1 = (rgb[r + 1] - rgb[l + 1]) * 0.5;
+      const dy1 = (rgb[d + 1] - rgb[u + 1]) * 0.5;
+      const dx2 = (rgb[r + 2] - rgb[l + 2]) * 0.5;
+      const dy2 = (rgb[d + 2] - rgb[u + 2]) * 0.5;
+      gradient[idx] =
+        (Math.sqrt(dx0 * dx0 + dy0 * dy0) +
+          Math.sqrt(dx1 * dx1 + dy1 * dy1) +
+          Math.sqrt(dx2 * dx2 + dy2 * dy2)) *
+        inv3;
     }
   }
 
   return { width, height, rgb, gradient, unclippedMask, validMask };
-}
-
-function preparedPixelRgb(
-  frame: PreparedFrame,
-  x: number,
-  y: number,
-): [number, number, number] | null {
-  if (x < 0 || y < 0 || x >= frame.width || y >= frame.height) return null;
-  const pixel = y * frame.width + x;
-  if (frame.validMask && !frame.validMask[pixel]) return null;
-  const offset = pixel * 3;
-  return [frame.rgb[offset], frame.rgb[offset + 1], frame.rgb[offset + 2]];
-}
-
-function preparedBilinearRgb(
-  frame: PreparedFrame,
-  x: number,
-  y: number,
-): { rgb: [number, number, number]; gradient: number } | null {
-  const x0 = Math.floor(x);
-  const y0 = Math.floor(y);
-  const p00 = preparedPixelRgb(frame, x0, y0);
-  const p10 = preparedPixelRgb(frame, x0 + 1, y0);
-  const p01 = preparedPixelRgb(frame, x0, y0 + 1);
-  const p11 = preparedPixelRgb(frame, x0 + 1, y0 + 1);
-  if (!p00 || !p10 || !p01 || !p11) return null;
-  const fx = x - x0;
-  const fy = y - y0;
-  const rgb: [number, number, number] = [0, 0, 0];
-  for (let c = 0; c < 3; c++) {
-    const top = p00[c] * (1 - fx) + p10[c] * fx;
-    const bottom = p01[c] * (1 - fx) + p11[c] * fx;
-    rgb[c] = top * (1 - fy) + bottom * fy;
-  }
-  const g00 = frame.gradient[y0 * frame.width + x0];
-  const g10 = frame.gradient[y0 * frame.width + x0 + 1];
-  const g01 = frame.gradient[(y0 + 1) * frame.width + x0];
-  const g11 = frame.gradient[(y0 + 1) * frame.width + x0 + 1];
-  const gradient =
-    (g00 * (1 - fx) + g10 * fx) * (1 - fy) +
-    (g01 * (1 - fx) + g11 * fx) * fy;
-  return { rgb, gradient };
-}
-
-function quantile(sorted: readonly number[], q: number): number {
-  if (!sorted.length) return 0;
-  const index = Math.min(
-    sorted.length - 1,
-    Math.max(0, Math.floor((sorted.length - 1) * q)),
-  );
-  return sorted[index];
 }
 
 function residual(
@@ -278,13 +273,10 @@ function residual(
   gains: readonly number[],
   biases: readonly number[],
 ): number {
-  let squared = 0;
-  for (let channel = 0; channel < 3; channel++) {
-    const predicted = gains[channel] * sample.moving[channel] + biases[channel];
-    const error = sample.reference[channel] - predicted;
-    squared += error * error;
-  }
-  return Math.sqrt(squared / 3);
+  const e0 = sample.reference[0] - (gains[0] * sample.moving[0] + biases[0]);
+  const e1 = sample.reference[1] - (gains[1] * sample.moving[1] + biases[1]);
+  const e2 = sample.reference[2] - (gains[2] * sample.moving[2] + biases[2]);
+  return Math.sqrt((e0 * e0 + e1 * e1 + e2 * e2) * (1 / 3));
 }
 
 /** Solve a small dense linear system Ax = b via Gaussian elimination with partial pivoting. */
@@ -537,13 +529,23 @@ function fitAffineCandidate(
   let gains: [number, number, number] = [...seed.gains];
   let biases: [number, number, number] = [...seed.biases];
 
+  const nActive = active.length;
+  const residualsBuf = new Float64Array(nActive);
+  const scratchBuf = new Float64Array(nActive);
+  const k25 = Math.min(nActive - 1, Math.max(0, Math.floor((nActive - 1) * 0.25)));
+  const k50 = Math.min(nActive - 1, Math.max(0, Math.floor((nActive - 1) * 0.5)));
+
   const updateWeights = () => {
-    const residuals = active.map((sample) => residual(sample, gains, biases));
-    const sorted = [...residuals].sort((a, b) => a - b);
-    const cutoff = Math.max(10, quantile(sorted, 0.25) * 3.5);
+    for (let index = 0; index < nActive; index++) {
+      const err = residual(active[index], gains, biases);
+      residualsBuf[index] = err;
+      scratchBuf[index] = err;
+    }
+    const q25 = quickselect(scratchBuf, k25, 0, nActive - 1);
+    const cutoff = Math.max(10, q25 * 3.5);
     let positiveCount = 0;
-    for (let index = 0; index < active.length; index++) {
-      const error = residuals[index];
+    for (let index = 0; index < nActive; index++) {
+      const error = residualsBuf[index];
       if (error >= cutoff) {
         active[index].weight = 0;
       } else {
@@ -554,9 +556,10 @@ function fitAffineCandidate(
       }
     }
     if (positiveCount < 8) {
-      const fallbackDelta = Math.max(3, quantile(sorted, 0.5) * 1.5);
-      for (let index = 0; index < active.length; index++) {
-        const error = residuals[index];
+      const q50 = quickselect(scratchBuf, k50, k25, nActive - 1);
+      const fallbackDelta = Math.max(3, q50 * 1.5);
+      for (let index = 0; index < nActive; index++) {
+        const error = residualsBuf[index];
         active[index].weight =
           error <= fallbackDelta
             ? 1
@@ -849,65 +852,514 @@ function collectSamples(
   reference: RegistrationFrame,
   moving: RegistrationFrame,
   transform: SimilarityTransform,
+  prepared?: PreparedSmoothedFramePair,
+  maxSamples = MAX_SAMPLES,
 ): { samples: ColorSample[]; step: number } | null {
-  const refPrepared = prepareSmoothedFrame(reference);
-  const movPrepared = prepareSmoothedFrame(moving);
-  const step = Math.max(
-    2,
-    Math.ceil(Math.sqrt((reference.width * reference.height) / MAX_SAMPLES)),
-  );
+  const ta = transform.a;
+  const tb = transform.b;
+  const tc = transform.c ?? -tb;
+  const td = transform.d ?? ta;
+  const det = ta * td - tb * tc;
+  if (Math.abs(det) < 1e-8) return null;
+  const invDet = 1 / det;
+  const ia = td * invDet;
+  const ic = -tc * invDet;
+  const ib = -tb * invDet;
+  const id = ta * invDet;
+  const ttx = transform.tx;
+  const tty = transform.ty;
+  const isIdentity =
+    ta === 1 && tb === 0 && tc === 0 && td === 1 && ttx === 0 && tty === 0;
+
+  const refW = reference.width;
+  const refH = reference.height;
+  const movW = moving.width;
+  const movH = moving.height;
+
+  const refPrepared =
+    prepared?.refPrepared &&
+    prepared.refPrepared.width === refW &&
+    prepared.refPrepared.height === refH
+      ? prepared.refPrepared
+      : prepareSmoothedFrame(reference);
+  const movPrepared =
+    prepared?.movPrepared &&
+    prepared.movPrepared.width === movW &&
+    prepared.movPrepared.height === movH
+      ? prepared.movPrepared
+      : prepareSmoothedFrame(moving);
+
+  const step = Math.max(2, Math.ceil(Math.sqrt((refW * refH) / maxSamples)));
   const samples: ColorSample[] = [];
   const start = Math.max(1, Math.floor(step / 2));
-  for (let y = start; y < reference.height - 1; y += step) {
-    for (let x = start; x < reference.width - 1; x += step) {
-      const idx = y * reference.width + x;
-      if (!refPrepared.unclippedMask[idx]) continue;
-      const referenceColor = preparedPixelRgb(refPrepared, x, y);
-      if (!referenceColor) continue;
-      const source = inverseTransformPoint(transform, x, y);
-      if (!source) return null;
-      const sx = Math.round(source.x);
-      const sy = Math.round(source.y);
+
+  const refRgb = refPrepared.rgb;
+  const refGradArr = refPrepared.gradient;
+  const refUnclipped = refPrepared.unclippedMask;
+  const refMask = refPrepared.validMask;
+  const movRgb = movPrepared.rgb;
+  const movGradArr = movPrepared.gradient;
+  const movUnclipped = movPrepared.unclippedMask;
+  const movMask = movPrepared.validMask;
+  const maxMovX = movW - 1;
+  const maxMovY = movH - 1;
+  const invRefW = 1 / refW;
+  const invRefH = 1 / refH;
+
+  for (let y = start; y < refH - 1; y += step) {
+    const refRow = y * refW;
+    const ny = Math.min(y * invRefH, (refH - 1 - y) * invRefH);
+    const gridY = Math.floor(y / step);
+    const dyT = y - tty;
+    const baseSx = ic * dyT - ia * ttx;
+    const baseSy = id * dyT - ib * ttx;
+    for (let x = start; x < refW - 1; x += step) {
+      const idx = refRow + x;
+      if (!refUnclipped[idx]) continue;
+      if (refMask && !refMask[idx]) continue;
+      const rOff = idx * 3;
+      const r0 = refRgb[rOff];
+      const r1 = refRgb[rOff + 1];
+      const r2 = refRgb[rOff + 2];
       if (
-        sx >= 0 &&
-        sy >= 0 &&
-        sx < moving.width &&
-        sy < moving.height &&
-        !movPrepared.unclippedMask[sy * moving.width + sx]
+        r0 <= 1 ||
+        r0 >= 254 ||
+        r1 <= 1 ||
+        r1 >= 254 ||
+        r2 <= 1 ||
+        r2 >= 254
       ) {
         continue;
       }
-      const movingSample = preparedBilinearRgb(movPrepared, source.x, source.y);
-      if (!movingSample) continue;
-      const movingColor = movingSample.rgb;
-      // Fully clipped values carry little information about exposure and can
-      // be a genuine edit (for example black hair changed to white).
+
+      let m0: number;
+      let m1: number;
+      let m2: number;
+      let movGrad: number;
+
+      if (isIdentity) {
+        if (!movUnclipped[idx]) continue;
+        if (
+          movMask &&
+          (!movMask[idx] ||
+            !movMask[idx + 1] ||
+            !movMask[idx + movW] ||
+            !movMask[idx + movW + 1])
+        ) {
+          continue;
+        }
+        m0 = movRgb[rOff];
+        m1 = movRgb[rOff + 1];
+        m2 = movRgb[rOff + 2];
+        movGrad = movGradArr[idx];
+      } else {
+        const sx = ia * x + baseSx;
+        const sy = ib * x + baseSy;
+        const rx = Math.round(sx);
+        const ry = Math.round(sy);
+        if (
+          rx >= 0 &&
+          ry >= 0 &&
+          rx < movW &&
+          ry < movH &&
+          !movUnclipped[ry * movW + rx]
+        ) {
+          continue;
+        }
+        const x0 = Math.floor(sx);
+        const y0 = Math.floor(sy);
+        if (x0 < 0 || y0 < 0 || x0 >= maxMovX || y0 >= maxMovY) continue;
+        const i00 = y0 * movW + x0;
+        const i10 = i00 + 1;
+        const i01 = i00 + movW;
+        const i11 = i01 + 1;
+        if (
+          movMask &&
+          (!movMask[i00] || !movMask[i10] || !movMask[i01] || !movMask[i11])
+        ) {
+          continue;
+        }
+        const fx = sx - x0;
+        const fy = sy - y0;
+        const invFx = 1 - fx;
+        const invFy = 1 - fy;
+        const w00 = invFx * invFy;
+        const w10 = fx * invFy;
+        const w01 = invFx * fy;
+        const w11 = fx * fy;
+        const o00 = i00 * 3;
+        const o10 = i10 * 3;
+        const o01 = i01 * 3;
+        const o11 = i11 * 3;
+        m0 =
+          movRgb[o00] * w00 +
+          movRgb[o10] * w10 +
+          movRgb[o01] * w01 +
+          movRgb[o11] * w11;
+        m1 =
+          movRgb[o00 + 1] * w00 +
+          movRgb[o10 + 1] * w10 +
+          movRgb[o01 + 1] * w01 +
+          movRgb[o11 + 1] * w11;
+        m2 =
+          movRgb[o00 + 2] * w00 +
+          movRgb[o10 + 2] * w10 +
+          movRgb[o01 + 2] * w01 +
+          movRgb[o11 + 2] * w11;
+        movGrad =
+          movGradArr[i00] * w00 +
+          movGradArr[i10] * w10 +
+          movGradArr[i01] * w01 +
+          movGradArr[i11] * w11;
+      }
+
       if (
-        referenceColor.some((value) => value <= 1 || value >= 254) ||
-        movingColor.some((value) => value <= 1 || value >= 254)
+        m0 <= 1 ||
+        m0 >= 254 ||
+        m1 <= 1 ||
+        m1 >= 254 ||
+        m2 <= 1 ||
+        m2 >= 254
       ) {
         continue;
       }
-      const refGrad = refPrepared.gradient[idx];
-      const grad = Math.max(refGrad, movingSample.gradient);
-      const flatWeight = 1 / (1 + (grad / 32) * (grad / 32));
-      const normEdgeDist = Math.min(
-        x / reference.width,
-        (reference.width - 1 - x) / reference.width,
-        y / reference.height,
-        (reference.height - 1 - y) / reference.height,
-      );
+
+      const refGrad = refGradArr[idx];
+      const grad = refGrad > movGrad ? refGrad : movGrad;
+      const gScaled = grad / 32;
+      const flatWeight = 1 / (1 + gScaled * gScaled);
+      const nx = Math.min(x * invRefW, (refW - 1 - x) * invRefW);
+      const normEdgeDist = nx < ny ? nx : ny;
       const isSeam = normEdgeDist < 0.2;
       const seamBoost = 1 + 0.45 * Math.exp(-normEdgeDist / 0.14);
 
       const gridX = Math.floor(x / step);
-      const gridY = Math.floor(y / step);
       const hash = (gridX * 73856093) ^ (gridY * 19349663);
       samples.push({
         x,
         y,
-        reference: referenceColor,
-        moving: movingColor,
+        reference: [r0, r1, r2],
+        moving: [m0, m1, m2],
+        priorWeight: flatWeight * seamBoost,
+        isSeam,
+        validation: (hash & 3) === 0,
+        excluded: false,
+        weight: 1,
+      });
+    }
+  }
+  return { samples, step };
+}
+
+/** Sample a single pixel with an on-the-fly unclipped-aware 3x3 [1,2,1]x[1,2,1]
+ * Gaussian kernel so fast affine estimation avoids full-frame Float32 buffers. */
+function sampleFastSmoothedAt(
+  frame: RegistrationFrame,
+  cx: number,
+  cy: number,
+  outRgb: Float64Array,
+): number {
+  const { width, height, data, components, validMask } = frame;
+  const smooth = width >= 8 && height >= 8;
+  const idx = cy * width + cx;
+  const off = idx * components;
+  const cR = data[off];
+  const cG = components >= 3 ? data[off + 1] : cR;
+  const cB = components >= 3 ? data[off + 2] : cR;
+  if (!smooth) {
+    outRgb[0] = cR;
+    outRgb[1] = cG;
+    outRgb[2] = cB;
+    return 0;
+  }
+  let sR = 0;
+  let sG = 0;
+  let sB = 0;
+  let wSum = 0;
+  for (let oy = -1; oy <= 1; oy++) {
+    const py = cy + oy;
+    const wy = oy === 0 ? 2 : 1;
+    const row = py * width;
+    for (let ox = -1; ox <= 1; ox++) {
+      const px = cx + ox;
+      const pIdx = row + px;
+      if (validMask && !validMask[pIdx]) continue;
+      const pOff = pIdx * components;
+      const r = data[pOff];
+      const g = components >= 3 ? data[pOff + 1] : r;
+      const b = components >= 3 ? data[pOff + 2] : r;
+      if (r <= 1 || r >= 254 || g <= 1 || g >= 254 || b <= 1 || b >= 254) {
+        continue;
+      }
+      const w = wy * (ox === 0 ? 2 : 1);
+      sR += r * w;
+      sG += g * w;
+      sB += b * w;
+      wSum += w;
+    }
+  }
+  if (wSum > 0) {
+    const invW = 1 / wSum;
+    outRgb[0] = sR * invW;
+    outRgb[1] = sG * invW;
+    outRgb[2] = sB * invW;
+  } else {
+    outRgb[0] = cR;
+    outRgb[1] = cG;
+    outRgb[2] = cB;
+  }
+  // Cheap 4-neighbor gradient magnitude proxy for flat-region weighting.
+  const lOff = (idx - 1) * components;
+  const rOff = (idx + 1) * components;
+  const uOff = (idx - width) * components;
+  const dOff = (idx + width) * components;
+  const dx0 = (data[rOff] - data[lOff]) * 0.5;
+  const dy0 = (data[dOff] - data[uOff]) * 0.5;
+  if (components >= 3) {
+    const dx1 = (data[rOff + 1] - data[lOff + 1]) * 0.5;
+    const dy1 = (data[dOff + 1] - data[uOff + 1]) * 0.5;
+    const dx2 = (data[rOff + 2] - data[lOff + 2]) * 0.5;
+    const dy2 = (data[dOff + 2] - data[uOff + 2]) * 0.5;
+    return (
+      (Math.sqrt(dx0 * dx0 + dy0 * dy0) +
+        Math.sqrt(dx1 * dx1 + dy1 * dy1) +
+        Math.sqrt(dx2 * dx2 + dy2 * dy2)) *
+      (1 / 3)
+    );
+  }
+  return Math.sqrt(dx0 * dx0 + dy0 * dy0);
+}
+
+function collectFastAffineSamples(
+  reference: RegistrationFrame,
+  moving: RegistrationFrame,
+  transform: SimilarityTransform,
+  maxSamples: number,
+): { samples: ColorSample[]; step: number } | null {
+  const ta = transform.a;
+  const tb = transform.b;
+  const tc = transform.c ?? -tb;
+  const td = transform.d ?? ta;
+  const det = ta * td - tb * tc;
+  if (Math.abs(det) < 1e-8) return null;
+  const invDet = 1 / det;
+  const ia = td * invDet;
+  const ic = -tc * invDet;
+  const ib = -tb * invDet;
+  const id = ta * invDet;
+  const ttx = transform.tx;
+  const tty = transform.ty;
+  const isIdentity =
+    ta === 1 && tb === 0 && tc === 0 && td === 1 && ttx === 0 && tty === 0;
+
+  const refW = reference.width;
+  const refH = reference.height;
+  const movW = moving.width;
+  const movH = moving.height;
+  const maxMovX = movW - 1;
+  const maxMovY = movH - 1;
+  const refData = reference.data;
+  const refComp = reference.components;
+  const refMask = reference.validMask;
+  const movData = moving.data;
+  const movComp = moving.components;
+  const movMask = moving.validMask;
+
+  const step = Math.max(2, Math.ceil(Math.sqrt((refW * refH) / maxSamples)));
+  const start = Math.max(1, Math.floor(step / 2));
+  const samples: ColorSample[] = [];
+  const invRefW = 1 / refW;
+  const invRefH = 1 / refH;
+  const refTmp = new Float64Array(3);
+  const movTmp = new Float64Array(3);
+
+  for (let y = start; y < refH - 1; y += step) {
+    const refRow = y * refW;
+    const ny = Math.min(y * invRefH, (refH - 1 - y) * invRefH);
+    const gridY = Math.floor(y / step);
+    const dyT = y - tty;
+    const baseSx = ic * dyT - ia * ttx;
+    const baseSy = id * dyT - ib * ttx;
+    for (let x = start; x < refW - 1; x += step) {
+      const idx = refRow + x;
+      if (refMask && !refMask[idx]) continue;
+      const rRawOff = idx * refComp;
+      const rc0 = refData[rRawOff];
+      const rc1 = refComp >= 3 ? refData[rRawOff + 1] : rc0;
+      const rc2 = refComp >= 3 ? refData[rRawOff + 2] : rc0;
+      if (
+        rc0 <= 1 ||
+        rc0 >= 254 ||
+        rc1 <= 1 ||
+        rc1 >= 254 ||
+        rc2 <= 1 ||
+        rc2 >= 254
+      ) {
+        continue;
+      }
+
+      let m0: number;
+      let m1: number;
+      let m2: number;
+      let movGrad: number;
+
+      if (isIdentity) {
+        if (
+          movMask &&
+          (!movMask[idx] ||
+            !movMask[idx + 1] ||
+            !movMask[idx + movW] ||
+            !movMask[idx + movW + 1])
+        ) {
+          continue;
+        }
+        const mRawOff = idx * movComp;
+        const mc0 = movData[mRawOff];
+        const mc1 = movComp >= 3 ? movData[mRawOff + 1] : mc0;
+        const mc2 = movComp >= 3 ? movData[mRawOff + 2] : mc0;
+        if (
+          mc0 <= 1 ||
+          mc0 >= 254 ||
+          mc1 <= 1 ||
+          mc1 >= 254 ||
+          mc2 <= 1 ||
+          mc2 >= 254
+        ) {
+          continue;
+        }
+        movGrad = sampleFastSmoothedAt(moving, x, y, movTmp);
+        m0 = movTmp[0];
+        m1 = movTmp[1];
+        m2 = movTmp[2];
+      } else {
+        const sx = ia * x + baseSx;
+        const sy = ib * x + baseSy;
+        const x0 = Math.floor(sx);
+        const y0 = Math.floor(sy);
+        if (x0 < 0 || y0 < 0 || x0 >= maxMovX || y0 >= maxMovY) continue;
+        const i00 = y0 * movW + x0;
+        const i10 = i00 + 1;
+        const i01 = i00 + movW;
+        const i11 = i01 + 1;
+        if (
+          movMask &&
+          (!movMask[i00] || !movMask[i10] || !movMask[i01] || !movMask[i11])
+        ) {
+          continue;
+        }
+        const rx = Math.round(sx);
+        const ry = Math.round(sy);
+        if (rx >= 0 && ry >= 0 && rx < movW && ry < movH) {
+          const mCenterOff = (ry * movW + rx) * movComp;
+          const mc0 = movData[mCenterOff];
+          const mc1 = movComp >= 3 ? movData[mCenterOff + 1] : mc0;
+          const mc2 = movComp >= 3 ? movData[mCenterOff + 2] : mc0;
+          if (
+            mc0 <= 1 ||
+            mc0 >= 254 ||
+            mc1 <= 1 ||
+            mc1 >= 254 ||
+            mc2 <= 1 ||
+            mc2 >= 254
+          ) {
+            continue;
+          }
+        }
+        const fx = sx - x0;
+        const fy = sy - y0;
+        const invFx = 1 - fx;
+        const invFy = 1 - fy;
+        const w00 = invFx * invFy;
+        const w10 = fx * invFy;
+        const w01 = invFx * fy;
+        const w11 = fx * fy;
+        const o00 = i00 * movComp;
+        const o10 = i10 * movComp;
+        const o01 = i01 * movComp;
+        const o11 = i11 * movComp;
+        if (movComp >= 3) {
+          m0 =
+            movData[o00] * w00 +
+            movData[o10] * w10 +
+            movData[o01] * w01 +
+            movData[o11] * w11;
+          m1 =
+            movData[o00 + 1] * w00 +
+            movData[o10 + 1] * w10 +
+            movData[o01 + 1] * w01 +
+            movData[o11 + 1] * w11;
+          m2 =
+            movData[o00 + 2] * w00 +
+            movData[o10 + 2] * w10 +
+            movData[o01 + 2] * w01 +
+            movData[o11 + 2] * w11;
+          const gx0 = movData[o10] - movData[o00];
+          const gy0 = movData[o01] - movData[o00];
+          const gx1 = movData[o10 + 1] - movData[o00 + 1];
+          const gy1 = movData[o01 + 1] - movData[o00 + 1];
+          const gx2 = movData[o10 + 2] - movData[o00 + 2];
+          const gy2 = movData[o01 + 2] - movData[o00 + 2];
+          movGrad =
+            (Math.sqrt(gx0 * gx0 + gy0 * gy0) +
+              Math.sqrt(gx1 * gx1 + gy1 * gy1) +
+              Math.sqrt(gx2 * gx2 + gy2 * gy2)) *
+            (1 / 3);
+        } else {
+          const mv =
+            movData[o00] * w00 +
+            movData[o10] * w10 +
+            movData[o01] * w01 +
+            movData[o11] * w11;
+          m0 = mv;
+          m1 = mv;
+          m2 = mv;
+          const gx0 = movData[o10] - movData[o00];
+          const gy0 = movData[o01] - movData[o00];
+          movGrad = Math.sqrt(gx0 * gx0 + gy0 * gy0);
+        }
+      }
+
+      if (
+        m0 <= 1 ||
+        m0 >= 254 ||
+        m1 <= 1 ||
+        m1 >= 254 ||
+        m2 <= 1 ||
+        m2 >= 254
+      ) {
+        continue;
+      }
+
+      const refGrad = sampleFastSmoothedAt(reference, x, y, refTmp);
+      const r0 = refTmp[0];
+      const r1 = refTmp[1];
+      const r2 = refTmp[2];
+      if (
+        r0 <= 1 ||
+        r0 >= 254 ||
+        r1 <= 1 ||
+        r1 >= 254 ||
+        r2 <= 1 ||
+        r2 >= 254
+      ) {
+        continue;
+      }
+
+      const grad = refGrad > movGrad ? refGrad : movGrad;
+      const gScaled = grad / 32;
+      const flatWeight = 1 / (1 + gScaled * gScaled);
+      const nx = Math.min(x * invRefW, (refW - 1 - x) * invRefW);
+      const normEdgeDist = nx < ny ? nx : ny;
+      const isSeam = normEdgeDist < 0.2;
+      const seamBoost = 1 + 0.45 * Math.exp(-normEdgeDist / 0.14);
+
+      const gridX = Math.floor(x / step);
+      const hash = (gridX * 73856093) ^ (gridY * 19349663);
+      samples.push({
+        x,
+        y,
+        reference: [r0, r1, r2],
+        moving: [m0, m1, m2],
         priorWeight: flatWeight * seamBoost,
         isSeam,
         validation: (hash & 3) === 0,
@@ -930,19 +1382,29 @@ function excludeChangedRegion(
   height: number,
   step: number,
 ): number {
-  const errors = samples.map(residualFn).sort((a, b) => a - b);
-  const q10 = quantile(errors, 0.1);
-  const q20 = quantile(errors, 0.2);
-  const q28 = quantile(errors, 0.28);
+  const n = samples.length;
+  const sampleErrors = new Float64Array(n);
+  const scratch = new Float64Array(n);
+  for (let i = 0; i < n; i++) {
+    const err = residualFn(samples[i]);
+    sampleErrors[i] = err;
+    scratch[i] = err;
+  }
+  const k10 = Math.min(n - 1, Math.max(0, Math.floor((n - 1) * 0.1)));
+  const k20 = Math.min(n - 1, Math.max(0, Math.floor((n - 1) * 0.2)));
+  const k28 = Math.min(n - 1, Math.max(0, Math.floor((n - 1) * 0.28)));
+  const q10 = n > 0 ? quickselect(scratch, k10, 0, n - 1) : 0;
+  const q20 = n > 0 ? quickselect(scratch, k20, k10, n - 1) : 0;
+  const q28 = n > 0 ? quickselect(scratch, k28, k20, n - 1) : 0;
   const coreSpread = Math.max(0, q28 - q10);
   const threshold = Math.max(8, q20 + Math.max(4, coreSpread * 6));
   const gridWidth = Math.ceil(width / step);
   const gridHeight = Math.ceil(height / step);
   const changed = new Uint8Array(gridWidth * gridHeight);
-  for (const sample of samples) {
-    if (residualFn(sample) < threshold) continue;
-    const gridX = Math.floor(sample.x / step);
-    const gridY = Math.floor(sample.y / step);
+  for (let i = 0; i < n; i++) {
+    if (sampleErrors[i] < threshold) continue;
+    const gridX = Math.floor(samples[i].x / step);
+    const gridY = Math.floor(samples[i].y / step);
     changed[gridY * gridWidth + gridX] = 1;
   }
   const expanded = new Uint8Array(changed.length);
@@ -1008,7 +1470,7 @@ function evaluateMapping(
   samples: readonly ColorSample[],
   luts: [Float32Array, Float32Array, Float32Array],
   matrix: PhotometricColorMatrix | null,
-  refOklabCache: readonly [number, number, number][],
+  refOklabCache: Float32Array,
   validationSamples: readonly ColorSample[],
 ): EvaluationMetrics {
   let squared = 0;
@@ -1017,46 +1479,67 @@ function evaluateMapping(
   let seamCount = 0;
   let clipped = 0;
   const count = validationSamples.length;
+  const lut0 = luts[0];
+  const lut1 = luts[1];
+  const lut2 = luts[2];
+  const inv3 = 1 / 3;
+
+  const r00 = matrix ? matrix.rows[0][0] : 0;
+  const r01 = matrix ? matrix.rows[0][1] : 0;
+  const r02 = matrix ? matrix.rows[0][2] : 0;
+  const r10 = matrix ? matrix.rows[1][0] : 0;
+  const r11 = matrix ? matrix.rows[1][1] : 0;
+  const r12 = matrix ? matrix.rows[1][2] : 0;
+  const r20 = matrix ? matrix.rows[2][0] : 0;
+  const r21 = matrix ? matrix.rows[2][1] : 0;
+  const r22 = matrix ? matrix.rows[2][2] : 0;
+  const off0 = matrix ? matrix.offsets[0] : 0;
+  const off1 = matrix ? matrix.offsets[1] : 0;
+  const off2 = matrix ? matrix.offsets[2] : 0;
 
   for (let idx = 0; idx < count; idx++) {
     const sample = validationSamples[idx];
-    let p0 = sampleLut(luts[0], sample.moving[0]);
-    let p1 = sampleLut(luts[1], sample.moving[1]);
-    let p2 = sampleLut(luts[2], sample.moving[2]);
+    const m0 = sample.moving[0];
+    const m1 = sample.moving[1];
+    const m2 = sample.moving[2];
+    let p0 = sampleLut(lut0, m0);
+    let p1 = sampleLut(lut1, m1);
+    let p2 = sampleLut(lut2, m2);
     let raw0 = p0;
     let raw1 = p1;
     let raw2 = p2;
     if (matrix) {
-      const { rows, offsets } = matrix;
-      raw0 = rows[0][0] * p0 + rows[0][1] * p1 + rows[0][2] * p2 + offsets[0];
-      raw1 = rows[1][0] * p0 + rows[1][1] * p1 + rows[1][2] * p2 + offsets[1];
-      raw2 = rows[2][0] * p0 + rows[2][1] * p1 + rows[2][2] * p2 + offsets[2];
-      p0 = clamp(raw0, 0, 255);
-      p1 = clamp(raw1, 0, 255);
-      p2 = clamp(raw2, 0, 255);
+      raw0 = r00 * p0 + r01 * p1 + r02 * p2 + off0;
+      raw1 = r10 * p0 + r11 * p1 + r12 * p2 + off1;
+      raw2 = r20 * p0 + r21 * p1 + r22 * p2 + off2;
+      p0 = raw0 < 0 ? 0 : raw0 > 255 ? 255 : raw0;
+      p1 = raw1 < 0 ? 0 : raw1 > 255 ? 255 : raw1;
+      p2 = raw2 < 0 ? 0 : raw2 > 255 ? 255 : raw2;
     }
 
     const e0 = sample.reference[0] - p0;
     const e1 = sample.reference[1] - p1;
     const e2 = sample.reference[2] - p2;
-    const errSq = (e0 * e0 + e1 * e1 + e2 * e2) / 3;
+    const errSq = (e0 * e0 + e1 * e1 + e2 * e2) * inv3;
     squared += errSq;
     if (sample.isSeam) {
       seamSq += errSq;
       seamCount++;
     }
 
-    const predLab = rgbToOklab(p0, p1, p2);
-    const labErr = oklabDistance(refOklabCache[idx], predLab);
-    oklabSq += labErr * labErr;
+    const labOff = idx * 3;
+    oklabSq += oklabSquaredDistanceFromRgb(
+      refOklabCache[labOff],
+      refOklabCache[labOff + 1],
+      refOklabCache[labOff + 2],
+      p0,
+      p1,
+      p2,
+    );
 
-    const raws = [raw0, raw1, raw2];
-    for (let c = 0; c < 3; c++) {
-      const src = sample.moving[c];
-      if (src > 2 && src < 253 && (raws[c] <= 0.5 || raws[c] >= 254.5)) {
-        clipped++;
-      }
-    }
+    if (m0 > 2 && m0 < 253 && (raw0 <= 0.5 || raw0 >= 254.5)) clipped++;
+    if (m1 > 2 && m1 < 253 && (raw1 <= 0.5 || raw1 >= 254.5)) clipped++;
+    if (m2 > 2 && m2 < 253 && (raw2 <= 0.5 || raw2 >= 254.5)) clipped++;
   }
   void samples;
   return {
@@ -1089,8 +1572,9 @@ export function fitPhotometricModel(
   moving: RegistrationFrame,
   transform: SimilarityTransform,
   scope: PhotometricCorrectionScope = "auto",
+  prepared?: PreparedSmoothedFramePair,
 ): PhotometricModel | null {
-  const collected = collectSamples(reference, moving, transform);
+  const collected = collectSamples(reference, moving, transform, prepared);
   if (!collected || collected.samples.length < 100) return null;
   const { samples, step } = collected;
 
@@ -1159,9 +1643,11 @@ export function fitPhotometricModel(
   const validationSamples = samples.filter(
     (sample) => sample.validation && !sample.excluded,
   );
-  const refOklabCache = validationSamples.map((sample) =>
-    rgbToOklab(sample.reference[0], sample.reference[1], sample.reference[2]),
-  );
+  const refOklabCache = new Float32Array(validationSamples.length * 3);
+  for (let i = 0; i < validationSamples.length; i++) {
+    const ref = validationSamples[i].reference;
+    rgbToOklabInto(ref[0], ref[1], ref[2], refOklabCache, i * 3);
+  }
 
   const idLuts = identityLuts();
   const lumLuts = lutsFromAffine(luminance);
@@ -1364,6 +1850,223 @@ export function fitPhotometricModel(
     baselineRmse: identityEvaluation.rmse,
     oklabRmse: selectedEvaluation.oklabRmse,
     baselineOklabRmse: identityEvaluation.oklabRmse,
+    seamRmse: selectedEvaluation.seamRmse,
+    baselineSeamRmse: identityEvaluation.seamRmse,
+    validationImprovement: relativeImprovement,
+    outlierFraction: excludedFraction,
+    excludedFraction,
+    validationSamples: selectedEvaluation.count,
+    iterations,
+    samples: samples.length,
+  };
+}
+
+function evaluateAffineDirect(
+  validationSamples: readonly ColorSample[],
+  gains: readonly [number, number, number],
+  biases: readonly [number, number, number],
+): { rmse: number; seamRmse: number; count: number; clipping: number } {
+  const count = validationSamples.length;
+  const g0 = gains[0];
+  const g1 = gains[1];
+  const g2 = gains[2];
+  const b0 = biases[0];
+  const b1 = biases[1];
+  const b2 = biases[2];
+  const inv3 = 1 / 3;
+  let squared = 0;
+  let seamSq = 0;
+  let seamCount = 0;
+  let clipped = 0;
+  for (let i = 0; i < count; i++) {
+    const sample = validationSamples[i];
+    const m0 = sample.moving[0];
+    const m1 = sample.moving[1];
+    const m2 = sample.moving[2];
+    const raw0 = g0 * m0 + b0;
+    const raw1 = g1 * m1 + b1;
+    const raw2 = g2 * m2 + b2;
+    const p0 = raw0 < 0 ? 0 : raw0 > 255 ? 255 : raw0;
+    const p1 = raw1 < 0 ? 0 : raw1 > 255 ? 255 : raw1;
+    const p2 = raw2 < 0 ? 0 : raw2 > 255 ? 255 : raw2;
+    const e0 = sample.reference[0] - p0;
+    const e1 = sample.reference[1] - p1;
+    const e2 = sample.reference[2] - p2;
+    const errSq = (e0 * e0 + e1 * e1 + e2 * e2) * inv3;
+    squared += errSq;
+    if (sample.isSeam) {
+      seamSq += errSq;
+      seamCount++;
+    }
+    if (m0 > 2 && m0 < 253 && (raw0 <= 0.5 || raw0 >= 254.5)) clipped++;
+    if (m1 > 2 && m1 < 253 && (raw1 <= 0.5 || raw1 >= 254.5)) clipped++;
+    if (m2 > 2 && m2 < 253 && (raw2 <= 0.5 || raw2 >= 254.5)) clipped++;
+  }
+  return {
+    rmse: Math.sqrt(squared / Math.max(1, count)),
+    seamRmse: Math.sqrt(seamSq / Math.max(1, seamCount)),
+    count,
+    clipping: clipped / Math.max(1, count * 3),
+  };
+}
+
+const IDENTITY_TRANSFORM: SimilarityTransform = { a: 1, b: 0, tx: 0, ty: 0 };
+const FAST_AFFINE_DEFAULT_MAX_SAMPLES = 16_000;
+
+/** Lightweight linear-only photometric fit for change-mask estimation.
+ * Skips 9-knot monotone curves, 3x3 cross-channel matrix fitting, full-frame
+ * smoothing buffers (when `prepared` is omitted), and OKLab validation passes. */
+export function fitFastAffinePhotometric(
+  reference: RegistrationFrame,
+  moving: RegistrationFrame,
+  transformOrOptions?: SimilarityTransform | FastAffinePhotometricOptions,
+): PhotometricModel | null {
+  let transform: SimilarityTransform = IDENTITY_TRANSFORM;
+  let prepared: PreparedSmoothedFramePair | undefined;
+  let maxSamples = FAST_AFFINE_DEFAULT_MAX_SAMPLES;
+  if (transformOrOptions) {
+    if ("a" in transformOrOptions && typeof transformOrOptions.a === "number") {
+      transform = transformOrOptions;
+    } else {
+      const opts = transformOrOptions as FastAffinePhotometricOptions;
+      if (opts.transform) transform = opts.transform;
+      prepared = opts.prepared;
+      if (opts.maxSamples !== undefined) maxSamples = opts.maxSamples;
+    }
+  }
+
+  const collected = prepared
+    ? collectSamples(reference, moving, transform, prepared, maxSamples)
+    : collectFastAffineSamples(reference, moving, transform, maxSamples);
+  if (!collected || collected.samples.length < 100) return null;
+  const { samples, step } = collected;
+
+  let iterations = 0;
+  for (let iteration = 0; iteration < 2; iteration++) {
+    iterations++;
+    const initial = fitAffineCandidate(
+      samples,
+      "rgb",
+      reference.width,
+      reference.height,
+    );
+    const residualFn = (sample: ColorSample) =>
+      residual(sample, initial.gains, initial.biases);
+    if (
+      excludeChangedRegion(
+        samples,
+        residualFn,
+        reference.width,
+        reference.height,
+        step,
+      ) === 0
+    ) {
+      break;
+    }
+  }
+
+  const excluded = samples.filter((sample) => sample.excluded).length;
+  const excludedFraction = excluded / samples.length;
+  const luminance = fitAffineCandidate(
+    samples,
+    "luminance",
+    reference.width,
+    reference.height,
+  );
+  const color = fitAffineCandidate(
+    samples,
+    "rgb",
+    reference.width,
+    reference.height,
+  );
+
+  const validationSamples = samples.filter(
+    (sample) => sample.validation && !sample.excluded,
+  );
+  const identityEvaluation = evaluateAffineDirect(
+    validationSamples,
+    [1, 1, 1],
+    [0, 0, 0],
+  );
+  const luminanceEvaluation = evaluateAffineDirect(
+    validationSamples,
+    luminance.gains,
+    luminance.biases,
+  );
+  const colorEvaluation = evaluateAffineDirect(
+    validationSamples,
+    color.gains,
+    color.biases,
+  );
+
+  let selectedKind: PhotometricModelKind = "luminance";
+  let selectedAffine: AffineCandidate = luminance;
+  let selectedEvaluation = luminanceEvaluation;
+  const colorMustGain = Math.max(0.35, identityEvaluation.rmse * 0.03);
+  if (colorEvaluation.rmse + colorMustGain < luminanceEvaluation.rmse) {
+    selectedKind = "rgb";
+    selectedAffine = color;
+    selectedEvaluation = colorEvaluation;
+  }
+
+  const absoluteImprovement = identityEvaluation.rmse - selectedEvaluation.rmse;
+  const relativeImprovement =
+    absoluteImprovement / Math.max(1, identityEvaluation.rmse);
+  const affineHitLimit =
+    selectedAffine.gains.some((gain) => gain <= 0.6501 || gain >= 1.4999) ||
+    selectedAffine.biases.some((bias) => Math.abs(bias) >= 47.99);
+
+  let rejectionReason: string | undefined;
+  if (excludedFraction > MAX_EXCLUDED_FRACTION) {
+    rejectionReason = "changed area is too large";
+  } else if (selectedEvaluation.count < MIN_VALIDATION_SAMPLES) {
+    rejectionReason = "insufficient unchanged validation samples";
+  } else if (affineHitLimit) {
+    rejectionReason = "correction reached safety limits";
+  } else if (selectedEvaluation.rmse > 24) {
+    rejectionReason = "residual color error is too large";
+  } else if (selectedEvaluation.clipping > 0.03) {
+    rejectionReason = "correction would clip too many colors";
+  } else if (!(absoluteImprovement >= 0.75 && relativeImprovement >= 0.08)) {
+    rejectionReason = "validation improvement is too small";
+  }
+
+  let referenceSaturation = 0;
+  let movingSaturation = 0;
+  let saturationSamples = 0;
+  for (const sample of samples) {
+    if (sample.excluded) continue;
+    referenceSaturation += saturation(sample.reference);
+    movingSaturation += saturation(sample.moving);
+    saturationSamples++;
+  }
+  const meanReferenceSaturation =
+    referenceSaturation / Math.max(1, saturationSamples);
+  const meanMovingSaturation =
+    movingSaturation / Math.max(1, saturationSamples);
+  const brightnessGain =
+    selectedAffine.gains[0] * LUMINANCE_WEIGHTS[0] +
+    selectedAffine.gains[1] * LUMINANCE_WEIGHTS[1] +
+    selectedAffine.gains[2] * LUMINANCE_WEIGHTS[2];
+  const brightnessBias =
+    selectedAffine.biases[0] * LUMINANCE_WEIGHTS[0] +
+    selectedAffine.biases[1] * LUMINANCE_WEIGHTS[1] +
+    selectedAffine.biases[2] * LUMINANCE_WEIGHTS[2];
+
+  return {
+    gains: selectedAffine.gains,
+    biases: selectedAffine.biases,
+    kind: selectedKind,
+    accepted: !rejectionReason,
+    rejectionReason,
+    brightnessGain,
+    brightnessBias,
+    saturationScale:
+      meanMovingSaturation > 1e-4
+        ? clamp(meanReferenceSaturation / meanMovingSaturation, 0.25, 4)
+        : 1,
+    rmse: selectedEvaluation.rmse,
+    baselineRmse: identityEvaluation.rmse,
     seamRmse: selectedEvaluation.seamRmse,
     baselineSeamRmse: identityEvaluation.seamRmse,
     validationImprovement: relativeImprovement,
