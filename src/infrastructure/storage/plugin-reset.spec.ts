@@ -698,4 +698,38 @@ describe("startup plugin-reset.json self-cleanup", () => {
     expect(removed).toContain("api_key_comfyui");
     expect(local.getItem(PLUGIN_LAST_RESET_AT_KEY)).toBe("1766250000000");
   });
+
+  it("clears macOS PluginData credentials file without touching UXP Keychain secureStorage", async () => {
+    const local = createMapLocalStorage();
+    let deleted = false;
+    const credFile = {
+      name: "credentials.v1.json",
+      isFile: true,
+      async delete() {
+        deleted = true;
+      },
+    };
+    const res = await applyPendingPluginResetIfNeeded({
+      platform: "darwin",
+      readResetFileText: async () =>
+        JSON.stringify({
+          schemaVersion: 1,
+          requestedAt: 1766260000000,
+          scopes: { settingsAndCache: false, apiKeys: true },
+        }),
+      localStorage: local,
+      getDataFolder: async () => ({
+        name: "PluginData",
+        isFolder: true,
+        async getEntries() {
+          return deleted ? [] : [credFile];
+        },
+      }),
+    });
+    expect(res.applied).toBe(true);
+    expect(res.clearedApiKeys).toBe(true);
+    expect(res.warnings).toEqual([]);
+    expect(deleted).toBe(true);
+    expect(local.getItem(PLUGIN_LAST_RESET_AT_KEY)).toBe("1766260000000");
+  });
 });
