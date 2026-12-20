@@ -80,6 +80,7 @@ func (a *App) replayOnboarding() {
 	a.UpdateToastOpen.Set(false)
 	a.DevDialogOpen.Set(false)
 	a.ComfyGuideOpen.Set(false)
+	a.ResetDialogOpen.Set(false)
 	a.OnboardingStep.Set(0)
 	a.ActiveTab.Set("ps")
 	a.OnboardingOpen.Set(true)
@@ -114,6 +115,7 @@ func (a *App) coachmarkStepActive(step int) bool {
 	if a.OnboardingOpen.Get() ||
 		a.ComfyGuideOpen.Get() ||
 		a.UpdateDialogOpen.Get() ||
+		a.ResetDialogOpen.Get() ||
 		a.QueueOpen.Get() ||
 		a.DevDialogOpen.Get() ||
 		a.UninstallOpen.Get() ||

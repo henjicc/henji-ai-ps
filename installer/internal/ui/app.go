@@ -16,6 +16,7 @@ import (
 	"github.com/henjicc/henji-ai-ps/installer/internal/bridge"
 	"github.com/henjicc/henji-ai-ps/installer/internal/comfydetect"
 	"github.com/henjicc/henji-ai-ps/installer/internal/comfyext"
+	"github.com/henjicc/henji-ai-ps/installer/internal/datareset"
 	"github.com/henjicc/henji-ai-ps/installer/internal/devsource"
 	"github.com/henjicc/henji-ai-ps/installer/internal/downloader"
 	"github.com/henjicc/henji-ai-ps/installer/internal/manifest"
@@ -130,6 +131,14 @@ type App struct {
 	UpdateStatusText   *mui.Signal[string]
 	UpdateError        *mui.Signal[string]
 
+	// Data reset modal state
+	ResetDialogOpen        *mui.Signal[bool]
+	ResetOptManager        *mui.Signal[bool]
+	ResetOptPluginSettings *mui.Signal[bool]
+	ResetOptPluginAPIKeys  *mui.Signal[bool]
+	ResetBusy              *mui.Signal[bool]
+	ResetError             *mui.Signal[string]
+
 	customPSDirs      []string
 	discoverPS        func() []psdetect.PSInstance
 	inspectPreflight  func() psdetect.PreflightEnv
@@ -142,6 +151,7 @@ type App struct {
 	downloadModel     func(ctx context.Context, req downloader.Request) error
 	checkPluginUpdate func(ctx context.Context, currentVersion string) (*updater.CheckResult, error)
 	checkNodeUpdate   func(ctx context.Context, installedVersion string) (*updater.CheckResult, error)
+	executeReset      func(opts datareset.Options) (datareset.Result, error)
 
 	skipAutoScan        bool
 	silentUpdateOnce    sync.Once
@@ -232,9 +242,15 @@ func NewApp(devCfg devsource.Config, payload psdeploy.PayloadSource, skipAutoSca
 		UpdateChecking:        mui.NewSignal(false),
 		UpdateDownloading:     mui.NewSignal(false),
 		UpdateProgressPct:     mui.NewSignal(0),
-		UpdateStatusText:      mui.NewSignal(""),
-		UpdateError:           mui.NewSignal(""),
-		customPSDirs:      prefs.CustomPSDirsCopy(),
+		UpdateStatusText:       mui.NewSignal(""),
+		UpdateError:            mui.NewSignal(""),
+		ResetDialogOpen:        mui.NewSignal(false),
+		ResetOptManager:        mui.NewSignal(false),
+		ResetOptPluginSettings: mui.NewSignal(false),
+		ResetOptPluginAPIKeys:  mui.NewSignal(false),
+		ResetBusy:              mui.NewSignal(false),
+		ResetError:             mui.NewSignal(""),
+		customPSDirs:           prefs.CustomPSDirsCopy(),
 		skipAutoScan:      skipAutoScan,
 	}
 
@@ -804,6 +820,7 @@ func (a *App) View() {
 	a.renderOnboardingDialog(c)
 	a.renderDevSourceDialog(c)
 	a.renderUpdateDialog(c)
+	a.renderResetDialog(c)
 	a.renderUpdateFloatingCard(c)
 	renderToastViewport()
 

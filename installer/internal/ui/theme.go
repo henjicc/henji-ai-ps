@@ -505,6 +505,7 @@ var (
 	svgDownload          *mui.SVG
 	svgInfo              *mui.SVG
 	svgCopy              *mui.SVG
+	svgCheckMark         *mui.SVG
 	svgCheckCircle       *mui.SVG
 	svgOnboardDualEngine *mui.SVG
 	svgOnboardPortable   *mui.SVG
@@ -532,6 +533,7 @@ func init() {
 	svgDownload = strokeIcon(`<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>`)
 	svgInfo = strokeIcon(`<circle cx="12" cy="12" r="9"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/>`)
 	svgCopy = strokeIcon(`<rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>`)
+	svgCheckMark = mui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`))
 	svgCheckCircle = mui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="#173425" stroke="#43B96B" stroke-width="1.3"/><path d="M5 8.2 L7.1 10.3 L11.2 5.9" fill="none" stroke="#43B96B" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>`))
 	svgOnboardDualEngine = mui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 44 44"><rect x="2" y="2" width="40" height="40" rx="10" fill="#121B26" stroke="#244361" stroke-width="1.4"/><path d="M10.5 19.5h8.2a2.8 2.8 0 0 0 .3-5.6 4.2 4.2 0 0 0-7.9-1.1 3.2 3.2 0 0 0-.6 6.7Z" fill="none" stroke="#5DA9F6" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><g transform="translate(21.2 19.8) scale(0.56)"><path fill-rule="evenodd" fill="#09A8F7" d="` + comfyMarkPath + `"/></g><path d="M13.5 23v2.8a2.2 2.2 0 0 0 2.2 2.2h2.3" fill="none" stroke="#4D6682" stroke-width="1.5" stroke-linecap="round"/></svg>`))
 	svgOnboardPortable = mui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 44 44"><rect x="2" y="2" width="40" height="40" rx="10" fill="#171B24" stroke="#2D3546" stroke-width="1.4"/><path d="M15 11.5h9.5l5.5 5.5v14.5a2 2 0 0 1-2 2H15a2 2 0 0 1-2-2v-18a2 2 0 0 1 2-2Z" fill="#10141C" stroke="#8E9BB0" stroke-width="1.6" stroke-linejoin="round"/><path d="M24.5 11.5v5.5H30" fill="none" stroke="#8E9BB0" stroke-width="1.6" stroke-linejoin="round"/><path d="M18.6 25.6a3.8 3.8 0 0 1 6.6-1.9M25.4 27.6a3.8 3.8 0 0 1-6.6 1.9" fill="none" stroke="#09A8F7" stroke-width="1.8" stroke-linecap="round"/></svg>`))

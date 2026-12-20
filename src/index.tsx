@@ -5,6 +5,7 @@ import { warmConfiguredProviderEndpoints } from "./infrastructure/ai-sdk";
 import { hydrateComfyUiWorkflows } from "./infrastructure/comfyui";
 import { initLanguageFromHost, t } from "./i18n";
 import { getSavedLanguage } from "./infrastructure/storage";
+import { applyPendingPluginResetIfNeeded } from "./infrastructure/storage/plugin-reset";
 import { useAppStore } from "./store/app-store";
 import {
   initializeTaskHistoryPersistence,
@@ -335,12 +336,18 @@ let activePanelController: WebViewPanelController | null = null;
 let hostBootstrapped = false;
 let registeredDocListener: ((event: string) => void) | null = null;
 let unloadBound = false;
+let mountGeneration = 0;
+
+const onDomContentLoaded = () => {
+  void mount();
+};
 
 export function unmount(): void {
+  mountGeneration += 1;
   activePanelController?.dispose();
   activePanelController = null;
   if (typeof document !== "undefined") {
-    document.removeEventListener("DOMContentLoaded", mount);
+    document.removeEventListener("DOMContentLoaded", onDomContentLoaded);
   }
   if (registeredDocListener) {
     try {
@@ -360,19 +367,35 @@ export function unmount(): void {
   }
 }
 
-export function mount(): void {
+export async function mount(): Promise<void> {
   if (typeof document === "undefined") return;
   const aiGenWebView = document.getElementById(
     DEFAULT_WEBVIEW_ID,
   ) as UxpWebViewElement | null;
   if (!aiGenWebView) {
-    document.addEventListener("DOMContentLoaded", mount, { once: true });
+    document.addEventListener("DOMContentLoaded", onDomContentLoaded, {
+      once: true,
+    });
     return;
   }
+
+  const generation = ++mountGeneration;
 
   // Dispose any prior controller instance on re-mount to avoid timer/listener leaks.
   activePanelController?.dispose();
   activePanelController = null;
+
+  // Apply any pending desktop-manager reset request before reading saved language,
+  // ComfyUI workflows, task history, or attaching the WebView snapshot bridge.
+  try {
+    await applyPendingPluginResetIfNeeded();
+  } catch (error) {
+    console.warn(
+      "[PluginReset] startup reset failed",
+      error instanceof Error ? error.message : String(error),
+    );
+  }
+  if (generation !== mountGeneration) return;
 
   // Resolve UI language: saved preference wins, else fall back to the PS locale.
   const savedLang = getSavedLanguage();
@@ -437,5 +460,5 @@ export function mount(): void {
 
 if (typeof document !== "undefined") {
   console.clear(); // Clear logs on each reload
-  mount();
+  void mount();
 }

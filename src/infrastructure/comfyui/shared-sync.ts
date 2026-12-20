@@ -28,11 +28,13 @@ export interface SharedComfySyncRecord {
   updatedBy?: SharedComfyUpdatedBy | string;
 }
 
-export interface SharedComfySyncCandidate {
+export interface SharedInstallerFileCandidate {
   parentDir: string;
   dirPath: string;
   filePath: string;
 }
+
+export type SharedComfySyncCandidate = SharedInstallerFileCandidate;
 
 export interface SharedComfySyncFileAdapter {
   readText(): Promise<string | null>;
@@ -161,10 +163,23 @@ function dedupeKeyForPath(nativePath: string, isWindows: boolean): string {
     : normalized;
 }
 
-function makeCandidate(parentDir: string): SharedComfySyncCandidate {
+function isSafeSharedFileName(fileName: string): boolean {
+  const trimmed = fileName.trim();
+  return (
+    trimmed.length > 0 &&
+    trimmed !== "." &&
+    trimmed !== ".." &&
+    !/[\\/]/.test(trimmed)
+  );
+}
+
+function makeCandidate(
+  parentDir: string,
+  fileName: string,
+): SharedInstallerFileCandidate {
   const normalizedParent = stripTrailingSlashes(parentDir.replace(/\\/g, "/"));
   const dirPath = joinForwardPath(normalizedParent, SHARED_COMFY_SYNC_DIR_NAME);
-  const filePath = joinForwardPath(dirPath, SHARED_COMFY_SYNC_FILE_NAME);
+  const filePath = joinForwardPath(dirPath, fileName.trim());
   return {
     parentDir: normalizedParent,
     dirPath,
@@ -173,32 +188,40 @@ function makeCandidate(parentDir: string): SharedComfySyncCandidate {
 }
 
 /**
- * Resolves deduplicated candidate locations for `comfyui-sync.json`:
- * - Windows primary: `<homedir>/AppData/Roaming/HenjiAI-PS-Installer/comfyui-sync.json`
- * - macOS primary: `<homedir>/Library/Application Support/HenjiAI-PS-Installer/comfyui-sync.json`
- * - Secondary (deduplicated): `<roamingRoot>/HenjiAI-PS-Installer/comfyui-sync.json`
- *   derived from `localFileSystem.getDataFolder().nativePath`.
+ * Resolves deduplicated candidate locations for a shared installer/plugin file
+ * under `<UserConfigDir>/HenjiAI-PS-Installer/<fileName>`:
+ * - Windows primary: `<homedir>/AppData/Roaming/HenjiAI-PS-Installer/<fileName>`
+ * - macOS primary: `<homedir>/Library/Application Support/HenjiAI-PS-Installer/<fileName>`
+ * - Secondary (deduplicated): `<roamingRoot>/HenjiAI-PS-Installer/<fileName>`
+ *   derived from `localFileSystem.getDataFolder().nativePath` (portable PS / redirected roaming).
  */
-export function resolveSharedComfySyncCandidates(env: {
-  platform?: string;
-  homedir?: string;
-  dataFolderNativePath?: string;
-}): SharedComfySyncCandidate[] {
+export function resolveSharedInstallerFileCandidates(
+  env: {
+    platform?: string;
+    homedir?: string;
+    dataFolderNativePath?: string;
+  },
+  fileName: string,
+): SharedInstallerFileCandidate[] {
+  if (!isSafeSharedFileName(fileName)) return [];
+
   const platform = (env.platform ?? "").trim().toLowerCase();
   const homedir = (env.homedir ?? "").trim();
+  const dataFolderNativePath = (env.dataFolderNativePath ?? "").trim();
   const isMac = platform === "darwin" || platform.startsWith("mac");
   const isWindows =
     !isMac &&
     (platform === "win32" ||
       platform.startsWith("win") ||
-      /^[a-zA-Z]:[\\/]/.test(homedir));
+      /^[a-zA-Z]:[\\/]/.test(homedir) ||
+      /^[a-zA-Z]:[\\/]/.test(dataFolderNativePath));
 
-  const candidates: SharedComfySyncCandidate[] = [];
+  const candidates: SharedInstallerFileCandidate[] = [];
   const seen = new Set<string>();
 
   const addIfUnique = (parentDir: string | null | undefined) => {
     if (!parentDir || !parentDir.trim()) return;
-    const candidate = makeCandidate(parentDir);
+    const candidate = makeCandidate(parentDir, fileName);
     const key = dedupeKeyForPath(candidate.filePath, isWindows);
     if (seen.has(key)) return;
     seen.add(key);
@@ -213,16 +236,25 @@ export function resolveSharedComfySyncCandidates(env: {
     }
   }
 
-  if (env.dataFolderNativePath) {
-    const roamingRoot = extractRoamingRootFromUxpDataPath(
-      env.dataFolderNativePath,
-    );
+  if (dataFolderNativePath) {
+    const roamingRoot = extractRoamingRootFromUxpDataPath(dataFolderNativePath);
     if (roamingRoot) {
       addIfUnique(roamingRoot);
     }
   }
 
   return candidates;
+}
+
+/**
+ * Resolves deduplicated candidate locations for `comfyui-sync.json`.
+ */
+export function resolveSharedComfySyncCandidates(env: {
+  platform?: string;
+  homedir?: string;
+  dataFolderNativePath?: string;
+}): SharedComfySyncCandidate[] {
+  return resolveSharedInstallerFileCandidates(env, SHARED_COMFY_SYNC_FILE_NAME);
 }
 
 /**
@@ -381,9 +413,34 @@ export function reconcileSharedComfyConfig(
   };
 }
 
-async function resolveRuntimeCandidates(
-  fs: RuntimeSharedFileSystem | undefined,
-): Promise<SharedComfySyncCandidate[]> {
+function getUxpSharedFileSystem(): RuntimeSharedFileSystem | undefined {
+  try {
+    return uxp?.storage?.localFileSystem as unknown as
+      | RuntimeSharedFileSystem
+      | undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function getUxpUtf8Format(): symbol | undefined {
+  try {
+    return (uxp?.storage?.formats as unknown as { utf8?: symbol } | undefined)
+      ?.utf8;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Resolves runtime candidate paths for a shared installer/plugin file using
+ * UXP `os` metadata and `localFileSystem.getDataFolder().nativePath`.
+ */
+export async function resolveRuntimeSharedInstallerFileCandidates(
+  fileName: string,
+  fs?: RuntimeSharedFileSystem,
+): Promise<SharedInstallerFileCandidate[]> {
+  const effectiveFs = fs ?? getUxpSharedFileSystem();
   let platform: string | undefined;
   let homedir: string | undefined;
   try {
@@ -398,9 +455,9 @@ async function resolveRuntimeCandidates(
   }
 
   let dataFolderNativePath: string | undefined;
-  if (typeof fs?.getDataFolder === "function") {
+  if (typeof effectiveFs?.getDataFolder === "function") {
     try {
-      const dataFolder = await fs.getDataFolder();
+      const dataFolder = await effectiveFs.getDataFolder();
       if (typeof dataFolder?.nativePath === "string") {
         dataFolderNativePath = dataFolder.nativePath;
       }
@@ -409,11 +466,61 @@ async function resolveRuntimeCandidates(
     }
   }
 
-  return resolveSharedComfySyncCandidates({
-    platform,
-    homedir,
-    dataFolderNativePath,
-  });
+  return resolveSharedInstallerFileCandidates(
+    {
+      platform,
+      homedir,
+      dataFolderNativePath,
+    },
+    fileName,
+  );
+}
+
+/**
+ * Reads the first non-empty UTF-8 text file found across resolved shared
+ * installer/plugin candidate paths. Never throws on host FS failures.
+ */
+export async function readSharedInstallerFileText(
+  fileName: string,
+): Promise<string | null> {
+  try {
+    if (!isSafeSharedFileName(fileName)) return null;
+    const fs = getUxpSharedFileSystem();
+    if (!fs || typeof fs.getEntryWithUrl !== "function") return null;
+    const candidates = await resolveRuntimeSharedInstallerFileCandidates(
+      fileName,
+      fs,
+    );
+    const utf8 = getUxpUtf8Format();
+    for (const candidate of candidates) {
+      try {
+        const entry = await fs.getEntryWithUrl(
+          nativePathToUxpFileUrl(candidate.filePath),
+        );
+        if (!entry?.isFile || typeof entry.read !== "function") continue;
+        const content = await entry.read(
+          utf8 !== undefined ? { format: utf8 } : undefined,
+        );
+        if (typeof content === "string" && content.trim().length > 0) {
+          return content;
+        }
+      } catch {
+        // Try next candidate silently.
+      }
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+async function resolveRuntimeCandidates(
+  fs: RuntimeSharedFileSystem | undefined,
+): Promise<SharedComfySyncCandidate[]> {
+  return resolveRuntimeSharedInstallerFileCandidates(
+    SHARED_COMFY_SYNC_FILE_NAME,
+    fs,
+  );
 }
 
 async function ensureSyncFolder(
@@ -460,32 +567,13 @@ async function ensureSyncFolder(
 export function createUxpSharedComfySyncFileAdapter(): SharedComfySyncFileAdapter {
   let lastReadCandidateFilePath: string | null = null;
 
-  const getFs = (): RuntimeSharedFileSystem | undefined => {
-    try {
-      return uxp?.storage?.localFileSystem as unknown as
-        | RuntimeSharedFileSystem
-        | undefined;
-    } catch {
-      return undefined;
-    }
-  };
-
-  const getUtf8Format = (): symbol | undefined => {
-    try {
-      return (uxp?.storage?.formats as unknown as { utf8?: symbol } | undefined)
-        ?.utf8;
-    } catch {
-      return undefined;
-    }
-  };
-
   return {
     async readText(): Promise<string | null> {
       try {
-        const fs = getFs();
+        const fs = getUxpSharedFileSystem();
         if (!fs || typeof fs.getEntryWithUrl !== "function") return null;
         const candidates = await resolveRuntimeCandidates(fs);
-        const utf8 = getUtf8Format();
+        const utf8 = getUxpUtf8Format();
         for (const candidate of candidates) {
           try {
             const entry = await fs.getEntryWithUrl(
@@ -511,7 +599,7 @@ export function createUxpSharedComfySyncFileAdapter(): SharedComfySyncFileAdapte
 
     async writeText(content: string): Promise<void> {
       try {
-        const fs = getFs();
+        const fs = getUxpSharedFileSystem();
         if (!fs || typeof fs.getEntryWithUrl !== "function") return;
         const candidates = await resolveRuntimeCandidates(fs);
         if (candidates.length === 0) return;
@@ -528,7 +616,7 @@ export function createUxpSharedComfySyncFileAdapter(): SharedComfySyncFileAdapte
             ]
           : candidates;
 
-        const utf8 = getUtf8Format();
+        const utf8 = getUxpUtf8Format();
         for (const candidate of ordered) {
           try {
             const folder = await ensureSyncFolder(fs, candidate);

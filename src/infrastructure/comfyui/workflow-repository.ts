@@ -32,6 +32,11 @@ export interface WorkflowLoadResult {
   skippedInvalidCount: number;
 }
 
+export interface ClearSyncedWorkflowsResult {
+  removedCount: number;
+  remainingCount: number;
+}
+
 export interface WorkflowFileStorage {
   readText(fileName: string): Promise<string | null>;
   writeText(fileName: string, content: string): Promise<void>;
@@ -538,6 +543,30 @@ export class ComfyWorkflowRepository {
     });
   }
 
+  /**
+   * Removes only `source === "synced"` workflows while strictly preserving all
+   * `source === "imported"` user workflows. Never creates or rewrites storage
+   * files when no synced workflow exists.
+   */
+  clearSyncedWorkflows(): Promise<ClearSyncedWorkflowsResult> {
+    return this.enqueue(async () => {
+      const { records } = await this.readInternal();
+      const remaining = records.filter((rec) => rec.source !== "synced");
+      const removedCount = records.length - remaining.length;
+      if (removedCount === 0) {
+        return {
+          removedCount: 0,
+          remainingCount: records.length,
+        };
+      }
+      await this.writeInternal(remaining);
+      return {
+        removedCount,
+        remainingCount: remaining.length,
+      };
+    });
+  }
+
   saveAll(records: ComfyWorkflowRecord[]): Promise<void> {
     for (const rec of records) {
       if (!isValidWorkflowPackage(rec.pkg)) {
@@ -548,4 +577,24 @@ export class ComfyWorkflowRepository {
     }
     return this.enqueue(() => this.writeInternal(records));
   }
+}
+
+/**
+ * Clears cached `source === "synced"` ComfyUI workflows from storage while
+ * strictly preserving user-imported (`source === "imported"`) workflows.
+ */
+export async function clearSyncedComfyUiWorkflows(
+  options: {
+    repository?: ComfyWorkflowRepository;
+    storage?: WorkflowFileStorage;
+    now?: () => string;
+  } = {},
+): Promise<ClearSyncedWorkflowsResult> {
+  const repo =
+    options.repository ??
+    new ComfyWorkflowRepository({
+      storage: options.storage,
+      now: options.now,
+    });
+  return repo.clearSyncedWorkflows();
 }

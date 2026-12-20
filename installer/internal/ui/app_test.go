@@ -12,6 +12,7 @@ import (
 
 	"github.com/henjicc/henji-ai-ps/installer/internal/bridge"
 	"github.com/henjicc/henji-ai-ps/installer/internal/comfydetect"
+	"github.com/henjicc/henji-ai-ps/installer/internal/datareset"
 	"github.com/henjicc/henji-ai-ps/installer/internal/devsource"
 	"github.com/henjicc/henji-ai-ps/installer/internal/downloader"
 	"github.com/henjicc/henji-ai-ps/installer/internal/matcher"
@@ -81,7 +82,7 @@ func TestCoreTabsAndDialogsRenderCleanly(t *testing.T) {
 		tester.Frame()
 	}
 	app.PluginUpdate.Set(&updater.CheckResult{CurrentVersion: "1.0.0", LatestVersion: "1.1.0", HasUpdate: true, Channel: "stable"})
-	for _, modal := range []*mui.Signal[bool]{app.OnboardingOpen, app.ComfyGuideOpen, app.UninstallOpen, app.UpdateDialogOpen} {
+	for _, modal := range []*mui.Signal[bool]{app.OnboardingOpen, app.ComfyGuideOpen, app.UninstallOpen, app.UpdateDialogOpen, app.ResetDialogOpen} {
 		modal.Set(true)
 		tester.Advance(200 * time.Millisecond)
 		if modal == app.UpdateDialogOpen && !tester.HasText("v"+AppVersion) {
@@ -118,7 +119,7 @@ func TestCoreTabsAndDialogsRenderCleanly(t *testing.T) {
 func TestVectorAssetsSupported(t *testing.T) {
 	for i, svg := range []*mui.SVG{
 		svgBrandMark, svgBrandTile, svgPSTile, svgPS, svgComfy, svgComfyTile,
-		svgModels, svgDownload, svgInfo, svgCopy, svgCheckCircle,
+		svgModels, svgDownload, svgInfo, svgCopy, svgCheckMark, svgCheckCircle,
 		svgOnboardDualEngine, svgOnboardPortable,
 	} {
 		if svg == nil || len(svg.Unsupported()) > 0 {
@@ -815,5 +816,148 @@ func TestComfySyncWritesOnTestConnectionAndWorkflowPublish(t *testing.T) {
 	if !ok || st.Endpoint != "http://127.0.0.1:8201" || st.AutoEnableAt <= 0 || st.UpdatedBy != userprefs.ComfySyncByInstaller {
 		t.Fatalf("expected publishWorkflowToBridge to write endpoint + AutoEnableAt, got %+v (ok=%v)", st, ok)
 	}
+	assertNoUntracked(t, tester)
+}
+
+func TestResetDialogFlowAndManagerMemoryReset(t *testing.T) {
+	app := newTestApp()
+	psRefreshed := 0
+	comfyDetected := 0
+	app.discoverPS = func() []psdetect.PSInstance {
+		psRefreshed++
+		return nil
+	}
+	app.discoverComfy = func(string) []comfydetect.ComfyInstance {
+		comfyDetected++
+		return nil
+	}
+
+	gotOptsCh := make(chan datareset.Options, 2)
+	app.executeReset = func(opts datareset.Options) (datareset.Result, error) {
+		gotOptsCh <- opts
+		return datareset.Result{ManagerReset: opts.ResetManager}, nil
+	}
+
+	// Pre-populate manager memory state to confirm full cleanup on manager reset.
+	app.Prefs = userprefs.Prefs{
+		ComfyRoot:           `D:\FakeComfy`,
+		CustomPSDirs:        []string{`D:\FakePS`},
+		OnboardingDismissed: true,
+		ComfySyncSeenAt:     999,
+		ComfyEndpoints:      map[string]string{`d:\fakecomfy`: "http://127.0.0.1:8199"},
+		ComfyLaunchers:      map[string]string{`d:\fakecomfy`: `D:\FakeComfy\run.bat`},
+		ConfirmedModels:     map[string]map[string]string{"wf1": {"slot1": "m.safetensors"}},
+	}
+	app.customPSDirs = []string{`D:\FakePS`}
+	app.FuzzyConfirmed = map[string]map[string]string{"wf1": {"slot1": "m.safetensors"}}
+	app.FuzzyDraft = map[string]*mui.Signal[string]{"wf1::slot1": mui.NewSignal("m.safetensors")}
+	app.ComfyInstance.Set(&comfydetect.ComfyInstance{RootDir: `D:\FakeComfy`, Endpoint: "http://127.0.0.1:8199"})
+	app.ComfyEndpoint.Set("http://127.0.0.1:8199")
+	app.ComfyLauncherPick.Set("run.bat")
+	app.PublishedWfs.Set(map[string]bool{"wf1": true})
+	app.LocalWfStatus.Set(map[string]bridge.LocalWorkflowStatus{"wf1": {Exists: true}})
+	app.DismissedPluginVer = "1.1.0"
+	app.DismissedNodeVer = "1.2.0"
+	app.OnboardingStep.Set(1)
+
+	tester := mui.NewTester(app.View, 900, 600)
+	defer tester.Close()
+
+	// 1. UpdateDownloading disables the "重置数据" button inside About & Update dialog.
+	app.UpdateDialogOpen.Set(true)
+	app.UpdateDownloading.Set(true)
+	tester.Advance(200 * time.Millisecond)
+	if btn, ok := tester.AccessByRole(mui.RoleButton, "重置数据"); !ok || !btn.Disabled {
+		t.Fatalf("expected 重置数据 disabled while update downloading, ok=%v disabled=%v", ok, btn.Disabled)
+	}
+	app.UpdateDownloading.Set(false)
+	tester.Frame()
+
+	// 2. Clicking "重置数据" closes About dialog, resets checkboxes to false, and opens Reset dialog.
+	app.ResetOptManager.Set(true) // ensure stale checked state is wiped on open
+	mustClick(t, tester, "重置数据")
+	tester.Advance(200 * time.Millisecond)
+	if app.UpdateDialogOpen.Peek() || !app.ResetDialogOpen.Peek() {
+		t.Fatalf("expected transition UpdateDialog->ResetDialog, update=%v reset=%v", app.UpdateDialogOpen.Peek(), app.ResetDialogOpen.Peek())
+	}
+	if app.ResetOptManager.Peek() || app.ResetOptPluginSettings.Peek() || app.ResetOptPluginAPIKeys.Peek() {
+		t.Fatal("expected all reset options to default to false when opening dialog")
+	}
+	if app.coachmarkStepActive(1) {
+		t.Fatal("expected ResetDialogOpen to suppress active coachmark")
+	}
+	if btn, ok := tester.AccessByRole(mui.RoleButton, "确认重置"); !ok || !btn.Disabled {
+		t.Fatalf("expected 确认重置 disabled when nothing is selected, ok=%v disabled=%v", ok, btn.Disabled)
+	}
+
+	// 3. Toggling high-risk API keys option switches button label to "确认彻底重置" and enables it.
+	mustClick(t, tester, "清除 PS 插件 API 密钥")
+	if btn, ok := tester.AccessByRole(mui.RoleButton, "确认彻底重置"); !ok || btn.Disabled {
+		t.Fatalf("expected enabled 确认彻底重置 when API keys option is checked, ok=%v disabled=%v", ok, btn.Disabled)
+	}
+	// Uncheck API keys and check manager reset only.
+	mustClick(t, tester, "清除 PS 插件 API 密钥")
+	mustClick(t, tester, "管理器设置与缓存")
+	if btn, ok := tester.AccessByRole(mui.RoleButton, "确认重置"); !ok || btn.Disabled {
+		t.Fatalf("expected enabled 确认重置 for manager reset, ok=%v disabled=%v", ok, btn.Disabled)
+	}
+
+	// 4. Confirming executes reset, wipes App memory state, and triggers RefreshPS + AutoDetectComfy.
+	mustClick(t, tester, "确认重置")
+	select {
+	case got := <-gotOptsCh:
+		if !got.ResetManager || got.ResetPluginSettings || got.ResetPluginAPIKeys {
+			t.Fatalf("unexpected executeReset options: %+v", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for executeReset")
+	}
+	for deadline := time.Now().Add(2 * time.Second); (app.ResetBusy.Peek() || app.ResetDialogOpen.Peek()) && time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+		tester.Frame()
+	}
+	tester.Advance(200 * time.Millisecond)
+
+	if app.ResetDialogOpen.Peek() {
+		t.Fatal("expected reset dialog to close after success")
+	}
+	if app.Prefs.ComfyRoot != "" || len(app.Prefs.CustomPSDirs) != 0 || app.Prefs.OnboardingDismissed {
+		t.Fatalf("expected Prefs cleared, got %+v", app.Prefs)
+	}
+	if len(app.customPSDirs) != 0 || len(app.FuzzyConfirmed) != 0 || len(app.FuzzyDraft) != 0 {
+		t.Fatalf("expected customPSDirs/FuzzyConfirmed/FuzzyDraft cleared")
+	}
+	if app.ComfyInstance.Peek() != nil || app.ComfyEndpoint.Peek() != comfydetect.DefaultEndpoint || app.ComfyLauncherPick.Peek() != "" {
+		t.Fatalf("expected Comfy state reset, inst=%v ep=%q pick=%q", app.ComfyInstance.Peek(), app.ComfyEndpoint.Peek(), app.ComfyLauncherPick.Peek())
+	}
+	if len(app.PublishedWfs.Peek()) != 0 || len(app.LocalWfStatus.Peek()) != 0 || app.DismissedPluginVer != "" || app.DismissedNodeVer != "" {
+		t.Fatalf("expected workflow status and dismissed versions cleared")
+	}
+	if psRefreshed == 0 || comfyDetected == 0 {
+		t.Fatalf("expected RefreshPS (%d) and AutoDetectComfy (%d) to run after manager reset", psRefreshed, comfyDetected)
+	}
+
+	// 5. Verify warning notice and toast copy matrix across OS and PS running states.
+	if got := resetPSWarningNotice(false, true, "windows"); got != "" {
+		t.Fatalf("expected no warning when plugin unchecked, got %q", got)
+	}
+	if got := resetPSWarningNotice(true, true, "windows"); got != "检测到 Photoshop 正在运行，重启后生效" {
+		t.Fatalf("unexpected running warning: %q", got)
+	}
+	if got := resetPSWarningNotice(true, false, "windows"); got != "" {
+		t.Fatalf("expected no warning on Windows when PS offline, got %q", got)
+	}
+	if got := resetPSWarningNotice(true, false, "darwin"); got != "重启 Photoshop 后生效" {
+		t.Fatalf("unexpected non-Windows warning: %q", got)
+	}
+	if got := buildResetToast(false, true); got != "已重置管理器数据" {
+		t.Fatalf("unexpected manager-only toast: %q", got)
+	}
+	if got := buildResetToast(true, true); got != "已提交重置，请重启 Photoshop 生效" {
+		t.Fatalf("unexpected plugin running toast: %q", got)
+	}
+	if got := buildResetToast(true, false); got != "已提交重置，下次启动 Photoshop 时生效" {
+		t.Fatalf("unexpected plugin offline toast: %q", got)
+	}
+
 	assertNoUntracked(t, tester)
 }

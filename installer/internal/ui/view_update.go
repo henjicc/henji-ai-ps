@@ -146,7 +146,7 @@ func (a *App) scheduleSilentUpdateCheck(c *mui.Context) {
 }
 
 func (a *App) maybeShowUpdateFloatingCard() {
-	if a.UpdateDialogOpen.Peek() || a.UpdateDownloading.Peek() {
+	if a.UpdateDialogOpen.Peek() || a.ResetDialogOpen.Peek() || a.UpdateDownloading.Peek() {
 		return
 	}
 	pluginRes := a.PluginUpdate.Peek()
@@ -421,7 +421,7 @@ func (a *App) renderUpdateFloatingCard(c *mui.Context) {
 
 func (a *App) renderUpdateDialog(c *mui.Context) {
 	AnimatedDialog(a.UpdateDialogOpen, func(panel mui.Element) {
-		panel.Style(s.Width(460))
+		panel.Style(s.Width(480))
 
 		mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
 			mui.Text("关于与更新").Style(StTitle)
@@ -572,6 +572,11 @@ func (a *App) renderUpdateDialog(c *mui.Context) {
 						}
 						mui.Text("复制诊断").Style(s.NoWrap(true), s.MaxLines(1))
 					})
+
+				mui.Button("重置数据").
+					Style(StBtnDangerGhost, s.FontSize(11)).
+					Disabled(a.UpdateDownloading).
+					OnClick(func() { a.openResetDialog() })
 			})
 
 			mui.Row().Style(s.Gap(8)).Children(func() {
