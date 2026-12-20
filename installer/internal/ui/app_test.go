@@ -2,9 +2,11 @@ package ui
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -15,6 +17,7 @@ import (
 	"github.com/henjicc/henji-ai-ps/installer/internal/datareset"
 	"github.com/henjicc/henji-ai-ps/installer/internal/devsource"
 	"github.com/henjicc/henji-ai-ps/installer/internal/downloader"
+	"github.com/henjicc/henji-ai-ps/installer/internal/manifest"
 	"github.com/henjicc/henji-ai-ps/installer/internal/matcher"
 	"github.com/henjicc/henji-ai-ps/installer/internal/psdeploy"
 	"github.com/henjicc/henji-ai-ps/installer/internal/psdetect"
@@ -959,5 +962,361 @@ func TestResetDialogFlowAndManagerMemoryReset(t *testing.T) {
 		t.Fatalf("unexpected plugin offline toast: %q", got)
 	}
 
+	assertNoUntracked(t, tester)
+}
+
+func TestModelsInlineDownloadSharedWeightPauseResumeAndQueueCancel(t *testing.T) {
+	tmp := t.TempDir()
+	modelsDir := filepath.Join(tmp, "models")
+	storeDir := filepath.Join(tmp, "user", "default", "henjicc", "ps_workflows")
+	_ = os.MkdirAll(modelsDir, 0o755)
+	_ = os.MkdirAll(storeDir, 0o755)
+
+	app := newTestApp()
+
+	// Dynamically locate two workflows that share a required model weight.
+	var wfA, wfB manifest.WorkflowSpec
+	var sharedModelID string
+	usedBy := map[string][]manifest.WorkflowSpec{}
+	for _, wf := range app.ManifestData.Workflows {
+		seenInWf := map[string]bool{}
+		for _, sl := range wf.Slots {
+			if sl.Optional || seenInWf[sl.ModelID] {
+				continue
+			}
+			seenInWf[sl.ModelID] = true
+			usedBy[sl.ModelID] = append(usedBy[sl.ModelID], wf)
+		}
+	}
+	for mid, wfs := range usedBy {
+		if len(wfs) >= 2 {
+			sharedModelID = mid
+			wfA, wfB = wfs[0], wfs[1]
+			break
+		}
+	}
+	if sharedModelID == "" {
+		t.Fatal("expected at least one shared model weight across workflows in manifest")
+	}
+
+	// Pre-populate every other required weight of wfA so only the shared weight is missing in wfA.
+	for _, sl := range wfA.Slots {
+		if sl.ModelID == sharedModelID {
+			continue
+		}
+		spec := app.ManifestData.Models[sl.ModelID]
+		p := filepath.Join(modelsDir, filepath.FromSlash(spec.Subdir), spec.Filename)
+		_ = os.MkdirAll(filepath.Dir(p), 0o755)
+		_ = os.WriteFile(p, []byte("ready"), 0o644)
+	}
+	sharedSpec := app.ManifestData.Models[sharedModelID]
+	sharedDest := filepath.Join(modelsDir, filepath.FromSlash(sharedSpec.Subdir), sharedSpec.Filename)
+
+	inst := comfydetect.ComfyInstance{
+		RootDir:          tmp,
+		Kind:             "ComfyUI",
+		ModelsDir:        modelsDir,
+		WorkflowStoreDir: storeDir,
+		Endpoint:         "http://127.0.0.1:8188",
+		HenjiccInstalled: true,
+	}
+
+	var mu sync.Mutex
+	runCount := 0
+	startedCh := make(chan int, 4)
+	app.downloadModel = func(ctx context.Context, req downloader.Request) error {
+		mu.Lock()
+		runCount++
+		cur := runCount
+		mu.Unlock()
+
+		_ = os.MkdirAll(filepath.Dir(req.DestPath), 0o755)
+		partBytes := make([]byte, 4096)
+		_ = os.WriteFile(req.DestPath+".part", partBytes, 0o644)
+
+		total := req.ExpectedSize
+		if total <= 0 {
+			total = 10 * 1024 * 1024 * 1024
+		}
+		done := (total*42 + 99) / 100
+		if req.OnProgress != nil {
+			req.OnProgress(downloader.Progress{
+				BytesDone:    done,
+				TotalBytes:   total,
+				SpeedBps:     18.5 * 1024 * 1024,
+				ActiveMirror: "modelscope",
+				Status:       downloader.StatusDownloading,
+			})
+		}
+		startedCh <- cur
+		<-ctx.Done()
+		// Emit a stale progress update after cancellation to ensure it never overwrites Paused.
+		if req.OnProgress != nil {
+			req.OnProgress(downloader.Progress{
+				BytesDone:    done + 1024,
+				TotalBytes:   total,
+				SpeedBps:     20 * 1024 * 1024,
+				ActiveMirror: "modelscope",
+				Status:       downloader.StatusDownloading,
+			})
+		}
+		return ctx.Err()
+	}
+
+	app.SelectedWfID.Set(wfA.ID)
+	app.SetComfyInstance(&inst, false)
+	app.ActiveTab.Set("models")
+
+	tester := mui.NewTester(app.View, 900, 600)
+	defer tester.Close()
+	tester.Frame()
+
+	waitUntil := func(cond func() bool, msg string) {
+		t.Helper()
+		for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+			tester.Frame()
+			if cond() {
+				return
+			}
+		}
+		t.Fatal(msg)
+	}
+
+	// 1. Click inline download button on the missing shared weight in wfA.
+	dlBtnLabel := strings.TrimSpace("下载 " + formatBytesGB(sharedSpec.SizeBytes))
+	mustClick(t, tester, dlBtnLabel)
+	select {
+	case <-startedCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for download worker start")
+	}
+	waitUntil(func() bool {
+		return tester.HasText("42%") && tester.HasText("18.5 MB/s")
+	}, "expected inline card to display 42% progress and speed")
+
+	// Queue dialog must NOT be forced open; footer button disables as "下载中".
+	if app.QueueOpen.Peek() {
+		t.Fatal("expected inline download not to force open the download queue modal")
+	}
+	if btn, ok := tester.AccessByRole(mui.RoleButton, "下载中"); !ok || !btn.Disabled {
+		t.Fatalf("expected footer button to disable as 下载中 when all missing weights are active, ok=%v disabled=%v", ok, btn.Disabled)
+	}
+	if !tester.HasText("下载中 42%") {
+		t.Fatal("expected workflow list item to show compact 下载中 42% status")
+	}
+
+	// 2. Switch to wfB (sharing the same weight) -> inline card must also show live progress & controls!
+	app.SelectedWfID.Set(wfB.ID)
+	app.RefreshWorkflowMatches()
+	tester.Frame()
+	if !tester.HasText("42%") || !tester.HasText("18.5 MB/s") {
+		t.Fatal("expected shared weight in workflow B to display matching inline download progress")
+	}
+
+	// 3. Click inline Pause directly on wfB's weight card -> immediate Paused state with 继续 & 取消.
+	mustClick(t, tester, "暂停")
+	waitUntil(func() bool {
+		dls := app.Downloads.Peek()
+		return len(dls) == 1 && dls[0].Status == downloader.StatusPaused
+	}, "expected inline Pause to transition task to Paused")
+	if !app.dlMgr.WaitIdle(500 * time.Millisecond) {
+		t.Fatal("expected worker to exit promptly after inline Pause")
+	}
+	tester.Frame()
+	if _, ok := tester.AccessByRole(mui.RoleButton, "继续"); !ok {
+		t.Fatal("expected inline 继续 button after pausing")
+	}
+	if _, ok := tester.AccessByRole(mui.RoleButton, "取消"); !ok {
+		t.Fatal("expected inline 取消 button after pausing")
+	}
+	if !tester.HasText("已暂停") {
+		t.Fatal("expected paused indicator text")
+	}
+	if _, err := os.Stat(sharedDest + ".part"); err != nil {
+		t.Fatalf("expected .part file preserved after pause: %v", err)
+	}
+
+	// 4. Resume inline -> worker restarts cleanly.
+	mustClick(t, tester, "继续")
+	select {
+	case n := <-startedCh:
+		if n < 2 {
+			t.Fatalf("expected resumed run count >= 2, got %d", n)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for resumed download worker")
+	}
+	waitUntil(func() bool {
+		dls := app.Downloads.Peek()
+		return len(dls) == 1 && dls[0].Status == downloader.StatusDownloading
+	}, "expected resumed download to enter Downloading")
+
+	// 5. Open download queue dialog, test Pause even when a progress tick lands between
+	// PointerDown and PointerUp (verifying buttons are NOT recreated on progress updates),
+	// then test Cancel -> clears queue, removes `.part`, restores badges.
+	app.QueueOpen.Set(true)
+	tester.Advance(200 * time.Millisecond)
+	pauseRect, ok := tester.Find("暂停")
+	if !ok {
+		t.Fatal("expected 暂停 button inside download queue dialog")
+	}
+	pauseCenter := mui.Point{X: pauseRect.X + pauseRect.W/2, Y: pauseRect.Y + pauseRect.H/2}
+	tester.Press(pauseCenter, 0)
+	// Simulate an in-flight progress update arriving mid-click.
+	curDls := append([]DownloadItem(nil), app.Downloads.Peek()...)
+	curDls[0].BytesDone = (curDls[0].TotalBytes*48 + 99) / 100
+	curDls[0].SpeedBps = 21.3 * 1024 * 1024
+	app.Downloads.Set(curDls)
+	tester.Frame()
+	tester.Release(pauseCenter)
+	tester.Frame()
+	if !app.dlMgr.WaitIdle(500 * time.Millisecond) {
+		t.Fatal("expected queue modal Pause to stop worker promptly even with mid-click progress update")
+	}
+	tester.Frame()
+	if dls := app.Downloads.Peek(); len(dls) != 1 || dls[0].Status != downloader.StatusPaused {
+		t.Fatalf("expected Paused status after queue modal Pause, got %+v", dls)
+	}
+	mustClick(t, tester, "取消")
+	tester.Frame()
+	if len(app.Downloads.Peek()) != 0 {
+		t.Fatalf("expected queue emptied after Cancel, got %+v", app.Downloads.Peek())
+	}
+	if !tester.HasText("暂无下载任务") {
+		t.Fatal("expected empty queue placeholder after canceling last task")
+	}
+	waitUntil(func() bool {
+		_, err := os.Stat(sharedDest + ".part")
+		return os.IsNotExist(err)
+	}, "expected .part file deleted after Cancel")
+
+	app.QueueOpen.Set(false)
+	tester.Advance(200 * time.Millisecond)
+	app.SelectedWfID.Set(wfA.ID)
+	app.RefreshWorkflowMatches()
+	tester.Frame()
+	if _, ok := tester.AccessByRole(mui.RoleButton, dlBtnLabel); !ok {
+		t.Fatalf("expected model slot card to restore %q button after Cancel", dlBtnLabel)
+	}
+	if !tester.HasExactText("0") {
+		t.Fatal("expected bottom-left download queue badge to reset to 0 after Cancel")
+	}
+	assertNoUntracked(t, tester)
+}
+
+func TestModelsEnqueueAllMissingQueuedAndFailedCancel(t *testing.T) {
+	tmp := t.TempDir()
+	modelsDir := filepath.Join(tmp, "models")
+	storeDir := filepath.Join(tmp, "user", "default", "henjicc", "ps_workflows")
+	_ = os.MkdirAll(modelsDir, 0o755)
+	_ = os.MkdirAll(storeDir, 0o755)
+
+	app := newTestApp()
+	var wf manifest.WorkflowSpec
+	for _, cand := range app.ManifestData.Workflows {
+		reqCount := 0
+		for _, sl := range cand.Slots {
+			if !sl.Optional {
+				reqCount++
+			}
+		}
+		if reqCount >= 2 {
+			wf = cand
+			break
+		}
+	}
+	if wf.ID == "" {
+		t.Fatal("expected workflow with at least 2 required slots")
+	}
+
+	inst := comfydetect.ComfyInstance{
+		RootDir:          tmp,
+		Kind:             "ComfyUI",
+		ModelsDir:        modelsDir,
+		WorkflowStoreDir: storeDir,
+		Endpoint:         "http://127.0.0.1:8188",
+		HenjiccInstalled: true,
+	}
+
+	var mu sync.Mutex
+	failNext := false
+	started := make(chan string, 4)
+	app.downloadModel = func(ctx context.Context, req downloader.Request) error {
+		mu.Lock()
+		shouldFail := failNext
+		mu.Unlock()
+		if shouldFail {
+			return errors.New("模拟镜像源超时")
+		}
+		started <- filepath.Base(req.DestPath)
+		if req.OnProgress != nil {
+			req.OnProgress(downloader.Progress{
+				BytesDone:    100,
+				TotalBytes:   1000,
+				SpeedBps:     5 * 1024 * 1024,
+				ActiveMirror: "hf-mirror",
+				Status:       downloader.StatusDownloading,
+			})
+		}
+		<-ctx.Done()
+		return ctx.Err()
+	}
+
+	app.SelectedWfID.Set(wf.ID)
+	app.SetComfyInstance(&inst, false)
+	app.ActiveTab.Set("models")
+
+	tester := mui.NewTester(app.View, 900, 600)
+	defer tester.Close()
+	tester.Frame()
+
+	// 1. Click footer "下载缺失" -> first slot Downloading, second slot Queued ("等待下载"), button disabled.
+	mustClick(t, tester, "下载缺失")
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for first queued model to start")
+	}
+	for deadline := time.Now().Add(time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+		tester.Frame()
+		if tester.HasText("等待下载") && tester.HasText("10%") {
+			break
+		}
+	}
+	if !tester.HasText("等待下载") {
+		t.Fatal("expected second missing weight to render inline 等待下载 state")
+	}
+	if btn, ok := tester.AccessByRole(mui.RoleButton, "下载中"); !ok || !btn.Disabled {
+		t.Fatalf("expected footer button disabled as 下载中 while all missing slots are queued/active, ok=%v disabled=%v", ok, btn.Disabled)
+	}
+
+	// Cancel all active/queued items via manager to prepare a clean failed-item UI check.
+	for _, it := range app.Downloads.Peek() {
+		app.dlMgr.Cancel(it.ID)
+	}
+	app.dlMgr.WaitIdle(500 * time.Millisecond)
+	app.syncDownloadsFromManager()
+	tester.Frame()
+
+	// 2. Trigger a failed download and verify inline 重试 & 取消 controls.
+	mu.Lock()
+	failNext = true
+	mu.Unlock()
+	mustClick(t, tester, "下载缺失")
+	if !app.dlMgr.WaitIdle(2 * time.Second) {
+		t.Fatal("timed out waiting for failed downloads to settle")
+	}
+	for deadline := time.Now().Add(time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+		tester.Frame()
+		if tester.HasText("模拟镜像源超时") {
+			break
+		}
+	}
+	if _, ok := tester.AccessByRole(mui.RoleButton, "重试"); !ok {
+		t.Fatal("expected inline 重试 button on failed weight card")
+	}
+	if _, ok := tester.AccessByRole(mui.RoleButton, "取消"); !ok {
+		t.Fatal("expected inline 取消 button on failed weight card")
+	}
 	assertNoUntracked(t, tester)
 }

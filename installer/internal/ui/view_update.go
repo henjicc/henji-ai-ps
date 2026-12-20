@@ -285,18 +285,9 @@ func (a *App) runDownloadAndLaunchUpdate(c *mui.Context) {
 			return
 		}
 
-		// Gracefully pause/cancel any active model downloads so `.part` handles flush cleanly before handoff.
-		a.mu.Lock()
-		hadActiveDownloads := false
-		for _, it := range a.Downloads.Peek() {
-			if it.Cancel != nil {
-				it.Cancel()
-				hadActiveDownloads = true
-			}
-		}
-		a.mu.Unlock()
-		if hadActiveDownloads {
-			time.Sleep(250 * time.Millisecond)
+		// Gracefully pause any active model downloads so `.part` handles flush cleanly before handoff.
+		if a.dlMgr != nil && a.dlMgr.PauseAllAndWait(2*time.Second) > 0 {
+			c.Post(func() { a.syncDownloadsFromManager() })
 		}
 
 		selfExe, err := os.Executable()

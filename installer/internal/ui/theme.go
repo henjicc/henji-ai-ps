@@ -366,6 +366,47 @@ var (
 		),
 		mui.Animate(trControl),
 	)
+	StBtnInlineSecondary = s.Of(
+		s.Height(22),
+		s.Padding(0, 8),
+		s.Radius(5),
+		s.FontSize(11),
+		s.FontWeight(s.Medium),
+		s.NoWrap(true),
+		s.Background(ColCard),
+		s.TextColor(ColText),
+		s.BorderWidth(1),
+		s.BorderColor(ColBorderStrong),
+		s.Cursor(s.CursorPointer),
+		s.Hover(s.Background(ColCardHover)),
+		s.Disabled(
+			s.Background(ColCard),
+			s.BorderColor(ColBorder),
+			s.TextColor(ColTextSubtle),
+			s.Opacity(0.4),
+			s.Cursor(s.CursorDefault),
+		),
+		mui.Animate(trControl),
+	)
+	StBtnInlineDanger = s.Of(
+		s.Height(22),
+		s.Padding(0, 8),
+		s.Radius(5),
+		s.FontSize(11),
+		s.FontWeight(s.Medium),
+		s.NoWrap(true),
+		s.Background(s.Transparent),
+		s.TextColor(ColTextMuted),
+		s.Cursor(s.CursorPointer),
+		s.Hover(s.Background(ColDangerBg), s.TextColor(ColDangerText)),
+		s.Disabled(
+			s.Background(s.Transparent),
+			s.TextColor(ColTextSubtle),
+			s.Opacity(0.4),
+			s.Cursor(s.CursorDefault),
+		),
+		mui.Animate(trControl),
+	)
 	StBtnDangerSolid = s.Of(
 		s.Height(30),
 		s.Padding(0, 16),

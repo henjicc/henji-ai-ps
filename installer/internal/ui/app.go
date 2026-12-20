@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
@@ -48,7 +49,6 @@ type DownloadItem struct {
 	ActiveMirror string
 	Status       downloader.Status
 	Error        string
-	Cancel       context.CancelFunc
 }
 
 type WorkflowReadiness struct {
@@ -156,6 +156,9 @@ type App struct {
 	skipAutoScan        bool
 	silentUpdateOnce    sync.Once
 	postUpdateToastOnce sync.Once
+	dlMgr               *downloader.Manager
+	dlUI                *mui.Context
+	dlSyncPending       atomic.Bool
 	mu                  sync.Mutex
 }
 
@@ -253,6 +256,8 @@ func NewApp(devCfg devsource.Config, payload psdeploy.PayloadSource, skipAutoSca
 		customPSDirs:           prefs.CustomPSDirsCopy(),
 		skipAutoScan:      skipAutoScan,
 	}
+
+	app.initDownloadManager()
 
 	if !skipAutoScan {
 		app.RefreshPS()
@@ -777,6 +782,7 @@ func (a *App) currentWorkflow() *manifest.WorkflowSpec {
 // View builds the root 900x600 full-height split-pane Photoshop-Edition MyGo UI.
 func (a *App) View() {
 	c := mui.Current()
+	a.bindDownloadUIContext(c)
 	c.SetTheme(BuildDarkTheme())
 	applyGlobalMotion(c)
 
@@ -904,10 +910,21 @@ func (a *App) renderRail(c *mui.Context) {
 
 				a.renderNavItem("models", "工作流与模型", svgModels, false, func() (string, s.Color) {
 					dls := a.Downloads.Get()
+					hasActive := false
+					hasPaused := false
 					for _, d := range dls {
-						if d.Status == downloader.StatusDownloading {
-							return "下载中", ColLink
+						switch d.Status {
+						case downloader.StatusDownloading, downloader.StatusVerifying, downloader.StatusQueued:
+							hasActive = true
+						case downloader.StatusPaused:
+							hasPaused = true
 						}
+					}
+					if hasActive {
+						return "下载中", ColLink
+					}
+					if hasPaused {
+						return "已暂停", ColWarning
 					}
 					pub := len(a.PublishedWfs.Get())
 					if pub > 0 {
@@ -929,10 +946,26 @@ func (a *App) renderRail(c *mui.Context) {
 						})
 						mui.Text(func() string {
 							dls := a.Downloads.Get()
+							hasQueued := false
+							hasPaused := false
 							for _, d := range dls {
-								if d.Status == downloader.StatusDownloading && d.TotalBytes > 0 {
-									return fmt.Sprintf("%d%%", int(d.BytesDone*100/d.TotalBytes))
+								if d.Status == downloader.StatusDownloading || d.Status == downloader.StatusVerifying {
+									if d.TotalBytes > 0 {
+										return fmt.Sprintf("%d%%", downloadProgressPct(d))
+									}
+									return "下载中"
 								}
+								if d.Status == downloader.StatusQueued {
+									hasQueued = true
+								} else if d.Status == downloader.StatusPaused {
+									hasPaused = true
+								}
+							}
+							if hasQueued {
+								return "排队中"
+							}
+							if hasPaused {
+								return "已暂停"
 							}
 							return fmt.Sprintf("%d", len(dls))
 						}).Style(StMeta, s.NoWrap(true))

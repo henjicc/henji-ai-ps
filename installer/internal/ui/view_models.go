@@ -7,14 +7,12 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 
 	s "github.com/egoist/mygo/style"
 	mui "github.com/egoist/mygo/ui"
 
 	"github.com/henjicc/henji-ai-ps/installer/internal/bridge"
 	"github.com/henjicc/henji-ai-ps/installer/internal/comfydetect"
-	"github.com/henjicc/henji-ai-ps/installer/internal/downloader"
 	"github.com/henjicc/henji-ai-ps/installer/internal/manifest"
 	"github.com/henjicc/henji-ai-ps/installer/internal/matcher"
 	"github.com/henjicc/henji-ai-ps/installer/internal/userprefs"
@@ -50,7 +48,7 @@ func (a *App) renderModelsModule(c *mui.Context) {
 					selID := a.SelectedWfID.Get()
 					pubMap := a.PublishedWfs.Get()
 					readinessMap := a.WorkflowReadiness.Get()
-					hasComfy := a.ComfyInstance.Get() != nil
+					comfyInst := a.ComfyInstance.Get()
 
 					for _, wf := range a.ManifestData.Workflows {
 						item := wf
@@ -94,17 +92,7 @@ func (a *App) renderModelsModule(c *mui.Context) {
 									}
 									mui.Text(subMeta).Style(StMeta)
 
-									if pubMap[item.ID] {
-										renderStatusInline(ColSuccess, "已同步")
-									} else if hasComfy {
-										if r.TotalReq > 0 && r.MissingReq == 0 && r.FuzzyReq == 0 {
-											renderStatusInline(ColSuccess, "就绪")
-										} else if r.MissingReq == 0 && r.FuzzyReq > 0 {
-											renderStatusInline(ColWarning, "待确认")
-										} else if r.MissingReq > 0 {
-											mui.Text(fmt.Sprintf("缺 %d 项", r.MissingReq)).Style(StMeta)
-										}
-									}
+									a.renderWorkflowListStatus(item, comfyInst, pubMap[item.ID], r)
 								})
 							})
 					}
@@ -215,7 +203,7 @@ func (a *App) renderModelsModule(c *mui.Context) {
 
 					mui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
 						for _, sm := range matches {
-							a.renderModelSlotCard(c, *wf, sm, comfyInst != nil)
+							a.renderModelSlotCard(c, *wf, sm, comfyInst)
 						}
 					})
 				})
@@ -233,11 +221,22 @@ func (a *App) renderModelsModule(c *mui.Context) {
 			inst := a.ComfyInstance.Get()
 			pubMap := a.PublishedWfs.Get()
 			localMap := a.LocalWfStatus.Get()
+			dls := a.Downloads.Get()
 			_, _, fuzzyCnt, missingBytes := summarizeSlots(matches)
 			if inst == nil {
 				return "接入 ComfyUI 后自动核对本机权重"
 			}
 			if missingBytes > 0 {
+				totalM, activeM, pausedM, _ := summarizeMissingDownloadState(matches, dls, inst)
+				if totalM > 0 && activeM == totalM {
+					return fmt.Sprintf("正在下载缺失权重（%d 项）", activeM)
+				}
+				if activeM > 0 {
+					return fmt.Sprintf("下载中 · 仍缺 %d 项必选权重", totalM-activeM)
+				}
+				if pausedM > 0 {
+					return fmt.Sprintf("下载已暂停 · 约 %s", formatBytesGB(missingBytes))
+				}
 				return fmt.Sprintf("缺少必选权重 · 约 %s", formatBytesGB(missingBytes))
 			}
 			if fuzzyCnt > 0 {
@@ -272,10 +271,37 @@ func (a *App) renderModelsModule(c *mui.Context) {
 				}
 
 				if comfyOK && wf != nil && missingBytes > 0 {
-					mui.PrimaryButton("下载缺失").Style(StBtnPrimary).
-						Tooltip("一键加入队列下载全部缺失的必选模型权重").
-						Disabled(busy).
-						OnClick(func() { a.enqueueAllMissing(c, *wf, matches) })
+					wfCopy := *wf
+					matchesCopy := matches
+					instCopy := inst
+					mui.PrimaryButton(func() string {
+						totalM, activeM, pausedM, unqueuedM := summarizeMissingDownloadState(matchesCopy, a.Downloads.Get(), instCopy)
+						if totalM > 0 && activeM == totalM {
+							return "下载中"
+						}
+						if unqueuedM == 0 && pausedM > 0 {
+							return "继续下载"
+						}
+						return "下载缺失"
+					}).Style(StBtnPrimary).
+						Tooltip(func() string {
+							totalM, activeM, pausedM, unqueuedM := summarizeMissingDownloadState(matchesCopy, a.Downloads.Get(), instCopy)
+							if totalM > 0 && activeM == totalM {
+								return "缺失权重均已在下载队列中"
+							}
+							if unqueuedM == 0 && pausedM > 0 {
+								return "继续或重试已暂停的缺失权重下载"
+							}
+							return "一键加入队列下载全部缺失的必选模型权重"
+						}).
+						Disabled(func() bool {
+							if a.ModelsBusy.Get() {
+								return true
+							}
+							totalM, activeM, _, _ := summarizeMissingDownloadState(matchesCopy, a.Downloads.Get(), instCopy)
+							return totalM > 0 && activeM == totalM
+						}).
+						OnClick(func() { a.enqueueAllMissing(c, wfCopy, matchesCopy) })
 				}
 
 				openTip := "导出可视化工作流并在 ComfyUI 中打开画布"
@@ -407,8 +433,9 @@ func (a *App) triggerOpenWorkflowInComfyUI(c *mui.Context, wf manifest.WorkflowS
 	a.openWorkflowInComfyUI(c, wf, matches, false)
 }
 
-func (a *App) renderModelSlotCard(c *mui.Context, wf manifest.WorkflowSpec, sm matcher.SlotMatchResult, hasComfy bool) {
+func (a *App) renderModelSlotCard(c *mui.Context, wf manifest.WorkflowSpec, sm matcher.SlotMatchResult, comfyInst *comfydetect.ComfyInstance) {
 	slotKey := matcher.SlotKey(sm.Slot)
+	hasComfy := comfyInst != nil
 
 	switch sm.Tier {
 	case matcher.TierMatched:
@@ -456,158 +483,101 @@ func (a *App) renderModelSlotCard(c *mui.Context, wf manifest.WorkflowSpec, sm m
 		})
 
 	case matcher.TierFuzzy:
-		draftKey := wf.ID + "|" + slotKey
-		draftSig, ok := a.FuzzyDraft[draftKey]
-		if !ok || draftSig == nil {
-			initial := ""
-			if len(sm.Candidates) > 0 {
-				initial = sm.Candidates[0]
-			}
-			draftSig = mui.NewSignal(initial)
-			a.FuzzyDraft[draftKey] = draftSig
-		} else if len(sm.Candidates) > 0 {
-			cur := draftSig.Peek()
-			stillValid := false
-			for _, cand := range sm.Candidates {
-				if cand == cur {
-					stillValid = true
-					break
+		a.renderModelSlotWithDownload(c, sm, comfyInst, func() {
+			draftKey := wf.ID + "|" + slotKey
+			draftSig, ok := a.FuzzyDraft[draftKey]
+			if !ok || draftSig == nil {
+				initial := ""
+				if len(sm.Candidates) > 0 {
+					initial = sm.Candidates[0]
+				}
+				draftSig = mui.NewSignal(initial)
+				a.FuzzyDraft[draftKey] = draftSig
+			} else if len(sm.Candidates) > 0 {
+				cur := draftSig.Peek()
+				stillValid := false
+				for _, cand := range sm.Candidates {
+					if cand == cur {
+						stillValid = true
+						break
+					}
+				}
+				if !stillValid {
+					draftSig.Set(sm.Candidates[0])
 				}
 			}
-			if !stillValid {
-				draftSig.Set(sm.Candidates[0])
-			}
-		}
-		mui.Column().Style(s.Of(StCard, s.Padding(10, 14), s.Gap(8))).Children(func() {
-			mui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-				mui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
-					renderDot(ColWarning)
-					mui.Text(sm.Model.Role).Style(StMeta, s.NoWrap(true))
-					mui.Text("同类权重").Style(
-						s.Padding(1, 6), s.Radius(4), s.FontSize(11),
-						s.Background(s.RGBA(214, 154, 56, 0.14)),
-						s.TextColor(ColWarningText),
-						s.NoWrap(true),
-					)
-					if sm.Slot.Optional {
-						mui.Text("可选").Style(StTagMuted, s.NoWrap(true))
-					}
-				})
-				mui.Text(sm.Model.Filename).
-					Style(s.FontSize(12), s.TextColor(ColText), s.NoWrap(true), s.Width(s.Fill)).
-					TooltipTruncated()
-			})
-			mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
-				mui.Select(draftSig, sm.Candidates).Style(s.Grow(1), s.Width(0), s.Height(28), mui.Animate(trControl))
-				mui.Row().Style(s.Shrink(0), s.Align(s.Center), s.Gap(6)).Children(func() {
-					mui.Button("复用").Style(StBtnSecondary).OnClick(func() {
-						chosen := draftSig.Peek()
-						if chosen == "" {
-							return
+			mui.Column().Style(s.Of(StCard, s.Padding(10, 14), s.Gap(8))).Children(func() {
+				mui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+					mui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
+						renderDot(ColWarning)
+						mui.Text(sm.Model.Role).Style(StMeta, s.NoWrap(true))
+						mui.Text("同类权重").Style(
+							s.Padding(1, 6), s.Radius(4), s.FontSize(11),
+							s.Background(s.RGBA(214, 154, 56, 0.14)),
+							s.TextColor(ColWarningText),
+							s.NoWrap(true),
+						)
+						if sm.Slot.Optional {
+							mui.Text("可选").Style(StTagMuted, s.NoWrap(true))
 						}
-						if a.FuzzyConfirmed[wf.ID] == nil {
-							a.FuzzyConfirmed[wf.ID] = map[string]string{}
-						}
-						a.FuzzyConfirmed[wf.ID][slotKey] = chosen
-						if !a.NoPrefs {
-							a.Prefs.SetConfirmedModel(wf.ID, slotKey, chosen)
-							_ = userprefs.Save(a.Prefs)
-						}
-						a.RefreshWorkflowMatches()
-						c.Toast("已绑定 " + filepath.Base(chosen))
 					})
-					mui.Button("下载").Style(StBtnSecondary).Disabled(!hasComfy).OnClick(func() {
-						a.enqueueSingleModel(c, sm)
+					mui.Text(sm.Model.Filename).
+						Style(s.FontSize(12), s.TextColor(ColText), s.NoWrap(true), s.Width(s.Fill)).
+						TooltipTruncated()
+				})
+				mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
+					mui.Select(draftSig, sm.Candidates).Style(s.Grow(1), s.Width(0), s.Height(28), mui.Animate(trControl))
+					mui.Row().Style(s.Shrink(0), s.Align(s.Center), s.Gap(6)).Children(func() {
+						mui.Button("复用").Style(StBtnSecondary).OnClick(func() {
+							chosen := draftSig.Peek()
+							if chosen == "" {
+								return
+							}
+							if a.FuzzyConfirmed[wf.ID] == nil {
+								a.FuzzyConfirmed[wf.ID] = map[string]string{}
+							}
+							a.FuzzyConfirmed[wf.ID][slotKey] = chosen
+							if !a.NoPrefs {
+								a.Prefs.SetConfirmedModel(wf.ID, slotKey, chosen)
+								_ = userprefs.Save(a.Prefs)
+							}
+							a.RefreshWorkflowMatches()
+							c.Toast("已绑定 " + filepath.Base(chosen))
+						})
+						mui.Button("下载").Style(StBtnSecondary).Disabled(!hasComfy).OnClick(func() {
+							a.enqueueSingleModel(c, sm)
+						})
 					})
 				})
 			})
 		})
 
 	default: // TierMissing
-		mui.Row().Style(s.Of(StCard, s.Padding(10, 14), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10))).Children(func() {
-			mui.Column().Style(s.Grow(1), s.Width(0), s.Gap(4)).Children(func() {
-				mui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
-					renderDot(ColTextSubtle)
-					mui.Text(sm.Model.Role).Style(StMeta, s.NoWrap(true))
-					if sm.Slot.Optional {
-						mui.Text("可选").Style(StTagMuted, s.NoWrap(true))
-					}
-				})
-				mui.Text(sm.Model.Filename).
-					Style(s.FontSize(12), s.TextColor(ColText), s.NoWrap(true), s.Width(s.Fill)).
-					TooltipTruncated()
-			})
-			mui.Row().Style(s.Shrink(0), s.Align(s.Center), s.Gap(6)).Children(func() {
-				dlLabel := "下载"
-				if sz := formatBytesGB(sm.Model.SizeBytes); sz != "" {
-					dlLabel = "下载 " + sz
-				}
-				mui.Button(dlLabel).Style(StBtnSecondary).
-					Disabled(!hasComfy).
-					OnClick(func() { a.enqueueSingleModel(c, sm) })
-			})
-		})
-	}
-}
-
-func (a *App) renderDownloadQueueDialog(c *mui.Context) {
-	AnimatedDialog(a.QueueOpen, func(panel mui.Element) {
-		panel.Style(s.Width(460), s.Padding(16))
-		mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
-			mui.Text("下载队列").Style(StTitle)
-			mui.Button("关闭").Style(StBtnSecondary).OnClick(func() { a.QueueOpen.Set(false) })
-		})
-
-		mui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(280)).Children(func() {
-			mui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
-				mui.Dynamic(func() {
-					items := a.Downloads.Get()
-					if len(items) == 0 {
-						mui.Text("暂无下载任务").Style(StMuted)
-						return
-					}
-					for _, it := range items {
-						item := it
-						pct := 0.0
-						if item.TotalBytes > 0 {
-							pct = float64(item.BytesDone) / float64(item.TotalBytes)
-						} else if item.Status == downloader.StatusDone {
-							pct = 1.0
+		a.renderModelSlotWithDownload(c, sm, comfyInst, func() {
+			mui.Row().Style(s.Of(StCard, s.Padding(10, 14), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10))).Children(func() {
+				mui.Column().Style(s.Grow(1), s.Width(0), s.Gap(4)).Children(func() {
+					mui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
+						renderDot(ColTextSubtle)
+						mui.Text(sm.Model.Role).Style(StMeta, s.NoWrap(true))
+						if sm.Slot.Optional {
+							mui.Text("可选").Style(StTagMuted, s.NoWrap(true))
 						}
-						mui.Column().Style(StSubCard, s.Gap(6)).Children(func() {
-							mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
-								mui.Text(item.Filename).Style(s.FontSize(12), s.TextColor(ColText), s.NoWrap(true), s.Grow(1), s.Width(0))
-								mui.Text(downloadStatusText(item)).Style(s.FontSize(11), s.TextColor(ColLink))
-							})
-							mui.ProgressBar(pct).Style(s.Width(s.Fill), s.Height(4))
-							mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
-								mui.Text(fmt.Sprintf("%s · %s", item.ActiveMirror, formatBytesGB(item.TotalBytes))).Style(StMeta)
-								if item.Status == downloader.StatusDownloading && item.Cancel != nil {
-									mui.Button("暂停").Style(StBtnDangerGhost).OnClick(func() { item.Cancel() })
-								} else if item.Status == downloader.StatusPaused || item.Status == downloader.StatusFailed {
-									btnTxt := "继续"
-									if item.Status == downloader.StatusFailed {
-										btnTxt = "重试"
-									}
-									mui.Button(btnTxt).Style(StBtnSecondary).OnClick(func() { a.resumeDownloadItem(c, item) })
-								}
-							})
-							if item.Error != "" {
-								mui.Text(item.Error).Style(s.FontSize(11), s.TextColor(ColDangerText))
-							}
-						})
+					})
+					mui.Text(sm.Model.Filename).
+						Style(s.FontSize(12), s.TextColor(ColText), s.NoWrap(true), s.Width(s.Fill)).
+						TooltipTruncated()
+				})
+				mui.Row().Style(s.Shrink(0), s.Align(s.Center), s.Gap(6)).Children(func() {
+					dlLabel := "下载"
+					if sz := formatBytesGB(sm.Model.SizeBytes); sz != "" {
+						dlLabel = "下载 " + sz
 					}
+					mui.Button(dlLabel).Style(StBtnSecondary).
+						Disabled(!hasComfy).
+						OnClick(func() { a.enqueueSingleModel(c, sm) })
 				})
 			})
 		})
-	})
-}
-
-func (a *App) enqueueAllMissing(c *mui.Context, wf manifest.WorkflowSpec, matches []matcher.SlotMatchResult) {
-	for _, sm := range matches {
-		if !sm.Slot.Optional && sm.Tier == matcher.TierMissing {
-			a.enqueueSingleModel(c, sm)
-		}
 	}
 }
 
@@ -669,198 +639,6 @@ func isAccessibleDownloadRoot(dir string) bool {
 	}
 	st, err := os.Stat(parent)
 	return err == nil && st.IsDir()
-}
-
-func (a *App) enqueueSingleModel(c *mui.Context, sm matcher.SlotMatchResult) {
-	inst := a.ComfyInstance.Peek()
-	if inst == nil {
-		c.Toast("请先接入 ComfyUI 目录")
-		return
-	}
-
-	preferred := mirrorIDFromLabel(a.MirrorChoice.Peek())
-	sources := a.ManifestData.ResolveDownloadURLs(sm.Model, preferred)
-	if len(sources) == 0 {
-		c.Toast("暂无可用镜像地址")
-		return
-	}
-
-	targetModelsDir, _ := resolveDownloadModelsRoot(inst)
-	destPath, err := validateModelDestPath(targetModelsDir, sm.Model.Subdir, sm.Model.Filename)
-	if err != nil {
-		c.Toast(err.Error())
-		return
-	}
-	normDest := strings.ToLower(filepath.Clean(destPath))
-
-	// Hold `a.mu` across check-and-insert so rapid double-clicks can never launch
-	// two concurrent workers racing on the same `.part` file.
-	ctx, cancel := context.WithCancel(context.Background())
-	dlID := fmt.Sprintf("dl-%d-%s", time.Now().UnixNano(), sm.Slot.ModelID)
-
-	a.mu.Lock()
-	existing := a.Downloads.Peek()
-	for i, it := range existing {
-		if strings.ToLower(filepath.Clean(it.DestPath)) == normDest {
-			if it.Status == downloader.StatusDownloading || it.Status == downloader.StatusVerifying || it.Status == downloader.StatusQueued {
-				a.mu.Unlock()
-				cancel()
-				a.QueueOpen.Set(true)
-				c.Toast(sm.Model.Filename + " 已在下载队列中")
-				return
-			}
-			if it.Status == downloader.StatusPaused || it.Status == downloader.StatusFailed {
-				list := append([]DownloadItem(nil), existing...)
-				list[i].Status = downloader.StatusDownloading
-				list[i].Error = ""
-				list[i].ActiveMirror = sources[0].Provider
-				list[i].Cancel = cancel
-				resumeID := list[i].ID
-				resumeModel := list[i].ModelSpec
-				resumeDest := list[i].DestPath
-				a.Downloads.Set(list)
-				a.mu.Unlock()
-				a.QueueOpen.Set(true)
-				a.startDownloadWorker(c, ctx, cancel, resumeID, resumeModel, sources, resumeDest)
-				return
-			}
-		}
-	}
-
-	entry := DownloadItem{
-		ID:           dlID,
-		ModelID:      sm.Slot.ModelID,
-		ModelSpec:    sm.Model,
-		Filename:     sm.Model.Filename,
-		Subdir:       sm.Model.Subdir,
-		DestPath:     destPath,
-		SizeBytes:    sm.Model.SizeBytes,
-		TotalBytes:   sm.Model.SizeBytes,
-		ActiveMirror: sources[0].Provider,
-		Status:       downloader.StatusDownloading,
-		Cancel:       cancel,
-	}
-	cur := append([]DownloadItem(nil), existing...)
-	cur = append([]DownloadItem{entry}, cur...)
-	a.Downloads.Set(cur)
-	a.mu.Unlock()
-
-	a.QueueOpen.Set(true)
-	a.startDownloadWorker(c, ctx, cancel, dlID, sm.Model, sources, destPath)
-}
-
-func (a *App) resumeDownloadItem(c *mui.Context, item DownloadItem) {
-	preferred := mirrorIDFromLabel(a.MirrorChoice.Peek())
-	sources := a.ManifestData.ResolveDownloadURLs(item.ModelSpec, preferred)
-	if len(sources) == 0 {
-		c.Toast("暂无可用镜像地址")
-		return
-	}
-
-	normDest := strings.ToLower(filepath.Clean(item.DestPath))
-	ctx, cancel := context.WithCancel(context.Background())
-
-	a.mu.Lock()
-	list := append([]DownloadItem(nil), a.Downloads.Peek()...)
-	targetIdx := -1
-	for i, it := range list {
-		if strings.ToLower(filepath.Clean(it.DestPath)) == normDest &&
-			(it.Status == downloader.StatusDownloading || it.Status == downloader.StatusVerifying) {
-			a.mu.Unlock()
-			cancel()
-			c.Toast(item.Filename + " 正在下载中")
-			return
-		}
-		if it.ID == item.ID {
-			targetIdx = i
-		}
-	}
-	if targetIdx < 0 {
-		a.mu.Unlock()
-		cancel()
-		return
-	}
-	list[targetIdx].Status = downloader.StatusDownloading
-	list[targetIdx].Error = ""
-	list[targetIdx].ActiveMirror = sources[0].Provider
-	list[targetIdx].Cancel = cancel
-	a.Downloads.Set(list)
-	a.mu.Unlock()
-
-	a.startDownloadWorker(c, ctx, cancel, item.ID, item.ModelSpec, sources, item.DestPath)
-}
-
-func (a *App) startDownloadWorker(
-	c *mui.Context,
-	ctx context.Context,
-	cancel context.CancelFunc,
-	dlID string,
-	model manifest.ModelSpec,
-	sources []manifest.ResolvedMirrorURL,
-	destPath string,
-) {
-	go func() {
-		defer cancel()
-		dlFn := a.downloadModel
-		if dlFn == nil {
-			dlFn = downloader.DownloadWithFallback
-		}
-		err := dlFn(ctx, downloader.Request{
-			Sources:      sources,
-			DestPath:     destPath,
-			ExpectedSize: model.SizeBytes,
-			ExpectedSHA:  model.SHA256,
-			OnProgress: func(p downloader.Progress) {
-				c.Post(func() {
-					a.updateDownloadItem(dlID, func(it *DownloadItem) {
-						it.BytesDone = p.BytesDone
-						if p.TotalBytes > 0 {
-							it.TotalBytes = p.TotalBytes
-						}
-						it.SpeedBps = p.SpeedBps
-						it.ActiveMirror = p.ActiveMirror
-						it.Status = p.Status
-					})
-				})
-			},
-		})
-		c.Post(func() {
-			if err != nil {
-				st := downloader.StatusFailed
-				msg := err.Error()
-				if ctx.Err() == context.Canceled {
-					st = downloader.StatusPaused
-					msg = "已暂停（保留断点）"
-				}
-				a.updateDownloadItem(dlID, func(it *DownloadItem) {
-					it.Status = st
-					it.Error = msg
-					it.Cancel = nil
-				})
-				return
-			}
-			a.updateDownloadItem(dlID, func(it *DownloadItem) {
-				it.Status = downloader.StatusDone
-				it.Error = ""
-				it.Cancel = nil
-			})
-			a.RefreshWorkflowMatches()
-			c.Toast("下载完成：" + model.Filename)
-		})
-	}()
-}
-
-func (a *App) updateDownloadItem(id string, mutate func(*DownloadItem)) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	list := append([]DownloadItem(nil), a.Downloads.Peek()...)
-	for i := range list {
-		if list[i].ID == id {
-			mutate(&list[i])
-			break
-		}
-	}
-	a.Downloads.Set(list)
 }
 
 func (a *App) buildCuratedPackage(wf manifest.WorkflowSpec, matches []matcher.SlotMatchResult) (map[string]any, map[string]any, error) {
@@ -1270,22 +1048,4 @@ func summarizeSlots(matches []matcher.SlotMatchResult) (readyReq, totalReq, fuzz
 		}
 	}
 	return readyReq, totalReq, fuzzyReq, missingBytes
-}
-
-func downloadStatusText(item DownloadItem) string {
-	switch item.Status {
-	case downloader.StatusDone:
-		return "已完成"
-	case downloader.StatusVerifying:
-		return "校验中…"
-	case downloader.StatusPaused:
-		return "已暂停"
-	case downloader.StatusFailed:
-		return "失败"
-	default:
-		if item.SpeedBps > 0 {
-			return fmt.Sprintf("%.1f MB/s", item.SpeedBps/(1024*1024))
-		}
-		return "下载中…"
-	}
 }

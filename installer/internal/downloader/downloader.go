@@ -51,6 +51,9 @@ type Request struct {
 // DownloadWithFallback downloads a weight file with China-friendly multi-mirror
 // fallback, HTTP Range resume via `.part` file, integrity checks, and optional SHA-256 verification.
 func DownloadWithFallback(ctx context.Context, req Request) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if len(req.Sources) == 0 {
 		return errors.New("该模型暂无可用下载地址")
 	}
@@ -68,8 +71,8 @@ func DownloadWithFallback(ctx context.Context, req Request) error {
 	var lastErr error
 
 	for _, src := range req.Sources {
-		if ctx.Err() != nil {
-			return ctx.Err()
+		if err := ctx.Err(); err != nil {
+			return err
 		}
 		if requireHTTPS && !strings.HasPrefix(strings.ToLower(strings.TrimSpace(src.URL)), "https://") {
 			lastErr = fmt.Errorf("[%s] 拒绝非 HTTPS 模型下载地址", src.Provider)
@@ -77,13 +80,19 @@ func DownloadWithFallback(ctx context.Context, req Request) error {
 		}
 		err := downloadSingleMirror(ctx, client, src, partPath, req.DestPath, req.ExpectedSize, req.OnProgress, true)
 		if err == nil {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			if verr := verifySafetensorsHeaderIfApplicable(partPath, req.DestPath); verr != nil {
 				_ = os.Remove(partPath)
 				lastErr = fmt.Errorf("[%s] %w", src.Provider, verr)
 				continue
 			}
 			if req.ExpectedSHA != "" {
-				if req.OnProgress != nil {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				if req.OnProgress != nil && ctx.Err() == nil {
 					req.OnProgress(Progress{
 						BytesDone:    req.ExpectedSize,
 						TotalBytes:   req.ExpectedSize,
@@ -91,16 +100,25 @@ func DownloadWithFallback(ctx context.Context, req Request) error {
 						Status:       StatusVerifying,
 					})
 				}
-				if verr := verifyFileSHA256(partPath, req.ExpectedSHA); verr != nil {
+				if verr := verifyFileSHA256Context(ctx, partPath, req.ExpectedSHA); verr != nil {
+					if ctx.Err() != nil {
+						return ctx.Err()
+					}
+					if errors.Is(verr, context.Canceled) || errors.Is(verr, context.DeadlineExceeded) {
+						return verr
+					}
 					_ = os.Remove(partPath)
 					lastErr = verr
 					continue
 				}
 			}
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			if err := os.Rename(partPath, req.DestPath); err != nil {
 				return fmt.Errorf("落盘模型文件失败：%w", err)
 			}
-			if req.OnProgress != nil {
+			if req.OnProgress != nil && ctx.Err() == nil {
 				st, _ := os.Stat(req.DestPath)
 				sz := req.ExpectedSize
 				if st != nil {
@@ -115,12 +133,18 @@ func DownloadWithFallback(ctx context.Context, req Request) error {
 			}
 			return nil
 		}
-		if errors.Is(err, context.Canceled) {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return err
 		}
 		lastErr = err
 	}
 
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 	if lastErr == nil {
 		lastErr = errors.New("全部镜像源下载失败")
 	}
@@ -183,6 +207,10 @@ func downloadSingleMirror(
 	onProgress func(Progress),
 	allowRetry416 bool,
 ) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
 	var offset int64
 	if st, err := os.Stat(partPath); err == nil && !st.IsDir() {
 		offset = st.Size()
@@ -191,6 +219,9 @@ func downloadSingleMirror(
 			offset = 0
 		} else if expectedSize > 0 && offset == expectedSize {
 			if verifySafetensorsHeaderIfApplicable(partPath, destPath) == nil {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
 				return nil
 			}
 			_ = os.Remove(partPath)
@@ -209,12 +240,28 @@ func downloadSingleMirror(
 
 	resp, err := client.Do(httpReq)
 	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		return fmt.Errorf("[%s] 连接失败：%w", src.Provider, err)
 	}
-	defer resp.Body.Close()
+	// Proactively close the response stream on context cancellation so a blocked
+	// resp.Body.Read unblocks immediately instead of waiting on TCP read timeouts.
+	stopClose := context.AfterFunc(ctx, func() {
+		_ = resp.Body.Close()
+	})
+	defer func() {
+		stopClose()
+		_ = resp.Body.Close()
+	}()
 
 	// Handle Range Not Satisfiable by discarding stale .part and retrying the same mirror once from 0.
 	if resp.StatusCode == http.StatusRequestedRangeNotSatisfiable && offset > 0 {
+		stopClose()
+		_ = resp.Body.Close()
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		_ = os.Remove(partPath)
 		if allowRetry416 {
 			return downloadSingleMirror(ctx, client, src, partPath, destPath, expectedSize, onProgress, false)
@@ -229,6 +276,10 @@ func downloadSingleMirror(
 	ct := strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Type")))
 	if isDisallowedContentType(ct) {
 		return fmt.Errorf("[%s] 返回了非模型文件类型（%s）", src.Provider, ct)
+	}
+
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 
 	var out *os.File
@@ -276,7 +327,7 @@ func downloadSingleMirror(
 	lastTick := time.Now()
 	lastBytes := done
 
-	if onProgress != nil {
+	if onProgress != nil && ctx.Err() == nil {
 		onProgress(Progress{
 			BytesDone:    done,
 			TotalBytes:   total,
@@ -287,6 +338,10 @@ func downloadSingleMirror(
 
 	var readErr error
 	for {
+		if err := ctx.Err(); err != nil {
+			readErr = err
+			break
+		}
 		n, rerr := resp.Body.Read(buf)
 		if n > 0 {
 			if expectedSize > 0 && done+int64(n) > expectedSize {
@@ -296,11 +351,14 @@ func downloadSingleMirror(
 			}
 			if _, werr := out.Write(buf[:n]); werr != nil {
 				_ = out.Close()
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
 				return werr
 			}
 			done += int64(n)
 			now := time.Now()
-			if onProgress != nil && now.Sub(lastTick) >= 200*time.Millisecond {
+			if onProgress != nil && ctx.Err() == nil && now.Sub(lastTick) >= 200*time.Millisecond {
 				dt := now.Sub(lastTick).Seconds()
 				speed := float64(done-lastBytes) / max(dt, 0.001)
 				onProgress(Progress{
@@ -325,6 +383,9 @@ func downloadSingleMirror(
 
 	syncErr := out.Sync()
 	closeErr := out.Close()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if readErr != nil {
 		return readErr
 	}
@@ -381,7 +442,7 @@ func shortHex(s string) string {
 	return s[:12]
 }
 
-func verifyFileSHA256(path, expectedHex string) error {
+func verifyFileSHA256Context(ctx context.Context, path, expectedHex string) error {
 	want := strings.ToLower(strings.TrimSpace(expectedHex))
 	f, err := os.Open(path)
 	if err != nil {
@@ -390,7 +451,23 @@ func verifyFileSHA256(path, expectedHex string) error {
 	defer f.Close()
 
 	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
+	buf := make([]byte, 256*1024)
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		n, rerr := f.Read(buf)
+		if n > 0 {
+			_, _ = h.Write(buf[:n])
+		}
+		if rerr == io.EOF {
+			break
+		}
+		if rerr != nil {
+			return rerr
+		}
+	}
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	got := hex.EncodeToString(h.Sum(nil))
