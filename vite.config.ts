@@ -10,6 +10,7 @@ import { config } from "./uxp.config";
 const action = process.env.BOLT_ACTION;
 const mode = process.env.MODE;
 process.env.VITE_BOLT_MODE = mode;
+const isDev = mode === "dev";
 const isProd = mode === "package" || mode === "zip";
 
 if (action) runAction(config, action);
@@ -60,12 +61,16 @@ export default defineConfig({
     react(),
   ],
   build: {
+    // dev 监听重建若清空 dist，会在写回 index.html 的空窗期触发 UXP 热重载报错与 UDT EPERM；
+    // 同时固定入口文件名，避免旧哈希 JS 持续堆积。
+    ...(isDev ? { emptyOutDir: false } : {}),
     sourcemap: mode && ["dev", "build"].includes(mode) ? "inline" : false,
     minify: isProd ? "terser" : false,
     rollupOptions: {
       external: ["photoshop", "uxp", "fs", "os", "path", "process", "shell"],
       output: {
         format: "iife",
+        ...(isDev ? { entryFileNames: "assets/index.js" } : {}),
       },
     },
   },
