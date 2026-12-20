@@ -15,6 +15,7 @@ import {
 import { resetSmartObjectTransform } from "../../photoshop/commands/local-warp";
 import { captureStablePlacedLayerFrame } from "../../photoshop/queries/registration";
 import type { SelectionBounds } from "../../photoshop/queries/selection";
+import { recordDiagnostic } from "../../infrastructure/diagnostics/ring-buffer";
 import {
   applyVerifiedDenseOpticalFlow,
   applyVerifiedLocalDeformation,
@@ -44,6 +45,20 @@ function rounded(value: number | undefined, digits = 4): number | undefined {
 
 function logGlobalRegistration(result: RegistrationResult): void {
   const diagnostics = result.diagnostics;
+  recordDiagnostic("align", "global", {
+    applied: result.success,
+    model: result.model,
+    confidence: rounded(result.confidence, 3),
+    dx: rounded(diagnostics.translationX, 3),
+    dy: rounded(diagnostics.translationY, 3),
+    scaleX: rounded(diagnostics.scaleX ?? diagnostics.scale, 5),
+    scaleY: rounded(diagnostics.scaleY ?? diagnostics.scale, 5),
+    inliers: diagnostics.inliers,
+    matches: diagnostics.matches,
+    captureStable: diagnostics.captureStable,
+    ms: diagnostics.elapsedMs,
+    reason: diagnostics.reason,
+  });
   console.log(
     "[Registration] Global alignment",
     JSON.stringify({
@@ -187,6 +202,17 @@ export async function autoAlignPlacedResult(
         reference,
         result,
       );
+      recordDiagnostic("align", "local_warp", {
+        applied: result.diagnostics.localDeformationApplied ?? false,
+        anchors: result.diagnostics.localDeformationAcceptedPoints,
+        scale: result.diagnostics.localDeformationAppliedScale,
+        gain: rounded(result.diagnostics.localDeformationActualScoreGain, 5),
+        maxDisp: rounded(
+          result.diagnostics.localDeformationMaxDocumentDisplacement,
+          3,
+        ),
+        reason: result.diagnostics.localDeformationReason,
+      });
     }
     if (verifyAfterApply) {
       const verifiedFrame = await verifyAndRefineAppliedTranslation(
@@ -232,12 +258,26 @@ export async function autoAlignPlacedResult(
         result,
         latestFrame,
       );
+      recordDiagnostic("align", "optical_flow", {
+        applied: result.diagnostics.opticalFlowApplied ?? false,
+        anchors: result.diagnostics.opticalFlowAnchors,
+        maxDisp: rounded(
+          result.diagnostics.opticalFlowMaxDocumentDisplacement,
+          3,
+        ),
+        minJac: rounded(result.diagnostics.opticalFlowMinJacobianDet, 3),
+        reason: result.diagnostics.opticalFlowReason,
+      });
       if (opticalFlowFrame) latestFrame = opticalFlowFrame;
     }
 
     if (latestFrame) {
       onFinalFrame?.(latestFrame);
     }
+  } else if (capture.stable) {
+    // Layer remains at fitLayerToRegion baseline; share the already-stable frame
+    // so downstream color correction can run without a redundant capture round-trip.
+    onFinalFrame?.(capture.frame);
   }
   return result;
 }
@@ -312,6 +352,12 @@ async function maybeRollbackToSelectionFitBaseline(
   result.diagnostics.postVerificationApplied = false;
   result.diagnostics.reason =
     "aligned render degraded below selection fit baseline";
+  recordDiagnostic("align", "baseline_rollback", {
+    baselineScore: rounded(baselineScore, 5),
+    alignedScore: rounded(alignedScore, 5),
+    delta: rounded(alignedScore - baselineScore, 5),
+    reason: result.diagnostics.reason,
+  });
   console.log(
     "[Registration] Baseline rollback",
     JSON.stringify({
@@ -539,6 +585,14 @@ function logPostVerification(
     typeof details[key] === "number"
       ? rounded(details[key] as number, digits)
       : undefined;
+  recordDiagnostic("align", "post_verify", {
+    applied: result.diagnostics.postVerificationApplied ?? false,
+    dx: numberDetail("residualDocumentX", 3),
+    dy: numberDetail("residualDocumentY", 3),
+    actualGain: numberDetail("actualScoreGain", 5),
+    rolledBack: details.rolledBack,
+    reason: result.diagnostics.postVerificationReason,
+  });
   console.log(
     "[Registration] Post-apply verification",
     JSON.stringify({

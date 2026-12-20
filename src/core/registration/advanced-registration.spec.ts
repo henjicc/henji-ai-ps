@@ -443,6 +443,56 @@ describe("advanced registration refinement", () => {
     expect(model!.rejectionReason).toBe("correction reached safety limits");
   });
 
+  it("falls back to the safe linear model instead of rejecting when a curve candidate hits CURVE_MAX_DEVIATION", () => {
+    const width = 180;
+    const height = 140;
+    const movingData = new Uint8Array(width * height * 3);
+    const referenceData = new Uint8Array(width * height * 3);
+    // Safe linear shift (gain ~ 1.12, bias ~ +10) plus a smooth localized highlight
+    // lift around input=160 (+28) so one curve knot clamps at CURVE_MAX_DEVIATION (52),
+    // while the best-fit affine model remains well within gain/bias safety limits.
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const off = (y * width + x) * 3;
+        const baseR = Math.round(20 + (x / (width - 1)) * 175);
+        const baseG = Math.round(20 + (y / (height - 1)) * 175);
+        const baseB = Math.round(20 + ((x + y) / (width + height - 2)) * 175);
+        movingData[off] = baseR;
+        movingData[off + 1] = baseG;
+        movingData[off + 2] = baseB;
+
+        const rBump = 28 * Math.exp(-(((baseR - 160) / 36) ** 2));
+        referenceData[off] = Math.min(252, Math.round(baseR * 1.12 + 10 + rBump));
+        referenceData[off + 1] = Math.min(252, Math.round(baseG * 1.06 + 8));
+        referenceData[off + 2] = Math.min(252, Math.round(baseB * 1.04 + 6));
+      }
+    }
+    const moving: RegistrationFrame = {
+      width,
+      height,
+      components: 3,
+      data: movingData,
+    };
+    const reference: RegistrationFrame = {
+      width,
+      height,
+      components: 3,
+      data: referenceData,
+    };
+
+    const model = fitPhotometricModel(reference, moving, {
+      a: 1,
+      b: 0,
+      tx: 0,
+      ty: 0,
+    });
+    expect(model).not.toBeNull();
+    expect(model!.rejectionReason).toBeUndefined();
+    expect(model!.accepted).toBe(true);
+    expect(model!.kind === "rgb" || model!.kind === "luminance").toBe(true);
+    expect(model!.rmse).toBeLessThan(model!.baselineRmse);
+  });
+
   it("fits a non-linear monotone tone curve when shadow/midtone/highlight shifts cannot be explained by a line", () => {
     const width = 180;
     const height = 140;

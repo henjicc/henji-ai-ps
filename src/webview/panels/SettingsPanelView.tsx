@@ -631,6 +631,7 @@ export function SettingsPanelView({
   const [newRatio, setNewRatio] = useState("");
   const [focusApiKeyNonce, setFocusApiKeyNonce] = useState(0);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [copyingDiagnostics, setCopyingDiagnostics] = useState(false);
   const [updateFeedback, setUpdateFeedback] = useState<FeedbackMessage | null>(
     null,
   );
@@ -2204,6 +2205,33 @@ export function SettingsPanelView({
                     {t("onboarding_btn_reopen")}
                   </PsButton>
                 )}
+                <PsButton
+                  variant="secondary"
+                  size="sm"
+                  disabled={copyingDiagnostics}
+                  onClick={() => {
+                    setCopyingDiagnostics(true);
+                    setUpdateFeedback(null);
+                    void rpc<{ count: number }>("diagnostics.copyLog")
+                      .then((res) => {
+                        setUpdateFeedback({
+                          kind: "info",
+                          text: t("diagnostics_copy_ok", {
+                            count: res?.count ?? 0,
+                          }),
+                        });
+                      })
+                      .catch(() => {
+                        setUpdateFeedback({
+                          kind: "error",
+                          text: t("diagnostics_copy_failed"),
+                        });
+                      })
+                      .finally(() => setCopyingDiagnostics(false));
+                  }}
+                >
+                  {t("diagnostics_btn_copy")}
+                </PsButton>
               </div>
             </div>
 

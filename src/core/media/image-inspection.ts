@@ -17,8 +17,11 @@ import {
 } from "./svg-sanitize";
 
 const PNG_ALPHA_OPAQUE_THRESHOLD = 252;
+const PNG_MEANINGFUL_ALPHA_MIN_PIXELS = 16;
+const PNG_MEANINGFUL_ALPHA_MIN_RATIO = 0.0005;
+const PNG_TINY_IMAGE_ALPHA_RATIO = 0.05;
 const MAX_PNG_INSPECT_PIXELS = 64_000_000;
-const MAX_PNG_INFLATE_BYTES = 64 * 1024 * 1024;
+const MAX_PNG_INFLATE_BYTES = 128 * 1024 * 1024;
 const MAX_PNG_IDAT_BYTES = MAX_PNG_INFLATE_BYTES + 1024 * 1024;
 const PNG_UNZLIB_SLICE_BYTES = 16 * 1024;
 const MAX_DATA_URL_HEADER_LEN = 512;
@@ -235,6 +238,17 @@ function inspectPng(bytes: Uint8Array): {
     let prevRow = new Uint8Array(rowBytes);
     let currRow = new Uint8Array(rowBytes);
     const alphaOffsetInPixel = (samplesPerPixel - 1) * bytesPerSample;
+    const totalPixels = width * height;
+    // Require enough transparent pixels to avoid skipping alignment/color correction
+    // on single-pixel compression noise while still protecting real cutouts and tiny icons.
+    const minMeaningfulAlphaPixels = Math.max(
+      Math.min(
+        PNG_MEANINGFUL_ALPHA_MIN_PIXELS,
+        Math.ceil(totalPixels * PNG_TINY_IMAGE_ALPHA_RATIO),
+      ),
+      Math.ceil(totalPixels * PNG_MEANINGFUL_ALPHA_MIN_RATIO),
+    );
+    let transparentPixels = 0;
 
     for (let y = 0; y < height; y += 1) {
       const scanStart = y * (rowBytes + 1);
@@ -287,12 +301,15 @@ function inspectPng(bytes: Uint8Array): {
       // Check high byte of alpha (identical for 8-bit and MSB of big-endian 16-bit).
       for (let x = alphaOffsetInPixel; x < rowBytes; x += bpp) {
         if (currRow[x] < PNG_ALPHA_OPAQUE_THRESHOLD) {
-          return {
-            width,
-            height,
-            hasAlphaChannel: true,
-            hasMeaningfulAlpha: true,
-          };
+          transparentPixels += 1;
+          if (transparentPixels >= minMeaningfulAlphaPixels) {
+            return {
+              width,
+              height,
+              hasAlphaChannel: true,
+              hasMeaningfulAlpha: true,
+            };
+          }
         }
       }
 
@@ -723,7 +740,9 @@ export function inspectImageBytes(
       extension: "webp",
       isVector: false,
       hasAlphaChannel: webp.hasAlpha,
-      hasMeaningfulAlpha: webp.hasAlpha,
+      // Header flags alone cannot verify transparent pixels without WebP decoding;
+      // keep false so opaque WebP edit outputs still run alignment & color correction.
+      hasMeaningfulAlpha: false,
       ...(webp.width !== undefined ? { width: webp.width } : {}),
       ...(webp.height !== undefined ? { height: webp.height } : {}),
     };

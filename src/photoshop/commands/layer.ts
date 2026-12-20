@@ -20,6 +20,7 @@ import {
   type InspectedImageMedia,
 } from "../../core/media/image-inspection";
 import { getLayerColor } from "../../infrastructure/storage";
+import { recordDiagnostic } from "../../infrastructure/diagnostics/ring-buffer";
 import { registrationPlacement } from "../../core/registration";
 import { t } from "../../i18n";
 import {
@@ -486,6 +487,7 @@ interface PlacementTransactionOptions {
 async function executeImagePlacement(
   options: PlacementTransactionOptions,
 ): Promise<number> {
+  const startedAt = Date.now();
   const {
     imageUrl,
     selectionBounds,
@@ -816,6 +818,19 @@ async function executeImagePlacement(
           await history.resumeHistory(suspensionID, true);
           historyClosed = true;
         } catch (innerError) {
+          recordDiagnostic("place", "image_place_error", {
+            format: media.format,
+            size:
+              media.width && media.height
+                ? `${media.width}x${media.height}`
+                : undefined,
+            hasAlphaChannel: media.hasAlphaChannel,
+            hasMeaningfulAlpha: media.hasMeaningfulAlpha,
+            isVector: media.isVector,
+            deferred: deferRegionPlacement,
+            ms: Date.now() - startedAt,
+            error: innerError,
+          });
           createdLayerId = null;
           if (history && suspensionID !== null && !historyClosed) {
             try {
@@ -851,6 +866,21 @@ async function executeImagePlacement(
   if (createdLayerId == null) {
     throw new Error("Failed to verify newly placed layer in target document");
   }
+
+  recordDiagnostic("place", "image_placed", {
+    format: media.format,
+    size:
+      media.width && media.height
+        ? `${media.width}x${media.height}`
+        : undefined,
+    hasAlphaChannel: media.hasAlphaChannel,
+    hasMeaningfulAlpha: media.hasMeaningfulAlpha,
+    isVector: media.isVector,
+    deferred: deferRegionPlacement,
+    maskMode,
+    replaced: Boolean(replaceLayerId),
+    ms: Date.now() - startedAt,
+  });
 
   return createdLayerId;
 }
@@ -1039,7 +1069,9 @@ export async function transformLayerByRegistration(
         [
           {
             _obj: "transform",
-            _target: [{ _ref: "layer", _id: layerId }],
+            _target: [
+              { _ref: "layer", _enum: "ordinal", _value: "targetEnum" },
+            ],
             freeTransformCenterState: {
               _enum: "quadCenterState",
               _value: "QCSAverage",

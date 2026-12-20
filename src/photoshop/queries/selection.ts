@@ -17,6 +17,7 @@ import { uint8ArrayToDataUrl } from "../../infrastructure/comfyui/png-encoder";
 import {
   copyTypedPixelData,
   DocumentIdentityError,
+  normalizePixelBufferToUint8,
   restoreRgbToWhiteCanvas,
   STANDARD_SRGB_PROFILE,
   type RawImagingPixelRead,
@@ -230,16 +231,20 @@ async function captureCroppedRegistrationFrame(
     applyAlpha: true,
   });
   try {
+    if (!result?.imageData || result.imageData.width <= 0 || result.imageData.height <= 0) {
+      return null;
+    }
     const raw = await result.imageData.getData({ chunky: true });
-    if (!(raw instanceof Uint8Array)) return null;
+    const normalized = normalizePixelBufferToUint8(raw);
+    if (!normalized) return null;
     return {
       width: result.imageData.width,
       height: result.imageData.height,
-      data: new Uint8Array(raw),
+      data: normalized.data,
       components: result.imageData.components,
     };
   } finally {
-    await result.imageData.dispose();
+    await result?.imageData?.dispose?.();
   }
 }
 

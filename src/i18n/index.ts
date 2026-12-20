@@ -565,6 +565,9 @@ export const translations: Record<LangCode, Record<string, string>> = {
     update_popup_hint: "请前往官网获取最新版（Windows 安装器一键覆盖 / macOS .ccx 独立包）。",
     update_popup_btn_download: "前往官网更新",
     update_popup_btn_later: "稍后提醒",
+    diagnostics_btn_copy: "复制诊断日志",
+    diagnostics_copy_ok: "已复制诊断日志（{count} 条）",
+    diagnostics_copy_failed: "复制诊断日志失败",
 
     onboarding_title: "开始使用痕迹 AI",
     onboarding_subtitle: "任选一种出图引擎",
@@ -1207,6 +1210,9 @@ export const translations: Record<LangCode, Record<string, string>> = {
     update_popup_hint: "Visit the website to get the latest release (Windows installer or macOS .ccx package).",
     update_popup_btn_download: "Get Update",
     update_popup_btn_later: "Later",
+    diagnostics_btn_copy: "Copy diagnostic log",
+    diagnostics_copy_ok: "Diagnostic log copied ({count} events)",
+    diagnostics_copy_failed: "Failed to copy diagnostic log",
 
     onboarding_title: "Welcome to Henji AI",
     onboarding_subtitle: "Choose an image engine",

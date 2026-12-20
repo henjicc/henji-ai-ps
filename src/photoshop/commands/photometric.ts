@@ -8,6 +8,7 @@ import {
 } from "../../core/registration";
 import { assertBatchPlaySucceeded } from "../batch-play/result";
 import { action, app } from "../host";
+import { recordDiagnostic } from "../../infrastructure/diagnostics/ring-buffer";
 
 type BatchPlayCommand = { _obj: string; [key: string]: unknown };
 
@@ -120,14 +121,26 @@ export async function applyPhotometricAdjustment(
         _options: { dialogOptions: "dontDisplay" },
       },
     ];
-    const curveResults = await action.batchPlay(curveCommands, {
-      synchronousExecution: true,
-    });
-    assertBatchPlaySucceeded(curveResults, {
-      expectedCount: curveCommands.length,
-      fallbackMessage: "Failed to apply photometric curves smart filter",
-    });
-    applied = true;
+    try {
+      const curveResults = await action.batchPlay(curveCommands, {
+        synchronousExecution: true,
+      });
+      assertBatchPlaySucceeded(curveResults, {
+        expectedCount: curveCommands.length,
+        fallbackMessage: "Failed to apply photometric curves smart filter",
+      });
+      recordDiagnostic("color", "ps_curves", {
+        applied: true,
+        kind: model.kind,
+      });
+      applied = true;
+    } catch (error) {
+      recordDiagnostic("color", "ps_curves_error", {
+        kind: model.kind,
+        error,
+      });
+      throw error;
+    }
   }
 
   if (model.colorMatrix) {
@@ -144,8 +157,13 @@ export async function applyPhotometricAdjustment(
         fallbackMessage:
           "Failed to apply photometric channel mixer smart filter",
       });
+      recordDiagnostic("color", "ps_channel_mixer", { applied: true });
       applied = true;
     } catch (error) {
+      recordDiagnostic("color", "ps_channel_mixer_error", {
+        keptCurves: applied,
+        error,
+      });
       if (!applied) throw error;
       console.warn(
         "[Registration] Channel Mixer smart filter unavailable; keeping Curves:",

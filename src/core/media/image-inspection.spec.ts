@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { encodePng } from "../../infrastructure/comfyui/png-encoder";
+import {
+  encodeCompressedPng,
+  encodePng,
+} from "../../infrastructure/comfyui/png-encoder";
 import { encodeJpeg } from "../../shared/utils/jpeg-encoder";
 import {
   chooseFitModeForMedia,
@@ -61,7 +64,7 @@ describe("image-inspection", () => {
     expect(info.hasMeaningfulAlpha).toBe(false);
   });
 
-  it("detects WebP VP8X alpha flag properly", () => {
+  it("distinguishes WebP VP8X alpha channel header from confirmed meaningful alpha", () => {
     // Minimal RIFF....WEBPVP8X header with alpha bit (0x10) set
     const webp = new Uint8Array(30);
     webp.set(new TextEncoder().encode("RIFF"), 0);
@@ -73,13 +76,40 @@ describe("image-inspection", () => {
     expect(info.format).toBe("webp");
     expect(info.extension).toBe("webp");
     expect(info.hasAlphaChannel).toBe(true);
-    expect(info.hasMeaningfulAlpha).toBe(true);
+    expect(info.hasMeaningfulAlpha).toBe(false);
 
     // Clear alpha bit -> opaque WebP
     webp[20] = 0x00;
     const opaqueInfo = inspectImageBytes(webp);
     expect(opaqueInfo.hasAlphaChannel).toBe(false);
     expect(opaqueInfo.hasMeaningfulAlpha).toBe(false);
+  });
+
+  it("does not misclassify opaque 4K RGBA PNGs or single-pixel alpha noise as transparent cutouts", () => {
+    // 64x64 RGBA PNG with 1 isolated noisy pixel (alpha=180) must remain opaque for edit post-processing.
+    const noisyPng = makePng(64, 64, (x, y) =>
+      x === 10 && y === 12 ? [100, 120, 140, 180] : [100, 120, 140, 255],
+    );
+    const noisyInfo = inspectImageBytes(noisyPng);
+    expect(noisyInfo.hasAlphaChannel).toBe(true);
+    expect(noisyInfo.hasMeaningfulAlpha).toBe(false);
+
+    // 64x64 RGBA PNG with a real transparent border/region (>= 16 px & >= 0.05%) stays protected.
+    const cutoutPng = makePng(64, 64, (x, y) =>
+      x < 4 && y < 8 ? [0, 0, 0, 0] : [100, 120, 140, 255],
+    );
+    expect(inspectImageBytes(cutoutPng).hasMeaningfulAlpha).toBe(true);
+
+    // 4K (4096x4096) opaque 8-bit RGBA PNG inflates to ~67.1 MB and must not fail-safe to transparent.
+    const rgba4k = new Uint8Array(4096 * 4096 * 4);
+    rgba4k.fill(255);
+    const png4k = encodeCompressedPng(rgba4k, 4096, 4096, 4, 1);
+    const info4k = inspectImageBytes(png4k);
+    expect(info4k.format).toBe("png");
+    expect(info4k.width).toBe(4096);
+    expect(info4k.height).toBe(4096);
+    expect(info4k.hasAlphaChannel).toBe(true);
+    expect(info4k.hasMeaningfulAlpha).toBe(false);
   });
 
   it("decodes both base64 and UTF-8 URL-encoded SVG data URLs", () => {

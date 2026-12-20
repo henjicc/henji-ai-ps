@@ -34,12 +34,133 @@ export class DocumentIdentityError extends Error {
   }
 }
 
+function bufferObjectTag(value: unknown): string {
+  return Object.prototype.toString.call(value);
+}
+
+/**
+ * Normalize any Photoshop Imaging API `getData()` buffer (8/16/32-bit typed array,
+ * cross-realm ArrayBufferView, or raw ArrayBuffer) into an independent 8-bit Uint8Array.
+ */
+export function normalizePixelBufferToUint8(
+  raw: unknown,
+): { data: Uint8Array; sourceType: string } | null {
+  if (!raw || typeof raw !== "object") return null;
+  const tag = bufferObjectTag(raw);
+
+  if (
+    raw instanceof Uint8Array ||
+    raw instanceof Uint8ClampedArray ||
+    tag === "[object Uint8Array]" ||
+    tag === "[object Uint8ClampedArray]"
+  ) {
+    const data = ArrayBuffer.isView(raw)
+      ? new Uint8Array(new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength))
+      : Uint8Array.from(raw as ArrayLike<number>);
+    const sourceType =
+      raw instanceof Uint8Array
+        ? "Uint8Array"
+        : tag === "[object Uint8Array]"
+          ? "cross-realm-Uint8Array"
+          : tag.slice(8, -1);
+    return { data, sourceType };
+  }
+
+  if (raw instanceof Uint16Array || tag === "[object Uint16Array]") {
+    const src = ArrayBuffer.isView(raw)
+      ? new Uint16Array(
+          raw.buffer,
+          raw.byteOffset,
+          Math.floor(raw.byteLength / 2),
+        )
+      : (raw as ArrayLike<number>);
+    const out = new Uint8Array(src.length);
+    for (let i = 0; i < src.length; i += 1) {
+      out[i] = Math.round((src[i] * 255) / 65535);
+    }
+    return { data: out, sourceType: "Uint16Array" };
+  }
+
+  if (raw instanceof Float32Array || tag === "[object Float32Array]") {
+    const src = ArrayBuffer.isView(raw)
+      ? new Float32Array(
+          raw.buffer,
+          raw.byteOffset,
+          Math.floor(raw.byteLength / 4),
+        )
+      : (raw as ArrayLike<number>);
+    const out = new Uint8Array(src.length);
+    for (let i = 0; i < src.length; i += 1) {
+      out[i] = Math.max(0, Math.min(255, Math.round(src[i] * 255)));
+    }
+    return { data: out, sourceType: "Float32Array" };
+  }
+
+  if (ArrayBuffer.isView(raw)) {
+    return {
+      data: new Uint8Array(
+        new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength),
+      ),
+      sourceType: tag.startsWith("[object ") ? tag.slice(8, -1) : "ArrayBufferView",
+    };
+  }
+
+  if (
+    raw instanceof ArrayBuffer ||
+    tag === "[object ArrayBuffer]" ||
+    tag === "[object SharedArrayBuffer]"
+  ) {
+    return {
+      data: new Uint8Array(new Uint8Array(raw as ArrayBuffer)),
+      sourceType: tag.startsWith("[object ") ? tag.slice(8, -1) : "ArrayBuffer",
+    };
+  }
+
+  return null;
+}
+
 export function copyTypedPixelData(
-  raw: Uint8Array | Uint16Array | Float32Array,
+  raw: Uint8Array | Uint16Array | Float32Array | ArrayBufferView | ArrayBuffer,
 ): Uint8Array | Uint16Array | Float32Array {
-  if (raw instanceof Uint8Array) return new Uint8Array(raw);
-  if (raw instanceof Uint16Array) return new Uint16Array(raw);
-  return new Float32Array(raw);
+  const tag = bufferObjectTag(raw);
+  if (
+    raw instanceof Uint8Array ||
+    raw instanceof Uint8ClampedArray ||
+    tag === "[object Uint8Array]" ||
+    tag === "[object Uint8ClampedArray]"
+  ) {
+    return ArrayBuffer.isView(raw)
+      ? new Uint8Array(new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength))
+      : Uint8Array.from(raw as unknown as ArrayLike<number>);
+  }
+  if (raw instanceof Uint16Array || tag === "[object Uint16Array]") {
+    return ArrayBuffer.isView(raw)
+      ? new Uint16Array(
+          new Uint16Array(
+            raw.buffer,
+            raw.byteOffset,
+            Math.floor(raw.byteLength / 2),
+          ),
+        )
+      : Uint16Array.from(raw as unknown as ArrayLike<number>);
+  }
+  if (raw instanceof Float32Array || tag === "[object Float32Array]") {
+    return ArrayBuffer.isView(raw)
+      ? new Float32Array(
+          new Float32Array(
+            raw.buffer,
+            raw.byteOffset,
+            Math.floor(raw.byteLength / 4),
+          ),
+        )
+      : Float32Array.from(raw as unknown as ArrayLike<number>);
+  }
+  if (ArrayBuffer.isView(raw)) {
+    return new Uint8Array(
+      new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength),
+    );
+  }
+  return new Uint8Array(new Uint8Array(raw as ArrayBuffer));
 }
 
 export function toUint8Pixels(

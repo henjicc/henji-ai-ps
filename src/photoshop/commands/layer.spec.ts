@@ -699,6 +699,9 @@ describe("generated layer placement failure safety", () => {
     expect(allCommands.some((cmd) => cmd._obj === "move")).toBe(false);
     const transformCmd = allCommands.find((cmd) => cmd._obj === "transform");
     expect(transformCmd).toBeDefined();
+    expect(transformCmd?._target).toEqual([
+      { _ref: "layer", _enum: "ordinal", _value: "targetEnum" },
+    ]);
     expect(transformCmd?.offset).toEqual({
       _obj: "offset",
       horizontal: { _unit: "pixelsUnit", _value: 0.625 },

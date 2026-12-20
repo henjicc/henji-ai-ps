@@ -122,7 +122,15 @@ export async function applySpatialHarmonizationToSmartObject(options: {
     { overwrite: true },
   );
   try {
-    await tempFile.write(pngBytes, { format: formats.binary });
+    const binaryBuffer =
+      pngBytes.byteOffset === 0 &&
+      pngBytes.byteLength === pngBytes.buffer.byteLength
+        ? pngBytes.buffer
+        : pngBytes.buffer.slice(
+            pngBytes.byteOffset,
+            pngBytes.byteOffset + pngBytes.byteLength,
+          );
+    await tempFile.write(binaryBuffer, { format: formats.binary });
     const token = await fs.createSessionToken(tempFile);
 
     const replaceCommands = [

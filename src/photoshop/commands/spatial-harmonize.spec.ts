@@ -110,8 +110,9 @@ describe("applySpatialHarmonizationToSmartObject", () => {
     );
     expect(mocks.tempFile.write).toHaveBeenCalledTimes(1);
     const [writtenPng] = mocks.tempFile.write.mock.calls[0];
+    expect(writtenPng).toBeInstanceOf(ArrayBuffer);
     // PNG magic signature bytes
-    expect(Array.from((writtenPng as Uint8Array).slice(0, 4))).toEqual([
+    expect(Array.from(new Uint8Array(writtenPng as ArrayBuffer).slice(0, 4))).toEqual([
       137, 80, 78, 71,
     ]);
     expect(mocks.batchPlay).toHaveBeenCalledWith(

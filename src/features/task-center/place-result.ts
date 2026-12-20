@@ -59,6 +59,7 @@ import {
   type PlaceImageToArtboardResult,
 } from "../../photoshop/commands/artboard";
 import { formatRatioTag } from "../../core/types/artboard";
+import { recordDiagnostic } from "../../infrastructure/diagnostics/ring-buffer";
 import { t } from "../../i18n";
 
 export interface PlacementPatch {
@@ -138,6 +139,36 @@ function isSubRegionOf(
 const FORMAL_REGISTRATION_QUALITY = "precise" as const;
 const IDENTITY_TRANSFORM = { a: 1, b: 0, tx: 0, ty: 0 } as const;
 
+function roundedMetric(value: number | undefined, digits = 3): number | undefined {
+  if (typeof value !== "number" || !Number.isFinite(value)) return undefined;
+  return Number(value.toFixed(digits));
+}
+
+function attachPhotometricDiagnostics(
+  registrationResult: RegistrationResult | null,
+  photometric: PhotometricModel | null,
+): void {
+  if (!registrationResult?.diagnostics || !photometric) return;
+  registrationResult.photometric = photometric;
+  registrationResult.diagnostics.photometricKind = photometric.kind;
+  registrationResult.diagnostics.photometricAccepted = photometric.accepted;
+  registrationResult.diagnostics.photometricRejectionReason =
+    photometric.rejectionReason;
+  registrationResult.diagnostics.photometricBaselineRmse =
+    photometric.baselineRmse;
+  registrationResult.diagnostics.colorRmse = photometric.rmse;
+  registrationResult.diagnostics.photometricImprovement =
+    photometric.validationImprovement;
+  registrationResult.diagnostics.photometricExcludedFraction =
+    photometric.excludedFraction;
+  registrationResult.diagnostics.photometricHasColorMatrix = Boolean(
+    photometric.colorMatrix,
+  );
+  registrationResult.diagnostics.photometricOklabRmse = photometric.oklabRmse;
+  registrationResult.diagnostics.photometricBaselineOklabRmse =
+    photometric.baselineOklabRmse;
+}
+
 async function applyVerifiedColorCorrection(options: {
   placedLayerId: number;
   documentId: number;
@@ -147,6 +178,7 @@ async function applyVerifiedColorCorrection(options: {
   photometric: PhotometricModel | null;
   registrationResult?: RegistrationResult | null;
   skipReason?: string | null;
+  mode?: string;
 }): Promise<void> {
   const {
     placedLayerId,
@@ -156,9 +188,14 @@ async function applyVerifiedColorCorrection(options: {
     alignedFrame,
     photometric,
     registrationResult,
+    mode,
   } = options;
 
   if (options.skipReason) {
+    recordDiagnostic("color", "skipped", {
+      mode,
+      reason: options.skipReason,
+    });
     console.log("[Registration] Color correction", {
       applied: false,
       reason: options.skipReason,
@@ -187,6 +224,9 @@ async function applyVerifiedColorCorrection(options: {
             globalModel: photometric,
           });
         }
+        const spatialReason = spatialApplied
+          ? undefined
+          : (spatialField.rejectionReason ?? "smart-object-update-skipped");
         if (registrationResult?.diagnostics) {
           registrationResult.diagnostics.spatialHarmonizationApplied =
             spatialApplied;
@@ -201,10 +241,17 @@ async function applyVerifiedColorCorrection(options: {
           registrationResult.diagnostics.spatialHarmonizationMaxDelta =
             spatialField.maxAbsDelta;
           registrationResult.diagnostics.spatialHarmonizationReason =
-            spatialApplied
-              ? undefined
-              : (spatialField.rejectionReason ?? "smart-object-update-skipped");
+            spatialReason;
         }
+        recordDiagnostic("color", "spatial", {
+          applied: spatialApplied,
+          baselineRmse: roundedMetric(spatialField.baselineRmse),
+          rmse: roundedMetric(spatialField.rmse),
+          baselineSeamRmse: roundedMetric(spatialField.baselineSeamRmse),
+          seamRmse: roundedMetric(spatialField.seamRmse),
+          maxAbsDelta: roundedMetric(spatialField.maxAbsDelta, 2),
+          reason: spatialReason,
+        });
         console.log("[Registration] Spatial harmonization", {
           applied: spatialApplied,
           grid: `${spatialField.gridWidth}x${spatialField.gridHeight}`,
@@ -217,6 +264,7 @@ async function applyVerifiedColorCorrection(options: {
         });
       }
     } catch (error) {
+      recordDiagnostic("color", "spatial_error", { error });
       console.warn(
         "[Registration] Spatial harmonization unavailable; continuing with global filters:",
         error,
@@ -230,6 +278,15 @@ async function applyVerifiedColorCorrection(options: {
       ? (photometric.rejectionReason ?? "photometric-validation-rejected")
       : null;
   if (globalSkipReason) {
+    recordDiagnostic("color", "global", {
+      applied: false,
+      mode,
+      kind: photometric?.kind,
+      baselineRmse: roundedMetric(photometric?.baselineRmse),
+      rmse: roundedMetric(photometric?.rmse),
+      excludedFraction: roundedMetric(photometric?.excludedFraction),
+      reason: globalSkipReason,
+    });
     console.log("[Registration] Color correction", {
       applied: false,
       reason: globalSkipReason,
@@ -244,6 +301,16 @@ async function applyVerifiedColorCorrection(options: {
       documentId,
       false,
     );
+    recordDiagnostic("color", "global", {
+      applied,
+      mode,
+      kind: photometric.kind,
+      hasColorMatrix: Boolean(photometric.colorMatrix),
+      baselineRmse: roundedMetric(photometric.baselineRmse),
+      rmse: roundedMetric(photometric.rmse),
+      oklabRmse: roundedMetric(photometric.oklabRmse),
+      excludedFraction: roundedMetric(photometric.excludedFraction),
+    });
     console.log("[Registration] Color correction", {
       applied,
       kind: photometric.kind,
@@ -255,6 +322,11 @@ async function applyVerifiedColorCorrection(options: {
       validationImprovement: photometric.validationImprovement,
     });
   } catch (error) {
+    recordDiagnostic("color", "global_error", {
+      mode,
+      kind: photometric.kind,
+      error,
+    });
     console.warn("[Registration] Color correction unavailable:", error);
   }
 }
@@ -294,6 +366,7 @@ async function runEditAlignmentAndPhotometric(options: {
     currentSettings.autoAlignmentEnabled ? "unavailable" : null;
   let registrationResult: RegistrationResult | null = null;
   let finalAlignedFrame: RegistrationFrame | null = null;
+  let baselineReady = !currentSettings.autoAlignmentEnabled;
 
   console.log("[Registration] Placement settings", {
     reference: `${registrationReference.width}x${registrationReference.height}`,
@@ -329,17 +402,41 @@ async function runEditAlignmentAndPhotometric(options: {
           refinementSchedule: registrationProfile.refinementSchedule,
         },
       );
+      // autoAlignPlacedResult always runs fitLayerToRegion before sampling/registering.
+      baselineReady = true;
       registrationStatus = registrationResult
         ? registrationResult.success
           ? "applied"
           : "rejected"
         : "unavailable";
+      recordDiagnostic("align", "outcome", {
+        status: registrationStatus,
+        success: registrationResult?.success ?? false,
+        rollback: registrationResult?.diagnostics?.baselineRollbackApplied ?? false,
+        hasFrame: Boolean(finalAlignedFrame),
+        reason: registrationResult?.diagnostics?.reason,
+      });
     } catch (error) {
       registrationStatus = "error";
       console.warn(
         "[Registration] Auto alignment failed; using legacy placement:",
         error,
       );
+      // Ensure deferred placement still fits the layer to bounds before color/masking.
+      try {
+        await fitLayerToRegion(placedLayerId, bounds, documentId);
+        baselineReady = true;
+      } catch (fitError) {
+        baselineReady = false;
+        console.warn(
+          "[Registration] Fallback fitLayerToRegion failed after alignment error:",
+          fitError,
+        );
+      }
+      recordDiagnostic("align", "error", {
+        baselineReady,
+        error,
+      });
     }
   }
 
@@ -362,16 +459,12 @@ async function runEditAlignmentAndPhotometric(options: {
 
   checkCancelled();
   if (currentSettings.colorCorrectionEnabled) {
-    if (currentSettings.autoAlignmentEnabled) {
-      const skipReason = !registrationResult
-        ? "registration-unavailable"
-        : !registrationResult.success
-          ? "geometry-rejected"
-          : registrationResult.diagnostics.forced
-            ? "forced-geometry-is-not-safe-for-color-fitting"
-            : registrationResult.diagnostics.captureStable === false
-              ? "capture-unstable"
-              : null;
+    if (currentSettings.autoAlignmentEnabled && registrationResult?.success) {
+      const skipReason = registrationResult.diagnostics.forced
+        ? "forced-geometry-is-not-safe-for-color-fitting"
+        : registrationResult.diagnostics.captureStable === false
+          ? "capture-unstable"
+          : null;
       const photometric = skipReason
         ? null
         : finalAlignedFrame
@@ -381,28 +474,9 @@ async function runEditAlignmentAndPhotometric(options: {
               IDENTITY_TRANSFORM,
               "auto",
             )
-          : (registrationResult?.photometric ?? null);
-      if (registrationResult && finalAlignedFrame && photometric) {
-        registrationResult.photometric = photometric;
-        registrationResult.diagnostics.photometricKind = photometric.kind;
-        registrationResult.diagnostics.photometricAccepted =
-          photometric.accepted;
-        registrationResult.diagnostics.photometricRejectionReason =
-          photometric.rejectionReason;
-        registrationResult.diagnostics.photometricBaselineRmse =
-          photometric.baselineRmse;
-        registrationResult.diagnostics.colorRmse = photometric.rmse;
-        registrationResult.diagnostics.photometricImprovement =
-          photometric.validationImprovement;
-        registrationResult.diagnostics.photometricExcludedFraction =
-          photometric.excludedFraction;
-        registrationResult.diagnostics.photometricHasColorMatrix = Boolean(
-          photometric.colorMatrix,
-        );
-        registrationResult.diagnostics.photometricOklabRmse =
-          photometric.oklabRmse;
-        registrationResult.diagnostics.photometricBaselineOklabRmse =
-          photometric.baselineOklabRmse;
+          : (registrationResult.photometric ?? null);
+      if (finalAlignedFrame) {
+        attachPhotometricDiagnostics(registrationResult, photometric);
       }
       await applyVerifiedColorCorrection({
         placedLayerId,
@@ -413,40 +487,82 @@ async function runEditAlignmentAndPhotometric(options: {
         photometric,
         registrationResult,
         skipReason,
+        mode: "aligned",
+      });
+    } else if (currentSettings.autoAlignmentEnabled && !baselineReady) {
+      await applyVerifiedColorCorrection({
+        placedLayerId,
+        documentId,
+        bounds,
+        registrationReference,
+        alignedFrame: null,
+        photometric: null,
+        registrationResult,
+        skipReason: "baseline-fit-failed",
+        mode: "error_fallback",
       });
     } else {
+      // Independent color correction path: used when auto alignment is disabled,
+      // rolled back to the fitLayerToRegion baseline, rejected, or errored with
+      // baseline recovery so geometry rejection never suppresses color matching.
+      const colorMode = !currentSettings.autoAlignmentEnabled
+        ? "independent"
+        : registrationResult?.diagnostics?.baselineRollbackApplied
+          ? "rollback_fallback"
+          : registrationResult
+            ? "rejected_fallback"
+            : registrationStatus === "error"
+              ? "error_fallback"
+              : "unavailable_fallback";
       try {
-        const capture = await captureStablePlacedLayerFrame(
-          documentId,
-          placedLayerId,
-          bounds,
-          registrationReference.width,
-          registrationReference.height,
-        );
-        const skipReason = !capture
-          ? "capture-unavailable"
-          : !capture.stable
-            ? "capture-unstable"
+        let colorFrame: RegistrationFrame | null =
+          finalAlignedFrame &&
+          registrationResult?.diagnostics?.captureStable !== false
+            ? finalAlignedFrame
             : null;
+        let skipReason: string | null = null;
+        if (!colorFrame) {
+          const capture = await captureStablePlacedLayerFrame(
+            documentId,
+            placedLayerId,
+            bounds,
+            registrationReference.width,
+            registrationReference.height,
+          );
+          if (!capture) {
+            skipReason = "capture-unavailable";
+          } else if (!capture.stable) {
+            skipReason = "capture-unstable";
+          } else {
+            colorFrame = capture.frame;
+          }
+        }
         const photometric =
-          !skipReason && capture
+          !skipReason && colorFrame
             ? fitPhotometricModel(
                 registrationReference,
-                capture.frame,
+                colorFrame,
                 IDENTITY_TRANSFORM,
                 "auto",
               )
             : null;
+        attachPhotometricDiagnostics(registrationResult, photometric);
         await applyVerifiedColorCorrection({
           placedLayerId,
           documentId,
           bounds,
           registrationReference,
-          alignedFrame: !skipReason && capture ? capture.frame : null,
+          alignedFrame: !skipReason ? colorFrame : null,
           photometric,
+          registrationResult,
           skipReason,
+          mode: colorMode,
         });
       } catch (error) {
+        recordDiagnostic("color", "capture_error", {
+          mode: colorMode,
+          error,
+        });
         console.warn("[Registration] Color correction capture failed:", error);
       }
     }
@@ -732,6 +848,15 @@ async function executeComfyResultPlacement(
             context.media?.isVector,
         );
         if (preserveTransparentOrVector) {
+          recordDiagnostic("place", "postprocess_skipped", {
+            reason:
+              context.output.format === "svg" || context.media?.isVector
+                ? "vector_media"
+                : "transparent_media",
+            format: context.media?.format ?? context.output.format,
+            hasMeaningfulAlpha: context.media?.hasMeaningfulAlpha ?? context.output.hasAlpha,
+            comfy: true,
+          });
           if (context.regionPlacementDeferred) {
             const fitMode = chooseFitModeForMedia(context.media, region);
             await fitLayerToRegion(
@@ -1076,6 +1201,23 @@ async function executeResultPlacement(
   const shouldAutoAlign = Boolean(
     shouldPostProcess && currentSettings?.autoAlignmentEnabled,
   );
+  if (
+    task.tabType === "edit" &&
+    !shouldPostProcess &&
+    currentSettings &&
+    (currentSettings.autoAlignmentEnabled ||
+      currentSettings.colorCorrectionEnabled)
+  ) {
+    recordDiagnostic("place", "postprocess_skipped", {
+      reason: !task.registrationReference
+        ? "missing_registration_reference"
+        : "missing_selection_bounds",
+      hasRef: Boolean(task.registrationReference),
+      hasBounds: Boolean(task.selectionBounds),
+      autoAlign: currentSettings.autoAlignmentEnabled,
+      colorCorrect: currentSettings.colorCorrectionEnabled,
+    });
+  }
   const registrationProfile = resolveRegistrationQuality(
     FORMAL_REGISTRATION_QUALITY,
   );
@@ -1100,6 +1242,13 @@ async function executeResultPlacement(
           // Transparent cutouts and SVG vectors must bypass alignment/warp/color-correction
           // so alpha edges, transparent padding, and vector Smart Objects remain untouched.
           if (inspectedMedia?.hasMeaningfulAlpha || inspectedMedia?.isVector) {
+            recordDiagnostic("place", "postprocess_skipped", {
+              reason: inspectedMedia.isVector
+                ? "vector_media"
+                : "transparent_media",
+              format: inspectedMedia.format,
+              hasMeaningfulAlpha: inspectedMedia.hasMeaningfulAlpha,
+            });
             if (shouldAutoAlign) {
               const fitMode = chooseFitModeForMedia(
                 inspectedMedia,

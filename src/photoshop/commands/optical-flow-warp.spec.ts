@@ -111,7 +111,8 @@ describe("applyOpticalFlowWarpToSmartObject", () => {
     );
     expect(mocks.tempFile.write).toHaveBeenCalledTimes(1);
     const [writtenPng] = mocks.tempFile.write.mock.calls[0];
-    expect(Array.from((writtenPng as Uint8Array).slice(0, 4))).toEqual([
+    expect(writtenPng).toBeInstanceOf(ArrayBuffer);
+    expect(Array.from(new Uint8Array(writtenPng as ArrayBuffer).slice(0, 4))).toEqual([
       137, 80, 78, 71,
     ]);
     expect(mocks.batchPlay).toHaveBeenCalledWith(

@@ -1,5 +1,5 @@
 import { version as PLUGIN_VERSION } from "../../package.json";
-import { uxp } from "../globals";
+import { os, uxp } from "../globals";
 import { app, fs, formats } from "../photoshop/host";
 import { createRatioSelection } from "../photoshop/commands/selection";
 import {
@@ -41,6 +41,12 @@ import {
   visibleUpscaleParams,
 } from "../infrastructure/ai-sdk/upscale-models";
 import { sanitizeLogValue } from "../infrastructure/ai-sdk/logger";
+import { copyText } from "../infrastructure/clipboard";
+import {
+  formatDiagnosticReport,
+  getDiagnosticCount,
+  type DiagnosticDocumentSummary,
+} from "../infrastructure/diagnostics/ring-buffer";
 import { warmProviderEndpointIfConfigured } from "../infrastructure/ai-sdk/endpoint-warmup";
 import {
   estimateErasePrice,
@@ -2120,7 +2126,10 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
     }
 
     case "tasks.placeToNewArtboard": {
-      const task = useTaskStore.getState().tasks[String(args?.taskId ?? "")];
+      const taskId = String(args?.taskId ?? "");
+      if (!taskId || !useTaskStore.getState().tasks[taskId]) return null;
+      await ensureTaskAssets(taskId);
+      const task = useTaskStore.getState().tasks[taskId];
       if (!task) return null;
       const idx = Number(args?.urlIndex ?? 0);
       const url = task.resultUrls[idx];
@@ -2140,7 +2149,10 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
       };
     }
     case "tasks.spreadToArtboards": {
-      const task = useTaskStore.getState().tasks[String(args?.taskId ?? "")];
+      const taskId = String(args?.taskId ?? "");
+      if (!taskId || !useTaskStore.getState().tasks[taskId]) return null;
+      await ensureTaskAssets(taskId);
+      const task = useTaskStore.getState().tasks[taskId];
       if (!task) return null;
       const placedList = await spreadAllResultsToArtboards(
         task,
@@ -2159,7 +2171,10 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
       return { count: placedList.length, exceedsPsdWarning: anyWarning };
     }
     case "tasks.placeResult": {
-      const task = useTaskStore.getState().tasks[String(args?.taskId ?? "")];
+      const taskId = String(args?.taskId ?? "");
+      if (!taskId || !useTaskStore.getState().tasks[taskId]) return null;
+      await ensureTaskAssets(taskId);
+      const task = useTaskStore.getState().tasks[taskId];
       if (!task) return null;
       const idx = Number(args?.urlIndex ?? 0);
       const url = task.resultUrls[idx];
@@ -2686,6 +2701,70 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
         layerRunning = false;
         emitStage("");
       }
+    }
+
+    case "diagnostics.copyLog": {
+      const safeRead = (fn: () => unknown): string => {
+        try {
+          const val = fn();
+          return val != null && String(val).trim() ? String(val).trim() : "unknown";
+        } catch {
+          return "unknown";
+        }
+      };
+      const psVersion = safeRead(() => uxp?.host?.version);
+      const uxpVersion = safeRead(() => uxp?.versions?.uxp);
+      const platform = safeRead(() =>
+        typeof os?.platform === "function" ? os.platform() : undefined,
+      );
+      const arch = safeRead(() =>
+        typeof os?.arch === "function" ? os.arch() : undefined,
+      );
+      const activeDoc = app?.activeDocument ?? null;
+      let docSummary: DiagnosticDocumentSummary = { open: false };
+      if (activeDoc) {
+        const abCtx = await queryArtboardContext(activeDoc.id).catch(() => null);
+        docSummary = {
+          open: true,
+          width:
+            typeof activeDoc.width === "number" ? activeDoc.width : undefined,
+          height:
+            typeof activeDoc.height === "number" ? activeDoc.height : undefined,
+          mode:
+            (activeDoc as any).mode != null
+              ? String((activeDoc as any).mode)
+              : undefined,
+          bitsPerChannel:
+            (activeDoc as any).bitsPerChannel != null
+              ? String((activeDoc as any).bitsPerChannel)
+              : undefined,
+          isArtboard: Boolean(abCtx?.isArtboardDocument),
+          artboardCount: abCtx?.artboards?.length ?? 0,
+        };
+      }
+      const savedMask = getEditMaskMode();
+      const editMaskMode = ["auto", "selection", "hidden", "none"].includes(
+        savedMask,
+      )
+        ? savedMask
+        : "selection";
+      const count = getDiagnosticCount();
+      const report = formatDiagnosticReport({
+        pluginVersion: PLUGIN_VERSION,
+        psVersion,
+        uxpVersion,
+        platform,
+        arch,
+        settings: {
+          autoAlignment: getAutoAlignmentEnabled(),
+          colorCorrection: getColorCorrectionEnabled(),
+          editMaskMode,
+          adjustRatio: isAdjustRatioEnabled(),
+        },
+        document: docSummary,
+      });
+      await copyText(report);
+      return { count };
     }
 
     default:

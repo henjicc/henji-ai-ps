@@ -72,6 +72,7 @@ import {
   type ComfyUploadMedia,
 } from "../../infrastructure/comfyui";
 import { useTaskLiveStore } from "../../store/task-live-store";
+import { recordDiagnostic } from "../../infrastructure/diagnostics/ring-buffer";
 import {
   collectModelOptions,
   type GenControls,
@@ -602,6 +603,17 @@ export async function runGeneration(
   if (!isProviderEnabled(providerKey)) {
     throw new Error(t("error_provider_disabled") + ` (${model.provider})`);
   }
+  recordDiagnostic("capture", "generation_prepared", {
+    mode: isEditMode ? "edit" : "generate",
+    modelId: model.id,
+    destination: input.outputDestination ?? "current",
+    hasSelection: hasUserSelection,
+    artboard: Boolean(activeArtboardBounds),
+    bounds: `${bounds.left},${bounds.top},${bounds.width}x${bounds.height}`,
+    refSize: registrationReference
+      ? `${registrationReference.width}x${registrationReference.height}`
+      : null,
+  });
   input.onPrepared?.(bounds, registrationReference);
   const resultUrls = await sdkBridge.generate({
     legacyModelId: model.id,
@@ -913,6 +925,16 @@ async function runComfyUiGeneration(
     throw new Error(t("error_provider_disabled") + ` (${model.provider})`);
   }
 
+  recordDiagnostic("capture", "comfy_prepared", {
+    mode: isEditMode ? "edit" : "generate",
+    modelId: model.id,
+    destination: input.outputDestination ?? "current",
+    artboard: Boolean(activeArtboardBounds),
+    bounds: `${bounds.left},${bounds.top},${bounds.width}x${bounds.height}`,
+    refSize: registrationReference
+      ? `${registrationReference.width}x${registrationReference.height}`
+      : null,
+  });
   input.onPrepared?.(bounds, registrationReference, revealMask);
 
   const { revealMask: _omitReveal, ...serializableCropPlan } = cropPlan;

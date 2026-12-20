@@ -785,6 +785,24 @@ describe("aligned result placement", () => {
 
     await placeResultForTask(makeEditTask(), "result-url", updatePlacement);
 
+    expect(mocks.fitLayerToRegion).toHaveBeenCalledWith(
+      42,
+      expect.any(Object),
+      7,
+    );
+    expect(mocks.captureStablePlacedLayerFrame).toHaveBeenCalledWith(
+      7,
+      42,
+      expect.any(Object),
+      2,
+      2,
+    );
+    expect(mocks.applyPhotometricAdjustment).toHaveBeenCalledWith(
+      42,
+      registrationResult.photometric,
+      7,
+      false,
+    );
     expect(mocks.applyPlacementMask).toHaveBeenCalledWith(
       42,
       expect.any(Object),
@@ -802,6 +820,94 @@ describe("aligned result placement", () => {
       clearPendingPlacement: true,
       lastPlacementSettingsKey: "align:color",
     });
+  });
+
+  it("still runs color correction on the baseline frame after alignment baseline rollback", async () => {
+    const baselineFrame: RegistrationFrame = {
+      width: 2,
+      height: 2,
+      components: 4,
+      data: new Uint8Array(16).fill(110),
+    };
+    const rollbackResult = {
+      ...registrationResult,
+      success: false,
+      diagnostics: {
+        baselineRollbackApplied: true,
+        captureStable: true,
+        reason: "aligned render degraded below selection fit baseline",
+      },
+    } as RegistrationResult;
+    mocks.autoAlignPlacedResult.mockImplementation(
+      async (_docId, _layerId, _bounds, _ref, opts) => {
+        opts?.onFinalFrame?.(baselineFrame);
+        return rollbackResult;
+      },
+    );
+
+    const updatePlacement = vi.fn();
+    await placeResultForTask(makeEditTask(), "result-url", updatePlacement);
+
+    // Reuses the already-stable baseline frame directly without a redundant recapture.
+    expect(mocks.captureStablePlacedLayerFrame).not.toHaveBeenCalled();
+    expect(mocks.fitPhotometricModel).toHaveBeenCalledWith(
+      reference,
+      baselineFrame,
+      { a: 1, b: 0, tx: 0, ty: 0 },
+      "auto",
+    );
+    expect(mocks.applyPhotometricAdjustment).toHaveBeenCalledWith(
+      42,
+      registrationResult.photometric,
+      7,
+      false,
+    );
+    expect(updatePlacement).toHaveBeenNthCalledWith(1, "task-1", {
+      registrationStatus: "rejected",
+      registrationResult: rollbackResult,
+    });
+  });
+
+  it("still runs independent color correction when global alignment is rejected without a final frame", async () => {
+    const recapturedFrame: RegistrationFrame = {
+      width: 2,
+      height: 2,
+      components: 4,
+      data: new Uint8Array(16).fill(95),
+    };
+    mocks.autoAlignPlacedResult.mockResolvedValue({
+      ...registrationResult,
+      success: false,
+      diagnostics: { reason: "insufficient inliers" },
+    });
+    mocks.captureStablePlacedLayerFrame.mockResolvedValue({
+      frame: recapturedFrame,
+      attempts: 2,
+      stable: true,
+      sampledDifference: 0,
+    });
+
+    await placeResultForTask(makeEditTask(), "result-url", vi.fn());
+
+    expect(mocks.captureStablePlacedLayerFrame).toHaveBeenCalledWith(
+      7,
+      42,
+      expect.any(Object),
+      2,
+      2,
+    );
+    expect(mocks.fitPhotometricModel).toHaveBeenCalledWith(
+      reference,
+      recapturedFrame,
+      { a: 1, b: 0, tx: 0, ty: 0 },
+      "auto",
+    );
+    expect(mocks.applyPhotometricAdjustment).toHaveBeenCalledWith(
+      42,
+      registrationResult.photometric,
+      7,
+      false,
+    );
   });
   it("deduplicates concurrent identical placements while still allowing candidate switching (3.2)", async () => {
     let releaseFirst: ((id: number) => void) | undefined;

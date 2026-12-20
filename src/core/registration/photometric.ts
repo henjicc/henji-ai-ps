@@ -1074,6 +1074,16 @@ function saturation(rgb: [number, number, number]): number {
   return max <= 1 ? 0 : (max - min) / max;
 }
 
+function curveReachesSafetyLimit(
+  curves: readonly (readonly CurvePoint[])[],
+): boolean {
+  return curves.some((channelPts) =>
+    channelPts.some(
+      (pt) => Math.abs(pt.output - pt.input) >= CURVE_MAX_DEVIATION - 0.01,
+    ),
+  );
+}
+
 export function fitPhotometricModel(
   reference: RegistrationFrame,
   moving: RegistrationFrame,
@@ -1203,7 +1213,7 @@ export function fitPhotometricModel(
   // Stage 1B: Non-linear monotone 9-knot curve upgrade (beats linear on gamma/S-curve/split-tone).
   if (scope !== "luminance" && excludedFraction <= MAX_EXCLUDED_FRACTION) {
     const curveCandidate = fitMonotoneCurveCandidate(samples, color);
-    if (curveCandidate) {
+    if (curveCandidate && !curveReachesSafetyLimit(curveCandidate)) {
       const curveLuts: [Float32Array, Float32Array, Float32Array] = [
         buildCurveLut(curveCandidate[0]),
         buildCurveLut(curveCandidate[1]),
@@ -1282,11 +1292,8 @@ export function fitPhotometricModel(
 
   const curveHitLimit = Boolean(
     selectedKind === "curve" &&
-      selectedCurves?.some((channelPts) =>
-        channelPts.some(
-          (pt) => Math.abs(pt.output - pt.input) >= CURVE_MAX_DEVIATION - 0.01,
-        ),
-      ),
+      selectedCurves &&
+      curveReachesSafetyLimit(selectedCurves),
   );
   const affineHitLimit =
     (selectedKind === "luminance" || selectedKind === "rgb") &&
