@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
+  STABLE_ALIAS_FILENAMES,
   UPDATER_KEY_ID,
   buildSiteLatestScript,
   compareSemver,
@@ -12,7 +13,7 @@ import {
   signManifestPayload,
   verifySignedManifest,
 } from "./updater-manifest.mjs";
-import { loadExistingManifestPayload } from "./publish-update-mirror.mjs";
+import { loadExistingManifestPayload, resolvePlatformKey } from "./publish-update-mirror.mjs";
 import {
   buildReleaseNotes,
   extractReleaseNotes,
@@ -77,8 +78,26 @@ describe("CHANGELOG extraction and multi-file version verification", () => {
 
     const rendered = buildReleaseNotes(SAMPLE_CHANGELOG, "1.0.1", { includeCnb: true });
     expect(rendered).toContain("https://henjihenji.com/t/henji-ai-ps/");
+    expect(rendered).toContain("HenjiAI-PS_1.0.1_windows-installer.exe");
+    expect(rendered).toContain("自动适配 x64 / ARM64");
     expect(rendered).toContain("HenjiAI-PS_1.0.1_windows-x64-installer.exe");
+    expect(rendered).toContain("HenjiAI-PS_1.0.1_windows-arm64-installer.exe");
     expect(rendered).toContain("HenjiAI-PS_1.0.1.ccx");
+    expect(rendered.indexOf("HenjiAI-PS_1.0.1_windows-installer.exe")).toBeLessThan(
+      rendered.indexOf("HenjiAI-PS_1.0.1_windows-x64-installer.exe"),
+    );
+
+    expect(resolvePlatformKey("HenjiAI-PS_1.0.1_windows-installer.exe", "1.0.1")).toBe(
+      "windows-universal",
+    );
+    expect(resolvePlatformKey("HenjiAI-PS_1.0.1_windows-x64-installer.exe", "1.0.1")).toBe(
+      "windows-x86_64",
+    );
+    expect(resolvePlatformKey("HenjiAI-PS_1.0.1_windows-arm64-installer.exe", "1.0.1")).toBe(
+      "windows-aarch64",
+    );
+    expect(resolvePlatformKey("HenjiAI-PS_1.0.1.ccx", "1.0.1")).toBe("ccx");
+    expect(resolvePlatformKey("HenjiAI-PS_1.0.1.zip", "1.0.1")).toBe("zip");
   });
 
   it.each([
@@ -157,6 +176,43 @@ describe("Ed25519 manifest signing, JSONP escaping, and CNB pruning", () => {
     const latestJs = buildSiteLatestScript(merged);
     expect(latestJs).toContain("__henjiAiPsLatestRelease");
     expect(latestJs).not.toContain("</script>");
+    expect(STABLE_ALIAS_FILENAMES["windows-universal"]).toBe("HenjiAI-PS-windows-installer.exe");
+    expect(latestJs).toContain('"windowsUniversal"');
+    expect(latestJs).toContain("HenjiAI-PS-windows-installer.exe");
+    // Ensure single-arch OTA assets remain untouched in signed update.json payload.
+    expect(verified.channels.stable.assets["windows-x86_64"].filename).toBe(
+      "HenjiAI-PS_1.0.1_windows-x64-installer.exe",
+    );
+    expect(verified.channels.stable.assets["windows-universal"]).toBeUndefined();
+
+    // When windows-universal is mirrored with CNB + GitHub URLs, latest.js picks CNB as primaryUrl
+    // while keeping windows-x86_64 and windows-aarch64 single-arch OTA entries independent.
+    const withUniversal = mergeReleaseIntoManifest(
+      null,
+      {
+        ...entry,
+        assets: {
+          ...entry.assets,
+          "windows-universal": {
+            filename: "HenjiAI-PS_1.0.1_windows-installer.exe",
+            sizeBytes: 18_000_000,
+            sha256: "b".repeat(64),
+            urls: [
+              "https://cnb.cool/henjicc/henji-ai-ps/-/releases/download/v1.0.1/HenjiAI-PS_1.0.1_windows-installer.exe",
+              "https://github.com/henjicc/henji-ai-ps/releases/download/v1.0.1/HenjiAI-PS_1.0.1_windows-installer.exe",
+            ],
+          },
+        },
+      },
+      "2026-12-20T00:00:00.000Z",
+    );
+    const latestWithCnb = buildSiteLatestScript(withUniversal);
+    expect(latestWithCnb).toContain(
+      '"windowsUniversal":{"primaryUrl":"https://cnb.cool/henjicc/henji-ai-ps/-/releases/download/v1.0.1/HenjiAI-PS_1.0.1_windows-installer.exe"',
+    );
+    expect(withUniversal.channels.stable.assets["windows-x86_64"].filename).toBe(
+      "HenjiAI-PS_1.0.1_windows-x64-installer.exe",
+    );
   });
 
   it("keeps update-manifest, latest, referenced tags, and recent 2 stable + 2 beta on CNB prune", () => {

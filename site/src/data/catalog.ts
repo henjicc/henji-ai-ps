@@ -221,9 +221,9 @@ export const COMFY_NODES: readonly ComfyNodeItem[] = [
 export const FAQ_ITEMS: readonly FaqItem[] = [
   {
     qZh: "支持哪些版本的 Photoshop 和系统？",
-    aZh: "要求 Adobe Photoshop 26.0.0 及以上（UXP 5）。Windows 10/11（x64 / ARM64）推荐使用 Windows 桌面安装器（支持原地自动更新，兼容正版与绿色便携版 Photoshop），macOS 双击 .ccx 通过 Creative Cloud 安装。",
+    aZh: "要求 Adobe Photoshop 26.0.0 及以上（UXP 5）。Windows 10/11（x64 / ARM64）推荐使用 Windows 通用离线安装包（自动适配本机架构并原生安装，支持原地自动更新，兼容正版与绿色便携版 Photoshop），macOS 双击 .ccx 通过 Creative Cloud 安装。",
     qEn: "Which Photoshop versions and operating systems are supported?",
-    aEn: "Requires Adobe Photoshop 26.0.0+ (UXP 5). Windows 10/11 (x64 & ARM64) users can use the Windows desktop installer (with in-place auto-update; supports official & portable Photoshop), while macOS users double-click the .ccx package.",
+    aEn: "Requires Adobe Photoshop 26.0.0+ (UXP 5). Windows 10/11 (x64 & ARM64) users can use the universal offline installer (automatically installs the native x64 or ARM64 build with in-place auto-update; supports official & portable Photoshop), while macOS users double-click the .ccx package.",
   },
   {
     qZh: "没有独立显卡、不装 ComfyUI 也能用吗？",

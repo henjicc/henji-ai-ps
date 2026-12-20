@@ -315,7 +315,7 @@ export function App() {
   const pluginPubDate = formatShortDate(pluginLatest?.pubDate);
   const pluginLinks = pluginLatest?.links ?? FALLBACK_PLUGIN_LINKS;
   const comfyZipLinks = comfyLatest?.zip ?? FALLBACK_COMFY_LINK;
-  const winX64Size = formatBytes(pluginLinks.windowsX64.sizeBytes);
+  const winUniversalSize = formatBytes(pluginLinks.windowsUniversal.sizeBytes);
   const ccxSize = formatBytes(pluginLinks.ccx.sizeBytes);
 
   const chapterLabels = [
@@ -443,7 +443,7 @@ export function App() {
               <div className="hero-actions">
                 <a
                   className={visitorOs === "win" ? "btn btn-primary" : "btn btn-secondary"}
-                  href={pluginLinks.windowsX64.primaryUrl}
+                  href={pluginLinks.windowsUniversal.primaryUrl}
                 >
                   <WindowsIcon size={15} />
                   <span>{pickText(locale, "下载 Windows 版", "Download for Windows")}</span>
@@ -560,30 +560,32 @@ export function App() {
                     <span className="dl-os-ic"><WindowsIcon size={20} /></span>
                     <div className="dl-card-info">
                       <h3>Windows</h3>
-                      <span>{pickText(locale, "一键安装 · 自动更新 · 模型管家", "Install · Auto-Update · Model Manager")}</span>
+                      <span>{pickText(locale, "通用离线安装包 · 自动适配 x64 / ARM64", "Universal Offline Installer · Auto x64 / ARM64")}</span>
                     </div>
                   </div>
                   <div className="dl-card-foot">
                     <a
                       className={visitorOs === "win" ? "btn btn-primary btn-full" : "btn btn-secondary btn-full"}
-                      href={pluginLinks.windowsX64.primaryUrl}
+                      href={pluginLinks.windowsUniversal.primaryUrl}
                     >
                       <Download size={14} />
                       <span>
-                        {pluginLinks.windowsX64.cnbUrl
-                          ? pickText(locale, "下载 x64（国内高速）", "Windows x64 (Mirror)")
-                          : pickText(locale, "下载 Windows x64 (.exe)", "Download Windows x64")}
+                        {pluginLinks.windowsUniversal.cnbUrl
+                          ? pickText(locale, "下载通用安装包（国内高速）", "Universal Installer (Mirror)")
+                          : pickText(locale, "下载 Windows 通用安装包 (.exe)", "Download Windows Installer")}
                       </span>
-                      {winX64Size && <em className="btn-size">{winX64Size}</em>}
+                      {winUniversalSize && <em className="btn-size">{winUniversalSize}</em>}
                     </a>
                     <div className="dl-links-row">
+                      <a href={pluginLinks.windowsX64.primaryUrl}>x64 (.exe)</a>
                       <a href={pluginLinks.windowsArm64.primaryUrl}>ARM64 (.exe)</a>
-                      {pluginLinks.windowsX64.cnbUrl && (
-                        <a href={pluginLinks.windowsX64.githubUrl} target="_blank" rel="noreferrer">
+                      <a href={pluginLinks.ccx.primaryUrl}>.ccx</a>
+                      <a href={pluginLinks.zip.primaryUrl}>{pickText(locale, "手动 .zip", "Manual .zip")}</a>
+                      {pluginLinks.windowsUniversal.cnbUrl && (
+                        <a href={pluginLinks.windowsUniversal.githubUrl} target="_blank" rel="noreferrer">
                           GitHub
                         </a>
                       )}
-                      <a href={pluginLinks.zip.primaryUrl}>{pickText(locale, "手动 .zip", "Manual .zip")}</a>
                     </div>
                   </div>
                 </article>
@@ -766,6 +768,11 @@ export function App() {
                   <div className="modal-sha-list">
                     {(
                       [
+                        [
+                          "win-universal",
+                          pickText(locale, "Windows 通用安装包 (.exe)", "Windows Universal (.exe)"),
+                          pluginLinks.windowsUniversal.sha256,
+                        ],
                         ["win-x64", "Windows x64 (.exe)", pluginLinks.windowsX64.sha256],
                         ["win-arm64", "Windows ARM64 (.exe)", pluginLinks.windowsArm64.sha256],
                         ["ccx", "macOS / Universal (.ccx)", pluginLinks.ccx.sha256],

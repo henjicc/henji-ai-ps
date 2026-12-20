@@ -46,10 +46,11 @@ function sha256File(filePath) {
   return hash.digest("hex");
 }
 
-function resolvePlatformKey(filename, version) {
+export function resolvePlatformKey(filename, version) {
   const prefix = `HenjiAI-PS_${version}`;
   if (!filename.startsWith(prefix)) return null;
   const rest = filename.slice(prefix.length).toLowerCase();
+  if (rest === "_windows-installer.exe") return "windows-universal";
   if (rest === "_windows-x64-installer.exe") return "windows-x86_64";
   if (rest === "_windows-arm64-installer.exe") return "windows-aarch64";
   if (rest === ".ccx") return "ccx";
@@ -370,7 +371,13 @@ async function main() {
     };
   }
 
-  for (const requiredPlatform of ["windows-x86_64", "windows-aarch64", "ccx", "zip"]) {
+  for (const requiredPlatform of [
+    "windows-universal",
+    "windows-x86_64",
+    "windows-aarch64",
+    "ccx",
+    "zip",
+  ]) {
     if (!manifestAssets[requiredPlatform]) {
       throw new Error(`release-assets 缺少 ${requiredPlatform} 对应资产。`);
     }

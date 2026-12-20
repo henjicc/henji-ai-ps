@@ -8,6 +8,7 @@ export interface AssetLinks {
 }
 
 export interface PluginDownloadLinks {
+  readonly windowsUniversal: AssetLinks;
   readonly windowsX64: AssetLinks;
   readonly windowsArm64: AssetLinks;
   readonly ccx: AssetLinks;
@@ -69,6 +70,12 @@ export const FALLBACK_PLUGIN_VERSION =
     : "0.1.7";
 
 export const FALLBACK_PLUGIN_LINKS: PluginDownloadLinks = {
+  windowsUniversal: {
+    primaryUrl: `${GH_PS_LATEST}HenjiAI-PS-windows-installer.exe`,
+    cnbUrl: null,
+    githubUrl: `${GH_PS_LATEST}HenjiAI-PS-windows-installer.exe`,
+    filename: "HenjiAI-PS-windows-installer.exe",
+  },
   windowsX64: {
     primaryUrl: `${GH_PS_LATEST}HenjiAI-PS-windows-x64-installer.exe`,
     cnbUrl: null,
@@ -208,6 +215,12 @@ function parsePluginLatest(raw: unknown): LatestPluginReleaseInfo | null {
     notes: typeof rec.notes === "string" && rec.notes.trim() ? rec.notes.trim() : null,
     releaseUrl,
     links: {
+      windowsUniversal: parseAssetLinks(
+        rec.links.windowsUniversal,
+        FALLBACK_PLUGIN_LINKS.windowsUniversal,
+        CNB_PS_PREFIX,
+        ghPrefixes,
+      ),
       windowsX64: parseAssetLinks(rec.links.windowsX64, FALLBACK_PLUGIN_LINKS.windowsX64, CNB_PS_PREFIX, ghPrefixes),
       windowsArm64: parseAssetLinks(rec.links.windowsArm64, FALLBACK_PLUGIN_LINKS.windowsArm64, CNB_PS_PREFIX, ghPrefixes),
       ccx: parseAssetLinks(rec.links.ccx, FALLBACK_PLUGIN_LINKS.ccx, CNB_PS_PREFIX, ghPrefixes),
@@ -266,6 +279,12 @@ function parsePluginUpdateManifest(raw: unknown): LatestPluginReleaseInfo | null
     notes: typeof entry.notes === "string" && entry.notes.trim() ? entry.notes.trim() : null,
     releaseUrl,
     links: {
+      windowsUniversal: parseManifestAsset(
+        entry.assets["windows-universal"],
+        FALLBACK_PLUGIN_LINKS.windowsUniversal,
+        CNB_PS_PREFIX,
+        ghPrefixes,
+      ),
       windowsX64: parseManifestAsset(entry.assets["windows-x86_64"], FALLBACK_PLUGIN_LINKS.windowsX64, CNB_PS_PREFIX, ghPrefixes),
       windowsArm64: parseManifestAsset(entry.assets["windows-aarch64"], FALLBACK_PLUGIN_LINKS.windowsArm64, CNB_PS_PREFIX, ghPrefixes),
       ccx: parseManifestAsset(entry.assets.ccx, FALLBACK_PLUGIN_LINKS.ccx, CNB_PS_PREFIX, ghPrefixes),

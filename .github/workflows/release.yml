@@ -134,6 +134,12 @@ jobs:
           CGO_ENABLED=0 GOOS=windows GOARCH=arm64 go build -tags embed_payload -ldflags="$ldflags" -o "../release-assets/HenjiAI-PS_${version}_windows-arm64-installer.exe" .
           rm -f rsrc_windows_arm64.syso
 
+          go run ./cmd/pack-universal \
+            -x64 "../release-assets/HenjiAI-PS_${version}_windows-x64-installer.exe" \
+            -arm64 "../release-assets/HenjiAI-PS_${version}_windows-arm64-installer.exe" \
+            -version "${version}" \
+            -out "../release-assets/HenjiAI-PS_${version}_windows-installer.exe"
+
           ls -lh ../release-assets
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -200,7 +206,7 @@ jobs:
           set -euo pipefail
           shopt -s nullglob
           assets=(release-assets/HenjiAI-PS_*)
-          test "${#assets[@]}" -eq 4
+          test "${#assets[@]}" -eq 5
           (cd release-assets && sha256sum HenjiAI-PS_* > SHA256SUMS.txt)
           upload_assets=("${assets[@]}" release-assets/SHA256SUMS.txt)
 
@@ -212,6 +218,7 @@ jobs:
             const currentStable = (process.env.CURRENT_LATEST_TAG || "").replace(/^v/i, "") || null;
             console.log(`is_prerelease=${isPrerelease(version) ? "true" : "false"}`);
             console.log(`should_mark_latest=${shouldAdvanceStableLatest(version, currentStable) ? "true" : "false"}`);
+            console.log(`universal_alias=${JSON.stringify(STABLE_ALIAS_FILENAMES["windows-universal"])}`);
             console.log(`x64_alias=${JSON.stringify(STABLE_ALIAS_FILENAMES["windows-x86_64"])}`);
             console.log(`arm64_alias=${JSON.stringify(STABLE_ALIAS_FILENAMES["windows-aarch64"])}`);
             console.log(`ccx_alias=${JSON.stringify(STABLE_ALIAS_FILENAMES.ccx)}`);
@@ -224,12 +231,13 @@ jobs:
             alias_dir="$RUNNER_TEMP/alias-assets"
             rm -rf "$alias_dir"
             mkdir -p "$alias_dir"
+            cp "release-assets/HenjiAI-PS_${version}_windows-installer.exe" "$alias_dir/$universal_alias"
             cp "release-assets/HenjiAI-PS_${version}_windows-x64-installer.exe" "$alias_dir/$x64_alias"
             cp "release-assets/HenjiAI-PS_${version}_windows-arm64-installer.exe" "$alias_dir/$arm64_alias"
             cp "release-assets/HenjiAI-PS_${version}.ccx" "$alias_dir/$ccx_alias"
             cp "release-assets/HenjiAI-PS_${version}.zip" "$alias_dir/$zip_alias"
-            (cd "$alias_dir" && sha256sum "$x64_alias" "$arm64_alias" "$ccx_alias" "$zip_alias") >> release-assets/SHA256SUMS.txt
-            upload_assets+=("$alias_dir/$x64_alias" "$alias_dir/$arm64_alias" "$alias_dir/$ccx_alias" "$alias_dir/$zip_alias")
+            (cd "$alias_dir" && sha256sum "$universal_alias" "$x64_alias" "$arm64_alias" "$ccx_alias" "$zip_alias") >> release-assets/SHA256SUMS.txt
+            upload_assets+=("$alias_dir/$universal_alias" "$alias_dir/$x64_alias" "$alias_dir/$arm64_alias" "$alias_dir/$ccx_alias" "$alias_dir/$zip_alias")
             if [[ "$should_mark_latest" == "true" ]]; then
               release_flags=(--latest)
             else

@@ -14,6 +14,7 @@ export const SITE_LATEST_FILENAME = "latest.js";
 export const LATEST_TAG = "latest";
 
 export const STABLE_ALIAS_FILENAMES = Object.freeze({
+  "windows-universal": "HenjiAI-PS-windows-installer.exe",
   "windows-x86_64": "HenjiAI-PS-windows-x64-installer.exe",
   "windows-aarch64": "HenjiAI-PS-windows-arm64-installer.exe",
   ccx: "HenjiAI-PS.ccx",
@@ -284,6 +285,7 @@ export function buildSiteLatestScript(
     version,
     pubDate: stable.pubDate || null,
     links: {
+      windowsUniversal: pickLink("windows-universal"),
       windowsX64: pickLink("windows-x86_64"),
       windowsArm64: pickLink("windows-aarch64"),
       ccx: pickLink("ccx"),

@@ -51,11 +51,15 @@ export function buildReleaseDownloadsSection(version, { includeCnb = true } = {}
   const tag = `v${version}`;
   const items = [
     {
-      label: "Windows 一键安装器（x64，含模型管家）",
+      label: "**Windows 通用离线安装包（推荐 · 自动适配 x64 / ARM64，含模型管家）**",
+      filename: `HenjiAI-PS_${version}_windows-installer.exe`,
+    },
+    {
+      label: "Windows 单架构安装器（x64）",
       filename: `HenjiAI-PS_${version}_windows-x64-installer.exe`,
     },
     {
-      label: "Windows 一键安装器（ARM64）",
+      label: "Windows 单架构安装器（ARM64）",
       filename: `HenjiAI-PS_${version}_windows-arm64-installer.exe`,
     },
     {
@@ -90,7 +94,7 @@ export function buildReleaseDownloadsSection(version, { includeCnb = true } = {}
     ...header,
     ...rows,
     "",
-    "> 提示：所有安装包均提供 `SHA256SUMS.txt` 完整性校验；Windows 推荐使用一键安装器自动识别 Photoshop 与 ComfyUI，macOS 请下载 `.ccx` 通过 Creative Cloud 安装。",
+    "> 提示：所有安装包均提供 `SHA256SUMS.txt` 完整性校验；Windows 推荐下载通用离线安装包（自动适配 x64 / ARM64 并原生安装，自动识别 Photoshop 与 ComfyUI），macOS 请下载 `.ccx` 通过 Creative Cloud 安装。",
   ].join("\n");
 }
 
