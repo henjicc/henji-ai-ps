@@ -117,7 +117,7 @@ function enumerateUiControlSets(
   return sets;
 }
 
-describe("full 82-model SDK parameter, conditional ratio, and reference-limit constraints (4.2)", () => {
+describe("full 86-model SDK parameter, conditional ratio, and reference-limit constraints (4.2)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     getSelectionBounds.mockResolvedValue({
@@ -135,8 +135,8 @@ describe("full 82-model SDK parameter, conditional ratio, and reference-limit co
     });
   });
 
-  it("validates every exposed (mode, hasRefs, channel, uiControls, resolution, quality, ratio) combination across all 82 models with 0 SDK rejections", async () => {
-    expect(MODELS).toHaveLength(82);
+  it("validates every exposed (mode, hasRefs, channel, uiControls, resolution, quality, ratio) combination across all 86 models with 0 SDK rejections", async () => {
+    expect(MODELS).toHaveLength(86);
 
     const failures: string[] = [];
     let totalValidCombinations = 0;
@@ -345,7 +345,7 @@ describe("full 82-model SDK parameter, conditional ratio, and reference-limit co
     }
   });
 
-  it("aligns reference-image limits with SDK inputLimits across all 82 models", () => {
+  it("aligns reference-image limits with SDK inputLimits across all 86 models", () => {
     const mismatches: string[] = [];
     for (const model of MODELS) {
       const entry = getManifestEntryById(model.id)!;

@@ -131,10 +131,19 @@ func TestArchitectureSafeFuzzyMatchingPreventsCrossFamilyTraps(t *testing.T) {
 		t.Fatalf("flux2_vae_small must NOT match standard flux2-vae, got tier=%d cands=%v", resF2S.Tier, resF2S.Candidates)
 	}
 
-	// RealESRGAN .pth exact match
-	resUp := MatchSingleModel(manifest.ModelSlot{NodeID: "2", Field: "model_name", ModelID: "realesrgan_x4plus"}, m.Models["realesrgan_x4plus"], idx["upscale_models"])
+	// .pth upscale model exact match (verified via synthetic ModelSpec independently of curated manifest)
+	syntheticUpscalerSpec := manifest.ModelSpec{
+		Subdir:   "upscale_models",
+		Filename: "RealESRGAN_x4plus.safetensors",
+		MatchRules: manifest.MatchRules{
+			ExactNames:     []string{"RealESRGAN_x4plus.safetensors", "RealESRGAN_x4plus.pth"},
+			RequiredTokens: []string{"realesrgan", "x4"},
+			Extensions:     []string{".safetensors", ".pth"},
+		},
+	}
+	resUp := MatchSingleModel(manifest.ModelSlot{NodeID: "2", Field: "model_name", ModelID: "synthetic_upscaler"}, syntheticUpscalerSpec, idx["upscale_models"])
 	if resUp.Tier != TierMatched || resUp.BoundPath != "RealESRGAN_x4plus.pth" {
-		t.Fatalf("expected .pth exact match for realesrgan_x4plus, got %+v", resUp)
+		t.Fatalf("expected .pth exact match for synthetic upscaler, got %+v", resUp)
 	}
 }
 
@@ -192,11 +201,11 @@ func TestRound1TokenizationNoLeaksAndCommunityAliases(t *testing.T) {
 	}
 	for _, p := range []string{
 		"diffusion_models/krea-2-turbo-bf16.safetensors",
+		"diffusion_models/qwen-image-2.1-turbo-bf16.safetensors",
 		"vae/flux-2-vae.safetensors",
 		"vae/flux_2_vae_small.safetensors",
-		"text_encoders/qwen25vl_7b_fp8.safetensors",
+		"text_encoders/qwen3_vl_8b_fp8.safetensors",
 		"text_encoders/qwen35_9b_bf16.safetensors",
-		"upscale_models/4x_RealESRGAN.pth",
 	} {
 		_ = os.WriteFile(filepath.Join(goodDir, p), []byte("1"), 0o644)
 	}
@@ -206,11 +215,11 @@ func TestRound1TokenizationNoLeaksAndCommunityAliases(t *testing.T) {
 		modelID string
 	}{
 		{"diffusion_models", "krea2_turbo_unet"},
+		{"diffusion_models", "qwen21_turbo_unet"},
 		{"vae", "flux2_vae"},
 		{"vae", "flux2_vae_small"},
-		{"text_encoders", "qwen25vl_7b_te"},
+		{"text_encoders", "qwen3vl_8b_te"},
 		{"text_encoders", "qwen35_9b_te"},
-		{"upscale_models", "realesrgan_x4plus"},
 	}
 	for _, tc := range mustMatch {
 		res := MatchSingleModel(manifest.ModelSlot{NodeID: "1", ModelID: tc.modelID}, m.Models[tc.modelID], goodIdx[tc.subdir])

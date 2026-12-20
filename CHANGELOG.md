@@ -2,6 +2,13 @@
 
 本文件遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 风格与语义化版本（SemVer 2.0），作为 GitHub Release、应用内更新提示与桌面安装器的唯一更新日志事实源。
 
+## [0.1.2] - 2026-12-20
+
+### 桌面安装器与本地模型管家
+
+- 移除 3 套冗余/老旧工作流模板（Qwen Image 2.1 Background Removal、Z-Image Turbo 2K Upscaler、Qwen Image Layered），精简为 8 套主力模型并按 Photoshop 中文修图推荐度重排。
+- 同步更新产品官网工作流目录与安装器预览。
+
 ## [0.1.1] - 2026-12-20
 
 ### 核心插件（Photoshop UXP）

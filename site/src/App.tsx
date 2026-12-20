@@ -703,7 +703,7 @@ export function App() {
                     className={catalogTab === "workflows" ? "modal-tab is-active" : "modal-tab"}
                     onClick={() => setCatalogTab("workflows")}
                   >
-                    {pickText(locale, "11 套加速工作流", "11 Curated Workflows")}
+                    {pickText(locale, "8 套加速工作流", "8 Curated Workflows")}
                   </button>
                   <button
                     type="button"

@@ -123,7 +123,7 @@ export function ComfyScene({
             onClick={() => onOpenCatalog("workflows")}
           >
             <Layers size={14} />
-            <span>{pickText(locale, "11 套精选工作流", "11 Curated Workflows")}</span>
+            <span>{pickText(locale, "8 套精选工作流", "8 Curated Workflows")}</span>
           </button>
           <button
             type="button"

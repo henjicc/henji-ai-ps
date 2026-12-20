@@ -15,14 +15,30 @@ import (
 	"github.com/henjicc/henji-ai-ps/installer/internal/matcher"
 )
 
-func TestBuildAndPublishAllElevenCuratedWorkflows(t *testing.T) {
+func TestBuildAndPublishAllEightCuratedWorkflows(t *testing.T) {
 	m, err := manifest.Load(devsource.Config{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(m.Workflows) != 11 {
-		t.Fatalf("expected 11 curated workflows, got %d", len(m.Workflows))
+	wantOrder := []string{
+		"henji_qwen21_edit",
+		"henji_ideogram46_dual",
+		"henji_moss_image",
+		"henji_z_image_turbo",
+		"henji_krea2_aesthetic",
+		"henji_anima_anime",
+		"henji_ming_image_02_design",
+		"henji_minimax_h3_image",
 	}
+	if len(m.Workflows) != len(wantOrder) {
+		t.Fatalf("expected %d curated workflows, got %d", len(wantOrder), len(m.Workflows))
+	}
+	for i, wantID := range wantOrder {
+		if m.Workflows[i].ID != wantID {
+			t.Fatalf("workflow[%d].ID = %q, want %q", i, m.Workflows[i].ID, wantID)
+		}
+	}
+	referencedModels := make(map[string]bool)
 
 	baseDir := t.TempDir()
 	storeDir := filepath.Join(baseDir, "user", "default", "henjicc", "ps_workflows")
@@ -60,7 +76,11 @@ func TestBuildAndPublishAllElevenCuratedWorkflows(t *testing.T) {
 
 		var matches []matcher.SlotMatchResult
 		for _, slot := range wf.Slots {
-			spec := m.Models[slot.ModelID]
+			spec, ok := m.Models[slot.ModelID]
+			if !ok {
+				t.Fatalf("workflow %s references missing modelId %q", wf.ID, slot.ModelID)
+			}
+			referencedModels[slot.ModelID] = true
 			matches = append(matches, matcher.SlotMatchResult{
 				Slot:      slot,
 				Model:     spec,
@@ -153,12 +173,17 @@ func TestBuildAndPublishAllElevenCuratedWorkflows(t *testing.T) {
 		}
 	}
 
-	if len(receivedIDs) != 11 {
-		t.Fatalf("expected 11 online publications, got %d", len(receivedIDs))
+	if len(receivedIDs) != len(wantOrder) {
+		t.Fatalf("expected %d online publications, got %d", len(wantOrder), len(receivedIDs))
 	}
 	published := ListPublishedIDs(storeDir)
-	if len(published) != 11 {
-		t.Fatalf("expected 11 offline published files, got %d", len(published))
+	if len(published) != len(wantOrder) {
+		t.Fatalf("expected %d offline published files, got %d", len(wantOrder), len(published))
+	}
+	for modelID := range m.Models {
+		if !referencedModels[modelID] {
+			t.Fatalf("orphan model %q in workflows-manifest.json is not referenced by any curated workflow", modelID)
+		}
 	}
 }
 

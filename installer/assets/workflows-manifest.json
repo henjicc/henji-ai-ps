@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "manifestRevision": "2026.12.5",
+  "manifestRevision": "2026.12.6",
   "minBridgeVersion": "0.1.1",
   "mirrorOrder": [
     "modelscope",
@@ -596,191 +596,6 @@
         ]
       }
     },
-    "qwen_layered_unet": {
-      "family": "qwen-layered",
-      "role": "主模型",
-      "subdir": "diffusion_models",
-      "filename": "qwen_image_layered_fp8mixed.safetensors",
-      "sizeBytes": 20533591821,
-      "sources": [
-        {
-          "provider": "modelscope",
-          "repo": "Comfy-Org/Qwen-Image-Layered_ComfyUI",
-          "path": "split_files/diffusion_models/qwen_image_layered_fp8mixed.safetensors"
-        },
-        {
-          "provider": "hf-mirror",
-          "repo": "Comfy-Org/Qwen-Image-Layered_ComfyUI",
-          "path": "split_files/diffusion_models/qwen_image_layered_fp8mixed.safetensors"
-        },
-        {
-          "provider": "huggingface",
-          "repo": "Comfy-Org/Qwen-Image-Layered_ComfyUI",
-          "path": "split_files/diffusion_models/qwen_image_layered_fp8mixed.safetensors"
-        }
-      ],
-      "matchRules": {
-        "exactNames": [
-          "qwen_image_layered_fp8mixed.safetensors"
-        ],
-        "requiredTokens": [
-          "qwen",
-          "layered"
-        ],
-        "preferredTokens": [
-          "fp8",
-          "int8",
-          "bf16"
-        ],
-        "excludeTokens": [
-          "vae",
-          "lora"
-        ],
-        "extensions": [
-          ".safetensors",
-          ".gguf"
-        ]
-      }
-    },
-    "qwen_layered_lightning_lora": {
-      "family": "qwen-lightning-lora",
-      "role": "8 步加速 LoRA",
-      "subdir": "loras",
-      "filename": "Qwen-Image-Edit-2509-Lightning-8steps-V1.0-bf16.safetensors",
-      "sizeBytes": 849608296,
-      "sources": [
-        {
-          "provider": "modelscope",
-          "repo": "lightx2v/Qwen-Image-Lightning",
-          "path": "Qwen-Image-Edit-2509/Qwen-Image-Edit-2509-Lightning-8steps-V1.0-bf16.safetensors"
-        },
-        {
-          "provider": "hf-mirror",
-          "repo": "lightx2v/Qwen-Image-Lightning",
-          "path": "Qwen-Image-Edit-2509/Qwen-Image-Edit-2509-Lightning-8steps-V1.0-bf16.safetensors"
-        },
-        {
-          "provider": "huggingface",
-          "repo": "lightx2v/Qwen-Image-Lightning",
-          "path": "Qwen-Image-Edit-2509/Qwen-Image-Edit-2509-Lightning-8steps-V1.0-bf16.safetensors"
-        }
-      ],
-      "matchRules": {
-        "exactNames": [
-          "Qwen-Image-Edit-2509-Lightning-8steps-V1.0-bf16.safetensors"
-        ],
-        "requiredTokens": [
-          "qwen",
-          "lightning"
-        ],
-        "preferredTokens": [
-          "2509",
-          "8steps",
-          "4steps",
-          "bf16"
-        ],
-        "excludeTokens": [
-          "vae",
-          "2512"
-        ],
-        "extensions": [
-          ".safetensors"
-        ]
-      }
-    },
-    "qwen25vl_7b_te": {
-      "family": "qwen25vl-7b",
-      "role": "文本编码器",
-      "subdir": "text_encoders",
-      "filename": "qwen_2.5_vl_7b_fp8_scaled.safetensors",
-      "sizeBytes": 9384670680,
-      "sources": [
-        {
-          "provider": "modelscope",
-          "repo": "Comfy-Org/HunyuanVideo_1.5_repackaged",
-          "path": "split_files/text_encoders/qwen_2.5_vl_7b_fp8_scaled.safetensors"
-        },
-        {
-          "provider": "hf-mirror",
-          "repo": "Comfy-Org/HunyuanVideo_1.5_repackaged",
-          "path": "split_files/text_encoders/qwen_2.5_vl_7b_fp8_scaled.safetensors"
-        },
-        {
-          "provider": "huggingface",
-          "repo": "Comfy-Org/HunyuanVideo_1.5_repackaged",
-          "path": "split_files/text_encoders/qwen_2.5_vl_7b_fp8_scaled.safetensors"
-        }
-      ],
-      "matchRules": {
-        "exactNames": [
-          "qwen_2.5_vl_7b_fp8_scaled.safetensors"
-        ],
-        "requiredTokens": [
-          "qwen",
-          "2.5",
-          "vl",
-          "7b"
-        ],
-        "preferredTokens": [
-          "fp8",
-          "bf16"
-        ],
-        "excludeTokens": [
-          "4b",
-          "8b",
-          "9b",
-          "vae",
-          "lora"
-        ],
-        "extensions": [
-          ".safetensors",
-          ".gguf"
-        ]
-      }
-    },
-    "qwen_layered_vae": {
-      "family": "qwen-layered-vae",
-      "role": "RGBA VAE",
-      "subdir": "vae",
-      "filename": "qwen_image_layered_vae.safetensors",
-      "sizeBytes": 253816616,
-      "sources": [
-        {
-          "provider": "modelscope",
-          "repo": "Comfy-Org/Qwen-Image-Layered_ComfyUI",
-          "path": "split_files/vae/qwen_image_layered_vae.safetensors"
-        },
-        {
-          "provider": "hf-mirror",
-          "repo": "Comfy-Org/Qwen-Image-Layered_ComfyUI",
-          "path": "split_files/vae/qwen_image_layered_vae.safetensors"
-        },
-        {
-          "provider": "huggingface",
-          "repo": "Comfy-Org/Qwen-Image-Layered_ComfyUI",
-          "path": "split_files/vae/qwen_image_layered_vae.safetensors"
-        }
-      ],
-      "matchRules": {
-        "exactNames": [
-          "qwen_image_layered_vae.safetensors"
-        ],
-        "requiredTokens": [
-          "qwen",
-          "layered",
-          "vae"
-        ],
-        "preferredTokens": [
-          "rgba"
-        ],
-        "excludeTokens": [
-          "flux"
-        ],
-        "extensions": [
-          ".safetensors"
-        ]
-      }
-    },
     "moss_sft_unet": {
       "family": "moss-image",
       "role": "主模型",
@@ -1265,51 +1080,6 @@
         ]
       }
     },
-    "realesrgan_x4plus": {
-      "family": "realesrgan-x4plus",
-      "role": "超分模型",
-      "subdir": "upscale_models",
-      "filename": "RealESRGAN_x4plus.safetensors",
-      "sizeBytes": 66857836,
-      "sources": [
-        {
-          "provider": "modelscope",
-          "repo": "Comfy-Org/Real-ESRGAN_repackaged",
-          "path": "RealESRGAN_x4plus.safetensors"
-        },
-        {
-          "provider": "hf-mirror",
-          "repo": "Comfy-Org/Real-ESRGAN_repackaged",
-          "path": "RealESRGAN_x4plus.safetensors"
-        },
-        {
-          "provider": "huggingface",
-          "repo": "Comfy-Org/Real-ESRGAN_repackaged",
-          "path": "RealESRGAN_x4plus.safetensors"
-        }
-      ],
-      "matchRules": {
-        "exactNames": [
-          "RealESRGAN_x4plus.safetensors",
-          "RealESRGAN_x4plus.pth"
-        ],
-        "requiredTokens": [
-          "realesrgan",
-          "x4"
-        ],
-        "preferredTokens": [
-          "plus"
-        ],
-        "excludeTokens": [
-          "anime",
-          "x2"
-        ],
-        "extensions": [
-          ".safetensors",
-          ".pth"
-        ]
-      }
-    },
     "ming02_design_unet": {
       "family": "ming-image-0.2",
       "role": "主模型",
@@ -1450,6 +1220,243 @@
   },
   "workflows": [
     {
+      "id": "henji_qwen21_edit",
+      "name": "Qwen Image 2.1 Turbo",
+      "category": "edit",
+      "supportedModes": [
+        "edit",
+        "generate"
+      ],
+      "tags": [
+        "生成 / 编辑",
+        "INT8 · 8 步缓存"
+      ],
+      "minComfyVersion": "0.49.0",
+      "minVramGB": 12,
+      "nodeCount": 26,
+      "summary": "PS 日常修图、绿膜选区消除与多图融合；INT8 + 原生 KV 缓存 + 8 步 Turbo + Snapback。",
+      "template": {
+        "file": "templates/04-qwen-image-2.1-turbo.api.json",
+        "uiFile": "templates/04-qwen-image-2.1-turbo.ui.json"
+      },
+      "slots": [
+        {
+          "nodeId": "2",
+          "classType": "UNETLoader",
+          "field": "unet_name",
+          "modelId": "qwen21_turbo_unet",
+          "optional": false
+        },
+        {
+          "nodeId": "4",
+          "classType": "CLIPLoader",
+          "field": "clip_name",
+          "modelId": "qwen3vl_8b_te",
+          "optional": false
+        },
+        {
+          "nodeId": "5",
+          "classType": "VAELoader",
+          "field": "vae_name",
+          "modelId": "qwen21_vae",
+          "optional": false
+        }
+      ],
+      "templateVersion": 5,
+      "resolution": {
+        "maxMegapixels": 4.2,
+        "maxSide": 4096,
+        "tiers": [
+          "auto",
+          "1K",
+          "1.5K",
+          "2K"
+        ],
+        "defaultTier": "auto"
+      }
+    },
+    {
+      "id": "henji_ideogram46_dual",
+      "name": "Ideogram 4.6",
+      "category": "edit",
+      "supportedModes": [
+        "edit",
+        "generate"
+      ],
+      "tags": [
+        "生成 / 编辑",
+        "INT8 · 12 步无损"
+      ],
+      "minComfyVersion": "0.49.0",
+      "minVramGB": 16,
+      "nodeCount": 27,
+      "summary": "多轮精修与海报文字排版主力；INT8 量化 + 原生 Snapback 像素保底，与 Qwen 2.1 共用编码器。",
+      "template": {
+        "file": "templates/03-ideogram-4.6.api.json",
+        "uiFile": "templates/03-ideogram-4.6.ui.json"
+      },
+      "slots": [
+        {
+          "nodeId": "2",
+          "classType": "UNETLoader",
+          "field": "unet_name",
+          "modelId": "ideogram46_unet",
+          "optional": false
+        },
+        {
+          "nodeId": "3",
+          "classType": "CLIPLoader",
+          "field": "clip_name",
+          "modelId": "qwen3vl_8b_te",
+          "optional": false
+        },
+        {
+          "nodeId": "5",
+          "classType": "LoraLoader",
+          "field": "lora_name",
+          "modelId": "ideogram46_magic_lora",
+          "optional": false
+        },
+        {
+          "nodeId": "4",
+          "classType": "VAELoader",
+          "field": "vae_name",
+          "modelId": "flux2_vae",
+          "optional": false
+        }
+      ],
+      "templateVersion": 4,
+      "resolution": {
+        "minMegapixels": 1,
+        "maxMegapixels": 4.2,
+        "maxSide": 3072,
+        "tiers": [
+          "auto",
+          "1K",
+          "1.5K",
+          "2K"
+        ],
+        "defaultTier": "auto"
+      }
+    },
+    {
+      "id": "henji_moss_image",
+      "name": "MOSS Image",
+      "category": "generate",
+      "supportedModes": [
+        "generate",
+        "edit"
+      ],
+      "tags": [
+        "生成 / 编辑",
+        "INT8+W4A8 · 缓存"
+      ],
+      "minComfyVersion": "0.49.0",
+      "minVramGB": 12,
+      "nodeCount": 24,
+      "summary": "写实光影与长指令构图强项，支持双模式生成与编辑；INT8 + W4A8 编码器 + EasyCache 提速。",
+      "template": {
+        "file": "templates/06-moss-image.api.json",
+        "uiFile": "templates/06-moss-image.ui.json"
+      },
+      "slots": [
+        {
+          "nodeId": "2",
+          "classType": "UNETLoader",
+          "field": "unet_name",
+          "modelId": "moss_sft_unet",
+          "optional": false
+        },
+        {
+          "nodeId": "3",
+          "classType": "CLIPLoader",
+          "field": "clip_name",
+          "modelId": "qwen35_9b_te",
+          "optional": false
+        },
+        {
+          "nodeId": "4",
+          "classType": "VAELoader",
+          "field": "vae_name",
+          "modelId": "flux2_vae_small",
+          "optional": false
+        },
+        {
+          "nodeId": "11",
+          "classType": "LoraLoaderModelOnly",
+          "field": "lora_name",
+          "modelId": "moss_edit_lora",
+          "optional": false
+        }
+      ],
+      "templateVersion": 5,
+      "resolution": {
+        "maxMegapixels": 4,
+        "maxSide": 2560,
+        "tiers": [
+          "auto",
+          "1K",
+          "1.5K",
+          "2K"
+        ],
+        "defaultTier": "auto"
+      }
+    },
+    {
+      "id": "henji_z_image_turbo",
+      "name": "Z-Image Turbo",
+      "category": "generate",
+      "supportedModes": [
+        "generate"
+      ],
+      "tags": [
+        "生成",
+        "INT8 · 8 步轻量"
+      ],
+      "minComfyVersion": "0.49.0",
+      "minVramGB": 8,
+      "nodeCount": 12,
+      "summary": "6B 轻量级高速写实文生图；INT8 主模型 + FP8 编码器，8 GB 显存秒级出图。",
+      "template": {
+        "file": "templates/08-z-image-turbo.api.json",
+        "uiFile": "templates/08-z-image-turbo.ui.json"
+      },
+      "slots": [
+        {
+          "nodeId": "1",
+          "classType": "UNETLoader",
+          "field": "unet_name",
+          "modelId": "z_image_turbo_unet",
+          "optional": false
+        },
+        {
+          "nodeId": "3",
+          "classType": "CLIPLoader",
+          "field": "clip_name",
+          "modelId": "qwen3_4b_lumina_te",
+          "optional": false
+        },
+        {
+          "nodeId": "4",
+          "classType": "VAELoader",
+          "field": "vae_name",
+          "modelId": "flux_ae_vae",
+          "optional": false
+        }
+      ],
+      "templateVersion": 4,
+      "resolution": {
+        "maxMegapixels": 2.4,
+        "maxSide": 2048,
+        "tiers": [
+          "auto",
+          "1K",
+          "1.5K"
+        ],
+        "defaultTier": "auto"
+      }
+    },
+    {
       "id": "henji_krea2_aesthetic",
       "name": "Krea 2 Turbo",
       "category": "generate",
@@ -1566,8 +1573,8 @@
       }
     },
     {
-      "id": "henji_ideogram46_dual",
-      "name": "Ideogram 4.6",
+      "id": "henji_ming_image_02_design",
+      "name": "Ming Image 0.2 Design",
       "category": "edit",
       "supportedModes": [
         "edit",
@@ -1575,231 +1582,43 @@
       ],
       "tags": [
         "生成 / 编辑",
-        "INT8 · 12 步无损"
+        "INT8+W4A8 · 12 步"
       ],
       "minComfyVersion": "0.49.0",
       "minVramGB": 16,
-      "nodeCount": 27,
-      "summary": "多轮精修与海报文字排版主力；INT8 量化 + 原生 Snapback 像素保底，与 Qwen 2.1 共用编码器。",
+      "nodeCount": 20,
+      "summary": "平面海报、UI 版式与精准中英文排版专用；INT8 主模型 + W4A8 编码器 + 12 步 LCM。",
       "template": {
-        "file": "templates/03-ideogram-4.6.api.json",
-        "uiFile": "templates/03-ideogram-4.6.ui.json"
+        "file": "templates/09-ming-image-0.2-design.api.json",
+        "uiFile": "templates/09-ming-image-0.2-design.ui.json"
       },
       "slots": [
         {
           "nodeId": "2",
           "classType": "UNETLoader",
           "field": "unet_name",
-          "modelId": "ideogram46_unet",
-          "optional": false
-        },
-        {
-          "nodeId": "3",
-          "classType": "CLIPLoader",
-          "field": "clip_name",
-          "modelId": "qwen3vl_8b_te",
-          "optional": false
-        },
-        {
-          "nodeId": "5",
-          "classType": "LoraLoader",
-          "field": "lora_name",
-          "modelId": "ideogram46_magic_lora",
+          "modelId": "ming02_design_unet",
           "optional": false
         },
         {
           "nodeId": "4",
+          "classType": "CLIPLoader",
+          "field": "clip_name",
+          "modelId": "ming02_ling_te",
+          "optional": false
+        },
+        {
+          "nodeId": "5",
           "classType": "VAELoader",
           "field": "vae_name",
-          "modelId": "flux2_vae",
+          "modelId": "ming_vae",
           "optional": false
         }
       ],
       "templateVersion": 4,
       "resolution": {
-        "minMegapixels": 1,
-        "maxMegapixels": 4.2,
-        "maxSide": 3072,
-        "tiers": [
-          "auto",
-          "1K",
-          "1.5K",
-          "2K"
-        ],
-        "defaultTier": "auto"
-      }
-    },
-    {
-      "id": "henji_qwen21_edit",
-      "name": "Qwen Image 2.1 Turbo",
-      "category": "edit",
-      "supportedModes": [
-        "edit",
-        "generate"
-      ],
-      "tags": [
-        "生成 / 编辑",
-        "INT8 · 8 步缓存"
-      ],
-      "minComfyVersion": "0.49.0",
-      "minVramGB": 12,
-      "nodeCount": 26,
-      "summary": "PS 日常修图、绿膜选区消除与多图融合；INT8 + 原生 KV 缓存 + 8 步 Turbo + Snapback。",
-      "template": {
-        "file": "templates/04-qwen-image-2.1-turbo.api.json",
-        "uiFile": "templates/04-qwen-image-2.1-turbo.ui.json"
-      },
-      "slots": [
-        {
-          "nodeId": "2",
-          "classType": "UNETLoader",
-          "field": "unet_name",
-          "modelId": "qwen21_turbo_unet",
-          "optional": false
-        },
-        {
-          "nodeId": "4",
-          "classType": "CLIPLoader",
-          "field": "clip_name",
-          "modelId": "qwen3vl_8b_te",
-          "optional": false
-        },
-        {
-          "nodeId": "5",
-          "classType": "VAELoader",
-          "field": "vae_name",
-          "modelId": "qwen21_vae",
-          "optional": false
-        }
-      ],
-      "templateVersion": 5,
-      "resolution": {
-        "maxMegapixels": 4.2,
-        "maxSide": 4096,
-        "tiers": [
-          "auto",
-          "1K",
-          "1.5K",
-          "2K"
-        ],
-        "defaultTier": "auto"
-      }
-    },
-    {
-      "id": "henji_qwen_layered",
-      "name": "Qwen Image Layered",
-      "category": "edit",
-      "supportedModes": [
-        "edit"
-      ],
-      "tags": [
-        "拆层",
-        "FP8 · 8 步加速"
-      ],
-      "minComfyVersion": "0.49.0",
-      "minVramGB": 16,
-      "nodeCount": 19,
-      "summary": "单图拆分为多张独立 RGBA 透明图层并回传 PS 图层组；FP8 减半体积 + 8 步 Lightning 提速。",
-      "template": {
-        "file": "templates/05-qwen-image-layered.api.json",
-        "uiFile": "templates/05-qwen-image-layered.ui.json"
-      },
-      "slots": [
-        {
-          "nodeId": "3",
-          "classType": "UNETLoader",
-          "field": "unet_name",
-          "modelId": "qwen_layered_unet",
-          "optional": false
-        },
-        {
-          "nodeId": "4",
-          "classType": "LoraLoaderModelOnly",
-          "field": "lora_name",
-          "modelId": "qwen_layered_lightning_lora",
-          "optional": false
-        },
-        {
-          "nodeId": "6",
-          "classType": "CLIPLoader",
-          "field": "clip_name",
-          "modelId": "qwen25vl_7b_te",
-          "optional": false
-        },
-        {
-          "nodeId": "7",
-          "classType": "VAELoader",
-          "field": "vae_name",
-          "modelId": "qwen_layered_vae",
-          "optional": false
-        }
-      ],
-      "templateVersion": 2,
-      "resolution": {
-        "maxMegapixels": 1.05,
-        "maxSide": 1024,
-        "tiers": [
-          "auto",
-          "0.5K",
-          "1K"
-        ],
-        "defaultTier": "auto"
-      }
-    },
-    {
-      "id": "henji_moss_image",
-      "name": "MOSS Image",
-      "category": "generate",
-      "supportedModes": [
-        "generate",
-        "edit"
-      ],
-      "tags": [
-        "生成 / 编辑",
-        "INT8+W4A8 · 缓存"
-      ],
-      "minComfyVersion": "0.49.0",
-      "minVramGB": 12,
-      "nodeCount": 24,
-      "summary": "写实光影与长指令构图强项，支持双模式生成与编辑；INT8 + W4A8 编码器 + EasyCache 提速。",
-      "template": {
-        "file": "templates/06-moss-image.api.json",
-        "uiFile": "templates/06-moss-image.ui.json"
-      },
-      "slots": [
-        {
-          "nodeId": "2",
-          "classType": "UNETLoader",
-          "field": "unet_name",
-          "modelId": "moss_sft_unet",
-          "optional": false
-        },
-        {
-          "nodeId": "3",
-          "classType": "CLIPLoader",
-          "field": "clip_name",
-          "modelId": "qwen35_9b_te",
-          "optional": false
-        },
-        {
-          "nodeId": "4",
-          "classType": "VAELoader",
-          "field": "vae_name",
-          "modelId": "flux2_vae_small",
-          "optional": false
-        },
-        {
-          "nodeId": "11",
-          "classType": "LoraLoaderModelOnly",
-          "field": "lora_name",
-          "modelId": "moss_edit_lora",
-          "optional": false
-        }
-      ],
-      "templateVersion": 5,
-      "resolution": {
         "maxMegapixels": 4,
-        "maxSide": 2560,
+        "maxSide": 3072,
         "tiers": [
           "auto",
           "1K",
@@ -1864,222 +1683,6 @@
         ],
         "defaultTier": "auto"
       }
-    },
-    {
-      "id": "henji_z_image_turbo",
-      "name": "Z-Image Turbo",
-      "category": "generate",
-      "supportedModes": [
-        "generate"
-      ],
-      "tags": [
-        "生成",
-        "INT8 · 8 步轻量"
-      ],
-      "minComfyVersion": "0.49.0",
-      "minVramGB": 8,
-      "nodeCount": 12,
-      "summary": "6B 轻量级高速写实文生图；INT8 主模型 + FP8 编码器，8 GB 显存秒级出图。",
-      "template": {
-        "file": "templates/08-z-image-turbo.api.json",
-        "uiFile": "templates/08-z-image-turbo.ui.json"
-      },
-      "slots": [
-        {
-          "nodeId": "1",
-          "classType": "UNETLoader",
-          "field": "unet_name",
-          "modelId": "z_image_turbo_unet",
-          "optional": false
-        },
-        {
-          "nodeId": "3",
-          "classType": "CLIPLoader",
-          "field": "clip_name",
-          "modelId": "qwen3_4b_lumina_te",
-          "optional": false
-        },
-        {
-          "nodeId": "4",
-          "classType": "VAELoader",
-          "field": "vae_name",
-          "modelId": "flux_ae_vae",
-          "optional": false
-        }
-      ],
-      "templateVersion": 4,
-      "resolution": {
-        "maxMegapixels": 2.4,
-        "maxSide": 2048,
-        "tiers": [
-          "auto",
-          "1K",
-          "1.5K"
-        ],
-        "defaultTier": "auto"
-      }
-    },
-    {
-      "id": "henji_ming_image_02_design",
-      "name": "Ming Image 0.2 Design",
-      "category": "edit",
-      "supportedModes": [
-        "edit",
-        "generate"
-      ],
-      "tags": [
-        "生成 / 编辑",
-        "INT8+W4A8 · 12 步"
-      ],
-      "minComfyVersion": "0.49.0",
-      "minVramGB": 16,
-      "nodeCount": 20,
-      "summary": "平面海报、UI 版式与精准中英文排版专用；INT8 主模型 + W4A8 编码器 + 12 步 LCM。",
-      "template": {
-        "file": "templates/09-ming-image-0.2-design.api.json",
-        "uiFile": "templates/09-ming-image-0.2-design.ui.json"
-      },
-      "slots": [
-        {
-          "nodeId": "2",
-          "classType": "UNETLoader",
-          "field": "unet_name",
-          "modelId": "ming02_design_unet",
-          "optional": false
-        },
-        {
-          "nodeId": "4",
-          "classType": "CLIPLoader",
-          "field": "clip_name",
-          "modelId": "ming02_ling_te",
-          "optional": false
-        },
-        {
-          "nodeId": "5",
-          "classType": "VAELoader",
-          "field": "vae_name",
-          "modelId": "ming_vae",
-          "optional": false
-        }
-      ],
-      "templateVersion": 4,
-      "resolution": {
-        "maxMegapixels": 4,
-        "maxSide": 3072,
-        "tiers": [
-          "auto",
-          "1K",
-          "1.5K",
-          "2K"
-        ],
-        "defaultTier": "auto"
-      }
-    },
-    {
-      "id": "henji_qwen21_bg_removal",
-      "name": "Qwen Image 2.1 Background Removal",
-      "category": "edit",
-      "supportedModes": [
-        "edit"
-      ],
-      "tags": [
-        "抠图",
-        "零额外下载 · 8 步"
-      ],
-      "minComfyVersion": "0.49.0",
-      "minVramGB": 12,
-      "nodeCount": 13,
-      "summary": "原生发丝与半透明边缘精准去背，直出 PS 透明图层；完全复用 Qwen 2.1 Turbo 权重。",
-      "template": {
-        "file": "templates/10-qwen-image-2.1-bg-removal.api.json",
-        "uiFile": "templates/10-qwen-image-2.1-bg-removal.ui.json"
-      },
-      "slots": [
-        {
-          "nodeId": "2",
-          "classType": "UNETLoader",
-          "field": "unet_name",
-          "modelId": "qwen21_turbo_unet",
-          "optional": false
-        },
-        {
-          "nodeId": "4",
-          "classType": "CLIPLoader",
-          "field": "clip_name",
-          "modelId": "qwen3vl_8b_te",
-          "optional": false
-        },
-        {
-          "nodeId": "5",
-          "classType": "VAELoader",
-          "field": "vae_name",
-          "modelId": "qwen21_vae",
-          "optional": false
-        }
-      ],
-      "templateVersion": 2,
-      "resolution": {
-        "maxMegapixels": 4,
-        "maxSide": 3072,
-        "tiers": [
-          "auto",
-          "1K",
-          "1.5K",
-          "2K"
-        ],
-        "defaultTier": "auto"
-      }
-    },
-    {
-      "id": "henji_z_image_turbo_upscaler",
-      "name": "Z-Image Turbo 2K Upscaler",
-      "category": "upscale",
-      "supportedModes": [
-        "upscale"
-      ],
-      "tags": [
-        "放大",
-        "仅加 64 MB · 5 步"
-      ],
-      "minComfyVersion": "0.49.0",
-      "minVramGB": 8,
-      "nodeCount": 15,
-      "summary": "RealESRGAN 4x + Z-Image Turbo 5 步低重绘 2K 细节精修，自然清晰无过度锐化。",
-      "template": {
-        "file": "templates/11-z-image-turbo-2k-upscaler.api.json",
-        "uiFile": "templates/11-z-image-turbo-2k-upscaler.ui.json"
-      },
-      "slots": [
-        {
-          "nodeId": "2",
-          "classType": "UNETLoader",
-          "field": "unet_name",
-          "modelId": "z_image_turbo_unet",
-          "optional": false
-        },
-        {
-          "nodeId": "4",
-          "classType": "CLIPLoader",
-          "field": "clip_name",
-          "modelId": "qwen3_4b_lumina_te",
-          "optional": false
-        },
-        {
-          "nodeId": "5",
-          "classType": "VAELoader",
-          "field": "vae_name",
-          "modelId": "flux_ae_vae",
-          "optional": false
-        },
-        {
-          "nodeId": "6",
-          "classType": "UpscaleModelLoader",
-          "field": "model_name",
-          "modelId": "realesrgan_x4plus",
-          "optional": false
-        }
-      ],
-      "templateVersion": 2
     }
   ]
 }

@@ -46,14 +46,14 @@ func TestAllThreeModulesRenderWithoutPanic(t *testing.T) {
 
 	app.ActiveTab.Set("models")
 	tester.Frame()
-	if !tester.HasText("工作流与模型") || !tester.HasText("Krea 2 Turbo") || !tester.HasText("在 ComfyUI 中打开") {
+	if !tester.HasText("工作流与模型") || !tester.HasText("Qwen Image 2.1 Turbo") || !tester.HasText("Krea 2 Turbo") || !tester.HasText("在 ComfyUI 中打开") {
 		t.Fatal("expected Module C header, curated official model names, and open-in-ComfyUI action")
 	}
 
 	app.ComfyGuideOpen.Set(true)
 	tester.Frame()
-	if !tester.HasText("ComfyUI 工作流接入指南") || !tester.HasText("复制 AI 指南 (MD)") {
-		t.Fatal("expected visual ComfyUI authoring guide dialog with Markdown copy button to render")
+	if !tester.HasText("ComfyUI 工作流接入指南") || !tester.HasText("8 套官模") || !tester.HasText("复制 AI 指南 (MD)") {
+		t.Fatal("expected visual ComfyUI authoring guide dialog with 8-workflow copy and Markdown copy button to render")
 	}
 	app.ComfyGuideOpen.Set(false)
 	tester.Frame()
@@ -1446,8 +1446,8 @@ func waitUntilUpdateCheckIdle(t *testing.T, tester *mui.Tester, app *App) {
 }
 
 func TestRailAboutAndUpdateEntryAndDialog(t *testing.T) {
-	if AppVersion != "0.1.1" {
-		t.Fatalf("AppVersion = %q, want 0.1.1", AppVersion)
+	if AppVersion != "0.1.2" {
+		t.Fatalf("AppVersion = %q, want 0.1.2", AppVersion)
 	}
 	if appinstall.Publisher != AboutAuthorName {
 		t.Fatalf("appinstall.Publisher = %q, want %q", appinstall.Publisher, AboutAuthorName)
@@ -1493,14 +1493,14 @@ func TestRailAboutAndUpdateEntryAndDialog(t *testing.T) {
 	if aboutRect.Y <= queueRect.Y {
 		t.Fatalf("expected 关于与更新 below 下载队列, queue=%+v about=%+v", queueRect, aboutRect)
 	}
-	if !tester.HasExactText("v0.1.1") || !tester.HasExactText("痕继痕迹") || !tester.HasExactText("引导") {
+	if !tester.HasExactText("v0.1.2") || !tester.HasExactText("痕继痕迹") || !tester.HasExactText("引导") {
 		t.Fatalf("expected rail version badge and calm footer author/guide labels, texts=%v", tester.Texts())
 	}
 
 	// 2. Pre-check dialog state shows "检查更新", brand/author metadata, external links, and no duplicate "访问官网".
 	app.UpdateDialogOpen.Set(true)
 	tester.Frame()
-	wantMeta := "v0.1.1 · GPL-3.0 · 痕继痕迹 (henjicc)"
+	wantMeta := "v0.1.2 · GPL-3.0 · 痕继痕迹 (henjicc)"
 	if !tester.HasExactText("关于与更新") ||
 		!tester.HasExactText(AppTitle) ||
 		!tester.HasText(wantMeta) ||
@@ -1563,22 +1563,22 @@ func TestRailAboutAndUpdateEntryAndDialog(t *testing.T) {
 	if gotCalls != 1 {
 		t.Fatalf("expected 1 automatic update check on first open, got %d", gotCalls)
 	}
-	if !tester.HasText("已是最新版本 (v0.1.1)") || !tester.HasExactText("重新检查") {
+	if !tester.HasText("已是最新版本 (v0.1.2)") || !tester.HasExactText("重新检查") {
 		t.Fatalf("expected up-to-date status and 重新检查 button after check, texts=%v", tester.Texts())
 	}
 
 	// 4. Plugin update available -> rail badge shows "有新版", dialog shows release notes, "立即更新", and progress bar while downloading.
 	app.PluginUpdate.Set(&updater.CheckResult{
-		CurrentVersion: "0.1.1",
-		LatestVersion:  "0.1.2",
+		CurrentVersion: "0.1.2",
+		LatestVersion:  "0.1.3",
 		HasUpdate:      true,
 		Channel:        "stable",
 		Entry: &updater.ReleaseEntry{
-			Version: "0.1.2",
+			Version: "0.1.3",
 			Notes:   "新增测试更新说明",
 		},
 		Asset: &updater.AssetSpec{
-			Filename:  "HenjiAI-PS_0.1.2_windows-x64-installer.exe",
+			Filename:  "HenjiAI-PS_0.1.3_windows-x64-installer.exe",
 			SizeBytes: 1024,
 			SHA256:    strings.Repeat("a", 64),
 			URLs:      []string{"https://henjihenji.com/t/henji-ai-ps/demo.exe"},
@@ -1601,8 +1601,8 @@ func TestRailAboutAndUpdateEntryAndDialog(t *testing.T) {
 
 	// 5. Node-only update available -> rail badge shows "节点新版" and dialog shows node update notice.
 	app.PluginUpdate.Set(&updater.CheckResult{
-		CurrentVersion: "0.1.1",
-		LatestVersion:  "0.1.1",
+		CurrentVersion: "0.1.2",
+		LatestVersion:  "0.1.2",
 		HasUpdate:      false,
 		Channel:        "stable",
 	})

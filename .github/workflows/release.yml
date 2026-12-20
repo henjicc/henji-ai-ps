@@ -60,7 +60,7 @@ jobs:
 
   build:
     if: ${{ inputs.publish_from_run_id == '' }}
-    needs: check
+    needs: [verify-version]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -144,11 +144,11 @@ jobs:
 
   publish:
     if: >-
-      always() && (
-        (github.event_name == 'push' && needs.build.result == 'success') ||
+      !cancelled() && (
+        (github.event_name == 'push' && needs.verify-version.result == 'success' && needs.check.result == 'success' && needs.build.result == 'success') ||
         (github.event_name == 'workflow_dispatch' && inputs.publish_from_run_id != '' && needs.verify-version.result == 'success')
       )
-    needs: [verify-version, build]
+    needs: [verify-version, check, build]
     permissions:
       contents: write
       actions: read

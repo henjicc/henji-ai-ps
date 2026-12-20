@@ -500,7 +500,7 @@ func (a *App) renderComfyGuideDialog(c *mui.Context) {
 					ColTextMuted,
 					"同步 · Ctrl+S 即同步",
 					"自动",
-					"左侧「痕迹 PS」首次点同步绑定，之后每次保存即在 PS 生效；11 套官模可直接参考。",
+					"左侧「痕迹 PS」首次点同步绑定，之后每次保存即在 PS 生效；8 套官模可直接参考。",
 				)
 			})
 		})

@@ -16,10 +16,10 @@ export function InstallerShowcase({
   const [tab, setTab] = useState<InstallerTab>("ps");
 
   const wfPreview = [
-    { name: "Krea 2 Turbo", meta: "INT8 · 12G", status: pickText(locale, "已同步", "Synced") },
-    { name: "Qwen Image 2.1 Turbo", meta: "8步 · 12G", status: pickText(locale, "已同步", "Synced") },
-    { name: "Qwen Image Layered", meta: "拆层 · 16G", status: pickText(locale, "就绪", "Ready") },
-    { name: "Z-Image Turbo", meta: "轻量 · 8G", status: pickText(locale, "就绪", "Ready") },
+    { name: "Qwen Image 2.1 Turbo", meta: pickText(locale, "8步 · 12G", "8-Step · 12G"), status: pickText(locale, "已同步", "Synced") },
+    { name: "Ideogram 4.6", meta: "INT8 · 16G", status: pickText(locale, "已同步", "Synced") },
+    { name: "MOSS Image", meta: "INT8 · 12G", status: pickText(locale, "就绪", "Ready") },
+    { name: "Z-Image Turbo", meta: pickText(locale, "轻量 · 8G", "Light · 8G"), status: pickText(locale, "就绪", "Ready") },
   ];
 
   return (
@@ -71,7 +71,7 @@ export function InstallerShowcase({
               <Box size={14} />
               <span>{pickText(locale, "工作流与模型", "Workflows")}</span>
             </span>
-            <span className="mygo-nav-badge">11</span>
+            <span className="mygo-nav-badge">8</span>
           </button>
         </nav>
 
@@ -179,7 +179,7 @@ export function InstallerShowcase({
           {tab === "models" && (
             <div className="mygo-wf-list">
               {wfPreview.map((item, idx) => (
-                <div key={item.name} className={idx === 1 ? "mygo-wf-row is-active" : "mygo-wf-row"}>
+                <div key={item.name} className={idx === 0 ? "mygo-wf-row is-active" : "mygo-wf-row"}>
                   <div>
                     <strong>{item.name}</strong>
                     <span className="mygo-meta">{item.meta}</span>
@@ -198,7 +198,7 @@ export function InstallerShowcase({
               ? pickText(locale, "一键自动更新 · 已选 2 项", "Auto-update · 2 selected")
               : tab === "comfy"
                 ? pickText(locale, "仅管理 ComfyUI-Henjicc 单目录", "Manages ComfyUI-Henjicc only")
-                : pickText(locale, "11 套官方量化加速工作流", "11 curated quantized workflows")}
+                : pickText(locale, "8 套官方量化加速工作流", "8 curated quantized workflows")}
           </span>
           <span className="mygo-primary-pill">
             {tab === "ps"

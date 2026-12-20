@@ -21,7 +21,7 @@
    - **Windows 桌面一键安装器与本地模型管家（MyGo，支持 x64 / ARM64）**：
      - 双击一键安装到用户目录并创建快捷方式，支持一键原地自动更新；自动扫描系统安装版与绿色便携版 Photoshop 一键部署插件。
      - 自动识别 ComfyUI 官方桌面端与便携版，一键部署 `ComfyUI-Henjicc`（自动保护 `.git` 开发仓），通过 `extra_model_paths.yaml` 零拷贝挂载已有模型目录。
-     - 内置 11 套 2026 主流量化加速工作流模板（Krea 2 Turbo、Anima 1.2 Turbo、Ideogram 4.6、Qwen Image 2.1 Turbo、Qwen Image Layered、MOSS Image、MiniMax H3 Image、Z-Image Turbo、Ming Image 0.2 Design、Qwen 2.1 Background Removal、Z-Image Turbo 2K Upscaler），魔搭 ModelScope 优先断点续传。
+     - 内置 8 套 2026 主流量化加速工作流模板（Qwen Image 2.1 Turbo、Ideogram 4.6、MOSS Image、Z-Image Turbo、Krea 2 Turbo、Anima 1.2 Turbo、Ming Image 0.2 Design、MiniMax H3 Image），魔搭 ModelScope 优先断点续传。
 
 2. **ComfyUI-Henjicc (`comfyui-henjicc`)** — MIT 开源
    - 仓库：https://github.com/henjicc/ComfyUI-Henjicc

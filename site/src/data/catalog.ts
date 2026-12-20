@@ -9,7 +9,7 @@ export interface CloudProviderBadge {
 export interface WorkflowItem {
   id: string;
   name: string;
-  category: "generate" | "edit" | "utility";
+  category: "generate" | "edit";
   specZh: string;
   specEn: string;
   summaryZh: string;
@@ -46,6 +46,42 @@ export const CLOUD_PROVIDERS: readonly CloudProviderBadge[] = [
 
 export const BUNDLED_WORKFLOWS: readonly WorkflowItem[] = [
   {
+    id: "henji_qwen21_edit",
+    name: "Qwen Image 2.1 Turbo",
+    category: "edit",
+    specZh: "8 步缓存",
+    specEn: "8-Step Cached",
+    summaryZh: "中文局部改图与多图融合",
+    summaryEn: "Chinese-native editing & multi-ref",
+  },
+  {
+    id: "henji_ideogram46_dual",
+    name: "Ideogram 4.6",
+    category: "edit",
+    specZh: "生图 / 编辑",
+    specEn: "Gen & Edit",
+    summaryZh: "海报排版与精准文字渲染",
+    summaryEn: "Poster layout & crisp typography",
+  },
+  {
+    id: "henji_moss_image",
+    name: "MOSS Image",
+    category: "generate",
+    specZh: "INT8 + W4A8",
+    specEn: "INT8 + W4A8",
+    summaryZh: "低显存混合量化细腻出图",
+    summaryEn: "VRAM-friendly hybrid quantization",
+  },
+  {
+    id: "henji_z_image_turbo",
+    name: "Z-Image Turbo",
+    category: "generate",
+    specZh: "轻量 INT8",
+    specEn: "Light INT8",
+    summaryZh: "中低显存秒级日常出稿",
+    summaryEn: "Fast generation for mainstream GPUs",
+  },
+  {
     id: "henji_krea2_aesthetic",
     name: "Krea 2 Turbo",
     category: "generate",
@@ -64,60 +100,6 @@ export const BUNDLED_WORKFLOWS: readonly WorkflowItem[] = [
     summaryEn: "Anime & illustration pipeline",
   },
   {
-    id: "henji_ideogram46_dual",
-    name: "Ideogram 4.6",
-    category: "edit",
-    specZh: "生图 / 编辑",
-    specEn: "Gen & Edit",
-    summaryZh: "海报排版与精准文字渲染",
-    summaryEn: "Poster layout & crisp typography",
-  },
-  {
-    id: "henji_qwen21_edit",
-    name: "Qwen Image 2.1 Turbo",
-    category: "edit",
-    specZh: "8 步缓存",
-    specEn: "8-Step Cached",
-    summaryZh: "中文局部改图与多图融合",
-    summaryEn: "Chinese-native editing & multi-ref",
-  },
-  {
-    id: "henji_qwen_layered",
-    name: "Qwen Image Layered",
-    category: "utility",
-    specZh: "FP8 拆层",
-    specEn: "FP8 Split",
-    summaryZh: "单图拆解为透明图层栈",
-    summaryEn: "Decompose into transparent layers",
-  },
-  {
-    id: "henji_moss_image",
-    name: "MOSS Image",
-    category: "generate",
-    specZh: "INT8 + W4A8",
-    specEn: "INT8 + W4A8",
-    summaryZh: "低显存混合量化细腻出图",
-    summaryEn: "VRAM-friendly hybrid quantization",
-  },
-  {
-    id: "henji_minimax_h3_image",
-    name: "MiniMax H3 Image",
-    category: "edit",
-    specZh: "W4A8 · 6 步",
-    specEn: "W4A8 · 6 Steps",
-    summaryZh: "6 步高分辨率角色一致编辑",
-    summaryEn: "6-step consistent subject editing",
-  },
-  {
-    id: "henji_z_image_turbo",
-    name: "Z-Image Turbo",
-    category: "generate",
-    specZh: "轻量 INT8",
-    specEn: "Light INT8",
-    summaryZh: "中低显存秒级日常出稿",
-    summaryEn: "Fast generation for mainstream GPUs",
-  },
-  {
     id: "henji_ming_image_02_design",
     name: "Ming Image 0.2 Design",
     category: "edit",
@@ -127,22 +109,13 @@ export const BUNDLED_WORKFLOWS: readonly WorkflowItem[] = [
     summaryEn: "Commercial graphic & layout editing",
   },
   {
-    id: "henji_qwen21_bg_removal",
-    name: "Qwen 2.1 Background Removal",
-    category: "utility",
-    specZh: "零额外权重",
-    specEn: "Zero Extra Weights",
-    summaryZh: "复用权重直出 RGBA 透明抠图",
-    summaryEn: "Hair-level RGBA cutout reusing Qwen",
-  },
-  {
-    id: "henji_z_image_turbo_upscaler",
-    name: "Z-Image Turbo 2K Upscaler",
-    category: "utility",
-    specZh: "+64 MB",
-    specEn: "+64 MB",
-    summaryZh: "轻量模块实现 2K 细节重绘放大",
-    summaryEn: "Sharp 2K detail-preserving upscaling",
+    id: "henji_minimax_h3_image",
+    name: "MiniMax H3 Image",
+    category: "edit",
+    specZh: "W4A8 · 6 步",
+    specEn: "W4A8 · 6 Steps",
+    summaryZh: "6 步高分辨率角色一致编辑",
+    summaryEn: "6-step consistent subject editing",
   },
 ];
 

@@ -34,7 +34,7 @@ template_version: 34
 | 应用内与安装器更新检测 | [src/infrastructure/updater](../../src/infrastructure/updater/)、[installer/internal/updater](../../installer/internal/updater/)（主源 `https://henjihenji.com/t/henji-ai-ps/update.json` + CNB / GitHub 备用，Ed25519 验签） |
 | 产品静态官网（含 ComfyUI 专题） | [site](../../site/)、[vite.site.config.ts](../../vite.site.config.ts)、[tsconfig.site.json](../../tsconfig.site.json)（线上路径 `https://henjihenji.com/t/henji-ai-ps/`，构建期静态预渲染） |
 | ComfyUI 双仓联动与桥接契约 | [comfyui-co-dev.md](comfyui-co-dev.md)、[src/infrastructure/comfyui](../../src/infrastructure/comfyui/) |
-| 桌面安装与模型管家（MyGo） | [installer](../../installer/)（独立 Go 模块，支持 `windows/amd64` 与 `windows/arm64`，`//go:embed` 打包插件与 11 套精选工作流 API+UI 模板，内置自更新与节点签名拉取） |
+| 桌面安装与模型管家（MyGo） | [installer](../../installer/)（独立 Go 模块，支持 `windows/amd64` 与 `windows/arm64`，`//go:embed` 打包插件与 8 套精选工作流 API+UI 模板，内置自更新与节点签名拉取） |
 | 私人内容门禁与开源合规     | [private-content.md](private-content.md)、[.githooks/pre-commit](../../.githooks/pre-commit)         |
 | 本机联调路径（不进 Git）   | `.local-data/dev-env.md`（由 `.gitignore` 忽略并受钩子保护，仅本机 AI 读取）                          |
 | 图片模型资料               | [docs/model-adaptation/README.md](../model-adaptation/README.md)                                     |

@@ -40,7 +40,7 @@ func (a *App) renderModelsModule(c *mui.Context) {
 	// 2. Post-update banner (only shown after OTA restart) + Master-detail split workspace
 	a.renderPostUpdateBanner(c)
 	mui.Row().Style(s.Width(s.Fill), s.Grow(1), s.Height(0)).Children(func() {
-		// Left Master Workflow List (11 official models with at-a-glance readiness)
+		// Left Master Workflow List (8 official models with at-a-glance readiness)
 		mui.ScrollView().Style(
 			s.Width(232), s.Height(s.Fill),
 			s.Background(ColHeaderFooter),
