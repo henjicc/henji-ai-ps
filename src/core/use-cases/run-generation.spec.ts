@@ -104,6 +104,7 @@ import {
   type ComfyUiGenerationBridge,
 } from "../../infrastructure/comfyui";
 import { saveComfyUiConfig } from "../../infrastructure/storage";
+import { ProviderConcurrencyScheduler } from "../scheduler/provider-concurrency";
 import { useTaskLiveStore } from "../../store/task-live-store";
 import {
   HENJI_BRIDGE_SCHEMA_VERSION,
@@ -1435,5 +1436,165 @@ describe("resolveEffectiveComfySizeConstraint (VRAM+RAM safety guard & K-tiers)"
     });
     expect(fullRes.selectionSnapshot?.hadUserSelection).toBe(true);
     expect(fullRes.selectionSnapshot?.isPartialSelection).toBe(false);
+  });
+
+  it("fans out count=6 cloud requests with single PS capture, 4-slot provider concurrency cap, live state updates, and partial failure survival", async () => {
+    const model = MODELS.find((item) => item.id === "apimart-gpt-image-2")!;
+    const scheduler = new ProviderConcurrencyScheduler();
+    getSelectionCapture.mockResolvedValue({
+      base64: "data:image/jpeg;base64,captured-once",
+      registrationReference: null,
+    });
+
+    let activeCount = 0;
+    let peakActive = 0;
+    const seenRequestIds: string[] = [];
+    const seenQuantities: unknown[] = [];
+    const streamedSlots: Array<{ slotIndex: number; urls: string[] }> = [];
+    const failedSlots: number[] = [];
+    let captureCompleteCount = 0;
+
+    const bridge = {
+      supports: vi.fn(() => true),
+      assertCanSubmit: vi.fn(async () => undefined),
+      generate: vi.fn(
+        async (req: {
+          requestId: string;
+          payload: Record<string, unknown>;
+        }) => {
+          activeCount += 1;
+          peakActive = Math.max(peakActive, activeCount);
+          seenRequestIds.push(req.requestId);
+          seenQuantities.push(req.payload.n);
+          await new Promise((resolve) => setTimeout(resolve, 10));
+          activeCount -= 1;
+          if (req.requestId.endsWith("#2")) {
+            throw new Error("slot 2 failed");
+          }
+          return [`https://result.example/${req.requestId}.png`];
+        },
+      ),
+    } as unknown as SdkGenerationBridge;
+
+    const result = await runGeneration({
+      model,
+      prompt: "six batch",
+      isEditMode: true,
+      snapRatio: false,
+      count: 6,
+      requestId: "batch-task-1",
+      targetDocumentId: 42,
+      sdkGenerationBridge: bridge,
+      concurrencyScheduler: scheduler,
+      onCaptureComplete: () => {
+        captureCompleteCount += 1;
+      },
+      onSubtaskResult: (info) => {
+        streamedSlots.push({ slotIndex: info.slotIndex, urls: info.urls });
+      },
+      onSubtaskError: ({ slotIndex }) => {
+        failedSlots.push(slotIndex);
+      },
+    });
+
+    expect(captureCompleteCount).toBe(1);
+    expect(getSelectionCapture).toHaveBeenCalledTimes(1);
+    expect(peakActive).toBeLessThanOrEqual(4);
+    expect(peakActive).toBe(4);
+    expect(seenRequestIds).toEqual([
+      "batch-task-1#0",
+      "batch-task-1#1",
+      "batch-task-1#2",
+      "batch-task-1#3",
+      "batch-task-1#4",
+      "batch-task-1#5",
+    ]);
+    expect(seenQuantities.every((q) => q === 1)).toBe(true);
+    expect(failedSlots).toEqual([2]);
+    expect(streamedSlots).toHaveLength(5);
+    expect(result.resultUrls).toHaveLength(5);
+    expect(useTaskLiveStore.getState().byTaskId["batch-task-1"]).toMatchObject({
+      providerId: "apimart",
+      completedCount: 5,
+      failedCount: 1,
+      targetCount: 6,
+    });
+  });
+
+  it("serializes ComfyUI count=3 visual fan-out with concurrency=1 and maps global output resultIndex", async () => {
+    saveComfyUiConfig({ enabled: true, baseUrl: "http://127.0.0.1:8188" });
+    const visualPkg: HenjiWorkflowPackage = {
+      schemaVersion: HENJI_BRIDGE_SCHEMA_VERSION,
+      id: "visual-t2i",
+      name: "Visual T2I",
+      revision: 1,
+      updatedAt: "2026-01-01T00:00:00Z",
+      contentHash: "hash-visual",
+      category: "generate",
+      bindingSource: "contract_nodes",
+      prompt: {
+        "1": { class_type: "SaveImage", inputs: { images: ["0", 0] } },
+      },
+      binding: {
+        inputs: {},
+        params: [],
+        outputs: [{ nodeId: "1", role: "generated_layer" }],
+      },
+      requirements: { nodeClasses: ["SaveImage"], modelRefs: [] },
+    };
+    configureComfyUiRuntimeForTests({
+      records: [
+        {
+          pkg: visualPkg,
+          enabled: true,
+          hidden: false,
+          source: "imported",
+          importedAt: "2026-01-01T00:00:00Z",
+        },
+      ],
+    });
+    const comfyModel = compileWorkflowToModel(visualPkg);
+    const scheduler = new ProviderConcurrencyScheduler();
+    let active = 0;
+    let peak = 0;
+    let seq = 0;
+
+    const execute = vi.fn(async (_req: { requestId: string }) => {
+      active += 1;
+      peak = Math.max(peak, active);
+      const id = seq++;
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      active -= 1;
+      return {
+        promptId: `pid-${id}`,
+        resultUrls: [`data:image/png;base64,IMG_${id}`],
+        outputs: [
+          { nodeId: "1", resultIndex: 0, role: "generated_layer" as const },
+        ],
+      };
+    });
+
+    const result = await runGeneration({
+      model: comfyModel,
+      prompt: "batch comfy",
+      isEditMode: false,
+      snapRatio: false,
+      count: 3,
+      requestId: "comfy-batch-1",
+      targetDocumentId: 9,
+      concurrencyScheduler: scheduler,
+      comfyUiGenerationBridge: { execute } as unknown as ComfyUiGenerationBridge,
+    });
+
+    expect(peak).toBe(1);
+    expect(execute).toHaveBeenCalledTimes(3);
+    expect(result.resultUrls).toEqual([
+      "data:image/png;base64,IMG_0",
+      "data:image/png;base64,IMG_1",
+      "data:image/png;base64,IMG_2",
+    ]);
+    expect(
+      result.comfyToolResult?.outputs.map((item) => item.resultIndex),
+    ).toEqual([0, 1, 2]);
   });
 });

@@ -254,11 +254,9 @@ export function ModelControlsView({
   };
 
   const showChannel = uiState.channels.length > 1 && Boolean(uiState.activeChannelId);
-  const quantityMax = caps.maxImages || caps.maxMultiImage || 4;
   const hasAdvanced = Boolean(
     showChannel ||
       caps.auto_size ||
-      caps.multi_image ||
       caps.optimize_prompt ||
       caps.google_search ||
       caps.negative_prompt ||
@@ -357,17 +355,6 @@ export function ModelControlsView({
                 controls={uiState.advancedControls}
                 onPatchParam={patchModelParam}
               />
-
-              {caps.multi_image && (
-                <PsSliderField
-                  label={t("label_quantity")}
-                  min={1}
-                  max={quantityMax}
-                  value={controls.quantity ?? 1}
-                  defaultValue={1}
-                  onChange={(n) => onChange({ quantity: n })}
-                />
-              )}
 
               {caps.auto_size && (
                 <div className="ps-field">

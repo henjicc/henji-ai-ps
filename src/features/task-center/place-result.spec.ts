@@ -26,6 +26,7 @@ const mocks = vi.hoisted(() => ({
   detectVerifiedSelectiveComposite: vi.fn(),
   applyVerifiedSelectiveCompositeMask: vi.fn(),
   getTaskStoreState: vi.fn(),
+  getActiveDocumentId: vi.fn(),
   placeComfyOutputs: vi.fn(),
   applyCropStitchRevealMask: vi.fn(),
   getComfyAllowedHttpOrigins: vi.fn(() => ["http://127.0.0.1:8188"]),
@@ -108,13 +109,15 @@ vi.mock("./selective-composite", () => ({
 
 vi.mock("../../store/task-store", () => ({
   useTaskStore: { getState: mocks.getTaskStoreState },
-  getActiveDocumentId: vi.fn(),
+  getActiveDocumentId: mocks.getActiveDocumentId,
   TASK_STATUS_COMPLETED: "completed",
   TASK_STATUS_RUNNING: "running",
 }));
 
 import {
+  autoPlaceFirstResultIfActive,
   isStrictPartialSelection,
+  placeComfyTaskResult,
   placeResultForTask,
   placeResultToNewArtboard,
   resolveEffectiveMaskMode,
@@ -1430,5 +1433,168 @@ describe("aligned result placement", () => {
     ).rejects.toThrow("Cancelled");
     expect(observedCancelledDuringPlace).toBe(true);
     expect(updatePlacement).not.toHaveBeenCalled();
+  });
+
+  it("auto-places the first arriving image while running, ignores subsequent arrivals, and does not block on sibling running tasks", async () => {
+    const taskA = makeEditTask();
+    taskA.taskId = "task-stream-a";
+    taskA.status = "running";
+    taskA.attachCanvas = false;
+    taskA.registrationReference = null;
+    taskA.resultUrls = ["https://result.example/1.png"];
+    taskA.autoPlacedFirst = false;
+
+    const siblingRunning = makeEditTask();
+    siblingRunning.taskId = "task-sibling";
+    siblingRunning.status = "running";
+
+    const storeTasks: Record<string, Task> = {
+      [taskA.taskId]: taskA,
+      [siblingRunning.taskId]: siblingRunning,
+    };
+    const updatePlacement = vi.fn(
+      (
+        taskId: string,
+        patch: { layerId?: number | null; selectedUrl?: string | null },
+      ) => {
+        const target = storeTasks[taskId];
+        if (!target) return;
+        if (patch.layerId !== undefined) target.lastPlacedLayerId = patch.layerId;
+        if (patch.selectedUrl !== undefined) {
+          target.currentSelectedUrl = patch.selectedUrl;
+        }
+      },
+    );
+    const markAutoPlacedFirst = vi.fn((taskId: string) => {
+      const target = storeTasks[taskId];
+      if (!target || target.autoPlacedFirst || target.lastPlacedLayerId != null) {
+        return false;
+      }
+      target.autoPlacedFirst = true;
+      return true;
+    });
+    mocks.getTaskStoreState.mockImplementation(() => ({
+      tasks: storeTasks,
+      updatePlacement,
+      markAutoPlacedFirst,
+    }));
+    mocks.getActiveDocumentId.mockReturnValue(7);
+    mocks.placeImageToSelection.mockReset().mockResolvedValue(101);
+
+    const [firstPlaced, secondPlaced] = await Promise.all([
+      autoPlaceFirstResultIfActive(taskA.taskId, "https://result.example/1.png"),
+      autoPlaceFirstResultIfActive(taskA.taskId, "https://result.example/2.png"),
+    ]);
+
+    expect(firstPlaced).toBe(true);
+    expect(secondPlaced).toBe(false);
+    expect(mocks.placeImageToSelection).toHaveBeenCalledTimes(1);
+    expect(mocks.placeImageToSelection.mock.calls[0][0]).toBe(
+      "https://result.example/1.png",
+    );
+    expect(taskA.lastPlacedLayerId).toBe(101);
+    expect(taskA.currentSelectedUrl).toBe("https://result.example/1.png");
+  });
+
+  it("serializes placements across distinct tasks through globalPlacementChain", async () => {
+    const taskA = makeEditTask();
+    taskA.taskId = "task-a";
+    taskA.attachCanvas = false;
+    taskA.registrationReference = null;
+    const taskB = makeEditTask();
+    taskB.taskId = "task-b";
+    taskB.attachCanvas = false;
+    taskB.registrationReference = null;
+
+    const order: string[] = [];
+    let releaseFirst: ((id: number) => void) | undefined;
+    mocks.placeImageToSelection
+      .mockReset()
+      .mockImplementationOnce((url: string) => {
+        order.push(`start:${url}`);
+        return new Promise<number>((resolve) => {
+          releaseFirst = (id) => {
+            order.push(`end:${url}`);
+            resolve(id);
+          };
+        });
+      })
+      .mockImplementationOnce(async (url: string) => {
+        order.push(`start:${url}`);
+        order.push(`end:${url}`);
+        return 202;
+      });
+
+    const pA = placeResultForTask(taskA, "url-a", vi.fn());
+    const pB = placeResultForTask(taskB, "url-b", vi.fn());
+    await vi.waitFor(() => expect(releaseFirst).toBeTypeOf("function"));
+    expect(order).toEqual(["start:url-a"]);
+
+    releaseFirst?.(101);
+    await Promise.all([pA, pB]);
+    expect(order).toEqual([
+      "start:url-a",
+      "end:url-a",
+      "start:url-b",
+      "end:url-b",
+    ]);
+  });
+
+  it("replaces ComfyUI multi-batch visual results in-place using targetResultIndex and replaceLayerId", async () => {
+    mocks.layerExists.mockReturnValue(true);
+    const task = makeEditTask();
+    task.attachCanvas = false;
+    task.registrationReference = null;
+    task.modelId = "comfyui:flux-batch";
+    task.lastPlacedLayerId = 77;
+    task.currentSelectedUrl = "data:image/png;base64,ONE";
+    task.resultUrls = [
+      "data:image/png;base64,ONE",
+      "data:image/png;base64,TWO",
+      "data:image/png;base64,THREE",
+    ];
+    task.toolResult = {
+      kind: "comfyui-outputs",
+      workflowId: "flux-batch",
+      workflowName: "Flux Batch",
+      source: { documentId: 7, width: 200, height: 200 },
+      outputs: [
+        { nodeId: "9", resultIndex: 0, role: "generated_layer" },
+        { nodeId: "9", resultIndex: 1, role: "generated_layer" },
+        { nodeId: "9", resultIndex: 2, role: "generated_layer" },
+      ],
+    };
+
+    mocks.placeComfyOutputs.mockResolvedValueOnce({
+      documentId: 7,
+      placed: [{ index: 1, role: "generated_layer", layerId: 88 }],
+      primaryLayerId: 88,
+    });
+
+    const updatePlacement = vi.fn();
+    await placeComfyTaskResult(task, updatePlacement, {
+      selectedUrl: "data:image/png;base64,TWO",
+      urlIndex: 1,
+    });
+
+    expect(mocks.placeComfyOutputs).toHaveBeenCalledWith(
+      expect.objectContaining({
+        replaceLayerId: 77,
+        targetResultIndex: 1,
+        outputs: expect.arrayContaining([
+          expect.objectContaining({ resultIndex: 0 }),
+          expect.objectContaining({ resultIndex: 1 }),
+          expect.objectContaining({ resultIndex: 2 }),
+        ]),
+      }),
+    );
+    expect(updatePlacement).toHaveBeenLastCalledWith(
+      "task-1",
+      expect.objectContaining({
+        layerId: 88,
+        selectedUrl: "data:image/png;base64,TWO",
+        clearPendingPlacement: true,
+      }),
+    );
   });
 });

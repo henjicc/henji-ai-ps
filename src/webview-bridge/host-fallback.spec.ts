@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const hostMocks = vi.hoisted(() => ({
+  localStore: new Map<string, string>(),
   app: {
     documents: [] as Array<Record<string, unknown>>,
     activeDocument: null as Record<string, unknown> | null,
@@ -11,6 +12,45 @@ const hostMocks = vi.hoisted(() => ({
     dispose: vi.fn(async () => undefined),
   })),
   putSelection: vi.fn(async () => undefined),
+}));
+
+vi.mock("../globals", () => ({
+  os: { platform: () => "win32", arch: () => "x64" },
+  photoshop: {},
+  uxp: {
+    host: { version: "26.0.0" },
+    versions: { uxp: "8.0.0" },
+    shell: { openExternal: vi.fn() },
+    storage: {
+      localStorage: {
+        getItem: (key: string) => hostMocks.localStore.get(key) ?? null,
+        setItem: (key: string, value: string) =>
+          hostMocks.localStore.set(key, value),
+        removeItem: (key: string) => hostMocks.localStore.delete(key),
+      },
+      secureStorage: {
+        getItem: vi.fn(async () => null),
+        setItem: vi.fn(async () => undefined),
+        removeItem: vi.fn(async () => undefined),
+      },
+      localFileSystem: {
+        getDataFolder: vi.fn(async () => ({
+          name: "data",
+          isFile: false,
+          isFolder: true,
+          getEntries: async () => [],
+          createFolder: async () => ({
+            name: "task-history-v3",
+            isFile: false,
+            isFolder: true,
+            getEntries: async () => [],
+            createFile: async () => ({ write: async () => 0 }),
+          }),
+        })),
+      },
+      formats: { binary: Symbol("binary"), utf8: Symbol("utf8") },
+    },
+  },
 }));
 
 vi.mock("../photoshop/host", () => ({
@@ -207,6 +247,7 @@ describe("UXP native WebView host fallback & retry", () => {
 
   beforeEach(() => {
     vi.useFakeTimers();
+    hostMocks.localStore.clear();
     setLanguage("zh");
     vi.spyOn(console, "log").mockImplementation(() => {});
     vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -813,6 +854,144 @@ describe("UXP native WebView host fallback & retry", () => {
       detach();
       await expect(pendingDetach).resolves.toBeNull();
       expect(isWebViewImageDecoderReady("ai-gen-panel")).toBe(false);
+    } finally {
+      detach();
+    }
+  });
+
+  it("tasks.cancelMany cancels only running tasks, skips terminal ones, and reports cancelledCount", async () => {
+    const { webview, fakeWindow, fakeDocument } = createFakeHostDom();
+    globalThis.window = fakeWindow as unknown as Window & typeof globalThis;
+    globalThis.document = fakeDocument as unknown as Document;
+
+    const now = Date.now();
+    const baseTask = {
+      documentId: 101,
+      documentName: "Poster.psd",
+      documentWidth: 1000,
+      documentHeight: 800,
+      tabType: "create" as const,
+      attachCanvas: true,
+      modelId: "apimart-gpt-image-2",
+      prompt: "test",
+      progress: 10,
+      estimatedSeconds: 30,
+      createdAt: now,
+      completedAt: null,
+      errorMessage: "",
+      resultUrls: [],
+      selectionBounds: null,
+      feather: 0,
+      maskMode: "none" as const,
+      lastPlacedLayerId: null,
+      currentSelectedUrl: null,
+      hasPendingPlacement: false,
+      isOpen: true,
+      eraseStencilLayerId: null,
+      registrationReference: null,
+      registrationQuality: "precise" as const,
+      registrationStatus: null,
+      registrationResult: null,
+      lastPlacementSettingsKey: null,
+    };
+
+    useTaskStore.setState({
+      tasks: {
+        "run-1": { ...baseTask, taskId: "run-1", status: "running" },
+        "run-2": { ...baseTask, taskId: "run-2", status: "running" },
+        "done-1": {
+          ...baseTask,
+          taskId: "done-1",
+          status: "completed",
+          completedAt: now,
+        },
+      },
+      sessions: {},
+      activeDocumentId: 101,
+    });
+
+    const detach = attachWebViewHost(
+      "ai-gen-panel",
+      webview as unknown as UxpWebViewElement,
+    );
+    try {
+      webview.dispatch("message", {
+        message: {
+          kind: "rpc-req",
+          panelId: "ai-gen-panel",
+          id: "rpc-cancel-many-1",
+          method: "tasks.cancelMany",
+          args: { taskIds: ["run-1", "run-2", "run-2", "done-1", "missing"] },
+        },
+      });
+      await vi.advanceTimersByTimeAsync(10);
+
+      const rpcRes = webview.posted.find(
+        (m): m is { kind: string; id: string; ok: boolean; result: { cancelledCount: number } } =>
+          Boolean(
+            m &&
+              typeof m === "object" &&
+              (m as { kind?: string; id?: string }).kind === "rpc-res" &&
+              (m as { id?: string }).id === "rpc-cancel-many-1",
+          ),
+      );
+      expect(rpcRes?.ok).toBe(true);
+      expect(rpcRes?.result).toEqual({ cancelledCount: 2 });
+      expect(useTaskStore.getState().tasks["run-1"].status).toBe("cancelled");
+      expect(useTaskStore.getState().tasks["run-2"].status).toBe("cancelled");
+      expect(useTaskStore.getState().tasks["done-1"].status).toBe("completed");
+    } finally {
+      detach();
+      useTaskStore.setState({ tasks: {}, sessions: {}, activeDocumentId: null });
+    }
+  });
+
+  it("models.resolveUiState returns supportsBatchCount=true for cloud models and suppresses legacy multi_image flag", async () => {
+    const { webview, fakeWindow, fakeDocument } = createFakeHostDom();
+    globalThis.window = fakeWindow as unknown as Window & typeof globalThis;
+    globalThis.document = fakeDocument as unknown as Document;
+
+    const firstModel = ModelManager.getAllModels().find(
+      (m) => (m.providerId || m.provider).toLowerCase() !== "comfyui",
+    )!;
+    vi.spyOn(ModelManager, "getModel").mockReturnValue(firstModel);
+
+    const detach = attachWebViewHost(
+      "ai-gen-panel",
+      webview as unknown as UxpWebViewElement,
+    );
+    try {
+      webview.dispatch("message", {
+        message: {
+          kind: "rpc-req",
+          panelId: "ai-gen-panel",
+          id: "rpc-ui-state-1",
+          method: "models.resolveUiState",
+          args: {
+            modelId: firstModel.id,
+            controls: {},
+            isEditMode: false,
+            hasImageInputs: false,
+            count: 3,
+          },
+        },
+      });
+      await vi.advanceTimersByTimeAsync(10);
+
+      const rpcRes = webview.posted.find(
+        (m): m is { kind: string; id: string; ok: boolean; result: Record<string, unknown> } =>
+          Boolean(
+            m &&
+              typeof m === "object" &&
+              (m as { kind?: string; id?: string }).kind === "rpc-res" &&
+              (m as { id?: string }).id === "rpc-ui-state-1",
+          ),
+      );
+      expect(rpcRes?.ok).toBe(true);
+      expect(rpcRes?.result?.supportsBatchCount).toBe(true);
+      expect(
+        (rpcRes?.result?.capabilities as { multi_image?: boolean })?.multi_image,
+      ).toBe(false);
     } finally {
       detach();
     }

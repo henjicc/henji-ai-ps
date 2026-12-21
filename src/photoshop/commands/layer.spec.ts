@@ -934,4 +934,70 @@ describe("generated layer placement failure safety", () => {
     (mocks.oldLayer as { visible?: boolean }).visible = true;
     expect(isLayerVisible(999, 42)).toBe(false);
   });
+
+  it("selects replaceLayerId before placeEvent to preserve Z-order and tolerates select errors", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        new Response(new Uint8Array([1, 2, 3]), { status: 200 }),
+      ),
+    );
+    // Simulate user clicking another layer before switching a task thumbnail.
+    mocks.document.activeLayers = [mocks.otherLayer];
+
+    const createdId = await replaceLayerContent(
+      7,
+      "https://example.invalid/result.png",
+      null,
+      "In-place Result",
+      undefined,
+      42,
+      "none",
+    );
+
+    expect(createdId).toBe(8);
+    const commands = mocks.batchPlay.mock.calls.flatMap(
+      (call) => call[0] as Array<Record<string, unknown>>,
+    );
+    const selectIdx = commands.findIndex(
+      (cmd) =>
+        cmd._obj === "select" &&
+        Array.isArray(cmd._target) &&
+        (cmd._target[0] as Record<string, unknown>)?._ref === "layer" &&
+        (cmd._target[0] as Record<string, unknown>)?._id === 7,
+    );
+    const placeIdx = commands.findIndex((cmd) => cmd._obj === "placeEvent");
+    expect(selectIdx).toBeGreaterThanOrEqual(0);
+    expect(placeIdx).toBeGreaterThan(selectIdx);
+    expect(mocks.oldLayer.delete).toHaveBeenCalledOnce();
+
+    // Even if selecting the old layer throws (e.g. locked), replacement still proceeds.
+    mocks.document.layers = [mocks.otherLayer, mocks.oldLayer];
+    mocks.document.activeLayers = [mocks.otherLayer];
+    mocks.oldLayer.delete.mockClear();
+    mocks.batchPlay.mockImplementation(
+      async (cmds: Array<{ _obj: string }>) => {
+        if (cmds.some((cmd) => cmd._obj === "select")) {
+          throw new Error("Layer is locked");
+        }
+        if (cmds.some((cmd) => cmd._obj === "placeEvent")) {
+          mocks.document.layers = [...mocks.document.layers, mocks.newLayer];
+          mocks.document.activeLayers = [mocks.newLayer];
+        }
+        return cmds.map(() => ({}));
+      },
+    );
+
+    const fallbackId = await replaceLayerContent(
+      7,
+      "https://example.invalid/result-2.png",
+      null,
+      "In-place Fallback",
+      undefined,
+      42,
+      "none",
+    );
+    expect(fallbackId).toBe(8);
+    expect(mocks.oldLayer.delete).toHaveBeenCalledOnce();
+  });
 });

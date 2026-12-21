@@ -2,9 +2,11 @@ import { describe, expect, it } from "vitest";
 import type { SerializedTask } from "../../webview-bridge/protocol";
 import {
   clearTaskAttention,
+  computeLiveTaskProgress,
   computeTaskBadgeSummary,
   getTaskTypeBadge,
   INITIAL_TASK_ATTENTION,
+  isTaskQueuedOnly,
   reconcileTaskAttention,
 } from "./taskBadge";
 
@@ -136,5 +138,85 @@ describe("taskBadge attention state", () => {
     const doneSummary = computeTaskBadgeSummary(s2, completed);
     expect(doneSummary.badgeKind).toBe("completed");
     expect(doneSummary.highlightTask?.tabType).toBe("outpaint");
+  });
+
+  it("separates active and queued tasks in badge summary and prefers an active primary task", () => {
+    const queuedTask: SerializedTask = {
+      ...makeTask("t-queued", "running"),
+      liveState: {
+        phase: "queued",
+        activeSlots: 0,
+        queuedSlots: 1,
+        queuePosition: 2,
+        targetCount: 1,
+      },
+    };
+    const activeTask: SerializedTask = {
+      ...makeTask("t-active", "running"),
+      liveState: {
+        phase: "executing",
+        activeSlots: 1,
+        queuedSlots: 0,
+        targetCount: 1,
+      },
+    };
+    const tasks = [queuedTask, activeTask];
+    const state = reconcileTaskAttention(INITIAL_TASK_ATTENTION, tasks, false);
+    const summary = computeTaskBadgeSummary(state, tasks);
+
+    expect(isTaskQueuedOnly(queuedTask)).toBe(true);
+    expect(isTaskQueuedOnly(activeTask)).toBe(false);
+    expect(summary.runningCount).toBe(2);
+    expect(summary.activeTaskCount).toBe(1);
+    expect(summary.queuedTaskCount).toBe(1);
+    expect(summary.primaryRunningTask?.taskId).toBe("t-active");
+  });
+
+  it("computes batch fan-out progress smoothly and prevents elapsed inflation while queued", () => {
+    const queuedBatch: SerializedTask = {
+      ...makeTask("batch-q", "running"),
+      createdAt: 0,
+      targetCount: 6,
+      liveState: {
+        phase: "queued",
+        activeSlots: 0,
+        queuedSlots: 6,
+        queuePosition: 2,
+        completedCount: 0,
+        failedCount: 0,
+        targetCount: 6,
+      },
+    };
+    expect(computeLiveTaskProgress(queuedBatch, 120_000)).toBe(5);
+
+    const runningBatch: SerializedTask = {
+      ...makeTask("batch-r", "running"),
+      targetCount: 6,
+      liveState: {
+        phase: "executing",
+        activeSlots: 4,
+        queuedSlots: 0,
+        completedCount: 2,
+        failedCount: 0,
+        targetCount: 6,
+      },
+    };
+    // (2 + 0 + 4 * 0.35) / 6 = 56.67% -> 57%
+    expect(computeLiveTaskProgress(runningBatch, 10_000)).toBe(57);
+
+    const runningSingleCloud: SerializedTask = {
+      ...makeTask("single-cloud", "running"),
+      createdAt: 0,
+      progress: 0,
+      estimatedSeconds: 30,
+      liveState: {
+        phase: "executing",
+        activeSlots: 1,
+        queuedSlots: 0,
+        targetCount: 1,
+      },
+    };
+    // Elapsed 15s / 30s * 90 = 45%
+    expect(computeLiveTaskProgress(runningSingleCloud, 15_000)).toBe(45);
   });
 });

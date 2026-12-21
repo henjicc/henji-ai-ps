@@ -122,17 +122,6 @@ export function createGptImage25Model(provider: Provider): Model {
         provider !== "apimart" || values.gptChannel === "official",
     });
   }
-  if (provider === "apimart" || provider === "fal")
-    controls.push({
-      id: "gptCount",
-      labelKey: "label_gpt_count",
-      type: "slider",
-      placement: "advanced",
-      defaultValue: 1,
-      min: 1,
-      max: provider === "fal" ? 10 : 4,
-      step: 1,
-    });
 
   const model: Model = {
     id: `${provider}-gpt-image-2-5`,
@@ -181,7 +170,7 @@ export function createGptImage25Model(provider: Provider): Model {
           typeof options.gptBackground === "string"
             ? options.gptBackground
             : "auto",
-        count: typeof options.gptCount === "number" ? options.gptCount : 1,
+        count: 1,
         _imagesToUpload: collectInputImages(options, 16),
       };
     },

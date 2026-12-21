@@ -126,6 +126,7 @@ type PersistedTaskData = Omit<
   | "referenceImages"
   | "checkpoint"
   | "deferredHistory"
+  | "autoPlacedFirst"
 >;
 
 interface PersistedTask {
@@ -967,6 +968,7 @@ async function commitIndexNow(
       referenceImages: _referenceImages,
       checkpoint: _checkpoint,
       deferredHistory: _deferred,
+      autoPlacedFirst: _autoPlacedFirst,
       ...taskData
     } = task;
 
@@ -1769,6 +1771,18 @@ export async function loadPersistedTaskHistory(
           );
           restoredToolResult = undefined;
         }
+        const restoredTargetCount =
+          typeof persisted.task.targetCount === "number" &&
+          Number.isInteger(persisted.task.targetCount) &&
+          persisted.task.targetCount >= 1
+            ? persisted.task.targetCount
+            : undefined;
+        const restoredFailedSubtasks =
+          typeof persisted.task.failedSubtasks === "number" &&
+          Number.isInteger(persisted.task.failedSubtasks) &&
+          persisted.task.failedSubtasks >= 0
+            ? persisted.task.failedSubtasks
+            : undefined;
         restored[persisted.task.taskId] = {
           ...persisted.task,
           ...(typeof persisted.task.attachCanvas === "boolean"
@@ -1777,6 +1791,13 @@ export async function loadPersistedTaskHistory(
           ...(typeof persisted.task.isPartialSelection === "boolean"
             ? { isPartialSelection: persisted.task.isPartialSelection }
             : { isPartialSelection: undefined }),
+          ...(restoredTargetCount !== undefined
+            ? { targetCount: restoredTargetCount }
+            : { targetCount: undefined }),
+          ...(restoredFailedSubtasks !== undefined
+            ? { failedSubtasks: restoredFailedSubtasks }
+            : { failedSubtasks: undefined }),
+          autoPlacedFirst: false,
           originalSelectionBounds: isValidSelectionBounds(
             persisted.task.originalSelectionBounds,
           )

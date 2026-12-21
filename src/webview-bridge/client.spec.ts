@@ -58,8 +58,6 @@ describe("webview-bridge client", () => {
       connected: false,
       theme: null,
       snapshot: null,
-      upscaleStage: "",
-      layerStage: "",
       toast: null,
       pendingApplyTask: null,
     });

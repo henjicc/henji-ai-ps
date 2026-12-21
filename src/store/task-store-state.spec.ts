@@ -32,6 +32,7 @@ import {
   TASK_STATUS_COMPLETED,
   useTaskStore,
 } from "./task-store";
+import { providerConcurrencyScheduler } from "../core/scheduler/provider-concurrency";
 
 function makeTask(taskId: string, patch: Partial<Task> = {}): Task {
   return {
@@ -79,6 +80,7 @@ describe("task state transitions", () => {
     persistence.enabled = false;
     persistence.clear.mockReset().mockResolvedValue(undefined);
     persistence.schedule.mockReset();
+    providerConcurrencyScheduler.resetForTests();
     releaseTaskCancellationRequest("task");
     useTaskStore.setState({ tasks: {}, sessions: {}, activeDocumentId: null });
   });
@@ -247,6 +249,225 @@ describe("task state transitions", () => {
     await Promise.resolve();
 
     expect(persistence.schedule).toHaveBeenCalledWith({ task });
+  });
+
+  it("streams appended results in arrival order, offsets comfyOutputs, and preserves existing selection/placement", () => {
+    setOnlyTask(
+      makeTask("stream-task", {
+        modelId: "comfyui:wf-demo",
+        targetCount: 4,
+        resultUrls: [],
+        currentSelectedUrl: null,
+        lastPlacedLayerId: null,
+      }),
+    );
+
+    const first = useTaskStore
+      .getState()
+      .appendTaskResults("stream-task", ["https://cdn.example/1.png"], {
+        comfyOutputs: [{ nodeId: "9", resultIndex: 0, role: "generated_layer" }],
+        toolResultKind: "comfyui-outputs",
+        comfyPromptId: "prompt-1",
+      });
+    expect(first).toEqual({
+      addedCount: 1,
+      totalCount: 1,
+      firstNewUrl: "https://cdn.example/1.png",
+    });
+    expect(persistence.schedule).toHaveBeenCalledTimes(1);
+
+    // Simulate first image auto-placement.
+    useTaskStore.getState().updatePlacement("stream-task", {
+      layerId: 42,
+      selectedUrl: "https://cdn.example/1.png",
+      clearPendingPlacement: true,
+    });
+
+    // Second wave includes duplicate + 2 new images; existing selection & layer must stay intact.
+    const second = useTaskStore
+      .getState()
+      .appendTaskResults(
+        "stream-task",
+        [
+          "https://cdn.example/1.png",
+          "https://cdn.example/2.png",
+          "https://cdn.example/3.png",
+        ],
+        {
+          comfyOutputs: [
+            { nodeId: "9", resultIndex: 0, role: "generated_layer" },
+            { nodeId: "9", resultIndex: 1, role: "generated_layer" },
+            { nodeId: "10", resultIndex: 2, role: "ps_mask" },
+          ],
+          comfyPromptId: "prompt-2",
+        },
+      );
+    expect(second).toEqual({
+      addedCount: 2,
+      totalCount: 3,
+      firstNewUrl: "https://cdn.example/2.png",
+    });
+
+    const task = useTaskStore.getState().tasks["stream-task"];
+    expect(task.resultUrls).toEqual([
+      "https://cdn.example/1.png",
+      "https://cdn.example/2.png",
+      "https://cdn.example/3.png",
+    ]);
+    expect(task.currentSelectedUrl).toBe("https://cdn.example/1.png");
+    expect(task.lastPlacedLayerId).toBe(42);
+    expect(task.toolResult?.kind).toBe("comfyui-outputs");
+    if (task.toolResult?.kind === "comfyui-outputs") {
+      expect(task.toolResult.outputs).toEqual([
+        { nodeId: "9", resultIndex: 0, role: "generated_layer" },
+        { nodeId: "9", resultIndex: 1, role: "generated_layer" },
+        { nodeId: "10", resultIndex: 2, role: "ps_mask" },
+      ]);
+    }
+  });
+
+  it("atomically guards markAutoPlacedFirst across concurrent callers", async () => {
+    setOnlyTask(makeTask("atomic-task"));
+
+    const results = await Promise.all(
+      Array.from({ length: 4 }, async () =>
+        useTaskStore.getState().markAutoPlacedFirst("atomic-task"),
+      ),
+    );
+    expect(results.filter(Boolean)).toHaveLength(1);
+    expect(useTaskStore.getState().tasks["atomic-task"].autoPlacedFirst).toBe(
+      true,
+    );
+    expect(useTaskStore.getState().markAutoPlacedFirst("atomic-task")).toBe(
+      false,
+    );
+  });
+
+  it("accumulates failedSubtasks while running and ignores terminal tasks", () => {
+    setOnlyTask(makeTask("batch-fail", { targetCount: 4 }));
+
+    useTaskStore.getState().incrementFailedSubtasks("batch-fail");
+    useTaskStore.getState().incrementFailedSubtasks("batch-fail", 2);
+    expect(useTaskStore.getState().tasks["batch-fail"].failedSubtasks).toBe(3);
+
+    useTaskStore.getState().failTask("batch-fail", "all failed");
+    useTaskStore.getState().incrementFailedSubtasks("batch-fail", 1);
+    expect(useTaskStore.getState().tasks["batch-fail"].failedSubtasks).toBe(3);
+  });
+
+  it("preserves user selection, placed layer, and streamed URLs in completeTask", () => {
+    setOnlyTask(makeTask("placed-stream", { targetCount: 4 }));
+
+    useTaskStore
+      .getState()
+      .appendTaskResults("placed-stream", [
+        "https://cdn.example/a.png",
+        "https://cdn.example/b.png",
+      ]);
+    useTaskStore.getState().updatePlacement("placed-stream", {
+      layerId: 88,
+      selectedUrl: "https://cdn.example/b.png",
+      clearPendingPlacement: true,
+      registrationStatus: "applied",
+      lastPlacementSettingsKey: "key-1",
+    });
+
+    // completeTask called with empty URLs or reordered URLs must preserve arrival order and placement.
+    useTaskStore
+      .getState()
+      .completeTask(
+        "placed-stream",
+        ["https://cdn.example/b.png", "https://cdn.example/c.png"],
+        null,
+      );
+
+    const completed = useTaskStore.getState().tasks["placed-stream"];
+    expect(completed.status).toBe(TASK_STATUS_COMPLETED);
+    expect(completed.resultUrls).toEqual([
+      "https://cdn.example/a.png",
+      "https://cdn.example/b.png",
+      "https://cdn.example/c.png",
+    ]);
+    expect(completed.currentSelectedUrl).toBe("https://cdn.example/b.png");
+    expect(completed.lastPlacedLayerId).toBe(88);
+    expect(completed.hasPendingPlacement).toBe(false);
+    expect(completed.registrationStatus).toBe("applied");
+    expect(completed.lastPlacementSettingsKey).toBe("key-1");
+
+    // Unplaced streaming task still defaults to index 0 and pending placement on completion.
+    setOnlyTask(makeTask("unplaced-stream", { targetCount: 2 }));
+    useTaskStore
+      .getState()
+      .appendTaskResults("unplaced-stream", ["https://cdn.example/first.png"]);
+    useTaskStore.getState().completeTask("unplaced-stream", [], null);
+    const unplaced = useTaskStore.getState().tasks["unplaced-stream"];
+    expect(unplaced.resultUrls).toEqual(["https://cdn.example/first.png"]);
+    expect(unplaced.currentSelectedUrl).toBe("https://cdn.example/first.png");
+    expect(unplaced.hasPendingPlacement).toBe(true);
+  });
+
+  it("evicts queued scheduler jobs on cancelTask while retaining already-arrived results and placement", async () => {
+    setOnlyTask(
+      makeTask("cancel-stream", {
+        targetCount: 4,
+      }),
+    );
+
+    useTaskStore
+      .getState()
+      .appendTaskResults("cancel-stream", ["https://cdn.example/ready.png"]);
+    useTaskStore.getState().updatePlacement("cancel-stream", {
+      layerId: 55,
+      selectedUrl: "https://cdn.example/ready.png",
+      clearPendingPlacement: true,
+    });
+
+    let releaseBlocker: (() => void) | undefined;
+    const blockerPromise = providerConcurrencyScheduler.schedule({
+      providerId: "comfyui",
+      taskId: "other-running",
+      run: () =>
+        new Promise<void>((resolve) => {
+          releaseBlocker = resolve;
+        }),
+    });
+
+    const queuedRun = vi.fn(async () => "should-not-run");
+    const queuedPromise = providerConcurrencyScheduler.schedule({
+      providerId: "comfyui",
+      taskId: "cancel-stream",
+      run: queuedRun,
+    });
+    const trailingPromise = providerConcurrencyScheduler.schedule({
+      providerId: "comfyui",
+      taskId: "trailing-task",
+      run: async () => "trailing-ok",
+    });
+
+    expect(
+      providerConcurrencyScheduler.getTaskSnapshot("trailing-task")
+        ?.queuePosition,
+    ).toBe(2);
+
+    useTaskStore.getState().cancelTask("cancel-stream");
+
+    await expect(queuedPromise).rejects.toThrow("Cancelled");
+    expect(queuedRun).not.toHaveBeenCalled();
+    expect(
+      providerConcurrencyScheduler.getTaskSnapshot("trailing-task")
+        ?.queuePosition,
+    ).toBe(1);
+
+    const cancelled = useTaskStore.getState().tasks["cancel-stream"];
+    expect(cancelled.status).toBe(TASK_STATUS_CANCELLED);
+    expect(cancelled.resultUrls).toEqual(["https://cdn.example/ready.png"]);
+    expect(cancelled.currentSelectedUrl).toBe("https://cdn.example/ready.png");
+    expect(cancelled.lastPlacedLayerId).toBe(55);
+
+    releaseBlocker?.();
+    await blockerPromise;
+    await expect(trailingPromise).resolves.toBe("trailing-ok");
+    releaseTaskCancellationRequest("cancel-stream");
   });
 });
 

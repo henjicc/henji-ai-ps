@@ -23,6 +23,51 @@ export interface ModelPriceEstimate {
   title: string;
 }
 
+export interface ModelPriceEstimateInput {
+  model: Model;
+  controls: GenControls;
+  isEditMode: boolean;
+  refImageCount: number;
+  language?: LangCode;
+  count?: number;
+}
+
+export interface ErasePriceEstimateInput {
+  modelId: string;
+  options?: Record<string, string>;
+  language?: LangCode;
+  count?: number;
+}
+
+const MIN_ESTIMATE_COUNT = 1;
+const MAX_ESTIMATE_COUNT = 6;
+const PER_IMAGE_UNIT_PATTERN = /^(张|images?|img)$/i;
+
+function clampEstimateCount(count: number | undefined): number {
+  if (typeof count !== "number" || !Number.isFinite(count)) {
+    return MIN_ESTIMATE_COUNT;
+  }
+  return Math.max(
+    MIN_ESTIMATE_COUNT,
+    Math.min(MAX_ESTIMATE_COUNT, Math.round(count)),
+  );
+}
+
+function resolveMultiCountFormatOptions(
+  pricing: PricingMetadataLike,
+  count: number,
+): { unitSuffixOverride?: string } | undefined {
+  if (count <= 1) return undefined;
+  if (
+    pricing.estimateMode === "unit" &&
+    pricing.estimateUnit &&
+    PER_IMAGE_UNIT_PATTERN.test(pricing.estimateUnit.trim())
+  ) {
+    return { unitSuffixOverride: "" };
+  }
+  return undefined;
+}
+
 function roundToTwoDecimals(value: number): number {
   if (!Number.isFinite(value) || value === 0) return 0;
   const abs = Math.abs(value);
@@ -223,6 +268,7 @@ async function computeRawModelPrice(options: {
           : undefined,
         referenceImages: dummyRefs,
         ...collected,
+        quantity: 1,
       });
 
       const sdkParams = await entry.toSdkParams(payload);
@@ -241,17 +287,19 @@ async function computeRawModelPrice(options: {
  * exact `pricing.calculator` embedded in its `@henjicc/ai-sdk` pack.
  * Displays CNY (`¥`) in Chinese UI and USD (`$`) in English UI, at most 2 decimals.
  */
-export async function estimateModelPrice(options: {
-  model: Model;
-  controls: GenControls;
-  isEditMode: boolean;
-  refImageCount: number;
-  language?: LangCode;
-}): Promise<ModelPriceEstimate | null> {
-  const { language = "zh", ...rest } = options;
+export async function estimateModelPrice(
+  options: ModelPriceEstimateInput,
+): Promise<ModelPriceEstimate | null> {
+  const { language = "zh", count, ...rest } = options;
+  const effectiveCount = clampEstimateCount(count);
   const computed = await computeRawModelPrice(rest);
   if (!computed) return null;
-  return formatPricingEstimate(computed.rawEstimate, computed.pricing, language);
+  return formatPricingEstimate(
+    computed.rawEstimate * effectiveCount,
+    computed.pricing,
+    language,
+    resolveMultiCountFormatOptions(computed.pricing, effectiveCount),
+  );
 }
 
 /**
@@ -344,22 +392,31 @@ export async function estimateOutpaintPrice(options: {
 }
 
 /** Compute an offline live price estimate for an AI Erase tool model. */
-export function estimateErasePrice(options: {
-  modelId: string;
-  options?: Record<string, string>;
-  language?: LangCode;
-}): ModelPriceEstimate | null {
-  const { modelId, options: eraseOptions, language = "zh" } = options;
+export function estimateErasePrice(
+  options: ErasePriceEstimateInput,
+): ModelPriceEstimate | null {
+  const {
+    modelId,
+    options: eraseOptions,
+    language = "zh",
+    count,
+  } = options;
+  const effectiveCount = clampEstimateCount(count);
   const pack = getSdkPackByModelId(modelId);
   const pricing = pack?.models[0]?.pricing as PricingMetadataLike | undefined;
   const { hasCalculator, hasFixed } = readPricingFixedOrCalc(pricing);
   if (!pricing || (!hasCalculator && !hasFixed)) return null;
 
   try {
-    const rawEstimate = hasCalculator
+    const singleRawEstimate = hasCalculator
       ? pricing.calculator!({ ...(eraseOptions ?? {}) })
       : pricing.fixed!;
-    return formatPricingEstimate(rawEstimate, pricing, language);
+    return formatPricingEstimate(
+      singleRawEstimate * effectiveCount,
+      pricing,
+      language,
+      resolveMultiCountFormatOptions(pricing, effectiveCount),
+    );
   } catch {
     return null;
   }

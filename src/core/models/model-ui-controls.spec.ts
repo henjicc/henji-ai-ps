@@ -24,11 +24,11 @@ describe("model UI controls", () => {
       resolution: "1K",
       midjourneyStylize: 100,
       midjourneySpeed: "relax",
-      midjourneyRepeat: 1,
     });
+    expect(values.midjourneyRepeat).toBeUndefined();
   });
 
-  it("resets incompatible resolution and repeat selections", () => {
+  it("resets incompatible resolution selection and omits legacy repeat control", () => {
     let values = initModelUiControlValues(apimartMidjourney, GENERATE_CONTEXT);
     values = updateModelUiControlValue(
       apimartMidjourney,
@@ -45,29 +45,11 @@ describe("model UI controls", () => {
       GENERATE_CONTEXT,
     );
     expect(values.resolution).toBe("1K");
-
-    values = updateModelUiControlValue(
-      apimartMidjourney,
-      values,
-      "midjourneySpeed",
-      "fast",
-      GENERATE_CONTEXT,
-    );
-    values = updateModelUiControlValue(
-      apimartMidjourney,
-      values,
-      "midjourneyRepeat",
-      4,
-      GENERATE_CONTEXT,
-    );
-    values = updateModelUiControlValue(
-      apimartMidjourney,
-      values,
-      "midjourneySpeed",
-      "relax",
-      GENERATE_CONTEXT,
-    );
-    expect(values.midjourneyRepeat).toBe(1);
+    expect(
+      apimartMidjourney.uiControls?.some(
+        (control) => control.id === "midjourneyRepeat",
+      ),
+    ).toBe(false);
   });
 
   it("shows image weight only when the active mode has image input", () => {
@@ -310,11 +292,11 @@ describe("model UI controls", () => {
     const gptEditAdvanced = getVisibleModelUiControls(
       falGpt,
       "advanced",
-      { gptOutput: "svg", gptBackground: "auto", gptCount: 1 },
+      { gptOutput: "svg", gptBackground: "auto" },
       { isEditMode: true, hasImageInputs: true },
     ).map((c) => c.id);
     expect(gptEditAdvanced).toContain("gptBackground");
-    expect(gptEditAdvanced).toContain("gptCount");
+    expect(gptEditAdvanced).not.toContain("gptCount");
 
     const apimartNb3 = MODELS.find((m) => m.id === "apimart-nano-banana-3")!;
     const nb3ExtControls = getVisibleModelUiControls(

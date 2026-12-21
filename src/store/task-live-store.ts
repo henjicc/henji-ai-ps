@@ -1,9 +1,18 @@
 import { create } from "zustand";
 import type { ComfyLiveTaskState } from "../core/types/comfyui";
 
-interface TaskLiveStoreState {
-  byTaskId: Record<string, ComfyLiveTaskState>;
-  setLiveState: (taskId: string, patch: ComfyLiveTaskState) => void;
+export interface TaskLiveState extends ComfyLiveTaskState {
+  providerId?: string;
+  activeSlots?: number;
+  queuedSlots?: number;
+  completedCount?: number;
+  failedCount?: number;
+  targetCount?: number;
+}
+
+export interface TaskLiveStoreState {
+  byTaskId: Record<string, TaskLiveState>;
+  setLiveState: (taskId: string, patch: Partial<TaskLiveState>) => void;
   clearLiveState: (taskId: string) => void;
 }
 
@@ -18,8 +27,9 @@ function revokePreviewUrlIfBlob(url: string | undefined): void {
 }
 
 /**
- * Non-persisted Zustand store holding live ComfyUI execution state
- * (queue position, active node, step progress, and throttled preview URL).
+ * Non-persisted Zustand store holding live task execution state:
+ * provider concurrency/queue snapshots, batch completion counters, and
+ * ComfyUI execution progress (stage, active node, steps, throttled preview).
  */
 export const useTaskLiveStore = create<TaskLiveStoreState>((set, get) => ({
   byTaskId: {},
@@ -28,18 +38,24 @@ export const useTaskLiveStore = create<TaskLiveStoreState>((set, get) => ({
     const prev = get().byTaskId[taskId];
     if (
       prev?.previewUrl &&
-      patch.previewUrl !== undefined &&
+      "previewUrl" in patch &&
       patch.previewUrl !== prev.previewUrl
     ) {
       revokePreviewUrlIfBlob(prev.previewUrl);
     }
+    const merged: TaskLiveState = {
+      ...prev,
+      ...patch,
+    };
+    for (const key of Object.keys(patch) as Array<keyof TaskLiveState>) {
+      if (patch[key] === undefined) {
+        delete merged[key];
+      }
+    }
     set({
       byTaskId: {
         ...get().byTaskId,
-        [taskId]: {
-          ...prev,
-          ...patch,
-        },
+        [taskId]: merged,
       },
     });
   },

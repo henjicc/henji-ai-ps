@@ -6,7 +6,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { AlertTriangle, Crop, RotateCcw } from "lucide-react";
+import { AlertTriangle, Check, Crop, RotateCcw } from "lucide-react";
 import {
   computeExpansionFromPreset,
   type OutpaintAnchor,
@@ -33,10 +33,10 @@ import {
   PsButton,
   PsModelSelect,
   PsSegmented,
-  PsSpinner,
   PsTextarea,
   PsTooltip,
 } from "../components/ui";
+import { CancelConfirmDialog } from "../components/CancelConfirmDialog";
 import { ModelControlsView } from "../components/ModelControlsView";
 import { ComfyTelemetryStrip } from "../components/ComfyTelemetryStrip";
 
@@ -264,10 +264,41 @@ export function OutpaintToolView({
   );
   const [cropActionBusy, setCropActionBusy] = useState(false);
   const [submitting, setSubmitting] = useState(false);
-  const [cancelling, setCancelling] = useState(false);
+  const [queuedFlash, setQueuedFlash] = useState(false);
+  const [cancelDialogOpen, setCancelDialogOpen] = useState(false);
 
+  const queuedTimerRef = useRef<number | null>(null);
   const stateReqSeqRef = useRef(0);
   const planReqSeqRef = useRef(0);
+
+  useEffect(() => {
+    return () => {
+      if (queuedTimerRef.current !== null) {
+        window.clearTimeout(queuedTimerRef.current);
+      }
+    };
+  }, []);
+
+  const triggerQueuedFlash = useCallback(() => {
+    setQueuedFlash(true);
+    if (queuedTimerRef.current !== null) {
+      window.clearTimeout(queuedTimerRef.current);
+    }
+    queuedTimerRef.current = window.setTimeout(() => {
+      queuedTimerRef.current = null;
+      setQueuedFlash(false);
+    }, 750);
+  }, []);
+
+  const runningOutpaintTaskIds = useMemo(
+    () =>
+      snapshot.tasks
+        .filter(
+          (task) => task.tabType === "outpaint" && task.status === "running",
+        )
+        .map((task) => task.taskId),
+    [snapshot.tasks],
+  );
 
   const applyOutpaintState = useCallback((data: OutpaintStateResult) => {
     setCanvas(data.canvas);
@@ -581,17 +612,8 @@ export function OutpaintToolView({
     snapshot.settings.showPriceEstimate,
   ]);
 
-  const isBusy = submitting || cropActionBusy || cropState.busy;
-  const showRunningSpinner = submitting || (cropState.busy && !cropActionBusy);
-
-  useEffect(() => {
-    if (!showRunningSpinner) {
-      setCancelling(false);
-    }
-  }, [showRunningSpinner]);
-
   const handleSelectPreset = (nextPreset: OutpaintPresetId) => {
-    if (!canvas || isBusy) return;
+    if (!canvas || cropActionBusy) return;
     setPresetId(nextPreset);
     setManualExpansion(
       computeExpansionFromPreset(
@@ -604,7 +626,7 @@ export function OutpaintToolView({
   };
 
   const handleSelectAnchor = (nextAnchor: OutpaintAnchor) => {
-    if (!canvas || isBusy) return;
+    if (!canvas || cropActionBusy) return;
     setAnchor(nextAnchor);
     if (presetId) {
       setManualExpansion(
@@ -631,7 +653,7 @@ export function OutpaintToolView({
   };
 
   const handleStartCrop = async () => {
-    if (!canvas || canvas.isArtboard || isBusy) return;
+    if (!canvas || canvas.isArtboard || cropActionBusy) return;
     setCropActionBusy(true);
     try {
       await rpc("outpaint.startCrop", { documentId: canvas.documentId });
@@ -643,7 +665,7 @@ export function OutpaintToolView({
   };
 
   const handleCancelCrop = async (revertCropHistory: boolean) => {
-    if (cropActionBusy || submitting) return;
+    if (cropActionBusy) return;
     setCropActionBusy(true);
     try {
       await rpc("outpaint.cancelCrop", { revertCropHistory });
@@ -655,7 +677,7 @@ export function OutpaintToolView({
   };
 
   const handleUndoAndRecrop = async () => {
-    if (isBusy) return;
+    if (cropActionBusy) return;
     setCropActionBusy(true);
     try {
       await rpc("outpaint.cancelCrop", { revertCropHistory: true });
@@ -671,7 +693,12 @@ export function OutpaintToolView({
   };
 
   const canSubmit = Boolean(
-    modelId && canvas && hasExpansion && !isWaitingCrop && !isBusy,
+    modelId &&
+      canvas &&
+      hasExpansion &&
+      !isWaitingCrop &&
+      !submitting &&
+      !cropActionBusy,
   );
 
   const handleRun = async () => {
@@ -690,12 +717,14 @@ export function OutpaintToolView({
         ...(!isNativeModel ? { controls } : {}),
         documentId: canvas.documentId,
       };
-      const res = await rpc<OutpaintRunRpcResult>(
-        "outpaint.run",
-        payload,
-        600_000,
-      );
-      if (res?.status === "completed") {
+      const res = await rpc<OutpaintRunRpcResult>("outpaint.run", payload);
+      if (res?.status === "running" && res.taskId) {
+        setPresetId(null);
+        setManualExpansion({ ...ZERO_EXPANSION });
+        setPlanPreview(null);
+        triggerQueuedFlash();
+        void refreshState();
+      } else if (res?.status === "completed") {
         setPresetId(null);
         setManualExpansion({ ...ZERO_EXPANSION });
         setPlanPreview(null);
@@ -708,17 +737,6 @@ export function OutpaintToolView({
       showToast(e instanceof Error ? e.message : String(e), "error");
     } finally {
       setSubmitting(false);
-    }
-  };
-
-  const handleCancelRun = async () => {
-    if (cancelling) return;
-    setCancelling(true);
-    try {
-      await rpc("outpaint.cancel");
-    } catch (e) {
-      showToast(e instanceof Error ? e.message : String(e), "error");
-      setCancelling(false);
     }
   };
 
@@ -804,7 +822,7 @@ export function OutpaintToolView({
             <PsModelSelect
               value={modelId}
               models={models}
-              disabled={isBusy || models.length === 0}
+              disabled={models.length === 0}
               onChange={setModelId}
             />
             {models.length === 0 && (
@@ -820,7 +838,7 @@ export function OutpaintToolView({
                   variant="secondary"
                   size="sm"
                   className="ps-outpaint-crop-btn"
-                  disabled={isBusy}
+                  disabled={cropActionBusy}
                   onClick={() => void handleUndoAndRecrop()}
                 >
                   <RotateCcw size={11} aria-hidden="true" />
@@ -839,7 +857,7 @@ export function OutpaintToolView({
                     size="sm"
                     className="ps-outpaint-crop-btn"
                     disabled={
-                      isBusy ||
+                      cropActionBusy ||
                       isWaitingCrop ||
                       !canvas ||
                       cropBtnArtboardDisabled
@@ -867,7 +885,7 @@ export function OutpaintToolView({
                   variant="quiet"
                   className="ps-outpaint-summary-btn"
                   tooltip={t("outpaint_btn_undo_redrag")}
-                  disabled={isBusy}
+                  disabled={cropActionBusy}
                   onClick={() => void handleUndoAndRecrop()}
                 >
                   <RotateCcw size={12} aria-hidden="true" />
@@ -888,7 +906,7 @@ export function OutpaintToolView({
                     variant="secondary"
                     size="sm"
                     className="ps-outpaint-crop-btn"
-                    disabled={cropActionBusy || submitting}
+                    disabled={cropActionBusy}
                     onClick={() =>
                       void handleCancelCrop(Boolean(cropState.cropError))
                     }
@@ -911,7 +929,7 @@ export function OutpaintToolView({
                       <button
                         key={item.id}
                         type="button"
-                        disabled={!canvas || isBusy}
+                        disabled={!canvas || cropActionBusy}
                         aria-pressed={selected}
                         className={`ps-outpaint-preset-btn${selected ? " selected" : ""}`}
                         onClick={(e) => {
@@ -937,7 +955,7 @@ export function OutpaintToolView({
                         <button
                           key={cell.id}
                           type="button"
-                          disabled={!canvas || isBusy}
+                          disabled={!canvas || cropActionBusy}
                           aria-label={t(cell.labelKey)}
                           aria-pressed={selected}
                           className={`ps-outpaint-anchor-cell${selected ? " selected" : ""}`}
@@ -957,7 +975,7 @@ export function OutpaintToolView({
                         label={t(side.labelKey)}
                         ariaLabel={t(side.ariaKey)}
                         value={manualExpansion[side.key]}
-                        disabled={!canvas || isBusy}
+                        disabled={!canvas || cropActionBusy}
                         onCommit={(val) => handleEditSide(side.key, val)}
                       />
                     ))}
@@ -999,7 +1017,7 @@ export function OutpaintToolView({
               <PsSegmented
                 value={executionMode}
                 options={modeOptions}
-                disabled={isBusy}
+                disabled={cropActionBusy}
                 onChange={(v) => setExecutionMode(v as OutpaintMode)}
               />
             </div>
@@ -1041,12 +1059,23 @@ export function OutpaintToolView({
           size="lg"
           fullWidth
           disabled={!canSubmit}
+          tooltip={
+            runningOutpaintTaskIds.length > 0
+              ? t("tooltip_btn_right_click_cancel")
+              : undefined
+          }
           onClick={() => void handleRun()}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            if (runningOutpaintTaskIds.length > 0) {
+              setCancelDialogOpen(true);
+            }
+          }}
         >
-          {showRunningSpinner ? (
+          {queuedFlash ? (
             <>
-              <PsSpinner size={13} strokeWidth={1.6} />
-              <span>{t("outpaint_btn_running")}</span>
+              <Check size={14} />
+              {t("btn_task_queued")}
             </>
           ) : (
             <>
@@ -1057,18 +1086,13 @@ export function OutpaintToolView({
             </>
           )}
         </PsButton>
-        {showRunningSpinner && (
-          <PsButton
-            variant="secondary"
-            size="md"
-            fullWidth
-            disabled={cancelling}
-            onClick={() => void handleCancelRun()}
-          >
-            {t("btn_cancel")}
-          </PsButton>
-        )}
       </div>
+
+      <CancelConfirmDialog
+        open={cancelDialogOpen}
+        taskIds={runningOutpaintTaskIds}
+        onClose={() => setCancelDialogOpen(false)}
+      />
     </div>
   );
 }

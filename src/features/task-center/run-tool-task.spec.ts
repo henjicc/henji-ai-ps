@@ -33,12 +33,15 @@ vi.mock("../../infrastructure/ai-sdk/generation-client", () => ({
 }));
 vi.mock("../../i18n", () => ({ t: (key: string) => key }));
 import { useTaskStore } from "../../store/task-store";
+import { useTaskLiveStore } from "../../store/task-live-store";
+import { ProviderConcurrencyScheduler } from "../../core/scheduler/provider-concurrency";
 import { runToolTask, markToolResultPlaced } from "./run-tool-task";
 
 beforeEach(() => {
   vi.useFakeTimers();
   hostMocks.app.activeDocument = hostMocks.docA;
   useTaskStore.setState({ tasks: {}, sessions: {} });
+  useTaskLiveStore.setState({ byTaskId: {} });
 });
 afterEach(() => vi.useRealTimers());
 
@@ -144,5 +147,90 @@ describe("tool result ownership", () => {
         }),
       }),
     ).rejects.toThrow(/does not match task document/i);
+  });
+
+  it("schedules tool tasks via providerConcurrencyScheduler, exposes live queued/active state, and triggers onReadyToDetach", async () => {
+    const scheduler = new ProviderConcurrencyScheduler();
+    scheduler.setProviderLimit("fal", 1);
+
+    let releaseFirst!: () => void;
+    const firstReady = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    const detachedIds: string[] = [];
+
+    const firstTask = runToolTask({
+      kind: "upscale",
+      modelId: "fal-ai-topaz-image-upscale",
+      providerId: "fal",
+      prompt: "Topaz 1",
+      concurrencyScheduler: scheduler,
+      onReadyToDetach: (id) => detachedIds.push(id),
+      generate: async (ctx) => {
+        ctx.onCaptured({
+          kind: "upscale",
+          name: "Topaz 1",
+          source: { documentId: 1, name: "SourceA.psd", width: 100, height: 100 },
+          destination: "new-document",
+        });
+        await firstReady;
+        return { url: "https://image.test/up-1.png" };
+      },
+      result: (value) => ({
+        urls: [value.url],
+        metadata: {
+          kind: "upscale",
+          name: "Topaz 1",
+          source: { documentId: 1, name: "SourceA.psd", width: 100, height: 100 },
+          destination: "new-document",
+        },
+      }),
+    });
+
+    const secondTask = runToolTask({
+      kind: "upscale",
+      modelId: "fal-ai-topaz-image-upscale",
+      providerId: "fal",
+      prompt: "Topaz 2",
+      concurrencyScheduler: scheduler,
+      onReadyToDetach: (id) => detachedIds.push(id),
+      generate: async () => ({ url: "https://image.test/up-2.png" }),
+      result: (value) => ({
+        urls: [value.url],
+        metadata: {
+          kind: "upscale",
+          name: "Topaz 2",
+          source: { documentId: 1, name: "SourceA.psd", width: 100, height: 100 },
+          destination: "new-document",
+        },
+      }),
+    });
+
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const taskIds = Object.keys(useTaskStore.getState().tasks);
+    expect(taskIds).toHaveLength(2);
+    expect(detachedIds).toHaveLength(2);
+    expect(new Set(detachedIds)).toEqual(new Set(taskIds));
+    expect(useTaskLiveStore.getState().byTaskId[taskIds[0]]).toMatchObject({
+      providerId: "fal",
+      activeSlots: 1,
+      queuedSlots: 0,
+      phase: "executing",
+    });
+    expect(useTaskLiveStore.getState().byTaskId[taskIds[1]]).toMatchObject({
+      providerId: "fal",
+      activeSlots: 0,
+      queuedSlots: 1,
+      queuePosition: 1,
+      phase: "queued",
+    });
+
+    releaseFirst();
+    const [out1, out2] = await Promise.all([firstTask, secondTask]);
+    expect(out1.url).toBe("https://image.test/up-1.png");
+    expect(out2.url).toBe("https://image.test/up-2.png");
+    expect(vi.getTimerCount()).toBe(0);
   });
 });

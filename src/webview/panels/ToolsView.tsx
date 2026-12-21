@@ -1,17 +1,29 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
-import { Save, Trash2 } from "lucide-react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import { create } from "zustand";
+import { Check, Save, Trash2 } from "lucide-react";
 import type { SaveTarget, ToolParamDef } from "../../core/types/tool";
 import type { UpscaleDestination } from "../../photoshop/commands/upscale-result";
 import type {
   ArtboardContextResult,
   CreateControls,
+  EraseConfirmRpcResult,
   HostSnapshot,
+  LayerDecompRunRpcResult,
   ResolvedModelPriceEstimate,
   SerializedUpscaleParam,
+  UpscaleRunRpcResult,
 } from "../../webview-bridge/protocol";
 import { rpc, showToast, useHostBridge } from "../../webview-bridge/client";
 import { debounce } from "../../shared/utils";
 import { t } from "../../i18n";
+import { CancelConfirmDialog } from "../components/CancelConfirmDialog";
 import { PromptEditor } from "../components/prompt-editor/PromptEditor";
 import type {
   PromptReferenceItem,
@@ -35,6 +47,16 @@ const SIZE_SLIDER_MAX = MAX_ADJUST * 2;
 const EMPTY_PROMPT_REFS: readonly PromptReferenceItem[] = [];
 const EMPTY_REF_IMAGES: readonly ReferenceImageItem[] = [];
 const EMPTY_CONTROLS: CreateControls = {};
+
+/** Shared batch count (1..6) across ImageEraseToolView and its active overlays. */
+const useEraseBatchStore = create<{
+  count: number;
+  setCount: (next: number) => void;
+}>((set) => ({
+  count: 1,
+  setCount: (next) =>
+    set({ count: Math.max(1, Math.min(6, Math.round(next))) }),
+}));
 
 function normalizeOptions(def: ToolParamDef) {
   return (def.options || []).map((o) =>
@@ -71,11 +93,38 @@ function ToolPanelShell({
  * Erase Drawing & Selection-Adjustment Full-Page Takeovers
  * ========================================================================== */
 export function EraseDrawingOverlay({ busy }: { busy: boolean }) {
-  const handle = async (method: string) => {
+  const snapshot = useHostBridge((s) => s.snapshot);
+  const count = useEraseBatchStore((s) => s.count);
+  const setCount = useEraseBatchStore((s) => s.setCount);
+  const [submitting, setSubmitting] = useState(false);
+  const [cancelDialogOpen, setCancelDialogOpen] = useState(false);
+
+  const runningEraseTaskIds = useMemo(
+    () =>
+      (snapshot?.tasks ?? [])
+        .filter((task) => task.tabType === "erase" && task.status === "running")
+        .map((task) => task.taskId),
+    [snapshot?.tasks],
+  );
+
+  const handleCancel = async () => {
+    if (busy || submitting) return;
     try {
-      await rpc(method);
+      await rpc("erase.cancelDrawing");
     } catch (e) {
       showToast(e instanceof Error ? e.message : String(e), "error");
+    }
+  };
+
+  const handleConfirm = async () => {
+    if (busy || submitting) return;
+    setSubmitting(true);
+    try {
+      await rpc<EraseConfirmRpcResult>("erase.confirmDrawing", { count });
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : String(e), "error");
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -89,6 +138,16 @@ export function EraseDrawingOverlay({ busy }: { busy: boolean }) {
           <p className="ps-hint" style={{ fontSize: "12px" }}>
             {t("erase_drawing_hint")}
           </p>
+
+          <PsSliderField
+            label={t("label_batch_count")}
+            min={1}
+            max={6}
+            step={1}
+            value={count}
+            defaultValue={1}
+            onChange={setCount}
+          />
         </div>
       </div>
       <div className="ps-footer">
@@ -97,8 +156,8 @@ export function EraseDrawingOverlay({ busy }: { busy: boolean }) {
             variant="secondary"
             size="lg"
             fullWidth
-            disabled={busy}
-            onClick={() => void handle("erase.cancelDrawing")}
+            disabled={busy || submitting}
+            onClick={() => void handleCancel()}
           >
             {t("btn_erase_cancel")}
           </PsButton>
@@ -106,20 +165,51 @@ export function EraseDrawingOverlay({ busy }: { busy: boolean }) {
             variant="primary"
             size="lg"
             fullWidth
-            disabled={busy}
-            onClick={() => void handle("erase.confirmDrawing")}
+            disabled={busy || submitting}
+            tooltip={
+              runningEraseTaskIds.length > 0
+                ? t("tooltip_btn_right_click_cancel")
+                : undefined
+            }
+            onClick={() => void handleConfirm()}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              if (runningEraseTaskIds.length > 0) {
+                setCancelDialogOpen(true);
+              }
+            }}
           >
-            {busy ? t("btn_erase_confirming") : t("btn_erase_confirm")}
+            {busy || submitting
+              ? t("btn_erase_confirming")
+              : t("btn_erase_confirm")}
           </PsButton>
         </div>
       </div>
+      <CancelConfirmDialog
+        open={cancelDialogOpen}
+        taskIds={runningEraseTaskIds}
+        onClose={() => setCancelDialogOpen(false)}
+      />
     </div>
   );
 }
 
 export function EraseSelectionAdjustOverlay({ busy }: { busy: boolean }) {
+  const snapshot = useHostBridge((s) => s.snapshot);
+  const count = useEraseBatchStore((s) => s.count);
+  const setCount = useEraseBatchStore((s) => s.setCount);
   const [size, setSize] = useState(0);
   const [smooth, setSmooth] = useState(0);
+  const [submitting, setSubmitting] = useState(false);
+  const [cancelDialogOpen, setCancelDialogOpen] = useState(false);
+
+  const runningEraseTaskIds = useMemo(
+    () =>
+      (snapshot?.tasks ?? [])
+        .filter((task) => task.tabType === "erase" && task.status === "running")
+        .map((task) => task.taskId),
+    [snapshot?.tasks],
+  );
 
   const applyDebounced = useMemo(
     () =>
@@ -139,11 +229,26 @@ export function EraseSelectionAdjustOverlay({ busy }: { busy: boolean }) {
     applyDebounced(nextSize, nextSmooth);
   };
 
-  const handle = async (method: string) => {
+  const handleCancel = async () => {
+    if (busy || submitting) return;
     try {
-      await rpc(method);
+      await rpc("erase.cancelSelectionAdjust");
     } catch (e) {
       showToast(e instanceof Error ? e.message : String(e), "error");
+    }
+  };
+
+  const handleConfirm = async () => {
+    if (busy || submitting) return;
+    setSubmitting(true);
+    try {
+      await rpc<EraseConfirmRpcResult>("erase.confirmSelectionAdjust", {
+        count,
+      });
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : String(e), "error");
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -179,6 +284,16 @@ export function EraseSelectionAdjustOverlay({ busy }: { busy: boolean }) {
             defaultValue={0}
             onChange={(v) => update({ smooth: v })}
           />
+
+          <PsSliderField
+            label={t("label_batch_count")}
+            min={1}
+            max={6}
+            step={1}
+            value={count}
+            defaultValue={1}
+            onChange={setCount}
+          />
         </div>
       </div>
       <div className="ps-footer">
@@ -187,8 +302,8 @@ export function EraseSelectionAdjustOverlay({ busy }: { busy: boolean }) {
             variant="secondary"
             size="lg"
             fullWidth
-            disabled={busy}
-            onClick={() => void handle("erase.cancelSelectionAdjust")}
+            disabled={busy || submitting}
+            onClick={() => void handleCancel()}
           >
             {t("btn_erase_cancel")}
           </PsButton>
@@ -196,13 +311,31 @@ export function EraseSelectionAdjustOverlay({ busy }: { busy: boolean }) {
             variant="primary"
             size="lg"
             fullWidth
-            disabled={busy}
-            onClick={() => void handle("erase.confirmSelectionAdjust")}
+            disabled={busy || submitting}
+            tooltip={
+              runningEraseTaskIds.length > 0
+                ? t("tooltip_btn_right_click_cancel")
+                : undefined
+            }
+            onClick={() => void handleConfirm()}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              if (runningEraseTaskIds.length > 0) {
+                setCancelDialogOpen(true);
+              }
+            }}
           >
-            {busy ? t("btn_erase_confirming") : t("btn_erase_confirm")}
+            {busy || submitting
+              ? t("btn_erase_confirming")
+              : t("btn_erase_confirm")}
           </PsButton>
         </div>
       </div>
+      <CancelConfirmDialog
+        open={cancelDialogOpen}
+        taskIds={runningEraseTaskIds}
+        onClose={() => setCancelDialogOpen(false)}
+      />
     </div>
   );
 }
@@ -226,12 +359,23 @@ function ImageEraseToolView({
       ? saved
       : (models[0]?.id ?? "");
 
+  const count = useEraseBatchStore((s) => s.count);
+  const setCount = useEraseBatchStore((s) => s.setCount);
   const [modelId, setModelId] = useState(fallbackId);
   const [optionValues, setOptionValues] = useState<Record<string, string>>({});
   const [priceEstimate, setPriceEstimate] =
     useState<ResolvedModelPriceEstimate | null>(null);
   const [starting, setStarting] = useState(false);
   const [openingSelection, setOpeningSelection] = useState(false);
+  const [cancelDialogOpen, setCancelDialogOpen] = useState(false);
+
+  const runningEraseTaskIds = useMemo(
+    () =>
+      snapshot.tasks
+        .filter((task) => task.tabType === "erase" && task.status === "running")
+        .map((task) => task.taskId),
+    [snapshot.tasks],
+  );
 
   useEffect(() => {
     if (!models.some((m) => m.id === modelId) && fallbackId) {
@@ -261,6 +405,7 @@ function ImageEraseToolView({
       kind: "erase",
       modelId,
       options: optionValues,
+      count,
     })
       .then((estimate) => {
         if (!cancelled) setPriceEstimate(estimate ?? null);
@@ -275,6 +420,7 @@ function ImageEraseToolView({
   }, [
     modelId,
     optionsKey,
+    count,
     snapshot.settings.language,
     snapshot.settings.showPriceEstimate,
   ]);
@@ -297,81 +443,115 @@ function ImageEraseToolView({
   };
 
   return (
-    <ToolPanelShell
-      toolSelector={toolSelector}
-      miniDock={miniDock}
-      footer={
-        <>
-          <PsButton
-            variant="primary"
-            size="lg"
-            fullWidth
-            disabled={starting || !modelId}
-            onClick={() => void runMode("draw")}
-          >
-            <span>{t("btn_start_draw_mask")}</span>
-            {priceEstimate && (
-              <span className="ps-btn-price-pill">{priceEstimate.text}</span>
-            )}
-          </PsButton>
-          <PsButton
-            variant="secondary"
-            size="md"
-            fullWidth
-            disabled={openingSelection || !modelId}
-            onClick={() => void runMode("selection")}
-          >
-            {t("btn_use_existing_selection")}
-          </PsButton>
-        </>
-      }
-    >
-      <div className="ps-field">
-        <span className="ps-label">{t("label_erase_model")}</span>
-        <PsModelSelect
-          value={modelId}
-          models={models}
-          disabled={models.length === 0}
-          onChange={(v) => {
-            setModelId(v);
-            void rpc("erase.setModelId", { modelId: v });
-          }}
-        />
-        {models.length === 0 && (
-          <p className="ps-hint">{t("info_no_available_erase_models")}</p>
-        )}
-      </div>
+    <>
+      <ToolPanelShell
+        toolSelector={toolSelector}
+        miniDock={miniDock}
+        footer={
+          <>
+            <PsButton
+              variant="primary"
+              size="lg"
+              fullWidth
+              disabled={starting || !modelId}
+              tooltip={
+                runningEraseTaskIds.length > 0
+                  ? t("tooltip_btn_right_click_cancel")
+                  : undefined
+              }
+              onClick={() => void runMode("draw")}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                if (runningEraseTaskIds.length > 0) {
+                  setCancelDialogOpen(true);
+                }
+              }}
+            >
+              <span>{t("btn_start_draw_mask")}</span>
+              {priceEstimate && (
+                <span className="ps-btn-price-pill">{priceEstimate.text}</span>
+              )}
+            </PsButton>
+            <PsButton
+              variant="secondary"
+              size="md"
+              fullWidth
+              disabled={openingSelection || !modelId}
+              onClick={() => void runMode("selection")}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                if (runningEraseTaskIds.length > 0) {
+                  setCancelDialogOpen(true);
+                }
+              }}
+            >
+              {t("btn_use_existing_selection")}
+            </PsButton>
+          </>
+        }
+      >
+        <div className="ps-field">
+          <span className="ps-label">{t("label_erase_model")}</span>
+          <PsModelSelect
+            value={modelId}
+            models={models}
+            disabled={models.length === 0}
+            onChange={(v) => {
+              setModelId(v);
+              void rpc("erase.setModelId", { modelId: v });
+            }}
+          />
+          {models.length === 0 && (
+            <p className="ps-hint">{t("info_no_available_erase_models")}</p>
+          )}
+        </div>
 
-      {model?.options.map((opt) => {
-        const mappedOptions = opt.choices.map((c) => ({
-          value: c.value,
-          label: t(c.labelKey),
-        }));
-        const useSegmented = shouldUseSegmentedControl(mappedOptions);
-        return (
-          <div className="ps-field" key={opt.id}>
-            <span className="ps-label">{t(opt.labelKey)}</span>
-            {useSegmented ? (
-              <PsSegmented
-                value={optionValues[opt.id] ?? opt.default}
-                options={mappedOptions}
-                onChange={(v) =>
-                  setOptionValues((prev) => ({ ...prev, [opt.id]: v }))
-                }
-              />
-            ) : (
-              <PsSelect
-                value={optionValues[opt.id] ?? opt.default}
-                options={mappedOptions}
-                onChange={(v) =>
-                  setOptionValues((prev) => ({ ...prev, [opt.id]: v }))
-                }
-              />
-            )}
-          </div>
-        );
-      })}
-    </ToolPanelShell>
+        {model?.options.map((opt) => {
+          const mappedOptions = opt.choices.map((c) => ({
+            value: c.value,
+            label: t(c.labelKey),
+          }));
+          const useSegmented = shouldUseSegmentedControl(mappedOptions);
+          return (
+            <div className="ps-field" key={opt.id}>
+              <span className="ps-label">{t(opt.labelKey)}</span>
+              {useSegmented ? (
+                <PsSegmented
+                  value={optionValues[opt.id] ?? opt.default}
+                  options={mappedOptions}
+                  onChange={(v) =>
+                    setOptionValues((prev) => ({ ...prev, [opt.id]: v }))
+                  }
+                />
+              ) : (
+                <PsSelect
+                  value={optionValues[opt.id] ?? opt.default}
+                  options={mappedOptions}
+                  onChange={(v) =>
+                    setOptionValues((prev) => ({ ...prev, [opt.id]: v }))
+                  }
+                />
+              )}
+            </div>
+          );
+        })}
+
+        <PsSliderField
+          label={t("label_batch_count")}
+          min={1}
+          max={6}
+          step={1}
+          value={count}
+          defaultValue={1}
+          onChange={setCount}
+        />
+      </ToolPanelShell>
+      <CancelConfirmDialog
+        open={cancelDialogOpen}
+        taskIds={runningEraseTaskIds}
+        onClose={() => setCancelDialogOpen(false)}
+      />
+    </>
   );
 }
 
@@ -384,7 +564,6 @@ function ImageUpscaleToolView({
   toolSelector: ReactNode;
   miniDock?: ReactNode;
 }) {
-  const stage = useHostBridge((s) => s.upscaleStage);
   const models = snapshot.upscaleModels;
   const [modelId, setModelId] = useState("");
   const [destination, setDestination] =
@@ -398,6 +577,40 @@ function ImageUpscaleToolView({
   const [priceEstimate, setPriceEstimate] =
     useState<ResolvedModelPriceEstimate | null>(null);
   const [message, setMessage] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const [reusing, setReusing] = useState(false);
+  const [queuedFlash, setQueuedFlash] = useState(false);
+  const [cancelDialogOpen, setCancelDialogOpen] = useState(false);
+  const queuedTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (queuedTimerRef.current !== null) {
+        window.clearTimeout(queuedTimerRef.current);
+      }
+    };
+  }, []);
+
+  const triggerQueuedFlash = useCallback(() => {
+    setQueuedFlash(true);
+    if (queuedTimerRef.current !== null) {
+      window.clearTimeout(queuedTimerRef.current);
+    }
+    queuedTimerRef.current = window.setTimeout(() => {
+      queuedTimerRef.current = null;
+      setQueuedFlash(false);
+    }, 750);
+  }, []);
+
+  const runningUpscaleTaskIds = useMemo(
+    () =>
+      snapshot.tasks
+        .filter(
+          (task) => task.tabType === "upscale" && task.status === "running",
+        )
+        .map((task) => task.taskId),
+    [snapshot.tasks],
+  );
 
   useEffect(() => {
     void rpc<{
@@ -448,7 +661,6 @@ function ImageUpscaleToolView({
   ]);
 
   const handleModelChange = async (id: string) => {
-    if (stage) return;
     setModelId(id);
     const next = await rpc<{
       modelId: string;
@@ -460,7 +672,6 @@ function ImageUpscaleToolView({
   };
 
   const patchParam = (id: string, value: string | number | boolean) => {
-    if (stage) return;
     const nextParams = { ...params, [id]: value };
     setParams(nextParams);
     void rpc<SerializedUpscaleParam[]>("upscale.resolveParams", {
@@ -472,166 +683,192 @@ function ImageUpscaleToolView({
   };
 
   const run = async (reuse: boolean) => {
+    if (!modelId) return;
+    if (reuse ? reusing : submitting) return;
     setMessage("");
-    const res = await rpc<{ message: string }>(
-      "upscale.run",
-      { modelId, params, destination, reuse },
-      600_000,
-    );
-    if (res?.message) setMessage(res.message);
+    if (reuse) setReusing(true);
+    else setSubmitting(true);
+    try {
+      const res = await rpc<UpscaleRunRpcResult>("upscale.run", {
+        modelId,
+        params,
+        destination,
+        reuse,
+      });
+      if (res?.message) {
+        setMessage(res.message);
+      } else if (!reuse && res?.taskId) {
+        triggerQueuedFlash();
+      }
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : String(e), "error");
+    } finally {
+      if (reuse) setReusing(false);
+      else setSubmitting(false);
+    }
   };
 
   return (
-    <ToolPanelShell
-      toolSelector={toolSelector}
-      miniDock={miniDock}
-      footer={
-        <>
-          <PsButton
-            variant="primary"
-            size="lg"
-            fullWidth
-            disabled={Boolean(stage) || !modelId}
-            onClick={() => void run(false)}
-          >
-            {stage ? (
-              t(`upscale_${stage}`)
-            ) : (
-              <>
-                <span>{t("tool_upscale")}</span>
-                {priceEstimate && (
-                  <span className="ps-btn-price-pill">{priceEstimate.text}</span>
-                )}
-              </>
-            )}
-          </PsButton>
-          {stage && (
+    <>
+      <ToolPanelShell
+        toolSelector={toolSelector}
+        miniDock={miniDock}
+        footer={
+          <>
             <PsButton
-              variant="secondary"
-              size="md"
+              variant="primary"
+              size="lg"
               fullWidth
-              onClick={() => void rpc("upscale.cancel")}
+              disabled={submitting || !modelId}
+              tooltip={
+                runningUpscaleTaskIds.length > 0
+                  ? t("tooltip_btn_right_click_cancel")
+                  : undefined
+              }
+              onClick={() => void run(false)}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                if (runningUpscaleTaskIds.length > 0) {
+                  setCancelDialogOpen(true);
+                }
+              }}
             >
-              {t("btn_cancel")}
-            </PsButton>
-          )}
-          {!stage && snapshot.upscaleLastResult && (
-            <PsButton
-              variant="secondary"
-              size="md"
-              fullWidth
-              onClick={() => void run(true)}
-            >
-              {t("upscale_reuse")} · {snapshot.upscaleLastResult.sourceName}
-            </PsButton>
-          )}
-        </>
-      }
-    >
-      <div className="ps-field">
-        <span className="ps-label">{t("label_model")}</span>
-        <PsModelSelect
-          value={modelId}
-          models={models}
-          disabled={Boolean(stage) || models.length === 0}
-          onChange={(id) => void handleModelChange(id)}
-        />
-        {models.length === 0 && (
-          <p className="ps-hint">{t("info_no_available_models")}</p>
-        )}
-      </div>
-
-      {visibleParams.map((param) => {
-        if (param.type === "switch") {
-          return (
-            <PsCheckbox
-              key={param.id}
-              checked={params[param.id] === true}
-              onChange={(v) => patchParam(param.id, v)}
-            >
-              {param.label}
-            </PsCheckbox>
-          );
-        }
-        if (param.type === "number") {
-          return (
-            <PsSliderField
-              key={param.id}
-              label={param.label}
-              min={param.min ?? 0}
-              max={param.max ?? 100}
-              step={param.step ?? 1}
-              value={Number(params[param.id])}
-              disabled={Boolean(stage)}
-              onChange={(v) => patchParam(param.id, v)}
-            />
-          );
-        }
-        const mappedOptions =
-          param.type === "dropdown" && param.options
-            ? param.options.map((o) => ({
-                value: String(o.value),
-                label: o.label,
-              }))
-            : [];
-        const useSegmented = shouldUseSegmentedControl(mappedOptions);
-        return (
-          <div className="ps-field" key={param.id}>
-            <span className="ps-label">{param.label}</span>
-            {mappedOptions.length > 0 &&
-              (useSegmented ? (
-                <PsSegmented
-                  value={String(params[param.id])}
-                  options={mappedOptions}
-                  disabled={Boolean(stage)}
-                  onChange={(v) =>
-                    patchParam(
-                      param.id,
-                      param.isNumericDropdown ? Number(v) : v,
-                    )
-                  }
-                />
+              {queuedFlash ? (
+                <>
+                  <Check size={14} />
+                  {t("btn_task_queued")}
+                </>
               ) : (
-                <PsSelect
-                  value={String(params[param.id])}
-                  options={mappedOptions}
-                  disabled={Boolean(stage)}
-                  onChange={(v) =>
-                    patchParam(
-                      param.id,
-                      param.isNumericDropdown ? Number(v) : v,
-                    )
-                  }
-                />
-              ))}
-          </div>
-        );
-      })}
-
-      <div className="ps-field">
-        <span className="ps-label">{t("upscale_destination")}</span>
-        <PsSelect
-          value={destination}
-          options={[
-            { value: "new-document", label: t("upscale_new_document") },
-            { value: "fit-original", label: t("upscale_fit_original") },
-            { value: "new-artboard", label: t("upscale_new_artboard") },
-          ]}
-          disabled={Boolean(stage)}
-          onChange={(v) => {
-            const next = v as UpscaleDestination;
-            setDestination(next);
-            void rpc("upscale.setDestination", { destination: next });
-          }}
-        />
-      </div>
-
-      {message && (
-        <div className="ps-feedback" role="status">
-          {message}
+                <>
+                  <span>{t("tool_upscale")}</span>
+                  {priceEstimate && (
+                    <span className="ps-btn-price-pill">
+                      {priceEstimate.text}
+                    </span>
+                  )}
+                </>
+              )}
+            </PsButton>
+            {snapshot.upscaleLastResult && (
+              <PsButton
+                variant="secondary"
+                size="md"
+                fullWidth
+                disabled={reusing}
+                onClick={() => void run(true)}
+              >
+                {t("upscale_reuse")} · {snapshot.upscaleLastResult.sourceName}
+              </PsButton>
+            )}
+          </>
+        }
+      >
+        <div className="ps-field">
+          <span className="ps-label">{t("label_model")}</span>
+          <PsModelSelect
+            value={modelId}
+            models={models}
+            disabled={models.length === 0}
+            onChange={(id) => void handleModelChange(id)}
+          />
+          {models.length === 0 && (
+            <p className="ps-hint">{t("info_no_available_models")}</p>
+          )}
         </div>
-      )}
-    </ToolPanelShell>
+
+        {visibleParams.map((param) => {
+          if (param.type === "switch") {
+            return (
+              <PsCheckbox
+                key={param.id}
+                checked={params[param.id] === true}
+                onChange={(v) => patchParam(param.id, v)}
+              >
+                {param.label}
+              </PsCheckbox>
+            );
+          }
+          if (param.type === "number") {
+            return (
+              <PsSliderField
+                key={param.id}
+                label={param.label}
+                min={param.min ?? 0}
+                max={param.max ?? 100}
+                step={param.step ?? 1}
+                value={Number(params[param.id])}
+                onChange={(v) => patchParam(param.id, v)}
+              />
+            );
+          }
+          const mappedOptions =
+            param.type === "dropdown" && param.options
+              ? param.options.map((o) => ({
+                  value: String(o.value),
+                  label: o.label,
+                }))
+              : [];
+          const useSegmented = shouldUseSegmentedControl(mappedOptions);
+          return (
+            <div className="ps-field" key={param.id}>
+              <span className="ps-label">{param.label}</span>
+              {mappedOptions.length > 0 &&
+                (useSegmented ? (
+                  <PsSegmented
+                    value={String(params[param.id])}
+                    options={mappedOptions}
+                    onChange={(v) =>
+                      patchParam(
+                        param.id,
+                        param.isNumericDropdown ? Number(v) : v,
+                      )
+                    }
+                  />
+                ) : (
+                  <PsSelect
+                    value={String(params[param.id])}
+                    options={mappedOptions}
+                    onChange={(v) =>
+                      patchParam(
+                        param.id,
+                        param.isNumericDropdown ? Number(v) : v,
+                      )
+                    }
+                  />
+                ))}
+            </div>
+          );
+        })}
+
+        <div className="ps-field">
+          <span className="ps-label">{t("upscale_destination")}</span>
+          <PsSelect
+            value={destination}
+            options={[
+              { value: "new-document", label: t("upscale_new_document") },
+              { value: "fit-original", label: t("upscale_fit_original") },
+              { value: "new-artboard", label: t("upscale_new_artboard") },
+            ]}
+            onChange={(v) => {
+              const next = v as UpscaleDestination;
+              setDestination(next);
+              void rpc("upscale.setDestination", { destination: next });
+            }}
+          />
+        </div>
+
+        {message && (
+          <div className="ps-feedback" role="status">
+            {message}
+          </div>
+        )}
+      </ToolPanelShell>
+      <CancelConfirmDialog
+        open={cancelDialogOpen}
+        taskIds={runningUpscaleTaskIds}
+        onClose={() => setCancelDialogOpen(false)}
+      />
+    </>
   );
 }
 
@@ -646,7 +883,6 @@ function LayerDecompositionToolView({
   onRequirePromptOptSetup?: () => void;
   miniDock?: ReactNode;
 }) {
-  const stage = useHostBridge((s) => s.layerStage);
   const models = snapshot.layerModels;
   const [modelId, setModelId] = useState("");
   const [size, setSize] = useState("auto");
@@ -656,6 +892,41 @@ function LayerDecompositionToolView({
     useState<ResolvedModelPriceEstimate | null>(null);
   const [hasRetry, setHasRetry] = useState(false);
   const [message, setMessage] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const [retrying, setRetrying] = useState(false);
+  const [queuedFlash, setQueuedFlash] = useState(false);
+  const [cancelDialogOpen, setCancelDialogOpen] = useState(false);
+  const queuedTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (queuedTimerRef.current !== null) {
+        window.clearTimeout(queuedTimerRef.current);
+      }
+    };
+  }, []);
+
+  const triggerQueuedFlash = useCallback(() => {
+    setQueuedFlash(true);
+    if (queuedTimerRef.current !== null) {
+      window.clearTimeout(queuedTimerRef.current);
+    }
+    queuedTimerRef.current = window.setTimeout(() => {
+      queuedTimerRef.current = null;
+      setQueuedFlash(false);
+    }, 750);
+  }, []);
+
+  const runningLayerTaskIds = useMemo(
+    () =>
+      snapshot.tasks
+        .filter(
+          (task) =>
+            task.tabType === "layer-decomposition" && task.status === "running",
+        )
+        .map((task) => task.taskId),
+    [snapshot.tasks],
+  );
 
   const modelIdsKey = models.map((m) => m.id).join(",");
 
@@ -724,15 +995,30 @@ function LayerDecompositionToolView({
   });
 
   const run = async (retry: boolean) => {
+    if (!modelId) return;
+    if (retry ? retrying : submitting) return;
     setMessage("");
-    const res = await rpc<{ message: string; hasRetry: boolean }>(
-      "layerDecomp.run",
-      { modelId, size, prompt, retry },
-      600_000,
-    );
-    if (res) {
-      setMessage(res.message);
-      setHasRetry(res.hasRetry);
+    if (retry) setRetrying(true);
+    else setSubmitting(true);
+    try {
+      const res = await rpc<LayerDecompRunRpcResult>("layerDecomp.run", {
+        modelId,
+        size,
+        prompt,
+        retry,
+      });
+      if (res) {
+        if (res.message) setMessage(res.message);
+        if (typeof res.hasRetry === "boolean") setHasRetry(res.hasRetry);
+        if (!retry && res.taskId && !res.message) {
+          triggerQueuedFlash();
+        }
+      }
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : String(e), "error");
+    } finally {
+      if (retry) setRetrying(false);
+      else setSubmitting(false);
     }
   };
 
@@ -749,112 +1035,125 @@ function LayerDecompositionToolView({
   );
 
   return (
-    <ToolPanelShell
-      toolSelector={toolSelector}
-      miniDock={miniDock}
-      footer={
-        <>
-          <PsButton
-            variant="primary"
-            size="lg"
-            fullWidth
-            disabled={Boolean(stage) || !modelId}
-            onClick={() => void run(false)}
-          >
-            {stage ? (
-              t(`layer_decomposition_${stage}`)
-            ) : (
-              <>
-                <span>{t("tool_layer_decomposition")}</span>
-                {priceEstimate && (
-                  <span className="ps-btn-price-pill">{priceEstimate.text}</span>
-                )}
-              </>
+    <>
+      <ToolPanelShell
+        toolSelector={toolSelector}
+        miniDock={miniDock}
+        footer={
+          <>
+            <PsButton
+              variant="primary"
+              size="lg"
+              fullWidth
+              disabled={submitting || !modelId}
+              tooltip={
+                runningLayerTaskIds.length > 0
+                  ? t("tooltip_btn_right_click_cancel")
+                  : undefined
+              }
+              onClick={() => void run(false)}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                if (runningLayerTaskIds.length > 0) {
+                  setCancelDialogOpen(true);
+                }
+              }}
+            >
+              {queuedFlash ? (
+                <>
+                  <Check size={14} />
+                  {t("btn_task_queued")}
+                </>
+              ) : (
+                <>
+                  <span>{t("tool_layer_decomposition")}</span>
+                  {priceEstimate && (
+                    <span className="ps-btn-price-pill">
+                      {priceEstimate.text}
+                    </span>
+                  )}
+                </>
+              )}
+            </PsButton>
+            {hasRetry && (
+              <PsButton
+                variant="secondary"
+                size="md"
+                fullWidth
+                disabled={retrying}
+                onClick={() => void run(true)}
+              >
+                {t("layer_decomposition_retry")}
+              </PsButton>
             )}
-          </PsButton>
-          {stage && (
-            <PsButton
-              variant="secondary"
-              size="md"
-              fullWidth
-              onClick={() => void rpc("layerDecomp.cancel")}
-            >
-              {t("btn_cancel")}
-            </PsButton>
+          </>
+        }
+      >
+        <div className="ps-field">
+          <span className="ps-label">{t("label_model")}</span>
+          <PsModelSelect
+            value={modelId}
+            models={models}
+            disabled={models.length === 0}
+            onChange={(id) => {
+              setModelId(id);
+              setSize("auto");
+              void rpc("layerDecomp.selectModel", { modelId: id });
+            }}
+          />
+          {models.length === 0 && (
+            <p className="ps-hint">{t("info_no_available_models")}</p>
           )}
-          {!stage && hasRetry && (
-            <PsButton
-              variant="secondary"
-              size="md"
-              fullWidth
-              onClick={() => void run(true)}
-            >
-              {t("layer_decomposition_retry")}
-            </PsButton>
-          )}
-        </>
-      }
-    >
-      <div className="ps-field">
-        <span className="ps-label">{t("label_model")}</span>
-        <PsModelSelect
-          value={modelId}
-          models={models}
-          disabled={Boolean(stage) || models.length === 0}
-          onChange={(id) => {
-            setModelId(id);
-            setSize("auto");
-            void rpc("layerDecomp.selectModel", { modelId: id });
-          }}
-        />
-        {models.length === 0 && (
-          <p className="ps-hint">{t("info_no_available_models")}</p>
-        )}
-      </div>
-
-      <div className="ps-field">
-        <span className="ps-label">{t("label_resolution")}</span>
-        <PsSegmented
-          value={size}
-          options={resolutionOptions}
-          disabled={Boolean(stage)}
-          onChange={setSize}
-        />
-      </div>
-
-      <div className="ps-field">
-        <span className="ps-label">{t("layer_decomposition_prompt")}</span>
-        <PromptEditor
-          value={prompt}
-          externalSyncKey={promptSyncKey}
-          placeholder={t("placeholder_layer_decomposition_prompt")}
-          references={EMPTY_PROMPT_REFS}
-          onChange={(next, meta) => {
-            setPrompt(next);
-            if (meta?.source === "user") {
-              promptOpt.clearRevert();
-            }
-          }}
-          onSubmit={() => {
-            if (!stage && modelId) void run(false);
-          }}
-          onOptimize={(textWithMentions) =>
-            void promptOpt.handleOptimize(textWithMentions)
-          }
-          optimizing={promptOpt.optimizing}
-          streamPreview={promptOpt.streamPreview}
-          onCancelOptimize={promptOpt.handleCancelOptimize}
-          canRevertOptimize={promptOpt.canRevertOptimize}
-          onRevertOptimize={promptOpt.handleRevertOptimize}
-        />
-      </div>
-
-      {message && (
-        <div className="ps-feedback" role="status">
-          {message}
         </div>
-      )}
-    </ToolPanelShell>
+
+        <div className="ps-field">
+          <span className="ps-label">{t("label_resolution")}</span>
+          <PsSegmented
+            value={size}
+            options={resolutionOptions}
+            onChange={setSize}
+          />
+        </div>
+
+        <div className="ps-field">
+          <span className="ps-label">{t("layer_decomposition_prompt")}</span>
+          <PromptEditor
+            value={prompt}
+            externalSyncKey={promptSyncKey}
+            placeholder={t("placeholder_layer_decomposition_prompt")}
+            references={EMPTY_PROMPT_REFS}
+            onChange={(next, meta) => {
+              setPrompt(next);
+              if (meta?.source === "user") {
+                promptOpt.clearRevert();
+              }
+            }}
+            onSubmit={() => {
+              if (!submitting && modelId) void run(false);
+            }}
+            onOptimize={(textWithMentions) =>
+              void promptOpt.handleOptimize(textWithMentions)
+            }
+            optimizing={promptOpt.optimizing}
+            streamPreview={promptOpt.streamPreview}
+            onCancelOptimize={promptOpt.handleCancelOptimize}
+            canRevertOptimize={promptOpt.canRevertOptimize}
+            onRevertOptimize={promptOpt.handleRevertOptimize}
+          />
+        </div>
+
+        {message && (
+          <div className="ps-feedback" role="status">
+            {message}
+          </div>
+        )}
+      </ToolPanelShell>
+      <CancelConfirmDialog
+        open={cancelDialogOpen}
+        taskIds={runningLayerTaskIds}
+        onClose={() => setCancelDialogOpen(false)}
+      />
+    </>
   );
 }
 

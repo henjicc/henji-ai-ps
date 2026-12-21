@@ -841,9 +841,10 @@ export function PsButton({
   tourTarget,
   className = "",
   onClick,
+  onContextMenu,
   children,
 }: {
-  variant?: "primary" | "secondary" | "quiet" | "ghost";
+  variant?: "primary" | "secondary" | "quiet" | "ghost" | "danger";
   size?: "sm" | "md" | "lg";
   fullWidth?: boolean;
   disabled?: boolean;
@@ -852,6 +853,7 @@ export function PsButton({
   tourTarget?: string;
   className?: string;
   onClick?: () => void;
+  onContextMenu?: (e: ReactMouseEvent<HTMLButtonElement>) => void;
   children: ReactNode;
 }) {
   const classes = [
@@ -875,6 +877,7 @@ export function PsButton({
         blurOnMouseClick(e);
         onClick?.();
       }}
+      onContextMenu={onContextMenu}
     >
       {children}
     </button>

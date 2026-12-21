@@ -120,18 +120,6 @@ export const MIDJOURNEY_UI_CONTROLS: readonly ModelUiControl[] = [
     placement: "advanced",
     defaultValue: false,
   },
-  {
-    id: "midjourneyRepeat",
-    labelKey: "label_mj_repeat",
-    type: "slider",
-    placement: "advanced",
-    defaultValue: 1,
-    min: 1,
-    max: 4,
-    step: 1,
-    disabledWhen: (values) => values.midjourneySpeed === "relax",
-    disabledHintKey: "info_mj_repeat_speed",
-  },
 ];
 
 export function normalizeMidjourneyUiControlValues(
@@ -141,7 +129,6 @@ export function normalizeMidjourneyUiControlValues(
   const values = { ...source };
   if (supportsHd(values.midjourneyVersion)) values.midjourneyQuality = "1";
   else values.resolution = "1K";
-  if (values.midjourneySpeed === "relax") values.midjourneyRepeat = 1;
   return values;
 }
 
@@ -172,9 +159,6 @@ export function createMidjourneyPayloadOptions(
   )
     ? String(options.midjourneySpeed)
     : "relax";
-  const requestedRepeat = Math.round(
-    numberInRange(options.midjourneyRepeat, 1, 1, 4),
-  );
 
   return {
     version,
@@ -192,7 +176,7 @@ export function createMidjourneyPayloadOptions(
     weird: Math.round(numberInRange(options.midjourneyWeird, 0, 0, 3000)),
     raw: options.midjourneyRaw === true,
     tile: options.midjourneyTile === true,
-    repeat: speed === "relax" ? 1 : requestedRepeat,
+    repeat: 1,
     hd: supportsHd(selectedVersion) && options.resolution === "2K",
     ...(hasImages
       ? {

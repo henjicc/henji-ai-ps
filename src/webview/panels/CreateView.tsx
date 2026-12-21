@@ -11,6 +11,7 @@ import type {
   ActiveCanvasPreviewResult,
   CreateControls,
   CreateRunRpcArgs,
+  CreateRunRpcResult,
   HostSnapshot,
   LayerThumbnailListResult,
   MaskMode,
@@ -45,6 +46,7 @@ import {
   type PinnedFirstSlot,
 } from "../components/ReferenceImagesView";
 import { ModelControlsView } from "../components/ModelControlsView";
+import { CancelConfirmDialog } from "../components/CancelConfirmDialog";
 import { ComfyPreflightCard } from "../components/ComfyPreflightCard";
 import { ComfyTelemetryStrip } from "../components/ComfyTelemetryStrip";
 import { PromptEditor } from "../components/prompt-editor/PromptEditor";
@@ -107,8 +109,11 @@ export function CreateView({
     null,
   );
   const [controls, setControls] = useState<CreateControls>({});
+  const [count, setCount] = useState(1);
   const [uiState, setUiState] = useState<ResolvedModelUiState | null>(null);
+  const [submitting, setSubmitting] = useState(false);
   const [queuedFlash, setQueuedFlash] = useState(false);
+  const [cancelDialogOpen, setCancelDialogOpen] = useState(false);
   const [preflightBusy, setPreflightBusy] = useState(false);
   const [preflightBlock, setPreflightBlock] = useState<{
     workflowId: string;
@@ -158,6 +163,10 @@ export function CreateView({
 
   const effectiveIsEditMode = isCanvasAttached;
   const uiStateMatchesModel = Boolean(uiState && uiState.modelId === modelId);
+  const supportsBatchCount = uiStateMatchesModel
+    ? uiState?.supportsBatchCount !== false
+    : true;
+  const effectiveCount = supportsBatchCount ? count : 1;
   const refImagesAllowed = uiStateMatchesModel
     ? Boolean(uiState?.refImagesEnabled)
     : Boolean(
@@ -402,6 +411,7 @@ export function CreateView({
       isEditMode: effectiveIsEditMode,
       hasImageInputs,
       refImageCount: refImages.length + (fullCanvasRefActive ? 1 : 0),
+      count,
     })
       .then((resolved) => {
         if (cancelled || !resolved) return;
@@ -423,6 +433,7 @@ export function CreateView({
   }, [
     modelId,
     controlsKey,
+    count,
     effectiveIsEditMode,
     hasImageInputs,
     refImages.length,
@@ -787,7 +798,7 @@ export function CreateView({
     effectiveDestination !== "new-artboard" &&
     (isCanvasAttached || hasSelection);
 
-  const dispatchCreateRun = useCallback(() => {
+  const triggerQueuedFlash = useCallback(() => {
     setQueuedFlash(true);
     if (queuedTimerRef.current !== null) {
       window.clearTimeout(queuedTimerRef.current);
@@ -796,6 +807,10 @@ export function CreateView({
       queuedTimerRef.current = null;
       setQueuedFlash(false);
     }, 750);
+  }, []);
+
+  const dispatchCreateRun = useCallback(async () => {
+    setSubmitting(true);
     const submitRefsEnabled = Boolean(
       modelEditEnabled && uiState?.refImagesEnabled,
     );
@@ -842,6 +857,7 @@ export function CreateView({
       ...(referenceImageMeta.length > 0 ? { referenceImageMeta } : {}),
       ...(artboardRefs.length > 0 ? { artboardRefs } : {}),
       controls,
+      count: effectiveCount,
       maskMode: showMaskControls ? maskMode : "none",
       feather: showMaskControls ? feather : 0,
       followSelection: effectiveFollowSelection,
@@ -849,9 +865,22 @@ export function CreateView({
       outputDestination: effectiveDestination,
       outputAspectRatio: isExplicitRatio ? outputRatio : undefined,
     };
-    void rpc("create.run", payload);
+    try {
+      const res = await rpc<CreateRunRpcResult | null>("create.run", payload);
+      if (res?.taskId) {
+        triggerQueuedFlash();
+      }
+    } catch (error) {
+      showToast(
+        error instanceof Error ? error.message : String(error),
+        "error",
+      );
+    } finally {
+      setSubmitting(false);
+    }
   }, [
     controls,
+    effectiveCount,
     effectiveDestination,
     effectiveFollowSelection,
     effectiveIsEditMode,
@@ -865,11 +894,12 @@ export function CreateView({
     prompt,
     refImages,
     showMaskControls,
+    triggerQueuedFlash,
     uiState?.refImagesEnabled,
   ]);
 
   const handleGenerate = async () => {
-    if (!modelId || preflightBusy) return;
+    if (!modelId || preflightBusy || submitting) return;
     if (modelId.startsWith("comfyui:")) {
       const workflowId = modelId.slice("comfyui:".length);
       setPreflightBusy(true);
@@ -892,13 +922,13 @@ export function CreateView({
         setPreflightBusy(false);
       }
     }
-    dispatchCreateRun();
+    await dispatchCreateRun();
   };
 
   const handleApplyPreflightOverrides = async (
     overrides: Record<string, string>,
   ) => {
-    if (!preflightBlock || preflightBusy) return;
+    if (!preflightBlock || preflightBusy || submitting) return;
     setPreflightBusy(true);
     try {
       await rpc("comfy.saveModelOverrides", {
@@ -916,7 +946,7 @@ export function CreateView({
         return;
       }
       setPreflightBlock(null);
-      dispatchCreateRun();
+      await dispatchCreateRun();
     } catch (error) {
       showToast(
         error instanceof Error ? error.message : String(error),
@@ -926,6 +956,16 @@ export function CreateView({
       setPreflightBusy(false);
     }
   };
+
+  const runningCreateTaskIds = useMemo(
+    () =>
+      snapshot.tasks
+        .filter(
+          (task) => task.tabType === "create" && task.status === "running",
+        )
+        .map((task) => task.taskId),
+    [snapshot.tasks],
+  );
 
   const hasRunningComfyTask = snapshot.tasks.some(
     (task) => task.status === "running" && task.modelId.startsWith("comfyui:"),
@@ -1211,6 +1251,18 @@ export function CreateView({
             </>
           )}
 
+          {supportsBatchCount && (
+            <PsSliderField
+              label={t("label_batch_count")}
+              min={1}
+              max={6}
+              step={1}
+              value={count}
+              defaultValue={1}
+              onChange={setCount}
+            />
+          )}
+
           {preflightBlock && (
             <ComfyPreflightCard
               result={preflightBlock.result}
@@ -1235,9 +1287,20 @@ export function CreateView({
           variant="primary"
           size="lg"
           fullWidth
-          disabled={!modelId || preflightBusy}
+          disabled={!modelId || preflightBusy || submitting}
+          tooltip={
+            runningCreateTaskIds.length > 0
+              ? t("tooltip_btn_right_click_cancel")
+              : undefined
+          }
           tourTarget={active ? "main-generate-btn" : undefined}
           onClick={() => void handleGenerate()}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            if (runningCreateTaskIds.length > 0) {
+              setCancelDialogOpen(true);
+            }
+          }}
         >
           {queuedFlash ? (
             <>
@@ -1256,6 +1319,12 @@ export function CreateView({
           )}
         </PsButton>
       </div>
+
+      <CancelConfirmDialog
+        open={cancelDialogOpen}
+        taskIds={runningCreateTaskIds}
+        onClose={() => setCancelDialogOpen(false)}
+      />
     </div>
   );
 }

@@ -1082,4 +1082,54 @@ describe("task history persistence", () => {
 
     await clearPersistedTaskHistory();
   });
+
+  it("persists and restores targetCount and failedSubtasks while ignoring missing/invalid legacy values and omitting runtime autoPlacedFirst", async () => {
+    const batchTask = makeTask("batch-persist", {
+      registrationReference: null,
+      targetCount: 6,
+      failedSubtasks: 2,
+      autoPlacedFirst: true,
+    });
+    const legacyTask = makeTask("legacy-no-batch", {
+      registrationReference: null,
+    });
+
+    await persistTaskHistoryImmediately({
+      [batchTask.taskId]: batchTask,
+      [legacyTask.taskId]: legacyTask,
+    });
+
+    const folder = (await dataFolder.getEntry(
+      HISTORY_FOLDER_NAME,
+    )) as MemoryFolder;
+    const indexFile = (await folder.getEntry("history.json")) as MemoryFile;
+    const rawText = String(indexFile.content);
+    expect(rawText).not.toContain("autoPlacedFirst");
+
+    const restored = await loadPersistedTaskHistory();
+    expect(restored["batch-persist"].targetCount).toBe(6);
+    expect(restored["batch-persist"].failedSubtasks).toBe(2);
+    expect(restored["batch-persist"].autoPlacedFirst).toBe(false);
+    expect(restored["legacy-no-batch"].targetCount).toBeUndefined();
+    expect(restored["legacy-no-batch"].failedSubtasks).toBeUndefined();
+
+    // Corrupt batch numeric fields in history.json are safely ignored rather than failing restore.
+    const parsed = JSON.parse(rawText) as {
+      tasks: Array<{ task: Record<string, unknown> }>;
+    };
+    const batchEntry = parsed.tasks.find(
+      (entry) => entry.task.taskId === "batch-persist",
+    );
+    if (batchEntry) {
+      batchEntry.task.targetCount = -3;
+      batchEntry.task.failedSubtasks = "bad";
+    }
+    indexFile.content = JSON.stringify(parsed);
+
+    const sanitized = await loadPersistedTaskHistory();
+    expect(sanitized["batch-persist"].targetCount).toBeUndefined();
+    expect(sanitized["batch-persist"].failedSubtasks).toBeUndefined();
+
+    await clearPersistedTaskHistory();
+  });
 });

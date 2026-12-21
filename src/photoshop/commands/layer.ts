@@ -763,10 +763,34 @@ async function executeImagePlacement(
             name: t("history_place_generated_image"),
           });
 
-          // On Artboard documents, select the owning artboard (matched by `selectionBounds`)
-          // before `placeEvent` when not replacing an existing layer so background completions
-          // never get clipped inside whichever artboard the user clicked while waiting.
-          if (!oldLayerToReplace && selectionBounds) {
+          // Select `oldLayerToReplace` before `placeEvent` so the newly placed layer lands
+          // directly above the replaced layer (preserving exact Z-order and group/artboard
+          // membership even if the user clicked another layer while waiting).
+          if (oldLayerToReplace) {
+            try {
+              const selectRes = await action.batchPlay(
+                [selectLayerByIdDescriptor(oldLayerToReplace.id)],
+                { synchronousExecution: true },
+              );
+              const first = Array.isArray(selectRes)
+                ? (selectRes[0] as { _obj?: string; message?: string } | undefined)
+                : undefined;
+              if (first?._obj === "error") {
+                console.warn(
+                  `[replaceLayerContent] Could not select layer ${oldLayerToReplace.id} before placement:`,
+                  first.message,
+                );
+              }
+            } catch (selectErr) {
+              console.warn(
+                `[replaceLayerContent] Failed to select layer ${oldLayerToReplace.id} before placement:`,
+                selectErr,
+              );
+            }
+          } else if (selectionBounds) {
+            // On Artboard documents, select the owning artboard (matched by `selectionBounds`)
+            // before `placeEvent` when not replacing an existing layer so background completions
+            // never get clipped inside whichever artboard the user clicked while waiting.
             const abCtx = await queryArtboardContext(doc.id).catch(() => null);
             if (abCtx?.isArtboardDocument && abCtx.artboards.length > 0) {
               const sRight = selectionBounds.left + selectionBounds.width;

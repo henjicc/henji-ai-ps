@@ -1,7 +1,12 @@
 import { create } from "zustand";
 import type { GenerationCheckpoint } from "../core/types/generation-checkpoint";
+import type {
+  ComfyOutputArtifact,
+  ComfyToolTaskResult,
+} from "../core/types/comfyui";
 import type { ToolTaskResult } from "../core/types/tool-task-result";
 import type { OutputDestination } from "../core/types/artboard";
+import { providerConcurrencyScheduler } from "../core/scheduler/provider-concurrency";
 import { app, core } from "../photoshop/host";
 import {
   readDocumentIdentity,
@@ -63,6 +68,20 @@ export type RegistrationPlacementStatus =
   | "rejected"
   | "unavailable"
   | "error";
+
+export type TaskToolResultKind = ToolTaskResult["kind"];
+
+export interface AppendTaskResultsOptions {
+  comfyOutputs?: ComfyOutputArtifact[];
+  toolResultKind?: TaskToolResultKind;
+  comfyPromptId?: string;
+}
+
+export interface AppendTaskResultsResult {
+  addedCount: number;
+  totalCount: number;
+  firstNewUrl: string | null;
+}
 
 export interface StoredTaskReferenceImage {
   url: string;
@@ -135,6 +154,12 @@ export interface Task extends DocumentIdentity {
   /** Avoid redundant clicks while still allowing the same result to be
    * reprocessed immediately after any placement setting changes. */
   lastPlacementSettingsKey: string | null;
+  /** Expected number of outputs/subtasks in a multi-image batch (default 1). */
+  targetCount?: number;
+  /** Number of failed subtasks within a multi-image batch. */
+  failedSubtasks?: number;
+  /** Runtime-only atomic guard ensuring at most one auto-placement per task. */
+  autoPlacedFirst?: boolean;
 }
 
 interface Session {
@@ -144,7 +169,7 @@ interface Session {
   runningTaskIds: string[];
 }
 
-interface CreateTaskInput {
+export interface CreateTaskInput {
   generationOptions?: Record<string, unknown>;
   documentId: number;
   documentName: string;
@@ -164,6 +189,9 @@ interface CreateTaskInput {
   includeFullCanvasRef?: boolean;
   followSelection?: boolean;
   referenceImages?: StoredTaskReferenceImage[];
+  targetCount?: number;
+  failedSubtasks?: number;
+  autoPlacedFirst?: boolean;
 }
 
 interface TaskStoreState {
@@ -193,6 +221,13 @@ interface TaskStoreState {
   activeDocumentId: number | null;
   refreshActiveDocument: () => void;
   createTask: (input: CreateTaskInput) => Task | null;
+  appendTaskResults: (
+    taskId: string,
+    urls: string[],
+    options?: AppendTaskResultsOptions,
+  ) => AppendTaskResultsResult;
+  markAutoPlacedFirst: (taskId: string) => boolean;
+  incrementFailedSubtasks: (taskId: string, delta?: number) => void;
   completeTask: (
     taskId: string,
     resultUrls: string[],
@@ -547,6 +582,19 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
       registrationStatus: null,
       registrationResult: null,
       lastPlacementSettingsKey: null,
+      targetCount:
+        typeof input.targetCount === "number" &&
+        Number.isFinite(input.targetCount) &&
+        input.targetCount >= 1
+          ? Math.floor(input.targetCount)
+          : 1,
+      failedSubtasks:
+        typeof input.failedSubtasks === "number" &&
+        Number.isFinite(input.failedSubtasks) &&
+        input.failedSubtasks >= 0
+          ? Math.floor(input.failedSubtasks)
+          : 0,
+      autoPlacedFirst: Boolean(input.autoPlacedFirst),
     };
 
     session.runningTaskIds = [...(session.runningTaskIds ?? []), taskId];
@@ -561,6 +609,188 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
     return task;
   },
 
+  appendTaskResults: (taskId, urls, options) => {
+    const task = get().tasks[taskId];
+    if (!task || task.status !== TASK_STATUS_RUNNING) {
+      return {
+        addedCount: 0,
+        totalCount: task?.resultUrls.length ?? 0,
+        firstNewUrl: null,
+      };
+    }
+
+    const baseIndex = task.resultUrls.length;
+    const existingIndexByUrl = new Map<string, number>();
+    task.resultUrls.forEach((url, index) => {
+      if (!existingIndexByUrl.has(url)) {
+        existingIndexByUrl.set(url, index);
+      }
+    });
+
+    const newUrls: string[] = [];
+    const incomingToGlobalIndex = new Map<number, number>();
+    urls.forEach((rawUrl, incomingIndex) => {
+      const normalized = typeof rawUrl === "string" ? rawUrl.trim() : "";
+      if (!normalized) return;
+      const existingIndex = existingIndexByUrl.get(normalized);
+      if (existingIndex !== undefined) {
+        incomingToGlobalIndex.set(incomingIndex, existingIndex);
+        return;
+      }
+      const nextIndex = baseIndex + newUrls.length;
+      existingIndexByUrl.set(normalized, nextIndex);
+      incomingToGlobalIndex.set(incomingIndex, nextIndex);
+      newUrls.push(normalized);
+    });
+
+    const nextResultUrls =
+      newUrls.length > 0 ? [...task.resultUrls, ...newUrls] : task.resultUrls;
+
+    let nextToolResult = task.toolResult;
+    let toolResultChanged = false;
+    const incomingComfyOutputs = options?.comfyOutputs;
+    if (
+      Array.isArray(incomingComfyOutputs) &&
+      incomingComfyOutputs.length > 0 &&
+      (task.toolResult?.kind === "comfyui-outputs" ||
+        (!task.toolResult &&
+          (options?.toolResultKind === undefined ||
+            options?.toolResultKind === "comfyui-outputs")))
+    ) {
+      const existingComfyResult: ComfyToolTaskResult =
+        task.toolResult?.kind === "comfyui-outputs"
+          ? task.toolResult
+          : (() => {
+              const workflowId = task.modelId.startsWith("comfyui:")
+                ? task.modelId.slice("comfyui:".length)
+                : task.modelId;
+              const safeWorkflowId = workflowId || "comfyui";
+              return {
+                kind: "comfyui-outputs",
+                workflowId: safeWorkflowId,
+                workflowName: safeWorkflowId,
+                source: {
+                  documentId: task.documentId,
+                  width: task.documentWidth,
+                  height: task.documentHeight,
+                  name: task.documentName,
+                },
+                outputs: [],
+              };
+            })();
+
+      const existingKeys = new Set(
+        existingComfyResult.outputs.map(
+          (item) => `${item.nodeId}:${item.resultIndex}:${item.role}`,
+        ),
+      );
+      const mergedOutputs = [...existingComfyResult.outputs];
+
+      incomingComfyOutputs.forEach((artifact, artifactIdx) => {
+        const mappedIndex =
+          typeof artifact.resultIndex === "number" &&
+          incomingToGlobalIndex.has(artifact.resultIndex)
+            ? incomingToGlobalIndex.get(artifact.resultIndex)!
+            : typeof artifact.resultIndex === "number" &&
+                Number.isInteger(artifact.resultIndex) &&
+                artifact.resultIndex >= 0 &&
+                artifact.resultIndex < nextResultUrls.length
+              ? artifact.resultIndex
+              : (incomingToGlobalIndex.get(artifactIdx) ??
+                baseIndex + artifactIdx);
+        const normalizedArtifact: ComfyOutputArtifact = {
+          ...artifact,
+          resultIndex: mappedIndex,
+        };
+        const dedupeKey = `${normalizedArtifact.nodeId}:${normalizedArtifact.resultIndex}:${normalizedArtifact.role}`;
+        if (existingKeys.has(dedupeKey)) return;
+        existingKeys.add(dedupeKey);
+        mergedOutputs.push(normalizedArtifact);
+        toolResultChanged = true;
+      });
+
+      if (toolResultChanged || task.toolResult !== existingComfyResult) {
+        nextToolResult = {
+          ...existingComfyResult,
+          outputs: mergedOutputs,
+        };
+        toolResultChanged = true;
+      }
+    }
+
+    if (newUrls.length === 0 && !toolResultChanged) {
+      return {
+        addedCount: 0,
+        totalCount: task.resultUrls.length,
+        firstNewUrl: null,
+      };
+    }
+
+    set({
+      tasks: {
+        ...get().tasks,
+        [taskId]: {
+          ...task,
+          resultUrls: nextResultUrls,
+          ...(toolResultChanged ? { toolResult: nextToolResult } : {}),
+        },
+      },
+    });
+    scheduleTaskHistoryMaintenance(get().tasks);
+
+    return {
+      addedCount: newUrls.length,
+      totalCount: nextResultUrls.length,
+      firstNewUrl: newUrls[0] ?? null,
+    };
+  },
+
+  markAutoPlacedFirst: (taskId) => {
+    const task = get().tasks[taskId];
+    if (
+      !task ||
+      task.status === TASK_STATUS_CANCELLED ||
+      task.status === TASK_STATUS_FAILED ||
+      task.autoPlacedFirst ||
+      task.lastPlacedLayerId != null
+    ) {
+      return false;
+    }
+    set({
+      tasks: {
+        ...get().tasks,
+        [taskId]: {
+          ...task,
+          autoPlacedFirst: true,
+        },
+      },
+    });
+    return true;
+  },
+
+  incrementFailedSubtasks: (taskId, delta = 1) => {
+    const task = get().tasks[taskId];
+    if (
+      !task ||
+      task.status !== TASK_STATUS_RUNNING ||
+      !Number.isFinite(delta) ||
+      delta <= 0
+    ) {
+      return;
+    }
+    const step = Math.floor(delta);
+    if (step <= 0) return;
+    set({
+      tasks: {
+        ...get().tasks,
+        [taskId]: {
+          ...task,
+          failedSubtasks: (task.failedSubtasks ?? 0) + step,
+        },
+      },
+    });
+  },
+
   completeTask: (taskId, resultUrls, bounds, registrationReference = null) => {
     const task = get().tasks[taskId];
     if (!task || task.status !== TASK_STATUS_RUNNING) return;
@@ -573,6 +803,24 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
       );
       sessions[task.documentId] = { ...session };
     }
+
+    // Preserve streamed arrival order and merge any remaining URLs without duplicates.
+    const seen = new Set<string>(task.resultUrls);
+    const finalResultUrls = [...task.resultUrls];
+    for (const rawUrl of resultUrls) {
+      const normalized = typeof rawUrl === "string" ? rawUrl.trim() : "";
+      if (!normalized || seen.has(normalized)) continue;
+      seen.add(normalized);
+      finalResultUrls.push(normalized);
+    }
+
+    const alreadyPlacedOrSelected =
+      Boolean(task.currentSelectedUrl) ||
+      task.lastPlacedLayerId != null ||
+      task.lastPlacedArtboardId != null;
+    const resolvedRegistrationReference =
+      registrationReference ?? task.registrationReference;
+
     const updated: Task = {
       ...task,
       status: TASK_STATUS_COMPLETED,
@@ -580,14 +828,26 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
       interrupted: false,
       progress: 100,
       completedAt: Date.now(),
-      resultUrls: [...resultUrls],
-      selectionBounds: bounds,
-      hasPendingPlacement: true,
-      currentSelectedUrl: resultUrls[0] || null,
-      registrationReference,
-      registrationStatus: registrationReference ? "pending" : null,
-      registrationResult: null,
-      lastPlacementSettingsKey: null,
+      resultUrls: finalResultUrls,
+      selectionBounds: bounds ?? task.selectionBounds,
+      hasPendingPlacement: alreadyPlacedOrSelected
+        ? task.hasPendingPlacement
+        : true,
+      currentSelectedUrl: alreadyPlacedOrSelected
+        ? task.currentSelectedUrl
+        : finalResultUrls[0] || null,
+      registrationReference: resolvedRegistrationReference,
+      registrationStatus: alreadyPlacedOrSelected
+        ? task.registrationStatus
+        : resolvedRegistrationReference
+          ? "pending"
+          : null,
+      registrationResult: alreadyPlacedOrSelected
+        ? task.registrationResult
+        : null,
+      lastPlacementSettingsKey: alreadyPlacedOrSelected
+        ? task.lastPlacementSettingsKey
+        : null,
     };
     set({ tasks: { ...get().tasks, [taskId]: updated }, sessions });
     useTaskLiveStore.getState().clearLiveState(taskId);
@@ -649,6 +909,8 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
       },
       sessions,
     });
+    // Evict queued provider subtasks immediately without issuing network requests.
+    providerConcurrencyScheduler.cancelTask(taskId);
     useTaskLiveStore.getState().clearLiveState(taskId);
     scheduleTaskHistoryMaintenance(get().tasks);
   },

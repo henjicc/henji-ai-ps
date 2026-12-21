@@ -799,4 +799,176 @@ describe("placeComfyOutputs", () => {
     });
     expect(hasDeselectCommand()).toBe(false);
   });
+
+  it("places only the selected visual output when targetResultIndex is specified", async () => {
+    mocks.fs.createSessionToken = undefined;
+    const res = await placeComfyOutputs({
+      documentId: 42,
+      allowedHttpOrigins: ["http://127.0.0.1:8188"],
+      targetResultIndex: 1,
+      outputs: [
+        {
+          role: "generated_layer",
+          resultIndex: 0,
+          imageUrl: "http://127.0.0.1:8188/view?filename=draw0.png",
+          layerName: "Draw 0",
+        },
+        {
+          role: "generated_layer",
+          resultIndex: 1,
+          imageUrl: "http://127.0.0.1:8188/view?filename=draw1.png",
+          layerName: "Draw 1",
+        },
+        {
+          role: "generated_layer",
+          resultIndex: 2,
+          imageUrl: "http://127.0.0.1:8188/view?filename=draw2.png",
+          layerName: "Draw 2",
+        },
+      ],
+    });
+
+    expect(mocks.downloadLayerFile).toHaveBeenCalledTimes(1);
+    expect(mocks.downloadLayerFile).toHaveBeenCalledWith(
+      "http://127.0.0.1:8188/view?filename=draw1.png",
+      "png",
+      expect.any(Function),
+      { allowedHttpOrigins: ["http://127.0.0.1:8188"] },
+    );
+    expect(res.primaryLayerId).toBe(101);
+    expect(res.placed).toEqual([
+      { index: 1, role: "generated_layer", layerId: 101 },
+    ]);
+    expect(mocks.createdLayers[0].name).toBe("Draw 1");
+  });
+
+  it("replaces generated_layer, rgba_cutout, and svg_vector in-place with Z-order preservation", async () => {
+    const replaceableLayer = {
+      id: 77,
+      name: "Previous Draw",
+      blendMode: "normal",
+      opacity: 100,
+      visible: true,
+      bounds: { left: 0, top: 0, right: 1000, bottom: 800 },
+      delete: vi.fn(async () => {
+        mocks.doc.layers = mocks.doc.layers.filter((l) => l.id !== 77);
+      }),
+    };
+    mocks.doc.layers = [mocks.activeLayer, replaceableLayer];
+    mocks.doc.activeLayers = [mocks.activeLayer];
+
+    // 1. placeEvent path (svg_vector): selects replaceLayerId BEFORE placeEvent, skips moving to top, deletes old layer.
+    const svgDataUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(
+      '<svg viewBox="0 0 120 80"><rect width="120" height="80"/></svg>',
+    )}`;
+    mocks.fs.createSessionToken = vi.fn(() => "svg-replace-token");
+    mocks.batchPlay.mockImplementation(
+      async (cmds: Array<Record<string, unknown>>) =>
+        cmds.map((cmd) => {
+          if (cmd._obj === "placeEvent") {
+            mocks.doc.layers = [...mocks.doc.layers, mocks.createdLayers[0]];
+            mocks.doc.activeLayers = [mocks.createdLayers[0]];
+          }
+          if (cmd._obj === "get") {
+            return {
+              smartObjectMore: {
+                size: { width: 120, height: 80 },
+                transform: [0, 0, 120, 0, 120, 80, 0, 80],
+              },
+            };
+          }
+          return {};
+        }),
+    );
+    mocks.downloadLayerFile.mockResolvedValueOnce({
+      url: svgDataUrl,
+      nativePath: "/tmp/vector.svg",
+    });
+
+    const svgRes = await placeComfyOutputs({
+      documentId: 42,
+      replaceLayerId: 77,
+      targetResultIndex: 1,
+      outputs: [
+        { role: "svg_vector", resultIndex: 0, imageUrl: svgDataUrl, layerName: "Vec 0" },
+        { role: "svg_vector", resultIndex: 1, imageUrl: svgDataUrl, layerName: "Vec 1" },
+      ],
+    });
+
+    expect(svgRes.primaryLayerId).toBe(101);
+    expect(svgRes.placed).toEqual([{ index: 1, role: "svg_vector", layerId: 101 }]);
+    const svgCmds = mocks.batchPlay.mock.calls.flatMap(
+      (call) => call[0] as Array<Record<string, unknown>>,
+    );
+    const selectIdx = svgCmds.findIndex(
+      (cmd) =>
+        cmd._obj === "select" &&
+        Array.isArray(cmd._target) &&
+        (cmd._target[0] as Record<string, unknown>)?._id === 77,
+    );
+    const placeIdx = svgCmds.findIndex((cmd) => cmd._obj === "placeEvent");
+    expect(selectIdx).toBeGreaterThanOrEqual(0);
+    expect(placeIdx).toBeGreaterThan(selectIdx);
+    expect(mocks.createdLayers[0].move).not.toHaveBeenCalled();
+    expect(replaceableLayer.delete).toHaveBeenCalledOnce();
+    expect(mocks.history.resumeHistory).toHaveBeenLastCalledWith(88, true);
+
+    // 2. app.open fallback path (rgba_cutout + paired ps_mask): moves directly above old layer, masks new layer, deletes old layer.
+    mocks.fs.createSessionToken = undefined;
+    mocks.batchPlay.mockReset().mockImplementation(
+      async (cmds: Array<{ _obj: string }>) =>
+        cmds.map((cmd) => (cmd._obj === "get" ? { hasUserMask: false } : {})),
+    );
+    replaceableLayer.delete.mockClear();
+    mocks.createdLayers[0].move.mockClear();
+    mocks.doc.layers = [mocks.activeLayer, replaceableLayer];
+    mocks.doc.activeLayers = [mocks.activeLayer];
+    mocks.appMock.open.mockReset().mockResolvedValueOnce(mocks.openedImages[0]);
+
+    const cutoutRes = await placeComfyOutputs({
+      documentId: 42,
+      replaceLayerId: 77,
+      outputs: [
+        {
+          role: "rgba_cutout",
+          imageUrl: "data:image/png;base64,iVBORw0KGgo=",
+          layerName: "Cutout Replaced",
+        },
+        {
+          role: "ps_mask",
+          maskBuffer: {
+            width: 2,
+            height: 2,
+            data: new Uint8Array([0, 255, 255, 0]),
+          },
+        },
+      ],
+    });
+
+    expect(cutoutRes.primaryLayerId).toBe(101);
+    expect(mocks.createdLayers[0].move).toHaveBeenCalledWith(
+      replaceableLayer,
+      "before",
+    );
+    expect(mocks.putLayerMask).toHaveBeenCalledWith(
+      expect.objectContaining({ documentID: 42, layerID: 101 }),
+    );
+    expect(replaceableLayer.delete).toHaveBeenCalledOnce();
+
+    // 3. Missing replaceLayerId degrades cleanly to creating a new layer.
+    mocks.doc.layers = [mocks.activeLayer];
+    mocks.appMock.open.mockReset().mockResolvedValueOnce(mocks.openedImages[0]);
+    const freshRes = await placeComfyOutputs({
+      documentId: 42,
+      replaceLayerId: 999,
+      outputs: [
+        {
+          role: "generated_layer",
+          imageUrl: "data:image/png;base64,iVBORw0KGgo=",
+          layerName: "Fresh Draw",
+        },
+      ],
+    });
+    expect(freshRes.primaryLayerId).toBe(101);
+  });
 });

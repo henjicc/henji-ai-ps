@@ -1,4 +1,5 @@
 import { chooseFitModeForMedia } from "../../core/media/image-inspection";
+import { AsyncMutex } from "../../core/scheduler/provider-concurrency";
 import {
   placeImageToSelection,
   replaceLayerContent,
@@ -208,6 +209,12 @@ export function isArtboardCompatibleComfyTask(task: Task): boolean {
       o.role === "svg_vector",
   );
 }
+
+/**
+ * Global FIFO mutex serializing Photoshop modal layer placements across all
+ * concurrent tasks so simultaneous arrivals never contend for `executeAsModal`.
+ */
+export const globalPlacementChain = new AsyncMutex();
 
 const placementQueues = new Map<string, Promise<unknown>>();
 const inFlightPlacements = new Map<
@@ -1009,7 +1016,11 @@ async function executeComfyResultPlacement(
   task: Task,
   selectedUrl: string | undefined,
   updatePlacement: (taskId: string, patch: PlacementPatch) => void,
-  options: { isCancelled?: () => boolean; skipIfUnchanged?: boolean } = {},
+  options: {
+    isCancelled?: () => boolean;
+    skipIfUnchanged?: boolean;
+    urlIndex?: number;
+  } = {},
 ): Promise<PlaceComfyOutputsResult> {
   if (!task.isOpen) {
     throw new Error("Please associate this task with an open document first");
@@ -1019,14 +1030,42 @@ async function executeComfyResultPlacement(
     throw new Error("ComfyUI workflow output metadata is missing");
   }
 
+  const pureVisualComfy = isArtboardCompatibleComfyTask(task);
+  const explicitUrlIndex =
+    typeof options.urlIndex === "number" &&
+    Number.isInteger(options.urlIndex) &&
+    options.urlIndex >= 0
+      ? options.urlIndex
+      : undefined;
+  const selectedUrlIndex =
+    selectedUrl && task.resultUrls.length > 0
+      ? task.resultUrls.indexOf(selectedUrl)
+      : -1;
+  const targetResultIndex: number | undefined =
+    explicitUrlIndex !== undefined
+      ? explicitUrlIndex
+      : pureVisualComfy
+        ? selectedUrlIndex >= 0
+          ? selectedUrlIndex
+          : comfyResult.outputs.length > 1
+            ? (comfyResult.outputs[0]?.resultIndex ?? 0)
+            : undefined
+        : undefined;
+  const resolvedSelectedUrl =
+    selectedUrl ||
+    (targetResultIndex !== undefined
+      ? task.resultUrls[targetResultIndex]
+      : undefined) ||
+    task.resultUrls[0];
+
   // Honor `outputDestination === "new-artboard"` consistently for visual ComfyUI outputs
   // whether invoked from auto-place, Task Center thumb click, or `placeComfyTaskResult`.
   if (
     task.outputDestination === "new-artboard" &&
     task.tabType !== "erase" &&
-    isArtboardCompatibleComfyTask(task)
+    pureVisualComfy
   ) {
-    const targetUrl = selectedUrl || task.resultUrls[0];
+    const targetUrl = resolvedSelectedUrl;
     if (!targetUrl) {
       throw new Error("Missing output image for ComfyUI artboard placement");
     }
@@ -1101,18 +1140,31 @@ async function executeComfyResultPlacement(
   const isSingleEditOutput =
     comfyResult.outputs.length === 1 &&
     comfyResult.outputs[0].role === "edit_result";
+  const isSingleVisualPlacement =
+    pureVisualComfy &&
+    (comfyResult.outputs.length === 1 || targetResultIndex !== undefined);
   if (
     options.skipIfUnchanged &&
-    isSingleEditOutput &&
+    (isSingleEditOutput || isSingleVisualPlacement) &&
     stillExists &&
-    selectedUrl &&
-    selectedUrl === task.currentSelectedUrl &&
+    resolvedSelectedUrl &&
+    resolvedSelectedUrl === task.currentSelectedUrl &&
     (!currentSettingsKey ||
       task.lastPlacementSettingsKey === currentSettingsKey)
   ) {
+    const matchedOutput =
+      targetResultIndex !== undefined
+        ? comfyResult.outputs.find((o) => o.resultIndex === targetResultIndex)
+        : comfyResult.outputs[0];
     return {
       documentId: task.documentId,
-      placed: [{ index: 0, role: "edit_result", layerId: layerId ?? undefined }],
+      placed: [
+        {
+          index: targetResultIndex ?? 0,
+          role: matchedOutput?.role ?? "edit_result",
+          layerId: layerId ?? undefined,
+        },
+      ],
       primaryLayerId: layerId ?? null,
     };
   }
@@ -1150,9 +1202,15 @@ async function executeComfyResultPlacement(
       (currentSettings.autoAlignmentEnabled ||
         currentSettings.colorCorrectionEnabled),
   );
+  const activeOutputsForPostProcess =
+    targetResultIndex !== undefined
+      ? comfyResult.outputs.filter(
+          (artifact, idx) => (artifact.resultIndex ?? idx) === targetResultIndex,
+        )
+      : comfyResult.outputs;
   const hasPostProcessEdit =
     canPostProcess &&
-    comfyResult.outputs.some(
+    activeOutputsForPostProcess.some(
       (artifact) =>
         artifact.role === "edit_result" &&
         artifact.postProcess !== "raw" &&
@@ -1176,6 +1234,9 @@ async function executeComfyResultPlacement(
     const bounds = fullCropPlan?.cropBounds ?? task.selectionBounds ?? undefined;
 
     if (artifact.role === "ps_mask" || artifact.role === "ps_selection") {
+      if (targetResultIndex !== undefined) {
+        continue;
+      }
       const maskBuffer = await resolveComfyGrayscaleBuffer({
         remoteFile: artifact.remoteFile,
         fallbackUrl: url,
@@ -1191,12 +1252,19 @@ async function executeComfyResultPlacement(
         maskBuffer,
         layerName: artifact.layerName,
         bounds,
+        resultIndex: artifact.resultIndex,
         featherRadius: feather,
       });
       continue;
     }
 
     if (!url) {
+      if (
+        targetResultIndex !== undefined &&
+        artifact.resultIndex !== targetResultIndex
+      ) {
+        continue;
+      }
       throw new Error(`Missing output image for ComfyUI ${artifact.role} output`);
     }
 
@@ -1234,6 +1302,7 @@ async function executeComfyResultPlacement(
       format: artifact.format,
       bounds,
       zIndex: i,
+      resultIndex: artifact.resultIndex,
       ...(isSingleEditOutput && stillExists && layerId
         ? { replaceLayerId: layerId }
         : {}),
@@ -1367,6 +1436,10 @@ async function executeComfyResultPlacement(
     finalizeEditResult,
     applyRevealMask:
       !hasPostProcessEdit && effectiveMaskMode === "selection",
+    ...(isSingleVisualPlacement && stillExists && layerId
+      ? { replaceLayerId: layerId }
+      : {}),
+    ...(targetResultIndex !== undefined ? { targetResultIndex } : {}),
     isCancelled: options.isCancelled,
   });
 
@@ -1379,7 +1452,7 @@ async function executeComfyResultPlacement(
 
   updatePlacement(task.taskId, {
     layerId: placedResult.primaryLayerId,
-    selectedUrl: selectedUrl || task.resultUrls[0] || null,
+    selectedUrl: resolvedSelectedUrl || null,
     clearPendingPlacement: true,
     lastPlacementSettingsKey: currentSettingsKey,
     ...(!shouldDeferRegionPlacement &&
@@ -1406,13 +1479,24 @@ function createTaskRemovedCancelCheck(taskId: string): () => boolean {
 export function placeComfyTaskResult(
   task: Task,
   updatePlacement: (taskId: string, patch: PlacementPatch) => void,
-  options: { selectedUrl?: string; isCancelled?: () => boolean } = {},
+  options: {
+    selectedUrl?: string;
+    urlIndex?: number;
+    isCancelled?: () => boolean;
+  } = {},
 ): Promise<PlaceComfyOutputsResult> {
   const isTaskRemoved = createTaskRemovedCancelCheck(task.taskId);
   const isCancelled = (): boolean =>
     Boolean(options.isCancelled?.() || isTaskRemoved());
+  const dedupeUrl =
+    options.selectedUrl ??
+    (options.urlIndex !== undefined
+      ? task.resultUrls[options.urlIndex]
+      : undefined) ??
+    task.resultUrls[0] ??
+    "";
   const dedupeKey = !options.isCancelled
-    ? placementRequestKey(task, options.selectedUrl ?? task.resultUrls[0] ?? "")
+    ? `${placementRequestKey(task, dedupeUrl)}\u0000idx:${options.urlIndex ?? ""}`
     : null;
   if (dedupeKey !== null) {
     const active = inFlightComfyPlacements.get(task.taskId);
@@ -1424,20 +1508,28 @@ export function placeComfyTaskResult(
   const previous = placementQueues.get(task.taskId) ?? Promise.resolve();
   const queued = previous
     .catch(() => undefined)
-    .then(() => {
-      if (options.isCancelled?.()) throw new Error("Cancelled");
-      const state = useTaskStore.getState?.();
-      if (state && !state.tasks[task.taskId]) {
-        throw new Error("Task was removed");
-      }
-      const current = state?.tasks[task.taskId] ?? task;
-      return executeComfyResultPlacement(
-        current,
-        options.selectedUrl,
-        updatePlacement,
-        { isCancelled, skipIfUnchanged: false },
-      );
-    });
+    .then(() =>
+      globalPlacementChain.runExclusive(() => {
+        if (options.isCancelled?.()) throw new Error("Cancelled");
+        const state = useTaskStore.getState?.();
+        if (state && !state.tasks[task.taskId]) {
+          throw new Error("Task was removed");
+        }
+        const current = state?.tasks[task.taskId] ?? task;
+        return executeComfyResultPlacement(
+          current,
+          options.selectedUrl,
+          updatePlacement,
+          {
+            isCancelled,
+            skipIfUnchanged: false,
+            ...(options.urlIndex !== undefined
+              ? { urlIndex: options.urlIndex }
+              : {}),
+          },
+        );
+      }),
+    );
   const tracked = queued.finally(() => {
     if (inFlightComfyPlacements.get(task.taskId)?.promise === tracked) {
       inFlightComfyPlacements.delete(task.taskId);
@@ -1884,14 +1976,16 @@ export function placeResultForTask(
   }
 
   const previous = placementQueues.get(task.taskId) ?? Promise.resolve();
-  const queued = previous.catch(() => undefined).then(() => {
-    const state = useTaskStore.getState?.();
-    if (state && !state.tasks[task.taskId]) return;
-    const current = state?.tasks[task.taskId] ?? task;
-    return executeResultPlacement(current, url, updatePlacement, {
-      isCancelled: createTaskRemovedCancelCheck(task.taskId),
-    });
-  });
+  const queued = previous.catch(() => undefined).then(() =>
+    globalPlacementChain.runExclusive(async () => {
+      const state = useTaskStore.getState?.();
+      if (state && !state.tasks[task.taskId]) return;
+      const current = state?.tasks[task.taskId] ?? task;
+      await executeResultPlacement(current, url, updatePlacement, {
+        isCancelled: createTaskRemovedCancelCheck(task.taskId),
+      });
+    }),
+  );
   const tracked = queued.finally(() => {
     if (inFlightPlacements.get(task.taskId)?.promise === tracked) {
       inFlightPlacements.delete(task.taskId);
@@ -1906,38 +2000,68 @@ export function placeResultForTask(
 }
 
 /**
- * 任务完成后，若当前激活文档仍是该任务所属文档，自动放置第一张结果。
- * 不满足条件时静默跳过，不抛错。
+ * 首张结果流式到达时（允许 `status === "running"` 或 `"completed"`），若当前激活文档
+ * 仍是该任务所属文档，通过原子标记 `markAutoPlacedFirst` 保证同一任务终身只自动落图
+ * 1 次，并经 `globalPlacementChain` 与其他并发任务严格串行落图。
+ * 后续第 2..6 张到达时绝不自动覆盖用户正在查看的画布。
  */
-export async function autoPlaceIfActive(taskId: string): Promise<void> {
-  const store = useTaskStore.getState();
-  const task = store.tasks[taskId];
-  if (!task) return;
-  if (task.status !== TASK_STATUS_COMPLETED) return;
-  if (!task.resultUrls.length) return;
-  if (getActiveDocumentId() !== task.documentId) return;
+export async function autoPlaceFirstResultIfActive(
+  taskId: string,
+  firstUrl: string,
+): Promise<boolean> {
+  const store = useTaskStore.getState?.();
+  const task = store?.tasks?.[taskId];
+  if (!task) return false;
+  if (
+    task.status !== TASK_STATUS_RUNNING &&
+    task.status !== TASK_STATUS_COMPLETED
+  ) {
+    return false;
+  }
+  const targetUrl = (firstUrl || task.resultUrls[0] || "").trim();
+  if (!targetUrl) return false;
+  if (getActiveDocumentId() !== task.documentId) return false;
 
-  // 同一文档还有其他任务在运行时，不自动放置，让用户从任务面板手动选择
-  const otherRunning = Object.values(store.tasks).some(
-    (t) =>
-      t.taskId !== taskId &&
-      t.documentId === task.documentId &&
-      t.status === TASK_STATUS_RUNNING,
-  );
-  if (otherRunning) return;
+  if (typeof store.markAutoPlacedFirst === "function") {
+    if (!store.markAutoPlacedFirst(taskId)) {
+      return false;
+    }
+  } else if (task.autoPlacedFirst || task.lastPlacedLayerId != null) {
+    return false;
+  }
 
   try {
-    await placeResultForTask(task, task.resultUrls[0], store.updatePlacement);
+    await placeResultForTask(task, targetUrl, store.updatePlacement);
+    return true;
   } catch (error) {
     if (
-      !useTaskStore.getState().tasks[taskId] &&
+      !useTaskStore.getState?.()?.tasks?.[taskId] &&
       error instanceof Error &&
       error.message === "Cancelled"
     ) {
-      return;
+      return false;
     }
     throw error;
   }
+}
+
+/**
+ * 任务完成后，若当前激活文档仍是该任务所属文档且尚未完成首张自动落图，自动放置第一张结果。
+ * 不满足条件时静默跳过，不抛错。
+ */
+export async function autoPlaceIfActive(taskId: string): Promise<void> {
+  const store = useTaskStore.getState?.();
+  const task = store?.tasks?.[taskId];
+  if (!task) return;
+  if (
+    task.status !== TASK_STATUS_COMPLETED &&
+    task.status !== TASK_STATUS_RUNNING
+  ) {
+    return;
+  }
+  if (!task.resultUrls.length) return;
+  if (task.autoPlacedFirst || task.lastPlacedLayerId != null) return;
+  await autoPlaceFirstResultIfActive(taskId, task.resultUrls[0]);
 }
 
 /**
@@ -1952,40 +2076,42 @@ export function placeResultToNewArtboard(
   const previous = placementQueues.get(task.taskId) ?? Promise.resolve();
   const queued = previous
     .catch(() => undefined)
-    .then(async () => {
-      const state = useTaskStore.getState?.();
-      if (state && !state.tasks[task.taskId]) {
-        throw new Error("Task was removed");
-      }
-      const current = state?.tasks[task.taskId] ?? task;
-      if (!current.isOpen) {
-        throw new Error(
-          "Please associate this task with an open document first",
-        );
-      }
-      const placed = await placeImageToNewArtboard({
-        url,
-        documentId: current.documentId,
-        layerName: current.prompt || resolveArtboardBaseName(current),
-        baseName: resolveArtboardBaseName(current),
-        ratioLabel: current.outputAspectRatio
-          ? formatRatioTag(current.outputAspectRatio)
-          : undefined,
-        reuseArtboardId: null,
-        replaceLayerId: null,
-        allowedHttpOrigins:
-          current.toolResult?.kind === "comfyui-outputs"
-            ? getComfyAllowedHttpOrigins()
+    .then(() =>
+      globalPlacementChain.runExclusive(async () => {
+        const state = useTaskStore.getState?.();
+        if (state && !state.tasks[task.taskId]) {
+          throw new Error("Task was removed");
+        }
+        const current = state?.tasks[task.taskId] ?? task;
+        if (!current.isOpen) {
+          throw new Error(
+            "Please associate this task with an open document first",
+          );
+        }
+        const placed = await placeImageToNewArtboard({
+          url,
+          documentId: current.documentId,
+          layerName: current.prompt || resolveArtboardBaseName(current),
+          baseName: resolveArtboardBaseName(current),
+          ratioLabel: current.outputAspectRatio
+            ? formatRatioTag(current.outputAspectRatio)
             : undefined,
-        isCancelled: createTaskRemovedCancelCheck(task.taskId),
-      });
-      // Do NOT overwrite the task's primary `lastPlacedLayerId` / `lastPlacedArtboardId`
-      // so future thumbnail switches never delete or overwrite independent artboards spun off here.
-      updatePlacement(current.taskId, {
-        clearPendingPlacement: true,
-      });
-      return placed;
-    });
+          reuseArtboardId: null,
+          replaceLayerId: null,
+          allowedHttpOrigins:
+            current.toolResult?.kind === "comfyui-outputs"
+              ? getComfyAllowedHttpOrigins()
+              : undefined,
+          isCancelled: createTaskRemovedCancelCheck(task.taskId),
+        });
+        // Do NOT overwrite the task's primary `lastPlacedLayerId` / `lastPlacedArtboardId`
+        // so future thumbnail switches never delete or overwrite independent artboards spun off here.
+        updatePlacement(current.taskId, {
+          clearPendingPlacement: true,
+        });
+        return placed;
+      }),
+    );
   const tracked = queued.finally(() => {
     if (placementQueues.get(task.taskId) === tracked) {
       placementQueues.delete(task.taskId);
@@ -2015,43 +2141,45 @@ export function spreadAllResultsToArtboards(
   const previous = placementQueues.get(task.taskId) ?? Promise.resolve();
   const queued = previous
     .catch(() => undefined)
-    .then(async () => {
-      const state = useTaskStore.getState?.();
-      if (state && !state.tasks[task.taskId]) {
-        throw new Error("Task was removed");
-      }
-      const current = state?.tasks[task.taskId] ?? task;
-      if (!current.isOpen) {
-        throw new Error(
-          "Please associate this task with an open document first",
-        );
-      }
-      if (!current.resultUrls.length) {
-        throw new Error("No generated images to spread");
-      }
-      const spread = await spreadImagesToArtboards({
-        urls: current.resultUrls,
-        documentId: current.documentId,
-        baseName: resolveArtboardBaseName(current),
-        ratioLabel: current.outputAspectRatio
-          ? formatRatioTag(current.outputAspectRatio)
-          : undefined,
-        allowedHttpOrigins:
-          current.toolResult?.kind === "comfyui-outputs"
-            ? getComfyAllowedHttpOrigins()
+    .then(() =>
+      globalPlacementChain.runExclusive(async () => {
+        const state = useTaskStore.getState?.();
+        if (state && !state.tasks[task.taskId]) {
+          throw new Error("Task was removed");
+        }
+        const current = state?.tasks[task.taskId] ?? task;
+        if (!current.isOpen) {
+          throw new Error(
+            "Please associate this task with an open document first",
+          );
+        }
+        if (!current.resultUrls.length) {
+          throw new Error("No generated images to spread");
+        }
+        const spread = await spreadImagesToArtboards({
+          urls: current.resultUrls,
+          documentId: current.documentId,
+          baseName: resolveArtboardBaseName(current),
+          ratioLabel: current.outputAspectRatio
+            ? formatRatioTag(current.outputAspectRatio)
             : undefined,
-        isCancelled: createTaskRemovedCancelCheck(task.taskId),
-      });
-      const placed = spread.results;
-      if (placed.length > 0) {
-        // Keep the task's primary placement pointer intact so later thumb clicks
-        // do not delete or overwrite the newly spread artboards.
-        updatePlacement(current.taskId, {
-          clearPendingPlacement: true,
+          allowedHttpOrigins:
+            current.toolResult?.kind === "comfyui-outputs"
+              ? getComfyAllowedHttpOrigins()
+              : undefined,
+          isCancelled: createTaskRemovedCancelCheck(task.taskId),
         });
-      }
-      return placed;
-    });
+        const placed = spread.results;
+        if (placed.length > 0) {
+          // Keep the task's primary placement pointer intact so later thumb clicks
+          // do not delete or overwrite the newly spread artboards.
+          updatePlacement(current.taskId, {
+            clearPendingPlacement: true,
+          });
+        }
+        return placed;
+      }),
+    );
   const tracked = queued.finally(() => {
     if (inFlightSpreads.get(task.taskId) === tracked) {
       inFlightSpreads.delete(task.taskId);

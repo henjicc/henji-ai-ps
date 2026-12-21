@@ -132,6 +132,8 @@ export interface ResolvedModelUiState {
   maxRefImages: number;
   promptOptional: boolean;
   capabilities: ModelCapabilities;
+  /** Unified 1..6 multi-image fan-out support (false for multi-semantic ComfyUI workflows). */
+  supportsBatchCount: boolean;
   paramLimits: Record<string, ParamLimit>;
   channels: Array<{ id: string; label: string; tooltip?: string }>;
   activeChannelId?: string;
@@ -147,6 +149,8 @@ export interface ResolvedModelUiState {
   priceEstimate: ResolvedModelPriceEstimate | null;
 }
 
+export type ModelUiStateResult = ResolvedModelUiState;
+
 export interface SerializedTaskLiveState {
   phase?: "uploading" | "queued" | "executing" | "downloading";
   stage?: ComfyExecutionStage;
@@ -155,6 +159,12 @@ export interface SerializedTaskLiveState {
   currentNodeTitle?: string;
   step?: number;
   maxSteps?: number;
+  providerId?: string;
+  activeSlots?: number;
+  queuedSlots?: number;
+  completedCount?: number;
+  failedCount?: number;
+  targetCount?: number;
 }
 
 export interface SerializedTask {
@@ -187,6 +197,10 @@ export interface SerializedTask {
   toolResultKind: "upscale" | "layer-decomposition" | "comfyui-outputs" | null;
   /** True when the task's outputs can be placed or spread directly onto Photoshop Artboards. */
   canPlaceToArtboard?: boolean;
+  /** Target output count for unified 1..6 multi-image tasks (default 1). */
+  targetCount?: number;
+  /** Failed subtask count within a multi-image fan-out task. */
+  failedSubtasks?: number;
 }
 
 export interface SerializedToolDef {
@@ -409,7 +423,6 @@ export type HostToWebViewMessage =
   | { kind: "snapshot"; payload: HostSnapshot }
   | { kind: "rpc-res"; id: string; ok: true; result?: unknown }
   | { kind: "rpc-res"; id: string; ok: false; error: string }
-  | { kind: "tool-stage"; tool: "upscale" | "layer"; stage: string; message?: string }
   | { kind: "toast"; tone: ToastTone; message: string }
   | { kind: "apply-task-params"; payload: ApplyTaskParamsPayload }
   | { kind: "prompt-opt-stream"; payload: PromptOptStreamPayload }
@@ -433,12 +446,47 @@ export interface CreateRunRpcArgs {
   referenceImageMeta?: TaskReferenceImageMeta[];
   artboardRefs?: CrossArtboardRefSlot[];
   controls: CreateControls;
+  /** Number of independent generations to fan out (1..6, default 1). */
+  count?: number;
   maskMode?: MaskMode;
   feather?: number;
   followSelection?: boolean;
   includeFullCanvasRef?: boolean;
   outputDestination?: OutputDestination;
   outputAspectRatio?: string;
+}
+
+export interface CreateRunRpcResult {
+  taskId: string;
+}
+
+export interface EraseConfirmDrawingRpcArgs {
+  /** Number of independent erase calls to fan out (1..6, default 1). */
+  count?: number;
+}
+
+export interface EraseConfirmSelectionRpcArgs {
+  /** Number of independent erase calls to fan out (1..6, default 1). */
+  count?: number;
+}
+
+export interface EraseConfirmRpcResult {
+  taskId: string | null;
+}
+
+export interface PlaceToolResultArgs {
+  taskId: string;
+  destination?: UpscaleDestination;
+  /** Optional 0-based index into `task.resultUrls` for ComfyUI batch replacement. */
+  urlIndex?: number;
+}
+
+export interface CancelManyTasksRpcArgs {
+  taskIds: string[];
+}
+
+export interface CancelManyTasksRpcResult {
+  cancelledCount: number;
 }
 
 export type ArtboardContextResult = ArtboardDocumentContext;
@@ -455,6 +503,8 @@ export interface ResolveModelUiArgs {
   isEditMode: boolean;
   hasImageInputs: boolean;
   refImageCount?: number;
+  /** Number of outputs for live price estimate multiplication (1..6, default 1). */
+  count?: number;
 }
 
 export type ComfyTelemetryResult = ComfySystemTelemetry | null;
@@ -485,18 +535,28 @@ export type UpscaleRunArgs = {
   destination: UpscaleDestination;
   reuse: boolean;
 };
+export interface UpscaleRunRpcResult {
+  taskId: string | null;
+  message?: string;
+}
 export type LayerDecompRunArgs = {
   modelId: string;
   size: string;
   prompt: string;
   retry: boolean;
 };
+export interface LayerDecompRunRpcResult {
+  taskId: string | null;
+  message?: string;
+  hasRetry?: boolean;
+}
 
 export type ToolPriceEstimateArgs =
   | {
       kind: "erase";
       modelId: string;
       options?: Record<string, string>;
+      count?: number;
     }
   | {
       kind: "upscale";
@@ -627,15 +687,11 @@ export interface OutpaintRunRpcArgs {
 
 export interface OutpaintRunRpcResult {
   taskId: string | null;
-  status: "completed" | "failed" | "cancelled";
+  status: "running" | "completed" | "failed" | "cancelled";
   placedLayerIds: number[];
   effectiveMode: "whole" | "strip";
   totalCalls: number;
   errorMessage?: string;
-}
-
-export interface OutpaintCancelRpcResult {
-  cancelled: boolean;
 }
 
 export interface SerializedPromptOptProviderPreset {

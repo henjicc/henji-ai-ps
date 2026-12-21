@@ -795,4 +795,56 @@ describe("ComfyUI graph analyzer", () => {
     ]);
     expect(vanillaPkg.binding.cropStitch?.enabled).toBe(false);
   });
+
+  it("filters auto-inferred batch/count parameters while preserving normal Primitive parameters", () => {
+    const prompt: ComfyApiPrompt = {
+      "1": {
+        class_type: "EmptyLatentImage",
+        inputs: { width: 1024, height: 1024, batch_size: ["10", 0] },
+      },
+      "2": {
+        class_type: "CustomBatchNode",
+        inputs: {
+          batch_count: ["11", 0],
+          num_images: ["12", 0],
+          Image_Count: ["13", 0],
+          guidance: ["14", 0],
+        },
+      },
+      "3": {
+        class_type: "SaveImage",
+        inputs: { images: ["2", 0], filename_prefix: "out" },
+      },
+      "10": {
+        class_type: "PrimitiveInt",
+        inputs: { value: 2 },
+        _meta: { title: "Batch Size" },
+      },
+      "11": {
+        class_type: "PrimitiveInt",
+        inputs: { value: 3 },
+      },
+      "12": {
+        class_type: "PrimitiveNode",
+        inputs: { value: 4 },
+      },
+      "13": {
+        class_type: "INTConstant",
+        inputs: { value: 2 },
+      },
+      "14": {
+        class_type: "PrimitiveFloat",
+        inputs: { value: 3.5 },
+        _meta: { title: "Guidance" },
+      },
+    };
+
+    const pkg = analyzeComfyApiPrompt(prompt, { name: "Batch Filter Test" });
+    const paramIds = pkg.binding.params.map((p) => p.id);
+    expect(paramIds).not.toContain("node_10_value");
+    expect(paramIds).not.toContain("node_11_value");
+    expect(paramIds).not.toContain("node_12_value");
+    expect(paramIds).not.toContain("node_13_value");
+    expect(paramIds).toContain("node_14_value");
+  });
 });

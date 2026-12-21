@@ -951,6 +951,17 @@ input[type="password"]::-webkit-credentials-auto-fill-button {
   color: var(--ps-text);
 }
 
+.ps-btn-danger {
+  background: var(--ps-danger);
+  color: #ffffff;
+}
+.ps-btn-danger:hover:not(:disabled) {
+  background: #cf3a42;
+}
+.ps-btn-danger:active:not(:disabled) {
+  background: #b82f37;
+}
+
 .ps-btn-danger-icon:hover:not(:disabled) {
   color: var(--ps-danger);
   background: var(--ps-danger-soft);
@@ -1875,6 +1886,22 @@ input[type="password"]::-webkit-credentials-auto-fill-button {
   flex-shrink: 0;
 }
 
+.ps-task-partial-failed {
+  display: inline-flex;
+  align-items: center;
+  height: 15px;
+  padding: 0 5px;
+  border-radius: 3px;
+  background: var(--ps-danger-soft);
+  border: 1px solid rgba(227, 72, 80, 0.32);
+  color: var(--ps-danger-text);
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
 .ps-task-time {
   flex-shrink: 0;
   font-size: 10px;
@@ -1999,7 +2026,9 @@ input[type="password"]::-webkit-credentials-auto-fill-button {
     var(--ps-surface) 75%
   );
   background-size: 200% 100%;
-  animation: ps-thumb-shimmer 1.2s ease-in-out infinite;
+  animation:
+    ps-thumb-shimmer 1.4s ease-in-out infinite,
+    ps-thumb-pulse 1.8s ease-in-out infinite;
 }
 
 @keyframes ps-thumb-shimmer {
@@ -2008,6 +2037,16 @@ input[type="password"]::-webkit-credentials-auto-fill-button {
   }
   100% {
     background-position: -200% 0;
+  }
+}
+
+@keyframes ps-thumb-pulse {
+  0%,
+  100% {
+    opacity: 0.72;
+  }
+  50% {
+    opacity: 1;
   }
 }
 
@@ -2070,6 +2109,7 @@ input[type="password"]::-webkit-credentials-auto-fill-button {
 
 .ps-task-thumb.selected {
   border-color: var(--ps-accent);
+  box-shadow: 0 0 0 1px var(--ps-accent);
 }
 
 /* Non-blocking Toast (sits cleanly above footer CTA) */

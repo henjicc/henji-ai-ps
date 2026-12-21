@@ -399,6 +399,10 @@ const CUTOUT_OR_MATTING_PATTERN =
 const REF_IMAGE_CONSUMER_PATTERN =
   /(?:^ipadapter|^stylemodelapply|^controlnetapply|^clipvisionencode|redux)/i;
 
+// Quantity/batch-count fields are converged onto the unified bottom 1-6 draw slider.
+const EXCLUDED_BATCH_COUNT_FIELD_PATTERN =
+  /^(batch_size|batch_count|num_images|image_count)$/i;
+
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -1655,6 +1659,7 @@ function inferCuratedParams(
   const seen = new Set<string>();
 
   const addParam = (param: ComfyParamBinding) => {
+    if (EXCLUDED_BATCH_COUNT_FIELD_PATTERN.test(param.field)) return;
     const key = fieldKey(param.nodeId, param.field);
     if (seen.has(key)) return;
     seen.add(key);
@@ -1771,6 +1776,14 @@ function inferCuratedParams(
             : undefined;
     if (!valueField) continue;
     if (boundSpecialFields.has(fieldKey(nodeId, valueField))) continue;
+    if (
+      EXCLUDED_BATCH_COUNT_FIELD_PATTERN.test(valueField) ||
+      outEdges.some((edge) =>
+        EXCLUDED_BATCH_COUNT_FIELD_PATTERN.test(edge.targetField),
+      )
+    ) {
+      continue;
+    }
 
     const firstTarget = outEdges[0];
     const targetNode = graph.prompt[firstTarget.targetNodeId];

@@ -34,8 +34,6 @@ interface BridgeClientState {
   connected: boolean;
   theme: PsThemePayload | null;
   snapshot: HostSnapshot | null;
-  upscaleStage: string;
-  layerStage: string;
   toast: BridgeToast | null;
   pendingApplyTask: ApplyTaskParamsPayload | null;
 }
@@ -44,8 +42,6 @@ export const useHostBridge = create<BridgeClientState>(() => ({
   connected: false,
   theme: null,
   snapshot: null,
-  upscaleStage: "",
-  layerStage: "",
   toast: null,
   pendingApplyTask: null,
 }));
@@ -179,15 +175,6 @@ export function initWebViewBridge(panelId: PanelId): void {
         connected: true,
         snapshot: msg.payload,
       });
-      return;
-    }
-
-    if (msg.kind === "tool-stage") {
-      if (msg.tool === "upscale") {
-        useHostBridge.setState({ upscaleStage: msg.stage });
-      } else {
-        useHostBridge.setState({ layerStage: msg.stage });
-      }
       return;
     }
 

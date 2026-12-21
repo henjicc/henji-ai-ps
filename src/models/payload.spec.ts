@@ -23,6 +23,8 @@ import {
 } from "./apimart/catalog";
 import { getEffectiveModelSettings } from "../core/models/model-channel";
 import { falQwenImage30 } from "./fal/catalog";
+import { createGptImage25Model } from "./shared/gpt-image-25";
+import { SDK_024_MODELS } from "./shared/sdk-024-models";
 import { falImageSize } from "./shared/provider-model";
 import type { GenerateOptions } from "../core/types";
 
@@ -307,7 +309,10 @@ describe("documented image model contracts", () => {
     expect(payload._requestPath).toBe("/v1/midjourney/generations/edits");
   });
 
-  it("maps exposed Midjourney controls into the legacy SDK payload", () => {
+  it("maps exposed Midjourney controls into the legacy SDK payload with repeat locked to 1", () => {
+    expect(
+      apimartMidjourney.uiControls?.some((c) => c.id === "midjourneyRepeat"),
+    ).toBe(false);
     const payload = apimartMidjourney.createPayload(
       base({
         resolution: "2K",
@@ -332,9 +337,33 @@ describe("documented image model contracts", () => {
       weird: 650,
       raw: true,
       tile: true,
-      repeat: 4,
+      repeat: 1,
       hd: true,
     });
+  });
+
+  it("removes duplicate gptCount sliders and fixes single-path count to 1 for GPT 2.5 and 2.6", () => {
+    for (const provider of ["apimart", "fal"] as const) {
+      const gpt25 = createGptImage25Model(provider);
+      expect(gpt25.uiControls?.some((c) => c.id === "gptCount")).toBe(false);
+      expect(gpt25.createPayload(base({ gptCount: 4 })).count).toBe(1);
+    }
+
+    const apimartGpt26 = SDK_024_MODELS.find(
+      (m) => m.id === "apimart-gpt-image-2-6",
+    )!;
+    const falGpt26 = SDK_024_MODELS.find((m) => m.id === "fal-gpt-image-2-6")!;
+    expect(apimartGpt26.uiControls?.some((c) => c.id === "gptCount")).toBe(
+      false,
+    );
+    expect(falGpt26.uiControls?.some((c) => c.id === "gptCount")).toBe(false);
+    expect(
+      apimartGpt26.createPayload(base({ gptCount: 4 }))._sdkParams?.gpt26Count,
+    ).toBe(1);
+    expect(
+      falGpt26.createPayload(base({ gptCount: 4 }))._sdkParams
+        ?.falGptImage26Count,
+    ).toBe(1);
   });
 
   it("enforces Midjourney version and speed constraints in payload creation", () => {

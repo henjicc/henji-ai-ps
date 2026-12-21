@@ -24,13 +24,172 @@ import {
   useTaskStore,
   getCurrentDocumentContext,
 } from "../../../../store/task-store";
+import { useTaskLiveStore } from "../../../../store/task-live-store";
 import { useEraseStore } from "../../../../store/erase-store";
+import {
+  normalizeProviderConcurrencyKey,
+  providerConcurrencyScheduler,
+  type AsyncMutex,
+  type ProviderConcurrencyScheduler,
+  type TaskConcurrencySnapshot,
+} from "../../../../core/scheduler/provider-concurrency";
+import {
+  clampBatchCount,
+  psCaptureMutex,
+} from "../../../../core/use-cases/run-generation";
 import { runGenerationTask } from "../../../task-center/run-generation-task";
 import { t } from "../../../../i18n";
 
 // Matches the Edit tab's own default feather value; applied to the erase
 // result's reveal-mask (expand-then-feather, see applyRevealMaskFromLayer).
 const ERASE_DEFAULT_FEATHER = 25;
+
+export interface EraseRunOptions {
+  /** Number of independent erase calls to fan out (1..6, default 1). */
+  count?: number;
+  captureMutex?: AsyncMutex;
+  concurrencyScheduler?: ProviderConcurrencyScheduler;
+  onTaskCreated?: (taskId: string) => void;
+  onCaptureComplete?: () => void;
+  onGenerationError?: (message: string) => Promise<void> | void;
+  onPlacementError?: (message: string) => Promise<void> | void;
+}
+
+function isEraseCancelledError(error: unknown): boolean {
+  if (error instanceof Error) {
+    if (error.message === "Cancelled" || error.message === "cancelled") {
+      return true;
+    }
+  }
+  if (typeof error === "object" && error !== null) {
+    const code = (error as { code?: unknown }).code;
+    if (code === "cancelled") return true;
+  }
+  return false;
+}
+
+async function runEraseFanOut(options: {
+  taskId: string;
+  model: EraseModel;
+  payload: GenPayload;
+  count: number;
+  scheduler: ProviderConcurrencyScheduler;
+  isCancelled: () => boolean;
+  onPending: (checkpoint: GenerationCheckpoint) => Promise<void>;
+  onSubtaskResult: (info: { slotIndex: number; urls: string[] }) => void;
+  onSubtaskError: (info: { slotIndex: number; error: unknown }) => void;
+}): Promise<string[]> {
+  const {
+    taskId,
+    model,
+    payload,
+    count,
+    scheduler,
+    isCancelled,
+    onPending,
+    onSubtaskResult,
+    onSubtaskError,
+  } = options;
+  const providerKey = normalizeProviderConcurrencyKey(
+    model.providerId || model.provider,
+  );
+  let completedCount = 0;
+  let failedCount = 0;
+  let lastConcurrency: TaskConcurrencySnapshot = {
+    providerId: providerKey,
+    activeSlots: 0,
+    queuedSlots: 0,
+  };
+  const collectedUrls: string[] = [];
+  const seenUrls = new Set<string>();
+  let firstError: unknown = null;
+
+  const syncLiveState = () => {
+    if (isCancelled()) return;
+    const phase =
+      lastConcurrency.activeSlots > 0
+        ? ("executing" as const)
+        : lastConcurrency.queuedSlots > 0
+          ? ("queued" as const)
+          : undefined;
+    useTaskLiveStore.getState().setLiveState(taskId, {
+      providerId: lastConcurrency.providerId,
+      activeSlots: lastConcurrency.activeSlots,
+      queuedSlots: lastConcurrency.queuedSlots,
+      queuePosition: lastConcurrency.queuePosition,
+      completedCount,
+      failedCount,
+      targetCount: count,
+      ...(phase ? { phase } : {}),
+    });
+  };
+
+  const slots = Array.from({ length: count }, (_, slotIndex) =>
+    scheduler
+      .schedule({
+        providerId: providerKey,
+        taskId,
+        slotIndex,
+        isCancelled,
+        onStateChange: (snapshot) => {
+          lastConcurrency = snapshot;
+          syncLiveState();
+        },
+        run: async () => {
+          if (isCancelled()) throw new Error("Cancelled");
+          const urls = await runSdkErase({
+            modelId: model.id,
+            payload: { ...payload },
+            requestId: `${taskId}#${slotIndex}`,
+            isCancelled,
+            onPending: slotIndex === 0 ? onPending : undefined,
+          });
+          const validUrls = (urls ?? [])
+            .map((u) => (typeof u === "string" ? u.trim() : ""))
+            .filter(Boolean);
+          if (validUrls.length === 0) {
+            throw new Error(t("error_no_images"));
+          }
+          return validUrls;
+        },
+      })
+      .then((urls) => {
+        if (isCancelled()) return;
+        completedCount += 1;
+        const freshUrls: string[] = [];
+        for (const url of urls) {
+          if (!seenUrls.has(url)) {
+            seenUrls.add(url);
+            collectedUrls.push(url);
+            freshUrls.push(url);
+          }
+        }
+        syncLiveState();
+        if (freshUrls.length > 0) {
+          onSubtaskResult({ slotIndex, urls: freshUrls });
+        }
+      })
+      .catch((error) => {
+        if (isCancelled() || isEraseCancelledError(error)) {
+          return;
+        }
+        failedCount += 1;
+        if (firstError === null) firstError = error;
+        syncLiveState();
+        onSubtaskError({ slotIndex, error });
+      }),
+  );
+
+  await Promise.allSettled(slots);
+
+  if (isCancelled()) {
+    throw new Error("Cancelled");
+  }
+  if (collectedUrls.length === 0) {
+    throw firstError ?? new Error(t("error_no_images"));
+  }
+  return collectedUrls;
+}
 
 export interface RunSdkEraseInput {
   modelId: string;
@@ -129,7 +288,9 @@ export async function cancelErase(): Promise<void> {
  * center (same async lifecycle as Edit-tab generation), and leave drawing
  * mode. The caller (EraseDrawingView) is expected to surface thrown errors.
  */
-export async function confirmErase(): Promise<void> {
+export async function confirmErase(
+  options: EraseRunOptions = {},
+): Promise<void> {
   const {
     modelId,
     modelOptions,
@@ -161,15 +322,23 @@ export async function confirmErase(): Promise<void> {
 
   useEraseStore.getState().setBusy(true);
 
+  const effectiveCount = clampBatchCount(options.count);
+  const captureLock = options.captureMutex ?? psCaptureMutex;
+  const scheduler =
+    options.concurrencyScheduler ?? providerConcurrencyScheduler;
+
   let capturedStencilLayerId: number | null = null;
   let activeTaskId: string | null = null;
+  let stencilDiscarded = false;
   const discardStencil = () => {
+    if (stencilDiscarded) return;
     const stencilId =
       capturedStencilLayerId ??
       (activeTaskId
         ? useTaskStore.getState().tasks[activeTaskId]?.eraseStencilLayerId
         : null);
     if (stencilId != null) {
+      stencilDiscarded = true;
       capturedStencilLayerId = null;
       deleteLayerIfExists(stencilId, documentId).catch(() => {});
     }
@@ -182,6 +351,9 @@ export async function confirmErase(): Promise<void> {
     generationOptions: modelOptions,
     feather: ERASE_DEFAULT_FEATHER,
     maskMode: "none",
+    targetCount: effectiveCount,
+    onTaskCreated: options.onTaskCreated,
+    onCaptureComplete: options.onCaptureComplete,
     documentContext: {
       documentId,
       documentName,
@@ -194,37 +366,50 @@ export async function confirmErase(): Promise<void> {
       isCancelled,
       onPrepared,
       onPending,
+      onCaptureComplete,
+      onSubtaskResult,
+      onSubtaskError,
     }) => {
       activeTaskId = taskId;
       try {
-        const { image, mask, region, stencilLayerId, revealMask } =
-          await captureEraseInputs(redLayerId, taskId, targetDocument);
-        capturedStencilLayerId = stencilLayerId;
-        useTaskStore.getState().setEraseStencilLayerId(taskId, stencilLayerId);
+        const captured = await captureLock.runExclusive(async () => {
+          const inputs = await captureEraseInputs(
+            redLayerId,
+            taskId,
+            targetDocument,
+          );
+          capturedStencilLayerId = inputs.stencilLayerId;
+          useTaskStore
+            .getState()
+            .setEraseStencilLayerId(taskId, inputs.stencilLayerId);
 
-        const bounds = {
-          left: region.left,
-          top: region.top,
-          right: region.left + region.width,
-          bottom: region.top + region.height,
-          width: region.width,
-          height: region.height,
-        };
-        // Persist bounds + original reveal mask BEFORE remote submission so
-        // restart-resume can recover exact placement even after checkpoint cleanup.
-        onPrepared(bounds, null, revealMask);
+          const bounds = {
+            left: inputs.region.left,
+            top: inputs.region.top,
+            right: inputs.region.left + inputs.region.width,
+            bottom: inputs.region.top + inputs.region.height,
+            width: inputs.region.width,
+            height: inputs.region.height,
+          };
+          // Persist bounds + original reveal mask BEFORE remote submission so
+          // restart-resume can recover exact placement even after checkpoint cleanup.
+          onPrepared(bounds, null, inputs.revealMask);
 
-        // Drawing mode's job is done once inputs are captured; submission +
-        // progress now live in the task center, same as Edit-tab generation.
-        await exitAndRestore();
+          // Drawing mode's job is done once inputs are captured; submission +
+          // progress now live in the task center, same as Edit-tab generation.
+          await exitAndRestore();
+          return { ...inputs, bounds };
+        });
+
+        onCaptureComplete();
 
         if (isCancelled()) {
-          throw new Error("cancelled");
+          throw new Error("Cancelled");
         }
 
         const payload = model.createPayload({
-          image,
-          mask,
+          image: captured.image,
+          mask: captured.mask,
           outputFormat: model.defaultOutputFormat,
           options: modelOptions,
         });
@@ -232,18 +417,20 @@ export async function confirmErase(): Promise<void> {
         assertProviderEnabledForSubmission(model.providerId || model.provider, {
           providerLabel: model.provider,
         });
-        const resultUrls = await runSdkErase({
-          modelId: model.id,
+
+        const resultUrls = await runEraseFanOut({
+          taskId,
+          model,
           payload,
-          requestId: taskId,
+          count: effectiveCount,
+          scheduler,
           isCancelled,
           onPending,
+          onSubtaskResult,
+          onSubtaskError,
         });
-        if (!resultUrls || resultUrls.length === 0) {
-          throw new Error(t("error_no_images"));
-        }
 
-        return { resultUrls, bounds };
+        return { resultUrls, bounds: captured.bounds };
       } catch (e) {
         await exitAndRestore();
         discardStencil();
@@ -257,12 +444,16 @@ export async function confirmErase(): Promise<void> {
         throw e;
       }
     },
-    onGenerationError: async (msg) => {
-      await app.showAlert(t("error_erase_failed") + `: ${msg}`);
-    },
-    onPlacementError: async (msg) => {
-      await app.showAlert(t("error_place_failed") + `: ${msg}`);
-    },
+    onGenerationError:
+      options.onGenerationError ??
+      (async (msg) => {
+        await app.showAlert(t("error_erase_failed") + `: ${msg}`);
+      }),
+    onPlacementError:
+      options.onPlacementError ??
+      (async (msg) => {
+        await app.showAlert(t("error_place_failed") + `: ${msg}`);
+      }),
   });
 
   if (outcome.taskId === null) {
@@ -290,6 +481,7 @@ export async function eraseFromExistingSelection(
   modelId: string,
   modelOptions: Record<string, string> = {},
   pinnedContext?: PinnedEraseDocumentContext,
+  options: EraseRunOptions = {},
 ): Promise<void> {
   const ctx = pinnedContext ?? getCurrentDocumentContext();
   if (!ctx) throw new Error(t("error_no_doc"));
@@ -305,21 +497,31 @@ export async function eraseFromExistingSelection(
       ? { width: target.width, height: target.height }
       : undefined;
 
-  const bounds = await getSelectionBounds(ctx.documentId, expectedSize);
-  if (!bounds) {
+  const effectiveCount = clampBatchCount(options.count);
+  const captureLock = options.captureMutex ?? psCaptureMutex;
+  const scheduler =
+    options.concurrencyScheduler ?? providerConcurrencyScheduler;
+
+  const initialBounds = await captureLock.runExclusive(() =>
+    getSelectionBounds(ctx.documentId, expectedSize),
+  );
+  if (!initialBounds) {
     await app.showAlert(t("error_no_selection_for_erase"));
     return;
   }
 
   let capturedStencilLayerId: number | null = null;
   let activeTaskId: string | null = null;
+  let stencilDiscarded = false;
   const discardStencil = () => {
+    if (stencilDiscarded) return;
     const stencilId =
       capturedStencilLayerId ??
       (activeTaskId
         ? useTaskStore.getState().tasks[activeTaskId]?.eraseStencilLayerId
         : null);
     if (stencilId != null) {
+      stencilDiscarded = true;
       capturedStencilLayerId = null;
       deleteLayerIfExists(stencilId, ctx.documentId).catch(() => {});
     }
@@ -332,6 +534,9 @@ export async function eraseFromExistingSelection(
     generationOptions: modelOptions,
     feather: ERASE_DEFAULT_FEATHER,
     maskMode: "none",
+    targetCount: effectiveCount,
+    onTaskCreated: options.onTaskCreated,
+    onCaptureComplete: options.onCaptureComplete,
     documentContext: {
       documentId: ctx.documentId,
       documentName: ctx.documentName,
@@ -344,31 +549,43 @@ export async function eraseFromExistingSelection(
       isCancelled,
       onPrepared,
       onPending,
+      onCaptureComplete,
+      onSubtaskResult,
+      onSubtaskError,
     }) => {
       activeTaskId = taskId;
       try {
-        const { image, mask, region, stencilLayerId, revealMask } =
-          await captureEraseInputsFromSelection(taskId, targetDocument);
-        capturedStencilLayerId = stencilLayerId;
-        useTaskStore.getState().setEraseStencilLayerId(taskId, stencilLayerId);
+        const captured = await captureLock.runExclusive(async () => {
+          const inputs = await captureEraseInputsFromSelection(
+            taskId,
+            targetDocument,
+          );
+          capturedStencilLayerId = inputs.stencilLayerId;
+          useTaskStore
+            .getState()
+            .setEraseStencilLayerId(taskId, inputs.stencilLayerId);
 
-        const bounds = {
-          left: region.left,
-          top: region.top,
-          right: region.left + region.width,
-          bottom: region.top + region.height,
-          width: region.width,
-          height: region.height,
-        };
-        onPrepared(bounds, null, revealMask);
+          const bounds = {
+            left: inputs.region.left,
+            top: inputs.region.top,
+            right: inputs.region.left + inputs.region.width,
+            bottom: inputs.region.top + inputs.region.height,
+            width: inputs.region.width,
+            height: inputs.region.height,
+          };
+          onPrepared(bounds, null, inputs.revealMask);
+          return { ...inputs, bounds };
+        });
+
+        onCaptureComplete();
 
         if (isCancelled()) {
-          throw new Error("cancelled");
+          throw new Error("Cancelled");
         }
 
         const payload = model.createPayload({
-          image,
-          mask,
+          image: captured.image,
+          mask: captured.mask,
           outputFormat: model.defaultOutputFormat,
           options: modelOptions,
         });
@@ -376,18 +593,20 @@ export async function eraseFromExistingSelection(
         assertProviderEnabledForSubmission(model.providerId || model.provider, {
           providerLabel: model.provider,
         });
-        const resultUrls = await runSdkErase({
-          modelId: model.id,
+
+        const resultUrls = await runEraseFanOut({
+          taskId,
+          model,
           payload,
-          requestId: taskId,
+          count: effectiveCount,
+          scheduler,
           isCancelled,
           onPending,
+          onSubtaskResult,
+          onSubtaskError,
         });
-        if (!resultUrls || resultUrls.length === 0) {
-          throw new Error(t("error_no_images"));
-        }
 
-        return { resultUrls, bounds };
+        return { resultUrls, bounds: captured.bounds };
       } catch (e) {
         discardStencil();
         const rawMsg = e instanceof Error ? e.message : String(e);
@@ -397,12 +616,16 @@ export async function eraseFromExistingSelection(
         throw e;
       }
     },
-    onGenerationError: async (msg) => {
-      await app.showAlert(t("error_erase_failed") + `: ${msg}`);
-    },
-    onPlacementError: async (msg) => {
-      await app.showAlert(t("error_place_failed") + `: ${msg}`);
-    },
+    onGenerationError:
+      options.onGenerationError ??
+      (async (msg) => {
+        await app.showAlert(t("error_erase_failed") + `: ${msg}`);
+      }),
+    onPlacementError:
+      options.onPlacementError ??
+      (async (msg) => {
+        await app.showAlert(t("error_place_failed") + `: ${msg}`);
+      }),
   });
 
   if (outcome.status !== "completed") {
@@ -491,7 +714,9 @@ export async function cancelSelectionAdjustment(): Promise<void> {
  * Discard the base snapshot, leave the adjustment view, and run the erase
  * pipeline strictly on the original target document.
  */
-export async function confirmSelectionAdjustment(): Promise<void> {
+export async function confirmSelectionAdjustment(
+  options: EraseRunOptions = {},
+): Promise<void> {
   const {
     modelId,
     modelOptions,
@@ -514,10 +739,15 @@ export async function confirmSelectionAdjustment(): Promise<void> {
   }
   useEraseStore.getState().exit();
 
-  await eraseFromExistingSelection(modelId, modelOptions, {
-    documentId,
-    documentName,
-    documentWidth,
-    documentHeight,
-  });
+  await eraseFromExistingSelection(
+    modelId,
+    modelOptions,
+    {
+      documentId,
+      documentName,
+      documentWidth,
+      documentHeight,
+    },
+    options,
+  );
 }

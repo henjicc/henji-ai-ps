@@ -1,6 +1,7 @@
-import { action, app, imaging } from "../host";
+import { action, app, constants, imaging } from "../host";
 import { runInModal } from "../modal";
 import { assertBatchPlaySucceeded } from "../batch-play/result";
+import { selectLayerByIdDescriptor } from "../batch-play/artboard";
 import {
   assertDocumentMatchesSnapshot,
   type DocumentTargetSnapshot,
@@ -64,6 +65,8 @@ interface LayerNodeLike {
     bottom?: number;
   };
   layers?: ArrayLike<LayerNodeLike> | null;
+  move?: (relative: unknown, placement: unknown) => Promise<void> | void;
+  delete?: () => Promise<void> | void;
 }
 
 export interface ComfyGrayscaleBuffer {
@@ -86,7 +89,8 @@ export interface ComfyPlaceOutputItem {
   bounds?: SelectionBounds;
   zIndex?: number;
   targetLayerId?: number;
-  replaceLayerId?: number;
+  replaceLayerId?: number | null;
+  resultIndex?: number;
   featherRadius?: number;
   maskMode?: MaskMode;
 }
@@ -113,6 +117,18 @@ export interface PlaceComfyOutputsOptions {
   ) => Promise<void>;
   /** Automatically apply Crop & Stitch revealMask to `edit_result` layers (default `true`). */
   applyRevealMask?: boolean;
+  /**
+   * Optional layer ID to replace in-place (preserving Z-order) for a single-image
+   * visual output (`edit_result`, `generated_layer`, `rgba_cutout`, `svg_vector`)
+   * when the item does not specify its own `replaceLayerId`.
+   */
+  replaceLayerId?: number | null;
+  /**
+   * When set, narrows placement to the single visual output matching
+   * `resultIndex === targetResultIndex` (falling back to array index when an
+   * item omits `resultIndex`), instead of placing every batch variant at once.
+   */
+  targetResultIndex?: number;
   isCancelled?: CancelCheck;
 }
 
@@ -816,6 +832,46 @@ async function applyLayerVisualProps(
   }
 }
 
+const SINGLE_IMAGE_VISUAL_ROLES = new Set<ComfyOutputRole>([
+  "edit_result",
+  "generated_layer",
+  "rgba_cutout",
+  "svg_vector",
+]);
+
+function normalizeReplaceLayerId(
+  value: number | null | undefined,
+): number | null {
+  return typeof value === "number" && Number.isFinite(value) && value > 0
+    ? value
+    : null;
+}
+
+async function selectLayerBestEffort(layerId: number): Promise<boolean> {
+  try {
+    const res = await action.batchPlay([selectLayerByIdDescriptor(layerId)], {
+      synchronousExecution: true,
+    });
+    const first = Array.isArray(res)
+      ? (res[0] as { _obj?: string; message?: string } | undefined)
+      : undefined;
+    if (first?._obj === "error") {
+      console.warn(
+        `[comfy-place] Could not select layer ${layerId} before replacement:`,
+        first.message,
+      );
+      return false;
+    }
+    return true;
+  } catch (err) {
+    console.warn(
+      `[comfy-place] Failed to select layer ${layerId} before replacement:`,
+      err,
+    );
+    return false;
+  }
+}
+
 async function placeFileLayerInsideModal(options: {
   target: PsDoc;
   file: Awaited<ReturnType<typeof downloadLayerFile>>;
@@ -825,6 +881,7 @@ async function placeFileLayerInsideModal(options: {
   opacity?: number;
   visible?: boolean;
   isVector?: boolean;
+  replaceLayer?: LayerNodeLike | null;
 }): Promise<number> {
   const {
     target,
@@ -835,6 +892,7 @@ async function placeFileLayerInsideModal(options: {
     opacity,
     visible,
     isVector = false,
+    replaceLayer = null,
   } = options;
   const targetWidth = Math.max(1, Math.round(bounds.width));
   const targetHeight = Math.max(1, Math.round(bounds.height));
@@ -844,12 +902,16 @@ async function placeFileLayerInsideModal(options: {
     let placedLayer:
       | Awaited<ReturnType<typeof placeFileAsSmartObjectLayer>>["layer"]
       | null = null;
+    let selectedReplaceLayer = false;
     try {
       app.activeDocument = target;
       if (app.activeDocument?.id !== target.id) {
         throw new Error("Failed to activate target document");
       }
       topLayerBeforePlace = target.layers[0];
+      if (replaceLayer) {
+        selectedReplaceLayer = await selectLayerBestEffort(replaceLayer.id);
+      }
       const placed = await placeFileAsSmartObjectLayer({
         target,
         file,
@@ -873,10 +935,25 @@ async function placeFileLayerInsideModal(options: {
       );
     }
     if (placedLayer) {
-      await nestLayerInArtboardOrTop(target, placedLayer as never, {
-        referenceBounds: bounds,
-        fallbackTopLayer: topLayerBeforePlace as never,
-      });
+      if (replaceLayer) {
+        // When replacing in-place, `placeEvent` already landed directly above
+        // `replaceLayer`; only move if selecting `replaceLayer` failed.
+        if (!selectedReplaceLayer) {
+          try {
+            await (placedLayer as unknown as LayerNodeLike).move?.(
+              replaceLayer,
+              constants.ElementPlacement.PLACEBEFORE,
+            );
+          } catch {
+            // Best-effort Z-order placement when old layer could not be selected.
+          }
+        }
+      } else {
+        await nestLayerInArtboardOrTop(target, placedLayer as never, {
+          referenceBounds: bounds,
+          fallbackTopLayer: topLayerBeforePlace as never,
+        });
+      }
       placedLayer.name = layerName.slice(0, 200);
       placedLayer.blendMode = resolvePhotoshopBlendMode(blendMode);
       placedLayer.opacity =
@@ -890,6 +967,11 @@ async function placeFileLayerInsideModal(options: {
     throw new Error(
       "Photoshop placeEvent is required to place SVG vector layers without rasterization",
     );
+  }
+
+  if (replaceLayer) {
+    app.activeDocument = target;
+    await selectLayerBestEffort(replaceLayer.id);
   }
 
   const image = await app.open(file);
@@ -908,11 +990,22 @@ async function placeFileLayerInsideModal(options: {
     }
 
     app.activeDocument = target;
-    const topLayer = target.layers[0];
-    await nestLayerInArtboardOrTop(target, imported as never, {
-      referenceBounds: bounds,
-      fallbackTopLayer: topLayer as never,
-    });
+    if (replaceLayer) {
+      try {
+        await (imported as unknown as LayerNodeLike).move?.(
+          replaceLayer,
+          constants.ElementPlacement.PLACEBEFORE,
+        );
+      } catch {
+        // Best-effort Z-order placement directly above old layer.
+      }
+    } else {
+      const topLayer = target.layers[0];
+      await nestLayerInArtboardOrTop(target, imported as never, {
+        referenceBounds: bounds,
+        fallbackTopLayer: topLayer as never,
+      });
+    }
 
     imported.name = layerName.slice(0, 200);
     imported.blendMode = resolvePhotoshopBlendMode(blendMode);
@@ -973,6 +1066,8 @@ export async function placeComfyOutputs(
     deferRegionPlacement = false,
     finalizeEditResult,
     applyRevealMask = true,
+    replaceLayerId = null,
+    targetResultIndex,
     isCancelled = () => false,
   } = options;
 
@@ -984,6 +1079,33 @@ export async function placeComfyOutputs(
     throw new Error("No ComfyUI outputs provided for placement");
   }
   checkCancelled();
+
+  interface IndexedOutput {
+    index: number;
+    item: ComfyPlaceOutputItem;
+  }
+
+  let selectedOutputs: IndexedOutput[];
+  if (targetResultIndex !== undefined) {
+    if (!Number.isInteger(targetResultIndex) || targetResultIndex < 0) {
+      throw new Error(`Invalid targetResultIndex: ${String(targetResultIndex)}`);
+    }
+    const matched = outputs
+      .map((item, index) => ({ index, item }))
+      .find(
+        ({ index, item }) =>
+          SINGLE_IMAGE_VISUAL_ROLES.has(item.role) &&
+          (item.resultIndex ?? index) === targetResultIndex,
+      );
+    if (!matched) {
+      throw new Error(
+        `No ComfyUI visual output found for targetResultIndex ${targetResultIndex}`,
+      );
+    }
+    selectedOutputs = [matched];
+  } else {
+    selectedOutputs = outputs.map((item, index) => ({ index, item }));
+  }
 
   const initialResolved = findDocument(documentId);
   const initialAbCtx = initialResolved
@@ -1017,19 +1139,13 @@ export async function placeComfyOutputs(
     height: docHeight,
   };
 
-  interface IndexedOutput {
-    index: number;
-    item: ComfyPlaceOutputItem;
-  }
-
   const editItems: IndexedOutput[] = [];
   const stackItems: IndexedOutput[] = [];
   const modalLayerItems: IndexedOutput[] = [];
   const modalMaskItems: IndexedOutput[] = [];
   const modalSelectionItems: IndexedOutput[] = [];
 
-  for (let index = 0; index < outputs.length; index++) {
-    const item = outputs[index];
+  for (const { index, item } of selectedOutputs) {
     switch (item.role) {
       case "edit_result":
         if (!item.imageUrl) {
@@ -1074,6 +1190,20 @@ export async function placeComfyOutputs(
       }
     }
   }
+
+  const totalSingleVisualCount = editItems.length + modalLayerItems.length;
+  const defaultReplaceLayerId =
+    totalSingleVisualCount === 1
+      ? normalizeReplaceLayerId(replaceLayerId)
+      : null;
+  const resolveItemReplaceLayerId = (
+    item: ComfyPlaceOutputItem,
+  ): number | null => {
+    if (item.replaceLayerId !== undefined) {
+      return normalizeReplaceLayerId(item.replaceLayerId);
+    }
+    return defaultReplaceLayerId;
+  };
 
   // Pre-download all direct-modal layer files strictly OUTSIDE executeAsModal.
   const downloadedFiles = new Map<
@@ -1187,10 +1317,11 @@ export async function placeComfyOutputs(
         isCancelled,
       };
 
+      const effectiveReplaceLayerId = resolveItemReplaceLayerId(item);
       const placedLayerId =
-        item.replaceLayerId != null
+        effectiveReplaceLayerId != null
           ? await replaceLayerContent(
-              item.replaceLayerId,
+              effectiveReplaceLayerId,
               item.imageUrl!,
               region,
               item.layerName,
@@ -1217,7 +1348,7 @@ export async function placeComfyOutputs(
       if (placedLayerId == null) {
         throw new Error("Failed to place ComfyUI edit_result layer");
       }
-      if (item.replaceLayerId == null) {
+      if (effectiveReplaceLayerId == null) {
         createdStageLayerIds.push(placedLayerId);
       }
       preferredMaskTargetLayerId = placedLayerId;
@@ -1298,7 +1429,11 @@ export async function placeComfyOutputs(
             throw new Error("Failed to activate target document");
           }
 
-          // 3a. Create pixel/cutout layers first so paired `ps_mask` can attach cleanly.
+          // 3a. Create pixel/cutout/vector layers first so paired `ps_mask` can attach cleanly.
+          const pendingReplacements: Array<{
+            oldLayerId: number;
+            newLayerId: number;
+          }> = [];
           for (const { index, item } of modalLayerItems) {
             checkCancelled();
             const file = downloadedFiles.get(index);
@@ -1332,6 +1467,19 @@ export async function placeComfyOutputs(
                 : item.role === "rgba_cutout"
                   ? "ComfyUI Cutout"
                   : "ComfyUI Generated";
+            const effectiveReplaceLayerId = resolveItemReplaceLayerId(item);
+            const oldLayerToReplace =
+              effectiveReplaceLayerId != null
+                ? findLayerById(
+                    doc.layers as unknown as ArrayLike<LayerNodeLike>,
+                    effectiveReplaceLayerId,
+                  )
+                : null;
+            if (effectiveReplaceLayerId != null && !oldLayerToReplace) {
+              console.warn(
+                `[comfy-place] Layer with ID ${effectiveReplaceLayerId} not found, creating new layer`,
+              );
+            }
             const layerId = await placeFileLayerInsideModal({
               target: doc,
               file,
@@ -1341,7 +1489,14 @@ export async function placeComfyOutputs(
               opacity: item.opacity,
               visible: item.visible,
               isVector,
+              replaceLayer: oldLayerToReplace,
             });
+            if (oldLayerToReplace) {
+              pendingReplacements.push({
+                oldLayerId: oldLayerToReplace.id,
+                newLayerId: layerId,
+              });
+            }
             if (item.role === "rgba_cutout") {
               preferredMaskTargetLayerId = layerId;
             } else {
@@ -1422,6 +1577,23 @@ export async function placeComfyOutputs(
               index,
               role: item.role,
             });
+          }
+
+          // 3d. Delete replaced layers ONLY after all new layers and paired masks succeed.
+          for (const { oldLayerId, newLayerId } of pendingReplacements) {
+            const layerToDelete = findLayerById(
+              doc.layers as unknown as ArrayLike<LayerNodeLike>,
+              oldLayerId,
+            );
+            if (!layerToDelete || layerToDelete.id === newLayerId) {
+              throw new Error(
+                `Failed to verify previous layer ${oldLayerId} before deletion`,
+              );
+            }
+            if (typeof layerToDelete.delete !== "function") {
+              throw new Error(`Previous layer ${oldLayerId} cannot be deleted`);
+            }
+            await layerToDelete.delete();
           }
 
           checkCancelled();

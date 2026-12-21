@@ -40,7 +40,13 @@ import {
   normalizeModelUiControlValues,
   resolveModelUiControlOptions,
 } from "../core/models/model-ui-controls";
-import { resolveEffectiveRatios } from "../core/use-cases/run-generation";
+import {
+  clampBatchCount,
+  isComfyWorkflowBatchCountSupported,
+  psCaptureMutex,
+  resolveEffectiveRatios,
+} from "../core/use-cases/run-generation";
+import type { AsyncMutex } from "../core/scheduler/provider-concurrency";
 import {
   computeExpansionFromCropDescriptor,
   computeExpansionFromPreset,
@@ -93,9 +99,12 @@ import {
 } from "../core/prompt-optimization";
 import {
   deleteComfyWorkflow,
+  extractComfyWorkflowId,
   fetchComfyUiTelemetry,
   freeComfyUiMemory,
   getCachedComfyCapabilities,
+  getComfyWorkflowPackage,
+  isComfyModelId,
   listComfyWorkflowRecords,
   openAndImportLocalComfyWorkflowJson,
   runComfyWorkflowPreflight,
@@ -256,15 +265,21 @@ import {
   runPromptOptimization,
 } from "../features/prompt-optimization/run-prompt-optimization";
 import type {
+  CancelManyTasksRpcArgs,
+  CancelManyTasksRpcResult,
   CreateRunRpcArgs,
+  CreateRunRpcResult,
   CrossArtboardRefSlot,
   DiscoverLlmModelsRpcResult,
+  EraseConfirmDrawingRpcArgs,
+  EraseConfirmRpcResult,
+  EraseConfirmSelectionRpcArgs,
   HostSnapshot,
   HostToWebViewMessage,
   LayerDecompRunArgs,
+  LayerDecompRunRpcResult,
   OptimizePromptRpcArgs,
   OutpaintCancelCropResult,
-  OutpaintCancelRpcResult,
   OutpaintPlanPreview,
   OutpaintPlanRpcArgs,
   OutpaintRunRpcArgs,
@@ -272,6 +287,7 @@ import type {
   OutpaintStartCropResult,
   OutpaintStateResult,
   PanelId,
+  PlaceToolResultArgs,
   PromptOptSettingsStateResult,
   PsThemeName,
   PsThemePayload,
@@ -289,6 +305,7 @@ import type {
   ToolPriceEstimateArgs,
   UnifiedSettingsStateResult,
   UpscaleRunArgs,
+  UpscaleRunRpcResult,
   WebViewToHostMessage,
 } from "./protocol";
 
@@ -499,15 +516,6 @@ let pushScheduled = false;
 let subscribersBound = false;
 let boundWindow: Window | null = null;
 
-let upscaleRunning = false;
-let upscaleCancelled = false;
-let activeUpscaleTaskId: string | null = null;
-let layerRunning = false;
-let layerCancelled = false;
-let activeLayerTaskId: string | null = null;
-let outpaintRunning = false;
-let outpaintCancelled = false;
-let activeOutpaintTaskId: string | null = null;
 let lastLayerResult: (DecompositionResult & { taskId: string }) | null = null;
 let applyTaskSeq = 0;
 let canvasRevision = 0;
@@ -705,6 +713,22 @@ async function serializeTask(task: Task): Promise<SerializedTask> {
         ...(typeof rawLive.maxSteps === "number"
           ? { maxSteps: rawLive.maxSteps }
           : {}),
+        ...(rawLive.providerId ? { providerId: rawLive.providerId } : {}),
+        ...(typeof rawLive.activeSlots === "number"
+          ? { activeSlots: rawLive.activeSlots }
+          : {}),
+        ...(typeof rawLive.queuedSlots === "number"
+          ? { queuedSlots: rawLive.queuedSlots }
+          : {}),
+        ...(typeof rawLive.completedCount === "number"
+          ? { completedCount: rawLive.completedCount }
+          : {}),
+        ...(typeof rawLive.failedCount === "number"
+          ? { failedCount: rawLive.failedCount }
+          : {}),
+        ...(typeof rawLive.targetCount === "number"
+          ? { targetCount: rawLive.targetCount }
+          : {}),
       }
     : undefined;
   return {
@@ -739,6 +763,8 @@ async function serializeTask(task: Task): Promise<SerializedTask> {
       task.tabType !== "erase" &&
       task.tabType !== TAB_OUTPAINT &&
       (task.toolResult?.kind == null || isArtboardCompatibleComfyTask(task)),
+    targetCount: task.targetCount ?? 1,
+    failedSubtasks: task.failedSubtasks ?? 0,
   };
 }
 
@@ -1129,6 +1155,16 @@ function ensureStoreSubscriptions(): void {
   }
 }
 
+function resolveModelSupportsBatchCount(model: Model): boolean {
+  const isComfy =
+    (model.providerId || model.provider).toLowerCase() === "comfyui" ||
+    isComfyModelId(model.id);
+  if (!isComfy) return true;
+  const workflowId = extractComfyWorkflowId(model.id);
+  const pkg = workflowId ? getComfyWorkflowPackage(workflowId) : undefined;
+  return isComfyWorkflowBatchCountSupported(pkg);
+}
+
 async function resolveModelUiStateRpc(
   args: ResolveModelUiArgs,
 ): Promise<ResolvedModelUiState | null> {
@@ -1230,6 +1266,11 @@ async function resolveModelUiStateRpc(
   }
 
   const caps = settings.capabilities;
+  const supportsBatchCount = resolveModelSupportsBatchCount(model);
+  const effectiveCapabilities = {
+    ...caps,
+    multi_image: false,
+  };
   const resolutionOptions = [...(settings.resolutionOptions || ["1K", "2K", "4K"])];
   const effectiveResolution =
     resolveEffectiveResolution(settings, args.controls.resolution) ||
@@ -1243,6 +1284,9 @@ async function resolveModelUiStateRpc(
       !(settings.channel?.qualityTextOnly && args.hasImageInputs),
   );
 
+  const effectivePriceCount = supportsBatchCount
+    ? clampBatchCount(args.count)
+    : 1;
   const priceEstimate = getShowPriceEstimate()
     ? await estimateModelPrice({
         model,
@@ -1255,6 +1299,7 @@ async function resolveModelUiStateRpc(
         isEditMode: args.isEditMode,
         refImageCount: args.refImageCount ?? (args.hasImageInputs && !args.isEditMode ? 1 : 0),
         language: useAppStore.getState().language,
+        count: effectivePriceCount,
       })
     : null;
 
@@ -1263,7 +1308,8 @@ async function resolveModelUiStateRpc(
     refImagesEnabled: Boolean(settings.refImagesEnabled),
     maxRefImages: settings.maxRefImages ?? 0,
     promptOptional: Boolean(caps.promptOptional),
-    capabilities: caps,
+    capabilities: effectiveCapabilities,
+    supportsBatchCount,
     paramLimits: model.paramLimits || {},
     channels,
     activeChannelId: settings.channel?.id,
@@ -1527,6 +1573,83 @@ function formatOutpaintCropError(
   }
 }
 
+function inferOriginalOffsetFromLayers(
+  documentId: number,
+  prevWidth: number,
+  prevHeight: number,
+  dw: number,
+  dh: number,
+): { left: number; top: number } | null {
+  try {
+    const doc =
+      app.documents.find((candidate: any) => candidate?.id === documentId) ??
+      app.activeDocument;
+    if (!doc) return null;
+
+    const readLayerRect = (layer: any) => {
+      const b = layer?.bounds;
+      if (!b || typeof b !== "object") return null;
+      const left = Number(b.left ?? b._left);
+      const top = Number(b.top ?? b._top);
+      const right =
+        b.right !== undefined || b._right !== undefined
+          ? Number(b.right ?? b._right)
+          : left + Number(b.width);
+      const bottom =
+        b.bottom !== undefined || b._bottom !== undefined
+          ? Number(b.bottom ?? b._bottom)
+          : top + Number(b.height);
+      if (
+        !Number.isFinite(left) ||
+        !Number.isFinite(top) ||
+        !Number.isFinite(right) ||
+        !Number.isFinite(bottom)
+      ) {
+        return null;
+      }
+      return { left, top, width: right - left, height: bottom - top };
+    };
+
+    const candidates: any[] = [];
+    const activeLayers = (doc as any).activeLayers;
+    if (activeLayers && typeof activeLayers.length === "number") {
+      for (let i = 0; i < activeLayers.length; i += 1) {
+        if (activeLayers[i]) candidates.push(activeLayers[i]);
+      }
+    }
+    const allLayers = (doc as any).layers;
+    if (allLayers && typeof allLayers.length === "number") {
+      for (let i = 0; i < allLayers.length; i += 1) {
+        const layer = allLayers[i];
+        if (layer && !candidates.includes(layer)) {
+          candidates.push(layer);
+        }
+      }
+    }
+
+    for (const layer of candidates) {
+      const rect = readLayerRect(layer);
+      if (!rect) continue;
+      if (
+        Math.abs(rect.width - prevWidth) <= 2 &&
+        Math.abs(rect.height - prevHeight) <= 2 &&
+        rect.left >= -2 &&
+        rect.top >= -2 &&
+        rect.left <= dw + 2 &&
+        rect.top <= dh + 2
+      ) {
+        return {
+          left: Math.max(0, Math.min(dw, Math.round(rect.left))),
+          top: Math.max(0, Math.min(dh, Math.round(rect.top))),
+        };
+      }
+    }
+  } catch {
+    // Fall back to centered offset if host layer bounds cannot be read.
+  }
+  return null;
+}
+
 async function handleOutpaintCropCommitted(
   event: OutpaintCropCommittedEvent,
 ): Promise<void> {
@@ -1565,10 +1688,19 @@ async function handleOutpaintCropCommitted(
     if (dw <= 0 && dh <= 0) {
       store.setCropError(formatOutpaintCropError("no_expansion", lang));
     } else {
-      const left = Math.floor(dw / 2);
-      const right = dw - left;
-      const top = Math.floor(dh / 2);
-      const bottom = dh - top;
+      // Prefer inferring true original-canvas offset from matching layer bounds
+      // before falling back to symmetric 50/50 centering when descriptor.to is omitted.
+      const inferredOffset = inferOriginalOffsetFromLayers(
+        event.documentId,
+        event.prevWidth,
+        event.prevHeight,
+        dw,
+        dh,
+      );
+      const left = inferredOffset ? inferredOffset.left : Math.floor(dw / 2);
+      const right = Math.max(0, dw - left);
+      const top = inferredOffset ? inferredOffset.top : Math.floor(dh / 2);
+      const bottom = Math.max(0, dh - top);
       store.recordCropCommitted({
         top,
         right,
@@ -1806,34 +1938,35 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
       }
       const pinnedDoc = getCurrentDocumentContext();
       const refreshedRefs = [...rawRefImages];
-      if (
-        settings.refImagesEnabled &&
-        Array.isArray(input.artboardRefs) &&
-        input.artboardRefs.length > 0
-      ) {
-        const docId = pinnedDoc?.documentId ?? app.activeDocument?.id;
-        for (const slot of input.artboardRefs) {
-          if (
-            typeof slot?.index === "number" &&
-            slot.index >= 0 &&
-            slot.index < refreshedRefs.length &&
-            Number.isFinite(slot.artboardId) &&
-            (slot.artboardDocumentId == null || slot.artboardDocumentId === docId)
-          ) {
-            const fresh = await captureArtboardAsDataUrl(
-              slot.artboardId,
-              2048,
-              docId,
-            ).catch(() => null);
-            if (fresh?.url) {
-              refreshedRefs[slot.index] = fresh.url;
+      const artboardCtx = await psCaptureMutex.runExclusive(async () => {
+        if (
+          settings.refImagesEnabled &&
+          Array.isArray(input.artboardRefs) &&
+          input.artboardRefs.length > 0
+        ) {
+          const docId = pinnedDoc?.documentId ?? app.activeDocument?.id;
+          for (const slot of input.artboardRefs) {
+            if (
+              typeof slot?.index === "number" &&
+              slot.index >= 0 &&
+              slot.index < refreshedRefs.length &&
+              Number.isFinite(slot.artboardId) &&
+              (slot.artboardDocumentId == null ||
+                slot.artboardDocumentId === docId)
+            ) {
+              const fresh = await captureArtboardAsDataUrl(
+                slot.artboardId,
+                2048,
+                docId,
+              ).catch(() => null);
+              if (fresh?.url) {
+                refreshedRefs[slot.index] = fresh.url;
+              }
             }
           }
         }
-      }
-      const artboardCtx = await queryArtboardContext(
-        pinnedDoc?.documentId,
-      ).catch(() => null);
+        return queryArtboardContext(pinnedDoc?.documentId).catch(() => null);
+      });
       const storedRefs = settings.refImagesEnabled
         ? buildStoredTaskReferenceImages(
             refreshedRefs,
@@ -1855,86 +1988,132 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
         ...input.controls,
         ...(settings.channel ? { channel: settings.channel.id } : {}),
       };
-      try {
-        await runGenerationTask({
-          tabType: TAB_CREATE,
-          attachCanvas: effectiveIsEditMode,
-          modelId: model.id,
-          prompt: input.prompt,
-          generationOptions: { ...resolvedControls },
-          feather: resolvedFeather,
-          maskMode: resolvedMaskMode,
-          outputDestination: input.outputDestination,
-          outputAspectRatio: input.outputAspectRatio,
-          sourceArtboardId: artboardCtx?.activeArtboard?.id ?? null,
-          includeFullCanvasRef: effectiveIsEditMode
-            ? Boolean(input.includeFullCanvasRef)
-            : false,
-          followSelection: effectiveIsEditMode
-            ? false
-            : Boolean(input.followSelection),
-          referenceImages: storedRefs,
-          documentContext: pinnedDoc ?? undefined,
-          registrationQuality: effectiveIsEditMode ? "precise" : undefined,
-          execute: (context) => {
-            const onPrepared = Object.assign(
-              (
-                bounds: Parameters<typeof context.onPrepared>[0],
-                reference: Parameters<typeof context.onPrepared>[1],
-                eraseMask?: Parameters<typeof context.onPrepared>[2],
-              ) => {
-                context.onPrepared(bounds, reference, eraseMask);
-                notifyCanvasStateChanged();
-              },
-              { onSelectionSnapshot: context.onSelectionSnapshot },
-            );
-            return runCreateGeneration({
-              model,
-              prompt: input.prompt,
-              attachCanvas: effectiveIsEditMode,
-              referenceImages: settings.refImagesEnabled ? refreshedRefs : [],
-              controls: resolvedControls,
-              feather: resolvedFeather,
-              includeFullCanvasRef: effectiveIsEditMode
-                ? Boolean(input.includeFullCanvasRef)
-                : false,
-              followSelection: effectiveIsEditMode
-                ? false
-                : Boolean(input.followSelection),
-              outputDestination: input.outputDestination,
-              outputAspectRatio: input.outputAspectRatio,
-              requestId: context.taskId,
-              onPrepared,
-              onSelectionSnapshot: context.onSelectionSnapshot,
-              onPending: context.onPending,
-              onToolResult: context.onToolResult,
-              targetDocumentId: context.targetDocument.documentId,
-              targetDocumentSize:
-                context.targetDocument.width !== undefined &&
-                context.targetDocument.height !== undefined
-                  ? {
-                      width: context.targetDocument.width,
-                      height: context.targetDocument.height,
-                    }
-                  : undefined,
-              registrationQuality: effectiveIsEditMode ? "precise" : undefined,
-              isCancelled: context.isCancelled,
-            });
-          },
-          onNoDocument: async () => {
-            emitToast(t("error_no_doc"), "error", "ai-gen-panel");
-          },
-          onGenerationError: async (msg) => {
-            emitToast(`${t("error_generate_failed")}: ${msg}`, "error");
-          },
-          onPlacementError: async (msg) => {
-            emitToast(`${t("error_place_failed")}: ${msg}`, "error");
-          },
+      const targetCount = resolveModelSupportsBatchCount(model)
+        ? clampBatchCount(input.count)
+        : 1;
+
+      let createdTaskId: string | null = null;
+      let readySettled = false;
+      let resolveReady!: (value: CreateRunRpcResult | null) => void;
+      const readyPromise = new Promise<CreateRunRpcResult | null>((resolve) => {
+        resolveReady = (value) => {
+          if (readySettled) return;
+          readySettled = true;
+          resolve(value);
+        };
+      });
+
+      const detachedTask = runGenerationTask({
+        tabType: TAB_CREATE,
+        attachCanvas: effectiveIsEditMode,
+        modelId: model.id,
+        prompt: input.prompt,
+        generationOptions: { ...resolvedControls },
+        feather: resolvedFeather,
+        maskMode: resolvedMaskMode,
+        targetCount,
+        outputDestination: input.outputDestination,
+        outputAspectRatio: input.outputAspectRatio,
+        sourceArtboardId: artboardCtx?.activeArtboard?.id ?? null,
+        includeFullCanvasRef: effectiveIsEditMode
+          ? Boolean(input.includeFullCanvasRef)
+          : false,
+        followSelection: effectiveIsEditMode
+          ? false
+          : Boolean(input.followSelection),
+        referenceImages: storedRefs,
+        documentContext: pinnedDoc ?? undefined,
+        registrationQuality: effectiveIsEditMode ? "precise" : undefined,
+        onTaskCreated: (taskId) => {
+          createdTaskId = taskId;
+        },
+        onCaptureComplete: () => {
+          if (createdTaskId) {
+            resolveReady({ taskId: createdTaskId });
+          }
+        },
+        execute: (context) => {
+          const onPrepared = Object.assign(
+            (
+              bounds: Parameters<typeof context.onPrepared>[0],
+              reference: Parameters<typeof context.onPrepared>[1],
+              eraseMask?: Parameters<typeof context.onPrepared>[2],
+            ) => {
+              context.onPrepared(bounds, reference, eraseMask);
+              notifyCanvasStateChanged();
+            },
+            { onSelectionSnapshot: context.onSelectionSnapshot },
+          );
+          return runCreateGeneration({
+            model,
+            prompt: input.prompt,
+            attachCanvas: effectiveIsEditMode,
+            referenceImages: settings.refImagesEnabled ? refreshedRefs : [],
+            controls: resolvedControls,
+            count: targetCount,
+            captureMutex: psCaptureMutex,
+            feather: resolvedFeather,
+            includeFullCanvasRef: effectiveIsEditMode
+              ? Boolean(input.includeFullCanvasRef)
+              : false,
+            followSelection: effectiveIsEditMode
+              ? false
+              : Boolean(input.followSelection),
+            outputDestination: input.outputDestination,
+            outputAspectRatio: input.outputAspectRatio,
+            requestId: context.taskId,
+            onPrepared,
+            onSelectionSnapshot: context.onSelectionSnapshot,
+            onPending: context.onPending,
+            onToolResult: context.onToolResult,
+            onCaptureComplete: context.onCaptureComplete,
+            onSubtaskResult: context.onSubtaskResult,
+            onSubtaskError: context.onSubtaskError,
+            targetDocumentId: context.targetDocument.documentId,
+            targetDocumentSize:
+              context.targetDocument.width !== undefined &&
+              context.targetDocument.height !== undefined
+                ? {
+                    width: context.targetDocument.width,
+                    height: context.targetDocument.height,
+                  }
+                : undefined,
+            registrationQuality: effectiveIsEditMode ? "precise" : undefined,
+            isCancelled: context.isCancelled,
+          });
+        },
+        onNoDocument: async () => {
+          emitToast(t("error_no_doc"), "error", "ai-gen-panel");
+        },
+        onGenerationError: async (msg) => {
+          emitToast(`${t("error_generate_failed")}: ${msg}`, "error");
+        },
+        onPlacementError: async (msg) => {
+          emitToast(`${t("error_place_failed")}: ${msg}`, "error");
+        },
+      });
+
+      void detachedTask
+        .then((outcome) => {
+          resolveReady(outcome.taskId ? { taskId: outcome.taskId } : null);
+        })
+        .catch((error) => {
+          const msg = error instanceof Error ? error.message : String(error);
+          console.error(
+            "[Create]",
+            sanitizeLogValue({ modelId: model.id, taskId: createdTaskId, error }),
+          );
+          if (createdTaskId) {
+            useTaskStore.getState().failTask(createdTaskId, msg);
+          }
+          emitToast(`${t("error_generate_failed")}: ${msg}`, "error");
+          resolveReady(createdTaskId ? { taskId: createdTaskId } : null);
+        })
+        .finally(() => {
+          notifyCanvasStateChanged();
         });
-      } finally {
-        notifyCanvasStateChanged();
-      }
-      return null;
+
+      return await readyPromise;
     }
 
     case "refImages.pickFiles": {
@@ -2648,11 +2827,20 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
       }
     }
     case "tasks.placeToolResult": {
+      const input = (args ?? {}) as Partial<PlaceToolResultArgs>;
+      const taskId = String(input.taskId ?? "");
+      const destination = input.destination as UpscaleDestination | undefined;
+      const urlIndex =
+        typeof input.urlIndex === "number" &&
+        Number.isInteger(input.urlIndex) &&
+        input.urlIndex >= 0
+          ? input.urlIndex
+          : undefined;
       try {
-        await placeToolTaskResult(
-          String(args?.taskId ?? ""),
-          args?.destination as UpscaleDestination | undefined,
-        );
+        await placeToolTaskResult(taskId, {
+          ...(destination ? { destination } : {}),
+          ...(urlIndex !== undefined ? { urlIndex } : {}),
+        });
         return null;
       } finally {
         notifyCanvasStateChanged();
@@ -2866,6 +3054,30 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
       }
       return null;
     }
+    case "tasks.cancelMany": {
+      const input = (args ?? {}) as Partial<CancelManyTasksRpcArgs>;
+      const rawIds = Array.isArray(input.taskIds) ? input.taskIds : [];
+      const uniqueIds = new Set(
+        rawIds.filter(
+          (id): id is string => typeof id === "string" && id.trim().length > 0,
+        ),
+      );
+      const state = useTaskStore.getState();
+      let cancelledCount = 0;
+      for (const taskId of uniqueIds) {
+        const task = state.tasks[taskId];
+        if (!task || task.status !== TASK_STATUS_RUNNING) continue;
+        state.cancelTask(taskId);
+        cancelledCount += 1;
+        if (task.tabType === "erase" && task.eraseStencilLayerId != null) {
+          deleteLayerIfExists(task.eraseStencilLayerId, task.documentId).catch(
+            () => {},
+          );
+        }
+      }
+      const result: CancelManyTasksRpcResult = { cancelledCount };
+      return result;
+    }
     case "tasks.dismiss": {
       const state = useTaskStore.getState();
       const task = state.tasks[String(args?.taskId ?? "")];
@@ -2940,6 +3152,7 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
         return estimateErasePrice({
           modelId: input.modelId,
           options: input.options,
+          count: input.count,
           language,
         });
       }
@@ -3046,114 +3259,155 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
       });
       return null;
     }
-    case "upscale.cancel": {
-      upscaleCancelled = true;
-      if (activeUpscaleTaskId) {
-        useTaskStore.getState().cancelTask(activeUpscaleTaskId);
-      }
-      return null;
-    }
     case "upscale.run": {
       const input = args as UpscaleRunArgs;
       const existing = useUpscaleStore.getState().result;
-      const model = getUpscaleModels().find((m) => m.id === input.modelId);
-      if (upscaleRunning || (input.reuse && !existing) || (!input.reuse && !model)) {
-        return { message: "" };
-      }
-      upscaleRunning = true;
-      upscaleCancelled = false;
-      activeUpscaleTaskId = input.reuse ? (existing?.taskId ?? null) : null;
-      let activeStage = input.reuse ? "import" : "capture";
-      const emitStage = (stage: string) => {
-        activeStage = stage;
-        broadcast({ kind: "tool-stage", tool: "upscale", stage });
-      };
-      emitStage(activeStage);
-      try {
-        const output =
-          input.reuse && existing
-            ? existing
-            : await runToolTask({
-                kind: "upscale",
-                parameters: { ...input.params, destination: input.destination },
-                modelId: model!.id,
-                prompt: model!.name,
-                isCancelled: () => upscaleCancelled,
-                generate: (context) => {
-                  activeUpscaleTaskId = context.requestId;
-                  return runUpscale({
-                    modelId: model!.id,
-                    params: input.params,
-                    requestId: context.requestId,
-                    targetDocument: context.targetDocument,
-                    isCancelled: context.isCancelled,
-                    onPending: context.onPending,
-                    onStage: emitStage,
-                    onCaptured: (source) =>
-                      context.onCaptured({
-                        kind: "upscale",
-                        source,
-                        destination: input.destination,
-                        name: model!.name,
-                      }),
-                  });
-                },
-                result: (out) => ({
-                  urls: [out.url],
-                  metadata: {
-                    kind: "upscale",
-                    source: out.source,
-                    name: out.name,
-                    destination: input.destination,
-                  },
-                }),
-              });
-        useUpscaleStore.getState().setResult(output);
-        if (!output.taskId) throw new Error("Missing upscale task ID");
-        activeUpscaleTaskId = output.taskId;
-        emitStage("import");
-        const placed = await placeToolTaskResult(output.taskId, {
-          destination: input.destination,
-          isCancelled: () =>
-            upscaleCancelled || isTaskCancellationRequested(output.taskId!),
-        });
-        const message =
-          placed?.kind === "upscale"
-            ? t(
-                input.destination === "new-document"
-                  ? "upscale_done_new"
-                  : input.destination === "new-artboard"
-                    ? "upscale_done_artboard"
-                    : "upscale_done_fit",
-                { width: String(placed.width), height: String(placed.height) },
-              )
-            : "";
-        return { message };
-      } catch (error) {
-        const cancelled = isCancellationError(error, {
-          flag: upscaleCancelled,
-          taskId: activeUpscaleTaskId,
-        });
-        if (!cancelled) {
-          console.error(
-            "[Upscale]",
-            sanitizeLogValue({
-              modelId: input.modelId,
-              stage: activeStage,
-              error,
-            }),
-          );
+      if (input.reuse) {
+        if (!existing?.taskId) {
+          const empty: UpscaleRunRpcResult = { taskId: null, message: "" };
+          return empty;
         }
-        return {
-          message: cancelled
-            ? t("upscale_cancelled")
-            : `${t(`upscale_failed_${activeStage}`)} ${error instanceof Error ? error.message : String(error)}`,
-        };
-      } finally {
-        upscaleRunning = false;
-        activeUpscaleTaskId = null;
-        emitStage("");
+        try {
+          const placed = await placeToolTaskResult(existing.taskId, {
+            destination: input.destination,
+            isCancelled: () => isTaskCancellationRequested(existing.taskId!),
+          });
+          const message =
+            placed?.kind === "upscale"
+              ? t(
+                  input.destination === "new-document"
+                    ? "upscale_done_new"
+                    : input.destination === "new-artboard"
+                      ? "upscale_done_artboard"
+                      : "upscale_done_fit",
+                  {
+                    width: String(placed.width),
+                    height: String(placed.height),
+                  },
+                )
+              : "";
+          const res: UpscaleRunRpcResult = { taskId: existing.taskId, message };
+          return res;
+        } finally {
+          notifyCanvasStateChanged();
+        }
       }
+
+      const model = getUpscaleModels().find((m) => m.id === input.modelId);
+      if (!model) {
+        const empty: UpscaleRunRpcResult = { taskId: null, message: "" };
+        return empty;
+      }
+
+      let createdTaskId: string | null = null;
+      let activeStage: "capture" | "generate" | "import" = "capture";
+      let readySettled = false;
+      let resolveReady!: (value: UpscaleRunRpcResult) => void;
+      const readyPromise = new Promise<UpscaleRunRpcResult>((resolve) => {
+        resolveReady = (value) => {
+          if (readySettled) return;
+          readySettled = true;
+          resolve(value);
+        };
+      });
+
+      const detachedUpscale = runToolTask({
+        kind: "upscale",
+        parameters: { ...input.params, destination: input.destination },
+        modelId: model.id,
+        providerId: model.providerId,
+        prompt: model.name,
+        captureMutex: psCaptureMutex,
+        onTaskCreated: (taskId) => {
+          createdTaskId = taskId;
+        },
+        onReadyToDetach: (taskId) => {
+          createdTaskId = taskId;
+          resolveReady({ taskId });
+        },
+        generate: (context) =>
+          runUpscale({
+            modelId: model.id,
+            params: input.params,
+            requestId: context.requestId,
+            targetDocument: context.targetDocument,
+            isCancelled: context.isCancelled,
+            onPending: context.onPending,
+            onStage: (stage) => {
+              activeStage = stage;
+            },
+            onCaptured: (source) =>
+              context.onCaptured({
+                kind: "upscale",
+                source,
+                destination: input.destination,
+                name: model.name,
+              }),
+          }),
+        result: (out) => ({
+          urls: [out.url],
+          metadata: {
+            kind: "upscale",
+            source: out.source,
+            name: out.name,
+            destination: input.destination,
+          },
+        }),
+      });
+
+      void detachedUpscale
+        .then(async (output) => {
+          useUpscaleStore.getState().setResult(output);
+          if (!output.taskId) throw new Error("Missing upscale task ID");
+          resolveReady({ taskId: output.taskId });
+          activeStage = "import";
+          const placed = await placeToolTaskResult(output.taskId, {
+            destination: input.destination,
+            isCancelled: () => isTaskCancellationRequested(output.taskId),
+          });
+          if (placed?.kind === "upscale") {
+            const doneMsg = t(
+              input.destination === "new-document"
+                ? "upscale_done_new"
+                : input.destination === "new-artboard"
+                  ? "upscale_done_artboard"
+                  : "upscale_done_fit",
+              { width: String(placed.width), height: String(placed.height) },
+            );
+            emitToast(doneMsg, "success");
+          }
+        })
+        .catch((error) => {
+          const cancelled = isCancellationError(error, {
+            taskId: createdTaskId,
+          });
+          if (!cancelled) {
+            console.error(
+              "[Upscale]",
+              sanitizeLogValue({
+                modelId: input.modelId,
+                taskId: createdTaskId,
+                stage: activeStage,
+                error,
+              }),
+            );
+            const errMsg = `${t(`upscale_failed_${activeStage}`)} ${
+              error instanceof Error ? error.message : String(error)
+            }`;
+            emitToast(errMsg, "error");
+            resolveReady({ taskId: createdTaskId, message: errMsg });
+            return;
+          }
+          resolveReady({
+            taskId: createdTaskId,
+            message: t("upscale_cancelled"),
+          });
+        })
+        .finally(() => {
+          notifyCanvasStateChanged();
+        });
+
+      return await readyPromise;
     }
 
     case "erase.setModelId": {
@@ -3195,16 +3449,134 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
       return null;
     }
     case "erase.confirmDrawing": {
-      await confirmErase();
-      return null;
+      const input = (args ?? {}) as EraseConfirmDrawingRpcArgs;
+      let createdTaskId: string | null = null;
+      let readySettled = false;
+      let resolveReady!: (value: EraseConfirmRpcResult) => void;
+      let rejectReady!: (reason?: unknown) => void;
+      const readyPromise = new Promise<EraseConfirmRpcResult>(
+        (resolve, reject) => {
+          resolveReady = (value) => {
+            if (readySettled) return;
+            readySettled = true;
+            resolve(value);
+          };
+          rejectReady = (reason) => {
+            if (readySettled) return;
+            readySettled = true;
+            reject(reason);
+          };
+        },
+      );
+
+      const detachedErase = confirmErase({
+        count: input.count,
+        captureMutex: psCaptureMutex,
+        onTaskCreated: (taskId) => {
+          createdTaskId = taskId;
+        },
+        onCaptureComplete: () => {
+          resolveReady({ taskId: createdTaskId });
+        },
+        onGenerationError: (msg) => {
+          emitToast(`${t("error_erase_failed")}: ${msg}`, "error");
+        },
+        onPlacementError: (msg) => {
+          emitToast(`${t("error_place_failed")}: ${msg}`, "error");
+        },
+      });
+
+      void detachedErase
+        .then(() => {
+          resolveReady({ taskId: createdTaskId });
+        })
+        .catch((error) => {
+          if (!readySettled) {
+            rejectReady(error);
+            return;
+          }
+          const msg = error instanceof Error ? error.message : String(error);
+          console.error(
+            "[Erase]",
+            sanitizeLogValue({ taskId: createdTaskId, error }),
+          );
+          if (createdTaskId) {
+            useTaskStore.getState().failTask(createdTaskId, msg);
+          }
+          emitToast(`${t("error_erase_failed")}: ${msg}`, "error");
+        })
+        .finally(() => {
+          notifyCanvasStateChanged();
+        });
+
+      return await readyPromise;
     }
     case "erase.cancelDrawing": {
       await cancelErase();
       return null;
     }
     case "erase.confirmSelectionAdjust": {
-      await confirmSelectionAdjustment();
-      return null;
+      const input = (args ?? {}) as EraseConfirmSelectionRpcArgs;
+      let createdTaskId: string | null = null;
+      let readySettled = false;
+      let resolveReady!: (value: EraseConfirmRpcResult) => void;
+      let rejectReady!: (reason?: unknown) => void;
+      const readyPromise = new Promise<EraseConfirmRpcResult>(
+        (resolve, reject) => {
+          resolveReady = (value) => {
+            if (readySettled) return;
+            readySettled = true;
+            resolve(value);
+          };
+          rejectReady = (reason) => {
+            if (readySettled) return;
+            readySettled = true;
+            reject(reason);
+          };
+        },
+      );
+
+      const detachedErase = confirmSelectionAdjustment({
+        count: input.count,
+        captureMutex: psCaptureMutex,
+        onTaskCreated: (taskId) => {
+          createdTaskId = taskId;
+        },
+        onCaptureComplete: () => {
+          resolveReady({ taskId: createdTaskId });
+        },
+        onGenerationError: (msg) => {
+          emitToast(`${t("error_erase_failed")}: ${msg}`, "error");
+        },
+        onPlacementError: (msg) => {
+          emitToast(`${t("error_place_failed")}: ${msg}`, "error");
+        },
+      });
+
+      void detachedErase
+        .then(() => {
+          resolveReady({ taskId: createdTaskId });
+        })
+        .catch((error) => {
+          if (!readySettled) {
+            rejectReady(error);
+            return;
+          }
+          const msg = error instanceof Error ? error.message : String(error);
+          console.error(
+            "[Erase]",
+            sanitizeLogValue({ taskId: createdTaskId, error }),
+          );
+          if (createdTaskId) {
+            useTaskStore.getState().failTask(createdTaskId, msg);
+          }
+          emitToast(`${t("error_erase_failed")}: ${msg}`, "error");
+        })
+        .finally(() => {
+          notifyCanvasStateChanged();
+        });
+
+      return await readyPromise;
     }
     case "erase.cancelSelectionAdjust": {
       await cancelSelectionAdjustment();
@@ -3404,27 +3776,6 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
         useOutpaintStore.getState().setBusy(false);
       }
     }
-    case "outpaint.cancel": {
-      outpaintCancelled = true;
-      const store = useTaskStore.getState();
-      let cancelled = outpaintRunning;
-      if (activeOutpaintTaskId) {
-        store.cancelTask(activeOutpaintTaskId);
-        cancelled = true;
-      } else {
-        for (const task of Object.values(store.tasks)) {
-          if (
-            task.tabType === TAB_OUTPAINT &&
-            task.status === TASK_STATUS_RUNNING
-          ) {
-            store.cancelTask(task.taskId);
-            cancelled = true;
-          }
-        }
-      }
-      const result: OutpaintCancelRpcResult = { cancelled };
-      return result;
-    }
     case "outpaint.run": {
       const input = args as OutpaintRunRpcArgs;
       if (input?.modelId) {
@@ -3434,73 +3785,127 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
         });
         useOutpaintStore.getState().setModelId(input.modelId);
       }
-      outpaintRunning = true;
-      outpaintCancelled = false;
-      activeOutpaintTaskId = null;
+
+      type OutpaintCreatedInfo =
+        | string
+        | {
+            taskId: string;
+            effectiveMode: "whole" | "strip";
+            totalCalls: number;
+          };
+      type OutpaintRunCompatInput = Omit<
+        Parameters<typeof runOutpaintGeneration>[0],
+        "onTaskCreated"
+      > & {
+        captureMutex?: AsyncMutex;
+        onTaskCreated?: (info: OutpaintCreatedInfo) => void;
+      };
+
       useOutpaintStore.getState().setBusy(true);
-      try {
-        const runRes = await runOutpaintGeneration({
-          modelId: String(input?.modelId ?? ""),
-          mode: input?.mode,
-          expansion: input?.expansion ?? { top: 0, right: 0, bottom: 0, left: 0 },
-          originalRect: input?.originalRect,
-          alreadyExpandedByCrop: Boolean(input?.alreadyExpandedByCrop),
-          prompt: input?.prompt,
-          controls: input?.controls,
-          documentId: input?.documentId,
-          featherWidth: input?.featherWidth,
-          language: useAppStore.getState().language === "en" ? "en" : "zh",
-          isCancelled: () => outpaintCancelled,
-          onTaskCreated: (taskId) => {
-            activeOutpaintTaskId = taskId;
-            if (outpaintCancelled) {
-              useTaskStore.getState().cancelTask(taskId);
-            }
-          },
-        });
-        const result: OutpaintRunRpcResult = {
-          taskId: runRes.taskId,
-          status: runRes.status,
-          placedLayerIds: runRes.placedLayerIds,
-          effectiveMode: runRes.plan.effectiveMode,
-          totalCalls: runRes.plan.totalCalls,
-          ...(runRes.errorMessage ? { errorMessage: runRes.errorMessage } : {}),
+      let createdTaskId: string | null = null;
+      let readySettled = false;
+      let resolveReady!: (value: OutpaintRunRpcResult) => void;
+      const readyPromise = new Promise<OutpaintRunRpcResult>((resolve) => {
+        resolveReady = (value) => {
+          if (readySettled) return;
+          readySettled = true;
+          resolve(value);
         };
-        return result;
-      } catch (error) {
-        if (
-          isCancellationError(error, {
-            flag: outpaintCancelled,
-            taskId: activeOutpaintTaskId,
-          })
-        ) {
-          const cancelled: OutpaintRunRpcResult = {
-            taskId: activeOutpaintTaskId,
-            status: "cancelled",
+      });
+
+      const outpaintInput: OutpaintRunCompatInput = {
+        modelId: String(input?.modelId ?? ""),
+        mode: input?.mode,
+        expansion: input?.expansion ?? { top: 0, right: 0, bottom: 0, left: 0 },
+        originalRect: input?.originalRect,
+        alreadyExpandedByCrop: Boolean(input?.alreadyExpandedByCrop),
+        prompt: input?.prompt,
+        controls: input?.controls,
+        documentId: input?.documentId,
+        featherWidth: input?.featherWidth,
+        language: useAppStore.getState().language === "en" ? "en" : "zh",
+        captureMutex: psCaptureMutex,
+        onTaskCreated: (info: OutpaintCreatedInfo) => {
+          const normalized =
+            typeof info === "string"
+              ? {
+                  taskId: info,
+                  effectiveMode: "whole" as const,
+                  totalCalls: 1,
+                }
+              : info;
+          createdTaskId = normalized.taskId;
+          useOutpaintStore.getState().setBusy(false);
+          scheduleSnapshotBroadcast();
+          resolveReady({
+            taskId: normalized.taskId,
+            status: "running",
+            placedLayerIds: [],
+            effectiveMode: normalized.effectiveMode,
+            totalCalls: normalized.totalCalls,
+          });
+        },
+      };
+
+      const detachedOutpaint = runOutpaintGeneration(
+        outpaintInput as Parameters<typeof runOutpaintGeneration>[0],
+      );
+
+      void detachedOutpaint
+        .then((runRes) => {
+          useOutpaintStore.getState().setBusy(false);
+          resolveReady({
+            taskId: runRes.taskId,
+            status: runRes.status,
+            placedLayerIds: runRes.placedLayerIds,
+            effectiveMode: runRes.plan.effectiveMode,
+            totalCalls: runRes.plan.totalCalls,
+            ...(runRes.errorMessage
+              ? { errorMessage: runRes.errorMessage }
+              : {}),
+          });
+        })
+        .catch((error) => {
+          useOutpaintStore.getState().setBusy(false);
+          if (isCancellationError(error, { taskId: createdTaskId })) {
+            resolveReady({
+              taskId: createdTaskId,
+              status: "cancelled",
+              placedLayerIds: [],
+              effectiveMode: "whole",
+              totalCalls: 0,
+            });
+            return;
+          }
+          const msg = error instanceof Error ? error.message : String(error);
+          console.error(
+            "[Outpaint]",
+            sanitizeLogValue({
+              modelId: input?.modelId,
+              taskId: createdTaskId,
+              error,
+            }),
+          );
+          if (createdTaskId) {
+            useTaskStore.getState().failTask(createdTaskId, msg);
+          }
+          emitToast(`${t("error_generate_failed")}: ${msg}`, "error");
+          resolveReady({
+            taskId: createdTaskId,
+            status: "failed",
             placedLayerIds: [],
             effectiveMode: "whole",
             totalCalls: 0,
-          };
-          return cancelled;
-        }
-        const msg = error instanceof Error ? error.message : String(error);
-        emitToast(`${t("error_generate_failed")}: ${msg}`, "error");
-        const failed: OutpaintRunRpcResult = {
-          taskId: null,
-          status: "failed",
-          placedLayerIds: [],
-          effectiveMode: "whole",
-          totalCalls: 0,
-          errorMessage: msg,
-        };
-        return failed;
-      } finally {
-        outpaintRunning = false;
-        activeOutpaintTaskId = null;
-        useOutpaintStore.getState().setBusy(false);
-        notifyCanvasStateChanged();
-        scheduleSnapshotBroadcast();
-      }
+            errorMessage: msg,
+          });
+        })
+        .finally(() => {
+          useOutpaintStore.getState().setBusy(false);
+          notifyCanvasStateChanged();
+          scheduleSnapshotBroadcast();
+        });
+
+      return await readyPromise;
     }
 
     case "layerDecomp.getInit": {
@@ -3520,112 +3925,156 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
       });
       return null;
     }
-    case "layerDecomp.cancel": {
-      layerCancelled = true;
-      if (activeLayerTaskId) {
-        useTaskStore.getState().cancelTask(activeLayerTaskId);
-      }
-      return null;
-    }
     case "layerDecomp.run": {
       const input = args as LayerDecompRunArgs;
+      if (input.retry) {
+        const retryTarget = lastLayerResult;
+        if (!retryTarget?.taskId) {
+          const empty: LayerDecompRunRpcResult = {
+            taskId: null,
+            message: "",
+            hasRetry: false,
+          };
+          return empty;
+        }
+        try {
+          const placed = await placeToolTaskResult(retryTarget.taskId, {
+            isCancelled: () => isTaskCancellationRequested(retryTarget.taskId),
+          });
+          lastLayerResult = null;
+          const count =
+            placed?.kind === "layer-decomposition"
+              ? placed.count
+              : retryTarget.stack.outputs.length;
+          const res: LayerDecompRunRpcResult = {
+            taskId: retryTarget.taskId,
+            message: t("layer_decomposition_done", { count: String(count) }),
+            hasRetry: false,
+          };
+          return res;
+        } finally {
+          notifyCanvasStateChanged();
+        }
+      }
+
       const model = getLayerDecompositionModels().find(
         (m) => m.id === input.modelId,
       );
-      if (
-        layerRunning ||
-        (input.retry && !lastLayerResult) ||
-        (!input.retry && !model)
-      ) {
-        return { message: "", hasRetry: Boolean(lastLayerResult) };
-      }
-      layerRunning = true;
-      layerCancelled = false;
-      activeLayerTaskId = input.retry ? (lastLayerResult?.taskId ?? null) : null;
-      let activeStage = input.retry ? "import" : "capture";
-      const emitStage = (stage: string) => {
-        activeStage = stage;
-        broadcast({ kind: "tool-stage", tool: "layer", stage });
-      };
-      emitStage(activeStage);
-      try {
-        if (!input.retry) lastLayerResult = null;
-        const output =
-          input.retry && lastLayerResult
-            ? lastLayerResult
-            : await runToolTask({
-                kind: "layer-decomposition",
-                parameters: { size: input.size },
-                modelId: model!.id,
-                prompt: input.prompt || t("tool_layer_decomposition"),
-                isCancelled: () => layerCancelled,
-                generate: (context) => {
-                  activeLayerTaskId = context.requestId;
-                  return runLayerDecomposition({
-                    modelId: model!.id,
-                    size: input.size,
-                    prompt: input.prompt,
-                    requestId: context.requestId,
-                    targetDocument: context.targetDocument,
-                    isCancelled: context.isCancelled,
-                    onPending: context.onPending,
-                    onStage: emitStage,
-                    onCaptured: (source) =>
-                      context.onCaptured({
-                        kind: "layer-decomposition",
-                        source,
-                      }),
-                  });
-                },
-                result: (out) => ({
-                  urls: out.stack.outputs.map((layer) => layer.url),
-                  metadata: { kind: "layer-decomposition", ...out },
-                }),
-              });
-        lastLayerResult = output;
-        activeLayerTaskId = output.taskId;
-        emitStage("import");
-        const placed = await placeToolTaskResult(output.taskId, {
-          isCancelled: () =>
-            layerCancelled || isTaskCancellationRequested(output.taskId),
-        });
-        lastLayerResult = null;
-        const count =
-          placed?.kind === "layer-decomposition"
-            ? placed.count
-            : output.stack.outputs.length;
-        return {
-          message: t("layer_decomposition_done", { count: String(count) }),
-          hasRetry: false,
-        };
-      } catch (error) {
-        const isCancelledError = isCancellationError(error, {
-          flag: layerCancelled,
-          taskId: activeLayerTaskId,
-        });
-        if (!isCancelledError) {
-          console.error(
-            "[LayerDecomposition]",
-            sanitizeLogValue({
-              modelId: input.modelId,
-              stage: activeStage,
-              error,
-            }),
-          );
-        }
-        return {
-          message: isCancelledError
-            ? t("layer_decomposition_cancelled")
-            : error instanceof Error
-              ? `${t(`layer_decomposition_failed_${activeStage}`)} ${error.message}`
-              : String(error),
+      if (!model) {
+        const empty: LayerDecompRunRpcResult = {
+          taskId: null,
+          message: "",
           hasRetry: Boolean(lastLayerResult),
         };
-      } finally {
-        layerRunning = false;
-        activeLayerTaskId = null;
-        emitStage("");
+        return empty;
       }
+
+      lastLayerResult = null;
+      let createdTaskId: string | null = null;
+      let activeStage: "capture" | "generate" | "import" = "capture";
+      let readySettled = false;
+      let resolveReady!: (value: LayerDecompRunRpcResult) => void;
+      const readyPromise = new Promise<LayerDecompRunRpcResult>((resolve) => {
+        resolveReady = (value) => {
+          if (readySettled) return;
+          readySettled = true;
+          resolve(value);
+        };
+      });
+
+      const detachedLayer = runToolTask({
+        kind: "layer-decomposition",
+        parameters: { size: input.size },
+        modelId: model.id,
+        providerId: model.providerId,
+        prompt: input.prompt || t("tool_layer_decomposition"),
+        captureMutex: psCaptureMutex,
+        onTaskCreated: (taskId) => {
+          createdTaskId = taskId;
+        },
+        onReadyToDetach: (taskId) => {
+          createdTaskId = taskId;
+          resolveReady({ taskId, hasRetry: false });
+        },
+        generate: (context) =>
+          runLayerDecomposition({
+            modelId: model.id,
+            size: input.size,
+            prompt: input.prompt,
+            requestId: context.requestId,
+            targetDocument: context.targetDocument,
+            isCancelled: context.isCancelled,
+            onPending: context.onPending,
+            onStage: (stage) => {
+              activeStage = stage;
+            },
+            onCaptured: (source) =>
+              context.onCaptured({
+                kind: "layer-decomposition",
+                source,
+              }),
+          }),
+        result: (out) => ({
+          urls: out.stack.outputs.map((layer) => layer.url),
+          metadata: { kind: "layer-decomposition", ...out },
+        }),
+      });
+
+      void detachedLayer
+        .then(async (output) => {
+          lastLayerResult = output;
+          resolveReady({ taskId: output.taskId, hasRetry: false });
+          activeStage = "import";
+          const placed = await placeToolTaskResult(output.taskId, {
+            isCancelled: () => isTaskCancellationRequested(output.taskId),
+          });
+          lastLayerResult = null;
+          const count =
+            placed?.kind === "layer-decomposition"
+              ? placed.count
+              : output.stack.outputs.length;
+          emitToast(
+            t("layer_decomposition_done", { count: String(count) }),
+            "success",
+          );
+        })
+        .catch((error) => {
+          const cancelled = isCancellationError(error, {
+            taskId: createdTaskId,
+          });
+          if (!cancelled) {
+            console.error(
+              "[LayerDecomposition]",
+              sanitizeLogValue({
+                modelId: input.modelId,
+                taskId: createdTaskId,
+                stage: activeStage,
+                error,
+              }),
+            );
+            const errMsg =
+              error instanceof Error
+                ? `${t(`layer_decomposition_failed_${activeStage}`)} ${error.message}`
+                : String(error);
+            emitToast(errMsg, "error");
+            resolveReady({
+              taskId: createdTaskId,
+              message: errMsg,
+              hasRetry: Boolean(lastLayerResult),
+            });
+            return;
+          }
+          resolveReady({
+            taskId: createdTaskId,
+            message: t("layer_decomposition_cancelled"),
+            hasRetry: Boolean(lastLayerResult),
+          });
+        })
+        .finally(() => {
+          notifyCanvasStateChanged();
+        });
+
+      return await readyPromise;
     }
 
     case "diagnostics.copyLog": {

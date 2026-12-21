@@ -672,6 +672,22 @@ export const translations: Record<LangCode, Record<string, string>> = {
     outpaint_toast_completed: "扩图完成",
     outpaint_toast_cancelled: "已取消扩图",
 
+    // Batch count, concurrency & right-click cancel
+    label_batch_count: "生成数量",
+    dialog_cancel_tasks_title: "取消任务",
+    dialog_cancel_tasks_single: "确定取消当前进行中的任务？",
+    dialog_cancel_tasks_multi: "确定取消当前进行中的 {count} 个任务？",
+    btn_keep_running: "保留",
+    btn_confirm_cancel_tasks: "确认取消",
+    tooltip_btn_right_click_cancel: "可继续点击排队 · 右击取消进行中任务",
+    status_queued: "排队中",
+    status_queued_pos: "排队中 #{pos}",
+    status_concurrent_progress: "{active} 路并发 · {done}/{total}",
+    status_concurrent_queued_progress: "并发 {active} · 排队 {queued} · {done}/{total}",
+    status_partial_failed: "失败 {count}",
+    task_mini_running_queued: "进行中 {running} · 排队 {queued}",
+    task_mini_queued_only: "排队中 {count}",
+
     btn_close: "关闭",
   },
 
@@ -1378,6 +1394,24 @@ export const translations: Record<LangCode, Record<string, string>> = {
     outpaint_no_document: "Open a Photoshop document first",
     outpaint_toast_completed: "Outpaint completed",
     outpaint_toast_cancelled: "Outpaint cancelled",
+
+    // Batch count, concurrency & right-click cancel
+    label_batch_count: "Count",
+    dialog_cancel_tasks_title: "Cancel Tasks",
+    dialog_cancel_tasks_single: "Cancel the running task?",
+    dialog_cancel_tasks_multi: "Cancel all {count} running tasks?",
+    btn_keep_running: "Keep",
+    btn_confirm_cancel_tasks: "Cancel Tasks",
+    tooltip_btn_right_click_cancel:
+      "Click to queue more · Right-click to cancel running",
+    status_queued: "Queued",
+    status_queued_pos: "Queued #{pos}",
+    status_concurrent_progress: "{active} parallel · {done}/{total}",
+    status_concurrent_queued_progress:
+      "{active} active · {queued} queued · {done}/{total}",
+    status_partial_failed: "{count} failed",
+    task_mini_running_queued: "{running} running · {queued} queued",
+    task_mini_queued_only: "{count} queued",
 
     btn_close: "Close",
   },

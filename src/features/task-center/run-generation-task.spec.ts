@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => {
       documents: [docA],
     },
     autoPlaceIfActive: vi.fn(),
+    autoPlaceFirstResultIfActive: vi.fn(),
     persistCheckpoint: vi.fn(),
   };
 });
@@ -32,6 +33,7 @@ vi.mock("../../infrastructure/storage", () => ({
 }));
 vi.mock("./place-result", () => ({
   autoPlaceIfActive: mocks.autoPlaceIfActive,
+  autoPlaceFirstResultIfActive: mocks.autoPlaceFirstResultIfActive,
 }));
 vi.mock("../../i18n", () => ({ t: (key: string) => key }));
 
@@ -164,5 +166,103 @@ describe("runGenerationTask unified lifecycle (3.2)", () => {
     expect(outcome.placed).toBe(true);
     const task = useTaskStore.getState().tasks[outcome.taskId!];
     expect(task.toolResult).toEqual(comfyToolResult);
+  });
+
+  it("streams arriving batch results, auto-places only the first image, tracks partial failures, and avoids duplicate final placement", async () => {
+    mocks.autoPlaceFirstResultIfActive.mockImplementation(
+      async (taskId: string, url: string) => {
+        const store = useTaskStore.getState();
+        if (!store.markAutoPlacedFirst(taskId)) return false;
+        store.updatePlacement(taskId, {
+          layerId: 501,
+          selectedUrl: url,
+          clearPendingPlacement: true,
+        });
+        return true;
+      },
+    );
+
+    let createdTaskId = "";
+    let capturedNotified = false;
+    const outcome = await runGenerationTask({
+      tabType: "create",
+      attachCanvas: false,
+      modelId: "kie-z-image-turbo",
+      prompt: "batch test",
+      feather: 0,
+      maskMode: "none",
+      targetCount: 4,
+      onTaskCreated: (id) => {
+        createdTaskId = id;
+      },
+      onCaptureComplete: () => {
+        capturedNotified = true;
+      },
+      execute: async (ctx) => {
+        expect(ctx.targetCount).toBe(4);
+        ctx.onCaptureComplete();
+        ctx.onSubtaskResult({
+          slotIndex: 0,
+          urls: ["https://result.example/1.png"],
+        });
+        ctx.onSubtaskError({ slotIndex: 1, error: new Error("timeout") });
+        ctx.onSubtaskResult({
+          slotIndex: 2,
+          urls: ["https://result.example/2.png"],
+        });
+        return {
+          resultUrls: [
+            "https://result.example/1.png",
+            "https://result.example/2.png",
+          ],
+          bounds: null,
+        };
+      },
+    });
+
+    expect(createdTaskId).toBe(outcome.taskId);
+    expect(capturedNotified).toBe(true);
+    expect(outcome.status).toBe("completed");
+    expect(outcome.placed).toBe(true);
+    expect(mocks.autoPlaceFirstResultIfActive).toHaveBeenCalledTimes(2);
+    expect(mocks.autoPlaceIfActive).not.toHaveBeenCalled();
+
+    const task = useTaskStore.getState().tasks[outcome.taskId!];
+    expect(task.targetCount).toBe(4);
+    expect(task.failedSubtasks).toBe(1);
+    expect(task.resultUrls).toEqual([
+      "https://result.example/1.png",
+      "https://result.example/2.png",
+    ]);
+    expect(task.lastPlacedLayerId).toBe(501);
+    expect(task.currentSelectedUrl).toBe("https://result.example/1.png");
+    expect(task.hasPendingPlacement).toBe(false);
+  });
+
+  it("preserves already-arrived images when a multi-image task is cancelled mid-flight", async () => {
+    mocks.autoPlaceFirstResultIfActive.mockResolvedValue(true);
+
+    const outcome = await runGenerationTask({
+      tabType: "create",
+      attachCanvas: false,
+      modelId: "kie-z-image-turbo",
+      prompt: "cancel mid batch",
+      feather: 0,
+      maskMode: "none",
+      targetCount: 4,
+      execute: async (ctx) => {
+        ctx.onSubtaskResult({
+          slotIndex: 0,
+          urls: ["https://result.example/arrived.png"],
+        });
+        useTaskStore.getState().cancelTask(ctx.taskId);
+        throw new Error("Cancelled");
+      },
+    });
+
+    expect(outcome.status).toBe("cancelled");
+    const task = useTaskStore.getState().tasks[outcome.taskId!];
+    expect(task.status).toBe("cancelled");
+    expect(task.resultUrls).toEqual(["https://result.example/arrived.png"]);
   });
 });

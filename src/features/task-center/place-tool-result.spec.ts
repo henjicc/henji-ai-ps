@@ -34,9 +34,15 @@ vi.mock("../../photoshop/commands/upscale-result", () => ({
 vi.mock("../../photoshop/commands/layer-stack", () => ({
   importLayerStack: mocks.importLayerStack,
 }));
-vi.mock("./place-result", () => ({
-  placeComfyTaskResult: mocks.placeComfyTaskResult,
-}));
+vi.mock("./place-result", async () => {
+  const { AsyncMutex } = await import(
+    "../../core/scheduler/provider-concurrency"
+  );
+  return {
+    globalPlacementChain: new AsyncMutex(),
+    placeComfyTaskResult: mocks.placeComfyTaskResult,
+  };
+});
 vi.mock("./task-assets", () => ({
   ensureTaskAssets: mocks.ensureTaskAssets,
 }));
@@ -284,5 +290,54 @@ describe("placeToolTaskResult unified mutex import (3.2)", () => {
     const outcome = await placeToolTaskResult("comfy-1");
     expect(outcome).toEqual({ kind: "comfyui-outputs", count: 1 });
     expect(mocks.placeComfyTaskResult).toHaveBeenCalledOnce();
+  });
+
+  it("forwards urlIndex for ComfyUI batch in-place replacement even while running", async () => {
+    seedTask(
+      makeToolTask({
+        taskId: "comfy-batch-1",
+        tabType: "create",
+        attachCanvas: false,
+        status: "running",
+        modelId: "comfyui:flux",
+        lastPlacedLayerId: 77,
+        resultUrls: [
+          "data:image/png;base64,ONE",
+          "data:image/png;base64,TWO",
+          "data:image/png;base64,THREE",
+        ],
+        toolResult: {
+          kind: "comfyui-outputs",
+          workflowId: "flux",
+          workflowName: "Flux",
+          source: { documentId: 1, width: 200, height: 100 },
+          outputs: [
+            { nodeId: "5", resultIndex: 0, role: "generated_layer" },
+            { nodeId: "5", resultIndex: 1, role: "generated_layer" },
+            { nodeId: "5", resultIndex: 2, role: "generated_layer" },
+          ],
+        },
+      }),
+    );
+
+    mocks.placeComfyTaskResult.mockResolvedValueOnce({
+      documentId: 1,
+      placed: [{ index: 2, role: "generated_layer", layerId: 88 }],
+      primaryLayerId: 88,
+    });
+
+    const outcome = await placeToolTaskResult("comfy-batch-1", { urlIndex: 2 });
+    expect(outcome).toEqual({ kind: "comfyui-outputs", count: 1 });
+    expect(mocks.placeComfyTaskResult).toHaveBeenCalledWith(
+      expect.objectContaining({
+        taskId: "comfy-batch-1",
+        lastPlacedLayerId: 77,
+      }),
+      expect.any(Function),
+      expect.objectContaining({
+        selectedUrl: "data:image/png;base64,THREE",
+        urlIndex: 2,
+      }),
+    );
   });
 });

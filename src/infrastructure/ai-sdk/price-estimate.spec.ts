@@ -4,6 +4,7 @@ import { ERASE_MODELS } from "../../models/erase";
 import { LAYER_DECOMPOSITION_MODELS } from "../../features/tools/layer-decomposition/models";
 import { initControls } from "../../core/models/init-controls";
 import { UPSCALE_MODELS, upscaleDefaults } from "./upscale-models";
+import { getManifestEntryById } from "./model-manifest";
 import {
   estimateErasePrice,
   estimateLayerDecompositionPrice,
@@ -80,6 +81,114 @@ describe("estimateModelPrice", () => {
     expect(pricedCount).toBeGreaterThan(50);
   });
 
+  it("multiplies single-path model price by count (clamped 1..6) without double-counting legacy quantity", async () => {
+    const gpt2 = MODELS.find((m) => m.id === "apimart-gpt-image-2")!;
+    expect(gpt2).toBeDefined();
+    const baseControls = initControls(gpt2, true);
+    const controlsWithOfficial = {
+      ...baseControls,
+      channel: "official",
+      resolution: "1K",
+      qualitySelect: "medium",
+      quantity: 4,
+    };
+
+    const estLegacyQty1 = await estimateModelPrice({
+      model: gpt2,
+      controls: { ...controlsWithOfficial, quantity: 1 },
+      isEditMode: true,
+      refImageCount: 0,
+      language: "en",
+      count: 1,
+    });
+    const est1 = await estimateModelPrice({
+      model: gpt2,
+      controls: controlsWithOfficial,
+      isEditMode: true,
+      refImageCount: 0,
+      language: "en",
+      count: 1,
+    });
+    const estDefault = await estimateModelPrice({
+      model: gpt2,
+      controls: controlsWithOfficial,
+      isEditMode: true,
+      refImageCount: 0,
+      language: "en",
+    });
+    const est4 = await estimateModelPrice({
+      model: gpt2,
+      controls: controlsWithOfficial,
+      isEditMode: true,
+      refImageCount: 0,
+      language: "en",
+      count: 4,
+    });
+    const est6 = await estimateModelPrice({
+      model: gpt2,
+      controls: controlsWithOfficial,
+      isEditMode: true,
+      refImageCount: 0,
+      language: "en",
+      count: 6,
+    });
+    const estClampedHigh = await estimateModelPrice({
+      model: gpt2,
+      controls: controlsWithOfficial,
+      isEditMode: true,
+      refImageCount: 0,
+      language: "en",
+      count: 12,
+    });
+    const estClampedLow = await estimateModelPrice({
+      model: gpt2,
+      controls: controlsWithOfficial,
+      isEditMode: true,
+      refImageCount: 0,
+      language: "en",
+      count: 0,
+    });
+
+    const entry = getManifestEntryById(gpt2.id)!;
+    const singleSdkParams = await entry.toSdkParams(
+      gpt2.createPayload({
+        prompt: "preview",
+        width: 1024,
+        height: 1024,
+        isEditMode: true,
+        selectionImage: "https://estimate.local/selection.png",
+        referenceImages: [],
+        channel: "official",
+        resolution: "1K",
+        quality: "medium",
+        quantity: 1,
+      }),
+    );
+    const pricing = entry.sdkModel.pricing as {
+      currency?: string;
+      calculator: (params: Record<string, unknown>) => number;
+    };
+    const singleRaw = pricing.calculator(
+      singleSdkParams as Record<string, unknown>,
+    );
+
+    expect(est1).not.toBeNull();
+    expect(est1?.text).toBe(estLegacyQty1?.text);
+    expect(estDefault?.text).toBe(est1!.text);
+    expect(estClampedLow?.text).toBe(est1!.text);
+    expect(estClampedHigh?.text).toBe(est6!.text);
+    expect(est1!.text).toBe(
+      `≈ ${formatCurrencyAmount(singleRaw, pricing.currency, "en")!.valueText}`,
+    );
+    expect(est4!.text).toBe(
+      `≈ ${formatCurrencyAmount(singleRaw * 4, pricing.currency, "en")!.valueText}`,
+    );
+    expect(est6!.text).toBe(
+      `≈ ${formatCurrencyAmount(singleRaw * 6, pricing.currency, "en")!.valueText}`,
+    );
+    expect(est4!.text).not.toMatch(/\/(张|image)/i);
+  });
+
   it("returns null gracefully for non-SDK models", async () => {
     const fakeModel = {
       ...MODELS[0],
@@ -116,6 +225,40 @@ describe("tool model price estimates", () => {
     });
     expect(express?.text).toBe("≈ $0.04");
     expect(premium?.text).toBe("≈ $0.22");
+
+    // Erase price multiplies by count (clamped to 1..6)
+    expect(
+      estimateErasePrice({
+        modelId: "fal-finegrain-eraser",
+        options: { mode: "express" },
+        language: "en",
+        count: 4,
+      })?.text,
+    ).toBe("≈ $0.16");
+    expect(
+      estimateErasePrice({
+        modelId: "fal-finegrain-eraser",
+        options: { mode: "express" },
+        language: "en",
+        count: 6,
+      })?.text,
+    ).toBe("≈ $0.24");
+    expect(
+      estimateErasePrice({
+        modelId: "fal-finegrain-eraser",
+        options: { mode: "express" },
+        language: "en",
+        count: 20,
+      })?.text,
+    ).toBe("≈ $0.24");
+    expect(
+      estimateErasePrice({
+        modelId: "fal-finegrain-eraser",
+        options: { mode: "express" },
+        language: "en",
+        count: 0,
+      })?.text,
+    ).toBe("≈ $0.04");
   });
 
   it("estimates every upscale model using document megapixels", () => {

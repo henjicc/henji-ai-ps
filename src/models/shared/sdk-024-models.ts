@@ -168,19 +168,6 @@ const apimartGpt26Controls: readonly ModelUiControl[] = [
     (v, ctx) =>
       v.gptChannel === "official" && !ctx.isEditMode && !ctx.hasImageInputs,
   ),
-  {
-    id: "gptCount",
-    labelKey: "label_gpt_count",
-    type: "slider",
-    placement: "advanced",
-    defaultValue: 1,
-    min: 1,
-    max: 4,
-    step: 1,
-    visibleWhen: (v, ctx) =>
-      v.gptChannel === "official" &&
-      (ctx.isEditMode || ctx.hasImageInputs || v.gptOutput !== "svg"),
-  },
 ];
 
 const falGpt26Controls: readonly ModelUiControl[] = [
@@ -228,18 +215,6 @@ const falGpt26Controls: readonly ModelUiControl[] = [
     "image",
     (_v, ctx) => !ctx.isEditMode && !ctx.hasImageInputs,
   ),
-  {
-    id: "gptCount",
-    labelKey: "label_gpt_count",
-    type: "slider",
-    placement: "advanced",
-    defaultValue: 1,
-    min: 1,
-    max: 10,
-    step: 1,
-    visibleWhen: (v, ctx) =>
-      ctx.isEditMode || ctx.hasImageInputs || v.gptOutput !== "svg",
-  },
 ];
 
 const kieGpt26Controls: readonly ModelUiControl[] = [
@@ -354,7 +329,7 @@ const DEFINITIONS: readonly SdkImageModelConfig[] = [
     ratioParamId: "gpt26AspectRatio",
     supportedRatios: GPT26_EXT_RATIOS,
     resolutionParamId: "gpt26Resolution",
-    fixedSdkParams: { gpt26Complexity: "high" },
+    fixedSdkParams: { gpt26Complexity: "high", gpt26Count: 1 },
     uiControls: apimartGpt26Controls,
     uiControlParamMap: {
       gptChannel: "gpt26Channel",
@@ -362,7 +337,6 @@ const DEFINITIONS: readonly SdkImageModelConfig[] = [
       gptQuality: "gpt26Quality",
       gptBackground: "gpt26Background",
       gptOutput: "gpt26Output",
-      gptCount: "gpt26Count",
     },
     refineSdkParams: (sdkParams) => {
       const hasImages =
@@ -612,6 +586,7 @@ const DEFINITIONS: readonly SdkImageModelConfig[] = [
     fixedSdkParams: {
       falGptImage26ReasoningEffort: "high",
       falGptImage26Mask: [],
+      falGptImage26Count: 1,
     },
     uiControls: falGpt26Controls,
     uiControlParamMap: {
@@ -619,7 +594,6 @@ const DEFINITIONS: readonly SdkImageModelConfig[] = [
       gptQuality: "falGptImage26Quality",
       gptBackground: "falGptImage26Background",
       gptOutput: "falGptImage26Output",
-      gptCount: "falGptImage26Count",
     },
     refineSdkParams: (sdkParams) => {
       const hasImages =

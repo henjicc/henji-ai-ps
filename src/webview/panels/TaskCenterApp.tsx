@@ -31,7 +31,9 @@ import { PsButton, PsLightbox, PsSpinner, PsTooltip } from "../components/ui";
 import { ComfyTelemetryStrip } from "../components/ComfyTelemetryStrip";
 import { isSvgUrlHint } from "../../core/media/svg-sanitize";
 import {
+  computeLiveTaskProgress,
   getTaskTypeBadge,
+  isTaskQueuedOnly,
   type TaskBadgeSummary,
   type TaskTypeBadgeIcon,
 } from "../utils/taskBadge";
@@ -75,67 +77,125 @@ function TaskTypeBadge({ tabType }: { tabType: TabType }) {
 /** Tracks background asset hydration state across tab switches & snapshot refreshes. */
 const autoLoadStatus = new Map<string, "loading" | "error">();
 
-function computeLiveProgress(task: SerializedTask, now: number): number {
-  if (task.stage === "capture") return 5;
-  if (typeof task.liveState?.progress === "number") {
-    return Math.max(0, Math.min(99, Math.round(task.liveState.progress)));
+function formatTaskLiveStageLabel(task: SerializedTask): string | null {
+  if (task.stage === "capture") {
+    return t("task_stage_capture");
   }
-  // ComfyUI tasks report real execution progress via WebSocket; do not fabricate
-  // elapsed-time inflation before the first live event arrives.
-  if (task.modelId.startsWith("comfyui:")) {
-    return Math.max(5, Math.min(95, task.progress));
-  }
-  const elapsed = Math.max(0, Math.floor((now - task.createdAt) / 1000));
-  const est = Math.max(10, task.estimatedSeconds || 60);
-  return Math.min(95, Math.max(task.progress, Math.round((elapsed / est) * 90)));
-}
-
-function formatComfyLiveStageLabel(task: SerializedTask): string | null {
   const live = task.liveState;
+  const targetCount = Math.max(1, live?.targetCount ?? task.targetCount ?? 1);
+
+  if (isTaskQueuedOnly(task)) {
+    const pos = live?.queuePosition;
+    const queuedBase =
+      typeof pos === "number" && pos > 1
+        ? t("status_queued_pos", { pos: String(pos) })
+        : t("status_queued");
+    if (targetCount > 1) {
+      const completed =
+        typeof live?.completedCount === "number"
+          ? live.completedCount
+          : Math.min(targetCount, task.resultUrls.length);
+      if (completed > 0) {
+        return `${queuedBase} · ${completed}/${targetCount}`;
+      }
+    }
+    return queuedBase;
+  }
+
+  if (targetCount > 1) {
+    const completed =
+      typeof live?.completedCount === "number"
+        ? live.completedCount
+        : Math.min(targetCount, task.resultUrls.length);
+    const activeSlots =
+      typeof live?.activeSlots === "number" ? live.activeSlots : 0;
+    const queuedSlots =
+      typeof live?.queuedSlots === "number" ? live.queuedSlots : 0;
+    if (activeSlots > 0 && queuedSlots > 0) {
+      return t("status_concurrent_queued_progress", {
+        active: activeSlots,
+        queued: queuedSlots,
+        done: completed,
+        total: targetCount,
+      });
+    }
+    if (activeSlots > 0) {
+      return t("status_concurrent_progress", {
+        active: activeSlots,
+        done: completed,
+        total: targetCount,
+      });
+    }
+    return `${completed}/${targetCount}`;
+  }
+
   if (!live) {
-    return task.modelId.startsWith("comfyui:")
-      ? t(task.stage === "capture" ? "task_stage_capture" : "comfy_stage_queued")
-      : null;
+    return task.modelId.startsWith("comfyui:") ? t("comfy_stage_queued") : null;
   }
-  const stage = live.stage ?? live.phase;
-  if (stage === "queued") {
-    return live.queuePosition && live.queuePosition > 1
-      ? t("comfy_stage_queued_pos", { pos: String(live.queuePosition) })
-      : t("comfy_stage_queued");
+
+  if (live.stage) {
+    if (live.stage === "queued") {
+      return live.queuePosition && live.queuePosition > 1
+        ? t("status_queued_pos", { pos: String(live.queuePosition) })
+        : t("status_queued");
+    }
+    const baseLabel = t(`comfy_stage_${live.stage}`);
+    if (
+      typeof live.step === "number" &&
+      typeof live.maxSteps === "number" &&
+      live.maxSteps > 0
+    ) {
+      return `${baseLabel} ${live.step}/${live.maxSteps}`;
+    }
+    return baseLabel;
   }
-  const stageKey = stage ? `comfy_stage_${stage}` : "comfy_stage_executing";
-  const baseLabel = t(stageKey);
-  if (
-    typeof live.step === "number" &&
-    typeof live.maxSteps === "number" &&
-    live.maxSteps > 0
-  ) {
-    return `${baseLabel} ${live.step}/${live.maxSteps}`;
+
+  if (task.modelId.startsWith("comfyui:") && live.phase) {
+    if (live.phase === "queued") {
+      return live.queuePosition && live.queuePosition > 1
+        ? t("status_queued_pos", { pos: String(live.queuePosition) })
+        : t("status_queued");
+    }
+    return t(`comfy_stage_${live.phase}`);
   }
-  return baseLabel;
+
+  return null;
 }
 
 function TaskProgressView({ task }: { task: SerializedTask }) {
-  const isComfy =
-    task.modelId.startsWith("comfyui:") || Boolean(task.liveState);
+  const targetCount = Math.max(
+    1,
+    task.liveState?.targetCount ?? task.targetCount ?? 1,
+  );
+  const queuedOnly = isTaskQueuedOnly(task);
+  const hasDiscreteProgress =
+    task.stage === "capture" ||
+    task.modelId.startsWith("comfyui:") ||
+    typeof task.liveState?.progress === "number" ||
+    targetCount > 1 ||
+    queuedOnly;
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
-    if (isComfy) return;
+    if (hasDiscreteProgress) return;
     const timer = setInterval(() => setNow(Date.now()), 500);
     return () => clearInterval(timer);
-  }, [isComfy]);
+  }, [hasDiscreteProgress]);
 
-  const progress = computeLiveProgress(task, now);
-  const liveLabel = formatComfyLiveStageLabel(task);
+  const progress = computeLiveTaskProgress(task, now);
+  const liveLabel = formatTaskLiveStageLabel(task);
+  const metaText =
+    liveLabel && (queuedOnly || targetCount > 1)
+      ? liveLabel
+      : liveLabel
+        ? `${liveLabel} · ${progress}%`
+        : `${progress}%`;
 
   return (
     <div className="ps-progress-row">
       <div className="ps-progress-track">
         <div className="ps-progress-fill" style={{ width: `${progress}%` }} />
       </div>
-      <span className="ps-progress-meta">
-        {liveLabel ? `${liveLabel} · ${progress}%` : `${progress}%`}
-      </span>
+      <span className="ps-progress-meta">{metaText}</span>
     </div>
   );
 }
@@ -247,6 +307,18 @@ function TaskRowView({
       : null;
   const timeLabel = formatTaskTimestamp(task.createdAt);
   const useContainFit = task.toolResultKind === "layer-decomposition";
+  const targetCount = Math.max(1, task.targetCount ?? 1);
+  const remainingSkeletonCount =
+    task.status === "running"
+      ? Math.max(0, targetCount - task.resultUrls.length)
+      : 0;
+  const showResultsSection =
+    !task.deferredHistory &&
+    (task.resultUrls.length > 0 ||
+      (task.status === "running" && targetCount > 1));
+  const showPartialFailedBadge =
+    (task.status === "completed" || task.status === "cancelled") &&
+    (task.failedSubtasks ?? 0) > 0;
 
   return (
     <article ref={rowRef} className="ps-task-item">
@@ -260,6 +332,11 @@ function TaskRowView({
           <span className={`ps-task-status-${task.status}`}>
             {t(STATUS_KEY[task.status])}
           </span>
+          {showPartialFailedBadge && (
+            <span className="ps-task-partial-failed">
+              {t("status_partial_failed", { count: task.failedSubtasks ?? 0 })}
+            </span>
+          )}
           {task.prompt && (
             <span className="ps-task-prompt"> · {task.prompt}</span>
           )}
@@ -366,11 +443,9 @@ function TaskRowView({
         </div>
       )}
 
-      {!task.deferredHistory &&
-        task.status === "completed" &&
-        task.resultUrls.length > 0 && (
+      {showResultsSection && (
           <>
-            {task.toolResultKind && (
+            {task.toolResultKind && task.resultUrls.length > 0 && (
               <div className="ps-task-action-row">
                 <PsButton
                   variant="secondary"
@@ -495,7 +570,13 @@ function TaskRowView({
                               onOpenPreview(task, index);
                               return;
                             }
-                            if (task.toolResultKind) {
+                            if (task.toolResultKind === "comfyui-outputs") {
+                              safeCall(
+                                "tasks.placeToolResult",
+                                { taskId: task.taskId, urlIndex: index },
+                                t("error_place_failed"),
+                              );
+                            } else if (task.toolResultKind) {
                               safeCall(
                                 "tasks.placeToolResult",
                                 { taskId: task.taskId },
@@ -604,6 +685,18 @@ function TaskRowView({
                   </div>
                 );
               })}
+              {remainingSkeletonCount > 0 &&
+                Array.from({ length: remainingSkeletonCount }, (_, i) => (
+                  <div
+                    className="ps-task-thumb-card"
+                    key={`${task.taskId}_pending_${i}`}
+                  >
+                    <div
+                      className="ps-task-thumb-skeleton"
+                      aria-hidden="true"
+                    />
+                  </div>
+                ))}
             </div>
           </>
         )}
@@ -844,9 +937,11 @@ export function TasksTabView({
                     const method = previewTask.toolResultKind
                       ? "tasks.placeToolResult"
                       : "tasks.placeResult";
-                    const args = previewTask.toolResultKind
-                      ? { taskId: previewTask.taskId }
-                      : { taskId: previewTask.taskId, urlIndex: idx };
+                    const args =
+                      previewTask.toolResultKind === "comfyui-outputs" ||
+                      !previewTask.toolResultKind
+                        ? { taskId: previewTask.taskId, urlIndex: idx }
+                        : { taskId: previewTask.taskId };
                     void rpc(method, args).catch((error) =>
                       showToast(
                         `${t("error_place_failed")}: ${error instanceof Error ? error.message : String(error)}`,
@@ -952,22 +1047,37 @@ export function TaskMiniDockView({
   if (summary.badgeKind === "none") return null;
 
   if (summary.badgeKind === "running" && summary.primaryRunningTask) {
-    const runningTaskId = summary.primaryRunningTask.taskId;
-    const progress = computeLiveProgress(summary.primaryRunningTask, now);
-    const comfyLabel = formatComfyLiveStageLabel(summary.primaryRunningTask);
+    const primaryTask = summary.primaryRunningTask;
+    const runningTaskId = primaryTask.taskId;
+    const progress = computeLiveTaskProgress(primaryTask, now);
+    const liveLabel = formatTaskLiveStageLabel(primaryTask);
+    const primaryTargetCount = Math.max(
+      1,
+      primaryTask.liveState?.targetCount ?? primaryTask.targetCount ?? 1,
+    );
+    const primaryQueuedOnly = isTaskQueuedOnly(primaryTask);
     const stageText =
       summary.runningCount === 1
-        ? `${
-            comfyLabel ??
-            t(
-              summary.primaryRunningTask.stage === "capture"
-                ? "task_stage_capture"
-                : summary.primaryRunningTask.tabType === "outpaint"
-                  ? "outpaint_btn_running"
-                  : "task_stage_generate",
-            )
-          } ${progress}%`
-        : `${t("task_summary_running", { count: summary.runningCount })} ${progress}%`;
+        ? liveLabel && (primaryQueuedOnly || primaryTargetCount > 1)
+          ? liveLabel
+          : `${
+              liveLabel ??
+              t(
+                primaryTask.stage === "capture"
+                  ? "task_stage_capture"
+                  : primaryTask.tabType === "outpaint"
+                    ? "outpaint_btn_running"
+                    : "task_stage_generate",
+              )
+            } ${progress}%`
+        : summary.queuedTaskCount > 0 && summary.activeTaskCount > 0
+          ? t("task_mini_running_queued", {
+              running: summary.activeTaskCount,
+              queued: summary.queuedTaskCount,
+            })
+          : summary.queuedTaskCount > 0 && summary.activeTaskCount === 0
+            ? t("task_mini_queued_only", { count: summary.queuedTaskCount })
+            : `${t("task_summary_running", { count: summary.runningCount })} ${progress}%`;
 
     return (
       <div className="ps-mini-dock" role="status">

@@ -17,6 +17,12 @@ export interface CreateGenerationInput {
   onSelectionSnapshot?: RunGenerationInput["onSelectionSnapshot"];
   onPending?: RunGenerationInput["onPending"];
   onToolResult?: RunGenerationInput["onToolResult"];
+  onCaptureComplete?: RunGenerationInput["onCaptureComplete"];
+  onSubtaskResult?: RunGenerationInput["onSubtaskResult"];
+  onSubtaskError?: RunGenerationInput["onSubtaskError"];
+  count?: number;
+  captureMutex?: RunGenerationInput["captureMutex"];
+  concurrencyScheduler?: RunGenerationInput["concurrencyScheduler"];
   model: Model;
   prompt: string;
   /** Whether the user attached the active canvas/selection as an image input. */
@@ -94,6 +100,12 @@ export async function runCreateGeneration(
     onSelectionSnapshot: input.onSelectionSnapshot,
     onPending: input.onPending,
     onToolResult: input.onToolResult,
+    onCaptureComplete: input.onCaptureComplete,
+    onSubtaskResult: input.onSubtaskResult,
+    onSubtaskError: input.onSubtaskError,
+    count: input.count,
+    captureMutex: input.captureMutex,
+    concurrencyScheduler: input.concurrencyScheduler,
     isEditMode: effectiveIsEditMode,
     snapRatio,
     outputDestination: input.outputDestination,

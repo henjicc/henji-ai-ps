@@ -118,4 +118,57 @@ describe("task live store", () => {
     expect(revokeSpy).toHaveBeenCalledWith("blob:preview-2");
     expect(useTaskLiveStore.getState().byTaskId["task-1"]).toBeUndefined();
   });
+
+  it("merges scheduler concurrency patches without erasing ComfyUI progress fields", () => {
+    useTaskLiveStore.getState().setLiveState("task-comfy", {
+      phase: "executing",
+      stage: "sampling",
+      currentNodeTitle: "KSampler",
+      step: 5,
+      maxSteps: 20,
+      queuePosition: 2,
+    });
+
+    useTaskLiveStore.getState().setLiveState("task-comfy", {
+      providerId: "comfyui",
+      activeSlots: 1,
+      queuedSlots: 0,
+      completedCount: 1,
+      failedCount: 0,
+      targetCount: 4,
+      queuePosition: undefined,
+    });
+
+    expect(useTaskLiveStore.getState().byTaskId["task-comfy"]).toEqual({
+      phase: "executing",
+      stage: "sampling",
+      currentNodeTitle: "KSampler",
+      step: 5,
+      maxSteps: 20,
+      providerId: "comfyui",
+      activeSlots: 1,
+      queuedSlots: 0,
+      completedCount: 1,
+      failedCount: 0,
+      targetCount: 4,
+    });
+    expect("queuePosition" in useTaskLiveStore.getState().byTaskId["task-comfy"]).toBe(
+      false,
+    );
+
+    // Subsequent ComfyUI progress update preserves concurrency counters.
+    useTaskLiveStore.getState().setLiveState("task-comfy", {
+      step: 6,
+      progress: 40,
+    });
+    expect(useTaskLiveStore.getState().byTaskId["task-comfy"]).toMatchObject({
+      step: 6,
+      maxSteps: 20,
+      progress: 40,
+      providerId: "comfyui",
+      activeSlots: 1,
+      completedCount: 1,
+      targetCount: 4,
+    });
+  });
 });

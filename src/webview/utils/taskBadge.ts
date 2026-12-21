@@ -65,12 +65,95 @@ export type TaskBadgeKind = "none" | "running" | "completed" | "failed";
 
 export interface TaskBadgeSummary {
   runningCount: number;
+  activeTaskCount: number;
+  queuedTaskCount: number;
   unreadCompletedCount: number;
   unreadFailedCount: number;
   badgeKind: TaskBadgeKind;
   badgeCount: number;
   primaryRunningTask: SerializedTask | null;
   highlightTask: SerializedTask | null;
+}
+
+/**
+ * Returns true when a running task has zero active execution slots and is
+ * waiting purely in a concurrency or ComfyUI queue.
+ */
+export function isTaskQueuedOnly(task: SerializedTask): boolean {
+  const live = task.liveState;
+  if (!live) return false;
+  if (typeof live.activeSlots === "number") {
+    return live.activeSlots === 0 && (live.queuedSlots ?? 0) > 0;
+  }
+  return (live.stage ?? live.phase) === "queued";
+}
+
+/**
+ * Compute smooth progress percentage (0..99) for a running task across
+ * capture, pure-queued, multi-image fan-out, ComfyUI live-step, and elapsed
+ * cloud single-image modes.
+ */
+export function computeLiveTaskProgress(
+  task: SerializedTask,
+  now: number,
+): number {
+  if (task.stage === "capture") return 5;
+  const live = task.liveState;
+  const targetCount = Math.max(1, live?.targetCount ?? task.targetCount ?? 1);
+
+  if (isTaskQueuedOnly(task)) {
+    const completed =
+      typeof live?.completedCount === "number"
+        ? live.completedCount
+        : Math.min(targetCount, task.resultUrls.length);
+    const failed =
+      typeof live?.failedCount === "number"
+        ? live.failedCount
+        : (task.failedSubtasks ?? 0);
+    if (targetCount > 1 && completed + failed > 0) {
+      return Math.max(
+        5,
+        Math.min(99, Math.round(((completed + failed) / targetCount) * 100)),
+      );
+    }
+    return 5;
+  }
+
+  if (targetCount > 1) {
+    const completed =
+      typeof live?.completedCount === "number"
+        ? live.completedCount
+        : Math.min(targetCount, task.resultUrls.length);
+    const failed =
+      typeof live?.failedCount === "number"
+        ? live.failedCount
+        : (task.failedSubtasks ?? 0);
+    const activeSlots =
+      typeof live?.activeSlots === "number" ? live.activeSlots : 0;
+    if (completed === 0 && failed === 0 && activeSlots === 0) {
+      if (typeof live?.progress === "number") {
+        return Math.max(5, Math.min(99, Math.round(live.progress)));
+      }
+      return 5;
+    }
+    const ratio = (completed + failed + activeSlots * 0.35) / targetCount;
+    return Math.max(5, Math.min(99, Math.round(ratio * 100)));
+  }
+
+  if (typeof live?.progress === "number") {
+    return Math.max(0, Math.min(99, Math.round(live.progress)));
+  }
+  // ComfyUI tasks report real execution progress via WebSocket; do not fabricate
+  // elapsed-time inflation before the first live event arrives.
+  if (task.modelId.startsWith("comfyui:")) {
+    return Math.max(5, Math.min(95, task.progress));
+  }
+  const elapsed = Math.max(0, Math.floor((now - task.createdAt) / 1000));
+  const est = Math.max(10, task.estimatedSeconds || 60);
+  return Math.min(
+    95,
+    Math.max(task.progress, Math.round((elapsed / est) * 90)),
+  );
 }
 
 export function clearTaskAttention(
@@ -169,6 +252,16 @@ export function computeTaskBadgeSummary(
 ): TaskBadgeSummary {
   const runningTasks = tasks.filter((t) => t.status === "running");
   const runningCount = runningTasks.length;
+  let queuedTaskCount = 0;
+  let firstActiveTask: SerializedTask | null = null;
+  for (const task of runningTasks) {
+    if (isTaskQueuedOnly(task)) {
+      queuedTaskCount += 1;
+    } else if (!firstActiveTask) {
+      firstActiveTask = task;
+    }
+  }
+  const activeTaskCount = runningCount - queuedTaskCount;
   const unreadCompletedCount = attention.unreadCompletedIds.length;
   const unreadFailedCount = attention.unreadFailedIds.length;
 
@@ -196,11 +289,13 @@ export function computeTaskBadgeSummary(
 
   return {
     runningCount,
+    activeTaskCount,
+    queuedTaskCount,
     unreadCompletedCount,
     unreadFailedCount,
     badgeKind,
     badgeCount,
-    primaryRunningTask: runningTasks[0] ?? null,
+    primaryRunningTask: firstActiveTask ?? runningTasks[0] ?? null,
     highlightTask,
   };
 }
