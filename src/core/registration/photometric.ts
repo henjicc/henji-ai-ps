@@ -642,6 +642,7 @@ function seedCandidate(
     active.filter((s) => s.y > height - marginY),
     active.filter((s) => s.x < marginX),
     active.filter((s) => s.x > width - marginX),
+    active.filter((s) => s.isSeam),
   ];
   for (const strip of strips) {
     if (strip.length >= 8) {
@@ -1122,6 +1123,116 @@ function fitColorMatrixCandidate(
   return { rows, offsets };
 }
 
+interface ValidMaskSamplingGeometry {
+  step: number;
+  seamDistMap: Uint16Array | null;
+  invSeamSpan: number;
+}
+
+/**
+ * Inspect `validMask` to adapt sampling density when only a sub-region is valid
+ * (e.g. outpaint strips with 25%-50% original pixels) and compute an exact 2-pass
+ * Manhattan distance map to internal `validMask === 0` boundaries so seam boost
+ * targets the true outpaint seam rather than outer canvas edges.
+ */
+function buildValidMaskSamplingGeometry(
+  refMask: Uint8Array | undefined,
+  refW: number,
+  refH: number,
+  maxSamples: number,
+): ValidMaskSamplingGeometry {
+  const totalPixels = refW * refH;
+  if (!refMask || refMask.length < totalPixels || totalPixels <= 0) {
+    return {
+      step: Math.max(2, Math.ceil(Math.sqrt(totalPixels / maxSamples))),
+      seamDistMap: null,
+      invSeamSpan: 0,
+    };
+  }
+
+  let validCount = 0;
+  let minX = refW;
+  let maxX = -1;
+  let minY = refH;
+  let maxY = -1;
+  for (let y = 0; y < refH; y++) {
+    const row = y * refW;
+    for (let x = 0; x < refW; x++) {
+      if (refMask[row + x]) {
+        validCount++;
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+    }
+  }
+
+  const validFraction = validCount / totalPixels;
+  const hasInteriorBoundary = validCount > 0 && validCount < totalPixels;
+
+  let step: number;
+  if (validCount > 0 && validFraction < 0.85) {
+    const minStep = validCount < 2000 ? 1 : 2;
+    step = Math.max(minStep, Math.ceil(Math.sqrt(validCount / maxSamples)));
+  } else {
+    step = Math.max(2, Math.ceil(Math.sqrt(totalPixels / maxSamples)));
+  }
+
+  if (!hasInteriorBoundary) {
+    return { step, seamDistMap: null, invSeamSpan: 0 };
+  }
+
+  const INF = 65534;
+  const dist = new Uint16Array(totalPixels);
+  for (let i = 0; i < totalPixels; i++) {
+    dist[i] = refMask[i] ? INF : 0;
+  }
+  for (let y = 0; y < refH; y++) {
+    const row = y * refW;
+    for (let x = 0; x < refW; x++) {
+      const idx = row + x;
+      let d = dist[idx];
+      if (d === 0) continue;
+      if (x > 0) {
+        const dl = dist[idx - 1] + 1;
+        if (dl < d) d = dl;
+      }
+      if (y > 0) {
+        const du = dist[idx - refW] + 1;
+        if (du < d) d = du;
+      }
+      dist[idx] = d;
+    }
+  }
+  for (let y = refH - 1; y >= 0; y--) {
+    const row = y * refW;
+    for (let x = refW - 1; x >= 0; x--) {
+      const idx = row + x;
+      let d = dist[idx];
+      if (d === 0) continue;
+      if (x + 1 < refW) {
+        const dr = dist[idx + 1] + 1;
+        if (dr < d) d = dr;
+      }
+      if (y + 1 < refH) {
+        const dd = dist[idx + refW] + 1;
+        if (dd < d) d = dd;
+      }
+      dist[idx] = d;
+    }
+  }
+
+  const validW = Math.max(1, maxX - minX + 1);
+  const validH = Math.max(1, maxY - minY + 1);
+  const seamSpan = Math.max(1, Math.min(validW, validH));
+  return {
+    step,
+    seamDistMap: dist,
+    invSeamSpan: 1 / seamSpan,
+  };
+}
+
 function collectSamples(
   reference: RegistrationFrame,
   moving: RegistrationFrame,
@@ -1163,10 +1274,6 @@ function collectSamples(
       ? prepared.movPrepared
       : prepareSmoothedFrame(moving);
 
-  const step = Math.max(2, Math.ceil(Math.sqrt((refW * refH) / maxSamples)));
-  const samples: ColorSample[] = [];
-  const start = Math.max(1, Math.floor(step / 2));
-
   const refRgb = refPrepared.rgb;
   const refGradArr = refPrepared.gradient;
   const refUnclipped = refPrepared.unclippedMask;
@@ -1175,6 +1282,15 @@ function collectSamples(
   const movGradArr = movPrepared.gradient;
   const movUnclipped = movPrepared.unclippedMask;
   const movMask = movPrepared.validMask;
+
+  const { step, seamDistMap, invSeamSpan } = buildValidMaskSamplingGeometry(
+    refMask,
+    refW,
+    refH,
+    maxSamples,
+  );
+  const samples: ColorSample[] = [];
+  const start = Math.max(1, Math.floor(step / 2));
   const maxMovX = movW - 1;
   const maxMovY = movH - 1;
   const invRefW = 1 / refW;
@@ -1302,8 +1418,9 @@ function collectSamples(
       const grad = refGrad > movGrad ? refGrad : movGrad;
       const gScaled = grad / 32;
       const flatWeight = 1 / (1 + gScaled * gScaled);
-      const nx = Math.min(x * invRefW, (refW - 1 - x) * invRefW);
-      const normEdgeDist = nx < ny ? nx : ny;
+      const normEdgeDist = seamDistMap
+        ? Math.min(1, seamDistMap[idx] * invSeamSpan)
+        : Math.min(Math.min(x * invRefW, (refW - 1 - x) * invRefW), ny);
       const isSeam = normEdgeDist < 0.2;
       const seamBoost = 1 + 0.45 * Math.exp(-normEdgeDist / 0.14);
 
@@ -1439,7 +1556,12 @@ function collectFastAffineSamples(
   const movComp = moving.components;
   const movMask = moving.validMask;
 
-  const step = Math.max(2, Math.ceil(Math.sqrt((refW * refH) / maxSamples)));
+  const { step, seamDistMap, invSeamSpan } = buildValidMaskSamplingGeometry(
+    refMask,
+    refW,
+    refH,
+    maxSamples,
+  );
   const start = Math.max(1, Math.floor(step / 2));
   const samples: ColorSample[] = [];
   const invRefW = 1 / refW;
@@ -1622,8 +1744,9 @@ function collectFastAffineSamples(
       const grad = refGrad > movGrad ? refGrad : movGrad;
       const gScaled = grad / 32;
       const flatWeight = 1 / (1 + gScaled * gScaled);
-      const nx = Math.min(x * invRefW, (refW - 1 - x) * invRefW);
-      const normEdgeDist = nx < ny ? nx : ny;
+      const normEdgeDist = seamDistMap
+        ? Math.min(1, seamDistMap[idx] * invSeamSpan)
+        : Math.min(Math.min(x * invRefW, (refW - 1 - x) * invRefW), ny);
       const isSeam = normEdgeDist < 0.2;
       const seamBoost = 1 + 0.45 * Math.exp(-normEdgeDist / 0.14);
 

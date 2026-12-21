@@ -118,6 +118,7 @@ import {
   restoreRgbToWhiteCanvas,
   type RawImagingPixelRead,
 } from "../../../photoshop/queries/imaging-capture";
+import { captureStablePlacedLayerFrame } from "../../../photoshop/queries/registration";
 import type { SelectionBounds } from "../../../photoshop/queries/selection";
 import { adaptSizeForApi } from "../../../shared/utils";
 import { encodeJpeg } from "../../../shared/utils/jpeg-encoder";
@@ -143,8 +144,10 @@ const DEFAULT_CLOUD_UPLOAD_MAX_EDGE = 2048;
 const FULL_CANVAS_REF_MAX_EDGE = 1536;
 const OUTPAINT_MASK_MAX_EDGE = 2048;
 const COVERAGE_EPSILON = 1e-4;
-const MAX_SAFE_COVER_BOOST = 1.03;
-const MAX_TOTAL_COVER_SCALE = 1.08;
+const MIN_PHYSICAL_ALIGN_SCALE = 0.78;
+const MAX_PHYSICAL_ALIGN_SCALE = 1.28;
+const MAX_SAFE_COVER_BOOST = 1.08;
+const SEAM_COVERAGE_MARGIN_PX = 4;
 
 const OPAQUE_BACKGROUND_CONTROL_IDS: readonly string[] = [
   "background",
@@ -598,15 +601,81 @@ export function doesTransformCoverRegion(
   return true;
 }
 
+/**
+ * Compute the minimal document-space rectangle that actually has non-zero mask
+ * opacity and therefore must be covered by the aligned AI layer.
+ *
+ * For single-edge strips (e.g. `s0-left-0`), the unexpanded interior side sits
+ * deep inside the original image where the inward mask is strictly 0, so it only
+ * needs coverage up to `featherWidth + 4px` past the seam.
+ */
+export function computeRequiredCoverageRegion(
+  docRegion: SelectionBounds,
+  job: Pick<OutpaintStripJob, "region" | "validOrigRect" | "featherWidth">,
+): CoverageRect {
+  const regW = Math.max(1, job.region.width);
+  const regH = Math.max(1, job.region.height);
+  const hasLeftExp = job.validOrigRect.left > 0;
+  const hasRightExp = job.validOrigRect.right < regW;
+  const hasTopExp = job.validOrigRect.top > 0;
+  const hasBottomExp = job.validOrigRect.bottom < regH;
+  const seamMargin =
+    Math.max(0, Math.round(job.featherWidth)) + SEAM_COVERAGE_MARGIN_PX;
+
+  let left = docRegion.left;
+  let right = docRegion.right;
+  let top = docRegion.top;
+  let bottom = docRegion.bottom;
+
+  if (hasLeftExp && !hasRightExp && !hasTopExp && !hasBottomExp) {
+    right = Math.min(
+      docRegion.right,
+      Math.max(docRegion.left + 1, docRegion.left + job.validOrigRect.left + seamMargin),
+    );
+  } else if (hasRightExp && !hasLeftExp && !hasTopExp && !hasBottomExp) {
+    left = Math.max(
+      docRegion.left,
+      Math.min(docRegion.right - 1, docRegion.left + job.validOrigRect.right - seamMargin),
+    );
+  } else if (hasTopExp && !hasBottomExp && !hasLeftExp && !hasRightExp) {
+    bottom = Math.min(
+      docRegion.bottom,
+      Math.max(docRegion.top + 1, docRegion.top + job.validOrigRect.top + seamMargin),
+    );
+  } else if (hasBottomExp && !hasTopExp && !hasLeftExp && !hasRightExp) {
+    top = Math.max(
+      docRegion.top,
+      Math.min(docRegion.bottom - 1, docRegion.top + job.validOrigRect.bottom - seamMargin),
+    );
+  }
+
+  return {
+    left,
+    top,
+    right,
+    bottom,
+    width: Math.max(1, right - left),
+    height: Math.max(1, bottom - top),
+  };
+}
+
 type CoverGuardResolution =
-  | { action: "apply"; transform: SimilarityTransform; compensated: boolean }
-  | { action: "skip"; reason: string };
+  | {
+      action: "apply";
+      transform: SimilarityTransform;
+      compensated: boolean;
+      requiredBoost: number;
+    }
+  | { action: "skip"; reason: string; requiredBoost: number };
 
 /**
- * Enforce mathematically zero blank exposure before applying a registration
- * transform: pass through when 100% covered, apply minimal scale-around-center
- * compensation for tiny edge deficits (<= 3%), or safely reject shrinking /
- * large-shift transforms that would pull any edge inside `requiredRegion`.
+ * Enforce zero blank exposure across `requiredRegion` (the actual masked-in area)
+ * while preserving high-precision alignment:
+ * - Reject physically implausible scales (`scaleX, scaleY ∉ [0.78, 1.28]`)
+ * - Pass through untouched (zero distortion) when `requiredRegion` is 100% covered
+ * - Apply minimal per-axis scale compensation around center for small deficits
+ *   (`requiredBoost <= 1.08`), leaving already-covered axes untouched
+ * - Reject only extreme degenerate shrinkage (`requiredBoost > 1.08`)
  */
 function resolveCoverSafeRegistrationTransform(
   placedRect: CoverageRect,
@@ -615,6 +684,29 @@ function resolveCoverSafeRegistrationTransform(
   frameSize: { width: number; height: number },
   placementRegion: { width: number; height: number },
 ): CoverGuardResolution {
+  const { scaleX, scaleY, angle, offsetX, offsetY } = registrationPlacement(
+    transform,
+    frameSize,
+    placementRegion,
+  );
+  if (
+    !Number.isFinite(scaleX) ||
+    !Number.isFinite(scaleY) ||
+    !Number.isFinite(angle) ||
+    !Number.isFinite(offsetX) ||
+    !Number.isFinite(offsetY) ||
+    scaleX < MIN_PHYSICAL_ALIGN_SCALE ||
+    scaleX > MAX_PHYSICAL_ALIGN_SCALE ||
+    scaleY < MIN_PHYSICAL_ALIGN_SCALE ||
+    scaleY > MAX_PHYSICAL_ALIGN_SCALE
+  ) {
+    return {
+      action: "skip",
+      reason: "invalid_transform",
+      requiredBoost: Infinity,
+    };
+  }
+
   if (
     doesTransformCoverRegion(
       placedRect,
@@ -624,21 +716,12 @@ function resolveCoverSafeRegistrationTransform(
       placementRegion,
     )
   ) {
-    return { action: "apply", transform, compensated: false };
-  }
-
-  const { scaleX, scaleY, angle, offsetX, offsetY } = registrationPlacement(
-    transform,
-    frameSize,
-    placementRegion,
-  );
-  if (
-    !Number.isFinite(scaleX) ||
-    !Number.isFinite(scaleY) ||
-    scaleX <= 0 ||
-    scaleY <= 0
-  ) {
-    return { action: "skip", reason: "invalid_transform" };
+    return {
+      action: "apply",
+      transform,
+      compensated: false,
+      requiredBoost: 1,
+    };
   }
 
   const cx = placedRect.left + placedRect.width / 2;
@@ -673,23 +756,37 @@ function resolveCoverSafeRegistrationTransform(
 
   if (
     !Number.isFinite(requiredBoost) ||
-    requiredBoost > MAX_SAFE_COVER_BOOST ||
-    scaleX * requiredBoost > MAX_TOTAL_COVER_SCALE ||
-    scaleY * requiredBoost > MAX_TOTAL_COVER_SCALE
+    requiredBoost > MAX_SAFE_COVER_BOOST
   ) {
-    return { action: "skip", reason: "coverage_guard_rejected" };
+    return {
+      action: "skip",
+      reason: "coverage_guard_rejected",
+      requiredBoost,
+    };
   }
 
-  const k = requiredBoost + 2e-4;
+  const kX = boostX > 1 + COVERAGE_EPSILON ? boostX + 2e-4 : 1;
+  const kY = boostY > 1 + COVERAGE_EPSILON ? boostY + 2e-4 : 1;
+  if (
+    scaleX * kX > MAX_PHYSICAL_ALIGN_SCALE ||
+    scaleY * kY > MAX_PHYSICAL_ALIGN_SCALE
+  ) {
+    return {
+      action: "skip",
+      reason: "coverage_guard_rejected",
+      requiredBoost,
+    };
+  }
+
   const { a, b, c, d } = transformComponents(transform);
   const frameCenterX = (frameSize.width - 1) / 2;
   const frameCenterY = (frameSize.height - 1) / 2;
   const mappedCenterX = a * frameCenterX + c * frameCenterY + transform.tx;
   const mappedCenterY = b * frameCenterX + d * frameCenterY + transform.ty;
-  const na = a * k;
-  const nb = b * k;
-  const nc = c * k;
-  const nd = d * k;
+  const na = a * kX;
+  const nb = b * kX;
+  const nc = c * kY;
+  const nd = d * kY;
   const compensated: SimilarityTransform = {
     a: na,
     b: nb,
@@ -708,9 +805,18 @@ function resolveCoverSafeRegistrationTransform(
       placementRegion,
     )
   ) {
-    return { action: "apply", transform: compensated, compensated: true };
+    return {
+      action: "apply",
+      transform: compensated,
+      compensated: true,
+      requiredBoost,
+    };
   }
-  return { action: "skip", reason: "coverage_guard_rejected" };
+  return {
+    action: "skip",
+    reason: "coverage_guard_rejected",
+    requiredBoost,
+  };
 }
 
 function forceOpaqueBackgroundOptions(
@@ -892,6 +998,81 @@ function buildStripLayerName(
   return `Outpaint (${edgeTag}${segTag}) · ${modelName}`;
 }
 
+function embedCapturedRegionIntoReferenceFrame(
+  captured: RegistrationFrame,
+  docRegion: SelectionBounds,
+  docPlacementRegion: SelectionBounds,
+  referenceSize: { width: number; height: number },
+): RegistrationFrame {
+  const refW = referenceSize.width;
+  const refH = referenceSize.height;
+  const sx = refW / Math.max(1, docPlacementRegion.width);
+  const sy = refH / Math.max(1, docPlacementRegion.height);
+  const dstRect = makeOutpaintRect(
+    (docRegion.left - docPlacementRegion.left) * sx,
+    (docRegion.top - docPlacementRegion.top) * sy,
+    (docRegion.right - docPlacementRegion.left) * sx,
+    (docRegion.bottom - docPlacementRegion.top) * sy,
+  );
+  if (
+    dstRect.left === 0 &&
+    dstRect.top === 0 &&
+    dstRect.width === refW &&
+    dstRect.height === refH &&
+    captured.width === refW &&
+    captured.height === refH
+  ) {
+    return captured;
+  }
+
+  const comps = captured.components;
+  const dstData = new Uint8Array(refW * refH * comps);
+  const dstMask = new Uint8Array(refW * refH);
+  const left = Math.max(0, Math.min(refW, dstRect.left));
+  const top = Math.max(0, Math.min(refH, dstRect.top));
+  const right = Math.max(left, Math.min(refW, dstRect.right));
+  const bottom = Math.max(top, Math.min(refH, dstRect.bottom));
+  const rectW = right - left;
+  const rectH = bottom - top;
+  if (rectW <= 0 || rectH <= 0 || captured.width <= 0 || captured.height <= 0) {
+    return { width: refW, height: refH, components: comps, data: dstData, validMask: dstMask };
+  }
+
+  const maxSrcX = captured.width - 1;
+  const maxSrcY = captured.height - 1;
+  const srcData = captured.data;
+  const srcMask = captured.validMask;
+  for (let ry = 0; ry < rectH; ry += 1) {
+    const syCoord = Math.max(
+      0,
+      Math.min(maxSrcY, Math.round(((ry + 0.5) / rectH) * captured.height - 0.5)),
+    );
+    const srcRow = syCoord * captured.width;
+    const dstRow = (top + ry) * refW;
+    for (let rx = 0; rx < rectW; rx += 1) {
+      const sxCoord = Math.max(
+        0,
+        Math.min(maxSrcX, Math.round(((rx + 0.5) / rectW) * captured.width - 0.5)),
+      );
+      const sIdx = srcRow + sxCoord;
+      const dIdx = dstRow + left + rx;
+      const sOff = sIdx * comps;
+      const dOff = dIdx * comps;
+      for (let c = 0; c < comps; c += 1) {
+        dstData[dOff + c] = srcData[sOff + c];
+      }
+      dstMask[dIdx] = srcMask ? srcMask[sIdx] : 255;
+    }
+  }
+  return {
+    width: refW,
+    height: refH,
+    components: comps,
+    data: dstData,
+    validMask: dstMask,
+  };
+}
+
 async function placeOutpaintStripResult(options: {
   documentId: number;
   imageUrl: string;
@@ -921,6 +1102,106 @@ async function placeOutpaintStripResult(options: {
   let safeRegistrationTransform: SimilarityTransform | null = null;
   let photometricModel: PhotometricModel | null = null;
   let modalExecutionContext: unknown;
+  let needsModalCaptureFallback = false;
+  let fallbackMediaSize: { width: number; height: number } | null = null;
+  const requiredCoverageRegion = computeRequiredCoverageRegion(docRegion, job);
+
+  const runAlignmentAndColorOnMovingFrame = (
+    movingFrame: RegistrationFrame,
+    placedRect: CoverageRect,
+    source: "pre_modal" | "modal_capture_fallback",
+  ) => {
+    // Strictly Layer 1 Global Registration on validMask only:
+    // 4x4 Bezier Warp, dense optical flow, change-aware refinement, and
+    // auto-mask are intentionally bypassed so anchor-free expanded regions
+    // are never distorted by polynomial extrapolation.
+    if (autoAlignmentEnabled) {
+      const regProfile = resolveRegistrationQuality("precise");
+      registrationResult = registerImages(registrationReference, movingFrame, {
+        computePhotometric: false,
+        useValidMaskCoverage: true,
+        featureMaxEdge: regProfile.featureMaxEdge,
+        maxKeypoints: regProfile.maxKeypoints,
+        ransacIterations: regProfile.ransacIterations,
+        enableAnisotropicRefinement: regProfile.enableAnisotropicRefinement,
+        refinementSchedule: regProfile.refinementSchedule,
+        forceApplyResult: false,
+      });
+      let coverageGuardStatus = "not_applicable";
+      let requiredBoost: number | null = null;
+      if (registrationResult.success) {
+        const guarded = resolveCoverSafeRegistrationTransform(
+          placedRect,
+          registrationResult.transform,
+          requiredCoverageRegion,
+          registrationReference,
+          docPlacementRegion,
+        );
+        requiredBoost = guarded.requiredBoost;
+        if (guarded.action === "apply") {
+          safeRegistrationTransform = guarded.transform;
+          coverageGuardStatus = guarded.compensated
+            ? "compensated"
+            : "passed";
+        } else {
+          safeRegistrationTransform = null;
+          coverageGuardStatus = guarded.reason;
+        }
+      }
+      const placementMetrics = registrationResult.transform
+        ? registrationPlacement(
+            registrationResult.transform,
+            registrationReference,
+            docPlacementRegion,
+          )
+        : null;
+      recordDiagnostic("align", "outpaint_global", {
+        jobId: job.id,
+        source,
+        success: registrationResult.success,
+        applied: Boolean(safeRegistrationTransform),
+        coverageGuard: coverageGuardStatus,
+        model: registrationResult.model,
+        inliers: registrationResult.diagnostics.inliers,
+        coverage: Number(registrationResult.diagnostics.coverage.toFixed(3)),
+        ...(placementMetrics
+          ? {
+              dx: Number(placementMetrics.offsetX.toFixed(2)),
+              dy: Number(placementMetrics.offsetY.toFixed(2)),
+              scaleX: Number(placementMetrics.scaleX.toFixed(4)),
+              scaleY: Number(placementMetrics.scaleY.toFixed(4)),
+            }
+          : {}),
+        ...(requiredBoost !== null && Number.isFinite(requiredBoost)
+          ? { requiredBoost: Number(requiredBoost.toFixed(4)) }
+          : {}),
+        reason: registrationResult.diagnostics.reason,
+      });
+    }
+
+    // Strictly Stage 1+2 Global Photometric (Curves + optional 3x3 Channel
+    // Mixer) fitted purely on validMask; no spatial color field extrapolation.
+    if (colorCorrectionEnabled) {
+      const alignedTransform =
+        safeRegistrationTransform && registrationResult?.success
+          ? registrationResult.transform
+          : IDENTITY_TRANSFORM;
+      photometricModel = fitPhotometricModel(
+        registrationReference,
+        movingFrame,
+        alignedTransform,
+        "auto",
+      );
+      recordDiagnostic("color", "outpaint_global", {
+        jobId: job.id,
+        source,
+        accepted: Boolean(photometricModel?.accepted),
+        kind: photometricModel?.kind,
+        validationSamples: photometricModel?.validationSamples,
+        reason: photometricModel?.rejectionReason,
+      });
+    }
+  };
 
   const placedLayerId = await placeImageToSelection(
     imageUrl,
@@ -937,6 +1218,48 @@ async function placeOutpaintStripResult(options: {
       // Always fit placed Smart Object using strict `cover` onto `docPlacementRegion`
       // so accidental alpha channels never trigger `contain` letterboxing.
       await fitLayerToRegion(layerId, docPlacementRegion, documentId, "cover");
+
+      if (
+        needsModalCaptureFallback &&
+        (autoAlignmentEnabled || colorCorrectionEnabled)
+      ) {
+        const sx =
+          registrationReference.width / Math.max(1, docPlacementRegion.width);
+        const sy =
+          registrationReference.height / Math.max(1, docPlacementRegion.height);
+        const captureW = Math.max(1, Math.round(docRegion.width * sx));
+        const captureH = Math.max(1, Math.round(docRegion.height * sy));
+        const captured = await captureStablePlacedLayerFrame(
+          documentId,
+          layerId,
+          docRegion,
+          captureW,
+          captureH,
+          { inModal: true, executionContext: modalExecutionContext },
+        );
+        if (isCancelled()) throw new Error("Cancelled");
+        if (captured?.frame) {
+          const fallbackMovingFrame = embedCapturedRegionIntoReferenceFrame(
+            captured.frame,
+            docRegion,
+            docPlacementRegion,
+            registrationReference,
+          );
+          const fallbackPlacedRect = fallbackMediaSize
+            ? computePlacedRect(fallbackMediaSize, docPlacementRegion, "cover")
+            : { ...docPlacementRegion };
+          runAlignmentAndColorOnMovingFrame(
+            fallbackMovingFrame,
+            fallbackPlacedRect,
+            "modal_capture_fallback",
+          );
+        } else {
+          recordDiagnostic("align", "outpaint_decode_fallback", {
+            jobId: job.id,
+            reason: "capture_fallback_returned_null",
+          });
+        }
+      }
 
       if (autoAlignmentEnabled && safeRegistrationTransform) {
         await transformLayerByRegistration(
@@ -1038,6 +1361,9 @@ async function placeOutpaintStripResult(options: {
         if (isCancelled()) throw new Error("Cancelled");
         if (!autoAlignmentEnabled && !colorCorrectionEnabled) return;
         if (media.isVector || !documentBounds) return;
+        if (media.width && media.height) {
+          fallbackMediaSize = { width: media.width, height: media.height };
+        }
 
         const maxDecodeEdge = Math.max(
           registrationReference.width,
@@ -1047,7 +1373,16 @@ async function placeOutpaintStripResult(options: {
         const decoded = await decodeImageToRgba(bytes, media.mimeType, {
           maxEdge: maxDecodeEdge,
         });
-        if (!decoded) return;
+        if (!decoded) {
+          needsModalCaptureFallback = true;
+          recordDiagnostic("align", "outpaint_decode_fallback", {
+            jobId: job.id,
+            mimeType: media.mimeType,
+            bytes: bytes.byteLength,
+            reason: "decode_image_returned_null",
+          });
+          return;
+        }
 
         // Project in `docPlacementRegion`-local space with strict `cover` so negative
         // superset margins outside canvas stay aligned 1:1 with `registrationReference`.
@@ -1077,7 +1412,16 @@ async function placeOutpaintStripResult(options: {
           },
           "cover",
         );
-        if (!movingFrame) return;
+        if (!movingFrame) {
+          needsModalCaptureFallback = true;
+          recordDiagnostic("align", "outpaint_decode_fallback", {
+            jobId: job.id,
+            mimeType: media.mimeType,
+            bytes: bytes.byteLength,
+            reason: "render_moving_frame_null",
+          });
+          return;
+        }
 
         const geomW = decoded.sourceWidth ?? media.width ?? decoded.width;
         const geomH = decoded.sourceHeight ?? media.height ?? decoded.height;
@@ -1086,77 +1430,7 @@ async function placeOutpaintStripResult(options: {
           docPlacementRegion,
           "cover",
         );
-
-        // Strictly Layer 1 Global Registration on validMask only:
-        // 4x4 Bezier Warp, dense optical flow, change-aware refinement, and
-        // auto-mask are intentionally bypassed so anchor-free expanded regions
-        // are never distorted by polynomial extrapolation.
-        if (autoAlignmentEnabled) {
-          const regProfile = resolveRegistrationQuality("precise");
-          registrationResult = registerImages(
-            registrationReference,
-            movingFrame,
-            {
-              computePhotometric: false,
-              useValidMaskCoverage: true,
-              featureMaxEdge: regProfile.featureMaxEdge,
-              maxKeypoints: regProfile.maxKeypoints,
-              ransacIterations: regProfile.ransacIterations,
-              enableAnisotropicRefinement:
-                regProfile.enableAnisotropicRefinement,
-              refinementSchedule: regProfile.refinementSchedule,
-              forceApplyResult: false,
-            },
-          );
-          let coverageGuardStatus = "not_applicable";
-          if (registrationResult.success) {
-            const guarded = resolveCoverSafeRegistrationTransform(
-              placedRect,
-              registrationResult.transform,
-              docRegion,
-              registrationReference,
-              docPlacementRegion,
-            );
-            if (guarded.action === "apply") {
-              safeRegistrationTransform = guarded.transform;
-              coverageGuardStatus = guarded.compensated
-                ? "compensated"
-                : "passed";
-            } else {
-              safeRegistrationTransform = null;
-              coverageGuardStatus = guarded.reason;
-            }
-          }
-          recordDiagnostic("align", "outpaint_global", {
-            jobId: job.id,
-            success: registrationResult.success,
-            applied: Boolean(safeRegistrationTransform),
-            coverageGuard: coverageGuardStatus,
-            model: registrationResult.model,
-            inliers: registrationResult.diagnostics.inliers,
-            coverage: Number(registrationResult.diagnostics.coverage.toFixed(3)),
-            reason: registrationResult.diagnostics.reason,
-          });
-        }
-
-        // Strictly Stage 1+2 Global Photometric (Curves + optional 3x3 Channel
-        // Mixer) fitted purely on validMask; no spatial color field extrapolation.
-        if (colorCorrectionEnabled) {
-          const alignedTransform =
-            safeRegistrationTransform ?? IDENTITY_TRANSFORM;
-          photometricModel = fitPhotometricModel(
-            registrationReference,
-            movingFrame,
-            alignedTransform,
-            "auto",
-          );
-          recordDiagnostic("color", "outpaint_global", {
-            jobId: job.id,
-            accepted: Boolean(photometricModel?.accepted),
-            kind: photometricModel?.kind,
-            reason: photometricModel?.rejectionReason,
-          });
-        }
+        runAlignmentAndColorOnMovingFrame(movingFrame, placedRect, "pre_modal");
       },
     },
   );
@@ -1708,6 +1982,7 @@ export async function runOutpaintGeneration(
           region: job.region,
           validOrigRect: job.validOrigRect,
           supportedRatios: cloudEditRatios,
+          activeEdges: job.edges,
         });
         const maxUploadEdge = Math.min(
           editModel.maxInputImageDimension ?? DEFAULT_CLOUD_UPLOAD_MAX_EDGE,

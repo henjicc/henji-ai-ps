@@ -222,10 +222,11 @@ describe("planOutpaintExecution", () => {
     expect(job.edges).toEqual(["right"]);
     expect(job.includeFullCanvasRef).toBe(true);
     expect(job.region.right).toBe(4800);
-    expect(job.region.width).toBe(800 + Math.round(800 * 1.15));
+    expect(job.region.width).toBe(800 + Math.round(800 * 1.35));
     expect(job.validOrigRect).toEqual(
-      makeOutpaintRect(0, 0, Math.round(800 * 1.15), 2400),
+      makeOutpaintRect(0, 0, Math.round(800 * 1.35), 2400),
     );
+    expect(job.validOrigRect.width / job.region.width).toBeGreaterThanOrEqual(0.5);
 
     const twoOpposite = planOutpaintExecution({
       origW: 3000,
@@ -351,6 +352,38 @@ describe("planOutpaintExecution", () => {
         const overlap = wideJobs[i - 1].region.right - wideJobs[i].region.left;
         expect(overlap / width).toBeGreaterThanOrEqual(0.17);
       }
+    }
+  });
+
+  it("guarantees at least 50% original context in strip mode whenever source dimensions allow", () => {
+    // Wide landscape strip where maxRatio pressure tries to trim context down to minCtx
+    const wideTrimmed = planOutpaintExecution({
+      origW: 3000,
+      origH: 800,
+      expansion: { top: 0, right: 900, bottom: 0, left: 0 },
+      mode: "strip",
+      modelMaxEdge: 1024,
+      modelMinRatio: 0.45,
+      modelMaxRatio: 1.5,
+    });
+    expect(wideTrimmed.effectiveMode).toBe("strip");
+    for (const job of wideTrimmed.stages[0]) {
+      expect(job.validOrigRect.width / job.region.width).toBeGreaterThanOrEqual(0.5);
+    }
+
+    // Dual opposite horizontal strips (like 3146x5327 target with left/right expansion)
+    const dualPortrait = planOutpaintExecution({
+      origW: 1546,
+      origH: 5327,
+      expansion: { top: 0, right: 800, bottom: 0, left: 800 },
+      mode: "auto",
+      modelMaxEdge: 1024,
+      modelMinRatio: 0.45,
+      modelMaxRatio: 2.25,
+    });
+    expect(dualPortrait.effectiveMode).toBe("strip");
+    for (const job of dualPortrait.stages[0]) {
+      expect(job.validOrigRect.width / job.region.width).toBeGreaterThanOrEqual(0.5);
     }
   });
 
@@ -581,6 +614,7 @@ describe("computeSupersetOutpaintRect", () => {
       region,
       validOrigRect,
       supportedRatios: ["1:1", "4:3", "3:2", "16:9", "9:16"],
+      outerBleedRatio: 0,
     });
 
     expect(res.apiRatioLabel).toBe("3:2");
@@ -605,6 +639,7 @@ describe("computeSupersetOutpaintRect", () => {
       region: makeOutpaintRect(0, 0, 580, 1000),
       validOrigRect: makeOutpaintRect(40, 100, 540, 900),
       supportedRatios: ["9:21", "3:4"],
+      outerBleedRatio: 0,
     });
     expect(res.apiRatioLabel).toBe("3:4");
     expect(res.sendRect.width).toBe(750);
@@ -612,13 +647,46 @@ describe("computeSupersetOutpaintRect", () => {
     expect(res.regionOffsetInSend).toEqual({ x: 85, y: 0 });
   });
 
-  it("returns unpadded region cleanly when no discrete ratios are provided", () => {
+  it("applies default 4% outer bleed and routes extra discrete-ratio padding strictly to active outer edges", () => {
+    // Left strip: only left edge is expanded; right edge is deep inside original image.
+    const leftRegion = makeOutpaintRect(0, 0, 1000, 2000);
+    const leftValid = makeOutpaintRect(400, 0, 1000, 2000);
+    const leftRes = computeSupersetOutpaintRect({
+      region: leftRegion,
+      validOrigRect: leftValid,
+      supportedRatios: ["9:16", "3:4"],
+    });
+    expect(leftRes.apiRatioLabel).toBe("9:16");
+    // 4% bleed (40px) + discrete-ratio extra width must ALL land on the left outer side; right edge stays flush!
+    expect(leftRes.sendRect.left).toBeLessThanOrEqual(-40);
+    expect(leftRes.sendRect.right).toBe(leftRegion.right);
+    expect(leftRes.regionOffsetInSend.x).toBe(leftRes.sendRect.width - leftRegion.width);
+    expect(leftRes.validOrigRectInSend.right).toBe(leftRes.sendRect.width);
+
+    // Right strip with explicit activeEdges: all bleed & extra ratio width land strictly on the right outer side.
+    const rightRegion = makeOutpaintRect(1000, 0, 2000, 2000);
+    const rightValid = makeOutpaintRect(0, 0, 600, 2000);
+    const rightRes = computeSupersetOutpaintRect({
+      region: rightRegion,
+      validOrigRect: rightValid,
+      activeEdges: ["right"],
+      supportedRatios: ["9:16", "3:4"],
+    });
+    expect(rightRes.apiRatioLabel).toBe("9:16");
+    expect(rightRes.sendRect.left).toBe(rightRegion.left);
+    expect(rightRes.sendRect.right).toBeGreaterThanOrEqual(rightRegion.right + 40);
+    expect(rightRes.regionOffsetInSend.x).toBe(0);
+    expect(rightRes.validOrigRectInSend.left).toBe(0);
+  });
+
+  it("returns unpadded region cleanly when no discrete ratios and zero bleed are provided", () => {
     const region = makeOutpaintRect(10, 20, 610, 420);
     const validOrigRect = makeOutpaintRect(0, 0, 500, 400);
     const res = computeSupersetOutpaintRect({
       region,
       validOrigRect,
       supportedRatios: null,
+      outerBleedRatio: 0,
     });
     expect(res.apiRatioLabel).toBeNull();
     expect(res.padded).toBe(false);

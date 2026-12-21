@@ -12,6 +12,7 @@ const hoisted = vi.hoisted(() => ({
   placeImageToSelection: vi.fn(),
   transformLayerByRegistration: vi.fn(),
   applyPhotometricAdjustment: vi.fn(),
+  captureStablePlacedLayerFrame: vi.fn(),
   resolveComfyWorkflowPackage: vi.fn(),
   getComfyConnectionConfig: vi.fn(),
 }));
@@ -77,6 +78,10 @@ vi.mock("../../../photoshop/queries/full-canvas-reference", () => ({
   captureFullCanvasReference: hoisted.captureFullCanvasReference,
 }));
 
+vi.mock("../../../photoshop/queries/registration", () => ({
+  captureStablePlacedLayerFrame: hoisted.captureStablePlacedLayerFrame,
+}));
+
 vi.mock("../../../photoshop/commands/layer", () => ({
   fitLayerToRegion: hoisted.fitLayerToRegion,
   placeImageToSelection: hoisted.placeImageToSelection,
@@ -132,7 +137,12 @@ import type { SdkGenerationBridge } from "../../../infrastructure/ai-sdk";
 import type { ComfyUiGenerationBridge } from "../../../infrastructure/comfyui";
 import type { HenjiWorkflowPackage } from "../../../core/types/comfyui";
 import {
+  clearDiagnostics,
+  getDiagnosticEntries,
+} from "../../../infrastructure/diagnostics/ring-buffer";
+import {
   computeFalNativeOutpaintSizing,
+  computeRequiredCoverageRegion,
   doesTransformCoverRegion,
   runOutpaintGeneration,
 } from "./run-outpaint";
@@ -235,7 +245,9 @@ describe("runOutpaintGeneration", () => {
     hoisted.fitLayerToRegion.mockResolvedValue(undefined);
     hoisted.transformLayerByRegistration.mockResolvedValue(undefined);
     hoisted.applyPhotometricAdjustment.mockResolvedValue(true);
+    hoisted.captureStablePlacedLayerFrame.mockResolvedValue(null);
     hoisted.captureFullCanvasReference.mockResolvedValue(null);
+    clearDiagnostics();
   });
 
   afterEach(() => {
@@ -321,15 +333,16 @@ describe("runOutpaintGeneration", () => {
       strategy: "direct",
     });
 
-    // Model returns a 4:3 PNG matching the superset sendRect (360x270) shifted by (3, -2) px
-    // and with a clear warm color cast on the original region.
-    const sendW = 360;
-    const sendH = 270;
+    // Model returns a 4:3 PNG matching the superset sendRect (with 4% outer bleed: 388x291,
+    // regionOffsetInSend = (14, 15)) shifted by (3, -2) px and with a clear warm color cast.
+    const sendW = 388;
+    const sendH = 291;
     const sendCanvasRgb = new Uint8Array(sendW * sendH * 3).fill(255);
     for (let y = 0; y < origH; y += 1) {
       for (let x = 0; x < origW; x += 1) {
         const s = (y * origW + x) * 3;
-        const d = ((y + expansion.top + 5) * sendW + (x + expansion.left)) * 3;
+        const d =
+          ((y + expansion.top + 15) * sendW + (x + expansion.left + 14)) * 3;
         sendCanvasRgb[d] = origRgb[s];
         sendCanvasRgb[d + 1] = origRgb[s + 1];
         sendCanvasRgb[d + 2] = origRgb[s + 2];
@@ -418,16 +431,16 @@ describe("runOutpaintGeneration", () => {
     expect(sentUpload).toMatch(/^data:image\/png;base64,/);
     const decodedInput = decodePngToRgba(parseDataUrl(sentUpload)!.bytes);
     expect(decodedInput).not.toBeNull();
-    expect(decodedInput!.width).toBe(360);
-    expect(decodedInput!.height).toBe(270);
+    expect(decodedInput!.width).toBe(388);
+    expect(decodedInput!.height).toBe(291);
     // Top-left corner (0,0) is in the expanded region -> bright magenta (255, 0, 255).
     expect(Array.from(decodedInput!.rgba.subarray(0, 3))).toEqual([255, 0, 255]);
 
-    // 2. Smart Object fitted strictly with `cover` onto docSendRegion, and Layer 1 global registration
+    // 2. Smart Object fitted strictly with `cover` onto docSendRegion (with 4% outer bleed), and Layer 1 global registration
     // + Stage 1+2 global photometric ran on validMask and were applied safely with 100% coverage.
     expect(hoisted.fitLayerToRegion).toHaveBeenCalledWith(
       501,
-      expect.objectContaining({ left: 0, top: -5, width: 360, height: 270 }),
+      expect.objectContaining({ left: -14, top: -15, width: 388, height: 291 }),
       101,
       "cover",
     );
@@ -1328,14 +1341,377 @@ describe("runOutpaintGeneration", () => {
       sdkGenerationBridge: sdkBridge,
     });
     expect(res.status).toBe("completed");
-    // Coverage guard intercepted the ~0.87x shrinking transform -> never applied!
+    // Coverage guard intercepted the shrinking transform (requiredBoost > 1.08) -> never applied!
     expect(hoisted.fitLayerToRegion).toHaveBeenCalledWith(
       999,
-      expect.objectContaining({ width: 320, height: 320 }),
+      expect.objectContaining({ width: 346, height: 346 }),
       101,
       "cover",
     );
     expect(hoisted.transformLayerByRegistration).not.toHaveBeenCalled();
+  });
+
+  it("aligns and color-corrects s0-left-0 and s0-right-0 strips with translation + anisotropic scale without false coverage_guard_rejected", async () => {
+    // Reproduces the 3146x5327 dual-side strip layout where s0-left-0 & s0-right-0
+    // previously hit coverage_guard_rejected because the guard required covering
+    // the masked-out interior overlap side.
+    const origW = 1946;
+    const origH = 5327;
+    const expansion = { left: 600, right: 600, top: 0, bottom: 0 };
+    const targetW = origW + expansion.left + expansion.right; // 3146
+    const targetH = origH; // 5327
+
+    // Verify requiredCoverageRegion shrinks only the unexpanded interior side.
+    const leftReq = computeRequiredCoverageRegion(
+      { left: 0, top: 0, right: 2400, bottom: 5327, width: 2400, height: 5327 },
+      {
+        region: { left: 0, top: 0, right: 2400, bottom: 5327, width: 2400, height: 5327 },
+        validOrigRect: { left: 600, top: 0, right: 2400, bottom: 5327, width: 1800, height: 5327 },
+        featherWidth: 45,
+      },
+    );
+    expect(leftReq.left).toBe(0);
+    expect(leftReq.right).toBe(600 + 45 + 4);
+    expect(leftReq.top).toBe(0);
+    expect(leftReq.bottom).toBe(5327);
+
+    hoisted.queryOutpaintCanvasContext.mockResolvedValue({
+      documentId: 101,
+      documentName: "PortraitDualStrip.psd",
+      width: origW,
+      height: origH,
+      resolution: 72,
+      isArtboard: false,
+      activeArtboardId: null,
+      activeArtboardName: null,
+      activeArtboardRect: null,
+      workingWidth: origW,
+      workingHeight: origH,
+      historyCount: 1,
+    });
+    hoisted.expandCanvasForOutpaint.mockResolvedValue({
+      documentId: 101,
+      isArtboard: false,
+      artboardId: null,
+      previousBounds: { left: 0, top: 0, right: origW, bottom: origH, width: origW, height: origH },
+      expandedBounds: { left: 0, top: 0, right: targetW, bottom: targetH, width: targetW, height: targetH },
+      originalRectInExpanded: { left: 600, top: 0, right: 600 + origW, bottom: origH, width: origW, height: origH },
+      expansion,
+      expanded: true,
+    });
+
+    // Generate deterministic high-texture original content mapped consistently by doc coordinates.
+    const sampleDocPixel = (docX: number, docY: number): [number, number, number] => {
+      if (docX < expansion.left || docX >= expansion.left + origW) {
+        return [255, 255, 255];
+      }
+      const x = Math.floor((docX - expansion.left) / 6);
+      const y = Math.floor(docY / 6);
+      const checker = ((Math.floor(x / 11) + Math.floor(y / 13)) & 1) * 55;
+      const wave = Math.round(38 * Math.sin(Math.hypot(x - 160, y - 420) * 0.16));
+      const stripe = Math.abs(((x * 3 + y * 5) % 41) - 20) < 3 ? 60 : 0;
+      const hash = (Math.imul(x * 73856093 ^ y * 19349663, 2654435761) >>> 28) * 3;
+      const v = Math.max(25, Math.min(225, 65 + checker + wave + stripe + hash));
+      return [
+        v,
+        Math.max(20, Math.min(225, Math.round(v * 0.85 + (x % 60) * 0.4))),
+        Math.max(20, Math.min(225, Math.round(v * 0.74 + (y % 60) * 0.35))),
+      ];
+    };
+
+    hoisted.readCompositePixelsResilient.mockImplementation(
+      async (
+        _docId: number,
+        bounds: { left: number; top: number; right: number; bottom: number; width: number; height: number },
+        targetSize: { width: number; height: number },
+      ) => {
+        const data = new Uint8Array(targetSize.width * targetSize.height * 3);
+        for (let y = 0; y < targetSize.height; y += 1) {
+          const docY = bounds.top + ((y + 0.5) / targetSize.height) * bounds.height;
+          for (let x = 0; x < targetSize.width; x += 1) {
+            const docX = bounds.left + ((x + 0.5) / targetSize.width) * bounds.width;
+            const [r, g, b] = sampleDocPixel(docX, docY);
+            const off = (y * targetSize.width + x) * 3;
+            data[off] = r;
+            data[off + 1] = g;
+            data[off + 2] = b;
+          }
+        }
+        return {
+          width: targetSize.width,
+          height: targetSize.height,
+          components: 3,
+          data,
+          sourceType: "Uint8Array",
+          sourceBounds: { left: bounds.left, top: bounds.top, right: bounds.right, bottom: bounds.bottom },
+          level: 0,
+          strategy: "direct",
+        };
+      },
+    );
+
+    // Mock AI output for each strip: decode the uploaded PNG, apply realistic translation +
+    // anisotropic scale (sx=1.025, sy=0.985, shift=(+6, -5) in preview space) and warm cast!
+    const sdkBridge = createMockSdkBridge(async (req) => {
+      const uploadUrl = (req.payload._imagesToUpload as string[])[0];
+      const decoded = decodePngToRgba(parseDataUrl(uploadUrl)!.bytes)!;
+      const w = Math.min(360, decoded.width);
+      const h = Math.max(1, Math.round((w * decoded.height) / decoded.width));
+      const out = new Uint8Array(w * h * 3);
+      const cx = w / 2;
+      const cy = h / 2;
+      // Moving image has slight anisotropic distortion + translation + color cast.
+      const isRight = req.requestId.includes("right");
+      const sxDist = isRight ? 1.03 : 0.975;
+      const syDist = isRight ? 0.985 : 1.02;
+      const dxDist = isRight ? -5 : 6;
+      const dyDist = isRight ? 4 : -4;
+      for (let y = 0; y < h; y += 1) {
+        for (let x = 0; x < w; x += 1) {
+          const ux = (cx + (x - cx) * sxDist + dxDist) * (decoded.width / w);
+          const uy = (cy + (y - cy) * syDist + dyDist) * (decoded.height / h);
+          const sx = Math.max(0, Math.min(decoded.width - 1, Math.round(ux)));
+          const sy = Math.max(0, Math.min(decoded.height - 1, Math.round(uy)));
+          const sOff = (sy * decoded.width + sx) * 4;
+          const dOff = (y * w + x) * 3;
+          out[dOff] = Math.max(0, Math.min(255, decoded.rgba[sOff] + 14));
+          out[dOff + 1] = Math.max(0, Math.min(255, decoded.rgba[sOff + 1] - 8));
+          out[dOff + 2] = Math.max(0, Math.min(255, decoded.rgba[sOff + 2] - 15));
+        }
+      }
+      return [
+        uint8ArrayToDataUrl(encodeCompressedPng(out, w, h, 3, 2), "image/png"),
+      ];
+    });
+
+    let seq = 1500;
+    hoisted.placeImageToSelection.mockImplementation(
+      async (
+        imageUrl: string,
+        _bounds: unknown,
+        _name: string,
+        _feather: number,
+        _docId: number,
+        _maskMode: string,
+        _reveal: unknown,
+        _defer: boolean,
+        finalize?: (id: number) => Promise<void>,
+        opts?: {
+          prepareBeforeModal?: (p: {
+            bytes: Uint8Array;
+            media: ReturnType<typeof inspectImageBytes>;
+            documentBounds: { width: number; height: number };
+          }) => Promise<void>;
+          onModalEntered?: (ctx: {
+            executionContext: unknown;
+            markSelectionCleared: () => void;
+          }) => void;
+        },
+      ) => {
+        const parsed = parseDataUrl(imageUrl)!;
+        const media = inspectImageBytes(parsed.bytes, parsed.mimeType);
+        await opts?.prepareBeforeModal?.({
+          bytes: parsed.bytes,
+          media,
+          documentBounds: { width: targetW, height: targetH },
+        });
+        opts?.onModalEntered?.({
+          executionContext: { mockModal: true },
+          markSelectionCleared: vi.fn(),
+        });
+        const id = ++seq;
+        await finalize?.(id);
+        return id;
+      },
+    );
+
+    const res = await runOutpaintGeneration({
+      modelId: "kie-gpt-image-2-6",
+      mode: "strip",
+      controls: { resolution: "2K" },
+      expansion,
+      sdkGenerationBridge: sdkBridge,
+    });
+
+    expect(res.status).toBe("completed");
+    expect(res.plan.effectiveMode).toBe("strip");
+    const stripJobs = res.plan.stages[0];
+    expect(stripJobs.some((j) => j.id === "s0-left-0")).toBe(true);
+    expect(stripJobs.some((j) => j.id === "s0-right-0")).toBe(true);
+
+    const alignLogs = getDiagnosticEntries().filter(
+      (e) => e.cat === "align" && e.event === "outpaint_global",
+    );
+    const colorLogs = getDiagnosticEntries().filter(
+      (e) => e.cat === "color" && e.event === "outpaint_global",
+    );
+    expect(alignLogs.length).toBe(stripJobs.length);
+    for (const entry of alignLogs) {
+      expect(entry.detail?.success, JSON.stringify(entry)).toBe(true);
+      expect(entry.detail?.applied, JSON.stringify(entry)).toBe(true);
+      expect(entry.detail?.coverageGuard, JSON.stringify(entry)).not.toBe(
+        "coverage_guard_rejected",
+      );
+      expect(typeof entry.detail?.dx).toBe("number");
+      expect(typeof entry.detail?.dy).toBe("number");
+      expect(typeof entry.detail?.scaleX).toBe("number");
+      expect(typeof entry.detail?.scaleY).toBe("number");
+      expect(typeof entry.detail?.requiredBoost).toBe("number");
+    }
+    expect(hoisted.transformLayerByRegistration).toHaveBeenCalledTimes(
+      stripJobs.length,
+    );
+    for (const entry of colorLogs) {
+      expect(entry.detail?.accepted, JSON.stringify(entry)).toBe(true);
+    }
+    expect(hoisted.applyPhotometricAdjustment).toHaveBeenCalledTimes(
+      stripJobs.length,
+    );
+  });
+
+  it("falls back to captureStablePlacedLayerFrame in finalizeBeforeCommit when pre-modal decode returns null", async () => {
+    const origW = 240;
+    const origH = 180;
+    const expansion = { left: 0, right: 60, top: 0, bottom: 0 };
+    const targetW = 300;
+    const targetH = 180;
+
+    hoisted.queryOutpaintCanvasContext.mockResolvedValue({
+      documentId: 101,
+      documentName: "WebpFallback.psd",
+      width: origW,
+      height: origH,
+      resolution: 72,
+      isArtboard: false,
+      activeArtboardId: null,
+      activeArtboardName: null,
+      activeArtboardRect: null,
+      workingWidth: origW,
+      workingHeight: origH,
+      historyCount: 1,
+    });
+    hoisted.expandCanvasForOutpaint.mockResolvedValue({
+      documentId: 101,
+      isArtboard: false,
+      artboardId: null,
+      previousBounds: { left: 0, top: 0, right: origW, bottom: origH, width: origW, height: origH },
+      expandedBounds: { left: 0, top: 0, right: targetW, bottom: targetH, width: targetW, height: targetH },
+      originalRectInExpanded: { left: 0, top: 0, right: origW, bottom: origH, width: origW, height: origH },
+      expansion,
+      expanded: true,
+    });
+
+    const origRgb = makeTexturedRgb(origW, origH);
+    const canvasRgb = new Uint8Array(targetW * targetH * 3).fill(255);
+    for (let y = 0; y < origH; y += 1) {
+      for (let x = 0; x < origW; x += 1) {
+        const s = (y * origW + x) * 3;
+        const d = (y * targetW + x) * 3;
+        canvasRgb[d] = origRgb[s];
+        canvasRgb[d + 1] = origRgb[s + 1];
+        canvasRgb[d + 2] = origRgb[s + 2];
+      }
+    }
+    hoisted.readCompositePixelsResilient.mockResolvedValue({
+      width: targetW,
+      height: targetH,
+      components: 3,
+      data: canvasRgb,
+      sourceType: "Uint8Array",
+      sourceBounds: { left: 0, top: 0, right: targetW, bottom: targetH },
+      level: 0,
+      strategy: "direct",
+    });
+
+    // Return synthetic undecodable WebP bytes so decodeImageToRgba returns null in prepareBeforeModal.
+    const fakeWebpDataUrl =
+      "data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=";
+    const sdkBridge = createMockSdkBridge(async () => [fakeWebpDataUrl]);
+
+    // Fallback captureStablePlacedLayerFrame returns shifted + tinted placed pixels over docRegion!
+    hoisted.captureStablePlacedLayerFrame.mockImplementation(
+      async (
+        _docId: number,
+        _layerId: number,
+        _bounds: { width: number; height: number },
+        width: number,
+        height: number,
+      ) => {
+        const data = new Uint8Array(width * height * 3);
+        for (let y = 0; y < height; y += 1) {
+          for (let x = 0; x < width; x += 1) {
+            const sx = Math.max(0, Math.min(targetW - 1, Math.round((x / width) * targetW) + 3));
+            const sy = Math.max(0, Math.min(targetH - 1, Math.round((y / height) * targetH) - 2));
+            const sOff = (sy * targetW + sx) * 3;
+            const dOff = (y * width + x) * 3;
+            data[dOff] = Math.max(0, Math.min(255, canvasRgb[sOff] + 15));
+            data[dOff + 1] = Math.max(0, Math.min(255, canvasRgb[sOff + 1] - 10));
+            data[dOff + 2] = Math.max(0, Math.min(255, canvasRgb[sOff + 2] - 14));
+          }
+        }
+        return {
+          frame: { width, height, components: 3, data },
+          attempts: 2,
+          stable: true,
+          sampledDifference: 0,
+        };
+      },
+    );
+
+    hoisted.placeImageToSelection.mockImplementation(
+      async (
+        imageUrl: string,
+        _bounds: unknown,
+        _name: string,
+        _feather: number,
+        _docId: number,
+        _maskMode: string,
+        _reveal: unknown,
+        _defer: boolean,
+        finalize?: (id: number) => Promise<void>,
+        opts?: {
+          prepareBeforeModal?: (p: {
+            bytes: Uint8Array;
+            media: ReturnType<typeof inspectImageBytes>;
+            documentBounds: { width: number; height: number };
+          }) => Promise<void>;
+          onModalEntered?: (ctx: {
+            executionContext: unknown;
+            markSelectionCleared: () => void;
+          }) => void;
+        },
+      ) => {
+        const parsed = parseDataUrl(imageUrl)!;
+        const media = inspectImageBytes(parsed.bytes, parsed.mimeType);
+        await opts?.prepareBeforeModal?.({
+          bytes: parsed.bytes,
+          media,
+          documentBounds: { width: targetW, height: targetH },
+        });
+        opts?.onModalEntered?.({
+          executionContext: { mockModal: true },
+          markSelectionCleared: vi.fn(),
+        });
+        await finalize?.(1601);
+        return 1601;
+      },
+    );
+
+    const res = await runOutpaintGeneration({
+      modelId: "kie-gpt-image-2-6",
+      mode: "whole",
+      expansion,
+      sdkGenerationBridge: sdkBridge,
+    });
+
+    expect(res.status).toBe("completed");
+    const fallbackLog = getDiagnosticEntries().find(
+      (e) => e.cat === "align" && e.event === "outpaint_decode_fallback",
+    );
+    expect(fallbackLog?.detail?.reason).toBe("decode_image_returned_null");
+    expect(hoisted.captureStablePlacedLayerFrame).toHaveBeenCalledTimes(1);
+    expect(hoisted.transformLayerByRegistration).toHaveBeenCalledTimes(1);
+    expect(hoisted.applyPhotometricAdjustment).toHaveBeenCalledTimes(1);
   });
 
   it("fires onTaskCreated synchronously after expand + createTask, guards captures via captureMutex, and enforces providerConcurrencyScheduler limits", async () => {

@@ -115,6 +115,17 @@ export interface SupersetOutpaintRectInput {
   validOrigRect: OutpaintRect;
   /** Discrete aspect ratios supported by the target model (e.g. `["1:1", "3:2", "16:9"]`). */
   supportedRatios?: readonly string[] | null;
+  /**
+   * Active expansion edges for this region/strip. When omitted, automatically
+   * inferred from which edges of `validOrigRect` sit strictly inside `region`.
+   */
+  activeEdges?: readonly OutpaintEdge[] | null;
+  /**
+   * Fractional bleed added outside active expanded edges (defaults to `0.04`,
+   * i.e. 4%) so the placed layer naturally extends past canvas edges and absorbs
+   * small alignment shifts/scales without exposing blanks. Pass `0` to disable.
+   */
+  outerBleedRatio?: number;
 }
 
 export interface SupersetOutpaintRectResult {

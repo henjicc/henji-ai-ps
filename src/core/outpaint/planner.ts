@@ -22,8 +22,10 @@ import {
 
 const ROTATION_EPSILON_DEG = 0.01;
 const MIN_MODEL_MAX_EDGE = 512;
-const DEFAULT_CONTEXT_EXPANSION_RATIO = 1.15;
-const MIN_CONTEXT_EXPANSION_RATIO = 0.8;
+const DEFAULT_CONTEXT_EXPANSION_RATIO = 1.35;
+const MIN_CONTEXT_EXPANSION_RATIO = 1.0;
+const DEFAULT_OUTER_BLEED_RATIO = 0.04;
+const MAX_OUTER_BLEED_RATIO = 0.25;
 const DEFAULT_FEATHER_RATIO = 0.025;
 const MIN_DEFAULT_FEATHER_PX = 8;
 const MAX_DEFAULT_FEATHER_PX = 48;
@@ -900,19 +902,49 @@ function parseDiscreteRatioLabel(label: string): number | null {
   return rw / rh;
 }
 
+function resolveSupersetActiveEdges(
+  regW: number,
+  regH: number,
+  validOrigRect: OutpaintRect,
+  explicitEdges?: readonly OutpaintEdge[] | null,
+): Set<OutpaintEdge> {
+  if (explicitEdges && explicitEdges.length > 0) {
+    return new Set(explicitEdges);
+  }
+  const inferred = new Set<OutpaintEdge>();
+  if (validOrigRect.left > 0) inferred.add("left");
+  if (validOrigRect.right < regW) inferred.add("right");
+  if (validOrigRect.top > 0) inferred.add("top");
+  if (validOrigRect.bottom < regH) inferred.add("bottom");
+  return inferred;
+}
+
+function distributeExtraAxisPadding(
+  extra: number,
+  startActive: boolean,
+  endActive: boolean,
+): readonly [number, number] {
+  if (extra <= 0) return [0, 0];
+  if (startActive && !endActive) return [extra, 0];
+  if (endActive && !startActive) return [0, extra];
+  const first = Math.floor(extra / 2);
+  return [first, extra - first];
+}
+
 /**
  * Compute the minimal superset bounding rectangle (`sendRect ⊇ region`) whose
  * aspect ratio matches the closest discrete ratio in `supportedRatios` under
  * symmetric logarithmic ratio distance `|ln(candidateRatio / targetRatio)|`.
  *
- * Minimizing `|ln(candidate / target)|` is mathematically equivalent to
- * minimizing extra padded area `Area(sendRect) / Area(region)` and avoids
- * linear-difference bias picking ultra-narrow portrait ratios.
+ * Applies a small outward bleed margin along active expanded edges (default 4%)
+ * and biases discrete aspect-ratio padding onto expanded outer edges so inner
+ * original-image context is never diluted by artificial border padding.
  */
 export function computeSupersetOutpaintRect(
   input: SupersetOutpaintRectInput,
 ): SupersetOutpaintRectResult {
-  const { region, validOrigRect, supportedRatios } = input;
+  const { region, validOrigRect, supportedRatios, activeEdges, outerBleedRatio } =
+    input;
   const regW = Math.max(1, Math.round(region.width));
   const regH = Math.max(1, Math.round(region.height));
   const normRegion = makeOutpaintRect(
@@ -927,12 +959,34 @@ export function computeSupersetOutpaintRect(
     validOrigRect.right,
     validOrigRect.bottom,
   );
-  const targetRatio = regW / regH;
+  const activeSet = resolveSupersetActiveEdges(
+    regW,
+    regH,
+    normValid,
+    activeEdges,
+  );
+  const hasLeft = activeSet.has("left");
+  const hasRight = activeSet.has("right");
+  const hasTop = activeSet.has("top");
+  const hasBottom = activeSet.has("bottom");
+
+  const bleedRatio =
+    typeof outerBleedRatio === "number" && Number.isFinite(outerBleedRatio)
+      ? clamp(outerBleedRatio, 0, MAX_OUTER_BLEED_RATIO)
+      : DEFAULT_OUTER_BLEED_RATIO;
+  const bleedLeft = hasLeft ? Math.round(regW * bleedRatio) : 0;
+  const bleedRight = hasRight ? Math.round(regW * bleedRatio) : 0;
+  const bleedTop = hasTop ? Math.round(regH * bleedRatio) : 0;
+  const bleedBottom = hasBottom ? Math.round(regH * bleedRatio) : 0;
+
+  const baseW = regW + bleedLeft + bleedRight;
+  const baseH = regH + bleedTop + bleedBottom;
+  const targetRatio = baseW / baseH;
 
   let bestLabel: string | null = null;
   let bestRatio = targetRatio;
-  let bestSendW = regW;
-  let bestSendH = regH;
+  let bestSendW = baseW;
+  let bestSendH = baseH;
   let bestLogDist = Infinity;
   let bestExtraArea = Infinity;
 
@@ -946,13 +1000,13 @@ export function computeSupersetOutpaintRect(
       let candW: number;
       let candH: number;
       if (ratio >= targetRatio) {
-        candH = regH;
-        candW = Math.max(regW, Math.round(candH * ratio));
+        candH = baseH;
+        candW = Math.max(baseW, Math.round(candH * ratio));
       } else {
-        candW = regW;
-        candH = Math.max(regH, Math.round(candW / ratio));
+        candW = baseW;
+        candH = Math.max(baseH, Math.round(candW / ratio));
       }
-      const extraArea = candW * candH - regW * regH;
+      const extraArea = candW * candH - baseW * baseH;
 
       const isBetter =
         logDist < bestLogDist - 1e-6 ||
@@ -968,23 +1022,23 @@ export function computeSupersetOutpaintRect(
     }
   }
 
-  if (bestLabel === null) {
-    return {
-      sendRect: normRegion,
-      regionOffsetInSend: { x: 0, y: 0 },
-      validOrigRectInSend: normValid,
-      apiRatioLabel: null,
-      apiRatio: targetRatio,
-      padded: false,
-    };
-  }
+  const extraW = bestLabel !== null ? Math.max(0, bestSendW - baseW) : 0;
+  const extraH = bestLabel !== null ? Math.max(0, bestSendH - baseH) : 0;
+  const [ratioPadLeft, ratioPadRight] = distributeExtraAxisPadding(
+    extraW,
+    hasLeft,
+    hasRight,
+  );
+  const [ratioPadTop, ratioPadBottom] = distributeExtraAxisPadding(
+    extraH,
+    hasTop,
+    hasBottom,
+  );
 
-  const extraW = Math.max(0, bestSendW - regW);
-  const extraH = Math.max(0, bestSendH - regH);
-  const padLeft = Math.floor(extraW / 2);
-  const padRight = extraW - padLeft;
-  const padTop = Math.floor(extraH / 2);
-  const padBottom = extraH - padTop;
+  const padLeft = bleedLeft + ratioPadLeft;
+  const padRight = bleedRight + ratioPadRight;
+  const padTop = bleedTop + ratioPadTop;
+  const padBottom = bleedBottom + ratioPadBottom;
 
   const sendRect = makeOutpaintRect(
     normRegion.left - padLeft,
@@ -1005,6 +1059,6 @@ export function computeSupersetOutpaintRect(
     validOrigRectInSend,
     apiRatioLabel: bestLabel,
     apiRatio: bestRatio,
-    padded: extraW > 0 || extraH > 0,
+    padded: padLeft > 0 || padRight > 0 || padTop > 0 || padBottom > 0,
   };
 }

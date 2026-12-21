@@ -299,4 +299,102 @@ describe("photometric Photoshop curves", () => {
       ),
     ).toBeLessThan(0.6);
   });
+
+  it("adapts sampling density and seam weighting for small-fraction validMask outpaint regions (25% valid area)", () => {
+    // 25% valid original region on the right quarter (x in [240..320)) + 75% unrelated outpainted pixels.
+    const width = 320;
+    const height = 240;
+    const seamX = 240; // 80x240 valid area = 25% of 320x240
+    const refData = new Uint8Array(width * height * 3);
+    const movData = new Uint8Array(width * height * 3);
+    const validMask = new Uint8Array(width * height);
+
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const idx = y * width + x;
+        const off = idx * 3;
+        if (x >= seamX) {
+          validMask[idx] = 255;
+          // Rich multi-tone gradient inside the 25% valid region.
+          const rr = clampByte(70 + ((x - seamX) / 80) * 110 + 14 * Math.sin(y * 0.08));
+          const rg = clampByte(65 + (y / height) * 115 + 12 * Math.cos(x * 0.09));
+          const rb = clampByte(80 + (((x - seamX) + y) / 320) * 100);
+          refData[off] = rr;
+          refData[off + 1] = rg;
+          refData[off + 2] = rb;
+
+          // Warm + slightly brighter color shift on the AI output (especially pronounced near seamX).
+          const nearSeamWeight = x < seamX + 24 ? 1.0 : 0.85;
+          movData[off] = clampByte(rr + 18 * nearSeamWeight);
+          movData[off + 1] = clampByte(rg - 10 * nearSeamWeight);
+          movData[off + 2] = clampByte(rb - 16 * nearSeamWeight);
+        } else {
+          // Unrelated outpainted pixels outside validMask (must be ignored by photometric fit).
+          refData[off] = 0;
+          refData[off + 1] = 255;
+          refData[off + 2] = 0;
+          movData[off] = (x * 7 + y * 3) & 255;
+          movData[off + 1] = (x * 3 + y * 11) & 255;
+          movData[off + 2] = 190;
+        }
+      }
+    }
+
+    const reference: RegistrationFrame = {
+      width,
+      height,
+      components: 3,
+      data: refData,
+      validMask,
+    };
+    const moving: RegistrationFrame = {
+      width,
+      height,
+      components: 3,
+      data: movData,
+    };
+
+    const model = fitPhotometricModel(reference, moving, {
+      a: 1,
+      b: 0,
+      tx: 0,
+      ty: 0,
+    });
+    expect(model).not.toBeNull();
+    expect(model!.accepted, JSON.stringify(model)).toBe(true);
+    expect(model!.validationSamples).toBeGreaterThanOrEqual(400);
+    expect(model!.baselineSeamRmse).toBeGreaterThan(10);
+    expect(model!.seamRmse).toBeLessThan(model!.baselineSeamRmse! * 0.35);
+
+    const compiled = compilePhotometricTransform(model);
+    expect(compiled).not.toBeNull();
+    let seamBeforeSq = 0;
+    let seamAfterSq = 0;
+    let seamCount = 0;
+    for (let y = 4; y < height - 4; y++) {
+      for (let x = seamX + 1; x < seamX + 18; x++) {
+        const off = (y * width + x) * 3;
+        const rr = refData[off];
+        const rg = refData[off + 1];
+        const rb = refData[off + 2];
+        const [pr, pg, pb] = applyCompiledPhotometric(
+          compiled!,
+          movData[off],
+          movData[off + 1],
+          movData[off + 2],
+        );
+        seamBeforeSq +=
+          ((rr - movData[off]) ** 2 +
+            (rg - movData[off + 1]) ** 2 +
+            (rb - movData[off + 2]) ** 2) /
+          3;
+        seamAfterSq +=
+          ((rr - pr) ** 2 + (rg - pg) ** 2 + (rb - pb) ** 2) / 3;
+        seamCount++;
+      }
+    }
+    expect(Math.sqrt(seamAfterSq / seamCount)).toBeLessThan(
+      Math.sqrt(seamBeforeSq / seamCount) * 0.35,
+    );
+  });
 });
