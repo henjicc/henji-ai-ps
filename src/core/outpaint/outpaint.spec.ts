@@ -1,14 +1,19 @@
 import { describe, expect, it } from "vitest";
 import {
+  OUTPAINT_PADDING_BLUE,
   OUTPAINT_PADDING_GREEN,
   OUTPAINT_PADDING_MAGENTA,
+  OUTPAINT_PADDING_RED,
   buildInwardFeatheredOutpaintMask,
   buildOutpaintPrompt,
   chooseAdaptivePaddingColor,
+  chooseLeastPresentVividColor,
   composeOutpaintInputCanvas,
   computeDefaultFeatherWidth,
   computeExpansionFromCropDescriptor,
   computeExpansionFromPreset,
+  computeSupersetOutpaintRect,
+  fillOutpaintRegionMirrorBlur,
   makeOutpaintRect,
   planOutpaintExecution,
 } from "./index";
@@ -553,5 +558,244 @@ describe("buildOutpaintPrompt", () => {
     expect(zhWhole).toContain("上方、下方");
     expect(zhWhole).toContain("自然延展蓝天白云与草地前景");
     expect(zhWhole).not.toContain("局部边缘切片");
+
+    const comfyPrompt = buildOutpaintPrompt({
+      fillMode: "mirror-blur",
+      edges: ["right"],
+      isStrip: false,
+      userPrompt: "continue cedar forest",
+      language: "en",
+    });
+    expect(comfyPrompt).toMatch(/blurred mirrored/i);
+    expect(comfyPrompt).not.toMatch(/bright solid (green|red|magenta|blue|cyan|yellow)/i);
+    expect(comfyPrompt).toContain("continue cedar forest");
+  });
+});
+
+describe("computeSupersetOutpaintRect", () => {
+  it("expands non-standard regions into a minimal superset matching exact discrete R_api", () => {
+    // 1000x700 (ratio 1.4286): closer in log space to 3:2 (1.5) than 4:3 (1.3333)
+    const region = makeOutpaintRect(0, 0, 1000, 700);
+    const validOrigRect = makeOutpaintRect(100, 50, 900, 650);
+    const res = computeSupersetOutpaintRect({
+      region,
+      validOrigRect,
+      supportedRatios: ["1:1", "4:3", "3:2", "16:9", "9:16"],
+    });
+
+    expect(res.apiRatioLabel).toBe("3:2");
+    expect(res.padded).toBe(true);
+    expect(res.sendRect.width).toBe(1050);
+    expect(res.sendRect.height).toBe(700);
+    // sendRect strictly contains region
+    expect(res.sendRect.left).toBeLessThanOrEqual(region.left);
+    expect(res.sendRect.top).toBeLessThanOrEqual(region.top);
+    expect(res.sendRect.right).toBeGreaterThanOrEqual(region.right);
+    expect(res.sendRect.bottom).toBeGreaterThanOrEqual(region.bottom);
+    expect(res.sendRect.width / res.sendRect.height).toBeCloseTo(1.5, 4);
+    expect(res.regionOffsetInSend).toEqual({ x: 25, y: 0 });
+    expect(res.validOrigRectInSend).toEqual(makeOutpaintRect(125, 50, 925, 650));
+  });
+
+  it("uses logarithmic ratio distance so portrait images do not erroneously pick ultra-narrow ratios", () => {
+    // 580x1000 (ratio 0.58): linear diff picks 9:21 (|0.4286-0.58|=0.151 < |0.75-0.58|=0.170),
+    // whereas log distance correctly picks 3:4 (|ln(0.75/0.58)|=0.257 < |ln(0.4286/0.58)|=0.303)
+    // which wastes strictly less extra padding area (29.3% vs 35.3%).
+    const res = computeSupersetOutpaintRect({
+      region: makeOutpaintRect(0, 0, 580, 1000),
+      validOrigRect: makeOutpaintRect(40, 100, 540, 900),
+      supportedRatios: ["9:21", "3:4"],
+    });
+    expect(res.apiRatioLabel).toBe("3:4");
+    expect(res.sendRect.width).toBe(750);
+    expect(res.sendRect.height).toBe(1000);
+    expect(res.regionOffsetInSend).toEqual({ x: 85, y: 0 });
+  });
+
+  it("returns unpadded region cleanly when no discrete ratios are provided", () => {
+    const region = makeOutpaintRect(10, 20, 610, 420);
+    const validOrigRect = makeOutpaintRect(0, 0, 500, 400);
+    const res = computeSupersetOutpaintRect({
+      region,
+      validOrigRect,
+      supportedRatios: null,
+    });
+    expect(res.apiRatioLabel).toBeNull();
+    expect(res.padded).toBe(false);
+    expect(res.sendRect).toEqual(region);
+    expect(res.regionOffsetInSend).toEqual({ x: 0, y: 0 });
+    expect(res.validOrigRectInSend).toEqual(validOrigRect);
+  });
+});
+
+describe("chooseLeastPresentVividColor & fillOutpaintRegionMirrorBlur", () => {
+  function fillRgba(
+    width: number,
+    height: number,
+    fn: (x: number, y: number) => readonly [number, number, number, number],
+  ): Uint8Array {
+    const buf = new Uint8Array(width * height * 4);
+    for (let y = 0; y < height; y += 1) {
+      for (let x = 0; x < width; x += 1) {
+        const [r, g, b, a] = fn(x, y);
+        const off = (y * width + x) * 4;
+        buf[off] = r;
+        buf[off + 1] = g;
+        buf[off + 2] = b;
+        buf[off + 3] = a;
+      }
+    }
+    return buf;
+  }
+
+  it("picks red/magenta for blue-sky + dark-building scenes, avoids dark green grass, and avoids red flowers", () => {
+    // Blue sky top half + neutral dark gray building bottom half
+    const blueSky = fillRgba(80, 80, (_x, y) =>
+      y < 45 ? [110, 175, 240, 255] : [42, 44, 46, 255],
+    );
+    const skyColor = chooseLeastPresentVividColor(
+      blueSky,
+      80,
+      80,
+      makeOutpaintRect(0, 0, 80, 80),
+    );
+    expect([OUTPAINT_PADDING_RED, OUTPAINT_PADDING_MAGENTA]).toContainEqual(
+      skyColor,
+    );
+
+    // Dark green grass (low-value chromatic green [28, 72, 22]) must be detected and avoided
+    const darkGrass = fillRgba(80, 80, () => [28, 72, 22, 255]);
+    const grassColor = chooseLeastPresentVividColor(
+      darkGrass,
+      80,
+      80,
+      makeOutpaintRect(0, 0, 80, 80),
+    );
+    expect(grassColor).not.toEqual(OUTPAINT_PADDING_GREEN);
+    expect([
+      OUTPAINT_PADDING_RED,
+      OUTPAINT_PADDING_BLUE,
+      OUTPAINT_PADDING_MAGENTA,
+    ]).toContainEqual(grassColor);
+
+    // Red flowers scene must avoid red
+    const redFlowers = fillRgba(80, 80, () => [225, 28, 35, 255]);
+    const flowerColor = chooseLeastPresentVividColor(
+      redFlowers,
+      80,
+      80,
+      makeOutpaintRect(0, 0, 80, 80),
+    );
+    expect(flowerColor).not.toEqual(OUTPAINT_PADDING_RED);
+  });
+
+  it("mirror-blur fills expanded area smoothly with zero core pixel mutation and zero black blocks", () => {
+    const w = 120;
+    const h = 80;
+    const validRect = makeOutpaintRect(20, 10, 100, 70);
+    const src = fillRgba(w, h, (x, y) => {
+      if (
+        x >= validRect.left &&
+        x < validRect.right &&
+        y >= validRect.top &&
+        y < validRect.bottom
+      ) {
+        return [
+          120 + ((x - validRect.left) % 40),
+          95 + ((y - validRect.top) % 30),
+          160,
+          255,
+        ];
+      }
+      return [0, 0, 0, 0];
+    });
+    const srcSnapshot = new Uint8Array(src);
+
+    const filled = fillOutpaintRegionMirrorBlur(src, w, h, validRect);
+
+    // Source input buffer was not mutated
+    expect(src).toEqual(srcSnapshot);
+
+    // Every pixel inside validRect is bit-exact preserved
+    let coreMismatchCount = 0;
+    for (let y = validRect.top; y < validRect.bottom; y += 1) {
+      for (let x = validRect.left; x < validRect.right; x += 1) {
+        const off = (y * w + x) * 4;
+        if (
+          filled[off] !== srcSnapshot[off] ||
+          filled[off + 1] !== srcSnapshot[off + 1] ||
+          filled[off + 2] !== srcSnapshot[off + 2] ||
+          filled[off + 3] !== srcSnapshot[off + 3]
+        ) {
+          coreMismatchCount += 1;
+        }
+      }
+    }
+    expect(coreMismatchCount).toBe(0);
+
+    // Expanded pixels are opaque, smoothly tinted near source luminance, with zero black blocks
+    let outerInvalidCount = 0;
+    for (let y = 0; y < h; y += 1) {
+      for (let x = 0; x < w; x += 1) {
+        if (
+          x >= validRect.left &&
+          x < validRect.right &&
+          y >= validRect.top &&
+          y < validRect.bottom
+        ) {
+          continue;
+        }
+        const off = (y * w + x) * 4;
+        if (
+          filled[off + 3] !== 255 ||
+          filled[off] <= 80 ||
+          filled[off + 1] <= 60 ||
+          filled[off + 2] <= 120
+        ) {
+          outerInvalidCount += 1;
+        }
+      }
+    }
+    expect(outerInvalidCount).toBe(0);
+  });
+
+  it("feathers overlapping multi-segment strip edges smoothly from 0 to 255 without hard cut seams", () => {
+    const tallPlan = planOutpaintExecution({
+      origW: 1600,
+      origH: 6000,
+      expansion: { top: 0, right: 400, bottom: 0, left: 0 },
+      mode: "auto",
+      modelMaxEdge: 1024,
+      modelMinRatio: 0.45,
+      modelMaxRatio: 2.25,
+    });
+    const jobs = tallPlan.stages[0];
+    expect(jobs.length).toBeGreaterThanOrEqual(2);
+    expect(jobs[0].overlapFeather).toBeUndefined();
+    expect(jobs[1].overlapFeather?.top).toBeGreaterThan(0);
+
+    const width = 120;
+    const height = 100;
+    const validRect = makeOutpaintRect(0, 0, 80, 100);
+    const mask = buildInwardFeatheredOutpaintMask({
+      width,
+      height,
+      validRect,
+      featherPx: 10,
+      overlapEdges: { top: 30 },
+    });
+    const at = (x: number, y: number) => mask[y * width + x];
+
+    // Inside expanded right strip (x=100): smooth linear ramp 0 -> 255 over y in [0..30]
+    expect(at(100, 0)).toBe(0);
+    expect(at(100, 15)).toBe(128);
+    expect(at(100, 30)).toBe(255);
+    for (let y = 1; y <= 30; y += 1) {
+      expect(at(100, y)).toBeGreaterThanOrEqual(at(100, y - 1));
+    }
+    // Original interior core stays strictly 0 everywhere
+    expect(at(20, 0)).toBe(0);
+    expect(at(20, 15)).toBe(0);
+    expect(at(20, 50)).toBe(0);
   });
 });

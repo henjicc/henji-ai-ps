@@ -550,4 +550,164 @@ describe("outpaint Photoshop crop, expand, and inward mask commands", () => {
       }),
     ).rejects.toThrow(/buffer size mismatch/i);
   });
+
+  it("re-queries live artboard bounds after editArtboardEvent so post-remap coordinates replace stale negatives (Bug #3A)", async () => {
+    mocks.docA.layers = [
+      { id: 50, name: "Artboard 1", layers: [{ id: 51 }] },
+    ];
+    mocks.docA.activeLayers = [{ id: 51 }];
+    mocks.batchPlay
+      .mockResolvedValueOnce([{}]) // select artboard layer 50
+      .mockResolvedValueOnce([{}]) // editArtboardEvent (requested left=-100, top=-50)
+      .mockResolvedValueOnce([
+        // Post-edit queryArtboardContext returns PS-remapped coordinates shifted to (0, 0)
+        {
+          artboardEnabled: true,
+          name: "Artboard 1",
+          artboard: {
+            artboardRect: { left: 0, top: 0, right: 1000, bottom: 700 },
+          },
+        },
+      ]);
+
+    const result = await expandCanvasForOutpaint({
+      documentId: 101,
+      expansion: { top: 50, right: 100, bottom: 50, left: 100 },
+      isArtboard: true,
+      activeArtboardId: 50,
+      activeArtboardRect: {
+        left: 0,
+        top: 0,
+        right: 800,
+        bottom: 600,
+        width: 800,
+        height: 600,
+      },
+    });
+
+    expect(result.expandedBounds).toEqual({
+      left: 0,
+      top: 0,
+      right: 1000,
+      bottom: 700,
+      width: 1000,
+      height: 700,
+    });
+    expect(result.originalRectInExpanded).toEqual({
+      left: 100,
+      top: 50,
+      right: 900,
+      bottom: 650,
+      width: 800,
+      height: 600,
+    });
+  });
+
+  it("accumulates baseline and originalRect accurately across two consecutive crop commits in one session (Bug #3B)", async () => {
+    mocks.docA.width = 1000;
+    mocks.docA.height = 800;
+    mocks.docA.resolution = 72;
+
+    const received: OutpaintCropCommittedEvent[] = [];
+    await startOutpaintCropSession((ev) => {
+      received.push(ev);
+    });
+
+    // Commit #1: drag left outward by 100px -> canvas becomes 1100x800
+    mocks.docA.width = 1100;
+    mocks.docA.height = 800;
+    mocks.listeners[0].fn("crop", {
+      _obj: "crop",
+      to: {
+        top: { _unit: "pixelsUnit", _value: 0 },
+        left: { _unit: "pixelsUnit", _value: -100 },
+        bottom: { _unit: "pixelsUnit", _value: 800 },
+        right: { _unit: "pixelsUnit", _value: 1000 },
+      },
+      angle: { _unit: "angleUnit", _value: 0 },
+    });
+
+    // Commit #2: on the 1100x800 canvas, drag left 150px more, top 80px, right 100px -> 1350x880
+    mocks.docA.width = 1350;
+    mocks.docA.height = 880;
+    mocks.listeners[0].fn("crop", {
+      _obj: "crop",
+      to: {
+        top: { _unit: "pixelsUnit", _value: -80 },
+        left: { _unit: "pixelsUnit", _value: -150 },
+        bottom: { _unit: "pixelsUnit", _value: 800 },
+        right: { _unit: "pixelsUnit", _value: 1200 },
+      },
+      angle: { _unit: "angleUnit", _value: 0 },
+    });
+
+    expect(received).toHaveLength(2);
+    expect(received[1].commitCount).toBe(2);
+    expect(received[1].cumulativeOriginalRect).toEqual({
+      left: 250,
+      top: 80,
+      right: 1250,
+      bottom: 880,
+      width: 1000,
+      height: 800,
+    });
+
+    const parsed = computeExpansionFromCropDescriptor(
+      received[1].prevWidth,
+      received[1].prevHeight,
+      received[1].resolution,
+      received[1].to!,
+      received[1].angleDeg,
+    );
+    expect(parsed).toMatchObject({
+      ok: true,
+      expansion: { top: 80, right: 100, bottom: 0, left: 250 },
+      targetWidth: 1350,
+      targetHeight: 880,
+      originalRectInTarget: {
+        left: 250,
+        top: 80,
+        right: 1250,
+        bottom: 880,
+        width: 1000,
+        height: 800,
+      },
+    });
+  });
+
+  it("clamps negative and out-of-bounds targetBounds strictly to [0, 0, docW, docH] in writeOutpaintInwardMaskInModal (Bug #7)", async () => {
+    mocks.docA.width = 100;
+    mocks.docA.height = 80;
+    // 4x2 mask where left columns (x=0,1) are outside document (-20..0) and right columns (x=2,3) land inside [0..20)
+    const mask = new Uint8Array([
+      10, 20, 200, 250,
+      10, 20, 200, 250,
+    ]);
+    mocks.batchPlay
+      .mockResolvedValueOnce([{}]) // select layer
+      .mockResolvedValueOnce([{ hasUserMask: false }]) // get layer meta
+      .mockResolvedValueOnce([{}]); // make hideAll mask
+
+    await writeOutpaintInwardMaskInModal({
+      documentId: 101,
+      layerId: 88,
+      maskData: mask,
+      width: 4,
+      height: 2,
+      bounds: { left: -20, top: -10, width: 140, height: 110 },
+    });
+
+    expect(mocks.putLayerMask).toHaveBeenCalledWith(
+      expect.objectContaining({
+        documentID: 101,
+        layerID: 88,
+        targetBounds: { left: 0, top: 0, width: 100, height: 80 },
+      }),
+    );
+    expect(mocks.createImageDataFromBuffer).toHaveBeenCalledWith(
+      expect.any(Uint8Array),
+      expect.objectContaining({ width: 100, height: 80 }),
+    );
+    expect(mocks.imageDataDispose).toHaveBeenCalledOnce();
+  });
 });

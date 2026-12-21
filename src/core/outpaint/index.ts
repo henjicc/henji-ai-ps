@@ -3,10 +3,15 @@ export {
   OUTPAINT_DEFAULT_MAX_RATIO,
   OUTPAINT_DEFAULT_MIN_RATIO,
   OUTPAINT_DEFAULT_MODEL_MAX_EDGE,
+  OUTPAINT_PADDING_BLUE,
+  OUTPAINT_PADDING_CYAN,
   OUTPAINT_PADDING_GREEN,
   OUTPAINT_PADDING_MAGENTA,
+  OUTPAINT_PADDING_RED,
+  OUTPAINT_PADDING_YELLOW,
   OUTPAINT_PRESET_IDS,
   OUTPAINT_SEGMENT_OVERLAP_RATIO,
+  OUTPAINT_VIVID_PADDING_COLORS,
   type BuildOutpaintPromptOptions,
   type ComposedOutpaintInput,
   type ComposeOutpaintInputOptions,
@@ -17,6 +22,7 @@ export {
   type OutpaintEdge,
   type OutpaintExecutionPlan,
   type OutpaintExpansion,
+  type OutpaintFillMode,
   type OutpaintMode,
   type OutpaintPaddingColor,
   type OutpaintPresetId,
@@ -26,12 +32,15 @@ export {
   type PsCropBoundsDescriptor,
   type PsCropCoordInput,
   type PsUnitValue,
+  type SupersetOutpaintRectInput,
+  type SupersetOutpaintRectResult,
 } from "./types";
 
 export {
   computeDefaultFeatherWidth,
   computeExpansionFromCropDescriptor,
   computeExpansionFromPreset,
+  computeSupersetOutpaintRect,
   makeOutpaintRect,
   planOutpaintExecution,
 } from "./planner";
@@ -40,5 +49,7 @@ export {
   buildInwardFeatheredOutpaintMask,
   buildOutpaintPrompt,
   chooseAdaptivePaddingColor,
+  chooseLeastPresentVividColor,
   composeOutpaintInputCanvas,
+  fillOutpaintRegionMirrorBlur,
 } from "./canvas-composer";

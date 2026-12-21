@@ -8,6 +8,7 @@ const hoisted = vi.hoisted(() => ({
   writeOutpaintInwardMaskInModal: vi.fn(),
   readCompositePixelsResilient: vi.fn(),
   captureFullCanvasReference: vi.fn(),
+  fitLayerToRegion: vi.fn(),
   placeImageToSelection: vi.fn(),
   transformLayerByRegistration: vi.fn(),
   applyPhotometricAdjustment: vi.fn(),
@@ -77,6 +78,7 @@ vi.mock("../../../photoshop/queries/full-canvas-reference", () => ({
 }));
 
 vi.mock("../../../photoshop/commands/layer", () => ({
+  fitLayerToRegion: hoisted.fitLayerToRegion,
   placeImageToSelection: hoisted.placeImageToSelection,
   transformLayerByRegistration: hoisted.transformLayerByRegistration,
 }));
@@ -100,7 +102,15 @@ vi.mock("../../../infrastructure/comfyui", async () => {
 
 import { decodePngToRgba } from "../../../core/media/png-decoder";
 import { inspectImageBytes } from "../../../core/media/image-inspection";
-import { registerImages, type RegistrationFrame } from "../../../core/registration";
+import {
+  registerImages,
+  registrationPlacement,
+  type RegistrationFrame,
+} from "../../../core/registration";
+import {
+  AsyncMutex,
+  providerConcurrencyScheduler,
+} from "../../../core/scheduler/provider-concurrency";
 import {
   encodeCompressedPng,
   parseDataUrl,
@@ -123,6 +133,7 @@ import type { ComfyUiGenerationBridge } from "../../../infrastructure/comfyui";
 import type { HenjiWorkflowPackage } from "../../../core/types/comfyui";
 import {
   computeFalNativeOutpaintSizing,
+  doesTransformCoverRegion,
   runOutpaintGeneration,
 } from "./run-outpaint";
 
@@ -210,6 +221,7 @@ describe("runOutpaintGeneration", () => {
   beforeEach(() => {
     hoisted.localItems.clear();
     vi.clearAllMocks();
+    providerConcurrencyScheduler.resetForTests();
     ModelManager.clearDynamicModels("comfyui");
     useTaskStore.setState({ tasks: {}, sessions: {}, activeDocumentId: 101 });
     useOutpaintStore.getState().reset();
@@ -220,12 +232,14 @@ describe("runOutpaintGeneration", () => {
     setProviderEnabled("kie", true);
     hoisted.finishOutpaintCropSession.mockResolvedValue(undefined);
     hoisted.writeOutpaintInwardMaskInModal.mockResolvedValue(undefined);
+    hoisted.fitLayerToRegion.mockResolvedValue(undefined);
     hoisted.transformLayerByRegistration.mockResolvedValue(undefined);
     hoisted.applyPhotometricAdjustment.mockResolvedValue(true);
     hoisted.captureFullCanvasReference.mockResolvedValue(null);
   });
 
   afterEach(() => {
+    providerConcurrencyScheduler.resetForTests();
     ModelManager.clearDynamicModels("comfyui");
   });
 
@@ -307,11 +321,24 @@ describe("runOutpaintGeneration", () => {
       strategy: "direct",
     });
 
-    // Model returns a PNG shifted by (3, -2) px and with a clear warm color cast on the original region.
+    // Model returns a 4:3 PNG matching the superset sendRect (360x270) shifted by (3, -2) px
+    // and with a clear warm color cast on the original region.
+    const sendW = 360;
+    const sendH = 270;
+    const sendCanvasRgb = new Uint8Array(sendW * sendH * 3).fill(255);
+    for (let y = 0; y < origH; y += 1) {
+      for (let x = 0; x < origW; x += 1) {
+        const s = (y * origW + x) * 3;
+        const d = ((y + expansion.top + 5) * sendW + (x + expansion.left)) * 3;
+        sendCanvasRgb[d] = origRgb[s];
+        sendCanvasRgb[d + 1] = origRgb[s + 1];
+        sendCanvasRgb[d + 2] = origRgb[s + 2];
+      }
+    }
     const generatedDataUrl = makeShiftedColoredPngDataUrl(
-      canvasRgb,
-      targetW,
-      targetH,
+      sendCanvasRgb,
+      sendW,
+      sendH,
       3,
       -2,
       [14, -10, -16],
@@ -370,6 +397,9 @@ describe("runOutpaintGeneration", () => {
       mode: "whole",
       expansion,
       prompt: "lush garden background",
+      controls: {
+        modelParams: { gptBackground: "transparent" },
+      },
       sdkGenerationBridge: sdkBridge,
     });
 
@@ -377,22 +407,53 @@ describe("runOutpaintGeneration", () => {
     expect(result.placedLayerIds).toEqual([501]);
     expect(hoisted.expandCanvasForOutpaint).toHaveBeenCalledTimes(1);
 
-    // 1. Adaptive padding switched to bright solid magenta because the source border was neon green.
+    // 1. Superset outer rect matches exact discrete 4:3 (360x270), forces opaque background,
+    // and least-present 6-hue vivid padding switched to bright solid magenta.
     expect(capturedPayload).not.toBeNull();
     expect(String(capturedPayload!.prompt ?? "")).toMatch(/magenta/i);
+    const sdkParams = capturedPayload!._sdkParams as Record<string, unknown>;
+    expect(sdkParams?.kieGpt26AspectRatio).toBe("4:3");
+    expect(sdkParams?.kieGpt26Background).toBe("opaque");
     const sentUpload = (capturedPayload!._imagesToUpload as string[])?.[0];
     expect(sentUpload).toMatch(/^data:image\/png;base64,/);
     const decodedInput = decodePngToRgba(parseDataUrl(sentUpload)!.bytes);
     expect(decodedInput).not.toBeNull();
+    expect(decodedInput!.width).toBe(360);
+    expect(decodedInput!.height).toBe(270);
     // Top-left corner (0,0) is in the expanded region -> bright magenta (255, 0, 255).
     expect(Array.from(decodedInput!.rgba.subarray(0, 3))).toEqual([255, 0, 255]);
 
-    // 2. Layer 1 global registration & Stage 1+2 global photometric ran on validMask and were applied.
+    // 2. Smart Object fitted strictly with `cover` onto docSendRegion, and Layer 1 global registration
+    // + Stage 1+2 global photometric ran on validMask and were applied safely with 100% coverage.
+    expect(hoisted.fitLayerToRegion).toHaveBeenCalledWith(
+      501,
+      expect.objectContaining({ left: 0, top: -5, width: 360, height: 270 }),
+      101,
+      "cover",
+    );
     expect(hoisted.transformLayerByRegistration).toHaveBeenCalledTimes(1);
     const appliedTransform = hoisted.transformLayerByRegistration.mock
-      .calls[0][1] as { tx: number; ty: number };
-    expect(Math.abs(appliedTransform.tx - 3)).toBeLessThan(1.5);
-    expect(Math.abs(appliedTransform.ty - -2)).toBeLessThan(1.5);
+      .calls[0][1] as { a: number; b: number; c?: number; d?: number; tx: number; ty: number };
+    const appliedFrame = hoisted.transformLayerByRegistration.mock
+      .calls[0][2] as { width: number; height: number };
+    const appliedRegion = hoisted.transformLayerByRegistration.mock
+      .calls[0][3] as { left: number; top: number; right: number; bottom: number; width: number; height: number };
+    const placedMetrics = registrationPlacement(
+      appliedTransform,
+      appliedFrame,
+      appliedRegion,
+    );
+    expect(Math.abs(placedMetrics.offsetX - 3)).toBeLessThan(1.5);
+    expect(Math.abs(placedMetrics.offsetY - -2)).toBeLessThan(1.5);
+    expect(
+      doesTransformCoverRegion(
+        appliedRegion,
+        appliedTransform,
+        { left: 0, top: 0, right: targetW, bottom: targetH, width: targetW, height: targetH },
+        appliedFrame,
+        appliedRegion,
+      ),
+    ).toBe(true);
     expect(hoisted.applyPhotometricAdjustment).toHaveBeenCalledTimes(1);
 
     // 3. Inward-feathered mask written: expansion corners = 255, original center = 0.
@@ -741,6 +802,19 @@ describe("runOutpaintGeneration", () => {
       (req.maskMedia.width - 10);
     expect(req.maskMedia.pixels[coreIdx]).toBe(0);
     expect(req.maskMedia.pixels[extIdx]).toBe(255);
+    // ComfyUI uses Strategy B mirror-blur fill (zero neon green [0, 255, 0] bleed).
+    const extRgbaOff = extIdx * 4;
+    expect(
+      req.sourceMedia.pixels[extRgbaOff] === 0 &&
+        req.sourceMedia.pixels[extRgbaOff + 1] === 255 &&
+        req.sourceMedia.pixels[extRgbaOff + 2] === 0,
+    ).toBe(false);
+    expect(req.sourceMedia.pixels[extRgbaOff]).toBeGreaterThan(100);
+    expect(req.sourceMedia.pixels[extRgbaOff + 1]).toBeGreaterThan(100);
+    expect(req.sourceMedia.pixels[extRgbaOff + 2]).toBeGreaterThan(100);
+    expect(req.sourceMedia.pixels[extRgbaOff + 3]).toBe(255);
+    expect(req.payload.prompt).toMatch(/blurred mirrored/i);
+    expect(req.payload.prompt).not.toMatch(/bright solid green/i);
     expect(req.payload.prompt).toContain("continue brick wall");
   });
 
@@ -1111,5 +1185,293 @@ describe("runOutpaintGeneration", () => {
     const tasks = Object.values(useTaskStore.getState().tasks);
     expect(tasks[0]?.status).toBe("failed");
     expect(tasks[0]?.errorMessage).toBe("Upstream strip failed");
+  });
+
+  it("blocks registration transforms that would shrink or expose blank canvas via hard coverage guard (Bug #5)", async () => {
+    const req = { left: 0, top: 0, right: 1000, bottom: 800, width: 1000, height: 800 };
+    const exactPlaced = { ...req };
+    const paddedPlaced = { left: -40, top: -40, right: 1040, bottom: 840, width: 1080, height: 880 };
+
+    // Pure shrink (0.9x) on exactPlaced pulls all 4 sides inward -> rejected
+    expect(
+      doesTransformCoverRegion(exactPlaced, { a: 0.9, b: 0, tx: 50, ty: 40 }, req),
+    ).toBe(false);
+    // Small shift (+12, -8) with superset paddedPlaced margin -> fully covered
+    expect(
+      doesTransformCoverRegion(paddedPlaced, { a: 1, b: 0, tx: 12, ty: -8 }, req),
+    ).toBe(true);
+    // Translation (+10, 0) on exactPlaced leaves 10px blank on left -> rejected
+    expect(
+      doesTransformCoverRegion(exactPlaced, { a: 1, b: 0, tx: 10, ty: 0 }, req),
+    ).toBe(false);
+
+    // End-to-end check: model shrinks original image to 0.84x (picture-in-picture) ->
+    // registration detects ~1.19x? No, model zooms IN 1.18x -> registration tries to shrink layer by 0.85x,
+    // which would expose blank margins; coverage guard MUST reject transformLayerByRegistration!
+    const origW = 240;
+    const origH = 240;
+    const expansion = { left: 40, right: 40, top: 40, bottom: 40 };
+    const targetW = 320; // 1:1 exact match for kie-gpt-image-2-6 -> sendRect === docRegion
+    const targetH = 320;
+
+    hoisted.queryOutpaintCanvasContext.mockResolvedValue({
+      documentId: 101,
+      documentName: "ShrinkGuard.psd",
+      width: origW,
+      height: origH,
+      resolution: 72,
+      isArtboard: false,
+      activeArtboardId: null,
+      activeArtboardName: null,
+      activeArtboardRect: null,
+      workingWidth: origW,
+      workingHeight: origH,
+      historyCount: 1,
+    });
+    hoisted.expandCanvasForOutpaint.mockResolvedValue({
+      documentId: 101,
+      isArtboard: false,
+      artboardId: null,
+      previousBounds: { left: 0, top: 0, right: origW, bottom: origH, width: origW, height: origH },
+      expandedBounds: { left: 0, top: 0, right: targetW, bottom: targetH, width: targetW, height: targetH },
+      originalRectInExpanded: { left: 40, top: 40, right: 280, bottom: 280, width: origW, height: origH },
+      expansion,
+      expanded: true,
+    });
+
+    const origRgb = makeTexturedRgb(origW, origH);
+    const canvasRgb = new Uint8Array(targetW * targetH * 3).fill(180);
+    for (let y = 0; y < origH; y += 1) {
+      for (let x = 0; x < origW; x += 1) {
+        const s = (y * origW + x) * 3;
+        const d = ((y + 40) * targetW + (x + 40)) * 3;
+        canvasRgb[d] = origRgb[s];
+        canvasRgb[d + 1] = origRgb[s + 1];
+        canvasRgb[d + 2] = origRgb[s + 2];
+      }
+    }
+    hoisted.readCompositePixelsResilient.mockResolvedValue({
+      width: targetW,
+      height: targetH,
+      components: 3,
+      data: canvasRgb,
+      sourceType: "Uint8Array",
+      sourceBounds: { left: 0, top: 0, right: targetW, bottom: targetH },
+      level: 0,
+      strategy: "direct",
+    });
+
+    // Generate a moving image zoomed IN by 1.15x around center so aligning it requires shrinking by ~0.87x
+    const zoomedOut = new Uint8Array(targetW * targetH * 3);
+    const cx = targetW / 2;
+    const cy = targetH / 2;
+    for (let y = 0; y < targetH; y += 1) {
+      for (let x = 0; x < targetW; x += 1) {
+        const sx = Math.max(0, Math.min(targetW - 1, Math.round(cx + (x - cx) / 1.15)));
+        const sy = Math.max(0, Math.min(targetH - 1, Math.round(cy + (y - cy) / 1.15)));
+        const s = (sy * targetW + sx) * 3;
+        const d = (y * targetW + x) * 3;
+        zoomedOut[d] = canvasRgb[s];
+        zoomedOut[d + 1] = canvasRgb[s + 1];
+        zoomedOut[d + 2] = canvasRgb[s + 2];
+      }
+    }
+    const zoomedDataUrl = uint8ArrayToDataUrl(
+      encodeCompressedPng(zoomedOut, targetW, targetH, 3, 2),
+      "image/png",
+    );
+
+    const sdkBridge = createMockSdkBridge(async () => [zoomedDataUrl]);
+    hoisted.placeImageToSelection.mockImplementation(
+      async (
+        imageUrl: string,
+        _bounds: unknown,
+        _name: string,
+        _feather: number,
+        _docId: number,
+        _maskMode: string,
+        _reveal: unknown,
+        _defer: boolean,
+        finalize?: (id: number) => Promise<void>,
+        opts?: {
+          prepareBeforeModal?: (p: {
+            bytes: Uint8Array;
+            media: ReturnType<typeof inspectImageBytes>;
+            documentBounds: { width: number; height: number };
+          }) => Promise<void>;
+          onModalEntered?: (ctx: {
+            executionContext: unknown;
+            markSelectionCleared: () => void;
+          }) => void;
+        },
+      ) => {
+        const parsed = parseDataUrl(imageUrl)!;
+        const media = inspectImageBytes(parsed.bytes, parsed.mimeType);
+        await opts?.prepareBeforeModal?.({
+          bytes: parsed.bytes,
+          media,
+          documentBounds: { width: targetW, height: targetH },
+        });
+        opts?.onModalEntered?.({
+          executionContext: {},
+          markSelectionCleared: vi.fn(),
+        });
+        await finalize?.(999);
+        return 999;
+      },
+    );
+
+    const res = await runOutpaintGeneration({
+      modelId: "kie-gpt-image-2-6",
+      mode: "whole",
+      expansion,
+      sdkGenerationBridge: sdkBridge,
+    });
+    expect(res.status).toBe("completed");
+    // Coverage guard intercepted the ~0.87x shrinking transform -> never applied!
+    expect(hoisted.fitLayerToRegion).toHaveBeenCalledWith(
+      999,
+      expect.objectContaining({ width: 320, height: 320 }),
+      101,
+      "cover",
+    );
+    expect(hoisted.transformLayerByRegistration).not.toHaveBeenCalled();
+  });
+
+  it("fires onTaskCreated synchronously after expand + createTask, guards captures via captureMutex, and enforces providerConcurrencyScheduler limits", async () => {
+    const origW = 2400;
+    const origH = 1600;
+    // Left + right expansion creates 2 concurrent strips in Stage 0
+    const expansion = { left: 600, right: 600, top: 0, bottom: 0 };
+    const targetW = origW + expansion.left + expansion.right; // 3600
+    const targetH = origH;
+
+    hoisted.queryOutpaintCanvasContext.mockResolvedValue({
+      documentId: 101,
+      documentName: "ScheduledStrips.psd",
+      width: origW,
+      height: origH,
+      resolution: 72,
+      isArtboard: false,
+      activeArtboardId: null,
+      activeArtboardName: null,
+      activeArtboardRect: null,
+      workingWidth: origW,
+      workingHeight: origH,
+      historyCount: 1,
+    });
+    hoisted.expandCanvasForOutpaint.mockResolvedValue({
+      documentId: 101,
+      isArtboard: false,
+      artboardId: null,
+      previousBounds: { left: 0, top: 0, right: origW, bottom: origH, width: origW, height: origH },
+      expandedBounds: { left: 0, top: 0, right: targetW, bottom: targetH, width: targetW, height: targetH },
+      originalRectInExpanded: { left: 600, top: 0, right: 3000, bottom: origH, width: origW, height: origH },
+      expansion,
+      expanded: true,
+    });
+    hoisted.readCompositePixelsResilient.mockImplementation(
+      async (
+        _docId: number,
+        bounds: { left: number; top: number; right: number; bottom: number },
+        targetSize: { width: number; height: number },
+      ) => ({
+        width: targetSize.width,
+        height: targetSize.height,
+        components: 3,
+        data: new Uint8Array(targetSize.width * targetSize.height * 3).fill(120),
+        sourceType: "Uint8Array",
+        sourceBounds: { ...bounds },
+        level: 0,
+        strategy: "direct",
+      }),
+    );
+
+    // Restrict KIE concurrency to 1 to verify scheduler strictly enforces per-provider cap
+    providerConcurrencyScheduler.setProviderLimit("kie", 1);
+
+    let inFlight = 0;
+    let peakInFlight = 0;
+    let generateStarted = false;
+    let onTaskCreatedObservedBeforeGenerate = false;
+    let receivedInfo: {
+      taskId: string;
+      effectiveMode: "whole" | "strip";
+      totalCalls: number;
+    } | null = null;
+    const capturedPayloads: Array<Record<string, unknown>> = [];
+
+    const captureMutex = new AsyncMutex();
+    const mutexSpy = vi.spyOn(captureMutex, "runExclusive");
+
+    const tinyPng = uint8ArrayToDataUrl(
+      encodeCompressedPng(new Uint8Array(16 * 16 * 3).fill(120), 16, 16, 3, 1),
+      "image/png",
+    );
+    const sdkBridge = createMockSdkBridge(async (req) => {
+      generateStarted = true;
+      capturedPayloads.push(req.payload);
+      inFlight += 1;
+      peakInFlight = Math.max(peakInFlight, inFlight);
+      await new Promise((r) => setTimeout(r, 15));
+      inFlight -= 1;
+      return [tinyPng];
+    });
+
+    let seq = 1200;
+    hoisted.placeImageToSelection.mockImplementation(
+      async (
+        _url: string,
+        _bounds: unknown,
+        _name: string,
+        _feather: number,
+        _docId: number,
+        _maskMode: string,
+        _reveal: unknown,
+        _defer: boolean,
+        finalize?: (id: number) => Promise<void>,
+      ) => {
+        const id = ++seq;
+        await finalize?.(id);
+        return id;
+      },
+    );
+
+    const res = await runOutpaintGeneration({
+      modelId: "kie-nano-banana-3",
+      mode: "strip",
+      controls: {
+        resolution: "1K",
+        modelParams: { nbBackground: "transparent" },
+      },
+      expansion,
+      captureMutex,
+      onTaskCreated: (info) => {
+        expect(hoisted.expandCanvasForOutpaint).toHaveBeenCalledTimes(1);
+        onTaskCreatedObservedBeforeGenerate = !generateStarted;
+        receivedInfo = info;
+      },
+      sdkGenerationBridge: sdkBridge,
+    });
+
+    expect(res.status).toBe("completed");
+    expect(onTaskCreatedObservedBeforeGenerate).toBe(true);
+    expect(receivedInfo).toEqual({
+      taskId: res.taskId,
+      effectiveMode: "strip",
+      totalCalls: res.plan.totalCalls,
+    });
+    expect(res.plan.totalCalls).toBe(2);
+    // Scheduler enforced limit=1 strictly across all concurrent strips
+    expect(peakInFlight).toBe(1);
+    // Forced opaque background for nbBackground model as well
+    expect(
+      (capturedPayloads[0]?._sdkParams as Record<string, unknown>)
+        ?.kieNanoBanana3Background,
+    ).toBe("opaque");
+    // captureMutex wrapped expandCanvasForOutpaint + every strip capture
+    expect(mutexSpy.mock.calls.length).toBeGreaterThanOrEqual(
+      1 + res.plan.totalCalls,
+    );
   });
 });

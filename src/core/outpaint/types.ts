@@ -60,10 +60,34 @@ export interface OutpaintPaddingColor {
   nameZh: string;
 }
 
+export const OUTPAINT_PADDING_RED: OutpaintPaddingColor = {
+  rgb: [255, 0, 0],
+  nameEn: "bright solid red",
+  nameZh: "大红色",
+};
+
+export const OUTPAINT_PADDING_YELLOW: OutpaintPaddingColor = {
+  rgb: [255, 255, 0],
+  nameEn: "bright solid yellow",
+  nameZh: "纯黄色",
+};
+
 export const OUTPAINT_PADDING_GREEN: OutpaintPaddingColor = {
   rgb: [0, 255, 0],
   nameEn: "bright solid green",
-  nameZh: "纯荧光绿色",
+  nameZh: "纯绿色",
+};
+
+export const OUTPAINT_PADDING_CYAN: OutpaintPaddingColor = {
+  rgb: [0, 255, 255],
+  nameEn: "bright solid cyan",
+  nameZh: "纯青色",
+};
+
+export const OUTPAINT_PADDING_BLUE: OutpaintPaddingColor = {
+  rgb: [0, 0, 255],
+  nameEn: "bright solid blue",
+  nameZh: "纯蓝色",
 };
 
 export const OUTPAINT_PADDING_MAGENTA: OutpaintPaddingColor = {
@@ -71,6 +95,45 @@ export const OUTPAINT_PADDING_MAGENTA: OutpaintPaddingColor = {
   nameEn: "bright solid magenta",
   nameZh: "纯品红色",
 };
+
+/** 6 high-saturation primary/secondary hues used by `chooseLeastPresentVividColor`. */
+export const OUTPAINT_VIVID_PADDING_COLORS: readonly OutpaintPaddingColor[] = [
+  OUTPAINT_PADDING_RED,
+  OUTPAINT_PADDING_YELLOW,
+  OUTPAINT_PADDING_GREEN,
+  OUTPAINT_PADDING_CYAN,
+  OUTPAINT_PADDING_BLUE,
+  OUTPAINT_PADDING_MAGENTA,
+] as const;
+
+export type OutpaintFillMode = "solid" | "mirror-blur";
+
+export interface SupersetOutpaintRectInput {
+  /** Target outpaint region in target-canvas coordinates (`region.width x region.height`). */
+  region: OutpaintRect;
+  /** Known real-image sub-rectangle in `region`-local coordinates. */
+  validOrigRect: OutpaintRect;
+  /** Discrete aspect ratios supported by the target model (e.g. `["1:1", "3:2", "16:9"]`). */
+  supportedRatios?: readonly string[] | null;
+}
+
+export interface SupersetOutpaintRectResult {
+  /**
+   * Outer rectangle in target-canvas coordinates (`sendRect ⊇ region`) whose
+   * aspect ratio matches `apiRatio` (within integer pixel rounding).
+   */
+  sendRect: OutpaintRect;
+  /** Offset of `region` inside `sendRect`-local coordinates (`x >= 0`, `y >= 0`). */
+  regionOffsetInSend: { x: number; y: number };
+  /** `validOrigRect` mapped into `sendRect`-local coordinates. */
+  validOrigRectInSend: OutpaintRect;
+  /** Matched discrete ratio label (e.g. `"4:3"`), or `null` when no discrete ratio applies. */
+  apiRatioLabel: string | null;
+  /** Numeric `width / height` ratio of `apiRatioLabel` (or `region.width / region.height`). */
+  apiRatio: number;
+  /** True when `sendRect` extends beyond `region` to match `apiRatio`. */
+  padded: boolean;
+}
 
 /** Default linear upscale threshold above which `auto` switches 1/2-edge jobs to strip mode. */
 export const OUTPAINT_AUTO_STRIP_UPSCALE_THRESHOLD = 1.85;
@@ -138,6 +201,11 @@ export interface OutpaintStripJob {
   /** Present when a long edge strip was subdivided into overlapping segments. */
   segmentIndex?: number;
   segmentCount?: number;
+  /**
+   * Smooth linear feather widths (in `region` pixels) along edges that overlap
+   * an earlier sibling segment on the same long edge, eliminating hard seams.
+   */
+  overlapFeather?: Partial<Record<OutpaintEdge, number>>;
 }
 
 export interface OutpaintExecutionPlan {
@@ -170,14 +238,16 @@ export interface ComposeOutpaintInputOptions {
   regionH: number;
   /** Known real-image area in `region`-local coordinates. */
   validRectInRegion: OutpaintRect;
-  /** Solid high-contrast RGB padding color written outside `validRectInRegion`. */
-  padRgb: readonly [number, number, number];
+  /** Solid high-contrast RGB padding color written outside `validRectInRegion` when `fillMode === "solid"`. */
+  padRgb?: readonly [number, number, number];
+  /** Padding strategy for expansion areas (`"solid"` for cloud edit, `"mirror-blur"` for ComfyUI). */
+  fillMode?: OutpaintFillMode;
 }
 
 export interface ComposedOutpaintInput {
   width: number;
   height: number;
-  /** RGBA buffer ready for general edit models (opaque `padRgb` in expansion areas). */
+  /** RGBA buffer ready for generation (solid vivid padding or mirror-blurred extension). */
   rgba: Uint8Array;
   /** ComfyUI outpaint mask: 255 in expansion (+ 2px inward seam margin), 0 inside source core. */
   comfyMask: Uint8Array;
@@ -193,11 +263,19 @@ export interface InwardFeatheredMaskOptions {
   validRect: OutpaintRect;
   /** Inward feather width in pixels; defaults to `clamp(round(min(validW, validH) * 0.025), 8, 48)`. */
   featherPx?: number;
+  /**
+   * Optional per-edge smooth linear feather widths (pixels) along outer edges
+   * that overlap a previously placed sibling segment, preventing hard seams.
+   */
+  overlapEdges?: Partial<Record<OutpaintEdge, number>>;
 }
 
 export interface BuildOutpaintPromptOptions {
   userPrompt?: string;
-  padColor: OutpaintPaddingColor;
+  /** Padding color used when `fillMode === "solid"` (defaults to `OUTPAINT_PADDING_GREEN`). */
+  padColor?: OutpaintPaddingColor;
+  /** Input padding strategy used for the expansion region (default `"solid"`). */
+  fillMode?: OutpaintFillMode;
   edges: readonly OutpaintEdge[];
   isStrip?: boolean;
   language?: "zh" | "en";

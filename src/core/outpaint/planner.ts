@@ -16,6 +16,8 @@ import {
   type PlanOutpaintExecutionOptions,
   type PsCropBoundsDescriptor,
   type PsCropCoordInput,
+  type SupersetOutpaintRectInput,
+  type SupersetOutpaintRectResult,
 } from "./types";
 
 const ROTATION_EPSILON_DEG = 0.01;
@@ -506,6 +508,12 @@ function buildHorizontalEdgeJobs(
     if (segCount > 1) {
       job.segmentIndex = idx;
       job.segmentCount = segCount;
+      if (idx > 0) {
+        const overlapPx = Math.max(0, segments[idx - 1].end - seg.start);
+        if (overlapPx > 0) {
+          job.overlapFeather = { top: overlapPx };
+        }
+      }
     }
     return job;
   });
@@ -610,6 +618,12 @@ function buildVerticalEdgeJobs(
     if (segCount > 1) {
       job.segmentIndex = idx;
       job.segmentCount = segCount;
+      if (idx > 0) {
+        const overlapPx = Math.max(0, segments[idx - 1].end - seg.start);
+        if (overlapPx > 0) {
+          job.overlapFeather = { left: overlapPx };
+        }
+      }
     }
     return job;
   });
@@ -872,5 +886,125 @@ export function planOutpaintExecution(
     totalCalls,
     estimatedUpscaleFactor,
     reason,
+  };
+}
+
+function parseDiscreteRatioLabel(label: string): number | null {
+  const parts = label.split(":");
+  if (parts.length !== 2) return null;
+  const rw = parseFloat(parts[0]);
+  const rh = parseFloat(parts[1]);
+  if (!Number.isFinite(rw) || !Number.isFinite(rh) || rw <= 0 || rh <= 0) {
+    return null;
+  }
+  return rw / rh;
+}
+
+/**
+ * Compute the minimal superset bounding rectangle (`sendRect ⊇ region`) whose
+ * aspect ratio matches the closest discrete ratio in `supportedRatios` under
+ * symmetric logarithmic ratio distance `|ln(candidateRatio / targetRatio)|`.
+ *
+ * Minimizing `|ln(candidate / target)|` is mathematically equivalent to
+ * minimizing extra padded area `Area(sendRect) / Area(region)` and avoids
+ * linear-difference bias picking ultra-narrow portrait ratios.
+ */
+export function computeSupersetOutpaintRect(
+  input: SupersetOutpaintRectInput,
+): SupersetOutpaintRectResult {
+  const { region, validOrigRect, supportedRatios } = input;
+  const regW = Math.max(1, Math.round(region.width));
+  const regH = Math.max(1, Math.round(region.height));
+  const normRegion = makeOutpaintRect(
+    region.left,
+    region.top,
+    region.left + regW,
+    region.top + regH,
+  );
+  const normValid = makeOutpaintRect(
+    validOrigRect.left,
+    validOrigRect.top,
+    validOrigRect.right,
+    validOrigRect.bottom,
+  );
+  const targetRatio = regW / regH;
+
+  let bestLabel: string | null = null;
+  let bestRatio = targetRatio;
+  let bestSendW = regW;
+  let bestSendH = regH;
+  let bestLogDist = Infinity;
+  let bestExtraArea = Infinity;
+
+  if (supportedRatios && supportedRatios.length > 0) {
+    for (const rawLabel of supportedRatios) {
+      if (typeof rawLabel !== "string") continue;
+      const ratio = parseDiscreteRatioLabel(rawLabel.trim());
+      if (ratio === null) continue;
+
+      const logDist = Math.abs(Math.log(ratio / targetRatio));
+      let candW: number;
+      let candH: number;
+      if (ratio >= targetRatio) {
+        candH = regH;
+        candW = Math.max(regW, Math.round(candH * ratio));
+      } else {
+        candW = regW;
+        candH = Math.max(regH, Math.round(candW / ratio));
+      }
+      const extraArea = candW * candH - regW * regH;
+
+      const isBetter =
+        logDist < bestLogDist - 1e-6 ||
+        (Math.abs(logDist - bestLogDist) <= 1e-6 && extraArea < bestExtraArea);
+      if (isBetter) {
+        bestLabel = rawLabel.trim();
+        bestRatio = ratio;
+        bestSendW = candW;
+        bestSendH = candH;
+        bestLogDist = logDist;
+        bestExtraArea = extraArea;
+      }
+    }
+  }
+
+  if (bestLabel === null) {
+    return {
+      sendRect: normRegion,
+      regionOffsetInSend: { x: 0, y: 0 },
+      validOrigRectInSend: normValid,
+      apiRatioLabel: null,
+      apiRatio: targetRatio,
+      padded: false,
+    };
+  }
+
+  const extraW = Math.max(0, bestSendW - regW);
+  const extraH = Math.max(0, bestSendH - regH);
+  const padLeft = Math.floor(extraW / 2);
+  const padRight = extraW - padLeft;
+  const padTop = Math.floor(extraH / 2);
+  const padBottom = extraH - padTop;
+
+  const sendRect = makeOutpaintRect(
+    normRegion.left - padLeft,
+    normRegion.top - padTop,
+    normRegion.right + padRight,
+    normRegion.bottom + padBottom,
+  );
+  const validOrigRectInSend = makeOutpaintRect(
+    normValid.left + padLeft,
+    normValid.top + padTop,
+    normValid.right + padLeft,
+    normValid.bottom + padTop,
+  );
+
+  return {
+    sendRect,
+    regionOffsetInSend: { x: padLeft, y: padTop },
+    validOrigRectInSend,
+    apiRatioLabel: bestLabel,
+    apiRatio: bestRatio,
+    padded: extraW > 0 || extraH > 0,
   };
 }

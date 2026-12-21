@@ -7,10 +7,13 @@ import {
 } from "../batch-play/artboard";
 import { queryArtboardContext } from "../queries/artboards";
 import type { ArtboardBounds } from "../../core/types/artboard";
-import type {
-  OutpaintExpansion,
-  PsCropBoundsDescriptor,
-  PsUnitValue,
+import {
+  makeOutpaintRect,
+  type OutpaintExpansion,
+  type OutpaintRect,
+  type PsCropBoundsDescriptor,
+  type PsCropCoordInput,
+  type PsUnitValue,
 } from "../../core/outpaint";
 import { resampleGrayscaleMask } from "../../tools/erase/geometry";
 
@@ -63,6 +66,10 @@ export interface OutpaintCropCommittedEvent {
   nextWidth: number;
   nextHeight: number;
   deleteCroppedPixels?: boolean;
+  /** Cumulative original image rect inside the latest canvas after 1 or more commits. */
+  cumulativeOriginalRect?: OutpaintRect;
+  /** 1-based count of crop commits captured during this session. */
+  commitCount?: number;
 }
 
 export type OutpaintCropCommittedCallback = (
@@ -137,8 +144,21 @@ export interface WriteOutpaintInwardMaskOptions {
 interface ActiveCropSession {
   documentId: number;
   prevToolId: string | null;
+  /** Initial canvas dimensions when the crop session started. */
   prevWidth: number;
   prevHeight: number;
+  /** Live canvas dimensions after the most recent committed crop. */
+  currentWidth: number;
+  currentHeight: number;
+  /** Current canvas bounds expressed in the initial document's pixel coordinate frame. */
+  cumulativeCropRect: {
+    left: number;
+    top: number;
+    right: number;
+    bottom: number;
+  };
+  /** Cumulative position of the original image inside the latest target canvas. */
+  cumulativeOriginalRect: OutpaintRect;
   resolution: number;
   isArtboard: boolean;
   activeArtboardId: number | null;
@@ -275,6 +295,46 @@ function extractAngleDeg(
     }
   }
   return undefined;
+}
+
+function parseCropCoordInputToPx(
+  input: PsCropCoordInput,
+  docResolutionDpi: number,
+): number | null {
+  if (typeof input === "number") {
+    return Number.isFinite(input) ? input : null;
+  }
+  if (!input || typeof input !== "object") return null;
+  const value = input._value ?? input.value;
+  if (typeof value !== "number" || !Number.isFinite(value)) return null;
+  const unit = input._unit ?? input.unit;
+  if (unit === undefined || unit === "pixelsUnit") return value;
+  if (unit === "distanceUnit") return value * (docResolutionDpi / 72);
+  return null;
+}
+
+function computeCumulativeOriginalRect(
+  initialW: number,
+  initialH: number,
+  cumRect: { left: number; top: number; right: number; bottom: number },
+): OutpaintRect {
+  const cL = Math.round(cumRect.left);
+  const cT = Math.round(cumRect.top);
+  const cR = Math.round(cumRect.right);
+  const cB = Math.round(cumRect.bottom);
+  const keptL = Math.max(0, cL);
+  const keptT = Math.max(0, cT);
+  const keptR = Math.min(initialW, cR);
+  const keptB = Math.min(initialH, cB);
+  if (keptR <= keptL || keptB <= keptT) {
+    return makeOutpaintRect(0, 0, 0, 0);
+  }
+  return makeOutpaintRect(
+    keptL - cL,
+    keptT - cT,
+    keptR - cL,
+    keptB - cT,
+  );
 }
 
 function detachCropListener(session: ActiveCropSession): void {
@@ -432,6 +492,20 @@ export async function startOutpaintCropSession(
     prevToolId,
     prevWidth: canvasCtx.width,
     prevHeight: canvasCtx.height,
+    currentWidth: canvasCtx.width,
+    currentHeight: canvasCtx.height,
+    cumulativeCropRect: {
+      left: 0,
+      top: 0,
+      right: canvasCtx.width,
+      bottom: canvasCtx.height,
+    },
+    cumulativeOriginalRect: makeOutpaintRect(
+      0,
+      0,
+      canvasCtx.width,
+      canvasCtx.height,
+    ),
     resolution: canvasCtx.resolution,
     isArtboard: canvasCtx.isArtboard,
     activeArtboardId: canvasCtx.activeArtboardId,
@@ -459,18 +533,107 @@ export async function startOutpaintCropSession(
           ? (descriptor.angle as number | PsUnitValue)
           : null;
       const angleDeg = extractAngleDeg(rawAngle);
-      const nextWidth = Math.max(
+      const isRotated =
+        angleDeg !== undefined && Math.abs(angleDeg) > 0.01;
+
+      let effectiveTo: PsCropBoundsDescriptor | null = rawTo;
+      let nextWidth = Math.max(
         1,
-        Math.round(Number(liveDoc?.width) || session.prevWidth),
+        Math.round(Number(liveDoc?.width) || session.currentWidth),
       );
-      const nextHeight = Math.max(
+      let nextHeight = Math.max(
         1,
-        Math.round(Number(liveDoc?.height) || session.prevHeight),
+        Math.round(Number(liveDoc?.height) || session.currentHeight),
       );
+
+      if (!isRotated && rawTo) {
+        const stepLeft = parseCropCoordInputToPx(rawTo.left, session.resolution);
+        const stepTop = parseCropCoordInputToPx(rawTo.top, session.resolution);
+        const stepRight = parseCropCoordInputToPx(
+          rawTo.right,
+          session.resolution,
+        );
+        const stepBottom = parseCropCoordInputToPx(
+          rawTo.bottom,
+          session.resolution,
+        );
+        if (
+          stepLeft !== null &&
+          stepTop !== null &&
+          stepRight !== null &&
+          stepBottom !== null &&
+          stepRight > stepLeft &&
+          stepBottom > stepTop
+        ) {
+          const nextCum = {
+            left: session.cumulativeCropRect.left + stepLeft,
+            top: session.cumulativeCropRect.top + stepTop,
+            right: session.cumulativeCropRect.left + stepRight,
+            bottom: session.cumulativeCropRect.top + stepBottom,
+          };
+          session.cumulativeCropRect = nextCum;
+          session.currentWidth = Math.max(
+            1,
+            Math.round(nextCum.right - nextCum.left),
+          );
+          session.currentHeight = Math.max(
+            1,
+            Math.round(nextCum.bottom - nextCum.top),
+          );
+          session.cumulativeOriginalRect = computeCumulativeOriginalRect(
+            session.prevWidth,
+            session.prevHeight,
+            nextCum,
+          );
+          nextWidth = Math.max(
+            1,
+            Math.round(Number(liveDoc?.width) || session.currentWidth),
+          );
+          nextHeight = Math.max(
+            1,
+            Math.round(Number(liveDoc?.height) || session.currentHeight),
+          );
+          // On the first commit, rawTo is already expressed in initial document space.
+          // On subsequent commits, emit cumulative pixelsUnit bounds relative to initial
+          // dimensions so downstream planners compute exact total expansion & originalRect.
+          if (session.commitCount > 1) {
+            effectiveTo = {
+              top: { _unit: "pixelsUnit", _value: Math.round(nextCum.top) },
+              left: { _unit: "pixelsUnit", _value: Math.round(nextCum.left) },
+              bottom: {
+                _unit: "pixelsUnit",
+                _value: Math.round(nextCum.bottom),
+              },
+              right: { _unit: "pixelsUnit", _value: Math.round(nextCum.right) },
+            };
+          }
+        }
+      } else if (!isRotated && !rawTo) {
+        const dw = nextWidth - session.currentWidth;
+        const dh = nextHeight - session.currentHeight;
+        const addLeft = Math.floor(dw / 2);
+        const addRight = dw - addLeft;
+        const addTop = Math.floor(dh / 2);
+        const addBottom = dh - addTop;
+        const nextCum = {
+          left: session.cumulativeCropRect.left - addLeft,
+          top: session.cumulativeCropRect.top - addTop,
+          right: session.cumulativeCropRect.right + addRight,
+          bottom: session.cumulativeCropRect.bottom + addBottom,
+        };
+        session.cumulativeCropRect = nextCum;
+        session.currentWidth = nextWidth;
+        session.currentHeight = nextHeight;
+        session.cumulativeOriginalRect = computeCumulativeOriginalRect(
+          session.prevWidth,
+          session.prevHeight,
+          nextCum,
+        );
+      }
 
       const payload: OutpaintCropCommittedEvent = {
         documentId: session.documentId,
-        to: rawTo,
+        to: effectiveTo,
         angle: rawAngle,
         ...(angleDeg !== undefined ? { angleDeg } : {}),
         rawDescriptor: descriptor ?? null,
@@ -482,6 +645,8 @@ export async function startOutpaintCropSession(
         activeArtboardRect: session.activeArtboardRect,
         nextWidth,
         nextHeight,
+        cumulativeOriginalRect: { ...session.cumulativeOriginalRect },
+        commitCount: session.commitCount,
         ...(typeof descriptor?.delete === "boolean"
           ? { deleteCroppedPixels: descriptor.delete }
           : {}),
@@ -773,6 +938,29 @@ export async function expandCanvasForOutpaint(
           fallbackMessage: "Photoshop failed to expand artboard bounds",
         });
 
+        // Re-query live artboard bounds because Photoshop shifts document coordinates
+        // whenever an artboard expands into negative left/top coordinates.
+        let actualExpandedBounds: ArtboardBounds = nextBounds;
+        try {
+          const postCtx = await queryArtboardContext(doc.id);
+          const refreshed =
+            postCtx.artboards.find((ab) => ab.id === artboardId) ??
+            postCtx.activeArtboard;
+          if (refreshed?.bounds) {
+            actualExpandedBounds = { ...refreshed.bounds };
+          }
+        } catch {
+          // Fall back to computed nextBounds when post-edit metadata query fails.
+        }
+        const actualOriginalRectInExpanded: ArtboardBounds = {
+          left: actualExpandedBounds.left + expansion.left,
+          top: actualExpandedBounds.top + expansion.top,
+          right: actualExpandedBounds.left + expansion.left + prevBounds.width,
+          bottom: actualExpandedBounds.top + expansion.top + prevBounds.height,
+          width: prevBounds.width,
+          height: prevBounds.height,
+        };
+
         if (history && suspensionId !== undefined) {
           await history.resumeHistory(suspensionId, true);
           suspensionId = undefined;
@@ -783,8 +971,8 @@ export async function expandCanvasForOutpaint(
           isArtboard: true,
           artboardId,
           previousBounds: prevBounds,
-          expandedBounds: nextBounds,
-          originalRectInExpanded: prevBounds,
+          expandedBounds: actualExpandedBounds,
+          originalRectInExpanded: actualOriginalRectInExpanded,
           expansion,
           expanded: true,
         };
@@ -861,6 +1049,55 @@ export async function expandCanvasForOutpaint(
   return runInModal("Expand Canvas for Outpaint", runBody);
 }
 
+function resampleAndCropGrayscaleMask(
+  maskData: Uint8Array,
+  srcW: number,
+  srcH: number,
+  rawW: number,
+  rawH: number,
+  cropLeft: number,
+  cropTop: number,
+  cropW: number,
+  cropH: number,
+): Uint8Array {
+  if (cropLeft === 0 && cropTop === 0 && cropW === rawW && cropH === rawH) {
+    return resampleGrayscaleMask(maskData, srcW, srcH, rawW, rawH);
+  }
+  const out = new Uint8Array(cropW * cropH);
+  const maxSrcX = Math.max(0, srcW - 1);
+  const maxSrcY = Math.max(0, srcH - 1);
+  for (let y = 0; y < cropH; y += 1) {
+    const sy = Math.max(
+      0,
+      Math.min(maxSrcY, ((y + cropTop + 0.5) / rawH) * srcH - 0.5),
+    );
+    const y0 = Math.floor(sy);
+    const y1 = Math.min(maxSrcY, y0 + 1);
+    const fy = sy - y0;
+    const invFy = 1 - fy;
+    const row0 = y0 * srcW;
+    const row1 = y1 * srcW;
+    const outRow = y * cropW;
+    for (let x = 0; x < cropW; x += 1) {
+      const sx = Math.max(
+        0,
+        Math.min(maxSrcX, ((x + cropLeft + 0.5) / rawW) * srcW - 0.5),
+      );
+      const x0 = Math.floor(sx);
+      const x1 = Math.min(maxSrcX, x0 + 1);
+      const fx = sx - x0;
+      const invFx = 1 - fx;
+      const topVal = maskData[row0 + x0] * invFx + maskData[row0 + x1] * fx;
+      const botVal = maskData[row1 + x0] * invFx + maskData[row1 + x1] * fx;
+      out[outRow + x] = Math.max(
+        0,
+        Math.min(255, Math.round(topVal * invFy + botVal * fy)),
+      );
+    }
+  }
+  return out;
+}
+
 /**
  * Write a single-channel 8-bit grayscale inward-feathered mask (`255` in the
  * expanded region, smooth inward ramp, `0` in the original core) onto `layerId`
@@ -900,26 +1137,45 @@ export async function writeOutpaintInwardMaskInModal(
     throw new Error("Target document is not open");
   }
 
-  const targetLeft = Math.round(bounds?.left ?? 0);
-  const targetTop = Math.round(bounds?.top ?? 0);
-  const targetWidth = Math.max(1, Math.round(bounds?.width ?? width));
-  const targetHeight = Math.max(1, Math.round(bounds?.height ?? height));
+  const docW = Math.max(1, Math.round(Number(doc.width) || width));
+  const docH = Math.max(1, Math.round(Number(doc.height) || height));
 
-  const pixels = resampleGrayscaleMask(
-    maskData,
-    width,
-    height,
-    targetWidth,
-    targetHeight,
-  );
-  const imageData = await imaging.createImageDataFromBuffer(pixels, {
-    width: targetWidth,
-    height: targetHeight,
-    components: 1,
-    chunky: false,
-    colorSpace: "Grayscale",
-    colorProfile: "Gray Gamma 2.2",
-  });
+  const rawLeft = Math.round(bounds?.left ?? 0);
+  const rawTop = Math.round(bounds?.top ?? 0);
+  const rawWidth = Math.max(1, Math.round(bounds?.width ?? width));
+  const rawHeight = Math.max(1, Math.round(bounds?.height ?? height));
+
+  const targetLeft = Math.max(0, Math.min(docW, rawLeft));
+  const targetTop = Math.max(0, Math.min(docH, rawTop));
+  const targetRight = Math.max(targetLeft, Math.min(docW, rawLeft + rawWidth));
+  const targetBottom = Math.max(targetTop, Math.min(docH, rawTop + rawHeight));
+  const targetWidth = targetRight - targetLeft;
+  const targetHeight = targetBottom - targetTop;
+
+  const hasClampedPixels = targetWidth > 0 && targetHeight > 0;
+  const pixels = hasClampedPixels
+    ? resampleAndCropGrayscaleMask(
+        maskData,
+        width,
+        height,
+        rawWidth,
+        rawHeight,
+        targetLeft - rawLeft,
+        targetTop - rawTop,
+        targetWidth,
+        targetHeight,
+      )
+    : null;
+  const imageData = pixels
+    ? await imaging.createImageDataFromBuffer(pixels, {
+        width: targetWidth,
+        height: targetHeight,
+        components: 1,
+        chunky: false,
+        colorSpace: "Grayscale",
+        colorProfile: "Gray Gamma 2.2",
+      })
+    : null;
 
   const previousActive = app.activeDocument;
   const wasActiveDoc = previousActive?.id === doc.id;
@@ -990,22 +1246,26 @@ export async function writeOutpaintInwardMaskInModal(
       fallbackMessage: "Photoshop failed to create outpaint layer mask",
     });
 
-    await imaging.putLayerMask({
-      documentID: doc.id,
-      layerID: layerId,
-      kind: "user",
-      imageData,
-      replace: false,
-      targetBounds: {
-        left: targetLeft,
-        top: targetTop,
-        width: targetWidth,
-        height: targetHeight,
-      },
-      commandName: "Write Outpaint Layer Mask",
-    });
+    if (imageData) {
+      await imaging.putLayerMask({
+        documentID: doc.id,
+        layerID: layerId,
+        kind: "user",
+        imageData,
+        replace: false,
+        targetBounds: {
+          left: targetLeft,
+          top: targetTop,
+          width: targetWidth,
+          height: targetHeight,
+        },
+        commandName: "Write Outpaint Layer Mask",
+      });
+    }
   } finally {
-    await imageData.dispose();
+    if (imageData) {
+      await imageData.dispose();
+    }
     if (!wasActiveDoc) {
       restoreActiveDocument(previousActive, doc.id);
     }

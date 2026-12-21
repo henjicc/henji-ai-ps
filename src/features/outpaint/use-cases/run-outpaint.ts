@@ -6,10 +6,12 @@ import {
   OUTPAINT_PADDING_GREEN,
   buildInwardFeatheredOutpaintMask,
   buildOutpaintPrompt,
-  chooseAdaptivePaddingColor,
+  chooseLeastPresentVividColor,
   composeOutpaintInputCanvas,
+  computeSupersetOutpaintRect,
   makeOutpaintRect,
   planOutpaintExecution,
+  type OutpaintEdge,
   type OutpaintExecutionPlan,
   type OutpaintExpansion,
   type OutpaintMode,
@@ -36,21 +38,27 @@ import {
   type GenControls,
 } from "../../../core/models/model-ui-controls";
 import { appendFullCanvasContextPrompt } from "../../../core/media/full-canvas-reference";
-import { chooseFitModeForMedia } from "../../../core/media/image-inspection";
 import {
+  computePlacedRect,
   decodeImageToRgba,
   renderSourceToReferenceFrame,
 } from "../../../core/media/in-memory-frame";
 import {
   fitPhotometricModel,
   registerImages,
+  registrationPlacement,
   resizeRegistrationFrameToMaxEdge,
   resolveRegistrationQuality,
+  transformComponents,
   type PhotometricModel,
   type RegistrationFrame,
   type RegistrationResult,
   type SimilarityTransform,
 } from "../../../core/registration";
+import {
+  providerConcurrencyScheduler,
+  type AsyncMutex,
+} from "../../../core/scheduler/provider-concurrency";
 import type { CancelCheck, GenerateOptions, Model } from "../../../core/types";
 import type {
   ComfyCapabilities,
@@ -90,6 +98,7 @@ import {
   isProviderEnabled,
 } from "../../../infrastructure/storage";
 import {
+  fitLayerToRegion,
   placeImageToSelection,
   transformLayerByRegistration,
   type PlacedLayerModalContext,
@@ -114,7 +123,6 @@ import { adaptSizeForApi } from "../../../shared/utils";
 import { encodeJpeg } from "../../../shared/utils/jpeg-encoder";
 import {
   calculateAutoSizeDimensions,
-  findClosestRatio,
   parseRatio,
 } from "../../../shared/utils/size";
 import { useOutpaintStore } from "../../../store/outpaint-store";
@@ -134,6 +142,31 @@ const FAL_PNG_PIXEL_LIMIT = 1_500_000;
 const DEFAULT_CLOUD_UPLOAD_MAX_EDGE = 2048;
 const FULL_CANVAS_REF_MAX_EDGE = 1536;
 const OUTPAINT_MASK_MAX_EDGE = 2048;
+const COVERAGE_EPSILON = 1e-4;
+const MAX_SAFE_COVER_BOOST = 1.03;
+const MAX_TOTAL_COVER_SCALE = 1.08;
+
+const OPAQUE_BACKGROUND_CONTROL_IDS: readonly string[] = [
+  "background",
+  "gptBackground",
+  "nbBackground",
+  "seedreamBackground",
+];
+
+export interface OutpaintTaskCreatedInfo {
+  taskId: string;
+  effectiveMode: "whole" | "strip";
+  totalCalls: number;
+}
+
+export interface CoverageRect {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+  width: number;
+  height: number;
+}
 
 export interface OutpaintModelSpec {
   maxEdge: number;
@@ -170,7 +203,13 @@ export interface RunOutpaintGenerationInput {
   language?: "zh" | "en";
   isCancelled?: CancelCheck;
   onProgress?: (progress: number, stage?: string) => void;
-  onTaskCreated?: (taskId: string) => void;
+  /**
+   * Synchronously invoked right after initial validation, non-destructive
+   * canvas expansion, and `createTask` succeed so the host can unblock the UI.
+   */
+  onTaskCreated?: (info: OutpaintTaskCreatedInfo) => void;
+  /** Optional mutex serializing Photoshop canvas expansion and pixel captures across concurrent tasks. */
+  captureMutex?: AsyncMutex;
   /** Test / host lifecycle injection seams. */
   sdkGenerationBridge?: SdkGenerationBridge;
   comfyUiGenerationBridge?: ComfyUiGenerationBridge;
@@ -209,6 +248,8 @@ interface ComfyPreparedRuntime {
 interface PreparedStripJob {
   job: OutpaintStripJob;
   docRegion: SelectionBounds;
+  /** Placement rectangle in document coordinates (`docPlacementRegion ⊇ docRegion`). */
+  docPlacementRegion: SelectionBounds;
   registrationReference: RegistrationFrame;
   nativePayload?: {
     imageDataUrl: string;
@@ -228,6 +269,9 @@ interface PreparedStripJob {
     prompt: string;
     referenceImages: string[];
     padColor: OutpaintPaddingColor;
+    sendWidth: number;
+    sendHeight: number;
+    apiRatioLabel: string | null;
   };
 }
 
@@ -475,27 +519,261 @@ function rgbaToRgb(
   return rgb;
 }
 
-function extractRgbaSubRect(
-  rgba: Uint8Array,
-  width: number,
-  height: number,
-  rect: OutpaintRect,
-): { data: Uint8Array; width: number; height: number } {
-  const left = Math.max(0, Math.min(width, Math.round(rect.left)));
-  const top = Math.max(0, Math.min(height, Math.round(rect.top)));
-  const right = Math.max(left, Math.min(width, Math.round(rect.right)));
-  const bottom = Math.max(top, Math.min(height, Math.round(rect.bottom)));
-  const outW = right - left;
-  const outH = bottom - top;
-  if (outW <= 0 || outH <= 0) {
-    return { data: new Uint8Array(0), width: 0, height: 0 };
+/**
+ * Verify that applying `transform` (around `placedRect`'s center via Photoshop's
+ * `QCSAverage` transform geometry) still covers 100% of `requiredRegion` with
+ * zero exposed blank edges or corners.
+ */
+export function doesTransformCoverRegion(
+  placedRect: CoverageRect,
+  transform: SimilarityTransform,
+  requiredRegion: CoverageRect,
+  frameSize?: { width: number; height: number },
+  placementRegion?: { width: number; height: number },
+): boolean {
+  if (
+    placedRect.width <= 0 ||
+    placedRect.height <= 0 ||
+    requiredRegion.width <= 0 ||
+    requiredRegion.height <= 0
+  ) {
+    return false;
   }
-  const out = new Uint8Array(outW * outH * 4);
-  for (let y = 0; y < outH; y += 1) {
-    const srcStart = ((top + y) * width + left) * 4;
-    out.set(rgba.subarray(srcStart, srcStart + outW * 4), y * outW * 4);
+
+  const refFrame = frameSize ?? {
+    width: Math.max(1, placedRect.width),
+    height: Math.max(1, placedRect.height),
+  };
+  const refRegion = placementRegion ?? {
+    width: Math.max(1, placedRect.width),
+    height: Math.max(1, placedRect.height),
+  };
+  const { scaleX, scaleY, angle, offsetX, offsetY } = registrationPlacement(
+    transform,
+    refFrame,
+    refRegion,
+  );
+  if (
+    !Number.isFinite(scaleX) ||
+    !Number.isFinite(scaleY) ||
+    !Number.isFinite(angle) ||
+    !Number.isFinite(offsetX) ||
+    !Number.isFinite(offsetY) ||
+    scaleX <= 0 ||
+    scaleY <= 0
+  ) {
+    return false;
   }
-  return { data: out, width: outW, height: outH };
+
+  const cx = placedRect.left + placedRect.width / 2;
+  const cy = placedRect.top + placedRect.height / 2;
+  const ncx = cx + offsetX;
+  const ncy = cy + offsetY;
+  const shw = (placedRect.width / 2) * scaleX;
+  const shh = (placedRect.height / 2) * scaleY;
+
+  const rad = (angle * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+
+  const corners: ReadonlyArray<readonly [number, number]> = [
+    [requiredRegion.left, requiredRegion.top],
+    [requiredRegion.right, requiredRegion.top],
+    [requiredRegion.right, requiredRegion.bottom],
+    [requiredRegion.left, requiredRegion.bottom],
+  ];
+
+  for (const [px, py] of corners) {
+    const dx = px - ncx;
+    const dy = py - ncy;
+    const localX = dx * cos + dy * sin;
+    const localY = -dx * sin + dy * cos;
+    if (
+      Math.abs(localX) > shw + COVERAGE_EPSILON ||
+      Math.abs(localY) > shh + COVERAGE_EPSILON
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+type CoverGuardResolution =
+  | { action: "apply"; transform: SimilarityTransform; compensated: boolean }
+  | { action: "skip"; reason: string };
+
+/**
+ * Enforce mathematically zero blank exposure before applying a registration
+ * transform: pass through when 100% covered, apply minimal scale-around-center
+ * compensation for tiny edge deficits (<= 3%), or safely reject shrinking /
+ * large-shift transforms that would pull any edge inside `requiredRegion`.
+ */
+function resolveCoverSafeRegistrationTransform(
+  placedRect: CoverageRect,
+  transform: SimilarityTransform,
+  requiredRegion: CoverageRect,
+  frameSize: { width: number; height: number },
+  placementRegion: { width: number; height: number },
+): CoverGuardResolution {
+  if (
+    doesTransformCoverRegion(
+      placedRect,
+      transform,
+      requiredRegion,
+      frameSize,
+      placementRegion,
+    )
+  ) {
+    return { action: "apply", transform, compensated: false };
+  }
+
+  const { scaleX, scaleY, angle, offsetX, offsetY } = registrationPlacement(
+    transform,
+    frameSize,
+    placementRegion,
+  );
+  if (
+    !Number.isFinite(scaleX) ||
+    !Number.isFinite(scaleY) ||
+    scaleX <= 0 ||
+    scaleY <= 0
+  ) {
+    return { action: "skip", reason: "invalid_transform" };
+  }
+
+  const cx = placedRect.left + placedRect.width / 2;
+  const cy = placedRect.top + placedRect.height / 2;
+  const ncx = cx + offsetX;
+  const ncy = cy + offsetY;
+  const shw = (placedRect.width / 2) * scaleX;
+  const shh = (placedRect.height / 2) * scaleY;
+  const rad = (angle * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+
+  const corners: ReadonlyArray<readonly [number, number]> = [
+    [requiredRegion.left, requiredRegion.top],
+    [requiredRegion.right, requiredRegion.top],
+    [requiredRegion.right, requiredRegion.bottom],
+    [requiredRegion.left, requiredRegion.bottom],
+  ];
+
+  let maxLocalX = 0;
+  let maxLocalY = 0;
+  for (const [px, py] of corners) {
+    const dx = px - ncx;
+    const dy = py - ncy;
+    maxLocalX = Math.max(maxLocalX, Math.abs(dx * cos + dy * sin));
+    maxLocalY = Math.max(maxLocalY, Math.abs(-dx * sin + dy * cos));
+  }
+
+  const boostX = shw > 0 ? maxLocalX / shw : Infinity;
+  const boostY = shh > 0 ? maxLocalY / shh : Infinity;
+  const requiredBoost = Math.max(1, boostX, boostY);
+
+  if (
+    !Number.isFinite(requiredBoost) ||
+    requiredBoost > MAX_SAFE_COVER_BOOST ||
+    scaleX * requiredBoost > MAX_TOTAL_COVER_SCALE ||
+    scaleY * requiredBoost > MAX_TOTAL_COVER_SCALE
+  ) {
+    return { action: "skip", reason: "coverage_guard_rejected" };
+  }
+
+  const k = requiredBoost + 2e-4;
+  const { a, b, c, d } = transformComponents(transform);
+  const frameCenterX = (frameSize.width - 1) / 2;
+  const frameCenterY = (frameSize.height - 1) / 2;
+  const mappedCenterX = a * frameCenterX + c * frameCenterY + transform.tx;
+  const mappedCenterY = b * frameCenterX + d * frameCenterY + transform.ty;
+  const na = a * k;
+  const nb = b * k;
+  const nc = c * k;
+  const nd = d * k;
+  const compensated: SimilarityTransform = {
+    a: na,
+    b: nb,
+    c: nc,
+    d: nd,
+    tx: mappedCenterX - (na * frameCenterX + nc * frameCenterY),
+    ty: mappedCenterY - (nb * frameCenterX + nd * frameCenterY),
+  };
+
+  if (
+    doesTransformCoverRegion(
+      placedRect,
+      compensated,
+      requiredRegion,
+      frameSize,
+      placementRegion,
+    )
+  ) {
+    return { action: "apply", transform: compensated, compensated: true };
+  }
+  return { action: "skip", reason: "coverage_guard_rejected" };
+}
+
+function forceOpaqueBackgroundOptions(
+  model: Model,
+  collected: Partial<GenerateOptions>,
+): Partial<GenerateOptions> {
+  const patched: Partial<GenerateOptions> = { ...collected };
+  const uiControlIds = new Set((model.uiControls ?? []).map((c) => c.id));
+  for (const controlId of OPAQUE_BACKGROUND_CONTROL_IDS) {
+    if (uiControlIds.has(controlId) || controlId in patched) {
+      patched[controlId] = "opaque";
+    }
+  }
+  return patched;
+}
+
+function collectPaddedEdges(
+  validRect: OutpaintRect,
+  canvasW: number,
+  canvasH: number,
+  fallbackEdges: readonly OutpaintEdge[],
+): OutpaintEdge[] {
+  const edges: OutpaintEdge[] = [];
+  if (validRect.top > 0) edges.push("top");
+  if (validRect.right < canvasW) edges.push("right");
+  if (validRect.bottom < canvasH) edges.push("bottom");
+  if (validRect.left > 0) edges.push("left");
+  return edges.length > 0 ? edges : [...fallbackEdges];
+}
+
+function copyRgbaIntoRect(
+  srcRgba: Uint8Array,
+  srcW: number,
+  srcH: number,
+  dstRgba: Uint8Array,
+  dstW: number,
+  dstH: number,
+  dstRect: OutpaintRect,
+): void {
+  if (
+    dstRect.width === srcW &&
+    dstRect.height === srcH &&
+    dstRect.left >= 0 &&
+    dstRect.top >= 0 &&
+    dstRect.right <= dstW &&
+    dstRect.bottom <= dstH
+  ) {
+    for (let y = 0; y < srcH; y += 1) {
+      const srcStart = y * srcW * 4;
+      const dstStart = ((dstRect.top + y) * dstW + dstRect.left) * 4;
+      dstRgba.set(srcRgba.subarray(srcStart, srcStart + srcW * 4), dstStart);
+    }
+    return;
+  }
+  blitRgbaBilinearIntoRect(
+    srcRgba,
+    srcW,
+    srcH,
+    dstRgba,
+    dstW,
+    dstH,
+    dstRect,
+  );
 }
 
 function blitRgbaBilinearIntoRect(
@@ -619,6 +897,7 @@ async function placeOutpaintStripResult(options: {
   imageUrl: string;
   job: OutpaintStripJob;
   docRegion: SelectionBounds;
+  docPlacementRegion: SelectionBounds;
   registrationReference: RegistrationFrame;
   layerName: string;
   autoAlignmentEnabled: boolean;
@@ -630,6 +909,7 @@ async function placeOutpaintStripResult(options: {
     imageUrl,
     job,
     docRegion,
+    docPlacementRegion,
     registrationReference,
     layerName,
     autoAlignmentEnabled,
@@ -638,27 +918,32 @@ async function placeOutpaintStripResult(options: {
   } = options;
 
   let registrationResult: RegistrationResult | null = null;
+  let safeRegistrationTransform: SimilarityTransform | null = null;
   let photometricModel: PhotometricModel | null = null;
   let modalExecutionContext: unknown;
 
   const placedLayerId = await placeImageToSelection(
     imageUrl,
-    docRegion,
+    docPlacementRegion,
     layerName,
     0,
     documentId,
     "none",
     null,
-    false,
+    true,
     async (layerId: number) => {
       if (isCancelled()) throw new Error("Cancelled");
 
-      if (autoAlignmentEnabled && registrationResult?.success) {
+      // Always fit placed Smart Object using strict `cover` onto `docPlacementRegion`
+      // so accidental alpha channels never trigger `contain` letterboxing.
+      await fitLayerToRegion(layerId, docPlacementRegion, documentId, "cover");
+
+      if (autoAlignmentEnabled && safeRegistrationTransform) {
         await transformLayerByRegistration(
           layerId,
-          registrationResult.transform,
+          safeRegistrationTransform,
           registrationReference,
-          docRegion,
+          docPlacementRegion,
           documentId,
         );
       }
@@ -696,11 +981,40 @@ async function placeOutpaintStripResult(options: {
         0,
         Math.round(job.featherWidth * Math.min(maskScaleX, maskScaleY)),
       );
+      let scaledOverlapEdges: Partial<Record<OutpaintEdge, number>> | undefined;
+      if (job.overlapFeather) {
+        scaledOverlapEdges = {};
+        if (job.overlapFeather.top && job.overlapFeather.top > 0) {
+          scaledOverlapEdges.top = Math.max(
+            1,
+            Math.round(job.overlapFeather.top * maskScaleY),
+          );
+        }
+        if (job.overlapFeather.bottom && job.overlapFeather.bottom > 0) {
+          scaledOverlapEdges.bottom = Math.max(
+            1,
+            Math.round(job.overlapFeather.bottom * maskScaleY),
+          );
+        }
+        if (job.overlapFeather.left && job.overlapFeather.left > 0) {
+          scaledOverlapEdges.left = Math.max(
+            1,
+            Math.round(job.overlapFeather.left * maskScaleX),
+          );
+        }
+        if (job.overlapFeather.right && job.overlapFeather.right > 0) {
+          scaledOverlapEdges.right = Math.max(
+            1,
+            Math.round(job.overlapFeather.right * maskScaleX),
+          );
+        }
+      }
       const inwardMask = buildInwardFeatheredOutpaintMask({
         width: maskSize.width,
         height: maskSize.height,
         validRect: scaledValidForMask,
         featherPx: scaledFeatherPx,
+        overlapEdges: scaledOverlapEdges,
       });
 
       await writeOutpaintInwardMaskInModal({
@@ -735,7 +1049,18 @@ async function placeOutpaintStripResult(options: {
         });
         if (!decoded) return;
 
-        const fitMode = chooseFitModeForMedia(media, docRegion);
+        // Project in `docPlacementRegion`-local space with strict `cover` so negative
+        // superset margins outside canvas stay aligned 1:1 with `registrationReference`.
+        const localPlacementRegion = {
+          left: 0,
+          top: 0,
+          right: docPlacementRegion.width,
+          bottom: docPlacementRegion.height,
+        };
+        const localPlacementBounds = {
+          width: docPlacementRegion.width,
+          height: docPlacementRegion.height,
+        };
         const movingFrame = renderSourceToReferenceFrame(
           {
             width: decoded.width,
@@ -744,15 +1069,23 @@ async function placeOutpaintStripResult(options: {
             sourceWidth: decoded.sourceWidth ?? media.width,
             sourceHeight: decoded.sourceHeight ?? media.height,
           },
-          docRegion,
-          documentBounds,
+          localPlacementRegion,
+          localPlacementBounds,
           {
             width: registrationReference.width,
             height: registrationReference.height,
           },
-          fitMode,
+          "cover",
         );
         if (!movingFrame) return;
+
+        const geomW = decoded.sourceWidth ?? media.width ?? decoded.width;
+        const geomH = decoded.sourceHeight ?? media.height ?? decoded.height;
+        const placedRect = computePlacedRect(
+          { width: geomW, height: geomH },
+          docPlacementRegion,
+          "cover",
+        );
 
         // Strictly Layer 1 Global Registration on validMask only:
         // 4x4 Bezier Warp, dense optical flow, change-aware refinement, and
@@ -775,9 +1108,30 @@ async function placeOutpaintStripResult(options: {
               forceApplyResult: false,
             },
           );
+          let coverageGuardStatus = "not_applicable";
+          if (registrationResult.success) {
+            const guarded = resolveCoverSafeRegistrationTransform(
+              placedRect,
+              registrationResult.transform,
+              docRegion,
+              registrationReference,
+              docPlacementRegion,
+            );
+            if (guarded.action === "apply") {
+              safeRegistrationTransform = guarded.transform;
+              coverageGuardStatus = guarded.compensated
+                ? "compensated"
+                : "passed";
+            } else {
+              safeRegistrationTransform = null;
+              coverageGuardStatus = guarded.reason;
+            }
+          }
           recordDiagnostic("align", "outpaint_global", {
             jobId: job.id,
             success: registrationResult.success,
+            applied: Boolean(safeRegistrationTransform),
+            coverageGuard: coverageGuardStatus,
             model: registrationResult.model,
             inliers: registrationResult.diagnostics.inliers,
             coverage: Number(registrationResult.diagnostics.coverage.toFixed(3)),
@@ -788,9 +1142,8 @@ async function placeOutpaintStripResult(options: {
         // Strictly Stage 1+2 Global Photometric (Curves + optional 3x3 Channel
         // Mixer) fitted purely on validMask; no spatial color field extrapolation.
         if (colorCorrectionEnabled) {
-          const alignedTransform = registrationResult?.success
-            ? registrationResult.transform
-            : IDENTITY_TRANSFORM;
+          const alignedTransform =
+            safeRegistrationTransform ?? IDENTITY_TRANSFORM;
           photometricModel = fitPhotometricModel(
             registrationReference,
             movingFrame,
@@ -964,6 +1317,32 @@ export async function runOutpaintGeneration(
     pendingComfySetup = { pkg, connConfig, modelOverrides };
   }
 
+  const runWithCaptureMutex = <T>(fn: () => Promise<T>): Promise<T> =>
+    input.captureMutex ? input.captureMutex.runExclusive(fn) : fn();
+
+  // 1. Expand canvas once (or close crop session) before creating the task and
+  // firing `onTaskCreated` so the host can unblock the UI immediately afterward.
+  if (!alreadyExpanded) {
+    const expandRes = await runWithCaptureMutex(() =>
+      expandCanvasForOutpaint({
+        documentId: canvasCtx.documentId,
+        expansion,
+        isArtboard: canvasCtx.isArtboard,
+        activeArtboardId: canvasCtx.activeArtboardId,
+        activeArtboardRect: canvasCtx.activeArtboardRect,
+      }),
+    );
+    expandedBounds = { ...expandRes.expandedBounds };
+  } else {
+    await runWithCaptureMutex(() =>
+      finishOutpaintCropSession({ restoreTool: true }).catch(() => undefined),
+    );
+    useOutpaintStore.getState().cancelCropSession();
+  }
+  if (input.isCancelled?.()) {
+    throw new Error("Cancelled");
+  }
+
   const trimmedPrompt = (input.prompt ?? "").trim();
   const createdTask = useTaskStore.getState().createTask({
     documentId: canvasCtx.documentId,
@@ -987,7 +1366,17 @@ export async function runOutpaintGeneration(
   }
 
   const taskId = createdTask.taskId;
-  input.onTaskCreated?.(taskId);
+  useTaskLiveStore.getState().setLiveState(taskId, {
+    providerId: providerKey,
+    targetCount: plan.totalCalls,
+    completedCount: 0,
+    failedCount: 0,
+  });
+  input.onTaskCreated?.({
+    taskId,
+    effectiveMode: plan.effectiveMode,
+    totalCalls: plan.totalCalls,
+  });
   const isCancelled = (): boolean =>
     Boolean(input.isCancelled?.() || isTaskCancellationRequested(taskId));
   const checkCancelled = () => {
@@ -1006,6 +1395,8 @@ export async function runOutpaintGeneration(
   const placedLayerIds: number[] = [];
   const allResultUrls: string[] = [];
   let comfyRuntime: ComfyPreparedRuntime | null = null;
+  let completedJobsCount = 0;
+  let nextSlotIndex = 0;
 
   try {
     checkCancelled();
@@ -1035,23 +1426,6 @@ export async function runOutpaintGeneration(
         capabilities:
           getCachedComfyCapabilities(connConfig.baseUrl) ?? undefined,
       };
-    }
-
-    // 1. Expand canvas once if using preset/manual mode; skip when already expanded by Crop Tool.
-    if (!alreadyExpanded) {
-      const expandRes = await expandCanvasForOutpaint({
-        documentId: canvasCtx.documentId,
-        expansion,
-        isArtboard: canvasCtx.isArtboard,
-        activeArtboardId: canvasCtx.activeArtboardId,
-        activeArtboardRect: canvasCtx.activeArtboardRect,
-      });
-      expandedBounds = { ...expandRes.expandedBounds };
-    } else {
-      await finishOutpaintCropSession({ restoreTool: true }).catch(
-        () => undefined,
-      );
-      useOutpaintStore.getState().cancelCropSession();
     }
 
     const docOriginX = expandedBounds.left;
@@ -1102,7 +1476,10 @@ export async function runOutpaintGeneration(
           isEditMode: true,
           selectionImage: "https://preflight.local/outpaint.png",
           referenceImages: [],
-          ...collectModelOptions(targetModel.editModel, controls, true, true),
+          ...forceOpaqueBackgroundOptions(
+            targetModel.editModel,
+            collectModelOptions(targetModel.editModel, controls, true, true),
+          ),
         })
         .catch(() => undefined);
       cloudEditRatios =
@@ -1114,7 +1491,7 @@ export async function runOutpaintGeneration(
             : null;
     }
 
-    // 2. Execute stages serially; within each stage, generate concurrently then place serially.
+    // 2. Execute stages serially; within each stage, schedule concurrently then place serially.
     const totalStages = plan.stages.length;
     for (let stageIdx = 0; stageIdx < totalStages; stageIdx += 1) {
       const stageJobs = plan.stages[stageIdx];
@@ -1143,10 +1520,11 @@ export async function runOutpaintGeneration(
             width: job.validOrigRect.width,
             height: job.validOrigRect.height,
           });
-          const cleanRgba = await captureRegionRgba(
-            canvasCtx.documentId,
-            docValidRect,
-            { width: sizing.sentWidth, height: sizing.sentHeight },
+          const cleanRgba = await runWithCaptureMutex(() =>
+            captureRegionRgba(canvasCtx.documentId, docValidRect, {
+              width: sizing.sentWidth,
+              height: sizing.sentHeight,
+            }),
           );
           checkCancelled();
           const cleanRgb = rgbaToRgb(
@@ -1212,6 +1590,7 @@ export async function runOutpaintGeneration(
           preparedJobs.push({
             job,
             docRegion,
+            docPlacementRegion: docRegion,
             registrationReference: composedForReg.registrationFrame,
             nativePayload: {
               imageDataUrl,
@@ -1222,103 +1601,82 @@ export async function runOutpaintGeneration(
           continue;
         }
 
-        // Branch B (ComfyUI) and Branch C (Cloud Edit) share region capture + adaptive padding.
         const editModel = targetModel.editModel!;
-        const captureSize =
-          targetModel.isComfyUi && comfyRuntime
-            ? computeComfyModelSize(
-                { width: job.region.width, height: job.region.height },
-                comfyRuntime.effectiveSizeConstraint,
-              )
-            : fitToMaxEdge(
-                job.region.width,
-                job.region.height,
-                Math.min(
-                  editModel.maxInputImageDimension ??
-                    DEFAULT_CLOUD_UPLOAD_MAX_EDGE,
-                  DEFAULT_CLOUD_UPLOAD_MAX_EDGE,
-                ),
-              );
 
-        const regionRgba = await captureRegionRgba(
-          canvasCtx.documentId,
-          docRegion,
-          captureSize,
-        );
-        checkCancelled();
-        const sx = captureSize.width / Math.max(1, job.region.width);
-        const sy = captureSize.height / Math.max(1, job.region.height);
-        const scaledValidRect = makeOutpaintRect(
-          job.validOrigRect.left * sx,
-          job.validOrigRect.top * sy,
-          job.validOrigRect.right * sx,
-          job.validOrigRect.bottom * sy,
-        );
-
-        // Scan the real border of validOrigRect (not transparent margins) to pick green vs magenta.
-        const validCrop = extractRgbaSubRect(
-          regionRgba,
-          captureSize.width,
-          captureSize.height,
-          scaledValidRect,
-        );
-        const padColor = chooseAdaptivePaddingColor(
-          validCrop.data,
-          validCrop.width,
-          validCrop.height,
-        );
-
-        const composed = composeOutpaintInputCanvas({
-          regionRgba,
-          regionW: captureSize.width,
-          regionH: captureSize.height,
-          validRectInRegion: scaledValidRect,
-          padRgb: padColor.rgb,
-        });
-        const registrationReference = resizeRegistrationFrameToMaxEdge(
-          composed.registrationFrame,
-          regProfile.frameMaxEdge,
-        );
-
-        let effectivePrompt = buildOutpaintPrompt({
-          userPrompt: trimmedPrompt,
-          padColor,
-          edges: job.edges,
-          isStrip: plan.effectiveMode === "strip",
-          language: promptLanguage,
-        });
-        const referenceImages: string[] = [];
-
-        if (job.includeFullCanvasRef && modelSpec.supportsFullCanvasRef) {
-          const fullMaxEdge = editModel.maxInputImageDimension
-            ? Math.min(FULL_CANVAS_REF_MAX_EDGE, editModel.maxInputImageDimension)
-            : FULL_CANVAS_REF_MAX_EDGE;
-          const fullCanvasRef = await captureFullCanvasReference(
-            docRegion,
-            fullDocSize,
-            fullMaxEdge,
-            canvasCtx.documentId,
-            undefined,
-            canvasCtx.isArtboard ? expandedBounds : undefined,
+        // Branch B (ComfyUI): Strategy B mirror-blur fill + precise pixel comfyMask (no vivid color bleed).
+        if (targetModel.isComfyUi && comfyRuntime) {
+          const captureSize = computeComfyModelSize(
+            { width: job.region.width, height: job.region.height },
+            comfyRuntime.effectiveSizeConstraint,
+          );
+          const regionRgba = await runWithCaptureMutex(() =>
+            captureRegionRgba(canvasCtx.documentId, docRegion, captureSize),
           );
           checkCancelled();
-          if (fullCanvasRef) {
-            referenceImages.push(fullCanvasRef);
-            effectivePrompt = appendFullCanvasContextPrompt(
-              effectivePrompt,
-              referenceImages.length + 1,
-              {
-                forceEnglish,
-                uiLanguage: promptLanguage,
-              },
-            );
-          }
-        }
+          const sx = captureSize.width / Math.max(1, job.region.width);
+          const sy = captureSize.height / Math.max(1, job.region.height);
+          const scaledValidRect = makeOutpaintRect(
+            job.validOrigRect.left * sx,
+            job.validOrigRect.top * sy,
+            job.validOrigRect.right * sx,
+            job.validOrigRect.bottom * sy,
+          );
+          const composed = composeOutpaintInputCanvas({
+            regionRgba,
+            regionW: captureSize.width,
+            regionH: captureSize.height,
+            validRectInRegion: scaledValidRect,
+            fillMode: "mirror-blur",
+          });
+          const registrationReference = resizeRegistrationFrameToMaxEdge(
+            composed.registrationFrame,
+            regProfile.frameMaxEdge,
+          );
 
-        if (targetModel.isComfyUi) {
+          let effectivePrompt = buildOutpaintPrompt({
+            userPrompt: trimmedPrompt,
+            fillMode: "mirror-blur",
+            edges: job.edges,
+            isStrip: plan.effectiveMode === "strip",
+            language: promptLanguage,
+          });
+          const referenceImages: string[] = [];
+
+          if (job.includeFullCanvasRef && modelSpec.supportsFullCanvasRef) {
+            const fullMaxEdge = editModel.maxInputImageDimension
+              ? Math.min(
+                  FULL_CANVAS_REF_MAX_EDGE,
+                  editModel.maxInputImageDimension,
+                )
+              : FULL_CANVAS_REF_MAX_EDGE;
+            const fullCanvasRef = await runWithCaptureMutex(() =>
+              captureFullCanvasReference(
+                docRegion,
+                fullDocSize,
+                fullMaxEdge,
+                canvasCtx.documentId,
+                undefined,
+                canvasCtx.isArtboard ? expandedBounds : undefined,
+              ),
+            );
+            checkCancelled();
+            if (fullCanvasRef) {
+              referenceImages.push(fullCanvasRef);
+              effectivePrompt = appendFullCanvasContextPrompt(
+                effectivePrompt,
+                referenceImages.length + 1,
+                {
+                  forceEnglish,
+                  uiLanguage: promptLanguage,
+                },
+              );
+            }
+          }
+
           preparedJobs.push({
             job,
             docRegion,
+            docPlacementRegion: docRegion,
             registrationReference,
             comfyPayload: {
               sourceMedia: {
@@ -1341,167 +1699,317 @@ export async function runOutpaintGeneration(
               height: composed.height,
             },
           });
-        } else {
-          // Lossless 3-channel PNG prevents JPEG ringing/chroma bleed along bright padding edges.
-          const rgb = rgbaToRgb(composed.rgba, composed.width, composed.height);
-          const pngBytes = encodeCompressedPng(
-            rgb,
-            composed.width,
-            composed.height,
-            3,
-            4,
-          );
-          preparedJobs.push({
-            job,
-            docRegion,
-            registrationReference,
-            cloudEditPayload: {
-              inputDataUrl: uint8ArrayToDataUrl(pngBytes, "image/png"),
-              prompt: effectivePrompt,
-              referenceImages,
-              padColor,
-            },
-          });
+          continue;
         }
+
+        // Branch C (Cloud Edit): Superset outer bounding rect matching exact discrete R_api
+        // + Strategy A 6-hue least-present vivid solid padding.
+        const superset = computeSupersetOutpaintRect({
+          region: job.region,
+          validOrigRect: job.validOrigRect,
+          supportedRatios: cloudEditRatios,
+        });
+        const maxUploadEdge = Math.min(
+          editModel.maxInputImageDimension ?? DEFAULT_CLOUD_UPLOAD_MAX_EDGE,
+          DEFAULT_CLOUD_UPLOAD_MAX_EDGE,
+        );
+        const sendSize = fitToMaxEdge(
+          superset.sendRect.width,
+          superset.sendRect.height,
+          maxUploadEdge,
+        );
+        const sx = sendSize.width / Math.max(1, superset.sendRect.width);
+        const sy = sendSize.height / Math.max(1, superset.sendRect.height);
+        const regionCaptureSize = {
+          width: Math.max(1, Math.round(job.region.width * sx)),
+          height: Math.max(1, Math.round(job.region.height * sy)),
+        };
+
+        const regionRgba = await runWithCaptureMutex(() =>
+          captureRegionRgba(canvasCtx.documentId, docRegion, regionCaptureSize),
+        );
+        checkCancelled();
+
+        const sendRgba = new Uint8Array(sendSize.width * sendSize.height * 4);
+        const regionRectInSend = makeOutpaintRect(
+          superset.regionOffsetInSend.x * sx,
+          superset.regionOffsetInSend.y * sy,
+          (superset.regionOffsetInSend.x + job.region.width) * sx,
+          (superset.regionOffsetInSend.y + job.region.height) * sy,
+        );
+        copyRgbaIntoRect(
+          regionRgba,
+          regionCaptureSize.width,
+          regionCaptureSize.height,
+          sendRgba,
+          sendSize.width,
+          sendSize.height,
+          regionRectInSend,
+        );
+
+        const scaledValidRectInSend = makeOutpaintRect(
+          superset.validOrigRectInSend.left * sx,
+          superset.validOrigRectInSend.top * sy,
+          superset.validOrigRectInSend.right * sx,
+          superset.validOrigRectInSend.bottom * sy,
+        );
+
+        const padColor = chooseLeastPresentVividColor(
+          sendRgba,
+          sendSize.width,
+          sendSize.height,
+          scaledValidRectInSend,
+        );
+
+        const composed = composeOutpaintInputCanvas({
+          regionRgba: sendRgba,
+          regionW: sendSize.width,
+          regionH: sendSize.height,
+          validRectInRegion: scaledValidRectInSend,
+          padRgb: padColor.rgb,
+          fillMode: "solid",
+        });
+        const registrationReference = resizeRegistrationFrameToMaxEdge(
+          composed.registrationFrame,
+          regProfile.frameMaxEdge,
+        );
+
+        const promptEdges = collectPaddedEdges(
+          scaledValidRectInSend,
+          sendSize.width,
+          sendSize.height,
+          job.edges,
+        );
+        let effectivePrompt = buildOutpaintPrompt({
+          userPrompt: trimmedPrompt,
+          padColor,
+          fillMode: "solid",
+          edges: promptEdges,
+          isStrip: plan.effectiveMode === "strip",
+          language: promptLanguage,
+        });
+        const referenceImages: string[] = [];
+
+        if (job.includeFullCanvasRef && modelSpec.supportsFullCanvasRef) {
+          const fullMaxEdge = editModel.maxInputImageDimension
+            ? Math.min(FULL_CANVAS_REF_MAX_EDGE, editModel.maxInputImageDimension)
+            : FULL_CANVAS_REF_MAX_EDGE;
+          const fullCanvasRef = await runWithCaptureMutex(() =>
+            captureFullCanvasReference(
+              docRegion,
+              fullDocSize,
+              fullMaxEdge,
+              canvasCtx.documentId,
+              undefined,
+              canvasCtx.isArtboard ? expandedBounds : undefined,
+            ),
+          );
+          checkCancelled();
+          if (fullCanvasRef) {
+            referenceImages.push(fullCanvasRef);
+            effectivePrompt = appendFullCanvasContextPrompt(
+              effectivePrompt,
+              referenceImages.length + 1,
+              {
+                forceEnglish,
+                uiLanguage: promptLanguage,
+              },
+            );
+          }
+        }
+
+        // Lossless 3-channel PNG prevents JPEG ringing/chroma bleed along vivid padding edges.
+        const rgb = rgbaToRgb(composed.rgba, composed.width, composed.height);
+        const pngBytes = encodeCompressedPng(
+          rgb,
+          composed.width,
+          composed.height,
+          3,
+          4,
+        );
+        preparedJobs.push({
+          job,
+          docRegion,
+          docPlacementRegion: toDocRect(superset.sendRect),
+          registrationReference,
+          cloudEditPayload: {
+            inputDataUrl: uint8ArrayToDataUrl(pngBytes, "image/png"),
+            prompt: effectivePrompt,
+            referenceImages,
+            padColor,
+            sendWidth: superset.sendRect.width,
+            sendHeight: superset.sendRect.height,
+            apiRatioLabel: superset.apiRatioLabel,
+          },
+        });
       }
 
       checkCancelled();
       reportProgress(stageStartPct + stageSpanPct * 0.25, "generate");
 
-      // 2b. Run all model generations in this stage concurrently.
-      // When any sibling strip fails, flip `stageAborted` immediately so remaining
-      // strips cancel their in-flight ComfyUI / cloud requests instead of running as zombies.
+      // 2b. Schedule all model generations in this stage through `providerConcurrencyScheduler`
+      // (enforcing per-provider limits: 4 concurrent cloud / 1 serial ComfyUI, zero-cost queue cancel).
       let stageAborted = false;
       const stripIsCancelled = (): boolean => isCancelled() || stageAborted;
       const stagePromises = preparedJobs.map(async (prepared) => {
+        const slotIndex = nextSlotIndex;
+        nextSlotIndex += 1;
         try {
-          if (stripIsCancelled()) throw new Error("Cancelled");
-          const jobRequestId = `${taskId}:${prepared.job.id}`;
+          const url = await providerConcurrencyScheduler.schedule({
+            providerId: providerKey,
+            taskId,
+            slotIndex,
+            isCancelled: stripIsCancelled,
+            onStateChange: (snapshot) => {
+              useTaskLiveStore.getState().setLiveState(taskId, {
+                providerId: snapshot.providerId,
+                activeSlots: snapshot.activeSlots,
+                queuedSlots: snapshot.queuedSlots,
+                ...(snapshot.queuedSlots > 0
+                  ? {
+                      phase: "queued" as const,
+                      queuePosition: snapshot.queuePosition,
+                    }
+                  : !targetModel.isComfyUi
+                    ? { queuePosition: undefined }
+                    : {}),
+              });
+            },
+            run: async () => {
+              if (stripIsCancelled()) throw new Error("Cancelled");
+              const jobRequestId = `${taskId}:${prepared.job.id}`;
 
-          if (targetModel.isNativeOutpaint && prepared.nativePayload) {
-            const { imageDataUrl, sizing, prompt } = prepared.nativePayload;
-            const payload = falImageAppsV2Outpaint.createPayload({
-              image: imageDataUrl,
-              expandLeft: sizing.expandLeft,
-              expandRight: sizing.expandRight,
-              expandTop: sizing.expandTop,
-              expandBottom: sizing.expandBottom,
-              zoomOutPercentage: 0,
-              ...(prompt ? { prompt } : {}),
-            });
-            const urls = await sdkBridge.generate({
-              legacyModelId: FAL_OUTPAINT_MODEL_ID,
-              payload,
-              requestId: jobRequestId,
-              isCancelled: stripIsCancelled,
-            });
-            if (!urls || urls.length === 0) {
-              throw new Error(t("error_no_images"));
-            }
-            return urls[0];
-          }
+              if (targetModel.isNativeOutpaint && prepared.nativePayload) {
+                const { imageDataUrl, sizing, prompt } = prepared.nativePayload;
+                const payload = falImageAppsV2Outpaint.createPayload({
+                  image: imageDataUrl,
+                  expandLeft: sizing.expandLeft,
+                  expandRight: sizing.expandRight,
+                  expandTop: sizing.expandTop,
+                  expandBottom: sizing.expandBottom,
+                  zoomOutPercentage: 0,
+                  ...(prompt ? { prompt } : {}),
+                });
+                const urls = await sdkBridge.generate({
+                  legacyModelId: FAL_OUTPAINT_MODEL_ID,
+                  payload,
+                  requestId: jobRequestId,
+                  isCancelled: stripIsCancelled,
+                });
+                if (!urls || urls.length === 0) {
+                  throw new Error(t("error_no_images"));
+                }
+                return urls[0];
+              }
 
-          if (targetModel.isComfyUi && comfyRuntime && prepared.comfyPayload) {
-            const editModel = targetModel.editModel!;
-            const { sourceMedia, maskMedia, prompt, referenceImages, width, height } =
-              prepared.comfyPayload;
-            const payload = editModel.createPayload({
-              prompt,
-              width,
-              height,
-              selectionImage: null,
-              referenceImages,
-              isEditMode: true,
-              watermark: false,
-              ...collectModelOptions(editModel, controls, true, true),
-            });
-            const executed = await comfyBridge.execute({
-              workflow: comfyRuntime.pkg,
-              payload,
-              requestId: jobRequestId,
-              config: comfyRuntime.connConfig,
-              sourceMedia,
-              maskMedia,
-              modelOverrides: comfyRuntime.modelOverrides,
-              preflight: comfyRuntime.preflight,
-              runPreflight: !comfyRuntime.preflight,
-              capabilities: comfyRuntime.capabilities,
-              isCancelled: stripIsCancelled,
-              onLiveUpdate: (liveState) => {
-                useTaskLiveStore.getState().setLiveState(taskId, liveState);
-              },
-            });
-            if (!executed.resultUrls || executed.resultUrls.length === 0) {
-              throw new Error(t("error_no_images"));
-            }
-            return executed.resultUrls[0];
-          }
+              if (targetModel.isComfyUi && comfyRuntime && prepared.comfyPayload) {
+                const editModel = targetModel.editModel!;
+                const {
+                  sourceMedia,
+                  maskMedia,
+                  prompt,
+                  referenceImages,
+                  width,
+                  height,
+                } = prepared.comfyPayload;
+                const payload = editModel.createPayload({
+                  prompt,
+                  width,
+                  height,
+                  selectionImage: null,
+                  referenceImages,
+                  isEditMode: true,
+                  watermark: false,
+                  ...collectModelOptions(editModel, controls, true, true),
+                });
+                const executed = await comfyBridge.execute({
+                  workflow: comfyRuntime.pkg,
+                  payload,
+                  requestId: jobRequestId,
+                  config: comfyRuntime.connConfig,
+                  sourceMedia,
+                  maskMedia,
+                  modelOverrides: comfyRuntime.modelOverrides,
+                  preflight: comfyRuntime.preflight,
+                  runPreflight: !comfyRuntime.preflight,
+                  capabilities: comfyRuntime.capabilities,
+                  isCancelled: stripIsCancelled,
+                  onLiveUpdate: (liveState) => {
+                    useTaskLiveStore.getState().setLiveState(taskId, liveState);
+                  },
+                });
+                if (!executed.resultUrls || executed.resultUrls.length === 0) {
+                  throw new Error(t("error_no_images"));
+                }
+                return executed.resultUrls[0];
+              }
 
-          if (prepared.cloudEditPayload && targetModel.editModel) {
-            const editModel = targetModel.editModel;
-            const settings = getEffectiveModelSettings(
-              editModel,
-              controls.channel,
-              true,
-              true,
-            );
-            let reqW = Math.max(
-              8,
-              Math.round(prepared.job.region.width / 8) * 8,
-            );
-            let reqH = Math.max(
-              8,
-              Math.round(prepared.job.region.height / 8) * 8,
-            );
-            if (settings.capabilities.auto_size && controls.autoSizeMode) {
-              const autoDims = calculateAutoSizeDimensions(
-                reqW,
-                reqH,
-                controls.autoSizeMode,
-              );
-              reqW = autoDims.width;
-              reqH = autoDims.height;
-            }
-            const adapted = adaptSizeForApi(reqW, reqH);
-            const resolvedAspectRatio = cloudEditRatios
-              ? findClosestRatio(
-                  Math.max(1, prepared.job.region.width),
-                  Math.max(1, prepared.job.region.height),
-                  cloudEditRatios,
-                )?.ratioStr
-              : undefined;
+              if (prepared.cloudEditPayload && targetModel.editModel) {
+                const editModel = targetModel.editModel;
+                const settings = getEffectiveModelSettings(
+                  editModel,
+                  controls.channel,
+                  true,
+                  true,
+                );
+                let reqW = prepared.cloudEditPayload.sendWidth;
+                let reqH = prepared.cloudEditPayload.sendHeight;
+                if (settings.capabilities.auto_size && controls.autoSizeMode) {
+                  const autoDims = calculateAutoSizeDimensions(
+                    reqW,
+                    reqH,
+                    controls.autoSizeMode,
+                  );
+                  reqW = autoDims.width;
+                  reqH = autoDims.height;
+                }
+                const adapted = adaptSizeForApi(reqW, reqH);
+                const resolvedAspectRatio =
+                  prepared.cloudEditPayload.apiRatioLabel ?? undefined;
 
-            const standardOptions: GenerateOptions = {
-              prompt: prepared.cloudEditPayload.prompt,
-              width: adapted.width,
-              height: adapted.height,
-              selectionImage: prepared.cloudEditPayload.inputDataUrl,
-              referenceImages: prepared.cloudEditPayload.referenceImages,
-              isEditMode: true,
-              quantity: 1,
-              quantityPrefix: "",
-              watermark: false,
-            };
-            const payload = editModel.createPayload({
-              ...standardOptions,
-              ...collectModelOptions(editModel, controls, true, true),
-              ...(resolvedAspectRatio ? { resolvedAspectRatio } : {}),
-            });
-            const urls = await sdkBridge.generate({
-              legacyModelId: editModel.id,
-              payload,
-              requestId: jobRequestId,
-              isCancelled: stripIsCancelled,
-            });
-            if (!urls || urls.length === 0) {
-              throw new Error(t("error_no_images"));
-            }
-            return urls[0];
-          }
+                const standardOptions: GenerateOptions = {
+                  prompt: prepared.cloudEditPayload.prompt,
+                  width: adapted.width,
+                  height: adapted.height,
+                  selectionImage: prepared.cloudEditPayload.inputDataUrl,
+                  referenceImages: prepared.cloudEditPayload.referenceImages,
+                  isEditMode: true,
+                  quantity: 1,
+                  quantityPrefix: "",
+                  watermark: false,
+                };
+                const opaqueOptions = forceOpaqueBackgroundOptions(
+                  editModel,
+                  collectModelOptions(editModel, controls, true, true),
+                );
+                const payload = editModel.createPayload({
+                  ...standardOptions,
+                  ...opaqueOptions,
+                  ...(resolvedAspectRatio ? { resolvedAspectRatio } : {}),
+                });
+                const urls = await sdkBridge.generate({
+                  legacyModelId: editModel.id,
+                  payload,
+                  requestId: jobRequestId,
+                  isCancelled: stripIsCancelled,
+                });
+                if (!urls || urls.length === 0) {
+                  throw new Error(t("error_no_images"));
+                }
+                return urls[0];
+              }
 
-          throw new Error("Unsupported outpaint execution branch");
+              throw new Error("Unsupported outpaint execution branch");
+            },
+          });
+          completedJobsCount += 1;
+          useTaskLiveStore.getState().setLiveState(taskId, {
+            completedCount: completedJobsCount,
+          });
+          return url;
         } catch (stripError) {
           stageAborted = true;
+          providerConcurrencyScheduler.cancelTask(taskId);
           throw stripError;
         }
       });
@@ -1511,6 +2019,7 @@ export async function runOutpaintGeneration(
         generatedUrls = await Promise.all(stagePromises);
       } catch (stageError) {
         stageAborted = true;
+        providerConcurrencyScheduler.cancelTask(taskId);
         let settleTimer: ReturnType<typeof setTimeout> | undefined;
         try {
           await Promise.race([
@@ -1538,6 +2047,7 @@ export async function runOutpaintGeneration(
           imageUrl,
           job: prepared.job,
           docRegion: prepared.docRegion,
+          docPlacementRegion: prepared.docPlacementRegion,
           registrationReference: prepared.registrationReference,
           layerName: buildStripLayerName(
             targetModel.name,
@@ -1587,6 +2097,7 @@ export async function runOutpaintGeneration(
       resultUrls: allResultUrls,
     };
   } catch (error) {
+    providerConcurrencyScheduler.cancelTask(taskId);
     if (
       isCancelled() ||
       (error instanceof Error && error.message === "Cancelled") ||
@@ -1605,6 +2116,8 @@ export async function runOutpaintGeneration(
     useTaskStore.getState().failTask(taskId, errorMessage);
     throw error;
   } finally {
+    providerConcurrencyScheduler.cancelTask(taskId);
+    useTaskLiveStore.getState().clearLiveState(taskId);
     releaseTaskCancellationRequest(taskId);
   }
 }

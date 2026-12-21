@@ -1603,28 +1603,12 @@ export function registerImages(
         height: validMaskStats.bboxHeight,
       }
     : undefined;
-  const movingGridBounds: GridBounds | undefined = useFocusedRoi
-    ? (() => {
-        const padX = Math.max(16, Math.round(validMaskStats.bboxWidth * 0.1));
-        const padY = Math.max(16, Math.round(validMaskStats.bboxHeight * 0.1));
-        const minX = Math.max(0, validMaskStats.minX - padX);
-        const minY = Math.max(0, validMaskStats.minY - padY);
-        const maxX = Math.min(moving.width - 1, validMaskStats.maxX + padX);
-        const maxY = Math.min(moving.height - 1, validMaskStats.maxY + padY);
-        return {
-          minX,
-          minY,
-          maxX,
-          maxY,
-          width: Math.max(1, maxX - minX + 1),
-          height: Math.max(1, maxY - minY + 1),
-        };
-      })()
-    : undefined;
+  // Keep reference keypoints focused on the validMask ROI, but search the full
+  // moving frame so outpaint shifts or superset aspect margins never clip true matches.
   const { points: referencePoints, baseSmoothed: referenceBaseSmoothed } =
     detectKeypoints(reference, options, referenceGridBounds);
   const { points: movingPoints, baseSmoothed: movingBaseSmoothed } =
-    detectKeypoints(moving, options, movingGridBounds);
+    detectKeypoints(moving, options);
   const briefMatches = matchKeypoints(
     referencePoints,
     movingPoints,
