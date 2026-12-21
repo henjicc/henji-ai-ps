@@ -1029,6 +1029,7 @@ export function OutpaintToolView({
               value={prompt}
               placeholder={t("outpaint_placeholder_prompt")}
               rows={2}
+              maxLength={selectedModel?.isNativeOutpaint ? 500 : undefined}
               onChange={setPrompt}
               onSubmit={() => {
                 if (canSubmit) void handleRun();

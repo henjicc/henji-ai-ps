@@ -59,7 +59,10 @@ import {
   type OutpaintPresetId,
 } from "../core/outpaint";
 import { getEraseModels } from "../models/erase";
-import { getOutpaintSelectableModels } from "../models/outpaint";
+import {
+  getOutpaintSelectableModels,
+  isNativeOutpaintModelId,
+} from "../models/outpaint";
 import {
   cancelOutpaintCropSession,
   queryOutpaintCanvasContext,
@@ -3679,12 +3682,27 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
       });
 
       const language = useAppStore.getState().language;
+      const nativeSizing =
+        selectable?.isNativeOutpaint || isNativeOutpaintModelId(modelId)
+          ? computeFalNativeOutpaintSizing(origW, origH, expansion)
+          : null;
+      const priceTargetWidth = nativeSizing
+        ? nativeSizing.sentWidth +
+          nativeSizing.expandLeft +
+          nativeSizing.expandRight
+        : plan.targetWidth;
+      const priceTargetHeight = nativeSizing
+        ? nativeSizing.sentHeight +
+          nativeSizing.expandTop +
+          nativeSizing.expandBottom
+        : plan.targetHeight;
+
       const priceEstimate =
         getShowPriceEstimate() && modelId && plan.totalCalls > 0
           ? await estimateOutpaintPrice({
               modelId,
-              targetWidth: plan.targetWidth,
-              targetHeight: plan.targetHeight,
+              targetWidth: priceTargetWidth,
+              targetHeight: priceTargetHeight,
               totalCalls: plan.totalCalls,
               controls: input.controls,
               model: selectable?.editModel,
@@ -3692,8 +3710,8 @@ async function handleRpc(method: string, args: any): Promise<unknown> {
             })
           : null;
 
-      const willScaleForNativeLimit = selectable?.isNativeOutpaint
-        ? computeFalNativeOutpaintSizing(origW, origH, expansion).scaledForLimit
+      const willScaleForNativeLimit = nativeSizing
+        ? nativeSizing.scaledForLimit
         : undefined;
 
       const preview: OutpaintPlanPreview = {

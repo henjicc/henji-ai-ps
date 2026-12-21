@@ -791,12 +791,14 @@ export function PsTextarea({
   onChange,
   onSubmit,
   rows = 3,
+  maxLength,
 }: {
   value: string;
   placeholder?: string;
   onChange: (value: string) => void;
   onSubmit?: () => void;
   rows?: number;
+  maxLength?: number;
 }) {
   const ref = useRef<HTMLTextAreaElement>(null);
 
@@ -816,6 +818,7 @@ export function PsTextarea({
       value={value}
       placeholder={placeholder}
       rows={rows}
+      maxLength={maxLength}
       onChange={(e) => onChange(e.target.value)}
       onKeyDown={(e) => {
         if (onSubmit && (e.ctrlKey || e.metaKey) && e.key === "Enter") {
