@@ -24,7 +24,7 @@ const manifest: UXP_Manifest = {
   host: [
     {
       app: "PS",
-      minVersion: "26.0.0",
+      minVersion: "27.0.0",
       // @ts-ignore - apiVersion is valid for manifest v5 host entries
       apiVersion: 2,
     },

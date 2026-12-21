@@ -114,12 +114,12 @@ func TestInstallFromCcxFlatZipAndRejectWrapperZip(t *testing.T) {
 	}{
 		{
 			name:     "ccx single-object host",
-			manifest: `{"id":"com.henjicc.henji-ai-ps","version":"1.0.1","manifestVersion":5,"host":{"app":"PS","minVersion":"26.0.0","apiVersion":2}}`,
+			manifest: `{"id":"com.henjicc.henji-ai-ps","version":"1.0.1","manifestVersion":5,"host":{"app":"PS","minVersion":"27.0.0","apiVersion":2}}`,
 			version:  "1.0.1",
 		},
 		{
 			name:     "dist array host",
-			manifest: `{"id":"com.henjicc.henji-ai-ps","version":"1.0.2","manifestVersion":5,"host":[{"app":"PS","minVersion":"26.0.0","apiVersion":2}]}`,
+			manifest: `{"id":"com.henjicc.henji-ai-ps","version":"1.0.2","manifestVersion":5,"host":[{"app":"PS","minVersion":"27.0.0","apiVersion":2}]}`,
 			version:  "1.0.2",
 		},
 	}

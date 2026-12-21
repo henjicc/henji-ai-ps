@@ -49,7 +49,7 @@ func TestCustomPSDirsDedupeAndIdempotentAddRemove(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", tmp)
 
 	dirA := filepath.Join(tmp, "Portable", "Adobe Photoshop 2026")
-	dirB := filepath.Join(tmp, "Portable", "Adobe Photoshop 2025")
+	dirB := filepath.Join(tmp, "Portable", "Adobe Photoshop 2027")
 
 	p := Load()
 	if p.AddCustomPSDir("   ") {

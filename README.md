@@ -54,7 +54,7 @@
 
 | 项目 | 最低要求 | 推荐配置 |
 | --- | --- | --- |
-| Adobe Photoshop | `26.0.0`（UXP Manifest v5 / WebView 本地渲染） | 最新稳定版 |
+| Adobe Photoshop | `27.0.0`（Photoshop 2026 及以上，UXP Manifest v5 / WebView 本地渲染） | 最新稳定版 |
 | 操作系统 | Windows 10/11（x64 / ARM64）或 macOS 13+ | Windows 11 / macOS Apple Silicon（M 系列芯片） |
 | 本地 ComfyUI（可选） | ComfyUI V3（`comfy_api.latest`）、Python ≥ 3.10 | 搭配 [ComfyUI-Henjicc](https://github.com/henjicc/ComfyUI-Henjicc) 与桌面模型管家 |
 

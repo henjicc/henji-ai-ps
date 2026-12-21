@@ -189,8 +189,10 @@ func (a *App) attachCoachmark(c *mui.Context, step int, anchor, arrowAnchor mui.
 					OnClick(func() { a.OnboardingStep.Set(0) })
 			})
 
-			// Concise single-sentence guidance copy (≤ 24 chars)
-			mui.Text(coachmarkCopy(step)).Style(
+			// Concise single-sentence guidance copy
+			mui.Text(func() string {
+				return a.coachmarkCopy(step)
+			}).Style(
 				s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(ColCoachText),
 			)
 
@@ -238,9 +240,15 @@ func (a *App) attachCoachmark(c *mui.Context, step int, anchor, arrowAnchor mui.
 	})
 }
 
-func coachmarkCopy(step int) string {
+func (a *App) coachmarkCopy(step int) string {
 	switch step {
 	case 1:
+		if len(a.PsInstances.Get()) == 0 {
+			if unsup := len(a.PsUnsupported.Get()); unsup > 0 {
+				return fmt.Sprintf("仅支持 PS 2026 (27.0)+，已忽略 %d 个旧版，可选择目录", unsup)
+			}
+			return "未检测到 PS 2026 (27.0)+，可选择目录或直接拖入"
+		}
 		return "勾选要安装的 Photoshop，绿色版可直接拖入"
 	case 2:
 		return "点此一键安装；仅用云端 API 装完即可去 PS"
@@ -379,15 +387,27 @@ func (a *App) renderOnboardingDialog(c *mui.Context) {
 
 		// Three-step horizontal icon flow (Scheme A).
 		mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-			renderOnboardFlowTile(svgPSTile, "安装插件", "自动识别 PS", func() {
+			renderOnboardFlowTile(svgPSTile, "安装插件", func() string {
+				if len(a.PsInstances.Get()) > 0 {
+					return "自动识别 PS 2026+"
+				}
+				if unsup := len(a.PsUnsupported.Get()); unsup > 0 {
+					return fmt.Sprintf("已忽略 %d 个旧版", unsup)
+				}
+				return "需 PS 2026 (27.0)+"
+			}, func() {
 				a.startGuidedStep(1)
 			})
 			mui.Text("›").Style(s.FontSize(16), s.TextColor(ColTextSubtle))
-			renderOnboardFlowTile(svgOnboardDualEngine, "云端或本地", "API · ComfyUI", func() {
+			renderOnboardFlowTile(svgOnboardDualEngine, "云端或本地", func() string {
+				return "API · ComfyUI"
+			}, func() {
 				a.startGuidedStep(3)
 			})
 			mui.Text("›").Style(s.FontSize(16), s.TextColor(ColTextSubtle))
-			renderOnboardFlowTile(svgOnboardPortable, tile3Title, tile3Sub, func() {
+			renderOnboardFlowTile(svgOnboardPortable, tile3Title, func() string {
+				return tile3Sub
+			}, func() {
 				if isMac {
 					c.OpenURL(updater.SiteBaseURL + "/#download")
 					return
@@ -423,7 +443,7 @@ func (a *App) renderOnboardingDialog(c *mui.Context) {
 	})
 }
 
-func renderOnboardFlowTile(ic *mui.SVG, title, caption string, onClick func()) {
+func renderOnboardFlowTile(ic *mui.SVG, title string, captionFn func() string, onClick func()) {
 	mui.Column().Style(
 		s.Grow(1), s.Width(0), s.Padding(15, 10), s.Gap(10),
 		s.Align(s.Center), s.Radius(8),
@@ -437,7 +457,7 @@ func renderOnboardFlowTile(ic *mui.SVG, title, caption string, onClick func()) {
 		}
 		mui.Column().Style(s.Align(s.Center), s.Gap(3)).Children(func() {
 			mui.Text(title).Style(StSection)
-			mui.Text(caption).Style(s.FontSize(11), s.TextColor(ColTextMuted))
+			mui.Text(captionFn).Style(s.FontSize(11), s.TextColor(ColTextMuted))
 		})
 	})
 }

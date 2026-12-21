@@ -78,6 +78,7 @@ type App struct {
 
 	// Module A: Photoshop Plugin
 	PsInstances     *mui.Signal[[]psdetect.PSInstance]
+	PsUnsupported   *mui.Signal[[]psdetect.PSInstance]
 	PsPreflight     *mui.Signal[psdetect.PreflightEnv]
 	CleanCcx        *mui.Signal[bool]
 	PsBusy          *mui.Signal[bool]
@@ -205,6 +206,7 @@ func NewApp(devCfg devsource.Config, payload psdeploy.PayloadSource, skipAutoSca
 		ComfyGuideOpen:      mui.NewSignal(false),
 		DropHot:             mui.NewSignal(false),
 		PsInstances:       mui.NewSignalFunc[[]psdetect.PSInstance](nil, nil),
+		PsUnsupported:     mui.NewSignalFunc[[]psdetect.PSInstance](nil, nil),
 		PsPreflight:       mui.NewSignal(psdetect.PreflightEnv{WebView2Available: true}),
 		CleanCcx:          mui.NewSignal(true),
 		PsBusy:               mui.NewSignal(false),
@@ -499,9 +501,11 @@ func (a *App) RefreshPS() {
 	}
 
 	sortPSInstances(merged)
+	supported, unsupported := psdetect.SplitCompatible(merged)
 
 	env := preflightFn()
-	a.PsInstances.Set(merged)
+	a.PsInstances.Set(supported)
+	a.PsUnsupported.Set(unsupported)
 	a.PsPreflight.Set(env)
 }
 
@@ -1182,25 +1186,81 @@ func (a *App) handleDroppedFiles(c *mui.Context, files []string) {
 		}
 		c.Toast("未识别为 ComfyUI 或模型目录")
 	default:
-		added := 0
-		for _, f := range files {
-			inst, err := psdetect.AddFromPath(f)
-			if err != nil {
-				continue
-			}
-			a.upsertPSInstance(inst)
-			added++
-		}
-		if added > 0 {
+		toastMsg, statusMsg, clearStatus := a.applyDroppedPSFiles(files)
+		if clearStatus {
 			a.PsStatusMessage.Set("")
-			c.Toast(fmt.Sprintf("已添加 %d 个 Photoshop", added))
-		} else {
-			if runtime.GOOS == "darwin" {
-				c.Toast("未检测到有效 Photoshop 应用")
-			} else {
-				c.Toast("未检测到有效 Photoshop.exe")
+		} else if statusMsg != "" {
+			a.PsStatusMessage.Set(statusMsg)
+		}
+		if toastMsg != "" && c != nil {
+			c.Toast(toastMsg)
+		}
+	}
+}
+
+func (a *App) applyDroppedPSFiles(files []string) (toastMsg, statusMsg string, clearStatus bool) {
+	var (
+		added               int
+		rejectedUnsupported int
+		rejectedUnknown     int
+		firstAddedName      string
+		firstRejectReason   string
+	)
+	for _, f := range files {
+		inst, err := psdetect.AddFromPath(f)
+		if err != nil {
+			continue
+		}
+		kind, reason := a.tryAddManualPS(inst)
+		switch kind {
+		case manualPSOK:
+			added++
+			if firstAddedName == "" {
+				firstAddedName = inst.Name
+			}
+		case manualPSRejectUnsupported:
+			rejectedUnsupported++
+			if firstRejectReason == "" {
+				firstRejectReason = reason
+			}
+		case manualPSRejectUnknownVersion:
+			rejectedUnknown++
+			if firstRejectReason == "" {
+				firstRejectReason = reason
 			}
 		}
+	}
+
+	buildRejectSummary := func() string {
+		var parts []string
+		if rejectedUnsupported > 0 {
+			parts = append(parts, fmt.Sprintf("%d 个旧版本", rejectedUnsupported))
+		}
+		if rejectedUnknown > 0 {
+			parts = append(parts, fmt.Sprintf("%d 个版本无法识别", rejectedUnknown))
+		}
+		return strings.Join(parts, "、")
+	}
+
+	switch {
+	case added > 0 && rejectedUnsupported == 0 && rejectedUnknown == 0:
+		if added == 1 && firstAddedName != "" {
+			return "已添加 " + firstAddedName, "", true
+		}
+		return fmt.Sprintf("已添加 %d 个 Photoshop", added), "", true
+	case added > 0:
+		msg := fmt.Sprintf("已添加 %d 个兼容版本，已忽略 %s（需 Photoshop 2026 (27.0)+）", added, buildRejectSummary())
+		return msg, msg, false
+	case rejectedUnsupported+rejectedUnknown == 1 && firstRejectReason != "":
+		return firstRejectReason, firstRejectReason, false
+	case rejectedUnsupported+rejectedUnknown > 1:
+		msg := fmt.Sprintf("已忽略 %s，仅支持 Photoshop 2026 (27.0) 及以上", buildRejectSummary())
+		return msg, msg, false
+	default:
+		if runtime.GOOS == "darwin" {
+			return "未检测到有效 Photoshop 应用", "", false
+		}
+		return "未检测到有效 Photoshop.exe", "", false
 	}
 }
 
@@ -1222,6 +1282,9 @@ func renderBrandLockup() {
 }
 
 func (a *App) upsertPSInstance(inst psdetect.PSInstance) {
+	if !inst.Compatible || inst.VersionUnknown() {
+		return
+	}
 	a.rememberCustomPSDir(inst.InstallDir)
 	inst.Selected = psNeedsInstallOrUpdate(inst)
 

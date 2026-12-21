@@ -543,7 +543,7 @@ export function App() {
                   </>
                 )}
                 <span className="meta-dot">·</span>
-                <span>Photoshop ≥ 26.0</span>
+                <span>Photoshop 2026 (27.0)+</span>
                 <span className="meta-dot">·</span>
                 <span>GPL-3.0</span>
               </p>

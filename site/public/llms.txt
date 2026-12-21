@@ -10,7 +10,7 @@
 
 1. **痕迹 AI · Photoshop 版 (`henji-ai-ps`)** — GPL-3.0 开源
    - 仓库：https://github.com/henjicc/henji-ai-ps
-   - 运行宿主：Adobe Photoshop >= 26.0.0（UXP Manifest v5 / WebView 本地渲染），支持 Windows 10/11（x64 / ARM64）与 macOS（Apple Silicon）。
+   - 运行宿主：Adobe Photoshop 2026（>= 27.0.0，UXP Manifest v5 / WebView 本地渲染），支持 Windows 10/11（x64 / ARM64）与 macOS（Apple Silicon）。
    - 核心面板能力（统一三 Tab：创作 / 工具 / 任务）：
      - 统一创作面板（Create）：融合文生图、多图参考与选区局部精修，支持 @ 引用选区/参考图/画板/图层、全图红框参考、原分辨率内存烘焙高速四层自动对齐与三阶色彩矫正、无损 sRGB 色彩标记、透明通道与图层栈/SVG 矢量置入。
      - 专业工具（Tools）：AI 扩图（支持裁剪框外拉与自适应高清分条）、AI 消除画笔、智能超分放大、一键图层拆分。

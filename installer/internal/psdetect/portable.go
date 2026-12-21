@@ -264,14 +264,9 @@ func BuildInstance(exePath, kind string, runningExePaths map[string]bool) (PSIns
 			}
 		}
 		if major == 0 {
-			for _, hint := range []string{appBundle, installDir} {
-				if m := folderYearOrVersionRe.FindStringSubmatch(hint); len(m) >= 2 {
-					if y, ok := parseFolderMajor(m[1]); ok {
-						major = y
-						verStr = fmt.Sprintf("%d.0", major)
-						break
-					}
-				}
+			if y, ok := inferMajorFromPath(appBundle, installDir); ok {
+				major = y
+				verStr = fmt.Sprintf("%d.0", major)
 			}
 		}
 	} else {
@@ -289,24 +284,22 @@ func BuildInstance(exePath, kind string, runningExePaths map[string]bool) (PSIns
 			}
 		} else {
 			// Fallback to directory name heuristic if PE version block is unavailable (e.g. stripped synthetic test).
-			if m := folderYearOrVersionRe.FindStringSubmatch(installDir); len(m) >= 2 {
-				if y, ok := parseFolderMajor(m[1]); ok {
-					major = y
-					verStr = fmt.Sprintf("%d.0", major)
-				}
+			if y, ok := inferMajorFromPath(installDir); ok {
+				major = y
+				verStr = fmt.Sprintf("%d.0", major)
 			}
 		}
 	}
 
 	if displayName == "" || !strings.Contains(strings.ToLower(displayName), "photoshop") {
-		if major >= 26 {
+		if major >= 21 {
 			displayName = fmt.Sprintf("Adobe Photoshop %d", 2000+major-1)
 		} else {
 			displayName = "Adobe Photoshop"
 		}
 	}
 
-	compatible := major >= MinPSMajor
+	compatible := IsCompatibleMajor(major)
 	installedVer := ReadInstalledPluginVersion(pluginsDir)
 	needsAdmin := !CheckWritePermission(pluginsDir)
 	running := runningExePaths[strings.ToLower(filepath.Clean(absExe))]
@@ -329,9 +322,93 @@ func BuildInstance(exePath, kind string, runningExePaths map[string]bool) (PSIns
 	}, nil
 }
 
+// inferMajorFromPath extracts a Photoshop major version from path metadata when
+// binary version blocks (PE / Info.plist) are absent. It prioritizes each path's
+// own basename and PortableApps outer folder before falling back to ancestor
+// segments (innermost first) and the full path, preventing older years in parent
+// backup folders from overriding the actual Photoshop directory name.
+func inferMajorFromPath(paths ...string) (int, bool) {
+	matchHint := func(hint string) (int, bool) {
+		matches := folderYearOrVersionRe.FindAllStringSubmatch(hint, -1)
+		for i := len(matches) - 1; i >= 0; i-- {
+			if len(matches[i]) >= 2 {
+				if y, ok := parseFolderMajor(matches[i][1]); ok {
+					return y, true
+				}
+			}
+		}
+		return 0, false
+	}
+
+	// 1. Prefer the exact folder/bundle basename first.
+	for _, p := range paths {
+		cleaned := filepath.Clean(strings.TrimSpace(p))
+		if cleaned == "" || cleaned == "." {
+			continue
+		}
+		if y, ok := matchHint(filepath.Base(cleaned)); ok {
+			return y, true
+		}
+	}
+
+	// 2. Next check PortableApps outer directory name (parent of "App").
+	for _, p := range paths {
+		if outer := portableAppsOuterName(p); outer != "" {
+			if y, ok := matchHint(outer); ok {
+				return y, true
+			}
+		}
+	}
+
+	// 3. Walk remaining ancestor segments from innermost to outermost.
+	for _, p := range paths {
+		cur := filepath.Clean(strings.TrimSpace(p))
+		if cur == "" || cur == "." {
+			continue
+		}
+		for {
+			parent := filepath.Dir(cur)
+			if parent == cur {
+				break
+			}
+			cur = parent
+			if y, ok := matchHint(filepath.Base(cur)); ok {
+				return y, true
+			}
+		}
+	}
+
+	// 4. Final fallback across the full path (handles adjacent segments like "Photoshop/2026").
+	for _, p := range paths {
+		if y, ok := matchHint(p); ok {
+			return y, true
+		}
+	}
+	return 0, false
+}
+
+func portableAppsOuterName(p string) string {
+	cur := filepath.Clean(strings.TrimSpace(p))
+	for cur != "" && cur != "." {
+		if strings.EqualFold(filepath.Base(cur), "App") {
+			outer := filepath.Dir(cur)
+			if outer != cur {
+				return filepath.Base(outer)
+			}
+			return ""
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			break
+		}
+		cur = parent
+	}
+	return ""
+}
+
 func parseFolderMajor(num string) (int, bool) {
 	if len(num) == 4 && strings.HasPrefix(num, "20") {
-		// Photoshop 2025 = 26.x, Photoshop 2026 = 27.x
+		// Photoshop 2025 = 26.x, Photoshop 2026 = 27.x, Photoshop 2027 = 28.x
 		var yr int
 		if _, err := fmt.Sscanf(num, "%d", &yr); err == nil && yr >= 2020 {
 			return yr - 2000 + 1, true

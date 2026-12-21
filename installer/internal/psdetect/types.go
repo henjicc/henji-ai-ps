@@ -8,10 +8,29 @@ import (
 )
 
 const (
-	MinPSMajor       = 26
+	MinPSMajor       = 27
 	PluginID         = "com.henjicc.henji-ai-ps"
 	PluginFolderName = "henji-ai-ps"
 )
+
+// IsCompatibleMajor reports whether a Photoshop major version meets the minimum supported
+// release (27.0 / Photoshop 2026 and newer, including PS 2027 / 28.x and Beta).
+func IsCompatibleMajor(major int) bool {
+	return major >= MinPSMajor
+}
+
+// SplitCompatible partitions discovered instances into compatible and incompatible slices
+// while preserving relative order.
+func SplitCompatible(list []PSInstance) (supported, unsupported []PSInstance) {
+	for _, inst := range list {
+		if inst.Compatible {
+			supported = append(supported, inst)
+		} else {
+			unsupported = append(unsupported, inst)
+		}
+	}
+	return supported, unsupported
+}
 
 // PSInstance represents one discovered Photoshop installation (genuine, portable, or custom).
 type PSInstance struct {
@@ -29,6 +48,12 @@ type PSInstance struct {
 	NeedsAdmin       bool   `json:"needsAdmin"`
 	InstalledVersion string `json:"installedVersion"`
 	Selected         bool   `json:"selected"`
+}
+
+// VersionUnknown reports whether the Photoshop major version could not be determined
+// (e.g. a stripped portable executable without PE/Info.plist metadata or versioned folder name).
+func (inst PSInstance) VersionUnknown() bool {
+	return inst.Major <= 0
 }
 
 // PreflightEnv summarizes host-level prerequisites for the Photoshop UXP plugin.

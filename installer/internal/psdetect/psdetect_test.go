@@ -154,3 +154,94 @@ func TestResolveMacPhotoshopAppBundle(t *testing.T) {
 		}
 	}
 }
+
+func TestVersionCompatibilitySplitAndFolderBasenamePrecedence(t *testing.T) {
+	// 1. Version threshold: 25.x / 26.x unsupported; 27.0 / 28.0 / Beta 27.x supported.
+	for _, tc := range []struct {
+		major int
+		want  bool
+	}{
+		{0, false},
+		{25, false},
+		{26, false},
+		{27, true},
+		{28, true},
+	} {
+		if got := IsCompatibleMajor(tc.major); got != tc.want {
+			t.Fatalf("IsCompatibleMajor(%d) = %v, want %v", tc.major, got, tc.want)
+		}
+	}
+
+	unknownInst := PSInstance{ID: "unknown", Major: 0, Compatible: false}
+	oldInst := PSInstance{ID: "ps-2025", Name: "Adobe Photoshop 2025", Version: "26.5.0", Major: 26, Compatible: false}
+	betaInst := PSInstance{ID: "ps-beta", Name: "Adobe Photoshop (Beta)", Version: "27.4.0", Major: 27, Compatible: true}
+	nextInst := PSInstance{ID: "ps-2027", Name: "Adobe Photoshop 2027", Version: "28.0.0", Major: 28, Compatible: true}
+
+	if !unknownInst.VersionUnknown() || oldInst.VersionUnknown() || betaInst.VersionUnknown() {
+		t.Fatalf("unexpected VersionUnknown results: unknown=%v old=%v beta=%v",
+			unknownInst.VersionUnknown(), oldInst.VersionUnknown(), betaInst.VersionUnknown())
+	}
+
+	sup, unsup := SplitCompatible([]PSInstance{oldInst, betaInst, unknownInst, nextInst})
+	if len(sup) != 2 || sup[0].ID != "ps-beta" || sup[1].ID != "ps-2027" {
+		t.Fatalf("unexpected supported slice: %+v", sup)
+	}
+	if len(unsup) != 2 || unsup[0].ID != "ps-2025" || unsup[1].ID != "unknown" {
+		t.Fatalf("unexpected unsupported slice: %+v", unsup)
+	}
+
+	// 2. Basename & PortableApps outer folder take precedence over older year in ancestor directory.
+	tmp := t.TempDir()
+	ancestor := filepath.Join(tmp, "Backup Adobe Photoshop 2024")
+
+	// Direct folder whose parent mentions 2024 but basename is Photoshop 2026.
+	dir2026 := filepath.Join(ancestor, "Adobe Photoshop 2026")
+	if err := os.MkdirAll(dir2026, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	exe2026 := filepath.Join(dir2026, "Photoshop.exe")
+	if err := os.WriteFile(exe2026, []byte("fake-ps"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	inst2026, err := BuildInstance(exe2026, "绿色 / 自定义版", map[string]bool{})
+	if err != nil {
+		t.Fatalf("BuildInstance(2026) failed: %v", err)
+	}
+	if !inst2026.Compatible || inst2026.Major != 27 {
+		t.Fatalf("expected basename 2026 (major 27) to beat ancestor 2024, got major=%d compat=%v", inst2026.Major, inst2026.Compatible)
+	}
+
+	// PortableApps nested layout where inner folder is generic "Photoshop" and outer folder is 2027.
+	portableInner := filepath.Join(ancestor, "AdobePhotoshop2027Portable", "App", "Program Files", "Adobe", "Photoshop")
+	if err := os.MkdirAll(portableInner, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	exePortable := filepath.Join(portableInner, "Photoshop.exe")
+	if err := os.WriteFile(exePortable, []byte("fake-ps"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	instPortable, err := BuildInstance(exePortable, "便携版 (PortableApps)", map[string]bool{})
+	if err != nil {
+		t.Fatalf("BuildInstance(portable 2027) failed: %v", err)
+	}
+	if !instPortable.Compatible || instPortable.Major != 28 {
+		t.Fatalf("expected PortableApps outer 2027 (major 28) to beat ancestor 2024, got major=%d compat=%v", instPortable.Major, instPortable.Compatible)
+	}
+
+	// Stripped portable directory with no version anywhere -> VersionUnknown() == true & incompatible.
+	unknownDir := filepath.Join(tmp, "GreenTool")
+	if err := os.MkdirAll(unknownDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	exeUnknown := filepath.Join(unknownDir, "Photoshop.exe")
+	if err := os.WriteFile(exeUnknown, []byte("fake-ps"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	instUnknown, err := BuildInstance(exeUnknown, "绿色 / 自定义版", map[string]bool{})
+	if err != nil {
+		t.Fatalf("BuildInstance(unknown) failed: %v", err)
+	}
+	if !instUnknown.VersionUnknown() || instUnknown.Compatible {
+		t.Fatalf("expected unknown version to be incompatible, got major=%d compat=%v", instUnknown.Major, instUnknown.Compatible)
+	}
+}

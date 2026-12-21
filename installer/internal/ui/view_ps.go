@@ -100,6 +100,7 @@ func (a *App) renderPSModule(c *mui.Context) {
 				Tooltip("重新扫描本机 Photoshop 与运行状态").
 				Disabled(a.PsBusy).
 				OnClick(func() {
+					a.PsStatusMessage.Set("")
 					a.RefreshPS()
 					c.Toast("已重新扫描")
 				})
@@ -145,6 +146,7 @@ func (a *App) renderPSModule(c *mui.Context) {
 			mui.Dynamic(func() {
 				list := a.PsInstances.Get()
 				if len(list) == 0 {
+					unsupported := a.PsUnsupported.Get()
 					emptyZone := mui.Column().
 						Style(s.Dynamic(func() s.Attr {
 							base := StDropZone
@@ -157,15 +159,23 @@ func (a *App) renderPSModule(c *mui.Context) {
 							return s.Of(base, s.Padding(44, 24), s.Align(s.Center), s.Gap(10))
 						})).
 						Children(func() {
-							mui.Text("未检测到 Photoshop").Style(StTitle)
-							if runtime.GOOS == "darwin" {
-								mui.Text("拖入 Adobe Photoshop 安装目录或 .app 应用").Style(StMuted)
+							if len(unsupported) > 0 {
+								mui.Text("未检测到兼容的 Photoshop").Style(StTitle)
+								mui.Text(fmt.Sprintf("仅支持 Photoshop 2026 (27.0) 及以上，已忽略 %d 个旧版本", len(unsupported))).Style(StMuted)
 							} else {
-								mui.Text("拖入安装目录、便携版或桌面快捷方式 (.lnk)").Style(StMuted)
+								mui.Text("未检测到 Photoshop").Style(StTitle)
+								if runtime.GOOS == "darwin" {
+									mui.Text("支持 Photoshop 2026 (27.0)+ · 拖入安装目录或 .app 应用").Style(StMuted)
+								} else {
+									mui.Text("支持 Photoshop 2026 (27.0)+ · 拖入安装目录、便携版或快捷方式 (.lnk)").Style(StMuted)
+								}
 							}
 							mui.Row().Style(s.Gap(8), s.Padding(6, 0, 0, 0)).Children(func() {
 								mui.PrimaryButton("选择目录").Style(StBtnPrimary).OnClick(func() { a.browseForPSDir(c) })
-								mui.Button("重新扫描").Style(StBtnPillSecondary).OnClick(func() { a.RefreshPS() })
+								mui.Button("重新扫描").Style(StBtnPillSecondary).OnClick(func() {
+									a.PsStatusMessage.Set("")
+									a.RefreshPS()
+								})
 							})
 						})
 					a.attachCoachmark(c, 1, emptyZone, emptyZone, mui.Placement{
@@ -175,12 +185,6 @@ func (a *App) renderPSModule(c *mui.Context) {
 				}
 
 				targetIdx := 0
-				for idx := range list {
-					if list[idx].Compatible {
-						targetIdx = idx
-						break
-					}
-				}
 
 				var targetCard, targetCheck mui.Element
 				mui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
@@ -225,6 +229,7 @@ func (a *App) renderPSModule(c *mui.Context) {
 				return
 			}
 			sum := a.selectedPSStats()
+			unsupportedCount := len(a.PsUnsupported.Get())
 			switch {
 			case sum.SelectedActionCount() > 0:
 				n := sum.SelectedActionCount()
@@ -240,10 +245,12 @@ func (a *App) renderPSModule(c *mui.Context) {
 				})
 			case sum.PendingCount > 0:
 				mui.Text("勾选需要安装或更新的版本").Style(StMeta)
+			case sum.TotalCount == 0 && unsupportedCount > 0:
+				mui.Text("仅支持 Photoshop 2026 (27.0) 及以上").Style(StMeta)
 			case sum.TotalCount == 0:
-				mui.Text("添加或拖入 Photoshop 26.0+ 目录").Style(StMeta)
+				mui.Text("添加或拖入 Photoshop 2026 (27.0)+ 目录").Style(StMeta)
 			default:
-				mui.Text("暂无兼容版本（需 Photoshop 26.0+）").Style(StMeta)
+				mui.Text("仅支持 Photoshop 2026 (27.0) 及以上").Style(StMeta)
 			}
 		})
 
@@ -285,9 +292,7 @@ func (a *App) renderPSCard(c *mui.Context, inst psdetect.PSInstance, isCoachTarg
 	isSelected := inst.Selected && needsAction
 
 	cardStyle := StCard
-	if !inst.Compatible {
-		cardStyle = StCardDisabled
-	} else if isSelected {
+	if isSelected {
 		cardStyle = StCardSelected
 	}
 
@@ -342,9 +347,7 @@ func (a *App) renderPSCard(c *mui.Context, inst psdetect.PSInstance, isCoachTarg
 						}
 						mui.Text(kindLabel).Style(StTagMuted)
 					}
-					if !inst.Compatible {
-						renderStatusInline(ColDanger, "需 ≥ 26.0")
-					} else if outdated {
+					if outdated {
 						renderStatusInline(ColBrand, fmt.Sprintf("已装 v%s · 可更新至 v%s", inst.InstalledVersion, AppVersion))
 						if inst.Running {
 							renderStatusInline(ColWarning, "运行中")
@@ -362,31 +365,25 @@ func (a *App) renderPSCard(c *mui.Context, inst psdetect.PSInstance, isCoachTarg
 			})
 		})
 
-		if inst.Compatible || installed {
-			mui.Row().Style(s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
-				switch {
-				case !inst.Compatible && installed:
-					mui.Button("卸载").Style(StBtnCardDangerSecondary).
-						Disabled(a.PsBusy).
-						OnClick(func() { a.openUninstallConfirm(inst) })
-				case outdated:
-					mui.PrimaryButton("更新").Style(StBtnCardPrimary).
-						Disabled(a.PsBusy).
-						OnClick(func() { a.runPSDeploy(c, []psdetect.PSInstance{inst}, psDeployUpdate) })
-					mui.Button("卸载").Style(StBtnCardDangerSecondary).
-						Disabled(a.PsBusy).
-						OnClick(func() { a.openUninstallConfirm(inst) })
-				case installed:
-					mui.Button("卸载").Style(StBtnCardDangerSecondary).
-						Disabled(a.PsBusy).
-						OnClick(func() { a.openUninstallConfirm(inst) })
-				default:
-					mui.Button("安装").Style(StBtnCardSecondary).
-						Disabled(a.PsBusy).
-						OnClick(func() { a.runPSDeploy(c, []psdetect.PSInstance{inst}, psDeployInstall) })
-				}
-			})
-		}
+		mui.Row().Style(s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
+			switch {
+			case outdated:
+				mui.PrimaryButton("更新").Style(StBtnCardPrimary).
+					Disabled(a.PsBusy).
+					OnClick(func() { a.runPSDeploy(c, []psdetect.PSInstance{inst}, psDeployUpdate) })
+				mui.Button("卸载").Style(StBtnCardDangerSecondary).
+					Disabled(a.PsBusy).
+					OnClick(func() { a.openUninstallConfirm(inst) })
+			case installed:
+				mui.Button("卸载").Style(StBtnCardDangerSecondary).
+					Disabled(a.PsBusy).
+					OnClick(func() { a.openUninstallConfirm(inst) })
+			default:
+				mui.Button("安装").Style(StBtnCardSecondary).
+					Disabled(a.PsBusy).
+					OnClick(func() { a.runPSDeploy(c, []psdetect.PSInstance{inst}, psDeployInstall) })
+			}
+		})
 	})
 	return cardEl, checkEl
 }
@@ -399,14 +396,6 @@ func (a *App) buildPSCardContextMenu(c *mui.Context, m *mui.Menu, inst psdetect.
 	outdated := isPSPluginOutdated(inst)
 
 	switch {
-	case !inst.Compatible:
-		m.Item("打开安装目录").OnClick(func() { a.openPSFolder(c, inst.InstallDir) })
-		if installed {
-			m.Separator()
-			m.Item("卸载插件").Danger().Disabled(busy).OnClick(func() {
-				a.openUninstallConfirm(inst)
-			})
-		}
 	case outdated:
 		m.Item("更新插件").Disabled(busy).OnClick(func() {
 			a.runPSDeploy(c, []psdetect.PSInstance{inst}, psDeployUpdate)
@@ -521,6 +510,41 @@ func (a *App) openPSFolder(c *mui.Context, dir string) {
 	}
 }
 
+type manualPSRejectKind int
+
+const (
+	manualPSOK manualPSRejectKind = iota
+	manualPSRejectUnsupported
+	manualPSRejectUnknownVersion
+)
+
+// validateManualPS verifies that a manually browsed or dropped Photoshop installation
+// satisfies the Photoshop 2026 (27.0)+ requirement before entering UI state or prefs.
+func validateManualPS(inst psdetect.PSInstance) (manualPSRejectKind, string) {
+	if inst.VersionUnknown() {
+		return manualPSRejectUnknownVersion, "无法识别该目录的 Photoshop 版本，请确认其为 Photoshop 2026 (27.0) 及以上"
+	}
+	if !inst.Compatible {
+		name := strings.TrimSpace(inst.Name)
+		if name == "" {
+			name = "该 Photoshop"
+		}
+		if ver := strings.TrimSpace(inst.Version); ver != "" {
+			return manualPSRejectUnsupported, fmt.Sprintf("不支持 %s（%s），需 Photoshop 2026 (27.0) 及以上", name, ver)
+		}
+		return manualPSRejectUnsupported, fmt.Sprintf("不支持 %s，需 Photoshop 2026 (27.0) 及以上", name)
+	}
+	return manualPSOK, ""
+}
+
+func (a *App) tryAddManualPS(inst psdetect.PSInstance) (manualPSRejectKind, string) {
+	if kind, reason := validateManualPS(inst); kind != manualPSOK {
+		return kind, reason
+	}
+	a.upsertPSInstance(inst)
+	return manualPSOK, ""
+}
+
 func (a *App) browseForPSDir(c *mui.Context) {
 	go func() {
 		opts := mygo.OpenDialogOptions{
@@ -548,7 +572,11 @@ func (a *App) browseForPSDir(c *mui.Context) {
 				}
 				return
 			}
-			a.upsertPSInstance(inst)
+			if kind, reason := a.tryAddManualPS(inst); kind != manualPSOK {
+				a.PsStatusMessage.Set(reason)
+				c.Toast(reason)
+				return
+			}
 			a.PsStatusMessage.Set("")
 			c.Toast("已添加 " + inst.Name)
 		})

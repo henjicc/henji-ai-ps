@@ -39,7 +39,11 @@ func (a *App) runCopyDiagnostics(c *mui.Context) {
 		return
 	}
 
-	psInsts := append([]psdetect.PSInstance(nil), a.PsInstances.Peek()...)
+	psCompat := a.PsInstances.Peek()
+	psUnsup := a.PsUnsupported.Peek()
+	psInsts := make([]psdetect.PSInstance, 0, len(psCompat)+len(psUnsup))
+	psInsts = append(psInsts, psCompat...)
+	psInsts = append(psInsts, psUnsup...)
 	psPre := a.PsPreflight.Peek()
 	var comfyCopy *comfydetect.ComfyInstance
 	if cur := a.ComfyInstance.Peek(); cur != nil {

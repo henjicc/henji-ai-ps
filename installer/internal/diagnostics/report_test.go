@@ -116,7 +116,7 @@ func TestBuildReportRedactionAndFormatting(t *testing.T) {
 			{
 				ID:               `C:\Program Files\Adobe\Adobe Photoshop 2026\Photoshop.exe`,
 				Name:             "Adobe Photoshop 2026 (alice)",
-				Version:          "26.3.0.123",
+				Version:          "27.3.0.123",
 				Compatible:       true,
 				ExePath:          `C:\Program Files\Adobe\Adobe Photoshop 2026\Photoshop.exe`,
 				InstallDir:       `C:\Program Files\Adobe\Adobe Photoshop 2026`,
@@ -187,7 +187,7 @@ func TestBuildReportRedactionAndFormatting(t *testing.T) {
 		"uma=true",
 		"## 3. Photoshop",
 		"version=134.0.3124.93",
-		"version=26.3.0.123",
+		"version=27.3.0.123",
 		"installedVersion=9.8.6",
 		"## 4. ComfyUI",
 		"- detected: true",

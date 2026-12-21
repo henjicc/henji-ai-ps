@@ -18,7 +18,7 @@ vi.mock("../globals", () => ({
   os: { platform: () => "win32", arch: () => "x64" },
   photoshop: {},
   uxp: {
-    host: { version: "26.0.0" },
+    host: { version: "27.0.0" },
     versions: { uxp: "8.0.0" },
     shell: { openExternal: vi.fn() },
     storage: {

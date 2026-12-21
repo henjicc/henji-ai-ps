@@ -171,11 +171,6 @@ var (
 		s.Background(ColCardSelected),
 		s.BorderColor(ColCardSelBorder),
 	)
-	StCardDisabled = s.Of(
-		StCard,
-		s.Background(ColHeaderFooter),
-		s.Opacity(0.55),
-	)
 	StSubCard = s.Of(
 		s.Width(s.Fill),
 		s.Padding(9, 12),

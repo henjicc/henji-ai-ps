@@ -221,9 +221,9 @@ export const COMFY_NODES: readonly ComfyNodeItem[] = [
 export const FAQ_ITEMS: readonly FaqItem[] = [
   {
     qZh: "支持哪些版本的 Photoshop 和系统？",
-    aZh: "要求 Adobe Photoshop 26.0.0 及以上（UXP 5）。Windows 10/11（x64 / ARM64）推荐使用通用离线安装包（自动适配本机架构并原生安装），macOS Apple Silicon（M 系列芯片）推荐使用 .dmg 桌面安装与模型管家，均支持原地自动更新与 ComfyUI 一键接入；也可下载通用 .ccx 通过 Creative Cloud 安装。",
+    aZh: "要求 Adobe Photoshop 2026 (27.0.0) 及以上（UXP 5）。Windows 10/11（x64 / ARM64）推荐使用通用离线安装包（自动适配本机架构并原生安装），macOS Apple Silicon（M 系列芯片）推荐使用 .dmg 桌面安装与模型管家，均支持原地自动更新与 ComfyUI 一键接入；也可下载通用 .ccx 通过 Creative Cloud 安装。",
     qEn: "Which Photoshop versions and operating systems are supported?",
-    aEn: "Requires Adobe Photoshop 26.0.0+ (UXP 5). Windows 10/11 (x64 & ARM64) users can use the universal offline installer, and macOS Apple Silicon (M-series) users can install via the .dmg desktop installer & model manager—both support in-place auto-updates and one-click ComfyUI setup. A universal .ccx package is also available.",
+    aEn: "Requires Adobe Photoshop 2026 (27.0.0+) (UXP 5). Windows 10/11 (x64 & ARM64) users can use the universal offline installer, and macOS Apple Silicon (M-series) users can install via the .dmg desktop installer & model manager—both support in-place auto-updates and one-click ComfyUI setup. A universal .ccx package is also available.",
   },
   {
     qZh: "没有独立显卡、不装 ComfyUI 也能用吗？",

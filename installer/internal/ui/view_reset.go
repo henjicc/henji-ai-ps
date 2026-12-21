@@ -89,6 +89,7 @@ func (a *App) resetManagerMemoryState() {
 	// Clear previous instances before RefreshPS so manually added custom directories
 	// are not resurrected via collectCustomPSDirs(prevList).
 	a.PsInstances.Set(nil)
+	a.PsUnsupported.Set(nil)
 	a.PsStatusMessage.Set("")
 	a.PsInstallDone.Set(false)
 	a.PsRestartNotice.Set("")
