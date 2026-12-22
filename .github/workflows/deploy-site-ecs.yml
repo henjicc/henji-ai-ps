@@ -14,6 +14,8 @@ on:
       - "pnpm-lock.yaml"
       - "installer/assets/brand-mark.svg"
       - "installer/assets/brand-tile.svg"
+      - "installer/assets/workflows-manifest.json"
+      - "installer/assets/templates/**"
       - ".github/workflows/deploy-site-ecs.yml"
   workflow_dispatch:
 
