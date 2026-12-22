@@ -90,11 +90,12 @@ jobs:
           printf '%s\n' "$ECS_SSH_KEY" | tr -d '\r' > "$ssh_dir/deploy_key"
           printf '%s\n' "$ECS_SSH_KNOWN_HOSTS" | tr -d '\r' > "$ssh_dir/known_hosts"
 
-          # 排除动态签名更新清单，防止官网构建同步误删发版流水线写入的 update.json / latest.js / comfyui-update.json
+          # 排除动态签名更新清单与节点直链压缩包，防止官网构建同步误删发版流水线写入的文件
           rsync -rlpzc --omit-dir-times --delay-updates --delete-delay --chmod=D755,F644 \
             --exclude='update.json' \
             --exclude='latest.js' \
             --exclude='comfyui-update.json' \
             --exclude='comfyui-latest.js' \
+            --exclude='ComfyUI-Henjicc.zip' \
             -e "ssh -i $ssh_dir/deploy_key -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$ssh_dir/known_hosts -o ConnectTimeout=20 -o ServerAliveInterval=15" \
             site/dist/ "${ECS_USER}@${ECS_HOST}:${remote_dir}"
