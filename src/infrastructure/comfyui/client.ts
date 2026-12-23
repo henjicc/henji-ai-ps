@@ -1,5 +1,6 @@
 import {
   HENJI_BRIDGE_HEADERS,
+  HENJI_BRIDGE_SCHEMA_VERSION,
   type ComfyApiPrompt,
   type ComfyCapabilities,
   type ComfyExecutionStage,
@@ -13,6 +14,7 @@ import {
   type HenjiWorkflowPackage,
 } from "../../core/types/comfyui";
 import type { CancelCheck } from "../../core/types";
+import { t } from "../../i18n";
 import { sanitizeLogValue } from "../ai-sdk/logger";
 import {
   installUxpMultipartCompatibility,
@@ -42,6 +44,7 @@ export type ComfyClientErrorCode =
   | "preflight_failed"
   | "http_error"
   | "protocol_error"
+  | "protocol_mismatch"
   | "execution_error";
 
 export class ComfyClientError extends Error {
@@ -224,6 +227,10 @@ const DEFAULT_PROBE_TIMEOUT_MS = 5_000;
 const DEFAULT_CANCEL_TIMEOUT_MS = 5_000;
 const DEFAULT_SUBMIT_PROMPT_TIMEOUT_MS = 15_000;
 const DEFAULT_REQUEST_TIMEOUT_MS = 60_000;
+/** Covers headers plus the whole image body, so slow remote links need more headroom. */
+const DEFAULT_DOWNLOAD_TIMEOUT_MS = 5 * 60 * 1_000;
+const ERROR_BODY_TIMEOUT_MS = 5_000;
+const MAX_ERROR_DETAIL_LENGTH = 300;
 const DEFAULT_WATCH_TIMEOUT_MS = 15 * 60 * 1_000;
 const DEFAULT_POLL_INTERVAL_MS = 1_500;
 const DEFAULT_PREVIEW_THROTTLE_MS = 250;
@@ -515,6 +522,50 @@ function extractHistoryError(entry: ComfyHistoryEntry): string {
   return "ComfyUI workflow execution failed";
 }
 
+/** Response whose body reads stay bound to the request deadline and cancellation. */
+interface ComfyResponse {
+  readonly ok: boolean;
+  readonly status: number;
+  readonly headers: Headers;
+  text(maxMs?: number): Promise<string>;
+  arrayBuffer(): Promise<ArrayBuffer>;
+}
+
+/** Extracts the human-readable reason from a Bridge / ComfyUI error body. */
+function parseErrorDetail(body: string): string {
+  const trimmed = body.trim();
+  if (!trimmed) return "";
+  let detail = trimmed;
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    if (!isPlainObject(parsed)) return "";
+    const nested = isPlainObject(parsed.error) ? parsed.error.message : undefined;
+    const found = [parsed.error, nested, parsed.message, parsed.detail].find(
+      (value): value is string => typeof value === "string",
+    );
+    detail = found ?? "";
+  } catch {
+    // Reverse proxies answer with whole HTML pages that are useless to the user.
+    if (trimmed.startsWith("<")) return "";
+  }
+  const singleLine = detail.replace(/\s+/g, " ").trim();
+  return singleLine.length > MAX_ERROR_DETAIL_LENGTH
+    ? `${singleLine.slice(0, MAX_ERROR_DETAIL_LENGTH)}…`
+    : singleLine;
+}
+
+function assertSupportedProtocol(caps: ComfyCapabilities): void {
+  if (caps.protocolVersion === HENJI_BRIDGE_SCHEMA_VERSION) return;
+  throw new ComfyClientError(
+    "protocol_mismatch",
+    t(
+      caps.protocolVersion > HENJI_BRIDGE_SCHEMA_VERSION
+        ? "comfy_error_plugin_outdated"
+        : "comfy_error_node_outdated",
+    ),
+  );
+}
+
 function isHistoryComplete(entry: ComfyHistoryEntry): boolean {
   if (entry.status?.status_str === "error") return true;
   if (entry.status?.completed === true) return true;
@@ -714,34 +765,70 @@ export class ComfyUiClient {
     path: string,
     init: RequestInit = {},
     options: ComfyRequestOptions = {},
-  ): Promise<Response> {
+  ): Promise<ComfyResponse> {
     const baseUrl = normalizeComfyBaseUrl(config.baseUrl);
-    if (options.isCancelled?.()) {
-      throw new ComfyClientError("cancelled", "ComfyUI request cancelled");
-    }
-
     const url = `${baseUrl}${path.startsWith("/") ? path : `/${path}`}`;
     const timeoutMs = options.timeoutMs ?? this.defaultTimeoutMs;
+    const deadline = timeoutMs > 0 ? Date.now() + timeoutMs : undefined;
     const controller = new AbortController();
-    let timedOut = false;
-    let cancelled = false;
 
-    const timeoutHandle =
-      timeoutMs > 0
-        ? setTimeout(() => {
-            timedOut = true;
-            controller.abort();
-          }, timeoutMs)
-        : undefined;
-
-    const cancelHandle = options.isCancelled
-      ? setInterval(() => {
-          if (options.isCancelled?.()) {
-            cancelled = true;
-            controller.abort();
-          }
-        }, CANCEL_CHECK_INTERVAL_MS)
-      : undefined;
+    // Racing (not just aborting) also settles on UXP hosts that ignore the abort
+    // signal, and must cover body reads: a stalled body would otherwise hang forever.
+    const guard = async <T>(
+      operation: () => Promise<T>,
+      maxMs?: number,
+    ): Promise<T> => {
+      if (options.isCancelled?.()) {
+        controller.abort();
+        throw new ComfyClientError("cancelled", "ComfyUI request cancelled");
+      }
+      const limits = [
+        ...(deadline !== undefined ? [Math.max(0, deadline - Date.now())] : []),
+        ...(maxMs !== undefined ? [maxMs] : []),
+      ];
+      let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+      let cancelHandle: ReturnType<typeof setInterval> | undefined;
+      const interrupted = new Promise<never>((_resolve, reject) => {
+        const interrupt = (error: ComfyClientError) => {
+          reject(error);
+          controller.abort();
+        };
+        if (limits.length > 0) {
+          timeoutHandle = setTimeout(
+            () =>
+              interrupt(
+                new ComfyClientError(
+                  "timeout",
+                  `ComfyUI request timed out after ${timeoutMs}ms`,
+                ),
+              ),
+            Math.min(...limits),
+          );
+        }
+        if (options.isCancelled) {
+          cancelHandle = setInterval(() => {
+            if (options.isCancelled?.()) {
+              interrupt(
+                new ComfyClientError("cancelled", "ComfyUI request cancelled"),
+              );
+            }
+          }, CANCEL_CHECK_INTERVAL_MS);
+        }
+      });
+      try {
+        return await Promise.race([operation(), interrupted]);
+      } catch (error) {
+        if (options.isCancelled?.()) {
+          throw new ComfyClientError("cancelled", "ComfyUI request cancelled", {
+            cause: error,
+          });
+        }
+        throw classifyNetworkError(error, baseUrl);
+      } finally {
+        if (timeoutHandle) clearTimeout(timeoutHandle);
+        if (cancelHandle) clearInterval(cancelHandle);
+      }
+    };
 
     const mergedHeaders = new Headers(init.headers);
     const trimmedToken = config.token?.trim();
@@ -749,44 +836,54 @@ export class ComfyUiClient {
       mergedHeaders.set("Authorization", `Bearer ${trimmedToken}`);
     }
 
-    try {
-      const response = await this.fetchImpl(url, {
+    const raw = await guard(() =>
+      this.fetchImpl(url, {
         ...init,
         headers: mergedHeaders,
         signal: controller.signal,
-      });
+      }),
+    );
+    const response: ComfyResponse = {
+      ok: raw.ok,
+      status: raw.status,
+      headers: raw.headers,
+      text: (maxMs) => guard(() => raw.text(), maxMs),
+      arrayBuffer: () => guard(() => raw.arrayBuffer()),
+    };
 
-      if (response.status === 401 || response.status === 403) {
-        throw new ComfyClientError(
-          "unauthorized",
-          `ComfyUI authentication failed (HTTP ${response.status})`,
-          { status: response.status },
-        );
-      }
-
-      return response;
-    } catch (error) {
-      if (cancelled || options.isCancelled?.()) {
-        throw new ComfyClientError("cancelled", "ComfyUI request cancelled", {
-          cause: error,
-        });
-      }
-      if (timedOut) {
-        throw new ComfyClientError(
-          "timeout",
-          `ComfyUI request timed out after ${timeoutMs}ms`,
-          { cause: error },
-        );
-      }
-      throw classifyNetworkError(error, baseUrl);
-    } finally {
-      if (timeoutHandle) clearTimeout(timeoutHandle);
-      if (cancelHandle) clearInterval(cancelHandle);
+    if (response.status === 401 || response.status === 403) {
+      throw await this.httpError(
+        response,
+        "ComfyUI authentication failed",
+        "unauthorized",
+      );
     }
+    return response;
+  }
+
+  private async httpError(
+    response: ComfyResponse,
+    summary: string,
+    code: ComfyClientErrorCode = "http_error",
+  ): Promise<ComfyClientError> {
+    let detail = "";
+    try {
+      detail = parseErrorDetail(await response.text(ERROR_BODY_TIMEOUT_MS));
+    } catch (error) {
+      if (error instanceof ComfyClientError && error.code === "cancelled") {
+        return error;
+      }
+      // The status code alone is still reportable when the body is unreadable.
+    }
+    return new ComfyClientError(
+      code,
+      `${summary} (HTTP ${response.status})${detail ? `: ${detail}` : ""}`,
+      { status: response.status },
+    );
   }
 
   private async parseJsonResponse<T>(
-    response: Response,
+    response: ComfyResponse,
     context: string,
   ): Promise<T> {
     const text = await response.text();
@@ -820,14 +917,12 @@ export class ComfyUiClient {
         "/henjicc/ps/capabilities",
       );
       if (isPlainObject(data)) {
-        return normalizeCapabilitiesPayload(data);
+        const caps = normalizeCapabilitiesPayload(data);
+        assertSupportedProtocol(caps);
+        return caps;
       }
     } else if (bridgeResp.status !== 404 && bridgeResp.status !== 405) {
-      throw new ComfyClientError(
-        "http_error",
-        `ComfyUI capabilities check failed (HTTP ${bridgeResp.status})`,
-        { status: bridgeResp.status },
-      );
+      throw await this.httpError(bridgeResp, "ComfyUI capabilities check failed");
     }
 
     // Fallback: vanilla ComfyUI server probe
@@ -839,11 +934,7 @@ export class ComfyUiClient {
     );
 
     if (!statsResp.ok) {
-      throw new ComfyClientError(
-        "http_error",
-        `ComfyUI /system_stats probe failed (HTTP ${statsResp.status})`,
-        { status: statsResp.status },
-      );
+      throw await this.httpError(statsResp, "ComfyUI /system_stats probe failed");
     }
 
     const stats = await this.parseJsonResponse<unknown>(
@@ -890,11 +981,7 @@ export class ComfyUiClient {
         );
         if (resp.status === 404) continue;
         if (!resp.ok) {
-          throw new ComfyClientError(
-            "http_error",
-            `ComfyUI /object_info/${cls} failed (HTTP ${resp.status})`,
-            { status: resp.status },
-          );
+          throw await this.httpError(resp, `ComfyUI /object_info/${cls} failed`);
         }
         const chunk = await this.parseJsonResponse<unknown>(
           resp,
@@ -914,11 +1001,7 @@ export class ComfyUiClient {
       options,
     );
     if (!resp.ok) {
-      throw new ComfyClientError(
-        "http_error",
-        `ComfyUI /object_info failed (HTTP ${resp.status})`,
-        { status: resp.status },
-      );
+      throw await this.httpError(resp, "ComfyUI /object_info failed");
     }
     const parsed = await this.parseJsonResponse<unknown>(resp, "/object_info");
     if (!isPlainObject(parsed)) {
@@ -941,11 +1024,7 @@ export class ComfyUiClient {
       options,
     );
     if (!resp.ok) {
-      throw new ComfyClientError(
-        "http_error",
-        `Failed to list remote workflows (HTTP ${resp.status})`,
-        { status: resp.status },
-      );
+      throw await this.httpError(resp, "Failed to list remote workflows");
     }
     const parsed = await this.parseJsonResponse<unknown>(
       resp,
@@ -973,11 +1052,7 @@ export class ComfyUiClient {
       options,
     );
     if (!resp.ok) {
-      throw new ComfyClientError(
-        "http_error",
-        `Failed to fetch remote workflow "${workflowId}" (HTTP ${resp.status})`,
-        { status: resp.status },
-      );
+      throw await this.httpError(resp, `Failed to fetch remote workflow "${workflowId}"`);
     }
     const parsed = await this.parseJsonResponse<unknown>(
       resp,
@@ -1012,11 +1087,7 @@ export class ComfyUiClient {
       options,
     );
     if (!resp.ok) {
-      throw new ComfyClientError(
-        "http_error",
-        `ComfyUI preflight failed (HTTP ${resp.status})`,
-        { status: resp.status },
-      );
+      throw await this.httpError(resp, "ComfyUI preflight failed");
     }
     const parsed = await this.parseJsonResponse<unknown>(
       resp,
@@ -1127,11 +1198,7 @@ export class ComfyUiClient {
       );
 
       if (!postResp.ok) {
-        throw new ComfyClientError(
-          "http_error",
-          `ComfyUI bridge blob upload failed (HTTP ${postResp.status})`,
-          { status: postResp.status },
-        );
+        throw await this.httpError(postResp, "ComfyUI bridge blob upload failed");
       }
 
       const headerPath = postResp.headers.get(HENJI_BRIDGE_HEADERS.inputPath);
@@ -1220,11 +1287,7 @@ export class ComfyUiClient {
     );
 
     if (!resp.ok) {
-      throw new ComfyClientError(
-        "http_error",
-        `ComfyUI /upload/image failed (HTTP ${resp.status})`,
-        { status: resp.status },
-      );
+      throw await this.httpError(resp, "ComfyUI /upload/image failed");
     }
 
     const parsed = await this.parseJsonResponse<unknown>(resp, "/upload/image");
@@ -1247,7 +1310,7 @@ export class ComfyUiClient {
     };
   }
 
-  private async tryParseOptionalJson(response: Response): Promise<unknown> {
+  private async tryParseOptionalJson(response: ComfyResponse): Promise<unknown> {
     try {
       const text = await response.text();
       if (!text.trim()) return undefined;
@@ -1411,11 +1474,7 @@ export class ComfyUiClient {
       options,
     );
     if (!resp.ok) {
-      throw new ComfyClientError(
-        "http_error",
-        `ComfyUI /history failed (HTTP ${resp.status})`,
-        { status: resp.status },
-      );
+      throw await this.httpError(resp, "ComfyUI /history failed");
     }
     const parsed = await this.parseJsonResponse<unknown>(
       resp,
@@ -1437,11 +1496,7 @@ export class ComfyUiClient {
       options,
     );
     if (!resp.ok) {
-      throw new ComfyClientError(
-        "http_error",
-        `ComfyUI /queue failed (HTTP ${resp.status})`,
-        { status: resp.status },
-      );
+      throw await this.httpError(resp, "ComfyUI /queue failed");
     }
     const parsed = await this.parseJsonResponse<unknown>(resp, "/queue");
     if (!isPlainObject(parsed)) {
@@ -1607,11 +1662,7 @@ export class ComfyUiClient {
       { ...options, timeoutMs: options.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS },
     );
     if (!resp.ok) {
-      throw new ComfyClientError(
-        "http_error",
-        `ComfyUI /free failed (HTTP ${resp.status})`,
-        { status: resp.status },
-      );
+      throw await this.httpError(resp, "ComfyUI /free failed");
     }
   }
 
@@ -1624,6 +1675,10 @@ export class ComfyUiClient {
       caps?: ComfyCapabilities;
     } = {},
   ): Promise<ComfyDownloadedOutput> {
+    const requestOptions: ComfyRequestOptions = {
+      isCancelled: options.isCancelled,
+      timeoutMs: options.timeoutMs ?? DEFAULT_DOWNLOAD_TIMEOUT_MS,
+    };
     const normalizedSubfolder = (fileRef.subfolder ?? "").replace(/\\/g, "/");
     const params = new URLSearchParams({
       filename: fileRef.filename,
@@ -1640,14 +1695,10 @@ export class ComfyUiClient {
         config,
         `/henjicc/ps/output?${params.toString()}`,
         { method: "GET" },
-        options,
+        requestOptions,
       );
       if (!resp.ok) {
-        throw new ComfyClientError(
-          "http_error",
-          `ComfyUI SVG output download failed (HTTP ${resp.status})`,
-          { status: resp.status },
-        );
+        throw await this.httpError(resp, "ComfyUI SVG output download failed");
       }
       const rawBytes = new Uint8Array(await resp.arrayBuffer());
       const sanitized = sanitizeSvgBytes(rawBytes);
@@ -1668,14 +1719,10 @@ export class ComfyUiClient {
         config,
         `/henjicc/ps/output?${params.toString()}`,
         { method: "GET" },
-        options,
+        requestOptions,
       );
       if (!resp.ok) {
-        throw new ComfyClientError(
-          "http_error",
-          `ComfyUI raw output download failed (HTTP ${resp.status})`,
-          { status: resp.status },
-        );
+        throw await this.httpError(resp, "ComfyUI raw output download failed");
       }
       const bytes = new Uint8Array(await resp.arrayBuffer());
       const rawFormatHeader = resp.headers.get(HENJI_BRIDGE_HEADERS.format);
@@ -1717,14 +1764,10 @@ export class ComfyUiClient {
       config,
       `/view?${params.toString()}`,
       { method: "GET" },
-      options,
+      requestOptions,
     );
     if (!resp.ok) {
-      throw new ComfyClientError(
-        "http_error",
-        `ComfyUI /view download failed (HTTP ${resp.status})`,
-        { status: resp.status },
-      );
+      throw await this.httpError(resp, "ComfyUI /view download failed");
     }
 
     const rawBytes = new Uint8Array(await resp.arrayBuffer());

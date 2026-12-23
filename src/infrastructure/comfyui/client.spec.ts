@@ -1,7 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { HENJI_BRIDGE_HEADERS } from "../../core/types/comfyui";
-import { setLanguage } from "../../i18n";
+import {
+  HENJI_BRIDGE_HEADERS,
+  HENJI_BRIDGE_SCHEMA_VERSION,
+} from "../../core/types/comfyui";
+import { setLanguage, t } from "../../i18n";
 import { buildComfyTelemetryCells } from "../../webview/components/ComfyTelemetryStrip";
 import { encodeUtf8, sha256Hex } from "./hash";
 import { encodePng } from "./png-encoder";
@@ -166,6 +169,74 @@ describe("ComfyUiClient", () => {
       rawOutputTransfer: false,
       jobsApi: false,
       svgOutput: false,
+    });
+  });
+
+  it("settles stalled response bodies on timeout and cancellation even when the host ignores abort", async () => {
+    const stalledFetch: ComfyFetch = async () =>
+      new Response(
+        new ReadableStream({
+          start: (controller) => controller.enqueue(new Uint8Array([0x89])),
+        }),
+        { status: 200, headers: { "Content-Type": "image/png" } },
+      );
+    const client = new ComfyUiClient({ fetchImpl: stalledFetch });
+    const config = { baseUrl: "http://127.0.0.1:8188" };
+    const file = { filename: "stalled.png" };
+
+    await expect(
+      client.downloadOutput(config, file, { timeoutMs: 30 }),
+    ).rejects.toMatchObject({ code: "timeout" });
+
+    let cancelled = false;
+    const pending = client.downloadOutput(config, file, {
+      isCancelled: () => cancelled,
+    });
+    setTimeout(() => {
+      cancelled = true;
+    }, 10);
+    await expect(pending).rejects.toMatchObject({ code: "cancelled" });
+  });
+
+  it("surfaces server-provided error reasons and hides proxy HTML pages", async () => {
+    const config = { baseUrl: "http://127.0.0.1:8188" };
+    const failWith = (body: string, status: number) =>
+      new ComfyUiClient({
+        fetchImpl: async () => new Response(body, { status }),
+      }).getQueue(config);
+
+    await expect(
+      failWith(JSON.stringify({ error: "pixel limit exceeded" }), 400),
+    ).rejects.toMatchObject({
+      code: "http_error",
+      status: 400,
+      message: expect.stringContaining("pixel limit exceeded"),
+    });
+    await expect(failWith("token required", 403)).rejects.toMatchObject({
+      code: "unauthorized",
+      message: expect.stringContaining("token required"),
+    });
+    await expect(
+      failWith("<html><body>Bad Gateway</body></html>", 502),
+    ).rejects.toMatchObject({
+      message: expect.not.stringContaining("Bad Gateway"),
+    });
+  });
+
+  it("rejects incompatible bridge protocols and names the side to upgrade", async () => {
+    const probe = (protocolVersion: number) =>
+      new ComfyUiClient({
+        fetchImpl: async () =>
+          jsonResponse({ bridgeAvailable: true, protocolVersion }),
+      }).probeCapabilities({ baseUrl: "http://127.0.0.1:8188" });
+
+    await expect(probe(HENJI_BRIDGE_SCHEMA_VERSION + 1)).rejects.toMatchObject({
+      code: "protocol_mismatch",
+      message: t("comfy_error_plugin_outdated"),
+    });
+    await expect(probe(HENJI_BRIDGE_SCHEMA_VERSION - 1)).rejects.toMatchObject({
+      code: "protocol_mismatch",
+      message: t("comfy_error_node_outdated"),
     });
   });
 
