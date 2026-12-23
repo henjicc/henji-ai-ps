@@ -33,6 +33,19 @@ jobs:
       - name: Verify version files and CHANGELOG
         run: node scripts/verify-release-version.mjs
 
+      - name: Compare bridge contract with ComfyUI-Henjicc
+        run: |
+          remote="$RUNNER_TEMP/bridge-contract-v1.json"
+          if ! curl -fsSL --retry 3 --max-time 30 -o "$remote" \
+            https://raw.githubusercontent.com/henjicc/ComfyUI-Henjicc/main/tests/fixtures/bridge-contract-v1.json; then
+            echo "::warning::无法下载节点仓的契约样例，本次跳过比对"
+            exit 0
+          fi
+          if ! diff -u src/infrastructure/comfyui/__fixtures__/bridge-contract-v1.json "$remote"; then
+            echo "::error::两仓的 bridge-contract-v1.json 不一致，请同步后再提交"
+            exit 1
+          fi
+
       - run: pnpm install --frozen-lockfile
 
       - name: Run full plugin checks

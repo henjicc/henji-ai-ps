@@ -635,7 +635,10 @@ function traceUpstreamNumericLiteral(
   const upstream = graph.prompt[link.sourceNodeId];
   if (!upstream) return null;
 
-  for (const candidate of ["value", "seed", "noise_seed", "int", "number", "width", "height"]) {
+  const candidates = isSwitchClass(upstream.class_type)
+    ? ["on_false", "on_true"]
+    : ["value", "seed", "noise_seed", "int", "number", "width", "height"];
+  for (const candidate of candidates) {
     if (!(candidate in upstream.inputs)) continue;
     const found = traceUpstreamNumericLiteral(
       graph,
@@ -1633,7 +1636,7 @@ function buildParamFromNodeField(
   }
 
   return {
-    id: `node_${nodeId}_${field}`,
+    id: sanitizeParamId(nodeId, field),
     nodeId,
     field,
     label,
@@ -1646,6 +1649,11 @@ function buildParamFromNodeField(
     ...(options ? { options } : {}),
     ...(dynamicEnum ? { dynamicEnum } : {}),
   };
+}
+
+function sanitizeParamId(nodeId: string, field: string): string {
+  const safe = (value: string) => value.replace(/[^a-zA-Z0-9_-]/g, "_");
+  return `node_${safe(nodeId)}_${safe(field)}`;
 }
 
 function inferCuratedParams(
@@ -1685,7 +1693,7 @@ function inferCuratedParams(
         ? `${node._meta?.title || node.class_type} Denoise`
         : "Denoise";
     addParam({
-      id: `node_${nodeId}_denoise`,
+      id: sanitizeParamId(nodeId, "denoise"),
       nodeId,
       field: "denoise",
       label,
@@ -1719,7 +1727,7 @@ function inferCuratedParams(
         optionValues.add(node.inputs.lora_name);
       }
       addParam({
-        id: `node_${nodeId}_lora_name`,
+        id: sanitizeParamId(nodeId, "lora_name"),
         nodeId,
         field: "lora_name",
         label: prefix,
@@ -1742,7 +1750,7 @@ function inferCuratedParams(
       Number.isFinite(node.inputs.strength_model)
     ) {
       addParam({
-        id: `node_${nodeId}_strength_model`,
+        id: sanitizeParamId(nodeId, "strength_model"),
         nodeId,
         field: "strength_model",
         label:
@@ -1759,8 +1767,10 @@ function inferCuratedParams(
     }
   }
 
-  // 3. Primitive* nodes connected to non-prompt / non-size / non-seed fields
+  // 3. Primitive* nodes connected to non-prompt / non-size / non-seed fields.
+  // "a:b" ids are constants inside a subgraph; the workflow author did not surface them.
   for (const nodeId of graph.sortedNodeIds) {
+    if (nodeId.includes(":")) continue;
     const node = graph.prompt[nodeId];
     if (!PRIMITIVE_CLASSES.has(node.class_type)) continue;
     const outEdges = graph.outgoing.get(nodeId) ?? [];
@@ -1777,7 +1787,6 @@ function inferCuratedParams(
     if (!valueField) continue;
     if (boundSpecialFields.has(fieldKey(nodeId, valueField))) continue;
     if (
-      EXCLUDED_BATCH_COUNT_FIELD_PATTERN.test(valueField) ||
       outEdges.some((edge) =>
         EXCLUDED_BATCH_COUNT_FIELD_PATTERN.test(edge.targetField),
       )
@@ -2089,8 +2098,16 @@ export function analyzeComfyApiPrompt(
   const superLoaderNode = superLoaderId ? graph.prompt[superLoaderId] : undefined;
   let parsedSuperMedia: Record<string, unknown> | null = null;
   if (superLoaderId && superLoaderNode) {
-    const usesNativeMediaJson = typeof superLoaderNode.inputs.media === "string";
-    if (usesNativeMediaJson) {
+    const hasMultiFieldSchema =
+      "prompt" in superLoaderNode.inputs ||
+      "source_image" in superLoaderNode.inputs ||
+      "mask_image" in superLoaderNode.inputs;
+    const superMultiple =
+      typeof superLoaderNode.inputs.multiple_of === "number" &&
+      superLoaderNode.inputs.multiple_of > 0
+        ? Math.round(superLoaderNode.inputs.multiple_of)
+        : inferMultipleOf(graph, requirements);
+    if (!hasMultiFieldSchema) {
       parsedSuperMedia = parseSuperLoaderMediaState(superLoaderNode);
       const outgoing = graph.outgoing.get(superLoaderId) ?? [];
       const connectedSlots = new Set(
@@ -2149,7 +2166,7 @@ export function analyzeComfyApiPrompt(
       if (usesPreset || resolutionBoardId) {
         inputs.size = {
           superLoaderNodeId: superLoaderId,
-          multipleOf: inferMultipleOf(graph, requirements),
+          multipleOf: superMultiple,
         };
       }
     } else {
@@ -2189,11 +2206,6 @@ export function analyzeComfyApiPrompt(
               : 8,
         },
       ];
-      const superMultiple =
-        typeof superLoaderNode.inputs.multiple_of === "number" &&
-        superLoaderNode.inputs.multiple_of > 0
-          ? Math.round(superLoaderNode.inputs.multiple_of)
-          : inferMultipleOf(graph, requirements);
       inputs.size = {
         superLoaderNodeId: superLoaderId,
         ...("width" in superLoaderNode.inputs

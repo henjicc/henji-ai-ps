@@ -14,10 +14,12 @@
 ## 跨仓契约同步原则
 
 1. **协议单一事实来源**：涉及以下变更时，必须同步检查并更新两仓，禁止只改一端留下协议漂移：
-   - `/henjicc/ps/capabilities`、`blobs`、`workflows`、`preflight`、`output` 路径、请求头与 JSON Schema；
+   - `/henjicc/ps/capabilities`、`runtime`、`blob`、`workflows`、`preflight`、`output`、`jobs/{prompt_id}/cancel`、`telemetry` 路径、请求头与 JSON Schema；
+   - `capabilities` 返回的 `protocolVersion` 必须与插件支持的版本完全相等，否则插件拒绝连接并提示更新较旧的一端；只有不兼容变更才提升版本号，新增可选能力用 `capabilities` 能力标志表达；
    - `HenjiccLayerInput` / `HenjiccOutput` 节点输入输出端口语义、类型约束与默认值；
    - 工作流可同步性判定（仅放行图片/遮罩/SVG 矢量输出工作流；视频、音频、3D 模型工作流在两端一致拦截）；
-   - 安全与鉴权边界（本机/局域网兼容 UXP 请求头并防跨站 CSRF；非局域网强制校验 `HENJICC_PS_TOKEN` Bearer 凭据，本仓凭据仅存 `uxp.storage.secureStorage`）。
+   - 安全与鉴权边界（本机/局域网兼容 UXP 请求头并防跨站 CSRF；非局域网强制校验 `HENJICC_PS_TOKEN` Bearer 凭据，本仓凭据仅存 `uxp.storage.secureStorage`；`/henjicc/ps/runtime` 更严格，仅放行回环地址或有效令牌）。
+   - **共享契约样例** `bridge-contract-v1.json` 在两仓各存一份且内容必须一致（本仓 `src/infrastructure/comfyui/__fixtures__/bridge-contract-v1.json`，对方 `tests/fixtures/bridge-contract-v1.json`），包含协议常量、合成工作流与期望分析结果，由两仓各自的分析器单测核对；`henji-ai-ps` 的 CI 还会比对两份文件。改动协议常量或分析规则时，先改样例，再让两端同时通过，先推送节点仓、后推送插件仓。
 2. **不写死模型与配方**：本仓只按工作流包声明动态生成参数控件与输入槽位，不在代码中写死具体 ComfyUI 模型名、采样器组合或个人工作流配方。
 3. **跨仓分别提交与精准测试**：
    - 两仓改动各自做显式路径暂存、按各自规则编写提交信息并分别推送，不在一仓中复制另一仓源码。

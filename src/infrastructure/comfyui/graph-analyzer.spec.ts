@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 
-import type { ComfyApiPrompt } from "../../core/types/comfyui";
+import {
+  HENJI_BRIDGE_HEADERS,
+  HENJI_BRIDGE_SCHEMA_VERSION,
+  type ComfyApiPrompt,
+} from "../../core/types/comfyui";
+import contract from "./__fixtures__/bridge-contract-v1.json";
 import {
   analyzeComfyApiPrompt,
   assessPsCompatibility,
@@ -846,5 +851,51 @@ describe("ComfyUI graph analyzer", () => {
     expect(paramIds).not.toContain("node_12_value");
     expect(paramIds).not.toContain("node_13_value");
     expect(paramIds).toContain("node_14_value");
+  });
+});
+
+// The same fixture is tested in ComfyUI-Henjicc against its own analyzer.
+describe("shared bridge contract", () => {
+  it("uses the shared protocol version, headers and output vocabulary", () => {
+    expect(HENJI_BRIDGE_SCHEMA_VERSION).toBe(contract.protocolVersion);
+    expect(Object.values(HENJI_BRIDGE_HEADERS)).toEqual(contract.headers);
+
+    const bindOutput = (inputs: Record<string, unknown>) =>
+      analyzeComfyApiPrompt({
+        "1": { class_type: "LoadImage", inputs: { image: "a.png" } },
+        "2": {
+          class_type: "HenjiccOutput",
+          inputs: { images: ["1", 0], ...inputs },
+        },
+      }).binding.outputs[0];
+    for (const role of contract.outputRoles) {
+      expect(bindOutput({ output_mode: role }).role).toBe(role);
+    }
+    for (const blendMode of contract.blendModes) {
+      expect(
+        bindOutput({ output_mode: "generated_layer", blend_mode: blendMode })
+          .blendMode,
+      ).toBe(blendMode);
+    }
+    for (const postProcess of contract.postProcessModes) {
+      expect(
+        bindOutput({ output_mode: "edit_result", post_process: postProcess })
+          .postProcess,
+      ).toBe(postProcess);
+    }
+  });
+
+  it.each(contract.cases)("analyzes: $name", (entry) => {
+    const prompt = entry.prompt as unknown as ComfyApiPrompt;
+    const options =
+      "objectInfo" in entry && entry.objectInfo
+        ? { objectInfo: entry.objectInfo as Record<string, unknown> }
+        : {};
+    expect(assessPsCompatibility(prompt, options)).toEqual(entry.compatibility);
+    if (entry.expected) {
+      expect(analyzeComfyApiPrompt(prompt, options)).toMatchObject(
+        entry.expected,
+      );
+    }
   });
 });
