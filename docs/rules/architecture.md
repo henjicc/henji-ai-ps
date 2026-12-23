@@ -30,7 +30,7 @@ WebView React 界面 (src/webview/)
 ## 目录职责（相对 `src/`）
 
 - `webview/`：WebView 面板根入口、Photoshop 4 主题样式（`styles/ps-theme.css`）、通用控件（`components/ui.tsx`）及各面板视图（`panels/`）。
-- `webview-bridge/`：宿主与 WebView 之间的类型化协议（`protocol.ts`）、WebView 客户端桥（`client.ts`）及 UXP 宿主桥接与 RPC 分发（`host.ts`）。
+- `webview-bridge/`：宿主与 WebView 之间的类型化协议（`protocol.ts`）、WebView 客户端桥（`client.ts`）及 UXP 宿主桥接（`host.ts`）。各领域的 RPC 处理函数在 `host/rpc/`，由 `host/rpc/index.ts` 汇总；新增方法加到对应领域文件，不写回 `host.ts`。
 - `features/<feature>/`：按功能纵切（create / tools / task-center / prompt-optimization）的业务编排与 use-case。
 - `core/types`、`core/media`（透明通道与图片格式检测、纯 TS 严格 SVG 净化）、`core/models`（参数 schema + 模型注册表/排序/可见性/默认/过滤）、`core/use-cases`（无 DOM、无 React 的生成编排）。
 - `models/<provider>/<model>.ts` + `models/index.ts`：模型定义与注册（扩展点）。

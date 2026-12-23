@@ -1,3 +1,6 @@
+import { readdirSync, readFileSync } from "node:fs";
+import path from "node:path";
+
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const hostMocks = vi.hoisted(() => ({
@@ -85,6 +88,7 @@ import {
   type UxpWebViewElement,
   type WebViewHostCallbacks,
 } from "./host";
+import { rpcHandlers } from "./host/rpc";
 import { uint8ArrayToBase64 } from "../infrastructure/comfyui/png-encoder";
 
 type Listener = (event?: unknown) => void;
@@ -995,5 +999,21 @@ describe("UXP native WebView host fallback & retry", () => {
     } finally {
       detach();
     }
+  });
+
+  it("has a host handler for every RPC method the WebView calls", () => {
+    const root = path.resolve("src/webview");
+    const called = new Set<string>();
+    for (const file of readdirSync(root, { recursive: true, encoding: "utf8" })) {
+      if (!/\.tsx?$/.test(file) || file.includes(".spec.")) continue;
+      const source = readFileSync(path.join(root, file), "utf8");
+      for (const match of source.matchAll(
+        /\brpc(?:<[^()]*>)?\(\s*"([\w.]+)"/g,
+      )) {
+        called.add(match[1]);
+      }
+    }
+    expect(called.size).toBeGreaterThan(0);
+    expect([...called].filter((method) => !rpcHandlers.has(method))).toEqual([]);
   });
 });
