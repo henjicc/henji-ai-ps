@@ -69,11 +69,6 @@ const FULL_CANVAS_REF_ID = "__full_canvas_ref__";
 const AUTO_RATIO = EDIT_RATIO_SAME;
 const PREVIEW_RETRY_DELAYS_MS = [300, 700, 1500] as const;
 
-const BATCH_COUNT_OPTIONS = [1, 2, 3, 4, 5, 6].map((n) => ({
-  value: String(n),
-  label: String(n),
-}));
-
 export function CreateView({
   snapshot,
   active,
@@ -1232,14 +1227,16 @@ export function CreateView({
           )}
 
           {supportsBatchCount && (
-            <div className="ps-field">
-              <span className="ps-label">{t("label_batch_count")}</span>
-              <PsSegmented
-                value={String(count)}
-                options={BATCH_COUNT_OPTIONS}
-                onChange={(value) => setCount(Number(value))}
-              />
-            </div>
+            <PsSliderField
+              label={t("label_batch_count")}
+              min={1}
+              max={6}
+              step={1}
+              value={count}
+              defaultValue={1}
+              inline
+              onChange={setCount}
+            />
           )}
 
           <div className="ps-field">

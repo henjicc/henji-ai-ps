@@ -771,7 +771,6 @@ export function TasksTabView({
 
   const effectiveFilter =
     snapshot.activeDocumentId == null ? "all" : filter;
-  const totalCount = snapshot.tasks.length;
   const currentDocTasks =
     snapshot.activeDocumentId == null
       ? []
@@ -816,9 +815,6 @@ export function TasksTabView({
             }}
           >
             <span>{t("task_filter_all")}</span>
-            {totalCount > 0 && (
-              <span className="ps-subtab-count">{totalCount}</span>
-            )}
           </button>
           <button
             type="button"
@@ -832,11 +828,6 @@ export function TasksTabView({
             }}
           >
             <span>{t("task_filter_current")}</span>
-            {snapshot.activeDocumentId != null && currentDocTasks.length > 0 && (
-              <span className="ps-subtab-count">
-                {currentDocTasks.length}
-              </span>
-            )}
           </button>
         </div>
 

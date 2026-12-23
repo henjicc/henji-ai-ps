@@ -6,10 +6,6 @@
 
 :root,
 :root[data-ps-theme="dark"] {
-  --ps-seg-track: #262626;
-  --ps-seg-border: #262626;
-  --ps-seg-selected: #5a5a5a;
-  --ps-seg-selected-border: transparent;
   --ps-bg: var(--ps-host-bg, #535353);
   --ps-surface: #3d3d3d;
   --ps-surface-hover: #4e4e4e;
@@ -68,10 +64,6 @@
 }
 
 :root[data-ps-theme="darkest"] {
-  --ps-seg-track: #1c1c1c;
-  --ps-seg-border: #1c1c1c;
-  --ps-seg-selected: #4a4a4a;
-  --ps-seg-selected-border: transparent;
   --ps-bg: var(--ps-host-bg, #323232);
   --ps-surface: #262626;
   --ps-surface-hover: #383838;
@@ -118,10 +110,6 @@
 }
 
 :root[data-ps-theme="medium"] {
-  --ps-seg-track: #a5a5a5;
-  --ps-seg-border: #8f8f8f;
-  --ps-seg-selected: #e8e8e8;
-  --ps-seg-selected-border: #7a7a7a;
   --ps-bg: var(--ps-host-bg, #b8b8b8);
   --ps-surface: #c8c8c8;
   --ps-surface-hover: #d4d4d4;
@@ -171,10 +159,6 @@
 }
 
 :root[data-ps-theme="light"] {
-  --ps-seg-track: #e0e0e0;
-  --ps-seg-border: #c6c6c6;
-  --ps-seg-selected: #ffffff;
-  --ps-seg-selected-border: #b0b0b0;
   --ps-bg: var(--ps-host-bg, #f0f0f0);
   --ps-surface: #e4e4e4;
   --ps-surface-hover: #dadada;
@@ -294,7 +278,7 @@ body,
 }
 
 .ps-tab-bar-back {
-  margin: 0 -3px 4px -7px;
+  margin: 0 -5px 4px -6px;
 }
 
 .ps-tab {
@@ -1013,14 +997,7 @@ input[type="password"]::-webkit-credentials-auto-fill-button {
 .ps-segmented {
   display: flex;
   flex-wrap: wrap;
-  padding: 2px;
-  border: 1px solid var(--ps-seg-border);
-  border-radius: 4px;
-  background: var(--ps-seg-track);
-}
-
-.ps-segmented > * {
-  flex: 1 1 auto;
+  gap: 5px;
 }
 
 .ps-seg-btn {
@@ -1063,33 +1040,6 @@ input[type="password"]::-webkit-credentials-auto-fill-button {
 .ps-seg-btn:disabled {
   opacity: 0.45;
   cursor: not-allowed;
-}
-
-.ps-segmented .ps-seg-btn {
-  flex: 1 1 auto;
-  min-width: 0;
-  height: 22px;
-  padding: 0 8px;
-  border-color: transparent;
-  border-radius: 3px;
-  background: transparent;
-  color: var(--ps-text-muted);
-}
-
-.ps-segmented .ps-seg-btn:hover:not(:disabled):not(.selected) {
-  border-color: transparent;
-  background: transparent;
-  color: var(--ps-text);
-}
-
-/* 选中用中性底加粗，不用强调蓝：同屏多组单选会和主按钮抢视线 */
-.ps-segmented .ps-seg-btn.selected,
-.ps-segmented .ps-seg-btn.selected:hover:not(:disabled),
-.ps-segmented .ps-seg-btn.selected:active:not(:disabled) {
-  border-color: var(--ps-seg-selected-border);
-  background: var(--ps-seg-selected);
-  color: var(--ps-text);
-  font-weight: 600;
 }
 
 /* Checkbox */
@@ -1973,7 +1923,6 @@ input[type="password"]::-webkit-credentials-auto-fill-button {
   margin-top: 6px;
   padding: 6px 8px;
   border-radius: 3px;
-  border-left: 2px solid var(--ps-danger);
   background: var(--ps-danger-soft);
   font-size: 11px;
   line-height: 1.45;
@@ -2827,13 +2776,6 @@ input[type="password"]::-webkit-credentials-auto-fill-button {
   gap: 14px;
 }
 
-.ps-subtab-count {
-  margin-left: 4px;
-  font-size: 10px;
-  color: var(--ps-text-subtle);
-  font-variant-numeric: tabular-nums;
-}
-
 .ps-subtab:disabled {
   opacity: 0.4;
   cursor: default;
@@ -3009,13 +2951,13 @@ input[type="password"]::-webkit-credentials-auto-fill-button {
   align-items: center;
   gap: 2px;
   height: 24px;
-  padding: 0 6px 0 3px;
+  justify-content: center;
+  width: 24px;
+  padding: 0;
   border: 0;
   border-radius: 3px;
   background: transparent;
   color: var(--ps-text-muted);
-  font: inherit;
-  font-size: 11.5px;
   cursor: pointer;
   flex-shrink: 0;
 }

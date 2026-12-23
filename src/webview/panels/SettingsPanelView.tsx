@@ -1407,14 +1407,14 @@ export function SettingsPanelView({
           <button
             type="button"
             className="ps-detail-back"
+            aria-label={t("settings_back")}
             onClick={() => {
               setSelectedProviderId(null);
               onSelectedProviderChange?.(null);
               setDetailFeedback(null);
             }}
           >
-            <ChevronLeft size={14} />
-            <span>{t("settings_back")}</span>
+            <ChevronLeft size={16} />
           </button>
           <div className="ps-detail-title">
             <ProviderGlyph providerId={selectedProvider.id} />
@@ -1757,11 +1757,11 @@ export function SettingsPanelView({
         <button
           type="button"
           className="ps-detail-back ps-tab-bar-back"
+            aria-label={t("settings_back")}
           data-tour-target="settings-close"
           onClick={onClose}
         >
-          <ChevronLeft size={14} />
-          <span>{t("settings_back")}</span>
+          <ChevronLeft size={16} />
         </button>
         <button
           type="button"
