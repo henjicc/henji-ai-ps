@@ -37,7 +37,7 @@ try {
     typeof appHtml !== "string" ||
     !appHtml.includes("ComfyUI-Henjicc") ||
     !appHtml.includes("Henji Bridge") ||
-    !appHtml.includes("苏ICP备2026104281号-1")
+    !appHtml.includes("苏ICP备2026104281号-2")
   ) {
     throw new Error("官网预渲染输出缺少预期核心文案（ComfyUI-Henjicc / Henji Bridge / 备案号），构建中止");
   }

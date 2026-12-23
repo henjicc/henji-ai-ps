@@ -8,8 +8,9 @@
       name="description"
       content="痕迹 AI（Photoshop 版）是开源免费的 Adobe Photoshop UXP AI 插件，提供统一创作面板、扩图/消除/放大/图层拆分工具箱、流式提示词润色、本地 ComfyUI-Henjicc 双向联动与 Windows / macOS Apple Silicon 桌面安装与模型管家。"
     />
-    <link rel="canonical" href="https://henjihenji.com/t/henji-ai-ps/" />
+    <link rel="canonical" href="https://henjicc.com/t/henji-ai-ps/" />
     <link rel="alternate" type="text/plain" href="/t/henji-ai-ps/llms.txt" title="LLMs.txt" />
+    <link rel="alternate" type="text/plain" href="/llms-full.txt" title="Site LLMs Full" />
     <meta property="og:type" content="website" />
     <meta property="og:locale" content="zh_CN" />
     <meta property="og:locale:alternate" content="en_US" />
@@ -19,7 +20,7 @@
       property="og:description"
       content="开源免费的 Photoshop UXP AI 插件，集成统一创作面板、扩图/消除/放大/拆层工具箱、本地 ComfyUI-Henjicc 双向联动与 Windows / macOS Apple Silicon 桌面安装器。"
     />
-    <meta property="og:url" content="https://henjihenji.com/t/henji-ai-ps/" />
+    <meta property="og:url" content="https://henjicc.com/t/henji-ai-ps/" />
     <meta name="twitter:card" content="summary" />
     <meta name="twitter:title" content="痕迹 AI · Photoshop 版 &amp; ComfyUI-Henjicc" />
     <meta
@@ -43,22 +44,62 @@
         "@graph": [
           {
             "@type": "WebSite",
-            "@id": "https://henjihenji.com/t/henji-ai-ps/#website",
+            "@id": "https://henjicc.com/t/henji-ai-ps/#website",
             "name": "痕迹 AI · Photoshop 版 & ComfyUI-Henjicc 官网",
-            "url": "https://henjihenji.com/t/henji-ai-ps/",
-            "inLanguage": ["zh-CN", "en"]
+            "url": "https://henjicc.com/t/henji-ai-ps/",
+            "inLanguage": ["zh-CN", "en"],
+            "isPartOf": { "@id": "https://henjicc.com/#website" }
+          },
+          {
+            "@type": "Person",
+            "@id": "https://henjicc.com/#person",
+            "name": "痕继痕迹",
+            "alternateName": ["henjicc", "henji"],
+            "url": "https://henjicc.com/",
+            "sameAs": [
+              "https://github.com/henjicc",
+              "https://space.bilibili.com/39337803",
+              "https://v.douyin.com/iARkHnQ9/",
+              "https://www.xiaohongshu.com/user/profile/5fb11f8c000000000101ee79",
+              "https://www.youtube.com/@henji"
+            ]
+          },
+          {
+            "@type": "BreadcrumbList",
+            "itemListElement": [
+              {
+                "@type": "ListItem",
+                "position": 1,
+                "name": "痕继痕迹",
+                "item": "https://henjicc.com/"
+              },
+              {
+                "@type": "ListItem",
+                "position": 2,
+                "name": "小工具",
+                "item": "https://henjicc.com/tools/"
+              },
+              {
+                "@type": "ListItem",
+                "position": 3,
+                "name": "痕迹 AI · Photoshop 版",
+                "item": "https://henjicc.com/t/henji-ai-ps/"
+              }
+            ]
           },
           {
             "@type": "SoftwareApplication",
-            "@id": "https://henjihenji.com/t/henji-ai-ps/#software",
+            "@id": "https://henjicc.com/t/henji-ai-ps/#software",
             "name": "痕迹 AI · Photoshop 版 (Henji AI for Photoshop)",
-            "alternateName": ["痕迹AI", "Henji AI PS", "henji-ai-ps"],
+            "alternateName": ["痕迹AI", "痕迹 AI PS 插件", "Henji AI PS", "henji-ai-ps"],
             "description": "开源免费的 Photoshop UXP AI 图像生成与修图插件，集成统一创作面板、扩图/消除/放大/图层拆分工具箱、高速自动对齐与校色、多云端模型直连、流式提示词润色、ComfyUI 双向工作流联动及 Windows / macOS Apple Silicon 桌面安装与模型管家。",
             "applicationCategory": "DesignApplication",
-            "operatingSystem": "Windows 10, Windows 11 (x64 / ARM64), macOS Apple Silicon (Adobe Photoshop 2026 / 27.0+)",
+            "applicationSubCategory": "Adobe Photoshop AI Plugin & ComfyUI Bridge",
+            "operatingSystem": "Windows 10, Windows 11 (x64 / ARM64), macOS Apple Silicon",
+            "softwareRequirements": "Adobe Photoshop 2026 (27.0.0+) with UXP 5",
             "softwareVersion": "%HENJI_PS_VERSION%",
-            "url": "https://henjihenji.com/t/henji-ai-ps/",
-            "downloadUrl": "https://henjihenji.com/t/henji-ai-ps/#download",
+            "url": "https://henjicc.com/t/henji-ai-ps/",
+            "downloadUrl": "https://henjicc.com/t/henji-ai-ps/#download",
             "codeRepository": "https://github.com/henjicc/henji-ai-ps",
             "license": "https://www.gnu.org/licenses/gpl-3.0.html",
             "isAccessibleForFree": true,
@@ -67,11 +108,7 @@
               "price": "0",
               "priceCurrency": "CNY"
             },
-            "author": {
-              "@type": "Person",
-              "name": "痕继痕迹",
-              "url": "https://henjihenji.com/"
-            },
+            "author": { "@id": "https://henjicc.com/#person" },
             "featureList": [
               "统一创作面板：融合文生图、多图参考与选区局部精修，支持全图红框上下文、原分辨率内存烘焙四层自动对齐与三阶校色",
               "多云端顶尖模型直连（自带 API Key 零抽成，支持多厂商渠道与带参考画面的流式 AI 提示词润色）",
@@ -83,16 +120,17 @@
           },
           {
             "@type": "SoftwareApplication",
-            "@id": "https://henjihenji.com/t/henji-ai-ps/#comfyui-node",
+            "@id": "https://henjicc.com/t/henji-ai-ps/#comfyui-node",
             "name": "ComfyUI-Henjicc",
             "alternateName": ["ComfyUI 痕继痕迹节点包", "comfyui-henjicc"],
             "description": "面向 ComfyUI V3 协议的图片、视频与音频自定义节点套件，提供 Henji Bridge v1 Photoshop 双向桥接、多媒体超级输入、本地资源库与原生 LoadImage 增强、16 槽参考图分配、尺寸画板、Qwen3-VL / Qwen2.5-Omni 本地提示词助手与 MiniMax H3 音画辅助。",
             "applicationCategory": "DeveloperApplication",
             "operatingSystem": "Windows, macOS, Linux (ComfyUI V3, Python 3.10+)",
-            "url": "https://henjihenji.com/t/henji-ai-ps/#comfyui",
+            "url": "https://henjicc.com/t/henji-ai-ps/#comfyui",
             "codeRepository": "https://github.com/henjicc/ComfyUI-Henjicc",
             "license": "https://opensource.org/licenses/MIT",
             "isAccessibleForFree": true,
+            "author": { "@id": "https://henjicc.com/#person" },
             "offers": {
               "@type": "Offer",
               "price": "0",
@@ -101,7 +139,7 @@
           },
           {
             "@type": "FAQPage",
-            "@id": "https://henjihenji.com/t/henji-ai-ps/#faq",
+            "@id": "https://henjicc.com/t/henji-ai-ps/#faq",
             "mainEntity": [
               {
                 "@type": "Question",

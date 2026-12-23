@@ -33,7 +33,7 @@ export interface LatestComfyReleaseInfo {
 
 const PS_REPO = "henjicc/henji-ai-ps";
 const COMFY_REPO = "henjicc/ComfyUI-Henjicc";
-const SITE_ORIGIN_PREFIX = "https://henjihenji.com/t/henji-ai-ps";
+const SITE_ORIGIN_PREFIX = "https://henjicc.com/t/henji-ai-ps";
 const EXPECTED_UPDATER_KEY_ID = "henjicc-henji-ai-ps-updater-v1";
 
 const CNB_PS_PREFIX = `https://cnb.cool/${PS_REPO}/-/releases/download/`;
@@ -49,10 +49,10 @@ const MANIFEST_FETCH_TIMEOUT_MS = 4_500;
 const SHA256_RE = /^[a-f0-9]{64}$/i;
 
 export const REPO_LINKS = {
-  authorHome: "https://henjihenji.com/",
+  authorHome: "https://henjicc.com/",
   bilibili: "https://space.bilibili.com/39337803",
   icpUrl: "https://beian.miit.gov.cn/",
-  icpLabel: "苏ICP备2026104281号-1",
+  icpLabel: "苏ICP备2026104281号-2",
   psGithub: `https://github.com/${PS_REPO}`,
   psReleases: `https://github.com/${PS_REPO}/releases`,
   psChangelog: `https://github.com/${PS_REPO}/blob/main/CHANGELOG.md`,
@@ -324,7 +324,12 @@ declare global {
 function isProductionSiteOrigin(): boolean {
   if (typeof window === "undefined") return false;
   const host = window.location.hostname.toLowerCase();
-  return host === "henjihenji.com" || host === "www.henjihenji.com";
+  return (
+    host === "henjicc.com" ||
+    host === "www.henjicc.com" ||
+    host === "henjihenji.com" ||
+    host === "www.henjihenji.com"
+  );
 }
 
 async function fetchSameOriginManifest(signal?: AbortSignal): Promise<LatestPluginReleaseInfo | null> {

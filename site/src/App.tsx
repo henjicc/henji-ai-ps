@@ -337,7 +337,7 @@ export function App() {
             <a
               href={REPO_LINKS.authorHome}
               className="tool-btn tool-btn-icon"
-              aria-label={pickText(locale, "返回痕继痕迹主页", "Back to henjihenji.com")}
+              aria-label={pickText(locale, "返回痕继痕迹主页", "Back to henjicc.com")}
               title={pickText(locale, "返回主页", "Home")}
             >
               <ArrowLeft size={13} />

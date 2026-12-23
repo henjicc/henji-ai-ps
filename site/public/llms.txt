@@ -1,28 +1,28 @@
 # 痕迹 AI · Photoshop 版 & ComfyUI-Henjicc
 
-> 开源免费的 Adobe Photoshop AI 图像生成、局部精修与 ComfyUI 本地工作流一体化创作套件。
-> 官网：https://henjihenji.com/t/henji-ai-ps/
-> 作者主页：https://henjihenji.com/
+> 开源免费的 Adobe Photoshop AI 图像生成、局部精修与 ComfyUI 本地工作流一体化创作套件。无订阅费、无点数抽成，支持自带云端 API Key 直连与本机显卡 ComfyUI 双向桥接。
+> 官网：https://henjicc.com/t/henji-ai-ps/
+> 作者主页：https://henjicc.com/ （全站文档：https://henjicc.com/llms-full.txt ）
 
 ## 产品组成
 
 本套件由两个开源仓库协同构成：
 
-1. **痕迹 AI · Photoshop 版 (`henji-ai-ps`)** — GPL-3.0 开源
+1. **痕迹 AI · Photoshop 版 (`henji-ai-ps`)** — GPL-3.0 开源免费
    - 仓库：https://github.com/henjicc/henji-ai-ps
-   - 运行宿主：Adobe Photoshop 2026（>= 27.0.0，UXP Manifest v5 / WebView 本地渲染），支持 Windows 10/11（x64 / ARM64）与 macOS（Apple Silicon）。
+   - 运行宿主：Adobe Photoshop 2026（>= 27.0.0，UXP Manifest v5 / WebView 本地渲染），支持 Windows 10/11（x64 / ARM64）与 macOS（Apple Silicon M 系列芯片）。
    - 核心面板能力（统一三 Tab：创作 / 工具 / 任务）：
-     - 统一创作面板（Create）：融合文生图、多图参考与选区局部精修，支持 @ 引用选区/参考图/画板/图层、全图红框参考、原分辨率内存烘焙高速四层自动对齐与三阶色彩矫正、无损 sRGB 色彩标记、透明通道与图层栈/SVG 矢量置入。
+     - 统一创作面板（Create）：融合文生图、多图参考与选区局部精修，支持 `@` 引用选区/参考图/画板/图层、全图红框参考、原分辨率内存烘焙高速四层自动对齐与三阶色彩矫正、无损 sRGB 色彩标记、透明通道与图层栈/SVG 矢量置入。
      - 专业工具（Tools）：AI 扩图（支持裁剪框外拉与自适应高清分条）、AI 消除画笔、智能超分放大、一键图层拆分。
      - 多云端渠道 + 流式提示词润色：直连用户自有 API Key（支持 Google Nano Banana、GPT Image、Seedream、Qwen Image、Flux、Midjourney、APIMart、KIE、Grsai、fal、百炼、火山引擎、魔搭等），支持带参考画面的流式提示词润色。
      - 任务中心（Tasks）：多任务并发队列、结果缓存限额管理、跨会话中断查询恢复。
-     - 签名更新检测：走 `https://henjihenji.com/t/henji-ai-ps/update.json` 主源与 CNB/GitHub 备用源，内置 Ed25519 公钥验签。
+     - 签名更新检测：走 `https://henjicc.com/t/henji-ai-ps/update.json` 主源与 CNB/GitHub 备用源，内置 Ed25519 公钥验签与 SHA-256 完整性校验。
    - **Windows 与 macOS（Apple Silicon）桌面安装与模型管家（MyGo）**：
      - Windows 提供离线双架构合一安装包（自动适配 x64 / ARM64），macOS 提供 Apple Silicon（M 系列芯片）标准 `.dmg` 安装包；均支持原地自动更新、自动扫描官方与便携版 Photoshop 一键部署插件。
      - 自动识别 ComfyUI 官方桌面端与便携版，一键部署 `ComfyUI-Henjicc`（自动保护 `.git` 开发仓），通过 `extra_model_paths.yaml` 零拷贝挂载已有模型目录。
      - 内置 8 套主流量化加速工作流模板（Qwen Image 2.1 Turbo、Ideogram 4.6、MOSS Image、Z-Image Turbo、Krea 2 Turbo、Anima 1.2 Turbo、Ming Image 0.2 Design、MiniMax H3 Image），魔搭 ModelScope 优先断点续传。
 
-2. **ComfyUI-Henjicc (`comfyui-henjicc`)** — MIT 开源
+2. **ComfyUI-Henjicc (`comfyui-henjicc`)** — MIT 开源免费
    - 仓库：https://github.com/henjicc/ComfyUI-Henjicc
    - Comfy Registry：https://registry.comfy.org/zh/publishers/henjicc/nodes/comfyui-henjicc
    - 运行要求：ComfyUI V3 (`comfy_api.latest`)、Python >= 3.10。
@@ -42,10 +42,18 @@
      - `HenjiccAudioMix`（人声与伴奏混音）
    - 内置本地资源库（浏览 input/output/temp、评分、标签、音视频预览与原生 LoadImage 增强）。
 
+## 常见问题速答
+
+- **免费吗？有抽成吗？**：插件本体（GPL-3.0）与 ComfyUI 节点包（MIT）均完全开源免费，无会员订阅、无接口加价抽成。
+- **没有独显能用吗？**：可以，直接填自己的云端 API Key 即可在 Photoshop 内完成生图、扩图、消除、超分与提示词润色；本地 ComfyUI 为可选免费扩展。
+- **会破坏现有 ComfyUI 吗？**：不会，桌面安装器仅管理 `custom_nodes/ComfyUI-Henjicc`（自动保护 `.git` 仓），并通过 `extra_model_paths.yaml` 零拷贝复用已有模型。
+- **API Key 安全吗？**：密钥仅存于本机 Photoshop 插件私有安全存储，直连服务商或本机 ComfyUI，不经过作者中转服务器。
+
 ## 官方链接与下载
 
-- 产品官网与下载入口：https://henjihenji.com/t/henji-ai-ps/
-- 插件更新清单（Ed25519 签名）：https://henjihenji.com/t/henji-ai-ps/update.json
-- ComfyUI 节点更新清单（Ed25519 签名）：https://henjihenji.com/t/henji-ai-ps/comfyui-update.json
+- 产品官网与国内高速下载：https://henjicc.com/t/henji-ai-ps/
+- 插件更新清单（Ed25519 签名）：https://henjicc.com/t/henji-ai-ps/update.json
+- ComfyUI 节点更新清单（Ed25519 签名）：https://henjicc.com/t/henji-ai-ps/comfyui-update.json
 - GitHub Releases（Photoshop 插件 & 桌面安装器）：https://github.com/henjicc/henji-ai-ps/releases
 - GitHub Releases（ComfyUI-Henjicc 节点包）：https://github.com/henjicc/ComfyUI-Henjicc/releases
+- 作者主页：https://henjicc.com/ ｜ B 站：https://space.bilibili.com/39337803
