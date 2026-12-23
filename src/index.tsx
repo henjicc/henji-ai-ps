@@ -6,6 +6,7 @@ import { hydrateComfyUiWorkflows } from "./infrastructure/comfyui";
 import { initLanguageFromHost, t } from "./i18n";
 import { getSavedLanguage } from "./infrastructure/storage";
 import { applyPendingPluginResetIfNeeded } from "./infrastructure/storage/plugin-reset";
+import { clearPersistedTaskHistory } from "./store/task-persistence";
 import { useAppStore } from "./store/app-store";
 import {
   initializeTaskHistoryPersistence,
@@ -388,7 +389,9 @@ export async function mount(): Promise<void> {
   // Apply any pending desktop-manager reset request before reading saved language,
   // ComfyUI workflows, task history, or attaching the WebView snapshot bridge.
   try {
-    await applyPendingPluginResetIfNeeded();
+    await applyPendingPluginResetIfNeeded({
+      clearTaskHistory: clearPersistedTaskHistory,
+    });
   } catch (error) {
     console.warn(
       "[PluginReset] startup reset failed",

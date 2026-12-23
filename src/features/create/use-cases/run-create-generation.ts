@@ -8,6 +8,7 @@ import {
 import type { CancelCheck, Model } from "../../../core/types";
 import type { RegistrationQuality } from "../../../core/registration";
 import type { OutputDestination } from "../../../core/types/artboard";
+import { useTaskLiveStore } from "../../../store/task-live-store";
 
 /** Unified Create panel control values (alias of the shared control set). */
 export type CreateControls = GenControls;
@@ -103,6 +104,10 @@ export async function runCreateGeneration(
     onCaptureComplete: input.onCaptureComplete,
     onSubtaskResult: input.onSubtaskResult,
     onSubtaskError: input.onSubtaskError,
+    onLiveState: (patch) => {
+      const taskId = input.requestId?.trim();
+      if (taskId) useTaskLiveStore.getState().setLiveState(taskId, patch);
+    },
     count: input.count,
     captureMutex: input.captureMutex,
     concurrencyScheduler: input.concurrencyScheduler,

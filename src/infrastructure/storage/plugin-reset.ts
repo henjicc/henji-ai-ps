@@ -1,6 +1,5 @@
 import { uxp } from "../../globals";
 import { PROMPT_OPTIMIZATION_PROVIDER_IDS } from "../../core/prompt-optimization";
-import { clearPersistedTaskHistory } from "../../store/task-persistence";
 import { sanitizeLogValue } from "../ai-sdk/logger";
 import { readSharedInstallerFileText } from "../comfyui/shared-sync";
 import {
@@ -110,6 +109,7 @@ export interface ApplyPluginResetOptions {
   readResetFileText?: () => Promise<string | null>;
   localStorage?: LocalStorageLike;
   secureStorage?: SecureStorageLike;
+  /** Clears history held by the task store; leftover folders are swept regardless. */
   clearTaskHistory?: () => Promise<void>;
   getDataFolder?: () => Promise<RuntimeResetEntry | null>;
   clearSyncedWorkflows?: () => Promise<ClearSyncedWorkflowsResult>;
@@ -638,21 +638,11 @@ async function runPendingPluginReset(
           sanitizeLogValue(error),
         );
       }
-    } else {
-      try {
-        await clearPersistedTaskHistory();
-      } catch (error) {
-        warnings.push("clearPersistedTaskHistory failed");
-        console.warn(
-          "[PluginReset] clearPersistedTaskHistory failed:",
-          sanitizeLogValue(error),
-        );
-      }
-      await sweepTaskHistoryFoldersFromPluginData(
-        options.getDataFolder ?? getRuntimeDataFolder,
-        warnings,
-      );
     }
+    await sweepTaskHistoryFoldersFromPluginData(
+      options.getDataFolder ?? getRuntimeDataFolder,
+      warnings,
+    );
 
     try {
       const clearWorkflows =
@@ -740,7 +730,11 @@ async function runPendingPluginReset(
 export async function applyPendingPluginResetIfNeeded(
   options?: ApplyPluginResetOptions,
 ): Promise<ApplyPluginResetResult> {
-  const hasOverrides = options !== undefined && Object.keys(options).length > 0;
+  // The task-store callback is part of normal startup, not a test override, so
+  // concurrent panel re-mounts must still share one in-flight reset.
+  const hasOverrides = Object.keys(options ?? {}).some(
+    (key) => key !== "clearTaskHistory",
+  );
   if (!hasOverrides && inFlightDefaultReset) {
     return inFlightDefaultReset;
   }

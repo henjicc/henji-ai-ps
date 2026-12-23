@@ -1,14 +1,7 @@
 import { create } from "zustand";
-import type { ComfyLiveTaskState } from "../core/types/comfyui";
+import type { TaskLiveState } from "../core/types/comfyui";
 
-export interface TaskLiveState extends ComfyLiveTaskState {
-  providerId?: string;
-  activeSlots?: number;
-  queuedSlots?: number;
-  completedCount?: number;
-  failedCount?: number;
-  targetCount?: number;
-}
+export type { TaskLiveState };
 
 export interface TaskLiveStoreState {
   byTaskId: Record<string, TaskLiveState>;

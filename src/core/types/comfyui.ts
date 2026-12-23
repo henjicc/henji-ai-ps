@@ -348,6 +348,16 @@ export interface ComfyLiveTaskState {
   previewUrl?: string;
 }
 
+/** Non-persisted live progress of a task: provider concurrency, batch counters, ComfyUI stage. */
+export interface TaskLiveState extends ComfyLiveTaskState {
+  providerId?: string;
+  activeSlots?: number;
+  queuedSlots?: number;
+  completedCount?: number;
+  failedCount?: number;
+  targetCount?: number;
+}
+
 export interface ComfySystemTelemetry {
   gpuName?: string;
   gpuUtil?: number;

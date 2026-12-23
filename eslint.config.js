@@ -41,6 +41,24 @@ export default tseslint.config(
     },
   },
   {
+    // 底层模块不得反向依赖状态、业务编排或界面，见 docs/rules/architecture.md。
+    files: ["src/{core,infrastructure,photoshop}/**/*.ts"],
+    ignores: ["**/*.spec.ts"],
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          patterns: [
+            {
+              regex: "^(\\.\\./)+(store|features|webview|webview-bridge)(/|$)",
+              message: "底层模块不得依赖上层；改用参数或回调由调用方注入。",
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
     files: [
       "scripts/**/*.{js,mjs,cjs}",
       "site/scripts/**/*.{js,mjs,cjs}",

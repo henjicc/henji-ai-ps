@@ -105,7 +105,6 @@ import {
 } from "../../infrastructure/comfyui";
 import { saveComfyUiConfig } from "../../infrastructure/storage";
 import { ProviderConcurrencyScheduler } from "../scheduler/provider-concurrency";
-import { useTaskLiveStore } from "../../store/task-live-store";
 import {
   HENJI_BRIDGE_SCHEMA_VERSION,
   type HenjiWorkflowPackage,
@@ -132,7 +131,6 @@ beforeEach(() => {
   captureComfyCanvasAndMask.mockReset();
   captureComfyLayer.mockReset();
   resetComfyUiRuntimeForTests();
-  useTaskLiveStore.setState({ byTaskId: {} });
 });
 
 describe("runGeneration provider gate", () => {
@@ -774,6 +772,7 @@ describe("runGeneration provider gate", () => {
       data: new Uint8Array(64 * 64 * 4).fill(128),
     });
 
+    const livePatches: object[] = [];
     const onPrepared = vi.fn();
     const onToolResult = vi.fn();
     const execute = vi.fn(async (req) => {
@@ -805,6 +804,7 @@ describe("runGeneration provider gate", () => {
       feather: 15,
       controls: { modelParams: { __layer__depth: "77" } },
       requestId: "task-comfy-1",
+      onLiveState: (patch) => livePatches.push(patch),
       targetDocumentId: 9,
       onPrepared,
       onToolResult,
@@ -836,7 +836,7 @@ describe("runGeneration provider gate", () => {
         workflowId: "rmbg-edit",
       }),
     );
-    expect(useTaskLiveStore.getState().byTaskId["task-comfy-1"]).toMatchObject({
+    expect(Object.assign({}, ...livePatches)).toMatchObject({
       phase: "executing",
       step: 5,
       maxSteps: 10,
@@ -1476,6 +1476,7 @@ describe("resolveEffectiveComfySizeConstraint (VRAM+RAM safety guard & K-tiers)"
       ),
     } as unknown as SdkGenerationBridge;
 
+    const livePatches: object[] = [];
     const result = await runGeneration({
       model,
       prompt: "six batch",
@@ -1483,6 +1484,7 @@ describe("resolveEffectiveComfySizeConstraint (VRAM+RAM safety guard & K-tiers)"
       snapRatio: false,
       count: 6,
       requestId: "batch-task-1",
+      onLiveState: (patch) => livePatches.push(patch),
       targetDocumentId: 42,
       sdkGenerationBridge: bridge,
       concurrencyScheduler: scheduler,
@@ -1513,7 +1515,7 @@ describe("resolveEffectiveComfySizeConstraint (VRAM+RAM safety guard & K-tiers)"
     expect(failedSlots).toEqual([2]);
     expect(streamedSlots).toHaveLength(5);
     expect(result.resultUrls).toHaveLength(5);
-    expect(useTaskLiveStore.getState().byTaskId["batch-task-1"]).toMatchObject({
+    expect(Object.assign({}, ...livePatches)).toMatchObject({
       providerId: "apimart",
       completedCount: 5,
       failedCount: 1,

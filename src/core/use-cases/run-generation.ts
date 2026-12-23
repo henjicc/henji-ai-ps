@@ -4,6 +4,7 @@ import type {
   ComfyToolTaskResult,
   CropStitchPlan,
   HenjiWorkflowPackage,
+  TaskLiveState,
 } from "../types/comfyui";
 import type { GenerationCheckpoint } from "../types/generation-checkpoint";
 import {
@@ -84,7 +85,6 @@ import {
   type ComfyUiGenerationBridge,
   type ComfyUploadMedia,
 } from "../../infrastructure/comfyui";
-import { useTaskLiveStore } from "../../store/task-live-store";
 import { recordDiagnostic } from "../../infrastructure/diagnostics/ring-buffer";
 import {
   collectModelOptions,
@@ -158,6 +158,8 @@ export interface RunGenerationInput {
   onSubtaskResult?: (info: SubtaskResultInfo) => void;
   /** Invoked when a fan-out subtask fails (non-cancellation). */
   onSubtaskError?: (info: SubtaskErrorInfo) => void;
+  /** Invoked with live progress patches; the caller owns where they are stored. */
+  onLiveState?: (patch: Partial<TaskLiveState>) => void;
   /** Number of independent generation calls to fan out (1..6, default 1). */
   count?: number;
   /** Shared mutex protecting PS capture; defaults to module-level `psCaptureMutex`. */
@@ -859,14 +861,14 @@ export async function runGeneration(
   let firstError: unknown = null;
 
   const syncLiveState = () => {
-    if (!liveTaskId || isCancelled?.()) return;
+    if (isCancelled?.()) return;
     const phase =
       lastConcurrency.activeSlots > 0
         ? ("executing" as const)
         : lastConcurrency.queuedSlots > 0
           ? ("queued" as const)
           : undefined;
-    useTaskLiveStore.getState().setLiveState(liveTaskId, {
+    input.onLiveState?.({
       providerId: lastConcurrency.providerId,
       activeSlots: lastConcurrency.activeSlots,
       queuedSlots: lastConcurrency.queuedSlots,
@@ -1395,8 +1397,8 @@ async function runComfyUiGeneration(
   let firstError: unknown = null;
 
   const syncConcurrencyLiveState = () => {
-    if (!liveTaskId || isCancelled?.()) return;
-    useTaskLiveStore.getState().setLiveState(liveTaskId, {
+    if (isCancelled?.()) return;
+    input.onLiveState?.({
       providerId: lastConcurrency.providerId,
       activeSlots: lastConcurrency.activeSlots,
       queuedSlots: lastConcurrency.queuedSlots,
@@ -1458,8 +1460,8 @@ async function runComfyUiGeneration(
             isCancelled,
             onPending: slotIndex === 0 ? input.onPending : undefined,
             onLiveUpdate: (liveState) => {
-              if (liveTaskId && !isCancelled?.()) {
-                useTaskLiveStore.getState().setLiveState(liveTaskId, {
+              if (!isCancelled?.()) {
+                input.onLiveState?.({
                   ...liveState,
                   providerId: lastConcurrency.providerId,
                   activeSlots: lastConcurrency.activeSlots,
