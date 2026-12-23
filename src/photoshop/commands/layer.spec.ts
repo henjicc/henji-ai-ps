@@ -122,6 +122,7 @@ import { encodePng } from "../../infrastructure/comfyui/png-encoder";
 
 describe("generated layer placement failure safety", () => {
   beforeEach(() => {
+    vi.resetAllMocks();
     vi.restoreAllMocks();
     mocks.tempFile.write.mockReset();
     mocks.tempFile.delete.mockReset().mockResolvedValue(0);

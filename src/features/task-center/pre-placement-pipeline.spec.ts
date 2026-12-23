@@ -1283,7 +1283,7 @@ describe("pre-placement in-memory pipeline & fused Smart Object write", () => {
     const pngBytes = encodePng(movRgba, w, h, 4);
     const media = inspectImageBytes(pngBytes, "image/png");
 
-    const wireInMemoryPlacement = (markSelectionCleared: ReturnType<typeof vi.fn>) => {
+    const wireInMemoryPlacement = (markSelectionCleared: () => void) => {
       mocks.placeImageToSelection.mockImplementationOnce(async (...args: unknown[]) => {
         const finalizeBeforeCommit = args[8] as
           | ((layerId: number) => Promise<void>)
