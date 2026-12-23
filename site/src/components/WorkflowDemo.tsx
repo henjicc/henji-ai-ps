@@ -28,10 +28,10 @@ export function WorkflowDemo({ locale }: { locale: SiteLocale }) {
   const [saved, setSaved] = useState(false);
   const t = (zh: string, en: string) => pickText(locale, zh, en);
   const nodes: NodeSpec[] = [
-    { x: 30, y: 60, w: 190, h: 110, title: t("PS 图层输入", "PS Layer Input"), rows: [t("选区图像", "Selection image"), t("选区蒙版", "Selection mask")], ps: true },
+    { x: 30, y: 60, w: 190, h: 110, title: t("PS 图层输入", "PS Input"), rows: [t("选区图像", "Selection image"), t("选区蒙版", "Selection mask")], ps: true },
     { x: 30, y: 260, w: 190, h: 90, title: t("加载模型", "Load Model"), rows: [t("你自己的模型", "Your own model")] },
     { x: 300, y: 190, w: 200, h: 150, title: t("重绘", "Inpaint"), rows: [t("图像", "image"), t("蒙版", "mask"), t("模型", "model"), t("提示词", "prompt")] },
-    { x: 600, y: 106, w: 210, h: 90, title: t("PS 输出回传", "PS Bridge Output"), rows: [t("置入为新图层", "Place as new layer")], ps: true },
+    { x: 600, y: 106, w: 210, h: 90, title: t("PS 输出回传", "PS Output"), rows: [t("置入为新图层", "Place as new layer")], ps: true },
   ];
   return (
     <div className="pane flow">

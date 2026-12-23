@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Check, Copy, X } from "lucide-react";
-import { AppleIcon, BrandTileSvg, WindowsIcon } from "./components/BrandMark";
+import { AppleIcon, BilibiliIcon, BrandTileSvg, GitHubIcon, StarIcon, WindowsIcon } from "./components/BrandMark";
 import { FitDemo } from "./components/FitDemo";
 import { HeroStage } from "./components/HeroStage";
 import { InstallerShowcase } from "./components/InstallerShowcase";
@@ -17,6 +17,7 @@ import {
   detectVisitorPlatform,
   fetchLatestComfyRelease,
   fetchLatestPluginRelease,
+  fetchStarCount,
   formatBytes,
   type LatestComfyReleaseInfo,
   type LatestPluginReleaseInfo,
@@ -62,6 +63,7 @@ export function App() {
   const [visitorOs, setVisitorOs] = useState<"win" | "mac">("win");
   const [pluginLatest, setPluginLatest] = useState<LatestPluginReleaseInfo | null>(null);
   const [comfyLatest, setComfyLatest] = useState<LatestComfyReleaseInfo | null>(null);
+  const [stars, setStars] = useState<number | null>(null);
   const [modal, setModal] = useState<ModalKind>(null);
   const [catalogTab, setCatalogTab] = useState<"workflows" | "nodes">("workflows");
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -84,6 +86,9 @@ export function App() {
     });
     void fetchLatestComfyRelease(controller.signal).then((info) => {
       if (info && !controller.signal.aborted) setComfyLatest(info);
+    });
+    void fetchStarCount(controller.signal).then((count) => {
+      if (!controller.signal.aborted) setStars(count);
     });
     return () => controller.abort();
   }, []);
@@ -127,22 +132,21 @@ export function App() {
   const downloads = [
     <a key="win" className={visitorOs === "win" ? "btn btn-solid" : "btn btn-glass"} href={pluginLinks.windowsUniversal.primaryUrl}>
       <WindowsIcon size={16} />
-      {t("下载 Windows 版", "Download for Windows")}
+      <span><i>{t("下载 ", "Download for ")}</i>Windows<i>{t(" 版", "")}</i></span>
       {winSize && <small>{winSize}</small>}
     </a>,
     <a key="mac" className={visitorOs === "mac" ? "btn btn-solid" : "btn btn-glass"} href={pluginLinks.macosArm64.primaryUrl}>
       <AppleIcon size={16} />
-      {t("下载 macOS 版", "Download for macOS")}
+      <span><i>{t("下载 ", "Download for ")}</i>macOS<i>{t(" 版", "")}</i></span>
       {macSize && <small>{macSize}</small>}
     </a>,
   ];
   if (visitorOs === "mac") downloads.reverse();
 
   const compareRows = [
-    [t("可用模型", "Models"), t("Firefly 和 Adobe 接入的合作模型", "Firefly and Adobe's partner models"), t(`${CLOUD_PROVIDERS.length} 家服务商的模型，加上你的 ComfyUI 工作流`, `Models from ${CLOUD_PROVIDERS.length} providers, plus your ComfyUI workflows`)],
-    [t("模型选择", "Who picks them"), t("使用 Adobe 提供的模型列表", "Choose from Adobe's list"), t("自行添加服务商和工作流", "You do. Saved workflows show up in the panel")],
-    [t("运行位置", "Where it runs"), t("云端", "Cloud"), t("云端或本机显卡", "Cloud, or your own GPU")],
-    [t("计费方式", "Cost"), t("消耗 Adobe 生成积分", "Adobe generative credits"), t("使用自己的 API Key，由服务商计费；本机运行免费", "Pay providers directly with your own keys; local runs are free")],
+    [t("可用模型", "Models"), t("Firefly 与合作模型", "Firefly and partner models"), t(`${CLOUD_PROVIDERS.length} 家服务商，以及 ComfyUI 工作流`, `${CLOUD_PROVIDERS.length} providers, plus ComfyUI workflows`)],
+    [t("运行位置", "Where it runs"), t("云端", "Cloud"), t("云端或本机", "Cloud or local")],
+    [t("计费方式", "Cost"), t("Adobe 生成积分", "Adobe generative credits"), t("服务商按量计费，本机免费", "Pay providers directly; local is free")],
   ];
 
   return (
@@ -157,8 +161,12 @@ export function App() {
         <a className="bar-link" href="#fit">{t("对齐与校色", "Alignment")}</a>
         <a className="bar-link" href="#installer">{t("安装", "Install")}</a>
         <a className="bar-link" href="#download">{t("下载", "Download")}</a>
-        <a className="bar-end" href={REPO_LINKS.authorHome}>{t("痕继痕迹", "henjicc.com")}</a>
-        <a className="bar-link" href={REPO_LINKS.psGithub} target="_blank" rel="noreferrer">GitHub</a>
+        <a className="bar-link bar-end" href={REPO_LINKS.authorHome}>{t("痕继痕迹", "henjicc.com")}</a>
+        <a className="star" href={REPO_LINKS.psGithub} target="_blank" rel="noreferrer">
+          <GitHubIcon size={16} />
+          <span>GitHub</span>
+          <em><StarIcon size={13} />{stars === null ? "Star" : stars.toLocaleString("en-US")}</em>
+        </a>
         <button type="button" onClick={toggleLocale} aria-label={t("Switch to English", "切换到中文")}>
           {locale === "zh" ? "EN" : "中文"}
         </button>
@@ -171,8 +179,8 @@ export function App() {
               <h1>{t("在 Photoshop 中使用", "The AI you use, ")}<br />{t("云端模型和 ComfyUI", "inside Photoshop")}</h1>
               <p className="lead">
                 {t(
-                  "支持多家服务商的云端模型和本机 ComfyUI 工作流，结果自动对齐，并以新图层置入。",
-                  "Cloud models with your own keys, or your own ComfyUI workflows. Results land in place, as layers.",
+                  "结果自动对齐，并以新图层置入。",
+                  "Cloud models or your own ComfyUI workflows, placed as layers.",
                 )}
               </p>
             </div>
@@ -186,16 +194,16 @@ export function App() {
             <h2>{t("在 Photoshop 中运行 ComfyUI 工作流", "Save a workflow, use it in Photoshop")}</h2>
             <p className="say">
               {t(
-                "安装 ComfyUI-Henjicc 节点包，在工作流中加入输入和输出节点并保存，即可在插件的模型列表中选择它。",
-                "Install the ComfyUI-Henjicc node pack, wire in two nodes and save. The workflow joins the plugin's model list, next to cloud models.",
+                "加入输入和输出节点并保存，即可在插件中选择。",
+                "Wire in two nodes and save. The workflow joins the plugin's model list.",
               )}
             </p>
           </div>
           <WorkflowDemo locale={locale} />
           <div className="points">
-            <div><b>{t("多种输出", "More than images")}</b><span>{t("支持将蒙版、透明图像、多个图层和 SVG 返回 Photoshop。", "Masks, cutouts, layer stacks and SVG all come back to Photoshop.")}</span></div>
-            <div><b>{t("模型检查", "Missing models, flagged first")}</b><span>{t("生成前检查工作流所需的模型，并列出缺少的文件。", "Workflow models are checked before running, and gaps are listed.")}</span></div>
-            <div><b>{t("显存适配", "Aware of your VRAM")}</b><span>{t("显示显存占用，并根据可用显存选择分辨率。", "The panel shows VRAM use and picks a resolution that fits.")}</span></div>
+            <div><b>{t("多种输出", "Rich outputs")}</b><span>{t("蒙版、透明图像、多图层和 SVG", "Masks, cutouts, layer stacks and SVG")}</span></div>
+            <div><b>{t("模型检查", "Model check")}</b><span>{t("生成前列出缺少的模型", "Checked before every run")}</span></div>
+            <div><b>{t("显存适配", "VRAM-aware")}</b><span>{t("根据可用显存选择分辨率", "Picks a resolution that fits")}</span></div>
           </div>
           <div className="links">
             <button type="button" onClick={() => { setCatalogTab("workflows"); setModal("comfy"); }}>{t("内置的 8 个工作流", "8 bundled workflows")}</button>
@@ -208,15 +216,15 @@ export function App() {
         <section id="fit">
           <div className="drift">
             <h2>{t("自动对齐与校色", "AI edits that fit back in")}</h2>
-            <p className="say">{t("模型返回的图像可能存在位移和色差，插件会在置入前自动校正。", "Model output often drifts or shifts color. The plugin corrects it before placing.")}</p>
+            <p className="say">{t("置入前校正模型返回图像的位移和色差。", "Corrects drift and color shifts before placing.")}</p>
           </div>
           <FitDemo locale={locale} />
         </section>
 
         <section id="compare">
-          <div className="drift"><h2>{t("与生成式填充的区别", "How it differs from Generative Fill")}</h2></div>
+          <div><h2>{t("与生成式填充的区别", "How it differs from Generative Fill")}</h2></div>
           <table className="compare">
-            <thead><tr><th /><th scope="col">{t("Photoshop 生成式填充", "Photoshop Generative Fill")}</th><th scope="col">{t("痕迹 AI", "Henji AI")}</th></tr></thead>
+            <thead><tr><th /><th scope="col">{t("生成式填充", "Generative Fill")}</th><th scope="col">{t("痕迹 AI", "Henji AI")}</th></tr></thead>
             <tbody>
               {compareRows.map(([name, ps, ours]) => (
                 <tr key={name}><th scope="row">{name}</th><td>{ps}</td><td>{ours}</td></tr>
@@ -234,9 +242,9 @@ export function App() {
           <div className="drift"><h2>{t("桌面安装器", "One installer for everything")}</h2></div>
           <div className="inst">
             <ul>
-              <li><b>{t("插件", "Plugin")}</b><span>{t("自动检测已安装的 Photoshop，支持便携版。", "Finds Photoshop on your computer, portable copies included.")}</span></li>
-              <li><b>{t("ComfyUI 节点", "ComfyUI nodes")}</b><span>{t("自动检测 ComfyUI 目录，不影响其他节点和 Python 环境。", "Detects your ComfyUI and adds only its own nodes.")}</span></li>
-              <li><b>{t("模型", "Models")}</b><span>{t("内置 8 个工作流，可下载缺少的模型，并使用已有模型。", "8 workflows included. Missing models download in one click; existing ones are reused.")}</span></li>
+              <li><b>{t("插件", "Plugin")}</b><span>{t("自动检测 Photoshop，支持便携版", "Finds Photoshop on your computer, portable copies included.")}</span></li>
+              <li><b>{t("ComfyUI 节点", "ComfyUI nodes")}</b><span>{t("不影响其他节点和 Python 环境", "Adds only its own nodes")}</span></li>
+              <li><b>{t("模型", "Models")}</b><span>{t("下载缺少的模型，使用已有模型", "Downloads what's missing, reuses the rest")}</span></li>
             </ul>
             <InstallerShowcase locale={locale} />
           </div>
@@ -253,20 +261,24 @@ export function App() {
           <div className="vista-copy">
             <h2>{t("下载", "Download")}</h2>
             <p>
-              {t("免费开源，Photoshop 2026 (27.0) 及以上", "Free and open source. Photoshop 2026 (27.0) or later")}
-              <span> · v{pluginVersion}{pluginPubDate ? ` · ${pluginPubDate}` : ""}</span>
+              {t("免费开源 · Photoshop 2026 及以上", "Free and open source · Photoshop 2026 or later")}
+              <span>v{pluginVersion}{pluginPubDate ? ` · ${pluginPubDate}` : ""}</span>
             </p>
             <div className="row">{downloads}</div>
+            <div className="thanks">
+              <a href={REPO_LINKS.psGithub} target="_blank" rel="noreferrer"><StarIcon size={15} />{t("点个 Star 支持一下", "Star on GitHub")}</a>
+              <a href={REPO_LINKS.bilibili} target="_blank" rel="noreferrer"><BilibiliIcon size={16} />{t("在 B 站关注我", "Follow on Bilibili")}</a>
+            </div>
           </div>
         </section>
 
         <div className="links links-dl">
-          <a href={pluginLinks.windowsX64.primaryUrl}>Windows x64</a>
-          <a href={pluginLinks.windowsArm64.primaryUrl}>Windows ARM64</a>
-          <a href={pluginLinks.ccx.primaryUrl}>.ccx</a>
-          <a href={pluginLinks.zip.primaryUrl}>{t("手动 .zip", "Manual .zip")}</a>
-          <a href={comfyZipLinks.primaryUrl}>{t("ComfyUI 节点", "ComfyUI nodes")}</a>
-          <button type="button" onClick={() => handleCopy("mac-xattr", "xattr -cr /Applications/HenjiAI-PS.app")}>
+          <a className="wide-only" href={pluginLinks.windowsX64.primaryUrl}>Windows x64</a>
+          <a className="wide-only" href={pluginLinks.windowsArm64.primaryUrl}>Windows ARM64</a>
+          <a className="wide-only" href={pluginLinks.ccx.primaryUrl}>.ccx</a>
+          <a className="wide-only" href={pluginLinks.zip.primaryUrl}>{t("手动 .zip", "Manual .zip")}</a>
+          <a className="wide-only" href={comfyZipLinks.primaryUrl}>{t("ComfyUI 节点", "ComfyUI nodes")}</a>
+          <button className="wide-only" type="button" onClick={() => handleCopy("mac-xattr", "xattr -cr /Applications/HenjiAI-PS.app")}>
             {copiedKey === "mac-xattr" ? t("已复制", "Copied") : t("macOS 无法打开？复制解除限制命令", "macOS blocked? Copy unlock command")}
           </button>
           <button type="button" onClick={() => setModal("verify")}>{t("更新日志与 SHA-256", "Release notes & SHA-256")}</button>
@@ -277,9 +289,9 @@ export function App() {
 
       <footer>
         <span>© 2026 痕继痕迹 (henjicc)</span>
-        <a href={REPO_LINKS.bilibili} target="_blank" rel="noreferrer">{t("哔哩哔哩", "Bilibili")}</a>
+        <a href={REPO_LINKS.authorHome}>{t("作者主页", "Author")}</a>
         <a href={REPO_LINKS.psLicense} target="_blank" rel="noreferrer">GPL-3.0</a>
-        <a href="/t/henji-ai-ps/llms.txt" target="_blank" rel="noreferrer">llms.txt</a>
+        <a className="wide-only" href="/t/henji-ai-ps/llms.txt" target="_blank" rel="noreferrer">llms.txt</a>
         <a className="footer-end" href={REPO_LINKS.icpUrl} target="_blank" rel="noreferrer">{REPO_LINKS.icpLabel}</a>
       </footer>
 

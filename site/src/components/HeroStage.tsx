@@ -138,7 +138,7 @@ export function HeroStage({ locale }: { locale: SiteLocale }) {
           <rect className="ants" x={box.x} y={box.y} width={box.w} height={box.h} />
           <rect className="ants ants-dash" x={box.x} y={box.y} width={box.w} height={box.h} />
         </svg>
-        <div className="layers">
+        <div className={edits.length > 0 ? "layers" : "layers is-empty"}>
           {[...edits].reverse().map((e) => (
             <button
               key={e.id}

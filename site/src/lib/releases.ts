@@ -445,6 +445,20 @@ export function fetchLatestComfyRelease(
   );
 }
 
+/** 数量太少时不展示，只保留“Star”入口。 */
+const MIN_VISIBLE_STARS = 10;
+
+export async function fetchStarCount(signal?: AbortSignal): Promise<number | null> {
+  try {
+    const res = await fetch(`https://api.github.com/repos/${PS_REPO}`, { signal });
+    if (!res.ok) return null;
+    const count = ((await res.json()) as { stargazers_count?: unknown }).stargazers_count;
+    return typeof count === "number" && count >= MIN_VISIBLE_STARS ? count : null;
+  } catch {
+    return null;
+  }
+}
+
 export function detectVisitorPlatform(): "mac" | "win" {
   if (typeof navigator === "undefined") return "win";
   const ua = navigator.userAgent || "";
