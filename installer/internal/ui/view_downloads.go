@@ -142,7 +142,7 @@ func (a *App) enqueueAllMissing(c *mui.Context, _ manifest.WorkflowSpec, matches
 	a.bindDownloadUIContext(c)
 	inst := a.ComfyInstance.Peek()
 	if inst == nil {
-		c.Toast("请先接入 ComfyUI 目录")
+		c.Toast("请先选择 ComfyUI 目录")
 		return
 	}
 
@@ -161,7 +161,7 @@ func (a *App) enqueueAllMissing(c *mui.Context, _ manifest.WorkflowSpec, matches
 		sources := a.ManifestData.ResolveDownloadURLs(sm.Model, preferred)
 		if len(sources) == 0 {
 			if firstErr == "" {
-				firstErr = "暂无可用镜像地址"
+				firstErr = "没有可用的下载地址"
 			}
 			continue
 		}
@@ -198,7 +198,7 @@ func (a *App) enqueueAllMissing(c *mui.Context, _ manifest.WorkflowSpec, matches
 		if firstErr != "" {
 			c.Toast(firstErr)
 		} else if alreadyActive > 0 {
-			c.Toast("缺失权重均已在下载队列中")
+			c.Toast("缺少的模型已在下载队列中")
 		}
 	}
 }
@@ -207,14 +207,14 @@ func (a *App) enqueueSingleModel(c *mui.Context, sm matcher.SlotMatchResult) {
 	a.bindDownloadUIContext(c)
 	inst := a.ComfyInstance.Peek()
 	if inst == nil {
-		c.Toast("请先接入 ComfyUI 目录")
+		c.Toast("请先选择 ComfyUI 目录")
 		return
 	}
 
 	preferred := mirrorIDFromLabel(a.MirrorChoice.Peek())
 	sources := a.ManifestData.ResolveDownloadURLs(sm.Model, preferred)
 	if len(sources) == 0 {
-		c.Toast("暂无可用镜像地址")
+		c.Toast("没有可用的下载地址")
 		return
 	}
 
@@ -273,7 +273,7 @@ func (a *App) resumeDownloadByID(c *mui.Context, id string) {
 	preferred := mirrorIDFromLabel(a.MirrorChoice.Peek())
 	sources := a.ManifestData.ResolveDownloadURLs(spec, preferred)
 	if len(sources) == 0 {
-		c.Toast("暂无可用镜像地址")
+		c.Toast("没有可用的下载地址")
 		return
 	}
 	if _, ok := a.dlMgr.Resume(id, sources); ok {
@@ -473,11 +473,11 @@ func (a *App) renderWorkflowListStatus(
 		case wfStatusPublished:
 			renderStatusInline(ColSuccess, "已同步")
 		case wfStatusReady:
-			renderStatusInline(ColSuccess, "就绪")
+			renderStatusInline(ColSuccess, "可用")
 		case wfStatusFuzzy:
 			renderStatusInline(ColWarning, "待确认")
 		case wfStatusMissing:
-			mui.Text(fmt.Sprintf("缺 %d 项", r.MissingReq)).Style(StMeta)
+			mui.Text(fmt.Sprintf("缺少 %d 个模型", r.MissingReq)).Style(StMeta)
 		}
 	})
 }
@@ -528,24 +528,8 @@ func (a *App) renderModelSlotDownloadCard(c *mui.Context, sm matcher.SlotMatchRe
 				}
 			})
 
-			mui.Row().Style(s.Shrink(0), s.Align(s.Center), s.Gap(6)).Children(func() {
-				switch st {
-				case downloader.StatusDownloading, downloader.StatusVerifying, downloader.StatusQueued:
-					mui.Button("暂停").Style(StBtnInlineSecondary).
-						OnClick(func() { a.pauseDownloadByID(c, taskID) })
-					mui.Button("取消").Style(StBtnInlineDanger).
-						OnClick(func() { a.cancelDownloadByID(c, taskID) })
-				case downloader.StatusPaused:
-					mui.Button("继续").Style(StBtnInlineSecondary).
-						OnClick(func() { a.resumeDownloadByID(c, taskID) })
-					mui.Button("取消").Style(StBtnInlineDanger).
-						OnClick(func() { a.cancelDownloadByID(c, taskID) })
-				case downloader.StatusFailed:
-					mui.Button("重试").Style(StBtnInlineSecondary).
-						OnClick(func() { a.resumeDownloadByID(c, taskID) })
-					mui.Button("取消").Style(StBtnInlineDanger).
-						OnClick(func() { a.cancelDownloadByID(c, taskID) })
-				}
+			mui.Row().Style(s.Shrink(0), s.Align(s.Center), s.Gap(2)).Children(func() {
+				a.renderDownloadActions(c, taskID, st)
 			})
 		})
 
@@ -587,89 +571,6 @@ func (a *App) renderModelSlotDownloadCard(c *mui.Context, sm matcher.SlotMatchRe
 		} else {
 			metaEl.TooltipTruncated()
 		}
-	})
-}
-
-func (a *App) renderDownloadQueueDialog(c *mui.Context) {
-	AnimatedDialog(a.QueueOpen, func(panel mui.Element) {
-		panel.Style(s.Width(480), s.Padding(16))
-		mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
-			mui.Text("下载队列").Style(StTitle)
-			mui.Button("关闭").Style(StBtnSecondary).OnClick(func() { a.QueueOpen.Set(false) })
-		})
-
-		mui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(300)).Children(func() {
-			mui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
-				mui.Show(func() bool { return len(a.Downloads.Get()) == 0 }, func() {
-					mui.Text("暂无下载任务").Style(StMuted)
-				}, func() {
-					// Key rows by task ID with ForStore so 200ms progress ticks update text/bars
-					// in place without destroying action buttons mid-click.
-					mui.ForStore(a.Downloads, func(it DownloadItem) string { return it.ID }, func(item *mui.Store[DownloadItem]) {
-						id := item.Peek().ID
-						filename := item.Peek().Filename
-						statusMemo := item.Select(func(it *DownloadItem) downloader.Status { return it.Status })
-						errMemo := item.Select(func(it *DownloadItem) string { return it.Error })
-
-						mui.Column().Style(StSubCard, s.Gap(6)).Children(func() {
-							mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
-								mui.Text(filename).
-									Style(s.FontSize(12), s.TextColor(ColText), s.NoWrap(true), s.Grow(1), s.Width(0)).
-									TooltipTruncated()
-								mui.Text(func() string {
-									return downloadStatusText(item.Get())
-								}).Style(s.FontSize(11), s.NoWrap(true), s.TextColor(func() s.Color {
-									return downloadStatusColor(statusMemo.Get())
-								}))
-							})
-
-							mui.ProgressBar(func() float64 {
-								return downloadProgressRatio(item.Get())
-							}).Style(s.Width(s.Fill), s.Height(4), s.TextColor(func() s.Color {
-								return downloadProgressBarColor(statusMemo.Get())
-							}))
-
-							mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
-								mui.Text(func() string {
-									return downloadQueueMetaText(item.Get())
-								}).Style(StMeta, s.NoWrap(true), s.Grow(1), s.Width(0))
-
-								mui.DynamicOn(statusMemo.Get, func(st downloader.Status) {
-									mui.Row().Style(s.Shrink(0), s.Align(s.Center), s.Gap(6)).Children(func() {
-										switch st {
-										case downloader.StatusDownloading, downloader.StatusVerifying, downloader.StatusQueued:
-											mui.Button("暂停").Style(StBtnInlineSecondary).
-												OnClick(func() { a.pauseDownloadByID(c, id) })
-											mui.Button("取消").Style(StBtnInlineDanger).
-												OnClick(func() { a.cancelDownloadByID(c, id) })
-										case downloader.StatusPaused:
-											mui.Button("继续").Style(StBtnInlineSecondary).
-												OnClick(func() { a.resumeDownloadByID(c, id) })
-											mui.Button("取消").Style(StBtnInlineDanger).
-												OnClick(func() { a.cancelDownloadByID(c, id) })
-										case downloader.StatusFailed:
-											mui.Button("重试").Style(StBtnInlineSecondary).
-												OnClick(func() { a.resumeDownloadByID(c, id) })
-											mui.Button("取消").Style(StBtnInlineDanger).
-												OnClick(func() { a.cancelDownloadByID(c, id) })
-										}
-									})
-								})
-							})
-
-							mui.DynamicOn(errMemo.Get, func(errText string) {
-								if errText == "" {
-									return
-								}
-								mui.Text(errText).
-									Style(s.FontSize(11), s.TextColor(ColDangerText), s.NoWrap(true), s.Width(s.Fill)).
-									Tooltip(errText)
-							})
-						})
-					})
-				})
-			})
-		})
 	})
 }
 
@@ -824,53 +725,5 @@ func formatSlotDownloadMeta(item DownloadItem) string {
 			parts = append(parts, pair)
 		}
 		return strings.Join(parts, " · ")
-	}
-}
-
-func downloadQueueMetaText(item DownloadItem) string {
-	var parts []string
-	if m := strings.TrimSpace(item.ActiveMirror); m != "" {
-		parts = append(parts, m)
-	}
-	if item.Status == downloader.StatusDone {
-		if sz := formatBytesGB(item.TotalBytes); sz != "" {
-			parts = append(parts, sz)
-		}
-	} else if pair := formatProgressBytes(item.BytesDone, item.TotalBytes); pair != "" {
-		parts = append(parts, pair)
-	} else if sz := formatBytesGB(item.TotalBytes); sz != "" {
-		parts = append(parts, sz)
-	}
-	return strings.Join(parts, " · ")
-}
-
-func downloadStatusText(item DownloadItem) string {
-	switch item.Status {
-	case downloader.StatusDone:
-		return "已完成"
-	case downloader.StatusQueued:
-		return "等待下载"
-	case downloader.StatusVerifying:
-		return "校验中…"
-	case downloader.StatusPaused:
-		if item.TotalBytes > 0 {
-			return fmt.Sprintf("已暂停 · %d%%", downloadProgressPct(item))
-		}
-		return "已暂停"
-	case downloader.StatusFailed:
-		return "失败"
-	default:
-		spd := formatSpeed(item.SpeedBps)
-		if item.TotalBytes > 0 {
-			pct := downloadProgressPct(item)
-			if spd != "" {
-				return fmt.Sprintf("%d%% · %s", pct, spd)
-			}
-			return fmt.Sprintf("%d%%", pct)
-		}
-		if spd != "" {
-			return spd
-		}
-		return "下载中…"
 	}
 }

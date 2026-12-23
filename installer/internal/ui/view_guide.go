@@ -79,11 +79,9 @@ func (a *App) renderComfyGuideDialog(c *mui.Context) {
 				if svgComfyTile != nil {
 					mui.Image(svgComfyTile).Style(s.Width(24), s.Height(24))
 				}
-				mui.Text("ComfyUI 工作流接入指南").Style(StTitle)
+				mui.Text("工作流指南").Style(StTitle)
 			})
-			mui.Button("×").Style(StBtnGhost, s.FontSize(14), s.Padding(0, 7)).OnClick(func() {
-				a.ComfyGuideOpen.Set(false)
-			})
+			renderIconButton(svgClose, "关闭", StBtnIcon, func() { a.ComfyGuideOpen.Set(false) })
 		})
 
 		// Visual ComfyUI mini-graph pipeline (node boxes + colored pins + flow arrows).
@@ -93,11 +91,11 @@ func (a *App) renderComfyGuideDialog(c *mui.Context) {
 		).Children(func() {
 			renderPipelineNodeBox(ColLink, "SuperLoader", "提示词 · 图 · 蒙版", false)
 			mui.Text("→").Style(s.FontSize(13), s.TextColor(ColTextSubtle))
-			renderPipelineNodeBox(ColLink, "ResolutionBoard", "比例 · K 档尺寸", false)
+			renderPipelineNodeBox(ColLink, "ResolutionBoard", "比例 · 分辨率", false)
 			mui.Text("→").Style(s.FontSize(13), s.TextColor(ColTextSubtle))
-			renderPipelineNodeBox(ColTextSubtle, "模型与采样", "原有生图主干", true)
+			renderPipelineNodeBox(ColTextSubtle, "模型与采样", "工作流原有部分", true)
 			mui.Text("→").Style(s.FontSize(13), s.TextColor(ColTextSubtle))
-			renderPipelineNodeBox(ColSuccess, "HenjiccOutput", "回传 PS（必接）", false)
+			renderPipelineNodeBox(ColSuccess, "HenjiccOutput", "返回 PS（必需）", false)
 		})
 
 		// Scannable 2x2 concise grid (no dense walls of text).
@@ -107,27 +105,27 @@ func (a *App) renderComfyGuideDialog(c *mui.Context) {
 					ColLink,
 					"输入 · SuperLoader",
 					"推荐",
-					"接收提示词、主图、选区蒙版与参考图；省略时自动识别 CLIPTextEncode / LoadImage。",
+					"接收提示词、图像、蒙版和参考图。未添加时自动识别 CLIPTextEncode / LoadImage。",
 				)
 				renderGuideGridCard(
 					ColLink,
 					"画布 · ResolutionBoard",
 					"推荐",
-					"写入 PS 比例与 1K–4K 分辨率并防爆显存；省略时自动改写 Empty*LatentImage。",
+					"使用 PS 中设置的比例和分辨率。未添加时自动修改 Empty*LatentImage。",
 				)
 			})
 			mui.Row().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
 				renderGuideGridCard(
 					ColSuccess,
 					"输出 · HenjiccOutput",
-					"必接",
-					"切换 output_mode 回传图层、局部修图、透明抠图、拆层组或 SVG 矢量。",
+					"必需",
+					"用 output_mode 选择返回图层、局部编辑、透明抠图、图层组或 SVG。",
 				)
 				renderGuideGridCard(
 					ColTextMuted,
-					"同步 · Ctrl+S 即同步",
+					"同步 · 保存工作流",
 					"自动",
-					"左侧「痕迹 PS」首次点同步绑定，之后每次保存即在 PS 生效；8 套官模可直接参考。",
+					"首次在左侧「痕迹 PS」中点击同步，之后保存工作流时自动更新。",
 				)
 			})
 		})
@@ -143,21 +141,21 @@ func (a *App) renderComfyGuideDialog(c *mui.Context) {
 			mui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
 				mui.Row().Style(
 					StBtnSecondary, s.Align(s.Center), s.Gap(6),
-				).Tooltip("复制完整 Markdown 节点规范，粘贴给 AI 协助改造你的工作流").OnClick(func() {
+				).Tooltip("复制节点说明，可发给 AI 协助修改工作流").OnClick(func() {
 					c.WriteClipboardThen(comfyAuthoringMarkdown, func(err error) {
 						if err != nil {
 							c.Toast("复制失败：" + err.Error())
 							return
 						}
-						c.Toast("已复制 Markdown 规范，可粘贴给 AI 协助改造工作流")
+						c.Toast("已复制")
 					})
 				}).Children(func() {
 					if svgCopy != nil {
 						mui.Icon(svgCopy).Style(s.Width(12), s.Height(12), s.TextColor(ColTextMuted))
 					}
-					mui.Text("复制 AI 指南 (MD)").Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(ColText))
+					mui.Text("复制节点说明").Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(ColText))
 				})
-				mui.PrimaryButton("我知道了").Style(StBtnPrimary).OnClick(func() {
+				mui.PrimaryButton("完成").Style(StBtnPrimary).OnClick(func() {
 					a.ComfyGuideOpen.Set(false)
 				})
 			})

@@ -233,7 +233,7 @@ func TestPSSelectionFooterAndCustomDirRefresh(t *testing.T) {
 	if insts := app.PsInstances.Peek(); len(insts) != 1 || !samePathFold(insts[0].InstallDir, psDir) || insts[0].Selected {
 		t.Fatalf("expected single unchecked up-to-date custom PS, got %+v", insts)
 	}
-	if tester.HasText("一键安装") || tester.HasText("一键更新") || tester.HasText("安装与更新") {
+	if tester.HasText("安装 (") || tester.HasText("更新 (") || tester.HasText("安装与更新 (") {
 		t.Fatal("footer primary CTA must be hidden when all PS are up to date")
 	}
 
@@ -244,7 +244,7 @@ func TestPSSelectionFooterAndCustomDirRefresh(t *testing.T) {
 	if insts := app.PsInstances.Peek(); len(insts) != 1 || !insts[0].Selected {
 		t.Fatalf("expected outdated custom PS selected after refresh, got %+v", insts)
 	}
-	if !tester.HasText("一键更新") || !tester.HasExactText("更新") {
+	if !tester.HasText("更新") || !tester.HasExactText("更新") {
 		t.Fatal("expected update CTA for outdated PS")
 	}
 
@@ -566,7 +566,7 @@ func TestSilentUpdateFloatingCardAndDismissDedup(t *testing.T) {
 	}
 
 	// 2. Dismissing records dismissed version so repeated check for same version does not reopen.
-	mustClick(t, tester, "×")
+	mustClick(t, tester, "关闭")
 	tester.Advance(200 * time.Millisecond)
 	if app.UpdateToastOpen.Peek() || app.DismissedPluginVer != "1.1.0" {
 		t.Fatalf("expected dismiss to close card and remember v1.1.0, open=%v dismissed=%q", app.UpdateToastOpen.Peek(), app.DismissedPluginVer)
@@ -983,24 +983,24 @@ func TestResetDialogFlowAndManagerMemoryReset(t *testing.T) {
 	if app.ResetOptManager.Peek() || app.ResetOptPluginSettings.Peek() || app.ResetOptPluginAPIKeys.Peek() {
 		t.Fatal("expected all reset options to default to false when opening dialog")
 	}
-	if btn, ok := tester.AccessByRole(mui.RoleButton, "确认重置"); !ok || !btn.Disabled {
+	if btn, ok := tester.AccessByRole(mui.RoleButton, "重置"); !ok || !btn.Disabled {
 		t.Fatalf("expected 确认重置 disabled when nothing is selected, ok=%v disabled=%v", ok, btn.Disabled)
 	}
 
-	// 3. Toggling high-risk API keys option switches button label to "确认彻底重置" and enables it.
-	mustClick(t, tester, "清除 PS 插件 API 密钥")
-	if btn, ok := tester.AccessByRole(mui.RoleButton, "确认彻底重置"); !ok || btn.Disabled {
-		t.Fatalf("expected enabled 确认彻底重置 when API keys option is checked, ok=%v disabled=%v", ok, btn.Disabled)
+	// 3. Toggling high-risk API keys option switches button label to "重置" and enables it.
+	mustClick(t, tester, "PS 插件 API Key")
+	if btn, ok := tester.AccessByRole(mui.RoleButton, "重置"); !ok || btn.Disabled {
+		t.Fatalf("expected enabled 重置 when API keys option is checked, ok=%v disabled=%v", ok, btn.Disabled)
 	}
 	// Uncheck API keys and check manager reset only.
-	mustClick(t, tester, "清除 PS 插件 API 密钥")
-	mustClick(t, tester, "管理器设置与缓存")
-	if btn, ok := tester.AccessByRole(mui.RoleButton, "确认重置"); !ok || btn.Disabled {
+	mustClick(t, tester, "PS 插件 API Key")
+	mustClick(t, tester, "安装器设置与缓存")
+	if btn, ok := tester.AccessByRole(mui.RoleButton, "重置"); !ok || btn.Disabled {
 		t.Fatalf("expected enabled 确认重置 for manager reset, ok=%v disabled=%v", ok, btn.Disabled)
 	}
 
 	// 4. Confirming executes reset, wipes App memory state, and triggers RefreshPS + AutoDetectComfy.
-	mustClick(t, tester, "确认重置")
+	mustClick(t, tester, "重置")
 	select {
 	case got := <-gotOptsCh:
 		if !got.ResetManager || got.ResetPluginSettings || got.ResetPluginAPIKeys {
@@ -1037,7 +1037,7 @@ func TestResetDialogFlowAndManagerMemoryReset(t *testing.T) {
 	if got := resetPSWarningNotice(false, true, "windows"); got != "" {
 		t.Fatalf("expected no warning when plugin unchecked, got %q", got)
 	}
-	if got := resetPSWarningNotice(true, true, "windows"); got != "检测到 Photoshop 正在运行，重启后生效" {
+	if got := resetPSWarningNotice(true, true, "windows"); got != "重启 Photoshop 后生效" {
 		t.Fatalf("unexpected running warning: %q", got)
 	}
 	if got := resetPSWarningNotice(true, false, "windows"); got != "" {
@@ -1049,13 +1049,13 @@ func TestResetDialogFlowAndManagerMemoryReset(t *testing.T) {
 	if got := resetPSWarningNotice(true, false, "linux"); got != "重启 Photoshop 后生效" {
 		t.Fatalf("unexpected non-scanning OS warning: %q", got)
 	}
-	if got := buildResetToast(false, true); got != "已重置管理器数据" {
+	if got := buildResetToast(false, true); got != "已重置" {
 		t.Fatalf("unexpected manager-only toast: %q", got)
 	}
-	if got := buildResetToast(true, true); got != "已提交重置，请重启 Photoshop 生效" {
+	if got := buildResetToast(true, true); got != "重启 Photoshop 后完成重置" {
 		t.Fatalf("unexpected plugin running toast: %q", got)
 	}
-	if got := buildResetToast(true, false); got != "已提交重置，下次启动 Photoshop 时生效" {
+	if got := buildResetToast(true, false); got != "下次启动 Photoshop 时完成重置" {
 		t.Fatalf("unexpected plugin offline toast: %q", got)
 	}
 
@@ -1367,8 +1367,8 @@ func TestModelsEnqueueAllMissingQueuedAndFailedCancel(t *testing.T) {
 	defer tester.Close()
 	tester.Frame()
 
-	// 1. Click footer "下载缺失" -> first slot Downloading, second slot Queued ("等待下载"), button disabled.
-	mustClick(t, tester, "下载缺失")
+	// 1. Click footer "下载缺少的模型" -> first slot Downloading, second slot Queued ("等待下载"), button disabled.
+	mustClick(t, tester, "下载缺少的模型")
 	select {
 	case <-started:
 	case <-time.After(2 * time.Second):
@@ -1399,7 +1399,7 @@ func TestModelsEnqueueAllMissingQueuedAndFailedCancel(t *testing.T) {
 	mu.Lock()
 	failNext = true
 	mu.Unlock()
-	mustClick(t, tester, "下载缺失")
+	mustClick(t, tester, "下载缺少的模型")
 	if !app.dlMgr.WaitIdle(2 * time.Second) {
 		t.Fatal("timed out waiting for failed downloads to settle")
 	}

@@ -291,24 +291,24 @@ func BuildRestartNotice(psUpdated, psRunning, comfyUpdated, comfyRunning bool) s
 	case psUpdated && comfyUpdated:
 		switch {
 		case psRunning && comfyRunning:
-			return "PS 插件与 ComfyUI-Henjicc 节点已更新，请分别重启 Photoshop 与 ComfyUI 使新版生效"
+			return "PS 插件与 ComfyUI-Henjicc 节点已更新，重启 Photoshop 与 ComfyUI 后生效"
 		case psRunning && !comfyRunning:
-			return "PS 插件与 ComfyUI-Henjicc 节点已更新，请重启 Photoshop，启动 ComfyUI 即可生效"
+			return "PS 插件与 ComfyUI-Henjicc 节点已更新，重启 Photoshop 并启动 ComfyUI 后生效"
 		case !psRunning && comfyRunning:
-			return "PS 插件与 ComfyUI-Henjicc 节点已更新，请重启 ComfyUI，启动 Photoshop 即可生效"
+			return "PS 插件与 ComfyUI-Henjicc 节点已更新，重启 ComfyUI 并启动 Photoshop 后生效"
 		default:
-			return "PS 插件与 ComfyUI-Henjicc 节点已就绪，启动 Photoshop 与 ComfyUI 即可使用"
+			return "PS 插件与 ComfyUI-Henjicc 节点已安装，启动 Photoshop 与 ComfyUI 后即可使用"
 		}
 	case psUpdated:
 		if psRunning {
-			return "PS 插件已更新，请重启 Photoshop 使新版生效（增效工具 → 痕迹AI）"
+			return "PS 插件已更新，重启 Photoshop 后生效（增效工具 → 痕迹AI）"
 		}
-		return "PS 插件已就绪，启动 Photoshop 即可使用（增效工具 → 痕迹AI）"
+		return "PS 插件已安装，启动 Photoshop 后即可使用（增效工具 → 痕迹AI）"
 	case comfyUpdated:
 		if comfyRunning {
-			return "ComfyUI-Henjicc 节点已更新，请重启 ComfyUI 使新版生效"
+			return "ComfyUI-Henjicc 节点已更新，重启 ComfyUI 后生效"
 		}
-		return "ComfyUI-Henjicc 节点已部署，启动 ComfyUI 即可生效"
+		return "ComfyUI-Henjicc 节点已安装，启动 ComfyUI 后生效"
 	default:
 		return ""
 	}
@@ -923,7 +923,7 @@ func (a *App) renderTopBar(c *mui.Context) {
 				mui.Dynamic(func() {
 					res, nodeRes := a.PluginUpdate.Get(), a.NodeUpdate.Get()
 					if (res != nil && res.HasUpdate) || (nodeRes != nil && nodeRes.HasUpdate) {
-						mui.Text("有新版").Style(s.TextColor(ColLink), s.NoWrap(true))
+						mui.Text("有更新").Style(s.TextColor(ColLink), s.NoWrap(true))
 					}
 				})
 			})
@@ -963,7 +963,7 @@ func (a *App) renderDevSourceDialog(c *mui.Context) {
 		panel.Style(s.Width(440))
 		mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
 			mui.Text("本地开发源").Style(StTitle)
-			mui.Button("关闭").Style(StBtnSecondary).OnClick(func() { a.DevDialogOpen.Set(false) })
+			renderIconButton(svgClose, "关闭", StBtnIcon, func() { a.DevDialogOpen.Set(false) })
 		})
 
 		mui.Column().Style(StSubCard, s.Gap(6)).Children(func() {
@@ -1014,14 +1014,14 @@ func (a *App) handleDroppedFiles(c *mui.Context, files []string) {
 					a.syncComfyEndpointToShared(refreshed.Endpoint, false)
 				}
 				a.ComfyStatusMsg.Set("")
-				c.Toast("已接入 ComfyUI：" + filepath.Base(root))
+				c.Toast("已选择 ComfyUI：" + filepath.Base(root))
 				return
 			}
 			if st, err := os.Stat(f); err == nil && st.IsDir() {
 				if inst := a.ComfyInstance.Peek(); inst != nil {
 					if _, err := comfyext.MountModelDir(inst.ExtraPathsFile, f); err == nil {
 						a.SetComfyInstance(inst, false)
-						c.Toast("已挂载目录：" + filepath.Base(f))
+						c.Toast("已添加模型目录：" + filepath.Base(f))
 						return
 					}
 				}

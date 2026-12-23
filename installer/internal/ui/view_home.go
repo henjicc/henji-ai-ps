@@ -35,7 +35,7 @@ func (a *App) homePlan() homePlan {
 	}
 	inst := a.ComfyInstance.Get()
 	if inst == nil {
-		plan.Blocked = "先选 ComfyUI 的位置"
+		plan.Blocked = "请选择 ComfyUI 目录"
 		return plan
 	}
 	plan.Comfy = inst
@@ -66,12 +66,12 @@ func (p homePlan) summary() string {
 	if len(parts) == 0 {
 		return ""
 	}
-	text := "将安装" + strings.Join(parts, "、")
+	text := "将安装：" + strings.Join(parts, "、")
 	if p.DownloadBytes > 0 {
-		text += "，下载 " + formatBytesGB(p.DownloadBytes)
+		text += "；需下载 " + formatBytesGB(p.DownloadBytes)
 	}
 	if p.PS.NeedsAdmin {
-		text += "，会请求管理员授权"
+		text += "；需要管理员权限"
 	}
 	return text
 }
@@ -118,7 +118,7 @@ func renderHomeTitle(title string, sub any) {
 }
 
 func (a *App) renderHomeSetup(c *mui.Context) {
-	renderHomeTitle("把 AI 装进 Photoshop", "选好怎么出图，一次装完")
+	renderHomeTitle("安装插件", "选择 Photoshop 版本和图像生成方式")
 
 	mui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
 		a.renderPSPreflight(c)
@@ -134,10 +134,10 @@ func (a *App) renderHomeSetup(c *mui.Context) {
 		})
 	})
 
-	mui.Text("用什么出图").Style(s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(ColText), s.Padding(22, 0, 10, 0))
+	mui.Text("图像生成方式").Style(s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(ColText), s.Padding(22, 0, 10, 0))
 	mui.Row().Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
-		a.renderHomeWay(a.HomeUseAPI, "云端 API", "填服务商密钥，不吃显卡")
-		a.renderHomeWay(a.HomeUseComfy, "本机 ComfyUI", "用自己的显卡和工作流")
+		a.renderHomeWay(a.HomeUseAPI, "云端 API", "使用服务商 API Key，无需独立显卡")
+		a.renderHomeWay(a.HomeUseComfy, "本机 ComfyUI", "使用本机显卡运行工作流")
 	})
 	mui.Show(a.HomeUseComfy, func() { a.renderHomeComfyOptions(c) })
 }
@@ -151,14 +151,14 @@ func (a *App) renderHomeNoPS(c *mui.Context) {
 		return s.Of(base, s.Padding(14, 16), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(12))
 	})).Children(func() {
 		mui.Column().Style(s.Gap(2), s.Grow(1), s.Width(0)).Children(func() {
-			title := "没找到 Photoshop"
+			title := "未检测到 Photoshop"
 			if len(a.PsUnsupported.Get()) > 0 {
-				title = "没找到兼容的 Photoshop"
+				title = "未检测到兼容的 Photoshop"
 			}
 			mui.Text(title).Style(StTitle)
-			mui.Text("需要 Photoshop 2026 (27.0) 及以上，也可以把安装目录拖进来").Style(StMuted)
+			mui.Text("需要 Photoshop 2026 (27.0) 或更高版本，可拖入安装目录").Style(StMuted)
 		})
-		mui.Button("重新扫描").Style(StBtnPillSecondary).OnClick(func() { a.RefreshPS() })
+		renderIconButton(svgRefresh, "重新扫描", StBtnIcon, func() { a.RefreshPS() })
 		mui.Button("选择目录").Style(StBtnPillSecondary).OnClick(func() { a.browseForPSDir(c) })
 	})
 }
@@ -169,11 +169,11 @@ func (a *App) renderHomePSRow(inst psdetect.PSInstance) {
 		mui.Text(inst.Version).Style(s.FontSize(13), s.TextColor(ColTextMuted), s.Grow(1), s.Width(0))
 		switch {
 		case isPSPluginOutdated(inst):
-			mui.Text(fmt.Sprintf("v%s 可更新到 v%s", inst.InstalledVersion, AppVersion)).Style(s.FontSize(12), s.TextColor(ColLink), s.NoWrap(true))
+			mui.Text(fmt.Sprintf("v%s → v%s", inst.InstalledVersion, AppVersion)).Style(s.FontSize(12), s.TextColor(ColLink), s.NoWrap(true))
 		case isPSPluginInstalled(inst):
 			mui.Text("已安装 v"+inst.InstalledVersion).Style(s.FontSize(12), s.TextColor(ColSuccess), s.NoWrap(true))
 		default:
-			mui.Text("可安装").Style(s.FontSize(12), s.TextColor(ColSuccess), s.NoWrap(true))
+			mui.Text("未安装").Style(s.FontSize(12), s.TextColor(ColTextMuted), s.NoWrap(true))
 		}
 	}
 	style := s.Of(StCard, s.Height(44), s.Padding(0, 16), s.Align(s.Center), s.Gap(12))
@@ -238,9 +238,9 @@ func (a *App) renderHomeComfyOptions(c *mui.Context) {
 		}
 		mui.Dynamic(func() {
 			inst := a.ComfyInstance.Get()
-			option("位置", func() {
+			option("目录", func() {
 				if inst == nil {
-					mui.Text("没找到 ComfyUI").Style(s.FontSize(13), s.TextColor(ColTextMuted), s.Grow(1), s.Width(0))
+					mui.Text("未检测到 ComfyUI").Style(s.FontSize(13), s.TextColor(ColTextMuted), s.Grow(1), s.Width(0))
 					mui.Button("官网下载").Style(StBtnGhost).OnClick(func() { c.OpenURL("https://www.comfy.org/download") })
 					mui.Button("选择目录").Style(StBtnSecondary).OnClick(func() { a.browseForComfyDir(c) })
 					return
@@ -261,12 +261,12 @@ func (a *App) renderHomeComfyOptions(c *mui.Context) {
 				mui.SelectNamed(a.HomeWorkflowID, ids, func(id string) string {
 					wf := a.workflowByID(id)
 					if wf == nil {
-						return "先不下载模型"
+						return "暂不下载模型"
 					}
 					if r := readiness[id]; r.MissingBytes > 0 {
-						return fmt.Sprintf("%s（下载 %s）", wf.Name, formatBytesGB(r.MissingBytes))
+						return fmt.Sprintf("%s（需下载 %s）", wf.Name, formatBytesGB(r.MissingBytes))
 					}
-					return wf.Name + "（模型已有）"
+					return wf.Name + "（模型已就绪）"
 				}).Label("工作流").Style(s.Width(300), s.Height(30)).Disabled(a.HomeBusy)
 			})
 		})
@@ -304,7 +304,7 @@ func renderHomeRow(state homeRowState, title string, caption string, action func
 }
 
 func (a *App) renderHomeSummary(c *mui.Context) {
-	renderHomeTitle("装好了", "在 Photoshop 的“增效工具”菜单里打开痕迹 AI")
+	renderHomeTitle("安装完成", "在 Photoshop 菜单“增效工具”中打开痕迹 AI")
 	mui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
 		mui.Dynamic(func() {
 			var names []string
@@ -323,9 +323,9 @@ func (a *App) renderHomeSummary(c *mui.Context) {
 		})
 		mui.Dynamic(func() {
 			if a.HomeUseAPI.Get() {
-				renderHomeRow(homeRowTodo, "云端 API", "到插件的设置里填上密钥就能用", nil)
+				renderHomeRow(homeRowTodo, "云端 API", "请在插件设置中填写 API Key", nil)
 			} else {
-				renderHomeRow(homeRowOff, "云端 API", "想用时，在插件的设置里填密钥", nil)
+				renderHomeRow(homeRowOff, "云端 API", "未启用，可在插件设置中配置", nil)
 			}
 		})
 		mui.Dynamic(func() { a.renderHomeComfyRow() })
@@ -335,17 +335,17 @@ func (a *App) renderHomeSummary(c *mui.Context) {
 func (a *App) renderHomeComfyRow() {
 	inst := a.ComfyInstance.Get()
 	if inst == nil || !inst.HenjiccInstalled {
-		renderHomeRow(homeRowOff, "本机 ComfyUI", "以后想用再接，不影响云端", func() {
-			mui.Button("接入").Style(StBtnPillSecondary).OnClick(func() {
+		renderHomeRow(homeRowOff, "本机 ComfyUI", "未配置", func() {
+			mui.Button("配置").Style(StBtnPillSecondary).OnClick(func() {
 				a.HomeUseComfy.Set(true)
 				a.HomeEditing.Set(true)
 			})
 		})
 		return
 	}
-	caption, button := "节点已装好，模型以后再选", "选模型"
+	caption, button := "节点已安装，尚未选择工作流", "选择工作流"
 	if n := len(a.PublishedWfs.Get()); n > 0 {
-		caption, button = fmt.Sprintf("%d 套工作流可用", n), "工作流"
+		caption, button = fmt.Sprintf("%d 个工作流可用", n), "查看"
 	}
 	if badge := downloadQueueBadge(a.Downloads.Get()); badge != "" {
 		caption, button = "模型下载 "+badge, "查看"
@@ -431,7 +431,7 @@ func (a *App) runHomeInstall(c *mui.Context, plan homePlan) {
 		}
 		a.runInstallComfyNode(c, plan.Comfy, func(err error) {
 			if err != nil {
-				finish("ComfyUI 节点没装上", err)
+				finish("ComfyUI 节点安装失败", err)
 				return
 			}
 			models()
@@ -443,7 +443,7 @@ func (a *App) runHomeInstall(c *mui.Context, plan homePlan) {
 	}
 	a.runPSInstall(c, func(err error) {
 		if err != nil {
-			finish("插件没装上", err)
+			finish("插件安装失败", err)
 			return
 		}
 		node()

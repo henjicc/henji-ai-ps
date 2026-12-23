@@ -383,6 +383,22 @@ var (
 		mui.Animate(trControl),
 	)
 
+	StBtnIcon = s.Of(
+		s.Width(28),
+		s.Height(28),
+		s.Radius(7),
+		s.NoShrink(true),
+		s.Align(s.Center),
+		s.Justify(s.Center),
+		s.Background(s.Transparent),
+		s.TextColor(ColTextMuted),
+		s.Cursor(s.CursorPointer),
+		s.Hover(s.Background(ColSubtleFill), s.TextColor(ColText)),
+		s.Disabled(s.Background(s.Transparent), s.TextColor(ColTextSubtle), s.Opacity(0.4), s.Cursor(s.CursorDefault)),
+		mui.Animate(trControl),
+	)
+	StBtnIconDanger = s.Of(StBtnIcon, s.Hover(s.Background(ColDangerBg), s.TextColor(ColDangerText)))
+
 	StTopTab = s.Of(
 		s.Height(30),
 		s.Padding(0, 12),
@@ -445,6 +461,13 @@ var (
 	svgArrowRight  *mui.SVG
 	svgPlus        *mui.SVG
 	svgCheckCircle *mui.SVG
+	svgClose       *mui.SVG
+	svgPause       *mui.SVG
+	svgPlay        *mui.SVG
+	svgRefresh     *mui.SVG
+	svgFolder      *mui.SVG
+	svgTrash       *mui.SVG
+	svgClearDone   *mui.SVG
 )
 
 // Official ComfyUI ribbon mark path (viewBox 0 0 24 24, translated & scaled cleanly).
@@ -470,9 +493,23 @@ func init() {
 	svgInfo = strokeIcon(`<circle cx="12" cy="12" r="9"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/>`)
 	svgCopy = strokeIcon(`<rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>`)
 	svgArrowRight = strokeIcon(`<path d="M5 12h14M13 6l6 6-6 6"/>`)
+	svgClose = strokeIcon(`<path d="M6 6l12 12M18 6L6 18"/>`)
+	svgPause = strokeIcon(`<path d="M8.5 5v14M15.5 5v14"/>`)
+	svgPlay = strokeIcon(`<path d="M7 4.5v15l12-7.5z"/>`)
+	svgRefresh = strokeIcon(`<path d="M20 11a8 8 0 0 0-14.3-4L3 9.5"/><path d="M3 4v5.5h5.5"/><path d="M4 13a8 8 0 0 0 14.3 4l2.7-2.5"/><path d="M21 20v-5.5h-5.5"/>`)
+	svgFolder = strokeIcon(`<path d="M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>`)
+	svgTrash = strokeIcon(`<path d="M4 7h16M9 7V4.5h6V7M6.5 7l1 13h9l1-13M10 11v5M14 11v5"/>`)
+	svgClearDone = strokeIcon(`<path d="M3 6h11M3 12h7M3 18h7M14 16l2.5 2.5L21.5 13"/>`)
 	svgPlus = strokeIcon(`<path d="M12 5v14M5 12h14"/>`)
 	svgCheckMark = mui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`))
 	svgCheckCircle = mui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="#173425" stroke="#43B96B" stroke-width="1.3"/><path d="M5 8.2 L7.1 10.3 L11.2 5.9" fill="none" stroke="#43B96B" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>`))
+}
+
+// renderIconButton draws an icon-only action; label names it for the tooltip and screen readers.
+func renderIconButton(icon *mui.SVG, label string, style s.Attr, onClick func()) mui.Element {
+	return mui.ButtonBase().Label(label).Tooltip(label).Style(style).OnClick(onClick).Children(func() {
+		mui.Icon(icon).Style(s.Width(15), s.Height(15))
+	})
 }
 
 func strokeIcon(shapes string) *mui.SVG {

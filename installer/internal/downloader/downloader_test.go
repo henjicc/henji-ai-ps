@@ -701,3 +701,21 @@ func TestManagerWaitIdleAcrossQueuedHandoff(t *testing.T) {
 		t.Fatalf("expected both queued tasks to execute, got %d", calls.Load())
 	}
 }
+
+func TestClearCompletedKeepsUnfinishedTasks(t *testing.T) {
+	m := NewManager(ManagerOptions{})
+	for id, st := range map[string]Status{"done": StatusDone, "paused": StatusPaused, "failed": StatusFailed} {
+		m.tasks = append(m.tasks, &managedTask{snap: TaskSnapshot{ID: id, Status: st}})
+	}
+	if n := m.ClearCompleted(); n != 1 {
+		t.Fatalf("expected 1 cleared task, got %d", n)
+	}
+	for _, s := range m.Snapshot() {
+		if s.Status == StatusDone {
+			t.Fatal("completed task still listed")
+		}
+	}
+	if len(m.Snapshot()) != 2 {
+		t.Fatal("unfinished tasks must stay in the queue")
+	}
+}

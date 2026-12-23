@@ -385,6 +385,27 @@ func (m *Manager) Cancel(id string) bool {
 	return true
 }
 
+// ClearCompleted drops finished tasks from the list. The downloaded files stay on disk.
+func (m *Manager) ClearCompleted() int {
+	m.mu.Lock()
+	kept := make([]*managedTask, 0, len(m.tasks))
+	for _, t := range m.tasks {
+		if t.snap.Status != StatusDone {
+			kept = append(kept, t)
+		}
+	}
+	cleared := len(m.tasks) - len(kept)
+	m.tasks = kept
+	snaps := m.snapshotLocked()
+	cb := m.onChange
+	m.mu.Unlock()
+
+	if cleared > 0 && cb != nil {
+		cb(snaps)
+	}
+	return cleared
+}
+
 // PauseAll pauses every queued or active download without deleting `.part` files.
 func (m *Manager) PauseAll() int {
 	m.mu.Lock()

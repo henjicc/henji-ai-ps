@@ -234,9 +234,9 @@ func (a *App) runUpdateCheck(c *mui.Context, silent bool) {
 			if pluginRes != nil && pluginRes.HasUpdate {
 				c.Toast("发现新版本 v" + pluginRes.LatestVersion)
 			} else if nodeRes != nil && nodeRes.HasUpdate {
-				c.Toast("发现 ComfyUI-Henjicc 节点新版 v" + nodeRes.LatestVersion)
+				c.Toast("发现 ComfyUI-Henjicc 节点新版本 v" + nodeRes.LatestVersion)
 			} else {
-				c.Toast("当前已是最新版本")
+				c.Toast("已是最新版本")
 			}
 		})
 	}()
@@ -267,10 +267,10 @@ func (a *App) runDownloadAndLaunchUpdate(c *mui.Context) {
 				switch p.Stage {
 				case "verifying":
 					a.UpdateProgressPct.Set(100)
-					a.UpdateStatusText.Set("正在校验完整性…")
+					a.UpdateStatusText.Set("正在校验…")
 				case "ready":
 					a.UpdateProgressPct.Set(100)
-					a.UpdateStatusText.Set("正在应用更新并自动重启…")
+					a.UpdateStatusText.Set("正在安装更新，完成后自动重启…")
 				default:
 					if p.TotalBytes > 0 {
 						pct := int(p.BytesDone * 100 / p.TotalBytes)
@@ -305,7 +305,7 @@ func (a *App) runDownloadAndLaunchUpdate(c *mui.Context) {
 		}
 
 		c.Post(func() {
-			a.UpdateStatusText.Set("正在应用更新并自动重启…")
+			a.UpdateStatusText.Set("正在安装更新，完成后自动重启…")
 		})
 
 		// Release AppMutex BEFORE spawning the headless OTA applier so the relaunched
@@ -328,7 +328,7 @@ func (a *App) runDownloadAndLaunchUpdate(c *mui.Context) {
 
 		c.Post(func() {
 			a.UpdateDownloading.Set(false)
-			a.UpdateStatusText.Set("正在应用更新并自动重启…")
+			a.UpdateStatusText.Set("正在安装更新，完成后自动重启…")
 			os.Exit(0)
 		})
 	}()
@@ -364,7 +364,7 @@ func (a *App) renderUpdateFloatingCard(c *mui.Context) {
 					if hasPluginUpdate {
 						title = "发现新版本 v" + pluginRes.LatestVersion
 					} else if hasNodeUpdate {
-						title = "节点有新版 v" + nodeRes.LatestVersion
+						title = "节点有新版本 v" + nodeRes.LatestVersion
 					}
 
 					mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(6)).Children(func() {
@@ -374,10 +374,7 @@ func (a *App) renderUpdateFloatingCard(c *mui.Context) {
 								s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(ColText), s.NoWrap(true),
 							).TooltipTruncated()
 						})
-						mui.Button("×").
-							Style(StBtnGhost, s.Height(20), s.Padding(0, 6), s.FontSize(13)).
-							Tooltip("本次不再提醒此版本").
-							OnClick(func() { a.dismissUpdateFloatingCard() })
+						renderIconButton(svgClose, "关闭", s.Of(StBtnIcon, s.Width(22), s.Height(22)), func() { a.dismissUpdateFloatingCard() })
 					})
 
 					mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.End), s.Gap(6)).Children(func() {
@@ -402,7 +399,7 @@ func (a *App) renderUpdateFloatingCard(c *mui.Context) {
 								return
 							}
 							if inst.HenjiccHasGit && !a.AllowOverwriteGit.Peek() {
-								c.Toast("检测到 .git 保护，请先解锁后再更新节点")
+								c.Toast("节点目录是 Git 仓库，请先允许覆盖")
 								return
 							}
 							a.runInstallComfyNode(c, inst, nil)
@@ -420,9 +417,8 @@ func (a *App) renderUpdateDialog(c *mui.Context) {
 
 		mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
 			mui.Text("关于与更新").Style(StTitle)
-			mui.Button("关闭").Style(StBtnSecondary).Disabled(a.UpdateDownloading).OnClick(func() {
-				a.UpdateDialogOpen.Set(false)
-			})
+			renderIconButton(svgClose, "关闭", StBtnIcon, func() { a.UpdateDialogOpen.Set(false) }).
+				Disabled(a.UpdateDownloading)
 		})
 
 		// Compact brand & author metadata card
@@ -462,12 +458,12 @@ func (a *App) renderUpdateDialog(c *mui.Context) {
 					if a.UpdateChecking.Get() {
 						mui.Text("正在检查更新…").Style(StMeta)
 					} else if a.UpdateError.Get() == "" {
-						mui.Text("点击下方「检查更新」获取最新版本").Style(StMeta)
+						mui.Text("尚未检查更新").Style(StMeta)
 					}
 					return
 				}
 				if res.HasUpdate {
-					verTitle := "最新正式版"
+					verTitle := "最新版本"
 					if res.Channel == "beta" {
 						verTitle = "最新测试版"
 					}
@@ -553,15 +549,15 @@ func (a *App) renderUpdateDialog(c *mui.Context) {
 		mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
 			mui.Row().Style(s.Align(s.Center), s.Gap(4)).Children(func() {
 				mui.ButtonBase().
-					Label("复制诊断").
+					Label("复制诊断信息").
 					Style(StBtnGhost, s.Gap(4)).
-					Tooltip("复制脱敏的硬件与环境诊断信息，便于排查问题").
+					Tooltip("复制系统与环境信息，不含密钥").
 					OnClick(func() { a.runCopyDiagnostics(c) }).
 					Children(func() {
 						if svgCopy != nil {
 							mui.Icon(svgCopy).Style(s.Width(11), s.Height(11))
 						}
-						mui.Text("复制诊断").Style(s.NoWrap(true), s.MaxLines(1))
+						mui.Text("复制诊断信息").Style(s.NoWrap(true), s.MaxLines(1))
 					})
 
 				mui.Button("重置数据").

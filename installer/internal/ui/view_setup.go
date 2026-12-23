@@ -279,7 +279,7 @@ func (a *SetupApp) browseInstallDir(c *mui.Context) {
 			a.InstallDir.Set(resolved)
 			a.ErrorMsg.Set("")
 			if adjusted {
-				a.StatusMsg.Set("已自动追加 " + appinstall.InstallDirName + " 子目录")
+				a.StatusMsg.Set("将安装到 " + appinstall.InstallDirName + " 子目录")
 			} else {
 				a.StatusMsg.Set("")
 			}
@@ -312,7 +312,7 @@ func (a *SetupApp) runInstall(c *mui.Context) {
 
 	a.Busy.Set(true)
 	a.ErrorMsg.Set("")
-	a.StatusMsg.Set("正在写入程序与快捷方式…")
+	a.StatusMsg.Set("正在安装…")
 
 	installFn := a.OnInstall
 	if installFn == nil {
@@ -346,7 +346,7 @@ func (a *SetupApp) runInstall(c *mui.Context) {
 			c.Post(func() {
 				a.Busy.Set(false)
 				a.StatusMsg.Set("")
-				a.ErrorMsg.Set("安装已完成，但启动主程序失败：" + lerr.Error())
+				a.ErrorMsg.Set("安装完成，但无法启动：" + lerr.Error())
 			})
 			return
 		}
@@ -440,9 +440,9 @@ func (u *UninstallApp) View() {
 		// Body
 		mui.Column().Style(s.Width(s.Fill), s.Grow(1), s.Height(0), s.Padding(18, 22), s.Gap(12)).Children(func() {
 			mui.Column().Style(StCard, s.Gap(12)).Children(func() {
-				mui.Text("仅移除本工具，保留 Photoshop 插件、ComfyUI 节点与模型权重").Style(StBody)
+				mui.Text("Photoshop 插件、ComfyUI 节点和模型会保留").Style(StBody)
 				renderDivider()
-				mui.Checkbox(u.RemovePrefs, "同时清除本地偏好设置").Disabled(u.Busy)
+				mui.Checkbox(u.RemovePrefs, "同时删除安装器设置").Disabled(u.Busy)
 			})
 
 			mui.Dynamic(func() {

@@ -75,9 +75,9 @@ func psPrimaryButtonLabel(sum psSelectionSummary, busy bool) string {
 	}
 	switch {
 	case sum.SelectedInstall > 0 && sum.SelectedUpdate == 0:
-		return fmt.Sprintf("一键安装 (%d)", n)
+		return fmt.Sprintf("安装 (%d)", n)
 	case sum.SelectedUpdate > 0 && sum.SelectedInstall == 0:
-		return fmt.Sprintf("一键更新 (%d)", n)
+		return fmt.Sprintf("更新 (%d)", n)
 	case sum.SelectedInstall > 0 && sum.SelectedUpdate > 0:
 		return fmt.Sprintf("安装与更新 (%d)", n)
 	default:
@@ -92,18 +92,13 @@ func (a *App) renderPSModule(c *mui.Context) {
 			if len(a.PsInstances.Get()) == 0 {
 				return
 			}
-			mui.Button("+ 添加目录").Style(StBtnSecondary).
-				Tooltip("手动选择绿色版、便携版或自定义 Photoshop 目录").
-				Disabled(a.PsBusy).
-				OnClick(func() { a.browseForPSDir(c) })
-			mui.Button("刷新").Style(StBtnSecondary).
-				Tooltip("重新扫描本机 Photoshop 与运行状态").
-				Disabled(a.PsBusy).
-				OnClick(func() {
-					a.PsStatusMessage.Set("")
-					a.RefreshPS()
-					c.Toast("已重新扫描")
-				})
+			renderIconButton(svgPlus, "添加 Photoshop 目录", StBtnIcon, func() { a.browseForPSDir(c) }).
+				Disabled(a.PsBusy)
+			renderIconButton(svgRefresh, "重新扫描", StBtnIcon, func() {
+				a.PsStatusMessage.Set("")
+				a.RefreshPS()
+				c.Toast("已重新扫描")
+			}).Disabled(a.PsBusy)
 		})
 	})
 
@@ -200,17 +195,17 @@ func (a *App) renderPSModule(c *mui.Context) {
 			case sum.SelectedActionCount() > 0:
 				n := sum.SelectedActionCount()
 				if sum.NeedsAdmin {
-					mui.Text(fmt.Sprintf("已选 %d 项 · 将请求管理员授权", n)).Style(StMeta)
+					mui.Text(fmt.Sprintf("已选 %d 项 · 需要管理员权限", n)).Style(StMeta)
 				} else {
 					mui.Text(fmt.Sprintf("已选 %d 项", n)).Style(StMeta)
 				}
 			case sum.AllCompatibleUpToDate():
 				mui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
 					renderDot(ColSuccess)
-					mui.Text("已全部安装最新版本 · 右键卡片可重装").Style(StMeta)
+					mui.Text("均为最新版本").Style(StMeta)
 				})
 			case sum.PendingCount > 0:
-				mui.Text("勾选需要安装或更新的版本").Style(StMeta)
+				mui.Text("选择要安装或更新的版本").Style(StMeta)
 			case sum.TotalCount == 0 && unsupportedCount > 0:
 				mui.Text("仅支持 Photoshop 2026 (27.0) 及以上").Style(StMeta)
 			case sum.TotalCount == 0:
@@ -308,12 +303,12 @@ func (a *App) renderPSCard(c *mui.Context, inst psdetect.PSInstance) {
 						mui.Text(kindLabel).Style(StTagMuted)
 					}
 					if outdated {
-						renderStatusInline(ColLink, fmt.Sprintf("已装 v%s · 可更新至 v%s", inst.InstalledVersion, AppVersion))
+						renderStatusInline(ColLink, fmt.Sprintf("v%s → v%s", inst.InstalledVersion, AppVersion))
 						if inst.Running {
 							renderStatusInline(ColWarning, "运行中")
 						}
 					} else if installed {
-						renderStatusInline(ColSuccess, "已装 v"+inst.InstalledVersion)
+						renderStatusInline(ColSuccess, "已安装 v"+inst.InstalledVersion)
 						if inst.Running {
 							renderStatusInline(ColWarning, "运行中")
 						}
@@ -405,7 +400,7 @@ func (a *App) renderUninstallDialog(c *mui.Context) {
 			}, func() {
 				mui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
 					renderDot(ColWarning)
-					mui.Text("卸载后需重启 Photoshop 生效。").Style(s.FontSize(11), s.TextColor(ColWarningText))
+					mui.Text("重启 Photoshop 后生效。").Style(s.FontSize(11), s.TextColor(ColWarningText))
 				})
 			})
 		})
@@ -705,7 +700,7 @@ func (a *App) runPSUninstall(c *mui.Context, target psdetect.PSInstance) {
 			a.RefreshPS()
 			a.PsStatusMessage.Set("")
 			if target.Running {
-				c.Toast("已卸载，请重启 Photoshop 生效")
+				c.Toast("已卸载，重启 Photoshop 后生效")
 			} else {
 				c.Toast("已卸载")
 			}

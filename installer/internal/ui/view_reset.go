@@ -61,7 +61,7 @@ func resetPSWarningNotice(pluginSelected, psRunning bool, goos string) string {
 		return ""
 	}
 	if psRunning {
-		return "检测到 Photoshop 正在运行，重启后生效"
+		return "重启 Photoshop 后生效"
 	}
 	if goos != "windows" && goos != "darwin" {
 		return "重启 Photoshop 后生效"
@@ -71,12 +71,12 @@ func resetPSWarningNotice(pluginSelected, psRunning bool, goos string) string {
 
 func buildResetToast(resetPlugin, psRunning bool) string {
 	if !resetPlugin {
-		return "已重置管理器数据"
+		return "已重置"
 	}
 	if psRunning {
-		return "已提交重置，请重启 Photoshop 生效"
+		return "重启 Photoshop 后完成重置"
 	}
-	return "已提交重置，下次启动 Photoshop 时生效"
+	return "下次启动 Photoshop 时完成重置"
 }
 
 func (a *App) resetManagerMemoryState() {
@@ -164,20 +164,20 @@ func (a *App) renderResetDialog(c *mui.Context) {
 		mui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
 			a.renderResetOptionCard(
 				a.ResetOptManager,
-				"管理器设置与缓存",
-				"清除路径记忆、模型绑定与更新缓存",
+				"安装器设置与缓存",
+				"目录、模型选择和更新缓存",
 				false,
 			)
 			a.renderResetOptionCard(
 				a.ResetOptPluginSettings,
-				"PS 插件配置与任务缓存",
-				"恢复默认设置与引导、清空历史缓存（保留 API 密钥）",
+				"PS 插件设置与任务记录",
+				"保留 API Key",
 				false,
 			)
 			a.renderResetOptionCard(
 				a.ResetOptPluginAPIKeys,
-				"清除 PS 插件 API 密钥",
-				"清空全部云端密钥与 ComfyUI 令牌，不可恢复",
+				"PS 插件 API Key",
+				"包括 ComfyUI 访问令牌，无法恢复",
 				true,
 			)
 		})
@@ -202,7 +202,7 @@ func (a *App) renderResetDialog(c *mui.Context) {
 			}
 		})
 
-		mui.Text("不会删除已安装的插件、节点、模型权重或 PSD 文件").Style(StMeta)
+		mui.Text("不会删除插件、节点、模型和 PSD 文件").Style(StMeta)
 
 		mui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Gap(8), s.Padding(4, 0, 0, 0)).Children(func() {
 			mui.Button("取消").
@@ -212,14 +212,10 @@ func (a *App) renderResetDialog(c *mui.Context) {
 
 			mui.Button(func() string {
 				busy := a.ResetBusy.Get()
-				apiKeys := a.ResetOptPluginAPIKeys.Get()
 				if busy {
 					return "重置中…"
 				}
-				if apiKeys {
-					return "确认彻底重置"
-				}
-				return "确认重置"
+				return "重置"
 			}).
 				Style(StBtnDangerSolid).
 				Disabled(func() bool {

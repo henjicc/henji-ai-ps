@@ -76,18 +76,18 @@ func TestHomeInstallsPluginWithoutComfyOrAPI(t *testing.T) {
 	fail = false
 	mustClick(t, tester, "重试")
 	waitHomeIdle(t, app, tester)
-	if !tester.HasText("装好了") || !installButton(t, tester, "打开 Photoshop") {
+	if !tester.HasText("安装完成") || !installButton(t, tester, "打开 Photoshop") {
 		t.Fatal("expected summary after a successful retry")
 	}
 
 	// ComfyUI can be connected later from the summary, and backed out of.
-	mustClick(t, tester, "接入")
-	if !app.HomeUseComfy.Peek() || !tester.HasText("没找到 ComfyUI") || installButton(t, tester, "安装") {
+	mustClick(t, tester, "配置")
+	if !app.HomeUseComfy.Peek() || !tester.HasText("未检测到 ComfyUI") || installButton(t, tester, "安装") {
 		t.Fatal("expected ComfyUI setup to ask for a location before installing")
 	}
 	mustClick(t, tester, "本机 ComfyUI")
 	mustClick(t, tester, "完成")
-	if !tester.HasText("装好了") {
+	if !tester.HasText("安装完成") {
 		t.Fatal("expected to return to the summary after skipping ComfyUI")
 	}
 	assertNoUntracked(t, tester)
