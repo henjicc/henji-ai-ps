@@ -69,6 +69,11 @@ const FULL_CANVAS_REF_ID = "__full_canvas_ref__";
 const AUTO_RATIO = EDIT_RATIO_SAME;
 const PREVIEW_RETRY_DELAYS_MS = [300, 700, 1500] as const;
 
+const BATCH_COUNT_OPTIONS = [1, 2, 3, 4, 5, 6].map((n) => ({
+  value: String(n),
+  label: String(n),
+}));
+
 export function CreateView({
   snapshot,
   active,
@@ -1049,6 +1054,42 @@ export function CreateView({
       ? t("btn_follow_selection")
       : t("option_ratio_same");
 
+  const ratioField = ratioOptions.length > 0 && (
+            <div className="ps-field">
+              <span className="ps-label">{t("label_output_ratio")}</span>
+              <PsSelect
+                value={outputRatio}
+                options={[
+                  { value: AUTO_RATIO, label: firstRatioLabel },
+                  ...ratioOptions.map((ratio) => ({
+                    value: ratio,
+                    label: ratio,
+                  })),
+                ]}
+                onChange={(nextRatio) => {
+                  setOutputRatio(nextRatio);
+                  setDestOverride(null);
+                  if (!isCanvasAttached && nextRatio !== AUTO_RATIO) {
+                    const nextDest = resolveCreateOutputDestination({
+                      attachCanvas: false,
+                      selectedRatio: nextRatio,
+                      sourceWidth: canvasPreview?.width,
+                      sourceHeight: canvasPreview?.height,
+                      followSelection: false,
+                      hasSelection,
+                      manualOverride: null,
+                    });
+                    if (nextDest === "current") {
+                      void rpc("create.createRatioSelection", {
+                        ratio: nextRatio,
+                      });
+                    }
+                  }
+                }}
+              />
+            </div>
+          );
+
   return (
     <div className="ps-shell">
       <div className="ps-scroll">
@@ -1136,78 +1177,16 @@ export function CreateView({
             />
           </div>
 
-          {uiState && (
+          {uiState ? (
             <ModelControlsView
               uiState={uiState}
               controls={controls}
               onChange={patchControls}
+              ratioField={ratioField}
             />
+          ) : (
+            ratioField
           )}
-
-          {ratioOptions.length > 0 && (
-            <div className="ps-field">
-              <span className="ps-label">{t("label_output_ratio")}</span>
-              <PsSelect
-                value={outputRatio}
-                options={[
-                  { value: AUTO_RATIO, label: firstRatioLabel },
-                  ...ratioOptions.map((ratio) => ({
-                    value: ratio,
-                    label: ratio,
-                  })),
-                ]}
-                onChange={(nextRatio) => {
-                  setOutputRatio(nextRatio);
-                  setDestOverride(null);
-                  if (!isCanvasAttached && nextRatio !== AUTO_RATIO) {
-                    const nextDest = resolveCreateOutputDestination({
-                      attachCanvas: false,
-                      selectedRatio: nextRatio,
-                      sourceWidth: canvasPreview?.width,
-                      sourceHeight: canvasPreview?.height,
-                      followSelection: false,
-                      hasSelection,
-                      manualOverride: null,
-                    });
-                    if (nextDest === "current") {
-                      void rpc("create.createRatioSelection", {
-                        ratio: nextRatio,
-                      });
-                    }
-                  }
-                }}
-              />
-            </div>
-          )}
-
-          <div className="ps-field">
-            <span className="ps-label">{t("label_output_destination")}</span>
-            <PsSegmented
-              value={effectiveDestination}
-              options={[
-                {
-                  value: "current",
-                  label: canvasPreview?.isArtboardDocument
-                    ? t("dest_current_artboard")
-                    : t("dest_current_canvas"),
-                },
-                { value: "new-artboard", label: t("dest_new_artboard") },
-              ]}
-              onChange={(value) => {
-                const nextDest = value as OutputDestination;
-                setDestOverride(nextDest);
-                if (
-                  !isCanvasAttached &&
-                  nextDest === "current" &&
-                  isExplicitRatio
-                ) {
-                  void rpc("create.createRatioSelection", {
-                    ratio: outputRatio,
-                  });
-                }
-              }}
-            />
-          </div>
 
           {showMaskControls && (
             <>
@@ -1245,6 +1224,7 @@ export function CreateView({
                   max={100}
                   value={feather}
                   defaultValue={25}
+                  inline
                   onChange={setFeather}
                 />
               )}
@@ -1252,16 +1232,44 @@ export function CreateView({
           )}
 
           {supportsBatchCount && (
-            <PsSliderField
-              label={t("label_batch_count")}
-              min={1}
-              max={6}
-              step={1}
-              value={count}
-              defaultValue={1}
-              onChange={setCount}
-            />
+            <div className="ps-field">
+              <span className="ps-label">{t("label_batch_count")}</span>
+              <PsSegmented
+                value={String(count)}
+                options={BATCH_COUNT_OPTIONS}
+                onChange={(value) => setCount(Number(value))}
+              />
+            </div>
           )}
+
+          <div className="ps-field">
+            <span className="ps-label">{t("label_output_destination")}</span>
+            <PsSegmented
+              value={effectiveDestination}
+              options={[
+                {
+                  value: "current",
+                  label: canvasPreview?.isArtboardDocument
+                    ? t("dest_current_artboard")
+                    : t("dest_current_canvas"),
+                },
+                { value: "new-artboard", label: t("dest_new_artboard") },
+              ]}
+              onChange={(value) => {
+                const nextDest = value as OutputDestination;
+                setDestOverride(nextDest);
+                if (
+                  !isCanvasAttached &&
+                  nextDest === "current" &&
+                  isExplicitRatio
+                ) {
+                  void rpc("create.createRatioSelection", {
+                    ratio: outputRatio,
+                  });
+                }
+              }}
+            />
+          </div>
 
           {preflightBlock && (
             <ComfyPreflightCard

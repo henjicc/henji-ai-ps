@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { ChevronDown, ChevronRight, RefreshCw } from "lucide-react";
 import type { ModelUiControlValue } from "../../core/types";
 import type {
@@ -235,10 +235,12 @@ export function ModelControlsView({
   uiState,
   controls,
   onChange,
+  ratioField,
 }: {
   uiState: ResolvedModelUiState;
   controls: CreateControls;
   onChange: (patch: Partial<CreateControls>) => void;
+  ratioField?: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
   const caps = uiState.capabilities;
@@ -293,16 +295,19 @@ export function ModelControlsView({
       )}
 
       {uiState.showQualitySelect && (
-        <div className="ps-field">
-          <span className="ps-label">{t("label_quality")}</span>
-          <PsSelect
-            value={controls.qualitySelect ?? "auto"}
-            options={uiState.qualityOptions.map((quality) => ({
-              value: quality,
-              label: t(`option_quality_${quality}`),
-            }))}
-            onChange={(v) => onChange({ qualitySelect: v })}
-          />
+        <div className={ratioField ? "ps-field-pair" : undefined}>
+          <div className="ps-field">
+            <span className="ps-label">{t("label_quality")}</span>
+            <PsSelect
+              value={controls.qualitySelect ?? "auto"}
+              options={uiState.qualityOptions.map((quality) => ({
+                value: quality,
+                label: t(`option_quality_${quality}`),
+              }))}
+              onChange={(v) => onChange({ qualitySelect: v })}
+            />
+          </div>
+          {ratioField}
         </div>
       )}
 
@@ -456,6 +461,8 @@ export function ModelControlsView({
           )}
         </div>
       )}
+
+      {!uiState.showQualitySelect && ratioField}
     </>
   );
 }

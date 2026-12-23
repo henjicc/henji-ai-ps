@@ -923,6 +923,7 @@ export function PsSegmented({
           <button
             type="button"
             disabled={disabled}
+            aria-pressed={opt.value === value}
             className={`ps-seg-btn${opt.value === value ? " selected" : ""}`}
             onClick={(e) => {
               blurOnMouseClick(e);
@@ -1076,6 +1077,7 @@ export function PsSliderField({
   defaultValue,
   disabled,
   formatValue,
+  inline,
   onChange,
 }: {
   label: string;
@@ -1086,6 +1088,7 @@ export function PsSliderField({
   defaultValue?: number;
   disabled?: boolean;
   formatValue?: (v: number) => string;
+  inline?: boolean;
   onChange: (value: number) => void;
 }) {
   const [editing, setEditing] = useState(false);
@@ -1121,7 +1124,7 @@ export function PsSliderField({
   }, [editing]);
 
   return (
-    <div className="ps-field">
+    <div className={`ps-field${inline ? " ps-field-inline" : ""}`}>
       <div className="ps-field-header">
         <span className="ps-label">{label}</span>
         {editing ? (

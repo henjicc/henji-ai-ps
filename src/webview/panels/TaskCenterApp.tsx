@@ -799,9 +799,9 @@ export function TasksTabView({
 
   return (
     <div className="ps-shell">
-      <div className="ps-task-toolbar">
+      <div className="ps-subtab-strip">
         <div
-          className="ps-task-filter-group"
+          className="ps-subtab-group"
           role="tablist"
           aria-label={t("task_filter_label")}
         >
@@ -809,7 +809,7 @@ export function TasksTabView({
             type="button"
             role="tab"
             aria-selected={effectiveFilter === "all"}
-            className={`ps-task-filter-btn${effectiveFilter === "all" ? " active" : ""}`}
+            className={`ps-subtab${effectiveFilter === "all" ? " active" : ""}`}
             onClick={(e) => {
               if (e.detail > 0) e.currentTarget.blur();
               setFilter("all");
@@ -817,7 +817,7 @@ export function TasksTabView({
           >
             <span>{t("task_filter_all")}</span>
             {totalCount > 0 && (
-              <span className="ps-task-filter-count">{totalCount}</span>
+              <span className="ps-subtab-count">{totalCount}</span>
             )}
           </button>
           <button
@@ -825,7 +825,7 @@ export function TasksTabView({
             role="tab"
             aria-selected={effectiveFilter === "current"}
             disabled={snapshot.activeDocumentId == null}
-            className={`ps-task-filter-btn${effectiveFilter === "current" ? " active" : ""}`}
+            className={`ps-subtab${effectiveFilter === "current" ? " active" : ""}`}
             onClick={(e) => {
               if (e.detail > 0) e.currentTarget.blur();
               setFilter("current");
@@ -833,7 +833,7 @@ export function TasksTabView({
           >
             <span>{t("task_filter_current")}</span>
             {snapshot.activeDocumentId != null && currentDocTasks.length > 0 && (
-              <span className="ps-task-filter-count">
+              <span className="ps-subtab-count">
                 {currentDocTasks.length}
               </span>
             )}

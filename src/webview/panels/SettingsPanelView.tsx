@@ -1756,6 +1756,15 @@ export function SettingsPanelView({
       <div className="ps-tab-bar">
         <button
           type="button"
+          className="ps-detail-back ps-tab-bar-back"
+          data-tour-target="settings-close"
+          onClick={onClose}
+        >
+          <ChevronLeft size={14} />
+          <span>{t("settings_back")}</span>
+        </button>
+        <button
+          type="button"
           className={`ps-tab${settingsTab === "providers" ? " active" : ""}`}
           onClick={() => {
             setSettingsTab("providers");
@@ -1783,16 +1792,6 @@ export function SettingsPanelView({
           }}
         >
           {t("tab_settings_general")}
-        </button>
-        <div className="ps-tab-spacer" />
-        <button
-          type="button"
-          className="ps-btn ps-btn-quiet"
-          aria-label={t("btn_close")}
-          data-tour-target="settings-close"
-          onClick={onClose}
-        >
-          <X size={15} />
         </button>
       </div>
 
