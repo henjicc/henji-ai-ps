@@ -37,7 +37,7 @@
     "check": "pnpm typecheck && pnpm lint && pnpm test && pnpm build"
   },
   "dependencies": {
-    "@henjicc/ai-sdk": "0.26.1",
+    "@henjicc/ai-sdk": "0.26.2",
     "@tiptap/core": "^3.28.0",
     "@tiptap/extension-document": "^3.28.0",
     "@tiptap/extension-hard-break": "^3.28.0",
