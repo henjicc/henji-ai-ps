@@ -3,6 +3,7 @@ import {
   comfyModelOverrideKey,
   type ComfyPreflightResult,
 } from "../../core/types/comfyui";
+import { X } from "lucide-react";
 import { t } from "../../i18n";
 import { PsButton, PsSelect } from "./ui";
 
@@ -76,12 +77,13 @@ export function ComfyPreflightCard({
         </span>
         {onDismiss && (
           <PsButton
-            variant="secondary"
-            size="sm"
+            variant="quiet"
+            className="ps-task-icon-btn"
+            title={t("btn_close")}
             disabled={busy}
             onClick={onDismiss}
           >
-            {t("comfy_preflight_dismiss")}
+            <X size={12} />
           </PsButton>
         )}
       </div>

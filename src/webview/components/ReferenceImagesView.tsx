@@ -567,12 +567,11 @@ export function ReferenceImagesView({
             if (refIdx === null || refIdx === undefined) return null;
             return (
               <PsButton
-                variant="secondary"
-                size="sm"
+                variant="quiet"
+                tooltip={t("btn_delete")}
                 onClick={() => removeAt(refIdx)}
               >
-                <Trash2 size={12} />
-                {t("btn_delete")}
+                <Trash2 size={13} />
               </PsButton>
             );
           }}

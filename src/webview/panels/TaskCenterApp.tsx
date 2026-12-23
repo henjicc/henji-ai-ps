@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import {
   ArrowLeftRight,
   ArrowUpRight,
+  ChevronRight,
   Copy,
   CornerUpLeft,
   Download,
@@ -1087,7 +1088,7 @@ export function TaskMiniDockView({
             className="ps-mini-dock-spinner"
           />
           <span className="ps-mini-dock-text">{stageText}</span>
-          <span className="ps-mini-dock-link">{t("task_mini_view")}</span>
+          <ChevronRight size={13} className="ps-mini-dock-link" />
         </button>
         {summary.runningCount === 1 && (
           <PsTooltip
@@ -1130,7 +1131,7 @@ export function TaskMiniDockView({
           <span className="ps-mini-dock-text">
             {t("task_mini_failed", { count: summary.unreadFailedCount })}
           </span>
-          <span className="ps-mini-dock-link">{t("task_mini_view")}</span>
+          <ChevronRight size={13} className="ps-mini-dock-link" />
         </button>
         <button
           type="button"
@@ -1163,7 +1164,7 @@ export function TaskMiniDockView({
           <span className="ps-mini-dock-dot completed" />
         )}
         <span className="ps-mini-dock-text">{doneLabel}</span>
-        <span className="ps-mini-dock-link">{t("task_mini_view")}</span>
+        <ChevronRight size={13} className="ps-mini-dock-link" />
       </button>
       <button
         type="button"

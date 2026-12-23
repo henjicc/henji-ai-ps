@@ -6,7 +6,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { AlertTriangle, Check, Crop, RotateCcw } from "lucide-react";
+import { AlertTriangle, Check, Crop, RotateCcw, X } from "lucide-react";
 import {
   computeExpansionFromPreset,
   type OutpaintAnchor,
@@ -903,15 +903,15 @@ export function OutpaintToolView({
                     {t("outpaint_crop_waiting_guide")}
                   </span>
                   <PsButton
-                    variant="secondary"
-                    size="sm"
-                    className="ps-outpaint-crop-btn"
+                    variant="quiet"
+                    className="ps-task-icon-btn"
+                    tooltip={t("btn_cancel")}
                     disabled={cropActionBusy}
                     onClick={() =>
                       void handleCancelCrop(Boolean(cropState.cropError))
                     }
                   >
-                    {t("btn_cancel")}
+                    <X size={12} />
                   </PsButton>
                 </div>
                 {cropState.cropError && (

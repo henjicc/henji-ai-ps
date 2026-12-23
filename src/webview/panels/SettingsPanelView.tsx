@@ -556,12 +556,13 @@ function ComfyDetailView({
                   {t("comfy_btn_preflight")}
                 </PsButton>
                 <PsButton
-                  variant="secondary"
-                  size="sm"
+                  variant="quiet"
+                  className="ps-task-icon-btn"
+                  tooltip={t("btn_delete")}
                   disabled={isBusy}
                   onClick={() => void handleDelete(record.id)}
                 >
-                  {t("btn_delete")}
+                  <Trash2 size={12} />
                 </PsButton>
               </div>
               {preflightResultById[record.id] ? (
