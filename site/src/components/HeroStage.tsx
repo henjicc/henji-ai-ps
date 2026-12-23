@@ -88,8 +88,8 @@ export function HeroStage({ locale }: { locale: SiteLocale }) {
   const hint = busy
     ? t("正在生成", "Generating")
     : edits.length > 0
-      ? t("落成新图层了，点图层可以隐藏", "Placed as a new layer. Click it to hide.")
-      : t("在画面上拖一块，再点“生成图像”", "Drag an area, then press Generate");
+      ? t("已置入为新图层，点击图层可隐藏", "Placed as a new layer. Click it to hide.")
+      : t("在画面上拖动创建选区，然后点击“生成图像”", "Drag an area, then press Generate");
 
   return (
     <div className="work">

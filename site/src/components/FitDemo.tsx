@@ -4,10 +4,10 @@ import { pickText } from "../data/catalog";
 import { Scene } from "./SceneArt";
 
 const STEPS = [
-  ["模型直接返回", "Raw model output", "位置偏了一点，颜色也变了，选区边上有明显接缝。", "Slightly shifted, off-color, with a visible seam."],
-  ["对齐", "Align", "先对准整体，再修正局部变形。只拿没改动的地方当参照。", "Match the whole, then fix local warping, using only untouched areas."],
-  ["校色", "Color match", "整体色调和局部光线分开校正，跟周围接得上。", "Overall tone and local light are corrected separately."],
-  ["羽化蒙版", "Feathered mask", "按选区建好蒙版，边缘过渡自然，之后还能改。", "A soft mask from your selection, still editable afterwards."],
+  ["模型直接返回", "Raw model output", "存在位移和色差，选区边缘有明显接缝。", "Slightly shifted, off-color, with a visible seam."],
+  ["对齐", "Align", "先对齐整体，再修正局部变形，以未修改的区域为参照。", "Match the whole, then fix local warping, using only untouched areas."],
+  ["校色", "Color match", "分别校正整体色调和局部光线，与周围画面一致。", "Overall tone and local light are corrected separately."],
+  ["羽化蒙版", "Feathered mask", "根据选区创建羽化蒙版，之后仍可编辑。", "A soft mask from your selection, still editable afterwards."],
 ] as const;
 const STEP_MS = 1900;
 

@@ -17,7 +17,7 @@ function Art({ children, viewBox = "0 0 1600 900", className }: { children: Reac
 export function ToolCards({ locale }: { locale: SiteLocale }) {
   const cards: ReadonlyArray<{ id: string; zh: string; en: string; dZh: string; dEn: string; art: ReactNode }> = [
     {
-      id: "expand", zh: "扩图", en: "Outpaint", dZh: "画面不够宽，向外补全", dEn: "Extend the frame outwards",
+      id: "expand", zh: "扩图", en: "Outpaint", dZh: "向外扩展画面", dEn: "Extend the frame outwards",
       art: (
         <>
           <Art className="expand-in"><Scene mood="dawn" /></Art>
@@ -26,7 +26,7 @@ export function ToolCards({ locale }: { locale: SiteLocale }) {
       ),
     },
     {
-      id: "erase", zh: "消除", en: "Erase", dZh: "涂掉多余的东西", dEn: "Brush away what you don't want",
+      id: "erase", zh: "消除", en: "Erase", dZh: "涂抹并移除内容", dEn: "Brush away what you don't want",
       art: (
         <Art viewBox="690 440 720 405">
           <Scene mood="dawn" parts={["sky", "far", "lake", "near"]} />
@@ -36,7 +36,7 @@ export function ToolCards({ locale }: { locale: SiteLocale }) {
       ),
     },
     {
-      id: "upscale", zh: "放大", en: "Upscale", dZh: "小图放大，细节一起补", dEn: "Enlarge and rebuild detail",
+      id: "upscale", zh: "放大", en: "Upscale", dZh: "提高分辨率并补充细节", dEn: "Enlarge and rebuild detail",
       art: (
         <>
           <Art viewBox={HOUSE_VIEW} className="upscale-low"><Scene mood="night" /></Art>
@@ -46,7 +46,7 @@ export function ToolCards({ locale }: { locale: SiteLocale }) {
       ),
     },
     {
-      id: "split", zh: "拆图层", en: "Layer split", dZh: "平图拆成能单独编辑的图层", dEn: "Turn a flat image into editable layers",
+      id: "split", zh: "拆图层", en: "Layer split", dZh: "将图像拆分为可编辑的图层", dEn: "Turn a flat image into editable layers",
       art: (
         <div className="split">
           {STACK.map((parts, i) => (

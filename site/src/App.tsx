@@ -139,10 +139,10 @@ export function App() {
   if (visitorOs === "mac") downloads.reverse();
 
   const compareRows = [
-    [t("能用的模型", "Models"), t("Firefly 和 Adobe 接入的合作模型", "Firefly and Adobe's partner models"), t(`${CLOUD_PROVIDERS.length} 家服务商的模型，加上你的 ComfyUI 工作流`, `Models from ${CLOUD_PROVIDERS.length} providers, plus your ComfyUI workflows`)],
-    [t("模型由谁来选", "Who picks them"), t("从 Adobe 提供的列表里选", "Choose from Adobe's list"), t("自己接，工作流保存后就出现在面板里", "You do. Saved workflows show up in the panel")],
-    [t("在哪里运算", "Where it runs"), t("云端", "Cloud"), t("云端，或者自己的显卡", "Cloud, or your own GPU")],
-    [t("怎么计费", "Cost"), t("消耗 Adobe 生成积分", "Adobe generative credits"), t("用自己的密钥，直接付给服务商；本地运行不花钱", "Pay providers directly with your own keys; local runs are free")],
+    [t("可用模型", "Models"), t("Firefly 和 Adobe 接入的合作模型", "Firefly and Adobe's partner models"), t(`${CLOUD_PROVIDERS.length} 家服务商的模型，加上你的 ComfyUI 工作流`, `Models from ${CLOUD_PROVIDERS.length} providers, plus your ComfyUI workflows`)],
+    [t("模型选择", "Who picks them"), t("使用 Adobe 提供的模型列表", "Choose from Adobe's list"), t("自行添加服务商和工作流", "You do. Saved workflows show up in the panel")],
+    [t("运行位置", "Where it runs"), t("云端", "Cloud"), t("云端或本机显卡", "Cloud, or your own GPU")],
+    [t("计费方式", "Cost"), t("消耗 Adobe 生成积分", "Adobe generative credits"), t("使用自己的 API Key，由服务商计费；本机运行免费", "Pay providers directly with your own keys; local runs are free")],
   ];
 
   return (
@@ -168,10 +168,10 @@ export function App() {
         <header className="hero">
           <div className="hero-top">
             <div>
-              <h1>{t("你用的 AI，", "The AI you use, ")}<br />{t("都接进 Photoshop", "inside Photoshop")}</h1>
+              <h1>{t("在 Photoshop 中使用", "The AI you use, ")}<br />{t("云端模型和 ComfyUI", "inside Photoshop")}</h1>
               <p className="lead">
                 {t(
-                  "云端模型填上密钥就能用，自己的 ComfyUI 工作流也能用。改完落回原位，还是图层。",
+                  "支持多家服务商的云端模型和本机 ComfyUI 工作流，结果自动对齐，并以新图层置入。",
                   "Cloud models with your own keys, or your own ComfyUI workflows. Results land in place, as layers.",
                 )}
               </p>
@@ -183,22 +183,22 @@ export function App() {
 
         <section id="comfyui">
           <div className="drift">
-            <h2>{t("工作流存一下，就进了 Photoshop", "Save a workflow, use it in Photoshop")}</h2>
+            <h2>{t("在 Photoshop 中运行 ComfyUI 工作流", "Save a workflow, use it in Photoshop")}</h2>
             <p className="say">
               {t(
-                "装上 ComfyUI-Henjicc 节点包，在搭好的流程里接上两个节点再保存，插件的模型列表里就多了一项，跟云端模型一样用。",
+                "安装 ComfyUI-Henjicc 节点包，在工作流中加入输入和输出节点并保存，即可在插件的模型列表中选择它。",
                 "Install the ComfyUI-Henjicc node pack, wire in two nodes and save. The workflow joins the plugin's model list, next to cloud models.",
               )}
             </p>
           </div>
           <WorkflowDemo locale={locale} />
           <div className="points">
-            <div><b>{t("不只是图片", "More than images")}</b><span>{t("蒙版、透明抠图、多个图层和 SVG，都能传回 Photoshop。", "Masks, cutouts, layer stacks and SVG all come back to Photoshop.")}</span></div>
-            <div><b>{t("缺模型先告诉你", "Missing models, flagged first")}</b><span>{t("生成前检查工作流要用的模型，缺哪个直接列出来。", "Workflow models are checked before running, and gaps are listed.")}</span></div>
-            <div><b>{t("看着显存来", "Aware of your VRAM")}</b><span>{t("面板显示显存占用，分辨率按显卡余量自动选。", "The panel shows VRAM use and picks a resolution that fits.")}</span></div>
+            <div><b>{t("多种输出", "More than images")}</b><span>{t("支持将蒙版、透明图像、多个图层和 SVG 返回 Photoshop。", "Masks, cutouts, layer stacks and SVG all come back to Photoshop.")}</span></div>
+            <div><b>{t("模型检查", "Missing models, flagged first")}</b><span>{t("生成前检查工作流所需的模型，并列出缺少的文件。", "Workflow models are checked before running, and gaps are listed.")}</span></div>
+            <div><b>{t("显存适配", "Aware of your VRAM")}</b><span>{t("显示显存占用，并根据可用显存选择分辨率。", "The panel shows VRAM use and picks a resolution that fits.")}</span></div>
           </div>
           <div className="links">
-            <button type="button" onClick={() => { setCatalogTab("workflows"); setModal("comfy"); }}>{t("自带的 8 套工作流", "8 bundled workflows")}</button>
+            <button type="button" onClick={() => { setCatalogTab("workflows"); setModal("comfy"); }}>{t("内置的 8 个工作流", "8 bundled workflows")}</button>
             <button type="button" onClick={() => { setCatalogTab("nodes"); setModal("comfy"); }}>{t("Henji Bridge 与全部节点", "Henji Bridge and all nodes")}</button>
             <a href={REPO_LINKS.comfyGithub} target="_blank" rel="noreferrer">GitHub</a>
             <a href={REPO_LINKS.comfyRegistry} target="_blank" rel="noreferrer">Comfy Registry</a>
@@ -207,14 +207,14 @@ export function App() {
 
         <section id="fit">
           <div className="drift">
-            <h2>{t("AI 改过的图，要贴得回去", "AI edits that fit back in")}</h2>
-            <p className="say">{t("模型返回的图常常偏一点、变个色。插件在置入前先把它修正好。", "Model output often drifts or shifts color. The plugin corrects it before placing.")}</p>
+            <h2>{t("自动对齐与校色", "AI edits that fit back in")}</h2>
+            <p className="say">{t("模型返回的图像可能存在位移和色差，插件会在置入前自动校正。", "Model output often drifts or shifts color. The plugin corrects it before placing.")}</p>
           </div>
           <FitDemo locale={locale} />
         </section>
 
         <section id="compare">
-          <div className="drift"><h2>{t("和生成式填充有什么不同", "How it differs from Generative Fill")}</h2></div>
+          <div className="drift"><h2>{t("与生成式填充的区别", "How it differs from Generative Fill")}</h2></div>
           <table className="compare">
             <thead><tr><th /><th scope="col">{t("Photoshop 生成式填充", "Photoshop Generative Fill")}</th><th scope="col">{t("痕迹 AI", "Henji AI")}</th></tr></thead>
             <tbody>
@@ -226,17 +226,17 @@ export function App() {
         </section>
 
         <section id="tools">
-          <div className="drift"><h2>{t("常用的修图活也都在", "Everyday retouching, covered")}</h2></div>
+          <div className="drift"><h2>{t("修图工具", "Everyday retouching, covered")}</h2></div>
           <ToolCards locale={locale} />
         </section>
 
         <section id="installer">
-          <div className="drift"><h2>{t("一个安装包，全都装好", "One installer for everything")}</h2></div>
+          <div className="drift"><h2>{t("桌面安装器", "One installer for everything")}</h2></div>
           <div className="inst">
             <ul>
-              <li><b>{t("插件", "Plugin")}</b><span>{t("自动找到电脑上的 Photoshop，便携版也认得。", "Finds Photoshop on your computer, portable copies included.")}</span></li>
-              <li><b>{t("ComfyUI 节点", "ComfyUI nodes")}</b><span>{t("自动识别 ComfyUI 目录，只加自己的节点，不动你的环境。", "Detects your ComfyUI and adds only its own nodes.")}</span></li>
-              <li><b>{t("模型", "Models")}</b><span>{t("自带 8 套工作流，缺的模型一键下载，已有的直接用。", "8 workflows included. Missing models download in one click; existing ones are reused.")}</span></li>
+              <li><b>{t("插件", "Plugin")}</b><span>{t("自动检测已安装的 Photoshop，支持便携版。", "Finds Photoshop on your computer, portable copies included.")}</span></li>
+              <li><b>{t("ComfyUI 节点", "ComfyUI nodes")}</b><span>{t("自动检测 ComfyUI 目录，不影响其他节点和 Python 环境。", "Detects your ComfyUI and adds only its own nodes.")}</span></li>
+              <li><b>{t("模型", "Models")}</b><span>{t("内置 8 个工作流，可下载缺少的模型，并使用已有模型。", "8 workflows included. Missing models download in one click; existing ones are reused.")}</span></li>
             </ul>
             <InstallerShowcase locale={locale} />
           </div>
@@ -251,7 +251,7 @@ export function App() {
             ))}
           </div>
           <div className="vista-copy">
-            <h2>{t("装好，回去改图", "Install, then back to work")}</h2>
+            <h2>{t("下载", "Download")}</h2>
             <p>
               {t("免费开源，Photoshop 2026 (27.0) 及以上", "Free and open source. Photoshop 2026 (27.0) or later")}
               <span> · v{pluginVersion}{pluginPubDate ? ` · ${pluginPubDate}` : ""}</span>
@@ -267,7 +267,7 @@ export function App() {
           <a href={pluginLinks.zip.primaryUrl}>{t("手动 .zip", "Manual .zip")}</a>
           <a href={comfyZipLinks.primaryUrl}>{t("ComfyUI 节点", "ComfyUI nodes")}</a>
           <button type="button" onClick={() => handleCopy("mac-xattr", "xattr -cr /Applications/HenjiAI-PS.app")}>
-            {copiedKey === "mac-xattr" ? t("已复制", "Copied") : t("macOS 打不开？复制放行命令", "macOS blocked? Copy unlock command")}
+            {copiedKey === "mac-xattr" ? t("已复制", "Copied") : t("macOS 无法打开？复制解除限制命令", "macOS blocked? Copy unlock command")}
           </button>
           <button type="button" onClick={() => setModal("verify")}>{t("更新日志与 SHA-256", "Release notes & SHA-256")}</button>
           <button type="button" onClick={() => setModal("faq")}>{t("常见问题", "FAQ")}</button>
