@@ -139,6 +139,7 @@ func runUninstallFlow(quiet bool) {
 	})
 
 	mygo.App.WhenReady(func() {
+		outline := ui.NewWindowOutline()
 		win := mygo.NewWindow(mygo.WindowOptions{
 			Title:           ui.UninstallWindowTitle,
 			Width:           460,
@@ -148,12 +149,13 @@ func runUninstallFlow(quiet bool) {
 			BackgroundColor: "#090909",
 			TitleBarStyle:   mygo.TitleBarHidden,
 			TitleBarHeight:  44,
-			Content:         mui.View(uninstallUI.View),
+			Content:         mui.View(outline.Wrap(uninstallUI.View)),
 		})
 		win.SetWindowButtonsTheme(mygo.ThemeDark)
 		if iconPNG := ui.WindowIconPNG(); len(iconPNG) > 0 {
 			_ = win.SetIcon(iconPNG)
 		}
+		outline.Attach(win)
 		uninstallUI.Win = win
 	})
 
@@ -187,6 +189,7 @@ func runSetupWizard(existingRecord *appinstall.InstallRecord) {
 	})
 
 	mygo.App.WhenReady(func() {
+		outline := ui.NewWindowOutline()
 		win := mygo.NewWindow(mygo.WindowOptions{
 			Title:           ui.SetupWindowTitle,
 			Width:           520,
@@ -196,12 +199,13 @@ func runSetupWizard(existingRecord *appinstall.InstallRecord) {
 			BackgroundColor: "#090909",
 			TitleBarStyle:   mygo.TitleBarHidden,
 			TitleBarHeight:  44,
-			Content:         mui.View(setupUI.View),
+			Content:         mui.View(outline.Wrap(setupUI.View)),
 		})
 		win.SetWindowButtonsTheme(mygo.ThemeDark)
 		if iconPNG := ui.WindowIconPNG(); len(iconPNG) > 0 {
 			_ = win.SetIcon(iconPNG)
 		}
+		outline.Attach(win)
 		setupUI.Win = win
 	})
 
@@ -253,6 +257,7 @@ func runMainManager(devCfg devsource.Config, selfExe string, afterInstall, after
 	}
 
 	mygo.App.WhenReady(func() {
+		outline := ui.NewWindowOutline()
 		win := mygo.NewWindow(mygo.WindowOptions{
 			Title:           ui.AppTitle,
 			Width:           900,
@@ -262,12 +267,13 @@ func runMainManager(devCfg devsource.Config, selfExe string, afterInstall, after
 			BackgroundColor: "#090909",
 			TitleBarStyle:   mygo.TitleBarHidden,
 			TitleBarHeight:  48,
-			Content:         mui.View(app.View),
+			Content:         mui.View(outline.Wrap(app.View)),
 		})
 		win.SetWindowButtonsTheme(mygo.ThemeDark)
 		if iconPNG := ui.WindowIconPNG(); len(iconPNG) > 0 {
 			_ = win.SetIcon(iconPNG)
 		}
+		outline.Attach(win)
 		app.Win = win
 	})
 
