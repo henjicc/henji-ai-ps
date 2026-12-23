@@ -30,7 +30,7 @@ var (
 	ColBorder        = s.Hex("#242426")
 	ColBorderStrong  = s.Hex("#38383B")
 	ColDivider       = s.Hex("#1F1F21")
-	ColWindowOutline = s.Hex("#48484C")
+	ColWindowOutline = s.Hex("#303033")
 
 	ColText       = s.Hex("#F4F4F5")
 	ColTextMuted  = s.Hex("#A2A2AB")
