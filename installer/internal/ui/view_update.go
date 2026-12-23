@@ -345,9 +345,9 @@ func (a *App) renderUpdateFloatingCard(c *mui.Context) {
 				s.Padding(11, 13),
 				s.Gap(10),
 				s.Radius(8),
-				s.Background(s.Hex("#1E222D")),
+				s.Background(ColCard),
 				s.BorderWidth(1),
-				s.BorderColor(ColCardSelBorder),
+				s.BorderColor(ColBorderStrong),
 				s.Shadow(floatingCardShadows),
 				stFloatingCardAnim,
 			).Children(func() {
@@ -369,7 +369,7 @@ func (a *App) renderUpdateFloatingCard(c *mui.Context) {
 
 					mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(6)).Children(func() {
 						mui.Row().Style(s.Align(s.Center), s.Gap(6), s.Grow(1), s.Width(0)).Children(func() {
-							renderDot(ColBrand)
+							renderDot(ColLink)
 							mui.Text(title).Style(
 								s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(ColText), s.NoWrap(true),
 							).TooltipTruncated()
@@ -405,7 +405,7 @@ func (a *App) renderUpdateFloatingCard(c *mui.Context) {
 								c.Toast("检测到 .git 保护，请先解锁后再更新节点")
 								return
 							}
-							a.runInstallComfyNode(c, inst)
+							a.runInstallComfyNode(c, inst, nil)
 						})
 					})
 				})
@@ -473,7 +473,7 @@ func (a *App) renderUpdateDialog(c *mui.Context) {
 					}
 					mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
 						mui.Text(verTitle).Style(StMuted)
-						renderStatusInline(ColBrand, "v"+res.LatestVersion)
+						renderStatusInline(ColLink, "v"+res.LatestVersion)
 					})
 					if res.Entry != nil && strings.TrimSpace(res.Entry.Notes) != "" {
 						notes := strings.TrimSpace(res.Entry.Notes)
@@ -498,7 +498,7 @@ func (a *App) renderUpdateDialog(c *mui.Context) {
 				if nodeRes != nil && nodeRes.LatestVersion != "" {
 					mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
 						if nodeRes.HasUpdate {
-							renderStatusInline(ColBrand, fmt.Sprintf("ComfyUI 节点可更新：v%s → v%s", nodeRes.CurrentVersion, nodeRes.LatestVersion))
+							renderStatusInline(ColLink, fmt.Sprintf("ComfyUI 节点可更新：v%s → v%s", nodeRes.CurrentVersion, nodeRes.LatestVersion))
 							mui.Button("前往更新").Style(StBtnSecondary, s.Padding(3, 8), s.FontSize(11)).OnClick(func() {
 								a.UpdateDialogOpen.Set(false)
 								a.ActiveTab.Set("comfy")
@@ -552,10 +552,6 @@ func (a *App) renderUpdateDialog(c *mui.Context) {
 
 		mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
 			mui.Row().Style(s.Align(s.Center), s.Gap(4)).Children(func() {
-				mui.Button("重新引导").Style(StBtnGhost).
-					Tooltip("从头重新体验安装器新手引导流程").
-					OnClick(func() { a.replayOnboarding() })
-
 				mui.ButtonBase().
 					Label("复制诊断").
 					Style(StBtnGhost, s.Gap(4)).

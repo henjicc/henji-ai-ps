@@ -21,7 +21,7 @@ import (
 
 func (a *App) renderComfyModule(c *mui.Context) {
 	// 1. Unified 48px header — show folder actions only once connected (zero duplicate CTAs)
-	renderModuleHeader(c, "ComfyUI 接入", func() {
+	renderModuleHeader("ComfyUI 接入", func() {
 		mui.Button("搭建指南").Style(StBtnSecondary).
 			Tooltip("查看自定义 ComfyUI 工作流与 PS 联动的 4 个关键要点").
 			OnClick(func() { a.ComfyGuideOpen.Set(true) })
@@ -66,15 +66,11 @@ func (a *App) renderComfyModule(c *mui.Context) {
 			mui.Dynamic(func() {
 				inst := a.ComfyInstance.Get()
 				if inst == nil {
-					var selectWrap mui.Element
 					mui.Column().
 						Style(s.Dynamic(func() s.Attr {
 							base := StDropZone
 							if a.DropHot.Get() {
 								base = StDropZoneHot
-							}
-							if a.coachmarkStepActive(3) {
-								return s.Of(base, StCoachCardHighlight, s.Padding(44, 24), s.Align(s.Center), s.Gap(10))
 							}
 							return s.Of(base, s.Padding(44, 24), s.Align(s.Center), s.Gap(10))
 						})).
@@ -89,38 +85,17 @@ func (a *App) renderComfyModule(c *mui.Context) {
 								mui.Text("拖入 ComfyUI 目录、官方桌面客户端快捷方式 (.lnk)，或前往官网下载").Style(StMuted)
 							}
 							mui.Row().Style(s.Gap(8), s.Padding(6, 0, 0, 0)).Children(func() {
-								selectWrap = mui.Box().
-									Style(s.Dynamic(func() s.Attr {
-										if a.coachmarkStepActive(3) {
-											return StCoachBtnWrapActive
-										}
-										return StCoachBtnWrap
-									})).
-									Children(func() {
-										mui.PrimaryButton("选择目录").Style(StBtnPrimary).OnClick(func() { a.browseForComfyDir(c) })
-									})
+								mui.PrimaryButton("选择目录").Style(StBtnPrimary).OnClick(func() { a.browseForComfyDir(c) })
 								mui.Button("官方下载").Style(StBtnPillSecondary).
 									Tooltip("打开 ComfyUI 官网下载页面").
 									OnClick(func() { c.OpenURL("https://www.comfy.org/download") })
 							})
 						})
-					if selectWrap.Valid() {
-						a.attachCoachmark(c, 3, selectWrap, selectWrap, mui.Placement{
-							Side: mui.SideBottom, Align: s.Center, Offset: 14, EdgeMargin: 12,
-						})
-					}
 					return
 				}
 
 				// Card 1: ComfyUI Info + Launch Entry + ComfyUI-Henjicc Node
-				var nodeBtnWrap mui.Element
-				card1 := mui.Column().Style(s.Dynamic(func() s.Attr {
-					base := s.Of(StCard, s.Gap(12))
-					if a.coachmarkStepActive(3) {
-						return s.Of(base, StCoachCardHighlight)
-					}
-					return base
-				})).Children(func() {
+				mui.Column().Style(StCard, s.Gap(12)).Children(func() {
 					mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(12)).Children(func() {
 						mui.Row().Style(s.Align(s.Center), s.Gap(12), s.Grow(1), s.Width(0)).Children(func() {
 							if svgComfyTile != nil {
@@ -230,61 +205,44 @@ func (a *App) renderComfyModule(c *mui.Context) {
 								renderStatusInline(ColWarning, "未安装")
 							}
 							if inst.HenjiccInstalled && nodeHasUpdate && nodeUp.LatestVersion != "" {
-								renderStatusInline(ColBrand, "可更新至 v"+nodeUp.LatestVersion)
+								renderStatusInline(ColLink, "可更新至 v"+nodeUp.LatestVersion)
 							}
 							if inst.HenjiccHasGit {
 								renderStatusInline(ColWarning, "Git 已保护")
 							}
 						})
 
-						nodeBtnWrap = mui.Box().
-							Style(s.Dynamic(func() s.Attr {
-								if a.coachmarkStepActive(3) {
-									return StCoachBtnWrapActive
-								}
-								return StCoachBtnWrap
-							})).
-							Children(func() {
-								if !showNodeBtn {
-									statusTxt := "已是最新"
-									if a.ComfyBusy.Get() {
-										statusTxt = "处理中…"
-									}
-									mui.Text(statusTxt).Style(StTagMuted, s.NoWrap(true)).
-										Tooltip("右键此行可重新安装节点或打开节点目录")
-									return
-								}
+						if !showNodeBtn {
+							statusTxt := "已是最新"
+							if a.ComfyBusy.Get() {
+								statusTxt = "处理中…"
+							}
+							mui.Text(statusTxt).Style(StTagMuted, s.NoWrap(true)).
+								Tooltip("右键此行可重新安装节点或打开节点目录")
+							return
+						}
 
-								btnLabel := "安装节点"
-								if inst.HenjiccInstalled {
-									btnLabel = "更新节点"
-								}
-								if a.ComfyBusy.Get() {
-									btnLabel = "处理中…"
-								}
-								btnTip := "仅部署 ComfyUI-Henjicc 节点，不修改其他节点或环境"
-								if inst.HenjiccHasGit && !a.AllowOverwriteGit.Get() {
-									btnTip = "检测到 .git 开发仓已默认保护；如需覆盖请先勾选下方解锁"
-								}
-								mui.PrimaryButton(btnLabel).Style(StBtnPrimary).
-									Tooltip(btnTip).
-									Disabled(a.ComfyBusy.Get() || (inst.HenjiccHasGit && !a.AllowOverwriteGit.Get())).
-									OnClick(func() { a.runInstallComfyNode(c, inst) })
-							})
+						btnLabel := "安装节点"
+						if inst.HenjiccInstalled {
+							btnLabel = "更新节点"
+						}
+						if a.ComfyBusy.Get() {
+							btnLabel = "处理中…"
+						}
+						btnTip := "仅部署 ComfyUI-Henjicc 节点，不修改其他节点或环境"
+						if inst.HenjiccHasGit && !a.AllowOverwriteGit.Get() {
+							btnTip = "检测到 .git 开发仓已默认保护；如需覆盖请先勾选下方解锁"
+						}
+						mui.PrimaryButton(btnLabel).Style(StBtnPrimary).
+							Tooltip(btnTip).
+							Disabled(a.ComfyBusy.Get() || (inst.HenjiccHasGit && !a.AllowOverwriteGit.Get())).
+							OnClick(func() { a.runInstallComfyNode(c, inst, nil) })
 					})
 
 					if inst.HenjiccHasGit {
 						mui.Checkbox(a.AllowOverwriteGit, "解除 .git 保护，允许覆盖更新")
 					}
 				})
-				if nodeBtnWrap.Valid() && card1.Valid() {
-					// Anchor below Card 1's glowing border so the beak never crosses the card border
-					// or overlaps the optional .git unlock checkbox, while horizontally aiming at the CTA.
-					a.attachCoachmark(c, 3, card1, nodeBtnWrap, mui.Placement{
-						Side: mui.SideBottom, Align: s.End, Offset: 12, EdgeMargin: 12,
-					})
-				}
-
 				// Card 2: Bridge Endpoint (auto-read from running process / launch script / config)
 				mui.Column().Style(StCard, s.Gap(10)).Children(func() {
 					mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
@@ -421,9 +379,6 @@ func (a *App) renderComfyModule(c *mui.Context) {
 			if a.ComfyInstance.Get() != nil {
 				mui.Button("配置工作流与模型 →").Style(StBtnPillSecondary).OnClick(func() {
 					a.ActiveTab.Set("models")
-					if a.OnboardingStep.Peek() > 0 {
-						a.OnboardingStep.Set(4)
-					}
 				})
 			}
 		})
@@ -484,7 +439,7 @@ func (a *App) buildComfyNodeContextMenu(c *mui.Context, m *mui.Menu, inst *comfy
 	gitProtected := inst.HenjiccHasGit && !a.AllowOverwriteGit.Get()
 
 	m.Item("重新安装节点").Disabled(busy || gitProtected).OnClick(func() {
-		a.runInstallComfyNode(c, inst)
+		a.runInstallComfyNode(c, inst, nil)
 	})
 
 	nodeDir := strings.TrimSpace(inst.HenjiccDir)
@@ -673,7 +628,8 @@ func (a *App) browseExtraModelDir(c *mui.Context, inst *comfydetect.ComfyInstanc
 	}()
 }
 
-func (a *App) runInstallComfyNode(c *mui.Context, inst *comfydetect.ComfyInstance) {
+// runInstallComfyNode deploys the node pack; then, when given, runs on the UI thread with the outcome.
+func (a *App) runInstallComfyNode(c *mui.Context, inst *comfydetect.ComfyInstance, then func(error)) {
 	if inst == nil || strings.TrimSpace(inst.RootDir) == "" {
 		return
 	}
@@ -700,6 +656,9 @@ func (a *App) runInstallComfyNode(c *mui.Context, inst *comfydetect.ComfyInstanc
 			if err != nil {
 				a.ComfyStatusMsg.Set("部署失败：" + err.Error())
 				c.Toast("安装失败")
+				if then != nil {
+					then(err)
+				}
 				return
 			}
 			refreshed := a.refreshComfyRoot(
@@ -726,6 +685,9 @@ func (a *App) runInstallComfyNode(c *mui.Context, inst *comfydetect.ComfyInstanc
 			a.ComfyRestartNotice.Set(notice)
 			a.ComfyStatusMsg.Set("")
 			c.Toast("节点部署完成")
+			if then != nil {
+				then(nil)
+			}
 		})
 	}()
 }

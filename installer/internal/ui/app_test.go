@@ -27,6 +27,7 @@ import (
 
 func newTestApp() *App {
 	app := NewApp(devsource.Config{}, psdeploy.PayloadSource{}, true)
+	app.ActiveTab.Set("ps") // most cases cover a single page rather than the start page
 	app.inspectPreflight = func() psdetect.PreflightEnv { return psdetect.PreflightEnv{WebView2Available: true} }
 	return app
 }
@@ -80,12 +81,12 @@ func TestCoreTabsAndDialogsRenderCleanly(t *testing.T) {
 	tester := mui.NewTester(app.View, 900, 600)
 	defer tester.Close()
 
-	for _, tab := range []string{"ps", "comfy", "models"} {
+	for _, tab := range []string{"home", "ps", "comfy", "models"} {
 		app.ActiveTab.Set(tab)
 		tester.Frame()
 	}
 	app.PluginUpdate.Set(&updater.CheckResult{CurrentVersion: "1.0.0", LatestVersion: "1.1.0", HasUpdate: true, Channel: "stable"})
-	for _, modal := range []*mui.Signal[bool]{app.OnboardingOpen, app.ComfyGuideOpen, app.UninstallOpen, app.UpdateDialogOpen, app.ResetDialogOpen} {
+	for _, modal := range []*mui.Signal[bool]{app.ComfyGuideOpen, app.UninstallOpen, app.UpdateDialogOpen, app.ResetDialogOpen} {
 		modal.Set(true)
 		tester.Advance(200 * time.Millisecond)
 		if modal == app.UpdateDialogOpen && !tester.HasText("v"+AppVersion) {
@@ -123,7 +124,7 @@ func TestVectorAssetsSupported(t *testing.T) {
 	for i, svg := range []*mui.SVG{
 		svgBrandMark, svgBrandTile, svgPSTile, svgPS, svgComfy, svgComfyTile,
 		svgModels, svgDownload, svgInfo, svgCopy, svgCheckMark, svgCheckCircle,
-		svgOnboardDualEngine, svgOnboardPortable,
+		svgArrowRight, svgPlus,
 	} {
 		if svg == nil || len(svg.Unsupported()) > 0 {
 			t.Fatalf("svg[%d] invalid or has unsupported features", i)
@@ -324,21 +325,6 @@ func TestPSFilteringEmptyStatesAndManualReject(t *testing.T) {
 		t.Fatal("expected footer minimum-version hint when only old versions exist")
 	}
 
-	// Onboarding dialog and step 1 coachmark reflect ignored old versions without untracked signal reads.
-	app.OnboardingOpen.Set(true)
-	tester.Advance(200 * time.Millisecond)
-	if !tester.HasText("已忽略 2 个旧版") {
-		t.Fatal("expected onboarding tile to reflect ignored old PS count")
-	}
-	app.OnboardingOpen.Set(false)
-	app.OnboardingStep.Set(1)
-	tester.Advance(200 * time.Millisecond)
-	if !tester.HasText("已忽略 2 个旧版") {
-		t.Fatal("expected step 1 coachmark to reflect ignored old PS count")
-	}
-	app.OnboardingStep.Set(0)
-	tester.Advance(200 * time.Millisecond)
-
 	// 3. No PS detected at all: standard empty state with 2026 (27.0)+ hint.
 	app.discoverPS = func() []psdetect.PSInstance { return nil }
 	app.RefreshPS()
@@ -538,7 +524,6 @@ func TestSilentUpdateFloatingCardAndDismissDedup(t *testing.T) {
 	checkedCh := make(chan string, 4)
 	app := newTestApp()
 	app.skipAutoScan = false
-	app.OnboardingOpen.Set(false)
 	app.discoverPS = func() []psdetect.PSInstance { return nil }
 	app.discoverComfy = func(string) []comfydetect.ComfyInstance { return nil }
 	app.checkPluginUpdate = func(_ context.Context, cur string) (*updater.CheckResult, error) {
@@ -680,7 +665,7 @@ func TestModelsSyncGatesAndOfflineOpenConfirmDialog(t *testing.T) {
 	}
 
 	// Case 4: already published & no template update -> hide bottom-right resync primary CTA,
-	// keep coachmark step 4 safe on footer fallback, and expose resync in left-list context menu.
+	// and expose resync in left-list context menu.
 	app.PublishedWfs.Set(map[string]bool{wf.ID: true})
 	app.LocalWfStatus.Set(map[string]bridge.LocalWorkflowStatus{
 		wf.ID: {Exists: true, InstalledVersion: wf.EffectiveTemplateVersion(), LatestVersion: wf.EffectiveTemplateVersion()},
@@ -695,11 +680,6 @@ func TestModelsSyncGatesAndOfflineOpenConfirmDialog(t *testing.T) {
 	if _, hasOpen := tester.AccessByRole(mui.RoleButton, "在 ComfyUI 中打开"); !hasOpen {
 		t.Fatal("expected Open in ComfyUI button to remain visible")
 	}
-	app.OnboardingStep.Set(4)
-	tester.Advance(200 * time.Millisecond)
-	app.OnboardingStep.Set(0)
-	tester.Advance(200 * time.Millisecond)
-
 	if err := tester.RightClick(wf.Name); err != nil {
 		t.Fatalf("right-click workflow list item: %v", err)
 	}
@@ -962,13 +942,12 @@ func TestResetDialogFlowAndManagerMemoryReset(t *testing.T) {
 
 	// Pre-populate manager memory state to confirm full cleanup on manager reset.
 	app.Prefs = userprefs.Prefs{
-		ComfyRoot:           `D:\FakeComfy`,
-		CustomPSDirs:        []string{`D:\FakePS`},
-		OnboardingDismissed: true,
-		ComfySyncSeenAt:     999,
-		ComfyEndpoints:      map[string]string{`d:\fakecomfy`: "http://127.0.0.1:8199"},
-		ComfyLaunchers:      map[string]string{`d:\fakecomfy`: `D:\FakeComfy\run.bat`},
-		ConfirmedModels:     map[string]map[string]string{"wf1": {"slot1": "m.safetensors"}},
+		ComfyRoot:       `D:\FakeComfy`,
+		CustomPSDirs:    []string{`D:\FakePS`},
+		ComfySyncSeenAt: 999,
+		ComfyEndpoints:  map[string]string{`d:\fakecomfy`: "http://127.0.0.1:8199"},
+		ComfyLaunchers:  map[string]string{`d:\fakecomfy`: `D:\FakeComfy\run.bat`},
+		ConfirmedModels: map[string]map[string]string{"wf1": {"slot1": "m.safetensors"}},
 	}
 	app.customPSDirs = []string{`D:\FakePS`}
 	app.FuzzyConfirmed = map[string]map[string]string{"wf1": {"slot1": "m.safetensors"}}
@@ -980,7 +959,6 @@ func TestResetDialogFlowAndManagerMemoryReset(t *testing.T) {
 	app.LocalWfStatus.Set(map[string]bridge.LocalWorkflowStatus{"wf1": {Exists: true}})
 	app.DismissedPluginVer = "1.1.0"
 	app.DismissedNodeVer = "1.2.0"
-	app.OnboardingStep.Set(1)
 
 	tester := mui.NewTester(app.View, 900, 600)
 	defer tester.Close()
@@ -1004,9 +982,6 @@ func TestResetDialogFlowAndManagerMemoryReset(t *testing.T) {
 	}
 	if app.ResetOptManager.Peek() || app.ResetOptPluginSettings.Peek() || app.ResetOptPluginAPIKeys.Peek() {
 		t.Fatal("expected all reset options to default to false when opening dialog")
-	}
-	if app.coachmarkStepActive(1) {
-		t.Fatal("expected ResetDialogOpen to suppress active coachmark")
 	}
 	if btn, ok := tester.AccessByRole(mui.RoleButton, "确认重置"); !ok || !btn.Disabled {
 		t.Fatalf("expected 确认重置 disabled when nothing is selected, ok=%v disabled=%v", ok, btn.Disabled)
@@ -1042,7 +1017,7 @@ func TestResetDialogFlowAndManagerMemoryReset(t *testing.T) {
 	if app.ResetDialogOpen.Peek() {
 		t.Fatal("expected reset dialog to close after success")
 	}
-	if app.Prefs.ComfyRoot != "" || len(app.Prefs.CustomPSDirs) != 0 || app.Prefs.OnboardingDismissed {
+	if app.Prefs.ComfyRoot != "" || len(app.Prefs.CustomPSDirs) != 0 {
 		t.Fatalf("expected Prefs cleared, got %+v", app.Prefs)
 	}
 	if len(app.customPSDirs) != 0 || len(app.FuzzyConfirmed) != 0 || len(app.FuzzyDraft) != 0 {
@@ -1320,8 +1295,8 @@ func TestModelsInlineDownloadSharedWeightPauseResumeAndQueueCancel(t *testing.T)
 	if _, ok := tester.AccessByRole(mui.RoleButton, dlBtnLabel); !ok {
 		t.Fatalf("expected model slot card to restore %q button after Cancel", dlBtnLabel)
 	}
-	if !tester.HasExactText("0") {
-		t.Fatal("expected bottom-left download queue badge to reset to 0 after Cancel")
+	if downloadQueueBadge(app.Downloads.Peek()) != "" {
+		t.Fatal("expected download queue badge to clear after Cancel")
 	}
 	assertNoUntracked(t, tester)
 }

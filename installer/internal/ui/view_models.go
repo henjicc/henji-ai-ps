@@ -20,7 +20,7 @@ import (
 
 func (a *App) renderModelsModule(c *mui.Context) {
 	// 1. Unified 48px draggable header
-	renderModuleHeader(c, "工作流与模型", func() {
+	renderModuleHeader("工作流与模型", func() {
 		mui.Select(a.MirrorChoice, mirrorLabels).
 			Style(s.Width(164), s.Height(28), mui.Animate(trControl)).
 			Tooltip("优先下载镜像，失败时自动切换备用源")
@@ -77,24 +77,24 @@ func (a *App) renderModelsModule(c *mui.Context) {
 							a.buildWorkflowContextMenu(c, m, item)
 						})
 						rowEl.Children(func() {
-								titleCol := ColTextMuted
-								if active {
-									titleCol = ColText
+							titleCol := ColTextMuted
+							if active {
+								titleCol = ColText
+							}
+							mui.Text(item.Name).
+								Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(titleCol), s.NoWrap(true)).
+								TooltipTruncated()
+
+							mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(6)).Children(func() {
+								subMeta := fmt.Sprintf("%dG", item.MinVramGB)
+								if len(item.Tags) > 0 {
+									subMeta = fmt.Sprintf("%s · %dG", item.Tags[0], item.MinVramGB)
 								}
-								mui.Text(item.Name).
-									Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(titleCol), s.NoWrap(true)).
-									TooltipTruncated()
+								mui.Text(subMeta).Style(StMeta)
 
-								mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(6)).Children(func() {
-									subMeta := fmt.Sprintf("%dG", item.MinVramGB)
-									if len(item.Tags) > 0 {
-										subMeta = fmt.Sprintf("%s · %dG", item.Tags[0], item.MinVramGB)
-									}
-									mui.Text(subMeta).Style(StMeta)
-
-									a.renderWorkflowListStatus(item, comfyInst, pubMap[item.ID], r)
-								})
+								a.renderWorkflowListStatus(item, comfyInst, pubMap[item.ID], r)
 							})
+						})
 					}
 				})
 			})
@@ -128,9 +128,6 @@ func (a *App) renderModelsModule(c *mui.Context) {
 							renderStatusInline(ColWarning, "请先接入 ComfyUI 目录")
 							mui.Button("去接入").Style(StBtnSecondary).OnClick(func() {
 								a.ActiveTab.Set("comfy")
-								if a.OnboardingStep.Peek() > 0 {
-									a.OnboardingStep.Set(3)
-								}
 							})
 						})
 					} else if localSt.UpdateAvailable {
@@ -212,8 +209,7 @@ func (a *App) renderModelsModule(c *mui.Context) {
 	})
 
 	// 3. Calm dual-exit footer (Download missing + Open in ComfyUI + Sync/Update to PS)
-	footerEl := mui.Row().Style(StModuleFooter)
-	footerEl.Children(func() {
+	mui.Row().Style(StModuleFooter).Children(func() {
 		mui.Text(func() string {
 			_ = a.SelectedWfID.Get()
 			wf := a.currentWorkflow()
@@ -343,9 +339,6 @@ func (a *App) renderModelsModule(c *mui.Context) {
 				}
 
 				if primaryLabel == "" {
-					a.attachCoachmark(c, 4, footerEl, footerEl, mui.Placement{
-						Side: mui.SideTop, Align: s.End, Offset: 12, EdgeMargin: 12,
-					})
 					return
 				}
 
@@ -363,22 +356,10 @@ func (a *App) renderModelsModule(c *mui.Context) {
 						primaryTip = "离线写入工作流，启动 ComfyUI 与 Photoshop 后自动生效"
 					}
 				}
-				syncBtnWrap := mui.Box().
-					Style(s.Dynamic(func() s.Attr {
-						if a.coachmarkStepActive(4) {
-							return StCoachBtnWrapActive
-						}
-						return StCoachBtnWrap
-					})).
-					Children(func() {
-						mui.PrimaryButton(primaryLabel).Style(StBtnPrimary).
-							Tooltip(primaryTip).
-							Disabled(!allReady || busy).
-							OnClick(primaryAction)
-					})
-				a.attachCoachmark(c, 4, syncBtnWrap, syncBtnWrap, mui.Placement{
-					Side: mui.SideTop, Align: s.End, Offset: 14, EdgeMargin: 12,
-				})
+				mui.PrimaryButton(primaryLabel).Style(StBtnPrimary).
+					Tooltip(primaryTip).
+					Disabled(!allReady || busy).
+					OnClick(primaryAction)
 			})
 		})
 	})
@@ -459,7 +440,7 @@ func (a *App) renderModelSlotCard(c *mui.Context, wf manifest.WorkflowSpec, sm m
 					Style(s.FontSize(12), s.TextColor(ColText), s.NoWrap(true), s.Width(s.Fill)).
 					TooltipTruncated()
 				if sm.BoundPath != "" && sm.BoundPath != sm.Model.Filename {
-					mui.Text("已绑定：" + filepath.Base(sm.BoundPath)).
+					mui.Text("已绑定："+filepath.Base(sm.BoundPath)).
 						Style(StPath, s.Width(s.Fill)).
 						Tooltip(sm.BoundPath)
 				}

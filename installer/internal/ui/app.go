@@ -57,6 +57,8 @@ type WorkflowReadiness struct {
 	TotalReq   int
 	FuzzyReq   int
 	MissingReq int
+	// MissingBytes is what is left to download for the required weights.
+	MissingBytes int64
 }
 
 type App struct {
@@ -68,13 +70,20 @@ type App struct {
 	ReleaseSingleInstance   func()
 	ReacquireSingleInstance func()
 
-	ActiveTab      *mui.Signal[string] // "ps" | "comfy" | "models"
+	ActiveTab      *mui.Signal[string] // "home" | "ps" | "comfy" | "models"
 	QueueOpen      *mui.Signal[bool]
 	DevDialogOpen  *mui.Signal[bool]
-	OnboardingOpen *mui.Signal[bool]
-	OnboardingStep *mui.Signal[int] // 0 = off, 1 = PS select, 2 = PS install, 3 = ComfyUI, 4 = Models
 	ComfyGuideOpen *mui.Signal[bool]
 	DropHot        *mui.Signal[bool]
+
+	// Start page: one-pass setup choices
+	HomeUseAPI     *mui.Signal[bool]
+	HomeUseComfy   *mui.Signal[bool]
+	HomeWorkflowID *mui.Signal[string] // "" = 先不下载模型
+	HomeEditing    *mui.Signal[bool]
+	HomeBusy       *mui.Signal[bool]
+	HomeError      *mui.Signal[string]
+	homePendingWf  string // 下载完成后自动同步到 PS 的工作流
 
 	// Module A: Photoshop Plugin
 	PsInstances     *mui.Signal[[]psdetect.PSInstance]
@@ -100,15 +109,15 @@ type App struct {
 	AllowOverwriteGit  *mui.Signal[bool]
 
 	// Module C: Workflows & Model Manager
-	ManifestData      manifest.Manifest
-	MirrorChoice      *mui.Signal[string]
-	SelectedWfID      *mui.Signal[string]
-	SlotMatches       *mui.Signal[[]matcher.SlotMatchResult]
-	WorkflowReadiness *mui.Signal[map[string]WorkflowReadiness]
-	PublishedWfs      *mui.Signal[map[string]bool]
-	LocalWfStatus     *mui.Signal[map[string]bridge.LocalWorkflowStatus]
-	FuzzyConfirmed    map[string]map[string]string
-	FuzzyDraft        map[string]*mui.Signal[string]
+	ManifestData          manifest.Manifest
+	MirrorChoice          *mui.Signal[string]
+	SelectedWfID          *mui.Signal[string]
+	SlotMatches           *mui.Signal[[]matcher.SlotMatchResult]
+	WorkflowReadiness     *mui.Signal[map[string]WorkflowReadiness]
+	PublishedWfs          *mui.Signal[map[string]bool]
+	LocalWfStatus         *mui.Signal[map[string]bridge.LocalWorkflowStatus]
+	FuzzyConfirmed        map[string]map[string]string
+	FuzzyDraft            map[string]*mui.Signal[string]
 	ModelsBusy            *mui.Signal[bool]
 	Downloads             *mui.Signal[[]DownloadItem]
 	SyncConflictOpen      *mui.Signal[bool]
@@ -194,60 +203,64 @@ func NewApp(devCfg devsource.Config, payload psdeploy.PayloadSource, skipAutoSca
 	}
 
 	app := &App{
-		DevCfg:            devCfg,
-		Payload:           payload,
-		Prefs:             prefs,
-		NoPrefs:           skipAutoScan,
-		ActiveTab:           mui.NewSignal("ps"),
-		QueueOpen:           mui.NewSignal(false),
-		DevDialogOpen:       mui.NewSignal(false),
-		OnboardingOpen:      mui.NewSignal(!skipAutoScan && !prefs.OnboardingDismissed),
-		OnboardingStep:      mui.NewSignal(0),
-		ComfyGuideOpen:      mui.NewSignal(false),
-		DropHot:             mui.NewSignal(false),
-		PsInstances:       mui.NewSignalFunc[[]psdetect.PSInstance](nil, nil),
-		PsUnsupported:     mui.NewSignalFunc[[]psdetect.PSInstance](nil, nil),
-		PsPreflight:       mui.NewSignal(psdetect.PreflightEnv{WebView2Available: true}),
-		CleanCcx:          mui.NewSignal(true),
-		PsBusy:               mui.NewSignal(false),
-		PsStatusMessage:      mui.NewSignal(""),
-		PsInstallDone:        mui.NewSignal(false),
-		PsRestartNotice:      mui.NewSignal(""),
-		UninstallOpen:        mui.NewSignal(false),
-		UninstallTarget:      mui.NewSignal(psdetect.PSInstance{}),
-		ComfyInstance:        mui.NewSignalFunc[*comfydetect.ComfyInstance](nil, nil),
-		ComfyEndpoint:        mui.NewSignal(comfydetect.DefaultEndpoint),
-		ComfyLauncherPick:    mui.NewSignal(""),
-		ComfyMountedDirs:     mui.NewSignalFunc[[]comfyext.MountedModelDir](nil, nil),
-		ComfyBusy:            mui.NewSignal(false),
-		ComfyLaunching:       mui.NewSignal(false),
-		ComfyStatusMsg:       mui.NewSignal(""),
-		ComfyRestartNotice:   mui.NewSignal(""),
-		AllowOverwriteGit:    mui.NewSignal(false),
-		ManifestData:         m,
-		MirrorChoice:         mui.NewSignal(mirrorLabels[0]),
-		SelectedWfID:         mui.NewSignal(firstWfID),
-		SlotMatches:          mui.NewSignalFunc[[]matcher.SlotMatchResult](nil, nil),
-		WorkflowReadiness:    mui.NewSignalFunc[map[string]WorkflowReadiness](map[string]WorkflowReadiness{}, nil),
-		PublishedWfs:         mui.NewSignalFunc[map[string]bool](map[string]bool{}, nil),
-		LocalWfStatus:        mui.NewSignalFunc[map[string]bridge.LocalWorkflowStatus](map[string]bridge.LocalWorkflowStatus{}, nil),
-		FuzzyConfirmed:       prefs.ConfirmedModelsCopy(),
-		FuzzyDraft:           map[string]*mui.Signal[string]{},
-		ModelsBusy:            mui.NewSignal(false),
-		Downloads:             mui.NewSignalFunc[[]DownloadItem](nil, nil),
-		SyncConflictOpen:      mui.NewSignal(false),
-		SyncConflictWf:        mui.NewSignalFunc[manifest.WorkflowSpec](manifest.WorkflowSpec{}, nil),
-		SyncConflictMatches:   mui.NewSignalFunc[[]matcher.SlotMatchResult](nil, nil),
-		OfflineOpenDialogOpen: mui.NewSignal(false),
-		OfflineOpenWf:         mui.NewSignalFunc[manifest.WorkflowSpec](manifest.WorkflowSpec{}, nil),
-		OfflineOpenMatches:    mui.NewSignalFunc[[]matcher.SlotMatchResult](nil, nil),
-		PluginUpdate:          mui.NewSignal[*updater.CheckResult](nil),
-		NodeUpdate:            mui.NewSignal[*updater.CheckResult](nil),
-		UpdateDialogOpen:      mui.NewSignal(false),
-		UpdateToastOpen:       mui.NewSignal(false),
-		UpdateChecking:        mui.NewSignal(false),
-		UpdateDownloading:     mui.NewSignal(false),
-		UpdateProgressPct:     mui.NewSignal(0),
+		DevCfg:                 devCfg,
+		Payload:                payload,
+		Prefs:                  prefs,
+		NoPrefs:                skipAutoScan,
+		ActiveTab:              mui.NewSignal("home"),
+		HomeUseAPI:             mui.NewSignal(true),
+		HomeUseComfy:           mui.NewSignal(false),
+		HomeWorkflowID:         mui.NewSignal(""),
+		HomeEditing:            mui.NewSignal(false),
+		HomeBusy:               mui.NewSignal(false),
+		HomeError:              mui.NewSignal(""),
+		QueueOpen:              mui.NewSignal(false),
+		DevDialogOpen:          mui.NewSignal(false),
+		ComfyGuideOpen:         mui.NewSignal(false),
+		DropHot:                mui.NewSignal(false),
+		PsInstances:            mui.NewSignalFunc[[]psdetect.PSInstance](nil, nil),
+		PsUnsupported:          mui.NewSignalFunc[[]psdetect.PSInstance](nil, nil),
+		PsPreflight:            mui.NewSignal(psdetect.PreflightEnv{WebView2Available: true}),
+		CleanCcx:               mui.NewSignal(true),
+		PsBusy:                 mui.NewSignal(false),
+		PsStatusMessage:        mui.NewSignal(""),
+		PsInstallDone:          mui.NewSignal(false),
+		PsRestartNotice:        mui.NewSignal(""),
+		UninstallOpen:          mui.NewSignal(false),
+		UninstallTarget:        mui.NewSignal(psdetect.PSInstance{}),
+		ComfyInstance:          mui.NewSignalFunc[*comfydetect.ComfyInstance](nil, nil),
+		ComfyEndpoint:          mui.NewSignal(comfydetect.DefaultEndpoint),
+		ComfyLauncherPick:      mui.NewSignal(""),
+		ComfyMountedDirs:       mui.NewSignalFunc[[]comfyext.MountedModelDir](nil, nil),
+		ComfyBusy:              mui.NewSignal(false),
+		ComfyLaunching:         mui.NewSignal(false),
+		ComfyStatusMsg:         mui.NewSignal(""),
+		ComfyRestartNotice:     mui.NewSignal(""),
+		AllowOverwriteGit:      mui.NewSignal(false),
+		ManifestData:           m,
+		MirrorChoice:           mui.NewSignal(mirrorLabels[0]),
+		SelectedWfID:           mui.NewSignal(firstWfID),
+		SlotMatches:            mui.NewSignalFunc[[]matcher.SlotMatchResult](nil, nil),
+		WorkflowReadiness:      mui.NewSignalFunc[map[string]WorkflowReadiness](map[string]WorkflowReadiness{}, nil),
+		PublishedWfs:           mui.NewSignalFunc[map[string]bool](map[string]bool{}, nil),
+		LocalWfStatus:          mui.NewSignalFunc[map[string]bridge.LocalWorkflowStatus](map[string]bridge.LocalWorkflowStatus{}, nil),
+		FuzzyConfirmed:         prefs.ConfirmedModelsCopy(),
+		FuzzyDraft:             map[string]*mui.Signal[string]{},
+		ModelsBusy:             mui.NewSignal(false),
+		Downloads:              mui.NewSignalFunc[[]DownloadItem](nil, nil),
+		SyncConflictOpen:       mui.NewSignal(false),
+		SyncConflictWf:         mui.NewSignalFunc[manifest.WorkflowSpec](manifest.WorkflowSpec{}, nil),
+		SyncConflictMatches:    mui.NewSignalFunc[[]matcher.SlotMatchResult](nil, nil),
+		OfflineOpenDialogOpen:  mui.NewSignal(false),
+		OfflineOpenWf:          mui.NewSignalFunc[manifest.WorkflowSpec](manifest.WorkflowSpec{}, nil),
+		OfflineOpenMatches:     mui.NewSignalFunc[[]matcher.SlotMatchResult](nil, nil),
+		PluginUpdate:           mui.NewSignal[*updater.CheckResult](nil),
+		NodeUpdate:             mui.NewSignal[*updater.CheckResult](nil),
+		UpdateDialogOpen:       mui.NewSignal(false),
+		UpdateToastOpen:        mui.NewSignal(false),
+		UpdateChecking:         mui.NewSignal(false),
+		UpdateDownloading:      mui.NewSignal(false),
+		UpdateProgressPct:      mui.NewSignal(0),
 		UpdateStatusText:       mui.NewSignal(""),
 		UpdateError:            mui.NewSignal(""),
 		ResetDialogOpen:        mui.NewSignal(false),
@@ -257,7 +270,7 @@ func NewApp(devCfg devsource.Config, payload psdeploy.PayloadSource, skipAutoSca
 		ResetBusy:              mui.NewSignal(false),
 		ResetError:             mui.NewSignal(""),
 		customPSDirs:           prefs.CustomPSDirsCopy(),
-		skipAutoScan:      skipAutoScan,
+		skipAutoScan:           skipAutoScan,
 	}
 
 	app.initDownloadManager()
@@ -305,7 +318,6 @@ func BuildRestartNotice(psUpdated, psRunning, comfyUpdated, comfyRunning bool) s
 func (a *App) SetPostUpdateState(fromVersion string) {
 	a.AfterUpdate = true
 	a.UpdatedFrom = strings.TrimSpace(fromVersion)
-	a.OnboardingOpen.Set(false)
 }
 
 func cleanPSDir(dir string) string {
@@ -755,6 +767,7 @@ func (a *App) RefreshWorkflowMatches() {
 				r.FuzzyReq++
 			case matcher.TierMissing:
 				r.MissingReq++
+				r.MissingBytes += sm.Model.SizeBytes
 			}
 		}
 		readinessMap[wf.ID] = r
@@ -784,7 +797,7 @@ func (a *App) currentWorkflow() *manifest.WorkflowSpec {
 	return nil
 }
 
-// View builds the root 900x600 full-height split-pane Photoshop-Edition MyGo UI.
+// View builds the root window: a draggable tab bar over the selected page.
 func (a *App) View() {
 	c := mui.Current()
 	a.bindDownloadUIContext(c)
@@ -797,7 +810,7 @@ func (a *App) View() {
 		})
 	}
 
-	root := mui.Row().
+	root := mui.Column().
 		Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(ColCanvas)).
 		OnFileDragOver(func(over bool) { a.DropHot.Set(over) }).
 		OnFileDrop(func(files []string) {
@@ -806,8 +819,8 @@ func (a *App) View() {
 		})
 
 	root.Children(func() {
-		a.renderRail(c)
-		mui.Column().Style(s.Grow(1), s.Width(0), s.Height(s.Fill)).Children(func() {
+		a.renderTopBar(c)
+		mui.Column().Style(s.Width(s.Fill), s.Grow(1), s.Height(0)).Children(func() {
 			mui.DynamicOn(a.ActiveTab.Get, func(tab string) {
 				mui.Column().Style(stTabContent).Children(func() {
 					switch tab {
@@ -815,8 +828,10 @@ func (a *App) View() {
 						a.renderComfyModule(c)
 					case "models":
 						a.renderModelsModule(c)
-					default:
+					case "ps":
 						a.renderPSModule(c)
+					default:
+						a.renderHomeModule(c)
 					}
 				})
 			})
@@ -828,7 +843,6 @@ func (a *App) View() {
 	a.renderSyncConflictDialog(c)
 	a.renderOfflineOpenDialog(c)
 	a.renderComfyGuideDialog(c)
-	a.renderOnboardingDialog(c)
 	a.renderDevSourceDialog(c)
 	a.renderUpdateDialog(c)
 	a.renderResetDialog(c)
@@ -844,225 +858,101 @@ func (a *App) View() {
 	}
 }
 
-func (a *App) renderRail(c *mui.Context) {
+func (a *App) renderTopBar(c *mui.Context) {
 	bar := c.TitleBar()
-	mui.Column().Style(StRail).Children(func() {
-		// Unified 48px draggable header. When macOS traffic lights occupy the top-left (b.Left > 0),
-		// keep the top strip clean for native window buttons and place the brand lockup right below.
-		mui.Dynamic(func() {
-			b := bar.Get()
-			h := max(b.Height, TopBarHeight)
-			if b.Left > 0 {
-				mui.Row().DragWindow().Style(
-					s.Width(s.Fill),
-					s.Height(h),
-					s.Padding(0, 12, 0, b.Left+8),
-					s.Align(s.Center),
-				)
-				mui.Row().Style(
-					s.Width(s.Fill),
-					s.Padding(2, 14, 12, 14),
-					s.Align(s.Center),
-					s.Gap(10),
-					s.BorderWidth(0, 0, 1, 0),
-					s.BorderColor(ColDivider),
-				).Children(func() {
-					renderBrandLockup()
-				})
-				return
+	mui.Row().DragWindow().Style(s.Dynamic(func() s.Attr {
+		// macOS traffic lights sit in Left, Windows caption buttons in Right.
+		b := bar.Get()
+		return s.Of(
+			s.Width(s.Fill), s.Height(max(b.Height, TopBarHeight)),
+			s.Padding(0, b.Right+10, 0, max(b.Left+8, 18)),
+			s.Align(s.Center), s.Gap(4),
+			s.BorderWidth(0, 0, 1, 0), s.BorderColor(ColDivider),
+		)
+	})).Children(func() {
+		mui.Row().Style(s.Align(s.Center), s.Gap(9), s.Padding(0, 14, 0, 0), s.NoShrink(true)).Children(func() {
+			if svgBrandMark != nil {
+				mui.Icon(svgBrandMark).Style(s.Width(15), s.Height(17), s.TextColor(ColBrand))
 			}
-			mui.Row().DragWindow().Style(
-				StRailBrandHeader,
-				s.Height(h),
-				s.Padding(0, 12, 0, 14),
-			).Children(func() {
-				renderBrandLockup()
-			})
+			mui.Text("痕迹 AI").Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(ColText), s.NoWrap(true))
 		})
+		for _, tab := range [][2]string{{"home", "开始"}, {"ps", "Photoshop"}, {"comfy", "ComfyUI"}, {"models", "工作流与模型"}} {
+			mui.ButtonBase().Label(tab[1]).
+				Style(s.Dynamic(func() s.Attr {
+					if a.ActiveTab.Get() == tab[0] {
+						return StTopTabActive
+					}
+					return StTopTab
+				})).
+				OnClick(func() { a.ActiveTab.Set(tab[0]) }).
+				Children(func() { mui.Text(tab[1]) })
+		}
+		mui.Box().Style(s.Grow(1))
 
-		// Navigation + Bottom utility
-		mui.Column().Style(s.Width(s.Fill), s.Grow(1), s.Height(0), s.Padding(10, 12, 8, 12), s.Justify(s.SpaceBetween)).Children(func() {
-			mui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-				a.renderNavItem("ps", "Photoshop 插件", svgPS, true, func() (string, s.Color) {
-					list := a.PsInstances.Get()
-					installed, compat := 0, 0
-					for _, inst := range list {
-						if inst.Compatible {
-							compat++
-							if inst.InstalledVersion != "" {
-								installed++
-							}
-						}
-					}
-					if installed > 0 {
-						return fmt.Sprintf("%d/%d", installed, compat), ColSuccess
-					}
-					if compat > 0 {
-						return fmt.Sprintf("%d", compat), ColTextSubtle
-					}
-					return "", ColTextSubtle
+		if a.DevCfg.Enabled {
+			mui.ButtonBase().Label("开发").Style(StTopUtil).
+				Tooltip("本地开发源配置与模拟目录").
+				OnClick(func() { a.DevDialogOpen.Set(true) }).
+				Children(func() {
+					renderDot(ColWarning)
+					mui.Text("开发")
 				})
-
-				a.renderNavItem("comfy", "ComfyUI 接入", svgComfy, false, func() (string, s.Color) {
-					inst := a.ComfyInstance.Get()
-					if inst == nil {
-						return "", ColTextSubtle
+		}
+		mui.ButtonBase().Label("下载队列").Style(StTopUtil).
+			Tooltip("下载队列").
+			OnClick(func() { a.QueueOpen.Set(true) }).
+			Children(func() {
+				mui.Icon(svgDownload).Style(s.Width(15), s.Height(15))
+				mui.Dynamic(func() {
+					if label := downloadQueueBadge(a.Downloads.Get()); label != "" {
+						mui.Text(label).Style(s.NoWrap(true))
 					}
-					if inst.Running && inst.BridgeAvailable {
-						return "运行中", ColSuccess
-					}
-					if inst.HenjiccHasGit {
-						return "Git", ColWarning
-					}
-					if inst.HenjiccInstalled {
-						return "就绪", ColSuccess
-					}
-					return "待装", ColLink
-				})
-
-				a.renderNavItem("models", "工作流与模型", svgModels, false, func() (string, s.Color) {
-					dls := a.Downloads.Get()
-					hasActive := false
-					hasPaused := false
-					for _, d := range dls {
-						switch d.Status {
-						case downloader.StatusDownloading, downloader.StatusVerifying, downloader.StatusQueued:
-							hasActive = true
-						case downloader.StatusPaused:
-							hasPaused = true
-						}
-					}
-					if hasActive {
-						return "下载中", ColLink
-					}
-					if hasPaused {
-						return "已暂停", ColWarning
-					}
-					pub := len(a.PublishedWfs.Get())
-					if pub > 0 {
-						return fmt.Sprintf("%d/%d", pub, len(a.ManifestData.Workflows)), ColSuccess
-					}
-					return fmt.Sprintf("%d", len(a.ManifestData.Workflows)), ColTextSubtle
 				})
 			})
-
-			// Calm bottom bar
-			mui.Column().Style(s.Width(s.Fill), s.Gap(5), s.Padding(8, 0, 0, 0), s.BorderWidth(1, 0, 0, 0), s.BorderColor(ColDivider)).Children(func() {
-				mui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
-					mui.Row().Style(StRailUtilCard).Tooltip("查看模型下载队列与断点续传").OnClick(func() {
-						a.QueueOpen.Set(true)
-					}).Children(func() {
-						mui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
-							mui.Icon(svgDownload).Style(s.Width(13), s.Height(13), s.TextColor(ColTextMuted))
-							mui.Text("下载队列").Style(StBody, s.NoWrap(true))
-						})
-						mui.Text(func() string {
-							dls := a.Downloads.Get()
-							hasQueued := false
-							hasPaused := false
-							for _, d := range dls {
-								if d.Status == downloader.StatusDownloading || d.Status == downloader.StatusVerifying {
-									if d.TotalBytes > 0 {
-										return fmt.Sprintf("%d%%", downloadProgressPct(d))
-									}
-									return "下载中"
-								}
-								if d.Status == downloader.StatusQueued {
-									hasQueued = true
-								} else if d.Status == downloader.StatusPaused {
-									hasPaused = true
-								}
-							}
-							if hasQueued {
-								return "排队中"
-							}
-							if hasPaused {
-								return "已暂停"
-							}
-							return fmt.Sprintf("%d", len(dls))
-						}).Style(StMeta, s.NoWrap(true))
-					})
-
-					mui.Row().Style(s.Dynamic(func() s.Attr {
-						res := a.PluginUpdate.Get()
-						nodeRes := a.NodeUpdate.Get()
-						if (res != nil && res.HasUpdate) || (nodeRes != nil && nodeRes.HasUpdate) {
-							return StRailUtilCardHighlight
-						}
-						return StRailUtilCard
-					})).Tooltip("查看版本信息、开源协议与检查更新").OnClick(func() {
-						a.UpdateToastOpen.Set(false)
-						a.UpdateDialogOpen.Set(true)
-						if a.PluginUpdate.Peek() == nil && !a.UpdateChecking.Peek() {
-							a.runUpdateCheck(c, false)
-						}
-					}).Children(func() {
-						mui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
-							if svgInfo != nil {
-								mui.Icon(svgInfo).Style(s.Width(13), s.Height(13), s.TextColor(func() s.Color {
-									res := a.PluginUpdate.Get()
-									nodeRes := a.NodeUpdate.Get()
-									if (res != nil && res.HasUpdate) || (nodeRes != nil && nodeRes.HasUpdate) {
-										return ColBrand
-									}
-									return ColTextMuted
-								}))
-							}
-							mui.Text("关于与更新").Style(StBody, s.NoWrap(true))
-						})
-						mui.Dynamic(func() {
-							res := a.PluginUpdate.Get()
-							nodeRes := a.NodeUpdate.Get()
-							if res != nil && res.HasUpdate {
-								mui.Row().Style(s.Align(s.Center), s.Gap(4)).Children(func() {
-									renderDot(ColBrand)
-									mui.Text("有新版").Style(s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(ColBrand), s.NoWrap(true))
-								})
-								return
-							}
-							if nodeRes != nil && nodeRes.HasUpdate {
-								mui.Row().Style(s.Align(s.Center), s.Gap(4)).Children(func() {
-									renderDot(ColBrand)
-									mui.Text("节点新版").Style(s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(ColBrand), s.NoWrap(true))
-								})
-								return
-							}
-							mui.Text("v" + AppVersion).Style(StMeta, s.NoWrap(true))
-						})
-					})
-				})
-
-				mui.Row().Style(s.Width(s.Fill), s.Padding(0, 2), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
-					mui.Text("痕继痕迹").Style(StMeta, s.Padding(1, 4), s.NoWrap(true))
-					mui.Row().Style(s.Align(s.Center), s.Gap(2)).Children(func() {
-						if a.DevCfg.Enabled {
-							mui.Row().Style(
-								s.Align(s.Center), s.Gap(4), s.Padding(1, 5), s.Radius(4),
-								s.Cursor(s.CursorPointer), s.Hover(s.Background(ColSubtleFill)),
-								mui.Animate(trControl),
-							).
-								Tooltip("本地开发源配置与模拟目录").
-								OnClick(func() { a.DevDialogOpen.Set(true) }).
-								Children(func() {
-									renderDot(ColWarning)
-									mui.Text("开发").Style(s.FontSize(11), s.TextColor(ColTextMuted), s.NoWrap(true))
-								})
-						}
-						mui.Row().Style(
-							s.Align(s.Center), s.Gap(4), s.Padding(1, 5), s.Radius(4),
-							s.Cursor(s.CursorPointer), s.Hover(s.Background(ColSubtleFill)),
-							mui.Animate(trControl),
-						).
-							Tooltip("重新体验完整新手引导流程").
-							OnClick(func() { a.replayOnboarding() }).
-							Children(func() {
-								mui.Text("引导").Style(StMeta, s.NoWrap(true))
-							})
-					})
+		mui.ButtonBase().Label("关于与更新").Style(StTopUtil).
+			Tooltip("关于与更新").
+			OnClick(func() {
+				a.UpdateToastOpen.Set(false)
+				a.UpdateDialogOpen.Set(true)
+				if a.PluginUpdate.Peek() == nil && !a.UpdateChecking.Peek() {
+					a.runUpdateCheck(c, false)
+				}
+			}).
+			Children(func() {
+				mui.Icon(svgInfo).Style(s.Width(15), s.Height(15))
+				mui.Dynamic(func() {
+					res, nodeRes := a.PluginUpdate.Get(), a.NodeUpdate.Get()
+					if (res != nil && res.HasUpdate) || (nodeRes != nil && nodeRes.HasUpdate) {
+						mui.Text("有新版").Style(s.TextColor(ColLink), s.NoWrap(true))
+					}
 				})
 			})
-		})
 	})
+}
+
+func downloadQueueBadge(items []DownloadItem) string {
+	queued, paused := false, false
+	for _, d := range items {
+		switch d.Status {
+		case downloader.StatusDownloading, downloader.StatusVerifying:
+			if d.TotalBytes > 0 {
+				return fmt.Sprintf("%d%%", downloadProgressPct(d))
+			}
+			return "下载中"
+		case downloader.StatusQueued:
+			queued = true
+		case downloader.StatusPaused:
+			paused = true
+		}
+	}
+	switch {
+	case queued:
+		return "排队中"
+	case paused:
+		return "已暂停"
+	default:
+		return ""
+	}
 }
 
 func (a *App) renderDevSourceDialog(c *mui.Context) {
@@ -1101,68 +991,21 @@ func (a *App) renderDevSourceDialog(c *mui.Context) {
 	})
 }
 
-func (a *App) renderNavItem(id, title string, ic *mui.SVG, multicolor bool, badgeFn func() (string, s.Color)) {
-	mui.Row().
-		Style(s.Dynamic(func() s.Attr {
-			if a.ActiveTab.Get() == id {
-				return StNavItemActive
-			}
-			return StNavItem
-		})).
-		OnClick(func() {
-			a.ActiveTab.Set(id)
-			if cur := a.OnboardingStep.Peek(); cur > 0 {
-				switch id {
-				case "ps":
-					if cur != 1 && cur != 2 {
-						a.OnboardingStep.Set(1)
-					}
-				case "comfy":
-					a.OnboardingStep.Set(3)
-				case "models":
-					a.OnboardingStep.Set(4)
-				}
-			}
-		}).
-		Children(func() {
-			mui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
-				mui.Box().Style(s.Width(16), s.Height(16), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-					if ic == nil {
-						return
-					}
-					if multicolor {
-						mui.Image(ic).Style(s.Width(16), s.Height(16))
-						return
-					}
-					mui.Icon(ic).Style(s.Width(14), s.Height(14), s.TextColor(func() s.Color {
-						if a.ActiveTab.Get() == id {
-							return ColBrand
-						}
-						return ColTextMuted
-					}))
-				})
-				mui.Text(title).Style(s.FontSize(12), s.TextColor(func() s.Color {
-					if a.ActiveTab.Get() == id {
-						return ColText
-					}
-					return ColTextMuted
-				}))
-			})
-			mui.Text(func() string {
-				txt, _ := badgeFn()
-				return txt
-			}).Style(s.FontSize(11), s.TextColor(func() s.Color {
-				_, col := badgeFn()
-				return col
-			}))
-		})
-}
-
 func (a *App) handleDroppedFiles(c *mui.Context, files []string) {
 	if len(files) == 0 {
 		return
 	}
 	tab := a.ActiveTab.Peek()
+	if tab == "home" {
+		// The start page takes both kinds of folder.
+		for _, f := range files {
+			if _, ok := comfydetect.ResolveComfyRoot(f); ok {
+				a.HomeUseComfy.Set(true)
+				tab = "comfy"
+				break
+			}
+		}
+	}
 	switch tab {
 	case "comfy":
 		for _, f := range files {
@@ -1262,23 +1105,6 @@ func (a *App) applyDroppedPSFiles(files []string) (toastMsg, statusMsg string, c
 		}
 		return "未检测到有效 Photoshop.exe", "", false
 	}
-}
-
-func renderBrandLockup() {
-	mui.Box().Style(
-		s.Width(26), s.Height(26), s.Radius(6),
-		s.Background(s.Hex("#111827")),
-		s.BorderWidth(1), s.BorderColor(s.RGBA(255, 255, 255, 0.15)),
-		s.Align(s.Center), s.Justify(s.Center),
-	).Children(func() {
-		if svgBrandMark != nil {
-			mui.Icon(svgBrandMark).Style(s.Width(14), s.Height(16), s.TextColor(ColBrand))
-		}
-	})
-	mui.Column().Style(s.Gap(1), s.Grow(1), s.Width(0)).Children(func() {
-		mui.Text("痕迹 AI").Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(ColText))
-		mui.Text("Photoshop 版").Style(s.FontSize(10), s.TextColor(ColBrand))
-	})
 }
 
 func (a *App) upsertPSInstance(inst psdetect.PSInstance) {

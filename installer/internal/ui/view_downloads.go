@@ -70,6 +70,7 @@ func (a *App) initDownloadManager() {
 			uiCtx.Post(func() {
 				a.syncDownloadsFromManager()
 				a.RefreshWorkflowMatches()
+				a.publishPendingHomeWorkflow(uiCtx)
 				uiCtx.Toast("下载完成：" + snap.Filename)
 			})
 		},
@@ -734,7 +735,7 @@ func downloadProgressBarColor(st downloader.Status) s.Color {
 	case downloader.StatusFailed:
 		return ColDanger
 	default:
-		return ColBrand
+		return ColAccent
 	}
 }
 

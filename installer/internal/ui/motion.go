@@ -44,14 +44,6 @@ var (
 		Pose:         true,
 		Flip:         true,
 	}
-	trCoachmark = &mui.Transition{
-		Animation:    mui.Animation{Duration: 150 * time.Millisecond, Ease: mui.EaseOut},
-		ExitDuration: 100 * time.Millisecond,
-		ExitEase:     mui.EaseIn,
-		Opacity:      true,
-		Pose:         true,
-		Flip:         true,
-	}
 	trTooltip = &mui.Transition{
 		Animation:    mui.Animation{Duration: 120 * time.Millisecond, Ease: mui.EaseOut},
 		ExitDuration: 80 * time.Millisecond,
@@ -104,7 +96,6 @@ var (
 	}
 	floatingCardShadows = []s.BoxShadow{
 		{Y: 10, Blur: 28, Color: s.RGBA(0, 0, 0, 0.54)},
-		{Y: 0, Blur: 12, Color: s.RGBA(9, 168, 247, 0.14)},
 	}
 
 	stDialogBackdrop = s.Of(
@@ -121,7 +112,7 @@ var (
 		s.MaxWidth(s.Percent(92)),
 		s.Padding(18),
 		s.Gap(12),
-		s.Radius(8),
+		s.Radius(14),
 		s.Background(ColCard),
 		s.BorderWidth(1),
 		s.BorderColor(ColBorderStrong),
@@ -134,7 +125,7 @@ var (
 		s.MaxWidth(320),
 		s.Padding(5, 9),
 		s.Radius(6),
-		s.Background(s.Hex("#11131A")),
+		s.Background(s.Hex("#1C1C1E")),
 		s.BorderWidth(1),
 		s.BorderColor(ColBorderStrong),
 		s.TextColor(ColText),
@@ -206,37 +197,6 @@ func styleContextMenu(m *mui.Menu) {
 	m.SeparatorStyle(s.Background(ColDivider), s.Margin(4, 6))
 }
 
-// coachmarkMotionAttr returns direction-aware enter/exit pose attributes for an
-// attached coachmark bubble; trCoachmark.Flip mirrors the pose if layout flips sides.
-func coachmarkMotionAttr(side mui.Side) s.Attr {
-	switch side {
-	case mui.SideTop:
-		return s.Of(
-			mui.Animate(trCoachmark),
-			s.Enter(s.Opacity(0), s.Y(6), s.Scale(0.97)),
-			s.Exit(s.Opacity(0), s.Y(4), s.Scale(0.98)),
-		)
-	case mui.SideLeft:
-		return s.Of(
-			mui.Animate(trCoachmark),
-			s.Enter(s.Opacity(0), s.X(6), s.Scale(0.97)),
-			s.Exit(s.Opacity(0), s.X(4), s.Scale(0.98)),
-		)
-	case mui.SideRight:
-		return s.Of(
-			mui.Animate(trCoachmark),
-			s.Enter(s.Opacity(0), s.X(-6), s.Scale(0.97)),
-			s.Exit(s.Opacity(0), s.X(-4), s.Scale(0.98)),
-		)
-	default: // SideBottom
-		return s.Of(
-			mui.Animate(trCoachmark),
-			s.Enter(s.Opacity(0), s.Y(-6), s.Scale(0.97)),
-			s.Exit(s.Opacity(0), s.Y(-4), s.Scale(0.98)),
-		)
-	}
-}
-
 // renderToastViewport mounts a bottom-centered animated toast stack whose
 // wrapper passes pointer events through so left/right footer controls stay clickable.
 func renderToastViewport() {
@@ -250,7 +210,7 @@ func renderToastViewport() {
 	}, func(t mui.ToastParts) {
 		bg := s.Hex("#232530")
 		border := ColBorderStrong
-		dotCol := ColBrand
+		dotCol := ColLink
 		if t.Type == "error" {
 			bg = s.Hex("#2D1D21")
 			border = s.RGBA(220, 90, 94, 0.5)

@@ -12,70 +12,46 @@ import (
 )
 
 const (
-	// Unified top bar height shared by sidebar brand header, right module header,
-	// and native Windows titlebar buttons (- □ ×) so the horizontal seam aligns cleanly.
+	// Shared by the top tab bar and the native Windows titlebar buttons (- □ ×).
 	TopBarHeight = 48
 	FooterHeight = 50
 )
 
-// Calm, low-glare deep dark palette tailored for Photoshop Edition.
+// Neutral near-black palette shared with the product website. Blue marks interactive
+// controls only, green means ready, amber means attention; the cyan brand color stays on the logo.
 var (
-	ColRail          = s.Hex("#141418")
-	ColHeaderFooter  = s.Hex("#16161B")
-	ColCanvas        = s.Hex("#19191F")
-	ColCard          = s.Hex("#202028")
-	ColCardHover     = s.Hex("#262630")
-	ColCardSelected  = s.Hex("#212530")
-	ColCardSelBorder = s.Hex("#2F5585")
-	ColInput         = s.Hex("#131318")
-	ColBorder        = s.Hex("#272730")
-	ColBorderStrong  = s.Hex("#343440")
-	ColDivider       = s.Hex("#22222A")
+	ColHeaderFooter  = s.Hex("#0C0C0D")
+	ColCanvas        = s.Hex("#090909")
+	ColCard          = s.Hex("#141415")
+	ColCardHover     = s.Hex("#1C1C1E")
+	ColCardSelected  = s.Hex("#112033")
+	ColCardSelBorder = s.Hex("#1473E6")
+	ColInput         = s.Hex("#0F0F10")
+	ColBorder        = s.Hex("#242426")
+	ColBorderStrong  = s.Hex("#38383B")
+	ColDivider       = s.Hex("#1F1F21")
 
-	ColText       = s.Hex("#DCDCE3")
-	ColTextMuted  = s.Hex("#8E8E9B")
-	ColTextSubtle = s.Hex("#646472")
+	ColText       = s.Hex("#F4F4F5")
+	ColTextMuted  = s.Hex("#A2A2AB")
+	ColTextSubtle = s.Hex("#85858E")
 
 	ColBrand         = s.Hex("#09A8F7")
 	ColAccent        = s.Hex("#1473E6")
-	ColAccentHover   = s.Hex("#1D7EF2")
-	ColAccentPressed = s.Hex("#0F62C9")
-	ColLink          = s.Hex("#5DA9F6")
+	ColAccentHover   = s.Hex("#0D66D0")
+	ColAccentPressed = s.Hex("#0B58B4")
+	ColOnAccent      = s.Hex("#FFFFFF")
+	ColLink          = s.Hex("#5AA9FF")
 
-	ColSuccess     = s.Hex("#43B96B")
-	ColWarning     = s.Hex("#D69A38")
-	ColWarningText = s.Hex("#DFB161")
+	ColSuccess       = s.Hex("#6FCF97")
+	ColWarning       = s.Hex("#F2BB55")
+	ColWarningText   = s.Hex("#F2BB55")
 	ColDanger        = s.Hex("#DC5A5E")
 	ColDangerHover   = s.Hex("#E4686C")
 	ColDangerPressed = s.Hex("#C3494D")
-	ColDangerText    = s.Hex("#E58084")
+	ColDangerText    = s.Hex("#F08C90")
 
-	ColSubtleFill = s.RGBA(255, 255, 255, 0.04)
-	ColDangerBg   = s.RGBA(220, 90, 94, 0.12)
-
-	// Coachmark spotlight bubble palette (high-contrast slate-navy over dark PS canvas).
-	ColCoachBg      = s.Hex("#1A2332")
-	ColCoachBorder  = s.Hex("#1D8DF2")
-	ColCoachText    = s.Hex("#EFF4FB")
-	ColCoachDotIdle = s.Hex("#36455E")
-	ColCoachDotDone = s.Hex("#2768A8")
-)
-
-var (
-	coachBubbleShadows = []s.BoxShadow{
-		{Y: 10, Blur: 28, Spread: 0, Color: s.RGBA(0, 0, 0, 0.52)},
-		{Y: 0, Blur: 14, Spread: 0, Color: s.RGBA(9, 168, 247, 0.20)},
-	}
-	coachCardHighlightShadows = []s.BoxShadow{
-		{Blur: 18, Spread: 1, Color: s.RGBA(9, 168, 247, 0.30)},
-		{Blur: 0, Spread: 1.5, Color: s.RGBA(9, 168, 247, 0.45)},
-		{Blur: 12, Spread: 0, Color: s.RGBA(9, 168, 247, 0.10), Inset: true},
-	}
-	coachBtnHighlightShadows = []s.BoxShadow{
-		{Blur: 16, Spread: 4, Color: s.RGBA(9, 168, 247, 0.46)},
-		{Blur: 0, Spread: 3.5, Color: ColBrand},
-		{Blur: 0, Spread: 1.5, Color: ColHeaderFooter},
-	}
+	ColSubtleFill = s.RGBA(255, 255, 255, 0.06)
+	ColDangerBg   = s.RGBA(220, 90, 94, 0.14)
 )
 
 // BuildDarkTheme builds the calm low-glare dark MyGo theme.
@@ -93,11 +69,11 @@ func BuildDarkTheme() *mui.Theme {
 	t.Accent = ColAccent
 	t.AccentHover = ColAccentHover
 	t.AccentPressed = ColAccentPressed
-	t.AccentText = s.Hex("#F5F7FA")
+	t.AccentText = ColOnAccent
 	t.Danger = ColDanger
 	t.Warning = ColWarning
 	t.Success = ColSuccess
-	t.Radius = 6
+	t.Radius = 8
 	t.FontSize = 12
 	t.Spacing = 4
 	t.TooltipDelay = 300 * time.Millisecond
@@ -113,22 +89,6 @@ var (
 	StMeta    = s.Of(s.FontSize(11), s.TextColor(ColTextSubtle))
 	StPath    = s.Of(s.FontSize(11), s.TextColor(ColTextSubtle), s.NoWrap(true))
 
-	StRail = s.Of(
-		s.Width(196),
-		s.Height(s.Fill),
-		s.Background(ColRail),
-		s.BorderWidth(0, 1, 0, 0),
-		s.BorderColor(ColDivider),
-	)
-	StRailBrandHeader = s.Of(
-		s.Width(s.Fill),
-		s.Height(TopBarHeight),
-		s.Padding(0, 14),
-		s.Align(s.Center),
-		s.Gap(10),
-		s.BorderWidth(0, 0, 1, 0),
-		s.BorderColor(ColDivider),
-	)
 	StModuleHeaderBase = s.Of(
 		s.Width(s.Fill),
 		s.Height(TopBarHeight),
@@ -160,7 +120,7 @@ var (
 		s.Width(s.Fill),
 		s.Padding(12, 14),
 		s.Gap(8),
-		s.Radius(6),
+		s.Radius(10),
 		s.Background(ColCard),
 		s.BorderWidth(1),
 		s.BorderColor(ColBorder),
@@ -175,7 +135,7 @@ var (
 		s.Width(s.Fill),
 		s.Padding(9, 12),
 		s.Gap(6),
-		s.Radius(6),
+		s.Radius(10),
 		s.Background(ColInput),
 		s.BorderWidth(1),
 		s.BorderColor(ColBorder),
@@ -183,7 +143,7 @@ var (
 	StDropZone = s.Of(
 		s.Width(s.Fill),
 		s.Padding(11, 14),
-		s.Radius(6),
+		s.Radius(10),
 		s.Background(s.Transparent),
 		s.BorderWidth(1),
 		s.BorderStyle(s.Dashed),
@@ -199,7 +159,7 @@ var (
 		s.Width(s.Fill),
 		s.Padding(9, 12),
 		s.Gap(8),
-		s.Radius(6),
+		s.Radius(10),
 		s.Background(ColCard),
 		s.BorderWidth(1),
 		s.BorderColor(ColBorder),
@@ -208,16 +168,16 @@ var (
 	StBtnPrimary = s.Of(
 		s.Height(30),
 		s.Padding(0, 16),
-		s.Radius(15),
+		s.Radius(9),
 		s.FontSize(12),
 		s.FontWeight(s.Medium),
 		s.Background(ColAccent),
-		s.TextColor(s.Hex("#F5F7FA")),
+		s.TextColor(ColOnAccent),
 		s.Cursor(s.CursorPointer),
 		s.Hover(s.Background(ColAccentHover)),
 		s.Pressed(s.Background(ColAccentPressed)),
 		s.Disabled(
-			s.Background(s.Hex("#2B2C36")),
+			s.Background(s.Hex("#2A2A2C")),
 			s.TextColor(ColTextSubtle),
 			s.Opacity(0.45),
 			s.Cursor(s.CursorDefault),
@@ -265,7 +225,7 @@ var (
 	StBtnPillSecondary = s.Of(
 		s.Height(30),
 		s.Padding(0, 14),
-		s.Radius(15),
+		s.Radius(9),
 		s.FontSize(12),
 		s.FontWeight(s.Medium),
 		s.Background(ColCard),
@@ -290,12 +250,12 @@ var (
 		s.FontSize(12),
 		s.FontWeight(s.Medium),
 		s.Background(ColAccent),
-		s.TextColor(s.Hex("#F5F7FA")),
+		s.TextColor(ColOnAccent),
 		s.Cursor(s.CursorPointer),
 		s.Hover(s.Background(ColAccentHover)),
 		s.Pressed(s.Background(ColAccentPressed)),
 		s.Disabled(
-			s.Background(s.Hex("#2B2C36")),
+			s.Background(s.Hex("#2A2A2C")),
 			s.TextColor(ColTextSubtle),
 			s.Opacity(0.45),
 			s.Cursor(s.CursorDefault),
@@ -405,7 +365,7 @@ var (
 	StBtnDangerSolid = s.Of(
 		s.Height(30),
 		s.Padding(0, 16),
-		s.Radius(15),
+		s.Radius(9),
 		s.FontSize(12),
 		s.FontWeight(s.Medium),
 		s.Background(ColDanger),
@@ -422,43 +382,35 @@ var (
 		mui.Animate(trControl),
 	)
 
-	StNavItem = s.Of(
-		s.Width(s.Fill),
-		s.Height(34),
-		s.Padding(0, 10),
+	StTopTab = s.Of(
+		s.Height(30),
+		s.Padding(0, 12),
+		s.Radius(8),
 		s.Align(s.Center),
-		s.Justify(s.SpaceBetween),
-		s.Gap(8),
-		s.Radius(6),
 		s.Background(s.Transparent),
+		s.TextColor(ColTextMuted),
+		s.FontSize(13),
+		s.NoWrap(true),
 		s.Cursor(s.CursorPointer),
-		s.Hover(s.Background(ColSubtleFill)),
+		s.Hover(s.TextColor(ColText)),
 		mui.Animate(trControl),
 	)
-	StNavItemActive = s.Of(
-		StNavItem,
-		s.Background(ColCard),
+	StTopTabActive = s.Of(
+		StTopTab,
+		s.Background(s.RGBA(255, 255, 255, 0.1)),
+		s.TextColor(ColText),
 	)
-
-	StRailUtilCard = s.Of(
-		s.Width(s.Fill),
-		s.Height(28),
-		s.Padding(0, 10),
-		s.Radius(6),
-		s.Background(ColCard),
-		s.BorderWidth(1),
-		s.BorderColor(ColBorder),
-		s.Align(s.Center),
-		s.Justify(s.SpaceBetween),
+	StTopUtil = s.Of(
+		s.Height(30),
+		s.Padding(0, 8),
 		s.Gap(6),
+		s.Radius(8),
+		s.Align(s.Center),
+		s.FontSize(12),
+		s.TextColor(ColTextMuted),
 		s.Cursor(s.CursorPointer),
-		s.Hover(s.Background(ColCardHover)),
+		s.Hover(s.Background(ColSubtleFill), s.TextColor(ColText)),
 		mui.Animate(trControl),
-	)
-	StRailUtilCardHighlight = s.Of(
-		StRailUtilCard,
-		s.Background(ColCardSelected),
-		s.BorderColor(ColCardSelBorder),
 	)
 	StAboutLinkBtn = s.Of(
 		s.Height(24),
@@ -475,76 +427,23 @@ var (
 	)
 
 	StTagMuted = s.Of(s.Padding(1, 6), s.Radius(4), s.FontSize(11), s.Background(ColSubtleFill), s.TextColor(ColTextMuted))
-
-	// Coachmark spotlight & floating bubble button styles.
-	StCoachCardHighlight = s.Of(
-		s.BorderWidth(1.5),
-		s.BorderColor(ColBrand),
-		s.Shadow(coachCardHighlightShadows),
-	)
-	StCoachBtnWrap = s.Of(
-		s.Radius(15),
-	)
-	StCoachBtnWrapActive = s.Of(
-		s.Radius(15),
-		s.Shadow(coachBtnHighlightShadows),
-	)
-	StCoachBtnPrimary = s.Of(
-		s.Height(24),
-		s.Padding(0, 11),
-		s.Radius(12),
-		s.FontSize(11),
-		s.FontWeight(s.Medium),
-		s.Background(ColAccent),
-		s.TextColor(s.Hex("#F5F7FA")),
-		s.Cursor(s.CursorPointer),
-		s.Hover(s.Background(ColAccentHover)),
-		s.Pressed(s.Background(ColAccentPressed)),
-		mui.Animate(trControl),
-	)
-	StCoachBtnSecondary = s.Of(
-		s.Height(24),
-		s.Padding(0, 9),
-		s.Radius(12),
-		s.FontSize(11),
-		s.FontWeight(s.Medium),
-		s.Background(s.RGBA(255, 255, 255, 0.06)),
-		s.TextColor(ColCoachText),
-		s.BorderWidth(1),
-		s.BorderColor(s.RGBA(93, 169, 246, 0.35)),
-		s.Cursor(s.CursorPointer),
-		s.Hover(s.Background(s.RGBA(255, 255, 255, 0.11))),
-		mui.Animate(trControl),
-	)
-	StCoachBtnGhost = s.Of(
-		s.Height(24),
-		s.Padding(0, 8),
-		s.Radius(5),
-		s.FontSize(11),
-		s.BorderWidth(0),
-		s.Background(s.Transparent),
-		s.TextColor(ColTextMuted),
-		s.Cursor(s.CursorPointer),
-		s.Hover(s.Background(ColSubtleFill), s.TextColor(ColCoachText)),
-		mui.Animate(trControl),
-	)
 )
 
 var (
-	svgBrandMark         *mui.SVG
-	svgBrandTile         *mui.SVG
-	svgPSTile            *mui.SVG
-	svgPS                *mui.SVG
-	svgComfy             *mui.SVG
-	svgComfyTile         *mui.SVG
-	svgModels            *mui.SVG
-	svgDownload          *mui.SVG
-	svgInfo              *mui.SVG
-	svgCopy              *mui.SVG
-	svgCheckMark         *mui.SVG
-	svgCheckCircle       *mui.SVG
-	svgOnboardDualEngine *mui.SVG
-	svgOnboardPortable   *mui.SVG
+	svgBrandMark   *mui.SVG
+	svgBrandTile   *mui.SVG
+	svgPSTile      *mui.SVG
+	svgPS          *mui.SVG
+	svgComfy       *mui.SVG
+	svgComfyTile   *mui.SVG
+	svgModels      *mui.SVG
+	svgDownload    *mui.SVG
+	svgInfo        *mui.SVG
+	svgCopy        *mui.SVG
+	svgCheckMark   *mui.SVG
+	svgArrowRight  *mui.SVG
+	svgPlus        *mui.SVG
+	svgCheckCircle *mui.SVG
 )
 
 // Official ComfyUI ribbon mark path (viewBox 0 0 24 24, translated & scaled cleanly).
@@ -569,10 +468,10 @@ func init() {
 	svgDownload = strokeIcon(`<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>`)
 	svgInfo = strokeIcon(`<circle cx="12" cy="12" r="9"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/>`)
 	svgCopy = strokeIcon(`<rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>`)
+	svgArrowRight = strokeIcon(`<path d="M5 12h14M13 6l6 6-6 6"/>`)
+	svgPlus = strokeIcon(`<path d="M12 5v14M5 12h14"/>`)
 	svgCheckMark = mui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`))
 	svgCheckCircle = mui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="#173425" stroke="#43B96B" stroke-width="1.3"/><path d="M5 8.2 L7.1 10.3 L11.2 5.9" fill="none" stroke="#43B96B" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>`))
-	svgOnboardDualEngine = mui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 44 44"><rect x="2" y="2" width="40" height="40" rx="10" fill="#121B26" stroke="#244361" stroke-width="1.4"/><path d="M10.5 19.5h8.2a2.8 2.8 0 0 0 .3-5.6 4.2 4.2 0 0 0-7.9-1.1 3.2 3.2 0 0 0-.6 6.7Z" fill="none" stroke="#5DA9F6" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><g transform="translate(21.2 19.8) scale(0.56)"><path fill-rule="evenodd" fill="#09A8F7" d="` + comfyMarkPath + `"/></g><path d="M13.5 23v2.8a2.2 2.2 0 0 0 2.2 2.2h2.3" fill="none" stroke="#4D6682" stroke-width="1.5" stroke-linecap="round"/></svg>`))
-	svgOnboardPortable = mui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 44 44"><rect x="2" y="2" width="40" height="40" rx="10" fill="#171B24" stroke="#2D3546" stroke-width="1.4"/><path d="M15 11.5h9.5l5.5 5.5v14.5a2 2 0 0 1-2 2H15a2 2 0 0 1-2-2v-18a2 2 0 0 1 2-2Z" fill="#10141C" stroke="#8E9BB0" stroke-width="1.6" stroke-linejoin="round"/><path d="M24.5 11.5v5.5H30" fill="none" stroke="#8E9BB0" stroke-width="1.6" stroke-linejoin="round"/><path d="M18.6 25.6a3.8 3.8 0 0 1 6.6-1.9M25.4 27.6a3.8 3.8 0 0 1-6.6 1.9" fill="none" stroke="#09A8F7" stroke-width="1.8" stroke-linecap="round"/></svg>`))
 }
 
 func strokeIcon(shapes string) *mui.SVG {
@@ -596,21 +495,14 @@ func WindowIconPNG() []byte {
 	return buf.Bytes()
 }
 
-// renderModuleHeader renders the unified 48px draggable top header on the right
-// workspace, automatically leaving clear space for the native OS window controls.
-func renderModuleHeader(c *mui.Context, title string, actions func()) {
-	bar := c.TitleBar()
-	mui.Row().DragWindow().Style(s.Dynamic(func() s.Attr {
-		b := bar.Get()
-		h := max(b.Height, TopBarHeight)
-		padRight := b.Right + 16
-		return s.Of(
-			StModuleHeaderBase,
-			s.Height(h),
-			s.Padding(0, padRight, 0, 22),
-		)
-	})).Children(func() {
-		mui.Text(title).Style(StTitle)
+// renderModuleHeader renders a page's title row below the window's top bar.
+func renderModuleHeader(title string, actions func()) {
+	mui.Row().Style(
+		s.Width(s.Fill), s.Height(52), s.Padding(0, 22),
+		s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(12),
+		s.BorderWidth(0, 0, 1, 0), s.BorderColor(ColDivider),
+	).Children(func() {
+		mui.Text(title).Style(s.FontSize(16), s.FontWeight(s.Semibold), s.TextColor(ColText))
 		if actions != nil {
 			mui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(actions)
 		}

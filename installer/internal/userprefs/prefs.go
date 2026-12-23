@@ -13,14 +13,13 @@ const appConfigDirName = "HenjiAI-PS-Installer"
 
 // Prefs stores lightweight local user preferences in the OS user config directory
 // (e.g. %APPDATA%\HenjiAI-PS-Installer\prefs.json) so chosen Photoshop/ComfyUI paths,
-// ports, preferred launch scripts, confirmed model bindings, and onboarding state persist across runs.
+// ports, preferred launch scripts, and confirmed model bindings persist across runs.
 type Prefs struct {
 	ComfyRoot           string                       `json:"comfyRoot,omitempty"`
 	ComfyEndpoints      map[string]string            `json:"comfyEndpoints,omitempty"`
 	ComfyLaunchers      map[string]string            `json:"comfyLaunchers,omitempty"`
 	ConfirmedModels     map[string]map[string]string `json:"confirmedModels,omitempty"`
 	CustomPSDirs        []string                     `json:"customPsDirs,omitempty"`
-	OnboardingDismissed bool                         `json:"onboardingDismissed,omitempty"`
 	ComfySyncSeenAt     int64                        `json:"comfySyncSeenAt,omitempty"`
 }
 

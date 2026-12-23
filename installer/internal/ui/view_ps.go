@@ -87,7 +87,7 @@ func psPrimaryButtonLabel(sum psSelectionSummary, busy bool) string {
 
 func (a *App) renderPSModule(c *mui.Context) {
 	// 1. Unified 48px header — hide duplicate add/refresh buttons when empty state is shown
-	renderModuleHeader(c, "Photoshop 插件", func() {
+	renderModuleHeader("Photoshop 插件", func() {
 		mui.Dynamic(func() {
 			if len(a.PsInstances.Get()) == 0 {
 				return
@@ -110,22 +110,7 @@ func (a *App) renderPSModule(c *mui.Context) {
 	// 2. Scrollable workspace
 	mui.ScrollView().Style(s.Width(s.Fill), s.Grow(1), s.Height(0)).Children(func() {
 		mui.Column().Style(StBodyPad).Children(func() {
-			mui.Dynamic(func() {
-				env := a.PsPreflight.Get()
-				if !env.WebView2Available {
-					mui.Row().Style(StNoticeSubtle, s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
-						renderStatusInline(ColDanger, "缺少 Microsoft Edge WebView2 运行库")
-						mui.Button("下载").Style(StBtnSecondary).OnClick(func() {
-							c.OpenURL("https://developer.microsoft.com/microsoft-edge/webview2/")
-						})
-					})
-				}
-				if env.CcxConflictDetected {
-					mui.Row().Style(StNoticeSubtle, s.Align(s.Center)).Children(func() {
-						mui.Checkbox(a.CleanCcx, "安装时清理旧版 .ccx 记录，避免菜单重复")
-					})
-				}
-			})
+			a.renderPSPreflight(c)
 
 			mui.Show(func() bool {
 				return (a.PsRestartNotice.Get() != "" || a.PsInstallDone.Get()) && len(a.PsInstances.Get()) > 0
@@ -147,14 +132,11 @@ func (a *App) renderPSModule(c *mui.Context) {
 				list := a.PsInstances.Get()
 				if len(list) == 0 {
 					unsupported := a.PsUnsupported.Get()
-					emptyZone := mui.Column().
+					mui.Column().
 						Style(s.Dynamic(func() s.Attr {
 							base := StDropZone
 							if a.DropHot.Get() {
 								base = StDropZoneHot
-							}
-							if a.coachmarkStepActive(1) {
-								return s.Of(base, StCoachCardHighlight, s.Padding(44, 24), s.Align(s.Center), s.Gap(10))
 							}
 							return s.Of(base, s.Padding(44, 24), s.Align(s.Center), s.Gap(10))
 						})).
@@ -178,29 +160,14 @@ func (a *App) renderPSModule(c *mui.Context) {
 								})
 							})
 						})
-					a.attachCoachmark(c, 1, emptyZone, emptyZone, mui.Placement{
-						Side: mui.SideBottom, Align: s.Center, Offset: 12, EdgeMargin: 12,
-					})
 					return
 				}
 
-				targetIdx := 0
-
-				var targetCard, targetCheck mui.Element
 				mui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
-					for idx := range list {
-						cardEl, checkEl := a.renderPSCard(c, list[idx], idx == targetIdx)
-						if idx == targetIdx {
-							targetCard = cardEl
-							targetCheck = checkEl
-						}
+					for _, inst := range list {
+						a.renderPSCard(c, inst)
 					}
 				})
-				if targetCard.Valid() {
-					a.attachCoachmark(c, 1, targetCard, targetCheck, mui.Placement{
-						Side: mui.SideBottom, Align: s.Start, Offset: 12, EdgeMargin: 12,
-					})
-				}
 
 				mui.Row().
 					Style(s.Dynamic(func() s.Attr {
@@ -221,8 +188,7 @@ func (a *App) renderPSModule(c *mui.Context) {
 	})
 
 	// 3. Calm footer — primary CTA only renders when actionable PS instances are checked.
-	footerEl := mui.Row().Style(StModuleFooter)
-	footerEl.Children(func() {
+	mui.Row().Style(StModuleFooter).Children(func() {
 		mui.Dynamic(func() {
 			if msg := a.PsStatusMessage.Get(); msg != "" {
 				mui.Text(msg).Style(StMeta)
@@ -257,34 +223,37 @@ func (a *App) renderPSModule(c *mui.Context) {
 		mui.Dynamic(func() {
 			sum := a.selectedPSStats()
 			if sum.SelectedActionCount() == 0 {
-				a.attachCoachmark(c, 2, footerEl, footerEl, mui.Placement{
-					Side: mui.SideTop, Align: s.End, Offset: 12, EdgeMargin: 12,
-				})
 				return
 			}
-
-			installWrap := mui.Box().
-				Style(s.Dynamic(func() s.Attr {
-					if a.coachmarkStepActive(2) {
-						return StCoachBtnWrapActive
-					}
-					return StCoachBtnWrap
-				})).
-				Children(func() {
-					mui.PrimaryButton(func() string {
-						return psPrimaryButtonLabel(a.selectedPSStats(), a.PsBusy.Get())
-					}).Style(StBtnPrimary).
-						Disabled(a.PsBusy).
-						OnClick(func() { a.runPSInstall(c) })
-				})
-			a.attachCoachmark(c, 2, installWrap, installWrap, mui.Placement{
-				Side: mui.SideTop, Align: s.End, Offset: 14, EdgeMargin: 12,
-			})
+			mui.PrimaryButton(func() string {
+				return psPrimaryButtonLabel(a.selectedPSStats(), a.PsBusy.Get())
+			}).Style(StBtnPrimary).
+				Disabled(a.PsBusy).
+				OnClick(func() { a.runPSInstall(c, nil) })
 		})
 	})
 }
 
-func (a *App) renderPSCard(c *mui.Context, inst psdetect.PSInstance, isCoachTarget bool) (mui.Element, mui.Element) {
+func (a *App) renderPSPreflight(c *mui.Context) {
+	mui.Dynamic(func() {
+		env := a.PsPreflight.Get()
+		if !env.WebView2Available {
+			mui.Row().Style(StNoticeSubtle, s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
+				renderStatusInline(ColDanger, "缺少 Microsoft Edge WebView2 运行库")
+				mui.Button("下载").Style(StBtnSecondary).OnClick(func() {
+					c.OpenURL("https://developer.microsoft.com/microsoft-edge/webview2/")
+				})
+			})
+		}
+		if env.CcxConflictDetected {
+			mui.Row().Style(StNoticeSubtle, s.Align(s.Center)).Children(func() {
+				mui.Checkbox(a.CleanCcx, "安装时清理旧版 .ccx 记录，避免菜单重复")
+			})
+		}
+	})
+}
+
+func (a *App) renderPSCard(c *mui.Context, inst psdetect.PSInstance) {
 	needsAction := psNeedsInstallOrUpdate(inst)
 	outdated := isPSPluginOutdated(inst)
 	installed := isPSPluginInstalled(inst)
@@ -296,14 +265,7 @@ func (a *App) renderPSCard(c *mui.Context, inst psdetect.PSInstance, isCoachTarg
 		cardStyle = StCardSelected
 	}
 
-	var checkEl mui.Element
-	cardEl := mui.Row().Style(s.Dynamic(func() s.Attr {
-		base := s.Of(cardStyle, s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(12))
-		if isCoachTarget && a.coachmarkStepActive(1) {
-			return s.Of(base, StCoachCardHighlight)
-		}
-		return base
-	}))
+	cardEl := mui.Row().Style(cardStyle, s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(12))
 
 	cardEl.PopoverMenu(func(m *mui.Menu) {
 		a.buildPSCardContextMenu(c, m, inst)
@@ -312,7 +274,7 @@ func (a *App) renderPSCard(c *mui.Context, inst psdetect.PSInstance, isCoachTarg
 	cardEl.Children(func() {
 		mui.Row().Style(s.Align(s.Center), s.Gap(12), s.Grow(1), s.Width(0)).Children(func() {
 			if upToDate {
-				doneMark := mui.Box().
+				mui.Box().
 					Style(s.Width(16), s.Height(16), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).
 					Tooltip("已是最新版本，右键卡片可重装").
 					Children(func() {
@@ -320,14 +282,12 @@ func (a *App) renderPSCard(c *mui.Context, inst psdetect.PSInstance, isCoachTarg
 							mui.Image(svgCheckCircle).Style(s.Width(16), s.Height(16))
 						}
 					})
-				checkEl = doneMark
 			} else {
 				checkedSig := mui.NewSignal(isSelected)
 				cb := mui.Checkbox(checkedSig, "").Disabled(!needsAction)
 				cb.OnChange(func() {
 					a.setPSSelected(inst.ID, checkedSig.Peek())
 				})
-				checkEl = cb
 			}
 
 			if svgPSTile != nil {
@@ -348,7 +308,7 @@ func (a *App) renderPSCard(c *mui.Context, inst psdetect.PSInstance, isCoachTarg
 						mui.Text(kindLabel).Style(StTagMuted)
 					}
 					if outdated {
-						renderStatusInline(ColBrand, fmt.Sprintf("已装 v%s · 可更新至 v%s", inst.InstalledVersion, AppVersion))
+						renderStatusInline(ColLink, fmt.Sprintf("已装 v%s · 可更新至 v%s", inst.InstalledVersion, AppVersion))
 						if inst.Running {
 							renderStatusInline(ColWarning, "运行中")
 						}
@@ -370,7 +330,7 @@ func (a *App) renderPSCard(c *mui.Context, inst psdetect.PSInstance, isCoachTarg
 			case outdated:
 				mui.PrimaryButton("更新").Style(StBtnCardPrimary).
 					Disabled(a.PsBusy).
-					OnClick(func() { a.runPSDeploy(c, []psdetect.PSInstance{inst}, psDeployUpdate) })
+					OnClick(func() { a.runPSDeploy(c, []psdetect.PSInstance{inst}, psDeployUpdate, nil) })
 				mui.Button("卸载").Style(StBtnCardDangerSecondary).
 					Disabled(a.PsBusy).
 					OnClick(func() { a.openUninstallConfirm(inst) })
@@ -381,11 +341,10 @@ func (a *App) renderPSCard(c *mui.Context, inst psdetect.PSInstance, isCoachTarg
 			default:
 				mui.Button("安装").Style(StBtnCardSecondary).
 					Disabled(a.PsBusy).
-					OnClick(func() { a.runPSDeploy(c, []psdetect.PSInstance{inst}, psDeployInstall) })
+					OnClick(func() { a.runPSDeploy(c, []psdetect.PSInstance{inst}, psDeployInstall, nil) })
 			}
 		})
 	})
-	return cardEl, checkEl
 }
 
 func (a *App) buildPSCardContextMenu(c *mui.Context, m *mui.Menu, inst psdetect.PSInstance) {
@@ -398,10 +357,10 @@ func (a *App) buildPSCardContextMenu(c *mui.Context, m *mui.Menu, inst psdetect.
 	switch {
 	case outdated:
 		m.Item("更新插件").Disabled(busy).OnClick(func() {
-			a.runPSDeploy(c, []psdetect.PSInstance{inst}, psDeployUpdate)
+			a.runPSDeploy(c, []psdetect.PSInstance{inst}, psDeployUpdate, nil)
 		})
 		m.Item("重新安装").Disabled(busy).OnClick(func() {
-			a.runPSDeploy(c, []psdetect.PSInstance{inst}, psDeployReinstall)
+			a.runPSDeploy(c, []psdetect.PSInstance{inst}, psDeployReinstall, nil)
 		})
 		m.Separator()
 		m.Item("打开安装目录").OnClick(func() { a.openPSFolder(c, inst.InstallDir) })
@@ -411,7 +370,7 @@ func (a *App) buildPSCardContextMenu(c *mui.Context, m *mui.Menu, inst psdetect.
 		})
 	case installed:
 		m.Item("重新安装").Disabled(busy).OnClick(func() {
-			a.runPSDeploy(c, []psdetect.PSInstance{inst}, psDeployReinstall)
+			a.runPSDeploy(c, []psdetect.PSInstance{inst}, psDeployReinstall, nil)
 		})
 		m.Item("打开安装目录").OnClick(func() { a.openPSFolder(c, inst.InstallDir) })
 		m.Separator()
@@ -420,7 +379,7 @@ func (a *App) buildPSCardContextMenu(c *mui.Context, m *mui.Menu, inst psdetect.
 		})
 	default:
 		m.Item("安装插件").Disabled(busy).OnClick(func() {
-			a.runPSDeploy(c, []psdetect.PSInstance{inst}, psDeployInstall)
+			a.runPSDeploy(c, []psdetect.PSInstance{inst}, psDeployInstall, nil)
 		})
 		m.Separator()
 		m.Item("打开安装目录").OnClick(func() { a.openPSFolder(c, inst.InstallDir) })
@@ -583,7 +542,8 @@ func (a *App) browseForPSDir(c *mui.Context) {
 	}()
 }
 
-func (a *App) runPSInstall(c *mui.Context) {
+// runPSInstall deploys every selected Photoshop; then, when given, runs on the UI thread with the outcome.
+func (a *App) runPSInstall(c *mui.Context, then func(error)) {
 	var targets []psdetect.PSInstance
 	hasInstall, hasUpdate := false, false
 	for _, inst := range a.PsInstances.Peek() {
@@ -606,10 +566,10 @@ func (a *App) runPSInstall(c *mui.Context) {
 	case hasUpdate:
 		mode = psDeployUpdate
 	}
-	a.runPSDeploy(c, targets, mode)
+	a.runPSDeploy(c, targets, mode, then)
 }
 
-func (a *App) runPSDeploy(c *mui.Context, targets []psdetect.PSInstance, mode psDeployMode) {
+func (a *App) runPSDeploy(c *mui.Context, targets []psdetect.PSInstance, mode psDeployMode, then func(error)) {
 	if a.PsBusy.Peek() || len(targets) == 0 {
 		return
 	}
@@ -682,6 +642,9 @@ func (a *App) runPSDeploy(c *mui.Context, targets []psdetect.PSInstance, mode ps
 					a.PsStatusMessage.Set("安装失败：" + err.Error())
 					c.Toast("安装失败")
 				}
+				if then != nil {
+					then(err)
+				}
 				return
 			}
 			a.RefreshPS()
@@ -705,6 +668,9 @@ func (a *App) runPSDeploy(c *mui.Context, targets []psdetect.PSInstance, mode ps
 				c.Toast("安装与更新完成")
 			default:
 				c.Toast("安装成功")
+			}
+			if then != nil {
+				then(nil)
 			}
 		})
 	}()
