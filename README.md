@@ -19,12 +19,13 @@
 
 ## 核心特性
 
-- **统一「创作」面板 · 选区与多画板感知**：将文生图、多图参考与选区局部精修融为一体，支持 `@` 引用选区/参考图/画板/图层、全图红框上下文参考、原分辨率内存烘焙加速四层自动对齐与三阶色彩矫正，以及无损 sRGB 色彩标记，结果自然回填新图层。
+- **双形态支持 Photoshop 2021–2026+**：提供 **外部悬浮窗版**（支持 Photoshop 2021 / `22.0` 及以上，不依赖 UXP 与 Creative Cloud 登录）与 **UXP 原生面板版**（支持 Photoshop 2026 / `27.0` 及以上），桌面安装器按版本给出推荐默认项并支持自由切换。
+- **统一「创作」面板 · 选区与多画板感知**：将文生图、多图参考与选区局部精修融为一体，支持 `@` 引用选区/参考图/画板/图层、全图红框上下文参考、原分辨率内存烘焙加速四层自动对齐与三阶色彩矫正，以及宽色域无偏色置入，结果自然回填新图层。
 - **多云端模型直连与智能提示词润色**：自带 API Key 直连主流云端生图、修图与润色大模型，未配置密钥的服务商自动收纳；内置附带参考画面的流式 AI 提示词润色，零中间抽成。
 - **专业修图工具箱**：集成 **AI 扩图**（支持裁剪外拉与自适应高清分条）、**AI 消除**、**智能超分放大** 与 **一键图层拆分**，全链路保留透明通道（RGBA）并支持净化后的 SVG 矢量图形直接置入。
 - **ComfyUI 本地工作流双向联动（Henji Bridge v1）**：搭配开源配套节点 [ComfyUI-Henjicc](https://github.com/henjicc/ComfyUI-Henjicc)，在 ComfyUI 中保存的图像/遮罩/SVG 工作流自动同步至 Photoshop 面板，支持硬件显存遥测自适应 K 档分辨率、生成前缺模型中文预检与自动释放显存。
 - **Windows & macOS（Apple Silicon）桌面安装与模型管家**：Windows 提供离线双架构合一包（自动适配 x64 / ARM64），macOS 提供 Apple Silicon（M 系列芯片）标准 `.dmg` 安装包；支持一键原地自动更新、自动识别官方与便携版 Photoshop 一键部署，自动识别 ComfyUI 目录并零拷贝挂载已有权重，内置 8 套主流量化加速工作流与魔搭 ModelScope 优先断点续传。
-- **隐私安全与签名更新**：所有 API Key 与远程 ComfyUI 凭据仅存于本机 Photoshop 插件私有安全存储（Windows 为 UXP 加密存储，macOS 为插件私有 `PluginData` 沙盒），请求直连服务商或本机 ComfyUI；更新清单经 `https://henjihenji.com/t/henji-ai-ps/update.json` 检查、CNB 国内直链优先下载并支持 GitHub 回退，采用 Ed25519 验签与 SHA-256 校验。
+- **隐私安全与签名更新**：所有 API Key 与远程 ComfyUI 凭据仅存于本机安全存储（UXP 版存于 Photoshop 插件私有存储，悬浮窗版存于操作系统凭据库），请求直连服务商或本机 ComfyUI；更新清单经 `https://henjihenji.com/t/henji-ai-ps/update.json` 检查、CNB 国内直链优先下载并支持 GitHub 回退，采用 Ed25519 验签与 SHA-256 校验。
 
 ## 下载与安装
 
@@ -45,7 +46,7 @@
 ## 快速上手
 
 1. **安装插件**：Windows 运行通用离线安装包、macOS（Apple Silicon）挂载 `.dmg` 并拖入应用程序后打开，勾选检测到的 Photoshop 实例点击安装（也可双击 `.ccx` 通过 Creative Cloud 安装）。
-2. **打开面板**：重启 Photoshop，点击顶部菜单 **增效工具 → 痕迹AI**。
+2. **打开面板**：重启 Photoshop，UXP 版点击 **增效工具 → 痕迹AI**，悬浮窗版点击 **滤镜 → 痕迹 AI**。
 3. **配置渠道（二选一或同时启用）**：
    - **云端模型**：点击面板右上角 **设置 (⚙️) → 服务商**，填入任意所用渠道的 API Key（自动安全保存）。
    - **本地 ComfyUI**：在桌面安装与模型管家接入本机 ComfyUI 并部署 [ComfyUI-Henjicc](https://github.com/henjicc/ComfyUI-Henjicc)，或在插件设置填入 ComfyUI 服务地址并同步工作流。
@@ -54,7 +55,7 @@
 
 | 项目 | 最低要求 | 推荐配置 |
 | --- | --- | --- |
-| Adobe Photoshop | `27.0.0`（Photoshop 2026 及以上，UXP Manifest v5 / WebView 本地渲染） | 最新稳定版 |
+| Adobe Photoshop | `22.0`（Photoshop 2021 及以上，悬浮窗版）；`27.0.0`（Photoshop 2026 及以上，支持 UXP 版与悬浮窗版） | 最新稳定版 |
 | 操作系统 | Windows 10/11（x64 / ARM64）或 macOS 13+ | Windows 11 / macOS Apple Silicon（M 系列芯片） |
 | 本地 ComfyUI（可选） | ComfyUI V3（`comfy_api.latest`）、Python ≥ 3.10 | 搭配 [ComfyUI-Henjicc](https://github.com/henjicc/ComfyUI-Henjicc) 与桌面模型管家 |
 
@@ -72,7 +73,8 @@
 ```bash
 pnpm install                          # 安装前端与插件依赖
 pnpm dev                              # 插件热更新构建（配合 UXP Developer Tool 加载 dist/）
-pnpm build                            # 可调试构建（保留 inline sourcemap）
+pnpm build                            # UXP 插件可调试构建（保留 inline sourcemap）
+pnpm companion:build                  # 外部悬浮窗版宿主页与前端构建
 pnpm ccx                              # 打包压缩版 .ccx（同时作为桌面安装器内嵌载荷）
 pnpm zip                              # 打包压缩版 .zip（手动部署压缩包）
 pnpm typecheck && pnpm lint           # 类型与静态检查
@@ -101,7 +103,7 @@ pnpm site:typecheck && pnpm site:build # 类型检查并静态预渲染构建官
 <details>
 <summary>API Key 保存在哪里？会上传到第三方服务器吗？</summary>
 
-所有密钥与 ComfyUI 远程 Token 均保存在本机 Photoshop 插件私有安全存储（Windows 使用 UXP 加密存储 `secureStorage`，macOS 使用插件私有 `PluginData` 沙盒）中，仅直接发送给你选择的模型服务商或本地 ComfyUI，不经过任何作者中转服务器。
+所有密钥与 ComfyUI 远程 Token 均保存在本机安全存储（UXP 版保存在 Photoshop 插件私有安全存储，悬浮窗版保存在操作系统凭据库）中，仅直接发送给你选择的模型服务商或本地 ComfyUI，不经过任何作者中转服务器。从 UXP 版切换到悬浮窗版时，受 Photoshop 加密隔离限制，API 密钥需要在悬浮窗设置中重新填写一次。
 </details>
 
 ## 许可证与致谢

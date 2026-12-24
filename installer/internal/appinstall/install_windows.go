@@ -579,9 +579,24 @@ func UninstallApp(opts UninstallOptions) error {
 		_ = os.RemoveAll(cacheDir)
 	}
 
+	// Clean up companion executable & menu registry if installed alongside the manager.
+	if localRoot := localAppDataDir(); strings.TrimSpace(localRoot) != "" {
+		companionRoot := filepath.Join(localRoot, "HenjiAI")
+		companionDir := filepath.Join(companionRoot, "companion")
+		_ = RemoveFileWithRetry(filepath.Join(companionDir, "henji-companion.exe"), 3*time.Second)
+		_ = os.Remove(filepath.Join(companionDir, "version.txt"))
+		_ = os.Remove(filepath.Join(companionDir, "henji-companion.exe.old"))
+		_ = os.Remove(filepath.Join(companionDir, "henji-companion.exe.new"))
+		_ = os.Remove(companionDir)
+		_ = os.Remove(filepath.Join(companionRoot, "companion-path.txt"))
+	}
+
 	if opts.RemovePrefs {
 		if prefsDir := UserPrefsDir(); prefsDir != "" && strings.EqualFold(filepath.Base(prefsDir), PrefsDirName) {
 			_ = os.RemoveAll(prefsDir)
+		}
+		if cfgRoot, err := os.UserConfigDir(); err == nil && strings.TrimSpace(cfgRoot) != "" {
+			_ = os.RemoveAll(filepath.Join(cfgRoot, "HenjiAI", "companion"))
 		}
 	}
 

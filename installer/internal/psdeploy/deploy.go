@@ -16,24 +16,34 @@ import (
 	"github.com/henjicc/henji-ai-ps/installer/internal/psdetect"
 )
 
-// PayloadSource supplies either an embedded/external ZIP archive or a local dist directory.
+// PayloadSource supplies UXP plugin archive/dist, native bridge binary, and floating companion binary.
 type PayloadSource struct {
-	ZipBytes []byte
-	DistDir  string
+	ZipBytes              []byte
+	DistDir               string
+	BridgeBytes           []byte
+	BridgeFilePath        string
+	SkipBridgeVerify      bool
+	CompanionBytes        []byte
+	CompanionExePath      string
+	CompanionVersion      string
+	CompanionRegistryPath string
+	RequestCloseCompanion func(timeout time.Duration) bool
 }
 
 // OpAction describes a single PS install/uninstall/cleanup task for normal or elevated execution.
 type OpAction struct {
-	Kind       string `json:"kind"` // "install" | "uninstall" | "clean_ccx"
+	Kind       string `json:"kind"` // "install" | "uninstall" | "clean_ccx" | "install_bridge" | "uninstall_bridge"
 	PluginsDir string `json:"pluginsDir,omitempty"`
 	CcxPath    string `json:"ccxPath,omitempty"`
 }
 
 // OpPlan is serialized to a temp file when running an elevated UAC helper pass.
 type OpPlan struct {
-	ZipPath string     `json:"zipPath,omitempty"`
-	DistDir string     `json:"distDir,omitempty"`
-	Actions []OpAction `json:"actions"`
+	ZipPath          string     `json:"zipPath,omitempty"`
+	DistDir          string     `json:"distDir,omitempty"`
+	BridgePath       string     `json:"bridgePath,omitempty"`
+	SkipBridgeVerify bool       `json:"skipBridgeVerify,omitempty"`
+	Actions          []OpAction `json:"actions"`
 }
 
 // OpResult captures per-action execution outcomes.
@@ -197,7 +207,7 @@ func CleanCcxConflict(psJSONPath string) error {
 func ValidatePlanActionPaths(plan OpPlan) error {
 	for _, act := range plan.Actions {
 		switch act.Kind {
-		case "install", "uninstall":
+		case "install", "uninstall", "install_bridge", "uninstall_bridge":
 			clean := filepath.Clean(strings.TrimSpace(act.PluginsDir))
 			if !filepath.IsAbs(clean) {
 				return fmt.Errorf("拒绝非绝对路径插件目录：%s", act.PluginsDir)
@@ -234,6 +244,10 @@ func ExecutePlan(plan OpPlan) ([]OpResult, error) {
 		}
 		payload.ZipBytes = data
 	}
+	if plan.BridgePath != "" {
+		payload.BridgeFilePath = plan.BridgePath
+	}
+	payload.SkipBridgeVerify = plan.SkipBridgeVerify
 
 	results := make([]OpResult, 0, len(plan.Actions))
 	var firstErr error
@@ -244,6 +258,10 @@ func ExecutePlan(plan OpPlan) ([]OpResult, error) {
 			err = InstallFromPayload(act.PluginsDir, payload)
 		case "uninstall":
 			err = Uninstall(act.PluginsDir)
+		case "install_bridge":
+			err = InstallBridge(act.PluginsDir, payload)
+		case "uninstall_bridge":
+			err = UninstallBridge(act.PluginsDir)
 		case "clean_ccx":
 			err = CleanCcxConflict(act.CcxPath)
 		default:

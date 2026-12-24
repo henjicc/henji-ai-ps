@@ -133,10 +133,20 @@ func executeWithEnv(opts Options, env execEnv) (Result, error) {
 		reqCopy := req
 		res.PluginResetRequest = &reqCopy
 
-		// Best-effort disk space reclamation for UXP task history caches only when
-		// Photoshop is not running; authoritative cleanup still runs inside PS on startup.
+		// Best-effort disk space reclamation for UXP & Companion task history caches only when
+		// Photoshop is not running; authoritative cleanup still runs inside PS/Companion on startup.
 		if opts.ResetPluginSettings && !opts.PhotoshopRunning {
 			res.ClearedTaskCacheDirs = cleanUXPTaskHistoryCaches(env)
+			if cfgRoot, err := os.UserConfigDir(); err == nil && strings.TrimSpace(cfgRoot) != "" {
+				compData := filepath.Join(cfgRoot, "HenjiAI", "companion", "data")
+				for _, name := range []string{"task-history-v3", "task-history-v2", "task-history-v1"} {
+					cand := filepath.Join(compData, name)
+					if isRealDirNoSymlink(cand) {
+						_ = os.RemoveAll(cand)
+						res.ClearedTaskCacheDirs = append(res.ClearedTaskCacheDirs, cand)
+					}
+				}
+			}
 		}
 	}
 

@@ -156,37 +156,47 @@ func TestResolveMacPhotoshopAppBundle(t *testing.T) {
 }
 
 func TestVersionCompatibilitySplitAndFolderBasenamePrecedence(t *testing.T) {
-	// 1. Version threshold: 25.x / 26.x unsupported; 27.0 / 28.0 / Beta 27.x supported.
+	// 1. Version threshold: < 22 unsupported; 22–26 compatible (Companion only); 27+ supports both UXP & Companion.
 	for _, tc := range []struct {
-		major int
-		want  bool
+		major      int
+		wantCompat bool
+		wantUXP    bool
 	}{
-		{0, false},
-		{25, false},
-		{26, false},
-		{27, true},
-		{28, true},
+		{0, false, false},
+		{20, false, false},
+		{21, false, false},
+		{22, true, false},
+		{26, true, false},
+		{27, true, true},
+		{28, true, true},
 	} {
-		if got := IsCompatibleMajor(tc.major); got != tc.want {
-			t.Fatalf("IsCompatibleMajor(%d) = %v, want %v", tc.major, got, tc.want)
+		if got := IsCompatibleMajor(tc.major); got != tc.wantCompat {
+			t.Fatalf("IsCompatibleMajor(%d) = %v, want %v", tc.major, got, tc.wantCompat)
+		}
+		if got := SupportsUXPMajor(tc.major); got != tc.wantUXP {
+			t.Fatalf("SupportsUXPMajor(%d) = %v, want %v", tc.major, got, tc.wantUXP)
 		}
 	}
 
 	unknownInst := PSInstance{ID: "unknown", Major: 0, Compatible: false}
-	oldInst := PSInstance{ID: "ps-2025", Name: "Adobe Photoshop 2025", Version: "26.5.0", Major: 26, Compatible: false}
-	betaInst := PSInstance{ID: "ps-beta", Name: "Adobe Photoshop (Beta)", Version: "27.4.0", Major: 27, Compatible: true}
-	nextInst := PSInstance{ID: "ps-2027", Name: "Adobe Photoshop 2027", Version: "28.0.0", Major: 28, Compatible: true}
+	oldInst := PSInstance{ID: "ps-2020", Name: "Adobe Photoshop 2020", Version: "21.2.0", Major: 21, Compatible: false}
+	compInst := PSInstance{ID: "ps-2021", Name: "Adobe Photoshop 2021", Version: "22.5.9", Major: 22, Compatible: true, SupportsUXP: false}
+	betaInst := PSInstance{ID: "ps-beta", Name: "Adobe Photoshop (Beta)", Version: "27.4.0", Major: 27, Compatible: true, SupportsUXP: true}
+	nextInst := PSInstance{ID: "ps-2027", Name: "Adobe Photoshop 2027", Version: "28.0.0", Major: 28, Compatible: true, SupportsUXP: true}
 
 	if !unknownInst.VersionUnknown() || oldInst.VersionUnknown() || betaInst.VersionUnknown() {
 		t.Fatalf("unexpected VersionUnknown results: unknown=%v old=%v beta=%v",
 			unknownInst.VersionUnknown(), oldInst.VersionUnknown(), betaInst.VersionUnknown())
 	}
+	if compInst.EffectiveEdition() != EditionCompanion || betaInst.EffectiveEdition() != EditionUXP {
+		t.Fatalf("unexpected default editions: 2021=%q beta=%q", compInst.EffectiveEdition(), betaInst.EffectiveEdition())
+	}
 
-	sup, unsup := SplitCompatible([]PSInstance{oldInst, betaInst, unknownInst, nextInst})
-	if len(sup) != 2 || sup[0].ID != "ps-beta" || sup[1].ID != "ps-2027" {
+	sup, unsup := SplitCompatible([]PSInstance{oldInst, compInst, betaInst, unknownInst, nextInst})
+	if len(sup) != 3 || sup[0].ID != "ps-2021" || sup[1].ID != "ps-beta" || sup[2].ID != "ps-2027" {
 		t.Fatalf("unexpected supported slice: %+v", sup)
 	}
-	if len(unsup) != 2 || unsup[0].ID != "ps-2025" || unsup[1].ID != "unknown" {
+	if len(unsup) != 2 || unsup[0].ID != "ps-2020" || unsup[1].ID != "unknown" {
 		t.Fatalf("unexpected unsupported slice: %+v", unsup)
 	}
 

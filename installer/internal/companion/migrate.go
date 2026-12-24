@@ -1,0 +1,168 @@
+package companion
+
+import (
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+
+	"github.com/henjicc/henji-ai-ps/installer/internal/psdetect"
+)
+
+// MigrationSummary reports what portable UXP data was migrated to the Companion Edition
+// and what requires manual re-entry (UXP encrypted API keys).
+type MigrationSummary struct {
+	FoundUXPData          bool
+	CopiedComfyWorkflows  int
+	HasSharedComfySync    bool
+	RequiresAPIKeyReentry bool
+}
+
+// Notice returns a concise, user-facing migration message following UI copy rules.
+func (m MigrationSummary) Notice() string {
+	if !m.FoundUXPData && !m.HasSharedComfySync {
+		return ""
+	}
+	var parts []string
+	if m.CopiedComfyWorkflows > 0 {
+		parts = append(parts, fmt.Sprintf("已迁移 %d 个 ComfyUI 工作流", m.CopiedComfyWorkflows))
+	} else if m.HasSharedComfySync {
+		parts = append(parts, "已复用本机 ComfyUI 配置")
+	}
+	if m.RequiresAPIKeyReentry {
+		parts = append(parts, "API 密钥受 Photoshop 加密保护无法自动读取，请在悬浮窗设置中重新填写")
+	}
+	return strings.Join(parts, "；")
+}
+
+// MigrateFromUXPDefault runs non-destructive UXP -> Companion settings/workflow migration
+// using standard OS user config directories.
+func MigrateFromUXPDefault() (MigrationSummary, error) {
+	cfgRoot, err := os.UserConfigDir()
+	if err != nil || strings.TrimSpace(cfgRoot) == "" {
+		return MigrationSummary{}, nil
+	}
+	companionDataDir := filepath.Join(cfgRoot, "HenjiAI", "companion", "data")
+	sharedInstallerDir := filepath.Join(cfgRoot, "HenjiAI-PS-Installer")
+	uxpStorageDir := filepath.Join(cfgRoot, "Adobe", "UXP", "PluginsStorage")
+	return MigrateFromUXP(companionDataDir, sharedInstallerDir, uxpStorageDir)
+}
+
+// MigrateFromUXP copies portable UXP data (imported ComfyUI workflow JSONs) into companionDataDir
+// without overwriting existing companion files, checks shared ComfyUI sync, and detects whether
+// UXP SecureStorage exists so the user is clearly informed to re-enter API keys.
+func MigrateFromUXP(companionDataDir, sharedInstallerDir, uxpStorageDir string) (MigrationSummary, error) {
+	var sum MigrationSummary
+	if sharedInstallerDir != "" {
+		if st, err := os.Stat(filepath.Join(sharedInstallerDir, "comfyui-sync.json")); err == nil && !st.IsDir() {
+			sum.HasSharedComfySync = true
+		}
+	}
+	if strings.TrimSpace(uxpStorageDir) == "" {
+		return sum, nil
+	}
+	hosts, err := os.ReadDir(uxpStorageDir)
+	if err != nil {
+		return sum, nil
+	}
+	dstWfDir := filepath.Join(companionDataDir, "comfyui-workflows-v1")
+	for _, hostEnt := range hosts {
+		if !hostEnt.IsDir() {
+			continue
+		}
+		hName := strings.ToUpper(hostEnt.Name())
+		if hName != "PHSP" && hName != "PHSPBETA" {
+			continue
+		}
+		hostDir := filepath.Join(uxpStorageDir, hostEnt.Name())
+		versions, err := os.ReadDir(hostDir)
+		if err != nil {
+			continue
+		}
+		for _, verEnt := range versions {
+			if !verEnt.IsDir() {
+				continue
+			}
+			verDir := filepath.Join(hostDir, verEnt.Name())
+			channels, err := os.ReadDir(verDir)
+			if err != nil {
+				continue
+			}
+			for _, chEnt := range channels {
+				if !chEnt.IsDir() {
+					continue
+				}
+				pluginDir := filepath.Join(verDir, chEnt.Name(), psdetect.PluginID)
+				if st, err := os.Stat(pluginDir); err != nil || !st.IsDir() {
+					continue
+				}
+				sum.FoundUXPData = true
+
+				// Adobe UXP encrypts SecureStorage per-host; detect presence so UI warns user to re-enter keys.
+				secDir := filepath.Join(pluginDir, "SecureStorage")
+				if secEntries, serr := os.ReadDir(secDir); serr == nil && len(secEntries) > 0 {
+					sum.RequiresAPIKeyReentry = true
+				}
+
+				srcWfDir := filepath.Join(pluginDir, "PluginData", "comfyui-workflows-v1")
+				copied, _ := copyMissingFiles(srcWfDir, dstWfDir)
+				sum.CopiedComfyWorkflows += copied
+			}
+		}
+	}
+	// On platforms where SecureStorage folder is absent or nested differently, still inform user if any UXP data was found.
+	if sum.FoundUXPData && runtime.GOOS != "" {
+		sum.RequiresAPIKeyReentry = true
+	}
+	return sum, nil
+}
+
+func copyMissingFiles(srcDir, dstDir string) (int, error) {
+	entries, err := os.ReadDir(srcDir)
+	if err != nil {
+		return 0, err
+	}
+	if err := os.MkdirAll(dstDir, 0o700); err != nil {
+		return 0, err
+	}
+	copied := 0
+	for _, ent := range entries {
+		if ent.IsDir() {
+			continue
+		}
+		name := ent.Name()
+		if strings.HasPrefix(name, ".") {
+			continue
+		}
+		dstPath := filepath.Join(dstDir, name)
+		if _, err := os.Stat(dstPath); err == nil {
+			continue // never overwrite newer companion files
+		}
+		srcPath := filepath.Join(srcDir, name)
+		if err := copySingleFile(srcPath, dstPath); err == nil {
+			copied++
+		}
+	}
+	return copied, nil
+}
+
+func copySingleFile(src, dst string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	_, cerr := io.Copy(out, in)
+	closeErr := out.Close()
+	if cerr != nil {
+		_ = os.Remove(dst)
+		return cerr
+	}
+	return closeErr
+}

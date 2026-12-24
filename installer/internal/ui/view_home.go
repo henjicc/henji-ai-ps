@@ -156,7 +156,7 @@ func (a *App) renderHomeNoPS(c *mui.Context) {
 				title = "未检测到兼容的 Photoshop"
 			}
 			mui.Text(title).Style(StTitle)
-			mui.Text("需要 Photoshop 2026 (27.0) 或更高版本，可拖入安装目录").Style(StMuted)
+			mui.Text("需要 Photoshop 2021 (22.0) 或更高版本，可拖入安装目录").Style(StMuted)
 		})
 		renderIconButton(svgRefresh, "重新扫描", StBtnIcon, func() { a.RefreshPS() })
 		mui.Button("选择目录").Style(StBtnPillSecondary).OnClick(func() { a.browseForPSDir(c) })
@@ -167,11 +167,17 @@ func (a *App) renderHomePSRow(inst psdetect.PSInstance) {
 	row := func() {
 		mui.Text(inst.Name).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(ColText), s.NoWrap(true))
 		mui.Text(inst.Version).Style(s.FontSize(13), s.TextColor(ColTextMuted), s.Grow(1), s.Width(0))
+		if !inst.SupportsUXP {
+			mui.Text("悬浮窗版").Style(StTagMuted)
+		}
+		statusText, isUpdate, isOK := psInstalledStatusText(inst)
 		switch {
-		case isPSPluginOutdated(inst):
-			mui.Text(fmt.Sprintf("v%s → v%s", inst.InstalledVersion, AppVersion)).Style(s.FontSize(12), s.TextColor(ColLink), s.NoWrap(true))
-		case isPSPluginInstalled(inst):
-			mui.Text("已安装 v"+inst.InstalledVersion).Style(s.FontSize(12), s.TextColor(ColSuccess), s.NoWrap(true))
+		case isUpdate:
+			mui.Text(statusText).Style(s.FontSize(12), s.TextColor(ColLink), s.NoWrap(true))
+		case isOK:
+			mui.Text(statusText).Style(s.FontSize(12), s.TextColor(ColSuccess), s.NoWrap(true))
+		case statusText != "":
+			mui.Text(statusText).Style(s.FontSize(12), s.TextColor(ColTextMuted), s.NoWrap(true))
 		default:
 			mui.Text("未安装").Style(s.FontSize(12), s.TextColor(ColTextMuted), s.NoWrap(true))
 		}

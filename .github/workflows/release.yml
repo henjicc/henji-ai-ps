@@ -77,10 +77,11 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Build CCX and ZIP packages
+      - name: Build CCX, ZIP, and Companion UI packages
         run: |
           pnpm ccx
           pnpm zip
+          MODE=package pnpm companion:build
 
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
@@ -124,15 +125,26 @@ jobs:
           '
 
           cd installer
+          rm -rf cmd/companion/payload/web
+          mkdir -p cmd/companion/payload payload
+          cp -r build/companion-web cmd/companion/payload/web
+
           ldflags="-s -w -H=windowsgui -X github.com/henjicc/henji-ai-ps/installer/internal/ui.AppVersion=${version}"
+          comp_ldflags="-s -w -H=windowsgui"
 
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -tags embed_companion_ui -ldflags="$comp_ldflags" -o payload/henji-companion.exe ./cmd/companion
+          tags_x64="embed_payload,embed_companion"
+          if [ -f payload/HenjiBridge.8li ]; then
+            tags_x64="${tags_x64},embed_bridge"
+          fi
           go run ./cmd/gen-winres -arch amd64 -out rsrc_windows_amd64.syso
-          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -tags embed_payload -ldflags="$ldflags" -o "../release-assets/HenjiAI-PS_${version}_windows-x64-installer.exe" .
-          rm -f rsrc_windows_amd64.syso
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -tags "$tags_x64" -ldflags="$ldflags" -o "../release-assets/HenjiAI-PS_${version}_windows-x64-installer.exe" .
+          rm -f rsrc_windows_amd64.syso payload/henji-companion.exe
 
+          CGO_ENABLED=0 GOOS=windows GOARCH=arm64 go build -tags embed_companion_ui -ldflags="$comp_ldflags" -o payload/henji-companion.exe ./cmd/companion
           go run ./cmd/gen-winres -arch arm64 -out rsrc_windows_arm64.syso
-          CGO_ENABLED=0 GOOS=windows GOARCH=arm64 go build -tags embed_payload -ldflags="$ldflags" -o "../release-assets/HenjiAI-PS_${version}_windows-arm64-installer.exe" .
-          rm -f rsrc_windows_arm64.syso
+          CGO_ENABLED=0 GOOS=windows GOARCH=arm64 go build -tags "embed_payload,embed_companion" -ldflags="$ldflags" -o "../release-assets/HenjiAI-PS_${version}_windows-arm64-installer.exe" .
+          rm -f rsrc_windows_arm64.syso payload/henji-companion.exe
 
           go run ./cmd/pack-universal \
             -x64 "../release-assets/HenjiAI-PS_${version}_windows-x64-installer.exe" \

@@ -18,6 +18,7 @@ import (
 	"github.com/henjicc/henji-ai-ps/installer/internal/bridge"
 	"github.com/henjicc/henji-ai-ps/installer/internal/comfydetect"
 	"github.com/henjicc/henji-ai-ps/installer/internal/comfyext"
+	"github.com/henjicc/henji-ai-ps/installer/internal/companion"
 	"github.com/henjicc/henji-ai-ps/installer/internal/datareset"
 	"github.com/henjicc/henji-ai-ps/installer/internal/devsource"
 	"github.com/henjicc/henji-ai-ps/installer/internal/downloader"
@@ -34,7 +35,7 @@ const (
 )
 
 // AppVersion defaults to the repository version and can be overridden via -ldflags on release builds.
-var AppVersion = "0.2.3"
+var AppVersion = "0.3.0"
 
 type DownloadItem struct {
 	ID           string
@@ -154,6 +155,9 @@ type App struct {
 	discoverPS        func() []psdetect.PSInstance
 	inspectPreflight  func() psdetect.PreflightEnv
 	executePSPlan     func(plan psdeploy.OpPlan, payload psdeploy.PayloadSource, requireAdmin bool) ([]psdeploy.OpResult, error)
+	deployCompanion   func(payload psdeploy.PayloadSource) (string, error)
+	removeCompanion   func() error
+	migrateFromUXP    func() (companion.MigrationSummary, error)
 	openFolder        func(dir string) error
 	openURL           func(url string)
 	discoverComfy     func(string) []comfydetect.ComfyInstance
@@ -419,6 +423,7 @@ func (a *App) RefreshPS() {
 		selected    bool
 		needsAction bool
 		kind        string
+		edition     string
 	}
 
 	prevList := a.PsInstances.Peek()
@@ -429,6 +434,7 @@ func (a *App) RefreshPS() {
 			selected:    prev.Selected,
 			needsAction: psNeedsInstallOrUpdate(prev),
 			kind:        prev.Kind,
+			edition:     prev.SelectedEdition,
 		}
 		if idKey := strings.ToLower(strings.TrimSpace(prev.ID)); idKey != "" {
 			prevByID[idKey] = st
@@ -456,12 +462,15 @@ func (a *App) RefreshPS() {
 	applyPrevState := func(inst *psdetect.PSInstance) {
 		idKey := strings.ToLower(strings.TrimSpace(inst.ID))
 		dirKey := normalizePSPathKey(inst.InstallDir)
-		nowNeedsAction := psNeedsInstallOrUpdate(*inst)
 
 		prev, hasPrev := prevByID[idKey]
 		if !hasPrev && dirKey != "" {
 			prev, hasPrev = prevByDir[dirKey]
 		}
+		if hasPrev && inst.SupportsUXP && (prev.edition == psdetect.EditionUXP || prev.edition == psdetect.EditionCompanion) {
+			inst.SelectedEdition = prev.edition
+		}
+		nowNeedsAction := psNeedsInstallOrUpdate(*inst)
 
 		if !inst.Compatible {
 			inst.Selected = false

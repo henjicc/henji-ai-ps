@@ -10,12 +10,12 @@ template_version: 34
 
 ## 目标与边界
 
-- “痕迹AI”是 Photoshop UXP 图片生成插件，单主面板内提供创作、工具与任务三个 Tab；React 是面板实现技术，不将插件设计成网站。
+- “痕迹AI”是面向 Adobe Photoshop 的 AI 图像生成与修图工具，单主面板内提供创作、工具与任务三个 Tab；同时提供 **UXP 原生面板版**（Photoshop ≥ 27.0.0 / 2026+）与 **外部悬浮窗版**（Photoshop ≥ 22.0 / 2021+，通过独立 MPL-2.0 仓库 `henji-ps-bridge` 的轻量 C++ 桥接插件经本机 Unix Socket 通信，不依赖 UXP 与 Creative Cloud 登录）。两者共用同一份 React 界面（`src/webview/`）与 TypeScript 宿主运行时。
 - 工程已从原生实现迁移到仓库根。迁移基线保持原有 UX 与行为；后续仅按用户需求变更，不自行增加界面说明或兼容承诺。
-- 宿主兼容、面板 ID 和权限以 [uxp.config.ts](../../uxp.config.ts) 为准：Photoshop ≥ 27.0.0（Photoshop 2026 及以上，UXP WebView `allowLocalRendering`）、manifestVersion 5、apiVersion 2。
-- 使用 Bolt UXP、Vite、React、TypeScript strict、Zustand、Vitest。面板界面运行在本地 UXP `<webview>`（[src/webview](../../src/webview/)）中，经类型化消息桥（[src/webview-bridge](../../src/webview-bridge/)）与 UXP 宿主运行时通信。
+- UXP 面板清单与权限以 [uxp.config.ts](../../uxp.config.ts) 为准：Photoshop ≥ 27.0.0（UXP WebView `allowLocalRendering`）、manifestVersion 5、apiVersion 2；外部悬浮窗版入口在 [src/companion](../../src/companion/) 与 [installer/cmd/companion](../../installer/cmd/companion/)，桥版本与 SHA-256 清单固定在 [bridge_manifest.json](../../installer/internal/psbridge/bridge_manifest.json)。
+- 使用 Bolt UXP、Vite、React、TypeScript strict、Zustand、Vitest 与 Go（MyGo）。面板界面运行在 WebView（[src/webview](../../src/webview/)）中，经类型化消息桥（[src/webview-bridge](../../src/webview-bridge/)）与宿主运行时通信。
 - Node 22.x 与 CI 保持一致；使用 [package.json](../../package.json) 锁定的 pnpm，精确依赖见 [pnpm-lock.yaml](../../pnpm-lock.yaml)。未经需求支持不升级 React、Vite、Bolt、TypeScript 或 SDK。
-- 当前不引入代码混淆、Hybrid C++ 或自建后端；这些只是可能的未来方案，并非已批准实施计划。
+- 不引入代码混淆、UXP Hybrid C++ 或自建后端；Adobe Photoshop C++ SDK 仅用于独立 MPL-2.0 私有桥仓 `henji-ps-bridge` 本机编译，绝不进入主仓库或公开 CI（遵守 Adobe SDK 许可第 12 条与 GPLv3 隔离边界）。
 
 ## 权威入口
 
@@ -37,7 +37,7 @@ template_version: 34
 | 桌面安装与模型管家（MyGo） | [installer](../../installer/)（独立 Go 模块，支持 Windows 通用离线双架构包、`windows/amd64`、`windows/arm64` 与 macOS Apple Silicon `darwin/arm64` `.dmg`，`//go:embed` 打包插件与 8 套精选工作流 API+UI 模板，内置自更新与节点签名拉取） |
 | 私人内容门禁与开源合规     | [private-content.md](private-content.md)、[.githooks/pre-commit](../../.githooks/pre-commit)         |
 | 本机联调路径（不进 Git）   | `.local-data/dev-env.md`（由 `.gitignore` 忽略并受钩子保护，仅本机 AI 读取）                          |
-| 外部悬浮窗版（开发中，目标 Photoshop 2021 起） | [交接.md](../task/外部悬浮窗版/交接.md) |
+| 外部悬浮窗版（目标 Photoshop 2021 起） | [src/companion](../../src/companion/)、[installer/cmd/companion](../../installer/cmd/companion/)、[installer/internal/companion](../../installer/internal/companion/)、[installer/internal/psbridge](../../installer/internal/psbridge/)、[交接.md](../task/外部悬浮窗版/交接.md) |
 | 图片模型资料               | [docs/model-adaptation/README.md](../model-adaptation/README.md)                                     |
 | 迁移历史与旧行为基线       | [migration-status.md](migration-status.md)、[old_version](../../old_version/) 及 Git 历史            |
 

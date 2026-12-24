@@ -266,20 +266,22 @@ func TestPSFilteringEmptyStatesAndManualReject(t *testing.T) {
 	t.Setenv("APPDATA", tmp)
 	t.Setenv("XDG_CONFIG_HOME", tmp)
 
-	dir2024 := makeSyntheticPS(t, tmp, "Adobe Photoshop 2024", "")
-	dir2025 := makeSyntheticPS(t, tmp, "Adobe Photoshop 2025", "")
+	dir2019 := makeSyntheticPS(t, tmp, "Adobe Photoshop 2019", "")
+	dir2020 := makeSyntheticPS(t, tmp, "Adobe Photoshop 2020", "")
+	dir2021 := makeSyntheticPS(t, tmp, "Adobe Photoshop 2021", "")
 	dir2026 := makeSyntheticPS(t, tmp, "Adobe Photoshop 2026", "")
 	dir2027 := makeSyntheticPS(t, tmp, "Adobe Photoshop 2027", "")
 	dirUnknown := makeSyntheticPS(t, tmp, "GreenTool", "")
 
-	// 1. Mixed discovery (including stale 2025 in Prefs.CustomPSDirs): only 2026/2027 enter PsInstances and UI.
+	// 1. Mixed discovery: 2021 (Companion), 2026, 2027 are compatible; 2019/2020 (< 22.0) are ignored.
 	app := newTestApp()
 	app.NoPrefs = false
-	app.Prefs.AddCustomPSDir(dir2025)
-	app.customPSDirs = []string{dir2025}
+	app.Prefs.AddCustomPSDir(dir2020)
+	app.customPSDirs = []string{dir2020}
 	app.discoverPS = func() []psdetect.PSInstance {
 		return []psdetect.PSInstance{
-			mustAddPS(t, dir2024),
+			mustAddPS(t, dir2019),
+			mustAddPS(t, dir2021),
 			mustAddPS(t, dir2026),
 			mustAddPS(t, dir2027),
 		}
@@ -289,27 +291,42 @@ func TestPSFilteringEmptyStatesAndManualReject(t *testing.T) {
 	tester := mui.NewTester(app.View, 900, 600)
 	defer tester.Close()
 
-	if got := app.PsInstances.Peek(); len(got) != 2 {
-		t.Fatalf("expected 2 compatible instances (2026 & 2027), got %d: %+v", len(got), got)
+	if got := app.PsInstances.Peek(); len(got) != 3 {
+		t.Fatalf("expected 3 compatible instances (2021, 2026, 2027), got %d: %+v", len(got), got)
 	}
 	if unsup := app.PsUnsupported.Peek(); len(unsup) != 2 {
-		t.Fatalf("expected 2 unsupported instances (2024 & 2025) tracked separately, got %d", len(unsup))
+		t.Fatalf("expected 2 unsupported instances (2019 & 2020) tracked separately, got %d", len(unsup))
 	}
-	if tester.HasText("Adobe Photoshop 2024") || tester.HasText("Adobe Photoshop 2025") {
-		t.Fatal("incompatible Photoshop versions must never render in UI list")
+	if tester.HasText("Adobe Photoshop 2019") || tester.HasText("Adobe Photoshop 2020") {
+		t.Fatal("incompatible Photoshop versions (< 22.0) must never render in UI list")
 	}
-	if !tester.HasText("Adobe Photoshop 2026") || !tester.HasText("Adobe Photoshop 2027") {
-		t.Fatal("expected compatible Photoshop 2026 & 2027 cards to render")
+	if !tester.HasText("Adobe Photoshop 2021") || !tester.HasText("Adobe Photoshop 2026") || !tester.HasText("Adobe Photoshop 2027") {
+		t.Fatal("expected compatible Photoshop 2021, 2026 & 2027 cards to render")
 	}
 
-	// 2. Only old versions detected: empty state explicitly reports ignored old versions.
+	// Verify PS 2021 defaults to Companion and PS 2026 can toggle between UXP and Companion.
+	for _, inst := range app.PsInstances.Peek() {
+		if inst.Major == 22 && inst.EffectiveEdition() != psdetect.EditionCompanion {
+			t.Fatalf("expected PS 2021 to default to companion edition, got %q", inst.EffectiveEdition())
+		}
+		if inst.Major == 27 {
+			app.setPSEdition(inst.ID, psdetect.EditionCompanion)
+		}
+	}
+	for _, inst := range app.PsInstances.Peek() {
+		if inst.Major == 27 && inst.EffectiveEdition() != psdetect.EditionCompanion {
+			t.Fatalf("expected PS 2026 edition toggle to companion to persist, got %q", inst.EffectiveEdition())
+		}
+	}
+
+	// 2. Only old versions (< 2021) detected: empty state explicitly reports ignored old versions.
 	app.Prefs.CustomPSDirs = nil
 	app.customPSDirs = nil
 	app.PsInstances.Set(nil)
 	app.discoverPS = func() []psdetect.PSInstance {
 		return []psdetect.PSInstance{
-			mustAddPS(t, dir2024),
-			mustAddPS(t, dir2025),
+			mustAddPS(t, dir2019),
+			mustAddPS(t, dir2020),
 		}
 	}
 	app.RefreshPS()
@@ -321,21 +338,21 @@ func TestPSFilteringEmptyStatesAndManualReject(t *testing.T) {
 	if !tester.HasText("未检测到兼容的 Photoshop") || !tester.HasText("已忽略 2 个旧版本") {
 		t.Fatal("expected incompatible-only empty state copy with ignored count")
 	}
-	if !tester.HasText("仅支持 Photoshop 2026 (27.0) 及以上") {
+	if !tester.HasText("仅支持 Photoshop 2021 (22.0) 及以上") {
 		t.Fatal("expected footer minimum-version hint when only old versions exist")
 	}
 
-	// 3. No PS detected at all: standard empty state with 2026 (27.0)+ hint.
+	// 3. No PS detected at all: standard empty state with 2021 (22.0)+ hint.
 	app.discoverPS = func() []psdetect.PSInstance { return nil }
 	app.RefreshPS()
 	tester.Frame()
-	if !tester.HasText("未检测到 Photoshop") || !tester.HasText("Photoshop 2026 (27.0)+") {
-		t.Fatal("expected no-PS empty state copy with Photoshop 2026 (27.0)+ hint")
+	if !tester.HasText("未检测到 Photoshop") || !tester.HasText("Photoshop 2021 (22.0)+") {
+		t.Fatal("expected no-PS empty state copy with Photoshop 2021 (22.0)+ hint")
 	}
 
-	// 4. Manual add & drag-drop reject old version and unknown-version folder without writing CustomPSDirs.
-	if kind, reason := app.tryAddManualPS(mustAddPS(t, dir2025)); kind != manualPSRejectUnsupported || !strings.Contains(reason, "27.0") {
-		t.Fatalf("expected PS 2025 manual add rejected as unsupported, got kind=%v reason=%q", kind, reason)
+	// 4. Manual add & drag-drop reject old version (2020) and unknown-version folder without writing CustomPSDirs.
+	if kind, reason := app.tryAddManualPS(mustAddPS(t, dir2020)); kind != manualPSRejectUnsupported || !strings.Contains(reason, "22.0") {
+		t.Fatalf("expected PS 2020 manual add rejected as unsupported, got kind=%v reason=%q", kind, reason)
 	}
 	if kind, reason := app.tryAddManualPS(mustAddPS(t, dirUnknown)); kind != manualPSRejectUnknownVersion || !strings.Contains(reason, "无法识别") {
 		t.Fatalf("expected unknown-version manual add rejected, got kind=%v reason=%q", kind, reason)
@@ -345,16 +362,16 @@ func TestPSFilteringEmptyStatesAndManualReject(t *testing.T) {
 			len(app.PsInstances.Peek()), app.Prefs.CustomPSDirs, app.customPSDirs)
 	}
 
-	// Batch drag-drop: accepts 2026, rejects 2025 and unknown, persists only 2026.
-	toastMsg, statusMsg, clearStatus := app.applyDroppedPSFiles([]string{dir2025, dirUnknown, dir2026})
-	if clearStatus || !strings.Contains(toastMsg, "已添加 1 个兼容版本") || !strings.Contains(toastMsg, "1 个旧版本") || !strings.Contains(toastMsg, "1 个版本无法识别") {
+	// Batch drag-drop: accepts 2021 & 2026, rejects 2020 and unknown, persists only compatible.
+	toastMsg, statusMsg, clearStatus := app.applyDroppedPSFiles([]string{dir2020, dirUnknown, dir2021, dir2026})
+	if clearStatus || !strings.Contains(toastMsg, "已添加 2 个兼容版本") || !strings.Contains(toastMsg, "1 个旧版本") || !strings.Contains(toastMsg, "1 个版本无法识别") {
 		t.Fatalf("unexpected mixed drop feedback: toast=%q status=%q clear=%v", toastMsg, statusMsg, clearStatus)
 	}
-	if got := app.PsInstances.Peek(); len(got) != 1 || !samePathFold(got[0].InstallDir, dir2026) {
-		t.Fatalf("expected only PS 2026 added after mixed drop, got %+v", got)
+	if got := app.PsInstances.Peek(); len(got) != 2 {
+		t.Fatalf("expected 2 compatible versions (2021 & 2026) added after mixed drop, got %+v", got)
 	}
-	if len(app.Prefs.CustomPSDirs) != 1 || !samePathFold(app.Prefs.CustomPSDirs[0], dir2026) {
-		t.Fatalf("expected only PS 2026 persisted in CustomPSDirs, got %v", app.Prefs.CustomPSDirs)
+	if len(app.Prefs.CustomPSDirs) != 2 {
+		t.Fatalf("expected 2 compatible dirs persisted in CustomPSDirs, got %v", app.Prefs.CustomPSDirs)
 	}
 
 	assertNoUntracked(t, tester)

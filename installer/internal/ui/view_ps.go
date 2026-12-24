@@ -10,6 +10,8 @@ import (
 	mui "github.com/egoist/mygo/ui"
 
 	"github.com/henjicc/henji-ai-ps/installer/internal/comfydetect"
+	"github.com/henjicc/henji-ai-ps/installer/internal/companion"
+	"github.com/henjicc/henji-ai-ps/installer/internal/psbridge"
 	"github.com/henjicc/henji-ai-ps/installer/internal/psdeploy"
 	"github.com/henjicc/henji-ai-ps/installer/internal/psdetect"
 	"github.com/henjicc/henji-ai-ps/installer/internal/updater"
@@ -41,12 +43,42 @@ func (sum psSelectionSummary) AllCompatibleUpToDate() bool {
 	return sum.CompatibleCount > 0 && sum.PendingCount == 0
 }
 
-func isPSPluginInstalled(inst psdetect.PSInstance) bool {
+func isPSUXPInstalled(inst psdetect.PSInstance) bool {
 	return strings.TrimSpace(inst.InstalledVersion) != ""
 }
 
+func isPSBridgeInstalled(inst psdetect.PSInstance) bool {
+	return strings.TrimSpace(inst.BridgeInstalledVersion) != ""
+}
+
+func isPSPluginInstalled(inst psdetect.PSInstance) bool {
+	return isPSUXPInstalled(inst) || isPSBridgeInstalled(inst)
+}
+
+func isPSSelectedEditionInstalled(inst psdetect.PSInstance) bool {
+	if inst.EffectiveEdition() == psdetect.EditionCompanion {
+		return isPSBridgeInstalled(inst)
+	}
+	return isPSUXPInstalled(inst)
+}
+
+func isPSBridgeOutdated(inst psdetect.PSInstance) bool {
+	if !inst.Compatible || !isPSBridgeInstalled(inst) {
+		return false
+	}
+	target := psbridge.PinnedManifest().Version
+	cmp, err := updater.CompareSemver(target, inst.BridgeInstalledVersion)
+	return err == nil && cmp > 0
+}
+
 func isPSPluginOutdated(inst psdetect.PSInstance) bool {
-	if !inst.Compatible || !isPSPluginInstalled(inst) {
+	if !inst.Compatible {
+		return false
+	}
+	if inst.EffectiveEdition() == psdetect.EditionCompanion {
+		return isPSBridgeOutdated(inst)
+	}
+	if !isPSUXPInstalled(inst) {
 		return false
 	}
 	cmp, err := updater.CompareSemver(AppVersion, inst.InstalledVersion)
@@ -54,11 +86,38 @@ func isPSPluginOutdated(inst psdetect.PSInstance) bool {
 }
 
 func isPSPluginUpToDate(inst psdetect.PSInstance) bool {
-	return inst.Compatible && isPSPluginInstalled(inst) && !isPSPluginOutdated(inst)
+	return inst.Compatible && isPSSelectedEditionInstalled(inst) && !isPSPluginOutdated(inst)
 }
 
 func psNeedsInstallOrUpdate(inst psdetect.PSInstance) bool {
-	return inst.Compatible && (!isPSPluginInstalled(inst) || isPSPluginOutdated(inst))
+	return inst.Compatible && (!isPSSelectedEditionInstalled(inst) || isPSPluginOutdated(inst))
+}
+
+func psInstalledStatusText(inst psdetect.PSInstance) (text string, isUpdate bool, isOK bool) {
+	ed := inst.EffectiveEdition()
+	if ed == psdetect.EditionCompanion {
+		if isPSBridgeOutdated(inst) {
+			return fmt.Sprintf("悬浮窗桥 v%s → v%s", inst.BridgeInstalledVersion, psbridge.PinnedManifest().Version), true, false
+		}
+		if isPSBridgeInstalled(inst) {
+			return "悬浮窗版 v" + inst.BridgeInstalledVersion, false, true
+		}
+		if isPSUXPInstalled(inst) {
+			return "当前 UXP v" + inst.InstalledVersion, false, false
+		}
+		return "", false, false
+	}
+	if isPSUXPInstalled(inst) {
+		cmp, err := updater.CompareSemver(AppVersion, inst.InstalledVersion)
+		if err == nil && cmp > 0 {
+			return fmt.Sprintf("v%s → v%s", inst.InstalledVersion, AppVersion), true, false
+		}
+		return "已安装 v" + inst.InstalledVersion, false, true
+	}
+	if isPSBridgeInstalled(inst) {
+		return "当前悬浮窗版 v" + inst.BridgeInstalledVersion, false, false
+	}
+	return "", false, false
 }
 
 func psPrimaryButtonLabel(sum psSelectionSummary, busy bool) string {
@@ -138,13 +197,13 @@ func (a *App) renderPSModule(c *mui.Context) {
 						Children(func() {
 							if len(unsupported) > 0 {
 								mui.Text("未检测到兼容的 Photoshop").Style(StTitle)
-								mui.Text(fmt.Sprintf("仅支持 Photoshop 2026 (27.0) 及以上，已忽略 %d 个旧版本", len(unsupported))).Style(StMuted)
+								mui.Text(fmt.Sprintf("仅支持 Photoshop 2021 (22.0) 及以上，已忽略 %d 个旧版本", len(unsupported))).Style(StMuted)
 							} else {
 								mui.Text("未检测到 Photoshop").Style(StTitle)
 								if runtime.GOOS == "darwin" {
-									mui.Text("支持 Photoshop 2026 (27.0)+ · 拖入安装目录或 .app 应用").Style(StMuted)
+									mui.Text("支持 Photoshop 2021 (22.0)+ · 拖入安装目录或 .app 应用").Style(StMuted)
 								} else {
-									mui.Text("支持 Photoshop 2026 (27.0)+ · 拖入安装目录、便携版或快捷方式 (.lnk)").Style(StMuted)
+									mui.Text("支持 Photoshop 2021 (22.0)+ · 拖入安装目录、便携版或快捷方式 (.lnk)").Style(StMuted)
 								}
 							}
 							mui.Row().Style(s.Gap(8), s.Padding(6, 0, 0, 0)).Children(func() {
@@ -207,11 +266,11 @@ func (a *App) renderPSModule(c *mui.Context) {
 			case sum.PendingCount > 0:
 				mui.Text("选择要安装或更新的版本").Style(StMeta)
 			case sum.TotalCount == 0 && unsupportedCount > 0:
-				mui.Text("仅支持 Photoshop 2026 (27.0) 及以上").Style(StMeta)
+				mui.Text("仅支持 Photoshop 2021 (22.0) 及以上").Style(StMeta)
 			case sum.TotalCount == 0:
-				mui.Text("添加或拖入 Photoshop 2026 (27.0)+ 目录").Style(StMeta)
+				mui.Text("添加或拖入 Photoshop 2021 (22.0)+ 目录").Style(StMeta)
 			default:
-				mui.Text("仅支持 Photoshop 2026 (27.0) 及以上").Style(StMeta)
+				mui.Text("仅支持 Photoshop 2021 (22.0) 及以上").Style(StMeta)
 			}
 		})
 
@@ -302,17 +361,18 @@ func (a *App) renderPSCard(c *mui.Context, inst psdetect.PSInstance) {
 						}
 						mui.Text(kindLabel).Style(StTagMuted)
 					}
-					if outdated {
-						renderStatusInline(ColLink, fmt.Sprintf("v%s → v%s", inst.InstalledVersion, AppVersion))
-						if inst.Running {
-							renderStatusInline(ColWarning, "运行中")
-						}
-					} else if installed {
-						renderStatusInline(ColSuccess, "已安装 v"+inst.InstalledVersion)
-						if inst.Running {
-							renderStatusInline(ColWarning, "运行中")
-						}
-					} else if inst.Running {
+					if !inst.SupportsUXP {
+						mui.Text("悬浮窗版").Style(StTagMuted)
+					}
+					statusText, statusIsUpdate, statusIsOK := psInstalledStatusText(inst)
+					if statusIsUpdate {
+						renderStatusInline(ColLink, statusText)
+					} else if statusIsOK {
+						renderStatusInline(ColSuccess, statusText)
+					} else if statusText != "" {
+						mui.Text(statusText).Style(StMeta)
+					}
+					if inst.Running {
 						renderStatusInline(ColWarning, "运行中")
 					}
 				})
@@ -321,6 +381,9 @@ func (a *App) renderPSCard(c *mui.Context, inst psdetect.PSInstance) {
 		})
 
 		mui.Row().Style(s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
+			if inst.SupportsUXP {
+				a.renderPSEditionToggle(inst)
+			}
 			switch {
 			case outdated:
 				mui.PrimaryButton("更新").Style(StBtnCardPrimary).
@@ -329,7 +392,7 @@ func (a *App) renderPSCard(c *mui.Context, inst psdetect.PSInstance) {
 				mui.Button("卸载").Style(StBtnCardDangerSecondary).
 					Disabled(a.PsBusy).
 					OnClick(func() { a.openUninstallConfirm(inst) })
-			case installed:
+			case upToDate:
 				mui.Button("卸载").Style(StBtnCardDangerSecondary).
 					Disabled(a.PsBusy).
 					OnClick(func() { a.openUninstallConfirm(inst) })
@@ -337,6 +400,11 @@ func (a *App) renderPSCard(c *mui.Context, inst psdetect.PSInstance) {
 				mui.Button("安装").Style(StBtnCardSecondary).
 					Disabled(a.PsBusy).
 					OnClick(func() { a.runPSDeploy(c, []psdetect.PSInstance{inst}, psDeployInstall, nil) })
+				if installed {
+					mui.Button("卸载").Style(StBtnCardDangerSecondary).
+						Disabled(a.PsBusy).
+						OnClick(func() { a.openUninstallConfirm(inst) })
+				}
 			}
 		})
 	})
@@ -415,6 +483,39 @@ func (a *App) renderUninstallDialog(c *mui.Context) {
 	})
 }
 
+func (a *App) renderPSEditionToggle(inst psdetect.PSInstance) {
+	ed := inst.EffectiveEdition()
+	btnStyle := func(active bool) s.Attr {
+		if active {
+			return s.Of(StBtnInlineSecondary, s.Background(ColCardSelected), s.BorderColor(ColCardSelBorder), s.TextColor(ColText))
+		}
+		return StBtnInlineSecondary
+	}
+	mui.Row().Style(s.Align(s.Center), s.Gap(4), s.NoShrink(true)).Children(func() {
+		mui.Button("UXP 版").Style(btnStyle(ed == psdetect.EditionUXP)).
+			Disabled(a.PsBusy).
+			OnClick(func() { a.setPSEdition(inst.ID, psdetect.EditionUXP) })
+		mui.Button("悬浮窗版").Style(btnStyle(ed == psdetect.EditionCompanion)).
+			Disabled(a.PsBusy).
+			OnClick(func() { a.setPSEdition(inst.ID, psdetect.EditionCompanion) })
+	})
+}
+
+func (a *App) setPSEdition(id, edition string) {
+	if edition != psdetect.EditionUXP && edition != psdetect.EditionCompanion {
+		return
+	}
+	list := append([]psdetect.PSInstance(nil), a.PsInstances.Peek()...)
+	for i := range list {
+		if list[i].ID == id && list[i].SupportsUXP {
+			list[i].SelectedEdition = edition
+			list[i].Selected = psNeedsInstallOrUpdate(list[i])
+		}
+	}
+	a.PsInstances.Set(list)
+	a.PsStatusMessage.Set("")
+}
+
 func (a *App) setPSSelected(id string, selected bool) {
 	list := append([]psdetect.PSInstance(nil), a.PsInstances.Peek()...)
 	for i := range list {
@@ -473,10 +574,10 @@ const (
 )
 
 // validateManualPS verifies that a manually browsed or dropped Photoshop installation
-// satisfies the Photoshop 2026 (27.0)+ requirement before entering UI state or prefs.
+// satisfies the Photoshop 2021 (22.0)+ requirement before entering UI state or prefs.
 func validateManualPS(inst psdetect.PSInstance) (manualPSRejectKind, string) {
 	if inst.VersionUnknown() {
-		return manualPSRejectUnknownVersion, "无法识别该目录的 Photoshop 版本，请确认其为 Photoshop 2026 (27.0) 及以上"
+		return manualPSRejectUnknownVersion, "无法识别该目录的 Photoshop 版本，请确认其为 Photoshop 2021 (22.0) 及以上"
 	}
 	if !inst.Compatible {
 		name := strings.TrimSpace(inst.Name)
@@ -484,9 +585,9 @@ func validateManualPS(inst psdetect.PSInstance) (manualPSRejectKind, string) {
 			name = "该 Photoshop"
 		}
 		if ver := strings.TrimSpace(inst.Version); ver != "" {
-			return manualPSRejectUnsupported, fmt.Sprintf("不支持 %s（%s），需 Photoshop 2026 (27.0) 及以上", name, ver)
+			return manualPSRejectUnsupported, fmt.Sprintf("不支持 %s（%s），需 Photoshop 2021 (22.0) 及以上", name, ver)
 		}
-		return manualPSRejectUnsupported, fmt.Sprintf("不支持 %s，需 Photoshop 2026 (27.0) 及以上", name)
+		return manualPSRejectUnsupported, fmt.Sprintf("不支持 %s，需 Photoshop 2021 (22.0) 及以上", name)
 	}
 	return manualPSOK, ""
 }
@@ -572,15 +673,26 @@ func (a *App) runPSDeploy(c *mui.Context, targets []psdetect.PSInstance, mode ps
 	var plan psdeploy.OpPlan
 	requireAdmin := false
 	preAnyRunning := false
+	hasCompanion := false
+	hasUXP := false
 	affectedDirs := make(map[string]bool, len(targets))
 	for _, inst := range targets {
 		if !inst.Compatible {
 			continue
 		}
-		plan.Actions = append(plan.Actions, psdeploy.OpAction{
-			Kind:       "install",
-			PluginsDir: inst.PluginsDir,
-		})
+		if inst.EffectiveEdition() == psdetect.EditionCompanion {
+			hasCompanion = true
+			plan.Actions = append(plan.Actions, psdeploy.OpAction{
+				Kind:       "install_bridge",
+				PluginsDir: inst.PluginsDir,
+			})
+		} else {
+			hasUXP = true
+			plan.Actions = append(plan.Actions, psdeploy.OpAction{
+				Kind:       "install",
+				PluginsDir: inst.PluginsDir,
+			})
+		}
 		if inst.NeedsAdmin {
 			requireAdmin = true
 		}
@@ -594,7 +706,7 @@ func (a *App) runPSDeploy(c *mui.Context, targets []psdetect.PSInstance, mode ps
 	if len(plan.Actions) == 0 {
 		return
 	}
-	if env.CcxConflictDetected && a.CleanCcx.Peek() && env.CcxPluginInfoPath != "" {
+	if hasUXP && env.CcxConflictDetected && a.CleanCcx.Peek() && env.CcxPluginInfoPath != "" {
 		plan.Actions = append(plan.Actions, psdeploy.OpAction{
 			Kind:    "clean_ccx",
 			CcxPath: env.CcxPluginInfoPath,
@@ -620,9 +732,30 @@ func (a *App) runPSDeploy(c *mui.Context, targets []psdetect.PSInstance, mode ps
 	if execFn == nil {
 		execFn = psdeploy.ExecutePlanWithElevation
 	}
+	deployCompFn := a.deployCompanion
+	if deployCompFn == nil {
+		deployCompFn = psdeploy.DeployCompanionApp
+	}
+	migrateFn := a.migrateFromUXP
+	if migrateFn == nil {
+		migrateFn = companion.MigrateFromUXPDefault
+	}
 
 	go func() {
 		_, err := execFn(plan, payload, requireAdmin)
+		var migNotice string
+		if err == nil && hasCompanion {
+			if len(payload.CompanionBytes) > 0 || strings.TrimSpace(payload.CompanionExePath) != "" || a.deployCompanion != nil {
+				if _, cerr := deployCompFn(payload); cerr != nil {
+					err = cerr
+				}
+			}
+			if err == nil {
+				if mig, merr := migrateFn(); merr == nil {
+					migNotice = mig.Notice()
+				}
+			}
+		}
 		c.Post(func() {
 			a.PsBusy.Set(false)
 			if err != nil {
@@ -651,6 +784,16 @@ func (a *App) runPSDeploy(c *mui.Context, targets []psdetect.PSInstance, mode ps
 				}
 			}
 			notice := BuildRestartNotice(true, anyRunning, false, false)
+			if hasCompanion && !hasUXP {
+				if anyRunning {
+					notice = "悬浮窗版已更新，重启 Photoshop 后从「滤镜 → 痕迹 AI」打开"
+				} else {
+					notice = "悬浮窗版已安装，启动 Photoshop 后从「滤镜 → 痕迹 AI」打开"
+				}
+			}
+			if migNotice != "" {
+				notice += "；" + migNotice
+			}
 			a.PsRestartNotice.Set(notice)
 			a.PsInstallDone.Set(true)
 			a.PsStatusMessage.Set("")
@@ -675,9 +818,17 @@ func (a *App) runPSUninstall(c *mui.Context, target psdetect.PSInstance) {
 	if a.PsBusy.Peek() || strings.TrimSpace(target.PluginsDir) == "" {
 		return
 	}
-	plan := psdeploy.OpPlan{
-		Actions: []psdeploy.OpAction{{Kind: "uninstall", PluginsDir: target.PluginsDir}},
+	var actions []psdeploy.OpAction
+	if isPSUXPInstalled(target) {
+		actions = append(actions, psdeploy.OpAction{Kind: "uninstall", PluginsDir: target.PluginsDir})
 	}
+	if isPSBridgeInstalled(target) {
+		actions = append(actions, psdeploy.OpAction{Kind: "uninstall_bridge", PluginsDir: target.PluginsDir})
+	}
+	if len(actions) == 0 {
+		actions = []psdeploy.OpAction{{Kind: "uninstall", PluginsDir: target.PluginsDir}}
+	}
+	plan := psdeploy.OpPlan{Actions: actions}
 	a.PsBusy.Set(true)
 	a.PsInstallDone.Set(false)
 	a.PsRestartNotice.Set("")
@@ -687,6 +838,12 @@ func (a *App) runPSUninstall(c *mui.Context, target psdetect.PSInstance) {
 	if execFn == nil {
 		execFn = psdeploy.ExecutePlanWithElevation
 	}
+	removeCompFn := a.removeCompanion
+	if removeCompFn == nil {
+		reqClose := a.Payload.RequestCloseCompanion
+		removeCompFn = func() error { return psdeploy.RemoveCompanionApp(reqClose) }
+	}
+	removedBridge := isPSBridgeInstalled(target)
 
 	go func() {
 		_, err := execFn(plan, psdeploy.PayloadSource{}, target.NeedsAdmin)
@@ -698,6 +855,19 @@ func (a *App) runPSUninstall(c *mui.Context, target psdetect.PSInstance) {
 				return
 			}
 			a.RefreshPS()
+			// If no remaining PS instance uses the bridge, remove the per-user companion binary too.
+			if removedBridge {
+				anyBridgeLeft := false
+				for _, inst := range a.PsInstances.Peek() {
+					if isPSBridgeInstalled(inst) {
+						anyBridgeLeft = true
+						break
+					}
+				}
+				if !anyBridgeLeft {
+					_ = removeCompFn()
+				}
+			}
 			a.PsStatusMessage.Set("")
 			if target.Running {
 				c.Toast("已卸载，重启 Photoshop 后生效")
@@ -709,8 +879,9 @@ func (a *App) runPSUninstall(c *mui.Context, target psdetect.PSInstance) {
 }
 
 func (a *App) resolvePluginPayload() psdeploy.PayloadSource {
+	p := a.Payload
 	if a.DevCfg.Enabled && a.DevCfg.PluginDistDir != "" {
-		return psdeploy.PayloadSource{DistDir: a.DevCfg.PluginDistDir}
+		p.DistDir = a.DevCfg.PluginDistDir
 	}
-	return a.Payload
+	return p
 }

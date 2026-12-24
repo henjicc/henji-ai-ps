@@ -158,3 +158,88 @@ func TestInstallFromCcxFlatZipAndRejectWrapperZip(t *testing.T) {
 		}
 	})
 }
+
+func TestInstallUpgradeUninstallBridgeAndCompanionApp(t *testing.T) {
+	tmp := t.TempDir()
+	pluginsDir := filepath.Join(tmp, "Plug-ins")
+
+	// 1. Tampered bridge bytes must fail verification when SkipBridgeVerify is false.
+	if err := InstallBridge(pluginsDir, PayloadSource{BridgeBytes: []byte("tampered")}); err == nil {
+		t.Fatal("expected tampered bridge bytes to be rejected by SHA-256 verification")
+	}
+
+	// 2. Fresh bridge install -> upgrade -> uninstall via ExecutePlan.
+	bridgeV1 := filepath.Join(tmp, "bridge-v1.8li")
+	bridgeV2 := filepath.Join(tmp, "bridge-v2.8li")
+	_ = os.WriteFile(bridgeV1, []byte("bridge-v1"), 0o644)
+	_ = os.WriteFile(bridgeV2, []byte("bridge-v2"), 0o644)
+
+	planInstall := OpPlan{
+		BridgePath:       bridgeV1,
+		SkipBridgeVerify: true,
+		Actions:          []OpAction{{Kind: "install_bridge", PluginsDir: pluginsDir}},
+	}
+	if err := ValidatePlanActionPaths(planInstall); err != nil {
+		t.Fatalf("ValidatePlanActionPaths failed: %v", err)
+	}
+	if _, err := ExecutePlan(planInstall); err != nil {
+		t.Fatalf("install_bridge v1 failed: %v", err)
+	}
+	if ver := psdetect.ReadInstalledBridgeVersion(pluginsDir); ver == "" {
+		t.Fatal("expected bridge to be detected after install")
+	}
+
+	planUpgrade := OpPlan{
+		BridgePath:       bridgeV2,
+		SkipBridgeVerify: true,
+		Actions:          []OpAction{{Kind: "install_bridge", PluginsDir: pluginsDir}},
+	}
+	if _, err := ExecutePlan(planUpgrade); err != nil {
+		t.Fatalf("install_bridge v2 upgrade failed: %v", err)
+	}
+	rawInstalled, err := os.ReadFile(filepath.Join(pluginsDir, psdetect.BridgeFileName))
+	if err != nil || string(rawInstalled) != "bridge-v2" {
+		t.Fatalf("expected upgraded bridge-v2 contents, got %q (%v)", string(rawInstalled), err)
+	}
+
+	if _, err := ExecutePlan(OpPlan{Actions: []OpAction{{Kind: "uninstall_bridge", PluginsDir: pluginsDir}}}); err != nil {
+		t.Fatalf("uninstall_bridge failed: %v", err)
+	}
+	if ver := psdetect.ReadInstalledBridgeVersion(pluginsDir); ver != "" {
+		t.Fatalf("expected bridge removed after uninstall, got %q", ver)
+	}
+
+	// 3. Companion app install -> upgrade -> uninstall & companion-path.txt lifecycle.
+	compDst := filepath.Join(tmp, "HenjiAI", "companion", "henji-companion.exe")
+	regPath := filepath.Join(tmp, "HenjiAI", "companion-path.txt")
+	if _, err := DeployCompanionAppTo(compDst, PayloadSource{
+		CompanionBytes:        []byte("companion-v1"),
+		CompanionVersion:      "0.3.0",
+		CompanionRegistryPath: regPath,
+	}); err != nil {
+		t.Fatalf("DeployCompanionAppTo v1 failed: %v", err)
+	}
+	regRaw, err := os.ReadFile(regPath)
+	if err != nil || string(regRaw) != compDst {
+		t.Fatalf("companion-path.txt = %q (%v), want %q", string(regRaw), err, compDst)
+	}
+	if _, err := DeployCompanionAppTo(compDst, PayloadSource{
+		CompanionBytes:        []byte("companion-v2"),
+		CompanionVersion:      "0.3.1",
+		CompanionRegistryPath: regPath,
+	}); err != nil {
+		t.Fatalf("DeployCompanionAppTo v2 upgrade failed: %v", err)
+	}
+	if got, _ := os.ReadFile(compDst); string(got) != "companion-v2" {
+		t.Fatalf("upgraded companion bytes = %q, want companion-v2", string(got))
+	}
+	if err := RemoveCompanionAppAt(compDst, regPath, nil); err != nil {
+		t.Fatalf("RemoveCompanionAppAt failed: %v", err)
+	}
+	if _, err := os.Stat(compDst); !os.IsNotExist(err) {
+		t.Fatal("expected companion binary removed")
+	}
+	if _, err := os.Stat(regPath); !os.IsNotExist(err) {
+		t.Fatal("expected companion-path.txt removed")
+	}
+}

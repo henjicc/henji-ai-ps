@@ -242,11 +242,29 @@ func runMainManager(devCfg devsource.Config, selfExe string, afterInstall, after
 	go appinstall.EnsureInstallRecordIfDefault(selfExe, ui.AppVersion)
 	go appinstall.CleanupAfterStartup(cleanupExe)
 
+	bridgeBytes, _ := embeddedBridgeBinary()
+	companionBytes := embeddedCompanionBinary()
 	payload := psdeploy.PayloadSource{
-		ZipBytes: embeddedPluginZip(),
+		ZipBytes:         embeddedPluginZip(),
+		BridgeBytes:      bridgeBytes,
+		CompanionBytes:   companionBytes,
+		CompanionVersion: ui.AppVersion,
+		RequestCloseCompanion: func(timeout time.Duration) bool {
+			return RequestRunningAppClose("痕迹 AI", timeout)
+		},
 	}
 	if devCfg.Enabled && devCfg.PluginDistDir != "" {
 		payload.DistDir = devCfg.PluginDistDir
+	}
+	if len(payload.BridgeBytes) == 0 {
+		if candidate := findLocalCompanionArtifact(selfExe, "HenjiBridge.8li"); candidate != "" {
+			payload.BridgeFilePath = candidate
+		}
+	}
+	if len(payload.CompanionBytes) == 0 {
+		if candidate := findLocalCompanionArtifact(selfExe, psdeploy.CompanionExeName()); candidate != "" {
+			payload.CompanionExePath = candidate
+		}
 	}
 
 	app := ui.NewApp(devCfg, payload, false)
@@ -373,6 +391,28 @@ func runElevatedOps(planPath string) int {
 		plan.ZipPath = tmpZipPath
 	}
 
+	if embeddedBridge, berr := embeddedBridgeBinary(); berr == nil && len(embeddedBridge) > 0 && !devCfg.Enabled {
+		plan.BridgePath = ""
+		plan.SkipBridgeVerify = false
+		bf, tmpErr := os.CreateTemp("", "henji-elevated-bridge-*.8li")
+		if tmpErr != nil {
+			writeElevatedResult(planPath, nil, fmt.Errorf("准备内置桥接插件失败：%w", tmpErr))
+			return 1
+		}
+		tmpBridgePath := bf.Name()
+		defer os.Remove(tmpBridgePath)
+		if _, werr := bf.Write(embeddedBridge); werr != nil {
+			_ = bf.Close()
+			writeElevatedResult(planPath, nil, fmt.Errorf("写入内置桥接插件失败：%w", werr))
+			return 1
+		}
+		if cerr := bf.Close(); cerr != nil {
+			writeElevatedResult(planPath, nil, fmt.Errorf("写入内置桥接插件失败：%w", cerr))
+			return 1
+		}
+		plan.BridgePath = tmpBridgePath
+	}
+
 	results, execErr := psdeploy.ExecutePlan(plan)
 	writeElevatedResult(planPath, results, execErr)
 	if execErr != nil {
@@ -391,6 +431,30 @@ func writeElevatedResult(planPath string, results []psdeploy.OpResult, err error
 	}
 	raw, _ := json.Marshal(out)
 	_ = os.WriteFile(planPath+".result.json", raw, 0o644)
+}
+
+func findLocalCompanionArtifact(selfExe, filename string) string {
+	candidates := []string{
+		filepath.Join("build", filename),
+		filepath.Join("payload", filename),
+	}
+	if strings.TrimSpace(selfExe) != "" {
+		dir := filepath.Dir(selfExe)
+		candidates = append(candidates,
+			filepath.Join(dir, filename),
+			filepath.Join(dir, "build", filename),
+			filepath.Join(dir, "payload", filename),
+		)
+	}
+	for _, p := range candidates {
+		if st, err := os.Stat(p); err == nil && !st.IsDir() {
+			if abs, err := filepath.Abs(p); err == nil {
+				return abs
+			}
+			return p
+		}
+	}
+	return ""
 }
 
 func runProbePS(target string) int {

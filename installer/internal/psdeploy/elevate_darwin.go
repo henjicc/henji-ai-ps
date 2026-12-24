@@ -36,6 +36,17 @@ func ExecutePlanWithElevation(plan OpPlan, payload PayloadSource, requireAdmin b
 		} else if payload.DistDir != "" && plan.DistDir == "" {
 			plan.DistDir = payload.DistDir
 		}
+		if len(payload.BridgeBytes) > 0 && plan.BridgePath == "" {
+			tmpBridge, err := writeTempFile("henji-bridge-*", payload.BridgeBytes)
+			if err != nil {
+				return nil, err
+			}
+			defer os.Remove(tmpBridge)
+			plan.BridgePath = tmpBridge
+		} else if payload.BridgeFilePath != "" && plan.BridgePath == "" {
+			plan.BridgePath = payload.BridgeFilePath
+		}
+		plan.SkipBridgeVerify = payload.SkipBridgeVerify
 		return ExecutePlan(plan)
 	}
 
@@ -54,6 +65,16 @@ func ExecutePlanWithElevation(plan OpPlan, payload PayloadSource, requireAdmin b
 		}
 		plan.ZipPath = zipFile
 	}
+	if len(payload.BridgeBytes) > 0 {
+		bridgeFile := filepath.Join(tmpDir, "HenjiBridge.8li")
+		if err := os.WriteFile(bridgeFile, payload.BridgeBytes, 0o600); err != nil {
+			return nil, err
+		}
+		plan.BridgePath = bridgeFile
+	} else if payload.BridgeFilePath != "" {
+		plan.BridgePath = payload.BridgeFilePath
+	}
+	plan.SkipBridgeVerify = payload.SkipBridgeVerify
 
 	planPath := filepath.Join(tmpDir, "plan.json")
 	resultPath := planPath + ".result.json"
@@ -129,7 +150,11 @@ func escapeAppleScriptString(s string) string {
 }
 
 func writeTempZip(data []byte) (string, error) {
-	f, err := os.CreateTemp("", "henji-plugin-*.zip")
+	return writeTempFile("henji-plugin-*.zip", data)
+}
+
+func writeTempFile(pattern string, data []byte) (string, error) {
+	f, err := os.CreateTemp("", pattern)
 	if err != nil {
 		return "", err
 	}

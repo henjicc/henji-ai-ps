@@ -4,19 +4,35 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
 const (
-	MinPSMajor       = 27
-	PluginID         = "com.henjicc.henji-ai-ps"
-	PluginFolderName = "henji-ai-ps"
+	// MinPSMajor is the minimum Photoshop version supported via Companion Edition (PS 2021 / 22.0).
+	MinPSMajor = 22
+	// MinUXPMajor is the minimum Photoshop version supported via the in-app UXP WebView plugin (PS 2026 / 27.0).
+	MinUXPMajor = 27
+
+	PluginID            = "com.henjicc.henji-ai-ps"
+	PluginFolderName    = "henji-ai-ps"
+	BridgeFileName      = "HenjiBridge.8li"
+	MacBridgeBundleName = "HenjiBridge.plugin"
+
+	EditionUXP       = "uxp"
+	EditionCompanion = "companion"
+	EditionBoth      = "both"
 )
 
-// IsCompatibleMajor reports whether a Photoshop major version meets the minimum supported
-// release (27.0 / Photoshop 2026 and newer, including PS 2027 / 28.x and Beta).
+// IsCompatibleMajor reports whether a Photoshop major version is supported by at least one
+// edition (22.0 / Photoshop 2021+ via Companion Edition; 27.0 / Photoshop 2026+ also supports UXP).
 func IsCompatibleMajor(major int) bool {
 	return major >= MinPSMajor
+}
+
+// SupportsUXPMajor reports whether a Photoshop major version supports the in-app UXP plugin (27.0+).
+func SupportsUXPMajor(major int) bool {
+	return major >= MinUXPMajor
 }
 
 // SplitCompatible partitions discovered instances into compatible and incompatible slices
@@ -34,20 +50,38 @@ func SplitCompatible(list []PSInstance) (supported, unsupported []PSInstance) {
 
 // PSInstance represents one discovered Photoshop installation (genuine, portable, or custom).
 type PSInstance struct {
-	ID               string `json:"id"`
-	Name             string `json:"name"`
-	Version          string `json:"version"`
-	Major            int    `json:"major"`
-	Minor            int    `json:"minor"`
-	Compatible       bool   `json:"compatible"`
-	ExePath          string `json:"exePath"`
-	InstallDir       string `json:"installDir"`
-	PluginsDir       string `json:"pluginsDir"`
-	Kind             string `json:"kind"`
-	Running          bool   `json:"running"`
-	NeedsAdmin       bool   `json:"needsAdmin"`
-	InstalledVersion string `json:"installedVersion"`
-	Selected         bool   `json:"selected"`
+	ID                     string `json:"id"`
+	Name                   string `json:"name"`
+	Version                string `json:"version"`
+	Major                  int    `json:"major"`
+	Minor                  int    `json:"minor"`
+	Compatible             bool   `json:"compatible"`
+	SupportsUXP            bool   `json:"supportsUxp"`
+	ExePath                string `json:"exePath"`
+	InstallDir             string `json:"installDir"`
+	PluginsDir             string `json:"pluginsDir"`
+	Kind                   string `json:"kind"`
+	Running                bool   `json:"running"`
+	NeedsAdmin             bool   `json:"needsAdmin"`
+	InstalledVersion       string `json:"installedVersion"`
+	BridgeInstalledVersion string `json:"bridgeInstalledVersion,omitempty"`
+	InstalledEdition       string `json:"installedEdition,omitempty"`
+	SelectedEdition        string `json:"selectedEdition,omitempty"`
+	Selected               bool   `json:"selected"`
+}
+
+// EffectiveEdition returns the edition that will be deployed for inst ("companion" or "uxp").
+func (inst PSInstance) EffectiveEdition() string {
+	if !inst.SupportsUXP {
+		return EditionCompanion
+	}
+	if inst.SelectedEdition == EditionCompanion || inst.SelectedEdition == EditionUXP {
+		return inst.SelectedEdition
+	}
+	if inst.BridgeInstalledVersion != "" && inst.InstalledVersion == "" {
+		return EditionCompanion
+	}
+	return EditionUXP
 }
 
 // VersionUnknown reports whether the Photoshop major version could not be determined
@@ -56,7 +90,7 @@ func (inst PSInstance) VersionUnknown() bool {
 	return inst.Major <= 0
 }
 
-// PreflightEnv summarizes host-level prerequisites for the Photoshop UXP plugin.
+// PreflightEnv summarizes host-level prerequisites for the Photoshop plugin & companion window.
 type PreflightEnv struct {
 	WebView2Available   bool   `json:"webView2Available"`
 	WebView2Version     string `json:"webView2Version"`
@@ -65,7 +99,7 @@ type PreflightEnv struct {
 }
 
 // ReadInstalledPluginVersion checks `<pluginsDir>/henji-ai-ps/manifest.json`
-// and returns the installed plugin version when present and matching PluginID.
+// and returns the installed UXP plugin version when present and matching PluginID.
 func ReadInstalledPluginVersion(pluginsDir string) string {
 	manifestPath := filepath.Join(pluginsDir, PluginFolderName, "manifest.json")
 	raw, err := os.ReadFile(manifestPath)
@@ -83,6 +117,38 @@ func ReadInstalledPluginVersion(pluginsDir string) string {
 		return ""
 	}
 	return strings.TrimSpace(m.Version)
+}
+
+// ReadInstalledBridgeVersion checks for `HenjiBridge.8li` (Windows) or `HenjiBridge.plugin` (macOS)
+// inside pluginsDir and returns its version string (falling back to "0.1.0" if an unversioned
+// legacy prototype binary is present so upgrade detection always flags it).
+func ReadInstalledBridgeVersion(pluginsDir string) string {
+	if strings.TrimSpace(pluginsDir) == "" {
+		return ""
+	}
+	winBridge := filepath.Join(pluginsDir, BridgeFileName)
+	if st, err := os.Stat(winBridge); err == nil && !st.IsDir() {
+		if ver, verr := ReadPEVersion(winBridge); verr == nil && ver.String() != "" {
+			return ver.String()
+		}
+		return "0.1.0"
+	}
+	macBundle := filepath.Join(pluginsDir, MacBridgeBundleName)
+	if st, err := os.Stat(macBundle); err == nil && st.IsDir() {
+		if plist, perr := readMacAppPlist(macBundle); perr == nil {
+			if _, _, full, ok := parseVersionString(plist.ShortVersionString); ok {
+				return full
+			}
+			if _, _, full, ok := parseVersionString(plist.BundleVersion); ok {
+				return full
+			}
+		}
+		return "0.1.0"
+	}
+	if runtime.GOOS == "darwin" {
+		return ""
+	}
+	return ""
 }
 
 // CheckWritePermission probes whether the current process can write into

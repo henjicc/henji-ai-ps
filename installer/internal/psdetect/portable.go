@@ -300,25 +300,44 @@ func BuildInstance(exePath, kind string, runningExePaths map[string]bool) (PSIns
 	}
 
 	compatible := IsCompatibleMajor(major)
+	supportsUXP := SupportsUXPMajor(major)
 	installedVer := ReadInstalledPluginVersion(pluginsDir)
+	bridgeVer := ReadInstalledBridgeVersion(pluginsDir)
+	installedEdition := ""
+	switch {
+	case installedVer != "" && bridgeVer != "":
+		installedEdition = EditionBoth
+	case installedVer != "":
+		installedEdition = EditionUXP
+	case bridgeVer != "":
+		installedEdition = EditionCompanion
+	}
+	selectedEdition := EditionCompanion
+	if supportsUXP && !(bridgeVer != "" && installedVer == "") {
+		selectedEdition = EditionUXP
+	}
 	needsAdmin := !CheckWritePermission(pluginsDir)
 	running := runningExePaths[strings.ToLower(filepath.Clean(absExe))]
 
 	return PSInstance{
-		ID:               strings.ToLower(filepath.Clean(absExe)),
-		Name:             displayName,
-		Version:          verStr,
-		Major:            major,
-		Minor:            minor,
-		Compatible:       compatible,
-		ExePath:          absExe,
-		InstallDir:       installDir,
-		PluginsDir:       pluginsDir,
-		Kind:             kind,
-		Running:          running,
-		NeedsAdmin:       needsAdmin,
-		InstalledVersion: installedVer,
-		Selected:         compatible,
+		ID:                     strings.ToLower(filepath.Clean(absExe)),
+		Name:                   displayName,
+		Version:                verStr,
+		Major:                  major,
+		Minor:                  minor,
+		Compatible:             compatible,
+		SupportsUXP:            supportsUXP,
+		ExePath:                absExe,
+		InstallDir:             installDir,
+		PluginsDir:             pluginsDir,
+		Kind:                   kind,
+		Running:                running,
+		NeedsAdmin:             needsAdmin,
+		InstalledVersion:       installedVer,
+		BridgeInstalledVersion: bridgeVer,
+		InstalledEdition:       installedEdition,
+		SelectedEdition:        selectedEdition,
+		Selected:               compatible,
 	}, nil
 }
 

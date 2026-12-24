@@ -21,13 +21,15 @@ WebView React 界面 (src/webview/)
     → feature use-case (features/*/use-cases, core/use-cases)
       → photoshop command/query (photoshop/commands, photoshop/queries)
          或 SDK 宿主桥接 (infrastructure/ai-sdk)
-        → UXP / Photoshop API
+        → UXP / Photoshop API（UXP 版）或 Desktop Companion 适配层（src/companion/ → Go HostService → HenjiBridge Unix Socket）
 ```
 
 - `src/webview/` 运行在独立 WebView2/WKWebView 沙箱内，**禁止**直接导入 `photoshop`、`uxp`、`src/photoshop/*`、`src/store/*`、`src/infrastructure/*`（由 `vite.webview.config.ts` 的 `guard-no-host-runtime-in-webview` 插件在构建期强制拦截）。
 - 底层模块（core / photoshop / infrastructure）不得反向依赖 UI 或业务编排。
 
 ## 目录职责（相对 `src/`）
+
+- `companion/`：外部悬浮窗版桌面适配层（`bootstrap.ts`、`host-entry.ts`、`ps-shim.ts`、`uxp-shim.ts`、`net-proxy.ts`），在宿主页挂载 `globalThis.__HENJI_DESKTOP_HOST__` 使 `globals.ts` 与全部业务/Photoshop 代码无感复用于独立 MyGo 窗口。
 
 - `webview/`：WebView 面板根入口、Photoshop 4 主题样式（`styles/ps-theme.css`）、通用控件（`components/ui.tsx`）及各面板视图（`panels/`）。
 - `webview-bridge/`：宿主与 WebView 之间的类型化协议（`protocol.ts`）、WebView 客户端桥（`client.ts`）及 UXP 宿主桥接（`host.ts`）。各领域的 RPC 处理函数在 `host/rpc/`，由 `host/rpc/index.ts` 汇总；新增方法加到对应领域文件，不写回 `host.ts`。
