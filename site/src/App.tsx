@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { Check, Copy, X } from "lucide-react";
 import { AppleIcon, BilibiliIcon, BrandTileSvg, GitHubIcon, StarIcon, WindowsIcon } from "./components/BrandMark";
 import { FitDemo } from "./components/FitDemo";
-import { HERO_TOOLS, HeroStage, type HeroTool } from "./components/HeroStage";
+import { HERO_TOOLS, HeroStage, heroModel, type HeroTool, type HeroTurn } from "./components/HeroStage";
+import { ModelIconDefs, ModelReel, ModelRow } from "./components/ModelIcons";
 import { InstallerShowcase } from "./components/InstallerShowcase";
 import { Scene, SceneDefs, VistaExtension, type ScenePart } from "./components/SceneArt";
 import { ScrollThumb } from "./components/ScrollThumb";
@@ -65,7 +66,9 @@ export function App() {
   const [catalogTab, setCatalogTab] = useState<"workflows" | "nodes">("workflows");
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
-  const [tool, setTool] = useState<HeroTool>("edit");
+  const [turn, setTurn] = useState<HeroTurn>({ tool: "edit", round: 0 });
+  const showTool = (tool: HeroTool) =>
+    setTurn((prev) => ({ tool, round: tool === "edit" && prev.tool !== "edit" ? prev.round + 1 : prev.round }));
   const heroGetRef = useRef<HTMLDivElement>(null);
   const downloadRef = useRef<HTMLSpanElement>(null);
   const heroGetShown = useInView(heroGetRef, 0);
@@ -149,7 +152,8 @@ export function App() {
   ];
   if (visitorOs === "mac") downloads.reverse();
 
-  const heroTool = HERO_TOOLS.find((item) => item.id === tool) ?? HERO_TOOLS[0];
+  const heroTool = HERO_TOOLS.find((item) => item.id === turn.tool) ?? HERO_TOOLS[0];
+  const { brand } = heroModel(turn);
 
   const compareRows = [
     [t("可用模型", "Models"), t("Firefly 与合作模型", "Firefly and partner models"), t(`${CLOUD_PROVIDERS.length} 家服务商，以及 ComfyUI 工作流`, `${CLOUD_PROVIDERS.length} providers, plus ComfyUI workflows`)],
@@ -160,6 +164,7 @@ export function App() {
   return (
     <>
       <SceneDefs />
+      <ModelIconDefs />
       <nav className="bar" aria-label={t("主导航", "Main")}>
         <a className="bar-brand" href="#top">
           <BrandTileSvg size={24} />
@@ -183,19 +188,22 @@ export function App() {
       <main id="top">
         <div className="page">
         <header className="hero">
-          <h1 aria-label={t("在 Photoshop 里用 AI 改图", "AI image editing in Photoshop")}>
+          <h1 aria-label={t("在 Photoshop 里用各家 AI 模型改图", "Edit images in Photoshop with the AI model you choose")}>
             <span aria-hidden="true">
-              {t("在 Photoshop 里", "In Photoshop, ")}<br />{t("用 AI ", "AI can ")}<em key={tool}>{t(heroTool.wordZh, heroTool.wordEn)}</em>
+              {t("在 PS 里用", "In Photoshop, ")}<br /><ModelReel brand={brand} />{t("", " can ")}<em key={turn.tool}>{t(heroTool.wordZh, heroTool.wordEn)}</em>
             </span>
           </h1>
           <p className="lead">
             {t(
-              "支持云端模型和 ComfyUI 工作流，结果自动对齐，并置入新图层。",
-              "Works with cloud models and ComfyUI workflows. Results are aligned and placed as new layers.",
+              `可选 ${CLOUD_PROVIDERS.length} 家服务商的模型和 ComfyUI 工作流，结果自动对齐，并置入 Photoshop 新图层。`,
+              `Pick from ${CLOUD_PROVIDERS.length} providers and your own ComfyUI workflows. Results are aligned and placed as new layers.`,
             )}
           </p>
-          <div className="row hero-get" ref={heroGetRef}>{downloads}</div>
-          <HeroStage locale={locale} tool={tool} onTool={setTool} />
+          <div className="hero-get">
+            <div className="row" ref={heroGetRef}>{downloads}</div>
+            <ModelRow brand={brand} label={t("可用模型", "Available models")} />
+          </div>
+          <HeroStage locale={locale} turn={turn} onTool={showTool} />
         </header>
 
         <section id="comfyui">

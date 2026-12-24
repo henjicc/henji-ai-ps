@@ -3,6 +3,7 @@ import { Eraser, Expand, Eye, Layers, Paintbrush, ZoomIn } from "lucide-react";
 import type { SiteLocale } from "../i18n/locale";
 import { pickText } from "../data/catalog";
 import { useInView, useLoop } from "../lib/motion";
+import type { ModelBrand } from "./ModelIcons";
 import { PluginPanel } from "./PluginPanel";
 import { Scene, type SceneMood, type ScenePart } from "./SceneArt";
 
@@ -14,6 +15,25 @@ export const HERO_TOOLS = [
   { id: "split", zh: "拆图层", en: "Layers", wordZh: "拆图层", wordEn: "split layers", icon: Layers },
 ] as const;
 export type HeroTool = (typeof HERO_TOOLS)[number]["id"];
+
+interface DemoModel { brand: ModelBrand; zh: string; en: string }
+const model = (brand: ModelBrand, zh: string, en = zh): DemoModel => ({ brand, zh, en });
+
+/** 每种功能只写插件里该功能真能选到的模型；重绘每轮换一个。 */
+const MODELS: Record<HeroTool, readonly DemoModel[]> = {
+  edit: [model("openai", "GPT Image 2.6"), model("gemini", "Nano Banana 3"), model("qwen", "Qwen Image Edit 2511")],
+  expand: [model("comfyui", "扩图（我的工作流）", "Outpaint (my workflow)")],
+  erase: [model("flux", "Flux Pro Erase")],
+  upscale: [model("topaz", "Topaz")],
+  split: [model("doubao", "Seedream 5.0 Pro")],
+};
+
+/** 当前演示的功能，以及已经轮到第几遍。 */
+export interface HeroTurn { tool: HeroTool; round: number }
+
+export function heroModel({ tool, round }: HeroTurn): DemoModel {
+  return MODELS[tool][round % MODELS[tool].length];
+}
 
 /** 准备、生成中、结果 */
 const PHASES_MS = [1100, 1000, 2900];
@@ -94,9 +114,10 @@ function Canvas({ tool, mood }: { tool: HeroTool; mood: SceneMood }) {
 }
 
 /** 首屏工作台：依次自动演示五种功能，点左侧可直接看某一种。 */
-export function HeroStage({ locale, tool, onTool }: { locale: SiteLocale; tool: HeroTool; onTool: (tool: HeroTool) => void }) {
+export function HeroStage({ locale, turn, onTool }: { locale: SiteLocale; turn: HeroTurn; onTool: (tool: HeroTool) => void }) {
   const t = (zh: string, en: string) => pickText(locale, zh, en);
   const ref = useRef<HTMLDivElement>(null);
+  const { tool, round } = turn;
   const index = HERO_TOOLS.findIndex((item) => item.id === tool);
 
   return (
@@ -110,9 +131,9 @@ export function HeroStage({ locale, tool, onTool }: { locale: SiteLocale; tool: 
         ))}
       </div>
       <Run
-        key={tool}
+        key={`${tool}-${round}`}
         locale={locale}
-        tool={tool}
+        turn={turn}
         stage={ref}
         onDone={() => onTool(HERO_TOOLS[(index + 1) % HERO_TOOLS.length].id)}
       />
@@ -120,21 +141,17 @@ export function HeroStage({ locale, tool, onTool }: { locale: SiteLocale; tool: 
   );
 }
 
-/** 重绘每轮换一种天气；放在组件外，切换功能后仍接着往下换。 */
-let editRound = 0;
-
-function Run({ locale, tool, stage, onDone }: { locale: SiteLocale; tool: HeroTool; stage: RefObject<HTMLDivElement | null>; onDone: () => void }) {
+function Run({ locale, turn, stage, onDone }: { locale: SiteLocale; turn: HeroTurn; stage: RefObject<HTMLDivElement | null>; onDone: () => void }) {
   const t = (zh: string, en: string) => pickText(locale, zh, en);
   const playing = useInView(stage);
+  const { tool } = turn;
   const { step, round } = useLoop(PHASES_MS, playing, DONE);
   const finished = round > 0;
-  const preset = PRESETS[editRound % PRESETS.length];
+  const preset = PRESETS[turn.round % PRESETS.length];
   const phase = finished ? DONE : step;
 
   useEffect(() => {
-    if (!finished) return;
-    if (tool === "edit") editRound += 1;
-    onDone();
+    if (finished) onDone();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 只在这一轮播完时切换一次
   }, [finished]);
 
@@ -154,7 +171,7 @@ function Run({ locale, tool, stage, onDone }: { locale: SiteLocale; tool: HeroTo
           {!(tool === "split" && phase === DONE) && <li><Eye size={14} />{t("背景", "Background")}</li>}
         </ul>
       </div>
-      <PluginPanel locale={locale} tool={tool} busy={phase === 1} prompt={t(preset.promptZh, preset.promptEn)} />
+      <PluginPanel locale={locale} tool={tool} model={t(heroModel(turn).zh, heroModel(turn).en)} busy={phase === 1} prompt={t(preset.promptZh, preset.promptEn)} />
     </div>
   );
 }

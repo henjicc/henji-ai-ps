@@ -6,17 +6,16 @@ import type { HeroTool } from "./HeroStage";
 import { Scene } from "./SceneArt";
 
 type Field =
+  | { kind: "model"; zh: string; en: string }
   | { kind: "select" | "segs"; zh: string; en: string; options: ReadonlyArray<readonly [string, string]> }
   | { kind: "refs" }
   | { kind: "prompt"; zh: string; en: string; hintZh?: string; hintEn?: string };
-
-const same = (name: string) => [name, name] as const;
 
 /** 字段与文案对应插件里的创作页和工具页，改插件界面时同步。 */
 const PANELS: Record<HeroTool, { fields: readonly Field[]; actionZh: string; actionEn: string }> = {
   edit: {
     fields: [
-      { kind: "select", zh: "模型", en: "Model", options: [same("GPT Image 2.5")] },
+      { kind: "model", zh: "模型", en: "Model" },
       { kind: "refs" },
       { kind: "prompt", zh: "提示词", en: "Prompt" },
       { kind: "segs", zh: "创建蒙版", en: "Create Mask", options: [["自动", "Auto"], ["显示", "Show"], ["隐藏", "Hide"], ["无", "None"]] },
@@ -25,7 +24,7 @@ const PANELS: Record<HeroTool, { fields: readonly Field[]; actionZh: string; act
   },
   expand: {
     fields: [
-      { kind: "select", zh: "模型", en: "Model", options: [same("Image Apps V2 Outpaint")] },
+      { kind: "model", zh: "模型", en: "Model" },
       { kind: "segs", zh: "扩图模式", en: "Mode", options: [["自动", "Auto"], ["整图", "Whole"], ["分段", "HD Strip"]] },
       { kind: "prompt", zh: "提示词（可选）", en: "Prompt (optional)", hintZh: "描述要扩展的内容（可选）", hintEn: "Optional: describe how to extend the scene" },
     ],
@@ -33,21 +32,20 @@ const PANELS: Record<HeroTool, { fields: readonly Field[]; actionZh: string; act
   },
   erase: {
     fields: [
-      { kind: "select", zh: "擦除模型", en: "Erase Model", options: [same("Finegrain Eraser")] },
-      { kind: "segs", zh: "模式", en: "Mode", options: [["快速", "Express"], ["标准", "Standard"], ["高级", "Premium"]] },
+      { kind: "model", zh: "擦除模型", en: "Erase Model" },
     ],
     actionZh: "开始绘制遮罩", actionEn: "Start Drawing Mask",
   },
   upscale: {
     fields: [
-      { kind: "select", zh: "模型", en: "Model", options: [same("SeedVR2")] },
+      { kind: "model", zh: "模型", en: "Model" },
       { kind: "select", zh: "结果位置", en: "Output destination", options: [["新文档（保留放大尺寸）", "New document (full resolution)"]] },
     ],
     actionZh: "AI 放大", actionEn: "AI Upscale",
   },
   split: {
     fields: [
-      { kind: "select", zh: "模型", en: "Model", options: [same("Qwen Image Layered")] },
+      { kind: "model", zh: "模型", en: "Model" },
       { kind: "prompt", zh: "分离要求（可选）", en: "Decomposition prompt (optional)", hintZh: "描述希望拆分的图层要求（可选）...", hintEn: "Describe the layers you want (optional)" },
     ],
     actionZh: "图层分离", actionEn: "Layer Decomposition",
@@ -55,7 +53,7 @@ const PANELS: Record<HeroTool, { fields: readonly Field[]; actionZh: string; act
 };
 
 /** 与插件面板同构的静态示意；控件样式随插件走，不随官网走。 */
-export function PluginPanel({ locale, tool, busy, prompt }: { locale: SiteLocale; tool: HeroTool; busy: boolean; prompt: string }) {
+export function PluginPanel({ locale, tool, model, busy, prompt }: { locale: SiteLocale; tool: HeroTool; model: string; busy: boolean; prompt: string }) {
   const t = (zh: string, en: string) => pickText(locale, zh, en);
   const { fields, actionZh, actionEn } = PANELS[tool];
   const tabs = [t("创作", "Create"), t("工具", "Tools"), t("任务", "Tasks")];
@@ -88,8 +86,8 @@ export function PluginPanel({ locale, tool, busy, prompt }: { locale: SiteLocale
                     {field.hintZh ? t(field.hintZh, field.hintEn ?? "") : prompt}
                     <WandSparkles size={13} />
                   </div>
-                ) : field.kind === "select" ? (
-                  <div className="pp-select"><span>{t(...field.options[0])}</span><ChevronDown size={13} /></div>
+                ) : field.kind === "model" || field.kind === "select" ? (
+                  <div className="pp-select"><span>{field.kind === "model" ? model : t(...field.options[0])}</span><ChevronDown size={13} /></div>
                 ) : (
                   <div className="pp-segs">
                     {field.options.map(([zh, en], k) => <span key={zh} className={k === 0 ? "is-on" : undefined}>{t(zh, en)}</span>)}
