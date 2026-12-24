@@ -37,3 +37,4 @@ Adobe Photoshop SDK 协议第 12 条禁止把 SDK 与 GPL、LGPL 类软件“结
 - 主窗口还没显示或有模态对话框时不要执行脚本，应返回“忙”，让客户端稍后重试。
 - ExtendScript 是 ES3，没有内置 `JSON`。
 - **`ActionReference.getContainer()` 到顶时不返回 `null`**，而是返回一个底层指针为空的 `ActionReference` 壳对象；继续对其调用 `getForm()` 会抛出 Error 1208（`遇到 NULL 指针` / `NULL pointer encountered`）。递归序列化 `executeAction` 返回描述符时必须在 `getForm()` / `getDesiredClass()` 外层 `try/catch` 判停，避免动作执行成功后在反序列化阶段把结果覆盖为错误描述符。
+- **不要用自建四字符表覆盖 `stringIDToTypeID()`**：Photoshop 原生 `stringIDToTypeID` 已覆盖全部标准键名与枚举；手写不存在的四字符码（例如把 `bicubicSmoother` 错写成 `charIDToTypeID("BcbS")`）不会在 ExtendScript 层抛错，而是会把非法枚举值传进 Photoshop 原生 C++ 变换引擎直接导致宿主进程闪退。只在 `stringIDToTypeID` 返回 `0` 且键长度为 4 时回退到 `charIDToTypeID`。

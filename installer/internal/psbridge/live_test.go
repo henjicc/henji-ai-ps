@@ -3,6 +3,7 @@ package psbridge
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"image"
 	"image/color"
@@ -1102,4 +1103,201 @@ func TestLiveThemeAndLocale(t *testing.T) {
 	if s, ok := full["locale"].(string); !ok || s == "" {
 		t.Fatalf("expected non-empty locale, got %v", full["locale"])
 	}
+}
+
+// Verifies global transform (bicubicSmoother), local-warp (customEnvelopeWarp),
+// and captureLayerPng on a synthetic Smart Object in a live Photoshop instance.
+func TestLiveLocalWarpAndLayerCapture(t *testing.T) {
+	if os.Getenv("HENJI_PS_LIVE") == "" {
+		t.Skip("HENJI_PS_LIVE is not set")
+	}
+	dir, _ := SocketDir()
+	client, err := Discover(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 55*time.Second)
+	defer cancel()
+	h, err := NewHost(ctx, client)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var created struct {
+		DocumentID int `json:"documentId"`
+	}
+	if err := h.Call(ctx, "domOp", map[string]any{
+		"op":     "createDocument",
+		"width":  1280,
+		"height": 768,
+		"name":   "henji-warp-probe",
+		"fill":   "white",
+	}, &created); err != nil {
+		t.Fatal(err)
+	}
+	defer h.Call(ctx, "domOp", map[string]any{"op": "closeDocument", "documentId": created.DocumentID}, new(any))
+
+	tmpDir := t.TempDir()
+	srcImg := image.NewNRGBA(image.Rect(0, 0, 1536, 1024))
+	for i := 0; i < len(srcImg.Pix); i += 4 {
+		copy(srcImg.Pix[i:], []byte{80, 140, 210, 255})
+	}
+	placePath := filepath.Join(tmpDir, "gen.png")
+	f, err := os.Create(placePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := png.Encode(f, srcImg); err != nil {
+		f.Close()
+		t.Fatal(err)
+	}
+	f.Close()
+
+	runBP := func(label string, descs []any, withState bool) []map[string]any {
+		t.Helper()
+		t.Logf(">>> STEP %s", label)
+		var out struct {
+			Results []map[string]any `json:"results"`
+		}
+		if err := h.Call(ctx, "batchPlay", map[string]any{
+			"descriptors": descs,
+			"withState":   withState,
+		}, &out); err != nil {
+			t.Fatalf("%s RPC failed: %v", label, err)
+		}
+		for idx, item := range out.Results {
+			if item["_obj"] == "error" {
+				t.Fatalf("%s[%d] error descriptor: %+v", label, idx, item)
+			}
+		}
+		t.Logf("<<< STEP %s OK", label)
+		return out.Results
+	}
+
+	runBP("placeEvent", []any{
+		map[string]any{
+			"_obj": "placeEvent",
+			"null": map[string]any{"_path": filepath.ToSlash(placePath), "_kind": "local"},
+			"freeTransformCenterState": map[string]any{"_enum": "quadCenterState", "_value": "QCSAverage"},
+			"offset": map[string]any{
+				"_obj":       "offset",
+				"horizontal": map[string]any{"_unit": "pixelsUnit", "_value": 0},
+				"vertical":   map[string]any{"_unit": "pixelsUnit", "_value": 0},
+			},
+		},
+	}, true)
+
+	var st struct {
+		Documents []struct {
+			ID             int   `json:"id"`
+			ActiveLayerIDs []int `json:"activeLayerIds"`
+		} `json:"documents"`
+	}
+	if err := h.Call(ctx, "fullState", nil, &st); err != nil {
+		t.Fatal(err)
+	}
+	soLayerID := 0
+	for _, d := range st.Documents {
+		if d.ID == created.DocumentID && len(d.ActiveLayerIDs) > 0 {
+			soLayerID = d.ActiveLayerIDs[0]
+		}
+	}
+	if soLayerID <= 0 {
+		t.Fatalf("missing placed smart object layer ID")
+	}
+
+	// Read raw smartObjectMore.warp returned by host.jsx.
+	infoRes := runBP("get smartObjectMore", []any{
+		map[string]any{
+			"_obj": "get",
+			"_target": []any{
+				map[string]any{"_property": "smartObjectMore"},
+				map[string]any{"_ref": "layer", "_id": soLayerID},
+			},
+		},
+	}, false)
+	soMore, _ := infoRes[0]["smartObjectMore"].(map[string]any)
+	warpJSON, _ := json.Marshal(soMore["warp"])
+	t.Logf("smartObjectMore.warp = %s", string(warpJSON))
+
+	// Step A: global transformLayerByRegistration-style transform (with angle).
+	runBP("globalTransform", []any{
+		map[string]any{
+			"_obj":    "transform",
+			"_target": []any{map[string]any{"_ref": "layer", "_enum": "ordinal", "_value": "targetEnum"}},
+			"freeTransformCenterState": map[string]any{"_enum": "quadCenterState", "_value": "QCSAverage"},
+			"offset": map[string]any{
+				"_obj":       "offset",
+				"horizontal": map[string]any{"_unit": "pixelsUnit", "_value": -0.75},
+				"vertical":   map[string]any{"_unit": "pixelsUnit", "_value": -0.25},
+			},
+			"width":  map[string]any{"_unit": "percentUnit", "_value": 100.11},
+			"height": map[string]any{"_unit": "percentUnit", "_value": 100.34},
+			"angle":  map[string]any{"_unit": "angleUnit", "_value": 0},
+			"interfaceIconFrameDimmed": map[string]any{"_enum": "interpolationType", "_value": "bicubicSmoother"},
+		},
+	}, true)
+
+	// Step B: exact local-warp.ts transform descriptor.
+	meshPoints := make([]any, 0, 16)
+	for row := 0; row < 4; row++ {
+		for col := 0; col < 4; col++ {
+			dx := 0.0
+			if row == 1 && col == 1 {
+				dx = 0.5
+			}
+			meshPoints = append(meshPoints, map[string]any{
+				"_obj":       "floatUnit",
+				"horizontal": map[string]any{"_unit": "pixelsUnit", "_value": float64(col)*1536.0/3.0 + dx},
+				"vertical":   map[string]any{"_unit": "pixelsUnit", "_value": float64(row) * 1024.0 / 3.0},
+			})
+		}
+	}
+	warpDesc := map[string]any{}
+	if existing, ok := soMore["warp"].(map[string]any); ok {
+		for k, v := range existing {
+			warpDesc[k] = v
+		}
+	}
+	warpDesc["_obj"] = "warp"
+	warpDesc["warpStyle"] = map[string]any{"_enum": "warpStyle", "_value": "warpCustom"}
+	warpDesc["warpValue"] = 0
+	warpDesc["warpPerspective"] = 0
+	warpDesc["warpPerspectiveOther"] = 0
+	warpDesc["warpRotate"] = map[string]any{"_enum": "orientation", "_value": "horizontal"}
+	warpDesc["uOrder"] = 4
+	warpDesc["vOrder"] = 4
+	warpDesc["customEnvelopeWarp"] = map[string]any{
+		"_obj":       "customEnvelopeWarp",
+		"meshPoints": meshPoints,
+	}
+
+	runBP("localWarp", []any{
+		map[string]any{
+			"_obj":    "transform",
+			"_target": []any{map[string]any{"_ref": "layer", "_id": soLayerID}},
+			"freeTransformCenterState": map[string]any{"_enum": "quadCenterState", "_value": "QCSAverage"},
+			"offset": map[string]any{
+				"_obj":       "offset",
+				"horizontal": map[string]any{"_unit": "distanceUnit", "_value": 0},
+				"vertical":   map[string]any{"_unit": "distanceUnit", "_value": 0},
+			},
+			"warp":                     warpDesc,
+			"interfaceIconFrameDimmed": map[string]any{"_enum": "interpolationType", "_value": "bicubicSmoother"},
+		},
+	}, true)
+
+	// Step C: captureLayerPng via CaptureRegion(LayerID).
+	t.Logf(">>> STEP captureLayerRegion")
+	capLayer, err := h.CaptureRegion(ctx, CaptureRegionRequest{
+		DocumentID:   created.DocumentID,
+		LayerID:      soLayerID,
+		SourceBounds: &PixelBounds{Left: 119, Top: 4, Right: 995, Bottom: 588},
+		ApplyAlpha:   false,
+	})
+	if err != nil {
+		t.Fatalf("captureLayerRegion failed: %v", err)
+	}
+	t.Logf("<<< STEP captureLayerRegion OK (%dx%d c=%d)", capLayer.Width, capLayer.Height, capLayer.Components)
 }

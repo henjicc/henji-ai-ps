@@ -3,124 +3,6 @@ $.global.henji = (function () {
     var s = function (id) { return stringIDToTypeID(id); };
     var c = function (id) { return charIDToTypeID(id); };
 
-    var KEY_TO_ID = {
-        "null": c("null"),
-        "pixelsUnit": c("#Pxl"),
-        "percentUnit": c("#Prc"),
-        "pointsUnit": c("#Pnt"),
-        "angleUnit": c("#Ang"),
-        "densityUnit": c("#Rsl"),
-        "distanceUnit": c("#Rlt"),
-        "millimetersUnit": c("#Mlm"),
-        "noneUnit": c("#Nne"),
-        "QCSAverage": c("Qcsa"),
-        "QCSIndependent": c("Qcsi"),
-        "QCSCorner0": c("Qcs0"),
-        "QCSCorner1": c("Qcs1"),
-        "QCSCorner2": c("Qcs2"),
-        "QCSCorner3": c("Qcs3"),
-        "QCSSide0": c("Qcs4"),
-        "QCSSide1": c("Qcs5"),
-        "QCSSide2": c("Qcs6"),
-        "QCSSide3": c("Qcs7"),
-        "RGBColor": c("RGBC"),
-        "JPEGFormat": c("JPEG"),
-        "PNGFormat": c("PNGF"),
-        "targetEnum": c("Trgt"),
-        "ordinal": c("Ordn"),
-        "none": c("None"),
-        "allEnum": c("Al  "),
-        "placeEvent": c("Plc "),
-        "transform": c("Trnf"),
-        "set": c("setd"),
-        "make": c("Mk  "),
-        "delete": c("Dlt "),
-        "select": c("slct"),
-        "save": c("save"),
-        "fill": c("Fl  "),
-        "contract": c("Cntc"),
-        "expand": c("Expn"),
-        "hideAll": c("HdAl"),
-        "revealAll": c("RvlA"),
-        "revealSelection": c("RvlS"),
-        "transparencyEnum": c("Trsp"),
-        "mask": c("Msk "),
-        "channel": c("Chnl"),
-        "layer": c("Lyr "),
-        "document": c("Dcmn"),
-        "application": c("capp"),
-        "selection": c("fsel"),
-        "historyState": c("HstS"),
-        "property": c("Prpr"),
-        "offset": c("Ofst"),
-        "horizontal": c("Hrzn"),
-        "vertical": c("Vrtc"),
-        "width": c("Wdth"),
-        "height": c("Hght"),
-        "top": c("Top "),
-        "left": c("Left"),
-        "bottom": c("Btom"),
-        "right": c("Rght"),
-        "rectangle": c("Rctn"),
-        "freeTransformCenterState": c("FTcs"),
-        "quadCenterState": c("QCSt"),
-        "interpolationType": c("Intp"),
-        "interfaceIconFrameDimmed": c("Intr"),
-        "bicubicSmoother": c("BcbS"),
-        "userMaskEnabled": c("UsrM"),
-        "new": c("Nw  "),
-        "at": c("At  "),
-        "using": c("Usng"),
-        "to": c("T   "),
-        "by": c("By  "),
-        "as": c("As  "),
-        "in": c("In  "),
-        "copy": c("Cpy "),
-        "lowerCase": c("LwCs"),
-        "position": c("Pstn"),
-        "paint": c("Pnt "),
-        "red": c("Rd  "),
-        "grain": c("Grn "),
-        "blue": c("Bl  "),
-        "foregroundColor": c("FrgC"),
-        "matte": c("MttC"),
-        "matteColor": c("MttC"),
-        "extendedQuality": c("EQlt"),
-        "compression": c("Cmpr"),
-        "duplicate": c("Dplc"),
-        "makeVisible": c("MkVs"),
-        "mergeVisible": c("MrgV"),
-        "background": c("Bckg"),
-        "crop": c("Crop"),
-        "angle": c("Angl"),
-        "from": c("From"),
-        "move": c("move"),
-        "curves": c("Crvs"),
-        "curvesAdjustment": c("CrvA"),
-        "curve": c("Crv "),
-        "adjustment": c("Adjs"),
-        "channelMixer": c("ChnM"),
-        "channelMatrix": c("ChMx"),
-        "constant": c("Cnst"),
-        "composite": c("Cmps"),
-        "green": c("Grn "),
-        "smooth": c("Smth"),
-        "previous": c("Prvs"),
-        "menuItemClass": c("Mn  "),
-        "menuItemType": c("MnIt"),
-        "fitOnScreen": c("FtOn"),
-        "mode": c("Md  "),
-        "blendMode": c("BlnM"),
-        "normal": c("Nrml"),
-        "opacity": c("Opct"),
-        "apply": c("Aply"),
-        "black": c("Blck"),
-        "white": c("Wht "),
-        "fillContents": c("FlCn"),
-        "color": c("Clr "),
-        "bounds": c("Bnds")
-    };
-
     var ID_TO_UNIT = {};
     ID_TO_UNIT[c("#Pxl")] = "pixelsUnit";
     ID_TO_UNIT[c("#Prc")] = "percentUnit";
@@ -131,9 +13,10 @@ $.global.henji = (function () {
     ID_TO_UNIT[c("#Mlm")] = "millimetersUnit";
     ID_TO_UNIT[c("#Nne")] = "noneUnit";
 
+    // Always delegate to Photoshop's native stringIDToTypeID first; hardcoding 4-char
+    // overrides risks non-existent charIDs (e.g. 'BcbS' for bicubicSmoother) that crash PS.
     function toID(key) {
         if (typeof key === "number") return key;
-        if (KEY_TO_ID.hasOwnProperty(key)) return KEY_TO_ID[key];
         var sid = s(key);
         if (sid) return sid;
         if (key && key.length === 4) return c(key);
@@ -1470,7 +1353,7 @@ $.global.henji = (function () {
         if (op === "selectionSmooth") {
             var smdoc = findDocument(args.documentId);
             if (app.activeDocument !== smdoc) app.activeDocument = smdoc;
-            run(c("Smth"), function (d) {
+            run(s("smooth"), function (d) {
                 d.putUnitDouble(s("radius"), c("#Pxl"), Number(args.radius || 0));
                 d.putBoolean(s("selectionModifyEffectAtCanvasBounds"), Boolean(args.effectAtBounds));
             });
