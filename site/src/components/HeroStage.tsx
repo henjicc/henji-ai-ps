@@ -21,11 +21,11 @@ const model = (brand: ModelBrand, zh: string, en = zh): DemoModel => ({ brand, z
 
 /** 每种功能只写插件里该功能真能选到的模型；重绘每轮换一个。 */
 const MODELS: Record<HeroTool, readonly DemoModel[]> = {
-  edit: [model("openai", "GPT Image 2.6"), model("gemini", "Nano Banana 3"), model("qwen", "Qwen Image Edit 2511")],
+  edit: [model("openai", "GPT Image 2.6"), model("nanobanana", "Nano Banana 3"), model("qwen", "Qwen Image Edit 2511")],
   expand: [model("comfyui", "扩图（我的工作流）", "Outpaint (my workflow)")],
   erase: [model("flux", "Flux Pro Erase")],
   upscale: [model("topaz", "Topaz")],
-  split: [model("doubao", "Seedream 5.0 Pro")],
+  split: [model("seedream", "Seedream 5.0 Pro")],
 };
 
 /** 当前演示的功能，以及已经轮到第几遍。 */
