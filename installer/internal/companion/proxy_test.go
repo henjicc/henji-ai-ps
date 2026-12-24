@@ -36,7 +36,13 @@ func TestProxySecurityAndHTTPFeatures(t *testing.T) {
 		case "/redirect":
 			http.Redirect(w, r, "/final", http.StatusFound)
 		case "/final":
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+			w.Header().Set("ETag", `"etag-final"`)
 			_, _ = w.Write([]byte("arrived"))
+		case "/asset-b":
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+			w.Header().Set("ETag", `"etag-b"`)
+			_, _ = w.Write([]byte("asset-b-bytes"))
 		case "/slow":
 			select {
 			case <-r.Context().Done():
@@ -133,6 +139,26 @@ func TestProxySecurityAndHTTPFeatures(t *testing.T) {
 	resp.Body.Close()
 	if got := resp.Header.Get(headerFinalURL); got != upstream.URL+"/final" {
 		t.Fatalf("X-Henji-Final-Url = %q, want %q", got, upstream.URL+"/final")
+	}
+	if cc := resp.Header.Get("Cache-Control"); !strings.Contains(cc, "no-store") {
+		t.Fatalf("Cache-Control = %q, want no-store to prevent cross-target cache collisions", cc)
+	}
+	if etag := resp.Header.Get("ETag"); etag != "" {
+		t.Fatalf("upstream ETag leaked through /proxy: %q", etag)
+	}
+
+	reqAssetB, _ := http.NewRequest("GET", proxy.BaseURL()+"/proxy", nil)
+	reqAssetB.Header.Set("Origin", "http://mygo.localhost")
+	reqAssetB.Header.Set(headerProxyToken, proxy.Token())
+	reqAssetB.Header.Set(headerTargetURL, upstream.URL+"/asset-b")
+	respB, err := http.DefaultClient.Do(reqAssetB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bodyB, _ := io.ReadAll(respB.Body)
+	respB.Body.Close()
+	if string(bodyB) != "asset-b-bytes" {
+		t.Fatalf("second proxied target body = %q, want asset-b-bytes", string(bodyB))
 	}
 
 	// 5. Client cancellation aborts upstream request promptly.

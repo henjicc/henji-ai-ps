@@ -77,6 +77,9 @@ export function createProxiedFetch(
       headers: baseHeaders,
       body,
       signal,
+      // All external URLs share the single /proxy endpoint (keyed by X-Henji-Target-Url
+      // header), so browser HTTP caching must be disabled to prevent cross-URL response reuse.
+      cache: "no-store",
     });
 
     // Restore the real upstream final URL so redirect SSRF checks in `readImageBytes`

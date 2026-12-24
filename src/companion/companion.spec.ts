@@ -61,11 +61,11 @@ function createFakeInit(): DesktopInitInfo {
 
 describe("companion desktop adapters", () => {
   it("routes external HTTP requests through Go proxy and restores upstream final URL", async () => {
-    const calls: Array<{ url: string; headers: Headers; method: string }> = [];
+    const calls: Array<{ url: string; headers: Headers; method: string; cache?: RequestCache }> = [];
     const fakeNativeFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === "string" ? input : input.toString();
       const headers = new Headers(init?.headers);
-      calls.push({ url, headers, method: init?.method ?? "GET" });
+      calls.push({ url, headers, method: init?.method ?? "GET", cache: init?.cache });
       return new Response("ok", {
         status: 200,
         headers: {
@@ -91,6 +91,7 @@ describe("companion desktop adapters", () => {
       });
       expect(calls).toHaveLength(1);
       expect(calls[0].url).toBe("http://127.0.0.1:45678/proxy");
+      expect(calls[0].cache).toBe("no-store");
       expect(calls[0].headers.get("X-Henji-Proxy-Token")).toBe("secret-tok");
       expect(calls[0].headers.get("X-Henji-Target-Url")).toBe(
         "https://api.example.com/v1/gen",

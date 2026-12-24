@@ -326,8 +326,12 @@ export async function importLayerStack(
     : source;
   const offsetX = source.scopeBounds?.left ?? 0;
   const offsetY = source.scopeBounds?.top ?? 0;
+  const baseSize =
+    outputs[0].width > 0 && outputs[0].height > 0
+      ? { width: outputs[0].width, height: outputs[0].height }
+      : null;
   const placements = outputs.map((layer) => {
-    const p = layerPlacement(layer, placementSource);
+    const p = layerPlacement(layer, placementSource, baseSize);
     return {
       ...p,
       left: p.left + offsetX,

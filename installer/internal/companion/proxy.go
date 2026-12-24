@@ -41,6 +41,19 @@ var hopByHopHeaders = map[string]bool{
 	"upgrade":             true,
 }
 
+// All external URLs share the single /proxy path (differentiated only by X-Henji-Target-Url),
+// so forwarding upstream HTTP cache validators causes WebView2/WKWebView to serve cached bytes
+// from one URL (e.g. layer 0) for subsequent requests to completely different URLs (layers 1..N).
+var strippedResponseCacheHeaders = map[string]bool{
+	"cache-control": true,
+	"etag":          true,
+	"expires":       true,
+	"last-modified": true,
+	"pragma":        true,
+	"age":           true,
+	"vary":          true,
+}
+
 // Proxy is a loopback-only HTTP + WebSocket proxy locked to this companion session.
 // It lets the host WebView bypass browser CORS restrictions while preserving
 // cancellation, streaming responses (SSE), large binary/multipart uploads, and WebSockets.
@@ -200,13 +213,15 @@ func (p *Proxy) handleHTTP(w http.ResponseWriter, r *http.Request) {
 
 	for k, vals := range resp.Header {
 		lk := strings.ToLower(k)
-		if hopByHopHeaders[lk] || strings.HasPrefix(lk, "access-control-") {
+		if hopByHopHeaders[lk] || strippedResponseCacheHeaders[lk] || strings.HasPrefix(lk, "access-control-") {
 			continue
 		}
 		for _, v := range vals {
 			w.Header().Add(k, v)
 		}
 	}
+	w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate")
+	w.Header().Set("Pragma", "no-cache")
 	if resp.Request != nil && resp.Request.URL != nil {
 		w.Header().Set(headerFinalURL, resp.Request.URL.String())
 	} else {
