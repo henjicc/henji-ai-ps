@@ -238,15 +238,26 @@ func (a *App) renderHomeComfyOptions(c *mui.Context) {
 		}
 		mui.Dynamic(func() {
 			inst := a.ComfyInstance.Get()
+			scanning := a.ComfyScanning.Get()
 			option("目录", func() {
 				if inst == nil {
-					mui.Text("未检测到 ComfyUI").Style(s.FontSize(13), s.TextColor(ColTextMuted), s.Grow(1), s.Width(0))
+					statusText := "未检测到 ComfyUI"
+					if scanning {
+						statusText = "正在探测 ComfyUI…"
+					}
+					mui.Text(statusText).Style(s.FontSize(13), s.TextColor(ColTextMuted), s.Grow(1), s.Width(0))
+					renderIconButton(svgRefresh, "重新扫描", StBtnIcon, func() { a.rescanComfyAuto(c) }).Disabled(scanning)
 					mui.Button("官网下载").Style(StBtnGhost).OnClick(func() { c.OpenURL("https://www.comfy.org/download") })
-					mui.Button("选择目录").Style(StBtnSecondary).OnClick(func() { a.browseForComfyDir(c) })
+					mui.Button("选择目录").Style(StBtnSecondary).Disabled(scanning).OnClick(func() { a.browseForComfyDir(c) })
 					return
 				}
 				mui.Text(inst.RootDir).Style(s.FontSize(13), s.TextColor(ColTextMuted), s.NoWrap(true), s.Grow(1), s.Width(0)).TooltipTruncated()
-				mui.Button("更改").Style(StBtnSecondary).Disabled(a.HomeBusy).OnClick(func() { a.browseForComfyDir(c) })
+				if discovered := a.ComfyDiscovered.Get(); len(discovered) > 1 {
+					mui.Button(fmt.Sprintf("切换 (%d)", len(discovered))).Style(StBtnGhost).
+						Disabled(a.HomeBusy.Get() || scanning).
+						OnClick(func() { a.openComfyPicker("选择 ComfyUI", a.ComfyDiscovered.Peek()) })
+				}
+				mui.Button("更改").Style(StBtnSecondary).Disabled(a.HomeBusy.Get() || scanning).OnClick(func() { a.browseForComfyDir(c) })
 			})
 		})
 		renderDivider()

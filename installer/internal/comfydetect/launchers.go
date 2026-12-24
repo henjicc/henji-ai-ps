@@ -66,18 +66,31 @@ func DiscoverLaunchers(rootDir string) []LauncherCandidate {
 		found = append(found, c)
 	}
 
-	// Scan rootDir first (higher priority), then immediate parentDir (e.g. portable wrapper).
+	// Scan rootDir first (higher priority), then immediate parentDir (e.g. portable/pack wrapper),
+	// and non-root grandparentDir (e.g. Stability Matrix Data/Packages/ComfyUI or double-nested packs).
 	scanDirs := []struct {
 		dir      string
 		baseBias int
 	}{
 		{dir: absRoot, baseBias: 20},
 	}
-	if parentDir != absRoot && parentDir != "" {
+	if parentDir != absRoot && parentDir != "" && !isFilesystemRoot(parentDir) {
 		scanDirs = append(scanDirs, struct {
 			dir      string
 			baseBias int
 		}{dir: parentDir, baseBias: 0})
+		grandParentDir := filepath.Dir(parentDir)
+		tempDir := cleanAbs(os.TempDir())
+		homeDir := cleanAbs(userProfileDir())
+		if grandParentDir != parentDir && grandParentDir != "" &&
+			!isFilesystemRoot(grandParentDir) &&
+			!samePath(parentDir, tempDir) && !samePath(grandParentDir, tempDir) &&
+			!samePath(grandParentDir, homeDir) {
+			scanDirs = append(scanDirs, struct {
+				dir      string
+				baseBias int
+			}{dir: grandParentDir, baseBias: -12})
+		}
 	}
 
 	for _, sd := range scanDirs {
@@ -218,9 +231,18 @@ func DiscoverLaunchers(rootDir string) []LauncherCandidate {
 			score int
 		}
 		pyCandidates := []pyCand{
+			{label: "便携内置 Python (main.py)", path: filepath.Join(absRoot, "python_embeded", "python.exe"), score: 25},
 			{label: "便携内置 Python (main.py)", path: filepath.Join(parentDir, "python_embeded", "python.exe"), score: 25},
+			{label: "整合包内置 Python (main.py)", path: filepath.Join(absRoot, "python", "python.exe"), score: 24},
+			{label: "整合包内置 Python (main.py)", path: filepath.Join(parentDir, "python", "python.exe"), score: 24},
 			{label: "独立环境 Python (main.py)", path: filepath.Join(parentDir, "standalone-env", "bin", "python3"), score: 24},
 			{label: "独立环境 Python (main.py)", path: filepath.Join(parentDir, "standalone-env", "bin", "python"), score: 23},
+			{label: "整合包内置 Python (main.py)", path: filepath.Join(absRoot, "python312", "python.exe"), score: 23},
+			{label: "整合包内置 Python (main.py)", path: filepath.Join(absRoot, "python311", "python.exe"), score: 23},
+			{label: "整合包内置 Python (main.py)", path: filepath.Join(absRoot, "python310", "python.exe"), score: 23},
+			{label: "整合包内置 Python (main.py)", path: filepath.Join(parentDir, "python312", "python.exe"), score: 23},
+			{label: "整合包内置 Python (main.py)", path: filepath.Join(parentDir, "python311", "python.exe"), score: 23},
+			{label: "整合包内置 Python (main.py)", path: filepath.Join(parentDir, "python310", "python.exe"), score: 23},
 			{label: "本地 .venv Python (main.py)", path: filepath.Join(absRoot, ".venv", "Scripts", "python.exe"), score: 22},
 			{label: "本地 .venv Python (main.py)", path: filepath.Join(absRoot, ".venv", "bin", "python3"), score: 22},
 			{label: "本地 .venv Python (main.py)", path: filepath.Join(absRoot, ".venv", "bin", "python"), score: 21},
@@ -230,6 +252,10 @@ func DiscoverLaunchers(rootDir string) []LauncherCandidate {
 			{label: "本地 venv Python (main.py)", path: filepath.Join(absRoot, "venv", "Scripts", "python.exe"), score: 20},
 			{label: "本地 venv Python (main.py)", path: filepath.Join(absRoot, "venv", "bin", "python3"), score: 20},
 			{label: "本地 venv Python (main.py)", path: filepath.Join(parentDir, "venv", "bin", "python3"), score: 19},
+			{label: "本地 env Python (main.py)", path: filepath.Join(absRoot, "env", "Scripts", "python.exe"), score: 19},
+			{label: "本地 env Python (main.py)", path: filepath.Join(absRoot, "env", "bin", "python3"), score: 19},
+			{label: "本地 env Python (main.py)", path: filepath.Join(parentDir, "env", "Scripts", "python.exe"), score: 18},
+			{label: "本地 env Python (main.py)", path: filepath.Join(parentDir, "env", "bin", "python3"), score: 18},
 		}
 		if isDesktopV2 {
 			if v2Inst.CoreDir != "" && !samePath(v2Inst.CoreDir, absRoot) {
@@ -322,7 +348,7 @@ func scriptLaunchesComfy(content string) bool {
 		if low == "" || strings.HasPrefix(low, "rem ") || strings.HasPrefix(low, "::") || strings.HasPrefix(low, "#") {
 			continue
 		}
-		if strings.Contains(low, "main.py") {
+		if strings.Contains(low, "main.py") || strings.Contains(low, "-m comfy") || strings.Contains(low, "绘世启动器") {
 			return true
 		}
 	}
@@ -350,13 +376,13 @@ func scoreScriptName(lowName string) int {
 }
 
 func isComfyLauncherExe(lowName string) bool {
-	if lowName == "comfyui.exe" {
+	if lowName == "comfyui.exe" || lowName == "stabilitymatrix.exe" {
 		return true
 	}
-	if strings.Contains(lowName, "uninstall") || strings.Contains(lowName, "update") || strings.Contains(lowName, "setup") {
+	if strings.Contains(lowName, "uninstall") || strings.Contains(lowName, "update") || strings.Contains(lowName, "setup") || strings.Contains(lowName, "crash") || strings.Contains(lowName, "helper") {
 		return false
 	}
-	return strings.Contains(lowName, "launcher") || strings.Contains(lowName, "启动器") || strings.Contains(lowName, "绘世")
+	return strings.Contains(lowName, "launcher") || strings.Contains(lowName, "启动器") || strings.Contains(lowName, "绘世") || strings.Contains(lowName, "一键启动")
 }
 
 func detectLauncherConfigPort(dir string) int {

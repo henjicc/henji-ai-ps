@@ -3,7 +3,6 @@ package ui
 import (
 	"context"
 	"fmt"
-	"os"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -99,14 +98,19 @@ type App struct {
 
 	// Module B: ComfyUI Connection & Extension
 	ComfyInstance      *mui.Signal[*comfydetect.ComfyInstance]
+	ComfyDiscovered    *mui.Signal[[]comfydetect.ComfyCandidate]
 	ComfyEndpoint      *mui.Signal[string]
 	ComfyLauncherPick  *mui.Signal[string]
 	ComfyMountedDirs   *mui.Signal[[]comfyext.MountedModelDir]
 	ComfyBusy          *mui.Signal[bool]
+	ComfyScanning      *mui.Signal[bool]
 	ComfyLaunching     *mui.Signal[bool]
 	ComfyStatusMsg     *mui.Signal[string]
 	ComfyRestartNotice *mui.Signal[string]
 	AllowOverwriteGit  *mui.Signal[bool]
+	ComfyPickerOpen    *mui.Signal[bool]
+	ComfyPickerTitle   *mui.Signal[string]
+	ComfyPickerItems   *mui.Signal[[]comfydetect.ComfyCandidate]
 
 	// Module C: Workflows & Model Manager
 	ManifestData          manifest.Manifest
@@ -157,6 +161,7 @@ type App struct {
 	openFolder        func(dir string) error
 	openURL           func(url string)
 	discoverComfy     func(string) []comfydetect.ComfyInstance
+	probeComfy        func(ctx context.Context, inputPath string) comfydetect.ProbeResult
 	inspectComfy      func(rootDir, explicitEndpoint, preferredLauncher string) comfydetect.ComfyInstance
 	launchComfyFn     func(comfydetect.LauncherCandidate) error
 	downloadModel     func(ctx context.Context, req downloader.Request) error
@@ -167,10 +172,11 @@ type App struct {
 	skipAutoScan        bool
 	silentUpdateOnce    sync.Once
 	postUpdateToastOnce sync.Once
-	dlMgr               *downloader.Manager
-	dlUI                *mui.Context
-	dlSyncPending       atomic.Bool
-	mu                  sync.Mutex
+	dlMgr         *downloader.Manager
+	dlUI          *mui.Context
+	dlSyncPending atomic.Bool
+	comfyProbeSeq atomic.Uint64
+	mu            sync.Mutex
 }
 
 var mirrorLabels = []string{
@@ -229,14 +235,19 @@ func NewApp(devCfg devsource.Config, payload psdeploy.PayloadSource, skipAutoSca
 		UninstallOpen:          mui.NewSignal(false),
 		UninstallTarget:        mui.NewSignal(psdetect.PSInstance{}),
 		ComfyInstance:          mui.NewSignalFunc[*comfydetect.ComfyInstance](nil, nil),
+		ComfyDiscovered:        mui.NewSignalFunc[[]comfydetect.ComfyCandidate](nil, nil),
 		ComfyEndpoint:          mui.NewSignal(comfydetect.DefaultEndpoint),
 		ComfyLauncherPick:      mui.NewSignal(""),
 		ComfyMountedDirs:       mui.NewSignalFunc[[]comfyext.MountedModelDir](nil, nil),
 		ComfyBusy:              mui.NewSignal(false),
+		ComfyScanning:          mui.NewSignal(false),
 		ComfyLaunching:         mui.NewSignal(false),
 		ComfyStatusMsg:         mui.NewSignal(""),
 		ComfyRestartNotice:     mui.NewSignal(""),
 		AllowOverwriteGit:      mui.NewSignal(false),
+		ComfyPickerOpen:        mui.NewSignal(false),
+		ComfyPickerTitle:       mui.NewSignal("选择 ComfyUI"),
+		ComfyPickerItems:       mui.NewSignalFunc[[]comfydetect.ComfyCandidate](nil, nil),
 		ManifestData:           m,
 		MirrorChoice:           mui.NewSignal(mirrorLabels[0]),
 		SelectedWfID:           mui.NewSignal(firstWfID),
@@ -537,6 +548,7 @@ func (a *App) AutoDetectComfy() {
 		discoverFn = comfydetect.DiscoverCommon
 	}
 	found := discoverFn(a.Prefs.ComfyRoot)
+	a.recordDiscoveredComfy(found)
 	if len(found) > 0 {
 		root := found[0].RootDir
 		if found[0].Running {
@@ -551,6 +563,18 @@ func (a *App) AutoDetectComfy() {
 		return
 	}
 	a.RefreshWorkflowMatches()
+}
+
+func (a *App) recordDiscoveredComfy(found []comfydetect.ComfyInstance) {
+	if len(found) == 0 {
+		a.ComfyDiscovered.Set(nil)
+		return
+	}
+	cands := make([]comfydetect.ComfyCandidate, 0, len(found))
+	for _, inst := range found {
+		cands = append(cands, comfydetect.CandidateFromInstance(inst))
+	}
+	a.ComfyDiscovered.Set(cands)
 }
 
 // RefreshComfy re-inspects the currently connected ComfyUI directory in place,
@@ -843,6 +867,7 @@ func (a *App) View() {
 	a.renderSyncConflictDialog(c)
 	a.renderOfflineOpenDialog(c)
 	a.renderComfyGuideDialog(c)
+	a.renderComfyPickerDialog(c)
 	a.renderDevSourceDialog(c)
 	a.renderUpdateDialog(c)
 	a.renderResetDialog(c)
@@ -996,38 +1021,32 @@ func (a *App) handleDroppedFiles(c *mui.Context, files []string) {
 		return
 	}
 	tab := a.ActiveTab.Peek()
-	if tab == "home" {
-		// The start page takes both kinds of folder.
+	switch tab {
+	case "comfy":
+		a.probeAndSelectComfy(c, files[0], true, false)
+	case "home":
+		// Start page accepts both Photoshop and ComfyUI drops: fast ComfyUI roots route directly,
+		// otherwise try Photoshop first and fall back to deep ComfyUI probing when no PS matched.
 		for _, f := range files {
 			if _, ok := comfydetect.ResolveComfyRoot(f); ok {
 				a.HomeUseComfy.Set(true)
-				tab = "comfy"
-				break
-			}
-		}
-	}
-	switch tab {
-	case "comfy":
-		for _, f := range files {
-			if root, ok := comfydetect.ResolveComfyRoot(f); ok {
-				if refreshed := a.refreshComfyRoot(root, a.Prefs.EndpointFor(root), a.Prefs.LauncherFor(root), true); refreshed != nil {
-					a.syncComfyEndpointToShared(refreshed.Endpoint, false)
-				}
-				a.ComfyStatusMsg.Set("")
-				c.Toast("已选择 ComfyUI：" + filepath.Base(root))
+				a.probeAndSelectComfy(c, f, true, true)
 				return
 			}
-			if st, err := os.Stat(f); err == nil && st.IsDir() {
-				if inst := a.ComfyInstance.Peek(); inst != nil {
-					if _, err := comfyext.MountModelDir(inst.ExtraPathsFile, f); err == nil {
-						a.SetComfyInstance(inst, false)
-						c.Toast("已添加模型目录：" + filepath.Base(f))
-						return
-					}
-				}
-			}
 		}
-		c.Toast("未识别为 ComfyUI 或模型目录")
+		toastMsg, statusMsg, clearStatus, matchedPS := a.applyDroppedPSFilesDetailed(files)
+		if matchedPS {
+			if clearStatus {
+				a.PsStatusMessage.Set("")
+			} else if statusMsg != "" {
+				a.PsStatusMessage.Set(statusMsg)
+			}
+			if toastMsg != "" && c != nil {
+				c.Toast(toastMsg)
+			}
+			return
+		}
+		a.probeAndSelectComfy(c, files[0], true, true)
 	default:
 		toastMsg, statusMsg, clearStatus := a.applyDroppedPSFiles(files)
 		if clearStatus {
@@ -1042,6 +1061,11 @@ func (a *App) handleDroppedFiles(c *mui.Context, files []string) {
 }
 
 func (a *App) applyDroppedPSFiles(files []string) (toastMsg, statusMsg string, clearStatus bool) {
+	toastMsg, statusMsg, clearStatus, _ = a.applyDroppedPSFilesDetailed(files)
+	return toastMsg, statusMsg, clearStatus
+}
+
+func (a *App) applyDroppedPSFilesDetailed(files []string) (toastMsg, statusMsg string, clearStatus bool, matchedAny bool) {
 	var (
 		added               int
 		rejectedUnsupported int
@@ -1088,22 +1112,22 @@ func (a *App) applyDroppedPSFiles(files []string) (toastMsg, statusMsg string, c
 	switch {
 	case added > 0 && rejectedUnsupported == 0 && rejectedUnknown == 0:
 		if added == 1 && firstAddedName != "" {
-			return "已添加 " + firstAddedName, "", true
+			return "已添加 " + firstAddedName, "", true, true
 		}
-		return fmt.Sprintf("已添加 %d 个 Photoshop", added), "", true
+		return fmt.Sprintf("已添加 %d 个 Photoshop", added), "", true, true
 	case added > 0:
 		msg := fmt.Sprintf("已添加 %d 个兼容版本，已忽略 %s（需 Photoshop 2026 (27.0)+）", added, buildRejectSummary())
-		return msg, msg, false
+		return msg, msg, false, true
 	case rejectedUnsupported+rejectedUnknown == 1 && firstRejectReason != "":
-		return firstRejectReason, firstRejectReason, false
+		return firstRejectReason, firstRejectReason, false, true
 	case rejectedUnsupported+rejectedUnknown > 1:
 		msg := fmt.Sprintf("已忽略 %s，仅支持 Photoshop 2026 (27.0) 及以上", buildRejectSummary())
-		return msg, msg, false
+		return msg, msg, false, true
 	default:
 		if runtime.GOOS == "darwin" {
-			return "未检测到有效 Photoshop 应用", "", false
+			return "未检测到有效 Photoshop 应用", "", false, false
 		}
-		return "未检测到有效 Photoshop.exe", "", false
+		return "未检测到有效 Photoshop.exe", "", false, false
 	}
 }
 
