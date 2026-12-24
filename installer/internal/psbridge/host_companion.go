@@ -28,13 +28,14 @@ type PixelBounds struct {
 
 // CaptureRegionRequest describes an imaging.getPixels / imaging.getSelection request.
 type CaptureRegionRequest struct {
-	DocumentID    int          `json:"documentId"`
-	LayerID       int          `json:"layerId,omitempty"`
-	SourceBounds  *PixelBounds `json:"sourceBounds,omitempty"`
-	TargetWidth   int          `json:"targetWidth,omitempty"`
-	TargetHeight  int          `json:"targetHeight,omitempty"`
-	ApplyAlpha    bool         `json:"applyAlpha"`
-	SelectionOnly bool         `json:"selectionOnly,omitempty"`
+	DocumentID         int          `json:"documentId"`
+	LayerID            int          `json:"layerId,omitempty"`
+	SourceBounds       *PixelBounds `json:"sourceBounds,omitempty"`
+	TargetWidth        int          `json:"targetWidth,omitempty"`
+	TargetHeight       int          `json:"targetHeight,omitempty"`
+	ApplyAlpha         bool         `json:"applyAlpha"`
+	SelectionOnly      bool         `json:"selectionOnly,omitempty"`
+	SkipFallbackExport bool         `json:"skipFallbackExport,omitempty"`
 }
 
 // CaptureRegionResult carries normalized 8-bit chunky pixels ready for JS Imaging shims.
@@ -169,6 +170,16 @@ func (h *Host) CaptureRegion(ctx context.Context, req CaptureRegionRequest) (*Ca
 	}
 
 	if srgbImg == nil {
+		if req.SkipFallbackExport {
+			// Caller requested zero-flash memory-only capture (e.g. @-mention artboard thumbnails);
+			// never flash a duplicate document tab in Photoshop on fallback.
+			return &CaptureRegionResult{
+				Width:        0,
+				Height:       0,
+				Components:   4,
+				HasSelection: mask != nil,
+			}, nil
+		}
 		// Fallback for non-RGB, 32-bit, table ICC, >900MB canvases, large-canvas previews, or bounds outside selection.
 		dir, err := os.MkdirTemp("", "henji-cap-")
 		if err != nil {

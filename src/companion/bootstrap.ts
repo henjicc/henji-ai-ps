@@ -313,29 +313,30 @@ async function boot(): Promise<void> {
 
   const bindFocusDelegation = (targetWin: Window) => {
     const doc = targetWin.document;
+    const activateEditable = (editable: HTMLElement) => {
+      cancelRestoreTimer();
+      textInputActive = true;
+      void bridge
+        .call("DesktopHost.ActivateTextInput")
+        .then(() => {
+          if (!textInputActive) return;
+          if (targetWin !== window && panelIframe) {
+            panelIframe.focus({ preventScroll: true });
+            targetWin.focus();
+          }
+          if (editable.isConnected) {
+            editable.focus({ preventScroll: true });
+          }
+        })
+        .catch(() => {});
+    };
+
     targetWin.addEventListener(
       "pointerdown",
       (ev) => {
         const editable = findTextInputTarget(ev.target);
         if (editable) {
-          cancelRestoreTimer();
-          const alreadyFocused = textInputActive && window.document.hasFocus();
-          textInputActive = true;
-          if (!alreadyFocused) {
-            void bridge
-              .call("DesktopHost.ActivateTextInput")
-              .then(() => {
-                if (!textInputActive) return;
-                if (targetWin !== window && panelIframe) {
-                  panelIframe.focus({ preventScroll: true });
-                  targetWin.focus();
-                }
-                if (editable.isConnected) {
-                  editable.focus({ preventScroll: true });
-                }
-              })
-              .catch(() => {});
-          }
+          activateEditable(editable);
           return;
         }
         if (isKeepTextInputActiveTarget(ev.target)) {
@@ -349,6 +350,19 @@ async function boot(): Promise<void> {
           }
           textInputActive = false;
           scheduleRestorePhotoshopFocus(50);
+        }
+      },
+      true,
+    );
+
+    // Also activate when an editable field receives focus programmatically or via Tab
+    // so keyboard shortcuts like Shift+2 ('@') never leak into Photoshop.
+    targetWin.addEventListener(
+      "focusin",
+      (ev) => {
+        const editable = findTextInputTarget(ev.target);
+        if (editable) {
+          activateEditable(editable);
         }
       },
       true,

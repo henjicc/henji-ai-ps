@@ -1011,6 +1011,7 @@ export function createDesktopPhotoshop(
       sourceBounds?: { left: number; top: number; right: number; bottom: number };
       targetSize?: { width: number; height: number };
       applyAlpha?: boolean;
+      skipFallbackExport?: boolean;
     }) {
       return enqueueBridgeOp(async () => {
         const resp = await bridge.call<DesktopCapturePixelsResponse>(
@@ -1029,8 +1030,16 @@ export function createDesktopPhotoshop(
             targetWidth: options?.targetSize?.width ?? 0,
             targetHeight: options?.targetSize?.height ?? 0,
             applyAlpha: options?.applyAlpha !== false,
+            ...(options?.skipFallbackExport ? { skipFallbackExport: true } : {}),
           },
         );
+        if (!resp || resp.width <= 0 || resp.height <= 0) {
+          return {
+            imageData: null,
+            sourceBounds: resp?.sourceBounds,
+            level: 0,
+          };
+        }
         const bytes = base64ToUint8Array(resp.dataBase64 || "");
         return {
           imageData: makeImageData(bytes, resp.width, resp.height, resp.components),

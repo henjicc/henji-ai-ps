@@ -1141,6 +1141,7 @@ export function CreateView({
                   uiState?.refImagesEnabled &&
                   refImages.length < effectiveMaxUserRefs,
               )}
+              layersCacheKey={`${snapshot.activeDocumentId ?? "none"}:${snapshot.canvasRevision}`}
               onLoadLayers={loadDocumentLayers}
               onSelectLayer={handleSelectLayerForMention}
               onPreviewReference={setPreviewRefId}

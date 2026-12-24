@@ -1,3 +1,4 @@
+import { photoshop } from "../../globals";
 import { app, imaging } from "../host";
 import { runInModal } from "../modal";
 import { readSelectionBounds } from "./selection";
@@ -358,6 +359,60 @@ export async function captureActiveCanvasThumbnail(
   return preview;
 }
 
+function cropAndResizeCompositeThumbnail(
+  composite: NormalizedImagingPixelRead,
+  region: { left: number; top: number; right: number; bottom: number },
+  targetW: number,
+  targetH: number,
+): string | null {
+  const srcBounds = composite.sourceBounds;
+  const srcBoundsW = Math.max(1, srcBounds.right - srcBounds.left);
+  const srcBoundsH = Math.max(1, srcBounds.bottom - srcBounds.top);
+  const ch = composite.components;
+  if ((ch !== 3 && ch !== 4) || composite.width <= 0 || composite.height <= 0) {
+    return null;
+  }
+  const scaleX = composite.width / srcBoundsW;
+  const scaleY = composite.height / srcBoundsH;
+  const rx0 = Math.max(0, Math.min(composite.width - 1, (region.left - srcBounds.left) * scaleX));
+  const ry0 = Math.max(0, Math.min(composite.height - 1, (region.top - srcBounds.top) * scaleY));
+  const rx1 = Math.max(rx0 + 1, Math.min(composite.width, (region.right - srcBounds.left) * scaleX));
+  const ry1 = Math.max(ry0 + 1, Math.min(composite.height, (region.bottom - srcBounds.top) * scaleY));
+  const rw = rx1 - rx0;
+  const rh = ry1 - ry0;
+
+  const out = new Uint8Array(targetW * targetH * ch);
+  const src = composite.data;
+  const sw = composite.width;
+  const sh = composite.height;
+
+  for (let y = 0; y < targetH; y += 1) {
+    const fy = ry0 + ((y + 0.5) * rh) / targetH - 0.5;
+    const y0 = Math.max(0, Math.min(sh - 1, Math.floor(fy)));
+    const y1 = Math.min(sh - 1, y0 + 1);
+    const wy = Math.max(0, Math.min(1, fy - y0));
+    const wy0 = 1 - wy;
+    for (let x = 0; x < targetW; x += 1) {
+      const fx = rx0 + ((x + 0.5) * rw) / targetW - 0.5;
+      const x0 = Math.max(0, Math.min(sw - 1, Math.floor(fx)));
+      const x1 = Math.min(sw - 1, x0 + 1);
+      const wx = Math.max(0, Math.min(1, fx - x0));
+      const wx0 = 1 - wx;
+      const i00 = (y0 * sw + x0) * ch;
+      const i10 = (y0 * sw + x1) * ch;
+      const i01 = (y1 * sw + x0) * ch;
+      const i11 = (y1 * sw + x1) * ch;
+      const dst = (y * targetW + x) * ch;
+      for (let c = 0; c < ch; c += 1) {
+        const topVal = src[i00 + c] * wx0 + src[i10 + c] * wx;
+        const botVal = src[i01 + c] * wx0 + src[i11 + c] * wx;
+        out[dst + c] = Math.round(topVal * wy0 + botVal * wy);
+      }
+    }
+  }
+  return encodeImageDataToDataUrl(out, targetW, targetH, ch);
+}
+
 /**
  * List artboards and layers of the active Photoshop document together with fast
  * in-memory PNG thumbnails for cross-artboard `@` mention menus.
@@ -402,15 +457,72 @@ export async function listDocumentLayersWithThumbnails(
   const docH = Math.max(1, Math.round(Number(doc.height) || 1));
   const targetSize = computeTargetSize(docW, docH, maxEdge);
   const thumbById = new Map<number, string>();
+  const isDesktopCompanion =
+    typeof (photoshop as { __henjiPlaceCompound?: unknown })
+      ?.__henjiPlaceCompound === "function";
 
-  const candidates = layers
-    .filter((layer) => !layer.isGroup && !artboardById.has(layer.id))
-    .slice(0, maxThumbnails);
+  const candidates = isDesktopCompanion
+    ? []
+    : layers
+        .filter((layer) => !layer.isGroup && !artboardById.has(layer.id))
+        .slice(0, maxThumbnails);
 
   if (artboardCtx.artboards.length > 0 || candidates.length > 0) {
     await runInModal("Capture Layer Thumbnails", async () => {
       const activeDoc = app.activeDocument;
       if (!activeDoc || activeDoc.id !== doc.id) return;
+
+      if (isDesktopCompanion && artboardCtx.artboards.length > 0) {
+        // Companion mode: capture the composite ONCE in memory (zero doc.duplicate flashing,
+        // ~100ms total) and slice all artboard thumbnails in JS, while skipping per-layer
+        // doc.duplicate exports that would flash Photoshop tabs and stall multi-artboard docs.
+        try {
+          const fullBounds = {
+            left: 0,
+            top: 0,
+            right: docW,
+            bottom: docH,
+            width: docW,
+            height: docH,
+          };
+          const batchEdge = Math.min(
+            512,
+            Math.max(maxEdge * 4, maxEdge * artboardCtx.artboards.length),
+          );
+          const batchTarget = computeTargetSize(docW, docH, batchEdge);
+          const composite = await readCompositePixelsResilient(
+            activeDoc.id,
+            fullBounds,
+            batchTarget,
+            {
+              applyAlpha: false,
+              skipFallbackExport: true,
+              diagnosticTarget: "artboard-thumbnails-batch",
+            },
+          );
+          if (composite) {
+            for (const ab of artboardCtx.artboards.slice(0, maxThumbnails)) {
+              const clampedAb = clampBoundsToDocumentPixels(ab.bounds, docW, docH);
+              if (!clampedAb) continue;
+              const abTarget = computeTargetSize(
+                clampedAb.width,
+                clampedAb.height,
+                maxEdge,
+              );
+              const dataUrl = cropAndResizeCompositeThumbnail(
+                composite,
+                clampedAb,
+                abTarget.width,
+                abTarget.height,
+              );
+              if (dataUrl) thumbById.set(ab.id, dataUrl);
+            }
+          }
+        } catch {
+          // Graceful fallback to artboard icon.
+        }
+        return;
+      }
 
       for (const ab of artboardCtx.artboards.slice(0, maxThumbnails)) {
         try {

@@ -62,6 +62,8 @@ export interface ResilientCompositeReadOptions {
   applyAlpha?: boolean;
   maxUnscaledPixels?: number;
   diagnosticTarget?: string;
+  /** Companion-only hint: skip flashing `doc.duplicate()` fallback if memory capture does not cover bounds. */
+  skipFallbackExport?: boolean;
 }
 
 export interface ResilientLayerReadOptions {
@@ -1075,7 +1077,8 @@ export async function readCompositePixelsResilient(
             ? { componentSize: attempt.componentSize }
             : {}),
           applyAlpha,
-        },
+          ...(options.skipFallbackExport ? { skipFallbackExport: true } : {}),
+        } as Parameters<typeof host.imaging.getPixels>[0],
         sourceBounds,
       );
       if (

@@ -330,6 +330,7 @@ export function PromptEditor({
   attachCanvasAction = null,
   onAttachCanvas,
   canImportLayers = false,
+  layersCacheKey,
   onLoadLayers,
   onSelectLayer,
   onPreviewReference,
@@ -350,6 +351,8 @@ export function PromptEditor({
   attachCanvasAction?: PromptAttachCanvasAction | null;
   onAttachCanvas?: () => PromptReferenceItem | null;
   canImportLayers?: boolean;
+  /** Invalidation key for cached PS layer suggestions (e.g. activeDocId + canvasRevision). */
+  layersCacheKey?: string;
   onLoadLayers?: () => Promise<PromptLayerSuggestionItem[]>;
   onSelectLayer?: (
     layer: PromptLayerSuggestionItem,
@@ -388,10 +391,18 @@ export function PromptEditor({
   const popupRef = useRef(popup);
   popupRef.current = popup;
 
+  const layersCacheKeyRef = useRef(layersCacheKey ?? "");
+  layersCacheKeyRef.current = layersCacheKey ?? "";
+
   const cachedLayersRef = useRef<{
+    key: string;
     fetchedAt: number;
     layers: PromptLayerSuggestionItem[];
-  }>({ fetchedAt: 0, layers: [] });
+  }>({ key: "", fetchedAt: 0, layers: [] });
+  const inFlightLayersRef = useRef<{
+    key: string;
+    promise: Promise<PromptLayerSuggestionItem[]>;
+  } | null>(null);
 
   const lastEmittedRef = useRef(value);
   const lastSyncKeyRef = useRef(externalSyncKey);
@@ -419,12 +430,37 @@ export function PromptEditor({
             let layers: PromptLayerSuggestionItem[] = [];
             if (registry.canImportLayers && registry.loadLayers) {
               const now = Date.now();
-              if (now - cachedLayersRef.current.fetchedAt > 1500) {
+              const curKey = layersCacheKeyRef.current;
+              const cacheFresh =
+                cachedLayersRef.current.fetchedAt > 0 &&
+                cachedLayersRef.current.key === curKey &&
+                now - cachedLayersRef.current.fetchedAt < 15_000;
+              if (!cacheFresh) {
                 try {
-                  const fetched = await registry.loadLayers();
-                  cachedLayersRef.current = { fetchedAt: Date.now(), layers: fetched };
+                  let promise =
+                    inFlightLayersRef.current?.key === curKey
+                      ? inFlightLayersRef.current.promise
+                      : null;
+                  if (!promise) {
+                    promise = registry.loadLayers().finally(() => {
+                      if (inFlightLayersRef.current?.promise === promise) {
+                        inFlightLayersRef.current = null;
+                      }
+                    });
+                    inFlightLayersRef.current = { key: curKey, promise };
+                  }
+                  const fetched = await promise;
+                  cachedLayersRef.current = {
+                    key: curKey,
+                    fetchedAt: Date.now(),
+                    layers: fetched,
+                  };
                 } catch {
-                  cachedLayersRef.current = { fetchedAt: Date.now(), layers: [] };
+                  cachedLayersRef.current = {
+                    key: curKey,
+                    fetchedAt: 0,
+                    layers: [],
+                  };
                 }
               }
               layers = cachedLayersRef.current.layers;
@@ -516,7 +552,6 @@ export function PromptEditor({
           },
           render: () => ({
             onStart: (props) => {
-              cachedLayersRef.current.fetchedAt = 0;
               setPopup({
                 open: true,
                 items: props.items,

@@ -23,6 +23,7 @@ var (
 	procGetWindowRect       = user32.NewProc("GetWindowRect")
 	procSetWindowPos        = user32.NewProc("SetWindowPos")
 	procIsIconic            = user32.NewProc("IsIconic")
+	procIsWindow            = user32.NewProc("IsWindow")
 	procGetWindow           = user32.NewProc("GetWindow")
 	procShowWindowAsync     = user32.NewProc("ShowWindowAsync")
 	procSetForegroundWindow = user32.NewProc("SetForegroundWindow")
@@ -30,6 +31,8 @@ var (
 	procAttachThreadInput   = user32.NewProc("AttachThreadInput")
 	procGetWindowLongPtr    = user32.NewProc("GetWindowLongPtrW")
 	procSetWindowLongPtr    = user32.NewProc("SetWindowLongPtrW")
+	procSetTimer            = user32.NewProc("SetTimer")
+	procKillTimer           = user32.NewProc("KillTimer")
 	procMonitorFromWindow   = user32.NewProc("MonitorFromWindow")
 	procGetMonitorInfo      = user32.NewProc("GetMonitorInfoW")
 	procEnumDisplayMonitors = user32.NewProc("EnumDisplayMonitors")
@@ -47,6 +50,7 @@ const (
 	eventLocation      = 0x800B
 
 	wmQuit            = 0x0012
+	wmTimer           = 0x0113
 	wmTarget          = 0x8000 // WM_APP
 	wmPresent         = 0x8001
 	wmFocusPS         = 0x8002
@@ -58,6 +62,7 @@ const (
 	dwmwaExtendedFrameBounds = 9
 
 	gwlExStyle     = ^uintptr(19) // -20
+	wsExTopmost    = 0x00000008
 	wsExNoActivate = 0x08000000
 
 	swpNoSize      = 0x0001
@@ -72,6 +77,11 @@ const (
 	swShow         = 5
 	swShowNA       = 8
 	swRestore      = 9
+
+	// Lightweight Z-order / visibility self-healing interval (heals Windows 10/11
+	// dropped EVENT_SYSTEM_FOREGROUND after Alt+Tab cancel, taskbar/Start overlay,
+	// or minimize-restore races; zero SetWindowPos calls when already consistent).
+	reconcileIntervalMs = 200
 
 	monitorDefaultToNearest = 2
 	monitorInfoPrimaryFlag  = 1
@@ -217,6 +227,9 @@ func (f *Follower) run(ready chan struct{}) {
 			defer procUnhookWinEvent.Call(h)
 		}
 	}
+	if timerID, _, _ := procSetTimer.Call(0, 0, reconcileIntervalMs, 0); timerID != 0 {
+		defer procKillTimer.Call(0, timerID)
+	}
 	close(ready)
 	for {
 		r, _, _ := procGetMessage.Call(uintptr(unsafe.Pointer(&msg)), 0, 0, 0)
@@ -224,6 +237,8 @@ func (f *Follower) run(ready chan struct{}) {
 			return
 		}
 		switch msg.message {
+		case wmTimer:
+			f.onTimer()
 		case wmTarget:
 			f.retarget()
 		case wmPresent:
@@ -339,11 +354,11 @@ func (f *Follower) presentSelf() {
 	}
 	if f.host != 0 {
 		f.setNoActivate(true)
-		f.setZ(hwndTopmost)
+		f.setZSync(hwndTopmost)
 		return
 	}
 	f.setNoActivate(false)
-	f.setZ(hwndNotTopmost)
+	f.setZSync(hwndNotTopmost)
 	procSetForegroundWindow.Call(uintptr(f.self))
 }
 
@@ -363,6 +378,18 @@ func (f *Follower) setNoActivate(on bool) {
 	}
 }
 
+func attachThreadInput(a, b uint32, attach bool) bool {
+	if a == 0 || b == 0 || a == b {
+		return false
+	}
+	flag := uintptr(0)
+	if attach {
+		flag = 1
+	}
+	r, _, _ := procAttachThreadInput.Call(uintptr(a), uintptr(b), flag)
+	return r != 0
+}
+
 func (f *Follower) applyActivateForTextInput() {
 	defer func() {
 		f.mu.Lock()
@@ -377,6 +404,9 @@ func (f *Follower) applyActivateForTextInput() {
 		return
 	}
 	f.setNoActivate(false)
+	if f.host != 0 && !isTopmost(f.self) {
+		f.setZSync(hwndTopmost)
+	}
 	fg := windows.GetForegroundWindow()
 	if fg == f.self {
 		return
@@ -385,17 +415,37 @@ func (f *Follower) applyActivateForTextInput() {
 	if windows.GetForegroundWindow() == f.self {
 		return
 	}
-	// Cross-process clicks inside WebView2 can leave Windows' foreground lock with Photoshop;
-	// attach the calling thread (f.thread) to the foreground thread briefly so SetForegroundWindow
-	// succeeds reliably on the very first click into a text input.
-	var fgPid uint32
-	fgTid, err := windows.GetWindowThreadProcessId(fg, &fgPid)
+	// Cross-process clicks into a previously WS_EX_NOACTIVATE WebView2 window leave Windows'
+	// foreground lock with Photoshop. Attach the foreground thread to BOTH the UI thread that
+	// actually owns f.self (selfTid) and the follower thread (f.thread) so SetForegroundWindow
+	// succeeds reliably on the first click and typing (e.g. Shift+2 '@') never leaks to Photoshop.
+	var fgPid, selfPid uint32
+	fgTid, err1 := windows.GetWindowThreadProcessId(fg, &fgPid)
+	selfTid, err2 := windows.GetWindowThreadProcessId(f.self, &selfPid)
 	curTid := f.thread
-	if err == nil && fgTid != 0 && curTid != 0 && fgTid != curTid {
-		procAttachThreadInput.Call(uintptr(fgTid), uintptr(curTid), 1)
-		procSetForegroundWindow.Call(uintptr(f.self))
+	if err1 == nil && err2 == nil {
+		attFgSelf := attachThreadInput(fgTid, selfTid, true)
+		attFgCur := curTid != selfTid && attachThreadInput(fgTid, curTid, true)
+		attCurSelf := curTid != selfTid && attachThreadInput(curTid, selfTid, true)
 		procBringWindowToTop.Call(uintptr(f.self))
-		procAttachThreadInput.Call(uintptr(fgTid), uintptr(curTid), 0)
+		procSetForegroundWindow.Call(uintptr(f.self))
+		if windows.GetForegroundWindow() != f.self {
+			// Activate explicitly without SWP_NOACTIVATE as a secondary nudge while attached.
+			zTarget := hwndNotTopmost
+			if f.host != 0 {
+				zTarget = hwndTopmost
+			}
+			procSetWindowPos.Call(uintptr(f.self), zTarget, 0, 0, 0, 0, swpNoMove|swpNoSize)
+		}
+		if attCurSelf {
+			attachThreadInput(curTid, selfTid, false)
+		}
+		if attFgCur {
+			attachThreadInput(fgTid, curTid, false)
+		}
+		if attFgSelf {
+			attachThreadInput(fgTid, selfTid, false)
+		}
 	}
 }
 
@@ -457,12 +507,19 @@ func (f *Follower) onEvent(event uint32, hwnd windows.HWND) {
 	}
 	switch event {
 	case eventForeground:
-		if f.host != 0 && processOf(hwnd) != windows.GetCurrentProcessId() {
+		// Read live foreground instead of trusting a potentially stale queued event HWND so
+		// rapid focus transitions (e.g. ActivateForTextInput right after PS click) never
+		// re-enable WS_EX_NOACTIVATE or demote the wrong window.
+		actualFg := windows.GetForegroundWindow()
+		if actualFg == 0 {
+			actualFg = hwnd
+		}
+		if f.host != 0 && processOf(actualFg) != windows.GetCurrentProcessId() {
 			// Whenever Photoshop or another app takes foreground, restore non-activating mode
 			// so subsequent button/dropdown clicks in the companion never steal PS's marching ants.
 			f.setNoActivate(true)
 		}
-		f.refresh(hwnd)
+		f.refresh(actualFg)
 	case eventMinimizeStart, eventMinimizeEnd:
 		if hwnd == f.host {
 			f.refresh(windows.GetForegroundWindow())
@@ -556,44 +613,168 @@ func (f *Follower) align() {
 	procSetWindowPos.Call(uintptr(f.self), 0, uintptr(x), uintptr(y), 0, 0, swpNoSize|swpNoActivate|swpAsync|swpNoZOrder)
 }
 
-// refresh shows the window above Photoshop, but never above other apps.
+func (f *Follower) onTimer() {
+	if f.self == 0 {
+		return
+	}
+	pid := f.pid.Load()
+	if pid == 0 {
+		return
+	}
+	if f.host == 0 || !isWindow(f.host) {
+		if mainWindow(pid) != 0 {
+			f.retarget()
+		}
+		return
+	}
+	fg := windows.GetForegroundWindow()
+	if processOf(fg) != windows.GetCurrentProcessId() {
+		f.setNoActivate(true)
+	}
+	f.refresh(fg)
+}
+
+// findInsertAfterAboveHost finds the lowest visible non-topmost foreign window currently above f.host.
+// It deliberately stops before the WS_EX_TOPMOST band because passing a topmost HWND to
+// SetWindowPos would silently re-promote f.self into the topmost band above other apps.
+func (f *Follower) findInsertAfterAboveHost() windows.HWND {
+	psPid := f.pid.Load()
+	cur := f.host
+	for steps := 0; steps < 256; steps++ {
+		prev, _, _ := procGetWindow.Call(uintptr(cur), gwHwndPrev)
+		if prev == 0 {
+			return 0
+		}
+		h := windows.HWND(prev)
+		cur = h
+		if h == f.self {
+			continue
+		}
+		if isTopmost(h) {
+			return 0
+		}
+		if !windows.IsWindowVisible(h) {
+			continue
+		}
+		if psPid != 0 && processOf(h) == psPid {
+			continue
+		}
+		return h
+	}
+	return 0
+}
+
+// isAbove reports whether upper sits strictly above lower in Z-order.
+func isAbove(upper, lower windows.HWND) bool {
+	if upper == 0 || lower == 0 || upper == lower {
+		return false
+	}
+	uTop := isTopmost(upper)
+	lTop := isTopmost(lower)
+	if uTop != lTop {
+		return uTop
+	}
+	cur := lower
+	for steps := 0; steps < 128; steps++ {
+		prev, _, _ := procGetWindow.Call(uintptr(cur), gwHwndPrev)
+		if prev == 0 {
+			return false
+		}
+		h := windows.HWND(prev)
+		if h == upper {
+			return true
+		}
+		cur = h
+	}
+	return false
+}
+
+// refresh keeps the companion reliably above Photoshop whenever Photoshop (or the companion)
+// is active, and cleanly tucked immediately above Photoshop (never stuck above other apps)
+// whenever another application is active.
 func (f *Follower) refresh(foreground windows.HWND) {
+	if f.self == 0 {
+		return
+	}
+	if f.host != 0 && !isWindow(f.host) {
+		f.host = mainWindow(f.pid.Load())
+	}
 	if f.host == 0 {
 		f.show(true)
-		f.setZ(hwndNotTopmost)
+		if isTopmost(f.self) {
+			f.setZSync(hwndNotTopmost)
+		}
 		return
 	}
 	if iconic(f.host) {
+		if isTopmost(f.self) {
+			f.setZSync(hwndNotTopmost)
+		}
 		f.show(false)
 		return
 	}
 	f.show(true)
+	if foreground == 0 {
+		foreground = windows.GetForegroundWindow()
+	}
 	if pid := processOf(foreground); pid == f.pid.Load() || pid == windows.GetCurrentProcessId() {
-		f.setZ(hwndTopmost)
+		if !isTopmost(f.self) || !isAbove(f.self, f.host) {
+			f.setZSync(hwndTopmost)
+		}
 		return
 	}
-	// Leaving the topmost band puts a window above every normal one, so slot it back in just above Photoshop.
-	f.setZ(hwndNotTopmost)
-	above, _, _ := procGetWindow.Call(uintptr(f.host), gwHwndPrev)
-	if above != 0 && windows.HWND(above) != f.self {
-		f.setZ(above)
+	// Another application is foreground: synchronously clear WS_EX_TOPMOST first so subsequent
+	// non-topmost placement can never race or get ignored, then slot just below the nearest
+	// non-topmost window above Photoshop (skipping any topmost windows to avoid re-promotion).
+	if isTopmost(f.self) {
+		f.setZSync(hwndNotTopmost)
+	}
+	insertAfter := f.findInsertAfterAboveHost()
+	if insertAfter != 0 {
+		if isAbove(f.self, insertAfter) || !isAbove(f.self, f.host) {
+			f.setZSync(uintptr(insertAfter))
+		}
+	} else if !isAbove(f.self, f.host) {
+		// Photoshop is currently the topmost normal window (e.g. user clicked Taskbar/Start);
+		// keep the companion directly above Photoshop at the top of the non-topmost band.
+		f.setZSync(hwndNotTopmost)
 	}
 }
 
-func (f *Follower) setZ(after uintptr) {
-	procSetWindowPos.Call(uintptr(f.self), after, 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoActivate|swpAsync)
+func (f *Follower) setZSync(after uintptr) {
+	procSetWindowPos.Call(uintptr(f.self), after, 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoActivate)
 }
 
 func (f *Follower) show(visible bool) {
-	if visible == !f.hidden {
-		return // keep a window the user closed or minimized as it is
+	currentlyVisible := windows.IsWindowVisible(f.self)
+	if visible == currentlyVisible && visible == !f.hidden {
+		return
 	}
 	f.hidden = !visible
+	if visible == currentlyVisible {
+		return
+	}
 	cmd := uintptr(swShowNA)
 	if !visible {
 		cmd = swHide
 	}
 	procShowWindowAsync.Call(uintptr(f.self), cmd)
+}
+
+func isTopmost(h windows.HWND) bool {
+	if h == 0 {
+		return false
+	}
+	ex, _, _ := procGetWindowLongPtr.Call(uintptr(h), gwlExStyle)
+	return ex&wsExTopmost != 0
+}
+
+func isWindow(h windows.HWND) bool {
+	if h == 0 {
+		return false
+	}
+	r, _, _ := procIsWindow.Call(uintptr(h))
+	return r != 0
 }
 
 func windowDPI(h windows.HWND) uint32 {

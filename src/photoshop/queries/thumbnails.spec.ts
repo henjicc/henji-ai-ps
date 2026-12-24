@@ -29,7 +29,15 @@ vi.mock("../host", () => ({
   constants: {},
 }));
 
-import { captureActiveCanvasThumbnail } from "./thumbnails";
+vi.mock("../../globals", () => ({
+  photoshop: {},
+}));
+
+import { photoshop } from "../../globals";
+import {
+  captureActiveCanvasThumbnail,
+  listDocumentLayersWithThumbnails,
+} from "./thumbnails";
 
 function readPngDimensions(dataUrl: string): { width: number; height: number } {
   const prefix = "data:image/png;base64,";
@@ -216,5 +224,90 @@ describe("captureActiveCanvasThumbnail", () => {
       selectionBounds: { left: 100, top: 51, right: 420, bottom: 211 },
     });
     expect(mocks.batchPlay).toHaveBeenCalledTimes(1);
+  });
+
+  it("batches artboard thumbnails in a single zero-flash composite read and skips per-layer exports in companion mode", async () => {
+    const psObj = photoshop as Record<string, unknown>;
+    psObj.__henjiPlaceCompound = vi.fn();
+    try {
+      mocks.doc.width = 2400;
+      mocks.doc.height = 1200;
+      mocks.doc.layers = [
+        {
+          id: 10,
+          name: "Artboard 1",
+          kind: "group",
+          visible: true,
+          hasUserMask: false,
+          layers: [
+            { id: 11, name: "Layer A", kind: "pixel", visible: true, hasUserMask: false },
+            { id: 12, name: "Layer B", kind: "pixel", visible: true, hasUserMask: false },
+          ],
+        },
+        {
+          id: 20,
+          name: "Artboard 2",
+          kind: "group",
+          visible: true,
+          hasUserMask: false,
+          layers: [
+            { id: 21, name: "Layer C", kind: "pixel", visible: true, hasUserMask: false },
+          ],
+        },
+      ];
+      mocks.batchPlay.mockResolvedValueOnce([
+        {
+          artboardEnabled: true,
+          name: "Artboard 1",
+          artboard: {
+            artboardRect: { left: 0, top: 0, right: 1000, bottom: 1200 },
+          },
+        },
+        {
+          artboardEnabled: true,
+          name: "Artboard 2",
+          artboard: {
+            artboardRect: { left: 1200, top: 0, right: 2400, bottom: 1200 },
+          },
+        },
+      ]);
+      const dispose = vi.fn(async () => undefined);
+      const rgba = new Uint8Array(224 * 112 * 4).fill(200);
+      mocks.getPixels.mockResolvedValueOnce({
+        imageData: {
+          width: 224,
+          height: 112,
+          components: 4,
+          getData: vi.fn(async () => rgba),
+          dispose,
+        },
+        sourceBounds: { left: 0, top: 0, right: 2400, bottom: 1200 },
+        level: 0,
+      });
+
+      const items = await listDocumentLayersWithThumbnails(56, 16);
+
+      // Single composite read with skipFallbackExport: true, zero per-layer layerID reads!
+      expect(mocks.getPixels).toHaveBeenCalledTimes(1);
+      expect(mocks.getPixels).toHaveBeenCalledWith(
+        expect.objectContaining({
+          documentID: 42,
+          skipFallbackExport: true,
+        }),
+      );
+      expect(dispose).toHaveBeenCalledOnce();
+
+      const ab1 = items.find((i) => i.id === 10);
+      const ab2 = items.find((i) => i.id === 20);
+      const layerA = items.find((i) => i.id === 11);
+      expect(ab1?.isArtboard).toBe(true);
+      expect(ab1?.thumbnailSrc?.startsWith("data:image/png;base64,")).toBe(true);
+      expect(ab2?.isArtboard).toBe(true);
+      expect(ab2?.thumbnailSrc?.startsWith("data:image/png;base64,")).toBe(true);
+      expect(layerA?.thumbnailSrc).toBeUndefined();
+      expect(layerA?.artboardId).toBe(10);
+    } finally {
+      delete psObj.__henjiPlaceCompound;
+    }
   });
 });
