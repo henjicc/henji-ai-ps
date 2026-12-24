@@ -165,18 +165,21 @@ type App struct {
 	inspectComfy      func(rootDir, explicitEndpoint, preferredLauncher string) comfydetect.ComfyInstance
 	launchComfyFn     func(comfydetect.LauncherCandidate) error
 	downloadModel     func(ctx context.Context, req downloader.Request) error
-	checkPluginUpdate func(ctx context.Context, currentVersion string) (*updater.CheckResult, error)
-	checkNodeUpdate   func(ctx context.Context, installedVersion string) (*updater.CheckResult, error)
-	executeReset      func(opts datareset.Options) (datareset.Result, error)
+	checkPluginUpdate     func(ctx context.Context, currentVersion string) (*updater.CheckResult, error)
+	checkNodeUpdate       func(ctx context.Context, installedVersion string) (*updater.CheckResult, error)
+	executeReset          func(opts datareset.Options) (datareset.Result, error)
+	materializeComfySkill func() (string, error)
+	writeClipboard        func(c *mui.Context, text string, done func(error))
 
 	skipAutoScan        bool
 	silentUpdateOnce    sync.Once
 	postUpdateToastOnce sync.Once
-	dlMgr         *downloader.Manager
-	dlUI          *mui.Context
-	dlSyncPending atomic.Bool
-	comfyProbeSeq atomic.Uint64
-	mu            sync.Mutex
+	dlMgr               *downloader.Manager
+	dlUI                *mui.Context
+	dlSyncPending       atomic.Bool
+	comfyProbeSeq       atomic.Uint64
+	comfySkillCopying   atomic.Bool
+	mu                  sync.Mutex
 }
 
 var mirrorLabels = []string{
