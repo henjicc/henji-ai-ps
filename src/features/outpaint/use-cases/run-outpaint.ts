@@ -111,6 +111,7 @@ import {
 } from "../../../photoshop/commands/outpaint-crop";
 import { applyPhotometricAdjustment } from "../../../photoshop/commands/photometric";
 import { runInModal } from "../../../photoshop/modal";
+import { queryArtboardContext } from "../../../photoshop/queries/artboards";
 import { computeComfyModelSize } from "../../../photoshop/queries/comfy-capture";
 import { captureFullCanvasReference } from "../../../photoshop/queries/full-canvas-reference";
 import {
@@ -251,6 +252,8 @@ interface ComfyPreparedRuntime {
 interface PreparedStripJob {
   job: OutpaintStripJob;
   docRegion: SelectionBounds;
+  /** Placement rectangle in artboard/canvas-local coordinates (`localPlacementRect ⊇ job.region`). */
+  localPlacementRect: OutpaintRect;
   /** Placement rectangle in document coordinates (`docPlacementRegion ⊇ docRegion`). */
   docPlacementRegion: SelectionBounds;
   registrationReference: RegistrationFrame;
@@ -1081,6 +1084,7 @@ async function placeOutpaintStripResult(options: {
   docPlacementRegion: SelectionBounds;
   registrationReference: RegistrationFrame;
   layerName: string;
+  targetArtboardId?: number | null;
   autoAlignmentEnabled: boolean;
   colorCorrectionEnabled: boolean;
   isCancelled: () => boolean;
@@ -1093,6 +1097,7 @@ async function placeOutpaintStripResult(options: {
     docPlacementRegion,
     registrationReference,
     layerName,
+    targetArtboardId,
     autoAlignmentEnabled,
     colorCorrectionEnabled,
     isCancelled,
@@ -1351,6 +1356,7 @@ async function placeOutpaintStripResult(options: {
       });
     },
     {
+      targetArtboardId,
       isCancelled,
       onModalEntered: (ctx: PlacedLayerModalContext) => {
         modalExecutionContext = ctx.executionContext;
@@ -1702,25 +1708,43 @@ export async function runOutpaintGeneration(
       };
     }
 
-    const docOriginX = expandedBounds.left;
-    const docOriginY = expandedBounds.top;
+    const targetArtboardId = canvasCtx.isArtboard
+      ? canvasCtx.activeArtboardId
+      : null;
     const toDocRect = (r: OutpaintRect): SelectionBounds => ({
-      left: docOriginX + r.left,
-      top: docOriginY + r.top,
-      right: docOriginX + r.right,
-      bottom: docOriginY + r.bottom,
+      left: expandedBounds.left + r.left,
+      top: expandedBounds.top + r.top,
+      right: expandedBounds.left + r.right,
+      bottom: expandedBounds.top + r.bottom,
       width: r.width,
       height: r.height,
     });
-    const fullDocSize = canvasCtx.isArtboard
-      ? {
-          width: Math.max(canvasCtx.width, expandedBounds.right),
-          height: Math.max(canvasCtx.height, expandedBounds.bottom),
+    const refreshLiveArtboardBounds = async (): Promise<void> => {
+      if (targetArtboardId == null) return;
+      try {
+        const liveCtx = await queryArtboardContext(canvasCtx.documentId);
+        const liveAb = liveCtx.artboards.find((ab) => ab.id === targetArtboardId);
+        if (
+          liveAb?.bounds &&
+          Math.abs(liveAb.bounds.width - expandedBounds.width) <= 2 &&
+          Math.abs(liveAb.bounds.height - expandedBounds.height) <= 2
+        ) {
+          expandedBounds = { ...liveAb.bounds };
         }
-      : {
-          width: expandedBounds.width,
-          height: expandedBounds.height,
-        };
+      } catch {
+        // Keep last known bounds if live metadata query is unavailable.
+      }
+    };
+    const resolveFullDocSize = () =>
+      canvasCtx.isArtboard
+        ? {
+            width: Math.max(canvasCtx.width, expandedBounds.right),
+            height: Math.max(canvasCtx.height, expandedBounds.bottom),
+          }
+        : {
+            width: expandedBounds.width,
+            height: expandedBounds.height,
+          };
 
     reportProgress(10, "capture");
 
@@ -1774,6 +1798,7 @@ export async function runOutpaintGeneration(
 
       checkCancelled();
       reportProgress(stageStartPct + stageSpanPct * 0.1, "capture");
+      await refreshLiveArtboardBounds();
 
       const preparedJobs: PreparedStripJob[] = [];
 
@@ -1864,6 +1889,7 @@ export async function runOutpaintGeneration(
           preparedJobs.push({
             job,
             docRegion,
+            localPlacementRect: job.region,
             docPlacementRegion: docRegion,
             registrationReference: composedForReg.registrationFrame,
             nativePayload: {
@@ -1926,7 +1952,7 @@ export async function runOutpaintGeneration(
             const fullCanvasRef = await runWithCaptureMutex(() =>
               captureFullCanvasReference(
                 docRegion,
-                fullDocSize,
+                resolveFullDocSize(),
                 fullMaxEdge,
                 canvasCtx.documentId,
                 undefined,
@@ -1950,6 +1976,7 @@ export async function runOutpaintGeneration(
           preparedJobs.push({
             job,
             docRegion,
+            localPlacementRect: job.region,
             docPlacementRegion: docRegion,
             registrationReference,
             comfyPayload: {
@@ -2072,7 +2099,7 @@ export async function runOutpaintGeneration(
           const fullCanvasRef = await runWithCaptureMutex(() =>
             captureFullCanvasReference(
               docRegion,
-              fullDocSize,
+              resolveFullDocSize(),
               fullMaxEdge,
               canvasCtx.documentId,
               undefined,
@@ -2105,6 +2132,7 @@ export async function runOutpaintGeneration(
         preparedJobs.push({
           job,
           docRegion,
+          localPlacementRect: superset.sendRect,
           docPlacementRegion: toDocRect(superset.sendRect),
           registrationReference,
           cloudEditPayload: {
@@ -2315,20 +2343,24 @@ export async function runOutpaintGeneration(
       // 2c. Place all strip results of this stage serially into Photoshop.
       for (let i = 0; i < preparedJobs.length; i += 1) {
         checkCancelled();
+        await refreshLiveArtboardBounds();
         const prepared = preparedJobs[i];
         const imageUrl = generatedUrls[i];
+        const liveDocRegion = toDocRect(prepared.job.region);
+        const liveDocPlacementRegion = toDocRect(prepared.localPlacementRect);
         const layerId = await placeOutpaintStripResult({
           documentId: canvasCtx.documentId,
           imageUrl,
           job: prepared.job,
-          docRegion: prepared.docRegion,
-          docPlacementRegion: prepared.docPlacementRegion,
+          docRegion: liveDocRegion,
+          docPlacementRegion: liveDocPlacementRegion,
           registrationReference: prepared.registrationReference,
           layerName: buildStripLayerName(
             targetModel.name,
             prepared.job,
             plan.effectiveMode,
           ),
+          targetArtboardId,
           autoAlignmentEnabled,
           colorCorrectionEnabled,
           isCancelled,

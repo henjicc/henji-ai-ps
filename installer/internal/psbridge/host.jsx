@@ -476,9 +476,14 @@ $.global.henji = (function () {
 
     function buildDescriptor(obj) {
         var ad = new ActionDescriptor();
+        var forceDouble = obj._obj === "classFloatRect";
         for (var k in obj) {
             if (!obj.hasOwnProperty(k)) continue;
             if (k === "_obj" || k === "_isCommand" || k === "_options") continue;
+            if (forceDouble && typeof obj[k] === "number") {
+                ad.putDouble(toID(k), obj[k]);
+                continue;
+            }
             putField(ad, k, obj[k]);
         }
         return ad;
@@ -1512,6 +1517,8 @@ $.global.henji = (function () {
                     run: function () {
                         var saved = selectionBounds(doc) ? saveSelection(doc) : null;
                         try {
+                            // 先选中目标图层，确保临时蒙版图层落在同一画板内而非其他画板。
+                            try { selectLayerById(args.layerId); } catch (ePreSel) {}
                             loadSelectionFromAlphaFile(doc, args.maskPath, args.maskSize, args.bounds);
                             selectLayerById(args.layerId);
                             // 若图层已有蒙版先删旧蒙版再新建

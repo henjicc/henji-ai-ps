@@ -938,9 +938,32 @@ export async function expandCanvasForOutpaint(
           fallbackMessage: "Photoshop failed to expand artboard bounds",
         });
 
+        // Expanding an artboard can cause Photoshop to pad the internal canvas lazily
+        // until the first pixel/export read compacts the document origin back around
+        // the union of artboards. Flush compaction now so `actualExpandedBounds` and
+        // cached document dimensions match live capture coordinates.
+        if (typeof imaging?.getPixels === "function") {
+          try {
+            const probe = await imaging.getPixels({
+              documentID: doc.id,
+              sourceBounds: { left: 0, top: 0, right: 1, bottom: 1 },
+              componentSize: 8,
+            });
+            await probe?.imageData?.dispose?.();
+            await action
+              .batchPlay([selectLayerByIdDescriptor(artboardId)], {
+                synchronousExecution: true,
+              })
+              .catch(() => {});
+          } catch {
+            // Best-effort compaction probe; post-edit query still reads latest bounds.
+          }
+        }
+
         // Re-query live artboard bounds because Photoshop shifts document coordinates
         // whenever an artboard expands into negative left/top coordinates.
         let actualExpandedBounds: ArtboardBounds = nextBounds;
+        let verifiedRefreshedBounds: ArtboardBounds | null = null;
         try {
           const postCtx = await queryArtboardContext(doc.id);
           const refreshed =
@@ -948,9 +971,19 @@ export async function expandCanvasForOutpaint(
             postCtx.activeArtboard;
           if (refreshed?.bounds) {
             actualExpandedBounds = { ...refreshed.bounds };
+            verifiedRefreshedBounds = refreshed.bounds;
           }
         } catch {
           // Fall back to computed nextBounds when post-edit metadata query fails.
+        }
+        if (
+          verifiedRefreshedBounds &&
+          (Math.abs(verifiedRefreshedBounds.width - nextBounds.width) > 2 ||
+            Math.abs(verifiedRefreshedBounds.height - nextBounds.height) > 2)
+        ) {
+          throw new Error(
+            `Photoshop failed to resize artboard to ${nextBounds.width}x${nextBounds.height} (actual ${verifiedRefreshedBounds.width}x${verifiedRefreshedBounds.height})`,
+          );
         }
         const actualOriginalRectInExpanded: ArtboardBounds = {
           left: actualExpandedBounds.left + expansion.left,

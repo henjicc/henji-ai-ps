@@ -2288,3 +2288,331 @@ func TestLiveLayerThumbnailsInMemory(t *testing.T) {
 	checkThumbColor(bgByID, flatRed.LayerID, "FlatRed", color.NRGBA{230, 30, 30, 255}, true)
 	checkThumbColor(bgByID, flatGreen.LayerID, "FlatGreen", color.NRGBA{30, 210, 50, 255}, true)
 }
+
+// Verifies multi-artboard outpaint geometry end-to-end on real Photoshop:
+// 4-side artboard expansion (including negative top/left), lazy canvas compaction,
+// artboard-scoped strip placement with superset overhangs, inward mask alignment,
+// transparent background edits without size drift, and sibling artboard preservation.
+func TestLiveMultiArtboardOutpaint(t *testing.T) {
+	if os.Getenv("HENJI_PS_LIVE") == "" {
+		t.Skip("HENJI_PS_LIVE is not set")
+	}
+	dir, _ := SocketDir()
+	client, err := Discover(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 55*time.Second)
+	defer cancel()
+	h, err := NewHost(ctx, client)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	st0, _ := h.State(ctx)
+	prevDocID := 0
+	if st0.Document != nil {
+		prevDocID = st0.Document.ID
+	}
+
+	setupOut, err := h.Eval(ctx, `(function(){
+		var oldU = app.preferences.rulerUnits;
+		app.preferences.rulerUnits = Units.PIXELS;
+		try {
+			var s = function(x){return stringIDToTypeID(x);};
+			var c = function(x){return charIDToTypeID(x);};
+			var d = app.documents.add(UnitValue(400,"px"), UnitValue(300,"px"), 72, "henji-live-ab-outpaint", NewDocumentMode.RGB, DocumentFill.WHITE);
+			var sd = new ActionDescriptor();
+			var sref = new ActionReference(); sref.putProperty(c("Lyr "), c("Bckg"));
+			sd.putReference(c("null"), sref);
+			var to = new ActionDescriptor();
+			to.putUnitDouble(s("opacity"), c("#Prc"), 100);
+			to.putEnumerated(s("mode"), s("blendMode"), s("normal"));
+			sd.putObject(c("T   "), c("Lyr "), to);
+			executeAction(s("set"), sd, DialogModes.NO);
+			var red = new SolidColor(); red.rgb.red = 220; red.rgb.green = 40; red.rgb.blue = 40;
+			d.selection.selectAll(); d.selection.fill(red); d.selection.deselect();
+			var md = new ActionDescriptor();
+			var mref = new ActionReference(); mref.putClass(s("artboardSection"));
+			md.putReference(c("null"), mref);
+			var fref = new ActionReference(); fref.putEnumerated(c("Lyr "), c("Ordn"), c("Trgt"));
+			md.putReference(c("From"), fref);
+			var us = new ActionDescriptor(); us.putString(c("Nm  "), "AB1");
+			md.putObject(c("Usng"), s("artboardSection"), us);
+			var ar = new ActionDescriptor();
+			ar.putDouble(s("top"), 0); ar.putDouble(s("left"), 0); ar.putDouble(s("bottom"), 300); ar.putDouble(s("right"), 400);
+			md.putObject(s("artboardRect"), s("classFloatRect"), ar);
+			executeAction(s("make"), md, DialogModes.NO);
+			var ab1Id = (function(){
+				var r = new ActionReference(); r.putProperty(c("Prpr"), s("layerID")); r.putEnumerated(c("Lyr "), c("Ordn"), c("Trgt"));
+				return executeActionGet(r).getInteger(s("layerID"));
+			})();
+			var md2 = new ActionDescriptor();
+			var mref2 = new ActionReference(); mref2.putClass(s("artboardSection"));
+			md2.putReference(c("null"), mref2);
+			var us2 = new ActionDescriptor(); us2.putString(c("Nm  "), "AB2");
+			md2.putObject(c("Usng"), s("artboardSection"), us2);
+			var ar2 = new ActionDescriptor();
+			ar2.putDouble(s("top"), 0); ar2.putDouble(s("left"), 500); ar2.putDouble(s("bottom"), 400); ar2.putDouble(s("right"), 900);
+			md2.putObject(s("artboardRect"), s("classFloatRect"), ar2);
+			executeAction(s("make"), md2, DialogModes.NO);
+			var ab2Id = (function(){
+				var r = new ActionReference(); r.putProperty(c("Prpr"), s("layerID")); r.putEnumerated(c("Lyr "), c("Ordn"), c("Trgt"));
+				return executeActionGet(r).getInteger(s("layerID"));
+			})();
+			var l2 = d.artLayers.add();
+			var green = new SolidColor(); green.rgb.red = 40; green.rgb.green = 200; green.rgb.blue = 60;
+			d.selection.select([[500,0],[900,0],[900,400],[500,400]]); d.selection.fill(green); d.selection.deselect();
+			return '{"docId":' + d.id + ',"ab1Id":' + ab1Id + ',"ab2Id":' + ab2Id + ',"l2Id":' + l2.id + '}';
+		} finally {
+			app.preferences.rulerUnits = oldU;
+		}
+	})()`)
+	if err != nil {
+		t.Fatalf("setup synthetic multi-artboard doc: %v", err)
+	}
+	defer func() {
+		_, _ = h.Eval(ctx, fmt.Sprintf(`(function(){
+			for (var i=app.documents.length-1; i>=0; i--) {
+				if (app.documents[i].name.indexOf("henji-live-ab-outpaint")===0) app.documents[i].close(SaveOptions.DONOTSAVECHANGES);
+			}
+			if (%d > 0) {
+				for (var j=0; j<app.documents.length; j++) if (app.documents[j].id===%d) app.activeDocument = app.documents[j];
+			}
+		})()`, prevDocID, prevDocID))
+	}()
+	var ids struct {
+		DocID int `json:"docId"`
+		Ab1ID int `json:"ab1Id"`
+		Ab2ID int `json:"ab2Id"`
+	}
+	if err := json.Unmarshal([]byte(setupOut), &ids); err != nil {
+		t.Fatalf("parse setup ids: %v", err)
+	}
+
+	// 1. Expand AB1 on all 4 sides (left:100, top:150, right:80, bottom:200 -> 580x650) via host.jsx batchPlay
+	//    WITHOUT changeSizes and with classFloatRect serialized as doubles.
+	var bpExpand map[string]any
+	if err := h.Call(ctx, "batchPlay", map[string]any{
+		"withState": true,
+		"descriptors": []map[string]any{
+			{"_obj": "select", "_target": []map[string]any{{"_ref": "layer", "_id": ids.Ab1ID}}, "makeVisible": false},
+			{
+				"_obj":    "editArtboardEvent",
+				"_target": []map[string]any{{"_ref": "layer", "_enum": "ordinal", "_value": "targetEnum"}},
+				"artboard": map[string]any{
+					"_obj": "artboard",
+					"artboardRect": map[string]any{
+						"_obj":   "classFloatRect",
+						"top":    -150,
+						"left":   -100,
+						"bottom": 500,
+						"right":  480,
+					},
+				},
+			},
+		},
+	}, &bpExpand); err != nil {
+		t.Fatalf("expand AB1 batchPlay: %v", err)
+	}
+
+	// 2. Flush lazy artboard canvas compaction via 1x1 CaptureRegion (matching expandCanvasForOutpaint).
+	if _, err := h.CaptureRegion(ctx, CaptureRegionRequest{
+		DocumentID:   ids.DocID,
+		SourceBounds: &PixelBounds{Left: 0, Top: 0, Right: 1, Bottom: 1},
+		ApplyAlpha:   true,
+	}); err != nil {
+		t.Fatalf("compaction probe CaptureRegion: %v", err)
+	}
+
+	readAbRect := func(layerID int) (int, int, int, int, int) {
+		var res map[string]any
+		if err := h.Call(ctx, "batchPlay", map[string]any{
+			"withState": false,
+			"descriptors": []map[string]any{
+				{"_obj": "get", "_target": []map[string]any{{"_ref": "layer", "_id": layerID}, {"_ref": "document", "_id": ids.DocID}}},
+			},
+		}, &res); err != nil {
+			t.Fatalf("get artboard %d: %v", layerID, err)
+		}
+		ab := res["results"].([]any)[0].(map[string]any)["artboard"].(map[string]any)
+		ar := ab["artboardRect"].(map[string]any)
+		bgType := int(ab["artboardBackgroundType"].(float64))
+		return int(ar["left"].(float64)), int(ar["top"].(float64)), int(ar["right"].(float64)), int(ar["bottom"].(float64)), bgType
+	}
+
+	abL, abT, abR, abB, _ := readAbRect(ids.Ab1ID)
+	if abR-abL != 580 || abB-abT != 650 || abL != 0 || abT != 0 {
+		t.Fatalf("unexpected compacted AB1 rect: [%d,%d,%d,%d] (%dx%d), want [0,0,580,650]", abL, abT, abR, abB, abR-abL, abB-abT)
+	}
+
+	// Verify background-only edit (changeBackground:1, no changeSizes) keeps bounds untouched while updating background type.
+	if err := h.Call(ctx, "batchPlay", map[string]any{
+		"withState": false,
+		"descriptors": []map[string]any{
+			{"_obj": "select", "_target": []map[string]any{{"_ref": "layer", "_id": ids.Ab1ID}}, "makeVisible": false},
+			{
+				"_obj":             "editArtboardEvent",
+				"_target":          []map[string]any{{"_ref": "layer", "_enum": "ordinal", "_value": "targetEnum"}},
+				"changeBackground": 1,
+				"artboard": map[string]any{
+					"_obj":                   "artboard",
+					"artboardBackgroundType": 3,
+					"artboardRect": map[string]any{
+						"_obj":   "classFloatRect",
+						"top":    abT,
+						"left":   abL,
+						"bottom": abB,
+						"right":  abR,
+					},
+				},
+			},
+		},
+	}, new(any)); err != nil {
+		t.Fatalf("background-only editArtboardEvent: %v", err)
+	}
+	abL2, abT2, abR2, abB2, bgAfter := readAbRect(ids.Ab1ID)
+	if abL2 != abL || abT2 != abT || abR2 != abR || abB2 != abB || bgAfter != 3 {
+		t.Fatalf("background edit mutated rect or missed bgType: rect=[%d,%d,%d,%d] bg=%d", abL2, abT2, abR2, abB2, bgAfter)
+	}
+
+	// 3. Simulate user clicking sibling AB2 while AI runs, then select AB1 + place Smart Object with superset overhang + write inward mask.
+	tmpDir := t.TempDir()
+	soPng := filepath.Join(tmpDir, "outpaint_blue.png")
+	soImg := image.NewNRGBA(image.Rect(0, 0, 700, 770))
+	for y := 0; y < 770; y++ {
+		for x := 0; x < 700; x++ {
+			soImg.SetNRGBA(x, y, color.NRGBA{R: 30, G: 90, B: 230, A: 255})
+		}
+	}
+	if err := WritePNG(soPng, soImg); err != nil {
+		t.Fatal(err)
+	}
+
+	// Click AB2 first, then select AB1 and place
+	if err := h.Call(ctx, "batchPlay", map[string]any{
+		"withState": true,
+		"descriptors": []map[string]any{
+			{"_obj": "select", "_target": []map[string]any{{"_ref": "layer", "_id": ids.Ab2ID}}, "makeVisible": false},
+			{"_obj": "select", "_target": []map[string]any{{"_ref": "layer", "_id": ids.Ab1ID}}, "makeVisible": false},
+			{
+				"_obj":                     "placeEvent",
+				"null":                     map[string]any{"_path": filepath.ToSlash(soPng), "_kind": "local"},
+				"freeTransformCenterState": map[string]any{"_enum": "quadCenterState", "_value": "QCSAverage"},
+				"offset": map[string]any{
+					"_obj":       "offset",
+					"horizontal": map[string]any{"_unit": "pixelsUnit", "_value": 0},
+					"vertical":   map[string]any{"_unit": "pixelsUnit", "_value": 0},
+				},
+			},
+		},
+	}, new(any)); err != nil {
+		t.Fatalf("place into AB1 after selecting AB2: %v", err)
+	}
+
+	// Transform to superset overhang [-60, -60, 640, 710] and get placed layer ID
+	placedIDStr, err := h.Eval(ctx, fmt.Sprintf(`(function(){
+		var s=function(x){return stringIDToTypeID(x);}, c=function(x){return charIDToTypeID(x);};
+		var r = new ActionReference(); r.putProperty(s("property"), s("smartObjectMore")); r.putEnumerated(c("Lyr "), c("Ordn"), c("Trgt"));
+		var so = executeActionGet(r).getObjectValue(s("smartObjectMore"));
+		var list = so.getList(s("transform"));
+		var xs=[], ys=[];
+		for (var i=0;i<8;i+=2){ xs.push(list.getDouble(i)); ys.push(list.getDouble(i+1)); }
+		var cL = Math.min.apply(null, xs), cR = Math.max.apply(null, xs), cT = Math.min.apply(null, ys), cB = Math.max.apply(null, ys);
+		var cW = cR-cL, cH = cB-cT;
+		var tL = %d, tT = %d, tR = %d, tB = %d;
+		var td = new ActionDescriptor();
+		var tref = new ActionReference(); tref.putEnumerated(c("Lyr "), c("Ordn"), c("Trgt"));
+		td.putReference(c("null"), tref);
+		td.putEnumerated(c("FTcs"), c("QCSt"), s("QCSIndependent"));
+		var pos = new ActionDescriptor();
+		pos.putUnitDouble(c("Hrzn"), c("#Pxl"), (cL+cR)/2);
+		pos.putUnitDouble(c("Vrtc"), c("#Pxl"), (cT+cB)/2);
+		td.putObject(s("position"), s("paint"), pos);
+		var ofs = new ActionDescriptor();
+		ofs.putUnitDouble(c("Hrzn"), c("#Pxl"), (tL+tR)/2 - (cL+cR)/2);
+		ofs.putUnitDouble(c("Vrtc"), c("#Pxl"), (tT+tB)/2 - (cT+cB)/2);
+		td.putObject(c("Ofst"), c("Ofst"), ofs);
+		td.putUnitDouble(c("Wdth"), c("#Prc"), ((tR-tL)/cW)*100);
+		td.putUnitDouble(c("Hght"), c("#Prc"), ((tB-tT)/cH)*100);
+		executeAction(c("Trnf"), td, DialogModes.NO);
+		var idr = new ActionReference(); idr.putProperty(c("Prpr"), s("layerID")); idr.putEnumerated(c("Lyr "), c("Ordn"), c("Trgt"));
+		return String(executeActionGet(idr).getInteger(s("layerID")));
+	})()`, abL-60, abT-60, abR+60, abB+60))
+	if err != nil {
+		t.Fatalf("superset transform: %v", err)
+	}
+	var placedID int
+	fmt.Sscanf(placedIDStr, "%d", &placedID)
+
+	// Switch focus to AB2 right before putLayerMaskFromFile to verify host.jsx pre-selects target layer's artboard!
+	_ = h.Call(ctx, "batchPlay", map[string]any{
+		"withState":   false,
+		"descriptors": []map[string]any{{"_obj": "select", "_target": []map[string]any{{"_ref": "layer", "_id": ids.Ab2ID}}, "makeVisible": false}},
+	}, new(any))
+
+	maskW, maskH := abR-abL, abB-abT
+	gray := make([]byte, maskW*maskH)
+	for y := 0; y < maskH; y++ {
+		for x := 0; x < maskW; x++ {
+			if x >= 100 && x < 500 && y >= 150 && y < 450 {
+				gray[y*maskW+x] = 0
+			} else {
+				gray[y*maskW+x] = 255
+			}
+		}
+	}
+	maskPng := filepath.Join(tmpDir, "mask.png")
+	if err := WriteGrayscaleMaskPNG(maskPng, gray, maskW, maskH); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Call(ctx, "domOp", map[string]any{
+		"op":          "putLayerMaskFromFile",
+		"documentId":  ids.DocID,
+		"layerId":     placedID,
+		"maskPath":    filepath.ToSlash(maskPng),
+		"maskSize":    []int{maskW, maskH},
+		"bounds":      []int{abL, abT, abR, abB},
+		"commandName": "Write Outpaint Mask",
+	}, new(any)); err != nil {
+		t.Fatalf("putLayerMaskFromFile: %v", err)
+	}
+
+	// Verify final pixels in AB1 and sibling AB2!
+	finalCap, err := h.CaptureRegion(ctx, CaptureRegionRequest{
+		DocumentID:   ids.DocID,
+		SourceBounds: &PixelBounds{Left: abL, Top: abT, Right: abR, Bottom: abB},
+		ApplyAlpha:   true,
+	})
+	if err != nil {
+		t.Fatalf("final AB1 CaptureRegion: %v", err)
+	}
+	checkPx := func(label string, cap *CaptureRegionResult, x, y int, want [3]byte) {
+		t.Helper()
+		off := (y*cap.Width + x) * cap.Components
+		got := [3]byte{cap.Data[off], cap.Data[off+1], cap.Data[off+2]}
+		for i := 0; i < 3; i++ {
+			diff := int(got[i]) - int(want[i])
+			if diff < -5 || diff > 5 {
+				t.Fatalf("%s at (%d,%d): got %v, want %v", label, x, y, got, want)
+			}
+		}
+	}
+	checkPx("AB1 origCenter", finalCap, 300, 300, [3]byte{220, 40, 40})
+	checkPx("AB1 topExpand", finalCap, 300, 50, [3]byte{30, 90, 230})
+	checkPx("AB1 botExpand", finalCap, 300, 580, [3]byte{30, 90, 230})
+	checkPx("AB1 leftExpand", finalCap, 40, 300, [3]byte{30, 90, 230})
+	checkPx("AB1 rightExpand", finalCap, 540, 300, [3]byte{30, 90, 230})
+
+	ab2L, ab2T, ab2R, ab2B, _ := readAbRect(ids.Ab2ID)
+	cap2, err := h.CaptureRegion(ctx, CaptureRegionRequest{
+		DocumentID:   ids.DocID,
+		SourceBounds: &PixelBounds{Left: ab2L, Top: ab2T, Right: ab2R, Bottom: ab2B},
+		ApplyAlpha:   true,
+	})
+	if err != nil {
+		t.Fatalf("AB2 CaptureRegion: %v", err)
+	}
+	checkPx("AB2 preserved", cap2, 200, 200, [3]byte{40, 200, 60})
+}

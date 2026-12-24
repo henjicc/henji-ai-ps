@@ -13,6 +13,7 @@ const hoisted = vi.hoisted(() => ({
   transformLayerByRegistration: vi.fn(),
   applyPhotometricAdjustment: vi.fn(),
   captureStablePlacedLayerFrame: vi.fn(),
+  queryArtboardContext: vi.fn(),
   resolveComfyWorkflowPackage: vi.fn(),
   getComfyConnectionConfig: vi.fn(),
 }));
@@ -76,6 +77,10 @@ vi.mock("../../../photoshop/queries/imaging-capture", async () => {
 
 vi.mock("../../../photoshop/queries/full-canvas-reference", () => ({
   captureFullCanvasReference: hoisted.captureFullCanvasReference,
+}));
+
+vi.mock("../../../photoshop/queries/artboards", () => ({
+  queryArtboardContext: hoisted.queryArtboardContext,
 }));
 
 vi.mock("../../../photoshop/queries/registration", () => ({
@@ -1848,6 +1853,160 @@ describe("runOutpaintGeneration", () => {
     // captureMutex wrapped expandCanvasForOutpaint + every strip capture
     expect(mutexSpy.mock.calls.length).toBeGreaterThanOrEqual(
       1 + res.plan.totalCalls,
+    );
+  });
+
+  it("refreshes live artboard coordinates before placement and pins placed outpaint layers to targetArtboardId", async () => {
+    const expansion = { top: 200, right: 0, bottom: 200, left: 0 };
+    hoisted.queryOutpaintCanvasContext.mockResolvedValue({
+      documentId: 101,
+      documentName: "MultiArtboard.psd",
+      width: 2400,
+      height: 1200,
+      resolution: 72,
+      isArtboard: true,
+      activeArtboardId: 50,
+      activeArtboardName: "画板 1",
+      activeArtboardRect: {
+        left: 0,
+        top: 0,
+        right: 800,
+        bottom: 600,
+        width: 800,
+        height: 600,
+      },
+      workingWidth: 800,
+      workingHeight: 600,
+      historyCount: 1,
+    });
+    // Simulate uncompacted post-edit coordinates returned right after editArtboardEvent
+    hoisted.expandCanvasForOutpaint.mockResolvedValue({
+      documentId: 101,
+      isArtboard: true,
+      artboardId: 50,
+      previousBounds: {
+        left: 0,
+        top: 0,
+        right: 800,
+        bottom: 600,
+        width: 800,
+        height: 600,
+      },
+      expandedBounds: {
+        left: 400,
+        top: 300,
+        right: 1200,
+        bottom: 1300,
+        width: 800,
+        height: 1000,
+      },
+      originalRectInExpanded: {
+        left: 400,
+        top: 500,
+        right: 1200,
+        bottom: 1100,
+        width: 800,
+        height: 600,
+      },
+      expansion,
+      expanded: true,
+    });
+    // First refresh (before capture) returns compacted origin (0, 0); second refresh (before placement) confirms (0, 0)
+    hoisted.queryArtboardContext.mockResolvedValue({
+      isArtboardDocument: true,
+      artboards: [
+        {
+          id: 50,
+          name: "画板 1",
+          index: 0,
+          isActive: true,
+          bounds: {
+            left: 0,
+            top: 0,
+            right: 800,
+            bottom: 1000,
+            width: 800,
+            height: 1000,
+          },
+        },
+      ],
+      activeArtboard: {
+        id: 50,
+        name: "画板 1",
+        index: 0,
+        isActive: true,
+        bounds: {
+          left: 0,
+          top: 0,
+          right: 800,
+          bottom: 1000,
+          width: 800,
+          height: 1000,
+        },
+      },
+    });
+    hoisted.readCompositePixelsResilient.mockImplementation(
+      async (
+        _docId: number,
+        bounds: { left: number; top: number; right: number; bottom: number; width: number; height: number },
+        targetSize?: { width: number; height: number } | null,
+      ) => ({
+        width: targetSize?.width ?? bounds.width,
+        height: targetSize?.height ?? bounds.height,
+        components: 3,
+        data: new Uint8Array((targetSize?.width ?? bounds.width) * (targetSize?.height ?? bounds.height) * 3).fill(128),
+        sourceBounds: { ...bounds },
+        level: 0,
+        strategy: "direct",
+      }),
+    );
+
+    const tinyPng = uint8ArrayToDataUrl(
+      encodeCompressedPng(new Uint8Array(16 * 16 * 3).fill(90), 16, 16, 3, 1),
+      "image/png",
+    );
+    const sdkBridge = createMockSdkBridge(async () => [tinyPng]);
+
+    let capturedTargetArtboardId: number | null | undefined;
+    let capturedPlacementBounds: { left: number; top: number; width: number; height: number } | null = null;
+    hoisted.placeImageToSelection.mockImplementation(
+      async (
+        _url: string,
+        bounds: { left: number; top: number; width: number; height: number },
+        _name: string,
+        _feather: number,
+        _docId: number,
+        _maskMode: string,
+        _reveal: unknown,
+        _defer: boolean,
+        finalize?: (id: number) => Promise<void>,
+        revealOptions?: { targetArtboardId?: number | null },
+      ) => {
+        capturedPlacementBounds = bounds;
+        capturedTargetArtboardId = revealOptions?.targetArtboardId;
+        await finalize?.(777);
+        return 777;
+      },
+    );
+
+    const res = await runOutpaintGeneration({
+      modelId: "kie-nano-banana-3",
+      mode: "whole",
+      expansion,
+      sdkGenerationBridge: sdkBridge,
+    });
+
+    expect(res.status).toBe("completed");
+    expect(capturedTargetArtboardId).toBe(50);
+    // Live compacted origin (0, 0) replaced stale uncompacted origin (400, 300)
+    expect(capturedPlacementBounds).not.toBeNull();
+    expect(capturedPlacementBounds!.left).toBeLessThanOrEqual(0);
+    expect(capturedPlacementBounds!.top).toBeLessThanOrEqual(0);
+    expect(hoisted.writeOutpaintInwardMaskInModal).toHaveBeenCalledWith(
+      expect.objectContaining({
+        layerId: 777,
+        bounds: expect.objectContaining({ left: 0, top: 0, width: 800, height: 1000 }),
+      }),
     );
   });
 });

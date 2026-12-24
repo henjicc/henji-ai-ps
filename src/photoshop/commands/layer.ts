@@ -10,6 +10,7 @@ import {
 } from "./place-file-layer";
 import { queryArtboardContext } from "../queries/artboards";
 import { selectLayerByIdDescriptor } from "../batch-play/artboard";
+import { nestLayerInArtboardOrTop } from "./artboard";
 import { readImageBytes } from "../../infrastructure/network/read-image";
 import { isAllowedLayerImageUrl } from "../../infrastructure/filesystem/layer-stack-files";
 import { getComfyAllowedHttpOrigins } from "../../infrastructure/comfyui";
@@ -51,6 +52,7 @@ type LayerNodeLike = {
     height?: number;
   };
   layers?: readonly LayerNodeLike[];
+  move?: (relative: unknown, placement: unknown) => Promise<void> | void;
   delete?: () => Promise<void> | void;
 };
 interface HistoryControl {
@@ -91,6 +93,8 @@ export interface EraseRevealOptions {
   onModalEntered?: (context: PlacedLayerModalContext) => void;
   /** Override automatic fit mode (e.g. `"contain"` for explicit cross-ratio outputs on current canvas). */
   fitMode?: SmartObjectFitMode;
+  /** Explicit owning artboard ID so placement stays inside that artboard even with superset overhangs. */
+  targetArtboardId?: number | null;
   isCancelled?: () => boolean;
 }
 
@@ -592,6 +596,7 @@ interface PlacementTransactionOptions {
     | void;
   onModalEntered?: (context: PlacedLayerModalContext) => void;
   fitMode?: SmartObjectFitMode;
+  targetArtboardId?: number | null;
   isCancelled?: () => boolean;
   replaceLayerId?: number;
 }
@@ -616,6 +621,7 @@ async function executeImagePlacement(
     prepareBeforeModal,
     onModalEntered,
     fitMode,
+    targetArtboardId: explicitTargetArtboardId,
     isCancelled,
     replaceLayerId,
   } = options;
@@ -758,8 +764,11 @@ async function executeImagePlacement(
           width: doc.width,
           height: doc.height,
         };
-        let targetArtboardId: number | undefined;
-        if (!replaceLayerId && selectionBounds) {
+        let targetArtboardId: number | undefined =
+          !replaceLayerId && explicitTargetArtboardId != null
+            ? explicitTargetArtboardId
+            : undefined;
+        if (!replaceLayerId && targetArtboardId == null && selectionBounds) {
           const abCtx = await queryArtboardContext(doc.id).catch(() => null);
           if (abCtx?.isArtboardDocument && abCtx.artboards.length > 0) {
             const sRight = selectionBounds.left + selectionBounds.width;
@@ -984,6 +993,14 @@ async function executeImagePlacement(
                 selectErr,
               );
             }
+          } else if (explicitTargetArtboardId != null) {
+            // Explicitly select the requested owning artboard before `placeEvent` so layers
+            // with outpaint superset overhang never land outside or in a sibling artboard.
+            await action
+              .batchPlay([selectLayerByIdDescriptor(explicitTargetArtboardId)], {
+                synchronousExecution: true,
+              })
+              .catch(() => {});
           } else if (selectionBounds) {
             // On Artboard documents, select the owning artboard (matched by `selectionBounds`)
             // before `placeEvent` when not replacing an existing layer so background completions
@@ -1157,8 +1174,32 @@ async function executeImagePlacement(
 
           const layersBeforeDelete =
             currentDoc.layers as unknown as readonly LayerNodeLike[];
-          if (!findLayerById(layersBeforeDelete, createdLayerId)) {
+          const placedLayerBeforeCommit = findLayerById(
+            layersBeforeDelete,
+            createdLayerId,
+          );
+          if (!placedLayerBeforeCommit) {
             throw new Error("Newly placed layer disappeared before commit");
+          }
+
+          // Guard against Photoshop auto-ejecting a transformed layer (e.g. outpaint strip
+          // with superset margins extending beyond the artboard edge) onto the pasteboard.
+          if (explicitTargetArtboardId != null && !oldLayerToReplace) {
+            const ownerArtboard = findLayerById(
+              layersBeforeDelete,
+              explicitTargetArtboardId,
+            );
+            const alreadyInsideOwner = Boolean(
+              ownerArtboard &&
+                findLayerById(ownerArtboard.layers, createdLayerId),
+            );
+            if (ownerArtboard && !alreadyInsideOwner) {
+              await nestLayerInArtboardOrTop(
+                currentDoc,
+                placedLayerBeforeCommit,
+                { preferredArtboardId: explicitTargetArtboardId },
+              );
+            }
           }
 
           if (oldLayerToReplace && replaceLayerId != null) {
@@ -1290,6 +1331,7 @@ export async function placeImageToSelection(
     prepareBeforeModal: revealOptions?.prepareBeforeModal,
     onModalEntered: revealOptions?.onModalEntered,
     fitMode: revealOptions?.fitMode,
+    targetArtboardId: revealOptions?.targetArtboardId,
     isCancelled: revealOptions?.isCancelled,
     deferRegionPlacement,
     finalizeBeforeCommit,
@@ -1326,6 +1368,7 @@ export async function replaceLayerContent(
     prepareBeforeModal: revealOptions?.prepareBeforeModal,
     onModalEntered: revealOptions?.onModalEntered,
     fitMode: revealOptions?.fitMode,
+    targetArtboardId: revealOptions?.targetArtboardId,
     isCancelled: revealOptions?.isCancelled,
     deferRegionPlacement,
     finalizeBeforeCommit,

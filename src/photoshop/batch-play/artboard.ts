@@ -124,15 +124,18 @@ export function makeNewArtboardDescriptor(
 
 /**
  * Update an existing Artboard's bounds and/or background type (must be selected first).
- * Photoshop's `editArtboardEvent` requires `changeBackground: 1` for background changes
- * and `changeSizes: 5` for full-rect geometry changes.
+ *
+ * Photoshop's `editArtboardEvent` updates all four edges (`top`/`left`/`bottom`/`right`,
+ * including negative top/left outward expansion) when `changeSizes` is omitted.
+ * Passing `changeSizes: 5` causes Photoshop to ignore width/height resizing and only
+ * shift the artboard origin, breaking multi-artboard outpaint and artboard reuse.
+ * `changeBackground: 1` is still required when changing `artboardBackgroundType`.
  */
 export function editArtboardBoundsDescriptor(
   bounds: ArtboardBounds,
   background?: ArtboardBackgroundKind,
-  options?: { resize?: boolean },
+  _options?: { resize?: boolean },
 ) {
-  const resize = options?.resize ?? true;
   const artboard: Record<string, unknown> = {
     _obj: "artboard",
     artboardRect: {
@@ -149,9 +152,6 @@ export function editArtboardBoundsDescriptor(
     artboard,
     _options: { dialogOptions: "dontDisplay" },
   };
-  if (resize) {
-    desc.changeSizes = 5;
-  }
   if (background) {
     artboard.artboardBackgroundType = backgroundTypeCode(background);
     desc.changeBackground = 1;

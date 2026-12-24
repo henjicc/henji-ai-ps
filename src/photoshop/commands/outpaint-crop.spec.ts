@@ -453,7 +453,6 @@ describe("outpaint Photoshop crop, expand, and inward mask commands", () => {
               right: 1120,
             },
           },
-          changeSizes: 5,
           _options: { dialogOptions: "dontDisplay" },
         },
       ],
@@ -601,6 +600,44 @@ describe("outpaint Photoshop crop, expand, and inward mask commands", () => {
       width: 800,
       height: 600,
     });
+  });
+
+  it("fails closed and rolls back history when Photoshop leaves artboard dimensions unexpanded", async () => {
+    mocks.docA.layers = [
+      { id: 50, name: "Artboard 1", layers: [{ id: 51 }] },
+    ];
+    mocks.docA.activeLayers = [{ id: 51 }];
+    mocks.batchPlay
+      .mockResolvedValueOnce([{}]) // select artboard 50
+      .mockResolvedValueOnce([{}]) // editArtboardEvent
+      .mockResolvedValueOnce([
+        {
+          artboardEnabled: true,
+          name: "Artboard 1",
+          artboard: {
+            // Unchanged 800x600 instead of requested 1000x700
+            artboardRect: { left: 0, top: 0, right: 800, bottom: 600 },
+          },
+        },
+      ]);
+
+    await expect(
+      expandCanvasForOutpaint({
+        documentId: 101,
+        expansion: { top: 50, right: 100, bottom: 50, left: 100 },
+        isArtboard: true,
+        activeArtboardId: 50,
+        activeArtboardRect: {
+          left: 0,
+          top: 0,
+          right: 800,
+          bottom: 600,
+          width: 800,
+          height: 600,
+        },
+      }),
+    ).rejects.toThrow(/failed to resize artboard/i);
+    expect(mocks.hostControl.resumeHistory).toHaveBeenCalledWith(99, false);
   });
 
   it("accumulates baseline and originalRect accurately across two consecutive crop commits in one session (Bug #3B)", async () => {

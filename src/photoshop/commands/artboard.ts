@@ -43,8 +43,8 @@ interface LayerNodeLike {
   blendMode?: unknown;
   visible?: boolean;
   layers?: ArrayLike<LayerNodeLike> | null;
-  move?: (relative: unknown, placement: unknown) => Promise<void>;
-  delete?: () => Promise<void>;
+  move?: (relative: unknown, placement: unknown) => Promise<void> | void;
+  delete?: () => Promise<void> | void;
 }
 
 interface HistoryControl {
