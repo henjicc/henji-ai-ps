@@ -509,12 +509,7 @@ export function AiGenApp() {
               variant="quiet"
               title={t("title_settings")}
               onClick={() =>
-                openSettingsAt(
-                  snapshot.updateState?.hasActiveUpdate
-                    ? "general"
-                    : "providers",
-                  "all",
-                )
+                openSettingsAt("general", "all")
               }
             >
               <Settings size={15} />
