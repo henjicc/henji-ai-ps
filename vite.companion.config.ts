@@ -163,15 +163,21 @@ export default defineConfig({
         });
       },
       closeBundle() {
+        const outDir = path.resolve(process.cwd(), "installer/build/companion-web");
         const srcWebView = path.resolve(process.cwd(), "public/webview-ui");
-        const dstWebView = path.resolve(
-          process.cwd(),
-          "installer/build/companion-web/webview-ui",
-        );
+        const dstWebView = path.resolve(outDir, "webview-ui");
         if (fs.existsSync(srcWebView)) {
           fs.rmSync(dstWebView, { recursive: true, force: true });
           fs.cpSync(srcWebView, dstWebView, { recursive: true });
         }
+        // Keep Go embed_companion_ui payload synchronized so `go build -tags embed_companion_ui`
+        // never embeds stale companion frontend assets.
+        const embedDir = path.resolve(
+          process.cwd(),
+          "installer/cmd/companion/payload/web",
+        );
+        fs.rmSync(embedDir, { recursive: true, force: true });
+        fs.cpSync(outDir, embedDir, { recursive: true });
       },
     },
   ],
