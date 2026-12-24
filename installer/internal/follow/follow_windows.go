@@ -4,6 +4,7 @@ package follow
 
 import (
 	"runtime"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"unsafe"
@@ -12,17 +13,22 @@ import (
 )
 
 var (
-	user32                = windows.NewLazySystemDLL("user32.dll")
-	procSetWinEventHook   = user32.NewProc("SetWinEventHook")
-	procUnhookWinEvent    = user32.NewProc("UnhookWinEvent")
-	procGetMessage        = user32.NewProc("GetMessageW")
-	procPeekMessage       = user32.NewProc("PeekMessageW")
-	procPostThreadMessage = user32.NewProc("PostThreadMessageW")
-	procGetWindowRect     = user32.NewProc("GetWindowRect")
-	procSetWindowPos      = user32.NewProc("SetWindowPos")
-	procIsIconic          = user32.NewProc("IsIconic")
-	procGetWindow         = user32.NewProc("GetWindow")
-	procShowWindowAsync   = user32.NewProc("ShowWindowAsync")
+	user32                  = windows.NewLazySystemDLL("user32.dll")
+	procSetWinEventHook     = user32.NewProc("SetWinEventHook")
+	procUnhookWinEvent      = user32.NewProc("UnhookWinEvent")
+	procGetMessage          = user32.NewProc("GetMessageW")
+	procPeekMessage         = user32.NewProc("PeekMessageW")
+	procPostThreadMessage   = user32.NewProc("PostThreadMessageW")
+	procGetWindowRect       = user32.NewProc("GetWindowRect")
+	procSetWindowPos        = user32.NewProc("SetWindowPos")
+	procIsIconic            = user32.NewProc("IsIconic")
+	procGetWindow           = user32.NewProc("GetWindow")
+	procShowWindowAsync     = user32.NewProc("ShowWindowAsync")
+	procSetForegroundWindow = user32.NewProc("SetForegroundWindow")
+	procMonitorFromWindow   = user32.NewProc("MonitorFromWindow")
+	procGetMonitorInfo      = user32.NewProc("GetMonitorInfoW")
+	procEnumDisplayMonitors = user32.NewProc("EnumDisplayMonitors")
+	procGetDpiForWindow     = user32.NewProc("GetDpiForWindow")
 )
 
 const (
@@ -34,8 +40,11 @@ const (
 	eventShow          = 0x8002
 	eventLocation      = 0x800B
 
-	wmQuit   = 0x0012
-	wmTarget = 0x8000 // WM_APP
+	wmQuit    = 0x0012
+	wmTarget  = 0x8000 // WM_APP
+	wmPresent = 0x8001
+	wmFocusPS = 0x8002
+	wmRestore = 0x8003
 
 	swpNoSize      = 0x0001
 	swpNoMove      = 0x0002
@@ -46,8 +55,20 @@ const (
 	hwndTopmost    = ^uintptr(0)
 	hwndNotTopmost = ^uintptr(1)
 	swHide         = 0
+	swShow         = 5
 	swShowNA       = 8
+	swRestore      = 9
+
+	monitorDefaultToNearest = 2
+	monitorInfoPrimaryFlag  = 1
 )
+
+type monitorInfo struct {
+	cbSize    uint32
+	rcMonitor Rect
+	rcWork    Rect
+	dwFlags   uint32
+}
 
 // Follower owns a thread that listens to window events. The window is never made a child
 // or owned window of Photoshop: that would tie their input queues, so a busy Photoshop
@@ -59,6 +80,10 @@ type Follower struct {
 	att    offset
 	hidden bool
 	pid    atomic.Uint32
+
+	mu            sync.Mutex
+	onStateChange func(WindowState)
+	pendingState  *WindowState
 }
 
 // active is read by the hook callback, which carries no user data; one follower runs at a time.
@@ -78,6 +103,32 @@ func Start(window uintptr) *Follower {
 	go f.run(ready)
 	<-ready
 	return f
+}
+
+// SetOnStateChange registers a callback invoked whenever the user finishes moving or resizing the companion.
+func (f *Follower) SetOnStateChange(fn func(WindowState)) {
+	f.mu.Lock()
+	f.onStateChange = fn
+	f.mu.Unlock()
+}
+
+// Restore applies saved geometry & dock preferences clamped onto currently attached displays.
+func (f *Follower) Restore(st WindowState) {
+	cp := st
+	f.mu.Lock()
+	f.pendingState = &cp
+	f.mu.Unlock()
+	procPostThreadMessage.Call(uintptr(f.thread), wmRestore, 0, 0)
+}
+
+// Present ensures the companion window is visible, restored from minimized, on-screen, and focused.
+func (f *Follower) Present() {
+	procPostThreadMessage.Call(uintptr(f.thread), wmPresent, 0, 0)
+}
+
+// FocusHost returns keyboard focus to Photoshop's main window when attached.
+func (f *Follower) FocusHost() {
+	procPostThreadMessage.Call(uintptr(f.thread), wmFocusPS, 0, 0)
 }
 
 // SetTarget switches to the Photoshop process pid; 0 lets the window float freely.
@@ -119,10 +170,78 @@ func (f *Follower) run(ready chan struct{}) {
 		if int32(r) <= 0 {
 			return
 		}
-		if msg.message == wmTarget {
+		switch msg.message {
+		case wmTarget:
 			f.retarget()
+		case wmPresent:
+			f.presentSelf()
+		case wmFocusPS:
+			if f.host != 0 && !iconic(f.host) {
+				procSetForegroundWindow.Call(uintptr(f.host))
+			}
+		case wmRestore:
+			f.applyRestore()
 		}
 	}
+}
+
+func (f *Follower) applyRestore() {
+	f.mu.Lock()
+	st := f.pendingState
+	f.pendingState = nil
+	f.mu.Unlock()
+	if st == nil {
+		return
+	}
+	win, ok := windowRect(f.self)
+	if !ok {
+		return
+	}
+	w, h := win.Width(), win.Height()
+	if st.HasPos {
+		works, primary := listMonitorWorkAreas()
+		nx, ny := NormalizeRestoredOrigin(st.X, st.Y, w, h, works, primary)
+		procSetWindowPos.Call(uintptr(f.self), 0, uintptr(nx), uintptr(ny), 0, 0, swpNoSize|swpNoActivate|swpAsync|swpNoZOrder)
+	}
+	if st.DockEdge != EdgeNone {
+		o := offset{edge: st.DockEdge, inside: st.DockInside, dy: st.DockOffsetY}
+		switch o.edge {
+		case EdgeRight:
+			if o.inside {
+				o.dx = -w
+			}
+		case EdgeLeft:
+			if !o.inside {
+				o.dx = -w
+			}
+		}
+		f.att = o
+		if f.host != 0 {
+			f.align()
+		}
+	}
+}
+
+func (f *Follower) presentSelf() {
+	f.hidden = false
+	if iconic(f.self) {
+		procShowWindowAsync.Call(uintptr(f.self), swRestore)
+	} else {
+		procShowWindowAsync.Call(uintptr(f.self), swShow)
+	}
+	// Clamp onto a visible monitor in case display topology changed while hidden.
+	if win, ok := windowRect(f.self); ok {
+		works, primary := listMonitorWorkAreas()
+		if visibleFraction(win, works) < 0.25 {
+			nx, ny := NormalizeRestoredOrigin(win.Left, win.Top, win.Width(), win.Height(), works, primary)
+			procSetWindowPos.Call(uintptr(f.self), 0, uintptr(nx), uintptr(ny), 0, 0, swpNoSize|swpNoActivate|swpAsync|swpNoZOrder)
+		}
+	}
+	f.setZ(hwndTopmost)
+	if f.host == 0 {
+		f.setZ(hwndNotTopmost)
+	}
+	procSetForegroundWindow.Call(uintptr(f.self))
 }
 
 func (f *Follower) retarget() {
@@ -130,9 +249,14 @@ func (f *Follower) retarget() {
 	if pid := f.pid.Load(); pid != 0 {
 		f.host = mainWindow(pid)
 	}
-	f.att = offset{}
 	if f.host != 0 {
-		f.reattach()
+		if f.att.edge == EdgeNone {
+			f.reattach()
+		} else {
+			f.align()
+		}
+	} else {
+		f.att = offset{}
 	}
 	f.refresh(windows.GetForegroundWindow())
 }
@@ -153,9 +277,12 @@ func (f *Follower) onEvent(event uint32, hwnd windows.HWND) {
 			f.refresh(windows.GetForegroundWindow())
 		}
 	case eventMoveSizeEnd:
-		if hwnd == f.self && f.host != 0 {
-			f.reattach()
-			f.align()
+		if hwnd == f.self {
+			if f.host != 0 {
+				f.reattach()
+				f.align()
+			}
+			f.emitState()
 		}
 	case eventLocation:
 		if hwnd == f.host {
@@ -169,24 +296,71 @@ func (f *Follower) onEvent(event uint32, hwnd windows.HWND) {
 	}
 }
 
+func (f *Follower) emitState() {
+	f.mu.Lock()
+	cb := f.onStateChange
+	f.mu.Unlock()
+	if cb == nil {
+		return
+	}
+	win, ok := windowRect(f.self)
+	if !ok {
+		return
+	}
+	dpi := windowDPI(f.self)
+	logicalW := int((int64(win.Width())*96 + int64(dpi)/2) / int64(dpi))
+	logicalH := int((int64(win.Height())*96 + int64(dpi)/2) / int64(dpi))
+	st := WindowState{
+		Width:       logicalW,
+		Height:      logicalH,
+		X:           win.Left,
+		Y:           win.Top,
+		HasPos:      true,
+		DockEdge:    f.att.edge,
+		DockInside:  f.att.inside,
+		DockOffsetY: f.att.dy,
+	}
+	go cb(st)
+}
+
 func (f *Follower) reattach() {
 	win, ok1 := windowRect(f.self)
 	host, ok2 := windowRect(f.host)
 	if ok1 && ok2 {
-		f.att = attach(win, host)
+		dpi := windowDPI(f.host)
+		f.att = attachWithThreshold(win, host, snapThreshold(dpi))
 	}
 }
 
 // align moves the window along with Photoshop when it is attached to one of its edges.
 func (f *Follower) align() {
-	if f.att.edge == EdgeNone || iconic(f.host) {
+	if f.att.edge == EdgeNone || f.host == 0 || iconic(f.host) {
 		return
 	}
-	host, ok := windowRect(f.host)
-	if !ok {
+	host, ok1 := windowRect(f.host)
+	win, ok2 := windowRect(f.self)
+	if !ok1 || !ok2 {
 		return
 	}
-	x, y := f.att.position(host)
+	// Recompute inside/outside dx from current physical window width so mixed-DPI moves stay flush.
+	att := f.att
+	winW, winH := win.Width(), win.Height()
+	if att.edge == EdgeRight {
+		if att.inside {
+			att.dx = -winW
+		} else {
+			att.dx = 0
+		}
+	} else if att.edge == EdgeLeft {
+		if att.inside {
+			att.dx = 0
+		} else {
+			att.dx = -winW
+		}
+	}
+	hostMon, hostWork := monitorRectsForWindow(f.host)
+	allWorks, _ := listMonitorWorkAreas()
+	x, y := resolveAlignedPosition(att, winW, winH, host, hostMon, hostWork, allWorks)
 	procSetWindowPos.Call(uintptr(f.self), 0, uintptr(x), uintptr(y), 0, 0, swpNoSize|swpNoActivate|swpAsync|swpNoZOrder)
 }
 
@@ -228,6 +402,55 @@ func (f *Follower) show(visible bool) {
 		cmd = swHide
 	}
 	procShowWindowAsync.Call(uintptr(f.self), cmd)
+}
+
+func windowDPI(h windows.HWND) uint32 {
+	if procGetDpiForWindow.Find() == nil {
+		if r, _, _ := procGetDpiForWindow.Call(uintptr(h)); r >= 72 && r <= 960 {
+			return uint32(r)
+		}
+	}
+	return 96
+}
+
+func monitorRectsForWindow(h windows.HWND) (mon Rect, work Rect) {
+	hm, _, _ := procMonitorFromWindow.Call(uintptr(h), monitorDefaultToNearest)
+	if hm == 0 {
+		return Rect{}, Rect{}
+	}
+	var mi monitorInfo
+	mi.cbSize = uint32(unsafe.Sizeof(mi))
+	if r, _, _ := procGetMonitorInfo.Call(hm, uintptr(unsafe.Pointer(&mi))); r != 0 {
+		return mi.rcMonitor, mi.rcWork
+	}
+	return Rect{}, Rect{}
+}
+
+type monitorCollect struct {
+	works   []Rect
+	primary Rect
+}
+
+var enumMonitorCallback = syscall.NewCallback(func(hm, _, _ uintptr, lparam uintptr) uintptr {
+	col := (*monitorCollect)(unsafe.Pointer(lparam))
+	var mi monitorInfo
+	mi.cbSize = uint32(unsafe.Sizeof(mi))
+	if r, _, _ := procGetMonitorInfo.Call(hm, uintptr(unsafe.Pointer(&mi))); r != 0 {
+		col.works = append(col.works, mi.rcWork)
+		if mi.dwFlags&monitorInfoPrimaryFlag != 0 {
+			col.primary = mi.rcWork
+		}
+	}
+	return 1
+})
+
+func listMonitorWorkAreas() ([]Rect, Rect) {
+	col := &monitorCollect{}
+	procEnumDisplayMonitors.Call(0, 0, enumMonitorCallback, uintptr(unsafe.Pointer(col)))
+	if col.primary.Empty() && len(col.works) > 0 {
+		col.primary = col.works[0]
+	}
+	return col.works, col.primary
 }
 
 func processOf(h windows.HWND) (pid uint32) {

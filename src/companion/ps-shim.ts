@@ -53,6 +53,20 @@ function normalizeDocMode(raw: string): string {
   return "RGBColor";
 }
 
+function selectsInteractiveCanvasTool(descriptors: unknown[]): boolean {
+  return descriptors.some((d) => {
+    if (typeof d !== "object" || d === null) return false;
+    const obj = d as { _obj?: string; _target?: unknown };
+    if (obj._obj !== "select") return false;
+    const targets = Array.isArray(obj._target) ? obj._target : [obj._target];
+    return targets.some((t) => {
+      if (typeof t !== "object" || t === null) return false;
+      const ref = (t as { _ref?: string })._ref;
+      return ref === "paintbrushTool" || ref === "cropTool";
+    });
+  });
+}
+
 function hasMutatingDescriptor(descriptors: unknown[]): boolean {
   return descriptors.some(
     (d) => typeof d === "object" && d !== null && (d as { _obj?: string })._obj !== "get",
@@ -768,6 +782,9 @@ export function createDesktopPhotoshop(
         );
         if (reply?.state) {
           applyFullState(reply.state);
+        }
+        if (selectsInteractiveCanvasTool(descriptors)) {
+          void bridge.call("DesktopHost.FocusPhotoshop").catch(() => {});
         }
         return Array.isArray(reply?.results) ? reply.results : [];
       });

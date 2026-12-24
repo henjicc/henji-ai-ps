@@ -5,7 +5,10 @@ import { getSavedLanguage } from "../infrastructure/storage";
 import { applyPendingPluginResetIfNeeded } from "../infrastructure/storage/plugin-reset";
 import { photoshop } from "../globals";
 import { useAppStore } from "../store/app-store";
-import { clearPersistedTaskHistory } from "../store/task-persistence";
+import {
+  clearPersistedTaskHistory,
+  persistTaskHistoryImmediately,
+} from "../store/task-persistence";
 import {
   initializeTaskHistoryPersistence,
   useTaskStore,
@@ -94,6 +97,14 @@ function createIframeWebViewAdapter(iframe: HTMLIFrameElement): UxpWebViewElemen
       listeners.get(type)?.delete(listener);
     },
   } as unknown as UxpWebViewElement;
+}
+
+export async function flushCompanionPersistence(): Promise<void> {
+  try {
+    await persistTaskHistoryImmediately(useTaskStore.getState().tasks);
+  } catch {
+    // Best-effort flush on window close.
+  }
 }
 
 export async function startCompanionHostRuntime(

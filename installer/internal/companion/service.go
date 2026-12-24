@@ -232,10 +232,14 @@ type HostService struct {
 	grantedPaths  map[string]bool // granted files or folders from native dialogs
 	folderTokens  map[string]string
 
-	psMu      sync.Mutex
-	host      *psbridge.Host
-	status    BridgeStatus
-	lastState any
+	psMu        sync.Mutex
+	host        *psbridge.Host
+	follower    *follow.Follower
+	status      BridgeStatus
+	lastState   any
+	reconnectCh chan struct{}
+	stopCh      chan struct{}
+	stopOnce    sync.Once
 }
 
 // NewHostService creates a HostService with defaults rooted under os.UserConfigDir()/HenjiAI/companion.
@@ -307,6 +311,8 @@ func NewHostService(opts Options) (*HostService, error) {
 		secretKeys:         map[string]bool{},
 		grantedPaths:       map[string]bool{},
 		folderTokens:       map[string]string{},
+		reconnectCh:        make(chan struct{}, 1),
+		stopCh:             make(chan struct{}),
 	}
 	s.loadJSON(filepath.Join(configDir, "prefs.json"), &s.prefs)
 	var keyList []string
@@ -330,6 +336,43 @@ func (s *HostService) AttachWindow(win *mygo.Window) {
 	}
 }
 
+// AttachFollower binds the native window follower so RPCs can focus Photoshop cleanly.
+func (s *HostService) AttachFollower(f *follow.Follower) {
+	s.psMu.Lock()
+	s.follower = f
+	s.psMu.Unlock()
+}
+
+// FocusPhotoshop returns keyboard focus to Photoshop's main window when connected.
+func (s *HostService) FocusPhotoshop() {
+	s.psMu.Lock()
+	f := s.follower
+	s.psMu.Unlock()
+	if f != nil {
+		f.FocusHost()
+	}
+}
+
+// ReconnectBridge wakes the bridge loop immediately after takeover (henjiReplaced) or disconnect.
+func (s *HostService) ReconnectBridge() {
+	select {
+	case s.reconnectCh <- struct{}{}:
+	default:
+	}
+}
+
+// LoadWindowState reads persisted companion window size, position, and dock preference.
+func (s *HostService) LoadWindowState() follow.WindowState {
+	var st follow.WindowState
+	s.loadJSON(filepath.Join(s.configDir, "window-state.json"), &st)
+	return st
+}
+
+// SaveWindowState persists companion window size, position, and dock preference atomically.
+func (s *HostService) SaveWindowState(st follow.WindowState) {
+	_ = writeJSONAtomic(filepath.Join(s.configDir, "window-state.json"), st)
+}
+
 // SetHost injects an active psbridge.Host directly (primarily for testing).
 func (s *HostService) SetHost(host *psbridge.Host) {
 	s.psMu.Lock()
@@ -337,8 +380,13 @@ func (s *HostService) SetHost(host *psbridge.Host) {
 	s.psMu.Unlock()
 }
 
-// Cleanup removes the per-session temporary workspace directory.
+// Cleanup stops background loops and removes the per-session temporary workspace directory.
 func (s *HostService) Cleanup() {
+	s.stopOnce.Do(func() {
+		if s.stopCh != nil {
+			close(s.stopCh)
+		}
+	})
 	if s.tempDir != "" {
 		_ = os.RemoveAll(s.tempDir)
 	}
@@ -947,6 +995,19 @@ func (s *HostService) PsFullState(ctx context.Context) (any, error) {
 	return raw, nil
 }
 
+func intFromAny(v any) int {
+	switch n := v.(type) {
+	case float64:
+		return int(n)
+	case int:
+		return n
+	case int64:
+		return int(n)
+	default:
+		return 0
+	}
+}
+
 func (s *HostService) activeDocumentIDFromLastState() int {
 	s.psMu.Lock()
 	raw := s.lastState
@@ -955,16 +1016,7 @@ func (s *HostService) activeDocumentIDFromLastState() int {
 	if !ok {
 		return 0
 	}
-	switch v := m["activeDocumentId"].(type) {
-	case float64:
-		return int(v)
-	case int:
-		return v
-	case int64:
-		return int(v)
-	default:
-		return 0
-	}
+	return intFromAny(m["activeDocumentId"])
 }
 
 func isSvgOrEmptyPath(p string) bool {
@@ -979,6 +1031,35 @@ func isWebpFile(p string, raw []byte) bool {
 	return len(raw) >= 12 && string(raw[:4]) == "RIFF" && string(raw[8:12]) == "WEBP"
 }
 
+func (s *HostService) docProfileFromLastState(docID int) string {
+	s.psMu.Lock()
+	defer s.psMu.Unlock()
+	m, ok := s.lastState.(map[string]any)
+	if !ok {
+		return ""
+	}
+	docs, ok := m["documents"].([]any)
+	if !ok {
+		return ""
+	}
+	targetID := docID
+	if targetID <= 0 {
+		targetID = intFromAny(m["activeDocumentId"])
+	}
+	for _, rawDoc := range docs {
+		dm, ok := rawDoc.(map[string]any)
+		if !ok {
+			continue
+		}
+		if intFromAny(dm["id"]) == targetID {
+			if p, ok := dm["colorProfileName"].(string); ok {
+				return p
+			}
+		}
+	}
+	return ""
+}
+
 // preprocessBatchPlayDescriptors converts raster files referenced by placeEvent /
 // placedLayerReplaceContents into document-ICC-matched PNGs so every placement path
 // (including auto-alignment, artboards, ComfyUI, upscale, and WebP outputs on PS 2021)
@@ -991,6 +1072,7 @@ func (s *HostService) preprocessBatchPlayDescriptors(ctx context.Context, host *
 		}
 	}
 	docID := s.activeDocumentIDFromLastState()
+	docProfile := s.docProfileFromLastState(docID)
 	out := make([]any, len(descriptors))
 	copy(out, descriptors)
 
@@ -1024,7 +1106,7 @@ func (s *HostService) preprocessBatchPlayDescriptors(ctx context.Context, host *
 			continue
 		}
 		dstPath := filepath.Join(dir, "placed.png")
-		if _, _, err := host.PrepareColorAccuratePNG(ctx, docID, rawImg, dstPath); err != nil {
+		if _, _, err := host.PrepareColorAccuratePNGWithProfile(ctx, docID, docProfile, rawImg, dstPath); err != nil {
 			_ = os.RemoveAll(dir)
 			continue
 		}
@@ -1172,7 +1254,8 @@ func (s *HostService) PsPlaceCompound(ctx context.Context, req PlaceCompoundRequ
 		imgH = max(1, int(req.Bounds[3]-req.Bounds[1]))
 	} else {
 		placePath = filepath.Join(dir, "layer.png")
-		imgW, imgH, err = host.PrepareColorAccuratePNG(ctx, req.DocumentID, rawImg, placePath)
+		docProfile := s.docProfileFromLastState(req.DocumentID)
+		imgW, imgH, err = host.PrepareColorAccuratePNGWithProfile(ctx, req.DocumentID, docProfile, rawImg, placePath)
 		if err != nil {
 			return nil, err
 		}
@@ -1304,17 +1387,75 @@ func (s *HostService) RunBridgeLoop(follower *follow.Follower, onOpen func()) {
 		s.lastState = nil
 		s.psMu.Unlock()
 		if displaced {
-			// Another client took over the bridge socket (e.g. a second window or live test).
-			// Back off rather than immediately kicking the other client in a reconnect loop.
+			// Another client took over the bridge socket (e.g. another companion or live test).
+			// Pause automatic reconnect until the user explicitly requests ReconnectBridge() so
+			// two clients never fight over the single-client bridge socket.
 			s.publishStatus(BridgeStatus{
 				Displaced: true,
-				Error:     "Photoshop 连接已被另一个客户端接管",
+				Error:     "Photoshop 连接已被另一个窗口接管",
 			})
-			time.Sleep(15 * time.Second)
+			select {
+			case <-s.reconnectCh:
+			case <-s.stopCh:
+				return
+			}
 			continue
 		}
 		s.publishStatus(BridgeStatus{})
-		time.Sleep(reconnectWait)
+		select {
+		case <-time.After(reconnectWait):
+		case <-s.reconnectCh:
+		case <-s.stopCh:
+			return
+		}
+	}
+}
+
+func isSelectionOnlyEvent(name string) bool {
+	switch name {
+	case "addTo", "subtractFrom", "intersectWith", "expand", "contract",
+		"feather", "smooth", "border", "grow", "similar", "inverse":
+		return true
+	default:
+		return false
+	}
+}
+
+func mergeCachedLayersIntoState(nextRaw, prevRaw any) {
+	nm, ok1 := nextRaw.(map[string]any)
+	pm, ok2 := prevRaw.(map[string]any)
+	if !ok1 || !ok2 {
+		return
+	}
+	prevDocs, ok := pm["documents"].([]any)
+	if !ok {
+		return
+	}
+	layersByDoc := map[int]any{}
+	for _, rawDoc := range prevDocs {
+		dm, ok := rawDoc.(map[string]any)
+		if !ok {
+			continue
+		}
+		if id := intFromAny(dm["id"]); id > 0 && dm["layers"] != nil {
+			layersByDoc[id] = dm["layers"]
+		}
+	}
+	nextDocs, ok := nm["documents"].([]any)
+	if !ok {
+		return
+	}
+	for _, rawDoc := range nextDocs {
+		dm, ok := rawDoc.(map[string]any)
+		if !ok {
+			continue
+		}
+		id := intFromAny(dm["id"])
+		if cached, exists := layersByDoc[id]; exists {
+			if cur, isSlice := dm["layers"].([]any); !isSlice || len(cur) == 0 {
+				dm["layers"] = cached
+			}
+		}
 	}
 }
 
@@ -1372,7 +1513,12 @@ func (s *HostService) watchHost(host *psbridge.Host, onOpen func()) bool {
 func (s *HostService) refreshAndEmit(host *psbridge.Host, eventName string, descriptor map[string]any) {
 	ctx, cancel := context.WithTimeout(context.Background(), refreshLimit)
 	defer cancel()
-	raw, err := host.RawCall(ctx, "fullState", nil)
+	skipLayers := isSelectionOnlyEvent(eventName)
+	var callArgs any
+	if skipLayers {
+		callArgs = map[string]any{"includeLayers": false}
+	}
+	raw, err := host.RawCall(ctx, "fullState", callArgs)
 	if err != nil {
 		return
 	}
@@ -1386,6 +1532,9 @@ func (s *HostService) refreshAndEmit(host *psbridge.Host, eventName string, desc
 		}
 	}
 	s.psMu.Lock()
+	if skipLayers && s.lastState != nil {
+		mergeCachedLayersIntoState(raw, s.lastState)
+	}
 	s.lastState = raw
 	s.psMu.Unlock()
 	s.publishStatus(BridgeStatus{

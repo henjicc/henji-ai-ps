@@ -15,6 +15,19 @@ import (
 	"github.com/henjicc/henji-ai-ps/installer/internal/psbridge"
 )
 
+func clampInt(v, lo, hi, fallback int) int {
+	if v <= 0 {
+		return fallback
+	}
+	if v < lo {
+		return lo
+	}
+	if v > hi {
+		return hi
+	}
+	return v
+}
+
 func main() {
 	if !claimInstance() {
 		return
@@ -36,6 +49,10 @@ func main() {
 	}
 	defer hostSvc.Cleanup()
 
+	savedWin := hostSvc.LoadWindowState()
+	initW := clampInt(savedWin.Width, 300, 960, 360)
+	initH := clampInt(savedWin.Height, 460, 1440, 680)
+
 	mygo.SetFrontend(resolveFrontendFS())
 	mygo.BindAs("DesktopHost", hostSvc)
 
@@ -44,8 +61,8 @@ func main() {
 			Title:           "痕迹 AI",
 			URL:             "/",
 			Hidden:          true,
-			Width:           360,
-			Height:          680,
+			Width:           initW,
+			Height:          initH,
 			MinWidth:        300,
 			MinHeight:       460,
 			Frameless:       true,
@@ -57,9 +74,24 @@ func main() {
 		})
 		hostSvc.AttachWindow(win)
 		win.OnReadyToShow(func() {
-			win.Show()
 			follower := follow.Start(win.NativeHandle())
-			go hostSvc.RunBridgeLoop(follower, func() { win.Show() })
+			hostSvc.AttachFollower(follower)
+			follower.SetOnStateChange(func(st follow.WindowState) {
+				hostSvc.SaveWindowState(st)
+			})
+			if savedWin.HasPos || savedWin.DockEdge != follow.EdgeNone {
+				follower.Restore(savedWin)
+			}
+			win.Show()
+			present := func() {
+				win.Show()
+				follower.Present()
+			}
+			watchInstanceWake(present)
+			win.OnClosed(func() {
+				follower.Stop()
+			})
+			go hostSvc.RunBridgeLoop(follower, present)
 		})
 	})
 
@@ -68,7 +100,7 @@ func main() {
 	}
 }
 
-// registerPath tells the bridge's menu command what to start.
+// registerPath tells the bridge's menu command what to start using an atomic rename.
 func registerPath() {
 	dir, err := psbridge.SocketDir()
 	if err != nil {
@@ -79,7 +111,24 @@ func registerPath() {
 		return
 	}
 	root := filepath.Dir(dir)
-	if os.MkdirAll(root, 0o755) == nil {
-		_ = os.WriteFile(filepath.Join(root, "companion-path.txt"), []byte(exe), 0o644)
+	if os.MkdirAll(root, 0o755) != nil {
+		return
+	}
+	target := filepath.Join(root, "companion-path.txt")
+	tmp, err := os.CreateTemp(root, ".companion-path-*")
+	if err != nil {
+		_ = os.WriteFile(target, []byte(exe), 0o644)
+		return
+	}
+	tmpPath := tmp.Name()
+	_, werr := tmp.WriteString(exe)
+	cerr := tmp.Close()
+	if werr != nil || cerr != nil {
+		_ = os.Remove(tmpPath)
+		return
+	}
+	if os.Rename(tmpPath, target) != nil {
+		_ = os.WriteFile(target, []byte(exe), 0o644)
+		_ = os.Remove(tmpPath)
 	}
 }

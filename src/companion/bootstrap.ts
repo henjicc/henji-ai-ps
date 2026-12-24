@@ -113,6 +113,8 @@ function updateHeaderStatus(status: DesktopBridgeStatus): void {
   const dot = document.getElementById("ps-dot");
   const label = document.getElementById("ps-status");
   const banner = document.getElementById("ps-banner");
+  const bannerText = document.getElementById("ps-banner-text");
+  const reconnectBtn = document.getElementById("btn-reconnect");
   if (dot) {
     dot.className = status.connected
       ? "dot on"
@@ -133,13 +135,24 @@ function updateHeaderStatus(status: DesktopBridgeStatus): void {
   }
   if (banner) {
     if (status.error) {
-      banner.textContent = status.error;
+      if (bannerText) bannerText.textContent = status.error;
+      else banner.textContent = status.error;
+      if (reconnectBtn) reconnectBtn.hidden = !status.displaced;
       banner.hidden = false;
     } else {
-      banner.textContent = "";
+      if (bannerText) bannerText.textContent = "";
+      else banner.textContent = "";
+      if (reconnectBtn) reconnectBtn.hidden = true;
       banner.hidden = true;
     }
   }
+}
+
+function isEditableElement(el: Element | null): boolean {
+  if (!el) return false;
+  const tag = el.tagName?.toUpperCase();
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
+  return (el as HTMLElement).isContentEditable === true;
 }
 
 async function boot(): Promise<void> {
@@ -148,9 +161,42 @@ async function boot(): Promise<void> {
     throw new Error("MyGo desktop bridge is unavailable");
   }
 
+  let flushBeforeClose: (() => Promise<void>) | null = null;
+  let closing = false;
+
   const closeBtn = document.getElementById("btn-close");
   closeBtn?.addEventListener("click", () => {
-    bridge.window?.close?.();
+    if (closing) return;
+    closing = true;
+    const finish = () => {
+      bridge.window?.close?.();
+    };
+    if (flushBeforeClose) {
+      void Promise.race([
+        flushBeforeClose().catch(() => {}),
+        new Promise<void>((r) => setTimeout(r, 800)),
+      ]).finally(finish);
+    } else {
+      finish();
+    }
+  });
+
+  const reconnectBtn = document.getElementById("btn-reconnect");
+  reconnectBtn?.addEventListener("click", () => {
+    void bridge.call("DesktopHost.ReconnectBridge").catch(() => {});
+  });
+
+  // Escape outside text inputs returns keyboard focus to Photoshop so PS shortcuts work immediately.
+  window.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape" && !isEditableElement(document.activeElement)) {
+      void bridge.call("DesktopHost.FocusPhotoshop").catch(() => {});
+    }
+  });
+
+  window.addEventListener("beforeunload", () => {
+    if (flushBeforeClose) {
+      void flushBeforeClose().catch(() => {});
+    }
   });
 
   const init = await bridge.call<DesktopInitInfo>("DesktopHost.Init");
@@ -200,7 +246,10 @@ async function boot(): Promise<void> {
 
   // Dynamically import the host runtime AFTER __HENJI_DESKTOP_HOST__ is installed
   // so `src/globals.ts` and `src/photoshop/host.ts` bind to our desktop shims!
-  const { startCompanionHostRuntime } = await import("./host-entry");
+  const { startCompanionHostRuntime, flushCompanionPersistence } = await import(
+    "./host-entry"
+  );
+  flushBeforeClose = flushCompanionPersistence;
   await startCompanionHostRuntime(iframe);
   iframe.src = "./webview-ui/ai-gen-panel.html";
 }

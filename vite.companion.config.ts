@@ -72,12 +72,36 @@ function companionHtml(): string {
       color: var(--uxp-host-text-color, #ffffff);
     }
     #ps-banner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
       padding: 6px 10px;
       font-size: 11px;
       background: rgba(245, 158, 11, 0.14);
       color: #fbbf24;
       border-bottom: 1px solid rgba(245, 158, 11, 0.28);
       flex-shrink: 0;
+    }
+    #ps-banner[hidden] {
+      display: none;
+    }
+    #ps-banner-text {
+      flex: 1;
+      min-width: 0;
+    }
+    #btn-reconnect {
+      border: 1px solid rgba(251, 191, 36, 0.55);
+      border-radius: 4px;
+      background: rgba(245, 158, 11, 0.18);
+      color: #fde68a;
+      font-size: 11px;
+      padding: 2px 8px;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+    #btn-reconnect:hover {
+      background: rgba(245, 158, 11, 0.32);
     }
     #wv-ai-gen-panel {
       flex: 1;
@@ -96,7 +120,10 @@ function companionHtml(): string {
     <span id="ps-status">等待 Photoshop</span>
     <button id="btn-close" aria-label="关闭">✕</button>
   </header>
-  <div id="ps-banner" role="alert" hidden></div>
+  <div id="ps-banner" role="alert" hidden>
+    <span id="ps-banner-text"></span>
+    <button id="btn-reconnect" type="button" hidden>重新连接</button>
+  </div>
   <iframe id="wv-ai-gen-panel" title="痕迹 AI"></iframe>
   <script type="module" src="./companion-bootstrap.js"></script>
 </body>

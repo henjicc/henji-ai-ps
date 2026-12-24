@@ -2,4 +2,5 @@
 
 package main
 
-func claimInstance() bool { return true }
+func claimInstance() bool        { return true }
+func watchInstanceWake(func()) {}

@@ -29,3 +29,37 @@ func TestAttachedWindowMovesWithHost(t *testing.T) {
 		}
 	}
 }
+
+func TestMultiMonitorMixedDPIFullscreenAndRestore(t *testing.T) {
+	// 200% DPI should double the snap threshold from 24px to 48px.
+	if got := snapThreshold(192); got != 48 {
+		t.Fatalf("snapThreshold(192) = %d, want 48", got)
+	}
+	if got := snapThreshold(144); got != 36 {
+		t.Fatalf("snapThreshold(144) = %d, want 36", got)
+	}
+
+	primaryMon := Rect{0, 0, 1920, 1080}
+	primaryWork := Rect{0, 0, 1920, 1040}
+	secondWork := Rect{1920, 0, 3840, 1040}
+
+	// Single-monitor fullscreen Photoshop with outside-right docked companion -> clamps inside work area.
+	oOutRight := offset{edge: EdgeRight, inside: false, dx: 0, dy: 80}
+	x, y := resolveAlignedPosition(oOutRight, 360, 680, primaryMon, primaryMon, primaryWork, []Rect{primaryWork})
+	if x != 1920-360 || y != 80 {
+		t.Fatalf("fullscreen single monitor clamp = (%d,%d), want (%d,80)", x, y, 1920-360)
+	}
+
+	// Dual-monitor normal host docked outside right onto second monitor -> stays on second monitor.
+	hostNearRight := Rect{900, 40, 1920, 1000}
+	x2, y2 := resolveAlignedPosition(oOutRight, 360, 680, hostNearRight, primaryMon, primaryWork, []Rect{primaryWork, secondWork})
+	if x2 != 1920 || y2 != 120 {
+		t.Fatalf("dual monitor outside-right dock = (%d,%d), want (1920,120)", x2, y2)
+	}
+
+	// Restoring saved coordinates from an unplugged second monitor falls back onto primary work area.
+	rx, ry := NormalizeRestoredOrigin(2600, 200, 360, 680, []Rect{primaryWork}, primaryWork)
+	if rx < primaryWork.Left || rx+360 > primaryWork.Right || ry < primaryWork.Top || ry+680 > primaryWork.Bottom {
+		t.Fatalf("restored off-screen origin (%d,%d) not clamped into %+v", rx, ry, primaryWork)
+	}
+}

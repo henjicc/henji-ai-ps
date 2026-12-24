@@ -252,9 +252,21 @@ $.global.henji = (function () {
         var activeIdx = -1;
         try {
             count = doc.historyStates.length;
-            var cur = doc.activeHistoryState;
-            for (var i = count - 1; i >= 0; i--) {
-                if (doc.historyStates[i] === cur) { activeIdx = i; break; }
+            // O(1) ActionManager lookup avoids O(N) DOM equality loops on deep history stacks.
+            try {
+                var href = new ActionReference();
+                href.putProperty(c("Prpr"), s("itemIndex"));
+                href.putEnumerated(c("HstS"), c("Ordn"), c("Trgt"));
+                var idx1 = executeActionGet(href).getInteger(s("itemIndex"));
+                if (idx1 >= 1 && idx1 <= count) {
+                    activeIdx = idx1 - 1;
+                }
+            } catch (eAM) {}
+            if (activeIdx < 0) {
+                var cur = doc.activeHistoryState;
+                for (var i = count - 1; i >= 0; i--) {
+                    if (doc.historyStates[i] === cur) { activeIdx = i; break; }
+                }
             }
         } catch (e) {}
         return { count: count, activeIndex: activeIdx };
@@ -756,6 +768,10 @@ $.global.henji = (function () {
                 app.activeDocument = dup;
                 dup.selection.deselect();
                 if (b[0] > 0 || b[1] > 0 || b[2] < w || b[3] < h) dup.crop([b[0], b[1], b[2], b[3]]);
+                var cw = b[2] - b[0], ch = b[3] - b[1];
+                if (args.targetWidth > 0 && args.targetHeight > 0 && (args.targetWidth < cw || args.targetHeight < ch)) {
+                    dup.resizeImage(UnitValue(args.targetWidth, "px"), UnitValue(args.targetHeight, "px"), null, ResampleMethod.BILINEAR);
+                }
                 if (dup.bitsPerChannel === BitsPerChannelType.THIRTYTWO) dup.bitsPerChannel = BitsPerChannelType.SIXTEEN;
                 if (dup.mode !== DocumentMode.RGB) dup.changeMode(ChangeMode.RGB);
                 try {
@@ -840,6 +856,10 @@ $.global.henji = (function () {
                     try { dup.trim(TrimType.TRANSPARENT, true, true, true, true); } catch (eTrim) {}
                 } else if (b[0] > 0 || b[1] > 0 || b[2] < w || b[3] < h) {
                     dup.crop([b[0], b[1], b[2], b[3]]);
+                }
+                var lw = px(dup.width), lh = px(dup.height);
+                if (args.targetWidth > 0 && args.targetHeight > 0 && (args.targetWidth < lw || args.targetHeight < lh)) {
+                    dup.resizeImage(UnitValue(args.targetWidth, "px"), UnitValue(args.targetHeight, "px"), null, ResampleMethod.BILINEAR);
                 }
                 if (dup.bitsPerChannel === BitsPerChannelType.THIRTYTWO) dup.bitsPerChannel = BitsPerChannelType.SIXTEEN;
                 if (dup.mode !== DocumentMode.RGB) dup.changeMode(ChangeMode.RGB);

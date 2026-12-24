@@ -11,6 +11,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 
 	"golang.org/x/image/draw"
@@ -98,58 +99,77 @@ func (h *Host) RawCall(ctx context.Context, name string, args any) (any, error) 
 
 // CaptureRegion reads document composite pixels, a single layer, or selection mask in sRGB 8-bit.
 // Composite reads go directly through HenjiBridge.8li memory capture (~0.2s) with ICC -> sRGB conversion.
+// Very large regions requesting small previews or documents exceeding memory capture limits automatically
+// take the cropped + downscaled host.jsx path so Photoshop stays responsive on 10,000+ px canvases.
 func (h *Host) CaptureRegion(ctx context.Context, req CaptureRegionRequest) (*CaptureRegionResult, error) {
 	if req.LayerID > 0 {
 		return h.captureLayerRegion(ctx, req)
 	}
 
-	var callArgs map[string]any
-	if req.DocumentID > 0 {
-		callArgs = map[string]any{"documentId": req.DocumentID}
+	// Fast path for large-canvas previews (e.g. 10,000x10,000 -> 512x512): avoid shipping 400MB+ over IPC.
+	skipRawMemoryCapture := false
+	if !req.SelectionOnly && req.SourceBounds != nil && req.TargetWidth > 0 && req.TargetHeight > 0 {
+		srcArea := int64(req.SourceBounds.Right-req.SourceBounds.Left) * int64(req.SourceBounds.Bottom-req.SourceBounds.Top)
+		dstArea := int64(req.TargetWidth) * int64(req.TargetHeight)
+		if srcArea > 25_000_000 && dstArea <= 4_500_000 {
+			skipRawMemoryCapture = true
+		}
 	}
-	var info struct {
-		DocumentID int `json:"documentId"`
-		Depth      int `json:"depth"`
-		History    int `json:"history"`
-	}
-	pixels, err := h.request(ctx, "capturePixels", callArgs, &info)
-	if err != nil {
-		return nil, err
-	}
-	capBounds, img, mask, icc, err := decodePixels(pixels)
-	if err != nil {
-		return nil, err
-	}
-	CacheDocumentProfile(info.DocumentID, icc, info.Depth)
 
-	capLeft, capTop, capRight, capBottom := int(capBounds[0]), int(capBounds[1]), int(capBounds[2]), int(capBounds[3])
-	if req.SelectionOnly {
-		if mask == nil {
+	var (
+		capLeft, capTop, capRight, capBottom int
+		img                                  image.Image
+		mask                                 *image.Gray
+		icc                                  []byte
+		srgbImg                              image.Image
+		needFullExport                       = skipRawMemoryCapture
+	)
+
+	if !skipRawMemoryCapture {
+		var callArgs map[string]any
+		if req.DocumentID > 0 {
+			callArgs = map[string]any{"documentId": req.DocumentID}
+		}
+		var info struct {
+			DocumentID int `json:"documentId"`
+			Depth      int `json:"depth"`
+			History    int `json:"history"`
+		}
+		pixels, err := h.request(ctx, "capturePixels", callArgs, &info)
+		if err != nil {
+			return nil, err
+		}
+		capBounds, decImg, decMask, decICC, derr := decodePixels(pixels)
+		if derr == nil {
+			img, mask, icc = decImg, decMask, decICC
+			CacheDocumentProfile(info.DocumentID, icc, info.Depth)
+			capLeft, capTop, capRight, capBottom = int(capBounds[0]), int(capBounds[1]), int(capBounds[2]), int(capBounds[3])
+			if req.SelectionOnly {
+				if mask == nil {
+					return &CaptureRegionResult{HasSelection: false}, nil
+				}
+				return extractGrayRegion(mask, capLeft, capTop, req.SourceBounds, req.TargetWidth, req.TargetHeight), nil
+			}
+			if req.SourceBounds != nil {
+				if req.SourceBounds.Left < capLeft || req.SourceBounds.Top < capTop ||
+					req.SourceBounds.Right > capRight || req.SourceBounds.Bottom > capBottom {
+					needFullExport = true
+				}
+			}
+			if img != nil && !needFullExport {
+				if profile, perr := parseProfile(icc); perr == nil {
+					srgbImg = profile.toSRGB(img, false)
+				} else if len(icc) == 0 {
+					srgbImg = img
+				}
+			}
+		} else if req.SelectionOnly {
 			return &CaptureRegionResult{HasSelection: false}, nil
-		}
-		return extractGrayRegion(mask, capLeft, capTop, req.SourceBounds, req.TargetWidth, req.TargetHeight), nil
-	}
-
-	// If capturePixels returned only the selection bbox, check if requested sourceBounds extends beyond it.
-	needFullExport := false
-	if req.SourceBounds != nil {
-		if req.SourceBounds.Left < capLeft || req.SourceBounds.Top < capTop ||
-			req.SourceBounds.Right > capRight || req.SourceBounds.Bottom > capBottom {
-			needFullExport = true
-		}
-	}
-
-	var srgbImg image.Image
-	if img != nil && !needFullExport {
-		if profile, perr := parseProfile(icc); perr == nil {
-			srgbImg = profile.toSRGB(img, false)
-		} else if len(icc) == 0 {
-			srgbImg = img
 		}
 	}
 
 	if srgbImg == nil {
-		// Fallback for non-RGB, 32-bit, table ICC, or bounds outside active selection.
+		// Fallback for non-RGB, 32-bit, table ICC, >900MB canvases, large-canvas previews, or bounds outside selection.
 		dir, err := os.MkdirTemp("", "henji-cap-")
 		if err != nil {
 			return nil, err
@@ -164,6 +184,10 @@ func (h *Host) CaptureRegion(ctx context.Context, req CaptureRegionRequest) (*Ca
 			exportArgs["bounds"] = [4]int{req.SourceBounds.Left, req.SourceBounds.Top, req.SourceBounds.Right, req.SourceBounds.Bottom}
 			capLeft, capTop = req.SourceBounds.Left, req.SourceBounds.Top
 		}
+		if req.TargetWidth > 0 && req.TargetHeight > 0 {
+			exportArgs["targetWidth"] = req.TargetWidth
+			exportArgs["targetHeight"] = req.TargetHeight
+		}
 		if err := h.call(ctx, "capture", exportArgs, new(bool)); err != nil {
 			return nil, err
 		}
@@ -177,9 +201,13 @@ func (h *Host) CaptureRegion(ctx context.Context, req CaptureRegionRequest) (*Ca
 			return nil, err
 		}
 		if req.SourceBounds != nil {
-			// Already cropped to requested bounds; align capLeft/capTop with decoded image dimensions.
-			capRight = capLeft + srgbImg.Bounds().Dx()
-			capBottom = capTop + srgbImg.Bounds().Dy()
+			// Already cropped (and optionally downscaled in Photoshop) to requested sourceBounds.
+			capRight = req.SourceBounds.Right
+			capBottom = req.SourceBounds.Bottom
+			// Pass nil reqBounds so extractColorRegion uses the full already-cropped image directly.
+			res := extractColorRegion(srgbImg, capLeft, capTop, capLeft+srgbImg.Bounds().Dx(), capTop+srgbImg.Bounds().Dy(), nil, req.TargetWidth, req.TargetHeight, req.ApplyAlpha, mask != nil)
+			res.SourceBounds = *req.SourceBounds
+			return res, nil
 		}
 	}
 
@@ -201,6 +229,10 @@ func (h *Host) captureLayerRegion(ctx context.Context, req CaptureRegionRequest)
 	if req.SourceBounds != nil {
 		args["bounds"] = [4]int{req.SourceBounds.Left, req.SourceBounds.Top, req.SourceBounds.Right, req.SourceBounds.Bottom}
 	}
+	if req.TargetWidth > 0 && req.TargetHeight > 0 {
+		args["targetWidth"] = req.TargetWidth
+		args["targetHeight"] = req.TargetHeight
+	}
 	var out struct {
 		Bounds [4]int `json:"bounds"`
 	}
@@ -216,7 +248,9 @@ func (h *Host) captureLayerRegion(ctx context.Context, req CaptureRegionRequest)
 	if err != nil {
 		return nil, err
 	}
-	return extractColorRegion(img, out.Bounds[0], out.Bounds[1], out.Bounds[2], out.Bounds[3], req.SourceBounds, req.TargetWidth, req.TargetHeight, req.ApplyAlpha, false), nil
+	res := extractColorRegion(img, out.Bounds[0], out.Bounds[1], out.Bounds[0]+img.Bounds().Dx(), out.Bounds[1]+img.Bounds().Dy(), nil, req.TargetWidth, req.TargetHeight, req.ApplyAlpha, false)
+	res.SourceBounds = PixelBounds{Left: out.Bounds[0], Top: out.Bounds[1], Right: out.Bounds[2], Bottom: out.Bounds[3]}
+	return res, nil
 }
 
 func extractGrayRegion(mask *image.Gray, originX, originY int, reqBounds *PixelBounds, targetW, targetH int) *CaptureRegionResult {
@@ -322,6 +356,17 @@ func extractColorRegion(img image.Image, originX, originY, originRight, originBo
 // to the target document's ICC profile when known, and writes a tagged PNG at destPath.
 // Returns the decoded natural image width & height.
 func (h *Host) PrepareColorAccuratePNG(ctx context.Context, docID int, rawBytes []byte, destPath string) (int, int, error) {
+	return h.PrepareColorAccuratePNGWithProfile(ctx, docID, "", rawBytes, destPath)
+}
+
+func isKnownSRGBProfileName(name string) bool {
+	n := strings.ToLower(strings.TrimSpace(name))
+	return strings.HasPrefix(n, "srgb ") || n == "srgb"
+}
+
+// PrepareColorAccuratePNGWithProfile avoids probing huge canvases over capturePixels when
+// fullState already reports that the target document uses sRGB.
+func (h *Host) PrepareColorAccuratePNGWithProfile(ctx context.Context, docID int, docProfileName string, rawBytes []byte, destPath string) (int, int, error) {
 	img, _, err := image.Decode(bytes.NewReader(rawBytes))
 	if err != nil {
 		return 0, 0, fmt.Errorf("解码待置入图像失败：%w", err)
@@ -333,13 +378,13 @@ func (h *Host) PrepareColorAccuratePNG(ctx context.Context, docID int, rawBytes 
 	}
 
 	icc, depth, ok := cachedDocumentProfile(docID)
-	if !ok && docID > 0 {
+	if !ok && docID > 0 && !isKnownSRGBProfileName(docProfileName) {
 		// Probe ICC once via fast capturePixels so pure text-to-image on Adobe RGB docs is also color-accurate.
 		var info struct {
 			DocumentID int `json:"documentId"`
 			Depth      int `json:"depth"`
 		}
-		if pixels, perr := h.request(ctx, "capturePixels", map[string]any{"documentId": docID}, &info); perr == nil {
+		if pixels, perr := h.request(ctx, "capturePixels", map[string]any{"documentId": docID}, &info); perr == nil && len(pixels) > 0 {
 			if _, _, _, probeICC, derr := decodePixels(pixels); derr == nil {
 				CacheDocumentProfile(info.DocumentID, probeICC, info.Depth)
 				icc, depth = probeICC, info.Depth

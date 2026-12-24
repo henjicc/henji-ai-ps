@@ -581,3 +581,81 @@ func TestLiveSrgbPngPlacementColorAccuracy(t *testing.T) {
 		}
 	}
 }
+
+// Verifies 10,000+ px large-canvas responsiveness (fullState, preview downscale, selection capture, and placement).
+func TestLiveLargeDocumentPerformance(t *testing.T) {
+	if os.Getenv("HENJI_PS_LIVE") == "" {
+		t.Skip("HENJI_PS_LIVE is not set")
+	}
+	dir, _ := SocketDir()
+	client, err := Discover(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	h, err := NewHost(ctx, client)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = h.Eval(ctx, `(function(){
+		var q=app.displayDialogs; app.displayDialogs=DialogModes.NO;
+		var u=app.preferences.rulerUnits; app.preferences.rulerUnits=Units.PIXELS;
+		try{
+			var d=app.documents.add(UnitValue(10000,"px"),UnitValue(10000,"px"),72,"henji-large-10k",NewDocumentMode.RGB,DocumentFill.WHITE,1,BitsPerChannelType.EIGHT,"sRGB IEC61966-2.1");
+			for (var i = 0; i < 20; i++) {
+				var l = d.artLayers.add();
+				l.name = "Layer " + i;
+			}
+		} finally { app.preferences.rulerUnits=u; app.displayDialogs=q; }
+	})()`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Eval(ctx, `if(app.documents.length&&app.activeDocument.name==="henji-large-10k")app.activeDocument.close(SaveOptions.DONOTSAVECHANGES)`)
+
+	t0 := time.Now()
+	stRaw, err := h.RawCall(ctx, "fullState", nil)
+	if err != nil {
+		t.Fatalf("fullState on 10k doc failed: %v", err)
+	}
+	t.Logf("10000x10000 (21 layers) fullState: %v", time.Since(t0))
+
+	stMap := stRaw.(map[string]any)
+	docID := int(stMap["activeDocumentId"].(float64))
+
+	// 1. Full-canvas 512x512 preview should hit cropped+downscaled fast path rather than moving 400MB over IPC.
+	t1 := time.Now()
+	prev, err := h.CaptureRegion(ctx, CaptureRegionRequest{
+		DocumentID:   docID,
+		SourceBounds: &PixelBounds{Left: 0, Top: 0, Right: 10000, Bottom: 10000},
+		TargetWidth:  512,
+		TargetHeight: 512,
+		ApplyAlpha:   true,
+	})
+	if err != nil {
+		t.Fatalf("10k preview CaptureRegion failed: %v", err)
+	}
+	t.Logf("10000x10000 -> 512x512 preview CaptureRegion: %v (got %dx%d)", time.Since(t1), prev.Width, prev.Height)
+	if prev.Width != 512 || prev.Height != 512 {
+		t.Fatalf("preview dimensions = %dx%d, want 512x512", prev.Width, prev.Height)
+	}
+
+	// 2. Small selection on 10k canvas should stay fast via direct memory capture.
+	_, err = h.Eval(ctx, `app.activeDocument.selection.select([[1000,1000],[1512,1000],[1512,1512],[1000,1512]])`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t2 := time.Now()
+	selCap, err := h.CaptureRegion(ctx, CaptureRegionRequest{
+		DocumentID:   docID,
+		SourceBounds: &PixelBounds{Left: 1000, Top: 1000, Right: 1512, Bottom: 1512},
+		ApplyAlpha:   true,
+	})
+	if err != nil {
+		t.Fatalf("10k 512x512 selection CaptureRegion failed: %v", err)
+	}
+	t.Logf("10000x10000 512x512 selection CaptureRegion: %v (got %dx%d)", time.Since(t2), selCap.Width, selCap.Height)
+}

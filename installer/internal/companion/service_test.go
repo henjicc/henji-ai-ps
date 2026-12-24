@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo"
+
+	"github.com/henjicc/henji-ai-ps/installer/internal/follow"
 )
 
 type memSecrets struct {
@@ -141,5 +143,69 @@ func TestParseBridgeEventAndFormatHelpers(t *testing.T) {
 	}
 	if !isSvgOrEmptyPath("icon.SVG") || isSvgOrEmptyPath("photo.png") {
 		t.Fatal("unexpected isSvgOrEmptyPath result")
+	}
+}
+
+func TestWindowStatePersistenceSelectionCacheAndReconnectSignal(t *testing.T) {
+	base := t.TempDir()
+	svc, err := NewHostService(Options{
+		ConfigDir:          filepath.Join(base, "cfg"),
+		DataDir:            filepath.Join(base, "data"),
+		TempDir:            filepath.Join(base, "tmp"),
+		SharedInstallerDir: filepath.Join(base, "shared"),
+		Secrets:            &memSecrets{data: map[string][]byte{}},
+		EmitStatus:         func(BridgeStatus) {},
+		EmitPsEvent:        func(PsEventPayload) {},
+	})
+	if err != nil {
+		t.Fatalf("NewHostService: %v", err)
+	}
+	defer svc.Cleanup()
+
+	want := follow.WindowState{
+		Width:       420,
+		Height:      760,
+		X:           1480,
+		Y:           120,
+		HasPos:      true,
+		DockEdge:    follow.EdgeRight,
+		DockInside:  true,
+		DockOffsetY: 60,
+	}
+	svc.SaveWindowState(want)
+	got := svc.LoadWindowState()
+	if got != want {
+		t.Fatalf("LoadWindowState = %+v, want %+v", got, want)
+	}
+
+	if !isSelectionOnlyEvent("expand") || isSelectionOnlyEvent("make") {
+		t.Fatalf("unexpected selection-only classification")
+	}
+	prev := map[string]any{
+		"activeDocumentId": 10,
+		"documents": []any{
+			map[string]any{"id": 10, "layers": []any{map[string]any{"id": 1, "name": "BG"}}},
+		},
+	}
+	next := map[string]any{
+		"activeDocumentId": 10,
+		"documents": []any{
+			map[string]any{"id": 10, "layers": []any{}},
+		},
+	}
+	mergeCachedLayersIntoState(next, prev)
+	docs := next["documents"].([]any)
+	layers := docs[0].(map[string]any)["layers"].([]any)
+	if len(layers) != 1 {
+		t.Fatalf("expected cached layer tree to be preserved, got %d layers", len(layers))
+	}
+
+	// ReconnectBridge should never block even if called repeatedly.
+	svc.ReconnectBridge()
+	svc.ReconnectBridge()
+	select {
+	case <-svc.reconnectCh:
+	default:
+		t.Fatalf("expected reconnectCh to be signaled")
 	}
 }
