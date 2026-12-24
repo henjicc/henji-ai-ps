@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import type { SiteLocale } from "../i18n/locale";
 import { pickText } from "../data/catalog";
+import { useInView, useLoop } from "../lib/motion";
 import { Scene } from "./SceneArt";
 
 const STEPS = [
@@ -9,33 +10,14 @@ const STEPS = [
   ["校色", "Color", "分别校正整体色调和局部光线", "Overall tone and local light are corrected separately."],
   ["羽化蒙版", "Feather", "边缘自然过渡，之后仍可编辑", "A soft mask from your selection, still editable afterwards."],
 ] as const;
-const STEP_MS = 1900;
+const STEPS_MS = [1300, 1500, 1500, 3200];
 
 export function FitDemo({ locale }: { locale: SiteLocale }) {
-  const [step, setStep] = useState(0);
-  const [auto, setAuto] = useState(false);
   const picRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    const el = picRef.current;
-    if (!el) return;
-    const io = new IntersectionObserver(
-      ([entry]) => {
-        if (!entry.isIntersecting) return;
-        io.disconnect();
-        setAuto(true);
-      },
-      { threshold: 0.6 },
-    );
-    io.observe(el);
-    return () => io.disconnect();
-  }, []);
-
-  useEffect(() => {
-    if (!auto || step >= STEPS.length - 1) return;
-    const timer = window.setTimeout(() => setStep(step + 1), STEP_MS);
-    return () => window.clearTimeout(timer);
-  }, [auto, step]);
+  const [picked, setPicked] = useState<number | null>(null);
+  const inView = useInView(picRef);
+  const loop = useLoop(STEPS_MS, inView && picked === null, STEPS.length - 1);
+  const step = picked ?? loop.step;
 
   const masked = step === STEPS.length - 1;
   return (
@@ -46,10 +28,7 @@ export function FitDemo({ locale }: { locale: SiteLocale }) {
             key={zh}
             type="button"
             aria-pressed={step === i}
-            onClick={() => {
-              setAuto(false);
-              setStep(i);
-            }}
+            onClick={() => setPicked(i)}
           >
             <b>{pickText(locale, zh, en)}</b>
             <span>{pickText(locale, dZh, dEn)}</span>

@@ -63,3 +63,16 @@ export function Scene({ mood, parts = ORDER }: { mood: SceneMood; parts?: readon
     </g>
   );
 }
+
+/** 收尾横幅把画面向左延长 700，给下载文字留出空地；形状与主画面在 x=0 处相接。 */
+export function VistaExtension() {
+  return (
+    <g style={moodStyle("dawn")}>
+      <path fill="var(--m1)" d="M-700 610V470L-560 340-400 480-250 330-90 490 0 420V610z" />
+      <path fill="var(--cap)" d="M-250 330l56 56-30 18-26-20-28 24-26-22z" />
+      <path fill="var(--m2)" d="M-700 610V560L-520 430-360 560-180 420 0 520V610z" />
+      <path fill="var(--hill)" d="M-700 900V640L-430 662-160 630 0 600V900z" />
+      <g dangerouslySetInnerHTML={{ __html: [tree(-610, 760, 180, "tree"), tree(-530, 700, 120, "tree2"), tree(-130, 720, 150, "tree"), tree(-60, 690, 200, "tree2")].join("") }} />
+    </g>
+  );
+}
