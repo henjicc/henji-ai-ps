@@ -1,11 +1,5 @@
 import type { SiteLocale } from "../i18n/locale";
 
-export interface CloudProviderBadge {
-  id: string;
-  nameZh: string;
-  nameEn: string;
-}
-
 export interface WorkflowItem {
   id: string;
   name: string;
@@ -31,18 +25,6 @@ export interface FaqItem {
   qEn: string;
   aEn: string;
 }
-
-export const CLOUD_PROVIDERS: readonly CloudProviderBadge[] = [
-  { id: "gemini", nameZh: "Google", nameEn: "Google" },
-  { id: "openai", nameZh: "OpenAI", nameEn: "OpenAI" },
-  { id: "bailian", nameZh: "阿里云百炼", nameEn: "Bailian" },
-  { id: "volcengine", nameZh: "火山引擎", nameEn: "Volcengine" },
-  { id: "fal", nameZh: "fal.ai", nameEn: "fal.ai" },
-  { id: "apimart", nameZh: "APIMart", nameEn: "APIMart" },
-  { id: "kie", nameZh: "KIE", nameEn: "KIE" },
-  { id: "grsai", nameZh: "Grsai", nameEn: "Grsai" },
-  { id: "modelscope", nameZh: "魔搭", nameEn: "ModelScope" },
-];
 
 export const BUNDLED_WORKFLOWS: readonly WorkflowItem[] = [
   {

@@ -8,7 +8,7 @@ import { InstallerShowcase } from "./components/InstallerShowcase";
 import { Scene, SceneDefs, VistaExtension, type ScenePart } from "./components/SceneArt";
 import { ScrollThumb } from "./components/ScrollThumb";
 import { WorkflowDemo } from "./components/WorkflowDemo";
-import { BUNDLED_WORKFLOWS, CLOUD_PROVIDERS, COMFY_NODES, FAQ_ITEMS, pickText } from "./data/catalog";
+import { BUNDLED_WORKFLOWS, COMFY_NODES, FAQ_ITEMS, pickText } from "./data/catalog";
 import { persistLocale, resolveInitialLocale, type SiteLocale } from "./i18n/locale";
 import {
   FALLBACK_COMFY_LINK,
@@ -156,7 +156,7 @@ export function App() {
   const { brand } = heroModel(turn);
 
   const compareRows = [
-    [t("可用模型", "Models"), t("Firefly 与合作模型", "Firefly and partner models"), t(`${CLOUD_PROVIDERS.length} 家服务商，以及 ComfyUI 工作流`, `${CLOUD_PROVIDERS.length} providers, plus ComfyUI workflows`)],
+    [t("可用模型", "Models"), t("Firefly 与合作模型", "Firefly and partner models"), t("多家服务商的模型，以及 ComfyUI 工作流", "Models from many providers, plus ComfyUI workflows")],
     [t("运行位置", "Where it runs"), t("云端", "Cloud"), t("云端或本机", "Cloud or local")],
     [t("计费方式", "Cost"), t("Adobe 生成积分", "Adobe generative credits"), t("服务商按量计费，本机免费", "Pay providers directly; local is free")],
   ];
@@ -196,8 +196,8 @@ export function App() {
           <div className="intro">
             <p className="lead">
               {t(
-                `${CLOUD_PROVIDERS.length} 家服务商的模型任选，也支持 ComfyUI 工作流`,
-                `Any model from ${CLOUD_PROVIDERS.length} providers, or your own ComfyUI workflows`,
+                "超多模型任意选择，也支持本地 ComfyUI 工作流",
+                "Plenty of models to choose from, plus local ComfyUI workflows",
               )}
             </p>
             <ModelMarquee label={t("可用模型", "Available models")} />
