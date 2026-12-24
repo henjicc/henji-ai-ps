@@ -85,6 +85,16 @@ func TestCcxConflictAndInstalledManifestDetection(t *testing.T) {
 	if got := ReadInstalledPluginVersion(pluginsDir); got != "1.0.1" {
 		t.Fatalf("got version %q, want 1.0.1", got)
 	}
+	if got := ReadInstalledBridgeVersion(pluginsDir); got != "" {
+		t.Fatalf("expected empty bridge version when absent, got %q", got)
+	}
+	fakeBridge := filepath.Join(pluginsDir, BridgeFileName)
+	if err := os.WriteFile(fakeBridge, []byte("legacy-prototype"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := ReadInstalledBridgeVersion(pluginsDir); got != "0.1.0" {
+		t.Fatalf("expected unversioned prototype bridge fallback 0.1.0, got %q", got)
+	}
 }
 
 func TestResolveMacPhotoshopAppBundle(t *testing.T) {

@@ -1001,4 +1001,38 @@ describe("generated layer placement failure safety", () => {
     expect(fallbackId).toBe(8);
     expect(mocks.oldLayer.delete).toHaveBeenCalledOnce();
   });
+
+  it("pre-converts sRGB PNGs with embedded iCCP when placing into wide-gamut Adobe RGB documents in UXP mode", async () => {
+    const srgbPng = encodePng(new Uint8Array([220, 40, 30]), 1, 1, 3);
+    const dataUrl = `data:image/png;base64,${Buffer.from(srgbPng).toString("base64")}`;
+    (mocks.document as Record<string, unknown>).colorProfileName =
+      "Adobe RGB (1998)";
+    mocks.batchPlay.mockImplementation(async (cmds: Array<{ _obj: string }>) => {
+      if (cmds.some((cmd) => cmd._obj === "placeEvent")) {
+        mocks.document.layers = [mocks.otherLayer, mocks.newLayer];
+        mocks.document.activeLayers = [mocks.newLayer];
+      }
+      return cmds.map(() => ({}));
+    });
+
+    try {
+      await placeImageToSelection(
+        dataUrl,
+        null,
+        "Wide Gamut Result",
+        0,
+        42,
+        "none",
+      );
+      const written = new Uint8Array(
+        mocks.tempFile.write.mock.calls[0][0] as ArrayBuffer,
+      );
+      const ascii = new TextDecoder("latin1").decode(written);
+      expect(ascii).toContain("iCCP");
+      expect(ascii).toContain("Adobe RGB (1998)");
+      expect(ascii).not.toContain("sRGB");
+    } finally {
+      delete (mocks.document as Record<string, unknown>).colorProfileName;
+    }
+  });
 });

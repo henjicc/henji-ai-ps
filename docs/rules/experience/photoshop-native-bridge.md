@@ -25,7 +25,7 @@ Adobe Photoshop SDK 协议第 12 条禁止把 SDK 与 GPL、LGPL 类软件“结
 
 ## 颜色
 
-**不要依赖 Photoshop 按 PNG 内嵌配置转换颜色。** 在测试用的 PS 2021 上，不带标记、带 `sRGB` 块、带完整 ICC 的 PNG 置入 Adobe RGB 文档，结果完全相同，都没有转换。原因可能是用户的颜色设置，尚未确认。稳妥做法是先按文档 ICC 自行换算，再嵌入同一份 ICC。
+**不要依赖 Photoshop 按 PNG 内嵌配置转换颜色。** 在测试用的 PS 2021（22.5.9）和 PS 2026（27.8.0，`colorSettings="Custom"`）上，不带标记、带 13 字节 `sRGB` 块、甚至带完整 `iCCP` sRGB 配置的 PNG 通过 `Plc ` 置入 Adobe RGB (1998) 文档时，结果完全相同，都没有转换（鲜艳红 `{220,40,30}` 漂移为 `{255,35,23}`）。稳妥做法是在置入前先按目标文档 ICC 把像素换算到文档色彩空间，再嵌入同一份文档 ICC（悬浮窗版在 Go 侧使用文档原始二进制 ICC，UXP 版在 `srgb-tagging.ts` 对 Adobe RGB / Display P3 / ProPhoto RGB 预换算并嵌入匹配 `iCCP`，两者在实机 PS 2026 均回读精确 `{220,40,30}`）。
 
 灰色在 sRGB 与 Adobe RGB 之间几乎不变，**测颜色必须用鲜艳的颜色**，否则测试会误判通过。
 

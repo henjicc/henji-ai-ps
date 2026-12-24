@@ -1,5 +1,10 @@
-import { action, app, fs } from "../host";
+import { photoshop } from "../../globals";
+import { action, app, formats, fs } from "../host";
 import { assertBatchPlaySucceeded } from "../batch-play/result";
+import {
+  convertSrgbPngForTargetProfile,
+  resolveWideGamutTargetProfile,
+} from "../../core/media/srgb-tagging";
 
 type PsDoc = NonNullable<typeof app.activeDocument>;
 type PsLayer = PsDoc["layers"][number];
@@ -533,27 +538,107 @@ export async function placeFileAsSmartObjectLayer(
       .filter((id): id is number => typeof id === "number"),
   );
 
-  const token = await fs.createSessionToken(file);
-  const placeRes = await action.batchPlay(
-    [
-      {
-        _obj: "placeEvent",
-        null: { _path: token, _kind: "local" },
-        freeTransformCenterState: {
-          _enum: "quadCenterState",
-          _value: "QCSAverage",
+  // On UXP wide-gamut documents (Adobe RGB / Display P3 / ProPhoto RGB), Photoshop's
+  // `placeEvent` ignores PNG `sRGB` chunks. Pre-convert sRGB PNGs to match the target
+  // document profile before placing (Companion handles exact binary ICC in Go instead).
+  let fileToPlace = file;
+  let colorTempFile: { delete?: () => Promise<void> } | null = null;
+  const hasDesktopBridge =
+    typeof (photoshop as unknown as { __henjiPlaceCompound?: unknown })
+      ?.__henjiPlaceCompound === "function";
+  if (!hasDesktopBridge) {
+    let targetProfileName: string | undefined;
+    try {
+      const rawProfile = (target as unknown as { colorProfileName?: unknown })
+        ?.colorProfileName;
+      if (typeof rawProfile === "string") {
+        targetProfileName = rawProfile;
+      }
+    } catch {
+      targetProfileName = undefined;
+    }
+    const readableFile = file as unknown as {
+      name?: string;
+      read?: (opts: { format: unknown }) => Promise<ArrayBuffer | Uint8Array>;
+    };
+    if (
+      resolveWideGamutTargetProfile(targetProfileName) &&
+      typeof readableFile?.read === "function" &&
+      typeof fs?.getTemporaryFolder === "function" &&
+      formats?.binary !== undefined &&
+      (!readableFile.name || /\.png$/i.test(readableFile.name))
+    ) {
+      try {
+        const raw = await readableFile.read({ format: formats.binary });
+        const rawBytes =
+          raw instanceof Uint8Array
+            ? raw
+            : raw instanceof ArrayBuffer
+              ? new Uint8Array(raw)
+              : null;
+        if (rawBytes && rawBytes.byteLength > 0) {
+          const converted = convertSrgbPngForTargetProfile(
+            rawBytes,
+            targetProfileName,
+          );
+          if (converted !== rawBytes) {
+            const tempFolder = await fs.getTemporaryFolder();
+            const tmp = await tempFolder.createFile(
+              `place_icc_${Date.now()}_${Math.random().toString(36).slice(2, 8)}.png`,
+              { overwrite: true },
+            );
+            const buf =
+              converted.byteOffset === 0 &&
+              converted.byteLength === converted.buffer.byteLength
+                ? converted.buffer
+                : converted.buffer.slice(
+                    converted.byteOffset,
+                    converted.byteOffset + converted.byteLength,
+                  );
+            await tmp.write(buf, { format: formats.binary });
+            colorTempFile = tmp;
+            fileToPlace = tmp as unknown as typeof file;
+          }
+        }
+      } catch {
+        // Fall back to the original file if color pre-conversion cannot read/write temp storage.
+      }
+    }
+  }
+
+  let token: string;
+  let placeRes: unknown[];
+  try {
+    token = await fs.createSessionToken(fileToPlace);
+    placeRes = await action.batchPlay(
+      [
+        {
+          _obj: "placeEvent",
+          null: { _path: token, _kind: "local" },
+          freeTransformCenterState: {
+            _enum: "quadCenterState",
+            _value: "QCSAverage",
+          },
+          offset: {
+            _obj: "offset",
+            horizontal: { _unit: "pixelsUnit", _value: 0 },
+            vertical: { _unit: "pixelsUnit", _value: 0 },
+          },
+          _isCommand: true,
+          _options: { dialogOptions: "dontDisplay" },
         },
-        offset: {
-          _obj: "offset",
-          horizontal: { _unit: "pixelsUnit", _value: 0 },
-          vertical: { _unit: "pixelsUnit", _value: 0 },
-        },
-        _isCommand: true,
-        _options: { dialogOptions: "dontDisplay" },
-      },
-    ],
-    { synchronousExecution: true },
-  );
+      ],
+      { synchronousExecution: true },
+    );
+  } finally {
+    if (colorTempFile) {
+      try {
+        await colorTempFile.delete?.();
+      } catch {
+        // Best-effort temp file cleanup.
+      }
+    }
+  }
   assertBatchPlaySucceeded(placeRes, {
     expectedCount: 1,
     fallbackMessage: "Photoshop failed to place image layer",

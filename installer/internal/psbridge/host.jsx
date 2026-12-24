@@ -301,28 +301,25 @@ $.global.henji = (function () {
 
     function toExtendScriptBlendMode(name) {
         var key = String(name || "normal").toLowerCase().replace(/[^a-z]/g, "");
-        var map = {
-            "normal": BlendMode.NORMAL,
-            "multiply": BlendMode.MULTIPLY,
-            "screen": BlendMode.SCREEN,
-            "overlay": BlendMode.OVERLAY,
-            "softlight": BlendMode.SOFTLIGHT,
-            "hardlight": BlendMode.HARDLIGHT,
-            "colordodge": BlendMode.COLORDODGE,
-            "lineardodge": BlendMode.LINEARDODGE,
-            "colorburn": BlendMode.COLORBURN,
-            "linearburn": BlendMode.LINEARBURN,
-            "darken": BlendMode.DARKEN,
-            "lighten": BlendMode.LIGHTEN,
-            "difference": BlendMode.DIFFERENCE,
-            "exclusion": BlendMode.EXCLUSION,
-            "hue": BlendMode.HUE,
-            "saturation": BlendMode.SATURATION,
-            "color": BlendMode.COLOR,
-            "luminosity": BlendMode.LUMINOSITY,
-            "passthrough": BlendMode.PASSTHROUGH
-        };
-        return map.hasOwnProperty(key) ? map[key] : BlendMode.NORMAL;
+        if (key === "multiply") return BlendMode.MULTIPLY;
+        if (key === "screen") return BlendMode.SCREEN;
+        if (key === "overlay") return BlendMode.OVERLAY;
+        if (key === "softlight") return BlendMode.SOFTLIGHT;
+        if (key === "hardlight") return BlendMode.HARDLIGHT;
+        if (key === "colordodge") return BlendMode.COLORDODGE;
+        if (key === "lineardodge") return BlendMode.LINEARDODGE;
+        if (key === "colorburn") return BlendMode.COLORBURN;
+        if (key === "linearburn") return BlendMode.LINEARBURN;
+        if (key === "darken") return BlendMode.DARKEN;
+        if (key === "lighten") return BlendMode.LIGHTEN;
+        if (key === "difference") return BlendMode.DIFFERENCE;
+        if (key === "exclusion") return BlendMode.EXCLUSION;
+        if (key === "hue") return BlendMode.HUE;
+        if (key === "saturation") return BlendMode.SATURATION;
+        if (key === "color" || key === "colorblend") return BlendMode.COLORBLEND;
+        if (key === "luminosity") return BlendMode.LUMINOSITY;
+        if (key === "passthrough") return BlendMode.PASSTHROUGH;
+        return BlendMode.NORMAL;
     }
 
     function layerKindName(code) {

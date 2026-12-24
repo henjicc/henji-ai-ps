@@ -208,4 +208,7 @@ func TestWindowStatePersistenceSelectionCacheAndReconnectSignal(t *testing.T) {
 	default:
 		t.Fatalf("expected reconnectCh to be signaled")
 	}
+
+	// Regression guard: DesktopAPI must bind cleanly via mygo.BindAs without panicking on non-JSON params.
+	mygo.BindAs("DesktopHostTest", svc.API())
 }

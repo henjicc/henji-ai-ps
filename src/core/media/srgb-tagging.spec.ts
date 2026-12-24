@@ -1,12 +1,16 @@
 import { describe, expect, it } from "vitest";
 import { crc32, encodePng } from "../../infrastructure/comfyui/png-encoder";
 import { encodeJpeg } from "../../shared/utils/jpeg-encoder";
+import { decodePngToRgba } from "./png-decoder";
 import {
   buildSrgbIccProfile,
+  buildWideGamutIccProfile,
+  convertSrgbPngForTargetProfile,
   ensureSrgbColorTag,
   ensureSrgbTagForJpeg,
   ensureSrgbTagForPng,
   ensureSrgbTagForWebp,
+  resolveWideGamutTargetProfile,
 } from "./srgb-tagging";
 
 function readU32BE(buf: Uint8Array, off: number): number {
@@ -299,5 +303,102 @@ describe("sRGB lossless color tagging", () => {
     // Non-raster / unsupported format dispatch returns untouched reference
     const gif = new Uint8Array([0x47, 0x49, 0x46, 0x38, 0x39, 0x61]);
     expect(ensureSrgbColorTag(gif, "gif")).toBe(gif);
+  });
+
+  it("pre-converts sRGB PNGs for Adobe RGB, Display P3, and ProPhoto RGB with valid D50 ICC and preserves alpha", () => {
+    expect(resolveWideGamutTargetProfile("sRGB IEC61966-2.1")).toBeNull();
+    expect(resolveWideGamutTargetProfile("Adobe RGB (1998)")).toBe("adobe-rgb");
+    expect(
+      resolveWideGamutTargetProfile("Adobe RGB (1998) (Linear RGB Profile)"),
+    ).toBe("adobe-rgb");
+    expect(resolveWideGamutTargetProfile("Display P3")).toBe("display-p3");
+    expect(resolveWideGamutTargetProfile("ProPhoto RGB")).toBe("prophoto-rgb");
+
+    // Verify all 3 wide-gamut ICC profiles sum strictly to D50 PCS illuminant
+    for (const kind of [
+      "adobe-rgb",
+      "display-p3",
+      "prophoto-rgb",
+    ] as const) {
+      const icc = buildWideGamutIccProfile(kind);
+      expect(icc.byteLength % 4).toBe(0);
+      expect(readU32BE(icc, 0)).toBe(icc.byteLength);
+      const tagCount = readU32BE(icc, 128);
+      const tags = new Map<string, { offset: number; size: number }>();
+      for (let i = 0; i < tagCount; i += 1) {
+        const base = 132 + i * 12;
+        tags.set(readAscii(icc, base, 4), {
+          offset: readU32BE(icc, base + 4),
+          size: readU32BE(icc, base + 8),
+        });
+      }
+      const r = tags.get("rXYZ")!;
+      const g = tags.get("gXYZ")!;
+      const b = tags.get("bXYZ")!;
+      const s32 = (off: number) => readU32BE(icc, off) | 0;
+      expect(s32(r.offset + 8) + s32(g.offset + 8) + s32(b.offset + 8)).toBe(
+        readU32BE(icc, 68),
+      );
+      expect(s32(r.offset + 12) + s32(g.offset + 12) + s32(b.offset + 12)).toBe(
+        readU32BE(icc, 72),
+      );
+      expect(s32(r.offset + 16) + s32(g.offset + 16) + s32(b.offset + 16)).toBe(
+        readU32BE(icc, 76),
+      );
+    }
+
+    // Pixels: pure sRGB green (0,255,0,255) -> Adobe RGB ~(144,255,60), vivid red (220,40,30,128)
+    const srcPng = encodePng(
+      new Uint8Array([0, 255, 0, 255, 220, 40, 30, 128]),
+      2,
+      1,
+      4,
+    );
+
+    // sRGB target returns original bytes untouched
+    expect(convertSrgbPngForTargetProfile(srcPng, "sRGB IEC61966-2.1")).toBe(
+      srcPng,
+    );
+
+    // Adobe RGB target converts pixels, replaces sRGB chunk with iCCP, and preserves alpha
+    const adobePng = convertSrgbPngForTargetProfile(srcPng, "Adobe RGB (1998)");
+    expect(adobePng).not.toBe(srcPng);
+    expect(listPngChunkTypes(adobePng)).toEqual([
+      "IHDR",
+      "iCCP",
+      "IDAT",
+      "IEND",
+    ]);
+    const decoded = decodePngToRgba(adobePng)!;
+    expect(decoded.width).toBe(2);
+    expect(decoded.height).toBe(1);
+    // Pure sRGB green in Adobe RGB (1998) is ~(144, 255, 60)
+    expect(decoded.rgba[0]).toBeGreaterThanOrEqual(143);
+    expect(decoded.rgba[0]).toBeLessThanOrEqual(145);
+    expect(decoded.rgba[1]).toBeGreaterThanOrEqual(254);
+    expect(decoded.rgba[2]).toBeGreaterThanOrEqual(59);
+    expect(decoded.rgba[2]).toBeLessThanOrEqual(61);
+    expect(decoded.rgba[3]).toBe(255);
+    // Vivid sRGB red (220, 40, 30, 128) desaturates cleanly into Adobe RGB (~189, 43, 32) with alpha preserved
+    expect(decoded.rgba[4]).toBeGreaterThanOrEqual(186);
+    expect(decoded.rgba[4]).toBeLessThanOrEqual(192);
+    expect(decoded.rgba[7]).toBe(128);
+
+    // Idempotent: PNG that already has iCCP is not double-converted
+    expect(convertSrgbPngForTargetProfile(adobePng, "Adobe RGB (1998)")).toBe(
+      adobePng,
+    );
+
+    // Display P3 & ProPhoto RGB produce valid iCCP PNGs
+    const p3Png = convertSrgbPngForTargetProfile(srcPng, "Display P3");
+    expect(listPngChunkTypes(p3Png)).toEqual(["IHDR", "iCCP", "IDAT", "IEND"]);
+    const proPng = convertSrgbPngForTargetProfile(srcPng, "ProPhoto RGB");
+    expect(listPngChunkTypes(proPng)).toEqual(["IHDR", "iCCP", "IDAT", "IEND"]);
+
+    // Grayscale PNG stays untouched
+    const grayPng = encodePng(new Uint8Array([0, 128, 255, 64]), 2, 2, 1);
+    expect(convertSrgbPngForTargetProfile(grayPng, "Adobe RGB (1998)")).toBe(
+      grayPng,
+    );
   });
 });

@@ -59,12 +59,13 @@ type Result struct {
 }
 
 type execEnv struct {
-	prefsDir       string
-	updateCacheDir string
-	uxpStorageDir  string
-	selfExe        string
-	systemDirs     []string
-	nowMs          func() int64
+	prefsDir         string
+	updateCacheDir   string
+	uxpStorageDir    string
+	companionDataDir string
+	selfExe          string
+	systemDirs       []string
+	nowMs            func() int64
 }
 
 func defaultExecEnv() execEnv {
@@ -73,13 +74,25 @@ func defaultExecEnv() execEnv {
 		selfExe = ""
 	}
 	return execEnv{
-		prefsDir:       appinstall.UserPrefsDir(),
-		updateCacheDir: appinstall.UpdateCacheDir(),
-		uxpStorageDir:  defaultUXPPluginsStorageDir(),
-		selfExe:        selfExe,
-		systemDirs:     appinstall.DefaultSystemDirs(),
-		nowMs:          func() int64 { return time.Now().UnixMilli() },
+		prefsDir:         appinstall.UserPrefsDir(),
+		updateCacheDir:   appinstall.UpdateCacheDir(),
+		uxpStorageDir:    defaultUXPPluginsStorageDir(),
+		companionDataDir: defaultCompanionDataDir(),
+		selfExe:          selfExe,
+		systemDirs:       appinstall.DefaultSystemDirs(),
+		nowMs:            func() int64 { return time.Now().UnixMilli() },
 	}
+}
+
+func defaultCompanionDataDir() string {
+	cfgRoot, err := os.UserConfigDir()
+	if (err != nil || strings.TrimSpace(cfgRoot) == "") && runtime.GOOS == "windows" {
+		cfgRoot = strings.TrimSpace(os.Getenv("APPDATA"))
+	}
+	if strings.TrimSpace(cfgRoot) == "" {
+		return ""
+	}
+	return filepath.Join(cfgRoot, "HenjiAI", "companion", "data")
 }
 
 func defaultUXPPluginsStorageDir() string {
@@ -137,8 +150,7 @@ func executeWithEnv(opts Options, env execEnv) (Result, error) {
 		// Photoshop is not running; authoritative cleanup still runs inside PS/Companion on startup.
 		if opts.ResetPluginSettings && !opts.PhotoshopRunning {
 			res.ClearedTaskCacheDirs = cleanUXPTaskHistoryCaches(env)
-			if cfgRoot, err := os.UserConfigDir(); err == nil && strings.TrimSpace(cfgRoot) != "" {
-				compData := filepath.Join(cfgRoot, "HenjiAI", "companion", "data")
+			if compData := strings.TrimSpace(env.companionDataDir); compData != "" {
 				for _, name := range []string{"task-history-v3", "task-history-v2", "task-history-v1"} {
 					cand := filepath.Join(compData, name)
 					if isRealDirNoSymlink(cand) {

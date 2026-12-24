@@ -21,6 +21,7 @@ import {
   prepareMediaBytesForPlacement,
   type InspectedImageMedia,
 } from "../../core/media/image-inspection";
+import { convertSrgbPngForTargetProfile } from "../../core/media/srgb-tagging";
 import { getLayerColor } from "../../infrastructure/storage";
 import { recordDiagnostic } from "../../infrastructure/diagnostics/ring-buffer";
 import { registrationPlacement } from "../../core/registration";
@@ -105,6 +106,7 @@ async function runInModalOrCurrent<T>(
 
 function readTargetDocumentPreview(documentId?: number): {
   documentMode?: unknown;
+  colorProfileName?: string;
   documentBounds: { width: number; height: number } | null;
 } {
   try {
@@ -115,6 +117,16 @@ function readTargetDocumentPreview(documentId?: number): {
       documentMode = (doc as { mode?: unknown }).mode;
     } catch {
       documentMode = undefined;
+    }
+    let colorProfileName: string | undefined;
+    try {
+      const rawProfile = (doc as { colorProfileName?: unknown })
+        .colorProfileName;
+      if (typeof rawProfile === "string" && rawProfile.trim()) {
+        colorProfileName = rawProfile;
+      }
+    } catch {
+      colorProfileName = undefined;
     }
     const width =
       typeof doc.width === "number" && Number.isFinite(doc.width) && doc.width > 0
@@ -128,6 +140,7 @@ function readTargetDocumentPreview(documentId?: number): {
         : 0;
     return {
       documentMode,
+      colorProfileName,
       documentBounds: width > 0 && height > 0 ? { width, height } : null,
     };
   } catch {
@@ -856,6 +869,20 @@ async function executeImagePlacement(
       ms: Date.now() - startedAt,
     });
     return fastLayerId;
+  }
+
+  if (
+    typeof desktopPlaceCompound !== "function" &&
+    extensionToWrite === "png"
+  ) {
+    const targetProfileName =
+      readTargetDocumentPreview(targetDocumentId).colorProfileName;
+    if (targetProfileName) {
+      bytesToWrite = convertSrgbPngForTargetProfile(
+        bytesToWrite,
+        targetProfileName,
+      );
+    }
   }
 
   const tempFolder = await fs.getTemporaryFolder();

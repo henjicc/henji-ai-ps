@@ -54,7 +54,7 @@ func main() {
 	initH := clampInt(savedWin.Height, 460, 1440, 680)
 
 	mygo.SetFrontend(resolveFrontendFS())
-	mygo.BindAs("DesktopHost", hostSvc)
+	mygo.BindAs("DesktopHost", hostSvc.API())
 
 	mygo.App.WhenReady(func() {
 		win := mygo.NewWindow(mygo.WindowOptions{

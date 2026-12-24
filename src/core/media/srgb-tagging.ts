@@ -13,8 +13,13 @@
  * images, grayscale/CMYK assets, and existing color-correction logic untouched.
  */
 
-import { crc32 } from "../../infrastructure/comfyui/png-encoder";
+import { zlibSync } from "fflate";
+import {
+  crc32,
+  encodeCompressedPng,
+} from "../../infrastructure/comfyui/png-encoder";
 import type { InspectedMediaFormat } from "./image-inspection";
+import { decodePngToRgba } from "./png-decoder";
 
 const ICC_JPEG_SIGNATURE = new Uint8Array([
   0x49, 0x43, 0x43, 0x5f, 0x50, 0x52, 0x4f, 0x46, 0x49, 0x4c, 0x45, 0x00,
@@ -140,35 +145,82 @@ function buildSrgbCurvTag(): Uint8Array {
   return tag;
 }
 
-let cachedSrgbIccProfile: Uint8Array | null = null;
+function buildGammaCurvTag(gammaU8Fixed8: number): Uint8Array {
+  const tag = new Uint8Array(14);
+  writeAscii(tag, 0, "curv");
+  writeU32BE(tag, 8, 1);
+  writeU16BE(tag, 12, gammaU8Fixed8);
+  return tag;
+}
 
-/**
- * Build (and cache) a compact, ICC v2.1.0 spec-compliant `sRGB IEC61966-2.1`
- * Display RGB profile (~1 KB) using exact Bradford-adapted D50 primaries and
- * a 256-entry 16-bit piecewise sRGB TRC LUT.
- */
-export function buildSrgbIccProfile(): Uint8Array {
-  if (cachedSrgbIccProfile) return cachedSrgbIccProfile;
+// D50 PCS illuminant (ICC standard fixed-point s15Fixed16 values)
+const ICC_D50_X = 0x0000f6d6;
+const ICC_D50_Y = 0x00010000;
+const ICC_D50_Z = 0x0000d32d;
 
-  // D50 PCS illuminant (ICC standard fixed-point s15Fixed16 values)
-  const D50_X = 0x0000f6d6;
-  const D50_Y = 0x00010000;
-  const D50_Z = 0x0000d32d;
+const BRADFORD_D65_TO_D50: readonly number[] = [
+  1.047886, 0.022919, -0.050216,
+  0.029582, 0.990484, -0.017079,
+  -0.009252, 0.015073, 0.751678,
+];
 
-  // Bradford D65->D50 adapted sRGB primaries summing strictly to D50 (X=0xF6D6, Y=0x10000, Z=0xD32D)
-  const descData = buildDescTag("sRGB IEC61966-2.1");
+interface RgbIccProfileSpec {
+  readonly description: string;
+  readonly rXYZ: readonly [number, number, number];
+  readonly gXYZ: readonly [number, number, number];
+  readonly bXYZ: readonly [number, number, number];
+  readonly chad: readonly number[] | null;
+  readonly buildTrc: () => Uint8Array;
+}
+
+const SRGB_SPEC: RgbIccProfileSpec = {
+  description: "sRGB IEC61966-2.1",
+  // Bradford D65->D50 adapted primaries summing strictly to D50 (0xF6D6, 0x10000, 0xD32D)
+  rXYZ: [0x00006fa0, 0x000038f5, 0x0000038f],
+  gXYZ: [0x00006296, 0x0000b787, 0x000018da],
+  bXYZ: [0x000024a0, 0x00000f84, 0x0000b6c4],
+  chad: BRADFORD_D65_TO_D50,
+  buildTrc: buildSrgbCurvTag,
+};
+
+export type WideGamutProfileKind = "adobe-rgb" | "display-p3" | "prophoto-rgb";
+
+const WIDE_GAMUT_SPECS: Record<WideGamutProfileKind, RgbIccProfileSpec> = {
+  "adobe-rgb": {
+    description: "Adobe RGB (1998)",
+    rXYZ: [0x00009c18, 0x00004fa5, 0x000004fc],
+    gXYZ: [0x0000348d, 0x0000a02c, 0x00000f95],
+    bXYZ: [0x00002631, 0x0000102f, 0x0000be9c],
+    chad: BRADFORD_D65_TO_D50,
+    buildTrc: () => buildGammaCurvTag(0x0233), // 563 / 256 ≈ 2.19921875
+  },
+  "display-p3": {
+    description: "Display P3",
+    rXYZ: [0x000083df, 0x00003dbf, 0xffffffbb],
+    gXYZ: [0x00004abf, 0x0000b137, 0x00000ab9],
+    bXYZ: [0x00002838, 0x0000110a, 0x0000c8b9],
+    chad: BRADFORD_D65_TO_D50,
+    buildTrc: buildSrgbCurvTag,
+  },
+  "prophoto-rgb": {
+    description: "ProPhoto RGB",
+    rXYZ: [0x0000cc35, 0x000049be, 0x00000000],
+    gXYZ: [0x0000229c, 0x0000b63e, 0x00000000],
+    bXYZ: [0x00000805, 0x00000004, 0x0000d32d],
+    chad: null, // Native D50 white point
+    buildTrc: () => buildGammaCurvTag(0x01cd), // 461 / 256 ≈ 1.80078125
+  },
+};
+
+function buildRgbIccProfile(spec: RgbIccProfileSpec): Uint8Array {
+  const descData = buildDescTag(spec.description);
   const cprtData = buildTextTag("Public Domain");
-  const wtptData = buildXyzTag(D50_X, D50_Y, D50_Z);
+  const wtptData = buildXyzTag(ICC_D50_X, ICC_D50_Y, ICC_D50_Z);
   const bkptData = buildXyzTag(0, 0, 0);
-  const rXyzData = buildXyzTag(0x00006fa0, 0x000038f5, 0x0000038f);
-  const gXyzData = buildXyzTag(0x00006296, 0x0000b787, 0x000018da);
-  const bXyzData = buildXyzTag(0x000024a0, 0x00000f84, 0x0000b6c4);
-  const chadData = buildChadTag([
-    1.047886, 0.022919, -0.050216,
-    0.029582, 0.990484, -0.017079,
-    -0.009252, 0.015073, 0.751678,
-  ]);
-  const trcData = buildSrgbCurvTag();
+  const rXyzData = buildXyzTag(spec.rXYZ[0], spec.rXYZ[1], spec.rXYZ[2]);
+  const gXyzData = buildXyzTag(spec.gXYZ[0], spec.gXYZ[1], spec.gXYZ[2]);
+  const bXyzData = buildXyzTag(spec.bXYZ[0], spec.bXYZ[1], spec.bXYZ[2]);
+  const trcData = spec.buildTrc();
 
   const tagPayloads: Array<{ sig: string; data: Uint8Array }> = [
     { sig: "desc", data: descData },
@@ -178,11 +230,15 @@ export function buildSrgbIccProfile(): Uint8Array {
     { sig: "rXYZ", data: rXyzData },
     { sig: "gXYZ", data: gXyzData },
     { sig: "bXYZ", data: bXyzData },
-    { sig: "chad", data: chadData },
+  ];
+  if (spec.chad) {
+    tagPayloads.push({ sig: "chad", data: buildChadTag(spec.chad) });
+  }
+  tagPayloads.push(
     { sig: "rTRC", data: trcData },
     { sig: "gTRC", data: trcData },
     { sig: "bTRC", data: trcData },
-  ];
+  );
 
   const headerSize = 128;
   const tagTableSize = 4 + tagPayloads.length * 12;
@@ -213,9 +269,9 @@ export function buildSrgbIccProfile(): Uint8Array {
   writeU16BE(profile, 26, 1);
   writeU16BE(profile, 28, 1);
   writeAscii(profile, 36, "acsp");
-  writeU32BE(profile, 68, D50_X);
-  writeU32BE(profile, 72, D50_Y);
-  writeU32BE(profile, 76, D50_Z);
+  writeU32BE(profile, 68, ICC_D50_X);
+  writeU32BE(profile, 72, ICC_D50_Y);
+  writeU32BE(profile, 76, ICC_D50_Z);
 
   // Tag table
   writeU32BE(profile, headerSize, tagRecords.length);
@@ -232,8 +288,35 @@ export function buildSrgbIccProfile(): Uint8Array {
     profile.set(data, offset);
   }
 
-  cachedSrgbIccProfile = profile;
   return profile;
+}
+
+let cachedSrgbIccProfile: Uint8Array | null = null;
+const cachedWideGamutProfiles = new Map<WideGamutProfileKind, Uint8Array>();
+
+/**
+ * Build (and cache) a compact, ICC v2.1.0 spec-compliant `sRGB IEC61966-2.1`
+ * Display RGB profile (~1 KB) using exact Bradford-adapted D50 primaries and
+ * a 256-entry 16-bit piecewise sRGB TRC LUT.
+ */
+export function buildSrgbIccProfile(): Uint8Array {
+  if (!cachedSrgbIccProfile) {
+    cachedSrgbIccProfile = buildRgbIccProfile(SRGB_SPEC);
+  }
+  return cachedSrgbIccProfile;
+}
+
+/**
+ * Build (and cache) an ICC v2.1.0 Display RGB profile matching a Photoshop
+ * wide-gamut RGB working space (`Adobe RGB (1998)`, `Display P3`, `ProPhoto RGB`).
+ */
+export function buildWideGamutIccProfile(kind: WideGamutProfileKind): Uint8Array {
+  let cached = cachedWideGamutProfiles.get(kind);
+  if (!cached) {
+    cached = buildRgbIccProfile(WIDE_GAMUT_SPECS[kind]);
+    cachedWideGamutProfiles.set(kind, cached);
+  }
+  return cached;
 }
 
 /** Return the canonical 13-byte PNG `sRGB` chunk (Perceptual intent, valid CRC). */
@@ -608,4 +691,331 @@ export function ensureSrgbColorTag(
   if (format === "jpeg") return ensureSrgbTagForJpeg(bytes);
   if (format === "webp") return ensureSrgbTagForWebp(bytes);
   return bytes;
+}
+
+/**
+ * Map a Photoshop document `colorProfileName` to one of the standard wide-gamut
+ * RGB working spaces whose PNG placement requires pre-converting sRGB pixels.
+ * Returns `null` for sRGB, empty/untagged, CMYK, Grayscale, or custom profiles.
+ */
+export function resolveWideGamutTargetProfile(
+  profileName?: string | null,
+): WideGamutProfileKind | null {
+  if (!profileName) return null;
+  const normalized = profileName
+    .replace(/\s*\(Linear RGB Profile\)\s*/gi, " ")
+    .trim()
+    .toLowerCase();
+  if (!normalized || normalized === "none" || /\bsrgb\b/.test(normalized)) {
+    return null;
+  }
+  if (/\badobe\s*rgb\b/.test(normalized)) return "adobe-rgb";
+  if (/\b(?:display|image)\s*p3\b/.test(normalized)) return "display-p3";
+  if (/\bprophoto\b|\bromm\s*rgb\b/.test(normalized)) return "prophoto-rgb";
+  return null;
+}
+
+type Matrix3x3 = readonly [
+  readonly [number, number, number],
+  readonly [number, number, number],
+  readonly [number, number, number],
+];
+
+function specToXyzMatrix(spec: RgbIccProfileSpec): Matrix3x3 {
+  const f = (v: number) => (v | 0) / 65536;
+  return [
+    [f(spec.rXYZ[0]), f(spec.gXYZ[0]), f(spec.bXYZ[0])],
+    [f(spec.rXYZ[1]), f(spec.gXYZ[1]), f(spec.bXYZ[1])],
+    [f(spec.rXYZ[2]), f(spec.gXYZ[2]), f(spec.bXYZ[2])],
+  ];
+}
+
+function invertMatrix3x3(m: Matrix3x3): Matrix3x3 {
+  const det =
+    m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) -
+    m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0]) +
+    m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+  const inv = 1 / det;
+  return [
+    [
+      (m[1][1] * m[2][2] - m[1][2] * m[2][1]) * inv,
+      (m[0][2] * m[2][1] - m[0][1] * m[2][2]) * inv,
+      (m[0][1] * m[1][2] - m[0][2] * m[1][1]) * inv,
+    ],
+    [
+      (m[1][2] * m[2][0] - m[1][0] * m[2][2]) * inv,
+      (m[0][0] * m[2][2] - m[0][2] * m[2][0]) * inv,
+      (m[0][2] * m[1][0] - m[0][0] * m[1][2]) * inv,
+    ],
+    [
+      (m[1][0] * m[2][1] - m[1][1] * m[2][0]) * inv,
+      (m[0][1] * m[2][0] - m[0][0] * m[2][1]) * inv,
+      (m[0][0] * m[1][1] - m[0][1] * m[1][0]) * inv,
+    ],
+  ];
+}
+
+function multiplyMatrix3x3(a: Matrix3x3, b: Matrix3x3): Matrix3x3 {
+  const row = (i: number): [number, number, number] => [
+    a[i][0] * b[0][0] + a[i][1] * b[1][0] + a[i][2] * b[2][0],
+    a[i][0] * b[0][1] + a[i][1] * b[1][1] + a[i][2] * b[2][1],
+    a[i][0] * b[0][2] + a[i][1] * b[1][2] + a[i][2] * b[2][2],
+  ];
+  return [row(0), row(1), row(2)];
+}
+
+const SRGB_8_TO_LINEAR = (() => {
+  const lut = new Float64Array(256);
+  for (let i = 0; i < 256; i += 1) {
+    const u = i / 255;
+    lut[i] = u <= 0.04045 ? u / 12.92 : Math.pow((u + 0.055) / 1.055, 2.4);
+  }
+  return lut;
+})();
+
+const SRGB_TO_XYZ = specToXyzMatrix(SRGB_SPEC);
+
+interface WideGamutTransform {
+  readonly matrix: Float64Array; // 9 elements row-major
+  readonly encodeLut: Uint8Array; // 65536 sqrt-spaced linear -> 8-bit encoded
+  readonly iccpChunk: Uint8Array;
+}
+
+const cachedWideGamutTransforms = new Map<
+  WideGamutProfileKind,
+  WideGamutTransform
+>();
+
+function buildPngIccpChunk(name: string, icc: Uint8Array): Uint8Array {
+  const compressed = zlibSync(icc, { level: 6 });
+  const payloadLen = name.length + 2 + compressed.byteLength; // name + NUL + compressionMethod(0) + zlib
+  const chunk = new Uint8Array(12 + payloadLen);
+  writeU32BE(chunk, 0, payloadLen);
+  writeAscii(chunk, 4, "iCCP");
+  writeAscii(chunk, 8, name);
+  chunk[8 + name.length] = 0x00;
+  chunk[8 + name.length + 1] = 0x00; // zlib/deflate
+  chunk.set(compressed, 8 + name.length + 2);
+  writeU32BE(chunk, 8 + payloadLen, crc32(chunk, 4, 4 + payloadLen));
+  return chunk;
+}
+
+function getWideGamutTransform(kind: WideGamutProfileKind): WideGamutTransform {
+  const existing = cachedWideGamutTransforms.get(kind);
+  if (existing) return existing;
+
+  const spec = WIDE_GAMUT_SPECS[kind];
+  const m = multiplyMatrix3x3(
+    invertMatrix3x3(specToXyzMatrix(spec)),
+    SRGB_TO_XYZ,
+  );
+  const matrix = new Float64Array([
+    m[0][0], m[0][1], m[0][2],
+    m[1][0], m[1][1], m[1][2],
+    m[2][0], m[2][1], m[2][2],
+  ]);
+
+  const encodeLut = new Uint8Array(65536);
+  for (let i = 0; i < 65536; i += 1) {
+    const s = i / 65535;
+    const lin = s * s;
+    let enc: number;
+    if (kind === "adobe-rgb") {
+      enc = Math.pow(lin, 256 / 563);
+    } else if (kind === "prophoto-rgb") {
+      enc = Math.pow(lin, 256 / 461);
+    } else {
+      enc =
+        lin <= 0.0031308
+          ? lin * 12.92
+          : 1.055 * Math.pow(lin, 1 / 2.4) - 0.055;
+    }
+    encodeLut[i] = Math.max(0, Math.min(255, Math.round(enc * 255)));
+  }
+
+  const icc = buildWideGamutIccProfile(kind);
+  const iccpChunk = buildPngIccpChunk(spec.description, icc);
+  const transform: WideGamutTransform = { matrix, encodeLut, iccpChunk };
+  cachedWideGamutTransforms.set(kind, transform);
+  return transform;
+}
+
+function replacePngSrgbWithIccp(
+  pngBytes: Uint8Array,
+  iccpChunk: Uint8Array,
+): Uint8Array {
+  // Strip any leading `sRGB` chunk emitted by `encodeCompressedPng` (PNG spec forbids both `sRGB` and `iCCP`)
+  // and place `iCCP` directly after `IHDR`.
+  const parts: Uint8Array[] = [pngBytes.subarray(0, 8)];
+  let pos = 8;
+  let inserted = false;
+  while (pos + 12 <= pngBytes.byteLength) {
+    const length = readU32BE(pngBytes, pos);
+    const type = String.fromCharCode(
+      pngBytes[pos + 4],
+      pngBytes[pos + 5],
+      pngBytes[pos + 6],
+      pngBytes[pos + 7],
+    );
+    const nextPos = pos + 12 + length;
+    if (nextPos > pngBytes.byteLength) return pngBytes;
+
+    if (type !== "sRGB") {
+      parts.push(pngBytes.subarray(pos, nextPos));
+    }
+    if (type === "IHDR" && !inserted) {
+      parts.push(iccpChunk);
+      inserted = true;
+    }
+    pos = nextPos;
+  }
+  let total = 0;
+  for (const part of parts) total += part.byteLength;
+  const out = new Uint8Array(total);
+  let off = 0;
+  for (const part of parts) {
+    out.set(part, off);
+    off += part.byteLength;
+  }
+  return out;
+}
+
+function isSrgbConvertiblePng(bytes: Uint8Array): boolean {
+  if (
+    bytes.byteLength < 33 ||
+    bytes[0] !== 0x89 ||
+    bytes[1] !== 0x50 ||
+    bytes[2] !== 0x4e ||
+    bytes[3] !== 0x47 ||
+    bytes[4] !== 0x0d ||
+    bytes[5] !== 0x0a ||
+    bytes[6] !== 0x1a ||
+    bytes[7] !== 0x0a
+  ) {
+    return false;
+  }
+
+  let hasIhdr = false;
+  let hasSrgb = false;
+  let hasNonSrgbColorChunk = false;
+  let pos = 8;
+
+  while (pos + 12 <= bytes.byteLength) {
+    const length = readU32BE(bytes, pos);
+    const type = String.fromCharCode(
+      bytes[pos + 4],
+      bytes[pos + 5],
+      bytes[pos + 6],
+      bytes[pos + 7],
+    );
+    const dataStart = pos + 8;
+    const nextPos = dataStart + length + 4;
+    if (nextPos > bytes.byteLength) return false;
+
+    if (type === "IHDR") {
+      if (length < 13 || hasIhdr) return false;
+      hasIhdr = true;
+      const colorType = bytes[dataStart + 9];
+      // Leave Grayscale (0) and Grayscale+Alpha (4) untouched.
+      if (colorType !== 2 && colorType !== 3 && colorType !== 6) {
+        return false;
+      }
+    } else if (type === "iCCP" || type === "cICP") {
+      // Preserve any existing embedded ICC or CICP profile (also makes conversion idempotent).
+      return false;
+    } else if (type === "sRGB") {
+      hasSrgb = true;
+    } else if (type === "gAMA" || type === "cHRM") {
+      hasNonSrgbColorChunk = true;
+    } else if (type === "IDAT" || type === "IEND") {
+      break;
+    }
+    pos = nextPos;
+  }
+
+  return hasIhdr && (hasSrgb || !hasNonSrgbColorChunk);
+}
+
+/**
+ * Pre-convert an untagged or `sRGB`-chunk-only RGB/RGBA PNG into the target
+ * Photoshop document's wide-gamut RGB space (`Adobe RGB (1998)`, `Display P3`,
+ * or `ProPhoto RGB`) and embed the matching ICC v2 profile via `iCCP`.
+ *
+ * Photoshop's `placeEvent` ignores PNG `sRGB` chunks (and even `iCCP` sRGB on
+ * some Color Settings policies) when placing into wide-gamut documents, causing
+ * vivid colors to oversaturate. Pre-converting pixels + embedding the document's
+ * matching ICC profile preserves exact colorimetry across all policies.
+ *
+ * Returns `pngBytes` untouched for sRGB/unknown documents, grayscale PNGs,
+ * PNGs that already carry `iCCP`/`cICP`, or undecodable buffers.
+ */
+export function convertSrgbPngForTargetProfile(
+  pngBytes: Uint8Array,
+  targetProfileName?: string | null,
+): Uint8Array {
+  const kind = resolveWideGamutTargetProfile(targetProfileName);
+  if (!kind || !isSrgbConvertiblePng(pngBytes)) {
+    return pngBytes;
+  }
+
+  const decoded = decodePngToRgba(pngBytes);
+  if (!decoded) return pngBytes;
+
+  const { width, height, rgba } = decoded;
+  const pixelCount = width * height;
+  let hasAlpha = false;
+  for (let i = 3; i < rgba.byteLength; i += 4) {
+    if (rgba[i] !== 255) {
+      hasAlpha = true;
+      break;
+    }
+  }
+
+  const { matrix: m, encodeLut, iccpChunk } = getWideGamutTransform(kind);
+  const m00 = m[0], m01 = m[1], m02 = m[2];
+  const m10 = m[3], m11 = m[4], m12 = m[5];
+  const m20 = m[6], m21 = m[7], m22 = m[8];
+
+  const channels: 3 | 4 = hasAlpha ? 4 : 3;
+  const outPixels = new Uint8Array(pixelCount * channels);
+
+  if (hasAlpha) {
+    for (let src = 0; src < rgba.byteLength; src += 4) {
+      const lr = SRGB_8_TO_LINEAR[rgba[src]];
+      const lg = SRGB_8_TO_LINEAR[rgba[src + 1]];
+      const lb = SRGB_8_TO_LINEAR[rgba[src + 2]];
+
+      const tr = m00 * lr + m01 * lg + m02 * lb;
+      const tg = m10 * lr + m11 * lg + m12 * lb;
+      const tb = m20 * lr + m21 * lg + m22 * lb;
+
+      outPixels[src] =
+        tr <= 0 ? 0 : tr >= 1 ? 255 : encodeLut[(Math.sqrt(tr) * 65535 + 0.5) | 0];
+      outPixels[src + 1] =
+        tg <= 0 ? 0 : tg >= 1 ? 255 : encodeLut[(Math.sqrt(tg) * 65535 + 0.5) | 0];
+      outPixels[src + 2] =
+        tb <= 0 ? 0 : tb >= 1 ? 255 : encodeLut[(Math.sqrt(tb) * 65535 + 0.5) | 0];
+      outPixels[src + 3] = rgba[src + 3];
+    }
+  } else {
+    for (let src = 0, dst = 0; src < rgba.byteLength; src += 4, dst += 3) {
+      const lr = SRGB_8_TO_LINEAR[rgba[src]];
+      const lg = SRGB_8_TO_LINEAR[rgba[src + 1]];
+      const lb = SRGB_8_TO_LINEAR[rgba[src + 2]];
+
+      const tr = m00 * lr + m01 * lg + m02 * lb;
+      const tg = m10 * lr + m11 * lg + m12 * lb;
+      const tb = m20 * lr + m21 * lg + m22 * lb;
+
+      outPixels[dst] =
+        tr <= 0 ? 0 : tr >= 1 ? 255 : encodeLut[(Math.sqrt(tr) * 65535 + 0.5) | 0];
+      outPixels[dst + 1] =
+        tg <= 0 ? 0 : tg >= 1 ? 255 : encodeLut[(Math.sqrt(tg) * 65535 + 0.5) | 0];
+      outPixels[dst + 2] =
+        tb <= 0 ? 0 : tb >= 1 ? 255 : encodeLut[(Math.sqrt(tb) * 65535 + 0.5) | 0];
+    }
+  }
+
+  const encoded = encodeCompressedPng(outPixels, width, height, channels, 1);
+  return replacePngSrgbWithIccp(encoded, iccpChunk);
 }

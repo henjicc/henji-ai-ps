@@ -2,6 +2,7 @@ package psdetect
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -128,8 +129,8 @@ func ReadInstalledBridgeVersion(pluginsDir string) string {
 	}
 	winBridge := filepath.Join(pluginsDir, BridgeFileName)
 	if st, err := os.Stat(winBridge); err == nil && !st.IsDir() {
-		if ver, verr := ReadPEVersion(winBridge); verr == nil && ver.String() != "" {
-			return ver.String()
+		if ver, verr := ReadPEVersion(winBridge); verr == nil && (ver.Major > 0 || ver.Minor > 0 || ver.Build > 0) {
+			return fmt.Sprintf("%d.%d.%d", ver.Major, ver.Minor, ver.Build)
 		}
 		return "0.1.0"
 	}

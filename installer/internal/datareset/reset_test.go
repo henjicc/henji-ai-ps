@@ -31,11 +31,12 @@ func makeTestEnv(t *testing.T, fixedNow *int64) (execEnv, string) {
 	t.Helper()
 	root := t.TempDir()
 	env := execEnv{
-		prefsDir:       filepath.Join(root, appinstall.PrefsDirName),
-		updateCacheDir: filepath.Join(root, appinstall.UpdateCacheDirName),
-		uxpStorageDir:  filepath.Join(root, "Adobe", "UXP", uxpStorageDirName),
-		selfExe:        filepath.Join(root, appinstall.InstallDirName, appinstall.ExeName),
-		systemDirs:     appinstall.DefaultSystemDirs(),
+		prefsDir:         filepath.Join(root, appinstall.PrefsDirName),
+		updateCacheDir:   filepath.Join(root, appinstall.UpdateCacheDirName),
+		uxpStorageDir:    filepath.Join(root, "Adobe", "UXP", uxpStorageDirName),
+		companionDataDir: filepath.Join(root, "HenjiAI", "companion", "data"),
+		selfExe:          filepath.Join(root, appinstall.InstallDirName, appinstall.ExeName),
+		systemDirs:       appinstall.DefaultSystemDirs(),
 		nowMs: func() int64 {
 			if fixedNow != nil {
 				return *fixedNow
