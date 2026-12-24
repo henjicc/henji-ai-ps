@@ -19,6 +19,7 @@ import { sanitizeLogValue } from "../ai-sdk/logger";
 import {
   ComfyClientError,
   ComfyUiClient,
+  createHistoryError,
   normalizeComfyBaseUrl,
   type ComfyConnectionConfig,
   type ComfyHistoryEntry,
@@ -231,6 +232,22 @@ function composeRgbaWithAlphaMask(
     height: source.height,
     channels: 4,
   };
+}
+
+/** `LoadImage` reads its mask from alpha, so a grayscale upload would yield an empty mask. */
+function maskToAlphaMedia(
+  mask: ComfyUploadMedia,
+  invert?: boolean,
+): ComfyUploadMedia {
+  if (mask.kind !== "raw" || mask.channels !== 1) return mask;
+  const blank = {
+    kind: "raw",
+    pixels: new Uint8Array(mask.width * mask.height * 3),
+    width: mask.width,
+    height: mask.height,
+    channels: 3,
+  } as const;
+  return composeRgbaWithAlphaMask(blank, mask, invert) ?? mask;
 }
 
 function isNativeSuperLoaderNode(node: ComfyApiPrompt[string] | undefined): boolean {
@@ -508,10 +525,11 @@ export function compileRuntimePrompt(
     }
   }
 
-  // 6. Inject prompt & negativePrompt
+  // 6. Inject prompt & negativePrompt (a blank prompt keeps the workflow's own text)
   if (
     inputs.prompt &&
     typeof payload.prompt === "string" &&
+    payload.prompt.trim() &&
     !(inputs.prompt.field === "media" && superLoaderNodeIds.has(inputs.prompt.nodeId))
   ) {
     const node = compiled[inputs.prompt.nodeId];
@@ -1276,7 +1294,9 @@ export class ComfyUiGenerationBridge {
       this.assertNotCancelled(isCancelled);
       const res = await this.client.uploadMedia(
         config,
-        request.maskMedia,
+        inputs.mask.kind === "load_image_alpha"
+          ? maskToAlphaMedia(request.maskMedia, inputs.mask.invert)
+          : request.maskMedia,
         caps,
         { isCancelled },
       );
@@ -1511,10 +1531,7 @@ export class ComfyUiGenerationBridge {
 
     if (history && isHistoryCompleteForResume(history)) {
       if (history.status?.status_str === "error") {
-        throw new ComfyClientError(
-          "execution_error",
-          "ComfyUI workflow execution failed on server",
-        );
+        throw createHistoryError(history);
       }
       const collected = collectOutputsFromHistory(history, outputBindings);
       const { resultUrls, outputs } = await this.downloadCollectedOutputs(
@@ -1537,10 +1554,7 @@ export class ComfyUiGenerationBridge {
       history = await this.client.getHistory(config, promptId, { isCancelled });
       if (history && isHistoryCompleteForResume(history)) {
         if (history.status?.status_str === "error") {
-          throw new ComfyClientError(
-            "execution_error",
-            "ComfyUI workflow execution failed on server",
-          );
+          throw createHistoryError(history);
         }
         const collected = collectOutputsFromHistory(history, outputBindings);
         const { resultUrls, outputs } = await this.downloadCollectedOutputs(

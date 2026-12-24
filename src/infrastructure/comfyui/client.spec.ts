@@ -696,6 +696,62 @@ describe("ComfyUiClient", () => {
     expect(states.length).toBeGreaterThanOrEqual(3);
   });
 
+  it("keeps waiting past the deadline while the server still lists the prompt", async () => {
+    let state: "queued" | "gone" | "done" = "queued";
+    const client = new ComfyUiClient({
+      pollIntervalMs: 5,
+      fetchImpl: async (url) => {
+        if (String(url).endsWith("/queue")) {
+          return jsonResponse({
+            queue_running: [],
+            queue_pending: state === "queued" ? [[1, "slow", {}]] : [],
+          });
+        }
+        return jsonResponse(
+          state === "done"
+            ? { slow: { status: { completed: true, status_str: "success" }, outputs: {} } }
+            : {},
+        );
+      },
+    });
+    const watch = () =>
+      client.watchExecution({ baseUrl: "http://127.0.0.1:8188" }, "slow", "cli", {
+        timeoutMs: 20,
+      });
+
+    const slow = watch();
+    setTimeout(() => {
+      state = "done";
+    }, 120);
+    await expect(slow).resolves.toMatchObject({ status: { completed: true } });
+
+    state = "gone";
+    await expect(watch()).rejects.toMatchObject({ code: "timeout" });
+  });
+
+  it("reports a server-side interruption instead of treating it as a plugin cancel", async () => {
+    const client = new ComfyUiClient({
+      pollIntervalMs: 5,
+      fetchImpl: async () =>
+        jsonResponse({
+          stopped: {
+            status: {
+              completed: false,
+              status_str: "error",
+              messages: [["execution_interrupted", { prompt_id: "stopped" }]],
+            },
+            outputs: {},
+          },
+        }),
+    });
+    await expect(
+      client.watchExecution({ baseUrl: "http://127.0.0.1:8188" }, "stopped", "cli"),
+    ).rejects.toMatchObject({
+      code: "interrupted",
+      message: t("comfy_error_interrupted"),
+    });
+  });
+
   it("surfaces ComfyUI /prompt node_errors clearly", async () => {
     const fetchMock = vi.fn<ComfyFetch>(async () =>
       jsonResponse(

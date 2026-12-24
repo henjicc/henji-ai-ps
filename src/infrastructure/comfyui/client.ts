@@ -40,6 +40,7 @@ export type ComfyClientErrorCode =
   | "unreachable"
   | "timeout"
   | "cancelled"
+  | "interrupted"
   | "node_errors"
   | "preflight_failed"
   | "http_error"
@@ -503,10 +504,18 @@ function extractQueuePromptId(entry: unknown): string | null {
   return null;
 }
 
-function extractHistoryError(entry: ComfyHistoryEntry): string {
+/** Stopped from the ComfyUI side; "cancelled" is reserved for the user cancelling in the plugin. */
+function interruptedError(): ComfyClientError {
+  return new ComfyClientError("interrupted", t("comfy_error_interrupted"));
+}
+
+export function createHistoryError(entry: ComfyHistoryEntry): ComfyClientError {
   const messages = entry.status?.messages;
   if (Array.isArray(messages)) {
     for (const msg of messages) {
+      if (Array.isArray(msg) && msg[0] === "execution_interrupted") {
+        return interruptedError();
+      }
       if (
         Array.isArray(msg) &&
         msg[0] === "execution_error" &&
@@ -515,11 +524,17 @@ function extractHistoryError(entry: ComfyHistoryEntry): string {
         const err = msg[1];
         const node = err.node_type ?? err.node_id ?? "unknown";
         const exc = err.exception_message ?? err.exception_type ?? "execution error";
-        return `ComfyUI execution failed at ${String(node)}: ${String(exc)}`;
+        return new ComfyClientError(
+          "execution_error",
+          `ComfyUI execution failed at ${String(node)}: ${String(exc)}`,
+        );
       }
     }
   }
-  return "ComfyUI workflow execution failed";
+  return new ComfyClientError(
+    "execution_error",
+    "ComfyUI workflow execution failed",
+  );
 }
 
 /** Response whose body reads stay bound to the request deadline and cancellation. */
@@ -1979,12 +1994,7 @@ export class ComfyUiClient {
           if (settled) return;
           if (entry && isHistoryComplete(entry)) {
             if (entry.status?.status_str === "error") {
-              settleReject(
-                new ComfyClientError(
-                  "execution_error",
-                  extractHistoryError(entry),
-                ),
-              );
+              settleReject(createHistoryError(entry));
               return;
             }
             settleResolve(entry);
@@ -2226,12 +2236,7 @@ export class ComfyUiClient {
             break;
           }
           case "execution_interrupted":
-            settleReject(
-              new ComfyClientError(
-                "cancelled",
-                "ComfyUI execution was interrupted on the server",
-              ),
-            );
+            settleReject(interruptedError());
             break;
         }
       };
@@ -2309,14 +2314,43 @@ export class ComfyUiClient {
         };
       };
 
-      timeoutTimer = setTimeout(() => {
-        settleReject(
-          new ComfyClientError(
-            "timeout",
-            `ComfyUI execution timed out after ${timeoutMs}ms`,
-          ),
-        );
-      }, timeoutMs);
+      // Queue waits and slow models can outlast any fixed limit, so the deadline only
+      // applies once the server no longer lists the prompt (or cannot be reached).
+      const onDeadline = async () => {
+        let active = false;
+        try {
+          const queue = await this.getQueue(config, {
+            isCancelled: options.isCancelled,
+            timeoutMs: Math.min(timeoutMs, 15_000),
+          });
+          active = [...queue.queue_running, ...queue.queue_pending].some(
+            (entry) => extractQueuePromptId(entry) === promptId,
+          );
+        } catch (error) {
+          this.logWarn("ComfyUI queue check at deadline failed", {
+            promptId,
+            error,
+          });
+        }
+        if (settled) return;
+        if (active) {
+          armDeadline();
+          return;
+        }
+        // It may have just finished: leave room for the history poll to pick it up.
+        timeoutTimer = setTimeout(() => {
+          settleReject(
+            new ComfyClientError(
+              "timeout",
+              `ComfyUI execution timed out after ${timeoutMs}ms`,
+            ),
+          );
+        }, pollIntervalMs * 3);
+      };
+      const armDeadline = () => {
+        timeoutTimer = setTimeout(() => void onDeadline(), timeoutMs);
+      };
+      armDeadline();
 
       if (options.isCancelled) {
         cancelTimer = setInterval(() => {
