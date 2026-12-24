@@ -111,7 +111,7 @@ type Follower struct {
 	onStateChange  func(WindowState)
 	onDockChange   func(Edge)
 	pendingState   *WindowState
-	activateWaiter []chan struct{}
+	activateWaiter []chan bool
 }
 
 // active is read by the hook callback, which carries no user data; one follower runs at a time.
@@ -176,15 +176,16 @@ func (f *Follower) FocusHost() {
 	procPostThreadMessage.Call(uintptr(f.thread), wmFocusPS, 0, 0)
 }
 
-// ActivateForTextInput temporarily allows the companion window to become active
-// and brings it to foreground so keyboard typing and IME work inside text fields.
-func (f *Follower) ActivateForTextInput() {
-	done := make(chan struct{})
+// ActivateForTextInput ensures the companion window can receive keyboard input and
+// transitions it from WS_EX_NOACTIVATE background to foreground when needed.
+// Returns true ONLY when an actual activation transition occurred (false if already active).
+func (f *Follower) ActivateForTextInput() bool {
+	done := make(chan bool, 1)
 	f.mu.Lock()
 	f.activateWaiter = append(f.activateWaiter, done)
 	f.mu.Unlock()
 	procPostThreadMessage.Call(uintptr(f.thread), wmActivateText, 0, 0)
-	<-done
+	return <-done
 }
 
 // RestoreHostFocus re-enables non-activating tool-window mode and, if the companion
@@ -390,19 +391,35 @@ func attachThreadInput(a, b uint32, attach bool) bool {
 	return r != 0
 }
 
+func hasNoActivate(h windows.HWND) bool {
+	if h == 0 {
+		return false
+	}
+	ex, _, _ := procGetWindowLongPtr.Call(uintptr(h), gwlExStyle)
+	return ex&wsExNoActivate != 0
+}
+
 func (f *Follower) applyActivateForTextInput() {
+	changed := false
 	defer func() {
 		f.mu.Lock()
 		waiters := f.activateWaiter
 		f.activateWaiter = nil
 		f.mu.Unlock()
 		for _, ch := range waiters {
+			ch <- changed
 			close(ch)
 		}
 	}()
 	if f.self == 0 {
 		return
 	}
+	// Pure no-op when already foreground and activatable so repeated clicks inside
+	// text inputs never trigger redundant SetForegroundWindow / WebView2 MoveFocus calls.
+	if windows.GetForegroundWindow() == f.self && !hasNoActivate(f.self) {
+		return
+	}
+	changed = true
 	f.setNoActivate(false)
 	if f.host != 0 && !isTopmost(f.self) {
 		f.setZSync(hwndTopmost)
@@ -628,6 +645,9 @@ func (f *Follower) onTimer() {
 		return
 	}
 	fg := windows.GetForegroundWindow()
+	if fg == 0 {
+		return
+	}
 	if processOf(fg) != windows.GetCurrentProcessId() {
 		f.setNoActivate(true)
 	}
@@ -718,6 +738,10 @@ func (f *Follower) refresh(foreground windows.HWND) {
 		foreground = windows.GetForegroundWindow()
 	}
 	if pid := processOf(foreground); pid == f.pid.Load() || pid == windows.GetCurrentProcessId() {
+		// Do not raise f.self over our own modal file/alert dialogs.
+		if pid == windows.GetCurrentProcessId() && foreground != f.self {
+			return
+		}
 		if !isTopmost(f.self) || !isAbove(f.self, f.host) {
 			f.setZSync(hwndTopmost)
 		}

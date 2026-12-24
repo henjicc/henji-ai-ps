@@ -18,7 +18,7 @@ func (s *HostService) API() *DesktopAPI { return &DesktopAPI{s: s} }
 
 func (a *DesktopAPI) Init() InitInfo                               { return a.s.Init() }
 func (a *DesktopAPI) FocusPhotoshop()                              { a.s.FocusPhotoshop() }
-func (a *DesktopAPI) ActivateTextInput()                           { a.s.ActivateTextInput() }
+func (a *DesktopAPI) ActivateTextInput() bool                        { return a.s.ActivateTextInput() }
 func (a *DesktopAPI) RestorePhotoshopFocus()                       { a.s.RestorePhotoshopFocus() }
 func (a *DesktopAPI) ToggleDock()                                  { a.s.ToggleDock() }
 func (a *DesktopAPI) ReconnectBridge()                             { a.s.ReconnectBridge() }

@@ -1910,3 +1910,130 @@ func TestLiveArtboardPlacement(t *testing.T) {
 	}
 	t.Logf("historyRollback cleanly restored original flat doc (layers=%d, size=%vx%v)", len(rbDoc.Layers), rbDoc.Width, rbDoc.Height)
 }
+
+func TestLiveMultiArtboardMentionCapture(t *testing.T) {
+	if os.Getenv("HENJI_PS_LIVE") == "" {
+		t.Skip("HENJI_PS_LIVE is not set")
+	}
+	dir, _ := SocketDir()
+	client, err := Discover(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	h, err := NewHost(ctx, client)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var created struct {
+		DocumentID int `json:"documentId"`
+	}
+	if err := h.Call(ctx, "domOp", map[string]any{
+		"op": "createDocument", "width": 1280, "height": 768, "resolution": 72,
+		"name": "henji-live-mention-test", "mode": "rgb", "fill": "white",
+	}, &created); err != nil {
+		t.Fatalf("createDocument: %v", err)
+	}
+	defer func() {
+		var ignored map[string]any
+		_ = h.Call(ctx, "domOp", map[string]any{"op": "closeDocument", "documentId": created.DocumentID}, &ignored)
+	}()
+
+	runBP := func(descs []any) {
+		t.Helper()
+		var out map[string]any
+		if err := h.Call(ctx, "batchPlay", map[string]any{"descriptors": descs, "withState": false}, &out); err != nil {
+			t.Fatalf("batchPlay: %v", err)
+		}
+	}
+	runBP([]any{
+		map[string]any{
+			"_obj": "set", "_target": []any{map[string]any{"_ref": "layer", "_property": "background"}},
+			"to": map[string]any{"_obj": "layer", "opacity": map[string]any{"_unit": "percentUnit", "_value": 100}, "mode": map[string]any{"_enum": "blendMode", "_value": "normal"}},
+		},
+		map[string]any{"_obj": "selectAllLayers", "_target": []any{map[string]any{"_ref": "layer", "_enum": "ordinal", "_value": "targetEnum"}}},
+		map[string]any{
+			"_obj": "make", "_target": []any{map[string]any{"_ref": "artboardSection"}},
+			"from": map[string]any{"_ref": "layer", "_enum": "ordinal", "_value": "targetEnum"},
+			"using": map[string]any{"_obj": "artboardSection", "name": "画板 1"},
+			"artboardRect": map[string]any{"_obj": "classFloatRect", "top": 0, "left": 0, "bottom": 768, "right": 1280},
+			"name": "画板 1",
+		},
+		map[string]any{
+			"_obj": "make", "_target": []any{map[string]any{"_ref": "artboardSection"}},
+			"using": map[string]any{"_obj": "artboardSection", "name": "画板 2"},
+			"artboardRect": map[string]any{"_obj": "classFloatRect", "top": 0, "left": 1408, "bottom": 1536, "right": 2432},
+			"name": "画板 2",
+			"artboard": map[string]any{
+				"_obj": "artboard",
+				"artboardRect": map[string]any{"_obj": "classFloatRect", "top": 0, "left": 1408, "bottom": 1536, "right": 2432},
+				"artboardBackgroundType": 1,
+			},
+		},
+	})
+
+	// Check fullState layer tree + doc dimensions
+	stRaw, err := h.RawCall(ctx, "fullState", nil)
+	if err != nil {
+		t.Fatalf("fullState: %v", err)
+	}
+	stBytes, _ := json.Marshal(stRaw)
+	var stParsed struct {
+		Documents []struct {
+			ID     int `json:"id"`
+			Width  int `json:"width"`
+			Height int `json:"height"`
+			Layers any `json:"layers"`
+		} `json:"documents"`
+	}
+	_ = json.Unmarshal(stBytes, &stParsed)
+	var docW, docH int
+	for _, d := range stParsed.Documents {
+		if d.ID == created.DocumentID {
+			docW, docH = d.Width, d.Height
+			lj, _ := json.Marshal(d.Layers)
+			t.Logf("doc=%dx%d layers=%s", docW, docH, string(lj))
+		}
+	}
+
+	// Test 1: SkipFallbackExport with padded docW x docH should still return captured artboard union without flashing.
+	t0 := time.Now()
+	cap1, err := h.CaptureRegion(ctx, CaptureRegionRequest{
+		DocumentID:         created.DocumentID,
+		SourceBounds:       &PixelBounds{Left: 0, Top: 0, Right: docW, Bottom: docH},
+		TargetWidth:        256,
+		TargetHeight:       256,
+		ApplyAlpha:         false,
+		SkipFallbackExport: true,
+	})
+	if err != nil {
+		t.Fatalf("cap1: %v", err)
+	}
+	t.Logf("cap1 (SourceBounds=0,0,%d,%d, SkipFallbackExport=true): %dx%d src=%+v in %v",
+		docW, docH, cap1.Width, cap1.Height, cap1.SourceBounds, time.Since(t0))
+	if cap1.Width <= 0 || cap1.Height <= 0 {
+		t.Fatalf("cap1 returned empty image on padded multi-artboard doc!")
+	}
+
+	// Test 2: SkipFallbackExport with SourceBounds = nil
+	t1 := time.Now()
+	cap2, err := h.CaptureRegion(ctx, CaptureRegionRequest{
+		DocumentID:         created.DocumentID,
+		TargetWidth:        256,
+		TargetHeight:       256,
+		ApplyAlpha:         false,
+		SkipFallbackExport: true,
+	})
+	if err != nil {
+		t.Fatalf("cap2: %v", err)
+	}
+	t.Logf("cap2 (SourceBounds=nil, SkipFallbackExport=true): %dx%d src=%+v in %v",
+		cap2.Width, cap2.Height, cap2.SourceBounds, time.Since(t1))
+
+	if cap2.Width <= 0 || cap2.Height <= 0 {
+		t.Fatalf("cap2 returned empty image on multi-artboard doc!")
+	}
+}

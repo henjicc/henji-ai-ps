@@ -363,19 +363,21 @@ func (s *HostService) FocusPhotoshop() {
 	}
 }
 
-// ActivateTextInput temporarily activates the companion window so keyboard typing and IME work
-// inside text inputs/prompt editors.
-func (s *HostService) ActivateTextInput() {
+// ActivateTextInput activates the companion window only when it is not yet foreground,
+// returning true when an activation transition occurred so JS knows whether to re-focus DOM.
+func (s *HostService) ActivateTextInput() bool {
 	s.psMu.Lock()
 	f := s.follower
 	w := s.win
 	s.psMu.Unlock()
-	if f != nil {
-		f.ActivateForTextInput()
+	if f == nil {
+		return false
 	}
-	if w != nil {
+	changed := f.ActivateForTextInput()
+	if changed && w != nil {
 		w.Focus()
 	}
+	return changed
 }
 
 // RestorePhotoshopFocus re-enables non-activating mode and returns foreground activation to

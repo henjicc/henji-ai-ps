@@ -151,7 +151,7 @@ func (h *Host) CaptureRegion(ctx context.Context, req CaptureRegionRequest) (*Ca
 				}
 				return extractGrayRegion(mask, capLeft, capTop, req.SourceBounds, req.TargetWidth, req.TargetHeight), nil
 			}
-			if req.SourceBounds != nil {
+			if req.SourceBounds != nil && !req.SkipFallbackExport {
 				if req.SourceBounds.Left < capLeft || req.SourceBounds.Top < capTop ||
 					req.SourceBounds.Right > capRight || req.SourceBounds.Bottom > capBottom {
 					needFullExport = true

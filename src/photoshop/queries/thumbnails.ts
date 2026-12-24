@@ -461,38 +461,77 @@ export async function listDocumentLayersWithThumbnails(
     typeof (photoshop as { __henjiPlaceCompound?: unknown })
       ?.__henjiPlaceCompound === "function";
 
+  const visibleContentLayers = layers.filter(
+    (layer) => !layer.isGroup && !artboardById.has(layer.id) && layer.visible,
+  );
+  const needCompanionBatchCapture =
+    isDesktopCompanion &&
+    (artboardCtx.artboards.length > 0 || visibleContentLayers.length === 1);
+
   const candidates = isDesktopCompanion
     ? []
     : layers
         .filter((layer) => !layer.isGroup && !artboardById.has(layer.id))
         .slice(0, maxThumbnails);
 
-  if (artboardCtx.artboards.length > 0 || candidates.length > 0) {
+  if (
+    needCompanionBatchCapture ||
+    artboardCtx.artboards.length > 0 ||
+    candidates.length > 0
+  ) {
     await runInModal("Capture Layer Thumbnails", async () => {
       const activeDoc = app.activeDocument;
       if (!activeDoc || activeDoc.id !== doc.id) return;
 
-      if (isDesktopCompanion && artboardCtx.artboards.length > 0) {
-        // Companion mode: capture the composite ONCE in memory (zero doc.duplicate flashing,
-        // ~100ms total) and slice all artboard thumbnails in JS, while skipping per-layer
-        // doc.duplicate exports that would flash Photoshop tabs and stall multi-artboard docs.
+      if (isDesktopCompanion) {
+        // Companion mode: capture the composite ONCE in memory (zero doc.duplicate flashing)
+        // using the exact union of artboard rects (Photoshop pads doc.width/height beyond
+        // artboards on multi-artboard docs), slice all artboard thumbnails in JS, and also
+        // reuse the same composite for any artboard/flat doc that has a single visible layer.
         try {
-          const fullBounds = {
-            left: 0,
-            top: 0,
-            right: docW,
-            bottom: docH,
-            width: docW,
-            height: docH,
+          let unionLeft = 0;
+          let unionTop = 0;
+          let unionRight = docW;
+          let unionBottom = docH;
+          if (artboardCtx.artboards.length > 0) {
+            unionLeft = Infinity;
+            unionTop = Infinity;
+            unionRight = -Infinity;
+            unionBottom = -Infinity;
+            for (const ab of artboardCtx.artboards) {
+              if (ab.bounds.left < unionLeft) unionLeft = ab.bounds.left;
+              if (ab.bounds.top < unionTop) unionTop = ab.bounds.top;
+              if (ab.bounds.right > unionRight) unionRight = ab.bounds.right;
+              if (ab.bounds.bottom > unionBottom) unionBottom = ab.bounds.bottom;
+            }
+            unionLeft = Math.max(0, Math.floor(unionLeft));
+            unionTop = Math.max(0, Math.floor(unionTop));
+            unionRight = Math.max(unionLeft + 1, Math.min(docW, Math.ceil(unionRight)));
+            unionBottom = Math.max(unionTop + 1, Math.min(docH, Math.ceil(unionBottom)));
+          }
+          const batchBounds = {
+            left: unionLeft,
+            top: unionTop,
+            right: unionRight,
+            bottom: unionBottom,
+            width: unionRight - unionLeft,
+            height: unionBottom - unionTop,
           };
           const batchEdge = Math.min(
             512,
-            Math.max(maxEdge * 4, maxEdge * artboardCtx.artboards.length),
+            Math.max(
+              maxEdge * 4,
+              maxEdge * Math.max(1, artboardCtx.artboards.length),
+            ),
           );
-          const batchTarget = computeTargetSize(docW, docH, batchEdge);
+          const batchTarget = computeTargetSize(
+            batchBounds.width,
+            batchBounds.height,
+            batchEdge,
+          );
           const composite = await readCompositePixelsResilient(
             activeDoc.id,
-            fullBounds,
+            batchBounds,
             batchTarget,
             {
               applyAlpha: false,
@@ -501,9 +540,31 @@ export async function listDocumentLayersWithThumbnails(
             },
           );
           if (composite) {
+            const capSrc = composite.sourceBounds;
+            const overlapsComposite = (r: {
+              left: number;
+              top: number;
+              right: number;
+              bottom: number;
+            }) =>
+              r.right > capSrc.left &&
+              r.left < capSrc.right &&
+              r.bottom > capSrc.top &&
+              r.top < capSrc.bottom;
+
+            const layersByArtboard = new Map<number, DocumentLayerSummary[]>();
+            for (const layer of visibleContentLayers) {
+              const owner = ownerMap.get(layer.id);
+              if (owner) {
+                const list = layersByArtboard.get(owner.artboardId) ?? [];
+                list.push(layer);
+                layersByArtboard.set(owner.artboardId, list);
+              }
+            }
+
             for (const ab of artboardCtx.artboards.slice(0, maxThumbnails)) {
               const clampedAb = clampBoundsToDocumentPixels(ab.bounds, docW, docH);
-              if (!clampedAb) continue;
+              if (!clampedAb || !overlapsComposite(clampedAb)) continue;
               const abTarget = computeTargetSize(
                 clampedAb.width,
                 clampedAb.height,
@@ -515,11 +576,35 @@ export async function listDocumentLayersWithThumbnails(
                 abTarget.width,
                 abTarget.height,
               );
-              if (dataUrl) thumbById.set(ab.id, dataUrl);
+              if (dataUrl) {
+                thumbById.set(ab.id, dataUrl);
+                // When an artboard has a single visible content layer, reuse the exact
+                // artboard composite thumbnail for that layer with zero extra PS calls.
+                const abLayers = layersByArtboard.get(ab.id);
+                if (abLayers && abLayers.length === 1) {
+                  thumbById.set(abLayers[0].id, dataUrl);
+                }
+              }
+            }
+
+            if (
+              artboardCtx.artboards.length === 0 &&
+              visibleContentLayers.length === 1 &&
+              overlapsComposite(batchBounds)
+            ) {
+              const sole = visibleContentLayers[0];
+              const soleTarget = computeTargetSize(docW, docH, maxEdge);
+              const dataUrl = cropAndResizeCompositeThumbnail(
+                composite,
+                batchBounds,
+                soleTarget.width,
+                soleTarget.height,
+              );
+              if (dataUrl) thumbById.set(sole.id, dataUrl);
             }
           }
         } catch {
-          // Graceful fallback to artboard icon.
+          // Graceful fallback to icons.
         }
         return;
       }

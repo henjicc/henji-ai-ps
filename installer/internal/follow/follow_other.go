@@ -15,6 +15,6 @@ func (*Follower) ToggleDock()                        {}
 func (*Follower) Restore(WindowState)                {}
 func (*Follower) Present()                           {}
 func (*Follower) FocusHost()                         {}
-func (*Follower) ActivateForTextInput()              {}
+func (*Follower) ActivateForTextInput() bool         { return false }
 func (*Follower) RestoreHostFocus()                  {}
 func (*Follower) Stop()                              {}

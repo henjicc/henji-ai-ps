@@ -300,12 +300,15 @@ describe("captureActiveCanvasThumbnail", () => {
       const ab1 = items.find((i) => i.id === 10);
       const ab2 = items.find((i) => i.id === 20);
       const layerA = items.find((i) => i.id === 11);
+      const layerC = items.find((i) => i.id === 21);
       expect(ab1?.isArtboard).toBe(true);
       expect(ab1?.thumbnailSrc?.startsWith("data:image/png;base64,")).toBe(true);
       expect(ab2?.isArtboard).toBe(true);
       expect(ab2?.thumbnailSrc?.startsWith("data:image/png;base64,")).toBe(true);
       expect(layerA?.thumbnailSrc).toBeUndefined();
       expect(layerA?.artboardId).toBe(10);
+      expect(layerC?.thumbnailSrc).toBe(ab2?.thumbnailSrc);
+      expect(layerC?.artboardId).toBe(20);
     } finally {
       delete psObj.__henjiPlaceCompound;
     }
