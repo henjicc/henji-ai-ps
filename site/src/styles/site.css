@@ -112,13 +112,13 @@ h1 br { display: none; }
 h1 em { display: inline-block; font-style: normal; color: var(--accent-text); animation: headword 900ms cubic-bezier(0.22, 0.8, 0.3, 1); }
 @keyframes headword { from { opacity: 0; transform: translateY(0.16em); filter: blur(0.07em); } }
 @keyframes word { from { opacity: 0; transform: translateY(0.22em); } }
-.lead { margin-top: clamp(4px, 1vh, 12px); }
-.hero-get { display: flex; align-items: center; gap: 40px; margin-top: clamp(14px, 2.4vh, 26px); }
-.hero-get .row { flex: none; }
-/* 放不下的图标整个换行后隐藏，不会露出半个 */
-.brands { flex: 1; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 30px 22px; height: 28px; overflow: hidden; }
-.brands svg { flex: none; width: 28px; height: 28px; opacity: 0.32; transition: opacity 900ms ease; }
-.brands .is-on { opacity: 1; transition-delay: 950ms; }
+.intro { display: flex; align-items: center; gap: 28px; margin-top: clamp(6px, 1.2vh, 14px); }
+.intro .lead { flex: none; }
+.brands { flex: 0 1 440px; min-width: 0; overflow: hidden; mask-image: linear-gradient(90deg, #0000, #000 18%, #000 82%, #0000); }
+.brands > div { display: flex; width: max-content; animation: brands 30s linear infinite; }
+.brands svg { flex: none; width: 54px; height: 30px; }
+@keyframes brands { to { transform: translateX(-50%); } }
+.hero-get { margin-top: clamp(14px, 2.4vh, 26px); }
 .hero-get .btn { height: 60px; font-size: 16px; }
 .hero-get .btn-solid { padding: 0 30px; font-size: 19px; }
 
@@ -291,9 +291,9 @@ footer :is(a, button):hover { color: #fff; }
 /* 随滚动的层次：标题、演示各走各的速度；不支持的浏览器保持静止 */
 @supports (animation-timeline: view()) {
   @media (prefers-reduced-motion: no-preference) {
-    .hero > h1, .hero > .lead, .hero-get { animation: leave linear both; animation-timeline: scroll(root); animation-range: 0 62vh; }
+    .hero > h1, .intro, .hero-get { animation: leave linear both; animation-timeline: scroll(root); animation-range: 0 62vh; }
     .hero > h1 { --lag: 17vh; }
-    .hero > .lead { --lag: 13vh; }
+    .intro { --lag: 13vh; }
     .hero-get { --lag: 9vh; }
     @keyframes leave { to { transform: translate3d(0, var(--lag), 0); opacity: 0; } }
     .page section h2, .page section .say { animation: rise linear both; animation-timeline: view(); animation-range: entry 0% cover 26%; --from: 46px; }
@@ -346,8 +346,9 @@ footer :is(a, button):hover { color: #fff; }
   html[lang="en"] h1 { font-size: 11vw; }
   html[lang="en"] h1 br { display: inline; }
   html[lang="en"] .reel { margin-left: -0.1em; }
-  .hero-get { display: block; }
-  .brands { display: none; }
+  .intro { display: block; }
+  .intro .lead { font-size: 14.5px; }
+  .brands { margin-top: 12px; }
   .hero-get .btn, .hero-get .btn-solid, .end .btn { flex: 1; height: 56px; padding: 0 10px; font-size: 16px; }
   .hero-get .btn-solid { flex: 1.5; }
   .end .row { width: 100%; }

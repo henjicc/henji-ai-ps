@@ -3,7 +3,7 @@ import { Check, Copy, X } from "lucide-react";
 import { AppleIcon, BilibiliIcon, BrandTileSvg, GitHubIcon, StarIcon, WindowsIcon } from "./components/BrandMark";
 import { FitDemo } from "./components/FitDemo";
 import { HERO_TOOLS, HeroStage, heroModel, type HeroTool, type HeroTurn } from "./components/HeroStage";
-import { ModelIconDefs, ModelReel, ModelRow } from "./components/ModelIcons";
+import { ModelIconDefs, ModelMarquee, ModelReel } from "./components/ModelIcons";
 import { InstallerShowcase } from "./components/InstallerShowcase";
 import { Scene, SceneDefs, VistaExtension, type ScenePart } from "./components/SceneArt";
 import { ScrollThumb } from "./components/ScrollThumb";
@@ -193,16 +193,16 @@ export function App() {
               {t("在 PS 里用", "In Photoshop, ")}<br /><ModelReel brand={brand} />{t("", " can ")}<em key={turn.tool}>{t(heroTool.wordZh, heroTool.wordEn)}</em>
             </span>
           </h1>
-          <p className="lead">
-            {t(
-              `可选 ${CLOUD_PROVIDERS.length} 家服务商的模型和 ComfyUI 工作流，结果自动对齐，并置入 Photoshop 新图层。`,
-              `Pick from ${CLOUD_PROVIDERS.length} providers and your own ComfyUI workflows. Results are aligned and placed as new layers.`,
-            )}
-          </p>
-          <div className="hero-get">
-            <div className="row" ref={heroGetRef}>{downloads}</div>
-            <ModelRow brand={brand} label={t("可用模型", "Available models")} />
+          <div className="intro">
+            <p className="lead">
+              {t(
+                `${CLOUD_PROVIDERS.length} 家服务商的模型任选，也支持 ComfyUI 工作流`,
+                `Any model from ${CLOUD_PROVIDERS.length} providers, or your own ComfyUI workflows`,
+              )}
+            </p>
+            <ModelMarquee label={t("可用模型", "Available models")} />
           </div>
+          <div className="row hero-get" ref={heroGetRef}>{downloads}</div>
           <HeroStage locale={locale} turn={turn} onTool={showTool} />
         </header>
 

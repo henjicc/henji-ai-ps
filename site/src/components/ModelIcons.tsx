@@ -60,11 +60,13 @@ export function ModelReel({ brand }: { brand: ModelBrand }) {
   );
 }
 
-/** 下载按钮右侧的一排模型图标，点亮当前演示用的那个。 */
-export function ModelRow({ brand, label }: { brand: ModelBrand; label: string }) {
+/** 大标题下匀速循环的模型图标；同一组排两遍，移动半程时首尾正好接上。 */
+export function ModelMarquee({ label }: { label: string }) {
   return (
     <div className="brands" role="img" aria-label={label}>
-      {MODEL_BRANDS.map((id) => <Icon key={id} id={id} className={id === brand ? "is-on" : undefined} />)}
+      <div>
+        {[...MODEL_BRANDS, ...MODEL_BRANDS].map((id, i) => <Icon key={i} id={id} />)}
+      </div>
     </div>
   );
 }
