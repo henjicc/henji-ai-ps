@@ -45,6 +45,115 @@ function buildSaveFormatOptions(
   };
 }
 
+async function tryEncodeWebpViaCanvas(
+  pixels: Uint8Array,
+  width: number,
+  height: number,
+  channels: 3 | 4,
+  quality1To12: number,
+): Promise<Uint8Array | null> {
+  if (
+    typeof document === "undefined" ||
+    typeof document.createElement !== "function"
+  ) {
+    return null;
+  }
+  const canvas = document.createElement("canvas");
+  if (!canvas || typeof canvas.getContext !== "function") return null;
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext("2d");
+  if (!ctx || typeof ctx.createImageData !== "function") return null;
+  const imgData = ctx.createImageData(width, height);
+  if (channels === 4) {
+    imgData.data.set(pixels);
+  } else {
+    const out = imgData.data;
+    for (let i = 0, s = 0, d = 0; i < width * height; i += 1, s += 3, d += 4) {
+      out[d] = pixels[s];
+      out[d + 1] = pixels[s + 1];
+      out[d + 2] = pixels[s + 2];
+      out[d + 3] = 255;
+    }
+  }
+  ctx.putImageData(imgData, 0, 0);
+  const q = Math.max(0.1, Math.min(1, quality1To12 / 12));
+  const blob = await new Promise<Blob | null>((resolve) => {
+    canvas.toBlob((b) => resolve(b), "image/webp", q);
+  });
+  if (!blob || blob.type !== "image/webp" || blob.size === 0) return null;
+  return new Uint8Array(await blob.arrayBuffer());
+}
+
+async function saveRegionAsWebpViaImaging(
+  targetEntry: any,
+  filename: string,
+  quality: number,
+  targetDocumentId: number,
+  bounds?: { left: number; top: number; right: number; bottom: number; width: number; height: number },
+): Promise<boolean> {
+  if (typeof imaging?.getPixels !== "function") return false;
+  let pixelRead: RawImagingPixelRead | null = null;
+  let effectiveBounds = bounds ?? null;
+  await core.executeAsModal(
+    async () => {
+      const doc = app.documents.find((d) => d.id === targetDocumentId);
+      if (!doc) throw new Error("Target document is not open");
+      const docW = Math.max(1, Math.round(Number(doc.width) || 1));
+      const docH = Math.max(1, Math.round(Number(doc.height) || 1));
+      effectiveBounds = bounds
+        ? (clampBoundsToDocumentPixels(bounds, docW, docH) ?? {
+            left: 0,
+            top: 0,
+            right: docW,
+            bottom: docH,
+            width: docW,
+            height: docH,
+          })
+        : {
+            left: 0,
+            top: 0,
+            right: docW,
+            bottom: docH,
+            width: docW,
+            height: docH,
+          };
+      pixelRead = await readCompositePixelsResilient(
+        doc.id,
+        effectiveBounds,
+        undefined,
+        { applyAlpha: false, diagnosticTarget: "quick-save-webp-fallback" },
+      );
+    },
+    { commandName: "Quick Save WebP" },
+  );
+  if (!effectiveBounds) return false;
+  const resolved = effectiveBounds as {
+    left: number;
+    top: number;
+    right: number;
+    bottom: number;
+    width: number;
+    height: number;
+  };
+  const { data, channels } = restorePixelsToTransparentCanvas(
+    pixelRead,
+    resolved,
+    resolved.width,
+    resolved.height,
+  );
+  const webpBytes = await tryEncodeWebpViaCanvas(
+    data,
+    resolved.width,
+    resolved.height,
+    channels,
+    quality,
+  );
+  if (!webpBytes) return false;
+  await writeBinaryEntry(targetEntry, filename, "webp", webpBytes);
+  return true;
+}
+
 /** Save a specific open document as a copy into `targetEntry` (a folder Entry). */
 export async function quickSaveDocument(
   targetEntry: any,
@@ -54,53 +163,71 @@ export async function quickSaveDocument(
   targetDocumentId: number,
 ): Promise<void> {
   const safeName = sanitizeExportSegment(filename);
-  await core.executeAsModal(
-    async () => {
-      const targetDocument = app.documents.find(
-        (document) => document.id === targetDocumentId,
-      );
-      if (!targetDocument) throw new Error("Target document is not open");
-      const previous = app.activeDocument;
-      try {
-        if (app.activeDocument?.id !== targetDocument.id) {
-          app.activeDocument = targetDocument;
-        }
-
-        const saveFile = await targetEntry.createFile(`${safeName}.${format}`, {
-          overwrite: true,
-        });
-        const saveSession = await fs.createSessionToken(saveFile);
-
-        const asOptions = buildSaveFormatOptions(format, quality);
-        const res = await action.batchPlay(
-          [
-            {
-              _obj: "save",
-              as: asOptions,
-              in: { _path: saveSession, _kind: "local" },
-              copy: true,
-              lowerCase: true,
-            },
-          ],
-          {},
+  try {
+    await core.executeAsModal(
+      async () => {
+        const targetDocument = app.documents.find(
+          (document) => document.id === targetDocumentId,
         );
-        if (Array.isArray(res) && res.length > 0) {
-          assertBatchPlaySucceeded(res, {
-            fallbackMessage: "Photoshop failed to save document copy",
+        if (!targetDocument) throw new Error("Target document is not open");
+        const previous = app.activeDocument;
+        try {
+          if (app.activeDocument?.id !== targetDocument.id) {
+            app.activeDocument = targetDocument;
+          }
+
+          const saveFile = await targetEntry.createFile(`${safeName}.${format}`, {
+            overwrite: true,
           });
+          const saveSession = await fs.createSessionToken(saveFile);
+
+          const asOptions = buildSaveFormatOptions(format, quality);
+          const res = await action.batchPlay(
+            [
+              {
+                _obj: "save",
+                as: asOptions,
+                in: { _path: saveSession, _kind: "local" },
+                copy: true,
+                lowerCase: true,
+              },
+            ],
+            {},
+          );
+          if (Array.isArray(res) && res.length > 0) {
+            assertBatchPlaySucceeded(res, {
+              fallbackMessage: "Photoshop failed to save document copy",
+            });
+          }
+        } finally {
+          if (
+            previous &&
+            previous.id !== targetDocument.id &&
+            app.documents.find((candidate) => candidate.id === previous.id)
+          ) {
+            app.activeDocument = previous;
+          }
         }
-      } finally {
-        if (
-          previous &&
-          previous.id !== targetDocument.id &&
-          app.documents.find((candidate) => candidate.id === previous.id)
-        ) {
-          app.activeDocument = previous;
-        }
-      }
-    },
-    { commandName: "Quick Save" },
-  );
+      },
+      { commandName: "Quick Save" },
+    );
+  } catch (err) {
+    // Photoshop 2021 (22.x) predates built-in WebPFormat save (added in PS 23.2).
+    // Fall back to pixel read + Chromium WebP encoder when available in desktop companion.
+    if (format === "webp") {
+      const ok = await saveRegionAsWebpViaImaging(
+        targetEntry,
+        safeName,
+        quality,
+        targetDocumentId,
+      ).catch(() => false);
+      if (ok) return;
+      throw new Error(
+        "当前 Photoshop 版本不支持原生 WebP 导出，请改用 PNG 或 JPEG 格式",
+      );
+    }
+    throw err;
+  }
 }
 
 function sanitizeExportSegment(name: string): string {
@@ -385,16 +512,36 @@ export async function quickSaveArtboards(
       }
     }
 
-    writtenFiles.push(
-      await exportSingleArtboardViaDuplicate(
-        targetEntry,
-        targetDocumentId,
-        artboard,
-        name,
-        format,
-        quality,
-      ),
-    );
+    try {
+      writtenFiles.push(
+        await exportSingleArtboardViaDuplicate(
+          targetEntry,
+          targetDocumentId,
+          artboard,
+          name,
+          format,
+          quality,
+        ),
+      );
+    } catch (err) {
+      if (format === "webp") {
+        const ok = await saveRegionAsWebpViaImaging(
+          targetEntry,
+          name,
+          quality,
+          targetDocumentId,
+          artboard.bounds,
+        ).catch(() => false);
+        if (ok) {
+          writtenFiles.push(`${name}.webp`);
+          continue;
+        }
+        throw new Error(
+          "当前 Photoshop 版本不支持原生 WebP 导出，请改用 PNG 或 JPEG 格式",
+        );
+      }
+      throw err;
+    }
   }
 
   return writtenFiles;

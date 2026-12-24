@@ -28,6 +28,7 @@ interface BatchPlayReply {
 
 interface DomOpReply {
   documentId?: number;
+  layerId?: number;
   historyIndex?: number;
   historyId?: number;
   state?: DesktopPSFullState | null;
@@ -61,8 +62,19 @@ function hasMutatingDescriptor(descriptors: unknown[]): boolean {
 export interface DesktopPhotoshopController {
   photoshop: Record<string, unknown>;
   applyFullState: (state: DesktopPSFullState | null | undefined) => void;
-  dispatchPsEvent: (eventName: string, state?: DesktopPSFullState | null) => void;
+  dispatchPsEvent: (
+    eventName: string,
+    state?: DesktopPSFullState | null,
+    descriptor?: Record<string, unknown>,
+  ) => void;
   refreshState: () => Promise<void>;
+}
+
+class DesktopSolidColor {
+  rgb: { red: number; green: number; blue: number };
+  constructor(red = 0, green = 0, blue = 0) {
+    this.rgb = { red, green, blue };
+  }
 }
 
 export function createDesktopPhotoshop(
@@ -75,9 +87,30 @@ export function createDesktopPhotoshop(
     activeDocumentId: null,
     documents: [],
   };
-  let cachedDocuments: DesktopDocumentProxy[] = [];
+  let cachedDocuments: DesktopDocumentProxy[] & {
+    add: (options?: {
+      width?: number;
+      height?: number;
+      resolution?: number;
+      name?: string;
+      mode?: string;
+      fill?: string;
+      profile?: string;
+    }) => Promise<DesktopDocumentProxy | null>;
+  } = [] as unknown as DesktopDocumentProxy[] & {
+    add: (options?: {
+      width?: number;
+      height?: number;
+      resolution?: number;
+      name?: string;
+      mode?: string;
+      fill?: string;
+      profile?: string;
+    }) => Promise<DesktopDocumentProxy | null>;
+  };
   let cachedActiveDoc: DesktopDocumentProxy | null = null;
   let modalQueue: Promise<unknown> = Promise.resolve();
+  let bridgeOpQueue: Promise<unknown> = Promise.resolve();
   let nextSuspensionId = 1;
   const historyMarks = new Map<number, { documentId: number; historyIndex: number }>();
   const eventListeners = new Set<{
@@ -85,12 +118,40 @@ export function createDesktopPhotoshop(
     callback: (event: string, descriptor?: unknown) => void;
   }>();
 
+  function enqueueBridgeOp<T>(fn: () => Promise<T>): Promise<T> {
+    const next = bridgeOpQueue.then(fn, fn);
+    bridgeOpQueue = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
+  }
+
+  function findLayerProxyById(
+    layers: DesktopLayerProxy[] | undefined,
+    layerId: number,
+  ): DesktopLayerProxy | null {
+    if (!layers) return null;
+    for (const layer of layers) {
+      if (layer.id === layerId) return layer;
+      if (layer.layers) {
+        const nested = findLayerProxyById(layer.layers, layerId);
+        if (nested) return nested;
+      }
+    }
+    return null;
+  }
+
   class DesktopLayerProxy {
     readonly id: number;
+    readonly itemIndex?: number;
     private _name: string;
     readonly kind: string;
     private _visible: boolean;
     private _opacity: number;
+    private _blendMode: string;
+    readonly hasUserMask: boolean;
+    readonly hasVectorMask: boolean;
     readonly isBackgroundLayer: boolean;
     readonly isArtboard: boolean;
     readonly bounds: DesktopLayerState["bounds"];
@@ -100,10 +161,14 @@ export function createDesktopPhotoshop(
     constructor(docId: number, raw: DesktopLayerState) {
       this.docId = docId;
       this.id = raw.id;
+      this.itemIndex = raw.itemIndex;
       this._name = raw.name;
       this.kind = raw.kind;
       this._visible = raw.visible;
       this._opacity = raw.opacity;
+      this._blendMode = raw.blendMode || "normal";
+      this.hasUserMask = Boolean(raw.hasUserMask);
+      this.hasVectorMask = Boolean(raw.hasVectorMask);
       this.isBackgroundLayer = Boolean(raw.isBackgroundLayer);
       this.isArtboard = Boolean(raw.isArtboard);
       this.bounds = raw.bounds;
@@ -151,6 +216,83 @@ export function createDesktopPhotoshop(
       }).catch(() => {});
     }
 
+    get blendMode(): string {
+      return this._blendMode;
+    }
+    set blendMode(value: string) {
+      this._blendMode = String(value || "normal");
+      void runDomOp({
+        op: "layerSetProps",
+        documentId: this.docId,
+        layerId: this.id,
+        blendMode: this._blendMode,
+      }).catch(() => {});
+    }
+
+    async move(targetLayer: { id: number }, placement: string): Promise<void> {
+      if (!targetLayer || typeof targetLayer.id !== "number") return;
+      await runDomOp({
+        op: "layerMove",
+        documentId: this.docId,
+        layerId: this.id,
+        targetLayerId: targetLayer.id,
+        placement,
+      });
+    }
+
+    async duplicate(
+      targetDocOrLayer?: { id?: number; layers?: unknown },
+    ): Promise<DesktopLayerProxy | null> {
+      const targetDocId =
+        targetDocOrLayer &&
+        typeof targetDocOrLayer.id === "number" &&
+        cachedDocuments.some((d) => d.id === targetDocOrLayer.id)
+          ? targetDocOrLayer.id
+          : undefined;
+      const res = await runDomOp({
+        op: "layerDuplicate",
+        documentId: this.docId,
+        layerId: this.id,
+        ...(targetDocId !== undefined ? { targetDocumentId: targetDocId } : {}),
+      });
+      const ownerDoc =
+        cachedDocuments.find((d) => d.id === (targetDocId ?? this.docId)) ??
+        cachedActiveDoc;
+      if (typeof res.layerId === "number" && ownerDoc) {
+        return (
+          findLayerProxyById(ownerDoc.layers, res.layerId) ??
+          ownerDoc.activeLayers[0] ??
+          null
+        );
+      }
+      return ownerDoc?.activeLayers[0] ?? null;
+    }
+
+    async scale(
+      pctX: number,
+      pctY: number,
+      anchor?: string,
+    ): Promise<void> {
+      await runDomOp({
+        op: "layerScale",
+        documentId: this.docId,
+        layerId: this.id,
+        pctX,
+        pctY,
+        ...(anchor ? { anchor } : {}),
+      });
+    }
+
+    async translate(dx: number, dy: number): Promise<void> {
+      await runDomOp({
+        op: "layerTranslate",
+        documentId: this.docId,
+        layerId: this.id,
+        dx,
+        dy,
+      });
+    }
+
     async delete(): Promise<void> {
       await runDomOp({
         op: "layerDelete",
@@ -173,6 +315,15 @@ export function createDesktopPhotoshop(
     readonly path: string;
     readonly layers: DesktopLayerProxy[];
     readonly activeLayers: DesktopLayerProxy[];
+    readonly historyStates: Array<{ index: number }>;
+    private _activeHistoryIndex: number;
+    readonly saveAs: {
+      png: (
+        entry: { nativePath?: string } | string,
+        options?: unknown,
+        asCopy?: boolean,
+      ) => Promise<void>;
+    };
     readonly selection: {
       bounds: {
         left: number;
@@ -184,6 +335,9 @@ export function createDesktopPhotoshop(
       } | null;
       load: (source: { id?: number }) => Promise<void>;
       expand: (by: number, effectAtBounds?: boolean) => Promise<void>;
+      contract: (by: number, effectAtBounds?: boolean) => Promise<void>;
+      smooth: (radius: number, effectAtBounds?: boolean) => Promise<void>;
+      selectAll: () => Promise<void>;
       deselect: () => Promise<void>;
     };
 
@@ -202,6 +356,15 @@ export function createDesktopPhotoshop(
         (l) => new DesktopLayerProxy(raw.id, l),
       );
 
+      const hCount = Math.max(0, Number(raw.historyCount ?? 0));
+      this.historyStates = Array.from({ length: hCount }, (_, idx) => ({
+        index: idx,
+      }));
+      this._activeHistoryIndex =
+        typeof raw.activeHistoryIndex === "number"
+          ? raw.activeHistoryIndex
+          : hCount - 1;
+
       const byId = new Map<number, DesktopLayerProxy>();
       const indexTree = (nodes: DesktopLayerProxy[]) => {
         for (const n of nodes) {
@@ -216,6 +379,22 @@ export function createDesktopPhotoshop(
 
       const sel = raw.selection;
       const docId = raw.id;
+      this.saveAs = {
+        async png(
+          entry: { nativePath?: string } | string,
+          _options?: unknown,
+          asCopy = true,
+        ) {
+          const targetPath = typeof entry === "string" ? entry : entry?.nativePath;
+          if (!targetPath) throw new Error("Missing file path for saveAs.png");
+          await runDomOp({
+            op: "saveAsPng",
+            documentId: docId,
+            path: targetPath,
+            asCopy: Boolean(asCopy),
+          });
+        },
+      };
       this.selection = {
         bounds:
           sel && sel.length === 4
@@ -245,10 +424,92 @@ export function createDesktopPhotoshop(
             effectAtBounds,
           });
         },
+        async contract(by: number, effectAtBounds = false) {
+          await runDomOp({
+            op: "selectionContract",
+            documentId: docId,
+            by,
+            effectAtBounds,
+          });
+        },
+        async smooth(radius: number, effectAtBounds = false) {
+          await runDomOp({
+            op: "selectionSmooth",
+            documentId: docId,
+            radius,
+            effectAtBounds,
+          });
+        },
+        async selectAll() {
+          await runDomOp({ op: "selectionSelectAll", documentId: docId });
+        },
         async deselect() {
           await runDomOp({ op: "selectionDeselect", documentId: docId });
         },
       };
+    }
+
+    get activeHistoryState(): { index: number } | null {
+      return this._activeHistoryIndex >= 0 &&
+        this._activeHistoryIndex < this.historyStates.length
+        ? this.historyStates[this._activeHistoryIndex]
+        : null;
+    }
+    set activeHistoryState(target: { index?: number } | null) {
+      if (target && typeof target.index === "number" && target.index >= 0) {
+        this._activeHistoryIndex = target.index;
+        void runDomOp({
+          op: "historyRollback",
+          documentId: this.id,
+          historyIndex: target.index,
+        }).catch(() => {});
+      }
+    }
+
+    async createPixelLayer(options?: {
+      name?: string;
+      opacity?: number;
+      blendMode?: string;
+    }): Promise<DesktopLayerProxy | null> {
+      const res = await runDomOp({
+        op: "createPixelLayer",
+        documentId: this.id,
+        ...(options?.name !== undefined ? { name: options.name } : {}),
+        ...(options?.opacity !== undefined ? { opacity: options.opacity } : {}),
+        ...(options?.blendMode !== undefined
+          ? { blendMode: options.blendMode }
+          : {}),
+      });
+      const freshDoc =
+        cachedDocuments.find((d) => d.id === this.id) ?? cachedActiveDoc;
+      if (typeof res.layerId === "number" && freshDoc) {
+        return (
+          findLayerProxyById(freshDoc.layers, res.layerId) ??
+          freshDoc.activeLayers[0] ??
+          null
+        );
+      }
+      return freshDoc?.activeLayers[0] ?? null;
+    }
+
+    async createLayerGroup(options?: {
+      name?: string;
+    }): Promise<DesktopLayerProxy | null> {
+      const res = await runDomOp({
+        op: "createLayerGroup",
+        documentId: this.id,
+        ...(options?.name !== undefined ? { name: options.name } : {}),
+      });
+      const freshDoc =
+        cachedDocuments.find((d) => d.id === this.id) ?? cachedActiveDoc;
+      if (typeof res.layerId === "number" && freshDoc) {
+        return (
+          findLayerProxyById(freshDoc.layers, res.layerId) ??
+          freshDoc.activeLayers[0] ??
+          null
+        );
+      }
+      return freshDoc?.activeLayers[0] ?? null;
     }
 
     get bitsPerChannel(): number {
@@ -317,10 +578,24 @@ export function createDesktopPhotoshop(
     }
   }
 
+  type DesktopDocumentsCollection = DesktopDocumentProxy[] & {
+    add: (options?: {
+      width?: number;
+      height?: number;
+      resolution?: number;
+      name?: string;
+      mode?: string;
+      fill?: string;
+      profile?: string;
+    }) => Promise<DesktopDocumentProxy | null>;
+  };
+
   function rebuildDocumentProxies(): void {
-    cachedDocuments = (state.documents ?? []).map(
+    const arr = (state.documents ?? []).map(
       (doc) => new DesktopDocumentProxy(doc),
-    );
+    ) as DesktopDocumentsCollection;
+    arr.add = (options) => app.createDocument(options);
+    cachedDocuments = arr;
     cachedActiveDoc =
       cachedDocuments.find((d) => d.id === state.activeDocumentId) ??
       cachedDocuments[0] ??
@@ -342,17 +617,39 @@ export function createDesktopPhotoshop(
   }
 
   async function runDomOp(payload: Record<string, unknown>): Promise<DomOpReply> {
-    const reply = await bridge.call<DomOpReply>("DesktopHost.PsDomOp", payload);
-    if (reply?.state) {
-      applyFullState(reply.state);
-    }
-    return reply ?? {};
+    return enqueueBridgeOp(async () => {
+      const reply = await bridge.call<DomOpReply>("DesktopHost.PsDomOp", payload);
+      if (reply?.state) {
+        applyFullState(reply.state);
+      }
+      return reply ?? {};
+    });
   }
 
-  rebuildDocumentProxies();
-
   const app = {
-    get documents(): DesktopDocumentProxy[] {
+    SolidColor: DesktopSolidColor,
+    get currentTool(): { id: string } | null {
+      return state.currentToolId ? { id: state.currentToolId } : null;
+    },
+    get foregroundColor(): DesktopSolidColor {
+      const c = state.foregroundColor;
+      return new DesktopSolidColor(c?.red ?? 0, c?.green ?? 0, c?.blue ?? 0);
+    },
+    set foregroundColor(color: DesktopSolidColor | { rgb?: { red: number; green: number; blue: number } }) {
+      const rgb = color?.rgb ?? { red: 0, green: 0, blue: 0 };
+      state.foregroundColor = {
+        red: Math.round(rgb.red),
+        green: Math.round(rgb.green),
+        blue: Math.round(rgb.blue),
+      };
+      void runDomOp({
+        op: "setForegroundColor",
+        red: state.foregroundColor.red,
+        green: state.foregroundColor.green,
+        blue: state.foregroundColor.blue,
+      }).catch(() => {});
+    },
+    get documents(): DesktopDocumentsCollection {
       return cachedDocuments;
     },
     get activeDocument(): DesktopDocumentProxy | null {
@@ -383,7 +680,9 @@ export function createDesktopPhotoshop(
       height?: number;
       resolution?: number;
       name?: string;
+      mode?: string;
       fill?: string;
+      profile?: string;
     }): Promise<DesktopDocumentProxy | null> {
       const res = await runDomOp({
         op: "createDocument",
@@ -391,11 +690,15 @@ export function createDesktopPhotoshop(
         height: options?.height ?? 1024,
         resolution: options?.resolution ?? 72,
         name: options?.name ?? "Untitled",
+        mode: options?.mode ?? "rgb",
         fill: options?.fill ?? "transparent",
+        ...(options?.profile ? { profile: options.profile } : {}),
       });
       return cachedDocuments.find((d) => d.id === res.documentId) ?? cachedActiveDoc;
     },
   };
+
+  rebuildDocumentProxies();
 
   const hostControl = {
     async suspendHistory(options: {
@@ -456,16 +759,18 @@ export function createDesktopPhotoshop(
     async batchPlay(
       descriptors: Record<string, unknown>[],
     ): Promise<Record<string, unknown>[]> {
-      const withState = hasMutatingDescriptor(descriptors);
-      const reply = await bridge.call<BatchPlayReply>(
-        "DesktopHost.PsBatchPlay",
-        descriptors,
-        withState,
-      );
-      if (reply?.state) {
-        applyFullState(reply.state);
-      }
-      return Array.isArray(reply?.results) ? reply.results : [];
+      return enqueueBridgeOp(async () => {
+        const withState = hasMutatingDescriptor(descriptors);
+        const reply = await bridge.call<BatchPlayReply>(
+          "DesktopHost.PsBatchPlay",
+          descriptors,
+          withState,
+        );
+        if (reply?.state) {
+          applyFullState(reply.state);
+        }
+        return Array.isArray(reply?.results) ? reply.results : [];
+      });
     },
     addNotificationListener(
       events: string[],
@@ -491,6 +796,16 @@ export function createDesktopPhotoshop(
       GRAYSCALE: "GRAYSCALE",
       CMYK: "CMYK",
     },
+    NewDocumentMode: {
+      RGB: "rgb",
+      GRAYSCALE: "grayscale",
+      CMYK: "cmyk",
+    },
+    DocumentFill: {
+      WHITE: "white",
+      TRANSPARENT: "transparent",
+      BACKGROUNDCOLOR: "backgroundColor",
+    },
     BitsPerChannelType: {
       ONE: 1,
       EIGHT: 8,
@@ -505,6 +820,46 @@ export function createDesktopPhotoshop(
       PLACEBEFORE: "placeBefore",
       PLACEAFTER: "placeAfter",
       PLACEINSIDE: "placeInside",
+    },
+    LayerKind: {
+      PIXEL: "pixel",
+      NORMAL: "normal",
+      GROUP: "group",
+      SMARTOBJECT: "smartObject",
+      TEXT: "text",
+      VECTOR: "vector",
+    },
+    AnchorPosition: {
+      TOPLEFT: "topLeft",
+      TOPCENTER: "topCenter",
+      TOPRIGHT: "topRight",
+      MIDDLELEFT: "middleLeft",
+      MIDDLECENTER: "middleCenter",
+      MIDDLERIGHT: "middleRight",
+      BOTTOMLEFT: "bottomLeft",
+      BOTTOMCENTER: "bottomCenter",
+      BOTTOMRIGHT: "bottomRight",
+    },
+    BlendMode: {
+      NORMAL: "normal",
+      MULTIPLY: "multiply",
+      SCREEN: "screen",
+      OVERLAY: "overlay",
+      SOFTLIGHT: "softLight",
+      HARDLIGHT: "hardLight",
+      COLORDODGE: "colorDodge",
+      LINEARDODGE: "linearDodge",
+      COLORBURN: "colorBurn",
+      LINEARBURN: "linearBurn",
+      DARKEN: "darken",
+      LIGHTEN: "lighten",
+      DIFFERENCE: "difference",
+      EXCLUSION: "exclusion",
+      HUE: "hue",
+      SATURATION: "saturation",
+      COLOR: "color",
+      LUMINOSITY: "luminosity",
+      PASSTHROUGH: "passThrough",
     },
   };
 
@@ -541,61 +896,65 @@ export function createDesktopPhotoshop(
       targetSize?: { width: number; height: number };
       applyAlpha?: boolean;
     }) {
-      const resp = await bridge.call<DesktopCapturePixelsResponse>(
-        "DesktopHost.PsCapturePixels",
-        {
-          documentId: options?.documentID ?? cachedActiveDoc?.id ?? 0,
-          layerId: options?.layerID ?? 0,
-          sourceBounds: options?.sourceBounds
-            ? {
-                left: Math.floor(options.sourceBounds.left),
-                top: Math.floor(options.sourceBounds.top),
-                right: Math.ceil(options.sourceBounds.right),
-                bottom: Math.ceil(options.sourceBounds.bottom),
-              }
-            : undefined,
-          targetWidth: options?.targetSize?.width ?? 0,
-          targetHeight: options?.targetSize?.height ?? 0,
-          applyAlpha: options?.applyAlpha !== false,
-        },
-      );
-      const bytes = base64ToUint8Array(resp.dataBase64 || "");
-      return {
-        imageData: makeImageData(bytes, resp.width, resp.height, resp.components),
-        sourceBounds: resp.sourceBounds,
-        level: 0,
-      };
+      return enqueueBridgeOp(async () => {
+        const resp = await bridge.call<DesktopCapturePixelsResponse>(
+          "DesktopHost.PsCapturePixels",
+          {
+            documentId: options?.documentID ?? cachedActiveDoc?.id ?? 0,
+            layerId: options?.layerID ?? 0,
+            sourceBounds: options?.sourceBounds
+              ? {
+                  left: Math.floor(options.sourceBounds.left),
+                  top: Math.floor(options.sourceBounds.top),
+                  right: Math.ceil(options.sourceBounds.right),
+                  bottom: Math.ceil(options.sourceBounds.bottom),
+                }
+              : undefined,
+            targetWidth: options?.targetSize?.width ?? 0,
+            targetHeight: options?.targetSize?.height ?? 0,
+            applyAlpha: options?.applyAlpha !== false,
+          },
+        );
+        const bytes = base64ToUint8Array(resp.dataBase64 || "");
+        return {
+          imageData: makeImageData(bytes, resp.width, resp.height, resp.components),
+          sourceBounds: resp.sourceBounds,
+          level: 0,
+        };
+      });
     },
     async getSelection(options: {
       documentID?: number;
       sourceBounds?: { left: number; top: number; right: number; bottom: number };
       targetSize?: { width: number; height: number };
     }) {
-      const resp = await bridge.call<DesktopCapturePixelsResponse>(
-        "DesktopHost.PsCapturePixels",
-        {
-          documentId: options?.documentID ?? cachedActiveDoc?.id ?? 0,
-          sourceBounds: options?.sourceBounds
-            ? {
-                left: Math.floor(options.sourceBounds.left),
-                top: Math.floor(options.sourceBounds.top),
-                right: Math.ceil(options.sourceBounds.right),
-                bottom: Math.ceil(options.sourceBounds.bottom),
-              }
-            : undefined,
-          targetWidth: options?.targetSize?.width ?? 0,
-          targetHeight: options?.targetSize?.height ?? 0,
-          selectionOnly: true,
-        },
-      );
-      if (!resp.hasSelection || resp.width <= 0 || resp.height <= 0) {
-        return { imageData: null, sourceBounds: resp.sourceBounds };
-      }
-      const bytes = base64ToUint8Array(resp.dataBase64 || "");
-      return {
-        imageData: makeImageData(bytes, resp.width, resp.height, 1, "Grayscale"),
-        sourceBounds: resp.sourceBounds,
-      };
+      return enqueueBridgeOp(async () => {
+        const resp = await bridge.call<DesktopCapturePixelsResponse>(
+          "DesktopHost.PsCapturePixels",
+          {
+            documentId: options?.documentID ?? cachedActiveDoc?.id ?? 0,
+            sourceBounds: options?.sourceBounds
+              ? {
+                  left: Math.floor(options.sourceBounds.left),
+                  top: Math.floor(options.sourceBounds.top),
+                  right: Math.ceil(options.sourceBounds.right),
+                  bottom: Math.ceil(options.sourceBounds.bottom),
+                }
+              : undefined,
+            targetWidth: options?.targetSize?.width ?? 0,
+            targetHeight: options?.targetSize?.height ?? 0,
+            selectionOnly: true,
+          },
+        );
+        if (!resp.hasSelection || resp.width <= 0 || resp.height <= 0) {
+          return { imageData: null, sourceBounds: resp.sourceBounds };
+        }
+        const bytes = base64ToUint8Array(resp.dataBase64 || "");
+        return {
+          imageData: makeImageData(bytes, resp.width, resp.height, 1, "Grayscale"),
+          sourceBounds: resp.sourceBounds,
+        };
+      });
     },
     async createImageDataFromBuffer(
       buffer: Uint8Array,
@@ -629,16 +988,18 @@ export function createDesktopPhotoshop(
         height: doc?.height ?? options.imageData.height,
       };
       const bytes = await options.imageData.getData();
-      const reply = await bridge.call<DomOpReply>("DesktopHost.PsPutSelection", {
-        documentId: docId,
-        maskBase64: uint8ArrayToBase64(bytes),
-        width: options.imageData.width,
-        height: options.imageData.height,
-        components: options.imageData.components,
-        bounds: [tb.left, tb.top, tb.left + tb.width, tb.top + tb.height],
-        commandName: options.commandName ?? "恢复选区",
+      return enqueueBridgeOp(async () => {
+        const reply = await bridge.call<DomOpReply>("DesktopHost.PsPutSelection", {
+          documentId: docId,
+          maskBase64: uint8ArrayToBase64(bytes),
+          width: options.imageData.width,
+          height: options.imageData.height,
+          components: options.imageData.components,
+          bounds: [tb.left, tb.top, tb.left + tb.width, tb.top + tb.height],
+          commandName: options.commandName ?? "恢复选区",
+        });
+        if (reply?.state) applyFullState(reply.state);
       });
-      if (reply?.state) applyFullState(reply.state);
     },
     async putLayerMask(options: {
       documentID?: number;
@@ -656,31 +1017,35 @@ export function createDesktopPhotoshop(
         height: doc?.height ?? options.imageData.height,
       };
       const bytes = await options.imageData.getData();
-      const reply = await bridge.call<DomOpReply>("DesktopHost.PsPutLayerMask", {
-        documentId: docId,
-        layerId: options.layerID,
-        maskBase64: uint8ArrayToBase64(bytes),
-        width: options.imageData.width,
-        height: options.imageData.height,
-        components: options.imageData.components,
-        bounds: [tb.left, tb.top, tb.left + tb.width, tb.top + tb.height],
-        commandName: options.commandName ?? "更新图层蒙版",
+      return enqueueBridgeOp(async () => {
+        const reply = await bridge.call<DomOpReply>("DesktopHost.PsPutLayerMask", {
+          documentId: docId,
+          layerId: options.layerID,
+          maskBase64: uint8ArrayToBase64(bytes),
+          width: options.imageData.width,
+          height: options.imageData.height,
+          components: options.imageData.components,
+          bounds: [tb.left, tb.top, tb.left + tb.width, tb.top + tb.height],
+          commandName: options.commandName ?? "更新图层蒙版",
+        });
+        if (reply?.state) applyFullState(reply.state);
       });
-      if (reply?.state) applyFullState(reply.state);
     },
   };
 
   async function placeCompound(
     req: DesktopPlaceCompoundRequest,
   ): Promise<DesktopPlaceCompoundResult> {
-    const res = await bridge.call<DesktopPlaceCompoundResult>(
-      "DesktopHost.PsPlaceCompound",
-      req,
-    );
-    if (res?.state) {
-      applyFullState(res.state);
-    }
-    return res;
+    return enqueueBridgeOp(async () => {
+      const res = await bridge.call<DesktopPlaceCompoundResult>(
+        "DesktopHost.PsPlaceCompound",
+        req,
+      );
+      if (res?.state) {
+        applyFullState(res.state);
+      }
+      return res;
+    });
   }
 
   return {
@@ -693,14 +1058,21 @@ export function createDesktopPhotoshop(
       __henjiPlaceCompound: placeCompound,
     },
     applyFullState,
-    dispatchPsEvent(eventName: string, nextState?: DesktopPSFullState | null) {
+    dispatchPsEvent(
+      eventName: string,
+      nextState?: DesktopPSFullState | null,
+      descriptor?: Record<string, unknown>,
+    ) {
       if (nextState !== undefined) {
         applyFullState(nextState);
       }
       for (const entry of eventListeners) {
         if (entry.events.has(eventName) || eventName === "connect") {
           try {
-            entry.callback(eventName === "connect" ? "select" : eventName);
+            entry.callback(
+              eventName === "connect" ? "select" : eventName,
+              descriptor,
+            );
           } catch (err) {
             console.warn("[Companion] event listener error:", err);
           }
@@ -708,10 +1080,12 @@ export function createDesktopPhotoshop(
       }
     },
     async refreshState() {
-      const next = await bridge.call<DesktopPSFullState>(
-        "DesktopHost.PsFullState",
-      );
-      applyFullState(next);
+      await enqueueBridgeOp(async () => {
+        const next = await bridge.call<DesktopPSFullState>(
+          "DesktopHost.PsFullState",
+        );
+        applyFullState(next);
+      });
     },
   };
 }

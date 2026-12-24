@@ -206,6 +206,21 @@ func TestRealPluginInFakeHost(t *testing.T) {
 		t.Fatal(err)
 	}
 	<-c.Done()
+	sawReplaced := false
+	for {
+		select {
+		case ev := <-c.Events:
+			if ev == "henjiReplaced" {
+				sawReplaced = true
+			}
+		default:
+			goto doneDrain
+		}
+	}
+doneDrain:
+	if !sawReplaced {
+		t.Errorf("expected henjiReplaced event on displaced client")
+	}
 	if got, err := second.Eval(ctx, "again"); err != nil || got != "again" {
 		t.Errorf("after reconnect: %q, %v", got, err)
 	}

@@ -89,7 +89,36 @@ $.global.henji = (function () {
         "compression": c("Cmpr"),
         "duplicate": c("Dplc"),
         "makeVisible": c("MkVs"),
-        "mergeVisible": c("MrgV")
+        "mergeVisible": c("MrgV"),
+        "background": c("Bckg"),
+        "crop": c("Crop"),
+        "angle": c("Angl"),
+        "from": c("From"),
+        "move": c("move"),
+        "curves": c("Crvs"),
+        "curvesAdjustment": c("CrvA"),
+        "curve": c("Crv "),
+        "adjustment": c("Adjs"),
+        "channelMixer": c("ChnM"),
+        "channelMatrix": c("ChMx"),
+        "constant": c("Cnst"),
+        "composite": c("Cmps"),
+        "green": c("Grn "),
+        "smooth": c("Smth"),
+        "previous": c("Prvs"),
+        "menuItemClass": c("Mn  "),
+        "menuItemType": c("MnIt"),
+        "fitOnScreen": c("FtOn"),
+        "mode": c("Md  "),
+        "blendMode": c("BlnM"),
+        "normal": c("Nrml"),
+        "opacity": c("Opct"),
+        "apply": c("Aply"),
+        "black": c("Blck"),
+        "white": c("Wht "),
+        "fillContents": c("FlCn"),
+        "color": c("Clr "),
+        "bounds": c("Bnds")
     };
 
     var ID_TO_UNIT = {};
@@ -192,6 +221,98 @@ $.global.henji = (function () {
         return "dark";
     }
 
+    function readCurrentToolId() {
+        try {
+            var ref = new ActionReference();
+            ref.putProperty(c("Prpr"), s("tool"));
+            ref.putEnumerated(c("capp"), c("Ordn"), c("Trgt"));
+            var desc = executeActionGet(ref);
+            if (desc.hasKey(s("tool"))) {
+                return idToKey(desc.getEnumerationType(s("tool")));
+            }
+        } catch (e) {}
+        return "";
+    }
+
+    function readForegroundColor() {
+        try {
+            var rgb = app.foregroundColor.rgb;
+            return {
+                red: Math.round(rgb.red),
+                green: Math.round(rgb.green),
+                blue: Math.round(rgb.blue)
+            };
+        } catch (e) {
+            return { red: 0, green: 0, blue: 0 };
+        }
+    }
+
+    function readDocHistoryInfo(doc) {
+        var count = 0;
+        var activeIdx = -1;
+        try {
+            count = doc.historyStates.length;
+            var cur = doc.activeHistoryState;
+            for (var i = count - 1; i >= 0; i--) {
+                if (doc.historyStates[i] === cur) { activeIdx = i; break; }
+            }
+        } catch (e) {}
+        return { count: count, activeIndex: activeIdx };
+    }
+
+    function normalizeBlendModeName(raw) {
+        if (!raw) return "normal";
+        var sName = String(raw).replace("BlendMode.", "");
+        var map = {
+            "normal": "normal", "NORMAL": "normal",
+            "multiply": "multiply", "MULTIPLY": "multiply",
+            "screen": "screen", "SCREEN": "screen",
+            "overlay": "overlay", "OVERLAY": "overlay",
+            "softLight": "softLight", "SOFTLIGHT": "softLight",
+            "hardLight": "hardLight", "HARDLIGHT": "hardLight",
+            "colorDodge": "colorDodge", "COLORDODGE": "colorDodge",
+            "linearDodge": "linearDodge", "LINEARDODGE": "linearDodge",
+            "colorBurn": "colorBurn", "COLORBURN": "colorBurn",
+            "linearBurn": "linearBurn", "LINEARBURN": "linearBurn",
+            "darken": "darken", "DARKEN": "darken",
+            "lighten": "lighten", "LIGHTEN": "lighten",
+            "difference": "difference", "DIFFERENCE": "difference",
+            "exclusion": "exclusion", "EXCLUSION": "exclusion",
+            "hue": "hue", "HUE": "hue",
+            "saturation": "saturation", "SATURATION": "saturation",
+            "color": "color", "COLOR": "color",
+            "luminosity": "luminosity", "LUMINOSITY": "luminosity",
+            "passThrough": "passThrough", "PASSTHROUGH": "passThrough"
+        };
+        return map.hasOwnProperty(sName) ? map[sName] : sName;
+    }
+
+    function toExtendScriptBlendMode(name) {
+        var key = String(name || "normal").toLowerCase().replace(/[^a-z]/g, "");
+        var map = {
+            "normal": BlendMode.NORMAL,
+            "multiply": BlendMode.MULTIPLY,
+            "screen": BlendMode.SCREEN,
+            "overlay": BlendMode.OVERLAY,
+            "softlight": BlendMode.SOFTLIGHT,
+            "hardlight": BlendMode.HARDLIGHT,
+            "colordodge": BlendMode.COLORDODGE,
+            "lineardodge": BlendMode.LINEARDODGE,
+            "colorburn": BlendMode.COLORBURN,
+            "linearburn": BlendMode.LINEARBURN,
+            "darken": BlendMode.DARKEN,
+            "lighten": BlendMode.LIGHTEN,
+            "difference": BlendMode.DIFFERENCE,
+            "exclusion": BlendMode.EXCLUSION,
+            "hue": BlendMode.HUE,
+            "saturation": BlendMode.SATURATION,
+            "color": BlendMode.COLOR,
+            "luminosity": BlendMode.LUMINOSITY,
+            "passthrough": BlendMode.PASSTHROUGH
+        };
+        return map.hasOwnProperty(key) ? map[key] : BlendMode.NORMAL;
+    }
+
     function layerKindName(code) {
         if (code === 1) return "pixel";
         if (code === 2) return "adjustment";
@@ -276,13 +397,23 @@ $.global.henji = (function () {
                 var kindCode = ld.hasKey(s("layerKind")) ? ld.getInteger(s("layerKind")) : 1;
                 var isBg = ld.hasKey(s("background")) ? ld.getBoolean(s("background")) : false;
                 var isAb = ld.hasKey(s("artboardEnabled")) ? ld.getBoolean(s("artboardEnabled")) : false;
+                var hasUM = ld.hasKey(s("hasUserMask")) ? ld.getBoolean(s("hasUserMask")) : false;
+                var hasVM = ld.hasKey(s("hasVectorMask")) ? ld.getBoolean(s("hasVectorMask")) : false;
+                var bm = "normal";
+                if (ld.hasKey(c("Md  "))) {
+                    bm = normalizeBlendModeName(idToKey(ld.getEnumerationValue(c("Md  "))));
+                }
                 var opacity = ld.hasKey(s("opacity")) ? Math.round(ld.getInteger(s("opacity")) * 100 / 255) : 100;
                 var node = {
                     id: ld.getInteger(s("layerID")),
+                    itemIndex: idx,
                     name: ld.getString(s("name")),
                     kind: sec === "layerSectionStart" ? "group" : layerKindName(kindCode),
                     visible: ld.hasKey(s("visible")) ? ld.getBoolean(s("visible")) : true,
                     opacity: opacity,
+                    blendMode: bm,
+                    hasUserMask: hasUM,
+                    hasVectorMask: hasVM,
                     isBackgroundLayer: isBg,
                     isArtboard: isAb,
                     bounds: readBoundsDesc(ld)
@@ -317,6 +448,8 @@ $.global.henji = (function () {
         var out = {
             version: app.version,
             theme: readTheme(),
+            currentToolId: readCurrentToolId(),
+            foregroundColor: readForegroundColor(),
             activeDocumentId: null,
             documents: []
         };
@@ -327,6 +460,7 @@ $.global.henji = (function () {
             for (var i = 0; i < app.documents.length; i++) {
                 var doc = app.documents[i];
                 var isActive = active && doc.id === active.id;
+                var hinfo = isActive ? readDocHistoryInfo(doc) : { count: 0, activeIndex: -1 };
                 var item = {
                     id: doc.id,
                     title: doc.name,
@@ -340,6 +474,8 @@ $.global.henji = (function () {
                     path: docPathOf(doc),
                     selection: isActive ? selectionBounds(doc) : null,
                     activeLayerIds: isActive ? readActiveLayerIds(doc.id) : [],
+                    historyCount: hinfo.count,
+                    activeHistoryIndex: hinfo.activeIndex,
                     layers: (isActive && includeLayers) ? readLayerTree(doc.id) : []
                 };
                 out.documents.push(item);
@@ -357,8 +493,12 @@ $.global.henji = (function () {
             var it = items[i];
             if (!it) continue;
             if (it._property !== undefined) {
-                var propClass = it._ref ? toID(it._ref) : c("Prpr");
-                ref.putProperty(propClass, toID(it._property));
+                if (it._ref === "application" && it._property === "foregroundColor") {
+                    ref.putProperty(c("Clr "), c("FrgC"));
+                } else {
+                    var propClass = it._ref ? toID(it._ref) : c("Prpr");
+                    ref.putProperty(propClass, toID(it._property));
+                }
             } else if (it._id !== undefined) {
                 ref.putIdentifier(toID(it._ref), it._id);
             } else if (it._index !== undefined) {
@@ -541,6 +681,18 @@ $.global.henji = (function () {
                     var ref = buildRef(item._target || item["null"]);
                     var got = executeActionGet(ref);
                     results.push(fromDescriptor(got));
+                } else if (item._obj === "exportSelectionAsFileTypePressed" && item.destFolder) {
+                    var expTarget = (item._target instanceof Array) ? item._target[0] : item._target;
+                    var expLayerId = (expTarget && typeof expTarget._id === "number") ? expTarget._id : activeLayerId();
+                    var folderPath = String(item.destFolder).replace(/[\\\/]+$/, "");
+                    var outPath = folderPath + "/layer_" + expLayerId + ".png";
+                    captureLayerPng({
+                        documentId: app.activeDocument ? app.activeDocument.id : 0,
+                        layerId: expLayerId,
+                        path: outPath,
+                        trimTransparent: true
+                    });
+                    results.push({});
                 } else {
                     var ad = buildDescriptor(item);
                     var res = executeAction(toID(item._obj), ad, DialogModes.NO);
@@ -622,7 +774,7 @@ $.global.henji = (function () {
         });
     }
 
-    // 导出单个图层像素（隔离复制副本后合并，零污染原文档历史）。
+    // 导出单个图层像素（通过原图层 itemIndex 定位，防止 duplicate 后 layerID 变化）。
     function captureLayerPng(args) {
         if (!app.documents.length) throw new Error("没有打开的文档");
         return inPixels(function () {
@@ -633,16 +785,46 @@ $.global.henji = (function () {
             var b = args.bounds ? args.bounds : [0, 0, w, h];
             b = [Math.max(0, Math.floor(b[0])), Math.max(0, Math.floor(b[1])), Math.min(w, Math.ceil(b[2])), Math.min(h, Math.ceil(b[3]))];
             if (b[2] <= b[0] || b[3] <= b[1]) throw new Error("图层范围在画布外");
+
+            // 读取源图层的 1-based itemIndex 与背景层标志，副本里用索引选中不受 layerID 重排影响。
+            var srcItemIndex = -1;
+            var hasBg = false;
+            try {
+                var dref = new ActionReference();
+                dref.putProperty(c("Prpr"), s("hasBackgroundLayer"));
+                dref.putIdentifier(c("Dcmn"), doc.id);
+                hasBg = executeActionGet(dref).getBoolean(s("hasBackgroundLayer"));
+                var iref = new ActionReference();
+                iref.putProperty(c("Prpr"), s("itemIndex"));
+                iref.putIdentifier(c("Lyr "), args.layerId);
+                iref.putIdentifier(c("Dcmn"), doc.id);
+                srcItemIndex = executeActionGet(iref).getInteger(s("itemIndex"));
+            } catch (eIdx) {}
+
             var dup = doc.duplicate("henji-layer-capture", false);
             try {
                 app.activeDocument = dup;
-                // 只显示目标图层（及其祖先组）
-                run(s("select"), function (d) {
-                    var ref = new ActionReference();
-                    ref.putIdentifier(c("Lyr "), args.layerId);
-                    d.putReference(c("null"), ref);
-                    d.putBoolean(s("makeVisible"), true);
-                });
+                var selectedInDup = false;
+                if (srcItemIndex >= 0) {
+                    try {
+                        var dupIdx = hasBg ? (srcItemIndex - 1) : srcItemIndex;
+                        run(s("select"), function (d) {
+                            var ref = new ActionReference();
+                            ref.putIndex(c("Lyr "), dupIdx);
+                            d.putReference(c("null"), ref);
+                            d.putBoolean(s("makeVisible"), true);
+                        });
+                        selectedInDup = true;
+                    } catch (eSelIdx) {}
+                }
+                if (!selectedInDup) {
+                    run(s("select"), function (d) {
+                        var ref = new ActionReference();
+                        ref.putIdentifier(c("Lyr "), args.layerId);
+                        d.putReference(c("null"), ref);
+                        d.putBoolean(s("makeVisible"), true);
+                    });
+                }
                 try {
                     run(s("show"), function (d) {
                         var list = new ActionList();
@@ -654,7 +836,11 @@ $.global.henji = (function () {
                     });
                 } catch (eIso) {}
                 dup.selection.deselect();
-                if (b[0] > 0 || b[1] > 0 || b[2] < w || b[3] < h) dup.crop([b[0], b[1], b[2], b[3]]);
+                if (args.trimTransparent) {
+                    try { dup.trim(TrimType.TRANSPARENT, true, true, true, true); } catch (eTrim) {}
+                } else if (b[0] > 0 || b[1] > 0 || b[2] < w || b[3] < h) {
+                    dup.crop([b[0], b[1], b[2], b[3]]);
+                }
                 if (dup.bitsPerChannel === BitsPerChannelType.THIRTYTWO) dup.bitsPerChannel = BitsPerChannelType.SIXTEEN;
                 if (dup.mode !== DocumentMode.RGB) dup.changeMode(ChangeMode.RGB);
                 try {
@@ -920,16 +1106,11 @@ $.global.henji = (function () {
             hideAllMask();
             try { deselectAll(); } catch (eD) {}
             try {
-                run(s("set"), function (d) {
-                    var ref = new ActionReference();
-                    ref.putProperty(c("capp"), c("FrgC"));
-                    d.putReference(c("null"), ref);
-                    var col = new ActionDescriptor();
-                    col.putDouble(c("Rd  "), 255);
-                    col.putDouble(c("Grn "), 255);
-                    col.putDouble(c("Bl  "), 255);
-                    d.putObject(c("T   "), c("RGBC"), col);
-                });
+                var whiteCol = new SolidColor();
+                whiteCol.rgb.red = 255;
+                whiteCol.rgb.green = 255;
+                whiteCol.rgb.blue = 255;
+                app.foregroundColor = whiteCol;
                 run(s("select"), function (d) {
                     var ref = new ActionReference();
                     ref.putClass(s("paintbrushTool"));
@@ -1011,6 +1192,39 @@ $.global.henji = (function () {
         });
     }
 
+    function findLayerObjById(container, targetId) {
+        var layers = container.layers;
+        for (var i = 0; i < layers.length; i++) {
+            var lyr = layers[i];
+            if (lyr.id === targetId) return lyr;
+            if (lyr.typename === "LayerSet") {
+                var nested = findLayerObjById(lyr, targetId);
+                if (nested) return nested;
+            }
+        }
+        return null;
+    }
+
+    function toExtendScriptAnchor(name) {
+        var key = String(name || "middleCenter").toLowerCase().replace(/[^a-z]/g, "");
+        if (key === "topleft") return AnchorPosition.TOPLEFT;
+        if (key === "topcenter") return AnchorPosition.TOPCENTER;
+        if (key === "topright") return AnchorPosition.TOPRIGHT;
+        if (key === "middleleft") return AnchorPosition.MIDDLELEFT;
+        if (key === "middleright") return AnchorPosition.MIDDLERIGHT;
+        if (key === "bottomleft") return AnchorPosition.BOTTOMLEFT;
+        if (key === "bottomcenter") return AnchorPosition.BOTTOMCENTER;
+        if (key === "bottomright") return AnchorPosition.BOTTOMRIGHT;
+        return AnchorPosition.MIDDLECENTER;
+    }
+
+    function toExtendScriptPlacement(name) {
+        var key = String(name || "placeBefore").toLowerCase();
+        if (key === "placeafter") return ElementPlacement.PLACEAFTER;
+        if (key === "placeinside" || key === "inside") return ElementPlacement.INSIDE;
+        return ElementPlacement.PLACEBEFORE;
+    }
+
     function domOp(args) {
         var op = args.op;
         if (op === "activateDocument") {
@@ -1025,10 +1239,16 @@ $.global.henji = (function () {
                 var res = args.resolution || 72;
                 var name = args.name || "Untitled";
                 var mode = NewDocumentMode.RGB;
+                var modeStr = String(args.mode || "rgb").toLowerCase();
+                if (modeStr.indexOf("cmyk") >= 0) mode = NewDocumentMode.CMYK;
+                else if (modeStr.indexOf("gray") >= 0) mode = NewDocumentMode.GRAYSCALE;
                 var fill = DocumentFill.TRANSPARENT;
-                if (args.fill === "white") fill = DocumentFill.WHITE;
-                else if (args.fill === "backgroundColor") fill = DocumentFill.BACKGROUNDCOLOR;
-                var doc = app.documents.add(UnitValue(w, "px"), UnitValue(h, "px"), res, name, mode, fill);
+                var fillStr = String(args.fill || "transparent").toLowerCase();
+                if (fillStr === "white") fill = DocumentFill.WHITE;
+                else if (fillStr === "backgroundcolor") fill = DocumentFill.BACKGROUNDCOLOR;
+                var doc = args.profile
+                    ? app.documents.add(UnitValue(w, "px"), UnitValue(h, "px"), res, name, mode, fill, 1, BitsPerChannelType.EIGHT, String(args.profile))
+                    : app.documents.add(UnitValue(w, "px"), UnitValue(h, "px"), res, name, mode, fill);
                 return { documentId: doc.id, state: fullState() };
             });
         }
@@ -1105,7 +1325,66 @@ $.global.henji = (function () {
             if (args.name !== undefined) sdoc.activeLayer.name = String(args.name);
             if (args.visible !== undefined) sdoc.activeLayer.visible = Boolean(args.visible);
             if (args.opacity !== undefined) sdoc.activeLayer.opacity = Number(args.opacity);
+            if (args.blendMode !== undefined) sdoc.activeLayer.blendMode = toExtendScriptBlendMode(args.blendMode);
             return { ok: true, state: fullState() };
+        }
+        if (op === "createPixelLayer") {
+            var pldoc = findDocument(args.documentId);
+            if (app.activeDocument !== pldoc) app.activeDocument = pldoc;
+            var newLyr = pldoc.artLayers.add();
+            if (args.name) newLyr.name = String(args.name);
+            if (args.opacity !== undefined) newLyr.opacity = Number(args.opacity);
+            if (args.blendMode !== undefined) newLyr.blendMode = toExtendScriptBlendMode(args.blendMode);
+            return { layerId: newLyr.id, state: fullState() };
+        }
+        if (op === "createLayerGroup") {
+            var gdoc = findDocument(args.documentId);
+            if (app.activeDocument !== gdoc) app.activeDocument = gdoc;
+            var newGrp = gdoc.layerSets.add();
+            if (args.name) newGrp.name = String(args.name);
+            return { layerId: newGrp.id, state: fullState() };
+        }
+        if (op === "layerMove") {
+            var mvdoc = findDocument(args.documentId);
+            if (app.activeDocument !== mvdoc) app.activeDocument = mvdoc;
+            var srcObj = findLayerObjById(mvdoc, args.layerId);
+            var dstObj = findLayerObjById(mvdoc, args.targetLayerId);
+            if (!srcObj || !dstObj) throw new Error("Layer not found for move");
+            srcObj.move(dstObj, toExtendScriptPlacement(args.placement));
+            return { ok: true, state: fullState() };
+        }
+        if (op === "layerDuplicate") {
+            var dldoc = findDocument(args.documentId);
+            if (app.activeDocument !== dldoc) app.activeDocument = dldoc;
+            var origObj = findLayerObjById(dldoc, args.layerId);
+            if (!origObj) throw new Error("Layer not found for duplicate");
+            var dupObj;
+            if (args.targetDocumentId && args.targetDocumentId !== dldoc.id) {
+                var targetDoc = findDocument(args.targetDocumentId);
+                dupObj = origObj.duplicate(targetDoc, ElementPlacement.PLACEATBEGINNING);
+                app.activeDocument = targetDoc;
+            } else {
+                dupObj = origObj.duplicate();
+            }
+            return { layerId: dupObj.id, state: fullState() };
+        }
+        if (op === "layerScale") {
+            return inPixels(function () {
+                var scdoc = findDocument(args.documentId);
+                if (app.activeDocument !== scdoc) app.activeDocument = scdoc;
+                selectLayerById(args.layerId);
+                scdoc.activeLayer.resize(Number(args.pctX || 100), Number(args.pctY || 100), toExtendScriptAnchor(args.anchor));
+                return { ok: true, state: fullState() };
+            });
+        }
+        if (op === "layerTranslate") {
+            return inPixels(function () {
+                var trdoc = findDocument(args.documentId);
+                if (app.activeDocument !== trdoc) app.activeDocument = trdoc;
+                selectLayerById(args.layerId);
+                trdoc.activeLayer.translate(UnitValue(Number(args.dx || 0), "px"), UnitValue(Number(args.dy || 0), "px"));
+                return { ok: true, state: fullState() };
+            });
         }
         if (op === "selectionLoadFromLayer") {
             var sldoc = findDocument(args.documentId);
@@ -1123,11 +1402,51 @@ $.global.henji = (function () {
             });
             return { ok: true, state: fullState() };
         }
+        if (op === "selectionContract") {
+            var scndoc = findDocument(args.documentId);
+            if (app.activeDocument !== scndoc) app.activeDocument = scndoc;
+            run(c("Cntc"), function (d) {
+                d.putUnitDouble(c("By  "), c("#Pxl"), Number(args.by || 0));
+                d.putBoolean(s("selectionModifyEffectAtCanvasBounds"), Boolean(args.effectAtBounds));
+            });
+            return { ok: true, state: fullState() };
+        }
+        if (op === "selectionSmooth") {
+            var smdoc = findDocument(args.documentId);
+            if (app.activeDocument !== smdoc) app.activeDocument = smdoc;
+            run(c("Smth"), function (d) {
+                d.putUnitDouble(s("radius"), c("#Pxl"), Number(args.radius || 0));
+                d.putBoolean(s("selectionModifyEffectAtCanvasBounds"), Boolean(args.effectAtBounds));
+            });
+            return { ok: true, state: fullState() };
+        }
+        if (op === "selectionSelectAll") {
+            var sadoc = findDocument(args.documentId);
+            if (app.activeDocument !== sadoc) app.activeDocument = sadoc;
+            sadoc.selection.selectAll();
+            return { ok: true, state: fullState() };
+        }
         if (op === "selectionDeselect") {
             var ddoc = findDocument(args.documentId);
             if (app.activeDocument !== ddoc) app.activeDocument = ddoc;
             try { deselectAll(); } catch (eDs) {}
             return { ok: true, state: fullState() };
+        }
+        if (op === "setForegroundColor") {
+            var fg = new SolidColor();
+            fg.rgb.red = Math.max(0, Math.min(255, Number(args.red || 0)));
+            fg.rgb.green = Math.max(0, Math.min(255, Number(args.green || 0)));
+            fg.rgb.blue = Math.max(0, Math.min(255, Number(args.blue || 0)));
+            app.foregroundColor = fg;
+            return { ok: true };
+        }
+        if (op === "saveAsPng") {
+            var spdoc = findDocument(args.documentId);
+            if (app.activeDocument !== spdoc) app.activeDocument = spdoc;
+            var pngOpt = new PNGSaveOptions();
+            pngOpt.compression = 1;
+            spdoc.saveAs(new File(args.path), pngOpt, Boolean(args.asCopy), Extension.LOWERCASE);
+            return { ok: true };
         }
         if (op === "historyMark") {
             var hdoc = findDocument(args.documentId);

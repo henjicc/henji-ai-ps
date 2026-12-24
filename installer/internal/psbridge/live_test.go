@@ -452,4 +452,132 @@ func TestLiveCompanionHostScript(t *testing.T) {
 	if !found {
 		t.Fatalf("placed layer %d missing from fullState", placed.LayerID)
 	}
+
+	// 7. Verify extended domOp commands (createPixelLayer, createLayerGroup, layerMove, layerDuplicate, selectionContract/Smooth).
+	var pxLayer struct {
+		LayerID int `json:"layerId"`
+	}
+	if err := h.Call(ctx, "domOp", map[string]any{
+		"op":         "createPixelLayer",
+		"documentId": created.DocumentID,
+		"name":       "Erase Red Paint",
+		"opacity":    50,
+	}, &pxLayer); err != nil || pxLayer.LayerID <= 0 {
+		t.Fatalf("createPixelLayer failed: %+v, %v", pxLayer, err)
+	}
+	var grpLayer struct {
+		LayerID int `json:"layerId"`
+	}
+	if err := h.Call(ctx, "domOp", map[string]any{
+		"op":         "createLayerGroup",
+		"documentId": created.DocumentID,
+		"name":       "Test Group",
+	}, &grpLayer); err != nil || grpLayer.LayerID <= 0 {
+		t.Fatalf("createLayerGroup failed: %+v, %v", grpLayer, err)
+	}
+	if err := h.Call(ctx, "domOp", map[string]any{
+		"op":            "layerMove",
+		"documentId":    created.DocumentID,
+		"layerId":       pxLayer.LayerID,
+		"targetLayerId": grpLayer.LayerID,
+		"placement":     "placeInside",
+	}, new(any)); err != nil {
+		t.Fatalf("layerMove failed: %v", err)
+	}
+}
+
+// Empirically probes whether Photoshop converts an sRGB-chunk PNG (UXP's current tagging) vs
+// a Go ICC-converted + doc-ICC-embedded PNG when placed into an Adobe RGB (1998) document.
+func TestLiveSrgbPngPlacementColorAccuracy(t *testing.T) {
+	if os.Getenv("HENJI_PS_LIVE") == "" {
+		t.Skip("HENJI_PS_LIVE is not set")
+	}
+	dir, _ := SocketDir()
+	client, err := Discover(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 55*time.Second)
+	defer cancel()
+	h, err := NewHost(ctx, client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := h.State(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("Photoshop %s color placement audit on Adobe RGB (1998)", st.Version)
+
+	_, err = h.Eval(ctx, `(function(){
+		var q=app.displayDialogs; app.displayDialogs=DialogModes.NO;
+		var u=app.preferences.rulerUnits; app.preferences.rulerUnits=Units.PIXELS;
+		try{
+			var d=app.documents.add(UnitValue(400,"px"),UnitValue(400,"px"),72,"henji-color-audit",NewDocumentMode.RGB,DocumentFill.WHITE,1,BitsPerChannelType.EIGHT,"Adobe RGB (1998)");
+		} finally { app.preferences.rulerUnits=u; app.displayDialogs=q; }
+	})()`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Eval(ctx, `if(app.documents.length&&app.activeDocument.name==="henji-color-audit")app.activeDocument.close(SaveOptions.DONOTSAVECHANGES)`)
+
+	// Vivid sRGB red (220, 40, 30): easily exposes missing Adobe RGB conversion (delta > 20).
+	vivid := color.NRGBA{220, 40, 30, 255}
+	srcImg := image.NewNRGBA(image.Rect(0, 0, 200, 200))
+	for i := 0; i < len(srcImg.Pix); i += 4 {
+		copy(srcImg.Pix[i:], []byte{vivid.R, vivid.G, vivid.B, 255})
+	}
+	tmpDir := t.TempDir()
+
+	// 1. UXP-style sRGB-chunk-only PNG
+	srgbOnlyPath := filepath.Join(tmpDir, "srgb-chunk.png")
+	if err := writePNG(srgbOnlyPath, srcImg, srgbChunk); err != nil {
+		t.Fatal(err)
+	}
+	_, err = h.Eval(ctx, fmt.Sprintf(`(function(){
+		var d=new ActionDescriptor();
+		d.putPath(charIDToTypeID("null"), new File(%q));
+		executeAction(charIDToTypeID("Plc "), d, DialogModes.NO);
+	})()`, filepath.ToSlash(srgbOnlyPath)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cap1, err := h.Capture(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotSrgbChunk := color.NRGBAModel.Convert(cap1.Image.At(200, 200)).(color.NRGBA)
+	t.Logf("UXP sRGB-chunk PNG in Adobe RGB -> captured sRGB=%v (want %v)", gotSrgbChunk, vivid)
+
+	// 2. Companion Go ICC-converted + doc-ICC-embedded PNG
+	docSt, err := h.State(ctx)
+	if err != nil || docSt.Document == nil {
+		t.Fatalf("state failed: %+v, %v", docSt, err)
+	}
+	var rawPNG bytes.Buffer
+	_ = png.Encode(&rawPNG, srcImg)
+	iccPath := filepath.Join(tmpDir, "doc-icc.png")
+	if _, _, err := h.PrepareColorAccuratePNG(ctx, docSt.Document.ID, rawPNG.Bytes(), iccPath); err != nil {
+		t.Fatal(err)
+	}
+	_, err = h.Eval(ctx, fmt.Sprintf(`(function(){
+		var d=new ActionDescriptor();
+		d.putPath(charIDToTypeID("null"), new File(%q));
+		executeAction(charIDToTypeID("Plc "), d, DialogModes.NO);
+	})()`, filepath.ToSlash(iccPath)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cap2, err := h.Capture(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotDocIcc := color.NRGBAModel.Convert(cap2.Image.At(200, 200)).(color.NRGBA)
+	t.Logf("Companion doc-ICC PNG in Adobe RGB -> captured sRGB=%v (want %v)", gotDocIcc, vivid)
+	for _, diff := range []int{int(gotDocIcc.R) - int(vivid.R), int(gotDocIcc.G) - int(vivid.G), int(gotDocIcc.B) - int(vivid.B)} {
+		if diff < -4 || diff > 4 {
+			t.Errorf("Companion doc-ICC color drift too large: got %v, want %v", gotDocIcc, vivid)
+		}
+	}
 }

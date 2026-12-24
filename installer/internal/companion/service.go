@@ -104,14 +104,16 @@ type BridgeStatus struct {
 	PSVersion      string `json:"psVersion,omitempty"`
 	BridgeVersion  string `json:"bridgeVersion,omitempty"`
 	BridgeOutdated bool   `json:"bridgeOutdated,omitempty"`
+	Displaced      bool   `json:"displaced,omitempty"`
 	Error          string `json:"error,omitempty"`
 	Theme          string `json:"theme,omitempty"`
 }
 
 // PsEventPayload carries a real-time Photoshop event pushed from HenjiBridge.8li.
 type PsEventPayload struct {
-	Event string `json:"event"`
-	State any    `json:"state,omitempty"`
+	Event      string         `json:"event"`
+	Descriptor map[string]any `json:"descriptor,omitempty"`
+	State      any            `json:"state,omitempty"`
 }
 
 // InitInfo is returned once on boot to hydrate synchronous desktop shims before host code runs.
@@ -945,6 +947,103 @@ func (s *HostService) PsFullState(ctx context.Context) (any, error) {
 	return raw, nil
 }
 
+func (s *HostService) activeDocumentIDFromLastState() int {
+	s.psMu.Lock()
+	raw := s.lastState
+	s.psMu.Unlock()
+	m, ok := raw.(map[string]any)
+	if !ok {
+		return 0
+	}
+	switch v := m["activeDocumentId"].(type) {
+	case float64:
+		return int(v)
+	case int:
+		return v
+	case int64:
+		return int(v)
+	default:
+		return 0
+	}
+}
+
+func isSvgOrEmptyPath(p string) bool {
+	ext := strings.ToLower(filepath.Ext(strings.TrimSpace(p)))
+	return ext == "" || ext == ".svg"
+}
+
+func isWebpFile(p string, raw []byte) bool {
+	if strings.EqualFold(filepath.Ext(p), ".webp") {
+		return true
+	}
+	return len(raw) >= 12 && string(raw[:4]) == "RIFF" && string(raw[8:12]) == "WEBP"
+}
+
+// preprocessBatchPlayDescriptors converts raster files referenced by placeEvent /
+// placedLayerReplaceContents into document-ICC-matched PNGs so every placement path
+// (including auto-alignment, artboards, ComfyUI, upscale, and WebP outputs on PS 2021)
+// is color-accurate and PS 2021 compatible.
+func (s *HostService) preprocessBatchPlayDescriptors(ctx context.Context, host *psbridge.Host, descriptors []any) ([]any, func()) {
+	var cleanups []string
+	cleanup := func() {
+		for _, dir := range cleanups {
+			_ = os.RemoveAll(dir)
+		}
+	}
+	docID := s.activeDocumentIDFromLastState()
+	out := make([]any, len(descriptors))
+	copy(out, descriptors)
+
+	for i, item := range out {
+		m, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		verb, _ := m["_obj"].(string)
+		if verb != "placeEvent" && verb != "placedLayerReplaceContents" {
+			continue
+		}
+		nullVal, ok := m["null"].(map[string]any)
+		if !ok {
+			continue
+		}
+		rawPath, _ := nullVal["_path"].(string)
+		if isSvgOrEmptyPath(rawPath) {
+			continue
+		}
+		abs, err := s.assertPathAllowed(rawPath, false)
+		if err != nil {
+			continue
+		}
+		rawImg, err := os.ReadFile(abs)
+		if err != nil || len(rawImg) == 0 {
+			continue
+		}
+		dir, err := os.MkdirTemp(s.tempDir, "bp-color-")
+		if err != nil {
+			continue
+		}
+		dstPath := filepath.Join(dir, "placed.png")
+		if _, _, err := host.PrepareColorAccuratePNG(ctx, docID, rawImg, dstPath); err != nil {
+			_ = os.RemoveAll(dir)
+			continue
+		}
+		cleanups = append(cleanups, dir)
+		cloned := make(map[string]any, len(m))
+		for k, v := range m {
+			cloned[k] = v
+		}
+		clonedNull := make(map[string]any, len(nullVal))
+		for k, v := range nullVal {
+			clonedNull[k] = v
+		}
+		clonedNull["_path"] = filepath.ToSlash(dstPath)
+		cloned["null"] = clonedNull
+		out[i] = cloned
+	}
+	return out, cleanup
+}
+
 func (s *HostService) PsBatchPlay(ctx context.Context, descriptors []any, withState bool) (any, error) {
 	host, err := s.activeHost()
 	if err != nil {
@@ -952,10 +1051,20 @@ func (s *HostService) PsBatchPlay(ctx context.Context, descriptors []any, withSt
 	}
 	ctx, cancel := context.WithTimeout(ctx, actionLimit)
 	defer cancel()
-	return host.RawCall(ctx, "batchPlay", map[string]any{
-		"descriptors": descriptors,
+	prepared, cleanup := s.preprocessBatchPlayDescriptors(ctx, host, descriptors)
+	defer cleanup()
+	res, err := host.RawCall(ctx, "batchPlay", map[string]any{
+		"descriptors": prepared,
 		"withState":   withState,
 	})
+	if err == nil && withState {
+		if m, ok := res.(map[string]any); ok && m["state"] != nil {
+			s.psMu.Lock()
+			s.lastState = m["state"]
+			s.psMu.Unlock()
+		}
+	}
+	return res, err
 }
 
 func (s *HostService) PsDomOp(ctx context.Context, args map[string]any) (any, error) {
@@ -965,7 +1074,36 @@ func (s *HostService) PsDomOp(ctx context.Context, args map[string]any) (any, er
 	}
 	ctx, cancel := context.WithTimeout(ctx, actionLimit)
 	defer cancel()
-	return host.RawCall(ctx, "domOp", args)
+	callArgs := args
+	if op, _ := args["op"].(string); op == "openDocument" {
+		if p, _ := args["path"].(string); p != "" {
+			if abs, aerr := s.assertPathAllowed(p, false); aerr == nil {
+				if raw, rerr := os.ReadFile(abs); rerr == nil && isWebpFile(abs, raw) {
+					if dir, derr := os.MkdirTemp(s.tempDir, "open-webp-"); derr == nil {
+						defer os.RemoveAll(dir)
+						dst := filepath.Join(dir, "image.png")
+						if _, _, perr := host.PrepareColorAccuratePNG(ctx, 0, raw, dst); perr == nil {
+							cloned := make(map[string]any, len(args))
+							for k, v := range args {
+								cloned[k] = v
+							}
+							cloned["path"] = filepath.ToSlash(dst)
+							callArgs = cloned
+						}
+					}
+				}
+			}
+		}
+	}
+	res, err := host.RawCall(ctx, "domOp", callArgs)
+	if err == nil {
+		if m, ok := res.(map[string]any); ok && m["state"] != nil {
+			s.psMu.Lock()
+			s.lastState = m["state"]
+			s.psMu.Unlock()
+		}
+	}
+	return res, err
 }
 
 func (s *HostService) PsCapturePixels(ctx context.Context, req psbridge.CaptureRegionRequest) (*CapturePixelsResponse, error) {
@@ -1157,7 +1295,7 @@ func (s *HostService) RunBridgeLoop(follower *follow.Follower, onOpen func()) {
 		if follower != nil {
 			follower.SetTarget(client.PID)
 		}
-		s.watchHost(host, onOpen)
+		displaced := s.watchHost(host, onOpen)
 		if follower != nil {
 			follower.SetTarget(0)
 		}
@@ -1165,35 +1303,73 @@ func (s *HostService) RunBridgeLoop(follower *follow.Follower, onOpen func()) {
 		s.host = nil
 		s.lastState = nil
 		s.psMu.Unlock()
+		if displaced {
+			// Another client took over the bridge socket (e.g. a second window or live test).
+			// Back off rather than immediately kicking the other client in a reconnect loop.
+			s.publishStatus(BridgeStatus{
+				Displaced: true,
+				Error:     "Photoshop 连接已被另一个客户端接管",
+			})
+			time.Sleep(15 * time.Second)
+			continue
+		}
 		s.publishStatus(BridgeStatus{})
 		time.Sleep(reconnectWait)
 	}
 }
 
-func (s *HostService) watchHost(host *psbridge.Host, onOpen func()) {
+func parseBridgeEvent(raw string) (string, map[string]any) {
+	trimmed := strings.TrimSpace(raw)
+	if strings.HasPrefix(trimmed, "{") {
+		var envelope struct {
+			Event      string         `json:"event"`
+			Descriptor map[string]any `json:"descriptor"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &envelope); err == nil && envelope.Event != "" {
+			return envelope.Event, envelope.Descriptor
+		}
+	}
+	return trimmed, nil
+}
+
+func (s *HostService) watchHost(host *psbridge.Host, onOpen func()) bool {
 	timer := time.NewTimer(0)
 	defer timer.Stop()
 	lastEvent := "connect"
+	var pendingDesc map[string]any
+	displaced := false
 	for {
 		select {
 		case <-host.Done():
-			return
-		case name := <-host.Events:
+			return displaced
+		case raw := <-host.Events:
+			name, desc := parseBridgeEvent(raw)
 			if name == "henjiOpen" {
 				if onOpen != nil {
 					onOpen()
 				}
 				continue
 			}
+			if name == "henjiReplaced" {
+				displaced = true
+				continue
+			}
+			if name == "crop" && desc != nil {
+				// Emit crop commit immediately with its exact descriptor so debouncing never drops it.
+				s.refreshAndEmit(host, name, desc)
+				continue
+			}
 			lastEvent = name
+			pendingDesc = desc
 			timer.Reset(refreshDelay)
 		case <-timer.C:
-			s.refreshAndEmit(host, lastEvent)
+			s.refreshAndEmit(host, lastEvent, pendingDesc)
+			pendingDesc = nil
 		}
 	}
 }
 
-func (s *HostService) refreshAndEmit(host *psbridge.Host, eventName string) {
+func (s *HostService) refreshAndEmit(host *psbridge.Host, eventName string, descriptor map[string]any) {
 	ctx, cancel := context.WithTimeout(context.Background(), refreshLimit)
 	defer cancel()
 	raw, err := host.RawCall(ctx, "fullState", nil)
@@ -1218,7 +1394,7 @@ func (s *HostService) refreshAndEmit(host *psbridge.Host, eventName string) {
 		BridgeVersion: host.BridgeVersion,
 		Theme:         theme,
 	})
-	s.emitPsEvent(PsEventPayload{Event: eventName, State: raw})
+	s.emitPsEvent(PsEventPayload{Event: eventName, Descriptor: descriptor, State: raw})
 }
 
 func (s *HostService) publishStatus(st BridgeStatus) {

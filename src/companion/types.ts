@@ -12,16 +12,21 @@ export interface DesktopBridgeStatus {
   psVersion?: string;
   bridgeVersion?: string;
   bridgeOutdated?: boolean;
+  displaced?: boolean;
   error?: string;
   theme?: "darkest" | "dark" | "medium" | "light";
 }
 
 export interface DesktopLayerState {
   id: number;
+  itemIndex?: number;
   name: string;
   kind: string;
   visible: boolean;
   opacity: number;
+  blendMode?: string;
+  hasUserMask?: boolean;
+  hasVectorMask?: boolean;
   isBackgroundLayer?: boolean;
   isArtboard?: boolean;
   bounds: {
@@ -48,12 +53,16 @@ export interface DesktopDocumentState {
   path?: string;
   selection?: [number, number, number, number] | null;
   activeLayerIds: number[];
+  historyCount?: number;
+  activeHistoryIndex?: number;
   layers: DesktopLayerState[];
 }
 
 export interface DesktopPSFullState {
   version: string;
   theme?: "darkest" | "dark" | "medium" | "light";
+  currentToolId?: string;
+  foregroundColor?: { red: number; green: number; blue: number };
   activeDocumentId: number | null;
   documents: DesktopDocumentState[];
 }
@@ -116,5 +125,6 @@ export interface DesktopPlaceCompoundRequest {
 
 export interface DesktopPsEventPayload {
   event: string;
+  descriptor?: Record<string, unknown>;
   state?: DesktopPSFullState | null;
 }

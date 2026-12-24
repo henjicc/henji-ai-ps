@@ -116,7 +116,7 @@ function updateHeaderStatus(status: DesktopBridgeStatus): void {
   if (dot) {
     dot.className = status.connected
       ? "dot on"
-      : status.bridgeOutdated
+      : status.bridgeOutdated || status.displaced
         ? "dot warn"
         : "dot";
   }
@@ -125,6 +125,8 @@ function updateHeaderStatus(status: DesktopBridgeStatus): void {
       label.textContent = status.psVersion ? `PS ${status.psVersion}` : "已连接";
     } else if (status.bridgeOutdated) {
       label.textContent = "桥版本过旧";
+    } else if (status.displaced) {
+      label.textContent = "连接已接管";
     } else {
       label.textContent = "等待 Photoshop";
     }
@@ -186,7 +188,7 @@ async function boot(): Promise<void> {
 
   bridge.on<DesktopPsEventPayload>("ps:event", (payload) => {
     if (payload.state?.theme) themeCtrl.setTheme(payload.state.theme);
-    psCtrl.dispatchPsEvent(payload.event, payload.state);
+    psCtrl.dispatchPsEvent(payload.event, payload.state, payload.descriptor);
   });
 
   const iframe = document.getElementById(

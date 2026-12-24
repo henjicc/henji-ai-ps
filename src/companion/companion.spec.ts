@@ -278,4 +278,147 @@ describe("companion desktop adapters", () => {
     expect(ps.app.activeDocument?.activeLayers[0]?.id).toBe(42);
     expect(ps.app.activeDocument?.activeLayers[0]?.name).toBe("AI Result");
   });
+
+  it("serializes synchronous DOM setters before subsequent batchPlay and supports full layer/doc/history/crop APIs", async () => {
+    const timeline: string[] = [];
+    const domOps: Array<Record<string, unknown>> = [];
+    const init = createFakeInit();
+    init.psState!.currentToolId = "cropTool";
+    init.psState!.foregroundColor = { red: 10, green: 20, blue: 30 };
+    init.psState!.documents[0].historyCount = 3;
+    init.psState!.documents[0].activeHistoryIndex = 2;
+
+    const bridge: MyGoBridge = {
+      async call<T>(method: string, ...args: unknown[]): Promise<T> {
+        if (method === "DesktopHost.PsDomOp") {
+          const op = args[0] as Record<string, unknown>;
+          domOps.push(op);
+          timeline.push(`start:${String(op.op)}`);
+          // Simulate slow async round-trip on layerSetProps so FIFO queueing is actually tested.
+          if (op.op === "layerSetProps") {
+            await new Promise((r) => setTimeout(r, 15));
+          }
+          timeline.push(`end:${String(op.op)}`);
+          if (op.op === "createPixelLayer" || op.op === "createLayerGroup" || op.op === "layerDuplicate") {
+            const nextState = structuredClone(init.psState!);
+            nextState.documents[0].layers.unshift({
+              id: 77,
+              name: String(op.name ?? "Layer 77"),
+              kind: op.op === "createLayerGroup" ? "group" : "pixel",
+              visible: true,
+              opacity: 100,
+              blendMode: String(op.blendMode ?? "normal"),
+              bounds: { left: 0, top: 0, right: 800, bottom: 600, width: 800, height: 600 },
+            });
+            nextState.documents[0].activeLayerIds = [77];
+            return { layerId: 77, state: nextState } as T;
+          }
+          if (op.op === "createDocument") {
+            const nextState = structuredClone(init.psState!);
+            nextState.documents.push({
+              id: 20,
+              title: String(op.name ?? "NewDoc"),
+              name: String(op.name ?? "NewDoc"),
+              width: Number(op.width ?? 512),
+              height: Number(op.height ?? 512),
+              resolution: 72,
+              depth: 8,
+              mode: "RGB",
+              path: "",
+              selection: null,
+              activeLayerIds: [],
+              layers: [],
+            });
+            nextState.activeDocumentId = 20;
+            return { documentId: 20, state: nextState } as T;
+          }
+          return {} as T;
+        }
+        if (method === "DesktopHost.PsBatchPlay") {
+          timeline.push("start:batchPlay");
+          timeline.push("end:batchPlay");
+          return { results: [{}], state: null } as T;
+        }
+        return {} as T;
+      },
+      on: () => () => {},
+    };
+
+    const ctrl = createDesktopPhotoshop(bridge, init.psState);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const ps = ctrl.photoshop as any;
+
+    expect(ps.app.currentTool).toEqual({ id: "cropTool" });
+    expect(ps.app.foregroundColor.rgb).toEqual({ red: 10, green: 20, blue: 30 });
+    expect(ps.app.activeDocument.historyStates).toHaveLength(3);
+    expect(ps.app.activeDocument.activeHistoryState).toEqual({ index: 2 });
+
+    // Sync setters MUST finish in order before the subsequent awaited batchPlay begins.
+    const bgLayer = ps.app.activeDocument.layers[0];
+    bgLayer.visible = false;
+    bgLayer.blendMode = ps.constants.BlendMode.MULTIPLY;
+    ps.app.foregroundColor = new ps.app.SolidColor(255, 255, 255);
+    await ps.action.batchPlay([{ _obj: "get", _target: [{ _ref: "application" }] }]);
+
+    expect(timeline).toEqual([
+      "start:layerSetProps",
+      "end:layerSetProps",
+      "start:layerSetProps",
+      "end:layerSetProps",
+      "start:setForegroundColor",
+      "end:setForegroundColor",
+      "start:batchPlay",
+      "end:batchPlay",
+    ]);
+
+    // Layer creation, movement, duplication, transform, selection & saveAs.png
+    const doc = ps.app.activeDocument;
+    const pixelLayer = await doc.createPixelLayer({
+      name: "MaskPaint",
+      opacity: 50,
+      blendMode: ps.constants.BlendMode.NORMAL,
+    });
+    expect(pixelLayer?.id).toBe(77);
+    await pixelLayer.move(bgLayer, ps.constants.ElementPlacement.PLACEBEFORE);
+    await pixelLayer.scale(50, 50, ps.constants.AnchorPosition.MIDDLECENTER);
+    await pixelLayer.translate(12, -8);
+    const dupLayer = await pixelLayer.duplicate(doc);
+    expect(dupLayer?.id).toBe(77);
+    const group = await doc.createLayerGroup({ name: "Group 1" });
+    expect(group?.kind).toBe("group");
+    await doc.selection.contract(2);
+    await doc.selection.smooth(3);
+    await doc.selection.selectAll();
+    await doc.saveAs.png({ nativePath: "C:\\Users\\demo\\out.png" }, {}, true);
+
+    const newDoc = await ps.app.documents.add({
+      width: 512,
+      height: 512,
+      name: "GenDoc",
+      mode: ps.constants.NewDocumentMode.RGB,
+      fill: ps.constants.DocumentFill.TRANSPARENT,
+    });
+    expect(newDoc?.id).toBe(20);
+
+    // Crop event forwards exact descriptor payload from HenjiBridge.8li v0.3.0
+    const received: Array<{ event: string; descriptor: unknown }> = [];
+    ps.action.addNotificationListener(["crop"], (event: string, descriptor?: unknown) => {
+      received.push({ event, descriptor });
+    });
+    const cropDesc = {
+      to: { left: -100, top: 0, right: 900, bottom: 600 },
+      angle: 0,
+      delete: true,
+    };
+    ctrl.dispatchPsEvent("crop", init.psState, cropDesc);
+    expect(received).toEqual([{ event: "crop", descriptor: cropDesc }]);
+
+    expect(domOps.map((o) => o.op)).toContain("layerMove");
+    expect(domOps.map((o) => o.op)).toContain("layerScale");
+    expect(domOps.map((o) => o.op)).toContain("layerTranslate");
+    expect(domOps.map((o) => o.op)).toContain("selectionContract");
+    expect(domOps.map((o) => o.op)).toContain("selectionSmooth");
+    expect(domOps.map((o) => o.op)).toContain("selectionSelectAll");
+    expect(domOps.map((o) => o.op)).toContain("saveAsPng");
+  });
 });

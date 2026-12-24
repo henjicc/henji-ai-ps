@@ -125,3 +125,21 @@ func TestHostServicePrefsSecretsAndSandboxFS(t *testing.T) {
 		t.Fatal("expected OpenExternal to reject javascript: url")
 	}
 }
+
+func TestParseBridgeEventAndFormatHelpers(t *testing.T) {
+	name, desc := parseBridgeEvent("select")
+	if name != "select" || desc != nil {
+		t.Fatalf("plain event got (%q, %v)", name, desc)
+	}
+	rich := `{"event":"crop","descriptor":{"to":{"top":{"_unit":"pixelsUnit","_value":-50},"left":{"_unit":"pixelsUnit","_value":0},"bottom":{"_unit":"pixelsUnit","_value":600},"right":{"_unit":"pixelsUnit","_value":900}},"angle":{"_unit":"angleUnit","_value":0},"delete":false}}`
+	name, desc = parseBridgeEvent(rich)
+	if name != "crop" || desc == nil || desc["to"] == nil {
+		t.Fatalf("rich crop event got (%q, %+v)", name, desc)
+	}
+	if !isWebpFile("a.webp", nil) || !isWebpFile("x.bin", []byte("RIFF\x00\x00\x00\x00WEBP")) {
+		t.Fatal("expected WebP detection by extension and magic bytes")
+	}
+	if !isSvgOrEmptyPath("icon.SVG") || isSvgOrEmptyPath("photo.png") {
+		t.Fatal("unexpected isSvgOrEmptyPath result")
+	}
+}
