@@ -107,6 +107,8 @@ type BridgeStatus struct {
 	Displaced      bool   `json:"displaced,omitempty"`
 	Error          string `json:"error,omitempty"`
 	Theme          string `json:"theme,omitempty"`
+	Locale         string `json:"locale,omitempty"`
+	DockEdge       string `json:"dockEdge,omitempty"`
 }
 
 // PsEventPayload carries a real-time Photoshop event pushed from HenjiBridge.8li.
@@ -202,6 +204,7 @@ type Options struct {
 	SharedInstallerDir string
 	HomeDir            string
 	Locale             string
+	LocaleFunc         func() string
 	Proxy              *Proxy
 	Secrets            SecretBackend
 	Actions            DesktopActions
@@ -217,6 +220,7 @@ type HostService struct {
 	sharedInstallerDir string
 	homeDir            string
 	locale             string
+	localeFunc         func() string
 	proxy              *Proxy
 	secrets            SecretBackend
 	actions            DesktopActions
@@ -235,6 +239,7 @@ type HostService struct {
 	psMu        sync.Mutex
 	host        *psbridge.Host
 	follower    *follow.Follower
+	dockEdge    string
 	status      BridgeStatus
 	lastState   any
 	reconnectCh chan struct{}
@@ -302,6 +307,7 @@ func NewHostService(opts Options) (*HostService, error) {
 		sharedInstallerDir: sharedDir,
 		homeDir:            homeDir,
 		locale:             locale,
+		localeFunc:         opts.LocaleFunc,
 		proxy:              opts.Proxy,
 		secrets:            secrets,
 		actions:            opts.Actions,
@@ -351,6 +357,27 @@ func (s *HostService) FocusPhotoshop() {
 	if f != nil {
 		f.FocusHost()
 	}
+}
+
+// ToggleDock snaps the companion window to Photoshop's nearest edge when floating, or detaches when docked.
+func (s *HostService) ToggleDock() {
+	s.psMu.Lock()
+	f := s.follower
+	s.psMu.Unlock()
+	if f != nil {
+		f.ToggleDock()
+	}
+}
+
+// SetDockEdge updates the live docked edge indicator and notifies the frontend titlebar.
+func (s *HostService) SetDockEdge(edge string) {
+	s.psMu.Lock()
+	s.dockEdge = edge
+	st := s.status
+	st.DockEdge = edge
+	s.status = st
+	s.psMu.Unlock()
+	s.emitStatus(st)
 }
 
 // ReconnectBridge wakes the bridge loop immediately after takeover (henjiReplaced) or disconnect.
@@ -441,8 +468,17 @@ func (s *HostService) Init() InitInfo {
 
 	s.psMu.Lock()
 	st := s.status
+	st.DockEdge = s.dockEdge
 	psState := s.lastState
 	s.psMu.Unlock()
+
+	locale := st.Locale
+	if locale == "" && s.localeFunc != nil {
+		locale = strings.TrimSpace(s.localeFunc())
+	}
+	if locale == "" {
+		locale = s.locale
+	}
 
 	var proxyURL, proxyToken string
 	if s.proxy != nil {
@@ -452,7 +488,7 @@ func (s *HostService) Init() InitInfo {
 	return InitInfo{
 		Platform:           nodePlatform(runtime.GOOS),
 		Arch:               nodeArch(runtime.GOARCH),
-		Locale:             s.locale,
+		Locale:             locale,
 		HomeDir:            s.homeDir,
 		DataDir:            s.dataDir,
 		TempDir:            s.tempDir,
@@ -1522,13 +1558,16 @@ func (s *HostService) refreshAndEmit(host *psbridge.Host, eventName string, desc
 	if err != nil {
 		return
 	}
-	var version, theme string
+	var version, theme, locale string
 	if m, ok := raw.(map[string]any); ok {
 		if v, ok := m["version"].(string); ok {
 			version = v
 		}
 		if t, ok := m["theme"].(string); ok {
 			theme = t
+		}
+		if l, ok := m["locale"].(string); ok {
+			locale = l
 		}
 	}
 	s.psMu.Lock()
@@ -1542,12 +1581,14 @@ func (s *HostService) refreshAndEmit(host *psbridge.Host, eventName string, desc
 		PSVersion:     version,
 		BridgeVersion: host.BridgeVersion,
 		Theme:         theme,
+		Locale:        locale,
 	})
 	s.emitPsEvent(PsEventPayload{Event: eventName, Descriptor: descriptor, State: raw})
 }
 
 func (s *HostService) publishStatus(st BridgeStatus) {
 	s.psMu.Lock()
+	st.DockEdge = s.dockEdge
 	s.status = st
 	s.psMu.Unlock()
 	s.emitStatus(st)

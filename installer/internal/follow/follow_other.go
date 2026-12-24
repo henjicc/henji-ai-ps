@@ -9,6 +9,9 @@ type Follower struct{}
 
 func (*Follower) SetTarget(int)                      {}
 func (*Follower) SetOnStateChange(func(WindowState)) {}
+func (*Follower) SetOnDockChange(func(Edge))         {}
+func (*Follower) DockEdge() Edge                     { return EdgeNone }
+func (*Follower) ToggleDock()                        {}
 func (*Follower) Restore(WindowState)                {}
 func (*Follower) Present()                           {}
 func (*Follower) FocusHost()                         {}

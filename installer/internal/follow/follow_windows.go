@@ -14,6 +14,7 @@ import (
 
 var (
 	user32                  = windows.NewLazySystemDLL("user32.dll")
+	dwmapi                  = windows.NewLazySystemDLL("dwmapi.dll")
 	procSetWinEventHook     = user32.NewProc("SetWinEventHook")
 	procUnhookWinEvent      = user32.NewProc("UnhookWinEvent")
 	procGetMessage          = user32.NewProc("GetMessageW")
@@ -29,6 +30,7 @@ var (
 	procGetMonitorInfo      = user32.NewProc("GetMonitorInfoW")
 	procEnumDisplayMonitors = user32.NewProc("EnumDisplayMonitors")
 	procGetDpiForWindow     = user32.NewProc("GetDpiForWindow")
+	procDwmGetWindowAttr    = dwmapi.NewProc("DwmGetWindowAttribute")
 )
 
 const (
@@ -40,11 +42,14 @@ const (
 	eventShow          = 0x8002
 	eventLocation      = 0x800B
 
-	wmQuit    = 0x0012
-	wmTarget  = 0x8000 // WM_APP
-	wmPresent = 0x8001
-	wmFocusPS = 0x8002
-	wmRestore = 0x8003
+	wmQuit       = 0x0012
+	wmTarget     = 0x8000 // WM_APP
+	wmPresent    = 0x8001
+	wmFocusPS    = 0x8002
+	wmRestore    = 0x8003
+	wmToggleDock = 0x8004
+
+	dwmwaExtendedFrameBounds = 9
 
 	swpNoSize      = 0x0001
 	swpNoMove      = 0x0002
@@ -74,15 +79,18 @@ type monitorInfo struct {
 // or owned window of Photoshop: that would tie their input queues, so a busy Photoshop
 // would freeze this app too.
 type Follower struct {
-	thread uint32
-	self   windows.HWND
-	host   windows.HWND
-	att    offset
-	hidden bool
-	pid    atomic.Uint32
+	thread         uint32
+	self           windows.HWND
+	host           windows.HWND
+	att            offset
+	hidden         bool
+	userPositioned bool
+	pid            atomic.Uint32
+	lastEdge       atomic.Int32
 
 	mu            sync.Mutex
 	onStateChange func(WindowState)
+	onDockChange  func(Edge)
 	pendingState  *WindowState
 }
 
@@ -110,6 +118,23 @@ func (f *Follower) SetOnStateChange(fn func(WindowState)) {
 	f.mu.Lock()
 	f.onStateChange = fn
 	f.mu.Unlock()
+}
+
+// SetOnDockChange registers a callback invoked whenever the docked edge changes (docked vs floating).
+func (f *Follower) SetOnDockChange(fn func(Edge)) {
+	f.mu.Lock()
+	f.onDockChange = fn
+	f.mu.Unlock()
+}
+
+// DockEdge returns the currently active dock edge (EdgeNone when floating freely).
+func (f *Follower) DockEdge() Edge {
+	return Edge(f.lastEdge.Load())
+}
+
+// ToggleDock snaps the window flush to Photoshop's nearest edge when floating, or detaches when docked.
+func (f *Follower) ToggleDock() {
+	procPostThreadMessage.Call(uintptr(f.thread), wmToggleDock, 0, 0)
 }
 
 // Restore applies saved geometry & dock preferences clamped onto currently attached displays.
@@ -181,6 +206,8 @@ func (f *Follower) run(ready chan struct{}) {
 			}
 		case wmRestore:
 			f.applyRestore()
+		case wmToggleDock:
+			f.applyToggleDock()
 		}
 	}
 }
@@ -199,6 +226,7 @@ func (f *Follower) applyRestore() {
 	}
 	w, h := win.Width(), win.Height()
 	if st.HasPos {
+		f.userPositioned = true
 		works, primary := listMonitorWorkAreas()
 		nx, ny := NormalizeRestoredOrigin(st.X, st.Y, w, h, works, primary)
 		procSetWindowPos.Call(uintptr(f.self), 0, uintptr(nx), uintptr(ny), 0, 0, swpNoSize|swpNoActivate|swpAsync|swpNoZOrder)
@@ -215,11 +243,46 @@ func (f *Follower) applyRestore() {
 				o.dx = -w
 			}
 		}
-		f.att = o
+		f.setAttachment(o)
 		if f.host != 0 {
 			f.align()
 		}
 	}
+}
+
+func (f *Follower) setAttachment(o offset) {
+	f.att = o
+	prev := Edge(f.lastEdge.Swap(int32(o.edge)))
+	if prev != o.edge {
+		f.mu.Lock()
+		cb := f.onDockChange
+		f.mu.Unlock()
+		if cb != nil {
+			go cb(o.edge)
+		}
+	}
+}
+
+func (f *Follower) applyToggleDock() {
+	if f.host == 0 {
+		f.setAttachment(offset{})
+		return
+	}
+	win, ok1 := windowRect(f.self)
+	host, ok2 := visibleWindowRect(f.host)
+	if !ok1 || !ok2 {
+		return
+	}
+	hostMon, hostWork := monitorRectsForWindow(f.host)
+	allWorks, _ := listMonitorWorkAreas()
+	dpi := windowDPI(f.host)
+	next := ToggleDockOffset(f.att, win, host, hostMon, hostWork, allWorks, dpi)
+	f.userPositioned = true
+	f.setAttachment(next)
+	if next.edge != EdgeNone {
+		f.align()
+	}
+	f.emitState()
 }
 
 func (f *Follower) presentSelf() {
@@ -251,12 +314,27 @@ func (f *Follower) retarget() {
 	}
 	if f.host != 0 {
 		if f.att.edge == EdgeNone {
-			f.reattach()
+			if !f.userPositioned {
+				// First launch with no saved geometry: auto-dock cleanly to Photoshop's right edge.
+				if win, ok1 := windowRect(f.self); ok1 {
+					if host, ok2 := visibleWindowRect(f.host); ok2 {
+						hostMon, hostWork := monitorRectsForWindow(f.host)
+						allWorks, _ := listMonitorWorkAreas()
+						f.setAttachment(DefaultAutoDockOffset(win.Width(), win.Height(), host, hostMon, hostWork, allWorks, windowDPI(f.host)))
+						f.align()
+					}
+				}
+			} else {
+				f.reattach()
+				if f.att.edge != EdgeNone {
+					f.align()
+				}
+			}
 		} else {
 			f.align()
 		}
 	} else {
-		f.att = offset{}
+		f.setAttachment(offset{})
 	}
 	f.refresh(windows.GetForegroundWindow())
 }
@@ -278,6 +356,7 @@ func (f *Follower) onEvent(event uint32, hwnd windows.HWND) {
 		}
 	case eventMoveSizeEnd:
 		if hwnd == f.self {
+			f.userPositioned = true
 			if f.host != 0 {
 				f.reattach()
 				f.align()
@@ -325,10 +404,10 @@ func (f *Follower) emitState() {
 
 func (f *Follower) reattach() {
 	win, ok1 := windowRect(f.self)
-	host, ok2 := windowRect(f.host)
+	host, ok2 := visibleWindowRect(f.host)
 	if ok1 && ok2 {
 		dpi := windowDPI(f.host)
-		f.att = attachWithThreshold(win, host, snapThreshold(dpi))
+		f.setAttachment(attachWithThreshold(win, host, snapThreshold(dpi)))
 	}
 }
 
@@ -337,7 +416,7 @@ func (f *Follower) align() {
 	if f.att.edge == EdgeNone || f.host == 0 || iconic(f.host) {
 		return
 	}
-	host, ok1 := windowRect(f.host)
+	host, ok1 := visibleWindowRect(f.host)
 	win, ok2 := windowRect(f.self)
 	if !ok1 || !ok2 {
 		return
@@ -466,6 +545,18 @@ func iconic(h windows.HWND) bool {
 func windowRect(h windows.HWND) (r Rect, ok bool) {
 	n, _, _ := procGetWindowRect.Call(uintptr(h), uintptr(unsafe.Pointer(&r)))
 	return r, n != 0
+}
+
+// visibleWindowRect returns the DWM visible window frame without invisible Windows 10/11
+// shadow/resize borders so snapping lands flush with zero gap.
+func visibleWindowRect(h windows.HWND) (r Rect, ok bool) {
+	if procDwmGetWindowAttr.Find() == nil {
+		hr, _, _ := procDwmGetWindowAttr.Call(uintptr(h), dwmwaExtendedFrameBounds, uintptr(unsafe.Pointer(&r)), unsafe.Sizeof(r))
+		if hr == 0 && !r.Empty() {
+			return r, true
+		}
+	}
+	return windowRect(h)
 }
 
 func mainWindow(pid uint32) (found windows.HWND) {

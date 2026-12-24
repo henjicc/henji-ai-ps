@@ -1,4 +1,4 @@
-import { initLanguageFromHost } from "../i18n";
+import { initLanguageFromHost, setLanguage } from "../i18n";
 import { warmConfiguredProviderEndpoints } from "../infrastructure/ai-sdk";
 import { hydrateComfyUiWorkflows } from "../infrastructure/comfyui";
 import { getSavedLanguage } from "../infrastructure/storage";
@@ -104,6 +104,18 @@ export async function flushCompanionPersistence(): Promise<void> {
     await persistTaskHistoryImmediately(useTaskStore.getState().tasks);
   } catch {
     // Best-effort flush on window close.
+  }
+}
+
+/** Sync default UI language from Photoshop locale if the user has not chosen a manual override. */
+export function syncCompanionLocaleFromHost(locale?: string): void {
+  if (!locale) return;
+  const savedLang = getSavedLanguage();
+  if (savedLang === "zh" || savedLang === "en") return;
+  const next = locale.toLowerCase().startsWith("zh") ? "zh" : "en";
+  if (useAppStore.getState().language !== next) {
+    setLanguage(next);
+    useAppStore.getState().setLanguage(next);
   }
 }
 

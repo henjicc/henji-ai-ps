@@ -1420,9 +1420,9 @@ let currentLang: LangCode = "zh";
 /** Initialize plugin language from the Photoshop UI locale (zh → zh else en). */
 export function initLanguageFromHost(): LangCode {
   try {
-    const locale = uxp.host.uiLocale; // e.g. "zh_CN", "en_US"
+    const locale = uxp.host.uiLocale; // e.g. "zh_CN", "zh-CN", "en_US"
 
-    if (locale && locale.startsWith("zh")) {
+    if (locale && locale.toLowerCase().startsWith("zh")) {
       currentLang = "zh";
     } else {
       currentLang = "en";

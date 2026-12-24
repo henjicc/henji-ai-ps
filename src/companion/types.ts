@@ -15,6 +15,8 @@ export interface DesktopBridgeStatus {
   displaced?: boolean;
   error?: string;
   theme?: "darkest" | "dark" | "medium" | "light";
+  locale?: string;
+  dockEdge?: "" | "left" | "right";
 }
 
 export interface DesktopLayerState {
@@ -61,6 +63,7 @@ export interface DesktopDocumentState {
 export interface DesktopPSFullState {
   version: string;
   theme?: "darkest" | "dark" | "medium" | "light";
+  locale?: string;
   currentToolId?: string;
   foregroundColor?: { red: number; green: number; blue: number };
   activeDocumentId: number | null;

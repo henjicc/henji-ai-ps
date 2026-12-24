@@ -29,40 +29,40 @@ const THEME_PALETTES: Record<
   }
 > = {
   darkest: {
-    bg: "#262626",
-    bgHover: "#333333",
-    bgGroup: "#1e1e1e",
-    widgetBg: "#1b1b1b",
+    bg: "#323232",
+    bgHover: "#3e3e3e",
+    bgGroup: "#262626",
+    widgetBg: "#1c1c1c",
     text: "#e6e6e6",
-    textSec: "#a0a0a0",
-    border: "#3c3c3c",
+    textSec: "#a8a8a8",
+    border: "#444444",
   },
   dark: {
-    bg: "#383838",
-    bgHover: "#454545",
-    bgGroup: "#2f2f2f",
-    widgetBg: "#2a2a2a",
-    text: "#ebebeb",
-    textSec: "#b2b2b2",
-    border: "#4c4c4c",
+    bg: "#535353",
+    bgHover: "#606060",
+    bgGroup: "#424242",
+    widgetBg: "#3d3d3d",
+    text: "#e8e8e8",
+    textSec: "#bdbdbd",
+    border: "#636363",
   },
   medium: {
     bg: "#b8b8b8",
     bgHover: "#a8a8a8",
-    bgGroup: "#c4c4c4",
-    widgetBg: "#d4d4d4",
+    bgGroup: "#a6a6a6",
+    widgetBg: "#c8c8c8",
     text: "#222222",
-    textSec: "#555555",
-    border: "#9a9a9a",
+    textSec: "#464646",
+    border: "#929292",
   },
   light: {
     bg: "#f0f0f0",
     bgHover: "#e2e2e2",
-    bgGroup: "#e6e6e6",
+    bgGroup: "#e0e0e0",
     widgetBg: "#ffffff",
     text: "#1f1f1f",
-    textSec: "#666666",
-    border: "#cfcfcf",
+    textSec: "#5c5c5c",
+    border: "#cccccc",
   },
 };
 
@@ -112,6 +112,7 @@ function installThemeShim(initialTheme: ThemeName) {
 function updateHeaderStatus(status: DesktopBridgeStatus): void {
   const dot = document.getElementById("ps-dot");
   const label = document.getElementById("ps-status");
+  const dockBtn = document.getElementById("btn-dock");
   const banner = document.getElementById("ps-banner");
   const bannerText = document.getElementById("ps-banner-text");
   const reconnectBtn = document.getElementById("btn-reconnect");
@@ -121,6 +122,15 @@ function updateHeaderStatus(status: DesktopBridgeStatus): void {
       : status.bridgeOutdated || status.displaced
         ? "dot warn"
         : "dot";
+  }
+  if (dockBtn) {
+    const docked = status.dockEdge === "left" || status.dockEdge === "right";
+    dockBtn.classList.toggle("docked", docked);
+    dockBtn.setAttribute("aria-pressed", docked ? "true" : "false");
+    dockBtn.setAttribute(
+      "aria-label",
+      docked ? "已吸附到 Photoshop，点击取消吸附" : "吸附到 Photoshop 边缘",
+    );
   }
   if (label) {
     if (status.connected) {
@@ -181,6 +191,11 @@ async function boot(): Promise<void> {
     }
   });
 
+  const dockBtn = document.getElementById("btn-dock");
+  dockBtn?.addEventListener("click", () => {
+    void bridge.call("DesktopHost.ToggleDock").catch(() => {});
+  });
+
   const reconnectBtn = document.getElementById("btn-reconnect");
   reconnectBtn?.addEventListener("click", () => {
     void bridge.call("DesktopHost.ReconnectBridge").catch(() => {});
@@ -207,7 +222,7 @@ async function boot(): Promise<void> {
   installDesktopClipboard(bridge);
 
   const themeCtrl = installThemeShim(
-    init.bridgeStatus.theme || init.psState?.theme || "darkest",
+    init.bridgeStatus.theme || init.psState?.theme || "dark",
   );
   updateHeaderStatus(init.bridgeStatus);
 
@@ -222,10 +237,13 @@ async function boot(): Promise<void> {
     photoshop: psCtrl.photoshop,
   };
 
+  let syncHostLocale: ((locale?: string) => void) | null = null;
+
   bridge.on<DesktopBridgeStatus>("ps:status", (status) => {
     uxpCtrl.updateHostVersion(status);
     updateHeaderStatus(status);
     if (status.theme) themeCtrl.setTheme(status.theme);
+    if (status.locale) syncHostLocale?.(status.locale);
     if (!status.connected) {
       psCtrl.applyFullState(null);
       psCtrl.dispatchPsEvent("close", null);
@@ -234,6 +252,7 @@ async function boot(): Promise<void> {
 
   bridge.on<DesktopPsEventPayload>("ps:event", (payload) => {
     if (payload.state?.theme) themeCtrl.setTheme(payload.state.theme);
+    if (payload.state?.locale) syncHostLocale?.(payload.state.locale);
     psCtrl.dispatchPsEvent(payload.event, payload.state, payload.descriptor);
   });
 
@@ -246,10 +265,13 @@ async function boot(): Promise<void> {
 
   // Dynamically import the host runtime AFTER __HENJI_DESKTOP_HOST__ is installed
   // so `src/globals.ts` and `src/photoshop/host.ts` bind to our desktop shims!
-  const { startCompanionHostRuntime, flushCompanionPersistence } = await import(
-    "./host-entry"
-  );
+  const {
+    startCompanionHostRuntime,
+    flushCompanionPersistence,
+    syncCompanionLocaleFromHost,
+  } = await import("./host-entry");
   flushBeforeClose = flushCompanionPersistence;
+  syncHostLocale = syncCompanionLocaleFromHost;
   await startCompanionHostRuntime(iframe);
   iframe.src = "./webview-ui/ai-gen-panel.html";
 }

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 
 	"github.com/egoist/mygo"
+	_ "github.com/egoist/mygo/locales/zh-Hans"
 
 	"github.com/henjicc/henji-ai-ps/installer/internal/companion"
 	"github.com/henjicc/henji-ai-ps/installer/internal/follow"
@@ -33,6 +34,9 @@ func main() {
 		return
 	}
 	registerPath()
+	// Declare supported UI languages so mygo.App.Locale() resolves Chinese on Chinese OS
+	// instead of falling back to English-only default, and native dialogs match the OS language.
+	mygo.App.SetLanguages("zh-CN", "en-US")
 
 	proxy, err := companion.NewProxy()
 	if err != nil {
@@ -41,8 +45,8 @@ func main() {
 	defer proxy.Close()
 
 	hostSvc, err := companion.NewHostService(companion.Options{
-		Proxy:  proxy,
-		Locale: mygo.App.Locale(),
+		Proxy:      proxy,
+		LocaleFunc: mygo.App.Locale,
 	})
 	if err != nil {
 		log.Fatalf("init companion host service: %v", err)
@@ -70,7 +74,7 @@ func main() {
 			SkipTaskbar:     true,
 			DisableMinimize: true,
 			DisableMaximize: true,
-			BackgroundColor: "#262626",
+			BackgroundColor: "#535353",
 		})
 		hostSvc.AttachWindow(win)
 		win.OnReadyToShow(func() {
@@ -78,6 +82,9 @@ func main() {
 			hostSvc.AttachFollower(follower)
 			follower.SetOnStateChange(func(st follow.WindowState) {
 				hostSvc.SaveWindowState(st)
+			})
+			follower.SetOnDockChange(func(edge follow.Edge) {
+				hostSvc.SetDockEdge(follow.DockEdgeName(edge))
 			})
 			if savedWin.HasPos || savedWin.DockEdge != follow.EdgeNone {
 				follower.Restore(savedWin)

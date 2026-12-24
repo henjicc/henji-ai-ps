@@ -213,12 +213,22 @@ $.global.henji = (function () {
             ref.putProperty(c("Prpr"), s("kuiBrightnessLevel"));
             ref.putEnumerated(c("capp"), c("Ordn"), c("Trgt"));
             var val = typeIDToStringID(executeActionGet(ref).getEnumerationValue(s("kuiBrightnessLevel")));
-            if (val === "kPanelBrightnessBlack") return "darkest";
-            if (val === "kPanelBrightnessDarkGray") return "dark";
-            if (val === "kPanelBrightnessMediumGray") return "medium";
+            // Photoshop official kuiBrightnessLevel enum strings (darkest -> lightest):
+            // kPanelBrightnessDarkGray (#323232), kPanelBrightnessMediumGray (#535353, default),
+            // kPanelBrightnessLightGray (#b8b8b8), kPanelBrightnessOriginal (#f0f0f0).
+            if (val === "kPanelBrightnessDarkGray") return "darkest";
+            if (val === "kPanelBrightnessMediumGray") return "dark";
+            if (val === "kPanelBrightnessLightGray") return "medium";
             if (val === "kPanelBrightnessOriginal") return "light";
         } catch (e) {}
         return "dark";
+    }
+
+    function readLocale() {
+        try {
+            return app.locale ? String(app.locale) : "";
+        } catch (e) {}
+        return "";
     }
 
     function readCurrentToolId() {
@@ -457,6 +467,7 @@ $.global.henji = (function () {
         var out = {
             version: app.version,
             theme: readTheme(),
+            locale: readLocale(),
             currentToolId: readCurrentToolId(),
             foregroundColor: readForegroundColor(),
             activeDocumentId: null,

@@ -31,7 +31,19 @@ const (
 	EdgeRight
 )
 
-const baseSnapDistance = 24
+const baseSnapDistance = 44
+
+// DockEdgeName converts an Edge into a stable wire identifier for the UI.
+func DockEdgeName(e Edge) string {
+	switch e {
+	case EdgeLeft:
+		return "left"
+	case EdgeRight:
+		return "right"
+	default:
+		return ""
+	}
+}
 
 // WindowState persists the companion window geometry and dock preference across restarts.
 // Width and Height are stored in logical DIPs (96-DPI pixels) for cross-DPI stability;
@@ -108,7 +120,77 @@ func attachWithThreshold(win, host Rect, threshold int32) offset {
 			o.inside = true
 		}
 	}
+	// Magnetically align top/bottom flush when dropped near the host's vertical corners.
+	if o.edge != EdgeNone {
+		vSnap := threshold * 3 / 4
+		if vSnap < 16 {
+			vSnap = 16
+		}
+		if o.dy > -vSnap && o.dy < vSnap {
+			o.dy = 0
+		} else if bDiff := win.Bottom - host.Bottom; bDiff > -vSnap && bDiff < vSnap {
+			o.dy = host.Height() - win.Height()
+		}
+	}
 	return o
+}
+
+// DefaultAutoDockOffset chooses a clean initial dock position when the companion has no saved position:
+// flush outside Photoshop's right edge when space is available (zero overlap with PS panels),
+// otherwise flush inside Photoshop's right edge below the menu/options bar.
+func DefaultAutoDockOffset(winW, winH int32, host, hostMonitor, hostWork Rect, allWorks []Rect, dpi uint32) offset {
+	if dpi < 72 {
+		dpi = 96
+	}
+	topOffset := int32((64*uint64(dpi) + 48) / 96)
+	if host.Height() > 0 && winH+topOffset > host.Height() {
+		topOffset = 0
+	}
+	if !IsFullscreen(host, hostMonitor) {
+		outside := Rect{Left: host.Right, Top: host.Top + topOffset, Right: host.Right + winW, Bottom: host.Top + topOffset + winH}
+		if len(allWorks) > 0 && visibleFraction(outside, allWorks) >= 0.85 {
+			return offset{edge: EdgeRight, inside: false, dx: 0, dy: topOffset}
+		}
+		if !hostWork.Empty() && outside.Right <= hostWork.Right {
+			return offset{edge: EdgeRight, inside: false, dx: 0, dy: topOffset}
+		}
+	}
+	return offset{edge: EdgeRight, inside: true, dx: -winW, dy: topOffset}
+}
+
+// ToggleDockOffset detaches when already docked, or snaps cleanly to Photoshop's nearest horizontal edge.
+func ToggleDockOffset(current offset, win, host, hostMonitor, hostWork Rect, allWorks []Rect, dpi uint32) offset {
+	if current.edge != EdgeNone {
+		return offset{edge: EdgeNone}
+	}
+	winW, winH := win.Width(), win.Height()
+	winCenterX := win.Left + winW/2
+	hostCenterX := host.Left + host.Width()/2
+	dy := win.Top - host.Top
+	if dy < 0 {
+		dy = 0
+	}
+	if host.Height() > winH && dy > host.Height()-winH {
+		dy = host.Height() - winH
+	}
+	if winCenterX < hostCenterX {
+		// Prefer outside left if room exists, else inside left.
+		if !IsFullscreen(host, hostMonitor) {
+			outLeft := Rect{Left: host.Left - winW, Top: host.Top + dy, Right: host.Left, Bottom: host.Top + dy + winH}
+			if (len(allWorks) > 0 && visibleFraction(outLeft, allWorks) >= 0.85) || (!hostWork.Empty() && outLeft.Left >= hostWork.Left) {
+				return offset{edge: EdgeLeft, inside: false, dx: -winW, dy: dy}
+			}
+		}
+		return offset{edge: EdgeLeft, inside: true, dx: 0, dy: dy}
+	}
+	// Prefer outside right if room exists, else inside right.
+	if !IsFullscreen(host, hostMonitor) {
+		outRight := Rect{Left: host.Right, Top: host.Top + dy, Right: host.Right + winW, Bottom: host.Top + dy + winH}
+		if (len(allWorks) > 0 && visibleFraction(outRight, allWorks) >= 0.85) || (!hostWork.Empty() && outRight.Right <= hostWork.Right) {
+			return offset{edge: EdgeRight, inside: false, dx: 0, dy: dy}
+		}
+	}
+	return offset{edge: EdgeRight, inside: true, dx: -winW, dy: dy}
 }
 
 func (o offset) position(host Rect) (x, y int32) {

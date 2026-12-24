@@ -18,6 +18,7 @@ func (s *HostService) API() *DesktopAPI { return &DesktopAPI{s: s} }
 
 func (a *DesktopAPI) Init() InitInfo                               { return a.s.Init() }
 func (a *DesktopAPI) FocusPhotoshop()                              { a.s.FocusPhotoshop() }
+func (a *DesktopAPI) ToggleDock()                                  { a.s.ToggleDock() }
 func (a *DesktopAPI) ReconnectBridge()                             { a.s.ReconnectBridge() }
 func (a *DesktopAPI) PrefSet(key, value string) error              { return a.s.PrefSet(key, value) }
 func (a *DesktopAPI) PrefRemove(key string) error                  { return a.s.PrefRemove(key) }

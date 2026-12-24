@@ -192,6 +192,7 @@ type Follower struct {
 	lastHostRect  Rect
 	lastSelfRect  Rect
 	onStateChange func(WindowState)
+	onDockChange  func(Edge)
 }
 
 func Start(window uintptr) *Follower {
@@ -211,6 +212,32 @@ func (f *Follower) SetOnStateChange(fn func(WindowState)) {
 	f.mu.Lock()
 	f.onStateChange = fn
 	f.mu.Unlock()
+}
+
+func (f *Follower) SetOnDockChange(fn func(Edge)) {
+	f.mu.Lock()
+	f.onDockChange = fn
+	f.mu.Unlock()
+}
+
+func (f *Follower) DockEdge() Edge {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.att.edge
+}
+
+func (f *Follower) ToggleDock() {
+	f.mu.Lock()
+	next := EdgeRight
+	if f.att.edge != EdgeNone {
+		next = EdgeNone
+	}
+	f.att = offset{edge: next, inside: false}
+	cb := f.onDockChange
+	f.mu.Unlock()
+	if cb != nil {
+		go cb(next)
+	}
 }
 
 func (f *Follower) Restore(st WindowState) {

@@ -284,7 +284,12 @@ export function createDesktopUxpAndOs(
   const hostInfo = {
     name: "Photoshop",
     version: init.bridgeStatus.psVersion || "22.0.0",
-    uiLocale: init.locale || "zh-CN",
+    uiLocale:
+      init.psState?.locale ||
+      init.bridgeStatus.locale ||
+      init.locale ||
+      (typeof navigator !== "undefined" ? navigator.language : "") ||
+      "zh-CN",
   };
 
   const uxp = {
@@ -329,6 +334,9 @@ export function createDesktopUxpAndOs(
     updateHostVersion(status: DesktopBridgeStatus) {
       if (status.psVersion) {
         hostInfo.version = status.psVersion;
+      }
+      if (status.locale) {
+        hostInfo.uiLocale = status.locale;
       }
     },
   };

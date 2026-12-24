@@ -31,17 +31,35 @@ func TestAttachedWindowMovesWithHost(t *testing.T) {
 }
 
 func TestMultiMonitorMixedDPIFullscreenAndRestore(t *testing.T) {
-	// 200% DPI should double the snap threshold from 24px to 48px.
-	if got := snapThreshold(192); got != 48 {
-		t.Fatalf("snapThreshold(192) = %d, want 48", got)
+	// 200% DPI should double the snap threshold from 44px to 88px.
+	if got := snapThreshold(192); got != 88 {
+		t.Fatalf("snapThreshold(192) = %d, want 88", got)
 	}
-	if got := snapThreshold(144); got != 36 {
-		t.Fatalf("snapThreshold(144) = %d, want 36", got)
+	if got := snapThreshold(144); got != 66 {
+		t.Fatalf("snapThreshold(144) = %d, want 66", got)
 	}
 
 	primaryMon := Rect{0, 0, 1920, 1080}
 	primaryWork := Rect{0, 0, 1920, 1040}
 	secondWork := Rect{1920, 0, 3840, 1040}
+
+	// Auto-dock chooses outside-right when space is available, and flips inside-right when fullscreen.
+	hostWindowed := Rect{200, 100, 1400, 900}
+	autoWin := DefaultAutoDockOffset(360, 680, hostWindowed, primaryMon, primaryWork, []Rect{primaryWork}, 96)
+	if autoWin.edge != EdgeRight || autoWin.inside {
+		t.Fatalf("expected outside-right auto-dock when space available, got %+v", autoWin)
+	}
+	autoFull := DefaultAutoDockOffset(360, 680, primaryMon, primaryMon, primaryWork, []Rect{primaryWork}, 96)
+	if autoFull.edge != EdgeRight || !autoFull.inside {
+		t.Fatalf("expected inside-right auto-dock when fullscreen, got %+v", autoFull)
+	}
+	// ToggleDock detaches when docked and re-attaches when floating.
+	if detached := ToggleDockOffset(autoWin, Rect{1400, 164, 1760, 844}, hostWindowed, primaryMon, primaryWork, []Rect{primaryWork}, 96); detached.edge != EdgeNone {
+		t.Fatalf("expected ToggleDock to detach, got %+v", detached)
+	}
+	if reattached := ToggleDockOffset(offset{}, Rect{300, 164, 660, 844}, hostWindowed, primaryMon, primaryWork, []Rect{primaryWork}, 96); reattached.edge != EdgeLeft {
+		t.Fatalf("expected ToggleDock near left half to dock left, got %+v", reattached)
+	}
 
 	// Single-monitor fullscreen Photoshop with outside-right docked companion -> clamps inside work area.
 	oOutRight := offset{edge: EdgeRight, inside: false, dx: 0, dy: 80}

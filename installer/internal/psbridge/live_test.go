@@ -881,3 +881,39 @@ func TestLiveExtendedFeatures(t *testing.T) {
 		t.Fatalf("expected foregroundColor in fullState")
 	}
 }
+
+// Read-only probe verifying Photoshop UI brightness theme mapping and UI locale reporting.
+func TestLiveThemeAndLocale(t *testing.T) {
+	if os.Getenv("HENJI_PS_LIVE") == "" {
+		t.Skip("HENJI_PS_LIVE is not set")
+	}
+	dir, _ := SocketDir()
+	client, err := Discover(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	h, err := NewHost(ctx, client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawEnum, _ := h.Eval(ctx, `(function(){
+		var r=new ActionReference();
+		r.putProperty(charIDToTypeID("Prpr"), stringIDToTypeID("kuiBrightnessLevel"));
+		r.putEnumerated(charIDToTypeID("capp"), charIDToTypeID("Ordn"), charIDToTypeID("Trgt"));
+		return typeIDToStringID(executeActionGet(r).getEnumerationValue(stringIDToTypeID("kuiBrightnessLevel")));
+	})()`)
+	var full map[string]any
+	if err := h.Call(ctx, "fullState", map[string]any{"includeLayers": false}, &full); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("PID=%d rawEnum=%q theme=%q locale=%q version=%q", client.PID, rawEnum, full["theme"], full["locale"], full["version"])
+	if full["theme"] != "darkest" && full["theme"] != "dark" && full["theme"] != "medium" && full["theme"] != "light" {
+		t.Fatalf("unexpected theme: %v", full["theme"])
+	}
+	if s, ok := full["locale"].(string); !ok || s == "" {
+		t.Fatalf("expected non-empty locale, got %v", full["locale"])
+	}
+}

@@ -17,19 +17,19 @@ function companionHtml(): string {
     body {
       display: flex;
       flex-direction: column;
-      background: var(--uxp-host-background-color, #262626);
-      color: var(--uxp-host-text-color, #e6e6e6);
+      background: var(--uxp-host-background-color, #535353);
+      color: var(--uxp-host-text-color, #e8e8e8);
       font: 12px/1.4 "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
       user-select: none;
     }
     header {
       display: flex;
       align-items: center;
-      gap: 8px;
+      gap: 6px;
       height: 30px;
       padding: 0 6px 0 10px;
-      border-bottom: 1px solid var(--uxp-host-border-color, #3c3c3c);
-      background: var(--uxp-host-background-color-group, #1e1e1e);
+      border-bottom: 1px solid var(--uxp-host-border-color, #636363);
+      background: var(--uxp-host-background-color-group, #424242);
       --app-region: drag;
       flex-shrink: 0;
     }
@@ -55,21 +55,29 @@ function companionHtml(): string {
       text-overflow: ellipsis;
       white-space: nowrap;
     }
-    #btn-close {
+    .hdr-btn {
       width: 24px;
       height: 24px;
       border: 0;
       border-radius: 4px;
       background: transparent;
-      color: var(--uxp-host-text-color-secondary, #a0a0a0);
+      color: var(--uxp-host-text-color-secondary, #bdbdbd);
       cursor: pointer;
       display: grid;
       place-items: center;
       --app-region: no-drag;
     }
-    #btn-close:hover {
-      background: var(--uxp-host-background-color-hover, #333333);
+    .hdr-btn:hover {
+      background: var(--uxp-host-background-color-hover, #606060);
       color: var(--uxp-host-text-color, #ffffff);
+    }
+    #btn-dock.docked {
+      color: #4b9eff;
+      background: rgba(20, 115, 230, 0.22);
+    }
+    #btn-dock.docked:hover {
+      background: rgba(20, 115, 230, 0.34);
+      color: #7cc0ff;
     }
     #ps-banner {
       display: flex;
@@ -118,7 +126,13 @@ function companionHtml(): string {
     <span id="ps-dot" class="dot"></span>
     <span class="brand">痕迹 AI</span>
     <span id="ps-status">等待 Photoshop</span>
-    <button id="btn-close" aria-label="关闭">✕</button>
+    <button id="btn-dock" class="hdr-btn" type="button" aria-label="吸附到 Photoshop 边缘" aria-pressed="false">
+      <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <rect x="1.5" y="2.5" width="13" height="11" rx="2"/>
+        <line x1="10.5" y1="2.5" x2="10.5" y2="13.5"/>
+      </svg>
+    </button>
+    <button id="btn-close" class="hdr-btn" type="button" aria-label="关闭">✕</button>
   </header>
   <div id="ps-banner" role="alert" hidden>
     <span id="ps-banner-text"></span>
