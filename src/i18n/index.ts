@@ -409,6 +409,7 @@ export const translations: Record<LangCode, Record<string, string>> = {
     comfy_preflight_apply_save: "保存",
     comfy_error_plugin_outdated: "当前插件版本过旧，请更新痕迹 AI 插件后重试",
     comfy_error_node_outdated: "ComfyUI-Henjicc 节点版本过旧，请在 ComfyUI 中更新后重试",
+    comfy_error_interrupted: "任务已在 ComfyUI 中被中断",
     comfy_error_invalid_json: "JSON 格式无效",
     comfy_error_ui_workflow_format:
       "检测到 ComfyUI 界面工作流格式，请使用 ComfyUI 的「Export (API)」导出或在 ComfyUI 中一键同步",
@@ -1129,6 +1130,7 @@ export const translations: Record<LangCode, Record<string, string>> = {
     comfy_preflight_apply_save: "Save Replacement",
     comfy_error_plugin_outdated: "This plugin is outdated. Update Henji AI and try again.",
     comfy_error_node_outdated: "The ComfyUI-Henjicc nodes are outdated. Update them in ComfyUI and try again.",
+    comfy_error_interrupted: "The job was interrupted in ComfyUI",
     comfy_error_invalid_json: "Invalid JSON file",
     comfy_error_ui_workflow_format:
       'UI workflow JSON detected. Export using ComfyUI "Export (API)" or sync from ComfyUI.',

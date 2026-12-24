@@ -31,6 +31,37 @@ export function extractComfyWorkflowId(modelId: string): string | null {
   return id.length > 0 ? id : null;
 }
 
+const FIXED_TASK_ROLES = new Set(["rgba_cutout", "ps_mask", "ps_selection"]);
+
+function hasBuiltInPrompt(pkg: HenjiWorkflowPackage): boolean {
+  const target = pkg.binding.inputs.prompt;
+  const value = target && pkg.prompt[target.nodeId]?.inputs[target.field];
+  if (typeof value !== "string") return false;
+  if (target?.field !== "media") return value.trim().length > 0;
+  try {
+    const parts = (JSON.parse(value) as { prompt?: unknown } | null)?.prompt;
+    return (
+      Array.isArray(parts) &&
+      parts.some((part) => typeof part === "string" && part.trim().length > 0)
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Upscale, cutout and mask workflows carry the instruction that makes them work;
+ * forcing the user to type a prompt would replace it.
+ */
+function canUseBuiltInPrompt(pkg: HenjiWorkflowPackage): boolean {
+  const { outputs } = pkg.binding;
+  const isFixedTask =
+    pkg.category === "upscale" ||
+    (outputs.length > 0 &&
+      outputs.every((output) => FIXED_TASK_ROLES.has(output.role)));
+  return isFixedTask && hasBuiltInPrompt(pkg);
+}
+
 function resolveParamOptions(
   param: ComfyParamBinding,
   objectInfo?: Record<string, unknown>,
@@ -123,7 +154,8 @@ export function compileWorkflowToModel(
     resolution: Boolean(resolutionConfig && resolutionConfig.tiers.length > 0),
     promptOptional:
       !pkg.binding.inputs.prompt ||
-      Boolean(pkg.binding.inputs.prompt.optional),
+      Boolean(pkg.binding.inputs.prompt.optional) ||
+      canUseBuiltInPrompt(pkg),
     negative_prompt: Boolean(pkg.binding.inputs.negativePrompt),
     ref_images: totalMaxRefs > 0,
     ref_images_generate: totalMaxRefs > 0 && supportsGenerate,

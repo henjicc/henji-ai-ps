@@ -266,6 +266,82 @@ describe("ComfyUiGenerationBridge", () => {
     expect(livePhases).toContain("downloading");
   });
 
+  it("lets fixed-task workflows run on their built-in prompt but still requires one elsewhere", () => {
+    const build = (outputMode: string, text: string) =>
+      analyzeComfyApiPrompt(
+        {
+          "1": { class_type: "CLIPLoader", inputs: { clip_name: "c.safetensors" } },
+          "2": { class_type: "CLIPTextEncode", inputs: { text, clip: ["1", 0] } },
+          "3": { class_type: "UNETLoader", inputs: { unet_name: "u.safetensors" } },
+          "4": { class_type: "EmptyLatentImage", inputs: { width: 512, height: 512, batch_size: 1 } },
+          "5": {
+            class_type: "KSampler",
+            inputs: { model: ["3", 0], positive: ["2", 0], latent_image: ["4", 0], seed: 1 },
+          },
+          "6": { class_type: "VAELoader", inputs: { vae_name: "v.safetensors" } },
+          "7": { class_type: "VAEDecode", inputs: { samples: ["5", 0], vae: ["6", 0] } },
+          "8": {
+            class_type: "HenjiccOutput",
+            inputs: { images: ["7", 0], output_mode: outputMode },
+          },
+        },
+        { name: "Fixed task" },
+      );
+    const optional = (outputMode: string, text: string) =>
+      compileWorkflowToModel(build(outputMode, text)).capabilities.promptOptional;
+
+    expect(optional("rgba_cutout", "remove the background")).toBe(true);
+    expect(optional("rgba_cutout", "")).toBe(false);
+    expect(optional("generated_layer", "sample portrait")).toBe(false);
+
+    const promptText = (prompt: string) =>
+      compileRuntimePrompt({
+        workflow: build("rgba_cutout", "remove the background"),
+        payload: { prompt },
+      })["2"].inputs.text;
+    expect(promptText("")).toBe("remove the background");
+    expect(promptText("keep the cat")).toBe("keep the cat");
+  });
+
+  it("embeds the mask into alpha when a separate LoadImage only supplies its MASK output", async () => {
+    const workflow = analyzeComfyApiPrompt(
+      {
+        "1": { class_type: "LoadImage", inputs: { image: "m.png" } },
+        "2": {
+          class_type: "HenjiccOutput",
+          inputs: { mask: ["1", 1], output_mode: "ps_mask" },
+        },
+      },
+      { name: "Separate mask" },
+    );
+    expect(workflow.binding.inputs.mask?.kind).toBe("load_image_alpha");
+
+    const client = new ComfyUiClient();
+    const upload = vi
+      .spyOn(client, "uploadMedia")
+      .mockRejectedValue(new Error("stop after upload"));
+    await expect(
+      new ComfyUiGenerationBridge({ client }).execute({
+        workflow,
+        payload: { prompt: "" },
+        requestId: "separate-mask",
+        config: { baseUrl: "http://127.0.0.1:8188" },
+        capabilities: VANILLA_CAPS,
+        maskMedia: {
+          kind: "raw",
+          pixels: new Uint8Array([255, 0]),
+          width: 2,
+          height: 1,
+          channels: 1,
+        },
+      }),
+    ).rejects.toThrow("stop after upload");
+    expect(upload.mock.calls[0][1]).toMatchObject({
+      channels: 4,
+      pixels: new Uint8Array([0, 0, 0, 0, 0, 0, 0, 255]),
+    });
+  });
+
   it("resumes from checkpoint without resubmitting /prompt and rejects mismatched endpoint/token fingerprints", async () => {
     const outPng = encodePng(new Uint8Array([99, 88, 77, 255]), 1, 1, 4);
     let promptPostCalls = 0;
