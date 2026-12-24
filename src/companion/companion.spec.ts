@@ -526,4 +526,95 @@ describe("companion desktop adapters", () => {
       "outer2",
     ]);
   });
+
+  it("keeps held Document and Layer proxies live across mutating batchPlay calls (artboard + placeEvent)", async () => {
+    const init = createFakeInit();
+    let step = 0;
+    const bridge: MyGoBridge = {
+      async call<T>(method: string): Promise<T> {
+        if (method === "DesktopHost.PsBatchPlay") {
+          step += 1;
+          const nextState = structuredClone(init.psState!);
+          if (step === 1) {
+            // Step 1: makeNewArtboard creates artboard id=200
+            nextState.documents[0].width = 1952;
+            nextState.documents[0].height = 1024;
+            nextState.documents[0].layers = [
+              {
+                id: 200,
+                name: "Artboard 2",
+                kind: "group",
+                visible: true,
+                opacity: 100,
+                isArtboard: true,
+                layers: [],
+                bounds: { left: 928, top: 0, right: 1952, bottom: 1024, width: 1024, height: 1024 },
+              },
+              {
+                id: 100,
+                name: "Artboard 1",
+                kind: "group",
+                visible: true,
+                opacity: 100,
+                isArtboard: true,
+                layers: [init.psState!.documents[0].layers[0]],
+                bounds: { left: 0, top: 0, right: 800, bottom: 600, width: 800, height: 600 },
+              },
+            ];
+            nextState.documents[0].activeLayerIds = [200];
+          } else {
+            // Step 2: placeEvent adds smartObject id=201 inside artboard id=200
+            nextState.documents[0].width = 1952;
+            nextState.documents[0].height = 1024;
+            nextState.documents[0].layers = [
+              {
+                id: 200,
+                name: "Artboard 2",
+                kind: "group",
+                visible: true,
+                opacity: 100,
+                isArtboard: true,
+                layers: [
+                  {
+                    id: 201,
+                    name: "Placed Image",
+                    kind: "smartObject",
+                    visible: true,
+                    opacity: 100,
+                    bounds: { left: 928, top: 0, right: 1952, bottom: 1024, width: 1024, height: 1024 },
+                  },
+                ],
+                bounds: { left: 928, top: 0, right: 1952, bottom: 1024, width: 1024, height: 1024 },
+              },
+            ];
+            nextState.documents[0].activeLayerIds = [201];
+          }
+          return { results: [{}], state: nextState } as T;
+        }
+        return {} as T;
+      },
+      on: () => () => {},
+    };
+
+    const ctrl = createDesktopPhotoshop(bridge, init.psState);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const ps = ctrl.photoshop as any;
+
+    // Caller captures `target` BEFORE batchPlay (exact pattern used by artboard.ts & place-file-layer.ts)
+    const target = ps.app.activeDocument;
+    expect(target.layers.map((l: { id: number }) => l.id)).toEqual([1]);
+
+    await ps.action.batchPlay([{ _obj: "make", _target: [{ _ref: "artboardSection" }] }]);
+    expect(target).toBe(ps.app.activeDocument);
+    expect(target.width).toBe(1952);
+    expect(target.activeLayers[0]?.id).toBe(200);
+    const artboardProxy = target.layers[0];
+    expect(artboardProxy.id).toBe(200);
+    expect(artboardProxy.layers).toHaveLength(0);
+
+    await ps.action.batchPlay([{ _obj: "placeEvent", null: { _path: "/tmp/mock-img.png" } }]);
+    expect(target.activeLayers[0]?.id).toBe(201);
+    // Even the held `artboardProxy` reflects its newly nested child layer live!
+    expect(artboardProxy.layers?.map((l: { id: number }) => l.id)).toEqual([201]);
+  });
 });

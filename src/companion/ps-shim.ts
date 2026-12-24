@@ -157,25 +157,49 @@ export function createDesktopPhotoshop(
     return null;
   }
 
+  const documentProxyCache = new Map<number, DesktopDocumentProxy>();
+
   class DesktopLayerProxy {
     readonly id: number;
-    readonly itemIndex?: number;
+    itemIndex?: number;
     private _name: string;
-    readonly kind: string;
+    kind: string;
     private _visible: boolean;
     private _opacity: number;
     private _blendMode: string;
-    readonly hasUserMask: boolean;
-    readonly hasVectorMask: boolean;
-    readonly isBackgroundLayer: boolean;
-    readonly isArtboard: boolean;
-    readonly bounds: DesktopLayerState["bounds"];
-    readonly layers?: DesktopLayerProxy[];
+    hasUserMask: boolean;
+    hasVectorMask: boolean;
+    isBackgroundLayer: boolean;
+    isArtboard: boolean;
+    bounds: DesktopLayerState["bounds"];
+    layers?: DesktopLayerProxy[];
     private readonly docId: number;
 
-    constructor(docId: number, raw: DesktopLayerState) {
+    constructor(
+      docId: number,
+      raw: DesktopLayerState,
+      cache: Map<number, DesktopLayerProxy>,
+    ) {
       this.docId = docId;
       this.id = raw.id;
+      this._name = raw.name;
+      this.kind = raw.kind;
+      this._visible = raw.visible;
+      this._opacity = raw.opacity;
+      this._blendMode = raw.blendMode || "normal";
+      this.hasUserMask = Boolean(raw.hasUserMask);
+      this.hasVectorMask = Boolean(raw.hasVectorMask);
+      this.isBackgroundLayer = Boolean(raw.isBackgroundLayer);
+      this.isArtboard = Boolean(raw.isArtboard);
+      this.bounds = raw.bounds;
+      cache.set(this.id, this);
+      this.syncFromState(raw, cache);
+    }
+
+    syncFromState(
+      raw: DesktopLayerState,
+      cache: Map<number, DesktopLayerProxy>,
+    ): void {
       this.itemIndex = raw.itemIndex;
       this._name = raw.name;
       this.kind = raw.kind;
@@ -188,7 +212,16 @@ export function createDesktopPhotoshop(
       this.isArtboard = Boolean(raw.isArtboard);
       this.bounds = raw.bounds;
       if (Array.isArray(raw.layers)) {
-        this.layers = raw.layers.map((child) => new DesktopLayerProxy(docId, child));
+        this.layers = raw.layers.map((child) => {
+          const existing = cache.get(child.id);
+          if (existing) {
+            existing.syncFromState(child, cache);
+            return existing;
+          }
+          return new DesktopLayerProxy(this.docId, child, cache);
+        });
+      } else {
+        this.layers = undefined;
       }
     }
 
@@ -319,19 +352,20 @@ export function createDesktopPhotoshop(
 
   class DesktopDocumentProxy {
     readonly id: number;
-    readonly title: string;
-    readonly name: string;
-    readonly width: number;
-    readonly height: number;
-    readonly resolution: number;
-    private _bitsPerChannel: number;
-    readonly mode: string;
-    readonly colorProfileName: string;
-    readonly path: string;
-    readonly layers: DesktopLayerProxy[];
-    readonly activeLayers: DesktopLayerProxy[];
-    readonly historyStates: Array<{ index: number }>;
-    private _activeHistoryIndex: number;
+    title = "";
+    name = "";
+    width = 0;
+    height = 0;
+    resolution = 72;
+    private _bitsPerChannel = 8;
+    mode = "RGBColor";
+    colorProfileName = "";
+    path = "";
+    layers: DesktopLayerProxy[] = [];
+    activeLayers: DesktopLayerProxy[] = [];
+    historyStates: Array<{ index: number }> = [];
+    private _activeHistoryIndex = -1;
+    private readonly layerProxyCache = new Map<number, DesktopLayerProxy>();
     readonly saveAs: {
       png: (
         entry: { nativePath?: string } | string,
@@ -358,41 +392,6 @@ export function createDesktopPhotoshop(
 
     constructor(raw: DesktopDocumentState) {
       this.id = raw.id;
-      this.title = raw.title || raw.name;
-      this.name = raw.name || raw.title;
-      this.width = raw.width;
-      this.height = raw.height;
-      this.resolution = raw.resolution || 72;
-      this._bitsPerChannel = raw.depth || 8;
-      this.mode = normalizeDocMode(raw.mode);
-      this.colorProfileName = raw.colorProfileName || "";
-      this.path = raw.path || "";
-      this.layers = (raw.layers ?? []).map(
-        (l) => new DesktopLayerProxy(raw.id, l),
-      );
-
-      const hCount = Math.max(0, Number(raw.historyCount ?? 0));
-      this.historyStates = Array.from({ length: hCount }, (_, idx) => ({
-        index: idx,
-      }));
-      this._activeHistoryIndex =
-        typeof raw.activeHistoryIndex === "number"
-          ? raw.activeHistoryIndex
-          : hCount - 1;
-
-      const byId = new Map<number, DesktopLayerProxy>();
-      const indexTree = (nodes: DesktopLayerProxy[]) => {
-        for (const n of nodes) {
-          byId.set(n.id, n);
-          if (n.layers) indexTree(n.layers);
-        }
-      };
-      indexTree(this.layers);
-      this.activeLayers = (raw.activeLayerIds ?? [])
-        .map((id) => byId.get(id))
-        .filter((l): l is DesktopLayerProxy => Boolean(l));
-
-      const sel = raw.selection;
       const docId = raw.id;
       this.saveAs = {
         async png(
@@ -411,17 +410,7 @@ export function createDesktopPhotoshop(
         },
       };
       this.selection = {
-        bounds:
-          sel && sel.length === 4
-            ? {
-                left: sel[0],
-                top: sel[1],
-                right: sel[2],
-                bottom: sel[3],
-                width: sel[2] - sel[0],
-                height: sel[3] - sel[1],
-              }
-            : null,
+        bounds: null,
         async load(source: { id?: number }) {
           if (typeof source?.id === "number") {
             await runDomOp({
@@ -462,6 +451,84 @@ export function createDesktopPhotoshop(
           await runDomOp({ op: "selectionDeselect", documentId: docId });
         },
       };
+      this.syncFromState(raw);
+    }
+
+    /** Refresh this proxy in place so callers holding a Document reference across
+     * `action.batchPlay` / DOM mutations observe live UXP-identical state. */
+    syncFromState(raw: DesktopDocumentState): void {
+      this.title = raw.title || raw.name;
+      this.name = raw.name || raw.title;
+      this.width = raw.width;
+      this.height = raw.height;
+      this.resolution = raw.resolution || 72;
+      this._bitsPerChannel = raw.depth || 8;
+      this.mode = normalizeDocMode(raw.mode);
+      this.colorProfileName = raw.colorProfileName || "";
+      this.path = raw.path || "";
+
+      const seenLayerIds = new Set<number>();
+      const buildLayerNode = (node: DesktopLayerState): DesktopLayerProxy => {
+        seenLayerIds.add(node.id);
+        const existing = this.layerProxyCache.get(node.id);
+        if (existing) {
+          existing.syncFromState(node, this.layerProxyCache);
+          if (node.layers) {
+            const markSubtree = (children: DesktopLayerState[]) => {
+              for (const child of children) {
+                seenLayerIds.add(child.id);
+                if (child.layers) markSubtree(child.layers);
+              }
+            };
+            markSubtree(node.layers);
+          }
+          return existing;
+        }
+        const created = new DesktopLayerProxy(this.id, node, this.layerProxyCache);
+        if (node.layers) {
+          const markSubtree = (children: DesktopLayerState[]) => {
+            for (const child of children) {
+              seenLayerIds.add(child.id);
+              if (child.layers) markSubtree(child.layers);
+            }
+          };
+          markSubtree(node.layers);
+        }
+        return created;
+      };
+
+      this.layers = (raw.layers ?? []).map(buildLayerNode);
+      for (const cachedId of this.layerProxyCache.keys()) {
+        if (!seenLayerIds.has(cachedId)) {
+          this.layerProxyCache.delete(cachedId);
+        }
+      }
+
+      const hCount = Math.max(0, Number(raw.historyCount ?? 0));
+      this.historyStates = Array.from({ length: hCount }, (_, idx) => ({
+        index: idx,
+      }));
+      this._activeHistoryIndex =
+        typeof raw.activeHistoryIndex === "number"
+          ? raw.activeHistoryIndex
+          : hCount - 1;
+
+      this.activeLayers = (raw.activeLayerIds ?? [])
+        .map((id) => this.layerProxyCache.get(id))
+        .filter((l): l is DesktopLayerProxy => Boolean(l));
+
+      const sel = raw.selection;
+      this.selection.bounds =
+        sel && sel.length === 4
+          ? {
+              left: sel[0],
+              top: sel[1],
+              right: sel[2],
+              bottom: sel[3],
+              width: sel[2] - sel[0],
+              height: sel[3] - sel[1],
+            }
+          : null;
     }
 
     get activeHistoryState(): { index: number } | null {
@@ -606,9 +673,24 @@ export function createDesktopPhotoshop(
   };
 
   function rebuildDocumentProxies(): void {
-    const arr = (state.documents ?? []).map(
-      (doc) => new DesktopDocumentProxy(doc),
-    ) as DesktopDocumentsCollection;
+    const rawDocs = state.documents ?? [];
+    const aliveIds = new Set<number>();
+    const arr = rawDocs.map((doc) => {
+      aliveIds.add(doc.id);
+      const existing = documentProxyCache.get(doc.id);
+      if (existing) {
+        existing.syncFromState(doc);
+        return existing;
+      }
+      const created = new DesktopDocumentProxy(doc);
+      documentProxyCache.set(doc.id, created);
+      return created;
+    }) as DesktopDocumentsCollection;
+    for (const cachedId of documentProxyCache.keys()) {
+      if (!aliveIds.has(cachedId)) {
+        documentProxyCache.delete(cachedId);
+      }
+    }
     arr.add = (options) => app.createDocument(options);
     cachedDocuments = arr;
     cachedActiveDoc =

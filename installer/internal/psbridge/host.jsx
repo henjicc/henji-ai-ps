@@ -1390,12 +1390,8 @@ $.global.henji = (function () {
         if (op === "historyMark") {
             var hdoc = findDocument(args.documentId);
             if (app.activeDocument !== hdoc) app.activeDocument = hdoc;
-            var cur = hdoc.activeHistoryState;
-            var idx = -1;
-            for (var hi = 0; hi < hdoc.historyStates.length; hi++) {
-                if (hdoc.historyStates[hi] === cur) { idx = hi; break; }
-            }
-            return { historyIndex: idx, historyId: historyId() };
+            var hinfo = readDocHistoryInfo(hdoc);
+            return { historyIndex: hinfo.activeIndex, historyId: historyId() };
         }
         if (op === "historyRollback") {
             var rdoc = findDocument(args.documentId);

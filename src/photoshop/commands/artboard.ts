@@ -30,6 +30,7 @@ import {
   inspectImageBytes,
   parseAnyDataUrl,
 } from "../../core/media/image-inspection";
+import { recordDiagnostic } from "../../infrastructure/diagnostics/ring-buffer";
 import type { CancelCheck } from "../../core/types";
 
 type PsDoc = NonNullable<typeof app.activeDocument>;
@@ -743,7 +744,18 @@ export async function placeImageToNewArtboard(
           suspensionId = undefined;
         }
         committed = true;
+        recordDiagnostic("place", "artboard_placed", {
+          artboardId: result.artboardId,
+          layerId: result.layerId,
+          size: `${result.nativeWidth}x${result.nativeHeight}`,
+          reused: !createdNew,
+        });
         return result;
+      } catch (err) {
+        recordDiagnostic("place", "artboard_place_error", {
+          message: err instanceof Error ? err.message : String(err),
+        });
+        throw err;
       } finally {
         if (!committed && history && suspensionId !== undefined) {
           try {

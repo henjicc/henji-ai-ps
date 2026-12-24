@@ -8,6 +8,7 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"math"
 	"os"
 	"path/filepath"
 	"testing"
@@ -1461,4 +1462,451 @@ func absDiff(a, b int) int {
 		return a - b
 	}
 	return b - a
+}
+
+// Exercises the exact batchPlay + domOp sequence used by artboard.ts & place-file-layer.ts
+// on a temporary flat document: unlock Background -> wrap into Artboard 1 -> create Artboard 2
+// -> placeEvent a 1024x1536 PNG -> smartObjectMore + align transform -> verify nested inside Artboard 2.
+func TestLiveArtboardPlacement(t *testing.T) {
+	if os.Getenv("HENJI_PS_LIVE") == "" {
+		t.Skip("HENJI_PS_LIVE is not set")
+	}
+	dir, _ := SocketDir()
+	client, err := Discover(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 55*time.Second)
+	defer cancel()
+	h, err := NewHost(ctx, client)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var created struct {
+		DocumentID int `json:"documentId"`
+	}
+	if err := h.Call(ctx, "domOp", map[string]any{
+		"op":     "createDocument",
+		"width":  1280,
+		"height": 768,
+		"name":   "henji-live-artboard-test",
+		"mode":   "rgb",
+		"fill":   "white",
+	}, &created); err != nil {
+		t.Fatalf("createDocument: %v", err)
+	}
+	defer func() {
+		_ = h.Call(ctx, "domOp", map[string]any{"op": "closeDocument", "documentId": created.DocumentID}, nil)
+	}()
+
+	// Write a 1024x1536 bright orange PNG to temp dir.
+	pngPath := filepath.Join(t.TempDir(), "artboard_result.png")
+	img := image.NewNRGBA(image.Rect(0, 0, 1024, 1536))
+	for y := 0; y < 1536; y++ {
+		for x := 0; x < 1024; x++ {
+			img.SetNRGBA(x, y, color.NRGBA{R: 240, G: 110, B: 30, A: 255})
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(pngPath, buf.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	type layerNode struct {
+		ID         int         `json:"id"`
+		Name       string      `json:"name"`
+		Kind       string      `json:"kind"`
+		IsArtboard bool        `json:"isArtboard"`
+		Layers     []layerNode `json:"layers"`
+	}
+	type fullDoc struct {
+		ID             int         `json:"id"`
+		Width          float64     `json:"width"`
+		Height         float64     `json:"height"`
+		ActiveLayerIDs []int       `json:"activeLayerIds"`
+		Layers         []layerNode `json:"layers"`
+	}
+	type bpReply struct {
+		Results []map[string]any `json:"results"`
+		State   *struct {
+			Documents []fullDoc `json:"documents"`
+		} `json:"state"`
+	}
+	runBP := func(label string, descs []any, withState bool) bpReply {
+		t.Helper()
+		var out bpReply
+		if err := h.Call(ctx, "batchPlay", map[string]any{
+			"descriptors": descs,
+			"withState":   withState,
+		}, &out); err != nil {
+			t.Fatalf("%s call failed: %v", label, err)
+		}
+		for i, r := range out.Results {
+			if r["_obj"] == "error" {
+				t.Fatalf("%s descriptor[%d] error: %+v", label, i, r)
+			}
+		}
+		return out
+	}
+	findDoc := func(rep bpReply) *fullDoc {
+		if rep.State == nil {
+			return nil
+		}
+		for i := range rep.State.Documents {
+			if rep.State.Documents[i].ID == created.DocumentID {
+				return &rep.State.Documents[i]
+			}
+		}
+		return nil
+	}
+
+	// 0. historyMark should return valid >= 0 index.
+	var mark struct {
+		HistoryIndex int `json:"historyIndex"`
+	}
+	if err := h.Call(ctx, "domOp", map[string]any{"op": "historyMark", "documentId": created.DocumentID}, &mark); err != nil {
+		t.Fatalf("historyMark: %v", err)
+	}
+	if mark.HistoryIndex < 0 {
+		t.Fatalf("historyMark returned invalid index %d", mark.HistoryIndex)
+	}
+
+	// 1. Unlock Background + selectAllLayers + makeArtboardFromSelectedLayers
+	runBP("unlockBg", []any{map[string]any{
+		"_obj":    "set",
+		"_target": []any{map[string]any{"_ref": "layer", "_property": "background"}},
+		"to": map[string]any{
+			"_obj":    "layer",
+			"opacity": map[string]any{"_unit": "percentUnit", "_value": 100},
+			"mode":    map[string]any{"_enum": "blendMode", "_value": "normal"},
+		},
+	}}, true)
+	runBP("selectAll", []any{map[string]any{
+		"_obj":    "selectAllLayers",
+		"_target": []any{map[string]any{"_ref": "layer", "_enum": "ordinal", "_value": "targetEnum"}},
+	}}, true)
+	ab1Rep := runBP("makeArtboard1", []any{map[string]any{
+		"_obj":    "make",
+		"_target": []any{map[string]any{"_ref": "artboardSection"}},
+		"from":    map[string]any{"_ref": "layer", "_enum": "ordinal", "_value": "targetEnum"},
+		"using":   map[string]any{"_obj": "artboardSection", "name": "画板 1"},
+		"artboardRect": map[string]any{
+			"_obj": "classFloatRect", "top": 0, "left": 0, "bottom": 768, "right": 1280,
+		},
+		"name": "画板 1",
+	}}, true)
+	doc1 := findDoc(ab1Rep)
+	if doc1 == nil || len(doc1.Layers) == 0 {
+		t.Fatalf("artboard 1 state missing: %+v", doc1)
+	}
+	existingTop := map[int]bool{}
+	for _, l := range doc1.Layers {
+		existingTop[l.ID] = true
+	}
+
+	// 2. Create Artboard 2 at (1408, 0, 2432, 1536)
+	ab2Rep := runBP("makeArtboard2", []any{map[string]any{
+		"_obj":    "make",
+		"_target": []any{map[string]any{"_ref": "artboardSection"}},
+		"using":   map[string]any{"_obj": "artboardSection", "name": "画板 2"},
+		"artboardRect": map[string]any{
+			"_obj": "classFloatRect", "top": 0, "left": 1408, "bottom": 1536, "right": 2432,
+		},
+		"name": "画板 2",
+		"artboard": map[string]any{
+			"_obj": "artboard",
+			"artboardRect": map[string]any{
+				"_obj": "classFloatRect", "top": 0, "left": 1408, "bottom": 1536, "right": 2432,
+			},
+			"artboardBackgroundType": 1,
+		},
+	}}, true)
+	doc2 := findDoc(ab2Rep)
+	ab2ID := 0
+	for _, l := range doc2.Layers {
+		if !existingTop[l.ID] {
+			ab2ID = l.ID
+			break
+		}
+	}
+	if ab2ID == 0 {
+		t.Fatalf("artboard 2 not found in live state: %+v", doc2.Layers)
+	}
+	t.Logf("Created artboard 2 id=%d, active=%v, doc=%vx%v", ab2ID, doc2.ActiveLayerIDs, doc2.Width, doc2.Height)
+
+	// 3. Select Artboard 2 and placeEvent
+	runBP("selectAb2", []any{map[string]any{
+		"_obj":        "select",
+		"_target":     []any{map[string]any{"_ref": "layer", "_id": ab2ID}},
+		"makeVisible": false,
+	}}, true)
+
+	placeRep := runBP("placeEvent", []any{map[string]any{
+		"_obj": "placeEvent",
+		"null": map[string]any{"_path": pngPath, "_kind": "local"},
+		"freeTransformCenterState": map[string]any{
+			"_enum": "quadCenterState", "_value": "QCSAverage",
+		},
+		"offset": map[string]any{
+			"_obj":       "offset",
+			"horizontal": map[string]any{"_unit": "pixelsUnit", "_value": 0},
+			"vertical":   map[string]any{"_unit": "pixelsUnit", "_value": 0},
+		},
+	}}, true)
+	doc3 := findDoc(placeRep)
+	if doc3 == nil || len(doc3.ActiveLayerIDs) == 0 {
+		t.Fatalf("placed layer missing in state: %+v", doc3)
+	}
+	placedID := doc3.ActiveLayerIDs[0]
+	if placedID == ab2ID {
+		t.Fatalf("active layer is still artboard %d after placeEvent! layers=%+v", ab2ID, doc3.Layers)
+	}
+	t.Logf("Placed smart object id=%d, doc3.Layers=%+v", placedID, doc3.Layers)
+
+	// 4. Query getLayerArtboardMetaDescriptor (exact queries/artboards.ts descriptor) on Artboard 2.
+	abMetaRep := runBP("getArtboardMeta", []any{
+		map[string]any{
+			"_obj": "get",
+			"_target": []any{
+				map[string]any{"_ref": "layer", "_id": ab2ID},
+				map[string]any{"_ref": "document", "_id": created.DocumentID},
+			},
+		},
+	}, false)
+	if abMetaRep.Results[0]["artboardEnabled"] != true {
+		t.Fatalf("getArtboardMeta artboardEnabled != true: %+v", abMetaRep.Results[0])
+	}
+	abObj, _ := abMetaRep.Results[0]["artboard"].(map[string]any)
+	abRect, _ := abObj["artboardRect"].(map[string]any)
+	t.Logf("Artboard 2 meta rect: %+v", abRect)
+	if abRect == nil {
+		t.Fatalf("artboardRect missing from getArtboardMeta: %+v", abMetaRep.Results[0])
+	}
+
+	// 5. Query smartObjectMore and execute exact alignSmartObjectToFullBounds transform.
+	readQuad := func(label string, layerID int) (left, top, right, bottom float64) {
+		t.Helper()
+		soRep := runBP(label, []any{map[string]any{
+			"_obj": "get",
+			"_target": []any{
+				map[string]any{"_property": "smartObjectMore"},
+				map[string]any{"_ref": "layer", "_id": layerID},
+				map[string]any{"_ref": "document", "_id": created.DocumentID},
+			},
+		}}, false)
+		soMore, _ := soRep.Results[0]["smartObjectMore"].(map[string]any)
+		if soMore == nil {
+			t.Fatalf("%s: smartObjectMore missing: %+v", label, soRep.Results[0])
+		}
+		rawQuad, _ := soMore["transform"].([]any)
+		if len(rawQuad) < 8 {
+			t.Fatalf("%s: smartObjectMore.transform invalid: %+v", label, soMore)
+		}
+		xs := []float64{rawQuad[0].(float64), rawQuad[2].(float64), rawQuad[4].(float64), rawQuad[6].(float64)}
+		ys := []float64{rawQuad[1].(float64), rawQuad[3].(float64), rawQuad[5].(float64), rawQuad[7].(float64)}
+		left, right = xs[0], xs[0]
+		top, bottom = ys[0], ys[0]
+		for i := 1; i < 4; i++ {
+			if xs[i] < left {
+				left = xs[i]
+			}
+			if xs[i] > right {
+				right = xs[i]
+			}
+			if ys[i] < top {
+				top = ys[i]
+			}
+			if ys[i] > bottom {
+				bottom = ys[i]
+			}
+		}
+		return left, top, right, bottom
+	}
+
+	alignToBounds := func(label string, layerID int, tgtLeft, tgtTop, tgtW, tgtH float64) {
+		t.Helper()
+		curLeft, curTop, curRight, curBottom := readQuad(label+"Before", layerID)
+		curW := curRight - curLeft
+		curH := curBottom - curTop
+		scaleX := (tgtW / curW) * 100
+		scaleY := (tgtH / curH) * 100
+		canvasCenterX := (curLeft + curRight) / 2
+		canvasCenterY := (curTop + curBottom) / 2
+		dx := (tgtLeft + tgtW/2) - canvasCenterX
+		dy := (tgtTop + tgtH/2) - canvasCenterY
+		t.Logf("%s before transform: rect=(%.1f,%.1f)-(%.1f,%.1f), dx=%.1f dy=%.1f scale=(%.2f%%,%.2f%%)",
+			label, curLeft, curTop, curRight, curBottom, dx, dy, scaleX, scaleY)
+		runBP(label+"Transform", []any{map[string]any{
+			"_obj":                     "transform",
+			"_target":                  []any{map[string]any{"_ref": "layer", "_enum": "ordinal", "_value": "targetEnum"}},
+			"freeTransformCenterState": map[string]any{"_enum": "quadCenterState", "_value": "QCSIndependent"},
+			"position": map[string]any{
+				"_obj":       "paint",
+				"horizontal": map[string]any{"_unit": "pixelsUnit", "_value": canvasCenterX},
+				"vertical":   map[string]any{"_unit": "pixelsUnit", "_value": canvasCenterY},
+			},
+			"offset": map[string]any{
+				"_obj":       "offset",
+				"horizontal": map[string]any{"_unit": "pixelsUnit", "_value": dx},
+				"vertical":   map[string]any{"_unit": "pixelsUnit", "_value": dy},
+			},
+			"width":                    map[string]any{"_unit": "percentUnit", "_value": scaleX},
+			"height":                   map[string]any{"_unit": "percentUnit", "_value": scaleY},
+			"interfaceIconFrameDimmed": map[string]any{"_enum": "interpolationType", "_value": "bicubicAutomatic"},
+		}}, true)
+		aL, aT, aR, aB := readQuad(label+"After", layerID)
+		t.Logf("%s after transform: rect=(%.1f,%.1f)-(%.1f,%.1f) (want %.0f,%.0f-%.0f,%.0f)",
+			label, aL, aT, aR, aB, tgtLeft, tgtTop, tgtLeft+tgtW, tgtTop+tgtH)
+		if math.Abs(aL-tgtLeft) > 1.5 || math.Abs(aT-tgtTop) > 1.5 || math.Abs(aR-(tgtLeft+tgtW)) > 1.5 || math.Abs(aB-(tgtTop+tgtH)) > 1.5 {
+			t.Fatalf("%s aligned quad out of bounds: got (%.1f,%.1f)-(%.1f,%.1f), want (%.0f,%.0f)-(%.0f,%.0f)",
+				label, aL, aT, aR, aB, tgtLeft, tgtTop, tgtLeft+tgtW, tgtTop+tgtH)
+		}
+	}
+
+	alignToBounds("artboard2", placedID, 1408, 0, 1024, 1536)
+
+	// 6. Set layer props (name/opacity/blendMode/visible) via domOp, matching artboard.ts:585-590.
+	var setPropsOut map[string]any
+	if err := h.Call(ctx, "domOp", map[string]any{
+		"op":         "layerSetProps",
+		"documentId": created.DocumentID,
+		"layerId":    placedID,
+		"name":       "测试生成结果 1",
+		"opacity":    100,
+		"blendMode":  "normal",
+		"visible":    true,
+	}, &setPropsOut); err != nil {
+		t.Fatalf("layerSetProps failed: %v", err)
+	}
+
+	// 7. Verify placedID is inside ab2ID.
+	hasChild := func(nodes []layerNode, parentID, childID int) bool {
+		for _, n := range nodes {
+			if n.ID == parentID {
+				for _, c := range n.Layers {
+					if c.ID == childID {
+						return true
+					}
+				}
+			}
+		}
+		return false
+	}
+	inside := hasChild(doc3.Layers, ab2ID, placedID)
+	t.Logf("Already inside artboard 2 right after placeEvent: %v", inside)
+	if !inside {
+		t.Fatalf("placed layer %d not inside artboard %d", placedID, ab2ID)
+	}
+
+	// 8. Verify edge-to-edge orange fill across all 4 corners + center of Artboard 2 (1408..2432, 0..1536).
+	verifyFilled := func(label string, left, top, right, bottom int) {
+		t.Helper()
+		capAb, err := h.CaptureRegion(ctx, CaptureRegionRequest{
+			DocumentID:   created.DocumentID,
+			SourceBounds: &PixelBounds{Left: left, Top: top, Right: right, Bottom: bottom},
+			TargetWidth:  64,
+			TargetHeight: 96,
+			ApplyAlpha:   true,
+		})
+		if err != nil {
+			t.Fatalf("%s CaptureRegion failed: %v", label, err)
+		}
+		pts := [][2]int{{4, 4}, {59, 4}, {4, 91}, {59, 91}, {32, 48}}
+		for _, pt := range pts {
+			idx := (pt[1]*capAb.Width + pt[0]) * capAb.Components
+			r, g, b := capAb.Data[idx], capAb.Data[idx+1], capAb.Data[idx+2]
+			if absDiff(int(r), 240) > 15 || absDiff(int(g), 110) > 15 || absDiff(int(b), 30) > 15 {
+				t.Fatalf("%s NOT edge-to-edge filled at (%d,%d)! got RGB=(%d,%d,%d), expect ~(240,110,30)", label, pt[0], pt[1], r, g, b)
+			}
+		}
+		t.Logf("%s verified edge-to-edge filled (5 sample points all ~(240,110,30))", label)
+	}
+	verifyFilled("Artboard 2", 1408, 0, 2432, 1536)
+
+	// 9. Create Artboard 3 at (2560, 0, 3584, 1536), place, align, and verify edge-to-edge fill too!
+	ab3Rep := runBP("makeArtboard3", []any{map[string]any{
+		"_obj":    "make",
+		"_target": []any{map[string]any{"_ref": "artboardSection"}},
+		"using":   map[string]any{"_obj": "artboardSection", "name": "画板 3"},
+		"artboardRect": map[string]any{
+			"_obj": "classFloatRect", "top": 0, "left": 2560, "bottom": 1536, "right": 3584,
+		},
+		"name": "画板 3",
+		"artboard": map[string]any{
+			"_obj": "artboard",
+			"artboardRect": map[string]any{
+				"_obj": "classFloatRect", "top": 0, "left": 2560, "bottom": 1536, "right": 3584,
+			},
+			"artboardBackgroundType": 1,
+		},
+	}}, true)
+	doc4 := findDoc(ab3Rep)
+	ab3ID := 0
+	for _, l := range doc4.Layers {
+		if !existingTop[l.ID] && l.ID != ab2ID {
+			ab3ID = l.ID
+			break
+		}
+	}
+	if ab3ID == 0 {
+		t.Fatalf("artboard 3 not found: %+v", doc4.Layers)
+	}
+	runBP("selectAb3", []any{map[string]any{
+		"_obj":        "select",
+		"_target":     []any{map[string]any{"_ref": "layer", "_id": ab3ID}},
+		"makeVisible": false,
+	}}, true)
+	place3Rep := runBP("placeEvent3", []any{map[string]any{
+		"_obj": "placeEvent",
+		"null": map[string]any{"_path": pngPath, "_kind": "local"},
+		"freeTransformCenterState": map[string]any{
+			"_enum": "quadCenterState", "_value": "QCSAverage",
+		},
+		"offset": map[string]any{
+			"_obj":       "offset",
+			"horizontal": map[string]any{"_unit": "pixelsUnit", "_value": 0},
+			"vertical":   map[string]any{"_unit": "pixelsUnit", "_value": 0},
+		},
+	}}, true)
+	doc5 := findDoc(place3Rep)
+	placed3ID := doc5.ActiveLayerIDs[0]
+	alignToBounds("artboard3", placed3ID, 2560, 0, 1024, 1536)
+	verifyFilled("Artboard 3", 2560, 0, 3584, 1536)
+
+	// 10. fitOnScreen should succeed without error.
+	runBP("fitOnScreen", []any{map[string]any{
+		"_obj":    "select",
+		"_target": []any{map[string]any{"_ref": "menuItemClass", "_enum": "menuItemType", "_value": "fitOnScreen"}},
+	}}, false)
+
+	// 11. historyRollback to the saved mark should cleanly restore the original 1-layer flat document.
+	var rbReply struct {
+		State *struct {
+			Documents []fullDoc `json:"documents"`
+		} `json:"state"`
+	}
+	if err := h.Call(ctx, "domOp", map[string]any{
+		"op":           "historyRollback",
+		"documentId":   created.DocumentID,
+		"historyIndex": mark.HistoryIndex,
+	}, &rbReply); err != nil {
+		t.Fatalf("historyRollback failed: %v", err)
+	}
+	var rbDoc *fullDoc
+	if rbReply.State != nil {
+		for i := range rbReply.State.Documents {
+			if rbReply.State.Documents[i].ID == created.DocumentID {
+				rbDoc = &rbReply.State.Documents[i]
+			}
+		}
+	}
+	if rbDoc == nil || len(rbDoc.Layers) != 1 || rbDoc.Layers[0].IsArtboard {
+		t.Fatalf("historyRollback did not restore original flat document: %+v", rbDoc)
+	}
+	t.Logf("historyRollback cleanly restored original flat doc (layers=%d, size=%vx%v)", len(rbDoc.Layers), rbDoc.Width, rbDoc.Height)
 }
