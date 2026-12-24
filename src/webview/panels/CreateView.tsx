@@ -1070,27 +1070,6 @@ export function CreateView({
                 ]}
                 onChange={(nextRatio) => {
                   setOutputRatio(nextRatio);
-                  setDestOverride(keepNewDocumentChoice);
-                  if (
-                    !isCanvasAttached &&
-                    nextRatio !== AUTO_RATIO &&
-                    effectiveDestination !== "new-document"
-                  ) {
-                    const nextDest = resolveCreateOutputDestination({
-                      attachCanvas: false,
-                      selectedRatio: nextRatio,
-                      sourceWidth: canvasPreview?.width,
-                      sourceHeight: canvasPreview?.height,
-                      followSelection: false,
-                      hasSelection,
-                      manualOverride: null,
-                    });
-                    if (nextDest === "current") {
-                      void rpc("create.createRatioSelection", {
-                        ratio: nextRatio,
-                      });
-                    }
-                  }
                 }}
               />
             </div>
@@ -1271,17 +1250,7 @@ export function CreateView({
               ]}
               onChange={(value) => {
                 if (!hasDocument) return;
-                const nextDest = value as OutputDestination;
-                setDestOverride(nextDest);
-                if (
-                  !isCanvasAttached &&
-                  nextDest === "current" &&
-                  isExplicitRatio
-                ) {
-                  void rpc("create.createRatioSelection", {
-                    ratio: outputRatio,
-                  });
-                }
+                setDestOverride(value as OutputDestination);
               }}
             />
           </div>

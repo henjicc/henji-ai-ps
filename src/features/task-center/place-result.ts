@@ -163,7 +163,7 @@ import {
   type PlaceImageToArtboardResult,
 } from "../../photoshop/commands/artboard";
 import { placeImageToNewDocument } from "../../photoshop/commands/new-document";
-import { formatRatioTag } from "../../core/types/artboard";
+import { formatRatioTag, isCrossAspectRatio } from "../../core/types/artboard";
 import { recordDiagnostic } from "../../infrastructure/diagnostics/ring-buffer";
 import { t } from "../../i18n";
 
@@ -1271,8 +1271,17 @@ async function executeComfyResultPlacement(
       )
     : null;
   const alignBounds = fullCropPlan?.cropBounds ?? task.selectionBounds;
+  const isCrossRatioComfy = Boolean(
+    alignBounds &&
+      isCrossAspectRatio(
+        task.outputAspectRatio,
+        alignBounds.width,
+        alignBounds.height,
+      ),
+  );
   const canPostProcess = Boolean(
     task.attachCanvas &&
+      !isCrossRatioComfy &&
       registrationReference &&
       alignBounds &&
       currentSettings &&
@@ -1385,6 +1394,10 @@ async function executeComfyResultPlacement(
         : {}),
       featherRadius: feather,
       ...(itemMaskMode ? { maskMode: itemMaskMode } : {}),
+      ...(isCrossRatioComfy &&
+      (artifact.role === "generated_layer" || artifact.role === "edit_result")
+        ? { fitMode: "contain" as const }
+        : {}),
     });
   }
 
@@ -1783,8 +1796,17 @@ async function executeResultPlacement(
     isPartialSelection,
   );
   const feather = effectiveMaskMode === "selection" ? task.feather : 0;
+  const isCrossRatioPlacement = Boolean(
+    task.selectionBounds &&
+      isCrossAspectRatio(
+        task.outputAspectRatio,
+        task.selectionBounds.width,
+        task.selectionBounds.height,
+      ),
+  );
   const shouldPostProcess = Boolean(
     task.attachCanvas &&
+      !isCrossRatioPlacement &&
       task.registrationReference &&
       task.selectionBounds &&
       currentSettings &&
@@ -1802,9 +1824,11 @@ async function executeResultPlacement(
       currentSettings.colorCorrectionEnabled)
   ) {
     recordDiagnostic("place", "postprocess_skipped", {
-      reason: !task.registrationReference
-        ? "missing_registration_reference"
-        : "missing_selection_bounds",
+      reason: isCrossRatioPlacement
+        ? "cross_aspect_ratio"
+        : !task.registrationReference
+          ? "missing_registration_reference"
+          : "missing_selection_bounds",
       hasRef: Boolean(task.registrationReference),
       hasBounds: Boolean(task.selectionBounds),
       autoAlign: currentSettings.autoAlignmentEnabled,
@@ -1984,9 +2008,10 @@ async function executeResultPlacement(
       : undefined;
 
   const placementOptions =
-    mediaHook || isCancelled
+    mediaHook || isCancelled || isCrossRatioPlacement
       ? {
           ...(mediaHook ?? {}),
+          ...(isCrossRatioPlacement ? { fitMode: "contain" as const } : {}),
           ...(isCancelled ? { isCancelled } : {}),
         }
       : undefined;

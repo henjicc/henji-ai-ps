@@ -1645,4 +1645,37 @@ describe("aligned result placement", () => {
       }),
     );
   });
+
+  it("places explicit cross-ratio results on current canvas with contain fitMode and skips alignment post-process", async () => {
+    const task = makeEditTask();
+    task.attachCanvas = false;
+    task.registrationReference = null;
+    task.outputDestination = "current";
+    task.outputAspectRatio = "9:16";
+    task.selectionBounds = {
+      left: 0,
+      top: 0,
+      right: 1280,
+      bottom: 768,
+      width: 1280,
+      height: 768,
+    };
+
+    mocks.placeImageToSelection.mockResolvedValueOnce(91);
+    const updatePlacement = vi.fn();
+    await placeResultForTask(task, "data:image/png;base64,PORTRAIT", updatePlacement);
+
+    expect(mocks.placeImageToSelection).toHaveBeenCalledWith(
+      "data:image/png;base64,PORTRAIT",
+      task.selectionBounds,
+      task.prompt,
+      expect.any(Number),
+      task.documentId,
+      expect.any(String),
+      undefined,
+      false,
+      undefined,
+      expect.objectContaining({ fitMode: "contain" }),
+    );
+  });
 });

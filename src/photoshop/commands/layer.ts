@@ -89,6 +89,8 @@ export interface EraseRevealOptions {
     | void;
   /** Runs inside `executeAsModal` right before `finalizeBeforeCommit`. */
   onModalEntered?: (context: PlacedLayerModalContext) => void;
+  /** Override automatic fit mode (e.g. `"contain"` for explicit cross-ratio outputs on current canvas). */
+  fitMode?: SmartObjectFitMode;
   isCancelled?: () => boolean;
 }
 
@@ -589,6 +591,7 @@ interface PlacementTransactionOptions {
     | PreparedPlacementOverride
     | void;
   onModalEntered?: (context: PlacedLayerModalContext) => void;
+  fitMode?: SmartObjectFitMode;
   isCancelled?: () => boolean;
   replaceLayerId?: number;
 }
@@ -612,6 +615,7 @@ async function executeImagePlacement(
     onMediaInspected,
     prepareBeforeModal,
     onModalEntered,
+    fitMode,
     isCancelled,
     replaceLayerId,
   } = options;
@@ -826,9 +830,11 @@ async function executeImagePlacement(
             targetBounds.left + targetBounds.width,
             targetBounds.top + targetBounds.height,
           ],
-          fitMode: selectionBounds
-            ? chooseFitModeForMedia(media, selectionBounds)
-            : "contain",
+          fitMode:
+            fitMode ??
+            (selectionBounds
+              ? chooseFitModeForMedia(media, selectionBounds)
+              : "contain"),
           layerName: finalName,
           layerColor: layerColor && layerColor !== "none" ? layerColor : undefined,
           historyName: t("history_place_generated_image"),
@@ -1090,7 +1096,7 @@ async function executeImagePlacement(
               currentDoc,
               newLayer,
               selectionBounds,
-              chooseFitModeForMedia(media, selectionBounds),
+              fitMode ?? chooseFitModeForMedia(media, selectionBounds),
             );
           }
 
@@ -1283,6 +1289,7 @@ export async function placeImageToSelection(
     onMediaInspected: revealOptions?.onMediaInspected,
     prepareBeforeModal: revealOptions?.prepareBeforeModal,
     onModalEntered: revealOptions?.onModalEntered,
+    fitMode: revealOptions?.fitMode,
     isCancelled: revealOptions?.isCancelled,
     deferRegionPlacement,
     finalizeBeforeCommit,
@@ -1318,6 +1325,7 @@ export async function replaceLayerContent(
     onMediaInspected: revealOptions?.onMediaInspected,
     prepareBeforeModal: revealOptions?.prepareBeforeModal,
     onModalEntered: revealOptions?.onModalEntered,
+    fitMode: revealOptions?.fitMode,
     isCancelled: revealOptions?.isCancelled,
     deferRegionPlacement,
     finalizeBeforeCommit,

@@ -127,15 +127,11 @@ export interface ResolveCreateOutputDestinationOptions {
 }
 
 /**
- * Unified smart default output destination for the merged Create panel:
- * - Without an open document the result always goes to `"new-document"`.
- * - User manual choice always wins.
- * - `attachCanvas === true`: same/auto ratio defaults to `"current"`, explicit
- *   cross-ratio defaults to `"new-artboard"`.
- * - `attachCanvas === false`: `followSelection`, or an active selection whose
- *   aspect ratio isn't overridden by a mismatched fixed ratio, defaults to
- *   `"current"`; an explicit ratio without a selection (or mismatching the
- *   selection) defaults to `"new-artboard"`; otherwise `"current"`.
+ * Resolve the Create panel output destination:
+ * - Without an open document, results always go to `"new-document"`.
+ * - Otherwise stay on `"current"` unless the user explicitly chose
+ *   `"new-artboard"` or `"new-document"` (never auto-switch destinations
+ *   when changing output aspect ratio).
  */
 export function resolveCreateOutputDestination(
   options: ResolveCreateOutputDestinationOptions,
@@ -143,42 +139,6 @@ export function resolveCreateOutputDestination(
   if (options.hasDocument === false) return "new-document";
   if (options.manualOverride) {
     return options.manualOverride;
-  }
-  if (options.attachCanvas) {
-    return isCrossAspectRatio(
-      options.selectedRatio,
-      options.sourceWidth,
-      options.sourceHeight,
-    )
-      ? "new-artboard"
-      : "current";
-  }
-  if (options.followSelection) {
-    return "current";
-  }
-  const hasExplicitRatio = parseAspectRatioValue(options.selectedRatio) !== null;
-  if (!hasExplicitRatio) {
-    return "current";
-  }
-  if (!options.hasSelection) {
-    return "new-artboard";
-  }
-  const hasSourceDims =
-    typeof options.sourceWidth === "number" &&
-    typeof options.sourceHeight === "number" &&
-    Number.isFinite(options.sourceWidth) &&
-    Number.isFinite(options.sourceHeight) &&
-    options.sourceWidth > 0 &&
-    options.sourceHeight > 0;
-  if (
-    hasSourceDims &&
-    isCrossAspectRatio(
-      options.selectedRatio,
-      options.sourceWidth,
-      options.sourceHeight,
-    )
-  ) {
-    return "new-artboard";
   }
   return "current";
 }

@@ -21,7 +21,6 @@ import { t } from "../../../i18n";
 import { sanitizeLogValue } from "../../../infrastructure/ai-sdk/logger";
 import { getMaskMode } from "../../../infrastructure/storage";
 import type { MaskMode } from "../../../photoshop/commands/layer";
-import { createRatioSelection } from "../../../photoshop/commands/selection";
 import { app, formats, fs } from "../../../photoshop/host";
 import { queryArtboardContext } from "../../../photoshop/queries/artboards";
 import { quickExportLayersToPngBase64 } from "../../../photoshop/queries/layer_export";
@@ -77,14 +76,6 @@ function buildStoredTaskReferenceImages(
 }
 
 export const createRpcHandlers: RpcHandlers = {
-  "create.createRatioSelection": async (args) => {
-    try {
-      await createRatioSelection(String(args?.ratio ?? ""));
-    } catch (e) {
-      console.warn("[CreatePanel] Failed to create ratio selection:", e);
-    }
-    return null;
-  },
   "create.run": async (args) => {
     const input = args as unknown as CreateRunRpcArgs;
     const model = ModelManager.getModel(input.modelId);

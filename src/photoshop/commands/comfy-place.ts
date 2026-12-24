@@ -22,6 +22,7 @@ import {
 import {
   canPlaceFileDirectly,
   placeFileAsSmartObjectLayer,
+  type SmartObjectFitMode,
 } from "./place-file-layer";
 import { nestLayerInArtboardOrTop } from "./artboard";
 import { queryArtboardContext } from "../queries/artboards";
@@ -93,6 +94,7 @@ export interface ComfyPlaceOutputItem {
   resultIndex?: number;
   featherRadius?: number;
   maskMode?: MaskMode;
+  fitMode?: SmartObjectFitMode;
 }
 
 export interface ComfyEditFinalizeContext {
@@ -881,6 +883,7 @@ async function placeFileLayerInsideModal(options: {
   opacity?: number;
   visible?: boolean;
   isVector?: boolean;
+  fitMode?: SmartObjectFitMode;
   replaceLayer?: LayerNodeLike | null;
 }): Promise<number> {
   const {
@@ -892,6 +895,7 @@ async function placeFileLayerInsideModal(options: {
     opacity,
     visible,
     isVector = false,
+    fitMode,
     replaceLayer = null,
   } = options;
   const targetWidth = Math.max(1, Math.round(bounds.width));
@@ -921,7 +925,7 @@ async function placeFileLayerInsideModal(options: {
           width: targetWidth,
           height: targetHeight,
         },
-        fitMode: isVector ? "contain" : "exact",
+        fitMode: fitMode ?? (isVector ? "contain" : "exact"),
         allowBoundsFallback: isVector,
       });
       placedLayer = placed.layer;
@@ -1314,6 +1318,7 @@ export async function placeComfyOutputs(
         onMediaInspected: (media: PlacedMediaInfo) => {
           inspectedMedia = media;
         },
+        ...(item.fitMode ? { fitMode: item.fitMode } : {}),
         isCancelled,
       };
 
@@ -1489,6 +1494,7 @@ export async function placeComfyOutputs(
               opacity: item.opacity,
               visible: item.visible,
               isVector,
+              fitMode: item.fitMode,
               replaceLayer: oldLayerToReplace,
             });
             if (oldLayerToReplace) {
