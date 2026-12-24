@@ -327,7 +327,6 @@ export const translations: Record<LangCode, Record<string, string>> = {
     // Model Manager Panel
     title_model_manager: "模型管理",
     info_no_available_models: "暂无可用模型，请在服务商中开启。",
-    label_default_model: "默认模型",
     label_default_create_model: "创作模型",
     info_model_manager_tip: "更改将在下次打开面板时生效",
     // Quick Save Tool
@@ -490,7 +489,7 @@ export const translations: Record<LangCode, Record<string, string>> = {
     option_tier_pro: "Pro",
 
     tab_settings_providers: "服务商",
-    tab_settings_defaults: "默认",
+    tab_settings_defaults: "默认模型",
     settings_search_providers: "搜索服务商或模型",
     settings_search_models: "筛选模型",
     settings_filter_all: "全部",
@@ -506,7 +505,6 @@ export const translations: Record<LangCode, Record<string, string>> = {
     settings_empty_custom_models: "请填写接口地址并获取模型，或手动添加",
     settings_back: "返回",
     settings_cap_vision: "识图",
-    settings_cap_recommended: "推荐",
     settings_subtab_image_models: "图像模型 ({enabled}/{total})",
     settings_subtab_llm_models: "润色模型 ({enabled}/{total})",
     settings_section_image_models: "图像模型",
@@ -611,6 +609,7 @@ export const translations: Record<LangCode, Record<string, string>> = {
     dest_current_canvas: "当前画布",
     dest_current_artboard: "当前画板",
     dest_new_artboard: "新建画板",
+    dest_new_document: "新建画布",
     upscale_new_artboard: "新建画板（原分辨率）",
     upscale_done_artboard: "已放置到新建画板（{width} × {height}）。",
     artboard_default_edit: "AI 编辑",
@@ -1044,7 +1043,6 @@ export const translations: Record<LangCode, Record<string, string>> = {
     title_model_manager: "Model Manager",
     info_no_available_models:
       "No models are available. Enable a provider in Providers.",
-    label_default_model: "Default Model",
     label_default_create_model: "Create Model",
     info_model_manager_tip:
       "Changes will take effect when the main panel is reopened",
@@ -1212,7 +1210,7 @@ export const translations: Record<LangCode, Record<string, string>> = {
     option_tier_pro: "Pro",
 
     tab_settings_providers: "Providers",
-    tab_settings_defaults: "Defaults",
+    tab_settings_defaults: "Default Models",
     settings_search_providers: "Search providers or models",
     settings_search_models: "Filter models",
     settings_filter_all: "All",
@@ -1228,7 +1226,6 @@ export const translations: Record<LangCode, Record<string, string>> = {
     settings_empty_custom_models: "Set Base URL and fetch, or add a model ID",
     settings_back: "Back",
     settings_cap_vision: "Vision",
-    settings_cap_recommended: "Recommended",
     settings_subtab_image_models: "Image ({enabled}/{total})",
     settings_subtab_llm_models: "Polish ({enabled}/{total})",
     settings_section_image_models: "Image Models",
@@ -1255,7 +1252,7 @@ export const translations: Record<LangCode, Record<string, string>> = {
     prompt_opt_failed: "Prompt polishing failed",
     prompt_opt_label_provider: "LLM Provider",
     prompt_opt_provider_none: "Not configured",
-    prompt_opt_provider_auto: "Auto (vision & low-cost first)",
+    prompt_opt_provider_auto: "Auto",
     prompt_opt_label_api_key: "API Key",
     prompt_opt_placeholder_reuse_key: "Leave empty to reuse image API key",
     prompt_opt_label_base_url: "Base URL",
@@ -1333,6 +1330,7 @@ export const translations: Record<LangCode, Record<string, string>> = {
     dest_current_canvas: "Current Canvas",
     dest_current_artboard: "Current Artboard",
     dest_new_artboard: "New Artboard",
+    dest_new_document: "New Canvas",
     upscale_new_artboard: "New Artboard (Native Res)",
     upscale_done_artboard: "Placed on new artboard ({width} × {height}).",
     artboard_default_edit: "AI Edit",

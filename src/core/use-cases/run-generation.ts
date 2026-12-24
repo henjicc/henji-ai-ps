@@ -34,6 +34,8 @@ import {
   computeAspectRatioDimensions,
   EDIT_RATIO_SAME,
   type OutputDestination,
+  NO_DOCUMENT_BASE_SIZE,
+  NO_DOCUMENT_ID,
 } from "../types/artboard";
 import {
   appendFullCanvasContextPrompt,
@@ -331,6 +333,14 @@ function isPartialSelectionInScope(
   );
 }
 
+const NO_DOCUMENT_BOUNDS: SelectionBounds = {
+  left: 0,
+  top: 0,
+  right: NO_DOCUMENT_BASE_SIZE.width,
+  bottom: NO_DOCUMENT_BASE_SIZE.height,
+  ...NO_DOCUMENT_BASE_SIZE,
+};
+
 /**
  * Shared generation orchestration for Edit and Generate (no DOM / React).
  * selection → 8px round → optional ratio coercion → (Edit) capture → size
@@ -340,7 +350,11 @@ export async function runGeneration(
   input: RunGenerationInput,
 ): Promise<GenerationResult> {
   const { model, isCancelled, isEditMode, snapRatio } = input;
-  const isNewArtboardTarget = input.outputDestination === "new-artboard";
+  const isDetachedTarget =
+    input.outputDestination === "new-artboard" ||
+    input.outputDestination === "new-document";
+  const hasNoDocument = input.targetDocumentId === NO_DOCUMENT_ID;
+  if (hasNoDocument && isEditMode) throw new Error(t("error_no_doc"));
   const explicitOutputRatio = resolveExplicitOutputRatio(
     input.outputAspectRatio,
   );
@@ -417,6 +431,32 @@ export async function runGeneration(
   const captureLock = input.captureMutex ?? psCaptureMutex;
   const captured = await captureLock.runExclusive(async () => {
     throwIfCancelled(isCancelled);
+    if (hasNoDocument) {
+      return {
+        bounds: { ...NO_DOCUMENT_BOUNDS },
+        hasUserSelection: false,
+        activeArtboardBounds: null,
+        selectionSnapshot: {
+          hadUserSelection: false,
+          isPartialSelection: false,
+          originalSelectionBounds: null,
+          selectionMask: null,
+        } satisfies SelectionSnapshot,
+        width: NO_DOCUMENT_BOUNDS.width,
+        height: NO_DOCUMENT_BOUNDS.height,
+        resolvedAspectRatio: preflightRatios
+          ? findClosestRatio(
+              NO_DOCUMENT_BOUNDS.width,
+              NO_DOCUMENT_BOUNDS.height,
+              preflightRatios,
+            )?.ratioStr
+          : undefined,
+        selectionImage: null,
+        registrationReference: null,
+        effectivePrompt: prompt,
+        effectiveRefImages: refImages,
+      };
+    }
     const readBounds = () =>
       targetDocumentSize
         ? getSelectionBounds(targetDocumentId, targetDocumentSize)
@@ -507,7 +547,7 @@ export async function runGeneration(
     let selectionImage: string | null = null;
     let registrationReference: RegistrationFrame | null = null;
 
-    if (snapRatio && !isNewArtboardTarget && !explicitOutputRatio) {
+    if (snapRatio && !isDetachedTarget && !explicitOutputRatio) {
       // Edit gates model-specific ratios behind `useModelRatios`; Generate (text-to-image)
       // always prefers the model's own ratio list when present (matches original generate_tab.js).
       const useSupportedRatios = isEditMode
@@ -629,7 +669,7 @@ export async function runGeneration(
           bounds,
         );
         selectionImage = capture.base64;
-        registrationReference = isNewArtboardTarget
+        registrationReference = isDetachedTarget
           ? null
           : capture.registrationReference;
         if (!selectionImage) {
@@ -641,7 +681,7 @@ export async function runGeneration(
         throw new Error(t("error_capture_selection_failed"));
       }
       throwIfCancelled(isCancelled);
-      if (!isNewArtboardTarget && !registrationReference) {
+      if (!isDetachedTarget && !registrationReference) {
         registrationReference = await captureActiveRegistrationReference(
           bounds,
           registrationProfile.frameMaxEdge,
@@ -965,7 +1005,10 @@ async function runComfyUiGeneration(
 ): Promise<GenerationResult> {
   const { model, isEditMode, isCancelled } = input;
   throwIfCancelled(isCancelled);
-  const isNewArtboardTarget = input.outputDestination === "new-artboard";
+  const isDetachedTarget =
+    input.outputDestination === "new-artboard" ||
+    input.outputDestination === "new-document";
+  const hasNoDocument = input.targetDocumentId === NO_DOCUMENT_ID;
   const explicitOutputRatio = resolveExplicitOutputRatio(
     input.outputAspectRatio,
   );
@@ -1006,6 +1049,7 @@ async function runComfyUiGeneration(
     (!supportsGenerateMode &&
       (Boolean(pkg.binding.inputs.sourceImage) ||
         Boolean(pkg.binding.inputs.mask)));
+  if (hasNoDocument && needsCanvasCapture) throw new Error(t("error_no_doc"));
 
   const modelOverrides = getComfyWorkflowModelOverrides(pkg.id);
   throwIfCancelled(isCancelled);
@@ -1028,9 +1072,11 @@ async function runComfyUiGeneration(
   const captureLock = input.captureMutex ?? psCaptureMutex;
   const captured = await captureLock.runExclusive(async () => {
     throwIfCancelled(isCancelled);
-    const scopeInfo = await resolveActiveScopeBounds(
-      input.targetDocumentId,
-    ).catch(() => null);
+    const scopeInfo = hasNoDocument
+      ? null
+      : await resolveActiveScopeBounds(input.targetDocumentId).catch(
+          () => null,
+        );
     throwIfCancelled(isCancelled);
     const activeArtboardBounds =
       scopeInfo?.isArtboardDocument && scopeInfo.activeArtboard
@@ -1058,7 +1104,7 @@ async function runComfyUiGeneration(
         cropStitch: pkg.binding.cropStitch,
         sizeConstraint: effectiveSizeConstraint,
         captureMask: Boolean(pkg.binding.inputs.mask),
-        captureRegistration: isEditMode && !isNewArtboardTarget,
+        captureRegistration: isEditMode && !isDetachedTarget,
         registrationMaxEdge: registrationProfile.frameMaxEdge,
         featherRadius: input.feather ?? 0,
         scopeBounds: activeArtboardBounds ?? undefined,
@@ -1082,7 +1128,7 @@ async function runComfyUiGeneration(
           };
         }
       }
-      registrationReference = isNewArtboardTarget
+      registrationReference = isDetachedTarget
         ? null
         : capture.registrationReference;
       revealMask = capture.cropPlan.revealMask ?? null;
@@ -1116,9 +1162,11 @@ async function runComfyUiGeneration(
     } else {
       const targetDocumentId = input.targetDocumentId;
       const targetDocumentSize = input.targetDocumentSize;
-      const selectionBounds = targetDocumentSize
-        ? await getSelectionBounds(targetDocumentId, targetDocumentSize)
-        : await getSelectionBounds(targetDocumentId);
+      const selectionBounds = hasNoDocument
+        ? null
+        : targetDocumentSize
+          ? await getSelectionBounds(targetDocumentId, targetDocumentSize)
+          : await getSelectionBounds(targetDocumentId);
       throwIfCancelled(isCancelled);
       hadUserSelection = selectionBounds !== null;
       originalSelectionBounds = selectionBounds ? { ...selectionBounds } : null;
@@ -1130,7 +1178,9 @@ async function runComfyUiGeneration(
           )
         : null;
       throwIfCancelled(isCancelled);
-      const docSize = getDocumentSize(targetDocumentId) ?? targetDocumentSize;
+      const docSize = hasNoDocument
+        ? NO_DOCUMENT_BASE_SIZE
+        : (getDocumentSize(targetDocumentId) ?? targetDocumentSize);
       if (!docSize) {
         throw new Error(
           targetDocumentId ? "Target document is not open" : t("error_no_doc"),
@@ -1275,7 +1325,7 @@ async function runComfyUiGeneration(
     for (const layerSpec of pkg.binding.inputs.layers ?? []) {
       throwIfCancelled(isCancelled);
       const rawId = layerBindings[layerSpec.id];
-      if (!rawId) continue;
+      if (!rawId || hasNoDocument) continue;
       const parsedLayerId = Number(rawId);
       if (!Number.isFinite(parsedLayerId)) continue;
       const capturedLayer = await captureComfyLayer({

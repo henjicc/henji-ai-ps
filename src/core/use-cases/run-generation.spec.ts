@@ -1,3 +1,4 @@
+import { NO_DOCUMENT_ID } from "../types/artboard";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Model } from "../types";
 
@@ -450,6 +451,36 @@ describe("runGeneration provider gate", () => {
     );
     expect(selectAll).not.toHaveBeenCalled();
     expect(generate).toHaveBeenCalledOnce();
+  });
+
+  it("generates without touching Photoshop when no document is open", async () => {
+    const model = MODELS.find((item) => item.id === "apimart-gpt-image-2")!;
+    getSelectionBounds.mockClear();
+    getDocumentSize.mockClear();
+    const generate = vi.fn(async () => ["https://result.example/new.png"]);
+    const input = {
+      model,
+      prompt: "fixture prompt",
+      snapRatio: false,
+      targetDocumentId: NO_DOCUMENT_ID,
+      outputDestination: "new-document" as const,
+      sdkGenerationBridge: {
+        supports: vi.fn(() => true),
+        generate,
+      } as unknown as SdkGenerationBridge,
+    };
+
+    await expect(
+      runGeneration({ ...input, isEditMode: false }),
+    ).resolves.toMatchObject({
+      resultUrls: ["https://result.example/new.png"],
+      registrationReference: null,
+      selectionSnapshot: { hadUserSelection: false },
+    });
+    await expect(runGeneration({ ...input, isEditMode: true })).rejects.toThrow();
+    expect(generate).toHaveBeenCalledOnce();
+    expect(getSelectionBounds).not.toHaveBeenCalled();
+    expect(getDocumentSize).not.toHaveBeenCalled();
   });
 
   it("blocks before selection capture when the provider API key is missing", async () => {

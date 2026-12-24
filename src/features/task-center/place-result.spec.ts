@@ -33,6 +33,7 @@ const mocks = vi.hoisted(() => ({
   resolveComfyGrayscaleBuffer: vi.fn(),
   placeImageToNewArtboard: vi.fn(),
   spreadImagesToArtboards: vi.fn(),
+  placeImageToNewDocument: vi.fn(),
 }));
 
 vi.mock("../../core/registration", async (importOriginal) => {
@@ -76,6 +77,10 @@ vi.mock("../../photoshop/commands/comfy-place", () => ({
 vi.mock("../../photoshop/commands/artboard", () => ({
   placeImageToNewArtboard: mocks.placeImageToNewArtboard,
   spreadImagesToArtboards: mocks.spreadImagesToArtboards,
+}));
+
+vi.mock("../../photoshop/commands/new-document", () => ({
+  placeImageToNewDocument: mocks.placeImageToNewDocument,
 }));
 
 vi.mock("../../infrastructure/comfyui", () => ({
@@ -1494,6 +1499,49 @@ describe("aligned result placement", () => {
     );
     expect(taskA.lastPlacedLayerId).toBe(101);
     expect(taskA.currentSelectedUrl).toBe("https://result.example/1.png");
+  });
+
+  it("auto-places new-document tasks with no source document and swaps results inside the created document", async () => {
+    const task: Task = {
+      ...makeEditTask(),
+      documentId: -1,
+      isOpen: false,
+      attachCanvas: false,
+      outputDestination: "new-document",
+    };
+    const updatePlacement = vi.fn(
+      (
+        _id: string,
+        patch: { layerId?: number | null; placedDocumentId?: number },
+      ) => {
+        task.lastPlacedLayerId = patch.layerId ?? null;
+        task.placedDocumentId = patch.placedDocumentId;
+      },
+    );
+    mocks.getTaskStoreState.mockImplementation(() => ({
+      tasks: { "task-1": task },
+      updatePlacement,
+      markAutoPlacedFirst: () => true,
+    }));
+    mocks.getActiveDocumentId.mockReturnValue(null);
+    mocks.layerExists.mockReturnValue(true);
+    mocks.placeImageToNewDocument
+      .mockReset()
+      .mockResolvedValueOnce({ documentId: 90, layerId: 5 })
+      .mockResolvedValueOnce({ documentId: 90, layerId: 6 });
+
+    expect(await autoPlaceFirstResultIfActive("task-1", "1.png")).toBe(true);
+    await placeResultForTask(task, "2.png", updatePlacement);
+
+    expect(mocks.placeImageToNewDocument).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ reuseDocumentId: null, replaceLayerId: null }),
+    );
+    expect(mocks.placeImageToNewDocument).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ reuseDocumentId: 90, replaceLayerId: 5 }),
+    );
+    expect(mocks.layerExists).toHaveBeenCalledWith(5, 90);
   });
 
   it("serializes placements across distinct tasks through globalPlacementChain", async () => {

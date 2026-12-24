@@ -150,6 +150,23 @@ describe("artboard pure helpers", () => {
     ).toBe("new-artboard");
   });
 
+  it("always targets a new document when none is open and honors it as a manual choice", () => {
+    expect(
+      resolveCreateOutputDestination({
+        attachCanvas: false,
+        hasDocument: false,
+        manualOverride: "current",
+      }),
+    ).toBe("new-document");
+    expect(
+      resolveCreateOutputDestination({
+        attachCanvas: true,
+        hasDocument: true,
+        manualOverride: "new-document",
+      }),
+    ).toBe("new-document");
+  });
+
   it("arranges new artboards in non-negative 4-per-row grids with PSD warning detection", () => {
     const first = computeNextArtboardPlacement([], 1000, 1000);
     expect(first.bounds).toEqual({

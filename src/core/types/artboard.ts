@@ -2,7 +2,13 @@
  * Shared Photoshop Artboard (画板) types and pure layout/routing helpers.
  */
 
-export type OutputDestination = "current" | "new-artboard";
+export type OutputDestination = "current" | "new-artboard" | "new-document";
+
+/** Placeholder document id for tasks started while no document is open; real Photoshop ids are positive. */
+export const NO_DOCUMENT_ID = -1;
+
+/** Pixel area basis when there is no canvas to derive an output size from. */
+export const NO_DOCUMENT_BASE_SIZE = { width: 1024, height: 1024 } as const;
 
 export const EDIT_RATIO_SAME = "same";
 
@@ -116,10 +122,13 @@ export interface ResolveCreateOutputDestinationOptions {
   followSelection?: boolean;
   hasSelection?: boolean;
   manualOverride?: OutputDestination | null;
+  /** `false` when no document is open, so only a new document can receive results. */
+  hasDocument?: boolean;
 }
 
 /**
  * Unified smart default output destination for the merged Create panel:
+ * - Without an open document the result always goes to `"new-document"`.
  * - User manual choice always wins.
  * - `attachCanvas === true`: same/auto ratio defaults to `"current"`, explicit
  *   cross-ratio defaults to `"new-artboard"`.
@@ -131,10 +140,8 @@ export interface ResolveCreateOutputDestinationOptions {
 export function resolveCreateOutputDestination(
   options: ResolveCreateOutputDestinationOptions,
 ): OutputDestination {
-  if (
-    options.manualOverride === "current" ||
-    options.manualOverride === "new-artboard"
-  ) {
+  if (options.hasDocument === false) return "new-document";
+  if (options.manualOverride) {
     return options.manualOverride;
   }
   if (options.attachCanvas) {

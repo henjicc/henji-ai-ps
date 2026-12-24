@@ -872,6 +872,11 @@ input[type="password"]::-webkit-credentials-auto-fill-button {
   color: #ffffff;
 }
 
+.ps-select-option .ps-select-option-vision {
+  flex-shrink: 0;
+  color: var(--ps-text-subtle);
+}
+
 .ps-select-option-label {
   flex: 1;
   min-width: 0;

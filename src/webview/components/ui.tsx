@@ -262,6 +262,8 @@ export interface PsSelectOption {
   group?: string;
   /** Optional stable group key (e.g. providerId) so filter persists across locales. */
   groupKey?: string;
+  /** Shows an eye icon for language models that accept images. */
+  supportsVision?: boolean;
 }
 
 export function PsSelect({
@@ -629,6 +631,14 @@ export function PsSelect({
                         <span className="ps-select-option-label">
                           {opt.label}
                         </span>
+                        {opt.supportsVision && (
+                          <Eye
+                            size={13}
+                            className="ps-select-option-vision"
+                            role="img"
+                            aria-label={t("settings_cap_vision")}
+                          />
+                        )}
                         {isSelected && <Check size={13} />}
                       </button>
                     );
@@ -680,7 +690,7 @@ export interface PsModelSelectItem {
   providerId: string;
 }
 
-function renderModelProviderIcon(providerId: string): ReactNode {
+export function renderModelProviderIcon(providerId: string): ReactNode {
   return <PsProviderIcon providerId={providerId} size={14} />;
 }
 
@@ -902,6 +912,7 @@ export function PsButton({
 export interface PsSegmentedOption {
   value: string;
   label: string;
+  disabled?: boolean;
   tooltip?: string;
 }
 
@@ -922,7 +933,7 @@ export function PsSegmented({
         <PsTooltip key={opt.value} content={opt.tooltip}>
           <button
             type="button"
-            disabled={disabled}
+            disabled={disabled || opt.disabled}
             aria-pressed={opt.value === value}
             className={`ps-seg-btn${opt.value === value ? " selected" : ""}`}
             onClick={(e) => {

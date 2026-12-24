@@ -232,6 +232,7 @@ export const tasksRpcHandlers: RpcHandlers = {
         if (
           task.lastPlacedLayerId != null &&
           task.outputDestination !== "new-artboard" &&
+          task.outputDestination !== "new-document" &&
           task.lastPlacedArtboardId == null &&
           isLayerVisible(task.lastPlacedLayerId, targetDoc.id)
         ) {

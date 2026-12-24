@@ -41,6 +41,8 @@ import {
   PsSelect,
   PsSwitch,
   PsTooltip,
+  renderModelProviderIcon,
+  type PsSelectOption,
 } from "../components/ui";
 import { ComfyPreflightCard } from "../components/ComfyPreflightCard";
 
@@ -1113,56 +1115,46 @@ export function SettingsPanelView({
   const { settings } = snapshot;
 
   const readyLlmOptions = useMemo(() => {
-    const options: Array<{ value: string; label: string }> = [
+    const options: PsSelectOption[] = [
       { value: "none", label: t("prompt_opt_provider_none") },
+      { value: "auto", label: t("prompt_opt_provider_auto") },
     ];
-    const readyModels: Array<{
-      tier: number;
-      providerRank: number;
-      modelIndex: number;
-      value: string;
-      label: string;
-    }> = [];
-    for (const p of unified?.llmProviders ?? []) {
-      if (!p.enabled || !p.hasKey) continue;
-      if (p.requiresBaseUrl && !p.baseUrl.trim()) continue;
-      const providerRank = providerRecommendRank(p.id);
-      p.models.forEach((m, modelIndex) => {
-        if (!m.enabled) return;
-        const tier =
-          m.recommended && m.supportsVision ? 0 : m.supportsVision ? 1 : 2;
-        const capTag =
-          m.recommended && m.supportsVision
-            ? ` [${t("settings_cap_recommended")} · ${t("settings_cap_vision")}]`
-            : m.supportsVision
-              ? ` [${t("settings_cap_vision")}]`
-              : "";
-        readyModels.push({
-          tier,
-          providerRank,
-          modelIndex,
+    const readyProviders = (unified?.llmProviders ?? [])
+      .filter(
+        (p) =>
+          p.enabled && p.hasKey && (!p.requiresBaseUrl || p.baseUrl.trim()),
+      )
+      .sort((a, b) => providerRecommendRank(a.id) - providerRecommendRank(b.id));
+    const modelTier = (m: { recommended?: boolean; supportsVision: boolean }) =>
+      m.supportsVision ? (m.recommended ? 0 : 1) : 2;
+    for (const p of readyProviders) {
+      const models = p.models
+        .filter((m) => m.enabled)
+        .sort((a, b) => modelTier(a) - modelTier(b));
+      for (const m of models) {
+        options.push({
           value: `${p.id}::${m.id}`,
-          label: `${m.label} · ${p.displayName}${capTag}`,
+          label: m.label,
+          triggerLabel: `${p.displayName} - ${m.label}`,
+          group: p.displayName,
+          groupKey: p.id,
+          supportsVision: m.supportsVision,
         });
-      });
+      }
     }
-    readyModels.sort(
-      (a, b) =>
-        a.tier - b.tier ||
-        a.providerRank - b.providerRank ||
-        a.modelIndex - b.modelIndex,
-    );
-    for (const item of readyModels) {
-      options.push({ value: item.value, label: item.label });
-    }
-    options.push({ value: "auto", label: t("prompt_opt_provider_auto") });
     const cfg = unified?.promptOptConfig ?? settings.promptOptimization.config;
     if (cfg.providerId !== "none" && cfg.providerId !== "auto" && cfg.modelId) {
       const currentVal = `${cfg.providerId}::${cfg.modelId}`;
       if (!options.some((opt) => opt.value === currentVal)) {
+        const providerName =
+          unified?.llmProviders.find((p) => p.id === cfg.providerId)
+            ?.displayName ?? cfg.providerId;
         options.push({
           value: currentVal,
-          label: `${cfg.modelId} · ${cfg.providerId}`,
+          label: cfg.modelId,
+          triggerLabel: `${providerName} - ${cfg.modelId}`,
+          group: providerName,
+          groupKey: cfg.providerId,
         });
       }
     }
@@ -1734,7 +1726,7 @@ export function SettingsPanelView({
   }
 
   // =========================================================================
-  // Top-Level 3-Tab Settings Center (Providers | Defaults | General)
+  // Top-Level 3-Tab Settings Center (General | Default Models | Providers)
   // =========================================================================
   const cloudItems = filteredProviders.filter((e) => e.group === "cloud");
   const localItems = filteredProviders.filter((e) => e.group === "local");
@@ -1766,13 +1758,13 @@ export function SettingsPanelView({
         </button>
         <button
           type="button"
-          className={`ps-tab${settingsTab === "providers" ? " active" : ""}`}
+          className={`ps-tab${settingsTab === "general" ? " active" : ""}`}
           onClick={() => {
-            setSettingsTab("providers");
-            onSettingsTabUserSwitch?.("providers");
+            setSettingsTab("general");
+            onSettingsTabUserSwitch?.("general");
           }}
         >
-          {t("tab_settings_providers")}
+          {t("tab_settings_general")}
         </button>
         <button
           type="button"
@@ -1786,17 +1778,17 @@ export function SettingsPanelView({
         </button>
         <button
           type="button"
-          className={`ps-tab${settingsTab === "general" ? " active" : ""}`}
+          className={`ps-tab${settingsTab === "providers" ? " active" : ""}`}
           onClick={() => {
-            setSettingsTab("general");
-            onSettingsTabUserSwitch?.("general");
+            setSettingsTab("providers");
+            onSettingsTabUserSwitch?.("providers");
           }}
         >
-          {t("tab_settings_general")}
+          {t("tab_settings_providers")}
         </button>
       </div>
 
-      {/* Tab 1: Unified Providers (Properties / Camera Raw Inspector Style) */}
+      {/* Unified Providers (Properties / Camera Raw Inspector Style) */}
       {settingsTab === "providers" && (
         <>
           <div className="ps-settings-search-strip">
@@ -1864,17 +1856,14 @@ export function SettingsPanelView({
         </>
       )}
 
-      {/* Tab 2: Defaults & Prompt Polish */}
+      {/* Defaults & Prompt Polish */}
       {settingsTab === "defaults" && (
         <div className="ps-scroll">
           <div className="ps-inspector-hd">
-            <span>{t("label_default_model")}</span>
+            <span>{t("label_default_create_model")}</span>
           </div>
           <div className="ps-inspector-block">
             <div className="ps-field">
-              <span className="ps-label">
-                {t("label_default_create_model")}
-              </span>
               <PsModelSelect
                 value={settings.defaultModelId ?? ""}
                 models={snapshot.visibleModels}
@@ -1908,6 +1897,9 @@ export function SettingsPanelView({
               <PsSelect
                 value={activePolishSelection}
                 options={readyLlmOptions}
+                searchable
+                groupFilterable
+                renderGroupIcon={renderModelProviderIcon}
                 onChange={(value) => void handlePolishModelSelect(value)}
               />
             </div>
@@ -2028,7 +2020,7 @@ export function SettingsPanelView({
         </div>
       )}
 
-      {/* Tab 3: Clean Photoshop General Preferences */}
+      {/* Clean Photoshop General Preferences */}
       {settingsTab === "general" && (
         <div className="ps-scroll">
           <div className="ps-inspector-hd">

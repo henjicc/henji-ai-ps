@@ -5,7 +5,11 @@ import {
 } from "../../photoshop/commands/upscale-result";
 import { useTaskStore } from "../../store/task-store";
 import { LAYER_DECOMPOSITION_MODELS } from "../tools/layer-decomposition/models";
-import { globalPlacementChain, placeComfyTaskResult } from "./place-result";
+import {
+  globalPlacementChain,
+  placeComfyTaskResult,
+  placesIntoNewDocument,
+} from "./place-result";
 import { ensureTaskAssets } from "./task-assets";
 
 export type ToolPlacementOutcome =
@@ -62,13 +66,17 @@ async function executeToolTaskPlacement(
       ? (options.destination ?? result.destination)
       : undefined;
 
+  const intoNewDocument =
+    task.outputDestination === "new-document" && placesIntoNewDocument(task);
   if (
     !task.isOpen &&
+    !intoNewDocument &&
     !(result.kind === "upscale" && resolvedDestination === "new-document")
   ) {
     throw new Error("Please associate this task with an open document first");
   }
   if (
+    !intoNewDocument &&
     !(
       result.kind === "upscale" &&
       (resolvedDestination === "new-document" ||

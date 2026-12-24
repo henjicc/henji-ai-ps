@@ -74,7 +74,8 @@ export async function runCreateGeneration(
     input.attachCanvas,
   );
   const snapRatio =
-    input.outputDestination === "new-artboard"
+    input.outputDestination === "new-artboard" ||
+    input.outputDestination === "new-document"
       ? false
       : effectiveIsEditMode
         ? input.model.capabilities?.forceRatioLimit === true ||

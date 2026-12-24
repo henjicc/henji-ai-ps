@@ -24,6 +24,8 @@ vi.mock("../infrastructure/storage", () => ({
   getTaskHistoryRetentionHours: () => 24,
 }));
 
+import { NO_DOCUMENT_ID } from "../core/types/artboard";
+import { app } from "../photoshop/host";
 import {
   bindTasksToOpenDocuments,
   isTaskCancellationRequested,
@@ -472,6 +474,31 @@ describe("task state transitions", () => {
 });
 
 describe("task document binding", () => {
+  it("moves a task started without a document onto the one created for it", () => {
+    const task = makeTask("no-doc", { documentId: NO_DOCUMENT_ID, isOpen: false });
+    setOnlyTask(task);
+    const documents = app.documents as unknown as unknown[];
+    documents.push({ id: 90, name: "Poster", width: 1600, height: 900 });
+    try {
+      useTaskStore.getState().updatePlacement("no-doc", {
+        layerId: 5,
+        placedDocumentId: 90,
+      });
+    } finally {
+      documents.length = 0;
+    }
+    expect(useTaskStore.getState().tasks["no-doc"]).toMatchObject({
+      documentId: 90,
+      placedDocumentId: 90,
+      documentName: "Poster",
+      isOpen: true,
+      status: "running",
+    });
+    expect(useTaskStore.getState().sessions[90]?.runningTaskIds).toEqual([
+      "no-doc",
+    ]);
+  });
+
   it("follows a same-session document rename by stable ID", () => {
     const task = makeTask("task", { isOpen: true });
 

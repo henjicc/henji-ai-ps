@@ -96,7 +96,7 @@ function toLayerArray(
   return out;
 }
 
-function findLayerById(
+export function findLayerById(
   layers: ArrayLike<LayerNodeLike> | null | undefined,
   id: number,
 ): LayerNodeLike | null {
@@ -125,7 +125,7 @@ function getOptionalHistoryControl(
   return hc as HistoryControl;
 }
 
-function inferExtension(url: string): string {
+export function inferExtension(url: string): string {
   if (/^data:image\/svg\+xml/i.test(url)) return "svg";
   if (/^data:image\/jpe?g/i.test(url)) return "jpg";
   if (/^data:image\/webp/i.test(url)) return "webp";
@@ -143,7 +143,7 @@ function inferExtension(url: string): string {
   return "png";
 }
 
-async function inspectLocalFileMedia(
+export async function inspectLocalFileMedia(
   file: Awaited<ReturnType<typeof downloadLayerFile>>,
   urlHint: string,
 ): Promise<{
