@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { getModelIconSvg, getProviderIconSvg } from "@henjicc/ai-sdk/icons";
 import { prefersReducedMotion } from "../lib/motion";
 
@@ -8,8 +8,6 @@ const MODEL_BRANDS = [
   "hunyuan", "grok", "ideogram", "krea", "microsoft", "recraft", "meta", "topaz",
 ] as const;
 export type ModelBrand = (typeof MODEL_BRANDS)[number];
-
-const SPIN_ICONS = 11;
 
 function brandSvg(id: ModelBrand): string {
   const options = { theme: "dark", idPrefix: `mi-${id}-` } as const;
@@ -33,27 +31,23 @@ function Icon({ id, className }: { id: ModelBrand; className?: string }) {
   return <svg className={className} viewBox="0 0 24 24" aria-hidden="true"><use href={`#mi-${id}`} /></svg>;
 }
 
-/** 标题里的模型图标：换模型时快速滚过其他模型，停在当前这一个。 */
+/** 标题里的模型图标：换模型时旧图标上浮淡出，中途带过另一个模型，再柔和地落到当前这一个。 */
 export function ModelReel({ brand }: { brand: ModelBrand }) {
-  const cursor = useRef(0);
-  const [strip, setStrip] = useState<{ run: number; icons: readonly ModelBrand[] }>({ run: 0, icons: [brand] });
+  const [icons, setIcons] = useState<{ run: number; last?: ModelBrand; passing?: ModelBrand; now: ModelBrand }>({ run: 0, now: brand });
 
   useEffect(() => {
-    if (prefersReducedMotion()) {
-      setStrip({ run: 0, icons: [brand] });
-      return;
-    }
-    const others = MODEL_BRANDS.filter((id) => id !== brand);
-    const passing = Array.from({ length: SPIN_ICONS }, (_, i) => others[(cursor.current + i) % others.length]);
-    cursor.current += SPIN_ICONS;
-    setStrip((prev) => ({ run: prev.run + 1, icons: [prev.icons[prev.icons.length - 1], ...passing, brand] }));
+    setIcons((prev) => {
+      if (prev.now === brand || prefersReducedMotion()) return { run: prev.run, now: brand };
+      const others = MODEL_BRANDS.filter((id) => id !== brand && id !== prev.now);
+      return { run: prev.run + 1, last: prev.now, passing: others[(prev.run * 5 + 4) % others.length], now: brand };
+    });
   }, [brand]);
 
   return (
-    <span className="reel">
-      <span key={strip.run} style={{ ["--stops" as string]: strip.icons.length - 1 }}>
-        {strip.icons.map((id, i) => <Icon key={i} id={id} />)}
-      </span>
+    <span className="reel" key={icons.run}>
+      {icons.last && <Icon id={icons.last} className="is-last" />}
+      {icons.passing && <Icon id={icons.passing} className="is-passing" />}
+      <Icon id={icons.now} className={icons.last && "is-now"} />
     </span>
   );
 }
