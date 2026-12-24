@@ -1,5 +1,7 @@
 import { app, action, fs, formats, imaging } from "../host";
+import { photoshop } from "../../globals";
 import { runInModal } from "../modal";
+import { uint8ArrayToBase64 } from "../../infrastructure/comfyui/png-encoder";
 import { assertBatchPlaySucceeded } from "../batch-play/result";
 import {
   alignSmartObjectToFullBounds,
@@ -692,6 +694,168 @@ async function executeImagePlacement(
         }
       }
     }
+  }
+
+  const desktopPlaceCompound = (
+    photoshop as unknown as {
+      __henjiPlaceCompound?: (req: {
+        documentId: number;
+        imageBase64: string;
+        extension: string;
+        bounds: [number, number, number, number];
+        fitMode: SmartObjectFitMode;
+        layerName: string;
+        layerColor?: string;
+        historyName: string;
+        maskMode: MaskMode;
+        feather?: number;
+        maskBase64?: string;
+        maskWidth?: number;
+        maskHeight?: number;
+        maskBounds?: [number, number, number, number];
+        expandPixels?: number;
+        replaceLayerId?: number;
+        artboardId?: number;
+        clearSelection: boolean;
+        restorePreviousDoc: boolean;
+      }) => Promise<{ layerId: number }>;
+    }
+  )?.__henjiPlaceCompound;
+
+  if (
+    typeof desktopPlaceCompound === "function" &&
+    !deferRegionPlacement &&
+    !finalizeBeforeCommit &&
+    revealFromLayerId == null
+  ) {
+    let fastLayerId: number | null = null;
+    await runInModal(t("progress_placing_generated_image"), async () => {
+      activeModalDepth += 1;
+      try {
+        const doc = getDocumentById(targetDocumentId);
+        if (!doc) throw new Error("No active document");
+        const previousActiveDoc = app.activeDocument;
+        const targetBounds: Region = selectionBounds ?? {
+          left: 0,
+          top: 0,
+          width: doc.width,
+          height: doc.height,
+        };
+        let targetArtboardId: number | undefined;
+        if (!replaceLayerId && selectionBounds) {
+          const abCtx = await queryArtboardContext(doc.id).catch(() => null);
+          if (abCtx?.isArtboardDocument && abCtx.artboards.length > 0) {
+            const sRight = selectionBounds.left + selectionBounds.width;
+            const sBottom = selectionBounds.top + selectionBounds.height;
+            let bestAb = abCtx.activeArtboard;
+            let bestArea = 0;
+            for (const ab of abCtx.artboards) {
+              const w =
+                Math.min(ab.bounds.right, sRight) -
+                Math.max(ab.bounds.left, selectionBounds.left);
+              const h =
+                Math.min(ab.bounds.bottom, sBottom) -
+                Math.max(ab.bounds.top, selectionBounds.top);
+              if (w > 0 && h > 0 && w * h > bestArea) {
+                bestArea = w * h;
+                bestAb = ab;
+              }
+            }
+            if (bestAb) targetArtboardId = bestAb.id;
+          }
+        }
+        const finalName = layerName
+          ? layerName.substring(0, 600).trim()
+          : `AI_Gen_${Date.now()}`;
+        const layerColor = getLayerColor();
+        const effectiveMaskMode: MaskMode =
+          revealMask != null
+            ? "none"
+            : maskMode === "selection" &&
+                (media.hasMeaningfulAlpha || media.isVector)
+              ? "none"
+              : maskMode;
+
+        let maskBase64: string | undefined;
+        let maskWidth: number | undefined;
+        let maskHeight: number | undefined;
+        let maskBounds: [number, number, number, number] | undefined;
+        let expandPixels: number | undefined;
+        if (revealMask != null) {
+          if (!isValidEraseRevealMask(revealMask)) {
+            throw new Error("Erase reveal mask is missing or corrupted");
+          }
+          const tLeft = Math.round(revealMask.bounds.left);
+          const tTop = Math.round(revealMask.bounds.top);
+          const tW = Math.max(1, Math.round(revealMask.bounds.width));
+          const tH = Math.max(1, Math.round(revealMask.bounds.height));
+          const resampled = resampleGrayscaleMask(
+            revealMask.data,
+            revealMask.width,
+            revealMask.height,
+            tW,
+            tH,
+          );
+          maskBase64 = uint8ArrayToBase64(resampled);
+          maskWidth = tW;
+          maskHeight = tH;
+          maskBounds = [tLeft, tTop, tLeft + tW, tTop + tH];
+          expandPixels = revealMask.expandPixels;
+        }
+
+        const res = await desktopPlaceCompound({
+          documentId: doc.id,
+          imageBase64: uint8ArrayToBase64(bytesToWrite),
+          extension: extensionToWrite,
+          bounds: [
+            targetBounds.left,
+            targetBounds.top,
+            targetBounds.left + targetBounds.width,
+            targetBounds.top + targetBounds.height,
+          ],
+          fitMode: selectionBounds
+            ? chooseFitModeForMedia(media, selectionBounds)
+            : "contain",
+          layerName: finalName,
+          layerColor: layerColor && layerColor !== "none" ? layerColor : undefined,
+          historyName: t("history_place_generated_image"),
+          maskMode: effectiveMaskMode,
+          feather: featherRadius,
+          maskBase64,
+          maskWidth,
+          maskHeight,
+          maskBounds,
+          expandPixels,
+          replaceLayerId,
+          artboardId: targetArtboardId,
+          clearSelection: true,
+          restorePreviousDoc: Boolean(
+            previousActiveDoc && previousActiveDoc.id !== doc.id,
+          ),
+        });
+        fastLayerId = res.layerId;
+      } finally {
+        activeModalDepth = Math.max(0, activeModalDepth - 1);
+      }
+    });
+    if (fastLayerId == null) {
+      throw new Error("Failed to verify newly placed layer in target document");
+    }
+    recordDiagnostic("place", "image_placed", {
+      format: media.format,
+      size:
+        media.width && media.height
+          ? `${media.width}x${media.height}`
+          : undefined,
+      hasAlphaChannel: media.hasAlphaChannel,
+      hasMeaningfulAlpha: media.hasMeaningfulAlpha,
+      isVector: media.isVector,
+      deferred: false,
+      maskMode,
+      replaced: Boolean(replaceLayerId),
+      ms: Date.now() - startedAt,
+    });
+    return fastLayerId;
   }
 
   const tempFolder = await fs.getTemporaryFolder();

@@ -31,6 +31,7 @@ ccx
 zip
 installer/build/
 installer/payload/
+installer/cmd/companion/payload/
 installer/rsrc_windows_*.syso
 installer/cmd/universal-setup/payload/
 installer/cmd/universal-setup/rsrc_windows_*.syso

@@ -1,0 +1,120 @@
+export interface MyGoBridge {
+  call<T = unknown>(method: string, ...args: unknown[]): Promise<T>;
+  on<T = unknown>(event: string, listener: (payload: T) => void): () => void;
+  window?: {
+    close?: () => void;
+    minimize?: () => void;
+  };
+}
+
+export interface DesktopBridgeStatus {
+  connected: boolean;
+  psVersion?: string;
+  bridgeVersion?: string;
+  bridgeOutdated?: boolean;
+  error?: string;
+  theme?: "darkest" | "dark" | "medium" | "light";
+}
+
+export interface DesktopLayerState {
+  id: number;
+  name: string;
+  kind: string;
+  visible: boolean;
+  opacity: number;
+  isBackgroundLayer?: boolean;
+  isArtboard?: boolean;
+  bounds: {
+    left: number;
+    top: number;
+    right: number;
+    bottom: number;
+    width: number;
+    height: number;
+  };
+  layers?: DesktopLayerState[];
+}
+
+export interface DesktopDocumentState {
+  id: number;
+  title: string;
+  name: string;
+  width: number;
+  height: number;
+  resolution: number;
+  depth: number;
+  mode: string;
+  colorProfileName?: string;
+  path?: string;
+  selection?: [number, number, number, number] | null;
+  activeLayerIds: number[];
+  layers: DesktopLayerState[];
+}
+
+export interface DesktopPSFullState {
+  version: string;
+  theme?: "darkest" | "dark" | "medium" | "light";
+  activeDocumentId: number | null;
+  documents: DesktopDocumentState[];
+}
+
+export interface DesktopInitInfo {
+  platform: string;
+  arch: string;
+  locale: string;
+  homeDir: string;
+  dataDir: string;
+  tempDir: string;
+  sharedInstallerDir: string;
+  prefs: Record<string, string>;
+  proxyBaseUrl: string;
+  proxyToken: string;
+  bridgeStatus: DesktopBridgeStatus;
+  psState?: DesktopPSFullState | null;
+}
+
+export interface DesktopFsEntryInfo {
+  name: string;
+  nativePath: string;
+  isFile: boolean;
+  isFolder: boolean;
+  size: number;
+}
+
+export interface DesktopCapturePixelsResponse {
+  width: number;
+  height: number;
+  components: number;
+  sourceBounds: { left: number; top: number; right: number; bottom: number };
+  dataBase64: string;
+  hasSelection: boolean;
+}
+
+export interface DesktopPlaceCompoundRequest {
+  documentId: number;
+  imageBase64?: string;
+  imagePath?: string;
+  extension?: string;
+  bounds: [number, number, number, number];
+  fitMode?: "exact" | "contain" | "cover";
+  layerName?: string;
+  layerColor?: string;
+  historyName?: string;
+  maskMode?: "auto" | "selection" | "hidden" | "none";
+  feather?: number;
+  maskBase64?: string;
+  maskWidth?: number;
+  maskHeight?: number;
+  maskBounds?: [number, number, number, number];
+  expandPixels?: number;
+  contractPixels?: number;
+  replaceLayerId?: number;
+  artboardId?: number;
+  clearSelection?: boolean;
+  restorePreviousDoc?: boolean;
+}
+
+export interface DesktopPsEventPayload {
+  event: string;
+  state?: DesktopPSFullState | null;
+}

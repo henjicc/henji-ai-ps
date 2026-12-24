@@ -1,11 +1,14 @@
 package psbridge
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"image"
 	"image/color"
+	"image/png"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -279,5 +282,174 @@ func TestLivePhotoshopOtherDocuments(t *testing.T) {
 			near("inner corner", full.Image, 101, 81, after)
 			near("outside", full.Image, 98, 78, before)
 		})
+	}
+}
+
+// Verifies the extended companion host.jsx APIs (fullState, batchPlay, CaptureRegion, placeCompound, domOp)
+// in a live Photoshop instance on synthetic documents it creates and closes itself.
+func TestLiveCompanionHostScript(t *testing.T) {
+	if os.Getenv("HENJI_PS_LIVE") == "" {
+		t.Skip("HENJI_PS_LIVE is not set")
+	}
+	dir, _ := SocketDir()
+	client, err := Discover(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 55*time.Second)
+	defer cancel()
+	h, err := NewHost(ctx, client)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Create synthetic 800x600 RGB document via domOp.
+	var created struct {
+		DocumentID int `json:"documentId"`
+	}
+	if err := h.Call(ctx, "domOp", map[string]any{
+		"op":     "createDocument",
+		"width":  800,
+		"height": 600,
+		"name":   "henji-companion-live",
+		"fill":   "white",
+	}, &created); err != nil {
+		t.Fatal(err)
+	}
+	defer h.Call(ctx, "domOp", map[string]any{"op": "closeDocument", "documentId": created.DocumentID}, new(any))
+
+	// 2. Verify batchPlay get selection when empty returns [{}].
+	var bpEmpty struct {
+		Results []map[string]any `json:"results"`
+	}
+	if err := h.Call(ctx, "batchPlay", map[string]any{
+		"descriptors": []any{
+			map[string]any{
+				"_obj": "get",
+				"_target": []any{
+					map[string]any{"_property": "selection"},
+					map[string]any{"_ref": "document", "_id": created.DocumentID},
+				},
+			},
+		},
+		"withState": false,
+	}, &bpEmpty); err != nil {
+		t.Fatal(err)
+	}
+	if len(bpEmpty.Results) != 1 || len(bpEmpty.Results[0]) != 0 {
+		t.Fatalf("empty selection batchPlay got %+v, want [{}]", bpEmpty.Results)
+	}
+
+	// 3. Set rectangular selection via batchPlay and read it back via batchPlay.
+	if err := h.Call(ctx, "batchPlay", map[string]any{
+		"descriptors": []any{
+			map[string]any{
+				"_obj":    "set",
+				"_target": []any{map[string]any{"_ref": "channel", "_property": "selection"}},
+				"to": map[string]any{
+					"_obj":   "rectangle",
+					"top":    map[string]any{"_unit": "pixelsUnit", "_value": 100},
+					"left":   map[string]any{"_unit": "pixelsUnit", "_value": 120},
+					"bottom": map[string]any{"_unit": "pixelsUnit", "_value": 340},
+					"right":  map[string]any{"_unit": "pixelsUnit", "_value": 420},
+				},
+			},
+		},
+		"withState": true,
+	}, new(any)); err != nil {
+		t.Fatal(err)
+	}
+
+	// 4. Verify CaptureRegion (direct memory read + sRGB) and selectionOnly mask read.
+	capImg, err := h.CaptureRegion(ctx, CaptureRegionRequest{
+		DocumentID:   created.DocumentID,
+		SourceBounds: &PixelBounds{Left: 120, Top: 100, Right: 420, Bottom: 340},
+		ApplyAlpha:   true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if capImg.Width != 300 || capImg.Height != 240 || capImg.Components != 3 || !capImg.HasSelection {
+		t.Fatalf("CaptureRegion mismatch: %+v", capImg)
+	}
+
+	capSel, err := h.CaptureRegion(ctx, CaptureRegionRequest{
+		DocumentID:    created.DocumentID,
+		SelectionOnly: true,
+	})
+	if err != nil || !capSel.HasSelection || capSel.Width != 300 || capSel.Height != 240 {
+		t.Fatalf("CaptureRegion selectionOnly mismatch: %+v, %v", capSel, err)
+	}
+
+	// 5. Verify placeCompound creates a single undo step and places an accurately colored smart object.
+	tmpDir := t.TempDir()
+	srcImg := image.NewNRGBA(image.Rect(0, 0, 300, 240))
+	for i := 0; i < len(srcImg.Pix); i += 4 {
+		copy(srcImg.Pix[i:], []byte{30, 180, 90, 255})
+	}
+	var rawPNG bytes.Buffer
+	_ = png.Encode(&rawPNG, srcImg)
+	placePath := filepath.Join(tmpDir, "gen.png")
+	w, hgt, err := h.PrepareColorAccuratePNG(ctx, created.DocumentID, rawPNG.Bytes(), placePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	histBefore, _ := h.Eval(ctx, `app.activeDocument.historyStates.length`)
+	var placed struct {
+		LayerID   int     `json:"layerId"`
+		LayerName string  `json:"layerName"`
+		Rect      Rect    `json:"rect"`
+	}
+	if err := h.Call(ctx, "placeCompound", map[string]any{
+		"documentId":     created.DocumentID,
+		"path":           filepath.ToSlash(placePath),
+		"size":           [2]int{w, hgt},
+		"bounds":         Rect{120, 100, 420, 340},
+		"fitMode":        "exact",
+		"layerName":      "AI Companion Test",
+		"historyName":    "置入生成图像",
+		"maskMode":       "selection",
+		"feather":        4,
+		"clearSelection": true,
+	}, &placed); err != nil {
+		t.Fatal(err)
+	}
+	histAfter, _ := h.Eval(ctx, `app.activeDocument.historyStates.length`)
+	t.Logf("placeCompound layer=%d (%s) rect=%v history=%s->%s", placed.LayerID, placed.LayerName, placed.Rect, histBefore, histAfter)
+	if placed.LayerID <= 0 || placed.LayerName != "AI Companion Test" {
+		t.Fatalf("unexpected placeCompound result: %+v", placed)
+	}
+	if histBefore == histAfter {
+		t.Fatalf("expected history state to advance by 1, got %s -> %s", histBefore, histAfter)
+	}
+
+	// 6. Verify fullState reflects the new layer cleanly.
+	var fs struct {
+		Theme     string `json:"theme"`
+		Documents []struct {
+			ID     int `json:"id"`
+			Layers []struct {
+				ID   int    `json:"id"`
+				Name string `json:"name"`
+			} `json:"layers"`
+		} `json:"documents"`
+	}
+	if err := h.Call(ctx, "fullState", nil, &fs); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("fullState theme=%q docs=%d", fs.Theme, len(fs.Documents))
+	found := false
+	for _, d := range fs.Documents {
+		if d.ID == created.DocumentID {
+			for _, l := range d.Layers {
+				if l.ID == placed.LayerID {
+					found = true
+				}
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("placed layer %d missing from fullState", placed.LayerID)
 	}
 }

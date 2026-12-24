@@ -1,0 +1,400 @@
+package psbridge
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"image"
+	"image/color"
+	_ "image/jpeg"
+	"image/png"
+	"os"
+	"path/filepath"
+	"sync"
+
+	"golang.org/x/image/draw"
+	_ "golang.org/x/image/webp"
+)
+
+// PixelBounds is a pixel rectangle matching UXP's {left, top, right, bottom}.
+type PixelBounds struct {
+	Left   int `json:"left"`
+	Top    int `json:"top"`
+	Right  int `json:"right"`
+	Bottom int `json:"bottom"`
+}
+
+// CaptureRegionRequest describes an imaging.getPixels / imaging.getSelection request.
+type CaptureRegionRequest struct {
+	DocumentID    int          `json:"documentId"`
+	LayerID       int          `json:"layerId,omitempty"`
+	SourceBounds  *PixelBounds `json:"sourceBounds,omitempty"`
+	TargetWidth   int          `json:"targetWidth,omitempty"`
+	TargetHeight  int          `json:"targetHeight,omitempty"`
+	ApplyAlpha    bool         `json:"applyAlpha"`
+	SelectionOnly bool         `json:"selectionOnly,omitempty"`
+}
+
+// CaptureRegionResult carries normalized 8-bit chunky pixels ready for JS Imaging shims.
+type CaptureRegionResult struct {
+	Width        int         `json:"width"`
+	Height       int         `json:"height"`
+	Components   int         `json:"components"`
+	SourceBounds PixelBounds `json:"sourceBounds"`
+	Data         []byte      `json:"-"`
+	HasSelection bool        `json:"hasSelection"`
+}
+
+var (
+	iccCacheMu sync.RWMutex
+	docICCs    = map[int][]byte{}
+	docDepths  = map[int]int{}
+)
+
+// CacheDocumentProfile remembers the ICC profile and bit depth seen for a document.
+func CacheDocumentProfile(docID int, icc []byte, depth int) {
+	if docID <= 0 {
+		return
+	}
+	iccCacheMu.Lock()
+	if len(icc) > 0 {
+		cp := make([]byte, len(icc))
+		copy(cp, icc)
+		docICCs[docID] = cp
+	} else {
+		delete(docICCs, docID)
+	}
+	if depth > 0 {
+		docDepths[docID] = depth
+	}
+	iccCacheMu.Unlock()
+}
+
+func cachedDocumentProfile(docID int) (icc []byte, depth int, ok bool) {
+	iccCacheMu.RLock()
+	defer iccCacheMu.RUnlock()
+	depth, ok = docDepths[docID]
+	if raw, exists := docICCs[docID]; exists {
+		icc = make([]byte, len(raw))
+		copy(icc, raw)
+	}
+	return icc, depth, ok
+}
+
+// Call invokes a named host.jsx API method and decodes its JSON result into out.
+func (h *Host) Call(ctx context.Context, name string, args, out any) error {
+	return h.call(ctx, name, args, out)
+}
+
+// RawCall invokes a named host.jsx API method and returns its decoded JSON value.
+func (h *Host) RawCall(ctx context.Context, name string, args any) (any, error) {
+	var raw any
+	if err := h.call(ctx, name, args, &raw); err != nil {
+		return nil, err
+	}
+	return raw, nil
+}
+
+// CaptureRegion reads document composite pixels, a single layer, or selection mask in sRGB 8-bit.
+// Composite reads go directly through HenjiBridge.8li memory capture (~0.2s) with ICC -> sRGB conversion.
+func (h *Host) CaptureRegion(ctx context.Context, req CaptureRegionRequest) (*CaptureRegionResult, error) {
+	if req.LayerID > 0 {
+		return h.captureLayerRegion(ctx, req)
+	}
+
+	var callArgs map[string]any
+	if req.DocumentID > 0 {
+		callArgs = map[string]any{"documentId": req.DocumentID}
+	}
+	var info struct {
+		DocumentID int `json:"documentId"`
+		Depth      int `json:"depth"`
+		History    int `json:"history"`
+	}
+	pixels, err := h.request(ctx, "capturePixels", callArgs, &info)
+	if err != nil {
+		return nil, err
+	}
+	capBounds, img, mask, icc, err := decodePixels(pixels)
+	if err != nil {
+		return nil, err
+	}
+	CacheDocumentProfile(info.DocumentID, icc, info.Depth)
+
+	capLeft, capTop, capRight, capBottom := int(capBounds[0]), int(capBounds[1]), int(capBounds[2]), int(capBounds[3])
+	if req.SelectionOnly {
+		if mask == nil {
+			return &CaptureRegionResult{HasSelection: false}, nil
+		}
+		return extractGrayRegion(mask, capLeft, capTop, req.SourceBounds, req.TargetWidth, req.TargetHeight), nil
+	}
+
+	// If capturePixels returned only the selection bbox, check if requested sourceBounds extends beyond it.
+	needFullExport := false
+	if req.SourceBounds != nil {
+		if req.SourceBounds.Left < capLeft || req.SourceBounds.Top < capTop ||
+			req.SourceBounds.Right > capRight || req.SourceBounds.Bottom > capBottom {
+			needFullExport = true
+		}
+	}
+
+	var srgbImg image.Image
+	if img != nil && !needFullExport {
+		if profile, perr := parseProfile(icc); perr == nil {
+			srgbImg = profile.toSRGB(img, false)
+		} else if len(icc) == 0 {
+			srgbImg = img
+		}
+	}
+
+	if srgbImg == nil {
+		// Fallback for non-RGB, 32-bit, table ICC, or bounds outside active selection.
+		dir, err := os.MkdirTemp("", "henji-cap-")
+		if err != nil {
+			return nil, err
+		}
+		defer os.RemoveAll(dir)
+		path := filepath.Join(dir, "capture.png")
+		exportArgs := map[string]any{"path": filepath.ToSlash(path)}
+		if req.DocumentID > 0 {
+			exportArgs["documentId"] = req.DocumentID
+		}
+		if req.SourceBounds != nil {
+			exportArgs["bounds"] = [4]int{req.SourceBounds.Left, req.SourceBounds.Top, req.SourceBounds.Right, req.SourceBounds.Bottom}
+			capLeft, capTop = req.SourceBounds.Left, req.SourceBounds.Top
+		}
+		if err := h.call(ctx, "capture", exportArgs, new(bool)); err != nil {
+			return nil, err
+		}
+		f, err := os.Open(path)
+		if err != nil {
+			return nil, err
+		}
+		defer f.Close()
+		srgbImg, err = png.Decode(f)
+		if err != nil {
+			return nil, err
+		}
+		if req.SourceBounds != nil {
+			// Already cropped to requested bounds; align capLeft/capTop with decoded image dimensions.
+			capRight = capLeft + srgbImg.Bounds().Dx()
+			capBottom = capTop + srgbImg.Bounds().Dy()
+		}
+	}
+
+	return extractColorRegion(srgbImg, capLeft, capTop, capRight, capBottom, req.SourceBounds, req.TargetWidth, req.TargetHeight, req.ApplyAlpha, mask != nil), nil
+}
+
+func (h *Host) captureLayerRegion(ctx context.Context, req CaptureRegionRequest) (*CaptureRegionResult, error) {
+	dir, err := os.MkdirTemp("", "henji-layer-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(dir)
+	path := filepath.Join(dir, "layer.png")
+	args := map[string]any{
+		"documentId": req.DocumentID,
+		"layerId":    req.LayerID,
+		"path":       filepath.ToSlash(path),
+	}
+	if req.SourceBounds != nil {
+		args["bounds"] = [4]int{req.SourceBounds.Left, req.SourceBounds.Top, req.SourceBounds.Right, req.SourceBounds.Bottom}
+	}
+	var out struct {
+		Bounds [4]int `json:"bounds"`
+	}
+	if err := h.call(ctx, "captureLayerPng", args, &out); err != nil {
+		return nil, err
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	img, err := png.Decode(f)
+	if err != nil {
+		return nil, err
+	}
+	return extractColorRegion(img, out.Bounds[0], out.Bounds[1], out.Bounds[2], out.Bounds[3], req.SourceBounds, req.TargetWidth, req.TargetHeight, req.ApplyAlpha, false), nil
+}
+
+func extractGrayRegion(mask *image.Gray, originX, originY int, reqBounds *PixelBounds, targetW, targetH int) *CaptureRegionResult {
+	b := mask.Bounds()
+	crop := b
+	outBounds := PixelBounds{Left: originX, Top: originY, Right: originX + b.Dx(), Bottom: originY + b.Dy()}
+	if reqBounds != nil {
+		cl := max(originX, reqBounds.Left)
+		ct := max(originY, reqBounds.Top)
+		cr := min(originX+b.Dx(), reqBounds.Right)
+		cb := min(originY+b.Dy(), reqBounds.Bottom)
+		if cr > cl && cb > ct {
+			crop = image.Rect(cl-originX, ct-originY, cr-originX, cb-originY)
+			outBounds = PixelBounds{Left: cl, Top: ct, Right: cr, Bottom: cb}
+		}
+	}
+	w, h := crop.Dx(), crop.Dy()
+	dstW, dstH := w, h
+	if targetW > 0 && targetH > 0 && (targetW < w || targetH < h) {
+		dstW, dstH = targetW, targetH
+	}
+	dst := image.NewGray(image.Rect(0, 0, dstW, dstH))
+	if dstW == w && dstH == h {
+		draw.Copy(dst, image.Point{}, mask, crop, draw.Src, nil)
+	} else {
+		draw.BiLinear.Scale(dst, dst.Rect, mask, crop, draw.Src, nil)
+	}
+	return &CaptureRegionResult{
+		Width:        dstW,
+		Height:       dstH,
+		Components:   1,
+		SourceBounds: outBounds,
+		Data:         dst.Pix,
+		HasSelection: true,
+	}
+}
+
+func extractColorRegion(img image.Image, originX, originY, originRight, originBottom int, reqBounds *PixelBounds, targetW, targetH int, applyAlpha, hasSelection bool) *CaptureRegionResult {
+	b := img.Bounds()
+	crop := b
+	outBounds := PixelBounds{Left: originX, Top: originY, Right: originX + b.Dx(), Bottom: originY + b.Dy()}
+	if reqBounds != nil {
+		cl := max(originX, reqBounds.Left)
+		ct := max(originY, reqBounds.Top)
+		cr := min(originRight, reqBounds.Right)
+		cb := min(originBottom, reqBounds.Bottom)
+		if cr > cl && cb > ct {
+			crop = image.Rect(b.Min.X+(cl-originX), b.Min.Y+(ct-originY), b.Min.X+(cr-originX), b.Min.Y+(cb-originY))
+			outBounds = PixelBounds{Left: cl, Top: ct, Right: cr, Bottom: cb}
+		}
+	}
+	w, h := crop.Dx(), crop.Dy()
+	dstW, dstH := w, h
+	if targetW > 0 && targetH > 0 && (targetW < w || targetH < h) {
+		dstW, dstH = targetW, targetH
+	}
+	rgba := image.NewNRGBA(image.Rect(0, 0, dstW, dstH))
+	if dstW == w && dstH == h {
+		draw.Copy(rgba, image.Point{}, img, crop, draw.Src, nil)
+	} else {
+		draw.BiLinear.Scale(rgba, rgba.Rect, img, crop, draw.Src, nil)
+	}
+	if !applyAlpha {
+		return &CaptureRegionResult{
+			Width:        dstW,
+			Height:       dstH,
+			Components:   4,
+			SourceBounds: outBounds,
+			Data:         rgba.Pix,
+			HasSelection: hasSelection,
+		}
+	}
+	// White-matted 3-channel RGB matching UXP imaging.getPixels({ applyAlpha: true }).
+	rgb := make([]byte, dstW*dstH*3)
+	for i := 0; i < dstW*dstH; i++ {
+		s := i * 4
+		d := i * 3
+		a := uint32(rgba.Pix[s+3])
+		if a == 255 {
+			rgb[d] = rgba.Pix[s]
+			rgb[d+1] = rgba.Pix[s+1]
+			rgb[d+2] = rgba.Pix[s+2]
+		} else if a == 0 {
+			rgb[d], rgb[d+1], rgb[d+2] = 255, 255, 255
+		} else {
+			inv := 255 - a
+			rgb[d] = uint8((uint32(rgba.Pix[s])*a + 255*inv + 127) / 255)
+			rgb[d+1] = uint8((uint32(rgba.Pix[s+1])*a + 255*inv + 127) / 255)
+			rgb[d+2] = uint8((uint32(rgba.Pix[s+2])*a + 255*inv + 127) / 255)
+		}
+	}
+	return &CaptureRegionResult{
+		Width:        dstW,
+		Height:       dstH,
+		Components:   3,
+		SourceBounds: outBounds,
+		Data:         rgb,
+		HasSelection: hasSelection,
+	}
+}
+
+// PrepareColorAccuratePNG decodes raw raster bytes (PNG/JPEG/WebP), converts from sRGB
+// to the target document's ICC profile when known, and writes a tagged PNG at destPath.
+// Returns the decoded natural image width & height.
+func (h *Host) PrepareColorAccuratePNG(ctx context.Context, docID int, rawBytes []byte, destPath string) (int, int, error) {
+	img, _, err := image.Decode(bytes.NewReader(rawBytes))
+	if err != nil {
+		return 0, 0, fmt.Errorf("解码待置入图像失败：%w", err)
+	}
+	b := img.Bounds()
+	w, hgt := b.Dx(), b.Dy()
+	if w <= 0 || hgt <= 0 {
+		return 0, 0, errors.New("图像尺寸无效")
+	}
+
+	icc, depth, ok := cachedDocumentProfile(docID)
+	if !ok && docID > 0 {
+		// Probe ICC once via fast capturePixels so pure text-to-image on Adobe RGB docs is also color-accurate.
+		var info struct {
+			DocumentID int `json:"documentId"`
+			Depth      int `json:"depth"`
+		}
+		if pixels, perr := h.request(ctx, "capturePixels", map[string]any{"documentId": docID}, &info); perr == nil {
+			if _, _, _, probeICC, derr := decodePixels(pixels); derr == nil {
+				CacheDocumentProfile(info.DocumentID, probeICC, info.Depth)
+				icc, depth = probeICC, info.Depth
+			}
+		}
+	}
+
+	chunk := srgbChunk
+	outImg := img
+	if len(icc) > 0 {
+		if profile, perr := parseProfile(icc); perr == nil {
+			outImg = profile.fromSRGB(img, depth > 8)
+			chunk = iccChunk(icc)
+		}
+	}
+	if err := writePNG(destPath, outImg, chunk); err != nil {
+		return 0, 0, err
+	}
+	return w, hgt, nil
+}
+
+// WriteGrayscaleMaskPNG writes an 8-bit grayscale mask buffer (width*height bytes)
+// as a transparent-alpha PNG ready for host.jsx loadSelectionFromAlphaFile.
+func WriteGrayscaleMaskPNG(destPath string, gray []byte, width, height int) error {
+	if width <= 0 || height <= 0 || len(gray) < width*height {
+		return errors.New("蒙版数据尺寸无效")
+	}
+	dst := image.NewNRGBA(image.Rect(0, 0, width, height))
+	for i := 0; i < width*height; i++ {
+		dst.Pix[i*4+3] = gray[i]
+	}
+	return writePNG(destPath, dst, nil)
+}
+
+// NormalizeGrayBuffer converts RGBA/RGB/Gray bytes into an 8-bit single-channel grayscale slice.
+func NormalizeGrayBuffer(raw []byte, width, height, components int) ([]byte, error) {
+	if width <= 0 || height <= 0 {
+		return nil, errors.New("invalid mask dimensions")
+	}
+	n := width * height
+	if components <= 1 {
+		if len(raw) < n {
+			return nil, errors.New("truncated grayscale mask")
+		}
+		out := make([]byte, n)
+		copy(out, raw[:n])
+		return out, nil
+	}
+	if len(raw) < n*components {
+		return nil, errors.New("truncated multichannel mask")
+	}
+	out := make([]byte, n)
+	for i := 0; i < n; i++ {
+		c := color.GrayModel.Convert(color.NRGBA{R: raw[i*components], G: raw[i*components], B: raw[i*components], A: 255}).(color.Gray)
+		out[i] = c.Y
+	}
+	return out, nil
+}

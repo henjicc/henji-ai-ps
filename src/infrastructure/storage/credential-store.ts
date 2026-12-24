@@ -60,6 +60,13 @@ export interface CredentialStoreDeps {
  * while Windows keeps using DPAPI-backed `uxp.storage.secureStorage`.
  */
 export function isMacOsHost(platformOverride?: string): boolean {
+  if (
+    platformOverride === undefined &&
+    (uxp as { versions?: { uxp?: string } } | undefined)?.versions?.uxp ===
+      "desktop-companion"
+  ) {
+    return false;
+  }
   let raw = platformOverride;
   if (raw === undefined) {
     try {

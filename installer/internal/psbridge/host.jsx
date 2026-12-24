@@ -3,6 +3,121 @@ $.global.henji = (function () {
     var s = function (id) { return stringIDToTypeID(id); };
     var c = function (id) { return charIDToTypeID(id); };
 
+    var KEY_TO_ID = {
+        "null": c("null"),
+        "pixelsUnit": c("#Pxl"),
+        "percentUnit": c("#Prc"),
+        "pointsUnit": c("#Pnt"),
+        "angleUnit": c("#Ang"),
+        "densityUnit": c("#Rsl"),
+        "distanceUnit": c("#Rlt"),
+        "millimetersUnit": c("#Mlm"),
+        "noneUnit": c("#Nne"),
+        "QCSAverage": c("Qcsa"),
+        "QCSIndependent": c("Qcsi"),
+        "QCSCorner0": c("Qcs0"),
+        "QCSCorner1": c("Qcs1"),
+        "QCSCorner2": c("Qcs2"),
+        "QCSCorner3": c("Qcs3"),
+        "QCSSide0": c("Qcs4"),
+        "QCSSide1": c("Qcs5"),
+        "QCSSide2": c("Qcs6"),
+        "QCSSide3": c("Qcs7"),
+        "RGBColor": c("RGBC"),
+        "JPEGFormat": c("JPEG"),
+        "PNGFormat": c("PNGF"),
+        "targetEnum": c("Trgt"),
+        "ordinal": c("Ordn"),
+        "none": c("None"),
+        "allEnum": c("Al  "),
+        "placeEvent": c("Plc "),
+        "transform": c("Trnf"),
+        "set": c("setd"),
+        "make": c("Mk  "),
+        "delete": c("Dlt "),
+        "select": c("slct"),
+        "save": c("save"),
+        "fill": c("Fl  "),
+        "contract": c("Cntc"),
+        "expand": c("Expn"),
+        "hideAll": c("HdAl"),
+        "revealAll": c("RvlA"),
+        "revealSelection": c("RvlS"),
+        "transparencyEnum": c("Trsp"),
+        "mask": c("Msk "),
+        "channel": c("Chnl"),
+        "layer": c("Lyr "),
+        "document": c("Dcmn"),
+        "application": c("capp"),
+        "selection": c("fsel"),
+        "historyState": c("HstS"),
+        "property": c("Prpr"),
+        "offset": c("Ofst"),
+        "horizontal": c("Hrzn"),
+        "vertical": c("Vrtc"),
+        "width": c("Wdth"),
+        "height": c("Hght"),
+        "top": c("Top "),
+        "left": c("Left"),
+        "bottom": c("Btom"),
+        "right": c("Rght"),
+        "rectangle": c("Rctn"),
+        "freeTransformCenterState": c("FTcs"),
+        "quadCenterState": c("QCSt"),
+        "interpolationType": c("Intp"),
+        "interfaceIconFrameDimmed": c("Intr"),
+        "bicubicSmoother": c("BcbS"),
+        "userMaskEnabled": c("UsrM"),
+        "new": c("Nw  "),
+        "at": c("At  "),
+        "using": c("Usng"),
+        "to": c("T   "),
+        "by": c("By  "),
+        "as": c("As  "),
+        "in": c("In  "),
+        "copy": c("Cpy "),
+        "lowerCase": c("LwCs"),
+        "position": c("Pstn"),
+        "paint": c("Pnt "),
+        "red": c("Rd  "),
+        "grain": c("Grn "),
+        "blue": c("Bl  "),
+        "foregroundColor": c("FrgC"),
+        "matte": c("MttC"),
+        "matteColor": c("MttC"),
+        "extendedQuality": c("EQlt"),
+        "compression": c("Cmpr"),
+        "duplicate": c("Dplc"),
+        "makeVisible": c("MkVs"),
+        "mergeVisible": c("MrgV")
+    };
+
+    var ID_TO_UNIT = {};
+    ID_TO_UNIT[c("#Pxl")] = "pixelsUnit";
+    ID_TO_UNIT[c("#Prc")] = "percentUnit";
+    ID_TO_UNIT[c("#Pnt")] = "pointsUnit";
+    ID_TO_UNIT[c("#Ang")] = "angleUnit";
+    ID_TO_UNIT[c("#Rsl")] = "densityUnit";
+    ID_TO_UNIT[c("#Rlt")] = "distanceUnit";
+    ID_TO_UNIT[c("#Mlm")] = "millimetersUnit";
+    ID_TO_UNIT[c("#Nne")] = "noneUnit";
+
+    function toID(key) {
+        if (typeof key === "number") return key;
+        if (KEY_TO_ID.hasOwnProperty(key)) return KEY_TO_ID[key];
+        var sid = s(key);
+        if (sid) return sid;
+        if (key && key.length === 4) return c(key);
+        return sid;
+    }
+
+    function idToKey(id) {
+        if (ID_TO_UNIT.hasOwnProperty(id)) return ID_TO_UNIT[id];
+        var str = typeIDToStringID(id);
+        if (str) return str;
+        return typeIDToCharID(id);
+    }
+
     function encode(v) {
         if (v === null || v === undefined) return "null";
         if (typeof v === "number") return isFinite(v) ? String(v) : "null";
@@ -50,9 +165,137 @@ $.global.henji = (function () {
         return doc.bitsPerChannel === BitsPerChannelType.ONE ? 1 : 8;
     }
 
+    function docPathOf(doc) {
+        try { return doc.fullName ? doc.fullName.fsName : ""; } catch (e) { return ""; }
+    }
+
+    function docColorProfileOf(doc) {
+        try { return doc.colorProfileName || ""; } catch (e) { return ""; }
+    }
+
     function findDocument(id) {
         for (var i = 0; i < app.documents.length; i++) if (app.documents[i].id === id) return app.documents[i];
         throw new Error("原文档已关闭");
+    }
+
+    function readTheme() {
+        try {
+            var ref = new ActionReference();
+            ref.putProperty(c("Prpr"), s("kuiBrightnessLevel"));
+            ref.putEnumerated(c("capp"), c("Ordn"), c("Trgt"));
+            var val = typeIDToStringID(executeActionGet(ref).getEnumerationValue(s("kuiBrightnessLevel")));
+            if (val === "kPanelBrightnessBlack") return "darkest";
+            if (val === "kPanelBrightnessDarkGray") return "dark";
+            if (val === "kPanelBrightnessMediumGray") return "medium";
+            if (val === "kPanelBrightnessOriginal") return "light";
+        } catch (e) {}
+        return "dark";
+    }
+
+    function layerKindName(code) {
+        if (code === 1) return "pixel";
+        if (code === 2) return "adjustment";
+        if (code === 3) return "text";
+        if (code === 4) return "vector";
+        if (code === 5) return "smartObject";
+        if (code === 6) return "video";
+        if (code === 7) return "group";
+        if (code === 8) return "threeD";
+        if (code === 9) return "gradientFill";
+        if (code === 10) return "patternFill";
+        if (code === 11) return "solidColor";
+        if (code === 12) return "background";
+        return "normal";
+    }
+
+    function readActiveLayerIds(docId) {
+        var ids = [];
+        try {
+            var ref = new ActionReference();
+            ref.putProperty(c("Prpr"), s("targetLayersIDs"));
+            ref.putIdentifier(c("Dcmn"), docId);
+            var desc = executeActionGet(ref);
+            if (desc.hasKey(s("targetLayersIDs"))) {
+                var list = desc.getList(s("targetLayersIDs"));
+                for (var i = 0; i < list.count; i++) {
+                    ids.push(list.getReference(i).getIdentifier(c("Lyr ")));
+                }
+            }
+        } catch (e) {}
+        if (!ids.length) {
+            try {
+                var lref = new ActionReference();
+                lref.putProperty(c("Prpr"), s("layerID"));
+                lref.putEnumerated(c("Lyr "), c("Ordn"), c("Trgt"));
+                ids.push(executeActionGet(lref).getInteger(s("layerID")));
+            } catch (e2) {}
+        }
+        return ids;
+    }
+
+    function readBoundsDesc(desc) {
+        try {
+            var b = desc.getObjectValue(s("bounds"));
+            var l = b.getUnitDoubleValue(c("Left"));
+            var t = b.getUnitDoubleValue(c("Top "));
+            var r = b.getUnitDoubleValue(c("Rght"));
+            var bt = b.getUnitDoubleValue(c("Btom"));
+            return { left: l, top: t, right: r, bottom: bt, width: r - l, height: bt - t };
+        } catch (e) {
+            return { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 };
+        }
+    }
+
+    // 用 ActionDescriptor 线性扫描图层树，大文档（上百图层）下比遍历 DOM 快一个数量级。
+    function readLayerTree(docId) {
+        var root = [];
+        try {
+            var dref = new ActionReference();
+            dref.putIdentifier(c("Dcmn"), docId);
+            var ddesc = executeActionGet(dref);
+            var count = ddesc.getInteger(s("numberOfLayers"));
+            var hasBg = ddesc.hasKey(s("hasBackgroundLayer")) && ddesc.getBoolean(s("hasBackgroundLayer"));
+            var startIdx = hasBg ? 0 : 1;
+            var stack = [root];
+            var maxScan = 500;
+            var scanned = 0;
+            for (var idx = count; idx >= startIdx && scanned < maxScan; idx--) {
+                scanned++;
+                var lref = new ActionReference();
+                lref.putIndex(c("Lyr "), idx);
+                lref.putIdentifier(c("Dcmn"), docId);
+                var ld = executeActionGet(lref);
+                var sec = "layerSectionContent";
+                if (ld.hasKey(s("layerSection"))) {
+                    sec = typeIDToStringID(ld.getEnumerationValue(s("layerSection")));
+                }
+                if (sec === "layerSectionEnd") {
+                    if (stack.length > 1) stack.pop();
+                    continue;
+                }
+                var kindCode = ld.hasKey(s("layerKind")) ? ld.getInteger(s("layerKind")) : 1;
+                var isBg = ld.hasKey(s("background")) ? ld.getBoolean(s("background")) : false;
+                var isAb = ld.hasKey(s("artboardEnabled")) ? ld.getBoolean(s("artboardEnabled")) : false;
+                var opacity = ld.hasKey(s("opacity")) ? Math.round(ld.getInteger(s("opacity")) * 100 / 255) : 100;
+                var node = {
+                    id: ld.getInteger(s("layerID")),
+                    name: ld.getString(s("name")),
+                    kind: sec === "layerSectionStart" ? "group" : layerKindName(kindCode),
+                    visible: ld.hasKey(s("visible")) ? ld.getBoolean(s("visible")) : true,
+                    opacity: opacity,
+                    isBackgroundLayer: isBg,
+                    isArtboard: isAb,
+                    bounds: readBoundsDesc(ld)
+                };
+                var currentList = stack[stack.length - 1];
+                currentList.push(node);
+                if (sec === "layerSectionStart") {
+                    node.layers = [];
+                    stack.push(node.layers);
+                }
+            }
+        } catch (e) {}
+        return root;
     }
 
     function state() {
@@ -69,6 +312,254 @@ $.global.henji = (function () {
         });
     }
 
+    function fullState(args) {
+        var includeLayers = !(args && args.includeLayers === false);
+        var out = {
+            version: app.version,
+            theme: readTheme(),
+            activeDocumentId: null,
+            documents: []
+        };
+        if (!app.documents.length) return out;
+        return inPixels(function () {
+            var active = app.activeDocument;
+            out.activeDocumentId = active ? active.id : null;
+            for (var i = 0; i < app.documents.length; i++) {
+                var doc = app.documents[i];
+                var isActive = active && doc.id === active.id;
+                var item = {
+                    id: doc.id,
+                    title: doc.name,
+                    name: doc.name,
+                    width: px(doc.width),
+                    height: px(doc.height),
+                    resolution: doc.resolution,
+                    depth: depthOf(doc),
+                    mode: String(doc.mode).replace("DocumentMode.", ""),
+                    colorProfileName: docColorProfileOf(doc),
+                    path: docPathOf(doc),
+                    selection: isActive ? selectionBounds(doc) : null,
+                    activeLayerIds: isActive ? readActiveLayerIds(doc.id) : [],
+                    layers: (isActive && includeLayers) ? readLayerTree(doc.id) : []
+                };
+                out.documents.push(item);
+            }
+            return out;
+        });
+    }
+
+    // --- UXP batchPlay <-> ExtendScript ActionDescriptor 双向转换 ---
+
+    function buildRef(spec) {
+        var ref = new ActionReference();
+        var items = (spec instanceof Array) ? spec : [spec];
+        for (var i = 0; i < items.length; i++) {
+            var it = items[i];
+            if (!it) continue;
+            if (it._property !== undefined) {
+                var propClass = it._ref ? toID(it._ref) : c("Prpr");
+                ref.putProperty(propClass, toID(it._property));
+            } else if (it._id !== undefined) {
+                ref.putIdentifier(toID(it._ref), it._id);
+            } else if (it._index !== undefined) {
+                ref.putIndex(toID(it._ref), it._index);
+            } else if (it._name !== undefined) {
+                ref.putName(toID(it._ref), String(it._name));
+            } else if (it._enum !== undefined) {
+                ref.putEnumerated(toID(it._ref), toID(it._enum), toID(it._value));
+            } else if (it._offset !== undefined) {
+                ref.putOffset(toID(it._ref), it._offset);
+            } else if (it._ref !== undefined) {
+                ref.putClass(toID(it._ref));
+            }
+        }
+        return ref;
+    }
+
+    function isRefObj(v) {
+        if (!v || typeof v !== "object" || v instanceof Array) return false;
+        return v._ref !== undefined || v._property !== undefined;
+    }
+
+    function isRefArray(arr) {
+        if (!(arr instanceof Array) || !arr.length) return false;
+        return isRefObj(arr[0]);
+    }
+
+    function buildList(arr) {
+        var list = new ActionList();
+        for (var i = 0; i < arr.length; i++) {
+            var v = arr[i];
+            if (v === null || v === undefined) continue;
+            if (typeof v === "boolean") list.putBoolean(v);
+            else if (typeof v === "number") {
+                if (Math.floor(v) === v && v >= -2147483648 && v <= 2147483647) list.putInteger(v);
+                else list.putDouble(v);
+            } else if (typeof v === "string") list.putString(v);
+            else if (v instanceof Array) list.putList(buildList(v));
+            else if (v._unit !== undefined) list.putUnitDouble(toID(v._unit), Number(v._value));
+            else if (v._enum !== undefined) list.putEnumerated(toID(v._enum), toID(v._value));
+            else if (v._class !== undefined) list.putClass(toID(v._class));
+            else if (v._path !== undefined) list.putPath(new File(v._path));
+            else if (isRefObj(v)) list.putReference(buildRef(v));
+            else if (v._obj !== undefined) list.putObject(toID(v._obj), buildDescriptor(v));
+        }
+        return list;
+    }
+
+    function putField(ad, key, v) {
+        if (v === null || v === undefined) return;
+        var k = toID(key);
+        if (typeof v === "boolean") ad.putBoolean(k, v);
+        else if (typeof v === "number") {
+            if (Math.floor(v) === v && v >= -2147483648 && v <= 2147483647) ad.putInteger(k, v);
+            else ad.putDouble(k, v);
+        } else if (typeof v === "string") ad.putString(k, v);
+        else if (v instanceof Array) {
+            if (key === "_target" || (key === "null" && isRefArray(v)) || isRefArray(v)) {
+                ad.putReference(key === "_target" ? c("null") : k, buildRef(v));
+            } else {
+                ad.putList(k, buildList(v));
+            }
+        } else if (typeof v === "object") {
+            if (v._unit !== undefined) ad.putUnitDouble(k, toID(v._unit), Number(v._value));
+            else if (v._enum !== undefined && v._ref === undefined) ad.putEnumerated(k, toID(v._enum), toID(v._value));
+            else if (v._class !== undefined) ad.putClass(k, toID(v._class));
+            else if (v._path !== undefined) ad.putPath(k, new File(v._path));
+            else if (isRefObj(v)) ad.putReference(k, buildRef(v));
+            else if (v._obj !== undefined) ad.putObject(k, toID(v._obj), buildDescriptor(v));
+        }
+    }
+
+    function buildDescriptor(obj) {
+        var ad = new ActionDescriptor();
+        for (var k in obj) {
+            if (!obj.hasOwnProperty(k)) continue;
+            if (k === "_obj" || k === "_isCommand" || k === "_options") continue;
+            putField(ad, k, obj[k]);
+        }
+        return ad;
+    }
+
+    function fromReference(ref) {
+        var out = [];
+        var cur = ref;
+        while (cur) {
+            var form = cur.getForm();
+            var cls = idToKey(cur.getDesiredClass());
+            if (form === ReferenceFormType.PROPERTY) {
+                out.push({ _ref: cls, _property: idToKey(cur.getProperty()) });
+            } else if (form === ReferenceFormType.IDENTIFIER) {
+                out.push({ _ref: cls, _id: cur.getIdentifier() });
+            } else if (form === ReferenceFormType.INDEX) {
+                out.push({ _ref: cls, _index: cur.getIndex() });
+            } else if (form === ReferenceFormType.NAME) {
+                out.push({ _ref: cls, _name: cur.getName() });
+            } else if (form === ReferenceFormType.ENUMERATED) {
+                out.push({ _ref: cls, _enum: idToKey(cur.getEnumeratedType()), _value: idToKey(cur.getEnumeratedValue()) });
+            } else if (form === ReferenceFormType.OFFSET) {
+                out.push({ _ref: cls, _offset: cur.getOffset() });
+            } else if (form === ReferenceFormType.CLASSTYPE) {
+                out.push({ _ref: cls });
+            }
+            try { cur = cur.getContainer(); } catch (e) { cur = null; }
+        }
+        return out;
+    }
+
+    function fromList(list) {
+        var out = [];
+        for (var i = 0; i < list.count; i++) {
+            var t = list.getType(i);
+            if (t === DescValueType.BOOLEANTYPE) out.push(list.getBoolean(i));
+            else if (t === DescValueType.INTEGERTYPE) out.push(list.getInteger(i));
+            else if (t === DescValueType.DOUBLETYPE) out.push(list.getDouble(i));
+            else if (t === DescValueType.UNITDOUBLE) out.push({ _unit: idToKey(list.getUnitDoubleType(i)), _value: list.getUnitDoubleValue(i) });
+            else if (t === DescValueType.STRINGTYPE) out.push(list.getString(i));
+            else if (t === DescValueType.ENUMERATEDTYPE) out.push({ _enum: idToKey(list.getEnumerationType(i)), _value: idToKey(list.getEnumerationValue(i)) });
+            else if (t === DescValueType.CLASSTYPE) out.push({ _class: idToKey(list.getClass(i)) });
+            else if (t === DescValueType.OBJECTTYPE) {
+                var sub = fromDescriptor(list.getObjectValue(i));
+                sub._obj = idToKey(list.getObjectType(i));
+                out.push(sub);
+            } else if (t === DescValueType.LISTTYPE) out.push(fromList(list.getList(i)));
+            else if (t === DescValueType.REFERENCETYPE) out.push(fromReference(list.getReference(i)));
+            else if (t === DescValueType.ALIASTYPE) {
+                try { out.push({ _path: list.getPath(i).fsName, _kind: "local" }); } catch (e) { out.push(null); }
+            }
+        }
+        return out;
+    }
+
+    function fromDescriptor(ad) {
+        var out = {};
+        if (!ad) return out;
+        for (var i = 0; i < ad.count; i++) {
+            var key = ad.getKey(i);
+            var name = idToKey(key);
+            var t = ad.getType(key);
+            if (t === DescValueType.BOOLEANTYPE) out[name] = ad.getBoolean(key);
+            else if (t === DescValueType.INTEGERTYPE) out[name] = ad.getInteger(key);
+            else if (t === DescValueType.DOUBLETYPE) out[name] = ad.getDouble(key);
+            else if (t === DescValueType.UNITDOUBLE) out[name] = { _unit: idToKey(ad.getUnitDoubleType(key)), _value: ad.getUnitDoubleValue(key) };
+            else if (t === DescValueType.STRINGTYPE) out[name] = ad.getString(key);
+            else if (t === DescValueType.ENUMERATEDTYPE) out[name] = { _enum: idToKey(ad.getEnumerationType(key)), _value: idToKey(ad.getEnumerationValue(key)) };
+            else if (t === DescValueType.CLASSTYPE) out[name] = { _class: idToKey(ad.getClass(key)) };
+            else if (t === DescValueType.OBJECTTYPE) {
+                var sub = fromDescriptor(ad.getObjectValue(key));
+                sub._obj = idToKey(ad.getObjectType(key));
+                out[name] = sub;
+            } else if (t === DescValueType.LISTTYPE) out[name] = fromList(ad.getList(key));
+            else if (t === DescValueType.REFERENCETYPE) out[name] = fromReference(ad.getReference(key));
+            else if (t === DescValueType.ALIASTYPE) {
+                try { out[name] = { _path: ad.getPath(key).fsName, _kind: "local" }; } catch (e) {}
+            } else if (DescValueType.LARGEINTEGERTYPE && t === DescValueType.LARGEINTEGERTYPE) {
+                try { out[name] = ad.getLargeInteger(key); } catch (e2) {}
+            }
+        }
+        return out;
+    }
+
+    function isSelectionPropertyGet(item) {
+        if (!item || item._obj !== "get" || !item._target) return false;
+        var arr = (item._target instanceof Array) ? item._target : [item._target];
+        return arr.length > 0 && arr[0] && arr[0]._property === "selection";
+    }
+
+    function batchPlay(args) {
+        var descriptors = args && args.descriptors ? args.descriptors : [];
+        var withState = args && args.withState === true;
+        var results = [];
+        for (var i = 0; i < descriptors.length; i++) {
+            var item = descriptors[i];
+            if (!item || !item._obj) {
+                results.push({ _obj: "error", message: "Missing _obj in batchPlay descriptor", result: -1 });
+                continue;
+            }
+            try {
+                if (item._obj === "get") {
+                    var ref = buildRef(item._target || item["null"]);
+                    var got = executeActionGet(ref);
+                    results.push(fromDescriptor(got));
+                } else {
+                    var ad = buildDescriptor(item);
+                    var res = executeAction(toID(item._obj), ad, DialogModes.NO);
+                    results.push(res ? fromDescriptor(res) : {});
+                }
+            } catch (e) {
+                if (isSelectionPropertyGet(item)) {
+                    results.push({});
+                } else {
+                    results.push({ _obj: "error", message: String(e.message || e), result: e.number || -1 });
+                }
+            }
+        }
+        return {
+            results: results,
+            state: withState ? fullState() : null
+        };
+    }
+
     // 当前历史记录的编号。改动选区也会产生新记录，所以编号没变就说明选区没变。
     function historyId() {
         var ref = new ActionReference();
@@ -78,21 +569,34 @@ $.global.henji = (function () {
     }
 
     // 像素和选区由桥的导出模块读出，随本次结果一起返回。
-    function capturePixels() {
+    function capturePixels(args) {
         if (!app.documents.length) throw new Error("没有打开的文档");
-        var doc = app.activeDocument, d = new ActionDescriptor();
-        d.putObject(c("Usng"), s("com.henjicc.ps-bridge.capture"), new ActionDescriptor());
-        // 导出模块读完像素就以“取消”提前结束，省去 Photoshop 反复开关面板的时间。
-        try { executeAction(c("Expr"), d, DialogModes.NO); } catch (e) {}
-        return { documentId: doc.id, depth: depthOf(doc), history: historyId() };
+        var prev = app.activeDocument;
+        var doc = (args && args.documentId) ? findDocument(args.documentId) : prev;
+        if (app.activeDocument !== doc) app.activeDocument = doc;
+        try {
+            var d = new ActionDescriptor();
+            d.putObject(c("Usng"), s("com.henjicc.ps-bridge.capture"), new ActionDescriptor());
+            // 导出模块读完像素就以“取消”提前结束，省去 Photoshop 反复开关面板的时间。
+            try { executeAction(c("Expr"), d, DialogModes.NO); } catch (e) {}
+            return { documentId: doc.id, depth: depthOf(doc), history: historyId() };
+        } finally {
+            if (prev && prev !== doc) {
+                try { app.activeDocument = prev; } catch (e2) {}
+            }
+        }
     }
 
     // 在合并后的副本上裁剪并存成 PNG，不动原文档和它的历史记录。
     function capture(args) {
         if (!app.documents.length) throw new Error("没有打开的文档");
         return inPixels(function () {
-            var doc = app.activeDocument, sel = selectionBounds(doc);
-            var w = px(doc.width), h = px(doc.height), b = sel || [0, 0, w, h];
+            var prev = app.activeDocument;
+            var doc = (args && args.documentId) ? findDocument(args.documentId) : prev;
+            if (app.activeDocument !== doc) app.activeDocument = doc;
+            var sel = selectionBounds(doc);
+            var w = px(doc.width), h = px(doc.height);
+            var b = (args && args.bounds) ? args.bounds : (sel || [0, 0, w, h]);
             b = [Math.max(0, Math.floor(b[0])), Math.max(0, Math.floor(b[1])), Math.min(w, Math.ceil(b[2])), Math.min(h, Math.ceil(b[3]))];
             if (b[2] <= b[0] || b[3] <= b[1]) throw new Error("选区在画布外");
             var dup = doc.duplicate("henji-capture", true);
@@ -110,41 +614,145 @@ $.global.henji = (function () {
                 dup.saveAs(new File(args.path), png, true, Extension.LOWERCASE);
             } finally {
                 dup.close(SaveOptions.DONOTSAVECHANGES);
-                app.activeDocument = doc;
+                if (prev) {
+                    try { app.activeDocument = prev; } catch (e2) {}
+                }
             }
             return true;
         });
     }
 
+    // 导出单个图层像素（隔离复制副本后合并，零污染原文档历史）。
+    function captureLayerPng(args) {
+        if (!app.documents.length) throw new Error("没有打开的文档");
+        return inPixels(function () {
+            var prev = app.activeDocument;
+            var doc = args.documentId ? findDocument(args.documentId) : prev;
+            if (app.activeDocument !== doc) app.activeDocument = doc;
+            var w = px(doc.width), h = px(doc.height);
+            var b = args.bounds ? args.bounds : [0, 0, w, h];
+            b = [Math.max(0, Math.floor(b[0])), Math.max(0, Math.floor(b[1])), Math.min(w, Math.ceil(b[2])), Math.min(h, Math.ceil(b[3]))];
+            if (b[2] <= b[0] || b[3] <= b[1]) throw new Error("图层范围在画布外");
+            var dup = doc.duplicate("henji-layer-capture", false);
+            try {
+                app.activeDocument = dup;
+                // 只显示目标图层（及其祖先组）
+                run(s("select"), function (d) {
+                    var ref = new ActionReference();
+                    ref.putIdentifier(c("Lyr "), args.layerId);
+                    d.putReference(c("null"), ref);
+                    d.putBoolean(s("makeVisible"), true);
+                });
+                try {
+                    run(s("show"), function (d) {
+                        var list = new ActionList();
+                        var ref = new ActionReference();
+                        ref.putEnumerated(c("Lyr "), c("Ordn"), c("Trgt"));
+                        list.putReference(ref);
+                        d.putList(c("null"), list);
+                        d.putBoolean(s("toggleOptionsPalette"), true);
+                    });
+                } catch (eIso) {}
+                dup.selection.deselect();
+                if (b[0] > 0 || b[1] > 0 || b[2] < w || b[3] < h) dup.crop([b[0], b[1], b[2], b[3]]);
+                if (dup.bitsPerChannel === BitsPerChannelType.THIRTYTWO) dup.bitsPerChannel = BitsPerChannelType.SIXTEEN;
+                if (dup.mode !== DocumentMode.RGB) dup.changeMode(ChangeMode.RGB);
+                try {
+                    dup.convertProfile("sRGB IEC61966-2.1", Intent.RELATIVECOLORIMETRIC, true, true);
+                } catch (eProf) {}
+                var png = new PNGSaveOptions();
+                png.compression = 1;
+                dup.saveAs(new File(args.path), png, true, Extension.LOWERCASE);
+            } finally {
+                dup.close(SaveOptions.DONOTSAVECHANGES);
+                if (prev) {
+                    try { app.activeDocument = prev; } catch (e2) {}
+                }
+            }
+            return { bounds: b };
+        });
+    }
+
     // 智能对象的四角坐标包含透明边，图层 bounds 不包含，所以只能用前者对位。
-    function smartObjectRect() {
+    function smartObjectInfo() {
         var ref = new ActionReference();
         ref.putProperty(s("property"), s("smartObjectMore"));
         ref.putEnumerated(s("layer"), s("ordinal"), s("targetEnum"));
-        var list = executeActionGet(ref).getObjectValue(s("smartObjectMore")).getList(s("transform"));
+        var so = executeActionGet(ref).getObjectValue(s("smartObjectMore"));
+        var list = so.getList(s("transform"));
         var x = [], y = [];
         for (var i = 0; i < 8; i += 2) { x.push(list.getDouble(i)); y.push(list.getDouble(i + 1)); }
-        return [Math.min.apply(null, x), Math.min.apply(null, y), Math.max.apply(null, x), Math.max.apply(null, y)];
+        var nw = 0, nh = 0;
+        try {
+            var sz = so.getObjectValue(s("size"));
+            nw = sz.getDouble(c("Wdth"));
+            nh = sz.getDouble(c("Hght"));
+        } catch (e) {}
+        return {
+            rect: [Math.min.apply(null, x), Math.min.apply(null, y), Math.max.apply(null, x), Math.max.apply(null, y)],
+            nativeWidth: nw,
+            nativeHeight: nh
+        };
+    }
+
+    function smartObjectRect() {
+        return smartObjectInfo().rect;
+    }
+
+    function activeLayerId() {
+        var ref = new ActionReference();
+        ref.putProperty(c("Prpr"), s("layerID"));
+        ref.putEnumerated(c("Lyr "), c("Ordn"), c("Trgt"));
+        return executeActionGet(ref).getInteger(s("layerID"));
     }
 
     // 一步置入到 t（左、上、右、下）。Photoshop 以选区中心为基准，没有选区时以画布中心为基准，
     // 并按 72 ppi 与文档分辨率的比例放大图片。
-    function placeFile(doc, path, size, t) {
+    function placeFile(doc, path, size, t, fitMode) {
         var base = selectionBounds(doc) || [0, 0, px(doc.width), px(doc.height)];
         var scale = 7200 / doc.resolution;
+        var tw = t[2] - t[0], th = t[3] - t[1];
+        var sw = size[0], sh = size[1];
+        var sx = tw / sw * scale, sy = th / sh * scale;
+        if (fitMode === "contain") {
+            var u = Math.min(tw / sw, th / sh) * scale;
+            sx = u; sy = u;
+        } else if (fitMode === "cover") {
+            var u2 = Math.max(tw / sw, th / sh) * scale;
+            sx = u2; sy = u2;
+        }
         run(c("Plc "), function (d) {
             d.putPath(c("null"), new File(path));
-            putTransform(d, (t[0] + t[2] - base[0] - base[2]) / 2, (t[1] + t[3] - base[1] - base[3]) / 2,
-                (t[2] - t[0]) / size[0] * scale, (t[3] - t[1]) / size[1] * scale);
+            putTransform(d, (t[0] + t[2] - base[0] - base[2]) / 2, (t[1] + t[3] - base[1] - base[3]) / 2, sx, sy);
         });
         // “置入时调整图像大小”等首选项会改变结果，以实际位置为准再校正一次。
-        var r = smartObjectRect();
-        if (Math.abs(r[0] - t[0]) + Math.abs(r[1] - t[1]) + Math.abs(r[2] - t[2]) + Math.abs(r[3] - t[3]) < 0.02) return;
+        var info = smartObjectInfo();
+        var r = info.rect;
+        var curW = r[2] - r[0], curH = r[3] - r[1];
+        if (curW <= 0 || curH <= 0) return info;
+        var wantW = tw, wantH = th;
+        if (fitMode === "contain") {
+            var k = Math.min(tw / curW, th / curH);
+            wantW = curW * k; wantH = curH * k;
+        } else if (fitMode === "cover") {
+            var k2 = Math.max(tw / curW, th / curH);
+            wantW = curW * k2; wantH = curH * k2;
+        }
+        var targetLeft = (t[0] + t[2] - wantW) / 2;
+        var targetTop = (t[1] + t[3] - wantH) / 2;
+        var targetRight = targetLeft + wantW;
+        var targetBottom = targetTop + wantH;
+        if (Math.abs(r[0] - targetLeft) + Math.abs(r[1] - targetTop) + Math.abs(r[2] - targetRight) + Math.abs(r[3] - targetBottom) < 0.05) {
+            return info;
+        }
         run(c("Trnf"), function (d) {
             d.putReference(c("null"), target("layer"));
-            putTransform(d, (t[0] + t[2] - r[0] - r[2]) / 2, (t[1] + t[3] - r[1] - r[3]) / 2,
-                (t[2] - t[0]) / (r[2] - r[0]) * 100, (t[3] - t[1]) / (r[3] - r[1]) * 100);
+            putTransform(d,
+                (targetLeft + targetRight - r[0] - r[2]) / 2,
+                (targetTop + targetBottom - r[1] - r[3]) / 2,
+                wantW / curW * 100, wantH / curH * 100);
         });
+        return smartObjectInfo();
     }
 
     function putTransform(d, dx, dy, w, h) {
@@ -188,6 +796,15 @@ $.global.henji = (function () {
         });
     }
 
+    function deselectAll() {
+        run(s("set"), function (d) {
+            var ref = new ActionReference();
+            ref.putProperty(c("Chnl"), c("fsel"));
+            d.putReference(c("null"), ref);
+            d.putEnumerated(c("T   "), c("Ordn"), c("None"));
+        });
+    }
+
     function revealSelectionMask() {
         run(s("make"), function (d) {
             var at = new ActionReference();
@@ -198,19 +815,70 @@ $.global.henji = (function () {
         });
     }
 
+    function hideAllMask() {
+        run(s("make"), function (d) {
+            var at = new ActionReference();
+            at.putEnumerated(s("channel"), s("channel"), s("mask"));
+            d.putClass(s("new"), s("channel"));
+            d.putReference(s("at"), at);
+            d.putEnumerated(s("using"), s("userMaskEnabled"), s("hideAll"));
+        });
+    }
+
+    function setLayerMaskFeather(feather) {
+        if (!feather || feather <= 0) return;
+        run(s("set"), function (d) {
+            d.putReference(c("null"), target("layer"));
+            var to = new ActionDescriptor();
+            to.putUnitDouble(s("userMaskFeather"), c("#Pxl"), feather);
+            d.putObject(c("T   "), c("Lyr "), to);
+        });
+    }
+
+    function setLayerLabelColor(colorName) {
+        if (!colorName || colorName === "none") return;
+        run(s("set"), function (d) {
+            d.putReference(c("null"), target("layer"));
+            var to = new ActionDescriptor();
+            to.putEnumerated(s("color"), s("color"), toID(colorName));
+            d.putObject(c("T   "), c("Lyr "), to);
+        });
+    }
+
+    function selectLayerById(layerId) {
+        run(s("select"), function (d) {
+            var ref = new ActionReference();
+            ref.putIdentifier(c("Lyr "), layerId);
+            d.putReference(c("null"), ref);
+            d.putBoolean(s("makeVisible"), false);
+        });
+    }
+
+    function deleteLayerById(layerId) {
+        run(s("delete"), function (d) {
+            var ref = new ActionReference();
+            ref.putIdentifier(c("Lyr "), layerId);
+            d.putReference(c("null"), ref);
+        });
+    }
+
+    function loadSelectionFromAlphaFile(doc, maskPath, maskSize, bounds) {
+        placeFile(doc, maskPath, maskSize, bounds, "exact");
+        selectLayerPixels();
+        run(s("delete"), function (d) { d.putReference(c("null"), target("layer")); });
+    }
+
     function placeSteps(doc, args) {
         var t = args.bounds, unchanged = historyId() === args.history;
         // 置入会清除选区，先存成通道，最后还给用户。
         var saved = selectionBounds(doc) ? saveSelection(doc) : null;
         try {
-            placeFile(doc, args.path, args.size, t);
+            placeFile(doc, args.path, args.size, t, "exact");
             var rect = smartObjectRect();
             if (args.maskPath) {
                 if (saved && unchanged) doc.selection.load(saved);
                 else { // 选区已变：用采集时的选区。它存在一张图的透明度里，借临时图层载入。
-                    placeFile(doc, args.maskPath, [t[2] - t[0], t[3] - t[1]], t);
-                    selectLayerPixels();
-                    run(s("delete"), function (d) { d.putReference(s("null"), target("layer")); });
+                    loadSelectionFromAlphaFile(doc, args.maskPath, [t[2] - t[0], t[3] - t[1]], t);
                 }
                 revealSelectionMask();
             }
@@ -236,7 +904,313 @@ $.global.henji = (function () {
         });
     }
 
-    var api = { state: state, capture: capture, capturePixels: capturePixels, place: place };
+    // 复合放回：在单次 suspendHistory 里完成置入、对齐、蒙版、羽化、改名、标色与替换，一步撤销。
+    function placeCompoundSteps(doc, args) {
+        var prevActiveLayer = null;
+        if (args.replaceLayerId) {
+            try { selectLayerById(args.replaceLayerId); } catch (eSel) {}
+        } else if (args.artboardId) {
+            try { selectLayerById(args.artboardId); } catch (eAb) {}
+        }
+        var t = args.bounds;
+        var info = placeFile(doc, args.path, args.size, t, args.fitMode || "exact");
+        var placedId = activeLayerId();
+
+        if (args.maskMode === "hidden") {
+            hideAllMask();
+            try { deselectAll(); } catch (eD) {}
+            try {
+                run(s("set"), function (d) {
+                    var ref = new ActionReference();
+                    ref.putProperty(c("capp"), c("FrgC"));
+                    d.putReference(c("null"), ref);
+                    var col = new ActionDescriptor();
+                    col.putDouble(c("Rd  "), 255);
+                    col.putDouble(c("Grn "), 255);
+                    col.putDouble(c("Bl  "), 255);
+                    d.putObject(c("T   "), c("RGBC"), col);
+                });
+                run(s("select"), function (d) {
+                    var ref = new ActionReference();
+                    ref.putClass(s("paintbrushTool"));
+                    d.putReference(c("null"), ref);
+                });
+            } catch (eBrush) {}
+        } else if (args.maskPath) {
+            var maskBounds = args.maskBounds || t;
+            var maskSize = args.maskSize || [maskBounds[2] - maskBounds[0], maskBounds[3] - maskBounds[1]];
+            loadSelectionFromAlphaFile(doc, args.maskPath, maskSize, maskBounds);
+            if (args.expandPixels && args.expandPixels > 0) {
+                run(c("Expn"), function (d) {
+                    d.putUnitDouble(c("By  "), c("#Pxl"), args.expandPixels);
+                    d.putBoolean(s("selectionModifyEffectAtCanvasBounds"), false);
+                });
+            }
+            if (args.contractPixels && args.contractPixels > 0) {
+                run(c("Cntc"), function (d) {
+                    d.putUnitDouble(c("By  "), c("#Pxl"), args.contractPixels);
+                    d.putBoolean(s("selectionModifyEffectAtCanvasBounds"), false);
+                });
+            }
+            selectLayerById(placedId);
+            revealSelectionMask();
+            if (args.feather && args.feather > 0) setLayerMaskFeather(args.feather);
+            try { deselectAll(); } catch (eD2) {}
+        } else if (args.maskMode === "selection") {
+            selectLayerById(placedId);
+            selectLayerPixels();
+            if (args.feather && args.feather > 0) {
+                run(c("Cntc"), function (d) {
+                    d.putUnitDouble(c("By  "), c("#Pxl"), args.feather * 2);
+                    d.putBoolean(s("selectionModifyEffectAtCanvasBounds"), false);
+                });
+            }
+            revealSelectionMask();
+            if (args.feather && args.feather > 0) setLayerMaskFeather(args.feather);
+            try { deselectAll(); } catch (eD3) {}
+        } else if (args.clearSelection !== false) {
+            try { deselectAll(); } catch (eD4) {}
+        }
+
+        selectLayerById(placedId);
+        if (args.layerName) {
+            try { doc.activeLayer.name = args.layerName; } catch (eNm) {}
+        }
+        if (args.layerColor && args.layerColor !== "none") {
+            try { setLayerLabelColor(args.layerColor); } catch (eCol) {}
+        }
+        if (args.replaceLayerId && args.replaceLayerId !== placedId) {
+            try { deleteLayerById(args.replaceLayerId); } catch (eDel) {}
+            try { selectLayerById(placedId); } catch (eResel) {}
+        }
+        return {
+            layerId: placedId,
+            layerName: doc.activeLayer.name,
+            nativeWidth: info.nativeWidth || args.size[0],
+            nativeHeight: info.nativeHeight || args.size[1],
+            rect: info.rect
+        };
+    }
+
+    function placeCompound(args) {
+        return inPixels(function () {
+            var prev = app.activeDocument;
+            var doc = args.documentId ? findDocument(args.documentId) : app.activeDocument;
+            if (!doc) throw new Error("没有打开的文档");
+            if (app.activeDocument !== doc) app.activeDocument = doc;
+            var job = $.global.henjiJob = { run: function () { this.result = placeCompoundSteps(doc, args); } };
+            try {
+                doc.suspendHistory(args.historyName || args.layerName || "痕迹 AI", "$.global.henjiJob.run()");
+                var res = job.result;
+                if (args.restorePreviousDoc && prev && prev.id !== doc.id) {
+                    try { app.activeDocument = prev; } catch (eP) {}
+                }
+                res.state = fullState();
+                return res;
+            } finally { delete $.global.henjiJob; }
+        });
+    }
+
+    function domOp(args) {
+        var op = args.op;
+        if (op === "activateDocument") {
+            var d = findDocument(args.documentId);
+            app.activeDocument = d;
+            return { ok: true, state: fullState() };
+        }
+        if (op === "createDocument") {
+            return inPixels(function () {
+                var w = Math.max(1, Math.round(args.width || 1024));
+                var h = Math.max(1, Math.round(args.height || 1024));
+                var res = args.resolution || 72;
+                var name = args.name || "Untitled";
+                var mode = NewDocumentMode.RGB;
+                var fill = DocumentFill.TRANSPARENT;
+                if (args.fill === "white") fill = DocumentFill.WHITE;
+                else if (args.fill === "backgroundColor") fill = DocumentFill.BACKGROUNDCOLOR;
+                var doc = app.documents.add(UnitValue(w, "px"), UnitValue(h, "px"), res, name, mode, fill);
+                return { documentId: doc.id, state: fullState() };
+            });
+        }
+        if (op === "openDocument") {
+            var opened = app.open(new File(args.path));
+            return { documentId: opened.id, state: fullState() };
+        }
+        if (op === "duplicateDocument") {
+            var src = findDocument(args.documentId);
+            var dup = src.duplicate(args.name || (src.name + " copy"), Boolean(args.merge));
+            return { documentId: dup.id, state: fullState() };
+        }
+        if (op === "closeDocument") {
+            var cd = findDocument(args.documentId);
+            cd.close(SaveOptions.DONOTSAVECHANGES);
+            return { ok: true, state: fullState() };
+        }
+        if (op === "cropDocument") {
+            return inPixels(function () {
+                var doc = findDocument(args.documentId);
+                if (app.activeDocument !== doc) app.activeDocument = doc;
+                doc.crop([args.left, args.top, args.right, args.bottom]);
+                return { ok: true, state: fullState() };
+            });
+        }
+        if (op === "resizeDocument") {
+            return inPixels(function () {
+                var doc = findDocument(args.documentId);
+                if (app.activeDocument !== doc) app.activeDocument = doc;
+                doc.resizeImage(UnitValue(args.width, "px"), UnitValue(args.height, "px"), null, ResampleMethod.BICUBICAUTOMATIC);
+                return { ok: true, state: fullState() };
+            });
+        }
+        if (op === "flattenDocument") {
+            var fdoc = findDocument(args.documentId);
+            if (app.activeDocument !== fdoc) app.activeDocument = fdoc;
+            fdoc.flatten();
+            return { ok: true, state: fullState() };
+        }
+        if (op === "changeMode") {
+            var mdoc = findDocument(args.documentId);
+            if (app.activeDocument !== mdoc) app.activeDocument = mdoc;
+            if (args.mode === "RGB" || args.mode === "rgb") mdoc.changeMode(ChangeMode.RGB);
+            else if (args.mode === "GRAYSCALE" || args.mode === "grayscale") mdoc.changeMode(ChangeMode.GRAYSCALE);
+            else if (args.mode === "CMYK" || args.mode === "cmyk") mdoc.changeMode(ChangeMode.CMYK);
+            return { ok: true, state: fullState() };
+        }
+        if (op === "setBitsPerChannel") {
+            var bdoc = findDocument(args.documentId);
+            if (app.activeDocument !== bdoc) app.activeDocument = bdoc;
+            if (args.depth === 8) bdoc.bitsPerChannel = BitsPerChannelType.EIGHT;
+            else if (args.depth === 16) bdoc.bitsPerChannel = BitsPerChannelType.SIXTEEN;
+            else if (args.depth === 32) bdoc.bitsPerChannel = BitsPerChannelType.THIRTYTWO;
+            return { ok: true, state: fullState() };
+        }
+        if (op === "convertProfile") {
+            var pdoc = findDocument(args.documentId);
+            if (app.activeDocument !== pdoc) app.activeDocument = pdoc;
+            try {
+                pdoc.convertProfile(args.profile || "sRGB IEC61966-2.1", Intent.RELATIVECOLORIMETRIC, true, true);
+            } catch (eConv) {}
+            return { ok: true, state: fullState() };
+        }
+        if (op === "layerDelete") {
+            var ldoc = findDocument(args.documentId);
+            if (app.activeDocument !== ldoc) app.activeDocument = ldoc;
+            deleteLayerById(args.layerId);
+            return { ok: true, state: fullState() };
+        }
+        if (op === "layerSetProps") {
+            var sdoc = findDocument(args.documentId);
+            if (app.activeDocument !== sdoc) app.activeDocument = sdoc;
+            selectLayerById(args.layerId);
+            if (args.name !== undefined) sdoc.activeLayer.name = String(args.name);
+            if (args.visible !== undefined) sdoc.activeLayer.visible = Boolean(args.visible);
+            if (args.opacity !== undefined) sdoc.activeLayer.opacity = Number(args.opacity);
+            return { ok: true, state: fullState() };
+        }
+        if (op === "selectionLoadFromLayer") {
+            var sldoc = findDocument(args.documentId);
+            if (app.activeDocument !== sldoc) app.activeDocument = sldoc;
+            selectLayerById(args.layerId);
+            selectLayerPixels();
+            return { ok: true, state: fullState() };
+        }
+        if (op === "selectionExpand") {
+            var sedoc = findDocument(args.documentId);
+            if (app.activeDocument !== sedoc) app.activeDocument = sedoc;
+            run(c("Expn"), function (d) {
+                d.putUnitDouble(c("By  "), c("#Pxl"), Number(args.by || 0));
+                d.putBoolean(s("selectionModifyEffectAtCanvasBounds"), Boolean(args.effectAtBounds));
+            });
+            return { ok: true, state: fullState() };
+        }
+        if (op === "selectionDeselect") {
+            var ddoc = findDocument(args.documentId);
+            if (app.activeDocument !== ddoc) app.activeDocument = ddoc;
+            try { deselectAll(); } catch (eDs) {}
+            return { ok: true, state: fullState() };
+        }
+        if (op === "historyMark") {
+            var hdoc = findDocument(args.documentId);
+            if (app.activeDocument !== hdoc) app.activeDocument = hdoc;
+            var cur = hdoc.activeHistoryState;
+            var idx = -1;
+            for (var hi = 0; hi < hdoc.historyStates.length; hi++) {
+                if (hdoc.historyStates[hi] === cur) { idx = hi; break; }
+            }
+            return { historyIndex: idx, historyId: historyId() };
+        }
+        if (op === "historyRollback") {
+            var rdoc = findDocument(args.documentId);
+            if (app.activeDocument !== rdoc) app.activeDocument = rdoc;
+            var targetIdx = Number(args.historyIndex);
+            if (targetIdx >= 0 && targetIdx < rdoc.historyStates.length) {
+                rdoc.activeHistoryState = rdoc.historyStates[targetIdx];
+            }
+            return { ok: true, state: fullState() };
+        }
+        if (op === "putSelectionFromFile") {
+            return inPixels(function () {
+                var doc = findDocument(args.documentId);
+                if (app.activeDocument !== doc) app.activeDocument = doc;
+                var job = $.global.henjiJob = {
+                    run: function () {
+                        loadSelectionFromAlphaFile(doc, args.maskPath, args.maskSize, args.bounds);
+                    }
+                };
+                try {
+                    doc.suspendHistory(args.commandName || "恢复选区", "$.global.henjiJob.run()");
+                } finally { delete $.global.henjiJob; }
+                return { ok: true, state: fullState() };
+            });
+        }
+        if (op === "putLayerMaskFromFile") {
+            return inPixels(function () {
+                var doc = findDocument(args.documentId);
+                if (app.activeDocument !== doc) app.activeDocument = doc;
+                var job = $.global.henjiJob = {
+                    run: function () {
+                        var saved = selectionBounds(doc) ? saveSelection(doc) : null;
+                        try {
+                            loadSelectionFromAlphaFile(doc, args.maskPath, args.maskSize, args.bounds);
+                            selectLayerById(args.layerId);
+                            // 若图层已有蒙版先删旧蒙版再新建
+                            try {
+                                run(s("delete"), function (d) {
+                                    var ref = new ActionReference();
+                                    ref.putEnumerated(c("Chnl"), c("Chnl"), c("Msk "));
+                                    d.putReference(c("null"), ref);
+                                });
+                            } catch (eNoMask) {}
+                            revealSelectionMask();
+                            try { deselectAll(); } catch (eDs2) {}
+                        } finally {
+                            if (saved) {
+                                try { doc.selection.load(saved); } catch (eLd) {}
+                                try { saved.remove(); } catch (eRm) {}
+                            }
+                        }
+                    }
+                };
+                try {
+                    doc.suspendHistory(args.commandName || "更新图层蒙版", "$.global.henjiJob.run()");
+                } finally { delete $.global.henjiJob; }
+                return { ok: true, state: fullState() };
+            });
+        }
+        throw new Error("Unsupported domOp: " + op);
+    }
+
+    var api = {
+        state: state,
+        fullState: fullState,
+        batchPlay: batchPlay,
+        capture: capture,
+        capturePixels: capturePixels,
+        captureLayerPng: captureLayerPng,
+        place: place,
+        placeCompound: placeCompound,
+        domOp: domOp
+    };
     return {
         call: function (name, args) {
             var dialogs = app.displayDialogs;

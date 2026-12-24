@@ -19,6 +19,7 @@
   "scripts": {
     "dev": "cross-env MODE=dev vite build --watch",
     "build": "cross-env MODE=build vite build",
+    "companion:build": "vite build --config vite.webview.config.ts && vite build --config vite.companion.config.ts",
     "ccx": "cross-env MODE=package vite build",
     "zip": "cross-env MODE=zip vite build",
     "preview": "vite preview",

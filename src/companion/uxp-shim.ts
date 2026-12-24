@@ -1,0 +1,358 @@
+import { version as PLUGIN_VERSION } from "../../package.json";
+import {
+  base64ToUint8Array,
+  uint8ArrayToBase64,
+} from "../infrastructure/comfyui/png-encoder";
+import type {
+  DesktopBridgeStatus,
+  DesktopFsEntryInfo,
+  DesktopInitInfo,
+  MyGoBridge,
+} from "./types";
+
+const FORMAT_UTF8 = Symbol("utf8");
+const FORMAT_BINARY = Symbol("binary");
+
+function toBytes(data: string | ArrayBuffer | ArrayBufferView): Uint8Array {
+  if (typeof data === "string") {
+    return new TextEncoder().encode(data);
+  }
+  if (data instanceof Uint8Array) return data;
+  if (ArrayBuffer.isView(data)) {
+    return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+  }
+  return new Uint8Array(data);
+}
+
+class DesktopFsEntry {
+  readonly name: string;
+  readonly nativePath: string;
+  readonly isFile: boolean;
+  readonly isFolder: boolean;
+  private readonly bridge: MyGoBridge;
+
+  constructor(bridge: MyGoBridge, info: DesktopFsEntryInfo) {
+    this.bridge = bridge;
+    this.name = info.name;
+    this.nativePath = info.nativePath;
+    this.isFile = info.isFile;
+    this.isFolder = info.isFolder;
+  }
+
+  async getMetadata(): Promise<{ size: number }> {
+    const st = await this.bridge.call<DesktopFsEntryInfo>(
+      "DesktopHost.FsStat",
+      this.nativePath,
+    );
+    return { size: st.size };
+  }
+
+  async read(options?: { format?: symbol }): Promise<string | ArrayBuffer> {
+    if (options?.format === FORMAT_BINARY) {
+      const b64 = await this.bridge.call<string>(
+        "DesktopHost.FsReadBinary",
+        this.nativePath,
+      );
+      const bytes = base64ToUint8Array(b64);
+      return bytes.buffer.slice(
+        bytes.byteOffset,
+        bytes.byteOffset + bytes.byteLength,
+      ) as ArrayBuffer;
+    }
+    return this.bridge.call<string>("DesktopHost.FsReadText", this.nativePath);
+  }
+
+  async write(
+    data: string | ArrayBuffer | ArrayBufferView,
+    options?: { format?: symbol; append?: boolean },
+  ): Promise<number> {
+    const append = Boolean(options?.append);
+    if (options?.format === FORMAT_BINARY || typeof data !== "string") {
+      const bytes = toBytes(data);
+      await this.bridge.call<void>(
+        "DesktopHost.FsWriteBinary",
+        this.nativePath,
+        uint8ArrayToBase64(bytes),
+        append,
+      );
+      return bytes.byteLength;
+    }
+    await this.bridge.call<void>(
+      "DesktopHost.FsWriteText",
+      this.nativePath,
+      data,
+      append,
+    );
+    return data.length;
+  }
+
+  async delete(): Promise<number> {
+    await this.bridge.call<void>("DesktopHost.FsDelete", this.nativePath);
+    return 0;
+  }
+
+  async getEntries(): Promise<DesktopFsEntry[]> {
+    const list = await this.bridge.call<DesktopFsEntryInfo[]>(
+      "DesktopHost.FsList",
+      this.nativePath,
+    );
+    return (list ?? []).map((item) => new DesktopFsEntry(this.bridge, item));
+  }
+
+  async getEntry(name: string): Promise<DesktopFsEntry> {
+    const sep = this.nativePath.includes("\\") ? "\\" : "/";
+    const child = `${this.nativePath.replace(/[\\/]+$/, "")}${sep}${name.replace(/^[\\/]+/, "")}`;
+    const info = await this.bridge.call<DesktopFsEntryInfo>(
+      "DesktopHost.FsStat",
+      child,
+    );
+    return new DesktopFsEntry(this.bridge, info);
+  }
+
+  async createFile(
+    name: string,
+    options?: { overwrite?: boolean },
+  ): Promise<DesktopFsEntry> {
+    const info = await this.bridge.call<DesktopFsEntryInfo>(
+      "DesktopHost.FsCreateFile",
+      this.nativePath,
+      name,
+      options?.overwrite !== false,
+    );
+    return new DesktopFsEntry(this.bridge, info);
+  }
+
+  async createFolder(name: string): Promise<DesktopFsEntry> {
+    const info = await this.bridge.call<DesktopFsEntryInfo>(
+      "DesktopHost.FsMkdir",
+      this.nativePath,
+      name,
+    );
+    return new DesktopFsEntry(this.bridge, info);
+  }
+}
+
+export interface DesktopUxpController {
+  uxp: Record<string, unknown>;
+  os: Record<string, unknown>;
+  updateHostVersion: (status: DesktopBridgeStatus) => void;
+}
+
+export function createDesktopUxpAndOs(
+  bridge: MyGoBridge,
+  init: DesktopInitInfo,
+): DesktopUxpController {
+  const prefMap = new Map<string, string>(Object.entries(init.prefs ?? {}));
+
+  const localStorage = {
+    get length(): number {
+      return prefMap.size;
+    },
+    key(index: number): string | null {
+      const keys = Array.from(prefMap.keys());
+      return index >= 0 && index < keys.length ? keys[index] : null;
+    },
+    getItem(key: string): string | null {
+      return prefMap.has(key) ? (prefMap.get(key) ?? null) : null;
+    },
+    setItem(key: string, value: string): void {
+      const str = String(value);
+      prefMap.set(key, str);
+      void bridge.call("DesktopHost.PrefSet", key, str).catch((err) => {
+        console.warn("[Companion] PrefSet failed:", err);
+      });
+    },
+    removeItem(key: string): void {
+      prefMap.delete(key);
+      void bridge.call("DesktopHost.PrefRemove", key).catch((err) => {
+        console.warn("[Companion] PrefRemove failed:", err);
+      });
+    },
+    clear(): void {
+      prefMap.clear();
+      void bridge.call("DesktopHost.PrefClear").catch((err) => {
+        console.warn("[Companion] PrefClear failed:", err);
+      });
+    },
+  };
+
+  const secureStorage = {
+    async getItem(key: string): Promise<Uint8Array | null> {
+      const b64 = await bridge.call<string>("DesktopHost.SecretGet", key);
+      if (!b64) return null;
+      return base64ToUint8Array(b64);
+    },
+    async setItem(key: string, value: Uint8Array): Promise<void> {
+      await bridge.call<void>(
+        "DesktopHost.SecretSet",
+        key,
+        uint8ArrayToBase64(value),
+      );
+    },
+    async removeItem(key: string): Promise<void> {
+      await bridge.call<void>("DesktopHost.SecretRemove", key);
+    },
+    async clear(): Promise<void> {
+      await bridge.call<void>("DesktopHost.SecretClear");
+    },
+  };
+
+  const dataFolder = new DesktopFsEntry(bridge, {
+    name: "data",
+    nativePath: init.dataDir,
+    isFile: false,
+    isFolder: true,
+    size: 0,
+  });
+  const tempFolder = new DesktopFsEntry(bridge, {
+    name: "temp",
+    nativePath: init.tempDir,
+    isFile: false,
+    isFolder: true,
+    size: 0,
+  });
+
+  const localFileSystem = {
+    async getDataFolder(): Promise<DesktopFsEntry> {
+      return dataFolder;
+    },
+    async getTemporaryFolder(): Promise<DesktopFsEntry> {
+      return tempFolder;
+    },
+    async getEntryWithUrl(url: string): Promise<DesktopFsEntry> {
+      const info = await bridge.call<DesktopFsEntryInfo>(
+        "DesktopHost.FsResolveEntry",
+        url,
+      );
+      return new DesktopFsEntry(bridge, info);
+    },
+    async getFileForOpening(options?: {
+      types?: string[];
+      allowMultiple?: boolean;
+    }): Promise<DesktopFsEntry | DesktopFsEntry[] | null> {
+      const allowMultiple = Boolean(options?.allowMultiple);
+      const list = await bridge.call<DesktopFsEntryInfo[] | null>(
+        "DesktopHost.DialogOpenFiles",
+        allowMultiple,
+        options?.types ?? [],
+      );
+      if (!list || list.length === 0) return null;
+      const entries = list.map((info) => new DesktopFsEntry(bridge, info));
+      return allowMultiple ? entries : entries[0];
+    },
+    async getFileForSaving(
+      suggestedName: string,
+      options?: { types?: string[] },
+    ): Promise<DesktopFsEntry | null> {
+      const info = await bridge.call<DesktopFsEntryInfo | null>(
+        "DesktopHost.DialogSaveFile",
+        suggestedName,
+        options?.types ?? [],
+      );
+      return info ? new DesktopFsEntry(bridge, info) : null;
+    },
+    async getFolder(): Promise<DesktopFsEntry | null> {
+      const info = await bridge.call<DesktopFsEntryInfo | null>(
+        "DesktopHost.DialogOpenFolder",
+      );
+      return info ? new DesktopFsEntry(bridge, info) : null;
+    },
+    createSessionToken(entry: { nativePath?: string }): string {
+      if (!entry?.nativePath) {
+        throw new Error("Entry has no nativePath for session token");
+      }
+      return entry.nativePath;
+    },
+    async createPersistentToken(entry: { nativePath?: string }): Promise<string> {
+      if (!entry?.nativePath) {
+        throw new Error("Entry has no nativePath for persistent token");
+      }
+      return bridge.call<string>(
+        "DesktopHost.FolderCreateToken",
+        entry.nativePath,
+      );
+    },
+    async getEntryForPersistentToken(token: string): Promise<DesktopFsEntry> {
+      const info = await bridge.call<DesktopFsEntryInfo>(
+        "DesktopHost.FolderResolveToken",
+        token,
+      );
+      return new DesktopFsEntry(bridge, info);
+    },
+  };
+
+  const hostInfo = {
+    name: "Photoshop",
+    version: init.bridgeStatus.psVersion || "22.0.0",
+    uiLocale: init.locale || "zh-CN",
+  };
+
+  const uxp = {
+    versions: {
+      uxp: "desktop-companion",
+      plugin: PLUGIN_VERSION,
+    },
+    host: hostInfo,
+    entrypoints: {
+      _pluginInfo: {
+        id: "com.henjicc.henji-ai-ps",
+        version: PLUGIN_VERSION,
+      },
+    },
+    shell: {
+      openExternal(url: string): void {
+        void bridge.call("DesktopHost.OpenExternal", url).catch((err) => {
+          console.warn("[Companion] OpenExternal failed:", err);
+        });
+      },
+    },
+    storage: {
+      localStorage,
+      secureStorage,
+      localFileSystem,
+      formats: {
+        utf8: FORMAT_UTF8,
+        binary: FORMAT_BINARY,
+      },
+    },
+  };
+
+  const os = {
+    platform: () => init.platform || "win32",
+    arch: () => init.arch || "x64",
+    homedir: () => init.homeDir || "",
+  };
+
+  return {
+    uxp,
+    os,
+    updateHostVersion(status: DesktopBridgeStatus) {
+      if (status.psVersion) {
+        hostInfo.version = status.psVersion;
+      }
+    },
+  };
+}
+
+export function installDesktopClipboard(bridge: MyGoBridge): void {
+  const compatClipboard = {
+    async writeText(data: string | { "text/plain": string }): Promise<void> {
+      const text = typeof data === "string" ? data : data?.["text/plain"] ?? "";
+      await bridge.call("DesktopHost.ClipboardWriteText", text);
+    },
+    async setContent(data: { "text/plain": string }): Promise<void> {
+      await bridge.call(
+        "DesktopHost.ClipboardWriteText",
+        data?.["text/plain"] ?? "",
+      );
+    },
+  };
+  try {
+    Object.defineProperty(navigator, "clipboard", {
+      value: compatClipboard,
+      configurable: true,
+    });
+  } catch {
+    (document as unknown as { clipboard?: unknown }).clipboard = compatClipboard;
+  }
+}

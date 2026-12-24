@@ -1,0 +1,1229 @@
+package companion
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/egoist/mygo"
+
+	"github.com/henjicc/henji-ai-ps/installer/internal/follow"
+	"github.com/henjicc/henji-ai-ps/installer/internal/psbridge"
+)
+
+const (
+	secretServiceName = "com.henjicc.henji-ai-ps.companion"
+	refreshDelay      = 140 * time.Millisecond
+	refreshLimit      = 8 * time.Second
+	actionLimit       = 120 * time.Second
+	reconnectWait     = time.Second
+)
+
+// SecretBackend abstracts OS credential storage (mygo.Secrets in production, memory in tests).
+type SecretBackend interface {
+	Get(key string) ([]byte, error)
+	Set(key string, value []byte) error
+	Delete(key string) error
+}
+
+type mygoSecretBackend struct {
+	svc mygo.SecretsModule
+}
+
+func (b mygoSecretBackend) Get(key string) ([]byte, error)       { return b.svc.Get(key) }
+func (b mygoSecretBackend) Set(key string, value []byte) error    { return b.svc.Set(key, value) }
+func (b mygoSecretBackend) Delete(key string) error               { return b.svc.Delete(key) }
+
+// DesktopActions abstracts native desktop dialogs/shell/clipboard so unit tests can run headless.
+type DesktopActions interface {
+	OpenFiles(allowMultiple bool, extensions []string) ([]string, error)
+	OpenFolder() (string, error)
+	SaveFile(suggestedName string, extensions []string) (string, error)
+	ShowAlert(message string) error
+	OpenExternal(rawURL string) error
+	WriteClipboardText(text string) error
+}
+
+type mygoDesktopActions struct {
+	win *mygo.Window
+}
+
+func (a *mygoDesktopActions) OpenFiles(allowMultiple bool, extensions []string) ([]string, error) {
+	opts := mygo.OpenDialogOptions{Parent: a.win, Multiple: allowMultiple}
+	if len(extensions) > 0 {
+		opts.Filters = []mygo.FileFilter{{Name: "Files", Extensions: extensions}}
+	}
+	return mygo.Dialog.Open(opts)
+}
+
+func (a *mygoDesktopActions) OpenFolder() (string, error) {
+	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: a.win, Directory: true})
+	if err != nil || len(paths) == 0 {
+		return "", err
+	}
+	return paths[0], nil
+}
+
+func (a *mygoDesktopActions) SaveFile(suggestedName string, extensions []string) (string, error) {
+	opts := mygo.SaveDialogOptions{Parent: a.win, DefaultPath: suggestedName}
+	if len(extensions) > 0 {
+		opts.Filters = []mygo.FileFilter{{Name: "Files", Extensions: extensions}}
+	}
+	return mygo.Dialog.Save(opts)
+}
+
+func (a *mygoDesktopActions) ShowAlert(message string) error {
+	_, err := mygo.Dialog.Message(mygo.MessageOptions{Parent: a.win, Title: "痕迹 AI", Message: message})
+	return err
+}
+
+func (a *mygoDesktopActions) OpenExternal(rawURL string) error {
+	return mygo.Shell.OpenExternal(rawURL)
+}
+
+func (a *mygoDesktopActions) WriteClipboardText(text string) error {
+	mygo.Clipboard.WriteText(text)
+	return nil
+}
+
+// BridgeStatus is pushed to the companion frontend whenever Photoshop connection/state updates.
+type BridgeStatus struct {
+	Connected      bool   `json:"connected"`
+	PSVersion      string `json:"psVersion,omitempty"`
+	BridgeVersion  string `json:"bridgeVersion,omitempty"`
+	BridgeOutdated bool   `json:"bridgeOutdated,omitempty"`
+	Error          string `json:"error,omitempty"`
+	Theme          string `json:"theme,omitempty"`
+}
+
+// PsEventPayload carries a real-time Photoshop event pushed from HenjiBridge.8li.
+type PsEventPayload struct {
+	Event string `json:"event"`
+	State any    `json:"state,omitempty"`
+}
+
+// InitInfo is returned once on boot to hydrate synchronous desktop shims before host code runs.
+type InitInfo struct {
+	Platform           string            `json:"platform"`
+	Arch               string            `json:"arch"`
+	Locale             string            `json:"locale"`
+	HomeDir            string            `json:"homeDir"`
+	DataDir            string            `json:"dataDir"`
+	TempDir            string            `json:"tempDir"`
+	SharedInstallerDir string            `json:"sharedInstallerDir"`
+	Prefs              map[string]string `json:"prefs"`
+	ProxyBaseURL       string            `json:"proxyBaseUrl"`
+	ProxyToken         string            `json:"proxyToken"`
+	BridgeStatus       BridgeStatus      `json:"bridgeStatus"`
+	PSState            any               `json:"psState,omitempty"`
+}
+
+// FsEntryInfo describes a file or folder returned to the desktop localFileSystem shim.
+type FsEntryInfo struct {
+	Name       string `json:"name"`
+	NativePath string `json:"nativePath"`
+	IsFile     bool   `json:"isFile"`
+	IsFolder   bool   `json:"isFolder"`
+	Size       int64  `json:"size"`
+}
+
+// CapturePixelsResponse is the JSON-friendly wire result for PsCapturePixels.
+type CapturePixelsResponse struct {
+	Width        int                  `json:"width"`
+	Height       int                  `json:"height"`
+	Components   int                  `json:"components"`
+	SourceBounds psbridge.PixelBounds `json:"sourceBounds"`
+	DataBase64   string               `json:"dataBase64"`
+	HasSelection bool                 `json:"hasSelection"`
+}
+
+// PlaceCompoundRequest drives one-step color-accurate Smart Object placement inside host.jsx.
+type PlaceCompoundRequest struct {
+	DocumentID         int        `json:"documentId"`
+	ImageBase64        string     `json:"imageBase64"`
+	ImagePath          string     `json:"imagePath,omitempty"`
+	Extension          string     `json:"extension,omitempty"`
+	Bounds             [4]float64 `json:"bounds"`
+	FitMode            string     `json:"fitMode,omitempty"`
+	LayerName          string     `json:"layerName,omitempty"`
+	LayerColor         string     `json:"layerColor,omitempty"`
+	HistoryName        string     `json:"historyName,omitempty"`
+	MaskMode           string     `json:"maskMode,omitempty"`
+	Feather            float64    `json:"feather,omitempty"`
+	MaskBase64         string     `json:"maskBase64,omitempty"`
+	MaskWidth          int        `json:"maskWidth,omitempty"`
+	MaskHeight         int        `json:"maskHeight,omitempty"`
+	MaskBounds         *[4]float64 `json:"maskBounds,omitempty"`
+	ExpandPixels       float64    `json:"expandPixels,omitempty"`
+	ContractPixels     float64    `json:"contractPixels,omitempty"`
+	ReplaceLayerID     int        `json:"replaceLayerId,omitempty"`
+	ArtboardID         int        `json:"artboardId,omitempty"`
+	ClearSelection     *bool      `json:"clearSelection,omitempty"`
+	RestorePreviousDoc bool       `json:"restorePreviousDoc,omitempty"`
+}
+
+// PutMaskRequest writes an 8-bit grayscale mask into a Photoshop selection or layer mask.
+type PutMaskRequest struct {
+	DocumentID  int        `json:"documentId"`
+	LayerID     int        `json:"layerId,omitempty"`
+	MaskBase64  string     `json:"maskBase64"`
+	Width       int        `json:"width"`
+	Height      int        `json:"height"`
+	Components  int        `json:"components,omitempty"`
+	Bounds      [4]float64 `json:"bounds"`
+	CommandName string     `json:"commandName,omitempty"`
+}
+
+var (
+	StatusEvent  = mygo.NewEvent[BridgeStatus]("ps:status")
+	PsEventBus   = mygo.NewEvent[PsEventPayload]("ps:event")
+	errPSOffline = errors.New("未连接 Photoshop")
+)
+
+// Options configures a HostService instance.
+type Options struct {
+	ConfigDir          string
+	DataDir            string
+	TempDir            string
+	SharedInstallerDir string
+	HomeDir            string
+	Locale             string
+	Proxy              *Proxy
+	Secrets            SecretBackend
+	Actions            DesktopActions
+	EmitStatus         func(BridgeStatus)
+	EmitPsEvent        func(PsEventPayload)
+}
+
+// HostService exposes all desktop OS & Photoshop bridge capabilities to the companion WebView.
+type HostService struct {
+	configDir          string
+	dataDir            string
+	tempDir            string
+	sharedInstallerDir string
+	homeDir            string
+	locale             string
+	proxy              *Proxy
+	secrets            SecretBackend
+	actions            DesktopActions
+	emitStatus         func(BridgeStatus)
+	emitPsEvent        func(PsEventPayload)
+
+	prefsMu      sync.Mutex
+	prefs        map[string]string
+	secretKeysMu sync.Mutex
+	secretKeys   map[string]bool
+
+	grantsMu      sync.RWMutex
+	grantedPaths  map[string]bool // granted files or folders from native dialogs
+	folderTokens  map[string]string
+
+	psMu      sync.Mutex
+	host      *psbridge.Host
+	status    BridgeStatus
+	lastState any
+}
+
+// NewHostService creates a HostService with defaults rooted under os.UserConfigDir()/HenjiAI/companion.
+func NewHostService(opts Options) (*HostService, error) {
+	homeDir := opts.HomeDir
+	if homeDir == "" {
+		homeDir, _ = os.UserHomeDir()
+	}
+	userCfg, err := os.UserConfigDir()
+	if err != nil && opts.ConfigDir == "" {
+		return nil, err
+	}
+	configDir := opts.ConfigDir
+	if configDir == "" {
+		configDir = filepath.Join(userCfg, "HenjiAI", "companion")
+	}
+	dataDir := opts.DataDir
+	if dataDir == "" {
+		dataDir = filepath.Join(configDir, "data")
+	}
+	sharedDir := opts.SharedInstallerDir
+	if sharedDir == "" {
+		sharedDir = filepath.Join(userCfg, "HenjiAI-PS-Installer")
+	}
+	tempDir := opts.TempDir
+	if tempDir == "" {
+		tempDir, err = os.MkdirTemp("", "henji-companion-work-")
+		if err != nil {
+			return nil, err
+		}
+	}
+	if err := os.MkdirAll(configDir, 0o700); err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(dataDir, 0o700); err != nil {
+		return nil, err
+	}
+
+	secrets := opts.Secrets
+	if secrets == nil {
+		secrets = mygoSecretBackend{svc: mygo.Secrets.Service(secretServiceName)}
+	}
+	emitStatus := opts.EmitStatus
+	if emitStatus == nil {
+		emitStatus = func(s BridgeStatus) { _ = StatusEvent.Broadcast(s) }
+	}
+	emitPsEvent := opts.EmitPsEvent
+	if emitPsEvent == nil {
+		emitPsEvent = func(ev PsEventPayload) { _ = PsEventBus.Broadcast(ev) }
+	}
+	locale := opts.Locale
+	if locale == "" {
+		locale = "zh-CN"
+	}
+
+	s := &HostService{
+		configDir:          configDir,
+		dataDir:            dataDir,
+		tempDir:            tempDir,
+		sharedInstallerDir: sharedDir,
+		homeDir:            homeDir,
+		locale:             locale,
+		proxy:              opts.Proxy,
+		secrets:            secrets,
+		actions:            opts.Actions,
+		emitStatus:         emitStatus,
+		emitPsEvent:        emitPsEvent,
+		prefs:              map[string]string{},
+		secretKeys:         map[string]bool{},
+		grantedPaths:       map[string]bool{},
+		folderTokens:       map[string]string{},
+	}
+	s.loadJSON(filepath.Join(configDir, "prefs.json"), &s.prefs)
+	var keyList []string
+	s.loadJSON(filepath.Join(configDir, "secret-keys.json"), &keyList)
+	for _, k := range keyList {
+		s.secretKeys[k] = true
+	}
+	s.loadJSON(filepath.Join(configDir, "folder-tokens.json"), &s.folderTokens)
+	for _, p := range s.folderTokens {
+		s.grantedPaths[normPath(p)] = true
+	}
+	return s, nil
+}
+
+// AttachWindow binds the MyGo window to native dialog actions.
+func (s *HostService) AttachWindow(win *mygo.Window) {
+	if s.actions == nil {
+		s.actions = &mygoDesktopActions{win: win}
+	} else if ma, ok := s.actions.(*mygoDesktopActions); ok {
+		ma.win = win
+	}
+}
+
+// SetHost injects an active psbridge.Host directly (primarily for testing).
+func (s *HostService) SetHost(host *psbridge.Host) {
+	s.psMu.Lock()
+	s.host = host
+	s.psMu.Unlock()
+}
+
+// Cleanup removes the per-session temporary workspace directory.
+func (s *HostService) Cleanup() {
+	if s.tempDir != "" {
+		_ = os.RemoveAll(s.tempDir)
+	}
+}
+
+func (s *HostService) loadJSON(path string, dst any) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	_ = json.Unmarshal(raw, dst)
+}
+
+func writeJSONAtomic(path string, v any) error {
+	raw, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return err
+	}
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	if _, err := tmp.Write(raw); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	return nil
+}
+
+// Init returns initial desktop environment metadata, preferences, proxy config, and Photoshop status.
+func (s *HostService) Init() InitInfo {
+	s.prefsMu.Lock()
+	prefsCopy := make(map[string]string, len(s.prefs))
+	for k, v := range s.prefs {
+		prefsCopy[k] = v
+	}
+	s.prefsMu.Unlock()
+
+	s.psMu.Lock()
+	st := s.status
+	psState := s.lastState
+	s.psMu.Unlock()
+
+	var proxyURL, proxyToken string
+	if s.proxy != nil {
+		proxyURL = s.proxy.BaseURL()
+		proxyToken = s.proxy.Token()
+	}
+	return InitInfo{
+		Platform:           nodePlatform(runtime.GOOS),
+		Arch:               nodeArch(runtime.GOARCH),
+		Locale:             s.locale,
+		HomeDir:            s.homeDir,
+		DataDir:            s.dataDir,
+		TempDir:            s.tempDir,
+		SharedInstallerDir: s.sharedInstallerDir,
+		Prefs:              prefsCopy,
+		ProxyBaseURL:       proxyURL,
+		ProxyToken:         proxyToken,
+		BridgeStatus:       st,
+		PSState:            psState,
+	}
+}
+
+func nodePlatform(goos string) string {
+	switch goos {
+	case "windows":
+		return "win32"
+	case "darwin":
+		return "darwin"
+	default:
+		return goos
+	}
+}
+
+func nodeArch(goarch string) string {
+	switch goarch {
+	case "amd64":
+		return "x64"
+	case "arm64":
+		return "arm64"
+	default:
+		return goarch
+	}
+}
+
+// --- Preferences (uxp.storage.localStorage) ---
+
+func (s *HostService) PrefSet(key, value string) error {
+	s.prefsMu.Lock()
+	defer s.prefsMu.Unlock()
+	s.prefs[key] = value
+	return writeJSONAtomic(filepath.Join(s.configDir, "prefs.json"), s.prefs)
+}
+
+func (s *HostService) PrefRemove(key string) error {
+	s.prefsMu.Lock()
+	defer s.prefsMu.Unlock()
+	delete(s.prefs, key)
+	return writeJSONAtomic(filepath.Join(s.configDir, "prefs.json"), s.prefs)
+}
+
+func (s *HostService) PrefClear() error {
+	s.prefsMu.Lock()
+	defer s.prefsMu.Unlock()
+	s.prefs = map[string]string{}
+	return writeJSONAtomic(filepath.Join(s.configDir, "prefs.json"), s.prefs)
+}
+
+// --- Secrets (uxp.storage.secureStorage backed by mygo.Secrets) ---
+
+func (s *HostService) SecretGet(key string) (string, error) {
+	if strings.TrimSpace(key) == "" {
+		return "", nil
+	}
+	val, err := s.secrets.Get(key)
+	if err != nil {
+		if errors.Is(err, mygo.ErrSecretNotFound) {
+			return "", nil
+		}
+		return "", err
+	}
+	return base64.StdEncoding.EncodeToString(val), nil
+}
+
+func (s *HostService) SecretSet(key, valueBase64 string) error {
+	if strings.TrimSpace(key) == "" {
+		return errors.New("empty secret key")
+	}
+	raw, err := base64.StdEncoding.DecodeString(valueBase64)
+	if err != nil {
+		return err
+	}
+	if err := s.secrets.Set(key, raw); err != nil {
+		return err
+	}
+	s.secretKeysMu.Lock()
+	s.secretKeys[key] = true
+	s.persistSecretKeyIndexLocked()
+	s.secretKeysMu.Unlock()
+	return nil
+}
+
+func (s *HostService) SecretRemove(key string) error {
+	if strings.TrimSpace(key) == "" {
+		return nil
+	}
+	err := s.secrets.Delete(key)
+	if err != nil && !errors.Is(err, mygo.ErrSecretNotFound) {
+		return err
+	}
+	s.secretKeysMu.Lock()
+	delete(s.secretKeys, key)
+	s.persistSecretKeyIndexLocked()
+	s.secretKeysMu.Unlock()
+	return nil
+}
+
+func (s *HostService) SecretClear() error {
+	s.secretKeysMu.Lock()
+	keys := make([]string, 0, len(s.secretKeys))
+	for k := range s.secretKeys {
+		keys = append(keys, k)
+	}
+	s.secretKeysMu.Unlock()
+
+	var firstErr error
+	for _, k := range keys {
+		if err := s.SecretRemove(k); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
+}
+
+func (s *HostService) persistSecretKeyIndexLocked() {
+	keys := make([]string, 0, len(s.secretKeys))
+	for k := range s.secretKeys {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	_ = writeJSONAtomic(filepath.Join(s.configDir, "secret-keys.json"), keys)
+}
+
+// --- Sandboxed Filesystem (uxp.storage.localFileSystem) ---
+
+func normPath(p string) string {
+	clean := filepath.Clean(strings.TrimSpace(p))
+	if abs, err := filepath.Abs(clean); err == nil {
+		clean = abs
+	}
+	if runtime.GOOS == "windows" {
+		return strings.ToLower(clean)
+	}
+	return clean
+}
+
+func isWithinDir(baseDir, candidate string) bool {
+	nb := normPath(baseDir)
+	nc := normPath(candidate)
+	if nb == nc {
+		return true
+	}
+	sep := string(filepath.Separator)
+	if !strings.HasSuffix(nb, sep) {
+		nb += sep
+	}
+	return strings.HasPrefix(nc, nb)
+}
+
+func (s *HostService) assertPathAllowed(rawPath string, write bool) (string, error) {
+	p := strings.TrimSpace(rawPath)
+	if p == "" {
+		return "", errors.New("path is empty")
+	}
+	abs, err := filepath.Abs(filepath.Clean(p))
+	if err != nil {
+		return "", err
+	}
+	if isWithinDir(s.dataDir, abs) || isWithinDir(s.tempDir, abs) || isWithinDir(s.sharedInstallerDir, abs) {
+		return abs, nil
+	}
+	// Allow parent of sharedInstallerDir ONLY when creating HenjiAI-PS-Installer itself.
+	if !write && normPath(filepath.Dir(s.sharedInstallerDir)) == normPath(abs) {
+		return abs, nil
+	}
+	s.grantsMu.RLock()
+	defer s.grantsMu.RUnlock()
+	for g := range s.grantedPaths {
+		if isWithinDir(g, abs) {
+			return abs, nil
+		}
+	}
+	return "", fmt.Errorf("访问路径超出沙箱范围：%s", abs)
+}
+
+func (s *HostService) grantPath(p string) {
+	if strings.TrimSpace(p) == "" {
+		return
+	}
+	s.grantsMu.Lock()
+	s.grantedPaths[normPath(p)] = true
+	s.grantsMu.Unlock()
+}
+
+func fileURLToNativePath(raw string) (string, error) {
+	s := strings.TrimSpace(raw)
+	if !strings.HasPrefix(strings.ToLower(s), "file:") {
+		return s, nil
+	}
+	u, err := url.Parse(s)
+	if err != nil {
+		return "", err
+	}
+	p, err := url.PathUnescape(u.Path)
+	if err != nil {
+		return "", err
+	}
+	if runtime.GOOS == "windows" && len(p) >= 3 && p[0] == '/' && p[2] == ':' {
+		p = p[1:]
+	}
+	return filepath.FromSlash(p), nil
+}
+
+func entryInfoFromStat(abs string, info os.FileInfo) FsEntryInfo {
+	return FsEntryInfo{
+		Name:       filepath.Base(abs),
+		NativePath: abs,
+		IsFile:     !info.IsDir(),
+		IsFolder:   info.IsDir(),
+		Size:       info.Size(),
+	}
+}
+
+func (s *HostService) FsResolveEntry(pathOrURL string) (*FsEntryInfo, error) {
+	native, err := fileURLToNativePath(pathOrURL)
+	if err != nil {
+		return nil, err
+	}
+	abs, err := s.assertPathAllowed(native, false)
+	if err != nil {
+		return nil, err
+	}
+	info, err := os.Stat(abs)
+	if err != nil {
+		return nil, err
+	}
+	out := entryInfoFromStat(abs, info)
+	return &out, nil
+}
+
+func (s *HostService) FsList(dirPath string) ([]FsEntryInfo, error) {
+	abs, err := s.assertPathAllowed(dirPath, false)
+	if err != nil {
+		return nil, err
+	}
+	entries, err := os.ReadDir(abs)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]FsEntryInfo, 0, len(entries))
+	for _, e := range entries {
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		out = append(out, entryInfoFromStat(filepath.Join(abs, e.Name()), info))
+	}
+	return out, nil
+}
+
+func (s *HostService) FsStat(path string) (*FsEntryInfo, error) {
+	abs, err := s.assertPathAllowed(path, false)
+	if err != nil {
+		return nil, err
+	}
+	info, err := os.Stat(abs)
+	if err != nil {
+		return nil, err
+	}
+	out := entryInfoFromStat(abs, info)
+	return &out, nil
+}
+
+func (s *HostService) FsReadText(path string) (string, error) {
+	abs, err := s.assertPathAllowed(path, false)
+	if err != nil {
+		return "", err
+	}
+	raw, err := os.ReadFile(abs)
+	if err != nil {
+		return "", err
+	}
+	return string(raw), nil
+}
+
+func (s *HostService) FsReadBinary(path string) (string, error) {
+	abs, err := s.assertPathAllowed(path, false)
+	if err != nil {
+		return "", err
+	}
+	raw, err := os.ReadFile(abs)
+	if err != nil {
+		return "", err
+	}
+	return base64.StdEncoding.EncodeToString(raw), nil
+}
+
+func (s *HostService) FsWriteText(path, content string, appendMode bool) error {
+	abs, err := s.assertPathAllowed(path, true)
+	if err != nil {
+		return err
+	}
+	return writeFileBytes(abs, []byte(content), appendMode)
+}
+
+func (s *HostService) FsWriteBinary(path, dataBase64 string, appendMode bool) error {
+	abs, err := s.assertPathAllowed(path, true)
+	if err != nil {
+		return err
+	}
+	raw, err := base64.StdEncoding.DecodeString(dataBase64)
+	if err != nil {
+		return err
+	}
+	return writeFileBytes(abs, raw, appendMode)
+}
+
+func writeFileBytes(abs string, data []byte, appendMode bool) error {
+	if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
+		return err
+	}
+	if appendMode {
+		f, err := os.OpenFile(abs, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+		if err != nil {
+			return err
+		}
+		_, werr := f.Write(data)
+		cerr := f.Close()
+		if werr != nil {
+			return werr
+		}
+		return cerr
+	}
+	return os.WriteFile(abs, data, 0o600)
+}
+
+func (s *HostService) FsCreateFile(dirPath, name string, overwrite bool) (*FsEntryInfo, error) {
+	if name == "" || strings.ContainsAny(name, `/\`) || name == "." || name == ".." {
+		return nil, fmt.Errorf("invalid file name %q", name)
+	}
+	target := filepath.Join(dirPath, name)
+	abs, err := s.assertPathAllowed(target, true)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
+		return nil, err
+	}
+	flags := os.O_CREATE | os.O_WRONLY
+	if overwrite {
+		flags |= os.O_TRUNC
+	} else {
+		flags |= os.O_EXCL
+	}
+	f, err := os.OpenFile(abs, flags, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	_ = f.Close()
+	info, err := os.Stat(abs)
+	if err != nil {
+		return nil, err
+	}
+	out := entryInfoFromStat(abs, info)
+	return &out, nil
+}
+
+func (s *HostService) FsMkdir(dirPath, name string) (*FsEntryInfo, error) {
+	if name == "" || strings.ContainsAny(name, `/\`) || name == "." || name == ".." {
+		return nil, fmt.Errorf("invalid folder name %q", name)
+	}
+	target := filepath.Join(dirPath, name)
+	abs, err := s.assertPathAllowed(target, true)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(abs, 0o755); err != nil {
+		return nil, err
+	}
+	info, err := os.Stat(abs)
+	if err != nil {
+		return nil, err
+	}
+	out := entryInfoFromStat(abs, info)
+	return &out, nil
+}
+
+func (s *HostService) FsDelete(path string) error {
+	abs, err := s.assertPathAllowed(path, true)
+	if err != nil {
+		return err
+	}
+	// Never allow deleting the sandbox roots themselves.
+	if normPath(abs) == normPath(s.dataDir) || normPath(abs) == normPath(s.tempDir) || normPath(abs) == normPath(s.sharedInstallerDir) {
+		return errors.New("refused to delete sandbox root")
+	}
+	return os.RemoveAll(abs)
+}
+
+func (s *HostService) FolderCreateToken(dirPath string) (string, error) {
+	abs, err := s.assertPathAllowed(dirPath, false)
+	if err != nil {
+		return "", err
+	}
+	var raw [16]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", err
+	}
+	token := hex.EncodeToString(raw[:])
+	s.grantsMu.Lock()
+	s.folderTokens[token] = abs
+	s.grantedPaths[normPath(abs)] = true
+	_ = writeJSONAtomic(filepath.Join(s.configDir, "folder-tokens.json"), s.folderTokens)
+	s.grantsMu.Unlock()
+	return token, nil
+}
+
+func (s *HostService) FolderResolveToken(token string) (*FsEntryInfo, error) {
+	s.grantsMu.RLock()
+	p, ok := s.folderTokens[strings.TrimSpace(token)]
+	s.grantsMu.RUnlock()
+	if !ok {
+		return nil, os.ErrNotExist
+	}
+	info, err := os.Stat(p)
+	if err != nil {
+		return nil, err
+	}
+	out := entryInfoFromStat(p, info)
+	return &out, nil
+}
+
+// --- Native Dialogs, Shell, Clipboard ---
+
+func (s *HostService) DialogOpenFiles(allowMultiple bool, extensions []string) ([]FsEntryInfo, error) {
+	if s.actions == nil {
+		return nil, errors.New("desktop dialogs unavailable")
+	}
+	paths, err := s.actions.OpenFiles(allowMultiple, extensions)
+	if err != nil || len(paths) == 0 {
+		return nil, err
+	}
+	out := make([]FsEntryInfo, 0, len(paths))
+	for _, p := range paths {
+		s.grantPath(p)
+		if info, serr := os.Stat(p); serr == nil {
+			out = append(out, entryInfoFromStat(p, info))
+		}
+	}
+	return out, nil
+}
+
+func (s *HostService) DialogOpenFolder() (*FsEntryInfo, error) {
+	if s.actions == nil {
+		return nil, errors.New("desktop dialogs unavailable")
+	}
+	p, err := s.actions.OpenFolder()
+	if err != nil || p == "" {
+		return nil, err
+	}
+	s.grantPath(p)
+	info, err := os.Stat(p)
+	if err != nil {
+		return nil, err
+	}
+	out := entryInfoFromStat(p, info)
+	return &out, nil
+}
+
+func (s *HostService) DialogSaveFile(suggestedName string, extensions []string) (*FsEntryInfo, error) {
+	if s.actions == nil {
+		return nil, errors.New("desktop dialogs unavailable")
+	}
+	p, err := s.actions.SaveFile(suggestedName, extensions)
+	if err != nil || p == "" {
+		return nil, err
+	}
+	s.grantPath(p)
+	return &FsEntryInfo{
+		Name:       filepath.Base(p),
+		NativePath: p,
+		IsFile:     true,
+		IsFolder:   false,
+	}, nil
+}
+
+func (s *HostService) ShowAlert(message string) error {
+	if s.actions == nil {
+		return nil
+	}
+	return s.actions.ShowAlert(message)
+}
+
+func (s *HostService) OpenExternal(rawURL string) error {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" || strings.ContainsAny(trimmed, "\r\n\x00") {
+		return errors.New("invalid url")
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil || strings.ToLower(parsed.Scheme) != "https" || parsed.User != nil {
+		return errors.New("only https urls are allowed")
+	}
+	if s.actions == nil {
+		return nil
+	}
+	return s.actions.OpenExternal(parsed.String())
+}
+
+func (s *HostService) ClipboardWriteText(text string) error {
+	if s.actions == nil {
+		return errors.New("clipboard unavailable")
+	}
+	return s.actions.WriteClipboardText(text)
+}
+
+// --- Photoshop Bridge RPCs ---
+
+func (s *HostService) activeHost() (*psbridge.Host, error) {
+	s.psMu.Lock()
+	defer s.psMu.Unlock()
+	if s.host == nil {
+		return nil, errPSOffline
+	}
+	return s.host, nil
+}
+
+func (s *HostService) PsFullState(ctx context.Context) (any, error) {
+	host, err := s.activeHost()
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, refreshLimit)
+	defer cancel()
+	raw, err := host.RawCall(ctx, "fullState", nil)
+	if err != nil {
+		return nil, err
+	}
+	s.psMu.Lock()
+	s.lastState = raw
+	s.psMu.Unlock()
+	return raw, nil
+}
+
+func (s *HostService) PsBatchPlay(ctx context.Context, descriptors []any, withState bool) (any, error) {
+	host, err := s.activeHost()
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, actionLimit)
+	defer cancel()
+	return host.RawCall(ctx, "batchPlay", map[string]any{
+		"descriptors": descriptors,
+		"withState":   withState,
+	})
+}
+
+func (s *HostService) PsDomOp(ctx context.Context, args map[string]any) (any, error) {
+	host, err := s.activeHost()
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, actionLimit)
+	defer cancel()
+	return host.RawCall(ctx, "domOp", args)
+}
+
+func (s *HostService) PsCapturePixels(ctx context.Context, req psbridge.CaptureRegionRequest) (*CapturePixelsResponse, error) {
+	host, err := s.activeHost()
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, actionLimit)
+	defer cancel()
+	got, err := host.CaptureRegion(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	return &CapturePixelsResponse{
+		Width:        got.Width,
+		Height:       got.Height,
+		Components:   got.Components,
+		SourceBounds: got.SourceBounds,
+		DataBase64:   base64.StdEncoding.EncodeToString(got.Data),
+		HasSelection: got.HasSelection,
+	}, nil
+}
+
+func (s *HostService) PsPlaceCompound(ctx context.Context, req PlaceCompoundRequest) (any, error) {
+	host, err := s.activeHost()
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, actionLimit)
+	defer cancel()
+
+	dir, err := os.MkdirTemp(s.tempDir, "place-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(dir)
+
+	var rawImg []byte
+	if req.ImageBase64 != "" {
+		rawImg, err = base64.StdEncoding.DecodeString(req.ImageBase64)
+		if err != nil {
+			return nil, fmt.Errorf("解码待置入图片失败：%w", err)
+		}
+	} else if req.ImagePath != "" {
+		abs, perr := s.assertPathAllowed(req.ImagePath, false)
+		if perr != nil {
+			return nil, perr
+		}
+		rawImg, err = os.ReadFile(abs)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		return nil, errors.New("缺少待置入图像数据")
+	}
+
+	ext := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(req.Extension), "."))
+	var placePath string
+	var imgW, imgH int
+	if ext == "svg" {
+		placePath = filepath.Join(dir, "layer.svg")
+		if err := os.WriteFile(placePath, rawImg, 0o600); err != nil {
+			return nil, err
+		}
+		imgW = max(1, int(req.Bounds[2]-req.Bounds[0]))
+		imgH = max(1, int(req.Bounds[3]-req.Bounds[1]))
+	} else {
+		placePath = filepath.Join(dir, "layer.png")
+		imgW, imgH, err = host.PrepareColorAccuratePNG(ctx, req.DocumentID, rawImg, placePath)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	jsxArgs := map[string]any{
+		"documentId":         req.DocumentID,
+		"path":               filepath.ToSlash(placePath),
+		"size":               [2]int{imgW, imgH},
+		"bounds":             req.Bounds,
+		"fitMode":            req.FitMode,
+		"layerName":          req.LayerName,
+		"layerColor":         req.LayerColor,
+		"historyName":        req.HistoryName,
+		"maskMode":           req.MaskMode,
+		"feather":            req.Feather,
+		"expandPixels":       req.ExpandPixels,
+		"contractPixels":     req.ContractPixels,
+		"replaceLayerId":     req.ReplaceLayerID,
+		"artboardId":         req.ArtboardID,
+		"restorePreviousDoc": req.RestorePreviousDoc,
+	}
+	if req.ClearSelection != nil {
+		jsxArgs["clearSelection"] = *req.ClearSelection
+	}
+	if req.MaskBase64 != "" && req.MaskWidth > 0 && req.MaskHeight > 0 {
+		maskBytes, derr := base64.StdEncoding.DecodeString(req.MaskBase64)
+		if derr != nil {
+			return nil, derr
+		}
+		maskPath := filepath.Join(dir, "mask.png")
+		if werr := psbridge.WriteGrayscaleMaskPNG(maskPath, maskBytes, req.MaskWidth, req.MaskHeight); werr != nil {
+			return nil, werr
+		}
+		jsxArgs["maskPath"] = filepath.ToSlash(maskPath)
+		jsxArgs["maskSize"] = [2]int{req.MaskWidth, req.MaskHeight}
+		if req.MaskBounds != nil {
+			jsxArgs["maskBounds"] = *req.MaskBounds
+		}
+	}
+	return host.RawCall(ctx, "placeCompound", jsxArgs)
+}
+
+func (s *HostService) PsPutSelection(ctx context.Context, req PutMaskRequest) (any, error) {
+	return s.psPutMaskOp(ctx, "putSelectionFromFile", req)
+}
+
+func (s *HostService) PsPutLayerMask(ctx context.Context, req PutMaskRequest) (any, error) {
+	return s.psPutMaskOp(ctx, "putLayerMaskFromFile", req)
+}
+
+func (s *HostService) psPutMaskOp(ctx context.Context, op string, req PutMaskRequest) (any, error) {
+	host, err := s.activeHost()
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, actionLimit)
+	defer cancel()
+	raw, err := base64.StdEncoding.DecodeString(req.MaskBase64)
+	if err != nil {
+		return nil, err
+	}
+	gray, err := psbridge.NormalizeGrayBuffer(raw, req.Width, req.Height, req.Components)
+	if err != nil {
+		return nil, err
+	}
+	dir, err := os.MkdirTemp(s.tempDir, "mask-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(dir)
+	maskPath := filepath.Join(dir, "mask.png")
+	if err := psbridge.WriteGrayscaleMaskPNG(maskPath, gray, req.Width, req.Height); err != nil {
+		return nil, err
+	}
+	return host.RawCall(ctx, "domOp", map[string]any{
+		"op":          op,
+		"documentId":  req.DocumentID,
+		"layerId":     req.LayerID,
+		"maskPath":    filepath.ToSlash(maskPath),
+		"maskSize":    [2]int{req.Width, req.Height},
+		"bounds":      req.Bounds,
+		"commandName": req.CommandName,
+	})
+}
+
+// RunBridgeLoop discovers Photoshop bridges, attaches the window follower, and relays PS events.
+func (s *HostService) RunBridgeLoop(follower *follow.Follower, onOpen func()) {
+	dir, err := psbridge.SocketDir()
+	if err != nil {
+		return
+	}
+	for {
+		client, err := psbridge.Discover(dir)
+		if err != nil {
+			var ve *psbridge.BridgeVersionError
+			if errors.As(err, &ve) {
+				s.publishStatus(BridgeStatus{
+					BridgeVersion:  ve.FoundVersion,
+					BridgeOutdated: !ve.TooNew,
+					Error:          ve.Error(),
+				})
+			} else {
+				s.publishStatus(BridgeStatus{})
+			}
+			time.Sleep(reconnectWait)
+			continue
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), actionLimit)
+		host, err := psbridge.NewHost(ctx, client)
+		cancel()
+		if err != nil {
+			client.Close()
+			time.Sleep(reconnectWait)
+			continue
+		}
+		s.psMu.Lock()
+		s.host = host
+		s.psMu.Unlock()
+		if follower != nil {
+			follower.SetTarget(client.PID)
+		}
+		s.watchHost(host, onOpen)
+		if follower != nil {
+			follower.SetTarget(0)
+		}
+		s.psMu.Lock()
+		s.host = nil
+		s.lastState = nil
+		s.psMu.Unlock()
+		s.publishStatus(BridgeStatus{})
+		time.Sleep(reconnectWait)
+	}
+}
+
+func (s *HostService) watchHost(host *psbridge.Host, onOpen func()) {
+	timer := time.NewTimer(0)
+	defer timer.Stop()
+	lastEvent := "connect"
+	for {
+		select {
+		case <-host.Done():
+			return
+		case name := <-host.Events:
+			if name == "henjiOpen" {
+				if onOpen != nil {
+					onOpen()
+				}
+				continue
+			}
+			lastEvent = name
+			timer.Reset(refreshDelay)
+		case <-timer.C:
+			s.refreshAndEmit(host, lastEvent)
+		}
+	}
+}
+
+func (s *HostService) refreshAndEmit(host *psbridge.Host, eventName string) {
+	ctx, cancel := context.WithTimeout(context.Background(), refreshLimit)
+	defer cancel()
+	raw, err := host.RawCall(ctx, "fullState", nil)
+	if err != nil {
+		return
+	}
+	var version, theme string
+	if m, ok := raw.(map[string]any); ok {
+		if v, ok := m["version"].(string); ok {
+			version = v
+		}
+		if t, ok := m["theme"].(string); ok {
+			theme = t
+		}
+	}
+	s.psMu.Lock()
+	s.lastState = raw
+	s.psMu.Unlock()
+	s.publishStatus(BridgeStatus{
+		Connected:     true,
+		PSVersion:     version,
+		BridgeVersion: host.BridgeVersion,
+		Theme:         theme,
+	})
+	s.emitPsEvent(PsEventPayload{Event: eventName, State: raw})
+}
+
+func (s *HostService) publishStatus(st BridgeStatus) {
+	s.psMu.Lock()
+	s.status = st
+	s.psMu.Unlock()
+	s.emitStatus(st)
+}
