@@ -266,6 +266,10 @@ h1 em { display: inline-block; font-style: normal; color: var(--accent-text); an
 .iw-bar i { display: block; height: 100%; background: var(--accent); transform-origin: left; animation: progress 2.2s linear both; }
 @keyframes progress { from { transform: scaleX(0); } }
 
+/* 翻屏时这一节太矮，留足上下空白，停下时不露出前后两节 */
+.is-paged #compare { padding-block: 34vh 22vh; }
+.is-paged .compare tbody :is(th, td) { padding-block: 22px; font-size: 17px; }
+
 /* 收尾：正文盖在下载区上面，滚到底时正文移开，把风景露出来。画面用纯色平铺，天空色与底色相同。 */
 .page { position: relative; z-index: 1; padding-bottom: clamp(100px, 15vh, 180px); background: var(--ground); }
 #download { position: absolute; bottom: 0; left: 0; width: 1px; height: 1px; }
@@ -301,6 +305,8 @@ footer :is(a, button):hover { color: #fff; }
     .points > div, .fit-steps, .inst li { animation: rise linear both; animation-timeline: view(); animation-range: entry 0% cover 24%; --from: 60px; }
     .points > div:nth-child(2) { --from: 100px; }
     .points > div:nth-child(3) { --from: 140px; }
+    /* 翻屏停下时内容可能贴着屏幕下沿，完全进入画面就要升到位 */
+    .is-paged .page :is(section h2, section .say, .pane, .iw, .compare, .points > div, .fit-steps, .inst li) { animation-range: entry 0% entry 100%; }
     @keyframes rise { from { opacity: 0; transform: translate3d(0, var(--from), 0) scale(var(--scale, 1)); } }
     .end > :not(.vista, footer) { animation: surface linear both; animation-timeline: scroll(root); animation-range: calc(100% - 70vh) 100%; }
     @keyframes surface { from { transform: translate3d(0, 16vh, 0); } }

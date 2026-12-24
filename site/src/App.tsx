@@ -24,6 +24,7 @@ import {
   type LatestPluginReleaseInfo,
 } from "./lib/releases";
 import { useInView } from "./lib/motion";
+import { attachPagedScroll } from "./lib/pagedScroll";
 import { useSmoothScroll } from "./lib/smoothScroll";
 
 type ModalKind = "comfy" | "verify" | "faq" | null;
@@ -76,7 +77,7 @@ export function App() {
   const endShown = useInView(downloadRef, 0, "0px 0px -45% 0px");
   const [mounted, setMounted] = useState(false);
 
-  const seek = useSmoothScroll(modal !== null);
+  const seek = useSmoothScroll(modal !== null, attachPagedScroll);
 
   useEffect(() => {
     setMounted(true);
