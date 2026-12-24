@@ -1,4 +1,4 @@
-//go:build !windows
+//go:build !windows && !darwin
 
 package follow
 
@@ -7,9 +7,9 @@ func Start(uintptr) *Follower { return &Follower{} }
 
 type Follower struct{}
 
-func (*Follower) SetTarget(int)                    {}
+func (*Follower) SetTarget(int)                      {}
 func (*Follower) SetOnStateChange(func(WindowState)) {}
-func (*Follower) Restore(WindowState)              {}
-func (*Follower) Present()                         {}
-func (*Follower) FocusHost()                       {}
-func (*Follower) Stop()                            {}
+func (*Follower) Restore(WindowState)                {}
+func (*Follower) Present()                           {}
+func (*Follower) FocusHost()                         {}
+func (*Follower) Stop()                              {}

@@ -4,11 +4,11 @@
   "protocol": 1,
   "version": "0.3.0",
   "minVersion": "0.2.0",
-  "commit": "c291f5329d76df417a485606121be5cd7e86a0d4",
+  "commit": "962ab14ecbf4297d54b2cf0778af4cb616690af1",
   "assets": {
     "windows-amd64": {
       "filename": "HenjiBridge.8li",
-      "sha256": "e4bb33a34a1dabad3bc689bdd57bd48eb72061f4e5625a2a31cea5cea8bec7af"
+      "sha256": "72e12963249fab34c4e8aff825466235fcdea7ed7931c9fbcf71d44c759b7e8d"
     }
   }
 }
