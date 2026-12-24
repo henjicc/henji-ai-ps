@@ -831,8 +831,7 @@ input[type="password"]::-webkit-credentials-auto-fill-button {
 .ps-select-option {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+  gap: 6px;
   width: 100%;
   padding: 6px 8px;
   border: 0;
@@ -877,8 +876,12 @@ input[type="password"]::-webkit-credentials-auto-fill-button {
   color: var(--ps-text-subtle);
 }
 
+.ps-select-option-check {
+  margin-left: auto;
+}
+
 .ps-select-option-label {
-  flex: 1;
+  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;

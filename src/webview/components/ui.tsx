@@ -18,6 +18,7 @@ import {
   ChevronRight,
   Eye,
   EyeOff,
+  Image as ImageIcon,
   Minus,
   Plus,
   RotateCcw,
@@ -262,7 +263,7 @@ export interface PsSelectOption {
   group?: string;
   /** Optional stable group key (e.g. providerId) so filter persists across locales. */
   groupKey?: string;
-  /** Shows an eye icon for language models that accept images. */
+  /** Shows an image icon for language models that accept images. */
   supportsVision?: boolean;
 }
 
@@ -632,14 +633,16 @@ export function PsSelect({
                           {opt.label}
                         </span>
                         {opt.supportsVision && (
-                          <Eye
-                            size={13}
+                          <ImageIcon
+                            size={12}
                             className="ps-select-option-vision"
                             role="img"
                             aria-label={t("settings_cap_vision")}
                           />
                         )}
-                        {isSelected && <Check size={13} />}
+                        {isSelected && (
+                          <Check size={13} className="ps-select-option-check" />
+                        )}
                       </button>
                     );
                   });
