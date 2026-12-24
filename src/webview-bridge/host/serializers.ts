@@ -2,7 +2,10 @@ import { prepareMediaBytesForPlacement } from "../../core/media/image-inspection
 import { isSvgUrlHint } from "../../core/media/svg-sanitize";
 import { ModelManager } from "../../core/models/model-manager";
 import type { Model } from "../../core/types";
-import { isArtboardCompatibleComfyTask } from "../../features/task-center/place-result";
+import {
+  isArtboardCompatibleComfyTask,
+  placesIntoNewDocument,
+} from "../../features/task-center/place-result";
 import type { ComfyWorkflowRecord } from "../../infrastructure/comfyui";
 import { uint8ArrayToBase64 } from "../../infrastructure/comfyui/png-encoder";
 import { useTaskLiveStore } from "../../store/task-live-store";
@@ -190,6 +193,7 @@ export async function serializeTask(task: Task): Promise<SerializedTask> {
     hasPlacedLayer: task.lastPlacedLayerId != null,
     hasPendingPlacement: task.hasPendingPlacement,
     isOpen: task.isOpen,
+    canPlace: task.isOpen || placesIntoNewDocument(task),
     deferredHistory: Boolean(task.deferredHistory),
     interrupted: Boolean(task.interrupted),
     hasCheckpoint: Boolean(task.checkpoint),

@@ -33,6 +33,7 @@ function makeTask(
     hasPlacedLayer: false,
     hasPendingPlacement: false,
     isOpen: true,
+    canPlace: true,
     deferredHistory: false,
     interrupted: false,
     hasCheckpoint: false,

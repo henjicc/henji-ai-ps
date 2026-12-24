@@ -32,11 +32,11 @@ export function formatTaskTimestamp(
 export function canBindTaskToCurrentDocument(
   task: Pick<
     SerializedTask,
-    "isOpen" | "status" | "hasCheckpoint" | "resultUrls"
+    "canPlace" | "status" | "hasCheckpoint" | "resultUrls"
   >,
 ): boolean {
   return (
-    !task.isOpen &&
+    !task.canPlace &&
     task.status !== "running" &&
     (task.hasCheckpoint ||
       (task.status === "completed" && task.resultUrls.length > 0))

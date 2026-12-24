@@ -69,6 +69,10 @@ const FULL_CANVAS_REF_ID = "__full_canvas_ref__";
 const AUTO_RATIO = EDIT_RATIO_SAME;
 const PREVIEW_RETRY_DELAYS_MS = [300, 700, 1500] as const;
 
+const keepNewDocumentChoice = (
+  prev: OutputDestination | null,
+): OutputDestination | null => (prev === "new-document" ? prev : null);
+
 export function CreateView({
   snapshot,
   active,
@@ -356,7 +360,8 @@ export function CreateView({
     }
     skipDocResetForDocRef.current = null;
     pendingForceDetachRef.current = null;
-    setDestOverride(null);
+    // The new canvas itself becomes active after placement, so keep that choice.
+    setDestOverride(keepNewDocumentChoice);
     setDetachedSelectionKey(null);
     setManualCanvasAttached(false);
   }, [snapshot.activeDocumentId]);
@@ -521,6 +526,7 @@ export function CreateView({
       : snapshot.settings.ratioPresets;
 
   const isExplicitRatio = outputRatio !== AUTO_RATIO;
+  const hasDocument = snapshot.activeDocumentId != null;
   const effectiveFollowSelection =
     !isCanvasAttached && !isExplicitRatio && hasSelection;
 
@@ -532,6 +538,7 @@ export function CreateView({
     followSelection: effectiveFollowSelection,
     hasSelection,
     manualOverride: destOverride,
+    hasDocument,
   });
 
   const handleAttachCanvas = useCallback(() => {
@@ -795,7 +802,7 @@ export function CreateView({
   });
 
   const showMaskControls =
-    effectiveDestination !== "new-artboard" &&
+    effectiveDestination === "current" &&
     (isCanvasAttached || hasSelection);
 
   const triggerQueuedFlash = useCallback(() => {
@@ -1063,8 +1070,12 @@ export function CreateView({
                 ]}
                 onChange={(nextRatio) => {
                   setOutputRatio(nextRatio);
-                  setDestOverride(null);
-                  if (!isCanvasAttached && nextRatio !== AUTO_RATIO) {
+                  setDestOverride(keepNewDocumentChoice);
+                  if (
+                    !isCanvasAttached &&
+                    nextRatio !== AUTO_RATIO &&
+                    effectiveDestination !== "new-document"
+                  ) {
                     const nextDest = resolveCreateOutputDestination({
                       attachCanvas: false,
                       selectedRatio: nextRatio,
@@ -1249,10 +1260,17 @@ export function CreateView({
                   label: canvasPreview?.isArtboardDocument
                     ? t("dest_current_artboard")
                     : t("dest_current_canvas"),
+                  disabled: !hasDocument,
                 },
-                { value: "new-artboard", label: t("dest_new_artboard") },
+                {
+                  value: "new-artboard",
+                  label: t("dest_new_artboard"),
+                  disabled: !hasDocument,
+                },
+                { value: "new-document", label: t("dest_new_document") },
               ]}
               onChange={(value) => {
+                if (!hasDocument) return;
                 const nextDest = value as OutputDestination;
                 setDestOverride(nextDest);
                 if (

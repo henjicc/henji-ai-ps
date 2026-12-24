@@ -1823,6 +1823,7 @@ export async function loadPersistedTaskHistory(
           ...(referenceImages !== undefined ? { referenceImages } : {}),
           lastPlacedLayerId: null,
           lastPlacedArtboardId: null,
+          placedDocumentId: null,
           eraseStencilLayerId: null,
           lastPlacementSettingsKey: null,
           isOpen: false,

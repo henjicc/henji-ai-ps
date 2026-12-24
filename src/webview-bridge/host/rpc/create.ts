@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
+import { NO_DOCUMENT_ID } from "../../../core/types/artboard";
 import { isSvgBytes, isSvgUrlHint } from "../../../core/media/svg-sanitize";
 import {
   getEffectiveModelSettings,
@@ -125,7 +126,14 @@ export const createRpcHandlers: RpcHandlers = {
         return null;
       }
     }
-    const pinnedDoc = getCurrentDocumentContext();
+    const pinnedDoc =
+      getCurrentDocumentContext() ??
+      (input.outputDestination === "new-document" && !effectiveIsEditMode
+        ? {
+            documentId: NO_DOCUMENT_ID,
+            documentName: t("dest_new_document"),
+          }
+        : null);
     const refreshedRefs = [...rawRefImages];
     const artboardCtx = await psCaptureMutex.runExclusive(async () => {
       if (

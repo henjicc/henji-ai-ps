@@ -162,6 +162,7 @@ import {
   spreadImagesToArtboards,
   type PlaceImageToArtboardResult,
 } from "../../photoshop/commands/artboard";
+import { placeImageToNewDocument } from "../../photoshop/commands/new-document";
 import { formatRatioTag } from "../../core/types/artboard";
 import { recordDiagnostic } from "../../infrastructure/diagnostics/ring-buffer";
 import { t } from "../../i18n";
@@ -169,6 +170,7 @@ import { t } from "../../i18n";
 export interface PlacementPatch {
   layerId?: number | null;
   artboardId?: number | null;
+  placedDocumentId?: number;
   selectedUrl?: string | null;
   clearPendingPlacement?: boolean;
   registrationStatus?: RegistrationPlacementStatus | null;
@@ -208,6 +210,53 @@ export function isArtboardCompatibleComfyTask(task: Task): boolean {
       o.role === "rgba_cutout" ||
       o.role === "svg_vector",
   );
+}
+
+/** Whether the task's results get their own document, independent of the source document being open. */
+export function placesIntoNewDocument(task: Task): boolean {
+  return (
+    task.outputDestination === "new-document" &&
+    task.tabType !== "erase" &&
+    (task.toolResult?.kind !== "comfyui-outputs" ||
+      isArtboardCompatibleComfyTask(task))
+  );
+}
+
+async function executeNewDocumentPlacement(
+  task: Task,
+  url: string,
+  updatePlacement: (taskId: string, patch: PlacementPatch) => void,
+  isCancelled?: () => boolean,
+): Promise<{ documentId: number; layerId: number }> {
+  const documentId = task.placedDocumentId ?? null;
+  const layerId = task.lastPlacedLayerId;
+  const stillExists =
+    documentId != null && layerId != null && layerExists(layerId, documentId);
+  if (stillExists && url === task.currentSelectedUrl) {
+    return { documentId, layerId };
+  }
+  const placed = await placeImageToNewDocument({
+    url,
+    sourceDocumentId: task.documentId,
+    documentName: resolveArtboardBaseName(task),
+    layerName: task.prompt || resolveArtboardBaseName(task),
+    reuseDocumentId: documentId,
+    replaceLayerId: stillExists ? layerId : null,
+    allowedHttpOrigins:
+      task.toolResult?.kind === "comfyui-outputs"
+        ? getComfyAllowedHttpOrigins()
+        : undefined,
+    isCancelled,
+  });
+  updatePlacement(task.taskId, {
+    layerId: placed.layerId,
+    placedDocumentId: placed.documentId,
+    selectedUrl: url,
+    clearPendingPlacement: true,
+    registrationStatus: null,
+    registrationResult: null,
+  });
+  return placed;
 }
 
 /**
@@ -1022,7 +1071,8 @@ async function executeComfyResultPlacement(
     urlIndex?: number;
   } = {},
 ): Promise<PlaceComfyOutputsResult> {
-  if (!task.isOpen) {
+  const intoNewDocument = placesIntoNewDocument(task);
+  if (!task.isOpen && !intoNewDocument) {
     throw new Error("Please associate this task with an open document first");
   }
   const comfyResult = task.toolResult;
@@ -1057,6 +1107,29 @@ async function executeComfyResultPlacement(
       ? task.resultUrls[targetResultIndex]
       : undefined) ||
     task.resultUrls[0];
+
+  if (intoNewDocument) {
+    if (!resolvedSelectedUrl) {
+      throw new Error("Missing output image for ComfyUI placement");
+    }
+    const placed = await executeNewDocumentPlacement(
+      task,
+      resolvedSelectedUrl,
+      updatePlacement,
+      options.isCancelled,
+    );
+    return {
+      documentId: placed.documentId,
+      placed: [
+        {
+          index: 0,
+          role: comfyResult.outputs[0]?.role ?? "generated_layer",
+          layerId: placed.layerId,
+        },
+      ],
+      primaryLayerId: placed.layerId,
+    };
+  }
 
   // Honor `outputDestination === "new-artboard"` consistently for visual ComfyUI outputs
   // whether invoked from auto-place, Task Center thumb click, or `placeComfyTaskResult`.
@@ -1561,6 +1634,10 @@ async function executeResultPlacement(
 ): Promise<void> {
   const isCancelled = options.isCancelled;
   if (isCancelled?.()) throw new Error("Cancelled");
+  if (placesIntoNewDocument(task)) {
+    await executeNewDocumentPlacement(task, url, updatePlacement, isCancelled);
+    return;
+  }
   if (!task.isOpen) throw new Error("Please associate this task with an open document first");
 
   if (
@@ -2020,7 +2097,13 @@ export async function autoPlaceFirstResultIfActive(
   }
   const targetUrl = (firstUrl || task.resultUrls[0] || "").trim();
   if (!targetUrl) return false;
-  if (getActiveDocumentId() !== task.documentId) return false;
+  // A new document never touches what the user is currently working on.
+  if (
+    !placesIntoNewDocument(task) &&
+    getActiveDocumentId() !== task.documentId
+  ) {
+    return false;
+  }
 
   if (typeof store.markAutoPlacedFirst === "function") {
     if (!store.markAutoPlacedFirst(taskId)) {

@@ -5,7 +5,7 @@ import type {
   ComfyToolTaskResult,
 } from "../core/types/comfyui";
 import type { ToolTaskResult } from "../core/types/tool-task-result";
-import type { OutputDestination } from "../core/types/artboard";
+import { NO_DOCUMENT_ID, type OutputDestination } from "../core/types/artboard";
 import { providerConcurrencyScheduler } from "../core/scheduler/provider-concurrency";
 import { app, core } from "../photoshop/host";
 import {
@@ -132,6 +132,8 @@ export interface Task extends DocumentIdentity {
   maskMode: MaskMode;
   lastPlacedLayerId: number | null;
   lastPlacedArtboardId?: number | null;
+  /** `new-document` tasks only: document created for this task's results. */
+  placedDocumentId?: number | null;
   outputDestination?: OutputDestination;
   outputAspectRatio?: string;
   sourceArtboardId?: number | null;
@@ -244,6 +246,7 @@ interface TaskStoreState {
     patch: {
       layerId?: number | null;
       artboardId?: number | null;
+      placedDocumentId?: number;
       selectedUrl?: string | null;
       clearPendingPlacement?: boolean;
       registrationStatus?: RegistrationPlacementStatus | null;
@@ -574,7 +577,7 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
       sourceArtboardId: input.sourceArtboardId ?? null,
       currentSelectedUrl: null,
       hasPendingPlacement: false,
-      isOpen: true,
+      isOpen: documentId !== NO_DOCUMENT_ID,
       eraseStencilLayerId: input.eraseStencilLayerId ?? null,
       eraseMask: null,
       registrationReference: null,
@@ -960,10 +963,26 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
     const task = get().tasks[taskId];
     if (!task) return;
     const previousTasks = get().tasks;
+    const placedDocument =
+      patch.placedDocumentId !== undefined
+        ? app.documents.find((doc) => doc.id === patch.placedDocumentId)
+        : undefined;
+    // A task started without any document belongs to the one created for it.
+    const adoptsDocument =
+      placedDocument && task.documentId === NO_DOCUMENT_ID;
     const tasks = pruneTaskHistory({
       ...previousTasks,
       [taskId]: {
         ...task,
+        ...(adoptsDocument
+          ? {
+              ...readDocumentIdentity(placedDocument),
+              documentId: placedDocument.id,
+              documentName: docName(placedDocument),
+              isOpen: true,
+            }
+          : {}),
+        placedDocumentId: patch.placedDocumentId ?? task.placedDocumentId,
         lastPlacedLayerId:
           patch.layerId !== undefined ? patch.layerId : task.lastPlacedLayerId,
         lastPlacedArtboardId:
@@ -997,6 +1016,9 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
     });
     set({
       tasks,
+      ...(adoptsDocument
+        ? { sessions: buildSessions(tasks, get().sessions) }
+        : {}),
     });
     revokeRemovedTaskUrls(previousTasks, tasks);
     scheduleTaskHistoryMaintenance(tasks);

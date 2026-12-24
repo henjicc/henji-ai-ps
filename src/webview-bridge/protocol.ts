@@ -191,6 +191,8 @@ export interface SerializedTask {
   hasPlacedLayer: boolean;
   hasPendingPlacement: boolean;
   isOpen: boolean;
+  /** Results can be placed: source document is open, or they go to their own new document. */
+  canPlace: boolean;
   deferredHistory: boolean;
   interrupted: boolean;
   hasCheckpoint: boolean;

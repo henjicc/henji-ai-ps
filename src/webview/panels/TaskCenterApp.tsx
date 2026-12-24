@@ -1,3 +1,4 @@
+import { NO_DOCUMENT_ID } from "../../core/types/artboard";
 import { useEffect, useRef, useState } from "react";
 import {
   ArrowLeftRight,
@@ -452,7 +453,7 @@ function TaskRowView({
                   variant="secondary"
                   size="sm"
                   disabled={
-                    task.toolResultKind !== "upscale" && !task.isOpen
+                    task.toolResultKind !== "upscale" && !task.canPlace
                   }
                   onClick={() =>
                     safeCall("tasks.placeToolResult", {
@@ -539,7 +540,7 @@ function TaskRowView({
               {task.resultUrls.map((url, index) => {
                 const isBroken = !url || Boolean(brokenIndices[index]);
                 const isSelected =
-                  task.isOpen && index === task.currentSelectedIndex;
+                  task.canPlace && index === task.currentSelectedIndex;
                 const isSvg = Boolean(
                   task.resultIsSvg?.[index] || (url && isSvgUrlHint(url)),
                 );
@@ -567,7 +568,7 @@ function TaskRowView({
                             }))
                           }
                           onClick={() => {
-                            if (!task.isOpen) {
+                            if (!task.canPlace) {
                               onOpenPreview(task, index);
                               return;
                             }
@@ -891,7 +892,9 @@ export function TasksTabView({
                       ? t("task_document_current")
                       : group[0].isOpen
                         ? t("task_document_open")
-                        : t("task_status_doc_closed")}
+                        : group[0].documentId === NO_DOCUMENT_ID
+                          ? null
+                          : t("task_status_doc_closed")}
                   </span>
                 </div>
                 {group.map((task) => (
@@ -921,7 +924,7 @@ export function TasksTabView({
           onClose={() => setPreview(null)}
           renderActions={(idx) => (
             <>
-              {previewTask.isOpen ? (
+              {previewTask.canPlace ? (
                 <PsButton
                   variant="primary"
                   size="sm"

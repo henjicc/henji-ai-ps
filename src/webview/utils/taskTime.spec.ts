@@ -23,7 +23,7 @@ describe("taskTime & TaskCenter view helpers", () => {
   it("hides bind-to-current action on failed/cancelled tasks without outputs or checkpoint", () => {
     expect(
       canBindTaskToCurrentDocument({
-        isOpen: false,
+        canPlace: false,
         status: "failed",
         hasCheckpoint: false,
         resultUrls: [],
@@ -31,7 +31,7 @@ describe("taskTime & TaskCenter view helpers", () => {
     ).toBe(false);
     expect(
       canBindTaskToCurrentDocument({
-        isOpen: false,
+        canPlace: false,
         status: "completed",
         hasCheckpoint: false,
         resultUrls: ["https://example.com/a.png"],
@@ -39,7 +39,7 @@ describe("taskTime & TaskCenter view helpers", () => {
     ).toBe(true);
     expect(
       canBindTaskToCurrentDocument({
-        isOpen: false,
+        canPlace: false,
         status: "failed",
         hasCheckpoint: true,
         resultUrls: [],
@@ -47,7 +47,7 @@ describe("taskTime & TaskCenter view helpers", () => {
     ).toBe(true);
     expect(
       canBindTaskToCurrentDocument({
-        isOpen: true,
+        canPlace: true,
         status: "completed",
         hasCheckpoint: false,
         resultUrls: ["https://example.com/a.png"],
