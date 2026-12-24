@@ -1280,6 +1280,16 @@ func (s *HostService) PsCapturePixels(ctx context.Context, req psbridge.CaptureR
 	}, nil
 }
 
+func (s *HostService) PsCaptureLayerThumbnails(ctx context.Context, req psbridge.LayerThumbnailsRequest) (*psbridge.LayerThumbnailsResult, error) {
+	host, err := s.activeHost()
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, actionLimit)
+	defer cancel()
+	return host.CaptureLayerThumbnails(ctx, req)
+}
+
 func (s *HostService) PsPlaceCompound(ctx context.Context, req PlaceCompoundRequest) (any, error) {
 	host, err := s.activeHost()
 	if err != nil {

@@ -2,6 +2,7 @@ package psbridge
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/binary"
 	"errors"
 	"image"
@@ -13,9 +14,129 @@ import (
 )
 
 // Pixel blocks carry separate color planes; henji-ps-bridge README documents the layout.
-const pixelHeader = 24
+const (
+	pixelHeader      = 24
+	layerPackHeader  = 24
+	layerEntryHeader = 28
+	compositeSheetID = 0xFFFFFFFF
+)
 
-var errPixels = errors.New("像素数据不完整")
+var (
+	errPixels    = errors.New("像素数据不完整")
+	errLayerPack = errors.New("图层像素包无效")
+)
+
+// LayerPackEntry represents one decoded item from a v0.4.0+ 'HJLT' binary layer pack.
+// SheetID == compositeSheetID (0xFFFFFFFF) denotes the optional scaled merged document composite;
+// 0..N-1 denotes the 0-based ReadLayerDesc::sheetID stack index.
+type LayerPackEntry struct {
+	SheetID uint32
+	Bounds  PixelBounds
+	Width   int
+	Height  int
+	Planes  int
+	Flags   uint8
+	Img     *image.NRGBA
+}
+
+// LayerPack holds the decoded entries and shared document ICC profile from a single bridge capture.
+type LayerPack struct {
+	DocWidth     int
+	DocHeight    int
+	HasComposite bool
+	ICC          []byte
+	Entries      []LayerPackEntry
+}
+
+func decodeLayerPack(b []byte) (*LayerPack, error) {
+	if len(b) < layerPackHeader || string(b[:4]) != "HJLT" {
+		return nil, errLayerPack
+	}
+	version := binary.LittleEndian.Uint16(b[4:6])
+	if version != 1 {
+		return nil, errLayerPack
+	}
+	flags := binary.LittleEndian.Uint16(b[6:8])
+	docW := int(binary.LittleEndian.Uint32(b[8:12]))
+	docH := int(binary.LittleEndian.Uint32(b[12:16]))
+	iccSize := int(binary.LittleEndian.Uint32(b[16:20]))
+	count := int(binary.LittleEndian.Uint32(b[20:24]))
+	pos := layerPackHeader
+	if iccSize < 0 || pos+iccSize > len(b) {
+		return nil, errLayerPack
+	}
+	var icc []byte
+	if iccSize > 0 {
+		icc = b[pos : pos+iccSize]
+		pos += iccSize
+	}
+	if count < 0 || count > 1024 {
+		return nil, errLayerPack
+	}
+	entries := make([]LayerPackEntry, 0, count)
+	for i := 0; i < count; i++ {
+		if pos+layerEntryHeader > len(b) {
+			return nil, errLayerPack
+		}
+		eh := b[pos : pos+layerEntryHeader]
+		pos += layerEntryHeader
+		sheetID := binary.LittleEndian.Uint32(eh[0:4])
+		left := int(int32(binary.LittleEndian.Uint32(eh[4:8])))
+		top := int(int32(binary.LittleEndian.Uint32(eh[8:12])))
+		right := int(int32(binary.LittleEndian.Uint32(eh[12:16])))
+		bottom := int(int32(binary.LittleEndian.Uint32(eh[16:20])))
+		w := int(binary.LittleEndian.Uint16(eh[20:22]))
+		h := int(binary.LittleEndian.Uint16(eh[22:24]))
+		planes := int(eh[24])
+		eflags := eh[25]
+		if w <= 0 || h <= 0 || (planes != 3 && planes != 4) {
+			return nil, errLayerPack
+		}
+		need := w * h * planes
+		if pos+need > len(b) {
+			return nil, errLayerPack
+		}
+		raw := b[pos : pos+need]
+		pos += need
+		img := image.NewNRGBA(image.Rect(0, 0, w, h))
+		if planes == 4 {
+			copy(img.Pix, raw)
+		} else {
+			for p := 0; p < w*h; p++ {
+				s := p * 3
+				d := p * 4
+				img.Pix[d] = raw[s]
+				img.Pix[d+1] = raw[s+1]
+				img.Pix[d+2] = raw[s+2]
+				img.Pix[d+3] = 0xff
+			}
+		}
+		entries = append(entries, LayerPackEntry{
+			SheetID: sheetID,
+			Bounds:  PixelBounds{Left: left, Top: top, Right: right, Bottom: bottom},
+			Width:   w,
+			Height:  h,
+			Planes:  planes,
+			Flags:   eflags,
+			Img:     img,
+		})
+	}
+	return &LayerPack{
+		DocWidth:     docW,
+		DocHeight:    docH,
+		HasComposite: flags&1 != 0,
+		ICC:          icc,
+		Entries:      entries,
+	}, nil
+}
+
+func encodePNGDataURL(img image.Image) (string, error) {
+	var b bytes.Buffer
+	if err := (&png.Encoder{CompressionLevel: png.BestSpeed}).Encode(&b, img); err != nil {
+		return "", err
+	}
+	return "data:image/png;base64," + base64.StdEncoding.EncodeToString(b.Bytes()), nil
+}
 
 // decodePixels returns the captured area, its colors, the selection if any, and the document's ICC profile.
 func decodePixels(b []byte) (r Rect, img image.Image, mask *image.Gray, icc []byte, err error) {

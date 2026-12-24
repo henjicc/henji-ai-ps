@@ -52,3 +52,62 @@ func TestTaggedPNGStaysReadable(t *testing.T) {
 		t.Fatal(img, err)
 	}
 }
+
+func TestDecodeLayerPack(t *testing.T) {
+	icc := []byte("FAKE-ICC")
+	b := make([]byte, 0, 128)
+	b = append(b, 'H', 'J', 'L', 'T')
+	b = binary.LittleEndian.AppendUint16(b, 1) // version
+	b = binary.LittleEndian.AppendUint16(b, 1) // flags: hasComposite
+	b = binary.LittleEndian.AppendUint32(b, 1280)
+	b = binary.LittleEndian.AppendUint32(b, 768)
+	b = binary.LittleEndian.AppendUint32(b, uint32(len(icc)))
+	b = binary.LittleEndian.AppendUint32(b, 2) // 2 entries
+	b = append(b, icc...)
+
+	// Entry 0: composite (sheetID=0xFFFFFFFF), 2x1 RGB (3 planes)
+	b = binary.LittleEndian.AppendUint32(b, compositeSheetID)
+	for _, v := range []int32{0, 0, 1280, 768} {
+		b = binary.LittleEndian.AppendUint32(b, uint32(v))
+	}
+	b = binary.LittleEndian.AppendUint16(b, 2)
+	b = binary.LittleEndian.AppendUint16(b, 1)
+	b = append(b, 3, 1, 0, 0)
+	b = append(b, 10, 20, 30, 40, 50, 60)
+
+	// Entry 1: bottom-most / hidden layer (sheetID=0), 1x2 RGBA (4 planes), visible=0
+	b = binary.LittleEndian.AppendUint32(b, 0)
+	for _, v := range []int32{-10, 5, 190, 205} {
+		b = binary.LittleEndian.AppendUint32(b, uint32(v))
+	}
+	b = binary.LittleEndian.AppendUint16(b, 1)
+	b = binary.LittleEndian.AppendUint16(b, 2)
+	b = append(b, 4, 2, 0, 0) // visible=0, pixelBased=1
+	b = append(b, 200, 100, 50, 128, 10, 20, 30, 255)
+
+	pack, err := decodeLayerPack(b)
+	if err != nil {
+		t.Fatalf("decodeLayerPack failed: %v", err)
+	}
+	if !pack.HasComposite || pack.DocWidth != 1280 || pack.DocHeight != 768 || string(pack.ICC) != "FAKE-ICC" {
+		t.Fatalf("unexpected pack header: %+v", pack)
+	}
+	if len(pack.Entries) != 2 {
+		t.Fatalf("expected 2 entries, got %d", len(pack.Entries))
+	}
+	if pack.Entries[0].SheetID != compositeSheetID || pack.Entries[0].Img.NRGBAAt(1, 0) != (color.NRGBA{40, 50, 60, 255}) {
+		t.Fatalf("unexpected composite entry: %+v", pack.Entries[0])
+	}
+	e1 := pack.Entries[1]
+	if e1.SheetID != 0 || e1.Bounds != (PixelBounds{-10, 5, 190, 205}) || e1.Flags&1 != 0 ||
+		e1.Img.NRGBAAt(0, 0) != (color.NRGBA{200, 100, 50, 128}) ||
+		e1.Img.NRGBAAt(0, 1) != (color.NRGBA{10, 20, 30, 255}) {
+		t.Fatalf("unexpected layer entry: %+v", e1)
+	}
+	if _, err := decodeLayerPack(b[:len(b)-1]); err == nil {
+		t.Fatal("expected truncated layer pack to fail")
+	}
+	if _, err := decodeLayerPack(pixelBlock(8, 3, 0, 1, 2, 3, 4, 5, 6)); err == nil {
+		t.Fatal("expected legacy pixel block not to decode as layer pack")
+	}
+}

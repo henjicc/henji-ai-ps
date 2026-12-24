@@ -28,9 +28,14 @@ import {
 } from "../../core/media/full-canvas-reference";
 import { encodeJpeg } from "../../shared/utils/jpeg-encoder";
 import {
+  base64ToUint8Array,
   encodePng,
   uint8ArrayToDataUrl,
 } from "../../infrastructure/comfyui/png-encoder";
+import type {
+  DesktopLayerThumbnailsRequest,
+  DesktopLayerThumbnailsResponse,
+} from "../../companion/types";
 import { arrayBufferToBase64 } from "../../shared/utils";
 
 export interface ActiveCanvasPreview {
@@ -460,19 +465,28 @@ export async function listDocumentLayersWithThumbnails(
   const isDesktopCompanion =
     typeof (photoshop as { __henjiPlaceCompound?: unknown })
       ?.__henjiPlaceCompound === "function";
+  const captureLayerThumbnailsFn = (
+    photoshop as {
+      __henjiCaptureLayerThumbnails?: (
+        req: DesktopLayerThumbnailsRequest,
+      ) => Promise<DesktopLayerThumbnailsResponse>;
+    }
+  )?.__henjiCaptureLayerThumbnails;
 
-  const visibleContentLayers = layers.filter(
-    (layer) => !layer.isGroup && !artboardById.has(layer.id) && layer.visible,
+  const contentLayers = layers.filter(
+    (layer) => !layer.isGroup && !artboardById.has(layer.id),
   );
+  const visibleContentLayers = contentLayers.filter((layer) => layer.visible);
   const needCompanionBatchCapture =
     isDesktopCompanion &&
-    (artboardCtx.artboards.length > 0 || visibleContentLayers.length === 1);
+    (artboardCtx.artboards.length > 0 ||
+      (typeof captureLayerThumbnailsFn === "function"
+        ? contentLayers.length > 0
+        : visibleContentLayers.length === 1));
 
   const candidates = isDesktopCompanion
     ? []
-    : layers
-        .filter((layer) => !layer.isGroup && !artboardById.has(layer.id))
-        .slice(0, maxThumbnails);
+    : contentLayers.slice(0, maxThumbnails);
 
   if (
     needCompanionBatchCapture ||
@@ -484,10 +498,147 @@ export async function listDocumentLayersWithThumbnails(
       if (!activeDoc || activeDoc.id !== doc.id) return;
 
       if (isDesktopCompanion) {
-        // Companion mode: capture the composite ONCE in memory (zero doc.duplicate flashing)
-        // using the exact union of artboard rects (Photoshop pads doc.width/height beyond
-        // artboards on multi-artboard docs), slice all artboard thumbnails in JS, and also
-        // reuse the same composite for any artboard/flat doc that has a single visible layer.
+        const layersByArtboard = new Map<number, DocumentLayerSummary[]>();
+        for (const layer of visibleContentLayers) {
+          const owner = ownerMap.get(layer.id);
+          if (owner) {
+            const list = layersByArtboard.get(owner.artboardId) ?? [];
+            list.push(layer);
+            layersByArtboard.set(owner.artboardId, list);
+          }
+        }
+
+        const applyCompositeArtboardThumbs = (
+          composite: NormalizedImagingPixelRead,
+          fallbackBatchBounds: {
+            left: number;
+            top: number;
+            right: number;
+            bottom: number;
+          },
+        ) => {
+          const capSrc = composite.sourceBounds;
+          const overlapsComposite = (r: {
+            left: number;
+            top: number;
+            right: number;
+            bottom: number;
+          }) =>
+            r.right > capSrc.left &&
+            r.left < capSrc.right &&
+            r.bottom > capSrc.top &&
+            r.top < capSrc.bottom;
+
+          for (const ab of artboardCtx.artboards.slice(0, maxThumbnails)) {
+            const clampedAb = clampBoundsToDocumentPixels(ab.bounds, docW, docH);
+            if (!clampedAb || !overlapsComposite(clampedAb)) continue;
+            const abTarget = computeTargetSize(
+              clampedAb.width,
+              clampedAb.height,
+              maxEdge,
+            );
+            const dataUrl = cropAndResizeCompositeThumbnail(
+              composite,
+              clampedAb,
+              abTarget.width,
+              abTarget.height,
+            );
+            if (dataUrl) {
+              thumbById.set(ab.id, dataUrl);
+              const abLayers = layersByArtboard.get(ab.id);
+              if (abLayers && abLayers.length === 1 && !thumbById.has(abLayers[0].id)) {
+                thumbById.set(abLayers[0].id, dataUrl);
+              }
+            }
+          }
+
+          if (
+            artboardCtx.artboards.length === 0 &&
+            visibleContentLayers.length === 1 &&
+            !thumbById.has(visibleContentLayers[0].id) &&
+            overlapsComposite(fallbackBatchBounds)
+          ) {
+            const sole = visibleContentLayers[0];
+            const soleTarget = computeTargetSize(docW, docH, maxEdge);
+            const dataUrl = cropAndResizeCompositeThumbnail(
+              composite,
+              fallbackBatchBounds,
+              soleTarget.width,
+              soleTarget.height,
+            );
+            if (dataUrl) thumbById.set(sole.id, dataUrl);
+          }
+        };
+
+        // Preferred path (bridge v0.4.0+): ONE single zero-flash in-memory Export call
+        // returns both a downscaled composite (for Artboards) and individual thumbnails
+        // for EVERY readable layer (including hidden layers & multi-layer artboards).
+        if (typeof captureLayerThumbnailsFn === "function") {
+          try {
+            const compEdge =
+              artboardCtx.artboards.length > 0
+                ? Math.min(
+                    512,
+                    Math.max(
+                      maxEdge * 4,
+                      maxEdge * Math.max(1, artboardCtx.artboards.length),
+                    ),
+                  )
+                : 0;
+            const pack = await captureLayerThumbnailsFn({
+              documentId: activeDoc.id,
+              maxEdge,
+              maxCount: Math.max(maxThumbnails, 64),
+              compEdge,
+            });
+            if (pack?.supported) {
+              for (const item of pack.layers ?? []) {
+                if (item.layerId > 0 && item.dataUrl) {
+                  thumbById.set(item.layerId, item.dataUrl);
+                }
+              }
+              if (
+                artboardCtx.artboards.length > 0 &&
+                pack.composite?.dataBase64 &&
+                pack.composite.width > 0 &&
+                pack.composite.height > 0
+              ) {
+                const rawComp = base64ToUint8Array(pack.composite.dataBase64);
+                const compCh = pack.composite.components || 4;
+                if (
+                  rawComp.byteLength ===
+                  pack.composite.width * pack.composite.height * compCh
+                ) {
+                  applyCompositeArtboardThumbs(
+                    {
+                      width: pack.composite.width,
+                      height: pack.composite.height,
+                      components: compCh,
+                      data: rawComp,
+                      sourceType: "Uint8Array",
+                      sourceBounds: pack.composite.bounds,
+                      level: 0,
+                      strategy: "direct",
+                    },
+                    pack.composite.bounds,
+                  );
+                }
+              }
+              return;
+            }
+          } catch {
+            // Fall back to composite-only capture below.
+          }
+        }
+
+        // Fallback for older bridge (< v0.4.0) or non-RGB/Grayscale documents:
+        // single zero-flash composite capture for Artboards + single-layer artboards/docs.
+        if (
+          artboardCtx.artboards.length === 0 &&
+          visibleContentLayers.length !== 1
+        ) {
+          return;
+        }
         try {
           let unionLeft = 0;
           let unionTop = 0;
@@ -540,68 +691,7 @@ export async function listDocumentLayersWithThumbnails(
             },
           );
           if (composite) {
-            const capSrc = composite.sourceBounds;
-            const overlapsComposite = (r: {
-              left: number;
-              top: number;
-              right: number;
-              bottom: number;
-            }) =>
-              r.right > capSrc.left &&
-              r.left < capSrc.right &&
-              r.bottom > capSrc.top &&
-              r.top < capSrc.bottom;
-
-            const layersByArtboard = new Map<number, DocumentLayerSummary[]>();
-            for (const layer of visibleContentLayers) {
-              const owner = ownerMap.get(layer.id);
-              if (owner) {
-                const list = layersByArtboard.get(owner.artboardId) ?? [];
-                list.push(layer);
-                layersByArtboard.set(owner.artboardId, list);
-              }
-            }
-
-            for (const ab of artboardCtx.artboards.slice(0, maxThumbnails)) {
-              const clampedAb = clampBoundsToDocumentPixels(ab.bounds, docW, docH);
-              if (!clampedAb || !overlapsComposite(clampedAb)) continue;
-              const abTarget = computeTargetSize(
-                clampedAb.width,
-                clampedAb.height,
-                maxEdge,
-              );
-              const dataUrl = cropAndResizeCompositeThumbnail(
-                composite,
-                clampedAb,
-                abTarget.width,
-                abTarget.height,
-              );
-              if (dataUrl) {
-                thumbById.set(ab.id, dataUrl);
-                // When an artboard has a single visible content layer, reuse the exact
-                // artboard composite thumbnail for that layer with zero extra PS calls.
-                const abLayers = layersByArtboard.get(ab.id);
-                if (abLayers && abLayers.length === 1) {
-                  thumbById.set(abLayers[0].id, dataUrl);
-                }
-              }
-            }
-
-            if (
-              artboardCtx.artboards.length === 0 &&
-              visibleContentLayers.length === 1 &&
-              overlapsComposite(batchBounds)
-            ) {
-              const sole = visibleContentLayers[0];
-              const soleTarget = computeTargetSize(docW, docH, maxEdge);
-              const dataUrl = cropAndResizeCompositeThumbnail(
-                composite,
-                batchBounds,
-                soleTarget.width,
-                soleTarget.height,
-              );
-              if (dataUrl) thumbById.set(sole.id, dataUrl);
-            }
+            applyCompositeArtboardThumbs(composite, batchBounds);
           }
         } catch {
           // Graceful fallback to icons.

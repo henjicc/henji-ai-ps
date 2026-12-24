@@ -313,4 +313,84 @@ describe("captureActiveCanvasThumbnail", () => {
       delete psObj.__henjiPlaceCompound;
     }
   });
+
+  it("populates all visible, hidden, and multi-layer artboard thumbnails in a single v0.4.0 native batch call", async () => {
+    const psObj = photoshop as Record<string, unknown>;
+    psObj.__henjiPlaceCompound = vi.fn();
+    const compBytes = new Uint8Array(64 * 32 * 4).fill(180);
+    const compBase64 = Buffer.from(compBytes).toString("base64");
+    const captureLayerThumbnails = vi.fn(async () => ({
+      supported: true,
+      docWidth: 2400,
+      docHeight: 1200,
+      composite: {
+        layerId: 0,
+        width: 64,
+        height: 32,
+        bounds: { left: 0, top: 0, right: 2400, bottom: 1200 },
+        visible: true,
+        dataBase64: compBase64,
+        components: 4,
+      },
+      layers: [
+        {
+          layerId: 11,
+          width: 56,
+          height: 56,
+          bounds: { left: 0, top: 0, right: 1000, bottom: 1000 },
+          visible: true,
+          dataUrl: "data:image/png;base64,LAYER11",
+        },
+        {
+          layerId: 12,
+          width: 56,
+          height: 40,
+          bounds: { left: 100, top: 100, right: 900, bottom: 670 },
+          visible: false,
+          dataUrl: "data:image/png;base64,LAYER12_HIDDEN",
+        },
+      ],
+    }));
+    psObj.__henjiCaptureLayerThumbnails = captureLayerThumbnails;
+    try {
+      mocks.doc.width = 2400;
+      mocks.doc.height = 1200;
+      mocks.doc.layers = [
+        {
+          id: 10,
+          name: "Artboard 1",
+          kind: "group",
+          visible: true,
+          hasUserMask: false,
+          layers: [
+            { id: 11, name: "Visible Cat", kind: "smartObject", visible: true, hasUserMask: false },
+            { id: 12, name: "Hidden Dog", kind: "pixel", visible: false, hasUserMask: false },
+            { id: 13, name: "Curves 1", kind: "adjustment", visible: true, hasUserMask: false },
+          ],
+        },
+      ];
+      mocks.batchPlay.mockResolvedValueOnce([
+        {
+          artboardEnabled: true,
+          name: "Artboard 1",
+          artboard: {
+            artboardRect: { left: 0, top: 0, right: 1000, bottom: 1200 },
+          },
+        },
+      ]);
+
+      const items = await listDocumentLayersWithThumbnails(56, 16);
+
+      expect(captureLayerThumbnails).toHaveBeenCalledTimes(1);
+      expect(mocks.getPixels).not.toHaveBeenCalled();
+
+      expect(items.find((i) => i.id === 10)?.thumbnailSrc?.startsWith("data:image/png;base64,")).toBe(true);
+      expect(items.find((i) => i.id === 11)?.thumbnailSrc).toBe("data:image/png;base64,LAYER11");
+      expect(items.find((i) => i.id === 12)?.thumbnailSrc).toBe("data:image/png;base64,LAYER12_HIDDEN");
+      expect(items.find((i) => i.id === 13)?.thumbnailSrc).toBeUndefined();
+    } finally {
+      delete psObj.__henjiPlaceCompound;
+      delete psObj.__henjiCaptureLayerThumbnails;
+    }
+  });
 });

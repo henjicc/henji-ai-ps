@@ -75,6 +75,9 @@ func (a *DesktopAPI) PsDomOp(ctx context.Context, args map[string]any) (any, err
 func (a *DesktopAPI) PsCapturePixels(ctx context.Context, req psbridge.CaptureRegionRequest) (*CapturePixelsResponse, error) {
 	return a.s.PsCapturePixels(ctx, req)
 }
+func (a *DesktopAPI) PsCaptureLayerThumbnails(ctx context.Context, req psbridge.LayerThumbnailsRequest) (*psbridge.LayerThumbnailsResult, error) {
+	return a.s.PsCaptureLayerThumbnails(ctx, req)
+}
 func (a *DesktopAPI) PsPlaceCompound(ctx context.Context, req PlaceCompoundRequest) (any, error) {
 	return a.s.PsPlaceCompound(ctx, req)
 }

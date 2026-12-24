@@ -2,13 +2,13 @@
   "repository": "https://github.com/henjicc/henji-ps-bridge",
   "license": "MPL-2.0",
   "protocol": 1,
-  "version": "0.3.0",
+  "version": "0.4.0",
   "minVersion": "0.2.0",
-  "commit": "962ab14ecbf4297d54b2cf0778af4cb616690af1",
+  "commit": "9c165fe1d9f8ce9f796fc8ef2357ff42a6bc74d3",
   "assets": {
     "windows-amd64": {
       "filename": "HenjiBridge.8li",
-      "sha256": "72e12963249fab34c4e8aff825466235fcdea7ed7931c9fbcf71d44c759b7e8d"
+      "sha256": "62049475b83d513542cd0ac90b60e4ba1c095667260c0dc7d4c8df9d43550901"
     }
   }
 }

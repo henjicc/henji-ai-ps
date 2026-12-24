@@ -670,6 +670,93 @@ $.global.henji = (function () {
         }
     }
 
+    // 建立 0-based ReadLayerDesc::sheetID -> 持久 ActionManager layerID 的映射（仅包含非组/画板内容层）。
+    function buildSheetIndexToLayerIdMap(docId) {
+        var map = {};
+        try {
+            var dref = new ActionReference();
+            dref.putIdentifier(c("Dcmn"), docId);
+            var ddesc = executeActionGet(dref);
+            var count = ddesc.getInteger(s("numberOfLayers"));
+            var hasBg = ddesc.hasKey(s("hasBackgroundLayer")) && ddesc.getBoolean(s("hasBackgroundLayer"));
+            var startIdx = hasBg ? 0 : 1;
+            var maxScan = 512;
+            var scanned = 0;
+            for (var idx = count; idx >= startIdx && scanned < maxScan; idx--) {
+                scanned++;
+                var lref = new ActionReference();
+                lref.putIndex(c("Lyr "), idx);
+                lref.putIdentifier(c("Dcmn"), docId);
+                var ld = executeActionGet(lref);
+                var sec = "layerSectionContent";
+                if (ld.hasKey(s("layerSection"))) {
+                    sec = typeIDToStringID(ld.getEnumerationValue(s("layerSection")));
+                }
+                if (sec !== "layerSectionContent") continue;
+                var sheetIdx = idx - startIdx;
+                map[String(sheetIdx)] = ld.getInteger(s("layerID"));
+            }
+        } catch (e) {}
+        return map;
+    }
+
+    // 一次内存导出读取缩放合并图 + 各图层（含隐藏图层）缩略图，零副本零闪烁（需桥 v0.4.0+）。
+    function captureLayerThumbnails(args) {
+        if (!app.documents.length) throw new Error("没有打开的文档");
+        var prev = app.activeDocument;
+        var doc = (args && args.documentId) ? findDocument(args.documentId) : prev;
+        if (app.activeDocument !== doc) app.activeDocument = doc;
+        try {
+            var sheetToLayerId = buildSheetIndexToLayerIdMap(doc.id);
+            var opts = new ActionDescriptor();
+            opts.putInteger(c("hjMd"), 1);
+            opts.putInteger(c("hjMx"), (args && args.maxEdge > 0) ? Math.round(args.maxEdge) : 56);
+            opts.putInteger(c("hjCn"), (args && args.maxCount > 0) ? Math.round(args.maxCount) : 128);
+            opts.putInteger(c("hjCm"), (args && typeof args.compEdge === "number") ? Math.round(args.compEdge) : 512);
+            var d = new ActionDescriptor();
+            d.putObject(c("Usng"), s("com.henjicc.ps-bridge.capture"), opts);
+            try { executeAction(c("Expr"), d, DialogModes.NO); } catch (e) {}
+            return { documentId: doc.id, depth: depthOf(doc), sheetToLayerId: sheetToLayerId };
+        } finally {
+            if (prev && prev !== doc) {
+                try { app.activeDocument = prev; } catch (e2) {}
+            }
+        }
+    }
+
+    // 一次内存导出读取指定单图层像素（需桥 v0.4.0+），不支持的类型自动留空以便回退。
+    function captureSingleLayerPixels(args) {
+        if (!app.documents.length) throw new Error("没有打开的文档");
+        var prev = app.activeDocument;
+        var doc = (args && args.documentId) ? findDocument(args.documentId) : prev;
+        if (app.activeDocument !== doc) app.activeDocument = doc;
+        try {
+            // ReadLayerDesc::sheetID 是 0-based 层栈索引，等于 AM itemIndex - 1（无论是否有背景层）。
+            var sheetIdx = -1;
+            try {
+                var iref = new ActionReference();
+                iref.putProperty(c("Prpr"), s("itemIndex"));
+                iref.putIdentifier(c("Lyr "), Math.round((args && args.layerId) || 0));
+                iref.putIdentifier(c("Dcmn"), doc.id);
+                var amIdx = executeActionGet(iref).getInteger(s("itemIndex"));
+                if (amIdx >= 1) sheetIdx = amIdx - 1;
+            } catch (eIdx) {}
+            if (sheetIdx < 0) return { documentId: doc.id, depth: depthOf(doc) };
+            var opts = new ActionDescriptor();
+            opts.putInteger(c("hjMd"), 2);
+            opts.putInteger(c("hjLy"), sheetIdx);
+            opts.putInteger(c("hjMx"), (args && args.maxEdge > 0) ? Math.round(args.maxEdge) : 0);
+            var d = new ActionDescriptor();
+            d.putObject(c("Usng"), s("com.henjicc.ps-bridge.capture"), opts);
+            try { executeAction(c("Expr"), d, DialogModes.NO); } catch (e) {}
+            return { documentId: doc.id, depth: depthOf(doc), sheetIndex: sheetIdx };
+        } finally {
+            if (prev && prev !== doc) {
+                try { app.activeDocument = prev; } catch (e2) {}
+            }
+        }
+    }
+
     // 在合并后的副本上裁剪并存成 PNG，不动原文档和它的历史记录。
     function capture(args) {
         if (!app.documents.length) throw new Error("没有打开的文档");
@@ -1460,6 +1547,8 @@ $.global.henji = (function () {
         batchPlay: batchPlay,
         capture: capture,
         capturePixels: capturePixels,
+        captureLayerThumbnails: captureLayerThumbnails,
+        captureSingleLayerPixels: captureSingleLayerPixels,
         captureLayerPng: captureLayerPng,
         place: place,
         placeCompound: placeCompound,

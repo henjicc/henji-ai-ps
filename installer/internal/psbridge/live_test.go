@@ -3,6 +3,7 @@ package psbridge
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"image"
@@ -11,6 +12,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -2036,4 +2038,253 @@ func TestLiveMultiArtboardMentionCapture(t *testing.T) {
 	if cap2.Width <= 0 || cap2.Height <= 0 {
 		t.Fatalf("cap2 returned empty image on multi-artboard doc!")
 	}
+}
+
+// Verifies bridge v0.4.0+ in-memory ReadLayerDesc batch thumbnail capture and single-layer read
+// on a synthetic multi-artboard document containing visible pixel layers, a Smart Object,
+// a HIDDEN (eye-off) image layer, and an adjustment layer.
+func TestLiveLayerThumbnailsInMemory(t *testing.T) {
+	if os.Getenv("HENJI_PS_LIVE") == "" {
+		t.Skip("HENJI_PS_LIVE is not set")
+	}
+	dir, _ := SocketDir()
+	client, err := Discover(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	h, err := NewHost(ctx, client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("connected to PS pid=%d bridge=%s", client.PID, client.BridgeVersion)
+
+	var created struct {
+		DocumentID int `json:"documentId"`
+	}
+	if err := h.Call(ctx, "domOp", map[string]any{
+		"op": "createDocument", "width": 1200, "height": 800, "resolution": 72,
+		"name": "henji-live-layer-thumbs", "mode": "rgb", "fill": "white",
+	}, &created); err != nil {
+		t.Fatalf("createDocument: %v", err)
+	}
+	defer func() {
+		var ignored map[string]any
+		_ = h.Call(ctx, "domOp", map[string]any{"op": "closeDocument", "documentId": created.DocumentID}, &ignored)
+	}()
+
+	// Place 3 distinct colored Smart Objects into two artboards, plus a hidden pixel layer and a Curves adjustment layer.
+	tmpDir := t.TempDir()
+	writeSolid := func(name string, c color.NRGBA) string {
+		img := image.NewNRGBA(image.Rect(0, 0, 400, 300))
+		for i := 0; i < len(img.Pix); i += 4 {
+			img.Pix[i], img.Pix[i+1], img.Pix[i+2], img.Pix[i+3] = c.R, c.G, c.B, c.A
+		}
+		p := filepath.Join(tmpDir, name)
+		if err := WritePNG(p, img); err != nil {
+			t.Fatal(err)
+		}
+		return filepath.ToSlash(p)
+	}
+	redPath := writeSolid("red.png", color.NRGBA{230, 30, 30, 255})
+	greenPath := writeSolid("green.png", color.NRGBA{30, 210, 50, 255})
+	bluePath := writeSolid("blue.png", color.NRGBA{30, 60, 235, 255})
+
+	runBP := func(descs []any) {
+		t.Helper()
+		var out map[string]any
+		if err := h.Call(ctx, "batchPlay", map[string]any{"descriptors": descs, "withState": false}, &out); err != nil {
+			t.Fatalf("batchPlay: %v", err)
+		}
+	}
+	// Convert background to Artboard 1, create Artboard 2 next to it.
+	runBP([]any{
+		map[string]any{
+			"_obj": "set", "_target": []any{map[string]any{"_ref": "layer", "_property": "background"}},
+			"to": map[string]any{"_obj": "layer", "opacity": map[string]any{"_unit": "percentUnit", "_value": 100}, "mode": map[string]any{"_enum": "blendMode", "_value": "normal"}},
+		},
+		map[string]any{"_obj": "selectAllLayers", "_target": []any{map[string]any{"_ref": "layer", "_enum": "ordinal", "_value": "targetEnum"}}},
+		map[string]any{
+			"_obj": "make", "_target": []any{map[string]any{"_ref": "artboardSection"}},
+			"from": map[string]any{"_ref": "layer", "_enum": "ordinal", "_value": "targetEnum"},
+			"using": map[string]any{"_obj": "artboardSection", "name": "AB-Multi"},
+			"artboardRect": map[string]any{"_obj": "classFloatRect", "top": 0, "left": 0, "bottom": 800, "right": 1200},
+			"name": "AB-Multi",
+		},
+		map[string]any{
+			"_obj": "make", "_target": []any{map[string]any{"_ref": "artboardSection"}},
+			"using": map[string]any{"_obj": "artboardSection", "name": "AB-Second"},
+			"artboardRect": map[string]any{"_obj": "classFloatRect", "top": 0, "left": 1300, "bottom": 800, "right": 2100},
+			"name": "AB-Second",
+			"artboard": map[string]any{
+				"_obj": "artboard",
+				"artboardRect": map[string]any{"_obj": "classFloatRect", "top": 0, "left": 1300, "bottom": 800, "right": 2100},
+				"artboardBackgroundType": 1,
+			},
+		},
+	})
+
+	placeOne := func(path string, bounds Rect, name string) int {
+		var placed struct {
+			LayerID int `json:"layerId"`
+		}
+		if err := h.Call(ctx, "placeCompound", map[string]any{
+			"documentId": created.DocumentID,
+			"path":       path,
+			"size":       [2]int{400, 300},
+			"bounds":     bounds,
+			"fitMode":    "exact",
+			"layerName":  name,
+			"maskMode":   "none",
+		}, &placed); err != nil {
+			t.Fatalf("placeCompound %s: %v", name, err)
+		}
+		return placed.LayerID
+	}
+	redID := placeOne(redPath, Rect{50, 50, 450, 350}, "RedSO")
+	greenID := placeOne(greenPath, Rect{500, 100, 900, 400}, "GreenHiddenSO")
+	blueID := placeOne(bluePath, Rect{1400, 100, 1800, 400}, "BlueAB2")
+
+	// Hide GreenHiddenSO (turn eye OFF!) to prove hidden layers still produce real thumbnails!
+	if err := h.Call(ctx, "domOp", map[string]any{
+		"op": "layerSetProps", "documentId": created.DocumentID, "layerId": greenID, "visible": false,
+	}, new(any)); err != nil {
+		t.Fatalf("hide green layer: %v", err)
+	}
+
+	// Add a Curves adjustment layer (should NOT crash and should be skipped cleanly).
+	runBP([]any{
+		map[string]any{
+			"_obj":    "make",
+			"_target": []any{map[string]any{"_ref": "adjustmentLayer"}},
+			"using": map[string]any{
+				"_obj": "adjustmentLayer",
+				"type": map[string]any{"_obj": "curves"},
+			},
+		},
+	})
+
+	// 1. Batch layer thumbnails in ONE single zero-flash memory call!
+	t0 := time.Now()
+	res, err := h.CaptureLayerThumbnails(ctx, LayerThumbnailsRequest{
+		DocumentID: created.DocumentID,
+		MaxEdge:    56,
+		MaxCount:   128,
+		CompEdge:   512,
+	})
+	elapsed := time.Since(t0)
+	if err != nil {
+		t.Fatalf("CaptureLayerThumbnails: %v", err)
+	}
+	t.Logf("CaptureLayerThumbnails supported=%v doc=%dx%d composite=%v layers=%d elapsed=%v",
+		res.Supported, res.DocWidth, res.DocHeight, res.Composite != nil, len(res.Layers), elapsed.Round(time.Millisecond))
+	if !res.Supported {
+		t.Fatalf("expected Supported=true on bridge v0.4.0+")
+	}
+	if res.Composite == nil || res.Composite.Width <= 0 || res.Composite.Height <= 0 {
+		t.Fatalf("expected scaled composite entry for artboards, got %+v", res.Composite)
+	}
+
+	byID := map[int]LayerThumbnailItem{}
+	for _, item := range res.Layers {
+		t.Logf("  layerId=%d %dx%d visible=%v bounds=%+v dataUrlLen=%d",
+			item.LayerID, item.Width, item.Height, item.Visible, item.Bounds, len(item.DataURL))
+		byID[item.LayerID] = item
+	}
+
+	checkThumbColor := func(target map[int]LayerThumbnailItem, id int, label string, want color.NRGBA, wantVisible bool) {
+		t.Helper()
+		item, ok := target[id]
+		if !ok {
+			t.Fatalf("missing thumbnail for %s (layerId=%d)! got=%+v", label, id, target)
+		}
+		if item.Visible != wantVisible {
+			t.Errorf("%s visible=%v, want %v", label, item.Visible, wantVisible)
+		}
+		if !strings.HasPrefix(item.DataURL, "data:image/png;base64,") {
+			t.Fatalf("%s invalid dataUrl", label)
+		}
+		raw, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(item.DataURL, "data:image/png;base64,"))
+		if err != nil {
+			t.Fatalf("%s base64: %v", label, err)
+		}
+		img, err := png.Decode(bytes.NewReader(raw))
+		if err != nil {
+			t.Fatalf("%s png decode: %v", label, err)
+		}
+		b := img.Bounds()
+		got := color.NRGBAModel.Convert(img.At(b.Dx()/2, b.Dy()/2)).(color.NRGBA)
+		t.Logf("  %s center pixel = %v (want ~%v)", label, got, want)
+		for i, diff := range []int{int(got.R) - int(want.R), int(got.G) - int(want.G), int(got.B) - int(want.B)} {
+			if diff < -12 || diff > 12 {
+				t.Fatalf("%s channel %d mismatch: got %v, want %v", label, i, got, want)
+			}
+		}
+	}
+
+	checkThumbColor(byID, redID, "RedSO", color.NRGBA{230, 30, 30, 255}, true)
+	checkThumbColor(byID, greenID, "GreenHiddenSO", color.NRGBA{30, 210, 50, 255}, false)
+	checkThumbColor(byID, blueID, "BlueAB2", color.NRGBA{30, 60, 235, 255}, true)
+
+	// 2. Single-layer zero-flash memory capture on the HIDDEN Smart Object layer!
+	t1 := time.Now()
+	single, err := h.CaptureRegion(ctx, CaptureRegionRequest{
+		DocumentID: created.DocumentID,
+		LayerID:    greenID,
+		ApplyAlpha: false,
+	})
+	if err != nil {
+		t.Fatalf("CaptureRegion single hidden layer: %v", err)
+	}
+	t.Logf("CaptureRegion single hidden layer %dx%d ch=%d src=%+v in %v",
+		single.Width, single.Height, single.Components, single.SourceBounds, time.Since(t1).Round(time.Millisecond))
+	if single.Width < 390 || single.Height < 290 {
+		t.Fatalf("unexpected single layer size: %dx%d", single.Width, single.Height)
+	}
+	mid := ((single.Height/2)*single.Width + single.Width/2) * single.Components
+	r, g, b := single.Data[mid], single.Data[mid+1], single.Data[mid+2]
+	if r > 50 || g < 190 || b > 70 {
+		t.Fatalf("unexpected hidden layer color (%d,%d,%d), want ~(30,210,50)", r, g, b)
+	}
+
+	// 3. Verify flat doc with Background layer (sheetID == 0) + placed layers!
+	var flatDoc struct {
+		DocumentID int `json:"documentId"`
+	}
+	if err := h.Call(ctx, "domOp", map[string]any{
+		"op": "createDocument", "width": 400, "height": 300, "resolution": 72,
+		"name": "henji-live-bg-check", "mode": "rgb", "fill": "white",
+	}, &flatDoc); err != nil {
+		t.Fatalf("createDocument flat: %v", err)
+	}
+	defer h.Call(ctx, "domOp", map[string]any{"op": "closeDocument", "documentId": flatDoc.DocumentID}, new(any))
+	var flatRed, flatGreen struct{ LayerID int `json:"layerId"` }
+	if err := h.Call(ctx, "placeCompound", map[string]any{
+		"documentId": flatDoc.DocumentID, "path": redPath, "size": [2]int{400, 300},
+		"bounds": Rect{0, 0, 200, 150}, "fitMode": "exact", "layerName": "FlatRed", "maskMode": "none",
+	}, &flatRed); err != nil {
+		t.Fatalf("place FlatRed: %v", err)
+	}
+	if err := h.Call(ctx, "placeCompound", map[string]any{
+		"documentId": flatDoc.DocumentID, "path": greenPath, "size": [2]int{400, 300},
+		"bounds": Rect{100, 100, 300, 250}, "fitMode": "exact", "layerName": "FlatGreen", "maskMode": "none",
+	}, &flatGreen); err != nil {
+		t.Fatalf("place FlatGreen: %v", err)
+	}
+	rBg, err := h.CaptureLayerThumbnails(ctx, LayerThumbnailsRequest{
+		DocumentID: flatDoc.DocumentID, MaxEdge: 56, MaxCount: 32, CompEdge: 0,
+	})
+	if err != nil {
+		t.Fatalf("CaptureLayerThumbnails flat bg: %v", err)
+	}
+	bgByID := map[int]LayerThumbnailItem{}
+	for _, it := range rBg.Layers {
+		bgByID[it.LayerID] = it
+	}
+	// Background layer id=1 (sheetID=0), FlatRed, and FlatGreen must ALL have accurate thumbnails!
+	checkThumbColor(bgByID, 1, "Background(sheetID=0)", color.NRGBA{255, 255, 255, 255}, true)
+	checkThumbColor(bgByID, flatRed.LayerID, "FlatRed", color.NRGBA{230, 30, 30, 255}, true)
+	checkThumbColor(bgByID, flatGreen.LayerID, "FlatGreen", color.NRGBA{30, 210, 50, 255}, true)
 }

@@ -3,6 +3,7 @@ package psbridge
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"image"
@@ -11,6 +12,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -46,6 +48,143 @@ type CaptureRegionResult struct {
 	SourceBounds PixelBounds `json:"sourceBounds"`
 	Data         []byte      `json:"-"`
 	HasSelection bool        `json:"hasSelection"`
+}
+
+// LayerThumbnailsRequest configures a single-call in-memory batch thumbnail read (bridge v0.4.0+).
+type LayerThumbnailsRequest struct {
+	DocumentID int `json:"documentId,omitempty"`
+	MaxEdge    int `json:"maxEdge,omitempty"`
+	MaxCount   int `json:"maxCount,omitempty"`
+	CompEdge   int `json:"compEdge,omitempty"`
+}
+
+// LayerThumbnailItem describes either the scaled merged composite (LayerID == 0, raw RGBA base64)
+// or an individual layer thumbnail (LayerID > 0, PNG data URL).
+type LayerThumbnailItem struct {
+	LayerID    int         `json:"layerId"`
+	Width      int         `json:"width"`
+	Height     int         `json:"height"`
+	Bounds     PixelBounds `json:"bounds"`
+	Visible    bool        `json:"visible"`
+	DataURL    string      `json:"dataUrl,omitempty"`
+	DataBase64 string      `json:"dataBase64,omitempty"`
+	Components int         `json:"components,omitempty"`
+}
+
+// LayerThumbnailsResult carries all thumbnails decoded from a single native bridge export.
+type LayerThumbnailsResult struct {
+	Supported bool                 `json:"supported"`
+	DocWidth  int                  `json:"docWidth"`
+	DocHeight int                  `json:"docHeight"`
+	Composite *LayerThumbnailItem  `json:"composite,omitempty"`
+	Layers    []LayerThumbnailItem `json:"layers"`
+}
+
+func (h *Host) supportsLayerPack() bool {
+	if h == nil || h.Client == nil || strings.TrimSpace(h.BridgeVersion) == "" {
+		return false
+	}
+	cmp, err := CompareVersion(h.BridgeVersion, "0.4.0")
+	return err == nil && cmp >= 0
+}
+
+// CaptureLayerThumbnails reads a downscaled composite + per-layer thumbnails (including hidden layers)
+// in one zero-flash in-memory Export call on bridge v0.4.0+. Returns Supported=false on older bridges.
+func (h *Host) CaptureLayerThumbnails(ctx context.Context, req LayerThumbnailsRequest) (*LayerThumbnailsResult, error) {
+	if !h.supportsLayerPack() {
+		return &LayerThumbnailsResult{Supported: false}, nil
+	}
+	maxEdge := req.MaxEdge
+	if maxEdge <= 0 {
+		maxEdge = 56
+	}
+	maxCount := req.MaxCount
+	if maxCount <= 0 {
+		maxCount = 128
+	}
+	compEdge := req.CompEdge
+	if compEdge < 0 {
+		compEdge = 0
+	}
+	callArgs := map[string]any{
+		"maxEdge":  maxEdge,
+		"maxCount": maxCount,
+		"compEdge": compEdge,
+	}
+	if req.DocumentID > 0 {
+		callArgs["documentId"] = req.DocumentID
+	}
+	var info struct {
+		DocumentID     int            `json:"documentId"`
+		Depth          int            `json:"depth"`
+		SheetToLayerID map[string]int `json:"sheetToLayerId"`
+	}
+	pixels, err := h.request(ctx, "captureLayerThumbnails", callArgs, &info)
+	if err != nil {
+		return nil, err
+	}
+	pack, derr := decodeLayerPack(pixels)
+	if derr != nil {
+		// Older bridge or unsupported color mode (e.g. CMYK) -> let caller fall back cleanly.
+		return &LayerThumbnailsResult{Supported: false}, nil
+	}
+	if len(pack.ICC) > 0 || info.DocumentID > 0 {
+		CacheDocumentProfile(info.DocumentID, pack.ICC, info.Depth)
+	}
+	prof, perr := parseProfile(pack.ICC)
+	convert := func(img *image.NRGBA) image.Image {
+		if perr == nil && prof != nil {
+			return prof.toSRGB(img, false)
+		}
+		return img
+	}
+
+	out := &LayerThumbnailsResult{
+		Supported: true,
+		DocWidth:  pack.DocWidth,
+		DocHeight: pack.DocHeight,
+		Layers:    make([]LayerThumbnailItem, 0, len(pack.Entries)),
+	}
+	for _, entry := range pack.Entries {
+		if entry.SheetID == compositeSheetID {
+			srgb := convert(entry.Img)
+			nrgba, ok := srgb.(*image.NRGBA)
+			if !ok {
+				b := srgb.Bounds()
+				nrgba = image.NewNRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
+				draw.Copy(nrgba, image.Point{}, srgb, b, draw.Src, nil)
+			}
+			out.Composite = &LayerThumbnailItem{
+				LayerID:    0,
+				Width:      entry.Width,
+				Height:     entry.Height,
+				Bounds:     entry.Bounds,
+				Visible:    true,
+				DataBase64: base64.StdEncoding.EncodeToString(nrgba.Pix),
+				Components: 4,
+			}
+			continue
+		}
+		layerID, ok := info.SheetToLayerID[strconv.FormatUint(uint64(entry.SheetID), 10)]
+		if !ok || layerID <= 0 {
+			// Group/artboard section markers are intentionally absent from SheetToLayerID.
+			continue
+		}
+		srgb := convert(entry.Img)
+		dataURL, eerr := encodePNGDataURL(srgb)
+		if eerr != nil {
+			continue
+		}
+		out.Layers = append(out.Layers, LayerThumbnailItem{
+			LayerID: layerID,
+			Width:   entry.Width,
+			Height:  entry.Height,
+			Bounds:  entry.Bounds,
+			Visible: entry.Flags&1 != 0,
+			DataURL: dataURL,
+		})
+	}
+	return out, nil
 }
 
 var (
@@ -226,6 +365,59 @@ func (h *Host) CaptureRegion(ctx context.Context, req CaptureRegionRequest) (*Ca
 }
 
 func (h *Host) captureLayerRegion(ctx context.Context, req CaptureRegionRequest) (*CaptureRegionResult, error) {
+	// Bridge v0.4.0+ zero-flash in-memory single-layer read via ReadLayerDesc.
+	if h.supportsLayerPack() {
+		maxEdge := 0
+		if req.SourceBounds == nil && (req.TargetWidth > 0 || req.TargetHeight > 0) {
+			maxEdge = max(req.TargetWidth, req.TargetHeight)
+		}
+		var info struct {
+			DocumentID int `json:"documentId"`
+			Depth      int `json:"depth"`
+		}
+		pixels, err := h.request(ctx, "captureSingleLayerPixels", map[string]any{
+			"documentId": req.DocumentID,
+			"layerId":    req.LayerID,
+			"maxEdge":    maxEdge,
+		}, &info)
+		if err == nil && len(pixels) > 0 {
+			if pack, derr := decodeLayerPack(pixels); derr == nil && len(pack.Entries) == 1 {
+				entry := pack.Entries[0]
+				if len(pack.ICC) > 0 || info.DocumentID > 0 {
+					CacheDocumentProfile(info.DocumentID, pack.ICC, info.Depth)
+				}
+				var srgbImg image.Image
+				if prof, perr := parseProfile(pack.ICC); perr == nil {
+					srgbImg = prof.toSRGB(entry.Img, false)
+				} else if len(pack.ICC) == 0 {
+					srgbImg = entry.Img
+				}
+				if srgbImg != nil {
+					var reqBounds *PixelBounds
+					if maxEdge == 0 {
+						reqBounds = req.SourceBounds
+					}
+					res := extractColorRegion(
+						srgbImg,
+						entry.Bounds.Left,
+						entry.Bounds.Top,
+						entry.Bounds.Right,
+						entry.Bounds.Bottom,
+						reqBounds,
+						req.TargetWidth,
+						req.TargetHeight,
+						req.ApplyAlpha,
+						false,
+					)
+					if reqBounds == nil {
+						res.SourceBounds = entry.Bounds
+					}
+					return res, nil
+				}
+			}
+		}
+	}
+
 	dir, err := os.MkdirTemp("", "henji-layer-")
 	if err != nil {
 		return nil, err

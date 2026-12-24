@@ -11,6 +11,7 @@ Adobe Photoshop SDK 协议第 12 条禁止把 SDK 与 GPL、LGPL 类软件“结
 
 - **慢在进出插件，不在搬运像素。** 每次调用导出或滤镜模块，不论图片多小都有约 0.3–0.5 秒固定开销。堆栈采样显示，时间主要花在每个阶段前后禁用、启用全部面板。
 - **采集**：让导出模块在 `exportSelectorPrepare` 就读完像素，再返回 `userCanceledErr`，跳过后续阶段，约 0.5 秒降到 0.2 秒。脚本要捕获这个“取消”异常，并以是否收到像素判断成败。
+- **逐层内存读取（`ReadLayerDesc`）**：导出模块的 `documentInfo->layersDescriptor` 包含文档所有图层（含隐藏/关眼图层、智能对象与文字层的渲染通道），配合 `ChannelPortProcs::readPixelsProc` 与 `PSScaling` 可在单次导出内零闪屏直出缩略图或单图层像素。注意 **`ReadLayerDesc::sheetID` 实际是 0 基图层栈索引（等于 ActionManager `itemIndex - 1`，背景层或最底层为 `0`），并非持久 `layerID`**；不要把 `0` 当作合并图哨兵值，须通过 `itemIndex` 映射到 `layerID`。
 - **放回**：直接用 `Plc ` 置入文件。用滤镜模块写像素试过，更慢。
 - 复制文档、存文件、关闭副本这条路最慢，只留给需要 Photoshop 转换颜色的文档（CMYK、灰度、32 位等）。
 - 优化前先逐步计时。这几处瓶颈都和最初的猜测不同。

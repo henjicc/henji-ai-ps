@@ -102,6 +102,32 @@ export interface DesktopCapturePixelsResponse {
   hasSelection: boolean;
 }
 
+export interface DesktopLayerThumbnailsRequest {
+  documentId?: number;
+  maxEdge?: number;
+  maxCount?: number;
+  compEdge?: number;
+}
+
+export interface DesktopLayerThumbnailItem {
+  layerId: number;
+  width: number;
+  height: number;
+  bounds: { left: number; top: number; right: number; bottom: number };
+  visible: boolean;
+  dataUrl?: string;
+  dataBase64?: string;
+  components?: number;
+}
+
+export interface DesktopLayerThumbnailsResponse {
+  supported: boolean;
+  docWidth: number;
+  docHeight: number;
+  composite?: DesktopLayerThumbnailItem;
+  layers: DesktopLayerThumbnailItem[];
+}
+
 export interface DesktopPlaceCompoundRequest {
   documentId: number;
   imageBase64?: string;

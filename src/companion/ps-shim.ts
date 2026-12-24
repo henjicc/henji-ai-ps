@@ -6,6 +6,8 @@ import type {
   DesktopCapturePixelsResponse,
   DesktopDocumentState,
   DesktopLayerState,
+  DesktopLayerThumbnailsRequest,
+  DesktopLayerThumbnailsResponse,
   DesktopPSFullState,
   DesktopPlaceCompoundRequest,
   MyGoBridge,
@@ -1173,6 +1175,17 @@ export function createDesktopPhotoshop(
     });
   }
 
+  async function captureLayerThumbnails(
+    req: DesktopLayerThumbnailsRequest,
+  ): Promise<DesktopLayerThumbnailsResponse> {
+    return enqueueBridgeOp(() =>
+      bridge.call<DesktopLayerThumbnailsResponse>(
+        "DesktopHost.PsCaptureLayerThumbnails",
+        req,
+      ),
+    );
+  }
+
   const DOC_SYNC_EVENT_NAMES = new Set([
     "open",
     "close",
@@ -1230,6 +1243,7 @@ export function createDesktopPhotoshop(
       constants,
       imaging,
       __henjiPlaceCompound: placeCompound,
+      __henjiCaptureLayerThumbnails: captureLayerThumbnails,
     },
     applyFullState,
     dispatchPsEvent(
