@@ -37,6 +37,7 @@ template_version: 34
 | 桌面安装与模型管家（MyGo） | [installer](../../installer/)（独立 Go 模块，支持 Windows 通用离线双架构包、`windows/amd64`、`windows/arm64` 与 macOS Apple Silicon `darwin/arm64` `.dmg`，`//go:embed` 打包插件与 8 套精选工作流 API+UI 模板，内置自更新与节点签名拉取） |
 | 私人内容门禁与开源合规     | [private-content.md](private-content.md)、[.githooks/pre-commit](../../.githooks/pre-commit)         |
 | 本机联调路径（不进 Git）   | `.local-data/dev-env.md`（由 `.gitignore` 忽略并受钩子保护，仅本机 AI 读取）                          |
+| 外部悬浮窗版（开发中，目标 Photoshop 2021 起） | [交接.md](../task/外部悬浮窗版/交接.md) |
 | 图片模型资料               | [docs/model-adaptation/README.md](../model-adaptation/README.md)                                     |
 | 迁移历史与旧行为基线       | [migration-status.md](migration-status.md)、[old_version](../../old_version/) 及 Git 历史            |
 

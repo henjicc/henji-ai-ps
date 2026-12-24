@@ -12,3 +12,4 @@
 | 仓库隐私盘点与历史清理 | 盘点仓库里已有的私人内容；清理已跟踪的媒体、路径和夹具；改写已公开的历史；改动提交门禁脚本 | [`repo-privacy-cleanup.md`](repo-privacy-cleanup.md) |
 | 工作区目录、Worktree 与本机缓存治理 | 整理根目录杂项与本机缓存；为 `.worktrees/` 适配工具链；安全拆除 Windows 联接点 | [`workspace-hygiene.md`](workspace-hygiene.md) |
 | 精准测试架构与防过度治理 | 搭建或改造项目测试目录隔离、Diff 增量快检入口、裸全量测试防误触闸门，或治理单测膨胀与慢测试混入 | [`precision-testing.md`](precision-testing.md) |
+| Photoshop 原生插件与 ExtendScript 桥接 | 用 `.8li` 插件或外部程序操作 Photoshop：读像素、置入图片、选区、颜色、性能与 SDK 许可 | [`photoshop-native-bridge.md`](photoshop-native-bridge.md) |
