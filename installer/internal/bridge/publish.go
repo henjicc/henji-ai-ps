@@ -1163,11 +1163,19 @@ func deriveBinding(prompt map[string]map[string]any, wf manifest.WorkflowSpec) (
 		outputs = []map[string]any{}
 	}
 
-	return map[string]any{
+	binding := map[string]any{
 		"inputs":  inputs,
 		"params":  params,
 		"outputs": outputs,
-	}, bindingSource
+	}
+	if wf.CropStitch != nil {
+		binding["cropStitch"] = map[string]any{
+			"enabled":             wf.CropStitch.Enabled,
+			"contextPaddingRatio": wf.CropStitch.ContextPaddingRatio,
+			"minPaddingPx":        wf.CropStitch.MinPaddingPx,
+		}
+	}
+	return binding, bindingSource
 }
 
 func deriveRequirements(

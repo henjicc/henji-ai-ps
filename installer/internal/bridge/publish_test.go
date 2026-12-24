@@ -100,6 +100,10 @@ func TestBuildAndPublishAllCuratedWorkflows(t *testing.T) {
 		if len(seeds) == 0 {
 			t.Fatalf("expected at least 1 randomized seed binding for %s", wf.ID)
 		}
+		crop, _ := binding["cropStitch"].(map[string]any)
+		if (wf.CropStitch != nil) != (crop != nil) || (crop != nil && crop["enabled"] != wf.CropStitch.Enabled) {
+			t.Fatalf("expected %s cropStitch to follow the manifest, got %v", wf.ID, crop)
+		}
 		if wf.TemplateVersion >= 3 {
 			sizeMap, _ := inputs["size"].(map[string]any)
 			if rb, _ := sizeMap["resolutionBoardNodeId"].(string); rb == "" {

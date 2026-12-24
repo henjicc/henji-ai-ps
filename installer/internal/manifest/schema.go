@@ -60,8 +60,17 @@ type WorkflowSpec struct {
 	TemplateVersion int                      `json:"templateVersion,omitempty"`
 	Summary         string                   `json:"summary"`
 	Resolution      *WorkflowResolutionSpec  `json:"resolution,omitempty"`
+	CropStitch      *CropStitchSpec          `json:"cropStitch,omitempty"`
 	Template        TemplateRef              `json:"template"`
 	Slots           []ModelSlot              `json:"slots"`
+}
+
+// CropStitchSpec captures context around a Photoshop selection. Only workflows that localize
+// the edit by mask may enable it; others could edit a similar object outside the selection.
+type CropStitchSpec struct {
+	Enabled             bool    `json:"enabled"`
+	ContextPaddingRatio float64 `json:"contextPaddingRatio"`
+	MinPaddingPx        int     `json:"minPaddingPx"`
 }
 
 type WorkflowResolutionSpec struct {
