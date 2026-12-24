@@ -181,6 +181,12 @@ func TestWindowStatePersistenceSelectionCacheAndReconnectSignal(t *testing.T) {
 	if !isSelectionOnlyEvent("expand") || isSelectionOnlyEvent("make") {
 		t.Fatalf("unexpected selection-only classification")
 	}
+	if bridgeEventPriority("open") <= bridgeEventPriority("set") ||
+		bridgeEventPriority("set") <= bridgeEventPriority("hostFocusChanged") ||
+		bridgeEventPriority("open") <= bridgeEventPriority("MRUFileListChanged") {
+		t.Fatalf("unexpected bridgeEventPriority ordering: open=%d set=%d focus=%d",
+			bridgeEventPriority("open"), bridgeEventPriority("set"), bridgeEventPriority("hostFocusChanged"))
+	}
 	prev := map[string]any{
 		"activeDocumentId": 10,
 		"documents": []any{

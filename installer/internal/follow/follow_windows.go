@@ -26,6 +26,10 @@ var (
 	procGetWindow           = user32.NewProc("GetWindow")
 	procShowWindowAsync     = user32.NewProc("ShowWindowAsync")
 	procSetForegroundWindow = user32.NewProc("SetForegroundWindow")
+	procBringWindowToTop    = user32.NewProc("BringWindowToTop")
+	procAttachThreadInput   = user32.NewProc("AttachThreadInput")
+	procGetWindowLongPtr    = user32.NewProc("GetWindowLongPtrW")
+	procSetWindowLongPtr    = user32.NewProc("SetWindowLongPtrW")
 	procMonitorFromWindow   = user32.NewProc("MonitorFromWindow")
 	procGetMonitorInfo      = user32.NewProc("GetMonitorInfoW")
 	procEnumDisplayMonitors = user32.NewProc("EnumDisplayMonitors")
@@ -42,14 +46,19 @@ const (
 	eventShow          = 0x8002
 	eventLocation      = 0x800B
 
-	wmQuit       = 0x0012
-	wmTarget     = 0x8000 // WM_APP
-	wmPresent    = 0x8001
-	wmFocusPS    = 0x8002
-	wmRestore    = 0x8003
-	wmToggleDock = 0x8004
+	wmQuit            = 0x0012
+	wmTarget          = 0x8000 // WM_APP
+	wmPresent         = 0x8001
+	wmFocusPS         = 0x8002
+	wmRestore         = 0x8003
+	wmToggleDock      = 0x8004
+	wmActivateText    = 0x8005
+	wmRestorePSFocus  = 0x8006
 
 	dwmwaExtendedFrameBounds = 9
+
+	gwlExStyle     = ^uintptr(19) // -20
+	wsExNoActivate = 0x08000000
 
 	swpNoSize      = 0x0001
 	swpNoMove      = 0x0002
@@ -88,10 +97,11 @@ type Follower struct {
 	pid            atomic.Uint32
 	lastEdge       atomic.Int32
 
-	mu            sync.Mutex
-	onStateChange func(WindowState)
-	onDockChange  func(Edge)
-	pendingState  *WindowState
+	mu             sync.Mutex
+	onStateChange  func(WindowState)
+	onDockChange   func(Edge)
+	pendingState   *WindowState
+	activateWaiter []chan struct{}
 }
 
 // active is read by the hook callback, which carries no user data; one follower runs at a time.
@@ -156,6 +166,24 @@ func (f *Follower) FocusHost() {
 	procPostThreadMessage.Call(uintptr(f.thread), wmFocusPS, 0, 0)
 }
 
+// ActivateForTextInput temporarily allows the companion window to become active
+// and brings it to foreground so keyboard typing and IME work inside text fields.
+func (f *Follower) ActivateForTextInput() {
+	done := make(chan struct{})
+	f.mu.Lock()
+	f.activateWaiter = append(f.activateWaiter, done)
+	f.mu.Unlock()
+	procPostThreadMessage.Call(uintptr(f.thread), wmActivateText, 0, 0)
+	<-done
+}
+
+// RestoreHostFocus re-enables non-activating tool-window mode and, if the companion
+// currently holds foreground activation, returns foreground activation to Photoshop
+// so selection marching ants stay visible immediately.
+func (f *Follower) RestoreHostFocus() {
+	procPostThreadMessage.Call(uintptr(f.thread), wmRestorePSFocus, 0, 0)
+}
+
 // SetTarget switches to the Photoshop process pid; 0 lets the window float freely.
 func (f *Follower) SetTarget(pid int) {
 	f.pid.Store(uint32(pid))
@@ -201,9 +229,16 @@ func (f *Follower) run(ready chan struct{}) {
 		case wmPresent:
 			f.presentSelf()
 		case wmFocusPS:
-			if f.host != 0 && !iconic(f.host) {
-				procSetForegroundWindow.Call(uintptr(f.host))
+			if f.host != 0 {
+				f.setNoActivate(true)
+				if !iconic(f.host) {
+					procSetForegroundWindow.Call(uintptr(f.host))
+				}
 			}
+		case wmActivateText:
+			f.applyActivateForTextInput()
+		case wmRestorePSFocus:
+			f.applyRestoreHostFocus()
 		case wmRestore:
 			f.applyRestore()
 		case wmToggleDock:
@@ -289,6 +324,8 @@ func (f *Follower) presentSelf() {
 	f.hidden = false
 	if iconic(f.self) {
 		procShowWindowAsync.Call(uintptr(f.self), swRestore)
+	} else if f.host != 0 {
+		procShowWindowAsync.Call(uintptr(f.self), swShowNA)
 	} else {
 		procShowWindowAsync.Call(uintptr(f.self), swShow)
 	}
@@ -300,11 +337,80 @@ func (f *Follower) presentSelf() {
 			procSetWindowPos.Call(uintptr(f.self), 0, uintptr(nx), uintptr(ny), 0, 0, swpNoSize|swpNoActivate|swpAsync|swpNoZOrder)
 		}
 	}
-	f.setZ(hwndTopmost)
-	if f.host == 0 {
-		f.setZ(hwndNotTopmost)
+	if f.host != 0 {
+		f.setNoActivate(true)
+		f.setZ(hwndTopmost)
+		return
+	}
+	f.setNoActivate(false)
+	f.setZ(hwndNotTopmost)
+	procSetForegroundWindow.Call(uintptr(f.self))
+}
+
+func (f *Follower) setNoActivate(on bool) {
+	if f.self == 0 {
+		return
+	}
+	ex, _, _ := procGetWindowLongPtr.Call(uintptr(f.self), gwlExStyle)
+	next := ex
+	if on {
+		next |= wsExNoActivate
+	} else {
+		next &^= wsExNoActivate
+	}
+	if next != ex {
+		procSetWindowLongPtr.Call(uintptr(f.self), gwlExStyle, next)
+	}
+}
+
+func (f *Follower) applyActivateForTextInput() {
+	defer func() {
+		f.mu.Lock()
+		waiters := f.activateWaiter
+		f.activateWaiter = nil
+		f.mu.Unlock()
+		for _, ch := range waiters {
+			close(ch)
+		}
+	}()
+	if f.self == 0 {
+		return
+	}
+	f.setNoActivate(false)
+	fg := windows.GetForegroundWindow()
+	if fg == f.self {
+		return
 	}
 	procSetForegroundWindow.Call(uintptr(f.self))
+	if windows.GetForegroundWindow() == f.self {
+		return
+	}
+	// Cross-process clicks inside WebView2 can leave Windows' foreground lock with Photoshop;
+	// attach the calling thread (f.thread) to the foreground thread briefly so SetForegroundWindow
+	// succeeds reliably on the very first click into a text input.
+	var fgPid uint32
+	fgTid, err := windows.GetWindowThreadProcessId(fg, &fgPid)
+	curTid := f.thread
+	if err == nil && fgTid != 0 && curTid != 0 && fgTid != curTid {
+		procAttachThreadInput.Call(uintptr(fgTid), uintptr(curTid), 1)
+		procSetForegroundWindow.Call(uintptr(f.self))
+		procBringWindowToTop.Call(uintptr(f.self))
+		procAttachThreadInput.Call(uintptr(fgTid), uintptr(curTid), 0)
+	}
+}
+
+func (f *Follower) applyRestoreHostFocus() {
+	if f.host == 0 {
+		f.setNoActivate(false)
+		return
+	}
+	f.setNoActivate(true)
+	// Only hand focus back to Photoshop when our own companion is currently foreground
+	// so we never yank focus away from another app the user switched to.
+	fg := windows.GetForegroundWindow()
+	if processOf(fg) == windows.GetCurrentProcessId() && !iconic(f.host) {
+		procSetForegroundWindow.Call(uintptr(f.host))
+	}
 }
 
 func (f *Follower) retarget() {
@@ -313,6 +419,7 @@ func (f *Follower) retarget() {
 		f.host = mainWindow(pid)
 	}
 	if f.host != 0 {
+		f.setNoActivate(true)
 		if f.att.edge == EdgeNone {
 			if !f.userPositioned {
 				// First launch with no saved geometry: auto-dock cleanly to Photoshop's right edge.
@@ -334,6 +441,7 @@ func (f *Follower) retarget() {
 			f.align()
 		}
 	} else {
+		f.setNoActivate(false)
 		f.setAttachment(offset{})
 	}
 	f.refresh(windows.GetForegroundWindow())
@@ -349,6 +457,11 @@ func (f *Follower) onEvent(event uint32, hwnd windows.HWND) {
 	}
 	switch event {
 	case eventForeground:
+		if f.host != 0 && processOf(hwnd) != windows.GetCurrentProcessId() {
+			// Whenever Photoshop or another app takes foreground, restore non-activating mode
+			// so subsequent button/dropdown clicks in the companion never steal PS's marching ants.
+			f.setNoActivate(true)
+		}
 		f.refresh(hwnd)
 	case eventMinimizeStart, eventMinimizeEnd:
 		if hwnd == f.host {

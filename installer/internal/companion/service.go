@@ -25,7 +25,7 @@ import (
 
 const (
 	secretServiceName = "com.henjicc.henji-ai-ps.companion"
-	refreshDelay      = 140 * time.Millisecond
+	refreshDelay      = 100 * time.Millisecond
 	refreshLimit      = 8 * time.Second
 	actionLimit       = 120 * time.Second
 	reconnectWait     = time.Second
@@ -238,6 +238,7 @@ type HostService struct {
 
 	psMu        sync.Mutex
 	host        *psbridge.Host
+	win         *mygo.Window
 	follower    *follow.Follower
 	dockEdge    string
 	status      BridgeStatus
@@ -333,8 +334,11 @@ func NewHostService(opts Options) (*HostService, error) {
 	return s, nil
 }
 
-// AttachWindow binds the MyGo window to native dialog actions.
+// AttachWindow binds the MyGo window to native dialog actions and focus management.
 func (s *HostService) AttachWindow(win *mygo.Window) {
+	s.psMu.Lock()
+	s.win = win
+	s.psMu.Unlock()
 	if s.actions == nil {
 		s.actions = &mygoDesktopActions{win: win}
 	} else if ma, ok := s.actions.(*mygoDesktopActions); ok {
@@ -356,6 +360,32 @@ func (s *HostService) FocusPhotoshop() {
 	s.psMu.Unlock()
 	if f != nil {
 		f.FocusHost()
+	}
+}
+
+// ActivateTextInput temporarily activates the companion window so keyboard typing and IME work
+// inside text inputs/prompt editors.
+func (s *HostService) ActivateTextInput() {
+	s.psMu.Lock()
+	f := s.follower
+	w := s.win
+	s.psMu.Unlock()
+	if f != nil {
+		f.ActivateForTextInput()
+	}
+	if w != nil {
+		w.Focus()
+	}
+}
+
+// RestorePhotoshopFocus re-enables non-activating mode and returns foreground activation to
+// Photoshop if the companion is currently foreground, keeping PS selection marching ants visible.
+func (s *HostService) RestorePhotoshopFocus() {
+	s.psMu.Lock()
+	f := s.follower
+	s.psMu.Unlock()
+	if f != nil {
+		f.RestoreHostFocus()
 	}
 }
 
@@ -926,6 +956,7 @@ func (s *HostService) DialogOpenFiles(allowMultiple bool, extensions []string) (
 	if s.actions == nil {
 		return nil, errors.New("desktop dialogs unavailable")
 	}
+	defer s.RestorePhotoshopFocus()
 	paths, err := s.actions.OpenFiles(allowMultiple, extensions)
 	if err != nil || len(paths) == 0 {
 		return nil, err
@@ -944,6 +975,7 @@ func (s *HostService) DialogOpenFolder() (*FsEntryInfo, error) {
 	if s.actions == nil {
 		return nil, errors.New("desktop dialogs unavailable")
 	}
+	defer s.RestorePhotoshopFocus()
 	p, err := s.actions.OpenFolder()
 	if err != nil || p == "" {
 		return nil, err
@@ -961,6 +993,7 @@ func (s *HostService) DialogSaveFile(suggestedName string, extensions []string) 
 	if s.actions == nil {
 		return nil, errors.New("desktop dialogs unavailable")
 	}
+	defer s.RestorePhotoshopFocus()
 	p, err := s.actions.SaveFile(suggestedName, extensions)
 	if err != nil || p == "" {
 		return nil, err
@@ -1457,6 +1490,24 @@ func isSelectionOnlyEvent(name string) bool {
 	}
 }
 
+// bridgeEventPriority ranks Photoshop events so trailing UI chatter (e.g.
+// hostFocusChanged, toolModalStateChanged, MRUFileListChanged) within a debounce
+// burst never overwrites a document lifecycle or canvas/selection mutation event.
+func bridgeEventPriority(name string) int {
+	switch name {
+	case "connect", "open", "close", "select", "make", "newDocument":
+		return 3
+	case "set", "delete", "move", "addTo", "subtractFrom", "intersectWith",
+		"transform", "inverse", "expand", "contract", "feather", "smooth",
+		"border", "grow", "similar", "show", "hide", "historyStateChanged",
+		"crop", "imageSize", "canvasSize", "paste", "placeEvent",
+		"flattenImage", "mergeLayersNew", "mergeVisible", "editArtboardEvent":
+		return 2
+	default:
+		return 1
+	}
+}
+
 func mergeCachedLayersIntoState(nextRaw, prevRaw any) {
 	nm, ok1 := nextRaw.(map[string]any)
 	pm, ok2 := prevRaw.(map[string]any)
@@ -1512,7 +1563,10 @@ func parseBridgeEvent(raw string) (string, map[string]any) {
 func (s *HostService) watchHost(host *psbridge.Host, onOpen func()) bool {
 	timer := time.NewTimer(0)
 	defer timer.Stop()
-	lastEvent := "connect"
+	pendingEvent := "connect"
+	pendingRank := bridgeEventPriority(pendingEvent)
+	sawNonSelectionOnly := true
+	timerActive := true
 	var pendingDesc map[string]any
 	displaced := false
 	for {
@@ -1533,23 +1587,45 @@ func (s *HostService) watchHost(host *psbridge.Host, onOpen func()) bool {
 			}
 			if name == "crop" && desc != nil {
 				// Emit crop commit immediately with its exact descriptor so debouncing never drops it.
-				s.refreshAndEmit(host, name, desc)
+				s.refreshAndEmit(host, name, desc, false)
 				continue
 			}
-			lastEvent = name
-			pendingDesc = desc
+			rank := bridgeEventPriority(name)
+			if !timerActive || rank >= pendingRank {
+				pendingEvent = name
+				pendingRank = rank
+				pendingDesc = desc
+			}
+			if !isSelectionOnlyEvent(name) {
+				sawNonSelectionOnly = true
+			}
+			if timerActive && !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
 			timer.Reset(refreshDelay)
+			timerActive = true
 		case <-timer.C:
-			s.refreshAndEmit(host, lastEvent, pendingDesc)
+			eventToEmit := pendingEvent
+			descToEmit := pendingDesc
+			skipLayers := !sawNonSelectionOnly && isSelectionOnlyEvent(eventToEmit)
+			pendingEvent = ""
+			pendingRank = 0
 			pendingDesc = nil
+			sawNonSelectionOnly = false
+			timerActive = false
+			if eventToEmit != "" {
+				s.refreshAndEmit(host, eventToEmit, descToEmit, skipLayers)
+			}
 		}
 	}
 }
 
-func (s *HostService) refreshAndEmit(host *psbridge.Host, eventName string, descriptor map[string]any) {
+func (s *HostService) refreshAndEmit(host *psbridge.Host, eventName string, descriptor map[string]any, skipLayers bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), refreshLimit)
 	defer cancel()
-	skipLayers := isSelectionOnlyEvent(eventName)
 	var callArgs any
 	if skipLayers {
 		callArgs = map[string]any{"includeLayers": false}

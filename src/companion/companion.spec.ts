@@ -421,4 +421,54 @@ describe("companion desktop adapters", () => {
     expect(domOps.map((o) => o.op)).toContain("selectionSelectAll");
     expect(domOps.map((o) => o.op)).toContain("saveAsPng");
   });
+
+  it("synthesizes document and canvas events when noisy PS events arrive alongside state changes", () => {
+    const bridge: MyGoBridge = {
+      async call<T>(): Promise<T> {
+        return {} as T;
+      },
+      on: () => () => {},
+    };
+
+    const ctrl = createDesktopPhotoshop(bridge, {
+      version: "22.5.9",
+      theme: "dark",
+      activeDocumentId: null,
+      documents: [],
+    });
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const ps = ctrl.photoshop as any;
+    const events: string[] = [];
+    ps.action.addNotificationListener(
+      ["open", "close", "select", "make", "newDocument", "set"],
+      (ev: string) => events.push(ev),
+    );
+
+    const openDocState = createFakeInit().psState!;
+    openDocState.documents[0].selection = null;
+
+    // 1. Noisy trailing event when a new document opened -> must still notify document sync ("select").
+    ctrl.dispatchPsEvent("hostFocusChanged", openDocState);
+    expect(events).toEqual(["select"]);
+    expect(ps.app.activeDocument?.id).toBe(10);
+
+    // 2. Identical state with noisy event -> must NOT trigger spurious refreshes.
+    ctrl.dispatchPsEvent("hostFocusChanged", structuredClone(openDocState));
+    expect(events).toEqual(["select"]);
+
+    // 3. Noisy trailing event when selection bounds changed -> must still notify canvas change ("set").
+    const withSel = structuredClone(openDocState);
+    withSel.documents[0].selection = [113, 0, 958, 658];
+    ctrl.dispatchPsEvent("toolModalStateChanged", withSel);
+    expect(events).toEqual(["select", "set"]);
+
+    // 4. Document closed with noisy event -> must notify "close".
+    ctrl.dispatchPsEvent("MRUFileListChanged", {
+      version: "22.5.9",
+      theme: "dark",
+      activeDocumentId: null,
+      documents: [],
+    });
+    expect(events).toEqual(["select", "set", "close"]);
+  });
 });

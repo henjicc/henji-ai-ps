@@ -89,9 +89,9 @@ func main() {
 			if savedWin.HasPos || savedWin.DockEdge != follow.EdgeNone {
 				follower.Restore(savedWin)
 			}
-			win.Show()
+			win.ShowInactive()
 			present := func() {
-				win.Show()
+				win.ShowInactive()
 				follower.Present()
 			}
 			watchInstanceWake(present)

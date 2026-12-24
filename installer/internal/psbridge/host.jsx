@@ -700,7 +700,12 @@ $.global.henji = (function () {
                 if (item._obj === "get") {
                     var ref = buildRef(item._target || item["null"]);
                     var got = executeActionGet(ref);
-                    results.push(fromDescriptor(got));
+                    var mapped = fromDescriptor(got);
+                    if (isSelectionPropertyGet(item) && !mapped.hasOwnProperty("selection")) {
+                        results.push({});
+                    } else {
+                        results.push(mapped);
+                    }
                 } else if (item._obj === "exportSelectionAsFileTypePressed" && item.destFolder) {
                     var expTarget = (item._target instanceof Array) ? item._target[0] : item._target;
                     var expLayerId = (expTarget && typeof expTarget._id === "number") ? expTarget._id : activeLayerId();

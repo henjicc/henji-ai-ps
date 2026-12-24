@@ -1065,6 +1065,55 @@ export function createDesktopPhotoshop(
     });
   }
 
+  const DOC_SYNC_EVENT_NAMES = new Set([
+    "open",
+    "close",
+    "select",
+    "make",
+    "newDocument",
+  ]);
+
+  function summarizeLayerTree(layers: DesktopLayerState[] | undefined): string {
+    if (!layers || layers.length === 0) return "";
+    const parts: string[] = [];
+    const walk = (nodes: DesktopLayerState[]) => {
+      for (const n of nodes) {
+        parts.push(`${n.id}:${n.visible ? 1 : 0}:${n.opacity}`);
+        if (n.layers && n.layers.length > 0) walk(n.layers);
+      }
+    };
+    walk(layers);
+    return parts.join(";");
+  }
+
+  function summarizeState(st: DesktopPSFullState): {
+    activeDocumentId: number | null;
+    docIdsSig: string;
+    activeCanvasSig: string;
+  } {
+    const docs = st.documents ?? [];
+    const docIdsSig = docs.map((d) => d.id).join(",");
+    const active =
+      docs.find((d) => d.id === st.activeDocumentId) ?? docs[0] ?? null;
+    const activeDocumentId = active?.id ?? null;
+    if (!active) {
+      return { activeDocumentId: null, docIdsSig, activeCanvasSig: "" };
+    }
+    const selSig = Array.isArray(active.selection)
+      ? active.selection.join(",")
+      : "";
+    const activeCanvasSig = [
+      active.id,
+      `${active.width}x${active.height}`,
+      selSig,
+      active.historyCount ?? 0,
+      active.activeHistoryIndex ?? -1,
+      (active.activeLayerIds ?? []).join(","),
+      summarizeLayerTree(active.layers),
+    ].join("|");
+    return { activeDocumentId, docIdsSig, activeCanvasSig };
+  }
+
   return {
     photoshop: {
       app,
@@ -1080,15 +1129,46 @@ export function createDesktopPhotoshop(
       nextState?: DesktopPSFullState | null,
       descriptor?: Record<string, unknown>,
     ) {
+      const prevSummary = summarizeState(state);
       if (nextState !== undefined) {
         applyFullState(nextState);
       }
+      const nextSummary = summarizeState(state);
+      const docsChanged =
+        prevSummary.activeDocumentId !== nextSummary.activeDocumentId ||
+        prevSummary.docIdsSig !== nextSummary.docIdsSig;
+      const canvasChanged =
+        docsChanged ||
+        prevSummary.activeCanvasSig !== nextSummary.activeCanvasSig;
+      const syntheticDocEvent =
+        nextSummary.activeDocumentId == null ? "close" : "select";
+
       for (const entry of eventListeners) {
-        if (entry.events.has(eventName) || eventName === "connect") {
+        let dispatchedEvent: string | null = null;
+        if (eventName === "connect") {
+          if (
+            entry.events.has("select") ||
+            entry.events.has("open") ||
+            entry.events.has("close")
+          ) {
+            dispatchedEvent = syntheticDocEvent;
+          }
+        } else if (docsChanged && !DOC_SYNC_EVENT_NAMES.has(eventName)) {
+          if (entry.events.has(syntheticDocEvent)) {
+            dispatchedEvent = syntheticDocEvent;
+          } else if (entry.events.has(eventName)) {
+            dispatchedEvent = eventName;
+          }
+        } else if (entry.events.has(eventName)) {
+          dispatchedEvent = eventName;
+        } else if (canvasChanged && entry.events.has("set")) {
+          dispatchedEvent = "set";
+        }
+        if (dispatchedEvent !== null) {
           try {
             entry.callback(
-              eventName === "connect" ? "select" : eventName,
-              descriptor,
+              dispatchedEvent,
+              dispatchedEvent === eventName ? descriptor : undefined,
             );
           } catch (err) {
             console.warn("[Companion] event listener error:", err);

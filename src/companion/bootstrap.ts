@@ -158,11 +158,75 @@ function updateHeaderStatus(status: DesktopBridgeStatus): void {
   }
 }
 
+const NON_TEXT_INPUT_TYPES = new Set([
+  "checkbox",
+  "radio",
+  "range",
+  "button",
+  "submit",
+  "reset",
+  "color",
+  "file",
+  "hidden",
+  "image",
+]);
+
 function isEditableElement(el: Element | null): boolean {
   if (!el) return false;
   const tag = el.tagName?.toUpperCase();
-  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
+  if (tag === "TEXTAREA") {
+    const ta = el as HTMLTextAreaElement;
+    return !ta.disabled && !ta.readOnly;
+  }
+  if (tag === "INPUT") {
+    const inp = el as HTMLInputElement;
+    return (
+      !inp.disabled &&
+      !inp.readOnly &&
+      !NON_TEXT_INPUT_TYPES.has((inp.type || "text").toLowerCase())
+    );
+  }
   return (el as HTMLElement).isContentEditable === true;
+}
+
+function findTextInputTarget(target: EventTarget | null): HTMLElement | null {
+  if (!target || !(target as Node).nodeType) return null;
+  const el =
+    (target as Node).nodeType === 1
+      ? (target as Element)
+      : (target as Node).parentElement;
+  if (!el) return null;
+  if (el.closest(".ps-prompt-action-btn, .ps-ref-remove, .ps-chip-x")) {
+    return null;
+  }
+  const direct = el.closest(
+    'textarea, input, [contenteditable]:not([contenteditable="false"])',
+  );
+  if (direct && isEditableElement(direct)) {
+    return direct as HTMLElement;
+  }
+  const promptShell = el.closest(".ps-prompt-shell");
+  if (promptShell) {
+    const editor = promptShell.querySelector<HTMLElement>(
+      '[contenteditable="true"], .ProseMirror',
+    );
+    if (editor && isEditableElement(editor)) {
+      return editor;
+    }
+  }
+  return null;
+}
+
+function isKeepTextInputActiveTarget(target: EventTarget | null): boolean {
+  if (!target || !(target as Node).nodeType) return false;
+  const el =
+    (target as Node).nodeType === 1
+      ? (target as Element)
+      : (target as Node).parentElement;
+  if (!el) return false;
+  return Boolean(
+    el.closest(".ps-mention-menu, .ps-input-eye, .ps-select-search-wrap"),
+  );
 }
 
 async function boot(): Promise<void> {
@@ -201,12 +265,126 @@ async function boot(): Promise<void> {
     void bridge.call("DesktopHost.ReconnectBridge").catch(() => {});
   });
 
-  // Escape outside text inputs returns keyboard focus to Photoshop so PS shortcuts work immediately.
-  window.addEventListener("keydown", (ev) => {
-    if (ev.key === "Escape" && !isEditableElement(document.activeElement)) {
-      void bridge.call("DesktopHost.FocusPhotoshop").catch(() => {});
+  // Smart non-activating focus management:
+  // Photoshop hides selection marching ants whenever its main window loses foreground activation.
+  // The companion stays WS_EX_NOACTIVATE for buttons/tabs/dropdowns/sliders so marching ants
+  // remain visible, activates on demand when clicking text inputs (PromptEditor, inputs), and
+  // returns focus to Photoshop as soon as the user leaves text editing.
+  let panelIframe: HTMLIFrameElement | null = null;
+  let textInputActive = false;
+  let restoreFocusTimer: number | null = null;
+  const cancelRestoreTimer = () => {
+    if (restoreFocusTimer !== null) {
+      window.clearTimeout(restoreFocusTimer);
+      restoreFocusTimer = null;
     }
+  };
+  const scheduleRestorePhotoshopFocus = (delayMs = 40) => {
+    cancelRestoreTimer();
+    restoreFocusTimer = window.setTimeout(() => {
+      restoreFocusTimer = null;
+      if (textInputActive) return;
+      void bridge.call("DesktopHost.RestorePhotoshopFocus").catch(() => {});
+    }, delayMs);
+  };
+
+  window.addEventListener("blur", () => {
+    // Only reset when focus actually left the entire companion window (not moving into the inner iframe).
+    window.setTimeout(() => {
+      if (!window.document.hasFocus()) {
+        textInputActive = false;
+        cancelRestoreTimer();
+      }
+    }, 0);
   });
+
+  const hasOpenOverlayMenu = (): boolean => {
+    const docs = [window.document, panelIframe?.contentDocument].filter(
+      (d): d is Document => Boolean(d),
+    );
+    return docs.some((d) =>
+      Boolean(
+        d.querySelector(
+          ".ps-mention-menu, .ps-select-menu, .ps-lightbox-backdrop",
+        ),
+      ),
+    );
+  };
+
+  const bindFocusDelegation = (targetWin: Window) => {
+    const doc = targetWin.document;
+    targetWin.addEventListener(
+      "pointerdown",
+      (ev) => {
+        const editable = findTextInputTarget(ev.target);
+        if (editable) {
+          cancelRestoreTimer();
+          const alreadyFocused = textInputActive && window.document.hasFocus();
+          textInputActive = true;
+          if (!alreadyFocused) {
+            void bridge
+              .call("DesktopHost.ActivateTextInput")
+              .then(() => {
+                if (!textInputActive) return;
+                if (targetWin !== window && panelIframe) {
+                  panelIframe.focus({ preventScroll: true });
+                  targetWin.focus();
+                }
+                if (editable.isConnected) {
+                  editable.focus({ preventScroll: true });
+                }
+              })
+              .catch(() => {});
+          }
+          return;
+        }
+        if (isKeepTextInputActiveTarget(ev.target)) {
+          cancelRestoreTimer();
+          return;
+        }
+        if (textInputActive || window.document.hasFocus()) {
+          const activeEl = doc.activeElement;
+          if (activeEl instanceof HTMLElement && isEditableElement(activeEl)) {
+            activeEl.blur();
+          }
+          textInputActive = false;
+          scheduleRestorePhotoshopFocus(50);
+        }
+      },
+      true,
+    );
+
+    targetWin.addEventListener(
+      "keydown",
+      (ev) => {
+        if (ev.isComposing) return;
+        if (ev.key === "Escape") {
+          if (hasOpenOverlayMenu()) {
+            return;
+          }
+          const activeEl = doc.activeElement;
+          if (activeEl instanceof HTMLElement && isEditableElement(activeEl)) {
+            activeEl.blur();
+          }
+          textInputActive = false;
+          cancelRestoreTimer();
+          void bridge.call("DesktopHost.RestorePhotoshopFocus").catch(() => {});
+          return;
+        }
+        if ((ev.ctrlKey || ev.metaKey) && ev.key === "Enter") {
+          const activeEl = doc.activeElement;
+          if (activeEl instanceof HTMLElement && isEditableElement(activeEl)) {
+            activeEl.blur();
+            textInputActive = false;
+            scheduleRestorePhotoshopFocus(60);
+          }
+        }
+      },
+      true,
+    );
+  };
+
+  bindFocusDelegation(window);
 
   window.addEventListener("beforeunload", () => {
     if (flushBeforeClose) {
@@ -245,7 +423,6 @@ async function boot(): Promise<void> {
     if (status.theme) themeCtrl.setTheme(status.theme);
     if (status.locale) syncHostLocale?.(status.locale);
     if (!status.connected) {
-      psCtrl.applyFullState(null);
       psCtrl.dispatchPsEvent("close", null);
     }
   });
@@ -262,6 +439,7 @@ async function boot(): Promise<void> {
   if (!iframe) {
     throw new Error("Missing #wv-ai-gen-panel iframe");
   }
+  panelIframe = iframe;
 
   // Dynamically import the host runtime AFTER __HENJI_DESKTOP_HOST__ is installed
   // so `src/globals.ts` and `src/photoshop/host.ts` bind to our desktop shims!
@@ -272,6 +450,15 @@ async function boot(): Promise<void> {
   } = await import("./host-entry");
   flushBeforeClose = flushCompanionPersistence;
   syncHostLocale = syncCompanionLocaleFromHost;
+  iframe.addEventListener("load", () => {
+    try {
+      if (iframe.contentWindow) {
+        bindFocusDelegation(iframe.contentWindow);
+      }
+    } catch {
+      // Ignore if iframe is not same-origin.
+    }
+  });
   await startCompanionHostRuntime(iframe);
   iframe.src = "./webview-ui/ai-gen-panel.html";
 }

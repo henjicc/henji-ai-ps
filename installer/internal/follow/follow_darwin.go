@@ -292,6 +292,14 @@ func (f *Follower) FocusHost() {
 	})
 }
 
+func (f *Follower) ActivateForTextInput() {
+	f.Present()
+}
+
+func (f *Follower) RestoreHostFocus() {
+	f.FocusHost()
+}
+
 func (f *Follower) Stop() {
 	f.stopOnce.Do(func() {
 		close(f.stopCh)
