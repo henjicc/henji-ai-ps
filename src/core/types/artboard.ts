@@ -129,14 +129,16 @@ export interface ResolveCreateOutputDestinationOptions {
 /**
  * Resolve the Create panel output destination:
  * - Without an open document, results always go to `"new-document"`.
- * - Otherwise stay on `"current"` unless the user explicitly chose
- *   `"new-artboard"` or `"new-document"` (never auto-switch destinations
- *   when changing output aspect ratio).
+ * - In edit mode (`attachCanvas === true`), results always target `"current"`
+ *   so edits land directly on the active canvas/artboard.
+ * - In generation mode, stay on `"current"` unless the user explicitly chose
+ *   `"new-artboard"` or `"new-document"`.
  */
 export function resolveCreateOutputDestination(
   options: ResolveCreateOutputDestinationOptions,
 ): OutputDestination {
   if (options.hasDocument === false) return "new-document";
+  if (options.attachCanvas) return "current";
   if (options.manualOverride) {
     return options.manualOverride;
   }

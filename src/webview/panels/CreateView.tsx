@@ -1210,9 +1210,7 @@ export function CreateView({
                 />
               </div>
 
-              {(maskMode === "selection" ||
-                (maskMode === "auto" &&
-                  Boolean(canvasPreview?.isPartialSelection))) && (
+              {(maskMode === "selection" || maskMode === "auto") && (
                 <PsSliderField
                   label={t("label_feather")}
                   min={0}
@@ -1239,31 +1237,33 @@ export function CreateView({
             />
           )}
 
-          <div className="ps-field">
-            <span className="ps-label">{t("label_output_destination")}</span>
-            <PsSegmented
-              value={effectiveDestination}
-              options={[
-                {
-                  value: "current",
-                  label: canvasPreview?.isArtboardDocument
-                    ? t("dest_current_artboard")
-                    : t("dest_current_canvas"),
-                  disabled: !hasDocument,
-                },
-                {
-                  value: "new-artboard",
-                  label: t("dest_new_artboard"),
-                  disabled: !hasDocument,
-                },
-                { value: "new-document", label: t("dest_new_document") },
-              ]}
-              onChange={(value) => {
-                if (!hasDocument) return;
-                setDestOverride(value as OutputDestination);
-              }}
-            />
-          </div>
+          {!isCanvasAttached && (
+            <div className="ps-field">
+              <span className="ps-label">{t("label_output_destination")}</span>
+              <PsSegmented
+                value={effectiveDestination}
+                options={[
+                  {
+                    value: "current",
+                    label: canvasPreview?.isArtboardDocument
+                      ? t("dest_current_artboard")
+                      : t("dest_current_canvas"),
+                    disabled: !hasDocument,
+                  },
+                  {
+                    value: "new-artboard",
+                    label: t("dest_new_artboard"),
+                    disabled: !hasDocument,
+                  },
+                  { value: "new-document", label: t("dest_new_document") },
+                ]}
+                onChange={(value) => {
+                  if (!hasDocument) return;
+                  setDestOverride(value as OutputDestination);
+                }}
+              />
+            </div>
+          )}
 
           {preflightBlock && (
             <ComfyPreflightCard

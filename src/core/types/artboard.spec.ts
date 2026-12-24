@@ -53,7 +53,7 @@ describe("artboard pure helpers", () => {
       }),
     ).toBe("current");
 
-    // Manual override always wins (both new-artboard and current).
+    // Edit mode always targets current canvas/artboard regardless of prior generation destOverride.
     expect(
       resolveCreateOutputDestination({
         attachCanvas: true,
@@ -62,14 +62,14 @@ describe("artboard pure helpers", () => {
         sourceHeight: 1024,
         manualOverride: "new-artboard",
       }),
-    ).toBe("new-artboard");
+    ).toBe("current");
     expect(
       resolveCreateOutputDestination({
         attachCanvas: true,
         selectedRatio: "9:16",
         sourceWidth: 1920,
         sourceHeight: 1080,
-        manualOverride: "current",
+        manualOverride: "new-document",
       }),
     ).toBe("current");
   });
@@ -138,7 +138,7 @@ describe("artboard pure helpers", () => {
     ).toBe("new-document");
     expect(
       resolveCreateOutputDestination({
-        attachCanvas: true,
+        attachCanvas: false,
         hasDocument: true,
         manualOverride: "new-document",
       }),

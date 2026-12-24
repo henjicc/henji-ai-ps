@@ -117,9 +117,12 @@ export const createRpcHandlers: RpcHandlers = {
         return null;
       }
     }
+    const effectiveOutputDestination = effectiveIsEditMode
+      ? "current"
+      : input.outputDestination;
     const pinnedDoc =
       getCurrentDocumentContext() ??
-      (input.outputDestination === "new-document" && !effectiveIsEditMode
+      (effectiveOutputDestination === "new-document" && !effectiveIsEditMode
         ? {
             documentId: NO_DOCUMENT_ID,
             documentName: t("dest_new_document"),
@@ -202,7 +205,7 @@ export const createRpcHandlers: RpcHandlers = {
       feather: resolvedFeather,
       maskMode: resolvedMaskMode,
       targetCount,
-      outputDestination: input.outputDestination,
+      outputDestination: effectiveOutputDestination,
       outputAspectRatio: input.outputAspectRatio,
       sourceArtboardId: artboardCtx?.activeArtboard?.id ?? null,
       includeFullCanvasRef: effectiveIsEditMode
