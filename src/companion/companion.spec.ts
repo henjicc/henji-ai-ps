@@ -471,4 +471,59 @@ describe("companion desktop adapters", () => {
     });
     expect(events).toEqual(["select", "set", "close"]);
   });
+
+  it("allows re-entrant nested core.executeAsModal without deadlocking while serializing top-level modals", async () => {
+    const bridge: MyGoBridge = {
+      async call<T>(): Promise<T> {
+        return {} as T;
+      },
+      on: () => () => {},
+    };
+    const ctrl = createDesktopPhotoshop(bridge, createFakeInit().psState);
+    const core = (
+      ctrl.photoshop as {
+        core: { executeAsModal: <T>(op: () => Promise<T>) => Promise<T> };
+      }
+    ).core;
+
+    const trace: string[] = [];
+    const first = core.executeAsModal(async () => {
+      trace.push("outer1:start");
+      const innerVal = await core.executeAsModal(async () => {
+        trace.push("inner1:start");
+        await new Promise((r) => setTimeout(r, 10));
+        trace.push("inner1:end");
+        return "nested-ok";
+      });
+      expect(innerVal).toBe("nested-ok");
+      // Recovery nested modal after an inner error must also succeed.
+      await expect(
+        core.executeAsModal(async () => {
+          throw new Error("inner-fail");
+        }),
+      ).rejects.toThrow("inner-fail");
+      await core.executeAsModal(async () => {
+        trace.push("recovery1");
+      });
+      trace.push("outer1:end");
+      return "first-done";
+    });
+    const second = core.executeAsModal(async () => {
+      trace.push("outer2");
+      return "second-done";
+    });
+
+    await expect(Promise.all([first, second])).resolves.toEqual([
+      "first-done",
+      "second-done",
+    ]);
+    expect(trace).toEqual([
+      "outer1:start",
+      "inner1:start",
+      "inner1:end",
+      "recovery1",
+      "outer1:end",
+      "outer2",
+    ]);
+  });
 });

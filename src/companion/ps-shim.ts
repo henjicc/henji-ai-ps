@@ -124,6 +124,7 @@ export function createDesktopPhotoshop(
   };
   let cachedActiveDoc: DesktopDocumentProxy | null = null;
   let modalQueue: Promise<unknown> = Promise.resolve();
+  let modalDepth = 0;
   let bridgeOpQueue: Promise<unknown> = Promise.resolve();
   let nextSuspensionId = 1;
   const historyMarks = new Map<number, { documentId: number; historyIndex: number }>();
@@ -753,9 +754,25 @@ export function createDesktopPhotoshop(
     async executeAsModal<T>(
       operation: (executionContext: { hostControl: typeof hostControl }) => Promise<T>,
     ): Promise<T> {
+      // Match Photoshop UXP's re-entrant modal semantics: nested executeAsModal calls
+      // invoked from inside an active modal scope (e.g. executeImagePlacement ->
+      // applySmartObjectLocalWarp) run immediately instead of deadlocking behind
+      // their own outer promise on modalQueue.
+      if (modalDepth > 0) {
+        modalDepth += 1;
+        try {
+          return await operation({ hostControl });
+        } finally {
+          modalDepth -= 1;
+        }
+      }
       const run = async (): Promise<T> => {
-        const result = await operation({ hostControl });
-        return result;
+        modalDepth += 1;
+        try {
+          return await operation({ hostControl });
+        } finally {
+          modalDepth -= 1;
+        }
       };
       const next = modalQueue.then(run, run);
       modalQueue = next.then(
