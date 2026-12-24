@@ -1256,10 +1256,9 @@ async function executeComfyResultPlacement(
     : null;
 
   const isPartialSelection = resolveTaskIsPartialSelection(task);
-  const effectiveMaskMode = resolveEffectiveMaskMode(
-    task.maskMode,
-    isPartialSelection,
-  );
+  const effectiveMaskMode = task.attachCanvas
+    ? resolveEffectiveMaskMode(task.maskMode, isPartialSelection)
+    : "none";
   const feather = effectiveMaskMode === "selection" ? task.feather : 0;
   const registrationProfile = resolveRegistrationQuality(
     FORMAL_REGISTRATION_QUALITY,
@@ -1791,10 +1790,9 @@ async function executeResultPlacement(
   }
 
   const isPartialSelection = resolveTaskIsPartialSelection(task);
-  const effectiveMaskMode = resolveEffectiveMaskMode(
-    task.maskMode,
-    isPartialSelection,
-  );
+  const effectiveMaskMode = task.attachCanvas
+    ? resolveEffectiveMaskMode(task.maskMode, isPartialSelection)
+    : "none";
   const feather = effectiveMaskMode === "selection" ? task.feather : 0;
   const isCrossRatioPlacement = Boolean(
     task.selectionBounds &&

@@ -162,16 +162,18 @@ export const createRpcHandlers: RpcHandlers = {
           input.artboardRefs,
         )
       : [];
-    const resolvedMaskMode: MaskMode =
-      input.maskMode &&
-      (["auto", "selection", "hidden", "none"] as const).includes(
-        input.maskMode,
-      )
+    const resolvedMaskMode: MaskMode = !effectiveIsEditMode
+      ? "none"
+      : input.maskMode &&
+          (["auto", "selection", "hidden", "none"] as const).includes(
+            input.maskMode,
+          )
         ? input.maskMode
         : getMaskMode();
-    const resolvedFeather = Number.isFinite(input.feather)
-      ? Math.max(0, Number(input.feather))
-      : 0;
+    const resolvedFeather =
+      effectiveIsEditMode && Number.isFinite(input.feather)
+        ? Math.max(0, Number(input.feather))
+        : 0;
     const resolvedControls: CreateControls = {
       ...input.controls,
       ...(settings.channel ? { channel: settings.channel.id } : {}),

@@ -560,6 +560,11 @@ export function CreateView({
 
   const indexOffset = isCanvasAttached ? 1 : 0;
 
+  const isArtboardDoc = Boolean(canvasPreview?.isArtboardDocument);
+  const fullCanvasLabel =
+    canvasPreview?.activeArtboardName ||
+    (isArtboardDoc ? t("prompt_ref_artboard_full") : t("prompt_ref_canvas_full"));
+
   // Ordered prompt references: Image 1 is canvas/selection when attached,
   // followed by user reference images (and red-box full canvas if enabled).
   const promptReferences = useMemo<PromptReferenceItem[]>(() => {
@@ -568,7 +573,7 @@ export function CreateView({
     if (isCanvasAttached) {
       const canvasMeta = canvasPreview?.hasSelection
         ? t("prompt_ref_canvas_meta")
-        : canvasPreview?.activeArtboardName || t("prompt_ref_canvas_full");
+        : fullCanvasLabel;
       items.push({
         resourceId: CANVAS_SELECTION_REF_ID,
         label: t("prompt_ref_image", { index: 1 }),
@@ -604,7 +609,7 @@ export function CreateView({
     return items;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
-    canvasPreview?.activeArtboardName,
+    fullCanvasLabel,
     canvasPreview?.fullCanvasThumbnailSrc,
     canvasPreview?.hasSelection,
     canvasPreview?.thumbnailSrc,
@@ -626,15 +631,14 @@ export function CreateView({
       return null;
     }
     return {
-      label: hasSelection
-        ? t("prompt_ref_canvas_meta")
-        : t("prompt_ref_canvas_full"),
+      label: hasSelection ? t("prompt_ref_canvas_meta") : fullCanvasLabel,
       meta: `@${t("prompt_ref_image", { index: 1 })}`,
       thumbnailSrc: canvasPreview?.thumbnailSrc,
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     canvasPreview?.thumbnailSrc,
+    fullCanvasLabel,
     hasSelection,
     isCanvasAttached,
     modelEditEnabled,
@@ -648,7 +652,7 @@ export function CreateView({
       handleAttachCanvas();
       const canvasMeta = canvasPreview?.hasSelection
         ? t("prompt_ref_canvas_meta")
-        : canvasPreview?.activeArtboardName || t("prompt_ref_canvas_full");
+        : fullCanvasLabel;
       return {
         resourceId: CANVAS_SELECTION_REF_ID,
         label: t("prompt_ref_image", { index: 1 }),
@@ -657,9 +661,9 @@ export function CreateView({
         kind: "canvas",
       };
     }, [
-      canvasPreview?.activeArtboardName,
       canvasPreview?.hasSelection,
       canvasPreview?.thumbnailSrc,
+      fullCanvasLabel,
       handleAttachCanvas,
       modelEditEnabled,
     ]);
@@ -802,8 +806,7 @@ export function CreateView({
   });
 
   const showMaskControls =
-    effectiveDestination === "current" &&
-    (isCanvasAttached || hasSelection);
+    effectiveDestination === "current" && isCanvasAttached;
 
   const triggerQueuedFlash = useCallback(() => {
     setQueuedFlash(true);
@@ -989,9 +992,7 @@ export function CreateView({
         thumbnailSrc: canvasPreview?.thumbnailSrc,
         badge: "1",
         title: `@${t("prompt_ref_image", { index: 1 })} · ${
-          hasSelection
-            ? t("prompt_ref_canvas_meta")
-            : canvasPreview?.activeArtboardName || t("prompt_ref_canvas_full")
+          hasSelection ? t("prompt_ref_canvas_meta") : fullCanvasLabel
         }${
           canvasPreview
             ? ` (${canvasPreview.width}×${canvasPreview.height})`
@@ -1008,7 +1009,9 @@ export function CreateView({
               onRemove: handleDetachCanvas,
               removeLabel: hasSelection
                 ? t("ref_detach_selection_label")
-                : t("ref_detach_canvas_label"),
+                : isArtboardDoc
+                  ? t("ref_detach_artboard_label")
+                  : t("ref_detach_canvas_label"),
             }
           : {}),
       }
@@ -1019,14 +1022,20 @@ export function CreateView({
       ? {
           label: hasSelection
             ? t("ref_btn_selection_short")
-            : t("ref_btn_canvas_short"),
+            : isArtboardDoc
+              ? t("ref_btn_artboard_short")
+              : t("ref_btn_canvas_short"),
           tooltip: hasSelection
             ? t("ref_attach_selection_tip", {
                 ref: t("prompt_ref_image", { index: 1 }),
               })
-            : t("ref_attach_canvas_tip", {
-                ref: t("prompt_ref_image", { index: 1 }),
-              }),
+            : isArtboardDoc
+              ? t("ref_attach_artboard_tip", {
+                  ref: t("prompt_ref_image", { index: 1 }),
+                })
+              : t("ref_attach_canvas_tip", {
+                  ref: t("prompt_ref_image", { index: 1 }),
+                }),
           onClick: handleAttachCanvas,
         }
       : null;

@@ -263,7 +263,7 @@ function createApiMartModel(config: ApiMartModelConfig): Model {
         payload._uploadTargetField = "image_urls";
       }
       payload._requestPath =
-        options.isEditMode && config.editPath ? config.editPath : config.path;
+        images.length > 0 && config.editPath ? config.editPath : config.path;
       return payload;
     },
   });

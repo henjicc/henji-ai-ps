@@ -96,20 +96,35 @@ describe("createCanvasState", () => {
       }),
     ).toBe(false);
 
-    // Draw new selection B -> clears detached marker and auto-attaches
-    const afterNewSelection = reconcileDetachedSelectionKey(selA, selB);
-    expect(afterNewSelection).toBeNull();
+    // Adjusting/re-drawing selection B on the same document keeps detached so
+    // text-to-image placement boxes do not snap back into edit mode
+    const afterResize = reconcileDetachedSelectionKey(selA, selB);
+    expect(afterResize).toBe(selB);
     expect(
       deriveCanvasAttached({
         editEnabled: true,
         generateEnabled: true,
         selectionKey: selB,
-        detachedSelectionKey: afterNewSelection,
+        detachedSelectionKey: afterResize,
+        manualCanvasAttached: false,
+      }),
+    ).toBe(false);
+
+    // Switching to another document clears the detached marker and auto-attaches
+    const otherDocSel = "2:0,0,200,200";
+    const afterDocSwitch = reconcileDetachedSelectionKey(selB, otherDocSel);
+    expect(afterDocSwitch).toBeNull();
+    expect(
+      deriveCanvasAttached({
+        editEnabled: true,
+        generateEnabled: true,
+        selectionKey: otherDocSel,
+        detachedSelectionKey: afterDocSwitch,
         manualCanvasAttached: false,
       }),
     ).toBe(true);
 
-    // Clear selection -> clears detached marker
+    // Clear selection -> clears detached marker so a subsequent fresh selection auto-attaches
     expect(reconcileDetachedSelectionKey(selA, null)).toBeNull();
   });
 });

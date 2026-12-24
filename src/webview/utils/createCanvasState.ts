@@ -41,17 +41,18 @@ export function deriveCanvasAttached(params: {
  * Reconcile `detachedSelectionKey` when `selectionKey` updates:
  * - Clearing the selection (`null`) clears the detached marker so any future
  *   selection auto-attaches cleanly.
- * - Drawing a new selection (different signature) clears the old marker so the
- *   new selection auto-attaches.
- * - Keeping the same selection preserves the detached marker (no bounce-back).
+ * - Switching to a different document clears the old document's detached marker.
+ * - Adjusting (moving/resizing/re-drawing) a selection while already detached on
+ *   the same document preserves detachment so text-to-image placement boxes do
+ *   not unexpectedly snap back into image-edit mode.
  */
 export function reconcileDetachedSelectionKey(
   detachedSelectionKey: string | null,
   nextSelectionKey: string | null,
 ): string | null {
-  if (nextSelectionKey === null) return null;
-  return detachedSelectionKey !== null &&
-    detachedSelectionKey !== nextSelectionKey
-    ? null
-    : detachedSelectionKey;
+  if (detachedSelectionKey === null || nextSelectionKey === null) return null;
+  const prevDocPrefix = detachedSelectionKey.split(":", 1)[0];
+  const nextDocPrefix = nextSelectionKey.split(":", 1)[0];
+  if (prevDocPrefix !== nextDocPrefix) return null;
+  return nextSelectionKey;
 }

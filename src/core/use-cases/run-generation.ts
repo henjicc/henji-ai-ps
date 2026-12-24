@@ -468,7 +468,7 @@ export async function runGeneration(
     const originalSelectionBounds =
       hasUserSelection && bounds ? { ...bounds } : null;
     const selectionMask: SelectionMask | null =
-      hasUserSelection && bounds
+      isEditMode && hasUserSelection && bounds
         ? await tryCaptureSelectionMaskSnapshot(
             bounds,
             targetDocumentId,
@@ -1170,13 +1170,14 @@ async function runComfyUiGeneration(
       throwIfCancelled(isCancelled);
       hadUserSelection = selectionBounds !== null;
       originalSelectionBounds = selectionBounds ? { ...selectionBounds } : null;
-      selectionMask = selectionBounds
-        ? await tryCaptureSelectionMaskSnapshot(
-            selectionBounds,
-            targetDocumentId,
-            targetDocumentSize,
-          )
-        : null;
+      selectionMask =
+        isEditMode && selectionBounds
+          ? await tryCaptureSelectionMaskSnapshot(
+              selectionBounds,
+              targetDocumentId,
+              targetDocumentSize,
+            )
+          : null;
       throwIfCancelled(isCancelled);
       const docSize = hasNoDocument
         ? NO_DOCUMENT_BASE_SIZE

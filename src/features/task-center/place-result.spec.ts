@@ -1388,7 +1388,7 @@ describe("aligned result placement", () => {
     });
   });
 
-  it("never triggers alignment or color correction for create tasks with attachCanvas=false while preserving maskMode and feather", async () => {
+  it("never triggers alignment, color correction, mask, or feather for create tasks with attachCanvas=false", async () => {
     const task = makeEditTask();
     task.tabType = "create";
     task.attachCanvas = false;
@@ -1402,9 +1402,9 @@ describe("aligned result placement", () => {
       "result-gen.png",
       task.selectionBounds,
       "prompt",
-      14,
+      0,
       7,
-      "selection",
+      "none",
       undefined,
       false,
       undefined,
@@ -1669,13 +1669,51 @@ describe("aligned result placement", () => {
       "data:image/png;base64,PORTRAIT",
       task.selectionBounds,
       task.prompt,
-      expect.any(Number),
+      0,
       task.documentId,
-      expect.any(String),
+      "none",
       undefined,
       false,
       undefined,
       expect.objectContaining({ fitMode: "contain" }),
+    );
+  });
+
+  it("forces maskMode to none and feather to 0 when placing text-to-image inside a partial selection", async () => {
+    const task = makeEditTask();
+    task.attachCanvas = false;
+    task.registrationReference = null;
+    task.maskMode = "auto";
+    task.feather = 25;
+    task.outputDestination = "current";
+    task.selectionBounds = {
+      left: 120,
+      top: 80,
+      right: 520,
+      bottom: 480,
+      width: 400,
+      height: 400,
+    };
+    task.documentWidth = 1280;
+    task.documentHeight = 768;
+    task.hadUserSelection = true;
+    task.isPartialSelection = true;
+
+    mocks.placeImageToSelection.mockResolvedValueOnce(92);
+    const updatePlacement = vi.fn();
+    await placeResultForTask(task, "data:image/png;base64,T2I_BOX", updatePlacement);
+
+    expect(mocks.placeImageToSelection).toHaveBeenCalledWith(
+      "data:image/png;base64,T2I_BOX",
+      task.selectionBounds,
+      task.prompt,
+      0,
+      task.documentId,
+      "none",
+      undefined,
+      false,
+      undefined,
+      expect.objectContaining({ isCancelled: expect.any(Function) }),
     );
   });
 });
