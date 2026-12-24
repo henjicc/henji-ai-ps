@@ -1022,7 +1022,7 @@
         "state": {
           "lastGroupId": 3,
           "lastNodeId": 38,
-          "lastLinkId": 65,
+          "lastLinkId": 66,
           "lastRerouteId": 0
         },
         "revision": 0,
@@ -1300,8 +1300,8 @@
                   37,
                   39,
                   45,
-                  49,
-                  57
+                  57,
+                  66
                 ]
               },
               {
@@ -1370,7 +1370,9 @@
               {
                 "name": "image_11",
                 "type": "IMAGE",
-                "links": null
+                "links": [
+                  49
+                ]
               },
               {
                 "name": "image_12",
@@ -1810,7 +1812,7 @@
             "properties": {
               "Node name for S&R": "ComfySwitchNode"
             },
-            "title": "有选区时使用标记图",
+            "title": "有选区时附加标记图",
             "widgets_values": [
               0
             ]
@@ -1854,7 +1856,7 @@
             "title": "说明标记含义",
             "widgets_values": [
               "",
-              "[Any translucent tint overlay on Image 1 only marks the region to edit. Apply the edit only inside it and remove the tint, restoring the original colors.]",
+              "[The last image is a copy of Image 1 whose translucent tint marks the region to edit. Apply the edit to Image 1 only inside that region; use the clean colors of Image 1 and never show the tint.]",
               "\n"
             ]
           },
@@ -1957,7 +1959,7 @@
             ],
             "size": [
               360,
-              420
+              440
             ],
             "flags": {},
             "order": 14,
@@ -1979,7 +1981,7 @@
               {
                 "name": "images.image_1",
                 "type": "IMAGE",
-                "link": 51
+                "link": 66
               },
               {
                 "name": "images.image_2",
@@ -2025,6 +2027,11 @@
                 "name": "images.image_10",
                 "type": "IMAGE",
                 "link": 26
+              },
+              {
+                "name": "images.image_11",
+                "type": "IMAGE",
+                "link": 51
               },
               {
                 "name": "vae",
@@ -2319,7 +2326,7 @@
             "origin_id": -10,
             "origin_slot": 5,
             "target_id": 13,
-            "target_slot": 12,
+            "target_slot": 13,
             "type": "VAE"
           },
           {
@@ -2565,7 +2572,7 @@
           {
             "id": 49,
             "origin_id": 7,
-            "origin_slot": 0,
+            "origin_slot": 10,
             "target_id": 12,
             "target_slot": 1,
             "type": "IMAGE"
@@ -2583,7 +2590,7 @@
             "origin_id": 12,
             "origin_slot": 0,
             "target_id": 13,
-            "target_slot": 2,
+            "target_slot": 12,
             "type": "IMAGE"
           },
           {
@@ -2697,6 +2704,14 @@
             "target_id": 15,
             "target_slot": 2,
             "type": "LATENT"
+          },
+          {
+            "id": 66,
+            "origin_id": 7,
+            "origin_slot": 0,
+            "target_id": 13,
+            "target_slot": 2,
+            "type": "IMAGE"
           }
         ],
         "extra": {}

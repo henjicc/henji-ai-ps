@@ -225,7 +225,7 @@
       ],
       "on_false": [
         "7",
-        0
+        10
       ],
       "on_true": [
         "28",
@@ -233,7 +233,7 @@
       ]
     },
     "_meta": {
-      "title": "Lazy Switch: Mark Region Only When Mask Present"
+      "title": "Lazy Switch: Add Marker Image Only When Mask Present"
     }
   },
   "29": {
@@ -243,7 +243,7 @@
         "1",
         1
       ],
-      "string_b": "[Any translucent tint overlay on Image 1 only marks the region to edit. Apply the edit only inside it and remove the tint, restoring the original colors.]",
+      "string_b": "[The last image is a copy of Image 1 whose translucent tint marks the region to edit. Apply the edit to Image 1 only inside that region; use the clean colors of Image 1 and never show the tint.]",
       "delimiter": "\n"
     },
     "_meta": {
@@ -288,7 +288,7 @@
       ],
       "resolution": 0,
       "images.image_1": [
-        "12",
+        "7",
         0
       ],
       "images.image_2": [
@@ -326,6 +326,10 @@
       "images.image_10": [
         "7",
         9
+      ],
+      "images.image_11": [
+        "12",
+        0
       ]
     },
     "_meta": {
