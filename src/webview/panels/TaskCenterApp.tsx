@@ -1,5 +1,5 @@
 import { NO_DOCUMENT_ID } from "../../core/types/artboard";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
   ArrowLeftRight,
   ArrowUpRight,
@@ -41,8 +41,11 @@ import {
 } from "../utils/taskBadge";
 import {
   canBindTaskToCurrentDocument,
+  createPendingKeyTracker,
   formatTaskTimestamp,
   shouldAutoLoadTaskAssets,
+  thumbPlacementKey,
+  toolPlacementKey,
 } from "../utils/taskTime";
 
 const STATUS_KEY: Record<TaskStatus, string> = {
@@ -78,6 +81,25 @@ function TaskTypeBadge({ tabType }: { tabType: TabType }) {
 
 /** Tracks background asset hydration state across tab switches & snapshot refreshes. */
 const autoLoadStatus = new Map<string, "loading" | "error">();
+
+/** Tracks in-flight canvas placements across tab switches, snapshot updates, and Lightbox. */
+const placementTracker = createPendingKeyTracker();
+
+function runTrackedPlacement(
+  key: string,
+  method: string,
+  args: unknown,
+  errorPrefix: string,
+): void {
+  placementTracker.run(
+    key,
+    () => rpc(method, args),
+    (error) => {
+      const msg = error instanceof Error ? error.message : String(error);
+      showToast(`${errorPrefix}: ${msg}`, "error");
+    },
+  );
+}
 
 function formatTaskLiveStageLabel(task: SerializedTask): string | null {
   if (task.stage === "capture") {
@@ -223,7 +245,21 @@ function TaskRowView({
   const [brokenIndices, setBrokenIndices] = useState<Record<number, boolean>>(
     {},
   );
-  const [artboardBusy, setArtboardBusy] = useState(false);
+  const activePlacements = useSyncExternalStore(
+    placementTracker.subscribe,
+    placementTracker.getSnapshot,
+    placementTracker.getSnapshot,
+  );
+  const spreadKey = toolPlacementKey(task.taskId, "spread-artboards");
+  const isSpreadingArtboards = activePlacements.has(spreadKey);
+  const primaryToolAction =
+    task.toolResultKind === "upscale" ? "new-document" : "default";
+  const primaryToolKey = toolPlacementKey(task.taskId, primaryToolAction);
+  const fitOriginalKey = toolPlacementKey(task.taskId, "fit-original");
+  const newArtboardKey = toolPlacementKey(task.taskId, "new-artboard");
+  const isPlacingPrimaryTool = activePlacements.has(primaryToolKey);
+  const isPlacingFitOriginal = activePlacements.has(fitOriginalKey);
+  const isPlacingNewArtboard = activePlacements.has(newArtboardKey);
 
   // Automatically hydrate deferred local history thumbnails when scrolled near viewport.
   useEffect(() => {
@@ -453,18 +489,25 @@ function TaskRowView({
                   variant="secondary"
                   size="sm"
                   disabled={
-                    task.toolResultKind !== "upscale" && !task.canPlace
+                    isPlacingPrimaryTool ||
+                    (task.toolResultKind !== "upscale" && !task.canPlace)
                   }
                   onClick={() =>
-                    safeCall("tasks.placeToolResult", {
-                      taskId: task.taskId,
-                      destination:
-                        task.toolResultKind === "upscale"
-                          ? "new-document"
-                          : undefined,
-                    })
+                    runTrackedPlacement(
+                      primaryToolKey,
+                      "tasks.placeToolResult",
+                      {
+                        taskId: task.taskId,
+                        destination:
+                          task.toolResultKind === "upscale"
+                            ? "new-document"
+                            : undefined,
+                      },
+                      t("error_place_failed"),
+                    )
                   }
                 >
+                  {isPlacingPrimaryTool && <PsSpinner size={11} />}
                   {t(
                     task.toolResultKind === "upscale"
                       ? "upscale_new_document"
@@ -478,27 +521,39 @@ function TaskRowView({
                     <PsButton
                       variant="secondary"
                       size="sm"
-                      disabled={!task.isOpen}
+                      disabled={!task.isOpen || isPlacingFitOriginal}
                       onClick={() =>
-                        safeCall("tasks.placeToolResult", {
-                          taskId: task.taskId,
-                          destination: "fit-original",
-                        })
+                        runTrackedPlacement(
+                          fitOriginalKey,
+                          "tasks.placeToolResult",
+                          {
+                            taskId: task.taskId,
+                            destination: "fit-original",
+                          },
+                          t("error_place_failed"),
+                        )
                       }
                     >
+                      {isPlacingFitOriginal && <PsSpinner size={11} />}
                       {t("upscale_fit_original")}
                     </PsButton>
                     <PsButton
                       variant="secondary"
                       size="sm"
-                      disabled={!task.isOpen}
+                      disabled={!task.isOpen || isPlacingNewArtboard}
                       onClick={() =>
-                        safeCall("tasks.placeToolResult", {
-                          taskId: task.taskId,
-                          destination: "new-artboard",
-                        })
+                        runTrackedPlacement(
+                          newArtboardKey,
+                          "tasks.placeToolResult",
+                          {
+                            taskId: task.taskId,
+                            destination: "new-artboard",
+                          },
+                          t("error_place_failed"),
+                        )
                       }
                     >
+                      {isPlacingNewArtboard && <PsSpinner size={11} />}
                       {t("dest_new_artboard")}
                     </PsButton>
                   </>
@@ -513,24 +568,21 @@ function TaskRowView({
                   <PsButton
                     variant="secondary"
                     size="sm"
-                    disabled={artboardBusy}
-                    onClick={() => {
-                      if (artboardBusy) return;
-                      setArtboardBusy(true);
-                      void rpc("tasks.spreadToArtboards", {
-                        taskId: task.taskId,
-                      })
-                        .catch((error) => {
-                          const msg =
-                            error instanceof Error
-                              ? error.message
-                              : String(error);
-                          showToast(`${t("error_place_failed")}: ${msg}`, "error");
-                        })
-                        .finally(() => setArtboardBusy(false));
-                    }}
+                    disabled={isSpreadingArtboards}
+                    onClick={() =>
+                      runTrackedPlacement(
+                        spreadKey,
+                        "tasks.spreadToArtboards",
+                        { taskId: task.taskId },
+                        t("error_place_failed"),
+                      )
+                    }
                   >
-                    <LayoutGrid size={11} />
+                    {isSpreadingArtboards ? (
+                      <PsSpinner size={11} />
+                    ) : (
+                      <LayoutGrid size={11} />
+                    )}
                     {t("task_spread_artboards")}
                   </PsButton>
                 </div>
@@ -545,12 +597,17 @@ function TaskRowView({
                   task.resultIsSvg?.[index] || (url && isSvgUrlHint(url)),
                 );
                 const thumbContain = useContainFit || isSvg;
+                const thumbKey = thumbPlacementKey(task.taskId, index);
+                const isPlacingThumb = activePlacements.has(thumbKey);
                 return (
                   <div
-                    className="ps-task-thumb-card"
+                    className={`ps-task-thumb-card${isPlacingThumb ? " placing" : ""}`}
                     key={`${task.taskId}_${index}`}
                   >
-                    <div className="ps-task-thumb-wrap">
+                    <div
+                      className="ps-task-thumb-wrap"
+                      aria-busy={isPlacingThumb || undefined}
+                    >
                       {isBroken ? (
                         <div className="ps-task-thumb-broken">
                           <ImageOff size={16} />
@@ -568,24 +625,28 @@ function TaskRowView({
                             }))
                           }
                           onClick={() => {
+                            if (isPlacingThumb) return;
                             if (!task.canPlace) {
                               onOpenPreview(task, index);
                               return;
                             }
                             if (task.toolResultKind === "comfyui-outputs") {
-                              safeCall(
+                              runTrackedPlacement(
+                                thumbKey,
                                 "tasks.placeToolResult",
                                 { taskId: task.taskId, urlIndex: index },
                                 t("error_place_failed"),
                               );
                             } else if (task.toolResultKind) {
-                              safeCall(
+                              runTrackedPlacement(
+                                thumbKey,
                                 "tasks.placeToolResult",
                                 { taskId: task.taskId },
                                 t("error_place_failed"),
                               );
                             } else {
-                              safeCall(
+                              runTrackedPlacement(
+                                thumbKey,
                                 "tasks.placeResult",
                                 { taskId: task.taskId, urlIndex: index },
                                 t("error_place_failed"),
@@ -593,9 +654,21 @@ function TaskRowView({
                             }
                           }}
                           onDoubleClick={() => {
-                            if (url) onOpenPreview(task, index);
+                            if (!isPlacingThumb && url) {
+                              onOpenPreview(task, index);
+                            }
                           }}
                         />
+                      )}
+                      {isPlacingThumb && (
+                        <div
+                          className="ps-task-thumb-placing"
+                          role="status"
+                          aria-live="polite"
+                          aria-label={t("progress_placing_generated_image")}
+                        >
+                          <PsSpinner size={20} strokeWidth={2} />
+                        </div>
                       )}
                       {!isBroken && (
                         <PsTooltip
@@ -629,27 +702,19 @@ function TaskRowView({
                           <PsButton
                             variant="quiet"
                             className="ps-task-thumb-btn"
-                            disabled={artboardBusy}
+                            disabled={isPlacingThumb || isSpreadingArtboards}
                             tooltip={t("task_place_new_artboard")}
-                            onClick={() => {
-                              if (artboardBusy) return;
-                              setArtboardBusy(true);
-                              void rpc("tasks.placeToNewArtboard", {
-                                taskId: task.taskId,
-                                urlIndex: index,
-                              })
-                                .catch((error) => {
-                                  const msg =
-                                    error instanceof Error
-                                      ? error.message
-                                      : String(error);
-                                  showToast(
-                                    `${t("error_place_failed")}: ${msg}`,
-                                    "error",
-                                  );
-                                })
-                                .finally(() => setArtboardBusy(false));
-                            }}
+                            onClick={() =>
+                              runTrackedPlacement(
+                                thumbKey,
+                                "tasks.placeToNewArtboard",
+                                {
+                                  taskId: task.taskId,
+                                  urlIndex: index,
+                                },
+                                t("error_place_failed"),
+                              )
+                            }
                           >
                             <SquarePlus size={12} />
                           </PsButton>
@@ -763,6 +828,11 @@ export function TasksTabView({
     taskId: string;
     index: number;
   } | null>(null);
+  const activePlacements = useSyncExternalStore(
+    placementTracker.subscribe,
+    placementTracker.getSnapshot,
+    placementTracker.getSnapshot,
+  );
 
   const previewTask = preview
     ? snapshot.tasks.find((item) => item.taskId === preview.taskId) ?? null
@@ -922,32 +992,37 @@ export function TasksTabView({
             setPreview({ taskId: previewTask.taskId, index: nextIndex })
           }
           onClose={() => setPreview(null)}
-          renderActions={(idx) => (
-            <>
-              {previewTask.canPlace ? (
-                <PsButton
-                  variant="primary"
-                  size="sm"
-                  onClick={() => {
-                    const method = previewTask.toolResultKind
-                      ? "tasks.placeToolResult"
-                      : "tasks.placeResult";
-                    const args =
-                      previewTask.toolResultKind === "comfyui-outputs" ||
-                      !previewTask.toolResultKind
-                        ? { taskId: previewTask.taskId, urlIndex: idx }
-                        : { taskId: previewTask.taskId };
-                    void rpc(method, args).catch((error) =>
-                      showToast(
-                        `${t("error_place_failed")}: ${error instanceof Error ? error.message : String(error)}`,
-                        "error",
-                      ),
-                    );
-                  }}
-                >
-                  {t("btn_place_to_canvas")}
-                </PsButton>
-              ) : (
+          renderActions={(idx) => {
+            const lightboxPlaceKey = thumbPlacementKey(previewTask.taskId, idx);
+            const isLightboxPlacing = activePlacements.has(lightboxPlaceKey);
+            return (
+              <>
+                {previewTask.canPlace ? (
+                  <PsButton
+                    variant="primary"
+                    size="sm"
+                    disabled={isLightboxPlacing}
+                    onClick={() => {
+                      const method = previewTask.toolResultKind
+                        ? "tasks.placeToolResult"
+                        : "tasks.placeResult";
+                      const args =
+                        previewTask.toolResultKind === "comfyui-outputs" ||
+                        !previewTask.toolResultKind
+                          ? { taskId: previewTask.taskId, urlIndex: idx }
+                          : { taskId: previewTask.taskId };
+                      runTrackedPlacement(
+                        lightboxPlaceKey,
+                        method,
+                        args,
+                        t("error_place_failed"),
+                      );
+                    }}
+                  >
+                    {isLightboxPlacing && <PsSpinner size={12} />}
+                    {t(isLightboxPlacing ? "btn_placing" : "btn_place_to_canvas")}
+                  </PsButton>
+                ) : (
                 snapshot.activeDocumentId != null && (
                   <PsButton
                     variant="secondary"
@@ -1009,7 +1084,8 @@ export function TasksTabView({
                 {t("task_save_result")}
               </PsButton>
             </>
-          )}
+            );
+          }}
         />
       )}
     </div>

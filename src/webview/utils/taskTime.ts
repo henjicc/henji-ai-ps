@@ -54,3 +54,65 @@ export function shouldAutoLoadTaskAssets(
     task.resultUrls.length > 0
   );
 }
+
+export function thumbPlacementKey(taskId: string, index: number): string {
+  return `thumb:${taskId}:${index}`;
+}
+
+export function toolPlacementKey(taskId: string, action: string): string {
+  return `tool:${taskId}:${action}`;
+}
+
+export interface PendingKeyTracker {
+  subscribe: (listener: () => void) => () => void;
+  getSnapshot: () => ReadonlySet<string>;
+  run: (
+    key: string,
+    work: () => Promise<unknown>,
+    onError?: (error: unknown) => void,
+  ) => boolean;
+}
+
+/** Tracks in-flight async UI actions (e.g. placing a history result back onto the
+ * Photoshop canvas) across tab switches, snapshot updates, and Lightbox sync. */
+export function createPendingKeyTracker(): PendingKeyTracker {
+  let snapshot: ReadonlySet<string> = new Set();
+  const listeners = new Set<() => void>();
+
+  const update = (next: Set<string>) => {
+    snapshot = next;
+    for (const listener of listeners) {
+      listener();
+    }
+  };
+
+  return {
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    getSnapshot() {
+      return snapshot;
+    },
+    run(key, work, onError) {
+      if (snapshot.has(key)) return false;
+      const added = new Set(snapshot);
+      added.add(key);
+      update(added);
+      void Promise.resolve()
+        .then(work)
+        .catch((error) => {
+          onError?.(error);
+        })
+        .finally(() => {
+          const removed = new Set(snapshot);
+          if (removed.delete(key)) {
+            update(removed);
+          }
+        });
+      return true;
+    },
+  };
+}

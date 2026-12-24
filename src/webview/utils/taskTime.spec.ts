@@ -1,9 +1,12 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { taskErrorHint } from "../../features/task-center/task-error";
 import {
   canBindTaskToCurrentDocument,
+  createPendingKeyTracker,
   formatTaskTimestamp,
   shouldAutoLoadTaskAssets,
+  thumbPlacementKey,
+  toolPlacementKey,
 } from "./taskTime";
 
 describe("taskTime & TaskCenter view helpers", () => {
@@ -84,5 +87,52 @@ describe("taskTime & TaskCenter view helpers", () => {
     expect(taskErrorHint("429 too many requests")).toBe("task_hint_rate_limit");
     expect(taskErrorHint("Request timed out")).toBe("task_hint_network");
     expect(taskErrorHint("无法读取当前选区，已取消生成")).toBeNull();
+  });
+
+  it("tracks in-flight placement keys, deduplicates double clicks, and clears on settle or error", async () => {
+    const tracker = createPendingKeyTracker();
+    const events: Array<string[]> = [];
+    const unsubscribe = tracker.subscribe(() => {
+      events.push([...tracker.getSnapshot()]);
+    });
+
+    const thumbKey = thumbPlacementKey("task-1", 0);
+    const toolKey = toolPlacementKey("task-1", "spread-artboards");
+    let resolveThumb!: () => void;
+    const thumbWork = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveThumb = resolve;
+        }),
+    );
+
+    expect(tracker.run(thumbKey, thumbWork)).toBe(true);
+    // Duplicate click on the same key while in flight must be ignored.
+    expect(tracker.run(thumbKey, thumbWork)).toBe(false);
+    expect(tracker.getSnapshot().has(thumbKey)).toBe(true);
+
+    // Independent keys can run concurrently and still clear on rejection.
+    const onError = vi.fn();
+    expect(
+      tracker.run(
+        toolKey,
+        () => Promise.reject(new Error("ps disconnected")),
+        onError,
+      ),
+    ).toBe(true);
+    expect(tracker.getSnapshot().has(toolKey)).toBe(true);
+
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(tracker.getSnapshot().has(toolKey)).toBe(false);
+    expect(tracker.getSnapshot().has(thumbKey)).toBe(true);
+
+    resolveThumb();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(tracker.getSnapshot().size).toBe(0);
+    expect(thumbWork).toHaveBeenCalledTimes(1);
+    expect(events.length).toBe(4);
+
+    unsubscribe();
   });
 });

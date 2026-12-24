@@ -2021,6 +2021,29 @@ input[type="password"]::-webkit-credentials-auto-fill-button {
   }
 }
 
+.ps-task-thumb-card.placing .ps-task-thumb {
+  border-color: var(--ps-accent);
+}
+
+.ps-task-thumb-card.placing .ps-task-thumb-actions,
+.ps-task-thumb-card.placing .ps-task-thumb-zoom {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.ps-task-thumb-placing {
+  position: absolute;
+  inset: 0;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.52);
+  color: #ffffff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: progress;
+  z-index: 2;
+}
+
 .ps-task-thumb-broken {
   width: 100%;
   aspect-ratio: 1;
