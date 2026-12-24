@@ -5,7 +5,7 @@
       "media": "{\"version\":1,\"profile\":\"qwen\",\"items\":[],\"prompt\":[]}"
     },
     "_meta": {
-      "title": "PS Super Input (Qwen 2.1 T2I + Edit)"
+      "title": "PS Super Input (Qwen 2.1 T2I + Edit + Mask)"
     }
   },
   "2": {
@@ -80,6 +80,196 @@
       "title": "Unpack Reference Slots (1-10)"
     }
   },
+  "8": {
+    "class_type": "GetImageSize",
+    "inputs": {
+      "image": [
+        "7",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "Edit Marker: Get Aligned Size"
+    }
+  },
+  "9": {
+    "class_type": "EmptyImage",
+    "inputs": {
+      "width": [
+        "8",
+        0
+      ],
+      "height": [
+        "8",
+        1
+      ],
+      "batch_size": 1,
+      "color": 65280
+    },
+    "_meta": {
+      "title": "Edit Marker: Pure Green (#00FF00)"
+    }
+  },
+  "10": {
+    "class_type": "ImageBlend",
+    "inputs": {
+      "image1": [
+        "7",
+        0
+      ],
+      "image2": [
+        "9",
+        0
+      ],
+      "blend_factor": 0.45,
+      "blend_mode": "normal"
+    },
+    "_meta": {
+      "title": "Edit Marker: Translucent Tint (45%)"
+    }
+  },
+  "11": {
+    "class_type": "ImageCompositeMasked",
+    "inputs": {
+      "destination": [
+        "7",
+        0
+      ],
+      "source": [
+        "10",
+        0
+      ],
+      "x": 0,
+      "y": 0,
+      "resize_source": true,
+      "mask": [
+        "1",
+        6
+      ]
+    },
+    "_meta": {
+      "title": "Edit Marker: Tint Inside PS Selection"
+    }
+  },
+  "25": {
+    "class_type": "InvertMask",
+    "inputs": {
+      "mask": [
+        "1",
+        6
+      ]
+    },
+    "_meta": {
+      "title": "Full Selection Guard: Unselected Area"
+    }
+  },
+  "26": {
+    "class_type": "ResizeImageMaskNode",
+    "inputs": {
+      "input": [
+        "25",
+        0
+      ],
+      "resize_type": "scale dimensions",
+      "resize_type.width": 1,
+      "resize_type.height": 1,
+      "resize_type.crop": "disabled",
+      "scale_method": "area"
+    },
+    "_meta": {
+      "title": "Full Selection Guard: Unselected Ratio"
+    }
+  },
+  "27": {
+    "class_type": "ThresholdMask",
+    "inputs": {
+      "mask": [
+        "26",
+        0
+      ],
+      "value": 0.02
+    },
+    "_meta": {
+      "title": "Full Selection Guard: Skip Marker Below 2%"
+    }
+  },
+  "28": {
+    "class_type": "ImageCompositeMasked",
+    "inputs": {
+      "destination": [
+        "7",
+        0
+      ],
+      "source": [
+        "11",
+        0
+      ],
+      "x": 0,
+      "y": 0,
+      "resize_source": true,
+      "mask": [
+        "27",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "Full Selection Guard: Clean Image When Fully Selected"
+    }
+  },
+  "12": {
+    "class_type": "ComfySwitchNode",
+    "inputs": {
+      "switch": [
+        "1",
+        7
+      ],
+      "on_false": [
+        "7",
+        10
+      ],
+      "on_true": [
+        "28",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "Lazy Switch: Add Marker Image Only When Mask Present"
+    }
+  },
+  "29": {
+    "class_type": "StringConcatenate",
+    "inputs": {
+      "string_a": [
+        "1",
+        1
+      ],
+      "string_b": "[The last image is a copy of Image 1 whose translucent tint marks the region to edit. Apply the edit to Image 1 only inside that region; use the clean colors of Image 1 and never show the tint.]",
+      "delimiter": "\n"
+    },
+    "_meta": {
+      "title": "Explain Edit Marker"
+    }
+  },
+  "37": {
+    "class_type": "ComfySwitchNode",
+    "inputs": {
+      "switch": [
+        "1",
+        7
+      ],
+      "on_false": [
+        "1",
+        1
+      ],
+      "on_true": [
+        "29",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "Lazy Switch: Explain Marker Only When Mask Present"
+    }
+  },
   "13": {
     "class_type": "TextEncodeQwenImage21",
     "inputs": {
@@ -88,8 +278,8 @@
         0
       ],
       "prompt": [
-        "1",
-        1
+        "37",
+        0
       ],
       "negative_prompt": "",
       "vae": [
@@ -136,6 +326,10 @@
       "images.image_10": [
         "7",
         9
+      ],
+      "images.image_11": [
+        "12",
+        0
       ]
     },
     "_meta": {
@@ -159,6 +353,72 @@
       "title": "T2I Canvas Size"
     }
   },
+  "38": {
+    "class_type": "VAEEncode",
+    "inputs": {
+      "pixels": [
+        "7",
+        0
+      ],
+      "vae": [
+        "5",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "Local Redraw: Encode Source"
+    }
+  },
+  "34": {
+    "class_type": "GrowMask",
+    "inputs": {
+      "mask": [
+        "1",
+        6
+      ],
+      "expand": 24,
+      "tapered_corners": true
+    },
+    "_meta": {
+      "title": "Local Redraw: Expand Selection 24px"
+    }
+  },
+  "35": {
+    "class_type": "SetLatentNoiseMask",
+    "inputs": {
+      "samples": [
+        "38",
+        0
+      ],
+      "mask": [
+        "34",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "Local Redraw: Keep Unselected Area"
+    }
+  },
+  "36": {
+    "class_type": "ComfySwitchNode",
+    "inputs": {
+      "switch": [
+        "1",
+        7
+      ],
+      "on_false": [
+        "13",
+        2
+      ],
+      "on_true": [
+        "35",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "Lazy Switch: Local Redraw Only When Mask Present"
+    }
+  },
   "15": {
     "class_type": "ComfySwitchNode",
     "inputs": {
@@ -171,8 +431,8 @@
         0
       ],
       "on_true": [
-        "13",
-        2
+        "36",
+        0
       ]
     },
     "_meta": {
