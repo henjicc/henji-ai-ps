@@ -1288,7 +1288,7 @@ func TestLiveLocalWarpAndLayerCapture(t *testing.T) {
 		},
 	}, true)
 
-	// Step C: captureLayerPng via CaptureRegion(LayerID).
+	// Step C: captureLayerPng via CaptureRegion(LayerID) — verify pixel isolation returns Smart Object blue (80,140,210), not white background.
 	t.Logf(">>> STEP captureLayerRegion")
 	capLayer, err := h.CaptureRegion(ctx, CaptureRegionRequest{
 		DocumentID:   created.DocumentID,
@@ -1299,5 +1299,166 @@ func TestLiveLocalWarpAndLayerCapture(t *testing.T) {
 	if err != nil {
 		t.Fatalf("captureLayerRegion failed: %v", err)
 	}
-	t.Logf("<<< STEP captureLayerRegion OK (%dx%d c=%d)", capLayer.Width, capLayer.Height, capLayer.Components)
+	if capLayer.Width != 876 || capLayer.Height != 584 || capLayer.Components != 4 {
+		t.Fatalf("captureLayerRegion unexpected geometry: %dx%d c=%d", capLayer.Width, capLayer.Height, capLayer.Components)
+	}
+	centerOff := ((capLayer.Height/2)*capLayer.Width + (capLayer.Width / 2)) * capLayer.Components
+	r, g, b, a := capLayer.Data[centerOff], capLayer.Data[centerOff+1], capLayer.Data[centerOff+2], capLayer.Data[centerOff+3]
+	t.Logf("<<< STEP captureLayerRegion OK (%dx%d c=%d) center RGBA=(%d,%d,%d,%d)", capLayer.Width, capLayer.Height, capLayer.Components, r, g, b, a)
+	if absDiff(int(r), 80) > 12 || absDiff(int(g), 140) > 12 || absDiff(int(b), 210) > 12 || a < 245 {
+		t.Fatalf("captureLayerRegion returned wrong layer pixels: got RGBA=(%d,%d,%d,%d), want ~(80,140,210,255)", r, g, b, a)
+	}
+
+	// Step D: verify captureLayerPng also isolates cleanly when Smart Object is smaller than canvas (transparent border)
+	// and when background is already hidden (so toggleOptionsPalette must not unhide background!).
+	runBP("shrinkSO", []any{
+		map[string]any{
+			"_obj":    "transform",
+			"_target": []any{map[string]any{"_ref": "layer", "_id": soLayerID}},
+			"freeTransformCenterState": map[string]any{"_enum": "quadCenterState", "_value": "QCSAverage"},
+			"width":                    map[string]any{"_unit": "percentUnit", "_value": 40},
+			"height":                   map[string]any{"_unit": "percentUnit", "_value": 40},
+		},
+	}, true)
+	capBorder, err := h.CaptureRegion(ctx, CaptureRegionRequest{
+		DocumentID:   created.DocumentID,
+		LayerID:      soLayerID,
+		SourceBounds: &PixelBounds{Left: 0, Top: 0, Right: 1280, Bottom: 768},
+		ApplyAlpha:   false,
+	})
+	if err != nil {
+		t.Fatalf("captureLayerRegion (shrunk) failed: %v", err)
+	}
+	// Corner (10,10) must be transparent (alpha 0), NOT opaque white (255,255,255,255) from Background!
+	cornerOff := (10*capBorder.Width + 10) * capBorder.Components
+	cr, cg, cb, ca := capBorder.Data[cornerOff], capBorder.Data[cornerOff+1], capBorder.Data[cornerOff+2], capBorder.Data[cornerOff+3]
+	midOff := ((capBorder.Height/2)*capBorder.Width + (capBorder.Width / 2)) * capBorder.Components
+	mr, mg, mb, ma := capBorder.Data[midOff], capBorder.Data[midOff+1], capBorder.Data[midOff+2], capBorder.Data[midOff+3]
+	t.Logf("<<< STEP captureLayerRegion(shrunk) corner=(%d,%d,%d,%d) center=(%d,%d,%d,%d)", cr, cg, cb, ca, mr, mg, mb, ma)
+	if ca > 5 {
+		t.Fatalf("captureLayerRegion leaked background outside layer bounds: corner RGBA=(%d,%d,%d,%d), want alpha 0", cr, cg, cb, ca)
+	}
+	if absDiff(int(mr), 80) > 12 || absDiff(int(mg), 140) > 12 || absDiff(int(mb), 210) > 12 || ma < 245 {
+		t.Fatalf("captureLayerRegion(shrunk) center wrong: RGBA=(%d,%d,%d,%d), want ~(80,140,210,255)", mr, mg, mb, ma)
+	}
+
+	// Step E: placedLayerReplaceContents + placedLayerResetTransforms (spatial harmonization writeback).
+	harmImg := image.NewNRGBA(image.Rect(0, 0, 876, 584))
+	for i := 0; i < len(harmImg.Pix); i += 4 {
+		copy(harmImg.Pix[i:], []byte{190, 90, 60, 255})
+	}
+	harmPath := filepath.Join(tmpDir, "harm.png")
+	hf, err := os.Create(harmPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := png.Encode(hf, harmImg); err != nil {
+		hf.Close()
+		t.Fatal(err)
+	}
+	hf.Close()
+	runBP("replaceContents", []any{
+		map[string]any{
+			"_obj":        "select",
+			"_target":     []any{map[string]any{"_ref": "layer", "_id": soLayerID}},
+			"makeVisible": false,
+		},
+		map[string]any{
+			"_obj": "placedLayerReplaceContents",
+			"null": map[string]any{"_path": filepath.ToSlash(harmPath), "_kind": "local"},
+		},
+		map[string]any{
+			"_obj":    "placedLayerResetTransforms",
+			"_target": []any{map[string]any{"_ref": "layer", "_id": soLayerID}},
+		},
+	}, true)
+
+	// Step F: global photometric Curves + Channel Mixer Smart Filters (photometric.ts descriptors).
+	runBP("photometricCurves", []any{
+		map[string]any{
+			"_obj":        "select",
+			"_target":     []any{map[string]any{"_ref": "layer", "_id": soLayerID}},
+			"makeVisible": false,
+		},
+		map[string]any{
+			"_obj":       "curves",
+			"presetKind": map[string]any{"_enum": "presetKindType", "_value": "presetKindCustom"},
+			"adjustment": []any{
+				map[string]any{
+					"_obj":    "curvesAdjustment",
+					"channel": map[string]any{"_ref": "channel", "_enum": "channel", "_value": "composite"},
+					"curve": []any{
+						map[string]any{"_obj": "paint", "horizontal": 0, "vertical": 5},
+						map[string]any{"_obj": "paint", "horizontal": 128, "vertical": 140},
+						map[string]any{"_obj": "paint", "horizontal": 255, "vertical": 250},
+					},
+				},
+			},
+		},
+	}, true)
+
+	runBP("photometricChannelMixer", []any{
+		map[string]any{
+			"_obj":        "select",
+			"_target":     []any{map[string]any{"_ref": "layer", "_id": soLayerID}},
+			"makeVisible": false,
+		},
+		map[string]any{
+			"_obj":       "channelMixer",
+			"presetKind": map[string]any{"_enum": "presetKindType", "_value": "presetKindCustom"},
+			"red": map[string]any{
+				"_obj":     "channelMatrix",
+				"red":      map[string]any{"_unit": "percentUnit", "_value": 98.5},
+				"grain":    map[string]any{"_unit": "percentUnit", "_value": 1.0},
+				"blue":     map[string]any{"_unit": "percentUnit", "_value": 0.5},
+				"constant": map[string]any{"_unit": "percentUnit", "_value": 0.0},
+			},
+			"grain": map[string]any{
+				"_obj":     "channelMatrix",
+				"red":      map[string]any{"_unit": "percentUnit", "_value": 0.0},
+				"grain":    map[string]any{"_unit": "percentUnit", "_value": 100.0},
+				"blue":     map[string]any{"_unit": "percentUnit", "_value": 0.0},
+				"constant": map[string]any{"_unit": "percentUnit", "_value": 0.0},
+			},
+			"blue": map[string]any{
+				"_obj":     "channelMatrix",
+				"red":      map[string]any{"_unit": "percentUnit", "_value": 0.0},
+				"grain":    map[string]any{"_unit": "percentUnit", "_value": 0.0},
+				"blue":     map[string]any{"_unit": "percentUnit", "_value": 100.0},
+				"constant": map[string]any{"_unit": "percentUnit", "_value": 0.0},
+			},
+		},
+	}, true)
+
+	// Step G: hide Background so Smart Object is already the ONLY visible layer, then captureLayerPng.
+	// Verifies captureLayerPng does not accidentally unhide Background via toggleOptionsPalette!
+	runBP("hideBackground", []any{
+		map[string]any{
+			"_obj": "hide",
+			"null": []any{map[string]any{"_ref": "layer", "_property": "background"}},
+		},
+	}, true)
+	capOnlyVis, err := h.CaptureRegion(ctx, CaptureRegionRequest{
+		DocumentID:   created.DocumentID,
+		LayerID:      soLayerID,
+		SourceBounds: &PixelBounds{Left: 0, Top: 0, Right: 1280, Bottom: 768},
+		ApplyAlpha:   false,
+	})
+	if err != nil {
+		t.Fatalf("captureLayerRegion (only visible) failed: %v", err)
+	}
+	co2 := (10*capOnlyVis.Width + 10) * capOnlyVis.Components
+	t.Logf("<<< STEP captureLayerRegion(only visible) corner=(%d,%d,%d,%d)",
+		capOnlyVis.Data[co2], capOnlyVis.Data[co2+1], capOnlyVis.Data[co2+2], capOnlyVis.Data[co2+3])
+	if capOnlyVis.Data[co2+3] > 5 {
+		t.Fatalf("captureLayerRegion leaked hidden background when target was already sole visible layer: corner RGBA=(%d,%d,%d,%d)",
+			capOnlyVis.Data[co2], capOnlyVis.Data[co2+1], capOnlyVis.Data[co2+2], capOnlyVis.Data[co2+3])
+	}
+}
+
+func absDiff(a, b int) int {
+	if a > b {
+		return a - b
+	}
+	return b - a
 }
