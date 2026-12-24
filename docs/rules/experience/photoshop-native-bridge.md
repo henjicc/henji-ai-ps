@@ -36,3 +36,4 @@ Adobe Photoshop SDK 协议第 12 条禁止把 SDK 与 GPL、LGPL 类软件“结
 - 必须设置 `DialogModes.NO`，否则一个提示框就会让脚本一直卡住。
 - 主窗口还没显示或有模态对话框时不要执行脚本，应返回“忙”，让客户端稍后重试。
 - ExtendScript 是 ES3，没有内置 `JSON`。
+- **`ActionReference.getContainer()` 到顶时不返回 `null`**，而是返回一个底层指针为空的 `ActionReference` 壳对象；继续对其调用 `getForm()` 会抛出 Error 1208（`遇到 NULL 指针` / `NULL pointer encountered`）。递归序列化 `executeAction` 返回描述符时必须在 `getForm()` / `getDesiredClass()` 外层 `try/catch` 判停，避免动作执行成功后在反序列化阶段把结果覆盖为错误描述符。

@@ -558,7 +558,7 @@ $.global.henji = (function () {
             } else if (typeof v === "string") list.putString(v);
             else if (v instanceof Array) list.putList(buildList(v));
             else if (v._unit !== undefined) list.putUnitDouble(toID(v._unit), Number(v._value));
-            else if (v._enum !== undefined) list.putEnumerated(toID(v._enum), toID(v._value));
+            else if (v._enum !== undefined && v._ref === undefined) list.putEnumerated(toID(v._enum), toID(v._value));
             else if (v._class !== undefined) list.putClass(toID(v._class));
             else if (v._path !== undefined) list.putPath(new File(v._path));
             else if (isRefObj(v)) list.putReference(buildRef(v));
@@ -604,49 +604,68 @@ $.global.henji = (function () {
     function fromReference(ref) {
         var out = [];
         var cur = ref;
-        while (cur) {
-            var form = cur.getForm();
-            var cls = idToKey(cur.getDesiredClass());
-            if (form === ReferenceFormType.PROPERTY) {
-                out.push({ _ref: cls, _property: idToKey(cur.getProperty()) });
-            } else if (form === ReferenceFormType.IDENTIFIER) {
-                out.push({ _ref: cls, _id: cur.getIdentifier() });
-            } else if (form === ReferenceFormType.INDEX) {
-                out.push({ _ref: cls, _index: cur.getIndex() });
-            } else if (form === ReferenceFormType.NAME) {
-                out.push({ _ref: cls, _name: cur.getName() });
-            } else if (form === ReferenceFormType.ENUMERATED) {
-                out.push({ _ref: cls, _enum: idToKey(cur.getEnumeratedType()), _value: idToKey(cur.getEnumeratedValue()) });
-            } else if (form === ReferenceFormType.OFFSET) {
-                out.push({ _ref: cls, _offset: cur.getOffset() });
-            } else if (form === ReferenceFormType.CLASSTYPE) {
-                out.push({ _ref: cls });
+        // ExtendScript's ActionReference.getContainer() returns an empty wrapper with a NULL
+        // internal pointer at the top of the chain instead of null; calling getForm() on that
+        // sentinel throws Error 1208 ("NULL pointer encountered"), which signals end-of-chain.
+        for (var depth = 0; cur && depth < 32; depth++) {
+            var form, cls;
+            try {
+                form = cur.getForm();
+                cls = idToKey(cur.getDesiredClass());
+            } catch (eEnd) {
+                break;
             }
-            try { cur = cur.getContainer(); } catch (e) { cur = null; }
+            try {
+                if (form === ReferenceFormType.PROPERTY) {
+                    out.push({ _ref: cls, _property: idToKey(cur.getProperty()) });
+                } else if (form === ReferenceFormType.IDENTIFIER) {
+                    out.push({ _ref: cls, _id: cur.getIdentifier() });
+                } else if (form === ReferenceFormType.INDEX) {
+                    out.push({ _ref: cls, _index: cur.getIndex() });
+                } else if (form === ReferenceFormType.NAME) {
+                    out.push({ _ref: cls, _name: cur.getName() });
+                } else if (form === ReferenceFormType.ENUMERATED) {
+                    out.push({ _ref: cls, _enum: idToKey(cur.getEnumeratedType()), _value: idToKey(cur.getEnumeratedValue()) });
+                } else if (form === ReferenceFormType.OFFSET) {
+                    out.push({ _ref: cls, _offset: cur.getOffset() });
+                } else if (form === ReferenceFormType.CLASSTYPE) {
+                    out.push({ _ref: cls });
+                } else {
+                    break;
+                }
+            } catch (eItem) {
+                break;
+            }
+            try { cur = cur.getContainer(); } catch (eCont) { break; }
         }
         return out;
     }
 
     function fromList(list) {
         var out = [];
-        for (var i = 0; i < list.count; i++) {
-            var t = list.getType(i);
-            if (t === DescValueType.BOOLEANTYPE) out.push(list.getBoolean(i));
-            else if (t === DescValueType.INTEGERTYPE) out.push(list.getInteger(i));
-            else if (t === DescValueType.DOUBLETYPE) out.push(list.getDouble(i));
-            else if (t === DescValueType.UNITDOUBLE) out.push({ _unit: idToKey(list.getUnitDoubleType(i)), _value: list.getUnitDoubleValue(i) });
-            else if (t === DescValueType.STRINGTYPE) out.push(list.getString(i));
-            else if (t === DescValueType.ENUMERATEDTYPE) out.push({ _enum: idToKey(list.getEnumerationType(i)), _value: idToKey(list.getEnumerationValue(i)) });
-            else if (t === DescValueType.CLASSTYPE) out.push({ _class: idToKey(list.getClass(i)) });
-            else if (t === DescValueType.OBJECTTYPE) {
-                var sub = fromDescriptor(list.getObjectValue(i));
-                sub._obj = idToKey(list.getObjectType(i));
-                out.push(sub);
-            } else if (t === DescValueType.LISTTYPE) out.push(fromList(list.getList(i)));
-            else if (t === DescValueType.REFERENCETYPE) out.push(fromReference(list.getReference(i)));
-            else if (t === DescValueType.ALIASTYPE) {
-                try { out.push({ _path: list.getPath(i).fsName, _kind: "local" }); } catch (e) { out.push(null); }
-            }
+        if (!list) return out;
+        var count = 0;
+        try { count = list.count; } catch (eCnt) { return out; }
+        for (var i = 0; i < count; i++) {
+            try {
+                var t = list.getType(i);
+                if (t === DescValueType.BOOLEANTYPE) out.push(list.getBoolean(i));
+                else if (t === DescValueType.INTEGERTYPE) out.push(list.getInteger(i));
+                else if (t === DescValueType.DOUBLETYPE) out.push(list.getDouble(i));
+                else if (t === DescValueType.UNITDOUBLE) out.push({ _unit: idToKey(list.getUnitDoubleType(i)), _value: list.getUnitDoubleValue(i) });
+                else if (t === DescValueType.STRINGTYPE) out.push(list.getString(i));
+                else if (t === DescValueType.ENUMERATEDTYPE) out.push({ _enum: idToKey(list.getEnumerationType(i)), _value: idToKey(list.getEnumerationValue(i)) });
+                else if (t === DescValueType.CLASSTYPE) out.push({ _class: idToKey(list.getClass(i)) });
+                else if (t === DescValueType.OBJECTTYPE) {
+                    var sub = fromDescriptor(list.getObjectValue(i));
+                    sub._obj = idToKey(list.getObjectType(i));
+                    out.push(sub);
+                } else if (t === DescValueType.LISTTYPE) out.push(fromList(list.getList(i)));
+                else if (t === DescValueType.REFERENCETYPE) out.push(fromReference(list.getReference(i)));
+                else if (t === DescValueType.ALIASTYPE) {
+                    try { out.push({ _path: list.getPath(i).fsName, _kind: "local" }); } catch (e) { out.push(null); }
+                }
+            } catch (eElem) {}
         }
         return out;
     }
@@ -654,28 +673,32 @@ $.global.henji = (function () {
     function fromDescriptor(ad) {
         var out = {};
         if (!ad) return out;
-        for (var i = 0; i < ad.count; i++) {
-            var key = ad.getKey(i);
-            var name = idToKey(key);
-            var t = ad.getType(key);
-            if (t === DescValueType.BOOLEANTYPE) out[name] = ad.getBoolean(key);
-            else if (t === DescValueType.INTEGERTYPE) out[name] = ad.getInteger(key);
-            else if (t === DescValueType.DOUBLETYPE) out[name] = ad.getDouble(key);
-            else if (t === DescValueType.UNITDOUBLE) out[name] = { _unit: idToKey(ad.getUnitDoubleType(key)), _value: ad.getUnitDoubleValue(key) };
-            else if (t === DescValueType.STRINGTYPE) out[name] = ad.getString(key);
-            else if (t === DescValueType.ENUMERATEDTYPE) out[name] = { _enum: idToKey(ad.getEnumerationType(key)), _value: idToKey(ad.getEnumerationValue(key)) };
-            else if (t === DescValueType.CLASSTYPE) out[name] = { _class: idToKey(ad.getClass(key)) };
-            else if (t === DescValueType.OBJECTTYPE) {
-                var sub = fromDescriptor(ad.getObjectValue(key));
-                sub._obj = idToKey(ad.getObjectType(key));
-                out[name] = sub;
-            } else if (t === DescValueType.LISTTYPE) out[name] = fromList(ad.getList(key));
-            else if (t === DescValueType.REFERENCETYPE) out[name] = fromReference(ad.getReference(key));
-            else if (t === DescValueType.ALIASTYPE) {
-                try { out[name] = { _path: ad.getPath(key).fsName, _kind: "local" }; } catch (e) {}
-            } else if (DescValueType.LARGEINTEGERTYPE && t === DescValueType.LARGEINTEGERTYPE) {
-                try { out[name] = ad.getLargeInteger(key); } catch (e2) {}
-            }
+        var count = 0;
+        try { count = ad.count; } catch (eCnt) { return out; }
+        for (var i = 0; i < count; i++) {
+            try {
+                var key = ad.getKey(i);
+                var name = idToKey(key);
+                var t = ad.getType(key);
+                if (t === DescValueType.BOOLEANTYPE) out[name] = ad.getBoolean(key);
+                else if (t === DescValueType.INTEGERTYPE) out[name] = ad.getInteger(key);
+                else if (t === DescValueType.DOUBLETYPE) out[name] = ad.getDouble(key);
+                else if (t === DescValueType.UNITDOUBLE) out[name] = { _unit: idToKey(ad.getUnitDoubleType(key)), _value: ad.getUnitDoubleValue(key) };
+                else if (t === DescValueType.STRINGTYPE) out[name] = ad.getString(key);
+                else if (t === DescValueType.ENUMERATEDTYPE) out[name] = { _enum: idToKey(ad.getEnumerationType(key)), _value: idToKey(ad.getEnumerationValue(key)) };
+                else if (t === DescValueType.CLASSTYPE) out[name] = { _class: idToKey(ad.getClass(key)) };
+                else if (t === DescValueType.OBJECTTYPE) {
+                    var sub = fromDescriptor(ad.getObjectValue(key));
+                    sub._obj = idToKey(ad.getObjectType(key));
+                    out[name] = sub;
+                } else if (t === DescValueType.LISTTYPE) out[name] = fromList(ad.getList(key));
+                else if (t === DescValueType.REFERENCETYPE) out[name] = fromReference(ad.getReference(key));
+                else if (t === DescValueType.ALIASTYPE) {
+                    try { out[name] = { _path: ad.getPath(key).fsName, _kind: "local" }; } catch (e) {}
+                } else if (DescValueType.LARGEINTEGERTYPE && t === DescValueType.LARGEINTEGERTYPE) {
+                    try { out[name] = ad.getLargeInteger(key); } catch (e2) {}
+                }
+            } catch (eKey) {}
         }
         return out;
     }

@@ -341,7 +341,10 @@ func TestLiveCompanionHostScript(t *testing.T) {
 		t.Fatalf("empty selection batchPlay got %+v, want [{}]", bpEmpty.Results)
 	}
 
-	// 3. Set rectangular selection via batchPlay and read it back via batchPlay.
+	// 3. Set rectangular selection via batchPlay and verify result descriptor has no error.
+	var bpSet struct {
+		Results []map[string]any `json:"results"`
+	}
 	if err := h.Call(ctx, "batchPlay", map[string]any{
 		"descriptors": []any{
 			map[string]any{
@@ -357,8 +360,14 @@ func TestLiveCompanionHostScript(t *testing.T) {
 			},
 		},
 		"withState": true,
-	}, new(any)); err != nil {
+	}, &bpSet); err != nil {
 		t.Fatal(err)
+	}
+	if len(bpSet.Results) != 1 {
+		t.Fatalf("set selection batchPlay returned %d results, want 1", len(bpSet.Results))
+	}
+	if bpSet.Results[0]["_obj"] == "error" {
+		t.Fatalf("set selection batchPlay returned error descriptor: %+v", bpSet.Results[0])
 	}
 
 	// 4. Verify CaptureRegion (direct memory read + sRGB) and selectionOnly mask read.
@@ -484,6 +493,183 @@ func TestLiveCompanionHostScript(t *testing.T) {
 	}, new(any)); err != nil {
 		t.Fatalf("layerMove failed: %v", err)
 	}
+
+	// 8. Verify full UXP-style batchPlay placement + auto-align + color-correction descriptors
+	// return zero error descriptors on Photoshop 2021+.
+	mustBatchPlay := func(label string, descs []any, withState bool) []map[string]any {
+		t.Helper()
+		var out struct {
+			Results []map[string]any `json:"results"`
+		}
+		if err := h.Call(ctx, "batchPlay", map[string]any{
+			"descriptors": descs,
+			"withState":   withState,
+		}, &out); err != nil {
+			t.Fatalf("%s batchPlay RPC error: %v", label, err)
+		}
+		if len(out.Results) != len(descs) {
+			t.Fatalf("%s batchPlay returned %d results, want %d", label, len(out.Results), len(descs))
+		}
+		for idx, item := range out.Results {
+			if item["_obj"] == "error" {
+				t.Fatalf("%s batchPlay[%d] returned error descriptor: %+v", label, idx, item)
+			}
+		}
+		return out.Results
+	}
+
+	mustBatchPlay("placeEvent", []any{
+		map[string]any{
+			"_obj": "placeEvent",
+			"null": map[string]any{"_path": filepath.ToSlash(placePath), "_kind": "local"},
+			"freeTransformCenterState": map[string]any{
+				"_enum":  "quadCenterState",
+				"_value": "QCSAverage",
+			},
+			"offset": map[string]any{
+				"_obj":       "offset",
+				"horizontal": map[string]any{"_unit": "pixelsUnit", "_value": 0},
+				"vertical":   map[string]any{"_unit": "pixelsUnit", "_value": 0},
+			},
+		},
+	}, true)
+
+	// Read active layer ID and query smartObjectMore via batchPlay get.
+	var stAfterPlace struct {
+		Documents []struct {
+			ID             int   `json:"id"`
+			ActiveLayerIDs []int `json:"activeLayerIds"`
+		} `json:"documents"`
+	}
+	if err := h.Call(ctx, "fullState", nil, &stAfterPlace); err != nil {
+		t.Fatal(err)
+	}
+	soLayerID := 0
+	for _, d := range stAfterPlace.Documents {
+		if d.ID == created.DocumentID && len(d.ActiveLayerIDs) > 0 {
+			soLayerID = d.ActiveLayerIDs[0]
+		}
+	}
+	if soLayerID <= 0 {
+		t.Fatalf("failed to identify placed smart object layer ID")
+	}
+	soInfo := mustBatchPlay("get smartObjectMore", []any{
+		map[string]any{
+			"_obj": "get",
+			"_target": []any{
+				map[string]any{"_property": "smartObjectMore"},
+				map[string]any{"_ref": "layer", "_id": soLayerID},
+				map[string]any{"_ref": "document", "_id": created.DocumentID},
+			},
+		},
+	}, false)
+	if soInfo[0]["smartObjectMore"] == nil {
+		t.Fatalf("smartObjectMore missing in batchPlay get result: %+v", soInfo[0])
+	}
+
+	mustBatchPlay("transform+curves+channelMixer+mask", []any{
+		map[string]any{
+			"_obj":    "select",
+			"_target": []any{map[string]any{"_ref": "layer", "_id": soLayerID}},
+			"makeVisible": false,
+		},
+		map[string]any{
+			"_obj":    "transform",
+			"_target": []any{map[string]any{"_ref": "layer", "_enum": "ordinal", "_value": "targetEnum"}},
+			"freeTransformCenterState": map[string]any{"_enum": "quadCenterState", "_value": "QCSIndependent"},
+			"position": map[string]any{
+				"_obj":       "paint",
+				"horizontal": map[string]any{"_unit": "pixelsUnit", "_value": 400},
+				"vertical":   map[string]any{"_unit": "pixelsUnit", "_value": 300},
+			},
+			"offset": map[string]any{
+				"_obj":       "offset",
+				"horizontal": map[string]any{"_unit": "pixelsUnit", "_value": 10},
+				"vertical":   map[string]any{"_unit": "pixelsUnit", "_value": -5},
+			},
+			"width":  map[string]any{"_unit": "percentUnit", "_value": 105},
+			"height": map[string]any{"_unit": "percentUnit", "_value": 105},
+			"interfaceIconFrameDimmed": map[string]any{"_enum": "interpolationType", "_value": "bicubicAutomatic"},
+		},
+		map[string]any{
+			"_obj":       "curves",
+			"presetKind": map[string]any{"_enum": "presetKindType", "_value": "presetKindCustom"},
+			"adjustment": []any{
+				map[string]any{
+					"_obj":    "curvesAdjustment",
+					"channel": map[string]any{"_ref": "channel", "_enum": "channel", "_value": "composite"},
+					"curve": []any{
+						map[string]any{"_obj": "paint", "horizontal": 0, "vertical": 0},
+						map[string]any{"_obj": "paint", "horizontal": 128, "vertical": 134},
+						map[string]any{"_obj": "paint", "horizontal": 255, "vertical": 255},
+					},
+				},
+			},
+		},
+		map[string]any{
+			"_obj":       "channelMixer",
+			"presetKind": map[string]any{"_enum": "presetKindType", "_value": "presetKindCustom"},
+			"red": map[string]any{
+				"_obj":     "channelMatrix",
+				"red":      map[string]any{"_unit": "percentUnit", "_value": 100},
+				"grain":    map[string]any{"_unit": "percentUnit", "_value": 0},
+				"blue":     map[string]any{"_unit": "percentUnit", "_value": 0},
+				"constant": map[string]any{"_unit": "percentUnit", "_value": 0},
+			},
+			"grain": map[string]any{
+				"_obj":     "channelMatrix",
+				"red":      map[string]any{"_unit": "percentUnit", "_value": 0},
+				"grain":    map[string]any{"_unit": "percentUnit", "_value": 100},
+				"blue":     map[string]any{"_unit": "percentUnit", "_value": 0},
+				"constant": map[string]any{"_unit": "percentUnit", "_value": 0},
+			},
+			"blue": map[string]any{
+				"_obj":     "channelMatrix",
+				"red":      map[string]any{"_unit": "percentUnit", "_value": 0},
+				"grain":    map[string]any{"_unit": "percentUnit", "_value": 0},
+				"blue":     map[string]any{"_unit": "percentUnit", "_value": 100},
+				"constant": map[string]any{"_unit": "percentUnit", "_value": 0},
+			},
+		},
+		map[string]any{
+			"_obj":    "set",
+			"_target": []any{map[string]any{"_ref": "channel", "_property": "selection"}},
+			"to": map[string]any{
+				"_obj":   "rectangle",
+				"top":    map[string]any{"_unit": "pixelsUnit", "_value": 100},
+				"left":   map[string]any{"_unit": "pixelsUnit", "_value": 120},
+				"bottom": map[string]any{"_unit": "pixelsUnit", "_value": 340},
+				"right":  map[string]any{"_unit": "pixelsUnit", "_value": 420},
+			},
+		},
+		map[string]any{
+			"_obj":  "make",
+			"new":   map[string]any{"_class": "channel"},
+			"at":    map[string]any{"_ref": "channel", "_enum": "channel", "_value": "mask"},
+			"using": map[string]any{"_enum": "userMaskEnabled", "_value": "revealSelection"},
+		},
+		map[string]any{
+			"_obj":    "set",
+			"_target": []any{map[string]any{"_ref": "layer", "_enum": "ordinal", "_value": "targetEnum"}},
+			"to": map[string]any{
+				"_obj":            "layer",
+				"userMaskFeather": map[string]any{"_unit": "pixelsUnit", "_value": 4},
+			},
+		},
+		map[string]any{
+			"_obj":    "set",
+			"_target": []any{map[string]any{"_ref": "channel", "_property": "selection"}},
+			"to":      map[string]any{"_enum": "ordinal", "_value": "none"},
+		},
+		map[string]any{
+			"_obj": "placedLayerReplaceContents",
+			"null": map[string]any{"_path": filepath.ToSlash(placePath), "_kind": "local"},
+		},
+		map[string]any{
+			"_obj":    "placedLayerResetTransforms",
+			"_target": []any{map[string]any{"_ref": "layer", "_id": soLayerID}},
+		},
+	}, true)
 }
 
 // Empirically probes whether Photoshop converts an sRGB-chunk PNG (UXP's current tagging) vs
