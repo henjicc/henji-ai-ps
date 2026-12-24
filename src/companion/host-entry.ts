@@ -1,3 +1,7 @@
+import {
+  registerWebViewImageDecoder,
+  type WebViewImageDecoder,
+} from "../core/media/in-memory-frame";
 import { initLanguageFromHost, setLanguage } from "../i18n";
 import { warmConfiguredProviderEndpoints } from "../infrastructure/ai-sdk";
 import { hydrateComfyUiWorkflows } from "../infrastructure/comfyui";
@@ -119,9 +123,90 @@ export function syncCompanionLocaleFromHost(locale?: string): void {
   }
 }
 
+/** Direct in-process Chromium `createImageBitmap` decoder for Desktop Companion
+ * host runtime: avoids base64 + iframe postMessage copies and decodes full-res
+ * PNG/JPEG/WebP natively in C++. */
+function createCompanionInProcessImageDecoder(): WebViewImageDecoder | null {
+  if (typeof globalThis.createImageBitmap !== "function") return null;
+  const hasOffscreen = typeof globalThis.OffscreenCanvas === "function";
+  const hasDocument =
+    typeof document !== "undefined" && typeof document.createElement === "function";
+  if (!hasOffscreen && !hasDocument) return null;
+
+  return {
+    inProcess: true,
+    isReady: () => true,
+    async decode(bytes, mimeType, maxEdge) {
+      const safeBytes =
+        bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
+          ? (bytes as Uint8Array<ArrayBuffer>)
+          : bytes.slice();
+      const blob = new Blob([safeBytes], { type: mimeType || "image/png" });
+      const bitmap = await createImageBitmap(blob);
+      try {
+        const sourceWidth = bitmap.width;
+        const sourceHeight = bitmap.height;
+        if (sourceWidth <= 0 || sourceHeight <= 0) return null;
+
+        let targetWidth = sourceWidth;
+        let targetHeight = sourceHeight;
+        if (
+          typeof maxEdge === "number" &&
+          Number.isFinite(maxEdge) &&
+          maxEdge > 0 &&
+          Math.max(sourceWidth, sourceHeight) > maxEdge
+        ) {
+          const scale = maxEdge / Math.max(sourceWidth, sourceHeight);
+          targetWidth = Math.max(1, Math.round(sourceWidth * scale));
+          targetHeight = Math.max(1, Math.round(sourceHeight * scale));
+        }
+
+        const canvas = hasOffscreen
+          ? new OffscreenCanvas(targetWidth, targetHeight)
+          : (() => {
+              const el = document.createElement("canvas");
+              el.width = targetWidth;
+              el.height = targetHeight;
+              return el;
+            })();
+        const ctx = canvas.getContext("2d", {
+          willReadFrequently: true,
+        }) as
+          | OffscreenCanvasRenderingContext2D
+          | CanvasRenderingContext2D
+          | null;
+        if (!ctx) return null;
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = "high";
+        ctx.clearRect(0, 0, targetWidth, targetHeight);
+        ctx.drawImage(bitmap, 0, 0, targetWidth, targetHeight);
+        const imageData = ctx.getImageData(0, 0, targetWidth, targetHeight);
+        const rgba = new Uint8Array(
+          imageData.data.buffer,
+          imageData.data.byteOffset,
+          imageData.data.byteLength,
+        );
+        return {
+          width: targetWidth,
+          height: targetHeight,
+          rgba,
+          sourceWidth,
+          sourceHeight,
+        };
+      } finally {
+        bitmap.close();
+      }
+    },
+  };
+}
+
 export async function startCompanionHostRuntime(
   iframe: HTMLIFrameElement,
 ): Promise<void> {
+  const inProcessDecoder = createCompanionInProcessImageDecoder();
+  if (inProcessDecoder) {
+    registerWebViewImageDecoder(inProcessDecoder);
+  }
   try {
     await applyPendingPluginResetIfNeeded({
       clearTaskHistory: clearPersistedTaskHistory,

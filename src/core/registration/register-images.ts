@@ -177,28 +177,6 @@ function resizeGray(source: GrayImage, scale: number): GrayImage {
   return { width, height, data, validMask };
 }
 
-function sample(image: GrayImage, x: number, y: number): number {
-  const ix = Math.max(0, Math.min(image.width - 1, Math.round(x)));
-  const iy = Math.max(0, Math.min(image.height - 1, Math.round(y)));
-  return image.data[iy * image.width + ix];
-}
-
-function bilinearSample(image: GrayImage, x: number, y: number): number {
-  const x0 = Math.floor(x);
-  const y0 = Math.floor(y);
-  const x1 = Math.min(image.width - 1, x0 + 1);
-  const y1 = Math.min(image.height - 1, y0 + 1);
-  const fx = x - x0;
-  const fy = y - y0;
-  const top =
-    image.data[y0 * image.width + x0] * (1 - fx) +
-    image.data[y0 * image.width + x1] * fx;
-  const bottom =
-    image.data[y1 * image.width + x0] * (1 - fx) +
-    image.data[y1 * image.width + x1] * fx;
-  return top * (1 - fy) + bottom * fy;
-}
-
 function descriptorPairs(): Int8Array {
   const pairs = new Int8Array(DESCRIPTOR_BITS * 4);
   let state = 0x6d2b79f5;
@@ -220,60 +198,100 @@ function descriptorPairs(): Int8Array {
 
 const BRIEF_PAIRS = descriptorPairs();
 
+const INV_MASK_WEIGHT_REG = new Float32Array([0, 1, 0.5, 1 / 3, 0.25]);
+
 function smoothGrayImage(image: GrayImage): GrayImage {
   const { width, height, data, validMask } = image;
   if (width < 6 || height < 6) return image;
-  const horiz = new Float32Array(width * height);
   const out = new Float32Array(width * height);
+  let prevH = new Float32Array(width);
+  let currH = new Float32Array(width);
+  let nextH = new Float32Array(width);
+  const lastX = width - 1;
+
   if (!validMask) {
-    for (let y = 0; y < height; y++) {
-      const row = y * width;
-      horiz[row] = (data[row] * 3 + data[row + 1]) * 0.25;
-      for (let x = 1; x < width - 1; x++) {
-        const idx = row + x;
-        horiz[idx] = (data[idx - 1] + data[idx] * 2 + data[idx + 1]) * 0.25;
-      }
-      const last = row + width - 1;
-      horiz[last] = (data[last - 1] + data[last] * 3) * 0.25;
+    currH[0] = (data[0] * 3 + data[1]) * 0.25;
+    for (let x = 1; x < lastX; x++) {
+      currH[x] = (data[x - 1] + data[x] * 2 + data[x + 1]) * 0.25;
     }
+    currH[lastX] = (data[lastX - 1] + data[lastX] * 3) * 0.25;
+    prevH.set(currH);
+
     for (let y = 0; y < height; y++) {
-      const row = y * width;
-      const uRow = (y > 0 ? y - 1 : 0) * width;
-      const dRow = (y + 1 < height ? y + 1 : y) * width;
-      for (let x = 0; x < width; x++) {
-        out[row + x] =
-          (horiz[uRow + x] + horiz[row + x] * 2 + horiz[dRow + x]) * 0.25;
+      if (y + 1 < height) {
+        const nextRow = (y + 1) * width;
+        nextH[0] = (data[nextRow] * 3 + data[nextRow + 1]) * 0.25;
+        for (let x = 1; x < lastX; x++) {
+          const idx = nextRow + x;
+          nextH[x] = (data[idx - 1] + data[idx] * 2 + data[idx + 1]) * 0.25;
+        }
+        const last = nextRow + lastX;
+        nextH[lastX] = (data[last - 1] + data[last] * 3) * 0.25;
+      } else {
+        nextH = currH;
       }
+      const row = y * width;
+      for (let x = 0; x < width; x++) {
+        out[row + x] = (prevH[x] + currH[x] * 2 + nextH[x]) * 0.25;
+      }
+      const tmp = prevH;
+      prevH = currH;
+      currH = nextH;
+      nextH = tmp;
     }
     return { width, height, data: out, validMask };
   }
-  for (let y = 0; y < height; y++) {
-    const row = y * width;
-    for (let x = 0; x < width; x++) {
-      const idx = row + x;
-      if (!validMask[idx]) continue;
-      const l = x > 0 ? idx - 1 : idx;
-      const r = x + 1 < width ? idx + 1 : idx;
-      const wl = validMask[l] ? 1 : 0;
-      const wr = validMask[r] ? 1 : 0;
-      horiz[idx] = (data[l] * wl + data[idx] * 2 + data[r] * wr) / (wl + 2 + wr);
-    }
+
+  for (let x = 0; x < width; x++) {
+    if (!validMask[x]) continue;
+    const l = x > 0 ? x - 1 : x;
+    const r = x < lastX ? x + 1 : x;
+    const wl = validMask[l] ? 1 : 0;
+    const wr = validMask[r] ? 1 : 0;
+    currH[x] =
+      (data[l] * wl + data[x] * 2 + data[r] * wr) *
+      INV_MASK_WEIGHT_REG[wl + 2 + wr];
   }
+  prevH.set(currH);
+
   for (let y = 0; y < height; y++) {
-    const yUp = y > 0 ? y - 1 : y;
+    const yUp = y > 0 ? y - 1 : 0;
     const yDn = y + 1 < height ? y + 1 : y;
+    if (y + 1 < height) {
+      const nextRow = (y + 1) * width;
+      for (let x = 0; x < width; x++) {
+        const idx = nextRow + x;
+        if (!validMask[idx]) {
+          nextH[x] = 0;
+          continue;
+        }
+        const l = x > 0 ? idx - 1 : idx;
+        const r = x < lastX ? idx + 1 : idx;
+        const wl = validMask[l] ? 1 : 0;
+        const wr = validMask[r] ? 1 : 0;
+        nextH[x] =
+          (data[l] * wl + data[idx] * 2 + data[r] * wr) *
+          INV_MASK_WEIGHT_REG[wl + 2 + wr];
+      }
+    } else {
+      nextH = currH;
+    }
     const row = y * width;
     const uRow = yUp * width;
     const dRow = yDn * width;
     for (let x = 0; x < width; x++) {
       const idx = row + x;
       if (!validMask[idx]) continue;
-      const u = uRow + x;
-      const d = dRow + x;
-      const wu = validMask[u] ? 1 : 0;
-      const wd = validMask[d] ? 1 : 0;
-      out[idx] = (horiz[u] * wu + horiz[idx] * 2 + horiz[d] * wd) / (wu + 2 + wd);
+      const wu = validMask[uRow + x] ? 1 : 0;
+      const wd = validMask[dRow + x] ? 1 : 0;
+      out[idx] =
+        (prevH[x] * wu + currH[x] * 2 + nextH[x] * wd) *
+        INV_MASK_WEIGHT_REG[wu + 2 + wd];
     }
+    const tmp = prevH;
+    prevH = currH;
+    currH = nextH;
+    nextH = tmp;
   }
   return { width, height, data: out, validMask };
 }
@@ -281,11 +299,25 @@ function smoothGrayImage(image: GrayImage): GrayImage {
 function describe(image: GrayImage, x: number, y: number): Uint32Array {
   // Intensity-centroid orientation on the smoothed image stays stable under
   // contrast shifts while rejecting 180-degree flipped or symmetric false matches.
+  const w = image.width;
+  const h = image.height;
+  const data = image.data;
+  const maxXi = w - 1;
+  const maxYi = h - 1;
+  const rxCenter = Math.round(x);
+  const ryCenter = Math.round(y);
   let mx = 0;
   let my = 0;
   for (let oy = -6; oy <= 6; oy += 2) {
+    let iy = ryCenter + oy;
+    if (iy < 0) iy = 0;
+    else if (iy > maxYi) iy = maxYi;
+    const row = iy * w;
     for (let ox = -6; ox <= 6; ox += 2) {
-      const value = sample(image, x + ox, y + oy) + 3;
+      let ix = rxCenter + ox;
+      if (ix < 0) ix = 0;
+      else if (ix > maxXi) ix = maxXi;
+      const value = data[row + ix] + 3;
       mx += ox * value;
       my += oy * value;
     }
@@ -294,23 +326,94 @@ function describe(image: GrayImage, x: number, y: number): Uint32Array {
   const cos = Math.cos(angle);
   const sin = Math.sin(angle);
   const out = new Uint32Array(DESCRIPTOR_WORDS);
-  for (let bit = 0; bit < DESCRIPTOR_BITS; bit++) {
-    const offset = bit * 4;
-    const x1 = BRIEF_PAIRS[offset];
-    const y1 = BRIEF_PAIRS[offset + 1];
-    const x2 = BRIEF_PAIRS[offset + 2];
-    const y2 = BRIEF_PAIRS[offset + 3];
-    const p1 = bilinearSample(
-      image,
-      Math.max(0, Math.min(image.width - 1.001, x + x1 * cos - y1 * sin)),
-      Math.max(0, Math.min(image.height - 1.001, y + x1 * sin + y1 * cos)),
-    );
-    const p2 = bilinearSample(
-      image,
-      Math.max(0, Math.min(image.width - 1.001, x + x2 * cos - y2 * sin)),
-      Math.max(0, Math.min(image.height - 1.001, y + x2 * sin + y2 * cos)),
-    );
-    if (p1 < p2) out[bit >>> 5] |= 1 << (bit & 31);
+  const maxXf = w - 1.001;
+  const maxYf = h - 1.001;
+  const interior =
+    x >= PATCH_RADIUS + 1 &&
+    x <= maxXf - PATCH_RADIUS - 1 &&
+    y >= PATCH_RADIUS + 1 &&
+    y <= maxYf - PATCH_RADIUS - 1;
+
+  if (interior) {
+    for (let bit = 0; bit < DESCRIPTOR_BITS; bit++) {
+      const offset = bit * 4;
+      const x1 = BRIEF_PAIRS[offset];
+      const y1 = BRIEF_PAIRS[offset + 1];
+      const x2 = BRIEF_PAIRS[offset + 2];
+      const y2 = BRIEF_PAIRS[offset + 3];
+
+      const sx1 = x + x1 * cos - y1 * sin;
+      const sy1 = y + x1 * sin + y1 * cos;
+      const ix1 = sx1 | 0;
+      const iy1 = sy1 | 0;
+      const fx1 = sx1 - ix1;
+      const fy1 = sy1 - iy1;
+      const o10 = iy1 * w + ix1;
+      const o11 = o10 + w;
+      const p1 =
+        (data[o10] * (1 - fx1) + data[o10 + 1] * fx1) * (1 - fy1) +
+        (data[o11] * (1 - fx1) + data[o11 + 1] * fx1) * fy1;
+
+      const sx2 = x + x2 * cos - y2 * sin;
+      const sy2 = y + x2 * sin + y2 * cos;
+      const ix2 = sx2 | 0;
+      const iy2 = sy2 | 0;
+      const fx2 = sx2 - ix2;
+      const fy2 = sy2 - iy2;
+      const o20 = iy2 * w + ix2;
+      const o21 = o20 + w;
+      const p2 =
+        (data[o20] * (1 - fx2) + data[o20 + 1] * fx2) * (1 - fy2) +
+        (data[o21] * (1 - fx2) + data[o21 + 1] * fx2) * fy2;
+
+      if (p1 < p2) out[bit >>> 5] |= 1 << (bit & 31);
+    }
+  } else {
+    for (let bit = 0; bit < DESCRIPTOR_BITS; bit++) {
+      const offset = bit * 4;
+      const x1 = BRIEF_PAIRS[offset];
+      const y1 = BRIEF_PAIRS[offset + 1];
+      const x2 = BRIEF_PAIRS[offset + 2];
+      const y2 = BRIEF_PAIRS[offset + 3];
+
+      let sx1 = x + x1 * cos - y1 * sin;
+      let sy1 = y + x1 * sin + y1 * cos;
+      if (sx1 < 0) sx1 = 0;
+      else if (sx1 > maxXf) sx1 = maxXf;
+      if (sy1 < 0) sy1 = 0;
+      else if (sy1 > maxYf) sy1 = maxYf;
+      const ix1 = sx1 | 0;
+      const iy1 = sy1 | 0;
+      const ix1n = ix1 < maxXi ? ix1 + 1 : maxXi;
+      const iy1n = iy1 < maxYi ? iy1 + 1 : maxYi;
+      const fx1 = sx1 - ix1;
+      const fy1 = sy1 - iy1;
+      const r10 = iy1 * w;
+      const r11 = iy1n * w;
+      const p1 =
+        (data[r10 + ix1] * (1 - fx1) + data[r10 + ix1n] * fx1) * (1 - fy1) +
+        (data[r11 + ix1] * (1 - fx1) + data[r11 + ix1n] * fx1) * fy1;
+
+      let sx2 = x + x2 * cos - y2 * sin;
+      let sy2 = y + x2 * sin + y2 * cos;
+      if (sx2 < 0) sx2 = 0;
+      else if (sx2 > maxXf) sx2 = maxXf;
+      if (sy2 < 0) sy2 = 0;
+      else if (sy2 > maxYf) sy2 = maxYf;
+      const ix2 = sx2 | 0;
+      const iy2 = sy2 | 0;
+      const ix2n = ix2 < maxXi ? ix2 + 1 : maxXi;
+      const iy2n = iy2 < maxYi ? iy2 + 1 : maxYi;
+      const fx2 = sx2 - ix2;
+      const fy2 = sy2 - iy2;
+      const r20 = iy2 * w;
+      const r21 = iy2n * w;
+      const p2 =
+        (data[r20 + ix2] * (1 - fx2) + data[r20 + ix2n] * fx2) * (1 - fy2) +
+        (data[r21 + ix2] * (1 - fx2) + data[r21 + ix2n] * fx2) * fy2;
+
+      if (p1 < p2) out[bit >>> 5] |= 1 << (bit & 31);
+    }
   }
   return out;
 }
@@ -612,12 +715,14 @@ function nearest(
       v1 = (v1 & 0x33333333) + ((v1 >>> 2) & 0x33333333);
       distance +=
         Math.imul((v1 + (v1 >>> 4)) & 0x0f0f0f0f, 0x01010101) >>> 24;
+      if (distance >= secondDistance) continue;
 
       let v2 = a2 ^ packed[off + 2];
       v2 -= (v2 >>> 1) & 0x55555555;
       v2 = (v2 & 0x33333333) + ((v2 >>> 2) & 0x33333333);
       distance +=
         Math.imul((v2 + (v2 >>> 4)) & 0x0f0f0f0f, 0x01010101) >>> 24;
+      if (distance >= secondDistance) continue;
 
       let v3 = a3 ^ packed[off + 3];
       v3 -= (v3 >>> 1) & 0x55555555;
@@ -1184,6 +1289,36 @@ export function evaluateRegistrationStructuralScore(
   );
 }
 
+/** Score two transforms against the exact same frames while computing normalized
+ * luminance and signed gradients only once. */
+export function evaluateRegistrationStructuralScorePair(
+  referenceFrame: RegistrationFrame,
+  movingFrame: RegistrationFrame,
+  first: SimilarityTransform,
+  second: SimilarityTransform,
+): [
+  { score: number; changedFraction: number },
+  { score: number; changedFraction: number },
+] {
+  if (
+    referenceFrame.width !== movingFrame.width ||
+    referenceFrame.height !== movingFrame.height
+  ) {
+    return [
+      { score: 0, changedFraction: 1 },
+      { score: 0, changedFraction: 1 },
+    ];
+  }
+  const refGray = frameToGray(referenceFrame);
+  const movGray = frameToGray(movingFrame);
+  const refGrad = signedGradients(refGray);
+  const movGrad = signedGradients(movGray);
+  return [
+    robustStructuralScore(refGray, movGray, first, refGrad, movGrad),
+    robustStructuralScore(refGray, movGray, second, refGrad, movGrad),
+  ];
+}
+
 interface LocalAnchorEvidence {
   cells: number;
   spread: number;
@@ -1201,6 +1336,33 @@ function evaluateLocalAnchors(
   options: RegistrationOptions,
   validBox?: { width: number; height: number } | null,
 ): LocalAnchorEvidence {
+  const ta = transform.a;
+  const tb = transform.b;
+  const tc = transform.c ?? -tb;
+  const td = transform.d ?? ta;
+  const det = ta * td - tb * tc;
+  const hasInverse = Math.abs(det) >= 1e-8;
+  const invDet = hasInverse ? 1 / det : 0;
+  const ia = td * invDet;
+  const ic = -tc * invDet;
+  const ib = -tb * invDet;
+  const id = ta * invDet;
+  const ttx = transform.tx;
+  const tty = transform.ty;
+
+  const refW = reference.width;
+  const refH = reference.height;
+  const movW = moving.width;
+  const movH = moving.height;
+  const maxRefX = refW - 1;
+  const maxRefY = refH - 1;
+  const maxMovX = movW - 1;
+  const maxMovY = movH - 1;
+  const refData = reference.data;
+  const movData = moving.data;
+  const refMask = reference.validMask;
+  const movMask = moving.validMask;
+
   const cells = new Set<number>();
   let minX = Infinity;
   let minY = Infinity;
@@ -1212,14 +1374,14 @@ function evaluateLocalAnchors(
       options.gridColumns - 1,
       Math.max(
         0,
-        Math.floor((match.referenceX / reference.width) * options.gridColumns),
+        Math.floor((match.referenceX / refW) * options.gridColumns),
       ),
     );
     const row = Math.min(
       options.gridRows - 1,
       Math.max(
         0,
-        Math.floor((match.referenceY / reference.height) * options.gridRows),
+        Math.floor((match.referenceY / refH) * options.gridRows),
       ),
     );
     cells.add(row * options.gridColumns + column);
@@ -1227,6 +1389,7 @@ function evaluateLocalAnchors(
     minY = Math.min(minY, match.referenceY);
     maxX = Math.max(maxX, match.referenceX);
     maxY = Math.max(maxY, match.referenceY);
+    if (!hasInverse) continue;
 
     let count = 0;
     let refSum = 0;
@@ -1235,39 +1398,54 @@ function evaluateLocalAnchors(
     let movingSquared = 0;
     let product = 0;
     for (let oy = -8; oy <= 8; oy += 2) {
+      const ry = match.referenceY + oy;
+      if (ry < 0 || ry >= refH) continue;
+      const dyT = ry - tty;
+      const baseMx = ic * dyT - ia * ttx;
+      const baseMy = id * dyT - ib * ttx;
+      const refY = Math.round(ry);
+      const ry0 = Math.floor(ry);
+      const ry1 = ry0 < maxRefY ? ry0 + 1 : maxRefY;
+      const rfy = ry - ry0;
+      const rInvFy = 1 - rfy;
+      const rRow0 = ry0 * refW;
+      const rRow1 = ry1 * refW;
       for (let ox = -8; ox <= 8; ox += 2) {
         const rx = match.referenceX + ox;
-        const ry = match.referenceY + oy;
-        const source = inverseTransformPoint(transform, rx, ry);
-        if (!source) continue;
-        const mx = source.x;
-        const my = source.y;
-        if (
-          rx < 0 ||
-          ry < 0 ||
-          rx >= reference.width ||
-          ry >= reference.height ||
-          mx < 0 ||
-          my < 0 ||
-          mx >= moving.width - 1 ||
-          my >= moving.height - 1
-        ) {
+        if (rx < 0 || rx >= refW) continue;
+        const mx = ia * rx + baseMx;
+        const my = ib * rx + baseMy;
+        if (mx < 0 || my < 0 || mx >= maxMovX || my >= maxMovY) {
           continue;
         }
         const refX = Math.round(rx);
-        const refY = Math.round(ry);
         const movingX = Math.round(mx);
         const movingY = Math.round(my);
         if (
-          (reference.validMask &&
-            !reference.validMask[refY * reference.width + refX]) ||
-          (moving.validMask &&
-            !moving.validMask[movingY * moving.width + movingX])
+          (refMask && !refMask[refY * refW + refX]) ||
+          (movMask && !movMask[movingY * movW + movingX])
         ) {
           continue;
         }
-        const refValue = bilinearSample(reference, rx, ry);
-        const movingValue = bilinearSample(moving, mx, my);
+        const rx0 = Math.floor(rx);
+        const rx1 = rx0 < maxRefX ? rx0 + 1 : maxRefX;
+        const rfx = rx - rx0;
+        const refValue =
+          (refData[rRow0 + rx0] * (1 - rfx) + refData[rRow0 + rx1] * rfx) * rInvFy +
+          (refData[rRow1 + rx0] * (1 - rfx) + refData[rRow1 + rx1] * rfx) * rfy;
+
+        const mx0 = Math.floor(mx);
+        const my0 = Math.floor(my);
+        const mx1 = mx0 < maxMovX ? mx0 + 1 : maxMovX;
+        const my1 = my0 < maxMovY ? my0 + 1 : maxMovY;
+        const mfx = mx - mx0;
+        const mfy = my - my0;
+        const mRow0 = my0 * movW;
+        const mRow1 = my1 * movW;
+        const movingValue =
+          (movData[mRow0 + mx0] * (1 - mfx) + movData[mRow0 + mx1] * mfx) * (1 - mfy) +
+          (movData[mRow1 + mx0] * (1 - mfx) + movData[mRow1 + mx1] * mfx) * mfy;
+
         count++;
         refSum += refValue;
         movingSum += movingValue;

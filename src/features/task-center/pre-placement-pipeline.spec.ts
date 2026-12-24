@@ -655,7 +655,7 @@ describe("pre-placement in-memory pipeline & fused Smart Object write", () => {
     expect(decoded!.rgba[centerOff + 2]).toBe(124); // B was constant 120 + delta(+4) = 124
   });
 
-  it("falls back safely to a single clamped PS Smart Object replacement when localDeformation is also active", async () => {
+  it("pre-bakes localDeformation together with spatial harmonization purely in memory with zero PS Smart Object replacement", async () => {
     const srcW = 192;
     const srcH = 192;
     const selW = 1920;
@@ -688,31 +688,9 @@ describe("pre-placement in-memory pipeline & fused Smart Object write", () => {
     const pngBytes = encodePng(movRgba, srcW, srcH, 4);
     const media = inspectImageBytes(pngBytes, "image/png");
 
-    // Mock smartObjectMore returning native 192x192 inside 1920x1920 selection, then replace success.
-    mocks.batchPlay
-      .mockResolvedValueOnce([
-        {
-          smartObjectMore: {
-            size: { width: srcW, height: srcH },
-            transform: [0, 0, selW, 0, selW, selH, 0, selH],
-          },
-        },
-      ])
-      .mockResolvedValueOnce([{}, {}, {}]);
-
-    mocks.getPixels.mockResolvedValue({
-      imageData: {
-        width: srcW,
-        height: srcH,
-        components: 4,
-        getData: vi.fn().mockResolvedValue(new Uint8Array(movRgba)),
-        dispose: vi.fn().mockResolvedValue(undefined),
-      },
-      sourceBounds: { left: 0, top: 0, right: selW, bottom: selH },
-      level: 0,
-    });
-
-    let returnedOverride: unknown = "unset";
+    let returnedOverride:
+      | { overrideBytes?: Uint8Array; overrideExtension?: string }
+      | undefined;
     mocks.placeImageToSelection.mockImplementationOnce(async (...args: unknown[]) => {
       const finalizeBeforeCommit = args[8] as ((layerId: number) => Promise<void>) | undefined;
       const revealOptions = args[9] as
@@ -723,7 +701,9 @@ describe("pre-placement in-memory pipeline & fused Smart Object write", () => {
               media: InspectedImageMedia;
               documentMode?: unknown;
               documentBounds?: { width: number; height: number } | null;
-            }) => Promise<unknown>;
+            }) => Promise<
+              { overrideBytes?: Uint8Array; overrideExtension?: string } | undefined
+            >;
             onModalEntered?: (ctx: {
               executionContext: unknown;
               markSelectionCleared: () => void;
@@ -754,7 +734,7 @@ describe("pre-placement in-memory pipeline & fused Smart Object write", () => {
       tabType: "create",
       attachCanvas: true,
       modelId: "model",
-      prompt: "fused flow + spatial + localDeform fallback",
+      prompt: "fused flow + spatial + localDeform pre-bake",
       status: "completed",
       progress: 100,
       estimatedSeconds: 60,
@@ -781,9 +761,15 @@ describe("pre-placement in-memory pipeline & fused Smart Object write", () => {
     await placeResultForTask(task, task.resultUrls[0], updatePlacement);
 
     expect(mocks.captureStablePlacedLayerFrame).not.toHaveBeenCalled();
-    // Because localDeformation is active, pre-baking must defer to Photoshop's clamped replacement path.
-    expect(returnedOverride).toBeUndefined();
-    expect(mocks.applySmartObjectLocalWarp).toHaveBeenCalledTimes(1);
+    // 4x4 localDeformation + spatial harmonization fuse into one native-res in-memory pre-bake.
+    expect(returnedOverride).toBeDefined();
+    expect(returnedOverride?.overrideExtension).toBe("png");
+    const bakedPng = returnedOverride!.overrideBytes!;
+    expect(bakedPng).toBeInstanceOf(Uint8Array);
+    expect(mocks.applySmartObjectLocalWarp).not.toHaveBeenCalled();
+    expect(mocks.getPixels).not.toHaveBeenCalled();
+    expect(mocks.batchPlay).not.toHaveBeenCalled();
+    expect(mocks.tempFile.write).not.toHaveBeenCalled();
 
     const regPatch = updatePlacement.mock.calls.find(
       (call) => call[1]?.registrationResult != null,
@@ -791,23 +777,8 @@ describe("pre-placement in-memory pipeline & fused Smart Object write", () => {
     expect(regPatch?.diagnostics?.localDeformationApplied).toBe(true);
     expect(regPatch?.diagnostics?.spatialHarmonizationApplied).toBe(true);
 
-    // Fallback path must clamp getPixels targetSize to native 192x192 (NOT 1920x1920!).
-    expect(mocks.getPixels).toHaveBeenCalledTimes(1);
-    expect(mocks.getPixels).toHaveBeenCalledWith(
-      expect.objectContaining({
-        targetSize: { width: srcW, height: srcH },
-      }),
-    );
-    const replaceCalls = mocks.batchPlay.mock.calls.filter((call) =>
-      Array.isArray(call[0]) &&
-      call[0].some(
-        (cmd: { _obj?: string }) => cmd._obj === "placedLayerReplaceContents",
-      ),
-    );
-    expect(replaceCalls).toHaveLength(1);
-    expect(mocks.tempFile.write).toHaveBeenCalledTimes(1);
-    const writtenPng = new Uint8Array(mocks.tempFile.write.mock.calls[0][0] as ArrayBuffer);
-    const chunks = parsePngChunks(writtenPng);
+    const chunks = parsePngChunks(bakedPng);
+    expect(chunks.some((c) => c.type === "sRGB")).toBe(true);
     const ihdr = chunks.find((c) => c.type === "IHDR")!;
     const ihdrW =
       ((ihdr.data[0] << 24) | (ihdr.data[1] << 16) | (ihdr.data[2] << 8) | ihdr.data[3]) >>> 0;
@@ -818,6 +789,9 @@ describe("pre-placement in-memory pipeline & fused Smart Object write", () => {
     expect(ihdr.data[9]).toBe(2); // opaque alpha stripped to 3-channel RGB
     const idat = chunks.find((c) => c.type === "IDAT")!;
     expect(idat.data[2] & 0x06).not.toBe(0x00); // level-1 compressed DEFLATE
+    const decodedBaked = decodePngToRgba(bakedPng);
+    expect(decodedBaked?.width).toBe(srcW);
+    expect(decodedBaked?.height).toBe(srcH);
   });
 
   it("pre-bakes a 768x1024 source for a 2984x3979 selection purely in memory as a 3-channel compressed PNG with zero PS Smart Object replacement", async () => {

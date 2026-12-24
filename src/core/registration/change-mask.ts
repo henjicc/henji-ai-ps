@@ -481,35 +481,73 @@ function fillHoles(
   width: number,
   height: number,
 ): { data: Uint8Array; filledPixels: number } {
-  const exterior = new Uint8Array(source.length);
-  const queue = new Int32Array(source.length);
+  const len = source.length;
+  const exterior = new Uint8Array(len);
+  const queue = new Int32Array(len);
   let head = 0;
   let tail = 0;
-  const enqueue = (index: number) => {
-    if (source[index] || exterior[index]) return;
-    exterior[index] = 1;
-    queue[tail++] = index;
-  };
+  const lastRow = (height - 1) * width;
   for (let x = 0; x < width; x++) {
-    enqueue(x);
-    enqueue((height - 1) * width + x);
+    if (!source[x] && !exterior[x]) {
+      exterior[x] = 1;
+      queue[tail++] = x;
+    }
+    const bot = lastRow + x;
+    if (!source[bot] && !exterior[bot]) {
+      exterior[bot] = 1;
+      queue[tail++] = bot;
+    }
   }
   for (let y = 0; y < height; y++) {
-    enqueue(y * width);
-    enqueue(y * width + width - 1);
+    const left = y * width;
+    if (!source[left] && !exterior[left]) {
+      exterior[left] = 1;
+      queue[tail++] = left;
+    }
+    const right = left + width - 1;
+    if (!source[right] && !exterior[right]) {
+      exterior[right] = 1;
+      queue[tail++] = right;
+    }
   }
+  const wMinus1 = width - 1;
+  const hMinus1 = height - 1;
   while (head < tail) {
     const index = queue[head++];
     const y = (index / width) | 0;
     const x = index - y * width;
-    if (x > 0) enqueue(index - 1);
-    if (x + 1 < width) enqueue(index + 1);
-    if (y > 0) enqueue(index - width);
-    if (y + 1 < height) enqueue(index + width);
+    if (x > 0) {
+      const n = index - 1;
+      if (!source[n] && !exterior[n]) {
+        exterior[n] = 1;
+        queue[tail++] = n;
+      }
+    }
+    if (x < wMinus1) {
+      const n = index + 1;
+      if (!source[n] && !exterior[n]) {
+        exterior[n] = 1;
+        queue[tail++] = n;
+      }
+    }
+    if (y > 0) {
+      const n = index - width;
+      if (!source[n] && !exterior[n]) {
+        exterior[n] = 1;
+        queue[tail++] = n;
+      }
+    }
+    if (y < hMinus1) {
+      const n = index + width;
+      if (!source[n] && !exterior[n]) {
+        exterior[n] = 1;
+        queue[tail++] = n;
+      }
+    }
   }
   const data = new Uint8Array(source);
   let filledPixels = 0;
-  for (let index = 0; index < data.length; index++) {
+  for (let index = 0; index < len; index++) {
     if (!data[index] && !exterior[index]) {
       data[index] = 255;
       filledPixels++;
@@ -662,6 +700,35 @@ function downsampleFrame(
             srcData[o10 + 2] * w10 +
             srcData[o01 + 2] * w01 +
             srcData[o11 + 2] * w11 +
+            0.5) |
+          0;
+      } else if (comp === 4) {
+        outData[dstOff] =
+          (srcData[o00] * w00 +
+            srcData[o10] * w10 +
+            srcData[o01] * w01 +
+            srcData[o11] * w11 +
+            0.5) |
+          0;
+        outData[dstOff + 1] =
+          (srcData[o00 + 1] * w00 +
+            srcData[o10 + 1] * w10 +
+            srcData[o01 + 1] * w01 +
+            srcData[o11 + 1] * w11 +
+            0.5) |
+          0;
+        outData[dstOff + 2] =
+          (srcData[o00 + 2] * w00 +
+            srcData[o10 + 2] * w10 +
+            srcData[o01 + 2] * w01 +
+            srcData[o11 + 2] * w11 +
+            0.5) |
+          0;
+        outData[dstOff + 3] =
+          (srcData[o00 + 3] * w00 +
+            srcData[o10 + 3] * w10 +
+            srcData[o01 + 3] * w01 +
+            srcData[o11 + 3] * w11 +
             0.5) |
           0;
       } else {
@@ -971,80 +1038,153 @@ function detectChangeMaskCore(
         const tty = transform.ty;
         const maxMovX = width - 1;
         const maxMovY = height - 1;
-        for (let y = 0; y < height; y++) {
-          const row = y * width;
-          const dyT = y - tty;
-          const baseSx = ic * dyT - ia * ttx;
-          const baseSy = id * dyT - ib * ttx;
+        if (ib === 0 && ic === 0 && ia > 0 && refComp >= 3 && movComp >= 3) {
+          const x0Arr = new Int32Array(width);
+          const fxArr = new Float32Array(width);
+          const baseSx = -ia * ttx;
           for (let x = 0; x < width; x++) {
-            const idx = row + x;
-            if (refMask && !refMask[idx]) continue;
             const sx = ia * x + baseSx;
-            const sy = ib * x + baseSy;
             const x0 = Math.floor(sx);
-            const y0 = Math.floor(sy);
-            if (x0 < 0 || y0 < 0 || x0 >= maxMovX || y0 >= maxMovY) continue;
-            const i00 = y0 * width + x0;
-            const i10 = i00 + 1;
-            const i01 = i00 + width;
-            const i11 = i01 + 1;
-            if (
-              movMask &&
-              (!movMask[i00] || !movMask[i10] || !movMask[i01] || !movMask[i11])
-            ) {
-              continue;
+            if (x0 >= 0 && x0 < maxMovX) {
+              x0Arr[x] = x0;
+              fxArr[x] = sx - x0;
+            } else {
+              x0Arr[x] = -1;
             }
-            const fx = sx - x0;
+          }
+          for (let y = 0; y < height; y++) {
+            const sy = id * (y - tty);
+            const y0 = Math.floor(sy);
+            if (y0 < 0 || y0 >= maxMovY) continue;
             const fy = sy - y0;
-            const invFx = 1 - fx;
             const invFy = 1 - fy;
-            const w00 = invFx * invFy;
-            const w10 = fx * invFy;
-            const w01 = invFx * fy;
-            const w11 = fx * fy;
-            const o00 = i00 * movComp;
-            const o10 = i10 * movComp;
-            const o01 = i01 * movComp;
-            const o11 = i11 * movComp;
-            let m0: number;
-            let m1: number;
-            let m2: number;
-            if (movComp >= 3) {
-              m0 =
+            const row = y * width;
+            const movRow0 = y0 * width;
+            for (let x = 0; x < width; x++) {
+              const x0 = x0Arr[x];
+              if (x0 < 0) continue;
+              const idx = row + x;
+              if (refMask && !refMask[idx]) continue;
+              const i00 = movRow0 + x0;
+              const i10 = i00 + 1;
+              const i01 = i00 + width;
+              const i11 = i01 + 1;
+              if (
+                movMask &&
+                (!movMask[i00] || !movMask[i10] || !movMask[i01] || !movMask[i11])
+              ) {
+                continue;
+              }
+              const fx = fxArr[x];
+              const invFx = 1 - fx;
+              const w00 = invFx * invFy;
+              const w10 = fx * invFy;
+              const w01 = invFx * fy;
+              const w11 = fx * fy;
+              const o00 = i00 * movComp;
+              const o10 = i10 * movComp;
+              const o01 = i01 * movComp;
+              const o11 = i11 * movComp;
+              const m0 =
                 movData[o00] * w00 +
                 movData[o10] * w10 +
                 movData[o01] * w01 +
                 movData[o11] * w11;
-              m1 =
+              const m1 =
                 movData[o00 + 1] * w00 +
                 movData[o10 + 1] * w10 +
                 movData[o01 + 1] * w01 +
                 movData[o11 + 1] * w11;
-              m2 =
+              const m2 =
                 movData[o00 + 2] * w00 +
                 movData[o10 + 2] * w10 +
                 movData[o01 + 2] * w01 +
                 movData[o11 + 2] * w11;
-            } else {
-              const mv =
-                movData[o00] * w00 +
-                movData[o10] * w10 +
-                movData[o01] * w01 +
-                movData[o11] * w11;
-              m0 = mv;
-              m1 = mv;
-              m2 = mv;
+              const rOff = idx * refComp;
+              const d0 = refData[rOff] - (g0 * m0 + b0);
+              const d1 = refData[rOff + 1] - (g1 * m1 + b1);
+              const d2 = refData[rOff + 2] - (g2 * m2 + b2);
+              const res = Math.sqrt((d0 * d0 + d1 * d1 + d2 * d2) * inv3);
+              residualMap[idx] = res;
+              validResiduals[validPixels++] = res;
             }
-            const rOff = idx * refComp;
-            const r0 = refData[rOff];
-            const r1 = refComp >= 3 ? refData[rOff + 1] : r0;
-            const r2 = refComp >= 3 ? refData[rOff + 2] : r0;
-            const d0 = r0 - (g0 * m0 + b0);
-            const d1 = r1 - (g1 * m1 + b1);
-            const d2 = r2 - (g2 * m2 + b2);
-            const res = Math.sqrt((d0 * d0 + d1 * d1 + d2 * d2) * inv3);
-            residualMap[idx] = res;
-            validResiduals[validPixels++] = res;
+          }
+        } else {
+          for (let y = 0; y < height; y++) {
+            const row = y * width;
+            const dyT = y - tty;
+            const baseSx = ic * dyT - ia * ttx;
+            const baseSy = id * dyT - ib * ttx;
+            for (let x = 0; x < width; x++) {
+              const idx = row + x;
+              if (refMask && !refMask[idx]) continue;
+              const sx = ia * x + baseSx;
+              const sy = ib * x + baseSy;
+              const x0 = Math.floor(sx);
+              const y0 = Math.floor(sy);
+              if (x0 < 0 || y0 < 0 || x0 >= maxMovX || y0 >= maxMovY) continue;
+              const i00 = y0 * width + x0;
+              const i10 = i00 + 1;
+              const i01 = i00 + width;
+              const i11 = i01 + 1;
+              if (
+                movMask &&
+                (!movMask[i00] || !movMask[i10] || !movMask[i01] || !movMask[i11])
+              ) {
+                continue;
+              }
+              const fx = sx - x0;
+              const fy = sy - y0;
+              const invFx = 1 - fx;
+              const invFy = 1 - fy;
+              const w00 = invFx * invFy;
+              const w10 = fx * invFy;
+              const w01 = invFx * fy;
+              const w11 = fx * fy;
+              const o00 = i00 * movComp;
+              const o10 = i10 * movComp;
+              const o01 = i01 * movComp;
+              const o11 = i11 * movComp;
+              let m0: number;
+              let m1: number;
+              let m2: number;
+              if (movComp >= 3) {
+                m0 =
+                  movData[o00] * w00 +
+                  movData[o10] * w10 +
+                  movData[o01] * w01 +
+                  movData[o11] * w11;
+                m1 =
+                  movData[o00 + 1] * w00 +
+                  movData[o10 + 1] * w10 +
+                  movData[o01 + 1] * w01 +
+                  movData[o11 + 1] * w11;
+                m2 =
+                  movData[o00 + 2] * w00 +
+                  movData[o10 + 2] * w10 +
+                  movData[o01 + 2] * w01 +
+                  movData[o11 + 2] * w11;
+              } else {
+                const mv =
+                  movData[o00] * w00 +
+                  movData[o10] * w10 +
+                  movData[o01] * w01 +
+                  movData[o11] * w11;
+                m0 = mv;
+                m1 = mv;
+                m2 = mv;
+              }
+              const rOff = idx * refComp;
+              const r0 = refData[rOff];
+              const r1 = refComp >= 3 ? refData[rOff + 1] : r0;
+              const r2 = refComp >= 3 ? refData[rOff + 2] : r0;
+              const d0 = r0 - (g0 * m0 + b0);
+              const d1 = r1 - (g1 * m1 + b1);
+              const d2 = r2 - (g2 * m2 + b2);
+              const res = Math.sqrt((d0 * d0 + d1 * d1 + d2 * d2) * inv3);
+              residualMap[idx] = res;
+              validResiduals[validPixels++] = res;
+            }
           }
         }
       }

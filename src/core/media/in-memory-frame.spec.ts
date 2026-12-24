@@ -5,6 +5,7 @@ import {
   clampRegionToDocument,
   computePlacedRect,
   decodeImageToRgba,
+  isInProcessImageDecoderAvailable,
   registerWebViewImageDecoder,
   renderSourceToReferenceFrame,
 } from "./in-memory-frame";
@@ -249,5 +250,29 @@ describe("in-memory-frame geometry & decoding", () => {
     expect(mockDecode).toHaveBeenCalledWith(jpegBytes, "image/jpeg", 1024, 2500);
     expect(decodedJpeg?.width).toBe(8);
     expect(decodedJpeg?.rgba).toBe(fakeJpegRgba);
+    expect(isInProcessImageDecoderAvailable()).toBe(false);
+
+    // An in-process zero-IPC decoder (e.g. Companion WebView2) takes full-res PNGs too.
+    const inProcessDecode = vi.fn().mockResolvedValueOnce({
+      width: 4,
+      height: 4,
+      rgba,
+      sourceWidth: 4,
+      sourceHeight: 4,
+    });
+    registerWebViewImageDecoder({
+      isReady: () => true,
+      inProcess: true,
+      decode: inProcessDecode,
+    });
+    expect(isInProcessImageDecoderAvailable()).toBe(true);
+    const fastFullPng = await decodeImageToRgba(pngBytes, "image/png");
+    expect(inProcessDecode).toHaveBeenCalledWith(
+      pngBytes,
+      "image/png",
+      undefined,
+      undefined,
+    );
+    expect(fastFullPng?.width).toBe(4);
   });
 });

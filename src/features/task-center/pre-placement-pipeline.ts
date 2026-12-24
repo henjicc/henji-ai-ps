@@ -6,6 +6,7 @@ import {
   clampRegionToDocument,
   computePlacedRect,
   decodeImageToRgba,
+  isInProcessImageDecoderAvailable,
   renderSourceToReferenceFrame,
   type InMemoryFitMode,
 } from "../../core/media/in-memory-frame";
@@ -18,6 +19,7 @@ import {
   localDeformationStructuralScore,
   prepareSmoothedFrame,
   registerImages,
+  scaleLocalDeformation,
   transformComponents,
   warpFrameByLocalDeformation,
   type DenseOpticalFlowField,
@@ -112,6 +114,9 @@ export interface InMemoryPrePlacementPlan {
   colorMode: string;
   selectiveComposite: SelectiveCompositeResult | null;
   preBakedSmartObject: boolean;
+  /** True when `localDeformation` was fused into `overrideBytes` during pre-bake
+   * so Photoshop does not need to apply a separate `customEnvelopeWarp`. */
+  localDeformationPreBaked?: boolean;
   overrideBytes?: Uint8Array;
   overrideExtension?: string;
   timing: PrePlacementTiming;
@@ -264,6 +269,129 @@ export function warpFrameByGlobalTransform(
   const out = new Uint8Array(data.length);
   const outMask = new Uint8Array(width * height);
 
+  if (ib === 0 && ic === 0 && ia > 0) {
+    // Axis-aligned fast path (standard rotation=0): precompute X lookup tables once
+    // and hoist Y interpolation coordinates outside the inner X loop.
+    const x0Arr = new Int32Array(width);
+    const x1Arr = new Int32Array(width);
+    const fxArr = new Float32Array(width);
+    const xInArr = new Uint8Array(width);
+    const baseSx = -ia * tx;
+    for (let x = 0; x < width; x += 1) {
+      const sx = ia * x + baseSx;
+      if (sx >= 0 && sx <= maxX) {
+        const x0 = Math.floor(sx);
+        x0Arr[x] = x0;
+        x1Arr[x] = x0 < maxX ? x0 + 1 : maxX;
+        fxArr[x] = sx - x0;
+        xInArr[x] = 1;
+      }
+    }
+    for (let y = 0; y < height; y += 1) {
+      const sy = id * (y - ty);
+      if (sy < 0 || sy > maxY) continue;
+      const y0 = Math.floor(sy);
+      const y1 = y0 < maxY ? y0 + 1 : maxY;
+      const fy = sy - y0;
+      const invFy = 1 - fy;
+      const srcRow0 = y0 * width;
+      const srcRow1 = y1 * width;
+      const rowIdx = y * width;
+
+      for (let x = 0; x < width; x += 1) {
+        if (!xInArr[x]) continue;
+        const x0 = x0Arr[x];
+        const x1 = x1Arr[x];
+        const p00 = srcRow0 + x0;
+        const p10 = srcRow0 + x1;
+        const p01 = srcRow1 + x0;
+        const p11 = srcRow1 + x1;
+        if (
+          validMask &&
+          (!validMask[p00] || !validMask[p10] || !validMask[p01] || !validMask[p11])
+        ) {
+          continue;
+        }
+        const fx = fxArr[x];
+        const invFx = 1 - fx;
+        const w00 = invFx * invFy;
+        const w10 = fx * invFy;
+        const w01 = invFx * fy;
+        const w11 = fx * fy;
+        const idx = rowIdx + x;
+        const dstOff = idx * components;
+        const o00 = p00 * components;
+        const o10 = p10 * components;
+        const o01 = p01 * components;
+        const o11 = p11 * components;
+        if (components === 4) {
+          out[dstOff] =
+            (data[o00] * w00 +
+              data[o10] * w10 +
+              data[o01] * w01 +
+              data[o11] * w11 +
+              0.5) |
+            0;
+          out[dstOff + 1] =
+            (data[o00 + 1] * w00 +
+              data[o10 + 1] * w10 +
+              data[o01 + 1] * w01 +
+              data[o11 + 1] * w11 +
+              0.5) |
+            0;
+          out[dstOff + 2] =
+            (data[o00 + 2] * w00 +
+              data[o10 + 2] * w10 +
+              data[o01 + 2] * w01 +
+              data[o11 + 2] * w11 +
+              0.5) |
+            0;
+          out[dstOff + 3] =
+            (data[o00 + 3] * w00 +
+              data[o10 + 3] * w10 +
+              data[o01 + 3] * w01 +
+              data[o11 + 3] * w11 +
+              0.5) |
+            0;
+        } else if (components === 3) {
+          out[dstOff] =
+            (data[o00] * w00 +
+              data[o10] * w10 +
+              data[o01] * w01 +
+              data[o11] * w11 +
+              0.5) |
+            0;
+          out[dstOff + 1] =
+            (data[o00 + 1] * w00 +
+              data[o10 + 1] * w10 +
+              data[o01 + 1] * w01 +
+              data[o11 + 1] * w11 +
+              0.5) |
+            0;
+          out[dstOff + 2] =
+            (data[o00 + 2] * w00 +
+              data[o10 + 2] * w10 +
+              data[o01 + 2] * w01 +
+              data[o11 + 2] * w11 +
+              0.5) |
+            0;
+        } else {
+          for (let ch = 0; ch < components; ch += 1) {
+            out[dstOff + ch] =
+              (data[o00 + ch] * w00 +
+                data[o10 + ch] * w10 +
+                data[o01 + ch] * w01 +
+                data[o11 + ch] * w11 +
+                0.5) |
+              0;
+          }
+        }
+        outMask[idx] = 255;
+      }
+    }
+    return { width, height, components, data: out, validMask: outMask };
+  }
+
   for (let y = 0; y < height; y += 1) {
     const dyT = y - ty;
     const baseSx = ic * dyT - ia * tx;
@@ -275,8 +403,8 @@ export function warpFrameByGlobalTransform(
       const sy = ib * x + baseSy;
       if (sx < 0 || sy < 0 || sx > maxX || sy > maxY) continue;
 
-      const x0 = Math.floor(sx);
-      const y0 = Math.floor(sy);
+      const x0 = sx | 0;
+      const y0 = sy | 0;
       const x1 = x0 < maxX ? x0 + 1 : maxX;
       const y1 = y0 < maxY ? y0 + 1 : maxY;
       const p00 = y0 * width + x0;
@@ -306,57 +434,65 @@ export function warpFrameByGlobalTransform(
       const o01 = p01 * components;
       const o11 = p11 * components;
       if (components === 4) {
-        out[dstOff] = Math.round(
-          data[o00] * w00 +
+        out[dstOff] =
+          (data[o00] * w00 +
             data[o10] * w10 +
             data[o01] * w01 +
-            data[o11] * w11,
-        );
-        out[dstOff + 1] = Math.round(
-          data[o00 + 1] * w00 +
+            data[o11] * w11 +
+            0.5) |
+          0;
+        out[dstOff + 1] =
+          (data[o00 + 1] * w00 +
             data[o10 + 1] * w10 +
             data[o01 + 1] * w01 +
-            data[o11 + 1] * w11,
-        );
-        out[dstOff + 2] = Math.round(
-          data[o00 + 2] * w00 +
+            data[o11 + 1] * w11 +
+            0.5) |
+          0;
+        out[dstOff + 2] =
+          (data[o00 + 2] * w00 +
             data[o10 + 2] * w10 +
             data[o01 + 2] * w01 +
-            data[o11 + 2] * w11,
-        );
-        out[dstOff + 3] = Math.round(
-          data[o00 + 3] * w00 +
+            data[o11 + 2] * w11 +
+            0.5) |
+          0;
+        out[dstOff + 3] =
+          (data[o00 + 3] * w00 +
             data[o10 + 3] * w10 +
             data[o01 + 3] * w01 +
-            data[o11 + 3] * w11,
-        );
+            data[o11 + 3] * w11 +
+            0.5) |
+          0;
       } else if (components === 3) {
-        out[dstOff] = Math.round(
-          data[o00] * w00 +
+        out[dstOff] =
+          (data[o00] * w00 +
             data[o10] * w10 +
             data[o01] * w01 +
-            data[o11] * w11,
-        );
-        out[dstOff + 1] = Math.round(
-          data[o00 + 1] * w00 +
+            data[o11] * w11 +
+            0.5) |
+          0;
+        out[dstOff + 1] =
+          (data[o00 + 1] * w00 +
             data[o10 + 1] * w10 +
             data[o01 + 1] * w01 +
-            data[o11 + 1] * w11,
-        );
-        out[dstOff + 2] = Math.round(
-          data[o00 + 2] * w00 +
+            data[o11 + 1] * w11 +
+            0.5) |
+          0;
+        out[dstOff + 2] =
+          (data[o00 + 2] * w00 +
             data[o10 + 2] * w10 +
             data[o01 + 2] * w01 +
-            data[o11 + 2] * w11,
-        );
+            data[o11 + 2] * w11 +
+            0.5) |
+          0;
       } else {
         for (let ch = 0; ch < components; ch += 1) {
-          out[dstOff + ch] = Math.round(
-            data[o00 + ch] * w00 +
+          out[dstOff + ch] =
+            (data[o00 + ch] * w00 +
               data[o10 + ch] * w10 +
               data[o01 + ch] * w01 +
-              data[o11 + ch] * w11,
-          );
+              data[o11 + ch] * w11 +
+              0.5) |
+            0;
         }
       }
       outMask[idx] = 255;
@@ -492,6 +628,134 @@ function downsampleRegistrationFrameBox(
     ixEndArr[x] = Math.min(srcW - 1, Math.ceil(u1) - 1);
   }
 
+  // Exact separable 2-pass area-weighted box filter when unmasked (3- or 4-ch):
+  // reads each source pixel once instead of repeatedly inside nested 2D loops.
+  if (!validMask && (components === 3 || components === 4)) {
+    const invRatioX = 1 / ratioX;
+    const invRatioY = 1 / ratioY;
+    const horiz = new Float32Array(srcH * dstW * components);
+    if (components === 3) {
+      for (let y = 0; y < srcH; y += 1) {
+        const srcRow = y * srcW * 3;
+        const hRow = y * dstW * 3;
+        for (let x = 0; x < dstW; x += 1) {
+          const u0 = u0Arr[x];
+          const u1 = u1Arr[x];
+          const ixStart = ixStartArr[x];
+          const ixEnd = ixEndArr[x];
+          let rSum = 0;
+          let gSum = 0;
+          let bSum = 0;
+          for (let ix = ixStart; ix <= ixEnd; ix += 1) {
+            const left = ix > u0 ? ix : u0;
+            const right = ix + 1 < u1 ? ix + 1 : u1;
+            const wx = right - left;
+            const o = srcRow + ix * 3;
+            rSum += data[o] * wx;
+            gSum += data[o + 1] * wx;
+            bSum += data[o + 2] * wx;
+          }
+          const hOff = hRow + x * 3;
+          horiz[hOff] = rSum * invRatioX;
+          horiz[hOff + 1] = gSum * invRatioX;
+          horiz[hOff + 2] = bSum * invRatioX;
+        }
+      }
+      for (let y = 0; y < dstH; y += 1) {
+        const v0 = y * ratioY;
+        const v1 = (y + 1) * ratioY;
+        const iyStart = Math.floor(v0);
+        const iyEnd = Math.min(srcH - 1, Math.ceil(v1) - 1);
+        const dstRow = y * dstW * 3;
+        for (let x = 0; x < dstW; x += 1) {
+          let rSum = 0;
+          let gSum = 0;
+          let bSum = 0;
+          const x3 = x * 3;
+          for (let iy = iyStart; iy <= iyEnd; iy += 1) {
+            const top = iy > v0 ? iy : v0;
+            const bot = iy + 1 < v1 ? iy + 1 : v1;
+            const wy = bot - top;
+            const hOff = iy * dstW * 3 + x3;
+            rSum += horiz[hOff] * wy;
+            gSum += horiz[hOff + 1] * wy;
+            bSum += horiz[hOff + 2] * wy;
+          }
+          const dOff = dstRow + x3;
+          out[dOff] = (rSum * invRatioY + 0.5) | 0;
+          out[dOff + 1] = (gSum * invRatioY + 0.5) | 0;
+          out[dOff + 2] = (bSum * invRatioY + 0.5) | 0;
+        }
+      }
+    } else {
+      for (let y = 0; y < srcH; y += 1) {
+        const srcRow = y * srcW * 4;
+        const hRow = y * dstW * 4;
+        for (let x = 0; x < dstW; x += 1) {
+          const u0 = u0Arr[x];
+          const u1 = u1Arr[x];
+          const ixStart = ixStartArr[x];
+          const ixEnd = ixEndArr[x];
+          let rSum = 0;
+          let gSum = 0;
+          let bSum = 0;
+          let aSum = 0;
+          for (let ix = ixStart; ix <= ixEnd; ix += 1) {
+            const left = ix > u0 ? ix : u0;
+            const right = ix + 1 < u1 ? ix + 1 : u1;
+            const wx = right - left;
+            const o = srcRow + ix * 4;
+            rSum += data[o] * wx;
+            gSum += data[o + 1] * wx;
+            bSum += data[o + 2] * wx;
+            aSum += data[o + 3] * wx;
+          }
+          const hOff = hRow + x * 4;
+          horiz[hOff] = rSum * invRatioX;
+          horiz[hOff + 1] = gSum * invRatioX;
+          horiz[hOff + 2] = bSum * invRatioX;
+          horiz[hOff + 3] = aSum * invRatioX;
+        }
+      }
+      for (let y = 0; y < dstH; y += 1) {
+        const v0 = y * ratioY;
+        const v1 = (y + 1) * ratioY;
+        const iyStart = Math.floor(v0);
+        const iyEnd = Math.min(srcH - 1, Math.ceil(v1) - 1);
+        const dstRow = y * dstW * 4;
+        for (let x = 0; x < dstW; x += 1) {
+          let rSum = 0;
+          let gSum = 0;
+          let bSum = 0;
+          let aSum = 0;
+          const x4 = x * 4;
+          for (let iy = iyStart; iy <= iyEnd; iy += 1) {
+            const top = iy > v0 ? iy : v0;
+            const bot = iy + 1 < v1 ? iy + 1 : v1;
+            const wy = bot - top;
+            const hOff = iy * dstW * 4 + x4;
+            rSum += horiz[hOff] * wy;
+            gSum += horiz[hOff + 1] * wy;
+            bSum += horiz[hOff + 2] * wy;
+            aSum += horiz[hOff + 3] * wy;
+          }
+          const dOff = dstRow + x4;
+          out[dOff] = (rSum * invRatioY + 0.5) | 0;
+          out[dOff + 1] = (gSum * invRatioY + 0.5) | 0;
+          out[dOff + 2] = (bSum * invRatioY + 0.5) | 0;
+          out[dOff + 3] = (aSum * invRatioY + 0.5) | 0;
+        }
+      }
+    }
+    return {
+      width: dstW,
+      height: dstH,
+      components,
+      data: out,
+      validMask: outMask,
+    };
+  }
+
   const isRgbOrRgba = components === 3 || components === 4;
   for (let y = 0; y < dstH; y += 1) {
     const v0 = y * ratioY;
@@ -516,7 +780,7 @@ function downsampleRegistrationFrameBox(
         let wSum = 0;
         let allValid = true;
         for (let iy = iyStart; iy <= iyEnd; iy += 1) {
-          const wy = Math.min(iy + 1, v1) - Math.max(iy, v0);
+          const wy = (iy + 1 < v1 ? iy + 1 : v1) - (iy > v0 ? iy : v0);
           const rowPixel = iy * srcW;
           for (let ix = ixStart; ix <= ixEnd; ix += 1) {
             const p = rowPixel + ix;
@@ -524,7 +788,7 @@ function downsampleRegistrationFrameBox(
               allValid = false;
               continue;
             }
-            const wx = Math.min(ix + 1, u1) - Math.max(ix, u0);
+            const wx = (ix + 1 < u1 ? ix + 1 : u1) - (ix > u0 ? ix : u0);
             const w = wx * wy;
             const o = p * components;
             rSum += data[o] * w;
@@ -536,10 +800,10 @@ function downsampleRegistrationFrameBox(
         }
         if (wSum > 0) {
           const invW = 1 / wSum;
-          out[dstOff] = Math.round(rSum * invW);
-          out[dstOff + 1] = Math.round(gSum * invW);
-          out[dstOff + 2] = Math.round(bSum * invW);
-          if (components === 4) out[dstOff + 3] = Math.round(aSum * invW);
+          out[dstOff] = (rSum * invW + 0.5) | 0;
+          out[dstOff + 1] = (gSum * invW + 0.5) | 0;
+          out[dstOff + 2] = (bSum * invW + 0.5) | 0;
+          if (components === 4) out[dstOff + 3] = (aSum * invW + 0.5) | 0;
           if (outMask && allValid) {
             outMask[dstPixel] = 255;
           }
@@ -550,7 +814,7 @@ function downsampleRegistrationFrameBox(
           let sum = 0;
           let wSum = 0;
           for (let iy = iyStart; iy <= iyEnd; iy += 1) {
-            const wy = Math.min(iy + 1, v1) - Math.max(iy, v0);
+            const wy = (iy + 1 < v1 ? iy + 1 : v1) - (iy > v0 ? iy : v0);
             const rowPixel = iy * srcW;
             for (let ix = ixStart; ix <= ixEnd; ix += 1) {
               const p = rowPixel + ix;
@@ -558,14 +822,14 @@ function downsampleRegistrationFrameBox(
                 allValid = false;
                 continue;
               }
-              const wx = Math.min(ix + 1, u1) - Math.max(ix, u0);
+              const wx = (ix + 1 < u1 ? ix + 1 : u1) - (ix > u0 ? ix : u0);
               const w = wx * wy;
               sum += data[p * components + c] * w;
               wSum += w;
             }
           }
           if (wSum > 0) {
-            out[dstOff + c] = Math.round(sum / wSum);
+            out[dstOff + c] = (sum / wSum + 0.5) | 0;
           }
         }
         if (outMask && allValid) {
@@ -771,9 +1035,22 @@ export async function runPrePlacementPipeline(
     registrationReference.height,
     1024,
   );
-  const decoded = await decodeImageToRgba(imageBytes, media.mimeType, {
-    maxEdge: decodeMaxEdge,
-  });
+  // Decode images up to ~4.5MP directly at native resolution once whenever
+  // either an in-process C++ decoder is active OR the source is a PNG (which
+  // pure-TS decodePngToRgba must decompress at native resolution anyway).
+  // Eliminates both an intermediate box downscale and a second full decode in Step 7.
+  const canSinglePassNativeDecode =
+    (isInProcessImageDecoderAvailable() || media.format === "png") &&
+    typeof media.width === "number" &&
+    typeof media.height === "number" &&
+    media.width > 0 &&
+    media.height > 0 &&
+    media.width * media.height <= 4_500_000;
+  const decoded = await decodeImageToRgba(
+    imageBytes,
+    media.mimeType,
+    canSinglePassNativeDecode ? undefined : { maxEdge: decodeMaxEdge },
+  );
   timing.decodeMs = Date.now() - decodeStart;
   if (!decoded) {
     return fallback("decode-unavailable");
@@ -874,6 +1151,7 @@ export async function runPrePlacementPipeline(
     if (shouldRunChangeAwareRefinement) {
       await yieldToUi();
       checkCancelled();
+      const pass1Transform = result.transform;
       const pass2Start = Date.now();
       const refinement = refineRegistrationUsingUnchangedRegions(
         registrationReference,
@@ -895,8 +1173,16 @@ export async function runPrePlacementPipeline(
         changeAwareScoreGain: refinement.diagnostics.scoreGain,
         changeAwareRefinementReason: refinement.diagnostics.reason,
       });
-      if (!refinement.diagnostics.applied && refinement.preliminaryMask) {
-        reusableChangeMask = refinement.preliminaryMask;
+      if (refinement.preliminaryMask) {
+        const tDelta = refinement.diagnostics.applied
+          ? Math.hypot(
+              result.transform.tx - pass1Transform.tx,
+              result.transform.ty - pass1Transform.ty,
+            )
+          : 0;
+        if (!refinement.diagnostics.applied || tDelta <= 2.5) {
+          reusableChangeMask = refinement.preliminaryMask;
+        }
       }
     }
     timing.globalMs = globalComputeMs;
@@ -950,9 +1236,6 @@ export async function runPrePlacementPipeline(
                 ...(movStructural ? { movingStructural: movStructural } : {}),
               }
             : undefined;
-        const precomputedRefOnly = refStructural
-          ? { referenceStructural: refStructural }
-          : undefined;
 
         const combinedMoving = combineEvaluationMask(evalMoving, evalReference);
         const baselineScore = precomputedBoth
@@ -1022,15 +1305,31 @@ export async function runPrePlacementPipeline(
                 deformation,
                 scale,
               );
-              const candidateScore = precomputedRefOnly
+              const maskedCandidate = combineEvaluationMask(
+                candidateFrame,
+                evalReference,
+              );
+              const candidateMovStruct = tryBuildStructuralImage(maskedCandidate);
+              const candidatePrecomputed =
+                refStructural || candidateMovStruct
+                  ? {
+                      ...(refStructural
+                        ? { referenceStructural: refStructural }
+                        : {}),
+                      ...(candidateMovStruct
+                        ? { movingStructural: candidateMovStruct }
+                        : {}),
+                    }
+                  : undefined;
+              const candidateScore = candidatePrecomputed
                 ? localDeformationStructuralScore(
                     evalReference,
-                    combineEvaluationMask(candidateFrame, evalReference),
-                    precomputedRefOnly,
+                    maskedCandidate,
+                    candidatePrecomputed,
                   )
                 : localDeformationStructuralScore(
                     evalReference,
-                    combineEvaluationMask(candidateFrame, evalReference),
+                    maskedCandidate,
                   );
               const actualScoreGain = candidateScore - deformation.scoreBefore;
               if (Number.isFinite(actualScoreGain)) {
@@ -1044,7 +1343,26 @@ export async function runPrePlacementPipeline(
                 result.diagnostics.localDeformationAppliedScale = scale;
                 result.diagnostics.localDeformationActualScoreGain =
                   actualScoreGain;
-                analysisCache.current = null;
+                // For small local warps (<= 3px), the dilated change mask and
+                // reference structural gradients remain valid; seeding the cache
+                // eliminates redundant detectChangeMask + Sobel passes in Steps 4 & 5.
+                if (
+                  deformation.maxDisplacement * Math.abs(scale) <= 3 &&
+                  candidateMovStruct
+                ) {
+                  analysisCache.current = {
+                    frame: candidateFrame,
+                    changeMask: localMask,
+                    retainedFraction,
+                    evalReference,
+                    evalMoving: maskedCandidate,
+                    evalRefStructural: refStructural,
+                    evalMovStructural: candidateMovStruct,
+                    structuralScore: candidateScore,
+                  };
+                } else {
+                  analysisCache.current = null;
+                }
                 break;
               }
             }
@@ -1469,9 +1787,12 @@ export async function runPrePlacementPipeline(
     }
   }
 
-  // Step 7: Native-resolution pure in-memory pre-place baking when optical flow
-  // and/or spatial harmonization hit without a Photoshop customEnvelopeWarp.
+  // Step 7: Native-resolution pure in-memory pre-place baking whenever optical
+  // flow and/or spatial harmonization hit — fusing any accepted 4x4 local
+  // deformation into the same single-pass Catmull-Rom resample so Photoshop
+  // never has to run customEnvelopeWarp + duplicate-doc layer capture + replace.
   let preBakedSmartObject = false;
+  let localDeformationPreBaked = false;
   let overrideBytes: Uint8Array | undefined;
   let overrideExtension: string | undefined;
 
@@ -1483,10 +1804,7 @@ export async function runPrePlacementPipeline(
     localDeformation && localDeformationScale != null,
   );
 
-  if (
-    (acceptedOpticalFlow || acceptedSpatialField) &&
-    !acceptedLocalDeformation
-  ) {
+  if (acceptedOpticalFlow || acceptedSpatialField) {
     await yieldToUi();
     checkCancelled();
 
@@ -1553,6 +1871,16 @@ export async function runPrePlacementPipeline(
         const det = mapping.uAx * mapping.vAy - mapping.uAy * mapping.vAx;
         if (Number.isFinite(det) && Math.abs(det) > 1e-12) {
           const compactInput = stripOpaqueAlpha(nativeDecoded.rgba, 4);
+          const scaledLocalInput = acceptedLocalDeformation
+            ? {
+                deformation: scaleLocalDeformation(
+                  localDeformation!,
+                  localDeformationScale!,
+                ),
+                frameWidth: registrationReference.width,
+                frameHeight: registrationReference.height,
+              }
+            : null;
           const bakedPixels = applyOpticalFlowAndSpatialHarmonizationMapped(
             compactInput.data,
             nativeDecoded.width,
@@ -1562,6 +1890,7 @@ export async function runPrePlacementPipeline(
             acceptedOpticalFlow ? opticalFlowField : null,
             acceptedSpatialField ? spatialField : null,
             acceptedSpatialField ? photometric : null,
+            scaledLocalInput,
           );
           bakeComputeMs += Date.now() - bakePixelStart;
 
@@ -1579,6 +1908,7 @@ export async function runPrePlacementPipeline(
           bakeComputeMs += Date.now() - encodeStart;
 
           preBakedSmartObject = true;
+          localDeformationPreBaked = acceptedLocalDeformation;
           overrideBytes = encoded;
           overrideExtension = "png";
         }
@@ -1601,6 +1931,7 @@ export async function runPrePlacementPipeline(
     colorMode,
     selectiveComposite,
     preBakedSmartObject,
+    localDeformationPreBaked,
     overrideBytes,
     overrideExtension,
     timing,

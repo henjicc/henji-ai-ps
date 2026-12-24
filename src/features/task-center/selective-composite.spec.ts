@@ -8,7 +8,7 @@ import type {
 const mocks = vi.hoisted(() => ({
   detectChangeMask: vi.fn(),
   createUnchangedRegistrationFrames: vi.fn(),
-  evaluateRegistrationStructuralScore: vi.fn(),
+  evaluateRegistrationStructuralScorePair: vi.fn(),
   registerImages: vi.fn(),
   applyAutomaticChangeMask: vi.fn(),
   captureStablePlacedLayerFrame: vi.fn(),
@@ -17,8 +17,8 @@ const mocks = vi.hoisted(() => ({
 vi.mock("../../core/registration", () => ({
   detectChangeMask: mocks.detectChangeMask,
   createUnchangedRegistrationFrames: mocks.createUnchangedRegistrationFrames,
-  evaluateRegistrationStructuralScore:
-    mocks.evaluateRegistrationStructuralScore,
+  evaluateRegistrationStructuralScorePair:
+    mocks.evaluateRegistrationStructuralScorePair,
   registerImages: mocks.registerImages,
 }));
 
@@ -82,9 +82,10 @@ describe("selective compositing", () => {
       transform: { a: 1.001, b: 0, tx: 1.5, ty: -0.5 },
       diagnostics: {},
     });
-    mocks.evaluateRegistrationStructuralScore
-      .mockReturnValueOnce({ score: 0.9, changedFraction: 0.1 })
-      .mockReturnValueOnce({ score: 0.91, changedFraction: 0.09 });
+    mocks.evaluateRegistrationStructuralScorePair.mockReturnValue([
+      { score: 0.9, changedFraction: 0.1 },
+      { score: 0.91, changedFraction: 0.09 },
+    ]);
     mocks.captureStablePlacedLayerFrame.mockResolvedValue({
       frame,
       attempts: 2,

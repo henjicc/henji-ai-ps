@@ -601,7 +601,11 @@ async function applyPrePlacementPlanToLayer(options: {
         bounds,
         documentId,
       );
-      if (plan.localDeformation && plan.localDeformationScale != null) {
+      if (
+        plan.localDeformation &&
+        plan.localDeformationScale != null &&
+        !plan.localDeformationPreBaked
+      ) {
         try {
           await applySmartObjectLocalWarp(
             placedLayerId,

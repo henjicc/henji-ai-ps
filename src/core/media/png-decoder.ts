@@ -172,6 +172,91 @@ export function boxDownscaleRgba(
   const scaleX = srcWidth / dstWidth;
   const scaleY = srcHeight / dstHeight;
 
+  let allOpaque = true;
+  for (let i = 3, len = src.byteLength; i < len; i += 4) {
+    if (src[i] !== 255) {
+      allOpaque = false;
+      break;
+    }
+  }
+
+  const ixStartArr = new Int32Array(dstWidth);
+  const ixEndArr = new Int32Array(dstWidth);
+  const u0Arr = new Float32Array(dstWidth);
+  const u1Arr = new Float32Array(dstWidth);
+  for (let x = 0; x < dstWidth; x += 1) {
+    const u0 = x * scaleX;
+    const u1 = (x + 1) * scaleX;
+    u0Arr[x] = u0;
+    u1Arr[x] = u1;
+    ixStartArr[x] = Math.floor(u0);
+    ixEndArr[x] = Math.min(srcWidth - 1, Math.ceil(u1) - 1);
+  }
+
+  // Exact separable 2-pass area-weighted box filter for opaque RGBA images.
+  if (allOpaque) {
+    const invScaleX = 1 / scaleX;
+    const invScaleY = 1 / scaleY;
+    const horiz = new Float32Array(srcHeight * dstWidth * 3);
+    for (let y = 0; y < srcHeight; y += 1) {
+      const srcRow = y * srcWidth * 4;
+      const hRow = y * dstWidth * 3;
+      for (let x = 0; x < dstWidth; x += 1) {
+        const u0 = u0Arr[x];
+        const u1 = u1Arr[x];
+        const ixStart = ixStartArr[x];
+        const ixEnd = ixEndArr[x];
+        let rSum = 0;
+        let gSum = 0;
+        let bSum = 0;
+        for (let ix = ixStart; ix <= ixEnd; ix += 1) {
+          const left = ix > u0 ? ix : u0;
+          const right = ix + 1 < u1 ? ix + 1 : u1;
+          const wx = right - left;
+          const off = srcRow + ix * 4;
+          rSum += src[off] * wx;
+          gSum += src[off + 1] * wx;
+          bSum += src[off + 2] * wx;
+        }
+        const hOff = hRow + x * 3;
+        horiz[hOff] = rSum * invScaleX;
+        horiz[hOff + 1] = gSum * invScaleX;
+        horiz[hOff + 2] = bSum * invScaleX;
+      }
+    }
+    for (let y = 0; y < dstHeight; y += 1) {
+      const v0 = y * scaleY;
+      const v1 = (y + 1) * scaleY;
+      const iyStart = Math.floor(v0);
+      const iyEnd = Math.min(srcHeight - 1, Math.ceil(v1) - 1);
+      const dstRow = y * dstWidth * 4;
+      for (let x = 0; x < dstWidth; x += 1) {
+        let rSum = 0;
+        let gSum = 0;
+        let bSum = 0;
+        const x3 = x * 3;
+        for (let iy = iyStart; iy <= iyEnd; iy += 1) {
+          const top = iy > v0 ? iy : v0;
+          const bot = iy + 1 < v1 ? iy + 1 : v1;
+          const wy = bot - top;
+          const hOff = iy * dstWidth * 3 + x3;
+          rSum += horiz[hOff] * wy;
+          gSum += horiz[hOff + 1] * wy;
+          bSum += horiz[hOff + 2] * wy;
+        }
+        const dstOff = dstRow + x * 4;
+        const rv = (rSum * invScaleY + 0.5) | 0;
+        const gv = (gSum * invScaleY + 0.5) | 0;
+        const bv = (bSum * invScaleY + 0.5) | 0;
+        out[dstOff] = rv > 255 ? 255 : rv;
+        out[dstOff + 1] = gv > 255 ? 255 : gv;
+        out[dstOff + 2] = bv > 255 ? 255 : bv;
+        out[dstOff + 3] = 255;
+      }
+    }
+    return out;
+  }
+
   for (let y = 0; y < dstHeight; y += 1) {
     const v0 = y * scaleY;
     const v1 = (y + 1) * scaleY;
@@ -180,10 +265,10 @@ export function boxDownscaleRgba(
     const vSpan = v1 - v0;
 
     for (let x = 0; x < dstWidth; x += 1) {
-      const u0 = x * scaleX;
-      const u1 = (x + 1) * scaleX;
-      const ixStart = Math.floor(u0);
-      const ixEnd = Math.min(srcWidth - 1, Math.ceil(u1) - 1);
+      const u0 = u0Arr[x];
+      const u1 = u1Arr[x];
+      const ixStart = ixStartArr[x];
+      const ixEnd = ixEndArr[x];
       const cellArea = (u1 - u0) * vSpan;
 
       let rSum = 0;
@@ -192,10 +277,10 @@ export function boxDownscaleRgba(
       let aSum = 0;
 
       for (let iy = iyStart; iy <= iyEnd; iy += 1) {
-        const wy = Math.min(iy + 1, v1) - Math.max(iy, v0);
+        const wy = (iy + 1 < v1 ? iy + 1 : v1) - (iy > v0 ? iy : v0);
         const rowOffset = iy * srcWidth;
         for (let ix = ixStart; ix <= ixEnd; ix += 1) {
-          const wx = Math.min(ix + 1, u1) - Math.max(ix, u0);
+          const wx = (ix + 1 < u1 ? ix + 1 : u1) - (ix > u0 ? ix : u0);
           const w = wx * wy;
           const off = (rowOffset + ix) * 4;
           const a = src[off + 3];
@@ -212,19 +297,14 @@ export function boxDownscaleRgba(
       const dstOff = (y * dstWidth + x) * 4;
       if (aSum > 0) {
         const invAlpha = 1 / aSum;
-        out[dstOff] = Math.max(0, Math.min(255, Math.round(rSum * invAlpha)));
-        out[dstOff + 1] = Math.max(
-          0,
-          Math.min(255, Math.round(gSum * invAlpha)),
-        );
-        out[dstOff + 2] = Math.max(
-          0,
-          Math.min(255, Math.round(bSum * invAlpha)),
-        );
-        out[dstOff + 3] = Math.max(
-          0,
-          Math.min(255, Math.round(aSum / cellArea)),
-        );
+        const rv = (rSum * invAlpha + 0.5) | 0;
+        const gv = (gSum * invAlpha + 0.5) | 0;
+        const bv = (bSum * invAlpha + 0.5) | 0;
+        const av = (aSum / cellArea + 0.5) | 0;
+        out[dstOff] = rv > 255 ? 255 : rv;
+        out[dstOff + 1] = gv > 255 ? 255 : gv;
+        out[dstOff + 2] = bv > 255 ? 255 : bv;
+        out[dstOff + 3] = av > 255 ? 255 : av;
       }
     }
   }

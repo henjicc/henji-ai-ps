@@ -1,7 +1,7 @@
 import {
   createUnchangedRegistrationFrames,
   detectChangeMask,
-  evaluateRegistrationStructuralScore,
+  evaluateRegistrationStructuralScorePair,
   registerImages,
   type ChangeMaskResult,
   type RegistrationFrame,
@@ -105,14 +105,10 @@ export function refineRegistrationUsingUnchangedRegions(
     diagnostics.reason = `unchanged-region registration rejected:${candidate.diagnostics.reason ?? "quality-thresholds"}`;
     return { result: initial, preliminaryMask, diagnostics };
   }
-  const before = evaluateRegistrationStructuralScore(
+  const [before, after] = evaluateRegistrationStructuralScorePair(
     unchanged.reference,
     unchanged.moving,
     initial.transform,
-  );
-  const after = evaluateRegistrationStructuralScore(
-    unchanged.reference,
-    unchanged.moving,
     candidate.transform,
   );
   const scoreGain = after.score - before.score;

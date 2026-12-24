@@ -76,6 +76,8 @@ const POST_APPLY_TRANSLATION_REFINEMENT: RegistrationRefinementSchedule = {
   translationOnlyFromLevel: 0,
 };
 
+const INV_MASK_WEIGHT_SMOOTH = new Float32Array([0, 1, 0.5, 1 / 3, 0.25]);
+
 function smoothGray(
   gray: Float32Array,
   width: number,
@@ -83,57 +85,95 @@ function smoothGray(
   validMask?: Uint8Array,
 ): Float32Array {
   if (width < 6 || height < 6) return gray;
-  const horiz = new Float32Array(width * height);
   const out = new Float32Array(width * height);
+  let prevH = new Float32Array(width);
+  let currH = new Float32Array(width);
+  let nextH = new Float32Array(width);
+  const lastX = width - 1;
+
   if (!validMask) {
-    for (let y = 0; y < height; y++) {
-      const row = y * width;
-      horiz[row] = (gray[row] * 3 + gray[row + 1]) * 0.25;
-      for (let x = 1; x < width - 1; x++) {
-        const idx = row + x;
-        horiz[idx] = (gray[idx - 1] + gray[idx] * 2 + gray[idx + 1]) * 0.25;
-      }
-      const last = row + width - 1;
-      horiz[last] = (gray[last - 1] + gray[last] * 3) * 0.25;
+    currH[0] = (gray[0] * 3 + gray[1]) * 0.25;
+    for (let x = 1; x < lastX; x++) {
+      currH[x] = (gray[x - 1] + gray[x] * 2 + gray[x + 1]) * 0.25;
     }
+    currH[lastX] = (gray[lastX - 1] + gray[lastX] * 3) * 0.25;
+    prevH.set(currH);
+
     for (let y = 0; y < height; y++) {
-      const row = y * width;
-      const uRow = (y > 0 ? y - 1 : 0) * width;
-      const dRow = (y + 1 < height ? y + 1 : y) * width;
-      for (let x = 0; x < width; x++) {
-        out[row + x] =
-          (horiz[uRow + x] + horiz[row + x] * 2 + horiz[dRow + x]) * 0.25;
+      if (y + 1 < height) {
+        const nextRow = (y + 1) * width;
+        nextH[0] = (gray[nextRow] * 3 + gray[nextRow + 1]) * 0.25;
+        for (let x = 1; x < lastX; x++) {
+          const idx = nextRow + x;
+          nextH[x] = (gray[idx - 1] + gray[idx] * 2 + gray[idx + 1]) * 0.25;
+        }
+        const last = nextRow + lastX;
+        nextH[lastX] = (gray[last - 1] + gray[last] * 3) * 0.25;
+      } else {
+        nextH = currH;
       }
+      const row = y * width;
+      for (let x = 0; x < width; x++) {
+        out[row + x] = (prevH[x] + currH[x] * 2 + nextH[x]) * 0.25;
+      }
+      const tmp = prevH;
+      prevH = currH;
+      currH = nextH;
+      nextH = tmp;
     }
     return out;
   }
-  for (let y = 0; y < height; y++) {
-    const row = y * width;
-    for (let x = 0; x < width; x++) {
-      const idx = row + x;
-      if (!validMask[idx]) continue;
-      const l = x > 0 ? idx - 1 : idx;
-      const r = x + 1 < width ? idx + 1 : idx;
-      const wl = validMask[l] ? 1 : 0;
-      const wr = validMask[r] ? 1 : 0;
-      horiz[idx] = (gray[l] * wl + gray[idx] * 2 + gray[r] * wr) / (wl + 2 + wr);
-    }
+
+  for (let x = 0; x < width; x++) {
+    if (!validMask[x]) continue;
+    const l = x > 0 ? x - 1 : x;
+    const r = x < lastX ? x + 1 : x;
+    const wl = validMask[l] ? 1 : 0;
+    const wr = validMask[r] ? 1 : 0;
+    currH[x] =
+      (gray[l] * wl + gray[x] * 2 + gray[r] * wr) *
+      INV_MASK_WEIGHT_SMOOTH[wl + 2 + wr];
   }
+  prevH.set(currH);
+
   for (let y = 0; y < height; y++) {
-    const yUp = y > 0 ? y - 1 : y;
+    const yUp = y > 0 ? y - 1 : 0;
     const yDn = y + 1 < height ? y + 1 : y;
+    if (y + 1 < height) {
+      const nextRow = (y + 1) * width;
+      for (let x = 0; x < width; x++) {
+        const idx = nextRow + x;
+        if (!validMask[idx]) {
+          nextH[x] = 0;
+          continue;
+        }
+        const l = x > 0 ? idx - 1 : idx;
+        const r = x < lastX ? idx + 1 : idx;
+        const wl = validMask[l] ? 1 : 0;
+        const wr = validMask[r] ? 1 : 0;
+        nextH[x] =
+          (gray[l] * wl + gray[idx] * 2 + gray[r] * wr) *
+          INV_MASK_WEIGHT_SMOOTH[wl + 2 + wr];
+      }
+    } else {
+      nextH = currH;
+    }
     const row = y * width;
     const uRow = yUp * width;
     const dRow = yDn * width;
     for (let x = 0; x < width; x++) {
       const idx = row + x;
       if (!validMask[idx]) continue;
-      const u = uRow + x;
-      const d = dRow + x;
-      const wu = validMask[u] ? 1 : 0;
-      const wd = validMask[d] ? 1 : 0;
-      out[idx] = (horiz[u] * wu + horiz[idx] * 2 + horiz[d] * wd) / (wu + 2 + wd);
+      const wu = validMask[uRow + x] ? 1 : 0;
+      const wd = validMask[dRow + x] ? 1 : 0;
+      out[idx] =
+        (prevH[x] * wu + currH[x] * 2 + nextH[x] * wd) *
+        INV_MASK_WEIGHT_SMOOTH[wu + 2 + wd];
     }
+    const tmp = prevH;
+    prevH = currH;
+    currH = nextH;
+    nextH = tmp;
   }
   return out;
 }
@@ -165,20 +205,38 @@ function buildGradientField(
 
   let sqSum = 0;
   let validCount = 0;
-  for (let y = 1; y < height - 1; y++) {
-    const row = y * width;
-    for (let x = 1; x < width - 1; x++) {
-      const idx = row + x;
-      if (validMask && !validMask[idx]) continue;
-      const dx = (smoothed[idx + 1] - smoothed[idx - 1]) * 0.5;
-      const dy = (smoothed[idx + width] - smoothed[idx - width]) * 0.5;
-      const mSq = dx * dx + dy * dy;
-      const m = Math.sqrt(mSq);
-      gx[idx] = dx;
-      gy[idx] = dy;
-      mag[idx] = m;
-      sqSum += mSq;
-      validCount++;
+  if (!validMask) {
+    for (let y = 1; y < height - 1; y++) {
+      const row = y * width;
+      for (let x = 1; x < width - 1; x++) {
+        const idx = row + x;
+        const dx = (smoothed[idx + 1] - smoothed[idx - 1]) * 0.5;
+        const dy = (smoothed[idx + width] - smoothed[idx - width]) * 0.5;
+        const mSq = dx * dx + dy * dy;
+        const m = Math.sqrt(mSq);
+        gx[idx] = dx;
+        gy[idx] = dy;
+        mag[idx] = m;
+        sqSum += mSq;
+      }
+    }
+    validCount = Math.max(0, (width - 2) * (height - 2));
+  } else {
+    for (let y = 1; y < height - 1; y++) {
+      const row = y * width;
+      for (let x = 1; x < width - 1; x++) {
+        const idx = row + x;
+        if (!validMask[idx]) continue;
+        const dx = (smoothed[idx + 1] - smoothed[idx - 1]) * 0.5;
+        const dy = (smoothed[idx + width] - smoothed[idx - width]) * 0.5;
+        const mSq = dx * dx + dy * dy;
+        const m = Math.sqrt(mSq);
+        gx[idx] = dx;
+        gy[idx] = dy;
+        mag[idx] = m;
+        sqSum += mSq;
+        validCount++;
+      }
     }
   }
   const rms = Math.sqrt(sqSum / Math.max(1, validCount));
@@ -225,11 +283,22 @@ function ensureDerivatives(field: GradientField): GradientDerivatives {
   const dGydx = new Float32Array(count);
   const dGydy = new Float32Array(count);
   const valid = validMask ? new Uint8Array(count) : undefined;
-  for (let y = 1; y < height - 1; y++) {
-    const row = y * width;
-    for (let x = 1; x < width - 1; x++) {
-      const idx = row + x;
-      if (valid && validMask) {
+  if (!validMask) {
+    for (let y = 1; y < height - 1; y++) {
+      const row = y * width;
+      for (let x = 1; x < width - 1; x++) {
+        const idx = row + x;
+        dGxdx[idx] = (gx[idx + 1] - gx[idx - 1]) * 0.5;
+        dGxdy[idx] = (gx[idx + width] - gx[idx - width]) * 0.5;
+        dGydx[idx] = (gy[idx + 1] - gy[idx - 1]) * 0.5;
+        dGydy[idx] = (gy[idx + width] - gy[idx - width]) * 0.5;
+      }
+    }
+  } else {
+    for (let y = 1; y < height - 1; y++) {
+      const row = y * width;
+      for (let x = 1; x < width - 1; x++) {
+        const idx = row + x;
         if (
           !validMask[idx] ||
           !validMask[idx - 1] ||
@@ -239,12 +308,12 @@ function ensureDerivatives(field: GradientField): GradientDerivatives {
         ) {
           continue;
         }
-        valid[idx] = 1;
+        valid![idx] = 1;
+        dGxdx[idx] = (gx[idx + 1] - gx[idx - 1]) * 0.5;
+        dGxdy[idx] = (gx[idx + width] - gx[idx - width]) * 0.5;
+        dGydx[idx] = (gy[idx + 1] - gy[idx - 1]) * 0.5;
+        dGydy[idx] = (gy[idx + width] - gy[idx - width]) * 0.5;
       }
-      dGxdx[idx] = (gx[idx + 1] - gx[idx - 1]) * 0.5;
-      dGxdy[idx] = (gx[idx + width] - gx[idx - width]) * 0.5;
-      dGydx[idx] = (gy[idx + 1] - gy[idx - 1]) * 0.5;
-      dGydy[idx] = (gy[idx + width] - gy[idx - width]) * 0.5;
     }
   }
   const derivatives: GradientDerivatives = {
@@ -463,70 +532,211 @@ function structuralScore(
   let weightedError = 0;
   let weightSum = 0;
   let samples = 0;
+  const huberThreshSq = 0.0256; // 0.16 * 0.16
 
-  for (let y = 3; y < refH - 3; y += stride) {
-    const refRow = y * refW;
-    const syWeight = seamY[y];
-    const dyT = y - tty;
-    const baseMx = ic * dyT - ia * ttx;
-    const baseMy = id * dyT - ib * ttx;
-    for (let x = 3; x < refW - 3; x += stride) {
-      const refIdx = refRow + x;
-      if (refMask && !refMask[refIdx]) continue;
+  if (ib === 0 && ic === 0 && ia > 0) {
+    // Axis-aligned fast path (standard rotation-disabled mode): y-mapping is constant per row.
+    const baseMx = -ia * ttx;
+    let xStart = 3;
+    const minXReal = -baseMx / ia;
+    if (minXReal > xStart) {
+      const steps = Math.ceil((minXReal - 3) / stride);
+      xStart = 3 + Math.max(0, steps) * stride;
+    }
+    const maxXLimit = Math.min(refW - 3, Math.ceil((maxMovX - baseMx) / ia));
+    // Precompute 1D column lookup once instead of recomputing Math.floor(mx) per pixel.
+    const maxCols = Math.max(0, Math.ceil((maxXLimit - xStart) / stride));
+    const colX = new Int32Array(maxCols);
+    const colX0 = new Int32Array(maxCols);
+    const colFx = new Float32Array(maxCols);
+    const colSeam = new Float32Array(maxCols);
+    let colCount = 0;
+    for (let x = xStart; x < maxXLimit; x += stride) {
       const mx = ia * x + baseMx;
-      const my = ib * x + baseMy;
       const x0 = Math.floor(mx);
+      if (x0 < 0 || x0 >= maxMovX) continue;
+      colX[colCount] = x;
+      colX0[colCount] = x0;
+      colFx[colCount] = mx - x0;
+      colSeam[colCount] = seamX[x];
+      colCount++;
+    }
+    for (let y = 3; y < refH - 3; y += stride) {
+      const my = id * (y - tty);
       const y0 = Math.floor(my);
-      if (x0 < 0 || y0 < 0 || x0 >= maxMovX || y0 >= maxMovY) continue;
-      const i00 = y0 * movW + x0;
-      const i10 = i00 + 1;
-      const i01 = i00 + movW;
-      const i11 = i01 + 1;
-      if (
-        movMask &&
-        (!movMask[i00] || !movMask[i10] || !movMask[i01] || !movMask[i11])
-      ) {
-        continue;
-      }
-      const fx = mx - x0;
+      if (y0 < 0 || y0 >= maxMovY) continue;
       const fy = my - y0;
-      const invFx = 1 - fx;
       const invFy = 1 - fy;
-      const w00 = invFx * invFy;
-      const w10 = fx * invFy;
-      const w01 = invFx * fy;
-      const w11 = fx * fy;
+      const movRow0 = y0 * movW;
+      const movRow1 = movRow0 + movW;
+      const refRow = y * refW;
+      const syWeight = seamY[y];
+      if (!refMask && !movMask) {
+        for (let ci = 0; ci < colCount; ci++) {
+          const x = colX[ci];
+          const x0 = colX0[ci];
+          const refIdx = refRow + x;
+          const i00 = movRow0 + x0;
+          const i10 = i00 + 1;
+          const i01 = movRow1 + x0;
+          const i11 = i01 + 1;
+          const fx = colFx[ci];
+          const invFx = 1 - fx;
+          const w00 = invFx * invFy;
+          const w10 = fx * invFy;
+          const w01 = invFx * fy;
+          const w11 = fx * fy;
 
-      const mgx =
-        movGx[i00] * w00 +
-        movGx[i10] * w10 +
-        movGx[i01] * w01 +
-        movGx[i11] * w11;
-      const mgy =
-        movGy[i00] * w00 +
-        movGy[i10] * w10 +
-        movGy[i01] * w01 +
-        movGy[i11] * w11;
-      const mmag =
-        movMag[i00] * w00 +
-        movMag[i10] * w10 +
-        movMag[i01] * w01 +
-        movMag[i11] * w11;
+          const mgx =
+            movGx[i00] * w00 +
+            movGx[i10] * w10 +
+            movGx[i01] * w01 +
+            movGx[i11] * w11;
+          const mgy =
+            movGy[i00] * w00 +
+            movGy[i10] * w10 +
+            movGy[i01] * w01 +
+            movGy[i11] * w11;
+          const mmag =
+            movMag[i00] * w00 +
+            movMag[i10] * w10 +
+            movMag[i01] * w01 +
+            movMag[i11] * w11;
 
-      const ex = refGx[refIdx] - mgx;
-      const ey = refGy[refIdx] - mgy;
-      const resSq = ex * ex + ey * ey;
-      const residual = Math.sqrt(resSq);
-      // Huber/Tukey-like robust weight suppresses edited objects cleanly.
-      const robustWeight = residual <= 0.16 ? 1 : 0.16 / residual;
-      const rMag = refMag[refIdx];
-      const structureWeight = 0.05 + (rMag > mmag ? rMag : mmag);
-      const sxWeight = seamX[x];
-      const seamWeight = sxWeight > syWeight ? sxWeight : syWeight;
-      const weight = robustWeight * structureWeight * seamWeight;
-      weightedError += weight * resSq;
-      weightSum += weight;
-      samples++;
+          const ex = refGx[refIdx] - mgx;
+          const ey = refGy[refIdx] - mgy;
+          const resSq = ex * ex + ey * ey;
+          const robustWeight =
+            resSq <= huberThreshSq ? 1 : 0.16 / Math.sqrt(resSq);
+          const rMag = refMag[refIdx];
+          const structureWeight = 0.05 + (rMag > mmag ? rMag : mmag);
+          const sxWeight = colSeam[ci];
+          const seamWeight = sxWeight > syWeight ? sxWeight : syWeight;
+          const weight = robustWeight * structureWeight * seamWeight;
+          weightedError += weight * resSq;
+          weightSum += weight;
+          samples++;
+        }
+      } else {
+        for (let ci = 0; ci < colCount; ci++) {
+          const x = colX[ci];
+          const refIdx = refRow + x;
+          if (refMask && !refMask[refIdx]) continue;
+          const x0 = colX0[ci];
+          const i00 = movRow0 + x0;
+          const i10 = i00 + 1;
+          const i01 = movRow1 + x0;
+          const i11 = i01 + 1;
+          if (
+            movMask &&
+            (!movMask[i00] || !movMask[i10] || !movMask[i01] || !movMask[i11])
+          ) {
+            continue;
+          }
+          const fx = colFx[ci];
+          const invFx = 1 - fx;
+          const w00 = invFx * invFy;
+          const w10 = fx * invFy;
+          const w01 = invFx * fy;
+          const w11 = fx * fy;
+
+          const mgx =
+            movGx[i00] * w00 +
+            movGx[i10] * w10 +
+            movGx[i01] * w01 +
+            movGx[i11] * w11;
+          const mgy =
+            movGy[i00] * w00 +
+            movGy[i10] * w10 +
+            movGy[i01] * w01 +
+            movGy[i11] * w11;
+          const mmag =
+            movMag[i00] * w00 +
+            movMag[i10] * w10 +
+            movMag[i01] * w01 +
+            movMag[i11] * w11;
+
+          const ex = refGx[refIdx] - mgx;
+          const ey = refGy[refIdx] - mgy;
+          const resSq = ex * ex + ey * ey;
+          const robustWeight =
+            resSq <= huberThreshSq ? 1 : 0.16 / Math.sqrt(resSq);
+          const rMag = refMag[refIdx];
+          const structureWeight = 0.05 + (rMag > mmag ? rMag : mmag);
+          const sxWeight = colSeam[ci];
+          const seamWeight = sxWeight > syWeight ? sxWeight : syWeight;
+          const weight = robustWeight * structureWeight * seamWeight;
+          weightedError += weight * resSq;
+          weightSum += weight;
+          samples++;
+        }
+      }
+    }
+  } else {
+    for (let y = 3; y < refH - 3; y += stride) {
+      const refRow = y * refW;
+      const syWeight = seamY[y];
+      const dyT = y - tty;
+      const baseMx = ic * dyT - ia * ttx;
+      const baseMy = id * dyT - ib * ttx;
+      for (let x = 3; x < refW - 3; x += stride) {
+        const refIdx = refRow + x;
+        if (refMask && !refMask[refIdx]) continue;
+        const mx = ia * x + baseMx;
+        const my = ib * x + baseMy;
+        const x0 = Math.floor(mx);
+        const y0 = Math.floor(my);
+        if (x0 < 0 || y0 < 0 || x0 >= maxMovX || y0 >= maxMovY) continue;
+        const i00 = y0 * movW + x0;
+        const i10 = i00 + 1;
+        const i01 = i00 + movW;
+        const i11 = i01 + 1;
+        if (
+          movMask &&
+          (!movMask[i00] || !movMask[i10] || !movMask[i01] || !movMask[i11])
+        ) {
+          continue;
+        }
+        const fx = mx - x0;
+        const fy = my - y0;
+        const invFx = 1 - fx;
+        const invFy = 1 - fy;
+        const w00 = invFx * invFy;
+        const w10 = fx * invFy;
+        const w01 = invFx * fy;
+        const w11 = fx * fy;
+
+        const mgx =
+          movGx[i00] * w00 +
+          movGx[i10] * w10 +
+          movGx[i01] * w01 +
+          movGx[i11] * w11;
+        const mgy =
+          movGy[i00] * w00 +
+          movGy[i10] * w10 +
+          movGy[i01] * w01 +
+          movGy[i11] * w11;
+        const mmag =
+          movMag[i00] * w00 +
+          movMag[i10] * w10 +
+          movMag[i01] * w01 +
+          movMag[i11] * w11;
+
+        const ex = refGx[refIdx] - mgx;
+        const ey = refGy[refIdx] - mgy;
+        const resSq = ex * ex + ey * ey;
+        // Huber/Tukey-like robust weight suppresses edited objects cleanly.
+        const robustWeight =
+          resSq <= huberThreshSq ? 1 : 0.16 / Math.sqrt(resSq);
+        const rMag = refMag[refIdx];
+        const structureWeight = 0.05 + (rMag > mmag ? rMag : mmag);
+        const sxWeight = seamX[x];
+        const seamWeight = sxWeight > syWeight ? sxWeight : syWeight;
+        const weight = robustWeight * structureWeight * seamWeight;
+        weightedError += weight * resSq;
+        weightSum += weight;
+        samples++;
+      }
     }
   }
   if (samples < 100 || weightSum <= 0) return -Infinity;
@@ -721,148 +931,317 @@ function runGaussNewtonLevel(
     const dMydDy = -invSy;
     let sampleCount = 0;
 
-    for (let y = 3; y < height - 3; y += stride) {
-      const refRow = y * width;
-      const syWeight = seamY[y];
-      const dyT = y - tty;
-      const baseMx = ic * dyT - ia * ttx;
-      const baseMy = id * dyT - ib * ttx;
-      for (let x = 3; x < width - 3; x += stride) {
-        const refIdx = refRow + x;
-        if (refMask && !refMask[refIdx]) continue;
-        const mx = ia * x + baseMx;
-        const my = ib * x + baseMy;
+    const axisAligned = ib === 0 && ic === 0 && ia > 0;
+    const axisBaseMx = -ia * ttx;
+
+    if (axisAligned) {
+      let axisXStart = 3;
+      const minXReal = (1 - axisBaseMx) / ia;
+      if (minXReal > axisXStart) {
+        const steps = Math.ceil((minXReal - 3) / stride);
+        axisXStart = 3 + Math.max(0, steps) * stride;
+      }
+      const axisXEnd = Math.min(
+        width - 3,
+        Math.ceil((maxMovDerivX - axisBaseMx) / ia),
+      );
+      const maxCols = Math.max(0, Math.ceil((axisXEnd - axisXStart) / stride));
+      const colX = new Int32Array(maxCols);
+      const colX0 = new Int32Array(maxCols);
+      const colFx = new Float32Array(maxCols);
+      const colRx = new Float32Array(maxCols);
+      const colSeam = new Float32Array(maxCols);
+      let colCount = 0;
+      for (let x = axisXStart; x < axisXEnd; x += stride) {
+        const mx = ia * x + axisBaseMx;
         const x0 = Math.floor(mx);
-        const y0 = Math.floor(my);
-        if (x0 < 1 || y0 < 1 || x0 >= maxMovDerivX || y0 >= maxMovDerivY) {
-          continue;
+        if (x0 < 1 || x0 >= maxMovDerivX) continue;
+        colX[colCount] = x;
+        colX0[colCount] = x0;
+        colFx[colCount] = mx - x0;
+        colRx[colCount] = mx - centerX;
+        colSeam[colCount] = seamX[x];
+        colCount++;
+      }
+
+      const unmasked = !refMask && !derivValid;
+      for (let y = 3; y < height - 3; y += stride) {
+        const baseMy = id * (y - tty);
+        const rowY0 = Math.floor(baseMy);
+        if (rowY0 < 1 || rowY0 >= maxMovDerivY) continue;
+        const rowFy = baseMy - rowY0;
+        const rowInvFy = 1 - rowFy;
+        const rowMov0 = rowY0 * movW;
+        const rowMov1 = rowMov0 + movW;
+        const rowRy = baseMy - centerY;
+        const refRow = y * width;
+        const syWeight = seamY[y];
+
+        for (let ci = 0; ci < colCount; ci++) {
+          const refIdx = refRow + colX[ci];
+          if (!unmasked && refMask && !refMask[refIdx]) continue;
+          const x0 = colX0[ci];
+          const i00 = rowMov0 + x0;
+          const i10 = i00 + 1;
+          const i01 = rowMov1 + x0;
+          const i11 = i01 + 1;
+          if (
+            !unmasked &&
+            derivValid &&
+            (!derivValid[i00] ||
+              !derivValid[i10] ||
+              !derivValid[i01] ||
+              !derivValid[i11])
+          ) {
+            continue;
+          }
+
+          const fx = colFx[ci];
+          const invFx = 1 - fx;
+          const w00 = invFx * rowInvFy;
+          const w10 = fx * rowInvFy;
+          const w01 = invFx * rowFy;
+          const w11 = fx * rowFy;
+
+          const mgx =
+            movGx[i00] * w00 +
+            movGx[i10] * w10 +
+            movGx[i01] * w01 +
+            movGx[i11] * w11;
+          const mgy =
+            movGy[i00] * w00 +
+            movGy[i10] * w10 +
+            movGy[i01] * w01 +
+            movGy[i11] * w11;
+
+          const ex = mgx - refGx[refIdx];
+          const ey = mgy - refGy[refIdx];
+          const resSq = ex * ex + ey * ey;
+          if (resSq >= cutoffSq) continue;
+          const oneMinusR2 = 1 - resSq * invCutoffSq;
+          const tukey = oneMinusR2 * oneMinusR2;
+
+          const mmag =
+            movMag[i00] * w00 +
+            movMag[i10] * w10 +
+            movMag[i01] * w01 +
+            movMag[i11] * w11;
+          const rMag = refMag[refIdx];
+          const structW = 0.05 + (rMag > mmag ? rMag : mmag);
+          const sxWeight = colSeam[ci];
+          const seamW = sxWeight > syWeight ? sxWeight : syWeight;
+          const w = tukey * structW * seamW;
+          if (w <= 1e-6) continue;
+
+          const dGxdMx =
+            dGxdxArr[i00] * w00 +
+            dGxdxArr[i10] * w10 +
+            dGxdxArr[i01] * w01 +
+            dGxdxArr[i11] * w11;
+          const dGxdMy =
+            dGxdyArr[i00] * w00 +
+            dGxdyArr[i10] * w10 +
+            dGxdyArr[i01] * w01 +
+            dGxdyArr[i11] * w11;
+          const dGydMx =
+            dGydxArr[i00] * w00 +
+            dGydxArr[i10] * w10 +
+            dGydxArr[i01] * w01 +
+            dGydxArr[i11] * w11;
+          const dGydMy =
+            dGydyArr[i00] * w00 +
+            dGydyArr[i10] * w10 +
+            dGydyArr[i01] * w01 +
+            dGydyArr[i11] * w11;
+
+          const jx0 = dGxdMx * dMxdDx;
+          const jy0 = dGydMx * dMxdDx;
+          const jx1 = dGxdMy * dMydDy;
+          const jy1 = dGydMy * dMydDy;
+          const w0x = w * jx0;
+          const w0y = w * jy0;
+          const w1x = w * jx1;
+          const w1y = w * jy1;
+
+          g0 -= w0x * ex + w0y * ey;
+          g1 -= w1x * ex + w1y * ey;
+          h00 += w0x * jx0 + w0y * jy0;
+          h01 += w0x * jx1 + w0y * jy1;
+          h11 += w1x * jx1 + w1y * jy1;
+
+          if (paramDim === 3) {
+            const rx = colRx[ci];
+            const jx2 = -(dGxdMx * rx + dGxdMy * rowRy);
+            const jy2 = -(dGydMx * rx + dGydMy * rowRy);
+            const w2x = w * jx2;
+            const w2y = w * jy2;
+            g2 -= w2x * ex + w2y * ey;
+            h02 += w0x * jx2 + w0y * jy2;
+            h12 += w1x * jx2 + w1y * jy2;
+            h22 += w2x * jx2 + w2y * jy2;
+          } else if (paramDim === 4) {
+            const rx = colRx[ci];
+            const jx2 = -dGxdMx * rx;
+            const jy2 = -dGydMx * rx;
+            const jx3 = -dGxdMy * rowRy;
+            const jy3 = -dGydMy * rowRy;
+            const w2x = w * jx2;
+            const w2y = w * jy2;
+            const w3x = w * jx3;
+            const w3y = w * jy3;
+            g2 -= w2x * ex + w2y * ey;
+            g3 -= w3x * ex + w3y * ey;
+            h02 += w0x * jx2 + w0y * jy2;
+            h03 += w0x * jx3 + w0y * jy3;
+            h12 += w1x * jx2 + w1y * jy2;
+            h13 += w1x * jx3 + w1y * jy3;
+            h22 += w2x * jx2 + w2y * jy2;
+            h23 += w2x * jx3 + w2y * jy3;
+            h33 += w3x * jx3 + w3y * jy3;
+          }
+          sampleCount++;
         }
-        const i00 = y0 * movW + x0;
-        const i10 = i00 + 1;
-        const i01 = i00 + movW;
-        const i11 = i01 + 1;
-        if (
-          derivValid &&
-          (!derivValid[i00] ||
-            !derivValid[i10] ||
-            !derivValid[i01] ||
-            !derivValid[i11])
-        ) {
-          continue;
+      }
+    } else {
+      for (let y = 3; y < height - 3; y += stride) {
+        const refRow = y * width;
+        const syWeight = seamY[y];
+        const dyT = y - tty;
+        const baseMx = ic * dyT - ia * ttx;
+        const baseMy = id * dyT - ib * ttx;
+        for (let x = 3; x < width - 3; x += stride) {
+          const refIdx = refRow + x;
+          if (refMask && !refMask[refIdx]) continue;
+          const mx = ia * x + baseMx;
+          const my = ib * x + baseMy;
+          const x0 = Math.floor(mx);
+          const y0 = Math.floor(my);
+          if (x0 < 1 || y0 < 1 || x0 >= maxMovDerivX || y0 >= maxMovDerivY) {
+            continue;
+          }
+          const i00 = y0 * movW + x0;
+          const i10 = i00 + 1;
+          const i01 = i00 + movW;
+          const i11 = i01 + 1;
+          if (
+            derivValid &&
+            (!derivValid[i00] ||
+              !derivValid[i10] ||
+              !derivValid[i01] ||
+              !derivValid[i11])
+          ) {
+            continue;
+          }
+
+          const fx = mx - x0;
+          const fy = my - y0;
+          const invFx = 1 - fx;
+          const invFy = 1 - fy;
+          const w00 = invFx * invFy;
+          const w10 = fx * invFy;
+          const w01 = invFx * fy;
+          const w11 = fx * fy;
+
+          const mgx =
+            movGx[i00] * w00 +
+            movGx[i10] * w10 +
+            movGx[i01] * w01 +
+            movGx[i11] * w11;
+          const mgy =
+            movGy[i00] * w00 +
+            movGy[i10] * w10 +
+            movGy[i01] * w01 +
+            movGy[i11] * w11;
+
+          const ex = mgx - refGx[refIdx];
+          const ey = mgy - refGy[refIdx];
+          const resSq = ex * ex + ey * ey;
+          if (resSq >= cutoffSq) continue;
+          const oneMinusR2 = 1 - resSq * invCutoffSq;
+          const tukey = oneMinusR2 * oneMinusR2;
+
+          const mmag =
+            movMag[i00] * w00 +
+            movMag[i10] * w10 +
+            movMag[i01] * w01 +
+            movMag[i11] * w11;
+          const rMag = refMag[refIdx];
+          const structW = 0.05 + (rMag > mmag ? rMag : mmag);
+          const sxWeight = seamX[x];
+          const seamW = sxWeight > syWeight ? sxWeight : syWeight;
+          const w = tukey * structW * seamW;
+          if (w <= 1e-6) continue;
+
+          const dGxdMx =
+            dGxdxArr[i00] * w00 +
+            dGxdxArr[i10] * w10 +
+            dGxdxArr[i01] * w01 +
+            dGxdxArr[i11] * w11;
+          const dGxdMy =
+            dGxdyArr[i00] * w00 +
+            dGxdyArr[i10] * w10 +
+            dGxdyArr[i01] * w01 +
+            dGxdyArr[i11] * w11;
+          const dGydMx =
+            dGydxArr[i00] * w00 +
+            dGydxArr[i10] * w10 +
+            dGydxArr[i01] * w01 +
+            dGydxArr[i11] * w11;
+          const dGydMy =
+            dGydyArr[i00] * w00 +
+            dGydyArr[i10] * w10 +
+            dGydyArr[i01] * w01 +
+            dGydyArr[i11] * w11;
+
+          const jx0 = dGxdMx * dMxdDx;
+          const jy0 = dGydMx * dMxdDx;
+          const jx1 = dGxdMy * dMydDy;
+          const jy1 = dGydMy * dMydDy;
+          const w0x = w * jx0;
+          const w0y = w * jy0;
+          const w1x = w * jx1;
+          const w1y = w * jy1;
+
+          g0 -= w0x * ex + w0y * ey;
+          g1 -= w1x * ex + w1y * ey;
+          h00 += w0x * jx0 + w0y * jy0;
+          h01 += w0x * jx1 + w0y * jy1;
+          h11 += w1x * jx1 + w1y * jy1;
+
+          if (paramDim === 3) {
+            const rx = mx - centerX;
+            const ry = my - centerY;
+            const jx2 = -(dGxdMx * rx + dGxdMy * ry);
+            const jy2 = -(dGydMx * rx + dGydMy * ry);
+            const w2x = w * jx2;
+            const w2y = w * jy2;
+            g2 -= w2x * ex + w2y * ey;
+            h02 += w0x * jx2 + w0y * jy2;
+            h12 += w1x * jx2 + w1y * jy2;
+            h22 += w2x * jx2 + w2y * jy2;
+          } else if (paramDim === 4) {
+            const rx = mx - centerX;
+            const ry = my - centerY;
+            const jx2 = -dGxdMx * rx;
+            const jy2 = -dGydMx * rx;
+            const jx3 = -dGxdMy * ry;
+            const jy3 = -dGydMy * ry;
+            const w2x = w * jx2;
+            const w2y = w * jy2;
+            const w3x = w * jx3;
+            const w3y = w * jy3;
+            g2 -= w2x * ex + w2y * ey;
+            g3 -= w3x * ex + w3y * ey;
+            h02 += w0x * jx2 + w0y * jy2;
+            h03 += w0x * jx3 + w0y * jy3;
+            h12 += w1x * jx2 + w1y * jy2;
+            h13 += w1x * jx3 + w1y * jy3;
+            h22 += w2x * jx2 + w2y * jy2;
+            h23 += w2x * jx3 + w2y * jy3;
+            h33 += w3x * jx3 + w3y * jy3;
+          }
+          sampleCount++;
         }
-
-        const fx = mx - x0;
-        const fy = my - y0;
-        const invFx = 1 - fx;
-        const invFy = 1 - fy;
-        const w00 = invFx * invFy;
-        const w10 = fx * invFy;
-        const w01 = invFx * fy;
-        const w11 = fx * fy;
-
-        const mgx =
-          movGx[i00] * w00 +
-          movGx[i10] * w10 +
-          movGx[i01] * w01 +
-          movGx[i11] * w11;
-        const mgy =
-          movGy[i00] * w00 +
-          movGy[i10] * w10 +
-          movGy[i01] * w01 +
-          movGy[i11] * w11;
-
-        const ex = mgx - refGx[refIdx];
-        const ey = mgy - refGy[refIdx];
-        const resSq = ex * ex + ey * ey;
-        // Tukey-style IRLS weight: strongly suppresses edited regions.
-        if (resSq >= cutoffSq) continue;
-        const oneMinusR2 = 1 - resSq * invCutoffSq;
-        const tukey = oneMinusR2 * oneMinusR2;
-
-        const mmag =
-          movMag[i00] * w00 +
-          movMag[i10] * w10 +
-          movMag[i01] * w01 +
-          movMag[i11] * w11;
-        const rMag = refMag[refIdx];
-        const structW = 0.05 + (rMag > mmag ? rMag : mmag);
-        const sxWeight = seamX[x];
-        const seamW = sxWeight > syWeight ? sxWeight : syWeight;
-        const w = tukey * structW * seamW;
-        if (w <= 1e-6) continue;
-
-        // Spatial derivatives of moving (Gx, Gy) w.r.t. (mx, my) from precomputed layer.
-        const dGxdMx =
-          dGxdxArr[i00] * w00 +
-          dGxdxArr[i10] * w10 +
-          dGxdxArr[i01] * w01 +
-          dGxdxArr[i11] * w11;
-        const dGxdMy =
-          dGxdyArr[i00] * w00 +
-          dGxdyArr[i10] * w10 +
-          dGxdyArr[i01] * w01 +
-          dGxdyArr[i11] * w11;
-        const dGydMx =
-          dGydxArr[i00] * w00 +
-          dGydxArr[i10] * w10 +
-          dGydxArr[i01] * w01 +
-          dGydxArr[i11] * w11;
-        const dGydMy =
-          dGydyArr[i00] * w00 +
-          dGydyArr[i10] * w10 +
-          dGydyArr[i01] * w01 +
-          dGydyArr[i11] * w11;
-
-        // Inverse warp (rotation=0): mx = centerX + invSx * (x - centerX - dx)
-        // => d(mx)/d(dx) = -invSx, d(mx)/d(logScaleX) = -(mx - centerX)
-        const jx0 = dGxdMx * dMxdDx;
-        const jy0 = dGydMx * dMxdDx;
-        const jx1 = dGxdMy * dMydDy;
-        const jy1 = dGydMy * dMydDy;
-        const w0x = w * jx0;
-        const w0y = w * jy0;
-        const w1x = w * jx1;
-        const w1y = w * jy1;
-
-        g0 -= w0x * ex + w0y * ey;
-        g1 -= w1x * ex + w1y * ey;
-        h00 += w0x * jx0 + w0y * jy0;
-        h01 += w0x * jx1 + w0y * jy1;
-        h11 += w1x * jx1 + w1y * jy1;
-
-        if (paramDim === 3) {
-          const rx = mx - centerX;
-          const ry = my - centerY;
-          const jx2 = -(dGxdMx * rx + dGxdMy * ry);
-          const jy2 = -(dGydMx * rx + dGydMy * ry);
-          const w2x = w * jx2;
-          const w2y = w * jy2;
-          g2 -= w2x * ex + w2y * ey;
-          h02 += w0x * jx2 + w0y * jy2;
-          h12 += w1x * jx2 + w1y * jy2;
-          h22 += w2x * jx2 + w2y * jy2;
-        } else if (paramDim === 4) {
-          const rx = mx - centerX;
-          const ry = my - centerY;
-          const jx2 = -dGxdMx * rx;
-          const jy2 = -dGydMx * rx;
-          const jx3 = -dGxdMy * ry;
-          const jy3 = -dGydMy * ry;
-          const w2x = w * jx2;
-          const w2y = w * jy2;
-          const w3x = w * jx3;
-          const w3y = w * jy3;
-          g2 -= w2x * ex + w2y * ey;
-          g3 -= w3x * ex + w3y * ey;
-          h02 += w0x * jx2 + w0y * jy2;
-          h03 += w0x * jx3 + w0y * jy3;
-          h12 += w1x * jx2 + w1y * jy2;
-          h13 += w1x * jx3 + w1y * jy3;
-          h22 += w2x * jx2 + w2y * jy2;
-          h23 += w2x * jx3 + w2y * jy3;
-          h33 += w3x * jx3 + w3y * jy3;
-        }
-        sampleCount++;
       }
     }
 
@@ -1263,7 +1642,7 @@ export function refineTransformCandidates(
         }
       : !anisotropicInitial && similarity.converged
         ? {
-            coarseMaxIterations: 4,
+            coarseMaxIterations: 0,
             fineMaxIterations: 8,
             skipPolish: true,
             initialScore: similarity.scoreAfter,

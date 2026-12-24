@@ -21,6 +21,8 @@ interface ColorSample {
   y: number;
   reference: [number, number, number];
   moving: [number, number, number];
+  movingLuma: number;
+  lumaBin: number;
   priorWeight: number;
   isSeam: boolean;
   validation: boolean;
@@ -153,12 +155,11 @@ function computeLumaStratification(
     if (baseW <= 0) continue;
     const w = baseW * sample.priorWeight;
     if (w <= 0) continue;
-    const luma = sampleLuma(sample.moving);
-    const bin = lumaToBin(luma);
+    const bin = sample.lumaBin;
     binTotals[bin] += w;
     binCounts[bin]++;
     totalWeight += w;
-    if (luma < SHADOW_LUMA_MAX) {
+    if (sample.movingLuma < SHADOW_LUMA_MAX) {
       shadowWeight += w;
     }
   }
@@ -208,8 +209,53 @@ export function prepareSmoothedFrame(
   const count = width * height;
   const src = new Float32Array(count * 3);
   const unclippedMask = new Uint8Array(count);
+  let allUnclipped = !validMask;
 
-  if (components >= 3) {
+  if (components === 3) {
+    for (let i = 0, o = 0; i < count; i++, o += 3) {
+      const r = data[o];
+      const g = data[o + 1];
+      const b = data[o + 2];
+      src[o] = r;
+      src[o + 1] = g;
+      src[o + 2] = b;
+      if (
+        (!validMask || validMask[i]) &&
+        r > 1 &&
+        r < 254 &&
+        g > 1 &&
+        g < 254 &&
+        b > 1 &&
+        b < 254
+      ) {
+        unclippedMask[i] = 1;
+      } else {
+        allUnclipped = false;
+      }
+    }
+  } else if (components === 4) {
+    for (let i = 0, srcOff = 0, dstOff = 0; i < count; i++, srcOff += 4, dstOff += 3) {
+      const r = data[srcOff];
+      const g = data[srcOff + 1];
+      const b = data[srcOff + 2];
+      src[dstOff] = r;
+      src[dstOff + 1] = g;
+      src[dstOff + 2] = b;
+      if (
+        (!validMask || validMask[i]) &&
+        r > 1 &&
+        r < 254 &&
+        g > 1 &&
+        g < 254 &&
+        b > 1 &&
+        b < 254
+      ) {
+        unclippedMask[i] = 1;
+      } else {
+        allUnclipped = false;
+      }
+    }
+  } else if (components >= 3) {
     for (let i = 0; i < count; i++) {
       const srcOff = i * components;
       const dstOff = i * 3;
@@ -229,6 +275,8 @@ export function prepareSmoothedFrame(
         b < 254
       ) {
         unclippedMask[i] = 1;
+      } else {
+        allUnclipped = false;
       }
     }
   } else {
@@ -240,89 +288,181 @@ export function prepareSmoothedFrame(
       src[dstOff + 2] = v;
       if ((!validMask || validMask[i]) && v > 1 && v < 254) {
         unclippedMask[i] = 1;
+      } else {
+        allUnclipped = false;
       }
     }
   }
 
   let rgb = src;
   if (width >= 8 && height >= 8) {
-    const horiz = new Float32Array(count * 3);
-    for (let y = 0; y < height; y++) {
-      const row = y * width;
+    const vert = new Float32Array(count * 3);
+    const w3 = width * 3;
+    let prevH = new Float32Array(w3);
+    let currH = new Float32Array(w3);
+    let nextH = new Float32Array(w3);
+    const lastX = width - 1;
+    const lo = lastX * 3;
+
+    if (allUnclipped) {
+      currH[0] = (src[0] * 3 + src[3]) * 0.25;
+      currH[1] = (src[1] * 3 + src[4]) * 0.25;
+      currH[2] = (src[2] * 3 + src[5]) * 0.25;
+      for (let x = 1, o = 3; x < lastX; x++, o += 3) {
+        currH[o] = (src[o - 3] + src[o] * 2 + src[o + 3]) * 0.25;
+        currH[o + 1] = (src[o - 2] + src[o + 1] * 2 + src[o + 4]) * 0.25;
+        currH[o + 2] = (src[o - 1] + src[o + 2] * 2 + src[o + 5]) * 0.25;
+      }
+      currH[lo] = (src[lo - 3] + src[lo] * 3) * 0.25;
+      currH[lo + 1] = (src[lo - 2] + src[lo + 1] * 3) * 0.25;
+      currH[lo + 2] = (src[lo - 1] + src[lo + 2] * 3) * 0.25;
+      prevH.set(currH);
+
+      for (let y = 0; y < height; y++) {
+        if (y + 1 < height) {
+          const sRow = (y + 1) * w3;
+          nextH[0] = (src[sRow] * 3 + src[sRow + 3]) * 0.25;
+          nextH[1] = (src[sRow + 1] * 3 + src[sRow + 4]) * 0.25;
+          nextH[2] = (src[sRow + 2] * 3 + src[sRow + 5]) * 0.25;
+          for (let x = 1, o = 3; x < lastX; x++, o += 3) {
+            const s = sRow + o;
+            nextH[o] = (src[s - 3] + src[s] * 2 + src[s + 3]) * 0.25;
+            nextH[o + 1] = (src[s - 2] + src[s + 1] * 2 + src[s + 4]) * 0.25;
+            nextH[o + 2] = (src[s - 1] + src[s + 2] * 2 + src[s + 5]) * 0.25;
+          }
+          const sl = sRow + lo;
+          nextH[lo] = (src[sl - 3] + src[sl] * 3) * 0.25;
+          nextH[lo + 1] = (src[sl - 2] + src[sl + 1] * 3) * 0.25;
+          nextH[lo + 2] = (src[sl - 1] + src[sl + 2] * 3) * 0.25;
+        } else {
+          nextH = currH;
+        }
+        const dRow = y * w3;
+        for (let i = 0; i < w3; i++) {
+          vert[dRow + i] = (prevH[i] + currH[i] * 2 + nextH[i]) * 0.25;
+        }
+        const tmp = prevH;
+        prevH = currH;
+        currH = nextH;
+        nextH = tmp;
+      }
+    } else {
+      const invW = new Float32Array([0, 1, 0.5, 1 / 3, 0.25]);
       for (let x = 0; x < width; x++) {
-        const idx = row + x;
-        if (validMask && !validMask[idx]) continue;
-        const left = x > 0 ? idx - 1 : idx;
-        const right = x + 1 < width ? idx + 1 : idx;
+        const x3 = x * 3;
+        if (validMask && !validMask[x]) continue;
+        const left = x > 0 ? x - 1 : x;
+        const right = x < lastX ? x + 1 : x;
         const wL = unclippedMask[left];
         const wR = unclippedMask[right];
-        const wC = unclippedMask[idx] << 1;
+        const wC = unclippedMask[x] << 1;
         const wSum = wL + wC + wR;
-        const oC = idx * 3;
         if (wSum === 4) {
           const oL = left * 3;
           const oR = right * 3;
-          horiz[oC] = (src[oL] + src[oC] * 2 + src[oR]) * 0.25;
-          horiz[oC + 1] = (src[oL + 1] + src[oC + 1] * 2 + src[oR + 1]) * 0.25;
-          horiz[oC + 2] = (src[oL + 2] + src[oC + 2] * 2 + src[oR + 2]) * 0.25;
+          currH[x3] = (src[oL] + src[x3] * 2 + src[oR]) * 0.25;
+          currH[x3 + 1] = (src[oL + 1] + src[x3 + 1] * 2 + src[oR + 1]) * 0.25;
+          currH[x3 + 2] = (src[oL + 2] + src[x3 + 2] * 2 + src[oR + 2]) * 0.25;
         } else if (wSum === 0) {
-          horiz[oC] = src[oC];
-          horiz[oC + 1] = src[oC + 1];
-          horiz[oC + 2] = src[oC + 2];
+          currH[x3] = src[x3];
+          currH[x3 + 1] = src[x3 + 1];
+          currH[x3 + 2] = src[x3 + 2];
         } else {
-          const invW = 1 / wSum;
+          const scale = invW[wSum];
           const oL = left * 3;
           const oR = right * 3;
-          horiz[oC] = (src[oL] * wL + src[oC] * wC + src[oR] * wR) * invW;
-          horiz[oC + 1] =
-            (src[oL + 1] * wL + src[oC + 1] * wC + src[oR + 1] * wR) * invW;
-          horiz[oC + 2] =
-            (src[oL + 2] * wL + src[oC + 2] * wC + src[oR + 2] * wR) * invW;
+          currH[x3] = (src[oL] * wL + src[x3] * wC + src[oR] * wR) * scale;
+          currH[x3 + 1] =
+            (src[oL + 1] * wL + src[x3 + 1] * wC + src[oR + 1] * wR) * scale;
+          currH[x3 + 2] =
+            (src[oL + 2] * wL + src[x3 + 2] * wC + src[oR + 2] * wR) * scale;
         }
       }
-    }
+      prevH.set(currH);
 
-    const vert = new Float32Array(count * 3);
-    for (let y = 0; y < height; y++) {
-      const yUp = y > 0 ? y - 1 : y;
-      const yDn = y + 1 < height ? y + 1 : y;
-      const row = y * width;
-      const upRow = yUp * width;
-      const dnRow = yDn * width;
-      for (let x = 0; x < width; x++) {
-        const idx = row + x;
-        if (validMask && !validMask[idx]) continue;
-        const up = upRow + x;
-        const dn = dnRow + x;
-        const wU = unclippedMask[up];
-        const wD = unclippedMask[dn];
-        const wC = unclippedMask[idx] << 1;
-        const wSum = wU + wC + wD;
-        const oC = idx * 3;
-        if (wSum === 4) {
-          const oU = up * 3;
-          const oD = dn * 3;
-          vert[oC] = (horiz[oU] + horiz[oC] * 2 + horiz[oD]) * 0.25;
-          vert[oC + 1] =
-            (horiz[oU + 1] + horiz[oC + 1] * 2 + horiz[oD + 1]) * 0.25;
-          vert[oC + 2] =
-            (horiz[oU + 2] + horiz[oC + 2] * 2 + horiz[oD + 2]) * 0.25;
-        } else if (wSum === 0) {
-          vert[oC] = horiz[oC];
-          vert[oC + 1] = horiz[oC + 1];
-          vert[oC + 2] = horiz[oC + 2];
+      for (let y = 0; y < height; y++) {
+        const yUp = y > 0 ? y - 1 : 0;
+        const yDn = y + 1 < height ? y + 1 : y;
+        if (y + 1 < height) {
+          const nextRow = (y + 1) * width;
+          for (let x = 0; x < width; x++) {
+            const idx = nextRow + x;
+            const x3 = x * 3;
+            if (validMask && !validMask[idx]) {
+              nextH[x3] = 0;
+              nextH[x3 + 1] = 0;
+              nextH[x3 + 2] = 0;
+              continue;
+            }
+            const left = x > 0 ? idx - 1 : idx;
+            const right = x < lastX ? idx + 1 : idx;
+            const wL = unclippedMask[left];
+            const wR = unclippedMask[right];
+            const wC = unclippedMask[idx] << 1;
+            const wSum = wL + wC + wR;
+            const oC = idx * 3;
+            if (wSum === 4) {
+              const oL = left * 3;
+              const oR = right * 3;
+              nextH[x3] = (src[oL] + src[oC] * 2 + src[oR]) * 0.25;
+              nextH[x3 + 1] = (src[oL + 1] + src[oC + 1] * 2 + src[oR + 1]) * 0.25;
+              nextH[x3 + 2] = (src[oL + 2] + src[oC + 2] * 2 + src[oR + 2]) * 0.25;
+            } else if (wSum === 0) {
+              nextH[x3] = src[oC];
+              nextH[x3 + 1] = src[oC + 1];
+              nextH[x3 + 2] = src[oC + 2];
+            } else {
+              const scale = invW[wSum];
+              const oL = left * 3;
+              const oR = right * 3;
+              nextH[x3] = (src[oL] * wL + src[oC] * wC + src[oR] * wR) * scale;
+              nextH[x3 + 1] =
+                (src[oL + 1] * wL + src[oC + 1] * wC + src[oR + 1] * wR) * scale;
+              nextH[x3 + 2] =
+                (src[oL + 2] * wL + src[oC + 2] * wC + src[oR + 2] * wR) * scale;
+            }
+          }
         } else {
-          const invW = 1 / wSum;
-          const oU = up * 3;
-          const oD = dn * 3;
-          vert[oC] = (horiz[oU] * wU + horiz[oC] * wC + horiz[oD] * wD) * invW;
-          vert[oC + 1] =
-            (horiz[oU + 1] * wU + horiz[oC + 1] * wC + horiz[oD + 1] * wD) *
-            invW;
-          vert[oC + 2] =
-            (horiz[oU + 2] * wU + horiz[oC + 2] * wC + horiz[oD + 2] * wD) *
-            invW;
+          nextH = currH;
         }
+        const row = y * width;
+        const upRow = yUp * width;
+        const dnRow = yDn * width;
+        const dRow = row * 3;
+        for (let x = 0; x < width; x++) {
+          const idx = row + x;
+          if (validMask && !validMask[idx]) continue;
+          const x3 = x * 3;
+          const wU = unclippedMask[upRow + x];
+          const wD = unclippedMask[dnRow + x];
+          const wC = unclippedMask[idx] << 1;
+          const wSum = wU + wC + wD;
+          const oC = dRow + x3;
+          if (wSum === 4) {
+            vert[oC] = (prevH[x3] + currH[x3] * 2 + nextH[x3]) * 0.25;
+            vert[oC + 1] =
+              (prevH[x3 + 1] + currH[x3 + 1] * 2 + nextH[x3 + 1]) * 0.25;
+            vert[oC + 2] =
+              (prevH[x3 + 2] + currH[x3 + 2] * 2 + nextH[x3 + 2]) * 0.25;
+          } else if (wSum === 0) {
+            vert[oC] = currH[x3];
+            vert[oC + 1] = currH[x3 + 1];
+            vert[oC + 2] = currH[x3 + 2];
+          } else {
+            const scale = invW[wSum];
+            vert[oC] = (prevH[x3] * wU + currH[x3] * wC + nextH[x3] * wD) * scale;
+            vert[oC + 1] =
+              (prevH[x3 + 1] * wU + currH[x3 + 1] * wC + nextH[x3 + 1] * wD) *
+              scale;
+            vert[oC + 2] =
+              (prevH[x3 + 2] * wU + currH[x3 + 2] * wC + nextH[x3 + 2] * wD) *
+              scale;
+          }
+        }
+        const tmp = prevH;
+        prevH = currH;
+        currH = nextH;
+        nextH = tmp;
       }
     }
     rgb = vert;
@@ -331,27 +471,52 @@ export function prepareSmoothedFrame(
   const gradient = new Float32Array(count);
   const w3 = width * 3;
   const inv3 = 1 / 3;
-  for (let y = 1; y < height - 1; y++) {
-    const row = y * width;
-    for (let x = 1; x < width - 1; x++) {
-      const idx = row + x;
-      if (validMask && !validMask[idx]) continue;
-      const c = idx * 3;
-      const l = c - 3;
-      const r = c + 3;
-      const u = c - w3;
-      const d = c + w3;
-      const dx0 = (rgb[r] - rgb[l]) * 0.5;
-      const dy0 = (rgb[d] - rgb[u]) * 0.5;
-      const dx1 = (rgb[r + 1] - rgb[l + 1]) * 0.5;
-      const dy1 = (rgb[d + 1] - rgb[u + 1]) * 0.5;
-      const dx2 = (rgb[r + 2] - rgb[l + 2]) * 0.5;
-      const dy2 = (rgb[d + 2] - rgb[u + 2]) * 0.5;
-      gradient[idx] =
-        (Math.sqrt(dx0 * dx0 + dy0 * dy0) +
-          Math.sqrt(dx1 * dx1 + dy1 * dy1) +
-          Math.sqrt(dx2 * dx2 + dy2 * dy2)) *
-        inv3;
+  if (!validMask) {
+    for (let y = 1; y < height - 1; y++) {
+      const row = y * width;
+      for (let x = 1; x < width - 1; x++) {
+        const idx = row + x;
+        const c = idx * 3;
+        const l = c - 3;
+        const r = c + 3;
+        const u = c - w3;
+        const d = c + w3;
+        const dx0 = (rgb[r] - rgb[l]) * 0.5;
+        const dy0 = (rgb[d] - rgb[u]) * 0.5;
+        const dx1 = (rgb[r + 1] - rgb[l + 1]) * 0.5;
+        const dy1 = (rgb[d + 1] - rgb[u + 1]) * 0.5;
+        const dx2 = (rgb[r + 2] - rgb[l + 2]) * 0.5;
+        const dy2 = (rgb[d + 2] - rgb[u + 2]) * 0.5;
+        gradient[idx] =
+          (Math.sqrt(dx0 * dx0 + dy0 * dy0) +
+            Math.sqrt(dx1 * dx1 + dy1 * dy1) +
+            Math.sqrt(dx2 * dx2 + dy2 * dy2)) *
+          inv3;
+      }
+    }
+  } else {
+    for (let y = 1; y < height - 1; y++) {
+      const row = y * width;
+      for (let x = 1; x < width - 1; x++) {
+        const idx = row + x;
+        if (!validMask[idx]) continue;
+        const c = idx * 3;
+        const l = c - 3;
+        const r = c + 3;
+        const u = c - w3;
+        const d = c + w3;
+        const dx0 = (rgb[r] - rgb[l]) * 0.5;
+        const dy0 = (rgb[d] - rgb[u]) * 0.5;
+        const dx1 = (rgb[r + 1] - rgb[l + 1]) * 0.5;
+        const dy1 = (rgb[d + 1] - rgb[u + 1]) * 0.5;
+        const dx2 = (rgb[r + 2] - rgb[l + 2]) * 0.5;
+        const dy2 = (rgb[d + 2] - rgb[u + 2]) * 0.5;
+        gradient[idx] =
+          (Math.sqrt(dx0 * dx0 + dy0 * dy0) +
+            Math.sqrt(dx1 * dx1 + dy1 * dy1) +
+            Math.sqrt(dx2 * dx2 + dy2 * dy2)) *
+          inv3;
+      }
     }
   }
 
@@ -439,8 +604,7 @@ function solveAffine(
   for (let i = 0; i < active.length; i++) {
     const sample = active[i];
     if (sample.weight <= 0) continue;
-    const bin = lumaToBin(sampleLuma(sample.moving));
-    const weight = sample.weight * sample.priorWeight * lumaScales[bin];
+    const weight = sample.weight * sample.priorWeight * lumaScales[sample.lumaBin];
     if (weight <= 0) continue;
     if (channel === null) {
       for (let current = 0; current < 3; current++) {
@@ -495,14 +659,87 @@ function solveAffine(
   };
 }
 
+function finalizeSolvedAffineChannel(
+  sw: number,
+  sx: number,
+  sy: number,
+  sxx: number,
+  sxy: number,
+  rawShadowFrac: number,
+): SolvedAffineChannel {
+  if (sw <= 1e-6) {
+    return { gain: 1, bias: 0, sx: 0, sxx: 0, sxy: 0, darkPriorRisk: 0 };
+  }
+  const meanX = sx / sw;
+  const lowSupportDeficit = clamp((0.2 - rawShadowFrac) / 0.2, 0, 1);
+  const highMeanFactor = clamp((meanX - 135) / 65, 0, 1);
+  const darkPriorRisk = Math.max(
+    lowSupportDeficit,
+    highMeanFactor * (1 - clamp(rawShadowFrac / 0.35, 0, 1)),
+  );
+  const zeroPrior = sw * (0.0005 + 0.04 * darkPriorRisk);
+  const swReg = sw + zeroPrior;
+  const denominator = swReg * sxx - sx * sx;
+  if (Math.abs(denominator) < 1e-6) {
+    return { gain: 1, bias: 0, sx, sxx, sxy, darkPriorRisk };
+  }
+  return {
+    gain: clamp((swReg * sxy - sx * sy) / denominator, 0.65, 1.5),
+    bias: clamp((sy * sxx - sx * sxy) / denominator, -48, 48),
+    sx,
+    sxx,
+    sxy,
+    darkPriorRisk,
+  };
+}
+
 function solveRgbAffine(
   active: readonly ColorSample[],
   lumaScales: Float64Array,
   rawShadowFrac: number,
 ): { gains: [number, number, number]; biases: [number, number, number] } {
-  const f0 = solveAffine(active, 0, lumaScales, rawShadowFrac);
-  const f1 = solveAffine(active, 1, lumaScales, rawShadowFrac);
-  const f2 = solveAffine(active, 2, lumaScales, rawShadowFrac);
+  // Single pass over active samples for all 3 RGB channels simultaneously.
+  let sw = 0;
+  let sx0 = 0;
+  let sy0 = 0;
+  let sxx0 = 0;
+  let sxy0 = 0;
+  let sx1 = 0;
+  let sy1 = 0;
+  let sxx1 = 0;
+  let sxy1 = 0;
+  let sx2 = 0;
+  let sy2 = 0;
+  let sxx2 = 0;
+  let sxy2 = 0;
+  for (let i = 0; i < active.length; i++) {
+    const sample = active[i];
+    if (sample.weight <= 0) continue;
+    const w = sample.weight * sample.priorWeight * lumaScales[sample.lumaBin];
+    if (w <= 0) continue;
+    sw += w;
+    const x0 = sample.moving[0];
+    const y0 = sample.reference[0];
+    sx0 += w * x0;
+    sy0 += w * y0;
+    sxx0 += w * x0 * x0;
+    sxy0 += w * x0 * y0;
+    const x1 = sample.moving[1];
+    const y1 = sample.reference[1];
+    sx1 += w * x1;
+    sy1 += w * y1;
+    sxx1 += w * x1 * x1;
+    sxy1 += w * x1 * y1;
+    const x2 = sample.moving[2];
+    const y2 = sample.reference[2];
+    sx2 += w * x2;
+    sy2 += w * y2;
+    sxx2 += w * x2 * x2;
+    sxy2 += w * x2 * y2;
+  }
+  const f0 = finalizeSolvedAffineChannel(sw, sx0, sy0, sxx0, sxy0, rawShadowFrac);
+  const f1 = finalizeSolvedAffineChannel(sw, sx1, sy1, sxx1, sxy1, rawShadowFrac);
+  const f2 = finalizeSolvedAffineChannel(sw, sx2, sy2, sxx2, sxy2, rawShadowFrac);
   const fits = [f0, f1, f2] as const;
 
   const meanBias = (f0.bias + f1.bias + f2.bias) / 3;
@@ -748,6 +985,12 @@ function fitAffineCandidate(
   updateWeights();
 
   for (let iteration = 0; iteration < 5; iteration++) {
+    const prevG0 = gains[0];
+    const prevG1 = gains[1];
+    const prevG2 = gains[2];
+    const prevB0 = biases[0];
+    const prevB1 = biases[1];
+    const prevB2 = biases[2];
     const { scales, rawShadowFrac } = computeLumaStratification(active);
     if (kind === "luminance") {
       const fit = solveAffine(active, null, scales, rawShadowFrac);
@@ -758,7 +1001,20 @@ function fitAffineCandidate(
       gains = fit.gains;
       biases = fit.biases;
     }
-    updateWeights();
+    if (
+      iteration >= 1 &&
+      Math.abs(gains[0] - prevG0) < 1e-4 &&
+      Math.abs(gains[1] - prevG1) < 1e-4 &&
+      Math.abs(gains[2] - prevG2) < 1e-4 &&
+      Math.abs(biases[0] - prevB0) < 0.02 &&
+      Math.abs(biases[1] - prevB1) < 0.02 &&
+      Math.abs(biases[2] - prevB2) < 0.02
+    ) {
+      break;
+    }
+    if (iteration < 4) {
+      updateWeights();
+    }
   }
   return { kind, gains, biases };
 }
@@ -874,56 +1130,81 @@ function fitMonotoneCurveCandidate(
     );
     if (totalWeight <= 1e-6) return null;
 
-    const curves: CurvePoint[][] = [];
-    for (let channel = 0; channel < 3; channel++) {
-      const mat = new Float64Array(kCount * kCount);
-      const rhs = new Float64Array(kCount);
-      let weightSum = 0;
+    // Accumulate all 3 channels' 9x9 normal equations in a single scan over active samples.
+    const mats = [
+      new Float64Array(kCount * kCount),
+      new Float64Array(kCount * kCount),
+      new Float64Array(kCount * kCount),
+    ];
+    const rhss = [
+      new Float64Array(kCount),
+      new Float64Array(kCount),
+      new Float64Array(kCount),
+    ];
+    let weightSum = 0;
+    const invSpan32 = 1 / 32;
+    const invSpanLast = 1 / 31; // 255 - 224
 
-      for (let i = 0; i < nActive; i++) {
-        const sample = active[i];
-        const baseW = weights[i];
-        if (baseW <= 0) continue;
-        const bin = lumaToBin(sampleLuma(sample.moving));
-        const w = baseW * sample.priorWeight * binScales[bin];
-        if (w <= 0) continue;
-        weightSum += w;
+    for (let i = 0; i < nActive; i++) {
+      const sample = active[i];
+      const baseW = weights[i];
+      if (baseW <= 0) continue;
+      const w = baseW * sample.priorWeight * binScales[sample.lumaBin];
+      if (w <= 0) continue;
+      weightSum += w;
 
-        const x = clamp(sample.moving[channel], 0, 255);
+      for (let channel = 0; channel < 3; channel++) {
+        let x = sample.moving[channel];
+        if (x < 0) x = 0;
+        else if (x > 255) x = 255;
         const y = sample.reference[channel];
-        let seg = 0;
-        while (seg < kCount - 2 && x > knots[seg + 1]) seg++;
-        const span = knots[seg + 1] - knots[seg];
-        const t = clamp((x - knots[seg]) / span, 0, 1);
+        const seg = x >= 224 ? 7 : x >> 5;
+        const t =
+          seg === 7
+            ? (x - 224) * invSpanLast
+            : (x - (seg << 5)) * invSpan32;
         const phi0 = 1 - t;
         const phi1 = t;
-
-        mat[seg * kCount + seg] += w * phi0 * phi0;
-        mat[seg * kCount + (seg + 1)] += w * phi0 * phi1;
-        mat[(seg + 1) * kCount + seg] += w * phi1 * phi0;
-        mat[(seg + 1) * kCount + (seg + 1)] += w * phi1 * phi1;
-        rhs[seg] += w * phi0 * y;
-        rhs[seg + 1] += w * phi1 * y;
+        const mat = mats[channel];
+        const rhs = rhss[channel];
+        const row0 = seg * kCount;
+        const row1 = row0 + kCount;
+        const w0 = w * phi0;
+        const w1 = w * phi1;
+        mat[row0 + seg] += w0 * phi0;
+        mat[row0 + seg + 1] += w0 * phi1;
+        mat[row1 + seg] += w1 * phi0;
+        mat[row1 + seg + 1] += w1 * phi1;
+        rhs[seg] += w0 * y;
+        rhs[seg + 1] += w1 * y;
       }
-      if (weightSum <= 1e-6) return null;
+    }
+    if (weightSum <= 1e-6) return null;
+
+    const lambdaSmooth = weightSum * 0.014;
+    const lambdaAnchor = weightSum * 0.0022;
+    const curves: CurvePoint[][] = [];
+    for (let channel = 0; channel < 3; channel++) {
+      const mat = mats[channel];
+      const rhs = rhss[channel];
 
       // Second-difference smoothness penalty: prevents oscillation or banding.
-      const lambdaSmooth = weightSum * 0.014;
       for (let j = 1; j < kCount - 1; j++) {
-        const coeffs: [number, number][] = [
-          [j - 1, 1],
-          [j, -2],
-          [j + 1, 1],
-        ];
-        for (const [rIdx, rVal] of coeffs) {
-          for (const [cIdx, cVal] of coeffs) {
-            mat[rIdx * kCount + cIdx] += lambdaSmooth * rVal * cVal;
-          }
-        }
+        const rPrev = (j - 1) * kCount;
+        const rCurr = j * kCount;
+        const rNext = (j + 1) * kCount;
+        mat[rPrev + j - 1] += lambdaSmooth;
+        mat[rPrev + j] -= 2 * lambdaSmooth;
+        mat[rPrev + j + 1] += lambdaSmooth;
+        mat[rCurr + j - 1] -= 2 * lambdaSmooth;
+        mat[rCurr + j] += 4 * lambdaSmooth;
+        mat[rCurr + j + 1] -= 2 * lambdaSmooth;
+        mat[rNext + j - 1] += lambdaSmooth;
+        mat[rNext + j] -= 2 * lambdaSmooth;
+        mat[rNext + j + 1] += lambdaSmooth;
       }
 
       // Anchor unobserved tails toward the neutral luminance-to-identity prior.
-      const lambdaAnchor = weightSum * 0.0022;
       for (let j = 0; j < kCount; j++) {
         const priorVal = neutralKnotPriors[j];
         mat[j * kCount + j] += lambdaAnchor;
@@ -1023,31 +1304,80 @@ function fitColorMatrixCandidate(
 
   const baseMat = new Float64Array(16);
   const rhsList = [new Float64Array(4), new Float64Array(4), new Float64Array(4)];
+  const rhs0 = rhsList[0];
+  const rhs1 = rhsList[1];
+  const rhs2 = rhsList[2];
+  const lut0 = stage1Luts[0];
+  const lut1 = stage1Luts[1];
+  const lut2 = stage1Luts[2];
+  const inv255 = 1 / 255;
   let totalWeight = 0;
+  let m00 = 0;
+  let m01 = 0;
+  let m02 = 0;
+  let m03 = 0;
+  let m11 = 0;
+  let m12 = 0;
+  let m13 = 0;
+  let m22 = 0;
+  let m23 = 0;
 
   for (let i = 0; i < nActive; i++) {
     const sample = active[i];
     const baseW = weights[i];
     if (baseW <= 0) continue;
-    const bin = lumaToBin(sampleLuma(sample.moving));
-    const w = baseW * sample.priorWeight * binScales[bin];
+    const w = baseW * sample.priorWeight * binScales[sample.lumaBin];
     if (w <= 0) continue;
     totalWeight += w;
-    const u0 = sampleLut(stage1Luts[0], sample.moving[0]) / 255;
-    const u1 = sampleLut(stage1Luts[1], sample.moving[1]) / 255;
-    const u2 = sampleLut(stage1Luts[2], sample.moving[2]) / 255;
-    const feat = [u0, u1, u2, 1];
-    for (let r = 0; r < 4; r++) {
-      const wr = w * feat[r];
-      for (let c = 0; c < 4; c++) {
-        baseMat[r * 4 + c] += wr * feat[c];
-      }
-      rhsList[0][r] += wr * (sample.reference[0] / 255);
-      rhsList[1][r] += wr * (sample.reference[1] / 255);
-      rhsList[2][r] += wr * (sample.reference[2] / 255);
-    }
+    const u0 = sampleLut(lut0, sample.moving[0]) * inv255;
+    const u1 = sampleLut(lut1, sample.moving[1]) * inv255;
+    const u2 = sampleLut(lut2, sample.moving[2]) * inv255;
+    const w0 = w * u0;
+    const w1 = w * u1;
+    const w2 = w * u2;
+    m00 += w0 * u0;
+    m01 += w0 * u1;
+    m02 += w0 * u2;
+    m03 += w0;
+    m11 += w1 * u1;
+    m12 += w1 * u2;
+    m13 += w1;
+    m22 += w2 * u2;
+    m23 += w2;
+
+    const r0 = sample.reference[0] * inv255;
+    const r1 = sample.reference[1] * inv255;
+    const r2 = sample.reference[2] * inv255;
+    rhs0[0] += w0 * r0;
+    rhs0[1] += w1 * r0;
+    rhs0[2] += w2 * r0;
+    rhs0[3] += w * r0;
+    rhs1[0] += w0 * r1;
+    rhs1[1] += w1 * r1;
+    rhs1[2] += w2 * r1;
+    rhs1[3] += w * r1;
+    rhs2[0] += w0 * r2;
+    rhs2[1] += w1 * r2;
+    rhs2[2] += w2 * r2;
+    rhs2[3] += w * r2;
   }
   if (totalWeight <= 1e-6) return null;
+  baseMat[0] = m00;
+  baseMat[1] = m01;
+  baseMat[2] = m02;
+  baseMat[3] = m03;
+  baseMat[4] = m01;
+  baseMat[5] = m11;
+  baseMat[6] = m12;
+  baseMat[7] = m13;
+  baseMat[8] = m02;
+  baseMat[9] = m12;
+  baseMat[10] = m22;
+  baseMat[11] = m23;
+  baseMat[12] = m03;
+  baseMat[13] = m13;
+  baseMat[14] = m23;
+  baseMat[15] = totalWeight;
 
   const lambdaDiag = totalWeight * 0.003;
   const lambdaOff = totalWeight * 0.005;
@@ -1426,11 +1756,17 @@ function collectSamples(
 
       const gridX = Math.floor(x / step);
       const hash = (gridX * 73856093) ^ (gridY * 19349663);
+      const movingLuma =
+        m0 * LUMINANCE_WEIGHTS[0] +
+        m1 * LUMINANCE_WEIGHTS[1] +
+        m2 * LUMINANCE_WEIGHTS[2];
       samples.push({
         x,
         y,
         reference: [r0, r1, r2],
         moving: [m0, m1, m2],
+        movingLuma,
+        lumaBin: lumaToBin(movingLuma),
         priorWeight: flatWeight * seamBoost,
         isSeam,
         validation: (hash & 3) === 0,
@@ -1752,11 +2088,17 @@ function collectFastAffineSamples(
 
       const gridX = Math.floor(x / step);
       const hash = (gridX * 73856093) ^ (gridY * 19349663);
+      const movingLuma =
+        m0 * LUMINANCE_WEIGHTS[0] +
+        m1 * LUMINANCE_WEIGHTS[1] +
+        m2 * LUMINANCE_WEIGHTS[2];
       samples.push({
         x,
         y,
         reference: [r0, r1, r2],
         moving: [m0, m1, m2],
+        movingLuma,
+        lumaBin: lumaToBin(movingLuma),
         priorWeight: flatWeight * seamBoost,
         isSeam,
         validation: (hash & 3) === 0,

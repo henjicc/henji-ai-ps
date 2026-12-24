@@ -215,58 +215,72 @@ export function encodePng(
   return out;
 }
 
-/**
- * Pure TypeScript lossless PNG encoder with PNG Sub row filtering and fflate
- * zlib compression. Produces compact RGBA/RGB/Grayscale PNGs suitable for
- * cloud uploads (e.g. AI Upscale, Erase masks, and layer exports) in UXP.
- */
-export function encodeCompressedPng(
+function buildSubFilteredScanlines(
   pixels: Uint8Array,
   width: number,
   height: number,
   channels: 1 | 3 | 4,
-  level: 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 = 6,
 ): Uint8Array {
-  if (!Number.isInteger(width) || width <= 0) {
-    throw new RangeError(`PNG width must be a positive integer, got ${width}`);
-  }
-  if (!Number.isInteger(height) || height <= 0) {
-    throw new RangeError(
-      `PNG height must be a positive integer, got ${height}`,
-    );
-  }
-  if (channels !== 1 && channels !== 3 && channels !== 4) {
-    throw new RangeError(
-      `PNG channels must be 1, 3, or 4, got ${String(channels)}`,
-    );
-  }
-  const expectedBytes = width * height * channels;
-  if (pixels.byteLength !== expectedBytes) {
-    throw new RangeError(
-      `PNG pixel buffer length mismatch: expected ${expectedBytes}, got ${pixels.byteLength}`,
-    );
-  }
-
-  const colorType = channels === 1 ? 0 : channels === 3 ? 2 : 6;
   const rowStride = width * channels;
   const scanlineStride = rowStride + 1;
   const filtered = new Uint8Array(height * scanlineStride);
 
   // PNG Filter Type 1 (Sub): Raw(x) - Raw(x - bpp) mod 256
-  for (let y = 0; y < height; y += 1) {
-    const srcRow = y * rowStride;
-    const dstRow = y * scanlineStride;
-    filtered[dstRow] = 1;
-    for (let x = 0; x < channels; x += 1) {
-      filtered[dstRow + 1 + x] = pixels[srcRow + x];
+  if (channels === 3) {
+    for (let y = 0; y < height; y += 1) {
+      const srcRow = y * rowStride;
+      const dstRow = y * scanlineStride;
+      filtered[dstRow] = 1;
+      filtered[dstRow + 1] = pixels[srcRow];
+      filtered[dstRow + 2] = pixels[srcRow + 1];
+      filtered[dstRow + 3] = pixels[srcRow + 2];
+      for (let x = 3; x < rowStride; x += 3) {
+        const s = srcRow + x;
+        const d = dstRow + 1 + x;
+        filtered[d] = (pixels[s] - pixels[s - 3]) & 0xff;
+        filtered[d + 1] = (pixels[s + 1] - pixels[s - 2]) & 0xff;
+        filtered[d + 2] = (pixels[s + 2] - pixels[s - 1]) & 0xff;
+      }
     }
-    for (let x = channels; x < rowStride; x += 1) {
-      filtered[dstRow + 1 + x] =
-        (pixels[srcRow + x] - pixels[srcRow + x - channels]) & 0xff;
+  } else if (channels === 4) {
+    for (let y = 0; y < height; y += 1) {
+      const srcRow = y * rowStride;
+      const dstRow = y * scanlineStride;
+      filtered[dstRow] = 1;
+      filtered[dstRow + 1] = pixels[srcRow];
+      filtered[dstRow + 2] = pixels[srcRow + 1];
+      filtered[dstRow + 3] = pixels[srcRow + 2];
+      filtered[dstRow + 4] = pixels[srcRow + 3];
+      for (let x = 4; x < rowStride; x += 4) {
+        const s = srcRow + x;
+        const d = dstRow + 1 + x;
+        filtered[d] = (pixels[s] - pixels[s - 4]) & 0xff;
+        filtered[d + 1] = (pixels[s + 1] - pixels[s - 3]) & 0xff;
+        filtered[d + 2] = (pixels[s + 2] - pixels[s - 2]) & 0xff;
+        filtered[d + 3] = (pixels[s + 3] - pixels[s - 1]) & 0xff;
+      }
+    }
+  } else {
+    for (let y = 0; y < height; y += 1) {
+      const srcRow = y * rowStride;
+      const dstRow = y * scanlineStride;
+      filtered[dstRow] = 1;
+      filtered[dstRow + 1] = pixels[srcRow];
+      for (let x = 1; x < rowStride; x += 1) {
+        filtered[dstRow + 1 + x] = (pixels[srcRow + x] - pixels[srcRow + x - 1]) & 0xff;
+      }
     }
   }
+  return filtered;
+}
 
-  const compressed = zlibSync(filtered, { level });
+function assembleCompressedPng(
+  compressed: Uint8Array,
+  width: number,
+  height: number,
+  channels: 1 | 3 | 4,
+): Uint8Array {
+  const colorType = channels === 1 ? 0 : channels === 3 ? 2 : 6;
   const includeSrgb = channels === 3 || channels === 4;
   const srgbLen = includeSrgb ? PNG_SRGB_CHUNK.byteLength : 0;
   const totalLen = 8 + (12 + 13) + srgbLen + (12 + compressed.byteLength) + 12;
@@ -306,6 +320,51 @@ export function encodeCompressedPng(
   writeU32BE(out, pos, crc32(out, iendTypeStart, 4));
 
   return out;
+}
+
+function validatePngInputs(
+  pixels: Uint8Array,
+  width: number,
+  height: number,
+  channels: 1 | 3 | 4,
+): void {
+  if (!Number.isInteger(width) || width <= 0) {
+    throw new RangeError(`PNG width must be a positive integer, got ${width}`);
+  }
+  if (!Number.isInteger(height) || height <= 0) {
+    throw new RangeError(
+      `PNG height must be a positive integer, got ${height}`,
+    );
+  }
+  if (channels !== 1 && channels !== 3 && channels !== 4) {
+    throw new RangeError(
+      `PNG channels must be 1, 3, or 4, got ${String(channels)}`,
+    );
+  }
+  const expectedBytes = width * height * channels;
+  if (pixels.byteLength !== expectedBytes) {
+    throw new RangeError(
+      `PNG pixel buffer length mismatch: expected ${expectedBytes}, got ${pixels.byteLength}`,
+    );
+  }
+}
+
+/**
+ * Pure TypeScript lossless PNG encoder with PNG Sub row filtering and fflate
+ * zlib compression. Produces compact RGBA/RGB/Grayscale PNGs suitable for
+ * cloud uploads (e.g. AI Upscale, Erase masks, and layer exports) in UXP.
+ */
+export function encodeCompressedPng(
+  pixels: Uint8Array,
+  width: number,
+  height: number,
+  channels: 1 | 3 | 4,
+  level: 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 = 6,
+): Uint8Array {
+  validatePngInputs(pixels, width, height, channels);
+  const filtered = buildSubFilteredScanlines(pixels, width, height, channels);
+  const compressed = zlibSync(filtered, { level });
+  return assembleCompressedPng(compressed, width, height, channels);
 }
 
 const BASE64_ALPHABET =

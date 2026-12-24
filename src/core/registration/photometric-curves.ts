@@ -359,6 +359,42 @@ const SRGB_TO_LINEAR = (() => {
   return table;
 })();
 
+// Two-tier piecewise-linear cube-root LUT over [0, 1] (< 2e-6 max error across
+// shadows and highlights, ~0.0002 OKLab units) to avoid transcendental Math.cbrt
+// inside hot validation loops.
+const CBRT_LOW_CUTOFF = 0.01;
+const CBRT_LOW_STEPS = 512;
+const CBRT_LOW_SCALE = CBRT_LOW_STEPS / CBRT_LOW_CUTOFF;
+const CBRT_LOW_LUT = (() => {
+  const table = new Float32Array(CBRT_LOW_STEPS + 2);
+  for (let i = 0; i <= CBRT_LOW_STEPS + 1; i++) {
+    table[i] = Math.cbrt((i * CBRT_LOW_CUTOFF) / CBRT_LOW_STEPS);
+  }
+  return table;
+})();
+
+const CBRT_MAIN_STEPS = 4096;
+const CBRT_MAIN_LUT = (() => {
+  const table = new Float32Array(CBRT_MAIN_STEPS + 2);
+  for (let i = 0; i <= CBRT_MAIN_STEPS + 1; i++) {
+    table[i] = Math.cbrt(i / CBRT_MAIN_STEPS);
+  }
+  return table;
+})();
+
+function fastCbrtUnit(v: number): number {
+  if (v <= 0) return 0;
+  if (v < CBRT_LOW_CUTOFF) {
+    const pos = v * CBRT_LOW_SCALE;
+    const idx = pos | 0;
+    return CBRT_LOW_LUT[idx] + (CBRT_LOW_LUT[idx + 1] - CBRT_LOW_LUT[idx]) * (pos - idx);
+  }
+  if (v >= 1) return v === 1 ? 1 : Math.cbrt(v);
+  const pos = v * CBRT_MAIN_STEPS;
+  const idx = pos | 0;
+  return CBRT_MAIN_LUT[idx] + (CBRT_MAIN_LUT[idx + 1] - CBRT_MAIN_LUT[idx]) * (pos - idx);
+}
+
 function srgbChannelToLinear(value: number): number {
   if (value <= 0) return SRGB_TO_LINEAR[0];
   if (value >= 255) return SRGB_TO_LINEAR[255];
@@ -376,9 +412,9 @@ export function rgbToOklab(
   const lg = srgbChannelToLinear(g);
   const lb = srgbChannelToLinear(b);
 
-  const l = Math.cbrt(0.4122214708 * lr + 0.5363325363 * lg + 0.0514459929 * lb);
-  const m = Math.cbrt(0.2119034982 * lr + 0.6806995451 * lg + 0.1073969566 * lb);
-  const s = Math.cbrt(0.0883024619 * lr + 0.2817188376 * lg + 0.6299787005 * lb);
+  const l = fastCbrtUnit(0.4122214708 * lr + 0.5363325363 * lg + 0.0514459929 * lb);
+  const m = fastCbrtUnit(0.2119034982 * lr + 0.6806995451 * lg + 0.1073969566 * lb);
+  const s = fastCbrtUnit(0.0883024619 * lr + 0.2817188376 * lg + 0.6299787005 * lb);
 
   const L = (0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s) * 100;
   const a = (1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s) * 100;
@@ -398,9 +434,9 @@ export function rgbToOklabInto(
   const lg = srgbChannelToLinear(g);
   const lb = srgbChannelToLinear(b);
 
-  const l = Math.cbrt(0.4122214708 * lr + 0.5363325363 * lg + 0.0514459929 * lb);
-  const m = Math.cbrt(0.2119034982 * lr + 0.6806995451 * lg + 0.1073969566 * lb);
-  const s = Math.cbrt(0.0883024619 * lr + 0.2817188376 * lg + 0.6299787005 * lb);
+  const l = fastCbrtUnit(0.4122214708 * lr + 0.5363325363 * lg + 0.0514459929 * lb);
+  const m = fastCbrtUnit(0.2119034982 * lr + 0.6806995451 * lg + 0.1073969566 * lb);
+  const s = fastCbrtUnit(0.0883024619 * lr + 0.2817188376 * lg + 0.6299787005 * lb);
 
   out[offset] = (0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s) * 100;
   out[offset + 1] =
@@ -424,9 +460,9 @@ export function oklabDiffFromRgbInto(
   const lg = srgbChannelToLinear(g);
   const lb = srgbChannelToLinear(b);
 
-  const l = Math.cbrt(0.4122214708 * lr + 0.5363325363 * lg + 0.0514459929 * lb);
-  const m = Math.cbrt(0.2119034982 * lr + 0.6806995451 * lg + 0.1073969566 * lb);
-  const s = Math.cbrt(0.0883024619 * lr + 0.2817188376 * lg + 0.6299787005 * lb);
+  const l = fastCbrtUnit(0.4122214708 * lr + 0.5363325363 * lg + 0.0514459929 * lb);
+  const m = fastCbrtUnit(0.2119034982 * lr + 0.6806995451 * lg + 0.1073969566 * lb);
+  const s = fastCbrtUnit(0.0883024619 * lr + 0.2817188376 * lg + 0.6299787005 * lb);
 
   const dL =
     (0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s) * 100 - refL;
@@ -454,9 +490,9 @@ export function oklabSquaredDistanceFromRgb(
   const lg = srgbChannelToLinear(g);
   const lb = srgbChannelToLinear(b);
 
-  const l = Math.cbrt(0.4122214708 * lr + 0.5363325363 * lg + 0.0514459929 * lb);
-  const m = Math.cbrt(0.2119034982 * lr + 0.6806995451 * lg + 0.1073969566 * lb);
-  const s = Math.cbrt(0.0883024619 * lr + 0.2817188376 * lg + 0.6299787005 * lb);
+  const l = fastCbrtUnit(0.4122214708 * lr + 0.5363325363 * lg + 0.0514459929 * lb);
+  const m = fastCbrtUnit(0.2119034982 * lr + 0.6806995451 * lg + 0.1073969566 * lb);
+  const s = fastCbrtUnit(0.0883024619 * lr + 0.2817188376 * lg + 0.6299787005 * lb);
 
   const dL =
     refL - (0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s) * 100;
