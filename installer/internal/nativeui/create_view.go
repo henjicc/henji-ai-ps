@@ -143,63 +143,258 @@ func deriveCanvasAttached(editEnabled, genEnabled bool, selKey, detachedKey stri
 	return manual
 }
 
-// RenderCreateView mounts the complete Create tab with full feature parity to CreateView.tsx.
-func RenderCreateView(a *AppState, cc *CreateController, active bool, miniDock func()) {
-	snap := a.Snapshot.Get()
-	if snap == nil {
-		return
-	}
-	p := a.Palette()
+type createDerived struct {
+	snap                    *HostSnapshot
+	models                  []SerializedModelSummary
+	curModelID              string
+	selectedModel           *SerializedModelSummary
+	activeDocID             int
+	modelEditEnabled        bool
+	modelGenEnabled         bool
+	canvasPrev              *ActiveCanvasPreview
+	selKey                  string
+	hasSelection            bool
+	isCanvasAttached        bool
+	effectiveIsEdit         bool
+	uiState                 *ResolvedModelUiState
+	uiMatchesModel          bool
+	supportsBatchCount      bool
+	countVal                int
+	effectiveCount          int
+	refAllowed              bool
+	maxRefs                 int
+	refs                    []RefImageEntry
+	hasImageInputs          bool
+	canShowFullCanvasToggle bool
+	fullCanvasRefActive     bool
+	effectiveMaxUserRefs    int
+	hasDocument             bool
+	outputRatio             string
+	isExplicitRatio         bool
+	effectiveFollowSel      bool
+	effectiveDest           string
+	showMaskControls        bool
+	indexOffset             int
+	isArtboardDoc           bool
+	fullCanvasLabel         string
+	showTelemetry           bool
+	runningCreateIDs        []string
+	ratioOptions            []string
+	firstRatioLabel         string
+}
 
-	// 1. Sync default model & maskMode on first snapshot or when current model disappears.
-	models := snap.VisibleModels
-	curModelID := cc.ModelID.Get()
-	foundCur := false
-	var selectedModel *SerializedModelSummary
-	for i := range models {
-		if models[i].ID == curModelID {
-			foundCur = true
-			cp := models[i]
-			selectedModel = &cp
+func computeCreateDerived(a *AppState, cc *CreateController, active bool, track bool) createDerived {
+	var snap *HostSnapshot
+	if track {
+		snap = a.Snapshot.Get()
+	} else {
+		snap = a.Snapshot.Peek()
+	}
+	d := createDerived{snap: snap, activeDocID: -1}
+	if snap == nil {
+		return d
+	}
+
+	d.models = snap.VisibleModels
+	if track {
+		d.curModelID = cc.ModelID.Get()
+		d.canvasPrev = cc.CanvasPreview.Get()
+		d.uiState = cc.UIState.Get()
+		d.countVal = cc.Count.Get()
+		d.refs = cc.RefImages.Get()
+		d.outputRatio = cc.OutputRatio.Get()
+	} else {
+		d.curModelID = cc.ModelID.Peek()
+		d.canvasPrev = cc.CanvasPreview.Peek()
+		d.uiState = cc.UIState.Peek()
+		d.countVal = cc.Count.Peek()
+		d.refs = cc.RefImages.Peek()
+		d.outputRatio = cc.OutputRatio.Peek()
+	}
+	if d.curModelID == "" && snap.Settings.DefaultModelID != "" {
+		d.curModelID = snap.Settings.DefaultModelID
+	}
+	for i := range d.models {
+		if d.models[i].ID == d.curModelID {
+			cp := d.models[i]
+			d.selectedModel = &cp
 			break
 		}
 	}
-	if !foundCur && snap.Settings.DefaultModelID != "" && curModelID != snap.Settings.DefaultModelID {
-		defID := snap.Settings.DefaultModelID
-		cc.ModelID.Set(defID)
-		curModelID = defID
-		for i := range models {
-			if models[i].ID == curModelID {
-				cp := models[i]
-				selectedModel = &cp
-				break
+	if snap.ActiveDocumentID != nil {
+		d.activeDocID = *snap.ActiveDocumentID
+	}
+
+	d.modelEditEnabled = d.selectedModel != nil && d.selectedModel.EditEnabled
+	d.modelGenEnabled = d.selectedModel != nil && d.selectedModel.GenerateEnabled
+	d.selKey = buildSelectionKey(d.canvasPrev)
+	d.hasSelection = d.canvasPrev != nil && d.canvasPrev.HasSelection
+	var detachedKey string
+	var manualAttached bool
+	var incFullRef bool
+	var destOverride string
+	if track {
+		detachedKey = cc.DetachedSelKey.Get()
+		manualAttached = cc.ManualCanvasAttached.Get()
+		incFullRef = cc.IncludeFullCanvasRef.Get()
+		destOverride = cc.DestOverride.Get()
+	} else {
+		detachedKey = cc.DetachedSelKey.Peek()
+		manualAttached = cc.ManualCanvasAttached.Peek()
+		incFullRef = cc.IncludeFullCanvasRef.Peek()
+		destOverride = cc.DestOverride.Peek()
+	}
+	d.isCanvasAttached = d.selectedModel != nil && deriveCanvasAttached(
+		d.modelEditEnabled,
+		d.modelGenEnabled,
+		d.selKey,
+		detachedKey,
+		manualAttached,
+	)
+	d.effectiveIsEdit = d.isCanvasAttached
+
+	d.uiMatchesModel = d.uiState != nil && d.uiState.ModelID == d.curModelID
+	d.supportsBatchCount = true
+	if d.uiMatchesModel {
+		d.supportsBatchCount = d.uiState.SupportsBatchCount
+	}
+	d.effectiveCount = d.countVal
+	if !d.supportsBatchCount {
+		d.effectiveCount = 1
+	}
+
+	if d.uiMatchesModel {
+		d.refAllowed = d.uiState.RefImagesEnabled
+		d.maxRefs = d.uiState.MaxRefImages
+	} else if d.selectedModel != nil {
+		if d.effectiveIsEdit {
+			d.refAllowed = d.selectedModel.RefImagesEnabled
+			d.maxRefs = d.selectedModel.MaxRefImages
+		} else {
+			d.refAllowed = d.selectedModel.RefImagesGenerateEnabled
+			d.maxRefs = d.selectedModel.MaxRefImagesGenerate
+		}
+	}
+	d.hasImageInputs = d.effectiveIsEdit || (d.refAllowed && len(d.refs) > 0)
+
+	d.canShowFullCanvasToggle = d.canvasPrev != nil && d.canvasPrev.IsPartialSelection && d.isCanvasAttached && d.refAllowed && d.maxRefs >= 1
+	d.fullCanvasRefActive = incFullRef && d.canShowFullCanvasToggle && len(d.refs) < d.maxRefs
+	if d.refAllowed {
+		if d.fullCanvasRefActive {
+			d.effectiveMaxUserRefs = max(0, d.maxRefs-1)
+		} else {
+			d.effectiveMaxUserRefs = d.maxRefs
+		}
+	}
+
+	d.hasDocument = snap.ActiveDocumentID != nil
+	d.isExplicitRatio = d.outputRatio != createAutoRatio
+	d.effectiveFollowSel = !d.isCanvasAttached && !d.isExplicitRatio && d.hasSelection
+	d.effectiveDest = "current"
+	if !d.hasDocument {
+		d.effectiveDest = "new-document"
+	} else if !d.isCanvasAttached && destOverride != "" {
+		d.effectiveDest = destOverride
+	}
+	d.showMaskControls = d.effectiveDest == "current" && d.isCanvasAttached
+
+	d.indexOffset = boolToInt(d.isCanvasAttached)
+	d.isArtboardDoc = d.canvasPrev != nil && d.canvasPrev.IsArtboardDocument
+	if track {
+		d.fullCanvasLabel = a.T("prompt_ref_canvas_full")
+		if d.canvasPrev != nil && d.canvasPrev.ActiveArtboardName != "" {
+			d.fullCanvasLabel = d.canvasPrev.ActiveArtboardName
+		} else if d.isArtboardDoc {
+			d.fullCanvasLabel = a.T("prompt_ref_artboard_full")
+		}
+	} else {
+		d.fullCanvasLabel = "当前画布"
+		if d.canvasPrev != nil && d.canvasPrev.ActiveArtboardName != "" {
+			d.fullCanvasLabel = d.canvasPrev.ActiveArtboardName
+		}
+	}
+
+	hasRunningComfy := false
+	for _, tk := range snap.Tasks {
+		if tk.Status == "running" {
+			if strings.HasPrefix(tk.ModelID, "comfyui:") {
+				hasRunningComfy = true
+			}
+			if tk.TabType == "create" {
+				d.runningCreateIDs = append(d.runningCreateIDs, tk.TaskID)
 			}
 		}
 	}
-	if cc.MaskMode.Peek() == "" && snap.Settings.MaskMode != "" {
-		cc.MaskMode.Set(snap.Settings.MaskMode)
-	}
+	d.showTelemetry = active && snap.Settings.ShowComfyTelemetry && snap.Settings.ComfyConfig.Enabled &&
+		(strings.HasPrefix(d.curModelID, "comfyui:") || hasRunningComfy)
 
-	// 2. Track active document switches.
-	activeDocID := -1
-	if snap.ActiveDocumentID != nil {
-		activeDocID = *snap.ActiveDocumentID
-	}
-	if !cc.hasLastDoc || cc.lastDocID != activeDocID {
-		cc.hasLastDoc = true
-		cc.lastDocID = activeDocID
-		if cc.DestOverride.Peek() != "new-document" {
-			cc.DestOverride.Set("")
+	if d.effectiveIsEdit {
+		if d.uiState != nil {
+			d.ratioOptions = d.uiState.SupportedRatios
 		}
-		cc.DetachedSelKey.Set("")
-		cc.ManualCanvasAttached.Set(false)
-		if activeDocID < 0 {
-			cc.CanvasPreview.Set(nil)
+	} else if d.uiState != nil && len(d.uiState.SupportedRatios) > 0 {
+		d.ratioOptions = d.uiState.SupportedRatios
+	} else {
+		d.ratioOptions = snap.Settings.RatioPresets
+	}
+	if track {
+		d.firstRatioLabel = a.T("option_ratio_same")
+		if !d.isCanvasAttached && d.hasSelection {
+			d.firstRatioLabel = a.T("btn_follow_selection")
 		}
 	}
+	return d
+}
 
-	// 3. Consume pending "Apply task parameters" payload from Task Center.
-	if apply := a.PendingApplyTask.Get(); apply != nil && apply.TabType == "create" && apply.Seq != cc.lastAppliedSeq {
+// RenderCreateView mounts the complete Create tab with full feature parity to CreateView.tsx.
+func RenderCreateView(a *AppState, cc *CreateController, active bool, miniDock func()) {
+	// Side-effect 1: sync default model, maskMode & active document switches.
+	ui.Effect(func() {
+		snap := a.Snapshot.Get()
+		if snap == nil {
+			return
+		}
+		models := snap.VisibleModels
+		curModelID := cc.ModelID.Get()
+		foundCur := false
+		for i := range models {
+			if models[i].ID == curModelID {
+				foundCur = true
+				break
+			}
+		}
+		if !foundCur && snap.Settings.DefaultModelID != "" && curModelID != snap.Settings.DefaultModelID {
+			cc.ModelID.Set(snap.Settings.DefaultModelID)
+		} else if !foundCur && len(models) > 0 && curModelID == "" {
+			cc.ModelID.Set(models[0].ID)
+		}
+		if cc.MaskMode.Peek() == "" && snap.Settings.MaskMode != "" {
+			cc.MaskMode.Set(snap.Settings.MaskMode)
+		}
+		activeDocID := -1
+		if snap.ActiveDocumentID != nil {
+			activeDocID = *snap.ActiveDocumentID
+		}
+		if !cc.hasLastDoc || cc.lastDocID != activeDocID {
+			cc.hasLastDoc = true
+			cc.lastDocID = activeDocID
+			if cc.DestOverride.Peek() != "new-document" {
+				cc.DestOverride.Set("")
+			}
+			cc.DetachedSelKey.Set("")
+			cc.ManualCanvasAttached.Set(false)
+			if activeDocID < 0 {
+				cc.CanvasPreview.Set(nil)
+			}
+		}
+	})
+
+	// Side-effect 2: consume pending "Apply task parameters" payload from Task Center.
+	ui.Effect(func() {
+		apply := a.PendingApplyTask.Get()
+		if apply == nil || apply.TabType != "create" || apply.Seq == cc.lastAppliedSeq {
+			return
+		}
 		cc.lastAppliedSeq = apply.Seq
 		if apply.ModelID != cc.ModelID.Peek() {
 			cc.skipInitModel = apply.ModelID
@@ -249,288 +444,220 @@ func RenderCreateView(a *AppState, cc *CreateController, active bool, miniDock f
 			cc.RefImages.Set(nextRefs)
 		}
 		a.PendingApplyTask.Set(nil)
-	}
+	})
 
-	// 4. Consume live prompt-opt stream updates.
-	if sp := a.PromptOptStream.Get(); sp != nil && sp.RequestID == cc.ActiveOptReq.Peek() {
-		if sp.Phase == "done" {
+	// Side-effect 3: consume live prompt-opt stream updates.
+	ui.Effect(func() {
+		sp := a.PromptOptStream.Get()
+		if sp != nil && sp.RequestID == cc.ActiveOptReq.Peek() {
 			cc.StreamPreview.Set(sp)
-		} else {
-			cc.StreamPreview.Set(sp)
 		}
-	}
+	})
 
-	// 5. Derive edit/generate/reference/batch capabilities.
-	modelEditEnabled := selectedModel != nil && selectedModel.EditEnabled
-	modelGenEnabled := selectedModel != nil && selectedModel.GenerateEnabled
-	canvasPrev := cc.CanvasPreview.Get()
-	selKey := buildSelectionKey(canvasPrev)
-	hasSelection := canvasPrev != nil && canvasPrev.HasSelection
-	isCanvasAttached := selectedModel != nil && deriveCanvasAttached(
-		modelEditEnabled,
-		modelGenEnabled,
-		selKey,
-		cc.DetachedSelKey.Get(),
-		cc.ManualCanvasAttached.Get(),
-	)
-	effectiveIsEdit := isCanvasAttached
-
-	uiState := cc.UIState.Get()
-	uiMatchesModel := uiState != nil && uiState.ModelID == curModelID
-	supportsBatchCount := true
-	if uiMatchesModel {
-		supportsBatchCount = uiState.SupportsBatchCount
-	}
-	countVal := cc.Count.Get()
-	effectiveCount := countVal
-	if !supportsBatchCount {
-		effectiveCount = 1
-	}
-
-	refAllowed := false
-	maxRefs := 0
-	if uiMatchesModel {
-		refAllowed = uiState.RefImagesEnabled
-		maxRefs = uiState.MaxRefImages
-	} else if selectedModel != nil {
-		if effectiveIsEdit {
-			refAllowed = selectedModel.RefImagesEnabled
-			maxRefs = selectedModel.MaxRefImages
-		} else {
-			refAllowed = selectedModel.RefImagesGenerateEnabled
-			maxRefs = selectedModel.MaxRefImagesGenerate
-		}
-	}
-	refs := cc.RefImages.Get()
-	hasImageInputs := effectiveIsEdit || (refAllowed && len(refs) > 0)
-
-	canShowFullCanvasToggle := canvasPrev != nil && canvasPrev.IsPartialSelection && isCanvasAttached && refAllowed && maxRefs >= 1
-	fullCanvasRefActive := cc.IncludeFullCanvasRef.Get() && canShowFullCanvasToggle && len(refs) < maxRefs
-	effectiveMaxUserRefs := 0
-	if refAllowed {
-		if fullCanvasRefActive {
-			effectiveMaxUserRefs = max(0, maxRefs-1)
-		} else {
-			effectiveMaxUserRefs = maxRefs
-		}
-	}
-
-	// 6. Consume pending "Use as reference" from Task Center / Lightbox.
-	if pending := a.PendingRefImage.Get(); pending != nil && pending.Seq != cc.lastConsumedRef && uiMatchesModel {
-		cc.lastConsumedRef = pending.Seq
-		if strings.Contains(strings.ToLower(pending.URL), ".svg") || strings.HasPrefix(strings.ToLower(pending.URL), "data:image/svg+xml") {
-			a.PushToast("error", a.T("toast_svg_ref_not_supported"))
-		} else if !refAllowed || maxRefs <= 0 {
-			a.PushToast("error", a.T("toast_ref_not_supported"))
-		} else if len(refs) >= effectiveMaxUserRefs {
-			a.PushToast("error", a.T("ref_limit_reached", "max", strconv.Itoa(maxRefs)))
-		} else {
-			next := append(append([]RefImageEntry(nil), refs...), RefImageEntry{
-				ID:   cc.nextRefID(),
-				URL:  pending.URL,
-				Name: pending.Name,
-			})
-			cc.RefImages.Set(next)
-			a.PushToast("success", a.T("toast_ref_added_from_task"))
-		}
-		a.PendingRefImage.Set(nil)
-	}
-
-	// 7. Consume OS external dropped files (when Create tab is active).
-	if active {
-		if dropped := a.DroppedFiles.Get(); len(dropped) > 0 {
-			a.DroppedFiles.Set(nil)
-			go func(paths []string, curCount, maxAllow, totalMax int) {
-				if totalMax <= 0 {
+	// Side-effect 4: consume pending "Use as reference" & OS dropped files.
+	ui.Effect(func() {
+		pending := a.PendingRefImage.Get()
+		_ = cc.UIState.Get()
+		if pending != nil && pending.Seq != cc.lastConsumedRef {
+			d := computeCreateDerived(a, cc, active, false)
+			if d.uiMatchesModel {
+				cc.lastConsumedRef = pending.Seq
+				if strings.Contains(strings.ToLower(pending.URL), ".svg") || strings.HasPrefix(strings.ToLower(pending.URL), "data:image/svg+xml") {
+					a.PushToast("error", a.T("toast_svg_ref_not_supported"))
+				} else if !d.refAllowed || d.maxRefs <= 0 {
 					a.PushToast("error", a.T("toast_ref_not_supported"))
-					return
-				}
-				rem := maxAllow - curCount
-				if rem <= 0 {
-					a.PushToast("error", a.T("ref_limit_reached", "max", strconv.Itoa(totalMax)))
-					return
-				}
-				var added []RefImageEntry
-				for _, fp := range paths {
-					if len(added) >= rem {
-						break
-					}
-					if strings.HasSuffix(strings.ToLower(fp), ".svg") {
-						a.PushToast("error", a.T("toast_svg_ref_not_supported"))
-						continue
-					}
-					dataURL, name, err := LoadLocalImageFileAsRefDataURL(fp, 2048)
-					if err == nil && dataURL != "" {
-						added = append(added, RefImageEntry{ID: cc.nextRefID(), URL: dataURL, Name: name})
-					}
-				}
-				if len(added) > 0 {
-					a.PostUI(func() {
-						latest := append(append([]RefImageEntry(nil), cc.RefImages.Peek()...), added...)
-						if len(latest) > maxAllow {
-							latest = latest[:maxAllow]
-						}
-						cc.RefImages.Set(latest)
-						a.PushToast("success", a.T("toast_ref_added", "count", strconv.Itoa(len(added))))
-					})
-				}
-			}(dropped, len(refs), effectiveMaxUserRefs, maxRefs)
-		}
-	}
-
-	// 8. Initialize model controls when modelId changes.
-	if curModelID != "" && cc.ControlsModelID.Get() != curModelID {
-		targetModel := curModelID
-		if cc.skipInitModel == targetModel {
-			cc.skipInitModel = ""
-			cc.ControlsModelID.Set(targetModel)
-		} else {
-			cc.PreflightBlock.Set(nil)
-			cc.OutputRatio.Set(createAutoRatio)
-			cc.DestOverride.Set("")
-			cc.ControlsModelID.Set(targetModel) // mark in-flight
-			var initCtrl CreateControls
-			a.RPC("models.initControls", map[string]any{
-				"modelId":        targetModel,
-				"isEditMode":     effectiveIsEdit,
-				"hasImageInputs": hasImageInputs,
-			}, &initCtrl, func(err error) {
-				if cc.ModelID.Peek() != targetModel {
-					return
-				}
-				if err == nil {
-					cc.Controls.Set(initCtrl)
+				} else if len(d.refs) >= d.effectiveMaxUserRefs {
+					a.PushToast("error", a.T("ref_limit_reached", "max", strconv.Itoa(d.maxRefs)))
 				} else {
-					cc.Controls.Set(CreateControls{})
+					next := append(append([]RefImageEntry(nil), d.refs...), RefImageEntry{
+						ID:   cc.nextRefID(),
+						URL:  pending.URL,
+						Name: pending.Name,
+					})
+					cc.RefImages.Set(next)
+					a.PushToast("success", a.T("toast_ref_added_from_task"))
 				}
-				cc.lastResolveKey = ""
-			})
+				a.PendingRefImage.Set(nil)
+			}
 		}
-	}
 
-	// 9. Resolve dynamic model UI state whenever inputs/controls/language/price-toggle change.
-	controlsVal := cc.Controls.Get()
-	ctrlBytes, _ := json.Marshal(controlsVal)
-	resolveKey := fmt.Sprintf("%s|%s|%v|%v|%d|%d|%s|%v|%s",
-		curModelID, string(ctrlBytes), effectiveIsEdit, hasImageInputs,
-		len(refs)+boolToInt(fullCanvasRefActive), countVal,
-		snap.Settings.Language, snap.Settings.ShowPriceEstimate,
-		strings.Join(snap.Settings.RatioPresets, ","),
-	)
-	if curModelID != "" && cc.ControlsModelID.Get() == curModelID && resolveKey != cc.lastResolveKey {
-		cc.lastResolveKey = resolveKey
-		refCount := len(refs) + boolToInt(fullCanvasRefActive)
-		var resolved ResolvedModelUiState
-		a.RPC("models.resolveUiState", map[string]any{
-			"modelId":        curModelID,
-			"controls":       controlsVal,
-			"isEditMode":     effectiveIsEdit,
-			"hasImageInputs": hasImageInputs,
-			"refImageCount":  refCount,
-			"count":          countVal,
-		}, &resolved, func(err error) {
-			if err == nil && resolved.ModelID == cc.ModelID.Peek() {
-				cp := resolved
-				cc.UIState.Set(&cp)
+		if active {
+			if dropped := a.DroppedFiles.Get(); len(dropped) > 0 {
+				a.DroppedFiles.Set(nil)
+				d := computeCreateDerived(a, cc, active, false)
+				go func(paths []string, curCount, maxAllow, totalMax int) {
+					if totalMax <= 0 {
+						a.PushToast("error", a.T("toast_ref_not_supported"))
+						return
+					}
+					rem := maxAllow - curCount
+					if rem <= 0 {
+						a.PushToast("error", a.T("ref_limit_reached", "max", strconv.Itoa(totalMax)))
+						return
+					}
+					var added []RefImageEntry
+					for _, fp := range paths {
+						if len(added) >= rem {
+							break
+						}
+						if strings.HasSuffix(strings.ToLower(fp), ".svg") {
+							a.PushToast("error", a.T("toast_svg_ref_not_supported"))
+							continue
+						}
+						dataURL, name, err := LoadLocalImageFileAsRefDataURL(fp, 2048)
+						if err == nil && dataURL != "" {
+							added = append(added, RefImageEntry{ID: cc.nextRefID(), URL: dataURL, Name: name})
+						}
+					}
+					if len(added) > 0 {
+						a.PostUI(func() {
+							latest := append(append([]RefImageEntry(nil), cc.RefImages.Peek()...), added...)
+							if len(latest) > maxAllow {
+								latest = latest[:maxAllow]
+							}
+							cc.RefImages.Set(latest)
+							a.PushToast("success", a.T("toast_ref_added", "count", strconv.Itoa(len(added))))
+						})
+					}
+				}(dropped, len(d.refs), d.effectiveMaxUserRefs, d.maxRefs)
 			}
-		})
-	}
+		}
+	})
 
-	// 10. Refresh active canvas preview thumbnail on active document or canvasRevision changes.
-	needCanvasThumb := modelEditEnabled
-	needFullThumb := isCanvasAttached && cc.IncludeFullCanvasRef.Get()
-	if active && activeDocID >= 0 {
-		prevKey := fmt.Sprintf("%d:%d:%d:%d", activeDocID, snap.CanvasRevision, boolToInt(needCanvasThumb), boolToInt(needFullThumb))
-		if prevKey != cc.lastPreviewKey {
-			cc.lastPreviewKey = prevKey
-			seq := cc.previewSeq.Add(1)
-			args := map[string]any{"maxEdge": 64}
-			if needCanvasThumb {
-				args = map[string]any{"includeFullCanvasPreview": needFullThumb}
+	// Side-effect 5: initControls, resolveUiState, canvas.getPreview & ComfyUI telemetry polling.
+	ui.Effect(func() {
+		d := computeCreateDerived(a, cc, active, true)
+		if d.snap == nil {
+			return
+		}
+		controlsVal := cc.Controls.Get()
+		ctrlModelID := cc.ControlsModelID.Get()
+
+		if d.curModelID != "" && ctrlModelID != d.curModelID {
+			targetModel := d.curModelID
+			if cc.skipInitModel == targetModel {
+				cc.skipInitModel = ""
+				cc.ControlsModelID.Set(targetModel)
+			} else {
+				cc.PreflightBlock.Set(nil)
+				cc.OutputRatio.Set(createAutoRatio)
+				cc.DestOverride.Set("")
+				cc.ControlsModelID.Set(targetModel)
+				var initCtrl CreateControls
+				a.RPC("models.initControls", map[string]any{
+					"modelId":        targetModel,
+					"isEditMode":     d.effectiveIsEdit,
+					"hasImageInputs": d.hasImageInputs,
+				}, &initCtrl, func(err error) {
+					if cc.ModelID.Peek() != targetModel {
+						return
+					}
+					if err == nil {
+						cc.Controls.Set(initCtrl)
+					} else {
+						cc.Controls.Set(CreateControls{})
+					}
+					cc.lastResolveKey = ""
+				})
 			}
-			var preview ActiveCanvasPreview
-			a.RPC("canvas.getPreview", args, &preview, func(err error) {
-				if err == nil && seq == cc.previewSeq.Load() && preview.DocumentID > 0 {
-					cp := preview
-					cc.CanvasPreview.Set(&cp)
+		}
+
+		if d.curModelID != "" && cc.ControlsModelID.Peek() == d.curModelID {
+			ctrlBytes, _ := json.Marshal(controlsVal)
+			resolveKey := fmt.Sprintf("%s|%s|%v|%v|%d|%d|%s|%v|%s",
+				d.curModelID, string(ctrlBytes), d.effectiveIsEdit, d.hasImageInputs,
+				len(d.refs)+boolToInt(d.fullCanvasRefActive), d.countVal,
+				d.snap.Settings.Language, d.snap.Settings.ShowPriceEstimate,
+				strings.Join(d.snap.Settings.RatioPresets, ","),
+			)
+			if resolveKey != cc.lastResolveKey {
+				cc.lastResolveKey = resolveKey
+				refCount := len(d.refs) + boolToInt(d.fullCanvasRefActive)
+				targetModel := d.curModelID
+				var resolved ResolvedModelUiState
+				a.RPC("models.resolveUiState", map[string]any{
+					"modelId":        targetModel,
+					"controls":       controlsVal,
+					"isEditMode":     d.effectiveIsEdit,
+					"hasImageInputs": d.hasImageInputs,
+					"refImageCount":  refCount,
+					"count":          d.countVal,
+				}, &resolved, func(err error) {
+					if err == nil && resolved.ModelID == cc.ModelID.Peek() {
+						cp := resolved
+						cc.UIState.Set(&cp)
+					}
+				})
+			}
+		}
+
+		needCanvasThumb := d.modelEditEnabled
+		needFullThumb := d.isCanvasAttached && cc.IncludeFullCanvasRef.Peek()
+		if active && d.activeDocID >= 0 {
+			prevKey := fmt.Sprintf("%d:%d:%d:%d", d.activeDocID, d.snap.CanvasRevision, boolToInt(needCanvasThumb), boolToInt(needFullThumb))
+			if prevKey != cc.lastPreviewKey {
+				cc.lastPreviewKey = prevKey
+				seq := cc.previewSeq.Add(1)
+				args := map[string]any{"maxEdge": 64}
+				if needCanvasThumb {
+					args = map[string]any{"includeFullCanvasPreview": needFullThumb}
 				}
+				var preview ActiveCanvasPreview
+				a.RPC("canvas.getPreview", args, &preview, func(err error) {
+					if err == nil && seq == cc.previewSeq.Load() && preview.DocumentID > 0 {
+						cp := preview
+						cc.CanvasPreview.Set(&cp)
+					}
+				})
+			}
+		}
+
+		if d.showTelemetry && !cc.telemetryActive.Swap(true) {
+			go pollComfyTelemetryLoop(a, cc, func() bool {
+				return cc.telemetryActive.Load()
 			})
+		} else if !d.showTelemetry && cc.telemetryActive.Swap(false) {
+			cc.Telemetry.Set(nil)
 		}
-	}
+	})
 
-	// 11. ComfyUI telemetry background polling while a ComfyUI workflow is selected or running.
-	hasRunningComfy := false
-	for _, tk := range snap.Tasks {
-		if tk.Status == "running" && strings.HasPrefix(tk.ModelID, "comfyui:") {
-			hasRunningComfy = true
-			break
-		}
-	}
-	showTelemetry := active && snap.Settings.ShowComfyTelemetry && snap.Settings.ComfyConfig.Enabled &&
-		(strings.HasPrefix(curModelID, "comfyui:") || hasRunningComfy)
-	if showTelemetry && !cc.telemetryActive.Swap(true) {
-		go pollComfyTelemetryLoop(a, cc, func() bool {
-			return cc.telemetryActive.Load()
-		})
-	} else if !showTelemetry && cc.telemetryActive.Swap(false) {
-		cc.Telemetry.Set(nil)
-	}
-
-	// Helper closures for Create actions
+	// Shared live action closures (always compute fresh state from Peek)
 	patchControls := func(mutate func(*CreateControls)) {
 		next := cc.Controls.Peek()
 		mutate(&next)
 		cc.Controls.Set(next)
 	}
 
-	hasDocument := snap.ActiveDocumentID != nil
-	outputRatio := cc.OutputRatio.Get()
-	isExplicitRatio := outputRatio != createAutoRatio
-	effectiveFollowSel := !isCanvasAttached && !isExplicitRatio && hasSelection
-	effectiveDest := "current"
-	if !hasDocument {
-		effectiveDest = "new-document"
-	} else if !isCanvasAttached && cc.DestOverride.Get() != "" {
-		effectiveDest = cc.DestOverride.Get()
-	}
-	showMaskControls := effectiveDest == "current" && isCanvasAttached
-
 	attachCanvas := func() {
-		if selKey != "" {
+		d := computeCreateDerived(a, cc, active, false)
+		if d.selKey != "" {
 			cc.DetachedSelKey.Set("")
 		} else {
 			cc.ManualCanvasAttached.Set(true)
 		}
 	}
 	detachCanvas := func() {
-		if selKey != "" {
-			cc.DetachedSelKey.Set(selKey)
+		d := computeCreateDerived(a, cc, active, false)
+		if d.selKey != "" {
+			cc.DetachedSelKey.Set(d.selKey)
 		}
 		cc.ManualCanvasAttached.Set(false)
 	}
 
-	indexOffset := boolToInt(isCanvasAttached)
-	isArtboardDoc := canvasPrev != nil && canvasPrev.IsArtboardDocument
-	fullCanvasLabel := a.T("prompt_ref_canvas_full")
-	if canvasPrev != nil && canvasPrev.ActiveArtboardName != "" {
-		fullCanvasLabel = canvasPrev.ActiveArtboardName
-	} else if isArtboardDoc {
-		fullCanvasLabel = a.T("prompt_ref_artboard_full")
-	}
-
 	buildPromptReferences := func() []PromptMentionItem {
-		if !modelEditEnabled && !refAllowed {
+		d := computeCreateDerived(a, cc, active, true)
+		if !d.modelEditEnabled && !d.refAllowed {
 			return nil
 		}
 		var out []PromptMentionItem
-		if modelEditEnabled && isCanvasAttached {
-			meta := fullCanvasLabel
-			if hasSelection {
+		if d.modelEditEnabled && d.isCanvasAttached {
+			meta := d.fullCanvasLabel
+			if d.hasSelection {
 				meta = a.T("prompt_ref_canvas_meta")
 			}
 			thumb := ""
-			if canvasPrev != nil {
-				thumb = canvasPrev.ThumbnailSrc
+			if d.canvasPrev != nil {
+				thumb = d.canvasPrev.ThumbnailSrc
 			}
 			lbl := a.T("prompt_ref_image", "index", "1")
 			out = append(out, PromptMentionItem{
@@ -542,10 +669,9 @@ func RenderCreateView(a *AppState, cc *CreateController, active bool, miniDock f
 				ThumbnailSrc: thumb,
 			})
 		}
-		if refAllowed {
-			curRefs := cc.RefImages.Get()
-			for i, item := range curRefs {
-				lbl := a.T("prompt_ref_image", "index", strconv.Itoa(i+1+indexOffset))
+		if d.refAllowed {
+			for i, item := range d.refs {
+				lbl := a.T("prompt_ref_image", "index", strconv.Itoa(i+1+d.indexOffset))
 				out = append(out, PromptMentionItem{
 					ID:           item.ID,
 					Kind:         MentionRef,
@@ -555,11 +681,11 @@ func RenderCreateView(a *AppState, cc *CreateController, active bool, miniDock f
 					ThumbnailSrc: item.URL,
 				})
 			}
-			if fullCanvasRefActive {
-				lbl := a.T("prompt_ref_image", "index", strconv.Itoa(len(curRefs)+1+indexOffset))
+			if d.fullCanvasRefActive {
+				lbl := a.T("prompt_ref_image", "index", strconv.Itoa(len(d.refs)+1+d.indexOffset))
 				thumb := ""
-				if canvasPrev != nil {
-					thumb = canvasPrev.FullCanvasThumbnailSrc
+				if d.canvasPrev != nil {
+					thumb = d.canvasPrev.FullCanvasThumbnailSrc
 				}
 				out = append(out, PromptMentionItem{
 					ID:           "__full_canvas__",
@@ -574,14 +700,17 @@ func RenderCreateView(a *AppState, cc *CreateController, active bool, miniDock f
 		return out
 	}
 
-	// Dispatch actual create.run RPC
 	dispatchCreateRun := func() {
+		d := computeCreateDerived(a, cc, active, false)
+		if d.curModelID == "" {
+			return
+		}
 		cc.Submitting.Set(true)
 		curRefs := cc.RefImages.Peek()
 		refURLs := make([]string, 0, len(curRefs))
 		refMeta := make([]TaskReferenceImageMeta, 0, len(curRefs))
 		artboardRefs := make([]map[string]any, 0)
-		if refAllowed {
+		if d.refAllowed {
 			for i, img := range curRefs {
 				refURLs = append(refURLs, img.URL)
 				refMeta = append(refMeta, TaskReferenceImageMeta{
@@ -601,22 +730,22 @@ func RenderCreateView(a *AppState, cc *CreateController, active bool, miniDock f
 		}
 		maskArg := "none"
 		featherArg := 0
-		if showMaskControls {
+		if d.showMaskControls {
 			maskArg = cc.MaskMode.Peek()
 			featherArg = cc.Feather.Peek()
 		}
 		payload := map[string]any{
-			"modelId":              curModelID,
+			"modelId":              d.curModelID,
 			"prompt":               cc.Prompt.Peek(),
-			"attachCanvas":         effectiveIsEdit,
+			"attachCanvas":         d.effectiveIsEdit,
 			"referenceImages":      refURLs,
 			"controls":             cc.Controls.Peek(),
-			"count":                effectiveCount,
+			"count":                d.effectiveCount,
 			"maskMode":             maskArg,
 			"feather":              featherArg,
-			"followSelection":      effectiveFollowSel,
-			"includeFullCanvasRef": effectiveIsEdit && fullCanvasRefActive,
-			"outputDestination":    effectiveDest,
+			"followSelection":      d.effectiveFollowSel,
+			"includeFullCanvasRef": d.effectiveIsEdit && d.fullCanvasRefActive,
+			"outputDestination":    d.effectiveDest,
 		}
 		if len(refMeta) > 0 {
 			payload["referenceImageMeta"] = refMeta
@@ -624,8 +753,8 @@ func RenderCreateView(a *AppState, cc *CreateController, active bool, miniDock f
 		if len(artboardRefs) > 0 {
 			payload["artboardRefs"] = artboardRefs
 		}
-		if isExplicitRatio {
-			payload["outputAspectRatio"] = outputRatio
+		if d.isExplicitRatio {
+			payload["outputAspectRatio"] = d.outputRatio
 		}
 
 		var res struct {
@@ -648,11 +777,12 @@ func RenderCreateView(a *AppState, cc *CreateController, active bool, miniDock f
 	}
 
 	handleGenerate := func() {
-		if curModelID == "" || cc.PreflightBusy.Peek() || cc.Submitting.Peek() {
+		d := computeCreateDerived(a, cc, active, false)
+		if d.curModelID == "" || cc.PreflightBusy.Peek() || cc.Submitting.Peek() {
 			return
 		}
-		if strings.HasPrefix(curModelID, "comfyui:") {
-			wfID := strings.TrimPrefix(curModelID, "comfyui:")
+		if strings.HasPrefix(d.curModelID, "comfyui:") {
+			wfID := strings.TrimPrefix(d.curModelID, "comfyui:")
 			cc.PreflightBusy.Set(true)
 			var pre ComfyPreflightResult
 			a.RPC("comfy.preflight", map[string]any{"workflowId": wfID}, &pre, func(err error) {
@@ -676,7 +806,6 @@ func RenderCreateView(a *AppState, cc *CreateController, active bool, miniDock f
 		dispatchCreateRun()
 	}
 
-	// AI Prompt Optimization handlers
 	cancelOptimize := func() {
 		cc.optSeq.Add(1)
 		reqID := cc.ActiveOptReq.Peek()
@@ -688,7 +817,11 @@ func RenderCreateView(a *AppState, cc *CreateController, active bool, miniDock f
 		}
 	}
 	startOptimize := func(rawPrompt string) {
-		if !snap.Settings.PromptOptimization.Ready {
+		d := computeCreateDerived(a, cc, active, false)
+		if d.snap == nil {
+			return
+		}
+		if !d.snap.Settings.PromptOptimization.Ready {
 			a.ShowPromptOptSetup.Set(true)
 			return
 		}
@@ -710,27 +843,27 @@ func RenderCreateView(a *AppState, cc *CreateController, active bool, miniDock f
 		}
 		args := map[string]any{
 			"requestId":          reqID,
-			"modelId":            curModelID,
+			"modelId":            d.curModelID,
 			"prompt":             trimmed,
-			"isEditMode":         effectiveIsEdit,
+			"isEditMode":         d.effectiveIsEdit,
 			"controls":           cc.Controls.Peek(),
 			"referenceLabels":    refLabels,
-			"hasCanvasSelection": isCanvasAttached && hasSelection,
+			"hasCanvasSelection": d.isCanvasAttached && d.hasSelection,
 		}
-		if fullCanvasRefActive {
+		if d.fullCanvasRefActive {
 			args["includeFullCanvasRef"] = true
 		}
-		if snap.Settings.PromptOptimization.Config.IncludeVisualContext && refAllowed && len(refs) > 0 {
+		if d.snap.Settings.PromptOptimization.Config.IncludeVisualContext && d.refAllowed && len(d.refs) > 0 {
 			limit := 4
-			if effectiveIsEdit {
+			if d.effectiveIsEdit {
 				limit = 3
-				if fullCanvasRefActive {
+				if d.fullCanvasRefActive {
 					limit = 2
 				}
 			}
-			urls := make([]string, 0, min(limit, len(refs)))
-			for i := 0; i < len(refs) && i < limit; i++ {
-				urls = append(urls, refs[i].URL)
+			urls := make([]string, 0, min(limit, len(d.refs)))
+			for i := 0; i < len(d.refs) && i < limit; i++ {
+				urls = append(urls, d.refs[i].URL)
 			}
 			args["referenceImages"] = urls
 		}
@@ -768,51 +901,6 @@ func RenderCreateView(a *AppState, cc *CreateController, active bool, miniDock f
 		})
 	}
 
-	// Collect running create tasks for right-click cancel confirm dialog.
-	var runningCreateIDs []string
-	for _, tk := range snap.Tasks {
-		if tk.TabType == "create" && tk.Status == "running" {
-			runningCreateIDs = append(runningCreateIDs, tk.TaskID)
-		}
-	}
-
-	// Ratio options
-	var ratioOptions []string
-	if effectiveIsEdit {
-		if uiState != nil {
-			ratioOptions = uiState.SupportedRatios
-		}
-	} else if uiState != nil && len(uiState.SupportedRatios) > 0 {
-		ratioOptions = uiState.SupportedRatios
-	} else {
-		ratioOptions = snap.Settings.RatioPresets
-	}
-	firstRatioLabel := a.T("option_ratio_same")
-	if !isCanvasAttached && hasSelection {
-		firstRatioLabel = a.T("btn_follow_selection")
-	}
-
-	renderRatioField := func() {
-		if len(ratioOptions) == 0 {
-			return
-		}
-		opts := make([]SelectOption, 0, len(ratioOptions)+1)
-		opts = append(opts, SelectOption{Value: createAutoRatio, Label: firstRatioLabel})
-		for _, r := range ratioOptions {
-			opts = append(opts, SelectOption{Value: r, Label: r})
-		}
-		ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-			ui.Text(a.T("label_output_ratio")).Style(s.FontSize(12), s.TextColor(p.TextMuted))
-			PsSelect(a, SelectOptions{
-				Value:   outputRatio,
-				Options: opts,
-				OnChange: func(next string) {
-					cc.OutputRatio.Set(next)
-				},
-			})
-		})
-	}
-
 	// Layout: Scrollable body + Telemetry strip + MiniDock + Sticky Footer
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 		// Scrollable form body
@@ -824,82 +912,97 @@ func RenderCreateView(a *AppState, cc *CreateController, active bool, miniDock f
 			s.Padding(10, 12),
 			s.Gap(10),
 		).Children(func() {
-			// A. Model selector
-			ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-				ui.Text(a.T("label_model")).Style(s.FontSize(12), s.TextColor(p.TextMuted))
-				modelOpts := make([]SelectOption, 0, len(models))
-				for _, m := range models {
-					modelOpts = append(modelOpts, SelectOption{
-						Value:      m.ID,
-						Label:      m.Name,
-						Group:      m.Provider,
-						ProviderID: m.ProviderID,
-					})
+			// A + B. Model selector & Reference Images Grid (reactive)
+			ui.Dynamic(func() {
+				d := computeCreateDerived(a, cc, active, true)
+				if d.snap == nil {
+					return
 				}
-				PsSelect(a, SelectOptions{
-					Key:               "create-model-select",
-					Value:             curModelID,
-					Options:           modelOpts,
-					Searchable:        true,
-					SearchPlaceholder: a.T("placeholder_search_model"),
-					ShowGroupPills:    true,
-					OnChange: func(next string) {
-						cancelOptimize()
-						cc.HasRevert.Set(false)
-						cc.ModelID.Set(next)
-					},
+				p := a.Palette()
+
+				ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+					ui.Text(a.T("label_model")).Style(s.FontSize(12), s.TextColor(p.TextMuted))
+					modelOpts := make([]SelectOption, 0, len(d.models))
+					for _, m := range d.models {
+						modelOpts = append(modelOpts, SelectOption{
+							Value:      m.ID,
+							Label:      m.Name,
+							Group:      m.Provider,
+							ProviderID: m.ProviderID,
+						})
+					}
+					PsSelect(a, SelectOptions{
+						Key:               "create-model-select",
+						Value:             d.curModelID,
+						Options:           modelOpts,
+						Searchable:        true,
+						SearchPlaceholder: a.T("placeholder_search_model"),
+						ShowGroupPills:    true,
+						OnChange: func(next string) {
+							cancelOptimize()
+							cc.HasRevert.Set(false)
+							cc.ModelID.Set(next)
+						},
+					})
+					if len(d.models) == 0 {
+						ui.Text(a.T("info_no_available_models")).Style(s.FontSize(11), s.TextColor(p.TextSubtle))
+					}
 				})
-				if len(models) == 0 {
-					ui.Text(a.T("info_no_available_models")).Style(s.FontSize(11), s.TextColor(p.TextSubtle))
+
+				if d.selectedModel != nil && (d.modelEditEnabled || d.refAllowed) {
+					renderReferenceImagesGrid(a, cc, refGridParams{
+						modelEditEnabled:        d.modelEditEnabled,
+						modelGenEnabled:         d.modelGenEnabled,
+						refAllowed:              d.refAllowed,
+						maxRefs:                 d.maxRefs,
+						effectiveMaxUserRefs:    d.effectiveMaxUserRefs,
+						indexOffset:             d.indexOffset,
+						isCanvasAttached:        d.isCanvasAttached,
+						hasSelection:            d.hasSelection,
+						isArtboardDoc:           d.isArtboardDoc,
+						fullCanvasLabel:         d.fullCanvasLabel,
+						canShowFullCanvasToggle: d.canShowFullCanvasToggle,
+						fullCanvasRefActive:     d.fullCanvasRefActive,
+						canvasPrev:              d.canvasPrev,
+						onAttachCanvas:          attachCanvas,
+						onDetachCanvas:          detachCanvas,
+					})
 				}
 			})
 
-			// B. Reference Images Grid (Slot 1 canvas/selection + reorderable user refs + trailing full-canvas red-box ref)
-			if selectedModel != nil && (modelEditEnabled || refAllowed) {
-				renderReferenceImagesGrid(a, cc, refGridParams{
-					modelEditEnabled:        modelEditEnabled,
-					modelGenEnabled:         modelGenEnabled,
-					refAllowed:              refAllowed,
-					maxRefs:                 maxRefs,
-					effectiveMaxUserRefs:    effectiveMaxUserRefs,
-					indexOffset:             indexOffset,
-					isCanvasAttached:        isCanvasAttached,
-					hasSelection:            hasSelection,
-					isArtboardDoc:           isArtboardDoc,
-					fullCanvasLabel:         fullCanvasLabel,
-					canShowFullCanvasToggle: canShowFullCanvasToggle,
-					fullCanvasRefActive:     fullCanvasRefActive,
-					canvasPrev:              canvasPrev,
-					onAttachCanvas:          attachCanvas,
-					onDetachCanvas:          detachCanvas,
-				})
-			}
-
-			// C. Prompt Editor with `@` mention chips + lazy layers + AI optimize
+			// C. Prompt Editor (stably mounted so typing & Windows IME never lose focus)
 			ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-				lbl := a.T("label_prompt")
-				ph := a.T("placeholder_prompt")
-				if uiState != nil && uiState.PromptOptional {
-					lbl = a.T("label_prompt_optional")
-					ph = a.T("placeholder_prompt_optional")
-				}
-				ui.Text(lbl).Style(s.FontSize(12), s.TextColor(p.TextMuted))
+				ui.Text(func() string {
+					if st := cc.UIState.Get(); st != nil && st.PromptOptional {
+						return a.T("label_prompt_optional")
+					}
+					return a.T("label_prompt")
+				}).Style(s.FontSize(12), s.TextColor(func() s.Color { return a.Palette().TextMuted }))
 				RenderPromptEditor(a, PromptEditorConfig{
-					Value:           cc.Prompt,
-					Placeholder:     ph,
-					MentionsEnabled: modelEditEnabled || refAllowed,
-					References:      buildPromptReferences,
+					Value: cc.Prompt,
+					PlaceholderFn: func() string {
+						if st := cc.UIState.Get(); st != nil && st.PromptOptional {
+							return a.T("placeholder_prompt_optional")
+						}
+						return a.T("placeholder_prompt")
+					},
+					MentionsEnabled: func() bool {
+						d := computeCreateDerived(a, cc, active, false)
+						return d.modelEditEnabled || d.refAllowed
+					},
+					References: buildPromptReferences,
 					AttachAction: func() *PromptMentionItem {
-						if !modelEditEnabled || isCanvasAttached || snap.ActiveDocumentID == nil {
+						d := computeCreateDerived(a, cc, active, true)
+						if d.snap == nil || !d.modelEditEnabled || d.isCanvasAttached || d.snap.ActiveDocumentID == nil {
 							return nil
 						}
-						title := fullCanvasLabel
-						if hasSelection {
+						title := d.fullCanvasLabel
+						if d.hasSelection {
 							title = a.T("prompt_ref_canvas_meta")
 						}
 						thumb := ""
-						if canvasPrev != nil {
-							thumb = canvasPrev.ThumbnailSrc
+						if d.canvasPrev != nil {
+							thumb = d.canvasPrev.ThumbnailSrc
 						}
 						return &PromptMentionItem{
 							ID:             "__attach_canvas__",
@@ -911,30 +1014,36 @@ func RenderCreateView(a *AppState, cc *CreateController, active bool, miniDock f
 						}
 					},
 					CanImportLayers: func() bool {
-						return refAllowed && len(cc.RefImages.Peek()) < effectiveMaxUserRefs
+						d := computeCreateDerived(a, cc, active, false)
+						return d.refAllowed && len(cc.RefImages.Peek()) < d.effectiveMaxUserRefs
 					},
 					LayersCacheKey: func() string {
-						return fmt.Sprintf("%d:%d", activeDocID, snap.CanvasRevision)
+						d := computeCreateDerived(a, cc, active, false)
+						rev := 0
+						if d.snap != nil {
+							rev = d.snap.CanvasRevision
+						}
+						return fmt.Sprintf("%d:%d", d.activeDocID, rev)
 					},
 					OnAttachCanvas: func() string {
 						attachCanvas()
 						return a.T("prompt_ref_image", "index", "1")
 					},
 					OnSelectLayer: func(layer DocumentLayerSummary, done func(string)) {
-						// Check if already imported
+						d := computeCreateDerived(a, cc, active, false)
 						cur := cc.RefImages.Peek()
 						for i, item := range cur {
 							if layer.IsArtboard && item.ArtboardID != nil && *item.ArtboardID == layer.ID {
-								done(a.T("prompt_ref_image", "index", strconv.Itoa(i+1+indexOffset)))
+								done(a.T("prompt_ref_image", "index", strconv.Itoa(i+1+d.indexOffset)))
 								return
 							}
 							if !layer.IsArtboard && item.ArtboardID == nil && item.LayerID != nil && *item.LayerID == layer.ID {
-								done(a.T("prompt_ref_image", "index", strconv.Itoa(i+1+indexOffset)))
+								done(a.T("prompt_ref_image", "index", strconv.Itoa(i+1+d.indexOffset)))
 								return
 							}
 						}
-						if len(cur) >= effectiveMaxUserRefs {
-							a.PushToast("error", a.T("ref_limit_reached", "max", strconv.Itoa(maxRefs)))
+						if len(cur) >= d.effectiveMaxUserRefs {
+							a.PushToast("error", a.T("ref_limit_reached", "max", strconv.Itoa(d.maxRefs)))
 							done("")
 							return
 						}
@@ -949,9 +1058,9 @@ func RenderCreateView(a *AppState, cc *CreateController, active bool, miniDock f
 								}
 								abID := layer.ID
 								var docPtr *int
-								if snap.ActiveDocumentID != nil {
-									d := *snap.ActiveDocumentID
-									docPtr = &d
+								if d.snap != nil && d.snap.ActiveDocumentID != nil {
+									doc := *d.snap.ActiveDocumentID
+									docPtr = &doc
 								}
 								next := append(append([]RefImageEntry(nil), cc.RefImages.Peek()...), RefImageEntry{
 									ID:                 cc.nextRefID(),
@@ -961,7 +1070,7 @@ func RenderCreateView(a *AppState, cc *CreateController, active bool, miniDock f
 									ArtboardDocumentID: docPtr,
 								})
 								cc.RefImages.Set(next)
-								done(a.T("prompt_ref_image", "index", strconv.Itoa(len(next)+indexOffset)))
+								done(a.T("prompt_ref_image", "index", strconv.Itoa(len(next)+d.indexOffset)))
 							})
 							return
 						}
@@ -981,7 +1090,7 @@ func RenderCreateView(a *AppState, cc *CreateController, active bool, miniDock f
 								LayerID: &lyID,
 							})
 							cc.RefImages.Set(next)
-							done(a.T("prompt_ref_image", "index", strconv.Itoa(len(next)+indexOffset)))
+							done(a.T("prompt_ref_image", "index", strconv.Itoa(len(next)+d.indexOffset)))
 						})
 					},
 					OnUserEdit: func() {
@@ -1007,108 +1116,137 @@ func RenderCreateView(a *AppState, cc *CreateController, active bool, miniDock f
 				})
 			})
 
-			// D. Dynamic Model Controls (driven 100% by models.resolveUiState)
-			if uiState != nil {
-				renderModelControls(a, cc, uiState, controlsVal, patchControls, renderRatioField)
-			} else {
-				renderRatioField()
-			}
-
-			// E. Mask Mode & Feather (when editing current canvas)
-			if showMaskControls {
-				ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-					ui.Text(a.T("label_mask_mode")).Style(s.FontSize(12), s.TextColor(p.TextMuted))
-					PsRadioButtons(a, []RadioOption{
-						{Value: "auto", Label: a.T("label_create_auto_mask"), Tooltip: a.T("tooltip_create_auto_mask")},
-						{Value: "selection", Label: a.T("label_create_result_mask")},
-						{Value: "hidden", Label: a.T("label_create_hidden_mask")},
-						{Value: "none", Label: a.T("label_no_mask")},
-					}, cc.MaskMode.Get(), false, func(next string) {
-						cc.MaskMode.Set(next)
-						a.RPC("settings.setMaskMode", map[string]any{"mode": next}, nil, nil)
-					})
-				})
-				curMask := cc.MaskMode.Get()
-				if curMask == "selection" || curMask == "auto" {
-					PsSliderField(a, a.T("label_feather"), float64(cc.Feather.Get()), 0, 100, 1, "px", false, func(v float64) {
-						cc.Feather.Set(int(math.Round(v)))
-					})
+			// D..H. Dynamic Model Controls, Mask, Batch Count, Output Destination & ComfyUI Preflight
+			ui.Dynamic(func() {
+				d := computeCreateDerived(a, cc, active, true)
+				if d.snap == nil {
+					return
 				}
-			}
+				p := a.Palette()
+				controlsVal := cc.Controls.Get()
 
-			// F. Unified 1..6 Batch Count slider
-			if supportsBatchCount {
-				PsSliderField(a, a.T("label_batch_count"), float64(countVal), 1, 6, 1, "", false, func(v float64) {
-					cc.Count.Set(max(1, min(6, int(math.Round(v)))))
-				})
-			}
-
-			// G. Output Destination (when canvas detached)
-			if !isCanvasAttached {
-				curLabel := a.T("dest_current_canvas")
-				if isArtboardDoc {
-					curLabel = a.T("dest_current_artboard")
-				}
-				ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-					ui.Text(a.T("label_output_destination")).Style(s.FontSize(12), s.TextColor(p.TextMuted))
-					PsRadioButtons(a, []RadioOption{
-						{Value: "current", Label: curLabel},
-						{Value: "new-artboard", Label: a.T("dest_new_artboard")},
-						{Value: "new-document", Label: a.T("dest_new_document")},
-					}, effectiveDest, !hasDocument, func(next string) {
-						if hasDocument {
-							cc.DestOverride.Set(next)
-						}
-					})
-				})
-			}
-
-			// H. ComfyUI Preflight Block Card (missing nodes / replaceable local models)
-			if pre := cc.PreflightBlock.Get(); pre != nil {
-				renderComfyPreflightCard(a, pre, cc.PreflightOverrides, cc.PreflightBusy.Get(), a.T("comfy_preflight_apply_retry"), func(overrides map[string]string) {
-					wfID := cc.PreflightWorkflowID.Peek()
-					if wfID == "" {
+				renderRatioField := func() {
+					if len(d.ratioOptions) == 0 {
 						return
 					}
-					cc.PreflightBusy.Set(true)
-					a.RPC("comfy.saveModelOverrides", map[string]any{
-						"workflowId": wfID,
-						"overrides":  overrides,
-					}, nil, func(err error) {
-						if err != nil {
-							cc.PreflightBusy.Set(false)
-							a.PushToast("error", err.Error())
-							return
-						}
-						var recheck ComfyPreflightResult
-						a.RPC("comfy.preflight", map[string]any{"workflowId": wfID}, &recheck, func(err2 error) {
-							cc.PreflightBusy.Set(false)
-							if err2 != nil {
-								a.PushToast("error", err2.Error())
-								return
-							}
-							if !recheck.OK {
-								cp := recheck
-								cc.PreflightBlock.Set(&cp)
-								cc.PreflightOverrides.Set(initPreflightOverrides(&cp))
-								return
-							}
-							cc.PreflightBlock.Set(nil)
-							dispatchCreateRun()
+					opts := make([]SelectOption, 0, len(d.ratioOptions)+1)
+					opts = append(opts, SelectOption{Value: createAutoRatio, Label: d.firstRatioLabel})
+					for _, r := range d.ratioOptions {
+						opts = append(opts, SelectOption{Value: r, Label: r})
+					}
+					ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+						ui.Text(a.T("label_output_ratio")).Style(s.FontSize(12), s.TextColor(p.TextMuted))
+						PsSelect(a, SelectOptions{
+							Value:   d.outputRatio,
+							Options: opts,
+							OnChange: func(next string) {
+								cc.OutputRatio.Set(next)
+							},
 						})
 					})
-				}, func() {
-					cc.PreflightBlock.Set(nil)
-				})
-			}
+				}
+
+				if d.uiState != nil {
+					renderModelControls(a, cc, d.uiState, controlsVal, patchControls, renderRatioField)
+				} else {
+					renderRatioField()
+				}
+
+				if d.showMaskControls {
+					ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+						ui.Text(a.T("label_mask_mode")).Style(s.FontSize(12), s.TextColor(p.TextMuted))
+						PsRadioButtons(a, []RadioOption{
+							{Value: "auto", Label: a.T("label_create_auto_mask"), Tooltip: a.T("tooltip_create_auto_mask")},
+							{Value: "selection", Label: a.T("label_create_result_mask")},
+							{Value: "hidden", Label: a.T("label_create_hidden_mask")},
+							{Value: "none", Label: a.T("label_no_mask")},
+						}, cc.MaskMode.Get(), false, func(next string) {
+							cc.MaskMode.Set(next)
+							a.RPC("settings.setMaskMode", map[string]any{"mode": next}, nil, nil)
+						})
+					})
+					curMask := cc.MaskMode.Get()
+					if curMask == "selection" || curMask == "auto" {
+						PsSliderField(a, a.T("label_feather"), float64(cc.Feather.Get()), 0, 100, 1, "px", false, func(v float64) {
+							cc.Feather.Set(int(math.Round(v)))
+						})
+					}
+				}
+
+				if d.supportsBatchCount {
+					PsSliderField(a, a.T("label_batch_count"), float64(d.countVal), 1, 6, 1, "", false, func(v float64) {
+						cc.Count.Set(max(1, min(6, int(math.Round(v)))))
+					})
+				}
+
+				if !d.isCanvasAttached {
+					curLabel := a.T("dest_current_canvas")
+					if d.isArtboardDoc {
+						curLabel = a.T("dest_current_artboard")
+					}
+					ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+						ui.Text(a.T("label_output_destination")).Style(s.FontSize(12), s.TextColor(p.TextMuted))
+						PsRadioButtons(a, []RadioOption{
+							{Value: "current", Label: curLabel},
+							{Value: "new-artboard", Label: a.T("dest_new_artboard")},
+							{Value: "new-document", Label: a.T("dest_new_document")},
+						}, d.effectiveDest, !d.hasDocument, func(next string) {
+							if d.hasDocument {
+								cc.DestOverride.Set(next)
+							}
+						})
+					})
+				}
+
+				if pre := cc.PreflightBlock.Get(); pre != nil {
+					renderComfyPreflightCard(a, pre, cc.PreflightOverrides, cc.PreflightBusy.Get(), a.T("comfy_preflight_apply_retry"), func(overrides map[string]string) {
+						wfID := cc.PreflightWorkflowID.Peek()
+						if wfID == "" {
+							return
+						}
+						cc.PreflightBusy.Set(true)
+						a.RPC("comfy.saveModelOverrides", map[string]any{
+							"workflowId": wfID,
+							"overrides":  overrides,
+						}, nil, func(err error) {
+							if err != nil {
+								cc.PreflightBusy.Set(false)
+								a.PushToast("error", err.Error())
+								return
+							}
+							var recheck ComfyPreflightResult
+							a.RPC("comfy.preflight", map[string]any{"workflowId": wfID}, &recheck, func(err2 error) {
+								cc.PreflightBusy.Set(false)
+								if err2 != nil {
+									a.PushToast("error", err2.Error())
+									return
+								}
+								if !recheck.OK {
+									cp := recheck
+									cc.PreflightBlock.Set(&cp)
+									cc.PreflightOverrides.Set(initPreflightOverrides(&cp))
+									return
+								}
+								cc.PreflightBlock.Set(nil)
+								dispatchCreateRun()
+							})
+						})
+					}, func() {
+						cc.PreflightBlock.Set(nil)
+					})
+				}
+			})
 		})
 
 		// ComfyUI Hardware Telemetry Strip (GPU / VRAM / RAM)
-		if showTelemetry {
-			if tel := cc.Telemetry.Get(); tel != nil {
-				renderComfyTelemetryStrip(a, tel)
+		ui.Dynamic(func() {
+			d := computeCreateDerived(a, cc, active, true)
+			if d.showTelemetry {
+				if tel := cc.Telemetry.Get(); tel != nil {
+					renderComfyTelemetryStrip(a, tel)
+				}
 			}
-		}
+		})
 
 		// Task MiniDock (pinned right above footer)
 		if miniDock != nil {
@@ -1116,52 +1254,67 @@ func RenderCreateView(a *AppState, cc *CreateController, active bool, miniDock f
 		}
 
 		// Sticky Footer with Generate button + price pill + right-click cancel running tasks
-		ui.Row().Style(
-			s.Width(s.Fill),
-			s.Padding(8, 12, 10, 12),
-			s.BorderWidth(1, 0, 0, 0),
-			s.BorderColor(p.Divider),
-			s.Background(p.Bg),
-			s.Shrink(0),
-		).Children(func() {
-			btnLabel := a.T("btn_generate")
-			btnIcon := IconName("")
-			if cc.QueuedFlash.Get() {
-				btnLabel = a.T("btn_task_queued")
-				btnIcon = IconCheck
-			} else if uiState != nil && uiState.PriceEstimate != nil && uiState.PriceEstimate.Text != "" {
-				btnLabel = btnLabel + "  " + uiState.PriceEstimate.Text
+		ui.Dynamic(func() {
+			d := computeCreateDerived(a, cc, active, true)
+			if d.snap == nil {
+				return
 			}
-			tip := ""
-			if len(runningCreateIDs) > 0 {
-				tip = a.T("tooltip_btn_right_click_cancel")
-			}
-			PsButton(a, ButtonOptions{
-				Key:       "create-generate-btn",
-				Label:     btnLabel,
-				Icon:      btnIcon,
-				Variant:   BtnPrimary,
-				FullWidth: true,
-				Loading:   cc.PreflightBusy.Get() || cc.Submitting.Get(),
-				Disabled:  curModelID == "" || cc.PreflightBusy.Get() || cc.Submitting.Get(),
-				Title:     tip,
-				OnClick:   handleGenerate,
-				OnContextClick: func() {
-					if len(runningCreateIDs) > 0 {
-						cc.CancelDialogOpen.Set(true)
-					}
-				},
+			p := a.Palette()
+			ui.Row().Style(
+				s.Width(s.Fill),
+				s.Padding(8, 12, 10, 12),
+				s.BorderWidth(1, 0, 0, 0),
+				s.BorderColor(p.Divider),
+				s.Background(p.Bg),
+				s.Shrink(0),
+			).Children(func() {
+				btnLabel := a.T("btn_generate")
+				btnIcon := IconName("")
+				if cc.QueuedFlash.Get() {
+					btnLabel = a.T("btn_task_queued")
+					btnIcon = IconCheck
+				} else if d.uiState != nil && d.uiState.PriceEstimate != nil && d.uiState.PriceEstimate.Text != "" {
+					btnLabel = btnLabel + "  " + d.uiState.PriceEstimate.Text
+				}
+				tip := ""
+				if len(d.runningCreateIDs) > 0 {
+					tip = a.T("tooltip_btn_right_click_cancel")
+				}
+				PsButton(a, ButtonOptions{
+					Key:       "create-generate-btn",
+					Label:     btnLabel,
+					Icon:      btnIcon,
+					Variant:   BtnPrimary,
+					FullWidth: true,
+					Loading:   cc.PreflightBusy.Get() || cc.Submitting.Get(),
+					Disabled:  d.curModelID == "" || cc.PreflightBusy.Get() || cc.Submitting.Get(),
+					Title:     tip,
+					OnClick:   handleGenerate,
+					OnContextClick: func() {
+						if len(d.runningCreateIDs) > 0 {
+							cc.CancelDialogOpen.Set(true)
+						}
+					},
+				})
 			})
 		})
 	})
 
 	// Right-click Cancel Running Tasks Confirm Modal
-	if cc.CancelDialogOpen.Get() && len(runningCreateIDs) > 0 {
+	ui.Dynamic(func() {
+		if !cc.CancelDialogOpen.Get() {
+			return
+		}
+		d := computeCreateDerived(a, cc, active, true)
+		if len(d.runningCreateIDs) == 0 {
+			return
+		}
+		p := a.Palette()
 		PsModalBackdrop(a, func() { cc.CancelDialogOpen.Set(false) }, func() {
 			ui.Text(a.T("dialog_cancel_tasks_title")).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(p.Text))
 			msg := a.T("dialog_cancel_tasks_single")
-			if len(runningCreateIDs) > 1 {
-				msg = a.T("dialog_cancel_tasks_multi", "count", strconv.Itoa(len(runningCreateIDs)))
+			if len(d.runningCreateIDs) > 1 {
+				msg = a.T("dialog_cancel_tasks_multi", "count", strconv.Itoa(len(d.runningCreateIDs)))
 			}
 			ui.Text(msg).Style(s.FontSize(12), s.TextColor(p.TextMuted))
 			ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Gap(6)).Children(func() {
@@ -1176,14 +1329,14 @@ func RenderCreateView(a *AppState, cc *CreateController, active bool, miniDock f
 					Small:   true,
 					Variant: BtnDanger,
 					OnClick: func() {
-						ids := append([]string(nil), runningCreateIDs...)
+						ids := append([]string(nil), d.runningCreateIDs...)
 						cc.CancelDialogOpen.Set(false)
 						a.RPC("tasks.cancelMany", map[string]any{"taskIds": ids}, nil, nil)
 					},
 				})
 			})
 		})
-	}
+	})
 }
 
 type refGridParams struct {

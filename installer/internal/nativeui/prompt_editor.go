@@ -26,7 +26,8 @@ type PromptMentionItem struct {
 type PromptEditorConfig struct {
 	Value            *ui.Signal[string]
 	Placeholder      string
-	MentionsEnabled  bool
+	PlaceholderFn    func() string
+	MentionsEnabled  func() bool
 	References       func() []PromptMentionItem
 	AttachAction     func() *PromptMentionItem
 	CanImportLayers  func() bool
@@ -239,7 +240,7 @@ func RenderPromptEditor(a *AppState, cfg PromptEditorConfig) {
 	}
 
 	syncMention := func() {
-		if area == nil || !cfg.MentionsEnabled {
+		if area == nil || (cfg.MentionsEnabled != nil && !cfg.MentionsEnabled()) {
 			mentionOpen.Set(false)
 			return
 		}
@@ -269,11 +270,10 @@ func RenderPromptEditor(a *AppState, cfg PromptEditorConfig) {
 	}
 
 	ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-		p := a.Palette()
 		shell := ui.Column().Key("prompt-editor-shell").Style(
 			s.Width(s.Fill),
 			s.Radius(5),
-			s.Background(p.InputBg),
+			s.Background(func() s.Color { return a.Palette().InputBg }),
 			s.BorderWidth(1),
 			s.BorderColor(func() s.Color {
 				if focusedSig.Get() {
@@ -288,8 +288,13 @@ func RenderPromptEditor(a *AppState, cfg PromptEditorConfig) {
 
 		shell.Children(func() {
 			area = ui.TextArea(cfg.Value).
-				Lines(3, 8).
-				Placeholder(cfg.Placeholder).
+				Lines(3, 8)
+			if cfg.PlaceholderFn != nil {
+				area.Placeholder(cfg.PlaceholderFn)
+			} else if cfg.Placeholder != "" {
+				area.Placeholder(cfg.Placeholder)
+			}
+			area.
 				TextRanges(func() []ui.TextRange {
 					return BuildMentionTextRanges(cfg.Value.Get(), knownLabels(), a.Palette())
 				}).
@@ -380,45 +385,52 @@ func RenderPromptEditor(a *AppState, cfg PromptEditorConfig) {
 			})
 
 			// Compact inline action row inside bottom edge of prompt box (Optimize / Revert)
-			ui.Row().Style(
-				s.Width(s.Fill),
-				s.Align(s.Center),
-				s.Justify(s.SpaceBetween),
-				s.Gap(6),
-			).Children(func() {
-				if exportingLayer.Get() {
-					ui.Row().Style(s.Align(s.Center), s.Gap(4)).Children(func() {
-						PsSpinner(10, p.Accent)
-						ui.Text(a.T("prompt_mention_loading")).Style(s.FontSize(10), s.TextColor(p.TextSubtle))
-					})
-				} else {
-					ui.Box()
-				}
+			ui.Dynamic(func() {
+				p := a.Palette()
+				ui.Row().Style(
+					s.Width(s.Fill),
+					s.Align(s.Center),
+					s.Justify(s.SpaceBetween),
+					s.Gap(6),
+				).Children(func() {
+					if exportingLayer.Get() {
+						ui.Row().Style(s.Align(s.Center), s.Gap(4)).Children(func() {
+							PsSpinner(10, p.Accent)
+							ui.Text(a.T("prompt_mention_loading")).Style(s.FontSize(10), s.TextColor(p.TextSubtle))
+						})
+					} else {
+						ui.Box()
+					}
 
-				ui.Row().Style(s.Align(s.Center), s.Gap(4)).Children(func() {
-					if cfg.CanRevert != nil && cfg.CanRevert() && cfg.OnRevertOptimize != nil {
-						PsIconButton(a, IconUndo, a.T("btn_revert_prompt"), 22, false, cfg.OnRevertOptimize)
-					}
-					isOpt := cfg.Optimizing != nil && cfg.Optimizing()
-					if isOpt {
-						PsButton(a, ButtonOptions{
-							Small:   true,
-							Variant: BtnQuiet,
-							Loading: true,
-							Label:   a.T("btn_cancel_optimize_prompt"),
-							OnClick: cfg.OnCancelOptimize,
-						})
-					} else if cfg.OnOptimize != nil {
-						PsIconButton(a, IconSparkles, a.T("btn_optimize_prompt"), 22, false, func() {
-							cfg.OnOptimize(cfg.Value.Peek())
-						})
-					}
+					ui.Row().Style(s.Align(s.Center), s.Gap(4)).Children(func() {
+						if cfg.CanRevert != nil && cfg.CanRevert() && cfg.OnRevertOptimize != nil {
+							PsIconButton(a, IconUndo, a.T("btn_revert_prompt"), 22, false, cfg.OnRevertOptimize)
+						}
+						isOpt := cfg.Optimizing != nil && cfg.Optimizing()
+						if isOpt {
+							PsButton(a, ButtonOptions{
+								Small:   true,
+								Variant: BtnQuiet,
+								Loading: true,
+								Label:   a.T("btn_cancel_optimize_prompt"),
+								OnClick: cfg.OnCancelOptimize,
+							})
+						} else if cfg.OnOptimize != nil {
+							PsIconButton(a, IconSparkles, a.T("btn_optimize_prompt"), 22, false, func() {
+								cfg.OnOptimize(cfg.Value.Peek())
+							})
+						}
+					})
 				})
 			})
 		})
 
 		// Live streaming prompt optimization preview card (reasoning + content tokens)
-		if cfg.Optimizing != nil && cfg.Optimizing() {
+		ui.Dynamic(func() {
+			if cfg.Optimizing == nil || !cfg.Optimizing() {
+				return
+			}
+			p := a.Palette()
 			var preview *PromptOptStreamPayload
 			if cfg.StreamPreview != nil {
 				preview = cfg.StreamPreview()
@@ -448,12 +460,11 @@ func RenderPromptEditor(a *AppState, cfg PromptEditorConfig) {
 					}
 				}
 			})
-		}
+		})
 
 		// Grouped `@` mention picker flyout
 		ui.Show(mentionOpen.Get, func() {
-			items := buildVisibleCandidates()
-			p := a.Palette()
+			p := a.PalettePeek()
 			menu := ui.Column().Key("mention-flyout").Style(
 				s.Width(s.Fill),
 				s.MaxHeight(220),
@@ -461,9 +472,9 @@ func RenderPromptEditor(a *AppState, cfg PromptEditorConfig) {
 				s.Padding(4),
 				s.Gap(2),
 				s.Radius(6),
-				s.Background(p.MenuBg),
+				s.Background(func() s.Color { return a.Palette().MenuBg }),
 				s.BorderWidth(1),
-				s.BorderColor(p.InputBorderHover),
+				s.BorderColor(func() s.Color { return a.Palette().InputBorderHover }),
 				s.Shadow(FloatingShadowLayers(p)),
 				PopoverTransition(reduce),
 			)
@@ -471,97 +482,102 @@ func RenderPromptEditor(a *AppState, cfg PromptEditorConfig) {
 				mentionOpen.Set(false)
 			})
 			menu.Children(func() {
-				if len(items) == 0 {
-					msg := a.T("prompt_mention_empty")
-					if layersLoading.Get() {
-						msg = a.T("prompt_mention_loading")
-					}
-					ui.Text(msg).Style(s.Padding(8, 8), s.FontSize(11), s.TextColor(p.TextSubtle))
-					return
-				}
-
-				var lastKind MentionKind
-				for i, item := range items {
-					idx := i
-					cand := item
-					if cand.Kind != lastKind {
-						lastKind = cand.Kind
-						groupTitle := a.T("prompt_mention_group_refs")
-						if cand.Kind == MentionArtboard {
-							groupTitle = a.T("prompt_mention_group_artboards")
-						} else if cand.Kind == MentionLayer {
-							groupTitle = a.T("prompt_mention_group_layers")
+				ui.Dynamic(func() {
+					items := buildVisibleCandidates()
+					pp := a.Palette()
+					curIdx := mentionIdx.Get()
+					if len(items) == 0 {
+						msg := a.T("prompt_mention_empty")
+						if layersLoading.Get() {
+							msg = a.T("prompt_mention_loading")
 						}
-						ui.Text(groupTitle).Style(
-							s.Padding(4, 6, 2, 6),
-							s.FontSize(10),
-							s.FontWeight(s.Medium),
-							s.TextColor(p.TextSubtle),
-						)
+						ui.Text(msg).Style(s.Padding(8, 8), s.FontSize(11), s.TextColor(pp.TextSubtle))
+						return
 					}
 
-					rowBg := s.Transparent
-					if mentionIdx.Get() == idx {
-						rowBg = p.AccentSoft
-					}
-					row := ui.Row().Key(cand.ID).Style(
-						s.Width(s.Fill),
-						s.Height(30),
-						s.Padding(0, 6),
-						s.Align(s.Center),
-						s.Justify(s.SpaceBetween),
-						s.Gap(6),
-						s.Radius(4),
-						s.Background(rowBg),
-						s.Cursor(s.CursorPointer),
-						s.Hover(s.Background(s.Palette.SurfaceHover)),
-					)
-					row.OnHover(func(in bool) {
-						if in {
-							mentionIdx.Set(idx)
-						}
-					})
-					row.OnClick(func() {
-						applyCandidate(cand)
-					})
-					row.Children(func() {
-						ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.Gap(6)).Children(func() {
-							if cand.ThumbnailSrc != "" {
-								PsImageThumb(a, cand.ThumbnailSrc, 64, 20, 20, ui.Cover)
-							} else {
-								ic := IconImage
-								if cand.Kind == MentionArtboard {
-									ic = IconLayout
-								} else if cand.Kind == MentionLayer {
-									ic = IconLayers
-								}
-								ui.Box().Style(
-									s.Width(20),
-									s.Height(20),
-									s.Radius(3),
-									s.Background(p.Surface),
-									s.Align(s.Center),
-									s.Justify(s.Center),
-									s.Shrink(0),
-								).Children(func() {
-									if svg := a.Icons.Get(ic); svg != nil {
-										ui.Icon(svg).Style(s.Width(11), s.Height(11), s.TextColor(p.TextMuted))
-									}
-								})
+					var lastKind MentionKind
+					for i, item := range items {
+						idx := i
+						cand := item
+						if cand.Kind != lastKind {
+							lastKind = cand.Kind
+							groupTitle := a.T("prompt_mention_group_refs")
+							if cand.Kind == MentionArtboard {
+								groupTitle = a.T("prompt_mention_group_artboards")
+							} else if cand.Kind == MentionLayer {
+								groupTitle = a.T("prompt_mention_group_layers")
 							}
-							ui.Text(cand.DisplayTitle).Style(
-								s.Grow(1),
-								s.MinWidth(0),
-								s.FontSize(12),
-								s.SingleLine(true),
-								s.TextColor(p.Text),
+							ui.Text(groupTitle).Style(
+								s.Padding(4, 6, 2, 6),
+								s.FontSize(10),
+								s.FontWeight(s.Medium),
+								s.TextColor(pp.TextSubtle),
 							)
-						})
-						if cand.Meta != "" {
-							ui.Text(cand.Meta).Style(s.FontSize(10), s.TextColor(p.TextSubtle), s.Shrink(0))
 						}
-					})
-				}
+
+						rowBg := s.Transparent
+						if curIdx == idx {
+							rowBg = pp.AccentSoft
+						}
+						row := ui.Row().Key(cand.ID).Style(
+							s.Width(s.Fill),
+							s.Height(30),
+							s.Padding(0, 6),
+							s.Align(s.Center),
+							s.Justify(s.SpaceBetween),
+							s.Gap(6),
+							s.Radius(4),
+							s.Background(rowBg),
+							s.Cursor(s.CursorPointer),
+							s.Hover(s.Background(s.Palette.SurfaceHover)),
+						)
+						row.OnHover(func(in bool) {
+							if in {
+								mentionIdx.Set(idx)
+							}
+						})
+						row.OnClick(func() {
+							applyCandidate(cand)
+						})
+						row.Children(func() {
+							ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.Gap(6)).Children(func() {
+								if cand.ThumbnailSrc != "" {
+									PsImageThumb(a, cand.ThumbnailSrc, 64, 20, 20, ui.Cover)
+								} else {
+									ic := IconImage
+									if cand.Kind == MentionArtboard {
+										ic = IconLayout
+									} else if cand.Kind == MentionLayer {
+										ic = IconLayers
+									}
+									ui.Box().Style(
+										s.Width(20),
+										s.Height(20),
+										s.Radius(3),
+										s.Background(pp.Surface),
+										s.Align(s.Center),
+										s.Justify(s.Center),
+										s.Shrink(0),
+									).Children(func() {
+										if svg := a.Icons.Get(ic); svg != nil {
+											ui.Icon(svg).Style(s.Width(11), s.Height(11), s.TextColor(pp.TextMuted))
+										}
+									})
+								}
+								ui.Text(cand.DisplayTitle).Style(
+									s.Grow(1),
+									s.MinWidth(0),
+									s.FontSize(12),
+									s.SingleLine(true),
+									s.TextColor(pp.Text),
+								)
+							})
+							if cand.Meta != "" {
+								ui.Text(cand.Meta).Style(s.FontSize(10), s.TextColor(pp.TextSubtle), s.Shrink(0))
+							}
+						})
+					}
+				})
 			})
 		})
 	})

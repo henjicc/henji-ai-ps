@@ -374,10 +374,11 @@ func PsRadioButtons(a *AppState, options []RadioOption, value string, disabled b
 // TextFieldOptions configures PsTextField with automatic WS_EX_NOACTIVATE focus handoff
 // and optional inline password reveal eye toggle.
 type TextFieldOptions struct {
-	Key         string
-	Value       *ui.Signal[string]
-	Placeholder string
-	Password    bool
+	Key           string
+	Value         *ui.Signal[string]
+	Placeholder   string
+	PlaceholderFn func() string
+	Password      bool
 	ReadOnly    bool
 	Compact     bool
 	Width       float32 // 0 => Fill
@@ -387,7 +388,6 @@ type TextFieldOptions struct {
 
 // PsTextField renders a single-line Photoshop input with proper Windows IME & focus handling.
 func PsTextField(a *AppState, opts TextFieldOptions) *ui.TextInputElement {
-	p := a.Palette()
 	reveal := ui.NewSignal(false)
 	focused := ui.NewSignal(false)
 
@@ -401,7 +401,7 @@ func PsTextField(a *AppState, opts TextFieldOptions) *ui.TextInputElement {
 		s.Padding(0, 8),
 		s.Align(s.Center),
 		s.Gap(4),
-		s.Background(p.InputBg),
+		s.Background(func() s.Color { return a.Palette().InputBg }),
 		s.BorderWidth(1),
 		s.BorderColor(func() s.Color {
 			if focused.Get() {
@@ -419,8 +419,12 @@ func PsTextField(a *AppState, opts TextFieldOptions) *ui.TextInputElement {
 	var inp *ui.TextInputElement
 	ui.Row().Style(wrapAttrs...).Children(func() {
 		inp = ui.TextInput(opts.Value).
-			Placeholder(opts.Placeholder).
 			ReadOnly(opts.ReadOnly)
+		if opts.PlaceholderFn != nil {
+			inp.Placeholder(opts.PlaceholderFn)
+		} else if opts.Placeholder != "" {
+			inp.Placeholder(opts.Placeholder)
+		}
 		if opts.Key != "" {
 			inp.Key(opts.Key)
 		}
@@ -432,8 +436,8 @@ func PsTextField(a *AppState, opts TextFieldOptions) *ui.TextInputElement {
 			s.MinWidth(0),
 			s.Height(h-2),
 			s.FontSize(12),
-			s.TextColor(p.Text),
-			s.PlaceholderColor(p.Placeholder),
+			s.TextColor(func() s.Color { return a.Palette().Text }),
+			s.PlaceholderColor(func() s.Color { return a.Palette().Placeholder }),
 			s.Background(s.Transparent),
 			s.BorderWidth(0),
 			s.BorderColor(s.Transparent),
@@ -471,12 +475,14 @@ func PsTextField(a *AppState, opts TextFieldOptions) *ui.TextInputElement {
 			})
 		}
 		if opts.Password {
-			eyeIcon := IconEye
-			if reveal.Get() {
-				eyeIcon = IconEyeOff
-			}
-			PsIconButton(a, eyeIcon, "", 20, false, func() {
-				reveal.Set(!reveal.Peek())
+			ui.Dynamic(func() {
+				eyeIcon := IconEye
+				if reveal.Get() {
+					eyeIcon = IconEyeOff
+				}
+				PsIconButton(a, eyeIcon, "", 20, false, func() {
+					reveal.Set(!reveal.Peek())
+				})
 			})
 		}
 	})
@@ -535,6 +541,7 @@ func PsSliderField(a *AppState, label string, value, minV, maxV, step float64, s
 			})
 		}
 		sl.Draw(func(pt *ui.Painter, r ui.Rect) {
+			pp := a.PalettePeek()
 			pad := float32(6)
 			w := max(r.W-2*pad, 1)
 			ratio := float32((valSig.Peek() - minV) / (maxV - minV))
@@ -544,13 +551,18 @@ func PsSliderField(a *AppState, label string, value, minV, maxV, step float64, s
 				ratio = 1
 			}
 			ty := r.Y + (r.H-3)/2
-			pt.Fill(ui.Rect{X: r.X + pad, Y: ty, W: w, H: 3}, p.InputBorder, 1.5)
+			pt.Fill(ui.Rect{X: r.X + pad, Y: ty, W: w, H: 3}, pp.InputBorder, 1.5)
 			if ratio > 0 {
-				pt.Fill(ui.Rect{X: r.X + pad, Y: ty, W: w * ratio, H: 3}, p.Accent, 1.5)
+				pt.Fill(ui.Rect{X: r.X + pad, Y: ty, W: w * ratio, H: 3}, pp.Accent, 1.5)
 			}
 			cx := r.X + pad + w*ratio
 			d := float32(11)
-			pt.Fill(ui.Rect{X: cx - d/2, Y: r.Y + (r.H-d)/2, W: d, H: d}, p.Text, d/2)
+			pt.Fill(ui.Rect{X: cx - d/2, Y: r.Y + (r.H-d)/2, W: d, H: d}, pp.Text, d/2)
+		})
+		ui.Effect(func() {
+			_ = valSig.Get()
+			_ = a.Theme.Get()
+			sl.Repaint()
 		})
 
 		ui.Show(editing.Get, func() {
@@ -575,21 +587,22 @@ func PsSliderField(a *AppState, label string, value, minV, maxV, step float64, s
 				},
 			})
 		}, func() {
-			txt := formatSliderNum(valSig.Get(), step) + suffix
 			btn := ui.ButtonBase().Style(
 				s.MinWidth(44),
 				s.Height(22),
 				s.Padding(0, 6),
 				s.Radius(3),
-				s.Background(p.InputBg),
+				s.Background(func() s.Color { return a.Palette().InputBg }),
 				s.BorderWidth(1),
-				s.BorderColor(p.InputBorder),
+				s.BorderColor(func() s.Color { return a.Palette().InputBorder }),
 				s.Align(s.Center),
 				s.Justify(s.End),
 				s.Cursor(s.CursorPointer),
 			)
 			btn.Children(func() {
-				ui.Text(txt).Style(s.FontSize(11), s.SingleLine(true), s.TextColor(p.Text))
+				ui.Text(func() string {
+					return formatSliderNum(valSig.Get(), step) + suffix
+				}).Style(s.FontSize(11), s.SingleLine(true), s.TextColor(func() s.Color { return a.Palette().Text }))
 			})
 			if !disabled {
 				btn.OnClick(func() {
@@ -748,34 +761,38 @@ func PsSelect(a *AppState, opts SelectOptions) {
 						s.BorderWidth(0, 0, 1, 0),
 						s.BorderColor(p.Divider),
 					).Children(func() {
-						renderPill := func(gVal, label string) {
-							isAct := activeGroup.Get() == gVal
-							bg := p.Surface
-							fg := p.TextMuted
-							border := p.Border
-							if isAct {
-								bg = p.Accent
-								fg = p.OnAccent
-								border = p.Accent
+						ui.Dynamic(func() {
+							pp := a.Palette()
+							curG := activeGroup.Get()
+							renderPill := func(gVal, label string) {
+								isAct := curG == gVal
+								bg := pp.Surface
+								fg := pp.TextMuted
+								border := pp.Border
+								if isAct {
+									bg = pp.Accent
+									fg = pp.OnAccent
+									border = pp.Accent
+								}
+								pill := ui.ButtonBase().Style(
+									s.Height(21),
+									s.Padding(0, 7),
+									s.Radius(3),
+									s.Background(bg),
+									s.BorderWidth(1),
+									s.BorderColor(border),
+									s.Cursor(s.CursorPointer),
+								)
+								pill.Children(func() {
+									ui.Text(label).Style(s.FontSize(11), s.SingleLine(true), s.TextColor(fg))
+								})
+								pill.OnClick(func() { activeGroup.Set(gVal) })
 							}
-							pill := ui.ButtonBase().Style(
-								s.Height(21),
-								s.Padding(0, 7),
-								s.Radius(3),
-								s.Background(bg),
-								s.BorderWidth(1),
-								s.BorderColor(border),
-								s.Cursor(s.CursorPointer),
-							)
-							pill.Children(func() {
-								ui.Text(label).Style(s.FontSize(11), s.SingleLine(true), s.TextColor(fg))
-							})
-							pill.OnClick(func() { activeGroup.Set(gVal) })
-						}
-						renderPill("", a.T("option_all"))
-						for _, g := range groups {
-							renderPill(g, g)
-						}
+							renderPill("", a.T("option_all"))
+							for _, g := range groups {
+								renderPill(g, g)
+							}
+						})
 					})
 				}
 
@@ -811,102 +828,105 @@ func PsSelect(a *AppState, opts SelectOptions) {
 					s.Padding(4),
 					s.Gap(1),
 				).Children(func() {
-					q := strings.ToLower(strings.TrimSpace(query.Get()))
-					grpFilter := activeGroup.Get()
-					lastGroup := ""
-					shown := 0
-					for _, item := range opts.Options {
-						opt := item
-						if grpFilter != "" && opt.Group != grpFilter {
-							continue
-						}
-						if q != "" &&
-							!strings.Contains(strings.ToLower(opt.Label), q) &&
-							!strings.Contains(strings.ToLower(opt.Group), q) &&
-							!strings.Contains(strings.ToLower(opt.Value), q) {
-							continue
-						}
-						if opt.Group != "" && opt.Group != lastGroup {
-							lastGroup = opt.Group
-							ui.Row().Style(
-								s.Width(s.Fill),
-								s.Padding(5, 6, 3, 6),
-								s.Align(s.Center),
-								s.Gap(5),
-							).Children(func() {
-								if opt.ProviderID != "" {
-									if svg := a.Icons.ProviderIcon(opt.ProviderID, p.Dark); svg != nil {
-										ui.Image(svg).Style(s.Width(12), s.Height(12), s.Shrink(0))
-									}
-								}
-								ui.Text(opt.Group).Style(
-									s.FontSize(11),
-									s.FontWeight(s.Medium),
-									s.TextColor(p.TextSubtle),
-								)
-							})
-						}
-						shown++
-						selected := opt.Value == opts.Value
-						rowBg := s.Transparent
-						if selected {
-							rowBg = p.AccentSoft
-						}
-						row := ui.Row().Key(opt.Value).Style(
-							s.Width(s.Fill),
-							s.MinHeight(26),
-							s.Padding(3, 8),
-							s.Radius(4),
-							s.Align(s.Center),
-							s.Justify(s.SpaceBetween),
-							s.Gap(6),
-							s.Background(rowBg),
-							s.Cursor(s.CursorPointer),
-							s.Hover(s.Background(s.Palette.SurfaceHover)),
-						)
-						if opt.Tooltip != "" {
-							row.Tooltip(opt.Tooltip)
-						}
-						row.Children(func() {
-							ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.Gap(6)).Children(func() {
-								if opt.Group == "" && opt.ProviderID != "" {
-									if svg := a.Icons.ProviderIcon(opt.ProviderID, p.Dark); svg != nil {
-										ui.Image(svg).Style(s.Width(13), s.Height(13), s.Shrink(0))
-									}
-								}
-								ui.Text(opt.Label).Style(
-									s.Grow(1),
-									s.MinWidth(0),
-									s.FontSize(12),
-									s.SingleLine(true),
-									s.TextColor(p.Text),
-								)
-							})
-							if opt.Badge != "" {
-								ui.Text(opt.Badge).Style(s.FontSize(10), s.TextColor(p.TextSubtle), s.Shrink(0))
+					ui.Dynamic(func() {
+						pp := a.Palette()
+						q := strings.ToLower(strings.TrimSpace(query.Get()))
+						grpFilter := activeGroup.Get()
+						lastGroup := ""
+						shown := 0
+						for _, item := range opts.Options {
+							opt := item
+							if grpFilter != "" && opt.Group != grpFilter {
+								continue
 							}
+							if q != "" &&
+								!strings.Contains(strings.ToLower(opt.Label), q) &&
+								!strings.Contains(strings.ToLower(opt.Group), q) &&
+								!strings.Contains(strings.ToLower(opt.Value), q) {
+								continue
+							}
+							if opt.Group != "" && opt.Group != lastGroup {
+								lastGroup = opt.Group
+								ui.Row().Style(
+									s.Width(s.Fill),
+									s.Padding(5, 6, 3, 6),
+									s.Align(s.Center),
+									s.Gap(5),
+								).Children(func() {
+									if opt.ProviderID != "" {
+										if svg := a.Icons.ProviderIcon(opt.ProviderID, pp.Dark); svg != nil {
+											ui.Image(svg).Style(s.Width(12), s.Height(12), s.Shrink(0))
+										}
+									}
+									ui.Text(opt.Group).Style(
+										s.FontSize(11),
+										s.FontWeight(s.Medium),
+										s.TextColor(pp.TextSubtle),
+									)
+								})
+							}
+							shown++
+							selected := opt.Value == opts.Value
+							rowBg := s.Transparent
 							if selected {
-								if svg := a.Icons.Get(IconCheck); svg != nil {
-									ui.Icon(svg).Style(s.Width(12), s.Height(12), s.TextColor(p.Accent), s.Shrink(0))
+								rowBg = pp.AccentSoft
+							}
+							row := ui.Row().Key(opt.Value).Style(
+								s.Width(s.Fill),
+								s.MinHeight(26),
+								s.Padding(3, 8),
+								s.Radius(4),
+								s.Align(s.Center),
+								s.Justify(s.SpaceBetween),
+								s.Gap(6),
+								s.Background(rowBg),
+								s.Cursor(s.CursorPointer),
+								s.Hover(s.Background(s.Palette.SurfaceHover)),
+							)
+							if opt.Tooltip != "" {
+								row.Tooltip(opt.Tooltip)
+							}
+							row.Children(func() {
+								ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.Gap(6)).Children(func() {
+									if opt.Group == "" && opt.ProviderID != "" {
+										if svg := a.Icons.ProviderIcon(opt.ProviderID, pp.Dark); svg != nil {
+											ui.Image(svg).Style(s.Width(13), s.Height(13), s.Shrink(0))
+										}
+									}
+									ui.Text(opt.Label).Style(
+										s.Grow(1),
+										s.MinWidth(0),
+										s.FontSize(12),
+										s.SingleLine(true),
+										s.TextColor(pp.Text),
+									)
+								})
+								if opt.Badge != "" {
+									ui.Text(opt.Badge).Style(s.FontSize(10), s.TextColor(pp.TextSubtle), s.Shrink(0))
 								}
-							}
-						})
-						row.OnClick(func() {
-							open.Set(false)
-							query.Set("")
-							activeGroup.Set("")
-							if opts.OnChange != nil && opt.Value != opts.Value {
-								opts.OnChange(opt.Value)
-							}
-						})
-					}
-					if shown == 0 {
-						ui.Text(a.T("empty_search_results")).Style(
-							s.Padding(10, 8),
-							s.FontSize(11),
-							s.TextColor(p.TextSubtle),
-						)
-					}
+								if selected {
+									if svg := a.Icons.Get(IconCheck); svg != nil {
+										ui.Icon(svg).Style(s.Width(12), s.Height(12), s.TextColor(pp.Accent), s.Shrink(0))
+									}
+								}
+							})
+							row.OnClick(func() {
+								open.Set(false)
+								query.Set("")
+								activeGroup.Set("")
+								if opts.OnChange != nil && opt.Value != opts.Value {
+									opts.OnChange(opt.Value)
+								}
+							})
+						}
+						if shown == 0 {
+							ui.Text(a.T("empty_search_results")).Style(
+								s.Padding(10, 8),
+								s.FontSize(11),
+								s.TextColor(pp.TextSubtle),
+							)
+						}
+					})
 				})
 			})
 		})
@@ -916,93 +936,96 @@ func PsSelect(a *AppState, opts SelectOptions) {
 // PsImageThumb renders a cached async GPU bitmap/SVG thumbnail cleanly inside (w x h)
 // with dark checker/surface fallback while decoding.
 func PsImageThumb(a *AppState, rawURI string, maxEdge int, w, h float32, fit ui.Fit) {
-	_ = a.ImageTick.Get()
-	p := a.Palette()
-	entry, loading := a.Images.Lookup(rawURI, maxEdge)
-
 	box := ui.Box().Style(
 		s.Width(w),
 		s.Height(h),
 		s.Radius(4),
 		s.Overflow(s.Clip),
-		s.Background(p.Surface),
+		s.Background(func() s.Color { return a.Palette().Surface }),
 		s.Align(s.Center),
 		s.Justify(s.Center),
 		s.Shrink(0),
 	)
 	box.Children(func() {
-		switch {
-		case entry != nil && entry.Bitmap != nil:
-			ui.Image(entry.Bitmap).Fit(fit).Style(s.Width(w), s.Height(h))
-		case entry != nil && entry.SVG != nil:
-			ui.Image(entry.SVG).Fit(ui.Contain).Style(s.Width(w-6), s.Height(h-6))
-		case loading:
-			PsSpinner(14, p.TextSubtle)
-		default:
-			if svg := a.Icons.Get(IconImage); svg != nil {
-				ui.Icon(svg).Style(s.Width(16), s.Height(16), s.TextColor(p.TextSubtle))
+		ui.Dynamic(func() {
+			_ = a.ImageTick.Get()
+			p := a.Palette()
+			entry, loading := a.Images.Lookup(rawURI, maxEdge)
+			switch {
+			case entry != nil && entry.Bitmap != nil:
+				ui.Image(entry.Bitmap).Fit(fit).Style(s.Width(w), s.Height(h))
+			case entry != nil && entry.SVG != nil:
+				ui.Image(entry.SVG).Fit(ui.Contain).Style(s.Width(w-6), s.Height(h-6))
+			case loading:
+				PsSpinner(14, p.TextSubtle)
+			default:
+				if svg := a.Icons.Get(IconImage); svg != nil {
+					ui.Icon(svg).Style(s.Width(16), s.Height(16), s.TextColor(p.TextSubtle))
+				}
 			}
-		}
+		})
 	})
 }
 
 // PsToastHost renders transient bottom floating notice pills strictly inside the panel card.
 func PsToastHost(a *AppState) {
-	toasts := a.Toasts.Get()
-	if len(toasts) == 0 {
-		return
-	}
-	p := a.Palette()
-	ui.Column().Style(
-		s.Position(s.Absolute),
-		s.Left(10),
-		s.Right(10),
-		s.Bottom(12),
-		s.Align(s.Center),
-		s.Gap(5),
-		s.ZIndex(90),
-	).PassThrough(true).Children(func() {
-		for _, item := range toasts {
-			tItem := item
-			icon := IconInfo
-			tone := p.TextMuted
-			border := p.InputBorderHover
-			switch tItem.Tone {
-			case "success":
-				icon = IconCheck
-				tone = p.Success
-				border = p.Success.Alpha(0.55)
-			case "error":
-				icon = IconAlertTriangle
-				tone = p.DangerText
-				border = p.Danger.Alpha(0.60)
-			}
-			pill := ui.Row().Key(tItem.ID).Style(
-				s.MaxWidth(320),
-				s.Padding(6, 10),
-				s.Radius(6),
-				s.Gap(6),
-				s.Align(s.Center),
-				s.Background(p.MenuBg),
-				s.BorderWidth(1),
-				s.BorderColor(border),
-				s.Shadow(FloatingShadowLayers(p)),
-			)
-			pill.Children(func() {
-				if svg := a.Icons.Get(icon); svg != nil {
-					ui.Icon(svg).Style(s.Width(13), s.Height(13), s.TextColor(tone), s.Shrink(0))
-				}
-				ui.Text(tItem.Message).Style(
-					s.Grow(1),
-					s.MinWidth(0),
-					s.FontSize(11),
-					s.TextColor(p.Text),
-				)
-				PsIconButton(a, IconX, "", 18, false, func() {
-					a.DismissToast(tItem.ID)
-				})
-			})
+	ui.Dynamic(func() {
+		toasts := a.Toasts.Get()
+		if len(toasts) == 0 {
+			return
 		}
+		p := a.Palette()
+		ui.Column().Style(
+			s.Position(s.Absolute),
+			s.Left(10),
+			s.Right(10),
+			s.Bottom(12),
+			s.Align(s.Center),
+			s.Gap(5),
+			s.ZIndex(90),
+		).PassThrough(true).Children(func() {
+			for _, item := range toasts {
+				tItem := item
+				icon := IconInfo
+				tone := p.TextMuted
+				border := p.InputBorderHover
+				switch tItem.Tone {
+				case "success":
+					icon = IconCheck
+					tone = p.Success
+					border = p.Success.Alpha(0.55)
+				case "error":
+					icon = IconAlertTriangle
+					tone = p.DangerText
+					border = p.Danger.Alpha(0.60)
+				}
+				pill := ui.Row().Key(tItem.ID).Style(
+					s.MaxWidth(320),
+					s.Padding(6, 10),
+					s.Radius(6),
+					s.Gap(6),
+					s.Align(s.Center),
+					s.Background(p.MenuBg),
+					s.BorderWidth(1),
+					s.BorderColor(border),
+					s.Shadow(FloatingShadowLayers(p)),
+				)
+				pill.Children(func() {
+					if svg := a.Icons.Get(icon); svg != nil {
+						ui.Icon(svg).Style(s.Width(13), s.Height(13), s.TextColor(tone), s.Shrink(0))
+					}
+					ui.Text(tItem.Message).Style(
+						s.Grow(1),
+						s.MinWidth(0),
+						s.FontSize(11),
+						s.TextColor(p.Text),
+					)
+					PsIconButton(a, IconX, "", 18, false, func() {
+						a.DismissToast(tItem.ID)
+					})
+				})
+			}
+		})
 	})
 }
 

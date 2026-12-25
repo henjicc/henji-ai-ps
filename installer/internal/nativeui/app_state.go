@@ -383,11 +383,13 @@ func (a *AppState) HandleUIMessage(msg jsruntime.UIMessage) {
 		}
 	case "snapshot":
 		var snap HostSnapshot
-		if json.Unmarshal(msg.Payload, &snap) == nil {
+		if err := json.Unmarshal(msg.Payload, &snap); err == nil {
 			a.PostUI(func() {
 				a.Snapshot.Set(&snap)
 				a.reconcileTaskAttentionLocked(&snap)
 			})
+		} else {
+			a.PushToast("error", "快照解析失败: "+err.Error())
 		}
 	case "toast":
 		a.PushToast(msg.Tone, msg.Message)

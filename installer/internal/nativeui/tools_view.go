@@ -135,6 +135,12 @@ func NewToolsController() *ToolsController {
 
 // RenderEraseOverlay renders full-panel Erase Drawing or Selection Adjustment takeovers.
 func RenderEraseOverlay(a *AppState, tc *ToolsController) {
+	ui.Dynamic(func() {
+		renderEraseOverlayBody(a, tc)
+	})
+}
+
+func renderEraseOverlayBody(a *AppState, tc *ToolsController) {
 	snap := a.Snapshot.Get()
 	if snap == nil {
 		return
@@ -284,59 +290,82 @@ func RenderEraseOverlay(a *AppState, tc *ToolsController) {
 
 // RenderToolsView renders the Tools tab selector and active tool panel.
 func RenderToolsView(a *AppState, tc *ToolsController, active bool, miniDock func()) {
-	snap := a.Snapshot.Get()
-	if snap == nil {
-		return
-	}
-	p := a.Palette()
-	tools := snap.Tools
-	toolID := tc.SelectedToolID.Get()
-	var currentTool *SerializedToolDef
-	for i := range tools {
-		if tools[i].ID == toolID {
-			cp := tools[i]
-			currentTool = &cp
-			break
+	ui.DynamicOn(func() string {
+		snap := a.Snapshot.Get()
+		if snap == nil {
+			return ""
 		}
-	}
-	if currentTool == nil && len(tools) > 0 {
-		cp := tools[0]
-		currentTool = &cp
-		tc.SelectedToolID.Set(cp.ID)
-		toolID = cp.ID
-	}
+		id := tc.SelectedToolID.Get()
+		for i := range snap.Tools {
+			if snap.Tools[i].ID == id {
+				return id
+			}
+		}
+		if len(snap.Tools) > 0 {
+			return snap.Tools[0].ID
+		}
+		return ""
+	}, func(toolID string) {
+		if toolID == "" {
+			return
+		}
+		if tc.SelectedToolID.Peek() != toolID {
+			tc.SelectedToolID.Set(toolID)
+		}
+		ui.Dynamic(func() {
+			snap := a.Snapshot.Get()
+			if snap == nil {
+				return
+			}
+			p := a.Palette()
+			tools := snap.Tools
+			var currentTool *SerializedToolDef
+			for i := range tools {
+				if tools[i].ID == toolID {
+					cp := tools[i]
+					currentTool = &cp
+					break
+				}
+			}
 
-	renderToolSelector := func() {
-		opts := make([]SelectOption, 0, len(tools))
-		for _, tl := range tools {
-			opts = append(opts, SelectOption{Value: tl.ID, Label: tl.Name})
-		}
-		ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-			ui.Text(a.T("label_tool_select")).Style(s.FontSize(12), s.TextColor(p.TextMuted))
-			PsSelect(a, SelectOptions{
-				Key:     "tool-selector",
-				Value:   toolID,
-				Options: opts,
-				OnChange: func(v string) { tc.SelectedToolID.Set(v) },
-			})
+			renderToolSelector := func() {
+				opts := make([]SelectOption, 0, len(tools))
+				for _, tl := range tools {
+					opts = append(opts, SelectOption{Value: tl.ID, Label: tl.Name})
+				}
+				ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+					ui.Text(a.T("label_tool_select")).Style(s.FontSize(12), s.TextColor(p.TextMuted))
+					PsSelect(a, SelectOptions{
+						Key:      "tool-selector",
+						Value:    toolID,
+						Options:  opts,
+						OnChange: func(v string) { tc.SelectedToolID.Set(v) },
+					})
+				})
+			}
+
+			switch toolID {
+			case "image-erase":
+				renderImageEraseTool(a, tc, snap, renderToolSelector, miniDock)
+			case "outpaint":
+				renderOutpaintTool(a, tc, snap, active, renderToolSelector, miniDock)
+			case "image-upscale":
+				renderUpscaleTool(a, tc, snap, renderToolSelector, miniDock)
+			case "layer-decomposition":
+				renderLayerDecompTool(a, tc, snap, renderToolSelector, miniDock)
+			default:
+				renderGenericTool(a, tc, snap, active, currentTool, renderToolSelector, miniDock)
+			}
 		})
-	}
-
-	switch toolID {
-	case "image-erase":
-		renderImageEraseTool(a, tc, snap, renderToolSelector, miniDock)
-	case "outpaint":
-		renderOutpaintTool(a, tc, snap, active, renderToolSelector, miniDock)
-	case "image-upscale":
-		renderUpscaleTool(a, tc, snap, renderToolSelector, miniDock)
-	case "layer-decomposition":
-		renderLayerDecompTool(a, tc, snap, renderToolSelector, miniDock)
-	default:
-		renderGenericTool(a, tc, snap, active, currentTool, renderToolSelector, miniDock)
-	}
+	})
 
 	// Shared right-click cancel confirm modal for running tool tasks
-	if ids := tc.CancelDialogIDs.Get(); len(ids) > 0 {
+	ui.Dynamic(func() {
+		ids := tc.CancelDialogIDs.Get()
+		if len(ids) == 0 {
+			return
+		}
+		p := a.Palette()
 		PsModalBackdrop(a, func() { tc.CancelDialogIDs.Set(nil) }, func() {
 			ui.Text(a.T("dialog_cancel_tasks_title")).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(p.Text))
 			msg := a.T("dialog_cancel_tasks_single")
@@ -359,7 +388,7 @@ func RenderToolsView(a *AppState, tc *ToolsController, active bool, miniDock fun
 				})
 			})
 		})
-	}
+	})
 }
 
 func renderToolShell(a *AppState, selector func(), body func(), miniDock func(), footer func()) {
@@ -853,14 +882,14 @@ func renderOutpaintTool(a *AppState, tc *ToolsController, snap *HostSnapshot, ac
 						}
 					})
 
-					// 2x2 Side Pixel Inputs (Top/Bottom, Left/Right)
+					// 2x2 Side Pixel Inputs (Top/Bottom, Left/Right) - commit on Enter to avoid focus loss mid-number
 					renderSide := func(labelKey string, val int, set func(int)) {
 						sig := ui.NewSignal(strconv.Itoa(val))
 						ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.Gap(4)).Children(func() {
 							ui.Text(a.T(labelKey)).Style(s.FontSize(11), s.TextColor(p.TextMuted), s.Shrink(0))
 							PsTextField(a, TextFieldOptions{
 								Value: sig, Compact: true,
-								OnChange: func(txt string) {
+								OnSubmit: func(txt string) {
 									if n, err := strconv.Atoi(strings.TrimSpace(txt)); err == nil && n >= 0 {
 										tc.OutpaintPreset.Set("")
 										set(n)

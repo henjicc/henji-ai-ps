@@ -44,7 +44,7 @@ func sampleSnapshotForRootTest() *HostSnapshot {
 		Tools: []SerializedToolDef{
 			{ID: "image-erase", Name: "擦除"},
 			{ID: "outpaint", Name: "扩图"},
-			{ID: "ai-upscale", Name: "高清放大"},
+			{ID: "image-upscale", Name: "高清放大"},
 			{ID: "layer-decomposition", Name: "图层分离"},
 			{ID: "quick-save", Name: "快速保存"},
 		},
@@ -66,17 +66,25 @@ func sampleSnapshotForRootTest() *HostSnapshot {
 }
 
 func TestNativeCompanionRootRendersAllViewsWithoutPanic(t *testing.T) {
+	// Start with Snapshot == nil (exact cold-boot loading spinner state) and verify
+	// reactive transition to Create tab when Snapshot arrives!
 	app := NewAppState(nil, nil, nil)
-	app.Snapshot.Set(sampleSnapshotForRootTest())
-
 	tt := ui.NewTester(NewNativeCompanionView(app), 400, 720)
-
-	// 1. Create tab (default)
 	tt.Frame()
+
+	// Snapshot arrives asynchronously after boot: must leave spinner and mount Tab bar + Create tab.
+	app.Snapshot.Set(sampleSnapshotForRootTest())
+	tt.Frame()
+	if !tt.HasText("创作") || !tt.HasText("生成图像") {
+		t.Fatalf("expected Create tab UI to mount reactively once Snapshot arrives; texts=%v", tt.Texts())
+	}
 
 	// 2. Tools tab
 	app.SelectTab(TabTools)
 	tt.Frame()
+	if !tt.HasText("擦除") {
+		t.Fatalf("expected Tools tab UI to mount reactively; texts=%v", tt.Texts())
+	}
 
 	// 3. Tasks tab
 	app.SelectTab(TabTasks)
@@ -116,6 +124,9 @@ func TestNativeCompanionRootRendersAllViewsWithoutPanic(t *testing.T) {
 	// 7. Interactive Lightbox overlay
 	app.OpenLightbox([]LightboxItem{{Alt: "preview", CanPlace: true, CanRef: true, CanSave: true}}, 0)
 	tt.Frame()
+	if !tt.HasText("100%") {
+		t.Fatalf("expected Lightbox HUD to mount reactively; texts=%v", tt.Texts())
+	}
 	app.Lightbox.Set(nil)
 	tt.Frame()
 
@@ -128,4 +139,12 @@ func TestNativeCompanionRootRendersAllViewsWithoutPanic(t *testing.T) {
 	tt.Frame()
 	app.ExpandFromBall()
 	tt.Frame()
+
+	// Check for any untracked signal reads across all visited views.
+	if untracked := tt.Untracked(); len(untracked) > 0 {
+		t.Logf("untracked signal reads (%d):", len(untracked))
+		for _, u := range untracked {
+			t.Logf("  %s", u)
+		}
+	}
 }

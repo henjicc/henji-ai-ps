@@ -371,122 +371,135 @@ func renderFullPanelLayer(a *AppState, opacityFn func() float32, views ShellView
 		ui.LiveOpacity(opacityFn),
 		s.Background(func() s.Color { return a.Palette().Bg }),
 	).PassThrough(func() bool { return a.Collapsed.Get() })
-	panel.Children(func() {
-		p := a.Palette()
-		snap := a.Snapshot.Get()
-		st := a.BridgeStatus.Get()
-		// 1. Companion Titlebar (draggable without stealing PS focus)
-		renderTitlebar(a, st, onCollapse)
 
-		// 2. Photoshop status warning banner (when displaced or bridge outdated)
-		if st.Error != "" {
-			ui.Row().Style(
-				s.Width(s.Fill),
-				s.Padding(5, 10),
-				s.Align(s.Center),
-				s.Justify(s.SpaceBetween),
-				s.Gap(8),
-				s.Background(p.WarningBg),
-				s.BorderWidth(0, 0, 1, 0),
-				s.BorderColor(p.WarningBorder),
-				s.Shrink(0),
-			).Children(func() {
-				ui.Text(st.Error).Style(
+	type workspaceMode struct {
+		ready   bool
+		overlay string // "" | "settings" | "erase" | "onboarding"
+		tab     MainTab
+	}
+
+	panel.Children(func() {
+		// 1. Companion Titlebar + Bridge warning banner (reactive to BridgeStatus, Theme, Catalog)
+		ui.Dynamic(func() {
+			p := a.Palette()
+			st := a.BridgeStatus.Get()
+			renderTitlebar(a, st, onCollapse)
+
+			if st.Error != "" {
+				ui.Row().Style(
+					s.Width(s.Fill),
+					s.Padding(5, 10),
+					s.Align(s.Center),
+					s.Justify(s.SpaceBetween),
+					s.Gap(8),
+					s.Background(p.WarningBg),
+					s.BorderWidth(0, 0, 1, 0),
+					s.BorderColor(p.WarningBorder),
+					s.Shrink(0),
+				).Children(func() {
+					ui.Text(st.Error).Style(
+						s.Grow(1),
+						s.MinWidth(0),
+						s.FontSize(11),
+						s.TextColor(p.Warning),
+					)
+					if st.Displaced {
+						PsButton(a, ButtonOptions{
+							Label:   "重新连接",
+							Small:   true,
+							Variant: BtnSecondary,
+							OnClick: func() {
+								if a.Host != nil {
+									a.Host.ReconnectBridge()
+								}
+							},
+						})
+					}
+				})
+			}
+		})
+
+		// 2. Main Workspace Area (switches cleanly via DynamicOn without remounting active tabs on every snapshot)
+		ui.DynamicOn(func() workspaceMode {
+			snap := a.Snapshot.Get()
+			if snap == nil {
+				return workspaceMode{ready: false}
+			}
+			if a.ShowSettings.Get() {
+				return workspaceMode{ready: true, overlay: "settings"}
+			}
+			if snap.EraseState.Active || snap.EraseState.AdjustingSelection {
+				return workspaceMode{ready: true, overlay: "erase"}
+			}
+			if a.IsOnboardingVisible(snap) {
+				return workspaceMode{ready: true, overlay: "onboarding"}
+			}
+			return workspaceMode{ready: true, tab: a.ActiveTab.Get()}
+		}, func(mode workspaceMode) {
+			if !mode.ready {
+				ui.Column().Style(
+					s.Width(s.Fill),
 					s.Grow(1),
-					s.MinWidth(0),
-					s.FontSize(11),
-					s.TextColor(p.Warning),
-				)
-				if st.Displaced {
-					PsButton(a, ButtonOptions{
-						Label:   "重新连接",
-						Small:   true,
-						Variant: BtnSecondary,
-						OnClick: func() {
-							if a.Host != nil {
-								a.Host.ReconnectBridge()
-							}
-						},
+					s.Align(s.Center),
+					s.Justify(s.Center),
+					s.Gap(8),
+				).Children(func() {
+					PsSpinner(18, a.PalettePeek().Accent)
+				})
+				return
+			}
+
+			switch mode.overlay {
+			case "settings":
+				if views.SettingsView != nil {
+					ui.Box().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
+						views.SettingsView(a)
 					})
 				}
-			})
-		}
-
-		// 3. Main Workspace Area (Tab bar + views, OR Settings / Erase full-panel overlay)
-		if snap == nil {
-			ui.Column().Style(
-				s.Width(s.Fill),
-				s.Grow(1),
-				s.Align(s.Center),
-				s.Justify(s.Center),
-				s.Gap(8),
-			).Children(func() {
-				PsSpinner(18, p.Accent)
-			})
-		} else {
-			overlayOpen := a.ShowSettings.Get() || snap.EraseState.Active || snap.EraseState.AdjustingSelection
-			showOnboarding := a.IsOnboardingVisible(snap)
-
-			// Main Tabbed Workspace (hidden while full-panel overlay is open)
-			if !overlayOpen {
-				renderTabBar(a, snap)
-
+			case "erase":
+				if views.EraseOverlay != nil {
+					ui.Box().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
+						views.EraseOverlay(a)
+					})
+				}
+			case "onboarding":
+				renderTabBar(a)
+				if views.OnboardingView != nil {
+					ui.Box().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
+						views.OnboardingView(a)
+					})
+				}
+			default:
+				renderTabBar(a)
 				ui.Box().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
-					if showOnboarding {
-						if views.OnboardingView != nil {
-							views.OnboardingView(a)
+					switch mode.tab {
+					case TabCreate:
+						if views.CreateView != nil {
+							views.CreateView(a, true)
 						}
-					} else {
-						curTab := a.ActiveTab.Get()
-						switch curTab {
-						case TabCreate:
-							if views.CreateView != nil {
-								views.CreateView(a, true)
-							}
-						case TabTools:
-							if views.ToolsView != nil {
-								views.ToolsView(a, true)
-							}
-						case TabTasks:
-							if views.TasksView != nil {
-								views.TasksView(a, true)
-							}
+					case TabTools:
+						if views.ToolsView != nil {
+							views.ToolsView(a, true)
+						}
+					case TabTasks:
+						if views.TasksView != nil {
+							views.TasksView(a, true)
 						}
 					}
 				})
 			}
+		})
 
-			// Settings Full-Panel View
-			if a.ShowSettings.Get() && views.SettingsView != nil {
-				ui.Box().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
-					views.SettingsView(a)
-				})
-			}
-
-			// Erase Full-Panel Overlays (Drawing / Selection Adjust)
-			if !a.ShowSettings.Get() && (snap.EraseState.Active || snap.EraseState.AdjustingSelection) && views.EraseOverlay != nil {
-				ui.Box().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
-					views.EraseOverlay(a)
-				})
-			}
-
-			// Guided Tour Floating Banner
-			if views.TourOverlay != nil {
-				views.TourOverlay(a)
-			}
-
-			// Dialog Modals (Prompt Opt Setup, Update Popup)
-			if views.ModalsView != nil {
-				views.ModalsView(a)
-			}
-
-			// Interactive Lightbox
-			if a.Lightbox.Get() != nil && views.LightboxView != nil {
-				views.LightboxView(a)
-			}
+		// 3. Reactive overlays (Tour, Modals, Lightbox, Toasts)
+		if views.TourOverlay != nil {
+			views.TourOverlay(a)
 		}
-
-		// 4. Floating Toast Viewport
+		if views.ModalsView != nil {
+			views.ModalsView(a)
+		}
+		if views.LightboxView != nil {
+			views.LightboxView(a)
+		}
 		PsToastHost(a)
 	})
 }
@@ -611,95 +624,98 @@ func renderTitlebar(a *AppState, st companion.BridgeStatus, onCollapse func()) {
 	})
 }
 
-func renderTabBar(a *AppState, snap *HostSnapshot) {
-	p := a.Palette()
-	cur := a.ActiveTab.Get()
-	sum := a.TaskSummary.Get()
+func renderTabBar(a *AppState) {
+	ui.Dynamic(func() {
+		p := a.Palette()
+		snap := a.Snapshot.Get()
+		cur := a.ActiveTab.Get()
+		sum := a.TaskSummary.Get()
 
-	ui.Row().Key("main-tab-bar").Style(
-		s.Width(s.Fill),
-		s.Height(32),
-		s.Padding(0, 10),
-		s.Align(s.Center),
-		s.Gap(12),
-		s.BorderWidth(0, 0, 1, 0),
-		s.BorderColor(p.Divider),
-		s.Shrink(0),
-	).Children(func() {
-		renderTab := func(id MainTab, label string, badge bool) {
-			active := cur == id
-			fg := p.TextMuted
-			weight := s.Regular
-			if active {
-				fg = p.Text
-				weight = s.Medium
-			}
-			col := ui.Column().Key("tab-"+string(id)).Style(
-				s.Height(32),
-				s.Justify(s.SpaceBetween),
-				s.Align(s.Center),
-				s.Cursor(s.CursorPointer),
-			)
-			col.OnClick(func() { a.SelectTab(id) })
-			col.Children(func() {
-				ui.Box().Style(s.Height(2))
-				ui.Row().Style(s.Align(s.Center), s.Gap(4)).Children(func() {
-					ui.Text(label).Style(s.FontSize(12), s.FontWeight(weight), s.TextColor(fg), s.SingleLine(true))
-					if badge && sum.BadgeKind != TaskBadgeNone && sum.BadgeCount > 0 {
-						bg := p.Accent
-						txt := FormatCompactCount(sum.BadgeCount)
-						switch sum.BadgeKind {
-						case TaskBadgeCompleted:
-							bg = p.Success
-							txt = "+" + txt
-						case TaskBadgeFailed:
-							bg = p.Danger
-						}
-						ui.Row().Style(
-							s.Height(15),
-							s.Padding(0, 5),
-							s.Radius(8),
-							s.Align(s.Center),
-							s.Gap(3),
-							s.Background(bg),
-						).Children(func() {
-							if sum.BadgeKind == TaskBadgeRunning {
-								PsSpinner(9, p.OnAccent)
-							}
-							ui.Text(txt).Style(s.FontSize(10), s.FontWeight(s.Semibold), s.TextColor(p.OnAccent))
-						})
-					}
-				})
-				indBg := s.Transparent
+		ui.Row().Key("main-tab-bar").Style(
+			s.Width(s.Fill),
+			s.Height(32),
+			s.Padding(0, 10),
+			s.Align(s.Center),
+			s.Gap(12),
+			s.BorderWidth(0, 0, 1, 0),
+			s.BorderColor(p.Divider),
+			s.Shrink(0),
+		).Children(func() {
+			renderTab := func(id MainTab, label string, badge bool) {
+				active := cur == id
+				fg := p.TextMuted
+				weight := s.Regular
 				if active {
-					indBg = p.Accent
+					fg = p.Text
+					weight = s.Medium
 				}
-				ui.Box().Style(s.Width(s.Fill), s.Height(2), s.Radius(1), s.Background(indBg))
-			})
-		}
-
-		renderTab(TabCreate, a.T("tab_create"), false)
-		renderTab(TabTools, a.T("tab_tools"), false)
-		renderTab(TabTasks, a.T("tab_tasks"), true)
-
-		ui.Box().Style(s.Grow(1))
-
-		// Settings gear icon button with update indicator dot
-		ui.Box().Style(s.Width(24), s.Height(24)).Children(func() {
-			PsIconButton(a, IconSettings, a.T("title_settings"), 24, false, func() {
-				a.OpenSettings(SettingsTabGeneral, FilterAll, "")
-			})
-			if snap.UpdateState.HasActiveUpdate {
-				ui.Box().Style(
-					s.Position(s.Absolute),
-					s.Top(2),
-					s.Right(2),
-					s.Width(6),
-					s.Height(6),
-					s.Radius(3),
-					s.Background(p.Accent),
-				).PassThrough(true)
+				col := ui.Column().Key("tab-"+string(id)).Style(
+					s.Height(32),
+					s.Justify(s.SpaceBetween),
+					s.Align(s.Center),
+					s.Cursor(s.CursorPointer),
+				)
+				col.OnClick(func() { a.SelectTab(id) })
+				col.Children(func() {
+					ui.Box().Style(s.Height(2))
+					ui.Row().Style(s.Align(s.Center), s.Gap(4)).Children(func() {
+						ui.Text(label).Style(s.FontSize(12), s.FontWeight(weight), s.TextColor(fg), s.SingleLine(true))
+						if badge && sum.BadgeKind != TaskBadgeNone && sum.BadgeCount > 0 {
+							bg := p.Accent
+							txt := FormatCompactCount(sum.BadgeCount)
+							switch sum.BadgeKind {
+							case TaskBadgeCompleted:
+								bg = p.Success
+								txt = "+" + txt
+							case TaskBadgeFailed:
+								bg = p.Danger
+							}
+							ui.Row().Style(
+								s.Height(15),
+								s.Padding(0, 5),
+								s.Radius(8),
+								s.Align(s.Center),
+								s.Gap(3),
+								s.Background(bg),
+							).Children(func() {
+								if sum.BadgeKind == TaskBadgeRunning {
+									PsSpinner(9, p.OnAccent)
+								}
+								ui.Text(txt).Style(s.FontSize(10), s.FontWeight(s.Semibold), s.TextColor(p.OnAccent))
+							})
+						}
+					})
+					indBg := s.Transparent
+					if active {
+						indBg = p.Accent
+					}
+					ui.Box().Style(s.Width(s.Fill), s.Height(2), s.Radius(1), s.Background(indBg))
+				})
 			}
+
+			renderTab(TabCreate, a.T("tab_create"), false)
+			renderTab(TabTools, a.T("tab_tools"), false)
+			renderTab(TabTasks, a.T("tab_tasks"), true)
+
+			ui.Box().Style(s.Grow(1))
+
+			// Settings gear icon button with update indicator dot
+			ui.Box().Style(s.Width(24), s.Height(24)).Children(func() {
+				PsIconButton(a, IconSettings, a.T("title_settings"), 24, false, func() {
+					a.OpenSettings(SettingsTabGeneral, FilterAll, "")
+				})
+				if snap != nil && snap.UpdateState.HasActiveUpdate {
+					ui.Box().Style(
+						s.Position(s.Absolute),
+						s.Top(2),
+						s.Right(2),
+						s.Width(6),
+						s.Height(6),
+						s.Radius(3),
+						s.Background(p.Accent),
+					).PassThrough(true)
+				}
+			})
 		})
 	})
 }

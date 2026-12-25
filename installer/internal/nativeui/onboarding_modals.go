@@ -10,6 +10,12 @@ import (
 
 // RenderOnboardingView renders the first-run welcome view matching AiGenApp.tsx.
 func RenderOnboardingView(a *AppState) {
+	ui.Dynamic(func() {
+		renderOnboardingViewBody(a)
+	})
+}
+
+func renderOnboardingViewBody(a *AppState) {
 	snap := a.Snapshot.Get()
 	if snap == nil {
 		return
@@ -106,6 +112,12 @@ func RenderOnboardingView(a *AppState) {
 
 // RenderTourOverlay renders the compact 3-step setup guide bubble during onboarding flow.
 func RenderTourOverlay(a *AppState) {
+	ui.Dynamic(func() {
+		renderTourOverlayBody(a)
+	})
+}
+
+func renderTourOverlayBody(a *AppState) {
 	tour := a.Tour.Get()
 	snap := a.Snapshot.Get()
 	if tour == nil || snap == nil || a.ShowPromptOptSetup.Get() || snap.EraseState.Active || snap.EraseState.AdjustingSelection {
@@ -211,6 +223,12 @@ func RenderTourOverlay(a *AppState) {
 
 // RenderAppModals renders Prompt Optimization Setup & New Version Update popups.
 func RenderAppModals(a *AppState) {
+	ui.Dynamic(func() {
+		renderAppModalsBody(a)
+	})
+}
+
+func renderAppModalsBody(a *AppState) {
 	snap := a.Snapshot.Get()
 	if snap == nil {
 		return

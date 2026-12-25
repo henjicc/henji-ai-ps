@@ -154,6 +154,12 @@ func runTrackedTaskRPC(a *AppState, key, method string, args any, errPrefix stri
 // RenderTasksView renders the full Task Center tab with document grouping, GPU texture
 // thumbnails, real-time progress, placement spinners, and interactive lightbox handoff.
 func RenderTasksView(a *AppState, tc *TasksController, active bool) {
+	ui.Dynamic(func() {
+		renderTasksViewBody(a, tc, active)
+	})
+}
+
+func renderTasksViewBody(a *AppState, tc *TasksController, active bool) {
 	snap := a.Snapshot.Get()
 	if snap == nil {
 		return
@@ -787,6 +793,12 @@ func renderTaskCard(
 // RenderTaskMiniDock renders the slim bottom live status bar on Create & Tools tabs
 // whenever tasks are running or unread completed/failed tasks await review.
 func RenderTaskMiniDock(a *AppState) {
+	ui.Dynamic(func() {
+		renderTaskMiniDockBody(a)
+	})
+}
+
+func renderTaskMiniDockBody(a *AppState) {
 	sum := a.TaskSummary.Get()
 	if sum.BadgeKind == TaskBadgeNone {
 		return

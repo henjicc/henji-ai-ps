@@ -90,77 +90,90 @@ func (sc *SettingsController) reloadUnified(a *AppState) {
 
 // RenderSettingsView renders the complete Settings Center (General / Defaults / Providers + Details).
 func RenderSettingsView(a *AppState, sc *SettingsController) {
-	snap := a.Snapshot.Get()
-	if snap == nil {
-		return
-	}
-	p := a.Palette()
-
-	navNonce := a.SettingsNavNonce.Get()
-	if sc.Unified.Peek() == nil || sc.lastLoadedNonce != navNonce {
-		sc.lastLoadedNonce = navNonce
-		sc.ComfyURLDraft.Set(snap.Settings.ComfyConfig.BaseURL)
-		sc.reloadUnified(a)
-	}
-
-	selectedProv := a.SettingsProviderID.Get()
-	if selectedProv != "" {
-		if selectedProv == "comfyui" {
-			renderComfyDetailSubpage(a, sc, snap)
-		} else {
-			renderProviderDetailSubpage(a, sc, snap, selectedProv)
+	ui.Effect(func() {
+		snap := a.Snapshot.Get()
+		navNonce := a.SettingsNavNonce.Get()
+		if snap == nil {
+			return
 		}
-		return
+		if sc.Unified.Peek() == nil || sc.lastLoadedNonce != navNonce {
+			sc.lastLoadedNonce = navNonce
+			sc.ComfyURLDraft.Set(snap.Settings.ComfyConfig.BaseURL)
+			sc.reloadUnified(a)
+		}
+	})
+
+	type settingsRoute struct {
+		provID string
+		tab    SettingsTab
 	}
 
-	curTab := a.SettingsTab.Get()
-
-	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
-		// Settings Header Tab Bar (Back arrow + General / Defaults / Providers)
-		ui.Row().Style(
-			s.Width(s.Fill), s.Height(32), s.Padding(0, 10),
-			s.Align(s.Center), s.Gap(10),
-			s.BorderWidth(0, 0, 1, 0), s.BorderColor(p.Divider), s.Shrink(0),
-		).Children(func() {
-			PsIconButton(a, IconChevronLeft, a.T("settings_back"), 24, false, a.CloseSettings)
-			renderTab := func(id SettingsTab, label string) {
-				isAct := curTab == id
-				fg := p.TextMuted
-				wt := s.Regular
-				if isAct {
-					fg = p.Text
-					wt = s.Medium
-				}
-				col := ui.Column().Style(s.Height(32), s.Justify(s.SpaceBetween), s.Align(s.Center), s.Cursor(s.CursorPointer))
-				col.OnClick(func() {
-					a.SettingsTab.Set(id)
-					if id != SettingsTabProviders {
-						a.Tour.Set(nil)
-					}
-				})
-				col.Children(func() {
-					ui.Box().Style(s.Height(2))
-					ui.Text(label).Style(s.FontSize(12), s.FontWeight(wt), s.TextColor(fg), s.SingleLine(true))
-					ind := s.Transparent
-					if isAct {
-						ind = p.Accent
-					}
-					ui.Box().Style(s.Width(s.Fill), s.Height(2), s.Radius(1), s.Background(ind))
-				})
+	ui.DynamicOn(func() settingsRoute {
+		return settingsRoute{
+			provID: a.SettingsProviderID.Get(),
+			tab:    a.SettingsTab.Get(),
+		}
+	}, func(rt settingsRoute) {
+		if rt.provID != "" {
+			if rt.provID == "comfyui" {
+				renderComfyDetailSubpage(a, sc)
+			} else {
+				renderProviderDetailSubpage(a, sc, rt.provID)
 			}
-			renderTab(SettingsTabGeneral, a.T("tab_settings_general"))
-			renderTab(SettingsTabDefaults, a.T("tab_settings_defaults"))
-			renderTab(SettingsTabProviders, a.T("tab_settings_providers"))
-		})
-
-		switch curTab {
-		case SettingsTabProviders:
-			renderProvidersListTab(a, sc, snap)
-		case SettingsTabDefaults:
-			renderDefaultsTab(a, sc, snap)
-		default:
-			renderGeneralTab(a, sc, snap)
+			return
 		}
+
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			// Settings Header Tab Bar (Back arrow + General / Defaults / Providers)
+			ui.Dynamic(func() {
+				p := a.Palette()
+				curTab := a.SettingsTab.Get()
+				ui.Row().Style(
+					s.Width(s.Fill), s.Height(32), s.Padding(0, 10),
+					s.Align(s.Center), s.Gap(10),
+					s.BorderWidth(0, 0, 1, 0), s.BorderColor(p.Divider), s.Shrink(0),
+				).Children(func() {
+					PsIconButton(a, IconChevronLeft, a.T("settings_back"), 24, false, a.CloseSettings)
+					renderTab := func(id SettingsTab, label string) {
+						isAct := curTab == id
+						fg := p.TextMuted
+						wt := s.Regular
+						if isAct {
+							fg = p.Text
+							wt = s.Medium
+						}
+						col := ui.Column().Style(s.Height(32), s.Justify(s.SpaceBetween), s.Align(s.Center), s.Cursor(s.CursorPointer))
+						col.OnClick(func() {
+							a.SettingsTab.Set(id)
+							if id != SettingsTabProviders {
+								a.Tour.Set(nil)
+							}
+						})
+						col.Children(func() {
+							ui.Box().Style(s.Height(2))
+							ui.Text(label).Style(s.FontSize(12), s.FontWeight(wt), s.TextColor(fg), s.SingleLine(true))
+							ind := s.Transparent
+							if isAct {
+								ind = p.Accent
+							}
+							ui.Box().Style(s.Width(s.Fill), s.Height(2), s.Radius(1), s.Background(ind))
+						})
+					}
+					renderTab(SettingsTabGeneral, a.T("tab_settings_general"))
+					renderTab(SettingsTabDefaults, a.T("tab_settings_defaults"))
+					renderTab(SettingsTabProviders, a.T("tab_settings_providers"))
+				})
+			})
+
+			switch rt.tab {
+			case SettingsTabProviders:
+				renderProvidersListTab(a, sc)
+			case SettingsTabDefaults:
+				renderDefaultsTab(a, sc)
+			default:
+				renderGeneralTab(a, sc)
+			}
+		})
 	})
 }
 
@@ -240,13 +253,7 @@ func buildProviderEntries(a *AppState, snap *HostSnapshot, uni *UnifiedSettingsS
 	return entries
 }
 
-func renderProvidersListTab(a *AppState, sc *SettingsController, snap *HostSnapshot) {
-	p := a.Palette()
-	uni := sc.Unified.Get()
-	entries := buildProviderEntries(a, snap, uni)
-	filter := a.SettingsFilter.Get()
-	q := strings.ToLower(strings.TrimSpace(sc.ProviderSearch.Get()))
-
+func renderProvidersListTab(a *AppState, sc *SettingsController) {
 	openDetail := func(ent providerEntry) {
 		sc.lastDetailProv = ""
 		sc.DetailFeedback.Set("")
@@ -264,139 +271,164 @@ func renderProvidersListTab(a *AppState, sc *SettingsController, snap *HostSnaps
 	}
 
 	ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
-		// Search + Add Custom OpenAI Compatible button
+		// Search + Add Custom OpenAI Compatible button (stably mounted so typing never loses focus)
 		ui.Row().Style(
 			s.Width(s.Fill), s.Padding(6, 10), s.Gap(6), s.Align(s.Center),
-			s.BorderWidth(0, 0, 1, 0), s.BorderColor(p.Divider), s.Shrink(0),
+			s.BorderWidth(0, 0, 1, 0), s.BorderColor(func() s.Color { return a.Palette().Divider }), s.Shrink(0),
 		).Children(func() {
 			ui.Box().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
 				PsTextField(a, TextFieldOptions{
-					Value: sc.ProviderSearch, Placeholder: a.T("settings_search_providers"), Compact: true,
+					Value: sc.ProviderSearch, PlaceholderFn: func() string { return a.T("settings_search_providers") }, Compact: true,
 				})
 			})
-			PsIconButton(a, IconPlus, a.T("settings_custom_add_provider"), 24, false, func() {
-				for _, e := range entries {
-					if e.id == "custom" {
-						openDetail(e)
+			ui.Dynamic(func() {
+				PsIconButton(a, IconPlus, a.T("settings_custom_add_provider"), 24, false, func() {
+					snap := a.Snapshot.Peek()
+					if snap == nil {
 						return
 					}
-				}
-			})
-		})
-
-		// Filter pills (All / Image / LLM / Local)
-		ui.Row().Style(
-			s.Width(s.Fill), s.Padding(5, 10), s.Gap(4),
-			s.BorderWidth(0, 0, 1, 0), s.BorderColor(p.Divider), s.Shrink(0),
-		).Children(func() {
-			PsRadioButtons(a, []RadioOption{
-				{Value: string(FilterAll), Label: a.T("settings_filter_all")},
-				{Value: string(FilterImage), Label: a.T("settings_filter_image")},
-				{Value: string(FilterLLM), Label: a.T("settings_filter_llm")},
-				{Value: string(FilterLocal), Label: a.T("settings_filter_local")},
-			}, string(filter), false, func(v string) {
-				a.SettingsFilter.Set(ProviderFilter(v))
-			})
-		})
-
-		// Scrollable grouped provider rows
-		ui.Column().Style(
-			s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Overflow(s.Scroll),
-			s.Padding(8, 10), s.Gap(10),
-		).Children(func() {
-			renderGroup := func(grp, title string) {
-				var matched []providerEntry
-				for _, e := range entries {
-					if e.group != grp {
-						continue
-					}
-					if filter == FilterImage && !e.hasImage {
-						continue
-					}
-					if filter == FilterLLM && !e.hasLlm {
-						continue
-					}
-					if filter == FilterLocal && e.group != "local" {
-						continue
-					}
-					if q != "" && !strings.Contains(strings.ToLower(e.name), q) && !strings.Contains(strings.ToLower(e.id), q) {
-						continue
-					}
-					matched = append(matched, e)
-				}
-				if len(matched) == 0 {
-					return
-				}
-				ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-					ui.Text(title).Style(s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(p.TextSubtle))
-					for _, item := range matched {
-						ent := item
-						row := ui.Row().Key("prov-"+ent.id).Style(
-							s.Width(s.Fill), s.Height(34), s.Padding(0, 8),
-							s.Radius(5), s.Background(p.CardBg), s.BorderWidth(1), s.BorderColor(p.Border),
-							s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8),
-							s.Cursor(s.CursorPointer), s.Hover(s.Background(s.Palette.SurfaceHover)),
-						)
-						row.OnClick(func() { openDetail(ent) })
-						row.Children(func() {
-							ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.Gap(7)).Children(func() {
-								if svg := a.Icons.ProviderIcon(ent.id, p.Dark); svg != nil {
-									ui.Image(svg).Style(s.Width(15), s.Height(15), s.Shrink(0))
-								} else if svg := a.Icons.Get(IconCloud); svg != nil {
-									ui.Icon(svg).Style(s.Width(14), s.Height(14), s.TextColor(p.TextMuted), s.Shrink(0))
-								}
-								ui.Text(ent.name).Style(s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.FontSize(12), s.TextColor(p.Text))
-								if ent.hasKey {
-									ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.Background(p.Success), s.Shrink(0))
-								}
-							})
-							ui.Row().Style(s.Align(s.Center), s.Gap(6), s.Shrink(0)).Children(func() {
-								PsSwitch(a, ent.enabled, false, func(next bool) {
-									if ent.id == "comfyui" {
-										a.RPC("comfy.saveConfig", map[string]any{"enabled": next}, nil, func(error) { sc.reloadUnified(a) })
-										return
-									}
-									if ent.hasImage {
-										a.RPC("models.setProviderEnabled", map[string]any{"providerId": ent.id, "enabled": next}, nil, func(error) { sc.reloadUnified(a) })
-									}
-									if ent.hasLlm {
-										a.RPC("settings.setLlmProviderEnabled", map[string]any{"providerId": ent.id, "enabled": next}, nil, func(error) { sc.reloadUnified(a) })
-									}
-								})
-								if svg := a.Icons.Get(IconChevronRight); svg != nil {
-									ui.Icon(svg).Style(s.Width(13), s.Height(13), s.TextColor(p.TextSubtle))
-								}
-							})
-						})
+					for _, e := range buildProviderEntries(a, snap, sc.Unified.Peek()) {
+						if e.id == "custom" {
+							openDetail(e)
+							return
+						}
 					}
 				})
-			}
+			})
+		})
 
-			renderGroup("cloud", a.T("settings_group_cloud_image"))
-			renderGroup("local", a.T("settings_group_local"))
-			renderGroup("llm", a.T("settings_group_llm"))
+		// Filter pills + grouped provider rows (reactive)
+		ui.Dynamic(func() {
+			snap := a.Snapshot.Get()
+			if snap == nil {
+				return
+			}
+			p := a.Palette()
+			uni := sc.Unified.Get()
+			entries := buildProviderEntries(a, snap, uni)
+			filter := a.SettingsFilter.Get()
+			q := strings.ToLower(strings.TrimSpace(sc.ProviderSearch.Get()))
+
+			ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
+				ui.Row().Style(
+					s.Width(s.Fill), s.Padding(5, 10), s.Gap(4),
+					s.BorderWidth(0, 0, 1, 0), s.BorderColor(p.Divider), s.Shrink(0),
+				).Children(func() {
+					PsRadioButtons(a, []RadioOption{
+						{Value: string(FilterAll), Label: a.T("settings_filter_all")},
+						{Value: string(FilterImage), Label: a.T("settings_filter_image")},
+						{Value: string(FilterLLM), Label: a.T("settings_filter_llm")},
+						{Value: string(FilterLocal), Label: a.T("settings_filter_local")},
+					}, string(filter), false, func(v string) {
+						a.SettingsFilter.Set(ProviderFilter(v))
+					})
+				})
+
+				ui.Column().Style(
+					s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Overflow(s.Scroll),
+					s.Padding(8, 10), s.Gap(10),
+				).Children(func() {
+					renderGroup := func(grp, title string) {
+						var matched []providerEntry
+						for _, e := range entries {
+							if e.group != grp {
+								continue
+							}
+							if filter == FilterImage && !e.hasImage {
+								continue
+							}
+							if filter == FilterLLM && !e.hasLlm {
+								continue
+							}
+							if filter == FilterLocal && e.group != "local" {
+								continue
+							}
+							if q != "" && !strings.Contains(strings.ToLower(e.name), q) && !strings.Contains(strings.ToLower(e.id), q) {
+								continue
+							}
+							matched = append(matched, e)
+						}
+						if len(matched) == 0 {
+							return
+						}
+						ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+							ui.Text(title).Style(s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(p.TextSubtle))
+							for _, item := range matched {
+								ent := item
+								row := ui.Row().Key("prov-"+ent.id).Style(
+									s.Width(s.Fill), s.Height(34), s.Padding(0, 8),
+									s.Radius(5), s.Background(p.CardBg), s.BorderWidth(1), s.BorderColor(p.Border),
+									s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8),
+									s.Cursor(s.CursorPointer), s.Hover(s.Background(s.Palette.SurfaceHover)),
+								)
+								row.OnClick(func() { openDetail(ent) })
+								row.Children(func() {
+									ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.Gap(7)).Children(func() {
+										if svg := a.Icons.ProviderIcon(ent.id, p.Dark); svg != nil {
+											ui.Image(svg).Style(s.Width(15), s.Height(15), s.Shrink(0))
+										} else if svg := a.Icons.Get(IconCloud); svg != nil {
+											ui.Icon(svg).Style(s.Width(14), s.Height(14), s.TextColor(p.TextMuted), s.Shrink(0))
+										}
+										ui.Text(ent.name).Style(s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.FontSize(12), s.TextColor(p.Text))
+										if ent.hasKey {
+											ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.Background(p.Success), s.Shrink(0))
+										}
+									})
+									ui.Row().Style(s.Align(s.Center), s.Gap(6), s.Shrink(0)).Children(func() {
+										PsSwitch(a, ent.enabled, false, func(next bool) {
+											if ent.id == "comfyui" {
+												a.RPC("comfy.saveConfig", map[string]any{"enabled": next}, nil, func(error) { sc.reloadUnified(a) })
+												return
+											}
+											if ent.hasImage {
+												a.RPC("models.setProviderEnabled", map[string]any{"providerId": ent.id, "enabled": next}, nil, func(error) { sc.reloadUnified(a) })
+											}
+											if ent.hasLlm {
+												a.RPC("settings.setLlmProviderEnabled", map[string]any{"providerId": ent.id, "enabled": next}, nil, func(error) { sc.reloadUnified(a) })
+											}
+										})
+										if svg := a.Icons.Get(IconChevronRight); svg != nil {
+											ui.Icon(svg).Style(s.Width(13), s.Height(13), s.TextColor(p.TextSubtle))
+										}
+									})
+								})
+							}
+						})
+					}
+
+					renderGroup("cloud", a.T("settings_group_cloud_image"))
+					renderGroup("local", a.T("settings_group_local"))
+					renderGroup("llm", a.T("settings_group_llm"))
+				})
+			})
 		})
 	})
 }
 
-func renderProviderDetailSubpage(a *AppState, sc *SettingsController, snap *HostSnapshot, provID string) {
-	p := a.Palette()
-	uni := sc.Unified.Get()
-	entries := buildProviderEntries(a, snap, uni)
-	var ent *providerEntry
-	for i := range entries {
-		if entries[i].id == provID {
-			cp := entries[i]
-			ent = &cp
-			break
+func renderProviderDetailSubpage(a *AppState, sc *SettingsController, provID string) {
+	findEntry := func(snap *HostSnapshot, uni *UnifiedSettingsState) *providerEntry {
+		if snap == nil {
+			return nil
 		}
-	}
-	if ent == nil {
-		a.SettingsProviderID.Set("")
-		return
+		for _, e := range buildProviderEntries(a, snap, uni) {
+			if e.id == provID {
+				cp := e
+				return &cp
+			}
+		}
+		return nil
 	}
 
-	if sc.lastDetailProv != provID && uni != nil {
+	ui.Effect(func() {
+		snap := a.Snapshot.Get()
+		uni := sc.Unified.Get()
+		if snap == nil || uni == nil || sc.lastDetailProv == provID {
+			return
+		}
+		ent := findEntry(snap, uni)
+		if ent == nil {
+			return
+		}
 		sc.lastDetailProv = provID
 		sc.APIKeyDraft.Set(uni.ProviderKeys[provID])
 		if ent.llmProv != nil {
@@ -404,7 +436,7 @@ func renderProviderDetailSubpage(a *AppState, sc *SettingsController, snap *Host
 		} else {
 			sc.BaseURLDraft.Set("")
 		}
-	}
+	})
 
 	saveKey := func() {
 		key := sc.APIKeyDraft.Peek()
@@ -420,29 +452,38 @@ func renderProviderDetailSubpage(a *AppState, sc *SettingsController, snap *Host
 	}
 
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
-		// Detail Header
-		ui.Row().Style(
-			s.Width(s.Fill), s.Height(32), s.Padding(0, 10),
-			s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8),
-			s.BorderWidth(0, 0, 1, 0), s.BorderColor(p.Divider), s.Shrink(0),
-		).Children(func() {
-			ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.Gap(6)).Children(func() {
-				PsIconButton(a, IconChevronLeft, a.T("settings_back"), 24, false, func() {
-					saveKey()
-					a.SettingsProviderID.Set("")
+		// Detail Header (reactive)
+		ui.Dynamic(func() {
+			snap := a.Snapshot.Get()
+			uni := sc.Unified.Get()
+			ent := findEntry(snap, uni)
+			if ent == nil {
+				return
+			}
+			p := a.Palette()
+			ui.Row().Style(
+				s.Width(s.Fill), s.Height(32), s.Padding(0, 10),
+				s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8),
+				s.BorderWidth(0, 0, 1, 0), s.BorderColor(p.Divider), s.Shrink(0),
+			).Children(func() {
+				ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.Gap(6)).Children(func() {
+					PsIconButton(a, IconChevronLeft, a.T("settings_back"), 24, false, func() {
+						saveKey()
+						a.SettingsProviderID.Set("")
+					})
+					if svg := a.Icons.ProviderIcon(provID, p.Dark); svg != nil {
+						ui.Image(svg).Style(s.Width(14), s.Height(14), s.Shrink(0))
+					}
+					ui.Text(ent.name).Style(s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(p.Text))
 				})
-				if svg := a.Icons.ProviderIcon(provID, p.Dark); svg != nil {
-					ui.Image(svg).Style(s.Width(14), s.Height(14), s.Shrink(0))
-				}
-				ui.Text(ent.name).Style(s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(p.Text))
-			})
-			PsSwitch(a, ent.enabled, false, func(next bool) {
-				if ent.hasImage {
-					a.RPC("models.setProviderEnabled", map[string]any{"providerId": provID, "enabled": next}, nil, func(error) { sc.reloadUnified(a) })
-				}
-				if ent.hasLlm {
-					a.RPC("settings.setLlmProviderEnabled", map[string]any{"providerId": provID, "enabled": next}, nil, func(error) { sc.reloadUnified(a) })
-				}
+				PsSwitch(a, ent.enabled, false, func(next bool) {
+					if ent.hasImage {
+						a.RPC("models.setProviderEnabled", map[string]any{"providerId": provID, "enabled": next}, nil, func(error) { sc.reloadUnified(a) })
+					}
+					if ent.hasLlm {
+						a.RPC("settings.setLlmProviderEnabled", map[string]any{"providerId": provID, "enabled": next}, nil, func(error) { sc.reloadUnified(a) })
+					}
+				})
 			})
 		})
 
@@ -450,259 +491,308 @@ func renderProviderDetailSubpage(a *AppState, sc *SettingsController, snap *Host
 			s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Overflow(s.Scroll),
 			s.Padding(10, 12), s.Gap(10),
 		).Children(func() {
-			// API Key section
+			// API Key section (stably mounted input)
 			ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
-					ui.Text("API Key").Style(s.FontSize(12), s.TextColor(p.TextMuted))
-					if ent.apiKeyURL != "" {
-						PsIconButton(a, IconExternalLink, ent.apiKeyURL, 20, false, func() {
-							a.RPC("app.openExternal", map[string]any{"url": ent.apiKeyURL}, nil, nil)
-						})
-					}
+				ui.Dynamic(func() {
+					p := a.Palette()
+					ent := findEntry(a.Snapshot.Get(), sc.Unified.Get())
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
+						ui.Text("API Key").Style(s.FontSize(12), s.TextColor(p.TextMuted))
+						if ent != nil && ent.apiKeyURL != "" {
+							url := ent.apiKeyURL
+							PsIconButton(a, IconExternalLink, url, 20, false, func() {
+								a.RPC("app.openExternal", map[string]any{"url": url}, nil, nil)
+							})
+						}
+					})
 				})
 				ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
 					ui.Box().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
 						PsTextField(a, TextFieldOptions{
-							Value: sc.APIKeyDraft, Placeholder: a.T("placeholder_api_key"), Password: true,
+							Value: sc.APIKeyDraft, PlaceholderFn: func() string { return a.T("placeholder_api_key") }, Password: true,
 							OnSubmit: func(string) { saveKey() },
 						})
 					})
-					PsButton(a, ButtonOptions{Label: a.T("btn_save"), Small: true, Variant: BtnPrimary, OnClick: saveKey})
+					ui.Dynamic(func() {
+						PsButton(a, ButtonOptions{Label: a.T("btn_save"), Small: true, Variant: BtnPrimary, OnClick: saveKey})
+					})
 				})
 			})
 
-			// Optional / required Base URL for LLM providers
-			if ent.llmProv != nil && (ent.llmProv.RequiresBaseURL || ent.llmProv.OptionalBaseURL) {
+			// Optional / required Base URL
+			ui.Show(func() bool {
+				ent := findEntry(a.Snapshot.Get(), sc.Unified.Get())
+				return ent != nil && ent.llmProv != nil && (ent.llmProv.RequiresBaseURL || ent.llmProv.OptionalBaseURL)
+			}, func() {
+				ph := ""
+				if ent := findEntry(a.Snapshot.Peek(), sc.Unified.Peek()); ent != nil && ent.llmProv != nil {
+					ph = ent.llmProv.BaseURLPlaceholder
+				}
 				ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-					ui.Text(a.T("prompt_opt_label_base_url")).Style(s.FontSize(12), s.TextColor(p.TextMuted))
+					ui.Text(func() string { return a.T("prompt_opt_label_base_url") }).Style(s.FontSize(12), s.TextColor(func() s.Color { return a.Palette().TextMuted }))
 					ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
 						ui.Box().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
-							PsTextField(a, TextFieldOptions{
-								Value: sc.BaseURLDraft, Placeholder: ent.llmProv.BaseURLPlaceholder,
+							PsTextField(a, TextFieldOptions{Value: sc.BaseURLDraft, Placeholder: ph})
+						})
+						ui.Dynamic(func() {
+							PsButton(a, ButtonOptions{
+								Label: a.T("btn_save"), Small: true, Variant: BtnSecondary,
+								OnClick: func() {
+									a.RPC("settings.saveLlmProviderBaseUrl", map[string]any{
+										"providerId": provID, "baseUrl": sc.BaseURLDraft.Peek(),
+									}, nil, func(error) { sc.reloadUnified(a) })
+								},
 							})
 						})
+					})
+				})
+			})
+
+			// Feedback & dual-mode sub-tab switcher
+			ui.Dynamic(func() {
+				p := a.Palette()
+				if fb := sc.DetailFeedback.Get(); fb != "" {
+					col := p.Success
+					if sc.DetailFeedbackErr.Get() {
+						col = p.DangerText
+					}
+					ui.Text(fb).Style(s.FontSize(11), s.TextColor(col))
+				}
+				ent := findEntry(a.Snapshot.Get(), sc.Unified.Get())
+				if ent != nil && ent.hasImage && ent.hasLlm {
+					PsRadioButtons(a, []RadioOption{
+						{Value: "image", Label: a.T("settings_section_image_models")},
+						{Value: "llm", Label: a.T("settings_section_llm_models")},
+					}, sc.DetailSubTab.Get(), false, func(v string) { sc.DetailSubTab.Set(v) })
+				}
+			})
+
+			// Model search bar (stably mounted input) + reactive action buttons
+			ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
+				ui.Box().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
+					PsTextField(a, TextFieldOptions{
+						Value: sc.DetailModelSearch, PlaceholderFn: func() string { return a.T("settings_search_models") }, Compact: true,
+					})
+				})
+				ui.Dynamic(func() {
+					ent := findEntry(a.Snapshot.Get(), sc.Unified.Get())
+					if ent == nil {
+						return
+					}
+					activeMode := sc.DetailSubTab.Get()
+					if !ent.hasImage {
+						activeMode = "llm"
+					} else if !ent.hasLlm {
+						activeMode = "image"
+					}
+					if activeMode == "image" {
 						PsButton(a, ButtonOptions{
-							Label: a.T("btn_save"), Small: true, Variant: BtnSecondary,
+							Label: a.T("settings_btn_enable_all"), Small: true, Variant: BtnSecondary,
 							OnClick: func() {
-								a.RPC("settings.saveLlmProviderBaseUrl", map[string]any{
-									"providerId": provID, "baseUrl": sc.BaseURLDraft.Peek(),
-								}, nil, func(error) { sc.reloadUnified(a) })
+								a.RPC("models.setProviderModelsVisibility", map[string]any{"providerId": provID, "hidden": false}, nil, func(error) { sc.reloadUnified(a) })
+							},
+						})
+						PsButton(a, ButtonOptions{
+							Label: a.T("settings_btn_disable_all"), Small: true, Variant: BtnSecondary,
+							OnClick: func() {
+								a.RPC("models.setProviderModelsVisibility", map[string]any{"providerId": provID, "hidden": true}, nil, func(error) { sc.reloadUnified(a) })
+							},
+						})
+					} else if ent.llmProv != nil && ent.llmProv.SupportsModelDiscovery {
+						PsButton(a, ButtonOptions{
+							Label: a.T("prompt_opt_btn_fetch_models"), Small: true, Variant: BtnSecondary,
+							Loading: sc.FetchingModels.Get(), Disabled: sc.FetchingModels.Get(),
+							OnClick: func() {
+								sc.FetchingModels.Set(true)
+								var res struct {
+									Models []struct {
+										ID    string `json:"id"`
+										Label string `json:"label"`
+									} `json:"models"`
+								}
+								a.RPC("promptOpt.discoverModels", map[string]any{
+									"providerId": provID,
+									"apiKey":     sc.APIKeyDraft.Peek(),
+									"baseUrl":    sc.BaseURLDraft.Peek(),
+								}, &res, func(err error) {
+									sc.FetchingModels.Set(false)
+									if err != nil {
+										sc.DetailFeedback.Set(err.Error())
+										sc.DetailFeedbackErr.Set(true)
+										return
+									}
+									ids := make([]string, 0, len(res.Models))
+									for _, m := range res.Models {
+										ids = append(ids, m.ID)
+									}
+									if len(ids) > 0 {
+										a.RPC("settings.addLlmModels", map[string]any{"providerId": provID, "modelIds": ids}, nil, func(error) {
+											sc.reloadUnified(a)
+										})
+									}
+									sc.DetailFeedback.Set(a.T("prompt_opt_models_fetched", "count", strconv.Itoa(len(res.Models))))
+									sc.DetailFeedbackErr.Set(false)
+								})
+							},
+						})
+					}
+				})
+			})
+
+			// Manual custom LLM model add bar
+			ui.Show(func() bool {
+				ent := findEntry(a.Snapshot.Get(), sc.Unified.Get())
+				if ent == nil || ent.llmProv == nil {
+					return false
+				}
+				return !ent.hasImage || sc.DetailSubTab.Get() == "llm"
+			}, func() {
+				ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
+					ui.Box().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
+						PsTextField(a, TextFieldOptions{
+							Value: sc.CustomModelDraft, PlaceholderFn: func() string { return a.T("settings_placeholder_add_model") }, Compact: true,
+						})
+					})
+					ui.Dynamic(func() {
+						PsButton(a, ButtonOptions{
+							Label: a.T("btn_add"), Small: true, Variant: BtnPrimary,
+							Disabled: strings.TrimSpace(sc.CustomModelDraft.Get()) == "",
+							OnClick: func() {
+								id := strings.TrimSpace(sc.CustomModelDraft.Peek())
+								if id == "" {
+									return
+								}
+								sc.CustomModelDraft.Set("")
+								a.RPC("settings.addLlmModels", map[string]any{"providerId": provID, "modelIds": []string{id}}, nil, func(error) { sc.reloadUnified(a) })
 							},
 						})
 					})
 				})
-			}
-
-			if fb := sc.DetailFeedback.Get(); fb != "" {
-				col := p.Success
-				if sc.DetailFeedbackErr.Get() {
-					col = p.DangerText
-				}
-				ui.Text(fb).Style(s.FontSize(11), s.TextColor(col))
-			}
-
-			// Sub-tab switcher when dual image + LLM provider
-			activeMode := sc.DetailSubTab.Get()
-			if !ent.hasImage {
-				activeMode = "llm"
-			} else if !ent.hasLlm {
-				activeMode = "image"
-			}
-			if ent.hasImage && ent.hasLlm {
-				PsRadioButtons(a, []RadioOption{
-					{Value: "image", Label: a.T("settings_section_image_models")},
-					{Value: "llm", Label: a.T("settings_section_llm_models")},
-				}, activeMode, false, func(v string) { sc.DetailSubTab.Set(v) })
-			}
-
-			// Model search + Enable/Disable All (for image models) or Fetch/Add (for LLM models)
-			ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
-				ui.Box().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
-					PsTextField(a, TextFieldOptions{
-						Value: sc.DetailModelSearch, Placeholder: a.T("settings_search_models"), Compact: true,
-					})
-				})
-				if activeMode == "image" {
-					PsButton(a, ButtonOptions{
-						Label: a.T("settings_btn_enable_all"), Small: true, Variant: BtnSecondary,
-						OnClick: func() {
-							a.RPC("models.setProviderModelsVisibility", map[string]any{"providerId": provID, "hidden": false}, nil, func(error) { sc.reloadUnified(a) })
-						},
-					})
-					PsButton(a, ButtonOptions{
-						Label: a.T("settings_btn_disable_all"), Small: true, Variant: BtnSecondary,
-						OnClick: func() {
-							a.RPC("models.setProviderModelsVisibility", map[string]any{"providerId": provID, "hidden": true}, nil, func(error) { sc.reloadUnified(a) })
-						},
-					})
-				} else if ent.llmProv != nil && ent.llmProv.SupportsModelDiscovery {
-					PsButton(a, ButtonOptions{
-						Label: a.T("prompt_opt_btn_fetch_models"), Small: true, Variant: BtnSecondary,
-						Loading: sc.FetchingModels.Get(), Disabled: sc.FetchingModels.Get(),
-						OnClick: func() {
-							sc.FetchingModels.Set(true)
-							var res struct {
-								Models []struct {
-									ID    string `json:"id"`
-									Label string `json:"label"`
-								} `json:"models"`
-							}
-							a.RPC("promptOpt.discoverModels", map[string]any{
-								"providerId": provID,
-								"apiKey":     sc.APIKeyDraft.Peek(),
-								"baseUrl":    sc.BaseURLDraft.Peek(),
-							}, &res, func(err error) {
-								sc.FetchingModels.Set(false)
-								if err != nil {
-									sc.DetailFeedback.Set(err.Error())
-									sc.DetailFeedbackErr.Set(true)
-									return
-								}
-								ids := make([]string, 0, len(res.Models))
-								for _, m := range res.Models {
-									ids = append(ids, m.ID)
-								}
-								if len(ids) > 0 {
-									a.RPC("settings.addLlmModels", map[string]any{"providerId": provID, "modelIds": ids}, nil, func(error) {
-										sc.reloadUnified(a)
-									})
-								}
-								sc.DetailFeedback.Set(a.T("prompt_opt_models_fetched", "count", strconv.Itoa(len(res.Models))))
-								sc.DetailFeedbackErr.Set(false)
-							})
-						},
-					})
-				}
 			})
 
-			mq := strings.ToLower(strings.TrimSpace(sc.DetailModelSearch.Get()))
+			// Filtered model rows (reactive)
+			ui.Dynamic(func() {
+				snap := a.Snapshot.Get()
+				uni := sc.Unified.Get()
+				ent := findEntry(snap, uni)
+				if ent == nil {
+					return
+				}
+				p := a.Palette()
+				activeMode := sc.DetailSubTab.Get()
+				if !ent.hasImage {
+					activeMode = "llm"
+				} else if !ent.hasLlm {
+					activeMode = "image"
+				}
+				mq := strings.ToLower(strings.TrimSpace(sc.DetailModelSearch.Get()))
 
-			if activeMode == "image" && uni != nil {
-				var primary, other []SerializedModelSummary
-				for _, m := range uni.AllImageModels {
-					if strings.ToLower(m.ProviderID) != provID {
-						continue
-					}
-					if mq != "" && !strings.Contains(strings.ToLower(m.Name), mq) && !strings.Contains(strings.ToLower(m.ID), mq) {
-						continue
-					}
-					if m.DefaultHidden {
-						other = append(other, m)
-					} else {
-						primary = append(primary, m)
-					}
-				}
-				renderRow := func(m SerializedModelSummary) {
-					mod := m
-					ui.Row().Key("im-"+mod.ID).Style(
-						s.Width(s.Fill), s.MinHeight(30), s.Padding(4, 8),
-						s.Radius(4), s.Background(p.CardBg), s.BorderWidth(1), s.BorderColor(p.Border),
-						s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(6),
-					).Children(func() {
-						ui.Text(mod.Name).Style(s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.FontSize(12), s.TextColor(p.Text))
-						PsSwitch(a, !mod.Hidden, false, func(next bool) {
-							a.RPC("models.toggleVisibility", map[string]any{"modelId": mod.ID, "hidden": !next}, nil, func(error) { sc.reloadUnified(a) })
-						})
-					})
-				}
-				for _, m := range primary {
-					renderRow(m)
-				}
-				if len(other) > 0 {
-					isOpen := sc.OtherModelsOpen.Get() || mq != ""
-					hdr := ui.Row().Style(s.Width(s.Fill), s.Height(26), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Cursor(s.CursorPointer))
-					hdr.OnClick(func() { sc.OtherModelsOpen.Set(!sc.OtherModelsOpen.Peek()) })
-					hdr.Children(func() {
-						ui.Text(fmt.Sprintf("%s (%d)", a.T("settings_group_other_models"), len(other))).
-							Style(s.FontSize(11), s.TextColor(p.TextMuted))
-						ic := IconChevronRight
-						if isOpen {
-							ic = IconChevronDown
+				if activeMode == "image" && uni != nil {
+					var primary, other []SerializedModelSummary
+					for _, m := range uni.AllImageModels {
+						if strings.ToLower(m.ProviderID) != provID {
+							continue
 						}
-						if svg := a.Icons.Get(ic); svg != nil {
-							ui.Icon(svg).Style(s.Width(12), s.Height(12), s.TextColor(p.TextSubtle))
+						if mq != "" && !strings.Contains(strings.ToLower(m.Name), mq) && !strings.Contains(strings.ToLower(m.ID), mq) {
+							continue
 						}
-					})
-					if isOpen {
-						for _, m := range other {
-							renderRow(m)
+						if m.DefaultHidden {
+							other = append(other, m)
+						} else {
+							primary = append(primary, m)
 						}
 					}
-				}
-			}
-
-			if activeMode == "llm" && ent.llmProv != nil {
-				// Manual custom model add bar
-				ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
-					ui.Box().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
-						PsTextField(a, TextFieldOptions{
-							Value: sc.CustomModelDraft, Placeholder: a.T("settings_placeholder_add_model"), Compact: true,
-						})
-					})
-					PsButton(a, ButtonOptions{
-						Label: a.T("btn_add"), Small: true, Variant: BtnPrimary,
-						Disabled: strings.TrimSpace(sc.CustomModelDraft.Get()) == "",
-						OnClick: func() {
-							id := strings.TrimSpace(sc.CustomModelDraft.Peek())
-							if id == "" {
-								return
-							}
-							sc.CustomModelDraft.Set("")
-							a.RPC("settings.addLlmModels", map[string]any{"providerId": provID, "modelIds": []string{id}}, nil, func(error) { sc.reloadUnified(a) })
-						},
-					})
-				})
-
-				for _, m := range ent.llmProv.Models {
-					lm := m
-					if mq != "" && !strings.Contains(strings.ToLower(lm.Label), mq) && !strings.Contains(strings.ToLower(lm.ID), mq) {
-						continue
-					}
-					ui.Row().Key("lm-"+lm.ID).Style(
-						s.Width(s.Fill), s.MinHeight(30), s.Padding(4, 8),
-						s.Radius(4), s.Background(p.CardBg), s.BorderWidth(1), s.BorderColor(p.Border),
-						s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(6),
-					).Children(func() {
-						ui.Text(lm.Label).Style(s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.FontSize(12), s.TextColor(p.Text))
-						ui.Row().Style(s.Align(s.Center), s.Gap(6), s.Shrink(0)).Children(func() {
-							if lm.Removable {
-								PsIconButton(a, IconTrash, a.T("btn_delete"), 20, false, func() {
-									a.RPC("settings.removeLlmModel", map[string]any{"providerId": provID, "modelId": lm.ID}, nil, func(error) { sc.reloadUnified(a) })
-								})
-							}
-							PsSwitch(a, lm.Enabled, false, func(next bool) {
-								a.RPC("settings.setLlmModelEnabled", map[string]any{"providerId": provID, "modelId": lm.ID, "enabled": next}, nil, func(error) { sc.reloadUnified(a) })
+					renderRow := func(m SerializedModelSummary) {
+						mod := m
+						ui.Row().Key("im-"+mod.ID).Style(
+							s.Width(s.Fill), s.MinHeight(30), s.Padding(4, 8),
+							s.Radius(4), s.Background(p.CardBg), s.BorderWidth(1), s.BorderColor(p.Border),
+							s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(6),
+						).Children(func() {
+							ui.Text(mod.Name).Style(s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.FontSize(12), s.TextColor(p.Text))
+							PsSwitch(a, !mod.Hidden, false, func(next bool) {
+								a.RPC("models.toggleVisibility", map[string]any{"modelId": mod.ID, "hidden": !next}, nil, func(error) { sc.reloadUnified(a) })
 							})
 						})
-					})
+					}
+					for _, m := range primary {
+						renderRow(m)
+					}
+					if len(other) > 0 {
+						isOpen := sc.OtherModelsOpen.Get() || mq != ""
+						hdr := ui.Row().Style(s.Width(s.Fill), s.Height(26), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Cursor(s.CursorPointer))
+						hdr.OnClick(func() { sc.OtherModelsOpen.Set(!sc.OtherModelsOpen.Peek()) })
+						hdr.Children(func() {
+							ui.Text(fmt.Sprintf("%s (%d)", a.T("settings_group_other_models"), len(other))).
+								Style(s.FontSize(11), s.TextColor(p.TextMuted))
+							ic := IconChevronRight
+							if isOpen {
+								ic = IconChevronDown
+							}
+							if svg := a.Icons.Get(ic); svg != nil {
+								ui.Icon(svg).Style(s.Width(12), s.Height(12), s.TextColor(p.TextSubtle))
+							}
+						})
+						if isOpen {
+							for _, m := range other {
+								renderRow(m)
+							}
+						}
+					}
 				}
-			}
+
+				if activeMode == "llm" && ent.llmProv != nil {
+					for _, m := range ent.llmProv.Models {
+						lm := m
+						if mq != "" && !strings.Contains(strings.ToLower(lm.Label), mq) && !strings.Contains(strings.ToLower(lm.ID), mq) {
+							continue
+						}
+						ui.Row().Key("lm-"+lm.ID).Style(
+							s.Width(s.Fill), s.MinHeight(30), s.Padding(4, 8),
+							s.Radius(4), s.Background(p.CardBg), s.BorderWidth(1), s.BorderColor(p.Border),
+							s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(6),
+						).Children(func() {
+							ui.Text(lm.Label).Style(s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.FontSize(12), s.TextColor(p.Text))
+							ui.Row().Style(s.Align(s.Center), s.Gap(6), s.Shrink(0)).Children(func() {
+								if lm.Removable {
+									PsIconButton(a, IconTrash, a.T("btn_delete"), 20, false, func() {
+										a.RPC("settings.removeLlmModel", map[string]any{"providerId": provID, "modelId": lm.ID}, nil, func(error) { sc.reloadUnified(a) })
+									})
+								}
+								PsSwitch(a, lm.Enabled, false, func(next bool) {
+									a.RPC("settings.setLlmModelEnabled", map[string]any{"providerId": provID, "modelId": lm.ID, "enabled": next}, nil, func(error) { sc.reloadUnified(a) })
+								})
+							})
+						})
+					}
+				}
+			})
 		})
 	})
 }
 
-func renderComfyDetailSubpage(a *AppState, sc *SettingsController, snap *HostSnapshot) {
-	p := a.Palette()
-	uni := sc.Unified.Get()
-	var records []SerializedComfyWorkflowRecord
-	if uni != nil {
-		records = uni.ComfyRecords
-	}
-
+func renderComfyDetailSubpage(a *AppState, sc *SettingsController) {
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
-		ui.Row().Style(
-			s.Width(s.Fill), s.Height(32), s.Padding(0, 10),
-			s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8),
-			s.BorderWidth(0, 0, 1, 0), s.BorderColor(p.Divider), s.Shrink(0),
-		).Children(func() {
-			ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
-				PsIconButton(a, IconChevronLeft, a.T("settings_back"), 24, false, func() {
-					a.SettingsProviderID.Set("")
+		ui.Dynamic(func() {
+			snap := a.Snapshot.Get()
+			if snap == nil {
+				return
+			}
+			p := a.Palette()
+			ui.Row().Style(
+				s.Width(s.Fill), s.Height(32), s.Padding(0, 10),
+				s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8),
+				s.BorderWidth(0, 0, 1, 0), s.BorderColor(p.Divider), s.Shrink(0),
+			).Children(func() {
+				ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
+					PsIconButton(a, IconChevronLeft, a.T("settings_back"), 24, false, func() {
+						a.SettingsProviderID.Set("")
+					})
+					ui.Text("ComfyUI").Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(p.Text))
 				})
-				ui.Text("ComfyUI").Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(p.Text))
-			})
-			PsSwitch(a, snap.Settings.ComfyConfig.Enabled, false, func(next bool) {
-				a.RPC("comfy.saveConfig", map[string]any{"enabled": next}, nil, func(error) { sc.reloadUnified(a) })
+				PsSwitch(a, snap.Settings.ComfyConfig.Enabled, false, func(next bool) {
+					a.RPC("comfy.saveConfig", map[string]any{"enabled": next}, nil, func(error) { sc.reloadUnified(a) })
+				})
 			})
 		})
 
@@ -710,9 +800,9 @@ func renderComfyDetailSubpage(a *AppState, sc *SettingsController, snap *HostSna
 			s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Overflow(s.Scroll),
 			s.Padding(10, 12), s.Gap(10),
 		).Children(func() {
-			// Server URL
+			// Server URL & Access token (stably mounted)
 			ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-				ui.Text(a.T("comfy_server_url")).Style(s.FontSize(12), s.TextColor(p.TextMuted))
+				ui.Text(func() string { return a.T("comfy_server_url") }).Style(s.FontSize(12), s.TextColor(func() s.Color { return a.Palette().TextMuted }))
 				PsTextField(a, TextFieldOptions{
 					Value: sc.ComfyURLDraft, Placeholder: "http://127.0.0.1:8188",
 					OnSubmit: func(u string) {
@@ -720,195 +810,217 @@ func renderComfyDetailSubpage(a *AppState, sc *SettingsController, snap *HostSna
 					},
 				})
 			})
-
-			// Access token
 			ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-				ui.Text(a.T("comfy_token")).Style(s.FontSize(12), s.TextColor(p.TextMuted))
+				ui.Text(func() string { return a.T("comfy_token") }).Style(s.FontSize(12), s.TextColor(func() s.Color { return a.Palette().TextMuted }))
 				PsTextField(a, TextFieldOptions{
-					Value: sc.ComfyTokenDraft, Placeholder: a.T("comfy_placeholder_token"), Password: true,
+					Value: sc.ComfyTokenDraft, PlaceholderFn: func() string { return a.T("comfy_placeholder_token") }, Password: true,
 					OnSubmit: func(tok string) {
 						a.RPC("comfy.saveToken", map[string]any{"token": tok}, nil, nil)
 					},
 				})
 			})
 
-			// Action buttons: Test, Sync, Import JSON, Free VRAM
-			busy := sc.ComfyBusy.Get()
-			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(6)).Children(func() {
-				PsButton(a, ButtonOptions{
-					Label: a.T("comfy_btn_test"), Small: true, Variant: BtnSecondary, Disabled: busy,
-					OnClick: func() {
-						sc.ComfyBusy.Set(true)
-						sc.ComfyFeedback.Set("")
-						var res ComfyTestResult
-						a.RPC("comfy.testConnection", map[string]any{
-							"baseUrl": sc.ComfyURLDraft.Peek(),
-							"token":   sc.ComfyTokenDraft.Peek(),
-						}, &res, func(err error) {
-							sc.ComfyBusy.Set(false)
-							if err != nil {
-								sc.ComfyFeedback.Set(err.Error())
-								sc.ComfyFeedbackErr.Set(true)
-								return
-							}
-							lbl := a.T("comfy_status_connected_vanilla")
-							if res.BridgeAvailable {
-								lbl = a.T("comfy_status_connected_bridge")
-							}
-							if res.ComfyUIVersion != "" {
-								lbl += " · v" + res.ComfyUIVersion
-							}
-							sc.ComfyFeedback.Set(lbl)
-							sc.ComfyFeedbackErr.Set(false)
-							sc.reloadUnified(a)
-							if tour := a.Tour.Peek(); tour != nil && tour.Flow == "local" && tour.Step == 0 {
-								a.Tour.Set(&OnboardingTourState{Flow: "local", Step: 1})
-							}
-						})
-					},
-				})
-				PsButton(a, ButtonOptions{
-					Label: a.T("comfy_btn_sync"), Small: true, Variant: BtnSecondary, Disabled: busy,
-					OnClick: func() {
-						sc.ComfyBusy.Set(true)
-						var res ComfySyncResult
-						a.RPC("comfy.syncWorkflows", map[string]any{
-							"baseUrl": sc.ComfyURLDraft.Peek(),
-							"token":   sc.ComfyTokenDraft.Peek(),
-						}, &res, func(err error) {
-							sc.ComfyBusy.Set(false)
-							if err != nil {
-								sc.ComfyFeedback.Set(err.Error())
-								sc.ComfyFeedbackErr.Set(true)
-								return
-							}
-							sc.ComfyFeedback.Set(a.T("comfy_status_synced", "count", strconv.Itoa(res.SyncedCount)))
-							sc.ComfyFeedbackErr.Set(false)
-							sc.reloadUnified(a)
-						})
-					},
-				})
-				PsButton(a, ButtonOptions{
-					Label: a.T("comfy_btn_import"), Small: true, Variant: BtnSecondary, Disabled: busy,
-					OnClick: func() {
-						sc.ComfyBusy.Set(true)
-						var res ComfyImportResult
-						a.RPC("comfy.importJson", nil, &res, func(err error) {
-							sc.ComfyBusy.Set(false)
-							if err != nil {
-								sc.ComfyFeedback.Set(err.Error())
-								sc.ComfyFeedbackErr.Set(true)
-								return
-							}
-							if res.ImportedName != "" {
-								sc.ComfyFeedback.Set(a.T("comfy_status_imported", "name", res.ImportedName))
-								sc.ComfyFeedbackErr.Set(false)
-							}
-							sc.reloadUnified(a)
-						})
-					},
-				})
-				PsButton(a, ButtonOptions{
-					Label: a.T("comfy_btn_free_vram"), Small: true, Variant: BtnSecondary, Disabled: busy,
-					OnClick: func() {
-						sc.ComfyBusy.Set(true)
-						a.RPC("comfy.freeMemory", map[string]any{
-							"baseUrl": sc.ComfyURLDraft.Peek(),
-							"token":   sc.ComfyTokenDraft.Peek(),
-						}, nil, func(err error) {
-							sc.ComfyBusy.Set(false)
-							if err != nil {
-								sc.ComfyFeedback.Set(err.Error())
-								sc.ComfyFeedbackErr.Set(true)
-							} else {
-								sc.ComfyFeedback.Set(a.T("comfy_status_vram_freed"))
-								sc.ComfyFeedbackErr.Set(false)
-							}
-						})
-					},
-				})
-			})
-
-			PsCheckbox(a, snap.Settings.ShowComfyTelemetry, a.T("checkbox_show_comfy_telemetry"), false, func(v bool) {
-				a.RPC("settings.setShowComfyTelemetry", map[string]any{"enabled": v}, nil, nil)
-			})
-
-			if fb := sc.ComfyFeedback.Get(); fb != "" {
-				col := p.Success
-				if sc.ComfyFeedbackErr.Get() {
-					col = p.DangerText
+			// Reactive action buttons, feedback, telemetry, workflows & preflight
+			ui.Dynamic(func() {
+				snap := a.Snapshot.Get()
+				if snap == nil {
+					return
 				}
-				ui.Text(fb).Style(s.FontSize(11), s.TextColor(col))
-			}
-
-			PsDivider(a)
-			ui.Text(fmt.Sprintf("%s (%d)", a.T("comfy_workflows_title"), len(records))).
-				Style(s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(p.TextSubtle))
-
-			if len(records) == 0 {
-				ui.Text(a.T("comfy_workflows_empty")).Style(s.FontSize(11), s.TextColor(p.TextSubtle))
-			} else {
-				for _, r := range records {
-					rec := r
-					ui.Column().Key("wf-"+rec.ID).Style(
-						s.Width(s.Fill), s.Padding(7, 9), s.Gap(6), s.Radius(5),
-						s.Background(p.CardBg), s.BorderWidth(1), s.BorderColor(p.Border),
-					).Children(func() {
-						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(6)).Children(func() {
-							ui.Text(rec.Name).Style(s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.FontSize(12), s.TextColor(p.Text))
-							PsSwitch(a, rec.Enabled, false, func(next bool) {
-								a.RPC("comfy.toggleWorkflow", map[string]any{"workflowId": rec.ID, "enabled": next}, nil, func(error) { sc.reloadUnified(a) })
-							})
+				p := a.Palette()
+				uni := sc.Unified.Get()
+				var records []SerializedComfyWorkflowRecord
+				if uni != nil {
+					records = uni.ComfyRecords
+				}
+				busy := sc.ComfyBusy.Get()
+				ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
+					ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(6)).Children(func() {
+						PsButton(a, ButtonOptions{
+							Label: a.T("comfy_btn_test"), Small: true, Variant: BtnSecondary, Disabled: busy,
+							OnClick: func() {
+								sc.ComfyBusy.Set(true)
+								sc.ComfyFeedback.Set("")
+								var res ComfyTestResult
+								a.RPC("comfy.testConnection", map[string]any{
+									"baseUrl": sc.ComfyURLDraft.Peek(),
+									"token":   sc.ComfyTokenDraft.Peek(),
+								}, &res, func(err error) {
+									sc.ComfyBusy.Set(false)
+									if err != nil {
+										sc.ComfyFeedback.Set(err.Error())
+										sc.ComfyFeedbackErr.Set(true)
+										return
+									}
+									lbl := a.T("comfy_status_connected_vanilla")
+									if res.BridgeAvailable {
+										lbl = a.T("comfy_status_connected_bridge")
+									}
+									if res.ComfyUIVersion != "" {
+										lbl += " · v" + res.ComfyUIVersion
+									}
+									sc.ComfyFeedback.Set(lbl)
+									sc.ComfyFeedbackErr.Set(false)
+									sc.reloadUnified(a)
+									if tour := a.Tour.Peek(); tour != nil && tour.Flow == "local" && tour.Step == 0 {
+										a.Tour.Set(&OnboardingTourState{Flow: "local", Step: 1})
+									}
+								})
+							},
 						})
-						ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
-							PsButton(a, ButtonOptions{
-								Label: a.T("comfy_btn_preflight"), Small: true, Variant: BtnSecondary, Disabled: busy,
-								OnClick: func() {
-									sc.ComfyBusy.Set(true)
-									var pre ComfyPreflightResult
-									a.RPC("comfy.preflight", map[string]any{
-										"workflowId": rec.ID,
-										"baseUrl":    sc.ComfyURLDraft.Peek(),
-										"token":      sc.ComfyTokenDraft.Peek(),
-									}, &pre, func(err error) {
-										sc.ComfyBusy.Set(false)
-										if err != nil {
-											a.PushToast("error", err.Error())
-											return
-										}
-										if pre.OK {
+						PsButton(a, ButtonOptions{
+							Label: a.T("comfy_btn_sync"), Small: true, Variant: BtnSecondary, Disabled: busy,
+							OnClick: func() {
+								sc.ComfyBusy.Set(true)
+								var res ComfySyncResult
+								a.RPC("comfy.syncWorkflows", map[string]any{
+									"baseUrl": sc.ComfyURLDraft.Peek(),
+									"token":   sc.ComfyTokenDraft.Peek(),
+								}, &res, func(err error) {
+									sc.ComfyBusy.Set(false)
+									if err != nil {
+										sc.ComfyFeedback.Set(err.Error())
+										sc.ComfyFeedbackErr.Set(true)
+										return
+									}
+									sc.ComfyFeedback.Set(a.T("comfy_status_synced", "count", strconv.Itoa(res.SyncedCount)))
+									sc.ComfyFeedbackErr.Set(false)
+									sc.reloadUnified(a)
+								})
+							},
+						})
+						PsButton(a, ButtonOptions{
+							Label: a.T("comfy_btn_import"), Small: true, Variant: BtnSecondary, Disabled: busy,
+							OnClick: func() {
+								sc.ComfyBusy.Set(true)
+								var res ComfyImportResult
+								a.RPC("comfy.importJson", nil, &res, func(err error) {
+									sc.ComfyBusy.Set(false)
+									if err != nil {
+										sc.ComfyFeedback.Set(err.Error())
+										sc.ComfyFeedbackErr.Set(true)
+										return
+									}
+									if res.ImportedName != "" {
+										sc.ComfyFeedback.Set(a.T("comfy_status_imported", "name", res.ImportedName))
+										sc.ComfyFeedbackErr.Set(false)
+									}
+									sc.reloadUnified(a)
+								})
+							},
+						})
+						PsButton(a, ButtonOptions{
+							Label: a.T("comfy_btn_free_vram"), Small: true, Variant: BtnSecondary, Disabled: busy,
+							OnClick: func() {
+								sc.ComfyBusy.Set(true)
+								a.RPC("comfy.freeMemory", map[string]any{
+									"baseUrl": sc.ComfyURLDraft.Peek(),
+									"token":   sc.ComfyTokenDraft.Peek(),
+								}, nil, func(err error) {
+									sc.ComfyBusy.Set(false)
+									if err != nil {
+										sc.ComfyFeedback.Set(err.Error())
+										sc.ComfyFeedbackErr.Set(true)
+									} else {
+										sc.ComfyFeedback.Set(a.T("comfy_status_vram_freed"))
+										sc.ComfyFeedbackErr.Set(false)
+									}
+								})
+							},
+						})
+					})
+
+					PsCheckbox(a, snap.Settings.ShowComfyTelemetry, a.T("checkbox_show_comfy_telemetry"), false, func(v bool) {
+						a.RPC("settings.setShowComfyTelemetry", map[string]any{"enabled": v}, nil, nil)
+					})
+
+					if fb := sc.ComfyFeedback.Get(); fb != "" {
+						col := p.Success
+						if sc.ComfyFeedbackErr.Get() {
+							col = p.DangerText
+						}
+						ui.Text(fb).Style(s.FontSize(11), s.TextColor(col))
+					}
+
+					PsDivider(a)
+					ui.Text(fmt.Sprintf("%s (%d)", a.T("comfy_workflows_title"), len(records))).
+						Style(s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(p.TextSubtle))
+
+					if len(records) == 0 {
+						ui.Text(a.T("comfy_workflows_empty")).Style(s.FontSize(11), s.TextColor(p.TextSubtle))
+					} else {
+						for _, r := range records {
+							rec := r
+							ui.Column().Key("wf-"+rec.ID).Style(
+								s.Width(s.Fill), s.Padding(7, 9), s.Gap(6), s.Radius(5),
+								s.Background(p.CardBg), s.BorderWidth(1), s.BorderColor(p.Border),
+							).Children(func() {
+								ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(6)).Children(func() {
+									ui.Text(rec.Name).Style(s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.FontSize(12), s.TextColor(p.Text))
+									PsSwitch(a, rec.Enabled, false, func(next bool) {
+										a.RPC("comfy.toggleWorkflow", map[string]any{"workflowId": rec.ID, "enabled": next}, nil, func(error) { sc.reloadUnified(a) })
+									})
+								})
+								ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+									PsButton(a, ButtonOptions{
+										Label: a.T("comfy_btn_preflight"), Small: true, Variant: BtnSecondary, Disabled: busy,
+										OnClick: func() {
+											sc.ComfyBusy.Set(true)
+											var pre ComfyPreflightResult
+											a.RPC("comfy.preflight", map[string]any{
+												"workflowId": rec.ID,
+												"baseUrl":    sc.ComfyURLDraft.Peek(),
+												"token":      sc.ComfyTokenDraft.Peek(),
+											}, &pre, func(err error) {
+												sc.ComfyBusy.Set(false)
+												if err != nil {
+													a.PushToast("error", err.Error())
+													return
+												}
+												if pre.OK {
+													sc.ComfyPreflightRes.Set(nil)
+													a.PushToast("success", a.T("comfy_preflight_ok"))
+													return
+												}
+												cp := pre
+												sc.ComfyPreflightID.Set(rec.ID)
+												sc.ComfyPreflightRes.Set(&cp)
+												sc.ComfyOverrides.Set(initPreflightOverrides(&cp))
+											})
+										},
+									})
+									PsIconButton(a, IconTrash, a.T("btn_delete"), 22, false, func() {
+										a.RPC("comfy.deleteWorkflow", map[string]any{"workflowId": rec.ID}, nil, func(error) { sc.reloadUnified(a) })
+									})
+								})
+
+								if pre := sc.ComfyPreflightRes.Get(); pre != nil && sc.ComfyPreflightID.Get() == rec.ID {
+									renderComfyPreflightCard(a, pre, sc.ComfyOverrides, busy, a.T("comfy_preflight_apply_save"), func(ov map[string]string) {
+										a.RPC("comfy.saveModelOverrides", map[string]any{"workflowId": rec.ID, "overrides": ov}, nil, func(error) {
 											sc.ComfyPreflightRes.Set(nil)
 											a.PushToast("success", a.T("comfy_preflight_ok"))
-											return
-										}
-										cp := pre
-										sc.ComfyPreflightID.Set(rec.ID)
-										sc.ComfyPreflightRes.Set(&cp)
-										sc.ComfyOverrides.Set(initPreflightOverrides(&cp))
-									})
-								},
+										})
+									}, func() { sc.ComfyPreflightRes.Set(nil) })
+								}
 							})
-							PsIconButton(a, IconTrash, a.T("btn_delete"), 22, false, func() {
-								a.RPC("comfy.deleteWorkflow", map[string]any{"workflowId": rec.ID}, nil, func(error) { sc.reloadUnified(a) })
-							})
-						})
-
-						if pre := sc.ComfyPreflightRes.Get(); pre != nil && sc.ComfyPreflightID.Get() == rec.ID {
-							renderComfyPreflightCard(a, pre, sc.ComfyOverrides, busy, a.T("comfy_preflight_apply_save"), func(ov map[string]string) {
-								a.RPC("comfy.saveModelOverrides", map[string]any{"workflowId": rec.ID, "overrides": ov}, nil, func(error) {
-									sc.ComfyPreflightRes.Set(nil)
-									a.PushToast("success", a.T("comfy_preflight_ok"))
-								})
-							}, func() { sc.ComfyPreflightRes.Set(nil) })
 						}
-					})
-				}
-			}
+					}
+				})
+			})
 		})
 	})
 }
 
-func renderDefaultsTab(a *AppState, sc *SettingsController, snap *HostSnapshot) {
+func renderDefaultsTab(a *AppState, sc *SettingsController) {
+	ui.Dynamic(func() {
+		snap := a.Snapshot.Get()
+		if snap == nil {
+			return
+		}
+		renderDefaultsTabBody(a, sc, snap)
+	})
+}
+
+func renderDefaultsTabBody(a *AppState, sc *SettingsController, snap *HostSnapshot) {
 	p := a.Palette()
 	st := snap.Settings
 	uni := sc.Unified.Get()
@@ -1035,7 +1147,17 @@ func renderDefaultsTab(a *AppState, sc *SettingsController, snap *HostSnapshot) 
 	})
 }
 
-func renderGeneralTab(a *AppState, sc *SettingsController, snap *HostSnapshot) {
+func renderGeneralTab(a *AppState, sc *SettingsController) {
+	ui.Dynamic(func() {
+		snap := a.Snapshot.Get()
+		if snap == nil {
+			return
+		}
+		renderGeneralTabBody(a, sc, snap)
+	})
+}
+
+func renderGeneralTabBody(a *AppState, sc *SettingsController, snap *HostSnapshot) {
 	p := a.Palette()
 	st := snap.Settings
 

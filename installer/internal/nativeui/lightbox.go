@@ -93,11 +93,17 @@ func ResolveWheelZoom(curZoom, deltaY float64) float64 {
 //   - Seamless low-res thumb -> full-res GPU bitmap swap with zero flicker
 //   - Prev/Next keyboard & button navigation + Place / Use as Ref / Save bottom bar
 func RenderLightbox(a *AppState) {
-	lb := a.Lightbox.Get()
-	if lb == nil || len(lb.Items) == 0 {
-		return
-	}
-	p := a.Palette()
+	ui.Dynamic(func() {
+		lb := a.Lightbox.Get()
+		if lb == nil || len(lb.Items) == 0 {
+			return
+		}
+		renderLightboxOpen(a, lb)
+	})
+}
+
+func renderLightboxOpen(a *AppState, lb *LightboxState) {
+	p := a.PalettePeek()
 	idx := lb.Index
 	if idx < 0 || idx >= len(lb.Items) {
 		idx = 0
@@ -105,11 +111,6 @@ func RenderLightbox(a *AppState) {
 	item := lb.Items[idx]
 
 	vpSig := ui.NewSignalFunc(LightboxViewport{Zoom: 1, TX: 0, TY: 0}, nil)
-	lastIdxSig := ui.NewSignal(idx)
-	if lastIdxSig.Peek() != idx {
-		lastIdxSig.Set(idx)
-		vpSig.Set(LightboxViewport{Zoom: 1, TX: 0, TY: 0})
-	}
 
 	var stageW, stageH float64 = 320, 460
 	var natW, natH float64 = 1024, 1024
@@ -179,9 +180,10 @@ func RenderLightbox(a *AppState) {
 			ui.Text(titleTxt).Style(s.FontSize(12), s.TextColor(s.Hex("#E6E6E6")))
 
 			ui.Row().Style(s.Align(s.Center), s.Gap(4)).Children(func() {
-				vp := vpSig.Get()
 				PsIconButton(a, IconZoomOut, a.T("lightbox_zoom_out"), 24, false, func() { zoomStep(1.0 / 1.25) })
-				ui.Text(fmt.Sprintf("%d%%", int(math.Round(vp.Zoom*100)))).Style(
+				ui.Text(func() string {
+					return fmt.Sprintf("%d%%", int(math.Round(vpSig.Get().Zoom*100)))
+				}).Style(
 					s.MinWidth(38), s.FontSize(11), s.TextColor(s.Hex("#D4D4D4")),
 				)
 				PsIconButton(a, IconZoomIn, a.T("lightbox_zoom_in"), 24, false, func() { zoomStep(1.25) })
@@ -257,8 +259,7 @@ func RenderLightbox(a *AppState) {
 		})
 
 		stage.Draw(func(pt *ui.Painter, r ui.Rect) {
-			_ = a.ImageTick.Get()
-			vp := vpSig.Get()
+			vp := vpSig.Peek()
 			stageW, stageH = float64(r.W), float64(r.H)
 
 			// Seamless HD upgrade: request FullURL (up to 2400px), fall back to ThumbURL while loading.
@@ -292,6 +293,11 @@ func RenderLightbox(a *AppState) {
 			} else if imgEntry.SVG != nil {
 				pt.Image(imgEntry.SVG, dst, ui.Contain)
 			}
+		})
+		ui.Effect(func() {
+			_ = vpSig.Get()
+			_ = a.ImageTick.Get()
+			stage.Repaint()
 		})
 
 		// Prev / Next floating overlay buttons inside stage when multiple images
@@ -335,89 +341,90 @@ func RenderLightbox(a *AppState) {
 
 		// Bottom Action Bar (Place to Canvas / Use as Reference / Save)
 		if item.TaskID != "" && (item.CanPlace || item.CanRef || item.CanSave) {
-			ui.Row().Style(
-				s.Width(s.Fill),
-				s.Padding(8, 12),
-				s.Align(s.Center),
-				s.Justify(s.Center),
-				s.Gap(8),
-				s.Background(s.RGBA(0, 0, 0, 0.55)),
-				s.BorderWidth(1, 0, 0, 0),
-				s.BorderColor(s.RGBA(255, 255, 255, 0.10)),
-				s.Shrink(0),
-			).Children(func() {
-				if item.CanPlace {
-					placeKey := fmt.Sprintf("thumb:%s:%d", item.TaskID, item.Index)
-					placing := a.IsPending(placeKey)
-					lbl := a.T("btn_place_to_canvas")
-					if placing {
-						lbl = a.T("btn_placing")
-					}
-					PsButton(a, ButtonOptions{
-						Label:    lbl,
-						Small:    true,
-						Variant:  BtnPrimary,
-						Loading:  placing,
-						Disabled: placing,
-						OnClick: func() {
-							// Locate live task to pick placeToolResult vs placeResult accurately.
-							var task *SerializedTask
-							if snap := a.Snapshot.Peek(); snap != nil {
-								for i := range snap.Tasks {
-									if snap.Tasks[i].TaskID == item.TaskID {
-										cp := snap.Tasks[i]
-										task = &cp
-										break
+			ui.Dynamic(func() {
+				ui.Row().Style(
+					s.Width(s.Fill),
+					s.Padding(8, 12),
+					s.Align(s.Center),
+					s.Justify(s.Center),
+					s.Gap(8),
+					s.Background(s.RGBA(0, 0, 0, 0.55)),
+					s.BorderWidth(1, 0, 0, 0),
+					s.BorderColor(s.RGBA(255, 255, 255, 0.10)),
+					s.Shrink(0),
+				).Children(func() {
+					if item.CanPlace {
+						placeKey := fmt.Sprintf("thumb:%s:%d", item.TaskID, item.Index)
+						placing := a.IsPending(placeKey)
+						lbl := a.T("btn_place_to_canvas")
+						if placing {
+							lbl = a.T("btn_placing")
+						}
+						PsButton(a, ButtonOptions{
+							Label:    lbl,
+							Small:    true,
+							Variant:  BtnPrimary,
+							Loading:  placing,
+							Disabled: placing,
+							OnClick: func() {
+								var task *SerializedTask
+								if snap := a.Snapshot.Peek(); snap != nil {
+									for i := range snap.Tasks {
+										if snap.Tasks[i].TaskID == item.TaskID {
+											cp := snap.Tasks[i]
+											task = &cp
+											break
+										}
 									}
 								}
-							}
-							method := "tasks.placeResult"
-							args := map[string]any{"taskId": item.TaskID, "urlIndex": item.Index}
-							if task != nil && task.ToolResultKind != "" {
-								method = "tasks.placeToolResult"
-								if task.ToolResultKind == "upscale" {
-									args = map[string]any{"taskId": item.TaskID, "destination": "new-document"}
-								} else if task.ToolResultKind != "comfyui-outputs" {
-									args = map[string]any{"taskId": item.TaskID}
+								method := "tasks.placeResult"
+								args := map[string]any{"taskId": item.TaskID, "urlIndex": item.Index}
+								if task != nil && task.ToolResultKind != "" {
+									method = "tasks.placeToolResult"
+									if task.ToolResultKind == "upscale" {
+										args = map[string]any{"taskId": item.TaskID, "destination": "new-document"}
+									} else if task.ToolResultKind != "comfyui-outputs" {
+										args = map[string]any{"taskId": item.TaskID}
+									}
 								}
-							}
-							runTrackedTaskRPC(a, placeKey, method, args, a.T("error_place_failed"))
-						},
-					})
-				}
-				if item.CanRef {
-					PsButton(a, ButtonOptions{
-						Label:   a.T("task_use_as_ref"),
-						Icon:    IconPlus,
-						Small:   true,
-						Variant: BtnSecondary,
-						OnClick: func() {
-							u := item.FullURL
-							if u == "" {
-								u = item.ThumbURL
-							}
-							a.SendToReference(u, a.T("task_result_alt", "index", strconv.Itoa(item.Index+1)))
-						},
-					})
-				}
-				if item.CanSave {
-					PsButton(a, ButtonOptions{
-						Label:   a.T("task_save_result"),
-						Icon:    IconDownload,
-						Small:   true,
-						Variant: BtnSecondary,
-						OnClick: func() {
-							a.RPC("tasks.saveResult", map[string]any{
-								"taskId": item.TaskID,
-								"index":  item.Index,
-							}, nil, func(err error) {
-								if err != nil {
-									a.PushToast("error", err.Error())
+								runTrackedTaskRPC(a, placeKey, method, args, a.T("error_place_failed"))
+							},
+						})
+					}
+					if item.CanRef {
+						PsButton(a, ButtonOptions{
+							Label:   a.T("task_use_as_ref"),
+							Icon:    IconPlus,
+							Small:   true,
+							Variant: BtnSecondary,
+							OnClick: func() {
+								u := item.FullURL
+								if u == "" {
+									u = item.ThumbURL
 								}
-							})
-						},
-					})
-				}
+								a.SendToReference(u, a.T("task_result_alt", "index", strconv.Itoa(item.Index+1)))
+							},
+						})
+					}
+					if item.CanSave {
+						PsButton(a, ButtonOptions{
+							Label:   a.T("task_save_result"),
+							Icon:    IconDownload,
+							Small:   true,
+							Variant: BtnSecondary,
+							OnClick: func() {
+								a.RPC("tasks.saveResult", map[string]any{
+									"taskId": item.TaskID,
+									"index":  item.Index,
+								}, nil, func(err error) {
+									if err != nil {
+										a.PushToast("error", err.Error())
+									}
+								})
+							},
+						})
+					}
+				})
 			})
 		}
 		_ = p
