@@ -247,6 +247,7 @@ func (f *Follower) SetCollapsed(bool, int) bool     { return false }
 func (f *Follower) BeginBallDrag()                  {}
 func (f *Follower) UpdateBallDrag()                 {}
 func (f *Follower) EndBallDrag()                    {}
+func (f *Follower) NotifyMoveSizeEnd()              {}
 
 func (f *Follower) Restore(st WindowState) {
 	api := loadDarwinAPIs()

@@ -227,15 +227,32 @@ type ToolParamOption struct {
 
 // ToolParamDef mirrors core/types/tool ToolParamDef.
 type ToolParamDef struct {
-	Key         string            `json:"key"`
-	Label       string            `json:"label"`
-	Type        string            `json:"type"` // text | number | select | checkbox | folder-list
+	ID          string            `json:"id"`
+	Label       string            `json:"label,omitempty"`
+	Type        string            `json:"type"` // checkbox | slider | select | textfield | number | save_target_list
 	Default     any               `json:"default,omitempty"`
-	Options     []ToolParamOption `json:"options,omitempty"`
+	Options     []json.RawMessage `json:"options,omitempty"`
 	Min         *float64          `json:"min,omitempty"`
 	Max         *float64          `json:"max,omitempty"`
 	Step        *float64          `json:"step,omitempty"`
 	Placeholder string            `json:"placeholder,omitempty"`
+}
+
+// ParseOptions normalizes ToolParamDef.Options (string or {value,label}).
+func (d ToolParamDef) ParseOptions() []ToolParamOption {
+	out := make([]ToolParamOption, 0, len(d.Options))
+	for _, raw := range d.Options {
+		var s string
+		if json.Unmarshal(raw, &s) == nil {
+			out = append(out, ToolParamOption{Value: s, Label: s})
+			continue
+		}
+		var o ToolParamOption
+		if json.Unmarshal(raw, &o) == nil {
+			out = append(out, o)
+		}
+	}
+	return out
 }
 
 // SerializedToolDef mirrors protocol.ts SerializedToolDef.
@@ -395,15 +412,19 @@ type OutpaintRect struct {
 	Top    float64 `json:"top"`
 	Right  float64 `json:"right"`
 	Bottom float64 `json:"bottom"`
+	Width  float64 `json:"width,omitempty"`
+	Height float64 `json:"height,omitempty"`
 }
 
 // OutpaintDetectedExpansion mirrors store/outpaint-store OutpaintDetectedExpansion.
 type OutpaintDetectedExpansion struct {
-	Expansion          OutpaintExpansion `json:"expansion"`
-	OriginalRect       OutpaintRect      `json:"originalRect"`
-	NewWidth           int               `json:"newWidth"`
-	NewHeight          int               `json:"newHeight"`
-	AlreadyExpanded    bool              `json:"alreadyExpanded"`
+	Top          int           `json:"top"`
+	Right        int           `json:"right"`
+	Bottom       int           `json:"bottom"`
+	Left         int           `json:"left"`
+	Source       string        `json:"source,omitempty"`
+	OriginalRect *OutpaintRect `json:"originalRect,omitempty"`
+	HasCrop      bool          `json:"hasCrop,omitempty"`
 }
 
 // HostSnapshot mirrors protocol.ts HostSnapshot.
@@ -614,9 +635,12 @@ type ComfyImportResult struct {
 // OutpaintCanvasContext mirrors photoshop/commands/outpaint-crop OutpaintCanvasContext.
 type OutpaintCanvasContext struct {
 	DocumentID         int           `json:"documentId"`
+	DocumentName       string        `json:"documentName,omitempty"`
 	Width              int           `json:"width"`
 	Height             int           `json:"height"`
-	IsArtboardDocument bool          `json:"isArtboardDocument"`
+	WorkingWidth       int           `json:"workingWidth"`
+	WorkingHeight      int           `json:"workingHeight"`
+	IsArtboard         bool          `json:"isArtboard"`
 	ActiveArtboardID   *int          `json:"activeArtboardId"`
 	ActiveArtboardName string        `json:"activeArtboardName,omitempty"`
 	ActiveArtboardRect *OutpaintRect `json:"activeArtboardRect,omitempty"`
@@ -712,13 +736,20 @@ type ManagedLlmProvider struct {
 
 // UnifiedSettingsState mirrors settings.getUnifiedState RPC result.
 type UnifiedSettingsState struct {
-	Providers       []SerializedProviderInfo `json:"providers"`
-	AllModels       []SerializedModelSummary `json:"allModels"`
-	APIKeys         map[string]string        `json:"apiKeys"`
-	DedicatedLlmKey map[string]string        `json:"dedicatedLlmKeys"`
-	LlmProviders    []ManagedLlmProvider     `json:"llmProviders"`
-	ComfyState      ComfyStateResult         `json:"comfyState"`
-	Raw             json.RawMessage          `json:"-"`
+	ProviderKeys         map[string]string               `json:"providerKeys"`
+	AllImageModels       []SerializedModelSummary        `json:"allImageModels"`
+	ComfyToken           string                          `json:"comfyToken"`
+	ComfyRecords         []SerializedComfyWorkflowRecord `json:"comfyRecords"`
+	LlmProviders         []ManagedLlmProvider            `json:"llmProviders"`
+	PromptOptConfig      PromptOptimizationConfig        `json:"promptOptConfig"`
+	PromptOptRecommended *RecommendedPromptOptCandidate  `json:"promptOptRecommended"`
+	PromptOptResolved    struct {
+		Ready        bool   `json:"ready"`
+		ProviderID   string `json:"providerId,omitempty"`
+		ProviderName string `json:"providerName,omitempty"`
+		ModelID      string `json:"modelId,omitempty"`
+		KeySource    string `json:"keySource,omitempty"`
+	} `json:"promptOptResolved"`
 }
 
 // OptimizePromptResult mirrors protocol.ts OptimizePromptRpcResult.

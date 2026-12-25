@@ -101,6 +101,9 @@ type AppState struct {
 	Collapsed  *ui.Signal[bool]
 	AnchorLeft *ui.Signal[bool]
 
+	collapseMu      sync.RWMutex
+	collapseHandler func(bool)
+
 	// Toasts
 	Toasts   *ui.Signal[[]ToastEntry]
 	toastSeq atomic.Uint64
@@ -192,6 +195,28 @@ func (a *AppState) AttachUIContext(c *ui.Context) {
 	a.uiCtxMu.Lock()
 	a.uiCtx = c
 	a.uiCtxMu.Unlock()
+}
+
+// SetCollapseHandler registers MountShell's collapse/expand orchestrator so external wakes
+// (e.g. single-instance IPC or Photoshop menu command) can smoothly expand from the ball.
+func (a *AppState) SetCollapseHandler(fn func(bool)) {
+	a.collapseMu.Lock()
+	a.collapseHandler = fn
+	a.collapseMu.Unlock()
+}
+
+// ExpandFromBall expands the floating ball back into the full panel on the UI thread if collapsed.
+func (a *AppState) ExpandFromBall() {
+	a.PostUI(func() {
+		a.collapseMu.RLock()
+		fn := a.collapseHandler
+		a.collapseMu.RUnlock()
+		if fn != nil {
+			fn(false)
+		} else {
+			a.Collapsed.Set(false)
+		}
+	})
 }
 
 // PostUI schedules fn onto MyGo's UI thread when attached (or runs inline in headless tests).

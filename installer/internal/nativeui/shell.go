@@ -159,6 +159,7 @@ func MountShell(a *AppState, views ShellViews) {
 		}
 		a.Collapsed.Set(false)
 	}
+	a.SetCollapseHandler(toggleCollapse)
 
 	// Global Escape handling for Lightbox / Settings / Onboarding / focus return.
 	c.Root().OnKey(func(ev ui.KeyEvent) bool {
@@ -267,7 +268,7 @@ func MountShell(a *AppState, views ShellViews) {
 
 		// 3. Frameless 8-edge invisible resize handles (only when fully expanded)
 		if !tight && !a.Collapsed.Get() && a.Win != nil {
-			renderWindowResizeHandles(a.Win, frame)
+			renderWindowResizeHandles(a, frame)
 		}
 	})
 }
@@ -518,8 +519,15 @@ func renderTitlebar(a *AppState, st companion.BridgeStatus, onCollapse func()) {
 				dragStartX, dragStartY = ev.Window.X, ev.Window.Y
 				winStartX, winStartY = a.Win.Position()
 				a.RestorePhotoshopFocus()
+				if a.Host != nil {
+					a.Host.BeginBallDrag()
+				}
 			case ui.PointerMove:
 				if !dragActive {
+					return
+				}
+				if a.Host != nil {
+					a.Host.UpdateBallDrag()
 					return
 				}
 				dx := int(math.Round(float64(ev.Window.X - dragStartX)))
@@ -530,7 +538,13 @@ func renderTitlebar(a *AppState, st companion.BridgeStatus, onCollapse func()) {
 					a.Win.SetPosition(winStartX, winStartY)
 				}
 			case ui.PointerRelease, ui.PointerCancel:
+				if !dragActive {
+					return
+				}
 				dragActive = false
+				if a.Host != nil {
+					a.Host.EndBallDrag()
+				}
 			}
 		})
 		dragArea.Children(func() {
@@ -660,7 +674,11 @@ func renderTabBar(a *AppState, snap *HostSnapshot) {
 	})
 }
 
-func renderWindowResizeHandles(win *mygo.Window, frame MorphFrame) {
+func renderWindowResizeHandles(a *AppState, frame MorphFrame) {
+	win := a.Win
+	if win == nil {
+		return
+	}
 	const edge = float32(6)
 	const minW = 300 + int(2*FloatingMargin)
 	const minH = 460 + int(2*FloatingMargin)
@@ -728,7 +746,12 @@ func renderWindowResizeHandles(win *mygo.Window, frame MorphFrame) {
 					win.SetSize(nw, nh)
 				}
 			case ui.PointerRelease, ui.PointerCancel:
-				active = false
+				if active {
+					active = false
+					if a.Follower != nil {
+						a.Follower.NotifyMoveSizeEnd()
+					}
+				}
 			}
 		})
 	}

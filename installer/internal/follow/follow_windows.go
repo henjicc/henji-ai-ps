@@ -69,6 +69,7 @@ const (
 	wmBallDragBegin   = 0x8008
 	wmBallDragUpdate  = 0x8009
 	wmBallDragEnd     = 0x800A
+	wmMoveSizeEnd     = 0x800B
 
 	dwmwaExtendedFrameBounds    = 9
 	dwmwaWindowCornerPreference = 33
@@ -294,6 +295,12 @@ func (f *Follower) EndBallDrag() {
 	procPostThreadMessage.Call(uintptr(f.thread), wmBallDragEnd, 0, 0)
 }
 
+// NotifyMoveSizeEnd informs the follower that a custom frameless drag or resize completed
+// so edge docking and persisted window geometry update immediately.
+func (f *Follower) NotifyMoveSizeEnd() {
+	procPostThreadMessage.Call(uintptr(f.thread), wmMoveSizeEnd, 0, 0)
+}
+
 // Restore applies saved geometry & dock preferences clamped onto currently attached displays.
 func (f *Follower) Restore(st WindowState) {
 	cp := st
@@ -439,6 +446,8 @@ func (f *Follower) run(ready chan struct{}) {
 			f.applyBallDragUpdate()
 		case wmBallDragEnd:
 			f.applyBallDragEnd()
+		case wmMoveSizeEnd:
+			f.onEvent(eventMoveSizeEnd, f.self)
 		}
 	}
 }
@@ -682,7 +691,7 @@ func applyCircularRegion(h windows.HWND, fallbackW, fallbackH int32) {
 }
 
 func (f *Follower) applyBallDragBegin() {
-	if !f.collapsed.Load() || f.self == 0 {
+	if f.self == 0 {
 		return
 	}
 	win, ok := windowRect(f.self)
@@ -701,7 +710,7 @@ func (f *Follower) applyBallDragBegin() {
 }
 
 func (f *Follower) applyBallDragUpdate() {
-	if !f.ballDragActive || !f.collapsed.Load() || f.self == 0 {
+	if !f.ballDragActive || f.self == 0 {
 		return
 	}
 	var pt point32
@@ -711,15 +720,17 @@ func (f *Follower) applyBallDragUpdate() {
 	nx := f.dragAnchorWinX + (pt.X - f.dragAnchorCurX)
 	ny := f.dragAnchorWinY + (pt.Y - f.dragAnchorCurY)
 	procSetWindowPos.Call(uintptr(f.self), 0, uintptr(nx), uintptr(ny), 0, 0, swpNoSize|swpNoZOrder|swpNoActivate)
-	dpi := windowDPI(f.self)
-	if dpi != f.lastBallDPI && f.ballLogicalDip > 0 {
-		f.lastBallDPI = dpi
-		ballPx := int32((uint64(f.ballLogicalDip)*uint64(dpi) + 48) / 96)
-		if ballPx < 36 {
-			ballPx = 36
+	if f.collapsed.Load() && f.ballLogicalDip > 0 {
+		dpi := windowDPI(f.self)
+		if dpi != f.lastBallDPI {
+			f.lastBallDPI = dpi
+			ballPx := int32((uint64(f.ballLogicalDip)*uint64(dpi) + 48) / 96)
+			if ballPx < 36 {
+				ballPx = 36
+			}
+			procSetWindowPos.Call(uintptr(f.self), 0, 0, 0, uintptr(ballPx), uintptr(ballPx), swpNoMove|swpNoZOrder|swpNoActivate)
+			applyCircularRegion(f.self, ballPx, ballPx)
 		}
-		procSetWindowPos.Call(uintptr(f.self), 0, 0, 0, uintptr(ballPx), uintptr(ballPx), swpNoMove|swpNoZOrder|swpNoActivate)
-		applyCircularRegion(f.self, ballPx, ballPx)
 	}
 }
 
@@ -728,7 +739,11 @@ func (f *Follower) applyBallDragEnd() {
 		return
 	}
 	f.ballDragActive = false
-	if !f.collapsed.Load() || f.self == 0 {
+	if f.self == 0 {
+		return
+	}
+	if !f.collapsed.Load() {
+		f.onEvent(eventMoveSizeEnd, f.self)
 		return
 	}
 	if win, ok := windowRect(f.self); ok {
