@@ -587,6 +587,16 @@ export function setShowPriceEstimate(enabled: boolean): void {
   local().setItem(SHOW_PRICE_ESTIMATE_KEY, enabled ? "true" : "false");
 }
 
+const SHOW_COMFY_TELEMETRY_KEY = "show_comfy_telemetry";
+
+export function getShowComfyTelemetry(): boolean {
+  return local().getItem(SHOW_COMFY_TELEMETRY_KEY) === "true";
+}
+
+export function setShowComfyTelemetry(enabled: boolean): void {
+  local().setItem(SHOW_COMFY_TELEMETRY_KEY, enabled ? "true" : "false");
+}
+
 const PROMPT_OPTIMIZATION_CONFIG_KEY = "prompt_optimization_config";
 
 export const DEFAULT_PROMPT_OPTIMIZATION_CONFIG: PromptOptimizationConfig = {

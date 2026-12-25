@@ -982,6 +982,7 @@ export function CreateView({
   );
   const showComfyTelemetry = Boolean(
     active &&
+      snapshot.settings.showComfyTelemetry &&
       snapshot.settings.comfyConfig.enabled &&
       (modelId.startsWith("comfyui:") || hasRunningComfyTask),
   );

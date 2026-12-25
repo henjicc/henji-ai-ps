@@ -33,6 +33,7 @@ import {
   setLlmProviderEnabled,
   setMaskMode,
   setProviderEnabled,
+  setShowComfyTelemetry,
   setShowPriceEstimate,
   setTaskHistoryCacheLimitMb,
   setTaskHistoryPersistenceEnabled,
@@ -243,6 +244,11 @@ export const settingsRpcHandlers: RpcHandlers = {
   },
   "settings.setShowPriceEstimate": async (args) => {
     setShowPriceEstimate(Boolean(args?.enabled));
+    scheduleSnapshotBroadcast();
+    return null;
+  },
+  "settings.setShowComfyTelemetry": async (args) => {
+    setShowComfyTelemetry(Boolean(args?.enabled));
     scheduleSnapshotBroadcast();
     return null;
   },

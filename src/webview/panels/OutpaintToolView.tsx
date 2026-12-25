@@ -749,6 +749,7 @@ export function OutpaintToolView({
   );
   const showComfyTelemetry = Boolean(
     active &&
+      snapshot.settings.showComfyTelemetry &&
       snapshot.settings.comfyConfig.enabled &&
       (selectedModel?.isComfyUi || hasRunningComfyTask),
   );

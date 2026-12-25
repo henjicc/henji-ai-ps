@@ -940,9 +940,11 @@ export function TasksTabView({
         )}
       </div>
 
-      {hasRunningComfyTask && snapshot.settings.comfyConfig.enabled && (
-        <ComfyTelemetryStrip active fastPoll />
-      )}
+      {hasRunningComfyTask &&
+        snapshot.settings.showComfyTelemetry &&
+        snapshot.settings.comfyConfig.enabled && (
+          <ComfyTelemetryStrip active fastPoll />
+        )}
 
       {issue && (
         <div className="ps-history-banner" role="status">

@@ -511,6 +511,17 @@ function ComfyDetailView({
           </PsButton>
         </div>
 
+        <div className="ps-field">
+          <PsCheckbox
+            checked={snapshot.settings.showComfyTelemetry}
+            onChange={(enabled) =>
+              void rpc("settings.setShowComfyTelemetry", { enabled })
+            }
+          >
+            {t("checkbox_show_comfy_telemetry")}
+          </PsCheckbox>
+        </div>
+
         {feedback && (
           <div className={`ps-feedback ${feedback.kind}`} role="status">
             {feedback.text}

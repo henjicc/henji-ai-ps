@@ -277,6 +277,7 @@ export interface HostSettingsSnapshot {
   autoAlignment: boolean;
   colorCorrection: boolean;
   showPriceEstimate: boolean;
+  showComfyTelemetry: boolean;
   persistTaskHistory: boolean;
   taskHistoryRetentionHours: number;
   taskHistoryCacheLimitMb: number;
