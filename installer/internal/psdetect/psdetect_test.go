@@ -198,7 +198,7 @@ func TestVersionCompatibilitySplitAndFolderBasenamePrecedence(t *testing.T) {
 		t.Fatalf("unexpected VersionUnknown results: unknown=%v old=%v beta=%v",
 			unknownInst.VersionUnknown(), oldInst.VersionUnknown(), betaInst.VersionUnknown())
 	}
-	if compInst.EffectiveEdition() != EditionCompanion || betaInst.EffectiveEdition() != EditionUXP {
+	if compInst.EffectiveEdition() != EditionCompanion || betaInst.EffectiveEdition() != EditionCompanion {
 		t.Fatalf("unexpected default editions: 2021=%q beta=%q", compInst.EffectiveEdition(), betaInst.EffectiveEdition())
 	}
 

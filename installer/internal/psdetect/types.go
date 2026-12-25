@@ -72,17 +72,12 @@ type PSInstance struct {
 }
 
 // EffectiveEdition returns the edition that will be deployed for inst ("companion" or "uxp").
+// Companion Edition is the unified default across all supported Photoshop versions (2021–2026+).
 func (inst PSInstance) EffectiveEdition() string {
-	if !inst.SupportsUXP {
-		return EditionCompanion
+	if inst.SupportsUXP && inst.SelectedEdition == EditionUXP {
+		return EditionUXP
 	}
-	if inst.SelectedEdition == EditionCompanion || inst.SelectedEdition == EditionUXP {
-		return inst.SelectedEdition
-	}
-	if inst.BridgeInstalledVersion != "" && inst.InstalledVersion == "" {
-		return EditionCompanion
-	}
-	return EditionUXP
+	return EditionCompanion
 }
 
 // VersionUnknown reports whether the Photoshop major version could not be determined

@@ -167,10 +167,7 @@ func (a *App) renderHomePSRow(inst psdetect.PSInstance) {
 	row := func() {
 		mui.Text(inst.Name).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(ColText), s.NoWrap(true))
 		mui.Text(inst.Version).Style(s.FontSize(13), s.TextColor(ColTextMuted), s.Grow(1), s.Width(0))
-		if !inst.SupportsUXP {
-			mui.Text("悬浮窗版").Style(StTagMuted)
-		}
-		statusText, isUpdate, isOK := psInstalledStatusText(inst)
+		statusText, isUpdate, isOK := a.psInstalledStatusText(inst)
 		switch {
 		case isUpdate:
 			mui.Text(statusText).Style(s.FontSize(12), s.TextColor(ColLink), s.NoWrap(true))
@@ -183,7 +180,7 @@ func (a *App) renderHomePSRow(inst psdetect.PSInstance) {
 		}
 	}
 	style := s.Of(StCard, s.Height(44), s.Padding(0, 16), s.Align(s.Center), s.Gap(12))
-	if !psNeedsInstallOrUpdate(inst) {
+	if !a.psNeedsInstallOrUpdate(inst) {
 		mui.Row().Style(style).Children(func() {
 			mui.Image(svgCheckCircle).Style(s.Width(18), s.Height(18))
 			row()
@@ -321,7 +318,7 @@ func renderHomeRow(state homeRowState, title string, caption string, action func
 }
 
 func (a *App) renderHomeSummary(c *mui.Context) {
-	renderHomeTitle("安装完成", "在 Photoshop 菜单“增效工具”中打开痕迹 AI")
+	renderHomeTitle("安装完成", "在 Photoshop 菜单「文件 → 自动 → 痕迹 AI」中打开")
 	mui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
 		mui.Dynamic(func() {
 			var names []string

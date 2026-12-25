@@ -252,11 +252,19 @@ async function syncToCnb({
         },
       });
     }
+    const uploadedAliases = new Set();
     for (const asset of assets) {
       const aliasName = STABLE_ALIAS_FILENAMES[asset.platform];
       if (!aliasName) continue;
       console.log(`[CNB] 更新固定别名：${LATEST_TAG}/${aliasName} <- ${asset.filename}`);
       await cnbUploadAsset(token, latestRelease.id, asset.filePath, aliasName);
+      uploadedAliases.add(aliasName);
+    }
+    const x64Asset = assets.find((item) => item.platform === "windows-x86_64");
+    const universalAlias = STABLE_ALIAS_FILENAMES["windows-universal"];
+    if (x64Asset && universalAlias && !uploadedAliases.has(universalAlias)) {
+      console.log(`[CNB] 同步兼容别名：${LATEST_TAG}/${universalAlias} <- ${x64Asset.filename}`);
+      await cnbUploadAsset(token, latestRelease.id, x64Asset.filePath, universalAlias);
     }
   }
 
@@ -372,14 +380,7 @@ async function main() {
     };
   }
 
-  for (const requiredPlatform of [
-    "windows-universal",
-    "windows-x86_64",
-    "windows-aarch64",
-    "darwin-aarch64",
-    "ccx",
-    "zip",
-  ]) {
+  for (const requiredPlatform of ["windows-x86_64"]) {
     if (!manifestAssets[requiredPlatform]) {
       throw new Error(`release-assets 缺少 ${requiredPlatform} 对应资产。`);
     }

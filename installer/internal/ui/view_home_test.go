@@ -8,6 +8,7 @@ import (
 	mui "github.com/egoist/mygo/ui"
 
 	"github.com/henjicc/henji-ai-ps/installer/internal/comfydetect"
+	"github.com/henjicc/henji-ai-ps/installer/internal/psbridge"
 	"github.com/henjicc/henji-ai-ps/installer/internal/psdeploy"
 	"github.com/henjicc/henji-ai-ps/installer/internal/psdetect"
 )
@@ -54,11 +55,20 @@ func installButton(t *testing.T, tester *mui.Tester, label string) bool {
 func TestHomeInstallsPluginWithoutComfyOrAPI(t *testing.T) {
 	app, tester, tmp := newHomeTester(t)
 	fail := true
+	installed := false
+	app.discoverPS = func() []psdetect.PSInstance {
+		inst := mustAddPS(t, makeSyntheticPS(t, tmp, "Adobe Photoshop 2026", ""))
+		if installed {
+			inst.BridgeInstalledVersion = psbridge.PinnedManifest().Version
+		}
+		return []psdetect.PSInstance{inst}
+	}
+	app.RefreshPS()
 	app.executePSPlan = func(psdeploy.OpPlan, psdeploy.PayloadSource, bool) ([]psdeploy.OpResult, error) {
 		if fail {
 			return nil, errors.New("磁盘已满")
 		}
-		makeSyntheticPS(t, tmp, "Adobe Photoshop 2026", "1.1.0")
+		installed = true
 		return nil, nil
 	}
 

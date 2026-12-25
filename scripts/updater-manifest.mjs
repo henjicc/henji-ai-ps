@@ -14,12 +14,8 @@ export const SITE_LATEST_FILENAME = "latest.js";
 export const LATEST_TAG = "latest";
 
 export const STABLE_ALIAS_FILENAMES = Object.freeze({
-  "windows-universal": "HenjiAI-PS-windows-installer.exe",
   "windows-x86_64": "HenjiAI-PS-windows-x64-installer.exe",
-  "windows-aarch64": "HenjiAI-PS-windows-arm64-installer.exe",
-  "darwin-aarch64": "HenjiAI-PS-macos-arm64.dmg",
-  ccx: "HenjiAI-PS.ccx",
-  zip: "HenjiAI-PS.zip",
+  "windows-universal": "HenjiAI-PS-windows-installer.exe",
 });
 
 const SEMVER_RE = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/;
@@ -263,8 +259,9 @@ export function buildSiteLatestScript(
   const version = stable.version.trim();
   if (!version) return null;
 
-  const pickLink = (platform) => {
-    const urls = Array.isArray(stable.assets?.[platform]?.urls) ? stable.assets[platform].urls : [];
+  const pickLink = (platform, fallbackPlatform = platform) => {
+    const asset = stable.assets?.[platform] ?? stable.assets?.[fallbackPlatform] ?? null;
+    const urls = Array.isArray(asset?.urls) ? asset.urls : [];
     const cnbUrl =
       urls.find(
         (url) =>
@@ -274,24 +271,27 @@ export function buildSiteLatestScript(
       urls.find(
         (url) =>
           typeof url === "string" && url.startsWith(`https://github.com/${githubRepo}/releases/download/`),
-      ) || `https://github.com/${githubRepo}/releases/latest/download/${STABLE_ALIAS_FILENAMES[platform]}`;
+      ) || `https://github.com/${githubRepo}/releases/latest/download/${STABLE_ALIAS_FILENAMES[fallbackPlatform]}`;
     return {
       primaryUrl: cnbUrl || githubUrl,
       cnbUrl,
       githubUrl,
+      ...(typeof asset?.filename === "string" && asset.filename ? { filename: asset.filename } : {}),
+      ...(typeof asset?.sha256 === "string" && asset.sha256 ? { sha256: asset.sha256 } : {}),
+      ...(typeof asset?.sizeBytes === "number" && asset.sizeBytes > 0 ? { sizeBytes: asset.sizeBytes } : {}),
     };
   };
 
+  const x64Link = pickLink("windows-x86_64");
   const payload = {
     version,
     pubDate: stable.pubDate || null,
+    releaseUrl: stable.releaseUrl || null,
     links: {
-      windowsUniversal: pickLink("windows-universal"),
-      windowsX64: pickLink("windows-x86_64"),
-      windowsArm64: pickLink("windows-aarch64"),
-      macosArm64: pickLink("darwin-aarch64"),
-      ccx: pickLink("ccx"),
-      zip: pickLink("zip"),
+      windowsX64: x64Link,
+      windowsUniversal: stable.assets?.["windows-universal"]
+        ? pickLink("windows-universal")
+        : x64Link,
     },
   };
   const json = JSON.stringify(payload).replace(/</g, "\\u003c");

@@ -35,13 +35,14 @@
 | `pnpm dev` / dev | 构建监听与调试 | 不压缩，inline sourcemap |
 | `pnpm build` / build | 一次性可调试构建 | 不压缩，inline sourcemap |
 | `pnpm ccx` / package、`pnpm zip` / zip | 发布打包 | terser 压缩，无 sourcemap |
-| `installer` Release 构建 | Windows 通用/单架构与 macOS ARM64 安装器 | Windows：`-tags embed_payload -ldflags="-s -w -H=windowsgui"` 嵌入 `.ccx` 载荷与多尺寸 PE 图标并打包通用离线包；macOS：`GOOS=darwin GOARCH=arm64` 经 `pack-macos -verify` 生成 `.dmg` |
+| `MODE=package pnpm companion:build` | 悬浮窗前端构建 | 输出 `installer/build/companion-web`，无 sourcemap |
+| `installer` Release 构建 | Windows x64 悬浮窗离线安装器 | 先按 `bridge_manifest.json` 下载并校验 `HenjiBridge.8li`，编译 `henji-companion.exe`（`-tags embed_companion_ui`），再以 `-tags "embed_companion,embed_bridge" -ldflags="-s -w -H=windowsgui"` 嵌入悬浮窗、桥接载荷与多尺寸 PE 图标 |
 
 - 不手改 `dist`，不把调试产物当作发布包；打包检查按 [`testing.md`](testing.md) 协调共享 `dist` 目录，结束后恢复可调试产物。
-- 混淆、UXP Hybrid C++ 均不在实施范围；独立桥接插件（`henji-ps-bridge`）在单独 MPL-2.0 仓库构建，不将 Adobe SDK 引入主仓或公开 CI，仅按 `bridge_manifest.json` 校验版本与 SHA-256 后嵌入安装器；压缩不作为秘密保护机制，密钥仍遵守 [`security.md`](security.md)。
-- 产物文件名一律纯 ASCII（6 项版本资产 + 6 项固定别名 + `SHA256SUMS.txt`，共 13 个 Release 资产；macOS 仅分发 Apple Silicon ARM64）：
-  - 带版本号归档包：`HenjiAI-PS_<ver>_windows-installer.exe`、`HenjiAI-PS_<ver>_windows-x64-installer.exe`、`HenjiAI-PS_<ver>_windows-arm64-installer.exe`、`HenjiAI-PS_<ver>_macos-arm64.dmg`、`HenjiAI-PS_<ver>.ccx`、`HenjiAI-PS_<ver>.zip`
-  - 稳定版无版本号固定别名包：`HenjiAI-PS-windows-installer.exe`、`HenjiAI-PS-windows-x64-installer.exe`、`HenjiAI-PS-windows-arm64-installer.exe`、`HenjiAI-PS-macos-arm64.dmg`、`HenjiAI-PS.ccx`、`HenjiAI-PS.zip`
+- 混淆、UXP Hybrid C++ 均不在实施范围；独立桥接插件（`henji-ps-bridge`）在单独公开 MPL-2.0 仓库本机编译发布，不将 Adobe SDK 引入主仓或公开 CI，发版流水线仅按 `bridge_manifest.json` 下载并强校验 SHA-256 后嵌入安装器；压缩不作为秘密保护机制，密钥仍遵守 [`security.md`](security.md)。
+- 产物文件名一律纯 ASCII（自 `0.3.0` 起主力分发 Windows x64 单包：1 项版本资产 + 2 项稳定版固定别名 + `SHA256SUMS.txt`，共 4 个 Release 资产）：
+  - 带版本号归档包：`HenjiAI-PS_<ver>_windows-x64-installer.exe`
+  - 稳定版无版本号固定别名包：`HenjiAI-PS-windows-x64-installer.exe`、兼容旧直链别名 `HenjiAI-PS-windows-installer.exe`
   - 完整性校验清单：`SHA256SUMS.txt`
 
 ## 更新检测、国内分发与对外门面

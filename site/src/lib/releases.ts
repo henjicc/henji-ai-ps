@@ -8,12 +8,7 @@ export interface AssetLinks {
 }
 
 export interface PluginDownloadLinks {
-  readonly windowsUniversal: AssetLinks;
   readonly windowsX64: AssetLinks;
-  readonly windowsArm64: AssetLinks;
-  readonly macosArm64: AssetLinks;
-  readonly ccx: AssetLinks;
-  readonly zip: AssetLinks;
 }
 
 export interface LatestPluginReleaseInfo {
@@ -58,6 +53,7 @@ export const REPO_LINKS = {
   psChangelog: `https://github.com/${PS_REPO}/blob/main/CHANGELOG.md`,
   psLicense: `https://github.com/${PS_REPO}/blob/main/LICENSE`,
   psIssues: `https://github.com/${PS_REPO}/issues`,
+  psBridgeGithub: "https://github.com/henjicc/henji-ps-bridge",
   comfyGithub: `https://github.com/${COMFY_REPO}`,
   comfyReleases: `https://github.com/${COMFY_REPO}/releases`,
   comfyChangelog: `https://github.com/${COMFY_REPO}/blob/main/CHANGELOG.md`,
@@ -68,44 +64,14 @@ export const REPO_LINKS = {
 export const FALLBACK_PLUGIN_VERSION =
   typeof __HENJI_PS_FALLBACK_VERSION__ === "string"
     ? __HENJI_PS_FALLBACK_VERSION__
-    : "0.2.3";
+    : "0.3.0";
 
 export const FALLBACK_PLUGIN_LINKS: PluginDownloadLinks = {
-  windowsUniversal: {
-    primaryUrl: `${GH_PS_LATEST}HenjiAI-PS-windows-installer.exe`,
-    cnbUrl: null,
-    githubUrl: `${GH_PS_LATEST}HenjiAI-PS-windows-installer.exe`,
-    filename: "HenjiAI-PS-windows-installer.exe",
-  },
   windowsX64: {
     primaryUrl: `${GH_PS_LATEST}HenjiAI-PS-windows-x64-installer.exe`,
     cnbUrl: null,
     githubUrl: `${GH_PS_LATEST}HenjiAI-PS-windows-x64-installer.exe`,
     filename: "HenjiAI-PS-windows-x64-installer.exe",
-  },
-  windowsArm64: {
-    primaryUrl: `${GH_PS_LATEST}HenjiAI-PS-windows-arm64-installer.exe`,
-    cnbUrl: null,
-    githubUrl: `${GH_PS_LATEST}HenjiAI-PS-windows-arm64-installer.exe`,
-    filename: "HenjiAI-PS-windows-arm64-installer.exe",
-  },
-  macosArm64: {
-    primaryUrl: `${GH_PS_LATEST}HenjiAI-PS-macos-arm64.dmg`,
-    cnbUrl: null,
-    githubUrl: `${GH_PS_LATEST}HenjiAI-PS-macos-arm64.dmg`,
-    filename: "HenjiAI-PS-macos-arm64.dmg",
-  },
-  ccx: {
-    primaryUrl: `${GH_PS_LATEST}HenjiAI-PS.ccx`,
-    cnbUrl: null,
-    githubUrl: `${GH_PS_LATEST}HenjiAI-PS.ccx`,
-    filename: "HenjiAI-PS.ccx",
-  },
-  zip: {
-    primaryUrl: `${GH_PS_LATEST}HenjiAI-PS.zip`,
-    cnbUrl: null,
-    githubUrl: `${GH_PS_LATEST}HenjiAI-PS.zip`,
-    filename: "HenjiAI-PS.zip",
   },
 };
 
@@ -222,17 +188,12 @@ function parsePluginLatest(raw: unknown): LatestPluginReleaseInfo | null {
     notes: typeof rec.notes === "string" && rec.notes.trim() ? rec.notes.trim() : null,
     releaseUrl,
     links: {
-      windowsUniversal: parseAssetLinks(
-        rec.links.windowsUniversal,
-        FALLBACK_PLUGIN_LINKS.windowsUniversal,
+      windowsX64: parseAssetLinks(
+        rec.links.windowsX64 ?? rec.links.windowsUniversal,
+        FALLBACK_PLUGIN_LINKS.windowsX64,
         CNB_PS_PREFIX,
         ghPrefixes,
       ),
-      windowsX64: parseAssetLinks(rec.links.windowsX64, FALLBACK_PLUGIN_LINKS.windowsX64, CNB_PS_PREFIX, ghPrefixes),
-      windowsArm64: parseAssetLinks(rec.links.windowsArm64, FALLBACK_PLUGIN_LINKS.windowsArm64, CNB_PS_PREFIX, ghPrefixes),
-      macosArm64: parseAssetLinks(rec.links.macosArm64, FALLBACK_PLUGIN_LINKS.macosArm64, CNB_PS_PREFIX, ghPrefixes),
-      ccx: parseAssetLinks(rec.links.ccx, FALLBACK_PLUGIN_LINKS.ccx, CNB_PS_PREFIX, ghPrefixes),
-      zip: parseAssetLinks(rec.links.zip, FALLBACK_PLUGIN_LINKS.zip, CNB_PS_PREFIX, ghPrefixes),
     },
   };
 }
@@ -287,17 +248,12 @@ function parsePluginUpdateManifest(raw: unknown): LatestPluginReleaseInfo | null
     notes: typeof entry.notes === "string" && entry.notes.trim() ? entry.notes.trim() : null,
     releaseUrl,
     links: {
-      windowsUniversal: parseManifestAsset(
-        entry.assets["windows-universal"],
-        FALLBACK_PLUGIN_LINKS.windowsUniversal,
+      windowsX64: parseManifestAsset(
+        entry.assets["windows-x86_64"] ?? entry.assets["windows-universal"],
+        FALLBACK_PLUGIN_LINKS.windowsX64,
         CNB_PS_PREFIX,
         ghPrefixes,
       ),
-      windowsX64: parseManifestAsset(entry.assets["windows-x86_64"], FALLBACK_PLUGIN_LINKS.windowsX64, CNB_PS_PREFIX, ghPrefixes),
-      windowsArm64: parseManifestAsset(entry.assets["windows-aarch64"], FALLBACK_PLUGIN_LINKS.windowsArm64, CNB_PS_PREFIX, ghPrefixes),
-      macosArm64: parseManifestAsset(entry.assets["darwin-aarch64"], FALLBACK_PLUGIN_LINKS.macosArm64, CNB_PS_PREFIX, ghPrefixes),
-      ccx: parseManifestAsset(entry.assets.ccx, FALLBACK_PLUGIN_LINKS.ccx, CNB_PS_PREFIX, ghPrefixes),
-      zip: parseManifestAsset(entry.assets.zip, FALLBACK_PLUGIN_LINKS.zip, CNB_PS_PREFIX, ghPrefixes),
     },
   };
 }
@@ -457,16 +413,6 @@ export async function fetchStarCount(signal?: AbortSignal): Promise<number | nul
   } catch {
     return null;
   }
-}
-
-export function detectVisitorPlatform(): "mac" | "win" {
-  if (typeof navigator === "undefined") return "win";
-  const ua = navigator.userAgent || "";
-  const platform = navigator.platform || "";
-  if ((/Mac/i.test(ua) || /Mac/i.test(platform)) && !/iPhone|iPad|iPod/i.test(ua)) {
-    return "mac";
-  }
-  return "win";
 }
 
 export function formatBytes(bytes: number | null | undefined): string | null {

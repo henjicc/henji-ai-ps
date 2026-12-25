@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Check, Copy, X } from "lucide-react";
-import { AppleIcon, BilibiliIcon, BrandTileSvg, GitHubIcon, StarIcon, WindowsIcon } from "./components/BrandMark";
+import { BilibiliIcon, BrandTileSvg, GitHubIcon, StarIcon, WindowsIcon } from "./components/BrandMark";
 import { FitDemo } from "./components/FitDemo";
 import { HERO_TOOLS, HeroStage, heroModel, type HeroTool, type HeroTurn } from "./components/HeroStage";
 import { ModelIconDefs, ModelMarquee, ModelReel } from "./components/ModelIcons";
@@ -15,7 +15,6 @@ import {
   FALLBACK_PLUGIN_LINKS,
   FALLBACK_PLUGIN_VERSION,
   REPO_LINKS,
-  detectVisitorPlatform,
   fetchLatestComfyRelease,
   fetchLatestPluginRelease,
   fetchStarCount,
@@ -57,9 +56,8 @@ function applyDocumentLocale(locale: SiteLocale) {
 }
 
 export function App() {
-  // 首帧必须与预渲染结果一致，真实语言和系统在挂载后再同步。
+  // 首帧必须与预渲染结果一致，真实语言在挂载后再同步。
   const [locale, setLocale] = useState<SiteLocale>("zh");
-  const [visitorOs, setVisitorOs] = useState<"win" | "mac">("win");
   const [pluginLatest, setPluginLatest] = useState<LatestPluginReleaseInfo | null>(null);
   const [comfyLatest, setComfyLatest] = useState<LatestComfyReleaseInfo | null>(null);
   const [stars, setStars] = useState<number | null>(null);
@@ -84,7 +82,6 @@ export function App() {
     const initialLocale = resolveInitialLocale();
     setLocale(initialLocale);
     applyDocumentLocale(initialLocale);
-    setVisitorOs(detectVisitorPlatform());
 
     const hash = window.location.hash.slice(1).toLowerCase();
     if (hash === "faq") setModal("faq");
@@ -136,22 +133,15 @@ export function App() {
   const pluginPubDate = formatShortDate(pluginLatest?.pubDate);
   const pluginLinks = pluginLatest?.links ?? FALLBACK_PLUGIN_LINKS;
   const comfyZipLinks = comfyLatest?.zip ?? FALLBACK_COMFY_LINK;
-  const winSize = formatBytes(pluginLinks.windowsUniversal.sizeBytes);
-  const macSize = formatBytes(pluginLinks.macosArm64.sizeBytes);
+  const winSize = formatBytes(pluginLinks.windowsX64.sizeBytes);
 
-  const downloads = [
-    <a key="win" className={visitorOs === "win" ? "btn btn-solid" : "btn"} href={pluginLinks.windowsUniversal.primaryUrl}>
+  const downloads = (
+    <a className="btn btn-solid" href={pluginLinks.windowsX64.primaryUrl}>
       <WindowsIcon size={17} />
       <span><i>{t("下载 ", "Download for ")}</i>Windows<i>{t(" 版", "")}</i></span>
       {winSize && <small>{winSize}</small>}
-    </a>,
-    <a key="mac" className={visitorOs === "mac" ? "btn btn-solid" : "btn"} href={pluginLinks.macosArm64.primaryUrl}>
-      <AppleIcon size={17} />
-      <span><i>{t("下载 ", "Download for ")}</i>macOS<i>{t(" 版", "")}</i></span>
-      {macSize && <small>{macSize}</small>}
-    </a>,
-  ];
-  if (visitorOs === "mac") downloads.reverse();
+    </a>
+  );
 
   const heroTool = HERO_TOOLS.find((item) => item.id === turn.tool) ?? HERO_TOOLS[0];
   const { brand } = heroModel(turn);
@@ -273,7 +263,7 @@ export function App() {
           </svg>
           <h2>{t("下载", "Download")}</h2>
           <p>
-            {t("免费开源 · Photoshop 2026 及以上", "Free and open source · Photoshop 2026 or later")}
+            {t("免费开源 · Windows 10/11 (x64) · Photoshop 2021 及以上", "Free and open source · Windows 10/11 (x64) · Photoshop 2021 or later")}
             <span>v{pluginVersion}{pluginPubDate ? ` · ${pluginPubDate}` : ""}</span>
           </p>
           <div className="row">{downloads}</div>
@@ -283,14 +273,8 @@ export function App() {
           </div>
           <footer>
             <div>
-              <a className="wide-only" href={pluginLinks.windowsX64.primaryUrl}>Windows x64</a>
-              <a className="wide-only" href={pluginLinks.windowsArm64.primaryUrl}>Windows ARM64</a>
-              <a className="wide-only" href={pluginLinks.ccx.primaryUrl}>.ccx</a>
-              <a className="wide-only" href={pluginLinks.zip.primaryUrl}>{t("手动 .zip", "Manual .zip")}</a>
+              <a className="wide-only" href={pluginLinks.windowsX64.githubUrl}>{t("GitHub 直链 (x64)", "GitHub Direct (x64)")}</a>
               <a className="wide-only" href={comfyZipLinks.primaryUrl}>{t("ComfyUI 节点", "ComfyUI nodes")}</a>
-              <button className="wide-only" type="button" onClick={() => handleCopy("mac-xattr", "xattr -cr /Applications/HenjiAI-PS.app")}>
-                {copiedKey === "mac-xattr" ? t("已复制", "Copied") : t("macOS 无法打开？复制解除限制命令", "macOS blocked? Copy unlock command")}
-              </button>
               <button type="button" onClick={() => setModal("verify")}>{t("更新日志与 SHA-256", "Release notes & SHA-256")}</button>
               <button type="button" onClick={() => setModal("faq")}>{t("常见问题", "FAQ")}</button>
               <a href={pluginLatest?.releaseUrl ?? REPO_LINKS.psReleases} target="_blank" rel="noreferrer">GitHub Releases</a>
@@ -299,6 +283,7 @@ export function App() {
               <span>© 2026 痕继痕迹 (henjicc)</span>
               <a href={REPO_LINKS.authorHome}>{t("作者主页", "Author")}</a>
               <a href={REPO_LINKS.psLicense} target="_blank" rel="noreferrer">GPL-3.0</a>
+              <a className="wide-only" href={REPO_LINKS.psBridgeGithub} target="_blank" rel="noreferrer">{t("桥接源码 (MPL-2.0)", "Bridge (MPL-2.0)")}</a>
               <a className="wide-only" href="/t/henji-ai-ps/llms.txt" target="_blank" rel="noreferrer">llms.txt</a>
               <a href={REPO_LINKS.icpUrl} target="_blank" rel="noreferrer">{REPO_LINKS.icpLabel}</a>
             </div>
@@ -392,19 +377,10 @@ export function App() {
                     {(
                       [
                         [
-                          "win-universal",
-                          pickText(locale, "Windows 通用安装包 (.exe)", "Windows Universal (.exe)"),
-                          pluginLinks.windowsUniversal.sha256,
+                          "win-x64",
+                          pickText(locale, "Windows 离线安装包 (x64 · .exe)", "Windows Installer (x64 · .exe)"),
+                          pluginLinks.windowsX64.sha256,
                         ],
-                        [
-                          "mac-arm64",
-                          pickText(locale, "macOS Apple Silicon (.dmg)", "macOS Apple Silicon (.dmg)"),
-                          pluginLinks.macosArm64.sha256,
-                        ],
-                        ["win-x64", "Windows x64 (.exe)", pluginLinks.windowsX64.sha256],
-                        ["win-arm64", "Windows ARM64 (.exe)", pluginLinks.windowsArm64.sha256],
-                        ["ccx", pickText(locale, "Photoshop 通用包 (.ccx)", "Photoshop Universal (.ccx)"), pluginLinks.ccx.sha256],
-                        ["zip", pickText(locale, "手动部署包 (.zip)", "Manual Package (.zip)"), pluginLinks.zip.sha256],
                       ] as const
                     ).map(([key, label, hash]) => (
                       <div key={key} className="modal-sha-row">

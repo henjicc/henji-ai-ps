@@ -51,28 +51,8 @@ export function buildReleaseDownloadsSection(version, { includeCnb = true } = {}
   const tag = `v${version}`;
   const items = [
     {
-      label: "**Windows 通用离线安装包（推荐 · 自动适配 x64 / ARM64，含模型管家）**",
-      filename: `HenjiAI-PS_${version}_windows-installer.exe`,
-    },
-    {
-      label: "**macOS Apple Silicon（推荐 · M 系列芯片，`.dmg`，含模型管家）**",
-      filename: `HenjiAI-PS_${version}_macos-arm64.dmg`,
-    },
-    {
-      label: "Windows 单架构安装器（x64）",
+      label: "**Windows 离线安装包（64 位 x64 · 悬浮窗版，含 ComfyUI 模型管家）**",
       filename: `HenjiAI-PS_${version}_windows-x64-installer.exe`,
-    },
-    {
-      label: "Windows 单架构安装器（ARM64）",
-      filename: `HenjiAI-PS_${version}_windows-arm64-installer.exe`,
-    },
-    {
-      label: "Photoshop 通用插件包（`.ccx`，支持 macOS / Windows）",
-      filename: `HenjiAI-PS_${version}.ccx`,
-    },
-    {
-      label: "手动部署压缩包（`.zip`）",
-      filename: `HenjiAI-PS_${version}.zip`,
     },
   ];
 
@@ -98,8 +78,8 @@ export function buildReleaseDownloadsSection(version, { includeCnb = true } = {}
     ...header,
     ...rows,
     "",
-    "> 提示：所有安装包均提供 `SHA256SUMS.txt` 完整性校验；Windows 通用离线安装包与 macOS Apple Silicon（`.dmg`）均支持一键部署 Photoshop 与 ComfyUI 并原地自动更新，也可下载 `.ccx` 通过 Creative Cloud 手动安装。",
-    "> macOS 首次打开提示：拖入「应用程序」后若系统拦截未签名应用，可右键选择「打开」，或在终端执行 `xattr -cr /Applications/HenjiAI-PS.app`。",
+    "> 提示：支持 Windows 10/11（64 位 x64）与 Adobe Photoshop 2021 (22.0) 及以上版本，无需 UXP 与 Creative Cloud 登录；安装包提供 `SHA256SUMS.txt` 完整性校验，支持一键部署 Photoshop 与 ComfyUI 并原地自动更新。",
+    "> 原生桥接源码仓库（MPL-2.0）：[henjicc/henji-ps-bridge](https://github.com/henjicc/henji-ps-bridge)。",
   ].join("\n");
 }
 

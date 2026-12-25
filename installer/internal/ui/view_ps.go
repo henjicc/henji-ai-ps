@@ -71,12 +71,34 @@ func isPSBridgeOutdated(inst psdetect.PSInstance) bool {
 	return err == nil && cmp > 0
 }
 
-func isPSPluginOutdated(inst psdetect.PSInstance) bool {
+func (a *App) isCompanionAppOutdated() bool {
+	if a == nil {
+		return false
+	}
+	fn := a.installedCompanionVersion
+	if fn == nil {
+		if a.NoPrefs {
+			return false
+		}
+		fn = psdeploy.InstalledCompanionVersion
+	}
+	ver := strings.TrimSpace(fn())
+	if ver == "" || ver == "0.0.0" {
+		return false
+	}
+	cmp, err := updater.CompareSemver(AppVersion, ver)
+	return err == nil && cmp > 0
+}
+
+func (a *App) isPSPluginOutdated(inst psdetect.PSInstance) bool {
 	if !inst.Compatible {
 		return false
 	}
 	if inst.EffectiveEdition() == psdetect.EditionCompanion {
-		return isPSBridgeOutdated(inst)
+		if !isPSBridgeInstalled(inst) {
+			return false
+		}
+		return isPSBridgeOutdated(inst) || a.isCompanionAppOutdated()
 	}
 	if !isPSUXPInstalled(inst) {
 		return false
@@ -85,25 +107,32 @@ func isPSPluginOutdated(inst psdetect.PSInstance) bool {
 	return err == nil && cmp > 0
 }
 
-func isPSPluginUpToDate(inst psdetect.PSInstance) bool {
-	return inst.Compatible && isPSSelectedEditionInstalled(inst) && !isPSPluginOutdated(inst)
+func (a *App) isPSPluginUpToDate(inst psdetect.PSInstance) bool {
+	return inst.Compatible && isPSSelectedEditionInstalled(inst) && !a.isPSPluginOutdated(inst)
 }
 
-func psNeedsInstallOrUpdate(inst psdetect.PSInstance) bool {
-	return inst.Compatible && (!isPSSelectedEditionInstalled(inst) || isPSPluginOutdated(inst))
+func (a *App) psNeedsInstallOrUpdate(inst psdetect.PSInstance) bool {
+	return inst.Compatible && (!isPSSelectedEditionInstalled(inst) || a.isPSPluginOutdated(inst))
 }
 
-func psInstalledStatusText(inst psdetect.PSInstance) (text string, isUpdate bool, isOK bool) {
+func (a *App) psInstalledStatusText(inst psdetect.PSInstance) (text string, isUpdate bool, isOK bool) {
 	ed := inst.EffectiveEdition()
 	if ed == psdetect.EditionCompanion {
 		if isPSBridgeOutdated(inst) {
-			return fmt.Sprintf("悬浮窗桥 v%s → v%s", inst.BridgeInstalledVersion, psbridge.PinnedManifest().Version), true, false
+			return fmt.Sprintf("v%s → v%s", inst.BridgeInstalledVersion, psbridge.PinnedManifest().Version), true, false
+		}
+		if isPSBridgeInstalled(inst) && a.isCompanionAppOutdated() {
+			fn := a.installedCompanionVersion
+			if fn == nil {
+				fn = psdeploy.InstalledCompanionVersion
+			}
+			return fmt.Sprintf("v%s → v%s", strings.TrimSpace(fn()), AppVersion), true, false
 		}
 		if isPSBridgeInstalled(inst) {
-			return "悬浮窗版 v" + inst.BridgeInstalledVersion, false, true
+			return "已安装 v" + inst.BridgeInstalledVersion, false, true
 		}
 		if isPSUXPInstalled(inst) {
-			return "当前 UXP v" + inst.InstalledVersion, false, false
+			return "旧版 UXP v" + inst.InstalledVersion, false, false
 		}
 		return "", false, false
 	}
@@ -115,7 +144,7 @@ func psInstalledStatusText(inst psdetect.PSInstance) (text string, isUpdate bool
 		return "已安装 v" + inst.InstalledVersion, false, true
 	}
 	if isPSBridgeInstalled(inst) {
-		return "当前悬浮窗版 v" + inst.BridgeInstalledVersion, false, false
+		return "已安装 v" + inst.BridgeInstalledVersion, false, false
 	}
 	return "", false, false
 }
@@ -300,18 +329,27 @@ func (a *App) renderPSPreflight(c *mui.Context) {
 			})
 		}
 		if env.CcxConflictDetected {
-			mui.Row().Style(StNoticeSubtle, s.Align(s.Center)).Children(func() {
-				mui.Checkbox(a.CleanCcx, "安装时清理旧版 .ccx 记录，避免菜单重复")
-			})
+			hasUXPTarget := false
+			for _, inst := range a.PsInstances.Get() {
+				if inst.EffectiveEdition() == psdetect.EditionUXP {
+					hasUXPTarget = true
+					break
+				}
+			}
+			if hasUXPTarget {
+				mui.Row().Style(StNoticeSubtle, s.Align(s.Center)).Children(func() {
+					mui.Checkbox(a.CleanCcx, "安装时清理旧版 .ccx 记录，避免菜单重复")
+				})
+			}
 		}
 	})
 }
 
 func (a *App) renderPSCard(c *mui.Context, inst psdetect.PSInstance) {
-	needsAction := psNeedsInstallOrUpdate(inst)
-	outdated := isPSPluginOutdated(inst)
+	needsAction := a.psNeedsInstallOrUpdate(inst)
+	outdated := a.isPSPluginOutdated(inst)
 	installed := isPSPluginInstalled(inst)
-	upToDate := isPSPluginUpToDate(inst)
+	upToDate := a.isPSPluginUpToDate(inst)
 	isSelected := inst.Selected && needsAction
 
 	cardStyle := StCard
@@ -361,10 +399,7 @@ func (a *App) renderPSCard(c *mui.Context, inst psdetect.PSInstance) {
 						}
 						mui.Text(kindLabel).Style(StTagMuted)
 					}
-					if !inst.SupportsUXP {
-						mui.Text("悬浮窗版").Style(StTagMuted)
-					}
-					statusText, statusIsUpdate, statusIsOK := psInstalledStatusText(inst)
+					statusText, statusIsUpdate, statusIsOK := a.psInstalledStatusText(inst)
 					if statusIsUpdate {
 						renderStatusInline(ColLink, statusText)
 					} else if statusIsOK {
@@ -381,9 +416,6 @@ func (a *App) renderPSCard(c *mui.Context, inst psdetect.PSInstance) {
 		})
 
 		mui.Row().Style(s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
-			if inst.SupportsUXP {
-				a.renderPSEditionToggle(inst)
-			}
 			switch {
 			case outdated:
 				mui.PrimaryButton("更新").Style(StBtnCardPrimary).
@@ -415,7 +447,7 @@ func (a *App) buildPSCardContextMenu(c *mui.Context, m *mui.Menu, inst psdetect.
 
 	busy := a.PsBusy.Get()
 	installed := isPSPluginInstalled(inst)
-	outdated := isPSPluginOutdated(inst)
+	outdated := a.isPSPluginOutdated(inst)
 
 	switch {
 	case outdated:
@@ -483,43 +515,10 @@ func (a *App) renderUninstallDialog(c *mui.Context) {
 	})
 }
 
-func (a *App) renderPSEditionToggle(inst psdetect.PSInstance) {
-	ed := inst.EffectiveEdition()
-	btnStyle := func(active bool) s.Attr {
-		if active {
-			return s.Of(StBtnInlineSecondary, s.Background(ColCardSelected), s.BorderColor(ColCardSelBorder), s.TextColor(ColText))
-		}
-		return StBtnInlineSecondary
-	}
-	mui.Row().Style(s.Align(s.Center), s.Gap(4), s.NoShrink(true)).Children(func() {
-		mui.Button("UXP 版").Style(btnStyle(ed == psdetect.EditionUXP)).
-			Disabled(a.PsBusy).
-			OnClick(func() { a.setPSEdition(inst.ID, psdetect.EditionUXP) })
-		mui.Button("悬浮窗版").Style(btnStyle(ed == psdetect.EditionCompanion)).
-			Disabled(a.PsBusy).
-			OnClick(func() { a.setPSEdition(inst.ID, psdetect.EditionCompanion) })
-	})
-}
-
-func (a *App) setPSEdition(id, edition string) {
-	if edition != psdetect.EditionUXP && edition != psdetect.EditionCompanion {
-		return
-	}
-	list := append([]psdetect.PSInstance(nil), a.PsInstances.Peek()...)
-	for i := range list {
-		if list[i].ID == id && list[i].SupportsUXP {
-			list[i].SelectedEdition = edition
-			list[i].Selected = psNeedsInstallOrUpdate(list[i])
-		}
-	}
-	a.PsInstances.Set(list)
-	a.PsStatusMessage.Set("")
-}
-
 func (a *App) setPSSelected(id string, selected bool) {
 	list := append([]psdetect.PSInstance(nil), a.PsInstances.Peek()...)
 	for i := range list {
-		if list[i].ID == id && psNeedsInstallOrUpdate(list[i]) {
+		if list[i].ID == id && a.psNeedsInstallOrUpdate(list[i]) {
 			list[i].Selected = selected
 		}
 	}
@@ -536,7 +535,7 @@ func (a *App) selectedPSStats() psSelectionSummary {
 			continue
 		}
 		sum.CompatibleCount++
-		if !psNeedsInstallOrUpdate(inst) {
+		if !a.psNeedsInstallOrUpdate(inst) {
 			continue
 		}
 		sum.PendingCount++
@@ -546,7 +545,7 @@ func (a *App) selectedPSStats() psSelectionSummary {
 		if inst.NeedsAdmin {
 			sum.NeedsAdmin = true
 		}
-		if isPSPluginOutdated(inst) {
+		if a.isPSPluginOutdated(inst) {
 			sum.SelectedUpdate++
 		} else {
 			sum.SelectedInstall++
@@ -643,9 +642,9 @@ func (a *App) runPSInstall(c *mui.Context, then func(error)) {
 	var targets []psdetect.PSInstance
 	hasInstall, hasUpdate := false, false
 	for _, inst := range a.PsInstances.Peek() {
-		if inst.Compatible && inst.Selected && psNeedsInstallOrUpdate(inst) {
+		if inst.Compatible && inst.Selected && a.psNeedsInstallOrUpdate(inst) {
 			targets = append(targets, inst)
-			if isPSPluginOutdated(inst) {
+			if a.isPSPluginOutdated(inst) {
 				hasUpdate = true
 			} else {
 				hasInstall = true
@@ -786,9 +785,9 @@ func (a *App) runPSDeploy(c *mui.Context, targets []psdetect.PSInstance, mode ps
 			notice := BuildRestartNotice(true, anyRunning, false, false)
 			if hasCompanion && !hasUXP {
 				if anyRunning {
-					notice = "悬浮窗版已更新，重启 Photoshop 后从「滤镜 → 痕迹 AI」打开"
+					notice = "已更新，重启 Photoshop 后从「文件 → 自动 → 痕迹 AI」打开"
 				} else {
-					notice = "悬浮窗版已安装，启动 Photoshop 后从「滤镜 → 痕迹 AI」打开"
+					notice = "已安装，启动 Photoshop 后从「文件 → 自动 → 痕迹 AI」打开"
 				}
 			}
 			if migNotice != "" {

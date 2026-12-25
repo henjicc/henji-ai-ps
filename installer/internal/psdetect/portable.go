@@ -313,9 +313,6 @@ func BuildInstance(exePath, kind string, runningExePaths map[string]bool) (PSIns
 		installedEdition = EditionCompanion
 	}
 	selectedEdition := EditionCompanion
-	if supportsUXP && !(bridgeVer != "" && installedVer == "") {
-		selectedEdition = EditionUXP
-	}
 	needsAdmin := !CheckWritePermission(pluginsDir)
 	running := runningExePaths[strings.ToLower(filepath.Clean(absExe))]
 

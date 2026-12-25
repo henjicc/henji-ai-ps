@@ -159,9 +159,10 @@ type App struct {
 	discoverPS        func() []psdetect.PSInstance
 	inspectPreflight  func() psdetect.PreflightEnv
 	executePSPlan     func(plan psdeploy.OpPlan, payload psdeploy.PayloadSource, requireAdmin bool) ([]psdeploy.OpResult, error)
-	deployCompanion   func(payload psdeploy.PayloadSource) (string, error)
-	removeCompanion   func() error
-	migrateFromUXP    func() (companion.MigrationSummary, error)
+	deployCompanion           func(payload psdeploy.PayloadSource) (string, error)
+	removeCompanion           func() error
+	installedCompanionVersion func() string
+	migrateFromUXP            func() (companion.MigrationSummary, error)
 	openFolder        func(dir string) error
 	openURL           func(url string)
 	discoverComfy     func(string) []comfydetect.ComfyInstance
@@ -319,9 +320,9 @@ func BuildRestartNotice(psUpdated, psRunning, comfyUpdated, comfyRunning bool) s
 		}
 	case psUpdated:
 		if psRunning {
-			return "PS 插件已更新，重启 Photoshop 后生效（增效工具 → 痕迹AI）"
+			return "PS 插件已更新，重启 Photoshop 后生效（文件 → 自动 → 痕迹 AI）"
 		}
-		return "PS 插件已安装，启动 Photoshop 后即可使用（增效工具 → 痕迹AI）"
+		return "PS 插件已安装，启动 Photoshop 后即可使用（文件 → 自动 → 痕迹 AI）"
 	case comfyUpdated:
 		if comfyRunning {
 			return "ComfyUI-Henjicc 节点已更新，重启 ComfyUI 后生效"
@@ -446,7 +447,7 @@ func (a *App) RefreshPS() {
 	for _, prev := range prevList {
 		st := prevPSState{
 			selected:    prev.Selected,
-			needsAction: psNeedsInstallOrUpdate(prev),
+			needsAction: a.psNeedsInstallOrUpdate(prev),
 			kind:        prev.Kind,
 			edition:     prev.SelectedEdition,
 		}
@@ -484,7 +485,7 @@ func (a *App) RefreshPS() {
 		if hasPrev && inst.SupportsUXP && (prev.edition == psdetect.EditionUXP || prev.edition == psdetect.EditionCompanion) {
 			inst.SelectedEdition = prev.edition
 		}
-		nowNeedsAction := psNeedsInstallOrUpdate(*inst)
+		nowNeedsAction := a.psNeedsInstallOrUpdate(*inst)
 
 		if !inst.Compatible {
 			inst.Selected = false
@@ -1128,12 +1129,12 @@ func (a *App) applyDroppedPSFilesDetailed(files []string) (toastMsg, statusMsg s
 		}
 		return fmt.Sprintf("已添加 %d 个 Photoshop", added), "", true, true
 	case added > 0:
-		msg := fmt.Sprintf("已添加 %d 个兼容版本，已忽略 %s（需 Photoshop 2026 (27.0)+）", added, buildRejectSummary())
+		msg := fmt.Sprintf("已添加 %d 个兼容版本，已忽略 %s（需 Photoshop 2021 (22.0)+）", added, buildRejectSummary())
 		return msg, msg, false, true
 	case rejectedUnsupported+rejectedUnknown == 1 && firstRejectReason != "":
 		return firstRejectReason, firstRejectReason, false, true
 	case rejectedUnsupported+rejectedUnknown > 1:
-		msg := fmt.Sprintf("已忽略 %s，仅支持 Photoshop 2026 (27.0) 及以上", buildRejectSummary())
+		msg := fmt.Sprintf("已忽略 %s，仅支持 Photoshop 2021 (22.0) 及以上", buildRejectSummary())
 		return msg, msg, false, true
 	default:
 		if runtime.GOOS == "darwin" {
@@ -1148,7 +1149,7 @@ func (a *App) upsertPSInstance(inst psdetect.PSInstance) {
 		return
 	}
 	a.rememberCustomPSDir(inst.InstallDir)
-	inst.Selected = psNeedsInstallOrUpdate(inst)
+	inst.Selected = a.psNeedsInstallOrUpdate(inst)
 
 	list := append([]psdetect.PSInstance(nil), a.PsInstances.Peek()...)
 	instDirKey := normalizePSPathKey(inst.InstallDir)

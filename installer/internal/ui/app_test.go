@@ -19,6 +19,7 @@ import (
 	"github.com/henjicc/henji-ai-ps/installer/internal/downloader"
 	"github.com/henjicc/henji-ai-ps/installer/internal/manifest"
 	"github.com/henjicc/henji-ai-ps/installer/internal/matcher"
+	"github.com/henjicc/henji-ai-ps/installer/internal/psbridge"
 	"github.com/henjicc/henji-ai-ps/installer/internal/psdeploy"
 	"github.com/henjicc/henji-ai-ps/installer/internal/psdetect"
 	"github.com/henjicc/henji-ai-ps/installer/internal/updater"
@@ -221,13 +222,17 @@ func TestPSSelectionFooterAndCustomDirRefresh(t *testing.T) {
 	t.Setenv("APPDATA", tmp)
 	t.Setenv("XDG_CONFIG_HOME", tmp)
 
-	psDir := makeSyntheticPS(t, tmp, "Adobe Photoshop 2026", "1.1.0")
+	psDir := makeSyntheticPS(t, tmp, "Adobe Photoshop 2026", "")
 	psDir2 := makeSyntheticPS(t, tmp, "Adobe Photoshop 2027", "")
 
+	bridgeVer := psbridge.PinnedManifest().Version
+	upToDateInst := mustAddPS(t, psDir)
+	upToDateInst.BridgeInstalledVersion = bridgeVer
 	app := newTestApp()
 	app.NoPrefs = false
-	app.discoverPS = func() []psdetect.PSInstance { return nil }
-	app.upsertPSInstance(mustAddPS(t, psDir))
+	app.installedCompanionVersion = func() string { return "1.1.0" }
+	app.discoverPS = func() []psdetect.PSInstance { return []psdetect.PSInstance{upToDateInst} }
+	app.upsertPSInstance(upToDateInst)
 	app.RefreshPS()
 
 	tester := mui.NewTester(app.View, 900, 600)
@@ -241,8 +246,10 @@ func TestPSSelectionFooterAndCustomDirRefresh(t *testing.T) {
 		t.Fatal("footer primary CTA must be hidden when all PS are up to date")
 	}
 
-	// Outdated PS: RefreshPS preserves custom dir, auto-selects it, and shows update controls.
-	makeSyntheticPS(t, tmp, "Adobe Photoshop 2026", "1.0.0")
+	// Outdated PS bridge: RefreshPS preserves custom dir, auto-selects it, and shows update controls.
+	outdatedInst := mustAddPS(t, psDir)
+	outdatedInst.BridgeInstalledVersion = "0.1.0"
+	app.discoverPS = func() []psdetect.PSInstance { return []psdetect.PSInstance{outdatedInst} }
 	app.RefreshPS()
 	tester.Frame()
 	if insts := app.PsInstances.Peek(); len(insts) != 1 || !insts[0].Selected {
@@ -254,7 +261,7 @@ func TestPSSelectionFooterAndCustomDirRefresh(t *testing.T) {
 
 	// Second custom dir + overlapping system discovery preserves both without duplicates.
 	app.upsertPSInstance(mustAddPS(t, psDir2))
-	app.discoverPS = func() []psdetect.PSInstance { return []psdetect.PSInstance{mustAddPS(t, psDir)} }
+	app.discoverPS = func() []psdetect.PSInstance { return []psdetect.PSInstance{outdatedInst} }
 	app.RefreshPS()
 	tester.Frame()
 	if got := app.PsInstances.Peek(); len(got) != 2 {
@@ -308,18 +315,10 @@ func TestPSFilteringEmptyStatesAndManualReject(t *testing.T) {
 		t.Fatal("expected compatible Photoshop 2021, 2026 & 2027 cards to render")
 	}
 
-	// Verify PS 2021 defaults to Companion and PS 2026 can toggle between UXP and Companion.
+	// Verify all supported Photoshop versions (2021, 2026, 2027) default to Companion edition.
 	for _, inst := range app.PsInstances.Peek() {
-		if inst.Major == 22 && inst.EffectiveEdition() != psdetect.EditionCompanion {
-			t.Fatalf("expected PS 2021 to default to companion edition, got %q", inst.EffectiveEdition())
-		}
-		if inst.Major == 27 {
-			app.setPSEdition(inst.ID, psdetect.EditionCompanion)
-		}
-	}
-	for _, inst := range app.PsInstances.Peek() {
-		if inst.Major == 27 && inst.EffectiveEdition() != psdetect.EditionCompanion {
-			t.Fatalf("expected PS 2026 edition toggle to companion to persist, got %q", inst.EffectiveEdition())
+		if inst.EffectiveEdition() != psdetect.EditionCompanion {
+			t.Fatalf("expected PS %d to default to companion edition, got %q", inst.Major, inst.EffectiveEdition())
 		}
 	}
 

@@ -203,9 +203,9 @@ export const COMFY_NODES: readonly ComfyNodeItem[] = [
 export const FAQ_ITEMS: readonly FaqItem[] = [
   {
     qZh: "支持哪些版本的 Photoshop 和系统？",
-    aZh: "支持 Adobe Photoshop 2021 (22.0) 及以上版本：2021–2025 使用外部悬浮窗版（无需 Creative Cloud 登录），2026 (27.0.0) 及以上可在安装器中自由选择 UXP 版或悬浮窗版。Windows 10/11（x64 / ARM64）推荐使用通用离线安装包，macOS Apple Silicon（M 系列芯片）推荐使用 .dmg 桌面安装与模型管家；也可下载通用 .ccx 通过 Creative Cloud 安装。",
+    aZh: "当前支持 Windows 10/11（64 位 x64）与 Adobe Photoshop 2021 (22.0) 及以上版本（含官方版与便携版）。采用独立悬浮窗面板 + 原生桥接插件架构，无需 UXP 与 Creative Cloud 登录，安装后在 Photoshop「文件 → 自动 → 痕迹 AI」打开。",
     qEn: "Which Photoshop versions and operating systems are supported?",
-    aEn: "Supports Adobe Photoshop 2021 (22.0+) via Companion Edition (no UXP or Creative Cloud sign-in required) and Photoshop 2026 (27.0.0+) via either UXP or Companion Edition. Windows 10/11 (x64 & ARM64) users can use the universal offline installer, and macOS Apple Silicon (M-series) users can install via the .dmg desktop installer & model manager. A universal .ccx package is also available.",
+    aEn: "Currently supports Windows 10/11 (64-bit x64) and Adobe Photoshop 2021 (22.0) or later, including portable builds. Runs as a companion floating panel paired with a native bridge plugin—no UXP or Creative Cloud sign-in required. Launch from File → Automate → Henji AI after installation.",
   },
   {
     qZh: "没有独立显卡、不装 ComfyUI 也能用吗？",
@@ -221,9 +221,9 @@ export const FAQ_ITEMS: readonly FaqItem[] = [
   },
   {
     qZh: "API Key 与更新包如何保障安全？",
-    aZh: "密钥仅存于本机 Photoshop 插件私有安全存储，请求直连你选择的服务商或本机 ComfyUI，不经作者中转；更新清单采用 Ed25519 公钥验签，安装包附带 SHA-256 校验。",
+    aZh: "密钥仅存于本机应用数据目录，请求直连你选择的服务商或本机 ComfyUI，不经作者中转；更新清单采用 Ed25519 公钥验签，安装包附带 SHA-256 校验。",
     qEn: "How are API keys and updates secured?",
-    aEn: "API keys stay strictly in local Photoshop plugin storage with direct requests to your chosen provider or local ComfyUI. Updates are verified with Ed25519 signed manifests and SHA-256 checksums.",
+    aEn: "API keys stay strictly in local app storage with direct requests to your chosen provider or local ComfyUI. Updates are verified with Ed25519 signed manifests and SHA-256 checksums.",
   },
 ];
 

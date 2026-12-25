@@ -78,49 +78,30 @@ describe("CHANGELOG extraction and multi-file version verification", () => {
 
     const rendered = buildReleaseNotes(SAMPLE_CHANGELOG, "1.0.1", { includeCnb: true });
     expect(rendered).toContain("https://henjihenji.com/t/henji-ai-ps/");
-    expect(rendered).toContain("HenjiAI-PS_1.0.1_windows-installer.exe");
-    expect(rendered).toContain("自动适配 x64 / ARM64");
-    expect(rendered).toContain("HenjiAI-PS_1.0.1_macos-arm64.dmg");
-    expect(rendered).not.toContain("HenjiAI-PS_1.0.1_macos-x64.dmg");
     expect(rendered).toContain("HenjiAI-PS_1.0.1_windows-x64-installer.exe");
-    expect(rendered).toContain("HenjiAI-PS_1.0.1_windows-arm64-installer.exe");
-    expect(rendered).toContain("HenjiAI-PS_1.0.1.ccx");
-    expect(rendered).toContain("HenjiAI-PS_1.0.1.zip");
-    expect(rendered).toContain("xattr -cr /Applications/HenjiAI-PS.app");
-    expect(rendered.indexOf("HenjiAI-PS_1.0.1_windows-installer.exe")).toBeLessThan(
-      rendered.indexOf("HenjiAI-PS_1.0.1_macos-arm64.dmg"),
-    );
-    expect(rendered.indexOf("HenjiAI-PS_1.0.1_macos-arm64.dmg")).toBeLessThan(
-      rendered.indexOf("HenjiAI-PS_1.0.1_windows-x64-installer.exe"),
-    );
+    expect(rendered).toContain("Photoshop 2021 (22.0)");
+    expect(rendered).toContain("https://github.com/henjicc/henji-ps-bridge");
+    expect(rendered).not.toContain("macos-arm64.dmg");
+    expect(rendered).not.toContain("windows-arm64-installer.exe");
+    expect(rendered).not.toContain("HenjiAI-PS_1.0.1.ccx");
+    expect(rendered).not.toContain("HenjiAI-PS_1.0.1.zip");
 
-    expect(resolvePlatformKey("HenjiAI-PS_1.0.1_windows-installer.exe", "1.0.1")).toBe(
-      "windows-universal",
-    );
     expect(resolvePlatformKey("HenjiAI-PS_1.0.1_windows-x64-installer.exe", "1.0.1")).toBe(
       "windows-x86_64",
     );
-    expect(resolvePlatformKey("HenjiAI-PS_1.0.1_windows-arm64-installer.exe", "1.0.1")).toBe(
-      "windows-aarch64",
+    expect(resolvePlatformKey("HenjiAI-PS_1.0.1_windows-installer.exe", "1.0.1")).toBe(
+      "windows-universal",
     );
-    expect(resolvePlatformKey("HenjiAI-PS_1.0.1_macos-arm64.dmg", "1.0.1")).toBe("darwin-aarch64");
     expect(resolvePlatformKey("HenjiAI-PS_1.0.1_macos-x64.dmg", "1.0.1")).toBeNull();
-    expect(resolvePlatformKey("HenjiAI-PS_1.0.1.ccx", "1.0.1")).toBe("ccx");
-    expect(resolvePlatformKey("HenjiAI-PS_1.0.1.zip", "1.0.1")).toBe("zip");
   });
 
-  it("exposes exact 6 dual-platform stable aliases without Intel macOS DMG", () => {
+  it("exposes Windows x64 and compatibility universal stable aliases only", () => {
     expect(Object.keys(STABLE_ALIAS_FILENAMES).sort()).toEqual([
-      "ccx",
-      "darwin-aarch64",
-      "windows-aarch64",
       "windows-universal",
       "windows-x86_64",
-      "zip",
     ]);
+    expect(STABLE_ALIAS_FILENAMES["windows-x86_64"]).toBe("HenjiAI-PS-windows-x64-installer.exe");
     expect(STABLE_ALIAS_FILENAMES["windows-universal"]).toBe("HenjiAI-PS-windows-installer.exe");
-    expect(STABLE_ALIAS_FILENAMES["darwin-aarch64"]).toBe("HenjiAI-PS-macos-arm64.dmg");
-    expect(STABLE_ALIAS_FILENAMES["darwin-x86_64" as keyof typeof STABLE_ALIAS_FILENAMES]).toBeUndefined();
   });
 
   it.each([
@@ -208,80 +189,19 @@ describe("Ed25519 manifest signing, JSONP escaping, and CNB pruning", () => {
     const latestJs = buildSiteLatestScript(merged);
     expect(latestJs).toContain("__henjiAiPsLatestRelease");
     expect(latestJs).toContain(
-      '"macosArm64":{"primaryUrl":"https://cnb.cool/henjicc/henji-ai-ps/-/releases/download/v1.0.1/HenjiAI-PS_1.0.1_macos-arm64.dmg"',
+      '"windowsX64":{"primaryUrl":"https://cnb.cool/henjicc/henji-ai-ps/-/releases/download/v1.0.1/HenjiAI-PS_1.0.1_windows-x64-installer.exe"',
     );
+    expect(latestJs).toContain('"sizeBytes":1234');
+    expect(latestJs).toContain(`"sha256":"${"a".repeat(64)}"`);
+    expect(latestJs).toContain('"windowsUniversal":{"primaryUrl":"https://cnb.cool/henjicc/henji-ai-ps/-/releases/download/v1.0.1/HenjiAI-PS_1.0.1_windows-x64-installer.exe"');
+    expect(latestJs).not.toContain('"macosArm64"');
     expect(latestJs).not.toContain('"macosX64"');
     expect(latestJs).not.toContain("</script>");
-    expect(STABLE_ALIAS_FILENAMES["windows-universal"]).toBe("HenjiAI-PS-windows-installer.exe");
-    expect(latestJs).toContain('"windowsUniversal"');
-    expect(latestJs).toContain("HenjiAI-PS-windows-installer.exe");
     // Ensure single-arch OTA assets remain untouched in signed update.json payload.
     expect(verified.channels.stable.assets["windows-x86_64"].filename).toBe(
       "HenjiAI-PS_1.0.1_windows-x64-installer.exe",
     );
     expect(verified.channels.stable.assets["windows-universal"]).toBeUndefined();
-
-    // When windows-universal + all 6 assets are mirrored with CNB + GitHub URLs, latest.js picks CNB as primaryUrl
-    // while keeping windows-x86_64, windows-aarch64, and darwin-aarch64 OTA entries independent.
-    const withUniversal = mergeReleaseIntoManifest(
-      null,
-      {
-        ...entry,
-        assets: {
-          ...entry.assets,
-          "windows-universal": {
-            filename: "HenjiAI-PS_1.0.1_windows-installer.exe",
-            sizeBytes: 18_000_000,
-            sha256: "c".repeat(64),
-            urls: [
-              "https://cnb.cool/henjicc/henji-ai-ps/-/releases/download/v1.0.1/HenjiAI-PS_1.0.1_windows-installer.exe",
-              "https://github.com/henjicc/henji-ai-ps/releases/download/v1.0.1/HenjiAI-PS_1.0.1_windows-installer.exe",
-            ],
-          },
-          "windows-aarch64": {
-            filename: "HenjiAI-PS_1.0.1_windows-arm64-installer.exe",
-            sizeBytes: 9_000_000,
-            sha256: "d".repeat(64),
-            urls: [
-              "https://cnb.cool/henjicc/henji-ai-ps/-/releases/download/v1.0.1/HenjiAI-PS_1.0.1_windows-arm64-installer.exe",
-              "https://github.com/henjicc/henji-ai-ps/releases/download/v1.0.1/HenjiAI-PS_1.0.1_windows-arm64-installer.exe",
-            ],
-          },
-          ccx: {
-            filename: "HenjiAI-PS_1.0.1.ccx",
-            sizeBytes: 400_000,
-            sha256: "e".repeat(64),
-            urls: [
-              "https://cnb.cool/henjicc/henji-ai-ps/-/releases/download/v1.0.1/HenjiAI-PS_1.0.1.ccx",
-              "https://github.com/henjicc/henji-ai-ps/releases/download/v1.0.1/HenjiAI-PS_1.0.1.ccx",
-            ],
-          },
-          zip: {
-            filename: "HenjiAI-PS_1.0.1.zip",
-            sizeBytes: 410_000,
-            sha256: "f".repeat(64),
-            urls: [
-              "https://cnb.cool/henjicc/henji-ai-ps/-/releases/download/v1.0.1/HenjiAI-PS_1.0.1.zip",
-              "https://github.com/henjicc/henji-ai-ps/releases/download/v1.0.1/HenjiAI-PS_1.0.1.zip",
-            ],
-          },
-        },
-      },
-      "2026-12-20T00:00:00.000Z",
-    );
-    const latestWithCnb = buildSiteLatestScript(withUniversal);
-    expect(latestWithCnb).toContain(
-      '"windowsUniversal":{"primaryUrl":"https://cnb.cool/henjicc/henji-ai-ps/-/releases/download/v1.0.1/HenjiAI-PS_1.0.1_windows-installer.exe"',
-    );
-    expect(latestWithCnb).toContain(
-      '"macosArm64":{"primaryUrl":"https://cnb.cool/henjicc/henji-ai-ps/-/releases/download/v1.0.1/HenjiAI-PS_1.0.1_macos-arm64.dmg"',
-    );
-    expect(withUniversal.channels.stable.assets["windows-x86_64"].filename).toBe(
-      "HenjiAI-PS_1.0.1_windows-x64-installer.exe",
-    );
-    expect(withUniversal.channels.stable.assets["darwin-aarch64"].filename).toBe(
-      "HenjiAI-PS_1.0.1_macos-arm64.dmg",
-    );
   });
 
   it("keeps update-manifest, latest, referenced tags, and recent 2 stable + 2 beta on CNB prune", () => {

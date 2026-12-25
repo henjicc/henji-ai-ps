@@ -1,6 +1,7 @@
 {
   "name": "henji-ai-ps",
   "version": "0.3.0",
+  "description": "开源免费的 Adobe Photoshop AI 图像生成、局部精修与 ComfyUI 本地工作流插件（支持 Photoshop 2021+）",
   "private": true,
   "author": {
     "name": "痕继痕迹 (henjicc)",
