@@ -12,6 +12,12 @@ func (*Follower) SetOnStateChange(func(WindowState)) {}
 func (*Follower) SetOnDockChange(func(Edge))         {}
 func (*Follower) DockEdge() Edge                     { return EdgeNone }
 func (*Follower) ToggleDock()                        {}
+func (*Follower) IsCollapsed() bool                  { return false }
+func (*Follower) SetOnCollapsedChange(func(bool))    {}
+func (*Follower) SetCollapsed(bool, int) bool        { return false }
+func (*Follower) BeginBallDrag()                     {}
+func (*Follower) UpdateBallDrag()                    {}
+func (*Follower) EndBallDrag()                       {}
 func (*Follower) Restore(WindowState)                {}
 func (*Follower) Present()                           {}
 func (*Follower) FocusHost()                         {}

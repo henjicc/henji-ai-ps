@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -109,6 +111,7 @@ type BridgeStatus struct {
 	Theme          string `json:"theme,omitempty"`
 	Locale         string `json:"locale,omitempty"`
 	DockEdge       string `json:"dockEdge,omitempty"`
+	Collapsed      bool   `json:"collapsed,omitempty"`
 }
 
 // PsEventPayload carries a real-time Photoshop event pushed from HenjiBridge.8li.
@@ -178,6 +181,39 @@ type PlaceCompoundRequest struct {
 	RestorePreviousDoc bool       `json:"restorePreviousDoc,omitempty"`
 }
 
+// PlaceLayerStackItem describes one layer in an atomic multi-layer stack import.
+type PlaceLayerStackItem struct {
+	Name                 string      `json:"name"`
+	LocalAssetFile       string      `json:"localAssetFile,omitempty"`
+	ImageURL             string      `json:"imageUrl,omitempty"`
+	ImagePath            string      `json:"imagePath,omitempty"`
+	ImageBase64          string      `json:"imageBase64,omitempty"`
+	Extension            string      `json:"extension,omitempty"`
+	Bounds               [4]float64  `json:"bounds"`
+	FitMode              string      `json:"fitMode,omitempty"`
+	ExpectedNativeWidth  int         `json:"expectedNativeWidth,omitempty"`
+	ExpectedNativeHeight int         `json:"expectedNativeHeight,omitempty"`
+	BlendMode            string      `json:"blendMode,omitempty"`
+	Opacity              *float64    `json:"opacity,omitempty"`
+	Visible              *bool       `json:"visible,omitempty"`
+	MaskBase64           string      `json:"maskBase64,omitempty"`
+	MaskWidth            int         `json:"maskWidth,omitempty"`
+	MaskHeight           int         `json:"maskHeight,omitempty"`
+	MaskBounds           *[4]float64 `json:"maskBounds,omitempty"`
+}
+
+// PlaceLayerStackRequest drives one-step multi-layer group import inside host.jsx.
+type PlaceLayerStackRequest struct {
+	DocumentID         int                   `json:"documentId"`
+	GroupName          string                `json:"groupName"`
+	CheckDocSize       bool                  `json:"checkDocSize,omitempty"`
+	ExpectedDocWidth   int                   `json:"expectedDocWidth,omitempty"`
+	ExpectedDocHeight  int                   `json:"expectedDocHeight,omitempty"`
+	ArtboardID         int                   `json:"artboardId,omitempty"`
+	AllowedHttpOrigins []string              `json:"allowedHttpOrigins,omitempty"`
+	Layers             []PlaceLayerStackItem `json:"layers"`
+}
+
 // PutMaskRequest writes an 8-bit grayscale mask into a Photoshop selection or layer mask.
 type PutMaskRequest struct {
 	DocumentID  int        `json:"documentId"`
@@ -241,6 +277,7 @@ type HostService struct {
 	win         *mygo.Window
 	follower    *follow.Follower
 	dockEdge    string
+	collapsed   bool
 	status      BridgeStatus
 	lastState   any
 	reconnectCh chan struct{}
@@ -404,6 +441,83 @@ func (s *HostService) ToggleDock() {
 	}
 }
 
+// IsCollapsed reports whether the companion window is currently shrunk into floating ball mode.
+func (s *HostService) IsCollapsed() bool {
+	s.psMu.Lock()
+	c := s.collapsed
+	s.psMu.Unlock()
+	return c
+}
+
+// SetCollapsed toggles between the full panel and a compact circular floating ball.
+func (s *HostService) SetCollapsed(collapsed bool) bool {
+	s.psMu.Lock()
+	f := s.follower
+	w := s.win
+	s.psMu.Unlock()
+	if f == nil {
+		return false
+	}
+	const ballDip = 52
+	var actual bool
+	if collapsed {
+		if w != nil {
+			w.SetMinimumSize(ballDip, ballDip)
+			w.SetResizable(false)
+		}
+		actual = f.SetCollapsed(true, ballDip)
+		if !actual && w != nil {
+			w.SetResizable(true)
+			w.SetMinimumSize(300, 460)
+		}
+	} else {
+		actual = f.SetCollapsed(false, ballDip)
+		if !actual && w != nil {
+			w.SetResizable(true)
+			w.SetMinimumSize(300, 460)
+		}
+	}
+	s.psMu.Lock()
+	s.collapsed = actual
+	st := s.status
+	st.Collapsed = actual
+	st.DockEdge = s.dockEdge
+	s.status = st
+	s.psMu.Unlock()
+	s.emitStatus(st)
+	return actual
+}
+
+// BeginBallDrag starts dragging the collapsed floating ball without stealing Photoshop focus.
+func (s *HostService) BeginBallDrag() {
+	s.psMu.Lock()
+	f := s.follower
+	s.psMu.Unlock()
+	if f != nil {
+		f.BeginBallDrag()
+	}
+}
+
+// UpdateBallDrag updates the collapsed floating ball position to follow the cursor.
+func (s *HostService) UpdateBallDrag() {
+	s.psMu.Lock()
+	f := s.follower
+	s.psMu.Unlock()
+	if f != nil {
+		f.UpdateBallDrag()
+	}
+}
+
+// EndBallDrag completes dragging the floating ball and clamps it onto visible monitors.
+func (s *HostService) EndBallDrag() {
+	s.psMu.Lock()
+	f := s.follower
+	s.psMu.Unlock()
+	if f != nil {
+		f.EndBallDrag()
+	}
+}
+
 // SetDockEdge updates the live docked edge indicator and notifies the frontend titlebar.
 func (s *HostService) SetDockEdge(edge string) {
 	s.psMu.Lock()
@@ -504,6 +618,7 @@ func (s *HostService) Init() InitInfo {
 	s.psMu.Lock()
 	st := s.status
 	st.DockEdge = s.dockEdge
+	st.Collapsed = s.collapsed
 	psState := s.lastState
 	s.psMu.Unlock()
 
@@ -1383,6 +1498,276 @@ func (s *HostService) PsPlaceCompound(ctx context.Context, req PlaceCompoundRequ
 	return host.RawCall(ctx, "placeCompound", jsxArgs)
 }
 
+func isAllowedLayerDownloadURL(rawURL string, allowedHTTPOrigins []string) bool {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || u.Host == "" {
+		return false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme == "https" {
+		return true
+	}
+	if scheme != "http" {
+		return false
+	}
+	origin := strings.ToLower(u.Scheme + "://" + u.Host)
+	for _, allowed := range allowedHTTPOrigins {
+		au, aerr := url.Parse(strings.TrimSpace(allowed))
+		if aerr != nil || strings.ToLower(au.Scheme) != "http" || au.Host == "" {
+			continue
+		}
+		if strings.ToLower(au.Scheme+"://"+au.Host) == origin {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *HostService) downloadLayerBytes(ctx context.Context, rawURL string, allowedHTTPOrigins []string) ([]byte, error) {
+	if !isAllowedLayerDownloadURL(rawURL, allowedHTTPOrigins) {
+		return nil, errors.New("Invalid layer image URL")
+	}
+	client := http.DefaultClient
+	if s.proxy != nil && s.proxy.Client() != nil {
+		client = s.proxy.Client()
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.Request != nil && resp.Request.URL != nil {
+		finalURL := resp.Request.URL.String()
+		if finalURL != rawURL && !isAllowedLayerDownloadURL(finalURL, allowedHTTPOrigins) {
+			return nil, errors.New("Invalid layer image URL")
+		}
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("download layer failed (HTTP %d)", resp.StatusCode)
+	}
+	const maxLayerBytes = 80 << 20
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxLayerBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) == 0 {
+		return nil, errors.New("Empty layer image")
+	}
+	if len(raw) > maxLayerBytes {
+		return nil, errors.New("Layer image exceeds size limit")
+	}
+	return raw, nil
+}
+
+// PsPlaceLayerStack prepares all layer images in parallel (direct disk read for local
+// history cache, concurrent Go HTTP downloads for remote URLs, fast zero-reencode sRGB PNGs)
+// and imports the entire layer group into Photoshop in a single atomic suspendHistory call.
+func (s *HostService) PsPlaceLayerStack(ctx context.Context, req PlaceLayerStackRequest) (any, error) {
+	if len(req.Layers) == 0 {
+		return nil, errors.New("Invalid layer stack")
+	}
+	host, err := s.activeHost()
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, actionLimit)
+	defer cancel()
+
+	tStart := time.Now()
+	dir, err := os.MkdirTemp(s.tempDir, "layerstack-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(dir)
+
+	historyDir := filepath.Clean(filepath.Join(s.dataDir, "task-history-v3"))
+	docProfile := s.docProfileFromLastState(req.DocumentID)
+	prepared := make([]map[string]any, len(req.Layers))
+
+	prepCtx, prepCancel := context.WithCancel(ctx)
+	defer prepCancel()
+
+	prepareOne := func(idx int, item PlaceLayerStackItem) (map[string]any, error) {
+		var rawImg []byte
+		var rerr error
+		switch {
+		case strings.TrimSpace(item.LocalAssetFile) != "":
+			fileName := strings.TrimSpace(item.LocalAssetFile)
+			if !isSafeSingleFileName(fileName) {
+				return nil, errors.New("Invalid local asset file name")
+			}
+			fullPath := filepath.Join(historyDir, fileName)
+			if !isWithinDir(historyDir, fullPath) {
+				return nil, errors.New("Local asset path outside history dir")
+			}
+			rawImg, rerr = os.ReadFile(fullPath)
+			if rerr != nil {
+				if item.ImageURL != "" {
+					rawImg, rerr = s.downloadLayerBytes(prepCtx, item.ImageURL, req.AllowedHttpOrigins)
+				}
+			}
+		case strings.TrimSpace(item.ImagePath) != "":
+			abs, perr := s.assertPathAllowed(item.ImagePath, false)
+			if perr != nil {
+				return nil, perr
+			}
+			rawImg, rerr = os.ReadFile(abs)
+		case item.ImageBase64 != "":
+			rawImg, rerr = base64.StdEncoding.DecodeString(item.ImageBase64)
+		case strings.TrimSpace(item.ImageURL) != "":
+			rawImg, rerr = s.downloadLayerBytes(prepCtx, item.ImageURL, req.AllowedHttpOrigins)
+		default:
+			return nil, fmt.Errorf("图层 %d 缺少图像数据", idx)
+		}
+		if rerr != nil {
+			return nil, rerr
+		}
+
+		ext := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(item.Extension), "."))
+		isSvg := ext == "svg" || sniffImageContentType(rawImg) == "image/svg+xml"
+		var placePath string
+		var imgW, imgH int
+		if isSvg {
+			placePath = filepath.Join(dir, fmt.Sprintf("layer_%03d.svg", idx))
+			if werr := os.WriteFile(placePath, rawImg, 0o600); werr != nil {
+				return nil, werr
+			}
+			imgW = max(1, int(item.Bounds[2]-item.Bounds[0]))
+			imgH = max(1, int(item.Bounds[3]-item.Bounds[1]))
+		} else {
+			placePath = filepath.Join(dir, fmt.Sprintf("layer_%03d.png", idx))
+			var perr error
+			imgW, imgH, perr = host.PrepareColorAccuratePNGWithProfile(prepCtx, req.DocumentID, docProfile, rawImg, placePath)
+			if perr != nil {
+				return nil, perr
+			}
+			if item.ExpectedNativeWidth > 0 && item.ExpectedNativeHeight > 0 &&
+				(imgW != item.ExpectedNativeWidth || imgH != item.ExpectedNativeHeight) {
+				// Self-heal stale/corrupt local cache files by falling back to original remote URL once.
+				if strings.TrimSpace(item.LocalAssetFile) != "" && strings.TrimSpace(item.ImageURL) != "" {
+					badFile := filepath.Join(historyDir, strings.TrimSpace(item.LocalAssetFile))
+					if isWithinDir(historyDir, badFile) {
+						_ = os.Remove(badFile)
+					}
+					if remoteRaw, rerr2 := s.downloadLayerBytes(prepCtx, item.ImageURL, req.AllowedHttpOrigins); rerr2 == nil {
+						if rw, rh, perr2 := host.PrepareColorAccuratePNGWithProfile(prepCtx, req.DocumentID, docProfile, remoteRaw, placePath); perr2 == nil {
+							imgW, imgH = rw, rh
+						}
+					}
+				}
+				if imgW != item.ExpectedNativeWidth || imgH != item.ExpectedNativeHeight {
+					return nil, fmt.Errorf("图层 %d 的实际尺寸与返回数据不一致", idx)
+				}
+			}
+		}
+
+		entry := map[string]any{
+			"path":                 filepath.ToSlash(placePath),
+			"size":                 [2]int{imgW, imgH},
+			"bounds":               item.Bounds,
+			"fitMode":              item.FitMode,
+			"name":                 item.Name,
+			"blendMode":            item.BlendMode,
+			"expectedNativeWidth":  item.ExpectedNativeWidth,
+			"expectedNativeHeight": item.ExpectedNativeHeight,
+		}
+		if item.Opacity != nil {
+			entry["opacity"] = *item.Opacity
+		}
+		if item.Visible != nil {
+			entry["visible"] = *item.Visible
+		}
+		if item.MaskBase64 != "" && item.MaskWidth > 0 && item.MaskHeight > 0 {
+			maskBytes, derr := base64.StdEncoding.DecodeString(item.MaskBase64)
+			if derr != nil {
+				return nil, derr
+			}
+			maskPath := filepath.Join(dir, fmt.Sprintf("mask_%03d.png", idx))
+			if werr := psbridge.WriteGrayscaleMaskPNG(maskPath, maskBytes, item.MaskWidth, item.MaskHeight); werr != nil {
+				return nil, werr
+			}
+			entry["maskPath"] = filepath.ToSlash(maskPath)
+			entry["maskSize"] = [2]int{item.MaskWidth, item.MaskHeight}
+			if item.MaskBounds != nil {
+				entry["maskBounds"] = *item.MaskBounds
+			}
+		}
+		return entry, nil
+	}
+
+	// Prime wide-gamut ICC cache once before fanning out so parallel layers never duplicate capturePixels probes.
+	startIdx := 0
+	lowerProf := strings.ToLower(strings.TrimSpace(docProfile))
+	if len(req.Layers) > 1 && !(strings.HasPrefix(lowerProf, "srgb ") || lowerProf == "srgb") {
+		entry0, e0 := prepareOne(0, req.Layers[0])
+		if e0 != nil {
+			return nil, e0
+		}
+		prepared[0] = entry0
+		startIdx = 1
+	}
+
+	var (
+		wg       sync.WaitGroup
+		errMu    sync.Mutex
+		firstErr error
+	)
+	sem := make(chan struct{}, 4)
+	for i := startIdx; i < len(req.Layers); i++ {
+		wg.Add(1)
+		go func(idx int, item PlaceLayerStackItem) {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-prepCtx.Done():
+				return
+			}
+			entry, perr := prepareOne(idx, item)
+			if perr != nil {
+				errMu.Lock()
+				if firstErr == nil {
+					firstErr = perr
+					prepCancel()
+				}
+				errMu.Unlock()
+				return
+			}
+			prepared[idx] = entry
+		}(i, req.Layers[i])
+	}
+	wg.Wait()
+	if firstErr != nil {
+		return nil, firstErr
+	}
+
+	prepareMs := time.Since(tStart).Milliseconds()
+	tPs := time.Now()
+	jsxArgs := map[string]any{
+		"documentId":        req.DocumentID,
+		"groupName":         req.GroupName,
+		"checkDocSize":      req.CheckDocSize,
+		"expectedDocWidth":  req.ExpectedDocWidth,
+		"expectedDocHeight": req.ExpectedDocHeight,
+		"artboardId":        req.ArtboardID,
+		"layers":            prepared,
+	}
+	rawRes, err := host.RawCall(ctx, "placeLayerStack", jsxArgs)
+	if err != nil {
+		return nil, err
+	}
+	psMs := time.Since(tPs).Milliseconds()
+	if m, ok := rawRes.(map[string]any); ok {
+		m["prepareMs"] = prepareMs
+		m["psMs"] = psMs
+	}
+	return rawRes, nil
+}
+
 func (s *HostService) PsPutSelection(ctx context.Context, req PutMaskRequest) (any, error) {
 	return s.psPutMaskOp(ctx, "putSelectionFromFile", req)
 }
@@ -1680,6 +2065,7 @@ func (s *HostService) refreshAndEmit(host *psbridge.Host, eventName string, desc
 func (s *HostService) publishStatus(st BridgeStatus) {
 	s.psMu.Lock()
 	st.DockEdge = s.dockEdge
+	st.Collapsed = s.collapsed
 	s.status = st
 	s.psMu.Unlock()
 	s.emitStatus(st)

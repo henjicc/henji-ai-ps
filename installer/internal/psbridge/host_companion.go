@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"image"
@@ -567,19 +568,63 @@ func isKnownSRGBProfileName(name string) bool {
 	return strings.HasPrefix(n, "srgb ") || n == "srgb"
 }
 
-// PrepareColorAccuratePNGWithProfile avoids probing huge canvases over capturePixels when
-// fullState already reports that the target document uses sRGB.
-func (h *Host) PrepareColorAccuratePNGWithProfile(ctx context.Context, docID int, docProfileName string, rawBytes []byte, destPath string) (int, int, error) {
-	img, _, err := image.Decode(bytes.NewReader(rawBytes))
-	if err != nil {
-		return 0, 0, fmt.Errorf("解码待置入图像失败：%w", err)
-	}
-	b := img.Bounds()
-	w, hgt := b.Dx(), b.Dy()
-	if w <= 0 || hgt <= 0 {
-		return 0, 0, errors.New("图像尺寸无效")
-	}
+var pngSignatureBytes = []byte{0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a}
 
+// pngHasColorSpaceChunk scans PNG chunks up to IDAT without decoding pixel data.
+func pngHasColorSpaceChunk(raw []byte) bool {
+	if len(raw) < 33 || !bytes.Equal(raw[:8], pngSignatureBytes) {
+		return false
+	}
+	pos := 8
+	for pos+12 <= len(raw) {
+		chunkLen := int(binary.BigEndian.Uint32(raw[pos : pos+4]))
+		if chunkLen < 0 || pos+12+chunkLen > len(raw) {
+			return false
+		}
+		typ := string(raw[pos+4 : pos+8])
+		if typ == "sRGB" || typ == "iCCP" {
+			return true
+		}
+		if typ == "IDAT" {
+			return false
+		}
+		pos += 12 + chunkLen
+	}
+	return false
+}
+
+// writeFastSRGBPNG writes an existing PNG directly to disk with zero pixel decode/re-encode,
+// splicing an sRGB chunk right after IHDR when the PNG carries no color-space chunk yet.
+func writeFastSRGBPNG(raw []byte, destPath string) (int, int, bool, error) {
+	if len(raw) < 33 || !bytes.Equal(raw[:8], pngSignatureBytes) || string(raw[12:16]) != "IHDR" {
+		return 0, 0, false, nil
+	}
+	cfg, err := png.DecodeConfig(bytes.NewReader(raw))
+	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 {
+		return 0, 0, false, nil
+	}
+	out := raw
+	if !pngHasColorSpaceChunk(raw) && len(srgbChunk) > 0 {
+		ihdrLen := int(binary.BigEndian.Uint32(raw[8:12]))
+		splitAt := 8 + 12 + ihdrLen
+		if splitAt > 8 && splitAt <= len(raw) {
+			buf := make([]byte, 0, len(raw)+len(srgbChunk))
+			buf = append(buf, raw[:splitAt]...)
+			buf = append(buf, srgbChunk...)
+			buf = append(buf, raw[splitAt:]...)
+			out = buf
+		}
+	}
+	if err := os.WriteFile(destPath, out, 0o600); err != nil {
+		return 0, 0, true, err
+	}
+	return cfg.Width, cfg.Height, true, nil
+}
+
+// PrepareColorAccuratePNGWithProfile avoids probing huge canvases over capturePixels when
+// fullState already reports that the target document uses sRGB, and uses a zero-reencode
+// fast path when the source is already an sRGB PNG.
+func (h *Host) PrepareColorAccuratePNGWithProfile(ctx context.Context, docID int, docProfileName string, rawBytes []byte, destPath string) (int, int, error) {
 	icc, depth, ok := cachedDocumentProfile(docID)
 	if !ok && docID > 0 && !isKnownSRGBProfileName(docProfileName) {
 		// Probe ICC once via fast capturePixels so pure text-to-image on Adobe RGB docs is also color-accurate.
@@ -593,6 +638,22 @@ func (h *Host) PrepareColorAccuratePNGWithProfile(ctx context.Context, docID int
 				icc, depth = probeICC, info.Depth
 			}
 		}
+	}
+
+	if len(icc) == 0 {
+		if fw, fh, handled, ferr := writeFastSRGBPNG(rawBytes, destPath); handled {
+			return fw, fh, ferr
+		}
+	}
+
+	img, _, err := image.Decode(bytes.NewReader(rawBytes))
+	if err != nil {
+		return 0, 0, fmt.Errorf("解码待置入图像失败：%w", err)
+	}
+	b := img.Bounds()
+	w, hgt := b.Dx(), b.Dy()
+	if w <= 0 || hgt <= 0 {
+		return 0, 0, errors.New("图像尺寸无效")
 	}
 
 	chunk := srgbChunk

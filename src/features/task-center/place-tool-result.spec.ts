@@ -23,6 +23,7 @@ vi.mock("../../store/task-persistence", () => ({
   loadPersistedTaskHistory: vi.fn(),
   loadDeferredHistoryAssets: vi.fn(),
   selectPersistableTaskHistory: vi.fn(),
+  getPersistedResultMeta: vi.fn(),
 }));
 vi.mock("../../infrastructure/storage", () => ({
   getTaskHistoryPersistenceEnabled: () => false,

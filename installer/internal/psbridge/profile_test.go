@@ -1,10 +1,14 @@
 package psbridge
 
 import (
+	"bytes"
 	"encoding/binary"
 	"image"
 	"image/color"
+	"image/png"
 	"math"
+	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -58,5 +62,38 @@ func TestProfileConversion(t *testing.T) {
 	}
 	if _, err := parseProfile(adobeRGB()[:200]); err == nil {
 		t.Error("truncated profile was accepted")
+	}
+}
+
+func TestWriteFastSRGBPNG(t *testing.T) {
+	src := image.NewNRGBA(image.Rect(0, 0, 8, 6))
+	src.SetNRGBA(2, 3, color.NRGBA{R: 12, G: 180, B: 240, A: 200})
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, src); err != nil {
+		t.Fatal(err)
+	}
+	dest := filepath.Join(t.TempDir(), "fast.png")
+	w, h, handled, err := writeFastSRGBPNG(buf.Bytes(), dest)
+	if err != nil || !handled || w != 8 || h != 6 {
+		t.Fatalf("writeFastSRGBPNG = (%d,%d,%v,%v)", w, h, handled, err)
+	}
+	outBytes, err := os.ReadFile(dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !pngHasColorSpaceChunk(outBytes) {
+		t.Fatal("expected sRGB chunk spliced into fast-path PNG")
+	}
+	decoded, err := png.Decode(bytes.NewReader(outBytes))
+	if err != nil {
+		t.Fatalf("fast-path PNG unreadable: %v", err)
+	}
+	nrgba, ok := decoded.(*image.NRGBA)
+	if !ok {
+		t.Fatalf("expected *image.NRGBA, got %T", decoded)
+	}
+	got := nrgba.NRGBAAt(2, 3)
+	if got != (color.NRGBA{R: 12, G: 180, B: 240, A: 200}) {
+		t.Fatalf("pixel drifted: %+v", got)
 	}
 }

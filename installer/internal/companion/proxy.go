@@ -148,6 +148,11 @@ func (p *Proxy) Token() string {
 	return p.token
 }
 
+// Client returns the shared HTTP client (with system proxy & HTTP/2 pooling) used for outbound fetches.
+func (p *Proxy) Client() *http.Client {
+	return p.client
+}
+
 // AllowOrigin registers an additional trusted frontend origin (primarily for tests).
 func (p *Proxy) AllowOrigin(origin string) {
 	p.extraOriginsMu.Lock()

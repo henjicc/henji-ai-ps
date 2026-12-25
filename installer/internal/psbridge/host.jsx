@@ -1204,6 +1204,106 @@ $.global.henji = (function () {
         };
     }
 
+    // 一步导入整组分层图层：单次 suspendHistory 内建组、批量置入对齐、改名、混色、入组，单步撤销且零中间状态回传。
+    function placeLayerStackSteps(doc, args) {
+        if (args.checkDocSize && (px(doc.width) !== args.expectedDocWidth || px(doc.height) !== args.expectedDocHeight)) {
+            throw new Error("原文档尺寸已改变，无法按原位置导入图层");
+        }
+        var items = args.layers || [];
+        if (!items.length) throw new Error("Invalid layer stack");
+        var groupName = String(args.groupName || "图层分离");
+        var group = doc.layerSets.add();
+        group.name = groupName;
+        group.blendMode = BlendMode.NORMAL;
+
+        var targetArtboard = null;
+        if (args.artboardId) {
+            try {
+                var ab = findLayerObjById(doc, args.artboardId);
+                if (ab && ab.typename === "LayerSet") {
+                    group.move(ab, ElementPlacement.INSIDE);
+                    targetArtboard = ab;
+                }
+            } catch (eAb) {}
+        }
+
+        var prevLayer = null;
+        for (var i = 0; i < items.length; i++) {
+            var item = items[i];
+            if (targetArtboard) {
+                try { selectLayerById(targetArtboard.id); } catch (eSelAb) {}
+            } else if (prevLayer) {
+                try { selectLayerById(prevLayer.id); } catch (eSelPrev) {}
+            } else {
+                try { selectLayerById(group.id); } catch (eSelGrp) {}
+            }
+            var info = placeFile(doc, item.path, item.size, item.bounds, item.fitMode || "exact");
+            if (item.expectedNativeWidth > 0 && item.expectedNativeHeight > 0) {
+                var nw = Math.round(info.nativeWidth || item.size[0]);
+                var nh = Math.round(info.nativeHeight || item.size[1]);
+                if (nw !== item.expectedNativeWidth || nh !== item.expectedNativeHeight) {
+                    throw new Error("图层 " + i + " 的实际尺寸与返回数据不一致");
+                }
+            }
+            var lyr = doc.activeLayer;
+            var placedId = activeLayerId();
+            if (item.name) {
+                try { lyr.name = String(item.name); } catch (eNm) {}
+            }
+            if (item.blendMode && item.blendMode !== "normal") {
+                try { lyr.blendMode = toExtendScriptBlendMode(item.blendMode); } catch (eBm) {}
+            } else {
+                try { lyr.blendMode = BlendMode.NORMAL; } catch (eBm0) {}
+            }
+            if (typeof item.opacity === "number") {
+                try { lyr.opacity = Math.max(0, Math.min(100, item.opacity)); } catch (eOp) {}
+            }
+            if (item.visible === false) {
+                try { lyr.visible = false; } catch (eVis) {}
+            }
+            if (prevLayer) {
+                try {
+                    lyr.move(prevLayer, ElementPlacement.PLACEBEFORE);
+                } catch (eMv1) {
+                    lyr.move(group, ElementPlacement.INSIDE);
+                }
+            } else {
+                try { lyr.move(group, ElementPlacement.INSIDE); } catch (eMv0) {}
+            }
+            if (item.maskPath) {
+                var mb = item.maskBounds || item.bounds;
+                var ms = item.maskSize || [Math.max(1, Math.round(mb[2] - mb[0])), Math.max(1, Math.round(mb[3] - mb[1]))];
+                selectLayerById(placedId);
+                loadSelectionFromAlphaFile(doc, item.maskPath, ms, mb);
+                selectLayerById(placedId);
+                revealSelectionMask();
+                try { deselectAll(); } catch (eDm) {}
+            }
+            prevLayer = lyr;
+        }
+        try { deselectAll(); } catch (eFin) {}
+        return { groupId: group.id, count: items.length };
+    }
+
+    function placeLayerStack(args) {
+        return inPixels(function () {
+            var prev = app.activeDocument;
+            var doc = args.documentId ? findDocument(args.documentId) : app.activeDocument;
+            if (!doc) throw new Error("原文档已关闭，无法导入图层");
+            if (app.activeDocument !== doc) app.activeDocument = doc;
+            var job = $.global.henjiJob = { run: function () { this.result = placeLayerStackSteps(doc, args); } };
+            try {
+                doc.suspendHistory(args.groupName || "图层分离", "$.global.henjiJob.run()");
+                var res = job.result;
+                if (prev && prev.id !== doc.id) {
+                    try { app.activeDocument = prev; } catch (eP) {}
+                }
+                res.state = fullState();
+                return res;
+            } finally { delete $.global.henjiJob; }
+        });
+    }
+
     function placeCompound(args) {
         return inPixels(function () {
             var prev = app.activeDocument;
@@ -1559,6 +1659,7 @@ $.global.henji = (function () {
         captureLayerPng: captureLayerPng,
         place: place,
         placeCompound: placeCompound,
+        placeLayerStack: placeLayerStack,
         domOp: domOp
     };
     return {

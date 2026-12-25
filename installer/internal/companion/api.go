@@ -21,6 +21,10 @@ func (a *DesktopAPI) FocusPhotoshop()                              { a.s.FocusPh
 func (a *DesktopAPI) ActivateTextInput() bool                        { return a.s.ActivateTextInput() }
 func (a *DesktopAPI) RestorePhotoshopFocus()                       { a.s.RestorePhotoshopFocus() }
 func (a *DesktopAPI) ToggleDock()                                  { a.s.ToggleDock() }
+func (a *DesktopAPI) SetCollapsed(collapsed bool) bool             { return a.s.SetCollapsed(collapsed) }
+func (a *DesktopAPI) BeginBallDrag()                               { a.s.BeginBallDrag() }
+func (a *DesktopAPI) UpdateBallDrag()                              { a.s.UpdateBallDrag() }
+func (a *DesktopAPI) EndBallDrag()                                 { a.s.EndBallDrag() }
 func (a *DesktopAPI) ReconnectBridge()                             { a.s.ReconnectBridge() }
 func (a *DesktopAPI) PrefSet(key, value string) error              { return a.s.PrefSet(key, value) }
 func (a *DesktopAPI) PrefRemove(key string) error                  { return a.s.PrefRemove(key) }
@@ -80,6 +84,9 @@ func (a *DesktopAPI) PsCaptureLayerThumbnails(ctx context.Context, req psbridge.
 }
 func (a *DesktopAPI) PsPlaceCompound(ctx context.Context, req PlaceCompoundRequest) (any, error) {
 	return a.s.PsPlaceCompound(ctx, req)
+}
+func (a *DesktopAPI) PsPlaceLayerStack(ctx context.Context, req PlaceLayerStackRequest) (any, error) {
+	return a.s.PsPlaceLayerStack(ctx, req)
 }
 func (a *DesktopAPI) PsPutSelection(ctx context.Context, req PutMaskRequest) (any, error) {
 	return a.s.PsPutSelection(ctx, req)

@@ -10,6 +10,8 @@ import type {
   DesktopLayerThumbnailsResponse,
   DesktopPSFullState,
   DesktopPlaceCompoundRequest,
+  DesktopPlaceLayerStackRequest,
+  DesktopPlaceLayerStackResult,
   MyGoBridge,
 } from "./types";
 
@@ -1175,6 +1177,21 @@ export function createDesktopPhotoshop(
     });
   }
 
+  async function placeLayerStack(
+    req: DesktopPlaceLayerStackRequest,
+  ): Promise<DesktopPlaceLayerStackResult> {
+    return enqueueBridgeOp(async () => {
+      const res = await bridge.call<DesktopPlaceLayerStackResult>(
+        "DesktopHost.PsPlaceLayerStack",
+        req,
+      );
+      if (res?.state) {
+        applyFullState(res.state);
+      }
+      return res;
+    });
+  }
+
   async function captureLayerThumbnails(
     req: DesktopLayerThumbnailsRequest,
   ): Promise<DesktopLayerThumbnailsResponse> {
@@ -1243,6 +1260,7 @@ export function createDesktopPhotoshop(
       constants,
       imaging,
       __henjiPlaceCompound: placeCompound,
+      __henjiPlaceLayerStack: placeLayerStack,
       __henjiCaptureLayerThumbnails: captureLayerThumbnails,
     },
     applyFullState,

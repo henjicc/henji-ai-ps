@@ -17,6 +17,7 @@ export interface DesktopBridgeStatus {
   theme?: "darkest" | "dark" | "medium" | "light";
   locale?: string;
   dockEdge?: "" | "left" | "right";
+  collapsed?: boolean;
 }
 
 export interface DesktopLayerState {
@@ -150,6 +151,45 @@ export interface DesktopPlaceCompoundRequest {
   artboardId?: number;
   clearSelection?: boolean;
   restorePreviousDoc?: boolean;
+}
+
+export interface DesktopPlaceLayerStackItem {
+  name: string;
+  localAssetFile?: string;
+  imageUrl?: string;
+  imagePath?: string;
+  imageBase64?: string;
+  extension?: string;
+  bounds: [number, number, number, number];
+  fitMode?: "exact" | "contain" | "cover";
+  expectedNativeWidth?: number;
+  expectedNativeHeight?: number;
+  blendMode?: string;
+  opacity?: number;
+  visible?: boolean;
+  maskBase64?: string;
+  maskWidth?: number;
+  maskHeight?: number;
+  maskBounds?: [number, number, number, number];
+}
+
+export interface DesktopPlaceLayerStackRequest {
+  documentId: number;
+  groupName: string;
+  checkDocSize?: boolean;
+  expectedDocWidth?: number;
+  expectedDocHeight?: number;
+  artboardId?: number;
+  allowedHttpOrigins?: string[];
+  layers: DesktopPlaceLayerStackItem[];
+}
+
+export interface DesktopPlaceLayerStackResult {
+  groupId: number;
+  count: number;
+  prepareMs?: number;
+  psMs?: number;
+  state?: DesktopPSFullState | null;
 }
 
 export interface DesktopPsEventPayload {

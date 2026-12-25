@@ -2616,3 +2616,159 @@ func TestLiveMultiArtboardOutpaint(t *testing.T) {
 	}
 	checkPx("AB2 preserved", cap2, 200, 200, [3]byte{40, 200, 60})
 }
+
+func TestLiveAtomicLayerStackImport(t *testing.T) {
+	if os.Getenv("HENJI_PS_LIVE") == "" {
+		t.Skip("HENJI_PS_LIVE is not set")
+	}
+	dir, err := SocketDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := Discover(dir)
+	if err != nil {
+		t.Fatalf("discover live PS bridge: %v", err)
+	}
+	defer c.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	h, err := NewHost(ctx, c)
+	if err != nil {
+		t.Fatalf("NewHost: %v", err)
+	}
+
+	prevState, prevErr := h.State(ctx)
+	prevDocID := 0
+	if prevErr == nil && prevState.Document != nil {
+		prevDocID = prevState.Document.ID
+	}
+
+	var created struct {
+		DocumentID int `json:"documentId"`
+	}
+	if err := h.Call(ctx, "domOp", map[string]any{
+		"op":     "createDocument",
+		"width":  1280,
+		"height": 1460,
+		"name":   "henji-live-layer-stack",
+		"mode":   "rgb",
+		"fill":   "white",
+	}, &created); err != nil {
+		t.Fatalf("createDocument: %v", err)
+	}
+	defer func() {
+		_, _ = h.Eval(ctx, fmt.Sprintf(`(function(){
+			for (var i=app.documents.length-1; i>=0; i--) {
+				if (app.documents[i].id===%d) app.documents[i].close(SaveOptions.DONOTSAVECHANGES);
+			}
+			if (%d > 0) {
+				for (var j=0; j<app.documents.length; j++) if (app.documents[j].id===%d) app.activeDocument = app.documents[j];
+			}
+		})()`, created.DocumentID, prevDocID, prevDocID))
+	}()
+
+	tmp := t.TempDir()
+	const layerCount = 7
+	layers := make([]map[string]any, layerCount)
+	tPrep := time.Now()
+	for i := 0; i < layerCount; i++ {
+		img := image.NewNRGBA(image.Rect(0, 0, 1280, 1460))
+		col := color.NRGBA{R: uint8(30 + i*30), G: uint8(220 - i*25), B: uint8(80 + i*20), A: 255}
+		if i > 0 {
+			for y := 100 + i*100; y < 400+i*100 && y < 1460; y++ {
+				for x := 100 + i*80; x < 500+i*80 && x < 1280; x++ {
+					img.SetNRGBA(x, y, col)
+				}
+			}
+		} else {
+			for y := 0; y < 1460; y++ {
+				for x := 0; x < 1280; x++ {
+					img.SetNRGBA(x, y, col)
+				}
+			}
+		}
+		var raw bytes.Buffer
+		if err := png.Encode(&raw, img); err != nil {
+			t.Fatal(err)
+		}
+		dest := filepath.Join(tmp, fmt.Sprintf("layer_%d.png", i))
+		w, hgt, err := h.PrepareColorAccuratePNGWithProfile(ctx, created.DocumentID, "sRGB IEC61966-2.1", raw.Bytes(), dest)
+		if err != nil {
+			t.Fatalf("prepare layer %d: %v", i, err)
+		}
+		layers[i] = map[string]any{
+			"path":                 filepath.ToSlash(dest),
+			"size":                 []int{w, hgt},
+			"bounds":               []float64{0, 0, 1280, 1460},
+			"fitMode":              "exact",
+			"name":                 fmt.Sprintf("图层 %d", i),
+			"expectedNativeWidth":  1280,
+			"expectedNativeHeight": 1460,
+			"blendMode":            "normal",
+			"opacity":              100,
+			"visible":              true,
+		}
+	}
+	prepDur := time.Since(tPrep)
+
+	tPlace := time.Now()
+	var res struct {
+		GroupID int `json:"groupId"`
+		Count   int `json:"count"`
+		State   struct {
+			Documents []struct {
+				ID           int `json:"id"`
+				HistoryCount int `json:"historyCount"`
+				Layers       []struct {
+					ID     int    `json:"id"`
+					Name   string `json:"name"`
+					Kind   string `json:"kind"`
+					Layers []struct {
+						Name string `json:"name"`
+					} `json:"layers"`
+				} `json:"layers"`
+			} `json:"documents"`
+		} `json:"state"`
+	}
+	if err := h.Call(ctx, "placeLayerStack", map[string]any{
+		"documentId":        created.DocumentID,
+		"groupName":         "Live Stack Test",
+		"checkDocSize":      true,
+		"expectedDocWidth":  1280,
+		"expectedDocHeight": 1460,
+		"layers":            layers,
+	}, &res); err != nil {
+		t.Fatalf("placeLayerStack: %v", err)
+	}
+	placeDur := time.Since(tPlace)
+	t.Logf("7x 1280x1460 atomic placeLayerStack: prep=%v ps=%v", prepDur, placeDur)
+
+	if res.GroupID <= 0 || res.Count != layerCount {
+		t.Fatalf("unexpected result: groupId=%d count=%d", res.GroupID, res.Count)
+	}
+	foundGroup := false
+	for _, d := range res.State.Documents {
+		if d.ID != created.DocumentID {
+			continue
+		}
+		if d.HistoryCount != 2 {
+			t.Fatalf("expected 1 single history step (total 2), got %d", d.HistoryCount)
+		}
+		for _, l := range d.Layers {
+			if l.ID == res.GroupID {
+				foundGroup = true
+				if len(l.Layers) != layerCount {
+					t.Fatalf("group child count = %d, want %d", len(l.Layers), layerCount)
+				}
+				// Top child in Photoshop should be the highest zIndex (图层 6), bottom should be 图层 0.
+				if l.Layers[0].Name != "图层 6" || l.Layers[layerCount-1].Name != "图层 0" {
+					t.Fatalf("unexpected layer stacking order: top=%q bottom=%q", l.Layers[0].Name, l.Layers[layerCount-1].Name)
+				}
+			}
+		}
+	}
+	if !foundGroup {
+		t.Fatalf("groupId %d not found in returned state", res.GroupID)
+	}
+}

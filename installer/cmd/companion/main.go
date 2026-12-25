@@ -91,6 +91,9 @@ func main() {
 			}
 			win.ShowInactive()
 			present := func() {
+				if hostSvc.IsCollapsed() {
+					hostSvc.SetCollapsed(false)
+				}
 				win.ShowInactive()
 				follower.Present()
 			}

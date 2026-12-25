@@ -112,25 +112,18 @@ function installThemeShim(initialTheme: ThemeName) {
 function updateHeaderStatus(status: DesktopBridgeStatus): void {
   const dot = document.getElementById("ps-dot");
   const label = document.getElementById("ps-status");
-  const dockBtn = document.getElementById("btn-dock");
   const banner = document.getElementById("ps-banner");
   const bannerText = document.getElementById("ps-banner-text");
   const reconnectBtn = document.getElementById("btn-reconnect");
+  if (typeof status.collapsed === "boolean") {
+    document.body.classList.toggle("collapsed", status.collapsed);
+  }
   if (dot) {
     dot.className = status.connected
       ? "dot on"
       : status.bridgeOutdated || status.displaced
         ? "dot warn"
         : "dot";
-  }
-  if (dockBtn) {
-    const docked = status.dockEdge === "left" || status.dockEdge === "right";
-    dockBtn.classList.toggle("docked", docked);
-    dockBtn.setAttribute("aria-pressed", docked ? "true" : "false");
-    dockBtn.setAttribute(
-      "aria-label",
-      docked ? "已吸附到 Photoshop，点击取消吸附" : "吸附到 Photoshop 边缘",
-    );
   }
   if (label) {
     if (status.connected) {
@@ -255,10 +248,93 @@ async function boot(): Promise<void> {
     }
   });
 
-  const dockBtn = document.getElementById("btn-dock");
-  dockBtn?.addEventListener("click", () => {
-    void bridge.call("DesktopHost.ToggleDock").catch(() => {});
+  const collapseBtn = document.getElementById("btn-collapse");
+  let togglingCollapse = false;
+  const setCollapsedMode = async (next: boolean) => {
+    if (togglingCollapse) return;
+    togglingCollapse = true;
+    try {
+      const actual = await bridge.call<boolean>("DesktopHost.SetCollapsed", next);
+      document.body.classList.toggle("collapsed", Boolean(actual));
+    } catch {
+      // Ignore transient collapse failures.
+    } finally {
+      togglingCollapse = false;
+    }
+  };
+  collapseBtn?.addEventListener("click", () => {
+    void setCollapsedMode(true);
   });
+
+  const floatingBall = document.getElementById("floating-ball");
+  if (floatingBall) {
+    let pointerId: number | null = null;
+    let startX = 0;
+    let startY = 0;
+    let dragged = false;
+    let rafPending = false;
+    const DRAG_THRESHOLD_PX = 5;
+
+    floatingBall.addEventListener("pointerdown", (ev) => {
+      if (ev.button !== 0) return;
+      ev.preventDefault();
+      pointerId = ev.pointerId;
+      startX = ev.screenX;
+      startY = ev.screenY;
+      dragged = false;
+      try {
+        floatingBall.setPointerCapture(ev.pointerId);
+      } catch {
+        // Ignore capture failure on synthetic pointers.
+      }
+      void bridge.call("DesktopHost.BeginBallDrag").catch(() => {});
+    });
+
+    floatingBall.addEventListener("pointermove", (ev) => {
+      if (pointerId === null || ev.pointerId !== pointerId) return;
+      if (!dragged) {
+        const dist = Math.hypot(ev.screenX - startX, ev.screenY - startY);
+        if (dist < DRAG_THRESHOLD_PX) return;
+        dragged = true;
+      }
+      if (!rafPending) {
+        rafPending = true;
+        window.requestAnimationFrame(() => {
+          rafPending = false;
+          if (pointerId !== null && dragged) {
+            void bridge.call("DesktopHost.UpdateBallDrag").catch(() => {});
+          }
+        });
+      }
+    });
+
+    const finishBallPointer = (ev: PointerEvent, cancelled: boolean) => {
+      if (pointerId === null || ev.pointerId !== pointerId) return;
+      const wasDragged = dragged;
+      pointerId = null;
+      dragged = false;
+      try {
+        if (floatingBall.hasPointerCapture(ev.pointerId)) {
+          floatingBall.releasePointerCapture(ev.pointerId);
+        }
+      } catch {
+        // Ignore release errors.
+      }
+      if (wasDragged || cancelled) {
+        void bridge.call("DesktopHost.EndBallDrag").catch(() => {});
+      } else {
+        void bridge.call("DesktopHost.EndBallDrag").catch(() => {});
+        void setCollapsedMode(false);
+      }
+    };
+
+    floatingBall.addEventListener("pointerup", (ev) =>
+      finishBallPointer(ev, false),
+    );
+    floatingBall.addEventListener("pointercancel", (ev) =>
+      finishBallPointer(ev, true),
+    );
+  }
 
   const reconnectBtn = document.getElementById("btn-reconnect");
   reconnectBtn?.addEventListener("click", () => {

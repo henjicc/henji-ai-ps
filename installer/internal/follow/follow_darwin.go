@@ -240,6 +240,13 @@ func (f *Follower) ToggleDock() {
 	}
 }
 
+func (f *Follower) IsCollapsed() bool               { return false }
+func (f *Follower) SetOnCollapsedChange(func(bool)) {}
+func (f *Follower) SetCollapsed(bool, int) bool     { return false }
+func (f *Follower) BeginBallDrag()                  {}
+func (f *Follower) UpdateBallDrag()                 {}
+func (f *Follower) EndBallDrag()                    {}
+
 func (f *Follower) Restore(st WindowState) {
 	api := loadDarwinAPIs()
 	if api == nil || f.self == 0 {

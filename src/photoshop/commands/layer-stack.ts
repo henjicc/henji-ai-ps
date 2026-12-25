@@ -1,3 +1,12 @@
+import { photoshop } from "../../globals";
+import { getCompanionProxyOrigin } from "../../companion/net-proxy";
+import type {
+  DesktopPlaceLayerStackItem,
+  DesktopPlaceLayerStackRequest,
+  DesktopPlaceLayerStackResult,
+} from "../../companion/types";
+import { recordDiagnostic } from "../../infrastructure/diagnostics/ring-buffer";
+import { uint8ArrayToBase64 } from "../../infrastructure/comfyui/png-encoder";
 import { action, app, constants, imaging } from "../host";
 import { runInModal } from "../modal";
 import { assertBatchPlaySucceeded } from "../batch-play/result";
@@ -298,6 +307,61 @@ interface HistoryControl {
 export interface ImportLayerStackOptions {
   groupName?: string;
   allowedHttpOrigins?: readonly string[];
+  /** Optional local history cache filenames (parallel to `stack.outputs`) for zero-copy Companion import. */
+  localAssetFiles?: ReadonlyArray<string | undefined>;
+  /** Optional fallback remote URLs (parallel to `stack.outputs`) if a cached file fails dimension validation. */
+  fallbackUrls?: ReadonlyArray<string | undefined>;
+}
+
+const LAYER_DOWNLOAD_CONCURRENCY = 4;
+
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  limit: number,
+  fn: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let nextIndex = 0;
+  const workerCount = Math.min(Math.max(1, limit), items.length);
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (true) {
+        const idx = nextIndex;
+        nextIndex += 1;
+        if (idx >= items.length) return;
+        results[idx] = await fn(items[idx], idx);
+      }
+    }),
+  );
+  return results;
+}
+
+function extractCompanionLocalAssetFile(url: string): string | null {
+  const proxyOrigin = getCompanionProxyOrigin();
+  if (!proxyOrigin || !/^http:\/\//i.test(url)) return null;
+  try {
+    const parsed = new URL(url);
+    if (parsed.origin !== proxyOrigin || parsed.pathname !== "/local-asset") {
+      return null;
+    }
+    const file = (parsed.searchParams.get("file") ?? "").trim();
+    return /^[a-zA-Z0-9._-]+$/.test(file) ? file : null;
+  } catch {
+    return null;
+  }
+}
+
+function getDesktopPlaceLayerStack():
+  | ((req: DesktopPlaceLayerStackRequest) => Promise<DesktopPlaceLayerStackResult>)
+  | null {
+  const fn = (
+    photoshop as unknown as {
+      __henjiPlaceLayerStack?: (
+        req: DesktopPlaceLayerStackRequest,
+      ) => Promise<DesktopPlaceLayerStackResult>;
+    }
+  )?.__henjiPlaceLayerStack;
+  return typeof fn === "function" ? fn : null;
 }
 
 export async function importLayerStack(
@@ -312,7 +376,10 @@ export async function importLayerStack(
     !stack.outputs.length
   )
     throw new Error("Invalid layer stack");
-  const outputs = [...stack.outputs].sort((a, b) => a.zIndex - b.zIndex);
+  const indexedOutputs = stack.outputs
+    .map((layer, origIndex) => ({ layer, origIndex }))
+    .sort((a, b) => a.layer.zIndex - b.layer.zIndex);
+  const outputs = indexedOutputs.map((entry) => entry.layer);
   if (
     outputs[0].role !== "base" ||
     outputs.some((layer, index) => layer.zIndex !== index)
@@ -339,21 +406,142 @@ export async function importLayerStack(
       top: p.top + offsetY,
     };
   });
-  const files: Awaited<ReturnType<typeof downloadLayerFile>>[] = [];
   const checkCancelled = () => {
     if (isCancelled()) throw new Error("Cancelled");
   };
   const resolvedGroupName =
     options?.groupName?.trim().slice(0, 200) || "图层分离";
-  try {
-    for (const layer of outputs)
-      files.push(
-        await downloadLayerFile(layer.url, layer.format, isCancelled, {
-          allowedHttpOrigins: options?.allowedHttpOrigins,
-        }),
+
+  // Desktop Companion atomic fast path: prepare all images in parallel Go goroutines
+  // (direct disk read for cached history / HTTP/2 parallel download for remote URLs /
+  // zero-reencode sRGB PNGs) and place the entire layer group in ONE suspendHistory call.
+  const desktopPlaceStack = getDesktopPlaceLayerStack();
+  if (desktopPlaceStack) {
+    const tTotal = Date.now();
+    const tempFiles: Array<Awaited<ReturnType<typeof downloadLayerFile>>> = [];
+    try {
+      checkCancelled();
+      const targetDoc = app.documents.find((doc) => doc.id === source.documentId);
+      if (!targetDoc) throw new Error("原文档已关闭，无法导入图层");
+      if (
+        !source.scopeBounds &&
+        (targetDoc.width !== source.width || targetDoc.height !== source.height)
+      ) {
+        throw new Error("原文档尺寸已改变，无法按原位置导入图层");
+      }
+
+      const items = await mapWithConcurrency(
+        indexedOutputs,
+        LAYER_DOWNLOAD_CONCURRENCY,
+        async ({ layer, origIndex }, index): Promise<DesktopPlaceLayerStackItem> => {
+          checkCancelled();
+          const placement = placements[index];
+          const explicitLocal = options?.localAssetFiles?.[origIndex]?.trim();
+          const urlLocal = extractCompanionLocalAssetFile(layer.url);
+          const localAssetFile = explicitLocal || urlLocal || undefined;
+          const fallbackUrl = options?.fallbackUrls?.[origIndex]?.trim();
+          let imageUrl: string | undefined;
+          let imagePath: string | undefined;
+
+          if (localAssetFile) {
+            if (
+              fallbackUrl &&
+              (/^https:\/\//i.test(fallbackUrl) || /^http:\/\//i.test(fallbackUrl))
+            ) {
+              imageUrl = fallbackUrl;
+            } else if (/^https:\/\//i.test(layer.url)) {
+              imageUrl = layer.url;
+            }
+          } else if (
+            /^https:\/\//i.test(layer.url) ||
+            /^http:\/\//i.test(layer.url)
+          ) {
+            imageUrl = layer.url;
+          } else {
+            const file = await downloadLayerFile(
+              layer.url,
+              layer.format,
+              isCancelled,
+              { allowedHttpOrigins: options?.allowedHttpOrigins },
+            );
+            tempFiles.push(file);
+            imagePath = (file as { nativePath?: string }).nativePath;
+          }
+
+          return {
+            name:
+              layer.name?.slice(0, 200) ||
+              (layer.role === "base" ? "底图" : `图层 ${index}`),
+            ...(localAssetFile ? { localAssetFile } : {}),
+            ...(imageUrl ? { imageUrl } : {}),
+            ...(imagePath ? { imagePath } : {}),
+            extension: layer.format || "png",
+            bounds: [
+              placement.left,
+              placement.top,
+              placement.left + placement.width,
+              placement.top + placement.height,
+            ],
+            fitMode: "exact",
+            ...(layer.width > 0 && layer.height > 0
+              ? {
+                  expectedNativeWidth: layer.width,
+                  expectedNativeHeight: layer.height,
+                }
+              : {}),
+            blendMode: "normal",
+            opacity: 100,
+            visible: true,
+          };
+        },
       );
+      checkCancelled();
+
+      const res = await desktopPlaceStack({
+        documentId: source.documentId,
+        groupName: resolvedGroupName,
+        checkDocSize: !source.scopeBounds,
+        expectedDocWidth: source.width,
+        expectedDocHeight: source.height,
+        ...(source.artboardId != null ? { artboardId: source.artboardId } : {}),
+        ...(options?.allowedHttpOrigins?.length
+          ? { allowedHttpOrigins: [...options.allowedHttpOrigins] }
+          : {}),
+        layers: items,
+      });
+      recordDiagnostic("place", "layer_stack_placed", {
+        path: "companion_atomic",
+        layers: items.length,
+        prepareMs: res.prepareMs ?? 0,
+        psMs: res.psMs ?? 0,
+        totalMs: Date.now() - tTotal,
+      });
+      return res.groupId;
+    } finally {
+      for (const file of tempFiles) await removeImageTempFile(file);
+    }
+  }
+
+  const files: Awaited<ReturnType<typeof downloadLayerFile>>[] = [];
+  const tStart = Date.now();
+  try {
+    const downloaded = await mapWithConcurrency(
+      outputs,
+      LAYER_DOWNLOAD_CONCURRENCY,
+      async (layer) => {
+        const f = await downloadLayerFile(layer.url, layer.format, isCancelled, {
+          allowedHttpOrigins: options?.allowedHttpOrigins,
+        });
+        files.push(f);
+        return f;
+      },
+    );
+    files.length = 0;
+    files.push(...downloaded);
+    const downloadMs = Date.now() - tStart;
     checkCancelled();
-    return await runInModal(resolvedGroupName, async (context) => {
+    const tPs = Date.now();
+    const groupId = await runInModal(resolvedGroupName, async (context) => {
       const target = app.documents.find((doc) => doc.id === source.documentId);
       if (!target) throw new Error("原文档已关闭，无法导入图层");
       if (
@@ -516,6 +704,14 @@ export async function importLayerStack(
             app.activeDocument = previous;
         }
       });
+    recordDiagnostic("place", "layer_stack_placed", {
+      path: "uxp_modal",
+      layers: files.length,
+      downloadMs,
+      psMs: Date.now() - tPs,
+      totalMs: Date.now() - tStart,
+    });
+    return groupId;
   } finally {
     for (const file of files) await removeImageTempFile(file);
   }
@@ -543,23 +739,156 @@ export async function importCompositeLayerStack(
   }
 
   const ordered = [...layers].sort((a, b) => a.zIndex - b.zIndex);
-  const files: Array<Awaited<ReturnType<typeof downloadLayerFile>>> = [];
   const checkCancelled = () => {
     if (isCancelled()) throw new Error("Cancelled");
   };
 
+  const desktopPlaceStack = getDesktopPlaceLayerStack();
+  if (desktopPlaceStack) {
+    const tTotal = Date.now();
+    const tempFiles: Array<Awaited<ReturnType<typeof downloadLayerFile>>> = [];
+    try {
+      checkCancelled();
+      const targetDoc =
+        documentId != null
+          ? app.documents.find((doc) => doc.id === documentId)
+          : app.activeDocument;
+      if (!targetDoc) throw new Error("原文档已关闭，无法导入图层");
+      let checkDocSize = true;
+      if (
+        targetDoc.width !== sourceSize.width ||
+        targetDoc.height !== sourceSize.height
+      ) {
+        const abCtx = await queryArtboardContext(targetDoc.id).catch(() => null);
+        if (!abCtx?.isArtboardDocument) {
+          throw new Error("原文档尺寸已改变，无法按原位置导入图层");
+        }
+        checkDocSize = false;
+      }
+
+      const items = await mapWithConcurrency(
+        ordered,
+        LAYER_DOWNLOAD_CONCURRENCY,
+        async (layerSpec, index): Promise<DesktopPlaceLayerStackItem> => {
+          checkCancelled();
+          const placementBounds = layerSpec.bounds ?? {
+            left: 0,
+            top: 0,
+            right: sourceSize.width,
+            bottom: sourceSize.height,
+            width: sourceSize.width,
+            height: sourceSize.height,
+          };
+          const targetWidth = Math.max(1, Math.round(placementBounds.width));
+          const targetHeight = Math.max(1, Math.round(placementBounds.height));
+          const layerExt =
+            layerSpec.format === "svg"
+              ? "svg"
+              : inferImageExtension(layerSpec.url);
+          const isVectorLayer = layerSpec.format === "svg" || layerExt === "svg";
+          const localAssetFile =
+            extractCompanionLocalAssetFile(layerSpec.url) ?? undefined;
+          let imageUrl: string | undefined;
+          let imagePath: string | undefined;
+
+          if (!localAssetFile) {
+            if (
+              /^https:\/\//i.test(layerSpec.url) ||
+              /^http:\/\//i.test(layerSpec.url)
+            ) {
+              imageUrl = layerSpec.url;
+            } else {
+              const f = await downloadLayerFile(
+                layerSpec.url,
+                layerExt,
+                isCancelled,
+                { allowedHttpOrigins },
+              );
+              tempFiles.push(f);
+              imagePath = (f as { nativePath?: string }).nativePath;
+            }
+          }
+
+          return {
+            name: layerSpec.name?.slice(0, 200) || `图层 ${index + 1}`,
+            ...(localAssetFile ? { localAssetFile } : {}),
+            ...(imageUrl ? { imageUrl } : {}),
+            ...(imagePath ? { imagePath } : {}),
+            extension: layerExt,
+            bounds: [
+              placementBounds.left,
+              placementBounds.top,
+              placementBounds.left + targetWidth,
+              placementBounds.top + targetHeight,
+            ],
+            fitMode: isVectorLayer ? "contain" : "exact",
+            blendMode: layerSpec.blendMode || "normal",
+            opacity:
+              layerSpec.opacity !== undefined
+                ? Math.max(0, Math.min(100, layerSpec.opacity))
+                : 100,
+            visible: layerSpec.visible ?? true,
+            ...(layerSpec.maskData
+              ? {
+                  maskBase64: uint8ArrayToBase64(layerSpec.maskData.data),
+                  maskWidth: layerSpec.maskData.width,
+                  maskHeight: layerSpec.maskData.height,
+                  maskBounds: [
+                    placementBounds.left,
+                    placementBounds.top,
+                    placementBounds.left + targetWidth,
+                    placementBounds.top + targetHeight,
+                  ] as [number, number, number, number],
+                }
+              : {}),
+          };
+        },
+      );
+      checkCancelled();
+
+      const res = await desktopPlaceStack({
+        documentId: targetDoc.id,
+        groupName: groupName?.slice(0, 200) || "ComfyUI 图层组",
+        checkDocSize,
+        expectedDocWidth: sourceSize.width,
+        expectedDocHeight: sourceSize.height,
+        ...(allowedHttpOrigins?.length
+          ? { allowedHttpOrigins: [...allowedHttpOrigins] }
+          : {}),
+        layers: items,
+      });
+      recordDiagnostic("place", "layer_stack_placed", {
+        path: "companion_composite_atomic",
+        layers: items.length,
+        prepareMs: res.prepareMs ?? 0,
+        psMs: res.psMs ?? 0,
+        totalMs: Date.now() - tTotal,
+      });
+      return res.groupId;
+    } finally {
+      for (const file of tempFiles) await removeImageTempFile(file);
+    }
+  }
+
+  const files: Array<Awaited<ReturnType<typeof downloadLayerFile>>> = [];
   try {
     checkCancelled();
-    for (const layer of ordered) {
-      files.push(
-        await downloadLayerFile(
+    const downloaded = await mapWithConcurrency(
+      ordered,
+      LAYER_DOWNLOAD_CONCURRENCY,
+      async (layer) => {
+        const f = await downloadLayerFile(
           layer.url,
           layer.format === "svg" ? "svg" : inferImageExtension(layer.url),
           isCancelled,
           { allowedHttpOrigins },
-        ),
-      );
-    }
+        );
+        files.push(f);
+        return f;
+      },
+    );
+    files.length = 0;
+    files.push(...downloaded);
     checkCancelled();
 
     return await runInModal("Import ComfyUI Layer Stack", async (context) => {

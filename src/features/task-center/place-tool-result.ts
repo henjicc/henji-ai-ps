@@ -3,7 +3,9 @@ import {
   placeUpscaleResult,
   type UpscaleDestination,
 } from "../../photoshop/commands/upscale-result";
+import { photoshop } from "../../globals";
 import { getComfyAllowedHttpOrigins } from "../../infrastructure/comfyui";
+import { getPersistedResultMeta } from "../../store/task-persistence";
 import { useTaskStore } from "../../store/task-store";
 import { findLayerDecompositionModelById } from "../tools/layer-decomposition/models";
 import {
@@ -53,7 +55,16 @@ async function executeToolTaskPlacement(
   options: PlaceToolResultOptions,
 ): Promise<ToolPlacementOutcome | undefined> {
   const isCancelled = options.isCancelled ?? (() => false);
-  const task = await ensureTaskAssets(taskId);
+  const preTask = useTaskStore.getState().tasks[taskId];
+  const hasDesktopAtomicLayerStack =
+    typeof (photoshop as unknown as { __henjiPlaceLayerStack?: unknown })
+      ?.__henjiPlaceLayerStack === "function";
+  const skipHydrateForLayerStack = Boolean(
+    hasDesktopAtomicLayerStack &&
+      preTask?.toolResult?.kind === "layer-decomposition" &&
+      preTask.toolResult.stack?.outputs?.length,
+  );
+  const task = skipHydrateForLayerStack ? preTask : await ensureTaskAssets(taskId);
   if (isCancelled()) throw new Error("Cancelled");
   if (!task?.toolResult) return undefined;
   const allowRunningComfy =
@@ -116,6 +127,13 @@ async function executeToolTaskPlacement(
     const groupName = decompModel
       ? `${decompModel.modelName} - 图层分离`
       : undefined;
+    const localAssetFiles = result.stack.outputs.map(
+      (_, index) => getPersistedResultMeta(taskId, index)?.fileName,
+    );
+    const fallbackUrls = result.stack.outputs.map(
+      (layer, index) =>
+        getPersistedResultMeta(taskId, index)?.originalUrl || layer.url,
+    );
     await runInGlobalPlacementChain(() =>
       importLayerStack(
         {
@@ -130,6 +148,8 @@ async function executeToolTaskPlacement(
         {
           ...(groupName ? { groupName } : {}),
           allowedHttpOrigins: getComfyAllowedHttpOrigins(),
+          ...(localAssetFiles.some(Boolean) ? { localAssetFiles } : {}),
+          fallbackUrls,
         },
       ),
     );

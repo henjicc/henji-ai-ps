@@ -14,6 +14,7 @@ import (
 
 var (
 	user32                  = windows.NewLazySystemDLL("user32.dll")
+	gdi32                   = windows.NewLazySystemDLL("gdi32.dll")
 	dwmapi                  = windows.NewLazySystemDLL("dwmapi.dll")
 	procSetWinEventHook     = user32.NewProc("SetWinEventHook")
 	procUnhookWinEvent      = user32.NewProc("UnhookWinEvent")
@@ -37,6 +38,9 @@ var (
 	procGetMonitorInfo      = user32.NewProc("GetMonitorInfoW")
 	procEnumDisplayMonitors = user32.NewProc("EnumDisplayMonitors")
 	procGetDpiForWindow     = user32.NewProc("GetDpiForWindow")
+	procSetWindowRgn        = user32.NewProc("SetWindowRgn")
+	procGetCursorPos        = user32.NewProc("GetCursorPos")
+	procCreateEllipticRgn   = gdi32.NewProc("CreateEllipticRgn")
 	procDwmGetWindowAttr    = dwmapi.NewProc("DwmGetWindowAttribute")
 )
 
@@ -58,6 +62,10 @@ const (
 	wmToggleDock      = 0x8004
 	wmActivateText    = 0x8005
 	wmRestorePSFocus  = 0x8006
+	wmSetCollapsed    = 0x8007
+	wmBallDragBegin   = 0x8008
+	wmBallDragUpdate  = 0x8009
+	wmBallDragEnd     = 0x800A
 
 	dwmwaExtendedFrameBounds = 9
 
@@ -94,6 +102,10 @@ type monitorInfo struct {
 	dwFlags   uint32
 }
 
+type point32 struct {
+	X, Y int32
+}
+
 // Follower owns a thread that listens to window events. The window is never made a child
 // or owned window of Photoshop: that would tie their input queues, so a busy Photoshop
 // would freeze this app too.
@@ -106,12 +118,25 @@ type Follower struct {
 	userPositioned bool
 	pid            atomic.Uint32
 	lastEdge       atomic.Int32
+	collapsed      atomic.Bool
 
-	mu             sync.Mutex
-	onStateChange  func(WindowState)
-	onDockChange   func(Edge)
-	pendingState   *WindowState
-	activateWaiter []chan bool
+	savedLogicalW  int
+	savedLogicalH  int
+	ballLogicalDip int
+	lastBallDPI    uint32
+	ballDragActive bool
+	dragAnchorWinX int32
+	dragAnchorWinY int32
+	dragAnchorCurX int32
+	dragAnchorCurY int32
+
+	mu                sync.Mutex
+	onStateChange     func(WindowState)
+	onDockChange      func(Edge)
+	onCollapsedChange func(bool)
+	pendingState      *WindowState
+	activateWaiter    []chan bool
+	collapseWaiter    []chan bool
 }
 
 // active is read by the hook callback, which carries no user data; one follower runs at a time.
@@ -155,6 +180,50 @@ func (f *Follower) DockEdge() Edge {
 // ToggleDock snaps the window flush to Photoshop's nearest edge when floating, or detaches when docked.
 func (f *Follower) ToggleDock() {
 	procPostThreadMessage.Call(uintptr(f.thread), wmToggleDock, 0, 0)
+}
+
+// IsCollapsed reports whether the companion window is currently shrunk to a floating ball.
+func (f *Follower) IsCollapsed() bool {
+	return f.collapsed.Load()
+}
+
+// SetOnCollapsedChange registers a callback invoked when collapsed state toggles.
+func (f *Follower) SetOnCollapsedChange(fn func(bool)) {
+	f.mu.Lock()
+	f.onCollapsedChange = fn
+	f.mu.Unlock()
+}
+
+// SetCollapsed shrinks the companion into a circular floating ball or expands it back to full panel size.
+func (f *Follower) SetCollapsed(collapsed bool, ballDip int) bool {
+	if ballDip <= 0 {
+		ballDip = 52
+	}
+	done := make(chan bool, 1)
+	f.mu.Lock()
+	f.collapseWaiter = append(f.collapseWaiter, done)
+	f.mu.Unlock()
+	flag := uintptr(0)
+	if collapsed {
+		flag = 1
+	}
+	procPostThreadMessage.Call(uintptr(f.thread), wmSetCollapsed, flag, uintptr(ballDip))
+	return <-done
+}
+
+// BeginBallDrag captures the current window and cursor anchor for flicker-free floating ball dragging.
+func (f *Follower) BeginBallDrag() {
+	procPostThreadMessage.Call(uintptr(f.thread), wmBallDragBegin, 0, 0)
+}
+
+// UpdateBallDrag moves the collapsed floating ball directly to follow the physical cursor position.
+func (f *Follower) UpdateBallDrag() {
+	procPostThreadMessage.Call(uintptr(f.thread), wmBallDragUpdate, 0, 0)
+}
+
+// EndBallDrag finishes floating ball dragging and clamps the ball onto visible monitors.
+func (f *Follower) EndBallDrag() {
+	procPostThreadMessage.Call(uintptr(f.thread), wmBallDragEnd, 0, 0)
 }
 
 // Restore applies saved geometry & dock preferences clamped onto currently attached displays.
@@ -259,6 +328,14 @@ func (f *Follower) run(ready chan struct{}) {
 			f.applyRestore()
 		case wmToggleDock:
 			f.applyToggleDock()
+		case wmSetCollapsed:
+			f.applySetCollapsed(msg.wParam != 0, int(msg.lParam))
+		case wmBallDragBegin:
+			f.applyBallDragBegin()
+		case wmBallDragUpdate:
+			f.applyBallDragUpdate()
+		case wmBallDragEnd:
+			f.applyBallDragEnd()
 		}
 	}
 }
@@ -315,6 +392,9 @@ func (f *Follower) setAttachment(o offset) {
 }
 
 func (f *Follower) applyToggleDock() {
+	if f.collapsed.Load() {
+		return
+	}
 	if f.host == 0 {
 		f.setAttachment(offset{})
 		return
@@ -334,6 +414,172 @@ func (f *Follower) applyToggleDock() {
 		f.align()
 	}
 	f.emitState()
+}
+
+func (f *Follower) applySetCollapsed(collapse bool, ballDip int) {
+	defer func() {
+		state := f.collapsed.Load()
+		f.mu.Lock()
+		waiters := f.collapseWaiter
+		f.collapseWaiter = nil
+		cb := f.onCollapsedChange
+		f.mu.Unlock()
+		for _, ch := range waiters {
+			ch <- state
+			close(ch)
+		}
+		if cb != nil {
+			go cb(state)
+		}
+	}()
+	if f.self == 0 {
+		return
+	}
+	if ballDip <= 0 {
+		ballDip = 52
+	}
+	if collapse {
+		if f.collapsed.Load() {
+			return
+		}
+		win, ok := windowRect(f.self)
+		if !ok {
+			return
+		}
+		dpi := windowDPI(f.self)
+		logW := int((int64(win.Width())*96 + int64(dpi)/2) / int64(dpi))
+		logH := int((int64(win.Height())*96 + int64(dpi)/2) / int64(dpi))
+		if logW < 300 {
+			logW = 360
+		}
+		if logH < 460 {
+			logH = 680
+		}
+		f.savedLogicalW = logW
+		f.savedLogicalH = logH
+		f.ballLogicalDip = ballDip
+		f.emitState()
+
+		f.collapsed.Store(true)
+		f.ballDragActive = false
+		f.userPositioned = true
+		f.setAttachment(offset{})
+
+		ballPx := int32((uint64(ballDip)*uint64(dpi) + 48) / 96)
+		if ballPx < 36 {
+			ballPx = 36
+		}
+		f.lastBallDPI = dpi
+		bx := win.Right - ballPx
+		by := win.Top
+		works, primary := listMonitorWorkAreas()
+		bx, by = NormalizeRestoredOrigin(bx, by, ballPx, ballPx, works, primary)
+		procSetWindowPos.Call(uintptr(f.self), 0, uintptr(bx), uintptr(by), uintptr(ballPx), uintptr(ballPx), swpNoZOrder|swpNoActivate)
+		if hrgn, _, _ := procCreateEllipticRgn.Call(0, 0, uintptr(ballPx+1), uintptr(ballPx+1)); hrgn != 0 {
+			procSetWindowRgn.Call(uintptr(f.self), hrgn, 1)
+		}
+		f.applyRestoreHostFocus()
+		return
+	}
+
+	if !f.collapsed.Load() {
+		return
+	}
+	ball, ok := windowRect(f.self)
+	f.collapsed.Store(false)
+	f.ballDragActive = false
+	procSetWindowRgn.Call(uintptr(f.self), 0, 1)
+
+	dpi := windowDPI(f.self)
+	logW := f.savedLogicalW
+	logH := f.savedLogicalH
+	if logW < 300 {
+		logW = 360
+	}
+	if logH < 460 {
+		logH = 680
+	}
+	expW := int32((uint64(logW)*uint64(dpi) + 48) / 96)
+	expH := int32((uint64(logH)*uint64(dpi) + 48) / 96)
+	works, primary := listMonitorWorkAreas()
+	var nx, ny int32
+	if ok {
+		_, curWork := monitorRectsForWindow(f.self)
+		ballMidX := (ball.Left + ball.Right) / 2
+		if !curWork.Empty() && ballMidX < (curWork.Left+curWork.Right)/2 {
+			nx = ball.Left
+		} else {
+			nx = ball.Right - expW
+		}
+		ny = ball.Top
+	} else {
+		nx = primary.Right - expW - 24
+		ny = primary.Top + 60
+	}
+	nx, ny = NormalizeRestoredOrigin(nx, ny, expW, expH, works, primary)
+	procSetWindowPos.Call(uintptr(f.self), 0, uintptr(nx), uintptr(ny), uintptr(expW), uintptr(expH), swpNoZOrder|swpNoActivate)
+	f.emitState()
+}
+
+func (f *Follower) applyBallDragBegin() {
+	if !f.collapsed.Load() || f.self == 0 {
+		return
+	}
+	win, ok := windowRect(f.self)
+	if !ok {
+		return
+	}
+	var pt point32
+	if r, _, _ := procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt))); r == 0 {
+		return
+	}
+	f.dragAnchorWinX = win.Left
+	f.dragAnchorWinY = win.Top
+	f.dragAnchorCurX = pt.X
+	f.dragAnchorCurY = pt.Y
+	f.ballDragActive = true
+}
+
+func (f *Follower) applyBallDragUpdate() {
+	if !f.ballDragActive || !f.collapsed.Load() || f.self == 0 {
+		return
+	}
+	var pt point32
+	if r, _, _ := procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt))); r == 0 {
+		return
+	}
+	nx := f.dragAnchorWinX + (pt.X - f.dragAnchorCurX)
+	ny := f.dragAnchorWinY + (pt.Y - f.dragAnchorCurY)
+	procSetWindowPos.Call(uintptr(f.self), 0, uintptr(nx), uintptr(ny), 0, 0, swpNoSize|swpNoZOrder|swpNoActivate)
+	dpi := windowDPI(f.self)
+	if dpi != f.lastBallDPI && f.ballLogicalDip > 0 {
+		f.lastBallDPI = dpi
+		ballPx := int32((uint64(f.ballLogicalDip)*uint64(dpi) + 48) / 96)
+		if ballPx < 36 {
+			ballPx = 36
+		}
+		procSetWindowPos.Call(uintptr(f.self), 0, 0, 0, uintptr(ballPx), uintptr(ballPx), swpNoMove|swpNoZOrder|swpNoActivate)
+		if hrgn, _, _ := procCreateEllipticRgn.Call(0, 0, uintptr(ballPx+1), uintptr(ballPx+1)); hrgn != 0 {
+			procSetWindowRgn.Call(uintptr(f.self), hrgn, 1)
+		}
+	}
+}
+
+func (f *Follower) applyBallDragEnd() {
+	if !f.ballDragActive {
+		return
+	}
+	f.ballDragActive = false
+	if !f.collapsed.Load() || f.self == 0 {
+		return
+	}
+	if win, ok := windowRect(f.self); ok {
+		works, primary := listMonitorWorkAreas()
+		nx, ny := NormalizeRestoredOrigin(win.Left, win.Top, win.Width(), win.Height(), works, primary)
+		if nx != win.Left || ny != win.Top {
+			procSetWindowPos.Call(uintptr(f.self), 0, uintptr(nx), uintptr(ny), 0, 0, swpNoSize|swpNoZOrder|swpNoActivate)
+		}
+	}
 }
 
 func (f *Follower) presentSelf() {
@@ -543,6 +789,9 @@ func (f *Follower) onEvent(event uint32, hwnd windows.HWND) {
 		}
 	case eventMoveSizeEnd:
 		if hwnd == f.self {
+			if f.collapsed.Load() {
+				return
+			}
 			f.userPositioned = true
 			if f.host != 0 {
 				f.reattach()
@@ -563,6 +812,9 @@ func (f *Follower) onEvent(event uint32, hwnd windows.HWND) {
 }
 
 func (f *Follower) emitState() {
+	if f.collapsed.Load() {
+		return
+	}
 	f.mu.Lock()
 	cb := f.onStateChange
 	f.mu.Unlock()
@@ -600,7 +852,7 @@ func (f *Follower) reattach() {
 
 // align moves the window along with Photoshop when it is attached to one of its edges.
 func (f *Follower) align() {
-	if f.att.edge == EdgeNone || f.host == 0 || iconic(f.host) {
+	if f.collapsed.Load() || f.att.edge == EdgeNone || f.host == 0 || iconic(f.host) {
 		return
 	}
 	host, ok1 := visibleWindowRect(f.host)
