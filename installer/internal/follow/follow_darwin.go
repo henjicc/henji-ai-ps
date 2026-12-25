@@ -241,6 +241,7 @@ func (f *Follower) ToggleDock() {
 }
 
 func (f *Follower) IsCollapsed() bool               { return false }
+func (f *Follower) SetCustomCollapsed(bool)         {}
 func (f *Follower) SetOnCollapsedChange(func(bool)) {}
 func (f *Follower) SetCollapsed(bool, int) bool     { return false }
 func (f *Follower) BeginBallDrag()                  {}

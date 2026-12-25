@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
+import { getProviderIconSvg } from "@henjicc/ai-sdk/icons";
 import { version as PLUGIN_VERSION } from "../../../../package.json";
 import { os, uxp } from "../../../globals";
 import { type LangCode, translations } from "../../../i18n";
@@ -116,6 +117,32 @@ export const appRpcHandlers: RpcHandlers = {
     return null;
   },
   "i18n.getCatalog": async () => translations,
+  "icons.getProviderSvgs": async () => {
+    const ids = new Set<string>(["comfyui"]);
+    for (const p of getProviders()) ids.add(p.id.toLowerCase());
+    for (const llm of getPromptOptimizationProviderPresets()) {
+      ids.add(llm.id.toLowerCase());
+    }
+    const dark: Record<string, string> = {};
+    const light: Record<string, string> = {};
+    for (const id of ids) {
+      const d = getProviderIconSvg(id, {
+        variant: "color",
+        theme: "dark",
+        size: 16,
+        idPrefix: `p-d-${id}`,
+      });
+      if (d) dark[id] = d;
+      const l = getProviderIconSvg(id, {
+        variant: "color",
+        theme: "light",
+        size: 16,
+        idPrefix: `p-l-${id}`,
+      });
+      if (l) light[id] = l;
+    }
+    return { dark, light };
+  },
   "update.check": async (args) => {
     const silent = Boolean(args?.silent);
     const force = Boolean(args?.force);

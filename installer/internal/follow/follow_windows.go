@@ -210,6 +210,16 @@ func (f *Follower) IsCollapsed() bool {
 	return f.collapsed.Load()
 }
 
+// SetCustomCollapsed informs the follower that the native GPU shell is managing
+// its own transparent collapsed floating ball geometry without GDI SetWindowRgn.
+func (f *Follower) SetCustomCollapsed(collapsed bool) {
+	f.collapsed.Store(collapsed)
+	if collapsed {
+		f.setAttachment(offset{})
+		f.RestoreHostFocus()
+	}
+}
+
 // SetOnCollapsedChange registers a callback invoked when collapsed state toggles.
 func (f *Follower) SetOnCollapsedChange(fn func(bool)) {
 	f.mu.Lock()

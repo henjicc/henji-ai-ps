@@ -1,0 +1,718 @@
+package nativeui
+
+import "encoding/json"
+
+// MainTab identifies the 3 primary views in the top tab bar.
+type MainTab string
+
+const (
+	TabCreate MainTab = "create"
+	TabTools  MainTab = "tools"
+	TabTasks  MainTab = "tasks"
+)
+
+// SettingsTab identifies the 3 sub-tabs inside Settings.
+type SettingsTab string
+
+const (
+	SettingsTabProviders SettingsTab = "providers"
+	SettingsTabDefaults  SettingsTab = "defaults"
+	SettingsTabGeneral   SettingsTab = "general"
+)
+
+// ProviderFilter filters providers inside the Settings -> Providers tab.
+type ProviderFilter string
+
+const (
+	FilterAll   ProviderFilter = "all"
+	FilterImage ProviderFilter = "image"
+	FilterLLM   ProviderFilter = "llm"
+	FilterLocal ProviderFilter = "local"
+)
+
+// PsThemePayload matches HostToWebViewMessage kind="theme".
+type PsThemePayload struct {
+	Theme string `json:"theme"`
+}
+
+// SerializedModelSummary mirrors protocol.ts SerializedModelSummary.
+type SerializedModelSummary struct {
+	ID                       string `json:"id"`
+	Name                     string `json:"name"`
+	Provider                 string `json:"provider"`
+	ProviderID               string `json:"providerId"`
+	Hidden                   bool   `json:"hidden"`
+	DefaultHidden            bool   `json:"defaultHidden,omitempty"`
+	EditEnabled              bool   `json:"editEnabled"`
+	GenerateEnabled          bool   `json:"generateEnabled"`
+	RefImagesEnabled         bool   `json:"refImagesEnabled"`
+	RefImagesGenerateEnabled bool   `json:"refImagesGenerateEnabled"`
+	MaxRefImages             int    `json:"maxRefImages"`
+	MaxRefImagesGenerate     int    `json:"maxRefImagesGenerate"`
+	PromptOptional           bool   `json:"promptOptional"`
+	HasChannels              bool   `json:"hasChannels"`
+}
+
+// SerializedProviderInfo mirrors protocol.ts SerializedProviderInfo.
+type SerializedProviderInfo struct {
+	ID        string `json:"id"`
+	LabelKey  string `json:"labelKey"`
+	APIKeyURL string `json:"apiKeyUrl"`
+	Enabled   bool   `json:"enabled"`
+	HasKey    bool   `json:"hasKey"`
+}
+
+// ParamLimit mirrors core/types ParamLimit.
+type ParamLimit struct {
+	Min  float64 `json:"min,omitempty"`
+	Max  float64 `json:"max,omitempty"`
+	Step float64 `json:"step,omitempty"`
+}
+
+// ModelCapabilities mirrors core/types ModelCapabilities (subset consumed by UI).
+type ModelCapabilities struct {
+	Edit              *bool    `json:"edit,omitempty"`
+	Generate          *bool    `json:"generate,omitempty"`
+	RefImages         bool     `json:"ref_images,omitempty"`
+	RefImagesGenerate *bool    `json:"ref_images_generate,omitempty"`
+	MaxRefImages      int      `json:"maxRefImages,omitempty"`
+	Size              bool     `json:"size,omitempty"`
+	Resolution        bool     `json:"resolution,omitempty"`
+	Quality           bool     `json:"quality,omitempty"`
+	AspectRatio       bool     `json:"aspect_ratio,omitempty"`
+	NegativePrompt    bool     `json:"negative_prompt,omitempty"`
+	Steps             bool     `json:"steps,omitempty"`
+	Count             bool     `json:"count,omitempty"`
+	AutoSize          bool     `json:"auto_size,omitempty"`
+	MaxSize           bool     `json:"max_size,omitempty"`
+	PromptOptional    bool     `json:"promptOptional,omitempty"`
+}
+
+// ResolvedUiControlOption mirrors protocol.ts ResolvedUiControlOption.
+type ResolvedUiControlOption struct {
+	Value   string `json:"value"`
+	Label   string `json:"label"`
+	Tooltip string `json:"tooltip,omitempty"`
+}
+
+// ResolvedUiControl mirrors protocol.ts ResolvedUiControl.
+type ResolvedUiControl struct {
+	ID           string                    `json:"id"`
+	Label        string                    `json:"label"`
+	Tooltip      string                    `json:"tooltip,omitempty"`
+	Type         string                    `json:"type"`      // "select" | "radio" | "checkbox" | "number" | "text" | "layer"
+	Placement    string                    `json:"placement"` // "primary" | "advanced"
+	Value        any                       `json:"value"`
+	Options      []ResolvedUiControlOption `json:"options,omitempty"`
+	Min          *float64                  `json:"min,omitempty"`
+	Max          *float64                  `json:"max,omitempty"`
+	Step         *float64                  `json:"step,omitempty"`
+	Disabled     bool                      `json:"disabled"`
+	DisabledHint string                    `json:"disabledHint,omitempty"`
+}
+
+// ResolvedModelPriceEstimate mirrors protocol.ts ResolvedModelPriceEstimate.
+type ResolvedModelPriceEstimate struct {
+	Text  string `json:"text"`
+	Title string `json:"title"`
+}
+
+// ResolvedChannel mirrors channels entries in ResolvedModelUiState.
+type ResolvedChannel struct {
+	ID      string `json:"id"`
+	Label   string `json:"label"`
+	Tooltip string `json:"tooltip,omitempty"`
+}
+
+// ResolvedModelUiState mirrors protocol.ts ResolvedModelUiState.
+type ResolvedModelUiState struct {
+	ModelID               string                      `json:"modelId"`
+	RefImagesEnabled      bool                        `json:"refImagesEnabled"`
+	MaxRefImages          int                         `json:"maxRefImages"`
+	PromptOptional        bool                        `json:"promptOptional"`
+	Capabilities          ModelCapabilities           `json:"capabilities"`
+	SupportsBatchCount    bool                        `json:"supportsBatchCount"`
+	ParamLimits           map[string]ParamLimit       `json:"paramLimits"`
+	Channels              []ResolvedChannel           `json:"channels"`
+	ActiveChannelID       string                      `json:"activeChannelId,omitempty"`
+	ActiveChannelTooltip  string                      `json:"activeChannelTooltip,omitempty"`
+	ResolutionOptions     []string                    `json:"resolutionOptions"`
+	EffectiveResolution   string                      `json:"effectiveResolution"`
+	QualityOptions        []string                    `json:"qualityOptions"`
+	ShowQualitySelect     bool                        `json:"showQualitySelect"`
+	SupportedRatios       []string                    `json:"supportedRatios"`
+	PrimaryControls       []ResolvedUiControl         `json:"primaryControls"`
+	AdvancedControls      []ResolvedUiControl         `json:"advancedControls"`
+	NormalizedModelParams map[string]any              `json:"normalizedModelParams"`
+	PriceEstimate         *ResolvedModelPriceEstimate `json:"priceEstimate"`
+}
+
+// CreateControls mirrors CreateControls in run-create-generation.ts.
+type CreateControls struct {
+	Width          int            `json:"width"`
+	Height         int            `json:"height"`
+	Steps          int            `json:"steps"`
+	MaxSize        int            `json:"maxSize"`
+	AutoSize       bool           `json:"autoSize"`
+	Resolution     string         `json:"resolution"`
+	Quality        string         `json:"quality"`
+	AspectRatio    string         `json:"aspectRatio"`
+	NegativePrompt string         `json:"negativePrompt"`
+	Count          int            `json:"count"`
+	Channel        string         `json:"channel,omitempty"`
+	ModelParams    map[string]any `json:"modelParams"`
+}
+
+// SerializedTaskLiveState mirrors protocol.ts SerializedTaskLiveState.
+type SerializedTaskLiveState struct {
+	Phase            string   `json:"phase,omitempty"`
+	Stage            string   `json:"stage,omitempty"`
+	Progress         *float64 `json:"progress,omitempty"`
+	QueuePosition    *int     `json:"queuePosition,omitempty"`
+	CurrentNodeTitle string   `json:"currentNodeTitle,omitempty"`
+	Step             *int     `json:"step,omitempty"`
+	MaxSteps         *int     `json:"maxSteps,omitempty"`
+	ProviderID       string   `json:"providerId,omitempty"`
+	ActiveSlots      *int     `json:"activeSlots,omitempty"`
+	QueuedSlots      *int     `json:"queuedSlots,omitempty"`
+	CompletedCount   *int     `json:"completedCount,omitempty"`
+	FailedCount      *int     `json:"failedCount,omitempty"`
+	TargetCount      *int     `json:"targetCount,omitempty"`
+}
+
+// SerializedTask mirrors protocol.ts SerializedTask.
+type SerializedTask struct {
+	TaskID               string                   `json:"taskId"`
+	DocumentID           int                      `json:"documentId"`
+	DocumentName         string                   `json:"documentName"`
+	TabType              string                   `json:"tabType"`
+	AttachCanvas         *bool                    `json:"attachCanvas,omitempty"`
+	ModelID              string                   `json:"modelId"`
+	Prompt               string                   `json:"prompt"`
+	Status               string                   `json:"status"` // running | completed | failed | cancelled
+	Stage                string                   `json:"stage,omitempty"`
+	Progress             float64                  `json:"progress"`
+	LiveState            *SerializedTaskLiveState `json:"liveState,omitempty"`
+	EstimatedSeconds     float64                  `json:"estimatedSeconds"`
+	CreatedAt            int64                    `json:"createdAt"`
+	CompletedAt          *int64                   `json:"completedAt"`
+	ErrorMessage         string                   `json:"errorMessage"`
+	ResultURLs           []string                 `json:"resultUrls"`
+	FullResultURLs       []string                 `json:"fullResultUrls,omitempty"`
+	ThumbnailsReady      bool                     `json:"thumbnailsReady,omitempty"`
+	ResultIsSVG          []bool                   `json:"resultIsSvg,omitempty"`
+	CurrentSelectedIndex int                      `json:"currentSelectedIndex"`
+	HasPlacedLayer       bool                     `json:"hasPlacedLayer"`
+	HasPendingPlacement  bool                     `json:"hasPendingPlacement"`
+	IsOpen               bool                     `json:"isOpen"`
+	CanPlace             bool                     `json:"canPlace"`
+	DeferredHistory      bool                     `json:"deferredHistory"`
+	Interrupted          bool                     `json:"interrupted"`
+	HasCheckpoint        bool                     `json:"hasCheckpoint"`
+	ToolResultKind       string                   `json:"toolResultKind,omitempty"`
+	CanPlaceToArtboard   bool                     `json:"canPlaceToArtboard,omitempty"`
+	TargetCount          int                      `json:"targetCount,omitempty"`
+	FailedSubtasks       int                      `json:"failedSubtasks,omitempty"`
+}
+
+// ToolParamOption describes one option inside a ToolParamDef.
+type ToolParamOption struct {
+	Value string `json:"value"`
+	Label string `json:"label"`
+}
+
+// ToolParamDef mirrors core/types/tool ToolParamDef.
+type ToolParamDef struct {
+	Key         string            `json:"key"`
+	Label       string            `json:"label"`
+	Type        string            `json:"type"` // text | number | select | checkbox | folder-list
+	Default     any               `json:"default,omitempty"`
+	Options     []ToolParamOption `json:"options,omitempty"`
+	Min         *float64          `json:"min,omitempty"`
+	Max         *float64          `json:"max,omitempty"`
+	Step        *float64          `json:"step,omitempty"`
+	Placeholder string            `json:"placeholder,omitempty"`
+}
+
+// SerializedToolDef mirrors protocol.ts SerializedToolDef.
+type SerializedToolDef struct {
+	ID            string         `json:"id"`
+	Name          string         `json:"name"`
+	Custom        bool           `json:"custom"`
+	HideRunButton bool           `json:"hideRunButton"`
+	Parameters    []ToolParamDef `json:"parameters"`
+}
+
+// SerializedUpscaleParamOption mirrors protocol.ts SerializedUpscaleParamOption.
+type SerializedUpscaleParamOption struct {
+	Value any    `json:"value"`
+	Label string `json:"label"`
+}
+
+// SerializedUpscaleParam mirrors protocol.ts SerializedUpscaleParam.
+type SerializedUpscaleParam struct {
+	ID                string                         `json:"id"`
+	Label             string                         `json:"label"`
+	Type              string                         `json:"type"` // dropdown | number | switch | text
+	Value             any                            `json:"value"`
+	Min               *float64                       `json:"min,omitempty"`
+	Max               *float64                       `json:"max,omitempty"`
+	Step              *float64                       `json:"step,omitempty"`
+	IsNumericDropdown bool                           `json:"isNumericDropdown,omitempty"`
+	Options           []SerializedUpscaleParamOption `json:"options,omitempty"`
+}
+
+// SerializedUpscaleModel mirrors protocol.ts SerializedUpscaleModel.
+type SerializedUpscaleModel struct {
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	Provider   string `json:"provider"`
+	ProviderID string `json:"providerId"`
+}
+
+// SerializedEraseOptionChoice mirrors choices in SerializedEraseModel.
+type SerializedEraseOptionChoice struct {
+	Value    string `json:"value"`
+	LabelKey string `json:"labelKey"`
+}
+
+// SerializedEraseOption mirrors options in SerializedEraseModel.
+type SerializedEraseOption struct {
+	ID       string                        `json:"id"`
+	LabelKey string                        `json:"labelKey"`
+	Default  string                        `json:"default"`
+	Choices  []SerializedEraseOptionChoice `json:"choices"`
+}
+
+// SerializedEraseModel mirrors protocol.ts SerializedEraseModel.
+type SerializedEraseModel struct {
+	ID         string                  `json:"id"`
+	Name       string                  `json:"name"`
+	Provider   string                  `json:"provider"`
+	ProviderID string                  `json:"providerId"`
+	Options    []SerializedEraseOption `json:"options"`
+}
+
+// SerializedLayerModel mirrors protocol.ts SerializedLayerModel.
+type SerializedLayerModel struct {
+	ID         string   `json:"id"`
+	Name       string   `json:"name"`
+	Provider   string   `json:"provider"`
+	ProviderID string   `json:"providerId"`
+	Sizes      []string `json:"sizes"`
+}
+
+// SerializedComfyWorkflowRecord mirrors protocol.ts SerializedComfyWorkflowRecord.
+type SerializedComfyWorkflowRecord struct {
+	ID             string   `json:"id"`
+	Name           string   `json:"name"`
+	Category       string   `json:"category"`
+	SupportedModes []string `json:"supportedModes,omitempty"`
+	Source         string   `json:"source"`
+	Enabled        bool     `json:"enabled"`
+}
+
+// PromptOptimizationConfig mirrors core/prompt-optimization PromptOptimizationConfig.
+type PromptOptimizationConfig struct {
+	ProviderID             string            `json:"providerId"`
+	ModelID                string            `json:"modelId"`
+	CustomBaseURL          string            `json:"customBaseUrl,omitempty"`
+	ProviderBaseURLs       map[string]string `json:"providerBaseUrls,omitempty"`
+	IncludeVisualContext   bool              `json:"includeVisualContext"`
+	ReasoningEffort        string            `json:"reasoningEffort,omitempty"`
+}
+
+// RecommendedPromptOptCandidate mirrors SerializedRecommendedPromptOptCandidate.
+type RecommendedPromptOptCandidate struct {
+	ProviderID   string `json:"providerId"`
+	ProviderName string `json:"providerName"`
+	ModelID      string `json:"modelId"`
+	ModelLabel   string `json:"modelLabel"`
+}
+
+// HostSettingsSnapshot mirrors protocol.ts HostSettingsSnapshot.
+type HostSettingsSnapshot struct {
+	Language                  string   `json:"language"`
+	AdjustRatio               bool     `json:"adjustRatio"`
+	AutoAlignment             bool     `json:"autoAlignment"`
+	ColorCorrection           bool     `json:"colorCorrection"`
+	ShowPriceEstimate         bool     `json:"showPriceEstimate"`
+	ShowComfyTelemetry        bool     `json:"showComfyTelemetry"`
+	PersistTaskHistory        bool     `json:"persistTaskHistory"`
+	TaskHistoryRetentionHours int      `json:"taskHistoryRetentionHours"`
+	TaskHistoryCacheLimitMb   int      `json:"taskHistoryCacheLimitMb"`
+	RatioPresets              []string `json:"ratioPresets"`
+	MaskMode                  string   `json:"maskMode"`
+	DefaultModelID            string   `json:"defaultModelId"`
+	EraseModelID              string   `json:"eraseModelId"`
+	ComfyConfig               struct {
+		Enabled bool   `json:"enabled"`
+		BaseURL string `json:"baseUrl"`
+	} `json:"comfyConfig"`
+	PromptOptimization struct {
+		Config               PromptOptimizationConfig       `json:"config"`
+		Ready                bool                           `json:"ready"`
+		EffectiveProvider    string                         `json:"effectiveProviderName,omitempty"`
+		EffectiveModelID     string                         `json:"effectiveModelId,omitempty"`
+		RecommendedCandidate *RecommendedPromptOptCandidate `json:"recommendedCandidate,omitempty"`
+	} `json:"promptOptimization"`
+}
+
+// SerializedUpdateState mirrors protocol.ts SerializedUpdateState.
+type SerializedUpdateState struct {
+	CurrentVersion string `json:"currentVersion"`
+	LatestVersion  string `json:"latestVersion"`
+	HasUpdate      bool   `json:"hasUpdate"`
+	HasActiveUpdate bool  `json:"hasActiveUpdate"`
+	IgnoredVersion string `json:"ignoredVersion"`
+	Notes          string `json:"notes"`
+	DownloadURL    string `json:"downloadUrl"`
+	ReleaseURL     string `json:"releaseUrl"`
+	CheckedAt      *int64 `json:"checkedAt"`
+	ComfyNode      *struct {
+		InstalledVersion string `json:"installedVersion"`
+		LatestVersion    string `json:"latestVersion"`
+		HasUpdate        bool   `json:"hasUpdate"`
+		ReleaseURL       string `json:"releaseUrl"`
+	} `json:"comfyNode"`
+}
+
+// OutpaintExpansion mirrors core/outpaint OutpaintExpansion.
+type OutpaintExpansion struct {
+	Top    int `json:"top"`
+	Bottom int `json:"bottom"`
+	Left   int `json:"left"`
+	Right  int `json:"right"`
+}
+
+// OutpaintRect mirrors core/outpaint OutpaintRect.
+type OutpaintRect struct {
+	Left   float64 `json:"left"`
+	Top    float64 `json:"top"`
+	Right  float64 `json:"right"`
+	Bottom float64 `json:"bottom"`
+}
+
+// OutpaintDetectedExpansion mirrors store/outpaint-store OutpaintDetectedExpansion.
+type OutpaintDetectedExpansion struct {
+	Expansion          OutpaintExpansion `json:"expansion"`
+	OriginalRect       OutpaintRect      `json:"originalRect"`
+	NewWidth           int               `json:"newWidth"`
+	NewHeight          int               `json:"newHeight"`
+	AlreadyExpanded    bool              `json:"alreadyExpanded"`
+}
+
+// HostSnapshot mirrors protocol.ts HostSnapshot.
+type HostSnapshot struct {
+	IsDev                  bool                      `json:"isDev"`
+	PluginVersion          string                    `json:"pluginVersion"`
+	OnboardingDismissed    bool                      `json:"onboardingDismissed"`
+	HasAnyConfiguredEngine bool                      `json:"hasAnyConfiguredEngine"`
+	UpdateState            SerializedUpdateState     `json:"updateState"`
+	Settings               HostSettingsSnapshot      `json:"settings"`
+	Providers              []SerializedProviderInfo  `json:"providers"`
+	AllModels              []SerializedModelSummary  `json:"allModels"`
+	VisibleModels          []SerializedModelSummary  `json:"visibleModels"`
+	Tasks                  []SerializedTask          `json:"tasks"`
+	ActiveDocumentID       *int                      `json:"activeDocumentId"`
+	CanvasRevision         int                       `json:"canvasRevision"`
+	HistoryHealth          struct {
+		Issue      string `json:"issue"`
+		CacheBytes int64  `json:"cacheBytes"`
+	} `json:"historyHealth"`
+	EraseState struct {
+		Active             bool `json:"active"`
+		AdjustingSelection bool `json:"adjustingSelection"`
+		Busy               bool `json:"busy"`
+	} `json:"eraseState"`
+	OutpaintState struct {
+		IsCropSessionActive bool                       `json:"isCropSessionActive"`
+		CropSessionDocID    *int                       `json:"cropSessionDocId"`
+		CropCommitted       bool                       `json:"cropCommitted"`
+		CropError           string                     `json:"cropError"`
+		DetectedExpansion   *OutpaintDetectedExpansion `json:"detectedExpansion"`
+		Busy                bool                       `json:"busy"`
+	} `json:"outpaintState"`
+	UpscaleLastResult *struct {
+		TaskID     string `json:"taskId,omitempty"`
+		SourceName string `json:"sourceName"`
+	} `json:"upscaleLastResult"`
+	LayerDecompHasRetry bool                     `json:"layerDecompHasRetry"`
+	Tools               []SerializedToolDef      `json:"tools"`
+	UpscaleModels       []SerializedUpscaleModel `json:"upscaleModels"`
+	EraseModels         []SerializedEraseModel   `json:"eraseModels"`
+	LayerModels         []SerializedLayerModel   `json:"layerModels"`
+}
+
+// TaskReferenceImageMeta mirrors protocol.ts TaskReferenceImageMeta.
+type TaskReferenceImageMeta struct {
+	Name               string `json:"name,omitempty"`
+	LayerID            *int   `json:"layerId,omitempty"`
+	ArtboardID         *int   `json:"artboardId,omitempty"`
+	ArtboardDocumentID *int   `json:"artboardDocumentId,omitempty"`
+}
+
+// SerializedTaskReferenceImage mirrors protocol.ts SerializedTaskReferenceImage.
+type SerializedTaskReferenceImage struct {
+	URL                string `json:"url"`
+	Name               string `json:"name,omitempty"`
+	LayerID            *int   `json:"layerId,omitempty"`
+	ArtboardID         *int   `json:"artboardId,omitempty"`
+	ArtboardDocumentID *int   `json:"artboardDocumentId,omitempty"`
+}
+
+// ApplyTaskParamsPayload mirrors protocol.ts ApplyTaskParamsPayload.
+type ApplyTaskParamsPayload struct {
+	Seq                  int                            `json:"seq"`
+	TabType              string                         `json:"tabType"`
+	AttachCanvas         bool                           `json:"attachCanvas"`
+	ModelID              string                         `json:"modelId"`
+	Prompt               string                         `json:"prompt"`
+	Controls             CreateControls                 `json:"controls"`
+	MaskMode             string                         `json:"maskMode,omitempty"`
+	Feather              *int                           `json:"feather,omitempty"`
+	OutputAspectRatio    string                         `json:"outputAspectRatio,omitempty"`
+	OutputDestination    string                         `json:"outputDestination,omitempty"`
+	FollowSelection      *bool                          `json:"followSelection,omitempty"`
+	IncludeFullCanvasRef *bool                          `json:"includeFullCanvasRef,omitempty"`
+	ReferenceImages      []SerializedTaskReferenceImage `json:"referenceImages,omitempty"`
+	TargetDocumentID     *int                           `json:"targetDocumentId,omitempty"`
+}
+
+// PromptOptStreamPayload mirrors protocol.ts PromptOptStreamPayload.
+type PromptOptStreamPayload struct {
+	RequestID string `json:"requestId"`
+	Phase     string `json:"phase"` // started | delta | done
+	Reasoning string `json:"reasoning"`
+	Content   string `json:"content"`
+}
+
+// ActiveCanvasPreview mirrors photoshop/queries/thumbnails ActiveCanvasPreview.
+type ActiveCanvasPreview struct {
+	DataURL              string `json:"dataUrl"`
+	Width                int    `json:"width"`
+	Height               int    `json:"height"`
+	HasSelection         bool   `json:"hasSelection"`
+	IsArtboard           bool   `json:"isArtboard,omitempty"`
+	ArtboardName         string `json:"artboardName,omitempty"`
+	DocumentID           int    `json:"documentId"`
+	FullCanvasDataURL    string `json:"fullCanvasDataUrl,omitempty"`
+	FullCanvasWidth      int    `json:"fullCanvasWidth,omitempty"`
+	FullCanvasHeight     int    `json:"fullCanvasHeight,omitempty"`
+}
+
+// ArtboardInfo mirrors core/types/artboard ArtboardInfo.
+type ArtboardInfo struct {
+	ID       int          `json:"id"`
+	Name     string       `json:"name"`
+	Bounds   OutpaintRect `json:"bounds"`
+	Width    int          `json:"width"`
+	Height   int          `json:"height"`
+	IsActive bool         `json:"isActive,omitempty"`
+}
+
+// ArtboardDocumentContext mirrors protocol.ts ArtboardContextResult.
+type ArtboardDocumentContext struct {
+	IsArtboardDocument bool           `json:"isArtboardDocument"`
+	DocumentID         int            `json:"documentId,omitempty"`
+	Artboards          []ArtboardInfo `json:"artboards"`
+	ActiveArtboard     *ArtboardInfo  `json:"activeArtboard"`
+}
+
+// DocumentLayerSummary mirrors photoshop/queries/comfy-capture DocumentLayerSummary.
+type DocumentLayerSummary struct {
+	ID         int    `json:"id"`
+	Name       string `json:"name"`
+	Kind       string `json:"kind"`
+	Visible    bool   `json:"visible"`
+	Depth      int    `json:"depth"`
+	IsArtboard bool   `json:"isArtboard,omitempty"`
+	Thumbnail  string `json:"thumbnail,omitempty"`
+	Width      int    `json:"width,omitempty"`
+	Height     int    `json:"height,omitempty"`
+}
+
+// ComfyPreflightMissingModel mirrors missing model item in ComfyPreflightResult.
+type ComfyPreflightMissingModel struct {
+	NodeID       string   `json:"nodeId"`
+	NodeType     string   `json:"nodeType"`
+	InputName    string   `json:"inputName"`
+	Expected     string   `json:"expected"`
+	Alternatives []string `json:"alternatives"`
+}
+
+// ComfyPreflightResult mirrors core/types/comfyui ComfyPreflightResult.
+type ComfyPreflightResult struct {
+	OK            bool                         `json:"ok"`
+	MissingNodes  []string                     `json:"missingNodes"`
+	MissingModels []ComfyPreflightMissingModel `json:"missingModels"`
+	Error         string                       `json:"error,omitempty"`
+}
+
+// ComfySystemTelemetry mirrors core/types/comfyui ComfySystemTelemetry.
+type ComfySystemTelemetry struct {
+	GPUUtilPercent    *float64 `json:"gpuUtilPercent,omitempty"`
+	VRAMUsedBytes     int64    `json:"vramUsedBytes"`
+	VRAMTotalBytes    int64    `json:"vramTotalBytes"`
+	RAMUsedBytes      int64    `json:"ramUsedBytes"`
+	RAMTotalBytes     int64    `json:"ramTotalBytes"`
+	UnifiedMemory     bool     `json:"unifiedMemory,omitempty"`
+	DeviceName        string   `json:"deviceName,omitempty"`
+}
+
+// ComfyStateResult mirrors comfy.getState RPC result.
+type ComfyStateResult struct {
+	Enabled   bool                            `json:"enabled"`
+	BaseURL   string                          `json:"baseUrl"`
+	Token     string                          `json:"token"`
+	Records   []SerializedComfyWorkflowRecord `json:"records"`
+	Connected bool                            `json:"connected,omitempty"`
+}
+
+// ComfyTestResult mirrors protocol.ts ComfyTestResult.
+type ComfyTestResult struct {
+	BridgeAvailable bool   `json:"bridgeAvailable"`
+	NodeVersion     string `json:"nodeVersion,omitempty"`
+	ComfyUIVersion  string `json:"comfyuiVersion,omitempty"`
+}
+
+// ComfySyncResult mirrors protocol.ts ComfySyncResult.
+type ComfySyncResult struct {
+	Records     []SerializedComfyWorkflowRecord `json:"records"`
+	SyncedCount int                             `json:"syncedCount"`
+}
+
+// ComfyImportResult mirrors protocol.ts ComfyImportResult.
+type ComfyImportResult struct {
+	Records      []SerializedComfyWorkflowRecord `json:"records"`
+	ImportedName string                          `json:"importedName,omitempty"`
+}
+
+// OutpaintCanvasContext mirrors photoshop/commands/outpaint-crop OutpaintCanvasContext.
+type OutpaintCanvasContext struct {
+	DocumentID         int           `json:"documentId"`
+	Width              int           `json:"width"`
+	Height             int           `json:"height"`
+	IsArtboardDocument bool          `json:"isArtboardDocument"`
+	ActiveArtboardID   *int          `json:"activeArtboardId"`
+	ActiveArtboardName string        `json:"activeArtboardName,omitempty"`
+	ActiveArtboardRect *OutpaintRect `json:"activeArtboardRect,omitempty"`
+}
+
+// OutpaintModelSummary mirrors protocol.ts SerializedOutpaintModelSummary.
+type OutpaintModelSummary struct {
+	ID                    string  `json:"id"`
+	Name                  string  `json:"name"`
+	Provider              string  `json:"provider"`
+	ProviderID            string  `json:"providerId"`
+	Kind                  string  `json:"kind"`
+	IsNativeOutpaint      bool    `json:"isNativeOutpaint"`
+	IsComfyUI             bool    `json:"isComfyUi"`
+	PromptOptional        bool    `json:"promptOptional"`
+	MaxEdge               int     `json:"maxEdge"`
+	MinRatio              float64 `json:"minRatio"`
+	MaxRatio              float64 `json:"maxRatio"`
+	MaxSideExpand         int     `json:"maxSideExpand,omitempty"`
+	SupportsFullCanvasRef bool    `json:"supportsFullCanvasRef"`
+	HasChannels           bool    `json:"hasChannels"`
+}
+
+// OutpaintStoreState mirrors protocol.ts SerializedOutpaintStoreState.
+type OutpaintStoreState struct {
+	SizingMode          string                     `json:"sizingMode"`
+	ExecutionMode       string                     `json:"executionMode"`
+	PresetID            string                     `json:"presetId"`
+	Anchor              string                     `json:"anchor"`
+	ManualExpansion     OutpaintExpansion          `json:"manualExpansion"`
+	ModelID             string                     `json:"modelId"`
+	Prompt              string                     `json:"prompt"`
+	IsCropSessionActive bool                       `json:"isCropSessionActive"`
+	CropSessionDocID    *int                       `json:"cropSessionDocId"`
+	CropCommitted       bool                       `json:"cropCommitted"`
+	CropError           string                     `json:"cropError"`
+	DetectedExpansion   *OutpaintDetectedExpansion `json:"detectedExpansion"`
+	Busy                bool                       `json:"busy"`
+}
+
+// OutpaintStateResult mirrors protocol.ts OutpaintStateResult.
+type OutpaintStateResult struct {
+	Canvas         *OutpaintCanvasContext `json:"canvas"`
+	Models         []OutpaintModelSummary `json:"models"`
+	DefaultModelID string                 `json:"defaultModelId"`
+	State          OutpaintStoreState     `json:"state"`
+}
+
+// OutpaintPlanPreview mirrors protocol.ts OutpaintPlanPreview.
+type OutpaintPlanPreview struct {
+	OrigWidth               int                         `json:"origWidth"`
+	OrigHeight              int                         `json:"origHeight"`
+	TargetWidth             int                         `json:"targetWidth"`
+	TargetHeight            int                         `json:"targetHeight"`
+	EffectiveMode           string                      `json:"effectiveMode"`
+	TotalCalls              int                         `json:"totalCalls"`
+	StageCount              int                         `json:"stageCount"`
+	EstimatedUpscaleFactor  float64                     `json:"estimatedUpscaleFactor"`
+	PriceEstimate           *ResolvedModelPriceEstimate `json:"priceEstimate"`
+	PriceEstimateText       string                      `json:"priceEstimateText"`
+	Expansion               OutpaintExpansion           `json:"expansion"`
+	OriginalRectInTarget    OutpaintRect                `json:"originalRectInTarget"`
+	Reason                  string                      `json:"reason"`
+	WillScaleForNativeLimit bool                        `json:"willScaleForNativeLimit"`
+}
+
+// ManagedLlmModel mirrors protocol.ts SerializedManagedLlmModel.
+type ManagedLlmModel struct {
+	ID             string `json:"id"`
+	Label          string `json:"label"`
+	SupportsVision bool   `json:"supportsVision"`
+	Recommended    bool   `json:"recommended"`
+	Enabled        bool   `json:"enabled"`
+	Removable      bool   `json:"removable"`
+}
+
+// ManagedLlmProvider mirrors protocol.ts SerializedManagedLlmProvider.
+type ManagedLlmProvider struct {
+	ID                     string            `json:"id"`
+	DisplayName            string            `json:"displayName"`
+	Enabled                bool              `json:"enabled"`
+	HasKey                 bool              `json:"hasKey"`
+	KeySource              string            `json:"keySource"`
+	BaseURL                string            `json:"baseUrl"`
+	BaseURLPlaceholder     string            `json:"baseUrlPlaceholder"`
+	RequiresBaseURL        bool              `json:"requiresBaseUrl"`
+	OptionalBaseURL        bool              `json:"optionalBaseUrl"`
+	SupportsModelDiscovery bool              `json:"supportsModelDiscovery"`
+	APIKeyURL              string            `json:"apiKeyUrl"`
+	IsDual                 bool              `json:"isDual"`
+	Models                 []ManagedLlmModel `json:"models"`
+}
+
+// UnifiedSettingsState mirrors settings.getUnifiedState RPC result.
+type UnifiedSettingsState struct {
+	Providers       []SerializedProviderInfo `json:"providers"`
+	AllModels       []SerializedModelSummary `json:"allModels"`
+	APIKeys         map[string]string        `json:"apiKeys"`
+	DedicatedLlmKey map[string]string        `json:"dedicatedLlmKeys"`
+	LlmProviders    []ManagedLlmProvider     `json:"llmProviders"`
+	ComfyState      ComfyStateResult         `json:"comfyState"`
+	Raw             json.RawMessage          `json:"-"`
+}
+
+// OptimizePromptResult mirrors protocol.ts OptimizePromptRpcResult.
+type OptimizePromptResult struct {
+	OK               bool   `json:"ok"`
+	OptimizedPrompt  string `json:"optimizedPrompt,omitempty"`
+	ProviderName     string `json:"providerName,omitempty"`
+	ModelID          string `json:"modelId,omitempty"`
+	UsedVisualContext bool  `json:"usedVisualContext,omitempty"`
+	ForceEnglish     bool   `json:"forceEnglish,omitempty"`
+	Code             string `json:"code,omitempty"`
+	Message          string `json:"message,omitempty"`
+}
+
+// PendingAddRefImage carries an image sent from Task Center or Lightbox -> Create reference grid.
+type PendingAddRefImage struct {
+	Seq  int
+	URL  string
+	Name string
+}
