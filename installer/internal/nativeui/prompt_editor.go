@@ -462,15 +462,13 @@ func RenderPromptEditor(a *AppState, cfg PromptEditorConfig) {
 			})
 		})
 
-		// Grouped `@` mention picker flyout
-		ui.Show(mentionOpen.Get, func() {
+		// Grouped `@` mention picker floating overlay (never pushes layout below prompt)
+		ui.Popover(shell, mentionOpen, func(panel ui.Element) {
 			p := a.PalettePeek()
-			menu := ui.Column().Key("mention-flyout").Style(
-				s.Width(s.Fill),
+			panel.Key("mention-flyout").Style(
+				s.Padding(4),
 				s.MaxHeight(220),
 				s.Overflow(s.Scroll),
-				s.Padding(4),
-				s.Gap(2),
 				s.Radius(6),
 				s.Background(func() s.Color { return a.Palette().MenuBg }),
 				s.BorderWidth(1),
@@ -478,10 +476,7 @@ func RenderPromptEditor(a *AppState, cfg PromptEditorConfig) {
 				s.Shadow(FloatingShadowLayers(p)),
 				PopoverTransition(reduce),
 			)
-			menu.OnPressOutside(func() {
-				mentionOpen.Set(false)
-			})
-			menu.Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
 				ui.Dynamic(func() {
 					items := buildVisibleCandidates()
 					pp := a.Palette()
@@ -579,6 +574,12 @@ func RenderPromptEditor(a *AppState, cfg PromptEditorConfig) {
 					}
 				})
 			})
+		}, ui.Placement{
+			Side:       ui.SideBottom,
+			Align:      s.Start,
+			Offset:     4,
+			EdgeMargin: FloatingMargin + 4,
+			MatchWidth: true,
 		})
 	})
 }

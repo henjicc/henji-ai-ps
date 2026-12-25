@@ -645,8 +645,9 @@ type SelectOptions struct {
 	OnChange         func(value string)
 }
 
-// PsSelect renders a Photoshop dropdown selector with optional search bar, provider filter
-// pills, grouped headers with official provider brand icons, and inline popover expansion.
+// PsSelect renders a Photoshop dropdown selector with a floating overlay popover
+// (never pushing surrounding layout), optional search bar, provider filter pills,
+// official brand icons, click-outside / Escape dismissal, and clean trigger toggle.
 func PsSelect(a *AppState, opts SelectOptions) {
 	c := ui.Current()
 	reduce := c.Preferences().ReduceMotion
@@ -655,6 +656,17 @@ func PsSelect(a *AppState, opts SelectOptions) {
 	open := ui.NewSignal(false)
 	query := ui.NewSignal("")
 	activeGroup := ui.NewSignal("")
+
+	ui.Watch(open.Get, func(isOpen, _ bool) {
+		if !isOpen {
+			if query.Peek() != "" {
+				query.Set("")
+			}
+			if activeGroup.Peek() != "" {
+				activeGroup.Set("")
+			}
+		}
+	})
 
 	selectedLabel := opts.Placeholder
 	selectedProvider := ""
@@ -669,267 +681,268 @@ func PsSelect(a *AppState, opts SelectOptions) {
 		selectedLabel = opts.Value
 	}
 
-	ui.Column().Style(s.Width(s.Fill), s.Gap(3)).Children(func() {
-		trig := ui.ButtonBase().Style(
-			s.Width(s.Fill),
-			s.Height(28),
-			s.Padding(0, 8),
-			s.Radius(4),
-			s.Background(p.InputBg),
-			s.BorderWidth(1),
-			s.BorderColor(func() s.Color {
-				if open.Get() {
-					return a.Palette().Accent
-				}
-				return a.Palette().InputBorder
-			}),
-			s.Align(s.Center),
-			s.Justify(s.SpaceBetween),
-			s.Gap(6),
-			s.Cursor(s.CursorPointer),
-			s.Hover(s.BorderColor(s.Palette.BorderStrong)),
-		)
-		if opts.Key != "" {
-			trig.Key(opts.Key)
-		}
-		if opts.Disabled {
-			trig.Style(s.Opacity(0.45), s.Cursor(s.CursorDefault))
-		} else {
-			trig.OnClick(func() {
-				next := !open.Peek()
-				open.Set(next)
-				if !next {
-					query.Set("")
-					activeGroup.Set("")
-				}
-			})
-		}
-		trig.Children(func() {
-			ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.Gap(6)).Children(func() {
-				if selectedProvider != "" {
-					if svg := a.Icons.ProviderIcon(selectedProvider, p.Dark); svg != nil {
-						ui.Image(svg).Style(s.Width(14), s.Height(14), s.Shrink(0))
-					}
-				}
-				ui.Text(selectedLabel).Style(
-					s.Grow(1),
-					s.MinWidth(0),
-					s.FontSize(12),
-					s.SingleLine(true),
-					s.TextColor(p.Text),
-				)
-			})
-			if svg := a.Icons.Get(IconChevronDown); svg != nil {
-				ui.Icon(svg).Style(s.Width(12), s.Height(12), s.TextColor(p.TextSubtle), s.Shrink(0))
+	trig := ui.ButtonBase().Style(
+		s.Width(s.Fill),
+		s.Height(28),
+		s.Padding(0, 8),
+		s.Radius(4),
+		s.Background(p.InputBg),
+		s.BorderWidth(1),
+		s.BorderColor(func() s.Color {
+			if open.Get() {
+				return a.Palette().Accent
 			}
+			return a.Palette().InputBorder
+		}),
+		s.Align(s.Center),
+		s.Justify(s.SpaceBetween),
+		s.Gap(6),
+		s.Cursor(s.CursorPointer),
+		s.Hover(s.BorderColor(s.Palette.BorderStrong)),
+	)
+	if opts.Key != "" {
+		trig.Key(opts.Key)
+	}
+	if opts.Disabled {
+		trig.Style(s.Opacity(0.45), s.Cursor(s.CursorDefault))
+	} else {
+		trig.OnClick(func() {
+			open.Set(!open.Peek())
 		})
-
-		ui.Show(open.Get, func() {
-			p := a.Palette()
-			menu := ui.Column().Style(
-				s.Width(s.Fill),
-				s.MaxHeight(260),
-				s.Radius(5),
-				s.Background(p.MenuBg),
-				s.BorderWidth(1),
-				s.BorderColor(p.InputBorderHover),
-				s.Shadow(FloatingShadowLayers(p)),
-				PopoverTransition(reduce),
+	}
+	trig.Children(func() {
+		ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.Gap(6)).Children(func() {
+			if selectedProvider != "" {
+				if svg := a.Icons.ProviderIcon(selectedProvider, p.Dark); svg != nil {
+					ui.Image(svg).Style(s.Width(14), s.Height(14), s.Shrink(0))
+				}
+			}
+			ui.Text(selectedLabel).Style(
+				s.Grow(1),
+				s.MinWidth(0),
+				s.FontSize(12),
+				s.SingleLine(true),
+				s.TextColor(p.Text),
 			)
-			menu.OnPressOutside(func() {
-				open.Set(false)
-				query.Set("")
-				activeGroup.Set("")
-			})
-			menu.Children(func() {
-				// Collect unique groups preserving original order.
-				var groups []string
-				seenGroup := map[string]bool{}
-				for _, o := range opts.Options {
-					if o.Group != "" && !seenGroup[o.Group] {
-						seenGroup[o.Group] = true
-						groups = append(groups, o.Group)
-					}
-				}
+		})
+		if svg := a.Icons.Get(IconChevronDown); svg != nil {
+			ui.Icon(svg).Style(s.Width(12), s.Height(12), s.TextColor(p.TextSubtle), s.Shrink(0))
+		}
+	})
 
-				if opts.ShowGroupPills && len(groups) > 1 {
-					ui.Row().Style(
-						s.Width(s.Fill),
-						s.Wrap(true),
-						s.Gap(4),
-						s.Padding(6),
-						s.BorderWidth(0, 0, 1, 0),
-						s.BorderColor(p.Divider),
-					).Children(func() {
-						ui.Dynamic(func() {
-							pp := a.Palette()
-							curG := activeGroup.Get()
-							renderPill := func(gVal, label string) {
-								isAct := curG == gVal
-								bg := pp.Surface
-								fg := pp.TextMuted
-								border := pp.Border
-								if isAct {
-									bg = pp.Accent
-									fg = pp.OnAccent
-									border = pp.Accent
-								}
-								pill := ui.ButtonBase().Style(
-									s.Height(21),
-									s.Padding(0, 7),
-									s.Radius(3),
-									s.Background(bg),
-									s.BorderWidth(1),
-									s.BorderColor(border),
-									s.Cursor(s.CursorPointer),
-								)
-								pill.Children(func() {
-									ui.Text(label).Style(s.FontSize(11), s.SingleLine(true), s.TextColor(fg))
-								})
-								pill.OnClick(func() { activeGroup.Set(gVal) })
-							}
-							renderPill("", a.T("option_all"))
-							for _, g := range groups {
-								renderPill(g, g)
-							}
-						})
-					})
-				}
+	if opts.Disabled {
+		return
+	}
 
-				if opts.Searchable {
-					ui.Row().Style(
-						s.Width(s.Fill),
-						s.Padding(5, 6),
-						s.BorderWidth(0, 0, 1, 0),
-						s.BorderColor(p.Divider),
-						s.Align(s.Center),
-						s.Gap(5),
-					).Children(func() {
-						if svg := a.Icons.Get(IconSearch); svg != nil {
-							ui.Icon(svg).Style(s.Width(12), s.Height(12), s.TextColor(p.TextSubtle), s.Shrink(0))
-						}
-						ph := opts.SearchPlaceholder
-						if ph == "" {
-							ph = a.T("placeholder_search_model")
-						}
-						PsTextField(a, TextFieldOptions{
-							Value:       query,
-							Placeholder: ph,
-							Compact:     true,
-						})
-					})
-				}
+	ui.Popover(trig, open, func(panel ui.Element) {
+		pp := a.PalettePeek()
+		panel.Style(
+			s.Padding(0),
+			s.MaxHeight(280),
+			s.Radius(6),
+			s.Background(pp.MenuBg),
+			s.BorderWidth(1),
+			s.BorderColor(pp.InputBorderHover),
+			s.Shadow(FloatingShadowLayers(pp)),
+			s.Overflow(s.Clip),
+			PopoverTransition(reduce),
+		)
 
-				ui.Column().Style(
+		ui.Column().Style(s.Width(s.Fill), s.MaxHeight(278)).Children(func() {
+			// Collect unique groups preserving original order.
+			var groups []string
+			seenGroup := map[string]bool{}
+			for _, o := range opts.Options {
+				if o.Group != "" && !seenGroup[o.Group] {
+					seenGroup[o.Group] = true
+					groups = append(groups, o.Group)
+				}
+			}
+
+			if opts.ShowGroupPills && len(groups) > 1 {
+				ui.Row().Style(
 					s.Width(s.Fill),
-					s.Grow(1),
-					s.MinHeight(0),
-					s.Overflow(s.Scroll),
-					s.Padding(4),
-					s.Gap(1),
+					s.Wrap(true),
+					s.Gap(4),
+					s.Padding(6),
+					s.BorderWidth(0, 0, 1, 0),
+					s.BorderColor(pp.Divider),
+					s.Shrink(0),
 				).Children(func() {
 					ui.Dynamic(func() {
-						pp := a.Palette()
-						q := strings.ToLower(strings.TrimSpace(query.Get()))
-						grpFilter := activeGroup.Get()
-						lastGroup := ""
-						shown := 0
-						for _, item := range opts.Options {
-							opt := item
-							if grpFilter != "" && opt.Group != grpFilter {
-								continue
+						pal := a.Palette()
+						curG := activeGroup.Get()
+						renderPill := func(gVal, label string) {
+							isAct := curG == gVal
+							bg := pal.Surface
+							fg := pal.TextMuted
+							border := pal.Border
+							if isAct {
+								bg = pal.Accent
+								fg = pal.OnAccent
+								border = pal.Accent
 							}
-							if q != "" &&
-								!strings.Contains(strings.ToLower(opt.Label), q) &&
-								!strings.Contains(strings.ToLower(opt.Group), q) &&
-								!strings.Contains(strings.ToLower(opt.Value), q) {
-								continue
-							}
-							if opt.Group != "" && opt.Group != lastGroup {
-								lastGroup = opt.Group
-								ui.Row().Style(
-									s.Width(s.Fill),
-									s.Padding(5, 6, 3, 6),
-									s.Align(s.Center),
-									s.Gap(5),
-								).Children(func() {
-									if opt.ProviderID != "" {
-										if svg := a.Icons.ProviderIcon(opt.ProviderID, pp.Dark); svg != nil {
-											ui.Image(svg).Style(s.Width(12), s.Height(12), s.Shrink(0))
-										}
-									}
-									ui.Text(opt.Group).Style(
-										s.FontSize(11),
-										s.FontWeight(s.Medium),
-										s.TextColor(pp.TextSubtle),
-									)
-								})
-							}
-							shown++
-							selected := opt.Value == opts.Value
-							rowBg := s.Transparent
-							if selected {
-								rowBg = pp.AccentSoft
-							}
-							row := ui.Row().Key(opt.Value).Style(
-								s.Width(s.Fill),
-								s.MinHeight(26),
-								s.Padding(3, 8),
-								s.Radius(4),
-								s.Align(s.Center),
-								s.Justify(s.SpaceBetween),
-								s.Gap(6),
-								s.Background(rowBg),
+							pill := ui.ButtonBase().Style(
+								s.Height(21),
+								s.Padding(0, 7),
+								s.Radius(3),
+								s.Background(bg),
+								s.BorderWidth(1),
+								s.BorderColor(border),
 								s.Cursor(s.CursorPointer),
-								s.Hover(s.Background(s.Palette.SurfaceHover)),
 							)
-							if opt.Tooltip != "" {
-								row.Tooltip(opt.Tooltip)
-							}
-							row.Children(func() {
-								ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.Gap(6)).Children(func() {
-									if opt.Group == "" && opt.ProviderID != "" {
-										if svg := a.Icons.ProviderIcon(opt.ProviderID, pp.Dark); svg != nil {
-											ui.Image(svg).Style(s.Width(13), s.Height(13), s.Shrink(0))
-										}
-									}
-									ui.Text(opt.Label).Style(
-										s.Grow(1),
-										s.MinWidth(0),
-										s.FontSize(12),
-										s.SingleLine(true),
-										s.TextColor(pp.Text),
-									)
-								})
-								if opt.Badge != "" {
-									ui.Text(opt.Badge).Style(s.FontSize(10), s.TextColor(pp.TextSubtle), s.Shrink(0))
-								}
-								if selected {
-									if svg := a.Icons.Get(IconCheck); svg != nil {
-										ui.Icon(svg).Style(s.Width(12), s.Height(12), s.TextColor(pp.Accent), s.Shrink(0))
-									}
-								}
+							pill.Children(func() {
+								ui.Text(label).Style(s.FontSize(11), s.SingleLine(true), s.TextColor(fg))
 							})
-							row.OnClick(func() {
-								open.Set(false)
-								query.Set("")
-								activeGroup.Set("")
-								if opts.OnChange != nil && opt.Value != opts.Value {
-									opts.OnChange(opt.Value)
-								}
-							})
+							pill.OnClick(func() { activeGroup.Set(gVal) })
 						}
-						if shown == 0 {
-							ui.Text(a.T("empty_search_results")).Style(
-								s.Padding(10, 8),
-								s.FontSize(11),
-								s.TextColor(pp.TextSubtle),
-							)
+						renderPill("", a.T("option_all"))
+						for _, g := range groups {
+							renderPill(g, g)
 						}
 					})
 				})
+			}
+
+			if opts.Searchable {
+				ui.Row().Style(
+					s.Width(s.Fill),
+					s.Padding(5, 6),
+					s.BorderWidth(0, 0, 1, 0),
+					s.BorderColor(pp.Divider),
+					s.Align(s.Center),
+					s.Gap(5),
+					s.Shrink(0),
+				).Children(func() {
+					if svg := a.Icons.Get(IconSearch); svg != nil {
+						ui.Icon(svg).Style(s.Width(12), s.Height(12), s.TextColor(pp.TextSubtle), s.Shrink(0))
+					}
+					ph := opts.SearchPlaceholder
+					if ph == "" {
+						ph = a.T("placeholder_search_model")
+					}
+					PsTextField(a, TextFieldOptions{
+						Value:       query,
+						Placeholder: ph,
+						Compact:     true,
+					})
+				})
+			}
+
+			ui.Column().Style(
+				s.Width(s.Fill),
+				s.MaxHeight(220),
+				s.Overflow(s.Scroll),
+				s.Padding(4),
+				s.Gap(1),
+			).Children(func() {
+				ui.Dynamic(func() {
+					pal := a.Palette()
+					q := strings.ToLower(strings.TrimSpace(query.Get()))
+					grpFilter := activeGroup.Get()
+					lastGroup := ""
+					shown := 0
+					for _, item := range opts.Options {
+						opt := item
+						if grpFilter != "" && opt.Group != grpFilter {
+							continue
+						}
+						if q != "" &&
+							!strings.Contains(strings.ToLower(opt.Label), q) &&
+							!strings.Contains(strings.ToLower(opt.Group), q) &&
+							!strings.Contains(strings.ToLower(opt.Value), q) {
+							continue
+						}
+						if opt.Group != "" && opt.Group != lastGroup {
+							lastGroup = opt.Group
+							ui.Row().Style(
+								s.Width(s.Fill),
+								s.Padding(5, 6, 3, 6),
+								s.Align(s.Center),
+								s.Gap(5),
+							).Children(func() {
+								if opt.ProviderID != "" {
+									if svg := a.Icons.ProviderIcon(opt.ProviderID, pal.Dark); svg != nil {
+										ui.Image(svg).Style(s.Width(12), s.Height(12), s.Shrink(0))
+									}
+								}
+								ui.Text(opt.Group).Style(
+									s.FontSize(11),
+									s.FontWeight(s.Medium),
+									s.TextColor(pal.TextSubtle),
+								)
+							})
+						}
+						shown++
+						selected := opt.Value == opts.Value
+						rowBg := s.Transparent
+						if selected {
+							rowBg = pal.AccentSoft
+						}
+						row := ui.Row().Key(opt.Value).Style(
+							s.Width(s.Fill),
+							s.MinHeight(26),
+							s.Shrink(0),
+							s.Padding(3, 8),
+							s.Radius(4),
+							s.Align(s.Center),
+							s.Justify(s.SpaceBetween),
+							s.Gap(6),
+							s.Background(rowBg),
+							s.Cursor(s.CursorPointer),
+							s.Hover(s.Background(s.Palette.SurfaceHover)),
+						)
+						if opt.Tooltip != "" {
+							row.Tooltip(opt.Tooltip)
+						}
+						row.Children(func() {
+							ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.Gap(6)).Children(func() {
+								if opt.Group == "" && opt.ProviderID != "" {
+									if svg := a.Icons.ProviderIcon(opt.ProviderID, pal.Dark); svg != nil {
+										ui.Image(svg).Style(s.Width(13), s.Height(13), s.Shrink(0))
+									}
+								}
+								ui.Text(opt.Label).Style(
+									s.Grow(1),
+									s.MinWidth(0),
+									s.FontSize(12),
+									s.SingleLine(true),
+									s.TextColor(pal.Text),
+								)
+							})
+							if opt.Badge != "" {
+								ui.Text(opt.Badge).Style(s.FontSize(10), s.TextColor(pal.TextSubtle), s.Shrink(0))
+							}
+							if selected {
+								if svg := a.Icons.Get(IconCheck); svg != nil {
+									ui.Icon(svg).Style(s.Width(12), s.Height(12), s.TextColor(pal.Accent), s.Shrink(0))
+								}
+							}
+						})
+						row.OnClick(func() {
+							open.Set(false)
+							a.RestorePhotoshopFocus()
+							if opts.OnChange != nil && opt.Value != opts.Value {
+								opts.OnChange(opt.Value)
+							}
+						})
+					}
+					if shown == 0 {
+						ui.Text(a.T("empty_search_results")).Style(
+							s.Padding(10, 8),
+							s.FontSize(11),
+							s.TextColor(pal.TextSubtle),
+						)
+					}
+				})
 			})
 		})
+	}, ui.Placement{
+		Side:       ui.SideBottom,
+		Align:      s.Start,
+		Offset:     4,
+		EdgeMargin: FloatingMargin + 4,
+		MatchWidth: true,
 	})
 }
 
