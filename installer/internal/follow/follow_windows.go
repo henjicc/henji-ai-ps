@@ -42,6 +42,7 @@ var (
 	procGetCursorPos        = user32.NewProc("GetCursorPos")
 	procCreateEllipticRgn   = gdi32.NewProc("CreateEllipticRgn")
 	procDwmGetWindowAttr    = dwmapi.NewProc("DwmGetWindowAttribute")
+	procDwmSetWindowAttr    = dwmapi.NewProc("DwmSetWindowAttribute")
 )
 
 const (
@@ -67,17 +68,30 @@ const (
 	wmBallDragUpdate  = 0x8009
 	wmBallDragEnd     = 0x800A
 
-	dwmwaExtendedFrameBounds = 9
+	dwmwaExtendedFrameBounds    = 9
+	dwmwaWindowCornerPreference = 33
+	dwmwcpDoNotRound            = 1
+	dwmwcpRound                 = 2
+
+	gwlStyle                = ^uintptr(15) // -16
+	wsPopup                 = 0x80000000
+	wsCaption               = 0x00C00000
+	wsSysMenu               = 0x00080000
+	wsThickFrame            = 0x00040000
+	wsMinimizeBox           = 0x00020000
+	wsMaximizeBox           = 0x00010000
+	collapsedFrameStyleMask = wsPopup | wsCaption | wsSysMenu | wsThickFrame | wsMinimizeBox | wsMaximizeBox
 
 	gwlExStyle     = ^uintptr(19) // -20
 	wsExTopmost    = 0x00000008
 	wsExNoActivate = 0x08000000
 
-	swpNoSize      = 0x0001
-	swpNoMove      = 0x0002
-	swpNoZOrder    = 0x0004
-	swpNoActivate  = 0x0010
-	swpAsync       = 0x4000
+	swpNoSize       = 0x0001
+	swpNoMove       = 0x0002
+	swpNoZOrder     = 0x0004
+	swpNoActivate   = 0x0010
+	swpFrameChanged = 0x0020
+	swpAsync        = 0x4000
 	gwHwndPrev     = 3
 	hwndTopmost    = ^uintptr(0)
 	hwndNotTopmost = ^uintptr(1)
@@ -120,10 +134,12 @@ type Follower struct {
 	lastEdge       atomic.Int32
 	collapsed      atomic.Bool
 
-	savedLogicalW  int
-	savedLogicalH  int
-	ballLogicalDip int
-	lastBallDPI    uint32
+	savedLogicalW      int
+	savedLogicalH      int
+	savedFrameStyle    uintptr
+	hasSavedFrameStyle bool
+	ballLogicalDip     int
+	lastBallDPI        uint32
 	ballDragActive bool
 	dragAnchorWinX int32
 	dragAnchorWinY int32
@@ -446,6 +462,10 @@ func (f *Follower) applySetCollapsed(collapse bool, ballDip int) {
 		if !ok {
 			return
 		}
+		vis, okVis := visibleWindowRect(f.self)
+		if !okVis {
+			vis = win
+		}
 		dpi := windowDPI(f.self)
 		logW := int((int64(win.Width())*96 + int64(dpi)/2) / int64(dpi))
 		logH := int((int64(win.Height())*96 + int64(dpi)/2) / int64(dpi))
@@ -465,19 +485,25 @@ func (f *Follower) applySetCollapsed(collapse bool, ballDip int) {
 		f.userPositioned = true
 		f.setAttachment(offset{})
 
+		// Switch from WS_CAPTION overlapped style to WS_POPUP so Windows does not clamp
+		// the 52 DIP floating ball width to the caption minimum (~69-136 DIPs).
+		savedStyle := applyCollapsedPopupStyle(f.self)
+		if !f.hasSavedFrameStyle {
+			f.savedFrameStyle = savedStyle
+			f.hasSavedFrameStyle = true
+		}
+
 		ballPx := int32((uint64(ballDip)*uint64(dpi) + 48) / 96)
 		if ballPx < 36 {
 			ballPx = 36
 		}
 		f.lastBallDPI = dpi
-		bx := win.Right - ballPx
-		by := win.Top
+		bx := vis.Right - ballPx
+		by := vis.Top
 		works, primary := listMonitorWorkAreas()
 		bx, by = NormalizeRestoredOrigin(bx, by, ballPx, ballPx, works, primary)
-		procSetWindowPos.Call(uintptr(f.self), 0, uintptr(bx), uintptr(by), uintptr(ballPx), uintptr(ballPx), swpNoZOrder|swpNoActivate)
-		if hrgn, _, _ := procCreateEllipticRgn.Call(0, 0, uintptr(ballPx+1), uintptr(ballPx+1)); hrgn != 0 {
-			procSetWindowRgn.Call(uintptr(f.self), hrgn, 1)
-		}
+		procSetWindowPos.Call(uintptr(f.self), 0, uintptr(bx), uintptr(by), uintptr(ballPx), uintptr(ballPx), swpNoZOrder|swpNoActivate|swpFrameChanged)
+		applyCircularRegion(f.self, ballPx, ballPx)
 		f.applyRestoreHostFocus()
 		return
 	}
@@ -489,6 +515,12 @@ func (f *Follower) applySetCollapsed(collapse bool, ballDip int) {
 	f.collapsed.Store(false)
 	f.ballDragActive = false
 	procSetWindowRgn.Call(uintptr(f.self), 0, 1)
+	if f.hasSavedFrameStyle {
+		restoreNormalFrameStyle(f.self, f.savedFrameStyle)
+		f.hasSavedFrameStyle = false
+	} else {
+		setCornerPreference(f.self, dwmwcpRound)
+	}
 
 	dpi := windowDPI(f.self)
 	logW := f.savedLogicalW
@@ -517,8 +549,47 @@ func (f *Follower) applySetCollapsed(collapse bool, ballDip int) {
 		ny = primary.Top + 60
 	}
 	nx, ny = NormalizeRestoredOrigin(nx, ny, expW, expH, works, primary)
-	procSetWindowPos.Call(uintptr(f.self), 0, uintptr(nx), uintptr(ny), uintptr(expW), uintptr(expH), swpNoZOrder|swpNoActivate)
+	procSetWindowPos.Call(uintptr(f.self), 0, uintptr(nx), uintptr(ny), uintptr(expW), uintptr(expH), swpNoZOrder|swpNoActivate|swpFrameChanged)
 	f.emitState()
+}
+
+func setCornerPreference(h windows.HWND, pref int32) {
+	if h == 0 || procDwmSetWindowAttr.Find() != nil {
+		return
+	}
+	procDwmSetWindowAttr.Call(uintptr(h), dwmwaWindowCornerPreference, uintptr(unsafe.Pointer(&pref)), unsafe.Sizeof(pref))
+}
+
+func applyCollapsedPopupStyle(h windows.HWND) uintptr {
+	curStyle, _, _ := procGetWindowLongPtr.Call(uintptr(h), gwlStyle)
+	saved := curStyle & collapsedFrameStyleMask
+	popupStyle := (curStyle &^ collapsedFrameStyleMask) | wsPopup
+	if popupStyle != curStyle {
+		procSetWindowLongPtr.Call(uintptr(h), gwlStyle, popupStyle)
+	}
+	setCornerPreference(h, dwmwcpDoNotRound)
+	return saved
+}
+
+func restoreNormalFrameStyle(h windows.HWND, savedFrameStyle uintptr) {
+	curStyle, _, _ := procGetWindowLongPtr.Call(uintptr(h), gwlStyle)
+	restored := (curStyle &^ collapsedFrameStyleMask) | (savedFrameStyle & collapsedFrameStyleMask)
+	if restored != curStyle {
+		procSetWindowLongPtr.Call(uintptr(h), gwlStyle, restored)
+	}
+	setCornerPreference(h, dwmwcpRound)
+}
+
+func applyCircularRegion(h windows.HWND, fallbackW, fallbackH int32) {
+	w, hPx := fallbackW, fallbackH
+	if actual, ok := windowRect(h); ok && actual.Width() > 0 && actual.Height() > 0 {
+		w, hPx = actual.Width(), actual.Height()
+	}
+	// GDI CreateEllipticRgn excludes the right/bottom edges, so (0, 0, w+1, h+1)
+	// produces an exact [0..w-1] x [0..h-1] circular region covering the full window.
+	if hrgn, _, _ := procCreateEllipticRgn.Call(0, 0, uintptr(w+1), uintptr(hPx+1)); hrgn != 0 {
+		procSetWindowRgn.Call(uintptr(h), hrgn, 1)
+	}
 }
 
 func (f *Follower) applyBallDragBegin() {
@@ -559,9 +630,7 @@ func (f *Follower) applyBallDragUpdate() {
 			ballPx = 36
 		}
 		procSetWindowPos.Call(uintptr(f.self), 0, 0, 0, uintptr(ballPx), uintptr(ballPx), swpNoMove|swpNoZOrder|swpNoActivate)
-		if hrgn, _, _ := procCreateEllipticRgn.Call(0, 0, uintptr(ballPx+1), uintptr(ballPx+1)); hrgn != 0 {
-			procSetWindowRgn.Call(uintptr(f.self), hrgn, 1)
-		}
+		applyCircularRegion(f.self, ballPx, ballPx)
 	}
 }
 

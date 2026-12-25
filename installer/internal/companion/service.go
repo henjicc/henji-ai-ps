@@ -464,16 +464,19 @@ func (s *HostService) SetCollapsed(collapsed bool) bool {
 		if w != nil {
 			w.SetMinimumSize(ballDip, ballDip)
 			w.SetResizable(false)
+			w.SetHasShadow(false)
 		}
 		actual = f.SetCollapsed(true, ballDip)
 		if !actual && w != nil {
 			w.SetResizable(true)
+			w.SetHasShadow(true)
 			w.SetMinimumSize(300, 460)
 		}
 	} else {
 		actual = f.SetCollapsed(false, ballDip)
 		if !actual && w != nil {
 			w.SetResizable(true)
+			w.SetHasShadow(true)
 			w.SetMinimumSize(300, 460)
 		}
 	}

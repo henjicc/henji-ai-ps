@@ -116,6 +116,7 @@ function updateHeaderStatus(status: DesktopBridgeStatus): void {
   const bannerText = document.getElementById("ps-banner-text");
   const reconnectBtn = document.getElementById("btn-reconnect");
   if (typeof status.collapsed === "boolean") {
+    document.documentElement.classList.toggle("collapsed", status.collapsed);
     document.body.classList.toggle("collapsed", status.collapsed);
   }
   if (dot) {
@@ -250,14 +251,22 @@ async function boot(): Promise<void> {
 
   const collapseBtn = document.getElementById("btn-collapse");
   let togglingCollapse = false;
+  const applyCollapsedClass = (on: boolean) => {
+    document.documentElement.classList.toggle("collapsed", on);
+    document.body.classList.toggle("collapsed", on);
+  };
   const setCollapsedMode = async (next: boolean) => {
     if (togglingCollapse) return;
     togglingCollapse = true;
+    const prev = document.body.classList.contains("collapsed");
+    if (next) {
+      applyCollapsedClass(true);
+    }
     try {
       const actual = await bridge.call<boolean>("DesktopHost.SetCollapsed", next);
-      document.body.classList.toggle("collapsed", Boolean(actual));
+      applyCollapsedClass(Boolean(actual));
     } catch {
-      // Ignore transient collapse failures.
+      applyCollapsedClass(prev);
     } finally {
       togglingCollapse = false;
     }

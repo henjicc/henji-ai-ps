@@ -71,6 +71,7 @@ function companionHtml(): string {
       background: var(--uxp-host-background-color-hover, #606060);
       color: var(--uxp-host-text-color, #ffffff);
     }
+    html.collapsed,
     body.collapsed {
       background: #111827;
     }
@@ -81,8 +82,10 @@ function companionHtml(): string {
     }
     #floating-ball {
       display: none;
-      width: 100vw;
-      height: 100vh;
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
       border: 0;
       padding: 0;
       margin: 0;
@@ -91,7 +94,6 @@ function companionHtml(): string {
       cursor: pointer;
       align-items: center;
       justify-content: center;
-      position: relative;
       overflow: hidden;
       touch-action: none;
       user-select: none;
@@ -101,29 +103,28 @@ function companionHtml(): string {
     body.collapsed #floating-ball {
       display: flex;
     }
-    #floating-ball::after {
-      content: "";
-      position: absolute;
-      inset: 0;
-      border-radius: 50%;
-      border: 1.5px solid rgba(255, 255, 255, 0.22);
-      pointer-events: none;
-      transition: border-color 140ms ease, box-shadow 140ms ease;
-    }
-    #floating-ball:hover::after {
-      border-color: rgba(9, 168, 247, 0.88);
-      box-shadow: inset 0 0 12px rgba(9, 168, 247, 0.3);
-    }
     #floating-ball svg {
-      width: 60%;
-      height: 60%;
+      width: 100%;
+      height: 100%;
+      display: block;
       pointer-events: none;
+    }
+    #floating-ball .ball-ring {
+      stroke: rgba(255, 255, 255, 0.22);
+      transition: stroke 140ms ease;
+    }
+    #floating-ball .ball-mark {
+      transform-box: view-box;
+      transform-origin: 512px 512px;
       transition: transform 140ms ease;
     }
-    #floating-ball:hover svg {
+    #floating-ball:hover .ball-ring {
+      stroke: rgba(9, 168, 247, 0.88);
+    }
+    #floating-ball:hover .ball-mark {
       transform: scale(1.06);
     }
-    #floating-ball:active svg {
+    #floating-ball:active .ball-mark {
       transform: scale(0.95);
     }
     #ps-banner {
@@ -183,8 +184,12 @@ function companionHtml(): string {
     <button id="btn-close" class="hdr-btn" type="button" title="关闭" aria-label="关闭">✕</button>
   </header>
   <button id="floating-ball" type="button" title="展开 痕迹 AI" aria-label="展开 痕迹 AI">
-    <svg viewBox="0 0 760 880" aria-hidden="true">
-      <path fill="#09A8F7" d="M140.0000,662.0101 L217.9899,740.0000 L535.1472,740.0000 L455.1472,660.0000 L251.1270,660.0000 L220.0000,628.8730 L220.0000,251.1270 L251.1270,220.0000 L455.1472,220.0000 L535.1472,140.0000 L217.9899,140.0000 L140.0000,217.9899 Z M160.0000,880.0000 L760.0000,880.0000 L680.0000,800.0000 L193.1371,800.0000 L80.0000,686.8629 L80.0000,193.1371 L193.1371,80.0000 L680.0000,80.0000 L760.0000,0.0000 L160.0000,0.0000 L0.0000,160.0000 L0.0000,720.0000 Z M620.0000,740.0000 L733.1371,740.0000 L433.1371,440.0000 L733.1371,140.0000 L620.0000,140.0000 L320.0000,440.0000 Z"/>
+    <svg viewBox="0 0 1024 1024" aria-hidden="true">
+      <circle cx="512" cy="512" r="512" fill="#111827"/>
+      <circle class="ball-ring" cx="512" cy="512" r="478" fill="none" stroke-width="28"/>
+      <g class="ball-mark">
+        <path fill="#09A8F7" transform="translate(512 512) scale(0.86) translate(-512 -512)" d="M315.4545,673.4619 L372.1745,730.1818 L602.8343,730.1818 L544.6525,672.0000 L396.2742,672.0000 L373.6364,649.3622 L373.6364,374.6378 L396.2742,352.0000 L544.6525,352.0000 L602.8343,293.8182 L372.1745,293.8182 L315.4545,350.5381 Z M330.0000,832.0000 L766.3636,832.0000 L708.1818,773.8182 L354.0997,773.8182 L271.8182,691.5367 L271.8182,332.4633 L354.0997,250.1818 L708.1818,250.1818 L766.3636,192.0000 L330.0000,192.0000 L213.6364,308.3636 L213.6364,715.6364 Z M664.5455,730.1818 L746.8270,730.1818 L528.6452,512.0000 L746.8270,293.8182 L664.5455,293.8182 L446.3636,512.0000 Z"/>
+      </g>
     </svg>
   </button>
   <div id="ps-banner" role="alert" hidden>
