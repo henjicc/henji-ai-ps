@@ -673,25 +673,31 @@ export function PromptEditor({
             const insertPos = range.from;
             ed.chain().focus().deleteRange(range).run();
             if (!registry.importLayer) return;
-            void registry.importLayer(props.layer).then((created) => {
-              if (!created || ed.isDestroyed) return;
-              registry.upsertReference(created);
-              const safePos = Math.min(insertPos, ed.state.doc.content.size);
-              ed.chain()
-                .focus()
-                .insertContentAt(safePos, [
-                  {
-                    type: "mediaReference",
-                    attrs: {
-                      resourceId: created.resourceId,
-                      fallbackLabel: created.label,
-                      kind: created.kind,
+            void registry
+              .importLayer(props.layer)
+              .then((created) => {
+                if (!created || ed.isDestroyed) return;
+                registry.upsertReference(created);
+                const safePos = Math.max(
+                  0,
+                  Math.min(insertPos, ed.state.doc.content.size),
+                );
+                ed.chain()
+                  .focus()
+                  .insertContentAt(safePos, [
+                    {
+                      type: "mediaReference",
+                      attrs: {
+                        resourceId: created.resourceId,
+                        fallbackLabel: created.label,
+                        kind: created.kind,
+                      },
                     },
-                  },
-                  { type: "text", text: " " },
-                ])
-                .run();
-            });
+                    { type: "text", text: " " },
+                  ])
+                  .run();
+              })
+              .catch(() => {});
           },
           render: () => ({
             onStart: (props) => {
@@ -720,6 +726,7 @@ export function PromptEditor({
               }));
             },
             onKeyDown: ({ event }) => {
+              if (event.isComposing || event.keyCode === 229) return false;
               const current = popupRef.current;
               if (!current.open) return false;
               if (event.key === "Escape") {
@@ -773,6 +780,7 @@ export function PromptEditor({
         spellcheck: "false",
       },
       handleKeyDown: (_view, event) => {
+        if (event.isComposing || event.keyCode === 229) return false;
         if (
           !popupRef.current.open &&
           onSubmitRef.current &&

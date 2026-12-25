@@ -28,10 +28,12 @@ const (
 
 // Options selects which local data scopes should be reset.
 type Options struct {
-	ResetManager        bool // 管理器设置与更新缓存
-	ResetPluginSettings bool // PS 插件配置、引导与任务缓存（保留 API 密钥与自导工作流）
-	ResetPluginAPIKeys  bool // PS 插件已保存的 API 密钥与 ComfyUI 令牌
-	PhotoshopRunning    bool // 调用方传入当前是否有 PS 实例运行
+	ResetManager          bool // 管理器设置与更新缓存
+	ResetPluginSettings   bool // PS 插件配置、引导与任务缓存（保留 API 密钥与自导工作流）
+	ResetPluginAPIKeys    bool // PS 插件已保存的 API 密钥与 ComfyUI 令牌
+	PhotoshopRunning      bool // 调用方传入当前是否有 PS 实例运行
+	CompanionRunning      bool // 调用方传入当前是否有悬浮窗实例运行
+	RequestCloseCompanion func(timeout time.Duration) bool
 }
 
 // PluginResetScopes defines the exact JSON scope contract read by the PS plugin.
@@ -137,6 +139,15 @@ func executeWithEnv(opts Options, env execEnv) (Result, error) {
 	}
 
 	if opts.ResetPluginSettings || opts.ResetPluginAPIKeys {
+		companionRunning := opts.CompanionRunning
+		if opts.RequestCloseCompanion != nil {
+			if opts.RequestCloseCompanion(4 * time.Second) {
+				companionRunning = false
+			} else {
+				companionRunning = true
+			}
+		}
+
 		resetPath, req, err := writePluginResetRequest(env, opts)
 		if err != nil {
 			return res, err
@@ -147,17 +158,13 @@ func executeWithEnv(opts Options, env execEnv) (Result, error) {
 		res.PluginResetRequest = &reqCopy
 
 		// Best-effort disk space reclamation for UXP & Companion task history caches only when
-		// Photoshop is not running; authoritative cleanup still runs inside PS/Companion on startup.
-		if opts.ResetPluginSettings && !opts.PhotoshopRunning {
-			res.ClearedTaskCacheDirs = cleanUXPTaskHistoryCaches(env)
-			if compData := strings.TrimSpace(env.companionDataDir); compData != "" {
-				for _, name := range []string{"task-history-v3", "task-history-v2", "task-history-v1"} {
-					cand := filepath.Join(compData, name)
-					if isRealDirNoSymlink(cand) {
-						_ = os.RemoveAll(cand)
-						res.ClearedTaskCacheDirs = append(res.ClearedTaskCacheDirs, cand)
-					}
-				}
+		// the owning process is not running; authoritative cleanup still runs on next startup.
+		if opts.ResetPluginSettings {
+			if !opts.PhotoshopRunning {
+				res.ClearedTaskCacheDirs = append(res.ClearedTaskCacheDirs, cleanUXPTaskHistoryCaches(env)...)
+			}
+			if !opts.PhotoshopRunning && !companionRunning {
+				res.ClearedTaskCacheDirs = append(res.ClearedTaskCacheDirs, cleanCompanionTaskHistoryCaches(env)...)
 			}
 		}
 	}
@@ -336,6 +343,38 @@ func readPluginResetRequest(path string) (PluginResetRequest, bool) {
 		return PluginResetRequest{}, false
 	}
 	return req, true
+}
+
+func cleanCompanionTaskHistoryCaches(env execEnv) []string {
+	cleanData, err := checkSafeManagedDir(env.companionDataDir, "data", env.systemDirs)
+	if err != nil {
+		return nil
+	}
+	parentCompanion := filepath.Dir(cleanData)
+	parentBrand := filepath.Dir(parentCompanion)
+	if !strings.EqualFold(filepath.Base(parentCompanion), "companion") ||
+		!strings.EqualFold(filepath.Base(parentBrand), "HenjiAI") {
+		return nil
+	}
+	if !isRealDirNoSymlink(parentBrand) || !isRealDirNoSymlink(parentCompanion) || !isRealDirNoSymlink(cleanData) {
+		return nil
+	}
+	evalData, err := filepath.EvalSymlinks(cleanData)
+	if err != nil {
+		return nil
+	}
+	var cleared []string
+	for _, name := range []string{"task-history-v3", "task-history-v2", "task-history-v1"} {
+		cand := filepath.Join(cleanData, name)
+		if !isRealDirNoSymlink(cand) {
+			continue
+		}
+		_, _ = safeRemoveEntryWithin(cleanData, evalData, cand, env.selfExe)
+		if _, statErr := os.Lstat(cand); os.IsNotExist(statErr) {
+			cleared = append(cleared, cand)
+		}
+	}
+	return cleared
 }
 
 func cleanUXPTaskHistoryCaches(env execEnv) []string {

@@ -107,6 +107,7 @@ func (a *App) resetManagerMemoryState() {
 	a.ComfyPickerItems.Set(nil)
 	a.PublishedWfs.Set(map[string]bool{})
 	a.LocalWfStatus.Set(map[string]bridge.LocalWorkflowStatus{})
+	a.invalidateModelIndexCache()
 	a.DismissedPluginVer = ""
 	a.DismissedNodeVer = ""
 	a.RefreshPS()
@@ -118,10 +119,11 @@ func (a *App) runDataReset(c *mui.Context) {
 		return
 	}
 	opts := datareset.Options{
-		ResetManager:        a.ResetOptManager.Peek(),
-		ResetPluginSettings: a.ResetOptPluginSettings.Peek(),
-		ResetPluginAPIKeys:  a.ResetOptPluginAPIKeys.Peek(),
-		PhotoshopRunning:    a.psRunningForResetPeek(),
+		ResetManager:          a.ResetOptManager.Peek(),
+		ResetPluginSettings:   a.ResetOptPluginSettings.Peek(),
+		ResetPluginAPIKeys:    a.ResetOptPluginAPIKeys.Peek(),
+		PhotoshopRunning:      a.psRunningForResetPeek(),
+		RequestCloseCompanion: a.Payload.RequestCloseCompanion,
 	}
 	if !opts.ResetManager && !opts.ResetPluginSettings && !opts.ResetPluginAPIKeys {
 		return

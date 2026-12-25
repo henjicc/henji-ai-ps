@@ -905,6 +905,10 @@ func TestComfySyncWritesOnTestConnectionAndWorkflowPublish(t *testing.T) {
 	app.ComfyEndpoint.Set("http://127.0.0.1:8199/")
 	tester.Frame()
 	mustClick(t, tester, "测试连接")
+	for deadline := time.Now().Add(2 * time.Second); app.ComfyScanning.Peek() && time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+		tester.Frame()
+	}
+	tester.Frame()
 	if _, ok := userprefs.LoadComfySync(); ok {
 		t.Fatal("failed/offline Test Connection must not write comfyui-sync.json")
 	}
@@ -912,6 +916,10 @@ func TestComfySyncWritesOnTestConnectionAndWorkflowPublish(t *testing.T) {
 	// 2. Successful Test Connection syncs endpoint without setting AutoEnableAt.
 	probeOnline = true
 	mustClick(t, tester, "测试连接")
+	for deadline := time.Now().Add(2 * time.Second); app.ComfyScanning.Peek() && time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+		tester.Frame()
+	}
+	tester.Frame()
 	st, ok := userprefs.LoadComfySync()
 	if !ok || st.Endpoint != "http://127.0.0.1:8199" || st.AutoEnableAt != 0 || st.UpdatedBy != userprefs.ComfySyncByInstaller {
 		t.Fatalf("expected Test Connection to write endpoint without AutoEnableAt, got %+v (ok=%v)", st, ok)

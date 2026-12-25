@@ -85,9 +85,13 @@ type InstallResult struct {
 
 // UninstallOptions controls UninstallApp behavior.
 type UninstallOptions struct {
-	RemovePrefs     bool
-	RequestCloseApp func(timeout time.Duration) bool
-	SelfExe         string
+	RemovePrefs           bool
+	RequestCloseApp       func(timeout time.Duration) bool
+	RequestCloseCompanion func(timeout time.Duration) bool
+	// HasInstalledBridge reports whether any Photoshop instance still has the bridge plugin installed.
+	// When nil or returning true, the companion executable & registry are kept intact so PS keeps working.
+	HasInstalledBridge func() bool
+	SelfExe            string
 }
 
 // OTATargetCheckInput captures all signals used to validate a headless OTA target path.

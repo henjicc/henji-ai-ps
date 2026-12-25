@@ -113,6 +113,7 @@ export function CreateView({
     null,
   );
   const [controls, setControls] = useState<CreateControls>({});
+  const [controlsModelId, setControlsModelId] = useState<string>("");
   const [count, setCount] = useState(1);
   const [uiState, setUiState] = useState<ResolvedModelUiState | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -135,6 +136,8 @@ export function CreateView({
   } | null>(null);
   const refImagesRef = useRef(refImages);
   refImagesRef.current = refImages;
+  const activeDocumentIdRef = useRef(snapshot.activeDocumentId);
+  activeDocumentIdRef.current = snapshot.activeDocumentId;
 
   useEffect(() => {
     return () => {
@@ -245,11 +248,7 @@ export function CreateView({
     if (!pendingRefImage || !uiState || uiState.modelId !== modelId) return;
     if (isSvgUrlHint(pendingRefImage.url)) {
       showToast(t("toast_svg_ref_not_supported"), "error");
-    } else if (
-      !modelEditEnabled ||
-      !uiState.refImagesEnabled ||
-      uiState.maxRefImages <= 0
-    ) {
+    } else if (!uiState.refImagesEnabled || uiState.maxRefImages <= 0) {
       showToast(t("toast_ref_not_supported"), "error");
     } else if (refImagesRef.current.length >= effectiveMaxUserRefs) {
       showToast(
@@ -286,6 +285,7 @@ export function CreateView({
     setPrompt(pendingApplyTask.prompt);
     setPromptSyncKey((k) => k + 1);
     setControls(pendingApplyTask.controls || {});
+    setControlsModelId(pendingApplyTask.modelId);
     if (pendingApplyTask.followSelection === true) {
       setOutputRatio(AUTO_RATIO);
     } else if (pendingApplyTask.outputAspectRatio?.trim()) {
@@ -371,10 +371,12 @@ export function CreateView({
     setPreflightBlock(null);
     if (!modelId) {
       setUiState(null);
+      setControlsModelId("");
       return;
     }
     if (skipInitForModelRef.current === modelId) {
       skipInitForModelRef.current = null;
+      setControlsModelId(modelId);
       return;
     }
     setOutputRatio(AUTO_RATIO);
@@ -390,9 +392,17 @@ export function CreateView({
       hasImageInputs: initHasImageInputs,
     })
       .then((initial) => {
-        if (!cancelled) setControls(initial || {});
+        if (!cancelled) {
+          setControls(initial || {});
+          setControlsModelId(modelId);
+        }
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!cancelled) {
+          setControls({});
+          setControlsModelId(modelId);
+        }
+      });
     return () => {
       cancelled = true;
     };
@@ -409,7 +419,7 @@ export function CreateView({
   });
 
   useEffect(() => {
-    if (!modelId) return;
+    if (!modelId || controlsModelId !== modelId) return;
     let cancelled = false;
     void rpc<ResolvedModelUiState | null>("models.resolveUiState", {
       modelId,
@@ -438,6 +448,7 @@ export function CreateView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     modelId,
+    controlsModelId,
     controlsKey,
     count,
     effectiveIsEditMode,
@@ -577,9 +588,9 @@ export function CreateView({
   // Ordered prompt references: Image 1 is canvas/selection when attached,
   // followed by user reference images (and red-box full canvas if enabled).
   const promptReferences = useMemo<PromptReferenceItem[]>(() => {
-    if (!modelEditEnabled) return [];
+    if (!modelEditEnabled && !refImagesAllowed) return [];
     const items: PromptReferenceItem[] = [];
-    if (isCanvasAttached) {
+    if (modelEditEnabled && isCanvasAttached) {
       const canvasMeta = canvasPreview?.hasSelection
         ? t("prompt_ref_canvas_meta")
         : fullCanvasLabel;
@@ -758,6 +769,17 @@ export function CreateView({
             { layerId: layer.layerId },
           );
       if (!exported?.url) return null;
+      if (activeDocIdAtStart !== (activeDocumentIdRef.current ?? undefined)) {
+        return null;
+      }
+      const latest = refImagesRef.current;
+      if (latest.length >= maxAllowed) {
+        showToast(
+          t("ref_limit_reached", { max: uiState?.maxRefImages ?? maxAllowed }),
+          "error",
+        );
+        return null;
+      }
       const created: ReferenceImageItem = layer.isArtboard
         ? {
             id: createRefImageId(),
@@ -772,8 +794,7 @@ export function CreateView({
             name: layer.name,
             layerId: layer.layerId,
           };
-      const latest = refImagesRef.current;
-      const next = [...latest, created].slice(0, maxAllowed);
+      const next = [...latest, created];
       setRefImages(next);
       const latestOffset = isCanvasAttachedRef.current ? 1 : 0;
       return {
@@ -819,7 +840,7 @@ export function CreateView({
     controls,
     promptReferences,
     refImages,
-    refImagesEnabled: Boolean(modelEditEnabled && uiState?.refImagesEnabled),
+    refImagesEnabled: Boolean(refImagesAllowed),
     hasCanvasSelection: Boolean(isCanvasAttached && canvasPreview?.hasSelection),
     includeFullCanvasRef: fullCanvasRefActive,
     includeVisualContext:
@@ -845,9 +866,7 @@ export function CreateView({
 
   const dispatchCreateRun = useCallback(async () => {
     setSubmitting(true);
-    const submitRefsEnabled = Boolean(
-      modelEditEnabled && uiState?.refImagesEnabled,
-    );
+    const submitRefsEnabled = Boolean(refImagesAllowed);
     const artboardRefs = submitRefsEnabled
       ? refImages
           .map((img, index) =>
@@ -922,14 +941,13 @@ export function CreateView({
     fullCanvasRefActive,
     isExplicitRatio,
     maskMode,
-    modelEditEnabled,
     modelId,
     outputRatio,
     prompt,
     refImages,
+    refImagesAllowed,
     showMaskControls,
     triggerQueuedFlash,
-    uiState?.refImagesEnabled,
   ]);
 
   const handleGenerate = async () => {
@@ -1167,13 +1185,11 @@ export function CreateView({
                   : t("placeholder_prompt")
               }
               references={promptReferences}
-              mentionsEnabled={modelEditEnabled}
+              mentionsEnabled={modelEditEnabled || refImagesAllowed}
               attachCanvasAction={attachCanvasAction}
               onAttachCanvas={handleAttachCanvasFromMention}
               canImportLayers={Boolean(
-                modelEditEnabled &&
-                  uiState?.refImagesEnabled &&
-                  refImages.length < effectiveMaxUserRefs,
+                refImagesAllowed && refImages.length < effectiveMaxUserRefs,
               )}
               layersCacheKey={`${snapshot.activeDocumentId ?? "none"}:${snapshot.canvasRevision}`}
               onLoadLayersFast={loadDocumentLayersFast}

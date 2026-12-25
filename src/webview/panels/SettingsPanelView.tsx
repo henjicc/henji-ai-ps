@@ -177,9 +177,12 @@ function ComfyDetailView({
   >({});
 
   const savedTokenRef = useRef(initialToken);
+  const tokenRef = useRef(initialToken);
   const tokenSeqRef = useRef(0);
+  const tokenSaveTimerRef = useRef<number | null>(null);
   const initialEnabledRef = useRef(snapshot.settings.comfyConfig.enabled);
   const initialUrlRef = useRef(snapshot.settings.comfyConfig.baseUrl);
+  tokenRef.current = token;
 
   useEffect(() => {
     setBaseUrl(snapshot.settings.comfyConfig.baseUrl);
@@ -227,25 +230,58 @@ function ComfyDetailView({
     }
   };
 
-  const handleTokenChange = async (nextValue: string) => {
-    const seq = tokenSeqRef.current + 1;
-    tokenSeqRef.current = seq;
+  const persistTokenNow = useCallback(
+    async (value: string) => {
+      if (tokenSaveTimerRef.current !== null) {
+        window.clearTimeout(tokenSaveTimerRef.current);
+        tokenSaveTimerRef.current = null;
+      }
+      const trimmed = value.trim();
+      if (trimmed === savedTokenRef.current) return;
+      const seq = tokenSeqRef.current + 1;
+      tokenSeqRef.current = seq;
+      try {
+        await rpc("comfy.saveToken", { token: value });
+        if (tokenSeqRef.current === seq) {
+          savedTokenRef.current = trimmed;
+          onTokenSaved(trimmed);
+        }
+      } catch {
+        if (tokenSeqRef.current === seq) {
+          setToken(savedTokenRef.current);
+          setFeedback({ kind: "error", text: t("error_save_failed") });
+        }
+      }
+    },
+    [onTokenSaved],
+  );
+
+  const handleTokenChange = (nextValue: string) => {
     setToken(nextValue);
+    tokenRef.current = nextValue;
     setFeedback(null);
-    try {
-      await rpc("comfy.saveToken", { token: nextValue });
-      if (tokenSeqRef.current === seq) {
-        const trimmed = nextValue.trim();
-        savedTokenRef.current = trimmed;
-        onTokenSaved(trimmed);
-      }
-    } catch {
-      if (tokenSeqRef.current === seq) {
-        setToken(savedTokenRef.current);
-        setFeedback({ kind: "error", text: t("error_save_failed") });
-      }
+    if (tokenSaveTimerRef.current !== null) {
+      window.clearTimeout(tokenSaveTimerRef.current);
     }
+    tokenSaveTimerRef.current = window.setTimeout(() => {
+      tokenSaveTimerRef.current = null;
+      void persistTokenNow(nextValue);
+    }, 350);
   };
+
+  useEffect(() => {
+    return () => {
+      if (tokenSaveTimerRef.current !== null) {
+        window.clearTimeout(tokenSaveTimerRef.current);
+        tokenSaveTimerRef.current = null;
+        if (tokenRef.current.trim() !== savedTokenRef.current) {
+          void rpc("comfy.saveToken", { token: tokenRef.current }).catch(
+            () => {},
+          );
+        }
+      }
+    };
+  }, []);
 
   const handleTest = async () => {
     setFeedback(null);
@@ -470,7 +506,8 @@ function ComfyDetailView({
             password
             showToggle
             placeholder={t("comfy_placeholder_token")}
-            onChange={(v) => void handleTokenChange(v)}
+            onChange={handleTokenChange}
+            onBlur={() => void persistTokenNow(tokenRef.current)}
           />
         </div>
 
@@ -696,8 +733,11 @@ export function SettingsPanelView({
 
   const apiKeyInputRef = useRef<HTMLInputElement | null>(null);
   const savedKeysRef = useRef<Record<string, string>>({});
+  const keysRef = useRef<Record<string, string>>({});
   const keySeqRef = useRef<Record<string, number>>({});
+  const keySaveTimersRef = useRef<Record<string, number>>({});
   const isFirstNavRef = useRef(true);
+  keysRef.current = keys;
 
   useEffect(() => {
     setExpandedOtherModelsProviderId(null);
@@ -967,7 +1007,7 @@ export function SettingsPanelView({
           enabled: next,
         });
       }
-      await loadUnifiedState();
+      await loadUnifiedState({ syncKeys: false, syncBaseUrls: false });
     } catch (error) {
       setDetailFeedback({
         kind: "error",
@@ -976,33 +1016,69 @@ export function SettingsPanelView({
     }
   };
 
-  const handleProviderKeyChange = async (
-    providerId: string,
-    nextValue: string,
-  ) => {
-    const seq = (keySeqRef.current[providerId] ?? 0) + 1;
-    keySeqRef.current[providerId] = seq;
+  const persistProviderKeyNow = useCallback(
+    async (providerId: string, nextValue: string) => {
+      const existingTimer = keySaveTimersRef.current[providerId];
+      if (existingTimer !== undefined) {
+        window.clearTimeout(existingTimer);
+        delete keySaveTimersRef.current[providerId];
+      }
+      const trimmed = nextValue.trim();
+      if (trimmed === (savedKeysRef.current[providerId] ?? "")) return;
+      const seq = (keySeqRef.current[providerId] ?? 0) + 1;
+      keySeqRef.current[providerId] = seq;
+      try {
+        await rpc("settings.saveProviderApiKey", {
+          providerId,
+          value: nextValue,
+        });
+        if (keySeqRef.current[providerId] === seq) {
+          savedKeysRef.current[providerId] = trimmed;
+          await loadUnifiedState({ syncKeys: false, syncBaseUrls: false });
+        }
+      } catch {
+        if (keySeqRef.current[providerId] === seq) {
+          setKeys((prev) => ({
+            ...prev,
+            [providerId]: savedKeysRef.current[providerId] ?? "",
+          }));
+          setDetailFeedback({ kind: "error", text: t("error_save_failed") });
+        }
+      }
+    },
+    [loadUnifiedState],
+  );
+
+  const handleProviderKeyChange = (providerId: string, nextValue: string) => {
     setDetailFeedback(null);
     setKeys((prev) => ({ ...prev, [providerId]: nextValue }));
-    try {
-      await rpc("settings.saveProviderApiKey", {
-        providerId,
-        value: nextValue,
-      });
-      if (keySeqRef.current[providerId] === seq) {
-        savedKeysRef.current[providerId] = nextValue.trim();
-        await loadUnifiedState({ syncKeys: false, syncBaseUrls: false });
-      }
-    } catch {
-      if (keySeqRef.current[providerId] === seq) {
-        setKeys((prev) => ({
-          ...prev,
-          [providerId]: savedKeysRef.current[providerId] ?? "",
-        }));
-        setDetailFeedback({ kind: "error", text: t("error_save_failed") });
-      }
+    keysRef.current = { ...keysRef.current, [providerId]: nextValue };
+    const existingTimer = keySaveTimersRef.current[providerId];
+    if (existingTimer !== undefined) {
+      window.clearTimeout(existingTimer);
     }
+    keySaveTimersRef.current[providerId] = window.setTimeout(() => {
+      delete keySaveTimersRef.current[providerId];
+      void persistProviderKeyNow(providerId, nextValue);
+    }, 350);
   };
+
+  useEffect(() => {
+    const timers = keySaveTimersRef.current;
+    return () => {
+      for (const [providerId, timer] of Object.entries(timers)) {
+        window.clearTimeout(timer);
+        delete timers[providerId];
+        const latest = keysRef.current[providerId] ?? "";
+        if (latest.trim() !== (savedKeysRef.current[providerId] ?? "")) {
+          void rpc("settings.saveProviderApiKey", {
+            providerId,
+            value: latest,
+          }).catch(() => {});
+        }
+      }
+    };
+  }, []);
 
   const handleBaseUrlBlur = async (providerId: ConcreteLlmProviderId) => {
     setDetailFeedback(null);
@@ -1015,7 +1091,7 @@ export function SettingsPanelView({
         },
       );
       setBaseUrls((prev) => ({ ...prev, [providerId]: saved.baseUrl }));
-      await loadUnifiedState();
+      await loadUnifiedState({ syncKeys: false, syncBaseUrls: false });
     } catch (error) {
       setDetailFeedback({
         kind: "error",
@@ -1025,8 +1101,16 @@ export function SettingsPanelView({
   };
 
   const handleToggleImageModel = async (modelId: string) => {
-    await rpc("models.toggleVisibility", { modelId });
-    await loadUnifiedState();
+    setDetailFeedback(null);
+    try {
+      await rpc("models.toggleVisibility", { modelId });
+      await loadUnifiedState({ syncKeys: false, syncBaseUrls: false });
+    } catch (error) {
+      setDetailFeedback({
+        kind: "error",
+        text: error instanceof Error ? error.message : String(error),
+      });
+    }
   };
 
   const handleBatchImageModels = async (
@@ -1035,12 +1119,20 @@ export function SettingsPanelView({
     modelIds: string[],
   ) => {
     if (modelIds.length === 0) return;
-    await rpc("models.setProviderModelsVisibility", {
-      providerId,
-      visible,
-      modelIds,
-    });
-    await loadUnifiedState();
+    setDetailFeedback(null);
+    try {
+      await rpc("models.setProviderModelsVisibility", {
+        providerId,
+        visible,
+        modelIds,
+      });
+      await loadUnifiedState({ syncKeys: false, syncBaseUrls: false });
+    } catch (error) {
+      setDetailFeedback({
+        kind: "error",
+        text: error instanceof Error ? error.message : String(error),
+      });
+    }
   };
 
   const handleToggleLlmModel = async (
@@ -1061,7 +1153,7 @@ export function SettingsPanelView({
         modelId: model.id,
         enabled: nextEnabled,
       });
-      await loadUnifiedState();
+      await loadUnifiedState({ syncKeys: false, syncBaseUrls: false });
     } catch (error) {
       setDetailFeedback({
         kind: "error",
@@ -1080,7 +1172,7 @@ export function SettingsPanelView({
         models: [{ id, label: id, supportsVision: true }],
       });
       setCustomModelDraft("");
-      await loadUnifiedState();
+      await loadUnifiedState({ syncKeys: false, syncBaseUrls: false });
     } catch (error) {
       setDetailFeedback({
         kind: "error",
@@ -1096,7 +1188,7 @@ export function SettingsPanelView({
     setDetailFeedback(null);
     try {
       await rpc("settings.removeLlmModel", { providerId, modelId });
-      await loadUnifiedState();
+      await loadUnifiedState({ syncKeys: false, syncBaseUrls: false });
     } catch (error) {
       setDetailFeedback({
         kind: "error",
@@ -1211,27 +1303,31 @@ export function SettingsPanelView({
   }, [unified?.promptOptConfig, settings.promptOptimization.config]);
 
   const handlePolishModelSelect = async (value: string) => {
-    if (value === "none") {
-      await rpc("promptOpt.saveConfig", { providerId: "none", modelId: "" });
-      await loadUnifiedState();
-      return;
+    try {
+      if (value === "none") {
+        await rpc("promptOpt.saveConfig", { providerId: "none", modelId: "" });
+        await loadUnifiedState({ syncKeys: false, syncBaseUrls: false });
+        return;
+      }
+      if (value === "auto") {
+        await rpc("promptOpt.saveConfig", { providerId: "auto", modelId: "" });
+        await loadUnifiedState({ syncKeys: false, syncBaseUrls: false });
+        return;
+      }
+      const sep = value.indexOf("::");
+      if (sep <= 0) return;
+      const providerId = value.slice(0, sep) as ConcreteLlmProviderId;
+      const modelId = value.slice(sep + 2);
+      const providerBaseUrl = baseUrls[providerId] ?? "";
+      await rpc("promptOpt.saveConfig", {
+        providerId,
+        modelId,
+        baseUrl: providerBaseUrl,
+      });
+      await loadUnifiedState({ syncKeys: false, syncBaseUrls: false });
+    } catch {
+      // Snapshot/state stays unchanged on failure.
     }
-    if (value === "auto") {
-      await rpc("promptOpt.saveConfig", { providerId: "auto", modelId: "" });
-      await loadUnifiedState();
-      return;
-    }
-    const sep = value.indexOf("::");
-    if (sep <= 0) return;
-    const providerId = value.slice(0, sep) as ConcreteLlmProviderId;
-    const modelId = value.slice(sep + 2);
-    const providerBaseUrl = baseUrls[providerId] ?? "";
-    await rpc("promptOpt.saveConfig", {
-      providerId,
-      modelId,
-      baseUrl: providerBaseUrl,
-    });
-    await loadUnifiedState();
   };
 
   const handleApplyRecommendedPolish = async () => {
@@ -1239,13 +1335,17 @@ export function SettingsPanelView({
       unified?.promptOptRecommended ??
       settings.promptOptimization.recommendedCandidate;
     if (!rec) return;
-    await rpc("promptOpt.saveConfig", {
-      providerId: rec.providerId,
-      modelId: rec.modelId,
-      baseUrl: rec.baseUrl,
-      includeVisualContext: true,
-    });
-    await loadUnifiedState();
+    try {
+      await rpc("promptOpt.saveConfig", {
+        providerId: rec.providerId,
+        modelId: rec.modelId,
+        baseUrl: rec.baseUrl,
+        includeVisualContext: true,
+      });
+      await loadUnifiedState({ syncKeys: false, syncBaseUrls: false });
+    } catch {
+      // Ignore transient save errors.
+    }
   };
 
   const addRatio = () => {
@@ -1253,14 +1353,14 @@ export function SettingsPanelView({
     if (!val || settings.ratioPresets.includes(val)) return;
     void rpc("settings.saveRatioPresets", {
       presets: [...settings.ratioPresets, val],
-    });
+    }).catch(() => {});
     setNewRatio("");
   };
 
   const deleteRatio = (r: string) => {
     void rpc("settings.saveRatioPresets", {
       presets: settings.ratioPresets.filter((p) => p !== r),
-    });
+    }).catch(() => {});
   };
 
   const renderProviderGroup = (
@@ -1506,7 +1606,13 @@ export function SettingsPanelView({
                   showToggle
                   placeholder={t("placeholder_api_key")}
                   onChange={(value) =>
-                    void handleProviderKeyChange(selectedProvider.id, value)
+                    handleProviderKeyChange(selectedProvider.id, value)
+                  }
+                  onBlur={() =>
+                    void persistProviderKeyNow(
+                      selectedProvider.id,
+                      keysRef.current[selectedProvider.id] ?? "",
+                    )
                   }
                 />
               </div>
@@ -1649,6 +1755,7 @@ export function SettingsPanelView({
                     placeholder={t("settings_placeholder_add_model")}
                     onChange={setCustomModelDraft}
                     onKeyDown={(e) => {
+                      if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                       if (e.key === "Enter") {
                         void handleAddCustomModel(llmProv.id);
                       }
@@ -2149,6 +2256,7 @@ export function SettingsPanelView({
                     placeholder={t("placeholder_new_ratio")}
                     onChange={setNewRatio}
                     onKeyDown={(e) => {
+                      if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                       if (e.key === "Enter") addRatio();
                     }}
                   />

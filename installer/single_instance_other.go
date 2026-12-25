@@ -19,3 +19,7 @@ func acquireSetupSingleInstance(_ string) (func(), bool) {
 func RequestRunningAppClose(_ string, _ time.Duration) bool {
 	return true
 }
+
+func RequestCompanionClose(_ time.Duration) bool {
+	return true
+}

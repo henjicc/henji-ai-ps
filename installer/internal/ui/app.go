@@ -184,6 +184,8 @@ type App struct {
 	dlSyncPending       atomic.Bool
 	comfyProbeSeq       atomic.Uint64
 	comfySkillCopying   atomic.Bool
+	cachedModelIndexKey string
+	cachedModelIndex    map[string][]matcher.LocalWeight
 	mu                  sync.Mutex
 }
 
@@ -717,6 +719,106 @@ func (a *App) refreshComfyRoot(rootDir, explicitEndpoint, preferredLauncher stri
 	return &refreshed
 }
 
+// refreshComfyRootAsync probes a ComfyUI root on a background goroutine with sequence gating
+// so HTTP / filesystem checks never block the UI thread.
+func (a *App) refreshComfyRootAsync(c *mui.Context, rootDir, explicitEndpoint, preferredLauncher string, persist bool, onDone func(*comfydetect.ComfyInstance)) {
+	rootDir = strings.TrimSpace(rootDir)
+	if rootDir == "" {
+		if onDone != nil {
+			onDone(nil)
+		}
+		return
+	}
+	seq := a.comfyProbeSeq.Add(1)
+	a.ComfyScanning.Set(true)
+	inspectFn := a.inspectComfy
+	if inspectFn == nil {
+		inspectFn = comfydetect.InspectWithPreference
+	}
+	go func() {
+		refreshed := inspectFn(rootDir, explicitEndpoint, preferredLauncher)
+		postUI(c, func() {
+			if a.comfyProbeSeq.Load() != seq {
+				return
+			}
+			a.ComfyScanning.Set(false)
+			a.SetComfyInstance(&refreshed, persist)
+			if onDone != nil {
+				onDone(&refreshed)
+			}
+		})
+	}()
+}
+
+// refreshComfyAsync refreshes the active ComfyUI instance (or auto-detects if none) off the UI thread.
+func (a *App) refreshComfyAsync(c *mui.Context, onDone func(*comfydetect.ComfyInstance)) {
+	cur := a.ComfyInstance.Peek()
+	if cur == nil || strings.TrimSpace(cur.RootDir) == "" {
+		a.rescanComfyAuto(c)
+		if onDone != nil {
+			onDone(nil)
+		}
+		return
+	}
+	root := cur.RootDir
+	savedEP := a.Prefs.EndpointFor(root)
+	preferredLauncher := firstNonEmpty(a.Prefs.LauncherFor(root), cur.SelectedLauncher)
+	syncEP, syncTS, hasSync := a.pendingPSLoopbackSync()
+	if !hasSync {
+		a.refreshComfyRootAsync(c, root, savedEP, preferredLauncher, false, onDone)
+		return
+	}
+	seq := a.comfyProbeSeq.Add(1)
+	a.ComfyScanning.Set(true)
+	inspectFn := a.inspectComfy
+	if inspectFn == nil {
+		inspectFn = comfydetect.InspectWithPreference
+	}
+	curRunning := cur.Running
+	curEndpoint := cur.Endpoint
+	go func() {
+		var result comfydetect.ComfyInstance
+		adoptSync := false
+		if curRunning {
+			if curNorm, ok := userprefs.NormalizeSyncEndpoint(curEndpoint); ok && curNorm != syncEP {
+				probe := inspectFn(root, firstNonEmpty(savedEP, curEndpoint), preferredLauncher)
+				probeNorm, _ := userprefs.NormalizeSyncEndpoint(probe.Endpoint)
+				if probe.Running && probeNorm != "" && probeNorm != syncEP {
+					result = probe
+					goto finish
+				}
+			}
+		}
+		result = inspectFn(root, syncEP, preferredLauncher)
+		if refreshedNorm, _ := userprefs.NormalizeSyncEndpoint(result.Endpoint); !(result.Running && refreshedNorm != "" && refreshedNorm != syncEP) {
+			if refreshedNorm == syncEP || (!result.Running && refreshedNorm == "") {
+				if result.Endpoint == "" {
+					result.Endpoint = syncEP
+				}
+				adoptSync = true
+			}
+		}
+	finish:
+		postUI(c, func() {
+			if a.comfyProbeSeq.Load() != seq {
+				return
+			}
+			a.ComfyScanning.Set(false)
+			if adoptSync {
+				a.Prefs.SetEndpointFor(result.RootDir, syncEP)
+				a.Prefs.ComfySyncSeenAt = syncTS
+				if !a.NoPrefs {
+					_ = userprefs.Save(a.Prefs)
+				}
+			}
+			a.SetComfyInstance(&result, false)
+			if onDone != nil {
+				onDone(&result)
+			}
+		})
+	}()
+}
+
 func (a *App) SetComfyInstance(inst *comfydetect.ComfyInstance, persist bool) {
 	prev := a.ComfyInstance.Peek()
 	if prev != nil && (inst == nil || !samePathFold(prev.RootDir, inst.RootDir)) {
@@ -750,6 +852,7 @@ func (a *App) SetComfyInstance(inst *comfydetect.ComfyInstance, persist bool) {
 		a.PublishedWfs.Set(map[string]bool{})
 		a.LocalWfStatus.Set(map[string]bridge.LocalWorkflowStatus{})
 	}
+	a.invalidateModelIndexCache()
 	a.RefreshWorkflowMatches()
 }
 
@@ -765,7 +868,34 @@ func launcherLabelForPath(launchers []comfydetect.LauncherCandidate, target stri
 	return ""
 }
 
+func (a *App) invalidateModelIndexCache() {
+	a.cachedModelIndexKey = ""
+	a.cachedModelIndex = nil
+}
+
+func modelIndexCacheKey(inst *comfydetect.ComfyInstance) string {
+	if inst == nil {
+		return ""
+	}
+	return strings.ToLower(strings.Join([]string{
+		filepath.Clean(inst.ModelsDir),
+		filepath.Clean(inst.ExtraPathsFile),
+		strings.Join(inst.SharedModelsDirs, "\x00"),
+	}, "\x01"))
+}
+
+// SelectWorkflow switches the active workflow and recomputes slot matches using
+// the cached local model index so sidebar navigation never blocks on disk walks.
+func (a *App) SelectWorkflow(id string) {
+	a.SelectedWfID.Set(id)
+	a.refreshWorkflowMatches(false)
+}
+
 func (a *App) RefreshWorkflowMatches() {
+	a.refreshWorkflowMatches(true)
+}
+
+func (a *App) refreshWorkflowMatches(rescanDisk bool) {
 	if len(a.ManifestData.Workflows) == 0 {
 		a.SlotMatches.Set(nil)
 		a.WorkflowReadiness.Set(map[string]WorkflowReadiness{})
@@ -775,8 +905,17 @@ func (a *App) RefreshWorkflowMatches() {
 	var localIndex map[string][]matcher.LocalWeight
 	inst := a.ComfyInstance.Peek()
 	if inst != nil {
-		localIndex = matcher.IndexLocalModelsWithExtra(inst.ModelsDir, inst.ExtraPathsFile, inst.SharedModelsDirs)
+		key := modelIndexCacheKey(inst)
+		if !rescanDisk && a.cachedModelIndex != nil && a.cachedModelIndexKey == key {
+			localIndex = a.cachedModelIndex
+		} else {
+			localIndex = matcher.IndexLocalModelsWithExtra(inst.ModelsDir, inst.ExtraPathsFile, inst.SharedModelsDirs)
+			a.cachedModelIndexKey = key
+			a.cachedModelIndex = localIndex
+		}
 		a.PublishedWfs.Set(bridge.ListPublishedIDs(inst.WorkflowStoreDir))
+	} else {
+		a.invalidateModelIndexCache()
 	}
 
 	selected := a.currentWorkflow()

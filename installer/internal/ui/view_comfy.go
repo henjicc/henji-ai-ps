@@ -123,9 +123,10 @@ func (a *App) renderComfyModule(c *mui.Context) {
 							})
 						})
 						renderIconButton(svgRefresh, "刷新状态", StBtnIcon, func() {
-							a.RefreshComfy()
-							c.Toast("已刷新")
-						}).Disabled(a.ComfyBusy)
+							a.refreshComfyAsync(c, func(_ *comfydetect.ComfyInstance) {
+								c.Toast("已刷新")
+							})
+						}).Disabled(a.ComfyBusy.Get() || a.ComfyScanning.Get())
 					})
 
 					renderDivider()
@@ -143,7 +144,7 @@ func (a *App) renderComfyModule(c *mui.Context) {
 									Style(s.Width(220), s.Height(28), mui.Animate(trControl)).
 									Tooltip("选择启动文件")
 								sel.OnChange(func() {
-									a.onSelectComfyLauncher(inst, a.ComfyLauncherPick.Peek())
+									a.onSelectComfyLauncher(c, inst, a.ComfyLauncherPick.Peek())
 								})
 							} else if len(inst.Launchers) == 1 {
 								mui.Text(inst.Launchers[0].Label).Style(s.FontSize(12), s.TextColor(ColText), s.NoWrap(true)).Tooltip(inst.Launchers[0].Path)
@@ -297,7 +298,7 @@ func (a *App) renderComfyModule(c *mui.Context) {
 								return "检查 ComfyUI 服务和节点"
 							}).
 							Disabled(func() bool {
-								return strings.TrimSpace(a.ComfyEndpoint.Get()) == ""
+								return a.ComfyScanning.Get() || strings.TrimSpace(a.ComfyEndpoint.Get()) == ""
 							}).
 							OnClick(func() {
 								ep := strings.TrimSpace(a.ComfyEndpoint.Peek())
@@ -307,16 +308,17 @@ func (a *App) renderComfyModule(c *mui.Context) {
 										_ = userprefs.Save(a.Prefs)
 									}
 								}
-								refreshed := a.refreshComfyRoot(inst.RootDir, ep, firstNonEmpty(a.Prefs.LauncherFor(inst.RootDir), inst.SelectedLauncher), false)
-								if refreshed != nil && refreshed.BridgeAvailable {
-									a.syncComfyEndpointToShared(firstNonEmpty(refreshed.Endpoint, ep), false)
-									c.Toast("连接成功")
-								} else if refreshed != nil && refreshed.Running {
-									a.syncComfyEndpointToShared(firstNonEmpty(refreshed.Endpoint, ep), false)
-									c.Toast("请先安装节点并重启 ComfyUI")
-								} else {
-									c.Toast("服务未响应")
-								}
+								a.refreshComfyRootAsync(c, inst.RootDir, ep, firstNonEmpty(a.Prefs.LauncherFor(inst.RootDir), inst.SelectedLauncher), false, func(refreshed *comfydetect.ComfyInstance) {
+									if refreshed != nil && refreshed.BridgeAvailable {
+										a.syncComfyEndpointToShared(firstNonEmpty(refreshed.Endpoint, ep), false)
+										c.Toast("连接成功")
+									} else if refreshed != nil && refreshed.Running {
+										a.syncComfyEndpointToShared(firstNonEmpty(refreshed.Endpoint, ep), false)
+										c.Toast("请先安装节点并重启 ComfyUI")
+									} else {
+										c.Toast("服务未响应")
+									}
+								})
 							})
 					})
 				})
@@ -384,15 +386,17 @@ func (a *App) renderComfyModule(c *mui.Context) {
 	})
 }
 
-func (a *App) onSelectComfyLauncher(inst *comfydetect.ComfyInstance, label string) {
+func (a *App) onSelectComfyLauncher(c *mui.Context, inst *comfydetect.ComfyInstance, label string) {
 	if inst == nil {
 		return
 	}
 	for _, l := range inst.Launchers {
 		if l.Label == label {
-			if refreshed := a.refreshComfyRoot(inst.RootDir, "", l.Path, true); refreshed != nil {
-				a.syncComfyEndpointToShared(refreshed.Endpoint, false)
-			}
+			a.refreshComfyRootAsync(c, inst.RootDir, "", l.Path, true, func(refreshed *comfydetect.ComfyInstance) {
+				if refreshed != nil {
+					a.syncComfyEndpointToShared(refreshed.Endpoint, false)
+				}
+			})
 			return
 		}
 	}
@@ -424,10 +428,12 @@ func (a *App) browseCustomLauncher(c *mui.Context, inst *comfydetect.ComfyInstan
 			if cur := a.ComfyInstance.Peek(); cur == nil || !samePathFold(cur.RootDir, rootDir) {
 				return
 			}
-			if refreshed := a.refreshComfyRoot(rootDir, "", picked, true); refreshed != nil {
-				a.syncComfyEndpointToShared(refreshed.Endpoint, false)
-			}
-			c.Toast("已设置启动方式：" + filepath.Base(picked))
+			a.refreshComfyRootAsync(c, rootDir, "", picked, true, func(refreshed *comfydetect.ComfyInstance) {
+				if refreshed != nil {
+					a.syncComfyEndpointToShared(refreshed.Endpoint, false)
+				}
+				c.Toast("已设置启动方式：" + filepath.Base(picked))
+			})
 		})
 	}()
 }
@@ -660,20 +666,22 @@ func (a *App) probeAndSelectComfy(c *mui.Context, inputPath string, fromDrop, fr
 }
 
 func (a *App) applySelectedComfyRoot(c *mui.Context, root, pickedPath string, fromHome bool) {
-	if refreshed := a.refreshComfyRoot(root, a.Prefs.EndpointFor(root), a.Prefs.LauncherFor(root), true); refreshed != nil {
-		a.syncComfyEndpointToShared(refreshed.Endpoint, false)
-	}
-	if fromHome {
-		a.HomeUseComfy.Set(true)
-	}
-	a.ComfyStatusMsg.Set("")
-	if c != nil {
-		if pickedPath != "" && !samePathFold(pickedPath, root) {
-			c.Toast("已定位到 " + filepath.Base(root))
-		} else {
-			c.Toast("已选择 " + filepath.Base(root))
+	a.refreshComfyRootAsync(c, root, a.Prefs.EndpointFor(root), a.Prefs.LauncherFor(root), true, func(refreshed *comfydetect.ComfyInstance) {
+		if refreshed != nil {
+			a.syncComfyEndpointToShared(refreshed.Endpoint, false)
 		}
-	}
+		if fromHome {
+			a.HomeUseComfy.Set(true)
+		}
+		a.ComfyStatusMsg.Set("")
+		if c != nil {
+			if pickedPath != "" && !samePathFold(pickedPath, root) {
+				c.Toast("已定位到 " + filepath.Base(root))
+			} else {
+				c.Toast("已选择 " + filepath.Base(root))
+			}
+		}
+	})
 }
 
 func (a *App) openComfyPicker(title string, items []comfydetect.ComfyCandidate) {

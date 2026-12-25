@@ -214,6 +214,7 @@ function SidePixelInput({
         onBlur={handleBlur}
         onFocus={(e) => e.currentTarget.select()}
         onKeyDown={(e) => {
+          if (e.nativeEvent.isComposing || e.keyCode === 229) return;
           if (e.key === "ArrowUp" || e.key === "ArrowDown") {
             e.preventDefault();
             const step = e.shiftKey ? 10 : 1;
@@ -258,6 +259,7 @@ export function OutpaintToolView({
   const [prompt, setPrompt] = useState("");
 
   const [controls, setControls] = useState<CreateControls>({});
+  const [controlsModelId, setControlsModelId] = useState<string>("");
   const [uiState, setUiState] = useState<ResolvedModelUiState | null>(null);
   const [planPreview, setPlanPreview] = useState<OutpaintPlanPreview | null>(
     null,
@@ -416,6 +418,18 @@ export function OutpaintToolView({
       cropState.isCropSessionActive &&
       !hasCropResult,
   );
+  const isWaitingCropRef = useRef(isWaitingCrop);
+  isWaitingCropRef.current = isWaitingCrop;
+
+  useEffect(() => {
+    return () => {
+      if (isWaitingCropRef.current) {
+        void rpc("outpaint.cancelCrop", { revertCropHistory: false }).catch(
+          () => {},
+        );
+      }
+    };
+  }, []);
 
   // Re-evaluate preset deltas whenever the active canvas size changes.
   useEffect(() => {
@@ -452,6 +466,7 @@ export function OutpaintToolView({
   useEffect(() => {
     if (!modelId || isNativeModel) {
       setControls({});
+      setControlsModelId(modelId);
       setUiState(null);
       return;
     }
@@ -462,10 +477,16 @@ export function OutpaintToolView({
       hasImageInputs: true,
     })
       .then((initial) => {
-        if (!cancelled) setControls(initial || {});
+        if (!cancelled) {
+          setControls(initial || {});
+          setControlsModelId(modelId);
+        }
       })
       .catch(() => {
-        if (!cancelled) setControls({});
+        if (!cancelled) {
+          setControls({});
+          setControlsModelId(modelId);
+        }
       });
     return () => {
       cancelled = true;
@@ -491,6 +512,7 @@ export function OutpaintToolView({
       setUiState(null);
       return;
     }
+    if (controlsModelId !== modelId) return;
     let cancelled = false;
     void rpc<ResolvedModelUiState | null>("models.resolveUiState", {
       modelId,
@@ -511,6 +533,7 @@ export function OutpaintToolView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     modelId,
+    controlsModelId,
     isNativeModel,
     controlsKey,
     snapshot.settings.language,
@@ -543,6 +566,7 @@ export function OutpaintToolView({
       setPlanPreview(null);
       return;
     }
+    if (!isNativeModel && controlsModelId !== modelId) return;
 
     let cancelled = false;
     const seq = ++planReqSeqRef.current;
@@ -595,6 +619,7 @@ export function OutpaintToolView({
     canvas?.workingWidth,
     canvas?.workingHeight,
     modelId,
+    controlsModelId,
     isNativeModel,
     executionMode,
     presetId,

@@ -68,8 +68,7 @@ func (a *App) renderModelsModule(c *mui.Context) {
 								mui.Animate(trControl),
 							).
 							OnClick(func() {
-								a.SelectedWfID.Set(item.ID)
-								a.RefreshWorkflowMatches()
+								a.SelectWorkflow(item.ID)
 							})
 						rowEl.PopoverMenu(func(m *mui.Menu) {
 							a.buildWorkflowContextMenu(c, m, item)
@@ -376,8 +375,7 @@ func (a *App) buildWorkflowContextMenu(c *mui.Context, m *mui.Menu, wf manifest.
 	canSync := comfyOK && nodeOK && weightsReady && !busy
 
 	m.Item("在 ComfyUI 中打开").Disabled(!comfyOK || busy).OnClick(func() {
-		a.SelectedWfID.Set(wf.ID)
-		a.RefreshWorkflowMatches()
+		a.SelectWorkflow(wf.ID)
 		a.triggerOpenWorkflowInComfyUI(c, wf, a.SlotMatches.Peek())
 	})
 
@@ -386,8 +384,7 @@ func (a *App) buildWorkflowContextMenu(c *mui.Context, m *mui.Menu, wf manifest.
 		syncLabel = "重新同步到 PS"
 	}
 	m.Item(syncLabel).Disabled(!canSync).OnClick(func() {
-		a.SelectedWfID.Set(wf.ID)
-		a.RefreshWorkflowMatches()
+		a.SelectWorkflow(wf.ID)
 		matches := a.SlotMatches.Peek()
 		_, _, fuzzyCnt, missingBytes := summarizeSlots(matches)
 		if fuzzyCnt > 0 || missingBytes > 0 {

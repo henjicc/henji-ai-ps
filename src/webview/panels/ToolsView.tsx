@@ -211,9 +211,12 @@ export function EraseSelectionAdjustOverlay({ busy }: { busy: boolean }) {
     [snapshot?.tasks],
   );
 
+  const latestAdjustRef = useRef({ size: 0, smooth: 0, dirty: false });
+
   const applyDebounced = useMemo(
     () =>
       debounce((sz: number, sm: number) => {
+        latestAdjustRef.current.dirty = false;
         void rpc("erase.adjustSelection", { size: sz, smooth: sm }).catch(
           () => {},
         );
@@ -221,16 +224,21 @@ export function EraseSelectionAdjustOverlay({ busy }: { busy: boolean }) {
     [],
   );
 
+  useEffect(() => () => applyDebounced.cancel(), [applyDebounced]);
+
   const update = (patch: Partial<{ size: number; smooth: number }>) => {
     const nextSize = patch.size ?? size;
     const nextSmooth = patch.smooth ?? smooth;
     setSize(nextSize);
     setSmooth(nextSmooth);
+    latestAdjustRef.current = { size: nextSize, smooth: nextSmooth, dirty: true };
     applyDebounced(nextSize, nextSmooth);
   };
 
   const handleCancel = async () => {
     if (busy || submitting) return;
+    applyDebounced.cancel();
+    latestAdjustRef.current.dirty = false;
     try {
       await rpc("erase.cancelSelectionAdjust");
     } catch (e) {
@@ -240,8 +248,16 @@ export function EraseSelectionAdjustOverlay({ busy }: { busy: boolean }) {
 
   const handleConfirm = async () => {
     if (busy || submitting) return;
+    applyDebounced.cancel();
     setSubmitting(true);
     try {
+      if (latestAdjustRef.current.dirty) {
+        latestAdjustRef.current.dirty = false;
+        await rpc("erase.adjustSelection", {
+          size: latestAdjustRef.current.size,
+          smooth: latestAdjustRef.current.smooth,
+        });
+      }
       await rpc<EraseConfirmRpcResult>("erase.confirmSelectionAdjust", {
         count,
       });
@@ -582,6 +598,8 @@ function ImageUpscaleToolView({
   const [queuedFlash, setQueuedFlash] = useState(false);
   const [cancelDialogOpen, setCancelDialogOpen] = useState(false);
   const queuedTimerRef = useRef<number | null>(null);
+  const upscaleParamSeqRef = useRef(0);
+  const upscaleModelIdsKey = models.map((m) => m.id).join(",");
 
   useEffect(() => {
     return () => {
@@ -613,6 +631,8 @@ function ImageUpscaleToolView({
   );
 
   useEffect(() => {
+    let cancelled = false;
+    const seq = ++upscaleParamSeqRef.current;
     void rpc<{
       modelId: string;
       destination: UpscaleDestination;
@@ -620,13 +640,17 @@ function ImageUpscaleToolView({
       visibleParams: SerializedUpscaleParam[];
     }>("upscale.getInit")
       .then((init) => {
+        if (cancelled || seq !== upscaleParamSeqRef.current) return;
         setModelId(init.modelId);
         setDestination(init.destination);
         setParams(init.params);
         setVisibleParams(init.visibleParams);
       })
       .catch(() => {});
-  }, [models.length, snapshot.settings.language]);
+    return () => {
+      cancelled = true;
+    };
+  }, [upscaleModelIdsKey, snapshot.settings.language]);
 
   const paramsKey = JSON.stringify(params);
 
@@ -661,24 +685,37 @@ function ImageUpscaleToolView({
   ]);
 
   const handleModelChange = async (id: string) => {
+    const seq = ++upscaleParamSeqRef.current;
     setModelId(id);
-    const next = await rpc<{
-      modelId: string;
-      params: Record<string, string | number | boolean>;
-      visibleParams: SerializedUpscaleParam[];
-    }>("upscale.selectModel", { modelId: id });
-    setParams(next.params);
-    setVisibleParams(next.visibleParams);
+    try {
+      const next = await rpc<{
+        modelId: string;
+        params: Record<string, string | number | boolean>;
+        visibleParams: SerializedUpscaleParam[];
+      }>("upscale.selectModel", { modelId: id });
+      if (seq !== upscaleParamSeqRef.current) return;
+      setParams(next.params);
+      setVisibleParams(next.visibleParams);
+    } catch (e) {
+      if (seq === upscaleParamSeqRef.current) {
+        showToast(e instanceof Error ? e.message : String(e), "error");
+      }
+    }
   };
 
   const patchParam = (id: string, value: string | number | boolean) => {
+    const seq = ++upscaleParamSeqRef.current;
     const nextParams = { ...params, [id]: value };
     setParams(nextParams);
     void rpc<SerializedUpscaleParam[]>("upscale.resolveParams", {
       modelId,
       params: nextParams,
     })
-      .then((resolved) => setVisibleParams(resolved))
+      .then((resolved) => {
+        if (seq === upscaleParamSeqRef.current) {
+          setVisibleParams(resolved);
+        }
+      })
       .catch(() => {});
   };
 
@@ -901,7 +938,14 @@ function LayerDecompositionToolView({
   const [promptSyncKey, setPromptSyncKey] = useState(0);
   const [priceEstimate, setPriceEstimate] =
     useState<ResolvedModelPriceEstimate | null>(null);
-  const [hasRetry, setHasRetry] = useState(false);
+  const [hasRetry, setHasRetry] = useState(
+    Boolean(snapshot.layerDecompHasRetry),
+  );
+  useEffect(() => {
+    if (typeof snapshot.layerDecompHasRetry === "boolean") {
+      setHasRetry(snapshot.layerDecompHasRetry);
+    }
+  }, [snapshot.layerDecompHasRetry]);
   const [message, setMessage] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [retrying, setRetrying] = useState(false);
@@ -1267,10 +1311,14 @@ export function ToolsView({
   };
 
   const handleAddTarget = async () => {
-    const picked = await rpc<SaveTarget | null>("tools.pickFolder");
-    if (!picked) return;
-    const targets = (paramValues.targets as SaveTarget[]) || [];
-    patchParam("targets", [...targets, picked]);
+    try {
+      const picked = await rpc<SaveTarget | null>("tools.pickFolder");
+      if (!picked) return;
+      const targets = (paramValues.targets as SaveTarget[]) || [];
+      patchParam("targets", [...targets, picked]);
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : String(e), "error");
+    }
   };
 
   const renderParam = (def: ToolParamDef) => {

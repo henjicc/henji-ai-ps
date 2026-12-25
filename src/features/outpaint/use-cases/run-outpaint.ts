@@ -76,6 +76,7 @@ import {
   compileWorkflowToModel,
   extractComfyWorkflowId,
   findComfyWorkflowRecordByModelId,
+  formatPreflightBlockMessage,
   getCachedComfyCapabilities,
   getComfyConnectionConfig,
   getComfyObjectInfoCache,
@@ -1583,13 +1584,9 @@ export async function runOutpaintGeneration(
     throw new Error("Outpaint plan has no executable stages");
   }
 
-  // Pre-validate ComfyUI workflow package locally before creating a task, while
-  // deferring network preflight/telemetry until after the cancellable task probe exists.
-  let pendingComfySetup: {
-    pkg: HenjiWorkflowPackage;
-    connConfig: ComfyConnectionConfig;
-    modelOverrides?: Record<string, string>;
-  } | null = null;
+  // Validate ComfyUI workflow & preflight BEFORE mutating the Photoshop canvas
+  // so offline/missing-node/missing-model failures never leave an expanded canvas.
+  let comfyRuntime: ComfyPreparedRuntime | null = null;
   if (targetModel.isComfyUi && targetModel.editModel) {
     const workflowId = extractComfyWorkflowId(targetModel.id);
     const pkg = workflowId
@@ -1603,7 +1600,36 @@ export async function runOutpaintGeneration(
       throw new Error("Cancelled");
     }
     const modelOverrides = getComfyWorkflowModelOverrides(pkg.id);
-    pendingComfySetup = { pkg, connConfig, modelOverrides };
+    const preCaptureContext = !input.comfyUiGenerationBridge
+      ? await resolveComfyPreCaptureContext(pkg, connConfig, {
+          isCancelled: input.isCancelled,
+          modelOverrides,
+        })
+      : { preflight: undefined, telemetry: null };
+    if (input.isCancelled?.()) {
+      throw new Error("Cancelled");
+    }
+    if (preCaptureContext.preflight && !preCaptureContext.preflight.ok) {
+      throw new ComfyClientError(
+        "preflight_failed",
+        formatPreflightBlockMessage(preCaptureContext.preflight),
+      );
+    }
+    const effectiveSizeConstraint = resolveEffectiveComfySizeConstraint(pkg, {
+      telemetry: preCaptureContext.telemetry,
+      preflightBudget: preCaptureContext.preflight?.vramBudget,
+      isEditMode: true,
+      selectedTier: controls.resolution,
+    });
+    comfyRuntime = {
+      pkg,
+      connConfig,
+      modelOverrides,
+      preflight: preCaptureContext.preflight,
+      effectiveSizeConstraint,
+      capabilities:
+        getCachedComfyCapabilities(connConfig.baseUrl) ?? undefined,
+    };
   }
 
   const runWithCaptureMutex = <T>(fn: () => Promise<T>): Promise<T> =>
@@ -1683,39 +1709,12 @@ export async function runOutpaintGeneration(
 
   const placedLayerIds: number[] = [];
   const allResultUrls: string[] = [];
-  let comfyRuntime: ComfyPreparedRuntime | null = null;
   let completedJobsCount = 0;
   let nextSlotIndex = 0;
 
   try {
     checkCancelled();
     reportProgress(4, "prepare");
-
-    if (pendingComfySetup) {
-      const { pkg, connConfig, modelOverrides } = pendingComfySetup;
-      const preCaptureContext = !input.comfyUiGenerationBridge
-        ? await resolveComfyPreCaptureContext(pkg, connConfig, {
-            isCancelled,
-            modelOverrides,
-          })
-        : { preflight: undefined, telemetry: null };
-      checkCancelled();
-      const effectiveSizeConstraint = resolveEffectiveComfySizeConstraint(pkg, {
-        telemetry: preCaptureContext.telemetry,
-        preflightBudget: preCaptureContext.preflight?.vramBudget,
-        isEditMode: true,
-        selectedTier: controls.resolution,
-      });
-      comfyRuntime = {
-        pkg,
-        connConfig,
-        modelOverrides,
-        preflight: preCaptureContext.preflight,
-        effectiveSizeConstraint,
-        capabilities:
-          getCachedComfyCapabilities(connConfig.baseUrl) ?? undefined,
-      };
-    }
 
     const targetArtboardId = canvasCtx.isArtboard
       ? canvasCtx.activeArtboardId

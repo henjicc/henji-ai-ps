@@ -12,8 +12,10 @@ import (
 )
 
 const (
-	appSingleInstanceMutexName   = "Local\\HenjiAIPhotoshopInstallerMutex"
-	setupSingleInstanceMutexName = "Local\\HenjiAIPhotoshopSetupMutex"
+	appSingleInstanceMutexName       = "Local\\HenjiAIPhotoshopInstallerMutex"
+	setupSingleInstanceMutexName     = "Local\\HenjiAIPhotoshopSetupMutex"
+	companionSingleInstanceMutexName = "Local\\HenjiAIPhotoshopCompanion"
+	companionWindowTitle             = "痕迹 AI"
 )
 
 var (
@@ -101,6 +103,12 @@ func acquireNamedSingleInstanceNoFocus(mutexName string) (func(), bool) {
 // Returns true if no main app is running or it exited cleanly before timeout; never force-kills.
 func RequestRunningAppClose(windowTitle string, timeout time.Duration) bool {
 	return requestNamedAppClose(appSingleInstanceMutexName, windowTitle, timeout)
+}
+
+// RequestCompanionClose politely asks a running floating companion window to close via WM_CLOSE
+// and polls until Companion's own single-instance mutex becomes acquirable.
+func RequestCompanionClose(timeout time.Duration) bool {
+	return requestNamedAppClose(companionSingleInstanceMutexName, companionWindowTitle, timeout)
 }
 
 func requestNamedAppClose(mutexName, windowTitle string, timeout time.Duration) bool {

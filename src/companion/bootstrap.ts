@@ -203,6 +203,10 @@ function findTextInputTarget(target: EventTarget | null): HTMLElement | null {
   if (direct && isEditableElement(direct)) {
     return direct as HTMLElement;
   }
+  const label = el.closest("label");
+  if (label && label.control && isEditableElement(label.control)) {
+    return label.control as HTMLElement;
+  }
   const promptShell = el.closest(".ps-prompt-shell");
   if (promptShell) {
     const editor = promptShell.querySelector<HTMLElement>(
@@ -400,7 +404,7 @@ async function boot(): Promise<void> {
     return docs.some((d) =>
       Boolean(
         d.querySelector(
-          ".ps-mention-menu, .ps-select-menu, .ps-lightbox-backdrop",
+          ".ps-mention-menu, .ps-select-menu, .ps-lightbox-backdrop, .ps-dialog-backdrop, .ps-tour-layer",
         ),
       ),
     );
@@ -409,35 +413,57 @@ async function boot(): Promise<void> {
   const bindFocusDelegation = (targetWin: Window) => {
     const doc = targetWin.document;
     let activatingInput = false;
+    let pendingEditable: HTMLElement | null = null;
+
+    const activateEditable = (editable: HTMLElement) => {
+      cancelRestoreTimer();
+      textInputActive = true;
+      pendingEditable = editable;
+      if (activatingInput) return;
+      activatingInput = true;
+      const runActivation = () => {
+        const targetEl = pendingEditable;
+        pendingEditable = null;
+        if (!targetEl || !textInputActive) {
+          activatingInput = false;
+          return;
+        }
+        void bridge
+          .call<boolean>("DesktopHost.ActivateTextInput")
+          .then((activated) => {
+            if (!textInputActive) return;
+            const latestTarget = pendingEditable ?? targetEl;
+            // Only force DOM focus when the OS window actually transitioned from
+            // WS_EX_NOACTIVATE background to foreground; when already active, let
+            // the browser handle caret placement natively without cursor flicker.
+            if (!activated) return;
+            if (targetWin !== window && panelIframe) {
+              panelIframe.focus({ preventScroll: true });
+              targetWin.focus();
+            }
+            if (latestTarget.isConnected && doc.activeElement !== latestTarget) {
+              latestTarget.focus({ preventScroll: true });
+            }
+          })
+          .catch(() => {})
+          .finally(() => {
+            if (pendingEditable && textInputActive && !window.document.hasFocus()) {
+              runActivation();
+            } else {
+              pendingEditable = null;
+              activatingInput = false;
+            }
+          });
+      };
+      runActivation();
+    };
 
     targetWin.addEventListener(
       "pointerdown",
       (ev) => {
         const editable = findTextInputTarget(ev.target);
         if (editable) {
-          cancelRestoreTimer();
-          textInputActive = true;
-          if (activatingInput) return;
-          activatingInput = true;
-          void bridge
-            .call<boolean>("DesktopHost.ActivateTextInput")
-            .then((activated) => {
-              // Only force DOM focus when the OS window actually transitioned from
-              // WS_EX_NOACTIVATE background to foreground; when already active, let
-              // the browser handle caret placement natively without cursor flicker.
-              if (!activated || !textInputActive) return;
-              if (targetWin !== window && panelIframe) {
-                panelIframe.focus({ preventScroll: true });
-                targetWin.focus();
-              }
-              if (editable.isConnected) {
-                editable.focus({ preventScroll: true });
-              }
-            })
-            .catch(() => {})
-            .finally(() => {
-              activatingInput = false;
-            });
+          activateEditable(editable);
           return;
         }
         if (isKeepTextInputActiveTarget(ev.target)) {
@@ -449,6 +475,7 @@ async function boot(): Promise<void> {
           if (activeEl instanceof HTMLElement && isEditableElement(activeEl)) {
             activeEl.blur();
           }
+          pendingEditable = null;
           textInputActive = false;
           scheduleRestorePhotoshopFocus(50);
         }
@@ -457,9 +484,23 @@ async function boot(): Promise<void> {
     );
 
     targetWin.addEventListener(
+      "focusin",
+      (ev) => {
+        const editable = findTextInputTarget(ev.target);
+        if (!editable) return;
+        if (textInputActive && window.document.hasFocus()) {
+          cancelRestoreTimer();
+          return;
+        }
+        activateEditable(editable);
+      },
+      true,
+    );
+
+    targetWin.addEventListener(
       "keydown",
       (ev) => {
-        if (ev.isComposing) return;
+        if (ev.isComposing || ev.keyCode === 229) return;
         if (ev.key === "Escape") {
           if (hasOpenOverlayMenu()) {
             return;
@@ -468,6 +509,7 @@ async function boot(): Promise<void> {
           if (activeEl instanceof HTMLElement && isEditableElement(activeEl)) {
             activeEl.blur();
           }
+          pendingEditable = null;
           textInputActive = false;
           cancelRestoreTimer();
           void bridge.call("DesktopHost.RestorePhotoshopFocus").catch(() => {});
@@ -477,6 +519,7 @@ async function boot(): Promise<void> {
           const activeEl = doc.activeElement;
           if (activeEl instanceof HTMLElement && isEditableElement(activeEl)) {
             activeEl.blur();
+            pendingEditable = null;
             textInputActive = false;
             scheduleRestorePhotoshopFocus(60);
           }
@@ -489,6 +532,8 @@ async function boot(): Promise<void> {
   bindFocusDelegation(window);
 
   window.addEventListener("beforeunload", () => {
+    if (closing) return;
+    closing = true;
     if (flushBeforeClose) {
       void flushBeforeClose().catch(() => {});
     }
@@ -515,6 +560,7 @@ async function boot(): Promise<void> {
     uxp: uxpCtrl.uxp,
     os: uxpCtrl.os,
     photoshop: psCtrl.photoshop,
+    flushPrefs: uxpCtrl.flushPrefs,
   };
 
   let syncHostLocale: ((locale?: string) => void) | null = null;

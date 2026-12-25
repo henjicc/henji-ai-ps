@@ -479,6 +479,7 @@ export function PsSelect({
       setOpen(false);
     };
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.isComposing || event.keyCode === 229) return;
       if (event.key === "Escape") {
         setOpen(false);
         triggerRef.current?.blur();
@@ -589,6 +590,7 @@ export function PsSelect({
                   placeholder={searchPlaceholder ?? t("placeholder_search_model")}
                   onChange={(e) => setQuery(e.target.value)}
                   onKeyDown={(e) => {
+                    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                     if (e.key === "Enter" && filteredOptions.length > 0) {
                       e.preventDefault();
                       onChange(filteredOptions[0].value);
@@ -1150,6 +1152,7 @@ export function PsSliderField({
             onChange={(e) => setDraft(e.target.value)}
             onBlur={commitDraft}
             onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
               if (e.key === "Enter") {
                 e.preventDefault();
                 commitDraft();
@@ -1294,6 +1297,7 @@ export function PsLightbox({
 }) {
   const safeIndex = Math.max(0, Math.min(images.length - 1, index));
   const currentUrl = images[safeIndex];
+  const hasCurrentUrl = Boolean(currentUrl);
 
   const stageRef = useRef<HTMLDivElement>(null);
   const imgRef = useRef<HTMLImageElement>(null);
@@ -1313,12 +1317,14 @@ export function PsLightbox({
   } | null>(null);
   const suppressCloseRef = useRef(false);
 
-  // Reset zoom/pan when switching slides (NOT when HD URL upgrades same slide).
+  // Reset zoom/pan and stale natural dimensions when switching slides (NOT when HD URL upgrades same slide).
   useEffect(() => {
     setViewport(INITIAL_VIEWPORT);
+    setNaturalSize({ width: 0, height: 0 });
   }, [safeIndex]);
 
   useLayoutEffect(() => {
+    if (!hasCurrentUrl) return;
     const stage = stageRef.current;
     if (!stage) return;
     const updateSize = () => {
@@ -1331,15 +1337,16 @@ export function PsLightbox({
     const observer = new ResizeObserver(updateSize);
     observer.observe(stage);
     return () => observer.disconnect();
-  }, []);
+  }, [hasCurrentUrl]);
 
   // Re-read natural dimensions immediately if cached image loads synchronously.
   useEffect(() => {
+    if (!hasCurrentUrl) return;
     const img = imgRef.current;
     if (img && img.complete && img.naturalWidth > 0 && img.naturalHeight > 0) {
       setNaturalSize({ width: img.naturalWidth, height: img.naturalHeight });
     }
-  }, [currentUrl]);
+  }, [currentUrl, hasCurrentUrl, safeIndex]);
 
   const fitSize = useMemo(
     () =>
@@ -1353,6 +1360,25 @@ export function PsLightbox({
     [naturalSize.width, naturalSize.height, stageSize.width, stageSize.height],
   );
 
+  // Re-clamp pan offsets if the lightbox stage is resized while zoomed.
+  useEffect(() => {
+    if (!hasCurrentUrl || stageSize.width <= 0 || stageSize.height <= 0) return;
+    setViewport((prev) => {
+      if (prev.tx === 0 && prev.ty === 0) return prev;
+      const clamped = clampLightboxPan(
+        prev.tx,
+        prev.ty,
+        fitSize.width,
+        fitSize.height,
+        stageSize.width,
+        stageSize.height,
+        prev.zoom,
+      );
+      if (clamped.tx === prev.tx && clamped.ty === prev.ty) return prev;
+      return { ...prev, tx: clamped.tx, ty: clamped.ty };
+    });
+  }, [hasCurrentUrl, fitSize.width, fitSize.height, stageSize.width, stageSize.height]);
+
   const canPan =
     fitSize.width * viewport.zoom > stageSize.width + 1 ||
     fitSize.height * viewport.zoom > stageSize.height + 1;
@@ -1362,6 +1388,7 @@ export function PsLightbox({
   geoRef.current = { fitSize, stageSize };
 
   useEffect(() => {
+    if (!hasCurrentUrl) return;
     const stage = stageRef.current;
     if (!stage) return;
     const onWheel = (e: WheelEvent) => {
@@ -1385,7 +1412,7 @@ export function PsLightbox({
     };
     stage.addEventListener("wheel", onWheel, { passive: false });
     return () => stage.removeEventListener("wheel", onWheel);
-  }, []);
+  }, [hasCurrentUrl]);
 
   const stepZoom = useCallback((factor: number) => {
     const { fitSize: fit, stageSize: stage } = geoRef.current;
@@ -1406,7 +1433,9 @@ export function PsLightbox({
   const resetViewport = useCallback(() => setViewport(INITIAL_VIEWPORT), []);
 
   useEffect(() => {
+    if (!hasCurrentUrl) return;
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.key === "Escape") {
         e.preventDefault();
         onClose();
@@ -1429,7 +1458,7 @@ export function PsLightbox({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [images.length, onClose, onIndexChange, resetViewport, safeIndex, stepZoom]);
+  }, [hasCurrentUrl, images.length, onClose, onIndexChange, resetViewport, safeIndex, stepZoom]);
 
   if (!currentUrl) return null;
 

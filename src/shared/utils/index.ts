@@ -76,19 +76,48 @@ export function base64ToArrayBuffer(base64: string): ArrayBuffer {
   ) as ArrayBuffer;
 }
 
+export interface DebouncedFunction<A extends unknown[]> {
+  (...args: A): void;
+  cancel(): void;
+  flush(): void;
+}
+
 export function debounce<A extends unknown[]>(
   func: (...args: A) => void,
   wait: number,
-): (...args: A) => void {
+): DebouncedFunction<A> {
   let timeout: ReturnType<typeof setTimeout> | undefined;
-  return function executedFunction(...args: A) {
-    const later = () => {
+  let pendingArgs: A | null = null;
+  const executedFunction = ((...args: A) => {
+    pendingArgs = args;
+    if (timeout !== undefined) clearTimeout(timeout);
+    timeout = setTimeout(() => {
+      timeout = undefined;
+      const invokeArgs = pendingArgs;
+      pendingArgs = null;
+      if (invokeArgs) func(...invokeArgs);
+    }, wait);
+  }) as DebouncedFunction<A>;
+
+  executedFunction.cancel = () => {
+    if (timeout !== undefined) {
       clearTimeout(timeout);
-      func(...args);
-    };
-    clearTimeout(timeout);
-    timeout = setTimeout(later, wait);
+      timeout = undefined;
+    }
+    pendingArgs = null;
   };
+
+  executedFunction.flush = () => {
+    if (timeout !== undefined) {
+      clearTimeout(timeout);
+      timeout = undefined;
+    }
+    const invokeArgs = pendingArgs;
+    pendingArgs = null;
+    if (invokeArgs) func(...invokeArgs);
+  };
+
+  return executedFunction;
 }
 
 /**

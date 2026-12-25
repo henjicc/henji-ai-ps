@@ -128,6 +128,10 @@ func RequestRunningAppClose(windowTitle string, timeout time.Duration) bool {
 	return requestNamedAppClose(appSingleInstanceLockName, windowTitle, timeout)
 }
 
+func RequestCompanionClose(_ time.Duration) bool {
+	return true
+}
+
 func requestNamedAppClose(lockName, _ string, timeout time.Duration) bool {
 	if rel, _, ok := acquireNamedSingleInstanceNoFocus(lockName); ok {
 		rel()

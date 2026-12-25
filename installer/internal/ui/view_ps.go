@@ -84,7 +84,7 @@ func (a *App) isCompanionAppOutdated() bool {
 	}
 	ver := strings.TrimSpace(fn())
 	if ver == "" || ver == "0.0.0" {
-		return false
+		return true
 	}
 	cmp, err := updater.CompareSemver(AppVersion, ver)
 	return err == nil && cmp > 0
@@ -126,7 +126,11 @@ func (a *App) psInstalledStatusText(inst psdetect.PSInstance) (text string, isUp
 			if fn == nil {
 				fn = psdeploy.InstalledCompanionVersion
 			}
-			return fmt.Sprintf("v%s → v%s", strings.TrimSpace(fn()), AppVersion), true, false
+			curVer := strings.TrimSpace(fn())
+			if curVer == "" || curVer == "0.0.0" {
+				return "需修复悬浮窗", true, false
+			}
+			return fmt.Sprintf("v%s → v%s", curVer, AppVersion), true, false
 		}
 		if isPSBridgeInstalled(inst) {
 			return "已安装 v" + inst.BridgeInstalledVersion, false, true
@@ -847,14 +851,14 @@ func (a *App) runPSUninstall(c *mui.Context, target psdetect.PSInstance) {
 	go func() {
 		_, err := execFn(plan, psdeploy.PayloadSource{}, target.NeedsAdmin)
 		c.Post(func() {
-			a.PsBusy.Set(false)
 			if err != nil {
+				a.PsBusy.Set(false)
 				a.PsStatusMessage.Set("卸载失败：" + err.Error())
 				c.Toast("卸载失败")
 				return
 			}
 			a.RefreshPS()
-			// If no remaining PS instance uses the bridge, remove the per-user companion binary too.
+			// If no remaining PS instance uses the bridge, remove the per-user companion binary off the UI thread.
 			if removedBridge {
 				anyBridgeLeft := false
 				for _, inst := range a.PsInstances.Peek() {
@@ -864,9 +868,28 @@ func (a *App) runPSUninstall(c *mui.Context, target psdetect.PSInstance) {
 					}
 				}
 				if !anyBridgeLeft {
-					_ = removeCompFn()
+					a.PsStatusMessage.Set("正在移除悬浮窗程序…")
+					go func() {
+						compErr := removeCompFn()
+						c.Post(func() {
+							a.PsBusy.Set(false)
+							if compErr != nil {
+								a.PsStatusMessage.Set("卸载悬浮窗失败：" + compErr.Error())
+								c.Toast("卸载悬浮窗失败")
+								return
+							}
+							a.PsStatusMessage.Set("")
+							if target.Running {
+								c.Toast("已卸载，重启 Photoshop 后生效")
+							} else {
+								c.Toast("已卸载")
+							}
+						})
+					}()
+					return
 				}
 			}
+			a.PsBusy.Set(false)
 			a.PsStatusMessage.Set("")
 			if target.Running {
 				c.Toast("已卸载，重启 Photoshop 后生效")

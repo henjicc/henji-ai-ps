@@ -88,6 +88,8 @@ export function ReferenceImagesView({
   const [localPreviewId, setLocalPreviewId] = useState<string | null>(null);
   const [pinnedHdById, setPinnedHdById] = useState<Record<string, string>>({});
   const [loadingPinnedId, setLoadingPinnedId] = useState<string | null>(null);
+  const imagesRef = useRef(images);
+  imagesRef.current = images;
 
   const reservedTrailing = pinnedLast ? 1 : 0;
   const effectiveMaxUserImages = Math.max(0, maxImages - reservedTrailing);
@@ -204,9 +206,7 @@ export function ReferenceImagesView({
       })
       .catch(() => {})
       .finally(() => {
-        if (!cancelled) {
-          setLoadingPinnedId((curr) => (curr === slotId ? null : curr));
-        }
+        setLoadingPinnedId((curr) => (curr === slotId ? null : curr));
       });
     return () => {
       cancelled = true;
@@ -229,40 +229,49 @@ export function ReferenceImagesView({
         showToast(t("toast_ref_not_supported"), "error");
         return;
       }
-      const remaining = Math.max(0, effectiveMaxUserImages - images.length);
+      const currentImages = imagesRef.current;
+      const remaining = Math.max(0, effectiveMaxUserImages - currentImages.length);
       if (remaining <= 0) {
         showToast(t("ref_limit_reached", { max: maxImages }), "error");
         return;
       }
       const picked = imageFiles.slice(0, remaining);
       let skippedSvgUrl = false;
-      const loaded = await Promise.all(
-        picked.map(async (file): Promise<ReferenceImageItem | null> => {
-          const url = await optimizeReferenceBlobToDataUrl(file);
-          if (!url) return null;
-          if (isSvgUrlHint(url)) {
-            skippedSvgUrl = true;
-            return null;
-          }
-          return {
-            id: createRefImageId(),
-            url,
-            name: file.name || undefined,
-          };
-        }),
-      );
-      if (skippedSvgUrl && !hasSvg) {
-        showToast(t("toast_svg_ref_not_supported"), "error");
-      }
-      const valid = loaded.filter(
-        (item): item is ReferenceImageItem => item !== null,
-      );
-      if (valid.length > 0) {
-        onChange([...images, ...valid].slice(0, effectiveMaxUserImages));
-        showToast(t("toast_ref_added", { count: valid.length }), "success");
+      try {
+        const loaded = await Promise.all(
+          picked.map(async (file): Promise<ReferenceImageItem | null> => {
+            const url = await optimizeReferenceBlobToDataUrl(file);
+            if (!url) return null;
+            if (isSvgUrlHint(url)) {
+              skippedSvgUrl = true;
+              return null;
+            }
+            return {
+              id: createRefImageId(),
+              url,
+              name: file.name || undefined,
+            };
+          }),
+        );
+        if (skippedSvgUrl && !hasSvg) {
+          showToast(t("toast_svg_ref_not_supported"), "error");
+        }
+        const valid = loaded.filter(
+          (item): item is ReferenceImageItem => item !== null,
+        );
+        if (valid.length > 0) {
+          const latest = imagesRef.current;
+          onChange([...latest, ...valid].slice(0, effectiveMaxUserImages));
+          showToast(t("toast_ref_added", { count: valid.length }), "success");
+        }
+      } catch (error) {
+        showToast(
+          error instanceof Error ? error.message : String(error),
+          "error",
+        );
       }
     },
-    [effectiveMaxUserImages, images, maxImages, onChange],
+    [effectiveMaxUserImages, maxImages, onChange],
   );
 
   useEffect(() => {
@@ -294,15 +303,24 @@ export function ReferenceImagesView({
       showToast(t("ref_limit_reached", { max: maxImages }), "error");
       return;
     }
-    const added = await rpc<string[]>("refImages.pickFiles", {
-      remaining: effectiveMaxUserImages - images.length,
-    });
-    if (added && added.length > 0) {
-      const items: ReferenceImageItem[] = added.map((url) => ({
-        id: createRefImageId(),
-        url,
-      }));
-      onChange([...images, ...items].slice(0, effectiveMaxUserImages));
+    try {
+      const added = await rpc<string[]>("refImages.pickFiles", {
+        remaining: Math.max(0, effectiveMaxUserImages - imagesRef.current.length),
+      });
+      if (added && added.length > 0) {
+        const items: ReferenceImageItem[] = added.map((url) => ({
+          id: createRefImageId(),
+          url,
+        }));
+        onChange(
+          [...imagesRef.current, ...items].slice(0, effectiveMaxUserImages),
+        );
+      }
+    } catch (error) {
+      showToast(
+        error instanceof Error ? error.message : String(error),
+        "error",
+      );
     }
   };
 

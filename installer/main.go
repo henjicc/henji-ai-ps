@@ -21,6 +21,7 @@ import (
 	"github.com/henjicc/henji-ai-ps/installer/internal/psdeploy"
 	"github.com/henjicc/henji-ai-ps/installer/internal/psdetect"
 	"github.com/henjicc/henji-ai-ps/installer/internal/ui"
+	"github.com/henjicc/henji-ai-ps/installer/internal/userprefs"
 )
 
 func main() {
@@ -102,6 +103,20 @@ func runApplyOTAUpdate(targetExe, packagePath string, parentPID int, fromVersion
 	return 0
 }
 
+func hasAnyInstalledPSBridge() bool {
+	for _, inst := range psdetect.DiscoverAll() {
+		if strings.TrimSpace(inst.BridgeInstalledVersion) != "" {
+			return true
+		}
+	}
+	for _, dir := range userprefs.Load().CustomPSDirs {
+		if inst, err := psdetect.AddFromPath(dir); err == nil && strings.TrimSpace(inst.BridgeInstalledVersion) != "" {
+			return true
+		}
+	}
+	return false
+}
+
 func runUninstallFlow(quiet bool) {
 	var lockMu sync.Mutex
 	releaseSetupLock, ok := acquireSetupSingleInstance(ui.UninstallWindowTitle)
@@ -124,8 +139,10 @@ func runUninstallFlow(quiet bool) {
 
 	if quiet {
 		if err := appinstall.UninstallApp(appinstall.UninstallOptions{
-			RemovePrefs:     false,
-			RequestCloseApp: requestCloseMain,
+			RemovePrefs:           false,
+			RequestCloseApp:       requestCloseMain,
+			RequestCloseCompanion: RequestCompanionClose,
+			HasInstalledBridge:    hasAnyInstalledPSBridge,
 		}); err != nil {
 			fmt.Fprintf(os.Stderr, "quiet uninstall failed: %v\n", err)
 			os.Exit(1)
@@ -134,9 +151,11 @@ func runUninstallFlow(quiet bool) {
 	}
 
 	uninstallUI := ui.NewUninstallApp(ui.UninstallAppOptions{
-		AppVersion:       ui.AppVersion,
-		RequestCloseApp:  requestCloseMain,
-		ReleaseSetupLock: releaseCurrentSetupLock,
+		AppVersion:            ui.AppVersion,
+		RequestCloseApp:       requestCloseMain,
+		RequestCloseCompanion: RequestCompanionClose,
+		HasInstalledBridge:    hasAnyInstalledPSBridge,
+		ReleaseSetupLock:      releaseCurrentSetupLock,
 	})
 
 	mygo.App.WhenReady(func() {
@@ -246,13 +265,11 @@ func runMainManager(devCfg devsource.Config, selfExe string, afterInstall, after
 	bridgeBytes, _ := embeddedBridgeBinary()
 	companionBytes := embeddedCompanionBinary()
 	payload := psdeploy.PayloadSource{
-		ZipBytes:         embeddedPluginZip(),
-		BridgeBytes:      bridgeBytes,
-		CompanionBytes:   companionBytes,
-		CompanionVersion: ui.AppVersion,
-		RequestCloseCompanion: func(timeout time.Duration) bool {
-			return RequestRunningAppClose("痕迹 AI", timeout)
-		},
+		ZipBytes:              embeddedPluginZip(),
+		BridgeBytes:           bridgeBytes,
+		CompanionBytes:        companionBytes,
+		CompanionVersion:      ui.AppVersion,
+		RequestCloseCompanion: RequestCompanionClose,
 	}
 	if devCfg.Enabled && devCfg.PluginDistDir != "" {
 		payload.DistDir = devCfg.PluginDistDir

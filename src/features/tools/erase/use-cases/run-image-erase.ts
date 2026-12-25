@@ -853,6 +853,19 @@ export async function confirmSelectionAdjustment(
 
   await resolveReadyEraseModel(modelId);
 
+  const captureLock = options.captureMutex ?? psCaptureMutex;
+  const expectedSize =
+    typeof documentWidth === "number" && typeof documentHeight === "number"
+      ? { width: documentWidth, height: documentHeight }
+      : undefined;
+  const currentBounds = await captureLock.runExclusive(() =>
+    getSelectionBounds(documentId, expectedSize),
+  );
+  if (!currentBounds) {
+    await app.showAlert(t("error_no_selection_for_erase"));
+    return;
+  }
+
   useEraseStore.getState().setBusy(true);
   if (baseStencilLayerId != null) {
     await deleteLayerIfExists(baseStencilLayerId, documentId);

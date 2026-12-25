@@ -371,21 +371,25 @@ func (a *SetupApp) closeWindow() {
 }
 
 type UninstallAppOptions struct {
-	AppVersion       string
-	RequestCloseApp  func(timeout time.Duration) bool
-	ReleaseSetupLock func()
+	AppVersion            string
+	RequestCloseApp       func(timeout time.Duration) bool
+	RequestCloseCompanion func(timeout time.Duration) bool
+	HasInstalledBridge    func() bool
+	ReleaseSetupLock      func()
 	// Optional test hooks; nil uses real appinstall.UninstallApp & os.Exit.
 	OnUninstall func(opts appinstall.UninstallOptions) error
 	OnExit      func()
 }
 
 type UninstallApp struct {
-	Win              *mygo.Window
-	AppVersion       string
-	RequestCloseApp  func(timeout time.Duration) bool
-	ReleaseSetupLock func()
-	OnUninstall      func(opts appinstall.UninstallOptions) error
-	OnExit           func()
+	Win                   *mygo.Window
+	AppVersion            string
+	RequestCloseApp       func(timeout time.Duration) bool
+	RequestCloseCompanion func(timeout time.Duration) bool
+	HasInstalledBridge    func() bool
+	ReleaseSetupLock      func()
+	OnUninstall           func(opts appinstall.UninstallOptions) error
+	OnExit                func()
 
 	RemovePrefs *mui.Signal[bool]
 	Busy        *mui.Signal[bool]
@@ -399,15 +403,17 @@ func NewUninstallApp(opts UninstallAppOptions) *UninstallApp {
 		appVer = AppVersion
 	}
 	return &UninstallApp{
-		AppVersion:       appVer,
-		RequestCloseApp:  opts.RequestCloseApp,
-		ReleaseSetupLock: opts.ReleaseSetupLock,
-		OnUninstall:      opts.OnUninstall,
-		OnExit:           opts.OnExit,
-		RemovePrefs:      mui.NewSignal(false),
-		Busy:             mui.NewSignal(false),
-		StatusMsg:        mui.NewSignal(""),
-		ErrorMsg:         mui.NewSignal(""),
+		AppVersion:            appVer,
+		RequestCloseApp:       opts.RequestCloseApp,
+		RequestCloseCompanion: opts.RequestCloseCompanion,
+		HasInstalledBridge:    opts.HasInstalledBridge,
+		ReleaseSetupLock:      opts.ReleaseSetupLock,
+		OnUninstall:           opts.OnUninstall,
+		OnExit:                opts.OnExit,
+		RemovePrefs:           mui.NewSignal(false),
+		Busy:                  mui.NewSignal(false),
+		StatusMsg:             mui.NewSignal(""),
+		ErrorMsg:              mui.NewSignal(""),
 	}
 }
 
@@ -483,8 +489,10 @@ func (u *UninstallApp) runUninstall(c *mui.Context) {
 		return
 	}
 	opts := appinstall.UninstallOptions{
-		RemovePrefs:     u.RemovePrefs.Peek(),
-		RequestCloseApp: u.RequestCloseApp,
+		RemovePrefs:           u.RemovePrefs.Peek(),
+		RequestCloseApp:       u.RequestCloseApp,
+		RequestCloseCompanion: u.RequestCloseCompanion,
+		HasInstalledBridge:    u.HasInstalledBridge,
 	}
 
 	u.Busy.Set(true)

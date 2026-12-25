@@ -1117,18 +1117,34 @@ export function TasksTabView({
 
       {previewTask && preview && previewImages.length > 0 && (
         <PsLightbox
-          images={previewTask.fullResultUrls ?? previewTask.resultUrls}
+          images={
+            previewTask.fullResultUrls?.length
+              ? previewTask.fullResultUrls
+              : previewTask.resultUrls
+          }
           index={preview.index}
           onIndexChange={(nextIndex) =>
             setPreview({ taskId: previewTask.taskId, index: nextIndex })
           }
           onClose={() => setPreview(null)}
           renderActions={(idx) => {
-            const lightboxPlaceKey = thumbPlacementKey(previewTask.taskId, idx);
+            const isUpscaleTool = previewTask.toolResultKind === "upscale";
+            const isNonComfyTool =
+              Boolean(previewTask.toolResultKind) &&
+              previewTask.toolResultKind !== "comfyui-outputs";
+            const lightboxPlaceKey = isNonComfyTool
+              ? toolPlacementKey(
+                  previewTask.taskId,
+                  isUpscaleTool ? "new-document" : "default",
+                )
+              : thumbPlacementKey(previewTask.taskId, idx);
             const isLightboxPlacing = activePlacements.has(lightboxPlaceKey);
+            const canPlaceInLightbox = isUpscaleTool
+              ? true
+              : previewTask.canPlace;
             return (
               <>
-                {previewTask.canPlace ? (
+                {canPlaceInLightbox ? (
                   <PsButton
                     variant="primary"
                     size="sm"
@@ -1137,11 +1153,14 @@ export function TasksTabView({
                       const method = previewTask.toolResultKind
                         ? "tasks.placeToolResult"
                         : "tasks.placeResult";
-                      const args =
-                        previewTask.toolResultKind === "comfyui-outputs" ||
-                        !previewTask.toolResultKind
-                          ? { taskId: previewTask.taskId, urlIndex: idx }
-                          : { taskId: previewTask.taskId };
+                      const args = isNonComfyTool
+                        ? {
+                            taskId: previewTask.taskId,
+                            destination: isUpscaleTool
+                              ? "new-document"
+                              : undefined,
+                          }
+                        : { taskId: previewTask.taskId, urlIndex: idx };
                       runTrackedPlacement(
                         lightboxPlaceKey,
                         method,
@@ -1154,7 +1173,8 @@ export function TasksTabView({
                     {t(isLightboxPlacing ? "btn_placing" : "btn_place_to_canvas")}
                   </PsButton>
                 ) : (
-                snapshot.activeDocumentId != null && (
+                canBindTaskToCurrentDocument(previewTask) &&
+                  snapshot.activeDocumentId != null && (
                   <PsButton
                     variant="secondary"
                     size="sm"
