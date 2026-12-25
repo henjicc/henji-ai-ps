@@ -1,20 +1,36 @@
-// Command companion is the floating Photoshop window. It hosts the full Henji AI React UI
-// and TypeScript host runtime over the standalone bridge plugin (henji-ps-bridge), so it
-// depends on neither UXP nor an Adobe sign-in.
+// Command companion is the native GPU floating Photoshop window for 痕迹 AI.
+// Built with `-tags mygo_nowebview`, it embeds zero WebView2 / Chromium dependencies:
+//   - UI layer: pure Go / MyGo native GPU rendering with PS 4-tier brightness sync & 120Hz morph
+//   - Core runtime: embedded QuickJS-NG headless TS host running existing business logic & AI SDK
+//   - Native I/O: direct Go net/http (SSE/WS), image decode, OS secrets, FS, and HenjiBridge.8li IPC
 package main
 
 import (
+	"context"
 	"log"
 	"os"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/egoist/mygo"
 	_ "github.com/egoist/mygo/locales/zh-Hans"
+	"github.com/egoist/mygo/ui"
 
 	"github.com/henjicc/henji-ai-ps/installer/internal/companion"
 	"github.com/henjicc/henji-ai-ps/installer/internal/follow"
+	"github.com/henjicc/henji-ai-ps/installer/internal/jsruntime"
+	"github.com/henjicc/henji-ai-ps/installer/internal/nativeui"
 	"github.com/henjicc/henji-ai-ps/installer/internal/psbridge"
 )
+
+type companionPayload struct {
+	BundleJS   []byte
+	BundleGzip []byte
+	DLLPath    string
+	DLLGzip    []byte
+}
 
 func clampInt(v, lo, hi, fallback int) int {
 	if v <= 0 {
@@ -38,47 +54,98 @@ func main() {
 	// instead of falling back to English-only default, and native dialogs match the OS language.
 	mygo.App.SetLanguages("zh-CN", "en-US")
 
-	proxy, err := companion.NewProxy()
+	payload, err := resolveCompanionPayload()
 	if err != nil {
-		log.Fatalf("start companion proxy: %v", err)
+		log.Fatalf("load companion payload: %v", err)
 	}
-	defer proxy.Close()
+
+	sharedHTTP := companion.NewSharedHTTPClient()
+	var appPtr atomic.Pointer[nativeui.AppState]
 
 	hostSvc, err := companion.NewHostService(companion.Options{
-		Proxy:      proxy,
+		HTTPClient: sharedHTTP,
 		LocaleFunc: mygo.App.Locale,
+		EmitStatus: func(st companion.BridgeStatus) {
+			if a := appPtr.Load(); a != nil {
+				a.HandleBridgeStatus(st)
+			}
+		},
+		EmitPsEvent: func(ev companion.PsEventPayload) {
+			if a := appPtr.Load(); a != nil {
+				a.HandlePsEvent(ev)
+			}
+		},
 	})
 	if err != nil {
 		log.Fatalf("init companion host service: %v", err)
 	}
 	defer hostSvc.Cleanup()
 
+	gutter := int(2 * nativeui.FloatingMargin)
+	minWinW := 300 + gutter
+	minWinH := 460 + gutter
 	savedWin := hostSvc.LoadWindowState()
-	initW := clampInt(savedWin.Width, 300, 960, 360)
-	initH := clampInt(savedWin.Height, 460, 1440, 680)
+	initW := clampInt(savedWin.Width, minWinW, 960+gutter, 360+gutter)
+	initH := clampInt(savedWin.Height, minWinH, 1440+gutter, 680+gutter)
 
-	mygo.SetFrontend(resolveFrontendFS())
-	mygo.BindAs("DesktopHost", hostSvc.API())
+	appState := nativeui.NewAppState(nil, hostSvc, nil)
+	appPtr.Store(appState)
+
+	stopCh := make(chan struct{})
+	var stopOnce sync.Once
+	var rtMu sync.Mutex
+	var jsRT *jsruntime.Runtime
+
+	shutdown := func() {
+		stopOnce.Do(func() {
+			close(stopCh)
+			rtMu.Lock()
+			rt := jsRT
+			jsRT = nil
+			rtMu.Unlock()
+			if rt != nil {
+				ctx, cancel := context.WithTimeout(context.Background(), 1200*time.Millisecond)
+				_ = rt.FlushPersistence(ctx)
+				cancel()
+				_ = rt.Close()
+			}
+		})
+	}
+	defer shutdown()
 
 	mygo.App.WhenReady(func() {
 		win := mygo.NewWindow(mygo.WindowOptions{
 			Title:           "痕迹 AI",
-			URL:             "/",
 			Hidden:          true,
 			Width:           initW,
 			Height:          initH,
-			MinWidth:        300,
-			MinHeight:       460,
+			MinWidth:        minWinW,
+			MinHeight:       minWinH,
 			Frameless:       true,
-			CornerRadius:    8,
+			Transparent:     true,
+			DisableResize:   true,
+			DisableShadow:   true,
 			SkipTaskbar:     true,
 			DisableMinimize: true,
 			DisableMaximize: true,
-			BackgroundColor: "#535353",
+			Content:         ui.View(nativeui.NewNativeCompanionView(appState)),
 		})
+		appState.Win = win
 		hostSvc.AttachWindow(win)
+
+		win.OnFileDrop(func(e *mygo.FileDropEvent) {
+			if e == nil || len(e.Paths) == 0 {
+				return
+			}
+			paths := append([]string(nil), e.Paths...)
+			appState.PostUI(func() {
+				appState.DroppedFiles.Set(paths)
+			})
+		})
+
 		win.OnReadyToShow(func() {
 			follower := follow.Start(win.NativeHandle())
+			appState.Follower = follower
 			hostSvc.AttachFollower(follower)
 			follower.SetOnStateChange(func(st follow.WindowState) {
 				hostSvc.SaveWindowState(st)
@@ -90,18 +157,58 @@ func main() {
 				follower.Restore(savedWin)
 			}
 			win.ShowInactive()
+
 			present := func() {
-				if hostSvc.IsCollapsed() {
-					hostSvc.SetCollapsed(false)
-				}
+				appState.ExpandFromBall()
 				win.ShowInactive()
 				follower.Present()
 			}
 			watchInstanceWake(present)
+
 			win.OnClosed(func() {
+				shutdown()
 				follower.Stop()
 			})
+
+			// Start Photoshop bridge loop immediately in parallel with JS runtime boot.
 			go hostSvc.RunBridgeLoop(follower, present)
+
+			// Boot in-process QuickJS-NG headless TS host (~74ms warm bytecode).
+			go func() {
+				bootCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+				defer cancel()
+				rt, startErr := jsruntime.Start(bootCtx, jsruntime.Config{
+					HostService: hostSvc,
+					HTTPClient:  sharedHTTP,
+					BundleJS:    payload.BundleJS,
+					BundleGzip:  payload.BundleGzip,
+					DLLPath:     payload.DLLPath,
+					DLLGzip:     payload.DLLGzip,
+					CacheDir:    filepath.Join(hostSvc.ConfigDir(), "runtime"),
+					OnUIMessage: appState.HandleUIMessage,
+				})
+				if startErr != nil {
+					log.Printf("start headless jsruntime failed: %v", startErr)
+					appState.PushToast("error", "核心引擎启动失败: "+startErr.Error())
+					return
+				}
+
+				select {
+				case <-stopCh:
+					_ = rt.Close()
+					return
+				default:
+				}
+
+				rtMu.Lock()
+				jsRT = rt
+				rtMu.Unlock()
+
+				appState.AttachRuntime(rt)
+				rt.EmitPsStatus(appState.BridgeStatus.Peek())
+				appState.HydrateCatalogAndIcons()
+				appState.StartBackgroundServices(stopCh)
+			}()
 		})
 	})
 

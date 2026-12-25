@@ -102,7 +102,8 @@
 
 ```bash
 pnpm install                            # 安装前端依赖
-MODE=package pnpm companion:build       # 构建悬浮窗前端产物至 installer/build/companion-web
+MODE=package pnpm companion:build       # 构建悬浮窗无头 TS 运行时至 installer/build/companion-headless
+pnpm qjs:build                          # 使用 MSVC 构建 QuickJS-NG 原生运行时 DLL（henji_qjs.dll）
 pnpm typecheck && pnpm lint             # 类型与静态检查
 pnpm test src/path/to/target.spec.ts    # 精准单测（单次最多 5 个文件）
 pnpm release:verify                     # 校验全部版本文件与 CHANGELOG.md 一致性

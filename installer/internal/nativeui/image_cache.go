@@ -78,6 +78,13 @@ func NewImageCache(rt *jsruntime.Runtime, historyDir string, httpClient *http.Cl
 	}
 }
 
+// SetRuntime binds or updates the jsruntime used to read blob:henji/ URLs.
+func (c *ImageCache) SetRuntime(rt *jsruntime.Runtime) {
+	c.mu.Lock()
+	c.rt = rt
+	c.mu.Unlock()
+}
+
 // SetOnReady registers a callback invoked on the UI thread (caller dispatches) when any image finishes decoding.
 func (c *ImageCache) SetOnReady(fn func()) {
 	c.mu.Lock()
@@ -253,12 +260,15 @@ func (c *ImageCache) fetchRawBytes(rawURI string) ([]byte, string, error) {
 	case strings.HasPrefix(rawURI, "henji-asset://history/"):
 		return c.readHistoryAsset(rawURI)
 	case strings.HasPrefix(rawURI, "blob:"):
-		if c.rt == nil {
+		c.mu.Lock()
+		rt := c.rt
+		c.mu.Unlock()
+		if rt == nil {
 			return nil, "", errors.New("jsruntime unavailable for blob URL")
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		return c.rt.ReadBlob(ctx, rawURI)
+		return rt.ReadBlob(ctx, rawURI)
 	case strings.HasPrefix(rawURI, "data:"):
 		return decodeDataURL(rawURI)
 	case strings.HasPrefix(rawURI, "http://") || strings.HasPrefix(rawURI, "https://"):

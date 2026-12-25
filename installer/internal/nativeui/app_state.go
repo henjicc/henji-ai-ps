@@ -197,6 +197,14 @@ func (a *AppState) AttachUIContext(c *ui.Context) {
 	a.uiCtxMu.Unlock()
 }
 
+// AttachRuntime binds the booted QuickJS-NG runtime to AppState and ImageCache.
+func (a *AppState) AttachRuntime(rt *jsruntime.Runtime) {
+	a.RT = rt
+	if a.Images != nil {
+		a.Images.SetRuntime(rt)
+	}
+}
+
 // SetCollapseHandler registers MountShell's collapse/expand orchestrator so external wakes
 // (e.g. single-instance IPC or Photoshop menu command) can smoothly expand from the ball.
 func (a *AppState) SetCollapseHandler(fn func(bool)) {

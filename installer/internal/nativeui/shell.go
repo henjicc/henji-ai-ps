@@ -36,6 +36,7 @@ type ShellViews struct {
 func MountShell(a *AppState, views ShellViews) {
 	c := ui.Current()
 	a.AttachUIContext(c)
+	c.Root().Style(s.Background(s.Transparent))
 	reduce := c.Preferences().ReduceMotion
 
 	ui.Effect(func() {
@@ -193,16 +194,41 @@ func MountShell(a *AppState, views ShellViews) {
 	})
 
 	// Transparent stage filling the entire OS window.
-	stage := ui.Box().Style(
-		s.Width(s.Fill),
-		s.Height(s.Fill),
-		s.Background(s.Transparent),
-		s.Overflow(s.Clip),
-	)
-	stage.Children(func() {
+	// Use ui.NewMemo + reactive style closures + ui.LiveOpacity so the 120Hz MorphSpring
+	// animation runs purely in GPU property interpolation with zero subtree rebuilds per frame.
+	var lastRegion mygo.Rectangle
+	var hasLastRegion bool
+	syncInputRegion := func(w, h float32, f MorphFrame, tight bool) {
+		if a.Win == nil || a.Win.IsDestroyed() {
+			return
+		}
+		var rect mygo.Rectangle
+		if tight {
+			rect = mygo.Rectangle{
+				X:      int(math.Round(float64(FloatingMargin))),
+				Y:      int(math.Round(float64(FloatingMargin))),
+				Width:  int(math.Round(float64(BallDiameter))),
+				Height: int(math.Round(float64(BallDiameter))),
+			}
+		} else {
+			rect = mygo.Rectangle{
+				X:      max(0, int(math.Floor(float64(f.X-4)))),
+				Y:      max(0, int(math.Floor(float64(f.Y-4)))),
+				Width:  int(math.Ceil(float64(f.W + 8))),
+				Height: int(math.Ceil(float64(f.H + 8))),
+			}
+		}
+		if hasLastRegion && lastRegion == rect {
+			return
+		}
+		hasLastRegion = true
+		lastRegion = rect
+		a.Win.SetInputRegion([]mygo.Rectangle{rect})
+	}
+
+	frameMemo := ui.NewMemo(func() MorphFrame {
 		sz := c.Size().Get()
-		stageW := sz.Width
-		stageH := sz.Height
+		stageW, stageH := sz.Width, sz.Height
 		if stageW <= 0 {
 			stageW = float32(savedPanelW)
 		}
@@ -210,12 +236,8 @@ func MountShell(a *AppState, views ShellViews) {
 			stageH = float32(savedPanelH)
 		}
 		p := a.Palette()
-		t := morphAnim.Get()
-		tight := ballWindowTight.Get()
-
-		var frame MorphFrame
-		if tight {
-			frame = MorphFrame{
+		if ballWindowTight.Get() {
+			return MorphFrame{
 				X:            FloatingMargin,
 				Y:            FloatingMargin,
 				W:            BallDiameter,
@@ -225,55 +247,64 @@ func MountShell(a *AppState, views ShellViews) {
 				BallOpacity:  1,
 				Bg:           p.BallBg,
 			}
-		} else {
-			frame = EvalMorphFrame(stageW, stageH, a.AnchorLeft.Get(), t, p)
 		}
-		updateInputRegion(stageW, stageH, frame, tight)
+		return EvalMorphFrame(stageW, stageH, a.AnchorLeft.Get(), morphAnim.Get(), p)
+	})
 
-		borderCol := p.Border
-		if frame.BallOpacity > 0.5 {
-			borderCol = s.RGBA(255, 255, 255, 0.22)
-		}
+	ui.Effect(func() {
+		sz := c.Size().Get()
+		syncInputRegion(sz.Width, sz.Height, frameMemo.Get(), ballWindowTight.Get())
+	})
 
+	stage := ui.Box().Style(
+		s.Width(s.Fill),
+		s.Height(s.Fill),
+		s.Background(s.Transparent),
+		s.Overflow(s.Clip),
+	)
+	stage.Children(func() {
 		// Morphing GPU surface card (smoothly transitions between circular 52px ball & rounded panel).
 		card := ui.Box().Key("companion-card").Style(
 			s.Position(s.Absolute),
-			s.Left(frame.X),
-			s.Top(frame.Y),
-			s.Width(frame.W),
-			s.Height(frame.H),
-			s.Radius(frame.Radius),
-			s.Background(frame.Bg),
+			s.Left(func() float32 { return frameMemo.Get().X }),
+			s.Top(func() float32 { return frameMemo.Get().Y }),
+			s.Width(func() float32 { return frameMemo.Get().W }),
+			s.Height(func() float32 { return frameMemo.Get().H }),
+			s.Radius(func() float32 { return frameMemo.Get().Radius }),
+			s.Background(func() s.Color { return frameMemo.Get().Bg }),
 			s.BorderWidth(1),
-			s.BorderColor(borderCol),
-			s.Shadow(FloatingShadowLayers(p)),
+			s.BorderColor(func() s.Color {
+				if frameMemo.Get().BallOpacity > 0.5 {
+					return s.RGBA(255, 255, 255, 0.22)
+				}
+				return a.Palette().Border
+			}),
+			s.Shadow(FloatingShadowLayers(a.PalettePeek())),
 			s.Overflow(s.Clip),
 		)
 
 		card.Children(func() {
-			// 1. Floating Ball layer (visible when collapsed or mid-morph)
-			if frame.BallOpacity > 0.02 {
-				renderFloatingBallLayer(a, frame.BallOpacity, func() {
-					toggleCollapse(false)
-				})
-			}
+			// 1. Floating Ball layer (GPU opacity fade + click-through when expanded)
+			renderFloatingBallLayer(a, func() float32 { return frameMemo.Get().BallOpacity }, func() {
+				toggleCollapse(false)
+			})
 
-			// 2. Full Panel layer (visible when expanded or mid-morph)
-			if frame.PanelOpacity > 0.02 {
-				renderFullPanelLayer(a, frame.PanelOpacity, views, func() {
+			// 2. Full Panel layer (unmounted only when settled in tight 84x84 ball mode)
+			ui.Show(func() bool { return !ballWindowTight.Get() }, func() {
+				renderFullPanelLayer(a, func() float32 { return frameMemo.Get().PanelOpacity }, views, func() {
 					toggleCollapse(true)
 				})
-			}
+			})
 		})
 
-		// 3. Frameless 8-edge invisible resize handles (only when fully expanded)
-		if !tight && !a.Collapsed.Get() && a.Win != nil {
-			renderWindowResizeHandles(a, frame)
-		}
+		// 3. Frameless invisible resize handles (only when fully expanded)
+		ui.Show(func() bool { return !ballWindowTight.Get() && !a.Collapsed.Get() && a.Win != nil }, func() {
+			renderWindowResizeHandles(a, frameMemo.Get())
+		})
 	})
 }
 
-func renderFloatingBallLayer(a *AppState, opacity float32, onExpand func()) {
+func renderFloatingBallLayer(a *AppState, opacityFn func() float32, onExpand func()) {
 	var pressX, pressY float32
 	var dragging bool
 	var moved bool
@@ -284,9 +315,9 @@ func renderFloatingBallLayer(a *AppState, opacity float32, onExpand func()) {
 		s.Radius(BallRadius),
 		s.Align(s.Center),
 		s.Justify(s.Center),
-		s.Opacity(opacity),
+		ui.LiveOpacity(opacityFn),
 		s.Cursor(s.CursorPointer),
-	)
+	).PassThrough(func() bool { return !a.Collapsed.Get() })
 	ball.OnPointer(func(ev ui.PointerEvent) {
 		switch ev.Kind {
 		case ui.PointerPress:
@@ -333,18 +364,17 @@ func renderFloatingBallLayer(a *AppState, opacity float32, onExpand func()) {
 	})
 }
 
-func renderFullPanelLayer(a *AppState, opacity float32, views ShellViews, onCollapse func()) {
-	p := a.Palette()
-	snap := a.Snapshot.Get()
-	st := a.BridgeStatus.Get()
-
+func renderFullPanelLayer(a *AppState, opacityFn func() float32, views ShellViews, onCollapse func()) {
 	panel := ui.Column().Key("companion-panel").Style(
 		s.Position(s.Absolute),
 		s.Insets(0),
-		s.Opacity(opacity),
-		s.Background(p.Bg),
-	)
+		ui.LiveOpacity(opacityFn),
+		s.Background(func() s.Color { return a.Palette().Bg }),
+	).PassThrough(func() bool { return a.Collapsed.Get() })
 	panel.Children(func() {
+		p := a.Palette()
+		snap := a.Snapshot.Get()
+		st := a.BridgeStatus.Get()
 		// 1. Companion Titlebar (draggable without stealing PS focus)
 		renderTitlebar(a, st, onCollapse)
 
