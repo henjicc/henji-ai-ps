@@ -1,5 +1,13 @@
 import { NO_DOCUMENT_ID } from "../../core/types/artboard";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import {
   ArrowLeftRight,
   ArrowUpRight,
@@ -186,7 +194,13 @@ function formatTaskLiveStageLabel(task: SerializedTask): string | null {
   return null;
 }
 
-function TaskProgressView({ task }: { task: SerializedTask }) {
+function TaskProgressView({
+  task,
+  active,
+}: {
+  task: SerializedTask;
+  active: boolean;
+}) {
   const targetCount = Math.max(
     1,
     task.liveState?.targetCount ?? task.targetCount ?? 1,
@@ -200,10 +214,11 @@ function TaskProgressView({ task }: { task: SerializedTask }) {
     queuedOnly;
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
-    if (hasDiscreteProgress) return;
+    if (!active || hasDiscreteProgress) return;
+    setNow(Date.now());
     const timer = setInterval(() => setNow(Date.now()), 500);
     return () => clearInterval(timer);
-  }, [hasDiscreteProgress]);
+  }, [active, hasDiscreteProgress]);
 
   const progress = computeLiveTaskProgress(task, now);
   const liveLabel = formatTaskLiveStageLabel(task);
@@ -224,17 +239,92 @@ function TaskProgressView({ task }: { task: SerializedTask }) {
   );
 }
 
-function TaskRowView({
-  task,
-  activeDocumentId,
-  onOpenPreview,
-  onUseAsReference,
-}: {
+function sameArray<T>(a: readonly T[] | undefined, b: readonly T[] | undefined): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function isSameSerializedTask(a: SerializedTask, b: SerializedTask): boolean {
+  if (a === b) return true;
+  if (
+    a.taskId !== b.taskId ||
+    a.documentId !== b.documentId ||
+    a.documentName !== b.documentName ||
+    a.tabType !== b.tabType ||
+    a.attachCanvas !== b.attachCanvas ||
+    a.modelId !== b.modelId ||
+    a.prompt !== b.prompt ||
+    a.status !== b.status ||
+    a.stage !== b.stage ||
+    a.progress !== b.progress ||
+    a.estimatedSeconds !== b.estimatedSeconds ||
+    a.createdAt !== b.createdAt ||
+    a.completedAt !== b.completedAt ||
+    a.errorMessage !== b.errorMessage ||
+    a.thumbnailsReady !== b.thumbnailsReady ||
+    a.currentSelectedIndex !== b.currentSelectedIndex ||
+    a.hasPlacedLayer !== b.hasPlacedLayer ||
+    a.hasPendingPlacement !== b.hasPendingPlacement ||
+    a.isOpen !== b.isOpen ||
+    a.canPlace !== b.canPlace ||
+    a.deferredHistory !== b.deferredHistory ||
+    a.interrupted !== b.interrupted ||
+    a.hasCheckpoint !== b.hasCheckpoint ||
+    a.toolResultKind !== b.toolResultKind ||
+    a.canPlaceToArtboard !== b.canPlaceToArtboard ||
+    a.targetCount !== b.targetCount ||
+    a.failedSubtasks !== b.failedSubtasks
+  ) {
+    return false;
+  }
+  if (
+    !sameArray(a.resultUrls, b.resultUrls) ||
+    !sameArray(a.fullResultUrls, b.fullResultUrls) ||
+    !sameArray(a.resultIsSvg, b.resultIsSvg)
+  ) {
+    return false;
+  }
+  const la = a.liveState;
+  const lb = b.liveState;
+  if (la === lb) return true;
+  if (!la || !lb) return false;
+  return (
+    la.phase === lb.phase &&
+    la.stage === lb.stage &&
+    la.progress === lb.progress &&
+    la.queuePosition === lb.queuePosition &&
+    la.currentNodeTitle === lb.currentNodeTitle &&
+    la.step === lb.step &&
+    la.maxSteps === lb.maxSteps &&
+    la.providerId === lb.providerId &&
+    la.activeSlots === lb.activeSlots &&
+    la.queuedSlots === lb.queuedSlots &&
+    la.completedCount === lb.completedCount &&
+    la.failedCount === lb.failedCount &&
+    la.targetCount === lb.targetCount
+  );
+}
+
+interface TaskRowViewProps {
   task: SerializedTask;
+  active: boolean;
+  language: string;
   activeDocumentId: number | null;
   onOpenPreview: (task: SerializedTask, index: number) => void;
   onUseAsReference: (url: string, name?: string) => void;
-}) {
+}
+
+const TaskRowView = memo(function TaskRowView({
+  task,
+  active,
+  activeDocumentId,
+  onOpenPreview,
+  onUseAsReference,
+}: TaskRowViewProps) {
   const rowRef = useRef<HTMLElement>(null);
   const needsAutoLoad = shouldAutoLoadTaskAssets(task);
   const [assetLoadState, setAssetLoadState] = useState<
@@ -440,7 +530,7 @@ function TaskRowView({
         </div>
       </div>
 
-      {task.status === "running" && <TaskProgressView task={task} />}
+      {task.status === "running" && <TaskProgressView task={task} active={active} />}
 
       {task.status === "failed" && task.errorMessage && (
         <div className="ps-task-error">
@@ -819,7 +909,14 @@ function TaskRowView({
       )}
     </article>
   );
-}
+}, (prev, next) =>
+  prev.active === next.active &&
+  prev.language === next.language &&
+  prev.activeDocumentId === next.activeDocumentId &&
+  prev.onOpenPreview === next.onOpenPreview &&
+  prev.onUseAsReference === next.onUseAsReference &&
+  isSameSerializedTask(prev.task, next.task),
+);
 
 function groupTasks(
   tasks: SerializedTask[],
@@ -840,9 +937,11 @@ function groupTasks(
 
 export function TasksTabView({
   snapshot,
+  active = true,
   onUseAsReference,
 }: {
   snapshot: HostSnapshot;
+  active?: boolean;
   onUseAsReference: (url: string, name?: string) => void;
 }) {
   const [filter, setFilter] = useState<"all" | "current">("all");
@@ -856,6 +955,12 @@ export function TasksTabView({
     placementTracker.getSnapshot,
     placementTracker.getSnapshot,
   );
+  const handleOpenPreview = useCallback(
+    (target: SerializedTask, index: number) => {
+      setPreview({ taskId: target.taskId, index });
+    },
+    [],
+  );
 
   const previewTask = preview
     ? snapshot.tasks.find((item) => item.taskId === preview.taskId) ?? null
@@ -866,14 +971,15 @@ export function TasksTabView({
 
   const effectiveFilter =
     snapshot.activeDocumentId == null ? "all" : filter;
-  const currentDocTasks =
-    snapshot.activeDocumentId == null
-      ? []
-      : snapshot.tasks.filter(
-          (task) => task.documentId === snapshot.activeDocumentId,
-        );
-  const visible = effectiveFilter === "current" ? currentDocTasks : snapshot.tasks;
-  const groups = groupTasks(visible, snapshot.activeDocumentId);
+  const groups = useMemo(() => {
+    const visible =
+      effectiveFilter === "current" && snapshot.activeDocumentId != null
+        ? snapshot.tasks.filter(
+            (task) => task.documentId === snapshot.activeDocumentId,
+          )
+        : snapshot.tasks;
+    return groupTasks(visible, snapshot.activeDocumentId);
+  }, [effectiveFilter, snapshot.activeDocumentId, snapshot.tasks]);
   const hasFinished = snapshot.tasks.some((task) => task.status !== "running");
   const hasRunningComfyTask = snapshot.tasks.some(
     (task) => task.status === "running" && task.modelId.startsWith("comfyui:"),
@@ -943,7 +1049,7 @@ export function TasksTabView({
       {hasRunningComfyTask &&
         snapshot.settings.showComfyTelemetry &&
         snapshot.settings.comfyConfig.enabled && (
-          <ComfyTelemetryStrip active fastPoll />
+          <ComfyTelemetryStrip active={active} fastPoll />
         )}
 
       {issue && (
@@ -996,10 +1102,10 @@ export function TasksTabView({
                   <TaskRowView
                     key={task.taskId}
                     task={task}
+                    active={active}
+                    language={snapshot.settings.language}
                     activeDocumentId={snapshot.activeDocumentId}
-                    onOpenPreview={(target, index) =>
-                      setPreview({ taskId: target.taskId, index })
-                    }
+                    onOpenPreview={handleOpenPreview}
                     onUseAsReference={onUseAsReference}
                   />
                 ))}

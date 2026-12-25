@@ -1024,10 +1024,19 @@ export function createDesktopPhotoshop(
       skipFallbackExport?: boolean;
     }) {
       return enqueueBridgeOp(async () => {
+        const docId = options?.documentID ?? cachedActiveDoc?.id ?? 0;
+        const targetDoc =
+          cachedDocuments.find((d) => d.id === docId) ?? cachedActiveDoc;
         const resp = await bridge.call<DesktopCapturePixelsResponse>(
           "DesktopHost.PsCapturePixels",
           {
-            documentId: options?.documentID ?? cachedActiveDoc?.id ?? 0,
+            documentId: docId,
+            ...(targetDoc && targetDoc.width > 0 && targetDoc.height > 0
+              ? {
+                  documentWidth: targetDoc.width,
+                  documentHeight: targetDoc.height,
+                }
+              : {}),
             layerId: options?.layerID ?? 0,
             sourceBounds: options?.sourceBounds
               ? {

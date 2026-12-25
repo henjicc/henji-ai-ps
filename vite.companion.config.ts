@@ -103,9 +103,19 @@ function companionHtml(): string {
     body.collapsed #floating-ball {
       display: flex;
     }
+    html.expanding,
+    body.expanding {
+      background: var(--uxp-host-background-color, #535353);
+    }
+    body.expanding #floating-ball {
+      opacity: 0;
+      pointer-events: none;
+    }
     #floating-ball svg {
-      width: 100%;
-      height: 100%;
+      width: 52px;
+      height: 52px;
+      max-width: 100%;
+      max-height: 100%;
       display: block;
       pointer-events: none;
     }

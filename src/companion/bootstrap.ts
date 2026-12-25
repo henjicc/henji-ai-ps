@@ -116,6 +116,10 @@ function updateHeaderStatus(status: DesktopBridgeStatus): void {
   const bannerText = document.getElementById("ps-banner-text");
   const reconnectBtn = document.getElementById("btn-reconnect");
   if (typeof status.collapsed === "boolean") {
+    if (!status.collapsed) {
+      document.documentElement.classList.remove("expanding");
+      document.body.classList.remove("expanding");
+    }
     document.documentElement.classList.toggle("collapsed", status.collapsed);
     document.body.classList.toggle("collapsed", status.collapsed);
   }
@@ -252,6 +256,8 @@ async function boot(): Promise<void> {
   const collapseBtn = document.getElementById("btn-collapse");
   let togglingCollapse = false;
   const applyCollapsedClass = (on: boolean) => {
+    document.documentElement.classList.remove("expanding");
+    document.body.classList.remove("expanding");
     document.documentElement.classList.toggle("collapsed", on);
     document.body.classList.toggle("collapsed", on);
   };
@@ -261,6 +267,10 @@ async function boot(): Promise<void> {
     const prev = document.body.classList.contains("collapsed");
     if (next) {
       applyCollapsedClass(true);
+    } else if (prev) {
+      // Hide the 52px ball before the OS window widens so WebView2 never flashes a stretched icon.
+      document.documentElement.classList.add("expanding");
+      document.body.classList.add("expanding");
     }
     try {
       const actual = await bridge.call<boolean>("DesktopHost.SetCollapsed", next);

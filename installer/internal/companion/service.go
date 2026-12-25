@@ -1252,6 +1252,33 @@ func (s *HostService) docProfileFromLastState(docID int) string {
 	return ""
 }
 
+func (s *HostService) docDimensionsFromLastState(docID int) (int, int) {
+	s.psMu.Lock()
+	defer s.psMu.Unlock()
+	m, ok := s.lastState.(map[string]any)
+	if !ok {
+		return 0, 0
+	}
+	docs, ok := m["documents"].([]any)
+	if !ok {
+		return 0, 0
+	}
+	targetID := docID
+	if targetID <= 0 {
+		targetID = intFromAny(m["activeDocumentId"])
+	}
+	for _, rawDoc := range docs {
+		dm, ok := rawDoc.(map[string]any)
+		if !ok {
+			continue
+		}
+		if intFromAny(dm["id"]) == targetID {
+			return intFromAny(dm["width"]), intFromAny(dm["height"])
+		}
+	}
+	return 0, 0
+}
+
 // preprocessBatchPlayDescriptors converts raster files referenced by placeEvent /
 // placedLayerReplaceContents into document-ICC-matched PNGs so every placement path
 // (including auto-alignment, artboards, ComfyUI, upscale, and WebP outputs on PS 2021)
@@ -1384,6 +1411,11 @@ func (s *HostService) PsCapturePixels(ctx context.Context, req psbridge.CaptureR
 	host, err := s.activeHost()
 	if err != nil {
 		return nil, err
+	}
+	if req.DocumentWidth <= 0 || req.DocumentHeight <= 0 {
+		if w, h := s.docDimensionsFromLastState(req.DocumentID); w > 0 && h > 0 {
+			req.DocumentWidth, req.DocumentHeight = w, h
+		}
 	}
 	ctx, cancel := context.WithTimeout(ctx, actionLimit)
 	defer cancel()
@@ -1906,7 +1938,8 @@ func (s *HostService) RunBridgeLoop(follower *follow.Follower, onOpen func()) {
 func isSelectionOnlyEvent(name string) bool {
 	switch name {
 	case "addTo", "subtractFrom", "intersectWith", "expand", "contract",
-		"feather", "smooth", "border", "grow", "similar", "inverse":
+		"feather", "smooth", "border", "grow", "similar", "inverse",
+		"deselect", "selectAll", "selectNoLayers", "exchange", "reset":
 		return true
 	default:
 		return false

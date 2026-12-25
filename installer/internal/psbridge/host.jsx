@@ -768,7 +768,7 @@ $.global.henji = (function () {
         var doc = (args && args.documentId) ? findDocument(args.documentId) : prev;
         if (app.activeDocument !== doc) app.activeDocument = doc;
         try {
-            var sheetToLayerId = buildSheetIndexToLayerIdMap(doc.id);
+            var sheetToLayerId = (args && args.skipLayerMap) ? {} : buildSheetIndexToLayerIdMap(doc.id);
             var opts = new ActionDescriptor();
             opts.putInteger(c("hjMd"), 1);
             opts.putInteger(c("hjMx"), (args && args.maxEdge > 0) ? Math.round(args.maxEdge) : 56);

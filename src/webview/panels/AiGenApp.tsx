@@ -296,22 +296,30 @@ export function AiGenApp() {
   const hasSnapshot = snapshot !== null;
   const comfyEnabled = snapshot?.settings.comfyConfig.enabled ?? false;
   const comfyBaseUrl = snapshot?.settings.comfyConfig.baseUrl ?? "";
+  const lastComfyAutoSyncAtRef = useRef(0);
 
   useEffect(() => {
     if (!hasSnapshot) return;
-    const triggerAutoSync = () => {
+    const triggerAutoSync = (force = false) => {
+      const now = Date.now();
+      const minGapMs = comfyEnabled ? 8_000 : 30_000;
+      if (!force && now - lastComfyAutoSyncAtRef.current < minGapMs) {
+        return;
+      }
+      lastComfyAutoSyncAtRef.current = now;
       void rpc("comfy.autoSync").catch(() => {});
     };
     if (comfyEnabled && comfyBaseUrl.trim()) {
-      triggerAutoSync();
+      triggerAutoSync(true);
     }
+    const handleFocus = () => triggerAutoSync(false);
     const handleVisibility = () => {
-      if (!document.hidden) triggerAutoSync();
+      if (!document.hidden) triggerAutoSync(false);
     };
-    window.addEventListener("focus", triggerAutoSync);
+    window.addEventListener("focus", handleFocus);
     document.addEventListener("visibilitychange", handleVisibility);
     return () => {
-      window.removeEventListener("focus", triggerAutoSync);
+      window.removeEventListener("focus", handleFocus);
       document.removeEventListener("visibilitychange", handleVisibility);
     };
   }, [hasSnapshot, comfyEnabled, comfyBaseUrl]);
@@ -575,6 +583,7 @@ export function AiGenApp() {
           >
             <TasksTabView
               snapshot={snapshot}
+              active={!overlayOpen && !showOnboardingView && tab === "tasks"}
               onUseAsReference={handleUseAsReference}
             />
           </div>

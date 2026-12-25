@@ -11,6 +11,7 @@ import (
 	"image/color"
 	_ "image/jpeg"
 	"image/png"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -33,6 +34,8 @@ type PixelBounds struct {
 // CaptureRegionRequest describes an imaging.getPixels / imaging.getSelection request.
 type CaptureRegionRequest struct {
 	DocumentID         int          `json:"documentId"`
+	DocumentWidth      int          `json:"documentWidth,omitempty"`
+	DocumentHeight     int          `json:"documentHeight,omitempty"`
 	LayerID            int          `json:"layerId,omitempty"`
 	SourceBounds       *PixelBounds `json:"sourceBounds,omitempty"`
 	TargetWidth        int          `json:"targetWidth,omitempty"`
@@ -457,6 +460,22 @@ func (h *Host) CaptureRegion(ctx context.Context, req CaptureRegionRequest) (*Ca
 		return h.captureLayerRegion(ctx, req)
 	}
 
+	// Fast zero-flash mipmap composite path (bridge v0.4.0+): reads Photoshop's native
+	// downscaled document composite (ignoring active selection) so canvas thumbnails,
+	// artboard previews, and red-box full-canvas references never ship 50MB+ raw pixels
+	// or flash a duplicate document tab.
+	pyramidEdge, pyramidSrcArea, pyramidDstArea, canPyramid := 0, int64(0), int64(0), false
+	if !req.SelectionOnly && h.supportsLayerPack() && req.DocumentWidth > 0 && req.DocumentHeight > 0 && req.TargetWidth > 0 && req.TargetHeight > 0 {
+		pyramidEdge, pyramidSrcArea, pyramidDstArea, canPyramid = computePyramidCompEdge(
+			req.DocumentWidth, req.DocumentHeight, req.SourceBounds, req.TargetWidth, req.TargetHeight,
+		)
+		if canPyramid && (pyramidSrcArea > pyramidDstArea*4 || req.SkipFallbackExport) {
+			if fastRes, ok := h.captureScaledComposite(ctx, req, pyramidEdge); ok {
+				return fastRes, nil
+			}
+		}
+	}
+
 	// Fast path for large-canvas previews (e.g. 10,000x10,000 -> 512x512): avoid shipping 400MB+ over IPC.
 	skipRawMemoryCapture := false
 	if !req.SelectionOnly && req.SourceBounds != nil && req.TargetWidth > 0 && req.TargetHeight > 0 {
@@ -516,6 +535,13 @@ func (h *Host) CaptureRegion(ctx context.Context, req CaptureRegionRequest) (*Ca
 			}
 		} else if req.SelectionOnly {
 			return &CaptureRegionResult{HasSelection: false}, nil
+		}
+	}
+
+	if srgbImg == nil && canPyramid {
+		if fastRes, ok := h.captureScaledComposite(ctx, req, pyramidEdge); ok {
+			fastRes.HasSelection = mask != nil
+			return fastRes, nil
 		}
 	}
 
@@ -727,6 +753,141 @@ func extractColorRegion(img image.Image, originX, originY, originRight, originBo
 	} else {
 		draw.BiLinear.Scale(rgba, rgba.Rect, img, crop, draw.Src, nil)
 	}
+	return finalizeColorRegion(rgba, outBounds, applyAlpha, hasSelection)
+}
+
+func computePyramidCompEdge(docW, docH int, reqBounds *PixelBounds, targetW, targetH int) (compEdge int, srcArea int64, dstArea int64, ok bool) {
+	if docW <= 0 || docH <= 0 || targetW <= 0 || targetH <= 0 {
+		return 0, 0, 0, false
+	}
+	reqW, reqH := docW, docH
+	if reqBounds != nil {
+		cl := max(0, reqBounds.Left)
+		ct := max(0, reqBounds.Top)
+		cr := min(docW, reqBounds.Right)
+		cb := min(docH, reqBounds.Bottom)
+		if cr <= cl || cb <= ct {
+			return 0, 0, 0, false
+		}
+		reqW, reqH = cr-cl, cb-ct
+	}
+	srcArea = int64(reqW) * int64(reqH)
+	dstArea = int64(targetW) * int64(targetH)
+	effW := min(targetW, reqW)
+	effH := min(targetH, reqH)
+	needMax := math.Max(
+		float64(docW)*float64(effW)/float64(reqW),
+		float64(docH)*float64(effH)/float64(reqH),
+	)
+	if needMax > 1024 {
+		return 0, srcArea, dstArea, false
+	}
+	compEdge = int(math.Ceil(needMax * 1.25))
+	if compEdge < 16 {
+		compEdge = 16
+	}
+	if docMax := max(docW, docH); compEdge > docMax {
+		compEdge = docMax
+	}
+	if compEdge > 1024 {
+		compEdge = 1024
+	}
+	return compEdge, srcArea, dstArea, true
+}
+
+func (h *Host) captureScaledComposite(ctx context.Context, req CaptureRegionRequest, compEdge int) (*CaptureRegionResult, bool) {
+	callArgs := map[string]any{
+		"maxEdge":      8,
+		"maxCount":     1,
+		"compEdge":     compEdge,
+		"skipLayerMap": true,
+	}
+	if req.DocumentID > 0 {
+		callArgs["documentId"] = req.DocumentID
+	}
+	var info struct {
+		DocumentID int `json:"documentId"`
+		Depth      int `json:"depth"`
+	}
+	pixels, err := h.request(ctx, "captureLayerThumbnails", callArgs, &info)
+	if err != nil || len(pixels) == 0 {
+		return nil, false
+	}
+	pack, derr := decodeLayerPack(pixels)
+	if derr != nil || !pack.HasComposite {
+		return nil, false
+	}
+	if len(pack.ICC) > 0 || info.DocumentID > 0 {
+		CacheDocumentProfile(info.DocumentID, pack.ICC, info.Depth)
+	}
+	var compEntry *LayerPackEntry
+	for i := range pack.Entries {
+		if pack.Entries[i].SheetID == compositeSheetID {
+			compEntry = &pack.Entries[i]
+			break
+		}
+	}
+	if compEntry == nil || compEntry.Img == nil {
+		return nil, false
+	}
+	var srgbImg image.Image
+	if prof, perr := parseProfile(pack.ICC); perr == nil {
+		srgbImg = prof.toSRGB(compEntry.Img, false)
+	} else if len(pack.ICC) == 0 {
+		srgbImg = compEntry.Img
+	} else {
+		return nil, false
+	}
+	res := extractScaledCompositeRegion(srgbImg, compEntry.Bounds, req.SourceBounds, req.TargetWidth, req.TargetHeight, req.ApplyAlpha)
+	return res, res != nil
+}
+
+func extractScaledCompositeRegion(img image.Image, docBounds PixelBounds, reqBounds *PixelBounds, targetW, targetH int, applyAlpha bool) *CaptureRegionResult {
+	b := img.Bounds()
+	compW, compH := b.Dx(), b.Dy()
+	docW := docBounds.Right - docBounds.Left
+	docH := docBounds.Bottom - docBounds.Top
+	if compW <= 0 || compH <= 0 || docW <= 0 || docH <= 0 {
+		return nil
+	}
+	cl, ct, cr, cb := docBounds.Left, docBounds.Top, docBounds.Right, docBounds.Bottom
+	if reqBounds != nil {
+		cl = max(docBounds.Left, reqBounds.Left)
+		ct = max(docBounds.Top, reqBounds.Top)
+		cr = min(docBounds.Right, reqBounds.Right)
+		cb = min(docBounds.Bottom, reqBounds.Bottom)
+		if cr <= cl || cb <= ct {
+			return nil
+		}
+	}
+	scaleX := float64(compW) / float64(docW)
+	scaleY := float64(compH) / float64(docH)
+	sx0 := int(math.Floor(float64(cl-docBounds.Left) * scaleX))
+	sy0 := int(math.Floor(float64(ct-docBounds.Top) * scaleY))
+	sx1 := int(math.Ceil(float64(cr-docBounds.Left) * scaleX))
+	sy1 := int(math.Ceil(float64(cb-docBounds.Top) * scaleY))
+	sx0 = max(0, min(compW-1, sx0))
+	sy0 = max(0, min(compH-1, sy0))
+	sx1 = max(sx0+1, min(compW, sx1))
+	sy1 = max(sy0+1, min(compH, sy1))
+	crop := image.Rect(b.Min.X+sx0, b.Min.Y+sy0, b.Min.X+sx1, b.Min.Y+sy1)
+
+	reqW, reqH := cr-cl, cb-ct
+	dstW, dstH := reqW, reqH
+	if targetW > 0 && targetH > 0 && (targetW < reqW || targetH < reqH) {
+		dstW, dstH = targetW, targetH
+	}
+	rgba := image.NewNRGBA(image.Rect(0, 0, dstW, dstH))
+	if crop.Dx() == dstW && crop.Dy() == dstH {
+		draw.Copy(rgba, image.Point{}, img, crop, draw.Src, nil)
+	} else {
+		draw.BiLinear.Scale(rgba, rgba.Rect, img, crop, draw.Src, nil)
+	}
+	return finalizeColorRegion(rgba, PixelBounds{Left: cl, Top: ct, Right: cr, Bottom: cb}, applyAlpha, false)
+}
+
+func finalizeColorRegion(rgba *image.NRGBA, outBounds PixelBounds, applyAlpha, hasSelection bool) *CaptureRegionResult {
+	dstW, dstH := rgba.Bounds().Dx(), rgba.Bounds().Dy()
 	if !applyAlpha {
 		return &CaptureRegionResult{
 			Width:        dstW,

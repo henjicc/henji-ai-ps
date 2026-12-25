@@ -10,6 +10,7 @@ import {
 import { Crop, Plus, Trash2, X } from "lucide-react";
 import { t } from "../../i18n";
 import { isSvgUrlHint } from "../../core/media/svg-sanitize";
+import { optimizeReferenceBlobToDataUrl } from "../../shared/utils/reference-image-resize";
 import { rpc, showToast } from "../../webview-bridge/client";
 import type { ReferenceImageItem } from "./prompt-editor/types";
 import { PsButton, PsLightbox, PsTooltip } from "./ui";
@@ -49,16 +50,6 @@ function isSvgFile(file: File): boolean {
 function isImageFile(file: File): boolean {
   if (isSvgFile(file)) return false;
   return file.type.startsWith("image/") || IMAGE_EXT_RE.test(file.name);
-}
-
-function readFileAsDataUrl(file: File): Promise<string | null> {
-  return new Promise((resolve) => {
-    const reader = new FileReader();
-    reader.onload = () =>
-      resolve(typeof reader.result === "string" ? reader.result : null);
-    reader.onerror = () => resolve(null);
-    reader.readAsDataURL(file);
-  });
 }
 
 export function ReferenceImagesView({
@@ -247,7 +238,7 @@ export function ReferenceImagesView({
       let skippedSvgUrl = false;
       const loaded = await Promise.all(
         picked.map(async (file): Promise<ReferenceImageItem | null> => {
-          const url = await readFileAsDataUrl(file);
+          const url = await optimizeReferenceBlobToDataUrl(file);
           if (!url) return null;
           if (isSvgUrlHint(url)) {
             skippedSvgUrl = true;

@@ -144,3 +144,53 @@ func TestIsOpaqueAndEncodeJPEGDataURL(t *testing.T) {
 		t.Fatal("expected image with semi-transparent pixel to report false")
 	}
 }
+
+func TestPyramidCompositeEdgeAndRegionCrop(t *testing.T) {
+	// 4000x3000 full canvas -> 160x120 preview uses compact mipmap edge.
+	edge, srcArea, dstArea, ok := computePyramidCompEdge(4000, 3000, &PixelBounds{0, 0, 4000, 3000}, 160, 120)
+	if !ok || edge != 200 || srcArea <= dstArea*4 {
+		t.Fatalf("unexpected full-canvas pyramid calc: edge=%d src=%d dst=%d ok=%v", edge, srcArea, dstArea, ok)
+	}
+	// Multi-artboard document (3000x1500) requesting right-half artboard (1500x1500) at 160x160.
+	edge, _, _, ok = computePyramidCompEdge(3000, 1500, &PixelBounds{1500, 0, 3000, 1500}, 160, 160)
+	if !ok || edge != 400 {
+		t.Fatalf("unexpected artboard pyramid calc: edge=%d ok=%v", edge, ok)
+	}
+	// High-res 2048px export must bypass the 1024px mipmap cap to keep full precision.
+	if _, _, _, ok := computePyramidCompEdge(4000, 3000, &PixelBounds{0, 0, 4000, 3000}, 2048, 1536); ok {
+		t.Fatal("expected 2048px target to bypass 1024px pyramid cap")
+	}
+
+	// Synthesize a 40x20 scaled composite representing a 4000x2000 doc:
+	// left half pure red, right half semi-transparent blue.
+	comp := image.NewNRGBA(image.Rect(0, 0, 40, 20))
+	for y := 0; y < 20; y++ {
+		for x := 0; x < 40; x++ {
+			if x < 20 {
+				comp.SetNRGBA(x, y, color.NRGBA{R: 240, G: 20, B: 10, A: 255})
+			} else {
+				comp.SetNRGBA(x, y, color.NRGBA{R: 0, G: 0, B: 200, A: 128})
+			}
+		}
+	}
+	docBounds := PixelBounds{0, 0, 4000, 2000}
+
+	// Crop left artboard with alpha preserved (4 components).
+	leftRes := extractScaledCompositeRegion(comp, docBounds, &PixelBounds{0, 0, 2000, 2000}, 10, 10, false)
+	if leftRes == nil || leftRes.Width != 10 || leftRes.Height != 10 || leftRes.Components != 4 {
+		t.Fatalf("unexpected left artboard result: %+v", leftRes)
+	}
+	if leftRes.Data[0] != 240 || leftRes.Data[1] != 20 || leftRes.Data[2] != 10 || leftRes.Data[3] != 255 {
+		t.Fatalf("unexpected left artboard pixel: %v", leftRes.Data[:4])
+	}
+
+	// Crop right artboard with applyAlpha=true -> white-matted 3-channel RGB.
+	rightRes := extractScaledCompositeRegion(comp, docBounds, &PixelBounds{2000, 0, 4000, 2000}, 10, 10, true)
+	if rightRes == nil || rightRes.Width != 10 || rightRes.Height != 10 || rightRes.Components != 3 {
+		t.Fatalf("unexpected right artboard result: %+v", rightRes)
+	}
+	// Semi-transparent blue (0, 0, 200, a=128) over white -> (~127, ~127, ~227).
+	if rightRes.Data[0] < 120 || rightRes.Data[0] > 135 || rightRes.Data[2] < 220 {
+		t.Fatalf("expected white-matted semi-transparent blue, got RGB=%v", rightRes.Data[:3])
+	}
+}

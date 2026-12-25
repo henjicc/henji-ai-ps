@@ -26,6 +26,7 @@ import { queryArtboardContext } from "../../../photoshop/queries/artboards";
 import { quickExportLayersToPngBase64 } from "../../../photoshop/queries/layer_export";
 import { captureArtboardAsDataUrl } from "../../../photoshop/queries/thumbnails";
 import { arrayBufferToBase64 } from "../../../shared/utils";
+import { optimizeReferenceBytesToDataUrl } from "../../../shared/utils/reference-image-resize";
 import {
   type StoredTaskReferenceImage,
   TAB_CREATE,
@@ -338,9 +339,16 @@ export const createRpcHandlers: RpcHandlers = {
           rejectedSvg = true;
           continue;
         }
-        const base64 = arrayBufferToBase64(raw);
         const mime = MIME_TYPES[ext] || "image/png";
-        results.push(`data:${mime};base64,${base64}`);
+        const optimized = bytes
+          ? await optimizeReferenceBytesToDataUrl(bytes, mime)
+          : null;
+        if (optimized) {
+          results.push(optimized);
+        } else {
+          const base64 = arrayBufferToBase64(raw);
+          results.push(`data:${mime};base64,${base64}`);
+        }
       } catch (e) {
         console.error(`[RefImage] read failed: ${(file as any).name}`, e);
       }

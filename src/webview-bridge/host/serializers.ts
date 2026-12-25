@@ -200,8 +200,37 @@ export async function resolvePreviewUrl(url: string): Promise<string> {
   }
 }
 
+const serializedTaskCache = new WeakMap<
+  Task,
+  {
+    companion: boolean;
+    rawLive: unknown;
+    persistedKey: string;
+    result: SerializedTask;
+  }
+>();
+
 export async function serializeTask(task: Task): Promise<SerializedTask> {
   const companion = isDesktopCompanionRuntime();
+  const rawLive =
+    task.status === TASK_STATUS_RUNNING
+      ? useTaskLiveStore.getState().byTaskId[task.taskId]
+      : undefined;
+  const persistedKey = companion
+    ? task.resultUrls
+        .map((_, index) => getPersistedResultMeta(task.taskId, index)?.fileName ?? "")
+        .join("|")
+    : "";
+  const cached = serializedTaskCache.get(task);
+  if (
+    cached &&
+    cached.companion === companion &&
+    cached.rawLive === rawLive &&
+    cached.persistedKey === persistedKey
+  ) {
+    return cached.result;
+  }
+
   let previewUrls: string[];
   let fullResultUrls: string[] | undefined;
   let thumbnailsReady = false;
@@ -256,10 +285,6 @@ export async function serializeTask(task: Task): Promise<SerializedTask> {
   const selectedIndex = task.currentSelectedUrl
     ? task.resultUrls.indexOf(task.currentSelectedUrl)
     : -1;
-  const rawLive =
-    task.status === TASK_STATUS_RUNNING
-      ? useTaskLiveStore.getState().byTaskId[task.taskId]
-      : undefined;
   const liveState = rawLive
     ? {
         ...(rawLive.phase ? { phase: rawLive.phase } : {}),
@@ -295,7 +320,7 @@ export async function serializeTask(task: Task): Promise<SerializedTask> {
           : {}),
       }
     : undefined;
-  return {
+  const serialized: SerializedTask = {
     taskId: task.taskId,
     documentId: task.documentId,
     documentName: task.documentName,
@@ -333,6 +358,13 @@ export async function serializeTask(task: Task): Promise<SerializedTask> {
     targetCount: task.targetCount ?? 1,
     failedSubtasks: task.failedSubtasks ?? 0,
   };
+  serializedTaskCache.set(task, {
+    companion,
+    rawLive,
+    persistedKey,
+    result: serialized,
+  });
+  return serialized;
 }
 
 export function serializeComfyRecords(

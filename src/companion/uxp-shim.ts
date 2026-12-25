@@ -176,24 +176,65 @@ export function createDesktopUxpAndOs(
     },
   };
 
+  // In-memory read-through cache for OS credential store: buildHostSnapshot() queries
+  // ~15-20 provider keys on every Photoshop state event; caching avoids repeated LSASS
+  // CredReadW + IPC round-trips while staying strictly coherent across writes/clears.
+  const secretCache = new Map<string, Uint8Array | null>();
+  const inFlightSecretGets = new Map<string, Promise<Uint8Array | null>>();
+  let secretVersion = 0;
+
   const secureStorage = {
     async getItem(key: string): Promise<Uint8Array | null> {
-      const b64 = await bridge.call<string>("DesktopHost.SecretGet", key);
-      if (!b64) return null;
-      return base64ToUint8Array(b64);
+      if (secretCache.has(key)) {
+        const cached = secretCache.get(key) ?? null;
+        return cached ? new Uint8Array(cached) : null;
+      }
+      const existing = inFlightSecretGets.get(key);
+      if (existing) {
+        const res = await existing;
+        return res ? new Uint8Array(res) : null;
+      }
+      const startVersion = secretVersion;
+      const promise = bridge
+        .call<string>("DesktopHost.SecretGet", key)
+        .then((b64) => {
+          const decoded = b64 ? base64ToUint8Array(b64) : null;
+          if (secretVersion === startVersion) {
+            secretCache.set(key, decoded);
+          }
+          return decoded;
+        })
+        .finally(() => {
+          if (inFlightSecretGets.get(key) === promise) {
+            inFlightSecretGets.delete(key);
+          }
+        });
+      inFlightSecretGets.set(key, promise);
+      const res = await promise;
+      return res ? new Uint8Array(res) : null;
     },
     async setItem(key: string, value: Uint8Array): Promise<void> {
+      const snapshot = new Uint8Array(value);
       await bridge.call<void>(
         "DesktopHost.SecretSet",
         key,
-        uint8ArrayToBase64(value),
+        uint8ArrayToBase64(snapshot),
       );
+      secretVersion += 1;
+      inFlightSecretGets.delete(key);
+      secretCache.set(key, snapshot);
     },
     async removeItem(key: string): Promise<void> {
       await bridge.call<void>("DesktopHost.SecretRemove", key);
+      secretVersion += 1;
+      inFlightSecretGets.delete(key);
+      secretCache.set(key, null);
     },
     async clear(): Promise<void> {
       await bridge.call<void>("DesktopHost.SecretClear");
+      secretVersion += 1;
+      inFlightSecretGets.clear();
+      secretCache.clear();
     },
   };
 

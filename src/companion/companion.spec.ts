@@ -120,6 +120,10 @@ describe("companion desktop adapters", () => {
           secretMap.delete(String(args[0]));
           return undefined as T;
         }
+        if (method === "DesktopHost.SecretClear") {
+          secretMap.clear();
+          return undefined as T;
+        }
         return undefined as T;
       },
       on: () => () => {},
@@ -141,6 +145,7 @@ describe("companion desktop adapters", () => {
             setItem: (k: string, v: Uint8Array) => Promise<void>;
             getItem: (k: string) => Promise<Uint8Array | null>;
             removeItem: (k: string) => Promise<void>;
+            clear: () => Promise<void>;
           };
         };
       }
@@ -151,13 +156,33 @@ describe("companion desktop adapters", () => {
     expect(storage.localStorage.getItem("default_model")).toBe("kie-gpt-image-2");
     expect(rpcCalls.some((c) => c.method === "DesktopHost.PrefSet")).toBe(true);
 
+    const countSecretGets = () =>
+      rpcCalls.filter((c) => c.method === "DesktopHost.SecretGet").length;
+
+    // Missing keys are cached as null after one IPC lookup (avoids repeated LSASS calls).
+    expect(await storage.secureStorage.getItem("api_key_missing")).toBeNull();
+    expect(await storage.secureStorage.getItem("api_key_missing")).toBeNull();
+    expect(countSecretGets()).toBe(1);
+
     const keyBytes = new TextEncoder().encode("sk-test-key");
     await storage.secureStorage.setItem("api_key_kie", keyBytes);
     const readBack = await storage.secureStorage.getItem("api_key_kie");
     expect(readBack).not.toBeNull();
     expect(new TextDecoder().decode(readBack!)).toBe("sk-test-key");
+    // Cache returns a defensive copy and does not hit Go IPC after setItem.
+    readBack![0] = 0;
+    const readAgain = await storage.secureStorage.getItem("api_key_kie");
+    expect(new TextDecoder().decode(readAgain!)).toBe("sk-test-key");
+    expect(countSecretGets()).toBe(1);
+
     await storage.secureStorage.removeItem("api_key_kie");
     expect(await storage.secureStorage.getItem("api_key_kie")).toBeNull();
+    expect(countSecretGets()).toBe(1);
+
+    await storage.secureStorage.setItem("api_key_other", keyBytes);
+    await storage.secureStorage.clear();
+    expect(await storage.secureStorage.getItem("api_key_other")).toBeNull();
+    expect(countSecretGets()).toBe(2);
   });
 
   it("bridges Photoshop state, selection capture via imaging.getPixels, batchPlay, and compound placement", async () => {
@@ -254,11 +279,17 @@ describe("companion desktop adapters", () => {
       false,
     );
 
-    // 2. Capture selection via imaging.getPixels
+    // 2. Capture selection via imaging.getPixels (forwards document dimensions for pyramid previews)
     const cap = await ps.imaging.getPixels({
       documentID: 10,
       sourceBounds: { left: 100, top: 100, right: 300, bottom: 300 },
       applyAlpha: true,
+    });
+    const capCall = rpcCalls.find((c) => c.method === "DesktopHost.PsCapturePixels");
+    expect(capCall?.args[0]).toMatchObject({
+      documentId: 10,
+      documentWidth: 800,
+      documentHeight: 600,
     });
     expect(cap.imageData.width).toBe(2);
     expect((await cap.imageData.getData())[0]).toBe(255);
