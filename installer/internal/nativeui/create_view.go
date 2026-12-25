@@ -902,16 +902,19 @@ func RenderCreateView(a *AppState, cc *CreateController, active bool, miniDock f
 	}
 
 	// Layout: Scrollable body + Telemetry strip + MiniDock + Sticky Footer
+	c := ui.Current()
+	reduce := c != nil && c.Preferences().ReduceMotion
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
-		// Scrollable form body
-		ui.Column().Style(
+		// Scrollable form body with silky 120Hz smooth wheel scrolling
+		bodyScroll := ui.ScrollView().Style(
 			s.Width(s.Fill),
 			s.Grow(1),
 			s.MinHeight(0),
-			s.Overflow(s.Scroll),
 			s.Padding(10, 12),
 			s.Gap(10),
-		).Children(func() {
+		)
+		AttachSmoothScroll(bodyScroll, "create-body", reduce)
+		bodyScroll.Children(func() {
 			// A + B. Model selector & Reference Images Grid (reactive)
 			ui.Dynamic(func() {
 				d := computeCreateDerived(a, cc, active, true)

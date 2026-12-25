@@ -114,12 +114,19 @@ func RenderSettingsView(a *AppState, sc *SettingsController) {
 			tab:    a.SettingsTab.Get(),
 		}
 	}, func(rt settingsRoute) {
+		c := ui.Current()
+		reduce := c != nil && c.Preferences().ReduceMotion
 		if rt.provID != "" {
-			if rt.provID == "comfyui" {
-				renderComfyDetailSubpage(a, sc)
-			} else {
-				renderProviderDetailSubpage(a, sc, rt.provID)
-			}
+			ui.Box().Key("settings-detail-"+rt.provID).Style(
+				s.Width(s.Fill), s.Height(s.Fill),
+				PageEnterTransition(reduce),
+			).Children(func() {
+				if rt.provID == "comfyui" {
+					renderComfyDetailSubpage(a, sc)
+				} else {
+					renderProviderDetailSubpage(a, sc, rt.provID)
+				}
+			})
 			return
 		}
 
@@ -165,14 +172,19 @@ func RenderSettingsView(a *AppState, sc *SettingsController) {
 				})
 			})
 
-			switch rt.tab {
-			case SettingsTabProviders:
-				renderProvidersListTab(a, sc)
-			case SettingsTabDefaults:
-				renderDefaultsTab(a, sc)
-			default:
-				renderGeneralTab(a, sc)
-			}
+			ui.Box().Key("settings-tab-"+string(rt.tab)).Style(
+				s.Width(s.Fill), s.Grow(1), s.MinHeight(0),
+				PageEnterTransition(reduce),
+			).Children(func() {
+				switch rt.tab {
+				case SettingsTabProviders:
+					renderProvidersListTab(a, sc)
+				case SettingsTabDefaults:
+					renderDefaultsTab(a, sc)
+				default:
+					renderGeneralTab(a, sc)
+				}
+			})
 		})
 	})
 }
@@ -324,10 +336,14 @@ func renderProvidersListTab(a *AppState, sc *SettingsController) {
 					})
 				})
 
-				ui.Column().Style(
-					s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Overflow(s.Scroll),
+				c := ui.Current()
+				reduce := c != nil && c.Preferences().ReduceMotion
+				provScroll := ui.ScrollView().Style(
+					s.Width(s.Fill), s.Grow(1), s.MinHeight(0),
 					s.Padding(8, 10), s.Gap(10),
-				).Children(func() {
+				)
+				AttachSmoothScroll(provScroll, "settings-providers-list", reduce)
+				provScroll.Children(func() {
 					renderGroup := func(grp, title string) {
 						var matched []providerEntry
 						for _, e := range entries {
@@ -487,10 +503,12 @@ func renderProviderDetailSubpage(a *AppState, sc *SettingsController, provID str
 			})
 		})
 
-		ui.Column().Style(
-			s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Overflow(s.Scroll),
+		detailScroll := ui.ScrollView().Style(
+			s.Width(s.Fill), s.Grow(1), s.MinHeight(0),
 			s.Padding(10, 12), s.Gap(10),
-		).Children(func() {
+		)
+		AttachSmoothScroll(detailScroll, "settings-provider-detail-"+provID, ui.Current() != nil && ui.Current().Preferences().ReduceMotion)
+		detailScroll.Children(func() {
 			// API Key section (stably mounted input)
 			ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
 				ui.Dynamic(func() {
@@ -796,10 +814,12 @@ func renderComfyDetailSubpage(a *AppState, sc *SettingsController) {
 			})
 		})
 
-		ui.Column().Style(
-			s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Overflow(s.Scroll),
+		detailScroll := ui.ScrollView().Style(
+			s.Width(s.Fill), s.Grow(1), s.MinHeight(0),
 			s.Padding(10, 12), s.Gap(10),
-		).Children(func() {
+		)
+		AttachSmoothScroll(detailScroll, "settings-comfy-detail", ui.Current() != nil && ui.Current().Preferences().ReduceMotion)
+		detailScroll.Children(func() {
 			// Server URL & Access token (stably mounted)
 			ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
 				ui.Text(func() string { return a.T("comfy_server_url") }).Style(s.FontSize(12), s.TextColor(func() s.Color { return a.Palette().TextMuted }))
@@ -1025,10 +1045,12 @@ func renderDefaultsTabBody(a *AppState, sc *SettingsController, snap *HostSnapsh
 	st := snap.Settings
 	uni := sc.Unified.Get()
 
-	ui.Column().Style(
-		s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Overflow(s.Scroll),
+	defScroll := ui.ScrollView().Style(
+		s.Width(s.Fill), s.Grow(1), s.MinHeight(0),
 		s.Padding(10, 12), s.Gap(12),
-	).Children(func() {
+	)
+	AttachSmoothScroll(defScroll, "settings-defaults", ui.Current() != nil && ui.Current().Preferences().ReduceMotion)
+	defScroll.Children(func() {
 		// Default Create Model
 		ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
 			ui.Text(a.T("label_default_create_model")).Style(s.FontSize(12), s.TextColor(p.TextMuted))
@@ -1161,10 +1183,12 @@ func renderGeneralTabBody(a *AppState, sc *SettingsController, snap *HostSnapsho
 	p := a.Palette()
 	st := snap.Settings
 
-	ui.Column().Style(
-		s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Overflow(s.Scroll),
+	genScroll := ui.ScrollView().Style(
+		s.Width(s.Fill), s.Grow(1), s.MinHeight(0),
 		s.Padding(10, 12), s.Gap(10),
-	).Children(func() {
+	)
+	AttachSmoothScroll(genScroll, "settings-general", ui.Current() != nil && ui.Current().Preferences().ReduceMotion)
+	genScroll.Children(func() {
 		// Language & Display
 		ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
 			ui.Text(a.T("label_language")).Style(s.FontSize(12), s.TextColor(p.TextMuted))

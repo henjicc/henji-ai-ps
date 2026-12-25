@@ -15,8 +15,8 @@ const (
 	PanelRadius    float32 = 10
 	BallRadius     float32 = BallDiameter / 2
 
-	MotionShort  = 45 * time.Millisecond
-	MotionMedium = 120 * time.Millisecond
+	MotionShort  = 55 * time.Millisecond
+	MotionMedium = 135 * time.Millisecond
 )
 
 // FluentEase matches WinUI ControlFastOutSlowInKeySpline (0, 0, 0, 1).
@@ -26,30 +26,92 @@ var FluentEase = ui.CubicBezier(0, 0, 0, 1)
 // between the 52 DIP circular floating ball and the full companion panel.
 var MorphSpring = ui.Animation{
 	Spring: ui.SpringOptions{
-		Duration:  140 * time.Millisecond,
+		Duration:  165 * time.Millisecond,
 		Bounce:    0,
 		Precision: 0.008,
 	},
 }
 
-// PanelSpring drives crisp popover/dropdown/overlay entrances and retractions.
-var PanelSpring = ui.Animation{
+// PopoverSpring drives crisp, lively dropdown/popover/mention-menu unfold motion.
+var PopoverSpring = ui.Animation{
 	Spring: ui.SpringOptions{
-		Duration:  95 * time.Millisecond,
-		Bounce:    0,
-		Precision: 0.015,
+		Duration:  165 * time.Millisecond,
+		Bounce:    0.04,
+		Precision: 0.01,
 	},
 }
 
-// PressSpring drives immediate critically-damped tactile press feedback.
+// PanelSpring drives crisp overlay, accordion, and compact collapse transitions.
+var PanelSpring = ui.Animation{
+	Spring: ui.SpringOptions{
+		Duration:  140 * time.Millisecond,
+		Bounce:    0,
+		Precision: 0.012,
+	},
+}
+
+// PageEnterSpring drives smooth tab and Settings page glide + crossfade transitions.
+var PageEnterSpring = ui.Animation{
+	Spring: ui.SpringOptions{
+		Duration:  165 * time.Millisecond,
+		Bounce:    0,
+		Precision: 0.02,
+	},
+}
+
+// SwitchSpring drives toggle switch thumb glide and chevron rotation cleanly.
+var SwitchSpring = ui.Animation{
+	Spring: ui.SpringOptions{
+		Duration:  140 * time.Millisecond,
+		Bounce:    0.06,
+		Precision: 0.008,
+	},
+}
+
+// DialogSpring drives modal confirmation dialog pop-in and dismissal.
+var DialogSpring = ui.Animation{
+	Spring: ui.SpringOptions{
+		Duration:  150 * time.Millisecond,
+		Bounce:    0.04,
+		Precision: 0.012,
+	},
+}
+
+// ToastSpring drives toast capsule slide-in, exit, and stack reflow transitions.
+var ToastSpring = ui.Animation{
+	Spring: ui.SpringOptions{
+		Duration:  150 * time.Millisecond,
+		Bounce:    0.04,
+		Precision: 0.012,
+	},
+}
+
+// PressSpring drives immediate, critically-damped tactile press compression and rebound.
 var PressSpring = ui.Animation{
 	Spring: ui.SpringOptions{
-		Duration: 65 * time.Millisecond,
+		Duration: 75 * time.Millisecond,
 		Bounce:   0,
 	},
 }
 
-// ColorTransition smoothly crossfades resting button/input background and borders.
+// SmoothWheelSpring drives silky 120Hz inertial mouse-wheel scrolling.
+var SmoothWheelSpring = ui.Animation{
+	Spring: ui.SpringOptions{
+		Duration:  145 * time.Millisecond,
+		Bounce:    0,
+		Precision: 0.25,
+	},
+}
+
+// ReduceAnim degrades any animation preset to instant when ReduceMotion is enabled.
+func ReduceAnim(reduce bool, anim ui.Animation) ui.Animation {
+	if reduce {
+		return ui.Animation{Duration: time.Nanosecond}
+	}
+	return anim
+}
+
+// ColorTransition smoothly crossfades resting button/input background, text, and borders.
 func ColorTransition(reduce bool) s.Attr {
 	if reduce {
 		return s.Attr{}
@@ -64,9 +126,101 @@ func ColorTransition(reduce bool) s.Attr {
 	})
 }
 
-// PopoverTransition unfolds floating pickers (e.g. `@` mention menu) without
-// fractional Scale so icons and CJK glyphs stay pixel-crisp at every DPI.
+// PopoverTransition animates floating dropdowns and `@` mention menus with a crisp
+// spring glide + subtle scale unfold + opacity fade, automatically flipping direction
+// via Flip: true when MyGo places the popover above its anchor near window bottom.
 func PopoverTransition(reduce bool) s.Attr {
+	if reduce {
+		return s.Attr{}
+	}
+	return s.Of(
+		s.Enter(s.Y(-8), s.Scale(0.96), s.Opacity(0)),
+		s.Exit(s.Y(-6), s.Scale(0.97), s.Opacity(0)),
+		ui.Animate(&ui.Transition{
+			Animation:    PopoverSpring,
+			Pose:         true,
+			Opacity:      true,
+			Flip:         true,
+			ExitDuration: 115 * time.Millisecond,
+			ExitEase:     FluentEase,
+		}),
+	)
+}
+
+// PageEnterTransition provides smooth glide + crossfade when switching tabs or Settings pages.
+func PageEnterTransition(reduce bool) s.Attr {
+	if reduce {
+		return s.Attr{}
+	}
+	return s.Of(
+		s.Enter(s.Y(8), s.Opacity(0)),
+		s.Exit(s.Y(-5), s.Opacity(0)),
+		ui.Animate(&ui.Transition{
+			Animation:    PageEnterSpring,
+			Pose:         true,
+			Opacity:      true,
+			ExitDuration: 105 * time.Millisecond,
+			ExitEase:     FluentEase,
+		}),
+	)
+}
+
+// DialogTransition drives modal card pop-in and retraction cleanly.
+func DialogTransition(reduce bool) s.Attr {
+	if reduce {
+		return s.Attr{}
+	}
+	return s.Of(
+		s.Enter(s.Y(10), s.Scale(0.96), s.Opacity(0)),
+		s.Exit(s.Y(7), s.Scale(0.97), s.Opacity(0)),
+		ui.Animate(&ui.Transition{
+			Animation:    DialogSpring,
+			Pose:         true,
+			Opacity:      true,
+			ExitDuration: 100 * time.Millisecond,
+			ExitEase:     FluentEase,
+		}),
+	)
+}
+
+// FadeTransition provides a smooth opacity crossfade for modal scrims and Lightbox.
+func FadeTransition(reduce bool) s.Attr {
+	if reduce {
+		return s.Attr{}
+	}
+	return s.Of(
+		s.Enter(s.Opacity(0)),
+		s.Exit(s.Opacity(0)),
+		ui.Animate(&ui.Transition{
+			Animation:    PanelSpring,
+			Opacity:      true,
+			ExitDuration: 100 * time.Millisecond,
+			ExitEase:     FluentEase,
+		}),
+	)
+}
+
+// ToastTransition animates bottom toast capsules sliding in/out and reflowing cleanly.
+func ToastTransition(reduce bool) s.Attr {
+	if reduce {
+		return s.Attr{}
+	}
+	return s.Of(
+		s.Enter(s.Y(12), s.Opacity(0)),
+		s.Exit(s.Y(8), s.Opacity(0)),
+		ui.Animate(&ui.Transition{
+			Animation:    ToastSpring,
+			Position:     true,
+			Pose:         true,
+			Opacity:      true,
+			ExitDuration: 105 * time.Millisecond,
+			ExitEase:     FluentEase,
+		}),
+	)
+}
+
+// CollapseTransition smoothly expands/collapses in-column drawers, accordions, and cards.
+func CollapseTransition(reduce bool) s.Attr {
 	if reduce {
 		return s.Attr{}
 	}
@@ -78,6 +232,23 @@ func PopoverTransition(reduce bool) s.Attr {
 			Opacity:   true,
 		}),
 	)
+}
+
+// ApplyPressSpring attaches a subtle critically-damped GPU press scale spring
+// (1.0 -> 0.97 on press, velocity-preserving rebound on release) without layout shift.
+func ApplyPressSpring(el ui.Element, disabled, reduce bool) {
+	if disabled || reduce {
+		return
+	}
+	scale := ui.NewAnimated(float32(1), PressSpring)
+	el.OnPress(func(down bool) {
+		if down {
+			scale.Set(0.97)
+		} else {
+			scale.Set(1)
+		}
+	})
+	el.Style(ui.LivePose(ui.AnimatedPose{Scale: scale}))
 }
 
 // FloatingShadowLayers builds a soft two-layer elevation shadow guaranteed to
@@ -108,6 +279,19 @@ func clamp01(v float32) float32 {
 	}
 	if v > 1 {
 		return 1
+	}
+	return v
+}
+
+func clampF32(v, lo, hi float32) float32 {
+	if hi < lo {
+		return lo
+	}
+	if v < lo {
+		return lo
+	}
+	if v > hi {
+		return hi
 	}
 	return v
 }

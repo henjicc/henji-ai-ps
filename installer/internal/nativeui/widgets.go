@@ -130,6 +130,7 @@ func PsButton(a *AppState, opts ButtonOptions) ui.Element {
 	if opts.Title != "" {
 		btn.Tooltip(opts.Title)
 	}
+	ApplyPressSpring(btn, opts.Disabled, reduce)
 	btn.Children(func() {
 		if opts.Loading {
 			PsSpinner(12, fg)
@@ -169,6 +170,8 @@ func PsIconButton(a *AppState, icon IconName, title string, size float32, active
 	if iconSize < 12 {
 		iconSize = 12
 	}
+	c := ui.Current()
+	reduce := c != nil && c.Preferences().ReduceMotion
 	p := a.Palette()
 	fg := p.TextMuted
 	bg := s.Transparent
@@ -186,7 +189,9 @@ func PsIconButton(a *AppState, icon IconName, title string, size float32, active
 		s.Cursor(s.CursorPointer),
 		s.Hover(s.Background(s.Palette.SurfaceHover)),
 		s.Pressed(s.Background(s.Palette.SurfacePressed)),
+		ColorTransition(reduce),
 	)
+	ApplyPressSpring(btn, false, reduce)
 	if title != "" {
 		btn.Tooltip(title)
 	}
@@ -201,11 +206,12 @@ func PsIconButton(a *AppState, icon IconName, title string, size float32, active
 	return btn
 }
 
-// PsSpinner renders a smooth GPU-painted circular loading indicator.
+// PsSpinner renders a smooth 60fps GPU-painted circular loading indicator.
 func PsSpinner(size float32, col s.Color) ui.Element {
 	if size <= 0 {
 		size = 14
 	}
+	c := ui.Current()
 	el := ui.Box().Style(s.Width(size), s.Height(size), s.Shrink(0))
 	el.Draw(func(pt *ui.Painter, r ui.Rect) {
 		cx := r.X + r.W/2
@@ -225,6 +231,30 @@ func PsSpinner(size float32, col s.Color) ui.Element {
 			pt.Fill(ui.Rect{X: cx + dx - dotR, Y: cy + dy - dotR, W: dotR * 2, H: dotR * 2}, col.Alpha(alpha), dotR)
 		}
 	})
+	if c != nil && !c.Preferences().ReduceMotion {
+		var stopped bool
+		var cancel func()
+		var schedule func()
+		schedule = func() {
+			if stopped {
+				return
+			}
+			cancel = c.After(16*time.Millisecond, func() {
+				if stopped {
+					return
+				}
+				el.Repaint()
+				schedule()
+			})
+		}
+		schedule()
+		ui.OnCleanup(func() {
+			stopped = true
+			if cancel != nil {
+				cancel()
+			}
+		})
+	}
 	return el
 }
 
@@ -234,8 +264,10 @@ func PsDivider(a *AppState) {
 	ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(p.Divider), s.Shrink(0))
 }
 
-// PsCheckbox renders a compact Photoshop checkbox with blue active fill and label.
+// PsCheckbox renders a compact Photoshop checkbox with smooth color & press feedback.
 func PsCheckbox(a *AppState, checked bool, label string, disabled bool, onChange func(bool)) {
+	c := ui.Current()
+	reduce := c != nil && c.Preferences().ReduceMotion
 	p := a.Palette()
 	attrs := []s.Attr{
 		s.Align(s.Center),
@@ -257,7 +289,7 @@ func PsCheckbox(a *AppState, checked bool, label string, disabled bool, onChange
 			boxBg = p.Accent
 			boxBorder = p.Accent
 		}
-		ui.Box().Style(
+		box := ui.Box().Style(
 			s.Width(14),
 			s.Height(14),
 			s.Radius(3),
@@ -267,7 +299,10 @@ func PsCheckbox(a *AppState, checked bool, label string, disabled bool, onChange
 			s.Align(s.Center),
 			s.Justify(s.Center),
 			s.Shrink(0),
-		).Children(func() {
+			ColorTransition(reduce),
+		)
+		ApplyPressSpring(box, disabled, reduce)
+		box.Children(func() {
 			if checked {
 				if svg := a.Icons.Get(IconCheck); svg != nil {
 					ui.Icon(svg).Style(s.Width(10), s.Height(10), s.TextColor(p.OnAccent))
@@ -280,38 +315,96 @@ func PsCheckbox(a *AppState, checked bool, label string, disabled bool, onChange
 	})
 }
 
-// PsSwitch renders a compact 28x16 toggle switch.
+// PsSwitch renders a compact 30x16 physics-spring toggle switch with smooth thumb glide,
+// track color blending, inward press stretch, and soft drop shadow (matching henji-toolbox).
 func PsSwitch(a *AppState, checked bool, disabled bool, onChange func(bool)) {
+	c := ui.Current()
+	reduce := c != nil && c.Preferences().ReduceMotion
 	p := a.Palette()
-	bg := p.InputBorder
-	if checked {
-		bg = p.Accent
-	}
-	track := ui.Row().Style(
-		s.Width(28),
+
+	onSig := ui.NewSignal(checked)
+	pos := ui.AnimateTo(func() float32 {
+		if onSig.Get() {
+			return 1
+		}
+		return 0
+	}, ReduceAnim(reduce, SwitchSpring))
+	press := ui.NewAnimated(float32(0), ReduceAnim(reduce, PressSpring))
+	hovered := ui.NewSignal(false)
+
+	sw := ui.SwitchBase(onSig).Style(
+		s.Width(30),
 		s.Height(16),
 		s.Radius(8),
-		s.Padding(2),
-		s.Align(s.Center),
-		s.Justify(func() s.Alignment {
-			if checked {
-				return s.End
-			}
-			return s.Start
-		}()),
-		s.Background(bg),
 		s.Shrink(0),
 	)
 	if disabled {
-		track.Style(s.Opacity(0.45))
+		sw.Style(s.Opacity(0.45), s.Cursor(s.CursorDefault))
 	} else {
-		track.Style(s.Cursor(s.CursorPointer))
+		sw.Style(s.Cursor(s.CursorPointer))
+		sw.OnHover(func(in bool) { hovered.Set(in) })
+		sw.OnPress(func(down bool) {
+			if reduce {
+				return
+			}
+			if down {
+				press.Set(1)
+			} else {
+				press.Set(0)
+			}
+		})
 		if onChange != nil {
-			track.OnClick(func() { onChange(!checked) })
+			sw.OnChange(func() {
+				onChange(onSig.Peek())
+			})
 		}
 	}
-	track.Children(func() {
-		ui.Box().Style(s.Width(12), s.Height(12), s.Radius(6), s.Background(p.OnAccent))
+
+	offTrack := p.InputBorder
+	sw.Style(s.Background(func() s.Color {
+		bg := offTrack.Mix(p.Accent, clamp01(pos.Get()))
+		if hovered.Get() && !disabled {
+			bg = bg.Mix(p.Text, 0.08)
+		}
+		return bg
+	}))
+	if !reduce && !disabled {
+		sw.Style(ui.LivePose(func() s.Transform {
+			pr := press.Get()
+			if pr <= 0.001 {
+				return s.Transform{}
+			}
+			return s.Transform{Scale: 1 - 0.03*pr}
+		}))
+	}
+
+	ui.Effect(func() {
+		_ = pos.Get()
+		_ = press.Get()
+		sw.Repaint()
+	})
+
+	knobCol := p.OnAccent
+	knobShadow := p.Shadow.Alpha(0.32)
+	sw.Draw(func(pt *ui.Painter, r ui.Rect) {
+		const inset = float32(2)
+		d := r.H - 2*inset
+		if d <= 0 {
+			return
+		}
+		pv := pos.Peek()
+		pr := press.Peek()
+		if reduce {
+			pr = 0
+		}
+		travel := max(0, r.W-2*inset-d)
+		extraW := min(2.5*pr, travel*0.4)
+		knobW := d + extraW
+		at := clampF32(pv, -0.02, 1.02)
+		x := clampF32(r.X+inset+at*(travel-extraW), r.X+inset*0.5, r.X+r.W-inset*0.5-knobW)
+		knob := ui.Rect{X: x, Y: r.Y + inset, W: knobW, H: d}
+		pt.Shadow(knob, d*0.5, 0, 1, 2.5, 0, knobShadow)
+		pt.Fill(knob, knobCol, d*0.5)
 	})
 }
 
@@ -323,8 +416,10 @@ type RadioOption struct {
 }
 
 // PsRadioButtons renders independent Photoshop buttons (per frontend-ui.md: NO left-edge
-// vertical bars; active button uses blue Accent fill + white text).
+// vertical bars; active button uses blue Accent fill + white text) with spring press feedback.
 func PsRadioButtons(a *AppState, options []RadioOption, value string, disabled bool, onChange func(string)) {
+	c := ui.Current()
+	reduce := c != nil && c.Preferences().ReduceMotion
 	p := a.Palette()
 	ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(4)).Children(func() {
 		for _, item := range options {
@@ -348,12 +443,14 @@ func PsRadioButtons(a *AppState, options []RadioOption, value string, disabled b
 				s.Align(s.Center),
 				s.Justify(s.Center),
 				s.Cursor(s.CursorPointer),
+				ColorTransition(reduce),
 			)
 			if disabled {
 				btn.Style(s.Opacity(0.45), s.Cursor(s.CursorDefault))
 			} else if !active {
 				btn.Style(s.Hover(s.Background(s.Palette.SurfaceHover), s.BorderColor(s.Palette.BorderStrong)))
 			}
+			ApplyPressSpring(btn, disabled, reduce)
 			if opt.Tooltip != "" {
 				btn.Tooltip(opt.Tooltip)
 			}
@@ -699,6 +796,7 @@ func PsSelect(a *AppState, opts SelectOptions) {
 		s.Gap(6),
 		s.Cursor(s.CursorPointer),
 		s.Hover(s.BorderColor(s.Palette.BorderStrong)),
+		ColorTransition(reduce),
 	)
 	if opts.Key != "" {
 		trig.Key(opts.Key)
@@ -706,10 +804,17 @@ func PsSelect(a *AppState, opts SelectOptions) {
 	if opts.Disabled {
 		trig.Style(s.Opacity(0.45), s.Cursor(s.CursorDefault))
 	} else {
+		ApplyPressSpring(trig, false, reduce)
 		trig.OnClick(func() {
 			open.Set(!open.Peek())
 		})
 	}
+	chevDeg := ui.AnimateTo(func() float32 {
+		if open.Get() {
+			return 180
+		}
+		return 0
+	}, ReduceAnim(reduce, SwitchSpring))
 	trig.Children(func() {
 		ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.Gap(6)).Children(func() {
 			if selectedProvider != "" {
@@ -726,7 +831,15 @@ func PsSelect(a *AppState, opts SelectOptions) {
 			)
 		})
 		if svg := a.Icons.Get(IconChevronDown); svg != nil {
-			ui.Icon(svg).Style(s.Width(12), s.Height(12), s.TextColor(p.TextSubtle), s.Shrink(0))
+			ui.Icon(svg).Style(
+				s.Width(12),
+				s.Height(12),
+				s.TextColor(p.TextSubtle),
+				s.Shrink(0),
+				ui.LivePose(func() s.Transform {
+					return s.Transform{Rotate: chevDeg.Get()}
+				}),
+			)
 		}
 	})
 
@@ -829,13 +942,14 @@ func PsSelect(a *AppState, opts SelectOptions) {
 				})
 			}
 
-			ui.Column().Style(
+			listScroll := ui.ScrollView().Style(
 				s.Width(s.Fill),
 				s.MaxHeight(220),
-				s.Overflow(s.Scroll),
 				s.Padding(4),
 				s.Gap(1),
-			).Children(func() {
+			)
+			AttachSmoothScroll(listScroll, "select-list-"+opts.Key, reduce)
+			listScroll.Children(func() {
 				ui.Dynamic(func() {
 					pal := a.Palette()
 					q := strings.ToLower(strings.TrimSpace(query.Get()))
@@ -891,6 +1005,7 @@ func PsSelect(a *AppState, opts SelectOptions) {
 							s.Background(rowBg),
 							s.Cursor(s.CursorPointer),
 							s.Hover(s.Background(s.Palette.SurfaceHover)),
+							ColorTransition(reduce),
 						)
 						if opt.Tooltip != "" {
 							row.Tooltip(opt.Tooltip)
@@ -1012,6 +1127,8 @@ func PsToastHost(a *AppState) {
 					tone = p.DangerText
 					border = p.Danger.Alpha(0.60)
 				}
+				c := ui.Current()
+				reduce := c != nil && c.Preferences().ReduceMotion
 				pill := ui.Row().Key(tItem.ID).Style(
 					s.MaxWidth(320),
 					s.Padding(6, 10),
@@ -1022,6 +1139,7 @@ func PsToastHost(a *AppState) {
 					s.BorderWidth(1),
 					s.BorderColor(border),
 					s.Shadow(FloatingShadowLayers(p)),
+					ToastTransition(reduce),
 				)
 				pill.Children(func() {
 					if svg := a.Icons.Get(icon); svg != nil {
@@ -1043,8 +1161,10 @@ func PsToastHost(a *AppState) {
 }
 
 // PsModalBackdrop renders an in-card dimmed modal overlay respecting rounded panel corners
-// (never painting outside FloatingMargin).
+// with smooth FadeTransition backdrop + DialogTransition spring pop-in/out.
 func PsModalBackdrop(a *AppState, onDismiss func(), content func()) {
+	c := ui.Current()
+	reduce := c != nil && c.Preferences().ReduceMotion
 	p := a.Palette()
 	backdrop := ui.Box().Style(
 		s.Position(s.Absolute),
@@ -1055,6 +1175,7 @@ func PsModalBackdrop(a *AppState, onDismiss func(), content func()) {
 		s.Justify(s.Center),
 		s.Padding(16),
 		s.ZIndex(80),
+		FadeTransition(reduce),
 	)
 	if onDismiss != nil {
 		backdrop.OnClick(onDismiss)
@@ -1070,6 +1191,7 @@ func PsModalBackdrop(a *AppState, onDismiss func(), content func()) {
 			s.BorderWidth(1),
 			s.BorderColor(p.InputBorderHover),
 			s.Shadow(FloatingShadowLayers(p)),
+			DialogTransition(reduce),
 		)
 		card.OnClick(func() {}) // stop propagation to backdrop
 		card.Children(content)

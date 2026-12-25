@@ -305,6 +305,8 @@ func MountShell(a *AppState, views ShellViews) {
 }
 
 func renderFloatingBallLayer(a *AppState, opacityFn func() float32, onExpand func()) {
+	c := ui.Current()
+	reduce := c != nil && c.Preferences().ReduceMotion
 	var pressX, pressY float32
 	var dragging bool
 	var moved bool
@@ -318,6 +320,7 @@ func renderFloatingBallLayer(a *AppState, opacityFn func() float32, onExpand fun
 		ui.LiveOpacity(opacityFn),
 		s.Cursor(s.CursorPointer),
 	).PassThrough(func() bool { return !a.Collapsed.Get() })
+	ApplyPressSpring(ball, false, reduce)
 	ball.OnPointer(func(ev ui.PointerEvent) {
 		switch ev.Kind {
 		case ui.PointerPress:
@@ -372,12 +375,6 @@ func renderFullPanelLayer(a *AppState, opacityFn func() float32, views ShellView
 		s.Background(func() s.Color { return a.Palette().Bg }),
 	).PassThrough(func() bool { return a.Collapsed.Get() })
 
-	type workspaceMode struct {
-		ready   bool
-		overlay string // "" | "settings" | "erase" | "onboarding"
-		tab     MainTab
-	}
-
 	panel.Children(func() {
 		// 1. Companion Titlebar + Bridge warning banner (reactive to BridgeStatus, Theme, Catalog)
 		ui.Dynamic(func() {
@@ -419,25 +416,26 @@ func renderFullPanelLayer(a *AppState, opacityFn func() float32, views ShellView
 			}
 		})
 
-		// 2. Main Workspace Area (switches cleanly via DynamicOn without remounting active tabs on every snapshot)
-		ui.DynamicOn(func() workspaceMode {
+		// 2. Main Workspace Area (keeps Tab Bar stable while smoothly animating tab & overlay transitions)
+		c := ui.Current()
+		reduce := c != nil && c.Preferences().ReduceMotion
+
+		ui.DynamicOn(func() string {
 			snap := a.Snapshot.Get()
 			if snap == nil {
-				return workspaceMode{ready: false}
+				return "loading"
 			}
 			if a.ShowSettings.Get() {
-				return workspaceMode{ready: true, overlay: "settings"}
+				return "settings"
 			}
 			if snap.EraseState.Active || snap.EraseState.AdjustingSelection {
-				return workspaceMode{ready: true, overlay: "erase"}
+				return "erase"
 			}
-			if a.IsOnboardingVisible(snap) {
-				return workspaceMode{ready: true, overlay: "onboarding"}
-			}
-			return workspaceMode{ready: true, tab: a.ActiveTab.Get()}
-		}, func(mode workspaceMode) {
-			if !mode.ready {
-				ui.Column().Style(
+			return "tabs"
+		}, func(surface string) {
+			switch surface {
+			case "loading":
+				ui.Column().Key("surface-loading").Style(
 					s.Width(s.Fill),
 					s.Grow(1),
 					s.Align(s.Center),
@@ -446,46 +444,57 @@ func renderFullPanelLayer(a *AppState, opacityFn func() float32, views ShellView
 				).Children(func() {
 					PsSpinner(18, a.PalettePeek().Accent)
 				})
-				return
-			}
-
-			switch mode.overlay {
 			case "settings":
 				if views.SettingsView != nil {
-					ui.Box().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
+					ui.Box().Key("surface-settings").Style(
+						s.Width(s.Fill), s.Grow(1), s.MinHeight(0),
+						PageEnterTransition(reduce),
+					).Children(func() {
 						views.SettingsView(a)
 					})
 				}
 			case "erase":
 				if views.EraseOverlay != nil {
-					ui.Box().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
+					ui.Box().Key("surface-erase").Style(
+						s.Width(s.Fill), s.Grow(1), s.MinHeight(0),
+						PageEnterTransition(reduce),
+					).Children(func() {
 						views.EraseOverlay(a)
-					})
-				}
-			case "onboarding":
-				renderTabBar(a)
-				if views.OnboardingView != nil {
-					ui.Box().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
-						views.OnboardingView(a)
 					})
 				}
 			default:
 				renderTabBar(a)
 				ui.Box().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
-					switch mode.tab {
-					case TabCreate:
-						if views.CreateView != nil {
-							views.CreateView(a, true)
+					ui.DynamicOn(func() string {
+						if snap := a.Snapshot.Get(); a.IsOnboardingVisible(snap) {
+							return "onboarding"
 						}
-					case TabTools:
-						if views.ToolsView != nil {
-							views.ToolsView(a, true)
-						}
-					case TabTasks:
-						if views.TasksView != nil {
-							views.TasksView(a, true)
-						}
-					}
+						return string(a.ActiveTab.Get())
+					}, func(page string) {
+						ui.Box().Key("tab-page-"+page).Style(
+							s.Width(s.Fill), s.Height(s.Fill),
+							PageEnterTransition(reduce),
+						).Children(func() {
+							switch page {
+							case "onboarding":
+								if views.OnboardingView != nil {
+									views.OnboardingView(a)
+								}
+							case string(TabCreate):
+								if views.CreateView != nil {
+									views.CreateView(a, true)
+								}
+							case string(TabTools):
+								if views.ToolsView != nil {
+									views.ToolsView(a, true)
+								}
+							case string(TabTasks):
+								if views.TasksView != nil {
+									views.TasksView(a, true)
+								}
+							}
+						})
+					})
 				})
 			}
 		})
@@ -654,7 +663,9 @@ func renderTabBar(a *AppState) {
 					s.Justify(s.SpaceBetween),
 					s.Align(s.Center),
 					s.Cursor(s.CursorPointer),
+					ColorTransition(ui.Current() != nil && ui.Current().Preferences().ReduceMotion),
 				)
+				ApplyPressSpring(col, false, ui.Current() != nil && ui.Current().Preferences().ReduceMotion)
 				col.OnClick(func() { a.SelectTab(id) })
 				col.Children(func() {
 					ui.Box().Style(s.Height(2))

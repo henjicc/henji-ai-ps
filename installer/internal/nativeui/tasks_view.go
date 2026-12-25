@@ -268,15 +268,18 @@ func renderTasksViewBody(a *AppState, tc *TasksController, active bool) {
 			})
 		}
 
-		// Scrollable task groups
-		ui.Column().Style(
+		// Scrollable task groups with silky 120Hz smooth wheel scrolling
+		c := ui.Current()
+		reduce := c != nil && c.Preferences().ReduceMotion
+		taskScroll := ui.ScrollView().Style(
 			s.Width(s.Fill),
 			s.Grow(1),
 			s.MinHeight(0),
-			s.Overflow(s.Scroll),
 			s.Padding(8, 10),
 			s.Gap(10),
-		).Children(func() {
+		)
+		AttachSmoothScroll(taskScroll, "tasks-body", reduce)
+		taskScroll.Children(func() {
 			if len(groups) == 0 {
 				ui.Column().Style(
 					s.Width(s.Fill),
@@ -833,7 +836,9 @@ func renderTaskMiniDockBody(a *AppState) {
 			stageText = fmt.Sprintf("%s %d%%", a.T("task_summary_running", "count", strconv.Itoa(sum.RunningCount)), pct)
 		}
 
-		dock := ui.Row().Style(
+		c := ui.Current()
+		reduce := c != nil && c.Preferences().ReduceMotion
+		dock := ui.Row().Key("mini-dock-running").Style(
 			s.Width(s.Fill),
 			s.Height(30),
 			s.Padding(0, 8),
@@ -843,6 +848,7 @@ func renderTaskMiniDockBody(a *AppState) {
 			s.BorderWidth(1, 0, 0, 0),
 			s.BorderColor(p.Divider),
 			s.Shrink(0),
+			CollapseTransition(reduce),
 		)
 		dock.Draw(func(pt *ui.Painter, r ui.Rect) {
 			w := r.W * float32(pct) / 100.0

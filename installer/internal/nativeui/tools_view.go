@@ -392,12 +392,16 @@ func RenderToolsView(a *AppState, tc *ToolsController, active bool, miniDock fun
 }
 
 func renderToolShell(a *AppState, selector func(), body func(), miniDock func(), footer func()) {
+	c := ui.Current()
+	reduce := c != nil && c.Preferences().ReduceMotion
 	p := a.Palette()
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
-		ui.Column().Style(
-			s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Overflow(s.Scroll),
+		bodyScroll := ui.ScrollView().Style(
+			s.Width(s.Fill), s.Grow(1), s.MinHeight(0),
 			s.Padding(10, 12), s.Gap(10),
-		).Children(func() {
+		)
+		AttachSmoothScroll(bodyScroll, "tools-body", reduce)
+		bodyScroll.Children(func() {
 			selector()
 			body()
 		})

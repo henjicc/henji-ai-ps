@@ -133,13 +133,16 @@ func renderLightboxOpen(a *AppState, lb *LightboxState) {
 		vpSig.Set(ZoomAroundPoint(vp, vp.Zoom*mult, 0, 0, fitW, fitH, stageW, stageH))
 	}
 
-	// Overlay fills the rounded companion card strictly inside FloatingMargin.
+	// Overlay fills the rounded companion card strictly inside FloatingMargin with smooth fade.
+	c := ui.Current()
+	reduce := c != nil && c.Preferences().ReduceMotion
 	overlay := ui.Column().Key("ps-lightbox").Style(
 		s.Position(s.Absolute),
 		s.Insets(0),
 		s.Radius(PanelRadius),
 		s.Background(s.RGBA(14, 14, 16, 0.94)),
 		s.ZIndex(85),
+		FadeTransition(reduce),
 	)
 	overlay.OnKey(func(ev ui.KeyEvent) bool {
 		switch ev.Key {

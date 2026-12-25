@@ -36,9 +36,13 @@ func TestPsSelectFloatsWithoutPushingLayoutAndTogglesOnReclick(t *testing.T) {
 		t.Fatal("sentinel not found before opening select")
 	}
 
-	// 1. Click trigger -> opens floating popover WITHOUT pushing sentinel downward.
+	// 1. Click trigger -> opens floating popover with running Enter animation & WITHOUT pushing sentinel downward.
 	if err := tt.Click("Option Alpha"); err != nil {
 		t.Fatalf("click trigger to open: %v", err)
+	}
+	tt.Frame()
+	if !tt.Animating() {
+		t.Fatal("expected PopoverTransition enter animation to be active right after opening")
 	}
 	tt.Advance(250 * time.Millisecond)
 	if !tt.HasText("Option Beta") {
@@ -52,9 +56,13 @@ func TestPsSelectFloatsWithoutPushingLayoutAndTogglesOnReclick(t *testing.T) {
 		t.Fatalf("dropdown pushed layout down: sentinel Y changed from %.1f to %.1f", sentinelBefore.Y, sentinelOpen.Y)
 	}
 
-	// 2. Click trigger again -> MUST close popover cleanly (not re-open!).
+	// 2. Click trigger again -> MUST play Exit animation and close popover cleanly (not re-open!).
 	if err := tt.Click("Option Alpha"); err != nil {
 		t.Fatalf("click trigger to close: %v", err)
+	}
+	tt.Frame()
+	if !tt.Animating() {
+		t.Fatal("expected PopoverTransition exit animation to be active right after closing")
 	}
 	tt.Advance(250 * time.Millisecond)
 	if tt.HasText("Option Beta") {

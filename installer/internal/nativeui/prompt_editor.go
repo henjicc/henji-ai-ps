@@ -445,6 +445,7 @@ func RenderPromptEditor(a *AppState, cfg PromptEditorConfig) {
 				s.Background(p.Surface),
 				s.BorderWidth(1),
 				s.BorderColor(p.InputBorder),
+				CollapseTransition(reduce),
 			).Children(func() {
 				if preview == nil || (preview.Reasoning == "" && preview.Content == "") {
 					ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
@@ -525,6 +526,7 @@ func RenderPromptEditor(a *AppState, cfg PromptEditorConfig) {
 							s.Background(rowBg),
 							s.Cursor(s.CursorPointer),
 							s.Hover(s.Background(s.Palette.SurfaceHover)),
+							ColorTransition(reduce),
 						)
 						row.OnHover(func(in bool) {
 							if in {
