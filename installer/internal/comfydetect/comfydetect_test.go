@@ -27,15 +27,21 @@ func isolateDesktopEnv(t *testing.T) (tmp, appData, localAppData, userProfile, p
 	origUninst := readDesktopUninstallEntries
 	origLnk := resolveShortcutFn
 	origMacApps := macAppSearchDirsFn
+	origDrives := listFixedDriveRootsFn
+	origRunning := discoverRunningFn
 	readComfyProtocolCommand = func() string { return "" }
 	readDesktopUninstallEntries = func() []desktopUninstallEntry { return nil }
 	resolveShortcutFn = func(string) (string, error) { return "", os.ErrNotExist }
 	macAppSearchDirsFn = func() []string { return nil }
+	listFixedDriveRootsFn = func() []string { return nil }
+	discoverRunningFn = func() []RunningComfy { return nil }
 	t.Cleanup(func() {
 		readComfyProtocolCommand = origProto
 		readDesktopUninstallEntries = origUninst
 		resolveShortcutFn = origLnk
 		macAppSearchDirsFn = origMacApps
+		listFixedDriveRootsFn = origDrives
+		discoverRunningFn = origRunning
 	})
 	return tmp, appData, localAppData, userProfile, programFiles
 }

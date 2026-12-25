@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"strings"
 	"time"
 )
@@ -331,6 +330,30 @@ func InitSandboxRoot(dir string) (string, error) {
 	return abs, nil
 }
 
+// CandidateFromInstance builds a lightweight picker candidate summary from an inspected instance.
+func CandidateFromInstance(inst ComfyInstance) ComfyCandidate {
+	conf := evaluateComfyDir(inst.RootDir, true)
+	if conf == ConfidenceNone {
+		conf = ConfidenceDataOnly
+	}
+	return ComfyCandidate{
+		RootDir:          inst.RootDir,
+		Kind:             inst.Kind,
+		Version:          inst.Version,
+		Confidence:       conf,
+		Running:          inst.Running,
+		HenjiccInstalled: inst.HenjiccInstalled,
+		DesktopName:      inst.DesktopInstallName,
+		ModTime:          candidateModTime(inst.RootDir),
+	}
+}
+
+type endpointProbeResult struct {
+	running  bool
+	bridgeOK bool
+	liveVer  string
+}
+
 // Inspect reads directory layout, ComfyUI version, ComfyUI-Henjicc state (.git
 // protection included), discovered launchers, and resolves the live or configured endpoint.
 // Pass explicitEndpoint="" to allow automatic detection from live processes & launch scripts.
@@ -340,9 +363,35 @@ func Inspect(rootDir, explicitEndpoint string) ComfyInstance {
 
 // InspectWithPreference inspects rootDir while honoring an optional saved launcher path.
 func InspectWithPreference(rootDir, explicitEndpoint, preferredLauncher string) ComfyInstance {
+	return inspectWithContext(rootDir, explicitEndpoint, preferredLauncher, nil, false, nil)
+}
+
+func inspectWithContext(
+	rootDir, explicitEndpoint, preferredLauncher string,
+	runningProcs []RunningComfy,
+	hasRunningSnapshot bool,
+	probeCache map[string]endpointProbeResult,
+) ComfyInstance {
 	absRoot, err := filepath.Abs(rootDir)
 	if err != nil {
 		absRoot = rootDir
+	}
+
+	probeEndpointCached := func(ep string) (bool, bool, string) {
+		norm := strings.TrimRight(strings.TrimSpace(ep), "/")
+		if norm == "" {
+			return false, false, ""
+		}
+		if probeCache != nil {
+			if cached, ok := probeCache[norm]; ok {
+				return cached.running, cached.bridgeOK, cached.liveVer
+			}
+		}
+		r, b, v := ProbeEndpoint(norm)
+		if probeCache != nil {
+			probeCache[norm] = endpointProbeResult{running: r, bridgeOK: b, liveVer: v}
+		}
+		return r, b, v
 	}
 
 	customNodes := filepath.Join(absRoot, "custom_nodes")
@@ -437,13 +486,17 @@ func InspectWithPreference(rootDir, explicitEndpoint, preferredLauncher string) 
 
 	trimmedExplicit := strings.TrimRight(strings.TrimSpace(explicitEndpoint), "/")
 
-	for _, proc := range DiscoverRunning() {
+	if !hasRunningSnapshot {
+		runningProcs = discoverRunningFn()
+	}
+
+	for _, proc := range runningProcs {
 		if samePath(proc.RootDir, absRoot) || (isDesktopV2 && v2Inst.CoreDir != "" && samePath(proc.RootDir, v2Inst.CoreDir)) {
 			matchedProcess = true
 			if proc.Endpoint != "" {
 				ep = proc.Endpoint
 				epSource = "运行进程"
-				running, bridgeOK, liveVer = ProbeEndpoint(ep)
+				running, bridgeOK, liveVer = probeEndpointCached(ep)
 				if !running && proc.BridgeAvailable {
 					running = true
 					bridgeOK = true
@@ -456,7 +509,7 @@ func InspectWithPreference(rootDir, explicitEndpoint, preferredLauncher string) 
 
 	if !matchedProcess || !running {
 		if trimmedExplicit != "" {
-			r, b, v := ProbeEndpoint(trimmedExplicit)
+			r, b, v := probeEndpointCached(trimmedExplicit)
 			if r || ep == "" {
 				ep = trimmedExplicit
 				epSource = "手动配置"
@@ -467,7 +520,7 @@ func InspectWithPreference(rootDir, explicitEndpoint, preferredLauncher string) 
 			if isDesktopV2 {
 				v2EP := FormatEndpoint(v2Inst.Host, v2Inst.Port)
 				if v2EP != "" {
-					r, b, v := ProbeEndpoint(v2EP)
+					r, b, v := probeEndpointCached(v2EP)
 					if r || trimmedExplicit == "" {
 						ep = v2EP
 						epSource = "桌面配置"
@@ -478,7 +531,7 @@ func InspectWithPreference(rootDir, explicitEndpoint, preferredLauncher string) 
 				// Desktop v1: prefer comfy.settings.json LaunchArgs / Desktop v1 default port (8000).
 				deskEP := FormatEndpoint(desk.Host, desk.Port)
 				if deskEP != "" {
-					r, b, v := ProbeEndpoint(deskEP)
+					r, b, v := probeEndpointCached(deskEP)
 					if r || trimmedExplicit == "" {
 						ep = deskEP
 						epSource = "桌面配置"
@@ -489,7 +542,7 @@ func InspectWithPreference(rootDir, explicitEndpoint, preferredLauncher string) 
 			// Non-desktop or fallback: try selected launcher's parsed port first, then other launchers.
 			if !running && ep == "" {
 				if candEP := endpointFromLaunchers(launchers, selectedLauncher); candEP != "" {
-					r, b, v := ProbeEndpoint(candEP)
+					r, b, v := probeEndpointCached(candEP)
 					if r || trimmedExplicit == "" {
 						ep = candEP
 						epSource = "启动脚本"
@@ -501,7 +554,7 @@ func InspectWithPreference(rootDir, explicitEndpoint, preferredLauncher string) 
 		if ep == "" {
 			ep = DefaultEndpoint
 			epSource = "默认"
-			running, bridgeOK, liveVer = ProbeEndpoint(ep)
+			running, bridgeOK, liveVer = probeEndpointCached(ep)
 		}
 	}
 
@@ -555,10 +608,13 @@ func endpointFromLaunchers(launchers []LauncherCandidate, selectedPath string) s
 }
 
 // DiscoverCommon checks live running ComfyUI processes first, then preferredRoot,
-// then Comfy Desktop 2.0 instances, then ComfyUI Desktop v1, then common installation folders.
+// then Comfy Desktop 2.0 instances, then ComfyUI Desktop v1, then common installation
+// folders and fast shallow scans across third-party managers & local fixed drives.
 func DiscoverCommon(preferredRoot string) []ComfyInstance {
 	seen := make(map[string]bool)
 	var out []ComfyInstance
+	runningProcs := discoverRunningFn()
+	probeCache := make(map[string]endpointProbeResult)
 
 	addRoot := func(raw string) {
 		root, ok := ResolveComfyRoot(raw)
@@ -570,11 +626,11 @@ func DiscoverCommon(preferredRoot string) []ComfyInstance {
 			return
 		}
 		seen[key] = true
-		out = append(out, Inspect(root, ""))
+		out = append(out, inspectWithContext(root, "", "", runningProcs, true, probeCache))
 	}
 
 	// Priority 1: Live running ComfyUI instances on any drive/port.
-	for _, proc := range DiscoverRunning() {
+	for _, proc := range runningProcs {
 		addRoot(proc.RootDir)
 	}
 
@@ -597,7 +653,8 @@ func DiscoverCommon(preferredRoot string) []ComfyInstance {
 		addRoot(desk.BasePath)
 	}
 
-	// Priority 5: Common installation directories.
+	// Priority 5: Common installation directories, third-party managers (Stability Matrix / Pinokio),
+	// and fast 1-2 level keyword scan across local fixed drives.
 	var rawPaths []string
 	if localApp := os.Getenv("LOCALAPPDATA"); localApp != "" {
 		rawPaths = append(rawPaths,
@@ -605,21 +662,14 @@ func DiscoverCommon(preferredRoot string) []ComfyInstance {
 			filepath.Join(localApp, "Programs", "ComfyUI", "resources", "ComfyUI"),
 		)
 	}
-	if home, err := os.UserHomeDir(); err == nil && home != "" {
+	if home := userProfileDir(); home != "" {
 		rawPaths = append(rawPaths,
 			filepath.Join(home, "ComfyUI-Installs"),
 			filepath.Join(home, "Documents", "ComfyUI"),
 			filepath.Join(home, "ComfyUI"),
 		)
 	}
-	if runtime.GOOS == "windows" {
-		rawPaths = append(rawPaths,
-			`C:\ComfyUI`,
-			`C:\ComfyUI_windows_portable`,
-			`D:\ComfyUI`,
-			`D:\ComfyUI_windows_portable`,
-		)
-	}
+	rawPaths = append(rawPaths, discoverAutoScanExtraPaths()...)
 	for _, p := range rawPaths {
 		addRoot(p)
 	}
@@ -634,7 +684,12 @@ func ProbeEndpoint(endpoint string) (running bool, bridgeAvailable bool, comfyVe
 	}
 	client := &http.Client{Timeout: 1200 * time.Millisecond}
 
-	if resp, err := client.Get(ep + "/henjicc/ps/capabilities"); err == nil {
+	resp, err := client.Get(ep + "/henjicc/ps/capabilities")
+	if err != nil {
+		// Transport/connection error means the endpoint is not listening; avoid a second slow dial.
+		return false, false, ""
+	}
+	func() {
 		defer resp.Body.Close()
 		if resp.StatusCode == http.StatusOK {
 			var payload struct {
@@ -642,21 +697,28 @@ func ProbeEndpoint(endpoint string) (running bool, bridgeAvailable bool, comfyVe
 				ComfyUIVersion  string `json:"comfyuiVersion"`
 			}
 			if json.NewDecoder(resp.Body).Decode(&payload) == nil {
-				return true, payload.BridgeAvailable || true, strings.TrimSpace(payload.ComfyUIVersion)
+				running = true
+				bridgeAvailable = payload.BridgeAvailable || true
+				comfyVersion = strings.TrimSpace(payload.ComfyUIVersion)
+				return
 			}
-			return true, true, ""
+			running = true
+			bridgeAvailable = true
 		}
+	}()
+	if running {
+		return running, bridgeAvailable, comfyVersion
 	}
 
-	if resp, err := client.Get(ep + "/system_stats"); err == nil {
-		defer resp.Body.Close()
-		if resp.StatusCode == http.StatusOK {
+	if resp2, err := client.Get(ep + "/system_stats"); err == nil {
+		defer resp2.Body.Close()
+		if resp2.StatusCode == http.StatusOK {
 			var payload struct {
 				System struct {
 					ComfyUIVersion string `json:"comfyui_version"`
 				} `json:"system"`
 			}
-			_ = json.NewDecoder(resp.Body).Decode(&payload)
+			_ = json.NewDecoder(resp2.Body).Decode(&payload)
 			return true, false, strings.TrimSpace(payload.System.ComfyUIVersion)
 		}
 	}
@@ -664,29 +726,96 @@ func ProbeEndpoint(endpoint string) (running bool, bridgeAvailable bool, comfyVe
 }
 
 func isComfyRoot(dir string) bool {
-	if !dirExists(dir) {
-		return false
-	}
-	if fileExists(filepath.Join(dir, "main.py")) && (dirExists(filepath.Join(dir, "comfy")) || dirExists(filepath.Join(dir, "custom_nodes"))) {
-		return true
-	}
-	return dirExists(filepath.Join(dir, "custom_nodes")) && dirExists(filepath.Join(dir, "models"))
+	return evaluateComfyDir(dir, true) > ConfidenceNone
 }
 
 func inferComfyKind(root string) string {
 	low := strings.ToLower(strings.ReplaceAll(filepath.ToSlash(root), `\`, "/"))
+	parent := filepath.Dir(root)
 	switch {
 	case hasDesktopV2Structure(root):
 		return "Comfy Desktop"
-	case strings.Contains(low, "sandbox") || !fileExists(filepath.Join(root, "main.py")):
-		return "模拟测试目录"
 	case strings.Contains(low, "comfyorgcomfyui-electron") || strings.Contains(low, "/resources/comfyui"):
 		return "ComfyUI Desktop"
-	case dirExists(filepath.Join(filepath.Dir(root), "python_embeded")):
+	case strings.Contains(low, "sandbox"):
+		return "模拟测试目录"
+	case !fileExists(filepath.Join(root, "main.py")):
+		if fileExists(filepath.Join(root, "user", "default", "comfy.settings.json")) ||
+			fileExists(filepath.Join(root, "extra_model_paths.yaml")) ||
+			dirExists(filepath.Join(root, "input")) {
+			return "ComfyUI 数据目录"
+		}
+		return "模拟测试目录"
+	case dirExists(filepath.Join(parent, "python_embeded")) || dirExists(filepath.Join(root, "python_embeded")):
 		return "官方便携版 (Portable)"
+	case isStabilityMatrixPath(root):
+		return "Stability Matrix"
+	case isPinokioPath(root):
+		return "Pinokio 整合环境"
+	case hasIntegratedPackMarkers(root):
+		return "整合包环境"
 	default:
 		return "源码 / Conda 环境"
 	}
+}
+
+func isStabilityMatrixPath(root string) bool {
+	low := strings.ToLower(strings.ReplaceAll(filepath.ToSlash(filepath.Clean(root)), `\`, "/"))
+	if !strings.Contains(low, "/packages/") {
+		return false
+	}
+	cur := filepath.Clean(root)
+	for i := 0; i < 4; i++ {
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			break
+		}
+		cur = parent
+		if fileExists(filepath.Join(cur, "StabilityMatrix.exe")) ||
+			dirExists(filepath.Join(cur, "StabilityMatrix.app")) ||
+			strings.Contains(strings.ToLower(filepath.Base(cur)), "stabilitymatrix") {
+			return true
+		}
+	}
+	return false
+}
+
+func isPinokioPath(root string) bool {
+	low := strings.ToLower(strings.ReplaceAll(filepath.ToSlash(filepath.Clean(root)), `\`, "/"))
+	return strings.Contains(low, "/pinokio/api/")
+}
+
+func hasIntegratedPackMarkers(root string) bool {
+	parent := filepath.Dir(root)
+	checkDirs := []string{root}
+	if parent != "" && parent != root && !isFilesystemRoot(parent) {
+		checkDirs = append(checkDirs, parent)
+	}
+	for _, d := range checkDirs {
+		lowBase := strings.ToLower(filepath.Base(d))
+		if strings.Contains(lowBase, "aki") || strings.Contains(lowBase, "绘世") || strings.Contains(lowBase, "秋叶") || strings.Contains(lowBase, "秋葉") || strings.Contains(lowBase, "整合") {
+			return true
+		}
+		if fileExists(filepath.Join(d, "launcher_config.json")) ||
+			fileExists(filepath.Join(d, "python", "python.exe")) ||
+			fileExists(filepath.Join(d, "python310", "python.exe")) ||
+			fileExists(filepath.Join(d, "python311", "python.exe")) ||
+			fileExists(filepath.Join(d, "python312", "python.exe")) {
+			return true
+		}
+		if entries, err := os.ReadDir(d); err == nil {
+			for _, ent := range entries {
+				if ent.IsDir() {
+					continue
+				}
+				lowName := strings.ToLower(ent.Name())
+				if filepath.Ext(lowName) == ".exe" && isComfyLauncherExe(lowName) {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 var (

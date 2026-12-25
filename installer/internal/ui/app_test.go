@@ -86,7 +86,11 @@ func TestCoreTabsAndDialogsRenderCleanly(t *testing.T) {
 		tester.Frame()
 	}
 	app.PluginUpdate.Set(&updater.CheckResult{CurrentVersion: "1.0.0", LatestVersion: "1.1.0", HasUpdate: true, Channel: "stable"})
-	for _, modal := range []*mui.Signal[bool]{app.ComfyGuideOpen, app.UninstallOpen, app.UpdateDialogOpen, app.ResetDialogOpen} {
+	app.ComfyPickerItems.Set([]comfydetect.ComfyCandidate{
+		{RootDir: filepath.Join(t.TempDir(), "ComfyUI-A"), Kind: "源码 / Conda 环境", Version: "0.52.0"},
+		{RootDir: filepath.Join(t.TempDir(), "ComfyUI-B"), Kind: "整合包环境", Running: true},
+	})
+	for _, modal := range []*mui.Signal[bool]{app.ComfyGuideOpen, app.ComfyPickerOpen, app.UninstallOpen, app.UpdateDialogOpen, app.ResetDialogOpen} {
 		modal.Set(true)
 		tester.Advance(200 * time.Millisecond)
 		if modal == app.UpdateDialogOpen && !tester.HasText("v"+AppVersion) {
@@ -1431,6 +1435,131 @@ func TestModelsEnqueueAllMissingQueuedAndFailedCancel(t *testing.T) {
 	}
 	if _, ok := tester.AccessByRole(mui.RoleButton, "取消"); !ok {
 		t.Fatal("expected inline 取消 button on failed weight card")
+	}
+	assertNoUntracked(t, tester)
+}
+
+func TestComfyDeepProbeMultiInstancePickerAndStaleGuard(t *testing.T) {
+	tmp := t.TempDir()
+	rootA := filepath.Join(tmp, "ComfyUI-A")
+	rootB := filepath.Join(tmp, "ComfyUI-B")
+	for _, r := range []string{rootA, rootB} {
+		_ = os.MkdirAll(filepath.Join(r, "custom_nodes"), 0o755)
+		_ = os.MkdirAll(filepath.Join(r, "models"), 0o755)
+	}
+
+	app := newTestApp()
+	app.ActiveTab.Set("comfy")
+	app.inspectComfy = func(root, explicitEP, _ string) comfydetect.ComfyInstance {
+		return comfydetect.ComfyInstance{
+			RootDir:          root,
+			Kind:             "整合包环境",
+			CustomNodesDir:   filepath.Join(root, "custom_nodes"),
+			ModelsDir:        filepath.Join(root, "models"),
+			ExtraPathsFile:   filepath.Join(root, "extra_model_paths.yaml"),
+			WorkflowStoreDir: filepath.Join(root, "user", "default", "henjicc", "ps_workflows"),
+			Endpoint:         comfydetect.DefaultEndpoint,
+		}
+	}
+
+	var capturedCtx *mui.Context
+	tester := mui.NewTester(func() {
+		capturedCtx = mui.Current()
+		app.View()
+	}, 900, 600)
+	defer tester.Close()
+	tester.Frame()
+
+	// 1. Multi-instance probe opens picker dialog and selecting one connects it.
+	app.probeComfy = func(_ context.Context, _ string) comfydetect.ProbeResult {
+		return comfydetect.ProbeResult{
+			Candidates: []comfydetect.ComfyCandidate{
+				{RootDir: rootA, Kind: "源码 / Conda 环境", Version: "0.52.0", Running: true},
+				{RootDir: rootB, Kind: "整合包环境", Version: "0.51.0", HenjiccInstalled: true},
+			},
+		}
+	}
+	app.probeAndSelectComfy(capturedCtx, tmp, false, false)
+	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+		tester.Frame()
+		if app.ComfyPickerOpen.Peek() && !app.ComfyScanning.Peek() {
+			break
+		}
+	}
+	tester.Advance(200 * time.Millisecond)
+	if !app.ComfyPickerOpen.Peek() {
+		t.Fatal("expected multi-instance probe to open ComfyPickerOpen dialog")
+	}
+	mustClick(t, tester, rootB)
+	tester.Advance(200 * time.Millisecond)
+	if app.ComfyPickerOpen.Peek() {
+		t.Fatal("expected selecting a candidate to close ComfyPickerOpen dialog")
+	}
+	if cur := app.ComfyInstance.Peek(); cur == nil || !samePathFold(cur.RootDir, rootB) {
+		t.Fatalf("expected ComfyInstance set to %q, got %+v", rootB, cur)
+	}
+
+	// 2. Empty-dir failure reports diagnostic message without clearing connected ComfyInstance.
+	app.probeComfy = func(_ context.Context, _ string) comfydetect.ProbeResult {
+		return comfydetect.ProbeResult{
+			Reason:  comfydetect.ProbeFailEmptyDir,
+			Message: "所选目录为空，请选择已安装的 ComfyUI 目录",
+		}
+	}
+	app.probeAndSelectComfy(capturedCtx, filepath.Join(tmp, "empty"), false, false)
+	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+		tester.Frame()
+		if !app.ComfyScanning.Peek() && app.ComfyStatusMsg.Peek() != "" {
+			break
+		}
+	}
+	if !strings.Contains(app.ComfyStatusMsg.Peek(), "为空") {
+		t.Fatalf("expected empty-dir diagnostic status, got %q", app.ComfyStatusMsg.Peek())
+	}
+	if cur := app.ComfyInstance.Peek(); cur == nil || !samePathFold(cur.RootDir, rootB) {
+		t.Fatalf("failed probe must preserve existing ComfyInstance %q, got %+v", rootB, cur)
+	}
+
+	// 3. Stale slow probe must not overwrite a newer probe result.
+	releaseStale := make(chan struct{})
+	staleStarted := make(chan struct{})
+	app.probeComfy = func(_ context.Context, p string) comfydetect.ProbeResult {
+		if p == "stale" {
+			close(staleStarted)
+			<-releaseStale
+			return comfydetect.ProbeResult{Candidates: []comfydetect.ComfyCandidate{{RootDir: rootB, Kind: "旧结果"}}}
+		}
+		return comfydetect.ProbeResult{Candidates: []comfydetect.ComfyCandidate{{RootDir: rootA, Kind: "新结果"}}}
+	}
+	app.probeAndSelectComfy(capturedCtx, "stale", false, false)
+	<-staleStarted
+	app.probeAndSelectComfy(capturedCtx, "fresh", false, false)
+	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+		tester.Frame()
+		if cur := app.ComfyInstance.Peek(); cur != nil && samePathFold(cur.RootDir, rootA) && !app.ComfyScanning.Peek() {
+			break
+		}
+	}
+	close(releaseStale)
+	time.Sleep(30 * time.Millisecond)
+	tester.Frame()
+	if cur := app.ComfyInstance.Peek(); cur == nil || !samePathFold(cur.RootDir, rootA) {
+		t.Fatalf("stale probe overwrote newer selection: got %+v, want %q", cur, rootA)
+	}
+
+	// 4. First-launch AutoDetectComfy with multiple discovered instances exposes the header switcher button.
+	app.ComfyInstance.Set(nil)
+	app.Prefs.ComfyRoot = ""
+	app.discoverComfy = func(string) []comfydetect.ComfyInstance {
+		return []comfydetect.ComfyInstance{
+			app.inspectComfy(rootA, "", ""),
+			app.inspectComfy(rootB, "", ""),
+		}
+	}
+	app.AutoDetectComfy()
+	tester.Frame()
+	if _, ok := tester.AccessByRole(mui.RoleButton, "切换实例 (2)"); !ok {
+		t.Fatal("expected 切换实例 (2) header button when AutoDetectComfy discovers multiple instances")
 	}
 	assertNoUntracked(t, tester)
 }

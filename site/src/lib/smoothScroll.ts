@@ -1,26 +1,30 @@
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import Lenis from "lenis";
 import "lenis/dist/lenis.css";
 
-/** 弹窗打开时暂停整页滚动；系统开启“减少动态效果”时由 Lenis 自动退回原生滚动。 */
-export function useSmoothScroll(paused: boolean) {
+/** lerp 越小滑得越久；太小时页面落后于手，容易滚过头。 */
+const LERP = 0.14;
+
+/** 锚点位置由 html 的 scroll-padding-top 让出顶栏。滚轮滚动带惯性；弹窗打开时暂停。触屏沿用系统滚动，开启“减少动态效果”时 Lenis 自动退回原生滚动。attach 用来在同一个 Lenis 实例上加页面自己的滚动行为，须是稳定引用。返回立即跳到某个位置的函数。 */
+export function useSmoothScroll(paused: boolean, attach?: (lenis: Lenis) => () => void) {
   const lenisRef = useRef<Lenis | null>(null);
 
   useEffect(() => {
-    const lenis = new Lenis({
-      autoRaf: true,
-      lerp: 0.085,
-      anchors: { offset: -56 },
-    });
+    const lenis = new Lenis({ autoRaf: true, lerp: LERP, anchors: true });
     lenisRef.current = lenis;
+    const detach = attach?.(lenis);
     return () => {
+      detach?.();
       lenis.destroy();
       lenisRef.current = null;
     };
-  }, []);
+  }, [attach]);
 
   useEffect(() => {
     if (paused) lenisRef.current?.stop();
     else lenisRef.current?.start();
   }, [paused]);
+
+  // 惯性还没停时直接 window.scrollTo 会被下一帧覆盖，必须经由 Lenis
+  return useCallback((top: number) => lenisRef.current?.scrollTo(top, { immediate: true }), []);
 }

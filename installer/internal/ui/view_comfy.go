@@ -27,13 +27,21 @@ func (a *App) renderComfyModule(c *mui.Context) {
 			OnClick(func() { a.ComfyGuideOpen.Set(true) })
 		mui.Dynamic(func() {
 			inst := a.ComfyInstance.Get()
+			scanning := a.ComfyScanning.Get()
 			if inst == nil {
+				renderIconButton(svgRefresh, "重新扫描", StBtnIcon, func() { a.rescanComfyAuto(c) }).Disabled(scanning)
 				return
 			}
 			renderIconButton(svgFolder, "打开 ComfyUI 目录", StBtnIcon, func() { openFolderOrToast(c, inst.RootDir) })
+			if discovered := a.ComfyDiscovered.Get(); len(discovered) > 1 {
+				mui.Button(fmt.Sprintf("切换实例 (%d)", len(discovered))).Style(StBtnSecondary).
+					Tooltip("在已发现的 ComfyUI 之间切换").
+					Disabled(a.ComfyBusy.Get() || scanning).
+					OnClick(func() { a.openComfyPicker("选择 ComfyUI", a.ComfyDiscovered.Peek()) })
+			}
 			mui.Button("切换目录").Style(StBtnSecondary).
 				Tooltip("选择其他 ComfyUI 目录").
-				Disabled(a.ComfyBusy).
+				Disabled(a.ComfyBusy.Get() || scanning).
 				OnClick(func() { a.browseForComfyDir(c) })
 		})
 	})
@@ -75,7 +83,13 @@ func (a *App) renderComfyModule(c *mui.Context) {
 								mui.Text("选择或拖入 ComfyUI 目录、桌面版快捷方式 (.lnk)").Style(StMuted)
 							}
 							mui.Row().Style(s.Gap(8), s.Padding(6, 0, 0, 0)).Children(func() {
-								mui.PrimaryButton("选择目录").Style(StBtnPrimary).OnClick(func() { a.browseForComfyDir(c) })
+								btnLabel := "选择目录"
+								if a.ComfyScanning.Get() {
+									btnLabel = "探测中…"
+								}
+								mui.PrimaryButton(btnLabel).Style(StBtnPrimary).
+									Disabled(a.ComfyScanning).
+									OnClick(func() { a.browseForComfyDir(c) })
 								mui.Button("前往官网下载").Style(StBtnPillSecondary).
 									Tooltip("打开 ComfyUI 官网下载页面").
 									OnClick(func() { c.OpenURL("https://www.comfy.org/download") })
@@ -517,6 +531,10 @@ func (a *App) launchComfyWithCandidate(c *mui.Context, inst *comfydetect.ComfyIn
 }
 
 func (a *App) browseForComfyDir(c *mui.Context) {
+	if a.ComfyScanning.Peek() {
+		return
+	}
+	fromHome := a.ActiveTab.Peek() == "home"
 	go func() {
 		opts := mygo.OpenDialogOptions{
 			Parent:    a.Win,
@@ -531,20 +549,236 @@ func (a *App) browseForComfyDir(c *mui.Context) {
 		if err != nil || len(paths) == 0 {
 			return
 		}
-		root, ok := comfydetect.ResolveComfyRoot(paths[0])
-		c.Post(func() {
-			if !ok {
-				a.ComfyStatusMsg.Set("所选目录不是 ComfyUI 目录")
-				c.Toast("所选目录不是 ComfyUI 目录")
-				return
-			}
-			if refreshed := a.refreshComfyRoot(root, a.Prefs.EndpointFor(root), a.Prefs.LauncherFor(root), true); refreshed != nil {
-				a.syncComfyEndpointToShared(refreshed.Endpoint, false)
-			}
-			a.ComfyStatusMsg.Set("")
-			c.Toast("已选择 " + filepath.Base(root))
+		picked := paths[0]
+		postUI(c, func() {
+			a.probeAndSelectComfy(c, picked, false, fromHome)
 		})
 	}()
+}
+
+func (a *App) rescanComfyAuto(c *mui.Context) {
+	if a.ComfyScanning.Peek() {
+		return
+	}
+	seq := a.comfyProbeSeq.Add(1)
+	a.ComfyScanning.Set(true)
+	a.ComfyStatusMsg.Set("正在扫描本机 ComfyUI…")
+	fromHome := a.ActiveTab.Peek() == "home"
+
+	discoverFn := a.discoverComfy
+	if discoverFn == nil {
+		discoverFn = comfydetect.DiscoverCommon
+	}
+	go func() {
+		found := discoverFn("")
+		cands := make([]comfydetect.ComfyCandidate, 0, len(found))
+		for _, inst := range found {
+			cands = append(cands, comfydetect.CandidateFromInstance(inst))
+		}
+		postUI(c, func() {
+			if a.comfyProbeSeq.Load() != seq {
+				return
+			}
+			a.ComfyScanning.Set(false)
+			a.ComfyDiscovered.Set(cands)
+			switch len(cands) {
+			case 0:
+				msg := "未检测到 ComfyUI，可先启动 ComfyUI 后重试或手动选择目录"
+				a.ComfyStatusMsg.Set(msg)
+				if c != nil {
+					c.Toast("未检测到 ComfyUI")
+				}
+			case 1:
+				a.applySelectedComfyRoot(c, cands[0].RootDir, "", fromHome)
+			default:
+				a.ComfyStatusMsg.Set("")
+				a.openComfyPicker(fmt.Sprintf("发现 %d 个 ComfyUI", len(cands)), cands)
+			}
+		})
+	}()
+}
+
+func (a *App) probeAndSelectComfy(c *mui.Context, inputPath string, fromDrop, fromHome bool) {
+	seq := a.comfyProbeSeq.Add(1)
+	a.ComfyScanning.Set(true)
+	a.ComfyStatusMsg.Set("正在探测 ComfyUI 目录…")
+
+	probeFn := a.probeComfy
+	if probeFn == nil {
+		probeFn = func(ctx context.Context, p string) comfydetect.ProbeResult {
+			return comfydetect.ProbeComfyRoots(ctx, p, comfydetect.DefaultProbeOptions())
+		}
+	}
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 3500*time.Millisecond)
+		res := probeFn(ctx, inputPath)
+		cancel()
+
+		postUI(c, func() {
+			if a.comfyProbeSeq.Load() != seq {
+				return
+			}
+			a.ComfyScanning.Set(false)
+			switch len(res.Candidates) {
+			case 1:
+				a.applySelectedComfyRoot(c, res.Candidates[0].RootDir, inputPath, fromHome)
+			case 0:
+				// Preserve drag-to-mount external models when already connected on the ComfyUI tab.
+				if fromDrop && !fromHome && res.Reason == comfydetect.ProbeFailModelsDir {
+					if inst := a.ComfyInstance.Peek(); inst != nil {
+						if _, merr := comfyext.MountModelDir(inst.ExtraPathsFile, inputPath); merr == nil {
+							a.SetComfyInstance(inst, false)
+							a.ComfyStatusMsg.Set("")
+							if c != nil {
+								c.Toast("已添加模型目录：" + filepath.Base(inputPath))
+							}
+							return
+						}
+					}
+				}
+				msg := strings.TrimSpace(res.Message)
+				if fromHome && fromDrop && res.Reason == comfydetect.ProbeFailNotFound {
+					msg = "未检测到有效的 Photoshop 或 ComfyUI 目录"
+				}
+				if msg == "" {
+					msg = "未在该目录中找到 ComfyUI"
+				}
+				a.ComfyStatusMsg.Set(msg)
+				if c != nil {
+					c.Toast(msg)
+				}
+			default:
+				a.ComfyStatusMsg.Set("")
+				if fromHome {
+					a.HomeUseComfy.Set(true)
+				}
+				a.openComfyPicker(fmt.Sprintf("找到 %d 个 ComfyUI", len(res.Candidates)), res.Candidates)
+			}
+		})
+	}()
+}
+
+func (a *App) applySelectedComfyRoot(c *mui.Context, root, pickedPath string, fromHome bool) {
+	if refreshed := a.refreshComfyRoot(root, a.Prefs.EndpointFor(root), a.Prefs.LauncherFor(root), true); refreshed != nil {
+		a.syncComfyEndpointToShared(refreshed.Endpoint, false)
+	}
+	if fromHome {
+		a.HomeUseComfy.Set(true)
+	}
+	a.ComfyStatusMsg.Set("")
+	if c != nil {
+		if pickedPath != "" && !samePathFold(pickedPath, root) {
+			c.Toast("已定位到 " + filepath.Base(root))
+		} else {
+			c.Toast("已选择 " + filepath.Base(root))
+		}
+	}
+}
+
+func (a *App) openComfyPicker(title string, items []comfydetect.ComfyCandidate) {
+	if strings.TrimSpace(title) == "" {
+		title = "选择 ComfyUI"
+	}
+	a.ComfyPickerTitle.Set(title)
+	a.ComfyPickerItems.Set(append([]comfydetect.ComfyCandidate(nil), items...))
+	a.ComfyPickerOpen.Set(true)
+}
+
+func (a *App) renderComfyPickerDialog(c *mui.Context) {
+	AnimatedDialog(a.ComfyPickerOpen, func(panel mui.Element) {
+		panel.Style(s.Width(480))
+
+		mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
+			mui.Text(func() string { return a.ComfyPickerTitle.Get() }).Style(StTitle)
+			renderIconButton(svgClose, "关闭", StBtnIcon, func() { a.ComfyPickerOpen.Set(false) })
+		})
+
+		mui.Dynamic(func() {
+			items := a.ComfyPickerItems.Get()
+			curInst := a.ComfyInstance.Get()
+
+			renderList := func() {
+				mui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+					for _, cand := range items {
+						item := cand
+						isCurrent := curInst != nil && samePathFold(curInst.RootDir, item.RootDir)
+						title := item.Kind
+						if item.DesktopName != "" {
+							title = item.DesktopName + " · " + item.Kind
+						}
+						cardStyle := s.Of(
+							s.Width(s.Fill),
+							s.Padding(10, 12),
+							s.Align(s.Center),
+							s.Justify(s.SpaceBetween),
+							s.Gap(10),
+							s.Radius(8),
+							s.BorderWidth(1),
+							s.Cursor(s.CursorPointer),
+							mui.Animate(trSurface),
+						)
+						if isCurrent {
+							cardStyle = s.Of(cardStyle, s.Background(ColCardSelected), s.BorderColor(ColCardSelBorder))
+						} else {
+							cardStyle = s.Of(cardStyle, s.Background(ColInput), s.BorderColor(ColBorder), s.Hover(s.Background(ColCardHover), s.BorderColor(ColBorderStrong)))
+						}
+
+						mui.ButtonBase().Label(item.RootDir).Style(cardStyle).OnClick(func() {
+							a.ComfyPickerOpen.Set(false)
+							a.applySelectedComfyRoot(c, item.RootDir, "", a.ActiveTab.Peek() == "home")
+						}).Children(func() {
+							mui.Column().Style(s.Grow(1), s.Width(0), s.Gap(3)).Children(func() {
+								mui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+									mui.Text(title).Style(StSection, s.NoWrap(true))
+									if item.Version != "" {
+										mui.Text("v" + item.Version).Style(StMeta)
+									}
+									if item.Running {
+										renderStatusInline(ColSuccess, "运行中")
+									}
+									if item.HenjiccInstalled {
+										renderStatusInline(ColLink, "已装节点")
+									}
+									if isCurrent {
+										mui.Text("当前").Style(StTagMuted)
+									}
+								})
+								mui.Text(item.RootDir).Style(StPath).TooltipTruncated()
+							})
+							if svgArrowRight != nil {
+								mui.Icon(svgArrowRight).Style(s.Width(14), s.Height(14), s.TextColor(ColTextSubtle), s.NoShrink(true))
+							}
+						})
+					}
+				})
+			}
+
+			if len(items) > 4 {
+				mui.ScrollView().Style(s.Width(s.Fill), s.Height(260)).Children(renderList)
+			} else {
+				renderList()
+			}
+		})
+
+		mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8), s.Padding(4, 0, 0, 0)).Children(func() {
+			mui.Button("浏览其他目录…").Style(StBtnGhost).OnClick(func() {
+				a.ComfyPickerOpen.Set(false)
+				a.browseForComfyDir(c)
+			})
+			mui.Button("取消").Style(StBtnPillSecondary).OnClick(func() {
+				a.ComfyPickerOpen.Set(false)
+			})
+		})
+	})
+}
+
+func postUI(c *mui.Context, fn func()) {
+	if c != nil {
+		c.Post(fn)
+		return
+	}
+	fn()
 }
 
 func (a *App) createOrOpenSandboxComfy(c *mui.Context) {

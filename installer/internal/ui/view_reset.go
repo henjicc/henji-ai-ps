@@ -96,11 +96,15 @@ func (a *App) resetManagerMemoryState() {
 	a.FuzzyConfirmed = map[string]map[string]string{}
 	a.FuzzyDraft = map[string]*mui.Signal[string]{}
 	a.ComfyInstance.Set(nil)
+	a.ComfyDiscovered.Set(nil)
 	a.ComfyEndpoint.Set(comfydetect.DefaultEndpoint)
 	a.ComfyLauncherPick.Set("")
 	a.ComfyMountedDirs.Set(nil)
+	a.ComfyScanning.Set(false)
 	a.ComfyStatusMsg.Set("")
 	a.ComfyRestartNotice.Set("")
+	a.ComfyPickerOpen.Set(false)
+	a.ComfyPickerItems.Set(nil)
 	a.PublishedWfs.Set(map[string]bool{})
 	a.LocalWfStatus.Set(map[string]bridge.LocalWorkflowStatus{})
 	a.DismissedPluginVer = ""

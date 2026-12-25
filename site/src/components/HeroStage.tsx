@@ -1,201 +1,177 @@
-import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
-import { Eye, EyeOff } from "lucide-react";
+import { useEffect, useRef, type ReactNode, type RefObject } from "react";
+import { Eraser, Expand, Eye, Layers, Paintbrush, ZoomIn } from "lucide-react";
 import type { SiteLocale } from "../i18n/locale";
 import { pickText } from "../data/catalog";
-import { PluginPanel, type MaskMode } from "./PluginPanel";
-import { Scene, type SceneMood } from "./SceneArt";
+import { useInView, useLoop } from "../lib/motion";
+import type { ModelBrand } from "./ModelIcons";
+import { PluginPanel } from "./PluginPanel";
+import { Scene, type SceneMood, type ScenePart } from "./SceneArt";
 
-interface Box { x: number; y: number; w: number; h: number }
-interface Edit extends Box {
-  id: number;
-  preset: number;
-  mask: MaskMode;
-  feather: number;
-  hidden: boolean;
+export const HERO_TOOLS = [
+  { id: "edit", zh: "局部重绘", en: "Inpaint", wordZh: "重绘", wordEn: "repaint", icon: Paintbrush },
+  { id: "expand", zh: "扩图", en: "Outpaint", wordZh: "扩图", wordEn: "extend", icon: Expand },
+  { id: "erase", zh: "消除", en: "Erase", wordZh: "消除", wordEn: "erase", icon: Eraser },
+  { id: "upscale", zh: "放大", en: "Upscale", wordZh: "放大", wordEn: "upscale", icon: ZoomIn },
+  { id: "split", zh: "拆图层", en: "Layers", wordZh: "拆图层", wordEn: "split layers", icon: Layers },
+] as const;
+export type HeroTool = (typeof HERO_TOOLS)[number]["id"];
+
+interface DemoModel { brand: ModelBrand; zh: string; en: string }
+const model = (brand: ModelBrand, zh: string, en = zh): DemoModel => ({ brand, zh, en });
+
+/** 每种功能只写插件里该功能真能选到的模型；重绘每轮换一个。 */
+const MODELS: Record<HeroTool, readonly DemoModel[]> = {
+  edit: [model("openai", "GPT Image 2.6"), model("nanobanana", "Nano Banana 3"), model("qwen", "Qwen Image Edit 2511")],
+  expand: [model("comfyui", "扩图（我的工作流）", "Outpaint (my workflow)")],
+  erase: [model("flux", "Flux Pro Erase")],
+  upscale: [model("topaz", "Topaz")],
+  split: [model("seedream", "Seedream 5.0 Pro")],
+};
+
+/** 当前演示的功能，以及已经轮到第几遍。 */
+export interface HeroTurn { tool: HeroTool; round: number }
+
+export function heroModel({ tool, round }: HeroTurn): DemoModel {
+  return MODELS[tool][round % MODELS[tool].length];
 }
+
+/** 准备、生成中、结果 */
+const PHASES_MS = [1100, 1000, 2900];
+const DONE = PHASES_MS.length - 1;
 
 const PRESETS: ReadonlyArray<{ mood: SceneMood; zh: string; en: string; promptZh: string; promptEn: string }> = [
   { mood: "snow", zh: "下一场雪", en: "Snowfall", promptZh: "下一场雪，屋里亮着灯", promptEn: "Heavy snowfall, warm lights inside" },
   { mood: "night", zh: "入夜", en: "Nightfall", promptZh: "入夜，窗里亮起灯", promptEn: "Nightfall, windows glowing" },
   { mood: "summer", zh: "盛夏正午", en: "Midsummer", promptZh: "换成盛夏正午", promptEn: "Make it a midsummer noon" },
 ];
-const INITIAL: Box = { x: 250, y: 385, w: 310, h: 275 };
-const MAX_EDITS = 4;
+const STACK: ReadonlyArray<{ parts: readonly ScenePart[]; zh: string; en: string }> = [
+  { parts: ["sky"], zh: "天空", en: "Sky" },
+  { parts: ["far"], zh: "远山", en: "Mountains" },
+  { parts: ["lake", "boat"], zh: "湖面", en: "Lake" },
+  { parts: ["near"], zh: "房屋", en: "House" },
+];
+const SELECTION = { x: 230, y: 375, width: 350, height: 295 };
+const HOUSE_VIEW = "90 330 620 417";
 
-function boxFrom(a: { x: number; y: number }, b: { x: number; y: number }): Box {
-  return {
-    x: Math.min(a.x, b.x),
-    y: Math.min(a.y, b.y),
-    w: Math.abs(a.x - b.x),
-    h: Math.abs(a.y - b.y),
-  };
+function Art({ children, viewBox = "0 60 1250 840", className }: { children: ReactNode; viewBox?: string; className?: string }) {
+  return (
+    <svg className={className ? `art ${className}` : "art"} viewBox={viewBox} preserveAspectRatio="xMidYMid slice">
+      {children}
+    </svg>
+  );
 }
 
-export function HeroStage({ locale }: { locale: SiteLocale }) {
-  const t = (zh: string, en: string) => pickText(locale, zh, en);
-  const svgRef = useRef<SVGSVGElement>(null);
-  const dragRef = useRef<{ x: number; y: number } | null>(null);
-  const timerRef = useRef<number | null>(null);
-  const nextIdRef = useRef(1);
-  const [selection, setSelection] = useState(INITIAL);
-  const [draft, setDraft] = useState<Box | null>(null);
-  const [preset, setPreset] = useState(0);
-  const [model, setModel] = useState("cloud");
-  const [maskMode, setMaskMode] = useState<MaskMode>("auto");
-  const [feather, setFeather] = useState(25);
-  const [edits, setEdits] = useState<Edit[]>([]);
-  const [busy, setBusy] = useState(false);
-
-  useEffect(
-    () => () => {
-      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
-    },
-    [],
-  );
-
-  const toCanvas = (e: ReactPointerEvent) => {
-    const m = svgRef.current?.getScreenCTM();
-    return m ? { x: (e.clientX - m.e) / m.a, y: (e.clientY - m.f) / m.d } : { x: 0, y: 0 };
-  };
-
-  const finishDrag = (e: ReactPointerEvent) => {
-    const start = dragRef.current;
-    dragRef.current = null;
-    setDraft(null);
-    if (!start) return;
-    const next = boxFrom(start, toCanvas(e));
-    if (next.w > 40 && next.h > 40) setSelection(next);
-  };
-
-  const generate = () => {
-    if (busy) return;
-    setBusy(true);
-    const edit: Edit = {
-      ...selection,
-      id: nextIdRef.current++,
-      preset,
-      mask: maskMode,
-      feather,
-      hidden: false,
-    };
-    timerRef.current = window.setTimeout(() => {
-      setEdits((prev) => [...prev, edit].slice(-MAX_EDITS));
-      setBusy(false);
-    }, 900);
-  };
-
-  const box = draft ?? selection;
-  const hint = busy
-    ? t("正在生成", "Generating")
-    : edits.length > 0
-      ? t("已置入为新图层，点击图层可隐藏", "Placed as a new layer. Click it to hide.")
-      : t("在画面上拖动创建选区，然后点击“生成图像”", "Drag an area, then press Generate");
-
-  return (
-    <div className="work">
-      <div
-        className="stage"
-        onPointerDown={(e) => {
-          if ((e.target as Element).closest("button")) return;
-          dragRef.current = toCanvas(e);
-          e.currentTarget.setPointerCapture(e.pointerId);
-        }}
-        onPointerMove={(e) => {
-          if (dragRef.current) setDraft(boxFrom(dragRef.current, toCanvas(e)));
-        }}
-        onPointerUp={finishDrag}
-        onPointerCancel={() => {
-          dragRef.current = null;
-          setDraft(null);
-        }}
-      >
-        <svg ref={svgRef} className="stage-art" viewBox="0 60 1250 840" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+function Canvas({ tool, mood }: { tool: HeroTool; mood: SceneMood }) {
+  switch (tool) {
+    case "edit":
+      return (
+        <Art>
           <defs>
-            {edits.map((e) => {
-              const inset = e.mask === "none" ? 0 : e.feather / 2;
-              return (
-                <mask key={e.id} id={`edit-${e.id}`} maskUnits="userSpaceOnUse" x="0" y="0" width="1600" height="900">
-                  <rect
-                    x={e.x + inset}
-                    y={e.y + inset}
-                    width={Math.max(0, e.w - inset * 2)}
-                    height={Math.max(0, e.h - inset * 2)}
-                    fill="#fff"
-                    style={e.mask === "none" ? undefined : { filter: `blur(${e.feather / 3}px)` }}
-                  />
-                </mask>
-              );
-            })}
+            <mask id="hero-soft" maskUnits="userSpaceOnUse" x="0" y="0" width="1600" height="900">
+              <rect x="250" y="395" width="310" height="255" fill="#fff" filter="url(#feather-soft)" />
+            </mask>
           </defs>
           <Scene mood="dawn" />
-          {edits.map((e) =>
-            e.hidden || e.mask === "hide" ? null : (
-              <g key={e.id} className="edit-in" mask={`url(#edit-${e.id})`}>
-                <Scene mood={PRESETS[e.preset].mood} />
-              </g>
-            ),
-          )}
-          <rect className="ants" x={box.x} y={box.y} width={box.w} height={box.h} />
-          <rect className="ants ants-dash" x={box.x} y={box.y} width={box.w} height={box.h} />
-        </svg>
-        <div className={edits.length > 0 ? "layers" : "layers is-empty"}>
-          {[...edits].reverse().map((e) => (
-            <button
-              key={e.id}
-              type="button"
-              aria-pressed={!e.hidden}
-              className={e.hidden ? "is-off" : undefined}
-              onClick={() =>
-                setEdits((prev) => prev.map((x) => (x.id === e.id ? { ...x, hidden: !x.hidden } : x)))
-              }
-            >
-              <svg className="layer-thumb" viewBox="0 0 1600 900" aria-hidden="true">
-                <rect x={e.x} y={e.y} width={e.w} height={e.h} fill={e.mask === "hide" ? "#333" : "#fff"} />
-              </svg>
-              {t(PRESETS[e.preset].zh, PRESETS[e.preset].en)}
-              {e.hidden ? <EyeOff size={15} /> : <Eye size={15} />}
-            </button>
+          <g mask="url(#hero-soft)"><g className="reveal"><Scene mood={mood} /></g></g>
+          <rect className="ants" {...SELECTION} />
+          <rect className="ants ants-dash" {...SELECTION} />
+        </Art>
+      );
+    case "expand":
+      return (
+        <>
+          <div className="expand"><Art><Scene mood="dawn" /></Art></div>
+          <div className="crop" />
+        </>
+      );
+    case "erase":
+      return (
+        <Art viewBox="640 420 680 457">
+          <Scene mood="dawn" parts={["sky", "far", "lake", "near"]} />
+          <g className="erase-target"><Scene mood="dawn" parts={["boat"]} /></g>
+          <path className="erase-brush" pathLength="1" d="M950 735Q960 620 1040 600T1150 735" />
+        </Art>
+      );
+    case "upscale":
+      return (
+        <>
+          <Art viewBox={HOUSE_VIEW} className="upscale-low"><Scene mood="night" /></Art>
+          <Art viewBox={HOUSE_VIEW} className="upscale-high"><Scene mood="night" /></Art>
+          <div className="upscale-line" />
+        </>
+      );
+    case "split":
+      return (
+        <div className="split">
+          {STACK.map(({ parts }, i) => (
+            <i key={parts[0]} style={{ ["--z" as string]: `${i * 8 - 9}cqw` }}>
+              <Art viewBox="0 0 1600 900"><Scene mood="dawn" parts={parts} /></Art>
+            </i>
           ))}
-          <div className="layer-base">
-            <svg className="layer-thumb" viewBox="0 0 1600 900" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
-              <Scene mood="dawn" />
-            </svg>
-            {t("背景", "Background")}
-          </div>
         </div>
+      );
+  }
+}
+
+/** 首屏工作台：依次自动演示五种功能，点左侧可直接看某一种。 */
+export function HeroStage({ locale, turn, onTool }: { locale: SiteLocale; turn: HeroTurn; onTool: (tool: HeroTool) => void }) {
+  const t = (zh: string, en: string) => pickText(locale, zh, en);
+  const ref = useRef<HTMLDivElement>(null);
+  const { tool, round } = turn;
+  const index = HERO_TOOLS.findIndex((item) => item.id === tool);
+
+  return (
+    <div className="bench" ref={ref}>
+      <div className="bench-list">
+        {HERO_TOOLS.map(({ id, zh, en, icon: Icon }) => (
+          <button key={id} type="button" aria-pressed={id === tool} onClick={() => onTool(id)}>
+            <Icon size={18} aria-hidden="true" />
+            {t(zh, en)}
+          </button>
+        ))}
       </div>
-      <PluginPanel
+      <Run
+        key={`${tool}-${round}`}
         locale={locale}
-        model={model}
-        models={[
-          { id: "cloud", label: "OpenAI - GPT Image 2.5" },
-          { id: "google", label: "Google - Nano Banana Pro" },
-          { id: "comfy", label: t("ComfyUI - 人像精修（我的工作流）", "ComfyUI - Portrait Retouch (my workflow)") },
-        ]}
-        onModel={setModel}
-        prompt={t(PRESETS[preset].promptZh, PRESETS[preset].promptEn)}
-        reference={
-          <svg viewBox={`${selection.x} ${selection.y} ${selection.w} ${selection.h}`} preserveAspectRatio="xMidYMid slice" aria-hidden="true">
-            <Scene mood="dawn" />
-          </svg>
-        }
-        maskMode={maskMode}
-        onMaskMode={setMaskMode}
-        feather={feather}
-        onFeather={setFeather}
-        busy={busy}
-        onGenerate={generate}
+        turn={turn}
+        stage={ref}
+        onDone={() => onTool(HERO_TOOLS[(index + 1) % HERO_TOOLS.length].id)}
       />
-      <div className="ask">
-        <b role="status">{hint}</b>
-        <div className="chips">
-          {PRESETS.map((p, i) => (
-            <button key={p.mood} type="button" aria-pressed={preset === i} onClick={() => setPreset(i)}>
-              {t(p.zh, p.en)}
-            </button>
-          ))}
-        </div>
+    </div>
+  );
+}
+
+function Run({ locale, turn, stage, onDone }: { locale: SiteLocale; turn: HeroTurn; stage: RefObject<HTMLDivElement | null>; onDone: () => void }) {
+  const t = (zh: string, en: string) => pickText(locale, zh, en);
+  const playing = useInView(stage);
+  const { tool } = turn;
+  const { step, round } = useLoop(PHASES_MS, playing, DONE);
+  const finished = round > 0;
+  const preset = PRESETS[turn.round % PRESETS.length];
+  const phase = finished ? DONE : step;
+
+  useEffect(() => {
+    if (finished) onDone();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 只在这一轮播完时切换一次
+  }, [finished]);
+
+  const layers =
+    phase < DONE || tool === "upscale"
+      ? []
+      : tool === "split"
+        ? [...STACK].reverse().map((layer) => t(layer.zh, layer.en))
+        : [tool === "edit" ? t(preset.zh, preset.en) : tool === "expand" ? t("扩图", "Outpaint") : t("消除", "Erase")];
+
+  return (
+    <div className="bench-stage" aria-hidden="true">
+      <div className={`stage tool-${tool} at-${phase}`}>
+        <Canvas tool={tool} mood={preset.mood} />
+        <ul className="layers">
+          {layers.map((name) => <li key={name} className="is-new"><Eye size={14} />{name}</li>)}
+          {!(tool === "split" && phase === DONE) && <li><Eye size={14} />{t("背景", "Background")}</li>}
+        </ul>
       </div>
+      <PluginPanel locale={locale} tool={tool} model={t(heroModel(turn).zh, heroModel(turn).en)} busy={phase === 1} prompt={t(preset.promptZh, preset.promptEn)} />
     </div>
   );
 }

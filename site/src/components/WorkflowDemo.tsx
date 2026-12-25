@@ -1,6 +1,10 @@
-import { useState } from "react";
+import { useRef } from "react";
 import type { SiteLocale } from "../i18n/locale";
 import { pickText } from "../data/catalog";
+import { useInView, useLoop } from "../lib/motion";
+
+/** 按下保存前的停顿、同步后的停留 */
+const PHASES_MS = [1000, 4200];
 
 interface NodeSpec { x: number; y: number; w: number; h: number; title: string; rows: string[]; ps?: boolean }
 
@@ -25,7 +29,9 @@ function GraphNode({ x, y, w, h, title, rows, ps }: NodeSpec) {
 }
 
 export function WorkflowDemo({ locale }: { locale: SiteLocale }) {
-  const [saved, setSaved] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  const { step } = useLoop(PHASES_MS, useInView(ref), 1);
+  const saved = step === 1;
   const t = (zh: string, en: string) => pickText(locale, zh, en);
   const nodes: NodeSpec[] = [
     { x: 30, y: 60, w: 190, h: 110, title: t("PS 图层输入", "PS Input"), rows: [t("选区图像", "Selection image"), t("选区蒙版", "Selection mask")], ps: true },
@@ -34,17 +40,17 @@ export function WorkflowDemo({ locale }: { locale: SiteLocale }) {
     { x: 600, y: 106, w: 210, h: 90, title: t("PS 输出回传", "PS Output"), rows: [t("置入为新图层", "Place as new layer")], ps: true },
   ];
   return (
-    <div className="pane flow">
+    <div className={saved ? "pane flow is-saved" : "pane flow"} ref={ref}>
       <div className="graph">
         <svg viewBox="0 0 860 430" role="img" aria-label={t("ComfyUI 工作流示意", "ComfyUI workflow example")}>
           {WIRES.map(({ from: [a, b], to: [c, d], color }) => (
-            <path key={`${a}-${b}`} className="wire" stroke={color} d={`M${a} ${b}C${a + 60} ${b} ${c - 60} ${d} ${c} ${d}`} />
+            <path key={`${a}-${b}`} className="wire" pathLength="1" stroke={color} d={`M${a} ${b}C${a + 60} ${b} ${c - 60} ${d} ${c} ${d}`} />
           ))}
           {nodes.map((n) => <GraphNode key={n.title} {...n} />)}
         </svg>
-        <button type="button" className="btn btn-solid btn-sm" onClick={() => setSaved(true)}>
+        <span className="flow-save" aria-hidden="true">
           {saved ? t("已同步到 Photoshop", "Synced to Photoshop") : t("保存工作流", "Save workflow")}
-        </button>
+        </span>
       </div>
       <div className="menu">
         <p>{t("插件里的模型", "Models in the plugin")}</p>

@@ -1,13 +1,14 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Check, Copy, X } from "lucide-react";
 import { AppleIcon, BilibiliIcon, BrandTileSvg, GitHubIcon, StarIcon, WindowsIcon } from "./components/BrandMark";
 import { FitDemo } from "./components/FitDemo";
-import { HeroStage } from "./components/HeroStage";
+import { HERO_TOOLS, HeroStage, heroModel, type HeroTool, type HeroTurn } from "./components/HeroStage";
+import { ModelIconDefs, ModelMarquee, ModelReel } from "./components/ModelIcons";
 import { InstallerShowcase } from "./components/InstallerShowcase";
-import { Scene, SceneDefs, type ScenePart } from "./components/SceneArt";
-import { ToolCards } from "./components/ToolCards";
+import { Scene, SceneDefs, VistaExtension, type ScenePart } from "./components/SceneArt";
+import { ScrollThumb } from "./components/ScrollThumb";
 import { WorkflowDemo } from "./components/WorkflowDemo";
-import { BUNDLED_WORKFLOWS, CLOUD_PROVIDERS, COMFY_NODES, FAQ_ITEMS, pickText } from "./data/catalog";
+import { BUNDLED_WORKFLOWS, COMFY_NODES, FAQ_ITEMS, pickText } from "./data/catalog";
 import { persistLocale, resolveInitialLocale, type SiteLocale } from "./i18n/locale";
 import {
   FALLBACK_COMFY_LINK,
@@ -22,6 +23,8 @@ import {
   type LatestComfyReleaseInfo,
   type LatestPluginReleaseInfo,
 } from "./lib/releases";
+import { useInView } from "./lib/motion";
+import { attachPagedScroll } from "./lib/pagedScroll";
 import { useSmoothScroll } from "./lib/smoothScroll";
 
 type ModalKind = "comfy" | "verify" | "faq" | null;
@@ -37,14 +40,10 @@ const LEGACY_ANCHORS: Record<string, string> = {
   edit: "fit",
   cloud: "compare",
   polish: "compare",
+  tools: "top",
 };
 
-const VISTA_LAYERS: ReadonlyArray<{ parts: readonly ScenePart[]; depth: string }> = [
-  { parts: ["sky"], depth: "9vh" },
-  { parts: ["far"], depth: "5vh" },
-  { parts: ["lake", "boat"], depth: "2vh" },
-  { parts: ["near"], depth: "-3vh" },
-];
+const VISTA_PARTS: readonly ScenePart[] = ["sky", "far", "lake", "boat", "near"];
 
 function formatShortDate(raw: string | null | undefined): string | null {
   if (!raw) return null;
@@ -68,9 +67,20 @@ export function App() {
   const [catalogTab, setCatalogTab] = useState<"workflows" | "nodes">("workflows");
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
-  useSmoothScroll(modal !== null);
+  const [turn, setTurn] = useState<HeroTurn>({ tool: "edit", round: 0 });
+  const showTool = (tool: HeroTool) =>
+    setTurn((prev) => ({ tool, round: tool === "edit" && prev.tool !== "edit" ? prev.round + 1 : prev.round }));
+  const heroGetRef = useRef<HTMLDivElement>(null);
+  const downloadRef = useRef<HTMLSpanElement>(null);
+  const heroGetShown = useInView(heroGetRef, 0);
+  // 下载区一直垫在正文底下，只有正文末尾升过视口中部才算露出来
+  const endShown = useInView(downloadRef, 0, "0px 0px -45% 0px");
+  const [mounted, setMounted] = useState(false);
+
+  const seek = useSmoothScroll(modal !== null, attachPagedScroll);
 
   useEffect(() => {
+    setMounted(true);
     const initialLocale = resolveInitialLocale();
     setLocale(initialLocale);
     applyDocumentLocale(initialLocale);
@@ -130,21 +140,24 @@ export function App() {
   const macSize = formatBytes(pluginLinks.macosArm64.sizeBytes);
 
   const downloads = [
-    <a key="win" className={visitorOs === "win" ? "btn btn-solid" : "btn btn-glass"} href={pluginLinks.windowsUniversal.primaryUrl}>
-      <WindowsIcon size={16} />
+    <a key="win" className={visitorOs === "win" ? "btn btn-solid" : "btn"} href={pluginLinks.windowsUniversal.primaryUrl}>
+      <WindowsIcon size={17} />
       <span><i>{t("下载 ", "Download for ")}</i>Windows<i>{t(" 版", "")}</i></span>
       {winSize && <small>{winSize}</small>}
     </a>,
-    <a key="mac" className={visitorOs === "mac" ? "btn btn-solid" : "btn btn-glass"} href={pluginLinks.macosArm64.primaryUrl}>
-      <AppleIcon size={16} />
+    <a key="mac" className={visitorOs === "mac" ? "btn btn-solid" : "btn"} href={pluginLinks.macosArm64.primaryUrl}>
+      <AppleIcon size={17} />
       <span><i>{t("下载 ", "Download for ")}</i>macOS<i>{t(" 版", "")}</i></span>
       {macSize && <small>{macSize}</small>}
     </a>,
   ];
   if (visitorOs === "mac") downloads.reverse();
 
+  const heroTool = HERO_TOOLS.find((item) => item.id === turn.tool) ?? HERO_TOOLS[0];
+  const { brand } = heroModel(turn);
+
   const compareRows = [
-    [t("可用模型", "Models"), t("Firefly 与合作模型", "Firefly and partner models"), t(`${CLOUD_PROVIDERS.length} 家服务商，以及 ComfyUI 工作流`, `${CLOUD_PROVIDERS.length} providers, plus ComfyUI workflows`)],
+    [t("可用模型", "Models"), t("Firefly 与合作模型", "Firefly and partner models"), t("多家服务商的模型，以及 ComfyUI 工作流", "Models from many providers, plus ComfyUI workflows")],
     [t("运行位置", "Where it runs"), t("云端", "Cloud"), t("云端或本机", "Cloud or local")],
     [t("计费方式", "Cost"), t("Adobe 生成积分", "Adobe generative credits"), t("服务商按量计费，本机免费", "Pay providers directly; local is free")],
   ];
@@ -152,15 +165,16 @@ export function App() {
   return (
     <>
       <SceneDefs />
+      <ModelIconDefs />
       <nav className="bar" aria-label={t("主导航", "Main")}>
         <a className="bar-brand" href="#top">
           <BrandTileSvg size={24} />
           {t("痕迹 AI", "Henji AI")}
         </a>
         <a className="bar-link" href="#comfyui">ComfyUI</a>
-        <a className="bar-link" href="#fit">{t("对齐与校色", "Alignment")}</a>
+        <a className="bar-link" href="#fit">{t("对齐", "Alignment")}</a>
         <a className="bar-link" href="#installer">{t("安装", "Install")}</a>
-        <a className="bar-link" href="#download">{t("下载", "Download")}</a>
+        <a className={mounted && !heroGetShown && !endShown ? "bar-get is-on" : "bar-get"} href="#download">{t("下载", "Download")}</a>
         <a className="bar-link bar-end" href={REPO_LINKS.authorHome}>{t("痕继痕迹", "henjicc.com")}</a>
         <a className="star" href={REPO_LINKS.psGithub} target="_blank" rel="noreferrer">
           <GitHubIcon size={16} />
@@ -173,25 +187,29 @@ export function App() {
       </nav>
 
       <main id="top">
+        <div className="page">
         <header className="hero">
-          <div className="hero-top">
-            <div>
-              <h1>{t("在 Photoshop 中使用", "The AI you use, ")}<br />{t("云端模型和 ComfyUI", "inside Photoshop")}</h1>
-              <p className="lead">
-                {t(
-                  "结果自动对齐，并以新图层置入。",
-                  "Cloud models or your own ComfyUI workflows, placed as layers.",
-                )}
-              </p>
-            </div>
-            <div className="row">{downloads}</div>
+          <h1 aria-label={t("在 Photoshop 里用各家 AI 模型改图", "Edit images in Photoshop with the AI model you choose")}>
+            <span aria-hidden="true">
+              {t("在 PS 里用", "In Photoshop, ")}<br /><ModelReel brand={brand} />{t("", " can ")}<em key={turn.tool}>{t(heroTool.wordZh, heroTool.wordEn)}</em>
+            </span>
+          </h1>
+          <div className="intro">
+            <p className="lead">
+              {t(
+                "超多模型任意选择，也支持本地 ComfyUI 工作流",
+                "Plenty of models to choose from, plus local ComfyUI workflows",
+              )}
+            </p>
+            <ModelMarquee label={t("可用模型", "Available models")} />
           </div>
-          <HeroStage locale={locale} />
+          <div className="row hero-get" ref={heroGetRef}>{downloads}</div>
+          <HeroStage locale={locale} turn={turn} onTool={showTool} />
         </header>
 
         <section id="comfyui">
-          <div className="drift">
-            <h2>{t("在 Photoshop 中运行 ComfyUI 工作流", "Save a workflow, use it in Photoshop")}</h2>
+          <div>
+            <h2>{t("运行 ComfyUI 工作流", "Run ComfyUI workflows")}</h2>
             <p className="say">
               {t(
                 "加入输入和输出节点并保存，即可在插件中选择。",
@@ -214,7 +232,7 @@ export function App() {
         </section>
 
         <section id="fit">
-          <div className="drift">
+          <div>
             <h2>{t("自动对齐与校色", "AI edits that fit back in")}</h2>
             <p className="say">{t("置入前校正模型返回图像的位移和色差。", "Corrects drift and color shifts before placing.")}</p>
           </div>
@@ -233,13 +251,8 @@ export function App() {
           </table>
         </section>
 
-        <section id="tools">
-          <div className="drift"><h2>{t("修图工具", "Everyday retouching, covered")}</h2></div>
-          <ToolCards locale={locale} />
-        </section>
-
         <section id="installer">
-          <div className="drift"><h2>{t("桌面安装器", "One installer for everything")}</h2></div>
+          <div><h2>{t("桌面安装器", "One installer for everything")}</h2></div>
           <div className="inst">
             <ul>
               <li><b>{t("插件", "Plugin")}</b><span>{t("自动检测 Photoshop，支持便携版", "Finds Photoshop on your computer, portable copies included.")}</span></li>
@@ -250,50 +263,49 @@ export function App() {
           </div>
         </section>
 
-        <section id="download" className="vista">
-          <div className="vista-art" aria-hidden="true">
-            {VISTA_LAYERS.map(({ parts, depth }) => (
-              <svg key={parts[0]} viewBox="0 0 1600 900" preserveAspectRatio="xMidYMax slice" style={{ ["--depth" as string]: depth }}>
-                <Scene mood="dawn" parts={parts} />
-              </svg>
-            ))}
-          </div>
-          <div className="vista-copy">
-            <h2>{t("下载", "Download")}</h2>
-            <p>
-              {t("免费开源 · Photoshop 2026 及以上", "Free and open source · Photoshop 2026 or later")}
-              <span>v{pluginVersion}{pluginPubDate ? ` · ${pluginPubDate}` : ""}</span>
-            </p>
-            <div className="row">{downloads}</div>
-            <div className="thanks">
-              <a href={REPO_LINKS.psGithub} target="_blank" rel="noreferrer"><StarIcon size={15} />{t("点个 Star 支持一下", "Star on GitHub")}</a>
-              <a href={REPO_LINKS.bilibili} target="_blank" rel="noreferrer"><BilibiliIcon size={16} />{t("在 B 站关注我", "Follow on Bilibili")}</a>
-            </div>
-          </div>
-        </section>
-
-        <div className="links links-dl">
-          <a className="wide-only" href={pluginLinks.windowsX64.primaryUrl}>Windows x64</a>
-          <a className="wide-only" href={pluginLinks.windowsArm64.primaryUrl}>Windows ARM64</a>
-          <a className="wide-only" href={pluginLinks.ccx.primaryUrl}>.ccx</a>
-          <a className="wide-only" href={pluginLinks.zip.primaryUrl}>{t("手动 .zip", "Manual .zip")}</a>
-          <a className="wide-only" href={comfyZipLinks.primaryUrl}>{t("ComfyUI 节点", "ComfyUI nodes")}</a>
-          <button className="wide-only" type="button" onClick={() => handleCopy("mac-xattr", "xattr -cr /Applications/HenjiAI-PS.app")}>
-            {copiedKey === "mac-xattr" ? t("已复制", "Copied") : t("macOS 无法打开？复制解除限制命令", "macOS blocked? Copy unlock command")}
-          </button>
-          <button type="button" onClick={() => setModal("verify")}>{t("更新日志与 SHA-256", "Release notes & SHA-256")}</button>
-          <button type="button" onClick={() => setModal("faq")}>{t("常见问题", "FAQ")}</button>
-          <a href={pluginLatest?.releaseUrl ?? REPO_LINKS.psReleases} target="_blank" rel="noreferrer">GitHub Releases</a>
+        <span id="download" ref={downloadRef} />
         </div>
-      </main>
 
-      <footer>
-        <span>© 2026 痕继痕迹 (henjicc)</span>
-        <a href={REPO_LINKS.authorHome}>{t("作者主页", "Author")}</a>
-        <a href={REPO_LINKS.psLicense} target="_blank" rel="noreferrer">GPL-3.0</a>
-        <a className="wide-only" href="/t/henji-ai-ps/llms.txt" target="_blank" rel="noreferrer">llms.txt</a>
-        <a className="footer-end" href={REPO_LINKS.icpUrl} target="_blank" rel="noreferrer">{REPO_LINKS.icpLabel}</a>
-      </footer>
+        <section className="end">
+          <svg className="vista" viewBox="-700 0 2300 900" aria-hidden="true">
+            <VistaExtension />
+            <Scene mood="dawn" parts={VISTA_PARTS} />
+          </svg>
+          <h2>{t("下载", "Download")}</h2>
+          <p>
+            {t("免费开源 · Photoshop 2026 及以上", "Free and open source · Photoshop 2026 or later")}
+            <span>v{pluginVersion}{pluginPubDate ? ` · ${pluginPubDate}` : ""}</span>
+          </p>
+          <div className="row">{downloads}</div>
+          <div className="thanks">
+            <a href={REPO_LINKS.psGithub} target="_blank" rel="noreferrer"><StarIcon size={16} />{t("点个 Star 支持一下", "Star on GitHub")}</a>
+            <a href={REPO_LINKS.bilibili} target="_blank" rel="noreferrer"><BilibiliIcon size={17} />{t("在 B 站关注我", "Follow on Bilibili")}</a>
+          </div>
+          <footer>
+            <div>
+              <a className="wide-only" href={pluginLinks.windowsX64.primaryUrl}>Windows x64</a>
+              <a className="wide-only" href={pluginLinks.windowsArm64.primaryUrl}>Windows ARM64</a>
+              <a className="wide-only" href={pluginLinks.ccx.primaryUrl}>.ccx</a>
+              <a className="wide-only" href={pluginLinks.zip.primaryUrl}>{t("手动 .zip", "Manual .zip")}</a>
+              <a className="wide-only" href={comfyZipLinks.primaryUrl}>{t("ComfyUI 节点", "ComfyUI nodes")}</a>
+              <button className="wide-only" type="button" onClick={() => handleCopy("mac-xattr", "xattr -cr /Applications/HenjiAI-PS.app")}>
+                {copiedKey === "mac-xattr" ? t("已复制", "Copied") : t("macOS 无法打开？复制解除限制命令", "macOS blocked? Copy unlock command")}
+              </button>
+              <button type="button" onClick={() => setModal("verify")}>{t("更新日志与 SHA-256", "Release notes & SHA-256")}</button>
+              <button type="button" onClick={() => setModal("faq")}>{t("常见问题", "FAQ")}</button>
+              <a href={pluginLatest?.releaseUrl ?? REPO_LINKS.psReleases} target="_blank" rel="noreferrer">GitHub Releases</a>
+            </div>
+            <div>
+              <span>© 2026 痕继痕迹 (henjicc)</span>
+              <a href={REPO_LINKS.authorHome}>{t("作者主页", "Author")}</a>
+              <a href={REPO_LINKS.psLicense} target="_blank" rel="noreferrer">GPL-3.0</a>
+              <a className="wide-only" href="/t/henji-ai-ps/llms.txt" target="_blank" rel="noreferrer">llms.txt</a>
+              <a href={REPO_LINKS.icpUrl} target="_blank" rel="noreferrer">{REPO_LINKS.icpLabel}</a>
+            </div>
+          </footer>
+        </section>
+      </main>
+      <ScrollThumb onSeek={seek} />
 
       {/* On-Demand Modals: ComfyUI Catalog / Verification & Release Notes / FAQ */}
       {modal !== null && (

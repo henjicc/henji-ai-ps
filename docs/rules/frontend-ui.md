@@ -47,3 +47,12 @@
 - **独立应用 / 列表 / 徽标**：PS 插件列表（`public/icons/plugin-icon*.png`）、安装器左栏 / 窗口 / 任务栏 / `.exe` 图标及 `README.md` 顶标统一使用上述深底蓝标微描边风格。
 - **宿主工具栏停靠位**：PS 面板停靠图标贴合原生工具栏单色，`dark*.png`（`darkest`/`dark`）为 `#EAEAEA`，`light*.png`（`medium`/`light`/`lightest`）为 `#3E3E3E`。
 - 调整品牌矢量后，在 `installer/` 目录执行 `go run ./cmd/gen-winres -skip-syso -ps-icons ../public/icons` 同步重生成 PS 全部 9 枚 PNG；编译 Windows `.exe` 前运行 `go run ./cmd/gen-winres -arch <amd64|arm64>` 注入 PE 图标资源（临时 `.syso` 不入 Git）。
+
+## 产品官网
+
+痕迹 AI PS 版与说吧等产品官网共用一套设计语言；内容、强调色和主画面各自不同，不要求页面一模一样。
+
+- **共用**：大字号主标题，末尾的词随下方演示切换；首屏左侧下载按钮，下方是“左列表 + 右画面”的工作台；60px 实色顶栏，首屏按钮滚出后“下载”变实心；按钮圆角 6px、面板 10px；实色平铺加细描边，不用渐变、发光和卡片套卡片。
+- **动画**：演示露出四分之一即自动播放并循环，不要求访客操作；画面与产品真实界面一致，不虚构模型或选项。
+- **滚动**：滚轮带短惯性，触屏用系统滚动，不做吸附和卡住页面的滚动；标题与面板以不同速度升起；下载区垫在正文底下，滚到底时露出。同一幅画面里的图层不随滚动各自移动，手机上会错位。
+- 滚动、滚动条和播放逻辑（`site/src/lib/smoothScroll.ts`、`site/src/lib/motion.ts`、`site/src/components/ScrollThumb.tsx`）与说吧仓库同名文件保持一致，改一边时同步另一边。

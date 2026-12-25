@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -476,11 +477,15 @@ func runProbeComfy(target string) int {
 		_ = enc.Encode(comfydetect.DiscoverCommon(""))
 		return 0
 	}
-	root, ok := comfydetect.ResolveComfyRoot(target)
-	if !ok {
-		fmt.Fprintf(os.Stderr, "probe comfy failed: not a ComfyUI directory\n")
+	res := comfydetect.ProbeComfyRoots(context.Background(), target, comfydetect.DefaultProbeOptions())
+	if len(res.Candidates) == 0 {
+		fmt.Fprintf(os.Stderr, "probe comfy failed (%s): %s\n", res.Reason, res.Message)
 		return 1
 	}
-	_ = enc.Encode(comfydetect.Inspect(root, ""))
+	if len(res.Candidates) == 1 {
+		_ = enc.Encode(comfydetect.Inspect(res.Candidates[0].RootDir, ""))
+		return 0
+	}
+	_ = enc.Encode(res)
 	return 0
 }

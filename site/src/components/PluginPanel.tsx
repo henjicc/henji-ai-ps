@@ -1,114 +1,105 @@
-import { useId, type ReactNode } from "react";
+import { Fragment } from "react";
 import { ChevronDown, Plus, Settings, WandSparkles } from "lucide-react";
 import type { SiteLocale } from "../i18n/locale";
 import { pickText } from "../data/catalog";
+import type { HeroTool } from "./HeroStage";
+import { Scene } from "./SceneArt";
 
-export type MaskMode = "auto" | "show" | "hide" | "none";
+type Field =
+  | { kind: "model"; zh: string; en: string }
+  | { kind: "select" | "segs"; zh: string; en: string; options: ReadonlyArray<readonly [string, string]> }
+  | { kind: "refs" }
+  | { kind: "prompt"; zh: string; en: string; hintZh?: string; hintEn?: string };
 
-/** 与插件创作面板同构的示意面板；控件样式随插件走，不随官网走。 */
-export function PluginPanel({
-  locale,
-  model,
-  models,
-  onModel,
-  prompt,
-  reference,
-  maskMode,
-  onMaskMode,
-  feather,
-  onFeather,
-  busy,
-  onGenerate,
-}: {
-  locale: SiteLocale;
-  model: string;
-  models: ReadonlyArray<{ id: string; label: string }>;
-  onModel: (id: string) => void;
-  prompt: string;
-  reference: ReactNode;
-  maskMode: MaskMode;
-  onMaskMode: (mode: MaskMode) => void;
-  feather: number;
-  onFeather: (value: number) => void;
-  busy: boolean;
-  onGenerate: () => void;
-}) {
-  const id = useId();
+/** 字段与文案对应插件里的创作页和工具页，改插件界面时同步。 */
+const PANELS: Record<HeroTool, { fields: readonly Field[]; actionZh: string; actionEn: string }> = {
+  edit: {
+    fields: [
+      { kind: "model", zh: "模型", en: "Model" },
+      { kind: "refs" },
+      { kind: "prompt", zh: "提示词", en: "Prompt" },
+      { kind: "segs", zh: "创建蒙版", en: "Create Mask", options: [["自动", "Auto"], ["显示", "Show"], ["隐藏", "Hide"], ["无", "None"]] },
+    ],
+    actionZh: "生成图像", actionEn: "Generate",
+  },
+  expand: {
+    fields: [
+      { kind: "model", zh: "模型", en: "Model" },
+      { kind: "segs", zh: "扩图模式", en: "Mode", options: [["自动", "Auto"], ["整图", "Whole"], ["分段", "HD Strip"]] },
+      { kind: "prompt", zh: "提示词（可选）", en: "Prompt (optional)", hintZh: "描述要扩展的内容（可选）", hintEn: "Optional: describe how to extend the scene" },
+    ],
+    actionZh: "开始扩图", actionEn: "Outpaint",
+  },
+  erase: {
+    fields: [
+      { kind: "model", zh: "擦除模型", en: "Erase Model" },
+    ],
+    actionZh: "开始绘制遮罩", actionEn: "Start Drawing Mask",
+  },
+  upscale: {
+    fields: [
+      { kind: "model", zh: "模型", en: "Model" },
+      { kind: "select", zh: "结果位置", en: "Output destination", options: [["新文档（保留放大尺寸）", "New document (full resolution)"]] },
+    ],
+    actionZh: "AI 放大", actionEn: "AI Upscale",
+  },
+  split: {
+    fields: [
+      { kind: "model", zh: "模型", en: "Model" },
+      { kind: "prompt", zh: "分离要求（可选）", en: "Decomposition prompt (optional)", hintZh: "描述希望拆分的图层要求（可选）...", hintEn: "Describe the layers you want (optional)" },
+    ],
+    actionZh: "图层分离", actionEn: "Layer Decomposition",
+  },
+};
+
+/** 与插件面板同构的静态示意；控件样式随插件走，不随官网走。 */
+export function PluginPanel({ locale, tool, model, busy, prompt }: { locale: SiteLocale; tool: HeroTool; model: string; busy: boolean; prompt: string }) {
   const t = (zh: string, en: string) => pickText(locale, zh, en);
-  const masks: ReadonlyArray<[MaskMode, string]> = [
-    ["auto", t("自动", "Auto")],
-    ["show", t("显示", "Show")],
-    ["hide", t("隐藏", "Hide")],
-    ["none", t("无", "None")],
-  ];
+  const { fields, actionZh, actionEn } = PANELS[tool];
+  const tabs = [t("创作", "Create"), t("工具", "Tools"), t("任务", "Tasks")];
+  const active = tool === "edit" ? 0 : 1;
 
   return (
     <div className="pp">
-      <div className="pp-tabs" aria-hidden="true">
-        <b>{t("创作", "Create")}</b>
-        <span>{t("工具", "Tools")}</span>
-        <span>{t("任务", "Tasks")}</span>
+      <div className="pp-tabs">
+        {tabs.map((tab, i) => (i === active ? <b key={tab}>{tab}</b> : <span key={tab}>{tab}</span>))}
         <Settings size={14} />
       </div>
       <div className="pp-body">
-        <label className="pp-field" htmlFor={`${id}-model`}>
-          <span>{t("模型", "Model")}</span>
-          <span className="pp-select">
-            <select id={`${id}-model`} value={model} onChange={(e) => onModel(e.target.value)}>
-              {models.map((m) => (
-                <option key={m.id} value={m.id}>{m.label}</option>
-              ))}
-            </select>
-            <ChevronDown size={13} aria-hidden="true" />
-          </span>
-        </label>
-        <div className="pp-field">
-          <span>{t("参考图", "References")}</span>
-          <div className="pp-refs">
-            <div className="pp-ref">{reference}</div>
-            <div className="pp-ref pp-ref-add" aria-hidden="true"><Plus size={14} /></div>
-          </div>
-        </div>
-        <div className="pp-field">
-          <span>{t("提示词", "Prompt")}</span>
-          <div className="pp-prompt">
-            {prompt}
-            <WandSparkles size={13} aria-hidden="true" />
-          </div>
-        </div>
-        <div className="pp-field">
-          <span>{t("创建蒙版", "Mask")}</span>
-          <div className="pp-segs">
-            {masks.map(([mode, label]) => (
-              <button
-                key={mode}
-                type="button"
-                aria-pressed={maskMode === mode}
-                onClick={() => onMaskMode(mode)}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-        </div>
-        <label className="pp-slider" htmlFor={`${id}-feather`}>
-          <span>{t("蒙版羽化", "Feather")}</span>
-          <input
-            id={`${id}-feather`}
-            type="range"
-            min={0}
-            max={100}
-            value={feather}
-            disabled={maskMode === "none" || maskMode === "hide"}
-            onChange={(e) => onFeather(Number(e.target.value))}
-          />
-          <output>{feather}</output>
-        </label>
+        {fields.map((field, i) => (
+          <Fragment key={i}>
+            {field.kind === "refs" ? (
+              <div className="pp-field">
+                <span>{t("参考图", "References")}</span>
+                <div className="pp-refs">
+                  <div className="pp-ref">
+                    <svg viewBox="230 375 350 295" preserveAspectRatio="xMidYMid slice"><Scene mood="dawn" /></svg>
+                  </div>
+                  <div className="pp-ref pp-ref-add"><Plus size={14} /></div>
+                </div>
+              </div>
+            ) : (
+              <div className="pp-field">
+                <span>{t(field.zh, field.en)}</span>
+                {field.kind === "prompt" ? (
+                  <div className={field.hintZh ? "pp-prompt is-hint" : "pp-prompt"}>
+                    {field.hintZh ? t(field.hintZh, field.hintEn ?? "") : prompt}
+                    <WandSparkles size={13} />
+                  </div>
+                ) : field.kind === "model" || field.kind === "select" ? (
+                  <div className="pp-select"><span>{field.kind === "model" ? model : t(...field.options[0])}</span><ChevronDown size={13} /></div>
+                ) : (
+                  <div className="pp-segs">
+                    {field.options.map(([zh, en], k) => <span key={zh} className={k === 0 ? "is-on" : undefined}>{t(zh, en)}</span>)}
+                  </div>
+                )}
+              </div>
+            )}
+          </Fragment>
+        ))}
       </div>
-      <div className="pp-foot">
-        <button type="button" disabled={busy} onClick={onGenerate}>
-          {busy ? t("正在生成", "Generating") : t("生成图像", "Generate")}
-        </button>
+      <div className={busy ? "pp-foot is-busy" : "pp-foot"}>
+        <span>{busy ? t("正在生成", "Generating") : t(actionZh, actionEn)}</span>
       </div>
     </div>
   );

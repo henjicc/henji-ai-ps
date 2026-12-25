@@ -4,7 +4,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	mui "github.com/egoist/mygo/ui"
 
-	"github.com/henjicc/henji-ai-ps/installer/internal/updater"
+	"github.com/henjicc/henji-ai-ps/installer/internal/skillbundle"
 )
 
 // comfyAuthoringMarkdown is copied verbatim to clipboard so users can paste it alongside
@@ -130,19 +130,21 @@ func (a *App) renderComfyGuideDialog(c *mui.Context) {
 			})
 		})
 
-		// Footer with 1-click Copy Markdown for AI.
+		// Footer with ComfyUI control Skill setup and 1-click Copy Markdown for AI.
 		mui.Row().Style(
 			s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8),
 			s.Padding(10, 0, 0, 0), s.BorderWidth(1, 0, 0, 0), s.BorderColor(ColDivider),
 		).Children(func() {
-			mui.Button("在线文档").Style(StBtnGhost).OnClick(func() {
-				c.OpenURL(updater.SiteBaseURL + "/#comfyui")
-			})
+			mui.Button("安装 ComfyUI 控制 Skill").Style(StBtnSecondary).
+				Tooltip("导出本地 ComfyUI 控制 Skill 并复制给 AI Agent 的配置提示词").
+				OnClick(func() {
+					a.copyComfySkillInstallPrompt(c)
+				})
 			mui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
 				mui.Row().Style(
 					StBtnSecondary, s.Align(s.Center), s.Gap(6),
 				).Tooltip("复制节点说明，可发给 AI 协助修改工作流").OnClick(func() {
-					c.WriteClipboardThen(comfyAuthoringMarkdown, func(err error) {
+					a.writeClipboardText(c, comfyAuthoringMarkdown, func(err error) {
 						if err != nil {
 							c.Toast("复制失败：" + err.Error())
 							return
@@ -161,6 +163,63 @@ func (a *App) renderComfyGuideDialog(c *mui.Context) {
 			})
 		})
 	})
+}
+
+func (a *App) writeClipboardText(c *mui.Context, text string, done func(error)) {
+	if a.writeClipboard != nil {
+		a.writeClipboard(c, text, done)
+		return
+	}
+	if c != nil {
+		c.WriteClipboardThen(text, done)
+	}
+}
+
+func (a *App) copyComfySkillInstallPrompt(c *mui.Context) {
+	if !a.comfySkillCopying.CompareAndSwap(false, true) {
+		return
+	}
+
+	var promptCtx skillbundle.PromptContext
+	if inst := a.ComfyInstance.Peek(); inst != nil {
+		promptCtx.ComfyRoot = inst.RootDir
+		promptCtx.ModelsDir = inst.ModelsDir
+		promptCtx.HenjiccInstalled = inst.HenjiccInstalled
+		promptCtx.ComfyEndpoint = firstNonEmpty(a.ComfyEndpoint.Peek(), inst.Endpoint)
+	}
+
+	materializeFn := a.materializeComfySkill
+	if materializeFn == nil {
+		materializeFn = skillbundle.EnsureDefault
+	}
+
+	go func() {
+		defer a.comfySkillCopying.Store(false)
+		skillDir, err := materializeFn()
+		if err != nil {
+			postUI(c, func() {
+				if c != nil {
+					c.Toast("准备 Skill 文件失败：" + err.Error())
+				}
+			})
+			return
+		}
+
+		promptCtx.SkillDir = skillDir
+		prompt := skillbundle.BuildInstallPrompt(promptCtx)
+		postUI(c, func() {
+			a.writeClipboardText(c, prompt, func(clipErr error) {
+				if c == nil {
+					return
+				}
+				if clipErr != nil {
+					c.Toast("复制失败：" + clipErr.Error())
+					return
+				}
+				c.Toast("已复制配置提示词，请粘贴给你的 AI Agent")
+			})
+		})
+	}()
 }
 
 func renderPipelineNodeBox(pinColor s.Color, title, caption string, dashed bool) {
