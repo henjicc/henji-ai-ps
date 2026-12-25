@@ -339,6 +339,7 @@ describe("documented image model contracts", () => {
       tile: true,
       repeat: 1,
       hd: true,
+      _requestPath: "/v1/midjourney/generations",
     });
   });
 
@@ -384,7 +385,7 @@ describe("documented image model contracts", () => {
       repeat: 1,
       hd: false,
       iw: 2.4,
-      _requestPath: "/v1/midjourney/generations",
+      _requestPath: "/v1/midjourney/generations/edits",
     });
   });
 

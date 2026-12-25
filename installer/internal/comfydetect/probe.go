@@ -1158,14 +1158,14 @@ func extractComfyDirsFromScript(scriptPath string) []string {
 		if strings.Contains(p, "%") || strings.Contains(p, "$") {
 			return
 		}
+		normPath := filepath.FromSlash(strings.ReplaceAll(p, `\`, "/"))
 		var candidates []string
-		if isAbsAnyPath(p) {
-			candidates = append(candidates, p)
+		if isAbsAnyPath(normPath) {
+			candidates = append(candidates, normPath)
 		} else {
-			slash := strings.ReplaceAll(filepath.ToSlash(p), `\`, "/")
-			candidates = append(candidates, filepath.Join(workDir, filepath.FromSlash(slash)))
+			candidates = append(candidates, filepath.Join(workDir, normPath))
 			if !samePath(workDir, scriptDir) {
-				candidates = append(candidates, filepath.Join(scriptDir, filepath.FromSlash(slash)))
+				candidates = append(candidates, filepath.Join(scriptDir, normPath))
 			}
 		}
 		for _, cand := range candidates {
@@ -1195,9 +1195,9 @@ func extractComfyDirsFromScript(scriptPath string) []string {
 			}
 			target = expandSimpleScriptDirVars(target, scriptDir)
 			if target != "" && !strings.Contains(target, "%") && !strings.Contains(target, "$") {
-				cand := target
+				cand := filepath.FromSlash(strings.ReplaceAll(target, `\`, "/"))
 				if !isAbsAnyPath(cand) {
-					cand = filepath.Join(workDir, filepath.FromSlash(strings.ReplaceAll(target, `\`, "/")))
+					cand = filepath.Join(workDir, cand)
 				}
 				if dirExists(cand) {
 					workDir = cleanAbs(cand)
