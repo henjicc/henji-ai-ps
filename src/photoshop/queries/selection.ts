@@ -18,6 +18,7 @@ import { recordDiagnostic } from "../../infrastructure/diagnostics/ring-buffer";
 import {
   DocumentIdentityError,
   readCompositePixelsResilient,
+  readSelectionPixelsResilient,
   restoreRgbToWhiteCanvas,
   STANDARD_SRGB_PROFILE,
   type RawImagingPixelRead,
@@ -819,48 +820,40 @@ export async function captureSelectionMaskSnapshot(
             })()
           : undefined;
 
-      const selectionResult = await imaging.getSelection({
-        documentID: doc.id,
-        sourceBounds: { left, top, right, bottom },
-        ...(targetSize ? { targetSize } : {}),
-      });
-
-      try {
-        const imageData = selectionResult?.imageData;
-        if (!imageData || imageData.width <= 0 || imageData.height <= 0) {
-          return;
-        }
-        const raw = await imageData.getData({ chunky: true, fullRange: true });
-        const pixelCount = imageData.width * imageData.height;
-        const data = extractSelectionGrayscaleChannel(
-          raw,
-          pixelCount,
-          imageData.components ?? 1,
-        );
-        const sb = selectionResult.sourceBounds;
-        const sbLeft = Math.max(0, Math.floor(sb?.left ?? left));
-        const sbTop = Math.max(0, Math.floor(sb?.top ?? top));
-        const sbRight = Math.min(doc.width, Math.ceil(sb?.right ?? right));
-        const sbBottom = Math.min(doc.height, Math.ceil(sb?.bottom ?? bottom));
-        if (sbRight <= sbLeft || sbBottom <= sbTop) return;
-
-        captured = selectionMaskFromGrayscaleMask(
-          {
-            width: imageData.width,
-            height: imageData.height,
-            bounds: {
-              left: sbLeft,
-              top: sbTop,
-              width: sbRight - sbLeft,
-              height: sbBottom - sbTop,
-            },
-            data,
-          },
-          clampedBounds,
-        );
-      } finally {
-        await selectionResult?.imageData?.dispose?.();
+      const selectionRead = await readSelectionPixelsResilient(
+        doc.id,
+        clampedBounds,
+        targetSize,
+      );
+      if (!selectionRead || selectionRead.width <= 0 || selectionRead.height <= 0) {
+        return;
       }
+      const pixelCount = selectionRead.width * selectionRead.height;
+      const data =
+        selectionRead.data.length === pixelCount
+          ? selectionRead.data
+          : extractSelectionGrayscaleChannel(selectionRead.data, pixelCount, 1);
+      const sb = selectionRead.sourceBounds;
+      const sbLeft = Math.max(0, Math.floor(sb?.left ?? left));
+      const sbTop = Math.max(0, Math.floor(sb?.top ?? top));
+      const sbRight = Math.min(doc.width, Math.ceil(sb?.right ?? right));
+      const sbBottom = Math.min(doc.height, Math.ceil(sb?.bottom ?? bottom));
+      if (sbRight <= sbLeft || sbBottom <= sbTop) return;
+
+      captured = selectionMaskFromGrayscaleMask(
+        {
+          width: selectionRead.width,
+          height: selectionRead.height,
+          bounds: {
+            left: sbLeft,
+            top: sbTop,
+            width: sbRight - sbLeft,
+            height: sbBottom - sbTop,
+          },
+          data,
+        },
+        clampedBounds,
+      );
     },
     { commandName: "Capture Selection Mask" },
   );

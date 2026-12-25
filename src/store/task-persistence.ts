@@ -1079,6 +1079,54 @@ async function commitIndexNow(
   });
   syncPersistedResultMetaFromTasks(persistedTasks);
 
+  // When tasks were explicitly cleared or expired, advance backup to the new index
+  // immediately so deleted task assets are reclaimed now instead of lingering until a future write.
+  const persistedIds = new Set(persistedTasks.map((item) => item.task.taskId));
+  const shrunk =
+    Boolean(previous) &&
+    previous!.tasks.some((item) => !persistedIds.has(item.task.taskId));
+  if (shrunk) {
+    const backupFile = await folder.createFile(HISTORY_BACKUP_NAME, {
+      overwrite: true,
+    });
+    await backupFile.write(JSON.stringify(history), {
+      format: storageFormats().utf8,
+    });
+    keepNames.clear();
+    keepNames.add(HISTORY_INDEX_NAME);
+    keepNames.add(HISTORY_BACKUP_NAME);
+    for (const entry of persistedTasks) {
+      if (entry.checkpointFileName) keepNames.add(entry.checkpointFileName);
+      for (const result of entry.results ?? []) {
+        if (result?.fileName && !invalidAssets.has(result.fileName)) {
+          keepNames.add(result.fileName);
+        }
+      }
+      if (entry.registrationReference) {
+        keepNames.add(entry.registrationReference.dataFileName);
+        if (entry.registrationReference.validMaskFileName) {
+          keepNames.add(entry.registrationReference.validMaskFileName);
+        }
+      }
+      if (entry.eraseMask?.dataFileName) {
+        keepNames.add(entry.eraseMask.dataFileName);
+      }
+      if (entry.selectionMask?.dataFileName) {
+        keepNames.add(entry.selectionMask.dataFileName);
+      }
+      for (const ref of entry.referenceImages ?? []) {
+        if (ref?.fileName) keepNames.add(ref.fileName);
+      }
+    }
+  }
+
+  for (const id of deferredHistories.keys()) {
+    if (!persistedIds.has(id)) deferredHistories.delete(id);
+  }
+  for (const name of invalidAssets) {
+    if (!keepNames.has(name)) invalidAssets.delete(name);
+  }
+
   await Promise.all(
     entries
       .filter((entry) => entry.isFile && !keepNames.has(entry.name))
@@ -1247,6 +1295,10 @@ function scheduleRemoteAssetCaching(
 export async function persistTaskCheckpointImmediately(
   tasks: Record<string, Task>,
 ): Promise<void> {
+  if (persistTimer) {
+    clearTimeout(persistTimer);
+    persistTimer = null;
+  }
   if (restoreState !== "ready") return;
   const committed = await enqueueHistoryIo(async () => {
     if (restoreState !== "ready") {
@@ -1268,6 +1320,10 @@ export async function persistTaskHistoryImmediately(
   tasks: Record<string, Task>,
   options: { waitForAssets?: boolean } = {},
 ): Promise<void> {
+  if (persistTimer) {
+    clearTimeout(persistTimer);
+    persistTimer = null;
+  }
   if (restoreState !== "ready") return;
   const committed = await enqueueHistoryIo(async () => {
     if (restoreState !== "ready") {

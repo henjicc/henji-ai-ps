@@ -17,7 +17,10 @@ import {
   webViewCallbacks,
 } from "./host/connection";
 import { handleRpc } from "./host/rpc";
-import { buildHostSnapshot, ensureStoreSubscriptions } from "./host/snapshot";
+import {
+  ensureStoreSubscriptions,
+  pushLatestSnapshotTo,
+} from "./host/snapshot";
 import { readHostThemePayload } from "./host/theme";
 import type { PanelId, WebViewToHostMessage } from "./protocol";
 
@@ -41,15 +44,20 @@ const handledRpcIds = new Set<string>();
 
 let boundWindow: Window | null = null;
 
+const initialPushTimers = new Map<PanelId, ReturnType<typeof setTimeout>>();
+
+function clearInitialPushTimer(panelId: PanelId | null): void {
+  if (!panelId) return;
+  const timer = initialPushTimers.get(panelId);
+  if (timer !== undefined) {
+    clearTimeout(timer);
+    initialPushTimers.delete(panelId);
+  }
+}
+
 function pushInitialStateTo(webview: UxpWebViewElement): void {
   sendTo(webview, { kind: "theme", payload: readHostThemePayload() });
-  void buildHostSnapshot()
-    .then((snapshot) =>
-      sendTo(webview, { kind: "snapshot", payload: snapshot }),
-    )
-    .catch((error) =>
-      console.warn("[WebViewBridge] initial snapshot failed:", error),
-    );
+  pushLatestSnapshotTo(webview);
 }
 
 function extractLoadErrorReason(event: unknown): string | undefined {
@@ -84,6 +92,7 @@ function dispatchWebViewMessage(
   if (!webview) return;
 
   if (msg.kind === "ready") {
+    clearInitialPushTimer(targetPanelId);
     if (targetPanelId) {
       readyWebViews.add(targetPanelId);
     }
@@ -237,6 +246,7 @@ export function attachWebViewHost(
 
   const onLoadStop = () => {
     if (detached || connectedWebViews.get(panelId) !== webview) return;
+    clearInitialPushTimer(panelId);
     console.log(`[WebViewBridge] loadstop: ${panelId}`);
     pushInitialStateTo(webview);
   };
@@ -256,15 +266,18 @@ export function attachWebViewHost(
 
   // Also attempt an initial push in case the static <webview> finished loading
   // before the host script attached.
+  clearInitialPushTimer(panelId);
   const initialPushTimer = setTimeout(() => {
+    initialPushTimers.delete(panelId);
     if (detached || connectedWebViews.get(panelId) !== webview) return;
     pushInitialStateTo(webview);
   }, 150);
+  initialPushTimers.set(panelId, initialPushTimer);
 
   return () => {
     if (detached) return;
     detached = true;
-    clearTimeout(initialPushTimer);
+    clearInitialPushTimer(panelId);
     webview.removeEventListener("message", handleMessage);
     webview.removeEventListener("loadstop", onLoadStop);
     webview.removeEventListener("loaderror", onLoadError);

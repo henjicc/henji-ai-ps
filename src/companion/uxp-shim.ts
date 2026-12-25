@@ -29,6 +29,7 @@ class DesktopFsEntry {
   readonly nativePath: string;
   readonly isFile: boolean;
   readonly isFolder: boolean;
+  private cachedSize: number | null;
   private readonly bridge: MyGoBridge;
 
   constructor(bridge: MyGoBridge, info: DesktopFsEntryInfo) {
@@ -37,13 +38,21 @@ class DesktopFsEntry {
     this.nativePath = info.nativePath;
     this.isFile = info.isFile;
     this.isFolder = info.isFolder;
+    this.cachedSize =
+      typeof info.size === "number" && Number.isFinite(info.size) && info.size >= 0
+        ? info.size
+        : null;
   }
 
   async getMetadata(): Promise<{ size: number }> {
+    if (this.cachedSize !== null && this.isFile) {
+      return { size: this.cachedSize };
+    }
     const st = await this.bridge.call<DesktopFsEntryInfo>(
       "DesktopHost.FsStat",
       this.nativePath,
     );
+    this.cachedSize = st.size;
     return { size: st.size };
   }
 
@@ -75,6 +84,9 @@ class DesktopFsEntry {
         uint8ArrayToBase64(bytes),
         append,
       );
+      this.cachedSize = append
+        ? (this.cachedSize !== null ? this.cachedSize + bytes.byteLength : null)
+        : bytes.byteLength;
       return bytes.byteLength;
     }
     await this.bridge.call<void>(
@@ -83,6 +95,10 @@ class DesktopFsEntry {
       data,
       append,
     );
+    const writtenBytes = new TextEncoder().encode(data).byteLength;
+    this.cachedSize = append
+      ? (this.cachedSize !== null ? this.cachedSize + writtenBytes : null)
+      : writtenBytes;
     return data.length;
   }
 
@@ -136,6 +152,7 @@ export interface DesktopUxpController {
   uxp: Record<string, unknown>;
   os: Record<string, unknown>;
   updateHostVersion: (status: DesktopBridgeStatus) => void;
+  flushPrefs: () => Promise<void>;
 }
 
 export function createDesktopUxpAndOs(
@@ -143,6 +160,29 @@ export function createDesktopUxpAndOs(
   init: DesktopInitInfo,
 ): DesktopUxpController {
   const prefMap = new Map<string, string>(Object.entries(init.prefs ?? {}));
+  // Serialize all preference writes onto one FIFO chain so `clear()` followed immediately
+  // by `setItem("henji_last_reset_at", ...)` can never reorder on the Go IPC side.
+  // When idle, start the first op synchronously so single writes incur zero microtask lag.
+  let prefWriteChain: Promise<void> = Promise.resolve();
+  let prefWritesPending = 0;
+  const enqueuePrefWrite = (op: () => Promise<unknown>, label: string): void => {
+    const startNow = prefWritesPending === 0;
+    prefWritesPending += 1;
+    const run = startNow ? Promise.resolve().then(() => undefined) : prefWriteChain;
+    const next = startNow
+      ? Promise.resolve(op())
+      : run.then(() => op());
+    prefWriteChain = next
+      .then(
+        () => undefined,
+        (err) => {
+          console.warn(`[Companion] ${label} failed:`, err);
+        },
+      )
+      .finally(() => {
+        prefWritesPending -= 1;
+      });
+  };
 
   const localStorage = {
     get length(): number {
@@ -158,30 +198,34 @@ export function createDesktopUxpAndOs(
     setItem(key: string, value: string): void {
       const str = String(value);
       prefMap.set(key, str);
-      void bridge.call("DesktopHost.PrefSet", key, str).catch((err) => {
-        console.warn("[Companion] PrefSet failed:", err);
-      });
+      enqueuePrefWrite(() => bridge.call("DesktopHost.PrefSet", key, str), "PrefSet");
     },
     removeItem(key: string): void {
       prefMap.delete(key);
-      void bridge.call("DesktopHost.PrefRemove", key).catch((err) => {
-        console.warn("[Companion] PrefRemove failed:", err);
-      });
+      enqueuePrefWrite(() => bridge.call("DesktopHost.PrefRemove", key), "PrefRemove");
     },
     clear(): void {
       prefMap.clear();
-      void bridge.call("DesktopHost.PrefClear").catch((err) => {
-        console.warn("[Companion] PrefClear failed:", err);
-      });
+      enqueuePrefWrite(() => bridge.call("DesktopHost.PrefClear"), "PrefClear");
     },
   };
 
   // In-memory read-through cache for OS credential store: buildHostSnapshot() queries
   // ~15-20 provider keys on every Photoshop state event; caching avoids repeated LSASS
-  // CredReadW + IPC round-trips while staying strictly coherent across writes/clears.
+  // CredReadW + IPC round-trips while staying strictly coherent across serialized writes.
   const secretCache = new Map<string, Uint8Array | null>();
   const inFlightSecretGets = new Map<string, Promise<Uint8Array | null>>();
+  let secretWriteChain: Promise<void> = Promise.resolve();
   let secretVersion = 0;
+
+  const enqueueSecretWrite = <T>(op: () => Promise<T>): Promise<T> => {
+    const next = secretWriteChain.then(op, op);
+    secretWriteChain = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
+  };
 
   const secureStorage = {
     async getItem(key: string): Promise<Uint8Array | null> {
@@ -215,26 +259,35 @@ export function createDesktopUxpAndOs(
     },
     async setItem(key: string, value: Uint8Array): Promise<void> {
       const snapshot = new Uint8Array(value);
-      await bridge.call<void>(
-        "DesktopHost.SecretSet",
-        key,
-        uint8ArrayToBase64(snapshot),
-      );
-      secretVersion += 1;
-      inFlightSecretGets.delete(key);
-      secretCache.set(key, snapshot);
+      return enqueueSecretWrite(async () => {
+        secretVersion += 1;
+        inFlightSecretGets.delete(key);
+        await bridge.call<void>(
+          "DesktopHost.SecretSet",
+          key,
+          uint8ArrayToBase64(snapshot),
+        );
+        secretVersion += 1;
+        secretCache.set(key, snapshot);
+      });
     },
     async removeItem(key: string): Promise<void> {
-      await bridge.call<void>("DesktopHost.SecretRemove", key);
-      secretVersion += 1;
-      inFlightSecretGets.delete(key);
-      secretCache.set(key, null);
+      return enqueueSecretWrite(async () => {
+        secretVersion += 1;
+        inFlightSecretGets.delete(key);
+        await bridge.call<void>("DesktopHost.SecretRemove", key);
+        secretVersion += 1;
+        secretCache.set(key, null);
+      });
     },
     async clear(): Promise<void> {
-      await bridge.call<void>("DesktopHost.SecretClear");
-      secretVersion += 1;
-      inFlightSecretGets.clear();
-      secretCache.clear();
+      return enqueueSecretWrite(async () => {
+        secretVersion += 1;
+        inFlightSecretGets.clear();
+        await bridge.call<void>("DesktopHost.SecretClear");
+        secretVersion += 1;
+        secretCache.clear();
+      });
     },
   };
 
@@ -372,6 +425,7 @@ export function createDesktopUxpAndOs(
   return {
     uxp,
     os,
+    flushPrefs: () => prefWriteChain,
     updateHostVersion(status: DesktopBridgeStatus) {
       if (status.psVersion) {
         hostInfo.version = status.psVersion;

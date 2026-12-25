@@ -322,6 +322,11 @@ async function persistMacOsCredentialMap(
   );
 }
 
+// Read-through memory cache for runtime secureStorage (Windows UXP & Companion).
+// Eliminates repeated OS credential reads across snapshot broadcasts while keeping
+// injected test stores uncached.
+const secureStoreCache = new Map<string, string | null>();
+
 export async function getCredential(
   key: string,
   deps: CredentialStoreDeps = {},
@@ -342,14 +347,23 @@ export async function getCredential(
     });
   }
 
+  const useCache = deps.secureStorage === undefined;
+  if (useCache && secureStoreCache.has(key)) {
+    return secureStoreCache.get(key) ?? null;
+  }
+
   try {
     const store = deps.secureStorage ?? getRuntimeSecureStorage();
     const uintArray = await store.getItem(key);
-    if (!uintArray) return null;
+    if (!uintArray) {
+      if (useCache) secureStoreCache.set(key, null);
+      return null;
+    }
     let str = "";
     for (let i = 0; i < uintArray.length; i++) {
       str += String.fromCharCode(uintArray[i]);
     }
+    if (useCache) secureStoreCache.set(key, str);
     return str;
   } catch (error) {
     console.error("Failed to get API key:", sanitizeLogValue(error));
@@ -373,12 +387,14 @@ export async function setCredential(
     });
   }
 
+  const useCache = deps.secureStorage === undefined;
   const store = deps.secureStorage ?? getRuntimeSecureStorage();
   const data = new Uint8Array(value.length);
   for (let i = 0; i < value.length; i++) {
     data[i] = value.charCodeAt(i);
   }
   await store.setItem(key, data);
+  if (useCache) secureStoreCache.set(key, value);
 }
 
 export async function removeCredential(
@@ -400,8 +416,10 @@ export async function removeCredential(
     });
   }
 
+  const useCache = deps.secureStorage === undefined;
   const store = deps.secureStorage ?? getRuntimeSecureStorage();
   await store.removeItem(key);
+  if (useCache) secureStoreCache.set(key, null);
 }
 
 /**
@@ -435,7 +453,12 @@ export async function clearMacOsCredentialStore(
   });
 }
 
+export function clearSecureStoreCache(): void {
+  secureStoreCache.clear();
+}
+
 export function resetCredentialStoreCacheForTests(): void {
   cachedEntries = null;
+  clearSecureStoreCache();
   fileQueue = Promise.resolve();
 }

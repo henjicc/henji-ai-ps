@@ -4,7 +4,9 @@ import type { UpdateCheckResult } from "../../infrastructure/updater";
 export const hostSession: {
   latestUpdateResult: UpdateCheckResult | null;
   lastKnownComfyNodeVersion: string | null;
+  layerDecompHasRetry: boolean;
 } = {
   latestUpdateResult: null,
   lastKnownComfyNodeVersion: null,
+  layerDecompHasRetry: false,
 };

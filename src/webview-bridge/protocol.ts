@@ -350,6 +350,7 @@ export interface HostSnapshot {
     taskId?: string;
     sourceName: string;
   } | null;
+  layerDecompHasRetry?: boolean;
   tools: SerializedToolDef[];
   upscaleModels: SerializedUpscaleModel[];
   eraseModels: SerializedEraseModel[];

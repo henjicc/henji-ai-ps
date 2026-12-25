@@ -97,6 +97,17 @@ export async function applyPhotometricAdjustment(
   if ((!model.accepted && !force) || (!hasCurve && !hasMatrix)) return false;
   const document = documentById(documentId);
   if (!document) throw new Error("Target document is not open");
+  const docMode = String((document as unknown as { mode?: unknown }).mode ?? "")
+    .toLowerCase()
+    .replace(/[^a-z]/g, "");
+  const isRgbDoc = !docMode || docMode.includes("rgb");
+  // RGB Curves ("red"/"green"/"blue") and RGB Channel Mixer are rejected by Photoshop on
+  // CMYK / Grayscale documents; skip non-RGB color adjustments gracefully instead of throwing.
+  if (!isRgbDoc) {
+    if (model.kind !== "luminance") {
+      return false;
+    }
+  }
   if (app.activeDocument?.id !== document.id) app.activeDocument = document;
 
   const selectCommand: BatchPlayCommand = {
@@ -143,7 +154,7 @@ export async function applyPhotometricAdjustment(
     }
   }
 
-  if (model.colorMatrix) {
+  if (model.colorMatrix && isRgbDoc) {
     const mixerCommands: BatchPlayCommand[] = [
       selectCommand,
       buildChannelMixerCommand(model.colorMatrix),

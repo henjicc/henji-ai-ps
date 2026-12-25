@@ -15,11 +15,26 @@ import type {
   LayerDecompRunRpcResult,
 } from "../../protocol";
 import { emitToast } from "../connection";
-import { notifyCanvasStateChanged } from "../snapshot";
+import { hostSession } from "../session";
+import {
+  notifyCanvasStateChanged,
+  scheduleSnapshotBroadcast,
+} from "../snapshot";
 import { isCancellationError } from "./cancellation";
 import type { RpcHandlers } from "./types";
 
 let lastLayerResult: (DecompositionResult & { taskId: string }) | null = null;
+
+function setLastLayerResult(
+  next: (DecompositionResult & { taskId: string }) | null,
+): void {
+  lastLayerResult = next;
+  const hasRetry = Boolean(next);
+  if (hostSession.layerDecompHasRetry !== hasRetry) {
+    hostSession.layerDecompHasRetry = hasRetry;
+    scheduleSnapshotBroadcast();
+  }
+}
 
 export const layerDecompositionRpcHandlers: RpcHandlers = {
   "layerDecomp.getInit": async () => {
@@ -55,7 +70,9 @@ export const layerDecompositionRpcHandlers: RpcHandlers = {
         const placed = await placeToolTaskResult(retryTarget.taskId, {
           isCancelled: () => isTaskCancellationRequested(retryTarget.taskId),
         });
-        lastLayerResult = null;
+        if (lastLayerResult?.taskId === retryTarget.taskId) {
+          setLastLayerResult(null);
+        }
         const count =
           placed?.kind === "layer-decomposition"
             ? placed.count
@@ -63,7 +80,7 @@ export const layerDecompositionRpcHandlers: RpcHandlers = {
         const res: LayerDecompRunRpcResult = {
           taskId: retryTarget.taskId,
           message: t("layer_decomposition_done", { count: String(count) }),
-          hasRetry: false,
+          hasRetry: Boolean(lastLayerResult),
         };
         return res;
       } finally {
@@ -83,8 +100,9 @@ export const layerDecompositionRpcHandlers: RpcHandlers = {
       return empty;
     }
 
-    lastLayerResult = null;
+    setLastLayerResult(null);
     let createdTaskId: string | null = null;
+    let currentOutput: (DecompositionResult & { taskId: string }) | null = null;
     let activeStage: "capture" | "generate" | "import" = "capture";
     let readySettled = false;
     let resolveReady!: (value: LayerDecompRunRpcResult) => void;
@@ -136,13 +154,15 @@ export const layerDecompositionRpcHandlers: RpcHandlers = {
 
     void detachedLayer
       .then(async (output) => {
-        lastLayerResult = output;
+        currentOutput = output;
         resolveReady({ taskId: output.taskId, hasRetry: false });
         activeStage = "import";
         const placed = await placeToolTaskResult(output.taskId, {
           isCancelled: () => isTaskCancellationRequested(output.taskId),
         });
-        lastLayerResult = null;
+        if (lastLayerResult?.taskId === output.taskId) {
+          setLastLayerResult(null);
+        }
         const count =
           placed?.kind === "layer-decomposition"
             ? placed.count
@@ -156,6 +176,9 @@ export const layerDecompositionRpcHandlers: RpcHandlers = {
         const cancelled = isCancellationError(error, {
           taskId: createdTaskId,
         });
+        if (!cancelled && currentOutput) {
+          setLastLayerResult(currentOutput);
+        }
         if (!cancelled) {
           console.error(
             "[LayerDecomposition]",

@@ -283,13 +283,32 @@ function docName(doc: any): string {
   return doc.name || doc.title || `Document ${doc.id}`;
 }
 
+const blobUrlRevokeListeners = new Set<(url: string) => void>();
+
+export function addBlobUrlRevokeListener(
+  listener: (url: string) => void,
+): () => void {
+  blobUrlRevokeListeners.add(listener);
+  return () => {
+    blobUrlRevokeListeners.delete(listener);
+  };
+}
+
+function revokeBlobUrl(url: string): void {
+  if (!url.startsWith("blob:")) return;
+  URL.revokeObjectURL(url);
+  for (const listener of blobUrlRevokeListeners) {
+    try {
+      listener(url);
+    } catch {
+      // Ignore cache listener errors.
+    }
+  }
+}
+
 function revokeTaskResultUrls(task: Task): void {
-  task.resultUrls.forEach((url) => {
-    if (url.startsWith("blob:")) URL.revokeObjectURL(url);
-  });
-  task.referenceImages?.forEach((ref) => {
-    if (ref.url.startsWith("blob:")) URL.revokeObjectURL(ref.url);
-  });
+  task.resultUrls.forEach(revokeBlobUrl);
+  task.referenceImages?.forEach((ref) => revokeBlobUrl(ref.url));
 }
 
 function revokeRemovedTaskUrls(
@@ -346,53 +365,77 @@ export function bindTasksToOpenDocuments(
   tasks: Record<string, Task>,
   documents: readonly any[] = app.documents as any[],
 ): Record<string, Task> {
-  return Object.fromEntries(
-    Object.entries(tasks).map(([taskId, task]) => {
-      const sameId = documents.find(
-        (document) => document.id === task.documentId,
-      );
-      const allowArtboardGrowth =
-        task.outputDestination === "new-artboard" ||
-        task.sourceArtboardId != null ||
-        task.tabType === TAB_OUTPAINT;
-      const samePath = task.documentPath
-        ? documents.filter(
-            (document) =>
-              readDocumentIdentity(document).documentPath ===
-                task.documentPath &&
-              (allowArtboardGrowth ||
-                ((task.documentWidth === undefined ||
-                  task.documentWidth === document.width) &&
-                  (task.documentHeight === undefined ||
-                    task.documentHeight === document.height))),
-          )
-        : [];
-      const matched =
-        (task.isOpen ? sameId : null) ??
-        (samePath.length === 1 ? samePath[0] : null);
-      const idWasReused = Boolean(sameId);
-      return [
-        taskId,
-        {
-          ...task,
-          ...(matched
-            ? {
-                documentPath: readDocumentIdentity(matched).documentPath,
-                documentWidth: task.documentWidth ?? matched.width,
-                documentHeight: task.documentHeight ?? matched.height,
-              }
-            : {}),
-          documentId:
-            matched?.id ??
-            (idWasReused
-              ? offlineDocumentId(task.documentId, task.documentName)
-              : task.documentId),
-          documentName: matched ? docName(matched) : task.documentName,
-          isOpen: Boolean(matched),
-        },
-      ];
-    }),
-  );
+  let anyChanged = false;
+  const next: Record<string, Task> = {};
+  for (const [taskId, task] of Object.entries(tasks)) {
+    const sameId = documents.find(
+      (document) => document.id === task.documentId,
+    );
+    const allowArtboardGrowth =
+      task.outputDestination === "new-artboard" ||
+      task.sourceArtboardId != null ||
+      task.tabType === TAB_OUTPAINT;
+    const samePath = task.documentPath
+      ? documents.filter(
+          (document) =>
+            readDocumentIdentity(document).documentPath ===
+              task.documentPath &&
+            (allowArtboardGrowth ||
+              ((task.documentWidth === undefined ||
+                task.documentWidth === document.width) &&
+                (task.documentHeight === undefined ||
+                  task.documentHeight === document.height))),
+        )
+      : [];
+    const matched =
+      (task.isOpen ? sameId : null) ??
+      (samePath.length === 1 ? samePath[0] : null);
+    const idWasReused = Boolean(sameId);
+    const nextDocPath = matched
+      ? readDocumentIdentity(matched).documentPath
+      : task.documentPath;
+    const nextDocWidth = matched
+      ? (task.documentWidth ?? matched.width)
+      : task.documentWidth;
+    const nextDocHeight = matched
+      ? (task.documentHeight ?? matched.height)
+      : task.documentHeight;
+    const nextDocId =
+      matched?.id ??
+      (idWasReused
+        ? offlineDocumentId(task.documentId, task.documentName)
+        : task.documentId);
+    const nextDocName = matched ? docName(matched) : task.documentName;
+    const nextIsOpen = Boolean(matched);
+
+    if (
+      nextDocId === task.documentId &&
+      nextDocName === task.documentName &&
+      nextIsOpen === task.isOpen &&
+      nextDocPath === task.documentPath &&
+      nextDocWidth === task.documentWidth &&
+      nextDocHeight === task.documentHeight
+    ) {
+      // Preserve exact object reference so serializer WeakMap cache stays warm.
+      next[taskId] = task;
+      continue;
+    }
+    anyChanged = true;
+    next[taskId] = {
+      ...task,
+      ...(matched
+        ? {
+            documentPath: nextDocPath,
+            documentWidth: nextDocWidth,
+            documentHeight: nextDocHeight,
+          }
+        : {}),
+      documentId: nextDocId,
+      documentName: nextDocName,
+      isOpen: nextIsOpen,
+    };
+  }
+  return anyChanged ? next : tasks;
 }
 
 function buildSessions(
@@ -437,7 +480,21 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
   activeDocumentId: null,
   setHistoryAssets: (taskId, assets) => {
     const task = get().tasks[taskId];
-    if (!task) return;
+    if (!task) {
+      assets.resultUrls?.forEach(revokeBlobUrl);
+      assets.referenceImages?.forEach((ref) => revokeBlobUrl(ref.url));
+      return;
+    }
+    const nextResultSet = new Set(assets.resultUrls ?? task.resultUrls);
+    const nextRefSet = new Set(
+      (assets.referenceImages ?? task.referenceImages ?? []).map((r) => r.url),
+    );
+    task.resultUrls.forEach((url) => {
+      if (!nextResultSet.has(url)) revokeBlobUrl(url);
+    });
+    task.referenceImages?.forEach((ref) => {
+      if (!nextRefSet.has(ref.url)) revokeBlobUrl(ref.url);
+    });
     set({
       tasks: {
         ...get().tasks,
@@ -1025,10 +1082,29 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
   },
 
   syncOpenDocuments: () => {
-    const tasks = bindTasksToOpenDocuments(get().tasks);
-    const sessions = buildSessions(tasks, get().sessions);
-    set({ sessions, tasks, activeDocumentId: app.activeDocument?.id ?? null });
-    scheduleTaskHistoryMaintenance(tasks);
+    const prevTasks = get().tasks;
+    const prevSessions = get().sessions;
+    const prevActiveDocId = get().activeDocumentId;
+    const tasks = bindTasksToOpenDocuments(prevTasks);
+    const nextActiveDocId = app.activeDocument?.id ?? null;
+    const sessions = buildSessions(tasks, prevSessions);
+    const sessionsChanged =
+      Object.keys(sessions).length !== Object.keys(prevSessions).length ||
+      Object.entries(sessions).some(([id, s]) => {
+        const p = prevSessions[Number(id)];
+        return !p || p.documentName !== s.documentName || p.isOpen !== s.isOpen;
+      });
+    if (
+      tasks === prevTasks &&
+      nextActiveDocId === prevActiveDocId &&
+      !sessionsChanged
+    ) {
+      return;
+    }
+    set({ sessions, tasks, activeDocumentId: nextActiveDocId });
+    if (tasks !== prevTasks) {
+      scheduleTaskHistoryMaintenance(tasks);
+    }
   },
 
   restoreTaskHistory: (persisted) => {
@@ -1110,8 +1186,16 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
           : (async () => {
               // Disabling disk history must not invalidate results still available in this session.
               for (const task of deferred) {
-                const assets = await loadDeferredHistoryAssets(task.taskId);
-                get().setHistoryAssets(task.taskId, assets);
+                try {
+                  const assets = await loadDeferredHistoryAssets(task.taskId);
+                  get().setHistoryAssets(task.taskId, assets);
+                } catch (err) {
+                  console.warn(
+                    "[TaskHistory] deferred hydrate skipped during disable:",
+                    task.taskId,
+                    err instanceof Error ? err.message : String(err),
+                  );
+                }
               }
               if (!getTaskHistoryPersistenceEnabled())
                 await clearPersistedTaskHistory();

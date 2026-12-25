@@ -18,6 +18,9 @@ export async function ensureTaskAssets(taskId: string): Promise<Task> {
         assets.resultUrls
           .filter((url) => url.startsWith("blob:"))
           .forEach((url) => URL.revokeObjectURL(url));
+        assets.referenceImages
+          ?.filter((ref) => ref.url.startsWith("blob:"))
+          .forEach((ref) => URL.revokeObjectURL(ref.url));
         throw new Error("Task was removed");
       }
       useTaskStore.getState().setHistoryAssets(taskId, assets);

@@ -43,7 +43,8 @@ import { getTasksSorted, useTaskStore } from "../../store/task-store";
 import { useUpscaleStore } from "../../store/upscale-store";
 import { ToolManager } from "../../tools";
 import type { HostSnapshot } from "../protocol";
-import { broadcast, connectedWebViews } from "./connection";
+import { broadcast, connectedWebViews, sendTo } from "./connection";
+import type { UxpWebViewElement } from "./connection";
 import { serializeModelSummary, serializeTask } from "./serializers";
 import { hostSession } from "./session";
 import { readHostThemePayload } from "./theme";
@@ -111,23 +112,21 @@ export async function buildHostSnapshot(): Promise<HostSnapshot> {
     enabledProviderIds.add("comfyui");
   }
 
+  const hiddenModelIds = new Set(ModelManager.getHiddenModelIds());
   const allModels = ModelManager.getModelsForEnabledProviders()
     .filter((m) => {
       const pid = (m.providerId || m.provider).toLowerCase();
       return enabledProviderIds.has(pid);
     })
-    .map((m) => serializeModelSummary(m, providerLabelById));
+    .map((m) => serializeModelSummary(m, providerLabelById, false, hiddenModelIds));
   const visibleModels = allModels.filter((m) => !m.hidden);
 
   const maskMode = getMaskMode();
-  const preferredModel = ModelManager.getDefaultModel();
   const savedDefaultModel = getDefaultModel();
   const defaultModelId: string | null =
     savedDefaultModel && visibleModels.some((m) => m.id === savedDefaultModel)
       ? savedDefaultModel
-      : preferredModel && visibleModels.some((m) => m.id === preferredModel.id)
-        ? preferredModel.id
-        : (visibleModels[0]?.id ?? null);
+      : (visibleModels[0]?.id ?? null);
 
   const sortedTasks = getTasksSorted(taskState.tasks);
   const serializedTasks = await Promise.all(sortedTasks.map(serializeTask));
@@ -248,6 +247,7 @@ export async function buildHostSnapshot(): Promise<HostSnapshot> {
           sourceName: upscaleResult.source.name,
         }
       : null,
+    layerDecompHasRetry: hostSession.layerDecompHasRetry,
     tools,
     upscaleModels: getUpscaleModels()
       .filter((m) => enabledProviderIds.has(m.providerId.toLowerCase()))
@@ -307,17 +307,64 @@ export async function buildHostSnapshot(): Promise<HostSnapshot> {
   };
 }
 
+let snapshotBuildInFlight = false;
+let snapshotBuildDirty = false;
+let snapshotSeq = 0;
+let lastBroadcastSeq = 0;
+
+function runCoalescedSnapshotBroadcast(): void {
+  if (connectedWebViews.size === 0) return;
+  if (snapshotBuildInFlight) {
+    snapshotBuildDirty = true;
+    return;
+  }
+  snapshotBuildInFlight = true;
+  snapshotBuildDirty = false;
+  const seq = ++snapshotSeq;
+  void buildHostSnapshot()
+    .then((snapshot) => {
+      if (seq > lastBroadcastSeq && connectedWebViews.size > 0) {
+        lastBroadcastSeq = seq;
+        broadcast({ kind: "snapshot", payload: snapshot });
+      }
+    })
+    .catch((error) =>
+      console.warn("[WebViewBridge] snapshot build failed:", error),
+    )
+    .finally(() => {
+      snapshotBuildInFlight = false;
+      if (snapshotBuildDirty && connectedWebViews.size > 0) {
+        snapshotBuildDirty = false;
+        runCoalescedSnapshotBroadcast();
+      }
+    });
+}
+
+export function pushLatestSnapshotTo(webview: UxpWebViewElement): void {
+  const seq = ++snapshotSeq;
+  void buildHostSnapshot()
+    .then((snapshot) => {
+      if (seq >= lastBroadcastSeq) {
+        lastBroadcastSeq = seq;
+        sendTo(webview, { kind: "snapshot", payload: snapshot });
+      }
+    })
+    .catch((error) =>
+      console.warn("[WebViewBridge] initial snapshot failed:", error),
+    );
+}
+
 export function scheduleSnapshotBroadcast(): void {
-  if (pushScheduled || connectedWebViews.size === 0) return;
+  if (connectedWebViews.size === 0) return;
+  if (snapshotBuildInFlight) {
+    snapshotBuildDirty = true;
+    return;
+  }
+  if (pushScheduled) return;
   pushScheduled = true;
   setTimeout(() => {
     pushScheduled = false;
-    if (connectedWebViews.size === 0) return;
-    void buildHostSnapshot()
-      .then((snapshot) => broadcast({ kind: "snapshot", payload: snapshot }))
-      .catch((error) =>
-        console.warn("[WebViewBridge] snapshot build failed:", error),
-      );
+    runCoalescedSnapshotBroadcast();
   }, 24);
 }
 

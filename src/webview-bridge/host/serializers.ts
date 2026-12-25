@@ -16,6 +16,7 @@ import {
   getPersistedResultMeta,
 } from "../../store/task-persistence";
 import {
+  addBlobUrlRevokeListener,
   TAB_OUTPAINT,
   TASK_STATUS_RUNNING,
   type Task,
@@ -92,8 +93,24 @@ function isTaskResultSvg(
 }
 
 const blobUrlDataCache = new Map<string, string>();
+const inFlightBlobData = new Map<string, Promise<string>>();
 const companionBlobThumbCache = new Map<string, string>();
+const inFlightCompanionThumbs = new Map<string, Promise<string>>();
 const COMPANION_THUMB_MAX_EDGE = 256;
+
+export function evictPreviewUrlCache(url: string): void {
+  if (!url) return;
+  blobUrlDataCache.delete(url);
+  const thumb = companionBlobThumbCache.get(url);
+  if (thumb !== undefined) {
+    companionBlobThumbCache.delete(url);
+    if (thumb && thumb !== url && thumb.startsWith("blob:")) {
+      URL.revokeObjectURL(thumb);
+    }
+  }
+}
+
+addBlobUrlRevokeListener(evictPreviewUrlCache);
 
 function isDesktopCompanionRuntime(): boolean {
   return uxp?.versions?.uxp === "desktop-companion";
@@ -103,63 +120,75 @@ async function createCompanionBlobThumbnail(url: string): Promise<string> {
   if (!url.startsWith("blob:")) return url;
   const cached = companionBlobThumbCache.get(url);
   if (cached) return cached;
+  const existing = inFlightCompanionThumbs.get(url);
+  if (existing) return existing;
   if (
     typeof createImageBitmap !== "function" ||
     typeof document === "undefined"
   ) {
     return url;
   }
-  try {
-    const resp = await fetch(url);
-    const blob = await resp.blob();
-    if (!blob.size || blob.type === "image/svg+xml") {
-      return url;
-    }
-    const bitmap = await createImageBitmap(blob);
+  const job = (async () => {
     try {
-      const sw = bitmap.width;
-      const sh = bitmap.height;
-      if (sw <= COMPANION_THUMB_MAX_EDGE && sh <= COMPANION_THUMB_MAX_EDGE) {
-        companionBlobThumbCache.set(url, url);
+      const resp = await fetch(url);
+      const blob = await resp.blob();
+      if (!blob.size || blob.type === "image/svg+xml") {
         return url;
       }
-      const scale = COMPANION_THUMB_MAX_EDGE / Math.max(sw, sh);
-      const dw = Math.max(1, Math.round(sw * scale));
-      const dh = Math.max(1, Math.round(sh * scale));
-      const canvas = document.createElement("canvas");
-      canvas.width = dw;
-      canvas.height = dh;
-      const ctx = canvas.getContext("2d");
-      if (!ctx) return url;
-      ctx.drawImage(bitmap, 0, 0, dw, dh);
-      const thumbBlob = await new Promise<Blob | null>((resolve) => {
-        canvas.toBlob(resolve, "image/webp", 0.82);
-      });
-      const resolvedBlob =
-        thumbBlob ??
-        (await new Promise<Blob | null>((resolve) => {
-          canvas.toBlob(resolve, "image/png");
-        }));
-      if (!resolvedBlob) return url;
-      const thumbUrl = URL.createObjectURL(resolvedBlob);
-      if (companionBlobThumbCache.size >= 160) {
-        const firstKey = companionBlobThumbCache.keys().next().value;
-        if (firstKey) {
-          const old = companionBlobThumbCache.get(firstKey);
-          companionBlobThumbCache.delete(firstKey);
-          if (old && old !== firstKey && old.startsWith("blob:")) {
-            URL.revokeObjectURL(old);
+      const bitmap = await createImageBitmap(blob);
+      try {
+        const sw = bitmap.width;
+        const sh = bitmap.height;
+        if (sw <= COMPANION_THUMB_MAX_EDGE && sh <= COMPANION_THUMB_MAX_EDGE) {
+          companionBlobThumbCache.set(url, url);
+          return url;
+        }
+        const scale = COMPANION_THUMB_MAX_EDGE / Math.max(sw, sh);
+        const dw = Math.max(1, Math.round(sw * scale));
+        const dh = Math.max(1, Math.round(sh * scale));
+        const canvas = document.createElement("canvas");
+        canvas.width = dw;
+        canvas.height = dh;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) return url;
+        ctx.drawImage(bitmap, 0, 0, dw, dh);
+        const thumbBlob = await new Promise<Blob | null>((resolve) => {
+          canvas.toBlob(resolve, "image/webp", 0.82);
+        });
+        const resolvedBlob =
+          thumbBlob ??
+          (await new Promise<Blob | null>((resolve) => {
+            canvas.toBlob(resolve, "image/png");
+          }));
+        if (!resolvedBlob) return url;
+        const thumbUrl = URL.createObjectURL(resolvedBlob);
+        const prev = companionBlobThumbCache.get(url);
+        if (prev && prev !== url && prev !== thumbUrl && prev.startsWith("blob:")) {
+          URL.revokeObjectURL(prev);
+        }
+        if (companionBlobThumbCache.size >= 160) {
+          const firstKey = companionBlobThumbCache.keys().next().value;
+          if (firstKey) {
+            const old = companionBlobThumbCache.get(firstKey);
+            companionBlobThumbCache.delete(firstKey);
+            if (old && old !== firstKey && old.startsWith("blob:")) {
+              URL.revokeObjectURL(old);
+            }
           }
         }
+        companionBlobThumbCache.set(url, thumbUrl);
+        return thumbUrl;
+      } finally {
+        bitmap.close();
       }
-      companionBlobThumbCache.set(url, thumbUrl);
-      return thumbUrl;
-    } finally {
-      bitmap.close();
+    } catch {
+      return url;
     }
-  } catch {
-    return url;
-  }
+  })().finally(() => {
+    inFlightCompanionThumbs.delete(url);
+  });
+  inFlightCompanionThumbs.set(url, job);
+  return job;
 }
 
 export async function resolvePreviewUrl(url: string): Promise<string> {
@@ -171,33 +200,41 @@ export async function resolvePreviewUrl(url: string): Promise<string> {
   }
   const cached = blobUrlDataCache.get(url);
   if (cached) return cached;
-  try {
-    const response = await fetch(url);
-    const buffer = await response.arrayBuffer();
-    const headerMime = response.headers
-      .get("content-type")
-      ?.split(";")[0]
-      ?.trim();
-    const { bytes: safeBytes, media } = prepareMediaBytesForPlacement(
-      new Uint8Array(buffer),
-      headerMime,
-    );
-    const mime =
-      media.format !== "unknown" && media.mimeType.startsWith("image/")
-        ? media.mimeType
-        : headerMime && headerMime.startsWith("image/")
-          ? headerMime
-          : "image/png";
-    const dataUrl = `data:${mime};base64,${uint8ArrayToBase64(safeBytes)}`;
-    if (blobUrlDataCache.size >= 60) {
-      const firstKey = blobUrlDataCache.keys().next().value;
-      if (firstKey) blobUrlDataCache.delete(firstKey);
+  const existing = inFlightBlobData.get(url);
+  if (existing) return existing;
+  const job = (async () => {
+    try {
+      const response = await fetch(url);
+      const buffer = await response.arrayBuffer();
+      const headerMime = response.headers
+        .get("content-type")
+        ?.split(";")[0]
+        ?.trim();
+      const { bytes: safeBytes, media } = prepareMediaBytesForPlacement(
+        new Uint8Array(buffer),
+        headerMime,
+      );
+      const mime =
+        media.format !== "unknown" && media.mimeType.startsWith("image/")
+          ? media.mimeType
+          : headerMime && headerMime.startsWith("image/")
+            ? headerMime
+            : "image/png";
+      const dataUrl = `data:${mime};base64,${uint8ArrayToBase64(safeBytes)}`;
+      if (blobUrlDataCache.size >= 60) {
+        const firstKey = blobUrlDataCache.keys().next().value;
+        if (firstKey) blobUrlDataCache.delete(firstKey);
+      }
+      blobUrlDataCache.set(url, dataUrl);
+      return dataUrl;
+    } catch {
+      return "";
     }
-    blobUrlDataCache.set(url, dataUrl);
-    return dataUrl;
-  } catch {
-    return "";
-  }
+  })().finally(() => {
+    inFlightBlobData.delete(url);
+  });
+  inFlightBlobData.set(url, job);
+  return job;
 }
 
 const serializedTaskCache = new WeakMap<
@@ -386,6 +423,7 @@ export function serializeModelSummary(
   m: Model,
   providerLabelById: Map<string, string>,
   normalizeProviderId = false,
+  hiddenModelIds?: ReadonlySet<string>,
 ): SerializedModelSummary {
   const rawProviderId = m.providerId || m.provider;
   const providerId = normalizeProviderId
@@ -405,7 +443,9 @@ export function serializeModelSummary(
     name: m.name,
     provider: providerLabelById.get(providerId) || m.provider,
     providerId,
-    hidden: ModelManager.isModelHidden(m.id),
+    hidden: hiddenModelIds
+      ? hiddenModelIds.has(m.id)
+      : ModelManager.isModelHidden(m.id),
     defaultHidden: ModelManager.isModelDefaultHidden(m.id),
     editEnabled: caps.edit !== false,
     generateEnabled: caps.generate !== false,

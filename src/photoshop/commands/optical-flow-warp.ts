@@ -4,6 +4,11 @@ import {
   type PhotometricModel,
   type SpatialColorField,
 } from "../../core/registration";
+import { photoshop } from "../../globals";
+import {
+  convertSrgbPngForTargetProfile,
+  resolveWideGamutTargetProfile,
+} from "../../core/media/srgb-tagging";
 import { encodeCompressedPng } from "../../infrastructure/comfyui/png-encoder";
 import { assertBatchPlaySucceeded } from "../batch-play/result";
 import { action, app, formats, fs, imaging } from "../host";
@@ -265,13 +270,31 @@ export async function applyOpticalFlowAndSpatialHarmonizationToSmartObject(
 
   // Level-1 Sub-filtered lossless sRGB PNG compresses ~10-30x smaller than raw
   // stored DEFLATE in ~25-40ms, preventing multi-tens-of-MB Smart Object bloat.
-  const pngBytes = encodeCompressedPng(
+  let pngBytes = encodeCompressedPng(
     processed,
     readWidth,
     readHeight,
     compact.channels,
     1,
   );
+  // On UXP wide-gamut documents, placedLayerReplaceContents ignores PNG sRGB chunks;
+  // pre-convert to the target profile so baked warp/harmonization never shifts hue.
+  const hasDesktopBridge =
+    typeof (photoshop as unknown as { __henjiPlaceCompound?: unknown })
+      ?.__henjiPlaceCompound === "function";
+  if (!hasDesktopBridge) {
+    let targetProfileName: string | undefined;
+    try {
+      const rawProfile = (doc as unknown as { colorProfileName?: unknown })
+        ?.colorProfileName;
+      if (typeof rawProfile === "string") targetProfileName = rawProfile;
+    } catch {
+      targetProfileName = undefined;
+    }
+    if (resolveWideGamutTargetProfile(targetProfileName)) {
+      pngBytes = convertSrgbPngForTargetProfile(pngBytes, targetProfileName);
+    }
+  }
 
   const prefix =
     tempFilePrefix ??

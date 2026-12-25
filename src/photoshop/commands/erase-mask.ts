@@ -35,6 +35,25 @@ import { isAdjustRatioEnabled, getRatioPresets } from "../../infrastructure/stor
 type PsDoc = NonNullable<typeof app.activeDocument>;
 type PsLayer = PsDoc["layers"][number];
 
+function findLayerByIdRecursive(
+  layers: ArrayLike<PsLayer> | null | undefined,
+  layerId: number,
+): PsLayer | null {
+  if (!layers) return null;
+  for (let i = 0; i < layers.length; i += 1) {
+    const layer = layers[i];
+    if (!layer) continue;
+    if (layer.id === layerId) return layer;
+    const nested = (layer as unknown as { layers?: ArrayLike<PsLayer> | null })
+      .layers;
+    if (nested && nested.length > 0) {
+      const found = findLayerByIdRecursive(nested, layerId);
+      if (found) return found;
+    }
+  }
+  return null;
+}
+
 // Mirrors the safe pixel cap already used for selection capture
 // (`getSelectionBase64`), applied once after cropping so the image and mask
 // exports always share identical dimensions.
@@ -187,7 +206,7 @@ export async function deleteLayerIfExists(
     async () => {
       const doc = app.documents.find((candidate) => candidate.id === targetDocumentId);
       if (!doc) return;
-      const layer = doc.layers.find((l) => l.id === layerId);
+      const layer = findLayerByIdRecursive(doc.layers, layerId);
       if (!layer) return;
       const previous = app.activeDocument;
       if (app.activeDocument?.id !== doc.id) {
@@ -411,7 +430,7 @@ export async function applySelectionAdjustment(
         app.activeDocument = doc;
       }
       try {
-        const baseLayer = doc.layers.find((l) => l.id === baseLayerId);
+        const baseLayer = findLayerByIdRecursive(doc.layers, baseLayerId);
         if (!baseLayer) throw new Error("Base selection layer not found");
 
         await doc.selection.load(baseLayer);
@@ -443,7 +462,10 @@ async function captureFromStencilLayer(
   target: DocumentTargetSnapshot,
 ): Promise<CaptureEraseResult> {
   const initialDoc = resolveTargetDocument(target);
-  const stencilLayerRef = initialDoc.layers.find((l) => l.id === stencilLayerId);
+  const stencilLayerRef = findLayerByIdRecursive(
+    initialDoc.layers,
+    stencilLayerId,
+  );
   if (!stencilLayerRef) throw new Error("Stencil layer not found");
 
   const bbox: Rect = {
@@ -508,8 +530,9 @@ async function captureFromStencilLayer(
           }
 
           try {
-            const initialStencilLayer = doc.layers.find(
-              (l) => l.id === stencilLayerId,
+            const initialStencilLayer = findLayerByIdRecursive(
+              doc.layers,
+              stencilLayerId,
             );
             if (!initialStencilLayer) {
               throw new DocumentIdentityError("Stencil layer missing");
@@ -636,8 +659,9 @@ async function captureFromStencilLayer(
         }
 
         try {
-          const initialStencilLayer = doc.layers.find(
-            (l) => l.id === stencilLayerId,
+          const initialStencilLayer = findLayerByIdRecursive(
+            doc.layers,
+            stencilLayerId,
           );
           if (!initialStencilLayer) throw new Error("Stencil layer missing");
           revealMask = await captureRevealMaskFromStencil(
@@ -664,7 +688,10 @@ async function captureFromStencilLayer(
             (l) => l.id !== stencilLayerId,
           );
           const originalVisibility = snapshotVisibility(originalLayers);
-          const stencilLayer = doc.layers.find((l) => l.id === stencilLayerId);
+          const stencilLayer = findLayerByIdRecursive(
+            doc.layers,
+            stencilLayerId,
+          );
           if (!stencilLayer) throw new Error("Stencil layer missing");
 
           // ---- mask: black canvas, white where the user painted ----
@@ -797,7 +824,7 @@ export async function captureEraseInputs(
         app.activeDocument = doc;
       }
       try {
-        const redLayer = doc.layers.find((l) => l.id === redLayerId);
+        const redLayer = findLayerByIdRecursive(doc.layers, redLayerId);
         if (!redLayer) throw new Error("Erase mask layer not found");
         if (redLayer.bounds.width <= 0 || redLayer.bounds.height <= 0) {
           throw new Error("erase_no_paint");

@@ -86,31 +86,49 @@ function smoothGray(
   validMask?: Uint8Array,
 ): Float32Array {
   if (width < 6 || height < 6) return gray;
-  const horiz = new Float32Array(width * height);
-  for (let y = 0; y < height; y++) {
-    const row = y * width;
+  const out = new Float32Array(width * height);
+  // 3-row horizontal scratch ring buffer avoids allocating a second full-frame Float32Array.
+  const ring = [
+    new Float32Array(width),
+    new Float32Array(width),
+    new Float32Array(width),
+  ];
+  const fillHorizRow = (srcY: number, dst: Float32Array) => {
+    const row = srcY * width;
     for (let x = 0; x < width; x++) {
       const idx = row + x;
-      if (validMask && !validMask[idx]) continue;
+      if (validMask && !validMask[idx]) {
+        dst[x] = 0;
+        continue;
+      }
       const l = x > 0 ? idx - 1 : idx;
       const r = x + 1 < width ? idx + 1 : idx;
       const wl = !validMask || validMask[l] ? 1 : 0;
       const wr = !validMask || validMask[r] ? 1 : 0;
-      horiz[idx] = (gray[l] * wl + gray[idx] * 2 + gray[r] * wr) / (wl + 2 + wr);
+      dst[x] = (gray[l] * wl + gray[idx] * 2 + gray[r] * wr) / (wl + 2 + wr);
     }
-  }
-  const out = new Float32Array(width * height);
+  };
+
+  fillHorizRow(0, ring[0]);
+  fillHorizRow(Math.min(1, height - 1), ring[1]);
   for (let y = 0; y < height; y++) {
-    const yUp = y > 0 ? y - 1 : y;
-    const yDn = y + 1 < height ? y + 1 : y;
+    const yUp = y > 0 ? y - 1 : 0;
+    const yDn = y + 1 < height ? y + 1 : height - 1;
+    if (y > 0 && y + 1 < height) {
+      fillHorizRow(y + 1, ring[(y + 1) % 3]);
+    }
+    const upBuf = ring[yUp % 3];
+    const midBuf = ring[y % 3];
+    const dnBuf = ring[yDn % 3];
+    const row = y * width;
+    const rowUp = yUp * width;
+    const rowDn = yDn * width;
     for (let x = 0; x < width; x++) {
-      const idx = y * width + x;
+      const idx = row + x;
       if (validMask && !validMask[idx]) continue;
-      const u = yUp * width + x;
-      const d = yDn * width + x;
-      const wu = !validMask || validMask[u] ? 1 : 0;
-      const wd = !validMask || validMask[d] ? 1 : 0;
-      out[idx] = (horiz[u] * wu + horiz[idx] * 2 + horiz[d] * wd) / (wu + 2 + wd);
+      const wu = !validMask || validMask[rowUp + x] ? 1 : 0;
+      const wd = !validMask || validMask[rowDn + x] ? 1 : 0;
+      out[idx] = (upBuf[x] * wu + midBuf[x] * 2 + dnBuf[x] * wd) / (wu + 2 + wd);
     }
   }
   return out;

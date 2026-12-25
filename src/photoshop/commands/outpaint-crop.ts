@@ -227,19 +227,40 @@ function readActiveHistoryState(doc: PsDoc): unknown {
   }
 }
 
-function historyStatesContain(doc: PsDoc, target: unknown): boolean {
-  if (target == null) return false;
+function findMatchingHistoryState(doc: PsDoc, target: unknown): unknown | null {
+  if (target == null) return null;
   try {
     const states = (doc as unknown as { historyStates?: ArrayLike<unknown> })
       .historyStates;
-    if (!states || typeof states.length !== "number") return false;
+    if (!states || typeof states.length !== "number") return null;
     for (let i = 0; i < states.length; i += 1) {
-      if (states[i] === target) return true;
+      if (states[i] === target) return states[i];
+    }
+    // Companion ps-shim rebuilds proxy wrapper objects (`{ index }`) on every state sync,
+    // so fall back to matching stable `id` or `index` when strict reference identity differs.
+    if (typeof target === "object") {
+      const targetRec = target as { id?: unknown; index?: unknown };
+      if (typeof targetRec.id === "number") {
+        for (let i = 0; i < states.length; i += 1) {
+          const item = states[i] as { id?: unknown } | null;
+          if (item && item.id === targetRec.id) return states[i];
+        }
+      }
+      if (
+        typeof targetRec.index === "number" &&
+        targetRec.index >= 0 &&
+        targetRec.index < states.length
+      ) {
+        const candidate = states[targetRec.index] as { index?: unknown } | null;
+        if (candidate && candidate.index === targetRec.index) {
+          return states[targetRec.index];
+        }
+      }
     }
   } catch {
-    return false;
+    return null;
   }
-  return false;
+  return null;
 }
 
 function getOptionalHistoryControl(
@@ -733,13 +754,14 @@ export async function cancelOutpaintCropSession(
           app.activeDocument = targetDoc;
         }
         try {
-          if (
-            session.activeHistoryState != null &&
-            historyStatesContain(targetDoc, session.activeHistoryState)
-          ) {
+          const matchedHistory =
+            session.activeHistoryState != null
+              ? findMatchingHistoryState(targetDoc, session.activeHistoryState)
+              : null;
+          if (matchedHistory != null) {
             (
               targetDoc as unknown as { activeHistoryState: unknown }
-            ).activeHistoryState = session.activeHistoryState;
+            ).activeHistoryState = matchedHistory;
             revertedHistory = true;
           } else {
             const currentHistoryCount = readDocumentHistoryCount(targetDoc);
@@ -749,7 +771,9 @@ export async function cancelOutpaintCropSession(
                     Math.max(1, session.commitCount),
                     currentHistoryCount - session.historyCount,
                   )
-                : 1;
+                : currentHistoryCount === 0 && session.historyCount === 0
+                  ? Math.max(1, session.commitCount)
+                  : 0;
             for (let step = 0; step < stepsToUndo; step += 1) {
               const undoRes = await action.batchPlay(
                 [
@@ -773,7 +797,7 @@ export async function cancelOutpaintCropSession(
                 });
               }
             }
-            revertedHistory = true;
+            revertedHistory = stepsToUndo > 0;
           }
         } finally {
           restoreActiveDocument(previousActive, targetDoc.id);

@@ -134,7 +134,10 @@ export function createDesktopPhotoshop(
   let modalDepth = 0;
   let bridgeOpQueue: Promise<unknown> = Promise.resolve();
   let nextSuspensionId = 1;
-  const historyMarks = new Map<number, { documentId: number; historyIndex: number }>();
+  const historyMarks = new Map<
+    number,
+    { documentId: number; historyIndex: number; historyId?: number }
+  >();
   const eventListeners = new Set<{
     events: Set<string>;
     callback: (event: string, descriptor?: unknown) => void;
@@ -818,10 +821,17 @@ export function createDesktopPhotoshop(
           op: "historyMark",
           documentId: options.documentID,
         });
-        if (typeof res.historyIndex === "number" && res.historyIndex >= 0) {
+        if (
+          (typeof res.historyId === "number" && res.historyId > 0) ||
+          (typeof res.historyIndex === "number" && res.historyIndex >= 0)
+        ) {
           historyMarks.set(id, {
             documentId: options.documentID,
-            historyIndex: res.historyIndex,
+            historyIndex:
+              typeof res.historyIndex === "number" ? res.historyIndex : -1,
+            ...(typeof res.historyId === "number" && res.historyId > 0
+              ? { historyId: res.historyId }
+              : {}),
           });
         }
       } catch {
@@ -837,6 +847,7 @@ export function createDesktopPhotoshop(
           op: "historyRollback",
           documentId: mark.documentId,
           historyIndex: mark.historyIndex,
+          ...(mark.historyId ? { historyId: mark.historyId } : {}),
         });
       }
     },

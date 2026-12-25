@@ -378,7 +378,7 @@ class ModelManagerClass {
     return this.getAllRegisteredModels().find((model) => model.id === id);
   }
 
-  private getHiddenModelIds(): string[] {
+  getHiddenModelIds(): string[] {
     const defaultIds = this.models
       .filter((model) => ModelManagerClass.DEFAULT_HIDDEN_MODEL_IDS.has(model.id))
       .map((model) => model.id);

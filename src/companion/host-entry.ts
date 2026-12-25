@@ -103,12 +103,30 @@ function createIframeWebViewAdapter(iframe: HTMLIFrameElement): UxpWebViewElemen
   } as unknown as UxpWebViewElement;
 }
 
+let inFlightCompanionFlush: Promise<void> | null = null;
+
 export async function flushCompanionPersistence(): Promise<void> {
-  try {
-    await persistTaskHistoryImmediately(useTaskStore.getState().tasks);
-  } catch {
-    // Best-effort flush on window close.
-  }
+  if (inFlightCompanionFlush) return inFlightCompanionFlush;
+  inFlightCompanionFlush = (async () => {
+    try {
+      const host = (
+        globalThis as typeof globalThis & {
+          __HENJI_DESKTOP_HOST__?: { flushPrefs?: () => Promise<void> };
+        }
+      ).__HENJI_DESKTOP_HOST__;
+      await Promise.allSettled([
+        persistTaskHistoryImmediately(useTaskStore.getState().tasks, {
+          waitForAssets: false,
+        }),
+        host?.flushPrefs?.(),
+      ]);
+    } catch {
+      // Best-effort flush on window close.
+    } finally {
+      inFlightCompanionFlush = null;
+    }
+  })();
+  return inFlightCompanionFlush;
 }
 
 /** Sync default UI language from Photoshop locale if the user has not chosen a manual override. */

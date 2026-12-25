@@ -1252,7 +1252,24 @@ export function applySpatialFieldToPixels(
       const g = pixels[off + 1];
       const b = pixels[off + 2];
 
-      const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+      // Evaluate global photometric transform first so bilateral edge weights,
+      // shadow attenuation, and chroma clamps match the post-global space used in fitting.
+      let gr = lut0[r];
+      let gg = lut1[g];
+      let gb = lut2[b];
+      if (colorMatrix) {
+        const cmr = gr;
+        const cmg = gg;
+        const cmb = gb;
+        const tr = m00 * cmr + m01 * cmg + m02 * cmb + mo0;
+        const tg = m10 * cmr + m11 * cmg + m12 * cmb + mo1;
+        const tb = m20 * cmr + m21 * cmg + m22 * cmb + mo2;
+        gr = tr < 0 ? 0 : tr > 255 ? 255 : tr;
+        gg = tg < 0 ? 0 : tg > 255 ? 255 : tg;
+        gb = tb < 0 ? 0 : tb > 255 ? 255 : tb;
+      }
+
+      const luma = 0.299 * gr + 0.587 * gg + 0.114 * gb;
       let darkAtten = (luma - SPATIAL_DARK_ATTEN_OFFSET) * SPATIAL_DARK_ATTEN_INV_SPAN;
       if (darkAtten < SPATIAL_DARK_ATTEN_MIN) darkAtten = SPATIAL_DARK_ATTEN_MIN;
       else if (darkAtten > 1) darkAtten = 1;
@@ -1329,22 +1346,6 @@ export function applySpatialFieldToPixels(
       dr = meanD + cr;
       dg = meanD + cg;
       db = meanD + cb;
-
-      // O(1) direct indexing into forward 256-entry LUTs for 8-bit integer channels.
-      let gr = lut0[r];
-      let gg = lut1[g];
-      let gb = lut2[b];
-      if (colorMatrix) {
-        const cr = gr;
-        const cg = gg;
-        const cb = gb;
-        const tr = m00 * cr + m01 * cg + m02 * cb + mo0;
-        const tg = m10 * cr + m11 * cg + m12 * cb + mo1;
-        const tb = m20 * cr + m21 * cg + m22 * cb + mo2;
-        gr = tr < 0 ? 0 : tr > 255 ? 255 : tr;
-        gg = tg < 0 ? 0 : tg > 255 ? 255 : tg;
-        gb = tb < 0 ? 0 : tb > 255 ? 255 : tb;
-      }
 
       let mr = gr + dr;
       let mg = gg + dg;

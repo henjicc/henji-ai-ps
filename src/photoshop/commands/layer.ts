@@ -811,10 +811,20 @@ async function executeImagePlacement(
           if (!isValidEraseRevealMask(revealMask)) {
             throw new Error("Erase reveal mask is missing or corrupted");
           }
-          const tLeft = Math.round(revealMask.bounds.left);
-          const tTop = Math.round(revealMask.bounds.top);
-          const tW = Math.max(1, Math.round(revealMask.bounds.width));
-          const tH = Math.max(1, Math.round(revealMask.bounds.height));
+          const docW = Math.max(1, Math.round(doc.width));
+          const docH = Math.max(1, Math.round(doc.height));
+          const tLeft = Math.max(0, Math.min(docW - 1, Math.round(revealMask.bounds.left)));
+          const tTop = Math.max(0, Math.min(docH - 1, Math.round(revealMask.bounds.top)));
+          const tRight = Math.max(
+            tLeft + 1,
+            Math.min(docW, Math.round(revealMask.bounds.left + revealMask.bounds.width)),
+          );
+          const tBottom = Math.max(
+            tTop + 1,
+            Math.min(docH, Math.round(revealMask.bounds.top + revealMask.bounds.height)),
+          );
+          const tW = Math.max(1, tRight - tLeft);
+          const tH = Math.max(1, tBottom - tTop);
           const resampled = resampleGrayscaleMask(
             revealMask.data,
             revealMask.width,
@@ -1497,6 +1507,8 @@ export async function transformLayerByRegistration(
       // separate `_obj: "move"`: Photoshop's `move` snaps offsets to integer
       // pixels (±0.5px error wall), whereas Smart Object `transform` preserves
       // floating-point sub-pixel translation accurately.
+      const pivotX = region.left + region.width / 2;
+      const pivotY = region.top + region.height / 2;
       const results = await action.batchPlay(
         [
           {
@@ -1506,7 +1518,12 @@ export async function transformLayerByRegistration(
             ],
             freeTransformCenterState: {
               _enum: "quadCenterState",
-              _value: "QCSAverage",
+              _value: "QCSIndependent",
+            },
+            position: {
+              _obj: "paint",
+              horizontal: { _unit: "pixelsUnit", _value: pivotX },
+              vertical: { _unit: "pixelsUnit", _value: pivotY },
             },
             offset: {
               _obj: "offset",
@@ -1565,6 +1582,13 @@ export async function applyPlacementMask(
         await applyHiddenMask();
         return;
       }
+      const safeContract =
+        featherRadius > 0
+          ? Math.min(
+              featherRadius * 2,
+              Math.floor(Math.min(region.width, region.height) * 0.45),
+            )
+          : 0;
       const commands: BatchPlayCommand[] = [
         {
           _obj: "set",
@@ -1584,13 +1608,13 @@ export async function applyPlacementMask(
           },
           _isCommand: true,
         },
-        ...(featherRadius > 0
+        ...(safeContract >= 1
           ? [
               {
                 _obj: "contract",
                 by: {
                   _unit: "pixelsUnit",
-                  _value: featherRadius * 2,
+                  _value: safeContract,
                 },
                 selectionModifyEffectAtCanvasBounds: false,
                 _isCommand: true,

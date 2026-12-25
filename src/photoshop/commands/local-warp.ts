@@ -256,8 +256,10 @@ export async function applySmartObjectLocalWarp(
 
   await core.executeAsModal(
     async () => {
-      if (app.activeDocument?.id !== doc.id) app.activeDocument = doc;
-      const { warp, transformQuad } = await readSmartObjectMetrics(layerId);
+      const previous = app.activeDocument;
+      try {
+        if (app.activeDocument?.id !== doc.id) app.activeDocument = doc;
+        const { warp, transformQuad } = await readSmartObjectMetrics(layerId);
       const bounds = meshBounds(warp);
       if (!bounds) throw new Error("smart object warp bounds are unavailable");
       const basePoints = baseMeshPoints(warp, bounds);
@@ -336,8 +338,17 @@ export async function applySmartObjectLocalWarp(
         ],
         { synchronousExecution: true },
       );
-      const error = descriptorError(result[0]);
-      if (error) throw new Error(error);
+        const error = descriptorError(result[0]);
+        if (error) throw new Error(error);
+      } finally {
+        if (
+          previous &&
+          previous.id !== doc.id &&
+          app.documents.find((d) => d.id === previous.id)
+        ) {
+          app.activeDocument = previous;
+        }
+      }
     },
     { commandName: "Apply Local Alignment" },
   );
@@ -355,19 +366,30 @@ export async function resetSmartObjectTransform(
   if (!doc) throw new Error("Target document is not open");
   await core.executeAsModal(
     async () => {
-      if (app.activeDocument?.id !== doc.id) app.activeDocument = doc;
-      const result = await action.batchPlay(
-        [
-          {
-            _obj: "placedLayerResetTransforms",
-            _target: [{ _ref: "layer", _id: layerId }],
-            _isCommand: true,
-          },
-        ],
-        { synchronousExecution: true },
-      );
-      const error = descriptorError(result[0]);
-      if (error) throw new Error(error);
+      const previous = app.activeDocument;
+      try {
+        if (app.activeDocument?.id !== doc.id) app.activeDocument = doc;
+        const result = await action.batchPlay(
+          [
+            {
+              _obj: "placedLayerResetTransforms",
+              _target: [{ _ref: "layer", _id: layerId }],
+              _isCommand: true,
+            },
+          ],
+          { synchronousExecution: true },
+        );
+        const error = descriptorError(result[0]);
+        if (error) throw new Error(error);
+      } finally {
+        if (
+          previous &&
+          previous.id !== doc.id &&
+          app.documents.find((d) => d.id === previous.id)
+        ) {
+          app.activeDocument = previous;
+        }
+      }
     },
     { commandName: "Reset Local Alignment" },
   );

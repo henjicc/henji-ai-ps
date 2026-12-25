@@ -8,6 +8,7 @@ import {
 } from "../comfyui/workflow-repository";
 import {
   clearMacOsCredentialStore,
+  clearSecureStoreCache,
   isMacOsHost,
   type CredentialStoreDeps,
 } from "./credential-store";
@@ -681,6 +682,9 @@ async function runPendingPluginReset(
     } else {
       const secure = options.secureStorage ?? getRuntimeSecureStorage();
       apiKeysCoreOk = await clearSecureStorageApiKeys(secure, warnings);
+      if (!options.secureStorage) {
+        clearSecureStoreCache();
+      }
     }
   }
 
