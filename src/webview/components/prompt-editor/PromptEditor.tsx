@@ -58,6 +58,33 @@ const INITIAL_POPUP: SuggestionPopupState = {
   selectItem: () => {},
 };
 
+function suggestionEntryKey(entry: PromptSuggestionEntry): string {
+  if (entry.kind === "attach-canvas") return "attach-canvas";
+  if (entry.kind === "reference") return `ref:${entry.item.resourceId}`;
+  if (entry.kind === "artboard") return `artboard:${entry.layer.layerId}`;
+  return `layer:${entry.layer.layerId}`;
+}
+
+function mergeKnownLayerThumbnails(
+  incoming: readonly PromptLayerSuggestionItem[],
+  previous: readonly PromptLayerSuggestionItem[],
+): PromptLayerSuggestionItem[] {
+  if (previous.length === 0) return [...incoming];
+  const prevThumbById = new Map<number, string>();
+  for (const item of previous) {
+    if (item.thumbnailSrc) prevThumbById.set(item.layerId, item.thumbnailSrc);
+  }
+  if (prevThumbById.size === 0) return [...incoming];
+  return incoming.map((item) =>
+    item.thumbnailSrc
+      ? item
+      : {
+          ...item,
+          thumbnailSrc: prevThumbById.get(item.layerId),
+        },
+  );
+}
+
 function SuggestionPopup({ state }: { state: SuggestionPopupState }) {
   const menuRef = useRef<HTMLDivElement>(null);
   const [style, setStyle] = useState<CSSProperties>({});
@@ -331,6 +358,7 @@ export function PromptEditor({
   onAttachCanvas,
   canImportLayers = false,
   layersCacheKey,
+  onLoadLayersFast,
   onLoadLayers,
   onSelectLayer,
   onPreviewReference,
@@ -353,6 +381,7 @@ export function PromptEditor({
   canImportLayers?: boolean;
   /** Invalidation key for cached PS layer suggestions (e.g. activeDocId + canvasRevision). */
   layersCacheKey?: string;
+  onLoadLayersFast?: () => Promise<PromptLayerSuggestionItem[]>;
   onLoadLayers?: () => Promise<PromptLayerSuggestionItem[]>;
   onSelectLayer?: (
     layer: PromptLayerSuggestionItem,
@@ -383,6 +412,7 @@ export function PromptEditor({
   registry.attachCanvasAction = attachCanvasAction;
   registry.onAttachCanvas = onAttachCanvas;
   registry.canImportLayers = canImportLayers;
+  registry.loadLayersFast = onLoadLayersFast;
   registry.loadLayers = onLoadLayers;
   registry.importLayer = onSelectLayer;
   registry.previewReference = onPreviewReference;
@@ -391,24 +421,152 @@ export function PromptEditor({
   const popupRef = useRef(popup);
   popupRef.current = popup;
 
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   const layersCacheKeyRef = useRef(layersCacheKey ?? "");
   layersCacheKeyRef.current = layersCacheKey ?? "";
 
   const cachedLayersRef = useRef<{
+    docId: string;
     key: string;
     fetchedAt: number;
+    hasFullThumbs: boolean;
     layers: PromptLayerSuggestionItem[];
-  }>({ key: "", fetchedAt: 0, layers: [] });
+  }>({ docId: "", key: "", fetchedAt: 0, hasFullThumbs: false, layers: [] });
+  const inFlightFastLayersRef = useRef<{
+    key: string;
+    promise: Promise<PromptLayerSuggestionItem[]>;
+  } | null>(null);
   const inFlightLayersRef = useRef<{
     key: string;
     promise: Promise<PromptLayerSuggestionItem[]>;
   } | null>(null);
+  const activeSuggestionRef = useRef<{
+    open: boolean;
+    query: string;
+  }>({ open: false, query: "" });
 
   const lastEmittedRef = useRef(value);
   const lastSyncKeyRef = useRef(externalSyncKey);
 
-  const extensions = useMemo(
-    () => [
+  const extensions = useMemo(() => {
+    const parseDocId = (key: string) => key.split(":")[0] || "none";
+
+    const isWaitingForInitialLayers = () =>
+      registry.canImportLayers &&
+      cachedLayersRef.current.layers.length === 0 &&
+      Boolean(inFlightFastLayersRef.current || inFlightLayersRef.current);
+
+    const patchOpenPopup = () => {
+      if (!mountedRef.current || !activeSuggestionRef.current.open) return;
+      const nextItems = buildMentionSuggestions({
+        query: activeSuggestionRef.current.query,
+        references: registry.getReferences(),
+        layers: cachedLayersRef.current.layers,
+        canImportLayers: registry.canImportLayers,
+        attachCanvasAction: registry.attachCanvasAction ?? null,
+      });
+      const stillLoading = isWaitingForInitialLayers();
+      setPopup((prev) => {
+        if (!prev.open) return prev;
+        const prevSelected = prev.items[prev.selectedIndex];
+        const prevKey = prevSelected ? suggestionEntryKey(prevSelected) : null;
+        let nextIndex = Math.min(
+          prev.selectedIndex,
+          Math.max(0, nextItems.length - 1),
+        );
+        if (prevKey) {
+          const matchedIdx = nextItems.findIndex(
+            (entry) => suggestionEntryKey(entry) === prevKey,
+          );
+          if (matchedIdx >= 0) {
+            nextIndex = matchedIdx;
+          }
+        }
+        return {
+          ...prev,
+          items: nextItems,
+          selectedIndex: nextIndex,
+          loading: stillLoading,
+        };
+      });
+    };
+
+    const triggerBackgroundLayerRefresh = (curDocId: string, curKey: string) => {
+      // Phase 1: if no layers are cached yet for this document, grab zero-pixel-read
+      // layer & artboard metadata immediately (~2ms) so rows appear right away.
+      if (
+        cachedLayersRef.current.layers.length === 0 &&
+        registry.loadLayersFast &&
+        inFlightFastLayersRef.current?.key !== curKey
+      ) {
+        const fastPromise = registry
+          .loadLayersFast()
+          .then((fastLayers) => {
+            if (parseDocId(layersCacheKeyRef.current) !== curDocId) {
+              return fastLayers;
+            }
+            if (!cachedLayersRef.current.hasFullThumbs) {
+              cachedLayersRef.current = {
+                ...cachedLayersRef.current,
+                docId: curDocId,
+                layers: mergeKnownLayerThumbnails(
+                  fastLayers,
+                  cachedLayersRef.current.layers,
+                ),
+              };
+            }
+            return fastLayers;
+          })
+          .catch(() => [] as PromptLayerSuggestionItem[])
+          .finally(() => {
+            if (inFlightFastLayersRef.current?.promise === fastPromise) {
+              inFlightFastLayersRef.current = null;
+            }
+            patchOpenPopup();
+          });
+        inFlightFastLayersRef.current = { key: curKey, promise: fastPromise };
+      }
+
+      // Phase 2: hydrate fresh thumbnails in the background and patch the open
+      // popup in place without blocking `@` from opening.
+      if (
+        registry.loadLayers &&
+        inFlightLayersRef.current?.key !== curKey
+      ) {
+        const fullPromise = registry
+          .loadLayers()
+          .then((fetched) => {
+            if (parseDocId(layersCacheKeyRef.current) !== curDocId) {
+              return fetched;
+            }
+            cachedLayersRef.current = {
+              docId: curDocId,
+              key: curKey,
+              fetchedAt: Date.now(),
+              hasFullThumbs: true,
+              layers: fetched,
+            };
+            return fetched;
+          })
+          .catch(() => cachedLayersRef.current.layers)
+          .finally(() => {
+            if (inFlightLayersRef.current?.promise === fullPromise) {
+              inFlightLayersRef.current = null;
+            }
+            patchOpenPopup();
+          });
+        inFlightLayersRef.current = { key: curKey, promise: fullPromise };
+      }
+    };
+
+    return [
       Document,
       Paragraph,
       Text,
@@ -424,52 +582,37 @@ export function PromptEditor({
           allowedPrefixes: null,
           allowSpaces: false,
           allow: () => registry.mentionsEnabled,
-          items: async ({ query }) => {
+          items: ({ query }) => {
             if (!registry.mentionsEnabled) return [];
+            activeSuggestionRef.current.query = query;
             const refs = registry.getReferences();
-            let layers: PromptLayerSuggestionItem[] = [];
-            if (registry.canImportLayers && registry.loadLayers) {
+            const curKey = layersCacheKeyRef.current;
+            const curDocId = parseDocId(curKey);
+            if (cachedLayersRef.current.docId !== curDocId) {
+              cachedLayersRef.current = {
+                docId: curDocId,
+                key: "",
+                fetchedAt: 0,
+                hasFullThumbs: false,
+                layers: [],
+              };
+            }
+            if (registry.canImportLayers && (registry.loadLayers || registry.loadLayersFast)) {
               const now = Date.now();
-              const curKey = layersCacheKeyRef.current;
               const cacheFresh =
+                cachedLayersRef.current.hasFullThumbs &&
                 cachedLayersRef.current.fetchedAt > 0 &&
                 cachedLayersRef.current.key === curKey &&
                 now - cachedLayersRef.current.fetchedAt < 15_000;
               if (!cacheFresh) {
-                try {
-                  let promise =
-                    inFlightLayersRef.current?.key === curKey
-                      ? inFlightLayersRef.current.promise
-                      : null;
-                  if (!promise) {
-                    promise = registry.loadLayers().finally(() => {
-                      if (inFlightLayersRef.current?.promise === promise) {
-                        inFlightLayersRef.current = null;
-                      }
-                    });
-                    inFlightLayersRef.current = { key: curKey, promise };
-                  }
-                  const fetched = await promise;
-                  cachedLayersRef.current = {
-                    key: curKey,
-                    fetchedAt: Date.now(),
-                    layers: fetched,
-                  };
-                } catch {
-                  cachedLayersRef.current = {
-                    key: curKey,
-                    fetchedAt: 0,
-                    layers: [],
-                  };
-                }
+                triggerBackgroundLayerRefresh(curDocId, curKey);
               }
-              layers = cachedLayersRef.current.layers;
             }
 
             return buildMentionSuggestions({
               query,
               references: refs,
-              layers,
+              layers: cachedLayersRef.current.layers,
               canImportLayers: registry.canImportLayers,
               attachCanvasAction: registry.attachCanvasAction ?? null,
             });
@@ -552,16 +695,18 @@ export function PromptEditor({
           },
           render: () => ({
             onStart: (props) => {
+              activeSuggestionRef.current = { open: true, query: props.query };
               setPopup({
                 open: true,
                 items: props.items,
                 selectedIndex: 0,
-                loading: false,
+                loading: isWaitingForInitialLayers(),
                 clientRect: props.clientRect ?? null,
                 selectItem: (entry) => props.command(entry),
               });
             },
             onUpdate: (props) => {
+              activeSuggestionRef.current = { open: true, query: props.query };
               setPopup((prev) => ({
                 open: true,
                 items: props.items,
@@ -569,7 +714,7 @@ export function PromptEditor({
                   prev.selectedIndex,
                   Math.max(0, props.items.length - 1),
                 ),
-                loading: false,
+                loading: isWaitingForInitialLayers(),
                 clientRect: props.clientRect ?? null,
                 selectItem: (entry) => props.command(entry),
               }));
@@ -578,6 +723,7 @@ export function PromptEditor({
               const current = popupRef.current;
               if (!current.open) return false;
               if (event.key === "Escape") {
+                activeSuggestionRef.current.open = false;
                 setPopup(INITIAL_POPUP);
                 return true;
               }
@@ -609,14 +755,14 @@ export function PromptEditor({
               return false;
             },
             onExit: () => {
+              activeSuggestionRef.current = { open: false, query: "" };
               setPopup(INITIAL_POPUP);
             },
           }),
         },
       }),
-    ],
-    [registry],
-  );
+    ];
+  }, [registry]);
 
   const editor = useEditor({
     extensions,

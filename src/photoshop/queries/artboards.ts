@@ -12,6 +12,15 @@ interface LayerNodeLike {
   id: number;
   name?: string;
   isBackgroundLayer?: boolean;
+  isArtboard?: boolean;
+  artboardBounds?: {
+    left: number;
+    top: number;
+    right: number;
+    bottom: number;
+    width?: number;
+    height?: number;
+  } | null;
   layers?: ArrayLike<LayerNodeLike> | null;
 }
 
@@ -118,6 +127,61 @@ export async function queryArtboardContext(
     return { isArtboardDocument: false, artboards: [], activeArtboard: null };
   }
 
+  const activeLayerIds = new Set<number>(
+    toLayerArray(doc.activeLayers as unknown as ArrayLike<LayerNodeLike>).map(
+      (l) => l.id,
+    ),
+  );
+
+  // Fast path: Desktop Companion layer proxies already carry `isArtboard` and
+  // exact `artboardBounds` from `fullState`, eliminating a Photoshop batchPlay round-trip.
+  const canResolveFromCachedMeta = candidateLayers.every(
+    (layer) =>
+      typeof layer.isArtboard === "boolean" &&
+      (!layer.isArtboard || parseArtboardRect(layer.artboardBounds) !== null),
+  );
+  if (canResolveFromCachedMeta) {
+    const artboards: ArtboardInfo[] = [];
+    let activeArtboard: ArtboardInfo | null = null;
+    for (const layer of candidateLayers) {
+      if (!layer.isArtboard) continue;
+      const bounds = parseArtboardRect(layer.artboardBounds);
+      if (!bounds) continue;
+      let containsActive = false;
+      if (!activeArtboard) {
+        for (const activeId of activeLayerIds) {
+          if (subtreeContainsLayerId(layer, activeId)) {
+            containsActive = true;
+            break;
+          }
+        }
+      }
+      const info: ArtboardInfo = {
+        id: layer.id,
+        name: layer.name?.trim() || `Artboard ${artboards.length + 1}`,
+        index: artboards.length,
+        bounds,
+        isActive: containsActive,
+      };
+      artboards.push(info);
+      if (containsActive) {
+        activeArtboard = info;
+      }
+    }
+    if (artboards.length === 0) {
+      return { isArtboardDocument: false, artboards: [], activeArtboard: null };
+    }
+    if (!activeArtboard) {
+      activeArtboard = { ...artboards[0], isActive: true };
+      artboards[0] = activeArtboard;
+    }
+    return {
+      isArtboardDocument: true,
+      artboards,
+      activeArtboard,
+    };
+  }
+
   const descriptors = candidateLayers.map((layer) =>
     getLayerArtboardMetaDescriptor(layer.id, doc.id),
   );
@@ -133,12 +197,6 @@ export async function queryArtboardContext(
   } catch {
     return { isArtboardDocument: false, artboards: [], activeArtboard: null };
   }
-
-  const activeLayerIds = new Set<number>(
-    toLayerArray(doc.activeLayers as unknown as ArrayLike<LayerNodeLike>).map(
-      (l) => l.id,
-    ),
-  );
 
   const artboards: ArtboardInfo[] = [];
   let activeArtboard: ArtboardInfo | null = null;

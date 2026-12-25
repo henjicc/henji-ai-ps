@@ -126,6 +126,7 @@ export function CreateView({
 
   const queuedTimerRef = useRef<number | null>(null);
   const previewRequestSeqRef = useRef(0);
+  const lastPreviewSuccessKeyRef = useRef("");
   const skipInitForModelRef = useRef<string | null>(null);
   const skipDocResetForDocRef = useRef<number | null>(null);
   const pendingForceDetachRef = useRef<{
@@ -464,6 +465,7 @@ export function CreateView({
     );
     if (!active) return;
 
+    const previewKey = `${activeDocumentId}:${snapshot.canvasRevision}:${needCanvasThumb ? 1 : 0}:${needFullCanvasThumb ? 1 : 0}`;
     let cancelled = false;
     let retryTimer: number | null = null;
 
@@ -485,6 +487,7 @@ export function CreateView({
       )
         .then((preview) => {
           if (cancelled || seq !== previewRequestSeqRef.current) return;
+          lastPreviewSuccessKeyRef.current = previewKey;
           setCanvasPreview(preview);
         })
         .catch(() => {
@@ -499,7 +502,13 @@ export function CreateView({
         });
     };
 
-    const handleFocus = () => refreshPreview(0);
+    // Clicking the prompt input activates the companion window and fires `focus`;
+    // skip redundant full-canvas pixel captures when the current canvasRevision
+    // preview has already succeeded so `@` mention lookups are never blocked.
+    const handleFocus = () => {
+      if (lastPreviewSuccessKeyRef.current === previewKey) return;
+      refreshPreview(0);
+    };
     refreshPreview(0);
     window.addEventListener("focus", handleFocus);
     return () => {
@@ -668,24 +677,39 @@ export function CreateView({
       modelEditEnabled,
     ]);
 
+  const mapLayerSuggestions = useCallback(
+    (layers: LayerThumbnailListResult | null | undefined): PromptLayerSuggestionItem[] =>
+      (layers || []).map((layer) => ({
+        layerId: layer.id,
+        name: layer.name || `#${layer.id}`,
+        depth: layer.depth,
+        thumbnailSrc: layer.thumbnailSrc,
+        isArtboard: layer.isArtboard,
+        isActiveArtboard: layer.isActiveArtboard,
+        artboardName: layer.artboardName,
+        artboardWidth: layer.artboardWidth,
+        artboardHeight: layer.artboardHeight,
+      })),
+    [],
+  );
+
+  const loadDocumentLayersFast = useCallback(async (): Promise<
+    PromptLayerSuggestionItem[]
+  > => {
+    const layers = await rpc<LayerThumbnailListResult>(
+      "models.listDocumentLayersFast",
+    );
+    return mapLayerSuggestions(layers);
+  }, [mapLayerSuggestions]);
+
   const loadDocumentLayers = useCallback(async (): Promise<
     PromptLayerSuggestionItem[]
   > => {
     const layers = await rpc<LayerThumbnailListResult>(
       "models.listDocumentLayersWithThumbnails",
     );
-    return (layers || []).map((layer) => ({
-      layerId: layer.id,
-      name: layer.name || `#${layer.id}`,
-      depth: layer.depth,
-      thumbnailSrc: layer.thumbnailSrc,
-      isArtboard: layer.isArtboard,
-      isActiveArtboard: layer.isActiveArtboard,
-      artboardName: layer.artboardName,
-      artboardWidth: layer.artboardWidth,
-      artboardHeight: layer.artboardHeight,
-    }));
-  }, []);
+    return mapLayerSuggestions(layers);
+  }, [mapLayerSuggestions]);
 
   const handleSelectLayerForMention = useCallback(
     async (
@@ -1152,6 +1176,7 @@ export function CreateView({
                   refImages.length < effectiveMaxUserRefs,
               )}
               layersCacheKey={`${snapshot.activeDocumentId ?? "none"}:${snapshot.canvasRevision}`}
+              onLoadLayersFast={loadDocumentLayersFast}
               onLoadLayers={loadDocumentLayers}
               onSelectLayer={handleSelectLayerForMention}
               onPreviewReference={setPreviewRefId}

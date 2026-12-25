@@ -16,6 +16,7 @@ export class PromptReferenceRegistry {
   attachCanvasAction?: PromptAttachCanvasAction | null;
   onAttachCanvas?: () => PromptReferenceItem | null;
   canImportLayers = false;
+  loadLayersFast?: () => Promise<PromptLayerSuggestionItem[]>;
   loadLayers?: () => Promise<PromptLayerSuggestionItem[]>;
   importLayer?: (
     layer: PromptLayerSuggestionItem,

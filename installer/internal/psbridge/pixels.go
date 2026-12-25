@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"image"
+	"image/jpeg"
 	"image/png"
 	"os"
 	"runtime"
@@ -136,6 +137,33 @@ func encodePNGDataURL(img image.Image) (string, error) {
 		return "", err
 	}
 	return "data:image/png;base64," + base64.StdEncoding.EncodeToString(b.Bytes()), nil
+}
+
+func encodeJPEGDataURL(img image.Image, quality int) (string, error) {
+	if quality <= 0 || quality > 100 {
+		quality = 92
+	}
+	var b bytes.Buffer
+	if err := jpeg.Encode(&b, img, &jpeg.Options{Quality: quality}); err != nil {
+		return "", err
+	}
+	return "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(b.Bytes()), nil
+}
+
+func isOpaqueImage(img image.Image) bool {
+	if nrgba, ok := img.(*image.NRGBA); ok {
+		pix := nrgba.Pix
+		for i := 3; i < len(pix); i += 4 {
+			if pix[i] != 0xff {
+				return false
+			}
+		}
+		return true
+	}
+	if op, ok := img.(interface{ Opaque() bool }); ok {
+		return op.Opaque()
+	}
+	return false
 }
 
 // decodePixels returns the captured area, its colors, the selection if any, and the document's ICC profile.

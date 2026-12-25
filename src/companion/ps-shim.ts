@@ -5,6 +5,9 @@ import {
 import type {
   DesktopCapturePixelsResponse,
   DesktopDocumentState,
+  DesktopExportArtboardDataUrlRequest,
+  DesktopExportDataUrlResponse,
+  DesktopExportLayerDataUrlRequest,
   DesktopLayerState,
   DesktopLayerThumbnailsRequest,
   DesktopLayerThumbnailsResponse,
@@ -176,6 +179,7 @@ export function createDesktopPhotoshop(
     isBackgroundLayer: boolean;
     isArtboard: boolean;
     bounds: DesktopLayerState["bounds"];
+    artboardBounds?: DesktopLayerState["artboardBounds"];
     layers?: DesktopLayerProxy[];
     private readonly docId: number;
 
@@ -196,6 +200,7 @@ export function createDesktopPhotoshop(
       this.isBackgroundLayer = Boolean(raw.isBackgroundLayer);
       this.isArtboard = Boolean(raw.isArtboard);
       this.bounds = raw.bounds;
+      this.artboardBounds = raw.artboardBounds;
       cache.set(this.id, this);
       this.syncFromState(raw, cache);
     }
@@ -215,6 +220,7 @@ export function createDesktopPhotoshop(
       this.isBackgroundLayer = Boolean(raw.isBackgroundLayer);
       this.isArtboard = Boolean(raw.isArtboard);
       this.bounds = raw.bounds;
+      this.artboardBounds = raw.artboardBounds;
       if (Array.isArray(raw.layers)) {
         this.layers = raw.layers.map((child) => {
           const existing = cache.get(child.id);
@@ -1203,6 +1209,28 @@ export function createDesktopPhotoshop(
     );
   }
 
+  async function exportLayerDataUrl(
+    req: DesktopExportLayerDataUrlRequest,
+  ): Promise<DesktopExportDataUrlResponse> {
+    return enqueueBridgeOp(() =>
+      bridge.call<DesktopExportDataUrlResponse>(
+        "DesktopHost.PsExportLayerDataUrl",
+        req,
+      ),
+    );
+  }
+
+  async function exportArtboardDataUrl(
+    req: DesktopExportArtboardDataUrlRequest,
+  ): Promise<DesktopExportDataUrlResponse> {
+    return enqueueBridgeOp(() =>
+      bridge.call<DesktopExportDataUrlResponse>(
+        "DesktopHost.PsExportArtboardDataUrl",
+        req,
+      ),
+    );
+  }
+
   const DOC_SYNC_EVENT_NAMES = new Set([
     "open",
     "close",
@@ -1262,6 +1290,8 @@ export function createDesktopPhotoshop(
       __henjiPlaceCompound: placeCompound,
       __henjiPlaceLayerStack: placeLayerStack,
       __henjiCaptureLayerThumbnails: captureLayerThumbnails,
+      __henjiExportLayerDataUrl: exportLayerDataUrl,
+      __henjiExportArtboardDataUrl: exportArtboardDataUrl,
     },
     applyFullState,
     dispatchPsEvent(

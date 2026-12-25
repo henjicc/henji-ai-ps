@@ -1,12 +1,16 @@
 package psbridge
 
 import (
+	"bytes"
+	"encoding/base64"
 	"encoding/binary"
 	"image"
 	"image/color"
+	"image/jpeg"
 	"image/png"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -109,5 +113,34 @@ func TestDecodeLayerPack(t *testing.T) {
 	}
 	if _, err := decodeLayerPack(pixelBlock(8, 3, 0, 1, 2, 3, 4, 5, 6)); err == nil {
 		t.Fatal("expected legacy pixel block not to decode as layer pack")
+	}
+}
+
+func TestIsOpaqueAndEncodeJPEGDataURL(t *testing.T) {
+	opaque := image.NewNRGBA(image.Rect(0, 0, 4, 4))
+	for y := 0; y < 4; y++ {
+		for x := 0; x < 4; x++ {
+			opaque.SetNRGBA(x, y, color.NRGBA{R: 120, G: 180, B: 220, A: 255})
+		}
+	}
+	if !isOpaqueImage(opaque) {
+		t.Fatal("expected fully opaque image to report true")
+	}
+	dataURL, err := encodeJPEGDataURL(opaque, 92)
+	if err != nil || !strings.HasPrefix(dataURL, "data:image/jpeg;base64,") {
+		t.Fatalf("unexpected JPEG data URL: err=%v prefix=%q", err, dataURL[:min(len(dataURL), 32)])
+	}
+	raw, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(dataURL, "data:image/jpeg;base64,"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := jpeg.Decode(bytes.NewReader(raw))
+	if err != nil || decoded.Bounds().Dx() != 4 || decoded.Bounds().Dy() != 4 {
+		t.Fatalf("failed to decode JPEG data URL: err=%v bounds=%v", err, decoded)
+	}
+
+	opaque.SetNRGBA(1, 1, color.NRGBA{R: 120, G: 180, B: 220, A: 128})
+	if isOpaqueImage(opaque) {
+		t.Fatal("expected image with semi-transparent pixel to report false")
 	}
 }

@@ -13,6 +13,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -81,6 +82,28 @@ type LayerThumbnailsResult struct {
 	Layers    []LayerThumbnailItem `json:"layers"`
 }
 
+// ExportLayerDataURLRequest configures fast single-layer reference image export.
+type ExportLayerDataURLRequest struct {
+	DocumentID int `json:"documentId"`
+	LayerID    int `json:"layerId"`
+	MaxEdge    int `json:"maxEdge,omitempty"`
+}
+
+// ExportArtboardDataURLRequest configures fast flattened artboard JPEG export.
+type ExportArtboardDataURLRequest struct {
+	DocumentID   int         `json:"documentId"`
+	Bounds       PixelBounds `json:"bounds"`
+	TargetWidth  int         `json:"targetWidth"`
+	TargetHeight int         `json:"targetHeight"`
+}
+
+// ExportDataURLResult carries an encoded PNG or JPEG data URL ready for WebView reference slots.
+type ExportDataURLResult struct {
+	DataURL string `json:"dataUrl"`
+	Width   int    `json:"width"`
+	Height  int    `json:"height"`
+}
+
 func (h *Host) supportsLayerPack() bool {
 	if h == nil || h.Client == nil || strings.TrimSpace(h.BridgeVersion) == "" {
 		return false
@@ -133,8 +156,9 @@ func (h *Host) CaptureLayerThumbnails(ctx context.Context, req LayerThumbnailsRe
 		CacheDocumentProfile(info.DocumentID, pack.ICC, info.Depth)
 	}
 	prof, perr := parseProfile(pack.ICC)
+	needConvert := perr == nil && prof != nil && !prof.same(srgb)
 	convert := func(img *image.NRGBA) image.Image {
-		if perr == nil && prof != nil {
+		if needConvert {
 			return prof.toSRGB(img, false)
 		}
 		return img
@@ -146,14 +170,19 @@ func (h *Host) CaptureLayerThumbnails(ctx context.Context, req LayerThumbnailsRe
 		DocHeight: pack.DocHeight,
 		Layers:    make([]LayerThumbnailItem, 0, len(pack.Entries)),
 	}
+	type thumbJob struct {
+		layerID int
+		entry   LayerPackEntry
+	}
+	jobs := make([]thumbJob, 0, len(pack.Entries))
 	for _, entry := range pack.Entries {
 		if entry.SheetID == compositeSheetID {
-			srgb := convert(entry.Img)
-			nrgba, ok := srgb.(*image.NRGBA)
+			srgbImg := convert(entry.Img)
+			nrgba, ok := srgbImg.(*image.NRGBA)
 			if !ok {
-				b := srgb.Bounds()
+				b := srgbImg.Bounds()
 				nrgba = image.NewNRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
-				draw.Copy(nrgba, image.Point{}, srgb, b, draw.Src, nil)
+				draw.Copy(nrgba, image.Point{}, srgbImg, b, draw.Src, nil)
 			}
 			out.Composite = &LayerThumbnailItem{
 				LayerID:    0,
@@ -171,21 +200,202 @@ func (h *Host) CaptureLayerThumbnails(ctx context.Context, req LayerThumbnailsRe
 			// Group/artboard section markers are intentionally absent from SheetToLayerID.
 			continue
 		}
-		srgb := convert(entry.Img)
-		dataURL, eerr := encodePNGDataURL(srgb)
+		jobs = append(jobs, thumbJob{layerID: layerID, entry: entry})
+	}
+
+	encoded := make([]LayerThumbnailItem, len(jobs))
+	encodedOK := make([]bool, len(jobs))
+	encodeOne := func(idx int) {
+		job := jobs[idx]
+		srgbImg := convert(job.entry.Img)
+		dataURL, eerr := encodePNGDataURL(srgbImg)
 		if eerr != nil {
-			continue
+			return
 		}
-		out.Layers = append(out.Layers, LayerThumbnailItem{
-			LayerID: layerID,
-			Width:   entry.Width,
-			Height:  entry.Height,
-			Bounds:  entry.Bounds,
-			Visible: entry.Flags&1 != 0,
+		encoded[idx] = LayerThumbnailItem{
+			LayerID: job.layerID,
+			Width:   job.entry.Width,
+			Height:  job.entry.Height,
+			Bounds:  job.entry.Bounds,
+			Visible: job.entry.Flags&1 != 0,
 			DataURL: dataURL,
-		})
+		}
+		encodedOK[idx] = true
+	}
+
+	if len(jobs) <= 4 {
+		for i := range jobs {
+			encodeOne(i)
+		}
+	} else {
+		workers := min(runtime.GOMAXPROCS(0), 4, len(jobs))
+		var wg sync.WaitGroup
+		for w := range workers {
+			wg.Add(1)
+			go func(workerIdx int) {
+				defer wg.Done()
+				for i := workerIdx; i < len(jobs); i += workers {
+					encodeOne(i)
+				}
+			}(w)
+		}
+		wg.Wait()
+	}
+
+	for i := range jobs {
+		if encodedOK[i] {
+			out.Layers = append(out.Layers, encoded[i])
+		}
 	}
 	return out, nil
+}
+
+// ExportLayerDataURL exports a single layer as a compact PNG/JPEG data URL in one step.
+// Plain raster, Smart Object, text, and full-mask layers stay zero-flash in-memory via
+// HenjiBridge v0.4.0+ (scaled natively inside Photoshop); groups, layer effects, vector/filter
+// masks, and partial masks fall back seamlessly to captureLayerPng with zero polling delay.
+func (h *Host) ExportLayerDataURL(ctx context.Context, req ExportLayerDataURLRequest) (*ExportDataURLResult, error) {
+	if req.LayerID <= 0 {
+		return nil, errors.New("图层 ID 无效")
+	}
+	maxEdge := req.MaxEdge
+	if maxEdge < 0 {
+		maxEdge = 0
+	}
+
+	if h.supportsLayerPack() {
+		var info struct {
+			DocumentID int  `json:"documentId"`
+			Depth      int  `json:"depth"`
+			UsedDirect bool `json:"usedDirect"`
+		}
+		pixels, err := h.request(ctx, "exportSingleLayerFast", map[string]any{
+			"documentId": req.DocumentID,
+			"layerId":    req.LayerID,
+			"maxEdge":    maxEdge,
+		}, &info)
+		if err == nil && info.UsedDirect && len(pixels) > 0 {
+			if pack, derr := decodeLayerPack(pixels); derr == nil && len(pack.Entries) == 1 {
+				entry := pack.Entries[0]
+				if len(pack.ICC) > 0 || info.DocumentID > 0 {
+					CacheDocumentProfile(info.DocumentID, pack.ICC, info.Depth)
+				}
+				var srgbImg image.Image
+				if prof, perr := parseProfile(pack.ICC); perr == nil {
+					srgbImg = prof.toSRGB(entry.Img, false)
+				} else if len(pack.ICC) == 0 {
+					srgbImg = entry.Img
+				}
+				if srgbImg != nil {
+					var (
+						dataURL string
+						eerr    error
+					)
+					if isOpaqueImage(srgbImg) {
+						dataURL, eerr = encodeJPEGDataURL(srgbImg, 92)
+					} else {
+						dataURL, eerr = encodePNGDataURL(srgbImg)
+					}
+					if eerr == nil && dataURL != "" {
+						return &ExportDataURLResult{
+							DataURL: dataURL,
+							Width:   entry.Width,
+							Height:  entry.Height,
+						}, nil
+					}
+				}
+			}
+		}
+	}
+
+	// Fallback for layer groups, visible layer effects, vector/smart-filter masks, or non-RGB docs.
+	dir, err := os.MkdirTemp("", "henji-layer-url-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(dir)
+	path := filepath.Join(dir, "layer.png")
+	args := map[string]any{
+		"documentId":      req.DocumentID,
+		"layerId":         req.LayerID,
+		"path":            filepath.ToSlash(path),
+		"trimTransparent": true,
+	}
+	if maxEdge > 0 {
+		args["maxEdge"] = maxEdge
+	}
+	var out struct {
+		Bounds [4]int `json:"bounds"`
+	}
+	if err := h.call(ctx, "captureLayerPng", args, &out); err != nil {
+		return nil, err
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil || len(raw) == 0 {
+		return nil, err
+	}
+	w, hgt := 0, 0
+	if cfg, cerr := png.DecodeConfig(bytes.NewReader(raw)); cerr == nil {
+		w, hgt = cfg.Width, cfg.Height
+	}
+	return &ExportDataURLResult{
+		DataURL: "data:image/png;base64," + base64.StdEncoding.EncodeToString(raw),
+		Width:   w,
+		Height:  hgt,
+	}, nil
+}
+
+// ExportArtboardDataURL captures an artboard region and encodes a white-matted JPEG directly in Go,
+// eliminating multi-megabyte raw-pixel JSON hops and pure-JS DCT encoding.
+func (h *Host) ExportArtboardDataURL(ctx context.Context, req ExportArtboardDataURLRequest) (*ExportDataURLResult, error) {
+	w := max(1, req.TargetWidth)
+	hgt := max(1, req.TargetHeight)
+	got, err := h.CaptureRegion(ctx, CaptureRegionRequest{
+		DocumentID:   req.DocumentID,
+		SourceBounds: &req.Bounds,
+		TargetWidth:  w,
+		TargetHeight: hgt,
+		ApplyAlpha:   true,
+	})
+	if err != nil {
+		return nil, err
+	}
+	var img *image.NRGBA
+	if got != nil && got.Width > 0 && got.Height > 0 && len(got.Data) >= got.Width*got.Height*got.Components {
+		img = image.NewNRGBA(image.Rect(0, 0, got.Width, got.Height))
+		n := got.Width * got.Height
+		if got.Components == 3 {
+			for i := 0; i < n; i++ {
+				s := i * 3
+				d := i * 4
+				img.Pix[d] = got.Data[s]
+				img.Pix[d+1] = got.Data[s+1]
+				img.Pix[d+2] = got.Data[s+2]
+				img.Pix[d+3] = 0xff
+			}
+		} else if got.Components == 4 {
+			copy(img.Pix, got.Data[:n*4])
+		} else {
+			for i := 0; i < len(img.Pix); i++ {
+				img.Pix[i] = 0xff
+			}
+		}
+		w, hgt = got.Width, got.Height
+	} else {
+		img = image.NewNRGBA(image.Rect(0, 0, w, hgt))
+		for i := 0; i < len(img.Pix); i++ {
+			img.Pix[i] = 0xff
+		}
+	}
+	dataURL, err := encodeJPEGDataURL(img, 92)
+	if err != nil {
+		return nil, err
+	}
+	return &ExportDataURLResult{
+		DataURL: dataURL,
+		Width:   w,
+		Height:  hgt,
+	}, nil
 }
 
 var (

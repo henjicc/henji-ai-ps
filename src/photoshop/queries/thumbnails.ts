@@ -33,6 +33,8 @@ import {
   uint8ArrayToDataUrl,
 } from "../../infrastructure/comfyui/png-encoder";
 import type {
+  DesktopExportArtboardDataUrlRequest,
+  DesktopExportDataUrlResponse,
   DesktopLayerThumbnailsRequest,
   DesktopLayerThumbnailsResponse,
 } from "../../companion/types";
@@ -418,6 +420,137 @@ function cropAndResizeCompositeThumbnail(
   return encodeImageDataToDataUrl(out, targetW, targetH, ch);
 }
 
+const LAYER_THUMB_CACHE_TTL_MS = 30_000;
+const MAX_CACHED_THUMB_DOCS = 4;
+
+// Per-document thumbnail memory so fast metadata listings and re-opened `@`
+// menus immediately display previously captured layer thumbnails while fresh
+// thumbnails hydrate in the background.
+const layerThumbMemoryByDoc = new Map<number, Map<number, string>>();
+
+let lastLayerThumbListCache: {
+  sig: string;
+  fetchedAt: number;
+  items: DocumentLayerWithThumbnail[];
+} | null = null;
+
+export function resetDocumentLayerThumbnailsCache(): void {
+  layerThumbMemoryByDoc.clear();
+  lastLayerThumbListCache = null;
+}
+
+function rememberDocumentLayerThumbs(
+  docId: number,
+  thumbById: Map<number, string>,
+): void {
+  if (thumbById.size === 0) return;
+  let existing = layerThumbMemoryByDoc.get(docId);
+  if (!existing) {
+    existing = new Map<number, string>();
+    layerThumbMemoryByDoc.set(docId, existing);
+    if (layerThumbMemoryByDoc.size > MAX_CACHED_THUMB_DOCS) {
+      const oldestKey = layerThumbMemoryByDoc.keys().next().value;
+      if (oldestKey !== undefined) {
+        layerThumbMemoryByDoc.delete(oldestKey);
+      }
+    }
+  }
+  for (const [layerId, url] of thumbById) {
+    existing.set(layerId, url);
+  }
+}
+
+function buildDocumentLayerListSignature(
+  doc: NonNullable<typeof app.activeDocument>,
+  layers: readonly DocumentLayerSummary[],
+  artboards: ReadonlyArray<{
+    id: number;
+    name: string;
+    isActive: boolean;
+    bounds: { left: number; top: number; right: number; bottom: number };
+  }>,
+  maxEdge: number,
+  maxThumbnails: number,
+  hasNativeBatch: boolean,
+): string {
+  const docAny = doc as unknown as {
+    width?: number;
+    height?: number;
+    historyStates?: ArrayLike<unknown>;
+    activeHistoryState?: { index?: number } | null;
+  };
+  const historyLen = docAny.historyStates?.length ?? 0;
+  const activeHist = docAny.activeHistoryState?.index ?? -1;
+  const layerSig = layers
+    .map((l) => `${l.id}:${l.name}:${l.visible ? 1 : 0}:${l.isGroup ? 1 : 0}:${l.depth}`)
+    .join(";");
+  const abSig = artboards
+    .map(
+      (ab) =>
+        `${ab.id}:${ab.name}:${ab.isActive ? 1 : 0}:${ab.bounds.left},${ab.bounds.top},${ab.bounds.right},${ab.bounds.bottom}`,
+    )
+    .join(";");
+  return `${doc.id}|${Math.round(Number(docAny.width) || 0)}x${Math.round(Number(docAny.height) || 0)}|h:${historyLen}:${activeHist}|${maxEdge}:${maxThumbnails}:${hasNativeBatch ? 1 : 0}|ab:${abSig}|l:${layerSig}`;
+}
+
+function attachArtboardMetadata(
+  layers: readonly DocumentLayerSummary[],
+  artboardById: Map<
+    number,
+    {
+      id: number;
+      name: string;
+      isActive: boolean;
+      bounds: { width: number; height: number };
+    }
+  >,
+  ownerMap: Map<number, { artboardId: number; artboardName: string }>,
+  thumbById?: Map<number, string>,
+): DocumentLayerWithThumbnail[] {
+  return layers.map((layer) => {
+    const ab = artboardById.get(layer.id);
+    const owner = ownerMap.get(layer.id);
+    const thumb = thumbById?.get(layer.id);
+    return {
+      ...layer,
+      ...(thumb ? { thumbnailSrc: thumb } : {}),
+      ...(ab
+        ? {
+            isArtboard: true,
+            isActiveArtboard: ab.isActive,
+            artboardId: ab.id,
+            artboardName: ab.name,
+            artboardWidth: ab.bounds.width,
+            artboardHeight: ab.bounds.height,
+          }
+        : owner
+          ? { artboardId: owner.artboardId, artboardName: owner.artboardName }
+          : {}),
+    };
+  });
+}
+
+/**
+ * Instant, zero-pixel-read listing of artboards and layers for `@` mention popups.
+ * Reuses any previously captured thumbnails cached in memory for the same document
+ * so the popup can open immediately while fresh thumbnails hydrate in the background.
+ */
+export async function listDocumentLayersFast(): Promise<
+  DocumentLayerWithThumbnail[]
+> {
+  const doc = app.activeDocument;
+  if (!doc) return [];
+
+  const [layers, artboardCtx] = await Promise.all([
+    listDocumentLayers(doc.id),
+    queryArtboardContext(doc.id),
+  ]);
+  const ownerMap = buildLayerArtboardOwnershipMap(doc, artboardCtx.artboards);
+  const artboardById = new Map(artboardCtx.artboards.map((ab) => [ab.id, ab]));
+  const cachedThumbs = layerThumbMemoryByDoc.get(doc.id);
+  return attachArtboardMetadata(layers, artboardById, ownerMap, cachedThumbs);
+}
+
 /**
  * List artboards and layers of the active Photoshop document together with fast
  * in-memory PNG thumbnails for cross-artboard `@` mention menus.
@@ -437,25 +570,7 @@ export async function listDocumentLayersWithThumbnails(
   const artboardById = new Map(artboardCtx.artboards.map((ab) => [ab.id, ab]));
 
   if (layers.length === 0 || typeof imaging?.getPixels !== "function") {
-    return layers.map((layer) => {
-      const ab = artboardById.get(layer.id);
-      const owner = ownerMap.get(layer.id);
-      return {
-        ...layer,
-        ...(ab
-          ? {
-              isArtboard: true,
-              isActiveArtboard: ab.isActive,
-              artboardId: ab.id,
-              artboardName: ab.name,
-              artboardWidth: ab.bounds.width,
-              artboardHeight: ab.bounds.height,
-            }
-          : owner
-            ? { artboardId: owner.artboardId, artboardName: owner.artboardName }
-            : {}),
-      };
-    });
+    return attachArtboardMetadata(layers, artboardById, ownerMap);
   }
 
   const docW = Math.max(1, Math.round(Number(doc.width) || 1));
@@ -472,6 +587,22 @@ export async function listDocumentLayersWithThumbnails(
       ) => Promise<DesktopLayerThumbnailsResponse>;
     }
   )?.__henjiCaptureLayerThumbnails;
+
+  const cacheSig = buildDocumentLayerListSignature(
+    doc,
+    layers,
+    artboardCtx.artboards,
+    maxEdge,
+    maxThumbnails,
+    typeof captureLayerThumbnailsFn === "function",
+  );
+  if (
+    lastLayerThumbListCache &&
+    lastLayerThumbListCache.sig === cacheSig &&
+    Date.now() - lastLayerThumbListCache.fetchedAt < LAYER_THUMB_CACHE_TTL_MS
+  ) {
+    return lastLayerThumbListCache.items;
+  }
 
   const contentLayers = layers.filter(
     (layer) => !layer.isGroup && !artboardById.has(layer.id),
@@ -578,7 +709,7 @@ export async function listDocumentLayersWithThumbnails(
             const compEdge =
               artboardCtx.artboards.length > 0
                 ? Math.min(
-                    512,
+                    384,
                     Math.max(
                       maxEdge * 4,
                       maxEdge * Math.max(1, artboardCtx.artboards.length),
@@ -588,7 +719,10 @@ export async function listDocumentLayersWithThumbnails(
             const pack = await captureLayerThumbnailsFn({
               documentId: activeDoc.id,
               maxEdge,
-              maxCount: Math.max(maxThumbnails, 64),
+              maxCount: Math.min(
+                Math.max(maxThumbnails, 32),
+                Math.max(1, contentLayers.length),
+              ),
               compEdge,
             });
             if (pack?.supported) {
@@ -783,26 +917,19 @@ export async function listDocumentLayersWithThumbnails(
     });
   }
 
-  return layers.map((layer) => {
-    const ab = artboardById.get(layer.id);
-    const owner = ownerMap.get(layer.id);
-    return {
-      ...layer,
-      thumbnailSrc: thumbById.get(layer.id),
-      ...(ab
-        ? {
-            isArtboard: true,
-            isActiveArtboard: ab.isActive,
-            artboardId: ab.id,
-            artboardName: ab.name,
-            artboardWidth: ab.bounds.width,
-            artboardHeight: ab.bounds.height,
-          }
-        : owner
-          ? { artboardId: owner.artboardId, artboardName: owner.artboardName }
-          : {}),
-    };
-  });
+  rememberDocumentLayerThumbs(doc.id, thumbById);
+  const result = attachArtboardMetadata(
+    layers,
+    artboardById,
+    ownerMap,
+    thumbById,
+  );
+  lastLayerThumbListCache = {
+    sig: cacheSig,
+    fetchedAt: Date.now(),
+    items: result,
+  };
+  return result;
 }
 
 /**
@@ -831,6 +958,46 @@ export async function captureArtboardAsDataUrl(
   if (!clampedAb) return null;
 
   const targetSize = computeTargetSize(clampedAb.width, clampedAb.height, maxEdge);
+  const exportArtboardFn = (
+    photoshop as {
+      __henjiExportArtboardDataUrl?: (
+        req: DesktopExportArtboardDataUrlRequest,
+      ) => Promise<DesktopExportDataUrlResponse>;
+    }
+  )?.__henjiExportArtboardDataUrl;
+
+  if (typeof exportArtboardFn === "function") {
+    let directUrl: string | null = null;
+    try {
+      await runInModal("Export Artboard Reference", async () => {
+        const activeDoc = app.documents.find((candidate) => candidate.id === doc.id);
+        if (!activeDoc) return;
+        const res = await exportArtboardFn({
+          documentId: activeDoc.id,
+          bounds: {
+            left: clampedAb.left,
+            top: clampedAb.top,
+            right: clampedAb.right,
+            bottom: clampedAb.bottom,
+          },
+          targetWidth: targetSize.width,
+          targetHeight: targetSize.height,
+        });
+        if (res?.dataUrl) {
+          directUrl = res.dataUrl;
+        }
+      });
+    } catch {
+      directUrl = null;
+    }
+    if (directUrl) {
+      return {
+        url: directUrl,
+        artboardId: ab.id,
+        name: ab.name,
+      };
+    }
+  }
   let pixelRead: NormalizedImagingPixelRead | null = null;
   let captured = false;
 

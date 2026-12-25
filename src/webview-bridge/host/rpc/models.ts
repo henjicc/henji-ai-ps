@@ -38,7 +38,10 @@ import {
   setProviderEnabled,
 } from "../../../infrastructure/storage";
 import { listDocumentLayers } from "../../../photoshop/queries/comfy-capture";
-import { listDocumentLayersWithThumbnails } from "../../../photoshop/queries/thumbnails";
+import {
+  listDocumentLayersFast,
+  listDocumentLayersWithThumbnails,
+} from "../../../photoshop/queries/thumbnails";
 import { useAppStore } from "../../../store/app-store";
 import type { ResolveModelUiArgs, ResolvedModelUiState } from "../../protocol";
 import { scheduleSnapshotBroadcast } from "../snapshot";
@@ -248,6 +251,9 @@ export const modelsRpcHandlers: RpcHandlers = {
   },
   "models.listDocumentLayers": async () => {
     return listDocumentLayers().catch(() => []);
+  },
+  "models.listDocumentLayersFast": async () => {
+    return listDocumentLayersFast().catch(() => []);
   },
   "models.listDocumentLayersWithThumbnails": async () => {
     return listDocumentLayersWithThumbnails().catch(() => []);

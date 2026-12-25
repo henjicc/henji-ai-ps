@@ -82,6 +82,12 @@ func (a *DesktopAPI) PsCapturePixels(ctx context.Context, req psbridge.CaptureRe
 func (a *DesktopAPI) PsCaptureLayerThumbnails(ctx context.Context, req psbridge.LayerThumbnailsRequest) (*psbridge.LayerThumbnailsResult, error) {
 	return a.s.PsCaptureLayerThumbnails(ctx, req)
 }
+func (a *DesktopAPI) PsExportLayerDataUrl(ctx context.Context, req psbridge.ExportLayerDataURLRequest) (*psbridge.ExportDataURLResult, error) {
+	return a.s.PsExportLayerDataUrl(ctx, req)
+}
+func (a *DesktopAPI) PsExportArtboardDataUrl(ctx context.Context, req psbridge.ExportArtboardDataURLRequest) (*psbridge.ExportDataURLResult, error) {
+	return a.s.PsExportArtboardDataUrl(ctx, req)
+}
 func (a *DesktopAPI) PsPlaceCompound(ctx context.Context, req PlaceCompoundRequest) (any, error) {
 	return a.s.PsPlaceCompound(ctx, req)
 }

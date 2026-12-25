@@ -56,6 +56,7 @@ vi.mock("../host", () => ({
   formats: { binary: Symbol("binary") },
 }));
 
+import { photoshop } from "../../globals";
 import { quickExportLayersToPngBase64 } from "./layer_export";
 
 describe("reference layer export document isolation (1.2)", () => {
@@ -213,5 +214,31 @@ describe("reference layer export document isolation (1.2)", () => {
         height: 1000,
       }),
     ).rejects.toThrow(/Target document is not open/i);
+  });
+
+  it("uses native companion single-call layer export with maxEdge when available", async () => {
+    const psObj = photoshop as Record<string, unknown>;
+    const exportLayer = vi.fn(async () => ({
+      dataUrl: "data:image/jpeg;base64,COMPANION_FAST",
+      width: 1024,
+      height: 768,
+    }));
+    psObj.__henjiExportLayerDataUrl = exportLayer;
+    try {
+      const result = await quickExportLayersToPngBase64(
+        [5],
+        { documentId: 1, width: 1000, height: 1000 },
+        { maxEdge: 2048 },
+      );
+      expect(result).toEqual(["data:image/jpeg;base64,COMPANION_FAST"]);
+      expect(exportLayer).toHaveBeenCalledWith({
+        documentId: 1,
+        layerId: 5,
+        maxEdge: 2048,
+      });
+      expect(mocks.batchPlay).not.toHaveBeenCalled();
+    } finally {
+      delete psObj.__henjiExportLayerDataUrl;
+    }
   });
 });

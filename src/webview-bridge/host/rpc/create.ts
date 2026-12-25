@@ -387,7 +387,9 @@ export const createRpcHandlers: RpcHandlers = {
       height: sourceDoc.height,
     };
     try {
-      const exported = await quickExportLayersToPngBase64([layerId], targetDoc);
+      const exported = await quickExportLayersToPngBase64([layerId], targetDoc, {
+        maxEdge: 2048,
+      });
       const first = exported.find((b64): b64 is string => Boolean(b64));
       if (!first) {
         emitToast(t("error_export_layer_failed"), "error", "ai-gen-panel");

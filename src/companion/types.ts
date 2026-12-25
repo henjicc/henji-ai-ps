@@ -40,6 +40,14 @@ export interface DesktopLayerState {
     width: number;
     height: number;
   };
+  artboardBounds?: {
+    left: number;
+    top: number;
+    right: number;
+    bottom: number;
+    width: number;
+    height: number;
+  };
   layers?: DesktopLayerState[];
 }
 
@@ -127,6 +135,25 @@ export interface DesktopLayerThumbnailsResponse {
   docHeight: number;
   composite?: DesktopLayerThumbnailItem;
   layers: DesktopLayerThumbnailItem[];
+}
+
+export interface DesktopExportLayerDataUrlRequest {
+  documentId: number;
+  layerId: number;
+  maxEdge?: number;
+}
+
+export interface DesktopExportArtboardDataUrlRequest {
+  documentId: number;
+  bounds: { left: number; top: number; right: number; bottom: number };
+  targetWidth: number;
+  targetHeight: number;
+}
+
+export interface DesktopExportDataUrlResponse {
+  dataUrl: string;
+  width: number;
+  height: number;
 }
 
 export interface DesktopPlaceCompoundRequest {

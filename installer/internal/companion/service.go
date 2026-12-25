@@ -1411,6 +1411,26 @@ func (s *HostService) PsCaptureLayerThumbnails(ctx context.Context, req psbridge
 	return host.CaptureLayerThumbnails(ctx, req)
 }
 
+func (s *HostService) PsExportLayerDataUrl(ctx context.Context, req psbridge.ExportLayerDataURLRequest) (*psbridge.ExportDataURLResult, error) {
+	host, err := s.activeHost()
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, actionLimit)
+	defer cancel()
+	return host.ExportLayerDataURL(ctx, req)
+}
+
+func (s *HostService) PsExportArtboardDataUrl(ctx context.Context, req psbridge.ExportArtboardDataURLRequest) (*psbridge.ExportDataURLResult, error) {
+	host, err := s.activeHost()
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, actionLimit)
+	defer cancel()
+	return host.ExportArtboardDataURL(ctx, req)
+}
+
 func (s *HostService) PsPlaceCompound(ctx context.Context, req PlaceCompoundRequest) (any, error) {
 	host, err := s.activeHost()
 	if err != nil {

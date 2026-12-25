@@ -9,6 +9,7 @@ import (
 	"image"
 	"math"
 	"sort"
+	"sync"
 )
 
 var errProfile = errors.New("unsupported ICC profile")
@@ -40,6 +41,18 @@ var srgb = func() *profile {
 		linear: [3][]float32{curve, curve, curve},
 	}
 }()
+
+var (
+	srgbEncodeOnce sync.Once
+	srgbEncodeLUT  []uint16
+)
+
+func cachedSRGBEncoder() []uint16 {
+	srgbEncodeOnce.Do(func() {
+		srgbEncodeLUT = encoder(srgb.linear[0])
+	})
+	return srgbEncodeLUT
+}
 
 func parseProfile(b []byte) (*profile, error) {
 	if len(b) < 132 || string(b[16:20]) != "RGB " || string(b[20:24]) != "XYZ " {
@@ -189,8 +202,17 @@ func convert(img image.Image, from, to *profile, deep bool) image.Image {
 	}
 	m := multiply(invert(to.toXYZ), from.toXYZ)
 	var encode [3][]uint16
-	for c := range encode {
-		encode[c] = encoder(to.linear[c])
+	if to == srgb {
+		lut := cachedSRGBEncoder()
+		encode = [3][]uint16{lut, lut, lut}
+	} else {
+		for c := range encode {
+			if c > 0 && len(to.linear[c]) > 0 && len(to.linear[0]) == len(to.linear[c]) && &to.linear[c][0] == &to.linear[0][0] {
+				encode[c] = encode[0]
+				continue
+			}
+			encode[c] = encoder(to.linear[c])
+		}
 	}
 	b := img.Bounds()
 	w, h := b.Dx(), b.Dy()

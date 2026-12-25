@@ -119,4 +119,49 @@ describe("artboard queries", () => {
     expect(ownership.get(101)).toEqual({ artboardId: 100, artboardName: "主视觉" });
     expect(ownership.get(201)).toEqual({ artboardId: 200, artboardName: "详情页" });
   });
+
+  it("resolves artboard context purely from cached companion metadata without batchPlay", async () => {
+    const ab1Child = { id: 301, name: "Item" };
+    const companionDoc = {
+      id: 3,
+      width: 2400,
+      height: 1200,
+      layers: [
+        {
+          id: 300,
+          name: "画板 1",
+          isArtboard: true,
+          artboardBounds: {
+            left: 0,
+            top: 0,
+            right: 1000,
+            bottom: 800,
+            width: 1000,
+            height: 800,
+          },
+          layers: [ab1Child],
+        },
+        {
+          id: 400,
+          name: "普通分组",
+          isArtboard: false,
+          layers: [{ id: 401, name: "Bg" }],
+        },
+      ],
+      activeLayers: [ab1Child],
+    };
+    mocks.documents = [companionDoc];
+    mocks.activeDocument = companionDoc;
+
+    const ctx = await queryArtboardContext(3);
+    expect(mocks.batchPlay).not.toHaveBeenCalled();
+    expect(ctx.isArtboardDocument).toBe(true);
+    expect(ctx.artboards).toHaveLength(1);
+    expect(ctx.activeArtboard).toMatchObject({
+      id: 300,
+      name: "画板 1",
+      bounds: { left: 0, top: 0, right: 1000, bottom: 800, width: 1000, height: 800 },
+      isActive: true,
+    });
+  });
 });

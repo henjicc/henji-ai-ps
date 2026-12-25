@@ -36,7 +36,10 @@ vi.mock("../../globals", () => ({
 import { photoshop } from "../../globals";
 import {
   captureActiveCanvasThumbnail,
+  captureArtboardAsDataUrl,
+  listDocumentLayersFast,
   listDocumentLayersWithThumbnails,
+  resetDocumentLayerThumbnailsCache,
 } from "./thumbnails";
 
 function readPngDimensions(dataUrl: string): { width: number; height: number } {
@@ -56,6 +59,7 @@ function readPngDimensions(dataUrl: string): { width: number; height: number } {
 describe("captureActiveCanvasThumbnail", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    resetDocumentLayerThumbnailsCache();
     mocks.doc.id = 42;
     mocks.doc.width = 1600;
     mocks.doc.height = 800;
@@ -388,9 +392,66 @@ describe("captureActiveCanvasThumbnail", () => {
       expect(items.find((i) => i.id === 11)?.thumbnailSrc).toBe("data:image/png;base64,LAYER11");
       expect(items.find((i) => i.id === 12)?.thumbnailSrc).toBe("data:image/png;base64,LAYER12_HIDDEN");
       expect(items.find((i) => i.id === 13)?.thumbnailSrc).toBeUndefined();
+
+      // Re-querying unchanged document state hits host cache with zero extra PS calls,
+      // and listDocumentLayersFast reuses cached thumbnails immediately.
+      mocks.batchPlay.mockResolvedValue([
+        {
+          artboardEnabled: true,
+          name: "Artboard 1",
+          artboard: {
+            artboardRect: { left: 0, top: 0, right: 1000, bottom: 1200 },
+          },
+        },
+      ]);
+      const cachedAgain = await listDocumentLayersWithThumbnails(56, 16);
+      expect(captureLayerThumbnails).toHaveBeenCalledTimes(1);
+      expect(cachedAgain.find((i) => i.id === 11)?.thumbnailSrc).toBe("data:image/png;base64,LAYER11");
+
+      const fastItems = await listDocumentLayersFast();
+      expect(captureLayerThumbnails).toHaveBeenCalledTimes(1);
+      expect(mocks.getPixels).not.toHaveBeenCalled();
+      expect(fastItems.find((i) => i.id === 11)?.thumbnailSrc).toBe("data:image/png;base64,LAYER11");
+      expect(fastItems.find((i) => i.id === 10)?.isArtboard).toBe(true);
     } finally {
       delete psObj.__henjiPlaceCompound;
       delete psObj.__henjiCaptureLayerThumbnails;
+    }
+  });
+
+  it("uses native Go JPEG artboard export when available in companion mode", async () => {
+    const psObj = photoshop as Record<string, unknown>;
+    const exportArtboard = vi.fn(async () => ({
+      dataUrl: "data:image/jpeg;base64,FAST_AB",
+      width: 800,
+      height: 600,
+    }));
+    psObj.__henjiExportArtboardDataUrl = exportArtboard;
+    try {
+      mocks.doc.width = 1600;
+      mocks.doc.height = 1200;
+      mocks.doc.layers = [
+        {
+          id: 50,
+          name: "画板 A",
+          kind: "group",
+          visible: true,
+          isArtboard: true,
+          artboardBounds: { left: 0, top: 0, right: 800, bottom: 600, width: 800, height: 600 },
+          layers: [{ id: 51, name: "Layer 1", kind: "pixel", visible: true }],
+        },
+      ];
+      const exported = await captureArtboardAsDataUrl(50, 2048, 42);
+      expect(exported).toEqual({
+        url: "data:image/jpeg;base64,FAST_AB",
+        artboardId: 50,
+        name: "画板 A",
+      });
+      expect(exportArtboard).toHaveBeenCalledTimes(1);
+      expect(mocks.getPixels).not.toHaveBeenCalled();
+      expect(mocks.batchPlay).not.toHaveBeenCalled();
+    } finally {
+      delete psObj.__henjiExportArtboardDataUrl;
     }
   });
 });

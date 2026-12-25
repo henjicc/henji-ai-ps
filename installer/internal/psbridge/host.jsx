@@ -269,16 +269,60 @@ $.global.henji = (function () {
         }
     }
 
+    function readRectNumber(obj, key) {
+        if (!obj.hasKey(key)) return null;
+        var t = obj.getType(key);
+        if (t === DescValueType.UNITDOUBLE) return obj.getUnitDoubleValue(key);
+        if (t === DescValueType.DOUBLETYPE) return obj.getDouble(key);
+        if (t === DescValueType.INTEGERTYPE) return obj.getInteger(key);
+        return null;
+    }
+
+    function readArtboardBoundsDesc(desc) {
+        try {
+            if (!desc.hasKey(s("artboard"))) return null;
+            var ab = desc.getObjectValue(s("artboard"));
+            if (!ab || !ab.hasKey(s("artboardRect"))) return null;
+            var r = ab.getObjectValue(s("artboardRect"));
+            var l = readRectNumber(r, s("left"));
+            var t = readRectNumber(r, s("top"));
+            var rg = readRectNumber(r, s("right"));
+            var bt = readRectNumber(r, s("bottom"));
+            if (l === null || t === null || rg === null || bt === null) return null;
+            var rl = Math.round(l);
+            var rt = Math.round(t);
+            var w = Math.round(rg - l);
+            var h = Math.round(bt - t);
+            if (w <= 0 || h <= 0) return null;
+            return { left: rl, top: rt, right: rl + w, bottom: rt + h, width: w, height: h };
+        } catch (e) {
+            return null;
+        }
+    }
+
+    function readDocLayerHeader(docId) {
+        var cref = new ActionReference();
+        cref.putProperty(c("Prpr"), s("numberOfLayers"));
+        cref.putIdentifier(c("Dcmn"), docId);
+        var count = executeActionGet(cref).getInteger(s("numberOfLayers"));
+        var hasBg = false;
+        try {
+            var bref = new ActionReference();
+            bref.putProperty(c("Prpr"), s("hasBackgroundLayer"));
+            bref.putIdentifier(c("Dcmn"), docId);
+            var bdesc = executeActionGet(bref);
+            hasBg = bdesc.hasKey(s("hasBackgroundLayer")) && bdesc.getBoolean(s("hasBackgroundLayer"));
+        } catch (eBg) {}
+        return { count: count, hasBg: hasBg };
+    }
+
     // 用 ActionDescriptor 线性扫描图层树，大文档（上百图层）下比遍历 DOM 快一个数量级。
     function readLayerTree(docId) {
         var root = [];
         try {
-            var dref = new ActionReference();
-            dref.putIdentifier(c("Dcmn"), docId);
-            var ddesc = executeActionGet(dref);
-            var count = ddesc.getInteger(s("numberOfLayers"));
-            var hasBg = ddesc.hasKey(s("hasBackgroundLayer")) && ddesc.getBoolean(s("hasBackgroundLayer"));
-            var startIdx = hasBg ? 0 : 1;
+            var hdr = readDocLayerHeader(docId);
+            var count = hdr.count;
+            var startIdx = hdr.hasBg ? 0 : 1;
             var stack = [root];
             var maxScan = 500;
             var scanned = 0;
@@ -299,6 +343,7 @@ $.global.henji = (function () {
                 var kindCode = ld.hasKey(s("layerKind")) ? ld.getInteger(s("layerKind")) : 1;
                 var isBg = ld.hasKey(s("background")) ? ld.getBoolean(s("background")) : false;
                 var isAb = ld.hasKey(s("artboardEnabled")) ? ld.getBoolean(s("artboardEnabled")) : false;
+                var abBounds = isAb ? readArtboardBoundsDesc(ld) : null;
                 var hasUM = ld.hasKey(s("hasUserMask")) ? ld.getBoolean(s("hasUserMask")) : false;
                 var hasVM = ld.hasKey(s("hasVectorMask")) ? ld.getBoolean(s("hasVectorMask")) : false;
                 var bm = "normal";
@@ -320,6 +365,7 @@ $.global.henji = (function () {
                     isArtboard: isAb,
                     bounds: readBoundsDesc(ld)
                 };
+                if (abBounds) node.artboardBounds = abBounds;
                 var currentList = stack[stack.length - 1];
                 currentList.push(node);
                 if (sec === "layerSectionStart") {
@@ -676,30 +722,40 @@ $.global.henji = (function () {
     }
 
     // 建立 0-based ReadLayerDesc::sheetID -> 持久 ActionManager layerID 的映射（仅包含非组/画板内容层）。
+    // 使用 putProperty 仅取 layerSection / layerID 两个标量字段，避免拉取完整图层描述符造成大文档卡顿。
     function buildSheetIndexToLayerIdMap(docId) {
         var map = {};
         try {
-            var dref = new ActionReference();
-            dref.putIdentifier(c("Dcmn"), docId);
-            var ddesc = executeActionGet(dref);
-            var count = ddesc.getInteger(s("numberOfLayers"));
-            var hasBg = ddesc.hasKey(s("hasBackgroundLayer")) && ddesc.getBoolean(s("hasBackgroundLayer"));
-            var startIdx = hasBg ? 0 : 1;
+            var hdr = readDocLayerHeader(docId);
+            var count = hdr.count;
+            var startIdx = hdr.hasBg ? 0 : 1;
             var maxScan = 512;
             var scanned = 0;
             for (var idx = count; idx >= startIdx && scanned < maxScan; idx--) {
                 scanned++;
-                var lref = new ActionReference();
-                lref.putIndex(c("Lyr "), idx);
-                lref.putIdentifier(c("Dcmn"), docId);
-                var ld = executeActionGet(lref);
                 var sec = "layerSectionContent";
-                if (ld.hasKey(s("layerSection"))) {
-                    sec = typeIDToStringID(ld.getEnumerationValue(s("layerSection")));
-                }
+                try {
+                    var sref = new ActionReference();
+                    sref.putProperty(c("Prpr"), s("layerSection"));
+                    sref.putIndex(c("Lyr "), idx);
+                    sref.putIdentifier(c("Dcmn"), docId);
+                    var sd = executeActionGet(sref);
+                    if (sd.hasKey(s("layerSection"))) {
+                        sec = typeIDToStringID(sd.getEnumerationValue(s("layerSection")));
+                    }
+                } catch (eSec) {}
                 if (sec !== "layerSectionContent") continue;
-                var sheetIdx = idx - startIdx;
-                map[String(sheetIdx)] = ld.getInteger(s("layerID"));
+                try {
+                    var idref = new ActionReference();
+                    idref.putProperty(c("Prpr"), s("layerID"));
+                    idref.putIndex(c("Lyr "), idx);
+                    idref.putIdentifier(c("Dcmn"), docId);
+                    var idd = executeActionGet(idref);
+                    if (idd.hasKey(s("layerID"))) {
+                        var sheetIdx = idx - startIdx;
+                        map[String(sheetIdx)] = idd.getInteger(s("layerID"));
+                    }
+                } catch (eId) {}
             }
         } catch (e) {}
         return map;
@@ -755,6 +811,102 @@ $.global.henji = (function () {
             d.putObject(c("Usng"), s("com.henjicc.ps-bridge.capture"), opts);
             try { executeAction(c("Expr"), d, DialogModes.NO); } catch (e) {}
             return { documentId: doc.id, depth: depthOf(doc), sheetIndex: sheetIdx };
+        } finally {
+            if (prev && prev !== doc) {
+                try { app.activeDocument = prev; } catch (e2) {}
+            }
+        }
+    }
+
+    function readLayerScalarProp(docId, layerId, propStr) {
+        var ref = new ActionReference();
+        ref.putProperty(c("Prpr"), s(propStr));
+        ref.putIdentifier(c("Lyr "), layerId);
+        ref.putIdentifier(c("Dcmn"), docId);
+        return executeActionGet(ref);
+    }
+
+    // 单次调用完成可直出校验 + 桥接内存导出（覆盖普通图层、智能对象、文字层及常规蒙版，零复制零闪烁）。
+    // 图层组、可见图层样式、矢量/滤镜蒙版或剪切蒙版返回 usedDirect=false 由调用方回退到 captureLayerPng。
+    function exportSingleLayerFast(args) {
+        if (!app.documents.length) throw new Error("没有打开的文档");
+        var prev = app.activeDocument;
+        var doc = (args && args.documentId) ? findDocument(args.documentId) : prev;
+        if (app.activeDocument !== doc) app.activeDocument = doc;
+        try {
+            var layerId = Math.round((args && args.layerId) || 0);
+            if (layerId <= 0) return { documentId: doc.id, depth: depthOf(doc), usedDirect: false };
+
+            // 1. 排除图层组/画板容器
+            try {
+                var secDesc = readLayerScalarProp(doc.id, layerId, "layerSection");
+                if (secDesc.hasKey(s("layerSection"))) {
+                    var sec = typeIDToStringID(secDesc.getEnumerationValue(s("layerSection")));
+                    if (sec !== "layerSectionContent") {
+                        return { documentId: doc.id, depth: depthOf(doc), usedDirect: false };
+                    }
+                }
+            } catch (eSec) {}
+
+            // 2. 排除调整图层（无独立内容像素）
+            try {
+                var kindDesc = readLayerScalarProp(doc.id, layerId, "layerKind");
+                if (kindDesc.hasKey(s("layerKind")) && kindDesc.getInteger(s("layerKind")) === 2) {
+                    return { documentId: doc.id, depth: depthOf(doc), usedDirect: false };
+                }
+            } catch (eKind) {}
+
+            // 3. 排除剪切蒙版、矢量蒙版、智能滤镜蒙版与可见图层样式，确保所见即所得
+            try {
+                var grpDesc = readLayerScalarProp(doc.id, layerId, "group");
+                if (grpDesc.hasKey(s("group")) && grpDesc.getBoolean(s("group"))) {
+                    return { documentId: doc.id, depth: depthOf(doc), usedDirect: false };
+                }
+            } catch (eGrp) {}
+            try {
+                var vmDesc = readLayerScalarProp(doc.id, layerId, "hasVectorMask");
+                if (vmDesc.hasKey(s("hasVectorMask")) && vmDesc.getBoolean(s("hasVectorMask"))) {
+                    return { documentId: doc.id, depth: depthOf(doc), usedDirect: false };
+                }
+            } catch (eVm) {}
+            try {
+                var fmDesc = readLayerScalarProp(doc.id, layerId, "hasFilterMask");
+                if (fmDesc.hasKey(s("hasFilterMask")) && fmDesc.getBoolean(s("hasFilterMask"))) {
+                    return { documentId: doc.id, depth: depthOf(doc), usedDirect: false };
+                }
+            } catch (eFm) {}
+            try {
+                var fxDesc = readLayerScalarProp(doc.id, layerId, "layerEffects");
+                if (fxDesc.hasKey(s("layerEffects"))) {
+                    var fxVisible = true;
+                    try {
+                        var fvDesc = readLayerScalarProp(doc.id, layerId, "layerFXVisible");
+                        if (fvDesc.hasKey(s("layerFXVisible"))) {
+                            fxVisible = fvDesc.getBoolean(s("layerFXVisible"));
+                        }
+                    } catch (eFv) {}
+                    if (fxVisible) {
+                        return { documentId: doc.id, depth: depthOf(doc), usedDirect: false };
+                    }
+                }
+            } catch (eFx) {}
+
+            // 4. 读取 0-based sheetID 并直接走桥接内存导出
+            var sheetIdx = -1;
+            try {
+                var amIdx = readLayerScalarProp(doc.id, layerId, "itemIndex").getInteger(s("itemIndex"));
+                if (amIdx >= 1) sheetIdx = amIdx - 1;
+            } catch (eIdx) {}
+            if (sheetIdx < 0) return { documentId: doc.id, depth: depthOf(doc), usedDirect: false };
+
+            var opts = new ActionDescriptor();
+            opts.putInteger(c("hjMd"), 2);
+            opts.putInteger(c("hjLy"), sheetIdx);
+            opts.putInteger(c("hjMx"), (args && args.maxEdge > 0) ? Math.round(args.maxEdge) : 0);
+            var d = new ActionDescriptor();
+            d.putObject(c("Usng"), s("com.henjicc.ps-bridge.capture"), opts);
+            try { executeAction(c("Expr"), d, DialogModes.NO); } catch (e) {}
+            return { documentId: doc.id, depth: depthOf(doc), sheetIndex: sheetIdx, usedDirect: true };
         } finally {
             if (prev && prev !== doc) {
                 try { app.activeDocument = prev; } catch (e2) {}
@@ -871,6 +1023,11 @@ $.global.henji = (function () {
                 var lw = px(dup.width), lh = px(dup.height);
                 if (args.targetWidth > 0 && args.targetHeight > 0 && (args.targetWidth < lw || args.targetHeight < lh)) {
                     dup.resizeImage(UnitValue(args.targetWidth, "px"), UnitValue(args.targetHeight, "px"), null, ResampleMethod.BILINEAR);
+                } else if (args.maxEdge > 0 && Math.max(lw, lh) > args.maxEdge) {
+                    var sc = args.maxEdge / Math.max(lw, lh);
+                    var rw = Math.max(1, Math.round(lw * sc));
+                    var rh = Math.max(1, Math.round(lh * sc));
+                    dup.resizeImage(UnitValue(rw, "px"), UnitValue(rh, "px"), null, ResampleMethod.BILINEAR);
                 }
                 if (dup.bitsPerChannel === BitsPerChannelType.THIRTYTWO) dup.bitsPerChannel = BitsPerChannelType.SIXTEEN;
                 if (dup.mode !== DocumentMode.RGB) dup.changeMode(ChangeMode.RGB);
@@ -1656,6 +1813,7 @@ $.global.henji = (function () {
         capturePixels: capturePixels,
         captureLayerThumbnails: captureLayerThumbnails,
         captureSingleLayerPixels: captureSingleLayerPixels,
+        exportSingleLayerFast: exportSingleLayerFast,
         captureLayerPng: captureLayerPng,
         place: place,
         placeCompound: placeCompound,

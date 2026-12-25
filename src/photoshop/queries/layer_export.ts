@@ -1,3 +1,8 @@
+import { photoshop } from "../../globals";
+import type {
+  DesktopExportDataUrlResponse,
+  DesktopExportLayerDataUrlRequest,
+} from "../../companion/types";
 import { app, action, core, fs, formats, imaging } from "../host";
 import { getBatchPlayDescriptorError } from "../batch-play/result";
 import {
@@ -320,15 +325,39 @@ export async function getActiveLayersInStackOrder(
   return infos;
 }
 
+export interface QuickExportLayerOptions {
+  /** Optional longest-edge cap (px) for AI reference exports to avoid shipping multi-megabyte full-res buffers. */
+  maxEdge?: number;
+}
+
+function computeTargetSizeForMaxEdge(
+  bounds: { width: number; height: number } | null | undefined,
+  maxEdge?: number,
+): { width: number; height: number } | undefined {
+  if (!maxEdge || !Number.isFinite(maxEdge) || maxEdge <= 0 || !bounds) {
+    return undefined;
+  }
+  const w = Math.round(bounds.width);
+  const h = Math.round(bounds.height);
+  if (w <= 0 || h <= 0 || Math.max(w, h) <= maxEdge) return undefined;
+  const scale = maxEdge / Math.max(w, h);
+  return {
+    width: Math.max(1, Math.round(w * scale)),
+    height: Math.max(1, Math.round(h * scale)),
+  };
+}
+
 /**
- * Export each layer id to a PNG base64 data URL (null on failure).
- * Plain raster layers use direct in-memory `imaging.getPixels({ layerID })`
- * (zero layer-selection flicker, zero disk I/O, zero polling); smart objects,
- * groups, text/vector/masked/styled layers fall back to Quick Export.
+ * Export each layer id to a PNG/JPEG base64 data URL (null on failure).
+ * On Desktop Companion, uses a single native bridge call (zero document
+ * duplicate for raster/smart-object/text/masked layers, native Go encoding,
+ * zero polling delay). On UXP, plain raster layers use direct in-memory
+ * `imaging.getPixels({ layerID })`; other layers fall back to Quick Export.
  */
 export async function quickExportLayersToPngBase64(
   layerIds: number[],
   target?: number | DocumentTargetSnapshot,
+  options?: QuickExportLayerOptions,
 ): Promise<(string | null)[]> {
   if (!layerIds || layerIds.length === 0) return [];
 
@@ -348,7 +377,69 @@ export async function quickExportLayersToPngBase64(
   };
 
   const results: (string | null)[] = new Array(layerIds.length).fill(null);
-  const directCandidates: Array<{ index: number; layerId: number }> = [];
+  const maxEdge =
+    typeof options?.maxEdge === "number" &&
+    Number.isFinite(options.maxEdge) &&
+    options.maxEdge > 0
+      ? Math.round(options.maxEdge)
+      : 0;
+
+  // Desktop Companion fast path: one single Go+ExtendScript round-trip per layer,
+  // covering plain raster, Smart Object, text, and regular-masked layers in memory
+  // with native Go JPEG/PNG encoding and zero file-polling delay on fallback.
+  const exportLayerDataUrlFn = (
+    photoshop as {
+      __henjiExportLayerDataUrl?: (
+        req: DesktopExportLayerDataUrlRequest,
+      ) => Promise<DesktopExportDataUrlResponse>;
+    }
+  )?.__henjiExportLayerDataUrl;
+  if (typeof exportLayerDataUrlFn === "function") {
+    const validEntries: Array<{ index: number; layerId: number }> = [];
+    for (let i = 0; i < layerIds.length; i += 1) {
+      if (findLayerById(initialDoc.layers, layerIds[i])) {
+        validEntries.push({ index: i, layerId: layerIds[i] });
+      }
+    }
+    if (validEntries.length === 0) return results;
+
+    await core.executeAsModal(
+      async () => {
+        const doc = assertDocumentMatchesSnapshot(
+          app.documents.find(
+            (candidate) => candidate.id === pinnedTarget.documentId,
+          ),
+          pinnedTarget,
+        );
+        for (const item of validEntries) {
+          if (!hasLayerId(doc.layers, item.layerId)) continue;
+          try {
+            const exported = await exportLayerDataUrlFn({
+              documentId: doc.id,
+              layerId: item.layerId,
+              ...(maxEdge > 0 ? { maxEdge } : {}),
+            });
+            if (exported?.dataUrl) {
+              results[item.index] = exported.dataUrl;
+            }
+          } catch (err) {
+            console.warn(
+              `[LayerExport] Fast companion export failed for layerId=${item.layerId}`,
+              err,
+            );
+          }
+        }
+      },
+      { commandName: "Export Reference Layers" },
+    );
+    return results;
+  }
+
+  const directCandidates: Array<{
+    index: number;
+    layerId: number;
+    targetSize?: { width: number; height: number };
+  }> = [];
   const fallbackIndices: number[] = [];
 
   const canUseImaging = typeof imaging?.getPixels === "function";
@@ -360,7 +451,23 @@ export async function quickExportLayersToPngBase64(
     if (canUseImaging) {
       const desc = await getLayerDescriptor(layerId, pinnedTarget.documentId);
       if (isDirectImagingExportSafe(domLayer, desc)) {
-        directCandidates.push({ index: i, layerId });
+        const descBounds = desc?.bounds || desc?.boundsNoEffects;
+        const left = descBounds?.left?._value ?? descBounds?.left;
+        const top = descBounds?.top?._value ?? descBounds?.top;
+        const right = descBounds?.right?._value ?? descBounds?.right;
+        const bottom = descBounds?.bottom?._value ?? descBounds?.bottom;
+        const parsedBounds =
+          typeof left === "number" &&
+          typeof top === "number" &&
+          typeof right === "number" &&
+          typeof bottom === "number"
+            ? { width: Math.max(0, right - left), height: Math.max(0, bottom - top) }
+            : domLayer.bounds;
+        directCandidates.push({
+          index: i,
+          layerId,
+          targetSize: computeTargetSizeForMaxEdge(parsedBounds, maxEdge),
+        });
         continue;
       }
     }
@@ -383,6 +490,7 @@ export async function quickExportLayersToPngBase64(
             const res = await imaging.getPixels({
               documentID: doc.id,
               layerID: item.layerId,
+              ...(item.targetSize ? { targetSize: item.targetSize } : {}),
               colorSpace: "RGB",
               colorProfile: STANDARD_SRGB_PROFILE,
               ...(withComponentSize ? { componentSize: 8 } : {}),
@@ -452,6 +560,7 @@ export async function quickExportLayersToPngBase64(
         read.width,
         read.height,
         channels,
+        1,
       );
       results[idx] = uint8ArrayToDataUrl(pngBytes, "image/png");
     }
