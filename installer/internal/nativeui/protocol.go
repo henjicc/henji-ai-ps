@@ -64,28 +64,32 @@ type SerializedProviderInfo struct {
 
 // ParamLimit mirrors core/types ParamLimit.
 type ParamLimit struct {
-	Min  float64 `json:"min,omitempty"`
-	Max  float64 `json:"max,omitempty"`
-	Step float64 `json:"step,omitempty"`
+	Min     float64 `json:"min,omitempty"`
+	Max     float64 `json:"max,omitempty"`
+	Step    float64 `json:"step,omitempty"`
+	Default float64 `json:"default,omitempty"`
 }
 
 // ModelCapabilities mirrors core/types ModelCapabilities (subset consumed by UI).
 type ModelCapabilities struct {
-	Edit              *bool    `json:"edit,omitempty"`
-	Generate          *bool    `json:"generate,omitempty"`
-	RefImages         bool     `json:"ref_images,omitempty"`
-	RefImagesGenerate *bool    `json:"ref_images_generate,omitempty"`
-	MaxRefImages      int      `json:"maxRefImages,omitempty"`
-	Size              bool     `json:"size,omitempty"`
-	Resolution        bool     `json:"resolution,omitempty"`
-	Quality           bool     `json:"quality,omitempty"`
-	AspectRatio       bool     `json:"aspect_ratio,omitempty"`
-	NegativePrompt    bool     `json:"negative_prompt,omitempty"`
-	Steps             bool     `json:"steps,omitempty"`
-	Count             bool     `json:"count,omitempty"`
-	AutoSize          bool     `json:"auto_size,omitempty"`
-	MaxSize           bool     `json:"max_size,omitempty"`
-	PromptOptional    bool     `json:"promptOptional,omitempty"`
+	Edit              *bool `json:"edit,omitempty"`
+	Generate          *bool `json:"generate,omitempty"`
+	RefImages         bool  `json:"ref_images,omitempty"`
+	RefImagesGenerate *bool `json:"ref_images_generate,omitempty"`
+	MaxRefImages      int   `json:"maxRefImages,omitempty"`
+	Size              bool  `json:"size,omitempty"`
+	Resolution        bool  `json:"resolution,omitempty"`
+	Quality           bool  `json:"quality,omitempty"`
+	QualityUI         bool  `json:"quality_ui,omitempty"`
+	AspectRatio       bool  `json:"aspect_ratio,omitempty"`
+	NegativePrompt    bool  `json:"negative_prompt,omitempty"`
+	Steps             bool  `json:"steps,omitempty"`
+	Count             bool  `json:"count,omitempty"`
+	AutoSize          bool  `json:"auto_size,omitempty"`
+	MaxSizeInput      bool  `json:"max_size_input,omitempty"`
+	OptimizePrompt    bool  `json:"optimize_prompt,omitempty"`
+	GoogleSearch      bool  `json:"google_search,omitempty"`
+	PromptOptional    bool  `json:"promptOptional,omitempty"`
 }
 
 // ResolvedUiControlOption mirrors protocol.ts ResolvedUiControlOption.
@@ -149,18 +153,18 @@ type ResolvedModelUiState struct {
 
 // CreateControls mirrors CreateControls in run-create-generation.ts.
 type CreateControls struct {
-	Width          int            `json:"width"`
-	Height         int            `json:"height"`
-	Steps          int            `json:"steps"`
-	MaxSize        int            `json:"maxSize"`
-	AutoSize       bool           `json:"autoSize"`
-	Resolution     string         `json:"resolution"`
-	Quality        string         `json:"quality"`
-	AspectRatio    string         `json:"aspectRatio"`
-	NegativePrompt string         `json:"negativePrompt"`
-	Count          int            `json:"count"`
 	Channel        string         `json:"channel,omitempty"`
-	ModelParams    map[string]any `json:"modelParams"`
+	Resolution     string         `json:"resolution,omitempty"`
+	QualityHigh    *bool          `json:"qualityHigh,omitempty"`
+	QualitySelect  string         `json:"qualitySelect,omitempty"`
+	AutoSizeMode   *string        `json:"autoSizeMode,omitempty"`
+	OptimizePrompt string         `json:"optimizePrompt,omitempty"`
+	GoogleSearch   *bool          `json:"googleSearch,omitempty"`
+	NegativePrompt string         `json:"negativePrompt,omitempty"`
+	Steps          *int           `json:"steps,omitempty"`
+	MaxSize        *int           `json:"maxSize,omitempty"`
+	Quantity       *int           `json:"quantity,omitempty"`
+	ModelParams    map[string]any `json:"modelParams,omitempty"`
 }
 
 // SerializedTaskLiveState mirrors protocol.ts SerializedTaskLiveState.
@@ -487,18 +491,30 @@ type PromptOptStreamPayload struct {
 	Content   string `json:"content"`
 }
 
+// SelectionBounds mirrors photoshop/queries/selection SelectionBounds.
+type SelectionBounds struct {
+	Left   float64 `json:"left"`
+	Top    float64 `json:"top"`
+	Right  float64 `json:"right"`
+	Bottom float64 `json:"bottom"`
+}
+
 // ActiveCanvasPreview mirrors photoshop/queries/thumbnails ActiveCanvasPreview.
 type ActiveCanvasPreview struct {
-	DataURL              string `json:"dataUrl"`
-	Width                int    `json:"width"`
-	Height               int    `json:"height"`
-	HasSelection         bool   `json:"hasSelection"`
-	IsArtboard           bool   `json:"isArtboard,omitempty"`
-	ArtboardName         string `json:"artboardName,omitempty"`
-	DocumentID           int    `json:"documentId"`
-	FullCanvasDataURL    string `json:"fullCanvasDataUrl,omitempty"`
-	FullCanvasWidth      int    `json:"fullCanvasWidth,omitempty"`
-	FullCanvasHeight     int    `json:"fullCanvasHeight,omitempty"`
+	DocumentID             int              `json:"documentId"`
+	HasSelection           bool             `json:"hasSelection"`
+	IsPartialSelection     bool             `json:"isPartialSelection,omitempty"`
+	SelectionBounds        *SelectionBounds `json:"selectionBounds,omitempty"`
+	DocumentWidth          int              `json:"documentWidth,omitempty"`
+	DocumentHeight         int              `json:"documentHeight,omitempty"`
+	IsArtboardDocument     bool             `json:"isArtboardDocument,omitempty"`
+	ActiveArtboardID       *int             `json:"activeArtboardId,omitempty"`
+	ActiveArtboardName     string           `json:"activeArtboardName,omitempty"`
+	ArtboardCount          int              `json:"artboardCount,omitempty"`
+	Width                  int              `json:"width"`
+	Height                 int              `json:"height"`
+	ThumbnailSrc           string           `json:"thumbnailSrc"`
+	FullCanvasThumbnailSrc string           `json:"fullCanvasThumbnailSrc,omitempty"`
 }
 
 // ArtboardInfo mirrors core/types/artboard ArtboardInfo.
@@ -519,26 +535,29 @@ type ArtboardDocumentContext struct {
 	ActiveArtboard     *ArtboardInfo  `json:"activeArtboard"`
 }
 
-// DocumentLayerSummary mirrors photoshop/queries/comfy-capture DocumentLayerSummary.
+// DocumentLayerSummary mirrors DocumentLayerSummary + DocumentLayerWithThumbnail.
 type DocumentLayerSummary struct {
-	ID         int    `json:"id"`
-	Name       string `json:"name"`
-	Kind       string `json:"kind"`
-	Visible    bool   `json:"visible"`
-	Depth      int    `json:"depth"`
-	IsArtboard bool   `json:"isArtboard,omitempty"`
-	Thumbnail  string `json:"thumbnail,omitempty"`
-	Width      int    `json:"width,omitempty"`
-	Height     int    `json:"height,omitempty"`
+	ID               int    `json:"id"`
+	Name             string `json:"name"`
+	Kind             string `json:"kind"`
+	Visible          bool   `json:"visible"`
+	Depth            int    `json:"depth"`
+	ThumbnailSrc     string `json:"thumbnailSrc,omitempty"`
+	IsArtboard       bool   `json:"isArtboard,omitempty"`
+	IsActiveArtboard bool   `json:"isActiveArtboard,omitempty"`
+	ArtboardID       *int   `json:"artboardId,omitempty"`
+	ArtboardName     string `json:"artboardName,omitempty"`
+	ArtboardWidth    int    `json:"artboardWidth,omitempty"`
+	ArtboardHeight   int    `json:"artboardHeight,omitempty"`
 }
 
-// ComfyPreflightMissingModel mirrors missing model item in ComfyPreflightResult.
+// ComfyPreflightMissingModel mirrors core/types/comfyui ComfyPreflightMissingModel.
 type ComfyPreflightMissingModel struct {
-	NodeID       string   `json:"nodeId"`
-	NodeType     string   `json:"nodeType"`
-	InputName    string   `json:"inputName"`
-	Expected     string   `json:"expected"`
-	Alternatives []string `json:"alternatives"`
+	ClassType        string   `json:"classType"`
+	Field            string   `json:"field"`
+	Requested        string   `json:"requested"`
+	NormalizedMatch  string   `json:"normalizedMatch,omitempty"`
+	AvailableOptions []string `json:"availableOptions,omitempty"`
 }
 
 // ComfyPreflightResult mirrors core/types/comfyui ComfyPreflightResult.
@@ -551,13 +570,17 @@ type ComfyPreflightResult struct {
 
 // ComfySystemTelemetry mirrors core/types/comfyui ComfySystemTelemetry.
 type ComfySystemTelemetry struct {
-	GPUUtilPercent    *float64 `json:"gpuUtilPercent,omitempty"`
-	VRAMUsedBytes     int64    `json:"vramUsedBytes"`
-	VRAMTotalBytes    int64    `json:"vramTotalBytes"`
-	RAMUsedBytes      int64    `json:"ramUsedBytes"`
-	RAMTotalBytes     int64    `json:"ramTotalBytes"`
-	UnifiedMemory     bool     `json:"unifiedMemory,omitempty"`
-	DeviceName        string   `json:"deviceName,omitempty"`
+	GPUName                 string   `json:"gpuName,omitempty"`
+	GPUUtil                 *float64 `json:"gpuUtil,omitempty"`
+	VRAMUsedBytes           *float64 `json:"vramUsedBytes,omitempty"`
+	VRAMTotalBytes          *float64 `json:"vramTotalBytes,omitempty"`
+	VRAMDedicatedTotalBytes *float64 `json:"vramDedicatedTotalBytes,omitempty"`
+	VRAMDedicatedUsedBytes  *float64 `json:"vramDedicatedUsedBytes,omitempty"`
+	VRAMSharedTotalBytes    *float64 `json:"vramSharedTotalBytes,omitempty"`
+	VRAMSharedUsedBytes     *float64 `json:"vramSharedUsedBytes,omitempty"`
+	RAMUsedBytes            *float64 `json:"ramUsedBytes,omitempty"`
+	RAMTotalBytes           *float64 `json:"ramTotalBytes,omitempty"`
+	UnifiedMemory           *bool    `json:"unifiedMemory,omitempty"`
 }
 
 // ComfyStateResult mirrors comfy.getState RPC result.
