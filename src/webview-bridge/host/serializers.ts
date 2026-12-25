@@ -1,3 +1,4 @@
+import { buildCompanionHistoryAssetUrl } from "../../companion/net-proxy";
 import { prepareMediaBytesForPlacement } from "../../core/media/image-inspection";
 import { isSvgUrlHint } from "../../core/media/svg-sanitize";
 import { ModelManager } from "../../core/models/model-manager";
@@ -6,9 +7,14 @@ import {
   isArtboardCompatibleComfyTask,
   placesIntoNewDocument,
 } from "../../features/task-center/place-result";
+import { uxp } from "../../globals";
 import type { ComfyWorkflowRecord } from "../../infrastructure/comfyui";
 import { uint8ArrayToBase64 } from "../../infrastructure/comfyui/png-encoder";
 import { useTaskLiveStore } from "../../store/task-live-store";
+import {
+  getExpectedTaskResultSize,
+  getPersistedResultMeta,
+} from "../../store/task-persistence";
 import {
   TAB_OUTPAINT,
   TASK_STATUS_RUNNING,
@@ -86,9 +92,83 @@ function isTaskResultSvg(
 }
 
 const blobUrlDataCache = new Map<string, string>();
+const companionBlobThumbCache = new Map<string, string>();
+const COMPANION_THUMB_MAX_EDGE = 256;
+
+function isDesktopCompanionRuntime(): boolean {
+  return uxp?.versions?.uxp === "desktop-companion";
+}
+
+async function createCompanionBlobThumbnail(url: string): Promise<string> {
+  if (!url.startsWith("blob:")) return url;
+  const cached = companionBlobThumbCache.get(url);
+  if (cached) return cached;
+  if (
+    typeof createImageBitmap !== "function" ||
+    typeof document === "undefined"
+  ) {
+    return url;
+  }
+  try {
+    const resp = await fetch(url);
+    const blob = await resp.blob();
+    if (!blob.size || blob.type === "image/svg+xml") {
+      return url;
+    }
+    const bitmap = await createImageBitmap(blob);
+    try {
+      const sw = bitmap.width;
+      const sh = bitmap.height;
+      if (sw <= COMPANION_THUMB_MAX_EDGE && sh <= COMPANION_THUMB_MAX_EDGE) {
+        companionBlobThumbCache.set(url, url);
+        return url;
+      }
+      const scale = COMPANION_THUMB_MAX_EDGE / Math.max(sw, sh);
+      const dw = Math.max(1, Math.round(sw * scale));
+      const dh = Math.max(1, Math.round(sh * scale));
+      const canvas = document.createElement("canvas");
+      canvas.width = dw;
+      canvas.height = dh;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return url;
+      ctx.drawImage(bitmap, 0, 0, dw, dh);
+      const thumbBlob = await new Promise<Blob | null>((resolve) => {
+        canvas.toBlob(resolve, "image/webp", 0.82);
+      });
+      const resolvedBlob =
+        thumbBlob ??
+        (await new Promise<Blob | null>((resolve) => {
+          canvas.toBlob(resolve, "image/png");
+        }));
+      if (!resolvedBlob) return url;
+      const thumbUrl = URL.createObjectURL(resolvedBlob);
+      if (companionBlobThumbCache.size >= 160) {
+        const firstKey = companionBlobThumbCache.keys().next().value;
+        if (firstKey) {
+          const old = companionBlobThumbCache.get(firstKey);
+          companionBlobThumbCache.delete(firstKey);
+          if (old && old !== firstKey && old.startsWith("blob:")) {
+            URL.revokeObjectURL(old);
+          }
+        }
+      }
+      companionBlobThumbCache.set(url, thumbUrl);
+      return thumbUrl;
+    } finally {
+      bitmap.close();
+    }
+  } catch {
+    return url;
+  }
+}
 
 export async function resolvePreviewUrl(url: string): Promise<string> {
   if (!url || !url.startsWith("blob:")) return url;
+  // On Desktop Companion, host and panel iframe share the same origin (`http://mygo.localhost`),
+  // so `blob:` URLs load directly without cloning multi-MB base64 strings across postMessage.
+  if (isDesktopCompanionRuntime()) {
+    return url;
+  }
   const cached = blobUrlDataCache.get(url);
   if (cached) return cached;
   try {
@@ -121,9 +201,55 @@ export async function resolvePreviewUrl(url: string): Promise<string> {
 }
 
 export async function serializeTask(task: Task): Promise<SerializedTask> {
-  const previewUrls = await Promise.all(
-    task.resultUrls.map((url) => resolvePreviewUrl(url)),
-  );
+  const companion = isDesktopCompanionRuntime();
+  let previewUrls: string[];
+  let fullResultUrls: string[] | undefined;
+  let thumbnailsReady = false;
+
+  if (companion) {
+    const fullList: string[] = [];
+    let usedLocalAsset = false;
+    let allResolved = task.resultUrls.length > 0;
+    previewUrls = await Promise.all(
+      task.resultUrls.map(async (url, index) => {
+        const expectedSize = getExpectedTaskResultSize(task, index);
+        const persisted = getPersistedResultMeta(task.taskId, index);
+        if (persisted?.fileName) {
+          const thumb = buildCompanionHistoryAssetUrl(persisted.fileName, {
+            maxEdge: COMPANION_THUMB_MAX_EDGE,
+            expectedWidth: expectedSize?.width,
+            expectedHeight: expectedSize?.height,
+          });
+          const full = buildCompanionHistoryAssetUrl(persisted.fileName, {
+            expectedWidth: expectedSize?.width,
+            expectedHeight: expectedSize?.height,
+          });
+          if (thumb && full) {
+            usedLocalAsset = true;
+            fullList[index] = full;
+            return thumb;
+          }
+        }
+        if (url.startsWith("blob:")) {
+          fullList[index] = url;
+          return createCompanionBlobThumbnail(url);
+        }
+        if (!url) allResolved = false;
+        fullList[index] = url;
+        return url;
+      }),
+    );
+    fullResultUrls = fullList;
+    thumbnailsReady =
+      Boolean(task.deferredHistory) &&
+      allResolved &&
+      (usedLocalAsset ||
+        previewUrls.every((u) => /^https?:\/\//i.test(u) || /^data:/i.test(u)));
+  } else {
+    previewUrls = await Promise.all(
+      task.resultUrls.map((url) => resolvePreviewUrl(url)),
+    );
+  }
   const resultIsSvg = previewUrls.map((previewUrl, index) =>
     isTaskResultSvg(task, index, previewUrl),
   );
@@ -188,6 +314,8 @@ export async function serializeTask(task: Task): Promise<SerializedTask> {
     completedAt: task.completedAt,
     errorMessage: task.errorMessage,
     resultUrls: previewUrls,
+    ...(fullResultUrls ? { fullResultUrls } : {}),
+    ...(thumbnailsReady ? { thumbnailsReady: true } : {}),
     resultIsSvg,
     currentSelectedIndex: selectedIndex,
     hasPlacedLayer: task.lastPlacedLayerId != null,
@@ -214,6 +342,9 @@ export function serializeComfyRecords(
     id: r.pkg.id,
     name: r.pkg.name,
     category: r.pkg.category,
+    ...(r.pkg.supportedModes?.length
+      ? { supportedModes: [...r.pkg.supportedModes] }
+      : {}),
     source: r.source,
     enabled: r.enabled,
   }));

@@ -801,6 +801,17 @@ function ImageUpscaleToolView({
               />
             );
           }
+          if (param.type === "text") {
+            return (
+              <div className="ps-field" key={param.id}>
+                <span className="ps-label">{param.label}</span>
+                <PsInput
+                  value={String(params[param.id] ?? "")}
+                  onChange={(v) => patchParam(param.id, v)}
+                />
+              </div>
+            );
+          }
           const mappedOptions =
             param.type === "dropdown" && param.options
               ? param.options.map((o) => ({
@@ -1106,14 +1117,16 @@ function LayerDecompositionToolView({
           )}
         </div>
 
-        <div className="ps-field">
-          <span className="ps-label">{t("label_resolution")}</span>
-          <PsSegmented
-            value={size}
-            options={resolutionOptions}
-            onChange={setSize}
-          />
-        </div>
+        {resolutionOptions.length > 1 && (
+          <div className="ps-field">
+            <span className="ps-label">{t("label_resolution")}</span>
+            <PsSegmented
+              value={size}
+              options={resolutionOptions}
+              onChange={setSize}
+            />
+          </div>
+        )}
 
         <div className="ps-field">
           <span className="ps-label">{t("layer_decomposition_prompt")}</span>

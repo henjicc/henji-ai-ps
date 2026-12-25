@@ -245,6 +245,10 @@ function TaskRowView({
   const [brokenIndices, setBrokenIndices] = useState<Record<number, boolean>>(
     {},
   );
+  const resultUrlsKey = task.resultUrls.join("|");
+  useEffect(() => {
+    setBrokenIndices({});
+  }, [resultUrlsKey]);
   const activePlacements = useSyncExternalStore(
     placementTracker.subscribe,
     placementTracker.getSnapshot,
@@ -351,7 +355,7 @@ function TaskRowView({
       ? Math.max(0, targetCount - task.resultUrls.length)
       : 0;
   const showResultsSection =
-    !task.deferredHistory &&
+    (!task.deferredHistory || Boolean(task.thumbnailsReady)) &&
     (task.resultUrls.length > 0 ||
       (task.status === "running" && targetCount > 1));
   const showPartialFailedBadge =
@@ -617,13 +621,32 @@ function TaskRowView({
                           src={url}
                           alt={t("task_result_alt", { index: index + 1 })}
                           loading="lazy"
+                          decoding="async"
                           className={`ps-task-thumb${thumbContain ? " contain" : ""}${isSelected ? " selected" : ""}`}
-                          onError={() =>
+                          onError={() => {
                             setBrokenIndices((prev) => ({
                               ...prev,
                               [index]: true,
-                            }))
-                          }
+                            }));
+                            // Self-heal mismatched/corrupted local cache (e.g. HTTP 409 from /local-asset)
+                            // by triggering deferred history hydration once.
+                            if (
+                              task.deferredHistory &&
+                              task.thumbnailsReady &&
+                              !autoLoadStatus.has(task.taskId)
+                            ) {
+                              autoLoadStatus.set(task.taskId, "loading");
+                              void rpc("tasks.loadAssets", {
+                                taskId: task.taskId,
+                              })
+                                .then(() => {
+                                  autoLoadStatus.delete(task.taskId);
+                                })
+                                .catch(() => {
+                                  autoLoadStatus.set(task.taskId, "error");
+                                });
+                            }
+                          }}
                           onClick={() => {
                             if (isPlacingThumb) return;
                             if (!task.canPlace) {
@@ -726,7 +749,7 @@ function TaskRowView({
                             tooltip={t("task_use_as_ref")}
                             onClick={() =>
                               onUseAsReference(
-                                url,
+                                task.fullResultUrls?.[index] ?? url,
                                 t("task_result_alt", { index: index + 1 }),
                               )
                             }
@@ -986,7 +1009,7 @@ export function TasksTabView({
 
       {previewTask && preview && previewImages.length > 0 && (
         <PsLightbox
-          images={previewTask.resultUrls}
+          images={previewTask.fullResultUrls ?? previewTask.resultUrls}
           index={preview.index}
           onIndexChange={(nextIndex) =>
             setPreview({ taskId: previewTask.taskId, index: nextIndex })
@@ -1052,7 +1075,9 @@ export function TasksTabView({
                   variant="secondary"
                   size="sm"
                   onClick={() => {
-                    const url = previewTask.resultUrls[idx];
+                    const url =
+                      previewTask.fullResultUrls?.[idx] ??
+                      previewTask.resultUrls[idx];
                     if (!url) return;
                     setPreview(null);
                     onUseAsReference(

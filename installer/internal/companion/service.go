@@ -331,6 +331,9 @@ func NewHostService(opts Options) (*HostService, error) {
 	for _, p := range s.folderTokens {
 		s.grantedPaths[normPath(p)] = true
 	}
+	if s.proxy != nil {
+		s.proxy.SetHistoryDir(filepath.Join(s.dataDir, "task-history-v3"))
+	}
 	return s, nil
 }
 

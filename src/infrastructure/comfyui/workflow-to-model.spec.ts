@@ -7,6 +7,7 @@ import {
   compileWorkflowToModel,
   extractComfyWorkflowId,
   isComfyModelId,
+  isCreateTabComfyWorkflow,
 } from "./workflow-to-model";
 
 describe("compileWorkflowToModel", () => {
@@ -215,5 +216,24 @@ describe("compileWorkflowToModel", () => {
       isEditMode: true,
     });
     expect(editPayload._comfyIsEditMode).toBe(true);
+  });
+
+  it("routes dedicated tool categories away from the Create tab while keeping edit/generate/tool workflows", () => {
+    const basePkg = analyzeComfyApiPrompt(
+      {
+        "1": { class_type: "LoadImage", inputs: { image: "in.png" } },
+        "2": { class_type: "SaveImage", inputs: { images: ["1", 0] } },
+      },
+      { id: "wf_route", name: "Routing Test" },
+    );
+
+    expect(isCreateTabComfyWorkflow({ ...basePkg, category: "edit", supportedModes: undefined })).toBe(true);
+    expect(isCreateTabComfyWorkflow({ ...basePkg, category: "generate", supportedModes: undefined })).toBe(true);
+    expect(isCreateTabComfyWorkflow({ ...basePkg, category: "tool", supportedModes: undefined })).toBe(true);
+    expect(isCreateTabComfyWorkflow({ ...basePkg, category: "upscale", supportedModes: undefined })).toBe(false);
+    expect(isCreateTabComfyWorkflow({ ...basePkg, category: "erase", supportedModes: undefined })).toBe(false);
+    expect(isCreateTabComfyWorkflow({ ...basePkg, category: "outpaint", supportedModes: undefined })).toBe(false);
+    expect(isCreateTabComfyWorkflow({ ...basePkg, category: "layer_decomposition", supportedModes: undefined })).toBe(false);
+    expect(isCreateTabComfyWorkflow({ ...basePkg, category: "outpaint", supportedModes: ["outpaint", "edit"] })).toBe(true);
   });
 });

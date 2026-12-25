@@ -10,6 +10,7 @@ import {
   downloadLayerFile,
   removeImageTempFile,
 } from "../../infrastructure/filesystem/layer-stack-files";
+import { getComfyAllowedHttpOrigins } from "../../infrastructure/comfyui";
 import {
   nestLayerInArtboardOrTop,
   placeImageToNewArtboard,
@@ -49,11 +50,14 @@ export async function placeUpscaleResult(
       baseName: source.artboardName
         ? `${source.artboardName} ${suffix}`
         : `${source.name} ${suffix}`,
+      allowedHttpOrigins: getComfyAllowedHttpOrigins(),
       isCancelled,
     });
     return { width: placed.nativeWidth, height: placed.nativeHeight };
   }
-  const file = await downloadLayerFile(url, "png", isCancelled);
+  const file = await downloadLayerFile(url, "png", isCancelled, {
+    allowedHttpOrigins: getComfyAllowedHttpOrigins(),
+  });
   try {
     check();
     return await runInModal("AI Upscale", async (context) => {

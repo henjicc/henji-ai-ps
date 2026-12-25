@@ -183,8 +183,12 @@ export interface SerializedTask {
   createdAt: number;
   completedAt: number | null;
   errorMessage: string;
-  /** Preview-safe URLs (blob: URLs resolved to data: URLs on host). */
+  /** Preview-safe thumbnail URLs (blob: URLs resolved to data: URLs on UXP, or lightweight 256px thumbs on Companion). */
   resultUrls: string[];
+  /** Full-resolution preview URLs for Lightbox / "Use as reference" when `resultUrls` carries downscaled thumbnails. */
+  fullResultUrls?: string[];
+  /** True when deferred local history thumbnails can render immediately without hydrating full binary assets. */
+  thumbnailsReady?: boolean;
   /** Per-result SVG flag resolved on host (covers opaque remote URLs and restored blobs). */
   resultIsSvg?: boolean[];
   currentSelectedIndex: number;
@@ -221,7 +225,7 @@ export interface SerializedUpscaleParamOption {
 export interface SerializedUpscaleParam {
   id: string;
   label: string;
-  type: "dropdown" | "number" | "switch";
+  type: "dropdown" | "number" | "switch" | "text";
   value: string | number | boolean;
   min?: number;
   max?: number;
@@ -262,6 +266,7 @@ export interface SerializedComfyWorkflowRecord {
   id: string;
   name: string;
   category: string;
+  supportedModes?: string[];
   source: "synced" | "imported";
   enabled: boolean;
 }

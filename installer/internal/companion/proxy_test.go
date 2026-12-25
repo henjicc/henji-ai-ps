@@ -5,10 +5,15 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"image"
+	"image/color"
+	"image/png"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -227,5 +232,119 @@ func TestProxyWebSocketTextAndBinaryRelay(t *testing.T) {
 	var binReply []byte
 	if err := websocket.Message.Receive(conn, &binReply); err != nil || !bytes.Equal(binReply, append([]byte{0x00, 0x01}, rawIn...)) {
 		t.Fatalf("bin reply = %x, %v", binReply, err)
+	}
+}
+
+func makeTestPNG(t *testing.T, w, h int, c color.NRGBA) []byte {
+	t.Helper()
+	img := image.NewNRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			img.SetNRGBA(x, y, c)
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestProxyLocalAssetThumbnailsAndValidation(t *testing.T) {
+	dir := t.TempDir()
+	opaquePNG := makeTestPNG(t, 800, 400, color.NRGBA{R: 40, G: 120, B: 220, A: 255})
+	alphaPNG := makeTestPNG(t, 600, 600, color.NRGBA{R: 255, G: 80, B: 80, A: 128})
+	if err := os.WriteFile(filepath.Join(dir, "task_opaque.bin"), opaquePNG, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "task_alpha.bin"), alphaPNG, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	proxy, err := NewProxy()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer proxy.Close()
+	proxy.SetHistoryDir(dir)
+
+	// 1. Rejects wrong token and path traversal.
+	resp, err := http.Get(proxy.BaseURL() + "/local-asset?token=bad&file=task_opaque.bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("bad token status = %d, want 403", resp.StatusCode)
+	}
+
+	resp, err = http.Get(proxy.BaseURL() + "/local-asset?token=" + url.QueryEscape(proxy.Token()) + "&file=../secret.bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("traversal status = %d, want 400", resp.StatusCode)
+	}
+
+	// 2. Opaque image downscales to 256x128 JPEG and supports 304 ETag revalidation.
+	thumbURL := proxy.BaseURL() + "/local-asset?token=" + url.QueryEscape(proxy.Token()) + "&file=task_opaque.bin&maxEdge=256"
+	resp, err = http.Get(thumbURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	thumbBytes, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("opaque thumb status = %d, want 200", resp.StatusCode)
+	}
+	if gotCT := resp.Header.Get("Content-Type"); gotCT != "image/jpeg" {
+		t.Fatalf("opaque thumb content-type = %q, want image/jpeg", gotCT)
+	}
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(thumbBytes))
+	if err != nil || cfg.Width != 256 || cfg.Height != 128 {
+		t.Fatalf("opaque thumb dims = %dx%d err=%v, want 256x128", cfg.Width, cfg.Height, err)
+	}
+	etag := resp.Header.Get("ETag")
+	if etag == "" {
+		t.Fatal("missing ETag header on thumbnail response")
+	}
+
+	req304, _ := http.NewRequest("GET", thumbURL, nil)
+	req304.Header.Set("If-None-Match", etag)
+	resp304, err := http.DefaultClient.Do(req304)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp304.Body.Close()
+	if resp304.StatusCode != http.StatusNotModified {
+		t.Fatalf("conditional ETag status = %d, want 304", resp304.StatusCode)
+	}
+
+	// 3. Transparent image preserves alpha as PNG.
+	alphaURL := proxy.BaseURL() + "/local-asset?token=" + url.QueryEscape(proxy.Token()) + "&file=task_alpha.bin&maxEdge=256"
+	resp, err = http.Get(alphaURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	alphaBytes, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.Header.Get("Content-Type") != "image/png" {
+		t.Fatalf("alpha thumb content-type = %q, want image/png", resp.Header.Get("Content-Type"))
+	}
+	cfg, _, err = image.DecodeConfig(bytes.NewReader(alphaBytes))
+	if err != nil || cfg.Width != 256 || cfg.Height != 256 {
+		t.Fatalf("alpha thumb dims = %dx%d err=%v, want 256x256", cfg.Width, cfg.Height, err)
+	}
+
+	// 4. Dimension mismatch returns 409 Conflict to trigger cache self-healing.
+	mismatchURL := proxy.BaseURL() + "/local-asset?token=" + url.QueryEscape(proxy.Token()) + "&file=task_opaque.bin&maxEdge=256&expectedW=1943&expectedH=2158"
+	resp, err = http.Get(mismatchURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusConflict {
+		t.Fatalf("dimension mismatch status = %d, want 409", resp.StatusCode)
 	}
 }

@@ -272,6 +272,10 @@ export interface CaptureEraseResult {
   /** Document-space 8-bit reveal mask captured before crop/downscale so
    *  placement can safely reconstruct the exact region after restart or rebind. */
   revealMask: EraseRevealMask;
+  /** Raw RGB pixels of the clamped crop region (available on Imaging API path). */
+  imageRaw?: { width: number; height: number; pixels: Uint8Array; channels: 3 };
+  /** Raw 8-bit grayscale mask (255 = erase, 0 = keep; same dimensions as `imageRaw`). */
+  maskRaw?: { width: number; height: number; pixels: Uint8Array; channels: 1 };
 }
 
 /**
@@ -575,7 +579,25 @@ async function captureFromStencilLayer(
         encodeCompressedPng(maskGray, clamped.width, clamped.height, 1),
         "image/png",
       );
-      return { image, mask, region, stencilLayerId, revealMask };
+      return {
+        image,
+        mask,
+        region,
+        stencilLayerId,
+        revealMask,
+        imageRaw: {
+          width: clamped.width,
+          height: clamped.height,
+          pixels: rgb,
+          channels: 3,
+        },
+        maskRaw: {
+          width: clamped.width,
+          height: clamped.height,
+          pixels: maskGray,
+          channels: 1,
+        },
+      };
     } catch (error) {
       if (error instanceof DocumentIdentityError) {
         throw new Error(error.message);

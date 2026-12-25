@@ -297,6 +297,7 @@ interface HistoryControl {
 
 export interface ImportLayerStackOptions {
   groupName?: string;
+  allowedHttpOrigins?: readonly string[];
 }
 
 export async function importLayerStack(
@@ -346,7 +347,11 @@ export async function importLayerStack(
     options?.groupName?.trim().slice(0, 200) || "图层分离";
   try {
     for (const layer of outputs)
-      files.push(await downloadLayerFile(layer.url, layer.format, isCancelled));
+      files.push(
+        await downloadLayerFile(layer.url, layer.format, isCancelled, {
+          allowedHttpOrigins: options?.allowedHttpOrigins,
+        }),
+      );
     checkCancelled();
     return await runInModal(resolvedGroupName, async (context) => {
       const target = app.documents.find((doc) => doc.id === source.documentId);

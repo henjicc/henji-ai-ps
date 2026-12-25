@@ -46,10 +46,14 @@ export function canBindTaskToCurrentDocument(
 /** Whether a deferred persisted task should automatically hydrate its local
  * thumbnail assets when scrolled into view in the Tasks tab. */
 export function shouldAutoLoadTaskAssets(
-  task: Pick<SerializedTask, "deferredHistory" | "status" | "resultUrls">,
+  task: Pick<
+    SerializedTask,
+    "deferredHistory" | "thumbnailsReady" | "status" | "resultUrls"
+  >,
 ): boolean {
   return (
     task.deferredHistory &&
+    !task.thumbnailsReady &&
     task.status === "completed" &&
     task.resultUrls.length > 0
   );

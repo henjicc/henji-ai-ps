@@ -159,8 +159,56 @@ type IndexReadResult =
   | { status: "io_error"; error: unknown };
 
 const deferredHistories = new Map<string, PersistedTask>();
+const persistedResultMeta = new Map<string, PersistedResult[]>();
 const invalidAssets = new Set<string>();
 const inFlightAssetDownloads = new Map<string, Promise<void>>();
+
+export function getPersistedResultMeta(
+  taskId: string,
+  index: number,
+): { originalUrl: string; fileName?: string; mimeType?: string } | undefined {
+  const list = persistedResultMeta.get(taskId);
+  const item = list?.[index];
+  if (!item) return undefined;
+  if (item.fileName && invalidAssets.has(item.fileName)) {
+    return { originalUrl: item.originalUrl, mimeType: item.mimeType };
+  }
+  return item;
+}
+
+export function getExpectedTaskResultSize(
+  task: Pick<Task, "toolResult">,
+  index: number,
+): { width: number; height: number } | undefined {
+  if (task.toolResult?.kind !== "layer-decomposition") return undefined;
+  const layer = task.toolResult.stack?.outputs?.[index];
+  if (
+    layer &&
+    typeof layer.width === "number" &&
+    layer.width > 0 &&
+    typeof layer.height === "number" &&
+    layer.height > 0
+  ) {
+    return {
+      width: Math.round(layer.width),
+      height: Math.round(layer.height),
+    };
+  }
+  return undefined;
+}
+
+function syncPersistedResultMetaFromTasks(
+  tasks: readonly PersistedTask[],
+): void {
+  persistedResultMeta.clear();
+  for (const entry of tasks) {
+    if (!entry?.task?.taskId || !Array.isArray(entry.results)) continue;
+    persistedResultMeta.set(
+      entry.task.taskId,
+      entry.results.map((item) => ({ ...item })),
+    );
+  }
+}
 
 function isNotFoundError(error: unknown): boolean {
   if (!error) return false;
@@ -738,6 +786,7 @@ async function commitIndexNow(
         if (url.startsWith("blob:")) {
           if (
             prevResult?.fileName &&
+            !invalidAssets.has(prevResult.fileName) &&
             existingNames.has(prevResult.fileName)
           ) {
             results.push({ ...prevResult });
@@ -751,6 +800,7 @@ async function commitIndexNow(
         if (/^https?:/i.test(url)) {
           if (
             prevResult?.fileName === expectedFileName &&
+            !invalidAssets.has(expectedFileName) &&
             prevResult.originalUrl === url &&
             existingNames.has(expectedFileName)
           ) {
@@ -1002,7 +1052,9 @@ async function commitIndexNow(
     if (!entry || !Array.isArray(entry.results)) continue;
     if (entry.checkpointFileName) keepNames.add(entry.checkpointFileName);
     for (const result of entry.results ?? []) {
-      if (result?.fileName) keepNames.add(result.fileName);
+      if (result?.fileName && !invalidAssets.has(result.fileName)) {
+        keepNames.add(result.fileName);
+      }
     }
     if (entry.registrationReference) {
       keepNames.add(entry.registrationReference.dataFileName);
@@ -1025,6 +1077,7 @@ async function commitIndexNow(
   await indexFile.write(JSON.stringify(history), {
     format: storageFormats().utf8,
   });
+  syncPersistedResultMetaFromTasks(persistedTasks);
 
   await Promise.all(
     entries
@@ -1156,6 +1209,10 @@ function scheduleRemoteAssetCaching(
             if (deferredHistories.has(asset.taskId)) {
               deferredHistories.set(asset.taskId, nextEntry);
             }
+            persistedResultMeta.set(
+              asset.taskId,
+              nextResults.map((item) => ({ ...item })),
+            );
             return nextEntry;
           }),
         };
@@ -1522,6 +1579,7 @@ async function restoreReferenceImages(
 async function restoreResultUrl(
   folder: RuntimeFolder,
   result: PersistedResult,
+  expectedSize?: { width: number; height: number },
 ): Promise<string> {
   if (!result.fileName) return result.originalUrl;
   const file = await getFile(folder, result.fileName);
@@ -1554,6 +1612,20 @@ async function restoreResultUrl(
     );
     if (corruptReason) {
       throw new Error(corruptReason);
+    }
+    if (
+      expectedSize &&
+      typeof prepared.media.width === "number" &&
+      prepared.media.width > 0 &&
+      typeof prepared.media.height === "number" &&
+      prepared.media.height > 0 &&
+      (prepared.media.width !== expectedSize.width ||
+        prepared.media.height !== expectedSize.height)
+    ) {
+      await file.delete().catch(() => {});
+      throw new Error(
+        `Cached layer dimensions (${prepared.media.width}x${prepared.media.height}) do not match expected (${expectedSize.width}x${expectedSize.height})`,
+      );
     }
     safeBytes = prepared.bytes;
     resolvedMime =
@@ -1634,6 +1706,7 @@ export async function loadPersistedTaskHistory(
         Date.now() - getTaskHistoryRetentionHours() * 60 * 60 * 1000;
       const restored: Record<string, Task> = {};
       deferredHistories.clear();
+      persistedResultMeta.clear();
       for (const persisted of history.tasks) {
         if (
           !persisted?.task?.taskId ||
@@ -1701,9 +1774,13 @@ export async function loadPersistedTaskHistory(
         const resultUrls = options.lazyAssets
           ? persisted.results.map((result) => result.originalUrl || "")
           : await Promise.all(
-              persisted.results.map(async (result) => {
+              persisted.results.map(async (result, index) => {
                 try {
-                  return await restoreResultUrl(folder, result);
+                  return await restoreResultUrl(
+                    folder,
+                    result,
+                    getExpectedTaskResultSize(persisted.task, index),
+                  );
                 } catch (error) {
                   partial = true;
                   console.warn("[TaskHistory] result restore failed", error);
@@ -1830,6 +1907,10 @@ export async function loadPersistedTaskHistory(
         };
         if (options.lazyAssets)
           deferredHistories.set(persisted.task.taskId, persisted);
+        persistedResultMeta.set(
+          persisted.task.taskId,
+          persisted.results.map((item) => ({ ...item })),
+        );
       }
       markReady();
       reportHistoryIssue(partial ? "partial" : null);
@@ -1864,17 +1945,32 @@ export async function loadDeferredHistoryAssets(
     | "eraseMask"
     | "selectionMask"
     | "referenceImages"
-  >
+  > & { repaired?: boolean }
 > {
   return enqueueHistoryIo(async () => {
     const persisted = deferredHistories.get(taskId);
     const folder = await getHistoryFolder(false);
     if (!persisted || !folder) throw new Error("Cached task is unavailable");
     const resultUrls: string[] = [];
-    for (const result of persisted.results) {
+    let repaired = false;
+    for (let index = 0; index < persisted.results.length; index++) {
+      const result = persisted.results[index];
+      const expectedSize = getExpectedTaskResultSize(persisted.task, index);
       try {
-        resultUrls.push(await restoreResultUrl(folder, result));
+        resultUrls.push(await restoreResultUrl(folder, result, expectedSize));
       } catch (error) {
+        repaired = true;
+        if (result.fileName) {
+          invalidAssets.add(result.fileName);
+          delete result.fileName;
+          const cachedList = persistedResultMeta.get(taskId);
+          if (cachedList?.[index]) {
+            cachedList[index] = {
+              originalUrl: result.originalUrl,
+              mimeType: result.mimeType,
+            };
+          }
+        }
         reportHistoryIssue("partial");
         console.warn("[TaskHistory] cached image unavailable", error);
         resultUrls.push(result.originalUrl || "");
@@ -1923,6 +2019,7 @@ export async function loadDeferredHistoryAssets(
       eraseMask,
       selectionMask,
       ...(referenceImages !== undefined ? { referenceImages } : {}),
+      ...(repaired ? { repaired: true } : {}),
     };
   });
 }
@@ -1990,6 +2087,7 @@ export async function clearPersistedTaskHistory(): Promise<void> {
       console.log("[TaskHistory] cleared");
       useHistoryHealth.setState({ cacheBytes: 0 });
       deferredHistories.clear();
+      persistedResultMeta.clear();
       invalidAssets.clear();
     } catch (error) {
       if (historyOperationVersion === operationVersion) {

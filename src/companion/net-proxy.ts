@@ -117,8 +117,60 @@ export function createProxiedWebSocketClass(
   };
 }
 
+let activeDesktopNetProxy: NetProxyConfig | null = null;
+
+export function getCompanionProxyOrigin(): string | null {
+  if (!activeDesktopNetProxy?.proxyBaseUrl) return null;
+  try {
+    return new URL(activeDesktopNetProxy.proxyBaseUrl).origin;
+  } catch {
+    return null;
+  }
+}
+
+export function buildCompanionHistoryAssetUrl(
+  fileName: string,
+  options: {
+    maxEdge?: number;
+    expectedWidth?: number;
+    expectedHeight?: number;
+  } = {},
+): string | null {
+  if (!activeDesktopNetProxy?.proxyBaseUrl || !activeDesktopNetProxy.proxyToken) {
+    return null;
+  }
+  const cleanName = fileName.trim();
+  if (!cleanName || !/^[a-zA-Z0-9._-]+$/.test(cleanName)) return null;
+  const base = activeDesktopNetProxy.proxyBaseUrl.replace(/\/+$/, "");
+  const params = new URLSearchParams({
+    token: activeDesktopNetProxy.proxyToken,
+    file: cleanName,
+  });
+  if (
+    typeof options.maxEdge === "number" &&
+    Number.isFinite(options.maxEdge) &&
+    options.maxEdge > 0
+  ) {
+    params.set("maxEdge", String(Math.round(options.maxEdge)));
+  }
+  if (
+    typeof options.expectedWidth === "number" &&
+    options.expectedWidth > 0 &&
+    typeof options.expectedHeight === "number" &&
+    options.expectedHeight > 0
+  ) {
+    params.set("expectedW", String(Math.round(options.expectedWidth)));
+    params.set("expectedH", String(Math.round(options.expectedHeight)));
+  }
+  return `${base}/local-asset?${params.toString()}`;
+}
+
 export function installDesktopNetProxy(cfg: NetProxyConfig): void {
   if (!cfg.proxyBaseUrl || !cfg.proxyToken) return;
+  activeDesktopNetProxy = {
+    proxyBaseUrl: cfg.proxyBaseUrl,
+    proxyToken: cfg.proxyToken,
+  };
   const nativeFetch = globalThis.fetch.bind(globalThis) as (
     input: RequestInfo | URL,
     init?: RequestInit,

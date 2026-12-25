@@ -7,6 +7,12 @@ import {
   getUpscaleModel,
   normalizeUpscaleParams,
 } from "../../../../infrastructure/ai-sdk/upscale-models";
+import {
+  encodedMediaFromDataUrl,
+  executeComfyToolWorkflow,
+  isComfyModelId,
+} from "../../../../infrastructure/comfyui";
+import { getComfyUiConfig } from "../../../../infrastructure/storage";
 import { captureUpscaleSource } from "../../../../photoshop/queries/upscale-source";
 import type { DocumentTargetSnapshot } from "../../../../photoshop/queries/document-identity";
 import { t } from "../../../../i18n";
@@ -26,9 +32,16 @@ export async function runUpscale(options: {
 }): Promise<UpscaleResult> {
   const model = getUpscaleModel(options.modelId);
   const params = normalizeUpscaleParams(model.id, options.params);
-  await assertProviderReadyForSubmission(model.providerId, {
-    missingKeyMessage: t("upscale_missing_key"),
-  });
+  const isComfy = isComfyModelId(model.id);
+  if (isComfy) {
+    if (!getComfyUiConfig().enabled) {
+      throw new Error(t("comfy_error_disabled"));
+    }
+  } else {
+    await assertProviderReadyForSubmission(model.providerId, {
+      missingKeyMessage: t("upscale_missing_key"),
+    });
+  }
   const check = () => {
     if (options.isCancelled()) throw new Error("Cancelled");
   };
@@ -40,17 +53,43 @@ export async function runUpscale(options: {
   );
   options.onCaptured?.(source);
   check();
-  assertProviderEnabledForSubmission(model.providerId);
+  if (!isComfy) {
+    assertProviderEnabledForSubmission(model.providerId);
+  }
   options.onStage("generate");
-  const urls = await getDefaultSdkGenerationBridge().generate({
-    legacyModelId: model.id,
-    requestId:
-      options.requestId ??
-      `upscale-${Date.now()}-${Math.random().toString(36).slice(2)}`,
-    onPending: options.onPending,
-    payload: { upscaleParams: params, _imagesToUpload: [image] },
-    isCancelled: options.isCancelled,
-  });
+  const requestId =
+    options.requestId ??
+    `upscale-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  const comfyParams: Record<string, string | number | boolean> = {};
+  for (const [k, v] of Object.entries(params)) {
+    if (
+      typeof v === "string" ||
+      typeof v === "number" ||
+      typeof v === "boolean"
+    ) {
+      comfyParams[k] = v;
+    }
+  }
+  const urls = isComfy
+    ? (
+        await executeComfyToolWorkflow({
+          modelId: model.id,
+          requestId,
+          sourceMedia: encodedMediaFromDataUrl(image),
+          width: source.bounds?.width ?? source.width,
+          height: source.bounds?.height ?? source.height,
+          comfyParams,
+          isCancelled: options.isCancelled,
+          onPending: options.onPending,
+        })
+      ).resultUrls
+    : await getDefaultSdkGenerationBridge().generate({
+        legacyModelId: model.id,
+        requestId,
+        onPending: options.onPending,
+        payload: { upscaleParams: params, _imagesToUpload: [image] },
+        isCancelled: options.isCancelled,
+      });
   check();
   if (!urls[0]) throw new Error(t("upscale_empty_result"));
   return { url: urls[0], source, name: `${model.name} - ${t("tool_upscale")}` };

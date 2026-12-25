@@ -19,6 +19,8 @@ export type ComfyWorkflowCategory =
   | "generate"
   | "erase"
   | "upscale"
+  | "outpaint"
+  | "layer_decomposition"
   | "tool";
 
 export type ComfyOutputRole =

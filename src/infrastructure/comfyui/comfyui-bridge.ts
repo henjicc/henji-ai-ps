@@ -424,12 +424,18 @@ export function compileRuntimePrompt(
     );
     const maxRefs = refBinding?.maxCount ?? refPaths.length;
     const slicedRefs = refPaths.slice(0, maxRefs);
+    const explicitTaskMode = payload._comfyTaskMode;
     const taskMode =
-      payload._comfyIsEditMode === true
-        ? ("edit" as const)
-        : payload._comfyIsEditMode === false
-          ? ("generate" as const)
-          : undefined;
+      explicitTaskMode === "auto" ||
+      explicitTaskMode === "generate" ||
+      explicitTaskMode === "edit" ||
+      explicitTaskMode === "erase"
+        ? explicitTaskMode
+        : payload._comfyIsEditMode === true
+          ? ("edit" as const)
+          : payload._comfyIsEditMode === false
+            ? ("generate" as const)
+            : undefined;
     node.inputs.media = buildHenjiccMediaStateJson(String(node.inputs.media), {
       sourcePath:
         inputs.sourceImage?.nodeId === nodeId ? input.uploadedSourcePath : undefined,

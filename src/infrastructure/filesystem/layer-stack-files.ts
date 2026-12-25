@@ -1,3 +1,4 @@
+import { getCompanionProxyOrigin } from "../../companion/net-proxy";
 import { uxp } from "../../globals";
 import { readImageBytes } from "../network/read-image";
 import {
@@ -93,6 +94,19 @@ function isAllowedHttpUrl(
   return false;
 }
 
+function isCompanionLocalAssetUrl(url: string): boolean {
+  const proxyOrigin = getCompanionProxyOrigin();
+  if (!proxyOrigin || !/^http:\/\//i.test(url)) return false;
+  try {
+    const parsed = new URL(url);
+    return (
+      parsed.origin === proxyOrigin && parsed.pathname === "/local-asset"
+    );
+  } catch {
+    return false;
+  }
+}
+
 /** Check whether a layer image URL is permitted under the current origin policy. */
 export function isAllowedLayerImageUrl(
   url: string,
@@ -101,6 +115,7 @@ export function isAllowedLayerImageUrl(
   if (!url) return false;
   if (isSupportedDataUrl(url)) return true;
   if (/^https:\/\//i.test(url) || url.startsWith("blob:")) return true;
+  if (isCompanionLocalAssetUrl(url)) return true;
   return isAllowedHttpUrl(url, allowedHttpOrigins);
 }
 
@@ -123,6 +138,7 @@ export async function downloadLayerFile(
     if (
       !/^https:\/\//i.test(url) &&
       !url.startsWith("blob:") &&
+      !isCompanionLocalAssetUrl(url) &&
       !isAllowedHttpUrl(url, options.allowedHttpOrigins)
     ) {
       throw new Error("Invalid layer image URL");

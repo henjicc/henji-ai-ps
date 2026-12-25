@@ -45,7 +45,16 @@ import {
   isValidWorkflowPackage,
   type ComfyWorkflowRecord,
 } from "./workflow-repository";
-import { compileWorkflowToModel } from "./workflow-to-model";
+import {
+  comfyWorkflowCache,
+  findComfyWorkflowRecordByModelId,
+  getComfyObjectInfoCache,
+  getEnabledComfyWorkflowRecordsByCategory,
+} from "./workflow-cache";
+import {
+  compileWorkflowToModel,
+  isCreateTabComfyWorkflow,
+} from "./workflow-to-model";
 
 export interface ComfyGrayscaleImage {
   width: number;
@@ -95,8 +104,6 @@ let defaultClient: ComfyUiClient | null = null;
 let defaultRepository: ComfyWorkflowRepository | null = null;
 let defaultBridge: ComfyUiGenerationBridge | null = null;
 
-let objectInfoCache: Record<string, unknown> = {};
-let workflowRecordsCache: ComfyWorkflowRecord[] = [];
 let cachedCapabilities: { baseUrl: string; caps: ComfyCapabilities } | null =
   null;
 let cachedTelemetry: {
@@ -158,9 +165,9 @@ export function configureComfyUiRuntimeForTests(overrides: {
     defaultRepository = overrides.repository ?? null;
   if ("bridge" in overrides) defaultBridge = overrides.bridge ?? null;
   if ("records" in overrides)
-    workflowRecordsCache = [...(overrides.records ?? [])];
+    comfyWorkflowCache.records = [...(overrides.records ?? [])];
   if ("objectInfo" in overrides)
-    objectInfoCache = { ...(overrides.objectInfo ?? {}) };
+    comfyWorkflowCache.objectInfo = { ...(overrides.objectInfo ?? {}) };
   if ("capabilities" in overrides)
     cachedCapabilities = overrides.capabilities ?? null;
   if ("telemetry" in overrides) cachedTelemetry = overrides.telemetry ?? null;
@@ -170,8 +177,8 @@ export function resetComfyUiRuntimeForTests(): void {
   defaultClient = null;
   defaultRepository = null;
   defaultBridge = null;
-  objectInfoCache = {};
-  workflowRecordsCache = [];
+  comfyWorkflowCache.objectInfo = {};
+  comfyWorkflowCache.records = [];
   cachedCapabilities = null;
   cachedTelemetry = null;
   lastAutoSyncAttemptAt = 0;
@@ -240,7 +247,10 @@ async function refreshObjectInfoForRecords(
       config,
       classes,
     );
-    objectInfoCache = { ...objectInfoCache, ...fetched };
+    comfyWorkflowCache.objectInfo = {
+      ...comfyWorkflowCache.objectInfo,
+      ...fetched,
+    };
   } catch (error) {
     console.warn(
       "[ComfyUI] Failed to refresh /object_info for dynamic enums:",
@@ -260,13 +270,19 @@ export function syncComfyModelsToManager(): Model[] {
     return [];
   }
 
-  const compiled = workflowRecordsCache
-    .filter((rec) => rec.enabled && !rec.hidden)
-    .map((rec) => compileWorkflowToModel(rec.pkg, objectInfoCache));
+  const compiled = comfyWorkflowCache.records
+    .filter((rec) => rec.enabled && !rec.hidden && isCreateTabComfyWorkflow(rec.pkg))
+    .map((rec) => compileWorkflowToModel(rec.pkg, comfyWorkflowCache.objectInfo));
 
   ModelManager.setDynamicModels("comfyui", compiled);
   return compiled;
 }
+
+export {
+  findComfyWorkflowRecordByModelId,
+  getComfyObjectInfoCache,
+  getEnabledComfyWorkflowRecordsByCategory,
+};
 
 /**
  * Boot-time hydration: reconciles the installer/plugin shared sync file,
@@ -285,13 +301,13 @@ export async function hydrateComfyUiWorkflows(): Promise<ComfyWorkflowRecord[]> 
   let records: ComfyWorkflowRecord[] = [];
   try {
     records = await getDefaultComfyWorkflowRepository().list();
-    workflowRecordsCache = records;
+    comfyWorkflowCache.records = records;
   } catch (error) {
     console.warn(
       "[ComfyUI] Local workflow hydration failed:",
       sanitizeLogValue(error),
     );
-    workflowRecordsCache = [];
+    comfyWorkflowCache.records = [];
   }
 
   syncComfyModelsToManager();
@@ -328,12 +344,12 @@ export async function hydrateComfyUiWorkflows(): Promise<ComfyWorkflowRecord[]> 
 }
 
 export function getCachedComfyWorkflowRecords(): ComfyWorkflowRecord[] {
-  return [...workflowRecordsCache];
+  return [...comfyWorkflowCache.records];
 }
 
 export async function listComfyWorkflowRecords(): Promise<ComfyWorkflowRecord[]> {
   const records = await getDefaultComfyWorkflowRepository().list();
-  workflowRecordsCache = records;
+  comfyWorkflowCache.records = records;
   syncComfyModelsToManager();
   return records;
 }
@@ -341,13 +357,13 @@ export async function listComfyWorkflowRecords(): Promise<ComfyWorkflowRecord[]>
 export function getComfyWorkflowPackage(
   workflowId: string,
 ): HenjiWorkflowPackage | undefined {
-  return workflowRecordsCache.find((rec) => rec.pkg.id === workflowId)?.pkg;
+  return comfyWorkflowCache.records.find((rec) => rec.pkg.id === workflowId)?.pkg;
 }
 
 export function getComfyWorkflowModelOverrides(
   workflowId: string,
 ): Record<string, string> | undefined {
-  const overrides = workflowRecordsCache.find(
+  const overrides = comfyWorkflowCache.records.find(
     (rec) => rec.pkg.id === workflowId,
   )?.modelOverrides;
   return overrides && Object.keys(overrides).length > 0
@@ -373,7 +389,7 @@ export async function saveComfyWorkflowModelOverrides(
     workflowId,
     merged,
   );
-  workflowRecordsCache = await getDefaultComfyWorkflowRepository().list();
+  comfyWorkflowCache.records = await getDefaultComfyWorkflowRepository().list();
   return updated;
 }
 
@@ -384,15 +400,15 @@ export async function resolveComfyWorkflowPackage(
   if (cached) return cached;
   const fromDisk = await getDefaultComfyWorkflowRepository().get(workflowId);
   if (fromDisk) {
-    const idx = workflowRecordsCache.findIndex(
+    const idx = comfyWorkflowCache.records.findIndex(
       (rec) => rec.pkg.id === workflowId,
     );
     if (idx >= 0) {
-      workflowRecordsCache = workflowRecordsCache.map((rec, i) =>
+      comfyWorkflowCache.records = comfyWorkflowCache.records.map((rec, i) =>
         i === idx ? fromDisk : rec,
       );
     } else {
-      workflowRecordsCache = [...workflowRecordsCache, fromDisk];
+      comfyWorkflowCache.records = [...comfyWorkflowCache.records, fromDisk];
     }
     return fromDisk.pkg;
   }
@@ -419,7 +435,7 @@ export async function testComfyUiConnection(
     }
   }
 
-  await refreshObjectInfoForRecords(config, workflowRecordsCache);
+  await refreshObjectInfoForRecords(config, comfyWorkflowCache.records);
   syncComfyModelsToManager();
   return caps;
 }
@@ -786,7 +802,7 @@ export async function syncRemoteComfyWorkflowsIfChanged(
     if (!cfg.enabled || !cfg.baseUrl.trim()) {
       return {
         changed: false,
-        records: [...workflowRecordsCache],
+        records: [...comfyWorkflowCache.records],
         syncedCount: 0,
       };
     }
@@ -797,7 +813,7 @@ export async function syncRemoteComfyWorkflowsIfChanged(
   if (!options.force && now - lastAutoSyncAttemptAt < cooldown) {
     return {
       changed: false,
-      records: [...workflowRecordsCache],
+      records: [...comfyWorkflowCache.records],
       syncedCount: 0,
     };
   }
@@ -814,12 +830,12 @@ export async function syncRemoteComfyWorkflowsIfChanged(
     const summaries = await client.listRemoteWorkflows(config);
 
     const localById = new Map(
-      workflowRecordsCache.map((rec) => [rec.pkg.id, rec]),
+      comfyWorkflowCache.records.map((rec) => [rec.pkg.id, rec]),
     );
     const remoteIds = new Set(summaries.map((s) => s.id));
 
     let hasChanges = false;
-    for (const rec of workflowRecordsCache) {
+    for (const rec of comfyWorkflowCache.records) {
       if (rec.source === "synced" && !remoteIds.has(rec.pkg.id)) {
         hasChanges = true;
         break;
@@ -845,7 +861,7 @@ export async function syncRemoteComfyWorkflowsIfChanged(
     if (!hasChanges) {
       return {
         changed: false,
-        records: [...workflowRecordsCache],
+        records: [...comfyWorkflowCache.records],
         syncedCount: summaries.length,
       };
     }
@@ -854,7 +870,7 @@ export async function syncRemoteComfyWorkflowsIfChanged(
       packagesToPersist,
       { source: "synced", pruneMissingSynced: true },
     );
-    workflowRecordsCache = records;
+    comfyWorkflowCache.records = records;
 
     await refreshObjectInfoForRecords(config, records);
     syncComfyModelsToManager();
@@ -893,7 +909,7 @@ export async function syncRemoteComfyWorkflows(
     packages,
     { source: "synced", pruneMissingSynced: true },
   );
-  workflowRecordsCache = records;
+  comfyWorkflowCache.records = records;
 
   await refreshObjectInfoForRecords(config, records);
   syncComfyModelsToManager();
@@ -938,7 +954,7 @@ export async function importLocalComfyWorkflowJson(
   let pkg: HenjiWorkflowPackage;
   if (isValidWorkflowPackage(parsed)) {
     const compat = assessPsCompatibility(parsed.prompt, {
-      objectInfo: objectInfoCache,
+      objectInfo: comfyWorkflowCache.objectInfo,
     });
     if (!compat.compatible && parsed.binding.outputs.length === 0) {
       throw new Error(formatIncompatibilityError(compat));
@@ -946,14 +962,14 @@ export async function importLocalComfyWorkflowJson(
     pkg = parsed;
   } else if (isComfyApiPrompt(parsed)) {
     const compat = assessPsCompatibility(parsed, {
-      objectInfo: objectInfoCache,
+      objectInfo: comfyWorkflowCache.objectInfo,
     });
     if (!compat.compatible) {
       throw new Error(formatIncompatibilityError(compat));
     }
     pkg = analyzeComfyApiPrompt(parsed, {
       name: stripJsonExtension(fileName),
-      objectInfo: objectInfoCache,
+      objectInfo: comfyWorkflowCache.objectInfo,
     });
   } else {
     throw new Error(t("comfy_error_invalid_api_prompt"));
@@ -962,7 +978,7 @@ export async function importLocalComfyWorkflowJson(
   const saved = await getDefaultComfyWorkflowRepository().upsert(pkg, {
     source: "imported",
   });
-  workflowRecordsCache = await getDefaultComfyWorkflowRepository().list();
+  comfyWorkflowCache.records = await getDefaultComfyWorkflowRepository().list();
   syncComfyModelsToManager();
   return saved;
 }
@@ -992,7 +1008,7 @@ export async function toggleComfyWorkflowEnabled(
     enabled,
   });
   const records = await getDefaultComfyWorkflowRepository().list();
-  workflowRecordsCache = records;
+  comfyWorkflowCache.records = records;
   syncComfyModelsToManager();
   return records;
 }
@@ -1002,7 +1018,7 @@ export async function deleteComfyWorkflow(
 ): Promise<ComfyWorkflowRecord[]> {
   await getDefaultComfyWorkflowRepository().remove(workflowId);
   const records = await getDefaultComfyWorkflowRepository().list();
-  workflowRecordsCache = records;
+  comfyWorkflowCache.records = records;
   syncComfyModelsToManager();
   return records;
 }
@@ -1204,7 +1220,10 @@ export async function runComfyWorkflowPreflight(
           config,
           classesMissingOptions,
         );
-        objectInfoCache = { ...objectInfoCache, ...fetched };
+        comfyWorkflowCache.objectInfo = {
+      ...comfyWorkflowCache.objectInfo,
+      ...fetched,
+    };
         result = {
           ...result,
           missingModels: result.missingModels.map((m) => {
@@ -1238,7 +1257,10 @@ export async function runComfyWorkflowPreflight(
       config,
       effectivePkg.requirements.nodeClasses,
     );
-    objectInfoCache = { ...objectInfoCache, ...fetchedInfo };
+    comfyWorkflowCache.objectInfo = {
+      ...comfyWorkflowCache.objectInfo,
+      ...fetchedInfo,
+    };
     syncComfyModelsToManager();
     result = runClientSidePreflight(effectivePkg, fetchedInfo);
   }

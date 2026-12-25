@@ -852,6 +852,54 @@ describe("ComfyUI graph analyzer", () => {
     expect(paramIds).not.toContain("node_13_value");
     expect(paramIds).toContain("node_14_value");
   });
+
+  it("detects layer_decomposition for EmptyQwenImageLayeredLatentImage and respects explicit outpaint category", () => {
+    const layeredPrompt: ComfyApiPrompt = {
+      "1": { class_type: "LoadImage", inputs: { image: "src.png" } },
+      "2": {
+        class_type: "TextEncodeQwenImageEdit",
+        inputs: { image: ["1", 0], prompt: "" },
+      },
+      "3": {
+        class_type: "EmptyQwenImageLayeredLatentImage",
+        inputs: { width: 1024, height: 1024, layers: 4, batch_size: 1 },
+      },
+      "4": {
+        class_type: "KSampler",
+        inputs: {
+          positive: ["2", 0],
+          latent_image: ["3", 0],
+          seed: 1,
+          steps: 20,
+          cfg: 4,
+          denoise: 1,
+        },
+      },
+      "5": { class_type: "SaveImage", inputs: { images: ["4", 0] } },
+    };
+    const layeredPkg = analyzeComfyApiPrompt(layeredPrompt, {
+      name: "Qwen Layered Split",
+    });
+    expect(layeredPkg.category).toBe("layer_decomposition");
+    expect(layeredPkg.binding.outputs[0]).toMatchObject({
+      nodeId: "5",
+      role: "layer_stack",
+    });
+    expect(layeredPkg.binding.cropStitch?.enabled ?? false).toBe(false);
+
+    const outpaintPrompt: ComfyApiPrompt = {
+      "1": { class_type: "LoadImage", inputs: { image: "src.png" } },
+      "2": { class_type: "VAEEncodeForInpaint", inputs: { pixels: ["1", 0], mask: ["1", 1] } },
+      "3": { class_type: "KSampler", inputs: { latent_image: ["2", 0], seed: 1, denoise: 1 } },
+      "4": { class_type: "SaveImage", inputs: { images: ["3", 0] } },
+    };
+    const outpaintPkg = analyzeComfyApiPrompt(outpaintPrompt, {
+      name: "Local Outpaint",
+      overrides: { category: "outpaint" },
+    });
+    expect(outpaintPkg.category).toBe("outpaint");
+    expect(outpaintPkg.binding.cropStitch?.enabled ?? false).toBe(false);
+  });
 });
 
 // The same fixture is tested in ComfyUI-Henjicc against its own analyzer.

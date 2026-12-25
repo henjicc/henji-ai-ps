@@ -57,9 +57,27 @@ function canUseBuiltInPrompt(pkg: HenjiWorkflowPackage): boolean {
   const { outputs } = pkg.binding;
   const isFixedTask =
     pkg.category === "upscale" ||
+    pkg.category === "layer_decomposition" ||
     (outputs.length > 0 &&
       outputs.every((output) => FIXED_TASK_ROLES.has(output.role)));
   return isFixedTask && hasBuiltInPrompt(pkg);
+}
+
+/**
+ * Dedicated tool-only workflows (`upscale`, `erase`, `outpaint`, `layer_decomposition`)
+ * route into their respective Tools panels rather than cluttering the Create tab dropdown,
+ * unless they explicitly opt into `edit` / `generate` / `tool` via `supportedModes`.
+ */
+export function isCreateTabComfyWorkflow(pkg: HenjiWorkflowPackage): boolean {
+  const modes =
+    pkg.supportedModes && pkg.supportedModes.length > 0
+      ? pkg.supportedModes
+      : [pkg.category];
+  return (
+    modes.includes("edit") ||
+    modes.includes("generate") ||
+    modes.includes("tool")
+  );
 }
 
 function resolveParamOptions(
@@ -142,6 +160,8 @@ export function compileWorkflowToModel(
     modes.includes("edit") ||
     modes.includes("erase") ||
     modes.includes("upscale") ||
+    modes.includes("outpaint") ||
+    modes.includes("layer_decomposition") ||
     (modes.includes("tool") && Boolean(pkg.binding.inputs.sourceImage));
   const supportsGenerate =
     modes.includes("generate") ||

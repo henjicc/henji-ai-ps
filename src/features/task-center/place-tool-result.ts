@@ -3,8 +3,9 @@ import {
   placeUpscaleResult,
   type UpscaleDestination,
 } from "../../photoshop/commands/upscale-result";
+import { getComfyAllowedHttpOrigins } from "../../infrastructure/comfyui";
 import { useTaskStore } from "../../store/task-store";
-import { LAYER_DECOMPOSITION_MODELS } from "../tools/layer-decomposition/models";
+import { findLayerDecompositionModelById } from "../tools/layer-decomposition/models";
 import {
   globalPlacementChain,
   placeComfyTaskResult,
@@ -111,9 +112,7 @@ async function executeToolTaskPlacement(
 
   if (result.kind === "layer-decomposition") {
     if (!result.stack) throw new Error("Missing layer stack result");
-    const decompModel = LAYER_DECOMPOSITION_MODELS.find(
-      (item) => item.id === task.modelId,
-    );
+    const decompModel = findLayerDecompositionModelById(task.modelId);
     const groupName = decompModel
       ? `${decompModel.modelName} - 图层分离`
       : undefined;
@@ -128,7 +127,10 @@ async function executeToolTaskPlacement(
         },
         { ...result.source, documentId: task.documentId },
         isCancelled,
-        groupName ? { groupName } : undefined,
+        {
+          ...(groupName ? { groupName } : {}),
+          allowedHttpOrigins: getComfyAllowedHttpOrigins(),
+        },
       ),
     );
     if (isCancelled()) throw new Error("Cancelled");

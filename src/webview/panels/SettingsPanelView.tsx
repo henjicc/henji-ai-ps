@@ -540,8 +540,32 @@ function ComfyDetailView({
                   gap: "8px",
                 }}
               >
-                <div style={{ minWidth: 0 }}>
+                <div
+                  style={{
+                    minWidth: 0,
+                    display: "flex",
+                    alignItems: "center",
+                    gap: "6px",
+                    flexWrap: "wrap",
+                  }}
+                >
                   <div className="ps-prop-model-name">{record.name}</div>
+                  <span
+                    className="ps-chip"
+                    style={{
+                      fontSize: "10px",
+                      padding: "1px 6px",
+                      lineHeight: "15px",
+                      opacity: 0.85,
+                    }}
+                  >
+                    {(record.supportedModes?.length
+                      ? record.supportedModes
+                      : [record.category]
+                    )
+                      .map((mode) => t(`comfy_cat_${mode}`))
+                      .join(" · ")}
+                  </span>
                 </div>
                 <PsSwitch
                   checked={record.enabled}

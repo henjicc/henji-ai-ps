@@ -1132,4 +1132,101 @@ describe("task history persistence", () => {
 
     await clearPersistedTaskHistory();
   });
+
+  it("self-heals layer-decomposition cache files whose actual dimensions diverge from declared stack metadata", async () => {
+    const png1x1 = encodePng(new Uint8Array([255, 0, 0, 255]), 1, 1, 4);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() =>
+        Promise.resolve(
+          new Response(png1x1.slice().buffer, {
+            status: 200,
+            headers: { "content-type": "image/png" },
+          }),
+        ),
+      ),
+    );
+    const task = makeTask("decomp-self-heal", {
+      tabType: "layer-decomposition",
+      registrationReference: null,
+      resultUrls: [
+        "https://example.com/layer-0.png",
+        "https://example.com/layer-1.png",
+      ],
+      toolResult: {
+        kind: "layer-decomposition",
+        source: {
+          documentId: 1,
+          width: 1280,
+          height: 1460,
+          inputWidth: 1280,
+          inputHeight: 1460,
+        },
+        stack: {
+          version: 1,
+          kind: "layer-stack",
+          primary: {
+            version: 1,
+            sourceOutputIndex: 0,
+            zIndex: 0,
+            role: "base",
+            name: "底图",
+            url: "https://example.com/layer-0.png",
+            width: 1,
+            height: 1,
+            format: "png",
+          },
+          outputs: [
+            {
+              version: 1,
+              sourceOutputIndex: 0,
+              zIndex: 0,
+              role: "base",
+              name: "底图",
+              url: "https://example.com/layer-0.png",
+              width: 1,
+              height: 1,
+              format: "png",
+            },
+            {
+              version: 1,
+              sourceOutputIndex: 1,
+              zIndex: 1,
+              role: "content",
+              name: "前景",
+              url: "https://example.com/layer-1.png",
+              width: 240,
+              height: 320,
+              format: "png",
+            },
+          ],
+          metadata: {
+            colorSpace: "srgb",
+            alphaMode: "straight",
+            compositeOperation: "source-over",
+            order: "bottom-to-top",
+          },
+        },
+      },
+    });
+
+    await persistTaskHistoryImmediately({ [task.taskId]: task });
+    const folder = (await dataFolder.getEntry(
+      HISTORY_FOLDER_NAME,
+    )) as MemoryFolder;
+    expect(folder.entries.has("decomp-self-heal_result_0.bin")).toBe(true);
+    expect(folder.entries.has("decomp-self-heal_result_1.bin")).toBe(true);
+
+    // Lazy restore followed by deferred hydration detects that result_1.bin is 1x1 != 240x320,
+    // deletes the corrupt cache file, and falls back to the real remote URL.
+    await loadPersistedTaskHistory({ lazyAssets: true });
+    const hydrated = await loadDeferredHistoryAssets(task.taskId);
+    expect(hydrated.repaired).toBe(true);
+    expect(hydrated.resultUrls[0]).toBe("blob:restored-result");
+    expect(hydrated.resultUrls[1]).toBe("https://example.com/layer-1.png");
+    expect(folder.entries.has("decomp-self-heal_result_0.bin")).toBe(true);
+    expect(folder.entries.has("decomp-self-heal_result_1.bin")).toBe(false);
+
+    await clearPersistedTaskHistory();
+  });
 });

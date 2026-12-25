@@ -2,6 +2,11 @@ import type { GenerationPack } from "@henjicc/ai-sdk/generation/core";
 import type { Model } from "../../core/types";
 import { ModelManager } from "../../core/models/model-manager";
 import type { SdkGenerationBinding } from "../../infrastructure/ai-sdk/generation-bindings/shared";
+import {
+  getComfyObjectInfoCache,
+  getEnabledComfyWorkflowRecordsByCategory,
+} from "../../infrastructure/comfyui/workflow-cache";
+import { compileWorkflowToModel } from "../../infrastructure/comfyui/workflow-to-model";
 import { isProviderEnabled } from "../../infrastructure/storage";
 import falImageAppsV2Outpaint, {
   FAL_OUTPAINT_LIMITS,
@@ -162,6 +167,33 @@ export function getOutpaintSelectableModels(
   }));
 
   const seen = new Set(nativeEntries.map((item) => item.id));
+  const comfyOutpaintEntries: OutpaintSelectableModel[] = [];
+  if (isProviderAllowed("comfyui", enabledProviderIds)) {
+    const objectInfo = getComfyObjectInfoCache();
+    for (const rec of getEnabledComfyWorkflowRecordsByCategory("outpaint")) {
+      const compiled = compileWorkflowToModel(rec.pkg, objectInfo);
+      if (seen.has(compiled.id)) continue;
+      const hidden = ModelManager.isModelHidden(compiled.id);
+      if (!includeHidden && hidden) continue;
+      seen.add(compiled.id);
+      comfyOutpaintEntries.push({
+        id: compiled.id,
+        name: compiled.name,
+        provider: compiled.provider,
+        providerId: "comfyui",
+        kind: "comfyui-workflow",
+        isNativeOutpaint: false,
+        isComfyUi: true,
+        promptOptional: Boolean(
+          compiled.capabilities?.promptOptionalEdit ??
+            compiled.capabilities?.promptOptional,
+        ),
+        hidden,
+        editModel: compiled,
+      });
+    }
+  }
+
   const baseModels = enabledProviderIds
     ? ModelManager.getAllModels().filter((model) =>
         isProviderAllowed(
@@ -198,7 +230,7 @@ export function getOutpaintSelectableModels(
     });
   }
 
-  return [...nativeEntries, ...editEntries];
+  return [...nativeEntries, ...comfyOutpaintEntries, ...editEntries];
 }
 
 export function findOutpaintSelectableModel(

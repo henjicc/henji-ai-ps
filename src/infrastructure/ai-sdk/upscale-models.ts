@@ -5,6 +5,17 @@ import { pack as bria } from "@henjicc/ai-sdk/models/fal/bria-creative-upscale";
 import { pack as ideogram } from "@henjicc/ai-sdk/models/fal/ideogram-upscale";
 import { pack as briaExact } from "@henjicc/ai-sdk/models/fal/bria-upscale-exact";
 import { pack as kandinskySr2 } from "@henjicc/ai-sdk/models/fal/kandinsky-image-sr-2";
+import {
+  findComfyWorkflowRecordByModelId,
+  getComfyObjectInfoCache,
+  getEnabledComfyWorkflowRecordsByCategory,
+} from "../comfyui/workflow-cache";
+import type { ComfyWorkflowRecord } from "../comfyui/workflow-repository";
+import {
+  compileWorkflowToModel,
+  isComfyModelId,
+  toComfyModelId,
+} from "../comfyui/workflow-to-model";
 import { isProviderEnabled } from "../storage";
 import type { SdkGenerationParams } from "./generation-bindings/shared";
 
@@ -27,28 +38,122 @@ const names = [
   "Kandinsky SR 2",
 ];
 
-export const UPSCALE_MODELS = PHOTOSHOP_UPSCALE_PACKS.map((pack, index) => {
+export interface UpscaleParamDescriptor {
+  id: string;
+  transferKey?: string;
+  label?: string;
+  type: "dropdown" | "number" | "switch" | "text";
+  default: string | number | boolean;
+  order: number;
+  min?: number;
+  max?: number;
+  step?: number;
+  valueType?: "string" | "number";
+  options?: ReadonlyArray<{ value: string | number; label?: string; disabled?: boolean }>;
+  visible?: { condition: (values: SdkGenerationParams) => boolean };
+}
+
+export interface UpscaleModelDescriptor {
+  id: string;
+  name: string;
+  providerId: string;
+  params: ReadonlyArray<UpscaleParamDescriptor>;
+}
+
+export const UPSCALE_MODELS: UpscaleModelDescriptor[] = PHOTOSHOP_UPSCALE_PACKS.map((pack, index) => {
   const model = pack.models[0];
   return {
     id: model.meta.id,
     name: names[index],
     providerId: model.meta.provider.toLowerCase(),
-    params: model.params,
+    params: model.params as unknown as ReadonlyArray<UpscaleParamDescriptor>,
   };
 });
 
-export function getUpscaleModels() {
-  return UPSCALE_MODELS.filter((item) => isProviderEnabled(item.providerId));
+function compileComfyUpscaleRecord(
+  rec: ComfyWorkflowRecord,
+): UpscaleModelDescriptor {
+  const compiled = compileWorkflowToModel(rec.pkg, getComfyObjectInfoCache());
+  const params: UpscaleParamDescriptor[] = [];
+  let order = 0;
+  for (const ctrl of compiled.uiControls ?? []) {
+    if (ctrl.type === "layer") continue;
+    order += 1;
+    if (ctrl.type === "picker" || ctrl.type === "segments") {
+      const rawOptions = Array.isArray(ctrl.options) ? ctrl.options : [];
+      const opts = rawOptions.map((o) => ({
+        value: String(o.value),
+        label: o.label ?? String(o.value),
+      }));
+      if (opts.length === 0) continue;
+      params.push({
+        id: ctrl.id,
+        label: ctrl.label || ctrl.id,
+        type: "dropdown",
+        default: String(ctrl.defaultValue ?? opts[0].value),
+        order,
+        options: opts,
+      });
+    } else if (ctrl.type === "slider" || ctrl.type === "number") {
+      const def = Number(ctrl.defaultValue);
+      params.push({
+        id: ctrl.id,
+        label: ctrl.label || ctrl.id,
+        type: "number",
+        default: Number.isFinite(def) ? def : 0,
+        order,
+        ...(ctrl.min !== undefined ? { min: ctrl.min } : {}),
+        ...(ctrl.max !== undefined ? { max: ctrl.max } : {}),
+        ...(ctrl.step !== undefined ? { step: ctrl.step } : {}),
+      });
+    } else if (ctrl.type === "toggle") {
+      params.push({
+        id: ctrl.id,
+        label: ctrl.label || ctrl.id,
+        type: "switch",
+        default: Boolean(ctrl.defaultValue),
+        order,
+      });
+    } else if (ctrl.type === "textfield") {
+      params.push({
+        id: ctrl.id,
+        label: ctrl.label || ctrl.id,
+        type: "text",
+        default: String(ctrl.defaultValue ?? ""),
+        order,
+      });
+    }
+  }
+  return {
+    id: toComfyModelId(rec.pkg.id),
+    name: rec.pkg.name,
+    providerId: "comfyui",
+    params,
+  };
+}
+
+export function getUpscaleModels(): UpscaleModelDescriptor[] {
+  const cloud = UPSCALE_MODELS.filter((item) =>
+    isProviderEnabled(item.providerId),
+  );
+  const comfy = getEnabledComfyWorkflowRecordsByCategory("upscale").map(
+    compileComfyUpscaleRecord,
+  );
+  return [...cloud, ...comfy];
 }
 
 export function getEnabledUpscaleModel(id: string) {
   return getUpscaleModels().find((item) => item.id === id);
 }
 
-export function getUpscaleModel(id: string) {
+export function getUpscaleModel(id: string): UpscaleModelDescriptor {
   const model = UPSCALE_MODELS.find((item) => item.id === id);
-  if (!model) throw new Error("Unknown upscale model");
-  return model;
+  if (model) return model;
+  if (isComfyModelId(id)) {
+    const rec = findComfyWorkflowRecordByModelId(id);
+    if (rec) return compileComfyUpscaleRecord(rec);
+  }
+  throw new Error("Unknown upscale model");
 }
 
 export function upscaleDefaults(id: string): SdkGenerationParams {
@@ -80,7 +185,7 @@ export function normalizeUpscaleParams(
     const value = input[param.id] ?? param.default;
     if (param.type === "dropdown") {
       if (
-        !param.options.some(
+        !(param.options ?? []).some(
           (option) => !option.disabled && option.value === value,
         )
       )
@@ -96,6 +201,9 @@ export function normalizeUpscaleParams(
         value > (param.max ?? Infinity)
       )
         throw new Error(`Invalid upscale number: ${param.id}`);
+    } else if (param.type === "text") {
+      if (typeof value !== "string")
+        throw new Error(`Invalid upscale text: ${param.id}`);
     } else throw new Error(`Unsupported upscale parameter: ${param.id}`);
     if (
       typeof value !== "string" &&

@@ -87,6 +87,7 @@ export {
   compileWorkflowToModel,
   extractComfyWorkflowId,
   isComfyModelId,
+  isCreateTabComfyWorkflow,
   toComfyModelId,
 } from "./workflow-to-model";
 
@@ -108,16 +109,19 @@ export {
   decodePngToGrayscale,
   deleteComfyWorkflow,
   fetchComfyUiTelemetry,
+  findComfyWorkflowRecordByModelId,
   freeComfyUiMemory,
   getCachedComfyCapabilities,
   getCachedComfyWorkflowRecords,
   getComfyAllowedHttpOrigins,
   getComfyConnectionConfig,
+  getComfyObjectInfoCache,
   getComfyWorkflowModelOverrides,
   getComfyWorkflowPackage,
   getDefaultComfyUiClient,
   getDefaultComfyUiGenerationBridge,
   getDefaultComfyWorkflowRepository,
+  getEnabledComfyWorkflowRecordsByCategory,
   hydrateComfyUiWorkflows,
   importLocalComfyWorkflowJson,
   listComfyWorkflowRecords,
@@ -135,6 +139,12 @@ export {
   toggleComfyWorkflowEnabled,
   type ComfyGrayscaleImage,
 } from "./runtime";
+
+export {
+  encodedMediaFromDataUrl,
+  executeComfyToolWorkflow,
+  type ExecuteComfyToolWorkflowInput,
+} from "./tool-workflows";
 
 export {
   COMFY_RESOLUTION_TIER_MP,

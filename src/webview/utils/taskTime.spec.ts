@@ -80,6 +80,14 @@ describe("taskTime & TaskCenter view helpers", () => {
         resultUrls: [],
       }),
     ).toBe(false);
+    expect(
+      shouldAutoLoadTaskAssets({
+        deferredHistory: true,
+        thumbnailsReady: true,
+        status: "completed",
+        resultUrls: ["http://127.0.0.1:9999/local-asset?file=a.bin&maxEdge=256"],
+      }),
+    ).toBe(false);
   });
 
   it("returns specific recovery hints only for actionable failure classes", () => {

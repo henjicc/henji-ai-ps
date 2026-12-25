@@ -1,19 +1,29 @@
 package companion
 
 import (
+	"bytes"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"image"
+	_ "image/gif"
+	"image/jpeg"
+	"image/png"
 	"io"
 	"net"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	xdraw "golang.org/x/image/draw"
+	_ "golang.org/x/image/webp"
 	"golang.org/x/net/websocket"
 )
 
@@ -54,9 +64,18 @@ var strippedResponseCacheHeaders = map[string]bool{
 	"vary":          true,
 }
 
+type cachedThumb struct {
+	contentType string
+	data        []byte
+	lastUsed    int64
+}
+
+const maxThumbCacheEntries = 128
+
 // Proxy is a loopback-only HTTP + WebSocket proxy locked to this companion session.
 // It lets the host WebView bypass browser CORS restrictions while preserving
-// cancellation, streaming responses (SSE), large binary/multipart uploads, and WebSockets.
+// cancellation, streaming responses (SSE), large binary/multipart uploads, WebSockets,
+// and fast downscaled local task-history thumbnails.
 type Proxy struct {
 	server   *http.Server
 	listener net.Listener
@@ -65,6 +84,13 @@ type Proxy struct {
 
 	extraOriginsMu sync.RWMutex
 	extraOrigins   map[string]bool
+
+	historyDirMu sync.RWMutex
+	historyDir   string
+
+	thumbCacheMu  sync.Mutex
+	thumbCache    map[string]*cachedThumb
+	thumbCacheSeq int64
 }
 
 // NewProxy starts an ephemeral loopback HTTP+WS proxy on 127.0.0.1:0.
@@ -81,6 +107,7 @@ func NewProxy() (*Proxy, error) {
 		listener:     ln,
 		token:        hex.EncodeToString(raw[:]),
 		extraOrigins: map[string]bool{},
+		thumbCache:   map[string]*cachedThumb{},
 		client: &http.Client{
 			Transport: &http.Transport{
 				Proxy:                 http.ProxyFromEnvironment,
@@ -96,11 +123,19 @@ func NewProxy() (*Proxy, error) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/proxy", p.handleHTTP)
 	mux.HandleFunc("/ws", p.handleWS)
+	mux.HandleFunc("/local-asset", p.handleLocalAsset)
 	p.server = &http.Server{Handler: mux}
 	go func() {
 		_ = p.server.Serve(ln)
 	}()
 	return p, nil
+}
+
+// SetHistoryDir configures the sandboxed task-history directory served by /local-asset.
+func (p *Proxy) SetHistoryDir(dir string) {
+	p.historyDirMu.Lock()
+	p.historyDir = filepath.Clean(strings.TrimSpace(dir))
+	p.historyDirMu.Unlock()
 }
 
 // BaseURL returns the loopback origin, e.g. "http://127.0.0.1:54321".
@@ -366,4 +401,274 @@ func parseWSTarget(raw string) (*url.URL, error) {
 		return nil, errors.New("missing websocket host")
 	}
 	return u, nil
+}
+
+func isSafeSingleFileName(name string) bool {
+	if name == "" || name == "." || name == ".." || len(name) > 200 {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func sniffImageContentType(raw []byte) string {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) >= 4 {
+		prefix := strings.ToLower(string(trimmed[:min(len(trimmed), 256)]))
+		if strings.Contains(prefix, "<svg") {
+			return "image/svg+xml"
+		}
+	}
+	if len(raw) >= 8 && bytes.Equal(raw[:8], []byte{0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a}) {
+		return "image/png"
+	}
+	if len(raw) >= 3 && raw[0] == 0xff && raw[1] == 0xd8 && raw[2] == 0xff {
+		return "image/jpeg"
+	}
+	if len(raw) >= 12 && string(raw[:4]) == "RIFF" && string(raw[8:12]) == "WEBP" {
+		return "image/webp"
+	}
+	if len(raw) >= 6 && (string(raw[:6]) == "GIF87a" || string(raw[:6]) == "GIF89a") {
+		return "image/gif"
+	}
+	return http.DetectContentType(raw)
+}
+
+func imageHasTransparency(img *image.NRGBA) bool {
+	pix := img.Pix
+	for i := 3; i < len(pix); i += 4 {
+		if pix[i] < 252 {
+			return true
+		}
+	}
+	return false
+}
+
+func renderDownscaledThumb(raw []byte, maxEdge int) (contentType string, out []byte, err error) {
+	src, _, err := image.Decode(bytes.NewReader(raw))
+	if err != nil {
+		return "", nil, err
+	}
+	sb := src.Bounds()
+	sw, sh := sb.Dx(), sb.Dy()
+	if sw <= 0 || sh <= 0 {
+		return "", nil, errors.New("empty image bounds")
+	}
+
+	dw, dh := sw, sh
+	if maxEdge > 0 && (sw > maxEdge || sh > maxEdge) {
+		if sw >= sh {
+			dw = maxEdge
+			dh = max(1, (sh*maxEdge+sw/2)/sw)
+		} else {
+			dh = maxEdge
+			dw = max(1, (sw*maxEdge+sh/2)/sh)
+		}
+	}
+
+	dst := image.NewNRGBA(image.Rect(0, 0, dw, dh))
+	if dw == sw && dh == sh {
+		xdraw.Copy(dst, image.Point{}, src, sb, xdraw.Src, nil)
+	} else {
+		xdraw.BiLinear.Scale(dst, dst.Bounds(), src, sb, xdraw.Src, nil)
+	}
+
+	var buf bytes.Buffer
+	if imageHasTransparency(dst) {
+		enc := png.Encoder{CompressionLevel: png.BestSpeed}
+		if err := enc.Encode(&buf, dst); err != nil {
+			return "", nil, err
+		}
+		return "image/png", buf.Bytes(), nil
+	}
+	if err := jpeg.Encode(&buf, dst, &jpeg.Options{Quality: 82}); err != nil {
+		return "", nil, err
+	}
+	return "image/jpeg", buf.Bytes(), nil
+}
+
+func (p *Proxy) getCachedThumb(key string) (*cachedThumb, bool) {
+	p.thumbCacheMu.Lock()
+	defer p.thumbCacheMu.Unlock()
+	entry, ok := p.thumbCache[key]
+	if !ok {
+		return nil, false
+	}
+	p.thumbCacheSeq++
+	entry.lastUsed = p.thumbCacheSeq
+	return entry, true
+}
+
+func (p *Proxy) putCachedThumb(key, contentType string, data []byte) {
+	p.thumbCacheMu.Lock()
+	defer p.thumbCacheMu.Unlock()
+	p.thumbCacheSeq++
+	if len(p.thumbCache) >= maxThumbCacheEntries {
+		var oldestKey string
+		var oldestSeq int64
+		first := true
+		for k, v := range p.thumbCache {
+			if first || v.lastUsed < oldestSeq {
+				first = false
+				oldestKey = k
+				oldestSeq = v.lastUsed
+			}
+		}
+		if oldestKey != "" {
+			delete(p.thumbCache, oldestKey)
+		}
+	}
+	p.thumbCache[key] = &cachedThumb{
+		contentType: contentType,
+		data:        data,
+		lastUsed:    p.thumbCacheSeq,
+	}
+}
+
+func (p *Proxy) handleLocalAsset(w http.ResponseWriter, r *http.Request) {
+	origin := r.Header.Get("Origin")
+	if !p.isAllowedOrigin(origin) {
+		http.Error(w, "forbidden origin", http.StatusForbidden)
+		return
+	}
+	p.writeCORSHeaders(w, origin)
+	if r.Method == http.MethodOptions {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	q := r.URL.Query()
+	if !p.validToken(q.Get("token")) {
+		http.Error(w, "unauthorized local asset request", http.StatusForbidden)
+		return
+	}
+
+	p.historyDirMu.RLock()
+	historyDir := p.historyDir
+	p.historyDirMu.RUnlock()
+	if historyDir == "" {
+		http.Error(w, "local asset directory unavailable", http.StatusNotFound)
+		return
+	}
+
+	fileName := strings.TrimSpace(q.Get("file"))
+	if !isSafeSingleFileName(fileName) {
+		http.Error(w, "invalid file name", http.StatusBadRequest)
+		return
+	}
+	fullPath := filepath.Join(historyDir, fileName)
+	if !isWithinDir(historyDir, fullPath) {
+		http.Error(w, "path outside sandbox", http.StatusForbidden)
+		return
+	}
+
+	info, err := os.Stat(fullPath)
+	if err != nil || info.IsDir() {
+		http.Error(w, "asset not found", http.StatusNotFound)
+		return
+	}
+
+	expectedW, _ := strconv.Atoi(q.Get("expectedW"))
+	expectedH, _ := strconv.Atoi(q.Get("expectedH"))
+	if expectedW > 0 && expectedH > 0 {
+		f, openErr := os.Open(fullPath)
+		if openErr != nil {
+			http.Error(w, "asset not found", http.StatusNotFound)
+			return
+		}
+		cfg, _, cfgErr := image.DecodeConfig(f)
+		_ = f.Close()
+		if cfgErr == nil && (cfg.Width != expectedW || cfg.Height != expectedH) {
+			http.Error(w, "cached image dimensions mismatch", http.StatusConflict)
+			return
+		}
+	}
+
+	maxEdge, _ := strconv.Atoi(q.Get("maxEdge"))
+	if maxEdge < 0 {
+		maxEdge = 0
+	} else if maxEdge > 0 {
+		if maxEdge < 32 {
+			maxEdge = 32
+		} else if maxEdge > 1024 {
+			maxEdge = 1024
+		}
+	}
+
+	etag := fmt.Sprintf("\"%d-%d-%d\"", info.Size(), info.ModTime().UnixNano(), maxEdge)
+	w.Header().Set("Cache-Control", "private, no-cache")
+	w.Header().Set("ETag", etag)
+	if r.Header.Get("If-None-Match") == etag {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+
+	if maxEdge > 0 {
+		cacheKey := fmt.Sprintf("%s|%d|%d|%d", fileName, info.Size(), info.ModTime().UnixNano(), maxEdge)
+		if cached, ok := p.getCachedThumb(cacheKey); ok {
+			w.Header().Set("Content-Type", cached.contentType)
+			w.Header().Set("Content-Length", strconv.Itoa(len(cached.data)))
+			w.WriteHeader(http.StatusOK)
+			if r.Method != http.MethodHead {
+				_, _ = w.Write(cached.data)
+			}
+			return
+		}
+
+		raw, readErr := os.ReadFile(fullPath)
+		if readErr != nil {
+			http.Error(w, "failed to read asset", http.StatusInternalServerError)
+			return
+		}
+		ct := sniffImageContentType(raw)
+		if ct == "image/svg+xml" {
+			w.Header().Set("Content-Type", ct)
+			w.Header().Set("Content-Length", strconv.Itoa(len(raw)))
+			w.WriteHeader(http.StatusOK)
+			if r.Method != http.MethodHead {
+				_, _ = w.Write(raw)
+			}
+			return
+		}
+		thumbCT, thumbBytes, thumbErr := renderDownscaledThumb(raw, maxEdge)
+		if thumbErr != nil {
+			w.Header().Set("Content-Type", ct)
+			w.Header().Set("Content-Length", strconv.Itoa(len(raw)))
+			w.WriteHeader(http.StatusOK)
+			if r.Method != http.MethodHead {
+				_, _ = w.Write(raw)
+			}
+			return
+		}
+		p.putCachedThumb(cacheKey, thumbCT, thumbBytes)
+		w.Header().Set("Content-Type", thumbCT)
+		w.Header().Set("Content-Length", strconv.Itoa(len(thumbBytes)))
+		w.WriteHeader(http.StatusOK)
+		if r.Method != http.MethodHead {
+			_, _ = w.Write(thumbBytes)
+		}
+		return
+	}
+
+	raw, readErr := os.ReadFile(fullPath)
+	if readErr != nil {
+		http.Error(w, "failed to read asset", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", sniffImageContentType(raw))
+	w.Header().Set("Content-Length", strconv.Itoa(len(raw)))
+	w.WriteHeader(http.StatusOK)
+	if r.Method != http.MethodHead {
+		_, _ = w.Write(raw)
+	}
 }

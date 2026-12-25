@@ -23,7 +23,10 @@ import { t } from "../../../i18n";
 import { warmProviderEndpointIfConfigured } from "../../../infrastructure/ai-sdk/endpoint-warmup";
 import { estimateModelPrice } from "../../../infrastructure/ai-sdk/price-estimate";
 import {
+  compileWorkflowToModel,
   extractComfyWorkflowId,
+  findComfyWorkflowRecordByModelId,
+  getComfyObjectInfoCache,
   getComfyWorkflowPackage,
   isComfyModelId,
 } from "../../../infrastructure/comfyui";
@@ -51,10 +54,22 @@ export function resolveModelSupportsBatchCount(model: Model): boolean {
   return isComfyWorkflowBatchCountSupported(pkg);
 }
 
+function resolveHostModelById(modelId: string): Model | undefined {
+  const registered = ModelManager.getModel(modelId);
+  if (registered) return registered;
+  if (isComfyModelId(modelId)) {
+    const rec = findComfyWorkflowRecordByModelId(modelId);
+    if (rec) {
+      return compileWorkflowToModel(rec.pkg, getComfyObjectInfoCache());
+    }
+  }
+  return undefined;
+}
+
 async function resolveModelUiStateRpc(
   args: ResolveModelUiArgs,
 ): Promise<ResolvedModelUiState | null> {
-  const model = ModelManager.getModel(args.modelId);
+  const model = resolveHostModelById(args.modelId);
   if (!model) return null;
 
   const settings = getEffectiveModelSettings(
@@ -220,7 +235,7 @@ async function resolveModelUiStateRpc(
 
 export const modelsRpcHandlers: RpcHandlers = {
   "models.initControls": async (args) => {
-    const model = ModelManager.getModel(String(args?.modelId ?? ""));
+    const model = resolveHostModelById(String(args?.modelId ?? ""));
     const isEditMode = Boolean(args?.isEditMode);
     const hasImageInputs =
       args?.hasImageInputs !== undefined

@@ -48,12 +48,18 @@ function buildUpscaleVisibleParams(
     if (
       param.type !== "dropdown" &&
       param.type !== "number" &&
-      param.type !== "switch"
+      param.type !== "switch" &&
+      param.type !== "text"
     ) {
       continue;
     }
     const paramKey = param.transferKey ?? param.id;
-    const label = t(`upscale_param_${paramKey}`);
+    const translatedLabel = t(`upscale_param_${paramKey}`);
+    const label =
+      param.label ||
+      (translatedLabel === `upscale_param_${paramKey}`
+        ? paramKey
+        : translatedLabel);
     const isFactorParam =
       param.transferKey === "upscaleFactor" ||
       param.id === "falBriaExactFactor" ||
@@ -72,18 +78,19 @@ function buildUpscaleVisibleParams(
       isNumericDropdown,
       options:
         param.type === "dropdown"
-          ? param.options
+          ? (param.options ?? [])
               .filter((o) => !o.disabled)
               .map((o) => {
                 const translated = t(`upscale_option_${o.value}`);
                 return {
                   value: o.value,
                   label:
-                    isFactorParam && String(o.value) !== "auto"
+                    o.label ??
+                    (isFactorParam && String(o.value) !== "auto"
                       ? `${o.value}×`
                       : translated === `upscale_option_${o.value}`
                         ? String(o.value)
-                        : translated,
+                        : translated),
                 };
               })
           : undefined,

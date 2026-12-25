@@ -135,17 +135,21 @@ export function isValidWorkflowPackage(
   if (typeof value.contentHash !== "string" || value.contentHash.length === 0) {
     return false;
   }
+  const validCategory = (m: unknown) =>
+    m === "edit" ||
+    m === "generate" ||
+    m === "erase" ||
+    m === "upscale" ||
+    m === "outpaint" ||
+    m === "layer_decomposition" ||
+    m === "tool";
+  if (!validCategory(value.category)) {
+    return false;
+  }
   if (
     value.supportedModes !== undefined &&
     (!Array.isArray(value.supportedModes) ||
-      !value.supportedModes.every(
-        (m) =>
-          m === "edit" ||
-          m === "generate" ||
-          m === "erase" ||
-          m === "upscale" ||
-          m === "tool",
-      ))
+      !value.supportedModes.every(validCategory))
   ) {
     return false;
   }

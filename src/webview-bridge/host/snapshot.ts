@@ -100,6 +100,7 @@ export async function buildHostSnapshot(): Promise<HostSnapshot> {
   const providerLabelById = new Map(
     providers.map((p) => [p.id, t(p.labelKey)]),
   );
+  providerLabelById.set("comfyui", "ComfyUI");
 
   const comfyCfg = getComfyUiConfig();
   const enabledProviderIds = new Set(

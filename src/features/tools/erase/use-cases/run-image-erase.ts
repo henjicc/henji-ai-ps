@@ -7,6 +7,7 @@ import {
   applySelectionAdjustment,
   deleteLayerIfExists,
   restorePreviousToolState,
+  type CaptureEraseResult,
 } from "../../../../photoshop/commands/erase-mask";
 import { getSelectionBounds } from "../../../../photoshop/queries/selection";
 import type { DocumentTargetSnapshot } from "../../../../photoshop/queries/document-identity";
@@ -19,7 +20,20 @@ import {
 } from "../../../../infrastructure/ai-sdk";
 import type { EraseModel } from "../../../../core/types/erase";
 import type { GenerationCheckpoint } from "../../../../core/types/generation-checkpoint";
-import type { CancelCheck, GenPayload } from "../../../../core/types";
+import type {
+  CancelCheck,
+  GenPayload,
+  ModelUiControlValue,
+} from "../../../../core/types";
+import { parseAnyDataUrl } from "../../../../core/media/image-inspection";
+import { decodePngToRgba } from "../../../../core/media/png-decoder";
+import {
+  encodedMediaFromDataUrl,
+  executeComfyToolWorkflow,
+  isComfyModelId,
+  type ComfyUploadMedia,
+} from "../../../../infrastructure/comfyui";
+import { getComfyUiConfig } from "../../../../infrastructure/storage";
 import {
   useTaskStore,
   getCurrentDocumentContext,
@@ -68,10 +82,65 @@ function isEraseCancelledError(error: unknown): boolean {
   return false;
 }
 
+function resolveComfyEraseMedia(captured: CaptureEraseResult): {
+  sourceMedia: ComfyUploadMedia;
+  maskMedia: ComfyUploadMedia;
+  width: number;
+  height: number;
+} {
+  const sourceMedia: ComfyUploadMedia = captured.imageRaw
+    ? {
+        kind: "raw",
+        pixels: captured.imageRaw.pixels,
+        width: captured.imageRaw.width,
+        height: captured.imageRaw.height,
+        channels: 3,
+      }
+    : encodedMediaFromDataUrl(captured.image);
+
+  let maskMedia: ComfyUploadMedia;
+  if (captured.maskRaw) {
+    maskMedia = {
+      kind: "raw",
+      pixels: captured.maskRaw.pixels,
+      width: captured.maskRaw.width,
+      height: captured.maskRaw.height,
+      channels: 1,
+    };
+  } else {
+    const parsed = parseAnyDataUrl(captured.mask);
+    const decoded = parsed ? decodePngToRgba(parsed.bytes) : null;
+    if (decoded) {
+      const pixelCount = decoded.width * decoded.height;
+      const gray = new Uint8Array(pixelCount);
+      for (let i = 0; i < pixelCount; i += 1) {
+        gray[i] = decoded.rgba[i * 4];
+      }
+      maskMedia = {
+        kind: "raw",
+        pixels: gray,
+        width: decoded.width,
+        height: decoded.height,
+        channels: 1,
+      };
+    } else {
+      maskMedia = encodedMediaFromDataUrl(captured.mask);
+    }
+  }
+
+  return {
+    sourceMedia,
+    maskMedia,
+    width: captured.imageRaw?.width ?? captured.region.width,
+    height: captured.imageRaw?.height ?? captured.region.height,
+  };
+}
+
 async function runEraseFanOut(options: {
   taskId: string;
   model: EraseModel;
   payload: GenPayload;
+  captured?: CaptureEraseResult;
   count: number;
   scheduler: ProviderConcurrencyScheduler;
   isCancelled: () => boolean;
@@ -83,6 +152,7 @@ async function runEraseFanOut(options: {
     taskId,
     model,
     payload,
+    captured,
     count,
     scheduler,
     isCancelled,
@@ -137,13 +207,37 @@ async function runEraseFanOut(options: {
         },
         run: async () => {
           if (isCancelled()) throw new Error("Cancelled");
-          const urls = await runSdkErase({
-            modelId: model.id,
-            payload: { ...payload },
-            requestId: `${taskId}#${slotIndex}`,
-            isCancelled,
-            onPending: slotIndex === 0 ? onPending : undefined,
-          });
+          let urls: string[];
+          if (isComfyModelId(model.id)) {
+            if (!captured) {
+              throw new Error(t("error_invalid_image_data"));
+            }
+            const media = resolveComfyEraseMedia(captured);
+            const executed = await executeComfyToolWorkflow({
+              modelId: model.id,
+              requestId: `${taskId}#${slotIndex}`,
+              sourceMedia: media.sourceMedia,
+              maskMedia: media.maskMedia,
+              width: media.width,
+              height: media.height,
+              comfyParams:
+                (payload._comfyParams as
+                  | Record<string, ModelUiControlValue>
+                  | undefined) ?? {},
+              taskMode: "erase",
+              isCancelled,
+              onPending: slotIndex === 0 ? onPending : undefined,
+            });
+            urls = executed.resultUrls;
+          } else {
+            urls = await runSdkErase({
+              modelId: model.id,
+              payload: { ...payload },
+              requestId: `${taskId}#${slotIndex}`,
+              isCancelled,
+              onPending: slotIndex === 0 ? onPending : undefined,
+            });
+          }
           const validUrls = (urls ?? [])
             .map((u) => (typeof u === "string" ? u.trim() : ""))
             .filter(Boolean);
@@ -217,6 +311,16 @@ export async function runSdkErase(input: RunSdkEraseInput): Promise<string[]> {
 async function resolveReadyEraseModel(modelId: string): Promise<EraseModel> {
   const model = findEraseModelById(modelId);
   if (!model) throw new Error(t("error_no_erase_model"));
+  if (
+    isComfyModelId(model.id) ||
+    (model.providerId || model.provider).toLowerCase() === "comfyui"
+  ) {
+    const cfg = getComfyUiConfig();
+    if (!cfg.enabled || !cfg.baseUrl.trim()) {
+      throw new Error(t("comfy_error_disabled"));
+    }
+    return model;
+  }
   await assertProviderReadyForSubmission(model.providerId || model.provider, {
     providerLabel: model.provider,
   });
@@ -414,14 +518,22 @@ export async function confirmErase(
           options: modelOptions,
         });
 
-        assertProviderEnabledForSubmission(model.providerId || model.provider, {
-          providerLabel: model.provider,
-        });
+        if (isComfyModelId(model.id)) {
+          const cfg = getComfyUiConfig();
+          if (!cfg.enabled || !cfg.baseUrl.trim()) {
+            throw new Error(t("comfy_error_disabled"));
+          }
+        } else {
+          assertProviderEnabledForSubmission(model.providerId || model.provider, {
+            providerLabel: model.provider,
+          });
+        }
 
         const resultUrls = await runEraseFanOut({
           taskId,
           model,
           payload,
+          captured,
           count: effectiveCount,
           scheduler,
           isCancelled,
@@ -590,14 +702,22 @@ export async function eraseFromExistingSelection(
           options: modelOptions,
         });
 
-        assertProviderEnabledForSubmission(model.providerId || model.provider, {
-          providerLabel: model.provider,
-        });
+        if (isComfyModelId(model.id)) {
+          const cfg = getComfyUiConfig();
+          if (!cfg.enabled || !cfg.baseUrl.trim()) {
+            throw new Error(t("comfy_error_disabled"));
+          }
+        } else {
+          assertProviderEnabledForSubmission(model.providerId || model.provider, {
+            providerLabel: model.provider,
+          });
+        }
 
         const resultUrls = await runEraseFanOut({
           taskId,
           model,
           payload,
+          captured,
           count: effectiveCount,
           scheduler,
           isCancelled,

@@ -73,9 +73,12 @@ import {
 import { getManifestEntryById } from "../../../infrastructure/ai-sdk/model-manifest";
 import {
   ComfyClientError,
+  compileWorkflowToModel,
   extractComfyWorkflowId,
+  findComfyWorkflowRecordByModelId,
   getCachedComfyCapabilities,
   getComfyConnectionConfig,
+  getComfyObjectInfoCache,
   getComfyWorkflowModelOverrides,
   getComfyWorkflowPackage,
   getDefaultComfyUiGenerationBridge,
@@ -470,9 +473,15 @@ function resolveTargetModel(modelId: string): ResolvedOutpaintTargetModel {
     };
   }
 
-  const editModel =
+  let editModel =
     ModelManager.getModel(modelId) ??
     ModelManager.getAllModels().find((m) => m.id === modelId);
+  if (!editModel && isComfyModelId(modelId)) {
+    const rec = findComfyWorkflowRecordByModelId(modelId);
+    if (rec) {
+      editModel = compileWorkflowToModel(rec.pkg, getComfyObjectInfoCache());
+    }
+  }
   if (!editModel || !isOutpaintEligibleEditModel(editModel)) {
     throw new Error(`Outpaint model is unavailable or unsupported: ${modelId}`);
   }
