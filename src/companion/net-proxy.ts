@@ -28,7 +28,23 @@ export function createProxiedFetch(
   nativeFetch: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>,
   cfg: NetProxyConfig,
 ): typeof fetch {
-  const proxyEndpoint = `${cfg.proxyBaseUrl.replace(/\/+$/, "")}/proxy`;
+  const proxyBase = cfg.proxyBaseUrl.replace(/\/+$/, "");
+  const proxyEndpoint = `${proxyBase}/proxy`;
+  let proxyOrigin = "";
+  try {
+    proxyOrigin = new URL(proxyBase).origin;
+  } catch {
+    proxyOrigin = "";
+  }
+
+  const isProxyOrigin = (urlStr: string): boolean => {
+    if (!proxyOrigin) return urlStr.startsWith(`${proxyBase}/`);
+    try {
+      return new URL(urlStr, window.location.href).origin === proxyOrigin;
+    } catch {
+      return false;
+    }
+  };
 
   const proxied = async function proxiedFetch(
     input: RequestInfo | URL,
@@ -41,7 +57,7 @@ export function createProxiedFetch(
           ? input.toString()
           : input.url;
 
-    if (!isExternalHttpUrl(rawUrl) || rawUrl.startsWith(cfg.proxyBaseUrl)) {
+    if (!isExternalHttpUrl(rawUrl) || isProxyOrigin(rawUrl)) {
       return nativeFetch(input, init);
     }
 
@@ -81,6 +97,21 @@ export function createProxiedFetch(
       // header), so browser HTTP caching must be disabled to prevent cross-URL response reuse.
       cache: "no-store",
     });
+
+    // Surface upstream DNS/TCP/TLS transport errors as real Fetch network exceptions
+    // (instead of HTTP 502) so SDK endpoint warmup/failover and ComfyUI error classification work.
+    const proxyErr = resp.headers.get("x-henji-proxy-error");
+    if (proxyErr) {
+      const proxyCode = resp.headers.get("x-henji-proxy-error-code") || undefined;
+      try {
+        await resp.body?.cancel();
+      } catch {
+        // Ignore body cancel failure on synthetic error response.
+      }
+      const err = new TypeError(proxyErr) as TypeError & { code?: string };
+      if (proxyCode) err.code = proxyCode;
+      throw err;
+    }
 
     // Restore the real upstream final URL so redirect SSRF checks in `readImageBytes`
     // inspect the upstream origin rather than 127.0.0.1.

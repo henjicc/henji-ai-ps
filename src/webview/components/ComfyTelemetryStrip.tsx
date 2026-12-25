@@ -214,33 +214,65 @@ export function ComfyTelemetryStrip({
 
     let cancelled = false;
     let inFlight = false;
+    let consecutiveFailures = 0;
+    let timer: number | null = null;
+    const baseIntervalMs = fastPoll ? 2_000 : 5_000;
+
+    const clearTimer = () => {
+      if (timer !== null) {
+        window.clearTimeout(timer);
+        timer = null;
+      }
+    };
+
+    const scheduleNext = () => {
+      if (cancelled) return;
+      clearTimer();
+      // Back off cleanly when ComfyUI is offline so idle panels do not hammer failed probes.
+      const delayMs =
+        consecutiveFailures === 0
+          ? baseIntervalMs
+          : Math.min(30_000, baseIntervalMs * Math.pow(2, Math.min(consecutiveFailures, 4)));
+      timer = window.setTimeout(poll, delayMs);
+    };
 
     const poll = () => {
       if (cancelled || inFlight || document.hidden) return;
       inFlight = true;
       void rpc<ComfyTelemetryResult>("comfy.getTelemetry", undefined, 4_000)
         .then((res) => {
-          if (!cancelled) setData(res ?? null);
+          if (cancelled) return;
+          if (res) {
+            consecutiveFailures = 0;
+            setData(res);
+          } else {
+            consecutiveFailures += 1;
+            setData(null);
+          }
         })
         .catch(() => {
-          if (!cancelled) setData(null);
+          if (cancelled) return;
+          consecutiveFailures += 1;
+          setData(null);
         })
         .finally(() => {
           inFlight = false;
+          scheduleNext();
         });
     };
 
     poll();
-    const intervalMs = fastPoll ? 2_000 : 5_000;
-    const timer = window.setInterval(poll, intervalMs);
     const onVisibility = () => {
-      if (!document.hidden) poll();
+      if (!document.hidden) {
+        consecutiveFailures = 0;
+        poll();
+      }
     };
     document.addEventListener("visibilitychange", onVisibility);
 
     return () => {
       cancelled = true;
-      window.clearInterval(timer);
+      clearTimer();
       document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [active, fastPoll]);

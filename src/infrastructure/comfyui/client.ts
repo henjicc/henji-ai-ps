@@ -24,6 +24,7 @@ import { decodeUtf8, sha256Hex } from "./hash";
 import {
   base64ToUint8Array,
   detectImageMimeType,
+  encodeCompressedPng,
   encodePng,
   parseDataUrl,
   uint8ArrayToDataUrl,
@@ -448,6 +449,13 @@ export function parseBinaryPreviewFrame(
 }
 
 function toExactArrayBuffer(bytes: Uint8Array): ArrayBuffer {
+  if (
+    bytes.byteOffset === 0 &&
+    bytes.byteLength === bytes.buffer.byteLength &&
+    bytes.buffer instanceof ArrayBuffer
+  ) {
+    return bytes.buffer;
+  }
   const copy = new Uint8Array(bytes.byteLength);
   copy.set(bytes);
   return copy.buffer;
@@ -1150,11 +1158,14 @@ export class ComfyUiClient {
           widthHeader = String(media.width);
           heightHeader = String(media.height);
         } else {
-          payloadBytes = encodePng(
+          // Use fast level-1 DEFLATE compression so 4K RGBA (64 MB raw) shrinks well
+          // below the bridge 64 MB /blob ceiling instead of growing larger with stored PNG.
+          payloadBytes = encodeCompressedPng(
             media.pixels,
             media.width,
             media.height,
             media.channels,
+            1,
           );
           formatHeader = "image/png";
           contentType = "image/png";
@@ -1254,11 +1265,12 @@ export class ComfyUiClient {
     let encodedBytes: Uint8Array;
     let mimeType: string;
     if (media.kind === "raw") {
-      encodedBytes = encodePng(
+      encodedBytes = encodeCompressedPng(
         media.pixels,
         media.width,
         media.height,
         media.channels,
+        1,
       );
       mimeType = "image/png";
     } else if (media.kind === "dataUrl") {
@@ -1674,7 +1686,7 @@ export class ComfyUiClient {
           free_memory: options.freeMemory ?? true,
         }),
       },
-      { ...options, timeoutMs: options.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS },
+      { ...options, timeoutMs: options.timeoutMs ?? 20_000 },
     );
     if (!resp.ok) {
       throw await this.httpError(resp, "ComfyUI /free failed");
@@ -1688,6 +1700,8 @@ export class ComfyUiClient {
       raw?: boolean | ComfyRawBlobFormat;
       svg?: boolean;
       caps?: ComfyCapabilities;
+      /** Skip PNG + base64 dataUrl encoding when caller only consumes raw pixel bytes (e.g. masks). */
+      skipDataUrl?: boolean;
     } = {},
   ): Promise<ComfyDownloadedOutput> {
     const requestOptions: ComfyRequestOptions = {
@@ -1756,12 +1770,16 @@ export class ComfyUiClient {
               : 1;
         const width = Number.isFinite(widthHeader) ? widthHeader : undefined;
         const height = Number.isFinite(heightHeader) ? heightHeader : undefined;
-        const pngBytes =
-          width && height ? encodePng(bytes, width, height, channels) : bytes;
+        let dataUrl = "";
+        if (!options.skipDataUrl) {
+          const pngBytes =
+            width && height ? encodePng(bytes, width, height, channels) : bytes;
+          dataUrl = uint8ArrayToDataUrl(pngBytes, "image/png");
+        }
         return {
           bytes,
           mimeType: "application/octet-stream",
-          dataUrl: uint8ArrayToDataUrl(pngBytes, "image/png"),
+          dataUrl,
           width,
           height,
           rawFormat: rawFormatHeader,
@@ -1935,7 +1953,16 @@ export class ComfyUiClient {
         }
       };
 
+      let stableWsTimer: ReturnType<typeof setTimeout> | undefined;
+      const clearStableWsTimer = () => {
+        if (stableWsTimer !== undefined) {
+          clearTimeout(stableWsTimer);
+          stableWsTimer = undefined;
+        }
+      };
+
       const cleanup = () => {
+        clearStableWsTimer();
         if (reconnectTimer) {
           clearTimeout(reconnectTimer);
           reconnectTimer = undefined;
@@ -1969,16 +1996,29 @@ export class ComfyUiClient {
         reject(error);
       };
 
+      let wsHealthy = false;
+      let recheckPending = false;
+      const isWatchCancelled = () => settled || Boolean(options.isCancelled?.());
+
       const scheduleNextPoll = () => {
         if (settled) return;
-        if (pollTimer) clearTimeout(pollTimer);
+        if (pollTimer) {
+          clearTimeout(pollTimer);
+        }
+        const effectiveInterval = wsHealthy
+          ? Math.max(pollIntervalMs, 6_000)
+          : pollIntervalMs;
         pollTimer = setTimeout(() => {
           void checkHistory();
-        }, pollIntervalMs);
+        }, effectiveInterval);
       };
 
       const checkHistory = async () => {
-        if (settled || pollInFlight) return;
+        if (settled) return;
+        if (pollInFlight) {
+          recheckPending = true;
+          return;
+        }
         if (options.isCancelled?.()) {
           settleReject(
             new ComfyClientError("cancelled", "ComfyUI execution cancelled"),
@@ -1986,9 +2026,10 @@ export class ComfyUiClient {
           return;
         }
         pollInFlight = true;
+        recheckPending = false;
         try {
           const entry = await this.getHistory(config, promptId, {
-            isCancelled: options.isCancelled,
+            isCancelled: isWatchCancelled,
             timeoutMs: Math.min(timeoutMs, 15_000),
           });
           if (settled) return;
@@ -2015,7 +2056,14 @@ export class ComfyUiClient {
           });
         } finally {
           pollInFlight = false;
-          if (!settled) scheduleNextPoll();
+          if (!settled) {
+            if (recheckPending) {
+              recheckPending = false;
+              void checkHistory();
+            } else {
+              scheduleNextPoll();
+            }
+          }
         }
       };
 
@@ -2285,10 +2333,20 @@ export class ComfyUiClient {
         }
 
         socket.onopen = () => {
-          reconnectCount = 0;
+          wsHealthy = true;
+          clearStableWsTimer();
+          // Only reset backoff after the socket stays open long enough to prove stability,
+          // preventing an infinite 500ms reconnect storm if the server closes right after upgrade.
+          stableWsTimer = setTimeout(() => {
+            stableWsTimer = undefined;
+            if (!settled && ws === socket) {
+              reconnectCount = 0;
+            }
+          }, 5_000);
         };
 
         socket.onmessage = (event) => {
+          wsHealthy = true;
           const data = event.data;
           if (typeof data === "string") {
             handleTextMessage(data);
@@ -2302,8 +2360,13 @@ export class ComfyUiClient {
         };
 
         socket.onclose = () => {
-          if (ws === socket) ws = null;
+          clearStableWsTimer();
+          if (ws === socket) {
+            ws = null;
+            wsHealthy = false;
+          }
           if (settled) return;
+          scheduleNextPoll();
           if (reconnectCount < maxReconnects) {
             const delayMs = Math.min(5_000, 500 * Math.pow(2, reconnectCount));
             reconnectCount += 1;
@@ -2320,7 +2383,7 @@ export class ComfyUiClient {
         let active = false;
         try {
           const queue = await this.getQueue(config, {
-            isCancelled: options.isCancelled,
+            isCancelled: isWatchCancelled,
             timeoutMs: Math.min(timeoutMs, 15_000),
           });
           active = [...queue.queue_running, ...queue.queue_pending].some(

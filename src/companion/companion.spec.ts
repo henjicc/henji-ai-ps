@@ -98,6 +98,28 @@ describe("companion desktop adapters", () => {
       );
       expect(calls[0].headers.get("Authorization")).toBe("Bearer k");
       expect(res.url).toBe("https://cdn.example.com/final.png");
+
+      // Upstream transport errors returned via X-Henji-Proxy-Error must throw a real
+      // TypeError with `.code` so SDK endpoint failover and ComfyUI offline detection trigger.
+      const failingFetch = vi.fn(async () =>
+        new Response("dial tcp: connection refused", {
+          status: 502,
+          headers: {
+            "x-henji-proxy-error": "dial tcp 127.0.0.1:8188: connectex: connection refused",
+            "x-henji-proxy-error-code": "ECONNREFUSED",
+          },
+        }),
+      );
+      const failingProxied = createProxiedFetch(failingFetch, {
+        proxyBaseUrl: "http://127.0.0.1:45678",
+        proxyToken: "secret-tok",
+      });
+      await expect(
+        failingProxied("http://127.0.0.1:8188/system_stats"),
+      ).rejects.toMatchObject({
+        name: "TypeError",
+        code: "ECONNREFUSED",
+      });
     } finally {
       (globalThis as { window?: unknown }).window = originalWindow;
     }

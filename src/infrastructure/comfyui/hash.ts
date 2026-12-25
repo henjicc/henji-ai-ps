@@ -146,26 +146,30 @@ export function decodeUtf8(bytes: Uint8Array): string {
 
 /**
  * Pure JS SHA-256 returning lowercase 64-character hex digest.
- * Operates directly on Uint8Array blocks so large media buffers remain fast in UXP.
+ * Streams full 64-byte blocks directly from `bytes` without copying multi-MB media buffers.
  */
 export function sha256Hex(bytes: Uint8Array): string {
   const byteLen = bytes.byteLength;
-  const paddedLen = Math.ceil((byteLen + 9) / 64) * 64;
-  const padded = new Uint8Array(paddedLen);
-  padded.set(bytes, 0);
-  padded[byteLen] = 0x80;
+  const fullBlocksLen = byteLen & ~63;
+  const rem = byteLen - fullBlocksLen;
+  const tailLen = rem + 9 <= 64 ? 64 : 128;
+  const tail = new Uint8Array(tailLen);
+  if (rem > 0) {
+    tail.set(bytes.subarray(fullBlocksLen), 0);
+  }
+  tail[rem] = 0x80;
 
   const bitLen = byteLen * 8;
   const highBits = Math.floor(bitLen / 0x100000000);
   const lowBits = bitLen >>> 0;
-  padded[paddedLen - 8] = (highBits >>> 24) & 0xff;
-  padded[paddedLen - 7] = (highBits >>> 16) & 0xff;
-  padded[paddedLen - 6] = (highBits >>> 8) & 0xff;
-  padded[paddedLen - 5] = highBits & 0xff;
-  padded[paddedLen - 4] = (lowBits >>> 24) & 0xff;
-  padded[paddedLen - 3] = (lowBits >>> 16) & 0xff;
-  padded[paddedLen - 2] = (lowBits >>> 8) & 0xff;
-  padded[paddedLen - 1] = lowBits & 0xff;
+  tail[tailLen - 8] = (highBits >>> 24) & 0xff;
+  tail[tailLen - 7] = (highBits >>> 16) & 0xff;
+  tail[tailLen - 6] = (highBits >>> 8) & 0xff;
+  tail[tailLen - 5] = highBits & 0xff;
+  tail[tailLen - 4] = (lowBits >>> 24) & 0xff;
+  tail[tailLen - 3] = (lowBits >>> 16) & 0xff;
+  tail[tailLen - 2] = (lowBits >>> 8) & 0xff;
+  tail[tailLen - 1] = lowBits & 0xff;
 
   let h0 = 0x6a09e667;
   let h1 = 0xbb67ae85;
@@ -178,14 +182,14 @@ export function sha256Hex(bytes: Uint8Array): string {
 
   const w = new Uint32Array(64);
 
-  for (let offset = 0; offset < paddedLen; offset += 64) {
+  const compressBlock = (src: Uint8Array, offset: number) => {
     for (let i = 0; i < 16; i += 1) {
       const idx = offset + i * 4;
       w[i] =
-        ((padded[idx] << 24) |
-          (padded[idx + 1] << 16) |
-          (padded[idx + 2] << 8) |
-          padded[idx + 3]) >>>
+        ((src[idx] << 24) |
+          (src[idx + 1] << 16) |
+          (src[idx + 2] << 8) |
+          src[idx + 3]) >>>
         0;
     }
     for (let i = 16; i < 64; i += 1) {
@@ -243,6 +247,13 @@ export function sha256Hex(bytes: Uint8Array): string {
     h5 = (h5 + f) >>> 0;
     h6 = (h6 + g) >>> 0;
     h7 = (h7 + h) >>> 0;
+  };
+
+  for (let offset = 0; offset < fullBlocksLen; offset += 64) {
+    compressBlock(bytes, offset);
+  }
+  for (let offset = 0; offset < tailLen; offset += 64) {
+    compressBlock(tail, offset);
   }
 
   return [h0, h1, h2, h3, h4, h5, h6, h7]

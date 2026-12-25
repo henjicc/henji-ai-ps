@@ -164,7 +164,7 @@ function applyModelOverridesForPreflight(
   return cloned;
 }
 
-function formatPreflightBlockMessage(preflight: ComfyPreflightResult): string {
+export function formatPreflightBlockMessage(preflight: ComfyPreflightResult): string {
   const parts: string[] = [];
   if (preflight.missingNodes.length > 0) {
     parts.push(
@@ -1128,60 +1128,69 @@ export class ComfyUiGenerationBridge {
 
     onLiveUpdate?.({ phase: "downloading", stage: "downloading", progress: 96 });
 
-    const resultUrls: string[] = [];
-    const outputs: ComfyOutputArtifact[] = [];
+    const resultUrls: string[] = new Array(items.length);
+    const outputs: ComfyOutputArtifact[] = new Array(items.length);
+    const concurrency = Math.min(3, items.length);
+    let nextIndex = 0;
 
-    for (let i = 0; i < items.length; i += 1) {
-      this.assertNotCancelled(isCancelled);
-      const item = items[i];
-      const fileRef: ComfyRemoteFileRef = {
-        filename: item.remoteFile.filename,
-        subfolder: item.remoteFile.subfolder,
-        type: item.remoteFile.type,
-      };
-      const isSvg =
-        item.role === "svg_vector" ||
-        item.format === "svg" ||
-        item.remoteFile.filename.toLowerCase().endsWith(".svg");
-      const downloaded = await this.client.downloadOutput(config, fileRef, {
-        isCancelled,
-        ...(isSvg ? { svg: true } : {}),
-        ...(caps ? { caps } : {}),
-      });
+    const downloadWorker = async () => {
+      while (true) {
+        const i = nextIndex;
+        if (i >= items.length) return;
+        nextIndex += 1;
+        this.assertNotCancelled(isCancelled);
+        const item = items[i];
+        const fileRef: ComfyRemoteFileRef = {
+          filename: item.remoteFile.filename,
+          subfolder: item.remoteFile.subfolder,
+          type: item.remoteFile.type,
+        };
+        const isSvg =
+          item.role === "svg_vector" ||
+          item.format === "svg" ||
+          item.remoteFile.filename.toLowerCase().endsWith(".svg");
+        const downloaded = await this.client.downloadOutput(config, fileRef, {
+          isCancelled,
+          ...(isSvg ? { svg: true } : {}),
+          ...(caps ? { caps } : {}),
+        });
 
-      const resolvedFormat: "png" | "svg" | undefined =
-        downloaded.mimeType === "image/svg+xml"
-          ? "svg"
-          : item.format;
-      const resolvedRole: ComfyOutputRole =
-        resolvedFormat === "svg" && item.role === "generated_layer"
-          ? "svg_vector"
-          : item.role;
+        const resolvedFormat: "png" | "svg" | undefined =
+          downloaded.mimeType === "image/svg+xml"
+            ? "svg"
+            : item.format;
+        const resolvedRole: ComfyOutputRole =
+          resolvedFormat === "svg" && item.role === "generated_layer"
+            ? "svg_vector"
+            : item.role;
 
-      resultUrls.push(downloaded.dataUrl);
-      outputs.push({
-        nodeId: item.nodeId,
-        resultIndex: i,
-        role: resolvedRole,
-        ...(item.layerName ? { layerName: item.layerName } : {}),
-        ...(item.blendMode ? { blendMode: item.blendMode } : {}),
-        ...(item.opacity !== undefined ? { opacity: item.opacity } : {}),
-        ...(item.postProcess ? { postProcess: item.postProcess } : {}),
-        ...(resolvedFormat ? { format: resolvedFormat } : {}),
-        ...(item.hasAlpha !== undefined
-          ? { hasAlpha: item.hasAlpha }
-          : resolvedFormat === "svg"
-            ? { hasAlpha: true }
+        resultUrls[i] = downloaded.dataUrl;
+        outputs[i] = {
+          nodeId: item.nodeId,
+          resultIndex: i,
+          role: resolvedRole,
+          ...(item.layerName ? { layerName: item.layerName } : {}),
+          ...(item.blendMode ? { blendMode: item.blendMode } : {}),
+          ...(item.opacity !== undefined ? { opacity: item.opacity } : {}),
+          ...(item.postProcess ? { postProcess: item.postProcess } : {}),
+          ...(resolvedFormat ? { format: resolvedFormat } : {}),
+          ...(item.hasAlpha !== undefined
+            ? { hasAlpha: item.hasAlpha }
+            : resolvedFormat === "svg"
+              ? { hasAlpha: true }
+              : {}),
+          ...(item.width ?? downloaded.width
+            ? { width: item.width ?? downloaded.width }
             : {}),
-        ...(item.width ?? downloaded.width
-          ? { width: item.width ?? downloaded.width }
-          : {}),
-        ...(item.height ?? downloaded.height
-          ? { height: item.height ?? downloaded.height }
-          : {}),
-        remoteFile: { ...item.remoteFile },
-      });
-    }
+          ...(item.height ?? downloaded.height
+            ? { height: item.height ?? downloaded.height }
+            : {}),
+          remoteFile: { ...item.remoteFile },
+        };
+      }
+    };
+
+    await Promise.all(Array.from({ length: concurrency }, () => downloadWorker()));
 
     return { resultUrls, outputs };
   }
@@ -1242,6 +1251,7 @@ export class ComfyUiGenerationBridge {
             freeMemory: true,
             isCancelled,
           });
+          this.lastExecutedByEndpoint.delete(normalizedUrl);
           freedAtMs = Date.now();
         }
       } catch (err) {

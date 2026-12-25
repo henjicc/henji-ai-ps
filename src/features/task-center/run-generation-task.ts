@@ -201,6 +201,7 @@ export async function runGenerationTask(
       const placePromise = autoPlaceFirstResultIfActive(
         created.taskId,
         appended.firstNewUrl,
+        isCancelled,
       )
         .then((didPlace) => {
           if (didPlace) placedDuringStream = true;

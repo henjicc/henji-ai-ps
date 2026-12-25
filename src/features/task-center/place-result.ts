@@ -2072,21 +2072,29 @@ export function placeResultForTask(
   task: Task,
   url: string,
   updatePlacement: (taskId: string, patch: PlacementPatch) => void,
+  options: { isCancelled?: () => boolean } = {},
 ): Promise<void> {
-  const requestKey = placementRequestKey(task, url);
-  const active = inFlightPlacements.get(task.taskId);
-  if (active && active.key === requestKey) {
-    return active.promise;
+  const isTaskRemoved = createTaskRemovedCancelCheck(task.taskId);
+  const isCancelled = (): boolean =>
+    Boolean(options.isCancelled?.() || isTaskRemoved());
+
+  const requestKey = !options.isCancelled ? placementRequestKey(task, url) : null;
+  if (requestKey !== null) {
+    const active = inFlightPlacements.get(task.taskId);
+    if (active && active.key === requestKey) {
+      return active.promise;
+    }
   }
 
   const previous = placementQueues.get(task.taskId) ?? Promise.resolve();
   const queued = previous.catch(() => undefined).then(() =>
     globalPlacementChain.runExclusive(async () => {
+      if (isCancelled()) throw new Error("Cancelled");
       const state = useTaskStore.getState?.();
       if (state && !state.tasks[task.taskId]) return;
       const current = state?.tasks[task.taskId] ?? task;
       await executeResultPlacement(current, url, updatePlacement, {
-        isCancelled: createTaskRemovedCancelCheck(task.taskId),
+        isCancelled,
       });
     }),
   );
@@ -2098,7 +2106,9 @@ export function placeResultForTask(
       placementQueues.delete(task.taskId);
     }
   });
-  inFlightPlacements.set(task.taskId, { key: requestKey, promise: tracked });
+  if (requestKey !== null) {
+    inFlightPlacements.set(task.taskId, { key: requestKey, promise: tracked });
+  }
   placementQueues.set(task.taskId, tracked);
   return tracked;
 }
@@ -2112,7 +2122,9 @@ export function placeResultForTask(
 export async function autoPlaceFirstResultIfActive(
   taskId: string,
   firstUrl: string,
+  isCancelled?: () => boolean,
 ): Promise<boolean> {
+  if (isCancelled?.()) return false;
   const store = useTaskStore.getState?.();
   const task = store?.tasks?.[taskId];
   if (!task) return false;
@@ -2141,11 +2153,13 @@ export async function autoPlaceFirstResultIfActive(
   }
 
   try {
-    await placeResultForTask(task, targetUrl, store.updatePlacement);
+    await placeResultForTask(task, targetUrl, store.updatePlacement, {
+      isCancelled,
+    });
     return true;
   } catch (error) {
     if (
-      !useTaskStore.getState?.()?.tasks?.[taskId] &&
+      (isCancelled?.() || !useTaskStore.getState?.()?.tasks?.[taskId]) &&
       error instanceof Error &&
       error.message === "Cancelled"
     ) {

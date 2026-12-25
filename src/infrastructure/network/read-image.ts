@@ -182,23 +182,42 @@ export async function readImageBytes(
   options: ImageReadOptions = {},
 ) {
   const {
-    isCancelled = () => false,
+    isCancelled,
     timeoutMs = 120_000,
     maxBytes = 128 * 1024 * 1024,
   } = options;
-  if (isCancelled()) throw new Error("Cancelled");
+  const userCancelled = isCancelled ?? (() => false);
+  if (userCancelled()) throw new Error("Cancelled");
   const controller =
     typeof AbortController === "function" ? new AbortController() : undefined;
-  let timer: ReturnType<typeof setInterval> | undefined;
+  let aborted = false;
+  let activeBodyCancel: (() => void) | null = null;
+  let intervalTimer: ReturnType<typeof setInterval> | undefined;
+  let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
   const started = Date.now();
+  const isAbortedOrCancelled = () => aborted || userCancelled();
+  const abortDownload = () => {
+    aborted = true;
+    controller?.abort();
+    activeBodyCancel?.();
+  };
   const interrupted = new Promise<never>((_resolve, reject) => {
-    timer = setInterval(() => {
-      const cancelled = isCancelled();
-      if (cancelled || Date.now() - started >= timeoutMs) {
-        controller?.abort();
-        reject(new Error(cancelled ? "Cancelled" : "Image download timed out"));
-      }
-    }, 100);
+    if (isCancelled) {
+      intervalTimer = setInterval(() => {
+        const cancelled = userCancelled();
+        if (cancelled || Date.now() - started >= timeoutMs) {
+          abortDownload();
+          reject(
+            new Error(cancelled ? "Cancelled" : "Image download timed out"),
+          );
+        }
+      }, 100);
+    } else {
+      timeoutTimer = setTimeout(() => {
+        abortDownload();
+        reject(new Error("Image download timed out"));
+      }, timeoutMs);
+    }
   });
   try {
     const downloadPromise = (async () => {
@@ -206,17 +225,32 @@ export async function readImageBytes(
         url,
         controller ? { signal: controller.signal } : undefined,
       );
-      if (!response.ok)
+      activeBodyCancel = () => {
+        try {
+          void response.body?.cancel?.().catch(() => {});
+        } catch {
+          // ignore
+        }
+      };
+      if (isAbortedOrCancelled()) {
+        activeBodyCancel();
+        throw new Error(
+          userCancelled() ? "Cancelled" : "Image download timed out",
+        );
+      }
+      if (!response.ok) {
+        activeBodyCancel();
         throw new Error(`Failed to read image source (${response.status})`);
+      }
       const contentLength = parseContentLength(response);
       if (contentLength !== null && contentLength > maxBytes) {
-        controller?.abort();
+        abortDownload();
         throw new Error("Image exceeds download size limit");
       }
       const data = await readBoundedResponseBuffer(
         response,
         maxBytes,
-        isCancelled,
+        isAbortedOrCancelled,
         controller,
         contentLength,
       );
@@ -230,6 +264,7 @@ export async function readImageBytes(
     downloadPromise.catch(() => undefined);
     return await Promise.race([downloadPromise, interrupted]);
   } finally {
-    if (timer) clearInterval(timer);
+    if (intervalTimer !== undefined) clearInterval(intervalTimer);
+    if (timeoutTimer !== undefined) clearTimeout(timeoutTimer);
   }
 }

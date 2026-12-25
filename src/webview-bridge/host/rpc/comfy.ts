@@ -4,6 +4,7 @@ import {
   fetchComfyUiTelemetry,
   freeComfyUiMemory,
   getCachedComfyCapabilities,
+  invalidateComfyCapabilitiesCache,
   listComfyWorkflowRecords,
   openAndImportLocalComfyWorkflowJson,
   runComfyWorkflowPreflight,
@@ -103,6 +104,9 @@ export const comfyRpcHandlers: RpcHandlers = {
     const saved = saveComfyConfigFromHost(patch, {
       byUser: Boolean(args?.byUser),
     });
+    if ("baseUrl" in patch) {
+      invalidateComfyCapabilitiesCache();
+    }
     if ("enabled" in patch) {
       syncComfyModelsToManager();
     }
@@ -111,6 +115,7 @@ export const comfyRpcHandlers: RpcHandlers = {
   },
   "comfy.saveToken": async (args) => {
     await saveComfyUiToken(String(args?.token ?? ""));
+    invalidateComfyCapabilitiesCache();
     return null;
   },
   "comfy.testConnection": async (args) => {
@@ -161,7 +166,7 @@ export const comfyRpcHandlers: RpcHandlers = {
     return { ok: true };
   },
   "comfy.getTelemetry": async () => {
-    return fetchComfyUiTelemetry();
+    return fetchComfyUiTelemetry(undefined, { timeoutMs: 3_500 });
   },
   "comfy.autoSync": async (args) => {
     const force = Boolean(args?.force);

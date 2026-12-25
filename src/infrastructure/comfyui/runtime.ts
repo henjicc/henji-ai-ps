@@ -1,3 +1,4 @@
+import { unzlibSync } from "fflate";
 import { uxp } from "../../globals";
 import { ModelManager } from "../../core/models/model-manager";
 import type { CancelCheck, Model } from "../../core/types";
@@ -104,22 +105,34 @@ let defaultClient: ComfyUiClient | null = null;
 let defaultRepository: ComfyWorkflowRepository | null = null;
 let defaultBridge: ComfyUiGenerationBridge | null = null;
 
-let cachedCapabilities: { baseUrl: string; caps: ComfyCapabilities } | null =
-  null;
+let cachedCapabilities: {
+  baseUrl: string;
+  at: number;
+  caps: ComfyCapabilities;
+} | null = null;
 let cachedTelemetry: {
   baseUrl: string;
   at: number;
   data: ComfySystemTelemetry;
 } | null = null;
+let telemetryInFlight: {
+  baseUrl: string;
+  promise: Promise<ComfySystemTelemetry | null>;
+} | null = null;
 let lastAutoSyncAttemptAt = 0;
-let autoSyncInFlight: Promise<{
-  changed: boolean;
-  records: ComfyWorkflowRecord[];
-  syncedCount: number;
-}> | null = null;
+let autoSyncInFlight: {
+  baseUrl: string;
+  promise: Promise<{
+    changed: boolean;
+    records: ComfyWorkflowRecord[];
+    syncedCount: number;
+  }>;
+} | null = null;
 
 const DEFAULT_AUTO_SYNC_COOLDOWN_MS = 15_000;
 const TELEMETRY_REUSE_TTL_MS = 3_000;
+const TELEMETRY_POLL_COALESCE_TTL_MS = 1_500;
+const CAPABILITIES_CACHE_TTL_MS = 5 * 60_000;
 
 export function getDefaultComfyUiClient(): ComfyUiClient {
   if (!defaultClient) {
@@ -169,8 +182,16 @@ export function configureComfyUiRuntimeForTests(overrides: {
   if ("objectInfo" in overrides)
     comfyWorkflowCache.objectInfo = { ...(overrides.objectInfo ?? {}) };
   if ("capabilities" in overrides)
-    cachedCapabilities = overrides.capabilities ?? null;
+    cachedCapabilities = overrides.capabilities
+      ? { ...overrides.capabilities, at: Date.now() }
+      : null;
   if ("telemetry" in overrides) cachedTelemetry = overrides.telemetry ?? null;
+}
+
+export function invalidateComfyCapabilitiesCache(): void {
+  cachedCapabilities = null;
+  cachedTelemetry = null;
+  telemetryInFlight = null;
 }
 
 export function resetComfyUiRuntimeForTests(): void {
@@ -181,6 +202,7 @@ export function resetComfyUiRuntimeForTests(): void {
   comfyWorkflowCache.records = [];
   cachedCapabilities = null;
   cachedTelemetry = null;
+  telemetryInFlight = null;
   lastAutoSyncAttemptAt = 0;
   autoSyncInFlight = null;
   resetSharedComfySyncForTests();
@@ -209,6 +231,10 @@ export function getCachedComfyCapabilities(
   baseUrl?: string,
 ): ComfyCapabilities | null {
   if (!cachedCapabilities) return null;
+  if (Date.now() - cachedCapabilities.at > CAPABILITIES_CACHE_TTL_MS) {
+    cachedCapabilities = null;
+    return null;
+  }
   const target = baseUrl
     ? normalizeComfyBaseUrlSafe(baseUrl)
     : normalizeComfyBaseUrlSafe(getComfyUiConfig().baseUrl);
@@ -421,7 +447,7 @@ export async function testComfyUiConnection(
   const config = overrideConfig ?? (await getComfyConnectionConfig());
   const normalizedUrl = normalizeComfyBaseUrl(config.baseUrl);
   const caps = await getDefaultComfyUiClient().probeCapabilities(config);
-  cachedCapabilities = { baseUrl: normalizedUrl, caps };
+  cachedCapabilities = { baseUrl: normalizedUrl, at: Date.now(), caps };
 
   if (caps.workflowSync) {
     try {
@@ -631,28 +657,73 @@ export async function fetchComfyUiTelemetry(
   const normalizedUrl = normalizeComfyBaseUrlSafe(config.baseUrl);
   if (!normalizedUrl) return null;
 
-  const explicitTimeout =
-    typeof options.timeoutMs === "number" &&
-    Number.isFinite(options.timeoutMs) &&
-    options.timeoutMs > 0
-      ? Math.round(options.timeoutMs)
-      : undefined;
-  const deadline =
-    explicitTimeout !== undefined ? Date.now() + explicitTimeout : undefined;
-  const remainingTimeoutMs = () =>
-    deadline !== undefined ? Math.max(0, deadline - Date.now()) : 2_500;
+  // Coalesce concurrent polls across Create/Tools/Tasks panels and reuse very fresh snapshots.
+  if (
+    !overrideConfig &&
+    !options.isCancelled &&
+    cachedTelemetry &&
+    cachedTelemetry.baseUrl === normalizedUrl &&
+    Date.now() - cachedTelemetry.at < TELEMETRY_POLL_COALESCE_TTL_MS
+  ) {
+    return cachedTelemetry.data;
+  }
+  if (
+    !overrideConfig &&
+    !options.isCancelled &&
+    telemetryInFlight &&
+    telemetryInFlight.baseUrl === normalizedUrl
+  ) {
+    return telemetryInFlight.promise;
+  }
 
-  const client = getDefaultComfyUiClient();
-  let caps = getCachedComfyCapabilities(normalizedUrl);
-  if (!caps) {
-    const probeTimeout = remainingTimeoutMs();
-    if (probeTimeout <= 0) return null;
+  const runFetch = async (): Promise<ComfySystemTelemetry | null> => {
+    const explicitTimeout =
+      typeof options.timeoutMs === "number" &&
+      Number.isFinite(options.timeoutMs) &&
+      options.timeoutMs > 0
+        ? Math.round(options.timeoutMs)
+        : undefined;
+    const deadline =
+      explicitTimeout !== undefined ? Date.now() + explicitTimeout : undefined;
+    const remainingTimeoutMs = () =>
+      deadline !== undefined ? Math.max(0, deadline - Date.now()) : 2_500;
+
+    const client = getDefaultComfyUiClient();
+    let caps = getCachedComfyCapabilities(normalizedUrl);
+    if (!caps) {
+      const probeTimeout = remainingTimeoutMs();
+      if (probeTimeout <= 0) return null;
+      try {
+        caps = await client.probeCapabilities(config, {
+          timeoutMs: probeTimeout,
+          isCancelled: options.isCancelled,
+        });
+        cachedCapabilities = { baseUrl: normalizedUrl, at: Date.now(), caps };
+      } catch (error) {
+        if (
+          (error instanceof ComfyClientError && error.code === "cancelled") ||
+          options.isCancelled?.()
+        ) {
+          throw error instanceof ComfyClientError && error.code === "cancelled"
+            ? error
+            : new ComfyClientError("cancelled", "ComfyUI request cancelled", {
+                cause: error,
+              });
+        }
+        return null;
+      }
+    }
+    const telemetryTimeout = remainingTimeoutMs();
+    if (telemetryTimeout <= 0) return null;
     try {
-      caps = await client.probeCapabilities(config, {
-        timeoutMs: probeTimeout,
+      const data = await client.fetchSystemTelemetry(config, caps, {
+        timeoutMs: telemetryTimeout,
         isCancelled: options.isCancelled,
       });
-      cachedCapabilities = { baseUrl: normalizedUrl, caps };
+      if (data) {
+        cachedTelemetry = { baseUrl: normalizedUrl, at: Date.now(), data };
+      }
+      return data;
     } catch (error) {
       if (
         (error instanceof ComfyClientError && error.code === "cancelled") ||
@@ -666,31 +737,18 @@ export async function fetchComfyUiTelemetry(
       }
       return null;
     }
+  };
+
+  if (overrideConfig || options.isCancelled) {
+    return runFetch();
   }
-  const telemetryTimeout = remainingTimeoutMs();
-  if (telemetryTimeout <= 0) return null;
-  try {
-    const data = await client.fetchSystemTelemetry(config, caps, {
-      timeoutMs: telemetryTimeout,
-      isCancelled: options.isCancelled,
-    });
-    if (data) {
-      cachedTelemetry = { baseUrl: normalizedUrl, at: Date.now(), data };
+  const promise = runFetch().finally(() => {
+    if (telemetryInFlight?.promise === promise) {
+      telemetryInFlight = null;
     }
-    return data;
-  } catch (error) {
-    if (
-      (error instanceof ComfyClientError && error.code === "cancelled") ||
-      options.isCancelled?.()
-    ) {
-      throw error instanceof ComfyClientError && error.code === "cancelled"
-        ? error
-        : new ComfyClientError("cancelled", "ComfyUI request cancelled", {
-            cause: error,
-          });
-    }
-    return null;
-  }
+  });
+  telemetryInFlight = { baseUrl: normalizedUrl, promise };
+  return promise;
 }
 
 /**
@@ -723,7 +781,7 @@ export async function resolveComfyPreCaptureContext(
         timeoutMs: 2_500,
         isCancelled: options.isCancelled,
       });
-      cachedCapabilities = { baseUrl: normalizedUrl, caps };
+      cachedCapabilities = { baseUrl: normalizedUrl, at: Date.now(), caps };
     } catch (error) {
       if (
         (error instanceof ComfyClientError && error.code === "cancelled") ||
@@ -818,8 +876,19 @@ export async function syncRemoteComfyWorkflowsIfChanged(
     };
   }
 
+  const targetBaseUrl =
+    normalizeComfyBaseUrlSafe(
+      overrideConfig?.baseUrl ?? getComfyUiConfig().baseUrl,
+    ) ?? "";
   if (autoSyncInFlight) {
-    return autoSyncInFlight;
+    if (!options.force && autoSyncInFlight.baseUrl === targetBaseUrl) {
+      return autoSyncInFlight.promise;
+    }
+    try {
+      await autoSyncInFlight.promise;
+    } catch {
+      // Proceed with forced / updated-endpoint sync after previous attempt finishes.
+    }
   }
 
   lastAutoSyncAttemptAt = now;
@@ -882,11 +951,11 @@ export async function syncRemoteComfyWorkflowsIfChanged(
     };
   })();
 
-  autoSyncInFlight = task;
+  autoSyncInFlight = { baseUrl: targetBaseUrl, promise: task };
   try {
     return await task;
   } finally {
-    if (autoSyncInFlight === task) {
+    if (autoSyncInFlight?.promise === task) {
       autoSyncInFlight = null;
     }
   }
@@ -1199,7 +1268,7 @@ export async function runComfyWorkflowPreflight(
   let caps = getCachedComfyCapabilities(normalizedUrl);
   if (!caps) {
     caps = await client.probeCapabilities(config);
-    cachedCapabilities = { baseUrl: normalizedUrl, caps };
+    cachedCapabilities = { baseUrl: normalizedUrl, at: Date.now(), caps };
   }
 
   let result: ComfyPreflightResult;
@@ -1286,266 +1355,6 @@ export async function runComfyWorkflowPreflight(
 // ---------------------------------------------------------------------------
 
 const PNG_SIG = [137, 80, 78, 71, 13, 10, 26, 10] as const;
-
-const LEN_BASE = [
-  3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67,
-  83, 99, 115, 131, 163, 195, 227, 258,
-] as const;
-const LEN_EXTRA = [
-  0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5,
-  5, 5, 0,
-] as const;
-const DIST_BASE = [
-  1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769,
-  1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577,
-] as const;
-const DIST_EXTRA = [
-  0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11,
-  11, 12, 12, 13, 13,
-] as const;
-const CODE_LEN_ORDER = [
-  16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15,
-] as const;
-
-interface HuffmanTable {
-  counts: Int32Array;
-  symbols: Int32Array;
-}
-
-class BitReader {
-  private bytePos: number;
-  private bitBuf = 0;
-  private bitCount = 0;
-
-  constructor(
-    private readonly bytes: Uint8Array,
-    startOffset: number,
-  ) {
-    this.bytePos = startOffset;
-  }
-
-  readBit(): number {
-    if (this.bitCount === 0) {
-      if (this.bytePos >= this.bytes.length) {
-        throw new Error("Unexpected end of DEFLATE stream");
-      }
-      this.bitBuf = this.bytes[this.bytePos++];
-      this.bitCount = 8;
-    }
-    const bit = this.bitBuf & 1;
-    this.bitBuf >>>= 1;
-    this.bitCount -= 1;
-    return bit;
-  }
-
-  readBits(count: number): number {
-    let val = 0;
-    for (let i = 0; i < count; i += 1) {
-      val |= this.readBit() << i;
-    }
-    return val;
-  }
-
-  alignToByte(): void {
-    this.bitBuf = 0;
-    this.bitCount = 0;
-  }
-
-  readU16LE(): number {
-    if (this.bytePos + 2 > this.bytes.length) {
-      throw new Error("Unexpected end of stored DEFLATE block");
-    }
-    const v = this.bytes[this.bytePos] | (this.bytes[this.bytePos + 1] << 8);
-    this.bytePos += 2;
-    return v;
-  }
-
-  copyBytes(dst: Uint8Array, dstOffset: number, length: number): void {
-    if (this.bytePos + length > this.bytes.length) {
-      throw new Error("Stored DEFLATE block exceeds input size");
-    }
-    dst.set(this.bytes.subarray(this.bytePos, this.bytePos + length), dstOffset);
-    this.bytePos += length;
-  }
-}
-
-function buildHuffmanTable(
-  lengths: Int32Array,
-  numSymbols: number,
-): HuffmanTable {
-  const counts = new Int32Array(16);
-  for (let i = 0; i < numSymbols; i += 1) {
-    const len = lengths[i];
-    if (len > 0 && len <= 15) counts[len] += 1;
-  }
-  const offsets = new Int32Array(16);
-  let total = 0;
-  for (let bits = 1; bits <= 15; bits += 1) {
-    offsets[bits] = total;
-    total += counts[bits];
-  }
-  const symbols = new Int32Array(total);
-  for (let sym = 0; sym < numSymbols; sym += 1) {
-    const len = lengths[sym];
-    if (len > 0 && len <= 15) {
-      symbols[offsets[len]++] = sym;
-    }
-  }
-  return { counts, symbols };
-}
-
-function decodeHuffmanSymbol(reader: BitReader, table: HuffmanTable): number {
-  let code = 0;
-  let first = 0;
-  let index = 0;
-  for (let len = 1; len <= 15; len += 1) {
-    code |= reader.readBit();
-    const count = table.counts[len];
-    if (code - count < first) {
-      return table.symbols[index + (code - first)];
-    }
-    index += count;
-    first = (first + count) << 1;
-    code <<= 1;
-  }
-  throw new Error("Invalid DEFLATE Huffman symbol");
-}
-
-const FIXED_LIT_TABLE = (() => {
-  const lengths = new Int32Array(288);
-  for (let i = 0; i <= 143; i += 1) lengths[i] = 8;
-  for (let i = 144; i <= 255; i += 1) lengths[i] = 9;
-  for (let i = 256; i <= 279; i += 1) lengths[i] = 7;
-  for (let i = 280; i <= 287; i += 1) lengths[i] = 8;
-  return buildHuffmanTable(lengths, 288);
-})();
-
-const FIXED_DIST_TABLE = (() => {
-  const lengths = new Int32Array(32).fill(5);
-  return buildHuffmanTable(lengths, 32);
-})();
-
-function inflateZlib(zlibBytes: Uint8Array, expectedSize: number): Uint8Array {
-  if (zlibBytes.length < 6) {
-    throw new Error("Invalid zlib stream");
-  }
-  const cmf = zlibBytes[0];
-  const flg = zlibBytes[1];
-  if ((cmf & 0x0f) !== 8 || ((cmf << 8) | flg) % 31 !== 0) {
-    throw new Error("Unsupported zlib header");
-  }
-  let offset = 2;
-  if ((flg & 0x20) !== 0) {
-    offset += 4; // FDICT
-  }
-
-  const reader = new BitReader(zlibBytes, offset);
-  const out = new Uint8Array(expectedSize);
-  let outPos = 0;
-
-  let bfinal = 0;
-  while (bfinal === 0) {
-    bfinal = reader.readBit();
-    const btype = reader.readBits(2);
-
-    if (btype === 0) {
-      reader.alignToByte();
-      const len = reader.readU16LE();
-      const nlen = reader.readU16LE();
-      if ((len ^ 0xffff) !== nlen) {
-        throw new Error("Corrupted stored DEFLATE block");
-      }
-      if (outPos + len > out.length) {
-        throw new Error("DEFLATE output exceeds expected PNG scanline size");
-      }
-      reader.copyBytes(out, outPos, len);
-      outPos += len;
-    } else if (btype === 1 || btype === 2) {
-      let litTable = FIXED_LIT_TABLE;
-      let distTable = FIXED_DIST_TABLE;
-
-      if (btype === 2) {
-        const hlit = reader.readBits(5) + 257;
-        const hdist = reader.readBits(5) + 1;
-        const hclen = reader.readBits(4) + 4;
-        const codeLens = new Int32Array(19);
-        for (let i = 0; i < hclen; i += 1) {
-          codeLens[CODE_LEN_ORDER[i]] = reader.readBits(3);
-        }
-        const codeLenTable = buildHuffmanTable(codeLens, 19);
-        const totalCodes = hlit + hdist;
-        const lengths = new Int32Array(totalCodes);
-        let idx = 0;
-        while (idx < totalCodes) {
-          const sym = decodeHuffmanSymbol(reader, codeLenTable);
-          if (sym < 16) {
-            lengths[idx++] = sym;
-          } else if (sym === 16) {
-            if (idx === 0) throw new Error("Invalid repeat in DEFLATE header");
-            const repeat = reader.readBits(2) + 3;
-            const prev = lengths[idx - 1];
-            for (let r = 0; r < repeat && idx < totalCodes; r += 1) {
-              lengths[idx++] = prev;
-            }
-          } else if (sym === 17) {
-            const repeat = reader.readBits(3) + 3;
-            for (let r = 0; r < repeat && idx < totalCodes; r += 1) {
-              lengths[idx++] = 0;
-            }
-          } else if (sym === 18) {
-            const repeat = reader.readBits(7) + 11;
-            for (let r = 0; r < repeat && idx < totalCodes; r += 1) {
-              lengths[idx++] = 0;
-            }
-          } else {
-            throw new Error("Invalid code-length symbol in DEFLATE header");
-          }
-        }
-        litTable = buildHuffmanTable(lengths.subarray(0, hlit), hlit);
-        distTable = buildHuffmanTable(lengths.subarray(hlit, totalCodes), hdist);
-      }
-
-      let sym = decodeHuffmanSymbol(reader, litTable);
-      while (sym !== 256) {
-        if (sym < 256) {
-          if (outPos >= out.length) {
-            throw new Error("DEFLATE literal overflows expected PNG size");
-          }
-          out[outPos++] = sym;
-        } else {
-          const lenIdx = sym - 257;
-          if (lenIdx < 0 || lenIdx >= LEN_BASE.length) {
-            throw new Error("Invalid DEFLATE length code");
-          }
-          const length =
-            LEN_BASE[lenIdx] +
-            (LEN_EXTRA[lenIdx] > 0 ? reader.readBits(LEN_EXTRA[lenIdx]) : 0);
-          const distSym = decodeHuffmanSymbol(reader, distTable);
-          if (distSym < 0 || distSym >= DIST_BASE.length) {
-            throw new Error("Invalid DEFLATE distance code");
-          }
-          const dist =
-            DIST_BASE[distSym] +
-            (DIST_EXTRA[distSym] > 0
-              ? reader.readBits(DIST_EXTRA[distSym])
-              : 0);
-          if (dist > outPos || outPos + length > out.length) {
-            throw new Error("DEFLATE back-reference out of bounds");
-          }
-          for (let i = 0; i < length; i += 1) {
-            out[outPos] = out[outPos - dist];
-            outPos += 1;
-          }
-        }
-        sym = decodeHuffmanSymbol(reader, litTable);
-      }
-    } else {
-      throw new Error("Reserved DEFLATE block type");
-    }
-  }
-
-  return out;
-}
 
 function paethPredictor(a: number, b: number, c: number): number {
   const p = a + b - c;
@@ -1665,7 +1474,10 @@ export function decodePngToGrayscale(pngBytes: Uint8Array): ComfyGrayscaleImage 
     zOffset += chunk.length;
   }
 
-  const inflated = inflateZlib(zlibBuf, expectedInflated);
+  const inflated = unzlibSync(zlibBuf);
+  if (inflated.byteLength < expectedInflated) {
+    throw new Error("Truncated PNG image data");
+  }
 
   const unfilt = new Uint8Array(height * rowBytes);
   for (let y = 0; y < height; y += 1) {
@@ -1796,7 +1608,7 @@ export async function resolveComfyGrayscaleBuffer(options: {
         const downloaded = await getDefaultComfyUiClient().downloadOutput(
           config,
           remoteFile,
-          { raw: "raw-gray8", caps, isCancelled },
+          { raw: "raw-gray8", caps, isCancelled, skipDataUrl: true },
         );
         if (downloaded.rawFormat && downloaded.width && downloaded.height) {
           const gray = rawBufferToGrayscale(

@@ -123,9 +123,25 @@ export function createEncodedMediaReader(
   };
 }
 
+export function ensureAbortSignalThrowIfAborted(): void {
+  if (
+    typeof AbortSignal !== "undefined" &&
+    typeof AbortSignal.prototype.throwIfAborted !== "function"
+  ) {
+    AbortSignal.prototype.throwIfAborted = function throwIfAborted() {
+      if (this.aborted) {
+        const err = new Error("Aborted");
+        err.name = "AbortError";
+        throw err;
+      }
+    };
+  }
+}
+
 export function createUxpRuntimeContext(
   dependencies: UxpRuntimeDependencies,
 ): RuntimeContext {
+  ensureAbortSignalThrowIfAborted();
   const logger: Logger | undefined = dependencies.logSink
     ? createRedactingLogger(dependencies.logSink)
     : undefined;

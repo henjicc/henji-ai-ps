@@ -167,7 +167,7 @@ export function inspectComfyPromptVramHints(
           field === "clip_name1" ||
           field === "clip_name2" ||
           field === "clip_name3" ||
-          CLIP_LOADER_CLASSES.has(ct)
+          (CLIP_LOADER_CLASSES.has(ct) && field === "model_name")
         ) {
           estimatedClipBytes += estimateWeightBytesFromQuantTag(value, "clip");
         }

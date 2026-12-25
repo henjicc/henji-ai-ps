@@ -1038,9 +1038,32 @@ export function fetchSseViaXhr(
         },
       };
 
-      const readFullText = (): string =>
-        lastObservedText ||
-        (typeof xhr.responseText === "string" ? xhr.responseText : "");
+      const readFullText = async (): Promise<string> => {
+        if (xhr.readyState !== 4 && !streamDone && !streamError) {
+          await new Promise<void>((res, rej) => {
+            const pollWait = () => {
+              if (streamError) {
+                rej(streamError);
+                return;
+              }
+              if (streamDone || xhr.readyState === 4) {
+                res();
+                return;
+              }
+              waiter = {
+                resolve: () => pollWait(),
+                reject: rej,
+              };
+            };
+            pollWait();
+          });
+        }
+        if (streamError) throw streamError;
+        return (
+          lastObservedText ||
+          (typeof xhr.responseText === "string" ? xhr.responseText : "")
+        );
+      };
 
       const synthetic = {
         ok: status >= 200 && status < 300,
@@ -1052,13 +1075,13 @@ export function fetchSseViaXhr(
           return readFullText();
         },
         async arrayBuffer(): Promise<ArrayBuffer> {
-          const bytes = encodeUtf8Bytes(readFullText());
+          const bytes = encodeUtf8Bytes(await readFullText());
           const copy = new ArrayBuffer(bytes.byteLength);
           new Uint8Array(copy).set(bytes);
           return copy;
         },
         async json(): Promise<unknown> {
-          return JSON.parse(readFullText());
+          return JSON.parse(await readFullText());
         },
       } as unknown as Response;
 
@@ -1257,8 +1280,13 @@ function createLlmRuntimeContext(
   deps?: PromptOptimizationRuntimeDeps,
   sseObservation?: SseObservation,
 ): RuntimeContext {
+  // On Desktop Companion, globalThis.fetch is routed through the CORS-free Go streaming
+  // proxy while raw XMLHttpRequest would hit CORS errors directly from http://mygo.localhost.
+  const isDesktopCompanion = uxp?.versions?.uxp === "desktop-companion";
   const useUxpXhrSse =
-    !deps?.fetcher && uxp?.host?.name?.toLowerCase() === "photoshop";
+    !deps?.fetcher &&
+    !isDesktopCompanion &&
+    uxp?.host?.name?.toLowerCase() === "photoshop";
   const fetcher: UxpFetch =
     deps?.fetcher ?? ((url, init) => globalThis.fetch(url, init));
   const readMain = deps?.readMainApiKey ?? getApiKey;

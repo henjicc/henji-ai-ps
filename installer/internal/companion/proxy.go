@@ -2,8 +2,10 @@ package companion
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"crypto/subtle"
+	"crypto/x509"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -28,10 +30,11 @@ import (
 )
 
 const (
-	headerProxyToken = "X-Henji-Proxy-Token"
-	headerTargetURL  = "X-Henji-Target-Url"
-	headerFinalURL   = "X-Henji-Final-Url"
-	headerForwardErr = "X-Henji-Proxy-Error"
+	headerProxyToken     = "X-Henji-Proxy-Token"
+	headerTargetURL      = "X-Henji-Target-Url"
+	headerFinalURL       = "X-Henji-Final-Url"
+	headerForwardErr     = "X-Henji-Proxy-Error"
+	headerForwardErrCode = "X-Henji-Proxy-Error-Code"
 )
 
 var allowedFrontendOrigins = map[string]bool{
@@ -67,10 +70,23 @@ var strippedResponseCacheHeaders = map[string]bool{
 type cachedThumb struct {
 	contentType string
 	data        []byte
+	origW       int
+	origH       int
 	lastUsed    int64
 }
 
-const maxThumbCacheEntries = 128
+const (
+	maxThumbCacheEntries = 128
+	maxThumbCacheBytes   = 32 << 20
+	maxWSMessageBytes    = 32 << 20
+)
+
+var copyBufPool = sync.Pool{
+	New: func() any {
+		buf := make([]byte, 64*1024)
+		return &buf
+	},
+}
 
 // Proxy is a loopback-only HTTP + WebSocket proxy locked to this companion session.
 // It lets the host WebView bypass browser CORS restrictions while preserving
@@ -88,9 +104,11 @@ type Proxy struct {
 	historyDirMu sync.RWMutex
 	historyDir   string
 
-	thumbCacheMu  sync.Mutex
-	thumbCache    map[string]*cachedThumb
-	thumbCacheSeq int64
+	thumbCacheMu    sync.Mutex
+	thumbCache      map[string]*cachedThumb
+	thumbCacheBytes int64
+	thumbCacheSeq   int64
+	thumbSem        chan struct{}
 }
 
 // NewProxy starts an ephemeral loopback HTTP+WS proxy on 127.0.0.1:0.
@@ -108,12 +126,14 @@ func NewProxy() (*Proxy, error) {
 		token:        hex.EncodeToString(raw[:]),
 		extraOrigins: map[string]bool{},
 		thumbCache:   map[string]*cachedThumb{},
+		thumbSem:     make(chan struct{}, 4),
 		client: &http.Client{
 			Transport: &http.Transport{
 				Proxy:                 http.ProxyFromEnvironment,
 				DialContext:           (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
 				ForceAttemptHTTP2:     true,
 				MaxIdleConns:          64,
+				MaxIdleConnsPerHost:   16,
 				IdleConnTimeout:       90 * time.Second,
 				TLSHandshakeTimeout:   15 * time.Second,
 				ExpectContinueTimeout: 2 * time.Second,
@@ -124,7 +144,10 @@ func NewProxy() (*Proxy, error) {
 	mux.HandleFunc("/proxy", p.handleHTTP)
 	mux.HandleFunc("/ws", p.handleWS)
 	mux.HandleFunc("/local-asset", p.handleLocalAsset)
-	p.server = &http.Server{Handler: mux}
+	p.server = &http.Server{
+		Handler:           mux,
+		ReadHeaderTimeout: 15 * time.Second,
+	}
 	go func() {
 		_ = p.server.Serve(ln)
 	}()
@@ -160,9 +183,15 @@ func (p *Proxy) AllowOrigin(origin string) {
 	p.extraOriginsMu.Unlock()
 }
 
-// Close shuts down the loopback proxy listener.
+// Close shuts down the loopback proxy listener and releases idle upstream sockets.
 func (p *Proxy) Close() error {
-	if p == nil || p.server == nil {
+	if p == nil {
+		return nil
+	}
+	if p.client != nil {
+		p.client.CloseIdleConnections()
+	}
+	if p.server == nil {
 		return nil
 	}
 	return p.server.Close()
@@ -189,14 +218,68 @@ func (p *Proxy) validToken(candidate string) bool {
 	return subtle.ConstantTimeCompare([]byte(candidate), []byte(p.token)) == 1
 }
 
-func (p *Proxy) writeCORSHeaders(w http.ResponseWriter, origin string) {
+func (p *Proxy) writeCORSHeaders(w http.ResponseWriter, r *http.Request, origin string) {
 	if origin != "" && p.isAllowedOrigin(origin) {
 		w.Header().Set("Access-Control-Allow-Origin", origin)
 		w.Header().Set("Vary", "Origin")
 	}
 	w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS")
-	w.Header().Set("Access-Control-Allow-Headers", "*")
+	if reqHeaders := strings.TrimSpace(r.Header.Get("Access-Control-Request-Headers")); reqHeaders != "" {
+		w.Header().Set("Access-Control-Allow-Headers", reqHeaders)
+	} else {
+		w.Header().Set("Access-Control-Allow-Headers", "*, Authorization")
+	}
 	w.Header().Set("Access-Control-Expose-Headers", "*")
+	if r.Method == http.MethodOptions {
+		w.Header().Set("Access-Control-Max-Age", "600")
+	}
+}
+
+func classifyProxyErrorCode(err error) string {
+	if err == nil {
+		return ""
+	}
+	var dnsErr *net.DNSError
+	if errors.As(err, &dnsErr) {
+		if dnsErr.IsTimeout {
+			return "UND_ERR_CONNECT_TIMEOUT"
+		}
+		return "ENOTFOUND"
+	}
+	var unkAuth x509.UnknownAuthorityError
+	var hostErr x509.HostnameError
+	var certInvalid x509.CertificateInvalidError
+	if errors.As(err, &unkAuth) || errors.As(err, &hostErr) || errors.As(err, &certInvalid) {
+		return "CERT_ERROR"
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return "UND_ERR_CONNECT_TIMEOUT"
+	}
+	low := strings.ToLower(err.Error())
+	switch {
+	case strings.Contains(low, "connection refused") || strings.Contains(low, "actively refused"):
+		return "ECONNREFUSED"
+	case strings.Contains(low, "network is unreachable") || strings.Contains(low, "unreachable network"):
+		return "ENETUNREACH"
+	case strings.Contains(low, "connection reset"):
+		return "ECONNRESET"
+	case strings.Contains(low, "x509:") || strings.Contains(low, "tls:") || strings.Contains(low, "certificate"):
+		return "CERT_ERROR"
+	default:
+		return "NETWORK_ERROR"
+	}
+}
+
+func isStreamingContentType(resp *http.Response) bool {
+	ct := strings.ToLower(resp.Header.Get("Content-Type"))
+	if strings.Contains(ct, "text/event-stream") || strings.Contains(ct, "ndjson") {
+		return true
+	}
+	if resp.ContentLength < 0 && (strings.HasPrefix(ct, "text/") || strings.Contains(ct, "json")) {
+		return true
+	}
+	return false
 }
 
 func (p *Proxy) handleHTTP(w http.ResponseWriter, r *http.Request) {
@@ -205,7 +288,7 @@ func (p *Proxy) handleHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "forbidden origin", http.StatusForbidden)
 		return
 	}
-	p.writeCORSHeaders(w, origin)
+	p.writeCORSHeaders(w, r, origin)
 	if r.Method == http.MethodOptions {
 		w.WriteHeader(http.StatusNoContent)
 		return
@@ -256,6 +339,9 @@ func (p *Proxy) handleHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		w.Header().Set(headerForwardErr, err.Error())
+		if code := classifyProxyErrorCode(err); code != "" {
+			w.Header().Set(headerForwardErrCode, code)
+		}
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
 	}
@@ -279,20 +365,30 @@ func (p *Proxy) handleHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	w.WriteHeader(resp.StatusCode)
 
-	flusher, canFlush := w.(http.Flusher)
-	buf := make([]byte, 32*1024)
-	for {
-		n, readErr := resp.Body.Read(buf)
-		if n > 0 {
-			if _, writeErr := w.Write(buf[:n]); writeErr != nil {
-				return
-			}
-			if canFlush {
+	bufPtr := copyBufPool.Get().(*[]byte)
+	buf := *bufPtr
+	defer copyBufPool.Put(bufPtr)
+
+	if flusher, canFlush := w.(http.Flusher); canFlush && isStreamingContentType(resp) {
+		for {
+			n, readErr := resp.Body.Read(buf)
+			if n > 0 {
+				if _, writeErr := w.Write(buf[:n]); writeErr != nil {
+					return
+				}
 				flusher.Flush()
 			}
+			if readErr != nil {
+				if !errors.Is(readErr, io.EOF) && !errors.Is(readErr, context.Canceled) {
+					panic(http.ErrAbortHandler)
+				}
+				return
+			}
 		}
-		if readErr != nil {
-			return
+	}
+	if _, copyErr := io.CopyBuffer(w, resp.Body, buf); copyErr != nil {
+		if !errors.Is(copyErr, context.Canceled) && r.Context().Err() == nil {
+			panic(http.ErrAbortHandler)
 		}
 	}
 }
@@ -327,28 +423,49 @@ func (p *Proxy) handleWS(w http.ResponseWriter, r *http.Request) {
 	if auth := strings.TrimSpace(q.Get("authorization")); auth != "" {
 		cfg.Header.Set("Authorization", auth)
 	}
+	if reqProtos := strings.TrimSpace(r.Header.Get("Sec-WebSocket-Protocol")); reqProtos != "" {
+		for _, part := range strings.Split(reqProtos, ",") {
+			if trimmed := strings.TrimSpace(part); trimmed != "" {
+				cfg.Protocol = append(cfg.Protocol, trimmed)
+			}
+		}
+	}
 
-	upstream, err := cfg.DialContext(r.Context())
+	dialCtx, dialCancel := context.WithTimeout(r.Context(), 15*time.Second)
+	upstream, err := cfg.DialContext(dialCtx)
+	dialCancel()
 	if err != nil {
 		http.Error(w, fmt.Sprintf("upstream websocket dial failed: %v", err), http.StatusBadGateway)
 		return
 	}
+	defer upstream.Close()
+	upstream.MaxPayloadBytes = maxWSMessageBytes
+
+	negotiatedProto := ""
+	if len(upstream.Config().Protocol) > 0 {
+		negotiatedProto = upstream.Config().Protocol[0]
+	}
 
 	srv := websocket.Server{
-		Handshake: func(_ *websocket.Config, _ *http.Request) error { return nil },
+		Handshake: func(c *websocket.Config, _ *http.Request) error {
+			if negotiatedProto != "" {
+				c.Protocol = []string{negotiatedProto}
+			}
+			return nil
+		},
 		Handler: func(client *websocket.Conn) {
-			defer upstream.Close()
+			client.MaxPayloadBytes = maxWSMessageBytes
 			defer client.Close()
 			var wg sync.WaitGroup
 			wg.Add(2)
 			go func() {
 				defer wg.Done()
-				relayWSFrames(client, upstream)
+				relayWSMessages(client, upstream)
 				_ = upstream.Close()
 			}()
 			go func() {
 				defer wg.Done()
-				relayWSFrames(upstream, client)
+				relayWSMessages(upstream, client)
 				_ = client.Close()
 			}()
 			wg.Wait()
@@ -357,32 +474,35 @@ func (p *Proxy) handleWS(w http.ResponseWriter, r *http.Request) {
 	srv.ServeHTTP(w, r)
 }
 
-func relayWSFrames(src, dst *websocket.Conn) {
+type rawWSMessage struct {
+	payloadType byte
+	data        []byte
+}
+
+var rawWSCodec = websocket.Codec{
+	Marshal: func(v any) ([]byte, byte, error) {
+		msg := v.(rawWSMessage)
+		return msg.data, msg.payloadType, nil
+	},
+	Unmarshal: func(data []byte, payloadType byte, v any) error {
+		dst := v.(*rawWSMessage)
+		cp := make([]byte, len(data))
+		copy(cp, data)
+		*dst = rawWSMessage{payloadType: payloadType, data: cp}
+		return nil
+	},
+}
+
+// relayWSMessages relays complete RFC 6455 messages via websocket.Codec so fragmented
+// continuation frames are reassembled intact, Ping control frames receive automatic Pong
+// responses, and per-message memory is bounded by MaxPayloadBytes.
+func relayWSMessages(src, dst *websocket.Conn) {
 	for {
-		fr, err := src.NewFrameReader()
-		if err != nil {
+		var msg rawWSMessage
+		if err := rawWSCodec.Receive(src, &msg); err != nil {
 			return
 		}
-		payloadType := fr.PayloadType()
-		data, err := io.ReadAll(fr)
-		if err != nil {
-			return
-		}
-		if payloadType == websocket.CloseFrame {
-			return
-		}
-		if payloadType != websocket.TextFrame && payloadType != websocket.BinaryFrame {
-			continue
-		}
-		fw, err := dst.NewFrameWriter(payloadType)
-		if err != nil {
-			return
-		}
-		if _, err := fw.Write(data); err != nil {
-			_ = fw.Close()
-			return
-		}
-		if err := fw.Close(); err != nil {
+		if err := rawWSCodec.Send(dst, msg); err != nil {
 			return
 		}
 	}
@@ -465,15 +585,15 @@ func imageHasTransparency(img *image.NRGBA) bool {
 	return false
 }
 
-func renderDownscaledThumb(raw []byte, maxEdge int) (contentType string, out []byte, err error) {
+func renderDownscaledThumb(raw []byte, maxEdge int) (contentType string, out []byte, origW, origH int, err error) {
 	src, _, err := image.Decode(bytes.NewReader(raw))
 	if err != nil {
-		return "", nil, err
+		return "", nil, 0, 0, err
 	}
 	sb := src.Bounds()
 	sw, sh := sb.Dx(), sb.Dy()
 	if sw <= 0 || sh <= 0 {
-		return "", nil, errors.New("empty image bounds")
+		return "", nil, 0, 0, errors.New("empty image bounds")
 	}
 
 	dw, dh := sw, sh
@@ -498,14 +618,14 @@ func renderDownscaledThumb(raw []byte, maxEdge int) (contentType string, out []b
 	if imageHasTransparency(dst) {
 		enc := png.Encoder{CompressionLevel: png.BestSpeed}
 		if err := enc.Encode(&buf, dst); err != nil {
-			return "", nil, err
+			return "", nil, sw, sh, err
 		}
-		return "image/png", buf.Bytes(), nil
+		return "image/png", buf.Bytes(), sw, sh, nil
 	}
 	if err := jpeg.Encode(&buf, dst, &jpeg.Options{Quality: 82}); err != nil {
-		return "", nil, err
+		return "", nil, sw, sh, err
 	}
-	return "image/jpeg", buf.Bytes(), nil
+	return "image/jpeg", buf.Bytes(), sw, sh, nil
 }
 
 func (p *Proxy) getCachedThumb(key string) (*cachedThumb, bool) {
@@ -520,11 +640,16 @@ func (p *Proxy) getCachedThumb(key string) (*cachedThumb, bool) {
 	return entry, true
 }
 
-func (p *Proxy) putCachedThumb(key, contentType string, data []byte) {
+func (p *Proxy) putCachedThumb(key, contentType string, data []byte, origW, origH int) {
 	p.thumbCacheMu.Lock()
 	defer p.thumbCacheMu.Unlock()
 	p.thumbCacheSeq++
-	if len(p.thumbCache) >= maxThumbCacheEntries {
+	if prev, exists := p.thumbCache[key]; exists {
+		p.thumbCacheBytes -= int64(len(prev.data))
+		delete(p.thumbCache, key)
+	}
+	entrySize := int64(len(data))
+	for len(p.thumbCache) >= maxThumbCacheEntries || (len(p.thumbCache) > 0 && p.thumbCacheBytes+entrySize > maxThumbCacheBytes) {
 		var oldestKey string
 		var oldestSeq int64
 		first := true
@@ -535,15 +660,20 @@ func (p *Proxy) putCachedThumb(key, contentType string, data []byte) {
 				oldestSeq = v.lastUsed
 			}
 		}
-		if oldestKey != "" {
-			delete(p.thumbCache, oldestKey)
+		if oldestKey == "" {
+			break
 		}
+		p.thumbCacheBytes -= int64(len(p.thumbCache[oldestKey].data))
+		delete(p.thumbCache, oldestKey)
 	}
 	p.thumbCache[key] = &cachedThumb{
 		contentType: contentType,
 		data:        data,
+		origW:       origW,
+		origH:       origH,
 		lastUsed:    p.thumbCacheSeq,
 	}
+	p.thumbCacheBytes += entrySize
 }
 
 func (p *Proxy) handleLocalAsset(w http.ResponseWriter, r *http.Request) {
@@ -552,7 +682,7 @@ func (p *Proxy) handleLocalAsset(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "forbidden origin", http.StatusForbidden)
 		return
 	}
-	p.writeCORSHeaders(w, origin)
+	p.writeCORSHeaders(w, r, origin)
 	if r.Method == http.MethodOptions {
 		w.WriteHeader(http.StatusNoContent)
 		return
@@ -595,19 +725,6 @@ func (p *Proxy) handleLocalAsset(w http.ResponseWriter, r *http.Request) {
 
 	expectedW, _ := strconv.Atoi(q.Get("expectedW"))
 	expectedH, _ := strconv.Atoi(q.Get("expectedH"))
-	if expectedW > 0 && expectedH > 0 {
-		f, openErr := os.Open(fullPath)
-		if openErr != nil {
-			http.Error(w, "asset not found", http.StatusNotFound)
-			return
-		}
-		cfg, _, cfgErr := image.DecodeConfig(f)
-		_ = f.Close()
-		if cfgErr == nil && (cfg.Width != expectedW || cfg.Height != expectedH) {
-			http.Error(w, "cached image dimensions mismatch", http.StatusConflict)
-			return
-		}
-	}
 
 	maxEdge, _ := strconv.Atoi(q.Get("maxEdge"))
 	if maxEdge < 0 {
@@ -621,6 +738,35 @@ func (p *Proxy) handleLocalAsset(w http.ResponseWriter, r *http.Request) {
 	}
 
 	etag := fmt.Sprintf("\"%d-%d-%d\"", info.Size(), info.ModTime().UnixNano(), maxEdge)
+	cacheKey := fmt.Sprintf("%s|%d|%d|%d", fileName, info.Size(), info.ModTime().UnixNano(), maxEdge)
+
+	var cached *cachedThumb
+	var cacheHit bool
+	if maxEdge > 0 {
+		cached, cacheHit = p.getCachedThumb(cacheKey)
+	}
+
+	if expectedW > 0 && expectedH > 0 {
+		if cacheHit && cached.origW > 0 && cached.origH > 0 {
+			if cached.origW != expectedW || cached.origH != expectedH {
+				http.Error(w, "cached image dimensions mismatch", http.StatusConflict)
+				return
+			}
+		} else {
+			f, openErr := os.Open(fullPath)
+			if openErr != nil {
+				http.Error(w, "asset not found", http.StatusNotFound)
+				return
+			}
+			cfg, _, cfgErr := image.DecodeConfig(f)
+			_ = f.Close()
+			if cfgErr == nil && (cfg.Width != expectedW || cfg.Height != expectedH) {
+				http.Error(w, "cached image dimensions mismatch", http.StatusConflict)
+				return
+			}
+		}
+	}
+
 	w.Header().Set("Cache-Control", "private, no-cache")
 	w.Header().Set("ETag", etag)
 	if r.Header.Get("If-None-Match") == etag {
@@ -629,13 +775,30 @@ func (p *Proxy) handleLocalAsset(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if maxEdge > 0 {
-		cacheKey := fmt.Sprintf("%s|%d|%d|%d", fileName, info.Size(), info.ModTime().UnixNano(), maxEdge)
-		if cached, ok := p.getCachedThumb(cacheKey); ok {
+		if cacheHit {
 			w.Header().Set("Content-Type", cached.contentType)
 			w.Header().Set("Content-Length", strconv.Itoa(len(cached.data)))
 			w.WriteHeader(http.StatusOK)
 			if r.Method != http.MethodHead {
 				_, _ = w.Write(cached.data)
+			}
+			return
+		}
+
+		// Bound concurrent full-resolution decodes to cap memory spikes when Task Center mounts many 4K items.
+		select {
+		case p.thumbSem <- struct{}{}:
+			defer func() { <-p.thumbSem }()
+		case <-r.Context().Done():
+			return
+		}
+		// Re-check cache after acquiring semaphore in case a concurrent request populated it.
+		if cached2, ok2 := p.getCachedThumb(cacheKey); ok2 {
+			w.Header().Set("Content-Type", cached2.contentType)
+			w.Header().Set("Content-Length", strconv.Itoa(len(cached2.data)))
+			w.WriteHeader(http.StatusOK)
+			if r.Method != http.MethodHead {
+				_, _ = w.Write(cached2.data)
 			}
 			return
 		}
@@ -655,7 +818,7 @@ func (p *Proxy) handleLocalAsset(w http.ResponseWriter, r *http.Request) {
 			}
 			return
 		}
-		thumbCT, thumbBytes, thumbErr := renderDownscaledThumb(raw, maxEdge)
+		thumbCT, thumbBytes, origW, origH, thumbErr := renderDownscaledThumb(raw, maxEdge)
 		if thumbErr != nil {
 			w.Header().Set("Content-Type", ct)
 			w.Header().Set("Content-Length", strconv.Itoa(len(raw)))
@@ -665,7 +828,7 @@ func (p *Proxy) handleLocalAsset(w http.ResponseWriter, r *http.Request) {
 			}
 			return
 		}
-		p.putCachedThumb(cacheKey, thumbCT, thumbBytes)
+		p.putCachedThumb(cacheKey, thumbCT, thumbBytes, origW, origH)
 		w.Header().Set("Content-Type", thumbCT)
 		w.Header().Set("Content-Length", strconv.Itoa(len(thumbBytes)))
 		w.WriteHeader(http.StatusOK)
@@ -675,15 +838,16 @@ func (p *Proxy) handleLocalAsset(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	raw, readErr := os.ReadFile(fullPath)
-	if readErr != nil {
+	// Full-resolution asset: sniff header bytes and stream via http.ServeContent without buffering the entire file in RAM.
+	f, openErr := os.Open(fullPath)
+	if openErr != nil {
 		http.Error(w, "failed to read asset", http.StatusInternalServerError)
 		return
 	}
-	w.Header().Set("Content-Type", sniffImageContentType(raw))
-	w.Header().Set("Content-Length", strconv.Itoa(len(raw)))
-	w.WriteHeader(http.StatusOK)
-	if r.Method != http.MethodHead {
-		_, _ = w.Write(raw)
-	}
+	defer f.Close()
+	var head [512]byte
+	nHead, _ := io.ReadFull(f, head[:])
+	_, _ = f.Seek(0, io.SeekStart)
+	w.Header().Set("Content-Type", sniffImageContentType(head[:nHead]))
+	http.ServeContent(w, r, fileName, info.ModTime(), f)
 }

@@ -75,7 +75,9 @@ import {
 } from "../../infrastructure/ai-sdk";
 import {
   COMFY_LAYER_CONTROL_PREFIX,
+  ComfyClientError,
   extractComfyWorkflowId,
+  formatPreflightBlockMessage,
   getCachedComfyCapabilities,
   getComfyConnectionConfig,
   getComfyWorkflowModelOverrides,
@@ -1061,6 +1063,12 @@ async function runComfyUiGeneration(
         })
       : { preflight: undefined, telemetry: null };
   throwIfCancelled(isCancelled);
+  if (preCaptureContext.preflight && !preCaptureContext.preflight.ok) {
+    throw new ComfyClientError(
+      "preflight_failed",
+      formatPreflightBlockMessage(preCaptureContext.preflight),
+    );
+  }
 
   const effectiveSizeConstraint = resolveEffectiveComfySizeConstraint(pkg, {
     telemetry: preCaptureContext.telemetry,
