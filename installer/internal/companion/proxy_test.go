@@ -41,6 +41,18 @@ func TestProxySecurityAndHTTPFeatures(t *testing.T) {
 		case "/redirect":
 			http.Redirect(w, r, "/final", http.StatusFound)
 		case "/final":
+			if sfs := r.Header.Get("Sec-Fetch-Site"); sfs != "" {
+				http.Error(w, "leaked Sec-Fetch-Site: "+sfs, http.StatusForbidden)
+				return
+			}
+			if sfm := r.Header.Get("Sec-Fetch-Mode"); sfm != "" {
+				http.Error(w, "leaked Sec-Fetch-Mode: "+sfm, http.StatusForbidden)
+				return
+			}
+			if ch := r.Header.Get("Sec-Ch-Ua"); ch != "" {
+				http.Error(w, "leaked Sec-Ch-Ua: "+ch, http.StatusForbidden)
+				return
+			}
 			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 			w.Header().Set("ETag", `"etag-final"`)
 			_, _ = w.Write([]byte("arrived"))
@@ -132,9 +144,13 @@ func TestProxySecurityAndHTTPFeatures(t *testing.T) {
 		t.Fatalf("upload mismatch: len=%d ct=%q", len(gotBody), resp.Header.Get("X-Received-CT"))
 	}
 
-	// 4. Redirect exposes X-Henji-Final-Url.
+	// 4. Redirect exposes X-Henji-Final-Url and strips WebView2 Sec-Fetch-*/Sec-Ch-* headers.
 	reqRedir, _ := http.NewRequest("GET", proxy.BaseURL()+"/proxy", nil)
 	reqRedir.Header.Set("Origin", "http://mygo.localhost")
+	reqRedir.Header.Set("Sec-Fetch-Site", "cross-site")
+	reqRedir.Header.Set("Sec-Fetch-Mode", "cors")
+	reqRedir.Header.Set("Sec-Fetch-Dest", "empty")
+	reqRedir.Header.Set("Sec-Ch-Ua", `"Chromium";v="134"`)
 	reqRedir.Header.Set(headerProxyToken, proxy.Token())
 	reqRedir.Header.Set(headerTargetURL, upstream.URL+"/redirect")
 	resp, err = http.DefaultClient.Do(reqRedir)
@@ -142,6 +158,9 @@ func TestProxySecurityAndHTTPFeatures(t *testing.T) {
 		t.Fatal(err)
 	}
 	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("proxied request with Sec-Fetch-Site status = %d, want 200", resp.StatusCode)
+	}
 	if got := resp.Header.Get(headerFinalURL); got != upstream.URL+"/final" {
 		t.Fatalf("X-Henji-Final-Url = %q, want %q", got, upstream.URL+"/final")
 	}

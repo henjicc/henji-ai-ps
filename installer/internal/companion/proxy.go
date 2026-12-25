@@ -230,9 +230,19 @@ func (p *Proxy) handleHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.ContentLength >= 0 {
 		upstreamReq.ContentLength = r.ContentLength
 	}
+	// Strip browser-hop metadata (Origin/Referer/Sec-Fetch-*/Sec-Ch-*) so WebView2's
+	// cross-site fetch to the loopback proxy never triggers CSRF 403 on local servers
+	// such as ComfyUI-Henjicc's Henji Bridge.
 	for k, vals := range r.Header {
 		lk := strings.ToLower(k)
-		if hopByHopHeaders[lk] || lk == "host" || lk == "origin" || lk == "referer" || strings.HasPrefix(lk, "x-henji-") {
+		if hopByHopHeaders[lk] ||
+			lk == "host" ||
+			lk == "origin" ||
+			lk == "referer" ||
+			lk == "priority" ||
+			strings.HasPrefix(lk, "x-henji-") ||
+			strings.HasPrefix(lk, "sec-fetch-") ||
+			strings.HasPrefix(lk, "sec-ch-") {
 			continue
 		}
 		for _, v := range vals {
