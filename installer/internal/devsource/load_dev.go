@@ -1,4 +1,4 @@
-//go:build !embed_payload
+//go:build !embed_payload && !embed_companion && !embed_bridge
 
 package devsource
 
@@ -11,7 +11,7 @@ import (
 
 // Load discovers local development overrides from environment variables or a
 // gitignored `.local-data/installer-dev.json` file above the working directory.
-// Only compiled into non-release (`!embed_payload`) builds.
+// Only compiled into non-release dev builds.
 func Load() Config {
 	var cfg Config
 

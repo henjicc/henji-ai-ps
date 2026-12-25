@@ -1,4 +1,4 @@
-//go:build embed_payload
+//go:build embed_payload || embed_companion || embed_bridge
 
 package devsource
 
@@ -9,6 +9,6 @@ func TestProdBuildIgnoresDevOverrides(t *testing.T) {
 	t.Setenv(EnvDevNodeDir, t.TempDir())
 	cfg := Load()
 	if cfg.Enabled || cfg.PluginDistDir != "" || cfg.ComfyNodeDir != "" {
-		t.Fatalf("expected empty Config in embed_payload build, got %+v", cfg)
+		t.Fatalf("expected empty Config in production release build, got %+v", cfg)
 	}
 }

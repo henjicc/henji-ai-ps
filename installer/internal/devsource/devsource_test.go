@@ -1,4 +1,4 @@
-//go:build !embed_payload
+//go:build !embed_payload && !embed_companion && !embed_bridge
 
 package devsource
 

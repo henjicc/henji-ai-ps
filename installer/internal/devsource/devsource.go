@@ -10,7 +10,8 @@ const (
 
 // Config controls optional local development overrides so developers can test
 // installer flows against local repositories without publishing releases.
-// Production release builds (`-tags embed_payload`) disable overrides completely.
+// Production release builds (`embed_payload`, `embed_companion`, or `embed_bridge`)
+// disable overrides completely.
 type Config struct {
 	Enabled       bool   `json:"enabled"`
 	ConfigPath    string `json:"-"`
