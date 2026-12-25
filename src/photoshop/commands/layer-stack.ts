@@ -1,5 +1,8 @@
 import { photoshop } from "../../globals";
-import { getCompanionProxyOrigin } from "../../companion/net-proxy";
+import {
+  getCompanionProxyOrigin,
+  parseNativeHistoryAssetFile,
+} from "../../companion/net-proxy";
 import type {
   DesktopPlaceLayerStackItem,
   DesktopPlaceLayerStackRequest,
@@ -337,6 +340,8 @@ async function mapWithConcurrency<T, R>(
 }
 
 function extractCompanionLocalAssetFile(url: string): string | null {
+  const nativeFile = parseNativeHistoryAssetFile(url);
+  if (nativeFile) return nativeFile;
   const proxyOrigin = getCompanionProxyOrigin();
   if (!proxyOrigin || !/^http:\/\//i.test(url)) return null;
   try {

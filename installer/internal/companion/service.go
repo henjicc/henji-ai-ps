@@ -242,6 +242,7 @@ type Options struct {
 	Locale             string
 	LocaleFunc         func() string
 	Proxy              *Proxy
+	HTTPClient         *http.Client
 	Secrets            SecretBackend
 	Actions            DesktopActions
 	EmitStatus         func(BridgeStatus)
@@ -258,6 +259,7 @@ type HostService struct {
 	locale             string
 	localeFunc         func() string
 	proxy              *Proxy
+	httpClient         *http.Client
 	secrets            SecretBackend
 	actions            DesktopActions
 	emitStatus         func(BridgeStatus)
@@ -350,6 +352,7 @@ func NewHostService(opts Options) (*HostService, error) {
 		locale:             locale,
 		localeFunc:         opts.LocaleFunc,
 		proxy:              opts.Proxy,
+		httpClient:         opts.HTTPClient,
 		secrets:            secrets,
 		actions:            opts.Actions,
 		emitStatus:         emitStatus,
@@ -375,6 +378,17 @@ func NewHostService(opts Options) (*HostService, error) {
 		s.proxy.SetHistoryDir(filepath.Join(s.dataDir, "task-history-v3"))
 	}
 	return s, nil
+}
+
+// ConfigDir returns the companion configuration directory path.
+func (s *HostService) ConfigDir() string { return s.configDir }
+
+// DataDir returns the companion data directory path.
+func (s *HostService) DataDir() string { return s.dataDir }
+
+// HistoryDir returns the sandboxed task-history asset directory path.
+func (s *HostService) HistoryDir() string {
+	return filepath.Clean(filepath.Join(s.dataDir, "task-history-v3"))
 }
 
 // AttachWindow binds the MyGo window to native dialog actions and focus management.
@@ -1645,6 +1659,8 @@ func (s *HostService) downloadLayerBytes(ctx context.Context, rawURL string, all
 	baseClient := http.DefaultClient
 	if s.proxy != nil && s.proxy.Client() != nil {
 		baseClient = s.proxy.Client()
+	} else if s.httpClient != nil {
+		baseClient = s.httpClient
 	}
 	client := &http.Client{
 		Transport: baseClient.Transport,

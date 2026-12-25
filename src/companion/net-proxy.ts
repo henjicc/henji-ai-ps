@@ -149,6 +149,35 @@ export function createProxiedWebSocketClass(
 }
 
 let activeDesktopNetProxy: NetProxyConfig | null = null;
+let nativeHistoryAssetMode = false;
+
+export function setNativeHistoryAssetMode(enabled: boolean): void {
+  nativeHistoryAssetMode = enabled;
+}
+
+export function isNativeHistoryAssetUrl(url: string): boolean {
+  return typeof url === "string" && url.startsWith("henji-asset://history/");
+}
+
+export function parseNativeHistoryAssetFile(url: string): string | null {
+  if (!isNativeHistoryAssetUrl(url)) return null;
+  const rest = url.slice("henji-asset://history/".length);
+  const qIdx = rest.search(/[?#]/);
+  const rawSegment = (qIdx >= 0 ? rest.slice(0, qIdx) : rest).trim();
+  if (!rawSegment || rawSegment.includes("/") || rawSegment.includes("\\")) {
+    return null;
+  }
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(rawSegment).trim();
+  } catch {
+    return null;
+  }
+  if (decoded === "." || decoded === ".." || decoded.includes("..")) {
+    return null;
+  }
+  return /^[a-zA-Z0-9._-]+$/.test(decoded) ? decoded : null;
+}
 
 export function getCompanionProxyOrigin(): string | null {
   if (!activeDesktopNetProxy?.proxyBaseUrl) return null;
@@ -167,11 +196,34 @@ export function buildCompanionHistoryAssetUrl(
     expectedHeight?: number;
   } = {},
 ): string | null {
+  const cleanName = fileName.trim();
+  if (!cleanName || !/^[a-zA-Z0-9._-]+$/.test(cleanName)) return null;
+
+  if (nativeHistoryAssetMode) {
+    const params = new URLSearchParams();
+    if (
+      typeof options.maxEdge === "number" &&
+      Number.isFinite(options.maxEdge) &&
+      options.maxEdge > 0
+    ) {
+      params.set("maxEdge", String(Math.round(options.maxEdge)));
+    }
+    if (
+      typeof options.expectedWidth === "number" &&
+      options.expectedWidth > 0 &&
+      typeof options.expectedHeight === "number" &&
+      options.expectedHeight > 0
+    ) {
+      params.set("expectedW", String(Math.round(options.expectedWidth)));
+      params.set("expectedH", String(Math.round(options.expectedHeight)));
+    }
+    const qs = params.toString();
+    return `henji-asset://history/${encodeURIComponent(cleanName)}${qs ? `?${qs}` : ""}`;
+  }
+
   if (!activeDesktopNetProxy?.proxyBaseUrl || !activeDesktopNetProxy.proxyToken) {
     return null;
   }
-  const cleanName = fileName.trim();
-  if (!cleanName || !/^[a-zA-Z0-9._-]+$/.test(cleanName)) return null;
   const base = activeDesktopNetProxy.proxyBaseUrl.replace(/\/+$/, "");
   const params = new URLSearchParams({
     token: activeDesktopNetProxy.proxyToken,

@@ -2,7 +2,7 @@
 
 import { version as PLUGIN_VERSION } from "../../../../package.json";
 import { os, uxp } from "../../../globals";
-import type { LangCode } from "../../../i18n";
+import { type LangCode, translations } from "../../../i18n";
 import { getPromptOptimizationProviderPresets } from "../../../infrastructure/ai-sdk/llm-prompt-optimizer";
 import { copyText } from "../../../infrastructure/clipboard";
 import { fetchComfyUiTelemetry } from "../../../infrastructure/comfyui";
@@ -115,6 +115,7 @@ export const appRpcHandlers: RpcHandlers = {
     setSavedLanguage(lang);
     return null;
   },
+  "i18n.getCatalog": async () => translations,
   "update.check": async (args) => {
     const silent = Boolean(args?.silent);
     const force = Boolean(args?.force);
