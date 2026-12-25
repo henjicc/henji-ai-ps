@@ -194,3 +194,28 @@ func TestPyramidCompositeEdgeAndRegionCrop(t *testing.T) {
 		t.Fatalf("expected white-matted semi-transparent blue, got RGB=%v", rightRes.Data[:3])
 	}
 }
+
+func TestNonOverlappingRegionAndNormalizeGrayAndSingularMatrix(t *testing.T) {
+	img := image.NewNRGBA(image.Rect(0, 0, 10, 10))
+	emptyColor := extractColorRegion(img, 0, 0, 10, 10, &PixelBounds{100, 100, 120, 120}, 10, 10, true, false)
+	if emptyColor.Width != 0 || emptyColor.Height != 0 || len(emptyColor.Data) != 0 {
+		t.Fatalf("expected empty result for non-overlapping color region, got %+v", emptyColor)
+	}
+	mask := image.NewGray(image.Rect(0, 0, 10, 10))
+	emptyGray := extractGrayRegion(mask, 0, 0, &PixelBounds{100, 100, 120, 120}, 10, 10)
+	if emptyGray.HasSelection || emptyGray.Width != 0 {
+		t.Fatalf("expected empty result for non-overlapping gray region, got %+v", emptyGray)
+	}
+
+	// Pure green (0, 255, 0) must yield ~150 luma, not 0 (regression for R,R,R bug).
+	gray, err := NormalizeGrayBuffer([]byte{0, 255, 0, 255}, 1, 1, 4)
+	if err != nil || len(gray) != 1 || gray[0] < 145 || gray[0] > 155 {
+		t.Fatalf("expected green luma ~150, got %v err=%v", gray, err)
+	}
+
+	// Singular matrix must fail cleanly instead of producing NaN / panicking.
+	singular := [3][3]float64{{1, 2, 3}, {2, 4, 6}, {0, 0, 0}}
+	if _, ok := invert(singular); ok {
+		t.Fatal("expected singular matrix invert to return ok=false")
+	}
+}

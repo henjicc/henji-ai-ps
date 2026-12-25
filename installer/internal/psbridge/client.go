@@ -247,9 +247,16 @@ func (c *Client) evalOnce(ctx context.Context, script string) (reply, error) {
 	}()
 
 	c.writeMu.Lock()
+	deadline, hasDeadline := ctx.Deadline()
+	if !hasDeadline {
+		deadline = time.Now().Add(10 * time.Second)
+	}
+	_ = c.conn.SetWriteDeadline(deadline)
 	err := writeFrame(c.conn, frameEval, id, []byte(script))
+	_ = c.conn.SetWriteDeadline(time.Time{})
 	c.writeMu.Unlock()
 	if err != nil {
+		_ = c.conn.Close()
 		return reply{}, ErrClosed
 	}
 	select {

@@ -324,7 +324,7 @@ $.global.henji = (function () {
             var count = hdr.count;
             var startIdx = hdr.hasBg ? 0 : 1;
             var stack = [root];
-            var maxScan = 500;
+            var maxScan = 2000;
             var scanned = 0;
             for (var idx = count; idx >= startIdx && scanned < maxScan; idx--) {
                 scanned++;
@@ -515,7 +515,7 @@ $.global.henji = (function () {
             else if (v._enum !== undefined && v._ref === undefined) ad.putEnumerated(k, toID(v._enum), toID(v._value));
             else if (v._class !== undefined) ad.putClass(k, toID(v._class));
             else if (v._path !== undefined) ad.putPath(k, new File(v._path));
-            else if (isRefObj(v)) ad.putReference(k, buildRef(v));
+            else if (isRefObj(v)) ad.putReference(key === "_target" ? c("null") : k, buildRef(v));
             else if (v._obj !== undefined) ad.putObject(k, toID(v._obj), buildDescriptor(v));
         }
     }
@@ -935,7 +935,11 @@ $.global.henji = (function () {
                 if (args.targetWidth > 0 && args.targetHeight > 0 && (args.targetWidth < cw || args.targetHeight < ch)) {
                     dup.resizeImage(UnitValue(args.targetWidth, "px"), UnitValue(args.targetHeight, "px"), null, ResampleMethod.BILINEAR);
                 }
-                if (dup.bitsPerChannel === BitsPerChannelType.THIRTYTWO) dup.bitsPerChannel = BitsPerChannelType.SIXTEEN;
+                if (dup.bitsPerChannel === BitsPerChannelType.THIRTYTWO) {
+                    try { dup.flatten(); } catch (eFl) {}
+                    dup.bitsPerChannel = BitsPerChannelType.SIXTEEN;
+                }
+                if (dup.mode === DocumentMode.BITMAP) dup.changeMode(ChangeMode.GRAYSCALE);
                 if (dup.mode !== DocumentMode.RGB) dup.changeMode(ChangeMode.RGB);
                 try {
                     dup.convertProfile("sRGB IEC61966-2.1", Intent.RELATIVECOLORIMETRIC, true, true);
@@ -1029,7 +1033,11 @@ $.global.henji = (function () {
                     var rh = Math.max(1, Math.round(lh * sc));
                     dup.resizeImage(UnitValue(rw, "px"), UnitValue(rh, "px"), null, ResampleMethod.BILINEAR);
                 }
-                if (dup.bitsPerChannel === BitsPerChannelType.THIRTYTWO) dup.bitsPerChannel = BitsPerChannelType.SIXTEEN;
+                if (dup.bitsPerChannel === BitsPerChannelType.THIRTYTWO) {
+                    try { dup.flatten(); } catch (eFl) {}
+                    dup.bitsPerChannel = BitsPerChannelType.SIXTEEN;
+                }
+                if (dup.mode === DocumentMode.BITMAP) dup.changeMode(ChangeMode.GRAYSCALE);
                 if (dup.mode !== DocumentMode.RGB) dup.changeMode(ChangeMode.RGB);
                 try {
                     dup.convertProfile("sRGB IEC61966-2.1", Intent.RELATIVECOLORIMETRIC, true, true);
@@ -1124,14 +1132,23 @@ $.global.henji = (function () {
             putTransform(d,
                 (targetLeft + targetRight - r[0] - r[2]) / 2,
                 (targetTop + targetBottom - r[1] - r[3]) / 2,
-                wantW / curW * 100, wantH / curH * 100);
+                wantW / curW * 100, wantH / curH * 100,
+                (r[0] + r[2]) / 2, (r[1] + r[3]) / 2);
         });
         return smartObjectInfo();
     }
 
-    function putTransform(d, dx, dy, w, h) {
+    function putTransform(d, dx, dy, w, h, pivotX, pivotY) {
         var offset = new ActionDescriptor(), pixels = c("#Pxl"), percent = c("#Prc");
-        d.putEnumerated(c("FTcs"), c("QCSt"), c("Qcsa"));
+        if (typeof pivotX === "number" && typeof pivotY === "number") {
+            d.putEnumerated(c("FTcs"), c("QCSt"), c("Qcsi"));
+            var pos = new ActionDescriptor();
+            pos.putUnitDouble(c("Hrzn"), pixels, pivotX);
+            pos.putUnitDouble(c("Vrtc"), pixels, pivotY);
+            d.putObject(c("Pstn"), c("Pnt "), pos);
+        } else {
+            d.putEnumerated(c("FTcs"), c("QCSt"), c("Qcsa"));
+        }
         offset.putUnitDouble(c("Hrzn"), pixels, dx);
         offset.putUnitDouble(c("Vrtc"), pixels, dy);
         d.putObject(c("Ofst"), c("Ofst"), offset);
@@ -1329,10 +1346,15 @@ $.global.henji = (function () {
             selectLayerById(placedId);
             selectLayerPixels();
             if (args.feather && args.feather > 0) {
-                run(c("Cntc"), function (d) {
-                    d.putUnitDouble(c("By  "), c("#Pxl"), args.feather * 2);
-                    d.putBoolean(s("selectionModifyEffectAtCanvasBounds"), false);
-                });
+                var sb = selectionBounds(doc);
+                var minDim = sb ? Math.min(sb[2] - sb[0], sb[3] - sb[1]) : Math.min(args.bounds[2] - args.bounds[0], args.bounds[3] - args.bounds[1]);
+                var contractBy = Math.min(args.feather * 2, Math.floor(minDim * 0.45));
+                if (contractBy >= 1) {
+                    run(c("Cntc"), function (d) {
+                        d.putUnitDouble(c("By  "), c("#Pxl"), contractBy);
+                        d.putBoolean(s("selectionModifyEffectAtCanvasBounds"), false);
+                    });
+                }
             }
             revealSelectionMask();
             if (args.feather && args.feather > 0) setLayerMaskFeather(args.feather);
@@ -1442,12 +1464,28 @@ $.global.henji = (function () {
         return { groupId: group.id, count: items.length };
     }
 
+    function selectHistoryById(hid) {
+        if (!hid || hid <= 0) return false;
+        try {
+            run(s("select"), function (d) {
+                var ref = new ActionReference();
+                ref.putIdentifier(c("HstS"), hid);
+                d.putReference(c("null"), ref);
+            });
+            return true;
+        } catch (eH) {
+            return false;
+        }
+    }
+
     function placeLayerStack(args) {
         return inPixels(function () {
             var prev = app.activeDocument;
             var doc = args.documentId ? findDocument(args.documentId) : app.activeDocument;
             if (!doc) throw new Error("原文档已关闭，无法导入图层");
             if (app.activeDocument !== doc) app.activeDocument = doc;
+            var preHistId = 0;
+            try { preHistId = historyId(); } catch (ePreH) {}
             var job = $.global.henjiJob = { run: function () { this.result = placeLayerStackSteps(doc, args); } };
             try {
                 doc.suspendHistory(args.groupName || "图层分离", "$.global.henjiJob.run()");
@@ -1457,7 +1495,19 @@ $.global.henji = (function () {
                 }
                 res.state = fullState();
                 return res;
-            } finally { delete $.global.henjiJob; }
+            } catch (eStack) {
+                if (preHistId > 0) {
+                    try {
+                        if (historyId() !== preHistId) selectHistoryById(preHistId);
+                    } catch (eRb) {}
+                }
+                throw eStack;
+            } finally {
+                delete $.global.henjiJob;
+                if (prev && prev.id !== doc.id) {
+                    try { app.activeDocument = prev; } catch (ePF) {}
+                }
+            }
         });
     }
 
@@ -1467,7 +1517,10 @@ $.global.henji = (function () {
             var doc = args.documentId ? findDocument(args.documentId) : app.activeDocument;
             if (!doc) throw new Error("没有打开的文档");
             if (app.activeDocument !== doc) app.activeDocument = doc;
+            var preHistId = 0;
+            try { preHistId = historyId(); } catch (ePreH) {}
             var job = $.global.henjiJob = { run: function () { this.result = placeCompoundSteps(doc, args); } };
+            var failed = false;
             try {
                 doc.suspendHistory(args.historyName || args.layerName || "痕迹 AI", "$.global.henjiJob.run()");
                 var res = job.result;
@@ -1476,7 +1529,20 @@ $.global.henji = (function () {
                 }
                 res.state = fullState();
                 return res;
-            } finally { delete $.global.henjiJob; }
+            } catch (eComp) {
+                failed = true;
+                if (preHistId > 0) {
+                    try {
+                        if (historyId() !== preHistId) selectHistoryById(preHistId);
+                    } catch (eRb) {}
+                }
+                throw eComp;
+            } finally {
+                delete $.global.henjiJob;
+                if ((failed || args.restorePreviousDoc) && prev && prev.id !== doc.id) {
+                    try { app.activeDocument = prev; } catch (ePF) {}
+                }
+            }
         });
     }
 
@@ -1745,9 +1811,12 @@ $.global.henji = (function () {
         if (op === "historyRollback") {
             var rdoc = findDocument(args.documentId);
             if (app.activeDocument !== rdoc) app.activeDocument = rdoc;
-            var targetIdx = Number(args.historyIndex);
-            if (targetIdx >= 0 && targetIdx < rdoc.historyStates.length) {
-                rdoc.activeHistoryState = rdoc.historyStates[targetIdx];
+            var rolledById = args.historyId ? selectHistoryById(Number(args.historyId)) : false;
+            if (!rolledById) {
+                var targetIdx = Number(args.historyIndex);
+                if (targetIdx >= 0 && targetIdx < rdoc.historyStates.length) {
+                    rdoc.activeHistoryState = rdoc.historyStates[targetIdx];
+                }
             }
             return { ok: true, state: fullState() };
         }

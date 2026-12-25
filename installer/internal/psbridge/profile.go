@@ -3,6 +3,7 @@ package psbridge
 import (
 	"bytes"
 	"compress/zlib"
+	"crypto/sha256"
 	"encoding/binary"
 	"errors"
 	"hash/crc32"
@@ -17,8 +18,32 @@ var errProfile = errors.New("unsupported ICC profile")
 // profile is an RGB color space described by three curves and a matrix, like nearly all RGB
 // working spaces: sRGB, Adobe RGB, Display P3, ProPhoto RGB and their linear variants.
 type profile struct {
-	toXYZ  [3][3]float64 // linear RGB to D50 XYZ
-	linear [3][]float32  // 65536 encoded values to linear light
+	toXYZ      [3][3]float64 // linear RGB to D50 XYZ
+	linear     [3][]float32  // 65536 encoded values to linear light
+	linear8    [3][256]float64
+	encodeOnce sync.Once
+	encodeLUT  [3][]uint16
+}
+
+func (p *profile) initLinear8() {
+	for c := range 3 {
+		for i := range 256 {
+			p.linear8[c][i] = float64(p.linear[c][i*257])
+		}
+	}
+}
+
+func (p *profile) encoderLUTs() [3][]uint16 {
+	p.encodeOnce.Do(func() {
+		for c := range 3 {
+			if c > 0 && len(p.linear[c]) > 0 && len(p.linear[0]) == len(p.linear[c]) && &p.linear[c][0] == &p.linear[0][0] {
+				p.encodeLUT[c] = p.encodeLUT[0]
+				continue
+			}
+			p.encodeLUT[c] = encoder(p.linear[c])
+		}
+	})
+	return p.encodeLUT
 }
 
 // D50-adapted sRGB, as in the standard sRGB profile.
@@ -32,7 +57,7 @@ var srgb = func() *profile {
 			curve[i] = float32(math.Pow((v+0.055)/1.055, 2.4))
 		}
 	}
-	return &profile{
+	p := &profile{
 		toXYZ: [3][3]float64{
 			{0.43607, 0.38515, 0.14307},
 			{0.22249, 0.71687, 0.06061},
@@ -40,25 +65,50 @@ var srgb = func() *profile {
 		},
 		linear: [3][]float32{curve, curve, curve},
 	}
+	p.initLinear8()
+	return p
 }()
 
 var (
-	srgbEncodeOnce sync.Once
-	srgbEncodeLUT  []uint16
+	parsedProfileMu    sync.RWMutex
+	parsedProfileCache = map[[32]byte]*profile{}
 )
-
-func cachedSRGBEncoder() []uint16 {
-	srgbEncodeOnce.Do(func() {
-		srgbEncodeLUT = encoder(srgb.linear[0])
-	})
-	return srgbEncodeLUT
-}
 
 func parseProfile(b []byte) (*profile, error) {
 	if len(b) < 132 || string(b[16:20]) != "RGB " || string(b[20:24]) != "XYZ " {
 		return nil, errProfile
 	}
-	tags := map[string][]byte{}
+	key := sha256.Sum256(b)
+	parsedProfileMu.RLock()
+	cached, hit := parsedProfileCache[key]
+	parsedProfileMu.RUnlock()
+	if hit {
+		if cached == nil {
+			return nil, errProfile
+		}
+		return cached, nil
+	}
+	p, err := parseProfileUncached(b)
+	parsedProfileMu.Lock()
+	if len(parsedProfileCache) >= 32 {
+		clear(parsedProfileCache)
+	}
+	if err != nil {
+		parsedProfileCache[key] = nil
+	} else {
+		parsedProfileCache[key] = p
+	}
+	parsedProfileMu.Unlock()
+	return p, err
+}
+
+func parseProfileUncached(b []byte) (*profile, error) {
+	type tagSpan struct {
+		data   []byte
+		offset uint64
+		size   uint64
+	}
+	tags := map[string]tagSpan{}
 	n := int(binary.BigEndian.Uint32(b[128:]))
 	for i := 0; i < n && 144+i*12 <= len(b); i++ {
 		e := b[132+i*12:]
@@ -66,25 +116,39 @@ func parseProfile(b []byte) (*profile, error) {
 		if offset+size > uint64(len(b)) {
 			return nil, errProfile
 		}
-		tags[string(e[:4])] = b[offset : offset+size]
+		tags[string(e[:4])] = tagSpan{data: b[offset : offset+size], offset: offset, size: size}
 	}
-	if tags["A2B0"] != nil {
+	if _, hasTable := tags["A2B0"]; hasTable {
 		return nil, errProfile // table-based
 	}
 	p := &profile{}
+	type spanKey struct{ offset, size uint64 }
+	curveBySpan := map[spanKey][]float32{}
 	for c, name := range []string{"r", "g", "b"} {
-		xyz := tags[name+"XYZ"]
+		xyz := tags[name+"XYZ"].data
 		if len(xyz) < 20 {
 			return nil, errProfile
 		}
 		for row := range 3 {
 			p.toXYZ[row][c] = fixed(xyz[8+row*4:])
 		}
-		var err error
-		if p.linear[c], err = parseCurve(tags[name+"TRC"]); err != nil {
-			return nil, err
+		trc := tags[name+"TRC"]
+		sk := spanKey{trc.offset, trc.size}
+		if reused, ok := curveBySpan[sk]; ok {
+			p.linear[c] = reused
+			continue
 		}
+		curve, err := parseCurve(trc.data)
+		if err != nil {
+			return nil, errProfile
+		}
+		curveBySpan[sk] = curve
+		p.linear[c] = curve
 	}
+	if _, ok := invert(p.toXYZ); !ok {
+		return nil, errProfile
+	}
+	p.initLinear8()
 	return p, nil
 }
 
@@ -196,32 +260,66 @@ func (p *profile) same(q *profile) bool {
 	return true
 }
 
+func clampUnit(v float64) float64 {
+	if !(v >= 0) {
+		return 0
+	}
+	if v > 1 {
+		return 1
+	}
+	return v
+}
+
 func convert(img image.Image, from, to *profile, deep bool) image.Image {
 	if from.same(to) {
 		return img
 	}
-	m := multiply(invert(to.toXYZ), from.toXYZ)
-	var encode [3][]uint16
-	if to == srgb {
-		lut := cachedSRGBEncoder()
-		encode = [3][]uint16{lut, lut, lut}
-	} else {
-		for c := range encode {
-			if c > 0 && len(to.linear[c]) > 0 && len(to.linear[0]) == len(to.linear[c]) && &to.linear[c][0] == &to.linear[0][0] {
-				encode[c] = encode[0]
-				continue
-			}
-			encode[c] = encoder(to.linear[c])
-		}
+	invTo, ok := invert(to.toXYZ)
+	if !ok {
+		return img
 	}
+	m := multiply(invTo, from.toXYZ)
+	encode := to.encoderLUTs()
 	b := img.Bounds()
 	w, h := b.Dx(), b.Dy()
+
+	// Fast zero-closure path for 8-bit NRGBA -> 8-bit NRGBA (the 99% companion case).
+	if !deep {
+		if src, ok := img.(*image.NRGBA); ok {
+			dst := image.NewNRGBA(image.Rect(0, 0, w, h))
+			m00, m01, m02 := m[0][0], m[0][1], m[0][2]
+			m10, m11, m12 := m[1][0], m[1][1], m[1][2]
+			m20, m21, m22 := m[2][0], m[2][1], m[2][2]
+			l0, l1, l2 := &from.linear8[0], &from.linear8[1], &from.linear8[2]
+			e0, e1, e2 := encode[0], encode[1], encode[2]
+			oX, oY := b.Min.X, b.Min.Y
+			eachRow(h, func(y int) {
+				sRow := src.Pix[src.PixOffset(oX, oY+y):]
+				dRow := dst.Pix[y*dst.Stride:]
+				for x := 0; x < w; x++ {
+					off := x * 4
+					r := l0[sRow[off]]
+					g := l1[sRow[off+1]]
+					bl := l2[sRow[off+2]]
+					v0 := clampUnit(m00*r + m01*g + m02*bl)
+					v1 := clampUnit(m10*r + m11*g + m12*bl)
+					v2 := clampUnit(m20*r + m21*g + m22*bl)
+					dRow[off] = byte((uint32(e0[int(math.Sqrt(v0)*65535+0.5)]) + 128) / 257)
+					dRow[off+1] = byte((uint32(e1[int(math.Sqrt(v1)*65535+0.5)]) + 128) / 257)
+					dRow[off+2] = byte((uint32(e2[int(math.Sqrt(v2)*65535+0.5)]) + 128) / 257)
+					dRow[off+3] = sRow[off+3]
+				}
+			})
+			return dst
+		}
+	}
+
 	at := pixelReader(img)
 	pixel := func(x, y int) (out [4]uint16) {
 		in := at(x, y)
 		r, g, bl := float64(from.linear[0][in[0]]), float64(from.linear[1][in[1]]), float64(from.linear[2][in[2]])
 		for c := range 3 {
-			v := min(max(m[c][0]*r+m[c][1]*g+m[c][2]*bl, 0), 1)
+			v := clampUnit(m[c][0]*r + m[c][1]*g + m[c][2]*bl)
 			out[c] = encode[c][int(math.Sqrt(v)*65535+0.5)]
 		}
 		out[3] = in[3]
@@ -284,17 +382,20 @@ func multiply(a, b [3][3]float64) (m [3][3]float64) {
 	return m
 }
 
-func invert(m [3][3]float64) (r [3][3]float64) {
+func invert(m [3][3]float64) (r [3][3]float64, ok bool) {
 	det := 0.0
 	for i := range 3 {
 		det += m[0][i] * (m[1][(i+1)%3]*m[2][(i+2)%3] - m[1][(i+2)%3]*m[2][(i+1)%3])
+	}
+	if math.IsNaN(det) || math.IsInf(det, 0) || math.Abs(det) < 1e-12 {
+		return r, false
 	}
 	for i := range 3 {
 		for j := range 3 {
 			r[j][i] = (m[(i+1)%3][(j+1)%3]*m[(i+2)%3][(j+2)%3] - m[(i+1)%3][(j+2)%3]*m[(i+2)%3][(j+1)%3]) / det
 		}
 	}
-	return r
+	return r, true
 }
 
 func iccChunk(icc []byte) []byte {

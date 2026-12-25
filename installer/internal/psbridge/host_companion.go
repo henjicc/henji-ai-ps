@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"image"
-	"image/color"
 	_ "image/jpeg"
 	"image/png"
 	"math"
@@ -702,10 +701,11 @@ func extractGrayRegion(mask *image.Gray, originX, originY int, reqBounds *PixelB
 		ct := max(originY, reqBounds.Top)
 		cr := min(originX+b.Dx(), reqBounds.Right)
 		cb := min(originY+b.Dy(), reqBounds.Bottom)
-		if cr > cl && cb > ct {
-			crop = image.Rect(cl-originX, ct-originY, cr-originX, cb-originY)
-			outBounds = PixelBounds{Left: cl, Top: ct, Right: cr, Bottom: cb}
+		if cr <= cl || cb <= ct {
+			return &CaptureRegionResult{HasSelection: false}
 		}
+		crop = image.Rect(cl-originX, ct-originY, cr-originX, cb-originY)
+		outBounds = PixelBounds{Left: cl, Top: ct, Right: cr, Bottom: cb}
 	}
 	w, h := crop.Dx(), crop.Dy()
 	dstW, dstH := w, h
@@ -737,10 +737,20 @@ func extractColorRegion(img image.Image, originX, originY, originRight, originBo
 		ct := max(originY, reqBounds.Top)
 		cr := min(originRight, reqBounds.Right)
 		cb := min(originBottom, reqBounds.Bottom)
-		if cr > cl && cb > ct {
-			crop = image.Rect(b.Min.X+(cl-originX), b.Min.Y+(ct-originY), b.Min.X+(cr-originX), b.Min.Y+(cb-originY))
-			outBounds = PixelBounds{Left: cl, Top: ct, Right: cr, Bottom: cb}
+		if cr <= cl || cb <= ct {
+			comps := 4
+			if applyAlpha {
+				comps = 3
+			}
+			return &CaptureRegionResult{
+				Width:        0,
+				Height:       0,
+				Components:   comps,
+				HasSelection: hasSelection,
+			}
 		}
+		crop = image.Rect(b.Min.X+(cl-originX), b.Min.Y+(ct-originY), b.Min.X+(cr-originX), b.Min.Y+(cb-originY))
+		outBounds = PixelBounds{Left: cl, Top: ct, Right: cr, Bottom: cb}
 	}
 	w, h := crop.Dx(), crop.Dy()
 	dstW, dstH := w, h
@@ -1011,7 +1021,16 @@ func (h *Host) PrepareColorAccuratePNGWithProfile(ctx context.Context, docID int
 		}
 	}
 
-	if len(icc) == 0 {
+	var targetProfile *profile
+	isSRGBTarget := isKnownSRGBProfileName(docProfileName)
+	if !isSRGBTarget && len(icc) > 0 {
+		if p, perr := parseProfile(icc); perr == nil {
+			targetProfile = p
+			isSRGBTarget = p.same(srgb)
+		}
+	}
+
+	if isSRGBTarget || len(icc) == 0 {
 		if fw, fh, handled, ferr := writeFastSRGBPNG(rawBytes, destPath); handled {
 			return fw, fh, ferr
 		}
@@ -1029,11 +1048,9 @@ func (h *Host) PrepareColorAccuratePNGWithProfile(ctx context.Context, docID int
 
 	chunk := srgbChunk
 	outImg := img
-	if len(icc) > 0 {
-		if profile, perr := parseProfile(icc); perr == nil {
-			outImg = profile.fromSRGB(img, depth > 8)
-			chunk = iccChunk(icc)
-		}
+	if !isSRGBTarget && targetProfile != nil {
+		outImg = targetProfile.fromSRGB(img, depth > 8)
+		chunk = iccChunk(icc)
 	}
 	if err := writePNG(destPath, outImg, chunk); err != nil {
 		return 0, 0, err
@@ -1072,9 +1089,18 @@ func NormalizeGrayBuffer(raw []byte, width, height, components int) ([]byte, err
 		return nil, errors.New("truncated multichannel mask")
 	}
 	out := make([]byte, n)
+	if components == 2 {
+		for i := 0; i < n; i++ {
+			out[i] = raw[i*2]
+		}
+		return out, nil
+	}
 	for i := 0; i < n; i++ {
-		c := color.GrayModel.Convert(color.NRGBA{R: raw[i*components], G: raw[i*components], B: raw[i*components], A: 255}).(color.Gray)
-		out[i] = c.Y
+		off := i * components
+		r := uint32(raw[off])
+		g := uint32(raw[off+1])
+		b := uint32(raw[off+2])
+		out[i] = byte((19595*r + 38470*g + 7471*b + 32768) >> 16)
 	}
 	return out, nil
 }

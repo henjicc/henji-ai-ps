@@ -279,10 +279,13 @@ type HostService struct {
 	dockEdge    string
 	collapsed   bool
 	status      BridgeStatus
+	hasStatus   bool
 	lastState   any
+	stateSeq    uint64
 	reconnectCh chan struct{}
 	stopCh      chan struct{}
 	stopOnce    sync.Once
+	loopWg      sync.WaitGroup
 }
 
 // NewHostService creates a HostService with defaults rooted under os.UserConfigDir()/HenjiAI/companion.
@@ -378,12 +381,19 @@ func NewHostService(opts Options) (*HostService, error) {
 func (s *HostService) AttachWindow(win *mygo.Window) {
 	s.psMu.Lock()
 	s.win = win
-	s.psMu.Unlock()
 	if s.actions == nil {
 		s.actions = &mygoDesktopActions{win: win}
 	} else if ma, ok := s.actions.(*mygoDesktopActions); ok {
 		ma.win = win
 	}
+	s.psMu.Unlock()
+}
+
+func (s *HostService) desktopActions() DesktopActions {
+	s.psMu.Lock()
+	a := s.actions
+	s.psMu.Unlock()
+	return a
 }
 
 // AttachFollower binds the native window follower so RPCs can focus Photoshop cleanly.
@@ -463,11 +473,14 @@ func (s *HostService) SetCollapsed(collapsed bool) bool {
 	if collapsed {
 		if w != nil {
 			w.SetMinimumSize(ballDip, ballDip)
+		}
+		// Collapse via follower FIRST so applyCollapsedPopupStyle snapshots WS_THICKFRAME
+		// before SetResizable(false) strips it.
+		actual = f.SetCollapsed(true, ballDip)
+		if actual && w != nil {
 			w.SetResizable(false)
 			w.SetHasShadow(false)
-		}
-		actual = f.SetCollapsed(true, ballDip)
-		if !actual && w != nil {
+		} else if !actual && w != nil {
 			w.SetResizable(true)
 			w.SetHasShadow(true)
 			w.SetMinimumSize(300, 460)
@@ -559,13 +572,21 @@ func (s *HostService) SetHost(host *psbridge.Host) {
 	s.psMu.Unlock()
 }
 
-// Cleanup stops background loops and removes the per-session temporary workspace directory.
+// Cleanup stops background loops, closes any active bridge socket, and removes the session temp dir.
 func (s *HostService) Cleanup() {
 	s.stopOnce.Do(func() {
 		if s.stopCh != nil {
 			close(s.stopCh)
 		}
 	})
+	s.psMu.Lock()
+	host := s.host
+	s.host = nil
+	s.psMu.Unlock()
+	if host != nil && host.Client != nil {
+		host.Client.Close()
+	}
+	s.loopWg.Wait()
 	if s.tempDir != "" {
 		_ = os.RemoveAll(s.tempDir)
 	}
@@ -723,13 +744,13 @@ func (s *HostService) SecretSet(key, valueBase64 string) error {
 	if err != nil {
 		return err
 	}
+	s.secretKeysMu.Lock()
+	defer s.secretKeysMu.Unlock()
 	if err := s.secrets.Set(key, raw); err != nil {
 		return err
 	}
-	s.secretKeysMu.Lock()
 	s.secretKeys[key] = true
 	s.persistSecretKeyIndexLocked()
-	s.secretKeysMu.Unlock()
 	return nil
 }
 
@@ -737,31 +758,32 @@ func (s *HostService) SecretRemove(key string) error {
 	if strings.TrimSpace(key) == "" {
 		return nil
 	}
+	s.secretKeysMu.Lock()
+	defer s.secretKeysMu.Unlock()
 	err := s.secrets.Delete(key)
 	if err != nil && !errors.Is(err, mygo.ErrSecretNotFound) {
 		return err
 	}
-	s.secretKeysMu.Lock()
 	delete(s.secretKeys, key)
 	s.persistSecretKeyIndexLocked()
-	s.secretKeysMu.Unlock()
 	return nil
 }
 
 func (s *HostService) SecretClear() error {
 	s.secretKeysMu.Lock()
-	keys := make([]string, 0, len(s.secretKeys))
-	for k := range s.secretKeys {
-		keys = append(keys, k)
-	}
-	s.secretKeysMu.Unlock()
-
+	defer s.secretKeysMu.Unlock()
 	var firstErr error
-	for _, k := range keys {
-		if err := s.SecretRemove(k); err != nil && firstErr == nil {
-			firstErr = err
+	for k := range s.secretKeys {
+		err := s.secrets.Delete(k)
+		if err != nil && !errors.Is(err, mygo.ErrSecretNotFound) {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
 		}
+		delete(s.secretKeys, k)
 	}
+	s.persistSecretKeyIndexLocked()
 	return firstErr
 }
 
@@ -959,7 +981,8 @@ func (s *HostService) FsWriteBinary(path, dataBase64 string, appendMode bool) er
 }
 
 func writeFileBytes(abs string, data []byte, appendMode bool) error {
-	if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
+	dir := filepath.Dir(abs)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
 	if appendMode {
@@ -974,7 +997,27 @@ func writeFileBytes(abs string, data []byte, appendMode bool) error {
 		}
 		return cerr
 	}
-	return os.WriteFile(abs, data, 0o600)
+	// Atomic temp-file + rename so interrupted writes (e.g. window close timeout)
+	// can never leave a 0-byte or half-written history.json on disk.
+	tmp, err := os.CreateTemp(dir, ".henji-write-*")
+	if err != nil {
+		return os.WriteFile(abs, data, 0o600)
+	}
+	tmpPath := tmp.Name()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := os.Rename(tmpPath, abs); err != nil {
+		_ = os.Remove(tmpPath)
+		return os.WriteFile(abs, data, 0o600)
+	}
+	return nil
 }
 
 func (s *HostService) FsCreateFile(dirPath, name string, overwrite bool) (*FsEntryInfo, error) {
@@ -1045,14 +1088,23 @@ func (s *HostService) FolderCreateToken(dirPath string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	targetNorm := normPath(abs)
+	s.grantsMu.Lock()
+	for existingTok, existingPath := range s.folderTokens {
+		if normPath(existingPath) == targetNorm {
+			s.grantedPaths[targetNorm] = true
+			s.grantsMu.Unlock()
+			return existingTok, nil
+		}
+	}
 	var raw [16]byte
 	if _, err := rand.Read(raw[:]); err != nil {
+		s.grantsMu.Unlock()
 		return "", err
 	}
 	token := hex.EncodeToString(raw[:])
-	s.grantsMu.Lock()
 	s.folderTokens[token] = abs
-	s.grantedPaths[normPath(abs)] = true
+	s.grantedPaths[targetNorm] = true
 	_ = writeJSONAtomic(filepath.Join(s.configDir, "folder-tokens.json"), s.folderTokens)
 	s.grantsMu.Unlock()
 	return token, nil
@@ -1076,11 +1128,12 @@ func (s *HostService) FolderResolveToken(token string) (*FsEntryInfo, error) {
 // --- Native Dialogs, Shell, Clipboard ---
 
 func (s *HostService) DialogOpenFiles(allowMultiple bool, extensions []string) ([]FsEntryInfo, error) {
-	if s.actions == nil {
+	actions := s.desktopActions()
+	if actions == nil {
 		return nil, errors.New("desktop dialogs unavailable")
 	}
 	defer s.RestorePhotoshopFocus()
-	paths, err := s.actions.OpenFiles(allowMultiple, extensions)
+	paths, err := actions.OpenFiles(allowMultiple, extensions)
 	if err != nil || len(paths) == 0 {
 		return nil, err
 	}
@@ -1095,11 +1148,12 @@ func (s *HostService) DialogOpenFiles(allowMultiple bool, extensions []string) (
 }
 
 func (s *HostService) DialogOpenFolder() (*FsEntryInfo, error) {
-	if s.actions == nil {
+	actions := s.desktopActions()
+	if actions == nil {
 		return nil, errors.New("desktop dialogs unavailable")
 	}
 	defer s.RestorePhotoshopFocus()
-	p, err := s.actions.OpenFolder()
+	p, err := actions.OpenFolder()
 	if err != nil || p == "" {
 		return nil, err
 	}
@@ -1113,11 +1167,12 @@ func (s *HostService) DialogOpenFolder() (*FsEntryInfo, error) {
 }
 
 func (s *HostService) DialogSaveFile(suggestedName string, extensions []string) (*FsEntryInfo, error) {
-	if s.actions == nil {
+	actions := s.desktopActions()
+	if actions == nil {
 		return nil, errors.New("desktop dialogs unavailable")
 	}
 	defer s.RestorePhotoshopFocus()
-	p, err := s.actions.SaveFile(suggestedName, extensions)
+	p, err := actions.SaveFile(suggestedName, extensions)
 	if err != nil || p == "" {
 		return nil, err
 	}
@@ -1131,10 +1186,11 @@ func (s *HostService) DialogSaveFile(suggestedName string, extensions []string) 
 }
 
 func (s *HostService) ShowAlert(message string) error {
-	if s.actions == nil {
+	actions := s.desktopActions()
+	if actions == nil {
 		return nil
 	}
-	return s.actions.ShowAlert(message)
+	return actions.ShowAlert(message)
 }
 
 func (s *HostService) OpenExternal(rawURL string) error {
@@ -1146,17 +1202,19 @@ func (s *HostService) OpenExternal(rawURL string) error {
 	if err != nil || strings.ToLower(parsed.Scheme) != "https" || parsed.User != nil {
 		return errors.New("only https urls are allowed")
 	}
-	if s.actions == nil {
+	actions := s.desktopActions()
+	if actions == nil {
 		return nil
 	}
-	return s.actions.OpenExternal(parsed.String())
+	return actions.OpenExternal(parsed.String())
 }
 
 func (s *HostService) ClipboardWriteText(text string) error {
-	if s.actions == nil {
+	actions := s.desktopActions()
+	if actions == nil {
 		return errors.New("clipboard unavailable")
 	}
-	return s.actions.WriteClipboardText(text)
+	return actions.WriteClipboardText(text)
 }
 
 // --- Photoshop Bridge RPCs ---
@@ -1361,6 +1419,7 @@ func (s *HostService) PsBatchPlay(ctx context.Context, descriptors []any, withSt
 	if err == nil && withState {
 		if m, ok := res.(map[string]any); ok && m["state"] != nil {
 			s.psMu.Lock()
+			s.stateSeq++
 			s.lastState = m["state"]
 			s.psMu.Unlock()
 		}
@@ -1400,6 +1459,7 @@ func (s *HostService) PsDomOp(ctx context.Context, args map[string]any) (any, er
 	if err == nil {
 		if m, ok := res.(map[string]any); ok && m["state"] != nil {
 			s.psMu.Lock()
+			s.stateSeq++
 			s.lastState = m["state"]
 			s.psMu.Unlock()
 		}
@@ -1582,9 +1642,22 @@ func (s *HostService) downloadLayerBytes(ctx context.Context, rawURL string, all
 	if !isAllowedLayerDownloadURL(rawURL, allowedHTTPOrigins) {
 		return nil, errors.New("Invalid layer image URL")
 	}
-	client := http.DefaultClient
+	baseClient := http.DefaultClient
 	if s.proxy != nil && s.proxy.Client() != nil {
-		client = s.proxy.Client()
+		baseClient = s.proxy.Client()
+	}
+	client := &http.Client{
+		Transport: baseClient.Transport,
+		Timeout:   baseClient.Timeout,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return errors.New("too many redirects")
+			}
+			if !isAllowedLayerDownloadURL(req.URL.String(), allowedHTTPOrigins) {
+				return errors.New("Invalid layer image redirect URL")
+			}
+			return nil
+		},
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
@@ -1868,11 +1941,18 @@ func (s *HostService) psPutMaskOp(ctx context.Context, op string, req PutMaskReq
 
 // RunBridgeLoop discovers Photoshop bridges, attaches the window follower, and relays PS events.
 func (s *HostService) RunBridgeLoop(follower *follow.Follower, onOpen func()) {
+	s.loopWg.Add(1)
+	defer s.loopWg.Done()
 	dir, err := psbridge.SocketDir()
 	if err != nil {
 		return
 	}
 	for {
+		select {
+		case <-s.stopCh:
+			return
+		default:
+		}
 		client, err := psbridge.Discover(dir)
 		if err != nil {
 			var ve *psbridge.BridgeVersionError
@@ -1885,15 +1965,32 @@ func (s *HostService) RunBridgeLoop(follower *follow.Follower, onOpen func()) {
 			} else {
 				s.publishStatus(BridgeStatus{})
 			}
-			time.Sleep(reconnectWait)
+			select {
+			case <-time.After(reconnectWait):
+			case <-s.reconnectCh:
+			case <-s.stopCh:
+				return
+			}
 			continue
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), actionLimit)
+		go func() {
+			select {
+			case <-s.stopCh:
+				cancel()
+			case <-ctx.Done():
+			}
+		}()
 		host, err := psbridge.NewHost(ctx, client)
 		cancel()
 		if err != nil {
 			client.Close()
-			time.Sleep(reconnectWait)
+			select {
+			case <-time.After(reconnectWait):
+			case <-s.reconnectCh:
+			case <-s.stopCh:
+				return
+			}
 			continue
 		}
 		s.psMu.Lock()
@@ -1907,8 +2004,11 @@ func (s *HostService) RunBridgeLoop(follower *follow.Follower, onOpen func()) {
 			follower.SetTarget(0)
 		}
 		s.psMu.Lock()
-		s.host = nil
+		if s.host == host {
+			s.host = nil
+		}
 		s.lastState = nil
+		s.stateSeq++
 		s.psMu.Unlock()
 		if displaced {
 			// Another client took over the bridge socket (e.g. another companion or live test).
@@ -2016,7 +2116,81 @@ func parseBridgeEvent(raw string) (string, map[string]any) {
 	return trimmed, nil
 }
 
+type refreshJob struct {
+	eventName  string
+	descriptor map[string]any
+	skipLayers bool
+	immediate  bool
+}
+
 func (s *HostService) watchHost(host *psbridge.Host, onOpen func()) bool {
+	// Run fullState refreshes on a dedicated coalescing worker so watchHost never stalls
+	// up to 8s waiting on a busy Photoshop, never drops henjiOpen/henjiReplaced/crop events,
+	// and responds immediately to Shutdown.
+	var refreshMu sync.Mutex
+	var queued *refreshJob
+	var immediateQueue []refreshJob
+	wake := make(chan struct{}, 1)
+	workerDone := make(chan struct{})
+	workerStop := make(chan struct{})
+	go func() {
+		defer close(workerDone)
+		for {
+			select {
+			case <-workerStop:
+				return
+			case <-s.stopCh:
+				return
+			case <-host.Done():
+				return
+			case <-wake:
+				for {
+					refreshMu.Lock()
+					var job refreshJob
+					hasJob := false
+					if len(immediateQueue) > 0 {
+						job = immediateQueue[0]
+						immediateQueue = immediateQueue[1:]
+						hasJob = true
+					} else if queued != nil {
+						job = *queued
+						queued = nil
+						hasJob = true
+					}
+					refreshMu.Unlock()
+					if !hasJob {
+						break
+					}
+					s.refreshAndEmit(host, job.eventName, job.descriptor, job.skipLayers)
+				}
+			}
+		}
+	}()
+	defer func() {
+		close(workerStop)
+		<-workerDone
+	}()
+
+	enqueueRefresh := func(job refreshJob) {
+		refreshMu.Lock()
+		if job.immediate {
+			immediateQueue = append(immediateQueue, job)
+		} else if queued == nil || bridgeEventPriority(job.eventName) >= bridgeEventPriority(queued.eventName) {
+			j := job
+			if queued != nil && !queued.skipLayers {
+				j.skipLayers = false
+			}
+			queued = &j
+		} else if !job.skipLayers {
+			queued.skipLayers = false
+		}
+		refreshMu.Unlock()
+		select {
+		case wake <- struct{}{}:
+		default:
+		}
+	}
+
 	timer := time.NewTimer(0)
 	defer timer.Stop()
 	pendingEvent := "connect"
@@ -2027,6 +2201,8 @@ func (s *HostService) watchHost(host *psbridge.Host, onOpen func()) bool {
 	displaced := false
 	for {
 		select {
+		case <-s.stopCh:
+			return displaced
 		case <-host.Done():
 			return displaced
 		case raw := <-host.Events:
@@ -2043,7 +2219,7 @@ func (s *HostService) watchHost(host *psbridge.Host, onOpen func()) bool {
 			}
 			if name == "crop" && desc != nil {
 				// Emit crop commit immediately with its exact descriptor so debouncing never drops it.
-				s.refreshAndEmit(host, name, desc, false)
+				enqueueRefresh(refreshJob{eventName: name, descriptor: desc, skipLayers: false, immediate: true})
 				continue
 			}
 			rank := bridgeEventPriority(name)
@@ -2073,13 +2249,17 @@ func (s *HostService) watchHost(host *psbridge.Host, onOpen func()) bool {
 			sawNonSelectionOnly = false
 			timerActive = false
 			if eventToEmit != "" {
-				s.refreshAndEmit(host, eventToEmit, descToEmit, skipLayers)
+				enqueueRefresh(refreshJob{eventName: eventToEmit, descriptor: descToEmit, skipLayers: skipLayers})
 			}
 		}
 	}
 }
 
 func (s *HostService) refreshAndEmit(host *psbridge.Host, eventName string, descriptor map[string]any, skipLayers bool) {
+	s.psMu.Lock()
+	startSeq := s.stateSeq
+	s.psMu.Unlock()
+
 	ctx, cancel := context.WithTimeout(context.Background(), refreshLimit)
 	defer cancel()
 	var callArgs any
@@ -2103,10 +2283,16 @@ func (s *HostService) refreshAndEmit(host *psbridge.Host, eventName string, desc
 		}
 	}
 	s.psMu.Lock()
-	if skipLayers && s.lastState != nil {
-		mergeCachedLayersIntoState(raw, s.lastState)
+	// If an explicit mutating RPC (PsDomOp / PsBatchPlay) already committed newer state
+	// while this background refresh was in flight, avoid overwriting lastState with stale data.
+	stale := s.stateSeq != startSeq
+	if !stale {
+		if skipLayers && s.lastState != nil {
+			mergeCachedLayersIntoState(raw, s.lastState)
+		}
+		s.stateSeq++
+		s.lastState = raw
 	}
-	s.lastState = raw
 	s.psMu.Unlock()
 	s.publishStatus(BridgeStatus{
 		Connected:     true,
@@ -2115,13 +2301,20 @@ func (s *HostService) refreshAndEmit(host *psbridge.Host, eventName string, desc
 		Theme:         theme,
 		Locale:        locale,
 	})
-	s.emitPsEvent(PsEventPayload{Event: eventName, Descriptor: descriptor, State: raw})
+	if !stale || eventName == "crop" {
+		s.emitPsEvent(PsEventPayload{Event: eventName, Descriptor: descriptor, State: raw})
+	}
 }
 
 func (s *HostService) publishStatus(st BridgeStatus) {
 	s.psMu.Lock()
 	st.DockEdge = s.dockEdge
 	st.Collapsed = s.collapsed
+	if s.hasStatus && s.status == st {
+		s.psMu.Unlock()
+		return
+	}
+	s.hasStatus = true
 	s.status = st
 	s.psMu.Unlock()
 	s.emitStatus(st)

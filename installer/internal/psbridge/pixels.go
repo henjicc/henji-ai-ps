@@ -10,7 +10,6 @@ import (
 	"image/png"
 	"os"
 	"runtime"
-	"slices"
 	"sync"
 )
 
@@ -203,15 +202,41 @@ func decodePixels(b []byte) (r Rect, img image.Image, mask *image.Gray, icc []by
 		dst := image.NewNRGBA(image.Rect(0, 0, w, h))
 		eachRow(h, func(y int) {
 			row := dst.Pix[y*dst.Stride:][:w*4]
-			for c := 0; c < 4; c++ {
-				if c >= planes {
-					for x := 0; x < w; x++ {
-						row[x*4+c] = 0xff
-					}
-					continue
+			switch planes {
+			case 4:
+				p0 := b[y*w:][:w]
+				p1 := b[plane+y*w:][:w]
+				p2 := b[plane*2+y*w:][:w]
+				p3 := b[plane*3+y*w:][:w]
+				for x := 0; x < w; x++ {
+					off := x * 4
+					row[off] = p0[x]
+					row[off+1] = p1[x]
+					row[off+2] = p2[x]
+					row[off+3] = p3[x]
 				}
-				for x, p := range b[plane*c+y*w:][:w] {
-					row[x*4+c] = p
+			case 3:
+				p0 := b[y*w:][:w]
+				p1 := b[plane+y*w:][:w]
+				p2 := b[plane*2+y*w:][:w]
+				for x := 0; x < w; x++ {
+					off := x * 4
+					row[off] = p0[x]
+					row[off+1] = p1[x]
+					row[off+2] = p2[x]
+					row[off+3] = 0xff
+				}
+			default:
+				for c := 0; c < 4; c++ {
+					if c >= planes {
+						for x := 0; x < w; x++ {
+							row[x*4+c] = 0xff
+						}
+						continue
+					}
+					for x, p := range b[plane*c+y*w:][:w] {
+						row[x*4+c] = p
+					}
 				}
 			}
 		})
@@ -267,6 +292,26 @@ func writePNG(path string, img image.Image, colorChunk []byte) error {
 	if err := (&png.Encoder{CompressionLevel: png.BestSpeed}).Encode(&b, img); err != nil {
 		return err
 	}
+	raw := b.Bytes()
 	const afterIHDR = 8 + 25
-	return os.WriteFile(path, slices.Insert(b.Bytes(), afterIHDR, colorChunk...), 0o600)
+	if len(colorChunk) == 0 || len(raw) < afterIHDR {
+		return os.WriteFile(path, raw, 0o600)
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(raw[:afterIHDR]); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if _, err := f.Write(colorChunk); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if _, err := f.Write(raw[afterIHDR:]); err != nil {
+		_ = f.Close()
+		return err
+	}
+	return f.Close()
 }

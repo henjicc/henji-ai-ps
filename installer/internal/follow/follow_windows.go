@@ -40,7 +40,9 @@ var (
 	procGetDpiForWindow     = user32.NewProc("GetDpiForWindow")
 	procSetWindowRgn        = user32.NewProc("SetWindowRgn")
 	procGetCursorPos        = user32.NewProc("GetCursorPos")
+	procIsHungAppWindow     = user32.NewProc("IsHungAppWindow")
 	procCreateEllipticRgn   = gdi32.NewProc("CreateEllipticRgn")
+	procDeleteObject        = gdi32.NewProc("DeleteObject")
 	procDwmGetWindowAttr    = dwmapi.NewProc("DwmGetWindowAttribute")
 	procDwmSetWindowAttr    = dwmapi.NewProc("DwmSetWindowAttribute")
 )
@@ -93,6 +95,7 @@ const (
 	swpFrameChanged = 0x0020
 	swpAsync        = 0x4000
 	gwHwndPrev     = 3
+	gwOwner        = 4
 	hwndTopmost    = ^uintptr(0)
 	hwndNotTopmost = ^uintptr(1)
 	swHide         = 0
@@ -153,6 +156,7 @@ type Follower struct {
 	pendingState      *WindowState
 	activateWaiter    []chan bool
 	collapseWaiter    []chan bool
+	done              chan struct{}
 }
 
 // active is read by the hook callback, which carries no user data; one follower runs at a time.
@@ -167,7 +171,10 @@ var hookCallback = syscall.NewCallback(func(_, event uintptr, hwnd windows.HWND,
 
 // Start follows no one until SetTarget names a Photoshop process.
 func Start(window uintptr) *Follower {
-	f := &Follower{self: windows.HWND(window)}
+	f := &Follower{
+		self: windows.HWND(window),
+		done: make(chan struct{}),
+	}
 	ready := make(chan struct{})
 	go f.run(ready)
 	<-ready
@@ -215,6 +222,11 @@ func (f *Follower) SetCollapsed(collapsed bool, ballDip int) bool {
 	if ballDip <= 0 {
 		ballDip = 52
 	}
+	select {
+	case <-f.done:
+		return f.collapsed.Load()
+	default:
+	}
 	done := make(chan bool, 1)
 	f.mu.Lock()
 	f.collapseWaiter = append(f.collapseWaiter, done)
@@ -223,8 +235,38 @@ func (f *Follower) SetCollapsed(collapsed bool, ballDip int) bool {
 	if collapsed {
 		flag = 1
 	}
-	procPostThreadMessage.Call(uintptr(f.thread), wmSetCollapsed, flag, uintptr(ballDip))
-	return <-done
+	if r, _, _ := procPostThreadMessage.Call(uintptr(f.thread), wmSetCollapsed, flag, uintptr(ballDip)); r == 0 {
+		f.removeCollapseWaiter(done)
+		return f.collapsed.Load()
+	}
+	select {
+	case actual := <-done:
+		return actual
+	case <-f.done:
+		return f.collapsed.Load()
+	}
+}
+
+func (f *Follower) removeCollapseWaiter(target chan bool) {
+	f.mu.Lock()
+	for i, ch := range f.collapseWaiter {
+		if ch == target {
+			f.collapseWaiter = append(f.collapseWaiter[:i], f.collapseWaiter[i+1:]...)
+			break
+		}
+	}
+	f.mu.Unlock()
+}
+
+func (f *Follower) removeActivateWaiter(target chan bool) {
+	f.mu.Lock()
+	for i, ch := range f.activateWaiter {
+		if ch == target {
+			f.activateWaiter = append(f.activateWaiter[:i], f.activateWaiter[i+1:]...)
+			break
+		}
+	}
+	f.mu.Unlock()
 }
 
 // BeginBallDrag captures the current window and cursor anchor for flicker-free floating ball dragging.
@@ -265,12 +307,25 @@ func (f *Follower) FocusHost() {
 // transitions it from WS_EX_NOACTIVATE background to foreground when needed.
 // Returns true ONLY when an actual activation transition occurred (false if already active).
 func (f *Follower) ActivateForTextInput() bool {
+	select {
+	case <-f.done:
+		return false
+	default:
+	}
 	done := make(chan bool, 1)
 	f.mu.Lock()
 	f.activateWaiter = append(f.activateWaiter, done)
 	f.mu.Unlock()
-	procPostThreadMessage.Call(uintptr(f.thread), wmActivateText, 0, 0)
-	return <-done
+	if r, _, _ := procPostThreadMessage.Call(uintptr(f.thread), wmActivateText, 0, 0); r == 0 {
+		f.removeActivateWaiter(done)
+		return false
+	}
+	select {
+	case changed := <-done:
+		return changed
+	case <-f.done:
+		return false
+	}
 }
 
 // RestoreHostFocus re-enables non-activating tool-window mode and, if the companion
@@ -293,7 +348,29 @@ func (f *Follower) run(ready chan struct{}) {
 	defer runtime.UnlockOSThread()
 	f.thread = windows.GetCurrentThreadId()
 	active.Store(f)
-	defer active.CompareAndSwap(f, nil)
+	defer func() {
+		active.CompareAndSwap(f, nil)
+		f.mu.Lock()
+		cWaiters := f.collapseWaiter
+		f.collapseWaiter = nil
+		aWaiters := f.activateWaiter
+		f.activateWaiter = nil
+		f.mu.Unlock()
+		curCollapsed := f.collapsed.Load()
+		for _, ch := range cWaiters {
+			select {
+			case ch <- curCollapsed:
+			default:
+			}
+		}
+		for _, ch := range aWaiters {
+			select {
+			case ch <- false:
+			default:
+			}
+		}
+		close(f.done)
+	}()
 
 	var msg struct {
 		hwnd           windows.HWND
@@ -588,7 +665,9 @@ func applyCircularRegion(h windows.HWND, fallbackW, fallbackH int32) {
 	// GDI CreateEllipticRgn excludes the right/bottom edges, so (0, 0, w+1, h+1)
 	// produces an exact [0..w-1] x [0..h-1] circular region covering the full window.
 	if hrgn, _, _ := procCreateEllipticRgn.Call(0, 0, uintptr(w+1), uintptr(hPx+1)); hrgn != 0 {
-		procSetWindowRgn.Call(uintptr(h), hrgn, 1)
+		if r, _, _ := procSetWindowRgn.Call(uintptr(h), hrgn, 1); r == 0 {
+			procDeleteObject.Call(hrgn)
+		}
 	}
 }
 
@@ -755,7 +834,7 @@ func (f *Follower) applyActivateForTextInput() {
 	fgTid, err1 := windows.GetWindowThreadProcessId(fg, &fgPid)
 	selfTid, err2 := windows.GetWindowThreadProcessId(f.self, &selfPid)
 	curTid := f.thread
-	if err1 == nil && err2 == nil {
+	if err1 == nil && err2 == nil && !isHungWindow(fg) {
 		attFgSelf := attachThreadInput(fgTid, selfTid, true)
 		attFgCur := curTid != selfTid && attachThreadInput(fgTid, curTid, true)
 		attCurSelf := curTid != selfTid && attachThreadInput(curTid, selfTid, true)
@@ -1016,7 +1095,7 @@ func isAbove(upper, lower windows.HWND) bool {
 		return uTop
 	}
 	cur := lower
-	for steps := 0; steps < 128; steps++ {
+	for steps := 0; steps < 2048; steps++ {
 		prev, _, _ := procGetWindow.Call(uintptr(cur), gwHwndPrev)
 		if prev == 0 {
 			return false
@@ -1061,6 +1140,13 @@ func (f *Follower) refresh(foreground windows.HWND) {
 	if pid := processOf(foreground); pid == f.pid.Load() || pid == windows.GetCurrentProcessId() {
 		// Do not raise f.self over our own modal file/alert dialogs.
 		if pid == windows.GetCurrentProcessId() && foreground != f.self {
+			return
+		}
+		// Do not cover Photoshop's own modal/owned dialogs (Save As, Color Picker, Camera Raw, Liquify, etc.).
+		if pid == f.pid.Load() && foreground != f.host && isOwnedOrPopupDialog(foreground, f.host) {
+			if isTopmost(f.self) {
+				f.setZSync(hwndNotTopmost)
+			}
 			return
 		}
 		if !isTopmost(f.self) || !isAbove(f.self, f.host) {
@@ -1149,8 +1235,16 @@ type monitorCollect struct {
 	primary Rect
 }
 
-var enumMonitorCallback = syscall.NewCallback(func(hm, _, _ uintptr, lparam uintptr) uintptr {
-	col := (*monitorCollect)(unsafe.Pointer(lparam))
+var (
+	enumMonitorMu  sync.Mutex
+	enumMonitorCol *monitorCollect
+)
+
+var enumMonitorCallback = syscall.NewCallback(func(hm, _, _, _ uintptr) uintptr {
+	col := enumMonitorCol
+	if col == nil {
+		return 0
+	}
 	var mi monitorInfo
 	mi.cbSize = uint32(unsafe.Sizeof(mi))
 	if r, _, _ := procGetMonitorInfo.Call(hm, uintptr(unsafe.Pointer(&mi))); r != 0 {
@@ -1163,12 +1257,36 @@ var enumMonitorCallback = syscall.NewCallback(func(hm, _, _ uintptr, lparam uint
 })
 
 func listMonitorWorkAreas() ([]Rect, Rect) {
+	enumMonitorMu.Lock()
 	col := &monitorCollect{}
-	procEnumDisplayMonitors.Call(0, 0, enumMonitorCallback, uintptr(unsafe.Pointer(col)))
+	enumMonitorCol = col
+	procEnumDisplayMonitors.Call(0, 0, enumMonitorCallback, 0)
+	enumMonitorCol = nil
+	enumMonitorMu.Unlock()
 	if col.primary.Empty() && len(col.works) > 0 {
 		col.primary = col.works[0]
 	}
 	return col.works, col.primary
+}
+
+func isHungWindow(h windows.HWND) bool {
+	if h == 0 || procIsHungAppWindow.Find() != nil {
+		return false
+	}
+	r, _, _ := procIsHungAppWindow.Call(uintptr(h))
+	return r != 0
+}
+
+func isOwnedOrPopupDialog(h, host windows.HWND) bool {
+	if h == 0 || h == host {
+		return false
+	}
+	owner, _, _ := procGetWindow.Call(uintptr(h), gwOwner)
+	if windows.HWND(owner) == host {
+		return true
+	}
+	style, _, _ := procGetWindowLongPtr.Call(uintptr(h), gwlStyle)
+	return style&wsPopup != 0
 }
 
 func processOf(h windows.HWND) (pid uint32) {
