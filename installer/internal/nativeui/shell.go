@@ -305,8 +305,6 @@ func MountShell(a *AppState, views ShellViews) {
 }
 
 func renderFloatingBallLayer(a *AppState, opacityFn func() float32, onExpand func()) {
-	c := ui.Current()
-	reduce := c != nil && c.Preferences().ReduceMotion
 	var pressX, pressY float32
 	var dragging bool
 	var moved bool
@@ -320,7 +318,6 @@ func renderFloatingBallLayer(a *AppState, opacityFn func() float32, onExpand fun
 		ui.LiveOpacity(opacityFn),
 		s.Cursor(s.CursorPointer),
 	).PassThrough(func() bool { return !a.Collapsed.Get() })
-	ApplyPressSpring(ball, false, reduce)
 	ball.OnPointer(func(ev ui.PointerEvent) {
 		switch ev.Kind {
 		case ui.PointerPress:
@@ -665,7 +662,6 @@ func renderTabBar(a *AppState) {
 					s.Cursor(s.CursorPointer),
 					ColorTransition(ui.Current() != nil && ui.Current().Preferences().ReduceMotion),
 				)
-				ApplyPressSpring(col, false, ui.Current() != nil && ui.Current().Preferences().ReduceMotion)
 				col.OnClick(func() { a.SelectTab(id) })
 				col.Children(func() {
 					ui.Box().Style(s.Height(2))

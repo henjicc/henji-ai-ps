@@ -32,11 +32,11 @@ var MorphSpring = ui.Animation{
 	},
 }
 
-// PopoverSpring drives crisp, lively dropdown/popover/mention-menu unfold motion.
+// PopoverSpring drives crisp, critically-damped (zero-bounce) dropdown and `@` mention unfold.
 var PopoverSpring = ui.Animation{
 	Spring: ui.SpringOptions{
-		Duration:  165 * time.Millisecond,
-		Bounce:    0.04,
+		Duration:  150 * time.Millisecond,
+		Bounce:    0,
 		Precision: 0.01,
 	},
 }
@@ -44,44 +44,44 @@ var PopoverSpring = ui.Animation{
 // PanelSpring drives crisp overlay, accordion, and compact collapse transitions.
 var PanelSpring = ui.Animation{
 	Spring: ui.SpringOptions{
-		Duration:  140 * time.Millisecond,
+		Duration:  130 * time.Millisecond,
 		Bounce:    0,
 		Precision: 0.012,
 	},
 }
 
-// PageEnterSpring drives smooth tab and Settings page glide + crossfade transitions.
+// PageEnterSpring drives restrained, fast tab and Settings page glide + crossfade transitions.
 var PageEnterSpring = ui.Animation{
 	Spring: ui.SpringOptions{
-		Duration:  165 * time.Millisecond,
+		Duration:  125 * time.Millisecond,
 		Bounce:    0,
 		Precision: 0.02,
 	},
 }
 
-// SwitchSpring drives toggle switch thumb glide and chevron rotation cleanly.
+// SwitchSpring drives critically-damped toggle switch thumb glide and chevron rotation.
 var SwitchSpring = ui.Animation{
 	Spring: ui.SpringOptions{
-		Duration:  140 * time.Millisecond,
-		Bounce:    0.06,
+		Duration:  125 * time.Millisecond,
+		Bounce:    0,
 		Precision: 0.008,
 	},
 }
 
-// DialogSpring drives modal confirmation dialog pop-in and dismissal.
+// DialogSpring drives restrained modal card entrance and dismissal (zero bounce).
 var DialogSpring = ui.Animation{
 	Spring: ui.SpringOptions{
-		Duration:  150 * time.Millisecond,
-		Bounce:    0.04,
+		Duration:  135 * time.Millisecond,
+		Bounce:    0,
 		Precision: 0.012,
 	},
 }
 
-// ToastSpring drives toast capsule slide-in, exit, and stack reflow transitions.
+// ToastSpring drives toast capsule slide-in, exit, and stack reflow transitions (zero bounce).
 var ToastSpring = ui.Animation{
 	Spring: ui.SpringOptions{
-		Duration:  150 * time.Millisecond,
-		Bounce:    0.04,
+		Duration:  135 * time.Millisecond,
+		Bounce:    0,
 		Precision: 0.012,
 	},
 }
@@ -126,58 +126,58 @@ func ColorTransition(reduce bool) s.Attr {
 	})
 }
 
-// PopoverTransition animates floating dropdowns and `@` mention menus with a crisp
-// spring glide + subtle scale unfold + opacity fade, automatically flipping direction
-// via Flip: true when MyGo places the popover above its anchor near window bottom.
+// PopoverTransition animates floating dropdowns and `@` mention menus with a crisp,
+// zero-scale, critically-damped glide + opacity fade (keeping CJK glyphs & 1px borders
+// razor-sharp), automatically flipping direction when opening upward near window bottom.
 func PopoverTransition(reduce bool) s.Attr {
 	if reduce {
 		return s.Attr{}
 	}
 	return s.Of(
-		s.Enter(s.Y(-8), s.Scale(0.96), s.Opacity(0)),
-		s.Exit(s.Y(-6), s.Scale(0.97), s.Opacity(0)),
+		s.Enter(s.Y(-6), s.Opacity(0)),
+		s.Exit(s.Y(-4), s.Opacity(0)),
 		ui.Animate(&ui.Transition{
 			Animation:    PopoverSpring,
 			Pose:         true,
 			Opacity:      true,
 			Flip:         true,
-			ExitDuration: 115 * time.Millisecond,
+			ExitDuration: 100 * time.Millisecond,
 			ExitEase:     FluentEase,
 		}),
 	)
 }
 
-// PageEnterTransition provides smooth glide + crossfade when switching tabs or Settings pages.
+// PageEnterTransition provides a subtle, restrained glide + crossfade on tab/page switches.
 func PageEnterTransition(reduce bool) s.Attr {
 	if reduce {
 		return s.Attr{}
 	}
 	return s.Of(
-		s.Enter(s.Y(8), s.Opacity(0)),
-		s.Exit(s.Y(-5), s.Opacity(0)),
+		s.Enter(s.Y(4), s.Opacity(0)),
+		s.Exit(s.Y(-3), s.Opacity(0)),
 		ui.Animate(&ui.Transition{
 			Animation:    PageEnterSpring,
 			Pose:         true,
 			Opacity:      true,
-			ExitDuration: 105 * time.Millisecond,
+			ExitDuration: 90 * time.Millisecond,
 			ExitEase:     FluentEase,
 		}),
 	)
 }
 
-// DialogTransition drives modal card pop-in and retraction cleanly.
+// DialogTransition drives restrained modal card entrance/exit without scale distortion.
 func DialogTransition(reduce bool) s.Attr {
 	if reduce {
 		return s.Attr{}
 	}
 	return s.Of(
-		s.Enter(s.Y(10), s.Scale(0.96), s.Opacity(0)),
-		s.Exit(s.Y(7), s.Scale(0.97), s.Opacity(0)),
+		s.Enter(s.Y(6), s.Opacity(0)),
+		s.Exit(s.Y(4), s.Opacity(0)),
 		ui.Animate(&ui.Transition{
 			Animation:    DialogSpring,
 			Pose:         true,
 			Opacity:      true,
-			ExitDuration: 100 * time.Millisecond,
+			ExitDuration: 95 * time.Millisecond,
 			ExitEase:     FluentEase,
 		}),
 	)
@@ -206,14 +206,14 @@ func ToastTransition(reduce bool) s.Attr {
 		return s.Attr{}
 	}
 	return s.Of(
-		s.Enter(s.Y(12), s.Opacity(0)),
-		s.Exit(s.Y(8), s.Opacity(0)),
+		s.Enter(s.Y(8), s.Opacity(0)),
+		s.Exit(s.Y(6), s.Opacity(0)),
 		ui.Animate(&ui.Transition{
 			Animation:    ToastSpring,
 			Position:     true,
 			Pose:         true,
 			Opacity:      true,
-			ExitDuration: 105 * time.Millisecond,
+			ExitDuration: 95 * time.Millisecond,
 			ExitEase:     FluentEase,
 		}),
 	)

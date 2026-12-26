@@ -130,7 +130,6 @@ func PsButton(a *AppState, opts ButtonOptions) ui.Element {
 	if opts.Title != "" {
 		btn.Tooltip(opts.Title)
 	}
-	ApplyPressSpring(btn, opts.Disabled, reduce)
 	btn.Children(func() {
 		if opts.Loading {
 			PsSpinner(12, fg)
@@ -191,7 +190,6 @@ func PsIconButton(a *AppState, icon IconName, title string, size float32, active
 		s.Pressed(s.Background(s.Palette.SurfacePressed)),
 		ColorTransition(reduce),
 	)
-	ApplyPressSpring(btn, false, reduce)
 	if title != "" {
 		btn.Tooltip(title)
 	}
@@ -301,7 +299,6 @@ func PsCheckbox(a *AppState, checked bool, label string, disabled bool, onChange
 			s.Shrink(0),
 			ColorTransition(reduce),
 		)
-		ApplyPressSpring(box, disabled, reduce)
 		box.Children(func() {
 			if checked {
 				if svg := a.Icons.Get(IconCheck); svg != nil {
@@ -315,8 +312,8 @@ func PsCheckbox(a *AppState, checked bool, label string, disabled bool, onChange
 	})
 }
 
-// PsSwitch renders a compact 30x16 physics-spring toggle switch with smooth thumb glide,
-// track color blending, inward press stretch, and soft drop shadow (matching henji-toolbox).
+// PsSwitch renders a restrained 30x16 critically-damped sliding toggle switch
+// (smooth thumb glide and track color crossfade, zero squish or bounce).
 func PsSwitch(a *AppState, checked bool, disabled bool, onChange func(bool)) {
 	c := ui.Current()
 	reduce := c != nil && c.Preferences().ReduceMotion
@@ -329,7 +326,6 @@ func PsSwitch(a *AppState, checked bool, disabled bool, onChange func(bool)) {
 		}
 		return 0
 	}, ReduceAnim(reduce, SwitchSpring))
-	press := ui.NewAnimated(float32(0), ReduceAnim(reduce, PressSpring))
 	hovered := ui.NewSignal(false)
 
 	sw := ui.SwitchBase(onSig).Style(
@@ -343,16 +339,6 @@ func PsSwitch(a *AppState, checked bool, disabled bool, onChange func(bool)) {
 	} else {
 		sw.Style(s.Cursor(s.CursorPointer))
 		sw.OnHover(func(in bool) { hovered.Set(in) })
-		sw.OnPress(func(down bool) {
-			if reduce {
-				return
-			}
-			if down {
-				press.Set(1)
-			} else {
-				press.Set(0)
-			}
-		})
 		if onChange != nil {
 			sw.OnChange(func() {
 				onChange(onSig.Peek())
@@ -368,42 +354,24 @@ func PsSwitch(a *AppState, checked bool, disabled bool, onChange func(bool)) {
 		}
 		return bg
 	}))
-	if !reduce && !disabled {
-		sw.Style(ui.LivePose(func() s.Transform {
-			pr := press.Get()
-			if pr <= 0.001 {
-				return s.Transform{}
-			}
-			return s.Transform{Scale: 1 - 0.03*pr}
-		}))
-	}
 
 	ui.Effect(func() {
 		_ = pos.Get()
-		_ = press.Get()
 		sw.Repaint()
 	})
 
 	knobCol := p.OnAccent
-	knobShadow := p.Shadow.Alpha(0.32)
+	knobShadow := p.Shadow.Alpha(0.28)
 	sw.Draw(func(pt *ui.Painter, r ui.Rect) {
 		const inset = float32(2)
 		d := r.H - 2*inset
 		if d <= 0 {
 			return
 		}
-		pv := pos.Peek()
-		pr := press.Peek()
-		if reduce {
-			pr = 0
-		}
 		travel := max(0, r.W-2*inset-d)
-		extraW := min(2.5*pr, travel*0.4)
-		knobW := d + extraW
-		at := clampF32(pv, -0.02, 1.02)
-		x := clampF32(r.X+inset+at*(travel-extraW), r.X+inset*0.5, r.X+r.W-inset*0.5-knobW)
-		knob := ui.Rect{X: x, Y: r.Y + inset, W: knobW, H: d}
-		pt.Shadow(knob, d*0.5, 0, 1, 2.5, 0, knobShadow)
+		x := r.X + inset + clamp01(pos.Peek())*travel
+		knob := ui.Rect{X: x, Y: r.Y + inset, W: d, H: d}
+		pt.Shadow(knob, d*0.5, 0, 1, 2, 0, knobShadow)
 		pt.Fill(knob, knobCol, d*0.5)
 	})
 }
@@ -448,9 +416,11 @@ func PsRadioButtons(a *AppState, options []RadioOption, value string, disabled b
 			if disabled {
 				btn.Style(s.Opacity(0.45), s.Cursor(s.CursorDefault))
 			} else if !active {
-				btn.Style(s.Hover(s.Background(s.Palette.SurfaceHover), s.BorderColor(s.Palette.BorderStrong)))
+				btn.Style(
+					s.Hover(s.Background(s.Palette.SurfaceHover), s.BorderColor(s.Palette.BorderStrong)),
+					s.Pressed(s.Background(s.Palette.SurfacePressed)),
+				)
 			}
-			ApplyPressSpring(btn, disabled, reduce)
 			if opt.Tooltip != "" {
 				btn.Tooltip(opt.Tooltip)
 			}
@@ -804,7 +774,7 @@ func PsSelect(a *AppState, opts SelectOptions) {
 	if opts.Disabled {
 		trig.Style(s.Opacity(0.45), s.Cursor(s.CursorDefault))
 	} else {
-		ApplyPressSpring(trig, false, reduce)
+		trig.Style(s.Pressed(s.Background(s.Palette.SurfacePressed)))
 		trig.OnClick(func() {
 			open.Set(!open.Peek())
 		})
