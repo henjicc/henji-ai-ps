@@ -39,9 +39,12 @@ type PSPalette struct {
 
 	Bg               s.Color
 	HeaderBg         s.Color
+	SectionHeaderBg  s.Color
 	Surface          s.Color
 	SurfaceHover     s.Color
 	SurfaceActive    s.Color
+	GhostHover       s.Color
+	GhostPressed     s.Color
 	CardBg           s.Color
 	CardBgHover      s.Color
 	InputBg          s.Color
@@ -101,9 +104,12 @@ func PaletteFor(theme ThemeName) PSPalette {
 			Dark:             true,
 			Bg:               s.Hex("#323232"),
 			HeaderBg:         s.Hex("#262626"),
+			SectionHeaderBg:  s.Hex("#2B2B2B"),
 			Surface:          s.Hex("#262626"),
 			SurfaceHover:     s.Hex("#383838"),
-			SurfaceActive:    s.Hex("#1F1F1F"),
+			SurfaceActive:    s.Hex("#212121"),
+			GhostHover:       s.RGBA(255, 255, 255, 0.08),
+			GhostPressed:     s.RGBA(255, 255, 255, 0.14),
 			CardBg:           s.RGBA(255, 255, 255, 0.04),
 			CardBgHover:      s.RGBA(255, 255, 255, 0.08),
 			InputBg:          s.Hex("#1C1C1C"),
@@ -145,9 +151,12 @@ func PaletteFor(theme ThemeName) PSPalette {
 			Dark:             false,
 			Bg:               s.Hex("#B8B8B8"),
 			HeaderBg:         s.Hex("#A6A6A6"),
+			SectionHeaderBg:  s.Hex("#ADADAD"),
 			Surface:          s.Hex("#C8C8C8"),
 			SurfaceHover:     s.Hex("#D4D4D4"),
-			SurfaceActive:    s.Hex("#A8A8A8"),
+			SurfaceActive:    s.Hex("#B0B0B0"),
+			GhostHover:       s.RGBA(0, 0, 0, 0.07),
+			GhostPressed:     s.RGBA(0, 0, 0, 0.12),
 			CardBg:           s.RGBA(255, 255, 255, 0.35),
 			CardBgHover:      s.RGBA(255, 255, 255, 0.55),
 			InputBg:          s.Hex("#E8E8E8"),
@@ -189,9 +198,12 @@ func PaletteFor(theme ThemeName) PSPalette {
 			Dark:             false,
 			Bg:               s.Hex("#F0F0F0"),
 			HeaderBg:         s.Hex("#E0E0E0"),
+			SectionHeaderBg:  s.Hex("#E6E6E6"),
 			Surface:          s.Hex("#E4E4E4"),
 			SurfaceHover:     s.Hex("#DADADA"),
-			SurfaceActive:    s.Hex("#CFCFCF"),
+			SurfaceActive:    s.Hex("#D0D0D0"),
+			GhostHover:       s.RGBA(0, 0, 0, 0.06),
+			GhostPressed:     s.RGBA(0, 0, 0, 0.11),
 			CardBg:           s.RGBA(0, 0, 0, 0.04),
 			CardBgHover:      s.RGBA(0, 0, 0, 0.07),
 			InputBg:          s.Hex("#FFFFFF"),
@@ -233,9 +245,12 @@ func PaletteFor(theme ThemeName) PSPalette {
 			Dark:             true,
 			Bg:               s.Hex("#535353"),
 			HeaderBg:         s.Hex("#424242"),
+			SectionHeaderBg:  s.Hex("#494949"),
 			Surface:          s.Hex("#3D3D3D"),
 			SurfaceHover:     s.Hex("#4E4E4E"),
-			SurfaceActive:    s.Hex("#333333"),
+			SurfaceActive:    s.Hex("#373737"),
+			GhostHover:       s.RGBA(255, 255, 255, 0.08),
+			GhostPressed:     s.RGBA(255, 255, 255, 0.14),
 			CardBg:           s.RGBA(0, 0, 0, 0.16),
 			CardBgHover:      s.RGBA(255, 255, 255, 0.06),
 			InputBg:          s.Hex("#262626"),

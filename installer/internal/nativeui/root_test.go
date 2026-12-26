@@ -148,3 +148,102 @@ func TestNativeCompanionRootRendersAllViewsWithoutPanic(t *testing.T) {
 		}
 	}
 }
+
+func TestDirectionalNavigationAndCompactModelList(t *testing.T) {
+	app := NewAppState(nil, nil, nil)
+	snap := sampleSnapshotForRootTest()
+	snap.AllModels = append(snap.AllModels,
+		SerializedModelSummary{ID: "demo-m2", Name: "Demo Model 2", Provider: "OpenAI", ProviderID: "openai"},
+		SerializedModelSummary{ID: "demo-hidden", Name: "Legacy Hidden Model", Provider: "OpenAI", ProviderID: "openai", DefaultHidden: true, Hidden: true},
+	)
+	tt := ui.NewTester(NewNativeCompanionView(app), 400, 720)
+	app.Snapshot.Set(snap)
+	tt.Frame()
+	for range 25 {
+		tt.Frame()
+	}
+
+	// 1. Horizontal tab switch right (Create -> Tools): dir = +1 and animates horizontally.
+	app.SelectTab(TabTools)
+	tt.Frame()
+	if dir := app.TabSlideDir.Peek(); dir != 1 {
+		t.Fatalf("Create -> Tools TabSlideDir = %v, want +1", dir)
+	}
+	if !tt.Animating() {
+		t.Fatal("expected horizontal tab transition to animate on Create -> Tools")
+	}
+	for range 25 {
+		tt.Frame()
+	}
+
+	// 2. Horizontal tab switch left (Tools -> Create): dir = -1.
+	app.SelectTab(TabCreate)
+	tt.Frame()
+	if dir := app.TabSlideDir.Peek(); dir != -1 {
+		t.Fatalf("Tools -> Create TabSlideDir = %v, want -1", dir)
+	}
+	if !tt.Animating() {
+		t.Fatal("expected horizontal tab transition to animate on Tools -> Create")
+	}
+	for range 25 {
+		tt.Frame()
+	}
+
+	// 3. Push Settings (leftward, dir = +1), switch Settings tabs horizontally, push Provider detail, pop back.
+	app.OpenSettings(SettingsTabGeneral, FilterAll, "")
+	tt.Frame()
+	if dir := app.SurfaceSlideDir.Peek(); dir != 1 {
+		t.Fatalf("OpenSettings SurfaceSlideDir = %v, want +1", dir)
+	}
+	if !tt.Animating() {
+		t.Fatal("expected Settings push transition to animate")
+	}
+	for range 25 {
+		tt.Frame()
+	}
+
+	app.SelectSettingsTab(SettingsTabProviders)
+	tt.Frame()
+	if dir := app.SettingsTabSlideDir.Peek(); dir != 1 {
+		t.Fatalf("General -> Providers SettingsTabSlideDir = %v, want +1", dir)
+	}
+	for range 25 {
+		tt.Frame()
+	}
+
+	// Push into OpenAI detail subpage (dir = +1) and verify compact model rows render.
+	app.OpenProviderDetail("openai")
+	tt.Frame()
+	if dir := app.SettingsDetailSlideDir.Peek(); dir != 1 {
+		t.Fatalf("OpenProviderDetail SettingsDetailSlideDir = %v, want +1", dir)
+	}
+	if !tt.HasText("Demo Image Model") || !tt.HasText("Demo Model 2") {
+		t.Fatalf("expected compact model list rows in provider detail; texts=%v", tt.Texts())
+	}
+	for range 25 {
+		tt.Frame()
+	}
+
+	// Pop Provider detail back to Providers list (rightward, dir = -1).
+	app.CloseProviderDetail()
+	tt.Frame()
+	if dir := app.SettingsDetailSlideDir.Peek(); dir != -1 {
+		t.Fatalf("CloseProviderDetail SettingsDetailSlideDir = %v, want -1", dir)
+	}
+	if !tt.Animating() {
+		t.Fatal("expected provider detail pop transition to animate")
+	}
+	for range 25 {
+		tt.Frame()
+	}
+
+	// Pop Settings back to Main Tabs (rightward, dir = -1).
+	app.CloseSettings()
+	tt.Frame()
+	if dir := app.SurfaceSlideDir.Peek(); dir != -1 {
+		t.Fatalf("CloseSettings SurfaceSlideDir = %v, want -1", dir)
+	}
+	if !tt.Animating() {
+		t.Fatal("expected Settings pop transition to animate")
+	}
+}

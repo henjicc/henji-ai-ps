@@ -50,10 +50,20 @@ var PanelSpring = ui.Animation{
 	},
 }
 
-// PageEnterSpring drives restrained, fast tab and Settings page glide + crossfade transitions.
+// PageEnterSpring drives restrained, fast horizontal tab glide + crossfade transitions.
 var PageEnterSpring = ui.Animation{
 	Spring: ui.SpringOptions{
-		Duration:  125 * time.Millisecond,
+		Duration:  150 * time.Millisecond,
+		Bounce:    0,
+		Precision: 0.02,
+	},
+}
+
+// NavSlideSpring drives directional push-left / pop-right navigation transitions
+// (Main <-> Settings, Providers List <-> Provider Detail).
+var NavSlideSpring = ui.Animation{
+	Spring: ui.SpringOptions{
+		Duration:  165 * time.Millisecond,
 		Bounce:    0,
 		Precision: 0.02,
 	},
@@ -147,22 +157,76 @@ func PopoverTransition(reduce bool) s.Attr {
 	)
 }
 
-// PageEnterTransition provides a subtle, restrained glide + crossfade on tab/page switches.
-func PageEnterTransition(reduce bool) s.Attr {
+const (
+	TabSlideEnterDist float32 = 18
+	TabSlideExitDist  float32 = 12
+	NavSlideEnterDist float32 = 28
+	NavSlideExitDist  float32 = 18
+)
+
+// SlideHorizontalTransition provides directional horizontal slide + crossfade:
+//   - dir >= 0 (forward / leftward): enters from +enterDist -> 0, exits 0 -> -exitDist
+//   - dir <  0 (backward / rightward): enters from -enterDist -> 0, exits 0 -> +exitDist
+func SlideHorizontalTransition(dir, enterDist, exitDist float32, anim ui.Animation, exitDur time.Duration, reduce bool) s.Attr {
 	if reduce {
 		return s.Attr{}
 	}
+	sign := float32(1)
+	if dir < 0 {
+		sign = -1
+	}
 	return s.Of(
-		s.Enter(s.Y(4), s.Opacity(0)),
-		s.Exit(s.Y(-3), s.Opacity(0)),
+		s.Enter(s.X(enterDist*sign), s.Opacity(0)),
+		s.Exit(s.X(-exitDist*sign), s.Opacity(0)),
 		ui.Animate(&ui.Transition{
-			Animation:    PageEnterSpring,
+			Animation:    anim,
 			Pose:         true,
 			Opacity:      true,
-			ExitDuration: 90 * time.Millisecond,
+			ExitDuration: exitDur,
 			ExitEase:     FluentEase,
 		}),
 	)
+}
+
+// SlideHorizontalChildExit binds live exit direction onto a clipped transition viewport so
+// an exiting page always glides in the active navigation direction (even when reversing).
+func SlideHorizontalChildExit(dirSig *ui.Signal[float32], exitDist float32, reduce bool) s.Attr {
+	if reduce || dirSig == nil {
+		return s.Attr{}
+	}
+	return s.Dynamic(func() s.Attr {
+		sign := float32(1)
+		if dirSig.Get() < 0 {
+			sign = -1
+		}
+		return s.Of(s.X(-exitDist*sign), s.Opacity(0))
+	})
+}
+
+// TabSlideTransition drives restrained horizontal tab-to-tab transitions.
+func TabSlideTransition(dir float32, reduce bool) s.Attr {
+	return SlideHorizontalTransition(dir, TabSlideEnterDist, TabSlideExitDist, PageEnterSpring, 105*time.Millisecond, reduce)
+}
+
+// TabSlideChildExit updates leaving tab exit direction live on the viewport.
+func TabSlideChildExit(dirSig *ui.Signal[float32], reduce bool) s.Attr {
+	return SlideHorizontalChildExit(dirSig, TabSlideExitDist, reduce)
+}
+
+// NavSlideTransition drives directional push (leftward, dir=+1) and pop (rightward, dir=-1)
+// transitions for Settings and Provider/ComfyUI detail subpages.
+func NavSlideTransition(dir float32, reduce bool) s.Attr {
+	return SlideHorizontalTransition(dir, NavSlideEnterDist, NavSlideExitDist, NavSlideSpring, 115*time.Millisecond, reduce)
+}
+
+// NavSlideChildExit updates leaving surface/subpage exit direction live on the viewport.
+func NavSlideChildExit(dirSig *ui.Signal[float32], reduce bool) s.Attr {
+	return SlideHorizontalChildExit(dirSig, NavSlideExitDist, reduce)
+}
+
+// PageEnterTransition provides a subtle, restrained horizontal fade fallback.
+func PageEnterTransition(reduce bool) s.Attr {
+	return TabSlideTransition(1, reduce)
 }
 
 // DialogTransition drives restrained modal card entrance/exit without scale distortion.

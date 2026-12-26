@@ -73,12 +73,16 @@ type AppState struct {
 	NowTick         *ui.Signal[int64] // 1s heartbeat while tasks are running
 
 	// Navigation & modal overlay state
-	ActiveTab               *ui.Signal[MainTab]
-	ShowSettings            *ui.Signal[bool]
-	SettingsTab             *ui.Signal[SettingsTab]
-	SettingsFilter          *ui.Signal[ProviderFilter]
-	SettingsProviderID      *ui.Signal[string]
-	SettingsNavNonce        *ui.Signal[int]
+	ActiveTab                *ui.Signal[MainTab]
+	TabSlideDir              *ui.Signal[float32] // +1 leftward (to right tab), -1 rightward (to left tab)
+	SurfaceSlideDir          *ui.Signal[float32] // +1 push leftward (open Settings/Erase), -1 pop rightward (back)
+	SettingsTabSlideDir      *ui.Signal[float32] // +1 leftward, -1 rightward across General/Defaults/Providers
+	SettingsDetailSlideDir   *ui.Signal[float32] // +1 push leftward (open provider detail), -1 pop rightward (back)
+	ShowSettings             *ui.Signal[bool]
+	SettingsTab              *ui.Signal[SettingsTab]
+	SettingsFilter           *ui.Signal[ProviderFilter]
+	SettingsProviderID       *ui.Signal[string]
+	SettingsNavNonce         *ui.Signal[int]
 	ManualOnboarding        *ui.Signal[bool]
 	LocalOnboardingDismissed *ui.Signal[bool]
 	Tour                    *ui.Signal[*OnboardingTourState]
@@ -155,6 +159,10 @@ func NewAppState(rt *jsruntime.Runtime, host *companion.HostService, win *mygo.W
 		PendingTick:              ui.NewSignal[uint64](0),
 		NowTick:                  ui.NewSignal(time.Now().UnixMilli()),
 		ActiveTab:                ui.NewSignal(TabCreate),
+		TabSlideDir:              ui.NewSignal[float32](1),
+		SurfaceSlideDir:          ui.NewSignal[float32](1),
+		SettingsTabSlideDir:      ui.NewSignal[float32](1),
+		SettingsDetailSlideDir:   ui.NewSignal[float32](1),
 		ShowSettings:             ui.NewSignal(false),
 		SettingsTab:              ui.NewSignal(SettingsTabProviders),
 		SettingsFilter:           ui.NewSignal(FilterAll),
@@ -385,6 +393,14 @@ func (a *AppState) HandleUIMessage(msg jsruntime.UIMessage) {
 		var snap HostSnapshot
 		if err := json.Unmarshal(msg.Payload, &snap); err == nil {
 			a.PostUI(func() {
+				prev := a.Snapshot.Peek()
+				wasErase := prev != nil && (prev.EraseState.Active || prev.EraseState.AdjustingSelection)
+				nowErase := snap.EraseState.Active || snap.EraseState.AdjustingSelection
+				if !wasErase && nowErase {
+					a.SurfaceSlideDir.Set(1)
+				} else if wasErase && !nowErase {
+					a.SurfaceSlideDir.Set(-1)
+				}
 				a.Snapshot.Set(&snap)
 				a.reconcileTaskAttentionLocked(&snap)
 			})
@@ -397,11 +413,12 @@ func (a *AppState) HandleUIMessage(msg jsruntime.UIMessage) {
 		var p ApplyTaskParamsPayload
 		if json.Unmarshal(msg.Payload, &p) == nil {
 			a.PostUI(func() {
+				a.SurfaceSlideDir.Set(-1)
 				a.ShowSettings.Set(false)
 				a.SettingsProviderID.Set("")
 				a.Tour.Set(nil)
 				a.ManualOnboarding.Set(false)
-				a.ActiveTab.Set(TabCreate)
+				a.SelectTab(TabCreate)
 				a.PendingApplyTask.Set(&p)
 			})
 		}
@@ -478,7 +495,29 @@ func (a *AppState) IsOnboardingVisiblePeek(snap *HostSnapshot) bool {
 		(!a.LocalOnboardingDismissed.Peek() && !snap.OnboardingDismissed && !snap.HasAnyConfiguredEngine)
 }
 
-// SelectTab switches between Create, Tools, and Tasks tabs cleanly.
+func mainTabIndex(t MainTab) int {
+	switch t {
+	case TabTools:
+		return 1
+	case TabTasks:
+		return 2
+	default:
+		return 0
+	}
+}
+
+func settingsTabIndex(t SettingsTab) int {
+	switch t {
+	case SettingsTabDefaults:
+		return 1
+	case SettingsTabProviders:
+		return 2
+	default:
+		return 0
+	}
+}
+
+// SelectTab switches between Create, Tools, and Tasks tabs cleanly with directional slide.
 func (a *AppState) SelectTab(next MainTab) {
 	if snap := a.Snapshot.Peek(); a.IsOnboardingVisiblePeek(snap) {
 		a.DismissOnboarding()
@@ -486,10 +525,42 @@ func (a *AppState) SelectTab(next MainTab) {
 	if a.Tour.Peek() != nil && next != TabCreate {
 		a.Tour.Set(nil)
 	}
+	cur := a.ActiveTab.Peek()
+	if mainTabIndex(next) < mainTabIndex(cur) {
+		a.TabSlideDir.Set(-1)
+	} else {
+		a.TabSlideDir.Set(1)
+	}
 	a.ActiveTab.Set(next)
 	if next == TabTasks {
 		a.ClearAttention()
 	}
+}
+
+// SelectSettingsTab switches between General, Defaults, and Providers with directional slide.
+func (a *AppState) SelectSettingsTab(next SettingsTab) {
+	cur := a.SettingsTab.Peek()
+	if settingsTabIndex(next) < settingsTabIndex(cur) {
+		a.SettingsTabSlideDir.Set(-1)
+	} else {
+		a.SettingsTabSlideDir.Set(1)
+	}
+	a.SettingsTab.Set(next)
+	if next != SettingsTabProviders {
+		a.Tour.Set(nil)
+	}
+}
+
+// OpenProviderDetail pushes into a provider or ComfyUI detail subpage (sliding leftward).
+func (a *AppState) OpenProviderDetail(provID string) {
+	a.SettingsDetailSlideDir.Set(1)
+	a.SettingsProviderID.Set(provID)
+}
+
+// CloseProviderDetail pops back from a provider or ComfyUI detail subpage (sliding rightward).
+func (a *AppState) CloseProviderDetail() {
+	a.SettingsDetailSlideDir.Set(-1)
+	a.SettingsProviderID.Set("")
 }
 
 // ClearAttention clears unread completed/failed task badges & mini-dock highlights.
@@ -515,8 +586,10 @@ func (a *AppState) OpenSettings(tab SettingsTab, filter ProviderFilter, tourFlow
 		targetProv = "comfyui"
 	}
 	a.ShowPromptOptSetup.Set(false)
+	a.SurfaceSlideDir.Set(1)
 	a.SettingsTab.Set(tab)
 	a.SettingsFilter.Set(filter)
+	a.SettingsDetailSlideDir.Set(1)
 	a.SettingsProviderID.Set(targetProv)
 	a.SettingsNavNonce.Set(a.SettingsNavNonce.Peek() + 1)
 	if tourFlow != "" {
@@ -527,8 +600,9 @@ func (a *AppState) OpenSettings(tab SettingsTab, filter ProviderFilter, tourFlow
 	a.ShowSettings.Set(true)
 }
 
-// CloseSettings closes Settings and advances onboarding tour step 1 -> 2 when applicable.
+// CloseSettings closes Settings (sliding rightward) and advances onboarding tour step 1 -> 2 when applicable.
 func (a *AppState) CloseSettings() {
+	a.SurfaceSlideDir.Set(-1)
 	a.ShowSettings.Set(false)
 	a.SettingsProviderID.Set("")
 	if tour := a.Tour.Peek(); tour != nil {
@@ -546,8 +620,9 @@ func (a *AppState) SendToReference(url, name string) {
 	seq := int(a.refSeq.Add(1))
 	a.PendingRefImage.Set(&PendingAddRefImage{Seq: seq, URL: url, Name: name})
 	a.Lightbox.Set(nil)
+	a.SurfaceSlideDir.Set(-1)
 	a.ShowSettings.Set(false)
-	a.ActiveTab.Set(TabCreate)
+	a.SelectTab(TabCreate)
 }
 
 // OpenLightbox opens the interactive GPU pan/zoom Lightbox at the chosen image index.

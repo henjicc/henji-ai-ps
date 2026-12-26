@@ -179,6 +179,7 @@ func renderTourOverlayBody(a *AppState) {
 				Label: prevLbl, Small: true, Variant: BtnSecondary,
 				OnClick: func() {
 					if tour.Step == 0 {
+						a.SurfaceSlideDir.Set(-1)
 						a.ShowSettings.Set(false)
 						a.SettingsProviderID.Set("")
 						a.Tour.Set(nil)
@@ -189,11 +190,12 @@ func renderTourOverlayBody(a *AppState) {
 					a.SettingsTab.Set(SettingsTabProviders)
 					if tour.Flow == "local" {
 						a.SettingsFilter.Set(FilterLocal)
-						a.SettingsProviderID.Set("comfyui")
+						a.OpenProviderDetail("comfyui")
 					} else {
 						a.SettingsFilter.Set(FilterImage)
-						a.SettingsProviderID.Set("")
+						a.CloseProviderDetail()
 					}
+					a.SurfaceSlideDir.Set(1)
 					a.ShowSettings.Set(true)
 					a.Tour.Set(&OnboardingTourState{Flow: tour.Flow, Step: nextStep})
 				},
@@ -203,14 +205,16 @@ func renderTourOverlayBody(a *AppState) {
 				OnClick: func() {
 					if tour.Step == 0 {
 						if tour.Flow == "local" {
-							a.SettingsProviderID.Set("comfyui")
+							a.OpenProviderDetail("comfyui")
+							a.SurfaceSlideDir.Set(1)
 							a.ShowSettings.Set(true)
 						}
 						a.Tour.Set(&OnboardingTourState{Flow: tour.Flow, Step: 1})
 					} else if tour.Step == 1 {
+						a.SurfaceSlideDir.Set(-1)
 						a.ShowSettings.Set(false)
 						a.SettingsProviderID.Set("")
-						a.ActiveTab.Set(TabCreate)
+						a.SelectTab(TabCreate)
 						a.Tour.Set(&OnboardingTourState{Flow: tour.Flow, Step: 2})
 					} else {
 						a.Tour.Set(nil)

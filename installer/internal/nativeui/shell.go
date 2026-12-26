@@ -182,6 +182,10 @@ func MountShell(a *AppState, views ShellViews) {
 			return true
 		}
 		if a.ShowSettings.Peek() {
+			if a.SettingsProviderID.Peek() != "" {
+				a.CloseProviderDetail()
+				return true
+			}
 			a.CloseSettings()
 			return true
 		}
@@ -413,87 +417,116 @@ func renderFullPanelLayer(a *AppState, opacityFn func() float32, views ShellView
 			}
 		})
 
-		// 2. Main Workspace Area (keeps Tab Bar stable while smoothly animating tab & overlay transitions)
+		// 2. Main Workspace Area (clipped viewport with directional horizontal push/pop & tab slides)
 		c := ui.Current()
 		reduce := c != nil && c.Preferences().ReduceMotion
 
-		ui.DynamicOn(func() string {
-			snap := a.Snapshot.Get()
-			if snap == nil {
-				return "loading"
-			}
-			if a.ShowSettings.Get() {
-				return "settings"
-			}
-			if snap.EraseState.Active || snap.EraseState.AdjustingSelection {
-				return "erase"
-			}
-			return "tabs"
-		}, func(surface string) {
-			switch surface {
-			case "loading":
-				ui.Column().Key("surface-loading").Style(
-					s.Width(s.Fill),
-					s.Grow(1),
-					s.Align(s.Center),
-					s.Justify(s.Center),
-					s.Gap(8),
-				).Children(func() {
-					PsSpinner(18, a.PalettePeek().Accent)
-				})
-			case "settings":
-				if views.SettingsView != nil {
-					ui.Box().Key("surface-settings").Style(
-						s.Width(s.Fill), s.Grow(1), s.MinHeight(0),
-						PageEnterTransition(reduce),
-					).Children(func() {
-						views.SettingsView(a)
-					})
+		ui.Box().Key("workspace-viewport").Style(
+			s.Width(s.Fill),
+			s.Grow(1),
+			s.MinHeight(0),
+			s.Overflow(s.Clip),
+		).ChildExit(NavSlideChildExit(a.SurfaceSlideDir, reduce)).Children(func() {
+			ui.DynamicOn(func() string {
+				snap := a.Snapshot.Get()
+				if snap == nil {
+					return "loading"
 				}
-			case "erase":
-				if views.EraseOverlay != nil {
-					ui.Box().Key("surface-erase").Style(
-						s.Width(s.Fill), s.Grow(1), s.MinHeight(0),
-						PageEnterTransition(reduce),
-					).Children(func() {
-						views.EraseOverlay(a)
-					})
+				if a.ShowSettings.Get() {
+					return "settings"
 				}
-			default:
-				renderTabBar(a)
-				ui.Box().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
-					ui.DynamicOn(func() string {
-						if snap := a.Snapshot.Get(); a.IsOnboardingVisible(snap) {
-							return "onboarding"
-						}
-						return string(a.ActiveTab.Get())
-					}, func(page string) {
-						ui.Box().Key("tab-page-"+page).Style(
-							s.Width(s.Fill), s.Height(s.Fill),
-							PageEnterTransition(reduce),
+				if snap.EraseState.Active || snap.EraseState.AdjustingSelection {
+					return "erase"
+				}
+				return "tabs"
+			}, func(surface string) {
+				dir := a.SurfaceSlideDir.Peek()
+				switch surface {
+				case "loading":
+					ui.Column().Key("surface-loading").Style(
+						s.Position(s.Absolute),
+						s.Insets(0),
+						s.Background(func() s.Color { return a.Palette().Bg }),
+						s.Align(s.Center),
+						s.Justify(s.Center),
+						s.Gap(8),
+						FadeTransition(reduce),
+					).Children(func() {
+						PsSpinner(18, a.PalettePeek().Accent)
+					})
+				case "settings":
+					if views.SettingsView != nil {
+						ui.Box().Key("surface-settings").Style(
+							s.Position(s.Absolute),
+							s.Insets(0),
+							s.Background(func() s.Color { return a.Palette().Bg }),
+							NavSlideTransition(dir, reduce),
 						).Children(func() {
-							switch page {
-							case "onboarding":
-								if views.OnboardingView != nil {
-									views.OnboardingView(a)
+							views.SettingsView(a)
+						})
+					}
+				case "erase":
+					if views.EraseOverlay != nil {
+						ui.Box().Key("surface-erase").Style(
+							s.Position(s.Absolute),
+							s.Insets(0),
+							s.Background(func() s.Color { return a.Palette().Bg }),
+							NavSlideTransition(dir, reduce),
+						).Children(func() {
+							views.EraseOverlay(a)
+						})
+					}
+				default:
+					ui.Column().Key("surface-tabs").Style(
+						s.Position(s.Absolute),
+						s.Insets(0),
+						s.Background(func() s.Color { return a.Palette().Bg }),
+						NavSlideTransition(dir, reduce),
+					).Children(func() {
+						renderTabBar(a)
+						ui.Box().Key("tab-viewport").Style(
+							s.Width(s.Fill),
+							s.Grow(1),
+							s.MinHeight(0),
+							s.Overflow(s.Clip),
+						).ChildExit(TabSlideChildExit(a.TabSlideDir, reduce)).Children(func() {
+							ui.DynamicOn(func() string {
+								if snap := a.Snapshot.Get(); a.IsOnboardingVisible(snap) {
+									return "onboarding"
 								}
-							case string(TabCreate):
-								if views.CreateView != nil {
-									views.CreateView(a, true)
-								}
-							case string(TabTools):
-								if views.ToolsView != nil {
-									views.ToolsView(a, true)
-								}
-							case string(TabTasks):
-								if views.TasksView != nil {
-									views.TasksView(a, true)
-								}
-							}
+								return string(a.ActiveTab.Get())
+							}, func(page string) {
+								tabDir := a.TabSlideDir.Peek()
+								ui.Box().Key("tab-page-"+page).Style(
+									s.Position(s.Absolute),
+									s.Insets(0),
+									s.Background(func() s.Color { return a.Palette().Bg }),
+									TabSlideTransition(tabDir, reduce),
+								).Children(func() {
+									switch page {
+									case "onboarding":
+										if views.OnboardingView != nil {
+											views.OnboardingView(a)
+										}
+									case string(TabCreate):
+										if views.CreateView != nil {
+											views.CreateView(a, true)
+										}
+									case string(TabTools):
+										if views.ToolsView != nil {
+											views.ToolsView(a, true)
+										}
+									case string(TabTasks):
+										if views.TasksView != nil {
+											views.TasksView(a, true)
+										}
+									}
+								})
+							})
 						})
 					})
-				})
-			}
+				}
+			})
 		})
 
 		// 3. Reactive overlays (Tour, Modals, Lightbox, Toasts)

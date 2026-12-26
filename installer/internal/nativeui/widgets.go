@@ -105,8 +105,8 @@ func PsButton(a *AppState, opts ButtonOptions) ui.Element {
 		)
 		if !opts.Disabled {
 			attrs = append(attrs,
-				s.Hover(s.Background(s.Palette.SurfaceHover), s.TextColor(s.Palette.Text)),
-				s.Pressed(s.Background(s.Palette.SurfacePressed)),
+				s.Hover(s.Background(p.GhostHover), s.TextColor(s.Palette.Text)),
+				s.Pressed(s.Background(p.GhostPressed)),
 			)
 		}
 	default: // BtnSecondary
@@ -174,9 +174,13 @@ func PsIconButton(a *AppState, icon IconName, title string, size float32, active
 	p := a.Palette()
 	fg := p.TextMuted
 	bg := s.Transparent
+	hoverBg := p.GhostHover
+	pressedBg := p.GhostPressed
 	if active {
 		fg = p.OnAccent
 		bg = p.Accent
+		hoverBg = p.AccentHover
+		pressedBg = p.AccentActive
 	}
 	btn := ui.ButtonBase().Style(
 		s.Width(size),
@@ -186,8 +190,8 @@ func PsIconButton(a *AppState, icon IconName, title string, size float32, active
 		s.Justify(s.Center),
 		s.Background(bg),
 		s.Cursor(s.CursorPointer),
-		s.Hover(s.Background(s.Palette.SurfaceHover)),
-		s.Pressed(s.Background(s.Palette.SurfacePressed)),
+		s.Hover(s.Background(hoverBg)),
+		s.Pressed(s.Background(pressedBg)),
 		ColorTransition(reduce),
 	)
 	if title != "" {
@@ -439,18 +443,19 @@ func PsRadioButtons(a *AppState, options []RadioOption, value string, disabled b
 }
 
 // TextFieldOptions configures PsTextField with automatic WS_EX_NOACTIVATE focus handoff
-// and optional inline password reveal eye toggle.
+// and optional inline password reveal eye toggle or leading icon.
 type TextFieldOptions struct {
 	Key           string
 	Value         *ui.Signal[string]
 	Placeholder   string
 	PlaceholderFn func() string
+	LeadingIcon   IconName
 	Password      bool
-	ReadOnly    bool
-	Compact     bool
-	Width       float32 // 0 => Fill
-	OnSubmit    func(string)
-	OnChange    func(string)
+	ReadOnly      bool
+	Compact       bool
+	Width         float32 // 0 => Fill
+	OnSubmit      func(string)
+	OnChange      func(string)
 }
 
 // PsTextField renders a single-line Photoshop input with proper Windows IME & focus handling.
@@ -485,6 +490,16 @@ func PsTextField(a *AppState, opts TextFieldOptions) *ui.TextInputElement {
 
 	var inp *ui.TextInputElement
 	ui.Row().Style(wrapAttrs...).Children(func() {
+		if opts.LeadingIcon != "" {
+			if svg := a.Icons.Get(opts.LeadingIcon); svg != nil {
+				ui.Icon(svg).Style(
+					s.Width(12),
+					s.Height(12),
+					s.TextColor(func() s.Color { return a.Palette().TextSubtle }),
+					s.Shrink(0),
+				)
+			}
+		}
 		inp = ui.TextInput(opts.Value).
 			ReadOnly(opts.ReadOnly)
 		if opts.PlaceholderFn != nil {
@@ -774,7 +789,6 @@ func PsSelect(a *AppState, opts SelectOptions) {
 	if opts.Disabled {
 		trig.Style(s.Opacity(0.45), s.Cursor(s.CursorDefault))
 	} else {
-		trig.Style(s.Pressed(s.Background(s.Palette.SurfacePressed)))
 		trig.OnClick(func() {
 			open.Set(!open.Peek())
 		})
